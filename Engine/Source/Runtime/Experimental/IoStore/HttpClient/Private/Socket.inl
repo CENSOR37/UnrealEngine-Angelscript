@@ -107,7 +107,7 @@ static_assert(sizeof(sockaddr_in::sin_addr) == sizeof(uint32));
 #	define IsSocketResult(err)		(LastSocketResult() == WSA##err)
 #else
 	static int32 LastSocketResult() { return errno; }
-#	define IsSocketResult(err)		(LastSocketResult() == err)
+#	define IsSocketResult(err)		int32(LastSocketResult() == err)
 	static_assert(EWOULDBLOCK == EAGAIN);
 #endif
 
@@ -614,7 +614,6 @@ static void Trace(UPTRINT Socket, ETrace Action, const FOutcome* Outcome)
 
 	if (Outcome == nullptr)
 	{
-		uint32 ScopeId = (Action == ETrace::Send) ? SendScopeId : RecvScopeId;
 		LaneTrace_Change(Lane, RecvScopeId);
 		return;
 	}

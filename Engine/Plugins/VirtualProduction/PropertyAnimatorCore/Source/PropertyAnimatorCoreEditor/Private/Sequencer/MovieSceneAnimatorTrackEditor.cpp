@@ -121,10 +121,10 @@ void FMovieSceneAnimatorTrackEditor::ExecuteAddTrack(const TArray<UObject*>& InO
 
 		const FGuid ObjectBinding = SequencerPtr->GetHandleToObject(Owner, /** Create */true);
 
-		if (FocusedMovieScene->FindSpawnable(ObjectBinding))
+		if (!ObjectBinding.IsValid() || FocusedMovieScene->FindSpawnable(ObjectBinding))
 		{
 			// we only want to add tracks for possessables
-			return;
+			continue;
 		}
 
 		if (!FocusedMovieScene->FindTrack<UMovieSceneAnimatorTrack>(ObjectBinding))
@@ -133,7 +133,7 @@ void FMovieSceneAnimatorTrackEditor::ExecuteAddTrack(const TArray<UObject*>& InO
 
 			if (const UPropertyAnimatorCoreBase* Animator = Cast<UPropertyAnimatorCoreBase>(Owner->GetOuter()))
 			{
-				NewTrack->SetDisplayName(FText::Format(LOCTEXT("MovieSceneAnimatorTrackName", "Animator {0} Track"), FText::FromName(Animator->GetAnimatorOriginalName())));
+				NewTrack->SetDisplayName(FText::Format(LOCTEXT("MovieSceneAnimatorTrackName", "Animator {0} Track"), Animator->GetAnimatorMetadata()->DisplayName));
 			}
 			else
 			{

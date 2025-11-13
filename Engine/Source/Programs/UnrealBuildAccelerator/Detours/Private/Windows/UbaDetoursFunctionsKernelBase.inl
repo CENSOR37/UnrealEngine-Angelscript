@@ -1,5 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#define UBA_FIND_MEMCPY_ACCESS_VIOLATION 1
+
 DWORD Local_GetLongPathNameW(LPCWSTR lpszShortPath, LPWSTR lpszLongPath, DWORD cchBuffer)
 {
 	SCOPED_WRITE_LOCK(g_longPathNameCacheLock, lock);
@@ -216,6 +218,7 @@ BOOL Detoured_CreateDirectoryW(LPCWSTR lpPathName, LPSECURITY_ATTRIBUTES lpSecur
 
 	StringBuffer<> pathName;
 	FixPath(pathName, lpPathName);
+
 	if (pathName.StartsWith(g_systemTemp.data))
 	{
 		SuppressCreateFileDetourScope s;
@@ -223,6 +226,8 @@ BOOL Detoured_CreateDirectoryW(LPCWSTR lpPathName, LPSECURITY_ATTRIBUTES lpSecur
 		DEBUG_LOG_TRUE(L"CreateDirectoryW", L"%ls -> %ls", lpPathName, ToString(res));
 		return res;
 	}
+
+	DevirtualizePath(pathName);
 
 	u32 directoryTableSize;
 	BOOL res;
@@ -243,7 +248,7 @@ BOOL Detoured_CreateDirectoryW(LPCWSTR lpPathName, LPSECURITY_ATTRIBUTES lpSecur
 	g_directoryTable.ParseDirectoryTable(directoryTableSize);
 
 	SetLastError(errorCode);
-	DEBUG_LOG_DETOURED(L"CreateDirectoryW", L"%ls -> %ls (%u)", lpPathName, ToString(res), errorCode);
+	DEBUG_LOG_DETOURED(L"CreateDirectoryW", L"%ls -> %ls (%u)", pathName.data, ToString(res), errorCode);
 	return res;
 }
 
@@ -261,6 +266,8 @@ BOOL Detoured_RemoveDirectoryW(LPCWSTR lpPathName)
 		DEBUG_LOG_TRUE(L"RemoveDirectoryW", L"%ls -> %ls", lpPathName, ToString(res));
 		return res;
 	}
+
+	DevirtualizePath(pathName);
 
 	u32 directoryTableSize;
 	BOOL res;
@@ -281,7 +288,7 @@ BOOL Detoured_RemoveDirectoryW(LPCWSTR lpPathName)
 	g_directoryTable.ParseDirectoryTable(directoryTableSize);
 
 	SetLastError(errorCode);
-	DEBUG_LOG_DETOURED(L"RemoveDirectoryW", L"%ls -> %ls (%u)", lpPathName, ToString(res), errorCode);
+	DEBUG_LOG_DETOURED(L"RemoveDirectoryW", L"%ls -> %ls (%u)", pathName.data, ToString(res), errorCode);
 	return res;
 }
 
@@ -453,9 +460,9 @@ BOOL Detoured_GetDiskFreeSpaceExW(LPCWSTR lpDirectoryName, PULARGE_INTEGER lpFre
 {
 	DETOURED_CALL(GetDiskFreeSpaceExW);
 	StringBuffer<MaxPath> path;
-	if (g_runningRemote)
+	if (lpDirectoryName)
 	{
-		if (lpDirectoryName)
+		if (g_runningRemote)
 		{
 			UBA_ASSERT(lpDirectoryName[1] == ':');
 			if (ToLower(lpDirectoryName[0]) == ToLower(g_virtualWorkingDir[0]))
@@ -466,6 +473,12 @@ BOOL Detoured_GetDiskFreeSpaceExW(LPCWSTR lpDirectoryName, PULARGE_INTEGER lpFre
 					path.Append(g_exeDir);
 				lpDirectoryName = path.data;
 			}
+		}
+		else
+		{
+			FixPath(path, lpDirectoryName);
+			DevirtualizePath(path);
+			lpDirectoryName = path.data;
 		}
 	}
 
@@ -608,7 +621,7 @@ ReaderWriterLock& g_stdFileLock = *new ReaderWriterLock();
 
 void WriteStdFile(LPCVOID lpBuffer, DWORD nNumberOfBytesToWrite, bool isError)
 {
-	if (!g_echoOn || g_suppressLogging)
+	if (!g_conEnabled[isError?0:1] || g_suppressLogging)
 		return;
 
 	SCOPED_WRITE_LOCK(g_stdFileLock, lock);
@@ -633,6 +646,38 @@ void WriteStdFile(LPCVOID lpBuffer, DWORD nNumberOfBytesToWrite, bool isError)
 	if (u32 left = nNumberOfBytesToWrite - start)
 		g_stdFile.Appendf(L"%.*hs", left, bufferStr + start);
 }
+
+HANDLE Detoured_CreateToolhelp32Snapshot(DWORD dwFlags, DWORD th32ProcessID)
+{
+	DETOURED_CALL(CreateToolhelp32Snapshot);
+	DEBUG_LOG_DETOURED(L"CreateToolhelp32Snapshot", L"(Disabled) %u %u -> INVALID_HANDLE_VALUE", dwFlags, th32ProcessID);
+	SetLastError(ERROR_ACCESS_DENIED);
+	return INVALID_HANDLE_VALUE;
+	//return True_CreateToolhelp32Snapshot(dwFlags, th32ProcessID);
+}
+
+#if UBA_FIND_MEMCPY_ACCESS_VIOLATION
+struct MemoryFileData
+{
+	u8* baseAddress = nullptr;
+	u64 reserveSize = 0;
+	u64 mappedSize = 0;
+	u64 committedSize = 0;
+	u64 writtenSize = 0;
+};
+int LogAccessViolation(PEXCEPTION_POINTERS ep, MemoryFile& mf, MemoryFileData& data, HANDLE hFile, DWORD nNumberOfBytesToWrite)
+{
+	if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION)// && r->NumberParameters >= 2 && r->ExceptionInformation[0] == 1)
+	{
+		StringBuffer<> buf;
+		buf.Appendf(L"Failed to write %llu bytes to memory file %s\r\n", nNumberOfBytesToWrite, HandleToName(hFile));
+		buf.Appendf(L" Before %p %llu %llu %llu %llu\r\n", data.baseAddress, data.reserveSize, data.mappedSize, data.committedSize, data.writtenSize);
+		buf.Appendf(L"  After %p %llu %llu %llu %llu", mf.baseAddress, mf.reserveSize, mf.mappedSize, mf.committedSize, mf.writtenSize);
+		Rpc_WriteLog(buf.data, buf.count, true, true);
+	}
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
 
 BOOL Detoured_WriteFile(HANDLE hFile, LPCVOID lpBuffer, DWORD nNumberOfBytesToWrite, LPDWORD lpNumberOfBytesWritten, LPOVERLAPPED lpOverlapped)
 {
@@ -679,7 +724,29 @@ BOOL Detoured_WriteFile(HANDLE hFile, LPCVOID lpBuffer, DWORD nNumberOfBytesToWr
 					SetEvent(lpOverlapped->hEvent);
 			}
 			else
-				mf->Write(dh, lpBuffer, nNumberOfBytesToWrite);
+			{
+				SCOPED_WRITE_LOCK(mf->lock, lock);
+
+#if UBA_FIND_MEMCPY_ACCESS_VIOLATION
+				MemoryFileData data;
+				data.baseAddress = mf->baseAddress;
+				data.reserveSize = mf->reserveSize;
+				data.mappedSize = mf->mappedSize;
+				data.committedSize = mf->committedSize;
+				data.writtenSize = mf->writtenSize;
+
+				__try
+				{
+					//*(int*)nullptr = 123;
+#endif
+					mf->Write(dh, lpBuffer, nNumberOfBytesToWrite);
+#if UBA_FIND_MEMCPY_ACCESS_VIOLATION
+				}
+				__except(LogAccessViolation(GetExceptionInformation(), *mf, data, hFile, nNumberOfBytesToWrite))
+				{
+				}
+#endif
+			}
 
 			*lpNumberOfBytesWritten = nNumberOfBytesToWrite;
 			SetLastError(ERROR_SUCCESS);
@@ -1066,8 +1133,9 @@ BOOL Detoured_GetFileAttributesExW(LPCWSTR lpFileName, GET_FILEEX_INFO_LEVELS fI
 	FixPath(fixedName, lpFileName);
 	DevirtualizePath(fixedName);
 
-	if (!g_rules->CanExist(fixedName.data))
+	if (!g_rules->CanExist(fixedName))
 	{
+		DEBUG_LOG_TRUE(L"GetFileAttributesExW", L"(CanNotExist) (%ls) -> NotFound", lpFileName);
 		SetLastError(ERROR_FILE_NOT_FOUND);
 		return FALSE;
 	}
@@ -1221,7 +1289,11 @@ DWORD Detoured_GetFullPathNameA(LPCSTR lpFileName, DWORD nBufferLength, LPSTR lp
 	u64 requiredSize = fullPath.count + 1;
 	if (nBufferLength < requiredSize)
 		return DWORD(requiredSize);
-	fullPath.Parse(lpBuffer, requiredSize);
+	if (!fullPath.Parse(lpBuffer, requiredSize))
+	{
+		DEBUG_LOG(L"GetFullPathNameA failed to parse %s to ansi", fullPath.data);
+	}
+
 	if (lpFilePart)
 		*lpFilePart = strrchr(lpBuffer, '\\') + 1;
 	auto res = DWORD(fullPath.count);
@@ -1352,10 +1424,18 @@ DWORD Shared_GetModuleFileNameA(const tchar* func, HMODULE hModule, LPSTR lpFile
 {
 	// Verified called from used applications.. and does not automatically call W version
 	StringBuffer<> temp;
-	UBA_ASSERT(nSize < temp.capacity);
+	nSize = Min(nSize, (DWORD)temp.capacity);
 	DWORD res = Shared_GetModuleFileNameW(func, hModule, temp.data, nSize);
-	temp.Parse(lpFilename, res);
-	return res;
+	if (res == 0)
+		return 0;
+	temp.count = res;
+	u32 res2 = temp.Parse(lpFilename, nSize);
+	if (res2 == 0)
+	{
+		DEBUG_LOG(L"GetModuleFileNameA failed to parse %s to ansi", temp.data);
+		return 0;
+	}
+	return res2 - 1;
 }
 
 DWORD Detoured_GetModuleFileNameA(HMODULE hModule, LPSTR lpFilename, DWORD nSize)
@@ -1506,7 +1586,7 @@ BOOL Detoured_CreateHardLinkW(LPCWSTR lpFileName, LPCWSTR lpExistingFileName, LP
 	bool res;
 	{
 		SuppressCreateFileDetourScope cfs;
-		res = True_CreateHardLinkW(lpFileName, lpExistingFileName, lpSecurityAttributes);
+		res = True_CreateHardLinkW(newToName.data, newFromName.data, lpSecurityAttributes);
 	}
 	DEBUG_LOG_TRUE(L"CreateHardLinkW", L"%ls to %ls  (%ls to %ls) -> %ls", lpExistingFileName, lpFileName, newFromName.data, newToName.data, ToString(res));
 
@@ -2722,7 +2802,7 @@ HMODULE Recursive_LoadLibraryExW(const StringView& filePath, LPCWSTR originalNam
 					importedModules.emplace_back(import, isKnown);
 			}, error))
 		{
-			UBA_ASSERTF(false, L"Failed to find imports for binary %ls (%ls)", filePath.data, originalName);
+			FatalError(9887, L"Failed to find imports for binary %s (%s)", filePath.data, originalName);
 		}
 	}
 	for (auto& importedModule : importedModules)
@@ -2918,6 +2998,8 @@ HANDLE Detoured_GetStdHandle(DWORD nStdHandle)
 	return res;
 }
 
+bool g_setStdHandleCalled;
+
 BOOL Detoured_SetStdHandle(DWORD nStdHandle, HANDLE hHandle)
 {
 	DETOURED_CALL(SetStdHandle);
@@ -2942,6 +3024,9 @@ BOOL Detoured_SetStdHandle(DWORD nStdHandle, HANDLE hHandle)
 		UBA_ASSERT(trueHandle != INVALID_HANDLE_VALUE);
 	}
 	DEBUG_LOG_TRUE(L"SetStdHandle", L"%u -> %llu", nStdHandle, u64(trueHandle));
+
+	g_setStdHandleCalled = true;
+
 	return True_SetStdHandle(nStdHandle, trueHandle);
 }
 
@@ -2972,45 +3057,44 @@ BOOL Detoured_GetConsoleMode(HANDLE hConsoleHandle, LPDWORD lpMode)
 	return res;
 }
 
-bool g_setConsoleModeCalled;
-
 BOOL Detoured_SetConsoleMode(HANDLE hConsoleHandle, DWORD mode)
 {
 	DETOURED_CALL(SetConsoleMode);
-	DEBUG_LOG_DETOURED(L"SetConsoleMode", L"%llu (0x%x)", u64(hConsoleHandle), mode);
 
 	HANDLE trueHandle = hConsoleHandle;
 
-	if (hConsoleHandle == g_stdHandle[0])
-	{
-		if (g_isDetachedProcess)
-			trueHandle = True_GetStdHandle(STD_ERROR_HANDLE);
-	}
-	else if (hConsoleHandle == g_stdHandle[1])
-	{
-		g_echoOn = (mode & ~503) != 0; // TODO: This might be wrong. Trying to figure out how echo off in batch files work in terms of win32 calls
-		DEBUG_LOG(L"Echo %s", (g_echoOn ? L"on" : L"off"));
+	const tchar* dbgstr = TC("unknown");
 
-		RPC_MESSAGE(EchoOn, log)
-		writer.WriteBool(g_echoOn);
-		writer.Flush();
-		if (g_isDetachedProcess)
+	if (g_isDetachedProcess)
+	{
+		if (hConsoleHandle == g_stdHandle[0])
+		{
+			trueHandle = True_GetStdHandle(STD_ERROR_HANDLE);
+			dbgstr = TC("error");
+		}
+		else if (hConsoleHandle == g_stdHandle[1])
+		{
 			trueHandle = True_GetStdHandle(STD_OUTPUT_HANDLE);
-	}
-	else if (hConsoleHandle == g_stdHandle[0])
-	{
-		if (g_isDetachedProcess)
+			dbgstr = TC("output");
+		}
+		else if (hConsoleHandle == g_stdHandle[2])
+		{
 			trueHandle = True_GetStdHandle(STD_INPUT_HANDLE);
+			dbgstr = TC("input");
+		}
 	}
-	else if (isDetouredHandle(hConsoleHandle))
+
+	if (hConsoleHandle == trueHandle && isDetouredHandle(hConsoleHandle))
 	{
-		g_setConsoleModeCalled = true;
 		DetouredHandle& dh = asDetouredHandle(hConsoleHandle);
 		trueHandle = dh.trueHandle;
 		UBA_ASSERTF(trueHandle != INVALID_HANDLE_VALUE, TC("SetConsoleMode is using %s as handle to set mode 0x%x"), HandleToName(hConsoleHandle), mode);
+		dbgstr = TC("detoured");
 	}
 
-	return True_SetConsoleMode(trueHandle, mode);
+	BOOL res = True_SetConsoleMode(trueHandle, mode);
+	DEBUG_LOG_DETOURED(L"SetConsoleMode", L"(%s) %llu (0x%x) -> %s", dbgstr, u64(hConsoleHandle), mode, ToString(res));
+	return res;
 }
 
 BOOL Detoured_GetConsoleTitleW(LPTSTR lpConsoleTitle, DWORD nSize)
@@ -3027,7 +3111,7 @@ BOOL Detoured_CreateProcessW(LPCWSTR lpApplicationName, LPWSTR lpCommandLine, LP
 	StringView originalCmd = ToView(lpCommandLine ? lpCommandLine : TC(""));
 
 	DETOURED_CALL(CreateProcessW);
-	DEBUG_LOG_DETOURED(L"CreateProcessW", L"%ls %ls CreationFlags: 0x%x StartupFlags: 0x%u Stdin: %llu WorkDir: %s", lpApplicationName, originalCmd.data, dwCreationFlags, lpStartupInfo->dwFlags, u64(lpStartupInfo->hStdInput), (lpCurrentDirectory ? lpCurrentDirectory : L""));
+	DEBUG_LOG_DETOURED(L"CreateProcessW", L"%ls %ls CreationFlags: 0x%x StartupFlags: 0x%u Stdin: %llu Stdout: %llu Stderr: %llu WorkDir: %s", lpApplicationName, originalCmd.data, dwCreationFlags, lpStartupInfo->dwFlags, u64(lpStartupInfo->hStdInput), u64(lpStartupInfo->hStdOutput), u64(lpStartupInfo->hStdError), (lpCurrentDirectory ? lpCurrentDirectory : L""));
 
 	StringView testName = ToView(lpApplicationName ? lpApplicationName : TC(""));
 
@@ -3215,12 +3299,18 @@ BOOL Detoured_CreateProcessW(LPCWSTR lpApplicationName, LPWSTR lpCommandLine, LP
 		}
 	}
 
+	//if (dwCreationFlags & EXTENDED_STARTUPINFO_PRESENT) // 0x00080000
+	//{
+	//	auto& siex = *(STARTUPINFOEXW*)lpStartupInfo;
+	//	(void)siex;
+	//}
+
 	lpStartupInfo->dwFlags |= STARTF_USESHOWWINDOW;
 	lpStartupInfo->wShowWindow = SW_HIDE;
 
 	if (g_rules->AllowDetach())
 		dwCreationFlags |= DETACHED_PROCESS;
-	else if (!g_setConsoleModeCalled) // If console mode has been called there are probably some sort of stdin/out rerouting stuff.. so let's not set CREATE_NO_WINDOW
+	else if (!g_setStdHandleCalled) // If console mode has been called there are probably some sort of stdin/out rerouting stuff.. so let's not set CREATE_NO_WINDOW
 		dwCreationFlags |= CREATE_NO_WINDOW;
 
 	dwCreationFlags |= CREATE_SUSPENDED;
@@ -3247,7 +3337,7 @@ BOOL Detoured_CreateProcessW(LPCWSTR lpApplicationName, LPWSTR lpCommandLine, LP
 		if (retryCount++ >= 5)
 			break;
 		const wchar_t* errorText = lastError == ERROR_ACCESS_DENIED ? L"access denied" : L"internal error";
-		Rpc_WriteLogf(L"DetourCreateProcessWithDllEx failed with %ls, retrying %ls (Working dir: %ls)", errorText, originalCmd.data, currentDir.c_str());
+		Rpc_WriteLogf(L"DetourCreateProcessWithDllEx failed with %ls (code: %u), retrying %ls (Working dir: %ls)", errorText, lastError, originalCmd.data, currentDir.c_str());
 		Sleep(100 + (rand() % 200)); // We have no idea
 		continue;
 	}

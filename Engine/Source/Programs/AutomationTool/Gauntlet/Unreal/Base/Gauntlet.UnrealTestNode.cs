@@ -9,10 +9,13 @@ using System.Text.RegularExpressions;
 using System.Linq;
 using EpicGames.Core;
 using Microsoft.Extensions.Logging;
+using Logging = Microsoft.Extensions.Logging;
 using AutomationUtils.Matchers;
 using static Gauntlet.HordeReport;
 using static Gauntlet.UnrealSessionInstance;
 using Gauntlet.Utils;
+using static Gauntlet.HordeReport.AutomatedTestSessionData;
+using Gauntlet.TestTracking;
 
 namespace Gauntlet
 {
@@ -59,7 +62,6 @@ namespace Gauntlet
 		/// </summary>
 		public override float MaxDuration { get; protected set; }
 
-
 		/// Behavior flags for this test
 		/// </summary>
 		public BehaviorFlags Flags { get; protected set; }
@@ -67,6 +69,21 @@ namespace Gauntlet
 		/// Priority of this test
 		/// </summary>
 		public override TestPriority Priority { get { return GetPriority(); } }
+
+		/// <summary>
+		/// Delegate type to populate test phase in report
+		/// </summary>
+		/// <param name="TestReport"></param>
+		protected delegate void PopulateTestPhasesReport(AutomatedTestSessionData TestReport);
+		/// <summary>
+		/// Call when populating Horde test report
+		/// </summary>
+		protected PopulateTestPhasesReport OnPopulateTestPhases;
+
+		/// <summary>
+		/// Phase tracker
+		/// </summary>
+		protected PhaseQueue Phases;
 
 		/// <summary>
 		/// Returns a list of all log channels the heartbeat tick should look for.
@@ -130,9 +147,9 @@ namespace Gauntlet
 		/// <param name="Args"></param>
 		public virtual void ReportError(string Message, params object[] Args)
 		{
-			Message = string.Format(Message, Args);
-			AddTestEvent(new UnrealTestEvent(EventSeverity.Error, Message, Enumerable.Empty<string>()));
-			if (!LogWarningsAndErrorsAfterSummary) { Log.Error(KnownLogEvents.Gauntlet_TestEvent, Message); }
+			Phases.Current?.AddEvent(Logging.LogLevel.Error, Message, Args);
+			AddTestEvent(new UnrealTestEvent(EventSeverity.Error, Message, Args));
+			if (!LogWarningsAndErrorsAfterSummary) { Log.Error(KnownLogEvents.Gauntlet_TestEvent, Message, Args); }
 			if (GetTestStatus() == TestStatus.Complete && GetTestResult() == TestResult.Passed)
 			{
 				SetUnrealTestResult(TestResult.Failed);
@@ -146,9 +163,21 @@ namespace Gauntlet
 		/// <param name="Args"></param>
 		public virtual void ReportWarning(string Message, params object[] Args)
 		{
-			Message = string.Format(Message, Args);
-			AddTestEvent(new UnrealTestEvent(EventSeverity.Warning, Message, Enumerable.Empty<string>()));
-			if (!LogWarningsAndErrorsAfterSummary) { Log.Warning(KnownLogEvents.Gauntlet_TestEvent, Message); }
+			Phases.Current?.AddEvent(Logging.LogLevel.Warning, Message, Args);
+			AddTestEvent(new UnrealTestEvent(EventSeverity.Warning, Message, Args));
+			if (!LogWarningsAndErrorsAfterSummary) { Log.Warning(KnownLogEvents.Gauntlet_TestEvent, Message, Args); }
+		}
+
+		/// <summary>
+		/// Report information
+		/// </summary>
+		/// <param name="Message"></param>
+		/// <param name="Args"></param>
+		public virtual void ReportInfo(string Message, params object[] Args)
+		{
+			Phases.Current?.AddEvent(Logging.LogLevel.Information, Message, Args);
+			AddTestEvent(new UnrealTestEvent(EventSeverity.Info, Message, Args));
+			Log.Info(KnownLogEvents.Gauntlet_TestEvent, Message, Args);
 		}
 
 		// Begin UnrealTestNode properties and members
@@ -366,6 +395,7 @@ namespace Gauntlet
 			NumPasses = 0;
 			TestVersion = new Version("1.0.0");
 			ArtifactPath = string.Empty;
+			Phases = new();
 			PopulateCommandlineInfo();
 			// We format warnings ourselves so don't show these
 			LogWarningsAndErrorsAfterSummary = false;
@@ -656,6 +686,7 @@ namespace Gauntlet
 					// copy over relevant settings from test role
 					SessionRole.FilesToCopy = TestRole.FilesToCopy;
 					SessionRole.AdditionalArtifactDirectories = TestRole.AdditionalArtifactDirectories;
+					SessionRole.PreConfigureDevice = TestRole.PreConfigureDevice;
 					SessionRole.ConfigureDevice = TestRole.ConfigureDevice;
 					SessionRole.MapOverride = TestRole.MapOverride;
 					SessionRole.CompressScreenshots = TestRole.CompressScreenshots;
@@ -785,6 +816,7 @@ namespace Gauntlet
 			NumPasses = InNumPasses;
 			LastHeartbeatTime = DateTime.MinValue;
 			LastActiveHeartbeatTime = DateTime.MinValue;
+			Phases.Clear();
 
 			TConfigClass Config = GetCachedConfiguration();
 
@@ -829,6 +861,30 @@ namespace Gauntlet
 			HeartbeatLogCategories = HeartbeatLogCategories.Distinct().ToList();
 
 			return true;
+		}
+
+		/// <summary>
+		/// Used to Add a URL to a Horde Report.
+		/// </summary>
+		/// <param name="Report">The curret ITestReport.</param>
+		/// <param name="ReportName">The name you want to show up on the Horde Child Report.</param>
+		/// <param name="URLLink">The URL Link you want to populate on the Horde Child Report.</param>
+		public void AddLinkToReport(ITestReport Report, string ReportName, string URLLink)
+		{
+			if (Report == null)
+			{
+				Log.Warning($"No Test report to associated URL Link {URLLink} with.");
+			}
+			else
+			{
+				if (Report is AutomatedTestSessionData SessionReport)
+				{
+					TestEventStream Stream = SessionReport.GetEventStream();
+					Stream.AddURLLink(DateTime.UtcNow, Microsoft.Extensions.Logging.LogLevel.Information, ReportName, URLLink);
+				}
+			}
+
+			Horde.OnStepSummary += () => $"* **{ReportName}**: [Open link]({URLLink})";
 		}
 
 		public virtual void PopulateCommandlineInfo()
@@ -992,6 +1048,9 @@ namespace Gauntlet
 
 			LastHeartbeatTime = DateTime.MinValue;
 			LastActiveHeartbeatTime = DateTime.MinValue;
+
+			//Reset phases
+			Phases.Clear();
 
 			ReserveArtifactPath();
 
@@ -1348,6 +1407,14 @@ namespace Gauntlet
 		/// <param name="Result"></param>
 		protected virtual ITestReport CreateSimpleReportForHorde(TestResult Result)
 		{
+			if (Phases.Any())
+			{
+				OnPopulateTestPhases += PopulatePhaseReport;
+				OnPopulateTestPhases += (Report) => PopulateClosurePhase(Report);
+			}
+
+			string ArtifactPathForReport = ArtifactPath;
+			Horde.OnStepSummary += () => Horde.GenerateArtifactLink(ArtifactPathForReport);
 			BaseHordeReport HordeTestReport = null;
 			if (Globals.Params.ParseParam("UseTestDataV2"))
 			{
@@ -1358,41 +1425,40 @@ namespace Gauntlet
 				// Simple report has one phase
 				var InitPhase = TestReport.AddPhase("Initialization", "Initialization");
 				InitPhase.SetTiming(SessionTime, 0); // Unfortunately we are not tracking initialization duration at this point
-				var MainPhase = TestReport.AddPhase("Main");
-				MainPhase.SetTiming(SessionTime, TimeElapse);
-				// Propagate events
 				if (RoleResults != null)
 				{
 					foreach (UnrealRoleResult Item in RoleResults)
 					{
 						string RoleType = Item.Artifacts.SessionRole.RoleType.ToString();
-						var RelevantPhase = (Item.ProcessResult == UnrealProcessResult.InitializationFailure || Item.ProcessResult == UnrealProcessResult.LoginFailed)?
-								InitPhase: MainPhase;
-						var RelevantStream = RelevantPhase.GetStream();
-
-						foreach (UnrealTestEvent Event in Item.Events)
+						if (Item.ProcessResult == UnrealProcessResult.InitializationFailure || Item.ProcessResult == UnrealProcessResult.LoginFailed)
 						{
-							RelevantStream.AddEvent(Event);
-						}
-
-						// Add Process result
-						if (Item.ProcessResult != UnrealProcessResult.ExitOk)
-						{
-							RelevantStream.AddError($"{RoleType}: {Item.Summary}");
+							var RelevantStream = InitPhase.GetStream();
+							foreach (UnrealTestEvent Event in Item.Events)
+							{
+								RelevantStream.AddEvent(Event);
+							}
+							// Add Process result
+							if (Item.ProcessResult != UnrealProcessResult.ExitOk)
+							{
+								RelevantStream.AddError($"{RoleType}: {Item.Summary}");
+								InitPhase.SetOutcome(TestPhaseOutcome.Interrupted);
+							}
 						}
 						// Since we are going through the Role, lets add the related device
 						var ReportDevice = AddRoleDeviceToSessionReport(Item, TestReport);
 						InitPhase.deviceKeys.Add(ReportDevice.key);
-						MainPhase.deviceKeys.Add(ReportDevice.key);
 					}
 				}
-				var MainStream = MainPhase.GetStream();
-				foreach (UnrealTestEvent Event in TestNodeEvents)
+				if (OnPopulateTestPhases != null)
 				{
-					MainStream.AddEvent(Event);
+					// Some delegates have been setup
+					OnPopulateTestPhases(TestReport);
 				}
-				// Outcome
-				MainPhase.SetOutcome(GetTestResult());
+				else
+				{
+					// Default phase if no delegate were registered
+					PopulateClosurePhase(TestReport, "Main", SessionTime, TimeElapse);
+				}
 				HordeTestReport = TestReport;
 				// Metadata
 				SetReportMetadata(HordeTestReport, new UnrealTestRole[] { GetCachedConfiguration().GetMainRequiredRole() });
@@ -1420,7 +1486,7 @@ namespace Gauntlet
 					string LogPath = RoleResult.Artifacts.LogPath;
 					if (!string.IsNullOrEmpty(LogPath) && File.Exists(LogPath))
 					{
-						string LogName = FileUtils.ConvertPathToUri(Path.GetRelativePath(Path.GetFullPath(ArtifactPath), Path.GetFullPath(LogPath)));
+						string LogName = FileUtils.ConvertPathToUnix(Path.GetRelativePath(Path.GetFullPath(ArtifactPath), Path.GetFullPath(LogPath)));
 						if (HordeTestReport is BaseHordeReport Report)
 						{
 							string DeviceKey = RoleResult.Artifacts.AppInstance.Device.Name.Replace(".", "-");
@@ -1436,6 +1502,72 @@ namespace Gauntlet
 			}
 
 			return HordeTestReport;
+		}
+
+		/// <summary>
+		/// Populate report phases from test execution
+		/// </summary>
+		/// <param name="SessionData"></param>
+		protected virtual void PopulatePhaseReport(AutomatedTestSessionData SessionData)
+		{
+			// Assume all devices were used to run all test cases
+			HashSet<string> DeviceKeys = SessionData.GetDevices().Select(D => D.key).ToHashSet();
+			// Go through all phases
+			foreach (Phase CurPhase in Phases)
+			{
+				if (string.IsNullOrEmpty(CurPhase.Name)) continue;
+				TestPhase ReportedPhase = CurPhase.AddToReport(SessionData);
+
+				if (ReportedPhase.outcome != TestPhaseOutcome.NotRun
+					&& ReportedPhase.outcome != TestPhaseOutcome.Skipped)
+				{
+					ReportedPhase.deviceKeys = DeviceKeys;
+				}
+			}
+		}
+
+		/// <summary>
+		/// Default populate closure phase
+		/// </summary>
+		/// <param name="TestReport"></param>
+		/// <param name="PhaseName"></param>
+		protected virtual void PopulateClosurePhase(AutomatedTestSessionData TestReport, string PhaseName = "Closure", DateTime? SessionTime = null, float TimeElapseSeconds = 0)
+		{
+			var ClosurePhase = TestReport.AddPhase(PhaseName);
+			ClosurePhase.SetTiming(SessionTime ?? DateTime.UtcNow, TimeElapseSeconds);
+			// Propagate events
+			if (RoleResults != null)
+			{
+				foreach (UnrealRoleResult Item in RoleResults)
+				{
+					string RoleType = Item.Artifacts.SessionRole.RoleType.ToString();
+					if (Item.ProcessResult != UnrealProcessResult.InitializationFailure && Item.ProcessResult != UnrealProcessResult.LoginFailed)
+					{
+						var RelevantStream = ClosurePhase.GetStream();
+						foreach (UnrealTestEvent Event in Item.Events)
+						{
+							RelevantStream.AddEvent(Event);
+						}
+						// Add Process result
+						if (Item.ProcessResult != UnrealProcessResult.ExitOk)
+						{
+							RelevantStream.AddError($"{RoleType}: {Item.Summary}");
+						}
+					}
+				}
+				ClosurePhase.deviceKeys = TestReport.GetDevices().Select(D => D.key).ToHashSet();
+			}
+			var MainStream = ClosurePhase.GetStream();
+			foreach (UnrealTestEvent Event in TestNodeEvents)
+			{
+				MainStream.AddEvent(Event);
+			}
+			// Outcome
+			TestResult Result = GetTestResult();
+			if (Result != TestResult.Passed)
+			{
+				ClosurePhase.SetOutcome(Result);
+			}
 		}
 
 		private AutomatedTestSessionData.TestDevice AddRoleDeviceToSessionReport(UnrealRoleResult RoleResult, AutomatedTestSessionData TestReport)
@@ -1515,6 +1647,7 @@ namespace Gauntlet
 								EventStream.AddEvent(Event);
 							}
 							EventStream.AddError($"{RoleType}: {Item.Summary}");
+							InitPhase.SetOutcome(TestPhaseOutcome.Interrupted);
 						}
 						// Since we are going through the Role, lets add the related device
 						var ReportDevice = AddRoleDeviceToSessionReport(Item, SessionReport);
@@ -1592,11 +1725,23 @@ namespace Gauntlet
 				{
 					var InitPhase = SessionReport.GetPhase("Initialization");
 					InitPhase.GetStream().AddWarning("Could not find Unreal Automated test report at {FilePath}. No test report details available.", JsonReportPath);
-					// Check if there is any Engine Test Error found to add more context
-					UnrealRoleResult RelevantRoleResult = RoleResults?.FirstOrDefault(I => I.ProcessResult == UnrealProcessResult.EngineTestError);
+					// Check if there is any Engine Test Error or Fatal Error found to add more context
+					UnrealRoleResult RelevantRoleResult = RoleResults?.FirstOrDefault(I => I.ProcessResult == UnrealProcessResult.EngineTestError || I.ProcessResult == UnrealProcessResult.EncounteredFatalError);
 					if (RelevantRoleResult != null)
 					{
-						InitPhase.GetStream().AddError(RelevantRoleResult.Summary);
+						string RoleType = RelevantRoleResult.Artifacts.SessionRole.RoleType.ToString();
+						var Stream = InitPhase.GetStream();
+						foreach(UnrealTestEvent Item in RelevantRoleResult.Events)
+						{
+							Stream.AddEvent(Item);
+						}
+						Stream.AddError("{Role}: {Summary}", RoleType, RelevantRoleResult.Summary);
+
+						// In case of a fatal error, it is an interrupted outcome
+						if (RelevantRoleResult.ProcessResult == UnrealProcessResult.EncounteredFatalError)
+						{
+							InitPhase.SetOutcome(TestPhaseOutcome.Interrupted);
+						}
 					}
 				}
 			}
@@ -1613,7 +1758,7 @@ namespace Gauntlet
 						string DeviceKey = Artifact.AppInstance.Device.Name.Replace(".", "-"); // Key must not contains dot
 						if (!string.IsNullOrEmpty(Artifact.LogPath))
 						{
-							string LogName = FileUtils.ConvertPathToUri(Path.GetRelativePath(Path.GetFullPath(Globals.Params.ParseParam("UseTestDataV2") ? ArtifactPath : Context.Options.LogDir), Path.GetFullPath(Artifact.LogPath)));
+							string LogName = FileUtils.ConvertPathToUnix(Path.GetRelativePath(Path.GetFullPath(Globals.Params.ParseParam("UseTestDataV2") ? ArtifactPath : Context.Options.LogDir), Path.GetFullPath(Artifact.LogPath)));
 							if (HordeTestPassResults is BaseHordeReport Report)
 							{
 								Report.AttachDeviceLog(DeviceKey, Artifact.LogPath, LogName);
@@ -1647,6 +1792,13 @@ namespace Gauntlet
 			Report.SetMetadata("BuildTarget", string.Join("+", AllRoleTypes.Select(R => R.ToString()).Distinct().OrderBy(B => B)));
 			Report.SetMetadata("Configuration", string.Join("+", AllRoleContexts.Select(R => R.Configuration.ToString()).Distinct().OrderBy(C => C)));
 			Report.SetMetadata("Project", Context.BuildInfo.ProjectName);
+
+			var TagFilter = Globals.Params.ParseValue("TagFilter", string.Empty);
+			if (!string.IsNullOrEmpty(TagFilter))
+			{
+				Report.SetMetadata("TagFilter", TagFilter);
+			}
+
 			// Additional metadata passed through the command line arguments
 			foreach (var Meta in Globals.Params.ParseValues("Metadata"))
 			{
@@ -1839,7 +1991,7 @@ namespace Gauntlet
 			}*/
 
 			// The process is gone but we don't know why. This is likely bad and signifies an unhandled or undiagnosed error
-			ExitReason = "app exited with code 0";
+			ExitReason = "app exited for unhandled reason";
 			ExitCode = -1;
 			return UnrealProcessResult.Unknown;
 		}
@@ -1865,11 +2017,14 @@ namespace Gauntlet
 				EventList.Add(FatalEvent);
 			}
 
-			// Create events for any ensures
-			foreach (UnrealLog.CallstackMessage Ensure in InLog.Ensures)
+			if (!GetCachedConfiguration().IgnoreEnsures)
 			{
-				UnrealTestEvent EnsureEvent = new UnrealTestEvent(EventSeverity.Warning, Ensure.Message, Enumerable.Empty<string>(), Ensure);
-				EventList.Add(EnsureEvent);
+				// Create events for any ensures
+				foreach (UnrealLog.CallstackMessage Ensure in InLog.Ensures)
+				{
+					UnrealTestEvent EnsureEvent = new UnrealTestEvent(EventSeverity.Warning, Ensure.Message, Enumerable.Empty<string>(), Ensure);
+					EventList.Add(EnsureEvent);
+				}
 			}
 
 			HashSet<string> MonitoredCategorySet = new HashSet<string>();

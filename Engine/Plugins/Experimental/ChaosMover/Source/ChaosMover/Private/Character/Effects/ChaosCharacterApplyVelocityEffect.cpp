@@ -6,6 +6,8 @@
 #include "ChaosMover/ChaosMoverLog.h"
 #include "ChaosMover/ChaosMoverSimulation.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ChaosCharacterApplyVelocityEffect)
+
 bool FChaosCharacterApplyVelocityEffect::ApplyMovementEffect_Async(FApplyMovementEffectParams_Async& ApplyEffectParams, FMoverSyncState& OutputState)
 {
 	check(ApplyEffectParams.StartState);
@@ -59,7 +61,7 @@ bool FChaosCharacterApplyVelocityEffect::ApplyMovementEffect_Async(FApplyMovemen
 		break;
 	}
 
-	OutputSyncState.SetTransforms_WorldSpace(Position,Orientation,Velocity);
+	OutputSyncState.SetTransforms_WorldSpace(Position,Orientation,Velocity,FVector::ZeroVector);
 
 	return true;
 }
@@ -85,7 +87,7 @@ UScriptStruct* FChaosCharacterApplyVelocityEffect::GetScriptStruct() const
 
 FString FChaosCharacterApplyVelocityEffect::ToSimpleString() const
 {
-	return FString::Printf(TEXT("ChaosCharacterApplyVelocityEffect"));
+	return FString::Printf(TEXT("ChaosCharacterApplyVelocityEffect VelocityOrImpulseToApply = %s, Mode = %s"), *VelocityOrImpulseToApply.ToString(), *StaticEnum<EChaosMoverVelocityEffectMode>()->GetValueAsString(Mode));
 }
 
 void FChaosCharacterApplyVelocityEffect::AddReferencedObjects(FReferenceCollector& Collector)

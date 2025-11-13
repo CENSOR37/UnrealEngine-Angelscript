@@ -930,7 +930,6 @@ UE_NET_TEST_FIXTURE(FNetBitStreamReaderWriterTest, WriteBool)
 	// We also expect WriteBool to return the value written.
 	bool ExpectedValues[sizeof(Values)/sizeof(Values[0])];
 	bool ReturnValues[sizeof(Values)/sizeof(Values[0])];
-	bool ReadValues[sizeof(Values)/sizeof(Values[0])];
 	for (SIZE_T ValueIt = 0; ValueIt < ValueCount; ++ValueIt)
 	{
 		uint8 Value;
@@ -941,22 +940,30 @@ UE_NET_TEST_FIXTURE(FNetBitStreamReaderWriterTest, WriteBool)
 	Writer.InitBytes(Buffer.GetBuffer(), Buffer.GetBufferCapacity());
 	for (const bool& Value : Values)
 	{
-		ReturnValues[&Value - Values] = Writer.WriteBool(Value);
+		const SIZE_T ValueIt = &Value - Values;
+		const bool bWroteTrue = Writer.WriteBool(Value);
+		ReturnValues[ValueIt] = bWroteTrue;
+		// Allow undefined bool values to be written as either false or true as long as the return value matches what's actually written.
+		if (TestValues[ValueIt] > 1)
+		{
+			ExpectedValues[&Value - Values] = bWroteTrue;
+			if (!bWroteTrue)
+			{
+				UE_NET_LOG(FString::Printf(TEXT("Expected WriteBool of non-zero value (%u) to write true."), TestValues[ValueIt]));
+			}
+		}
 	}
 	Writer.CommitWrites();
 
-	// Validate return value is the written value
+	// Validate return values are as expected
 	UE_NET_ASSERT_EQ(FPlatformMemory::Memcmp(ReturnValues, ExpectedValues, sizeof(ReturnValues)), 0);
-
 
 	Reader.InitBits(Buffer.GetBuffer(), Writer.GetPosBits());
 	for (SIZE_T ValueIt = 0; ValueIt < ValueCount; ++ValueIt)
 	{
-		ReadValues[ValueIt] = Reader.ReadBool();
+		const bool bReadTrue = Reader.ReadBool();
+		UE_NET_ASSERT_EQ_MSG(bReadTrue, ExpectedValues[ValueIt], FString::Printf(TEXT("WriteBool(%u) returned %u but ReadBool() returned %u."), TestValues[ValueIt], ReturnValues[ValueIt], bReadTrue));
 	}
-
-	// Validate read value is the written value
-	UE_NET_ASSERT_EQ(FPlatformMemory::Memcmp(ReadValues, ExpectedValues, sizeof(ReturnValues)), 0);
 }
 
 }

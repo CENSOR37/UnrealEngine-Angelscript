@@ -15,6 +15,8 @@
 #include "Elements/Columns/TypedElementTypeInfoColumns.h"
 #include "ToolMenus.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(TedsOutlinerMode)
+
 #define LOCTEXT_NAMESPACE "TedsOutlinerMode"
 
 namespace UE::Editor::Outliner
@@ -30,7 +32,7 @@ namespace UE::Editor::Outliner
 FTedsOutlinerMode::FTedsOutlinerMode(const FTedsOutlinerParams& InParams)
 	: ISceneOutlinerMode(InParams.SceneOutliner)
 {	
-	TedsOutlinerImpl = MakeShared<FTedsOutlinerImpl>(InParams, this);
+	TedsOutlinerImpl = MakeShared<FTedsOutlinerImpl>(InParams, this, false /* bHybridMode */);
 	TedsOutlinerImpl->Init();
 	TedsOutlinerImpl->OnSelectionChanged().AddRaw(this, &FTedsOutlinerMode::OnSelectionChanged);
 	
@@ -73,6 +75,11 @@ void FTedsOutlinerMode::OnSelectionChanged()
 		}
 		return false;
 	});
+
+	if (FTedsOutlinerSelectionChangeColumn* SelectionChangeColumn = Storage->GetColumn<FTedsOutlinerSelectionChangeColumn>(TedsOutlinerImpl->GetOutlinerRowHandle()))
+	{
+		SelectionChangeColumn->OnSelectionChanged.Broadcast();
+	}
 }
 
 void FTedsOutlinerMode::SynchronizeSelection()
@@ -296,6 +303,11 @@ TSharedPtr<SWidget> FTedsOutlinerMode::CreateContextMenu()
 	MenuContext.AddObject(TedsOutlinerMenuContext);
 
 	return UToolMenus::Get()->GenerateWidget(Private::ContextMenuName, MenuContext);
+}
+
+void FTedsOutlinerMode::Tick()
+{
+	TedsOutlinerImpl->Tick();
 }
 
 TUniquePtr<ISceneOutlinerHierarchy> FTedsOutlinerMode::CreateHierarchy()

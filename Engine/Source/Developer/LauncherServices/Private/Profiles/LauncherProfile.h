@@ -18,10 +18,12 @@
 #include "ITargetDeviceServicesModule.h"
 #include "GameProjectHelper.h"
 #include "Profiles/LauncherProfileLaunchRole.h"
+#include "Profiles/LauncherProfileAutomatedTest.h"
 #include "PlatformInfo.h"
 #include "TargetReceipt.h"
 #include "DesktopPlatformModule.h"
 #include "GameProjectHelper.h"
+#include "Experimental/BuildListRetriever.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogLauncherProfile, Log, All);
 
@@ -60,6 +62,8 @@ enum ELauncherVersion
 	LAUNCHERSERVICES_ADDBUILDARCHITECTURE = 38,
 	LAUNCHERSERVICES_ADDCUSTOMPROPERTIES = 39,
 	LAUNCHERSERVICES_INCREMENTALCOOKMODE = 40,
+	LAUNCHERSERVICES_AUTOMATEDTESTS = 41,
+	LAUNCHERSERVICES_FASTITERATE = 42,
 	//ADD NEW STUFF HERE
 
 
@@ -230,6 +234,7 @@ private:
  */
 class FLauncherProfile final
 	: public ILauncherProfile
+	, public TSharedFromThis<FLauncherProfile>
 {
 public:
 
@@ -731,6 +736,61 @@ public:
 		return ValidationErrors.Contains(Error);
 	}
 
+	virtual void AddCustomError( const FString& UniqueId, const FText& Text ) override
+	{
+		CustomErrors.Add(UniqueId, Text);
+	}
+
+	virtual bool HasCustomError( const FString& UniqueId ) const override
+	{
+		return CustomErrors.Contains(UniqueId);
+	}
+
+	virtual FText GetCustomErrorText( const FString& UniqueId ) const override
+	{
+		const FText* TextPtr = CustomErrors.Find(UniqueId);
+		return TextPtr ? (*TextPtr) : FText::GetEmpty();
+	}
+
+	virtual TArray<FString> GetAllCustomErrors() const override
+	{
+		TArray<FString> Keys;
+		CustomErrors.GetKeys(Keys);
+		return MoveTemp(Keys);
+	}
+
+	virtual void AddCustomWarning( const FString& UniqueId, const FText& Text ) override
+	{
+		CustomWarnings.Add(UniqueId, Text);
+	}
+
+	virtual bool HasCustomWarning( const FString& UniqueId ) const override
+	{
+		return CustomWarnings.Contains(UniqueId);
+	}
+
+	virtual FText GetCustomWarningText( const FString& UniqueId ) const override
+	{
+		const FText* TextPtr = CustomWarnings.Find(UniqueId);
+		return TextPtr ? (*TextPtr) : FText::GetEmpty();
+	}
+
+	virtual TArray<FString> GetAllCustomWarnings() const override
+	{
+		TArray<FString> Keys;
+		CustomWarnings.GetKeys(Keys);
+		return MoveTemp(Keys);
+	}
+
+	virtual void RefreshCustomWarningsAndErrors() override
+	{
+		CustomWarnings.Reset();
+		CustomErrors.Reset();
+		CustomValidationDelegate.Broadcast();
+	}
+
+
+
 	virtual FString GetInvalidPlatform() const override
 	{
 		return InvalidPlatform;
@@ -802,6 +862,11 @@ public:
 		return bBuild;
 	}
 
+	virtual bool IsFastIterate() const override
+	{
+		return bFastIterate;
+	}
+	
 	virtual bool IsBuildingUAT() const override
 	{
 		return BuildUAT;
@@ -913,7 +978,7 @@ public:
 
 	virtual bool IsValidForLaunch( ) override
 	{
-		return (ValidationErrors.Num() == 0);
+		return (ValidationErrors.Num() == 0 && CustomErrors.Num() == 0);
 	}
 
 	virtual void RemoveCookedCulture( const FString& CultureName ) override
@@ -1155,6 +1220,31 @@ public:
 			IncrementalCookMode = CookIncremental ? ELauncherProfileIncrementalCookMode::ModifiedOnly : ELauncherProfileIncrementalCookMode::None;
 		}
 
+		if (Version >= LAUNCHERSERVICES_AUTOMATEDTESTS)
+		{
+			// serialize automated tests
+			if (Archive.IsLoading())
+			{
+				AutomatedTests.Reset();
+			}
+			int NumAutomatedTests = AutomatedTests.Num();
+			Archive << NumAutomatedTests;
+			for( int32 TestIndex = 0; TestIndex < NumAutomatedTests; TestIndex++)
+			{
+				if (Archive.IsLoading())
+				{
+					AutomatedTests.Add(MakeShared<FLauncherProfileAutomatedTest>(Archive));
+				}
+				else
+				{
+					AutomatedTests[TestIndex]->Serialize(Archive);
+				}
+			}
+
+			Archive << AutomatedTestBuildPath;
+			Archive << bWantAutomatedTestBuild;
+		}
+
 		DefaultLaunchRole->Serialize(Archive);
 
 		// serialize launch roles
@@ -1309,6 +1399,7 @@ public:
 		Writer.WriteValue("CustomStringProperties", CustomStringProperties);
 		Writer.WriteValue("CustomBoolProperties", CustomBoolProperties);
 		Writer.WriteValue("IncrementalCookMode", IncrementalCookMode);
+		Writer.WriteValue("FastIterate", bFastIterate);
 
 		// serialize the default launch role
 		DefaultLaunchRole->Save(Writer, TEXT("DefaultRole"));
@@ -1323,6 +1414,17 @@ public:
 			}
 			Writer.WriteArrayEnd();
 		}
+
+		// serialize the automated tests
+		Writer.WriteArrayStart("AutomatedTests");
+		for ( ILauncherProfileAutomatedTestRef AutomatedTest : AutomatedTests)
+		{
+			AutomatedTest->Save(Writer);
+		}
+		Writer.WriteArrayEnd();
+		Writer.WriteValue("AutomatedTestBuildPath", AutomatedTestBuildPath);
+		Writer.WriteValue("WantAutomatedTestBuild", bWantAutomatedTestBuild);
+
 
 		// write out the UAT project params
 		SaveUATParams(Writer);
@@ -2077,6 +2179,25 @@ public:
 			IncrementalCookMode = CookIncremental ? ELauncherProfileIncrementalCookMode::ModifiedOnly : ELauncherProfileIncrementalCookMode::None;
 		}
 
+		if (Version >= LAUNCHERSERVICES_AUTOMATEDTESTS)
+		{
+			AutomatedTests.Reset();
+			const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
+			if (Object.TryGetArrayField(TEXT("AutomatedTests"), Values))
+			{
+				for (TSharedPtr<FJsonValue> Value : *Values)
+				{
+					AutomatedTests.Add(MakeShared<FLauncherProfileAutomatedTest>(*Value->AsObject().Get()));
+				}
+			}
+			AutomatedTestBuildPath = Object.GetStringField(TEXT("AutomatedTestBuildPath"));
+			bWantAutomatedTestBuild = Object.GetBoolField(TEXT("WantAutomatedTestBuild"));
+		}
+
+		if (Version >= LAUNCHERSERVICES_FASTITERATE)
+		{
+			bFastIterate = Object.GetBoolField(TEXT("FastIterate"));
+		}
 
 		// load the default launch role
 		TSharedPtr<FJsonObject> Role = Object.GetObjectField(TEXT("DefaultRole"));
@@ -2153,6 +2274,7 @@ public:
 
 		// default build settings
 		BuildMode = ELauncherProfileBuildModes::Auto;
+		bFastIterate = false;
 		BuildUAT = !FApp::GetEngineIsPromotedBuild() && !FApp::IsEngineInstalled();
 		BuildTargetSpecified = false;
 
@@ -2231,6 +2353,10 @@ public:
 		bIsDeviceASimulator = false;
 		bMakeBinaryConfig = false;
 
+		AutomatedTests.Reset();
+		AutomatedTestBuildPath.Reset();
+		bWantAutomatedTestBuild = false;
+
 		RefreshValidBuildTargets();
 		Validate();
 	}
@@ -2245,6 +2371,11 @@ public:
 		}
 	}
 
+	virtual void SetFastIterate(bool Enable) override
+	{
+		bFastIterate = Enable;
+	}
+	
 	virtual void SetBuildUAT(bool Build) override
 	{
 		if (BuildUAT != Build)
@@ -2718,6 +2849,11 @@ public:
 		return BuildTargetOptionsChangedDelegate;
 	}
 
+	virtual FOnProfileCustomValidation& OnCustomValidation() override
+	{
+		return CustomValidationDelegate;
+	}
+
 	virtual void SetEditorExe( const FString& InEditorExe ) override
 	{
 		EditorExe = InEditorExe;
@@ -2756,6 +2892,8 @@ public:
 	{
 		return bUseZenStore;
 	}
+
+	virtual int32 GetZenSnapshot() override;
 
 	virtual void SetImportingZenSnapshot( bool Import ) override
 	{
@@ -2892,6 +3030,59 @@ public:
 		return CustomBoolProperties;
 	}
 
+	virtual const TArray<ILauncherProfileAutomatedTestRef>& GetAutomatedTests() const override
+	{
+		return AutomatedTests;
+	}
+
+	virtual ILauncherProfileAutomatedTestPtr GetAutomatedTest( const TCHAR* InternalName ) const override
+	{
+		const ILauncherProfileAutomatedTestRef* TestPtr = AutomatedTests.FindByPredicate([InternalName]( const ILauncherProfileAutomatedTestRef& Test )
+		{
+			return FCString::Stricmp( InternalName, Test->GetInternalName()) == 0;
+		});
+
+		return TestPtr ? TestPtr->ToSharedPtr() : nullptr;
+	}
+
+	virtual ILauncherProfileAutomatedTestRef FindOrAddAutomatedTest( const TCHAR* InternalName ) override
+	{
+		ILauncherProfileAutomatedTestPtr AutomatedTest = GetAutomatedTest(InternalName);
+		if (AutomatedTest == nullptr)
+		{
+			AutomatedTest = MakeShared<FLauncherProfileAutomatedTest>(InternalName);
+			AutomatedTests.Add(AutomatedTest.ToSharedRef());
+		}
+
+		return AutomatedTest.ToSharedRef();
+	}
+
+	virtual void RemoveAutomatedTest( const TCHAR* InternalName ) override
+	{
+		ILauncherProfileAutomatedTestPtr AutomatedTest = GetAutomatedTest(InternalName);
+		if (AutomatedTest != nullptr)
+		{
+			AutomatedTests.Remove(AutomatedTest.ToSharedRef());
+		}
+	}
+
+	virtual void SetAutomatedTestBuildPath( const FString& InAutomatedTestBuildPath )
+	{
+		AutomatedTestBuildPath = InAutomatedTestBuildPath;
+	}
+	virtual const FString& GetAutomatedTestBuildPath() const
+	{
+		return AutomatedTestBuildPath;
+	}
+
+	virtual void SetIsUsingAutomatedTestBuild( bool bInWantAutomatedTestBuild ) override
+	{
+		bWantAutomatedTestBuild = bInWantAutomatedTestBuild;
+	}
+	virtual bool IsUsingAutomatedTestBuild() const override
+	{
+		return bWantAutomatedTestBuild;
+	}
 
 	//~ End ILauncherProfile Interface
 
@@ -2938,8 +3129,8 @@ protected:
 			ValidationErrors.Add(ELauncherProfileValidationErrors::DeployedDeviceGroupRequired);
 		}
 
-		// Deploy: deployment by copying to devices requires cooking by the book
-		if ((DeploymentMode == ELauncherProfileDeploymentModes::CopyToDevice) && ((CookMode != ELauncherProfileCookModes::ByTheBook)&&(CookMode!=ELauncherProfileCookModes::ByTheBookInEditor)) && !IsUsingZenPakStreaming())
+		// Deploy: deployment by copying to devices requires cooking by the book unless the data is available from zen
+		if ((DeploymentMode == ELauncherProfileDeploymentModes::CopyToDevice) && ((CookMode != ELauncherProfileCookModes::ByTheBook)&&(CookMode!=ELauncherProfileCookModes::ByTheBookInEditor)) && !IsUsingZenPakStreaming() && !IsImportingZenSnapshot())
 		{
 			ValidationErrors.Add(ELauncherProfileValidationErrors::CopyToDeviceRequiresCookByTheBook);
 		}
@@ -3066,6 +3257,8 @@ protected:
 		ValidateBuildTarget();
 		ValidatePlatformSDKs();
 		ValidateDeviceStatus();
+
+		RefreshCustomWarningsAndErrors();
 	}
 	
 	void ValidatePlatformSDKs(void)
@@ -3288,6 +3481,8 @@ protected:
 	}
 
 private:
+	void QueryZenSnapshotsForProject();
+	TSharedPtr<UE::Zen::Build::FBuildListRetriever> GetBuildListRetriever();
 
 	//  Holds a reference to the launcher profile manager.
 	ILauncherProfileManagerRef LauncherProfileManager;
@@ -3314,6 +3509,9 @@ private:
 	// Holds the build mode
 	TEnumAsByte<ELauncherProfileBuildModes::Type> BuildMode;
 
+	// Holds a flag indicating whether fast iteration is enabled 
+	bool bFastIterate;
+	
 	// Holds a flag indicating whether UAT should be built
 	bool BuildUAT;
 
@@ -3476,6 +3674,10 @@ private:
 	TArray<ELauncherProfileValidationErrors::Type> ValidationErrors;
 	FString InvalidPlatform;
 
+	// Holds the collection of custom errors & warnings.
+	TMap<FString,FText> CustomErrors;
+	TMap<FString,FText> CustomWarnings;
+
     // Holds the time out time for the cook on the fly server
     uint32 Timeout;
 
@@ -3521,6 +3723,11 @@ private:
 	TMap<FString,FString> CustomStringProperties;
 	TMap<FString, bool>   CustomBoolProperties;
 
+	// Automated tests
+	TArray<ILauncherProfileAutomatedTestRef> AutomatedTests;
+	FString AutomatedTestBuildPath;
+	bool bWantAutomatedTestBuild;
+
 private:
 
 	// cook in the editor callbacks (not valid for any other cook mode)
@@ -3536,6 +3743,16 @@ private:
 	// Holds a delegate to be invoked when the project build target options have changed
 	FOnProfileBuildTargetOptionsChanged BuildTargetOptionsChangedDelegate;
 
+	// Holds a delegate to be invoked when the profile is validated to gather custom warnings and errors
+	FOnProfileCustomValidation CustomValidationDelegate;
+
 	// Cached build target options (not serialized)
 	TArray<FString> ExplictBuildTargetNames;
+
+	// Utility class instance used to query build list
+	static TSharedPtr<UE::Zen::Build::FBuildListRetriever> BuildListRetriever;
+
+	// Cache all builds for projects and platforms, shared between profiles
+	typedef TMap<FString, int32> FPlatformToBuildsMap;
+	static TMap<FString, FPlatformToBuildsMap> PerProjectBuilds;
 };

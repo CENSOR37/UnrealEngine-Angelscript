@@ -1,9 +1,124 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Misc/Char.h"
+#include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 
 namespace UE::Editor::DataStorage
 {
+	//
+	// FixedSizeOnly Sort
+	//
+
+	template<typename ColumnType>
+	int32 TColumnSorterInterface<FColumnSorterInterface::ESortType::FixedSize64, ColumnType > ::Compare(
+		const ICoreProvider& Storage, RowHandle Left, RowHandle Right) const
+	{
+		return 0;
+	}
+
+	template<typename ColumnType>
+	FPrefixInfo TColumnSorterInterface<FColumnSorterInterface::ESortType::FixedSize64, ColumnType>::CalculatePrefix(
+		const ICoreProvider& Storage, RowHandle Row, uint32 ByteIndex) const
+	{
+		const ColumnType* Column = Storage.GetColumn<ColumnType>(Row);
+		return Column ? CalculatePrefix(*Column, ByteIndex) : FPrefixInfo{};
+	}
+
+	template<typename ColumnType>
+	FColumnSorterInterface::ESortType TColumnSorterInterface<FColumnSorterInterface::ESortType::FixedSize64, ColumnType>::GetSortType() const
+	{
+		return FColumnSorterInterface::ESortType::FixedSize64;
+	}
+
+
+
+	//
+	// FixedSizeOnly Sort
+	//
+
+	template<typename ColumnType>
+	int32 TColumnSorterInterface<FColumnSorterInterface::ESortType::FixedSizeOnly, ColumnType > ::Compare(
+		const ICoreProvider& Storage, RowHandle Left, RowHandle Right) const
+	{
+		return 0;
+	}
+
+	template<typename ColumnType>
+	FPrefixInfo TColumnSorterInterface<FColumnSorterInterface::ESortType::FixedSizeOnly, ColumnType>::CalculatePrefix(
+		const ICoreProvider& Storage, RowHandle Row, uint32 ByteIndex) const
+	{
+		const ColumnType* Column = Storage.GetColumn<ColumnType>(Row);
+		return Column ? CalculatePrefix(*Column, ByteIndex) : FPrefixInfo{};
+	}
+
+	template<typename ColumnType>
+	FColumnSorterInterface::ESortType TColumnSorterInterface<FColumnSorterInterface::ESortType::FixedSizeOnly, ColumnType>::GetSortType() const
+	{
+		return FColumnSorterInterface::ESortType::FixedSizeOnly;
+	}
+
+	
+	
+	//
+	// Comparative Sort
+	//
+
+	template<typename ColumnType>
+	int32 TColumnSorterInterface<FColumnSorterInterface::ESortType::ComparativeSort, ColumnType > ::Compare(
+		const ICoreProvider& Storage, RowHandle Left, RowHandle Right) const
+	{
+		const ColumnType* LeftColumn = Storage.GetColumn<ColumnType>(Left);
+		const ColumnType* RigthColumn = Storage.GetColumn<ColumnType>(Right);
+
+		return (LeftColumn && RigthColumn)
+			? Compare(*LeftColumn, *RigthColumn)
+			: ((LeftColumn == nullptr) - (RigthColumn == nullptr));
+	}
+
+	template<typename ColumnType>
+	FPrefixInfo TColumnSorterInterface<FColumnSorterInterface::ESortType::ComparativeSort, ColumnType>::CalculatePrefix(
+		const ICoreProvider& Storage, RowHandle Row, uint32 ByteIndex) const
+	{
+		return FPrefixInfo{};
+	}
+
+	template<typename ColumnType>
+	FColumnSorterInterface::ESortType TColumnSorterInterface<FColumnSorterInterface::ESortType::ComparativeSort, ColumnType>::GetSortType() const
+	{
+		return FColumnSorterInterface::ESortType::ComparativeSort;
+	}
+
+
+	//
+	// Hybrid Sort
+	//
+	
+	template<typename ColumnType>
+	int32 TColumnSorterInterface<FColumnSorterInterface::ESortType::HybridSort, ColumnType>::Compare(
+		const ICoreProvider& Storage, RowHandle Left, RowHandle Right) const
+	{
+		const ColumnType* LeftColumn = Storage.GetColumn<ColumnType>(Left);
+		const ColumnType* RigthColumn = Storage.GetColumn<ColumnType>(Right);
+
+		return (LeftColumn && RigthColumn)
+			? Compare(*LeftColumn, *RigthColumn)
+			: ((LeftColumn == nullptr) - (RigthColumn == nullptr));
+	}
+
+	template<typename ColumnType>
+	FPrefixInfo TColumnSorterInterface<FColumnSorterInterface::ESortType::HybridSort, ColumnType>::CalculatePrefix(
+		const ICoreProvider& Storage, RowHandle Row, uint32 ByteIndex) const
+	{
+		const ColumnType* Column = Storage.GetColumn<ColumnType>(Row);
+		return Column ? CalculatePrefix(*Column, ByteIndex) : FPrefixInfo{};
+	}
+
+	template<typename ColumnType>
+	FColumnSorterInterface::ESortType TColumnSorterInterface<FColumnSorterInterface::ESortType::HybridSort, ColumnType>::GetSortType() const
+	{
+		return FColumnSorterInterface::ESortType::HybridSort;
+	}
+
 	namespace Private
 	{
 		template<typename T>
@@ -60,11 +175,11 @@ namespace UE::Editor::DataStorage
 		}
 
 		template<typename ValueType>
-		void CalculatePrefix(FSortPrefixResult& Result, int32 CurrentIndex, int32 ByteIndex, const ValueType& Value)
+		void CalculatePrefix(FPrefixInfo& Result, int32 CurrentIndex, int32 ByteIndex, const ValueType& Value)
 		{
 			if constexpr (TSortTypeInfo<ValueType>::bIsSupportedType)
 			{
-				constexpr int32 ResultSize = sizeof(FSortPrefixResult::Prefix);
+				constexpr int32 ResultSize = sizeof(FPrefixInfo::Prefix);
 				int32 Size = static_cast<int32>(TSortTypeInfo<ValueType>::GetByteSize(Value));
 
 				if constexpr (TSortTypeInfo<ValueType>::bIsFixedSize)
@@ -73,7 +188,7 @@ namespace UE::Editor::DataStorage
 					if (Position < ResultSize)
 					{
 						Result.Prefix |= TSortTypeInfo<ValueType>::CalculatePrefix(CurrentIndex, ByteIndex, Value).Prefix;
-						Result.bHasRemainingBytes = (Position + Size) > sizeof(FSortPrefixResult::Prefix);
+						Result.bHasRemainingBytes = (Position + Size) > sizeof(FPrefixInfo::Prefix);
 					}
 				}
 				else
@@ -83,7 +198,7 @@ namespace UE::Editor::DataStorage
 					int32 Index = CurrentIndex - ByteIndex;
 					if (ResultSize - (Index & (ResultSize - 1)) >= static_cast<int32>(ElementSize))
 					{
-						FSortPrefixResult Intermediate =
+						FPrefixInfo Intermediate =
 							TSortTypeInfo<ValueType>::CalculatePrefix(CurrentIndex, ByteIndex, Value);
 						Result.Prefix |= Intermediate.Prefix;
 						Result.bHasRemainingBytes = Intermediate.bHasRemainingBytes;
@@ -93,12 +208,12 @@ namespace UE::Editor::DataStorage
 		}
 
 		template<typename ValueType, typename... ValueTypes>
-		void CalculatePrefix(FSortPrefixResult& Result, int32 CurrentIndex, int32 ByteIndex,
+		void CalculatePrefix(FPrefixInfo& Result, int32 CurrentIndex, int32 ByteIndex,
 			const ValueType& Value, ValueTypes&&... Values)
 		{
 			if constexpr (TSortTypeInfo<ValueType>::bIsSupportedType)
 			{
-				constexpr int32 ResultSize = sizeof(FSortPrefixResult::Prefix);
+				constexpr int32 ResultSize = sizeof(FPrefixInfo::Prefix);
 				int32 Size = static_cast<int32>(TSortTypeInfo<ValueType>::GetByteSize(Value));
 				// Skip over bytes that fall out of the requested range.
 				if (CurrentIndex + Size <= ByteIndex)
@@ -164,7 +279,7 @@ namespace UE::Editor::DataStorage
 	}
 
 	template<SortBy By>
-	FSortPrefixResult TSortNameView<By>::CalculatePrefix(int32 CurrentIndex, int32 ByteIndex) const
+	FPrefixInfo TSortNameView<By>::CalculatePrefix(int32 CurrentIndex, int32 ByteIndex) const
 	{
 		CacheCompareType();
 		if constexpr (bIsById)
@@ -178,26 +293,59 @@ namespace UE::Editor::DataStorage
 			return TSortTypeInfo<SortStringView>::CalculatePrefix(CurrentIndex, ByteIndex, StringView(Cache));
 		}
 	}
+	
+	template<SortBy By>
+	int32 TSortNameView<By>::Compare(const FName& Lhs, const FName& Rhs) const
+	{
+		if constexpr (bIsById)
+		{
+			return View->CompareIndexes(Rhs);
+		}
+		else
+		{
+			auto Compare = [this](const FName& To)
+				{
+					if constexpr (EnumHasAllFlags(By::Flags, ESortByNameFlags::RemoveLeadingSlash))
+					{
+						CacheCompareType();
+						FString ToString = To.ToString();
+						ToString.RemoveFromStart(TEXT("/"));
+						return Cache.Compare(ToString, ESearchCase::IgnoreCase);
+					}
+					else
+					{
+						return View->Compare(To);
+					}
+				};
+
+			if constexpr (EnumHasAllFlags(By::Flags, ESortByNameFlags::WithNone))
+			{
+				return Compare(Rhs);
+			}
+			else
+			{
+				bool LeftIsAssigned = !View->IsNone();
+				bool RightIsAssigned = !Rhs.IsNone();
+				return (LeftIsAssigned && RightIsAssigned)
+					? Compare(Rhs)
+					// Note that this is in reversed order then elsewhere because in this case the empty value should be at the top, not the bottom.
+					: static_cast<int32>(LeftIsAssigned) - static_cast<int32>(RightIsAssigned);
+			}
+		}
+	}
+
+	template<SortBy By>
+	int32 TSortNameView<By>::Compare(const FName& Rhs) const
+	{
+		return View ? Compare(*View, Rhs) : 1;
+	}
 
 	template<SortBy By>
 	int32 TSortNameView<By>::Compare(const TSortNameView& Rhs) const
 	{
-		if (View && Rhs.View)
-		{
-			if constexpr (bIsById)
-			{
-				return View->CompareIndexes(*Rhs.View);
-			}
-			else
-			{
-				return View->Compare(*Rhs.View);
-			}
-		}
-		else
-		{
-			int32 ViewIsNull = View == nullptr ? 1 : -1;
-			return View == Rhs.View ? 0 : ViewIsNull;
-		}
+		return (View && Rhs.View)
+			? Compare(*View, *Rhs.View)
+			: static_cast<int32>(View == nullptr) - static_cast<int32>(Rhs.View == nullptr);
 	}
 
 	template<SortBy By>
@@ -247,8 +395,25 @@ namespace UE::Editor::DataStorage
 			}
 			else
 			{
-				Cache = View->ToString();
+				Cache.Reset();
+				if constexpr (EnumHasAllFlags(By::Flags, ESortByNameFlags::WithNone))
+				{
+					View->ToString(Cache);
+				}
+				else
+				{
+					if (!View->IsNone())
+					{
+						View->ToString(Cache);
+					}
+				}
+
+				if constexpr (EnumHasAllFlags(By::Flags, ESortByNameFlags::RemoveLeadingSlash))
+				{
+					Cache.RemoveFromStart(TEXT("/"));
+				}
 			}
+			bIsCached = true;
 		}
 	}
 
@@ -269,7 +434,7 @@ namespace UE::Editor::DataStorage
 	}
 
 	template<SortCase Casing, typename T>
-	constexpr FSortPrefixResult TSortTypeInfo<TSortStringView<Casing, T>>::CalculatePrefix(
+	constexpr FPrefixInfo TSortTypeInfo<TSortStringView<Casing, T>>::CalculatePrefix(
 		int32 CurrentIndex, int32 ByteIndex, TSortStringView<Casing, T> Value)
 	{
 		constexpr bool bIsCaseSensitive = TSortStringView<Casing, T>::bIsCaseSensitive;
@@ -326,7 +491,7 @@ namespace UE::Editor::DataStorage
 			bHasRemainingCharacters = StringIndex + Min < Value.View.Len();
 		}
 
-		return FSortPrefixResult
+		return FPrefixInfo
 		{
 			.Prefix = Result,
 			.bHasRemainingBytes = bHasRemainingCharacters
@@ -334,9 +499,9 @@ namespace UE::Editor::DataStorage
 	}
 
 	template<typename... ValueTypes>
-	FSortPrefixResult CreateSortPrefix(uint32 ByteIndex, ValueTypes&&... Values)
+	FPrefixInfo CreateSortPrefix(uint32 ByteIndex, ValueTypes&&... Values)
 	{
-		FSortPrefixResult Result
+		FPrefixInfo Result
 		{
 			.Prefix = 0,
 			.bHasRemainingBytes = true

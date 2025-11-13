@@ -31,13 +31,13 @@ namespace UE::Insights
 	class SAsyncOperationStatus;
 }
 
-class FTimingGraphTrack;
-
 namespace UE::Insights::TimingProfiler
 {
 
 class SFrameTrack;
+class FTimingGraphTrack;
 class STimingView;
+
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /**
@@ -64,6 +64,8 @@ public:
 	void Reset();
 
 	void SetTree(const TraceServices::FTimingProfilerButterflyNode& Root);
+
+	TArray<FTimerNodePtr>& GetTreeNodes() { return TreeNodes; };
 
 	FTimerNodePtr GetTimerNode(uint32 TimerId) const;
 
@@ -97,6 +99,12 @@ private:
 	void ContextMenu_OpenSource_Execute() const;
 
 	void OpenSourceFileInIDE(FTimerNodePtr InNode) const;
+
+	//////////////////////////////////////////////////
+	// Generate and Edit Timer Colors
+
+	bool ContextMenu_GenerateNewColor_CanExecute() const;
+	void ContextMenu_GenerateNewColor_Execute() const;
 
 	//////////////////////////////////////////////////
 	// Plot (Graph Series)

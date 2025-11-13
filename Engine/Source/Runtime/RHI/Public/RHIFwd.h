@@ -62,7 +62,6 @@ class FRHIGeometryShader;
 class FRHIGPUFence;
 class FRHIGraphicsPipelineState;
 class FRHIMeshShader;
-class FRHIPipelineBinaryLibrary;
 class FRHIPixelShader;
 class FRHIRasterizerState;
 class FRHIRayTracingGeometry;
@@ -83,7 +82,9 @@ class FRHIShaderBundle;
 class FRHIStagingBuffer;
 class FRHITexture;
 class FRHITextureReference;
+#if !defined(RHI_NEW_GPU_PROFILER) || (RHI_NEW_GPU_PROFILER == 0)
 class FRHITimestampCalibrationQuery;
+#endif
 class FRHIUniformBuffer;
 class FRHIUnorderedAccessView;
 class FRHIVertexDeclaration;
@@ -120,7 +121,6 @@ using FShaderBindingTableRHIRef        = TRefCountPtr<FRHIShaderBindingTable>;
 using FRenderQueryPoolRHIRef           = TRefCountPtr<FRHIRenderQueryPool>;
 using FRenderQueryRHIRef               = TRefCountPtr<FRHIRenderQuery>;
 using FRHIResourceCollectionRef        = TRefCountPtr<FRHIResourceCollection>;
-using FRHIPipelineBinaryLibraryRef     = TRefCountPtr<FRHIPipelineBinaryLibrary>;
 using FRHIShaderLibraryRef             = TRefCountPtr<FRHIShaderLibrary>;
 using FRHIShaderResourceViewRef        = TRefCountPtr<FRHIShaderResourceView>;
 using FSamplerStateRHIRef              = TRefCountPtr<FRHISamplerState>;
@@ -129,7 +129,9 @@ using FShaderBundleRHIRef              = TRefCountPtr<FRHIShaderBundle>;
 using FStagingBufferRHIRef             = TRefCountPtr<FRHIStagingBuffer>;
 using FTextureReferenceRHIRef          = TRefCountPtr<FRHITextureReference>;
 using FTextureRHIRef                   = TRefCountPtr<FRHITexture>;
+#if !defined(RHI_NEW_GPU_PROFILER) || (RHI_NEW_GPU_PROFILER == 0)
 using FTimestampCalibrationQueryRHIRef = TRefCountPtr<FRHITimestampCalibrationQuery>;
+#endif
 using FUniformBufferLayoutRHIRef       = TRefCountPtr<const FRHIUniformBufferLayout>;
 using FUniformBufferRHIRef             = TRefCountPtr<FRHIUniformBuffer>;
 using FUnorderedAccessViewRHIRef       = TRefCountPtr<FRHIUnorderedAccessView>;
@@ -139,13 +141,3 @@ using FViewportRHIRef                  = TRefCountPtr<FRHIViewport>;
 using FWorkGraphPipelineStateRHIRef    = TRefCountPtr<FRHIWorkGraphPipelineState>;
 using FStreamSourceSlotRHIRef          = TRefCountPtr<FRHIStreamSourceSlot>;
 using FWorkGraphShaderRHIRef           = TRefCountPtr<FRHIWorkGraphShader>;
-
-// Deprecated typenames
-using FRHITexture2D         UE_DEPRECATED(5.5, "The separate RHI texture types were unified in UE 5.1. FRHITexture2D is now deprecated. Use FRHITexture instead."           ) = FRHITexture;
-using FRHITexture2DArray    UE_DEPRECATED(5.5, "The separate RHI texture types were unified in UE 5.1. FRHITexture2DArray is now deprecated. Use FRHITexture instead."      ) = FRHITexture;
-using FRHITexture3D         UE_DEPRECATED(5.5, "The separate RHI texture types were unified in UE 5.1. FRHITexture3D is now deprecated. Use FRHITexture instead."           ) = FRHITexture;
-using FRHITextureCube       UE_DEPRECATED(5.5, "The separate RHI texture types were unified in UE 5.1. FRHITextureCube is now deprecated. Use FRHITexture instead."         ) = FRHITexture;
-using FTexture2DRHIRef      UE_DEPRECATED(5.5, "The separate RHI texture types were unified in UE 5.1. FTexture2DRHIRef is now deprecated. Use FTextureRHIRef instead."     ) = FTextureRHIRef;
-using FTexture2DArrayRHIRef UE_DEPRECATED(5.5, "The separate RHI texture types were unified in UE 5.1. FTexture2DArrayRHIRef is now deprecated. Use FTextureRHIRef instead.") = FTextureRHIRef;
-using FTexture3DRHIRef      UE_DEPRECATED(5.5, "The separate RHI texture types were unified in UE 5.1. FTexture3DRHIRef is now deprecated. Use FTextureRHIRef instead."     ) = FTextureRHIRef;
-using FTextureCubeRHIRef    UE_DEPRECATED(5.5, "The separate RHI texture types were unified in UE 5.1. FTextureCubeRHIRef is now deprecated. Use FTextureRHIRef instead."   ) = FTextureRHIRef;

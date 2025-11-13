@@ -19,62 +19,87 @@
 #include "WorldPartition/WorldPartitionRuntimeCell.h"
 #include "MassEntityUtils.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MassRepresentationSubsystem)
+
 
 FStaticMeshInstanceVisualizationDescHandle UMassRepresentationSubsystem::FindOrAddStaticMeshDesc(const FStaticMeshInstanceVisualizationDesc& Desc)
 {
-	check(VisualizationComponent);
-	return VisualizationComponent->FindOrAddVisualDesc(Desc);
+	if (LIKELY(VisualizationComponent))
+	{
+		return VisualizationComponent->FindOrAddVisualDesc(Desc);
+	}
+
+	return FStaticMeshInstanceVisualizationDescHandle();
 }
 
 FStaticMeshInstanceVisualizationDescHandle UMassRepresentationSubsystem::AddVisualDescWithISMComponent(const FStaticMeshInstanceVisualizationDesc& Desc, UInstancedStaticMeshComponent& ISMComponent)
 {
-	check(VisualizationComponent);
-	return VisualizationComponent->AddVisualDescWithISMComponent(Desc, ISMComponent);
+	if (LIKELY(VisualizationComponent))
+	{
+		return VisualizationComponent->AddVisualDescWithISMComponent(Desc, ISMComponent);
+	}
+
+	return FStaticMeshInstanceVisualizationDescHandle();
 }
 
 FStaticMeshInstanceVisualizationDescHandle UMassRepresentationSubsystem::AddVisualDescWithISMComponents(const FStaticMeshInstanceVisualizationDesc& Desc, TArrayView<TObjectPtr<UInstancedStaticMeshComponent>> ISMComponents)
 {
-	check(VisualizationComponent);
-	return VisualizationComponent->AddVisualDescWithISMComponents(Desc, ISMComponents);
+	if (LIKELY(VisualizationComponent))
+	{
+		return VisualizationComponent->AddVisualDescWithISMComponents(Desc, ISMComponents);
+	}
+
+	return FStaticMeshInstanceVisualizationDescHandle();
 }
 
 const FMassISMCSharedData* UMassRepresentationSubsystem::GetISMCSharedDataForDescriptionIndex(const int32 DescriptionIndex) const
 {
-	check(VisualizationComponent);
-	return VisualizationComponent->GetISMCSharedDataForDescriptionIndex(DescriptionIndex);
+	if (LIKELY(VisualizationComponent))
+	{
+		return VisualizationComponent->GetISMCSharedDataForDescriptionIndex(DescriptionIndex);
+	}
+
+	return nullptr;
 }
 
 const FMassISMCSharedData* UMassRepresentationSubsystem::GetISMCSharedDataForInstancedStaticMesh(const UInstancedStaticMeshComponent* ISMC) const
 {
-	check(VisualizationComponent);
-	return VisualizationComponent->GetISMCSharedDataForInstancedStaticMesh(ISMC);
-}
-
-void UMassRepresentationSubsystem::RemoveISMComponent(UInstancedStaticMeshComponent& ISMComponent)
-{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	check(VisualizationComponent);
-	return VisualizationComponent->RemoveISMComponent(ISMComponent);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	if (LIKELY(VisualizationComponent))
+	{
+		return VisualizationComponent->GetISMCSharedDataForInstancedStaticMesh(ISMC);
+	}
+	return nullptr;
 }
 
 void UMassRepresentationSubsystem::RemoveVisualDesc(const FStaticMeshInstanceVisualizationDescHandle VisualizationHandle)
 {
-	check(VisualizationComponent);
-	return VisualizationComponent->RemoveVisualDesc(VisualizationHandle);
+	if (LIKELY(VisualizationComponent))
+	{
+		VisualizationComponent->RemoveVisualDesc(VisualizationHandle);
+	}
 }
 
 FMassInstancedStaticMeshInfoArrayView UMassRepresentationSubsystem::GetMutableInstancedStaticMeshInfos()
 {
-	check(VisualizationComponent);
-	FMassInstancedStaticMeshInfoArrayView View = VisualizationComponent->GetMutableVisualInfos();
-	return MoveTemp(View);
+	if (LIKELY(VisualizationComponent))
+	{
+		FMassInstancedStaticMeshInfoArrayView View = VisualizationComponent->GetMutableVisualInfos();
+		return MoveTemp(View);
+	}
+
+	// This can happen if the visualizer actor is destroyed prematurely.
+	// It can also happen during world teardown if this is called after actors are destroyed.
+	// This is not hit during normal execution, but we still need a default return value.
+	FMassInstancedStaticMeshInfoArrayView EmptyView = MAKE_MASS_INSTANCED_STATIC_MESH_INFO_ARRAY_VIEW(MakeArrayView<FMassInstancedStaticMeshInfo>(nullptr, 0), InstancedStaticMeshInfosDetector);
+	return MoveTemp(EmptyView);
 }
 
 void UMassRepresentationSubsystem::DirtyStaticMeshInstances()
 {
-	check(VisualizationComponent);
-	return VisualizationComponent->DirtyVisuals();
+	if (LIKELY(VisualizationComponent))
+	{
+		return VisualizationComponent->DirtyVisuals();
+	}
 }
 
 int16 UMassRepresentationSubsystem::FindOrAddTemplateActor(const TSubclassOf<AActor>& ActorClass)
@@ -251,14 +276,18 @@ void UMassRepresentationSubsystem::ReleaseAllResources()
 	}
 
 	// Release all static meshes resources
-	VisualizationComponent->ClearAllVisualInstances();
+	if (LIKELY(VisualizationComponent))
+	{
+		VisualizationComponent->ClearAllVisualInstances();
+	}
 }
 
-bool UMassRepresentationSubsystem::ReleaseTemplateActorOrCancelSpawning(const FMassEntityHandle MassAgent, const int16 TemplateActorIndex, AActor* ActorToRelease, FMassActorSpawnRequestHandle& SpawnRequestHandle)
+bool UMassRepresentationSubsystem::ReleaseTemplateActorOrCancelSpawning(const FMassEntityHandle MassAgent, const int16 TemplateActorIndex, AActor* ActorToRelease
+	, FMassActorSpawnRequestHandle& SpawnRequestHandle, const bool bImmediate /*= false*/)
 {
 	// First try to cancel the spawning request, then try to release the actor
-	if( CancelSpawningInternal(TemplateActorIndex, SpawnRequestHandle) ||
-		ReleaseTemplateActorInternal(TemplateActorIndex, ActorToRelease, false))
+	if (CancelSpawningInternal(TemplateActorIndex, SpawnRequestHandle, bImmediate) 
+		|| ReleaseTemplateActorInternal(TemplateActorIndex, ActorToRelease, bImmediate))
 	{ 
 		const int32 RefCount = --(HandledMassAgents.FindChecked(MassAgent));
 		checkf(RefCount >= 0, TEXT("RefCount are expected to be greater than or equal to 0"));
@@ -322,7 +351,7 @@ bool UMassRepresentationSubsystem::ReleaseTemplateActorInternal(const int16 Temp
 	return true;
 }
 
-bool UMassRepresentationSubsystem::CancelSpawningInternal(const int16 TemplateActorIndex, FMassActorSpawnRequestHandle& SpawnRequestHandle)
+bool UMassRepresentationSubsystem::CancelSpawningInternal(const int16 TemplateActorIndex, FMassActorSpawnRequestHandle& SpawnRequestHandle, const bool bImmediateActorRelease)
 {
 	UE_MT_SCOPED_READ_ACCESS(TemplateActorsMTAccessDetector);
 	if (!TemplateActors.IsValidIndex(TemplateActorIndex))
@@ -332,13 +361,13 @@ bool UMassRepresentationSubsystem::CancelSpawningInternal(const int16 TemplateAc
 	}
 	const TSubclassOf<AActor> TemplateToRelease = TemplateActors[TemplateActorIndex].Actor;
 
-	check(ActorSpawnerSubsystem);
 	// Check if there is something to cancel
 	if (!SpawnRequestHandle.IsValid())
 	{
 		return false;
 	}
 
+	check(ActorSpawnerSubsystem);
 	const FMassActorSpawnRequest& SpawnRequest = ActorSpawnerSubsystem->GetMutableSpawnRequest<FMassActorSpawnRequest>(SpawnRequestHandle);
 	// Check if the spawning request matches the template actor
 	if (SpawnRequest.Template != TemplateToRelease)
@@ -349,7 +378,7 @@ bool UMassRepresentationSubsystem::CancelSpawningInternal(const int16 TemplateAc
 	if (SpawnRequest.SpawnStatus == ESpawnRequestStatus::Succeeded)
 	{
 		check(SpawnRequest.SpawnedActor);
-		ReleaseTemplateActorInternal(TemplateActorIndex, SpawnRequest.SpawnedActor, false);
+		ReleaseTemplateActorInternal(TemplateActorIndex, SpawnRequest.SpawnedActor, bImmediateActorRelease);
 	}
 
 	// Remove the spawn request
@@ -385,22 +414,8 @@ void UMassRepresentationSubsystem::Initialize(FSubsystemCollectionBase& Collecti
 		ActorSpawnerSubsystem = World->GetSubsystem<UMassActorSpawnerSubsystem>();
 		WorldPartitionSubsystem = World->GetSubsystem<UWorldPartitionSubsystem>();
 
-		if (Visualizer == nullptr)
+		if (SpawnVisualizer(World))
 		{
-			FActorSpawnParameters SpawnInfo;
-			SpawnInfo.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-			// The helper actor is only once per world so we can allow it to spawn during construction script.
-			SpawnInfo.bAllowDuringConstructionScript = true;
-			Visualizer = World->SpawnActor<AMassVisualizer>(SpawnInfo);
-			check(Visualizer);
-			VisualizationComponent = &Visualizer->GetVisualizationComponent();
-
-#if WITH_EDITOR
-			Visualizer->SetActorLabel(FString::Printf(TEXT("%sVisualizer"), *GetClass()->GetName()), /*bMarkDirty*/false);
-#endif
-
-			// bind to processing phase events only if VisualizationComponent gets set - the phase event
-			// handlers required that to be set, so no point in binding if it's not true
 			UMassSimulationSubsystem* SimSystem = World->GetSubsystem<UMassSimulationSubsystem>();
 			check(SimSystem);
 			SimSystem->GetOnProcessingPhaseStarted(EMassProcessingPhase::PrePhysics).AddUObject(this, &UMassRepresentationSubsystem::OnProcessingPhaseStarted, EMassProcessingPhase::PrePhysics);
@@ -438,11 +453,57 @@ void UMassRepresentationSubsystem::Deinitialize()
 	Super::Deinitialize();
 }
 
-void UMassRepresentationSubsystem::OnProcessingPhaseStarted(const float DeltaSeconds, const EMassProcessingPhase Phase) const
+void UMassRepresentationSubsystem::HandleVisualizerEndPlay(AActor* Actor, const EEndPlayReason::Type EndPlayReason)
 {
-	check(VisualizationComponent);
-	switch (Phase)
+	Visualizer = nullptr;
+	VisualizationComponent = nullptr;
+
+	if (UWorld* World = GetWorld())
 	{
+		// attempt to create a new visualizer in the case that the old one was destroyed prematurely
+		if (!SpawnVisualizer(World))
+		{
+			// visualizer could not be created, so try to unregister phase delegates
+			if (UMassSimulationSubsystem* SimSystem = World->GetSubsystem<UMassSimulationSubsystem>())
+			{
+				SimSystem->GetOnProcessingPhaseStarted(EMassProcessingPhase::PrePhysics).RemoveAll(this);
+				SimSystem->GetOnProcessingPhaseFinished(EMassProcessingPhase::PostPhysics).RemoveAll(this);
+			}
+		}
+	}
+}
+
+bool UMassRepresentationSubsystem::SpawnVisualizer(TNotNull<UWorld*> World)
+{
+	if (World->bIsTearingDown)
+	{
+		return false;
+	}
+
+	if (Visualizer == nullptr)
+	{
+		FActorSpawnParameters SpawnInfo;
+		SpawnInfo.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		// The helper actor is only once per world so we can allow it to spawn during construction script.
+		SpawnInfo.bAllowDuringConstructionScript = true;
+		Visualizer = World->SpawnActor<AMassVisualizer>(SpawnInfo);
+		check(Visualizer);
+		Visualizer->OnEndPlay.AddUniqueDynamic(this, &UMassRepresentationSubsystem::HandleVisualizerEndPlay);
+		VisualizationComponent = &Visualizer->GetVisualizationComponent();
+
+#if WITH_EDITOR
+		Visualizer->SetActorLabel(FString::Printf(TEXT("%sVisualizer"), *GetClass()->GetName()), /*bMarkDirty*/false);
+#endif
+	}
+	return true;
+}
+
+void UMassRepresentationSubsystem::OnProcessingPhaseStarted(const float /*DeltaSeconds*/, const EMassProcessingPhase Phase) const
+{
+	if (LIKELY(VisualizationComponent))
+	{
+		switch (Phase)
+		{
 		case EMassProcessingPhase::PrePhysics:
 			VisualizationComponent->BeginVisualChanges();
 			break;
@@ -452,6 +513,7 @@ void UMassRepresentationSubsystem::OnProcessingPhaseStarted(const float DeltaSec
 		default:
 			check(false); // Need to handle this case
 			break;
+		}
 	}
 }
 

@@ -27,7 +27,7 @@ namespace Verse
 //	disable packing on ARM64 is we use Ansi allocator as it might use MTE or HWASan which uses top byte of a pointer and this feature will discard that
 #	define UE_ENABLE_FUOBJECT_ITEM_PACKING 0
 #else
-#	define UE_ENABLE_FUOBJECT_ITEM_PACKING UE_PACK_FUOBJECT_ITEM
+#	define UE_ENABLE_FUOBJECT_ITEM_PACKING UE_PACK_FUOBJECT_ITEM && !UE_WITH_REMOTE_OBJECT_HANDLE
 #endif
 
 /**
@@ -51,6 +51,22 @@ struct FUObjectItem
 	friend class FUObjectArray;
 	friend class UE::GC::Private::FGCFlags;
 
+private:
+	// Stores EInternalObjectFlags (and higher 13 bits of the UObject pointer packed together if UE_PACK_FUOBJECT_ITEM is set to 1)
+	// These can only be changed via Set* and Clear* functions
+	// The Flags are now stored on high 32-bit so that we can use InterlockedInc/InterlockedDec directly for RefCount which is stored on the low 32-bit
+	// while preserving atomicity of the whole thing so RootFlags+RefCount can be evaluated in a lock-less way.
+	// If we want to add more Flags, we can reduce the size of RefCount to 24 bits to give us more bits for Flags but will require that we convert
+	// EInternalObjectFlags to a 64-bit.
+	union
+	{
+		int64 FlagsAndRefCount;
+#if !UE_WITH_REMOTE_OBJECT_HANDLE
+		// Dummy variable for natvis
+		uint8 RemoteId;
+#endif
+	};
+
 #if !UE_ENABLE_FUOBJECT_ITEM_PACKING
 public:
 	union
@@ -61,41 +77,35 @@ public:
 		uint32 ObjectPtrLow;	// this one is used as a dummy for natvis only an will be removed once packing will be enabled by default
 	};
 #else
-private:
 	union
 	{
-		// Stores lower 32 bits of UObject pointer shifted by 3 to the left as all our allocations are at leas 8 bytes aligned and lower 3 bits will always be 0
+		// Stores lower 32 bits of UObject pointer shifted by 3 to the left as all our allocations are at least 8 bytes aligned and lower 3 bits will always be 0
 		uint32 ObjectPtrLow = 0;
 		uint32 Object;	// this one is used as a dummy for natvis only an will be removed once packing will be enabled by default
 	};
 #endif
-
 private:
 	// Currently we assume UObjects are aligned by 8 bytes, that gives us 3 lower bits as zeros that we can discard.
 	// This will give us total 45 bits in a pointer that we pack into a int32 and the remaining 13 bits we pack with Flags
 	// EInternalObjectFlags_MinFlagBitIndex at the time of writing this is 14 and we have only 1 bit left in the EInternalObjectFlags for future use
 	// We can increase UObject alignment to 16 bytes to get one more bit and reduce the overall addressable virtual memory range to get more bits if necessary
 	constexpr static int32 UObjectAlignment = 8;
-	constexpr static int32 UObjectPtrTrailingZeroes = FMath::CountTrailingZerosConstExpr(UObjectAlignment);
+	constexpr static int32 UObjectPtrTrailingZeroes = FMath::CountTrailingZeros(UObjectAlignment);
 	static_assert(int(EInternalObjectFlags_MinFlagBitIndex) >= 48 - 32 - UObjectPtrTrailingZeroes, "We need at least 13 bits to pack higher bits of a UObject pointer into Flags");
 	constexpr static int32 FlagsMask = 0xFFFFFFFF << int(EInternalObjectFlags_MinFlagBitIndex);
 	constexpr static int32 PtrMask = ~FlagsMask;
 
-	// Stores EInternalObjectFlags (and higher 13 bits of the UObject pointer packed together if UE_PACK_FUOBJECT_ITEM is set to 1)
-	// These can only be changed via Set* and Clear* functions
-	int32 Flags;
-
 public:
-	// UObject Owner Cluster Index
-	int32 ClusterRootIndex;	
 	// Weak Object Pointer Serial number associated with the object
 	int32 SerialNumber;
-	// RefCount associated with the object preventing its destruction.
-	int32 RefCount;
+	// UObject Owner Cluster Index
+	int32 ClusterRootIndex;
 
 #if UE_WITH_REMOTE_OBJECT_HANDLE
+private:
 	// Globally unique id of this object
 	FRemoteObjectId RemoteId;
+public:
 #endif
 
 #if STATS || ENABLE_STATNAMEDEVENTS_UOBJECT
@@ -108,10 +118,9 @@ public:
 #endif // STATS || ENABLE_STATNAMEDEVENTS
 
 	FUObjectItem()
-		: Flags(0)
-		, ClusterRootIndex(0)
+		: FlagsAndRefCount(0)
 		, SerialNumber(0)
-		, RefCount(0)
+		, ClusterRootIndex(0)
 #if ENABLE_STATNAMEDEVENTS_UOBJECT
 		, StatIDStringStorage(nullptr)
 #endif
@@ -134,10 +143,10 @@ public:
 	FUObjectItem& operator=(FUObjectItem&&) = delete;
 	FUObjectItem& operator=(const FUObjectItem&) = delete;
 
-	FORCEINLINE class UObjectBase* GetObject() const
+	inline class UObjectBase* GetObject() const
 	{
 #if UE_ENABLE_FUOBJECT_ITEM_PACKING
-		const uintptr_t Obj = (uintptr_t(Flags & PtrMask) << (32 + UObjectPtrTrailingZeroes)) | (uintptr_t(ObjectPtrLow) << UObjectPtrTrailingZeroes);
+		const uintptr_t Obj = (uintptr_t((FlagsAndRefCount >> 32) & PtrMask) << (32 + UObjectPtrTrailingZeroes)) | (uintptr_t(ObjectPtrLow) << UObjectPtrTrailingZeroes);
 		return (class UObjectBase*)Obj;
 #else
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -146,11 +155,12 @@ public:
 #endif
 	}
 
-	FORCEINLINE void SetObject(class UObjectBase* InObject)
+	inline void SetObject(class UObjectBase* InObject)
 	{
 #if UE_ENABLE_FUOBJECT_ITEM_PACKING
 		const uint32 ObjectPtrHi = ((uintptr_t)InObject & 0xFFFF00000000ULL) >> (32 + UObjectPtrTrailingZeroes);
-		Flags |= ObjectPtrHi;
+		// This is not thread-safe, so SetObject should ever just be allowed at UObject creation time.
+		FlagsAndRefCount |= ((uint64)ObjectPtrHi) << 32;
 		ObjectPtrLow = ((uintptr_t)InObject >> UObjectPtrTrailingZeroes) & 0xFFFFFFFF;
 #else
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -159,47 +169,58 @@ public:
 #endif
 	}
 
-	FORCEINLINE void SetOwnerIndex(int32 OwnerIndex)
+	UE_FORCEINLINE_HINT void SetOwnerIndex(int32 OwnerIndex)
 	{
 		ClusterRootIndex = OwnerIndex;
 	}
 
-	FORCEINLINE int32 GetOwnerIndex() const
+	UE_FORCEINLINE_HINT int32 GetOwnerIndex() const
 	{
 		return ClusterRootIndex;
 	}
 
 	/** Encodes the cluster index in the ClusterRootIndex variable */
-	FORCEINLINE void SetClusterIndex(int32 ClusterIndex)
+	UE_FORCEINLINE_HINT void SetClusterIndex(int32 ClusterIndex)
 	{
 		ClusterRootIndex = -ClusterIndex - 1;
 	}
 
 	/** Decodes the cluster index from the ClusterRootIndex variable */
-	FORCEINLINE int32 GetClusterIndex() const
+	inline int32 GetClusterIndex() const
 	{
 		checkSlow(ClusterRootIndex < 0);
 		return -ClusterRootIndex - 1;
 	}
 
-	FORCEINLINE int32 GetSerialNumber() const
+	inline int32 GetSerialNumber() const
 	{
+		// AutoRTFM doesn't like atomics even when relaxed, so we need to differentiate the code here
+#if USING_INSTRUMENTATION || USING_THREAD_SANITISER
+		// Resolving an old WeakPtr can race with new object construction.
+		// Use a relaxed atomic here so that TSAN knows this is considered safe.
+		return FPlatformAtomics::AtomicRead_Relaxed(&SerialNumber);
+#else
 		return SerialNumber;
+#endif
 	}
 
 #if UE_WITH_REMOTE_OBJECT_HANDLE
-	FORCEINLINE FRemoteObjectId GetRemoteId() const
+	UE_FORCEINLINE_HINT void SetRemoteId(FRemoteObjectId Id)
+	{
+		RemoteId = Id.GetLocalized();
+	}
+	UE_FORCEINLINE_HINT FRemoteObjectId GetRemoteId() const
 	{
 		return RemoteId;
 	}
 #endif // UE_WITH_REMOTE_OBJECT_HANDLE
 
-	FORCEINLINE void SetFlags(EInternalObjectFlags FlagsToSet)
+	UE_FORCEINLINE_HINT void SetFlags(EInternalObjectFlags FlagsToSet)
 	{
 		ThisThreadAtomicallySetFlag(FlagsToSet);
 	}
 
-	FORCEINLINE EInternalObjectFlags GetFlags() const
+	inline EInternalObjectFlags GetFlags() const
 	{
 #if UE_ENABLE_FUOBJECT_ITEM_PACKING
 		return EInternalObjectFlags(GetFlagsInternal() & FlagsMask);
@@ -208,20 +229,9 @@ public:
 #endif
 	}
 
-	FORCEINLINE void ClearFlags(EInternalObjectFlags FlagsToClear)
+	UE_FORCEINLINE_HINT void ClearFlags(EInternalObjectFlags FlagsToClear)
 	{
 		ThisThreadAtomicallyClearedFlag(FlagsToClear);
-	}
-
-	/**
-	 * Uses atomics to clear the specified flag(s). GC internal version
-	 * @param FlagsToClear
-	 * @return True if this call cleared the flag, false if it has been cleared by another thread.
-	 */
-	UE_DEPRECATED(5.5, "ThisThreadAtomicallyClearedFlag_ForGC() can only be used by the garbage collector. Use ThisThreadAtomicallyClearedFlag instead.")
-	FORCEINLINE bool ThisThreadAtomicallyClearedFlag_ForGC(EInternalObjectFlags FlagToClear)
-	{
-		return AtomicallyClearFlag_ForGC(FlagToClear);
 	}
 
 	/**
@@ -229,36 +239,35 @@ public:
 	 * @param FlagsToClear
 	 * @return True if this call cleared the flag, false if it has been cleared by another thread.
 	 */
-	FORCEINLINE bool ThisThreadAtomicallyClearedFlag(EInternalObjectFlags FlagToClear)
+	inline bool ThisThreadAtomicallyClearedFlag(EInternalObjectFlags FlagToClear)
 	{
 		checkf((int32(FlagToClear) & ~int32(EInternalObjectFlags_AllFlags)) == 0, TEXT("%d is not a valid internal flag value"), int32(FlagToClear));
-		bool Result = false;
+		bool bIChangedIt = false;
+
 		UE_AUTORTFM_OPEN
 		{
 			FlagToClear &= ~EInternalObjectFlags_ReachabilityFlags; // reachability flags can only be cleared by GC through *_ForGC functions
-			FlagToClear &= ~EInternalObjectFlags::RefCounted; // refcounted flag is internal and must only be cleared internally by AddRef/ReleaseRef.
 			if (!!(FlagToClear & EInternalObjectFlags_RootFlags))
 			{
-				Result = ClearRootFlags(FlagToClear);
+				bIChangedIt = ClearRootFlags(FlagToClear);
 			}
 			else
 			{
-				Result = AtomicallyClearFlag_ForGC(FlagToClear);
+				bIChangedIt = AtomicallyClearFlag_ForGC(FlagToClear);
 			}
 		};
 
-		return Result;
-	}
+		if (bIChangedIt)
+		{
+			// If we abort we undo clearing the flags we just set because `bIChangedIt` being true tells us that we were the ones who cleared the flag.
+			// #jira SOL-8462: this could potentially undo flag changes made on a separate thread if an abort occurs.
+			UE_AUTORTFM_ONABORT(this, FlagToClear)
+			{
+				ThisThreadAtomicallySetFlag(FlagToClear);
+			};
+		}
 
-	/**
-	 * Uses atomics to set the specified flag(s). GC internal version.
-	 * @param FlagToSet
-	 * @return True if this call set the flag, false if it has been set by another thread.
-	 */
-	UE_DEPRECATED(5.5, "ThisThreadAtomicallySetFlag_ForGC() can only be used by the garbage collector. Use ThisThreadAtomicallySetFlag instead.")
-	FORCEINLINE bool ThisThreadAtomicallySetFlag_ForGC(EInternalObjectFlags FlagToSet)
-	{
-		return AtomicallySetFlag_ForGC(FlagToSet);
+		return bIChangedIt;
 	}
 
 	/**
@@ -266,117 +275,101 @@ public:
 	 * @param FlagToSet
 	 * @return True if this call set the flag, false if it has been set by another thread.
 	 */
-	FORCEINLINE bool ThisThreadAtomicallySetFlag(EInternalObjectFlags FlagToSet)
+	inline bool ThisThreadAtomicallySetFlag(EInternalObjectFlags FlagToSet)
 	{
 		checkf((int32(FlagToSet) & ~int32(EInternalObjectFlags_AllFlags)) == 0, TEXT("%d is not a valid internal flag value"), int32(FlagToSet));
-		bool Result = false;
+		bool bIChangedIt = false;
+
 		UE_AUTORTFM_OPEN
 		{
 			FlagToSet &= ~EInternalObjectFlags_ReachabilityFlags; // reachability flags can only be cleared by GC through *_ForGC functions
-			FlagToSet &= ~EInternalObjectFlags::RefCounted; // refcounted flag is internal and must only be set by AddRef/ReleaseRef.
 			if (!!(FlagToSet & EInternalObjectFlags_RootFlags))
 			{
-				Result = SetRootFlags(FlagToSet);
+				bIChangedIt = SetRootFlags(FlagToSet);
 			}
 			else
 			{
-				Result = AtomicallySetFlag_ForGC(FlagToSet);
+				bIChangedIt = AtomicallySetFlag_ForGC(FlagToSet);
 			}
 		};
-		return Result;
+
+		if (bIChangedIt)
+		{
+			// If we abort we undo setting the flags we just set because `bIChangedIt` being true tells us that we were the ones who set the flag.
+			// #jira SOL-8462: this could potentially undo flag changes made on a separate thread if an abort occurs.
+			UE_AUTORTFM_ONABORT(this, FlagToSet)
+			{
+				ThisThreadAtomicallyClearedFlag(FlagToSet);
+			};
+		}
+		
+		return bIChangedIt;
 	}
 
-	FORCEINLINE bool HasAnyFlags(EInternalObjectFlags InFlags) const
+	UE_FORCEINLINE_HINT bool HasAnyFlags(EInternalObjectFlags InFlags) const
 	{
 		return !!(GetFlagsInternal() & int32(InFlags));
 	}
 
-	FORCEINLINE bool HasAllFlags(EInternalObjectFlags InFlags) const
+	UE_FORCEINLINE_HINT bool HasAllFlags(EInternalObjectFlags InFlags) const
 	{
 		return (GetFlagsInternal() & int32(InFlags)) == int32(InFlags);
 	}
 
-	UE_DEPRECATED(5.5, "SetUnreachable() can only be used by the garbage collector.")
-	FORCEINLINE void SetUnreachable()
-	{
-		AtomicallySetFlag_ForGC(EInternalObjectFlags::Unreachable);
-	}
-	UE_DEPRECATED(5.5, "SetMaybeUnreachable() can only be used by the garbage collector.")
-	COREUOBJECT_API void SetMaybeUnreachable();
-
-	UE_DEPRECATED(5.5, "ClearUnreachable() can only be used by the garbage collector.")
-	FORCEINLINE void ClearUnreachable()
-	{
-		AtomicallyClearFlag_ForGC(EInternalObjectFlags::Unreachable);
-	}
-	FORCEINLINE bool IsUnreachable() const
+	UE_FORCEINLINE_HINT bool IsUnreachable() const
 	{
 		return !!(GetFlagsInternal() & int32(EInternalObjectFlags::Unreachable));
 	}
 
-	UE_DEPRECATED(5.5, "IsMaybeUnreachable() can only be used by the garbage collector.")
-	COREUOBJECT_API bool IsMaybeUnreachable() const;
-
-	UE_DEPRECATED(5.5, "ThisThreadAtomicallyClearedRFUnreachable() can only be used by the garbage collector.")
-	FORCEINLINE bool ThisThreadAtomicallyClearedRFUnreachable()
+	UE_FORCEINLINE_HINT void SetGarbage()
 	{
-		return AtomicallyClearFlag_ForGC(EInternalObjectFlags::Unreachable);
+		ThisThreadAtomicallySetFlag(EInternalObjectFlags::Garbage);
 	}
-	FORCEINLINE void SetGarbage()
+	UE_FORCEINLINE_HINT void ClearGarbage()
 	{
-		AtomicallySetFlag_ForGC(EInternalObjectFlags::Garbage);
+		ThisThreadAtomicallyClearedFlag(EInternalObjectFlags::Garbage);
 	}
-	FORCEINLINE void ClearGarbage()
-	{
-		AtomicallyClearFlag_ForGC(EInternalObjectFlags::Garbage);
-	}
-	FORCEINLINE bool IsGarbage() const
+	UE_FORCEINLINE_HINT bool IsGarbage() const
 	{
 		return !!(GetFlagsInternal() & int32(EInternalObjectFlags::Garbage));
 	}
 
-	UE_DEPRECATED(5.4, "SetPendingKill() should no longer be used. Use SetGarbage() instead.")
-	FORCEINLINE void SetPendingKill()
-	{
-		SetGarbage();
-	}
-	UE_DEPRECATED(5.4, "ClearPendingKill() should no longer be used. Use ClearGarbage() instead.")
-	FORCEINLINE void ClearPendingKill()
-	{
-		ClearGarbage();
-	}
-	UE_DEPRECATED(5.4, "IsPendingKill() should no longer be used. Use IsGarbage() instead.")
-	FORCEINLINE bool IsPendingKill() const
-	{
-		return IsGarbage();
-	}
-
-	FORCEINLINE void SetRootSet()
+	UE_FORCEINLINE_HINT void SetRootSet()
 	{
 		ThisThreadAtomicallySetFlag(EInternalObjectFlags::RootSet);
 	}
-	FORCEINLINE void ClearRootSet()
+	UE_FORCEINLINE_HINT void ClearRootSet()
 	{
 		ThisThreadAtomicallyClearedFlag(EInternalObjectFlags::RootSet);
 	}
-	FORCEINLINE bool IsRootSet() const
+	UE_FORCEINLINE_HINT bool IsRootSet() const
 	{
 		return !!(GetFlagsInternal() & int32(EInternalObjectFlags::RootSet));
 	}
 
-	FORCEINLINE int32 GetRefCount() const
+	UE_FORCEINLINE_HINT int32 GetRefCount() const
 	{
-		return RefCount;
+		return (int32)(FlagsAndRefCount & EInternalObjectFlags_RefCountMask);
 	}
 
 	void AddRef()
 	{
 		UE_AUTORTFM_OPEN
 		{
-			FPlatformAtomics::InterlockedIncrement(&RefCount);
-			if ((GetFlags() & EInternalObjectFlags::RefCounted) != EInternalObjectFlags::RefCounted)
+			const int64 NewRefCount = FPlatformAtomics::InterlockedIncrement(&FlagsAndRefCount);
+
+			// Only dirty root when doing a transition from no root flags to a refcount.
+			if ((NewRefCount & EInternalObjectFlags_RefCountMask) == 1 && (GetFlagsInternal(NewRefCount) & (int32)EInternalObjectFlags_RootFlags) == 0)
 			{
-				SetRootFlags(EInternalObjectFlags::RefCounted);
+				if (UE::GC::GIsIncrementalReachabilityPending)
+				{
+					// Setting any of the root flags on an object during incremental reachability requires a GC barrier
+					// to make sure an object with root flags does not get Garbage Collected
+					checkf(GetObject(), TEXT("Setting an internal object flag on a null object entry"));
+					GetObject()->MarkAsReachable();
+				}
+
+				MarkRootAsDirty();
 			}
 		};
 
@@ -391,13 +384,12 @@ public:
 	{
 		UE_AUTORTFM_OPEN
 		{
-			// This alone is not thread-safe as we may race with AddRef and in that case we don't want ClearRootFlags to apply.
-			// We fix this by validating that the refcount is still 0 while inside the root locks in ClearRootFlags.
-			const int32 NewRefCount = FPlatformAtomics::InterlockedDecrement(&RefCount);
-			check(NewRefCount >= 0);
-			if (NewRefCount == 0)
+			// Only dirty root when doing a transition from a refcount to no refcounts and no other root flags present.
+			const int64 NewRefCount = FPlatformAtomics::InterlockedDecrement(&FlagsAndRefCount);
+			check((NewRefCount & EInternalObjectFlags_RefCountMask) >= 0);
+			if ((NewRefCount & EInternalObjectFlags_RefCountMask) == 0 && (GetFlagsInternal(NewRefCount) & (int32)EInternalObjectFlags_RootFlags) == 0)
 			{
-				ClearRootFlags(EInternalObjectFlags::RefCounted);
+				MarkRootAsDirty();
 			}
 		};
 
@@ -419,38 +411,28 @@ public:
 	COREUOBJECT_API void CreateStatID() const;
 #endif
 
-	// Mark this object item as Reachable and clear MaybeUnreachable flag. For GC use only.
-	UE_DEPRECATED(5.5, "FastMarkAsReachableInterlocked_ForGC() can only be used by the garbage collector.")
-	COREUOBJECT_API void FastMarkAsReachableInterlocked_ForGC();
-
-	// Mark this object item as Reachable and clear ReachableInCluster and MaybeUnreachable flags. For GC use only.
-	UE_DEPRECATED(5.5, "FastMarkAsReachableAndClearReachaleInClusterInterlocked_ForGC() can only be used by the garbage collector.")
-	COREUOBJECT_API void FastMarkAsReachableAndClearReachaleInClusterInterlocked_ForGC();
-
-	/**
-	 * Mark this object item as Reachable and clear MaybeUnreachable flag. Only thread-safe for concurrent clear, not concurrent set+clear. Don't use during mark phase. For GC use only.
-	 * @return True if this call cleared MaybeUnreachable flag, false if it has been cleared by another thread.
-	 */
-	UE_DEPRECATED(5.5, "MarkAsReachableInterlocked_ForGC() can only be used by the garbage collector.")
-	COREUOBJECT_API bool MarkAsReachableInterlocked_ForGC();
-
-	UE_DEPRECATED(5.5, "OffsetOfFlags() can only be used by the garbage collector.")
-	FORCEINLINE static constexpr ::size_t OffsetOfFlags()
+private:
+	UE_FORCEINLINE_HINT static int32 GetFlagsInternal(int64 FlagsAndRefCount)
 	{
-		return offsetof(FUObjectItem, Flags);
+		return (int32)(FlagsAndRefCount >> 32);
 	}
 
-private:
-	FORCEINLINE int32 GetFlagsInternal() const
+	UE_FORCEINLINE_HINT int32 GetFlagsInternal() const
 	{
-		return FPlatformAtomics::AtomicRead_Relaxed((int32*)&Flags);
+		return GetFlagsInternal(FPlatformAtomics::AtomicRead_Relaxed((int64*)&FlagsAndRefCount));
 	}
 	
-	FORCEINLINE int32 GetRefCountInternal() const
+	UE_FORCEINLINE_HINT static int32 GetRefCountInternal(int64 FlagsAndRefCount)
 	{
-		return FPlatformAtomics::AtomicRead_Relaxed((int32*)&RefCount);
+		return (int32)(FlagsAndRefCount & EInternalObjectFlags_RefCountMask);
 	}
 
+	UE_FORCEINLINE_HINT int32 GetRefCountInternal() const
+	{
+		return GetRefCountInternal(FPlatformAtomics::AtomicRead_Relaxed((int64*)&FlagsAndRefCount));
+	}
+
+	COREUOBJECT_API void MarkRootAsDirty();
 	COREUOBJECT_API bool SetRootFlags(EInternalObjectFlags FlagsToSet);
 	COREUOBJECT_API bool ClearRootFlags(EInternalObjectFlags FlagsToClear);
 
@@ -459,20 +441,56 @@ private:
 	 * @param FlagToSet
 	 * @return True if this call set the flag, false if it has been set by another thread.
 	 */
-	FORCEINLINE bool AtomicallySetFlag_ForGC(EInternalObjectFlags FlagToSet)
+	inline bool AtomicallySetFlag_ForGC(EInternalObjectFlags FlagToSet)
 	{
-		static_assert(sizeof(int32) == sizeof(Flags), "Flags must be 32-bit for atomics.");
+		static_assert(sizeof(int64) == sizeof(FlagsAndRefCount), "Flags must be 64-bit for atomics.");
 		bool bIChangedIt = false;
-		while (1)
+		while (true)
 		{
-			int32 StartValue = GetFlagsInternal();
-			if ((StartValue & int32(FlagToSet)) == int32(FlagToSet))
+			const int64 StartValue = FPlatformAtomics::AtomicRead_Relaxed((int64*)&FlagsAndRefCount);
+			const int32 StartFlagsValue = GetFlagsInternal(StartValue);
+			if ((StartFlagsValue & int32(FlagToSet)) == int32(FlagToSet))
 			{
 				break;
 			}
-			int32 NewValue = StartValue | int32(FlagToSet);
-			if ((int32)FPlatformAtomics::InterlockedCompareExchange((int32*)&Flags, NewValue, StartValue) == StartValue)
+			const int32 NewFlagsValue = StartFlagsValue | int32(FlagToSet);
+			const int64 NewValue = ((int64)NewFlagsValue << 32) | GetRefCountInternal(StartValue);
+			if (FPlatformAtomics::InterlockedCompareExchange((int64*)&FlagsAndRefCount, NewValue, StartValue) == StartValue)
 			{
+				bIChangedIt = true;
+				break;
+			}
+		}
+		return bIChangedIt;
+	}
+
+	/**
+	 * Uses atomics to set the specified flag(s). GC internal version.
+	 * @param FlagToSet
+	 * @param OldFlags    Set to the previous value of the flags before the change was made
+	 * @param OldRefCount Set to the previous value of the refcount before the change was made
+	 * @return True if this call set the flag, false if it has been set by another thread.
+	 */
+	inline bool AtomicallySetFlag_ForGC(EInternalObjectFlags FlagToSet, int32& OldFlags, int32& OldRefCount)
+	{
+		static_assert(sizeof(int64) == sizeof(FlagsAndRefCount), "Flags must be 64-bit for atomics.");
+		bool bIChangedIt = false;
+		while (true)
+		{
+			const int64 StartValue = FPlatformAtomics::AtomicRead_Relaxed((int64*)&FlagsAndRefCount);
+			const int32 StartFlagsValue = GetFlagsInternal(StartValue);
+			if ((StartFlagsValue & int32(FlagToSet)) == int32(FlagToSet))
+			{
+				OldFlags = StartFlagsValue;
+				OldRefCount = GetRefCountInternal(StartValue);
+				break;
+			}
+			const int32 NewFlagsValue = StartFlagsValue | int32(FlagToSet);
+			const int64 NewValue = ((int64)NewFlagsValue << 32) | GetRefCountInternal(StartValue);
+			if (FPlatformAtomics::InterlockedCompareExchange((int64*)&FlagsAndRefCount, NewValue, StartValue) == StartValue)
+			{
+				OldFlags = StartFlagsValue;
+				OldRefCount = GetRefCountInternal(StartValue);
 				bIChangedIt = true;
 				break;
 			}
@@ -485,20 +503,56 @@ private:
 	 * @param FlagsToClear
 	 * @return True if this call cleared the flag, false if it has been cleared by another thread.
 	 */
-	FORCEINLINE bool AtomicallyClearFlag_ForGC(EInternalObjectFlags FlagToClear)
+	inline bool AtomicallyClearFlag_ForGC(EInternalObjectFlags FlagToClear)
 	{
-		static_assert(sizeof(int32) == sizeof(Flags), "Flags must be 32-bit for atomics.");
+		static_assert(sizeof(int64) == sizeof(FlagsAndRefCount), "Flags must be 64-bit for atomics.");
 		bool bIChangedIt = false;
-		while (1)
+		while (true)
 		{
-			int32 StartValue = GetFlagsInternal();
-			if (!(StartValue & int32(FlagToClear)))
+			const int64 StartValue = FPlatformAtomics::AtomicRead_Relaxed((int64*)&FlagsAndRefCount);
+			const int32 StartFlagsValue = GetFlagsInternal(StartValue);
+			if (!(StartFlagsValue & int32(FlagToClear)))
 			{
 				break;
 			}
-			int32 NewValue = StartValue & ~int32(FlagToClear);
-			if ((int32)FPlatformAtomics::InterlockedCompareExchange((int32*)&Flags, NewValue, StartValue) == StartValue)
+			const int32 NewFlagsValue = StartFlagsValue & ~int32(FlagToClear);
+			const int64 NewValue = ((int64)NewFlagsValue << 32) | GetRefCountInternal(StartValue);
+			if (FPlatformAtomics::InterlockedCompareExchange((int64*)&FlagsAndRefCount, NewValue, StartValue) == StartValue)
 			{
+				bIChangedIt = true;
+				break;
+			}
+		}
+		return bIChangedIt;
+	}
+
+	/**
+	 * Uses atomics to clear the specified flag(s). GC internal version
+	 * @param FlagsToClear
+	 * @param OldFlags    Set to the previous value of the flags before the change was made
+	 * @param OldRefCount Set to the previous value of the refcount before the change was made
+	 * @return True if this call cleared the flag, false if it has been cleared by another thread.
+	 */
+	inline bool AtomicallyClearFlag_ForGC(EInternalObjectFlags FlagToClear, int32& OldFlags, int32& OldRefCount)
+	{
+		static_assert(sizeof(int64) == sizeof(FlagsAndRefCount), "Flags must be 64-bit for atomics.");
+		bool bIChangedIt = false;
+		while (true)
+		{
+			const int64 StartValue = FPlatformAtomics::AtomicRead_Relaxed((int64*)&FlagsAndRefCount);
+			const int32 StartFlagsValue = GetFlagsInternal(StartValue);
+			if (!(StartFlagsValue & int32(FlagToClear)))
+			{
+				OldFlags = StartFlagsValue;
+				OldRefCount = GetRefCountInternal(StartValue);
+				break;
+			}
+			const int32 NewFlagsValue = StartFlagsValue & ~int32(FlagToClear);
+			const int64 NewValue = ((int64)NewFlagsValue << 32) | GetRefCountInternal(StartValue);
+			if (FPlatformAtomics::InterlockedCompareExchange((int64*)&FlagsAndRefCount, NewValue, StartValue) == StartValue)
+			{
+				OldFlags = StartFlagsValue;
+				OldRefCount = GetRefCountInternal(StartValue);
 				bIChangedIt = true;
 				break;
 			}
@@ -511,7 +565,7 @@ namespace UE::UObjectArrayPrivate
 {
 	COREUOBJECT_API void FailMaxUObjectCountExceeded(const int32 MaxUObjects, const int32 NewUObjectCount);
 
-	FORCEINLINE void CheckUObjectLimitReached(const int32 NumUObjects, const int32 MaxUObjects, const int32 NewUObjectCount)
+	inline void CheckUObjectLimitReached(const int32 NumUObjects, const int32 MaxUObjects, const int32 NewUObjectCount)
 	{
 		if ((NumUObjects + NewUObjectCount) > MaxUObjects)
 		{
@@ -580,13 +634,13 @@ public:
 		return Result;
 	}
 
-	FORCEINLINE FUObjectItem const* GetObjectPtr(int32 Index) const
+	inline FUObjectItem const* GetObjectPtr(int32 Index) const
 	{
 		check(Index >= 0 && Index < NumElements);
 		return &Objects[Index];
 	}
 
-	FORCEINLINE FUObjectItem* GetObjectPtr(int32 Index)
+	inline FUObjectItem* GetObjectPtr(int32 Index)
 	{
 		check(Index >= 0 && Index < NumElements);
 		return &Objects[Index];
@@ -597,7 +651,7 @@ public:
 	* Thread safe, but you know, someone might have added more elements before this even returns
 	* @return	the number of elements in the array
 	**/
-	FORCEINLINE int32 Num() const
+	UE_FORCEINLINE_HINT int32 Num() const
 	{
 		return NumElements;
 	}
@@ -607,7 +661,7 @@ public:
 	* Thread safe, but you know, someone might have added more elements before this even returns
 	* @return	the maximum number of elements in the array
 	**/
-	FORCEINLINE int32 Capacity() const
+	UE_FORCEINLINE_HINT int32 Capacity() const
 	{
 		return MaxElements;
 	}
@@ -618,7 +672,7 @@ public:
 	* @param	Index	Index to test
 	* @return	true, if this is a valid
 	**/
-	FORCEINLINE bool IsValidIndex(int32 Index) const
+	UE_FORCEINLINE_HINT bool IsValidIndex(int32 Index) const
 	{
 		return Index < Num() && Index >= 0;
 	}
@@ -628,14 +682,14 @@ public:
 	* @return	a reference to the pointer to the element
 	* Thread safe, if it is valid now, it is valid forever. This might return nullptr, but by then, some other thread might have made it non-nullptr.
 	**/
-	FORCEINLINE FUObjectItem const& operator[](int32 Index) const
+	inline FUObjectItem const& operator[](int32 Index) const
 	{
 		FUObjectItem const* ItemPtr = GetObjectPtr(Index);
 		check(ItemPtr);
 		return *ItemPtr;
 	}
 
-	FORCEINLINE FUObjectItem& operator[](int32 Index)
+	inline FUObjectItem& operator[](int32 Index)
 	{
 		FUObjectItem* ItemPtr = GetObjectPtr(Index);
 		check(ItemPtr);
@@ -764,7 +818,7 @@ public:
 	* Thread safe, but you know, someone might have added more elements before this even returns
 	* @return	the number of elements in the array
 	**/
-	FORCEINLINE int32 Num() const
+	UE_FORCEINLINE_HINT int32 Num() const
 	{
 		return NumElements;
 	}
@@ -774,7 +828,7 @@ public:
 	* Thread safe, but you know, someone might have added more elements before this even returns
 	* @return	the maximum number of elements in the array
 	**/
-	FORCEINLINE int32 Capacity() const
+	UE_FORCEINLINE_HINT int32 Capacity() const
 	{
 		return MaxElements;
 	}
@@ -785,7 +839,7 @@ public:
 	* @param	Index	Index to test
 	* @return	true, if this is a valid
 	**/
-	FORCEINLINE bool IsValidIndex(int32 Index) const
+	UE_FORCEINLINE_HINT bool IsValidIndex(int32 Index) const
 	{
 		return Index < Num() && Index >= 0;
 	}
@@ -794,7 +848,7 @@ public:
 	* Return a pointer to the pointer to a given element
 	* @param Index The Index of an element we want to retrieve the pointer-to-pointer for
 	**/
-	FORCEINLINE_DEBUGGABLE FUObjectItem const* GetObjectPtr(int32 Index) const
+	inline FUObjectItem const* GetObjectPtr(int32 Index) const
 	{
 		const uint32 ChunkIndex = (uint32)Index / NumElementsPerChunk;
 		const uint32 WithinChunkIndex = (uint32)Index % NumElementsPerChunk;
@@ -805,7 +859,7 @@ public:
 		check(Chunk);
 		return Chunk + WithinChunkIndex;
 	}
-	FORCEINLINE_DEBUGGABLE FUObjectItem* GetObjectPtr(int32 Index)
+	inline FUObjectItem* GetObjectPtr(int32 Index)
 	{
 		const uint32 ChunkIndex = (uint32)Index / NumElementsPerChunk;
 		const uint32 WithinChunkIndex = (uint32)Index % NumElementsPerChunk;
@@ -817,7 +871,7 @@ public:
 		return Chunk + WithinChunkIndex;
 	}
 
-	FORCEINLINE_DEBUGGABLE void PrefetchObjectPtr(int32 Index) const
+	inline void PrefetchObjectPtr(int32 Index) const
 	{
 		const uint32 ChunkIndex = (uint32)Index / NumElementsPerChunk;
 		const uint32 WithinChunkIndex = (uint32)Index % NumElementsPerChunk;
@@ -831,13 +885,13 @@ public:
 	* @return	a reference to the pointer to the element
 	* Thread safe, if it is valid now, it is valid forever. This might return nullptr, but by then, some other thread might have made it non-nullptr.
 	**/
-	FORCEINLINE FUObjectItem const& operator[](int32 Index) const
+	inline FUObjectItem const& operator[](int32 Index) const
 	{
 		FUObjectItem const* ItemPtr = GetObjectPtr(Index);
 		check(ItemPtr);
 		return *ItemPtr;
 	}
-	FORCEINLINE FUObjectItem& operator[](int32 Index)
+	inline FUObjectItem& operator[](int32 Index)
 	{
 		FUObjectItem* ItemPtr = GetObjectPtr(Index);
 		check(ItemPtr);
@@ -1021,7 +1075,7 @@ public:
 	 * @param Object object to get the index of
 	 * @return index of this object
 	 */
-	FORCEINLINE int32 ObjectToIndex(const class UObjectBase* Object) const
+	UE_FORCEINLINE_HINT int32 ObjectToIndex(const class UObjectBase* Object) const
 	{
 		return Object->InternalIndex;
 	}
@@ -1032,7 +1086,7 @@ public:
 	 * @param Index index of object to return
 	 * @return Object at this index
 	 */
-	FORCEINLINE FUObjectItem* IndexToObject(int32 Index)
+	inline FUObjectItem* IndexToObject(int32 Index)
 	{
 		check(Index >= 0);
 		if (Index < ObjObjects.Num())
@@ -1042,12 +1096,12 @@ public:
 		return nullptr;
 	}
 
-	FORCEINLINE FUObjectItem* IndexToObjectUnsafeForGC(int32 Index)
+	UE_FORCEINLINE_HINT FUObjectItem* IndexToObjectUnsafeForGC(int32 Index)
 	{
 		return const_cast<FUObjectItem*>(&ObjObjects[Index]);
 	}
 
-	FORCEINLINE FUObjectItem* IndexToObject(int32 Index, bool bEvenIfGarbage)
+	inline FUObjectItem* IndexToObject(int32 Index, bool bEvenIfGarbage)
 	{
 		FUObjectItem* ObjectItem = IndexToObject(Index);
 		if (ObjectItem && ObjectItem->GetObject())
@@ -1060,13 +1114,13 @@ public:
 		return ObjectItem;
 	}
 
-	FORCEINLINE FUObjectItem* ObjectToObjectItem(const UObjectBase* Object)
+	inline FUObjectItem* ObjectToObjectItem(const UObjectBase* Object)
 	{
 		FUObjectItem* ObjectItem = IndexToObject(Object->InternalIndex);
 		return ObjectItem;
 	}
 
-	FORCEINLINE bool IsValid(FUObjectItem* ObjectItem, bool bEvenIfGarbage)
+	inline bool IsValid(FUObjectItem* ObjectItem, bool bEvenIfGarbage)
 	{
 		if (ObjectItem)
 		{
@@ -1075,26 +1129,26 @@ public:
 		return false;
 	}
 
-	FORCEINLINE FUObjectItem* IndexToValidObject(int32 Index, bool bEvenIfGarbage)
+	inline FUObjectItem* IndexToValidObject(int32 Index, bool bEvenIfGarbage)
 	{
 		FUObjectItem* ObjectItem = IndexToObject(Index);
 		return IsValid(ObjectItem, bEvenIfGarbage) ? ObjectItem : nullptr;
 	}
 
-	FORCEINLINE bool IsValid(int32 Index, bool bEvenIfGarbage)
+	inline bool IsValid(int32 Index, bool bEvenIfGarbage)
 	{
 		// This method assumes Index points to a valid object.
 		FUObjectItem* ObjectItem = IndexToObject(Index);
 		return IsValid(ObjectItem, bEvenIfGarbage);
 	}
 
-	FORCEINLINE bool IsStale(FUObjectItem* ObjectItem, bool bIncludingGarbage)
+	UE_FORCEINLINE_HINT bool IsStale(FUObjectItem* ObjectItem, bool bIncludingGarbage)
 	{
 		// This method assumes ObjectItem is valid.
 		return bIncludingGarbage ? (ObjectItem->HasAnyFlags(EInternalObjectFlags::Unreachable | EInternalObjectFlags::Garbage)) : (ObjectItem->IsUnreachable());
 	}
 
-	FORCEINLINE bool IsStale(int32 Index, bool bIncludingGarbage)
+	inline bool IsStale(int32 Index, bool bIncludingGarbage)
 	{
 		// This method assumes Index points to a valid object.
 		FUObjectItem* ObjectItem = IndexToObject(Index);
@@ -1106,7 +1160,7 @@ public:
 	}
 
 	/** Returns the index of the first object outside of the disregard for GC pool */
-	FORCEINLINE int32 GetFirstGCIndex() const
+	UE_FORCEINLINE_HINT int32 GetFirstGCIndex() const
 	{
 		return ObjFirstGCIndex;
 	}
@@ -1155,27 +1209,38 @@ public:
 	COREUOBJECT_API bool IsValid(const UObjectBase* Object) const;
 
 	/** Checks if the object index is valid. */
-	FORCEINLINE bool IsValidIndex(const UObjectBase* Object) const 
+	UE_FORCEINLINE_HINT bool IsValidIndex(const UObjectBase* Object) const 
 	{ 
 		return ObjObjects.IsValidIndex(Object->InternalIndex);
+	}
+
+	/**
+	 * Returns true if this object index is "disregard for GC"
+	 *
+	 * @param Index object index to get for disregard for GC
+	 * @return true if this object index is disregard for GC
+	 */
+	UE_FORCEINLINE_HINT bool IsIndexDisregardForGC(int32 ObjectIndex) const
+	{
+		return ObjectIndex <= ObjLastNonGCIndex;
 	}
 
 	/**
 	 * Returns true if this object is "disregard for GC"...same results as the legacy RF_DisregardForGC flag
 	 *
 	 * @param Object object to get for disregard for GC
-	 * @return true if this object si disregard for GC
+	 * @return true if this object is disregard for GC
 	 */
-	FORCEINLINE bool IsDisregardForGC(const class UObjectBase* Object)
+	UE_FORCEINLINE_HINT bool IsDisregardForGC(const class UObjectBase* Object) const
 	{
-		return Object->InternalIndex <= ObjLastNonGCIndex;
+		return IsIndexDisregardForGC(Object->InternalIndex);
 	}
 	/**
 	 * Returns the size of the global UObject array, some of these might be unused
 	 *
 	 * @return	the number of UObjects in the global array
 	 */
-	FORCEINLINE int32 GetObjectArrayNum() const 
+	UE_FORCEINLINE_HINT int32 GetObjectArrayNum() const 
 	{ 
 		return ObjObjects.Num();
 	}
@@ -1185,7 +1250,7 @@ public:
 	 *
 	 * @return	the number of UObjects in the global array
 	 */
-	FORCEINLINE int32 GetObjectArrayNumMinusPermanent() const 
+	UE_FORCEINLINE_HINT int32 GetObjectArrayNumMinusPermanent() const 
 	{ 
 		return ObjObjects.Num() - (ObjLastNonGCIndex + 1);
 	}
@@ -1195,7 +1260,7 @@ public:
 	 *
 	 * @return	the number of permanent objects
 	 */
-	FORCEINLINE int32 GetObjectArrayNumPermanent() const 
+	UE_FORCEINLINE_HINT int32 GetObjectArrayNumPermanent() const 
 	{ 
 		return ObjLastNonGCIndex + 1;
 	}
@@ -1208,7 +1273,7 @@ public:
 	 */
 	int32 GetObjectArrayNumMinusAvailable() const
 	{
-		return ObjObjects.Num() - ObjAvailableList.Num();
+		return ObjObjects.Num() - ObjAvailableListEstimateCount;
 	}
 
 	/**
@@ -1244,7 +1309,7 @@ public:
 	* @param Index - UObject Index
 	* @return - the serial number for this UObject
 	*/
-	FORCEINLINE int32 GetSerialNumber(int32 Index)
+	inline int32 GetSerialNumber(int32 Index)
 	{
 		FUObjectItem* ObjectItem = IndexToObject(Index);
 		checkSlow(ObjectItem);
@@ -1258,7 +1323,7 @@ public:
 	* @param Index - UObject Index
 	* @return - the remote id for this UObject
 	*/
-	FORCEINLINE FRemoteObjectId GetRemoteId(int32 Index)
+	inline FRemoteObjectId GetRemoteId(int32 Index)
 	{
 		FUObjectItem* ObjectItem = IndexToObject(Index);
 		checkSlow(ObjectItem);
@@ -1328,7 +1393,7 @@ public:
 		/**
 		 * Iterator advance
 		 */
-		FORCEINLINE void operator++()
+		UE_FORCEINLINE_HINT void operator++()
 		{
 			Advance();
 		}
@@ -1337,17 +1402,17 @@ public:
 		bool operator!=(const TIterator& Rhs) const { return Index != Rhs.Index; }
 
 		/** Conversion to "bool" returning true if the iterator is valid. */
-		FORCEINLINE explicit operator bool() const
+		UE_FORCEINLINE_HINT explicit operator bool() const
 		{ 
 			return !!CurrentObject;
 		}
 		/** inverse of the "bool" operator */
-		FORCEINLINE bool operator !() const 
+		UE_FORCEINLINE_HINT bool operator !() const 
 		{
 			return !(bool)*this;
 		}
 
-		FORCEINLINE int32 GetIndex() const
+		UE_FORCEINLINE_HINT int32 GetIndex() const
 		{
 			return Index;
 		}
@@ -1359,7 +1424,7 @@ public:
 		 *
 		 * @return	the UObject at the iterator
 		 */
-		FORCEINLINE FUObjectItem* GetObject() const
+		UE_FORCEINLINE_HINT FUObjectItem* GetObject() const
 		{ 
 			return CurrentObject;
 		}
@@ -1367,7 +1432,7 @@ public:
 		 * Iterator advance with ordinary name for clarity in subclasses
 		 * @return	true if the iterator points to a valid object, false if iteration is complete
 		 */
-		FORCEINLINE bool Advance()
+		inline bool Advance()
 		{
 			//@todo UE check this for LHS on Index on consoles
 			FUObjectItem* NextObject = nullptr;
@@ -1399,6 +1464,22 @@ public:
 		mutable FUObjectItem* CurrentObject;
 	};
 
+	/** Locks the mutex protecting the list of delete listeners */
+	void LockUObjectDeleteListeners()
+	{
+#if THREADSAFE_UOBJECTS
+		UObjectDeleteListenersCritical.Lock();
+#endif
+	}
+
+	/** Unlocks the mutex protecting the list of delete listeners */
+	void UnlockUObjectDeleteListeners()
+	{
+#if THREADSAFE_UOBJECTS
+		UObjectDeleteListenersCritical.Unlock();
+#endif
+	}
+
 private:
 
 	//typedef TStaticIndirectArrayThreadSafeRead<UObjectBase, 8 * 1024 * 1024 /* Max 8M UObjects */, 16384 /* allocated in 64K/128K chunks */ > TUObjectArray;
@@ -1421,6 +1502,8 @@ private:
 	mutable FTransactionallySafeCriticalSection ObjObjectsCritical;
 	/** Available object indices.											*/
 	TArray<int32> ObjAvailableList;
+	/** We need the estimate without taking a lock on the array to fetch it from ObjAvailableList. */
+	TSAN_ATOMIC(int32) ObjAvailableListEstimateCount = 0;
 
 	/**
 	 * Array of things to notify when a UObjectBase is created
@@ -1527,7 +1610,7 @@ public:
 
 	COREUOBJECT_API FUObjectClusterContainer();
 
-	FORCEINLINE FUObjectCluster& operator[](int32 Index)
+	inline FUObjectCluster& operator[](int32 Index)
 	{
 		checkf(Index >= 0 && Index < Clusters.Num(), TEXT("Cluster index %d out of range [0, %d]"), Index, Clusters.Num());
 		return Clusters[Index];
@@ -1598,7 +1681,7 @@ extern COREUOBJECT_API FUObjectClusterContainer GUObjectClusters;
 	*/
 struct FIndexToObject
 {
-	static FORCEINLINE class UObjectBase* IndexToObject(int32 Index, bool bEvenIfGarbage)
+	static inline class UObjectBase* IndexToObject(int32 Index, bool bEvenIfGarbage)
 	{
 		FUObjectItem* ObjectItem = GUObjectArray.IndexToObject(Index, bEvenIfGarbage);
 		return ObjectItem ? ObjectItem->GetObject() : nullptr;

@@ -225,18 +225,6 @@
 	#define FORCE_ANSI_ALLOCATOR 0
 #endif
 
-/**
- *	Optionally enable support for named events from the stat macros without the stat system overhead
- *	This will attempt to disable regular stats system and use named events instead
- */
-#ifndef ENABLE_STATNAMEDEVENTS
-	#define ENABLE_STATNAMEDEVENTS	0
-#endif
-
-#ifndef ENABLE_STATNAMEDEVENTS_UOBJECT
-	#define ENABLE_STATNAMEDEVENTS_UOBJECT 0
-#endif
-
 /*--------------------------------------------------------------------------------
 	Basic options that by default depend on the build configuration and platform
 
@@ -246,6 +234,7 @@
 	STATS											If true, then the stats system is compiled into the executable.
 	ALLOW_DEBUG_FILES								If true, then debug files like screen shots and profiles can be saved from the executable.
 	NO_LOGGING										If true, then no logs or text output will be produced
+	ENABLE_STATNAMEDEVENTS							If true, then enable support for named events from the stat macros without the stat system overhead. This will attempt to disable regular stats system and use named events instead.
 
 --------------------------------------------------------------------------------*/
 
@@ -258,6 +247,12 @@
 	#endif
 	#ifndef DO_ENSURE
 		#define DO_ENSURE										1
+	#endif
+	#ifndef ENABLE_STATNAMEDEVENTS
+		#define ENABLE_STATNAMEDEVENTS							0
+	#endif
+	#ifndef ENABLE_STATNAMEDEVENTS_UOBJECT
+		#define ENABLE_STATNAMEDEVENTS_UOBJECT 					0
 	#endif
 	#ifndef STATS
 		#define STATS											((WITH_UNREAL_DEVELOPER_TOOLS || !WITH_EDITORONLY_DATA || USE_STATS_WITHOUT_ENGINE || FORCE_USE_STATS) && !ENABLE_STATNAMEDEVENTS)
@@ -281,6 +276,12 @@
 	#ifndef DO_ENSURE
 		#define DO_ENSURE										1
 	#endif
+	#ifndef ENABLE_STATNAMEDEVENTS
+		#define ENABLE_STATNAMEDEVENTS							0
+	#endif
+	#ifndef ENABLE_STATNAMEDEVENTS_UOBJECT
+		#define ENABLE_STATNAMEDEVENTS_UOBJECT 					0
+	#endif
 	#ifndef STATS
 		#define STATS											((WITH_UNREAL_DEVELOPER_TOOLS || !WITH_EDITORONLY_DATA || USE_STATS_WITHOUT_ENGINE || FORCE_USE_STATS) && !ENABLE_STATNAMEDEVENTS)
 	#endif
@@ -303,6 +304,12 @@
 	#ifndef DO_ENSURE
 		#define DO_ENSURE										USE_ENSURES_IN_SHIPPING
 	#endif
+	#ifndef ENABLE_STATNAMEDEVENTS
+		#define ENABLE_STATNAMEDEVENTS							(!FORCE_USE_STATS && !USE_STATS_WITHOUT_ENGINE)
+	#endif
+	#ifndef ENABLE_STATNAMEDEVENTS_UOBJECT
+		#define ENABLE_STATNAMEDEVENTS_UOBJECT 					(ENABLE_STATNAMEDEVENTS)
+	#endif
 	#ifndef STATS
 		#define STATS											(FORCE_USE_STATS && !ENABLE_STATNAMEDEVENTS)
 	#endif
@@ -324,6 +331,12 @@
 	#endif
 	#ifndef DO_ENSURE
 		#define DO_ENSURE									USE_ENSURES_IN_SHIPPING
+	#endif
+	#ifndef ENABLE_STATNAMEDEVENTS
+		#define ENABLE_STATNAMEDEVENTS						0
+	#endif
+	#ifndef ENABLE_STATNAMEDEVENTS_UOBJECT
+		#define ENABLE_STATNAMEDEVENTS_UOBJECT 				0
 	#endif
 	#ifndef STATS
 		#define STATS										(FORCE_USE_STATS && !ENABLE_STATNAMEDEVENTS)
@@ -423,7 +436,9 @@
 	#define ALLOW_CHEAT_CVARS_IN_TEST 1
 #endif
 
-#define DISABLE_CHEAT_CVARS (UE_BUILD_SHIPPING || (UE_BUILD_TEST && !ALLOW_CHEAT_CVARS_IN_TEST))
+#ifndef DISABLE_CHEAT_CVARS
+	#define DISABLE_CHEAT_CVARS (UE_BUILD_SHIPPING || (UE_BUILD_TEST && !ALLOW_CHEAT_CVARS_IN_TEST))
+#endif
 
 // Controls the creation of a thread for detecting hangs (FThreadHeartBeat). This is subject to other criteria, USE_HANG_DETECTION
 #ifndef ALLOW_HANG_DETECTION
@@ -506,24 +521,13 @@
 #endif
 
 // Controls if the config system can stores configs for other platforms than the running one
+#ifndef ALLOW_OTHER_PLATFORM_CONFIG
 #define ALLOW_OTHER_PLATFORM_CONFIG		WITH_UNREAL_DEVELOPER_TOOLS
+#endif
 
 // Controls whether or not process will control OS scheduler priority
 #ifndef WITH_PROCESS_PRIORITY_CONTROL
 	#define WITH_PROCESS_PRIORITY_CONTROL 0
-#endif
-
-// Controls whether or not MemoryProfiler is enabled in STATS system.
-// This functionality is deprecated in UE 5.3.
-// For memory profiling, use instead Trace/MemoryInsights and/or LLM.
-#ifndef UE_STATS_MEMORY_PROFILER_ENABLED
-	#define UE_STATS_MEMORY_PROFILER_ENABLED 0
-#endif
-
-// Controls whether old Profiler (UnrealFrontend/SessionFrontend/Profiler) is enabled or not.
-// Old Profiler is deprecated since UE 5.0. Use Trace/UnrealInsights instead.
-#ifndef UE_DEPRECATED_PROFILER_ENABLED
-	#define UE_DEPRECATED_PROFILER_ENABLED 0
 #endif
 
 // A compile time flag used to enable support for disabling actor ticking and calls to user callbacks.

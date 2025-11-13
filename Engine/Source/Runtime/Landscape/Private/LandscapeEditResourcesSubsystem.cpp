@@ -16,6 +16,8 @@
 
 // ----------------------------------------------------------------------------------
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(LandscapeEditResourcesSubsystem)
+
 namespace UE::Landscape
 {
 
@@ -190,7 +192,7 @@ void ULandscapeScratchRenderTarget::Clear(UE::Landscape::FRDGBuilderRecorder& RD
 		, EffectiveNumSlices = GetEffectiveNumSlices()]
 		(FRDGBuilder& GraphBuilder)
 		{
-			FRDGTextureRef TextureRef = GraphBuilder.RegisterExternalTexture(CreateRenderTarget(Resource->GetTextureRHI(), TEXT("ClearTexture")));
+			FRDGTextureRef TextureRef = GraphBuilder.RegisterExternalTexture(CreateRenderTarget(Resource->GetTextureRHI(), TEXT("ScratchTexture")));
 			FRDGTextureClearInfo ClearInfo;
 			if (TextureRef->Desc.IsTextureArray())
 			{
@@ -294,8 +296,14 @@ bool ULandscapeScratchRenderTarget::IsCompatibleWith(const UE::Landscape::FScrat
 		return false;
 	}
 
+	if (RenderTargetFormat != InParams.Format)
+	{
+		return false;
+	}
+
 	FLinearColor RenderTargetClearColor = GetClearColor();
-	if (RenderTargetClearColor != InParams.ClearColor)
+	// Don't use FLinearColor::operator != on purpose : the clear color needs to match exactly to be considered compatible
+	if (GetTypeHash(RenderTargetClearColor) != GetTypeHash(InParams.ClearColor))
 	{
 		return false;
 	}

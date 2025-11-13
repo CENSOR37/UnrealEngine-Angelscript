@@ -36,6 +36,7 @@
 #define LOCTEXT_NAMESPACE "SModularRigTreeView"
 
 TMap<FSoftObjectPath, TSharedPtr<FSlateBrush>> FModularRigTreeElement::IconPathToBrush;
+TArray<TStrongObjectPtr<UTexture2D>> FModularRigTreeElement::Icons;
 
 //////////////////////////////////////////////////////////////
 /// FModularRigTreeElement
@@ -255,13 +256,16 @@ TSharedRef<SWidget> SModularRigModelItem::GenerateWidgetForColumn(const FName& C
 				{
 					if (const FRigModuleInstance* Module = ModularRig->FindModule(WeakRigTreeElement.Pin()->ModuleName))
 					{
-						if (const UControlRigBlueprint* ModuleBlueprint = Cast<UControlRigBlueprint>(Module->GetRig()->GetClass()->ClassGeneratedBy))
+						if (const UControlRig* ModuleRig = Module->GetRig())
 						{
-							for (const FRigVMTag& Tag : ModuleBlueprint->GetAssetVariant().Tags)
+							if (const UControlRigBlueprint* ModuleBlueprint = Cast<UControlRigBlueprint>(ModuleRig->GetClass()->ClassGeneratedBy))
 							{
-								if (Tag.bMarksSubjectAsInvalid)
+								for (const FRigVMTag& Tag : ModuleBlueprint->GetAssetVariant().Tags)
 								{
-									return EVisibility::Visible;
+									if (Tag.bMarksSubjectAsInvalid)
+									{
+										return EVisibility::Visible;
+									}
 								}
 							}
 						}
@@ -482,15 +486,7 @@ TArray<FRigElementKey> SModularRigModelItem::GetTargetKeys() const
 	TArray<FRigElementKey> Result;
 	if (const UModularRig* ModularRig = Delegates.GetModularRig())
 	{
-		const FRigElementKeyRedirector ElementKeyRedirector = ModularRig->GetElementKeyRedirector();
-		if(const FRigElementKeyRedirector::FCachedKeyArray* Cache = ElementKeyRedirector.Find(ConnectorKey))
-		{
-			Result.Reserve(Cache->Num());
-			for(int32 Index = 0; Index < Cache->Num(); Index++)
-			{
-				Result.Add(Cache->operator[](Index).GetKey());
-			}
-		}
+		Result = ModularRig->GetModularRigModel().Connections.FindTargetsFromConnector(ConnectorKey);
 	}
 	return Result;
 }
@@ -1059,6 +1055,7 @@ TPair<const FSlateBrush*, FSlateColor> FModularRigTreeElement::GetBrushAndColor(
 							{
 								const TSharedPtr<FSlateBrush> NewBrush = MakeShareable(new FSlateBrush(UWidgetBlueprintLibrary::MakeBrushFromTexture(Icon, 16.0f, 16.0f)));
 								IconPathToBrush.FindOrAdd(IconPath) = NewBrush;
+								Icons.Add(TStrongObjectPtr<UTexture2D>(Icon));
 								Brush = NewBrush.Get();
 							}
 						}

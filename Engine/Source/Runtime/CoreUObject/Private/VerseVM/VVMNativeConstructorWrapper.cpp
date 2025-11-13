@@ -19,15 +19,16 @@ template <typename TVisitor>
 void VNativeConstructorWrapper::VisitReferencesImpl(TVisitor& Visitor)
 {
 	Visitor.Visit(NativeObject, TEXT("NativeObject"));
-	Visitor.Visit(FieldsInitialized, TEXT("FieldsInitialized"));
+	Visitor.Visit(SelfPlaceholder, TEXT("SelfPlaceholder"));
+	Visitor.Visit(FieldPlaceholders, TEXT("FieldPlaceholders"));
 }
 
-void VNativeConstructorWrapper::AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth)
+void VNativeConstructorWrapper::AppendToStringImpl(FAllocationContext Context, FUtf8StringBuilderBase& Builder, EValueStringFormat Format, TSet<const void*>& VisitedObjects, uint32 RecursionDepth)
 {
 	if (IsCellFormat(Format))
 	{
 		Builder << UTF8TEXT("Wrapped object(Value: %s");
-		WrappedObject().AppendToString(Builder, Context, Format, RecursionDepth + 1);
+		WrappedObject().AppendToString(Context, Builder, Format, VisitedObjects, RecursionDepth + 1);
 		Builder << UTF8TEXT(")");
 	}
 }
@@ -42,38 +43,28 @@ VNativeConstructorWrapper& VNativeConstructorWrapper::New(FAllocationContext Con
 	return *new (Context.AllocateFastCell(sizeof(VNativeConstructorWrapper))) VNativeConstructorWrapper(Context, ObjectToWrap);
 }
 
-uint32 VNativeConstructorWrapper::GetNumProperties(VShape& Shape)
-{
-	// This is assuming that the fields are already de-duplicated in the shape.
-	uint32 NumProperties = 0;
-	for (auto Iterator = Shape.CreateFieldsIterator(); Iterator; ++Iterator)
-	{
-		const VShape::VEntry& Entry = Iterator->Value;
-		if (Entry.IsProperty())
-		{
-			++NumProperties;
-		}
-	}
-	return NumProperties;
-}
-
 VNativeConstructorWrapper::VNativeConstructorWrapper(FAllocationContext Context, VNativeStruct& NativeStruct)
 	: VCell(Context, &GlobalTrivialEmergentType.Get(Context))
+	, SelfPlaceholder(0)
 	, NativeObject(Context, NativeStruct)
 {
 	if (VShape* Shape = NativeStruct.GetEmergentType()->Shape.Get())
 	{
-		FieldsInitialized.Set(Context, &VMapBase::New<VMutableMap>(Context, GetNumProperties(*Shape)));
+		VBitMap BitMap(Context, Shape->GetMaxFieldIndex());
+		SetEmergentType(Context, VEmergentType::New(Context, GetEmergentType(), &BitMap));
 	}
 }
 
 VNativeConstructorWrapper::VNativeConstructorWrapper(FAllocationContext Context, UObject& UEObject)
 	: VCell(Context, &GlobalTrivialEmergentType.Get(Context))
+	, SelfPlaceholder(0)
 	, NativeObject(Context, &UEObject)
 {
 	if (UVerseClass* VerseClass = Cast<UVerseClass>(UEObject.GetClass()))
 	{
-		FieldsInitialized.Set(Context, &VMapBase::New<VMutableMap>(Context, GetNumProperties(*VerseClass->Shape)));
+		VShape& Shape = VerseClass->Shape.Get(Context).StaticCast<VShape>();
+		VBitMap BitMap(Context, Shape.GetMaxFieldIndex());
+		SetEmergentType(Context, VEmergentType::New(Context, GetEmergentType(), &BitMap));
 	}
 }
 } // namespace Verse

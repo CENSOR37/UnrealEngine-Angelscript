@@ -5,7 +5,9 @@
 #include "StateTreeConditionBase.h"
 #include "StateTreeConsiderationBase.h"
 #include "StateTreeDelegates.h"
+#include "StateTreeEditorDataExtension.h"
 #include "StateTreeEditorModule.h"
+#include "StateTreeEditorSchema.h"
 #include "StateTreeEvaluatorBase.h"
 #include "StateTreeNodeClassCache.h"
 #include "StateTreePropertyFunctionBase.h"
@@ -84,13 +86,14 @@ void UStateTreeEditorData::PostInitProperties()
 {
 	Super::PostInitProperties();
 
-	RootParametersGuid = FGuid::NewGuid();
+	if(!IsTemplate())
+	{
+		RootParametersGuid = FGuid::NewGuid();
+	}
 
 #if WITH_EDITOR
 	if (!HasAnyFlags(RF_ClassDefaultObject))
 	{
-		OnObjectsReinstancedHandle = FCoreUObjectDelegates::OnObjectsReinstanced.AddUObject(this, &UStateTreeEditorData::OnObjectsReinstanced);
-		OnUserDefinedStructReinstancedHandle = UE::StructUtils::Delegates::OnUserDefinedStructReinstanced.AddUObject(this, &UStateTreeEditorData::OnUserDefinedStructReinstanced);
 		OnParametersChangedHandle = UE::StateTree::Delegates::OnParametersChanged.AddUObject(this, &UStateTreeEditorData::OnParametersChanged);
 		OnStateParametersChangedHandle = UE::StateTree::Delegates::OnStateParametersChanged.AddUObject(this, &UStateTreeEditorData::OnStateParametersChanged);
 	}
@@ -108,16 +111,6 @@ void UStateTreeEditorData::Serialize(FArchive& Ar)
 
 void UStateTreeEditorData::BeginDestroy()
 {
-	if (OnObjectsReinstancedHandle.IsValid())
-	{
-		FCoreUObjectDelegates::OnObjectsReinstanced.Remove(OnObjectsReinstancedHandle);
-		OnObjectsReinstancedHandle.Reset();
-	}
-	if (OnUserDefinedStructReinstancedHandle.IsValid())
-	{
-		UE::StructUtils::Delegates::OnUserDefinedStructReinstanced.Remove(OnUserDefinedStructReinstancedHandle);
-		OnUserDefinedStructReinstancedHandle.Reset();
-	}
 	if (OnParametersChangedHandle.IsValid())
 	{
 		UE::StateTree::Delegates::OnParametersChanged.Remove(OnParametersChangedHandle);
@@ -130,71 +123,6 @@ void UStateTreeEditorData::BeginDestroy()
 	}
 	
 	Super::BeginDestroy();
-}
-
-void UStateTreeEditorData::OnObjectsReinstanced(const FReplacementObjectMap& ObjectMap)
-{
-	if (ObjectMap.IsEmpty())
-	{
-		return;
-	}
-	
-	TSet<const UStruct*> Structs;
-	for (TMap<UObject*, UObject*>::TConstIterator It(ObjectMap); It; ++It)
-	{
-		if (const UObject* ObjectToBeReplaced = It->Value)
-		{
-			Structs.Add(ObjectToBeReplaced->GetClass());
-		}
-	}
-
-	bool bShouldUpdate = false;
-	VisitAllNodes([&Structs, &bShouldUpdate](const UStateTreeState* State, const FStateTreeBindableStructDesc& Desc, const FStateTreeDataView Value)
-	{
-		if (Structs.Contains(Value.GetStruct()))
-		{
-			bShouldUpdate = true;
-			return EStateTreeVisitor::Break; 
-		}
-		return EStateTreeVisitor::Continue;
-	});
-
-	if (!bShouldUpdate)
-	{
-		bShouldUpdate = EditorBindings.ContainsAnyStruct(Structs);
-	}
-	
-	if (bShouldUpdate)
-	{
-		UpdateBindingsInstanceStructs();
-	}
-}
-
-void UStateTreeEditorData::OnUserDefinedStructReinstanced(const UUserDefinedStruct& UserDefinedStruct)
-{
-	TSet<const UStruct*> Structs;
-	Structs.Add(&UserDefinedStruct);
-
-	bool bShouldUpdate = false;
-	VisitAllNodes([&Structs, &bShouldUpdate](const UStateTreeState* State, const FStateTreeBindableStructDesc& Desc, const FStateTreeDataView Value)
-	{
-		if (Structs.Contains(Value.GetStruct()))
-		{
-			bShouldUpdate = true;
-			return EStateTreeVisitor::Break; 
-		}
-		return EStateTreeVisitor::Continue;
-	});
-
-	if (!bShouldUpdate)
-	{
-		bShouldUpdate = EditorBindings.ContainsAnyStruct(Structs);
-	}
-	
-	if (bShouldUpdate)
-	{
-		UpdateBindingsInstanceStructs();
-	}
 }
 
 void UStateTreeEditorData::OnParametersChanged(const UStateTree& StateTree)
@@ -236,18 +164,30 @@ void UStateTreeEditorData::PostLoad()
 	{
 		Schema->ConditionalPostLoad();
 	}
+	if (EditorSchema)
+	{
+		EditorSchema->ConditionalPostLoad();
+	}
+
+	for (UStateTreeEditorDataExtension* Extension : Extensions)
+	{
+		if (Extension)
+		{
+			Extension->ConditionalPostLoad();
+		}
+	}
 
 	VisitHierarchy([](UStateTreeState& State, UStateTreeState* ParentState) mutable 
 	{
 		State.ConditionalPostLoad();
 		return EStateTreeVisitor::Continue;
 	});
+	CallPostLoadOnNodes();
 
 	ReparentStates();
 	FixObjectNodes();
 	FixDuplicateIDs();
 	UpdateBindingsInstanceStructs();
-	CallPostLoadOnNodes();
 }
 
 void UStateTreeEditorData::PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent)
@@ -267,8 +207,13 @@ void UStateTreeEditorData::PostEditChangeChainProperty(FPropertyChangedChainEven
 		checkf(StateTree, TEXT("UStateTreeEditorData should only be allocated within a UStateTree"));
 		
 		const FName MemberName = MemberProperty->GetFName();
-		if (MemberName == GET_MEMBER_NAME_CHECKED(UStateTreeEditorData, Schema))
-		{			
+		if (MemberName == GET_MEMBER_NAME_CHECKED(UStateTreeEditorData, Schema)
+			|| MemberName == GET_MEMBER_NAME_CHECKED(UStateTreeEditorData, EditorSchema))
+		{
+			if (EditorSchema && !EditorSchema->AllowExtensions())
+			{
+				Extensions.Reset();
+			}
 			UE::StateTree::Delegates::OnSchemaChanged.Broadcast(*StateTree);
 		}
 		else if (MemberName == GET_MEMBER_NAME_CHECKED(UStateTreeEditorData, RootParameterPropertyBag))
@@ -496,6 +441,18 @@ void UStateTreeEditorData::GetAccessibleStructsInExecutionPath(const TConstArray
 	}
 }
 
+UStateTreeEditorDataExtension* UStateTreeEditorData::K2_GetExtension(TSubclassOf<UStateTreeEditorDataExtension> InExtensionType)
+{
+	for (UStateTreeEditorDataExtension* Extension : Extensions)
+	{
+		if (Extension && Extension->IsA(InExtensionType))
+		{
+			return Extension;
+		}
+	}
+	return nullptr;
+}
+
 FStateTreeBindableStructDesc UStateTreeEditorData::FindContextData(const UStruct* ObjectType, const FString ObjectNameHint) const
 {
 	if (Schema == nullptr)
@@ -507,7 +464,8 @@ FStateTreeBindableStructDesc UStateTreeEditorData::FindContextData(const UStruct
 	TArray<FStateTreeBindableStructDesc> Candidates;
 	for (const FStateTreeExternalDataDesc& Desc : Schema->GetContextDataDescs())
 	{
-		if (Desc.Struct->IsChildOf(ObjectType))
+		if (Desc.Struct != nullptr
+			&& Desc.Struct->IsChildOf(ObjectType))
 		{
 			Candidates.Emplace(UE::StateTree::Editor::GlobalStateName, Desc.Name, Desc.Struct, FStateTreeDataHandle(), EStateTreeBindableStructSource::Context, Desc.ID);
 		}
@@ -784,26 +742,85 @@ void UStateTreeEditorData::ReparentStates()
 	});
 }
 
-void UStateTreeEditorData::FixObjectInstance(TSet<UObject*>& SeenObjects, UObject& Outer, FStateTreeEditorNode& Node)
+void UStateTreeEditorData::FixObjectInstances(TSet<UObject*>& SeenObjects, UObject& Outer, FStateTreeEditorNode& Node)
 {
-	if (Node.InstanceObject)
-	{
-		// Found a duplicate reference to an object, make unique copy.
-		if (SeenObjects.Contains(Node.InstanceObject))
+	auto NewInstances = [this, &Node, &Outer](const UStruct* Struct, const UStruct* ExecutionRuntimeStruct)
 		{
-			UE_LOG(LogStateTreeEditor, Log, TEXT("%s: Making duplicate node instance %s unique."), *GetFullName(), *GetNameSafe(Node.InstanceObject));
-			Node.InstanceObject = DuplicateObject(Node.InstanceObject, &Outer);
-		}
-		else
-		{
-			// Make sure the instance object is property outered.
-			if (Node.InstanceObject->GetOuter() != &Outer)
+			if (Struct && !Node.Instance.IsValid() && Node.InstanceObject == nullptr)
 			{
-				UE_LOG(LogStateTreeEditor, Log, TEXT("%s: Fixing outer on node instance %s."), *GetFullName(), *GetNameSafe(Node.InstanceObject));
-				Node.InstanceObject->Rename(nullptr, &Outer, REN_DontCreateRedirectors | REN_DoNotDirty);
+				if (const UScriptStruct* InstanceType = Cast<const UScriptStruct>(Struct))
+				{
+					Node.Instance.InitializeAs(InstanceType);
+				}
+				else if (const UClass* InstanceClass = Cast<const UClass>(Struct))
+				{
+					Node.InstanceObject = NewObject<UObject>(&Outer, InstanceClass);
+				}
 			}
-		}
-		SeenObjects.Add(Node.InstanceObject);
+			if (ExecutionRuntimeStruct && !Node.ExecutionRuntimeData.IsValid() && Node.ExecutionRuntimeDataObject == nullptr)
+			{
+				if (const UScriptStruct* InstanceType = Cast<const UScriptStruct>(ExecutionRuntimeStruct))
+				{
+					Node.ExecutionRuntimeData.InitializeAs(InstanceType);
+				}
+				else if (const UClass* InstanceClass = Cast<const UClass>(ExecutionRuntimeStruct))
+				{
+					Node.ExecutionRuntimeDataObject = NewObject<UObject>(&Outer, InstanceClass);
+				}
+			}
+		};
+	auto FixInstance = [this, &SeenObjects, &Outer](FInstancedStruct& Instance, const UStruct* Struct)
+		{
+			if (Instance.IsValid())
+			{
+				if (Instance.GetScriptStruct() != Struct)
+				{
+					Instance.Reset();
+				}
+			}
+		};
+	auto FixInstanceObject = [this, &SeenObjects, &Outer](TObjectPtr<UObject>& InstanceObject, const UStruct* Struct)
+		{
+			if (InstanceObject)
+			{
+				if (InstanceObject->GetClass() != Struct)
+				{
+					InstanceObject = nullptr;
+				}
+				// Found a duplicate reference to an object, make unique copy.
+				else if(SeenObjects.Contains(InstanceObject))				
+				{
+					UE_LOG(LogStateTreeEditor, Log, TEXT("%s: Making duplicate node instance %s unique."), *GetFullName(), *GetNameSafe(InstanceObject));
+					InstanceObject = DuplicateObject(InstanceObject, &Outer);
+				}
+				else
+				{
+					// Make sure the instance object is property outered.
+					if (InstanceObject->GetOuter() != &Outer)
+					{
+						UE_LOG(LogStateTreeEditor, Log, TEXT("%s: Fixing outer on node instance %s."), *GetFullName(), *GetNameSafe(InstanceObject));
+						InstanceObject->Rename(nullptr, &Outer, REN_DontCreateRedirectors | REN_DoNotDirty);
+					}
+				}
+				SeenObjects.Add(InstanceObject);
+			}
+		};
+
+	const FStateTreeNodeBase* NodeBase = Node.Node.GetPtr<FStateTreeNodeBase>();
+	if (NodeBase)
+	{
+		FixInstance(Node.Instance, NodeBase->GetInstanceDataType());
+		FixInstanceObject(Node.InstanceObject, NodeBase->GetInstanceDataType());
+		FixInstance(Node.ExecutionRuntimeData, NodeBase->GetExecutionRuntimeDataType());
+		FixInstanceObject(Node.ExecutionRuntimeDataObject, NodeBase->GetExecutionRuntimeDataType());
+		NewInstances(NodeBase->GetInstanceDataType(), NodeBase->GetExecutionRuntimeDataType());
+	}
+	else
+	{
+		Node.Instance.Reset();
+		Node.InstanceObject = nullptr;
+		Node.ExecutionRuntimeData.Reset();
+		Node.ExecutionRuntimeDataObject = nullptr;
 	}
 };
 
@@ -822,16 +839,16 @@ void UStateTreeEditorData::FixObjectNodes()
 		// Enter conditions
 		for (FStateTreeEditorNode& Node : State.EnterConditions)
 		{
-			TreeData->FixObjectInstance(SeenObjects, State, Node);
+			TreeData->FixObjectInstances(SeenObjects, State, Node);
 		}
 		
 		// Tasks
 		for (FStateTreeEditorNode& Node : State.Tasks)
 		{
-			TreeData->FixObjectInstance(SeenObjects, State, Node);
+			TreeData->FixObjectInstances(SeenObjects, State, Node);
 		}
 
-		TreeData->FixObjectInstance(SeenObjects, State, State.SingleTask);
+		TreeData->FixObjectInstances(SeenObjects, State, State.SingleTask);
 
 
 		// Transitions
@@ -839,7 +856,7 @@ void UStateTreeEditorData::FixObjectNodes()
 		{
 			for (FStateTreeEditorNode& Node : Transition.Conditions)
 			{
-				TreeData->FixObjectInstance(SeenObjects, State, Node);
+				TreeData->FixObjectInstances(SeenObjects, State, Node);
 			}
 		}
 		
@@ -848,12 +865,12 @@ void UStateTreeEditorData::FixObjectNodes()
 
 	for (FStateTreeEditorNode& Node : Evaluators)
 	{
-		FixObjectInstance(SeenObjects, *this, Node);
+		FixObjectInstances(SeenObjects, *this, Node);
 	}
 
 	for (FStateTreeEditorNode& Node : GlobalTasks)
 	{
-		FixObjectInstance(SeenObjects, *this, Node);
+		FixObjectInstances(SeenObjects, *this, Node);
 	}
 }
 
@@ -1278,6 +1295,19 @@ EStateTreeVisitor UStateTreeEditorData::VisitStateNodes(const UStateTreeState& S
 					bContinue = false;
 					break;
 				}
+
+				FStateTreeBindableStructDesc NodeDesc;
+				NodeDesc.StatePath = StatePathWithConditions;
+				NodeDesc.Struct = Node.Node.GetScriptStruct();
+				NodeDesc.Name = Node.GetName();
+				NodeDesc.ID = Node.GetNodeID();
+				NodeDesc.DataSource = EStateTreeBindableStructSource::Condition;
+
+				if (InFunc(&State, NodeDesc, Node.GetNode()) == EStateTreeVisitor::Break)
+				{
+					bContinue = false;
+					break;
+				}
 			}
 		}
 	}
@@ -1302,6 +1332,19 @@ EStateTreeVisitor UStateTreeEditorData::VisitStateNodes(const UStateTreeState& S
 				Desc.DataSource = EStateTreeBindableStructSource::Consideration;
 
 				if (InFunc(&State, Desc, Node.GetInstance()) == EStateTreeVisitor::Break)
+				{
+					bContinue = false;
+					break;
+				}
+
+				FStateTreeBindableStructDesc NodeDesc;
+				NodeDesc.StatePath = StatePathWithConsiderations;
+				NodeDesc.Struct = Node.Node.GetScriptStruct();
+				NodeDesc.Name = Node.GetName();
+				NodeDesc.ID = Node.GetNodeID();
+				NodeDesc.DataSource = EStateTreeBindableStructSource::Consideration;
+
+				if (InFunc(&State, NodeDesc, Node.GetNode()) == EStateTreeVisitor::Break)
 				{
 					bContinue = false;
 					break;
@@ -1333,6 +1376,19 @@ EStateTreeVisitor UStateTreeEditorData::VisitStateNodes(const UStateTreeState& S
 					bContinue = false;
 					break;
 				}
+
+				FStateTreeBindableStructDesc NodeDesc;
+				NodeDesc.StatePath = StatePath;
+				NodeDesc.Struct = Node.Node.GetScriptStruct();
+				NodeDesc.Name = Node.GetName();
+				NodeDesc.ID = Node.GetNodeID();
+				NodeDesc.DataSource = EStateTreeBindableStructSource::Task;
+
+				if (InFunc(&State, NodeDesc, Node.GetNode()) == EStateTreeVisitor::Break)
+				{
+					bContinue = false;
+					break;
+				}
 			}
 		}
 	}
@@ -1354,6 +1410,18 @@ EStateTreeVisitor UStateTreeEditorData::VisitStateNodes(const UStateTreeState& S
 				Desc.DataSource = EStateTreeBindableStructSource::Task;
 
 				if (InFunc(&State, Desc, State.SingleTask.GetInstance()) == EStateTreeVisitor::Break)
+				{
+					bContinue = false;
+				}
+
+				FStateTreeBindableStructDesc NodeDesc;
+				NodeDesc.StatePath = StatePath;
+				NodeDesc.Struct = State.SingleTask.Node.GetScriptStruct();
+				NodeDesc.Name = State.SingleTask.GetName();
+				NodeDesc.ID = State.SingleTask.GetNodeID();
+				NodeDesc.DataSource = EStateTreeBindableStructSource::Task;
+
+				if (InFunc(&State, NodeDesc, State.SingleTask.GetNode()) == EStateTreeVisitor::Break)
 				{
 					bContinue = false;
 				}
@@ -1417,6 +1485,19 @@ EStateTreeVisitor UStateTreeEditorData::VisitStateNodes(const UStateTreeState& S
 					Desc.DataSource = EStateTreeBindableStructSource::Condition;
 
 					if (InFunc(&State, Desc, Node.GetInstance()) == EStateTreeVisitor::Break)
+					{
+						bContinue = false;
+						break;
+					}
+
+					FStateTreeBindableStructDesc NodeDesc;
+					NodeDesc.StatePath = StatePathWithTransition;
+					NodeDesc.Struct = Node.Node.GetScriptStruct();
+					NodeDesc.Name = Node.GetName();
+					NodeDesc.ID = Node.GetNodeID();
+					NodeDesc.DataSource = EStateTreeBindableStructSource::Condition;
+
+					if (InFunc(&State, NodeDesc, Node.GetNode()) == EStateTreeVisitor::Break)
 					{
 						bContinue = false;
 						break;
@@ -1531,17 +1612,20 @@ EStateTreeVisitor UStateTreeEditorData::VisitGlobalNodes(TFunctionRef<EStateTree
 	{
 		for (const FStateTreeExternalDataDesc& ContextDesc : Schema->GetContextDataDescs())
 		{
-			FStateTreeBindableStructDesc Desc;
-			Desc.StatePath = UE::StateTree::Editor::GlobalStateName;
-			Desc.Struct = ContextDesc.Struct;
-			Desc.Name = ContextDesc.Name;
-			Desc.ID = ContextDesc.ID;
-			Desc.DataSource = EStateTreeBindableStructSource::Context;
-
-			// We don't have value for the external objects, but return the type and null value so that users of GetAllStructValues() can use the type. 
-			if (InFunc(nullptr, Desc, FStateTreeDataView(Desc.Struct, nullptr)) == EStateTreeVisitor::Break)
+			if (ContextDesc.Struct)
 			{
-				return EStateTreeVisitor::Break;
+				FStateTreeBindableStructDesc Desc;
+				Desc.StatePath = UE::StateTree::Editor::GlobalStateName;
+				Desc.Struct = ContextDesc.Struct;
+				Desc.Name = ContextDesc.Name;
+				Desc.ID = ContextDesc.ID;
+				Desc.DataSource = EStateTreeBindableStructSource::Context;
+
+				// We don't have value for the external objects, but return the type and null value so that users of GetAllStructValues() can use the type.
+				if (InFunc(nullptr, Desc, FStateTreeDataView(Desc.Struct, nullptr)) == EStateTreeVisitor::Break)
+				{
+					return EStateTreeVisitor::Break;
+				}
 			}
 		}
 	}
@@ -1576,6 +1660,18 @@ EStateTreeVisitor UStateTreeEditorData::VisitGlobalNodes(TFunctionRef<EStateTree
 			{
 				return EStateTreeVisitor::Break;
 			}
+
+			FStateTreeBindableStructDesc NodeDesc;
+			NodeDesc.StatePath = UE::StateTree::Editor::GlobalStateName;
+			NodeDesc.Struct = Node.Node.GetScriptStruct();
+			NodeDesc.Name = Node.GetName();
+			NodeDesc.ID = Node.GetNodeID();
+			NodeDesc.DataSource = EStateTreeBindableStructSource::Evaluator;
+
+			if (InFunc(nullptr, NodeDesc, Node.GetNode()) == EStateTreeVisitor::Break)
+			{
+				return EStateTreeVisitor::Break;
+			}
 		}
 	}
 
@@ -1597,6 +1693,18 @@ EStateTreeVisitor UStateTreeEditorData::VisitGlobalNodes(TFunctionRef<EStateTree
 			Desc.DataSource = EStateTreeBindableStructSource::GlobalTask;
 
 			if (InFunc(nullptr, Desc, Node.GetInstance()) == EStateTreeVisitor::Break)
+			{
+				return EStateTreeVisitor::Break;
+			}
+
+			FStateTreeBindableStructDesc NodeDesc;
+			NodeDesc.StatePath = UE::StateTree::Editor::GlobalStateName;
+			NodeDesc.Struct = Node.Node.GetScriptStruct();
+			NodeDesc.Name = Node.GetName();
+			NodeDesc.ID = Node.GetNodeID();
+			NodeDesc.DataSource = EStateTreeBindableStructSource::GlobalTask;
+
+			if (InFunc(nullptr, NodeDesc, Node.GetNode()) == EStateTreeVisitor::Break)
 			{
 				return EStateTreeVisitor::Break;
 			}
@@ -1674,6 +1782,15 @@ bool UStateTreeEditorData::RemoveBreakpoint(const FGuid ID, const EStateTreeBrea
 	}
 
 	return Index != INDEX_NONE;
+}
+
+void UStateTreeEditorData::RemoveAllBreakpoints()
+{
+	Breakpoints.Reset();
+
+	const UStateTree* StateTree = GetTypedOuter<UStateTree>();
+	checkf(StateTree, TEXT("UStateTreeEditorData should only be allocated within a UStateTree"));
+	UE::StateTree::Delegates::OnBreakpointsChanged.Broadcast(*StateTree);
 }
 
 #endif // WITH_STATETREE_TRACE_DEBUGGER

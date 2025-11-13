@@ -14,6 +14,7 @@
 #include "WorldPartition/RuntimeHashSet/RuntimePartitionLHGrid.h"
 #include "WorldPartition/WorldPartitionRuntimeLevelStreamingCell.h"
 #include "WorldPartition/DataLayer/DataLayerManager.h"
+#include "WorldPartition/DataLayer/ExternalDataLayerManager.h"
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
 #include "Editor.h"
@@ -138,6 +139,20 @@ bool FStreamingDescriptor::GenerateStreamingDescriptor(UWorld* InWorld, FStreami
 				StreamingGrid.LoadingRange = SpatialHashStreamingGrid.LoadingRange;
 			});
 
+			for (const TWeakObjectPtr<URuntimeHashExternalStreamingObjectBase>& InjectedExternalStreamingObject : RuntimeSpatialHash->InjectedExternalStreamingObjects)
+			{
+				if (InjectedExternalStreamingObject.IsValid())
+				{
+					URuntimeSpatialHashExternalStreamingObject* ExternalStreamingObject = CastChecked<URuntimeSpatialHashExternalStreamingObject>(InjectedExternalStreamingObject.Get());
+					
+					for (FSpatialHashStreamingGrid& SpatialHashGrid : ExternalStreamingObject->StreamingGrids)
+					{
+						FStreamingDescriptor::FStreamingGrid& StreamingGrid = StreamingGrids.FindOrAdd(SpatialHashGrid.GridName);
+						StreamingGrid.ExternalStreamingObjects.AddUnique(ExternalStreamingObject->GetPackagePathToCreate());
+					}					
+				}
+			}
+
 			WorldPartition->RuntimeHash->ForEachStreamingCells([&StreamingGrids, DataLayerManager](const UWorldPartitionRuntimeCell* Cell)
 			{
 				UWorldPartitionRuntimeCellDataSpatialHash* CellDataSpatialHash = CastChecked<UWorldPartitionRuntimeCellDataSpatialHash>(Cell->RuntimeCellData);
@@ -197,6 +212,9 @@ bool FStreamingDescriptor::GenerateStreamingDescriptor(UWorld* InWorld, FStreami
 
 					for (const FRuntimePartitionStreamingData& StreamingData : ExternalStreamingObject->RuntimeStreamingData)
 					{
+						FStreamingDescriptor::FStreamingGrid& StreamingGrid = StreamingGrids.FindOrAdd(StreamingData.Name);
+						StreamingGrid.ExternalStreamingObjects.AddUnique(ExternalStreamingObject->GetPackagePathToCreate());
+
 						StreamingDataList.Add(&StreamingData);
 					}
 				}
@@ -231,7 +249,7 @@ bool FStreamingDescriptor::GenerateStreamingDescriptor(UWorld* InWorld, FStreami
 						StreamingCell.bIsAlwaysLoaded = Cell->IsAlwaysLoaded();
 						StreamingCell.bIsSpatiallyLoaded = Cell->IsSpatiallyLoaded();
 						StreamingCell.DataLayers = Cell->GetDataLayers();
-						StreamingCell.CellPackage = FName(Cell->GetName());
+						StreamingCell.CellPackage = Cell->GetLevelPackageName();
 
 						if (DataLayerManager)
 						{
@@ -278,6 +296,72 @@ bool FStreamingDescriptor::GenerateStreamingDescriptor(UWorld* InWorld, FStreami
 	return false;
 }
 
+TMap<FName, TArray<FStreamingDescriptor::FGeneratedPackage>> FStreamingDescriptor::GenerateWorldPluginPackagesList(UWorld* InWorld)
+{
+	TMap<FName, TArray<FGeneratedPackage>> PluginPackages;
+
+	FStreamingDescriptor Descriptor;
+	FStreamingDescriptor::GenerateStreamingDescriptor(InWorld, Descriptor);
+
+	for (FStreamingDescriptor::FStreamingGrid& Grid : Descriptor.StreamingGrids)
+	{
+		for (FStreamingDescriptor::FStreamingCell& Cell : Grid.StreamingCells)
+		{
+			FName PluginName = FName(FPathViews::GetMountPointNameFromPath(Cell.CellPackage.ToString()));			
+			FName PackageName = Cell.CellPackage;
+
+			PluginPackages.FindOrAdd(PluginName).Add({PackageName, true});
+		}
+
+		for (FString& ExternalStreamingObject : Grid.ExternalStreamingObjects)
+		{
+			FName PluginName = FName(FPathViews::GetMountPointNameFromPath(ExternalStreamingObject));			
+			FName PackageName = FName(ExternalStreamingObject);
+
+			PluginPackages.FindOrAdd(PluginName).Add({PackageName, false});
+		}
+	}
+
+	return PluginPackages;
+}
+
 };
+
+
+static FAutoConsoleCommand GenerateWorldPluginPackagesList(
+	TEXT("wp.editor.GenerateWorldPluginPackagesList"),
+	TEXT("Generate the world plugin package list for the current world in the speficied file."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		if (Args.Num() == 1)
+		{
+			if (UWorld* World = GEditor->GetEditorWorldContext().World())
+			{
+				if (!World->IsGameWorld())
+				{
+					if (FArchive* LogFile = IFileManager::Get().CreateFileWriter(*Args[0]))
+					{
+						TMap<FName, TArray<UE::Private::WorldPartition::FStreamingDescriptor::FGeneratedPackage>> PluginsPackageList = UE::Private::WorldPartition::FStreamingDescriptor::GenerateWorldPluginPackagesList(World);
+						{
+							FHierarchicalLogArchive Ar(*LogFile);
+
+							for (TPair<FName, TArray<UE::Private::WorldPartition::FStreamingDescriptor::FGeneratedPackage>> PluginPackageList : PluginsPackageList)
+							{
+								UE_SCOPED_INDENT_LOG_ARCHIVE(Ar.PrintfIndent(TEXT("Plugin: %s"), *PluginPackageList.Key.ToString()));
+
+								for (UE::Private::WorldPartition::FStreamingDescriptor::FGeneratedPackage& GeneratedPackage : PluginPackageList.Value)
+								{
+									Ar.Printf(TEXT("Package: %s, IsLevelPackage: %i"), *GeneratedPackage.PackagePathName.ToString(), GeneratedPackage.bIsLevelPackage);
+								}
+							}
+						}
+						LogFile->Close();
+						delete LogFile;
+					}
+				}
+			}
+		}
+	})
+);
 
 #endif

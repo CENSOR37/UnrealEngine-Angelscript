@@ -263,22 +263,49 @@ void SaveCVarForNextBoot(const TCHAR* Key, const TCHAR* Value)
 #endif // !UE_SERVER
 }
 
+#if UE_EDITOR
+TMap<FString, FString> CVarsToApplyForDlls;
+#endif
+
 void ApplyCVarsFromBootHotfix()
 {
 #if !UE_SERVER
 	TMap<FString, FString> CVarsToApply;
 	LoadCVarsFromFileForNextBoot(CVarsToApply);
 
-	for (const TPair<FString, FString>& CVarPair : CVarsToApply)
+	for (auto It = CVarsToApply.CreateIterator(); It; ++It)
 	{
-		IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(*CVarPair.Key); 
+		IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(*It->Key); 
 		if (CVar && CVar->TestFlags(ECVF_SaveForNextBoot))
 		{
-			CVar->Set(*CVarPair.Value, ECVF_SetByHotfix);
+			CVar->Set(*It->Value, ECVF_SetByHotfix);
+			It.RemoveCurrent();
 		}
 	}
+
+#if UE_EDITOR
+	if (!CVarsToApply.IsEmpty())
+	{
+		CVarsToApplyForDlls = MoveTemp(CVarsToApply);
+	}
+#endif // UE_EDITOR
 #endif // !UE_SERVER
 }
+
+#if UE_EDITOR
+void ApplyCVarOfDllFromBootHotfix(const TCHAR* Key, IConsoleObject* Obj)
+{
+	FString* Value = CVarsToApplyForDlls.Find(Key);
+	if (Value)
+	{
+		if (IConsoleVariable* CVar = Obj->AsVariable())
+		{
+			CVar->Set(*(*Value), ECVF_SetByHotfix);
+		}
+		CVarsToApplyForDlls.Remove(Key);
+	}
+}
+#endif // UE_EDITOR
 
 void OnSetCVarFromIniEntry(const TCHAR *IniFile, const TCHAR *Key, const TCHAR* Value, uint32 SetBy, bool bAllowCheating, bool bNoLogging, FName Tag)
 {
@@ -299,7 +326,9 @@ void OnSetCVarFromIniEntry(const TCHAR *IniFile, const TCHAR *Key, const TCHAR* 
 		{
 			if(!CVar->TestFlags(EConsoleVariableFlags::ECVF_Scalability) && !CVar->TestFlags(EConsoleVariableFlags::ECVF_ScalabilityGroup))
 			{
-				ensureMsgf(false, TEXT("Scalability.ini can only set ECVF_Scalability console variables ('%s'='%s' is ignored)"), Key, Value);
+				FString Msg =  FString::Printf(TEXT("Scalability.ini can only set ECVF_Scalability console variables ('%s'='%s' is ignored)"), Key, Value);
+				ensureMsgf(false, TEXT("%s"), *Msg);
+				UE_LOG(LogConfig, Log, TEXT("%s"), *Msg);
 				return;
 			}
 		}

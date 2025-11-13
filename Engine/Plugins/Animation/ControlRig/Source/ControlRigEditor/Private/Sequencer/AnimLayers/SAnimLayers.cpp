@@ -61,7 +61,7 @@ public:
 	FAnimLayerSourceUIEntry(UAnimLayer* InAnimLayer): AnimLayer(InAnimLayer)
 	{}
 
-	void SetSelectedInList(bool bInValue);
+	void SetSelectedInList(const FAnimLayersScopedSelection& ScopedSelection, bool bInValue);
 	bool GetSelectedInList() const;
 
 	void SelectObjects() const;
@@ -302,11 +302,11 @@ void FAnimLayerSourceUIEntry::SetSelected(bool bInSelected)
 	}
 }
 
-void FAnimLayerSourceUIEntry::SetSelectedInList(bool bInValue)
+void FAnimLayerSourceUIEntry::SetSelectedInList(const FAnimLayersScopedSelection& ScopedSelection, bool bInValue)
 { 
 	if (AnimLayer)
 	{
-		AnimLayer->SetSelectedInList(bInValue);
+		AnimLayer->SetSelectedInList(ScopedSelection, bInValue);
 		if (bInValue)
 		{
 			AnimLayer->SetKeyed();//selection also sets keyed
@@ -521,7 +521,7 @@ public:
 	void RefreshSelectionData();
 	void HandleOnAnimLayerListChanged(UAnimLayers*) { RebuildSourceList(); }
 	void FocusRenameLayer(int32 Index) { if (SourcesView.IsValid()) SourcesView->FocusRenameLayer(Index); }
-	void SelectItem(int32 Index, bool bClear = true);
+	void SelectItem(const FAnimLayersScopedSelection& ScopedSelection, int32 Index, bool bClear = true);
 	void ToggleSelectionFilterActive();
 	bool IsSelectionFilterActive() const;
 public:
@@ -1460,15 +1460,15 @@ TSharedPtr<SWidget> FAnimLayerSourcesView::OnSourceConstructContextMenu()
 					const FText ToolTipText = LOCTEXT("SetPassthroughKeytooltip", "Set zero key(Additive) or previous value(Override)");
 					MenuBuilder.AddMenuEntry(Label, ToolTipText, FSlateIcon(), Action);
 				}
-				/* adjustment blending not in yet
+				//adjustment blending 
 				if (Selected.Num() == 1 && Selected[0]->GetAnimLayerIndex(AnimLayers) != 0)
 				{
 					FUIAction Action = FUIAction(FExecuteAction::CreateRaw((this), &FAnimLayerSourcesView::AdjustmentBlend));
-					const FText Label = LOCTEXT("AdjustmentBlend", "Adjustment blend");
+					const FText Label = LOCTEXT("AdjustmentBlend", "Adjustment Blend");
 					const FText ToolTipText = LOCTEXT("AdjustmentBlendtooltip", "AdustmentBlend");
 					MenuBuilder.AddMenuEntry(Label, ToolTipText, FSlateIcon(), Action);
 				}
-				*/
+				
 				MenuBuilder.AddMenuSeparator();
 				if (Selected.Num() == 1)
 				{
@@ -1503,18 +1503,21 @@ void FAnimLayerSourcesView::OnSourceListSelectionChanged(FAnimLayerSourceUIEntry
 	{
 		if (UAnimLayers* AnimLayers = UAnimLayers::GetAnimLayers(SequencerPtr.Get()))
 		{
+			const FAnimLayersScopedSelection ScopedSelection(*AnimLayers);
+
 			TArray<FAnimLayerSourceUIEntryPtr> Selected;
 			SourcesListView->GetSelectedItems(Selected);
 			FSelectionEventSuppressor SuppressSelectionEvents = SequencerPtr->GetViewModel()->GetSelection()->SuppressEvents();
 
 			for (UAnimLayer* AnimLayer : AnimLayers->AnimLayers)
 			{
-				AnimLayer->SetSelectedInList(false);
+				AnimLayer->SetSelectedInList(ScopedSelection, false);
 			}
 			for (const FAnimLayerSourceUIEntryPtr& Item : Selected)
 			{
-				Item->SetSelectedInList(true);
+				Item->SetSelectedInList(ScopedSelection, true);
 			}
+
 			//refresh tree to rerun the filter
 			SequencerPtr->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::RefreshTree);
 		}
@@ -1595,7 +1598,7 @@ void FAnimLayerController::RefreshTimeDependantData()
 		}
 	}
 }
-void FAnimLayerController::SelectItem(int32 Index, bool bClear)
+void FAnimLayerController::SelectItem(const FAnimLayersScopedSelection& ScopedSelection, int32 Index, bool bClear)
 {
 	if (SourcesView.IsValid() && SourcesView->SourcesListView.IsValid())
 	{
@@ -1609,12 +1612,12 @@ void FAnimLayerController::SelectItem(int32 Index, bool bClear)
 		{
 			if (Count == Index)
 			{
-				Item->SetSelectedInList(true);
+				Item->SetSelectedInList(ScopedSelection, true);
 				Selected.Add(Item);
 			}
 			else if (bClear && Item->GetSelectedInList())
 			{
-				Item->SetSelectedInList(false);
+				Item->SetSelectedInList(ScopedSelection, false);
 			}
 			++Count;
 		}
@@ -1688,7 +1691,7 @@ void SAnimLayers::Construct(const FArguments& InArgs, FControlRigEditMode& InEdi
 
 		if (UAnimLayers* AnimLayersPtr = UAnimLayers::GetAnimLayers(SequencerPtr.Get()))
 		{
-			AnimLayersPtr->AnimLayerListChanged().AddRaw(AnimLayerController.Get(), &FAnimLayerController::HandleOnAnimLayerListChanged);
+			OnAnimLayerListChangedHandle = AnimLayersPtr->AnimLayerListChanged().AddRaw(AnimLayerController.Get(), &FAnimLayerController::HandleOnAnimLayerListChanged);
 			AnimLayers = AnimLayersPtr;
 		}
 	}
@@ -1790,6 +1793,16 @@ void SAnimLayers::Tick(const FGeometry& AllottedGeometry, const double InCurrent
 		if (LastMovieSceneSig != CurrentMovieSceneSig)
 		{
 			LastMovieSceneSig = CurrentMovieSceneSig;
+
+			if (AnimLayers.IsValid() == false)
+			{
+				if (UAnimLayers* AnimLayersPtr = UAnimLayers::GetAnimLayers(Sequencer))
+				{
+					OnAnimLayerListChangedHandle = AnimLayersPtr->AnimLayerListChanged().AddRaw(AnimLayerController.Get(), &FAnimLayerController::HandleOnAnimLayerListChanged);
+					AnimLayers = AnimLayersPtr;
+					AnimLayerController->RefreshSourceData(true);
+				}
+			}
 			AnimLayerController->RefreshSelectionData();
 		}
 	}
@@ -1834,7 +1847,8 @@ SAnimLayers::~SAnimLayers()
 {
 	if (AnimLayers.IsValid())
 	{
-		AnimLayers.Get()->AnimLayerListChanged().RemoveAll(AnimLayerController.Get());
+		AnimLayers.Get()->AnimLayerListChanged().Remove(OnAnimLayerListChangedHandle);
+		OnAnimLayerListChangedHandle.Reset();
 	}
 
 	if (TSharedPtr<ISequencer> SequencerPtr = UAnimLayers::GetSequencerFromAsset())
@@ -1959,15 +1973,17 @@ FReply SAnimLayers::OnAddClicked()
 {
 	if (ISequencer* SequencerPtr = GetSequencer())
 	{
-		if (UAnimLayers* AnimLayersPtr = UAnimLayers::GetAnimLayers(SequencerPtr))
+		if (UAnimLayers* AnimLayersPtr = UAnimLayers::GetAnimLayers(SequencerPtr, true/*bAddIfDoesNotExist */ ))
 		{
+			const FAnimLayersScopedSelection ScopedSelection(*AnimLayersPtr);
+
 			int32 Index = AnimLayersPtr->AddAnimLayerFromSelection(SequencerPtr);
 			if (Index != INDEX_NONE)
 			{
 				if (AnimLayerController.IsValid())
 				{
 					AnimLayerController->FocusRenameLayer(Index);
-					AnimLayerController->SelectItem(Index, true);
+					AnimLayerController->SelectItem(ScopedSelection, Index, true);
 				}
 			}
 		}

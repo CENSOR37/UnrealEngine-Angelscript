@@ -8,6 +8,7 @@ TextureStreamingManager.h: Definitions of classes used for texture streaming.
 
 #include "CoreMinimal.h"
 #include "ContentStreaming.h"
+#include "AbandonedRenderAssetUpdateManager.h"
 #include "Streaming/TextureStreamingHelpers.h"
 #include "Streaming/StreamingTexture.h"
 #include "Streaming/LevelTextureManager.h"
@@ -27,7 +28,7 @@ template<typename TTask> class FAsyncTask;
 /**
  * Streaming manager dealing with textures/meshes.
  */
-struct FRenderAssetStreamingManager final : public IRenderAssetStreamingManager, FGCObject
+struct FRenderAssetStreamingManager final : public IRenderAssetStreamingManager
 {
 	/** Constructor, initializing all members */
 	FRenderAssetStreamingManager();
@@ -183,6 +184,8 @@ struct FRenderAssetStreamingManager final : public IRenderAssetStreamingManager,
 	void PropagateLightingScenarioChange() override;
 
 	void AddRenderedTextureStats(TMap<FString, FRenderedTextureStats>& InOutRenderedTextureStats) override;
+
+	void OnRenderAssetUpdateAbandoned(UStreamableRenderAsset* OwningRenderAsset, TRefCountPtr<class FRenderAssetUpdate>& RenderAssetUpdate) override;
 
 	/**
 	 * Mark the textures/meshes with a timestamp. They're about to lose their location-based heuristic and we don't want them to
@@ -455,10 +458,12 @@ private:
 	FGraphEventRef StreamingRenderAssetsSyncEvent;
 	TArray<FStreamingRenderAsset>& GetStreamingRenderAssetsAsyncSafe();
 
-	friend bool TrackRenderAssetEvent( FStreamingRenderAsset* StreamingRenderAsset, UStreamableRenderAsset* RenderAsset, bool bForceMipLevelsToBeResident, const FRenderAssetStreamingManager* Manager);
+	FAbandonedRenderAssetUpdateManager AbandonedRenderAssetUpdateManager;
 
-	/** FGCObject interface begin **/
-	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
-	virtual FString GetReferencerName() const override;
-	/** FGCObject interface end **/
+	friend bool TrackRenderAssetEvent( FStreamingRenderAsset* StreamingRenderAsset, UStreamableRenderAsset* RenderAsset, bool bForceMipLevelsToBeResident, const FRenderAssetStreamingManager* Manager);
+};
+
+struct FRenderAssetStreamingManagerHelper
+{
+	static float GetWorldTime(UWorld* InWorld);
 };

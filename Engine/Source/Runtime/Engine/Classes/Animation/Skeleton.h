@@ -381,26 +381,11 @@ public:
 	/** Serializable retarget sources for this skeleton **/
 	TMap< FName, FReferencePose > AnimRetargetSources;
 
-	// DEPRECATED - no longer used
+	UE_DEPRECATED(5.7, "AnimCurveUID is deprecated and no longer used.")
 	typedef SmartName::UID_Type AnimCurveUID;
-
-	UE_DEPRECATED(5.3, "AnimCurveMappingName is no longer used.")
-	static ENGINE_API const FName AnimCurveMappingName;
-
-	UE_DEPRECATED(5.3, "AnimTrackCurveMappingName is no longer used.")
-	static ENGINE_API const FName AnimTrackCurveMappingName;
 
 	ENGINE_API FCurveMetaData* GetCurveMetaData(FName CurveName);
 	ENGINE_API const FCurveMetaData* GetCurveMetaData(FName CurveName) const;
-
-	UE_DEPRECATED(5.3, "Please use GetCurveMetaData with an FName.")
-	ENGINE_API const FCurveMetaData* GetCurveMetaData(const SmartName::UID_Type CurveUID) const;
-
-	UE_DEPRECATED(5.3, "Please use GetCurveMetaData with an FName.")
-	ENGINE_API FCurveMetaData* GetCurveMetaData(const FSmartName& CurveName);
-	
-	UE_DEPRECATED(5.3, "Please use GetCurveMetaData with an FName.")
-	ENGINE_API const FCurveMetaData* GetCurveMetaData(const FSmartName& CurveName) const;
 
 	/**
 	 * Iterate over all curve metadata entries, calling InFunction on each
@@ -448,6 +433,34 @@ public:
 	 * @return true if any of the entries were successfully removed (i.e. something changed)
 	 */
 	ENGINE_API bool RemoveCurveMetaData(TArrayView<FName> CurveNames);
+
+	/**
+	 * Gets the material flag for a curve's metadata
+	 * @param	CurveName	The name of the curve to check
+	 * @return true if the flag has been set
+	 */
+	ENGINE_API bool GetCurveMetaDataMaterial(FName CurveName) const;
+
+	/**
+	 * Gets the morph target flag for a curve's metadata
+	 * @param	CurveName	The name of the curve to check
+	 * @return true if the flag has been set
+	 */
+	ENGINE_API bool GetCurveMetaDataMorphTarget(FName CurveName) const;
+
+	/**
+	 * Set the material flag for a curve's metadata
+	 * @param	CurveName			The name of the curve to set
+	 * @param	bOverrideMaterial	Whether to set the material flag
+	 */
+	ENGINE_API void SetCurveMetaDataMaterial(FName CurveName, bool bOverrideMaterial);
+
+	/**
+	 * Set the morph target flag for a curve's metadata
+	 * @param	CurveName				The name of the curve to set
+	 * @param	bOverrideMorphTarget	Whether to set the morph target flag
+	 */
+	ENGINE_API void SetCurveMetaDataMorphTarget(FName CurveName, bool bOverrideMorphTarget);
 #endif
 
 	// this is called when you know both flags - called by post serialize and import
@@ -467,9 +480,6 @@ public:
 
 	// return version of AnimCurveUidVersion
 	uint16 GetAnimCurveUidVersion() const;
-
-	UE_DEPRECATED(5.3, "This function is no longer used")
-	const TArray<uint16>& GetDefaultCurveUIDList() const;
 
 	const TArray<TSoftObjectPtr<USkeleton>>& GetCompatibleSkeletons() const { return CompatibleSkeletons; }
 
@@ -494,16 +504,9 @@ public:
 #endif
 
 protected:
-	// DEPRECATED - moved to CurveMetaData
+	UE_DEPRECATED(5.7, "SmartNames in Skeleton have been deprecated, use CurveMetaData instead.")
 	UPROPERTY()
 	FSmartNameContainer SmartNames_DEPRECATED;
-
-	// Cached ptr to the persistent AnimCurveMapping
-	UE_DEPRECATED(5.3, "AnimCurveMapping is no longer used")
-	static FSmartNameMapping* AnimCurveMapping;
-
-	UE_DEPRECATED(5.3, "DefaultCurveUIDList is no longer used")
-	static TArray<uint16> DefaultCurveUIDList;
 
 	//Cached marker sync marker names (stripped for non editor)
 	TArray<FName> ExistingMarkerNames;
@@ -569,38 +572,6 @@ public:
 	ENGINE_API void RemoveSlotGroup(const FName& InSlotName);
 	ENGINE_API void RenameSlotName(const FName& OldName, const FName& NewName);
 
-#if WITH_EDITOR
-	UE_DEPRECATED(5.3, "Please use AddCurveMetaData.")
-	bool AddSmartNameAndModify(FName ContainerName, FName NewDisplayName, FSmartName& NewName) { return false; }
-
-	UE_DEPRECATED(5.3, "Please use RenameCurveMetaData.")
-	bool RenameSmartnameAndModify(FName ContainerName, SmartName::UID_Type Uid, FName NewName) { return false; }
-	
-	UE_DEPRECATED(5.3, "Please use RemoveCurveMetaData.")
-	void RemoveSmartnameAndModify(FName ContainerName, SmartName::UID_Type Uid) {}
-
-	UE_DEPRECATED(5.3, "Please use RemoveCurveMetaData.")
-	void RemoveSmartnamesAndModify(FName ContainerName, const TArray<FName>& Names) {}
-#endif// WITH_EDITOR
-
-	UE_DEPRECATED(5.3, "This function is no longer used")
-	SmartName::UID_Type GetUIDByName(const FName& ContainerName, const FName& Name) const { return 0; }
-
-	UE_DEPRECATED(5.3, "This function is no longer used")
-	bool GetSmartNameByUID(const FName& ContainerName, SmartName::UID_Type UID, FSmartName& OutSmartName) const { return false; }
-	
-	UE_DEPRECATED(5.3, "This function is no longer used")
-	bool GetSmartNameByName(const FName& ContainerName, const FName& InName, FSmartName& OutSmartName) const { return false; }
-
-	UE_DEPRECATED(5.3, "This function is no longer used")
-	const FSmartNameMapping* GetSmartNameContainer(const FName& ContainerName) const { return nullptr; }
-
-	UE_DEPRECATED(5.3, "This function is no longer used")
-	void VerifySmartName(const FName&  ContainerName, FSmartName& InOutSmartName) {}
-	
-	UE_DEPRECATED(5.3, "This function is no longer used")
-	void VerifySmartNames(const FName&  ContainerName, TArray<FSmartName>& InOutSmartNames) {}
-
 #if WITH_EDITORONLY_DATA
 private:
 	/** The default skeletal mesh to use when previewing this skeleton */
@@ -663,18 +634,7 @@ public:
 
 	typedef TArray<FBoneNode> FBoneTreeType;
 
-	
-	UE_DEPRECATED(5.4, "Public access to this member variable is deprecated.")
-	FCriticalSection LinkupCacheLock;
-
-	/** Non-serialised cache of linkups between different skeletal meshes and this Skeleton. */
-	UE_DEPRECATED(5.4, "Public access to this member variable is deprecated.")
-	TArray<struct FSkeletonToMeshLinkup> LinkupCache;
-
 private:
-	UE_DEPRECATED(5.4, "Please, use SkinnedAssetLinkupCache.")
-	TMap<TWeakObjectPtr<USkinnedAsset>, int32> SkinnedAsset2LinkupCache;
-	
 	//Use this Lock everytime you change or access SkinnedAssetLinkupCache member.
 	FTransactionallySafeRWLock SkinnedAssetLinkupCacheLock;
 
@@ -682,9 +642,6 @@ private:
 	TMap<TObjectKey<USkinnedAsset>, TUniquePtr<FSkeletonToMeshLinkup>> SkinnedAssetLinkupCache;
 
 public:
-	UE_DEPRECATED(5.1, "Public access to this member variable is deprecated.")
-	TMap<TWeakObjectPtr<USkeletalMesh>, int32> SkelMesh2LinkupCache;
-
 	/** A cached soft object pointer of this skeleton. This is done for performance reasons when searching for compatible skeletons when using IsCompatible(Skeleton). */
 	TSoftObjectPtr<USkeleton> CachedSoftObjectPtr;
 
@@ -769,19 +726,7 @@ public:
 	ENGINE_API void GetCompatibleAssets(UClass* AssetClass, const TCHAR* InTag, TArray<FAssetData>& OutAssets) const;
 #endif
 
-	UE_DEPRECATED(5.2, "Compatibility is now an editor-only concern. Please use IsCompatibleForEditor.")
-	ENGINE_API bool IsCompatible(const USkeleton* InSkeleton) const;
-
-	UE_DEPRECATED(5.2, "Compatibility is now an editor-only concern. Please use IsCompatibleForEditor.")
-	ENGINE_API bool IsCompatibleSkeletonByAssetData(const FAssetData& AssetData, const TCHAR* InTag = TEXT("Skeleton")) const;
-
-	UE_DEPRECATED(5.2, "Compatibility is now an editor-only concern. Please use IsCompatibleForEditor.")
-	ENGINE_API bool IsCompatibleSkeletonByAssetString(const FString& SkeletonAssetString) const;
-
 	DECLARE_EVENT(USkeleton, FSmartNamesChangedEvent);
-
-	UE_DEPRECATED(5.3, "This member is no longer used. Delegate registration for skeleton metadata can be handled via UAnimCurveMetaData.")
-	FSmartNamesChangedEvent OnSmartNamesChangedEvent;
 
 #if WITH_EDITORONLY_DATA
 	/**
@@ -827,9 +772,6 @@ public:
 
 	/** Clears all cache data **/
 	ENGINE_API void ClearCacheData();
-
-	UE_DEPRECATED(5.4, "Please use FindOrAddMeshLinkupData.")
-	ENGINE_API int32 GetMeshLinkupIndex(const USkinnedAsset* InSkinnedAsset);
 
 	/**
 	 * Find a mesh linkup table (mapping of skeleton bone tree indices to refpose indices) for a particular SkinnedAsset
@@ -999,15 +941,6 @@ protected:
 	/**
 	 * Build Look up between SkinnedAsset to BoneTree
 	 *
-	 * @param	InSkinnedAsset	: SkinnedAsset to build look up for
-	 * @return	Index of LinkupCache that this SkelMesh is linked to
-	 */
-	UE_DEPRECATED(5.4, "Please use BuildLinkup with USkinnedAsset and FSkeletonToMeshLinkup parameters.")
-	int32 BuildLinkup(const USkinnedAsset* InSkinnedAsset);
-
-	/**
-	 * Build Look up between SkinnedAsset to BoneTree
-	 *
 	 * @param	InSkinnedAsset			: SkinnedAsset to build look up for
 	 * @param	FSkeletonToMeshLinkup	: Out mesh linkup data
 	 */
@@ -1057,6 +990,9 @@ public:
 	// Asset registry information for animation curves
 	ENGINE_API static const FName CurveNameTag;
 	ENGINE_API static const FString CurveTagDelimiter;
+
+	// Asset registry information for animation attributes
+	ENGINE_API static const FName AttributeTag;
 
 	// Asset registry information for compatible skeletons
 	ENGINE_API static const FName CompatibleSkeletonsNameTag;

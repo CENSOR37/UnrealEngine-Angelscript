@@ -37,13 +37,13 @@ protected:
 	uint32 LUTOffset = INDEX_NONE;
 
 	/** Remap a sample time for this curve to 0 to 1 between first and last keys for LUT access.*/
-	FORCEINLINE float NormalizeTime(float T) const
+	inline float NormalizeTime(float T) const
 	{
 		return (T - LUTMinTime) * LUTInvTimeRange;
 	}
 
 	/** Remap a 0 to 1 value between the first and last keys to a real sample time for this curve. */
-	FORCEINLINE float UnnormalizeTime(float T) const
+	inline float UnnormalizeTime(float T) const
 	{
 		return (T / LUTInvTimeRange) + LUTMinTime;
 	}
@@ -134,7 +134,7 @@ public:
 #endif
 	NIAGARA_API virtual void BuildShaderParameters(FNiagaraShaderParametersBuilder& ShaderParametersBuilder) const override;
 	NIAGARA_API virtual void SetShaderParameters(const FNiagaraDataInterfaceSetShaderParametersContext& Context) const override;
-	NIAGARA_API virtual void PostCompile() override;
+	NIAGARA_API virtual void PostCompile(const UNiagaraSystem& OwningSystem) override;
 
 	NIAGARA_API void SetDefaultLUT();
 #if WITH_EDITORONLY_DATA
@@ -152,17 +152,17 @@ public:
 	NIAGARA_API virtual void GetExposedVariables(TArray<FNiagaraVariableBase>& OutVariables) const override;
 	NIAGARA_API virtual bool GetExposedVariableValue(const FNiagaraVariableBase& InVariable, void* InPerInstanceData, FNiagaraSystemInstance* InSystemInstance, void* OutData) const override;
 
-	NIAGARA_API virtual int32 GetCurveNumElems() const PURE_VIRTUAL(UNiagaraDataInterfaceCurveBase::GetCurveNumElems(), return 0;)
+	virtual int32 GetCurveNumElems() const PURE_VIRTUAL(UNiagaraDataInterfaceCurveBase::GetCurveNumElems(), return 0;)
 #if WITH_EDITORONLY_DATA
-	NIAGARA_API virtual FName GetCurveSampleFunctionName() const PURE_VIRTUAL(UNiagaraDataInterfaceCurveBase::GetCurveSampleFunctionName(), return NAME_None;)
+	virtual FName GetCurveSampleFunctionName() const PURE_VIRTUAL(UNiagaraDataInterfaceCurveBase::GetCurveSampleFunctionName(), return NAME_None;)
 #endif
 
-	NIAGARA_API virtual void UpdateTimeRanges() PURE_VIRTUAL(UNiagaraDataInterfaceCurveBase::UpdateTimeRanges(), )
+	virtual void UpdateTimeRanges() PURE_VIRTUAL(UNiagaraDataInterfaceCurveBase::UpdateTimeRanges(), )
 	virtual TArray<float> BuildLUT(int32 NumEntries) const PURE_VIRTUAL(UNiagaraDataInterfaceCurveBase::BuildLUT(), return TArray<float>(); )
 
-	FORCEINLINE float GetMinTime()const { return LUTMinTime; }
-	FORCEINLINE float GetMaxTime()const { return LUTMaxTime; }
-	FORCEINLINE float GetInvTimeRange()const { return LUTInvTimeRange; }
+	inline float GetMinTime()const { return LUTMinTime; }
+	inline float GetMaxTime()const { return LUTMaxTime; }
+	inline float GetInvTimeRange()const { return LUTInvTimeRange; }
 
 protected:
 	NIAGARA_API virtual void PushToRenderThreadImpl() override;

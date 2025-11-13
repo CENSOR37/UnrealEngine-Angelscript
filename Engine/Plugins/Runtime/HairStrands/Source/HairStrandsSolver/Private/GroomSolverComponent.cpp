@@ -5,9 +5,11 @@
 #include "Animation/MeshDeformer.h"
 #include "Animation/MeshDeformerInstance.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(GroomSolverComponent)
+
 namespace UE::Groom::Private
 {
-	FORCEINLINE void GatherViewLocations(const UWorld* LocalWorld, TArray<FVector>& ViewLocations)
+	static void GatherViewLocations(const UWorld* LocalWorld, TArray<FVector>& ViewLocations)
 	{
 		if(LocalWorld)
 		{
@@ -30,6 +32,35 @@ namespace UE::Groom::Private
 				ViewLocations = LocalWorld->ViewLocationsRenderedLastFrame;
 			}
 		}
+	}
+
+	static FBox GetGroomBounds(const UGroomComponent* GroomComponent, const int32 GroupIndex)
+	{
+		FBox LocalBounds(EForceInit::ForceInitToZero);
+		if(GroomComponent && GroomComponent->GroomAsset)
+		{
+			const FTransform LocalToWorld = GroomComponent->GetComponentTransform();
+			const FHairGroupPlatformData& GroupData = GroomComponent->GroomAsset->GetHairGroupsPlatformData()[GroupIndex];
+			if (GroupData.Guides.HasValidData())
+			{
+				// The hair width is not scaled by the transform scale. Since we increase the local bound by the hair width, 
+				// and that amount is then scaled by the local to world matrix which conatins a scale factor, we apply a 
+				// inverse scale to the radius computation
+				const float InvScale = 1.f / LocalToWorld.GetMaximumAxisScale();
+
+				// Take into account the strands size and add it as a bound 'border'
+				const FHairGroupDesc Desc = GroomComponent->GroomGroupsDesc[GroupIndex];
+				const FVector HairBorder(0.5f * Desc.HairWidth * FMath::Max3(1.0f, Desc.HairRootScale, Desc.HairTipScale) * InvScale);
+
+				LocalBounds += GroupData.Guides.GetBounds();
+
+				LocalBounds.Min -= HairBorder;
+				LocalBounds.Max += HairBorder;
+				
+				return LocalBounds.TransformBy(LocalToWorld);
+			}
+		}
+		return LocalBounds;
 	}
 }
 
@@ -117,6 +148,17 @@ void UGroomSolverComponent::SelectDynamicCurves()
 				}
 				
 				const uint32 NumGroups = GroomComponent->GetGroupCount();
+
+				int32 TotalNumPoints = 0;
+				for (uint32 GroupIndex = 0; GroupIndex < NumGroups; ++GroupIndex)
+				{
+					const FHairGroupInstance* GroupInstance = GroomComponent->GetGroupInstance(GroupIndex);
+					if(GroomComponent->IsDeformationEnable(GroupIndex) && GroupInstance && GroupInstance->Guides.IsValid())
+					{
+						TotalNumPoints += (1.0-DistanceRatio) * GroupInstance->Guides.GetData().GetNumPoints();
+					}
+				}
+				const float PointsScale = FMath::Clamp(GetSolverSettings().MaxPointsCount / static_cast<float>(TotalNumPoints), 0.0f, 1.0f);
 				for (uint32 GroupIndex = 0; GroupIndex < NumGroups; ++GroupIndex)
 				{
 					const FHairGroupInstance* GroupInstance = GroomComponent->GetGroupInstance(GroupIndex);
@@ -126,7 +168,7 @@ void UGroomSolverComponent::SelectDynamicCurves()
 						const int32 NumTotalPoints = GroupInstance->Guides.GetData().GetNumPoints();
 
 						const int32 NumCurvePoints = NumTotalPoints / NumTotalCurves;
-						const int32 NumDynamicCurves = (1.0-DistanceRatio) * NumTotalCurves;
+						const int32 NumDynamicCurves = (1.0-DistanceRatio) * NumTotalCurves * PointsScale;
 						
 						const int32 NumDynamicPoints = NumDynamicCurves * NumCurvePoints;
 						const int32 NumKinematicPoints = NumTotalPoints-NumDynamicPoints;
@@ -165,11 +207,12 @@ void UGroomSolverComponent::SelectDynamicCurves()
 						SolverSettings.ObjectDistanceLods.Add(ObjectLod);
 						
 						CurveOffset += NumTotalCurves;
-						PointOffset += FMath::CeilToInt32(NumTotalPoints / static_cast<float>(GroupSize)) * GroupSize;
+						PointOffset += NumTotalPoints;
+						
+						// Keep it for now for debugging since it is WIP
+                        //UE_LOG(LogTemp, Log, TEXT("Num Curves = %d Distance Ratio = %f Simulated Curves = %d | Num LODs = %d | Points Scale = %f"),
+						//	NumTotalCurves, DistanceRatio, NumDynamicCurves, FMath::CeilLogTwo(NumTotalCurves), PointsScale);
 					}
-				
-					// Keep it for now for debugging since it is WIP
-					//UE_LOG(LogTemp, Log, TEXT("Num Curves = %d Distance Ratio = %f Simulated Curves = %f | Num LODs = %d"), NumCurves, DistanceRatio, (1.0-DistanceRatio) * NumCurves, FMath::CeilLogTwo(NumCurves));
 				}
 			}
 		}
@@ -241,6 +284,21 @@ void UGroomSolverComponent::ResetGroomComponents()
 		GroomPhysicsComponent->SetGroomSolver(nullptr);
 	}
 	GroomComponents.Reset();
+}
+
+void UGroomSolverComponent::AddCollisionComponent(UMeshComponent* CollisionComponent, const int32 LODIndex)
+{
+	CollisionComponents.Add(CollisionComponent, LODIndex);
+}
+
+void UGroomSolverComponent::RemoveCollisionComponent(UMeshComponent* CollisionComponent)
+{
+	CollisionComponents.Remove(CollisionComponent);
+}
+
+void UGroomSolverComponent::ResetCollisionComponents()
+{
+	CollisionComponents.Reset();
 }
 
 void UGroomSolverComponent::SetDeformerSolver(UMeshDeformer* DeformerSolver)

@@ -3,9 +3,10 @@
 #include "Components/ListViewBase.h"
 #include "UMGPrivate.h"
 #include "Widgets/Text/STextBlock.h"
-#include "TimerManager.h"
 #include "Engine/Blueprint.h"
 #include "Editor/WidgetCompilerLog.h"
+#include "Blueprint/WidgetBlueprintLibrary.h"
+#include "Blueprint/DragDropOperation.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ListViewBase)
 
@@ -47,6 +48,8 @@ void UListViewBase::RegenerateAllEntries()
 	{
 		MyTableViewBase->RebuildList();
 	}
+
+	CancelListViewDragDrop();
 }
 
 void UListViewBase::ScrollToTop()
@@ -98,6 +101,15 @@ void UListViewBase::SetScrollbarVisibility(ESlateVisibility InVisibility)
 	}
 }
 
+void  UListViewBase::SetAllowOverScroll(bool NewAllowOverscroll)
+{
+	if (MyTableViewBase)
+	{
+		AllowOverscroll = NewAllowOverscroll;
+		MyTableViewBase->SetAllowOverscroll(AllowOverscroll ? EAllowOverscroll::Yes : EAllowOverscroll::No);
+	}
+}
+
 UMG_API void UListViewBase::SetIsPointerScrollingEnabled(bool bInIsPointerScrollingEnabled)
 {
 	bIsPointerScrollingEnabled = bInIsPointerScrollingEnabled;
@@ -114,6 +126,42 @@ UMG_API void UListViewBase::SetIsGamepadScrollingEnabled(bool bInIsGamepadScroll
 	{
 		MyTableViewBase->SetIsGamepadScrollingEnabled(bInIsGamepadScrollingEnabled);
 	}
+}
+
+UMG_API void UListViewBase::CancelListViewDragDrop()
+{
+	if (bIsDragging)
+	{
+		bIsDragging = false;
+		if (FSlateApplication::Get().IsDragDropping())
+		{
+			FSlateApplication::Get().CancelDragDrop();
+		}
+	}
+}
+
+UDragDropOperation* UListViewBase::CreateDragDropOperation(UObject* Item)
+{
+	if (DragDropOperationClass)
+	{
+		UDragDropOperation* Operation = UWidgetBlueprintLibrary::CreateDragDropOperation(DragDropOperationClass);
+		Operation->Pivot = DragDropVisualPivot;
+		Operation->Offset = DragDropVisualOffset;
+		Operation->Payload = Item;
+
+		if (DragVisualWidget)
+		{
+			Operation->DefaultDragVisual = DragVisualWidget;
+		}
+		else
+		{
+			TSubclassOf<UUserWidget> DragVisualClass = (DragDropVisualEntryClass) ? DragDropVisualEntryClass : EntryWidgetClass;
+			Operation->DefaultDragVisual = CreateWidget<UUserWidget>(GetWorld(), DragVisualClass);
+		}
+		return Operation;
+	}
+
+	return nullptr;
 }
 
 const TArray<UUserWidget*>& UListViewBase::GetDisplayedEntryWidgets() const
@@ -224,6 +272,8 @@ void UListViewBase::RequestRefresh()
 	{
 		MyTableViewBase->RequestListRefresh();
 	}
+
+	CancelListViewDragDrop();
 }
 
 void UListViewBase::HandleRowReleased(const TSharedRef<ITableRow>& Row)
@@ -250,11 +300,11 @@ void UListViewBase::FinishGeneratingEntry(UUserWidget& GeneratedEntry)
 		// Announcing the row generation now is just a bit too soon, as we haven't finished generating the row as far as the underlying list is concerned. 
 		// So we cache the row/item pair here and announce their generation on the next tick
 		GeneratedEntriesToAnnounce.AddUnique(&GeneratedEntry);
-		if (!EntryGenAnnouncementTimerHandle.IsValid())
+		if (!EntryGenAnnouncementDelegateHandle.IsValid())
 		{
 			if (UWorld* World = GetWorld())
 			{
-				FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(this, [this](float InDelta)
+				EntryGenAnnouncementDelegateHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(this, [this](float InDelta)
 				{
 					HandleAnnounceGeneratedEntries();
 					return false;
@@ -266,7 +316,7 @@ void UListViewBase::FinishGeneratingEntry(UUserWidget& GeneratedEntry)
 
 void UListViewBase::HandleAnnounceGeneratedEntries()
 {
-	EntryGenAnnouncementTimerHandle.Invalidate();
+	EntryGenAnnouncementDelegateHandle.Reset();
 	for (TWeakObjectPtr<UUserWidget> EntryWidget : GeneratedEntriesToAnnounce)
 	{
 		if (EntryWidget.IsValid())

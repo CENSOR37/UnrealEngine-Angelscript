@@ -18,6 +18,8 @@
 #include "Animation/AnimNode_StateResult.h"
 #include "Animation/SkeletonRemapping.h"
 #include "Animation/SkeletonRemappingRegistry.h"
+#include "HAL/IConsoleManager.h"
+#include "Engine/World.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AnimNode_StateMachine)
 
@@ -270,9 +272,12 @@ void FAnimNode_StateMachine::Initialize_AnyThread(const FAnimationInitializeCont
 
 			StateCacheBoneCounters.Reset(Machine->States.Num());
 			StateCacheBoneCounters.AddDefaulted(Machine->States.Num());
-		
+
+			LastStateEntryTime.Reset(Machine->States.Num());
+			LastStateEntryTime.AddZeroed(Machine->States.Num());
+
 			// Move to the default state
-			SetState(Context, Machine->InitialState);
+			SetState(Context, Machine->InitialState, false);
 
 			// initialize first update
 			bFirstUpdate = true;
@@ -433,6 +438,17 @@ void FAnimNode_StateMachine::Update_AnyThread(const FAnimationUpdateContext& Con
 	FScopeCycleCounter MachineNameCycleCounter(Machine->GetStatID());
 #endif // STATS
 
+#if WITH_EDITOR
+	if (DebugForcedStateIndex != INDEX_NONE)
+	{
+		if (PRIVATE_MachineDescription->States.IsValidIndex(DebugForcedStateIndex))
+		{
+			SetState(Context, DebugForcedStateIndex, true);
+		}
+		DebugForcedStateIndex = INDEX_NONE;
+	}
+#endif
+
 	// On the first update, call the initial state's Start Notify.
 	if (bFirstUpdate)
 	{
@@ -442,7 +458,6 @@ void FAnimNode_StateMachine::Update_AnyThread(const FAnimationUpdateContext& Con
 
 	bool bFoundValidTransition = false;
 	int32 TransitionCountThisFrame = 0;
-	int32 TransitionIndex = INDEX_NONE;
 
 	// Look for legal transitions to take; can move across multiple states in one frame (up to MaxTransitionsPerFrame)
 	do
@@ -458,10 +473,27 @@ void FAnimNode_StateMachine::Update_AnyThread(const FAnimationUpdateContext& Con
 			TArray<int32, TInlineAllocator<4>> VisitedStateIndices;
 			FindValidTransition(Context, GetStateInfo(), /*Out*/ PotentialTransition, /*Out*/ VisitedStateIndices);
 		}
-				
-		// If transition is valid and not waiting on other conditions
-		// and we're not doing a transition to self
-		if (PotentialTransition.IsValid() && PotentialTransition.TargetState != CurrentState)
+
+		auto CanTransition = [this, &PotentialTransition]()
+		{
+			if (!PotentialTransition.IsValid())
+			{
+				return false;
+			}
+
+			const FAnimationTransitionBetweenStates& ReferenceTransition = GetTransitionInfo(PotentialTransition.TransitionRule->TransitionIndex); //-V595
+
+			// If transition is valid and not waiting on other conditions
+			// and we're not doing a transition to self, unless the self-transition can inertialize
+			if (PotentialTransition.TargetState != CurrentState || ReferenceTransition.bAllowInertializationForSelfTransitions)
+			{
+				return true;
+			}
+
+			return false;
+		};
+
+		if (CanTransition())
 		{
 			bFoundValidTransition = true;
 
@@ -579,7 +611,7 @@ void FAnimNode_StateMachine::Update_AnyThread(const FAnimationUpdateContext& Con
 			// if we find an inactive one, remove all older transitions and break out
 			if (!ActiveTransitionArray[Index].bActive)
 			{
-				ActiveTransitionArray.RemoveAt(0, Index+1);
+				ActiveTransitionArray.RemoveAt(0, Index+1, EAllowShrinking::No);
 				break;
 			}
 		}
@@ -746,11 +778,23 @@ bool FAnimNode_StateMachine::FindValidTransition(const FAnimationUpdateContext& 
 		}
 	}
 
+	const double WorldTime = Context.AnimInstanceProxy->GetAnimInstanceObject()->GetWorld()->GetTimeSeconds();
+
 	const int32 NumTransitions = StateInfo.Transitions.Num();
 	for (int32 TransitionIndex = 0; TransitionIndex < NumTransitions; ++TransitionIndex)
 	{
 		const FBakedStateExitTransition& TransitionRule = StateInfo.Transitions[TransitionIndex];
 		if (TransitionRule.CanTakeDelegateIndex == INDEX_NONE)
+		{
+			continue;
+		}
+
+		const FAnimationTransitionBetweenStates& TransitionInfo = GetTransitionInfo(TransitionRule.TransitionIndex);
+		const int32 NextState = TransitionInfo.NextState;
+		const FBakedAnimationState& NextStateInfo = GetStateInfo(NextState);
+
+		// Check transition de-bounce time
+		if (TransitionInfo.MinTimeBeforeReentry >= 0.0f && (WorldTime - LastStateEntryTime[NextState]) < TransitionInfo.MinTimeBeforeReentry)
 		{
 			continue;
 		}
@@ -797,8 +841,6 @@ bool FAnimNode_StateMachine::FindValidTransition(const FAnimationUpdateContext& 
 						}
 					}
 
-					const FAnimationTransitionBetweenStates& TransitionInfo = GetTransitionInfo(TransitionRule.TransitionIndex);
-				
 					// For transitions that go to a conduit the user is not able to edit the transition's cross fade duration,
 					// therefore we force the cross fade duration to zero to ensure the transition is always triggerred upon reaching the end of the animation.
 					const float CrossfadeDuration = GetStateInfo(TransitionInfo.NextState).bIsAConduit ? 0.0f : TransitionInfo.CrossfadeDuration;
@@ -822,9 +864,6 @@ bool FAnimNode_StateMachine::FindValidTransition(const FAnimationUpdateContext& 
 
 		if (ResultNode->bCanEnterTransition == TransitionRule.bDesiredTransitionReturnValue)
 		{
-			const int32 NextState = GetTransitionInfo(TransitionRule.TransitionIndex).NextState;
-			const FBakedAnimationState& NextStateInfo = GetStateInfo(NextState);
-
 			// if next state is a conduit we want to check for transitions using that state as the root
 			if (NextStateInfo.bIsAConduit)
 			{
@@ -988,7 +1027,7 @@ void FAnimNode_StateMachine::Evaluate_AnyThread(FPoseContext& Output)
 		{
 			delete CachedPose;
 		}
-		StateCachedPoses.Empty();
+		StateCachedPoses.Reset();
 	}
 	else if (!IsAConduitState(CurrentState))
 	{
@@ -1149,11 +1188,11 @@ void FAnimNode_StateMachine::SetStateInternal(int32 NewStateIndex)
 	ElapsedTime = 0.0f;
 }
 
-void FAnimNode_StateMachine::SetState(const FAnimationBaseContext& Context, int32 NewStateIndex)
+void FAnimNode_StateMachine::SetState(const FAnimationBaseContext& Context, int32 NewStateIndex, bool bAllowReEntry)
 {
 	SCOPE_CYCLE_COUNTER(Stat_StateMachineSetState);
 
-	if (NewStateIndex != CurrentState)
+	if (NewStateIndex != CurrentState || bAllowReEntry)
 	{
 		const int32 PrevStateIndex = CurrentState;
 		if(CurrentState != INDEX_NONE && CurrentState < OnGraphStatesExited.Num())
@@ -1178,6 +1217,9 @@ void FAnimNode_StateMachine::SetState(const FAnimationBaseContext& Context, int3
 		const bool bAlreadyActive = GetStateWeight(NewStateIndex) > 0.0f;
 
 		SetStateInternal(NewStateIndex);
+
+		// Record entry time for potential de-bouncing
+		LastStateEntryTime[CurrentState] = Context.AnimInstanceProxy->GetAnimInstanceObject()->GetWorld()->GetTimeSeconds();
 
 		// Clear any currently cached blend weights for asset player nodes.
 		// This stops any zero length blends holding on to old weights
@@ -1306,7 +1348,27 @@ void FAnimNode_StateMachine::TransitionToState(const FAnimationUpdateContext& Co
 			NewTransition.StateBlendData[1].PerBoneBlendData.AddZeroed(NewTransition.BlendProfile->GetNumBlendEntries());
 		}
 
-		if (TransitionInfo.LogicType == ETransitionLogicType::TLT_Inertialization)
+		auto ShouldInertialize = [MachineDescription = PRIVATE_MachineDescription, NextState, &TransitionInfo, &ExistingWeightOfNextState]()
+		{
+			// We are set to inertialize
+			if (TransitionInfo.LogicType == ETransitionLogicType::TLT_Inertialization)
+			{
+				return true;
+			}
+			// Fall back if we are allowed to and the next state has weight, to hide a pop if the state resets
+			else if (TransitionInfo.bAllowInertializationForSelfTransitions && ExistingWeightOfNextState > 0.0f)
+			{
+				const FBakedAnimationState& BakedCurrentState = MachineDescription->States[NextState];
+				// If the target state will not reset, then there's no need to inertialize.
+				if (BakedCurrentState.bAlwaysResetOnEntry)
+				{
+					return true;
+				}
+			}
+			return false;
+		};
+
+		if (ShouldInertialize())
 		{
 			UE::Anim::IInertializationRequester* InertializationRequester = Context.GetMessage<UE::Anim::IInertializationRequester>();
 			if (InertializationRequester)
@@ -1345,7 +1407,7 @@ void FAnimNode_StateMachine::TransitionToState(const FAnimationUpdateContext& Co
 	}
 
 	ConsumeMarkedTransitionEvents();
-	SetState(Context, NextState);
+	SetState(Context, NextState, TransitionInfo.bAllowInertializationForSelfTransitions);
 }
 
 float FAnimNode_StateMachine::GetStateWeight(int32 StateIndex) const

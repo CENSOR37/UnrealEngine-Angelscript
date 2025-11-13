@@ -10,6 +10,8 @@
 #include "Chaos/DebugDrawQueue.h"
 #include "VehicleUtility.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SimModuleTree)
+
 #if VEHICLE_DEBUGGING_ENABLED
 UE_DISABLE_OPTIMIZATION_SHIP
 #endif
@@ -115,8 +117,6 @@ void FSimModuleTree::AppendTreeUpdates(const FSimTreeUpdates& TreeUpdates)
 		LocalIndex++;
 	}
 
-	TArray<int> ComponentIndices;
-
 	if (!SimulationModuleTree.IsEmpty())
 	{
 		for (const FPendingModuleDeletions& TreeUpdate : TreeUpdates.GetDeletedModules())
@@ -127,7 +127,6 @@ void FSimModuleTree::AppendTreeUpdates(const FSimTreeUpdates& TreeUpdates)
 				{
 					if (SimModule->GetGuid() == TreeUpdate.Guid)
 					{
-						ComponentIndices.AddUnique(SimModule->GetTransformIndex());
 						DeleteNode(Index);
 						break;
 					}
@@ -241,7 +240,7 @@ void FSimModuleTree::Simulate(float DeltaTime, FAllInputs& Inputs, IPhysicsProxy
 		{
 			SimulateNodeBFS(DeltaTime, Inputs, RootNodes, PhysicsProxy, RootParticle);
 		}
-		else
+		else if(SimTreeProcessingOrder != ESimTreeProcessingOrder::ManualOverride)
 		{
 			for (int RootIndex : RootNodes)
 			{
@@ -514,11 +513,14 @@ void FSimModuleTree::UpdateVehicleState(Chaos::FPBDRigidParticleHandle* RootPart
 	{
 		const FTransform BodyTransform(RootParticle->GetR(), RootParticle->GetX());
 
+		VehicleState.Position =  RootParticle->GetX();
+		VehicleState.Rotation = RootParticle->GetR();
 		VehicleState.ForwardDir = BodyTransform.GetUnitAxis(EAxis::X);
 		VehicleState.UpDir = BodyTransform.GetUnitAxis(EAxis::Z);
 		VehicleState.RightDir = BodyTransform.GetUnitAxis(EAxis::Y);
 		VehicleState.ForwardSpeedKmh = Chaos::CmSToKmH(FVector::DotProduct(RootParticle->GetV(), VehicleState.ForwardDir));
 		VehicleState.AngularVelocityRad = RootParticle->GetW();
+		VehicleState.LinearVelocity = RootParticle->GetV();
 	}
 
 }

@@ -7,6 +7,7 @@
 #include "PerformanceCaptureCommands.h"
 #include "ISettingsModule.h"
 #include "LevelEditorOutlinerSettings.h"
+#include "MessageLogModule.h"
 #include "PCapAssetDefinition.h"
 #include "PCapDatabase.h"
 #include "PCapSettings.h"
@@ -14,13 +15,14 @@
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Text/STextBlock.h"
 #include "ToolMenus.h"
-#include "Visualizers/LiveLinkDataPreview.h"
 
 static const FName PerformanceCapturePanelTabName("PerformanceCaptureTab");
 
 #define LOCTEXT_NAMESPACE "FPerformanceCaptureModule"
 
 DEFINE_LOG_CATEGORY(LogPCap);
+
+const FLazyName FPerformanceCaptureModule::MessageLogName = TEXT("PerformanceCapture");
 
 void FPerformanceCaptureModule::StartupModule()
 {
@@ -49,7 +51,10 @@ void FPerformanceCaptureModule::StartupModule()
 		.SetMenuType(ETabSpawnerMenuType::Hidden)
 		.SetIcon(FSlateIcon(FPerformanceCaptureStyle::GetStyleSetName(), "PerformanceCapture.MocapManagerTabIcon", "PerformanceCapture.MocapManagerTabIcon.Small")
 		);
-	RegisterPlacementModeItems();
+
+	FMessageLogModule& MessageLogModule = FModuleManager::LoadModuleChecked<FMessageLogModule>("MessageLog");
+	MessageLogModule.RegisterLogListing(MessageLogName, LOCTEXT("MessageLogPerformanceCaptureName", "PerformanceCapture"));
+
 }
 
 void FPerformanceCaptureModule::ShutdownModule()
@@ -60,10 +65,6 @@ void FPerformanceCaptureModule::ShutdownModule()
 		SettingsModule->UnregisterSettings("Project", "Plugins", "PerformanceCapture");
 	}
 
-	if (!IsEngineExitRequested() && GEditor && UObjectInitialized())
-	{
-		UnregisterPlacementModeItems();
-	}
 	//Clean up nomad tab spawner
 	FGlobalTabmanager::Get()->UnregisterNomadTabSpawner(PerformanceCapturePanelTabName);
 	
@@ -144,86 +145,6 @@ void FPerformanceCaptureModule::RegisterMenus()
 	}
 }
 
-void FPerformanceCaptureModule::UnregisterPlacementModeItems()
-{
-	IPlacementModeModule& PlacementModeModule = IPlacementModeModule::Get();
-
-	for (TOptional<FPlacementModeID>& PlaceActor : PlaceActors)
-	{
-		if (PlaceActor.IsSet())
-		{
-			PlacementModeModule.UnregisterPlaceableItem(*PlaceActor);
-		}
-	}
-
-	PlaceActors.Empty();
-}
-
-const FPlacementCategoryInfo* FPerformanceCaptureModule::GetVirtualProductionCategoryRegisteredInfo() const
-{
-	IPlacementModeModule& PlacementModeModule = IPlacementModeModule::Get();
-
-	if (const FPlacementCategoryInfo* RegisteredInfo = PlacementModeModule.GetRegisteredPlacementCategory(FLevelEditorOutlinerBuiltInCategories::VirtualProduction()))
-	{
-		return RegisteredInfo;
-	}
-	else
-	{
-		FPlacementCategoryInfo Info(
-			LOCTEXT("VirtualProductionCategoryName", "Virtual Production"),
-			FSlateIcon(FPerformanceCaptureStyle::Get().GetStyleSetName(), "PlacementBrowser.Icons.VirtualProduction"),
-			FLevelEditorOutlinerBuiltInCategories::VirtualProduction(),
-			TEXT("PMVirtualProduction"),
-			25 // Determines where the category shows up in the list with respect to the others.
-		);
-		Info.ShortDisplayName = LOCTEXT("VirtualProductionShortCategoryName", "VP");
-		IPlacementModeModule::Get().RegisterPlacementCategory(Info);
-
-		return PlacementModeModule.GetRegisteredPlacementCategory(FLevelEditorOutlinerBuiltInCategories::VirtualProduction());
-	}
-}
-
-void FPerformanceCaptureModule::RegisterPlacementModeItems()
-{
-	auto RegisterPlaceActors = [&]() -> void
-	{
-		if (!GEditor)
-		{
-			return;
-		}
-
-		const FPlacementCategoryInfo* Info = GetVirtualProductionCategoryRegisteredInfo();
-
-		if (!Info)
-		{
-			UE_LOG(LogPCap, Warning, TEXT("Could not find or create VirtualProduction Place Actor Category"));
-			return;
-		}
-
-		/*Register the Live Link Data Prevew Actor*/
-		PlaceActors.Add(IPlacementModeModule::Get().RegisterPlaceableItem(Info->UniqueHandle, MakeShared<FPlaceableItem>(
-			*ALiveLinkDataPreview::StaticClass(),
-			FAssetData(ALiveLinkDataPreview::StaticClass()),
-			NAME_None,
-			NAME_None,
-			TOptional<FLinearColor>(),
-			TOptional<int32>(),
-			NSLOCTEXT("PlacementMode", "LiveLinkDataPreview", "Live Link Data Preview")
-		)));
-	};
-
-	if (FApp::CanEverRender())
-	{
-		if (GEngine && GEngine->IsInitialized())
-		{
-			RegisterPlaceActors();
-		}
-		else
-		{
-			PostEngineInitHandle = FCoreDelegates::OnPostEngineInit.AddLambda(RegisterPlaceActors);
-		}
-	}
-}
 
 #undef LOCTEXT_NAMESPACE
 	

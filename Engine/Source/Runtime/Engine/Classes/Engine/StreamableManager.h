@@ -34,7 +34,7 @@ using FStreamableDelegateWithHandle = TDelegate<void(TSharedPtr<struct FStreamab
 using FStreamableUpdateDelegate = TDelegate<void(TSharedRef<struct FStreamableHandle>)>;
 
 /** EXPERIMENTAL - download priority */
-using FStreamableDownloadPriority = int32;
+using FStreamableDownloadPriority = int16;
 
 namespace UE::StreamableManager::Private
 {
@@ -632,6 +632,9 @@ private:
 	ECookLoadType CookLoadType;
 #endif
 
+	/** True if this request ever started loading from disk. bLoadCompleted may be set without a load starting if cancels or errors occur during download. */
+	bool bLoadStarted;
+
 	/** True if this request has finished loading. It may still be active, or it may have been released */
 	bool bLoadCompleted;
 
@@ -702,15 +705,15 @@ struct FStreamableAsyncLoadParams
 struct FStreamableManager : public FGCObject
 {
 	// Default priority for all async loads
-	static constexpr TAsyncLoadPriority DefaultAsyncLoadPriority	= UE::StreamableManager::Private::DefaultAsyncLoadPriority;
+	static inline constexpr TAsyncLoadPriority DefaultAsyncLoadPriority		= UE::StreamableManager::Private::DefaultAsyncLoadPriority;
 	// Priority to try and load immediately
-	static constexpr TAsyncLoadPriority AsyncLoadHighPriority		= UE::StreamableManager::Private::AsyncLoadHighPriority;
+	static inline constexpr TAsyncLoadPriority AsyncLoadHighPriority		= UE::StreamableManager::Private::AsyncLoadHighPriority;
 
-	static constexpr FStreamableDownloadPriority DownloadVeryLowPriority	= UE::StreamableManager::Private::DownloadVeryLowPriority;
-	static constexpr FStreamableDownloadPriority DownloadLowPriority		= UE::StreamableManager::Private::DownloadLowPriority;
-	static constexpr FStreamableDownloadPriority DownloadDefaultPriority	= UE::StreamableManager::Private::DownloadDefaultPriority;
-	static constexpr FStreamableDownloadPriority DownloadHighPriority		= UE::StreamableManager::Private::DownloadHighPriority;
-	static constexpr FStreamableDownloadPriority DownloadVeryHighPriority	= UE::StreamableManager::Private::DownloadVeryHighPriority;
+	static inline constexpr FStreamableDownloadPriority DownloadVeryLowPriority		= UE::StreamableManager::Private::DownloadVeryLowPriority;
+	static inline constexpr FStreamableDownloadPriority DownloadLowPriority			= UE::StreamableManager::Private::DownloadLowPriority;
+	static inline constexpr FStreamableDownloadPriority DownloadDefaultPriority		= UE::StreamableManager::Private::DownloadDefaultPriority;
+	static inline constexpr FStreamableDownloadPriority DownloadHighPriority		= UE::StreamableManager::Private::DownloadHighPriority;
+	static inline constexpr FStreamableDownloadPriority DownloadVeryHighPriority	= UE::StreamableManager::Private::DownloadVeryHighPriority;
 
 	/** 
 	 * This is the primary streamable operation. Requests streaming of one or more target objects. When complete, a delegate function is called. Returns a Streamable Handle.

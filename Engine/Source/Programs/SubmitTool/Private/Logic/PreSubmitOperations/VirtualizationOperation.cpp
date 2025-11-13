@@ -6,6 +6,7 @@
 #include "Configuration/Configuration.h"
 #include "Logic/Validators/ValidatorDefinition.h"
 #include "Misc/Paths.h"
+#include "Misc/StringOutputDevice.h"
 #include "Models/ModelInterface.h"
 
 const TCHAR* LexToString(FVirtualizationOperation::EVirtualizationErrorCode ErrorCode)
@@ -114,14 +115,14 @@ void FVirtualizationOperation::StopInternalValidations()
 	}
 }
 
-void FVirtualizationOperation::OnProcessComplete(int32 ReturnCode)
+void FVirtualizationOperation::OnProcessComplete(const FString& ProcessId, int32 ReturnCode)
 {
 	if (ReturnCode != 0)
 	{
 		ErrorCode = EVirtualizationErrorCode::UVTError;
 	}
 
-	FValidatorRunExecutable::OnProcessComplete(ReturnCode);
+	FValidatorRunExecutable::OnProcessComplete(ProcessId, ReturnCode);
 }
 
 const TArray<FAnalyticsEventAttribute> FVirtualizationOperation::GetTelemetryAttributes() const
@@ -196,12 +197,12 @@ void FVirtualizationOperation::StartVirtualization()
 
 	FString SubstArgs = FConfiguration::Substitute(TypedDefinition->ExecutableArguments);
 
-	// Note that ::StartProcess will call ::ValidationFinished on failure preventing us from setting the error code
+	// Note that ::QueueProcess will call ::ValidationFinished on failure preventing us from setting the error code
 	// before telemetry is reported. So we set the error code as a failure now then reset it back to Success if the
 	// process starts correctly. This way if the process does fail to start up the correct error code will be reported.
 	ErrorCode = EVirtualizationErrorCode::UVTProcFailure;
 
-	if (StartProcess(TypedDefinition->ExecutablePath, SubstArgs))
+	if (QueueProcess(TEXT("#1"), TypedDefinition->ExecutablePath, SubstArgs))
 	{
 		// Resetting the error code to success as the process was created and execution will continue
 		ErrorCode = EVirtualizationErrorCode::Success;

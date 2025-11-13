@@ -4,35 +4,36 @@
 #include "EditorViewportClient.h"
 #include "InputBehaviorSet.h"
 
+#define UE_API DATAFLOWEDITOR_API
+
 struct FDataflowBaseElement;
 class FEditorModeTools;
-class FPreviewScene;
 class SEditorViewport;
 class HHitProxy;
 class FDataflowPreviewSceneBase;
 
-class DATAFLOWEDITOR_API FDataflowEditorViewportClientBase : public FEditorViewportClient, public IInputBehaviorSource
+class FDataflowEditorViewportClientBase : public FEditorViewportClient, public IInputBehaviorSource
 {
 public:
 	using Super = FEditorViewportClient;
 
-	FDataflowEditorViewportClientBase(FEditorModeTools* InModeTools, FPreviewScene* InPreviewScene,  const bool bCouldTickScene, const TWeakPtr<SEditorViewport> InEditorViewportWidget = nullptr);
+	UE_API FDataflowEditorViewportClientBase(FEditorModeTools* InModeTools, TWeakPtr<FDataflowPreviewSceneBase> InPreviewScene,  const bool bCouldTickScene, const TWeakPtr<SEditorViewport> InEditorViewportWidget = nullptr);
 	
-	virtual ~FDataflowEditorViewportClientBase();
+	UE_API virtual ~FDataflowEditorViewportClientBase();
 
 protected:
 
 	virtual void OnViewportClicked(HHitProxy* HitProxy) = 0;
 
 	// FGCObject
-	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
+	UE_API virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
 
 	//~ Begin FEditorViewportClient interface
-	virtual void Draw(const FSceneView* View, FPrimitiveDrawInterface* PDI) override;
+	UE_API virtual void Draw(const FSceneView* View, FPrimitiveDrawInterface* PDI) override;
 	//~ End FEditorViewportClient interface
 
 	/** Dataflow preview scene from the toolkit */
-	FDataflowPreviewSceneBase* DataflowPreviewScene = nullptr;
+	TWeakPtr<FDataflowPreviewSceneBase> DataflowPreviewScene;
 
 	/** Behaviors defined by this base class */
 	TArray<TObjectPtr<UInputBehavior>> BaseBehaviors;
@@ -43,18 +44,18 @@ protected:
 protected :
 
 	/** Get all the scene selected elements */
-	void GetSelectedElements(HHitProxy* HitProxy, TArray<FDataflowBaseElement*>& SelectedElements) const;
+	UE_API void GetSelectedElements(HHitProxy* HitProxy, TArray<FDataflowBaseElement*>& SelectedElements) const;
 
 private:
 	/** Handle the focus request onto the bounding box */
-	void HandleFocusRequest(const FBox& BoundingBox);
+	UE_API void HandleFocusRequest(const FBox& BoundingBox);
 
 	// IInputBehaviorSource
-	virtual const UInputBehaviorSet* GetInputBehaviors() const override;
+	UE_API virtual const UInputBehaviorSet* GetInputBehaviors() const override;
 
 	/** Called from constructor/destructor to manage callbacks when settings change */
-	void RegisterDelegates();
-	void DeregisterDelegates();
+	UE_API void RegisterDelegates();
+	UE_API void DeregisterDelegates();
 
 	/** Handle for callback when preview scene profile settings change */
 	FDelegateHandle OnAssetViewerSettingsChangedDelegateHandle;
@@ -62,3 +63,5 @@ private:
 	/** Handle for callback when preview scene focus request is triggered */
 	FDelegateHandle OnFocusRequestDelegateHandle;
 };
+
+#undef UE_API

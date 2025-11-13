@@ -10,6 +10,8 @@
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphSchema.h"
 #include "EngineLogs.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(EdGraphPin)
 #if WITH_EDITOR
 #include "Editor/EditorEngine.h"
 #include "Editor/Transactor.h"
@@ -497,6 +499,7 @@ namespace PinHelpers
 	// Don't need bWasTrashed's name because it is transient
 #endif
 	static EPinResolveResult ImportText_PinReference(const TCHAR*& Buffer, UEdGraphPin*& PinRef, int32 ArrayIdx, UEdGraphPin* RequestingPin, EPinResolveType ResolveType);
+	static void ResolveReferencesToPin(UEdGraphPin* Pin, TArray<FUnresolvedPinData>& UnresolvedPinData, bool bStrictValidation = true);
 }
 
 /////////////////////////////////////////////////////
@@ -538,6 +541,123 @@ void UEdGraphPin::MakeLinkTo(UEdGraphPin* ToPin, bool bAlwaysMarkDirty)
 	}
 }
 
+#if WITH_EDITORONLY_DATA
+void UEdGraphPin::SetSnappedChild(UEdGraphPin* SnappedChild)
+{
+	check(SnappedChild);
+	if( !ensure(SnappedChild->bHasSnappedParent == false && bHasSnappedChild == false) ||
+		!ensure(LinkedTo.Contains(SnappedChild)))
+	{
+		return;
+	}
+
+	SnappedChild->bHasSnappedParent = true;
+	bHasSnappedChild = true;
+}
+
+void UEdGraphPin::ClearSnappedChild()
+{
+	if(UEdGraphPin* OldSnappedChild = GetSnappedChildPin())
+	{
+		OldSnappedChild->bHasSnappedParent = false;
+	}
+	bHasSnappedChild = false;
+}
+
+bool UEdGraphPin::IsSnapped() const
+{
+	return bHasSnappedChild || bHasSnappedParent;
+}
+
+bool UEdGraphPin::IsSnappedParentOf(const UEdGraphNode* Node) const
+{
+	if(!bHasSnappedChild)
+	{
+		return false;
+	}
+
+	if(UEdGraphPin* SnappedChild = GetSnappedChildPin())
+	{
+		return SnappedChild->GetOwningNode() == Node;
+	}
+
+	return false;
+}
+
+FSnappedEdGraphPin UEdGraphPin::GetSnapDescription() const
+{
+	if(!IsSnapped())
+	{
+		return {};
+	}
+
+	// if we have a child attachment return that:
+	FSnappedEdGraphPin Result;
+	if(bHasSnappedChild)
+	{
+		if(UEdGraphPin* ChildPin = GetSnappedChildPin())
+		{
+			Result.ParentPin = const_cast<UEdGraphPin*>(this);
+			Result.ChildPin = ChildPin;
+		}
+	}
+	else
+	{
+		// terminal attachment - fall back to describing our relationship with the parent pin:
+		if(UEdGraphPin* SnappedParentPin = GetSnappedParentPin())
+		{
+			Result.ParentPin = SnappedParentPin;
+			Result.ChildPin = const_cast<UEdGraphPin*>(this);
+		}
+	}
+	return Result;
+}
+
+UEdGraphNode* UEdGraphPin::GetSnappedChildNode() const
+{
+	if(UEdGraphPin* SnappedChild = GetSnappedChildPin())
+	{
+		return SnappedChild->GetOwningNode();
+	}
+	return nullptr;
+}
+
+UEdGraphPin* UEdGraphPin::GetSnappedChildPin() const
+{
+	if(!bHasSnappedChild)
+	{
+		return nullptr;
+	}
+	
+	for(UEdGraphPin* LinkedPin : LinkedTo)
+	{
+		if(LinkedPin->bHasSnappedParent)
+		{
+			return LinkedPin;
+		}
+	}
+	return nullptr;
+}
+
+UEdGraphPin* UEdGraphPin::GetSnappedParentPin() const
+{
+	if(!bHasSnappedParent)
+	{
+		return nullptr;
+	}
+
+	for(UEdGraphPin* LinkedPin : LinkedTo)
+	{
+		if(LinkedPin->bHasSnappedChild)
+		{
+			return LinkedPin;
+		}
+	}
+	return nullptr;
+}
+
+#endif
+
 void UEdGraphPin::BreakLinkTo(UEdGraphPin* ToPin, bool bAlwaysMarkDirty)
 {
 	if (ToPin)
@@ -557,6 +677,20 @@ void UEdGraphPin::BreakLinkTo(UEdGraphPin* ToPin, bool bAlwaysMarkDirty)
 				// Ensure that the other pin links to us but ignore it if our parent is invalid or being destroyed
 				ensureAlwaysMsgf(ToPin->LinkedTo.Contains(this), TEXT("%s"), *GetLinkInfoString(LOCTEXT("BreakLinkTo", "BreakLinkTo").ToString(), LOCTEXT("NotLinked", "not reciprocally linked with pin").ToString(), ToPin));
 			}
+			
+#if WITH_EDITORONLY_DATA
+			// update snapping state - if any:
+			if(bHasSnappedParent && ToPin->bHasSnappedChild)
+			{
+				ToPin->bHasSnappedChild = false;
+				bHasSnappedParent = false;
+			}
+			else if(bHasSnappedChild && ToPin->bHasSnappedParent)
+			{
+				bHasSnappedChild = false;
+				ToPin->bHasSnappedParent = false;
+			}
+#endif//WITH_EDITORONLY_DATA
 
 			LinkedTo.Remove(ToPin);
 		}
@@ -587,20 +721,18 @@ void UEdGraphPin::BreakAllPinLinks(bool bNotifyNodes, bool bAlwaysMarkDirty)
 	}
 }
 
-enum class ETransferPersistentDataMode : uint8
-{
-	Move,
-	Copy
-};
-
 template<class T>
-void TransferPersistentDataFromOldPin(UEdGraphPin& DestPin, T& SourcePin, const ETransferPersistentDataMode TransferMode)
+void UEdGraphPin::TransferPersistentDataFromOldPin(UEdGraphPin& DestPin, T& SourcePin, const UEdGraphPin::ETransferPersistentDataMode TransferMode)
 {
 	DestPin.Modify(/*bAlwaysMarkDirty =*/ false);
 
 	// The name matches already, doesn't get copied here
 	// The PinType, Direction, and bNotConnectable are properties generated from the schema
 	DestPin.PinId = SourcePin.PinId;
+#if WITH_EDITORONLY_DATA
+	DestPin.bHasSnappedChild = SourcePin.bHasSnappedChild;
+	DestPin.bHasSnappedParent = SourcePin.bHasSnappedParent;
+#endif//WITH_EDITORONLY_DATA
 
 	// Only move the default value if it was modified; inherit the new default value otherwise
 	if (DestPin.Direction == EGPD_Input)
@@ -679,14 +811,14 @@ void UEdGraphPin::MovePersistentDataFromOldPin(UEdGraphPin& SourcePin)
 {
 	SourcePin.Modify(/*bAlwaysMarkDirty =*/ false);
 
-	TransferPersistentDataFromOldPin(*this, SourcePin, ETransferPersistentDataMode::Move);
+	TransferPersistentDataFromOldPin(*this, SourcePin, UEdGraphPin::ETransferPersistentDataMode::Move);
 
 	SourcePin.LinkedTo.Reset();
 }
 
 void UEdGraphPin::CopyPersistentDataFromOldPin(const UEdGraphPin& SourcePin)
 {
-	TransferPersistentDataFromOldPin(*this, SourcePin, ETransferPersistentDataMode::Copy);
+	TransferPersistentDataFromOldPin(*this, SourcePin, UEdGraphPin::ETransferPersistentDataMode::Copy);
 }
 
 void UEdGraphPin::AssignByRefPassThroughConnection(UEdGraphPin* InTargetPin)
@@ -1098,6 +1230,23 @@ bool UEdGraphPin::ExportTextItem(FString& ValueStr, int32 PortFlags) const
 
 		// Intentionally not exporting bSavePinIfOrphaned as it is transient
 		// Intentionally not exporting bWasTrashed as it is transient
+		// avoid exporting bHasSnappedChild unless it's true, as it defaults to false
+		// and older code that processes T3D nodes may be confused by extra properties:
+		if(bHasSnappedChild)
+		{
+			ValueStr += UEdGraphPin::bHasSnappedChildName + TEXT("=");
+			bool LocalHasSnappedChildName = bHasSnappedChild;
+			BoolPropCDO->ExportTextItem_Direct(ValueStr, &LocalHasSnappedChildName, nullptr, nullptr, PortFlags, nullptr);
+			ValueStr += PinHelpers::ExportTextPropDelimiter;
+		}
+		
+		if(bHasSnappedParent)
+		{
+			ValueStr += UEdGraphPin::bHasSnappedParentName + TEXT("=");
+			bool LocalHasSnappedParentName = bHasSnappedParent;
+			BoolPropCDO->ExportTextItem_Direct(ValueStr, &LocalHasSnappedParentName, nullptr, nullptr, PortFlags, nullptr);
+			ValueStr += PinHelpers::ExportTextPropDelimiter;
+		}
 	}
 #endif //WITH_EDITORONLY_DATA
 	ValueStr += ")";
@@ -1354,6 +1503,20 @@ bool UEdGraphPin::ImportTextItem(const TCHAR*& Buffer, int32 PortFlags, class UO
 		}
 		// Intentionally not including bSavePinIfOrphaned. It is transient.
 		// Intentionally not importing bWasTrashed as it is transient
+		else if (PropertyToken == UEdGraphPin::bHasSnappedChildName)
+		{
+			bool LocalHasSnappedChild = bHasSnappedChild;
+			Buffer = BoolPropCDO->ImportText_Direct(Buffer, &LocalHasSnappedChild, Parent, PortFlags, ErrorText);
+			bParseSuccess = (Buffer != nullptr);
+			bHasSnappedChild = LocalHasSnappedChild;
+		}
+		else if (PropertyToken == UEdGraphPin::bHasSnappedParentName)
+		{
+			bool LocalHasSnappedParent = bHasSnappedParent;
+			Buffer = BoolPropCDO->ImportText_Direct(Buffer, &LocalHasSnappedParent, Parent, PortFlags, ErrorText);
+			bParseSuccess = (Buffer != nullptr);
+			bHasSnappedParent = LocalHasSnappedParent;
+		}
 #endif
 
 		if (!bParseSuccess)
@@ -1426,11 +1589,14 @@ UEdGraphPin::UEdGraphPin(UEdGraphNode* InOwningNode, const FGuid& PinIdGuid)
 	, bDefaultValueIsReadOnly(false)
 	, bDefaultValueIsIgnored(false)
 	, bAdvancedView(false)
+	, bDeprecated(false)
 	, bDisplayAsMutableRef(false)
 	, bAllowFriendlyName(true)
 	, bOrphanedPin(false)
 	, bSavePinIfOrphaned(true)
 	, bUseBackwardsCompatForEmptyAutogeneratedValue(false)
+	, bHasSnappedChild(false)
+	, bHasSnappedParent(false)
 #endif
 	, bWasTrashed(false)
 #if WITH_EDITORONLY_DATA
@@ -1477,7 +1643,7 @@ void UEdGraphPin::ResolveAllPinReferences()
 		UEdGraphPin** TargetPin = Node->Pins.FindByPredicate([&LocalGuid](const UEdGraphPin* Pin) { return Pin && Pin->PinId == LocalGuid; });
 		if (TargetPin)
 		{
-			ResolveReferencesToPin(*TargetPin);
+			PinHelpers::ResolveReferencesToPin(*TargetPin, Iter->Value);
 		}
 	}
 	PinHelpers::UnresolvedPins.Reset();
@@ -1584,6 +1750,8 @@ void UEdGraphPin::InitFromDeprecatedPin(class UEdGraphPin_Deprecated* Deprecated
 	bAdvancedView = DeprecatedPin->bAdvancedView;
 	bDisplayAsMutableRef = DeprecatedPin->bDisplayAsMutableRef;
 	bUseBackwardsCompatForEmptyAutogeneratedValue = true; // If it is from deprecated pin format then it is definitely old enough to need this
+	bHasSnappedChild = false;
+	bHasSnappedParent = false;
 	PersistentGuid = DeprecatedPin->PersistentGuid;
 #endif // WITH_EDITORONLY_DATA
 
@@ -1738,8 +1906,10 @@ bool UEdGraphPin::Serialize(FArchive& Ar)
 		BitField |= bDefaultValueIsIgnored << 3;
 		BitField |= bAdvancedView << 4;
 		BitField |= bOrphanedPin << 5;
+		BitField |= bHasSnappedChild << 6;
+		BitField |= bHasSnappedParent << 7;
 
-		const int32 PersistentBits = 6;
+		const int32 PersistentBits = 8;
 
 		// While these properties are transient from a serialized point of view, they need to be maintained through undo/redo so add them to
 		// the bitfield after the persistent bits.
@@ -1761,6 +1931,8 @@ bool UEdGraphPin::Serialize(FArchive& Ar)
 		{
 			bOrphanedPin = !!(BitField & (1 << 5));
 		}
+		bHasSnappedChild = !!(BitField & (1 << 6));
+		bHasSnappedParent = !!(BitField & (1 << 7));
 
 		if (Ar.IsTransacting())
 		{
@@ -1831,56 +2003,60 @@ void UEdGraphPin::ResolveReferencesToPin(UEdGraphPin* Pin, bool bStrictValidatio
 	TArray<FUnresolvedPinData>* UnresolvedPinData = PinHelpers::UnresolvedPins.Find(ResolveId);
 	if (UnresolvedPinData)
 	{
-		for (const FUnresolvedPinData& PinData : *UnresolvedPinData)
-		{
-			UEdGraphPin* ReferencingPin = PinData.ReferencingPin;
-			switch (PinData.ResolveType)
-			{
-			case EPinResolveType::LinkedTo:
-				if (ensure(ReferencingPin->LinkedTo.Num() > PinData.ArrayIdx))
-				{
-					ReferencingPin->LinkedTo[PinData.ArrayIdx] = Pin;
-				}
-				if (PinData.bResolveSymmetrically)
-				{
-					if (ensure(!Pin->LinkedTo.Contains(ReferencingPin)))
-					{
-						Pin->LinkedTo.Add(ReferencingPin);
-					}
-				}
-				if (bStrictValidation)
-				{
-#if WITH_EDITOR
-					// When in the middle of a transaction the LinkedTo lists will be in an 
-					// indeterminate state. After PostEditUndo runs we could validate LinkedTo
-					// coherence.
-					ensureAlways(Pin->LinkedTo.Contains(ReferencingPin) || GEditor->Trans->IsObjectTransacting(Pin->GetOwningNode()));
-#else
-					ensureAlways(Pin->LinkedTo.Contains(ReferencingPin));
-#endif//WITH_EDITOR
-				}
-				break;
-
-			case EPinResolveType::SubPins:
-				ReferencingPin->SubPins[PinData.ArrayIdx] = Pin;
-				break;
-
-			case EPinResolveType::ParentPin:
-				ReferencingPin->ParentPin = Pin;
-				break;
-
-			case EPinResolveType::ReferencePassThroughConnection:
-				ReferencingPin->ReferencePassThroughConnection = Pin;
-				break;
-
-			case EPinResolveType::OwningNode:
-			default:
-				checkf(0, TEXT("Unhandled ResolveType %d"), (int32)PinData.ResolveType);
-				break;
-			}
-		}
-
+		PinHelpers::ResolveReferencesToPin(Pin, *UnresolvedPinData, bStrictValidation);
 		PinHelpers::UnresolvedPins.Remove(ResolveId);
+	}
+}
+
+void PinHelpers::ResolveReferencesToPin(UEdGraphPin* Pin, TArray<FUnresolvedPinData>& UnresolvedPinData, bool bStrictValidation)
+{
+	for (const FUnresolvedPinData& PinData : UnresolvedPinData)
+	{
+		UEdGraphPin* ReferencingPin = PinData.ReferencingPin;
+		switch (PinData.ResolveType)
+		{
+		case EPinResolveType::LinkedTo:
+			if (ensure(ReferencingPin->LinkedTo.Num() > PinData.ArrayIdx))
+			{
+				ReferencingPin->LinkedTo[PinData.ArrayIdx] = Pin;
+			}
+			if (PinData.bResolveSymmetrically)
+			{
+				if (ensure(!Pin->LinkedTo.Contains(ReferencingPin)))
+				{
+					Pin->LinkedTo.Add(ReferencingPin);
+				}
+			}
+			if (bStrictValidation)
+			{
+#if WITH_EDITOR
+				// When in the middle of a transaction the LinkedTo lists will be in an 
+				// indeterminate state. After PostEditUndo runs we could validate LinkedTo
+				// coherence.
+				ensureAlways(Pin->LinkedTo.Contains(ReferencingPin) || GEditor->Trans->IsObjectTransacting(Pin->GetOwningNode()));
+#else
+				ensureAlways(Pin->LinkedTo.Contains(ReferencingPin));
+#endif//WITH_EDITOR
+			}
+			break;
+
+		case EPinResolveType::SubPins:
+			ReferencingPin->SubPins[PinData.ArrayIdx] = Pin;
+			break;
+
+		case EPinResolveType::ParentPin:
+			ReferencingPin->ParentPin = Pin;
+			break;
+
+		case EPinResolveType::ReferencePassThroughConnection:
+			ReferencingPin->ReferencePassThroughConnection = Pin;
+			break;
+
+		case EPinResolveType::OwningNode:
+		default:
+			checkf(0, TEXT("Unhandled ResolveType %d"), (int32)PinData.ResolveType);
+			break;
+		}
 	}
 }
 
@@ -2240,6 +2416,11 @@ bool UEdGraphPin::ImportText_PinArray(const TCHAR*& Buffer, TArray<UEdGraphPin*>
 
 	return false;
 }
+
+#if WITH_EDITORONLY_DATA
+FString UEdGraphPin::bHasSnappedChildName = GET_MEMBER_NAME_STRING_CHECKED(UEdGraphPin, bHasSnappedChild);
+FString UEdGraphPin::bHasSnappedParentName = GET_MEMBER_NAME_STRING_CHECKED(UEdGraphPin, bHasSnappedParent);
+#endif
 
 int32 GCVarDisableOrphanPins = 0;
 FAutoConsoleVariableRef CVarDisableOrphanPins(TEXT("DisableOrphanPins"), GCVarDisableOrphanPins, TEXT("0=Orphan pins are enabled (default), 1=Orphan pins are disabled (note: this option will go away in the future)"), ECVF_ReadOnly);

@@ -39,6 +39,7 @@ namespace ProjectLauncher
 	{
 		// register callbacks
 		ProfileManager->OnPostProcessLaunchCommandLine().AddRaw( this, &FModel::OnModifyLaunchCommandLine );
+		ProfileManager->OnPostProcessAutomatedTestCommandLine().AddRaw( this, &FModel::OnModifyAutomatedTestCommandLine );
 
 		ProfileManager->OnProfileAdded().AddRaw(this, &FModel::HandleProfileManagerProfileAdded);
 		ProfileManager->OnProfileRemoved().AddRaw(this, &FModel::HandleProfileManagerProfileRemoved);
@@ -78,7 +79,13 @@ namespace ProjectLauncher
 
 	FModel::~FModel()
 	{
-		ProfileManager->OnPostProcessLaunchCommandLine().RemoveAll( this );
+		for (TPair<FString, FProjectSettings>& Pair : CachedProjectSettings)
+		{
+			delete Pair.Value.Config;
+		}
+
+		ProfileManager->OnPostProcessLaunchCommandLine().RemoveAll(this);
+		ProfileManager->OnPostProcessAutomatedTestCommandLine().RemoveAll(this);
 
 		ProfileManager->OnProfileAdded().RemoveAll(this);
 		ProfileManager->OnProfileRemoved().RemoveAll(this);
@@ -247,8 +254,13 @@ namespace ProjectLauncher
 
 
 
-	FTargetInfo FModel::GetBuildTargetInfo( const FString& BuildTargetName, const FString& ProjectPath )
+	FTargetInfo FModel::GetBuildTargetInfo( FString BuildTargetName, const FString& ProjectPath )
 	{
+		if (BuildTargetName.IsEmpty())
+		{
+			BuildTargetName = GetProjectSettings(ProjectPath).DefaultBuildTargetName;
+		}
+
 		FTargetInfo Result;
 		if (!BuildTargetName.IsEmpty())
 		{
@@ -322,10 +334,13 @@ namespace ProjectLauncher
 		AllProfiles.Add(Profile);
 	}
 
+	extern void RemoveExtensionInstancesForProfile( const ILauncherProfileRef& Profile );
 
 
 	void FModel::HandleProfileManagerProfileRemoved(const ILauncherProfileRef& Profile)
 	{
+		RemoveExtensionInstancesForProfile(Profile);
+
 		AllProfiles.Remove(Profile);
 
 		if (Profile == SelectedProfile)
@@ -575,12 +590,29 @@ namespace ProjectLauncher
 	}
 
 
-	void FModel::ReadProjectSettingsFromConfig( FConfigCacheIni& InConfig, FProjectSettings& OutResult )
+	void FModel::ReadProjectSettingsFromConfig( FConfigCacheIni& InConfig, const FString& InProjectPath, FProjectSettings& OutResult )
 	{
 		// read project packaging settings
 		const TCHAR* ProjectPackagingConfigSection = TEXT("/Script/UnrealEd.ProjectPackagingSettings");
 		InConfig.GetBool(ProjectPackagingConfigSection, TEXT("bUseZenStore"), OutResult.bUseZenStore, GGameIni);
+		InConfig.GetBool(ProjectPackagingConfigSection, TEXT("bUseIoStore"), OutResult.bUseIoStore, GGameIni);
 		InConfig.GetBool(ProjectPackagingConfigSection, TEXT("bEnablePakStreaming"), OutResult.bHasAutomaticZenPakStreamingWorkspaceCreation, GGameIni);
+		InConfig.GetString(ProjectPackagingConfigSection, TEXT("BuildTarget"), OutResult.DefaultBuildTargetName, GGameIni);
+		if (OutResult.DefaultBuildTargetName.IsEmpty())
+		{
+			const TArray<FTargetInfo>& BuildTargets = FDesktopPlatformModule::Get()->GetTargetsForProject(*InProjectPath);
+			const TArray<FTargetInfo> GameBuildTargets = BuildTargets.FilterByPredicate([](const FTargetInfo& TargetInfo)
+			{
+				return TargetInfo.Type == EBuildTargetType::Game;
+			});
+			if (GameBuildTargets.Num() == 1)
+			{
+				OutResult.DefaultBuildTargetName = GameBuildTargets[0].Name;
+			}
+			// multiple (or no) game targets... would need to read the BuildTarget from /Script/BuildSettings.BuildSettings... also reading the platform-specific ini
+			// ... fixme ...
+		}
+
 		
 		// read zen settings
 #if UE_WITH_ZEN
@@ -610,11 +642,17 @@ namespace ProjectLauncher
 		{
 			// read the current project's ini settings
 			Result.bIsCurrentEditorProject = true;
-			ReadProjectSettingsFromConfig(*GConfig, Result);
+			Result.Config = GConfig;
+			ReadProjectSettingsFromConfig(*GConfig, InProjectPath, Result);
 
 			// apply any in-memory properties @fixme: is this necessary?
 			const UProjectPackagingSettings* ProjectPackagingSettings = UProjectPackagingSettings::StaticClass()->GetDefaultObject<UProjectPackagingSettings>();
 			Result.bUseZenStore = ProjectPackagingSettings->bUseZenStore;
+			Result.bUseIoStore = ProjectPackagingSettings->bUseIoStore;
+			if (!ProjectPackagingSettings->BuildTarget.IsEmpty())
+			{
+				Result.DefaultBuildTargetName = ProjectPackagingSettings->BuildTarget;
+			}
 
 			// note this is not cached because the user could edit the properties from within the editor
 		}
@@ -625,14 +663,14 @@ namespace ProjectLauncher
 		else if (!ProjectPath.IsEmpty())
 		{
 			// load the other project's ini files into a temporary config cache
-			FConfigCacheIni Config(EConfigCacheType::Temporary);
-			FConfigContext Context = FConfigContext::ReadIntoConfigSystem(&Config, FString());
+			Result.Config = new FConfigCacheIni(EConfigCacheType::Temporary);
+			FConfigContext Context = FConfigContext::ReadIntoConfigSystem(Result.Config, FString());
 			Context.ProjectConfigDir = FPaths::Combine(FPaths::GetPath(ProjectPath), TEXT("Config/"));
-			Config.InitializeKnownConfigFiles(Context);
+			Result.Config->InitializeKnownConfigFiles(Context);
 
 			// read the ini settings
 			Result.bIsCurrentEditorProject = false;
-			ReadProjectSettingsFromConfig(Config, Result);
+			ReadProjectSettingsFromConfig(*Result.Config, InProjectPath, Result);
 
 			// cache the result
 			CachedProjectSettings.Add( ProjectName, Result);
@@ -645,8 +683,6 @@ namespace ProjectLauncher
 	{
 		return GetProjectSettings(*Profile->GetProjectPath());
 	}
-
-
 
 	bool FModel::IsBasicLaunchProfile( const ILauncherProfilePtr& Profile ) const
 	{
@@ -688,9 +724,31 @@ namespace ProjectLauncher
 	}
 
 
+	extern void ApplyExtensionVariablesForAutomatedTest( const ILauncherProfileAutomatedTestRef& InAutomatedTest, const ILauncherProfileRef& InProfile, FString& InOutCommandLine, TSharedRef<FModel> InModel );
+
+	void FModel::OnModifyAutomatedTestCommandLine( const ILauncherProfileAutomatedTestRef& InAutomatedTest, const ILauncherProfileRef& InProfile, FString& InOutCommandLine )
+	{
+		ApplyExtensionVariablesForAutomatedTest(InAutomatedTest, InProfile, InOutCommandLine, AsShared() );
+	}
 
 
-	TArray<FString> FModel::GetAndCacheMapPaths(const FString& InOptionalProjectPath) // @todo: map list parsing should ideally be asyncronous, showing a spinner in the map selector controls until its finished etc.
+	bool FModel::AreExtensionsEnabled() const
+	{
+#if WITH_EDITOR
+		// make sure the extensions system is enabled
+		bool bEnableProjectLauncherExtensions = false;
+		GConfig->GetBool(TEXT("/Script/UnrealEd.EditorExperimentalSettings"), TEXT("bEnableProjectLauncherExtensions"), bEnableProjectLauncherExtensions, GEditorPerProjectIni);
+
+		return bEnableProjectLauncherExtensions;
+#else
+
+		// The ini file is not loaded by UnrealFrontend because its per-project, so allow extensions by default outside of the editor.
+		return true;
+#endif
+	}
+
+
+	TArray<FString> FModel::GetAndCacheMapPaths(const FString& InOptionalProjectPath, bool bIncludeNonContentDirMaps) // @todo: map list parsing should ideally be asyncronous, showing a spinner in the map selector controls until its finished etc.
 	{
 		// prepare values
 		FString ProjectPath;
@@ -729,7 +787,7 @@ namespace ProjectLauncher
 					FString MapFileName = FPackageName::LongPackageNameToFilename(MapAsset.PackageName.ToString(), FPackageName::GetMapPackageExtension());
 					MapFileName = FPaths::ConvertRelativePathToFull(MapFileName);
 
-					if (FPaths::IsUnderDirectory(MapFileName, ContentDir))
+					if (FPaths::IsUnderDirectory(MapFileName, ContentDir) || bIncludeNonContentDirMaps)
 					{
 						MapFileList.Add( MapFileName );
 					}
@@ -765,9 +823,9 @@ namespace ProjectLauncher
 		}
 	}
 
-	TArray<FString> FModel::GetAvailableProjectMapNames( const FString& InProjectPath )
+	TArray<FString> FModel::GetAvailableProjectMapNames( const FString& InProjectPath, bool bIncludeNonContentDirMaps)
 	{
-		TArray<FString> Maps = GetAndCacheMapPaths(InProjectPath);
+		TArray<FString> Maps = GetAndCacheMapPaths(InProjectPath, bIncludeNonContentDirMaps);
 		for (FString& Map : Maps)
 		{
 			Map = FPaths::GetBaseFilename(Map);
@@ -775,9 +833,9 @@ namespace ProjectLauncher
 		return MoveTemp(Maps);
 	}
 
-	TArray<FString> FModel::GetAvailableProjectMapPaths( const FString& InProjectPath )
+	TArray<FString> FModel::GetAvailableProjectMapPaths( const FString& InProjectPath, bool bIncludeNonContentDirMaps)
 	{
-		return GetAndCacheMapPaths(InProjectPath);
+		return GetAndCacheMapPaths(InProjectPath, bIncludeNonContentDirMaps);
 	}
 
 	TArray<FString> FModel::GetAvailableEngineMapNames()
@@ -906,30 +964,63 @@ namespace ProjectLauncher
 
 
 
-	FText GetProfileLaunchErrorMessage(ILauncherProfilePtr Profile)
+	FText GetProfileLaunchErrorMessage(ILauncherProfilePtr Profile, bool bWithAnnotations)
 	{
 		if (!Profile.IsValid())
 		{
 			return LOCTEXT("LaunchErrNoProfileTip", "There is no profile selected");
 		}
 
-		if (Profile->IsValidForLaunch())
-		{
-			return LOCTEXT("LaunchProfileTip", "Launch this profile now");
-		}
-
 		FTextBuilder MsgTextBuilder;
-		MsgTextBuilder.AppendLine(LOCTEXT("LaunchErrValidation", "There are validation errors with this profile. Please fix them before launching:"));
-		MsgTextBuilder.Indent();
-		for (int i = 0; i < (int)ELauncherProfileValidationErrors::Count; i++)
+
+		TArray<FString> CustomErrors = Profile->GetAllCustomErrors();
+		if (CustomErrors.Num() > 0 || Profile->HasValidationError())
 		{
-			ELauncherProfileValidationErrors::Type Error = (ELauncherProfileValidationErrors::Type)i;
-			if (Profile->HasValidationError(Error))
+			if (bWithAnnotations)
 			{
-				MsgTextBuilder.AppendLine(LexToStringLocalized(Error));
+				MsgTextBuilder.AppendLine(LOCTEXT("LaunchErrValidation", "There are validation errors with this profile. Please fix them before launching:"));
+				MsgTextBuilder.Indent();
+			}
+			for (int i = 0; i < (int)ELauncherProfileValidationErrors::Count; i++)
+			{
+				ELauncherProfileValidationErrors::Type Error = (ELauncherProfileValidationErrors::Type)i;
+				if (Profile->HasValidationError(Error))
+				{
+					MsgTextBuilder.AppendLine(LexToStringLocalized(Error));
+				}
+			}
+			for (const FString& CustomError : CustomErrors)
+			{
+				MsgTextBuilder.AppendLine(Profile->GetCustomErrorText(CustomError));
+			}
+			if (bWithAnnotations)
+			{
+				MsgTextBuilder.Unindent();
 			}
 		}
-		MsgTextBuilder.Unindent();
+		else if (bWithAnnotations)
+		{
+			MsgTextBuilder.AppendLine(LOCTEXT("LaunchProfileTip", "Launch this profile now"));
+		}
+
+		TArray<FString> CustomWarnings = Profile->GetAllCustomWarnings();
+		if (CustomWarnings.Num() > 0)
+		{
+			if (bWithAnnotations)
+			{
+				MsgTextBuilder.AppendLine();
+				MsgTextBuilder.AppendLine(LOCTEXT("LaunchWarnValidation", "There are validation warnings with this profile but these will not prevent launching:"));
+				MsgTextBuilder.Indent();
+			}
+			for (const FString& CustomWarning : CustomWarnings)
+			{
+				MsgTextBuilder.AppendLine(Profile->GetCustomWarningText(CustomWarning));
+			}
+			if (bWithAnnotations)
+			{
+				MsgTextBuilder.Unindent();
+			}
+		}
 
 		return MsgTextBuilder.ToText();
 	}

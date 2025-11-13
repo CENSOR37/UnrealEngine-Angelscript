@@ -12,21 +12,29 @@ namespace Chaos
 	class FCharacterGroundConstraintSettings;
 }
 
+UENUM(BlueprintType)
+enum class ECharacterMoverFrictionOverrideMode : uint8
+{
+	DoNotOverride,
+	AlwaysOverrideToZero,
+	OverrideToZeroWhenMoving,
+};
+
 /**
  * Base class for all Chaos character movement modes
  */
-UCLASS(Abstract, Blueprintable, BlueprintType, EditInlineNew, DefaultToInstanced)
-class CHAOSMOVER_API UChaosCharacterMovementMode :	public UChaosMovementMode,
-													public IChaosCharacterMovementModeInterface,
-													public IChaosCharacterConstraintMovementModeInterface
+UCLASS(MinimalAPI, Abstract, Blueprintable, BlueprintType, EditInlineNew, DefaultToInstanced)
+class UChaosCharacterMovementMode :	public UChaosMovementMode,
+									public IChaosCharacterMovementModeInterface,
+									public IChaosCharacterConstraintMovementModeInterface
 {
 	GENERATED_BODY()
 
 public:
-	UChaosCharacterMovementMode(const FObjectInitializer& ObjectInitializer);
+	CHAOSMOVER_API UChaosCharacterMovementMode(const FObjectInitializer& ObjectInitializer);
 
-	virtual void OnRegistered(const FName ModeName) override;
-	virtual void OnUnregistered() override;
+	CHAOSMOVER_API virtual void OnRegistered(const FName ModeName) override;
+	CHAOSMOVER_API virtual void OnUnregistered() override;
 
 	// IChaosCharacterConstraintMovementModeInterface
 	virtual bool ShouldEnableConstraint() const override
@@ -34,7 +42,9 @@ public:
 		return true;
 	}
 
-	virtual void UpdateConstraintSettings(Chaos::FCharacterGroundConstraintSettings& ConstraintSettings) const override;
+	CHAOSMOVER_API virtual void ModifyContacts(const FMoverTimeStep& TimeStep, const UE::ChaosMover::FSimulationInputData& InputData, const UE::ChaosMover::FSimulationOutputData& OutputData, Chaos::FCollisionContactModifier& Modifier) const override;
+
+	CHAOSMOVER_API virtual void UpdateConstraintSettings(Chaos::FCharacterGroundConstraintSettings& ConstraintSettings) const override;
 
 	// IChaosCharacterMovementModeInterface
 	virtual float GetTargetHeight() const override
@@ -47,19 +57,27 @@ public:
 		return QueryRadius;
 	}
 
-	virtual float GetMaxWalkSlopeCosine() const override;
+	CHAOSMOVER_API virtual float GetMaxWalkSlopeCosine() const override;
 
 	virtual bool ShouldCharacterRemainUpright() const override
 	{
 		return bShouldCharacterRemainUpright;
 	}
 
-protected:
-	void SetTargetHeightOverride(float InTargetHeight);
-	void ClearTargetHeightOverride();
+	CHAOSMOVER_API virtual float GetMaxSpeed() const override;
+	CHAOSMOVER_API virtual void OverrideMaxSpeed(float Value) override;
+	CHAOSMOVER_API virtual void ClearMaxSpeedOverride() override;
 
-	void SetQueryRadiusOverride(float InQueryRadius);
-	void ClearQueryRadiusOverride();
+	CHAOSMOVER_API virtual float GetAcceleration() const override;
+	CHAOSMOVER_API virtual void OverrideAcceleration(float Value) override;
+	CHAOSMOVER_API virtual void ClearAccelerationOverride() override;
+
+protected:
+	CHAOSMOVER_API void SetTargetHeightOverride(float InTargetHeight);
+	CHAOSMOVER_API void ClearTargetHeightOverride();
+
+	CHAOSMOVER_API void SetQueryRadiusOverride(float InQueryRadius);
+	CHAOSMOVER_API void ClearQueryRadiusOverride();
 
 	TObjectPtr<const class USharedChaosCharacterMovementSettings> SharedSettings;
 
@@ -90,7 +108,14 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Query Settings", meta = (ClampMin = "0", UIMin = "0", ForceUnits = "cm"))
 	TOptional<float> QueryRadiusOverride;
 
+	// Allows the mode to override friction on collision with other physics bodies.
+	UPROPERTY(EditAnywhere, Category = "Collision Settings")
+	ECharacterMoverFrictionOverrideMode FrictionOverrideMode = ECharacterMoverFrictionOverrideMode::OverrideToZeroWhenMoving;
+
 private:
 	float TargetHeight = 95.0f;
 	float QueryRadius = 30.0f;
+
+	TOptional<float> MaxSpeedOverride;
+	TOptional<float> AccelerationOverride;
 };

@@ -53,8 +53,8 @@ FDynamicMesh3::FDynamicMesh3(const FDynamicMesh3& Other)
 	Edges{ Other.Edges },
 	EdgeRefCounts{ Other.EdgeRefCounts }
 {
-	ShapeChangeStamp.store(Other.ShapeChangeStamp);
-	TopologyChangeStamp.store(Other.TopologyChangeStamp);
+	ChangeStampShape.Set(Other.ChangeStampShape.GetValue());
+	ChangeStampTopology.Set(Other.ChangeStampTopology.GetValue());
 
 	if (Other.HasAttributes())
 	{
@@ -83,8 +83,8 @@ FDynamicMesh3::FDynamicMesh3(FDynamicMesh3&& Other)
 
 	AttributeSet{ MoveTemp( Other.AttributeSet ) }
 {
-	ShapeChangeStamp.store(Other.ShapeChangeStamp);
-	TopologyChangeStamp.store(Other.TopologyChangeStamp);
+	ChangeStampShape.Set(Other.ChangeStampShape.GetValue());
+	ChangeStampTopology.Set(Other.ChangeStampTopology.GetValue());
 
 	if (AttributeSet)
 	{
@@ -102,30 +102,33 @@ const FDynamicMesh3& FDynamicMesh3::operator=(const FDynamicMesh3& CopyMesh)
 
 const FDynamicMesh3 & FDynamicMesh3::operator=(FDynamicMesh3 && Other)
 {
-	Vertices = MoveTemp(Other.Vertices);
-	VertexRefCounts = MoveTemp(Other.VertexRefCounts);
-	VertexNormals = MoveTemp(Other.VertexNormals);
-	VertexColors = MoveTemp(Other.VertexColors);
-	VertexUVs = MoveTemp(Other.VertexUVs);
-	VertexEdgeLists = MoveTemp(Other.VertexEdgeLists);
-
-	Triangles = MoveTemp(Other.Triangles);
-	TriangleRefCounts = MoveTemp(Other.TriangleRefCounts);
-	TriangleEdges = MoveTemp(Other.TriangleEdges);
-	TriangleGroups = MoveTemp(Other.TriangleGroups);
-	GroupIDCounter = MoveTemp(Other.GroupIDCounter);
-
-	Edges = MoveTemp(Other.Edges);
-	EdgeRefCounts = MoveTemp(Other.EdgeRefCounts);
-
-	AttributeSet = MoveTemp(Other.AttributeSet);
-	if (AttributeSet)
+	if (this != &Other)
 	{
-		AttributeSet->Reparent(this);
-	}
+		Vertices = MoveTemp(Other.Vertices);
+		VertexRefCounts = MoveTemp(Other.VertexRefCounts);
+		VertexNormals = MoveTemp(Other.VertexNormals);
+		VertexColors = MoveTemp(Other.VertexColors);
+		VertexUVs = MoveTemp(Other.VertexUVs);
+		VertexEdgeLists = MoveTemp(Other.VertexEdgeLists);
+
+		Triangles = MoveTemp(Other.Triangles);
+		TriangleRefCounts = MoveTemp(Other.TriangleRefCounts);
+		TriangleEdges = MoveTemp(Other.TriangleEdges);
+		TriangleGroups = MoveTemp(Other.TriangleGroups);
+		GroupIDCounter = MoveTemp(Other.GroupIDCounter);
+
+		Edges = MoveTemp(Other.Edges);
+		EdgeRefCounts = MoveTemp(Other.EdgeRefCounts);
+
+		AttributeSet = MoveTemp(Other.AttributeSet);
+		if (AttributeSet)
+		{
+			AttributeSet->Reparent(this);
+		}
 	
-	ShapeChangeStamp.store(Other.ShapeChangeStamp);
-	TopologyChangeStamp.store(Other.TopologyChangeStamp);
+		ChangeStampShape.Set(Other.ChangeStampShape.GetValue());
+		ChangeStampTopology.Set(Other.ChangeStampTopology.GetValue());
+	}
 
 	return *this;
 }
@@ -205,38 +208,41 @@ bool FDynamicMesh3::Copy(const FMeshShapeGenerator* Generator)
 
 void FDynamicMesh3::Copy(const FDynamicMesh3& copy, bool bNormals, bool bColors, bool bUVs, bool bAttributes)
 {
-	Vertices        = copy.Vertices;
-	VertexNormals   = bNormals ? copy.VertexNormals : TOptional<TDynamicVector<FVector3f>>{};
-	VertexColors    = bColors  ? copy.VertexColors : TOptional<TDynamicVector<FVector3f>>{};
-	VertexUVs       = bUVs     ? copy.VertexUVs : TOptional<TDynamicVector<FVector2f>>{};
-	VertexRefCounts = copy.VertexRefCounts;
-	VertexEdgeLists = copy.VertexEdgeLists;
-
-	Triangles         = copy.Triangles;
-	TriangleEdges     = copy.TriangleEdges;
-	TriangleRefCounts = copy.TriangleRefCounts;
-	TriangleGroups    = copy.TriangleGroups;
-	GroupIDCounter    = copy.GroupIDCounter;
-
-	Edges         = copy.Edges;
-	EdgeRefCounts = copy.EdgeRefCounts;
-
-	// Note that we populate our existing AttributeSet when possible rather than building a
-	// new one. For the common case of updating a mesh from its preview copy, it seems reasonable
-	// for a client to be able to hold on to the AttributeSet pointer without expecting it to
-	// get reset by the Copy() call.
-	if (bAttributes && copy.HasAttributes())
+	if (this != &copy)
 	{
-		EnableAttributes(); // does nothing if already enabled
-		AttributeSet->Copy(*copy.AttributeSet);
-	}
-	else
-	{
-		DiscardAttributes();
-	}
+		Vertices        = copy.Vertices;
+		VertexNormals   = bNormals ? copy.VertexNormals : TOptional<TDynamicVector<FVector3f>>{};
+		VertexColors    = bColors  ? copy.VertexColors : TOptional<TDynamicVector<FVector3f>>{};
+		VertexUVs       = bUVs     ? copy.VertexUVs : TOptional<TDynamicVector<FVector2f>>{};
+		VertexRefCounts = copy.VertexRefCounts;
+		VertexEdgeLists = copy.VertexEdgeLists;
 
-	ShapeChangeStamp.store(copy.ShapeChangeStamp);
-	TopologyChangeStamp.store(copy.TopologyChangeStamp);
+		Triangles         = copy.Triangles;
+		TriangleEdges     = copy.TriangleEdges;
+		TriangleRefCounts = copy.TriangleRefCounts;
+		TriangleGroups    = copy.TriangleGroups;
+		GroupIDCounter    = copy.GroupIDCounter;
+
+		Edges         = copy.Edges;
+		EdgeRefCounts = copy.EdgeRefCounts;
+
+		// Note that we populate our existing AttributeSet when possible rather than building a
+		// new one. For the common case of updating a mesh from its preview copy, it seems reasonable
+		// for a client to be able to hold on to the AttributeSet pointer without expecting it to
+		// get reset by the Copy() call.
+		if (bAttributes && copy.HasAttributes())
+		{
+			EnableAttributes(); // does nothing if already enabled
+			AttributeSet->Copy(*copy.AttributeSet);
+		}
+		else
+		{
+			DiscardAttributes();
+		}
+
+		ChangeStampShape.Set(copy.ChangeStampShape.GetValue());
+		ChangeStampTopology.Set(copy.ChangeStampTopology.GetValue());
+	}
 }
 
 void FDynamicMesh3::AppendWithOffsets(const FDynamicMesh3& ToAppend, FAppendInfo* OutAppendInfo)
@@ -288,6 +294,14 @@ void FDynamicMesh3::AppendWithOffsets(const FDynamicMesh3& ToAppend, FAppendInfo
 		Triangles[Idx].A += UseAppendInfo->VertexOffset;
 		Triangles[Idx].B += UseAppendInfo->VertexOffset;
 		Triangles[Idx].C += UseAppendInfo->VertexOffset;
+	}
+	// TriangleEdges should be 1:1 with Triangles, so this ensure should not fail ...
+	// however due to a now-fixed bug, it is possible that a serialized mesh will 
+	// have too many TriangleEdges; we can recover by resizing to match before appending
+	if (!ensure(TriangleEdges.Num() == UseAppendInfo->TriangleOffset))
+	{
+		// Resize to recover from a too-large TriangleEdges array
+		TriangleEdges.Resize(UseAppendInfo->TriangleOffset);
 	}
 	TriangleEdges.Add(ToAppend.TriangleEdges);
 	for (int32 Idx = UseAppendInfo->TriangleOffset, N = Triangles.Num(); Idx < N; ++Idx)
@@ -425,8 +439,8 @@ void FDynamicMesh3::CompactCopy(const FDynamicMesh3& copy, bool bNormals, bool b
 		AttributeSet->CompactCopy(*CompactInfo, *copy.Attributes());
 	}
 
-	ShapeChangeStamp.store(copy.ShapeChangeStamp);
-	TopologyChangeStamp.store(copy.TopologyChangeStamp);
+	ChangeStampShape.Set(copy.ChangeStampShape.GetValue());
+	ChangeStampTopology.Set(copy.ChangeStampTopology.GetValue());
 }
 
 void FDynamicMesh3::Clear()
@@ -449,8 +463,8 @@ void FDynamicMesh3::Clear()
 
 	AttributeSet.Reset();
 
-	ShapeChangeStamp.store(1);
-	TopologyChangeStamp.store(1);
+	ChangeStampShape.Set(1);
+	ChangeStampTopology.Set(1);
 }
 
 
@@ -775,6 +789,16 @@ void FDynamicMesh3::EnumerateVertexTriangles(int32 VertexID, TFunctionRef<void(i
 	});
 }
 
+int32 FDynamicMesh3::GetSingleVertexTriangle(int32 VID) const
+{
+	checkSlow(VertexRefCounts.IsValid(VID));
+	if (!IsVertex(VID) || VertexEdgeLists.GetCount(VID) == 0)
+	{
+		return IndexConstants::InvalidID;
+	}
+	return VertexEdgeLists.First(VID);
+}
+
 
 void FDynamicMesh3::EnumerateEdgeTriangles(int32 EdgeID, TFunctionRef<void(int32)> ApplyFunc) const
 {
@@ -835,7 +859,7 @@ bool FDynamicMesh3::IsSameAs_Helper(const FDynamicMesh3& m2, const FSameAsOption
 
 	auto SameVertex = [this, &m2, &Options](const int Vid, const int VidM2)
 	{
-		return VectorUtil::EpsilonEqual(GetVertexRef(Vid), m2.GetVertexRef(VidM2), static_cast<double>(Options.Epsilon));
+		return VectorUtil::EpsilonEqual(GetVertexRef(Vid), m2.GetVertexRef(VidM2), Options.EpsilonDouble);
 	};
 
 	if (VertexCount() != m2.VertexCount())
@@ -1079,7 +1103,7 @@ bool FDynamicMesh3::IsSameAs_Helper(const FDynamicMesh3& m2, const FSameAsOption
 		{
 			for (int vid : VertexIndicesItr())
 			{
-				if (VectorUtil::EpsilonEqual(GetVertexNormal(vid), m2.GetVertexNormal(VidMapping ? (*VidMapping)[vid] : vid), Options.Epsilon) == false)
+				if (VectorUtil::EpsilonEqual(GetVertexNormal(vid), m2.GetVertexNormal(VidMapping ? (*VidMapping)[vid] : vid), Options.EpsilonFloat) == false)
 				{
 					if (OutMeshDifferenceInfo)
 					{
@@ -1106,7 +1130,7 @@ bool FDynamicMesh3::IsSameAs_Helper(const FDynamicMesh3& m2, const FSameAsOption
 		{
 			for (int vid : VertexIndicesItr())
 			{
-				if (VectorUtil::EpsilonEqual(GetVertexColor(vid), m2.GetVertexColor(VidMapping ? (*VidMapping)[vid] : vid), Options.Epsilon) == false)
+				if (VectorUtil::EpsilonEqual(GetVertexColor(vid), m2.GetVertexColor(VidMapping ? (*VidMapping)[vid] : vid), Options.EpsilonFloat) == false)
 				{
 					if (OutMeshDifferenceInfo)
 					{
@@ -1133,7 +1157,7 @@ bool FDynamicMesh3::IsSameAs_Helper(const FDynamicMesh3& m2, const FSameAsOption
 		{
 			for (int vid : VertexIndicesItr())
 			{
-				if (VectorUtil::EpsilonEqual(GetVertexUV(vid), m2.GetVertexUV(VidMapping ? (*VidMapping)[vid] : vid), Options.Epsilon) == false)
+				if (VectorUtil::EpsilonEqual(GetVertexUV(vid), m2.GetVertexUV(VidMapping ? (*VidMapping)[vid] : vid), Options.EpsilonFloat) == false)
 				{
 					if (OutMeshDifferenceInfo)
 					{
@@ -1231,6 +1255,9 @@ bool FDynamicMesh3::CheckValidity(FValidityOptions ValidityOptions, EValidityChe
 	// When ref counts are dense, the used ref count must match the size of the vertex/triangle vector. 
 	CheckOrFailF(!VertexRefCounts.IsDense() || (VertexRefCounts.IsDense() && VertexRefCounts.GetCount() == Vertices.Num()));
 	CheckOrFailF(!TriangleRefCounts.IsDense() || (TriangleRefCounts.IsDense() && TriangleRefCounts.GetCount() == Triangles.Num()));
+
+	// TriangleEdges should be 1:1 with Triangles
+	CheckOrFailF(TriangleEdges.Num() == Triangles.Num());
 
 	for (int tID : TriangleIndicesItr())
 	{
@@ -1359,7 +1386,7 @@ bool FDynamicMesh3::CheckValidity(FValidityOptions ValidityOptions, EValidityChe
 			CheckOrFailF(IsEdge(edge));
 		}
 
-		TArray<int> vTris;
+		FDynamicMesh3::FLocalIntArray vTris;
 		GetVtxTriangles(vID, vTris);
 		//System.Console.WriteLine(string.Format("{0} {1} {2}", vID, vTris.Count, GetVtxEdges(vID).Count));
 		if (ValidityOptions.bAllowNonManifoldVertices)

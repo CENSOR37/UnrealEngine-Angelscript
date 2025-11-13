@@ -13,6 +13,8 @@
 #include "Misc/FileHelper.h"
 #include "ThumbnailRendering/SceneThumbnailInfo.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AssetDefinition_DataflowAsset)
+
 
 #define LOCTEXT_NAMESPACE "AssetActions_DataflowAsset"
 
@@ -32,7 +34,7 @@ namespace UE::DataflowAssetDefinitionHelpers
 			const FString PackageName = Asset->GetOutermost()->GetName();
 			NewDataflowAssetDialogConfig.DefaultPath = FPackageName::GetLongPackagePath(PackageName);
 			const FString AssetName = Asset->GetName();
-			NewDataflowAssetDialogConfig.DefaultAssetName = AssetName + "_Dataflow";
+			NewDataflowAssetDialogConfig.DefaultAssetName = "DF_" + AssetName;
 			NewDataflowAssetDialogConfig.AssetClassNames.Add(DataflowClass->GetClassPathName());
 			NewDataflowAssetDialogConfig.ExistingAssetPolicy = ESaveAssetDialogExistingAssetPolicy::Disallow;
 			NewDataflowAssetDialogConfig.DialogTitleOverride = LOCTEXT("NewDataflowAssetDialogTitle", "Save Dataflow Asset As");
@@ -103,7 +105,7 @@ namespace UE::DataflowAssetDefinitionHelpers
 				SMessageDialog::FButton(LOCTEXT("Dataflow_NewText", "Create new Dataflow")),
 				SMessageDialog::FButton(LOCTEXT("Dataflow_OpenText", "Open existing Dataflow")),
 				SMessageDialog::FButton(LOCTEXT("Dataflow_ContinueText", "Continue without Dataflow")),
-					 });
+				});
 
 		const int32 ResultButtonIdx = ConfirmDialog->ShowModal();
 		switch (ResultButtonIdx)
@@ -130,6 +132,12 @@ namespace UE::DataflowAssetDefinitionHelpers
 		}
 
 		return DataflowAsset;
+	}
+
+	bool CanOpenDataflowAssetInEditor(const UObject* Asset)
+	{
+		const UDataflow* const DataflowAsset = Cast<UDataflow>(Asset);
+		return DataflowAsset && (bCanEditDataflow || DataflowAsset->Type == EDataflowType::Simulation);
 	}
 }
 
@@ -186,7 +194,7 @@ EAssetCommandResult UAssetDefinition_DataflowAsset::OpenAssets(const FAssetOpenA
 
 	if (DataflowObjects.Num() == 1)
 	{
-		if (bCanEditDataflow || DataflowObjects[0]->Type == EDataflowType::Simulation)
+		if (UE::DataflowAssetDefinitionHelpers::CanOpenDataflowAssetInEditor(DataflowObjects[0]))
 		{
 			UAssetEditorSubsystem* const AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
 			UDataflowEditor* const AssetEditor = NewObject<UDataflowEditor>(AssetEditorSubsystem, NAME_None, RF_Transient);

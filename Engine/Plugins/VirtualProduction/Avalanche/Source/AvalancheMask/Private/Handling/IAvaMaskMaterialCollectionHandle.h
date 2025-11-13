@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "AvaHandleUtilities.h"
+#include "AvaObjectHandleSubsystem.h"
 #include "Containers/Array.h"
 #include "Engine/EngineTypes.h"
 #include "IAvaMaskMaterialHandle.h"
@@ -229,18 +231,27 @@ bool TAvaMaskMaterialCollectionHandle<HandleDataType>::ApplyOriginalState(const 
 			{
 				return true;
 			}
+
+			const FStructView MaterialHandleDataView = GetMaterialHandleData(HandleData, InComponent, InSlotIdx);
 			
-			if (const FStructView MaterialHandleDataView = GetMaterialHandleData(HandleData, InComponent, InSlotIdx);
-				MaterialHandleDataView.IsValid())
+			if (MaterialHandleDataView.IsValid())
 			{
 				return InMaterialHandle->ApplyOriginalState(
 					MaterialHandleDataView
 					, [InComponent, InSlotIdx, this](UMaterialInterface* InMaterial)
 					{
+						// If default mask material is used, restore back to "none" since this material is used for empty slots
+						if (UE::Ava::Internal::IsDefaultMaterial(InMaterial))
+						{
+							InMaterial = nullptr;
+						}
+
 						SetMaterial(InComponent, InSlotIdx, InMaterial);
 					});
 			}
+
 			UE_LOG(LogAvaMask, Display, TEXT("MaterialData not found for slot %u"), InSlotIdx);
+
 			return false;
 		});
 
@@ -269,9 +280,10 @@ bool TAvaMaskMaterialCollectionHandle<HandleDataType>::ApplyModifiedState(
 			{
 				return true;
 			}
-			
-			if (const FStructView MaterialHandleDataView = GetMaterialHandleData(HandleData, InComponent, InSlotIdx);
-				MaterialHandleDataView.IsValid())
+
+			const FStructView MaterialHandleDataView = GetMaterialHandleData(HandleData, InComponent, InSlotIdx);
+
+			if (MaterialHandleDataView.IsValid())
 			{
 				return InMaterialHandle->ApplyModifiedState(
 					InModifiedParameters
@@ -281,7 +293,9 @@ bool TAvaMaskMaterialCollectionHandle<HandleDataType>::ApplyModifiedState(
 						SetMaterial(InComponent, InSlotIdx, InMaterial);
 					});
 			}
+
 			UE_LOG(LogAvaMask, Display, TEXT("MaterialData not found for slot %u"), InSlotIdx);
+
 			return false;
 		});
 

@@ -206,7 +206,7 @@ public:
 	SLATE_API bool HandleTypeChar(const TCHAR InChar);
 
 	/** Called to handle a carriage return action acting on the current selection or at the cursor position */
-	SLATE_API bool HandleCarriageReturn(bool isRepeat);
+	SLATE_API bool HandleCarriageReturn(bool isRepeat, int32 UserIndex = 0);
 
 	/** Are we able to delete the currently selected text? */
 	SLATE_API bool CanExecuteDelete() const;
@@ -416,6 +416,9 @@ public:
 	 */
 	SLATE_API void GetTextLine(const int32 InLineIndex, FString& OutTextLine) const;
 
+	/* Function to spawn virtual keyboard on demand */
+	SLATE_API void ToggleVirtualKeyboard(bool bShow, const int32 UserIndex);
+
 private:
 	/** Insert the given text at the current cursor position, correctly taking into account new line characters */
 	SLATE_API void InsertTextAtCursorImpl(const FString& InString);
@@ -471,13 +474,13 @@ private:
 
 		void CacheWindow();
 
-		FORCEINLINE void KillContext()
+		inline void KillContext()
 		{
 			OwnerLayout = nullptr;
 			bIsComposing = false;
 		}
 
-		FORCEINLINE FTextRange GetCompositionRange() const
+		inline FTextRange GetCompositionRange() const
 		{
 			return FTextRange(CompositionBeginIndex, CompositionBeginIndex + CompositionLength);
 		}

@@ -87,7 +87,7 @@ public:
     UE_API virtual EComparability GetComparability() const override;
     UE_API EComparability GetComparability(VisitStampType) const;
     virtual bool CanBeCustomAccessorDataType() const override { return true; }
-    virtual bool CanBePredictsVarDataType() const override { return !IsParametric(); }
+    virtual bool CanBePredictsVarDataType() const override { return true; }
 
     // CScope interface.
     virtual CSymbol GetScopeName() const override { return CNamed::GetName(); }
@@ -132,8 +132,13 @@ public:
     /// Return first class in the inheritance chain that contains the castable attribute. Otherwise null
     UE_API const CNominalType* FindExplicitlyCastableBase() const;
 
+    virtual bool IsPersistable() const override { return false; }
+
     /// Is this interface castable either by having a castable attribute or inheriting one
-    bool IsExplicitlyCastable() const { return FindExplicitlyCastableBase() != nullptr; }
+    virtual bool IsExplicitlyCastable() const override { return FindExplicitlyCastableBase() != nullptr; }
+
+	/// Interfaces are never explicitly concrete
+    virtual bool IsExplicitlyConcrete() const override { return false; }
 
     /// Does this interface hold a <final_super_base> attribute?
     UE_API bool HasFinalSuperBaseAttribute() const;

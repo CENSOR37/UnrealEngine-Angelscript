@@ -286,7 +286,7 @@ public:
 	 * @param LongName Package name to convert.
 	 * @return Short package name.
 	 */
-	static COREUOBJECT_API FString GetShortName(const FString& LongName);
+	static COREUOBJECT_API FString GetShortName(FStringView LongName);
 	static COREUOBJECT_API FString GetShortName(const FName& LongName);
 	static COREUOBJECT_API FString GetShortName(const TCHAR* LongName);
 
@@ -296,7 +296,7 @@ public:
 	 * @param LongName Package name to convert.
 	 * @return Short package name.
 	 */
-	static COREUOBJECT_API FName GetShortFName(const FString& LongName);
+	static COREUOBJECT_API FName GetShortFName(FStringView LongName);
 	static COREUOBJECT_API FName GetShortFName(const FName& LongName);
 	static COREUOBJECT_API FName GetShortFName(const TCHAR* LongName);
 
@@ -501,6 +501,13 @@ public:
 	 */
 	UE_INTERNAL static COREUOBJECT_API UE::Core::FVersePath GetVersePath(const FTopLevelAssetPath& AssetPath);
 
+	/**
+	 * Gets the Verse path of a long package path.  Should not be used with a long package name.
+	 *
+	 * @return The Verse path of the long package path
+	 */
+	UE_INTERNAL static COREUOBJECT_API UE::Core::FVersePath LongPackagePathToVersePath(FStringView LongPackagePath);
+
 	/** 
 	 * Returns the file extension for packages containing assets.
 	 *
@@ -614,7 +621,7 @@ public:
 	 * @param	Filename to test. 
 	 * @return	True if the filename ends with a package extension.
 	 */
-	static FORCEINLINE bool IsPackageFilename(FStringView Filename)
+	static inline bool IsPackageFilename(FStringView Filename)
 	{
 		FStringView AssetPackageExtension(LexToString(EPackageExtension::Asset));
 		FStringView MapPackageExtension(LexToString(EPackageExtension::Map));

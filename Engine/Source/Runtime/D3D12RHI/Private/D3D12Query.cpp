@@ -7,6 +7,7 @@
 #include "D3D12Query.h"
 #include "D3D12RHIPrivate.h"
 #include "ProfilingDebugging/AssetMetadataTrace.h"
+#include "RHIStrings.h"
 
 namespace D3D12RHI
 {
@@ -87,7 +88,7 @@ FD3D12QueryHeap::FD3D12QueryHeap(FD3D12Device* Device, D3D12_QUERY_TYPE QueryTyp
 		QueryHeapDesc.NodeMask = GetGPUMask().GetNative();
 
 		VERIFYD3D12RESULT(Device->GetDevice()->CreateQueryHeap(&QueryHeapDesc, IID_PPV_ARGS(D3DQueryHeap.GetInitReference())));
-		SetName(D3DQueryHeap, QueryHeapName);
+		SetD3D12ObjectName(D3DQueryHeap, QueryHeapName);
 
 #if ENABLE_RESIDENCY_MANAGEMENT && 0 // Temporary workaround for missing resource usage tracking for query heap
 		D3DX12Residency::Initialize(ResidencyHandle, D3DQueryHeap, GetResultSize() * NumQueries, this);
@@ -105,16 +106,17 @@ FD3D12QueryHeap::FD3D12QueryHeap(FD3D12Device* Device, D3D12_QUERY_TYPE QueryTyp
 		D3D12_RESOURCE_DESC BufferDesc = CD3DX12_RESOURCE_DESC::Buffer(GetResultSize() * NumQueries);
 
 		// Create the readback heap
-		VERIFYD3D12RESULT(Device->GetParentAdapter()->CreateCommittedResource(
-			BufferDesc,
-			GetGPUMask(),
-			HeapProps,
-			D3D12_RESOURCE_STATE_COPY_DEST,
-			nullptr,
-			ResultBuffer.GetInitReference(),
-			ResultBufferName
+		VERIFYD3D12RESULT(
+			Device->GetParentAdapter()->CreateCommittedResource(
+				BufferDesc,
+				GetGPUMask(),
+				HeapProps,
+				ED3D12Access::CopyDest,
+				nullptr,
+				ResultBuffer.GetInitReference(),
+				ResultBufferName
 		));
-		SetName(ResultBuffer, ResultBufferName);
+		SetD3D12ResourceName(ResultBuffer, ResultBufferName);
 	}
 
 	// Map the readback buffer. Resources in a readback heap are allowed
@@ -167,7 +169,7 @@ void FD3D12DynamicRHI::RHIBeginRenderQueryBatch_TopOfPipe(FRHICommandListBase& R
 		auto& QueryBatchData = RHICmdList.GetQueryBatchData(QueryType);
 		checkf(QueryBatchData[GPUIndex] == nullptr, TEXT("A query batch for this type has already begun on this command list."));
 
-		FD3D12SyncPointRef SyncPoint = FD3D12SyncPoint::Create(ED3D12SyncPointType::GPUAndCPU);
+		FD3D12SyncPointRef SyncPoint = FD3D12SyncPoint::Create(ED3D12SyncPointType::GPUAndCPU, GetRenderQueryTypeName(QueryType));
 
 		// Keep a reference on the RHI command list, so we can retrieve it later in BeginQuery/EndQuery/EndBatch.
 		QueryBatchData[GPUIndex] = SyncPoint.GetReference();
@@ -219,7 +221,7 @@ void FD3D12DynamicRHI::RHIEndRenderQuery_TopOfPipe(FRHICommandListBase& RHICmdLi
 		else
 		{
 			// Queries issued outside of a batch use one sync point per query.
-			Query->SyncPoint = FD3D12SyncPoint::Create(ED3D12SyncPointType::GPUAndCPU);
+			Query->SyncPoint = FD3D12SyncPoint::Create(ED3D12SyncPointType::GPUAndCPU, GetRenderQueryTypeName(Query->Type));
 
 			RHICmdList.EnqueueLambda([SyncPoint = Query->SyncPoint, GPUIndex](FRHICommandListBase& ExecutingCmdList) mutable
 			{

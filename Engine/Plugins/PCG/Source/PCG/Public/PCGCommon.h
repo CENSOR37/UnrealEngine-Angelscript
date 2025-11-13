@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "PCGPointPropertiesTraits.h"
+
 #include "HAL/IConsoleManager.h"
 
 #include "PCGCommon.generated.h"
@@ -64,23 +66,6 @@ namespace PCGPointCustomPropertyNames
 	const FName ScaledLocalSizeName = TEXT("ScaledLocalSize");
 }
 
-// Value names need to match EPCGPointProperties
-UENUM(meta = (Bitflags))
-enum class EPCGPointNativeProperties : uint32
-{
-	None = 0 UMETA(Hidden),
-	Transform = 1 << 0,
-	Density = 1 << 1,
-	BoundsMin = 1 << 2,
-	BoundsMax = 1 << 3,
-	Color = 1 << 4,
-	Steepness = 1 << 5,
-	Seed = 1 << 6,
-	MetadataEntry = 1 << 7,
-	All = Transform | Density | BoundsMin | BoundsMax | Color | Steepness | Seed | MetadataEntry,
-};
-ENUM_CLASS_FLAGS(EPCGPointNativeProperties);
-
 UENUM(meta = (Bitflags))
 enum class EPCGChangeType : uint32
 {
@@ -113,7 +98,8 @@ enum class EPCGDataType : uint32
 
 	Spline = 1 << 2,
 	LandscapeSpline = 1 << 3,
-	PolyLine = Spline | LandscapeSpline UMETA(DisplayName = "Curve"),
+	Polygon2D = 1 << 13,
+	PolyLine = Spline | LandscapeSpline | Polygon2D UMETA(DisplayName = "Curve"),
 
 	Landscape = 1 << 4,
 	Texture = 1 << 5,
@@ -146,12 +132,20 @@ enum class EPCGDataType : uint32
 
 	Param = 1 << 27 UMETA(DisplayName = "Attribute Set"),
 
-	// Combination of Param and Point, necessary for named-based serialization of enums.
+	// Combination of Param and Point, necessary for name-based serialization of enums.
 	PointOrParam = Point | Param UMETA(DisplayName = "Point or Attribute Set"),
+
+	VolumeOrPrimitiveOrDynamicMesh = Volume | Primitive | DynamicMesh UMETA(Hidden),
+	PointOrSpline = Point | Spline UMETA(Hidden),
 
 	Settings = 1 << 28 UMETA(Hidden),
 	Other = 1 << 29,
-	Any = (1 << 30) - 1
+	Any = (1 << 30) - 1,
+
+	// Used as an indication that a function that returns a EPCGDataType that has gone through a default implementation.
+	// If a function returns something else than a DeprecationSentinel, it means the function is overridden, and we want to use the result,
+	// even if we have a loss of info. Show deprecation message and indicate how to upgrade the code.
+	DeprecationSentinel = (1u << 31) UMETA(Hidden)
 };
 ENUM_CLASS_FLAGS(EPCGDataType);
 
@@ -182,7 +176,8 @@ enum class EPCGExclusiveDataType : uint8
 	PointOrParam UMETA(DisplayName = "Point or Attribute Set"),
 	DynamicMesh,
 	StaticMeshResource,
-	Resource UMETA(Hidden)
+	Resource UMETA(Hidden),
+	Polygon2D
 };
 
 UENUM(meta=(DisplayName="PCG Container Type"))
@@ -243,21 +238,44 @@ namespace Icons
 // Metadata used by PCG
 namespace PCGObjectMetadata
 {
-	const FName Overridable = TEXT("PCG_Overridable");
-	const FName NotOverridable = TEXT("PCG_NotOverridable");
-	const FName OverrideAliases = TEXT("PCG_OverrideAliases");
-	const FName DiscardPropertySelection = TEXT("PCG_DiscardPropertySelection");
-	const FName DiscardExtraSelection = TEXT("PCG_DiscardExtraSelection");
-	const FName EnumMetadataDomain = TEXT("PCG_MetadataDomain");
+	const FLazyName Overridable = TEXT("PCG_Overridable");
+	const FLazyName OverridableCPUAndGPU = TEXT("PCG_OverridableCPUAndGPU");
+	const FLazyName OverridableCPUAndGPUWithReadback = TEXT("PCG_OverridableCPUAndGPUWithReadback");
+	const FLazyName NotOverridable = TEXT("PCG_NotOverridable");
+	const FLazyName OverridableChildProperties = TEXT("PCG_OverridableChildProperties");
+	const FLazyName OverrideAliases = TEXT("PCG_OverrideAliases");
+	const FLazyName DiscardPropertySelection = TEXT("PCG_DiscardPropertySelection");
+	const FLazyName DiscardExtraSelection = TEXT("PCG_DiscardExtraSelection");
+	const FLazyName EnumMetadataDomain = TEXT("PCG_MetadataDomain");
+	const FLazyName PropertyReadOnly = TEXT("PCG_PropertyReadOnly");
+	const FLazyName DataTypeIdentifierSupportsComposition = TEXT("PCG_SupportsComposition");
+	const FLazyName DataTypeIdentifierFilter = TEXT("PCG_TypeFilter");
+	const FLazyName DataTypeDisplayName = TEXT("PCG_DataTypeDisplayName");
 
 	// Metadata usable in UPROPERTY for customizing the behavior when displaying the property in a property panel or graph node
 	enum
 	{
-		/// [PropertyMetadata] Indicates that the property is overridable by params.
+		/// [PropertyMetadata] Indicates that the property is overridable by params on the CPU.
 		PCG_Overridable,
+
+		/// [PropertyMetadata] Indicates that the property is overridable by params on the CPU and GPU.
+		PCG_OverridableCPUAndGPU,
+
+		/// [PropertyMetadata] Indicates that the property is overridable by params on the CPU and GPU and the overridden value will be read back for use in CPU computation during compute graph dispatch.
+		PCG_OverridableCPUAndGPUWithReadback,
 
 		/// [PropertyMetadata] Indicates that the property is not-overridable by params. Used in structs to hide some parameters
 		PCG_NotOverridable,
+
+		/// [PropertyMetadata] When a struct property is overridable, by default it will expose all the child properties (except the one marked by PCG_NotOverridable)
+		/// but for structs that are not defined in a PCG context, we don't want to pollute the metadata of those with PCG.
+		/// This extra field can be used to select property paths that should be overridable. The property path should be relative to the struct that is marked
+		/// PCG_Overridable, as a comma separated string.
+		/// 
+		/// Example if we have a struct FBar, that has a field Foo that is a struct with Prop1, Prop2 and Prop3, to expose Prop1 and Prop2:
+		/// UPROPERTY(meta=(PCG_Overridable, PCG_OverridableChildProperties = "Foo/Prop1,Foo/Prop2"))
+		/// FBar Bar;
+		PCG_OverridableChildProperties,
 
 		/// [PropertyMetadata] Extra names to match for a given property.
 		PCG_OverrideAliases,
@@ -267,13 +285,29 @@ namespace PCGObjectMetadata
 
 		/// [PropertyMetadata] For FPCGAttributePropertySelector, won't display the extra property items in the dropdown
 		PCG_DiscardExtraSelection,
+
+		/// [PropertyMetadata] For FPCGDataTypeIdentifier, will enable selecting types like BitFlag, to compose types.
+		PCG_SupportsComposition,
+
+		/// [PropertyMetadata] For FPCGDataTypeIdentifier, will enable selecting valid types to show in the dropdown.
+		PCG_TypeFilter,
+	};
+
+	// Metadata usable in USTRUCT
+	enum
+	{
+		/// [StructMetadata] For FPCGDataTypeInfo, can specify a display name.
+		PCG_DataTypeDisplayName
 	};
 
 	// Metadata usable in UENUM for customizing the entry in the attribute property selector
 	enum
 	{
 		/// [EnumMetadata] Specify the domain for this entry.
-		PCG_MetadataDomain
+		PCG_MetadataDomain,
+
+		/// [EnumMetadata] Mark the property read-only, won't show in Output selectors
+		PCG_PropertyReadOnly
 	};
 }
 
@@ -300,6 +334,11 @@ namespace PCGSystemSwitches
 
 	extern PCG_API TAutoConsoleVariable<bool> CVarReleaseTransientResourcesEarly;
 	extern PCG_API TAutoConsoleVariable<bool> CVarPCGDebugDrawGeneratedCells;
+	extern TAutoConsoleVariable<bool> CVarPassGPUDataThroughGridLinks;
+
+#if !UE_BUILD_SHIPPING
+	extern PCG_API TAutoConsoleVariable<bool> CVarFuzzGPUMemory;
+#endif
 }
 
 /** Describes space referential for operations that create data */
@@ -407,6 +446,8 @@ public:
 	/** Compute the runtime cleanup radius for the given grid size. */
 	UE_API double GetCleanupRadiusFromGrid(EPCGHiGenGrid Grid) const;
 
+	UE_API bool operator==(const FPCGRuntimeGenerationRadii& Other) const;
+
 	static constexpr double DefaultGenerationRadiusMultiplier = 2.0;
 	static constexpr double DefaultCleanupRadiusMultiplier = 1.1;
 
@@ -448,6 +489,8 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Runtime Generation", meta = (UIMin = "1.0", ClampMin = "1.0"))
 	double CleanupRadiusMultiplier = DefaultCleanupRadiusMultiplier;
 };
+
+UE_API uint32 GetTypeHash(const FPCGRuntimeGenerationRadii& InGenerationRadii);
 
 struct FInstancedPropertyBag;
 

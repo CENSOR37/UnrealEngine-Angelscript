@@ -9,10 +9,9 @@
 #if USE_ANDROID_FILE
 #include "Misc/App.h"
 #include "Misc/Paths.h"
-#include "Android/AndroidJavaEnv.h"
+#include "Android/AndroidJniGameActivity.h"
 
 #include <dirent.h>
-#include <jni.h>
 #include <unistd.h>
 #include <android/asset_manager.h>
 #include <android/asset_manager_jni.h>
@@ -128,8 +127,9 @@ static FString AndroidLogDir;
 extern jobject AndroidJNI_GetJavaAssetManager();
 extern AAssetManager * AndroidThunkCpp_GetAssetManager();
 
+#if USE_ANDROID_JNI
 //This function is declared in the Java-defined class, GameActivity.java: "public native void nativeSetObbInfo(String PackageName, int Version, int PatchVersion);"
-JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeSetObbInfo(JNIEnv* jenv, jobject thiz, jstring ProjectName, jstring PackageName, jint Version, jint PatchVersion, jstring AppType)
+void JNICALL UE::Jni::FGameActivity::nativeSetObbInfo(JNIEnv* jenv, jobject thiz, jstring ProjectName, jstring PackageName, jint Version, jint PatchVersion, jstring AppType)
 {
 	GAndroidProjectName = FJavaHelper::FStringFromParam(jenv, ProjectName);
 	GPackageName = FJavaHelper::FStringFromParam(jenv, PackageName);
@@ -138,13 +138,16 @@ JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeSetObbInfo(JNIEnv* 
 	GAndroidPackageVersion = Version;
 	GAndroidPackagePatchVersion = PatchVersion;
 }
+#if USE_ANDROID_STANDALONE
 
-//This function is declared in the Java-defined class, GameActivity.java: "public native String nativeGetObbComment();"
-JNI_METHOD jstring Java_com_epicgames_asis_AsisGameActivity_nativeGetObbComment(JNIEnv* jenv, jobject thiz)
+//This function is declared in the Java-defined class, AsisGameActivity.java: "public native String nativeGetObbComment();"
+jstring JNICALL UE::Jni::Asis::FAsisGameActivity::nativeGetObbComment(JNIEnv* jenv, jclass clazz)
 {
 	return jenv->NewStringUTF(TCHAR_TO_UTF8(*GLastOBBComment));
 }
 
+#endif
+#endif
 // Constructs the base path for any files which are not in OBB/pak data
 const FString &GetFileBasePath()
 {
@@ -358,10 +361,15 @@ public:
 #endif
 		check(BytesToRead >= 0);
 		check(Destination);
-		
-		while (BytesToRead > 0)
+		bool bAtEndOfFile = CurrentOffset >= Start + Length;
+		if (bAtEndOfFile)
 		{
+			// Fail if we tried reading when already at the end of the file.
+			return false;
+		}
 
+		do
+		{
 			int64 ThisSize = FMath::Min<int64>(READWRITE_SIZE, BytesToRead);
 			
 			ThisSize = __pread(File->Handle, Destination, ThisSize, CurrentOffset);
@@ -383,14 +391,16 @@ public:
 			else if (ThisSize == 0)
 			{
 				// 0 is EOF
+				bAtEndOfFile = true;
 				break;
 			}
 			CurrentOffset += ThisSize;
 			Destination += ThisSize;
 			BytesToRead -= ThisSize;
-		}
+			bAtEndOfFile = CurrentOffset >= Start + Length;
+		} while (BytesToRead > 0 && !bAtEndOfFile);
 
-		return BytesToRead == 0;
+		return BytesToRead == 0 || bAtEndOfFile;
 	}
 
 	virtual bool ReadAt(uint8* Destination, int64 BytesToRead, int64 Offset) override
@@ -1147,7 +1157,6 @@ public:
 
 	virtual IMappedFileRegion* MapRegion(int64 Offset = 0, int64 BytesToMap = MAX_int64, FFileMappingFlags Flags = EMappedFileFlags::ENone) override
 	{
-		LLM_PLATFORM_SCOPE(ELLMTag::PlatformMMIO);
 		const int64 CurrentFileSize = GetCurrentFileSize();
 		check(Offset < CurrentFileSize); // don't map zero bytes and don't map off the end of the file
 		BytesToMap = FMath::Min<int64>(BytesToMap, CurrentFileSize - Offset);
@@ -1178,7 +1187,6 @@ public:
 			UE_LOG(LogAndroidFile, Warning, TEXT("Failed to map memory %s, error is %d"), *Filename, errno);
 			return nullptr;
 		}
-		LLM_IF_ENABLED(FLowLevelMemTracker::Get().OnLowLevelAlloc(ELLMTracker::Platform, AlignedMapPtr, AlignedSize));
 
 		// create a mapping for this range
 		const uint8* MapPtr = AlignedMapPtr + Offset - AlignedOffset;
@@ -1189,11 +1197,9 @@ public:
 
 	void UnMap(const FAndroidMappedFileRegion* Region)
 	{
-		LLM_PLATFORM_SCOPE(ELLMTag::PlatformMMIO);
 		check(NumOutstandingRegions > 0);
 		NumOutstandingRegions--;
 
-		LLM_IF_ENABLED(FLowLevelMemTracker::Get().OnLowLevelFree(ELLMTracker::Platform, Region->AlignedPtr));
 		const int Res = munmap(const_cast<uint8*>(Region->AlignedPtr), Region->AlignedSize);
 #if LOG_ANDROID_FILE
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("Failed to unmap region from %s, errno=%s"), *Filename, UTF8_TO_TCHAR(strerror(errno)));
@@ -1974,10 +1980,10 @@ public:
 	virtual IFileHandle* OpenWrite(const TCHAR* Filename, bool bAppend, bool bAllowRead) override
 	{
 		const bool bForceAllowLocal = false;
-		return OpenWrite(Filename, bAppend, bAllowRead, bForceAllowLocal);
+		return OpenWriteInternal(Filename, bAppend, bAllowRead, bForceAllowLocal);
 	}
 
-	IFileHandle* OpenWrite(const TCHAR* Filename, bool bAppend, bool bAllowRead, bool bForceAllowLocal)
+	IFileHandle* OpenWriteInternal(const TCHAR* Filename, bool bAppend, bool bAllowRead, bool bForceAllowLocal)
 	{
 #if LOG_ANDROID_FILE
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::OpenWrite('%s')"), Filename);

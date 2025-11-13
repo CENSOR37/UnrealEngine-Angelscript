@@ -2,13 +2,20 @@
 
 #pragma once
 
-#include "AutoRTFMConstants.h"
+/**
+ *  AutoRTFM is designed to make it easy to take existing C++ code--even if it was never designed 
+ *  to have any transactional semantics--and make it transactional just by using an alternate compiler.
+ *  For details, see `Engine/Source/Runtime/AutoRTFM/Documentation/README.md`.
+ */ 
 
-#include <memory.h>
-#include <stdlib.h>
+// HEADER_UNIT_SKIP - unused warnings
+
+#include "AutoRTFMConstants.h"
+#include "AutoRTFMDefines.h" // IWYU pragma: export
 
 #ifdef __cplusplus
 #include "AutoRTFMTask.h"
+
 #include <algorithm>
 #include <cstdarg>
 #include <tuple>
@@ -16,102 +23,8 @@
 #include <utility>
 #endif // __cplusplus
 
-#if (defined(__AUTORTFM) && __AUTORTFM)
-#define UE_AUTORTFM 1  // Compiler is 'verse-clang'
-#else
-#define UE_AUTORTFM 0
-#endif
-
-#if (defined(__AUTORTFM_ENABLED) && __AUTORTFM_ENABLED)
-#define UE_AUTORTFM_ENABLED 1  // Compiled with '-fautortfm'
-#else
-#define UE_AUTORTFM_ENABLED 0
-#endif
-
-#if !defined(UE_AUTORTFM_ENABLED_RUNTIME_BY_DEFAULT)
-#define UE_AUTORTFM_ENABLED_RUNTIME_BY_DEFAULT 1
-#endif
-
-#if !defined(UE_AUTORTFM_STATIC_VERIFIER)
-#define UE_AUTORTFM_STATIC_VERIFIER 0
-#endif
-
-#if UE_AUTORTFM
-#define UE_AUTORTFM_NOAUTORTFM [[clang::noautortfm]]
-#define UE_AUTORTFM_ALWAYS_OPEN [[clang::autortfm_always_open]]
-#define UE_AUTORTFM_ALWAYS_OPEN_NO_MEMORY_VALIDATION [[clang::autortfm_always_open_disable_memory_validation]]
-#define UE_AUTORTFM_CALLSITE_FORCEINLINE [[clang::always_inline]]
-#else
-#define UE_AUTORTFM_NOAUTORTFM
-#define UE_AUTORTFM_ALWAYS_OPEN
-#define UE_AUTORTFM_ALWAYS_OPEN_NO_MEMORY_VALIDATION
-#define UE_AUTORTFM_CALLSITE_FORCEINLINE
-#endif
-
-#if UE_AUTORTFM && UE_AUTORTFM_STATIC_VERIFIER
-#define UE_AUTORTFM_ENSURE_SAFE [[clang::autortfm_ensure_safe]]
-#define UE_AUTORTFM_ASSUME_SAFE [[clang::autortfm_assume_safe]]
-#else
-#define UE_AUTORTFM_ENSURE_SAFE
-#define UE_AUTORTFM_ASSUME_SAFE
-#endif
-
-#define UE_AUTORTFM_CONCAT_IMPL(A, B) A ## B
-#define UE_AUTORTFM_CONCAT(A, B) UE_AUTORTFM_CONCAT_IMPL(A, B)
-
-#if defined(__UNREAL__) && !(defined(UE_AUTORTFM_DO_NOT_INCLUDE_PLATFORM_H) && UE_AUTORTFM_DO_NOT_INCLUDE_PLATFORM_H)
-	// Include HAL/Platform.h for DLLIMPORT / DLLEXPORT definitions, which
-	// UBT can use as a definition for AUTORTFM_API.
-	#include <HAL/Platform.h>
-	#define UE_AUTORTFM_API AUTORTFM_API
-#else
-	#ifndef UE_AUTORTFM_API
-		#define UE_AUTORTFM_API
-	#endif
-#endif
-
-#if defined(_MSC_VER)
-#define UE_AUTORTFM_FORCEINLINE __forceinline
-#define UE_AUTORTFM_FORCENOINLINE __declspec(noinline)
-#define UE_AUTORTFM_ASSUME(x) __assume(x)
-#elif defined(__clang__)
-#define UE_AUTORTFM_FORCEINLINE __attribute__((always_inline)) inline
-#define UE_AUTORTFM_FORCENOINLINE __attribute__((noinline))
-#define UE_AUTORTFM_ASSUME(x) __builtin_assume(x)
-#else
-#define UE_AUTORTFM_FORCEINLINE inline
-#define UE_AUTORTFM_FORCENOINLINE
-#define UE_AUTORTFM_ASSUME(x)
-#endif
-
-#if (defined(UE_BUILD_DEBUG) && UE_BUILD_DEBUG) || (defined(AUTORTFM_BUILD_DEBUG) && AUTORTFM_BUILD_DEBUG)
-// Force-inlining can make debugging glitchy. Disable this if we're running a debug build.
-#undef UE_AUTORTFM_CALLSITE_FORCEINLINE
-#define UE_AUTORTFM_CALLSITE_FORCEINLINE
-#undef UE_AUTORTFM_FORCEINLINE
-#define UE_AUTORTFM_FORCEINLINE inline
-#endif
-
-#ifdef _MSC_VER
-#define AUTORTFM_DISABLE_UNREACHABLE_CODE_WARNINGS \
-	__pragma (warning(push)) \
-	__pragma (warning(disable: 4702)) /* unreachable code */
-#define AUTORTFM_RESTORE_UNREACHABLE_CODE_WARNINGS \
-	__pragma (warning(pop))
-#else
-#define AUTORTFM_DISABLE_UNREACHABLE_CODE_WARNINGS
-#define AUTORTFM_RESTORE_UNREACHABLE_CODE_WARNINGS
-#endif
-
-#define UE_AUTORTFM_UNUSED(UNUSEDVAR) (void)UNUSEDVAR
-
-// It is critical that these functions are both static and forceinline to prevent binary sizes to explode
-// This is a trick to ensure that there will never be a non-inlined version of these functions that the linker can decide to use
-#ifndef UE_HEADER_UNITS
-#define UE_AUTORTFM_CRITICAL_INLINE static UE_AUTORTFM_FORCEINLINE
-#else
-#define UE_AUTORTFM_CRITICAL_INLINE UE_AUTORTFM_FORCEINLINE // TODO: This needs to be revisited. we don't want bloated executables when modules are enabled
-#endif
+#include <memory.h>
+#include <stdlib.h>
 
 #ifdef __cplusplus
 extern "C"
@@ -139,8 +52,8 @@ typedef enum
     autortfm_aborted_by_request = 0,
     autortfm_aborted_by_language,
     autortfm_committed,
-	autortfm_aborted_by_transact_in_on_commit,
-	autortfm_aborted_by_transact_in_on_abort,
+	autortfm_aborted_by_transact_during_commit,
+	autortfm_aborted_by_transact_during_abort,
 	autortfm_aborted_by_cascade,
 } autortfm_result;
 
@@ -168,6 +81,9 @@ typedef enum
 	autortfm_log_error,
 	autortfm_log_fatal,
 } autortfm_log_severity;
+
+// An opaque unique identifier for a transaction.
+typedef uint64_t autortfm_transaction_id;
 
 // Function pointers used by AutoRTFM for heap allocations, etc.
 typedef struct
@@ -239,9 +155,9 @@ typedef struct
 // Parameters:
 //   ExternAPI - Function pointers used by AutoRTFM for heap allocations, etc.
 //               Must be non-null.
-UE_AUTORTFM_API void autortfm_initialize(const autortfm_extern_api* ExternAPI);
+UE_AUTORTFM_API void autortfm_initialize(const autortfm_extern_api* ExternAPI) AUTORTFM_NOEXCEPT;
 #else
-UE_AUTORTFM_CRITICAL_INLINE void autortfm_initialize(const autortfm_extern_api* ExternAPI)
+UE_AUTORTFM_CRITICAL_INLINE void autortfm_initialize(const autortfm_extern_api* ExternAPI) AUTORTFM_NOEXCEPT
 {
 	UE_AUTORTFM_UNUSED(ExternAPI);
 }
@@ -250,36 +166,54 @@ UE_AUTORTFM_CRITICAL_INLINE void autortfm_initialize(const autortfm_extern_api* 
 #if UE_AUTORTFM_ENABLED
 // Note: There is no implementation of this function.
 // The AutoRTFM compiler will replace all calls to this function with a constant boolean value.
-UE_AUTORTFM_API bool autortfm_is_closed(void);
+UE_AUTORTFM_API bool autortfm_is_closed(void) AUTORTFM_NOEXCEPT;
 #else
-UE_AUTORTFM_CRITICAL_INLINE bool autortfm_is_closed(void)
+UE_AUTORTFM_CRITICAL_INLINE bool autortfm_is_closed(void) AUTORTFM_NOEXCEPT
 {
     return false;
 }
 #endif
 
 #if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API bool autortfm_is_transactional(void);
+UE_AUTORTFM_API bool autortfm_is_transactional(void) AUTORTFM_NOEXCEPT;
 #else
-UE_AUTORTFM_CRITICAL_INLINE bool autortfm_is_transactional(void)
+UE_AUTORTFM_CRITICAL_INLINE bool autortfm_is_transactional(void) AUTORTFM_NOEXCEPT
 {
     return false;
 }
 #endif
 
 #if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API bool autortfm_is_committing_or_aborting(void);
+UE_AUTORTFM_API bool autortfm_is_committing(void) AUTORTFM_NOEXCEPT;
 #else
-UE_AUTORTFM_CRITICAL_INLINE bool autortfm_is_committing_or_aborting(void)
+UE_AUTORTFM_CRITICAL_INLINE bool autortfm_is_committing(void) AUTORTFM_NOEXCEPT
 {
 	return false;
 }
 #endif
 
 #if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API autortfm_result autortfm_transact(void (*UninstrumentedWork)(void*), void (*InstrumentedWork)(void*), void* Arg);
+UE_AUTORTFM_API bool autortfm_is_committing_or_aborting(void) AUTORTFM_NOEXCEPT;
 #else
-UE_AUTORTFM_CRITICAL_INLINE autortfm_result autortfm_transact(void (*UninstrumentedWork)(void*), void (*InstrumentedWork)(void*), void* Arg)
+UE_AUTORTFM_CRITICAL_INLINE bool autortfm_is_committing_or_aborting(void) AUTORTFM_NOEXCEPT
+{
+	return false;
+}
+#endif
+
+#if UE_AUTORTFM_ENABLED
+UE_AUTORTFM_API bool autortfm_is_retrying(void) AUTORTFM_NOEXCEPT;
+#else
+UE_AUTORTFM_CRITICAL_INLINE bool autortfm_is_retrying(void) AUTORTFM_NOEXCEPT
+{
+	return false;
+}
+#endif
+
+#if UE_AUTORTFM_ENABLED
+UE_AUTORTFM_API autortfm_result autortfm_transact(void (*UninstrumentedWork)(void*), void (*InstrumentedWork)(void*), void* Arg) AUTORTFM_EXCEPT;
+#else
+UE_AUTORTFM_CRITICAL_INLINE autortfm_result autortfm_transact(void (*UninstrumentedWork)(void*), void (*InstrumentedWork)(void*), void* Arg) AUTORTFM_EXCEPT
 {
 	UE_AUTORTFM_UNUSED(InstrumentedWork);
 	UninstrumentedWork(Arg);
@@ -309,55 +243,31 @@ UE_AUTORTFM_CRITICAL_INLINE void autortfm_commit(void (*UninstrumentedWork)(void
 #endif
 
 #if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API void autortfm_abort_transaction();
+UE_AUTORTFM_API void autortfm_abort_transaction() AUTORTFM_NOEXCEPT;
 #else
-UE_AUTORTFM_CRITICAL_INLINE void autortfm_abort_transaction() {}
+UE_AUTORTFM_CRITICAL_INLINE void autortfm_abort_transaction() AUTORTFM_NOEXCEPT {}
 #endif
 
 #if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API autortfm_result autortfm_rollback_transaction();
+AUTORTFM_OPEN UE_AUTORTFM_API autortfm_transaction_id autortfm_current_transaction_id() AUTORTFM_NOEXCEPT;
 #else
-UE_AUTORTFM_CRITICAL_INLINE autortfm_result autortfm_rollback_transaction() { return autortfm_aborted_by_request; }
+UE_AUTORTFM_CRITICAL_INLINE autortfm_transaction_id autortfm_current_transaction_id() AUTORTFM_NOEXCEPT { return 0; }
 #endif
 
 #if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API autortfm_result autortfm_cascading_rollback_transaction();
+UE_AUTORTFM_API autortfm_result autortfm_commit_transaction() AUTORTFM_NOEXCEPT;
 #else
-UE_AUTORTFM_CRITICAL_INLINE autortfm_result autortfm_cascading_rollback_transaction() { return autortfm_aborted_by_cascade; }
+UE_AUTORTFM_CRITICAL_INLINE autortfm_result autortfm_commit_transaction() AUTORTFM_NOEXCEPT { return autortfm_aborted_by_language; }
 #endif
 
 #if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API bool autortfm_start_transaction();
-#else
-UE_AUTORTFM_CRITICAL_INLINE bool autortfm_start_transaction() { return false; }
-#endif
-
-#if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API autortfm_result autortfm_commit_transaction();
-#else
-UE_AUTORTFM_CRITICAL_INLINE autortfm_result autortfm_commit_transaction() { return autortfm_aborted_by_language; }
-#endif
-
-#if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API void autortfm_clear_transaction_status();
-#else
-UE_AUTORTFM_CRITICAL_INLINE void autortfm_clear_transaction_status() {}
-#endif
-
-#if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API autortfm_status autortfm_get_context_status();
-#else
-UE_AUTORTFM_CRITICAL_INLINE autortfm_status autortfm_get_context_status() { return autortfm_status::autortfm_status_idle; }
-#endif
-
-#if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API void autortfm_open(void (*work)(void* arg), void* arg, const void* return_address);
+UE_AUTORTFM_FORCENOINLINE UE_AUTORTFM_API void autortfm_open(void (*work)(void* arg), void* arg, const void* return_address);
 #else
 UE_AUTORTFM_CRITICAL_INLINE void autortfm_open(void (*work)(void* arg), void* arg, const void* /* return_address */) { work(arg); }
 #endif
 
 #if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API void autortfm_open_explicit_validation(autortfm_memory_validation_level, void (*work)(void* arg), void* arg, const void* return_address);
+UE_AUTORTFM_FORCENOINLINE UE_AUTORTFM_API void autortfm_open_explicit_validation(autortfm_memory_validation_level, void (*work)(void* arg), void* arg, const void* return_address);
 #else
 UE_AUTORTFM_CRITICAL_INLINE void autortfm_open_explicit_validation(autortfm_memory_validation_level, void (*work)(void* arg), void* arg, const void* /* return_address */) { work(arg); }
 #endif
@@ -378,9 +288,9 @@ AUTORTFM_RESTORE_UNREACHABLE_CODE_WARNINGS
 #endif
 
 #if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API void autortfm_record_open_write(void* Ptr, size_t Size);
+UE_AUTORTFM_API void autortfm_record_open_write(void* Ptr, size_t Size) AUTORTFM_NOEXCEPT;
 #else
-UE_AUTORTFM_CRITICAL_INLINE void autortfm_record_open_write(void* Ptr, size_t Size)
+UE_AUTORTFM_CRITICAL_INLINE void autortfm_record_open_write(void* Ptr, size_t Size) AUTORTFM_NOEXCEPT
 {
 	UE_AUTORTFM_UNUSED(Ptr);
 	UE_AUTORTFM_UNUSED(Size);
@@ -388,9 +298,9 @@ UE_AUTORTFM_CRITICAL_INLINE void autortfm_record_open_write(void* Ptr, size_t Si
 #endif
 
 #if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API void autortfm_record_open_write_no_memory_validation(void* Ptr, size_t Size);
+UE_AUTORTFM_API void autortfm_record_open_write_no_memory_validation(void* Ptr, size_t Size) AUTORTFM_NOEXCEPT;
 #else
-UE_AUTORTFM_CRITICAL_INLINE void autortfm_record_open_write_no_memory_validation(void* Ptr, size_t Size)
+UE_AUTORTFM_CRITICAL_INLINE void autortfm_record_open_write_no_memory_validation(void* Ptr, size_t Size) AUTORTFM_NOEXCEPT
 {
 	UE_AUTORTFM_UNUSED(Ptr);
 	UE_AUTORTFM_UNUSED(Size);
@@ -410,33 +320,33 @@ struct autortfm_open_to_closed_mapping
 struct autortfm_open_to_closed_table
 {
 	// Null-terminated open function to closed function mapping table.
-	const autortfm_open_to_closed_mapping* Mappings;
+	const struct autortfm_open_to_closed_mapping* Mappings;
 	// An intrusive linked-list pointer to the previous autortfm_open_to_closed_table.
 	// Used by autortfm_register_open_to_closed_functions().
-	autortfm_open_to_closed_table* Prev;
+	struct autortfm_open_to_closed_table* Prev;
 	// An intrusive linked-list pointer to the next autortfm_open_to_closed_table.
 	// Used by autortfm_register_open_to_closed_functions().
-	autortfm_open_to_closed_table* Next;
+	struct autortfm_open_to_closed_table* Next;
 };
 
 #if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API void autortfm_register_open_to_closed_functions(autortfm_open_to_closed_table* Table);
-UE_AUTORTFM_API void autortfm_unregister_open_to_closed_functions(autortfm_open_to_closed_table* Table);
+UE_AUTORTFM_API void autortfm_register_open_to_closed_functions(struct autortfm_open_to_closed_table* Table) AUTORTFM_NOEXCEPT;
+UE_AUTORTFM_API void autortfm_unregister_open_to_closed_functions(struct autortfm_open_to_closed_table* Table) AUTORTFM_NOEXCEPT;
 #else
-UE_AUTORTFM_CRITICAL_INLINE void autortfm_register_open_to_closed_functions(autortfm_open_to_closed_table* Table)
+UE_AUTORTFM_CRITICAL_INLINE void autortfm_register_open_to_closed_functions(autortfm_open_to_closed_table* Table) AUTORTFM_NOEXCEPT
 {
 	UE_AUTORTFM_UNUSED(Table);
 }
-UE_AUTORTFM_CRITICAL_INLINE void autortfm_unregister_open_to_closed_functions(autortfm_open_to_closed_table* Table)
+UE_AUTORTFM_CRITICAL_INLINE void autortfm_unregister_open_to_closed_functions(autortfm_open_to_closed_table* Table) AUTORTFM_NOEXCEPT
 {
 	UE_AUTORTFM_UNUSED(Table);
 }
 #endif
 
 #if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API bool autortfm_is_on_current_transaction_stack(void* Ptr);
+UE_AUTORTFM_API bool autortfm_is_on_current_transaction_stack(void* Ptr) AUTORTFM_NOEXCEPT;
 #else
-UE_AUTORTFM_CRITICAL_INLINE bool autortfm_is_on_current_transaction_stack(void* Ptr)
+UE_AUTORTFM_CRITICAL_INLINE bool autortfm_is_on_current_transaction_stack(void* Ptr) AUTORTFM_NOEXCEPT
 {
 	UE_AUTORTFM_UNUSED(Ptr);
 	return false;
@@ -453,9 +363,9 @@ UE_AUTORTFM_CRITICAL_INLINE void autortfm_on_commit(void (*work)(void* arg), voi
 #endif
 
 #if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API void autortfm_on_abort(void (*work)(void* arg), void* arg);
+UE_AUTORTFM_API void autortfm_on_pre_abort(void (*work)(void* arg), void* arg) AUTORTFM_NOEXCEPT;
 #else
-UE_AUTORTFM_CRITICAL_INLINE void autortfm_on_abort(void (*work)(void* arg), void* arg)
+UE_AUTORTFM_CRITICAL_INLINE void autortfm_on_pre_abort(void (*work)(void* arg), void* arg) AUTORTFM_NOEXCEPT
 {
 	UE_AUTORTFM_UNUSED(work);
 	UE_AUTORTFM_UNUSED(arg);
@@ -463,26 +373,36 @@ UE_AUTORTFM_CRITICAL_INLINE void autortfm_on_abort(void (*work)(void* arg), void
 #endif
 
 #if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API void autortfm_push_on_abort_handler(const void* key, void (*work)(void* arg), void* arg);
-UE_AUTORTFM_API void autortfm_pop_on_abort_handler(const void* key);
+UE_AUTORTFM_API void autortfm_on_abort(void (*work)(void* arg), void* arg) AUTORTFM_NOEXCEPT;
 #else
-UE_AUTORTFM_CRITICAL_INLINE void autortfm_push_on_abort_handler(const void* key, void (*work)(void* arg), void* arg)
+UE_AUTORTFM_CRITICAL_INLINE void autortfm_on_abort(void (*work)(void* arg), void* arg) AUTORTFM_NOEXCEPT
+{
+	UE_AUTORTFM_UNUSED(work);
+	UE_AUTORTFM_UNUSED(arg);
+}
+#endif
+
+#if UE_AUTORTFM_ENABLED
+UE_AUTORTFM_API void autortfm_push_on_abort_handler(const void* key, void (*work)(void* arg), void* arg) AUTORTFM_NOEXCEPT;
+UE_AUTORTFM_API void autortfm_pop_on_abort_handler(const void* key) AUTORTFM_NOEXCEPT;
+#else
+UE_AUTORTFM_CRITICAL_INLINE void autortfm_push_on_abort_handler(const void* key, void (*work)(void* arg), void* arg) AUTORTFM_NOEXCEPT
 {
 	UE_AUTORTFM_UNUSED(key);
 	UE_AUTORTFM_UNUSED(work);
 	UE_AUTORTFM_UNUSED(arg);
 }
 
-UE_AUTORTFM_CRITICAL_INLINE void autortfm_pop_on_abort_handler(const void* key)
+UE_AUTORTFM_CRITICAL_INLINE void autortfm_pop_on_abort_handler(const void* key) AUTORTFM_NOEXCEPT
 {
 	UE_AUTORTFM_UNUSED(key);
 }
 #endif
 
 #if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API void* autortfm_did_allocate(void* ptr, size_t size);
+UE_AUTORTFM_API void* autortfm_did_allocate(void* ptr, size_t size) AUTORTFM_NOEXCEPT;
 #else
-UE_AUTORTFM_CRITICAL_INLINE void* autortfm_did_allocate(void* ptr, size_t size)
+UE_AUTORTFM_CRITICAL_INLINE void* autortfm_did_allocate(void* ptr, size_t size) AUTORTFM_NOEXCEPT
 {
 	UE_AUTORTFM_UNUSED(size);
     return ptr;
@@ -490,9 +410,9 @@ UE_AUTORTFM_CRITICAL_INLINE void* autortfm_did_allocate(void* ptr, size_t size)
 #endif
 
 #if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API void autortfm_did_free(void* ptr);
+UE_AUTORTFM_API void autortfm_did_free(void* ptr) AUTORTFM_NOEXCEPT;
 #else
-UE_AUTORTFM_CRITICAL_INLINE void autortfm_did_free(void* ptr)
+UE_AUTORTFM_CRITICAL_INLINE void autortfm_did_free(void* ptr) AUTORTFM_NOEXCEPT
 {
 	UE_AUTORTFM_UNUSED(ptr);
 }
@@ -505,9 +425,9 @@ UE_AUTORTFM_CRITICAL_INLINE void autortfm_did_free(void* ptr)
 // be injected by the compiler into a global constructor in the AutoRTFM compiled
 // code.
 #if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API void autortfm_check_abi(void* ptr, size_t size);
+UE_AUTORTFM_API void autortfm_check_abi(void* ptr, size_t size) AUTORTFM_NOEXCEPT;
 #else
-UE_AUTORTFM_CRITICAL_INLINE void autortfm_check_abi(void* ptr, size_t size)
+UE_AUTORTFM_CRITICAL_INLINE void autortfm_check_abi(void* ptr, size_t size) AUTORTFM_NOEXCEPT
 {
 	UE_AUTORTFM_UNUSED(ptr);
 	UE_AUTORTFM_UNUSED(size);
@@ -515,9 +435,12 @@ UE_AUTORTFM_CRITICAL_INLINE void autortfm_check_abi(void* ptr, size_t size)
 #endif
 
 #if UE_AUTORTFM_ENABLED
-UE_AUTORTFM_API void autortfm_unreachable(const char* Message);
+// Called when execution unexpectedly reaches a code path that was considered unreachable.
+// Either aborts execution of the program or aborts the current transaction, depending on the
+// current 'InternalAbortAction' state.
+[[noreturn]] UE_AUTORTFM_API void autortfm_unreachable(const char* Message) AUTORTFM_NOEXCEPT;
 #else
-UE_AUTORTFM_CRITICAL_INLINE void autortfm_unreachable(const char* Message)
+UE_AUTORTFM_CRITICAL_INLINE void autortfm_unreachable(const char* Message) AUTORTFM_NOEXCEPT
 {
 	UE_AUTORTFM_UNUSED(Message);
 }
@@ -543,11 +466,13 @@ enum class ETransactionResult
 	// cannot be undone later if the parent transaction is aborted for any reason.
     Committed = autortfm_committed,
 
-	// The transaction aborted because in a call to OnCommit, a new transaction nest was attempted which is not allowed.
-	AbortedByTransactInOnCommit = autortfm_aborted_by_transact_in_on_commit,
+	// The transaction aborted because a new transaction nest was attempted (via OnCommit or OnComplete) while the 
+	// current transaction was being committed.
+	AbortedByTransactDuringCommit = autortfm_aborted_by_transact_during_commit,
 
-	// The transaction aborted because in a call to OnAbort, a new transaction nest was attempted which is not allowed.
-	AbortedByTransactInOnAbort = autortfm_aborted_by_transact_in_on_abort,
+	// The transaction aborted because a new transaction nest was attempted (via OnAbort or OnComplete) while the 
+	// current transaction was being aborted.
+	AbortedByTransactDuringAbort = autortfm_aborted_by_transact_during_abort,
 
 	// The transaction aborted because of an explicit call to CascadingAbortTransaction.
 	AbortedByCascade = autortfm_aborted_by_cascade
@@ -587,12 +512,29 @@ enum class EContextStatus : uint8_t
 	// Means we are in a static local initializer which always run in the open.
 	// `IsTransactional()` will return `false` when in this state.
 	InStaticLocalInitializer = autortfm_status_in_static_local_initializer,
-
-	// An InPostAbort status means that a transaction has just been aborted, but we have not yet
-	// thrown back to the caller or retried the transaction. We are only in this state when 
-	// executing the post-abort callback.
-	InPostAbort = autortfm_status_in_post_abort,
 };
+
+// Returns true if Status represents one of the "aborting" states.
+inline bool IsStatusAborting(EContextStatus Status)
+{
+	switch (Status)
+	{
+		case EContextStatus::AbortedByFailedLockAcquisition:
+		case EContextStatus::AbortedByLanguage:
+		case EContextStatus::AbortedByRequest:
+		case EContextStatus::AbortedByCascadingAbort:
+		case EContextStatus::AbortedByCascadingRetry:
+			return true;
+		case EContextStatus::Idle:
+		case EContextStatus::OnTrack:
+		case EContextStatus::Committing:
+		case EContextStatus::InStaticLocalInitializer:
+			return false;
+	}
+}
+
+// An opaque unique identifier for a transaction.
+using TransactionID = autortfm_transaction_id;
 
 // An enumerator of transactional memory validation levels.
 // Memory validation is used to detect modification by open-code to memory that was written by a
@@ -618,16 +560,22 @@ namespace ForTheRuntime
 {
 	using FExternAPI = autortfm_extern_api;
 	UE_AUTORTFM_API void Initialize(const FExternAPI& ExternAPI);
-	UE_AUTORTFM_API void CascadingAbortTransactionInternal(TTask<void()>&& RunAfterAbort);
-	UE_AUTORTFM_API void CascadingRetryTransactionInternal(TTask<void()>&& RunAfterAbortBeforeRetryWork);
+	UE_AUTORTFM_API void CascadingAbortTransactionInternal();
+	UE_AUTORTFM_API void CascadingRetryTransactionInternal();
 	UE_AUTORTFM_API void OnCommitInternal(TTask<void()>&& Work);
+	UE_AUTORTFM_API void OnPreAbortInternal(TTask<void()>&& Work);
 	UE_AUTORTFM_API void OnAbortInternal(TTask<void()>&& Work);
+	UE_AUTORTFM_API void OnCompleteInternal(TTask<void()>&& Work);
 	UE_AUTORTFM_API void PushOnCommitHandlerInternal(const void* Key, TTask<void()>&& Work);
 	UE_AUTORTFM_API void PopOnCommitHandlerInternal(const void* Key);
 	UE_AUTORTFM_API void PopAllOnCommitHandlersInternal(const void* Key);
 	UE_AUTORTFM_API void PushOnAbortHandlerInternal(const void* Key, TTask<void()>&& Work);
 	UE_AUTORTFM_API void PopOnAbortHandlerInternal(const void* Key);
 	UE_AUTORTFM_API void PopAllOnAbortHandlersInternal(const void* Key);
+	UE_AUTORTFM_API void RegisterOnCommitFromTheOpen(TTask<void()>&& Work);
+	UE_AUTORTFM_API void RegisterOnAbortFromTheOpen(TTask<void()>&& Work);
+	UE_AUTORTFM_API void RedirectedLoad(uint32_t AddressSpace, void* DestPointer, uint64_t Size, uint64_t SourceAddress);
+	UE_AUTORTFM_API void RedirectedStore(uint32_t AddressSpace, uint64_t DestAddress, uint64_t Size, const void* SourcePointer);
 } // namespace ForTheRuntime
 #endif
 
@@ -635,7 +583,7 @@ template<typename FunctorType>
 void AutoRTFMFunctorInvoker(void* Arg) { (*static_cast<const FunctorType*>(Arg))(); }
 
 #if UE_AUTORTFM
-extern "C" UE_AUTORTFM_API void* autortfm_lookup_function(void* OriginalFunction, const char* Where);
+extern "C" UE_AUTORTFM_FORCENOINLINE UE_AUTORTFM_API void* autortfm_lookup_function(void* OriginalFunction, const char* Where) AUTORTFM_NOEXCEPT;
 
 template<typename FunctorType>
 auto AutoRTFMLookupInstrumentedFunctorInvoker(const FunctorType& Functor) -> void(*)(void*)
@@ -658,17 +606,25 @@ auto AutoRTFMLookupInstrumentedFunctorInvoker(const FunctorType& Functor) -> voi
 // Tells if we are currently running in a transaction. This will return true in an open nest
 // (see `Open`). This function is handled specially in the compiler and will be constant folded
 // as true in closed code, or preserved as a function call in open code.
-UE_AUTORTFM_CRITICAL_INLINE bool IsTransactional() { return autortfm_is_transactional(); }
+UE_AUTORTFM_CRITICAL_INLINE_ALWAYS bool IsTransactional() { return autortfm_is_transactional(); }
 
 // Tells if we are currently running in the closed nest of a transaction. By default,
 // transactional code is in a closed nest; the only way to be in an open nest is to request it
 // via `Open`. This function is handled specially in the compiler and will be constant folded
 // as true in closed code, and false in open code.
-UE_AUTORTFM_CRITICAL_INLINE bool IsClosed() { return autortfm_is_closed(); }
+UE_AUTORTFM_CRITICAL_INLINE_ALWAYS bool IsClosed() { return autortfm_is_closed(); }
+
+// Tells us if we are currently committing a transaction. This will return true
+// when inside an on-commit handler.
+UE_AUTORTFM_CRITICAL_INLINE bool IsCommitting() { return autortfm_is_committing(); }
 
 // Tells us if we are currently committing or aborting a transaction. This will return true
-// in an on-abort or on-commit.
+// when inside an on-abort, on-commit or on-complete handler.
 UE_AUTORTFM_CRITICAL_INLINE bool IsCommittingOrAborting() { return autortfm_is_committing_or_aborting(); }
+
+// Tells us if we are currently retrying a transaction. This will return true when inside an
+// on-abort or on-complete handler that was triggered by CascadingRetryTransaction. 
+UE_AUTORTFM_CRITICAL_INLINE bool IsRetrying() { return autortfm_is_retrying(); }
 
 // Returns true if the passed-in pointer is on the stack of the currently-executing transaction.
 // This is occasionally necessary when writing OnAbort handlers for objects on the stack, since
@@ -676,6 +632,12 @@ UE_AUTORTFM_CRITICAL_INLINE bool IsCommittingOrAborting() { return autortfm_is_c
 UE_AUTORTFM_CRITICAL_INLINE bool IsOnCurrentTransactionStack(void* Ptr)
 {
 	return autortfm_is_on_current_transaction_stack(Ptr);
+}
+
+// Returns an opaque identifier for the current transaction.
+UE_AUTORTFM_CRITICAL_INLINE TransactionID CurrentTransactionID()
+{
+	return autortfm_current_transaction_id();
 }
 
 // Run the functor in a transaction. Memory writes and other side effects get instrumented
@@ -737,24 +699,16 @@ UE_AUTORTFM_CRITICAL_INLINE void AbortTransaction()
 
 // End a transaction nest in the closed, discarding all effects. This cascades, 
 // meaning an abort of a nested transaction will cause all transactions in the
-// nest to abort. Once the transaction has aborted, `RunAfterAbort` will
-// be called. Finally, control will be returned to the end of the outermost 
+// nest to abort. Once the transaction has aborted, on-complete callbacks will
+// be invoked. Finally, control will be returned to the end of the outermost 
 // Transact.
 #if UE_AUTORTFM
-template <typename FunctorType>
-UE_AUTORTFM_CRITICAL_INLINE void CascadingAbortTransaction(FunctorType&& RunAfterAbort)
-{
-	ForTheRuntime::CascadingAbortTransactionInternal(std::forward<FunctorType>(RunAfterAbort));
-}
-
 UE_AUTORTFM_CRITICAL_INLINE void CascadingAbortTransaction()
 {
-	ForTheRuntime::CascadingAbortTransactionInternal({});
+	ForTheRuntime::CascadingAbortTransactionInternal();
 }
 #else
-template <typename FunctorType>
-UE_AUTORTFM_CRITICAL_INLINE void CascadingAbortTransaction(FunctorType&&) {}
-UE_AUTORTFM_CRITICAL_INLINE void CascadingAbortTransaction()              {}
+UE_AUTORTFM_CRITICAL_INLINE void CascadingAbortTransaction() {}
 #endif
 
 namespace Detail
@@ -884,7 +838,7 @@ UE_AUTORTFM_CRITICAL_INLINE ReturnType Open(const FunctorType& Functor)
 		{
 			struct FCallHelper
 			{
-				UE_AUTORTFM_NOAUTORTFM static void Call(void* Arg)
+				AUTORTFM_DISABLE static void Call(void* Arg)
 				{
 					const FunctorType& Fn = *reinterpret_cast<FunctorType*>(Arg);
 					UE_AUTORTFM_CALLSITE_FORCEINLINE Fn();
@@ -893,7 +847,7 @@ UE_AUTORTFM_CRITICAL_INLINE ReturnType Open(const FunctorType& Functor)
 
 			if constexpr (VALIDATION_LEVEL == EMemoryValidationLevel::Default)
 			{
-				autortfm_open(&FCallHelper::Call, const_cast<void*>(static_cast<const void*>(&Functor)), __builtin_return_address(0));
+				autortfm_open(&FCallHelper::Call, const_cast<void*>(reinterpret_cast<const void*>(&Functor)), __builtin_return_address(0));
 			}
 			else
 			{
@@ -908,7 +862,7 @@ UE_AUTORTFM_CRITICAL_INLINE ReturnType Open(const FunctorType& Functor)
 		{
 			struct FCallHelper
 			{
-				UE_AUTORTFM_NOAUTORTFM static void Call(void* Arg)
+				AUTORTFM_DISABLE static void Call(void* Arg)
 				{
 					FCallHelper& Self = *reinterpret_cast<FCallHelper*>(Arg);
 					UE_AUTORTFM_CALLSITE_FORCEINLINE
@@ -942,6 +896,11 @@ UE_AUTORTFM_CRITICAL_INLINE ReturnType Open(const FunctorType& Functor)
 // (whether we are in open or closed code).
 //
 // Will crash if called outside of a transaction nest.
+//
+// If Close() returns an aborting status (see IsStatusAborting()), then
+// attempting to use the transaction is undefined behaviour. The caller should
+// return to the closed as quickly as possible to avoid the risk of the
+// transaction being used in its rolled-back state.
 template<typename FunctorType> [[nodiscard]] UE_AUTORTFM_CRITICAL_INLINE EContextStatus Close(const FunctorType& Functor)
 {
     return static_cast<EContextStatus>(
@@ -952,28 +911,28 @@ template<typename FunctorType> [[nodiscard]] UE_AUTORTFM_CRITICAL_INLINE EContex
 }
 
 // Force a transaction nest to be retried. Once the transaction has aborted,
-// it will call `RunAfterAbortBeforeRetryWork`, before retrying the
-// transaction. This is an expensive operation and should thus be used with
-// extreme caution. If this is called outside of a transaction then the
-// `RunAfterAbortBeforeRetryWork` callback is never executed.
+// all on-complete handlers will be called before retrying the transaction. 
+// This is an expensive operation and should thus be used with extreme caution.
+// If this is called outside of a transaction, the call is ignored.
 #if UE_AUTORTFM
-template<typename FunctorType> UE_AUTORTFM_CRITICAL_INLINE void CascadingRetryTransaction(FunctorType&& RunAfterAbortBeforeRetryWork)
+UE_AUTORTFM_CRITICAL_INLINE void CascadingRetryTransaction()
 {
 	if (autortfm_is_closed())
 	{
-		ForTheRuntime::CascadingRetryTransactionInternal(std::forward<FunctorType>(RunAfterAbortBeforeRetryWork));
+		ForTheRuntime::CascadingRetryTransactionInternal();
 	}
 }
 #else
-template<typename FunctorType> UE_AUTORTFM_CRITICAL_INLINE void CascadingRetryTransaction(FunctorType&&)
+UE_AUTORTFM_CRITICAL_INLINE void CascadingRetryTransaction()
 {
 }
 #endif
 
 #if UE_AUTORTFM
-// Have some work happen when this transaction commits. For nested transactions,
-// this just adds the work to the work deferred until the outer nest's commit.
-// If this is called outside a transaction or from an open nest then the work
+// Have some work happen when this transaction commits. 
+// In a nested transaction, the work is deferred until the outermost nest is committed;
+// at that point, the worklist is run in FIFO order.
+// If this is called outside a transaction or from an open nest, then the work
 // happens immediately.
 template<typename FunctorType> UE_AUTORTFM_CRITICAL_INLINE void OnCommit(FunctorType&& Work)
 {
@@ -987,16 +946,28 @@ template<typename FunctorType> UE_AUTORTFM_CRITICAL_INLINE void OnCommit(Functor
 	}
 }
 #else
-// Have some work happen when this transaction commits. For nested transactions,
-// this just adds the work to the work deferred until the outer nest's commit.
-// If this is called outside a transaction or from an open nest then the work
-// happens immediately.
 template<typename FunctorType> UE_AUTORTFM_CRITICAL_INLINE void OnCommit(FunctorType&& Work) { Work(); }
 #endif
 
 #if UE_AUTORTFM
-// Have some work happen when this transaction aborts. If this is called
-// outside a transaction or from an open nest then the work is ignored.
+// Have some work happen when this transaction aborts (before memory rollback).
+// If an abort occurs, the work list is run in LIFO order.
+// If this is called outside a transaction or from an open nest then the work is ignored.
+template<typename FunctorType> UE_AUTORTFM_CRITICAL_INLINE void OnPreAbort(FunctorType&& Work)
+{
+	if (autortfm_is_closed())
+	{
+		ForTheRuntime::OnPreAbortInternal(std::forward<FunctorType>(Work));
+	}
+}
+#else
+template<typename FunctorType> UE_AUTORTFM_CRITICAL_INLINE void OnPreAbort(FunctorType&&) {}
+#endif
+
+#if UE_AUTORTFM
+// Have some work happen when this transaction aborts (after memory rollback).
+// If an abort occurs, the work list is run in LIFO order.
+// If this is called outside a transaction or from an open nest then the work is ignored.
 template<typename FunctorType> UE_AUTORTFM_CRITICAL_INLINE void OnAbort(FunctorType&& Work)
 {
 	if (autortfm_is_closed())
@@ -1005,9 +976,24 @@ template<typename FunctorType> UE_AUTORTFM_CRITICAL_INLINE void OnAbort(FunctorT
 	}
 }
 #else
-// Have some work happen when this transaction aborts. If this is called
-// outside a transaction or from an open nest then the work is ignored.
 template<typename FunctorType> UE_AUTORTFM_CRITICAL_INLINE void OnAbort(FunctorType&&) {}
+#endif
+
+#if UE_AUTORTFM
+// Have some work happen when the transaction completes, whether that transaction is committed or aborted.
+// In a nested transaction, the work is deferred until the very end of the outermost nest, right before
+// the end of the transaction.
+// The worklist is run in FIFO order, after the OnCommit or OnAbort worklist has finished.
+// If this is called outside a transaction or from an open nest, then the work is ignored.
+template<typename FunctorType> UE_AUTORTFM_CRITICAL_INLINE void OnComplete(FunctorType&& Work)
+{
+	if (autortfm_is_closed())
+	{
+		ForTheRuntime::OnCompleteInternal(std::forward<FunctorType>(Work));
+	}
+}
+#else
+template<typename FunctorType> UE_AUTORTFM_CRITICAL_INLINE void OnComplete(FunctorType&&) {}
 #endif
 
 #if UE_AUTORTFM
@@ -1112,6 +1098,21 @@ UE_AUTORTFM_CRITICAL_INLINE void PopAllOnAbortHandlers(const void* Key)
 }
 #endif
 
+struct FHeapRedirectCallbacks
+{
+	uint32_t AddressSpace;
+	void (*RedirectedLoad)(void* DestPointer, uint64_t Size, uint64_t SourceAddress);
+	void (*RedirectedStore)(uint64_t DestAddress, uint64_t Size, const void* SourcePointer);
+};
+
+#if UE_AUTORTFM
+void RegisterHeapRedirectCallbacks(FHeapRedirectCallbacks Callbacks);
+#else
+UE_AUTORTFM_CRITICAL_INLINE void RegisterHeapRedirectCallbacks(FHeapRedirectCallbacks /*Callbacks*/)
+{
+}
+#endif
+
 // Inform the runtime that we have performed a new object allocation. It's only
 // necessary to call this inside of custom malloc implementations. As an
 // optimization, you can choose to then only have your malloc return the pointer
@@ -1163,19 +1164,51 @@ template<typename Type> UE_AUTORTFM_CRITICAL_INLINE void RecordOpenWriteNoMemory
 
 // Report that a unreachable codepath is being hit. Used to manually ban certain codepaths
 // from being transactionally safe.
-UE_AUTORTFM_CRITICAL_INLINE void Unreachable(const char* Message = nullptr)
+#if UE_AUTORTFM_ENABLED
+[[noreturn]] UE_AUTORTFM_CRITICAL_INLINE_ALWAYS void Unreachable(const char* Message = nullptr)
 {
 	autortfm_unreachable(Message);
 }
+#else
+UE_AUTORTFM_CRITICAL_INLINE void Unreachable(const char* Message = nullptr)
+{
+	UE_AUTORTFM_UNUSED(Message);
+}
+#endif
 
 // If we are running within a transaction, call `AutoRTFM::Unreachable`.
-UE_AUTORTFM_CRITICAL_INLINE void UnreachableIfTransactional(const char* Message = nullptr)
+UE_AUTORTFM_CRITICAL_INLINE_ALWAYS void UnreachableIfTransactional(const char* Message = nullptr)
 {
 	if (AutoRTFM::IsTransactional())
 	{
 		AutoRTFM::Unreachable(Message);
 	}
 }
+
+// If we are running within a closed transaction, call `AutoRTFM::Unreachable`.
+UE_AUTORTFM_CRITICAL_INLINE_ALWAYS void UnreachableIfClosed(const char* Message = nullptr)
+{
+	if (AutoRTFM::IsClosed())
+	{
+		AutoRTFM::Unreachable(Message);
+	}
+}
+
+// Evaluates to true if a call to the function with type FuncType with arguments
+// of the given types resolves to a function overload that is AutoRTFM-disabled.
+// Warning: This is an experimental API and may be removed in the future.
+template <typename FuncType, typename ... ArgTypes>
+static constexpr bool CallIsDisabled = AUTORTFM_CALL_IS_DISABLED(std::declval<FuncType>()(std::declval<ArgTypes>()...));
+
+// Evaluates to true if the destructor of type Type is AutoRTFM-disabled.
+// Warning: This is an experimental API and may be removed in the future.
+template <typename Type>
+static constexpr bool DestructorIsDisabled = AUTORTFM_CALL_IS_DISABLED(std::declval<Type>().~Type());
+
+// Evaluates to true if the constructor of Type with the given arguments is AutoRTFM-disabled.
+// Warning: This is an experimental API and may be removed in the future.
+template <typename Type, typename ... ArgTypes>
+static constexpr bool ConstructorIsDisabled = AUTORTFM_CALL_IS_DISABLED(::new Type(std::declval<ArgTypes>()...));
 
 // A collection of power-user functions that are reserved for use by the AutoRTFM runtime only.
 namespace ForTheRuntime
@@ -1344,118 +1377,47 @@ namespace ForTheRuntime
 	// Manually create a new transaction from open code and push it as a transaction nest.
 	// Can only be called within an already active parent transaction (EG. this cannot start
 	// a transaction nest itself).
-	UE_AUTORTFM_CRITICAL_INLINE bool StartTransaction()
-	{
-		return autortfm_start_transaction();
-	}
-
+	AUTORTFM_DISABLE UE_AUTORTFM_API void StartTransaction();
+	
 	// Manually commit the top transaction nest, popping it from the execution scope.
 	// Can only be called within an already active parent transaction (EG. this cannot end
 	// a transaction nest itself).
-	UE_AUTORTFM_CRITICAL_INLINE ETransactionResult CommitTransaction()
-	{
-		return static_cast<ETransactionResult>(autortfm_commit_transaction());
-	}
+	AUTORTFM_DISABLE UE_AUTORTFM_API ETransactionResult CommitTransaction();
 
 	// Manually clear the status of a user abort from the top transaction in a nest.
-	UE_AUTORTFM_CRITICAL_INLINE void ClearTransactionStatus()
-	{
-		autortfm_clear_transaction_status();
-	}
+	AUTORTFM_DISABLE UE_AUTORTFM_API void ClearTransactionStatus();
 
-	UE_AUTORTFM_CRITICAL_INLINE EContextStatus GetContextStatus()
-	{
-		return static_cast<EContextStatus>(autortfm_get_context_status());
-	}
+	// Returns the current transaction status.
+	AUTORTFM_DISABLE UE_AUTORTFM_API EContextStatus GetContextStatus();
 
-	UE_AUTORTFM_CRITICAL_INLINE EContextStatus ResetContextStatus()
-	{
-		return static_cast<EContextStatus>(autortfm_get_context_status());
-	}
+	// RollbackTransaction() aborts the current transaction.
+	// If the transaction is scoped, then this is kept on the transaction stack
+	// until we return to the closed. Attempting to use this transaction before
+	// transitioning to the closed is undefined behaviour.
+	// If the transaction is unscoped, then this is popped immediately.
+	// RollbackTransaction() sets the transaction status to AbortedByRequest.
+	AUTORTFM_DISABLE UE_AUTORTFM_API void RollbackTransaction();
 
-	// Ends a transaction while in the open, discarding all effects.
-	// Control flow is unaffected while in the open. 
-	// Sends control to the end of the transaction after leaving the open.
-	UE_AUTORTFM_CRITICAL_INLINE ETransactionResult RollbackTransaction()
-	{
-		return static_cast<ETransactionResult>(autortfm_rollback_transaction());
-	}
+	// CascadingAbortRollbackTransaction() rolls back the current scoped 
+	// transaction, which must be a scoped transaction (i.e. created by
+	// AutoRTFM::Transact() and not by StartTransaction()).
+	// CascadingAbortRollbackTransaction() sets the transaction status to
+	// AbortedByCascadingAbort, which will cause the next open -> closed
+	// transition point to abort all transactions on the transaction nest.
+	// Attempting to use any transactions in the open while unwinding is
+	// undefined behaviour.
+	AUTORTFM_DISABLE UE_AUTORTFM_API void CascadingAbortRollbackTransaction();
 
-	// Ends a transaction nest in the open, discarding all effects. This cascades, 
-	// meaning an abort of a nested transaction will cause all transactions in the
-	// nest to abort. Control flow is unaffected while in the open.
-	// Sends control to the end of the transaction after leaving the open.
-	UE_AUTORTFM_CRITICAL_INLINE ETransactionResult CascadingRollbackTransaction()
-	{
-		return static_cast<ETransactionResult>(autortfm_cascading_rollback_transaction());
-	}
-
-	// A template helper that holds the mapping from the open function pointer
-	// OpenFn to the closed function pointer ClosedFn, both of the function type
-	// FnType.
-	template<typename FnType, FnType* OpenFn, FnType* ClosedFn>
-	class TOpenToClosedMapping
-	{
-	public:
-		// Returns true if the open function pointer is not null.
-		inline constexpr bool IsValid() const { return OpenFn != nullptr; }
-
-		// Returns the mapping as a autortfm_open_to_closed_mapping structure.
-		inline constexpr autortfm_open_to_closed_mapping Get() const
-		{
-			return {reinterpret_cast<void*>(OpenFn), reinterpret_cast<void*>(ClosedFn)};
-		}
-	};
-
-	// A helper that on construction, registers all the open to closed function
-	// mappings expressed as the variadic TOpenToClosedMapping template
-	// arguments. On destruction the mappings are unregistered.
-	// Used by UE_AUTORTFM_REGISTER_OPEN_TO_CLOSED_FUNCTIONS()
-	template <typename ... OpenToClosedMappings>
-	class TAutoRegisterOpenToClosedFunctions
-	{
-	public:
-		UE_AUTORTFM_NOAUTORTFM
-		inline TAutoRegisterOpenToClosedFunctions()
-		{
-			autortfm_register_open_to_closed_functions(GetTable());
-		}
-
-		UE_AUTORTFM_NOAUTORTFM
-		inline ~TAutoRegisterOpenToClosedFunctions()
-		{
-			autortfm_unregister_open_to_closed_functions(GetTable());
-		}
-
-	private:
-		struct FStaticData
-		{
-			FStaticData()
-			{
-				// Some functions may dynamically resolve to nullptr, which we want to filter out
-				// as this will be treated as a null-terminator.
-				size_t Count = 0;
-				auto AddMappingIfValid = [&](const auto& Mapping)
-				{
-					if (Mapping.IsValid())
-					{
-						Mappings[Count++] = Mapping.Get();
-					}
-				};
-				(AddMappingIfValid(OpenToClosedMappings{}), ...);
-				Mappings[Count++] = {nullptr, nullptr};
-			}
-			autortfm_open_to_closed_mapping Mappings[sizeof...(OpenToClosedMappings) + 1]{};
-			autortfm_open_to_closed_table Table{Mappings, /* Prev */ nullptr, /* Next */ nullptr};
-		};
-
-		UE_AUTORTFM_NOAUTORTFM
-		static autortfm_open_to_closed_table* GetTable()
-		{
-			static FStaticData StaticData;
-			return &StaticData.Table;
-		}
-	};
+	// CascadingRetryRollbackTransaction() rolls back the current scoped 
+	// transaction, which must be a scoped transaction (i.e. created by
+	// AutoRTFM::Transact() and not by StartTransaction()).
+	// CascadingRetryRollbackTransaction() sets the transaction status to
+	// AbortedByCascadingRetry, which will cause the next open -> closed
+	// transition point to abort all transactions on the transaction nest,
+	// and then retry the outermost transaction.
+	// Attempting to use any transactions in the open while unwinding is
+	// undefined behaviour.
+	AUTORTFM_DISABLE UE_AUTORTFM_API void CascadingRetryRollbackTransaction();
 
 	// Reserved for future.
 	UE_AUTORTFM_CRITICAL_INLINE void RecordOpenRead(void const*, size_t) {}
@@ -1475,41 +1437,57 @@ namespace AutoRTFM::Private
 	struct FOpenHelper
 	{
 		template<typename FunctorType>
-		void operator+(FunctorType F)
+		UE_AUTORTFM_FORCEINLINE void operator+(FunctorType&& F)
 		{
-			AutoRTFM::Open(std::move(F));
+			AutoRTFM::Open(std::forward<FunctorType>(F));
 		}
 	};
 	struct FOpenNoMemoryValidationHelper
 	{
 		template<typename FunctorType>
-		void operator+(FunctorType F)
+		UE_AUTORTFM_FORCEINLINE void operator+(FunctorType&& F)
 		{
-			AutoRTFM::Open<EMemoryValidationLevel::Disabled>(std::move(F));
+			AutoRTFM::Open<EMemoryValidationLevel::Disabled>(std::forward<FunctorType>(F));
+		}
+	};
+	struct FCloseHelper
+	{
+		template<typename FunctorType>
+		[[nodiscard]] EContextStatus operator+(FunctorType F)
+		{
+			return AutoRTFM::Close(std::move(F));
+		}
+	};
+	struct FOnPreAbortHelper
+	{
+		template<typename FunctorType>
+		UE_AUTORTFM_FORCEINLINE void operator+(FunctorType&& F)
+		{
+			AutoRTFM::OnPreAbort(std::forward<FunctorType>(F));
 		}
 	};
 	struct FOnAbortHelper
 	{
 		template<typename FunctorType>
-		void operator+(FunctorType F)
+		UE_AUTORTFM_FORCEINLINE void operator+(FunctorType&& F)
 		{
-			AutoRTFM::OnAbort(std::move(F));
+			AutoRTFM::OnAbort(std::forward<FunctorType>(F));
 		}
 	};
 	struct FOnCommitHelper
 	{
 		template<typename FunctorType>
-		void operator+(FunctorType F)
+		UE_AUTORTFM_FORCEINLINE void operator+(FunctorType&& F)
 		{
-			AutoRTFM::OnCommit(std::move(F));
+			AutoRTFM::OnCommit(std::forward<FunctorType>(F));
 		}
 	};
 	struct FTransactHelper
 	{
 		template<typename FunctorType>
-		void operator+(FunctorType F)
+		UE_AUTORTFM_FORCEINLINE void operator+(FunctorType&& F)
 		{
-			AutoRTFM::Transact(std::move(F));
+			AutoRTFM::Transact(std::forward<FunctorType>(F));
 		}
 	};
 	namespace /* must have internal linkage */
@@ -1526,18 +1504,12 @@ namespace AutoRTFM::Private
 	}
 } // namespace AutoRTFM::Private
 
-#if defined(__clang__) && __has_warning("-Wdeprecated-this-capture")
-#define UE_AUTORTFM_BEGIN_DISABLE_WARNINGS _Pragma("clang diagnostic push") _Pragma("clang diagnostic ignored \"-Wdeprecated-this-capture\"")
-#define UE_AUTORTFM_END_DISABLE_WARNINGS _Pragma("clang diagnostic pop")
-#else
-#define UE_AUTORTFM_BEGIN_DISABLE_WARNINGS
-#define UE_AUTORTFM_END_DISABLE_WARNINGS
-#endif
-
 #define UE_AUTORTFM_DECLARE_THREAD_LOCAL_VAR_IMPL(Type, Name) Type& Name = ::AutoRTFM::Private::FThreadLocalHelper::Get<Type, __COUNTER__>()
 
 #define UE_AUTORTFM_OPEN_IMPL          ::AutoRTFM::Private::FOpenHelper{} + [&]()
 #define UE_AUTORTFM_OPEN_NO_VALIDATION_IMPL ::AutoRTFM::Private::FOpenNoMemoryValidationHelper{} + [&]()
+#define UE_AUTORTFM_CLOSE_IMPL         ::AutoRTFM::Private::FCloseHelper{} + [&]()
+#define UE_AUTORTFM_ONPREABORT_IMPL(...)  ::AutoRTFM::Private::FOnPreAbortHelper{} + [__VA_ARGS__]() mutable
 #define UE_AUTORTFM_ONABORT_IMPL(...)  ::AutoRTFM::Private::FOnAbortHelper{} + [__VA_ARGS__]() mutable
 #define UE_AUTORTFM_ONCOMMIT_IMPL(...) ::AutoRTFM::Private::FOnCommitHelper{} + [__VA_ARGS__]() mutable
 #define UE_AUTORTFM_TRANSACT_IMPL      ::AutoRTFM::Private::FTransactHelper{} + [&]()
@@ -1547,6 +1519,8 @@ namespace AutoRTFM::Private
 #define UE_AUTORTFM_DECLARE_THREAD_LOCAL_VAR_IMPL(Type, Name) thread_local Type Name
 #define UE_AUTORTFM_OPEN_IMPL
 #define UE_AUTORTFM_OPEN_NO_VALIDATION_IMPL
+#define UE_AUTORTFM_CLOSE_IMPL
+#define UE_AUTORTFM_ONPREABORT_IMPL(...) while (false)
 #define UE_AUTORTFM_ONABORT_IMPL(...) while (false)
 #define UE_AUTORTFM_ONCOMMIT_IMPL(...)
 #define UE_AUTORTFM_TRANSACT_IMPL
@@ -1560,11 +1534,21 @@ namespace AutoRTFM::Private
 
 // Runs a block of code in the open, non-transactionally. Anything performed in the open will not be undone if a transaction fails.
 // Calls should be written like this: UE_AUTORTFM_OPEN { ... code ... };
-#define UE_AUTORTFM_OPEN  UE_AUTORTFM_OPEN_IMPL
+#define UE_AUTORTFM_OPEN UE_AUTORTFM_OPEN_IMPL
 
 #define UE_AUTORTFM_OPEN_NO_VALIDATION UE_AUTORTFM_OPEN_NO_VALIDATION_IMPL
 
-// Runs a block of code if a transaction aborts.
+// Runs a block of code in the closed, transactionally. Anything performed in the closed will be undone if a transaction fails.
+// Calls should be written like this: UE_AUTORTFM_CLOSE { ... code ... };
+#define UE_AUTORTFM_CLOSE UE_AUTORTFM_CLOSE_IMPL
+
+// Runs a block of code if a transaction aborts (before memory rollback).
+// In non-transactional code paths the block of code will not be executed at all.
+// The macro arguments are the capture specification for the lambda.
+// Calls should be written like this: UE_AUTORTFM_ONPREABORT(=) { ... code ... };
+#define UE_AUTORTFM_ONPREABORT(...)  UE_AUTORTFM_ONPREABORT_IMPL(__VA_ARGS__)
+
+// Runs a block of code if a transaction aborts (after memory rollback).
 // In non-transactional code paths the block of code will not be executed at all.
 // The macro arguments are the capture specification for the lambda.
 // Calls should be written like this: UE_AUTORTFM_ONABORT(=) { ... code ... };
@@ -1586,25 +1570,5 @@ namespace AutoRTFM::Private
 #else
 #define UE_AUTORTFM_REGISTER_OPEN_TO_CLOSED_FUNCTIONS(...)
 #endif
-
-// Used as an argument to UE_AUTORTFM_REGISTER_OPEN_TO_CLOSED_FUNCTIONS()
-// Maps the open function Open to the closed function Closed
-#define UE_AUTORTFM_MAP_OPEN_TO_CLOSED(Open, Closed) ::AutoRTFM::ForTheRuntime::TOpenToClosedMapping<decltype(Open), Open, Closed>
-
-// Used as an argument to UE_AUTORTFM_REGISTER_OPEN_TO_CLOSED_FUNCTIONS()
-// Similar to AUTORTFM_MAP_OPEN_TO_CLOSED(), but takes an additional Signature 
-// parameter used to distinguish the overload that is to be registered.
-// Signature is in the form: ReturnType(ArgType1, ArgType2, ...)
-#define UE_AUTORTFM_MAP_OPEN_TO_CLOSED_OVERLOADED(Signature, Open, Closed) ::AutoRTFM::ForTheRuntime::TOpenToClosedMapping<Signature, Open, Closed>
-
-// Used as an argument to UE_AUTORTFM_REGISTER_OPEN_TO_CLOSED_FUNCTIONS()
-// Maps the open function Open to itself as the closed function
-#define UE_AUTORTFM_MAP_OPEN_TO_SELF(Open) ::AutoRTFM::ForTheRuntime::TOpenToClosedMapping<decltype(Open), Open, Open>
-
-// Used as an argument to UE_AUTORTFM_REGISTER_OPEN_TO_CLOSED_FUNCTIONS()
-// Similar to AUTORTFM_MAP_OPEN_TO_SELF(), but takes an additional Signature 
-// parameter used to distinguish the overload that is to be registered.
-// Signature is in the form: ReturnType(ArgType1, ArgType2, ...)
-#define UE_AUTORTFM_MAP_OPEN_TO_SELF_OVERLOADED(Signature, Open) ::AutoRTFM::ForTheRuntime::TOpenToClosedMapping<Signature, Open, Open>
 
 #endif // __cplusplus

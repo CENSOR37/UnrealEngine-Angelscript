@@ -6,6 +6,7 @@
 #include "Logging/TokenizedMessage.h"
 #include "Misc/CString.h"
 #include "Misc/UObjectToken.h"
+#include "UObject/Object.h"
 
 namespace UE::Cameras
 {
@@ -89,6 +90,13 @@ void FCameraBuildLog::AddMessage(EMessageSeverity::Type InSeverity, const UObjec
 		const FCameraBuildLogMessage& LastMessage = Messages.Last();
 		LastMessage.SendToLogging(LoggingPrefix);
 	}
+}
+
+void FCameraBuildLog::ResetMessages()
+{
+	Messages.Reset();
+	bHasWarnings = false;
+	bHasErrors = false;
 }
 
 }  // namespace UE::Cameras

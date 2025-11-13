@@ -11,6 +11,8 @@
 #include "UObject/NameTypes.h"
 #include "Styling/SlateColor.h"
 
+#define UE_API MLDEFORMERFRAMEWORKEDITOR_API
+
 struct FReferenceSkeleton;
 
 namespace UE::MLDeformer
@@ -32,14 +34,16 @@ namespace UE::MLDeformer
 		TSharedPtr<FUICommandInfo> DeleteInputBones;
 		TSharedPtr<FUICommandInfo> ClearInputBones;
 		TSharedPtr<FUICommandInfo> AddAnimatedBones;
+		TSharedPtr<FUICommandInfo> CopyInputBones;
+		TSharedPtr<FUICommandInfo> PasteInputBones;
 	};
 
 
-	class MLDEFORMERFRAMEWORKEDITOR_API FMLDeformerInputBoneTreeElement
+	class FMLDeformerInputBoneTreeElement
 		: public TSharedFromThis<FMLDeformerInputBoneTreeElement>
 	{
 	public:
-		TSharedRef<ITableRow> MakeTreeRowWidget(const TSharedRef<STableViewBase>& InOwnerTable, TSharedRef<FMLDeformerInputBoneTreeElement> InTreeElement, TSharedPtr<SMLDeformerInputBoneTreeWidget> InTreeWidget);
+		UE_API TSharedRef<ITableRow> MakeTreeRowWidget(const TSharedRef<STableViewBase>& InOwnerTable, TSharedRef<FMLDeformerInputBoneTreeElement> InTreeElement, TSharedPtr<SMLDeformerInputBoneTreeWidget> InTreeWidget);
 
 	public:
 		FName Name;
@@ -48,21 +52,21 @@ namespace UE::MLDeformer
 	};
 
 
-	class MLDEFORMERFRAMEWORKEDITOR_API SMLDeformerInputBoneTreeRowWidget 
+	class SMLDeformerInputBoneTreeRowWidget 
 		: public STableRow<TSharedPtr<FMLDeformerInputBoneTreeElement>>
 	{
 	public:
-		void Construct(const FArguments& InArgs, const TSharedRef<STableViewBase>& OwnerTable, TSharedRef<FMLDeformerInputBoneTreeElement> InTreeElement, TSharedPtr<SMLDeformerInputBoneTreeWidget> InTreeView);
+		UE_API void Construct(const FArguments& InArgs, const TSharedRef<STableViewBase>& OwnerTable, TSharedRef<FMLDeformerInputBoneTreeElement> InTreeElement, TSharedPtr<SMLDeformerInputBoneTreeWidget> InTreeView);
 
 	private:
 		TWeakPtr<FMLDeformerInputBoneTreeElement> WeakTreeElement;
-		FText GetName() const;
+		UE_API FText GetName() const;
 
 		friend class SMLDeformerInputBoneTreeWidget; 
 	};
 
 
-	class MLDEFORMERFRAMEWORKEDITOR_API SMLDeformerInputBoneTreeWidget
+	class SMLDeformerInputBoneTreeWidget
 		: public STreeView<TSharedPtr<FMLDeformerInputBoneTreeElement>>
 	{
 		SLATE_BEGIN_ARGS(SMLDeformerInputBoneTreeWidget) {}
@@ -70,21 +74,21 @@ namespace UE::MLDeformer
 		SLATE_END_ARGS()
 
 	public:
-		void Construct(const FArguments& InArgs);
+		UE_API void Construct(const FArguments& InArgs);
 		const TArray<TSharedPtr<FMLDeformerInputBoneTreeElement>>& GetRootElements() const	{ return RootElements; }
-		void AddElement(TSharedPtr<FMLDeformerInputBoneTreeElement> Element, TSharedPtr<FMLDeformerInputBoneTreeElement> ParentElement);
-		void RefreshElements(const TArray<FName>& BoneNames, const FReferenceSkeleton* RefSkeleton);
-		TArray<FName> ExtractAllElementNames() const;
+		UE_API void AddElement(TSharedPtr<FMLDeformerInputBoneTreeElement> Element, TSharedPtr<FMLDeformerInputBoneTreeElement> ParentElement);
+		UE_API void RefreshElements(const TArray<FName>& BoneNames, const FReferenceSkeleton* RefSkeleton);
+		UE_API TArray<FName> ExtractAllElementNames() const;
 
 	private:
-		TSharedRef<ITableRow> MakeTableRowWidget(TSharedPtr<FMLDeformerInputBoneTreeElement> InItem, const TSharedRef<STableViewBase>& OwnerTable);
-		void HandleGetChildrenForTree(TSharedPtr<FMLDeformerInputBoneTreeElement> InItem, TArray<TSharedPtr<FMLDeformerInputBoneTreeElement>>& OutChildren);
-		FReply OnKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent) override;
-		TSharedPtr<SWidget> OnContextMenuOpening() const;
-		void RecursiveSortElements(TSharedPtr<FMLDeformerInputBoneTreeElement> Element);
-		void RecursiveAddNames(const FMLDeformerInputBoneTreeElement& Element, TArray<FName>& OutNames) const;
-		void OnSelectionChanged(TSharedPtr<FMLDeformerInputBoneTreeElement> Selection, ESelectInfo::Type SelectInfo);
-		TSharedPtr<FMLDeformerInputBoneTreeElement> FindParentElementForBone(FName BoneName, const FReferenceSkeleton& RefSkeleton, const TMap<FName, TSharedPtr<FMLDeformerInputBoneTreeElement>>& NameToElementMap) const;
+		UE_API TSharedRef<ITableRow> MakeTableRowWidget(TSharedPtr<FMLDeformerInputBoneTreeElement> InItem, const TSharedRef<STableViewBase>& OwnerTable);
+		UE_API void HandleGetChildrenForTree(TSharedPtr<FMLDeformerInputBoneTreeElement> InItem, TArray<TSharedPtr<FMLDeformerInputBoneTreeElement>>& OutChildren);
+		UE_API FReply OnKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent) override;
+		UE_API TSharedPtr<SWidget> OnContextMenuOpening() const;
+		UE_API void RecursiveSortElements(TSharedPtr<FMLDeformerInputBoneTreeElement> Element);
+		UE_API void RecursiveAddNames(const FMLDeformerInputBoneTreeElement& Element, TArray<FName>& OutNames) const;
+		UE_API void OnSelectionChanged(TSharedPtr<FMLDeformerInputBoneTreeElement> Selection, ESelectInfo::Type SelectInfo);
+		UE_API TSharedPtr<FMLDeformerInputBoneTreeElement> FindParentElementForBone(FName BoneName, const FReferenceSkeleton& RefSkeleton, const TMap<FName, TSharedPtr<FMLDeformerInputBoneTreeElement>>& NameToElementMap) const;
 
 	private:
 		TArray<TSharedPtr<FMLDeformerInputBoneTreeElement>> RootElements;
@@ -92,7 +96,7 @@ namespace UE::MLDeformer
 	};
 
 
-	class MLDEFORMERFRAMEWORKEDITOR_API SMLDeformerInputBonesWidget
+	class SMLDeformerInputBonesWidget
 		: public SCompoundWidget
 	{
 		friend class SMLDeformerInputBoneTreeWidget;
@@ -103,22 +107,24 @@ namespace UE::MLDeformer
 		SLATE_END_ARGS()
 
 	public:
-		void Construct(const FArguments& InArgs);
-		void Refresh();
-		void BindCommands(TSharedPtr<FUICommandList> CommandList);
-		TSharedPtr<SMLDeformerInputBoneTreeWidget> GetTreeWidget() const;
-		TSharedPtr<SMLDeformerInputWidget> GetInputWidget() const;
-		FText GetSectionTitle() const;
+		UE_API void Construct(const FArguments& InArgs);
+		UE_API void Refresh();
+		UE_API void BindCommands(TSharedPtr<FUICommandList> CommandList);
+		UE_API TSharedPtr<SMLDeformerInputBoneTreeWidget> GetTreeWidget() const;
+		UE_API TSharedPtr<SMLDeformerInputWidget> GetInputWidget() const;
+		UE_API FText GetSectionTitle() const;
 
 	private:
-		void OnFilterTextChanged(const FText& InFilterText);
-		void RefreshTree(bool bBroadCastPropertyChanged=true);
-		bool BroadcastModelPropertyChanged(const FName PropertyName);
+		UE_API void OnFilterTextChanged(const FText& InFilterText);
+		UE_API void RefreshTree(bool bBroadCastPropertyChanged=true);
+		UE_API bool BroadcastModelPropertyChanged(const FName PropertyName);
 
-		void OnAddInputBones();
-		void OnDeleteInputBones();
-		void OnClearInputBones();
-		void OnAddAnimatedBones();
+		UE_API void OnAddInputBones();
+		UE_API void OnDeleteInputBones();
+		UE_API void OnClearInputBones();
+		UE_API void OnAddAnimatedBones();
+		UE_API void OnCopyInputBones() const;
+		UE_API void OnPasteInputBones();
 
 	private:
 		TSharedPtr<SMLDeformerInputBoneTreeWidget> TreeWidget;
@@ -130,3 +136,4 @@ namespace UE::MLDeformer
 
 }	// namespace UE::MLDeformer
 
+#undef UE_API

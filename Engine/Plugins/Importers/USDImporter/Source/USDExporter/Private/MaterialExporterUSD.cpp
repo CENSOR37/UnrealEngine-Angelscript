@@ -37,6 +37,8 @@
 #include "UObject/UObjectGlobals.h"
 #include "VT/RuntimeVirtualTexture.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExporterUSD)
+
 #define LOCTEXT_NAMESPACE "MaterialExporterUSD"
 
 namespace UE::MaterialExporterUSD::Private
@@ -80,12 +82,12 @@ namespace UE::MaterialExporterUSD::Private
 			VersionHash.Update(reinterpret_cast<const uint8*>(&Parent->StateId[0]), sizeof(FGuid));
 
 			// Add material hash to the combined hash, which is updated when switching some material settings
-			if (const FMaterialResource* MaterialResource = Parent->GetMaterialResource(GMaxRHIFeatureLevel))
+			if (const FMaterialResource* MaterialResource = Parent->GetMaterialResource(GMaxRHIShaderPlatform))
 			{
-				MaterialResource = Parent->GetMaterialResource(GMaxRHIFeatureLevel);
+				MaterialResource = Parent->GetMaterialResource(GMaxRHIShaderPlatform);
 
 				FMaterialShaderMapId ShaderMapID;
-				MaterialResource->GetShaderMapId(GMaxRHIShaderPlatform, nullptr, ShaderMapID);
+				MaterialResource->BuildShaderMapId(ShaderMapID, nullptr);
 
 				FSHAHash MaterialHash;
 				ShaderMapID.GetMaterialHash(MaterialHash);
@@ -238,7 +240,7 @@ bool UMaterialExporterUsd::ExportBinary(UObject* Object, const TCHAR* Type, FArc
 	// can't do it directly due to receiving the material by const ref
 	if (UMaterial* Parent = Material->GetMaterial())
 	{
-		const FMaterialResource* MaterialResource = Parent->GetMaterialResource(GMaxRHIFeatureLevel);
+		const FMaterialResource* MaterialResource = Parent->GetMaterialResource(GMaxRHIShaderPlatform);
 		if (MaterialResource == nullptr)
 		{
 			Parent->ForceRecompileForRendering();
@@ -467,7 +469,7 @@ bool UMaterialExporterUsd::ExportMaterialsForStage(
 		// can't do it directly due to receiving the material by const ref
 		if (UMaterial* Parent = Material->GetMaterial())
 		{
-			const FMaterialResource* MaterialResource = Parent->GetMaterialResource(GMaxRHIFeatureLevel);
+			const FMaterialResource* MaterialResource = Parent->GetMaterialResource(GMaxRHIShaderPlatform);
 			if (MaterialResource == nullptr)
 			{
 				Parent->ForceRecompileForRendering();

@@ -34,6 +34,8 @@
 #include "UObject/Script.h"
 #include "UObject/UObjectIterator.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AnimationModifier)
+
 #define LOCTEXT_NAMESPACE "AnimationModifier"
 
 const FName UAnimationModifier::AnimationModifiersTag = TEXT("AnimationModifierList");
@@ -62,8 +64,6 @@ void UAnimationModifier::ApplyToAnimationSequence(UAnimSequence* AnimSequence) c
 
 	GLog->AddOutputDevice(&OutputLog);
 
-	IAnimationDataModel::FEvaluationAndModificationLock EvaluationAndModificationLock(*AnimSequence->GetDataModelInterface());
-		
 	bool AppliedModifierOuterWasCreated = false;
 	UObject* AppliedModifierOuter = AnimSequence->GetAssetUserData<UAnimationModifiersAssetUserData>();
 	if (!AppliedModifierOuter)
@@ -83,6 +83,7 @@ void UAnimationModifier::ApplyToAnimationSequence(UAnimSequence* AnimSequence) c
 	AnimationDataTransaction.SaveObject(Skeleton);
 
 	{
+		IAnimationDataModel::FEvaluationAndModificationLock EvaluationAndModificationLock(*AnimSequence->GetDataModelInterface());
 		// Group the OnRevert & OnApply operation into one Bracket to reduce compression request
 		IAnimationDataController::FScopedBracket ScopedBracket(AnimSequence->GetController(), LOCTEXT("ApplyModifierBracket", "Applying Animation Modifier"));
 
@@ -127,10 +128,12 @@ void UAnimationModifier::ApplyToAnimationSequence(UAnimSequence* AnimSequence) c
 			FText::FromString(OutputLog));
 		bShouldRevert = !UE::Anim::FApplyModifiersScope::HandleWarning(this, WarningMessage, MessageTitle);
 	}
-
+	
 	// Revert changes if necessary, otherwise post edit and refresh animation data
 	if (bShouldRevert)
 	{
+		IAnimationDataModel::FEvaluationAndModificationLock EvaluationAndModificationLock(*AnimSequence->GetDataModelInterface());
+		
 		AnimationDataTransaction.BeginOperation();
 		AnimationDataTransaction.Apply();
 		AnimationDataTransaction.EndOperation();

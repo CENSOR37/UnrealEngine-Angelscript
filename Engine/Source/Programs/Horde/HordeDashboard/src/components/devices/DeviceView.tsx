@@ -1,3 +1,5 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
 import { DefaultButton, DetailsList, DetailsListLayoutMode, Dropdown, FocusZone, FocusZoneDirection, IColumn, Icon, IconButton, IGroup, GroupHeader, Label, Link as FluentLink, mergeStyleSets, Modal, Pivot, PivotItem, PrimaryButton, ScrollablePane, ScrollbarVisibility, SelectionMode, Spinner, SpinnerSize, Stack, Text, TextField, IDetailsGroupDividerProps, IGroupHeaderProps } from "@fluentui/react";
 import { observer } from "mobx-react-lite";
 import { observable, action, makeObservable } from "mobx";
@@ -5,7 +7,7 @@ import moment from "moment";
 import React, { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import backend from "../../backend";
-import { DevicePoolType, GetDeviceResponse } from "../../backend/Api";
+import { DashboardPreference, DevicePoolType, GetDeviceResponse } from "../../backend/Api";
 import dashboard from "../../backend/Dashboard";
 import { useWindowSize } from "../../base/utilities/hooks";
 import { getNiceTime } from "../../base/utilities/timeUtils";
@@ -18,6 +20,7 @@ import { DevicePoolTelemetryModal } from "./DevicePoolTelemetry";
 import { TopNav } from "../TopNav";
 import { getHordeStyling } from "../../styles/Styles";
 import { getHordeTheme } from "../../styles/theme";
+import { isBright } from "horde/base/utilities/colors";
 
 const handler = new DeviceHandler();
 
@@ -245,7 +248,7 @@ const pivotKeyAutomation = "pivot-key-automation";
 const pivotKeyShared = "pivot-key-shared";
 const localState = new LocalState();
 
-export const SearchUpdate: React.FC = observer(() => {
+const SearchUpdate: React.FC = observer(() => {
 
    const [, setSearchParams] = useSearchParams();
 
@@ -310,12 +313,18 @@ const DevicePanel: React.FC = observer(() => {
       </Stack>
    }
 
+
+   const warningColorPref = dashboard.getPreference(DashboardPreference.ColorWarning);
+   const errorColorPref = dashboard.getPreference(DashboardPreference.ColorError);
+   const successColorPref = dashboard.getPreference(DashboardPreference.ColorSuccess);
+   const runningColorPref = dashboard.getPreference(DashboardPreference.ColorRunning);
+
    const StatusColors = new Map<DeviceStatus, string>([
-      [DeviceStatus.Available, "#52C705"],
-      [DeviceStatus.Problem, "#DE4522"],
-      [DeviceStatus.Reserved, "#00BCF2"],
+      [DeviceStatus.Available, successColorPref ? successColorPref : "#52C705"],
+      [DeviceStatus.Problem, errorColorPref ? errorColorPref : "#DE4522"],
+      [DeviceStatus.Reserved, warningColorPref ? warningColorPref : "#00BCF2"],
       [DeviceStatus.Disabled, dashboard.darktheme ? "#D3D2D1" : "#F3F2F1"],
-      [DeviceStatus.Maintenance, "#0078D4"]
+      [DeviceStatus.Maintenance, runningColorPref ? runningColorPref : "#0078D4"]
    ]);
 
 
@@ -379,7 +388,6 @@ const DevicePanel: React.FC = observer(() => {
       const device = item.device;
       const status = handler.getDeviceStatus(device);
 
-      let color = status === DeviceStatus.Disabled ? "#777777 !important" : "#ffffff";
       let backgroundColor = StatusColors.get(status)!
       let text = DeviceStatusLabels.get(status)!;
 
@@ -390,13 +398,18 @@ const DevicePanel: React.FC = observer(() => {
          }
       }
 
+      let color = status === DeviceStatus.Disabled ? "#777777 !important" : isBright(backgroundColor) ? "#2D3F5F" : "#FFFFFF";
+      const hoveredPressedStyle = { backgroundColor: backgroundColor, border: '0px', filter: isBright(backgroundColor) ? "brightness(0.9)" : "brightness(1.2)" }
+
       if (item.device.cleanStartTime && !item.device.cleanFinishTime) {
          text = "Cleaning";
       }
 
       // @todo: support deleting reservations
       return <Stack verticalFill={true} verticalAlign="center" horizontal>
-         <PrimaryButton styles={{ root: { border: "0px", width: 84, height: 24, fontSize: 12, fontFamily: "Horde Open Sans SemiBold !important", selectors: { ".ms-Button-label": { color: color } }, backgroundColor: backgroundColor } }} text={text}
+         <PrimaryButton 
+            styles={{ root: { border: "0px", width: 84, height: 24, fontSize: 12, fontFamily: "Horde Open Sans SemiBold !important", selectors: { ".ms-Button-label": { color: color } }, backgroundColor: backgroundColor }, rootHovered: hoveredPressedStyle, rootPressed: hoveredPressedStyle }}
+            text={text}
             onClick={(ev) => {
                ev.stopPropagation(); ev.preventDefault();
                setEditState({ shown: true, device: item })
@@ -485,7 +498,7 @@ const DevicePanel: React.FC = observer(() => {
 
          if (user.id === dashboard.userId) {
             return <Stack verticalFill={true} verticalAlign="center">
-               <PrimaryButton styles={{ root: { border: "0px", width: 90, height: 24, fontSize: 12, fontFamily: "Horde Open Sans SemiBold !important", backgroundColor: StatusColors.get(DeviceStatus.Reserved)! } }} text="Check In"
+               <PrimaryButton styles={{ root: { border: "0px", width: 90, height: 24, fontSize: 12, fontFamily: "Horde Open Sans SemiBold !important" } }} text="Check In"
                   onClick={async (ev) => {
                      ev.stopPropagation(); ev.preventDefault();
                      setCheckoutState({ checkinId: device.id });
@@ -938,7 +951,7 @@ const DevicePanel: React.FC = observer(() => {
    );
 });
 
-export const CheckoutConfirmModal: React.FC<{ check: "in" | "out" | "error", devices: GetDeviceResponse[], onClose: () => void }> = ({ check, devices, onClose }) => {
+const CheckoutConfirmModal: React.FC<{ check: "in" | "out" | "error", devices: GetDeviceResponse[], onClose: () => void }> = ({ check, devices, onClose }) => {
 
    const { hordeClasses } = getHordeStyling();
 
@@ -985,7 +998,7 @@ export const CheckoutConfirmModal: React.FC<{ check: "in" | "out" | "error", dev
    }
 
 
-   return <Modal isOpen={true} isBlocking={true} topOffsetFixed={true} styles={{ main: { padding: 8, width: 840, hasBeenOpened: false, top: "80px", position: "absolute" } }} className={hordeClasses.modal} onDismiss={() => { close() }}>
+   return <Modal isOpen={true} topOffsetFixed={true} styles={{ main: { padding: 8, width: 840, hasBeenOpened: false, top: "80px", position: "absolute" } }} className={hordeClasses.modal} onDismiss={() => { close() }}>
       <Stack tokens={{ childrenGap: 12 }}>
          <Stack horizontal styles={{ root: { paddingLeft: 12 } }}>
             <Stack grow style={{ paddingTop: 12, paddingLeft: 8 }}>

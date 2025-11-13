@@ -10,13 +10,22 @@
 #include "RHIDefinitions.h"
 #include "Templates/RefCounting.h"
 #include "Windows/D3D11ThirdParty.h"
+#include "Containers/StringFwd.h"
 
+class FD3D11Buffer;
+class FD3D11Texture;
+class FD3D11UnorderedAccessView;
 class FRHIBuffer;
 class FRHITexture;
 
 #define D3D11RHI_IMMEDIATE_CONTEXT	(GD3D11RHI->GetDeviceContext())
 #define D3D11RHI_DEVICE				(GD3D11RHI->GetDevice())
 
+void SetD3D11ObjectName(ID3D11DeviceChild* Object, FAnsiStringView Name);
+void SetD3D11ObjectName(ID3D11DeviceChild* Object, FStringView Name);
+void SetD3D11ResourceName(FD3D11Texture* Texture, FStringView Name);
+void SetD3D11ResourceName(FD3D11Buffer* Buffer, FStringView Name);
+void SetD3D11ResourceName(FD3D11UnorderedAccessView* UAV, FStringView Name);
 
 /**
  * Checks that the given result isn't a failure.  If it is, the application does not exit and only logs an appropriate error message.
@@ -99,7 +108,7 @@ FString GetD3D11ErrorString(HRESULT ErrorCode, ID3D11Device* Device);
 * @param Face - ECubeFace type to convert
 * @return D3D cube face enum value
 */
-FORCEINLINE uint32 GetD3D11CubeFace(ECubeFace Face)
+inline uint32 GetD3D11CubeFace(ECubeFace Face)
 {
 	switch(Face)
 	{
@@ -220,9 +229,9 @@ public:
 	~FD3D11BoundRenderTargets();
 
 	/** Accessors. */
-	FORCEINLINE int32 GetNumActiveTargets() const { return NumActiveTargets; }
-	FORCEINLINE ID3D11RenderTargetView* GetRenderTargetView(int32 TargetIndex) { return RenderTargetViews[TargetIndex]; }
-	FORCEINLINE ID3D11DepthStencilView* GetDepthStencilView() { return DepthStencilView; }
+	inline int32 GetNumActiveTargets() const { return NumActiveTargets; }
+	inline ID3D11RenderTargetView* GetRenderTargetView(int32 TargetIndex) { return RenderTargetViews[TargetIndex]; }
+	inline ID3D11DepthStencilView* GetDepthStencilView() { return DepthStencilView; }
 
 private:
 	/** Active render target views. */

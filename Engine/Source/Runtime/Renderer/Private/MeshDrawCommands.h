@@ -88,8 +88,6 @@ public:
 	bool NeedsShaderInitialisation;
 
 	// Resources preallocated on rendering thread.
-	void* PrimitiveIdBufferData;
-	int32 PrimitiveIdBufferDataSize;
 	FMeshCommandOneFrameArray TempVisibleMeshDrawCommands;
 
 	// For UpdateTranslucentMeshSortKeys.
@@ -157,7 +155,7 @@ public:
 	/**
 	 * Sync with setup task.
 	 */
-	void WaitForSetupTask() const;
+	void WaitForSetupTask();
 
 	/**
 	 * Dispatch visible mesh draw command draw task.
@@ -171,7 +169,7 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	void DispatchDraw(FParallelCommandListSet* ParallelCommandListSet, FRHICommandList& RHICmdList, const FInstanceCullingDrawParams* InstanceCullingDrawParams = nullptr) const;
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-	void WaitForTasksAndEmpty();
+	void Cleanup();
 	void SetDumpInstancingStats(const FString& InPassName);
 	bool HasAnyDraw() const { return MaxNumDraws > 0; }
 
@@ -179,6 +177,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	FInstanceCullingContext* GetInstanceCullingContext() { return &TaskContext.InstanceCullingContext; }
 	const FGraphEventRef& GetTaskEvent() const { return TaskEventRef; }
+
+	FGraphEventRef&& AcquireTaskEvent() { return MoveTemp(TaskEventRef); }
 
 	// NOTE: It is only safe to access mesh draw commands after the setup task is complete (use WaitForSetupTask). 
 	// Only access the data late in the frame to allow as much time as possible for async tasks to complete.
@@ -199,7 +199,6 @@ private:
 	int32 MaxNumDraws;
 
 	void DumpInstancingStats() const;
-	void WaitForMeshPassSetupTask() const;
 };
 
 inline bool HasAnyDraw(const FParallelMeshDrawCommandPass* Pass)

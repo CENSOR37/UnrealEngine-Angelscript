@@ -2,7 +2,9 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using UnrealBuildTool;
+using UnrealBuildTool.Rules;
 
 public class USDImporterMDL : ModuleRules
 {
@@ -29,7 +31,7 @@ public class USDImporterMDL : ModuleRules
 			}
 		);
 
-		PrivateDefinitions.Add("SUPPRESS_PER_MODULE_INLINE_FILE");
+		UnrealUSDWrapper.CheckAndSetupUsdSdk(Target, this);
 
 		if (Target.bBuildEditor)
 		{

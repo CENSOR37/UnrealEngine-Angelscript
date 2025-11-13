@@ -5,18 +5,23 @@
 #include <type_traits>
 #include "Containers/Array.h"
 #include "Containers/ContainersFwd.h"
+#include "DataStorage/CommonTypes.h"
+#include "DataStorage/Handles.h"
+#include "DataStorage/MapKey.h"
+#include "DataStorage/Queries/Description.h"
+#include "DataStorage/Queries/Types.h"
+#include "DataStorage/Queries/Conditions.h"
 #include "Delegates/Delegate.h"
-#include "Elements/Common/TypedElementCommonTypes.h"
-#include "Elements/Common/TypedElementHandles.h"
-#include "Elements/Common/TypedElementMapKey.h"
-#include "Elements/Common/TypedElementQueryConditions.h"
-#include "Elements/Common/TypedElementQueryDescription.h"
-#include "Elements/Common/TypedElementQueryTypes.h"
 #include "Elements/Framework/TypedElementColumnUtils.h"
+#include "Elements/Framework/TypedElementQueryCapabilities.h"
+#include "Elements/Framework/TypedElementQueryFunctions.h"
 #include "Elements/Interfaces/TypedElementQueryStorageInterfaces.h"
+#include "Elements/Framework/TypedElementRowHandleArray.h"
+#include "Elements/Framework/TypedElementRowHandleArrayView.h"
 #include "Features/IModularFeature.h"
 #include "Math/NumericLimits.h"
 #include "Misc/EnumClassFlags.h"
+#include "Misc/Timespan.h"
 #include "Templates/Function.h"
 #include "UObject/Interface.h"
 #include "UObject/NameTypes.h"
@@ -47,6 +52,15 @@ struct TTypedElementColumnTypeList
 	operator TConstArrayView<const UScriptStruct*>() const { return ColumnTypes; }
 };
 
+struct FHierarchyRegistrationParams
+{
+	FName Name;
+
+	// Optional column that is added to a row when the parent changes (useful for change detection).
+	// This behaves similar to the sync tags and is removed at the end of the frame
+	const UScriptStruct* ParentChangedColumn = nullptr;
+};
+	
 class ICoreProvider : public IModularFeature
 {
 public:
@@ -60,10 +74,15 @@ public:
 	/** Finds a factory instance registered with TEDS */
 	virtual const UEditorDataStorageFactory* FindFactory(const UClass* FactoryType) const = 0;
 
+	virtual UEditorDataStorageFactory* FindFactory(const UClass* FactoryType) = 0;
+
 	/** Convenience function for FindFactory */
 	template<typename FactoryT>
 	const FactoryT* FindFactory() const;
 	
+	template<typename FactoryT>
+	FactoryT* FindFactory();
+
 	/**
 	 * @section Table management
 	 * 
@@ -169,6 +188,21 @@ public:
 	virtual bool IsRowAvailable(RowHandle Row) const = 0;
 	/** Checks whether or not a row has been reserved but not yet assigned to a table. */
 	virtual bool IsRowAssigned(RowHandle Row) const = 0;
+
+	enum class EFilterOptions : uint8
+	{
+		/** Include rows that have the columns required for the filter function and the filter function returns true. */
+		Inclusive,
+		/** Exclude rows that have the columns required for the filter function and the filter function returns true. */
+		Exclusive
+	};
+
+	/** Filters the provided rows using the query filter and stores the results in the provided list. */
+	virtual void FilterRowsBy(
+		FRowHandleArray& Result, FRowHandleArrayView Input, EFilterOptions Options, Queries::TQueryFunction<bool>& Filter) = 0;
+	/** Filters the provided rows using the query filter and stores the results in the provided list. */
+	template<typename FilterFunction>
+	void FilterRowsBy(FRowHandleArray& Result, FRowHandleArrayView Input, EFilterOptions Options, FilterFunction&& Filter);
 
 	/**
 	 * @section Column management
@@ -342,6 +376,61 @@ public:
 	template<TDynamicColumnTemplate DynamicColumnTemplateType>
 	void ForEachDynamicColumn(TFunctionRef<void(const UScriptStruct& Type)> Callback) const;
 
+	// Hierarchy Interface
+	//-----------------------
+	
+	virtual UE::Editor::DataStorage::FHierarchyHandle RegisterHierarchy(const UE::Editor::DataStorage::FHierarchyRegistrationParams& Params) = 0;
+	virtual UE::Editor::DataStorage::FHierarchyHandle FindHierarchyByName(const FName& Name) const = 0;
+	virtual bool IsValidHierachyHandle(FHierarchyHandle) const = 0;
+
+	// Gets the tag type indicating the row is a child in this hierarchy and thus has a parent
+	virtual const UScriptStruct* GetChildTagType(FHierarchyHandle InHierarchyHandle) const = 0;
+	// Gets the tag type indicating the row is a parent in this hierarchy and thus has a child
+	virtual const UScriptStruct* GetParentTagType(FHierarchyHandle InHierarchyHandle) const = 0;
+	// Gets the column type storing the hierarchy data. Note that the format of this type is opaque
+	// and is used internally.  It is the caller's responsibility to provide at least Read access
+	// to this column type in query requirements in order to use the HierarchyAccessInterface on the row
+	virtual const UScriptStruct* GetHierarchyDataColumnType(FHierarchyHandle InHierarchyHandle) const = 0;
+	// List all the currently known hierarchies by name
+	virtual void ListHierarchyNames(TFunctionRef<void(const FName& HierarchyName)> Callback) const = 0;
+
+	// CoreProvider Context API
+	// =========================
+
+	// Establishes a parent relationship between the Target and the Parent
+	virtual void SetParentRow(
+		FHierarchyHandle InHierarchyHandle,
+		RowHandle Target,
+		RowHandle Parent) = 0;
+
+	/**
+	 * Establishes a parent relationship between the Target row and a Parent that is not registered in TEDS yet.
+	 * Every frame, TEDS will attempt to resolve the missing relation by looking up the parent using TEDS Mapping.
+	 * An optional MaxFrameCount can be specified, which will be decremented every frame until the potential relationship is discarded
+	 */
+	virtual void SetUnresolvedParent(
+		FHierarchyHandle InHierarchyHandle,
+		RowHandle Target,
+		FMapKey ParentId,
+		FName MappingDomain) = 0;
+
+	// Gets the parent of a target, if there is one
+	virtual RowHandle GetParentRow(FHierarchyHandle InHierarchyHandle, RowHandle Target) const = 0;
+	
+	// Returns a callable which will extract the parent row from the hierarchy's HierarchyDataColumn
+	// Note that the second parameter must be the same as what is returned by GetHierarchyDataColumn()
+	// and the first parameter should point to a struct of that type
+	virtual TFunction<RowHandle(const void*, const UScriptStruct*)> CreateParentExtractionFunction(FHierarchyHandle InHierarchyHandle) const = 0; 
+	
+	virtual bool HasChildren(FHierarchyHandle InHierarchyHandle, RowHandle Row) const = 0;
+
+	// Iterates depth first from the passed in Row, calling the VisitFn on each row
+	// The Row passed in will have VisitFn called on it
+	virtual void WalkDepthFirst(
+		FHierarchyHandle InHierarchyHandle,
+		RowHandle Row,
+		TFunction<void(const ICoreProvider& Context, RowHandle Owner, RowHandle Target)> VisitFn) const = 0;
+	
 	/**
 	 * Outputs the registered query callbacks to the given output device for debugging purposes.
 	 */
@@ -383,15 +472,32 @@ public:
 	 * Directly runs a query. The callback will be called for batches of matching rows. During a single call to RunQuery the callback
 	 * may be called multiple times. If the query handle is invalid or has been deleted nothing happens and the callback won't be called.
 	 */
-	virtual FQueryResult RunQuery(QueryHandle Query, EDirectQueryExecutionFlags Flags,
-		DirectQueryCallbackRef Callback) = 0;
+	virtual FQueryResult RunQuery(QueryHandle Query, EDirectQueryExecutionFlags Flags, DirectQueryCallbackRef Callback) = 0;
+	/**
+	 * Directly runs a query. The callback will be called for batches of matching rows. During a single call to RunQuery the callback
+	 * may be called multiple times. If the query handle is invalid or has been deleted nothing happens and the callback won't be called.
+	 */
+	virtual FQueryResult RunQuery(QueryHandle Query, ERunQueryFlags Flags, const Queries::TQueryFunction<void>& Callback) = 0;
+	/**
+	 * Directly runs a query. The callback will be called for batches of matching rows. During a single call to RunQuery the callback
+	 * may be called multiple times. If the query handle is invalid or has been deleted nothing happens and the callback won't be called.
+	 */
+	template<Queries::FunctionType Function>
+	FQueryResult RunQuery(QueryHandle Query, ERunQueryFlags Flags, Function&& Callback);
+	/**
+	 * Directly runs a query. The callback will be called for batches of matching rows. During a single call to RunQuery the callback
+	 * may be called multiple times. If the query handle is invalid or has been deleted nothing happens and the callback won't be called.
+	 */
+	template<typename ResultType, Queries::FunctionType Function>
+	FQueryResult RunQuery(QueryHandle Query, ERunQueryFlags Flags, Queries::TResult<ResultType>& Result, Function&& Callback);
+	
 	/**
 	 * Triggers all queries registered under the activation name to run for one update cycle. The activatable queries will be activated at
 	 * start of the cycle and disabled at the end of the cycle and act like regular queries for that cycle. This includes not running
 	 * if there are no columns to match against.
 	 */
 	virtual void ActivateQueries(FName ActivationName) = 0;
-	
+
 	/**
 	 * @section Mapping
 	 * @description
@@ -400,24 +506,29 @@ public:
 	 * one or more key to be created for a row for fast retrieval.
 	 */
 
-	/** Retrieves the row for a mapped object. Returns an invalid row handle if the no row with the provided key was found. */
-	virtual RowHandle LookupMappedRow(const FMapKeyView& Key) const = 0;
-	/** 
-	 * Registers a row under a key. The same row can be registered multiple, but an key can only be associated with a single row.
-	 */
-	virtual void MapRow(FMapKey Key, RowHandle Row) = 0;
 	/**
-	 * Register multiple rows under their key. The same row can be registered multiple times, but key can only be associated with a single
-	 * row. During processing the keys will be moved out into the final location.
+	 * Retrieves the row for a mapped object. Returns an invalid row handle if the no row with the provided key was found in the provided 
+	 * domain. 
 	 */
-	virtual void BatchMapRows(TArrayView<TPair<FMapKey, RowHandle>> MapRowPairs) = 0;
-	/** Updates the key of a row to a new value. Effectively this is the same as removing a key and adding a new one. */
-	virtual void RemapRow(const FMapKeyView& OriginalKey, FMapKey NewKey) = 0;
-	/** Removes a previously registered key from the mapping table or does nothing if the key no longer exists. */
-	virtual void RemoveRowMapping(const FMapKeyView& Key) = 0;
+	virtual RowHandle LookupMappedRow(const FName& Domain, const FMapKeyView& Key) const = 0;
+	/**
+	 * Registers a row under a key in the provided domain. The same row can be registered multiple, but an key can only be associated with
+	 * a single row.
+	 */
+	virtual void MapRow(const FName& Domain, FMapKey Key, RowHandle Row) = 0;
+	/**
+	 * Register multiple rows under their key in the provided domain. The same row can be registered multiple times, but the key can only
+	 * be associated with a single row in the domain. During processing the keys will be moved out into the final location.
+	 */
+	virtual void BatchMapRows(const FName& Domain, TArrayView<TPair<FMapKey, RowHandle>> MapRowPairs) = 0;
+	/** Updates the key of a row in the provided domain to a new value. Effectively this is the same as removing a key and adding a new one. */
+	virtual void RemapRow(const FName& Domain, const FMapKeyView& OriginalKey, FMapKey NewKey) = 0;
+	/** Removes a previously registered key in the provided domain from the mapping table or does nothing if the key no longer exists. */
+	virtual void RemoveRowMapping(const FName& Domain, const FMapKeyView& Key) = 0;
 	
 	/**
-	 * @section Miscellaneous
+	 * @section Tick
+	 * Includes callbacks to respond to various steps during TEDS' tick.
 	 */
 	
 	/**
@@ -431,7 +542,30 @@ public:
 	 */
 	virtual FTypedElementOnDataStorageUpdate& OnUpdateCompleted() = 0;
 
+	using FOnCooperativeUpdate = TFunction<void(FTimespan TimeAllowance)>;
+	/** The higher the priority, the more frequently tasks get called. See RegisterCooperativeUpdate. */
+	enum class ECooperativeTaskPriority : uint8
+	{
+		High,
+		Medium,
+		Low
+	};
 	/**
+	 * Each tick TEDS will use the remaining time in a frame to execute task in the cooperative queue. A time slicer uses a 
+	 * cooperative threading model so once a task has been started it will not be interrupted and it's up to the registered 
+	 * function to try to stay within the provided time window.
+	 * Tasks with a higher priority will on average be run more frequently, but other priority tasks will be given a chance to
+	 * do work so guarantees are given that lower priority aren't starved out by higher priority tasks.
+	 */
+	virtual void RegisterCooperativeUpdate(const FName& TaskName, ECooperativeTaskPriority Priority, FOnCooperativeUpdate Callback) = 0;
+	/** Removes a previously registered time sliced callback. */
+	virtual void UnregisterCooperativeUpdate(const FName& TaskName) = 0;
+
+	/**
+	 * @section Miscellaneous
+	 */
+	
+	 /**
 	 * Whether or not the data storage is available. The data storage is available most of the time, but can be
 	 * unavailable for a brief time between being destroyed and a new one created.
 	 */
@@ -462,9 +596,19 @@ public:
 	inline void Reindex(IndexHash OriginalIndex, IndexHash NewIndex);
 	UE_DEPRECATED(5.6, "Use 'RemovedRowMapping' instead and use the new FMapKey(View) instead of the explicit 'GenerateIndexHash'-functions.")
 	inline void RemoveIndex(IndexHash Index);
-
 	UE_DEPRECATED(5.6, "Use 'RemapRow' instead and use the new FMapKey(View) instead of the explicit 'GenerateIndexHash'-functions. The Row argument is no longer used.")
 	inline void ReindexRow(IndexHash OriginalIndex, IndexHash NewIndex, RowHandle Row);
+
+	UE_DEPRECATED(5.7, "Use the version of 'LookupMappedRow' that uses a domain.")
+	inline RowHandle LookupMappedRow(const FMapKeyView& Key) const;
+	UE_DEPRECATED(5.7, "Use the version of 'MapRow' that uses a domain.")
+	inline void MapRow(FMapKey Key, RowHandle Row);
+	UE_DEPRECATED(5.7, "Use the version of 'BatchMapRows' that uses a domain.")
+	inline void BatchMapRows(TArrayView<TPair<FMapKey, RowHandle>> MapRowPairs);
+	UE_DEPRECATED(5.7, "Use the version of 'RemapRow' that uses a domain.")
+	inline void RemapRow(const FMapKeyView& OriginalKey, FMapKey NewKey);
+	UE_DEPRECATED(5.7, "Use the version of 'RemoveRowMapping' that uses a domain.")
+	inline void RemoveRowMapping(const FMapKeyView& Key);
 };
 
 // Implementations
@@ -473,6 +617,12 @@ template <typename FactoryT>
 const FactoryT* ICoreProvider::FindFactory() const
 {
 	return static_cast<const FactoryT*>(FindFactory(FactoryT::StaticClass()));
+}
+
+template <typename FactoryT>
+FactoryT* ICoreProvider::FindFactory()
+{
+	return static_cast<FactoryT*>(FindFactory(FactoryT::StaticClass()));
 }
 
 template<TColumnType... Columns>
@@ -486,6 +636,12 @@ TableHandle ICoreProvider::RegisterTable(
 	TableHandle SourceTable, const FName& Name)
 {
 	return RegisterTable(SourceTable, { Columns::StaticStruct()... }, Name);
+}
+
+template<typename FilterFunction>
+void ICoreProvider::FilterRowsBy(FRowHandleArray& Result, FRowHandleArrayView Input, EFilterOptions Options, FilterFunction&& Filter)
+{
+	FilterRowsBy(Result, Input, Options, Queries::BuildQueryFunction<bool>(Forward<FilterFunction>(Filter)));
 }
 
 template<TColumnType Column>
@@ -701,41 +857,78 @@ SystemType* ICoreProvider::GetExternalSystem()
 void ICoreProvider::ReindexRow(
 	IndexHash OriginalIndex, IndexHash NewIndex, RowHandle Row)
 {
-	RemapRow(FMapKeyView(OriginalIndex), FMapKey(NewIndex));
+	RemapRow(NAME_None, FMapKeyView(OriginalIndex), FMapKey(NewIndex));
 }
 
 RowHandle ICoreProvider::FindIndexedRow(IndexHash Index) const
 {
-	return LookupMappedRow(FMapKeyView(Index));
+	return LookupMappedRow(NAME_None, FMapKeyView(Index));
 }
 
 void ICoreProvider::IndexRow(IndexHash Index, RowHandle Row)
 {
-	MapRow(FMapKey(Index), Row);
+	MapRow(NAME_None, FMapKey(Index), Row);
 }
 
 void ICoreProvider::BatchIndexRows(TConstArrayView<TPair<IndexHash, RowHandle>> IndexRowPairs)
 {
 	for (const TPair<IndexHash, RowHandle>& Pair : IndexRowPairs)
 	{
-		MapRow(FMapKey(Pair.Key), Pair.Value);
+		MapRow(NAME_None, FMapKey(Pair.Key), Pair.Value);
 	}
 }
 
 void ICoreProvider::Reindex(IndexHash OriginalIndex, IndexHash NewIndex)
 {
-	RemapRow(FMapKeyView(OriginalIndex), FMapKey(NewIndex));
+	RemapRow(NAME_None, FMapKeyView(OriginalIndex), FMapKey(NewIndex));
 }
 
 void ICoreProvider::RemoveIndex(IndexHash Index)
 {
-	RemoveRowMapping(FMapKeyView(Index));
+	RemoveRowMapping(NAME_None, FMapKeyView(Index));
+}
+
+RowHandle ICoreProvider::LookupMappedRow(const FMapKeyView& Key) const
+{
+	return LookupMappedRow(NAME_None, Key);
+}
+
+void ICoreProvider::MapRow(FMapKey Key, RowHandle Row)
+{
+	MapRow(NAME_None, Key, Row);
+}
+
+void ICoreProvider::BatchMapRows(TArrayView<TPair<FMapKey, RowHandle>> MapRowPairs)
+{
+	BatchMapRows(NAME_None, MapRowPairs);
+}
+
+void ICoreProvider::RemapRow(const FMapKeyView& OriginalKey, FMapKey NewKey)
+{
+	RemapRow(NAME_None, OriginalKey, NewKey);
+}
+
+void ICoreProvider::RemoveRowMapping(const FMapKeyView& Key)
+{
+	RemoveRowMapping(NAME_None, Key);
 }
 
 template<TDynamicColumnTemplate DynamicColumnTemplateType>
 void ICoreProvider::ForEachDynamicColumn(TFunctionRef<void(const UScriptStruct& Type)> Callback) const
 {
 	ForEachDynamicColumn(DynamicColumnTemplateType::StaticStruct(), Callback);
+}
+
+template<Queries::FunctionType Function>
+FQueryResult ICoreProvider::RunQuery(QueryHandle Query, ERunQueryFlags Flags, Function&& Callback)
+{
+	return RunQuery(Query, Flags, Queries::BuildQueryFunction<void>(Forward<Function>(Callback)));
+}
+
+template<typename ResultType, Queries::FunctionType Function>
+FQueryResult ICoreProvider::RunQuery(QueryHandle Query, ERunQueryFlags Flags, Queries::TResult<ResultType>& Result, Function&& Callback)
+{
+	return RunQuery(Query, Flags, Queries::BuildQueryFunction(Result, Forward<Function>(Callback)));
 }
 
 } // namespace UE::Editor::DataStorage

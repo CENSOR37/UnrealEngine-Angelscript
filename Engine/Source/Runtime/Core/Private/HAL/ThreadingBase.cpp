@@ -15,11 +15,14 @@
 #include "ProfilingDebugging/MiscTrace.h"
 #include "Async/Fundamental/Scheduler.h"
 #include "Tasks/Pipe.h"
-#include "Experimental/Coroutine/Coroutine.h"
 #include "AutoRTFM.h"
 
 #if PLATFORM_WINDOWS
 #include "Windows/WindowsHWrapper.h"
+#endif
+
+#if PLATFORM_MAC
+#include "Mac/CocoaThread.h"
 #endif
 
 #include <atomic>
@@ -186,11 +189,7 @@ CORE_API bool IsInGameThread()
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		bool newValue = FTaskTagScope::IsCurrentTag(ETaskTag::EGameThread) || FTaskTagScope::IsRunningDuringStaticInit();
 #if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
-		if (!LowLevelTasks::FSchedulerTls::IsBusyWaiting() &&
-#if WITH_CPP_COROUTINES
-			!CoroTask_Detail::FCoroLocalState::IsCoroLaunchedTask() &&
-#endif
-			!UE::Tasks::Private::IsThreadRetractingTask())
+		if (!UE::Tasks::Private::IsThreadRetractingTask())
 		{
 			const uint32 CurrentThreadId = FPlatformTLS::GetCurrentThreadId();
 			bool oldValue = CurrentThreadId == GGameThreadId;
@@ -210,17 +209,23 @@ CORE_API bool IsInParallelGameThread()
 	return FTaskTagScope::IsCurrentTag(ETaskTag::EParallelGameThread);
 }
 
+CORE_API bool IsInParallelLoadingThread()
+{
+	return FTaskTagScope::IsCurrentTag(ETaskTag::EParallelLoadingThread);
+}
+
+CORE_API bool IsInWorkerThread()
+{
+	return LowLevelTasks::FScheduler::Get().IsWorkerThread();
+}
+
 CORE_API bool IsInSlateThread()
 {
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	// If this explicitly is a slate thread, not just the main thread running slate
 	bool newValue = FTaskTagScope::IsCurrentTag(ETaskTag::ESlateThread);
 #if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
-	if (!LowLevelTasks::FSchedulerTls::IsBusyWaiting() &&
-#if WITH_CPP_COROUTINES
-		!CoroTask_Detail::FCoroLocalState::IsCoroLaunchedTask() &&
-#endif
-		!UE::Tasks::Private::IsThreadRetractingTask())
+	if (!UE::Tasks::Private::IsThreadRetractingTask())
 	{
 		bool oldValue = GSlateLoadingThreadId != 0 && FPlatformTLS::GetCurrentThreadId() == GSlateLoadingThreadId;
 		ensureMsgf(oldValue == newValue, TEXT("oldValue(%i) newValue(%i) If this check fails make sure that there is a FTaskTagScope(ETaskTag::ESlateThread) as as deep as possible on the current callstack, you can see the current value in ActiveNamedThreads(%x)"), oldValue, newValue, FTaskTagScope::GetCurrentTag());
@@ -255,11 +260,6 @@ CORE_API bool IsInActualRenderingThread()
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	bool newValue = FTaskTagScope::IsCurrentTag(ETaskTag::ERenderingThread);
 #if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
-	if (!LowLevelTasks::FSchedulerTls::IsBusyWaiting() 
-#if WITH_CPP_COROUTINES
-		&& !CoroTask_Detail::FCoroLocalState::IsCoroLaunchedTask()
-#endif
-		)
 	{
 		bool oldValue = FPlatformTLS::GetCurrentThreadId() == GRenderThreadId;
 		ensureMsgf(oldValue == newValue, TEXT("oldValue(%i) newValue(%i) If this check fails make sure that there is a FTaskTagScope(ETaskTag::ERenderingThread) as deep as possible on the current callstack, you can see the current value in ActiveNamedThreads(%x)"), oldValue, newValue, FTaskTagScope::GetCurrentTag());
@@ -278,11 +278,7 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		: FTaskTagScope::IsCurrentTag(ETaskTag::ERenderingThread);
 
 #if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
-	if (!LowLevelTasks::FSchedulerTls::IsBusyWaiting() && 
-#if WITH_CPP_COROUTINES
-		!CoroTask_Detail::FCoroLocalState::IsCoroLaunchedTask() && 
-#endif
-		!UE::Tasks::Private::IsThreadRetractingTask())
+	if (!UE::Tasks::Private::IsThreadRetractingTask())
 	{
 		const uint32 CurrentThreadId = FPlatformTLS::GetCurrentThreadId();
 		bool oldValue = (GRenderThreadId == 0) ? (CurrentThreadId == GGameThreadId) || FTaskTagScope::IsRunningDuringStaticInit() : (CurrentThreadId == GRenderThreadId);
@@ -319,11 +315,7 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	}
 
 #if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
-	if (!LowLevelTasks::FSchedulerTls::IsBusyWaiting() &&
-#if WITH_CPP_COROUTINES
-		!CoroTask_Detail::FCoroLocalState::IsCoroLaunchedTask() &&
-#endif
-		!UE::Tasks::Private::IsThreadRetractingTask())
+	if (!UE::Tasks::Private::IsThreadRetractingTask())
 	{
 		const uint32 CurrentThreadId = FPlatformTLS::GetCurrentThreadId();
 		bool oldValue = (GRenderThreadId == 0) ?  true : CurrentThreadId != GGameThreadId;
@@ -363,6 +355,11 @@ static bool IsInAsyncLoadingThreadCoreInternal()
 	return false;
 }
 bool(*IsInAsyncLoadingThread)() = &IsInAsyncLoadingThreadCoreInternal;
+
+CORE_API bool IsInActualLoadingThread()
+{
+	return IsInAsyncLoadingThread() && !IsInGameThread();
+}
 
 /**
  * Fake thread created when multi-threading is disabled.
@@ -615,6 +612,9 @@ void FThreadManager::GetAllThreadStackBackTraces(TArray<FThreadStackBackTrace>& 
 	const int32 NumThreads = Threads.Num() + 1;
 
 	StackTraces.Empty(NumThreads);
+#if PLATFORM_MAC && MAC_SEPARATE_GAME_THREAD
+	GetAllThreadStackBackTraces_ProcessSingle(CurThreadId, GMacMainThreadId, TEXT("MacMainThread"), StackTraces.AddDefaulted_GetRef());
+#endif
 	GetAllThreadStackBackTraces_ProcessSingle(CurThreadId, GGameThreadId, TEXT("GameThread"), StackTraces.AddDefaulted_GetRef());
 
 	ForEachThread(
@@ -634,6 +634,17 @@ void FThreadManager::ForEachThreadStackBackTrace(TFunctionRef<bool(uint32 Thread
 
 	FScopeLock Lock(&ThreadsCritical);
 	bIsThreadListDirty = false;
+	
+#if PLATFORM_MAC && MAC_SEPARATE_GAME_THREAD
+	{
+		const TConstArrayView<uint64> ProgramCounterOutputArrayView = ThreadStackBackTraces_PerformStackWalk(CurThreadId, GMacMainThreadId, ProgramCounterBuffer);
+		const bool bContinue = Func(GMacMainThreadId, TEXT("MacMainThread"), ProgramCounterOutputArrayView);
+		if (!CheckThreadListSafeToContinueIteration() || !bContinue)
+		{
+			return;
+		}
+	}
+#endif
 
 	{
 		const TConstArrayView<uint64> ProgramCounterOutputArrayView = ThreadStackBackTraces_PerformStackWalk(CurThreadId, GGameThreadId, ProgramCounterBuffer);
@@ -901,6 +912,7 @@ void FRunnableThread::SetupCreatedThread(FRunnableThread*& NewThread, class FRun
 void FRunnableThread::PostCreate(EThreadPriority InThreadPriority)
 {
 #if	STATS
+	AutoRTFM::UnreachableIfClosed("TODO: Can remove this if we mark `FRunnableThread` as `AUTORTFM_DISABLE`!");
 	FStartupMessages::Get().AddThreadMetadata( FName( *GetThreadName() ), GetThreadID() );
 #endif // STATS
 }

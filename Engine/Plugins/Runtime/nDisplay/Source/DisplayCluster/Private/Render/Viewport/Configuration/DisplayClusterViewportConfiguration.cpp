@@ -31,19 +31,14 @@
 
 #include "Engine/RendererSettings.h"
 
+#include "Misc/DisplayClusterGlobals.h"
+
 namespace UE::DisplayCluster::Configuration
 {
 	static inline ADisplayClusterRootActor* ImplGetRootActor(const FDisplayClusterActorRef& InConfigurationRootActorRef)
 	{
-		if (AActor* ActorPtr = InConfigurationRootActorRef.GetOrFindSceneActor())
-		{
-			if (ActorPtr->IsA<ADisplayClusterRootActor>())
-			{
-				return static_cast<ADisplayClusterRootActor*>(ActorPtr);
-			}
-		}
-
-		return nullptr;
+		AActor* const ActorPtr = InConfigurationRootActorRef.GetOrFindSceneActor();
+		return IsValid(ActorPtr) ? Cast<ADisplayClusterRootActor>(ActorPtr) : nullptr;
 	}
 
 	static inline bool ImplIsChangedRootActor(const ADisplayClusterRootActor* InRootActor, FDisplayClusterActorRef& InOutConfigurationRootActorRef)
@@ -98,7 +93,7 @@ void FDisplayClusterViewportConfiguration::SetRootActor(const EDisplayClusterRoo
 
 	using namespace UE::DisplayCluster::Configuration;
 
-	// COllect all required RootActor refs changes
+	// Gather all RootActor refs changes
 	EDisplayClusterRootActorType RootActorChanges = (EDisplayClusterRootActorType)0;
 	if (EnumHasAnyFlags(InRootActorType, EDisplayClusterRootActorType::Preview) && ImplIsChangedRootActor(InRootActor, PreviewRootActorRef))
 	{
@@ -113,9 +108,10 @@ void FDisplayClusterViewportConfiguration::SetRootActor(const EDisplayClusterRoo
 		EnumAddFlags(RootActorChanges, EDisplayClusterRootActorType::Configuration);
 	}
 
+	// Handle changes
 	if (RootActorChanges != (EDisplayClusterRootActorType)0)
 	{
-
+		// Handle EndScene for current RootActor
 		if (IsSceneOpened())
 		{
 			if (FDisplayClusterViewportManager* ViewportManager = GetViewportManagerImpl())
@@ -127,7 +123,7 @@ void FDisplayClusterViewportConfiguration::SetRootActor(const EDisplayClusterRoo
 			}
 		}
 
-		// Change RootActor
+		// Apply RootActor changes
 		if (EnumHasAnyFlags(RootActorChanges, EDisplayClusterRootActorType::Preview))
 		{
 			ImplSetRootActor(InRootActor, PreviewRootActorRef);
@@ -192,7 +188,7 @@ void FDisplayClusterViewportConfiguration::OnHandleStartScene()
 void FDisplayClusterViewportConfiguration::OnHandleEndScene()
 {
 	bCurrentSceneActive = false;
-	bCurrentRenderFrameViewportsNeedsToBeUpdated = true;
+	MarkCurrentRenderFrameViewportsOutOfDate();
 
 	// Always reset world ptr at the end of the scene
 	CurrentWorldRef.Reset();
@@ -328,6 +324,52 @@ EDisplayClusterRenderFrameMode FDisplayClusterViewportConfiguration::GetRenderMo
 	return EDisplayClusterRenderFrameMode::PIE_Mono;
 }
 
+bool FDisplayClusterViewportConfiguration::IsExclusiveLocked() const
+{
+#if WITH_EDITOR
+	// Use the DCRA in scene to ensure that all proxies comply with its rules.
+	// (ICVFX Panel, EpicStageApp, etc.)
+	if (ADisplayClusterRootActor* SceneRootActor = GetRootActor(EDisplayClusterRootActorType::Scene))
+	{
+		// MRQ requires exclusivity: preview and proxies cannot use or modify the DCRA in scene.
+		if (SceneRootActor->bMoviePipelineRenderPass)
+		{
+			return true;
+		}
+	}
+#endif
+
+	return false;
+}
+
+bool FDisplayClusterViewportConfiguration::IsMediaAvailable() const
+{
+	// Media is not available in DCRA preview.
+	if (IsPreviewRendering())
+	{
+		return false;
+	}
+
+	// Media is available only when running in cluster mode.
+	const bool bIsClusterMode = GDisplayCluster->GetOperationMode() == EDisplayClusterOperationMode::Cluster;
+
+	return bIsClusterMode;
+}
+
+bool FDisplayClusterViewportConfiguration::IsClusterNodeRenderingOffscreen() const
+{
+	// DCRA Preview: Determined by UDisplayClusterConfigurationClusterNode::bRenderHeadless
+	if (IsPreviewRendering())
+	{
+		return RenderFrameSettings.CurrentNode.bRenderHeadless;
+	}
+
+	// Cluster Runtime: Determined by the "RenderOffscreen" command - line argument
+	static const bool bIsRenderingOffscreen = FParse::Param(FCommandLine::Get(), TEXT("RenderOffscreen"));
+	
+	return bIsRenderingOffscreen;
+}
+
 IDisplayClusterViewportManager* FDisplayClusterViewportConfiguration::GetViewportManager() const
 {
 	return GetViewportManagerImpl();
@@ -348,15 +390,28 @@ bool FDisplayClusterViewportConfiguration::ImplUpdateConfiguration(EDisplayClust
 {
 	check(IsInGameThread());
 
-	FDisplayClusterViewportManager* ViewportManager = GetViewportManagerImpl();
-	if (!ViewportManager || !FDisplayClusterViewportConfigurationHelpers_RenderFrameSettings::UpdateRenderFrameConfiguration(ViewportManager, InRenderMode, *this))
+	if (InViewportNames == nullptr && InClusterNodeId.IsEmpty())
 	{
+		// Requires either a cluster node ID or defined viewport names.
 		return false;
 	}
 
-	if (!InWorld)
+	if (InRenderMode == EDisplayClusterRenderFrameMode::Unknown)
+	{
+		// Do not initialize for unknown rendering type
+		return false;
+	}
+
+	FDisplayClusterViewportManager* ViewportManager = GetViewportManagerImpl();
+	if (!InWorld || !ViewportManager)
 	{
 		// The world is required
+		return false;
+	}
+
+	// Update base settings
+	if(!FDisplayClusterViewportConfigurationHelpers_RenderFrameSettings::UpdateRenderFrameConfiguration(InRenderMode, InClusterNodeId, *this))
+	{
 		return false;
 	}
 
@@ -375,22 +430,13 @@ bool FDisplayClusterViewportConfiguration::ImplUpdateConfiguration(EDisplayClust
 	FDisplayClusterViewportConfiguration_ICVFX            ConfigurationICVFX(*this);
 	FDisplayClusterViewportConfiguration_Tile             ConfigurationTile(*this);
 
-	// when InClusterNodeId==PreviewNodeAll, means that it is an undefined cluster node
-	const FString ClusterNodeId = InClusterNodeId == DisplayClusterConfigurationStrings::gui::preview::PreviewNodeAll ? TEXT("") : InClusterNodeId;
-
 	if (InViewportNames)
 	{
 		ConfigurationViewportManager.UpdateCustomViewports(*InViewportNames);
-
-		// Do not use the cluster node name for this pass type
-		SetClusterNodeId(FString());
 	}
 	else
 	{
-		ConfigurationViewportManager.UpdateClusterNodeViewports(ClusterNodeId);
-		// Use only valid values of cluster node id
-		SetClusterNodeId(ClusterNodeId);
-
+		ConfigurationViewportManager.UpdateClusterNodeViewports(InClusterNodeId);
 	}
 
 	ConfigurationICVFX.Update();
@@ -406,7 +452,7 @@ bool FDisplayClusterViewportConfiguration::ImplUpdateConfiguration(EDisplayClust
 	if (!InViewportNames)
 	{
 		// Update postprocess for current cluster node
-		ConfigurationPostprocess.UpdateClusterNodePostProcess(ClusterNodeId);
+		ConfigurationPostprocess.UpdateClusterNodePostProcess(InClusterNodeId);
 	}
 
 	FDisplayClusterViewportConfigurationHelpers_RenderFrameSettings::PostUpdateRenderFrameConfiguration(*this);

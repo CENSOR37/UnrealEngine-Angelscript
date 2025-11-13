@@ -4,6 +4,8 @@
 #include "MassCommonTypes.h"
 #include "MassCommonFragments.h"
 #include "MassEntityManager.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MassGameplayDebugTypes)
 #if WITH_MASSGAMEPLAY_DEBUG
 #include "MassDebugger.h"
 
@@ -38,7 +40,7 @@ void GetDebugEntitiesAndLocations(const FMassEntityManager& EntityManager, TArra
 
 FMassEntityHandle ConvertEntityIndexToHandle(const FMassEntityManager& EntityManager, const int32 EntityIndex)
 {
-	return EntityManager.DebugGetEntityIndexHandle(EntityIndex);
+	return EntityManager.CreateEntityIndexHandle(EntityIndex);
 }
 
 } // namespace UE::Mass::Debug

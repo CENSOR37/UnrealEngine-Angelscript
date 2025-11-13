@@ -3,7 +3,9 @@
 
 #if WITH_EDITORONLY_DATA
 #include "Algo/Transform.h"
+#include "Algo/Unique.h"
 #include "CoreGlobals.h"
+#include "HAL/IConsoleManager.h"
 #include "Interfaces/MetasoundFrontendInterface.h"
 #include "Interfaces/MetasoundFrontendInterfaceRegistry.h"
 #include "MetasoundAccessPtr.h"
@@ -24,6 +26,15 @@ namespace Metasound::Frontend
 
 	namespace VersioningPrivate
 	{
+		static int32 MetaSoundAutoUpdateUseAssetChangeIDsCVar = 0;
+
+		FAutoConsoleVariableRef CVarMetaSoundAutoUpdateUseAssetChangeIDs(
+			TEXT("au.MetaSound.AutoUpdate.UseChangeIDs"),
+			MetaSoundAutoUpdateUseAssetChangeIDsCVar,
+			TEXT("If true, use soft-deprecated Change ID system to speed up diffing interface or metadata changes during auto-update. If false, ignore change IDs and always do \"deep check\" for changes. \n")
+			TEXT("0: Don't use Change Ids (default), !0: Use ChangeIDs"),
+			ECVF_Default);
+
 		class FMigratePagePropertiesTransform : public FMetaSoundFrontendDocumentBuilder::IPropertyVersionTransform
 		{
 		public:
@@ -186,6 +197,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	#if WITH_EDITOR
 				FGraphHandle GraphHandle = InDocument->GetRootGraph();
 				TArray<FNodeHandle> FrontendNodes = GraphHandle->GetNodes();
+				TArray<FGuid> PageOrder({DefaultPageID}); // pages did not exist at this point in the history of metasound development.
 
 				// Before literals could be stored on node inputs directly, they were stored
 				// by creating hidden input nodes. Update the doc by finding all hidden input
@@ -201,7 +213,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					{
 						// Get literal value from input node.
 						const FGuid VertexID = GraphHandle->GetVertexIDForInputVertex(NodeHandle->GetNodeName());
-						const FMetasoundFrontendLiteral DefaultLiteral = GraphHandle->GetDefaultInput(VertexID);
+						const FMetasoundFrontendLiteral DefaultLiteral = GraphHandle->GetDefaultInput(VertexID, PageOrder);
 
 						// Apply literal value to downstream node's inputs.
 						TArray<FOutputHandle> OutputHandles = NodeHandle->GetOutputs();
@@ -751,6 +763,96 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			}
 		};
 
+		/** Versions document from 1.14 to 1.15. */
+		class FVersionDocument_1_15 : public FVersionDocumentTransform
+		{
+		public:
+			virtual ~FVersionDocument_1_15() = default;
+
+			FMetasoundFrontendVersionNumber GetTargetVersion() const override
+			{
+				return { 1, 15 };
+			}
+
+			void TransformInternal(FMetaSoundFrontendDocumentBuilder& OutBuilder) const override
+			{
+				// Some old assets have multiple copies of the same dependency 
+				// which causes issues with the builder's cache which relies on 
+				// a 1 to 1 relationship between IDs and dependencies.
+				// This removes duplicate entries, keeping the highest version dependencies. 
+				FMetasoundFrontendDocument& Document = const_cast<FMetasoundFrontendDocument&>(OutBuilder.GetConstDocumentChecked());
+
+				auto CompareForUnique = [&](const FMetasoundFrontendClass& InLHS, const FMetasoundFrontendClass& InRHS)
+				{
+					return InLHS.ID == InRHS.ID;
+				};
+
+				auto CompareForSort = [&](const FMetasoundFrontendClass& InLHS, const FMetasoundFrontendClass& InRHS)
+				{
+					// Sort by ID
+					if (InLHS.ID < InRHS.ID)
+					{
+						return true;
+					}
+					else if (InRHS.ID < InLHS.ID)
+					{
+						return false;
+					}
+					// If IDs are equal, sort by version number descending
+					else if (InLHS.Metadata.GetVersion() > InRHS.Metadata.GetVersion())
+					{
+						return true;
+					}
+					else if (InLHS.Metadata.GetVersion() < InRHS.Metadata.GetVersion())
+					{
+						return false;
+					}
+					else
+					{
+						// if IDs and version numbers are equal, sort by number of inputs & outputs descending
+						const int32 NumLHSVertices = InLHS.GetDefaultInterface().Inputs.Num() + InLHS.GetDefaultInterface().Outputs.Num();
+						const int32 NumRHSVertices = InRHS.GetDefaultInterface().Inputs.Num() + InRHS.GetDefaultInterface().Outputs.Num();
+
+						return NumLHSVertices > NumRHSVertices;
+					}
+				};
+				
+				Algo::Sort(Document.Dependencies, CompareForSort);
+				Document.Dependencies.SetNum(Algo::Unique(Document.Dependencies, CompareForUnique));
+
+				// Safeguards against prior fix-up corrupting any cached data
+				if (IDocumentBuilderRegistry* BuilderRegistry = IDocumentBuilderRegistry::Get())
+				{
+					BuilderRegistry->ReloadBuilder(Document.RootGraph.Metadata.GetClassName());
+				}
+			}
+		};
+
+		/** Versions document from 1.15 to 1.16. */
+		class FVersionDocument_1_16 : public FVersionDocumentTransform
+		{
+		public:
+			virtual ~FVersionDocument_1_16() = default;
+
+			FMetasoundFrontendVersionNumber GetTargetVersion() const override
+			{
+				return { 1, 16 };
+			}
+
+			void TransformInternal(FMetaSoundFrontendDocumentBuilder& OutBuilder) const override
+			{
+				const FMetasoundFrontendDocument& Document = OutBuilder.GetConstDocumentChecked();
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+				if (Document.RootGraph.Metadata.GetIsDeprecated())
+				{
+					OutBuilder.AddAccessFlags(EMetasoundFrontendClassAccessFlags::Deprecated);
+					OutBuilder.RemoveAccessFlags(EMetasoundFrontendClassAccessFlags::Referenceable);
+				}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+			}
+		};
+
 		bool VersionBuilderDocument(FMetaSoundFrontendDocumentBuilder& Builder)
 		{
 			UObject& DocObject = Builder.CastDocumentObjectChecked<UObject>();
@@ -761,10 +863,17 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			bWasUpdated |= FVersionDocument_1_12(Name, Path).Transform(Builder);
 			bWasUpdated |= FVersionDocument_1_13().Transform(Builder);
 			bWasUpdated |= FVersionDocument_1_14().Transform(Builder);
+			bWasUpdated |= FVersionDocument_1_15().Transform(Builder);
+			bWasUpdated |= FVersionDocument_1_16().Transform(Builder);
 
 			return bWasUpdated;
 		}
 	} // namespace VersioningPrivate
+
+	bool ChangeIDComparisonEnabledInAutoUpdate()
+	{
+		return VersioningPrivate::MetaSoundAutoUpdateUseAssetChangeIDsCVar != 0;
+	}
 
 	bool VersionDocument(FMetaSoundFrontendDocumentBuilder& Builder)
 	{

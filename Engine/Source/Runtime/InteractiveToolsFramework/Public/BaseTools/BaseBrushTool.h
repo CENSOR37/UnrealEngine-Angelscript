@@ -23,7 +23,7 @@ public:
 	INTERACTIVETOOLSFRAMEWORK_API UBrushBaseProperties();
 
 	/** Relative size of brush */
-	UPROPERTY(EditAnywhere, Category = Brush, meta = (DisplayName = "Size", UIMin = "0.0", UIMax = "1.0", ClampMin = "0.0", ClampMax = "10.0", DisplayPriority = 1, HideEditConditionToggle, EditCondition = "bSpecifyRadius == false"))
+	UPROPERTY(EditAnywhere, Category = Brush, meta = (DisplayName = "Size", UIMin = "0.0", UIMax = "1.0", ClampMin = "0.0", ClampMax = "10.0", DisplayPriority = 1, HideEditConditionToggle, EditCondition = "bSpecifyRadius == false", ModelingQuickSettings = 100))
 	float BrushSize;
 
 	/** If true, ignore relative Brush Size and use explicit world Radius */
@@ -35,13 +35,35 @@ public:
 		DisplayName = "Radius", UIMin = "1.0", UIMax = "1000.0", ClampMin = "0.1", ClampMax = "50000.0"))
 	float BrushRadius;
 
+	//~Set by tool and determines whether the bEnablePressureSensitivity flag below is shown and used.
+	//~ All that a subclass of UBaseBrushTool needs to do to support pressure sensitivity is to call
+	//~ the super OnTick, use the provided radius getters where relevant, and set this to true in setup. 
+	//~ Its StylusAPI also should be set via its builder.
+	UPROPERTY()
+	bool bToolSupportsPressureSensitivity = false;
+
+	/** When set, stylus pressure is used to adjust radius */
+	UPROPERTY(EditAnywhere, Category = Brush, meta = (EditCondition = "bToolSupportsPressureSensitivity", EditConditionHides))
+	bool bEnablePressureSensitivity = false;
+
 	/** Strength of the brush (0.0 - 1.0) */
-	UPROPERTY(EditAnywhere, Category = Brush, meta = (DisplayName = "Strength", UIMin = "0.0", UIMax = "1.0", ClampMin = "0.0", ClampMax = "1.0", HideEditConditionToggle, EditConditionHides, EditCondition = "bShowStrength", DisplayPriority = 2))
+	UPROPERTY(EditAnywhere, Category = Brush, meta = (DisplayName = "Strength",
+		UIMin = "0.0", UIMax = "1.0", ClampMin = "0.0", ClampMax = "1.0", 
+		HideEditConditionToggle, EditConditionHides, EditCondition = "bShowStrength", DisplayPriority = 2,
+		ModelingQuickEdit, ModelingQuickSettings = 200))
 	float BrushStrength;
 
 	/** Amount of falloff to apply (0.0 - 1.0) */
-	UPROPERTY(EditAnywhere, Category = Brush, meta = (DisplayName = "Falloff", UIMin = "0.0", UIMax = "1.0", ClampMin = "0.0", ClampMax = "1.0", HideEditConditionToggle, EditConditionHides, EditCondition="bShowFalloff", DisplayPriority = 3))
+	UPROPERTY(EditAnywhere, Category = Brush, meta = (DisplayName = "Falloff", 
+		UIMin = "0.0", UIMax = "1.0", ClampMin = "0.0", ClampMax = "1.0", 
+		HideEditConditionToggle, EditConditionHides, EditCondition="bShowFalloff", DisplayPriority = 3,
+		ModelingQuickEdit, ModelingQuickSettings = 300))
 	float BrushFalloffAmount;
+
+
+	/** Allow the Brush to hit the back-side of the mesh */
+	UPROPERTY(EditAnywhere, Category = Brush, meta = (DisplayPriority = 6, HideEditConditionToggle, EditConditionHides, EditCondition = "bShowHitBackFaces"))
+	bool bHitBackFaces = false;
 
 	/** If false, then BrushStrength will not be shown in DetailsView panels (otherwise no effect) */
 	UPROPERTY( meta = (TransientToolProperty))
@@ -50,6 +72,10 @@ public:
 	/** If false, then BrushFalloffAmount will not be shown in DetailsView panels (otherwise no effect) */
 	UPROPERTY(meta = (TransientToolProperty))
 	bool bShowFalloff = true;
+
+	/** If false, then bHitBackFaces will not be shown in DetailsView panels (otherwise no effect) */
+	UPROPERTY(meta = (TransientToolProperty))
+	bool bShowHitBackFaces = false;
 };
 
 
@@ -160,6 +186,7 @@ public:
 	// UInteractiveTool
 	INTERACTIVETOOLSFRAMEWORK_API virtual void Setup() override;
 	INTERACTIVETOOLSFRAMEWORK_API virtual void Shutdown(EToolShutdownType ShutdownType) override;
+	INTERACTIVETOOLSFRAMEWORK_API virtual void OnTick(float DeltaTime) override;
 	INTERACTIVETOOLSFRAMEWORK_API virtual void Render(IToolsContextRenderAPI* RenderAPI) override;
 	INTERACTIVETOOLSFRAMEWORK_API virtual void DrawHUD( FCanvas* Canvas, IToolsContextRenderAPI* RenderAPI ) override;
 	
@@ -208,8 +235,8 @@ public:
 	virtual bool IsInBrushStroke() const { return bInBrushStroke; }
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-	virtual double GetCurrentBrushRadius() const { return CurrentBrushRadius; }
-	virtual double GetCurrentBrushRadiusLocal() const { return CurrentBrushRadius * WorldToLocalScale; }
+	INTERACTIVETOOLSFRAMEWORK_API virtual double GetCurrentBrushRadius() const;
+	virtual double GetCurrentBrushRadiusLocal() const { return GetCurrentBrushRadius() * WorldToLocalScale; }
 
 	INTERACTIVETOOLSFRAMEWORK_API void SetBrushEnabled(bool bIsEnabled);
 
@@ -223,6 +250,7 @@ protected:
 	 */
 	virtual double EstimateMaximumTargetDimension() { return 100.0; }
 
+	virtual double GetActivePressure() const { return ActivePressure; }
 protected:
 	TInterval<float> BrushRelativeSizeRange;
 	double CurrentBrushRadius;
@@ -252,6 +280,6 @@ protected:
 	TWeakObjectPtr<ULocalTwoAxisPropertyEditInputBehavior> BrushEditBehavior;
 
 private:
-	
+	double ActivePressure = 1.0;
 	bool bEnabled = true;
 };

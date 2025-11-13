@@ -8,6 +8,8 @@
 #include "PoseSearch/PoseSearchSchema.h"
 #include "PoseSearch/PoseSearchFeatureChannel_Position.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PoseSearchFeatureChannel_Phase)
+
 #if WITH_EDITOR
 namespace UE::PoseSearch
 {
@@ -337,19 +339,14 @@ void UPoseSearchFeatureChannel_Phase::BuildQuery(UE::PoseSearch::FSearchContext&
 		}
 	}
 
-	const bool bCanUseCurrentResult = SearchContext.CanUseCurrentResult();
-	const bool bSkip = InputQueryPose != EInputQueryPose::UseCharacterPose && bCanUseCurrentResult;
-	if (bSkip || !SearchContext.ArePoseHistoriesValid())
+	const bool bCanUseContinuingPoseValues = SearchContext.CanUseContinuingPoseValues();
+	const bool bSkip = InputQueryPose != EInputQueryPose::UseCharacterPose && bCanUseContinuingPoseValues;
+	if (bSkip)
 	{
-		if (bCanUseCurrentResult)
+		if (bCanUseContinuingPoseValues)
 		{
-			FFeatureVectorHelper::Copy(SearchContext.EditFeatureVector(), ChannelDataOffset, ChannelCardinality, SearchContext.GetCurrentResultPoseVector());
-			return;
+			FFeatureVectorHelper::Copy(SearchContext.EditFeatureVector(), ChannelDataOffset, ChannelCardinality, SearchContext.GetContinuingPoseValues());
 		}
-		
-		// we leave the SearchContext.EditFeatureVector() set to zero since the SearchContext.PoseHistory is invalid and it'll fail if we continue
-		UE_LOG(LogPoseSearch, Error, TEXT("UPoseSearchFeatureChannel_Phase::BuildQuery - Failed because Pose History Node is missing."));
-		return;
 	}
 	
 	// @todo: Support phase in BuildQuery
@@ -400,6 +397,13 @@ void UPoseSearchFeatureChannel_Phase::FillWeights(TArrayView<float> Weights) con
 bool UPoseSearchFeatureChannel_Phase::IndexAsset(UE::PoseSearch::FAssetIndexer& Indexer) const
 {
 	using namespace UE::PoseSearch;
+
+	if (Indexer.GetNumIndexedPoses() <= 1)
+	{
+		// We must have at least 2 poses in order to index phase properly.
+		UE_LOG(LogPoseSearch, Error, TEXT("UPoseSearchFeatureChannel_Phase::IndexAsset - Attempt to index animation asset with single pose is not supported. Asset name: %s"), *Indexer.GetAssetName());
+		return false;
+	}
 
 	// @todo: do we really need to use double(s) in all this math?
 	// @todo: expose them via UI

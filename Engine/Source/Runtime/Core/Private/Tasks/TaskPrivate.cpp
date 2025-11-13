@@ -36,7 +36,7 @@ namespace UE::Tasks
 			
 			// In case a thread is waiting on us to perform retraction, now is the time to try retraction again.
 			// This needs to be before the launch as performing the execution can destroy the task.
-			StateChangeEvent.Notify();
+			StateChangeEvent.NotifyWeak();
 
 			// This needs to be the last line touching any of the task's properties.
 			bWakeUpWorker |= LowLevelTasks::FScheduler::Get().TryLaunch(LowLevelTask, bWakeUpWorker ? LowLevelTasks::EQueuePreference::GlobalQueuePreference : LowLevelTasks::EQueuePreference::LocalQueuePreference, bWakeUpWorker);
@@ -256,7 +256,7 @@ namespace UE::Tasks
 
 					// Always flush events before entering a wait to make sure there's nothing missing in Unreal Insights that could prevent us understanding what's going on.
 					TRACE_CPUPROFILER_EVENT_FLUSH();
-					StateChangeEvent.WaitFor(Token, UE::FMonotonicTimeSpan::FromMilliseconds(Timeout.GetRemainingRoundedUpMilliseconds()));
+					StateChangeEvent.WaitFor(Token, Timeout.WillNeverExpire() ? UE::FMonotonicTimeSpan::Infinity() : UE::FMonotonicTimeSpan::FromSeconds(Timeout.GetRemainingSeconds()));
 				}
 
 				// Once the state of the task has changed (either closed or scheduled), it's time to do another round of retraction to help if possible.
@@ -386,6 +386,15 @@ namespace UE::Tasks
 #undef CONVERT_EXTENDED_TASK_PRIORITY
 
 		return false;
+	}
+
+	FTaskPriorityCVar::FTaskPriorityCVar(const TCHAR* Name, const TCHAR* Help, ETaskPriority DefaultPriority, EExtendedTaskPriority DefaultExtendedPriority)
+		: RawSetting(ConfigStringFromPriorities(DefaultPriority, DefaultExtendedPriority))
+		, FullHelpText(CreateFullHelpText(Name, Help))
+		, Variable(Name, RawSetting, *FullHelpText, FConsoleVariableDelegate::CreateRaw(this, &FTaskPriorityCVar::OnSettingChanged), ECVF_Default)
+		, Priority(DefaultPriority)
+		, ExtendedPriority(DefaultExtendedPriority)
+	{
 	}
 
 	FString FTaskPriorityCVar::CreateFullHelpText(const TCHAR* Name, const TCHAR* OriginalHelp)

@@ -35,6 +35,7 @@ PCG_TEXTURE_UAV_DECLARATION(0);
 SamplerState {DataInterfaceName}_Sampler_Linear;
 SamplerState {DataInterfaceName}_Sampler_Point;
 
+// todo_pcg: Change to using texture transform matrix so we support different orientations.
 float4 {DataInterfaceName}_TextureBounds[PCG_MAX_NUM_SRV_BINDINGS];
 
 /** Layout of TextureInfos buffer:
@@ -43,8 +44,8 @@ float4 {DataInterfaceName}_TextureBounds[PCG_MAX_NUM_SRV_BINDINGS];
  *   - uint32 - SliceIndex (aka TextureIndex if bound to a TextureArray, 0 otherwise.)
  *   - uint32 - Dimension
  *   - uint32 - Sampler
- *   - uint32 - SizeX
- *   - uint32 - SizeY
+ *   - uint32 - ResolutionX
+ *   - uint32 - ResolutionY
  * - TextureInfo1
  * - TextureInfo2
  * - ...
@@ -70,6 +71,18 @@ void GetTextureInfoInternal_{DataInterfaceName}(uint InDataIndex, out uint OutBi
 		OutSliceIndex = 0u;
 		OutTextureDimension = 0u;
 		OutPointSample = 0u;
+	}
+}
+
+void GetTextureResolutionInternal_{DataInterfaceName}(uint InDataIndex, out uint2 OutResolution)
+{
+	if (InDataIndex >= 0u && InDataIndex < {DataInterfaceName}_NumTextureInfos)
+	{
+		OutResolution = {DataInterfaceName}_TextureInfos[InDataIndex * 2 + 1].xy;
+	}
+	else
+	{
+		OutResolution = (uint2)0;
 	}
 }
 
@@ -119,18 +132,38 @@ bool GetThreadData_{DataInterfaceName}(uint InThreadIndex, out uint OutDataIndex
 
 // #################### INPUT FUNCTIONS ##########################
 
-float2 GetTexCoords_{DataInterfaceName}(float2 WorldPos, float2 Min, float2 Max)
+float2 GetTexCoords_{DataInterfaceName}(uint InDataIndex, float3 InWorldPos)
 {
-	// Inverse lerp
-	const float2 Pos = WorldPos - Min;
+	const float2 Min = {DataInterfaceName}_TextureBounds[InDataIndex].xy;
+	const float2 Max = {DataInterfaceName}_TextureBounds[InDataIndex].zw;
+
 	const float2 Extents = Max - Min;
 
-	if (!all(Extents))
+	if (!all(Extents > 0.0f))
 	{
 		return (float2)0;
 	}
 
-	return Pos / Extents;
+	// Inverse lerp
+	return (InWorldPos.xy - Min) / Extents;
+}
+
+float2 GetTexelSize_{DataInterfaceName}(uint InDataIndex)
+{
+	uint2 Resolution;
+	GetTextureResolutionInternal_{DataInterfaceName}(InDataIndex, Resolution);
+
+	return 1.0f / float2(Resolution);
+}
+
+float2 GetTexelSizeWorld_{DataInterfaceName}(uint InDataIndex)
+{
+	const float2 Min = {DataInterfaceName}_TextureBounds[InDataIndex].xy;
+	const float2 Max = {DataInterfaceName}_TextureBounds[InDataIndex].zw;
+
+	uint2 Resolution;
+	GetTextureResolutionInternal_{DataInterfaceName}(InDataIndex, Resolution);
+	return (Max - Min) / float2(Resolution);
 }
 
 #define PCG_CONDITIONAL_TEXTURE_SAMPLE(Index) \
@@ -173,7 +206,7 @@ float4 Sample_{DataInterfaceName}(uint InDataIndex, float2 InTextureUV)
 	uint PointSample = 0;
 	GetTextureInfoInternal_{DataInterfaceName}(InDataIndex, BindingIndex, SliceIndex, TextureDimension, PointSample);
 
-#if ENABLE_MULTIPLE_TEXTURE_OBJECTS
+#if PCG_ENABLE_MULTIPLE_TEXTURE_OBJECTS
 	PCG_CONDITIONAL_TEXTURE_SAMPLE(0)
 	PCG_CONDITIONAL_TEXTURE_SAMPLE(1)
 	PCG_CONDITIONAL_TEXTURE_SAMPLE(2)
@@ -221,7 +254,7 @@ float4 Sample_{DataInterfaceName}(uint InDataIndex, float2 InTextureUV)
 #define PCG_CONDITIONAL_TEXTURE_SAMPLE_WORLD_POS(Index) \
 	if (BindingIndex == Index) \
 	{ \
-		const float2 TextureUV = GetTexCoords_{DataInterfaceName}(WorldPos, {DataInterfaceName}_TextureBounds[Index].xy, {DataInterfaceName}_TextureBounds[Index].zw); \
+		const float2 TextureUV = GetTexCoords_{DataInterfaceName}(Index, WorldPos); \
 		if (TextureDimension == PCG_TextureDimension_Texture2D) \
 		{ \
 			if (PointSample == 0) \
@@ -251,7 +284,7 @@ float4 Sample_{DataInterfaceName}(uint InDataIndex, float2 InTextureUV)
 	} \
 	else
 
-float4 SampleWorldPos_{DataInterfaceName}(uint InDataIndex, float2 WorldPos)
+float4 SampleWorldPos_{DataInterfaceName}(uint InDataIndex, float3 WorldPos)
 {
 	uint BindingIndex = 0;
 	uint SliceIndex = 0;
@@ -259,7 +292,7 @@ float4 SampleWorldPos_{DataInterfaceName}(uint InDataIndex, float2 WorldPos)
 	uint PointSample = 0;
 	GetTextureInfoInternal_{DataInterfaceName}(InDataIndex, BindingIndex, SliceIndex, TextureDimension, PointSample);
 
-#if ENABLE_MULTIPLE_TEXTURE_OBJECTS
+#if PCG_ENABLE_MULTIPLE_TEXTURE_OBJECTS
 	PCG_CONDITIONAL_TEXTURE_SAMPLE_WORLD_POS(0)
 	PCG_CONDITIONAL_TEXTURE_SAMPLE_WORLD_POS(1)
 	PCG_CONDITIONAL_TEXTURE_SAMPLE_WORLD_POS(2)
@@ -273,7 +306,7 @@ float4 SampleWorldPos_{DataInterfaceName}(uint InDataIndex, float2 WorldPos)
 		return (float4)0;
 	}
 #else
-	const float2 TextureUV = GetTexCoords_{DataInterfaceName}(WorldPos, {DataInterfaceName}_TextureBounds[0].xy, {DataInterfaceName}_TextureBounds[0].zw);
+	const float2 TextureUV = GetTexCoords_{DataInterfaceName}(0, WorldPos);
 
 	if (TextureDimension == PCG_TextureDimension_Texture2D)
 	{
@@ -332,7 +365,7 @@ float4 Load_{DataInterfaceName}(uint InDataIndex, uint2 InElementIndex)
 	uint PointSample = 0;
 	GetTextureInfoInternal_{DataInterfaceName}(InDataIndex, BindingIndex, SliceIndex, TextureDimension, PointSample);
 
-#if ENABLE_MULTIPLE_TEXTURE_OBJECTS
+#if PCG_ENABLE_MULTIPLE_TEXTURE_OBJECTS
 	PCG_CONDITIONAL_TEXTURE_LOAD(0)
 	PCG_CONDITIONAL_TEXTURE_LOAD(1)
 	PCG_CONDITIONAL_TEXTURE_LOAD(2)
@@ -385,7 +418,7 @@ void Store_{DataInterfaceName}(uint InDataIndex, uint2 InElementIndex, float4 In
 		//return;
 	}
 
-#if ENABLE_MULTIPLE_TEXTURE_OBJECTS
+#if PCG_ENABLE_MULTIPLE_TEXTURE_OBJECTS
 	PCG_CONDITIONAL_TEXTURE_STORE(0)
 #else
 	{DataInterfaceName}_TextureUAV_0[InElementIndex] = InValue;
@@ -405,7 +438,28 @@ float4 Sample_{DataInterfaceName}(float2 TexCoords)
 // Deprecated (5.6). Fallback to using first data.
 float4 SampleWorldPos_{DataInterfaceName}(float2 WorldPos)
 {
-	return SampleWorldPos_{DataInterfaceName}(/*InDataIndex=*/0, WorldPos);
+	return SampleWorldPos_{DataInterfaceName}(/*InDataIndex=*/0, float3(WorldPos, 0.0f));
+}
+
+// Deprecated (5.7). Does not take data index, and assumes axis-aligned Z projection.
+float2 GetTexCoords_{DataInterfaceName}(float2 WorldPos, float2 Min, float2 Max)
+{
+	// Inverse lerp
+	const float2 Pos = WorldPos - Min;
+	const float2 Extents = Max - Min;
+
+	if (!all(Extents))
+	{
+		return (float2)0;
+	}
+
+	return Pos / Extents;
+}
+
+// Deprecated (5.7). Switched to using 3D world pos to support any texture orientation.
+float4 SampleWorldPos_{DataInterfaceName}(uint InDataIndex, float2 InWorldPos)
+{
+	return SampleWorldPos_{DataInterfaceName}(InDataIndex, float3(InWorldPos, 0.0f));
 }
 
 #undef PCG_TextureDimension_Texture2D

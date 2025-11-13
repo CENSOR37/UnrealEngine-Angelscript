@@ -5,6 +5,7 @@
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
 #include "VisualLoggerProvider.h"
+#include "SVisualLoggerTableRow.h"
 #include "UObject/Package.h"
 
 #define LOCTEXT_NAMESPACE "VisualLogTrack"
@@ -12,38 +13,53 @@
 namespace RewindDebugger
 {
 
-UVLogDetailsObject* FVisualLogCategoryTrack::InitializeDetailsObject()
+static TArray<TPair<FName, FText>> CategoryNameAsTextMappings;
+
+FText& GetCategoryNameAsText(FName InCategory)
 {
-	UVLogDetailsObject* DetailsObject = NewObject<UVLogDetailsObject>();
-	DetailsObject->SetFlags(RF_Standalone);
-	DetailsObjectWeakPtr = MakeWeakObjectPtr(DetailsObject);
-	DetailsView->SetObject(DetailsObject);
-	return DetailsObject;
+	TPair<FName, FText>* CachedEntry = CategoryNameAsTextMappings.FindByPredicate([InCategory](const TPair<FName, FText>& Pair)
+		{
+			return Pair.Key == InCategory;
+		});
+
+	if (CachedEntry == nullptr)
+	{
+		CachedEntry = &CategoryNameAsTextMappings.Add_GetRef({ InCategory, FText::FromName(InCategory) });
+	}
+
+	return CachedEntry->Value;
 }
 
+static const FLazyName VisualLogName("Visual Logging");
+
+//----------------------------------------------------------------------//
+// FVisualLogCategoryTrack
+//----------------------------------------------------------------------//
 FVisualLogCategoryTrack::FVisualLogCategoryTrack(uint64 InObjectId, const FName& InCategory) :
 	ObjectId(InObjectId),
 	Category(InCategory)
 {
-	TrackName = FText::FromName(Category);
+	TrackName = GetCategoryNameAsText(Category);
 	EventData = MakeShared<SEventTimelineView::FTimelineEventData>();
 	Icon = FSlateIcon("EditorStyle", "Sequencer.Tracks.Event", "Sequencer.Tracks.Event");
 
-	
-	FPropertyEditorModule& PropertyEditorModule = FModuleManager::GetModuleChecked<FPropertyEditorModule>("PropertyEditor");
-	FDetailsViewArgs DetailsViewArgs;
-	DetailsViewArgs.NameAreaSettings = FDetailsViewArgs::HideNameArea;
-	DetailsView = PropertyEditorModule.CreateDetailView(DetailsViewArgs);
-
-	InitializeDetailsObject();
-}
-
-FVisualLogCategoryTrack::~FVisualLogCategoryTrack()
-{
-	if (UVLogDetailsObject* DetailsObject = DetailsObjectWeakPtr.Get())
-	{
-		DetailsObject->ClearFlags(RF_Standalone);
-	}
+	SAssignNew(ListView, SListView<TSharedPtr<FLogEntryItem>>)
+		.ListItemsSource(&LogEntries)
+		.SelectionMode(ESelectionMode::None)
+		.OnGenerateRow_Lambda([](TSharedPtr<FLogEntryItem> Item, const TSharedRef<STableViewBase>& OwnerTable)
+			{
+				return SNew(SVisualLoggerTableRow, OwnerTable, Item);
+			})
+		.HeaderRow
+		(
+			SNew(SHeaderRow)
+			+ SHeaderRow::Column(SVisualLoggerTableRow::ColumnId_VerbosityLabel)
+				.FillWidth(0.1f)
+				.DefaultLabel(LOCTEXT("VLoggerVerbosityLabel", "Verbosity"))
+			+ SHeaderRow::Column(SVisualLoggerTableRow::ColumnId_LogLabel)
+				.FillWidth(0.8f)
+				.DefaultLabel(LOCTEXT("VLoggerLogLabel", "Log"))
+		);
 }
 
 TSharedPtr<SEventTimelineView::FTimelineEventData> FVisualLogCategoryTrack::GetEventData() const
@@ -52,69 +68,61 @@ TSharedPtr<SEventTimelineView::FTimelineEventData> FVisualLogCategoryTrack::GetE
 	{
 		EventData = MakeShared<SEventTimelineView::FTimelineEventData>();
 	}
-	
+
 	EventUpdateRequested++;
-	
+
 	return EventData;
 }
-	
-static FLinearColor MakeNotifyColor(uint32 InSeed, bool bInLine = false)
-{
-	FRandomStream Stream(InSeed);
-	const uint8 Hue = (uint8)(Stream.FRand() * 255.0f);
-	const uint8 SatVal = bInLine ? 196 : 128;
-	return FLinearColor::MakeFromHSV8(Hue, SatVal, SatVal);
-}
 
-TSharedPtr<SWidget> FVisualLogCategoryTrack::GetDetailsViewInternal() 
+TSharedPtr<SWidget> FVisualLogCategoryTrack::GetDetailsViewInternal()
 {
-	return DetailsView;
+	return ListView;
 }
 
 bool FVisualLogCategoryTrack::UpdateInternal()
 {
 	IRewindDebugger* RewindDebugger = IRewindDebugger::Instance();
-	
+
 	TRange<double> TraceTimeRange = RewindDebugger->GetCurrentTraceRange();
 	double StartTime = TraceTimeRange.GetLowerBoundValue();
 	double EndTime = TraceTimeRange.GetUpperBoundValue();
-	
+
 	const TraceServices::IAnalysisSession* AnalysisSession = RewindDebugger->GetAnalysisSession();
-	
+
 	if (const FVisualLoggerProvider* VisLogProvider = AnalysisSession->ReadProvider<FVisualLoggerProvider>(FVisualLoggerProvider::ProviderName))
 	{
-		if(EventUpdateRequested > 10)
+		if (EventUpdateRequested > 10)
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(FVisualLogTrack::UpdateEventPointsInternal);
 			EventUpdateRequested = 0;
-			
-			EventData->Points.SetNum(0,EAllowShrinking::No);
+
+			EventData->Points.SetNum(0, EAllowShrinking::No);
 			EventData->Windows.SetNum(0);
 
 			TraceServices::FAnalysisSessionReadScope SessionReadScope(*AnalysisSession);
-			
+
 			VisLogProvider->ReadVisualLogEntryTimeline(ObjectId, [this, StartTime, EndTime, VisLogProvider, AnalysisSession](const FVisualLoggerProvider::VisualLogEntryTimeline& InTimeline)
-			{
-				InTimeline.EnumerateEvents(StartTime, EndTime, [this, StartTime, EndTime, VisLogProvider, AnalysisSession](double InStartTime, double InEndTime, uint32 InDepth, const FVisualLogEntry& InMessage)
 				{
-                	for(const FVisualLogShapeElement& Element : InMessage.ElementsToDraw)
-                	{
-						if (Element.Category == Category)
+					InTimeline.EnumerateEvents(StartTime, EndTime, [this, StartTime, EndTime, VisLogProvider, AnalysisSession](double InStartTime, double InEndTime, uint32 InDepth, const FVisualLogEntry& InMessage)
 						{
-							EventData->Points.Add({InMessage.TimeStamp,FText::FromName(Element.Category), FText::FromString(Element.Description),Element.GetFColor()});
-						}
-                	}
-                	for(const FVisualLogLine& Line : InMessage.LogLines)
-                	{
-						if (Line.Category == Category)
-						{
-							// No Description from log lines.
-							EventData->Points.Add({InMessage.TimeStamp, FText::FromName(Line.Category), FText::FromString(""), Line.Color});
-						}
-                	}
-					return TraceServices::EEventEnumerate::Continue;
+							for (const FVisualLogShapeElement& Element : InMessage.ElementsToDraw)
+							{
+								if (Element.Category == Category)
+								{
+									EventData->Points.Add({ InMessage.TimeStamp,GetCategoryNameAsText(Element.Category), FText::FromString(Element.Description),Element.GetFColor() });
+								}
+							}
+							for (const FVisualLogLine& Line : InMessage.LogLines)
+							{
+								if (Line.Category == Category)
+								{
+									// No Description from log lines.
+									EventData->Points.Add({ InMessage.TimeStamp, GetCategoryNameAsText(Line.Category), FText::GetEmpty(), Line.Color });
+								}
+							}
+							return TraceServices::EEventEnumerate::Continue;
+						});
 				});
-			});
 		}
 
 
@@ -122,55 +130,61 @@ bool FVisualLogCategoryTrack::UpdateInternal()
 		if (PreviousScrubTime != CurrentScrubTime)
 		{
 			PreviousScrubTime = CurrentScrubTime;
+			LogEntries.Reset();
 
-			UVLogDetailsObject* DetailsObject = DetailsObjectWeakPtr.Get();
-			if (DetailsObject == nullptr)
-			{
-				// this should not happen unless the object was garbage collected (which should not happen since it's marked as Standalone)
-				DetailsObject = InitializeDetailsObject();
-			}
-
-			DetailsObject->VisualLogDetails.SetNum(0,EAllowShrinking::No);
-			
 			const TraceServices::IFrameProvider& FramesProvider = TraceServices::ReadFrameProvider(*AnalysisSession);
 			TraceServices::FAnalysisSessionReadScope SessionReadScope(*AnalysisSession);
-			
+
 			TraceServices::FFrame MarkerFrame;
-			if(FramesProvider.GetFrameFromTime(ETraceFrameType::TraceFrameType_Game, CurrentScrubTime, MarkerFrame))
+			if (FramesProvider.GetFrameFromTime(TraceFrameType_Game, CurrentScrubTime, MarkerFrame))
 			{
-				VisLogProvider->ReadVisualLogEntryTimeline(ObjectId, [this, DetailsObject, &MarkerFrame, EndTime, VisLogProvider, AnalysisSession](const FVisualLoggerProvider::VisualLogEntryTimeline& InTimeline)
-				{
-					InTimeline.EnumerateEvents(MarkerFrame.StartTime, MarkerFrame.EndTime, [this, DetailsObject, VisLogProvider, AnalysisSession](double InStartTime, double InEndTime, uint32 InDepth, const FVisualLogEntry& InMessage)
+				VisLogProvider->ReadVisualLogEntryTimeline(ObjectId,
+					[this, &Entries = LogEntries, &MarkerFrame, EndTime, VisLogProvider, AnalysisSession](const FVisualLoggerProvider::VisualLogEntryTimeline& InTimeline)
 					{
-						for(const FVisualLogShapeElement& Element : InMessage.ElementsToDraw)
-						{
-							if (Element.Category == Category)
+						InTimeline.EnumerateEvents(MarkerFrame.StartTime, MarkerFrame.EndTime,
+							[this, &Entries, VisLogProvider, AnalysisSession](double InStartTime, double InEndTime, uint32 InDepth, const FVisualLogEntry& InMessage)
 							{
-								DetailsObject->VisualLogDetails.Add({Element.Category, Element.Description});
-							}
-						}
-						for(const FVisualLogLine& Line : InMessage.LogLines)
-						{
-							if (Line.Category == Category)
-							{
-								DetailsObject->VisualLogDetails.Add({Line.Category, Line.Line});
-							}
-						}
-						return TraceServices::EEventEnumerate::Continue;
+								for (const FVisualLogShapeElement& Element : InMessage.ElementsToDraw)
+								{
+									if (Element.Category == Category
+										&& !Element.Description.IsEmpty())
+									{
+										Entries.Add(MakeShared<FLogEntryItem>(
+											FLogEntryItem
+											{
+												.Category = Element.Category.ToString(),
+												.CategoryColor = Element.GetFColor(),
+												.Verbosity = Element.Verbosity,
+												.Line = Element.Description
+											}));
+									}
+								}
+								for (const FVisualLogLine& Line : InMessage.LogLines)
+								{
+									if (Line.Category == Category)
+									{
+										Entries.Add(MakeShared<FLogEntryItem>(
+											FLogEntryItem
+											{
+												.Category = Line.Category.ToString(),
+												.CategoryColor = Line.Color,
+												.Verbosity = Line.Verbosity,
+												.Line = Line.Line,
+												.UserData = Line.UserData,
+												.TagName = Line.TagName
+											}));
+									}
+								}
+								return TraceServices::EEventEnumerate::Continue;
+							});
 					});
-				});
 			}
+			ListView->RebuildList();
 		}
 	}
-	
-	bool bChanged = false;
-	return bChanged;
-	
-}
 
-TSharedPtr<SWidget> FVisualLogTrack::GetDetailsViewInternal() 
-{
-	return nullptr;
+	constexpr bool bChanged = false;
+	return bChanged;
 }
 
 TSharedPtr<SWidget> FVisualLogCategoryTrack::GetTimelineViewInternal()
@@ -180,127 +194,134 @@ TSharedPtr<SWidget> FVisualLogCategoryTrack::GetTimelineViewInternal()
 		.EventData_Raw(this, &FVisualLogCategoryTrack::GetEventData);
 }
 
-static const FName VisualLogName("Visual Logging");
+//----------------------------------------------------------------------//
+// FVisualLogTrack
+//----------------------------------------------------------------------//
 
-FName FVisualLogTrackCreator::GetTargetTypeNameInternal() const
-{
- 	static const FName AnimInstanceName("Object");
-	return AnimInstanceName;
-}
-	
-FName FVisualLogTrackCreator::GetNameInternal() const
-{
-	return VisualLogName;
-}
-	
-void FVisualLogTrackCreator::GetTrackTypesInternal(TArray<FRewindDebuggerTrackType>& Types) const
-{
-	Types.Add({VisualLogName, LOCTEXT("Visual Logging", "Visual Logging")});
-}
-
-TSharedPtr<RewindDebugger::FRewindDebuggerTrack> FVisualLogTrackCreator::CreateTrackInternal(uint64 ObjectId) const
-{
-	return MakeShared<RewindDebugger::FVisualLogTrack>(ObjectId);
-}
-
-		
-FVisualLogTrack::FVisualLogTrack(uint64 InObjectId) :
+FVisualLogTrack::FVisualLogTrack(const uint64 InObjectId) :
 	ObjectId(InObjectId)
 {
 	Icon = FSlateIcon("EditorStyle", "Sequencer.Tracks.Event", "Sequencer.Tracks.Event");
 }
 
-
 bool FVisualLogTrack::UpdateInternal()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FVisualLogTrack::UpdateInternal);
 	IRewindDebugger* RewindDebugger = IRewindDebugger::Instance();
-	
+
 	TRange<double> TraceTimeRange = RewindDebugger->GetCurrentTraceRange();
 	double StartTime = TraceTimeRange.GetLowerBoundValue();
 	double EndTime = TraceTimeRange.GetUpperBoundValue();
-	
+
 	const TraceServices::IAnalysisSession* AnalysisSession = RewindDebugger->GetAnalysisSession();
 	const FVisualLoggerProvider* VisLogProvider = AnalysisSession->ReadProvider<FVisualLoggerProvider>(FVisualLoggerProvider::ProviderName);
-	
+
 	bool bChanged = false;
-	
-	if(VisLogProvider)
+
+	if (VisLogProvider)
 	{
 		TArray<FName> UniqueTrackIds;
-		
+
 		TraceServices::FAnalysisSessionReadScope SessionReadScope(*AnalysisSession);
-	
+
 		VisLogProvider->ReadVisualLogEntryTimeline(ObjectId, [this, StartTime, EndTime, VisLogProvider, AnalysisSession, &UniqueTrackIds](const FVisualLoggerProvider::VisualLogEntryTimeline& InTimeline)
-		{
-			InTimeline.EnumerateEvents(StartTime, EndTime, [this, StartTime, EndTime, VisLogProvider, AnalysisSession, &UniqueTrackIds](double InStartTime, double InEndTime, uint32 InDepth, const FVisualLogEntry& InMessage)
 			{
-				if(InMessage.LogLines.Num() > 0)
-				{
-					for(const FVisualLogLine& Line : InMessage.LogLines)
+				InTimeline.EnumerateEvents(StartTime, EndTime, [this, StartTime, EndTime, VisLogProvider, AnalysisSession, &UniqueTrackIds](double InStartTime, double InEndTime, uint32 InDepth, const FVisualLogEntry& InMessage)
 					{
-						UniqueTrackIds.AddUnique(Line.Category);
-					}
-				}
-				for(const FVisualLogShapeElement& Element : InMessage.ElementsToDraw)
-				{
-					UniqueTrackIds.AddUnique(Element.Category);
-				}
-				return TraceServices::EEventEnumerate::Continue;
+						if (InMessage.LogLines.Num() > 0)
+						{
+							for (const FVisualLogLine& Line : InMessage.LogLines)
+							{
+								UniqueTrackIds.AddUnique(Line.Category);
+							}
+						}
+						for (const FVisualLogShapeElement& Element : InMessage.ElementsToDraw)
+						{
+							UniqueTrackIds.AddUnique(Element.Category);
+						}
+						return TraceServices::EEventEnumerate::Continue;
+					});
 			});
-		});
-	
+
 		UniqueTrackIds.StableSort([](const FName& A, const FName& B) { return A.ToString() < B.ToString(); });
 		const int32 TrackCount = UniqueTrackIds.Num();
-	
+
 		if (Children.Num() != TrackCount)
-			bChanged = true;
-	
-		Children.SetNum(UniqueTrackIds.Num());
-		for(int i = 0; i < TrackCount; i++)
 		{
-			if (!Children[i].IsValid() || !(Children[i].Get()->GetName() == UniqueTrackIds[i]))
+			UE_LOG(LogRewindDebugger, Verbose, TEXT("List changed because track count (%d) != current number of children (%d)"), TrackCount, Children.Num());
+			bChanged = true;
+		}
+
+		Children.SetNum(UniqueTrackIds.Num());
+		for (int i = 0; i < TrackCount; i++)
+		{
+			if (!Children[i].IsValid() || Children[i].Get()->GetName() != UniqueTrackIds[i])
 			{
 				Children[i] = MakeShared<FVisualLogCategoryTrack>(ObjectId, UniqueTrackIds[i]);
 				bChanged = true;
 			}
-	
+
 			if (Children[i]->Update())
 			{
 				bChanged = true;
 			}
 		}
 	}
-	
+
 	return bChanged;
 }
-	
-void FVisualLogTrack::IterateSubTracksInternal(TFunction<void(TSharedPtr<FRewindDebuggerTrack> SubTrack)> IteratorFunction)
-{
-	for(TSharedPtr<FVisualLogCategoryTrack>& Track : Children)
-	{
-		IteratorFunction(Track);
-	}
-};
 
-bool FVisualLogTrackCreator::HasDebugInfoInternal(uint64 ObjectId) const
+TConstArrayView<TSharedPtr<FRewindDebuggerTrack>> FVisualLogTrack::GetChildrenInternal(TArray<TSharedPtr<FRewindDebuggerTrack>>& OutTracks) const
+{
+	return MakeConstArrayView<TSharedPtr<FRewindDebuggerTrack>>(reinterpret_cast<const TSharedPtr<FRewindDebuggerTrack>*>(Children.GetData()), Children.Num());
+}
+
+TSharedPtr<SWidget> FVisualLogTrack::GetDetailsViewInternal()
+{
+	return nullptr;
+}
+
+//----------------------------------------------------------------------//
+// FVisualLogTrackCreator
+//----------------------------------------------------------------------//
+FName FVisualLogTrackCreator::GetTargetTypeNameInternal() const
+{
+	static const FName TargetTypeName("Object");
+	return TargetTypeName;
+}
+
+FName FVisualLogTrackCreator::GetNameInternal() const
+{
+	return VisualLogName;
+}
+
+void FVisualLogTrackCreator::GetTrackTypesInternal(TArray<FRewindDebuggerTrackType>& Types) const
+{
+	Types.Add({VisualLogName, LOCTEXT("Visual Logging", "Visual Logging")});
+}
+
+TSharedPtr<FRewindDebuggerTrack> FVisualLogTrackCreator::CreateTrackInternal(const FObjectId& InObjectId) const
+{
+	return MakeShared<FVisualLogTrack>(InObjectId.GetMainId());
+}
+
+bool FVisualLogTrackCreator::HasDebugInfoInternal(const FObjectId& InObjectId) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FVisualLogTrack::HasDebugInfoInternal);
 	const TraceServices::IAnalysisSession* AnalysisSession = IRewindDebugger::Instance()->GetAnalysisSession();
-	
+
 	TraceServices::FAnalysisSessionReadScope SessionReadScope(*AnalysisSession);
 	bool bHasData = false;
 	if (const FVisualLoggerProvider* VLogProvider = AnalysisSession->ReadProvider<FVisualLoggerProvider>(FVisualLoggerProvider::ProviderName))
 	{
-		VLogProvider->ReadVisualLogEntryTimeline(ObjectId,  [&bHasData](const FVisualLoggerProvider::VisualLogEntryTimeline& InTimeline)
-	 	{
-	 		bHasData = true;
-	 	});
+		VLogProvider->ReadVisualLogEntryTimeline(InObjectId.GetMainId(), [&bHasData](const FVisualLoggerProvider::VisualLogEntryTimeline& InTimeline)
+			{
+				bHasData = true;
+			});
 	}
 	return bHasData;
 }
 
-	
-}
+} // RewindDebugger
 
 #undef LOCTEXT_NAMESPACE

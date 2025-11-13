@@ -120,7 +120,7 @@ public:
 	/**
 	 * Default constructor - initializes the TUniquePtr to null.
 	 */
-	FORCEINLINE TUniquePtr()
+	inline constexpr TUniquePtr()
 		: Deleter()
 		, Ptr    (nullptr)
 	{
@@ -135,7 +135,7 @@ public:
 		typename U
 		UE_REQUIRES(std::is_convertible_v<U*, T*>)
 	>
-	explicit FORCEINLINE TUniquePtr(U* InPtr)
+	explicit inline TUniquePtr(U* InPtr)
 		: Deleter()
 		, Ptr    (InPtr)
 	{
@@ -150,7 +150,7 @@ public:
 		typename U
 		UE_REQUIRES(std::is_convertible_v<U*, T*>)
 	>
-	explicit FORCEINLINE TUniquePtr(U* InPtr, Deleter&& InDeleter)
+	explicit inline TUniquePtr(U* InPtr, Deleter&& InDeleter)
 		: Deleter(MoveTemp(InDeleter))
 		, Ptr    (InPtr)
 	{
@@ -165,7 +165,7 @@ public:
 		typename U
 		UE_REQUIRES(std::is_convertible_v<U*, T*>)
 	>
-	explicit FORCEINLINE TUniquePtr(U* InPtr, const Deleter& InDeleter)
+	explicit inline TUniquePtr(U* InPtr, const Deleter& InDeleter)
 		: Deleter(InDeleter)
 		, Ptr    (InPtr)
 	{
@@ -174,7 +174,7 @@ public:
 	/**
 	 * nullptr constructor - initializes the TUniquePtr to null.
 	 */
-	FORCEINLINE TUniquePtr(TYPE_OF_NULLPTR)
+	inline TUniquePtr(TYPE_OF_NULLPTR)
 		: Deleter()
 		, Ptr    (nullptr)
 	{
@@ -183,7 +183,7 @@ public:
 	/**
 	 * Move constructor
 	 */
-	FORCEINLINE TUniquePtr(TUniquePtr&& Other)
+	inline TUniquePtr(TUniquePtr&& Other)
 		: Deleter(MoveTemp(Other.GetDeleter()))
 		, Ptr    (Other.Ptr)
 	{
@@ -201,7 +201,7 @@ public:
 			std::is_convertible_v<OtherT*, T*>
 		)
 	>
-	FORCEINLINE TUniquePtr(TUniquePtr<OtherT, OtherDeleter>&& Other)
+	inline TUniquePtr(TUniquePtr<OtherT, OtherDeleter>&& Other)
 		: Deleter(MoveTemp(Other.GetDeleter()))
 		, Ptr    (Other.Ptr)
 	{
@@ -211,7 +211,7 @@ public:
 	/**
 	 * Move assignment operator
 	 */
-	FORCEINLINE TUniquePtr& operator=(TUniquePtr&& Other)
+	inline TUniquePtr& operator=(TUniquePtr&& Other)
 	{
 		if (this != &Other)
 		{
@@ -238,7 +238,7 @@ public:
 			std::is_convertible_v<OtherT*, T*>
 		)
 	>
-	FORCEINLINE TUniquePtr& operator=(TUniquePtr<OtherT, OtherDeleter>&& Other)
+	inline TUniquePtr& operator=(TUniquePtr<OtherT, OtherDeleter>&& Other)
 	{
 		// We delete last, because we don't want odd side effects if the destructor of T relies on the state of this or Other
 		T* OldPtr = Ptr;
@@ -254,7 +254,7 @@ public:
 	/**
 	 * Nullptr assignment operator
 	 */
-	FORCEINLINE TUniquePtr& operator=(TYPE_OF_NULLPTR)
+	inline TUniquePtr& operator=(TYPE_OF_NULLPTR)
 	{
 		// We delete last, because we don't want odd side effects if the destructor of T relies on the state of this
 		T* OldPtr = Ptr;
@@ -267,7 +267,7 @@ public:
 	/**
 	 * Destructor
 	 */
-	FORCEINLINE ~TUniquePtr()
+	UE_FORCEINLINE_HINT ~TUniquePtr()
 	{
 		GetDeleter()(Ptr);
 	}
@@ -287,7 +287,7 @@ public:
 	 *
 	 * @return true if the TUniquePtr currently owns an object, false otherwise.
 	 */
-	[[nodiscard]] FORCEINLINE explicit operator bool() const
+	[[nodiscard]] UE_FORCEINLINE_HINT explicit operator bool() const
 	{
 		return IsValid();
 	}
@@ -297,7 +297,7 @@ public:
 	 *
 	 * @return A pointer to the object owned by the TUniquePtr.
 	 */
-	[[nodiscard]] FORCEINLINE T* operator->() const
+	[[nodiscard]] UE_FORCEINLINE_HINT T* operator->() const
 	{
 		return Ptr;
 	}
@@ -311,7 +311,7 @@ public:
 		typename DummyT = T
 		UE_REQUIRES(UE_REQUIRES_EXPR(*(DummyT*)nullptr)) // this construct means that operator* is only considered for overload resolution if T is dereferenceable
 	>
-	[[nodiscard]] FORCEINLINE DummyT& operator*() const
+	[[nodiscard]] UE_FORCEINLINE_HINT DummyT& operator*() const
 	{
 		return *Ptr;
 	}
@@ -321,7 +321,7 @@ public:
 	 *
 	 * @return A copy of the pointer to the object owned by the TUniquePtr, or nullptr if no object is being owned.
 	 */
-	[[nodiscard]] FORCEINLINE T* Get() const
+	[[nodiscard]] UE_FORCEINLINE_HINT T* Get() const
 	{
 		return Ptr;
 	}
@@ -331,7 +331,7 @@ public:
 	 *
 	 * @return The pointer to the object that was owned by the TUniquePtr, or nullptr if no object was being owned.
 	 */
-	[[nodiscard]] FORCEINLINE T* Release()
+	[[nodiscard]] inline T* Release()
 	{
 		T* Result = Ptr;
 		Ptr = nullptr;
@@ -343,7 +343,7 @@ public:
 	 *
 	 * @param InPtr A pointer to the object to take ownership of.
 	 */
-	FORCEINLINE void Reset(T* InPtr = nullptr)
+	inline void Reset(T* InPtr = nullptr)
 	{
 		if (Ptr != InPtr)
 		{
@@ -359,7 +359,7 @@ public:
 	 *
 	 * @return A reference to the deleter.
 	 */
-	[[nodiscard]] FORCEINLINE Deleter& GetDeleter()
+	[[nodiscard]] UE_FORCEINLINE_HINT Deleter& GetDeleter()
 	{
 		return static_cast<Deleter&>(*this);
 	}
@@ -369,7 +369,7 @@ public:
 	 *
 	 * @return A reference to the deleter.
 	 */
-	[[nodiscard]] FORCEINLINE const Deleter& GetDeleter() const
+	[[nodiscard]] UE_FORCEINLINE_HINT const Deleter& GetDeleter() const
 	{
 		return static_cast<const Deleter&>(*this);
 	}
@@ -388,9 +388,65 @@ public:
 	 * @return true if the two TUniquePtrs are logically substitutable for each other, false otherwise.
 	 */
 	template <typename RhsT>
-	[[nodiscard]] FORCEINLINE bool operator==(const TUniquePtr<RhsT>& Rhs) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator==(const TUniquePtr<RhsT>& Rhs) const
 	{
 		return Get() == Rhs.Get();
+	}
+
+	/**
+	 * Less-than comparison operator
+	 *
+	 * @param Lhs The first TUniquePtr to compare.
+	 * @param Rhs The second TUniquePtr to compare.
+	 *
+	 * @return true if the inner pointer of the left TUniquePtr is less than the inner pointer of the right, false otherwise.
+	 */
+	template <typename RhsT>
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator<(const TUniquePtr<RhsT>& Rhs) const
+	{
+		return Get() < Rhs.Get();
+	}
+
+	/**
+	 * Greater-than comparison operator
+	 *
+	 * @param Lhs The first TUniquePtr to compare.
+	 * @param Rhs The second TUniquePtr to compare.
+	 *
+	 * @return true if the inner pointer of the left TUniquePtr is greater than the inner pointer of the right, false otherwise.
+	 */
+	template <typename RhsT>
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator>(const TUniquePtr<RhsT>& Rhs) const
+	{
+		return Get() > Rhs.Get();
+	}
+
+	/**
+	 * Less-than-or-equals comparison operator
+	 *
+	 * @param Lhs The first TUniquePtr to compare.
+	 * @param Rhs The second TUniquePtr to compare.
+	 *
+	 * @return true if the inner pointer of the left TUniquePtr is less than or equal to the inner pointer of the right, false otherwise.
+	 */
+	template <typename RhsT>
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator<=(const TUniquePtr<RhsT>& Rhs) const
+	{
+		return Get() <= Rhs.Get();
+	}
+
+	/**
+	 * Greater-than-or-equals comparison operator
+	 *
+	 * @param Lhs The first TUniquePtr to compare.
+	 * @param Rhs The second TUniquePtr to compare.
+	 *
+	 * @return true if the inner pointer of the left TUniquePtr is greater than or equal to the inner pointer of the right, false otherwise.
+	 */
+	template <typename RhsT>
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator>=(const TUniquePtr<RhsT>& Rhs) const
+	{
+		return Get() >= Rhs.Get();
 	}
 
 	/**
@@ -400,7 +456,7 @@ public:
 	 *
 	 * @return true if the TUniquePtr is null, false otherwise.
 	 */
-	[[nodiscard]] FORCEINLINE bool operator==(TYPE_OF_NULLPTR) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator==(TYPE_OF_NULLPTR) const
 	{
 		return !IsValid();
 	}
@@ -415,7 +471,7 @@ public:
 	 * @return false if the two TUniquePtrs are logically substitutable for each other, true otherwise.
 	 */
 	template <typename RhsT>
-	[[nodiscard]] FORCEINLINE bool operator!=(const TUniquePtr<RhsT>& Rhs) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator!=(const TUniquePtr<RhsT>& Rhs) const
 	{
 		return Get() != Rhs.Get();
 	}
@@ -427,11 +483,16 @@ public:
 	 *
 	 * @return true if the TUniquePtr is not null, false otherwise.
 	 */
-	[[nodiscard]] FORCEINLINE bool operator!=(TYPE_OF_NULLPTR) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator!=(TYPE_OF_NULLPTR) const
 	{
 		return IsValid();
 	}
 #endif
+
+	friend uint32 GetTypeHash(const TUniquePtr& UniquePtr)
+	{
+		return GetTypeHash(UniquePtr.Get());
+	}
 };
 
 template <typename T, typename Deleter>
@@ -450,7 +511,7 @@ public:
 	/**
 	 * Default constructor - initializes the TUniquePtr to null.
 	 */
-	FORCEINLINE TUniquePtr()
+	inline constexpr TUniquePtr()
 		: Deleter()
 		, Ptr    (nullptr)
 	{
@@ -465,7 +526,7 @@ public:
 		typename U
 		UE_REQUIRES(std::is_convertible_v<U(*)[], T(*)[]>)
 	>
-	explicit FORCEINLINE TUniquePtr(U* InPtr)
+	explicit inline TUniquePtr(U* InPtr)
 		: Deleter()
 		, Ptr    (InPtr)
 	{
@@ -480,7 +541,7 @@ public:
 		typename U
 		UE_REQUIRES(std::is_convertible_v<U(*)[], T(*)[]>)
 	>
-	explicit FORCEINLINE TUniquePtr(U* InPtr, Deleter&& InDeleter)
+	explicit inline TUniquePtr(U* InPtr, Deleter&& InDeleter)
 		: Deleter(MoveTemp(InDeleter))
 		, Ptr    (InPtr)
 	{
@@ -495,7 +556,7 @@ public:
 		typename U
 		UE_REQUIRES(std::is_convertible_v<U(*)[], T(*)[]>)
 	>
-	explicit FORCEINLINE TUniquePtr(U* InPtr, const Deleter& InDeleter)
+	explicit inline TUniquePtr(U* InPtr, const Deleter& InDeleter)
 		: Deleter(InDeleter)
 		, Ptr    (InPtr)
 	{
@@ -504,7 +565,7 @@ public:
 	/**
 	 * nullptr constructor - initializes the TUniquePtr to null.
 	 */
-	FORCEINLINE TUniquePtr(TYPE_OF_NULLPTR)
+	inline constexpr TUniquePtr(TYPE_OF_NULLPTR)
 		: Deleter()
 		, Ptr    (nullptr)
 	{
@@ -513,7 +574,7 @@ public:
 	/**
 	 * Move constructor
 	 */
-	FORCEINLINE TUniquePtr(TUniquePtr&& Other)
+	inline TUniquePtr(TUniquePtr&& Other)
 		: Deleter(MoveTemp(Other.GetDeleter()))
 		, Ptr    (Other.Ptr)
 	{
@@ -528,7 +589,7 @@ public:
 		typename OtherDeleter
 		UE_REQUIRES(std::is_convertible_v<OtherT(*)[], T(*)[]>)
 	>
-	FORCEINLINE TUniquePtr(TUniquePtr<OtherT, OtherDeleter>&& Other)
+	inline TUniquePtr(TUniquePtr<OtherT, OtherDeleter>&& Other)
 		: Deleter(MoveTemp(Other.GetDeleter()))
 		, Ptr    (Other.Ptr)
 	{
@@ -538,7 +599,7 @@ public:
 	/**
 	 * Move assignment operator
 	 */
-	FORCEINLINE TUniquePtr& operator=(TUniquePtr&& Other)
+	inline TUniquePtr& operator=(TUniquePtr&& Other)
 	{
 		if (this != &Other)
 		{
@@ -562,7 +623,7 @@ public:
 		typename OtherDeleter
 		UE_REQUIRES(std::is_convertible_v<OtherT(*)[], T(*)[]>)
 	>
-	FORCEINLINE TUniquePtr& operator=(TUniquePtr<OtherT, OtherDeleter>&& Other)
+	inline TUniquePtr& operator=(TUniquePtr<OtherT, OtherDeleter>&& Other)
 	{
 		// We delete last, because we don't want odd side effects if the destructor of T relies on the state of this or Other
 		T* OldPtr = Ptr;
@@ -578,7 +639,7 @@ public:
 	/**
 	 * Nullptr assignment operator
 	 */
-	FORCEINLINE TUniquePtr& operator=(TYPE_OF_NULLPTR)
+	inline TUniquePtr& operator=(TYPE_OF_NULLPTR)
 	{
 		// We delete last, because we don't want odd side effects if the destructor of T relies on the state of this
 		T* OldPtr = Ptr;
@@ -591,7 +652,7 @@ public:
 	/**
 	 * Destructor
 	 */
-	FORCEINLINE ~TUniquePtr()
+	UE_FORCEINLINE_HINT ~TUniquePtr()
 	{
 		GetDeleter()(Ptr);
 	}
@@ -611,7 +672,7 @@ public:
 	 *
 	 * @return true if the TUniquePtr currently owns an array, false otherwise.
 	 */
-	[[nodiscard]] FORCEINLINE explicit operator bool() const
+	[[nodiscard]] UE_FORCEINLINE_HINT explicit operator bool() const
 	{
 		return IsValid();
 	}
@@ -621,7 +682,7 @@ public:
 	 *
 	 * @return A reference to the object at the specified index by the TUniquePtr.
 	 */
-	[[nodiscard]] FORCEINLINE T& operator[](SIZE_T Index) const
+	[[nodiscard]] UE_FORCEINLINE_HINT T& operator[](SIZE_T Index) const
 	{
 		return Ptr[Index];
 	}
@@ -631,7 +692,7 @@ public:
 	 *
 	 * @return A copy of the pointer to the array owned by the TUniquePtr, or nullptr if no array is being owned.
 	 */
-	[[nodiscard]] FORCEINLINE T* Get() const
+	[[nodiscard]] UE_FORCEINLINE_HINT T* Get() const
 	{
 		return Ptr;
 	}
@@ -641,7 +702,7 @@ public:
 	 *
 	 * @return The pointer to the array that was owned by the TUniquePtr, or nullptr if no array was being owned.
 	 */
-	[[nodiscard]] FORCEINLINE T* Release()
+	[[nodiscard]] inline T* Release()
 	{
 		T* Result = Ptr;
 		Ptr = nullptr;
@@ -657,7 +718,7 @@ public:
 		typename U
 		UE_REQUIRES(std::is_convertible_v<U(*)[], T(*)[]>)
 	>
-	FORCEINLINE void Reset(U* InPtr)
+	inline void Reset(U* InPtr)
 	{
 		// We delete last, because we don't want odd side effects if the destructor of T relies on the state of this
 		T* OldPtr = Ptr;
@@ -665,7 +726,7 @@ public:
 		GetDeleter()(OldPtr);
 	}
 
-	FORCEINLINE void Reset(TYPE_OF_NULLPTR InPtr = nullptr)
+	inline void Reset(TYPE_OF_NULLPTR InPtr = nullptr)
 	{
 		// We delete last, because we don't want odd side effects if the destructor of T relies on the state of this
 		T* OldPtr = Ptr;
@@ -678,7 +739,7 @@ public:
 	 *
 	 * @return A reference to the deleter.
 	 */
-	[[nodiscard]] FORCEINLINE Deleter& GetDeleter()
+	[[nodiscard]] UE_FORCEINLINE_HINT Deleter& GetDeleter()
 	{
 		return static_cast<Deleter&>(*this);
 	}
@@ -688,7 +749,7 @@ public:
 	 *
 	 * @return A reference to the deleter.
 	 */
-	[[nodiscard]] FORCEINLINE const Deleter& GetDeleter() const
+	[[nodiscard]] UE_FORCEINLINE_HINT const Deleter& GetDeleter() const
 	{
 		return static_cast<const Deleter&>(*this);
 	}
@@ -706,9 +767,65 @@ public:
 	 * @return true if the two TUniquePtrs are logically substitutable for each other, false otherwise.
 	 */
 	template <typename RhsT>
-	[[nodiscard]] FORCEINLINE bool operator==(const TUniquePtr<RhsT>& Rhs) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator==(const TUniquePtr<RhsT>& Rhs) const
 	{
 		return Get() == Rhs.Get();
+	}
+
+	/**
+	 * Less-than comparison operator
+	 *
+	 * @param Lhs The first TUniquePtr to compare.
+	 * @param Rhs The second TUniquePtr to compare.
+	 *
+	 * @return true if the inner pointer of the left TUniquePtr is less than the inner pointer of the right, false otherwise.
+	 */
+	template <typename RhsT>
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator<(const TUniquePtr<RhsT>& Rhs) const
+	{
+		return Get() < Rhs.Get();
+	}
+
+	/**
+	 * Greater-than comparison operator
+	 *
+	 * @param Lhs The first TUniquePtr to compare.
+	 * @param Rhs The second TUniquePtr to compare.
+	 *
+	 * @return true if the inner pointer of the left TUniquePtr is greater than the inner pointer of the right, false otherwise.
+	 */
+	template <typename RhsT>
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator>(const TUniquePtr<RhsT>& Rhs) const
+	{
+		return Get() > Rhs.Get();
+	}
+
+	/**
+	 * Less-than-or-equals comparison operator
+	 *
+	 * @param Lhs The first TUniquePtr to compare.
+	 * @param Rhs The second TUniquePtr to compare.
+	 *
+	 * @return true if the inner pointer of the left TUniquePtr is less than or equal to the inner pointer of the right, false otherwise.
+	 */
+	template <typename RhsT>
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator<=(const TUniquePtr<RhsT>& Rhs) const
+	{
+		return Get() <= Rhs.Get();
+	}
+
+	/**
+	 * Greater-than-or-equals comparison operator
+	 *
+	 * @param Lhs The first TUniquePtr to compare.
+	 * @param Rhs The second TUniquePtr to compare.
+	 *
+	 * @return true if the inner pointer of the left TUniquePtr is greater than or equal to the inner pointer of the right, false otherwise.
+	 */
+	template <typename RhsT>
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator>=(const TUniquePtr<RhsT>& Rhs) const
+	{
+		return Get() >= Rhs.Get();
 	}
 
 	/**
@@ -718,7 +835,7 @@ public:
 	 *
 	 * @return true if the TUniquePtr is null, false otherwise.
 	 */
-	[[nodiscard]] FORCEINLINE bool operator==(TYPE_OF_NULLPTR) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator==(TYPE_OF_NULLPTR) const
 	{
 		return !IsValid();
 	}
@@ -733,7 +850,7 @@ public:
 	 * @return false if the two TUniquePtrs are logically substitutable for each other, true otherwise.
 	 */
 	template <typename RhsT>
-	[[nodiscard]] FORCEINLINE bool operator!=(const TUniquePtr<RhsT>& Rhs) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator!=(const TUniquePtr<RhsT>& Rhs) const
 	{
 		return Get() != Rhs.Get();
 	}
@@ -745,22 +862,27 @@ public:
 	 *
 	 * @return true if the TUniquePtr is not null, false otherwise.
 	 */
-	[[nodiscard]] FORCEINLINE bool operator!=(TYPE_OF_NULLPTR) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator!=(TYPE_OF_NULLPTR) const
 	{
 		return IsValid();
 	}
 #endif
+
+	[[nodiscard]] friend uint32 GetTypeHash(const TUniquePtr& UniquePtr)
+	{
+		return GetTypeHash(UniquePtr.Get());
+	}
 };
 
 #if !PLATFORM_COMPILER_HAS_GENERATED_COMPARISON_OPERATORS
 template <typename T>
-[[nodiscard]] FORCEINLINE bool operator==(TYPE_OF_NULLPTR, const TUniquePtr<T>& Rhs)
+[[nodiscard]] UE_FORCEINLINE_HINT bool operator==(TYPE_OF_NULLPTR, const TUniquePtr<T>& Rhs)
 {
 	return !Rhs.IsValid();
 }
 
 template <typename T>
-[[nodiscard]] FORCEINLINE bool operator!=(TYPE_OF_NULLPTR, const TUniquePtr<T>& Rhs)
+[[nodiscard]] UE_FORCEINLINE_HINT bool operator!=(TYPE_OF_NULLPTR, const TUniquePtr<T>& Rhs)
 {
 	return Rhs.IsValid();
 }
@@ -793,7 +915,7 @@ template <
 	typename... TArgs
 	UE_REQUIRES(!std::is_array_v<T>)
 >
-[[nodiscard]] FORCEINLINE TUniquePtr<T> MakeUnique(TArgs&&... Args)
+[[nodiscard]] UE_FORCEINLINE_HINT TUniquePtr<T> MakeUnique(TArgs&&... Args)
 {
 	return TUniquePtr<T>(new T(Forward<TArgs>(Args)...));
 }
@@ -811,7 +933,7 @@ template <
 	typename... TArgs
 	UE_REQUIRES(!std::is_array_v<T>)
 >
-[[nodiscard]] FORCEINLINE TUniquePtr<T> MakeUniqueForOverwrite()
+[[nodiscard]] UE_FORCEINLINE_HINT TUniquePtr<T> MakeUniqueForOverwrite()
 {
 	return TUniquePtr<T>(new T);
 }
@@ -828,7 +950,7 @@ template <
 	typename T
 	UE_REQUIRES(TIsUnboundedArray<T>::Value)
 >
-[[nodiscard]] FORCEINLINE TUniquePtr<T> MakeUnique(SIZE_T Size)
+[[nodiscard]] inline TUniquePtr<T> MakeUnique(SIZE_T Size)
 {
 	using ElementType = std::remove_extent_t<T>;
 	return TUniquePtr<T>(new ElementType[Size]());
@@ -846,7 +968,7 @@ template <
 	typename T
 	UE_REQUIRES(TIsUnboundedArray<T>::Value)
 >
-[[nodiscard]] FORCEINLINE TUniquePtr<T> MakeUniqueForOverwrite(SIZE_T Size)
+[[nodiscard]] inline TUniquePtr<T> MakeUniqueForOverwrite(SIZE_T Size)
 {
 	using ElementType = std::remove_extent_t<T>;
 	return TUniquePtr<T>(new ElementType[Size]);

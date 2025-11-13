@@ -42,6 +42,7 @@ namespace UE::DynamicMesh
 FBaseDynamicMeshSceneProxy::FBaseDynamicMeshSceneProxy(UBaseDynamicMeshComponent* Component)
 	: FPrimitiveSceneProxy(Component),
 	ParentBaseComponent(Component),
+	bTwoSided(Component->GetTwoSided()),
 	bEnableRaytracing(Component->GetEnableRaytracing()),
 	bEnableViewModeOverrides(Component->GetViewModeOverridesEnabled()),
 	bPreferStaticDrawPath(Component->GetMeshDrawPath() == EDynamicMeshDrawPath::StaticDraw)
@@ -58,7 +59,7 @@ FBaseDynamicMeshSceneProxy::FBaseDynamicMeshSceneProxy(UBaseDynamicMeshComponent
 	
 	SetCollisionData();
 
-	FMaterialRelevance MaterialRelevance = Component->GetMaterialRelevance(GetScene().GetFeatureLevel());
+	FMaterialRelevance MaterialRelevance = Component->GetMaterialRelevance(GetScene().GetShaderPlatform());
 	bOpaqueOrMasked = MaterialRelevance.bOpaque;
 
 	// set distance field flags to false
@@ -67,6 +68,9 @@ FBaseDynamicMeshSceneProxy::FBaseDynamicMeshSceneProxy(UBaseDynamicMeshComponent
 	bAffectDistanceFieldLighting = bWillHaveDistanceField;
 	// note whether lumen is enabled will depend on the distance field flags (in some cases)
 	UpdateVisibleInLumenScene();
+
+	// Dynamic meshes can write to runtime virtual texture if they are set to do so.
+	bSupportsRuntimeVirtualTexture = true;
 }
 
 // Note: deprecation warnings disabled due to removal of distance field support
@@ -465,7 +469,7 @@ void FBaseDynamicMeshSceneProxy::DrawBatch(FMeshElementCollector& Collector, con
 	FMeshBatchElement& BatchElement = Mesh.Elements[0];
 	BatchElement.IndexBuffer = &IndexBuffer;
 	Mesh.bWireframe = bWireframe;
-	//Mesh.bDisableBackfaceCulling = bWireframe;		// todo: doing this would be more consistent w/ other meshes in wireframe mode, but it is problematic for modeling tools - perhaps should be configurable
+	Mesh.bDisableBackfaceCulling = bTwoSided;
 	Mesh.VertexFactory = &RenderBuffers.VertexFactory;
 	Mesh.MaterialRenderProxy = UseMaterial;
 
@@ -480,6 +484,21 @@ void FBaseDynamicMeshSceneProxy::DrawBatch(FMeshElementCollector& Collector, con
 	Mesh.DepthPriorityGroup = DepthPriority;
 	// if this is a wireframe draw pass then we do not want to apply View Mode Overrides
 	Mesh.bCanApplyViewModeOverrides = (bWireframe) ? false : this->bEnableViewModeOverrides;
+
+	for (ERuntimeVirtualTextureMaterialType MaterialType : RuntimeVirtualTextureMaterialTypes)
+	{
+		FMeshBatch& VirtualMesh = Collector.AllocateMesh();
+		VirtualMesh = Mesh;
+		VirtualMesh.CastShadow = 0;
+		VirtualMesh.bUseAsOccluder = 0;
+		VirtualMesh.bUseForDepthPass = 0;
+		VirtualMesh.bUseForMaterial = 0;
+		VirtualMesh.bDitheredLODTransition = 0;
+		VirtualMesh.bRenderToVirtualTexture = 1;
+		VirtualMesh.RuntimeVirtualTextureMaterialType = (uint32)MaterialType;
+		Collector.AddMesh(ViewIndex, VirtualMesh);
+	}
+	
 	Collector.AddMesh(ViewIndex, Mesh);
 }
 
@@ -552,10 +571,12 @@ void FBaseDynamicMeshSceneProxy::DrawStaticElements(FStaticPrimitiveDrawInterfac
 	bool bDrawSecondaryBuffers = ParentBaseComponent->GetSecondaryBuffersVisibility();
 
 	ESceneDepthPriorityGroup DepthPriority = SDPG_World;
+	
+	const int32 NumRuntimeVirtualTextureTypes = RuntimeVirtualTextureMaterialTypes.Num();
 
 	TArray<FMeshRenderBufferSet*> Buffers;
 	GetActiveRenderBufferSets(Buffers);
-	PDI->ReserveMemoryForMeshes(Buffers.Num());
+	PDI->ReserveMemoryForMeshes(Buffers.Num() * (1 + NumRuntimeVirtualTextureTypes));
 
 	// Draw the mesh.
 	int32 SectionIndexCounter = 0;
@@ -603,6 +624,23 @@ void FBaseDynamicMeshSceneProxy::DrawStaticElements(FStaticPrimitiveDrawInterfac
 		MeshBatch.bDitheredLODTransition = false;
 		MeshBatch.bUseForDepthPass = true;
 		MeshBatch.bUseAsOccluder = ShouldUseAsOccluder();
+		
+		if (NumRuntimeVirtualTextureTypes > 0)
+		{
+			FMeshBatch VirtualMeshBatch(MeshBatch);
+			VirtualMeshBatch.CastShadow = 0;
+			VirtualMeshBatch.bUseAsOccluder = 0;
+			VirtualMeshBatch.bUseForDepthPass = 0;
+			VirtualMeshBatch.bUseForMaterial = 0;
+			VirtualMeshBatch.bDitheredLODTransition = 0;
+			VirtualMeshBatch.bRenderToVirtualTexture = 1;
+			
+			for (ERuntimeVirtualTextureMaterialType MaterialType : RuntimeVirtualTextureMaterialTypes)
+			{
+				VirtualMeshBatch.RuntimeVirtualTextureMaterialType = (uint32)MaterialType;
+				PDI->DrawMesh(VirtualMeshBatch, FLT_MAX);
+			}
+		}
 
 		PDI->DrawMesh(MeshBatch, FLT_MAX);
 	}
@@ -731,6 +769,16 @@ void FBaseDynamicMeshSceneProxy::DrawRayTracingBatch(FRayTracingInstanceCollecto
 {
 	ensure(RayTracingGeometry.Initializer.IndexBuffer.IsValid());
 
+	TConstArrayView<const FSceneView*> Views = Collector.GetViews();
+	const uint32 VisibilityMap = Collector.GetVisibilityMap();
+
+	// RT geometry will be generated based on first active view and then reused for all other views
+	// TODO: Expose a way for developers to control whether to reuse RT geometry or create one per-view
+	const int32 FirstActiveViewIndex = FMath::CountTrailingZeros(VisibilityMap);
+	checkf(Views.IsValidIndex(FirstActiveViewIndex), TEXT("There should be at least one active view when calling GetDynamicRayTracingInstances(...)."));
+
+	const FSceneView* FirstActiveView = Views[FirstActiveViewIndex];
+
 	FRayTracingInstance RayTracingInstance;
 	RayTracingInstance.Geometry = &RayTracingGeometry;
 	RayTracingInstance.InstanceTransforms.Add(GetLocalToWorld());
@@ -744,7 +792,7 @@ void FBaseDynamicMeshSceneProxy::DrawRayTracingBatch(FRayTracingInstanceCollecto
 	MeshBatch.Type = PT_TriangleList;
 	MeshBatch.DepthPriorityGroup = DepthPriority;
 	MeshBatch.bCanApplyViewModeOverrides = this->bEnableViewModeOverrides;
-	MeshBatch.CastRayTracedShadow = IsShadowCast(Collector.GetReferenceView());
+	MeshBatch.CastRayTracedShadow = IsShadowCast(FirstActiveView);
 
 	FMeshBatchElement& BatchElement = MeshBatch.Elements[0];
 	BatchElement.IndexBuffer = &IndexBuffer;
@@ -756,7 +804,15 @@ void FBaseDynamicMeshSceneProxy::DrawRayTracingBatch(FRayTracingInstanceCollecto
 
 	RayTracingInstance.Materials.Add(MeshBatch);
 
-	Collector.AddRayTracingInstance(MoveTemp(RayTracingInstance));
+	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
+	{
+		if ((VisibilityMap & (1 << ViewIndex)) == 0)
+		{
+			continue;
+		}
+
+		Collector.AddRayTracingInstance(ViewIndex, RayTracingInstance);
+	}
 }
 
 #endif // RHI_RAYTRACING

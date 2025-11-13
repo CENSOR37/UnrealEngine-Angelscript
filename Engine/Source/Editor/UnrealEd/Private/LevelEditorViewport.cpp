@@ -44,7 +44,7 @@
 #include "UnrealEdGlobals.h"
 #include "Materials/MaterialExpressionTextureSample.h"
 #include "EditorSupportDelegates.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
+#include "DataStorage/Features.h"
 #include "Elements/Framework/TypedElementRegistry.h"
 #include "Elements/Framework/EngineElementsLibrary.h"
 #include "Elements/Framework/TypedElementCommonActions.h"
@@ -74,7 +74,7 @@
 #include "ObjectTools.h"
 #include "PackageTools.h"
 #include "SnappingUtils.h"
-#include "LevelViewportClickHandlers.h"
+#include "ViewportSelectionUtilities.h"
 #include "DragTool_BoxSelect.h"
 #include "DragTool_FrustumSelect.h"
 #include "DragTool_Measure.h"
@@ -116,6 +116,7 @@
 #include "EditorDragTools/EditorDragToolBehaviorTarget.h"
 #include "Subsystems/PlacementSubsystem.h"
 #include "Subsystems/EditorElementSubsystem.h"
+#include "ViewportSelectionUtilities.h"
 
 DEFINE_LOG_CATEGORY(LogEditorViewport);
 
@@ -849,10 +850,8 @@ UObject* FLevelEditorViewportClient::GetOrCreateMaterialFromTexture(UTexture* Un
 
 	CreatedMaterialInterface->ForceRecompileForRendering();
 
-	const FString MaterialTypeCreated = bCreateMaterialInstance ? TEXT("MaterialInstance") : TEXT("Material");
-
 	// Warn users that a new material has been created
-	FNotificationInfo Info( FText::Format( LOCTEXT( "DropTextureMaterialCreated", "{0} '{1}' Created" ), FText::FromString(MaterialTypeCreated), FText::FromString(MaterialFullName)));
+	FNotificationInfo Info( FText::Format( LOCTEXT( "DropTextureMaterialCreated", "{0} '{1}' Created" ), CreatedMaterialInterface->GetClass()->GetDisplayNameText(), FText::FromString(MaterialFullName)));
 	Info.ExpireDuration = 4.0f;
 	Info.bUseLargeFont = true;
 	Info.bUseSuccessFailIcons = false;
@@ -2780,7 +2779,18 @@ void FLevelEditorViewportClient::ReceivedFocus(FViewport* InViewport)
 
 void FLevelEditorViewportClient::LostFocus(FViewport* InViewport)
 {
-	FEditorViewportClient::LostFocus(InViewport);
+	if (ModeTools)
+	{
+		if (const FEditorViewportClient* FocusedViewportClient = ModeTools->GetFocusedViewportClient())
+		{
+			// Make sure we are calling LostFocus on currently focused viewport
+			// We don't need to call LostFocus multiple times on the same viewport if it's already un-focused.
+			if (InViewport == FocusedViewportClient->Viewport)
+            {
+            	FEditorViewportClient::LostFocus(InViewport);
+            }
+		}
+	}
 
 	GEditor->SetPreviewMeshMode(false);
 }
@@ -2806,7 +2816,14 @@ void FLevelEditorViewportClient::ProcessClick(FSceneView& View, HHitProxy* HitPr
 	const FViewportClick Click(&View,this,Key,Event,HitX,HitY);
 	if (Click.GetKey() == EKeys::MiddleMouseButton && !Click.IsAltDown() && !Click.IsShiftDown())
 	{
-		LevelViewportClickHandlers::ClickViewport(this, Click);
+		if (Click.IsControlDown())
+		{
+			if (TSharedPtr<ILevelEditor> ParentLevelEditorPinned = ParentLevelEditor.Pin())
+			{
+				ParentLevelEditorPinned->SummonLevelViewportViewOptionMenu(LVT_Perspective);
+			}
+		}
+	
 		return;
 	}
 	if (!ModeTools->HandleClick(this, HitProxy,Click))
@@ -2815,7 +2832,7 @@ void FLevelEditorViewportClient::ProcessClick(FSceneView& View, HHitProxy* HitPr
 
 		if (HitProxy == NULL)
 		{
-			LevelViewportClickHandlers::ClickBackdrop(this,Click);
+			UE::Editor::ViewportSelectionUtilities::ClickBackdrop(this,Click);
 		}
 		else if (HitProxy->IsA(HWidgetAxis::StaticGetType()))
 		{
@@ -2861,7 +2878,7 @@ void FLevelEditorViewportClient::ProcessClick(FSceneView& View, HHitProxy* HitPr
 		{
 			// Component vis manager handled the click
 		}
-		else if (HitElement && LevelViewportClickHandlers::ClickElement(this, HitElement, Click))
+		else if (HitElement && UE::Editor::ViewportSelectionUtilities::ClickElement(this, HitElement, Click))
 		{
 			// Element handled the click
 		}
@@ -2892,12 +2909,12 @@ void FLevelEditorViewportClient::ProcessClick(FSceneView& View, HHitProxy* HitPr
 
 				if (bSelectComponent)
 				{
-					bComponentSelected = LevelViewportClickHandlers::ClickComponent(this, ActorHitProxy, Click);
+					bComponentSelected = UE::Editor::ViewportSelectionUtilities::ClickComponent(this, ActorHitProxy, Click);
 				}
 				
 				if (!bComponentSelected)
 				{
-					LevelViewportClickHandlers::ClickActor(this, ConsideredActor, Click, true);
+					UE::Editor::ViewportSelectionUtilities::ClickActor(this, ConsideredActor, Click, true);
 				}
 
 				// We clicked an actor, allow the pivot to reposition itself.
@@ -2906,18 +2923,18 @@ void FLevelEditorViewportClient::ProcessClick(FSceneView& View, HHitProxy* HitPr
 		}
 		else if (HitProxy->IsA(HInstancedStaticMeshInstance::StaticGetType()))
 		{
-			LevelViewportClickHandlers::ClickActor(this, ((HInstancedStaticMeshInstance*)HitProxy)->Component->GetOwner(), Click, true);
+			UE::Editor::ViewportSelectionUtilities::ClickActor(this, ((HInstancedStaticMeshInstance*)HitProxy)->Component->GetOwner(), Click, true);
 		}
 		else if (HitProxy->IsA(HBSPBrushVert::StaticGetType()) && ((HBSPBrushVert*)HitProxy)->Brush.IsValid())
 		{
 			FVector Vertex = FVector(*((HBSPBrushVert*)HitProxy)->Vertex);
-			LevelViewportClickHandlers::ClickBrushVertex(this,((HBSPBrushVert*)HitProxy)->Brush.Get(),&Vertex,Click);
+			UE::Editor::ViewportSelectionUtilities::ClickBrushVertex(this,((HBSPBrushVert*)HitProxy)->Brush.Get(),&Vertex,Click);
 		}
 		else if (HitProxy->IsA(HStaticMeshVert::StaticGetType()))
 		{
-			LevelViewportClickHandlers::ClickStaticMeshVertex(this,((HStaticMeshVert*)HitProxy)->Actor,((HStaticMeshVert*)HitProxy)->Vertex,Click);
+			UE::Editor::ViewportSelectionUtilities::ClickStaticMeshVertex(this,((HStaticMeshVert*)HitProxy)->Actor,((HStaticMeshVert*)HitProxy)->Vertex,Click);
 		}
-		else if (BrushSubsystem && BrushSubsystem->ProcessClickOnBrushGeometry(this, HitProxy, Click))
+		else if (BrushSubsystem && BrushSubsystem->ProcessClickOnBrushGeometry(static_cast<FEditorViewportClient*>(this), HitProxy, Click))
 		{
 			// Handled by the brush subsystem
 		}
@@ -2932,13 +2949,21 @@ void FLevelEditorViewportClient::ProcessClick(FSceneView& View, HHitProxy* HitPr
 			uint32 SurfaceIndex = INDEX_NONE;
 			if(ModelHit->ResolveSurface(SceneView,HitX,HitY,SurfaceIndex))
 			{
-				LevelViewportClickHandlers::ClickSurface(this,ModelHit->GetModel(),SurfaceIndex,Click);
+				UE::Editor::ViewportSelectionUtilities::ClickSurface(this,ModelHit->GetModel(),SurfaceIndex,Click);
 			}
 		}
 		else if (HitProxy->IsA(HLevelSocketProxy::StaticGetType()))
 		{
-			LevelViewportClickHandlers::ClickLevelSocket(this, HitProxy, Click);
+			UE::Editor::ViewportSelectionUtilities::ClickLevelSocket(this, HitProxy, Click);
 		}
+	}
+}
+
+void FLevelEditorViewportClient::SummonContextMenu(const FTypedElementHandle& HitProxyElement)
+{
+	if (TSharedPtr<ILevelEditor> ParentLevelEditorPinned = ParentLevelEditor.Pin())
+	{
+		ParentLevelEditorPinned->SummonLevelViewportContextMenu(HitProxyElement);
 	}
 }
 
@@ -3216,6 +3241,7 @@ void FLevelEditorViewportClient::ProjectActorsIntoWorld(const TArray<AActor*>& A
 			if (USceneComponent* RootComponent = Actor->GetRootComponent())
 			{
 				RootComponent->SetWorldTransform(ActorTransform);
+				Actor->PostEditMove(false);
 			}
 		}
 		else
@@ -3480,6 +3506,21 @@ bool FLevelEditorViewportClient::InputKey(const FInputKeyEventArgs& InEventArgs)
 	// Compute the click location.
 	if ( InputState.IsMouseButtonEvent() && InputState.IsAnyMouseButtonDown() )
 	{
+		// This Viewport Client received a click press, let's retrieve the currently focused viewport client.
+		// If that's not This viewport client, let's make sure This is focused, instead of the currently focused one.
+		FEditorViewportClient* CurrentlyFocusedViewport = ModeTools->GetFocusedViewportClient();
+		if (CurrentlyFocusedViewport != this)
+		{
+			if (CurrentlyFocusedViewport)
+			{
+				// Call LostFocus on the Viewport Client losing focus
+				LostFocus(CurrentlyFocusedViewport->Viewport);
+			}
+
+			// Focusing on This viewport
+			ReceivedFocus(Viewport);
+		}
+
 		const FViewportCursorLocation Cursor(View, this, HitX, HitY);
 		const FActorPositionTraceResult TraceResult = FActorPositioning::TraceWorldForPositionWithDefault(Cursor, *View);
 		GEditor->UnsnappedClickLocation = TraceResult.Location;
@@ -4082,6 +4123,7 @@ void FLevelEditorViewportClient::RedrawAllViewportsIntoThisScene()
 
 void FLevelEditorViewportClient::SetVREditView(bool bGameViewEnable)
 {
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	UEditorWorldExtensionCollection* ExtensionCollection = GEditor->GetEditorWorldExtensionsManager()->GetEditorWorldExtensions(GetWorld());
 	check(ExtensionCollection != nullptr);
 	UVREditorMode* VREditorMode = Cast<UVREditorMode>(ExtensionCollection->FindExtension(UVREditorMode::StaticClass()));
@@ -4096,6 +4138,7 @@ void FLevelEditorViewportClient::SetVREditView(bool bGameViewEnable)
 			VREditorMode->OnPlacePreviewActor().RemoveAll(this);
 		}
 	}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	FEditorViewportClient::SetVREditView(bGameViewEnable);
 }
@@ -4152,7 +4195,7 @@ void FLevelEditorViewportClient::MoveLockedActorToCamera()
 			}
 
 			// Need to disable orbit camera before setting actor position so that the viewport camera location is converted back
-			GCurrentLevelEditingViewportClient->ToggleOrbitCamera(false);
+			ToggleOrbitCamera(false);
 
 			USceneComponent* ActiveActorLockComponent = ActiveActorLock->GetRootComponent();
 			TOptional<FRotator> PreviousRotator;
@@ -4171,20 +4214,20 @@ void FLevelEditorViewportClient::MoveLockedActorToCamera()
 					float AdditiveFOV;
 					CameraViewComponent->GetAdditiveOffset(AdditiveOffset, AdditiveFOV);
 					const FTransform RelativeTransform = (AdditiveOffset * CameraViewComponent->GetComponentTransform()).Inverse();
-					const FTransform DesiredTransform = FTransform(GCurrentLevelEditingViewportClient->GetViewRotation(), GCurrentLevelEditingViewportClient->GetViewLocation());
+					const FTransform DesiredTransform = FTransform(GetViewRotation(), GetViewLocation());
 					ActiveActorLock->SetActorTransform(ActiveActorLock->GetActorTransform() * RelativeTransform * DesiredTransform);
 				}
 				else if (const USceneComponent* SceneViewComponent = Cast<USceneComponent>(ViewComponent))
 				{
 					const FTransform RelativeTransform = SceneViewComponent->GetComponentTransform().Inverse();
-					const FTransform DesiredTransform = FTransform(GCurrentLevelEditingViewportClient->GetViewRotation(), GCurrentLevelEditingViewportClient->GetViewLocation());
+					const FTransform DesiredTransform = FTransform(GetViewRotation(), GetViewLocation());
 					ActiveActorLock->SetActorTransform(ActiveActorLock->GetActorTransform() * RelativeTransform * DesiredTransform);
 				}
 			}
 			else
 			{
-				ActiveActorLock->SetActorLocation(GCurrentLevelEditingViewportClient->GetViewLocation(), false);
-				ActiveActorLock->SetActorRotation(GCurrentLevelEditingViewportClient->GetViewRotation());
+				ActiveActorLock->SetActorLocation(GetViewLocation(), false);
+				ActiveActorLock->SetActorRotation(GetViewRotation());
 			}
 
 			if (ActiveActorLockComponent)
@@ -4298,10 +4341,10 @@ void FLevelEditorViewportClient::MoveCameraToLockedActor()
 				FMinimalViewInfo ViewInfo;
 				if (ensure(ViewComponent->GetEditorPreviewInfo(0.f, ViewInfo)))
 				{
-					ViewFOV = ControllingActorViewInfo.FOV;
-					AspectRatio = ControllingActorViewInfo.AspectRatio;
-					SetViewLocation(ControllingActorViewInfo.Location);
-					SetViewRotation(ControllingActorViewInfo.Rotation);
+					ViewFOV = ViewInfo.FOV;
+					AspectRatio = ViewInfo.AspectRatio;
+					SetViewLocation(ViewInfo.Location);
+					SetViewRotation(ViewInfo.Rotation);
 					bGotCameraView = true;
 				}
 			}
@@ -4529,12 +4572,7 @@ void FLevelEditorViewportClient::ApplyDeltaToSelectedElements(const FTransform& 
 
 	{
 		FVector AdjustedScale = ModifiedDeltaTransform.GetScale3D();
-
-		// If we are scaling, we need to change the scaling factor a bit to properly align to grid
-		if (GEditor->UsePercentageBasedScaling() && !AdjustedScale.IsNearlyZero())
-		{
-			AdjustedScale *= ((GEditor->GetScaleGridSize() / 100.0f) / GEditor->GetGridSize());
-		}
+		FSnappingUtils::AdjustPercentageBasedScale(AdjustedScale);
 
 		ModifiedDeltaTransform.SetScale3D(AdjustedScale);
 	}
@@ -4616,6 +4654,7 @@ EMouseCursor::Type FLevelEditorViewportClient::GetCursor(FViewport* InViewport,i
 
 	if (ViewportWorld != nullptr)
 	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		// Allow the viewport interaction to override any previously set mouse cursor
 		UViewportWorldInteraction* WorldInteraction = Cast<UViewportWorldInteraction>(GEditor->GetEditorWorldExtensionsManager()->GetEditorWorldExtensions(GetWorld())->FindExtension(UViewportWorldInteraction::StaticClass()));
 		if (WorldInteraction != nullptr)
@@ -4633,6 +4672,7 @@ EMouseCursor::Type FLevelEditorViewportClient::GetCursor(FViewport* InViewport,i
 				UpdateRequiredCursorVisibility();
 			}
 		}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	// Don't select widget axes by mouse over while they're being controlled by a mouse drag.
@@ -4800,7 +4840,7 @@ void FLevelEditorViewportClient::UpdateHoveredObjects( const TSet<FViewportHover
 				{
 					// Remove hover effect from object that no longer needs it
 					RemoveHoverEffect( OldHoverTarget );
-					HoveredObjects.Remove( OldHoverTarget );
+					It.RemoveCurrent();
 
 					bAnyHoverChanges = true;
 				}
@@ -5464,24 +5504,14 @@ FLinearColor FLevelEditorViewportClient::GetBackgroundColor() const
 	return IsPerspective() ? GEditor->C_WireBackground : GEditor->C_OrthoBackground;
 }
 
-int32 FLevelEditorViewportClient::GetCameraSpeedSetting() const
+const FEditorViewportCameraSpeedSettings& FLevelEditorViewportClient::GetCameraSpeedSettings() const
 {
-	return GetDefault<ULevelEditorViewportSettings>()->CameraSpeed;
+	return GetDefault<ULevelEditorViewportSettings>()->CameraSpeedSettings;
 }
 
-void FLevelEditorViewportClient::SetCameraSpeedSetting(int32 SpeedSetting)
+void FLevelEditorViewportClient::SetCameraSpeedSettings(const FEditorViewportCameraSpeedSettings& InCameraSpeedSettings)
 {
-	GetMutableDefault<ULevelEditorViewportSettings>()->CameraSpeed = SpeedSetting;
-}
-
-float FLevelEditorViewportClient::GetCameraSpeedScalar() const
-{
-	return GetDefault<ULevelEditorViewportSettings>()->CameraSpeedScalar;
-}
-
-void FLevelEditorViewportClient::SetCameraSpeedScalar(float SpeedScalar)
-{	
-	GetMutableDefault<ULevelEditorViewportSettings>()->CameraSpeedScalar = SpeedScalar;
+	GetMutableDefault<ULevelEditorViewportSettings>()->CameraSpeedSettings = InCameraSpeedSettings;
 }
 
 bool FLevelEditorViewportClient::OverrideHighResScreenshotCaptureRegion(FIntRect& OutCaptureRegion)

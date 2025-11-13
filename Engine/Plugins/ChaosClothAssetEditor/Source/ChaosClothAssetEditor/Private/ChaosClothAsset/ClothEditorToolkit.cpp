@@ -222,7 +222,7 @@ FChaosClothAssetEditorToolkit::FChaosClothAssetEditorToolkit(UAssetEditor* InOwn
 	};
 
 	// Construction view scene
-	ObjectScene = MakeUnique<FPreviewScene>(FPreviewScene::ConstructionValues().SetSkyBrightness(0.0f).SetLightBrightness(0.0f));
+	ObjectScene = MakeShared<FPreviewScene>(FPreviewScene::ConstructionValues().SetSkyBrightness(0.0f).SetLightBrightness(0.0f));
 }
 
 FChaosClothAssetEditorToolkit::~FChaosClothAssetEditorToolkit()
@@ -1059,13 +1059,20 @@ TSharedPtr<IStructureDetailsView> FChaosClothAssetEditorToolkit::CreateNodeDetai
 
 void FChaosClothAssetEditorToolkit::OnPropertyValueChanged(const FPropertyChangedEvent& PropertyChangedEvent)
 {
-	auto AsObjectPointers = [](const TSet<UObject*>& Set) {
-		TSet<TObjectPtr<UObject> > Objs; for (UObject* Elem : Set) Objs.Add(Elem);
-		return Objs;
+	auto AsEdNodePointers = [](const TSet<UObject*>& Set) {
+		TSet<TObjectPtr<UDataflowEdNode>> Nodes;
+		for (UObject* Elem : Set)
+		{
+			if (UDataflowEdNode* Node = Cast<UDataflowEdNode>(Elem))
+			{
+				Nodes.Add(Node);
+			}
+		}
+		return Nodes;
 	};
 
 	FDataflowEditorCommands::OnPropertyValueChanged(GetDataflow(), DataflowContext, LastDataflowNodeTimestamp, PropertyChangedEvent,
-		GraphEditor ? AsObjectPointers(GraphEditor->GetSelectedNodes()) : TSet<TObjectPtr<UObject>>());
+		GraphEditor ? AsEdNodePointers(GraphEditor->GetSelectedNodes()) : TSet<TObjectPtr<UDataflowEdNode>>());
 }
 
 bool FChaosClothAssetEditorToolkit::OnNodeVerifyTitleCommit(const FText& NewText, UEdGraphNode* GraphNode, FText& OutErrorMessage) const

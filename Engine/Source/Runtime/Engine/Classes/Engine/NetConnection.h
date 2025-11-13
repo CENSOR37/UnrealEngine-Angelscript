@@ -209,7 +209,7 @@ struct FDelayedPacket
 
 public:
 
-	FORCEINLINE FDelayedPacket(uint8* InData, int32 InSizeBits, FOutPacketTraits& InTraits)
+	inline FDelayedPacket(uint8* InData, int32 InSizeBits, FOutPacketTraits& InTraits)
 		: Data()
 		, SizeBits(InSizeBits)
 		, Traits(InTraits)
@@ -326,6 +326,11 @@ public:
 private:
 	UPROPERTY()
 	uint32 InternalAck:1;					// Internally ack all packets, for 100% reliable connections.
+
+	UPROPERTY(transient)
+	TMap<int32, TObjectPtr<class UChildConnection>> ChildrenLookup;
+
+	int32 NextServerNetPlayerIndex = 1;
 
 public:
 	bool IsInternalAck() const { return bInternalAck; }
@@ -541,6 +546,9 @@ public:
 	/** The average frame delta time over the last 1 second period.*/
 	double			AverageFrameTime;
 
+	/** The raw ping value of the last packet the connection processed */
+	double			RawPingInSeconds = 0.0;
+
 	/** Current jitter for this connection in milliseconds */
 	float			GetAverageJitterInMS() const { return AverageJitterInMS; }
 
@@ -620,12 +628,17 @@ public:
 
 	// Packet.
 	FBitWriter		SendBuffer;						// Queued up bits waiting to send
-	double			OutLagTime[256];				// For lag measuring.
-	int32			OutLagPacketId[256];			// For lag measuring.
+	double			OutLagTime[256];				// The sent time of a packetId to calculate RTT from
+	int32			OutLagPacketId[256];			// Keep track of the packedId we stored the sent time for
 	uint8			OutBytesPerSecondHistory[256];	// For saturation measuring.
 	int32			InPacketId;						// Full incoming packet index.
 	int32			OutPacketId;					// Most recently sent packet.
-	int32 			OutAckPacketId;					// Most recently acked outgoing packet.
+	int32 			OutAckPacketId;					// The id of the last ACK included in the current packet
+
+private:
+	int32			OutFirstAckPacketId = -1;		// The id of the first ACK included in the current packet
+
+public:
 
 	bool			bLastHasServerFrameTime;
 
@@ -784,12 +797,10 @@ public:
 
 	void AddDestructionInfo(FActorDestructionInfo* DestructionInfo)
 	{
-#if UE_WITH_IRIS
 		if (Driver && Driver->GetReplicationSystem())
 		{
 			return;
 		}
-#endif // UE_WITH_IRIS
 		if (ReplicationConnectionDriver)
 		{
 			ReplicationConnectionDriver->NotifyAddDestructionInfo(DestructionInfo);
@@ -802,12 +813,10 @@ public:
 
 	void RemoveDestructionInfo(FActorDestructionInfo* DestructionInfo)
 	{
-#if UE_WITH_IRIS
 		if (Driver && Driver->GetReplicationSystem())
 		{
 			return;
 		}
-#endif // UE_WITH_IRIS
 		if (ReplicationConnectionDriver)
 		{
 			ReplicationConnectionDriver->NotifyRemoveDestructionInfo(DestructionInfo);
@@ -820,12 +829,10 @@ public:
 	
 	void ResetDestructionInfos()
 	{
-#if UE_WITH_IRIS
 		if (Driver && Driver->GetReplicationSystem())
 		{
 			return;
 		}
-#endif // UE_WITH_IRIS
 		if (ReplicationConnectionDriver)
 		{
 			ReplicationConnectionDriver->NotifyResetDestructionInfo();
@@ -898,6 +905,15 @@ private:
 
 	/** set to true when already delayed packets are reinjected */
 	bool bIsReinjectingDelayedPackets = false;
+
+	/** Time when the next flush of outgoing delayed packets will occur. */
+	double NextBufferBloatFlushOut = 0.0;
+	/** Time when the next flush of incoming delayed packets will occur. */
+	double NextBufferBloatFlushIn = 0.0;
+	
+	/** Time at which we restart the buffer bloat emulation. */
+	double NextBufferBloatActiveTimeOut = 0.0;
+	double NextBufferBloatActiveTimeIn = 0.0;
 
 	/** Process incoming packets that have been delayed for long enough */
 	void ReinjectDelayedPackets();
@@ -1026,7 +1042,7 @@ public:
 	 * @param Traits		Special traits for the packet, passed down from the NetConnection through the PacketHandler
 	 */
 	// @todo: Traits should be passed within bit readers/writers, eventually
-	ENGINE_API virtual void LowLevelSend(void* Data, int32 CountBits, FOutPacketTraits& Traits)
+	virtual void LowLevelSend(void* Data, int32 CountBits, FOutPacketTraits& Traits)
 		PURE_VIRTUAL(UNetConnection::LowLevelSend,);
 
 	/** Validates the FBitWriter to make sure it's not in an error state */
@@ -1077,6 +1093,32 @@ public:
 		}
 		return 0;
 	}
+
+	/** Return the child connection that uses the provided NetPlayerIndex. */
+	ENGINE_API UChildConnection* GetChildConnectionWithNetPlayerIndex(const int32 NetPlayerIndex);
+
+	/** Return true if the provided child connection belongs to the parent and the NetPlayerIndex output to OutNetPlayerIndex. */
+	ENGINE_API bool GetNetPlayerIndex(UChildConnection* ChildConnection, int32* OutNetPlayerIndex);
+
+	/** 
+	 * Create and return a child connection and assign it a new NetPlayerIndex.
+	 *
+	 * The new NetPlayerIndex is output in the argument OutNetPlayerIndex.
+	 */
+	ENGINE_API UChildConnection* CreateChild(int32* OutNetPlayerIndex);
+
+	/**
+	 * Create and return a child connection and assign it a NetPlayerIndex provided as an argument.
+	 */
+	ENGINE_API UChildConnection* CreateChildWithNetPlayerIndex(int32 NetPlayerIndex);
+
+	/** 
+	 * Remove a child connection from internal data structures.
+	 *
+	 * This function won't actually close the child connection or perform any other clean-up. To close
+	 * the child connection call UChildConnection::CloseAndRemoveChild().
+	 */
+	ENGINE_API void RemoveChild(UChildConnection* ChildConnection);
 
 	/**
 	 * Return the platform specific FInternetAddr type, containing this connections address.
@@ -1158,7 +1200,7 @@ public:
 	 * @param InMaxPacket the max packet size that will be used for sending
 	 * @param InPacketOverhead the packet overhead for this connection type
 	 */
-	ENGINE_API virtual void InitRemoteConnection(UNetDriver* InDriver, class FSocket* InSocket, const FURL& InURL, const class FInternetAddr& InRemoteAddr, EConnectionState InState, int32 InMaxPacket = 0, int32 InPacketOverhead = 0) PURE_VIRTUAL(UNetConnection::InitRemoteConnection, );
+	virtual void InitRemoteConnection(UNetDriver* InDriver, class FSocket* InSocket, const FURL& InURL, const class FInternetAddr& InRemoteAddr, EConnectionState InState, int32 InMaxPacket = 0, int32 InPacketOverhead = 0) PURE_VIRTUAL(UNetConnection::InitRemoteConnection, );
 	
 	/**
 	 * Initialize this connection instance *to* a remote source
@@ -1171,7 +1213,7 @@ public:
 	 * @param InMaxPacket the max packet size that will be used for sending
 	 * @param InPacketOverhead the packet overhead for this connection type
 	 */
-	ENGINE_API virtual void InitLocalConnection(UNetDriver* InDriver, class FSocket* InSocket, const FURL& InURL, EConnectionState InState, int32 InMaxPacket = 0, int32 InPacketOverhead = 0) PURE_VIRTUAL(UNetConnection::InitLocalConnection, );
+	virtual void InitLocalConnection(UNetDriver* InDriver, class FSocket* InSocket, const FURL& InURL, EConnectionState InState, int32 InMaxPacket = 0, int32 InPacketOverhead = 0) PURE_VIRTUAL(UNetConnection::InitLocalConnection, );
 	
 	/**
 	 * Initializes an "addressless" connection with the passed in settings
@@ -1298,7 +1340,7 @@ public:
 	inline int32 SendRawBunch( FOutBunch& Bunch, bool InAllowMerge ) { return SendRawBunch(Bunch, InAllowMerge, nullptr); }
 
 	/** The maximum number of bits allowed within a single bunch. */
-	FORCEINLINE int32 GetMaxSingleBunchSizeBits() const
+	inline int32 GetMaxSingleBunchSizeBits() const
 	{
 		return (MaxPacket * 8) - MAX_BUNCH_HEADER_BITS - MAX_PACKET_TRAILER_BITS - MAX_PACKET_HEADER_BITS - MaxPacketHandlerBits;
 	}
@@ -1393,10 +1435,10 @@ public:
 
 	int32 GetNumTickingChannels() const { return ChannelsToTick.Num(); }
 
-	FORCEINLINE FHistogram GetNetHistogram() const { return NetConnectionHistogram; }
+	inline FHistogram GetNetHistogram() const { return NetConnectionHistogram; }
 
 	/** Whether or not a client packet has been received - used serverside, to delay any packet sends */
-	FORCEINLINE bool HasReceivedClientPacket()
+	inline bool HasReceivedClientPacket()
 	{
 		// The InternalAck and ServerConnection conditions, are only there to exclude demo's and clients from this check,
 		// so that the check is only performed on servers.
@@ -1688,7 +1730,8 @@ private:
 	*	Returns true if the packet was emulated and false when the packet must be sent via the normal path
 	*/
 #if DO_ENABLE_NET_TEST
-	bool CheckOutgoingPacketEmulation(FOutPacketTraits& Traits);
+	bool CheckOutgoingPacketEmulation(double CurrentTimeInS, FOutPacketTraits& Traits);
+	bool CheckIncomingPacketEmulation(double CurrentTimeInS, FBitReader& Reader);
 #endif
 
 	/** Write packetHeader */

@@ -56,9 +56,9 @@ public:
 	{
 	}
 
-	virtual ELandscapeToolTargetTypeMask::Type GetSupportedTargetTypes() override
+	virtual ELandscapeToolTargetTypeFlags GetSupportedTargetTypes() override
 	{
-		return ELandscapeToolTargetTypeMask::FromType(TToolTarget::TargetType);
+		return UE::Landscape::GetLandscapeToolTargetTypeAsFlags(TToolTarget::TargetType);
 	}
 };
 
@@ -195,11 +195,11 @@ public:
 			this->Cache.GetOriginalData(X1, Y1, X2, Y2, OriginalData);
 			SourceDataArrayPtr = &OriginalData;
 
-			for (int32 Y = Y1; Y < Y2; Y++)
+			for (int32 Y = Y1; Y <= Y2; Y++)
 			{
 				ValueType* DataScanline = Data.GetData() + (Y - Y1) * (X2 - X1 + 1) + (0 - X1);
 				ValueType* OriginalDataScanline = OriginalData.GetData() + (Y - Y1) * (X2 - X1 + 1) + (0 - X1);
-				for (int32 X = X1; X < X2; X++)
+				for (int32 X = X1; X <= X2; X++)
 				{
 					ValueType& SourceValue = OriginalDataScanline[X];
 					ValueType& CurrentValue = DataScanline[X];
@@ -677,7 +677,7 @@ public:
 		if (!this->LandscapeInfo) return;
 
 		ALandscape* Landscape = this->LandscapeInfo->LandscapeActor.Get();
-		const bool bCombinedLayerOperation = bTargetIsHeightmap && UISettings->bCombinedLayersOperation && Landscape && Landscape->HasLayersContent();
+		const bool bCombinedLayerOperation = bTargetIsHeightmap && UISettings->bCombinedLayersOperation && Landscape;
 
 		// Get list of verts to update
 		FLandscapeBrushData BrushInfo = Brush->ApplyBrush(InteractorPositions);
@@ -696,6 +696,7 @@ public:
 		CA_SUPPRESS(6326);
 		if (ToolTarget::TargetType == ELandscapeToolTargetType::Heightmap)
 		{
+			// Note:  this is an inclusive bounds that may extend outside the available landscape coords on any side.
 			X1 -= 1;
 			Y1 -= 1;
 			X2 += 1;
@@ -837,7 +838,7 @@ public:
 		if (!this->LandscapeInfo) return;
 
 		ALandscape* Landscape = this->LandscapeInfo->LandscapeActor.Get();
-		const bool bCombinedLayerOperation = bTargetIsHeightmap && UISettings->bCombinedLayersOperation && Landscape && Landscape->HasLayersContent();
+		const bool bCombinedLayerOperation = bTargetIsHeightmap && UISettings->bCombinedLayersOperation && Landscape;
 
 		// Can't use slope if use Flatten Target because no normal is provided
 		bool bUseSlopeFlatten = UISettings->bUseSlopeFlatten && !UISettings->bUseFlattenTarget;
@@ -862,10 +863,15 @@ public:
 				RuntimeDataAccessor.SetEditLayer(FGuid());
 
 				ValueType P00, P10, P01, P11;
-				RuntimeDataAccessor.GetDataFast(FlattenHeightX, FlattenHeightY, FlattenHeightX, FlattenHeightY, &P00);
-				RuntimeDataAccessor.GetDataFast(FlattenHeightX + 1, FlattenHeightY, FlattenHeightX + 1, FlattenHeightY, &P10);
-				RuntimeDataAccessor.GetDataFast(FlattenHeightX, FlattenHeightY + 1, FlattenHeightX, FlattenHeightY + 1, &P01);
-				RuntimeDataAccessor.GetDataFast(FlattenHeightX + 1, FlattenHeightY + 1, FlattenHeightX + 1, FlattenHeightY + 1, &P11);
+				// GetData will handle interpolation/extrapolation as needed if this samples outside valid landscape coords.
+				FIntPoint SampleCoords(FlattenHeightX, FlattenHeightY);
+				RuntimeDataAccessor.GetData(SampleCoords.X, SampleCoords.Y, SampleCoords.X, SampleCoords.Y, &P00);
+				SampleCoords = { FlattenHeightX + 1, FlattenHeightY };
+				RuntimeDataAccessor.GetData(SampleCoords.X, SampleCoords.Y, SampleCoords.X, SampleCoords.Y, &P10);
+				SampleCoords = { FlattenHeightX, FlattenHeightY + 1 };
+				RuntimeDataAccessor.GetData(SampleCoords.X, SampleCoords.Y, SampleCoords.X, SampleCoords.Y, &P01);
+				SampleCoords = { FlattenHeightX + 1, FlattenHeightY + 1 };
+				RuntimeDataAccessor.GetData(SampleCoords.X, SampleCoords.Y, SampleCoords.X, SampleCoords.Y, &P11);
 				// Release Texture Mips that will be Locked by the next SynchronousUpdateComponentVisibilityForHeight (inside the LayerDataCache.Read call)
 				RuntimeDataAccessor.Flush();
 				V00 = P00;

@@ -11,30 +11,38 @@
 
 #include "Utility/Error.h"
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FDiscoveryMessenger final
+#define UE_API METAHUMANCAPTUREPROTOCOLSTACK_API
+
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module")FDiscoveryMessenger final
 {
 public:
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
     DECLARE_DELEGATE_OneParam(FOnResponseArrived, FDiscoveryResponse InResponse);
     DECLARE_DELEGATE_OneParam(FOnNotifyArrived, FDiscoveryNotify InResponse);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-    FDiscoveryMessenger();
-    ~FDiscoveryMessenger();
+    UE_API FDiscoveryMessenger();
+    UE_API ~FDiscoveryMessenger();
 
-    TProtocolResult<void> Start();
-    TProtocolResult<void> Stop();
+    UE_API TProtocolResult<void> Start();
+    UE_API TProtocolResult<void> Stop();
 
-    TProtocolResult<void> SendMulticastRequest();
+    UE_API TProtocolResult<void> SendMulticastRequest();
 
-    void SetResponseHandler(FOnResponseArrived InOnResponse);
-    void SetNotifyHandler(FOnNotifyArrived InOnNotify);
+    UE_API void SetResponseHandler(FOnResponseArrived InOnResponse);
+    UE_API void SetNotifyHandler(FOnNotifyArrived InOnNotify);
 
 private:
 
-    void OnPacketArrived(FDiscoveryPacket InPacket);
+    UE_API void OnPacketArrived(FDiscoveryPacket InPacket);
 
     FDiscoveryCommunication Communication;
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
     FOnResponseArrived OnResponse;
     FOnNotifyArrived OnNotify;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 };
+
+#undef UE_API

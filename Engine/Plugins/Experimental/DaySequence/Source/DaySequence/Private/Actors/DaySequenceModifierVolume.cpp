@@ -11,6 +11,8 @@
 #include "GameFramework/Pawn.h"
 #include "Net/UnrealNetwork.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DaySequenceModifierVolume)
+
 namespace UE::DaySequence
 {
 	static TAutoConsoleVariable<bool> CVarModifierVolumeEnableSplitscreenSupport(
@@ -34,6 +36,9 @@ ADaySequenceModifierVolume::ADaySequenceModifierVolume(const FObjectInitializer&
 	DefaultBox->SetupAttachment(DaySequenceModifier);
 	DefaultBox->SetLineThickness(10.f);
 	DefaultBox->SetBoxExtent(FVector(500.f));
+	DefaultBox->SetGenerateOverlapEvents(false);
+	DefaultBox->SetCollisionProfileName(TEXT("NoCollision"));
+	DefaultBox->CanCharacterStepUpOn = ECB_No;
 
 	FComponentReference DefaultBoxReference;
 	DefaultBoxReference.ComponentProperty = TEXT("DefaultBox");

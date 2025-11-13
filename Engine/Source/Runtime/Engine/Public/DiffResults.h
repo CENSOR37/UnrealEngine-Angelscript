@@ -6,6 +6,8 @@
 #include "Styling/StyleColors.h"
 #include "Styling/AppStyle.h"
 
+class SWidget;
+
 /** Differences found within a graph or object */
 namespace EDiffType
 {
@@ -51,7 +53,10 @@ namespace EDiffType
 		NODE_PROPERTY,
 
 		// Informational message, does't count as a real diff
-		INFO_MESSAGE
+		INFO_MESSAGE,
+
+		// User defined custom diff. Allows user to override property diffing and panel widgets
+		CUSTOM_OBJECT
 	};
 	
 	enum Category
@@ -100,16 +105,20 @@ struct FDiffSingleResult
 	class UEdGraphPin* Pin2;
 
 	/** First top-level object involved in a diff */
-	UObject* Object1;
+	const UObject* Object1;
 
 	/** Second top-level object involved in a diff */
-	UObject* Object2;
+	const UObject* Object2;
 
 	/** String describing the error to the user */
 	FText DisplayString;
 
 	/** Optional tooltip containing more information */
 	FText ToolTip; 
+
+	/** Custom Object Diff. Used with CUSTOM_OBJECT diff types */
+	TSharedPtr<class IDiffCustomObject> CustomObject;
+	TSharedPtr<class IDiffCustomProperty> CustomProperty;
 
 	/** Get the color that is associated with this diff category */
 	FLinearColor GetDisplayColor() const
@@ -129,7 +138,7 @@ struct FDiffSingleResult
 	FString OwningObjectPath;
 
 	/** Returns true if this is a confirmed difference */
-	FORCEINLINE bool IsRealDifference() const 
+	inline bool IsRealDifference() const 
 	{
 		switch (Diff)
 		{
@@ -143,7 +152,7 @@ struct FDiffSingleResult
 	}
 };
 
-FORCEINLINE bool operator==( const FDiffSingleResult& LHS, const FDiffSingleResult& RHS )
+inline bool operator==( const FDiffSingleResult& LHS, const FDiffSingleResult& RHS )
 {
 	return	LHS.Diff == RHS.Diff &&
 			LHS.Node1 == RHS.Node1 &&
@@ -192,4 +201,22 @@ private:
 	/** Pointer to optional array, passed in by user to store results in */
 	TArray<FDiffSingleResult>* ResultArray;
 	bool bHasFoundDiffs;
+};
+
+/** 
+ * Interface to support custom widget for object diffs
+ */
+class IDiffCustomObject : public TSharedFromThis<IDiffCustomObject>
+{
+public:
+	virtual ~IDiffCustomObject() = default;
+	virtual TSharedPtr<SWidget> GetOldWidget() = 0;
+	virtual TSharedPtr<SWidget> GetNewWidget() = 0;
+};
+
+class IDiffCustomProperty : public TSharedFromThis<IDiffCustomProperty>
+{
+public:
+	virtual ~IDiffCustomProperty() = default;
+	virtual void HighlightProperty(const TSharedPtr<IDiffCustomObject> Widget) = 0;
 };

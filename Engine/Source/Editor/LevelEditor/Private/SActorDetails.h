@@ -11,6 +11,7 @@
 #include "EditorUndoClient.h"
 #include "Elements/Interfaces/TypedElementDetailsInterface.h"
 
+class FActorDetailsSCSEditorUICustomization;
 class AActor;
 class FSCSEditorTreeNode;
 class FTabManager;
@@ -33,12 +34,13 @@ namespace UE::LevelEditor::Private
 }
 
 /**
- * Wraps a details panel customized for viewing actors
+ * Wraps a details panel customized for the level editor
  */
 class SActorDetails : public SCompoundWidget, public FEditorUndoClient, public FGCObject
 {
 public:
 	SLATE_BEGIN_ARGS(SActorDetails) {}
+		SLATE_ARGUMENT(TSharedPtr<ISCSEditorUICustomization>, SCSEditorUICustomization)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs, UTypedElementSelectionSet* InSelectionSet, const FName TabIdentifier, TSharedPtr<FUICommandList> InCommandList, TSharedPtr<FTabManager> InTabManager);
@@ -86,7 +88,7 @@ private:
 	void SetElementDetailsObjects(TArrayView<const TUniquePtr<ITypedElementDetailsObject>> InElementDetailsObjects, const bool bForceRefresh, const bool bOverrideLock, TArrayView<const TTypedElement<ITypedElementDetailsInterface>>* InDetailsElementsPtr = nullptr);
 
 	AActor* GetActorContext() const;
-	UObject* GetActorContextAsObject() const;
+	UObject* GetObjectContext() const;
 	bool GetAllowComponentTreeEditing() const;
 
 	/**

@@ -14,7 +14,6 @@
 #include "MuCO/CustomizableObjectPrivate.h"
 #include "MuCO/CustomizableObjectInstanceUsagePrivate.h"
 #include "MuCO/CustomizableObjectUIData.h"
-#include "MuCO/DefaultImageProvider.h"
 #include "MuCO/CustomizableObjectInstanceUsage.h"
 #include "MuCO/ICustomizableObjectModule.h"
 #include "MuCO/LogBenchmarkUtil.h"
@@ -23,6 +22,7 @@
 #include "MuCO/UnrealPortabilityHelpers.h"
 #include "MuR/Model.h"
 #include "MuR/Settings.h"
+#include "MuR/Material.h"
 #include "UObject/UObjectIterator.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "ContentStreaming.h"
@@ -36,13 +36,15 @@
 #include "Engine/World.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "MuCO/ICustomizableObjectEditorModule.h"
-#include "MuCO/EditorImageProvider.h"
 #include "MuT/UnrealPixelFormatOverride.h"
+#include "MuR/Parameters.h"
+#include "MuR/Types.h"
 #else
 #include "Engine/Engine.h"
 #endif
 
 #include "MutableStreamRequest.h"
+#include "MuCO/CustomizableObjectSkeletalMesh.h"
 #include "MuCO/LoadUtils.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectSystem)
@@ -94,12 +96,6 @@ TAutoConsoleVariable<bool> CVarReuseImagesBetweenInstances(
 	TEXT("Enables or disables the reuse of images between instances."),
 	ECVF_Scalability);
 
-static TAutoConsoleVariable<int32> CVarGeneratedResourcesCacheSize(
-	TEXT("mutable.GeneratedResourcesCacheSize"),
-	512,
-	TEXT("Limit the number of resources (images and meshes) that will be tracked for reusal. Each tracked resource uses a small amout of memory for its key."),
-	ECVF_Scalability);
-
 TAutoConsoleVariable<bool> CVarPreserveUserLODsOnFirstGeneration(
 	TEXT("mutable.PreserveUserLODsOnFirstGeneration"),
 	true,
@@ -114,7 +110,7 @@ TAutoConsoleVariable<bool> CVarEnableMeshCache(
 
 TAutoConsoleVariable<bool> CVarEnableUpdateOptimization(
 	TEXT("mutable.EnableUpdateOptimization"),
-	false,
+	true,
 	TEXT("Enable or disable update optimization when no changes are made to the parent component."));
 
 TAutoConsoleVariable<bool> CVarEnableRealTimeMorphTargets(
@@ -132,6 +128,12 @@ TAutoConsoleVariable<bool> CVarForceGeometryOnFirstGeneration(
 	TEXT("mutable.ForceGeometryOnFirstGeneration"),
 	false,
 	TEXT("If set to true, forces geometry generation on first generation even if the LOD will be streamed."));
+
+
+TAutoConsoleVariable<bool> CVarRequiresReinitCompareBoneNames(
+	TEXT("mutable.RequiresReinitCompareBoneNames"),
+	true,
+	TEXT("If set to true, instead of comparing the indices of the RequiredBones the names will get compared when checking if the bone Pose should re reinitialized or not."));
 
 #if WITH_EDITOR
 bool bEnableLODManagmentInEditor = false;
@@ -182,72 +184,6 @@ static void CVarMutableSinkFunction()
 		PrivateSystem->SkeletalMeshMinLodQualityLevel = CVarSkeletalMeshMinLodQualityLevelCVarName ? CVarSkeletalMeshMinLodQualityLevelCVarName->GetInt() : INDEX_NONE;
 	}
 }
-
-#if WITH_EDITOR
-
-FMutableSystemSettingsOverrides::FMutableSystemSettingsOverrides(bool bUseProgressiveMipStreaming, bool bOnlyGenerateRequestedLODs,
-	mu::FImageOperator::FImagePixelFormatFunc InImagePixelFormatFunc)
-{
-	// Cache previous settings
-	UCustomizableObjectSystem* System = UCustomizableObjectSystem::GetInstanceChecked();
-	bOldIsProgressiveMipStreamingEnabled = System->IsProgressiveMipStreamingEnabled();
-	bOldIsOnlyGenerateRequestedLODsEnabled = System->IsOnlyGenerateRequestedLODsEnabled();
-	OldImagePixelFormatFunc = System->GetPrivate()->ImageFormatOverrideFunc;
-	
-	// Cache desired settings
-	bIsProgressiveMipStreamingEnabled = bUseProgressiveMipStreaming;
-	bIsOnlyGenerateRequestedLODsEnabled = bOnlyGenerateRequestedLODs;
-	ImagePixelFormatFunc = InImagePixelFormatFunc;
-}
-
-
-void FMutableSystemSettingsOverrides::ApplySettingsOverrides() const
-{
-	UE_LOG(LogMutable, Display, TEXT("Overriding system settings for this instance update."))
-	
-	UCustomizableObjectSystem* System = UCustomizableObjectSystem::GetInstanceChecked();
-	System->SetProgressiveMipStreamingEnabled(bIsProgressiveMipStreamingEnabled);
-	System->SetOnlyGenerateRequestedLODsEnabled(bIsOnlyGenerateRequestedLODsEnabled);
-	
-	if (ensure(IsInGameThread()))
-	{
-		PrepareUnrealCompression();
-		
-		UCustomizableObjectSystemPrivate* Private = System->GetPrivate();
-		check(Private)
-		Private->ImageFormatOverrideFunc = ImagePixelFormatFunc;
-	}
-	else
-	{
-		UE_LOG(LogMutable, Error, TEXT("Failed to apply the MutableSystem Pixel Format override. Invocation of method performed outside the MainThread"))
-	}
-}
-
-
-void FMutableSystemSettingsOverrides::RestoreSettings() const
-{
-	UE_LOG(LogMutable, Display, TEXT("Restoring system settings."))
-	
- 	// apply the settings to the system using the old data
- 	UCustomizableObjectSystem* System = UCustomizableObjectSystem::GetInstanceChecked();
- 	System->SetProgressiveMipStreamingEnabled(bOldIsProgressiveMipStreamingEnabled);
- 	System->SetOnlyGenerateRequestedLODsEnabled(bOldIsOnlyGenerateRequestedLODsEnabled);
-
-	if (ensure(IsInGameThread()))
-	{
-		PrepareUnrealCompression();
-		
-		UCustomizableObjectSystemPrivate* Private = System->GetPrivate();
-		check(Private)
-		Private->ImageFormatOverrideFunc = OldImagePixelFormatFunc;
-	}
-	else
-	{
-		UE_LOG(LogMutable, Error, TEXT("Failed to restore the MutableSystem Pixel Format override. Invocation of method performed outside the MainThread"))
-	}
-}
-
-#endif
 
 
 static FAutoConsoleVariableSink CVarMutableSink(FConsoleCommandDelegate::CreateStatic(&CVarMutableSinkFunction));
@@ -317,22 +253,30 @@ FUpdateContextPrivate::FUpdateContextPrivate(UCustomizableObjectInstance& InInst
 	CapturedDescriptor = Descriptor;
 	InObject->GetPrivate()->ApplyStateForcedValuesToParameters(CapturedDescriptor);
 
-	CapturedDescriptorHash = FDescriptorHash(Descriptor);
-	NumObjectComponents = InObject->GetComponentCount();
-	
 	if (const UModelResources* ModelResources = InObject->GetPrivate()->GetModelResources())
 	{
+		CapturedDescriptor.bStreamingEnabled = IsStreamingEnabled(*InObject, Descriptor.State);
+
 		FirstLODAvailable = ModelResources->FirstLODAvailable;
 		FirstResidentLOD = ModelResources->NumLODsToStream;
 		ComponentNames = ModelResources->ComponentNamesPerObjectComponent;
 	}
 
-	MutableSystem = UCustomizableObjectSystem::GetInstance()->GetPrivate()->MutableSystem;	
+	CapturedDescriptorHash = FDescriptorHash(Descriptor);
+	NumObjectComponents = InObject->GetComponentCount();
+
+	UCustomizableObjectSystem* System = UCustomizableObjectSystem::GetInstanceChecked();
+	UCustomizableObjectSystemPrivate* SystemPrivate = System->GetPrivate();
+
+	MutableSystem = SystemPrivate->MutableSystem;	
 	check(MutableSystem);
-
-	UCustomizableObjectSystem* System = UCustomizableObjectSystem::GetInstance();
-	System->GetPrivate()->CacheTextureParameters(CapturedDescriptor.GetTextureParameters());
-
+	
+	bProgressiveMipStreamingEnabled = System->IsProgressiveMipStreamingEnabled();
+	bIsOnlyGenerateRequestedLODsEnabled = System->IsOnlyGenerateRequestedLODsEnabled();
+#if WITH_EDITOR
+	PixelFormatOverride = SystemPrivate->ImageFormatOverrideFunc;
+#endif
+	
 	bValid = true;
 }
 
@@ -579,18 +523,6 @@ FUpdateContextPrivate::FUpdateContextPrivate(UCustomizableObjectInstance& InInst
 }
 
 
-FUpdateContextPrivate::~FUpdateContextPrivate()
-{
-	check(IsInGameThread());
-
-	if (bValid && UCustomizableObjectSystem::IsCreated())
-	{
-		UCustomizableObjectSystem* System = UCustomizableObjectSystem::GetInstance();
-		System->GetPrivate()->UnCacheTextureParameters(CapturedDescriptor.GetTextureParameters());
-	}
-}
-
-
 void FUpdateContextPrivate::SetMinLOD(const TMap<FName, uint8>& MinLOD)
 {
 	CapturedDescriptor.MinLOD = MinLOD;
@@ -667,13 +599,13 @@ void FUpdateContextPrivate::InitMeshDescriptors(int32 Size)
 }
 
 
-const TArray<TArray<mu::FResourceID>>& FUpdateContextPrivate::GetMeshDescriptors() const
+const TArray<TArray<UE::Mutable::Private::FMeshId>>& FUpdateContextPrivate::GetMeshDescriptors() const
 {
 	return MeshDescriptors;
 }
 
 
-TArray<mu::FResourceID>* FUpdateContextPrivate::GetMeshDescriptors(FCustomizableObjectComponentIndex Index)
+TArray<UE::Mutable::Private::FMeshId>* FUpdateContextPrivate::GetMeshDescriptors(FCustomizableObjectComponentIndex Index)
 {
 	if (MeshDescriptors.IsValidIndex(Index.GetValue()))
 	{
@@ -815,7 +747,7 @@ void FMutablePendingInstanceWork::AddDiscard(const FMutablePendingInstanceDiscar
 }
 
 
-void FMutablePendingInstanceWork::AddIDRelease(mu::FInstance::FID IDToRelease)
+void FMutablePendingInstanceWork::AddIDRelease(UE::Mutable::Private::FInstance::FID IDToRelease)
 {
 	PendingIDsToRelease.Add(IDToRelease);
 }
@@ -912,30 +844,17 @@ void UCustomizableObjectSystem::InitSystem()
 	Private->CurrentInstanceBeingUpdated = nullptr;
 
 	Private->LastWorkingMemoryBytes = CVarWorkingMemoryKB->GetInt() * 1024;
-	Private->LastGeneratedResourceCacheSize = CVarGeneratedResourcesCacheSize.GetValueOnGameThread();
 
-	mu::FSettings Settings;
+	UE::Mutable::Private::FSettings Settings;
 	Settings.SetProfile(false);
 	Settings.SetWorkingMemoryBytes(Private->LastWorkingMemoryBytes);
-	Private->MutableSystem = MakeShared<mu::FSystem>(Settings);
+	Private->MutableSystem = MakeShared<UE::Mutable::Private::FSystem>(Settings);
 	check(Private->MutableSystem);
 
 	Private->Streamer = MakeShared<FUnrealMutableModelBulkReader>();
 	check(Private->Streamer != nullptr);
 	Private->MutableSystem->SetStreamingInterface(Private->Streamer);
 
-	// Set up the external image provider, for image parameters.
-	TSharedPtr<FUnrealMutableResourceProvider> Provider = MakeShared<FUnrealMutableResourceProvider>();
-	check(Provider != nullptr);
-	Private->ResourceProvider = Provider;
-	Private->MutableSystem->SetExternalResourceProvider(Provider);
-
-#if WITH_EDITORONLY_DATA
-	Private->EditorImageProvider = NewObject<UEditorImageProvider>();
-	check(Private->EditorImageProvider);
-	RegisterImageProvider(Private->EditorImageProvider);
-#endif
-	
 	GetPrivate()->DefaultInstanceLODManagement = NewObject<UCustomizableInstanceLODManagement>();
 	check(GetPrivate()->DefaultInstanceLODManagement != nullptr);
 	GetPrivate()->CurrentInstanceLODManagement = GetPrivate()->DefaultInstanceLODManagement;
@@ -966,7 +885,7 @@ void UCustomizableObjectSystem::BeginDestroy()
 #if !UE_SERVER
 		FStreamingManagerCollection::Get().RemoveStreamingManager(GetPrivate());
 		
-		FTSTicker::GetCoreTicker().RemoveTicker(Private->TickWarningsDelegateHandle);
+		FTSTicker::RemoveTicker(Private->TickWarningsDelegateHandle);
 #endif // !UE_SERVER
 		
 		// Complete pending taskgraph tasks
@@ -1014,76 +933,6 @@ UCustomizableObjectSystem* UCustomizableObjectSystemPrivate::GetPublic() const
 	return Public;
 }
 
-
-TAutoConsoleVariable<bool> CVarCleanupTextureCache(
-	TEXT("mutable.EnableCleanupCache"),
-	true,
-	TEXT("If enabled stale textures and meshes in mutable's cache will be removed."),
-	ECVF_Scalability);
-
-
-void UCustomizableObjectSystemPrivate::CleanupCache()
-{
-	check(IsInGameThread());
-
-	const bool bCleanupEnabled = CVarCleanupTextureCache.GetValueOnGameThread();
-
-	for (int32 ModelIndex = 0; ModelIndex < ModelResourcesCache.Num();)
-	{
-		if (!ModelResourcesCache[ModelIndex].Object.IsValid(false, true))
-		{
-			// The whole object has been destroyed. Remove everything.
-			ModelResourcesCache.RemoveAtSwap(ModelIndex);
-		}
-		else
-		{
-			if (bCleanupEnabled)
-			{
-				// Remove stale textures
-				for (auto Iterator = ModelResourcesCache[ModelIndex].Images.CreateIterator(); Iterator; ++Iterator)
-				{
-					if (Iterator->Value.IsStale())
-					{
-						Iterator.RemoveCurrent();
-					}
-				}
-
-				// Remove stale meshes
-				for (auto Iterator = ModelResourcesCache[ModelIndex].Meshes.CreateIterator(); Iterator; ++Iterator)
-				{
-					if (Iterator->Value.IsStale())
-					{
-						Iterator.RemoveCurrent();
-					}
-				}
-			}
-
-			++ModelIndex;
-		}
-	}
-}
-
-
-FMutableResourceCache& UCustomizableObjectSystemPrivate::GetObjectCache(const UCustomizableObject* Object)
-{
-	check(IsInGameThread());
-
-	// Not mandatory, but a good place for a cleanup
-	CleanupCache();
-
-	for (int ModelIndex = 0; ModelIndex < ModelResourcesCache.Num(); ++ModelIndex)
-	{
-		if (ModelResourcesCache[ModelIndex].Object==Object)
-		{
-			return ModelResourcesCache[ModelIndex];
-		}
-	}
-		
-	// Not found, create and add it.
-	ModelResourcesCache.Push(FMutableResourceCache());
-	ModelResourcesCache.Last().Object = Object;
-	return ModelResourcesCache.Last();
-}
 
 bool bForceStreamMeshLODs = false;
 
@@ -1158,6 +1007,7 @@ static FAutoConsoleVariable CVarDescriptorDebugPrint(
 
 void FinishUpdateGlobal(const TSharedRef<FUpdateContextPrivate>& Context)
 {
+	MUTABLE_CPUPROFILER_SCOPE(FinishUpdateGlobal);
 	check(IsInGameThread())
 
 	UCustomizableObjectInstance* Instance = Context->Instance.Get();
@@ -1173,7 +1023,6 @@ void FinishUpdateGlobal(const TSharedRef<FUpdateContextPrivate>& Context)
 	{
 		SystemPrivate->CurrentInstanceBeingUpdated = nullptr;
 		SystemPrivate->CurrentMutableOperation = nullptr;
-		SystemPrivate->ClearResourceCacheProtected();
 	}
 	
 	if (Instance)
@@ -1185,22 +1034,11 @@ void FinishUpdateGlobal(const TSharedRef<FUpdateContextPrivate>& Context)
 		case EUpdateResult::Success:
 		case EUpdateResult::Warning:
 			PrivateInstance->SkeletalMeshStatus = ESkeletalMeshStatus::Success;
-
-			if (SystemPrivate)
-			{
-				SystemPrivate->UnCacheTextureParameters(PrivateInstance->CommittedDescriptor.GetTextureParameters());				
-			}
-
+			
 			PrivateInstance->CommittedDescriptor = Context->MoveCommittedDescriptor();
 			PrivateInstance->CommittedDescriptorHash = Context->GetCapturedDescriptorHash();
 
 			PrivateInstance->bAutomaticUpdateRequired = false;
-
-			if (SystemPrivate)
-			{
-				// Cache new Texture FParameters
-				SystemPrivate->CacheTextureParameters(PrivateInstance->CommittedDescriptor.GetTextureParameters());
-			}
 			
 			// Delegates must be called only after updating the Instance flags.
 			Instance->UpdatedDelegate.Broadcast(Instance);
@@ -1228,41 +1066,56 @@ void FinishUpdateGlobal(const TSharedRef<FUpdateContextPrivate>& Context)
 
 	if (UCustomizableObjectSystem::IsUpdateResultValid(Context->UpdateResult))
 	{
+		MUTABLE_CPUPROFILER_SCOPE(FinishUpdateGlobal_Callbacks);
+
 		// Call CustomizableObjectInstanceUsages updated callbacks.
-		for (TObjectIterator<UCustomizableObjectInstanceUsage> It; It; ++It) // Since iterating objects is expensive, for now CustomizableObjectInstanceUsage does not have a FinishUpdate function.
+		if (Context->bOptimizedUpdate)
 		{
-			UCustomizableObjectInstanceUsage* InstanceUsage = *It;
-			if (!IsValid(InstanceUsage))
+			for (TWeakObjectPtr<UCustomizableObjectInstanceUsage>& WeakUsage : Context->AttachedParentUpdated)
 			{
-				continue;
-			}
+				TStrongObjectPtr<UCustomizableObjectInstanceUsage> InstanceUsage = WeakUsage.Pin();
+				if (!IsValid(InstanceUsage.Get()))
+				{
+					return;
+				}
 
 #if WITH_EDITOR
-			if (It->GetPrivate()->IsNetMode(NM_DedicatedServer))
-			{
-				continue;
+				if (InstanceUsage->GetPrivate()->IsNetMode(NM_DedicatedServer))
+				{
+					continue;
+				}
+#endif
+				InstanceUsage->GetPrivate()->Callbacks();
 			}
+		}
+		else
+		{
+			for (TObjectIterator<UCustomizableObjectInstanceUsage> It; It; ++It) // Since iterating objects is expensive, for now CustomizableObjectInstanceUsage does not have a FinishUpdate function.
+			{
+				UCustomizableObjectInstanceUsage* InstanceUsage = *It;
+				if (!IsValid(InstanceUsage))
+				{
+					continue;
+				}
+
+#if WITH_EDITOR
+				if (It->GetPrivate()->IsNetMode(NM_DedicatedServer))
+				{
+					continue;
+				}
 #endif
 
-			if (InstanceUsage->GetCustomizableObjectInstance() == Instance &&
-				(!Context->bOptimizedUpdate || Context->AttachedParentUpdated.Find(InstanceUsage)))
-			{
-				InstanceUsage->GetPrivate()->Callbacks();
+				if (InstanceUsage->GetCustomizableObjectInstance() == Instance)
+				{
+					InstanceUsage->GetPrivate()->Callbacks();
+				}
 			}
 		}
 	}
 
 	FUpdateContext ContextPublic;
 	ContextPublic.UpdateResult = Context->UpdateResult;
-
-#if WITH_EDITORONLY_DATA
-	// Restore the overriden system settings (bake operation)
-	if (Context->UpdateSettingsOverride)
-	{
-		Context->UpdateSettingsOverride->RestoreSettings();
-		Context->UpdateSettingsOverride = nullptr;
-	}
-#endif
+	ContextPublic.Instance = Instance;
 	
 	Context->UpdateCallback.ExecuteIfBound(ContextPublic);
 	Context->UpdateNativeCallback.Broadcast(ContextPublic);
@@ -1304,7 +1157,7 @@ void FinishUpdateGlobal(const TSharedRef<FUpdateContextPrivate>& Context)
 	const FName InstanceName = GetFNameSafe(Instance);
 	UE_LOG(LogMutable, Verbose, TEXT("Finished Update Skeletal Mesh Async. CustomizableObject=%s Instance=%s, Frame=%d  QueueTime=%f, UpdateTime=%f"), *ObjectName.ToString(), *InstanceName.ToString(), GFrameNumber, Context->QueueTime, Context->UpdateTime);
 	
-	if (SystemPrivate && FLogBenchmarkUtil::IsBenchmarkingReportingEnabled())
+	if (SystemPrivate && FLogBenchmarkUtil::IsBenchmarkingReportingEnabled())	
 	{
 		FFunctionGraphTask::CreateAndDispatchWhenReady( // Calling Benchmark in a task so we make sure we exited all scopes.
 		[Context]()
@@ -1334,36 +1187,82 @@ void FinishUpdateGlobal(const TSharedRef<FUpdateContextPrivate>& Context)
 }
 
 
-bool RequiresReinitPose(USkeletalMesh* CurrentSkeletalMesh, USkeletalMesh* SkeletalMesh)
+bool RequiresReinitPose(USkeletalMesh* CurrentSkeletalMesh, USkeletalMesh* NewSkeletalMesh)
 {
-	if (CurrentSkeletalMesh == SkeletalMesh)
+	MUTABLE_CPUPROFILER_SCOPE(RequiresReinitPose);
+	
+	if (CurrentSkeletalMesh == NewSkeletalMesh)
 	{
 		return false;
 	}
 
-	if (!CurrentSkeletalMesh || !SkeletalMesh)
+	if (!CurrentSkeletalMesh || !NewSkeletalMesh)
 	{
-		return SkeletalMesh != nullptr;
+		return NewSkeletalMesh != nullptr;
 	}
 
-	if (CurrentSkeletalMesh->GetLODNum() != SkeletalMesh->GetLODNum())
+	if (CurrentSkeletalMesh->GetLODNum() != NewSkeletalMesh->GetLODNum())
 	{
 		return true;
 	}
 
 	const FSkeletalMeshRenderData* CurrentRenderData = CurrentSkeletalMesh->GetResourceForRendering();
-	const FSkeletalMeshRenderData* NewRenderData = SkeletalMesh->GetResourceForRendering();
+	const FSkeletalMeshRenderData* NewRenderData = NewSkeletalMesh->GetResourceForRendering();
 	if (!CurrentRenderData || !NewRenderData)
 	{
 		return false;
 	}
 
-	const int32 NumLODs = SkeletalMesh->GetLODNum();
-	for (int32 LODIndex = 0; LODIndex < NumLODs; ++LODIndex)
+	// Instead of comparing the bone indices compare the name of the bones
+	if (CVarRequiresReinitCompareBoneNames.GetValueOnAnyThread())
 	{
-		if (CurrentRenderData->LODRenderData[LODIndex].RequiredBones != NewRenderData->LODRenderData[LODIndex].RequiredBones)
+		const FReferenceSkeleton& NewSkeletalMeshRefSkeleton = NewSkeletalMesh->GetRefSkeleton();
+		const FReferenceSkeleton& CurrentSkeletalMeshRefSkeleton = CurrentSkeletalMesh->GetRefSkeleton();
+	
+		const int32 NumLODs = NewSkeletalMesh->GetLODNum();
+		for (int32 LODIndex = 0; LODIndex < NumLODs; ++LODIndex)
 		{
-			return true;
+			const TArrayView<const FBoneIndexType> CurrentRequiredBones (CurrentRenderData->LODRenderData[LODIndex].RequiredBones);
+			const TArrayView<const FBoneIndexType> NewRequiredBones (NewRenderData->LODRenderData[LODIndex].RequiredBones);
+
+			if (CurrentRequiredBones.Num() != NewRequiredBones.Num())
+			{
+				return true;
+			}
+
+			// Iterate over the ref skeletons comparing the names of each of the bones found there by using the value for each one of the LODs
+			// If the names match we should assume that it is safe to not re-init the pose.
+		
+			const TArray<FMeshBoneInfo>& CurrentBoneInfo = CurrentSkeletalMeshRefSkeleton.GetRefBoneInfo();
+			const TArray<FMeshBoneInfo>& NewBoneInfo = NewSkeletalMeshRefSkeleton.GetRefBoneInfo();
+
+			const int32 RequiredBoneCount = CurrentRequiredBones.Num();
+			for (int32 Index = 0; Index < RequiredBoneCount; ++Index)
+			{
+				const FBoneIndexType& NewBoneIndex = NewRequiredBones[Index];
+				const FBoneIndexType& CurrentBoneIndex = CurrentRequiredBones[Index];
+
+				if (NewBoneIndex == CurrentBoneIndex)
+				{
+					continue;
+				}
+			
+				if (NewBoneInfo[NewBoneIndex].Name != CurrentBoneInfo[CurrentBoneIndex].Name)
+				{
+					return true;
+				}
+			}
+		}
+	}
+	else
+	{
+		const int32 NumLODs = NewSkeletalMesh->GetLODNum();
+		for (int32 LODIndex = 0; LODIndex < NumLODs; ++LODIndex)
+		{
+			if (CurrentRenderData->LODRenderData[LODIndex].RequiredBones != NewRenderData->LODRenderData[LODIndex].RequiredBones)
+			{
+				return true;
+			}
 		}
 	}
 
@@ -1393,6 +1292,8 @@ void UpdateSkeletalMesh(const TSharedRef<FUpdateContextPrivate>& Context)
 		CustomizableObjectInstance->PreSetSkeletalMeshDelegate.Broadcast(Params);
 		CustomizableObjectInstance->PreSetSkeletalMeshNativeDelegate.Broadcast(Params);
 	}
+	
+	uint32 ParentsWithOverrideMaterialsUpdatedCount = 0;
 	
 	UCustomizableInstancePrivate* CustomizableObjectInstancePrivateData = CustomizableObjectInstance->GetPrivate();
 	check(CustomizableObjectInstancePrivateData != nullptr);
@@ -1436,31 +1337,45 @@ void UpdateSkeletalMesh(const TSharedRef<FUpdateContextPrivate>& Context)
 			bAttachedParentUpdated = true;
 		}
 
-		TArray<TObjectPtr<UMaterialInterface>> OldOverridenMaterials = Parent->OverrideMaterials;
-
-		if (Parent->HasOverrideMaterials())
+		// Skip further checks since the instance did not change and the component has the correct SkeletalMesh.
+		if (!bAttachedParentUpdated && Context->bOptimizedUpdate)
 		{
-			UE_LOG(LogMutable, Log, TEXT("Attaching Customizable Skeletal Component to Skeletal Mesh Component with overriden materials! Deleting overrides."));
-			Parent->EmptyOverrideMaterials();
+			continue;
 		}
 
+		TArray<TObjectPtr<UMaterialInterface>> NewOverridenMaterials;
+
 		const bool bIsTransientMesh = SkeletalMesh ? SkeletalMesh->HasAllFlags(EObjectFlags::RF_Transient) : false;
-		const bool bUseOverrideMaterials = !bIsTransientMesh || (CustomizableObject->bEnableMeshCache && UCustomizableObjectSystem::IsMeshCacheEnabled());
+		const bool bIsUsingMeshCache = CustomizableObject->bEnableMeshCache && UCustomizableObjectSystem::IsMeshCacheEnabled();
+		const bool bUseOverrideMaterials = !bIsTransientMesh || bIsUsingMeshCache;
 		if (bUseOverrideMaterials)
 		{
 			if (FCustomizableInstanceComponentData* ComponentData = CustomizableObjectInstance->GetPrivate()->GetComponentData(Usage->GetComponentName()))
 			{
-				for (int32 Index = 0; Index < ComponentData->OverrideMaterials.Num(); ++Index)
-				{
-					Parent->SetMaterial(Index, ComponentData->OverrideMaterials[Index]);
-				}
+				NewOverridenMaterials = ComponentData->OverrideMaterials;
 			}
 		}
 
-		bAttachedParentUpdated |= OldOverridenMaterials != Parent->OverrideMaterials;
+		if (Parent->OverrideMaterials != NewOverridenMaterials)
+		{
+			// Before setting the new override materials clear the old ones set in the Skeletal Mesh Component
+			// Note : this also resets the array of overlay materials used for each one of the override materials.
+			Parent->EmptyOverrideMaterials();
+
+			// Set the new override materials
+			for (int32 Index = 0; Index < NewOverridenMaterials.Num(); ++Index)
+			{
+				Parent->SetMaterial(Index, NewOverridenMaterials[Index]);
+			}
+
+			ParentsWithOverrideMaterialsUpdatedCount++;
+			
+			bAttachedParentUpdated = true;
+		}
+
 
 		UMaterialInterface* OverlayMaterial = nullptr;
-		if (bUseOverrideMaterials /* bUseOverlayMaterials*/)
+		if (bUseOverrideMaterials)
 		{
 			if (FCustomizableInstanceComponentData* ComponentData = CustomizableObjectInstance->GetPrivate()->GetComponentData(Usage->GetComponentName()))
 			{
@@ -1489,10 +1404,15 @@ void UpdateSkeletalMesh(const TSharedRef<FUpdateContextPrivate>& Context)
 			Context->AttachedParentUpdated.Add(Usage);
 		}
 	}
+
+	if (ParentsWithOverrideMaterialsUpdatedCount > 0)
+	{
+		UE_LOG(LogMutable, Verbose, TEXT("A total of %u Skeletal Mesh Components got their override materials updated."), ParentsWithOverrideMaterialsUpdatedCount);
+	}
 }
 
 
-void UCustomizableObjectSystemPrivate::GetMipStreamingConfig(const UCustomizableObjectInstance& Instance, bool& bOutNeverStream, int32& OutMipsToSkip) const
+void UCustomizableObjectSystemPrivate::GetMipStreamingConfig(const UCustomizableObjectInstance& Instance, bool bTextureStreamingEnabled, bool& bOutNeverStream, int32& OutMipsToSkip) const
 {
 	bOutNeverStream = false;
 
@@ -1519,7 +1439,7 @@ void UCustomizableObjectSystemPrivate::GetMipStreamingConfig(const UCustomizable
 
 	// Streaming disabled from platform settings or from platform CustomizableObjectSystem properties?
 #if PLATFORM_SUPPORTS_TEXTURE_STREAMING
-	if (!IStreamingManager::Get().IsTextureStreamingEnabled() || !EnableMutableProgressiveMipStreaming)
+	if (!IStreamingManager::Get().IsTextureStreamingEnabled() || !bTextureStreamingEnabled)
 	{
 		bOutNeverStream = true;
 	}
@@ -1549,52 +1469,6 @@ void UCustomizableObjectSystemPrivate::SetReplaceDiscardedWithReferenceMeshEnabl
 int32 UCustomizableObjectSystemPrivate::GetNumSkeletalMeshes() const
 {
 	return NumSkeletalMeshes;
-}
-
-
-void UCustomizableObjectSystemPrivate::AddTextureReference(const FMutableImageCacheKey& TextureId)
-{
-	uint32& CountRef = TextureReferenceCount.FindOrAdd(TextureId);
-
-	CountRef++;
-}
-
-
-bool UCustomizableObjectSystemPrivate::RemoveTextureReference(const FMutableImageCacheKey& TextureId)
-{
-	uint32* CountPtr = TextureReferenceCount.Find(TextureId);
-
-	if (CountPtr && *CountPtr > 0)
-	{
-		(*CountPtr)--;
-
-		if (*CountPtr == 0)
-		{
-			TextureReferenceCount.Remove(TextureId);
-
-			return true;
-		}
-	}
-	else
-	{
-		ensure(false); // Mutable texture reference count is incorrect
-		TextureReferenceCount.Remove(TextureId);
-	}
-
-	return false;
-}
-
-
-bool UCustomizableObjectSystemPrivate::TextureHasReferences(const FMutableImageCacheKey& TextureId) const
-{
-	const uint32* CountPtr = TextureReferenceCount.Find(TextureId);
-
-	if (CountPtr && *CountPtr > 0)
-	{
-		return true;
-	}
-
-	return false;
 }
 
 
@@ -1742,70 +1616,71 @@ void UCustomizableObjectSystemPrivate::EnqueueUpdateSkeletalMesh(const TSharedRe
 	}		
 	case EUpdateRequired::Update:
 	{
-		if (const FMutablePendingInstanceUpdate* QueueElem = MutablePendingInstanceWork.GetUpdate(Instance))
+		if (!Context->bForce)
 		{
-			if (Context->GetCapturedDescriptorHash().IsSubset(QueueElem->Context->GetCapturedDescriptorHash()))
+			if (const FMutablePendingInstanceUpdate* QueueElem = MutablePendingInstanceWork.GetUpdate(Instance))
+			{
+				if (Context->GetCapturedDescriptorHash().IsSubset(QueueElem->Context->GetCapturedDescriptorHash()))
+				{
+					Context->bOptimizedUpdate = true;
+					Context->UpdateResult = EUpdateResult::ErrorOptimized;
+					FinishUpdateGlobal(Context);			
+					return; // The requested update is equal to the last enqueued update.
+				}
+			}	
+
+			if (CurrentMutableOperation &&
+				Instance == CurrentMutableOperation->Instance &&
+				Context->GetCapturedDescriptorHash().IsSubset(CurrentMutableOperation->GetCapturedDescriptorHash()))
 			{
 				Context->bOptimizedUpdate = true;
 				Context->UpdateResult = EUpdateResult::ErrorOptimized;
-				FinishUpdateGlobal(Context);			
-				return; // The requested update is equal to the last enqueued update.
-			}
-		}	
-
-		if (CurrentMutableOperation &&
-			Instance == CurrentMutableOperation->Instance &&
-			Context->GetCapturedDescriptorHash().IsSubset(CurrentMutableOperation->GetCapturedDescriptorHash()))
-		{
-			Context->bOptimizedUpdate = true;
-			Context->UpdateResult = EUpdateResult::ErrorOptimized;
-			FinishUpdateGlobal(Context);
-			return; // The requested update is equal to the running update.
-		}
-	
-		if (Context->GetCapturedDescriptorHash().IsSubset(Instance->GetPrivate()->CommittedDescriptorHash) &&
-			!(CurrentMutableOperation &&
-			Instance == CurrentMutableOperation->Instance)) // This condition is necessary because even if the descriptor is a subset, it will be replaced by the CurrentMutableOperation
-		{
-			if (CVarEnableUpdateOptimization.GetValueOnGameThread()) // TODO Remove hotfix: UE-218957 
-			{
-				Context->bOptimizedUpdate = true;
-
-				// The user may have changed the AttachParent and we need to re-customize it.
-				// In case nothing need to be re-customized, the update will be considered ErrorOptimized.
-				UpdateSkeletalMesh(Context);
-				Context->UpdateResult = Context->AttachedParentUpdated.IsEmpty() ? EUpdateResult::ErrorOptimized : EUpdateResult::Success;
-
 				FinishUpdateGlobal(Context);
+				return; // The requested update is equal to the running update.
 			}
-			else 
+		
+			if (Context->GetCapturedDescriptorHash().IsSubset(Instance->GetPrivate()->CommittedDescriptorHash) &&
+				!(CurrentMutableOperation &&
+				Instance == CurrentMutableOperation->Instance)) // This condition is necessary because even if the descriptor is a subset, it will be replaced by the CurrentMutableOperation
 			{
-				Context->bOptimizedUpdate = false;
+				if (CVarEnableUpdateOptimization.GetValueOnGameThread()) // TODO Remove hotfix: UE-218957 
+				{
+					Context->bOptimizedUpdate = true;
 
-				// The user may have changed the AttachParent and we need to re-customize it.
-				// In case nothing need to be re-customized, the update will be considered ErrorOptimized.
-				UpdateSkeletalMesh(Context);
-				Context->UpdateResult = EUpdateResult::Success;
+					// The user may have changed the AttachParent and we need to re-customize it.
+					// In case nothing need to be re-customized, the update will be considered ErrorOptimized.
+					UpdateSkeletalMesh(Context);
+					Context->UpdateResult = Context->AttachedParentUpdated.IsEmpty() ? EUpdateResult::ErrorOptimized : EUpdateResult::Success;
 
-				FinishUpdateGlobal(Context);
+					FinishUpdateGlobal(Context);
+				}
+				else 
+				{
+					Context->bOptimizedUpdate = false;
+
+					// The user may have changed the AttachParent and we need to re-customize it.
+					// In case nothing need to be re-customized, the update will be considered ErrorOptimized.
+					UpdateSkeletalMesh(Context);
+					Context->UpdateResult = EUpdateResult::Success;
+
+					FinishUpdateGlobal(Context);
+				}
 			}
 		}
-		else
+
+		if (CVarDescriptorDebugPrint->GetBool())
 		{
-			if (CVarDescriptorDebugPrint->GetBool())
-			{
-				FString String = TEXT("DESCRIPTOR DEBUG PRINT\n");
-				String += "================================\n";				
-				String += FString::Printf(TEXT("=== DESCRIPTOR HASH ===\n%s\n"), *Context->GetCapturedDescriptorHash().ToString());
-				String += FString::Printf(TEXT("=== DESCRIPTOR ===\n%s"), *Instance->GetPrivate()->GetDescriptor().ToString());
-				String += "================================";
-				
-				UE_LOG(LogMutable, Log, TEXT("%s"), *String);
-			}
-
-			const FMutablePendingInstanceUpdate InstanceUpdate(Context);
-			MutablePendingInstanceWork.AddUpdate(InstanceUpdate);
+			FString String = TEXT("DESCRIPTOR DEBUG PRINT\n");
+			String += "================================\n";				
+			String += FString::Printf(TEXT("=== DESCRIPTOR HASH ===\n%s\n"), *Context->GetCapturedDescriptorHash().ToString());
+			String += FString::Printf(TEXT("=== DESCRIPTOR ===\n%s"), *Instance->GetPrivate()->GetDescriptor().ToString());
+			String += "================================";
+			
+			UE_LOG(LogMutable, Log, TEXT("%s"), *String);
 		}
+
+		const FMutablePendingInstanceUpdate InstanceUpdate(Context);
+		MutablePendingInstanceWork.AddUpdate(InstanceUpdate);
 
 		break;
 	}
@@ -1837,7 +1712,7 @@ void UCustomizableObjectSystemPrivate::InitDiscardResourcesSkeletalMesh(UCustomi
 }
 
 
-void UCustomizableObjectSystemPrivate::InitInstanceIDRelease(mu::FInstance::FID IDToRelease)
+void UCustomizableObjectSystemPrivate::InitInstanceIDRelease(UE::Mutable::Private::FInstance::FID IDToRelease)
 {
 	check(IsInGameThread());
 
@@ -1862,15 +1737,6 @@ void UCustomizableObjectSystem::SetReplaceDiscardedWithReferenceMeshEnabled(bool
 	{
 		Private->SetReplaceDiscardedWithReferenceMeshEnabled(bIsEnabled);
 	}
-}
-
-
-void UCustomizableObjectSystemPrivate::ClearResourceCacheProtected()
-{
-	check(IsInGameThread());
-
-	ProtectedCachedTextures.Reset(0);
-	ProtectedObjectCachedImages.Reset(0);
 }
 
 
@@ -1950,11 +1816,7 @@ bool UCustomizableObjectSystem::LockObject(UCustomizableObject* InObject)
 		}
 
 		Private->MutablePendingInstanceWork.RemoveUpdatesForObject(InObject);
-
-		// Clear the cache for the instance, since we will remake it
-		FMutableResourceCache& Cache = GetPrivate()->GetObjectCache(InObject);
-		Cache.Clear();
-
+		
 		check(InObject->GetPrivate()->bLocked);
 
 		return true;
@@ -2054,14 +1916,6 @@ void UCustomizableObjectSystemPrivate::UpdateMemoryLimit()
 		check(MutableSystem);
 		MutableSystem->SetWorkingMemoryBytes(MemoryBytes);
 	}
-
-	const uint32 GeneratedResourceCacheSize = CVarGeneratedResourcesCacheSize.GetValueOnGameThread();
-	if (GeneratedResourceCacheSize != LastGeneratedResourceCacheSize)
-	{
-		LastGeneratedResourceCacheSize = GeneratedResourceCacheSize;
-		check(MutableSystem);
-		MutableSystem->SetGeneratedCacheSize(GeneratedResourceCacheSize);
-	}
 }
 
 
@@ -2075,7 +1929,7 @@ namespace impl
 	struct FGetImageData
 	{
 		int32 ImageIndex;
-		mu::FResourceID ImageID;
+		UE::Mutable::Private::FImageId ImageID;
 	};
 	
 
@@ -2090,8 +1944,8 @@ namespace impl
 	struct FGetMeshData
 	{
 		int32 InstanceUpdateLODIndex;
-		mu::FResourceID MeshID;
-		mu::EMeshContentFlags ContentFilter;
+		UE::Mutable::Private::FMeshId MeshID;
+		UE::Mutable::Private::EMeshContentFlags ContentFilter;
 	};
 
 
@@ -2108,16 +1962,16 @@ namespace impl
 	void Task_Mutable_GetImages_GetImage(
 		const TSharedRef<FUpdateContextPrivate>& OperationData,
 		double StartTime,
-		const TSharedPtr<TArray<mu::FResourceID>>& ImagesInThisInstance,
+		const TSharedPtr<TArray<UE::Mutable::Private::FImageId>>& ImagesInThisInstance,
 		int32 ImageIndex,
-		UE::Tasks::TTask<mu::FExtendedImageDesc> GetImageDescTask);
+		UE::Tasks::TTask<UE::Mutable::Private::FExtendedImageDesc> GetImageDescTask);
 
 	
 	/** Process the next Image. If there are no more Images, go to the end of the task. */
 	void Task_Mutable_GetImages_Loop(
 		const TSharedRef<FUpdateContextPrivate>& OperationData,
 		double StartTime,
-		const TSharedPtr<TArray<mu::FResourceID>>& ImagesInThisInstance,
+		const TSharedPtr<TArray<UE::Mutable::Private::FImageId>>& ImagesInThisInstance,
 		int32 ImageIndex);
 
 	
@@ -2209,7 +2063,7 @@ namespace impl
 				const FInstanceUpdateData::FImage& Image = OperationData->InstanceUpdateData.Images[Surface.FirstImage+ImageIndex];
 
 				const FName KeyName = Image.Name;
-				TSharedPtr<const mu::FImage> MutableImage = Image.Image;
+				TSharedPtr<const UE::Mutable::Private::FImage> MutableImage = Image.Image;
 
 				// If the image is null, it must be in the cache (or repeated in this instance), and we don't need to do anything here.
 				if (MutableImage)
@@ -2250,7 +2104,7 @@ namespace impl
 			{
 				FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component.FirstLOD + LODIndex];
 
-				TSharedPtr<const mu::FMesh> Mesh = LOD.Mesh;
+				TSharedPtr<const UE::Mutable::Private::FMesh> Mesh = LOD.Mesh;
 				if (!Mesh || Mesh->IsReference())
 				{
 					continue;
@@ -2265,8 +2119,18 @@ namespace impl
 					SkeletonData.SkeletonIds.AddUnique(Mesh->GetSkeletonID(SkeletonIndex));
 				}
 
+				// Add Skeletons from Mesh Parameters
+				for (const TStrongObjectPtr<USkeletalMesh>& StrongMesh : Mesh->SkeletalMeshes)
+				{
+					USkeletalMesh* SkeletalMesh = StrongMesh.Get();
+					if (ensure(SkeletalMesh))
+					{
+						SkeletonData.Skeletons.AddUnique(SkeletalMesh->GetSkeleton());
+					}
+				}
+
 				// Append BoneMap to the array of BoneMaps
-				const TArray<mu::FBoneName>& BoneMap = Mesh->GetBoneMap();
+				const TArray<UE::Mutable::Private::FBoneName>& BoneMap = Mesh->GetBoneMap();
 				LOD.FirstBoneMap = OperationData->InstanceUpdateData.BoneMaps.Num();
 				LOD.BoneMapCount = BoneMap.Num();
 				OperationData->InstanceUpdateData.BoneMaps.Append(BoneMap);
@@ -2276,7 +2140,7 @@ namespace impl
 				LOD.ActiveBoneCount = Mesh->GetBonePoseCount();
 				for (uint32 BoneIndex = 0; BoneIndex < LOD.ActiveBoneCount; ++BoneIndex)
 				{
-					const mu::FBoneName& BoneId = Mesh->GetBonePoseId(BoneIndex);
+					const UE::Mutable::Private::FBoneName& BoneId = Mesh->GetBonePoseId(BoneIndex);
 
 					OperationData->InstanceUpdateData.ActiveBones.Add(BoneId);
 
@@ -2388,9 +2252,14 @@ namespace impl
 				
 				for (int32 SectionIndex = 0; SectionIndex < LOD.Mesh->Surfaces.Num(); ++SectionIndex)
 				{
-					const mu::FMeshSurface& Surface = LOD.Mesh->Surfaces[SectionIndex];
-					for (const mu::FSurfaceSubMesh& SubMesh : Surface.SubMeshes)
+					const UE::Mutable::Private::FMeshSurface& Surface = LOD.Mesh->Surfaces[SectionIndex];
+					for (const UE::Mutable::Private::FSurfaceSubMesh& SubMesh : Surface.SubMeshes)
 					{
+						if (SubMesh.ExternalId == 0)
+						{
+							continue;	
+						}
+						
 						const uint32 MorphMetadataId = ModelResources->MeshMetadata[SubMesh.ExternalId].MorphMetadataId;
 
 						FRealTimeMorphStreamable* Result = ModelStreamableBulkData->RealTimeMorphStreamables.Find(MorphMetadataId);
@@ -2466,7 +2335,7 @@ namespace impl
 		double StartTime,
 		const TSharedRef<TArray<FGetImageData>>& GetImagesData,
 		int32 GetImageIndex,
-		UE::Tasks::TTask<TSharedPtr<const mu::FImage>> GetImageTask)
+		UE::Tasks::TTask<TSharedPtr<const UE::Mutable::Private::FImage>> GetImageTask)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(Task_Mutable_GetMeshes_GetImage_Post)
 
@@ -2515,7 +2384,7 @@ namespace impl
 
 		const FGetImageData& ImageData = (*GetImagesData)[GetImageIndex];
 		
-		UE::Tasks::TTask<TSharedPtr<const mu::FImage>> GetImageTask = OperationData->MutableSystem->GetImage(OperationData->InstanceID, ImageData.ImageID, 0, 0);
+		UE::Tasks::TTask<TSharedPtr<const UE::Mutable::Private::FImage>> GetImageTask = OperationData->MutableSystem->GetImage(OperationData->InstanceID, ImageData.ImageID, 0, 0);
 
 		UE::Tasks::AddNested(UE::Tasks::Launch(TEXT("Task_Mutable_GetMeshes_GetImage_Post"), [=]()
 		{
@@ -2537,10 +2406,12 @@ namespace impl
 		const UCustomizableObject* CustomizableObject = Instance->GetCustomizableObject();
 		const UModelResources& ModelResources = *CustomizableObject->GetPrivate()->GetModelResources();
 
-		const mu::FInstance* MutableInstance = OperationData->MutableInstance.Get();
+		const UE::Mutable::Private::FInstance* MutableInstance = OperationData->MutableInstance.Get();
 
-		TArray<int32> SurfacesSharedId;
+		TArray<uint32> SurfacesSharedId;
 
+		TArray<int32> GetMaterialSurfaces;
+		
 		const TSharedRef<TArray<FGetImageData>> GetImagesData = MakeShared<TArray<FGetImageData>>();
 		
 		for (int32 InstanceComponentIndex = 0; InstanceComponentIndex < OperationData->NumInstanceComponents; ++InstanceComponentIndex)
@@ -2562,38 +2433,40 @@ namespace impl
 
 				// This lambda does all the work to fill up the surface data
 				auto AddSurface = 
-					[&LOD, &SurfacesSharedId, &ModelResources, &GetImagesData, OperationData, MutableInstance, CustomizableObject, InstanceComponentIndex, MutableLODIndex]
+					[&LOD, &SurfacesSharedId, &ModelResources, &GetImagesData, &GetMaterialSurfaces, OperationData, MutableInstance, CustomizableObject, InstanceComponentIndex, MutableLODIndex]
 					(uint32 SurfaceId, uint32 SurfaceMetadataId, int32 InstanceSurfaceIndex)
 					{
 						int32 BaseSurfaceIndex = InstanceSurfaceIndex;
 						int32 BaseLODIndex = MutableLODIndex;
 
-						OperationData->InstanceUpdateData.Surfaces.Push({});
+						int32 SurfaceIndex = OperationData->InstanceUpdateData.Surfaces.AddDefaulted();
 						FInstanceUpdateData::FSurface& Surface = OperationData->InstanceUpdateData.Surfaces.Last();
 						++LOD.SurfaceCount;
-
-						// Now Surface.MaterialIndex is decoded from a parameter at the end of this if()
-						Surface.SurfaceId = SurfaceId;
-						Surface.SurfaceMetadataId = SurfaceMetadataId;
-
-						const int32 SharedSurfaceId = MutableInstance->GetSharedSurfaceId(InstanceComponentIndex, MutableLODIndex, InstanceSurfaceIndex);
+						
+						const uint32 SharedSurfaceId = MutableInstance->GetSharedSurfaceId(InstanceComponentIndex, MutableLODIndex, InstanceSurfaceIndex);
 						const int32 SharedSurfaceIndex = SurfacesSharedId.Find(SharedSurfaceId);
-
 						SurfacesSharedId.Add(SharedSurfaceId);
 
-						if (SharedSurfaceId != INDEX_NONE)
+						if (SharedSurfaceIndex != INDEX_NONE)
 						{
-							if (SharedSurfaceIndex >= 0)
-							{
-								Surface = OperationData->InstanceUpdateData.Surfaces[SharedSurfaceIndex];
-								return;
-							}
+							Surface = OperationData->InstanceUpdateData.Surfaces[SharedSurfaceIndex];
+							return;
+						}
 
-							// Find the first LOD where this surface can be found
-							MutableInstance->FindBaseSurfaceBySharedId(InstanceComponentIndex, SharedSurfaceId, BaseSurfaceIndex, BaseLODIndex);
+						// New Surface.MaterialIndex is decoded from a parameter at the end of this if()
+						Surface.SurfaceId = SurfaceId;
+						Surface.SurfaceMetadataId = SurfaceMetadataId;
+						Surface.SharedSurfaceId = SharedSurfaceId;
 
-							Surface.SurfaceId = MutableInstance->GetSurfaceId(InstanceComponentIndex, BaseLODIndex, BaseSurfaceIndex);
-							Surface.SurfaceMetadataId = MutableInstance->GetSurfaceCustomId(InstanceComponentIndex, BaseLODIndex, BaseSurfaceIndex);
+						// Find the first LOD where this surface can be found
+						MutableInstance->FindBaseSurfaceBySharedId(InstanceComponentIndex, Surface.SharedSurfaceId, BaseSurfaceIndex, BaseLODIndex);
+
+						Surface.SurfaceId = MutableInstance->GetSurfaceId(InstanceComponentIndex, BaseLODIndex, BaseSurfaceIndex);
+						Surface.SurfaceMetadataId = MutableInstance->GetSurfaceCustomId(InstanceComponentIndex, BaseLODIndex, BaseSurfaceIndex);
+						Surface.MaterialId = MutableInstance->GetMaterialId(InstanceComponentIndex, BaseLODIndex, BaseSurfaceIndex);
+						if (Surface.MaterialId)
+						{
+							GetMaterialSurfaces.Add(SurfaceIndex);
 						}
 
 						// Vectors
@@ -2618,20 +2491,7 @@ namespace impl
 								const FName ScalarName = MutableInstance->GetScalarName(InstanceComponentIndex, BaseLODIndex, BaseSurfaceIndex, ScalarIndex);
 							const float ScalarValue = MutableInstance->GetScalar(InstanceComponentIndex, BaseLODIndex, BaseSurfaceIndex, ScalarIndex);
 
-							FString EncodingMaterialIdString = "__MutableMaterialId";
-
-							// Decoding Material Switch from Mutable parameter name
-							if (ScalarName.ToString().Contains(EncodingMaterialIdString))
-							{
-								Surface.MaterialIndex = static_cast<uint32>(ScalarValue);
-
-								// This parameter is not needed in the final material instance
-								Surface.ScalarCount -= 1;
-							}
-							else
-							{
-								OperationData->InstanceUpdateData.Scalars.Push({ ScalarName, ScalarValue });
-							}
+							OperationData->InstanceUpdateData.Scalars.Push({ ScalarName, ScalarValue });
 						}
 
 						// Images
@@ -2711,8 +2571,33 @@ namespace impl
 
 			}	
 		}
+		
+		UE::Tasks::FTask LastTask = UE::Tasks::MakeCompletedTask<void>();
 
-		Task_Mutable_GetMeshes_GetImage_Loop(OperationData, StartTime, GetImagesData, 0);
+		for (uint32 SurfaceIndex : GetMaterialSurfaces)
+		{
+			LastTask = UE::Tasks::Launch(TEXT("Task_MutableGetMeshes_GetMesh_GetMaterial"), [SurfaceIndex, OperationData]()
+			{
+				UE::Mutable::Private::FMaterialId MaterialId = OperationData->InstanceUpdateData.Surfaces[SurfaceIndex].MaterialId;
+				UE::Tasks::TTask<TSharedPtr<const UE::Mutable::Private::FMaterial>> GetMaterialTask = OperationData->MutableSystem->GetMaterial(OperationData->InstanceID, MaterialId);
+				
+				UE::Tasks::AddNested(UE::Tasks::Launch(TEXT("Task_MutableGetMeshes_GetMesh_GetMaterial_Post"), [=]() mutable
+				{
+					OperationData->InstanceUpdateData.Surfaces[SurfaceIndex].Material = GetMaterialTask.GetResult();
+				},
+				GetMaterialTask,
+				LowLevelTasks::ETaskPriority::Inherit));
+			},
+			LastTask,
+			LowLevelTasks::ETaskPriority::Inherit);
+		}
+			
+		UE::Tasks::AddNested(UE::Tasks::Launch(TEXT("Task_Mutable_GetMeshes_GetImage_Loop"), [=]()
+		{
+			Task_Mutable_GetMeshes_GetImage_Loop(OperationData, StartTime, GetImagesData, 0);
+		},
+		LastTask,
+		LowLevelTasks::ETaskPriority::Inherit));
 	}
 
 
@@ -2722,7 +2607,7 @@ namespace impl
 		double StartTime,
 		const TSharedRef<TArray<FGetMeshData>>& GetMeshesData,
 		int32 GetMeshIndex,
-		UE::Tasks::TTask<TSharedPtr<const mu::FMesh>> GetMeshTask)
+		UE::Tasks::TTask<TSharedPtr<const UE::Mutable::Private::FMesh>> GetMeshTask)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(Task_MutableGetMeshes_GetMesh_Post)
 
@@ -2772,7 +2657,7 @@ namespace impl
 		}
 		
 		const FGetMeshData& MeshData = (*GetMeshesData)[GetMeshIndex];
-		UE::Tasks::TTask<TSharedPtr<const mu::FMesh>> GetMeshTask = 
+		UE::Tasks::TTask<TSharedPtr<const UE::Mutable::Private::FMesh>> GetMeshTask = 
 				OperationData->MutableSystem->GetMesh(OperationData->InstanceID, MeshData.MeshID, MeshData.ContentFilter);
 		
 		UE::Tasks::AddNested(UE::Tasks::Launch(TEXT("Task_MutableGetMeshes_GetMesh_Post"), [=]()
@@ -2811,17 +2696,20 @@ namespace impl
 				OperationData->MutableSystem->SetImagePixelConversionOverride( OperationData->PixelFormatOverride );
 			}
 			
-			// Main instance generation step
-			const mu::FInstance* Instance = OperationData->MutableInstance.Get(); // TODO GMTFuture remove
-			if (!Instance)
-			{
-				UE_LOG(LogMutable, Warning, TEXT("An Instace update has failed."));
-				Task_Mutable_GetMeshes_End(OperationData, StartTime);
-				return;
-			}
+			TSharedPtr<const UE::Mutable::Private::FInstance> Instance = OperationData->MutableSystem->BeginUpdate_MutableThread(OperationData->InstanceID,
+				OperationData->Parameters,
+				OperationData->MeshIdRegistry,
+				OperationData->ImageIdRegistry,
+				OperationData->MaterialIdRegistry,
+				OperationData->GetCapturedDescriptor().GetState(),
+				UE::Mutable::Private::FSystem::AllLODs);
 
+			OperationData->MutableInstance = Instance;
+			
 			const bool bForceGeometryGeneration = CVarForceGeometryOnFirstGeneration.GetValueOnAnyThread();
-		
+
+			TArray<int32> GetMaterialOverrideComponent;
+			
 			const TSharedRef<TArray<FGetMeshData>> GetMeshesData = MakeShared<TArray<FGetMeshData>>();
 			
 			OperationData->InstanceUpdateData.Components.SetNum(OperationData->NumInstanceComponents);
@@ -2849,8 +2737,12 @@ namespace impl
 					continue;
 				}
 
-				Component.OverlayMaterial = Instance->GetOverlayMaterial(InstanceComponentIndex);
-
+				Component.OverlayMaterialId = Instance->GetOverlayMaterialId(InstanceComponentIndex);
+				if (Component.OverlayMaterialId)
+				{
+					GetMaterialOverrideComponent.Add(InstanceComponentIndex);
+				}
+				
 				const uint8 FirstResidentLOD = OperationData->FirstResidentLOD[ComponentName];
 
 				// If the LOD is not generated we still add an empty one to keep indexes aligned.
@@ -2866,23 +2758,48 @@ namespace impl
 					
 					FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component.FirstLOD + LODIndex];
 					
-					LOD.MeshID = Instance->GetMeshId(InstanceComponentIndex, LODIndex);
+					LOD.MeshId = Instance->GetMeshId(InstanceComponentIndex, LODIndex);
 					
-					mu::EMeshContentFlags MeshContentFilter = mu::EMeshContentFlags::AllFlags; 
+					UE::Mutable::Private::EMeshContentFlags MeshContentFilter = UE::Mutable::Private::EMeshContentFlags::AllFlags; 
 					
 					if (!bForceGeometryGeneration)
 					{
 						if (LODIndex < FirstResidentLOD)
 						{
-							EnumRemoveFlags(MeshContentFilter, mu::EMeshContentFlags::GeometryData);
+							EnumRemoveFlags(MeshContentFilter, UE::Mutable::Private::EMeshContentFlags::GeometryData);
 						}
 					}
 					
-					GetMeshesData->Add({ Component.FirstLOD + LODIndex, LOD.MeshID, MeshContentFilter });
+					GetMeshesData->Add({ Component.FirstLOD + LODIndex, LOD.MeshId, MeshContentFilter });
 				}
 			}
 
-			Task_Mutable_GetMeshes_GetMesh_Loop(OperationData, StartTime, GetMeshesData, 0);
+			UE::Tasks::FTask LastTask = UE::Tasks::MakeCompletedTask<void>();
+
+			for (const int32 InstanceComponentIndex : GetMaterialOverrideComponent)
+			{
+				LastTask = UE::Tasks::Launch(TEXT("Task_MutableGetMeshes_GetMesh_GetMaterialOverride"), [InstanceComponentIndex, OperationData]()
+				{
+					UE::Mutable::Private::FMaterialId MaterialId = OperationData->InstanceUpdateData.Components[InstanceComponentIndex].OverlayMaterialId;
+					UE::Tasks::TTask<TSharedPtr<const UE::Mutable::Private::FMaterial>> GetMaterialOverrideTask = OperationData->MutableSystem->GetMaterial(OperationData->InstanceID, MaterialId);
+
+					UE::Tasks::AddNested(UE::Tasks::Launch(TEXT("Task_MutableGetMeshes_GetMesh_GetMaterialOverride_Post"), [=]() mutable
+					{
+						OperationData->InstanceUpdateData.Components[InstanceComponentIndex].OverlayMaterial = GetMaterialOverrideTask.GetResult();
+					},
+					GetMaterialOverrideTask,
+					LowLevelTasks::ETaskPriority::Inherit));
+				},
+				LastTask,
+				LowLevelTasks::ETaskPriority::Inherit);
+			}
+			
+			UE::Tasks::AddNested(UE::Tasks::Launch(TEXT("Task_MutableGetMeshes_GetMesh_Post"), [=]()
+			{
+				Task_Mutable_GetMeshes_GetMesh_Loop(OperationData, StartTime, GetMeshesData, 0);
+			},
+			LastTask,
+			LowLevelTasks::ETaskPriority::Inherit));
 		}
 	}
 
@@ -2912,7 +2829,7 @@ namespace impl
 	void Task_Mutable_GetImages_GetImageDesc(
 		const TSharedRef<FUpdateContextPrivate>& OperationData,
 		double StartTime,
-		const TSharedPtr<TArray<mu::FResourceID>>& ImagesInThisInstance,
+		const TSharedPtr<TArray<UE::Mutable::Private::FImageId>>& ImagesInThisInstance,
 		int32 ImageIndex)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(Task_Mutable_GetImages_GetImageDesc)
@@ -2920,7 +2837,7 @@ namespace impl
 		FInstanceUpdateData::FImage& Image = OperationData->InstanceUpdateData.Images[ImageIndex];
 		
 		// This should only be done when using progressive images, since GetImageDesc does some actual processing.
-		UE::Tasks::TTask<mu::FExtendedImageDesc> GetImageDescTask = OperationData->MutableSystem->GetImageDesc(OperationData->InstanceID, Image.ImageID);
+		UE::Tasks::TTask<UE::Mutable::Private::FExtendedImageDesc> GetImageDescTask = OperationData->MutableSystem->GetImageDesc(OperationData->InstanceID, Image.ImageID);
 		
 		UE::Tasks::AddNested(UE::Tasks::Launch(TEXT("Task_Mutable_GetImages_GetImage"), [=]()
 		{
@@ -2935,9 +2852,9 @@ namespace impl
 	void Task_Mutable_GetImages_GetImage_Post(
 		const TSharedRef<FUpdateContextPrivate>& OperationData,
     	double StartTime,
-    	const TSharedPtr<TArray<mu::FResourceID>>& ImagesInThisInstance,
+    	const TSharedPtr<TArray<UE::Mutable::Private::FImageId>>& ImagesInThisInstance,
     	int32 ImageIndex,
-    	UE::Tasks::TTask<TSharedPtr<const mu::FImage>> GetImageTask,
+    	UE::Tasks::TTask<TSharedPtr<const UE::Mutable::Private::FImage>> GetImageTask,
     	int32 MipSizeX,
 		int32 MipSizeY,
 		int32 FullLODContent,
@@ -2956,8 +2873,8 @@ namespace impl
 		if (bSizeMissmatch)
 		{
 			// Generate a correctly-sized but empty image instead, to avoid crashes.
-			UE_LOG(LogMutable, Warning, TEXT("Mutable generated a wrongly-sized image %llu."), Image.ImageID);
-			Image.Image = MakeShared<mu::FImage>(MipSizeX, MipSizeY, FullLODContent - MipsToSkip, Image.Image->GetFormat(), mu::EInitializationType::Black);
+			UE_LOG(LogMutable, Warning, TEXT("Mutable generated a wrongly-sized image %s."), *Image.ImageID.ToString());
+			Image.Image = MakeShared<UE::Mutable::Private::FImage>(MipSizeX, MipSizeY, FullLODContent - MipsToSkip, Image.Image->GetFormat(), UE::Mutable::Private::EInitializationType::Black);
 		}
 
 		// We need one mip or the complete chain. Otherwise there was a bug.
@@ -2972,10 +2889,10 @@ namespace impl
 		{
 			MUTABLE_CPUPROFILER_SCOPE(GetImage_MipFix);
 
-			UE_LOG(LogMutable, Warning, TEXT("Mutable generated an incomplete mip chain for image %llu."), Image.ImageID);
+			UE_LOG(LogMutable, Warning, TEXT("Mutable generated an incomplete mip chain for image %s."), *Image.ImageID.ToString());
 
 			// Force the right number of mips. The missing data will be black.
-			const TSharedPtr<mu::FImage> NewImage = MakeShared<mu::FImage>(Image.Image->GetSizeX(), Image.Image->GetSizeY(), FullMipCount, Image.Image->GetFormat(), mu::EInitializationType::Black);
+			const TSharedPtr<UE::Mutable::Private::FImage> NewImage = MakeShared<UE::Mutable::Private::FImage>(Image.Image->GetSizeX(), Image.Image->GetSizeY(), FullMipCount, Image.Image->GetFormat(), UE::Mutable::Private::EInitializationType::Black);
 			check(NewImage);	
 			// Formats with BytesPerBlock == 0 will not allocate memory. This type of images are not expected here.
 			check(!NewImage->DataStorage.IsEmpty());
@@ -3000,13 +2917,13 @@ namespace impl
 	void Task_Mutable_GetImages_GetImage(
 		const TSharedRef<FUpdateContextPrivate>& OperationData,
 		double StartTime,
-		const TSharedPtr<TArray<mu::FResourceID>>& ImagesInThisInstance,
+		const TSharedPtr<TArray<UE::Mutable::Private::FImageId>>& ImagesInThisInstance,
 		int32 ImageIndex,
-		UE::Tasks::TTask<mu::FExtendedImageDesc> GetImageDescTask)
+		UE::Tasks::TTask<UE::Mutable::Private::FExtendedImageDesc> GetImageDescTask)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(Task_Mutable_GetImages_GetImage)
 
-		mu::FExtendedImageDesc& ImageDesc = GetImageDescTask.GetResult();
+		UE::Mutable::Private::FExtendedImageDesc& ImageDesc = GetImageDescTask.GetResult();
 
 		FInstanceUpdateData::FImage& Image = OperationData->InstanceUpdateData.Images[ImageIndex];
 		Image.ConstantImagesNeededToGenerate = MoveTemp(ImageDesc.ConstantImagesNeededToGenerate);
@@ -3036,11 +2953,11 @@ namespace impl
 		}
 
 		const bool bCached = ImagesInThisInstance->Contains(Image.ImageID) || // See if it is cached from this same instance (can happen with LODs)
-			(UCustomizableObjectSystem::ShouldReuseTexturesBetweenInstances() && CustomizableObjectSystemPrivate->ProtectedObjectCachedImages.Contains(Image.ImageID)); // See if it is cached from another instance
+			(UCustomizableObjectSystem::ShouldReuseTexturesBetweenInstances() && OperationData->CachedTextures.Contains(Image.ImageID)); // See if it is cached from another instance
 
 		if (bCached)
 		{
-			UE_LOG(LogMutable, VeryVerbose, TEXT("Texture resource with id [%llu] is cached."), Image.ImageID);
+			UE_LOG(LogMutable, VeryVerbose, TEXT("Texture resource with id [%s] is cached."), *Image.ImageID.ToString());
 
 			Task_Mutable_GetImages_Loop(OperationData, StartTime, ImagesInThisInstance, ++ImageIndex);
 			return;
@@ -3062,14 +2979,14 @@ namespace impl
 		const int32 MipSizeY = FMath::Max(Image.FullImageSizeY >> MipsToSkip, 1);
 		if (MipsToSkip > 0 && CustomizableObjectSystemPrivate->EnableSkipGenerateResidentMips != 0 && OperationData->LowPriorityTextures.Find(Image.Name.ToString()) != INDEX_NONE)
 		{
-			TSharedPtr<const mu::FImage> NewImage = MakeShared<mu::FImage>(MipSizeX, MipSizeY, FullLODCount - MipsToSkip, ImageDesc.m_format, mu::EInitializationType::Black);
+			TSharedPtr<const UE::Mutable::Private::FImage> NewImage = MakeShared<UE::Mutable::Private::FImage>(MipSizeX, MipSizeY, FullLODCount - MipsToSkip, ImageDesc.m_format, UE::Mutable::Private::EInitializationType::Black);
 
-			UE::Tasks::TTask<TSharedPtr<const mu::FImage>> DummyTask = UE::Tasks::MakeCompletedTask<TSharedPtr<const mu::FImage>>(NewImage);
+			UE::Tasks::TTask<TSharedPtr<const UE::Mutable::Private::FImage>> DummyTask = UE::Tasks::MakeCompletedTask<TSharedPtr<const UE::Mutable::Private::FImage>>(NewImage);
 			Task_Mutable_GetImages_GetImage_Post(OperationData, StartTime, ImagesInThisInstance, ImageIndex, DummyTask, MipSizeX, MipSizeY, FullLODCount, MipsToSkip);
 		}
 		else
 		{
-			const UE::Tasks::TTask<TSharedPtr<const mu::FImage>> GetImageTask = OperationData->MutableSystem->GetImage(OperationData->InstanceID, Image.ImageID, Image.BaseMip + MipsToSkip, Image.BaseLOD);
+			const UE::Tasks::TTask<TSharedPtr<const UE::Mutable::Private::FImage>> GetImageTask = OperationData->MutableSystem->GetImage(OperationData->InstanceID, Image.ImageID, Image.BaseMip + MipsToSkip, Image.BaseLOD);
 			
 			UE::Tasks::AddNested(UE::Tasks::Launch(TEXT("Task_Mutable_GetImages_GetImage_Post"), [=]()
 			{
@@ -3084,7 +3001,7 @@ namespace impl
 	void Task_Mutable_GetImages_Loop(
 		const TSharedRef<FUpdateContextPrivate>& OperationData,
 		double StartTime,
-		const TSharedPtr<TArray<mu::FResourceID>>& ImagesInThisInstance,
+		const TSharedPtr<TArray<UE::Mutable::Private::FImageId>>& ImagesInThisInstance,
 		int32 ImageIndex)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(Task_Mutable_GetImages_Loop)
@@ -3115,7 +3032,7 @@ namespace impl
 
 			const double StartTime = FPlatformTime::Seconds();		
 
-			const TSharedPtr<TArray<mu::FResourceID>> ImagesInThisInstance = MakeShared<TArray<mu::FResourceID>>();
+			const TSharedPtr<TArray<UE::Mutable::Private::FImageId>> ImagesInThisInstance = MakeShared<TArray<UE::Mutable::Private::FImageId>>();
 			Task_Mutable_GetImages_Loop(OperationData, StartTime, ImagesInThisInstance, 0);
 		}
 		
@@ -3130,7 +3047,7 @@ namespace impl
 
 
 	// This runs in a worker thread.
-	void Task_Mutable_ReleaseInstance(mu::FInstance::FID InstanceID, TSharedPtr<mu::FSystem> MutableSystem, bool bLiveUpdateMode)
+	void Task_Mutable_ReleaseInstance(UE::Mutable::Private::FInstance::FID InstanceID, TSharedPtr<UE::Mutable::Private::FSystem> MutableSystem, bool bLiveUpdateMode)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(Task_Mutable_ReleaseInstance)
 
@@ -3158,7 +3075,7 @@ namespace impl
 
 
 	// This runs in a worker thread.
-	void Task_Mutable_ReleaseInstanceID(const mu::FInstance::FID InstanceID, const TSharedPtr<mu::FSystem>& MutableSystem)
+	void Task_Mutable_ReleaseInstanceID(const UE::Mutable::Private::FInstance::FID InstanceID, const TSharedPtr<UE::Mutable::Private::FSystem>& MutableSystem)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(Task_Mutable_ReleaseInstanceID)
 
@@ -3180,8 +3097,8 @@ namespace impl
 
 		check(OperationData);
 		
-		TMap<mu::FResourceID, FTexturePlatformData*>& ImageToPlatformDataMap = OperationData->ImageToPlatformDataMap;
-		for (const TPair<mu::FResourceID, FTexturePlatformData*>& Pair : ImageToPlatformDataMap)
+		TMap<UE::Mutable::Private::FImageId, FTexturePlatformData*>& ImageToPlatformDataMap = OperationData->ImageToPlatformDataMap;
+		for (const TPair<UE::Mutable::Private::FImageId, FTexturePlatformData*>& Pair : ImageToPlatformDataMap)
 		{
 			delete Pair.Value; // If this is not null then it must mean it hasn't been used, otherwise they would have taken ownership and nulled it
 		}
@@ -3227,20 +3144,6 @@ namespace impl
 		// Actual work
 		// TODO MTBL-391: Review This hotfix
 		UpdateSkeletalMesh(OperationData);
-
-		// All work is done, release unused textures.
-		if (CustomizableObjectSystemPrivate->bReleaseTexturesImmediately)
-		{
-			FMutableResourceCache& Cache = CustomizableObjectSystemPrivate->GetObjectCache(CustomizableObjectInstance->GetCustomizableObject());
-
-			UCustomizableInstancePrivate* CustomizableObjectInstancePrivateData = CustomizableObjectInstance->GetPrivate();
-			for (FGeneratedTexture& GeneratedTexture : CustomizableObjectInstancePrivateData->TexturesToRelease)
-			{
-				UCustomizableInstancePrivate::ReleaseMutableTexture(GeneratedTexture.Key, Cast<UTexture2D>(GeneratedTexture.Texture), Cache);
-			}
-
-			CustomizableObjectInstancePrivateData->TexturesToRelease.Empty();
-		}
 
 		// End Update
 		FinishUpdateGlobal(OperationData);
@@ -3297,7 +3200,7 @@ namespace impl
 					MUTABLE_CPUPROFILER_SCOPE(UpdateSkeletalMesh_PostBeginUpdate2);
 					
 #if WITH_EDITORONLY_DATA
-					CustomizableInstancePrivateData->RegenerateImportedModels();
+					CustomizableInstancePrivateData->RegenerateImportedModels(OperationData);
 #endif
 					CustomizableInstancePrivateData->PostEditChangePropertyWithoutEditor();
 				}
@@ -3307,20 +3210,16 @@ namespace impl
 		if (FLogBenchmarkUtil::IsBenchmarkingReportingEnabled())
 		{
 			// Memory used in the context of this the update of mesh
-			OperationData->UpdateEndPeakBytes = mu::FGlobalMemoryCounter::GetPeak();
+			OperationData->UpdateEndPeakBytes = UE::Mutable::Private::FGlobalMemoryCounter::GetPeak();
 			// Memory used in the context of the mesh update + the baseline memory used by mutable when starting the update
 			OperationData->UpdateEndRealPeakBytes = OperationData->UpdateEndPeakBytes + OperationData->UpdateStartBytes;
 		}
 		
 		UCustomizableObjectSystemPrivate* CustomizableObjectSystemPrivate = System->GetPrivate();
-
-		// Unregister the current CO from the external resource provider.
-		check(IsInGameThread());
-		CustomizableObjectSystemPrivate->ResourceProvider->SetCurrentObject(nullptr);
-
+		
 		// Next Task: Release Mutable. We need this regardless if we cancel or not
 		//-------------------------------------------------------------		
-		const  TSharedPtr<mu::FSystem> MutableSystem = CustomizableObjectSystemPrivate->MutableSystem;
+		const  TSharedPtr<UE::Mutable::Private::FSystem> MutableSystem = CustomizableObjectSystemPrivate->MutableSystem;
 		CustomizableObjectSystemPrivate->LastUpdateMutableTask = CustomizableObjectSystemPrivate->MutableTaskGraph.AddMutableThreadTask(
 			TEXT("Task_Mutable_ReleaseInstance"),
 			[InstanceID = OperationData->InstanceID, MutableSystem, bLiveUpdateMode = OperationData->bLiveUpdateMode]()
@@ -3351,16 +3250,6 @@ namespace impl
 					Task_Game_ReleasePlatformData(ReleaseOperationData);
 				}
 			);
-
-
-			// Unlock step
-			//-------------------------------------------------------------
-			if (CustomizableObjectInstance->GetCustomizableObject())
-			{
-				// Unlock the resource cache for the object used by this instance to avoid
-				// the destruction of resources that we may want to reuse.
-				System->GetPrivate()->ClearResourceCacheProtected();
-			}
 
 			// Next Task: Callbacks
 			//-------------------------------------------------------------
@@ -3398,7 +3287,7 @@ namespace impl
 		
 		UCustomizableObjectSystemPrivate* SystemPrivate = System->GetPrivate();
 
-		const UCustomizableObject* CustomizableObject = OperationData->Object.Get(); 
+		UCustomizableObject* CustomizableObject = OperationData->Object.Get(); 
 		if (!CustomizableObject)
 		{
 			OperationData->UpdateResult = EUpdateResult::Error;
@@ -3434,10 +3323,6 @@ namespace impl
 			ObjectInstancePrivateData->RelevantParameters = OperationData->RelevantParametersInProgress;
 		}
 		
-		// Selectively lock the resource cache for the object used by this instance to avoid the destruction of resources that we may want to reuse.
-		// When protecting textures there mustn't be any left from a previous update
-		check(SystemPrivate->ProtectedCachedTextures.Num() == 0);
-		
 		// TODO: If this is the first code that runs after the CO program has finished AND if it's
 		// guaranteed that the next CO program hasn't started yet, we need to call ClearActiveObject
 		// and CancelPendingLoads on SystemPrivate->ExtensionDataStreamer.
@@ -3446,21 +3331,22 @@ namespace impl
 		//
 		// If the program aborted, AreAnyLoadsPending may return true, as the program doesn't cancel
 		// its own loads on exit (maybe it should?)
-
-		FMutableResourceCache& Cache = SystemPrivate->GetObjectCache(CustomizableObject);
-
-		SystemPrivate->ProtectedCachedTextures.Reset(Cache.Images.Num());
-		SystemPrivate->ProtectedObjectCachedImages.Reset(Cache.Images.Num());
-
-		for (const FInstanceUpdateData::FImage& Image : OperationData->InstanceUpdateData.Images)
+		
 		{
-			FMutableImageCacheKey Key(Image.ImageID, OperationData->MipsToSkip);
-			const TWeakObjectPtr<UTexture2D>* TexturePtr = Cache.Images.Find(Key);
-
-			if (TexturePtr && TexturePtr->Get() && SystemPrivate->TextureHasReferences(Key))
+			FTextureCache& TextureCache = CustomizableObject->GetPrivate()->TextureCache;
+		
+			for (const FInstanceUpdateData::FImage& Image : OperationData->InstanceUpdateData.Images)
 			{
-				SystemPrivate->ProtectedCachedTextures.Add(TexturePtr->Get());
-				SystemPrivate->ProtectedObjectCachedImages.Add(Image.ImageID);
+#if	WITH_EDITOR
+				const FTextureCache::FId TextureCacheKey = FTextureCache::FId(Image.ImageID, OperationData->MipsToSkip, OperationData->bBake);
+#else
+				const FTextureCache::FId TextureCacheKey = FTextureCache::FId(Image.ImageID, OperationData->MipsToSkip);
+#endif
+				if (const UTexture2D* Texture = TextureCache.Get(TextureCacheKey))
+				{
+					OperationData->Objects.Add(TStrongObjectPtr(Texture));
+					OperationData->CachedTextures.Add(Image.ImageID);
+				}
 			}
 		}
 
@@ -3468,7 +3354,7 @@ namespace impl
 		// which will safely access the GlobalExternalImages map, and then just get the cached image or issue a disk read
 
 		// Copy data generated in the mutable thread over to the instance
-		ObjectInstancePrivateData->PrepareForUpdate(OperationData);
+		ObjectInstancePrivateData->PrepareForUpdate();
 
 		// Task: Mutable GetImages
 		//-------------------------------------------------------------
@@ -3486,7 +3372,7 @@ namespace impl
 
 		// Next Task: Load Unreal Assets
 		//-------------------------------------------------------------
-		UE::Tasks::FTask Game_LoadUnrealAssets = ObjectInstancePrivateData->LoadAdditionalAssetsAndData(OperationData);
+		UE::Tasks::FTask Game_LoadUnrealAssets = LoadAdditionalAssetsAndData(OperationData);
 
 		// Next-next Task: Convert Resources
 		//-------------------------------------------------------------
@@ -3502,14 +3388,14 @@ namespace impl
 
 
 	/** Enqueue the release ID operation in the Mutable queue */
-	void Task_Game_ReleaseInstanceID(const mu::FInstance::FID IDToRelease)
+	void Task_Game_ReleaseInstanceID(const UE::Mutable::Private::FInstance::FID IDToRelease)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(Task_Game_ReleaseInstanceID)
 
 		UCustomizableObjectSystem* System = UCustomizableObjectSystem::GetInstanceChecked();
 		UCustomizableObjectSystemPrivate* SystemPrivate = System->GetPrivate();
 
-		const TSharedPtr<mu::FSystem> MutableSystem = SystemPrivate->MutableSystem;
+		const TSharedPtr<UE::Mutable::Private::FSystem> MutableSystem = SystemPrivate->MutableSystem;
 
 		// Task: Release Instance ID
 		//-------------------------------------------------------------
@@ -3541,9 +3427,10 @@ namespace impl
 			Operation->bLevelBegunPlay = GWorld->GetBegunPlay();
 		}
 
-		Operation->StartUpdateTime = FPlatformTime::Seconds();
-		
 		UCustomizableObjectSystem* System = UCustomizableObjectSystem::GetInstance();
+		
+		Operation->StartUpdateTime = FPlatformTime::Seconds();
+
 		if (!System)
 		{
 			Operation->UpdateResult = EUpdateResult::Error;
@@ -3632,7 +3519,8 @@ namespace impl
 
 		const UModelResources& ModelResources = Instance->GetCustomizableObject()->GetPrivate()->GetModelResourcesChecked();
 
-		const FString& StateName = ObjectPrivate->GetStateName(InstancePrivate->GetState());
+		const int32 State = InstancePrivate->GetState();
+		const FString& StateName = ObjectPrivate->GetStateName(State);
 		const FMutableStateData* StateData = ModelResources.StateUIDataMap.Find(StateName);
 
 		Operation->bLiveUpdateMode = false;
@@ -3645,7 +3533,7 @@ namespace impl
 		Operation->bNeverStream = false;
 		Operation->MipsToSkip = 0;
 
-		SystemPrivate->GetMipStreamingConfig(*Instance, Operation->bNeverStream, Operation->MipsToSkip);
+		SystemPrivate->GetMipStreamingConfig(*Instance, Operation->bProgressiveMipStreamingEnabled, Operation->bNeverStream, Operation->MipsToSkip);
 		
 		if (Operation->bLiveUpdateMode && (!Operation->bNeverStream || Operation->MipsToSkip > 0))
 		{
@@ -3654,8 +3542,8 @@ namespace impl
 		}
 
 		Operation->bReuseInstanceTextures = false;
-
-		if (SystemPrivate->EnableReuseInstanceTextures)
+		
+		if (!Operation->bBake && SystemPrivate->EnableReuseInstanceTextures)
 		{
 			Operation->bReuseInstanceTextures = StateData ? StateData->bReuseInstanceTextures : false;
 			Operation->bReuseInstanceTextures |= InstancePrivate->HasCOInstanceFlags(ReuseTextures);
@@ -3676,19 +3564,15 @@ namespace impl
 		}
 		
 		Operation->Model = ObjectPrivate->GetModel().ToSharedRef();
-
-		// Register the current CO into the external resource provider for runtime meshes and images.
-		// It is needed to get access to the bone map when converting meshes at runtime, for example.
-		if (SystemPrivate->ResourceProvider)
-		{
-			SystemPrivate->ResourceProvider->SetCurrentObject(Object);
-		}
+		Operation->MeshIdRegistry = ObjectPrivate->MeshIdRegistry;
+		Operation->ImageIdRegistry = ObjectPrivate->ImageIdRegistry;
+		Operation->MaterialIdRegistry = ObjectPrivate->MaterialIdRegistry;
 
 		UE::Tasks::FTask CacheRuntimeTexturesEvent = UE::Tasks::MakeCompletedTask<void>();
 
 #if WITH_EDITOR
 		// Async load all Runtime Referenced Textures.
-		const TArray<TSoftObjectPtr<const UTexture>>& RuntimeReferencedTextures = ModelResources.RuntimeReferencedTextures;
+		const TArray<TSoftObjectPtr<UTexture2D>>& RuntimeReferencedTextures = ModelResources.RuntimeReferencedTextures;
 		if (!RuntimeReferencedTextures.IsEmpty())
 		{
 			UE::Tasks::FTaskEvent Event = UE::Tasks::FTaskEvent(TEXT("Texture"));
@@ -3696,7 +3580,7 @@ namespace impl
 
 			TArray<FSoftObjectPath> Textures;
 			Textures.Reserve(RuntimeReferencedTextures.Num());
-			for (const TSoftObjectPtr<const UTexture>& Texture : RuntimeReferencedTextures)
+			for (const TSoftObjectPtr<UTexture2D>& Texture : RuntimeReferencedTextures)
 			{
 				Textures.Add(Texture.ToSoftObjectPath());
 			}
@@ -3718,7 +3602,7 @@ namespace impl
 				}
 			
 				const UModelResources& ModelResources = Object->GetPrivate()->GetModelResourcesChecked();
-				System->GetPrivate()->GetResourceProviderChecked()->CacheRuntimeReferencedImages(Operation->Model.ToSharedRef(), ModelResources.RuntimeReferencedTextures);
+				Operation->ExternalResourceProvider->CacheRuntimeReferencedImages(ModelResources.RuntimeReferencedTextures);
 				Event.Trigger();
 			}));
 		}
@@ -3727,9 +3611,9 @@ namespace impl
 		// Task: Mutable Update and GetMesh
 		//-------------------------------------------------------------
 		Operation->InstanceID = Operation->bLiveUpdateMode ? InstancePrivate->LiveUpdateModeInstanceID : 0;
-		Operation->bUseMeshCache = Object->bEnableMeshCache && !Operation->bLiveUpdateMode && UCustomizableObjectSystem::IsMeshCacheEnabled(true);
-
-		Operation->bStreamMeshLODs = IsStreamingEnabled(*Object);
+		Operation->bUseMeshCache = Object->bEnableMeshCache && !Operation->bBake && !Operation->bLiveUpdateMode && UCustomizableObjectSystem::IsMeshCacheEnabled(true);
+		
+		Operation->bStreamMeshLODs = IsStreamingEnabled(*Object, State);
 
 #if WITH_EDITOR
 		Operation->PixelFormatOverride = SystemPrivate->ImageFormatOverrideFunc;
@@ -3740,7 +3624,7 @@ namespace impl
 			ObjectPrivate->GetLowPriorityTextureNames(Operation->LowPriorityTextures);
 		}
 
-		bool bRequestAllLODs = !System->IsOnlyGenerateRequestedLODsEnabled() ||
+		bool bRequestAllLODs = !Operation->bIsOnlyGenerateRequestedLODsEnabled ||
 			!SystemPrivate->CurrentInstanceLODManagement->IsOnlyGenerateRequestedLODLevelsEnabled();
 
 #if WITH_EDITOR
@@ -3794,9 +3678,9 @@ namespace impl
 			if (FLogBenchmarkUtil::IsBenchmarkingReportingEnabled())
 			{
 				// Get the amount of mutable memory in use now
-				Operation->UpdateStartBytes = mu::FGlobalMemoryCounter::GetAbsoluteCounter();
+				Operation->UpdateStartBytes = UE::Mutable::Private::FGlobalMemoryCounter::GetAbsoluteCounter();
 				// Reset the counter to later get the peak during the updated
-				mu::FGlobalMemoryCounter::Zero();													
+				UE::Mutable::Private::FGlobalMemoryCounter::Zero();													
 			}
 
 			// Prepare streaming for the current customizable object
@@ -3806,20 +3690,25 @@ namespace impl
 			Operation->bLowPriorityTasksBlocked = true;
 			SystemPrivate->MutableTaskGraph.AllowLaunchingMutableTaskLowPriority(false, false);
 
-			const TSharedPtr<mu::FSystem> MutableSystem = SystemPrivate->MutableSystem;
+			const TSharedPtr<UE::Mutable::Private::FSystem> MutableSystem = SystemPrivate->MutableSystem;
+
+			const TSharedRef<FBoneNames> BoneNames = MakeShared<FBoneNames>(*Object->GetPrivate()->GetModelResources());
+			Operation->BoneNames = BoneNames;
+			
+			Operation->ExternalResourceProvider = MakeShared<FUnrealMutableResourceProvider>(BoneNames);
 			
 			if (Operation->bLiveUpdateMode)
 			{
 				if (Operation->InstanceID == 0)
 				{
 					// It's the first update since the instance was put in LiveUpdate Mode, this ID will be reused from now on
-					Operation->InstanceID = MutableSystem->NewInstance(Operation->Model);
+					Operation->InstanceID = MutableSystem->NewInstance(Operation->Model, Operation->ExternalResourceProvider);
 					UE_LOG(LogMutable, Verbose, TEXT("Creating Mutable instance with id [%d] for reuse "), Operation->InstanceID);
 				}
 				else
 				{
 					// The instance was already in LiveUpdate Mode, the ID is reused
-					check(Operation->InstanceID);
+					MutableSystem->ReuseInstance(Operation->InstanceID, Operation->ExternalResourceProvider);
 					UE_LOG(LogMutable, Verbose, TEXT("Reusing Mutable instance with id [%d] "), Operation->InstanceID);
 				}
 			}
@@ -3827,48 +3716,57 @@ namespace impl
 			{
 				// In non-LiveUpdate mode, we are forcing the recreation of mutable-side instances with every update.
 				check(Operation->InstanceID == 0);
-				Operation->InstanceID = MutableSystem->NewInstance(Operation->Model);
+				Operation->InstanceID = MutableSystem->NewInstance(Operation->Model, Operation->ExternalResourceProvider);
 				UE_LOG(LogMutable, Verbose, TEXT("Creating Mutable instance with id [%d] "), Operation->InstanceID);
 			}
 
-			Operation->MutableInstance = MutableSystem->BeginUpdate(Operation->InstanceID, Operation->Parameters, Operation->GetCapturedDescriptor().GetState(), mu::FSystem::AllLODs);
+			Operation->MutableInstance = MutableSystem->BeginUpdate_GameThread(Operation->InstanceID,
+				Operation->Parameters,
+				Operation->MeshIdRegistry,
+				Operation->ImageIdRegistry,
+				Operation->MaterialIdRegistry,
+				Operation->GetCapturedDescriptor().GetState(),
+				UE::Mutable::Private::FSystem::AllLODs);
+			
 			Operation->NumInstanceComponents = Operation->MutableInstance->GetComponentCount();
 		}
 		
 		FixLODs(Operation);
 		
+		Operation->InitMeshDescriptors(Operation->NumObjectComponents);
+
+		const TMap<FName, uint8>& NumLODsAvailable = Operation->NumLODsAvailable;
+
+		for (int32 InstanceComponentIndex = 0; InstanceComponentIndex < Operation->NumInstanceComponents; ++InstanceComponentIndex)
+		{
+			FCustomizableObjectComponentIndex ObjectComponentIndex(Operation->MutableInstance->GetComponentId(InstanceComponentIndex));
+			TArray<UE::Mutable::Private::FMeshId>* MeshId = Operation->GetMeshDescriptors(ObjectComponentIndex);
+			check(MeshId);
+
+			if (!MeshId)
+			{
+				continue;
+			}
+
+			MeshId->Init({}, MAX_MESH_LOD_COUNT);
+
+			const FName& ComponentName = Operation->ComponentNames[ObjectComponentIndex.GetValue()];
+
+			const int32 FirstLOD = Operation->bStreamMeshLODs ?
+				Operation->FirstLODAvailable[ComponentName] :
+				Operation->GetFirstRequestedLOD()[ComponentName];
+
+			for (int32 LODIndex = FirstLOD; LODIndex < NumLODsAvailable[ComponentName]; ++LODIndex)
+			{
+				(*MeshId)[LODIndex] = Operation->MutableInstance->GetMeshId(InstanceComponentIndex, LODIndex);
+			}
+		}
+
 		if (Operation->bUseMeshCache)
 		{
-			Operation->InitMeshDescriptors(Operation->NumObjectComponents);
-
-			const TMap<FName, uint8>& NumLODsAvailable = Operation->NumLODsAvailable;
-		
-			for (int32 InstanceComponentIndex = 0; InstanceComponentIndex < Operation->NumInstanceComponents; ++InstanceComponentIndex)
+			for (const TArray<UE::Mutable::Private::FMeshId>& MeshId : Operation->GetMeshDescriptors())
 			{
-				FCustomizableObjectComponentIndex ObjectComponentIndex(Operation->MutableInstance->GetComponentId(InstanceComponentIndex));
-				TArray<mu::FResourceID>* MeshId = Operation->GetMeshDescriptors(ObjectComponentIndex);
-				if (!MeshId)
-				{
-					continue;
-				}
-
-				MeshId->Init(MAX_uint64, MAX_MESH_LOD_COUNT);
-
-				const FName& ComponentName = Operation->ComponentNames[ObjectComponentIndex.GetValue()];
-
-				const int32 FirstLOD = Operation->bStreamMeshLODs ?
-					Operation->FirstLODAvailable[ComponentName] :
-					Operation->GetFirstRequestedLOD()[ComponentName];
-	
-				for (int32 LODIndex = FirstLOD; LODIndex < NumLODsAvailable[ComponentName]; ++LODIndex)
-				{
-					(*MeshId)[LODIndex] = Operation->MutableInstance->GetMeshId(InstanceComponentIndex, LODIndex);
-				}
-			}
-			
-			for (const TArray<mu::FResourceID>& MeshId : Operation->GetMeshDescriptors())
-			{
-				if (USkeletalMesh* CachedMesh = ObjectPrivate->MeshCache.Get(MeshId))
+				if (UCustomizableObjectSkeletalMesh* CachedMesh = ObjectPrivate->MeshCache.Get(MeshId))
 				{
 					Operation->Objects.Emplace(CachedMesh);
 				}
@@ -3911,7 +3809,7 @@ int32 UCustomizableObjectSystem::TickInternal(const bool bBlocking)
 	// Building instances is not enabled in servers. If at some point relevant collision or animation data is necessary for server logic this will need to be changed.
 #if UE_SERVER
 	return 0;
-#endif
+#else // !UE_SERVER
 
 	if (!Private)
 	{
@@ -3990,9 +3888,16 @@ int32 UCustomizableObjectSystem::TickInternal(const bool bBlocking)
 
 	Private->UpdateStats();
 
-	for (TObjectIterator<UCustomizableObjectInstanceUsage> Usage; Usage; ++Usage)
+	for (TObjectIterator<UCustomizableObjectInstanceUsage> CustomizableObjectInstanceUsageItr; CustomizableObjectInstanceUsageItr; ++CustomizableObjectInstanceUsageItr)
 	{
-		UCustomizableObjectInstanceUsagePrivate* UsagePrivate = Usage->GetPrivate();
+		TObjectPtr<UCustomizableObjectInstanceUsage> CustomizableObjectInstanceUsage = *CustomizableObjectInstanceUsageItr;
+
+		if (!IsValid(CustomizableObjectInstanceUsage))
+		{
+			continue;
+		}
+
+		UCustomizableObjectInstanceUsagePrivate* UsagePrivate = CustomizableObjectInstanceUsage->GetPrivate();
 		
 		if (!UsagePrivate->bPendingSetSkeletalMesh)
 		{
@@ -4001,7 +3906,7 @@ int32 UCustomizableObjectSystem::TickInternal(const bool bBlocking)
 
 		UsagePrivate->bPendingSetSkeletalMesh = false;
 
-		UCustomizableObjectInstance* Instance = Usage->GetCustomizableObjectInstance();
+		UCustomizableObjectInstance* Instance = CustomizableObjectInstanceUsage->GetCustomizableObjectInstance();
 		if (!Instance)
 		{
 			continue;
@@ -4015,16 +3920,16 @@ int32 UCustomizableObjectSystem::TickInternal(const bool bBlocking)
 			continue;
 		}
 
-		USkeletalMeshComponent* Parent = Cast<USkeletalMeshComponent>(Usage->GetAttachParent());
+		USkeletalMeshComponent* Parent = Cast<USkeletalMeshComponent>(CustomizableObjectInstanceUsage->GetAttachParent());
 		if (!Parent)
 		{
 			continue;
 		}
 		
-		if (!Usage->GetSkipSetReferenceSkeletalMesh() &&
+		if (!CustomizableObjectInstanceUsage->GetSkipSetReferenceSkeletalMesh() &&
 			 Object->bEnableUseRefSkeletalMeshAsPlaceholder)
 		{
-			const FName& ComponentName = Usage->GetComponentName();
+			const FName& ComponentName = CustomizableObjectInstanceUsage->GetComponentName();
 			
 			if (USkeletalMesh* ReferenceSkeletalMesh = Object->GetComponentMeshReferenceSkeletalMesh(ComponentName))
 			{
@@ -4141,7 +4046,7 @@ int32 UCustomizableObjectSystem::TickInternal(const bool bBlocking)
 							LODUpdateDescriptorHash.FirstRequestedLOD = LODUpdateCandidate.FirstRequestedLOD;
 
 							if (CustomizableInstancePrivate->MinSquareDistFromComponentToPlayer < MaxSquareDistanceFound &&
-								(IsStreamingEnabled(*Object) || !LODUpdateDescriptorHash.IsSubset(CustomizableInstancePrivate->CommittedDescriptorHash) || CustomizableInstancePrivate->bAutomaticUpdateRequired))
+								(IsStreamingEnabled(*Object, CustomizableInstancePrivate->GetState()) || !LODUpdateDescriptorHash.IsSubset(CustomizableInstancePrivate->CommittedDescriptorHash) || CustomizableInstancePrivate->bAutomaticUpdateRequired))
 							{
 								MaxPriorityFound = LODUpdateCandidate.Priority;
 								MaxSquareDistanceFound = CustomizableInstancePrivate->MinSquareDistFromComponentToPlayer;
@@ -4174,14 +4079,6 @@ int32 UCustomizableObjectSystem::TickInternal(const bool bBlocking)
 
 				UCustomizableObjectInstance* PendingInstance = PendingInstanceUpdateFound->Context->Instance.Get();
 				check(PendingInstance);
-
-#if WITH_EDITORONLY_DATA
-				// Used for the baking of instances so we do not want it to be possible to run in a package
-				if (PendingInstanceUpdateFound->Context->UpdateSettingsOverride)
-				{
-					PendingInstanceUpdateFound->Context->UpdateSettingsOverride->ApplySettingsOverrides();
-				}
-#endif
 				
 				// Maybe there's a LODUpdate that has the same instance, merge both updates as an optimization
 				FMutableUpdateCandidate* LODUpdateWithSameInstance = RequestedLODUpdates.Find(PendingInstance);
@@ -4254,6 +4151,7 @@ int32 UCustomizableObjectSystem::TickInternal(const bool bBlocking)
 	RemainingWork += GetPrivate()->StreamableManager->Tick(bBlocking);
 	
 	return RemainingWork;
+#endif // !UE_SERVER
 }
 
 
@@ -4298,7 +4196,7 @@ void UCustomizableObjectSystem::DiscardInstances()
 						for (TObjectIterator<UCustomizableObjectInstanceUsage> It; It; ++It)
 						{
 							UCustomizableObjectInstanceUsage* InstanceUsage = *It;
-							if (InstanceUsage->GetCustomizableObjectInstance() != COI)
+							if (!IsValid(InstanceUsage) || InstanceUsage->GetCustomizableObjectInstance() != COI)
 							{
 								continue;
 							}
@@ -4322,7 +4220,7 @@ void UCustomizableObjectSystem::DiscardInstances()
 									{
 										// Force load the reference mesh if necessary. 
 										TSoftObjectPtr<USkeletalMesh> SoftObjectPtr = ModelResources->ReferenceSkeletalMeshesData[ObjectComponentIndex].SoftSkeletalMesh;
-										SkeletalMesh = MutablePrivate::LoadObject(SoftObjectPtr);
+										SkeletalMesh = UE::Mutable::Private::LoadObject(SoftObjectPtr);
 									}
 
 									Parent->EmptyOverrideMaterials();
@@ -4378,62 +4276,6 @@ bool UCustomizableObjectSystem::IsUpdating(const UCustomizableObjectInstance* In
 	}
 	
 	return GetPrivate()->IsUpdating(*Instance);
-}
-
-
-TArray<FCustomizableObjectExternalTexture> UCustomizableObjectSystem::GetTextureParameterValues()
-{
-	TArray<FCustomizableObjectExternalTexture> Result;
-
-	for (const TWeakObjectPtr<UCustomizableSystemImageProvider> Provider : GetPrivate()->GetResourceProviderChecked()->ImageProviders)
-	{
-		if (Provider.IsValid())
-		{
-			Provider->GetTextureParameterValues(Result);
-		}
-	}
-
-	return Result;
-}
-
-
-void UCustomizableObjectSystem::RegisterImageProvider(UCustomizableSystemImageProvider* Provider)
-{
-	GetPrivate()->GetResourceProviderChecked()->ImageProviders.Add(Provider);
-}
-
-
-void UCustomizableObjectSystem::UnregisterImageProvider(UCustomizableSystemImageProvider* Provider)
-{
-	GetPrivate()->GetResourceProviderChecked()->ImageProviders.Remove(Provider);
-}
-
-
-void UCustomizableObjectSystemPrivate::CacheTextureParameters(const TArray<FCustomizableObjectAssetParameterValue>& TextureParameters) const
-{
-	for (const FCustomizableObjectAssetParameterValue& TextureParameter : TextureParameters)
-	{
-		ResourceProvider->CacheImage(TextureParameter.ParameterValue, false);
-
-		for (const FName& RangeValue : TextureParameter.ParameterRangeValues)
-		{
-			ResourceProvider->CacheImage(RangeValue, false);
-		}
-	}
-}
-
-
-void UCustomizableObjectSystemPrivate::UnCacheTextureParameters(const TArray<FCustomizableObjectAssetParameterValue>& TextureParameters) const
-{
-	for (const FCustomizableObjectAssetParameterValue& TextureParameter : TextureParameters)
-	{
-		ResourceProvider->UnCacheImage(TextureParameter.ParameterValue, false);
-
-		for (const FName& RangeValue : TextureParameter.ParameterRangeValues)
-		{
-			ResourceProvider->UnCacheImage(RangeValue, false);
-		}
-	}
 }
 
 
@@ -4531,18 +4373,6 @@ void UCustomizableObjectSystem::SetOnlyGenerateRequestedLODsEnabled(bool bIsEnab
 }
 
 
-#if WITH_EDITOR
-UE_DEPRECATED(5.6, "This method has been deprecated.")
-void UCustomizableObjectSystem::SetImagePixelFormatOverride(const mu::FImageOperator::FImagePixelFormatFunc& InFunc)
-{
-	if (Private != nullptr)
-	{
-		Private->ImageFormatOverrideFunc = InFunc;
-	}
-}
-#endif
-
-
 void UCustomizableObjectSystem::AddUncompiledCOWarning(const UCustomizableObject& InObject, FString const* OptionalLogInfo)
 {
 	FString Msg;
@@ -4584,12 +4414,6 @@ void UCustomizableObjectSystem::AddUncompiledCOWarning(const UCustomizableObject
 
 	// Also log an error so if this happens as part of a bug report we'll have this info.
 	UE_LOG(LogMutable, Error, TEXT("%s"), *ErrorString);
-}
-
-
-void UCustomizableObjectSystem::SetReleaseMutableTexturesImmediately(bool bReleaseTextures)
-{
-	GetPrivate()->bReleaseTexturesImmediately = bReleaseTextures;
 }
 
 
@@ -4681,24 +4505,6 @@ uint64 UCustomizableObjectSystem::GetMaxChunkSizeForPlatform(const ITargetPlatfo
 #endif // WITH_EDITOR
 
 
-void UCustomizableObjectSystem::CacheImage(FName ImageId)
-{
-	GetPrivate()->GetResourceProviderChecked()->CacheImage(ImageId, true);
-}
-
-
-void UCustomizableObjectSystem::UnCacheImage(FName ImageId)
-{
-	GetPrivate()->GetResourceProviderChecked()->UnCacheImage(ImageId, true);
-}
-
-
-void UCustomizableObjectSystem::ClearImageCache()
-{
-	GetPrivate()->GetResourceProviderChecked()->ClearCache(true);
-}
-
-
 bool UCustomizableObjectSystemPrivate::IsMutableAnimInfoDebuggingEnabled() const
 { 
 #if WITH_EDITORONLY_DATA
@@ -4706,13 +4512,6 @@ bool UCustomizableObjectSystemPrivate::IsMutableAnimInfoDebuggingEnabled() const
 #else
 	return false;
 #endif
-}
-
-
-FUnrealMutableResourceProvider* UCustomizableObjectSystemPrivate::GetResourceProviderChecked() const
-{
-	check(ResourceProvider)
-	return ResourceProvider.Get();
 }
 
 
@@ -4865,7 +4664,7 @@ int32 UCustomizableObjectSystemPrivate::BlockTillAllRequestsFinished(float TimeL
 }
 
 
-void LoadMorphTargetsData(FMutableStreamRequest& MutableDataStreamer, const TSharedRef<const mu::FMesh>& Mesh, TMap<uint32, FMorphTargetMeshData>& StreamingResult)
+void LoadMorphTargetsData(FMutableStreamRequest& MutableDataStreamer, const TSharedRef<const UE::Mutable::Private::FMesh>& Mesh, TMap<uint32, FMorphTargetMeshData>& StreamingResult)
 {
 	MUTABLE_CPUPROFILER_SCOPE(LoadMorphTargetsData);
 
@@ -4919,14 +4718,14 @@ void LoadMorphTargetsData(FMutableStreamRequest& MutableDataStreamer, const TSha
 
 		MutableDataStreamer.AddBlock(
 			Block,
-			MutablePrivate::EStreamableDataType::RealTimeMorph,
+			UE::Mutable::Private::EStreamableDataType::RealTimeMorph,
 			0,
 			MakeArrayView(reinterpret_cast<uint8*>(ReadDestData.Data.GetData()), ReadDestData.Data.Num() * sizeof(FMorphTargetVertexData)));
 	}
 }
 
 
-void LoadMorphTargetsMetadata(const FMutableStreamRequest& MutableDataStreamer, const TSharedRef<const mu::FMesh>& Mesh, TMap<uint32, FMorphTargetMeshData>& StreamingResult)
+void LoadMorphTargetsMetadata(const FMutableStreamRequest& MutableDataStreamer, const TSharedRef<const UE::Mutable::Private::FMesh>& Mesh, TMap<uint32, FMorphTargetMeshData>& StreamingResult)
 {
 	MUTABLE_CPUPROFILER_SCOPE(LoadMorphTargetsMetadata);
 
@@ -4961,7 +4760,7 @@ void LoadMorphTargetsMetadata(const FMutableStreamRequest& MutableDataStreamer, 
 }
 
 
-void LoadClothing(FMutableStreamRequest& MutableDataStreamer, const TSharedRef<const mu::FMesh>& Mesh, TMap<uint32, FClothingMeshData>& StreamingResult)
+void LoadClothing(FMutableStreamRequest& MutableDataStreamer, const TSharedRef<const UE::Mutable::Private::FMesh>& Mesh, TMap<uint32, FClothingMeshData>& StreamingResult)
 {
 	MUTABLE_CPUPROFILER_SCOPE(LoadClothing);
 
@@ -5014,22 +4813,22 @@ void LoadClothing(FMutableStreamRequest& MutableDataStreamer, const TSharedRef<c
 
 		MutableDataStreamer.AddBlock(
 			Block,
-			MutablePrivate::EStreamableDataType::Clothing,
+			UE::Mutable::Private::EStreamableDataType::Clothing,
 			0,
 			MakeArrayView(reinterpret_cast<uint8*>(ReadDestData.Data.GetData()), ReadDestData.Data.Num() * sizeof(FCustomizableObjectMeshToMeshVertData)));
 	}
 }
 
 
-void ReconstructMorphTargets(const mu::FMesh& Mesh, const TArray<FName>& GlobalNames, const TMap<uint32, FMappedMorphTargetMeshData>& MappedMorphTargets, TArray<FMorphTargetLODModel>& OutMorphTargets)
+void ReconstructMorphTargets(const UE::Mutable::Private::FMesh& Mesh, const TArray<FName>& GlobalNames, const TMap<uint32, FMappedMorphTargetMeshData>& MappedMorphTargets, TArray<FMorphTargetLODModel>& OutMorphTargets)
 {
-	const mu::FMeshBufferSet& MeshSet = Mesh.GetVertexBuffers();
+	const UE::Mutable::Private::FMeshBufferSet& MeshSet = Mesh.GetVertexBuffers();
 
 	int32 VertexMorphsInfoIndexAndCountBufferIndex, VertexMorphsInfoIndexAndCountBufferChannel;
-	MeshSet.FindChannel(mu::EMeshBufferSemantic::Other, 0, &VertexMorphsInfoIndexAndCountBufferIndex, &VertexMorphsInfoIndexAndCountBufferChannel);
+	MeshSet.FindChannel(UE::Mutable::Private::EMeshBufferSemantic::Other, 0, &VertexMorphsInfoIndexAndCountBufferIndex, &VertexMorphsInfoIndexAndCountBufferChannel);
 
 	int32 VertexMorphsResourceIdBufferIndex, VertexMorphsResourceIdBufferChannel;
-	MeshSet.FindChannel(mu::EMeshBufferSemantic::Other, 1, &VertexMorphsResourceIdBufferIndex, &VertexMorphsResourceIdBufferChannel);
+	MeshSet.FindChannel(UE::Mutable::Private::EMeshBufferSemantic::Other, 1, &VertexMorphsResourceIdBufferIndex, &VertexMorphsResourceIdBufferChannel);
 
 	if (VertexMorphsInfoIndexAndCountBufferIndex < 0 || VertexMorphsResourceIdBufferIndex < 0)
 	{
@@ -5155,9 +4954,15 @@ void ReconstructMorphTargets(const mu::FMesh& Mesh, const TArray<FName>& GlobalN
 }
 
 
-bool IsStreamingEnabled(const UCustomizableObject& Object)
+bool IsStreamingEnabled(const UCustomizableObject& Object, const int32 State)
 {
-	return (Object.bEnableMeshStreaming || bForceStreamMeshLODs) &&
+	const UModelResources& ModelResources = Object.GetPrivate()->GetModelResourcesChecked();
+	const FString& StateName = Object.GetPrivate()->GetStateName(State);
+	const FMutableStateData* StateData = ModelResources.StateUIDataMap.Find(StateName);
+
+	const bool bStateAllowsStreaming = StateData ? !StateData->bDisableMeshStreaming : true;
+
+	return ((Object.bEnableMeshStreaming && bStateAllowsStreaming) || bForceStreamMeshLODs) &&
 		bStreamMeshLODs &&
 		IStreamingManager::Get().IsRenderAssetStreamingEnabled(EStreamableRenderAssetType::SkeletalMesh);
 }

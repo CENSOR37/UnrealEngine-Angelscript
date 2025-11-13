@@ -36,9 +36,19 @@
 	#include "RenderGraph.h"
 #endif
 #include "LevelEditorViewport.h"
+#include "Viewports/SDepthBar.h"
 #include "SEditorViewportGridPanel.h"
+#include "ToolMenus.h"
+#include "ViewportInteractions/ViewportInteractionsBehaviorSource.h"
+#include "Widgets/Input/SButton.h"
 
 #define LOCTEXT_NAMESPACE "EditorViewport"
+
+static TAutoConsoleVariable<float> CVarEditorViewportDepthBarMinSpace(
+	TEXT("r.Editor.DepthBarMinSpace"),
+	500.0f,
+	TEXT("The minimum vertical space to show the depth bar. Defaults to 500."),
+	ECVF_Default);
 
 SEditorViewport::SEditorViewport()
 	: LastTickTime(0)
@@ -58,6 +68,9 @@ SEditorViewport::~SEditorViewport()
 	Client.Reset();
 
 	check( SceneViewport.IsUnique() );
+
+	// This might be removed once ITF viewport interactions become the default, and legacy ones are removed/deactivated - responds to dedicated CVar
+	UE::Editor::ViewportInteractions::OnEditorViewportInteractionsActivated().RemoveAll(this);
 }
 
 void SEditorViewport::Construct( const FArguments& InArgs )
@@ -136,24 +149,38 @@ void SEditorViewport::Construct( const FArguments& InArgs )
 
 	// Set up viewport toolbars.
 	{
-		const TSharedPtr<SWidget> OldViewportToolbar = MakeViewportToolbar();
+		// Continue to support switching behavior through the deprecation period to aid licensees in their conversion process. 
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		TSharedPtr<SWidget> OldViewportToolbar = MakeViewportToolbar();
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		TSharedPtr<SWidget> NewViewportToolbar = BuildViewportToolbar();
 		
-		// Allow programatically-migrated viewports (e.g. SCommonEditorViewportToolbarBase) to register themselves on construction as supporting either position
+		// Allow programmatically-migrated viewports (e.g. SCommonEditorViewportToolbarBase) to register themselves on construction as supporting either position
 		// This indirection is done to minimize API changes (e.g. using a specific toolbar interface). The goal is that clients do nothing and get upgrades.
-		if (!NewViewportToolbar && OldViewportToolbar)
+		// Overrides of SCommonEditorViewportToolbarBase can construct the full base toolbar and then overwrite the child slot with their own content.
+		// This check ensures that the automatic upgrade is only allowed if we end up with a widget containing the child that we expected to have
+		// when the upgrade was requested.
+		if (TSharedPtr<SWidget> ExpectedChild = AutoUpgradeWidgetChild.Pin())
 		{
-			// Overrides of SCommonEditorViewportToolbarBase can construct the full base toolbar and then overwrite the child slot with their own content.
-			// This check ensures that the automatic upgrade is only allowed if we end up with a widget containing the child that we expected to have
-			// when the upgrade was requested.
-			if (TSharedPtr<SWidget> ExpectedChild = AutoUpgradeWidgetChild.Pin())
+			if (!NewViewportToolbar && OldViewportToolbar)
 			{
+				// The auto-upgrade toolbar was created with the legacy function call.
 				if (OldViewportToolbar->GetChildren()->Num() == 1 && OldViewportToolbar->GetChildren()->GetChildAt(0) == ExpectedChild)
 				{
 					bLegacyToolbarIsAutomaticallyUpgradable = true;
 					NewViewportToolbar = OldViewportToolbar;
 				}
 			}
+			else if (NewViewportToolbar && !OldViewportToolbar)
+			{
+				// The auto-upgrade toolbar was created with BuildViewportToolbar()
+				// In this case, we still want to be able to swap back and forth.
+				if (NewViewportToolbar->GetChildren()->Num() == 1 && NewViewportToolbar->GetChildren()->GetChildAt(0) == ExpectedChild)
+				{
+					bLegacyToolbarIsAutomaticallyUpgradable = true;
+					OldViewportToolbar = NewViewportToolbar;
+				}
+			}			
 		}
 
 		if (OldViewportToolbar)
@@ -174,7 +201,9 @@ void SEditorViewport::Construct( const FArguments& InArgs )
 								return EVisibility::Visible;
 							}
 							
+							PRAGMA_DISABLE_DEPRECATION_WARNINGS
 							return UE::UnrealEd::ShowOldViewportToolbars() ? EVisibility::Visible: EVisibility::Collapsed;
+							PRAGMA_ENABLE_DEPRECATION_WARNINGS
 						}
 					)
 					[
@@ -203,7 +232,9 @@ void SEditorViewport::Construct( const FArguments& InArgs )
 							return EVisibility::Visible;
 						}
 						// In the case of the old toolbar being upgraded, don't show it twice
+						PRAGMA_DISABLE_DEPRECATION_WARNINGS
 						return (UE::UnrealEd::ShowNewViewportToolbars() && (!bHasLegacyUpgradedToolbar || !UE::UnrealEd::ShowOldViewportToolbars())) ? EVisibility::Visible: EVisibility::Collapsed;
+						PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					}
 				)
 				[
@@ -261,7 +292,21 @@ void SEditorViewport::Construct( const FArguments& InArgs )
 			];
 	}
 	// clang-format on
-
+	
+	if (TSharedPtr<SWidget> DepthBarWidget = BuildViewportDepthBar())
+	{
+		ViewportOverlay->AddSlot()
+		.HAlign(HAlign_Right)	
+		.VAlign(VAlign_Fill)
+		[
+			SNew(SBox)
+			.Padding(0.0f, 100.0f, 6.0f, 100.0f)
+			.Visibility(this, &SEditorViewport::OnGetDepthBarVisibility)
+			[
+				DepthBarWidget.ToSharedRef()
+			]
+		];
+	}
 	
 	PopulateViewportOverlays(ViewportOverlay.ToSharedRef());
 
@@ -273,6 +318,14 @@ void SEditorViewport::Construct( const FArguments& InArgs )
 	// The following RequestUpdateDPIScale() call marks the DPI value for refresh.
 	// This ensures CachedDPIScale value can be properly retrieved at the right time, once the Widget is fully setup and its parent window can be accessed.
 	GetViewportClient()->RequestUpdateDPIScale();
+
+	// Register the Editor-specific viewport interactions
+	RegisterViewportInteractions();
+
+	// This is used while working with both legacy and ITF interactions. Once ITF is shipped as default AND CVar removed, it might not be needed anymore
+	UE::Editor::ViewportInteractions::OnEditorViewportInteractionsActivated().AddRaw(
+		this, &SEditorViewport::RegisterViewportInteractions
+	);
 }
 
 FReply SEditorViewport::OnKeyDown( const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent )
@@ -302,6 +355,14 @@ FReply SEditorViewport::OnFocusReceived( const FGeometry& MyGeometry, const FFoc
 void SEditorViewport::Tick( const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime )
 {
 	LastTickTime = FPlatformTime::Seconds();
+	
+	if (!bShowDepthBar && Client->SupportsManualOrthographicDepthControl() && Client->IsOrtho() &&
+		(Client->GetOrthographicNearPlaneOverride().IsSet() || Client->GetOrthographicFarPlaneOverride().IsSet()))
+	{
+		bShowDepthBar = true;
+	}
+	
+	bHasSpaceForDepthBar = AllottedGeometry.GetLocalSize().Y >= CVarEditorViewportDepthBarMinSpace.GetValueOnGameThread();
 }
 
 void SEditorViewport::BindCommands()
@@ -507,13 +568,29 @@ void SEditorViewport::BindCommands()
 		FExecuteAction::CreateSP( this, &SEditorViewport::OnCycleCoordinateSystem )
 		);
 
-							
 	CommandListRef.MapAction( 
 		Commands.FocusViewportToSelection, 
 		FExecuteAction::CreateSP( this, &SEditorViewport::OnFocusViewportToSelection )
 		//FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::ExecuteExecCommand, FString( TEXT("CAMERA ALIGN ACTIVEVIEWPORTONLY") ) )
 		);
-
+		
+	FUIAction FocusToAndClipAction = FExecuteAction::CreateSP( this, &SEditorViewport::OnFocusAndClipViewportToSelection );
+	FocusToAndClipAction.IsActionVisibleDelegate.BindSP( this, &SEditorViewport::CanUseDepthBar );
+		
+	CommandListRef.MapAction(Commands.FocusAndClipViewportToSelection, FocusToAndClipAction);
+		
+	CommandListRef.MapAction(
+		Commands.UseOrthographicClippingPlanes,
+		FExecuteAction::CreateSP( this, &SEditorViewport::OnToggleUseDepthBar ),
+		FCanExecuteAction::CreateSP( this, &SEditorViewport::CanUseDepthBar ),
+		FIsActionChecked::CreateSP( this, &SEditorViewport::IsDepthBarActive )
+		);
+		
+	CommandListRef.MapAction(
+		Commands.DismissOrthographicClippingPlanes,
+		FExecuteAction::CreateSP( this, &SEditorViewport::DismissDepthBar )
+		);
+	
 	CommandListRef.MapAction(
 		Commands.SurfaceSnapping,
 		FExecuteAction::CreateStatic( &SEditorViewport::OnToggleSurfaceSnap ),
@@ -643,6 +720,30 @@ void SEditorViewport::BindCommands()
 		MAP_VIEWMODEPARAM_ACTION( Commands.RequiredTextureResolutionSingle[TextureIndex], TextureIndex );
 	}
 
+	MAP_VIEWMODE_ACTION( Commands.GeometryInspectionClayMode, VMI_Clay );
+	MAP_VIEWMODE_ACTION( Commands.GeometryInspectionFrontBackFaceMode, VMI_FrontBackFace );
+	MAP_VIEWMODE_ACTION( Commands.GeometryInspectionRandomColorMode, VMI_RandomColor );
+	CommandListRef.MapAction( Commands.GeometryInspectionZebraHorizontalMode,
+		FExecuteAction::CreateSP( ClientRef, &FEditorViewportClient::SetZebraViewMode, true ),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateSP( ClientRef, &FEditorViewportClient::IsZebraViewModeEnabled, true ) );
+	CommandListRef.MapAction( Commands.GeometryInspectionZebraVerticalMode,
+		FExecuteAction::CreateSP( ClientRef, &FEditorViewportClient::SetZebraViewMode, false ),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateSP( ClientRef, &FEditorViewportClient::IsZebraViewModeEnabled, false ) );
+	
+	IConsoleVariable* ShowWireframeCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.GeometryInspection.DrawWireframe"));
+	check(ShowWireframeCVar);
+	CommandListRef.MapAction(
+		Commands.GeometryInspectionShowWireframe,
+		FExecuteAction::CreateLambda([=]()
+		{
+			ShowWireframeCVar->Set(!ShowWireframeCVar->GetBool());
+		}),
+		FCanExecuteAction::CreateLambda([]() { return true; }),
+		FIsActionChecked::CreateLambda([=]() { return ShowWireframeCVar->GetBool(); })
+	);
+
 	BindShowCommands( CommandListRef );
 }
 
@@ -657,6 +758,85 @@ EVisibility SEditorViewport::OnGetViewportContentVisibility() const
 	const bool bIsViewportUIHidden = EditorModeTools && EditorModeTools->IsViewportUIHidden();
 
 	return bIsViewportUIHidden ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
+}
+
+void SEditorViewport::OnFocusAndClipViewportToSelection()
+{
+	const bool bPrevious = Client->GetClipToSelectionOnFocus(); 
+	Client->SetClipToSelectionOnFocus(true);
+	OnFocusViewportToSelection();
+	Client->SetClipToSelectionOnFocus(bPrevious);
+}
+
+EVisibility SEditorViewport::OnGetDepthBarVisibility() const
+{
+	if (bHasSpaceForDepthBar && Client->SupportsManualOrthographicDepthControl() && Client->IsOrtho() && bShowDepthBar)
+	{
+		return EVisibility::Visible;
+	}
+	
+	return EVisibility::Collapsed;
+}
+
+SDepthBar::EMode SEditorViewport::GetDepthBarMode() const
+{
+	return Client->IsOrtho() ? SDepthBar::EMode::Orthographic : SDepthBar::EMode::Perspective;
+}
+
+TOptional<SDepthBar::FDepthSpace> SEditorViewport::GetDepthBarSpace() const
+{
+	FBox WorldBounds = Client->GetWorldBounds();
+	if (!WorldBounds.IsValid)
+	{
+		return TOptional<SDepthBar::FDepthSpace>();
+	}
+	
+	return SDepthBar::FDepthSpace(Client->GetViewLocation(), Client->GetForwardVector(), WorldBounds);
+}
+
+TOptional<double> SEditorViewport::GetDepthBarNearPlane() const
+{
+	if (Client->IsOrtho())
+	{
+		return Client->GetOrthographicNearPlaneOverride();
+	}
+	return TOptional<double>();
+}
+
+TOptional<double> SEditorViewport::GetDepthBarFarPlane() const
+{
+	if (Client->IsOrtho())
+    {
+    	return Client->GetOrthographicFarPlaneOverride();
+    }
+    return TOptional<double>();
+}
+
+void SEditorViewport::OnDepthBarNearPlaneChanged(const TOptional<double>& InNearPlane)
+{
+	if (Client->IsOrtho())
+	{
+		Client->SetOrthographicNearPlaneOverride(InNearPlane);
+	}
+	
+	Client->Invalidate();
+}
+
+void SEditorViewport::OnDepthBarFarPlaneChanged(const TOptional<double>& InFarPlane)
+{
+	if (Client->IsOrtho())
+	{
+		Client->SetOrthographicFarPlaneOverride(InFarPlane);
+	}
+	
+	Client->Invalidate();
+}
+
+void SEditorViewport::DismissDepthBar()
+{
+	Client->SetOrthographicFarPlaneOverride(TOptional<double>());
+	Client->SetOrthographicNearPlaneOverride(TOptional<double>());
+	bShowDepthBar = false;
 }
 
 void SEditorViewport::OnToggleRealtime()
@@ -1005,6 +1185,86 @@ void SEditorViewport::OnCycleCoordinateSystem()
 	Client->SetWidgetCoordSystemSpace( (ECoordSystem)CoordSystemAsInt );
 }
 
+TSharedPtr<SWidget> SEditorViewport::BuildViewportDepthBar()
+{
+	const FName MenuName = "EditorViewportDepthBarMenu";
+	
+	if (!UToolMenus::Get()->IsMenuRegistered(MenuName))
+	{
+		using namespace UE::UnrealEd;
+	
+		UToolMenu* Menu = UToolMenus::Get()->RegisterMenu(MenuName, NAME_None, EMultiBoxType::VerticalToolBar);
+		Menu->StyleName = "EditorViewport.DepthBar.Toolbar";
+	
+		FToolMenuSection& Actions = Menu->AddSection("Actions");
+		Actions.AddSeparator("Start");
+		
+		FToolMenuEntry& FocusEntry = Actions.AddMenuEntry(FEditorViewportCommands::Get().FocusAndClipViewportToSelection);
+		FocusEntry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.FrameActor");
+		
+		Actions.AddEntry(CreateOrthographicClippingPlanesSubmenu(FOrthographicClippingPlanesSubmenuOptions { false } ));
+		
+		FToolMenuSection& EndSection = Menu->AddSection("End", {}, FToolMenuInsert(NAME_None, EToolMenuInsertType::Last));
+		EndSection.AddMenuEntry(FEditorViewportCommands::Get().DismissOrthographicClippingPlanes);
+	}
+	
+	FToolMenuContext Context;
+	
+	UUnrealEdViewportToolbarContext* ContextObject = UE::UnrealEd::CreateViewportToolbarDefaultContext(SharedThis(this));
+	Context.AddObject(ContextObject);
+	
+	Context.AppendCommandList(GetCommandList());
+	
+	return SNew(SBorder)
+		.BorderImage(FAppStyle::GetBrush("EditorViewport.DepthBar.Background"))
+		.Padding(3.0f)
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.FillHeight(1.0f)
+			[
+				SAssignNew(DepthBar, SDepthBar)
+				.Style(FAppStyle::Get(), "EditorViewport.DepthBar")
+				.Mode(this, &SEditorViewport::GetDepthBarMode)
+				.DepthSpace(this, &SEditorViewport::GetDepthBarSpace)
+				.NearPlane(this, &SEditorViewport::GetDepthBarNearPlane)
+				.FarPlane(this, &SEditorViewport::GetDepthBarFarPlane)
+				.OnNearPlaneChanged(this, &SEditorViewport::OnDepthBarNearPlaneChanged)
+				.OnFarPlaneChanged(this, &SEditorViewport::OnDepthBarFarPlaneChanged)
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				UToolMenus::Get()->GenerateWidget(MenuName, Context)
+			]
+		];
+}
+
+void SEditorViewport::OnToggleUseDepthBar()
+{
+	if (Client->IsOrtho())
+	{
+		if (bShowDepthBar)
+		{
+			DismissDepthBar();
+		}
+		else
+		{
+			bShowDepthBar = true;
+		}
+	}
+}
+
+bool SEditorViewport::CanUseDepthBar() const
+{
+	return Client->IsOrtho();	
+}
+
+bool SEditorViewport::IsDepthBarActive() const
+{
+	return bShowDepthBar;
+}
+
 UWorld* SEditorViewport::GetWorld() const
 {
 	return Client->GetWorld();
@@ -1132,6 +1392,17 @@ EVisibility SEditorViewport::GetActiveBorderVisibility() const
 	return BaseVisibility;
 }
 
+void SEditorViewport::RegisterViewportInteractions()
+{
+	if (UModeManagerInteractiveToolsContext* InteractiveToolsContext = GetModeManagerInteractiveToolsContext())
+	{
+		if (UViewportInteractionsBehaviorSource* InteractionsBehaviorSource = InteractiveToolsContext->GetViewportInteractionsBehaviorSource())
+		{
+			OnRegisterViewportInteractions(InteractionsBehaviorSource);
+		}
+	}
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 // begin feature level control functions block
 ///////////////////////////////////////////////////////////////////////////////
@@ -1149,16 +1420,22 @@ EShaderPlatform SEditorViewport::GetShaderPlatformHelper(const ERHIFeatureLevel:
 	return ShaderPlatform;
 }
 
+// Deprecated in 5.7
 TSharedRef<SWidget> SEditorViewport::BuildFeatureLevelWidget() const
 {
+	return BuildShaderPlatformWidget();
+}
+
+TSharedRef<SWidget> SEditorViewport::BuildShaderPlatformWidget() const
+{
 	TSharedRef<SWidget> BoxWidget = SNew(SHorizontalBox)
-		.Visibility(this, &SEditorViewport::GetCurrentFeatureLevelPreviewTextVisibility)
+		.Visibility(this, &SEditorViewport::GetCurrentShaderPlatformPreviewTextVisibility)
 		+ SHorizontalBox::Slot()
 		.AutoWidth()
 		.Padding(2.0f, 1.0f, 2.0f, 1.0f)
 		[
 			SNew(STextBlock)
-			.Text(this, &SEditorViewport::GetCurrentFeatureLevelPreviewText, true)
+			.Text(this, &SEditorViewport::GetCurrentShaderPlatformPreviewText, true)
 			.ShadowOffset(FVector2D(1, 1))
 		]
 		+ SHorizontalBox::Slot()
@@ -1166,14 +1443,20 @@ TSharedRef<SWidget> SEditorViewport::BuildFeatureLevelWidget() const
 		.Padding(4.0f, 1.0f, 2.0f, 1.0f)
 		[
 			SNew(STextBlock)
-			.Text(this, &SEditorViewport::GetCurrentFeatureLevelPreviewText, false)
+			.Text(this, &SEditorViewport::GetCurrentShaderPlatformPreviewText, false)
 			.ShadowOffset(FVector2D(1, 1))
 		];
 
 	return BoxWidget;
 }
 
+// Deprecated in 5.7
 EVisibility SEditorViewport::GetCurrentFeatureLevelPreviewTextVisibility() const
+{
+	return GetCurrentShaderPlatformPreviewTextVisibility();
+}
+
+EVisibility SEditorViewport::GetCurrentShaderPlatformPreviewTextVisibility() const
 {
 	if (Client->GetWorld() && !GLevelEditorModeTools().IsViewportUIHidden())
 	{
@@ -1185,7 +1468,13 @@ EVisibility SEditorViewport::GetCurrentFeatureLevelPreviewTextVisibility() const
 	}
 }
 
+// Deprecated in 5.7
 FText SEditorViewport::GetCurrentFeatureLevelPreviewText(bool bDrawOnlyLabel) const
+{
+	return GetCurrentShaderPlatformPreviewText(bDrawOnlyLabel);
+}
+
+FText SEditorViewport::GetCurrentShaderPlatformPreviewText(bool bDrawOnlyLabel) const
 {
 	FText LabelName;
 
@@ -1195,13 +1484,8 @@ FText SEditorViewport::GetCurrentFeatureLevelPreviewText(bool bDrawOnlyLabel) co
 	}
 	else
 	{
-		UWorld* World = Client->GetWorld();
-		if (World != nullptr)
-		{
-			ERHIFeatureLevel::Type TargetFeatureLevel = World->GetFeatureLevel();
-			const FText& PlatformText = GEditor->PreviewPlatform.GetFriendlyName();
-			LabelName = FText::Format(LOCTEXT("WorldFeatureLevel", "{0}"), PlatformText);
-		}
+		const FText& PlatformText = GEditor->PreviewPlatform.GetFriendlyName();
+		LabelName = FText::Format(LOCTEXT("WorldFeatureLevel", "{0}"), PlatformText);
 	}
 
 	return LabelName;

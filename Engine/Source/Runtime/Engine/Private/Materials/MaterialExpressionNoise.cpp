@@ -7,16 +7,14 @@
 #include "Materials/MaterialExpressionNoise.h"
 #include "Materials/MaterialExpressionVectorNoise.h"
 #include "Materials/HLSLMaterialTranslator.h"
+#include "Materials/MaterialSharedPrivate.h"
 #if WITH_EDITOR
 #include "MaterialGraph/MaterialGraphSchema.h"
 #endif
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionNoise)
+
 #define LOCTEXT_NAMESPACE "MaterialExpressionNoise"
-
-
-// Extern function from MaterialExpressions.cpp
-FName GetWorldPositionInputName(EPositionOrigin PositionOrigin);
-EWorldPositionIncludedOffsets GetWorldPositionTypeWithOrigin(EPositionOrigin PositionOrigin, bool IncludeOffsets);
 
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -88,7 +86,7 @@ FName UMaterialExpressionNoise::GetInputName(int32 InputIndex) const
 {
 	if (GetInput(InputIndex) == &Position)
 	{
-		return GetWorldPositionInputName(WorldPositionOriginType);
+		return UE::MaterialTranslatorUtils::GetWorldPositionInputName(WorldPositionOriginType);
 	}
 
 	return Super::GetInputName(InputIndex);
@@ -118,7 +116,7 @@ int32 UMaterialExpressionNoise::Compile(class FMaterialCompiler* Compiler, int32
 	}
 	else
 	{
-		PositionInput = Compiler->WorldPosition(GetWorldPositionTypeWithOrigin(WorldPositionOriginType, true));
+		PositionInput = Compiler->WorldPosition(UE::MaterialTranslatorUtils::GetWorldPositionTypeWithOrigin(WorldPositionOriginType, true));
 	}
 
 	int32 FilterWidthInput;
@@ -201,7 +199,7 @@ FName UMaterialExpressionVectorNoise::GetInputName(int32 InputIndex) const
 {
 	if (GetInput(InputIndex) == &Position)
 	{
-		return GetWorldPositionInputName(WorldPositionOriginType);
+		return UE::MaterialTranslatorUtils::GetWorldPositionInputName(WorldPositionOriginType);
 	}
 
 	return Super::GetInputName(InputIndex);
@@ -231,7 +229,7 @@ int32 UMaterialExpressionVectorNoise::Compile(class FMaterialCompiler* Compiler,
 	}
 	else
 	{
-		PositionInput = Compiler->WorldPosition(GetWorldPositionTypeWithOrigin(WorldPositionOriginType, true));
+		PositionInput = Compiler->WorldPosition(UE::MaterialTranslatorUtils::GetWorldPositionTypeWithOrigin(WorldPositionOriginType, true));
 	}
 
 	return Compiler->VectorNoise(PositionInput, WorldPositionOriginType, Quality, NoiseFunction, bTiling, TileSize);

@@ -44,6 +44,11 @@ static TAutoConsoleVariable<int32> CVarImgMediaFrameInvalidationMaxCount(
 	2,
 	TEXT("Maximum number of cached frames that can be invalidated when missing the latest mips/tiles."));
 
+static TAutoConsoleVariable<int32> CVarImgMediaMaxFrameSequenceGap(
+	TEXT("ImgMedia.MaxFrameSequenceGap"),
+	10000,
+	TEXT("Maximum number of frames that will be filled by empty frames in a sequence when there is a gap in the frame indices of the filenames."));
+
 namespace ImgMediaLoader
 {
 	void CheckAndUpdateImgDimensions(FIntPoint& InOutSequenceDim, const FIntPoint& InNewDim)
@@ -552,7 +557,7 @@ IMediaSamples::EFetchBestSampleResult FImgMediaLoader::FetchBestVideoSampleForTi
 			QueuedSampleFetch.LastTimeStamp.SetTime(SampleTime);
 			QueuedSampleFetch.LastTimeStamp.SetSequenceIndex(TimeRange.GetLowerBoundValue().GetSequenceIndex());
 			QueuedSampleFetch.LastTimeStamp.SetLoopIndex(QueuedSampleFetch.LoopIndex);
-			QueuedSampleFetch.LastDuration = FTimespan::FromSeconds(Frame->Get()->GetFrameRate().AsInterval());
+			QueuedSampleFetch.LastDuration = FrameLength;
 
 			// We are clear to return it as new result... Make a sample & initialize it...
 			auto Sample = MakeShared<FImgMediaTextureSample, ESPMode::ThreadSafe>();
@@ -568,29 +573,10 @@ IMediaSamples::EFetchBestSampleResult FImgMediaLoader::FetchBestVideoSampleForTi
 		else
 		{
 			// We did not get a frame...
-			// Could we have lost a frame that we previously loaded
-			// due to the global cache being full?
+			// Could we have lost a frame that we previously loaded due to the global cache being full?
 			if (UseGlobalCache)
 			{
-				// Did we get a frame previously?
-				if (LastRequestedFrame != INDEX_NONE)
-				{
-					// Are we loading any frames?
-					if ((PendingFrameNumbers.Num() == 0) && (QueuedFrameNumbers.Num() == 0))
-					{
-						// Nope...
-						// Wait for this to happen for one more frame.
-						// If we have a 1 image sequence, we might have just missed the frame
-						// so try again next time.
-						RetryCount++;
-						if (RetryCount > 1)
-						{
-							UE_LOG(LogImgMedia, Error, TEXT("Reloading frames. The global cache may be too small."));
-							LastRequestedFrame = INDEX_NONE;
-							RetryCount = 0;
-						}
-					}
-				}
+				HandleGlobalCacheFrameEviction();
 			}
 		}
 		CSV_EVENT(ImgMedia, TEXT("LoaderFetchMiss %" INT64_FMT "-%" INT64_FMT), UnwrappedStartIndex % NumFrames, UnwrappedEndIndex % NumFrames);
@@ -649,6 +635,14 @@ bool FImgMediaLoader::PeekVideoSampleTime(FMediaTimeStamp &TimeStamp, bool bIsLo
 			{
 				// Request the missing frame to avoid blocking.
 				RequestFrame(PeekFrameNumber, PlayRate, bIsLoopingEnabled);
+
+				// We did not get a frame...
+				// Could we have lost a frame that we previously loaded due to the global cache being full?
+				if (UseGlobalCache)
+				{
+					FScopeLock Lock(&CriticalSection);
+					HandleGlobalCacheFrameEviction();
+				}
 
 				// Need to invalidate the time stamp because FMediaPlayerFacade::UpdateSeekStatus ignores the return value.
 				TimeStamp.Invalidate();
@@ -782,6 +776,28 @@ bool FImgMediaLoader::RequestFrame(int32 FrameNumber, float PlayRate, bool Loop)
 	return true;
 }
 
+void FImgMediaLoader::HandleGlobalCacheFrameEviction()
+{
+	// Did we get a frame previously?
+	if (LastRequestedFrame != INDEX_NONE)
+	{
+		// Are we loading any frames?
+		if ((PendingFrameNumbers.Num() == 0) && (QueuedFrameNumbers.Num() == 0))
+		{
+			// Nope...
+			// Wait for this to happen for one more frame.
+			// If we have a 1 image sequence, we might have just missed the frame
+			// so try again next time.
+			RetryCount++;
+			if (RetryCount > 1)
+			{
+				UE_LOG(LogImgMedia, Error, TEXT("Reloading frames. The global cache may be too small."));
+				LastRequestedFrame = INDEX_NONE;
+				RetryCount = 0;
+			}
+		}
+	}
+}
 
 /* FImgMediaLoader implementation
  *****************************************************************************/
@@ -902,6 +918,7 @@ bool FImgMediaLoader::LoadSequence(const FString& SequencePath, const FFrameRate
 
 	if (FrameRateOverride.IsValid() && (FrameRateOverride.Numerator > 0))
 	{
+		FirstFrameInfo.FrameRate = FrameRateOverride;
 		SequenceFrameRate = FrameRateOverride;
 	}
 	else
@@ -1046,7 +1063,7 @@ void FImgMediaLoader::FindFiles(const FString& SequencePath, TArray<FString>& Ou
 	}
 
 	int32 LastIndex = -1;
-	FString EmptyString;
+	const int32 MaxSequenceGap = CVarImgMediaMaxFrameSequenceGap.GetValueOnAnyThread();
 	for (const auto& Pair : SortedFoundFiles)
 	{
 		// Can we fill in gaps in the sequence?
@@ -1058,9 +1075,22 @@ void FImgMediaLoader::FindFiles(const FString& SequencePath, TArray<FString>& Ou
 			// Fill in any gaps from the last frame.
 			if ((LastIndex != -1) && (LastIndex < ThisIndex - 1))
 			{
-				for (int32 Index = LastIndex + 1; Index < ThisIndex; ++Index)
+				// Protect against large gaps that could lead to out of memory allocation.
+				const int32 SequenceGap = (ThisIndex - 1) - LastIndex;
+				if (SequenceGap < MaxSequenceGap)
 				{
-					OutputPaths.Add(EmptyString);
+					for (int32 Index = 0; Index < SequenceGap; ++Index)
+					{
+						const FString EmptyString;
+						OutputPaths.Add(EmptyString);
+					}
+				}
+				else
+				{
+					UE_LOG(LogImgMedia, Warning,
+						TEXT("Loader %p, sequence \"%s\": Ignoring large frame gap (%d frames) from frame %d to %d.")
+						TEXT(" If this is expected, adjust cvar \"ImgMedia.MaxFrameSequenceGap\" (current: %d) accordingly."),
+						this, *SequencePath, SequenceGap, LastIndex, ThisIndex, MaxSequenceGap);
 				}
 			}
 

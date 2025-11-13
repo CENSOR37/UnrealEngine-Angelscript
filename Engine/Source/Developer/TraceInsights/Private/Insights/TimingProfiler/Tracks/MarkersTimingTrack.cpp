@@ -2,6 +2,7 @@
 
 #include "MarkersTimingTrack.h"
 
+#include "Containers/StringFwd.h"
 #include "DesktopPlatformModule.h"
 #include "Fonts/FontMeasure.h"
 #include "Framework/Application/SlateApplication.h"
@@ -10,6 +11,7 @@
 #include "IImageWrapperModule.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "HAL/PlatformApplicationMisc.h"
 #include "Modules/ModuleManager.h"
 #include "Styling/AppStyle.h"
 
@@ -27,6 +29,7 @@
 #include "Insights/InsightsStyle.h"
 #include "Insights/TimingProfiler/TimingProfilerManager.h"
 #include "Insights/TimingProfiler/Widgets/STimingProfilerWindow.h"
+#include "Insights/ViewModels/LogFilter.h"
 #include "Insights/ViewModels/TimingEvent.h"
 #include "Insights/ViewModels/TimingTrackViewport.h"
 #include "Insights/ViewModels/TooltipDrawState.h"
@@ -81,6 +84,8 @@ void FMarkersTimingTrack::Reset()
 	Header.SetIsInBackground(true);
 	Header.SetCanBeCollapsed(true);
 
+	ChangeNumber = 0;
+
 	NumLogMessages = 0;
 	NumDrawBoxes = 0;
 	NumDrawTexts = 0;
@@ -128,11 +133,18 @@ void FMarkersTimingTrack::Update(const ITimingTrackUpdateContext& Context)
 	Header.Update(Context);
 
 	const FTimingTrackViewport& Viewport = Context.GetViewport();
-	if (IsDirty() || Viewport.IsHorizontalViewportDirty())
+	
+	if (FTimingProfilerManager::Get().IsValid())
 	{
-		ClearDirtyFlag();
+		uint64 NewChangeNumber = FTimingProfilerManager::Get()->GetLogFilter()->GetChangeNumber();
+		if (IsDirty() || Viewport.IsHorizontalViewportDirty() || ChangeNumber != NewChangeNumber)
+		{
+			ClearDirtyFlag();
 
-		UpdateDrawState(Context);
+			ChangeNumber = NewChangeNumber;
+			
+			UpdateDrawState(Context);
+		}
 	}
 }
 
@@ -526,27 +538,34 @@ const TSharedPtr<const ITimingEvent> FMarkersTimingTrack::GetEvent(float InPosX,
 		}
 		else
 		{
-			LogIndex = LogProvider.UpperBoundByTime(PosTime);
-			if (LogIndex == 0 || LogIndex == ~0ull)
-			{
-				return nullptr;
-			}
-			--LogIndex;
+			ELogVerbosity::Type VerbosityThreshold = FTimingProfilerManager::Get()->GetLogFilter()->GetVerbosityThreshold();
+			const TSet<FName>&  EnabledLogCategories = FTimingProfilerManager::Get()->GetLogFilter()->GetEnabledLogCategories();
 
-			if (!LogProvider.ReadMessage(LogIndex,
-				[&Category, &Time, &ScreenshotId, this](const TraceServices::FLogMessageInfo& Message)
+			// Enumerate through from the current position backwards until there is an appropriately filtered element 
+			LogProvider.ReverseEnumerateMessages(PosTime, 0.0f,
+			[&LogIndex, &Time, &Category, &ScreenshotId, &VerbosityThreshold, &EnabledLogCategories, this](const TraceServices::FLogMessageInfo& Message)
+			{
+				FStringView CategoryStr(Message.Category->Name);
+				if (CategoryStr.StartsWith(TEXT("Log")))
 				{
-					Category = Message.Category;
+					CategoryStr.RightChopInline(3);
+				}
+				FName CleanedCategoryStr(CategoryStr);
+				
+				if (Message.Verbosity <= VerbosityThreshold && EnabledLogCategories.Contains(CleanedCategoryStr))
+				{
+					LogIndex = Message.Index;
 					Time = Message.Time;
+					Category = Message.Category;
 					if (Message.Category == this->ScreenshotCategory)
 					{
 						check(Message.Line >= 0);
 						ScreenshotId = Message.Line;
 					}
-				}))
-			{
-				return nullptr;
-			}
+					return true;
+				}
+				return false;
+			});
 		}
 
 		if (Category == nullptr)
@@ -683,8 +702,7 @@ void FMarkersTimingTrack::InitTooltip(FTooltipDrawState& InOutTooltip, const ITi
 	{
 		const FBookmarkTimingEvent& Event = InTooltipEvent.As<FBookmarkTimingEvent>();
 
-		if (Event.GetCallstackId() != 0 &&
-			Event.GetCallstackId() != TraceServices::FScreenshot::InvalidScreenshotId)
+		if (Event.GetCallstackId() != 0)
 		{
 			if (const TraceServices::ICallstacksProvider* CallstackProvider = TraceServices::ReadCallstacksProvider(*Session.Get()))
 			{
@@ -702,6 +720,66 @@ void FMarkersTimingTrack::InitTooltip(FTooltipDrawState& InOutTooltip, const ITi
 			}
 		}
 	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void FMarkersTimingTrack::OnClipboardCopyEvent(const ITimingEvent& InSelectedEvent) const
+{
+	TSharedPtr<const TraceServices::IAnalysisSession> Session = FInsightsManager::Get()->GetSession();
+	if (!Session.IsValid())
+	{
+		return;
+	}
+
+	if (!InSelectedEvent.CheckTrack(this))
+	{
+		return;
+	}
+
+	if (!InSelectedEvent.Is<FLogMessageTimingEvent>())
+	{
+		return;
+	}
+
+	TStringBuilder<2048> Result;
+
+	const FLogMessageTimingEvent& LogMessageTimingEvent = InSelectedEvent.As<FLogMessageTimingEvent>();
+	{
+		TraceServices::FAnalysisSessionReadScope SessionReadScope(*Session.Get());
+
+		const TraceServices::ILogProvider& LogProvider = TraceServices::ReadLogProvider(*Session.Get());
+		LogProvider.ReadMessage(LogMessageTimingEvent.GetLogIndex(),
+			[&Result, this](const TraceServices::FLogMessageInfo& Message)
+			{
+				Result.Append(Message.Message);
+			});
+	}
+
+	if (InSelectedEvent.Is<FBookmarkTimingEvent>())
+	{
+		const FBookmarkTimingEvent& Event = InSelectedEvent.As<FBookmarkTimingEvent>();
+
+		if (Event.GetCallstackId() != 0)
+		{
+			if (const TraceServices::ICallstacksProvider* CallstackProvider = TraceServices::ReadCallstacksProvider(*Session.Get()))
+			{
+				if (const TraceServices::FCallstack* Callstack = CallstackProvider->GetCallstack(Event.GetCallstackId()))
+				{
+					uint32 CallstackSize = Callstack->Num();
+					for (uint8 Idx = 0; Idx < CallstackSize; ++Idx)
+					{
+						TStringBuilder<512> CallstackText;
+						UE::Insights::FormatStackFrame(*Callstack->Frame(Idx), CallstackText, UE::Insights::EStackFrameFormatFlags::ModuleSymbolFileAndLine);
+						Result.Appendf(TEXT("\n%s"), *CallstackText);
+					}
+				}
+			}
+		}
+	}
+
+	// Copy callstack to the clipboard.
+	FPlatformApplicationMisc::ClipboardCopy(*Result);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -852,19 +930,42 @@ void FTimeMarkerTrackBuilder::AddLogMessage(const TraceServices::FLogMessageInfo
 	}
 
 	check(Message.Category != nullptr);
-	if (!Track.bUseOnlyBookmarks ||
-		Message.Category == Track.BookmarkCategory ||
-		Message.Category == Track.ScreenshotCategory)
+	
+	FStringView CategoryStr(Message.Category->Name);
+	if (CategoryStr.StartsWith(TEXT("Log")))
 	{
-		float X = Viewport.TimeToSlateUnitsRounded(Message.Time);
-		if (X < 0.0f)
-		{
-			X = -1.0f;
-		}
-
-		const TCHAR* CategoryName = Message.Category->Name != nullptr ? Message.Category->Name : TEXT("");
-		AddTimeMarker(X, Message.Index, Message.Verbosity, CategoryName, Message.Message);
+		CategoryStr.RightChopInline(3);
 	}
+	FName CleanedCategoryStr(CategoryStr);
+
+	// Check whether we are using the bookmarks track and if the current message is allowed
+	if (Track.IsBookmarksTrack())
+	{
+		if (!(Message.Category == Track.BookmarkCategory || Message.Category == Track.ScreenshotCategory))
+		{
+			return;
+		}
+	}
+		
+	// Check whether we can allow the message to be added to the logs track
+	else if (Track.IsLogsTrack() && FTimingProfilerManager::Get().IsValid())
+	{
+		ELogVerbosity::Type VerbosityThreshold = FTimingProfilerManager::Get()->GetLogFilter()->GetVerbosityThreshold();
+		const TSet<FName>&  EnabledLogCategories = FTimingProfilerManager::Get()->GetLogFilter()->GetEnabledLogCategories();
+		if (!(Message.Verbosity <= VerbosityThreshold && EnabledLogCategories.Contains(CleanedCategoryStr)))
+		{
+			return;
+		}
+	}
+
+	float X = Viewport.TimeToSlateUnitsRounded(Message.Time);
+	if (X < 0.0f)
+	{
+		X = -1.0f;
+	}
+	
+	const TCHAR* CategoryName = Message.Category->Name != nullptr ? Message.Category->Name : TEXT("");
+	AddTimeMarker(X, Message.Index, Message.Verbosity, CategoryName, Message.Message);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

@@ -28,7 +28,11 @@ enum class EGizmoElementInteractionState
 {
 	None,
 	Hovering,
-	Interacting
+	Interacting,
+	Selected,		// When an element is "Selected", it is considered to be the target of Interaction via indirect manipulation (not hit tested).
+	Subdued,		// When one or more other elements considered part of a set is active, but this one is not (ie. X Axis is Interacting, Y and Z are Subdued).
+
+	Max
 };
 
 //
@@ -90,3 +94,152 @@ enum class EGizmoElementDrawType : uint8
 	FillAndLine = Fill | Line
 };
 ENUM_CLASS_FLAGS(EGizmoElementDrawType)
+
+// Used to specify the sort criteria when hit testing against multiple elements
+UENUM(Flags)
+enum class EGizmoElementHitSortType : uint8
+{
+	Closest = 1 << 0,	// Sort hits by the closest to ray origin (default)
+	Priority = 1 << 1,	// Sort hits by hit priority (see UGizmoElementBase::HitPriority)
+	Surface = 1 << 2,	// Sort hits by whether they are surface hits (not proximity hits)
+
+	PriorityThenSurfaceThenClosest = Priority | Surface | Closest, // Sort by all three listed criteria, in order
+};
+ENUM_CLASS_FLAGS(EGizmoElementHitSortType)
+
+/**
+ * Used to store per-state (double) values for gizmo elements.
+ * ie. line thickness multipliers.
+ */
+USTRUCT(MinimalAPI, meta = (DisplayName = "Per-State Value (Double)"))
+struct FGizmoPerStateValueDouble
+{
+	GENERATED_BODY()
+
+	using FValueType = double;
+
+	/**
+	 * Default value, used when the Interaction State is "None".
+	 * Optional to allow explicit un-setting, implying inheritance or some other value source.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Value")
+	TOptional<double> Default;
+
+	/** Value used when hovering. */
+	UPROPERTY(EditAnywhere, Category = "Value")
+	TOptional<double> Hover;
+
+	/** Value used when interacting. */
+	UPROPERTY(EditAnywhere, Category = "Value")
+	TOptional<double> Interact;
+
+	/** Value used when selected. */
+	UPROPERTY(EditAnywhere, Category = "Value")
+	TOptional<double> Select;
+
+	/** Value used when subdued. */
+	UPROPERTY(EditAnywhere, Category = "Value")
+	TOptional<double> Subdue;
+
+	/** Get the value for the given Interaction State, or Default if not set. */
+	INTERACTIVETOOLSFRAMEWORK_API double GetValueForState(const EGizmoElementInteractionState InState) const;
+
+	/** Get the Default value if set, otherwise "ValueDefault" */
+	double GetDefaultValue() const { return Default.Get(ValueDefault); }
+
+	/** Get the Hover value, or Default if not set. */
+	double GetHoverValue() const { return Hover.Get(GetDefaultValue()); }
+
+	/** Get the Interact value, or Default if not set. */
+	double GetInteractValue() const { return Interact.Get(GetDefaultValue()); }
+
+	/** Get the Select value, or Default if not set. */
+	double GetSelectValue() const { return Select.Get(GetDefaultValue()); }
+
+	/** Get the Subdue value, or Default if not set. */
+	double GetSubdueValue() const { return Subdue.Get(GetDefaultValue()); }
+
+	friend bool operator==(const FGizmoPerStateValueDouble& InLeft, const FGizmoPerStateValueDouble& InRight)
+	{
+		return InLeft.Default == InRight.Default
+			&& InLeft.Hover == InRight.Hover
+			&& InLeft.Interact == InRight.Interact
+			&& InLeft.Select == InRight.Select
+			&& InLeft.Subdue == InRight.Subdue;
+	}
+
+	friend bool operator!=(const FGizmoPerStateValueDouble& InLeft, const FGizmoPerStateValueDouble& InRight)
+	{
+		return !(InLeft == InRight);
+	}
+
+private:
+	static constexpr double ValueDefault = 1.0;
+};
+
+/**
+ * Used to store per-state (Linear Color) values for gizmo elements.
+ * ie. vertex color.
+ */
+USTRUCT(MinimalAPI, meta = (DisplayName = "Per-State Value (LinearColor)"))
+struct FGizmoPerStateValueLinearColor
+{
+	GENERATED_BODY()
+
+	using FValueType = FLinearColor;
+
+	/**
+	 * Default value, used when the Interaction State is "None".
+	 * Optional to allow explicit un-setting, implying inheritance or some other value source.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Value")
+	TOptional<FLinearColor> Default;
+
+	/** Value used when hovering. */
+	UPROPERTY(EditAnywhere, Category = "Value")
+	TOptional<FLinearColor> Hover;
+
+	/** Value used when interacting. */
+	UPROPERTY(EditAnywhere, Category = "Value")
+	TOptional<FLinearColor> Interact;
+
+	/** Value used when selected. */
+	UPROPERTY(EditAnywhere, Category = "Value")
+	TOptional<FLinearColor> Select;
+
+	/** Value used when subdued. */
+	UPROPERTY(EditAnywhere, Category = "Value")
+	TOptional<FLinearColor> Subdue;
+
+	/** Get the value for the given Interaction State, or Default if not set. */
+	INTERACTIVETOOLSFRAMEWORK_API const FLinearColor& GetValueForState(const EGizmoElementInteractionState InState) const;
+
+	/** Get the Default value if set, otherwise FLinearColor::Transparent. */
+	const FLinearColor& GetDefaultValue() const { return Default.Get(FLinearColor::Transparent); }
+
+	/** Get the Hover value, or Default if not set. */
+	const FLinearColor& GetHoverValue() const { return Hover.Get(GetDefaultValue()); }
+
+	/** Get the Interact value, or Default if not set. */
+	const FLinearColor& GetInteractValue() const { return Interact.Get(GetDefaultValue()); }
+
+	/** Get the Select value, or Default if not set. */
+	const FLinearColor& GetSelectValue() const { return Select.Get(GetDefaultValue()); }
+
+	/** Get the Subdue value, or Default if not set. */
+	const FLinearColor& GetSubdueValue() const { return Subdue.Get(GetDefaultValue()); }
+
+	friend bool operator==(const FGizmoPerStateValueLinearColor& InLeft, const FGizmoPerStateValueLinearColor& InRight)
+	{
+		return InLeft.Default == InRight.Default
+			&& InLeft.Hover == InRight.Hover
+			&& InLeft.Interact == InRight.Interact
+			&& InLeft.Select == InRight.Select
+			&& InLeft.Subdue == InRight.Subdue;
+	}
+
+	friend bool operator!=(const FGizmoPerStateValueLinearColor& Lhs, const FGizmoPerStateValueLinearColor& RHS)
+	{
+		return !(Lhs == RHS);
+	}
+};

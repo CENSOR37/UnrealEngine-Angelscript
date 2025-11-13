@@ -5,8 +5,6 @@
 namespace UE::IoStore::HTTP
 {
 
-// {{{1 connection-pool ........................................................
-
 ////////////////////////////////////////////////////////////////////////////////
 class FHost
 {
@@ -18,8 +16,11 @@ public:
 	{
 		const ANSICHAR* HostName;
 		uint32			Port = 0;
-		uint32			MaxConnections = 1;
-		FCertRootsRef	VerifyCert;
+		uint16			MaxConnections = 1;
+		bool			bPooled = false;
+		uint8			MaxInflight = 1;
+		EHttpVersion	HttpVersion = EHttpVersion::One;
+		FCertRootsRef	VerifyCert = {};
 	};
 
 					FHost(const FParams& Params);
@@ -30,6 +31,9 @@ public:
 	FOutcome		ResolveHostName();
 	FCertRootsRef	GetVerifyCert() const		{ return VerifyCert; }
 	uint32			GetMaxConnections() const	{ return MaxConnections; }
+	uint32			GetMaxInflight() const		{ return MaxInflight; }
+	EHttpVersion	GetHttpVersion() const		{ return HttpVersion; }
+	bool			IsPooled() const			{ return bPooled; }
 	uint32			GetIpAddress() const		{ return IpAddresses[0]; }
 	FAnsiStringView	GetHostName() const			{ return HostName; }
 	uint32			GetPort() const				{ return Port; }
@@ -42,6 +46,9 @@ private:
 	int16			RecvBufKb = -1;
 	uint16			Port;
 	uint8			MaxConnections;
+	uint8			MaxInflight;
+	EHttpVersion	HttpVersion;
+	bool			bPooled;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -50,6 +57,9 @@ FHost::FHost(const FParams& Params)
 , HostName(Params.HostName)
 , Port(uint16(Params.Port))
 , MaxConnections(uint8(Params.MaxConnections))
+, MaxInflight(Params.MaxInflight)
+, HttpVersion(Params.HttpVersion)
+, bPooled(Params.bPooled)
 {
 	check(MaxConnections && MaxConnections == Params.MaxConnections);
 
@@ -188,7 +198,6 @@ FOutcome FHost::Connect(FSocket& Socket)
 	// Socks connect in a blocking fashion so we're all set (ret=1)
 	if (bSocksConnected)
 	{
-		Socket = MoveTemp(Socket);
 		return FOutcome::Ok();
 	}
 
@@ -232,8 +241,9 @@ int32 FConnectionPool::FParams::SetHostFromUrl(FAnsiStringView Url)
 ////////////////////////////////////////////////////////////////////////////////
 FConnectionPool::FConnectionPool(const FParams& Params)
 {
-	check(Params.ConnectionCount - 1 <= 63u);
+	check(Params.ConnectionCount - 1u <= 63u);
 	check(Params.Port <= 0xffffu);
+	check(Params.HttpVersion != EHttpVersion::Two || Params.ConnectionCount == 1); // only one as per rfc9113
 
 	// Alloc a new internal object
 	uint32 HostNameLen = Params.HostName.Len();
@@ -250,6 +260,9 @@ FConnectionPool::FConnectionPool(const FParams& Params)
 		.HostName		= HostDest,
 		.Port			= Params.Port,
 		.MaxConnections	= Params.ConnectionCount,
+		.bPooled		= true,
+		.MaxInflight	= Params.MaxInflight,
+		.HttpVersion	= Params.HttpVersion,
 		.VerifyCert		= Params.VerifyCert,
 	});
 	Internal->SetBufferSize(FHost::EDirection::Send, Params.SendBufSize);
@@ -300,8 +313,6 @@ bool FConnectionPool::IsValidHostUrl(FAnsiStringView Url)
 	FUrlOffsets Tmp;
 	return ParseUrl(Url, Tmp) >= 0;
 }
-
-// }}}
 
 } // namespace UE::IoStore::HTTP
 

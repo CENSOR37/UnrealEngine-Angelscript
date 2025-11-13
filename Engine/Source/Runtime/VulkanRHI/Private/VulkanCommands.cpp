@@ -13,6 +13,8 @@
 #include "GlobalRenderResources.h"
 #include "RHIShaderParametersShared.h"
 #include "RHIUtilities.h"
+#include "VulkanFramebuffer.h"
+#include "VulkanRenderpass.h"
 #include "VulkanResourceCollection.h"
 #include "RHICoreShader.h"
 #include "RHIUniformBufferUtilities.h"
@@ -453,9 +455,26 @@ void FVulkanCommandListContext::RHISetStaticUniformBuffers(const FUniformBufferS
 {
 	FMemory::Memzero(GlobalUniformBuffers.GetData(), GlobalUniformBuffers.Num() * sizeof(FRHIUniformBuffer*));
 
-	for (int32 Index = 0; Index < InUniformBuffers.GetUniformBufferCount(); ++Index)
+	if (const FRHIShaderBindingLayout* Layout = InUniformBuffers.GetShaderBindingLayout())
 	{
-		GlobalUniformBuffers[InUniformBuffers.GetSlot(Index)] = InUniformBuffers.GetUniformBuffer(Index);
+		check(InUniformBuffers.GetUniformBufferCount() == Layout->GetNumUniformBufferEntries());
+
+		for (int32 Index = 0; Index < InUniformBuffers.GetUniformBufferCount(); ++Index)
+		{
+			GlobalUniformBuffers[Index] = InUniformBuffers.GetUniformBuffer(Index);
+			checkf(GlobalUniformBuffers[Index], TEXT("Static uniform buffer at index %d is referenced in the shader binding layout but is not provided"), Index);
+		}
+
+		ShaderBindingLayout = Layout;
+	}
+	else
+	{
+		for (int32 Index = 0; Index < InUniformBuffers.GetUniformBufferCount(); ++Index)
+		{
+			GlobalUniformBuffers[InUniformBuffers.GetSlot(Index)] = InUniformBuffers.GetUniformBuffer(Index);
+		}
+
+		ShaderBindingLayout = nullptr;
 	}
 }
 

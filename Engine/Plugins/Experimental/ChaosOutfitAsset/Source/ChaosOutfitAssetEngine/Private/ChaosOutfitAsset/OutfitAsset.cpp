@@ -52,6 +52,9 @@ void UChaosOutfitAsset::Build(const TObjectPtr<const UChaosOutfit> InOutfit, UE:
 {
 	using namespace UE::Chaos::OutfitAsset;
 
+	// Unregister dependent components, the context will reregister them at the end of the scope
+	const FMultiComponentReregisterContext MultiComponentReregisterContext(GetDependentComponents());
+
 	// Stop the rendering
 	ReleaseResources();
 
@@ -78,7 +81,7 @@ void UChaosOutfitAsset::Build(const TObjectPtr<const UChaosOutfit> InOutfit, UE:
 		if (ContextAssetStore)
 		{
 			// Fix up resized material paths
-			TMap<FString, FString> MaterialPathsToFixUp;
+			TMap<FSoftObjectPath, FSoftObjectPath> MaterialPathsToFixUp;
 			MaterialPathsToFixUp.Reserve(Materials.Num());
 
 			for (int32 MaterialIndex = 0; MaterialIndex < Materials.Num(); ++MaterialIndex)
@@ -112,18 +115,18 @@ void UChaosOutfitAsset::Build(const TObjectPtr<const UChaosOutfit> InOutfit, UE:
 								TOptional<FCollectionClothFacade> FixedUpClothFacade;
 
 								FCollectionClothConstFacade ClothFacade(Collection);
-								const TConstArrayView<FString> RenderMaterialPathNames = ClothFacade.GetRenderMaterialPathName();
+								const TConstArrayView<FSoftObjectPath> RenderMaterialPathNames = ClothFacade.GetRenderMaterialSoftObjectPathName();
 								for (int32 PathIndex = 0; PathIndex < RenderMaterialPathNames.Num(); ++PathIndex)
 								{
-									const FString& RenderMaterialPathName = RenderMaterialPathNames[PathIndex];
-									if (const FString* MaterialPathToFixUp = MaterialPathsToFixUp.Find(RenderMaterialPathName))
+									const FSoftObjectPath& RenderMaterialPathName = RenderMaterialPathNames[PathIndex];
+									if (const FSoftObjectPath* MaterialPathToFixUp = MaterialPathsToFixUp.Find(RenderMaterialPathName))
 									{
 										if (!FixedUpCollection.IsSet())
 										{
 											FixedUpCollection.Emplace(MakeShared<FManagedArrayCollection>(*Collection));
 											FixedUpClothFacade.Emplace(FixedUpCollection.GetValue());
 										}
-										TArrayView<FString> FixedUpRenderMaterialPathNames = FixedUpClothFacade->GetRenderMaterialPathName();
+										TArrayView<FSoftObjectPath> FixedUpRenderMaterialPathNames = FixedUpClothFacade->GetRenderMaterialSoftObjectPathName();
 										check(FixedUpRenderMaterialPathNames[PathIndex] == RenderMaterialPathName);
 							
 										FixedUpRenderMaterialPathNames[PathIndex] = *MaterialPathToFixUp;
@@ -167,11 +170,11 @@ void UChaosOutfitAsset::Build(const TObjectPtr<const UChaosOutfit> InOutfit, UE:
 
 	// Populate the body sizes
 	const FCollectionOutfitConstFacade OutfitFacade(OutfitCollection);
-	const TArray<FString> OutfitBodyPartsSkeletalMeshes = OutfitFacade.GetOutfitBodyPartsSkeletalMeshes();
+	const TArray<FSoftObjectPath> OutfitBodyPartsSkeletalMeshes = OutfitFacade.GetOutfitBodyPartsSkeletalMeshPaths();
 	Bodies.Reset(OutfitBodyPartsSkeletalMeshes.Num());
-	for (const FString& OutfitBodyPartsSkeletalMesh : OutfitBodyPartsSkeletalMeshes)
+	for (const FSoftObjectPath& OutfitBodyPartsSkeletalMesh : OutfitBodyPartsSkeletalMeshes)
 	{
-		if (USkeletalMesh* const Body = LoadObject<USkeletalMesh>(this, *OutfitBodyPartsSkeletalMesh))
+		if (USkeletalMesh* const Body = Cast<USkeletalMesh>(OutfitBodyPartsSkeletalMesh.TryLoad()))
 		{
 			Bodies.Emplace(Body);
 		}
@@ -188,6 +191,8 @@ void UChaosOutfitAsset::Build(const TObjectPtr<const UChaosOutfit> InOutfit, UE:
 		TempSkeletalMeshRenderData->LODRenderData[0].StaticVertexBuffers.PositionVertexBuffer.Init(0);  //  Required for serialization
 		TempSkeletalMeshRenderData->LODRenderData[0].StaticVertexBuffers.StaticMeshVertexBuffer.Init(0, 0);  //  Required for serialization
 	}
+
+	ReleaseResourcesFence.Wait();  // Make sure the release resources fence has completed before deleting/replacing the render data
 	SetResourceForRendering(MoveTemp(TempSkeletalMeshRenderData));
 
 	CalculateBounds();
@@ -201,8 +206,9 @@ void UChaosOutfitAsset::Build(const TObjectPtr<const UChaosOutfit> InOutfit, UE:
 		InitResources();
 	}
 
-	// Re-register any components using this asset to restart the simulation and update the leader bone map
-	ReregisterComponents();
+	// Update any components using this asset
+	constexpr bool bReregisterComponents = false;  // Do not reregister twice, this is already done at the function scope
+	OnAssetChanged(bReregisterComponents);
 }
 
 void UChaosOutfitAsset::Serialize(FArchive& Ar)
@@ -226,6 +232,11 @@ void UChaosOutfitAsset::Serialize(FArchive& Ar)
 			}
 			GetResourceForRendering()->Serialize(Ar, this);
 		}
+	}
+	if (Ar.IsLoading())
+	{
+		UE::Chaos::OutfitAsset::FCollectionOutfitFacade OutfitFacade(OutfitCollection);
+		OutfitFacade.PostSerialize(Ar);
 	}
 }
 

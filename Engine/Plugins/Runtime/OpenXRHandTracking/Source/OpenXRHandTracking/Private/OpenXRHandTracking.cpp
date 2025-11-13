@@ -9,6 +9,7 @@
 #include "Framework/Application/SlateApplication.h"
 //#include "DrawDebugHelpers.h"
 #include "ILiveLinkClient.h"
+#include "IOpenXRHMD.h"
 #include "IOpenXRHMDModule.h"
 #include "OpenXRHandTrackingSettings.h"
 #include "UObject/UObjectGlobals.h"
@@ -173,7 +174,7 @@ bool FOpenXRHandTracking::GetRequiredExtensions(TArray<const ANSICHAR*>& OutExte
 		}
 	}
 
-	OutExtensions.Add("XR_EXT_hand_tracking");
+	OutExtensions.Add(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
 	return true;
 }
 
@@ -215,21 +216,11 @@ const void* FOpenXRHandTracking::OnBeginSession(XrSession InSession, const void*
 
 		// Create a hand tracker for left hand that tracks default set of hand joints.
 		FHandState& LeftHandState = GetLeftHandState();
-		{
-			XrHandTrackerCreateInfoEXT CreateInfo{ XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT };
-			CreateInfo.hand = XR_HAND_LEFT_EXT;
-			CreateInfo.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT;
-			XR_ENSURE(xrCreateHandTrackerEXT(InSession, &CreateInfo, &LeftHandState.HandTracker));
-		}
+		CreateHandTracker(InSession, XR_HAND_LEFT_EXT, LeftHandState);
 
-		// Create a hand tracker for left hand that tracks default set of hand joints.
+		// Create a hand tracker for right  hand that tracks default set of hand joints.
 		FHandState& RightHandState = GetRightHandState();
-		{
-			XrHandTrackerCreateInfoEXT CreateInfo{ XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT };
-			CreateInfo.hand = XR_HAND_RIGHT_EXT;
-			CreateInfo.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT;
-			XR_ENSURE(xrCreateHandTrackerEXT(InSession, &CreateInfo, &RightHandState.HandTracker));
-		}
+		CreateHandTracker(InSession, XR_HAND_RIGHT_EXT, RightHandState);
 	}
 
 	return InNext;
@@ -317,7 +308,7 @@ void FOpenXRHandTracking::BuildMotionSourceToKeypointMap()
 	// We also have the option of using more specific motion sources of the form HandTracking[Left|Right][Keypoint]
 	// this is useful if one wishes to use hand tracking and controllers simultaneously.
 	// We also may support more generic legacy motion sources, by default we do support this.
-	const UEnum* EnumPtr = FindObject<UEnum>(nullptr, TEXT("/Script/HeadMountedDisplay.EHandKeypoint"), true);
+	const UEnum* EnumPtr = FindObject<UEnum>(nullptr, TEXT("/Script/HeadMountedDisplay.EHandKeypoint"), EFindObjectFlags::ExactClass);
 	check(EnumPtr != nullptr);
 
 	check(IsInGameThread());
@@ -417,7 +408,7 @@ void FOpenXRHandTracking::EnumerateSources(TArray<FMotionControllerSource>& Sour
 
 	SourcesOut.Reserve(SourcesOut.Num() + (EHandKeypointCount * 2));
 
-	const UEnum* EnumPtr = FindObject<UEnum>(nullptr, TEXT("/Script/HeadMountedDisplay.EHandKeypoint"), true);
+	const UEnum* EnumPtr = FindObject<UEnum>(nullptr, TEXT("/Script/HeadMountedDisplay.EHandKeypoint"), EFindObjectFlags::ExactClass);
 	check(EnumPtr != nullptr);
 	const FString Left(bUseMoreSpecificMotionSourceNames ? TEXT("HandTrackingLeft") : TEXT("Left"));
 	const FString Right(bUseMoreSpecificMotionSourceNames ? TEXT("HandTrackingRight") : TEXT("Right"));
@@ -573,6 +564,25 @@ bool FOpenXRHandTracking::GetAllKeypointStates(EControllerHand Hand, TArray<FVec
 
 void FOpenXRHandTracking::AddKeys()
 {
+}
+
+void FOpenXRHandTracking::CreateHandTracker(XrSession InSession, XrHandEXT HandEXT, FHandState& HandState)
+{
+	XrHandTrackerCreateInfoEXT CreateInfo{ XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT };
+	CreateInfo.hand = HandEXT;
+	CreateInfo.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT;
+
+	if (XRTrackingSystem && XRTrackingSystem->GetIOpenXRHMD())
+	{
+		TArray<IOpenXRExtensionPlugin*> ExtensionPlugins;
+		ExtensionPlugins = XRTrackingSystem->GetIOpenXRHMD()->GetExtensionPlugins();
+		for (IOpenXRExtensionPlugin* Plugin : ExtensionPlugins)
+		{
+			CreateInfo.next = Plugin->OnCreateHandTracker(CreateInfo.next);
+		}
+	}
+	
+	XR_ENSURE(xrCreateHandTrackerEXT(InSession, &CreateInfo, &HandState.HandTracker));
 }
 
 #undef LOCTEXT_NAMESPACE

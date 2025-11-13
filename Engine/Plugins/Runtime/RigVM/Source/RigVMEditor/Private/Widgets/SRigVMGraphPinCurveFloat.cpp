@@ -4,7 +4,7 @@
 #include "Widgets/SRigVMGraphPinCurveFloat.h"
 #include "EdGraph/RigVMEdGraph.h"
 #include "EdGraph/RigVMEdGraphNode.h"
-#include "RigVMBlueprint.h"
+#include "RigVMBlueprintLegacy.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "EdGraphSchema_K2.h"
@@ -57,6 +57,11 @@ TArray<FRichCurveEditInfoConst> SRigVMGraphPinCurveFloat::GetCurves() const
 	TArray<FRichCurveEditInfoConst> Curves;
 	Curves.Add(Curve.GetRichCurveConst());
 	return Curves;
+}
+
+void SRigVMGraphPinCurveFloat::GetCurves(TAdderReserverRef<FRichCurveEditInfoConst> Curves) const
+{
+	Curves.Add(Curve.GetRichCurveConst());
 }
 
 TArray<FRichCurveEditInfo> SRigVMGraphPinCurveFloat::GetCurves()

@@ -51,10 +51,32 @@ struct VReturnSlot
 		Kind = EReturnKind::RestValue;
 	}
 
+	void SetTransactionally(FAllocationContext Context, VRestValue* InRestValue)
+	{
+		AutoRTFM::RecordOpenWrite(&RestValue);
+		RestValue = InRestValue;
+		AutoRTFM::RecordOpenWrite(&Kind);
+		Kind = EReturnKind::RestValue;
+	}
+
 	void Set(FAllocationContext Context, VValue InValue)
 	{
 		Value.Set(Context, InValue);
 		Kind = EReturnKind::Value;
+	}
+
+	void SetTransactionally(FAllocationContext Context, VValue InValue)
+	{
+		Value.SetTransactionally(Context, InValue);
+		AutoRTFM::RecordOpenWrite(&Kind);
+		Kind = EReturnKind::Value;
+	}
+
+	void Reset()
+	{
+		EffectToken.Reset(0);
+		Kind = EReturnKind::RestValue;
+		RestValue = nullptr;
 	}
 
 	template <typename TVisitor>

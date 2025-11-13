@@ -40,6 +40,12 @@ struct FExtendedPlatformMemoryStats
 
 	/** Private memory used */
 	SIZE_T Private_Dirty;
+
+	/** How much private memory is being saved by KSM, minus memory used by KSM to do so */
+	SIZE_T KSM_Process_Profit;
+
+	/** */
+	bool bIs_KSM_Enabled;
 };
 
 /**
@@ -104,27 +110,27 @@ struct FUnixPlatformMemory : public FGenericPlatformMemory
 		CORE_API void Decommit(size_t InOffset, size_t InSize);
 		CORE_API void FreeVirtual();
 
-		FORCEINLINE void CommitByPtr(void *InPtr, size_t InSize)
+		UE_FORCEINLINE_HINT void CommitByPtr(void *InPtr, size_t InSize)
 		{
 			Commit(size_t(((uint8*)InPtr) - ((uint8*)Ptr)), InSize);
 		}
 
-		FORCEINLINE void DecommitByPtr(void *InPtr, size_t InSize)
+		UE_FORCEINLINE_HINT void DecommitByPtr(void *InPtr, size_t InSize)
 		{
 			Decommit(size_t(((uint8*)InPtr) - ((uint8*)Ptr)), InSize);
 		}
 
-		FORCEINLINE void Commit()
+		UE_FORCEINLINE_HINT void Commit()
 		{
 			Commit(0, GetActualSize());
 		}
 
-		FORCEINLINE void Decommit()
+		UE_FORCEINLINE_HINT void Decommit()
 		{
 			Decommit(0, GetActualSize());
 		}
 
-		FORCEINLINE size_t GetActualSize() const
+		UE_FORCEINLINE_HINT size_t GetActualSize() const
 		{
 			return VMSizeDivVirtualSizeAlignment * GetVirtualSizeAlignment();
 		}

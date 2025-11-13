@@ -152,125 +152,113 @@ FRigVMFunction_StringJoin_Execute()
 
 FRigVMFunction_StringPadInteger_Execute()
 {
-	static constexpr TCHAR Format02Digits[] = TEXT("%02d");
-	static constexpr TCHAR Format03Digits[] = TEXT("%03d");
-	static constexpr TCHAR Format04Digits[] = TEXT("%04d");
-	static constexpr TCHAR Format05Digits[] = TEXT("%05d");
-	static constexpr TCHAR Format06Digits[] = TEXT("%06d");
-	static constexpr TCHAR Format07Digits[] = TEXT("%07d");
-	static constexpr TCHAR Format08Digits[] = TEXT("%08d");
-	static constexpr TCHAR Format09Digits[] = TEXT("%09d");
-	static constexpr TCHAR Format10Digits[] = TEXT("%10d");
-	static constexpr TCHAR Format11Digits[] = TEXT("%11d");
-	static constexpr TCHAR Format12Digits[] = TEXT("%12d");
-	static constexpr TCHAR Format13Digits[] = TEXT("%13d");
-	static constexpr TCHAR Format14Digits[] = TEXT("%14d");
-	static constexpr TCHAR Format15Digits[] = TEXT("%15d");
-	static constexpr TCHAR Format16Digits[] = TEXT("%16d");
-
-	switch(Digits)
+	if (Digits >= 2 && Digits <= 16)
 	{
-		case 2:
-		{
-			Result = FString::Printf(Format02Digits, Value); 
-			break;
-		}
-		case 3:
-		{
-			Result = FString::Printf(Format03Digits, Value); 
-			break;
-		}
-		case 4:
-		{
-			Result = FString::Printf(Format04Digits, Value); 
-			break;
-		}
-		case 5:
-		{
-			Result = FString::Printf(Format05Digits, Value); 
-			break;
-		}
-		case 6:
-		{
-			Result = FString::Printf(Format06Digits, Value); 
-			break;
-		}
-		case 7:
-		{
-			Result = FString::Printf(Format07Digits, Value); 
-			break;
-		}
-		case 8:
-		{
-			Result = FString::Printf(Format08Digits, Value); 
-			break;
-		}
-		case 9:
-		{
-			Result = FString::Printf(Format09Digits, Value); 
-			break;
-		}
-		case 10:
-		{
-			Result = FString::Printf(Format10Digits, Value); 
-			break;
-		}
-		case 11:
-		{
-			Result = FString::Printf(Format11Digits, Value); 
-			break;
-		}
-		case 12:
-		{
-			Result = FString::Printf(Format12Digits, Value); 
-			break;
-		}
-		case 13:
-		{
-			Result = FString::Printf(Format13Digits, Value); 
-			break;
-		}
-		case 14:
-		{
-			Result = FString::Printf(Format14Digits, Value); 
-			break;
-		}
-		case 15:
-		{
-			Result = FString::Printf(Format15Digits, Value); 
-			break;
-		}
-		case 16:
-		{
-			Result = FString::Printf(Format16Digits, Value); 
-			break;
-		}
-		default:
-		{
-			Result = FString::FormatAsNumber(Value);
-			break;
-		}
+		Result = FString::Printf(TEXT("%0*d"), Digits, Value); 
+	}
+	else
+	{
+		Result = FString::FormatAsNumber(Value);
 	}
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigDispatch_ToString::GetArgumentInfos() const
+FRigVMFunction_StringToInteger_Execute()
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if(Infos.IsEmpty())
+	Success = false;
+	Result = INDEX_NONE;
+
+	FStringView View(Value);
+
+	auto IsValidChar = [](int32 InIndex, const TCHAR& InChar)
+	{
+		return FChar::IsDigit(InChar) || (InIndex == 0 && InChar == '-');
+	};
+	
+	if (ChopLeft)
+	{
+		for (int32 Index = View.Len() - 1; Index >= 0; --Index)
+		{
+			const TCHAR& C = View[Index];
+			if (!IsValidChar(Index, C))
+			{
+				View.MidInline(Index+1);
+				break;
+			}
+		}
+	}
+	
+	if (ChopRight)
+	{
+		for (int32 Index = 0; Index < View.Len(); ++Index)
+		{
+			const TCHAR& C = View[Index];
+			if (!IsValidChar(Index, C))
+			{
+				View.LeftInline(Index);
+				break;
+			}
+		}
+
+		while (!View.IsEmpty())
+		{
+			const int32 Index = View.Len()-1;
+			const TCHAR& C = View[Index];
+			if (IsValidChar(Index, C))
+			{
+				break;
+			}				
+			View.LeftChopInline(1);
+		}
+	}
+
+	if (View.IsEmpty())
+	{
+		return;
+	}
+
+	for (int32 i = 0; i < View.Len(); ++i)
+	{
+		const TCHAR& C = View[i];
+		if (!IsValidChar(i, C))
+		{
+#if WITH_EDITOR
+			if(ExecuteContext.GetLog() != nullptr)
+			{
+				ExecuteContext.Report(EMessageSeverity::Error, ExecuteContext.GetFunctionName(), ExecuteContext.GetInstructionIndex(), TEXT("String contains non-digit characters."));
+			}
+#endif
+			return;
+		}
+	}
+
+	if (View.Len() == Value.Len())
+	{
+		Result = FCString::Atoi(*Value);
+	}
+	else
+	{
+		Result = FCString::Atoi(*FString(View));
+	}
+	Success = true;
+}
+
+const TArray<FRigVMTemplateArgumentInfo>& FRigDispatch_ToString::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
+{
+	if(CachedArgumentInfos.IsEmpty())
 	{
 		static const TArray<FRigVMTemplateArgument::ETypeCategory> ValueCategories = {
 			FRigVMTemplateArgument::ETypeCategory_SingleAnyValue,
 			FRigVMTemplateArgument::ETypeCategory_ArrayAnyValue
 		};
 		
-		Infos.Emplace(TEXT("Value"), ERigVMPinDirection::Input, ValueCategories);
-		Infos.Emplace(TEXT("Result"), ERigVMPinDirection::Output, RigVMTypeUtils::TypeIndex::FString);
+		CachedArgumentInfos.Emplace(TEXT("Value"), ERigVMPinDirection::Input, ValueCategories);
+		CachedArgumentInfos.Emplace(TEXT("Result"), ERigVMPinDirection::Output, RigVMTypeUtils::TypeIndex::FString);
 	}
-	return Infos;
+	return CachedArgumentInfos;
 }
 
 FRigVMTemplateTypeMap FRigDispatch_ToString::OnNewArgumentType(const FName& InArgumentName,
-	TRigVMTypeIndex InTypeIndex) const
+	TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const
 {
 	FRigVMTemplateTypeMap Types;
 	Types.Add(TEXT("Value"), InTypeIndex);
@@ -278,7 +266,7 @@ FRigVMTemplateTypeMap FRigDispatch_ToString::OnNewArgumentType(const FName& InAr
 	return Types;
 }
 
-FRigVMFunctionPtr FRigDispatch_ToString::GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes) const
+FRigVMFunctionPtr FRigDispatch_ToString::GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const
 {
 	// treat name and string special
 	const TRigVMTypeIndex& ValueTypeIndex = InTypes.FindChecked(TEXT("Value"));
@@ -289,8 +277,8 @@ FRigVMFunctionPtr FRigDispatch_ToString::GetDispatchFunctionImpl(const FRigVMTem
 			check(Handles[0].IsName());
 			check(Handles[1].IsString());
 
-			const FName& Value = *(const FName*)Handles[0].GetData();
-			FString& Result = *(FString*)Handles[1].GetData();
+			const FName& Value = *(const FName*)Handles[0].GetInputData();
+			FString& Result = *(FString*)Handles[1].GetOutputData();
 			Result = Value.ToString();
 		};
 	}
@@ -301,8 +289,8 @@ FRigVMFunctionPtr FRigDispatch_ToString::GetDispatchFunctionImpl(const FRigVMTem
 			check(Handles[0].IsString());
 			check(Handles[1].IsString());
 
-			const FString& Value = *(const FString*)Handles[0].GetData();
-			FString& Result = *(FString*)Handles[1].GetData();
+			const FString& Value = *(const FString*)Handles[0].GetInputData();
+			FString& Result = *(FString*)Handles[1].GetOutputData();
 			Result = Value;
 		};
 	}
@@ -316,30 +304,29 @@ void FRigDispatch_ToString::Execute(FRigVMExtendedExecuteContext& InContext, FRi
 	check(ValueProperty);
 	check(Handles[1].IsString());
 
-	const uint8* Value = Handles[0].GetData();
-	FString& Result = *(FString*)Handles[1].GetData();
+	const uint8* Value = Handles[0].GetInputData();
+	FString& Result = *(FString*)Handles[1].GetOutputData();
 	Result.Reset();
 	ValueProperty->ExportText_Direct(Result, Value, Value, nullptr, PPF_None, nullptr);
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigDispatch_FromString::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigDispatch_FromString::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if(Infos.IsEmpty())
+	if(CachedArgumentInfos.IsEmpty())
 	{
 		static const TArray<FRigVMTemplateArgument::ETypeCategory> ValueCategories = {
 			FRigVMTemplateArgument::ETypeCategory_SingleAnyValue,
 			FRigVMTemplateArgument::ETypeCategory_ArrayAnyValue
 		};
 		
-		Infos.Emplace(TEXT("String"), ERigVMPinDirection::Input, RigVMTypeUtils::TypeIndex::FString);
-		Infos.Emplace(TEXT("Result"), ERigVMPinDirection::Output, ValueCategories);
+		CachedArgumentInfos.Emplace(TEXT("String"), ERigVMPinDirection::Input, RigVMTypeUtils::TypeIndex::FString);
+		CachedArgumentInfos.Emplace(TEXT("Result"), ERigVMPinDirection::Output, ValueCategories);
 	}
-	return Infos;
+	return CachedArgumentInfos;
 }
 
 FRigVMTemplateTypeMap FRigDispatch_FromString::OnNewArgumentType(const FName& InArgumentName,
-	TRigVMTypeIndex InTypeIndex) const
+	TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const
 {
 	FRigVMTemplateTypeMap Types;
 	Types.Add(TEXT("String"), RigVMTypeUtils::TypeIndex::FString);
@@ -347,7 +334,7 @@ FRigVMTemplateTypeMap FRigDispatch_FromString::OnNewArgumentType(const FName& In
 	return Types;
 }
 
-FRigVMFunctionPtr FRigDispatch_FromString::GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes) const
+FRigVMFunctionPtr FRigDispatch_FromString::GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const
 {
 	// treat name and string special
 	const TRigVMTypeIndex& ResultTypeIndex = InTypes.FindChecked(TEXT("Result"));
@@ -358,8 +345,8 @@ FRigVMFunctionPtr FRigDispatch_FromString::GetDispatchFunctionImpl(const FRigVMT
 			check(Handles[0].IsString());
 			check(Handles[1].IsName());
 
-			const FString& String = *(FString*)Handles[0].GetData();
-			FName& Result = *(FName*)Handles[1].GetData();
+			const FString& String = *(FString*)Handles[0].GetInputData();
+			FName& Result = *(FName*)Handles[1].GetOutputData();
 			Result = *String;
 		};
 	}
@@ -370,8 +357,8 @@ FRigVMFunctionPtr FRigDispatch_FromString::GetDispatchFunctionImpl(const FRigVMT
 			check(Handles[0].IsString());
 			check(Handles[1].IsString());
 
-			const FString& String = *(FString*)Handles[0].GetData();
-			FString& Result = *(FString*)Handles[1].GetData();
+			const FString& String = *(FString*)Handles[0].GetInputData();
+			FString& Result = *(FString*)Handles[1].GetOutputData();
 			Result = String;
 		};
 	}
@@ -385,8 +372,8 @@ void FRigDispatch_FromString::Execute(FRigVMExtendedExecuteContext& InContext, F
 	check(ValueProperty);
 	check(Handles[0].IsString());
 
-	const FString& String = *(const FString*)Handles[0].GetData();
-	uint8* Value = Handles[1].GetData();
+	const FString& String = *(const FString*)Handles[0].GetInputData();
+	uint8* Value = Handles[1].GetOutputData();
 
 	class FRigDispatch_FromString_ErrorPipe : public FOutputDevice
 	{

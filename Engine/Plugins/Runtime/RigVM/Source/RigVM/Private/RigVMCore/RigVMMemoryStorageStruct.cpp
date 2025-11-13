@@ -5,6 +5,9 @@
 #include "RigVMModule.h"
 #include "Misc/Guid.h"
 #include "Hash/Blake3.h"
+#include "UObject/Object.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(RigVMMemoryStorageStruct)
 
 namespace UE::RigVM::RigVMCore::Private
 {
@@ -62,6 +65,67 @@ bool FRigVMMemoryStorageStruct::Serialize(FArchive& Ar)
 void FRigVMMemoryStorageStruct::AddStructReferencedObjects(FReferenceCollector& Collector)
 {
 	Super::AddStructReferencedObjects(Collector);
+}
+
+void FRigVMMemoryStorageStruct::GetUserDefinedDependencies(TArray<const UObject*>& OutDependencies) const
+{
+	const TArray<const FProperty*>& Properties = GetProperties();
+	for (const FProperty* Property : Properties)
+	{
+		const FProperty* PropertyToVisit = Property;
+		while (const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(PropertyToVisit))
+		{
+			PropertyToVisit = ArrayProperty->Inner;
+		}
+		if (const FStructProperty* StructProperty = CastField<FStructProperty>(PropertyToVisit))
+		{
+			if (const UUserDefinedStruct* UserDefinedStruct = Cast<UUserDefinedStruct>(StructProperty->Struct))
+			{
+				OutDependencies.AddUnique(UserDefinedStruct);
+			}
+		}
+		else if (const FEnumProperty* EnumProperty = CastField<FEnumProperty>(PropertyToVisit))
+		{
+			if (const UUserDefinedEnum* UserDefinedEnum = Cast<UUserDefinedEnum>(EnumProperty->GetEnum()))
+			{
+				OutDependencies.AddUnique(UserDefinedEnum);
+			}
+		}
+		else if (const FByteProperty* ByteProperty = CastField<FByteProperty>(PropertyToVisit))
+		{
+			if (const UUserDefinedEnum* UserDefinedEnum = Cast<UUserDefinedEnum>(ByteProperty->Enum))
+			{
+				OutDependencies.AddUnique(UserDefinedEnum);
+			}
+		}
+		else if (const FObjectProperty* ObjectProperty = CastField<FObjectProperty>(PropertyToVisit))
+		{
+			// if we are a root property - just get the value
+			if (PropertyToVisit == Property)
+			{
+				const UObject* Dependency = ObjectProperty->GetObjectPropertyValue_InContainer(Value.GetMemory());
+				if (Dependency && FInternalUObjectBaseUtilityIsValidFlagsChecker::CheckObjectValidBasedOnItsFlags(Dependency))
+				{
+					OutDependencies.AddUnique(Dependency);
+				}
+			}
+			else if (const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property)) // if we are within an array property
+			{
+				if (const FObjectProperty* InnerObjectProperty = CastField<FObjectProperty>(ArrayProperty->Inner))
+				{
+					FScriptArrayHelper_InContainer ArrayHelper(ArrayProperty, Value.GetMemory());
+					for (int32 ElementIndex = 0; ElementIndex < ArrayHelper.Num(); ElementIndex++)
+					{
+						UObject* Dependency = InnerObjectProperty->GetObjectPropertyValue(ArrayHelper.GetRawPtr(ElementIndex));
+						if (Dependency && FInternalUObjectBaseUtilityIsValidFlagsChecker::CheckObjectValidBasedOnItsFlags(Dependency))
+						{
+							OutDependencies.AddUnique(Dependency);
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 void FRigVMMemoryStorageStruct::AddProperties(const TArray<FRigVMPropertyDescription>& InPropertyDescriptions, const TArray<FRigVMPropertyPathDescription>& InPropertyPathDescriptions)
@@ -165,8 +229,11 @@ uint32 FRigVMMemoryStorageStruct::GetMemoryHash() const
 	{
 		for (const FProperty* Property : LinkedProperties)
 		{
+			// Note that it is using Export Direct and also passing Data as the default value forces the text exporter to generate all the elements
+			// If we pass nullptr as default, values that are default initialized to a value that is different from the type default value will not be correctly exported
 			FString DefaultValue;
-			Property->ExportTextItem_InContainer(DefaultValue, GetContainerPtr(), nullptr, nullptr, PPF_None, nullptr);
+			const uint8* Data = GetData<uint8>(Property);
+			Property->ExportTextItem_Direct(DefaultValue, Data, Data, nullptr, PPF_None, nullptr);
 			CachedMemoryHash = HashCombine(CachedMemoryHash, GetTypeHash(DefaultValue));
 		}
 	}
@@ -182,10 +249,11 @@ const TArray<FRigVMPropertyPath> FRigVMMemoryStorageStruct::EmptyPropertyPaths;
 FString FRigVMMemoryStorageStruct::GetDataAsString(int32 InPropertyIndex, int32 PortFlags)
 {
 	check(IsValidIndex(InPropertyIndex));
-	const uint8* Data = GetData<uint8>(InPropertyIndex);
-
+	// Note that it is using Export Direct and also passing Data as the default value, so it forces the text exporter to generate all the elements
+	// If we pass nullptr, values that are default initialized to a value that is different from the type default value will not be correctly exported
 	FString RetValue;
-	GetProperty(InPropertyIndex)->ExportTextItem_Direct(RetValue, Data, nullptr, nullptr, PortFlags);
+	const uint8* Data = GetData<uint8>(InPropertyIndex);
+	GetProperty(InPropertyIndex)->ExportTextItem_Direct(RetValue, Data, Data, nullptr, PortFlags);
 	return RetValue;
 }
 
@@ -387,11 +455,8 @@ bool FRigVMMemoryStorageStruct::CopyProperty(
 			// Only log the issue once, rather than spam.
 			static TSet<FString> ReportedErrors;
 
-			FString TargetType, SourceType, TargetExtendedType, SourceExtendedType;
-			TargetType = InTargetProperty->GetCPPType(&TargetExtendedType);
-			SourceType = InSourceProperty->GetCPPType(&SourceExtendedType);
-			TargetType += TargetExtendedType;
-			SourceType += SourceExtendedType;
+			const FString TargetType = RigVMTypeUtils::GetCPPTypeFromProperty(InTargetProperty);
+			const FString SourceType = RigVMTypeUtils::GetCPPTypeFromProperty(InSourceProperty);
 
 			UPackage* Package = InTargetProperty->GetOutermost();
 
@@ -484,10 +549,10 @@ bool FRigVMMemoryStorageStruct::CopyProperty(
 {
 	return CopyProperty(
 		InTargetHandle.GetProperty(),
-		InTargetHandle.GetData(false),
+		InTargetHandle.GetData_Internal(false, INDEX_NONE),
 		InTargetHandle.GetPropertyPathRef(),
 		InSourceHandle.GetProperty(),
-		InSourceHandle.GetData(false),
+		InSourceHandle.GetData_Internal(false, INDEX_NONE),
 		InSourceHandle.GetPropertyPathRef());
 }
 
@@ -576,8 +641,8 @@ void FRigVMMemoryStorageStruct::SetDefaultValues(const TArray<FRigVMPropertyDesc
 		const FString Name = RigVMDescriptor.Name.ToString();
 
 		FBlake3 Builder;
-		Builder.Update(*Name, Name.Len());
-		Builder.Update(*RigVMDescriptor.CPPType, RigVMDescriptor.CPPType.Len());
+		Builder.Update(*Name, Name.Len() * sizeof(TCHAR));
+		Builder.Update(*RigVMDescriptor.CPPType, RigVMDescriptor.CPPType.Len()  * sizeof(TCHAR));
 		FBlake3Hash Hash = Builder.Finalize();
 		Result.ID = FGuid::NewGuidFromHash(Hash);
 	}

@@ -73,7 +73,7 @@ bool FStateTreePropertyBindingCompiler::CompileBatch(const FStateTreeBindableStr
 		FPropertyBindingCopyInfo DummyCopy;
 		FPropertyBindingPathIndirection LastSourceIndirection = !SourceIndirections.IsEmpty() ? SourceIndirections.Last() : FPropertyBindingPathIndirection(SourceStruct->Struct);
 		FPropertyBindingPathIndirection LastTargetIndirection = !TargetIndirections.IsEmpty() ? TargetIndirections.Last() : FPropertyBindingPathIndirection(TargetStruct.Struct);
-		if (!PropertyBindings->FPropertyBindingBindingCollection::ResolveCopyType(LastSourceIndirection, LastTargetIndirection, DummyCopy, FStateTreeStructRef::StaticStruct()))
+		if (!PropertyBindings->ResolveBindingCopyInfo(Binding, LastSourceIndirection, LastTargetIndirection, DummyCopy))
 		{
 			Log->Reportf(EMessageSeverity::Error, TargetStruct,
 			TEXT("Cannot copy properties between %s and %s, properties are incompatible."),
@@ -83,7 +83,7 @@ bool FStateTreePropertyBindingCompiler::CompileBatch(const FStateTreeBindableStr
 		}
 
 		FSortedBinding& NewBinding = NewBindings.AddDefaulted_GetRef();
-		NewBinding.Binding = FStateTreePropertyPathBinding(SourceStruct->DataHandle, Binding.GetSourcePath(), Binding.GetTargetPath());
+		NewBinding.Binding = FStateTreePropertyPathBinding(SourceStruct->DataHandle, Binding.GetSourcePath(), Binding.GetTargetPath(), Binding.IsOutputBinding());
 		NewBinding.TargetIndirections = MoveTemp(TargetIndirections);
 	}
 
@@ -100,15 +100,24 @@ bool FStateTreePropertyBindingCompiler::CompileBatch(const FStateTreeBindableStr
 				{
 					return true;
 				}
+				if (A.TargetIndirections[Index].GetPropertyOffset() > B.TargetIndirections[Index].GetPropertyOffset())
+				{
+					return false;
+				}
+
 				// If A and B points to the same property, choose the one that points to an earlier array item.
 				// Note: this assumes that INDEX_NONE = -1, which means that binding directly to an array comes before an array access,
 				// and non-array access will compare equal (both INDEX_NONE).
-				if (A.TargetIndirections[Index].GetPropertyOffset() == B.TargetIndirections[Index].GetPropertyOffset()
-					&& A.TargetIndirections[Index].GetArrayIndex() < B.TargetIndirections[Index].GetArrayIndex())
+				if (A.TargetIndirections[Index].GetArrayIndex() < B.TargetIndirections[Index].GetArrayIndex())
 				{
 					return true;
 				}
+				if (A.TargetIndirections[Index].GetArrayIndex() > B.TargetIndirections[Index].GetArrayIndex())
+				{
+					return false;
+				}
 			}
+
 			// We get here if the common path is the same, shorter path wins.
 			return A.TargetIndirections.Num() <= B.TargetIndirections.Num(); 
 		});
@@ -323,7 +332,7 @@ bool FStateTreePropertyBindingCompiler::CompileReferences(const FStateTreeBindab
 		if (!UE::StateTree::PropertyRefHelpers::IsPropertyAccessibleForPropertyRef(SourceIndirections, *SourceStruct))
 		{
 			Log->Reportf(EMessageSeverity::Error, TargetStruct,
-					TEXT("%s cannot reference non-output %s "),
+					TEXT("%s cannot reference non-output or property function output %s "),
 					*UE::StateTree::GetDescAndPathAsString(TargetStruct, Binding.GetTargetPath()),
 					*UE::StateTree::GetDescAndPathAsString(*SourceStruct, Binding.GetSourcePath()));
 			return false;
@@ -428,8 +437,11 @@ int32 FStateTreePropertyBindingCompiler::AddSourceStruct(const FStateTreeBindabl
 		UE_LOG(LogStateTree, Error, TEXT("%s already exists as %s using ID '%s'"),
 			*SourceStruct.ToString(), *ExistingStruct->ToString(), *ExistingStruct->ID.ToString());
 	}
-	
-	UE_CLOG(!SourceStruct.DataHandle.IsValid(), LogStateTree, Error, TEXT("%s does not have a valid data handle."), *SourceStruct.ToString());
+
+	if (SourceStruct.Struct && !SourceStruct.Struct->IsChildOf<FStateTreeNodeBase>())
+	{
+		UE_CLOG(!SourceStruct.DataHandle.IsValid(), LogStateTree, Error, TEXT("%s does not have a valid data handle."), *SourceStruct.ToString())
+	}
 	
 	SourceStructs.Add(SourceStruct);
 	return SourceStructs.Num() - 1;

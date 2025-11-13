@@ -52,7 +52,6 @@ class UNavigationSystemV1;
 
 #define MAX_VERTS_PER_POLY	6
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 struct FRecastBuildConfig : public rcConfig
 {
 	/** controls whether voxel filtering will be applied (via FRecastTileGenerator::ApplyVoxelFilter) */
@@ -83,8 +82,7 @@ struct FRecastBuildConfig : public rcConfig
 	int32 MaxPolysPerTile;
 
 	/** NavLink building configuration */
-	dtNavLinkBuilderJumpDownConfig JumpDownConfig;
-	dtNavLinkBuilderJumpOverConfig JumpOverConfig;
+	TArray<dtNavLinkBuilderJumpConfig> JumpConfigs;
 	
 	/** Actual agent height (in uu)*/
 	float AgentHeight;
@@ -119,10 +117,8 @@ struct FRecastBuildConfig : public rcConfig
 		bFilterLowSpanSequences = false;
 		bFilterLowSpanFromTileCache = false;
 		bGenerateLinks = false;
-		// Still initializing, even though the property is deprecated, to avoid static analysis warnings
 		MaxPolysPerTile = -1;
-		JumpDownConfig = dtNavLinkBuilderJumpDownConfig();
-		JumpOverConfig = dtNavLinkBuilderJumpOverConfig();
+		JumpConfigs.Empty();
 		AgentIndex = 0;
 		TileResolution = ENavigationDataResolution::Default;
 		LedgeSlopeFilterMode = ENavigationLedgeSlopeFilterMode::Recast;
@@ -135,8 +131,6 @@ struct FRecastBuildConfig : public rcConfig
 	/** Detects if we are using big cell size values in relation to the walkableClimb and walkableSlopeAngle. */
 	bool IsUsingCoarseCellSize() const;
 };
-
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 struct FRecastVoxelCache
 {
@@ -257,13 +251,13 @@ struct FRcTileBox
 		YMax = CalcMaxCoordExclusive((RcAreaBounds.Max.Z - RcNavMeshOrigin.Z) / TileSizeInWorldUnits, YMin);
 	}
 
-	FORCEINLINE bool Contains(const FIntPoint& Point) const
+	inline bool Contains(const FIntPoint& Point) const
 	{
 		return Point.X >= XMin && Point.X <= XMax
 			&& Point.Y >= YMin && Point.Y <= YMax;
 	}
 
-	static FORCEINLINE int32 ClampToInt32(const int64 Value)
+	static inline int32 ClampToInt32(const int64 Value)
 	{
 #if !NO_LOGGING
 		UE_CLOG(!IntFitsIn<int32>(Value), LogNavigation, Warning,
@@ -379,14 +373,14 @@ public:
 	/** Does the work involved with regenerating this tile */
 	NAVIGATIONSYSTEM_API bool DoWork();
 
-	FORCEINLINE int32 GetTileX() const { return TileX; }
-	FORCEINLINE int32 GetTileY() const { return TileY; }
-	FORCEINLINE const FBox& GetTileBB() const { return TileBB; }
+	inline int32 GetTileX() const { return TileX; }
+	inline int32 GetTileY() const { return TileY; }
+	inline const FBox& GetTileBB() const { return TileBB; }
 	/** Whether specified layer was updated */
-	FORCEINLINE bool IsLayerChanged(int32 LayerIdx) const { return DirtyLayers[LayerIdx]; }
-	FORCEINLINE const TBitArray<>& GetDirtyLayersMask() const { return DirtyLayers; }
+	inline bool IsLayerChanged(int32 LayerIdx) const { return DirtyLayers[LayerIdx]; }
+	inline const TBitArray<>& GetDirtyLayersMask() const { return DirtyLayers; }
 	/** Whether tile data was fully regenerated */
-	FORCEINLINE bool IsFullyRegenerated() const { return bRegenerateCompressedLayers; }
+	inline bool IsFullyRegenerated() const { return bRegenerateCompressedLayers; }
 	/** Whether tile task has anything to build */
 	NAVIGATIONSYSTEM_API bool HasDataToBuild() const;
 
@@ -655,7 +649,7 @@ struct FRecastTileGeneratorWrapper : public FNonAbandonableTask
 		TileGenerator->DoWork();
 	}
 
-	FORCEINLINE TStatId GetStatId() const
+	inline TStatId GetStatId() const
 	{
 		RETURN_QUICK_DECLARE_CYCLE_STAT(FRecastTileGenerator, STATGROUP_ThreadPoolAsyncTasks);
 	}
@@ -823,7 +817,7 @@ public:
 	/** Checks if a given tile is being build or has just finished building */
 	NAVIGATIONSYSTEM_API bool IsTileChanged(const FNavTileRef InTileRef) const;
 		
-	FORCEINLINE uint32 GetVersion() const { return Version; }
+	inline uint32 GetVersion() const { return Version; }
 
 	const ARecastNavMesh* GetOwner() const { return DestNavMesh; }
 
@@ -832,7 +826,7 @@ public:
 	NAVIGATIONSYSTEM_API void OnAreaRemoved(const UClass* AreaClass);
 		
 	//--- accessors --- //
-	FORCEINLINE class UWorld* GetWorld() const { return DestNavMesh->GetWorld(); }
+	inline class UWorld* GetWorld() const { return DestNavMesh->GetWorld(); }
 
 	const FRecastBuildConfig& GetConfig() const { return Config; }
 
@@ -867,34 +861,6 @@ public:
 	NAVIGATIONSYSTEM_API virtual void ExportNavigationData(const FString& FileName) const override;
 	NAVIGATIONSYSTEM_API virtual void GrabDebugSnapshot(struct FVisualLogEntry* Snapshot, const FBox& BoundingBox, const FName& CategoryName, ELogVerbosity::Type Verbosity) const override;
 #endif
-
-	UE_DEPRECATED(5.4, "Use FRecastGeometryExport::ExportElementGeometry")
-	static NAVIGATIONSYSTEM_API void ExportComponentGeometry(UActorComponent* InOutComponent, FNavigationRelevantData& OutData);
-
-	UE_DEPRECATED(5.4, "Use FRecastGeometryExport::ExportRigidBodyGeometry.")
-	static NAVIGATIONSYSTEM_API void ExportRigidBodyGeometry(
-		UBodySetup& InOutBodySetup,
-		TNavStatArray<FVector>& OutVertexBuffer,
-		TNavStatArray<int32>& OutIndexBuffer,
-		const FTransform& LocalToWorld = FTransform::Identity);
-
-	UE_DEPRECATED(5.4, "Use FRecastGeometryExport::ExportRigidBodyGeometry.")
-	static NAVIGATIONSYSTEM_API void ExportRigidBodyGeometry(
-		UBodySetup& InOutBodySetup,
-		TNavStatArray<FVector>& OutTriMeshVertexBuffer,
-		TNavStatArray<int32>& OutTriMeshIndexBuffer,
-		TNavStatArray<FVector>& OutConvexVertexBuffer,
-		TNavStatArray<int32>& OutConvexIndexBuffer,
-		TNavStatArray<int32>& OutShapeBuffer,
-		const FTransform& LocalToWorld = FTransform::Identity);
-
-	UE_DEPRECATED(5.4, "Use FRecastGeometryExport::ExportAggregatedGeometry.")
-	static NAVIGATIONSYSTEM_API void ExportAggregatedGeometry(
-		const FKAggregateGeom& AggGeom,
-		TNavStatArray<FVector>& OutConvexVertexBuffer,
-		TNavStatArray<int32>& OutConvexIndexBuffer,
-		TNavStatArray<int32>& OutShapeBuffer,
-		const FTransform& LocalToWorld = FTransform::Identity);
 
 	UE_DEPRECATED(5.5, "Use FRecastGeometryExport::ExportElementGeometry.")
 	static NAVIGATIONSYSTEM_API void ExportNavRelevantObjectGeometry(INavRelevantInterface& InOutNavRelevantInterface, FNavigationRelevantData& OutData);
@@ -1086,9 +1052,6 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		FNavigationDirtyArea DirtyArea;
 		bool bTileWasAlreadyAdded = false;
 	};
-
-	UE_DEPRECATED(5.4, "Use new version with ARecastNavMesh owner instead.")
-	NAVIGATIONSYSTEM_API void LogDirtyAreas(const TMap<FPendingTileElement, TArray<FNavigationDirtyAreaPerTileDebugInformation>>& DirtyAreasDebuggingInformation) const; 
 	
 	/** Used internally, when LogNavigationDirtyArea is VeryVerbose, to log the number of tiles a dirty area is requesting. */
 	NAVIGATIONSYSTEM_API void LogDirtyAreas(const UObject& OwnerNav,
@@ -1148,11 +1111,6 @@ protected:
 	/** List of tiles that were recently regenerated */
 	TNavStatArray<FTileTimestamp> RecentlyBuiltTiles;
 #endif// WITH_EDITOR
-
-#if WITH_EDITORONLY_DATA	
-	UE_DEPRECATED(5.4, "Use ActiveTileSet instead.")
-	TArray<FIntPoint> ActiveTiles;
-#endif // WITH_EDITORONLY_DATA
 	
 	TSet<FIntPoint> ActiveTileSet;
 

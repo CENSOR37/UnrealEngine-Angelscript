@@ -14,6 +14,8 @@
 #include "Misc/DataValidation.h"
 #endif
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PhysicsJumpCheck)
+
 namespace Private
 {
 	static void ApplyImpulse(Chaos::FPBDRigidParticleHandle* Particle, const Chaos::FVec3& Impulse, const Chaos::FVec3& Location)
@@ -56,7 +58,7 @@ void UPhysicsJumpCheck::Trigger_Implementation(const FSimulationTickParams& Para
 	{
 		JumpMove->VelocityToApply = FVector(JumpUpwardsSpeed * MoverComp->GetUpDirection());
 		JumpMove->bAdditiveVelocity = true;
-		Params.MovingComps.MoverComponent->QueueInstantMovementEffect(JumpMove);
+		Params.MovingComps.MoverComponent->QueueInstantMovementEffect_Internal(Params.TimeStep, JumpMove);
 
 		if (FractionalGroundReactionImpulse > 0.0f)
 		{

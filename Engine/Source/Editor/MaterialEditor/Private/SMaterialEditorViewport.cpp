@@ -28,7 +28,6 @@
 #include "Slate/SceneViewport.h"
 #include "MaterialEditor.h"
 #include "MaterialInstanceEditor.h"
-#include "SMaterialEditorViewportToolBar.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "Engine/TextureCube.h"
 #include "ComponentAssetBroker.h"
@@ -250,6 +249,8 @@ void FMaterialEditorViewportClient::FocusViewportOnBounds(const FBoxSphereBounds
 void SMaterialEditor3DPreviewViewport::Construct(const FArguments& InArgs)
 {
 	MaterialEditorPtr = InArgs._MaterialEditor;
+	PreviewMaterialPtr = InArgs._PreviewMaterial;
+
 	AdvancedPreviewScene = MakeShareable(new FAdvancedPreviewScene(FPreviewScene::ConstructionValues()));
 
 	// restore last used feature level
@@ -274,14 +275,11 @@ void SMaterialEditor3DPreviewViewport::Construct(const FArguments& InArgs)
 	PreviewMeshComponent = nullptr;
 	PostProcessVolumeActor = nullptr;
 
-	if (MaterialEditorPtr.IsValid())
-	{
-		UMaterialInterface* Material = MaterialEditorPtr.Pin()->GetMaterialInterface();
+	UMaterialInterface* Material = GetPreviewingMaterialInterface();
 		if (Material)
 		{
 			SetPreviewMaterial(Material);
 		}
-	}
 
 	SetPreviewAsset( GUnrealEd->GetThumbnailManager()->EditorSphere );
 
@@ -348,7 +346,7 @@ void SMaterialEditor3DPreviewViewport::RefreshViewport()
 
 bool SMaterialEditor3DPreviewViewport::SetPreviewAsset(UObject* InAsset)
 {
-	if (!MaterialEditorPtr.Pin()->ApproveSetPreviewAsset(InAsset))
+	if (MaterialEditorPtr.IsValid() && !MaterialEditorPtr.Pin()->ApproveSetPreviewAsset(InAsset))
 	{
 		return false;
 	}
@@ -725,8 +723,10 @@ void SMaterialEditor3DPreviewViewport::BindCommands()
 
 	const FMaterialEditorCommands& Commands = FMaterialEditorCommands::Get();
 
-	check(MaterialEditorPtr.IsValid());
+	if(MaterialEditorPtr.IsValid())
+	{
 	CommandList->Append(MaterialEditorPtr.Pin()->GetToolkitCommands());
+	}
 
 	// Add the commands to the toolkit command list so that the toolbar buttons can find them
 	CommandList->MapAction(
@@ -774,6 +774,11 @@ void SMaterialEditor3DPreviewViewport::OnFocusViewportToSelection()
 	}
 }
 
+UMaterialInterface* SMaterialEditor3DPreviewViewport::GetPreviewingMaterialInterface()
+{
+	return MaterialEditorPtr.IsValid() ? MaterialEditorPtr.Pin()->GetMaterialInterface() : PreviewMaterialPtr.Get();
+}
+
 void SMaterialEditor3DPreviewViewport::OnSetPreviewPrimitive(EThumbnailPrimType PrimType, bool bInitialLoad)
 {
 	if (SceneViewport.IsValid())
@@ -792,7 +797,7 @@ void SMaterialEditor3DPreviewViewport::OnSetPreviewPrimitive(EThumbnailPrimType 
 			SetPreviewAsset(Primitive);
 			
 			// Clear the thumbnail preview mesh
-			if (UMaterialInterface* MaterialInterface = MaterialEditorPtr.Pin()->GetMaterialInterface())
+			if (UMaterialInterface* MaterialInterface = GetPreviewingMaterialInterface())
 			{
 				MaterialInterface->PreviewMesh = nullptr;
 				FMaterialEditor::UpdateThumbnailInfoPreviewMesh(MaterialInterface);
@@ -817,7 +822,7 @@ void SMaterialEditor3DPreviewViewport::OnSetPreviewMeshFromSelection()
 	bool bFoundPreviewMesh = false;
 	FEditorDelegates::LoadSelectedAssetsIfNeeded.Broadcast();
 
-	UMaterialInterface* MaterialInterface = MaterialEditorPtr.Pin()->GetMaterialInterface();
+	UMaterialInterface* MaterialInterface = GetPreviewingMaterialInterface();
 
 	// Look for a selected asset that can be converted to a mesh component
 	for (FSelectionIterator SelectionIt(*GEditor->GetSelectedObjects()); SelectionIt && !bFoundPreviewMesh; ++SelectionIt)
@@ -995,25 +1000,7 @@ TSharedPtr<SWidget> SMaterialEditor3DPreviewViewport::BuildViewportToolbar()
 		}
 	}
 
-	// clang-format off
-	const TSharedRef<SWidget> NewViewportToolbar =
-		SNew(SBox)
-		// We need this visibility override because the material editor doesn't return its old viewport toolbar
-		// via the MakeViewportToolbar override, but adds it manually to the viewport overlay.
-		// Therefore, the central code that controls visibility of the old and new viewport toolbars get confused,
-		// and we must set the visibility override here.
-		.Visibility_Lambda(
-		[this]() -> EVisibility
-		{
-			return UE::UnrealEd::ShowNewViewportToolbars() ? EVisibility::Visible : EVisibility::Collapsed;
-
-		})
-		[
-			UToolMenus::Get()->GenerateWidget(ViewportToolbarName, ViewportToolbarContext)
-		];
-	// clang-format on
-
-	return NewViewportToolbar;
+	return UToolMenus::Get()->GenerateWidget(ViewportToolbarName, ViewportToolbarContext);
 }
 
 TSharedPtr<IPreviewProfileController> SMaterialEditor3DPreviewViewport::CreatePreviewProfileController()
@@ -1023,70 +1010,14 @@ TSharedPtr<IPreviewProfileController> SMaterialEditor3DPreviewViewport::CreatePr
 
 void SMaterialEditor3DPreviewViewport::PopulateViewportOverlays(TSharedRef<class SOverlay> Overlay)
 {
-	const TSharedRef<SMaterialEditorViewportToolBar> OldViewportToolbar =
-		SNew(SMaterialEditorViewportToolBar, SharedThis(this))
-			.Visibility_Lambda(
-				[this]() -> EVisibility
-				{
-					return UE::UnrealEd::ShowOldViewportToolbars() ? EVisibility::Visible : EVisibility::Collapsed;
-				}
-			);
-
-	Overlay->AddSlot()
-		// clang-format off
-		.VAlign(VAlign_Top)
-		[
-			SNew(SVerticalBox)
-			.Visibility( EVisibility::SelfHitTestInvisible )
-			+ SVerticalBox::Slot()
-			.AutoHeight()
-			.Padding(0.0f, 1.0f, 0.0f, 0.0f)
-			.VAlign(VAlign_Top)
-			[
-				OldViewportToolbar
-			]
-		];
-		// clang-format on
-
-	Overlay->AddSlot()
-		// clang-format off
-		.VAlign(VAlign_Bottom)
-		[
-			SNew(SMaterialEditorViewportPreviewShapeToolBar, SharedThis(this))
-			.Visibility_Lambda(
-				[this]() -> EVisibility
-				{
-					return UE::UnrealEd::ShowOldViewportToolbars() ? EVisibility::Visible : EVisibility::Collapsed;
-				}
-			)
-		];
-		// clang-format on
-
-	// only show topology widget for material instances
-	if (Substrate::IsMaterialLayeringSupportEnabled() && Cast<UMaterialInstance>(MaterialEditorPtr.Pin()->GetMaterialInterface()))
-	{
-		Overlay->AddSlot()
-			// clang-format off
-			.VAlign(VAlign_Top)
-			.HAlign(HAlign_Right)
-			.Padding(FMargin(5.0f, 5.0f, 50.0f, 5.0f))
-			[
-				SAssignNew(SubstrateWidget, SMaterialEditorTopologyWidget, MaterialEditorPtr)
-			];
-		// clang-format on
-	}
-
-	// clang-format on
 	// add the feature level display widget
 	Overlay->AddSlot()
-		// clang-format off
 		.VAlign(VAlign_Top)
 		.HAlign(HAlign_Right)
 		.Padding(5.0f)
 		[
-			BuildFeatureLevelWidget()
+			BuildShaderPlatformWidget()
 		];
-		// clang-format on
 }
 
 EVisibility SMaterialEditor3DPreviewViewport::OnGetViewportContentVisibility() const

@@ -8,14 +8,17 @@
 #include "Selection.h"
 #include "AssetViewerSettings.h"
 #include "Dataflow/DataflowElement.h"
+#include "DataStorage/Features.h"
 #include "Elements/Columns/TypedElementHiearchyColumns.h"
 #include "Elements/Columns/TypedElementLabelColumns.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
 #include "Elements/Interfaces/TypedElementDataStorageCompatibilityInterface.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
 #include "Elements/Columns/TypedElementSelectionColumns.h"
 #include "Elements/Columns/TypedElementViewportColumns.h"
 #include "Elements/Columns/TypedElementVisibilityColumns.h"
+#include "Dataflow/DataflowDebugDrawComponent.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DataflowEditorPreviewSceneBase)
 
 #define LOCTEXT_NAMESPACE "FDataflowPreviewSceneBase"
 
@@ -67,13 +70,6 @@ FDataflowPreviewSceneBase::FDataflowPreviewSceneBase(FPreviewScene::Construction
 
 FDataflowPreviewSceneBase::~FDataflowPreviewSceneBase()
 {
-	// There is a crash in 5.6, but the fix requires the preview scene to become a weakptr and this isn't hotfixable for 5.6.1.
-	// Instead sending the following guid to notify the destruction of the preview scene, so the pointer can be safely cleared up.
-	// TODO: Remove this hack for 5.7.
-	static const FGuid TerminationGuid(0x8A4F3813, 0x5D7E4932, 0x8F9F92AF, 0x74341FAA);
-	static const FBox TerminationBox(FVector((double)TerminationGuid.A, (double)TerminationGuid.B, 0.0), FVector((double)TerminationGuid.C, (double)TerminationGuid.D, 0.0));
-	FocusRequestDelegate.Broadcast(TerminationBox);
-
 	UnregisterSceneElements();
 	ModifySceneElements().Reset();
 }
@@ -131,7 +127,7 @@ FBox FDataflowPreviewSceneBase::GetBoundingBox() const
 		USelection* const SelectedComponents = DataflowModeManager->GetSelectedComponents();
 
 		TArray<TWeakObjectPtr<UObject>> SelectedObjects;
-		const int32 NumSelected = SelectedComponents->GetSelectedObjects(SelectedObjects);
+		const int32 NumSelected = SelectedComponents ? SelectedComponents->GetSelectedObjects(SelectedObjects): 0;
 		
 		if(NumSelected > 0)
 		{
@@ -154,7 +150,13 @@ FBox FDataflowPreviewSceneBase::GetBoundingBox() const
 			}
 			if(!SceneBounds.IsValid)
 			{
-				SceneBounds = RootSceneActor->GetComponentsBoundingBox(true);
+				RootSceneActor->ForEachComponent<UPrimitiveComponent>(false, [&](const UPrimitiveComponent* InPrimComp)
+				{
+					if (InPrimComp->IsRegistered() && InPrimComp != Cast<UPrimitiveComponent>(DebugDrawComponent.Get()))
+					{
+						SceneBounds += InPrimComp->Bounds.GetBox();
+					}
+				});
 			}
 		}
 	}
@@ -276,16 +278,9 @@ void FDataflowPreviewSceneBase::RegisterSceneElements(const bool bIsConstruction
 	}
 }
 
-USelection* FDataflowPreviewSceneBase::GetSelectedComponents(FDataflowPreviewSceneBase* DataflowScene)
+USelection* FDataflowPreviewSceneBase::GetSelectedComponents() const
 {
-	if( DataflowScene)
-	{
-		if(TSharedPtr<FAssetEditorModeManager> ModeManager = DataflowScene->GetDataflowModeManager())
-		{
-			return ModeManager->GetSelectedComponents();
-		}
-	}
-	return nullptr; 
+	return DataflowModeManager ? DataflowModeManager->GetSelectedComponents() : nullptr;
 }
 
 #undef LOCTEXT_NAMESPACE

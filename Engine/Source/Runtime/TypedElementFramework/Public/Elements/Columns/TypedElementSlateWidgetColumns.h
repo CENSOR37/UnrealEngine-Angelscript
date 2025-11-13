@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "Elements/Common/TypedElementCommonTypes.h"
+#include "DataStorage/CommonTypes.h"
 #include "Styling/SlateColor.h"
 #include "Templates/SharedPointer.h"
 
@@ -96,4 +96,15 @@ USTRUCT(meta = (DisplayName = "Is Editing"))
 struct FIsInEditingModeTag final : public FEditorDataStorageTag
 {
 	GENERATED_BODY()
+};
+
+/**
+ * A reference to the widget purpose this widget was created for
+ */
+USTRUCT(meta = (DisplayName = "Widget Purpose Reference"))
+struct FWidgetPurposeReferenceColumn final : public FEditorDataStorageColumn
+{
+	GENERATED_BODY()
+
+	UE::Editor::DataStorage::RowHandle PurposeRowHandle;
 };

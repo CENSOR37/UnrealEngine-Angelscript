@@ -1,5 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using System.Text.Json;
 using EpicGames.Core;
 using EpicGames.Horde.Commits;
 using EpicGames.Horde.Jobs;
@@ -375,7 +376,9 @@ namespace HordeServer.Jobs.TestData
 				return NotFound();
 			}
 
-			IReadOnlyList<ITestData> testData = await _testDataCollection.AddAsync(job, jobStep, new (string key, BsonDocument value)[] { (request.Key, new BsonDocument(request.Data)) });
+			string dataJson = JsonSerializer.Serialize(request.Data); 
+			BsonDocument dataBson = BsonSerializer.Deserialize<BsonDocument>(dataJson);
+			IReadOnlyList<ITestData> testData = await _testDataCollection.AddAsync(job, jobStep, new (string key, BsonDocument value)[] { (request.Key, dataBson) });
 			return new CreateTestDataResponse(testData[0].Id.ToString());
 		}
 
@@ -465,12 +468,40 @@ namespace HordeServer.Jobs.TestData
 		}
 
 		/// <summary>
+		/// Retrieve list of testdata ids run within a job or job step
+		/// </summary>
+		/// <param name="jobId">job Id from which the test was run in</param>
+		/// <param name="stepId">step Id from which the test was run in</param>
+		/// <param name="cancellationToken">Cancellation token for the operation</param>
+		/// <returns>List of testdata ids</returns>
+		[HttpGet]
+		[Route("/api/v3/testdata/")]
+		[ProducesResponseType(typeof(List<GetJobStepTestDataIDResponse>), 200)]
+		public async Task<ActionResult<List<GetJobStepTestDataIDResponse>>> GetJobStepTestDataV2Async([FromQuery] string jobId, [FromQuery] string? stepId = null, CancellationToken cancellationToken = default)
+		{
+			if (!await _jobService.AuthorizeAsync(JobId.Parse(jobId), JobAclAction.ViewJob, User, _buildConfig.Value, cancellationToken))
+			{
+				return Forbid();
+			}
+
+			IReadOnlyList<ITestData> testData = await _testDataService.GetJobStepTestDataV2Async(JobId.Parse(jobId), stepId != null ? JobStepId.Parse(stepId) : null, cancellationToken);
+			IReadOnlyList<ITestNameRef> tests = await _testDataService.FindTestNameRefsV2Async(keys: testData.Select(x => x.Key).ToArray(), cancellationToken: cancellationToken);
+
+			return testData.Select(item => new GetJobStepTestDataIDResponse() {
+				TestDataId = item.Id.ToString(),
+				TestKey = item.Key,
+				TestName = tests.FirstOrDefault(t => t.Key == item.Key)?.Name ?? item.Key,
+				TestNameRef = tests.FirstOrDefault(t => t.Key == item.Key)?.Id.ToString() ?? item.Id.ToString(),
+			}).ToList();
+		}
+
+		/// <summary>
 		/// Retrieve information about a specific issue
 		/// </summary>
 		/// <param name="testDataId">Id of the document to get information about</param>
 		/// <param name="filter">Filter for the properties to return</param>
 		/// <param name="cancellationToken">Cancellation token for the operation</param>
-		/// <returns>List of matching agents</returns>
+		/// <returns>the testdata information</returns>
 		[HttpGet]
 		[Route("/api/v3/testdata/{testDataId}")]
 		[ProducesResponseType(typeof(GetTestDataResponse), 200)]
@@ -494,6 +525,7 @@ namespace HordeServer.Jobs.TestData
 				JobId = testData.JobId.ToString(),
 				StepId = testData.StepId.ToString(),
 				CommitId = testData.CommitId,
+				PreflightCommitId = testData.PreflightCommitId,
 				Key = testData.Key,
 				Data = BsonSerializer.Deserialize<Dictionary<string, object>>(testData.Data)
 			}, filter);
@@ -745,9 +777,10 @@ namespace HordeServer.Jobs.TestData
 					StreamId = testData.StreamId.ToString(),
 					JobId = testData.JobId.ToString(),
 					StepId = testData.StepId.ToString(),
-					Duration = testData.Duration,
+					Duration = testData.Duration.TotalSeconds,
 					StartDateTime = testData.StartDateTime,
-					BuildCommitId = testData.BuildCommitId,
+					CommitId = testData.BuildCommitId.ToString(),
+					CommitOrder = testData.BuildCommitId.Order,
 					MetadataId = testData.Metadata.ToString(),
 					NameRef = testData.NameRef.ToString(),
 					TestDataId = testData.TestDataId.ToString(),
@@ -812,14 +845,16 @@ namespace HordeServer.Jobs.TestData
 					StreamId = testData.StreamId.ToString(),
 					JobId = testData.JobId.ToString(),
 					StepId = testData.StepId.ToString(),
-					Duration = testData.Duration,
+					Duration = testData.Duration.TotalSeconds,
 					StartDateTime = testData.StartDateTime,
-					BuildCommitId = testData.BuildCommitId,
+					CommitId = testData.BuildCommitId.ToString(),
+					CommitOrder = testData.BuildCommitId.Order,
 					MetadataId = testData.Metadata.ToString(),
 					PhaseRef = testData.PhaseRef.ToString(),
 					SessionId = testData.SessionId.ToString(),
 					Outcome = testData.Outcome,
 					HasWarning = testData.HasWarning,
+					TagIds = testData.Tags?.Select(t => t.ToString()).ToArray(),
 					ErrorFingerprint = testData.ErrorFingerprint,
 					EventStreamPath = testData.EventStreamPath
 				});

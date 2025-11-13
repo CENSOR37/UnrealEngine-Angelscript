@@ -47,13 +47,12 @@ class ULandscapeEditLayerBase : public UObject
 	GENERATED_BODY()
 
 public:
-	// Little wrapper class to let edit layers expose some actions generically : 
-	class FEditLayerAction
+	class UE_DEPRECATED(5.7, "Expose custom actions to the editor with IEditLayerCustomization and RegisterCustomEditLayerClassLayout") FEditLayerAction
 	{
 		FEditLayerAction() = delete;
 
 	public:
-		class FExecuteParams
+		class UE_DEPRECATED(5.7, "Expose custom actions to the editor with IEditLayerCustomization and RegisterCustomEditLayerClassLayout") FExecuteParams
 		{
 			FExecuteParams() = delete;
 
@@ -84,7 +83,7 @@ public:
 			ALandscape* Landscape = nullptr;
 		};
 
-		struct FExecuteResult
+		struct UE_DEPRECATED(5.7, "Expose custom actions to the editor with IEditLayerCustomization and RegisterCustomEditLayerClassLayout") FExecuteResult
 		{
 			FExecuteResult() = default;
 			FExecuteResult(bool bInSuccess, const FText& InReason = FText())
@@ -218,15 +217,6 @@ public:
 	 */
 	LANDSCAPE_API virtual void SetVisible(bool bInVisible, bool bInModify);
 	
-	/**
-	 * Sets the layer's visibility value : reserved for internal use : we only need this version for intermediate renders, which 
-	 * should disappear in a later version
-	 * @param bInVisible : true to set visible, false to set invisible
-	 * @param bInModify : true when Modify() needs to be called
-	 * @param bInBroadcastDataChange : true when BroadcastOnLayerDataChanged() needs to be called
-	 */
-	UE_INTERNAL LANDSCAPE_API virtual void SetVisible(bool bInVisible, bool bInModify, bool bInBroadcastDataChange);
-
 	LANDSCAPE_API virtual bool IsVisible() const;
 
 	/**
@@ -278,10 +268,10 @@ public:
 
 #endif // WITH_EDITOR
 
-	/**
-	* @return a list of actions that can be triggered on this edit layer
-	*/
+	UE_DEPRECATED(5.7, "Register custom context menu actions using RegisterCustomEditLayerClassLayout from ILandscapeEditorModule")
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	virtual TArray<FEditLayerAction> GetActions() const 
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{ 
 		return {}; 
 	}
@@ -405,18 +395,12 @@ public:
 
 #if WITH_EDITOR
 	//~ Begin ILandscapeEditLayerRenderer implementation
-	LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL
 	LANDSCAPE_API virtual void GetRendererStateInfo(const UE::Landscape::EditLayers::FMergeContext* InMergeContext,
-		UE::Landscape::EditLayers::FEditLayerTargetTypeState& OutSupportedTargetTypeState, UE::Landscape::EditLayers::FEditLayerTargetTypeState& OutEnabledTargetTypeState, TArray<TBitArray<>>& OutTargetLayerGroups) const override;
-	LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL
+		UE::Landscape::EditLayers::FEditLayerTargetTypeState& OutSupportedTargetTypeState, UE::Landscape::EditLayers::FEditLayerTargetTypeState& OutEnabledTargetTypeState, TArray<UE::Landscape::EditLayers::FTargetLayerGroup>& OutTargetLayerGroups) const override;
 	virtual UE::Landscape::EditLayers::ERenderFlags GetRenderFlags(const UE::Landscape::EditLayers::FMergeContext* InMergeContext) const override;
-	LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL
 	LANDSCAPE_API virtual TArray<UE::Landscape::EditLayers::FEditLayerRenderItem> GetRenderItems(const UE::Landscape::EditLayers::FMergeContext* InMergeContext) const override;
-	LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL
 	LANDSCAPE_API virtual bool RenderLayer(UE::Landscape::EditLayers::FRenderParams& RenderParams, UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder) override;
-	LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL
 	LANDSCAPE_API virtual void BlendLayer(UE::Landscape::EditLayers::FRenderParams& RenderParams, UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder) override;
-	LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL
 	LANDSCAPE_API virtual FString GetEditLayerRendererDebugName() const override;
 	//~ End ILandscapeEditLayerRenderer implementation
 #endif // WITH_EDITOR
@@ -425,7 +409,7 @@ public:
 /** 
 * This is the standard type of edit layer. It can be manually authored (sculpted, painted, etc.) in the landscape editor 
 */
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, meta = (ShortToolTip = "Standard edit layer"))
 class ULandscapeEditLayer : public ULandscapeEditLayerPersistent
 {
 	GENERATED_BODY()
@@ -464,7 +448,7 @@ public:
 /** 
 * Procedural edit layer that lets the user manipulate its content using landscape splines (Splines tool in the Manage panel) 
 */
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, meta = (ShortToolTip = "Special edit layer for landscape splines"))
 class ULandscapeEditLayerSplines : public ULandscapeEditLayerPersistent
 {
 	GENERATED_BODY()
@@ -477,7 +461,6 @@ public:
 	virtual bool SupportsMultiple() const override { return false; } // only one layer of this type is allowed
 	virtual bool SupportsBeingCollapsedAway() const override { return false; } // this is a procedural and therefore cannot be collapsed 
 	virtual FString GetDefaultName() const override { return TEXT("Splines"); }
-	virtual TArray<FEditLayerAction> GetActions() const override;
 #if WITH_EDITOR
 	virtual ELandscapeBlendMode GetBlendMode() const override { return ELandscapeBlendMode::LSBM_AlphaBlend; };
 	bool SupportsAlphaForTargetType(ELandscapeToolTargetType InType) const override { return false; };

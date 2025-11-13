@@ -15,6 +15,11 @@ struct FComponentRequestHandle;
 enum class EInstallBundleResult : uint32;
 enum class EInstallBundleReleaseResult : uint32;
 
+namespace UE::GameFeatures
+{
+	extern TAutoConsoleVariable<bool> CVarAllowMissingOnDemandDependencies;
+}
+
 /*
 *************** GameFeaturePlugin state machine graph ***************
 Descriptions for each state are below in EGameFeaturePluginState.
@@ -555,6 +560,9 @@ public:
 
 	/** Returns true if the plugin is available to download/load. Only call if IsStatusKnown is true */
 	bool IsAvailable() const;
+
+	/** Returns true if the plugin is in an error state */
+	bool IsInErrorState() const;
 
 	/** Whether this machine is allowed to be asynchronous */
 	bool AllowAsyncLoading() const;

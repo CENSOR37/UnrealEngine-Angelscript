@@ -4,20 +4,23 @@
 #include "Async/Async.h"
 #include "AudioDevice.h"
 #include "AudioDeviceManager.h"
+#include "AudioInsightsDashboardAssetCommands.h"
 #include "AudioInsightsEditorModule.h"
 #include "AudioInsightsEditorSettings.h"
 #include "AudioInsightsStyle.h"
-#include "Editor.h"
+#include "AudioInsightsTraceModule.h"
 #include "Engine/World.h"
+#include "Framework/Commands/UICommandList.h"
 #include "Framework/Docking/LayoutService.h"
 #include "Framework/Docking/TabManager.h"
+#include "Framework/Notifications/NotificationManager.h"
 #include "Internationalization/Text.h"
 #include "IPropertyTypeCustomization.h"
-#include "Kismet2/DebuggerCommands.h"
 #include "Templates/SharedPointer.h"
-#include "ToolMenu.h"
-#include "ToolMenus.h"
+#include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Layout/SSeparator.h"
+#include "Widgets/Notifications/SNotificationList.h"
 
 #define LOCTEXT_NAMESPACE "AudioInsights"
 
@@ -25,16 +28,71 @@ namespace UE::Audio::Insights
 {
 	namespace EditorDashboardFactoryPrivate
 	{
-		static const FText ToolName = LOCTEXT("AudioDashboard_ToolName", "Audio Insights");
+		static const FText ToolNameText = LOCTEXT("AudioDashboardEditor_ToolName_Text", "Audio Insights");
 
-		static const FName MainToolbarName = "MainToolbar";
-		static const FText MainToolbarDisplayName = LOCTEXT("AudioDashboard_MainToolbarDisplayName", "Dashboard Transport");
+		static const FText PreviewDeviceText = LOCTEXT("AudioDashboardEditor_PreviewDevice_Text", "[Preview Audio]");
 
-		static const FText PreviewDeviceDisplayName = LOCTEXT("AudioDashboard_PreviewDevice", "[Preview Audio]");
-		static const FText DashboardWorldSelectDescription = LOCTEXT("AudioDashboard_SelectWorldDescription", "Select world(s) to monitor (worlds may share audio output).");
+		static const FText MainMenuFileText = LOCTEXT("AudioDashboardEditor_MainMenu_File_Text", "File");
+		static const FText MainMenuViewText = LOCTEXT("AudioDashboardEditor_MainMenu_View_Text", "View");
 
-		static const FText OnlyTraceAudioChannelsName = LOCTEXT("AudioDashboard_OnlyTraceAudioChannelsDisplayName", "Only trace audio channels during PIE:");
-		static const FText OnlyTraceAudioChannelsDescription = LOCTEXT("AudioDashboard_OnlyTraceAudioChannelsDescription", "Disable all non-command line trace channels apart from Audio, Audio Mixer and CPU during PIE. This will reduce the file sizes of trace sessions while using Audio Insights.");
+		static const FText FileCloseText = LOCTEXT("AudioDashboardEditor_File_Close_Text", "Close");
+		static const FText FileCloseTooltipText = LOCTEXT("AudioDashboardEditor_File_Close_TooltipText", "Closes the Audio Insights dashboard.");
+
+		static const FText ViewResetLayoutText = LOCTEXT("AudioDashboardEditor_View_ResetLayout_Text", "Reset Layout");
+
+		static const FText OnlyTraceAudioChannelsTooltipText = LOCTEXT("AudioDashboardEditor_OnlyTraceAudioChannels_TooltipText", "Disable all non-command line trace channels apart from Audio, Audio Mixer and Bookmark when starting a live monitoring / live trace. This will reduce the file size of snapshots / trace sessions while using Audio Insights.");
+
+		static const FText StartMonitoringText = LOCTEXT("AudioDashboardEditor_StartMonitoring_Text", "Start Monitoring");
+		static const FText StartMonitoringTooltipText = LOCTEXT("AudioDashboardEditor_StartMonitoring_TooltipText", "Starts monitoring for audio trace data without saving the data to a .utrace file.");
+
+		static const FText StopMonitoringText = LOCTEXT("AudioDashboardEditor_StopMonitoring_Text", "Monitoring...");
+		static const FText StopMonitoringTooltipText = LOCTEXT("AudioDashboardEditor_StopMonitoring_TooltipText", "Stops the active monitoring session.");
+
+		static const FText StartRecordingText = LOCTEXT("AudioDashboardEditor_StartRecording_Text", "Start Recording");
+		static const FText StartRecordingTooltipText = LOCTEXT("AudioDashboardEditor_StartRecording_TooltipText", "Starts to record audio trace data saving it to a .utrace file.");
+
+		static const FText StopRecordingText = LOCTEXT("AudioDashboardEditor_StopRecording_Text", "Recording...");
+		static const FText StopRecordingTooltipText = LOCTEXT("AudioDashboardEditor_StopRecording_TooltipText", "Stops the currently active trace recording.");
+
+		static const FText RecordingNotificationText = LOCTEXT("AudioDashboardEditor_RecordingButton_NotificationText", "Trace Started");
+		static const FText RecordingNotificationSubText = LOCTEXT("AudioDashboardEditor_RecordingButton_NotificationSubText", "Trace is now active and saving to the following location (file or tracestore):\n");
+
+		static const FText SaveSnapshotTooltipText = LOCTEXT("AudioDashboardEditor_SnapshotButton_TooltipText", "Saves a snapshot of the most recent trace data to a .utrace file. By default snapshots are limited to 32MB and can be accessed in Unreal Insights. To specify a custom snapshot size (in MB) launch the editor executable with the -tracetailmb=<size> option.");
+
+		static const FText SaveSnapshotNotificationText = LOCTEXT("AudioDashboardEditor_SnapshotButton_NotificationText", "Audio Insights Snapshot saved.");
+		static const FText SaveSnapshotNotificationSubText = LOCTEXT("AudioDashboardEditor_SnapshotButton_NotificationSubText", "A snapshot .utrace with the most recent events has been saved to your trace server.");
+
+		static const FText SaveBookmarkTooltipText = LOCTEXT("AudioDashboardEditor_BookmarkButton_TooltipText", "Ctrl+M - Creates an 'Audio Insights' bookmark in the .utrace file generated by Save Snapshot or Trace at the timestamp the button was pressed.");
+
+		static const FText BookmarkLabelText = LOCTEXT("AudioDashboardEditor_BookmarkLabelTitle_Text", "Audio Insights Bookmark");
+		static const FText SaveBookmarkNotificationText = LOCTEXT("AudioDashboardEditor_BookmarkButton_NotificationText", "Audio Insights Bookmark created.");
+		static const FText SaveBookmarkNotificationDirectTraceSubText = LOCTEXT("AudioDashboardEditor_BookmarkButton_NotificationSubText", "bookmark has been added to the Audio Insights Snapshot.");
+		static const FText SaveBookmarkNotificationLiveTraceSubText = LOCTEXT("AudioDashboardEditor_BookmarkButton_LiveTrace_NotificationSubText", "bookmark has been added to the live .utrace file on your trace server.");
+
+		static const FText WorldFilterText = LOCTEXT("AudioDashboardEditor_WorldFilter_Text", "World Filter:");
+		static const FText WorldFilterTooltipText = LOCTEXT("AudioDashboardEditor_WorldFilter_TooltipText", "Select world(s) to monitor (worlds may share audio output).");
+		
+		void ShowNotification(const FText& InText, const FText& InSubText)
+		{
+			FNotificationInfo Info(InText);
+			Info.SubText = InSubText;
+			Info.bFireAndForget = true;
+			Info.FadeOutDuration = 1.0f;
+			Info.ExpireDuration = 4.0f;
+
+			FSlateNotificationManager::Get().AddNotification(Info);
+		}
+
+		void ShowRecordingNotification()
+		{
+			FString TraceDestinationStr = FTraceAuxiliary::GetTraceDestinationString();
+			if (TraceDestinationStr.IsEmpty())
+			{
+				TraceDestinationStr = TEXT("External Target");
+			}
+			
+			ShowNotification(RecordingNotificationText, FText::Format(FText::FromString(TEXT("{0}{1}")), RecordingNotificationSubText, FText::FromString(TraceDestinationStr)));
+		}
 
 		FText GetDebugNameFromDeviceId(::Audio::FDeviceId InDeviceId)
 		{
@@ -54,18 +112,52 @@ namespace UE::Audio::Insights
 
 			if (WorldName.IsEmpty())
 			{
-				return PreviewDeviceDisplayName;
+				return PreviewDeviceText;
 			}
 
 			return FText::FromString(WorldName);
 		}
+
+		// Helper class required to intercept OnKeyDown events
+		class SAudioInsightsTabContents : public SVerticalBox
+		{
+		public:
+			SLATE_BEGIN_ARGS(SAudioInsightsTabContents)
+			{}
+
+			SLATE_EVENT(FOnKeyDown, OnKeyDown)
+
+			SLATE_END_ARGS()
+
+			void Construct(const FArguments& InArgs)
+			{
+				OnKeyDownHandler = InArgs._OnKeyDown;
+
+				SVerticalBox::Construct(SVerticalBox::FArguments());
+			}
+
+			virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override
+			{
+				if (OnKeyDownHandler.IsBound())
+				{
+					return OnKeyDownHandler.Execute(MyGeometry, InKeyEvent);
+				}
+
+				return SVerticalBox::OnKeyDown(MyGeometry, InKeyEvent);
+			}
+
+			virtual bool SupportsKeyboardFocus() const override { return true; }
+
+		private:
+			FOnKeyDown OnKeyDownHandler;
+		};
 	} // namespace EditorDashboardFactoryPrivate
 
 	void FEditorDashboardFactory::OnWorldRegisteredToAudioDevice(const UWorld* InWorld, ::Audio::FDeviceId InDeviceId)
 	{
 		if (InDeviceId != INDEX_NONE)
 		{
-			StartTraceAnalysis(InWorld, InDeviceId);
+			SetActiveDeviceId(InDeviceId);
 		}
 
 		RefreshDeviceSelector();
@@ -76,18 +168,43 @@ namespace UE::Audio::Insights
 		RefreshDeviceSelector();
 	}
 
-	void FEditorDashboardFactory::OnPIEStarted(bool bSimulating)
+	void FEditorDashboardFactory::OnTraceStarted(FTraceAuxiliary::EConnectionType InTraceType, const FString& InTraceDestination)
 	{
 		IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
-		TraceModule.StartTraceAnalysis(bOnlyTraceAudioChannels);
+
+		// If we haven't started a trace, start the analysis with the currently running trace
+		if (!TraceModule.IsAudioInsightsTrace())
+		{
+			TraceModule.StartTraceAnalysis(bOnlyTraceAudioChannels, ETraceMode::Recording);
+			BookmarkIndex = 0;
+		}
 	}
 
-	void FEditorDashboardFactory::OnPIEStopped(bool bSimulating)
+	void FEditorDashboardFactory::CreateTraceBookmark()
 	{
-		IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
-		TraceModule.StopTraceAnalysis();
+		using namespace EditorDashboardFactoryPrivate;
 
-		RefreshDeviceSelector();
+		IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
+
+		if (TraceModule.IsTraceAnalysisActive())
+		{
+			TRACE_BOOKMARK(TEXT("%s %d"), *BookmarkLabelText.ToString(), BookmarkIndex);
+			BookmarkIndex++;
+
+			// Show floating notification
+			FNotificationInfo Info(SaveBookmarkNotificationText);
+
+			const FText SubText = TraceModule.IsTraceAnalysisActive() ? SaveBookmarkNotificationLiveTraceSubText : SaveBookmarkNotificationDirectTraceSubText;
+
+			static const FTextFormat SubTextFormat = FTextFormat::FromString(TEXT("{0} {1} {2}"));
+			Info.SubText = FText::Format(SubTextFormat, BookmarkLabelText, BookmarkIndex, SubText);
+
+			Info.bFireAndForget = true;
+			Info.FadeOutDuration = 1.0f;
+			Info.ExpireDuration = 4.0f;
+
+			FSlateNotificationManager::Get().AddNotification(Info);
+		}
 	}
 
 	void FEditorDashboardFactory::OnDeviceCreated(::Audio::FDeviceId InDeviceId)
@@ -169,17 +286,19 @@ namespace UE::Audio::Insights
 			OnDeviceDestroyedHandle.Reset();
 		}
 
-		if (OnPIEStartedHandle.IsValid())
+		if (OnTraceStartedHandle.IsValid())
 		{
-			FEditorDelegates::PreBeginPIE.Remove(OnPIEStartedHandle);
-			OnPIEStartedHandle.Reset();
+			FTraceAuxiliary::OnTraceStarted.Remove(OnTraceStartedHandle);
+			OnTraceStartedHandle.Reset();
 		}
+	}
 
-		if (OnPIEStoppedHandle.IsValid())
-		{
-			FEditorDelegates::EndPIE.Remove(OnPIEStoppedHandle);
-			OnPIEStoppedHandle.Reset();
-		}
+	void FEditorDashboardFactory::BindCommands()
+	{
+		CommandList = MakeShared<FUICommandList>();
+
+		const FDashboardAssetCommands& Commands = FDashboardAssetCommands::Get();
+		CommandList->MapAction(Commands.GetTraceBookmarkCommand(), FExecuteAction::CreateRaw(this, &FEditorDashboardFactory::CreateTraceBookmark));
 	}
 
 	::Audio::FDeviceId FEditorDashboardFactory::GetDeviceId() const
@@ -187,10 +306,24 @@ namespace UE::Audio::Insights
 		return ActiveDeviceId;
 	}
 
+	FEditorDashboardFactory::FEditorDashboardFactory()
+	{
+		FDashboardAssetCommands::Register();
+
+		BindCommands();
+	}
+
+	FEditorDashboardFactory::~FEditorDashboardFactory()
+	{
+		FDashboardAssetCommands::Unregister();
+	}
+
 	TSharedRef<SDockTab> FEditorDashboardFactory::MakeDockTabWidget(const FSpawnTabArgs& Args)
 	{
+		using namespace EditorDashboardFactoryPrivate;
+
 		const TSharedRef<SDockTab> DockTab = SNew(SDockTab)
-			.Label(EditorDashboardFactoryPrivate::ToolName)
+			.Label(ToolNameText)
 			.Clipping(EWidgetClipping::ClipToBounds)
 			.TabRole(ETabRole::NomadTab);
 
@@ -209,45 +342,39 @@ namespace UE::Audio::Insights
 		RegisterTabSpawners();
 		RefreshDeviceSelector();
 
-		if (FAudioDeviceManager* DeviceManager = FAudioDeviceManager::Get();
-			DeviceManager && GEditor && GEditor->PlayWorld)
+		if (FAudioDeviceManager* DeviceManager = FAudioDeviceManager::Get())
 		{
-			StartTraceAnalysis(GEditor->PlayWorld, DeviceManager->GetActiveAudioDevice()->DeviceID);
+			SetActiveDeviceId(DeviceManager->GetActiveAudioDevice()->DeviceID);
+		}
+
+		if (!bIsLayoutReseting)
+		{
+			IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
+			TraceModule.StartTraceAnalysis(bOnlyTraceAudioChannels, ETraceMode::Monitoring);
 		}
 
 		const TSharedRef<FTabManager::FLayout> TabLayout = LoadLayoutFromConfig();
 
-		const TSharedRef<SWidget> TabContent = SNew(SVerticalBox)
-			+ SVerticalBox::Slot()
-			.AutoHeight()
-			[
-				MakeMenuBarWidget()
-			]
-			+ SVerticalBox::Slot()
-			.AutoHeight()
-			[
-				MakeMainToolbarWidget()
-			]
-			+ SVerticalBox::Slot()
-			.AutoHeight()
-			[
-				SNew(SBox)
-				.HeightOverride(4.0f)
-			]
-			+ SVerticalBox::Slot()
-			[
-				DashboardTabManager->RestoreFrom(TabLayout, Args.GetOwnerWindow()).ToSharedRef()
-			];
+		TSharedRef<SVerticalBox> TabContent = SNew(SAudioInsightsTabContents)
+			.OnKeyDown_Lambda([this](const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
+			{
+				return (CommandList && CommandList->ProcessCommandBindings(InKeyEvent)) ? FReply::Handled() : FReply::Unhandled();
+			});
+
+		TabContent->AddSlot().AutoHeight()[ MakeMenuBarWidget() ];
+		TabContent->AddSlot().AutoHeight()[ MakeMainToolbarWidget() ];
+		TabContent->AddSlot().AutoHeight()[ SNew(SBox).HeightOverride(4.0f) ];
+		TabContent->AddSlot()[ DashboardTabManager->RestoreFrom(TabLayout, Args.GetOwnerWindow()).ToSharedRef() ];
 
 		DockTab->SetContent(TabContent);
 
 		DockTab->SetOnTabClosed(SDockTab::FOnTabClosedCallback::CreateLambda([this](TSharedRef<SDockTab> TabClosed)
 		{
-			// If we are still in PIE, make sure we stop tracing for Audio Insights
-			if (FAudioDeviceManager* DeviceManager = FAudioDeviceManager::Get();
-				DeviceManager && GEditor && GEditor->PlayWorld)
+			// Stop trace when closing Audio Insights (only if we have started it, we don't want to stop external traces)
+			IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
+
+			if (TraceModule.IsTraceAnalysisActive() && TraceModule.IsAudioInsightsTrace() && !bIsLayoutReseting)
 			{
-				IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
 				TraceModule.StopTraceAnalysis();
 			}
 
@@ -275,15 +402,18 @@ namespace UE::Audio::Insights
 
 	TSharedRef<SWidget> FEditorDashboardFactory::MakeMenuBarWidget()
 	{
+		using namespace EditorDashboardFactoryPrivate;
+
 		FMenuBarBuilder MenuBarBuilder = FMenuBarBuilder(TSharedPtr<FUICommandList>());
 
 		MenuBarBuilder.AddPullDownMenu(
-			LOCTEXT("File_MenuLabel", "File"),
+			MainMenuFileText,
 			FText::GetEmpty(),
 			FNewMenuDelegate::CreateLambda([this](FMenuBuilder& MenuBuilder)
 			{
-				MenuBuilder.AddMenuEntry(LOCTEXT("Close_MenuLabel", "Close"),
-					LOCTEXT("Close_MenuLabel_Tooltip", "Closes the Audio Insights dashboard."),
+				MenuBuilder.AddMenuEntry(
+					FileCloseText,
+					FileCloseTooltipText,
 					FSlateIcon(),
 					FUIAction(FExecuteAction::CreateLambda([this]()
 					{
@@ -301,7 +431,7 @@ namespace UE::Audio::Insights
 		);
 
 		MenuBarBuilder.AddPullDownMenu(
-			LOCTEXT("ViewMenuLabel", "View"),
+			MainMenuViewText,
 			FText::GetEmpty(),
 			FNewMenuDelegate::CreateLambda([this](FMenuBuilder& MenuBuilder)
 			{
@@ -310,9 +440,10 @@ namespace UE::Audio::Insights
 					const FName& FactoryName = KVP.Key;
 					const TSharedPtr<IDashboardViewFactory>& Factory = KVP.Value;
 
-					MenuBuilder.AddMenuEntry(Factory->GetDisplayName(),
+					MenuBuilder.AddMenuEntry(
+						Factory->GetDisplayName(),
 						FText::GetEmpty(),
-						FSlateStyle::Get().CreateIcon(Factory->GetIcon().GetStyleName()),
+						Factory->GetIcon(),
 						FUIAction(FExecuteAction::CreateLambda([this, FactoryName]()
 						{
 							if (DashboardTabManager.IsValid())
@@ -348,7 +479,9 @@ namespace UE::Audio::Insights
 					);
 
 					if (const EDefaultDashboardTabStack DefaultTabStack = DashboardViewFactories[FactoryName]->GetDefaultTabStack();
-						DefaultTabStack == EDefaultDashboardTabStack::Log || DefaultTabStack == EDefaultDashboardTabStack::AudioMeters)
+						DefaultTabStack == EDefaultDashboardTabStack::Log 
+						|| DefaultTabStack == EDefaultDashboardTabStack::AudioMeters
+						|| DefaultTabStack == EDefaultDashboardTabStack::Plots)
 					{
 						MenuBuilder.AddMenuSeparator();
 					}
@@ -356,7 +489,8 @@ namespace UE::Audio::Insights
 
 				MenuBuilder.AddMenuSeparator();
 
-				MenuBuilder.AddMenuEntry(LOCTEXT("ViewMenu_ResetLayoutText", "Reset Layout"), 
+				MenuBuilder.AddMenuEntry(
+					ViewResetLayoutText,
 					FText::GetEmpty(), 
 					FSlateIcon(),
 					FUIAction(FExecuteAction::CreateLambda([this]()
@@ -387,12 +521,16 @@ namespace UE::Audio::Insights
 							{
 								// Wipe all the persisted areas and close tab
 								DashboardTabManager->CloseAllAreas();
+
+								bIsLayoutReseting = true;
+
 								OwnerTab->RequestCloseTab();
 
 								// Can't invoke the tab immediately (it won't show up), needs to be done a bit later
-								AsyncTask(ENamedThreads::GameThread, [AudioInsightsTabId = OwnerTab->GetLayoutIdentifier()]()
+								AsyncTask(ENamedThreads::GameThread, [AudioInsightsTabId = OwnerTab->GetLayoutIdentifier(), &bIsLayoutReseting = this->bIsLayoutReseting]()
 								{
 									FGlobalTabmanager::Get()->TryInvokeTab(AudioInsightsTabId);
+									bIsLayoutReseting = false;
 								});
 							}
 						}
@@ -409,51 +547,176 @@ namespace UE::Audio::Insights
 	{
 		using namespace EditorDashboardFactoryPrivate;
 
-		static const FName PlayWorldToolBarName = "Kismet.DebuggingViewToolBar";
-		if (!UToolMenus::Get()->IsMenuRegistered(PlayWorldToolBarName))
-		{
-			UToolMenu* ToolBar = UToolMenus::Get()->RegisterMenu(PlayWorldToolBarName, NAME_None, EMultiBoxType::SlimHorizontalToolBar);
-			FToolMenuSection& Section = ToolBar->AddSection("Debug");
-			FPlayWorldCommands::BuildToolbar(Section);
-		}
-
-		static FSlateBrush TransportBackgroundColorBrush;
-		TransportBackgroundColorBrush.TintColor = FSlateColor(FLinearColor(0.018f, 0.018f, 0.018f, 1.0f));
-		TransportBackgroundColorBrush.DrawAs    = ESlateBrushDrawType::Box;
+		static FSlateBrush BackgroundColorBrush;
+		BackgroundColorBrush.TintColor = FSlateColor(FLinearColor(0.018f, 0.018f, 0.018f, 1.0f));
+		BackgroundColorBrush.DrawAs = ESlateBrushDrawType::Box;
 
 		return SNew(SBorder)
-			.BorderImage(&TransportBackgroundColorBrush)
+			.BorderImage(&BackgroundColorBrush)
 			[
 				SNew(SHorizontalBox)
+				// Monitoring button
 				+ SHorizontalBox::Slot()
 				.HAlign(HAlign_Left)
 				.VAlign(VAlign_Center)
 				.AutoWidth()
+				.Padding(3.0f, 0.0f, 5.0f, 0.0f)
 				[
-					SNew(SBorder)
-					.BorderImage(FAppStyle::Get().GetBrush("NoBorder"))
+					MakeTraceModeButton(ETraceMode::Monitoring)
+				]
+				// Separator
+				+ SHorizontalBox::Slot()
+				.HAlign(HAlign_Left)
+				.VAlign(VAlign_Center)
+				.AutoWidth()
+				.Padding(0.0f, 0.0f, 0.0f, 0.0f)
+				[
+					SNew(SBox)
+					.HeightOverride(38.0f)
 					[
-						UToolMenus::Get()->GenerateWidget(PlayWorldToolBarName, { FPlayWorldCommands::GlobalPlayWorldActions })
+						SNew(SSeparator)
+						.Orientation(Orient_Vertical)
+						.Thickness(2.0f)
 					]
 				]
-				+ SHorizontalBox::Slot()
-				.HAlign(HAlign_Right)
-				.VAlign(VAlign_Center)
-				.AutoWidth()
-				.Padding(2.0f, 0.0f)
-				[
-					SNew(STextBlock)
-					.Text(OnlyTraceAudioChannelsName)
-					.Font(IPropertyTypeCustomizationUtils::GetRegularFont())
-				]
+				// Recording button
 				+ SHorizontalBox::Slot()
 				.HAlign(HAlign_Left)
 				.VAlign(VAlign_Center)
 				.AutoWidth()
-				.Padding(2.0f, 0.0f)
+				.Padding(5.0f, 0.0f, 5.0f, 0.0f)
+				[
+					MakeTraceModeButton(ETraceMode::Recording)
+				]
+				// Separator
+				+ SHorizontalBox::Slot()
+				.HAlign(HAlign_Left)
+				.VAlign(VAlign_Center)
+				.AutoWidth()
+				.Padding(0.0f, 0.0f, 0.0f, 0.0f)
+				[
+					SNew(SBox)
+					.HeightOverride(38.0f)
+					[
+						SNew(SSeparator)
+						.Orientation(Orient_Vertical)
+						.Thickness(2.0f)
+					]
+				]
+				// Save snapshot button
+				+ SHorizontalBox::Slot()
+				.HAlign(HAlign_Left)
+				.VAlign(VAlign_Center)
+				.AutoWidth()
+				.Padding(12.0f, 0.0f, 0.0f, 0.0f)
+				[
+					SNew(SButton)
+					.ButtonStyle(&FAppStyle::Get().GetWidgetStyle<FButtonStyle>("SimpleButton"))
+					.ToolTipText(SaveSnapshotTooltipText)
+					.IsEnabled_Lambda([this]()
+					{
+						IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
+						return TraceModule.IsTraceAnalysisActive();
+					})
+					.OnClicked_Lambda([]()
+					{
+						// Save snapshot
+						IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
+						TraceModule.SaveTraceSnapshot();
+
+						ShowNotification(SaveSnapshotNotificationText, SaveSnapshotNotificationSubText);
+
+						return FReply::Handled();
+					})
+					[
+						SNew(SBox)
+						.HeightOverride(16.0f)
+						[
+							SNew(SHorizontalBox)
+							// Trace snapshot icon
+							+ SHorizontalBox::Slot()
+							.VAlign(VAlign_Center)
+							.AutoWidth()
+							[
+								SNew(SImage)
+								.Image(FSlateStyle::Get().GetBrush("AudioInsights.Icon.Trace.Snapshot"))
+								.ColorAndOpacity(FSlateColor::UseForeground())
+							]
+						]
+					]
+				]
+				// Trace Bookmark Button
+				+ SHorizontalBox::Slot()
+				.HAlign(HAlign_Left)
+				.VAlign(VAlign_Center)
+				.AutoWidth()
+				.Padding(5.0f, 0.0f, 10.0f, 0.0f)
+				[
+					SNew(SButton)
+					.ButtonStyle(&FAppStyle::Get().GetWidgetStyle<FButtonStyle>("SimpleButton"))
+					.ToolTipText(SaveBookmarkTooltipText)
+					.IsEnabled_Lambda([this]()
+					{
+						IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
+						return TraceModule.IsTraceAnalysisActive();
+					})
+					.OnClicked_Lambda([this]()
+					{
+						CreateTraceBookmark();
+
+						return FReply::Handled();
+					})
+					[
+						SNew(SBox)
+						.HeightOverride(16.0f)
+						[
+							SNew(SHorizontalBox)
+							// Save Bookmark icon
+							+ SHorizontalBox::Slot()
+							.VAlign(VAlign_Center)
+							.AutoWidth()
+							[
+								SNew(SImage)
+								.Image(FSlateStyle::Get().GetBrush("AudioInsights.Icon.Trace.Bookmark"))
+								.ColorAndOpacity(FSlateColor::UseForeground())
+							]
+						]
+					]
+				]
+				// Separator
+				+ SHorizontalBox::Slot()
+				.HAlign(HAlign_Left)
+				.VAlign(VAlign_Center)
+				.AutoWidth()
+				.Padding(0.0f, 0.0f, 0.0f, 0.0f)
+				[
+					SNew(SBox)
+					.HeightOverride(38.0f)
+					[
+						SNew(SSeparator)
+						.Orientation(Orient_Vertical)
+						.Thickness(2.0f)
+					]
+				]
+				// Only trace audio channels icon
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(20.0f, 0.0f, 0.0f, 0.0f)
+				[
+					SNew(SImage)
+					.Image(FSlateStyle::Get().GetBrush("AudioInsights.Icon.OnlyTraceAudioChannels"))
+					.ToolTipText(OnlyTraceAudioChannelsTooltipText)
+				]
+				// Only trace audio channels checkbox
+				+ SHorizontalBox::Slot()
+				.HAlign(HAlign_Left)
+				.VAlign(VAlign_Center)
+				.AutoWidth()
+				.Padding(8.0f, 0.0f, 18.0f, 0.0f)
 				[
 					SNew(SCheckBox)
-					.ToolTipText(OnlyTraceAudioChannelsDescription)
+					.ToolTipText(OnlyTraceAudioChannelsTooltipText)
 					.IsChecked_Lambda([this]() { return bOnlyTraceAudioChannels ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
 					.OnCheckStateChanged_Lambda([this](ECheckBoxState NewState) 
 					{ 
@@ -463,16 +726,33 @@ namespace UE::Audio::Insights
 						TraceModule.OnOnlyTraceAudioChannelsStateChanged(bOnlyTraceAudioChannels);
 					})
 				]
+				// Separator
+				+ SHorizontalBox::Slot()
+				.HAlign(HAlign_Left)
+				.VAlign(VAlign_Center)
+				.AutoWidth()
+				.Padding(0.0f, 0.0f, 0.0f, 0.0f)
+				[
+					SNew(SBox)
+					.HeightOverride(38.0f)
+					[
+						SNew(SSeparator)
+						.Orientation(Orient_Vertical)
+						.Thickness(2.0f)
+					]
+				]
+				// World filter label
 				+ SHorizontalBox::Slot()
 				.HAlign(HAlign_Right)
 				.VAlign(VAlign_Center)
 				.Padding(2.0f, 0.0f)
 				[
 					SNew(STextBlock)
-					.Text(LOCTEXT("SelectDashboardWorld_DisplayName", "World Filter:"))
-					.ToolTipText(DashboardWorldSelectDescription)
+					.Text(WorldFilterText)
+					.ToolTipText(WorldFilterTooltipText)
 					.Font(IPropertyTypeCustomizationUtils::GetRegularFont())
 				]
+				// World filter combobox
 				+ SHorizontalBox::Slot()
 				.HAlign(HAlign_Left)
 				.VAlign(VAlign_Center)
@@ -480,7 +760,7 @@ namespace UE::Audio::Insights
 				.Padding(2.0f, 0.0f)
 				[
 					SAssignNew(AudioDeviceComboBox, SComboBox<TSharedPtr<::Audio::FDeviceId>>)
-					.ToolTipText(DashboardWorldSelectDescription)
+					.ToolTipText(WorldFilterTooltipText)
 					.OptionsSource(&AudioDeviceIds)
 					.OnGenerateWidget_Lambda([](const TSharedPtr<::Audio::FDeviceId>& WidgetDeviceId)
 					{
@@ -511,22 +791,148 @@ namespace UE::Audio::Insights
 			];
 	}
 
-	void FEditorDashboardFactory::StartTraceAnalysis(const TObjectPtr<const UWorld> InWorld, const ::Audio::FDeviceId InDeviceId)
+	TSharedRef<SWidget> FEditorDashboardFactory::MakeTraceModeButton(const ETraceMode InTraceButtonMode)
 	{
-		if (InWorld && InWorld->IsGameWorld())
+		using namespace EditorDashboardFactoryPrivate;
+
+		return SNew(SBox)
+			.WidthOverride(130.0f)
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
+			[
+				SNew(SButton)
+				.ButtonStyle(&FAppStyle::Get().GetWidgetStyle<FButtonStyle>("SimpleButton"))
+				.ToolTipText_Lambda([InTraceButtonMode]()
+				{
+					const IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
+
+					const ETraceMode CurrentTraceMode = TraceModule.GetTraceMode();
+					const bool bIsButtonActive = InTraceButtonMode == ETraceMode::Monitoring ? CurrentTraceMode != ETraceMode::None : CurrentTraceMode == InTraceButtonMode;
+					
+					if (TraceModule.IsTraceAnalysisActive() && bIsButtonActive)
+					{
+						return InTraceButtonMode == ETraceMode::Monitoring ? StopMonitoringTooltipText : StopRecordingTooltipText;
+					}
+
+					return InTraceButtonMode == ETraceMode::Monitoring ? StartMonitoringTooltipText : StartRecordingTooltipText;
+				})
+				.OnClicked_Lambda([this, InTraceButtonMode]()
+				{
+					IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
+
+					if (FTraceAuxiliary::IsConnected())
+					{
+						const ETraceMode TraceMode = TraceModule.GetTraceMode();
+
+						TraceModule.StopTraceAnalysis();
+
+						// Go to Recording mode when Monitoring is active and Record button is pressed
+						if (InTraceButtonMode == ETraceMode::Recording)
+						{
+							// Stopping a trace doesn't occur immediately, we need to check until it actually
+							// stops in order to call StartTraceAnalysis again (and disable the ticker)
+							auto StartTraceAnalysisDeferred = [](const bool bInOnlyTraceAudioChannels, const ETraceMode InTraceMode)
+							{
+								FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
+									[bInOnlyTraceAudioChannels, InTraceMode](float DeltaTime)
+									{
+										if (FTraceAuxiliary::IsConnected())
+										{
+											return true;
+										}
+
+										IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
+										TraceModule.StartTraceAnalysis(bInOnlyTraceAudioChannels, InTraceMode);
+										ShowRecordingNotification();
+
+										return false;
+									}));
+							};
+
+							if (TraceMode == ETraceMode::Monitoring)
+							{
+								StartTraceAnalysisDeferred(bOnlyTraceAudioChannels, ETraceMode::Recording);
+							}
+						}
+					}
+					else
+					{
+						TraceModule.StartTraceAnalysis(bOnlyTraceAudioChannels, InTraceButtonMode);
+
+						if (InTraceButtonMode == ETraceMode::Recording)
+						{
+							ShowRecordingNotification();
+						}
+					}
+
+					return FReply::Handled();
+				})
+				[
+					SNew(SBox)
+					.HeightOverride(16.0f)
+					[
+						SNew(SHorizontalBox)
+						// Trace button icon
+						+ SHorizontalBox::Slot()
+						.VAlign(VAlign_Center)
+						.AutoWidth()
+						[
+							SNew(SImage)
+							.Image(FSlateStyle::Get().GetBrush("AudioInsights.Icon.Trace"))
+							.ColorAndOpacity_Lambda([InTraceButtonMode]()
+				 			{
+								const IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
+
+								const ETraceMode CurrentTraceMode = TraceModule.GetTraceMode();
+								const bool bIsButtonActive = InTraceButtonMode == ETraceMode::Monitoring ? CurrentTraceMode != ETraceMode::None : CurrentTraceMode == InTraceButtonMode;
+
+								if (TraceModule.IsTraceAnalysisActive() && bIsButtonActive)
+								{
+									return FSlateColor(InTraceButtonMode == ETraceMode::Monitoring ? FLinearColor::Green : FLinearColor::Red);
+								}
+
+								return FSlateColor::UseForeground();
+				 			})
+						]
+						// Trace button text
+						+ SHorizontalBox::Slot()
+						.VAlign(VAlign_Center)
+						.AutoWidth()
+						.Padding(6.0f, 1.0f, 0.0f, 0.0f)
+						[
+							SNew(STextBlock)
+							.Justification(ETextJustify::Center)
+							.Text_Lambda([InTraceButtonMode]()
+				 			{
+								const IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
+
+								const ETraceMode CurrentTraceMode = TraceModule.GetTraceMode();
+								const bool bIsButtonActive = InTraceButtonMode == ETraceMode::Monitoring ? CurrentTraceMode != ETraceMode::None	: CurrentTraceMode == InTraceButtonMode;
+
+								if (TraceModule.IsTraceAnalysisActive() && bIsButtonActive)
+								{
+									return InTraceButtonMode == ETraceMode::Monitoring ? StopMonitoringText : StopRecordingText;
+								}
+
+								return InTraceButtonMode == ETraceMode::Monitoring ? StartMonitoringText : StartRecordingText;
+				 			})
+							.Font(IPropertyTypeCustomizationUtils::GetRegularFont())
+						]
+					]
+				]
+			];
+	}
+
+	void FEditorDashboardFactory::SetActiveDeviceId(const ::Audio::FDeviceId InDeviceId)
+	{
+		const TObjectPtr<const UAudioInsightsEditorSettings> AudioInsightsEditorSettings = GetDefault<UAudioInsightsEditorSettings>();
+
+		// We don't want to set ActiveDeviceId if bWorldFilterDefaultsToFirstClient is true and more than 2 PIE clients are running
+		if (AudioInsightsEditorSettings == nullptr ||
+			(AudioInsightsEditorSettings && !AudioInsightsEditorSettings->bWorldFilterDefaultsToFirstClient) ||
+			AudioDeviceIds.Num() < 2)
 		{
-			IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
-			TraceModule.StartTraceAnalysis(bOnlyTraceAudioChannels);
-
-			const TObjectPtr<const UAudioInsightsEditorSettings> AudioInsightsEditorSettings = GetDefault<UAudioInsightsEditorSettings>();
-
-			// We don't want to set ActiveDeviceId if bWorldFilterDefaultsToFirstClient is true and more than 2 PIE clients are running
-			if (AudioInsightsEditorSettings == nullptr ||
-				(AudioInsightsEditorSettings && !AudioInsightsEditorSettings->bWorldFilterDefaultsToFirstClient) ||
-				AudioDeviceIds.Num() < 2)
-			{
-				ActiveDeviceId = InDeviceId;
-			}
+			ActiveDeviceId = InDeviceId;
 		}
 	}
 
@@ -552,14 +958,9 @@ namespace UE::Audio::Insights
 			OnDeviceDestroyedHandle = FAudioDeviceManagerDelegates::OnAudioDeviceDestroyed.AddSP(this, &FEditorDashboardFactory::OnDeviceDestroyed);
 		}
 
-		if (!OnPIEStartedHandle.IsValid())
+		if (!OnTraceStartedHandle.IsValid())
 		{
-			OnPIEStartedHandle = FEditorDelegates::PreBeginPIE.AddSP(this, &FEditorDashboardFactory::OnPIEStarted);
-		}
-
-		if (!OnPIEStoppedHandle.IsValid())
-		{
-			OnPIEStoppedHandle = FEditorDelegates::EndPIE.AddSP(this, &FEditorDashboardFactory::OnPIEStopped);
+			OnTraceStartedHandle = FTraceAuxiliary::OnTraceStarted.AddSP(this, &FEditorDashboardFactory::OnTraceStarted);
 		}
 	}
 
@@ -571,6 +972,7 @@ namespace UE::Audio::Insights
 		TSharedRef<FTabManager::FStack> LogTabStack = FTabManager::NewStack();
 		TSharedRef<FTabManager::FStack> AnalysisTabStack = FTabManager::NewStack();
 		TSharedRef<FTabManager::FStack> AudioMetersTabStack = FTabManager::NewStack();
+		TSharedRef<FTabManager::FStack> PlotsTabStack = FTabManager::NewStack();
 		TSharedRef<FTabManager::FStack> AudioAnalyzerRackTabStack = FTabManager::NewStack()->SetHideTabWell(true)->SetSizeCoefficient(0.15f);
 
 		for (const auto& KVP : DashboardViewFactories)
@@ -602,6 +1004,12 @@ namespace UE::Audio::Insights
 				case EDefaultDashboardTabStack::AudioMeters:
 				{
 					AudioMetersTabStack->AddTab(FactoryName, ETabState::OpenedTab);
+				}
+				break;
+
+				case EDefaultDashboardTabStack::Plots:
+				{
+					PlotsTabStack->AddTab(FactoryName, ETabState::OpenedTab);
 				}
 				break;
 
@@ -667,8 +1075,21 @@ namespace UE::Audio::Insights
 					// Bottom
 					->Split
 					(
-						AudioMetersTabStack
-						->SetSizeCoefficient(0.42f)
+						// Top
+						FTabManager::NewSplitter()
+						->SetOrientation(Orient_Horizontal)
+						->SetSizeCoefficient(0.42f) // Row width
+						->Split
+						(
+							PlotsTabStack
+							->SetSizeCoefficient(0.5f)
+						)
+						// Bottom
+						->Split
+						(
+							AudioMetersTabStack
+							->SetSizeCoefficient(0.5f)
+						)
 					)
 				)
 				// Right column
@@ -684,7 +1105,7 @@ namespace UE::Audio::Insights
 	{
 		using namespace EditorDashboardFactoryPrivate;
 
-		DashboardWorkspace = DashboardTabManager->AddLocalWorkspaceMenuCategory(ToolName);
+		DashboardWorkspace = DashboardTabManager->AddLocalWorkspaceMenuCategory(ToolNameText);
 
 		for (const auto& KVP : DashboardViewFactories)
 		{

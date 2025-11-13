@@ -9,6 +9,8 @@
 #include "MultiArrayView.h"
 #include "MultiArray.h"
 
+#define UE_API LEARNING_API
+
 // If to enable ISPC code in Learning
 #ifndef UE_LEARNING_ISPC
 #define UE_LEARNING_ISPC INTEL_ISPC
@@ -36,7 +38,7 @@ namespace UE::Learning
 	/**
 	* Iterator for FIndexSet (see below)
 	*/
-	struct LEARNING_API FIndexSetIterator
+	struct FIndexSetIterator
 	{
 		FIndexSetIterator(const int32* InPtr) : bUseIndex(false), Index(0), Ptr(InPtr) {}
 		FIndexSetIterator(int32 InIndex) : bUseIndex(true), Index(InIndex), Ptr(nullptr) {}
@@ -67,7 +69,7 @@ namespace UE::Learning
 	* indices from arrays of int32 to slices using the `TryMakeSlice` function for more 
 	* efficient processing.
 	*/
-	struct LEARNING_API FIndexSet
+	struct FIndexSet
 	{
 		FIndexSet() = default;
 		FIndexSet(const int32 InSingleIndex) : SliceStart(InSingleIndex), SliceNum(1) {}
@@ -116,7 +118,7 @@ namespace UE::Learning
 		* 
 		* @returns true if conversion to a slice is successful
 		*/
-		bool TryMakeSlice();
+		UE_API bool TryMakeSlice();
 
 		inline int32 operator[](const int32 Index) const
 		{
@@ -205,7 +207,7 @@ namespace UE::Learning
 	* @param MinSliceElementNum		Minimum number of elements to include in each call to Body
 	* @param Body					Callback taking start and stop index slice of Num
 	*/
-	LEARNING_API void SlicedParallelFor(const int32 Num, const int32 MinSliceElementNum, const TFunctionRef<void(const int32 Start, const int32 Length)> Body);
+	UE_API void SlicedParallelFor(const int32 Num, const int32 MinSliceElementNum, const TFunctionRef<void(const int32 Start, const int32 Length)> Body);
 
 	/**
 	* Serialize an integer to bytes
@@ -1063,3 +1065,4 @@ namespace UE::Learning
 }
 
 
+#undef UE_API

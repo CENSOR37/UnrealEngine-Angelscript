@@ -72,7 +72,8 @@ public:
 	DECLARE_DELEGATE( FOnFrontendPluginFilterChanged );
 
 	SLATE_BEGIN_ARGS( SPathView )
-		: _InitialCategoryFilter(EContentBrowserItemCategoryFilter::IncludeAll)
+		: _bEnableShadowBoxStyle(false)
+		, _InitialCategoryFilter(EContentBrowserItemCategoryFilter::IncludeAll)
 		, _FocusSearchBoxWhenOpened(true)
 		, _ShowTreeTitle(false)
 		, _SearchBarVisibility(EVisibility::Visible)
@@ -90,6 +91,12 @@ public:
 
 		/** Content displayed to the left of the search bar */
 		SLATE_NAMED_SLOT( FArguments, SearchContent )
+
+		/** Shadow box style used for the STreeView if bEnableShadowBoxStyle is true */
+		SLATE_ARGUMENT(const FScrollBoxStyle*, ShadowBoxStyle)
+		
+		/** If true, overriding shadow box style of STreeView is enabled */
+		SLATE_ARGUMENT(bool, bEnableShadowBoxStyle)
 
 		/** Called when a tree paths was selected */
 		SLATE_EVENT( FOnContentBrowserItemSelectionChanged, OnItemSelectionChanged )
@@ -258,7 +265,15 @@ public:
 	 */
 	bool DisablePluginPathFiltersThatHideItems(TConstArrayView<FContentBrowserItem> Items);
 
-	/** Populates the tree with all folders that are not filtered out */
+	/**
+	 * Request a population of the path view the next time the widget is ticked.
+	 */
+	void RequestPopulation(FSimpleMulticastDelegate::FDelegate&& AfterPopulation = FSimpleMulticastDelegate::FDelegate());
+
+	/**
+	 * Populates the tree with all folders that are not filtered out
+	 * Note: This can be very long in large project. prefer calling request population to avoid multiple population in one frame.
+	 */
 	virtual void Populate(const bool bIsRefreshingFilter = false);
 
 	/** Sets an alternate tree title*/
@@ -348,6 +363,9 @@ protected:
 
 	virtual void ConfigureTreeView(STreeView<TSharedPtr<FTreeItem>>::FArguments& InArgs);
 
+	/** Should be call after a populate */
+	void SharedPostPopulate();
+
 private:
 	/** Selects the given path only if it exists. Returns true if selected. */
 	bool ExplicitlyAddPathToSelection(const FName Path);
@@ -373,11 +391,17 @@ private:
 	/** Delegate called when an editor setting is changed */
 	void HandleSettingChanged(FName PropertyName);
 
+	/** Handle the logic that is done after population when requested by a setting change */
+	void PostPopulateHandleSettingChanged(bool bHadSelectedPath);
+
+	/** Handle the logic that is done after the initial population of the view */
+	void PostInitialPopulation();
+
+	/** Is the view waiting for a population of its tree */
+	bool IsPopulationRequested() const;
+
 	/** One-off active timer to focus the widget post-construct */
 	EActiveTimerReturnType SetFocusPostConstruct(double InCurrentTime, float InDeltaTime);
-
-	/** One-off active timer to repopulate the path view */
-	EActiveTimerReturnType TriggerRepopulate(double InCurrentTime, float InDeltaTime);
 
 	/** Sets the active state of a filter. */
 	void SetPluginPathFilterActive(const TSharedRef<FContentBrowserPluginFilter>& Filter, bool bActive);
@@ -466,6 +490,8 @@ protected:
 		FScopedSelectionChangedEvent(const TSharedRef<SPathView>& InPathView, const bool InShouldEmitEvent = true);
 		~FScopedSelectionChangedEvent();
 
+		bool IsInitialSelectionEmpty() const;
+
 	private:
 		TSet<FName> GetSelectionSet() const;
 
@@ -518,6 +544,9 @@ protected:
 	/** The config instance to use. */
 	FName OwningContentBrowserName;
 
+	/** Event(s) called to run any queued logic after a population of the widget */
+	FSimpleMulticastDelegate OnNextPopulate;
+
 private:
 	/** Used to track if the list of last expanded path should be updated */
 	bool bLastExpandedPathsDirty = false;
@@ -554,6 +583,18 @@ private:
 
 	/** If true, plugin content is always shown */
 	bool bForceShowPluginContent : 1;
+	
+	/** Request a population of the path view */
+	bool bPopulationRequested : 1;
+
+	/** Request the initial population of the path view */
+	bool bInitialPopulationRequested : 1;
+
+	/** Request a population of the path view but because of a setting change */
+	bool bPopulationForSettingChangeRequested : 1;
+
+	bool bCreateDefaultPath : 1;
+	FString DefaultPath;
 
 	/** The title of this path view */
 	FText TreeTitle;
@@ -607,11 +648,11 @@ public:
 
 	DECLARE_DELEGATE_OneParam(FOnFolderFavoriteAdd, const TArray<FString>& /*FoldersToAdd*/)
 	void SetOnFolderFavoriteAdd(const FOnFolderFavoriteAdd& InOnFolderFavoriteAdd);
-	
+
 private:
 	virtual TSharedRef<ITableRow> GenerateTreeRow(TSharedPtr<FTreeItem> TreeItem, const TSharedRef<STableViewBase>& OwnerTable) override;
 
-	void OnFavoriteAdded();
+	void OnFavoriteAdded(const FContentBrowserItemPath& ChangedItem, bool bAdded);
 
 	/** Handles updating the view when content items are changed */
 	virtual void HandleItemDataUpdated(TArrayView<const FContentBrowserItemDataUpdate> InUpdatedItems) override;

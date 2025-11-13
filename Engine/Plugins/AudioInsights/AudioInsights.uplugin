@@ -2,7 +2,7 @@
 	"FileVersion": 3,
 	"Version": 1,
 	"VersionName": "1.0",
-	"FriendlyName": "AudioInsights",
+	"FriendlyName": "Audio Insights",
 	"Description": "Suite of tools to profile, debug, and monitor aspects of audio in the Unreal Engine.",
 	"Category": "Audio",
 	"CreatedBy": "Epic Games, Inc.",
@@ -10,40 +10,28 @@
 	"DocsURL": "",
 	"MarketplaceURL": "",
 	"SupportURL": "",
+	"EnabledByDefault": true,
 	"CanContainContent": true,
-	"IsBetaVersion": false,
-	"IsExperimentalVersion": true,
+	"IsBetaVersion": true,
+	"IsExperimentalVersion": false,
 	"Installed": false,
 	"SupportedPrograms": [ "UnrealInsights" ],
-	"Modules":
-	[
+	"Modules": [
 		{
 			"Name": "AudioInsights",
 			"Type": "EditorAndProgram",
 			"LoadingPhase": "Default",
-			"ProgramAllowList":
-			[
+			"ProgramAllowList": [
 				"UnrealInsights"
-			],
-			"PlatformAllowList":
-			[
-				"Win64",
-				"Mac"
 			]
 		},
 		{
 			"Name": "AudioInsightsEditor",
 			"Type": "Editor",
-			"LoadingPhase": "Default",
-			"PlatformAllowList":
-			[
-				"Win64",
-				"Mac"
-			]
+			"LoadingPhase": "Default"
 		}
 	],
-	"Plugins":
-	[
+	"Plugins": [
 		{
 			"Name": "AudioWidgets",
 			"Enabled": true

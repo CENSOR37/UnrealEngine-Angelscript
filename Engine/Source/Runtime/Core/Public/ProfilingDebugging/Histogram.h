@@ -42,7 +42,7 @@ struct FHistogram
 	CORE_API void InitFromArray(TArrayView<const double> Thresholds);
 
 	/** Inits histogram with the specified bin boundaries, with the final bucket extending to infinity (e.g., passing in 0,5 creates a [0..5) bucket and a [5..infinity) bucket) */
-	FORCEINLINE void InitFromArray(std::initializer_list<double> Thresholds)
+	UE_FORCEINLINE_HINT void InitFromArray(std::initializer_list<double> Thresholds)
 	{
 		InitFromArray(MakeArrayView(Thresholds));
 	}
@@ -145,7 +145,7 @@ struct FHistogram
 		return MaximalMeasurement;
 	}
 
-	FORCEINLINE FHistogram operator-(const FHistogram& Other) const
+	inline FHistogram operator-(const FHistogram& Other) const
 	{
 		// Logic below expects the bins to be of equal size
 		check(GetNumBins() == Other.GetNumBins());
@@ -158,7 +158,7 @@ struct FHistogram
 		return Tmp;
 	}
 
-	FORCEINLINE FHistogram operator+(const FHistogram& Other) const
+	inline FHistogram operator+(const FHistogram& Other) const
 	{
 		// Logic below expects the bins to be of equal size
 		check(GetNumBins() == Other.GetNumBins());
@@ -171,7 +171,7 @@ struct FHistogram
 		return Tmp;
 	}
 
-	FORCEINLINE FHistogram& operator+=(const FHistogram& Other)
+	inline FHistogram& operator+=(const FHistogram& Other)
 	{
 		// Logic below expects the bins to be of equal size
 		check(GetNumBins() == Other.GetNumBins());
@@ -237,15 +237,15 @@ protected:
 		{
 		}
 
-		FORCEINLINE FBin operator-(const FBin& Other) const
+		UE_FORCEINLINE_HINT FBin operator-(const FBin& Other) const
 		{
 			return FBin(MinValue, UpperBound, Sum - Other.Sum, Count - Other.Count);
 		}
-		FORCEINLINE FBin operator+(const FBin& Other) const
+		UE_FORCEINLINE_HINT FBin operator+(const FBin& Other) const
 		{
 			return FBin(MinValue, UpperBound, Sum + Other.Sum, Count + Other.Count);
 		}
-		FORCEINLINE FBin& operator+=(const FBin& Other)
+		inline FBin& operator+=(const FBin& Other)
 		{
 			Sum += Other.Sum;
 			Count += Other.Count;

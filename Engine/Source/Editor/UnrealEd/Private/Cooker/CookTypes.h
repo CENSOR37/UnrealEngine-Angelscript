@@ -56,46 +56,6 @@ DECLARE_LOG_CATEGORY_EXTERN(LogCookGenerationHelper, Log, All);
 
 inline constexpr uint32 ExpectedMaxNumPlatforms = 32;
 
-/** A BaseKeyFuncs for Maps and Sets with a quicker hash function for pointers than TDefaultMapKeyFuncs */
-template<typename KeyType>
-struct TFastPointerSetKeyFuncs : public DefaultKeyFuncs<KeyType>
-{
-	using typename DefaultKeyFuncs<KeyType>::KeyInitType;
-	static FORCEINLINE uint32 GetKeyHash(KeyInitType Key)
-	{
-#if PLATFORM_64BITS
-		static_assert(sizeof(UPTRINT) == sizeof(uint64), "Expected pointer size to be 64 bits");
-		// Ignoring the lower 4 bits since they are likely zero anyway.
-		const uint64 ImportantBits = reinterpret_cast<uint64>(Key) >> 4;
-		return GetTypeHash(ImportantBits);
-#else
-		static_assert(sizeof(UPTRINT) == sizeof(uint32), "Expected pointer size to be 32 bits");
-		return static_cast<uint32>(reinterpret_cast<uint32>(Key));
-#endif
-	}
-};
-
-template<typename KeyType, typename ValueType, bool bInAllowDuplicateKeys>
-struct TFastPointerMapKeyFuncs : public TDefaultMapKeyFuncs<KeyType, ValueType, bInAllowDuplicateKeys>
-{
-	using typename TDefaultMapKeyFuncs<KeyType, ValueType, bInAllowDuplicateKeys>::KeyInitType;
-	static FORCEINLINE uint32 GetKeyHash(KeyInitType Key)
-	{
-		return TFastPointerSetKeyFuncs<KeyType>::GetKeyHash(Key);
-	}
-};
-
-/** A TMap which uses TFastPointerMapKeyFuncs instead of TDefaultMapKeyFuncs */
-template<typename KeyType, typename ValueType, typename SetAllocator = FDefaultSetAllocator>
-class TFastPointerMap : public TMap<KeyType, ValueType, SetAllocator,
-	TFastPointerMapKeyFuncs<KeyType, ValueType, false>>
-{};
-
-/** A TSet which uses TFastPointerSetKeyFuncs instead of DefaultKeyFuncs */
-template<typename KeyType, typename SetAllocator = FDefaultSetAllocator>
-class TFastPointerSet : public TSet<KeyType, TFastPointerSetKeyFuncs<KeyType>, SetAllocator>
-{};
-
 namespace UE::Cook
 {
 	class FDeterminismManager;
@@ -105,14 +65,14 @@ namespace UE::Cook
 	/** A function that is called when a requested package finishes cooking (when successful, failed, or skipped) */
 	typedef TUniqueFunction<void(FPackageData*)> FCompletionCallback;
 
-	class FPackageDataSet : public TFastPointerSet<FPackageData*>
+	class FPackageDataSet : public TSet<FPackageData*>
 	{
-		using TFastPointerSet<FPackageData*>::TFastPointerSet;
+		using TSet<FPackageData*>::TSet;
 	};
 	template <typename ValueType>
-	class TPackageDataMap : public TFastPointerMap<FPackageData*, ValueType>
+	class TPackageDataMap : public TMap<FPackageData*, ValueType>
 	{
-		using TFastPointerMap<FPackageData*, ValueType>::TFastPointerMap;
+		using TMap<FPackageData*, ValueType>::TMap;
 	};
 
 	/**
@@ -277,7 +237,7 @@ namespace UE::Cook
 		FirstCookedPlatformData_CallingBegin,
 		FirstCookedPlatformData_CheckForGenerator,
 		FirstCookedPlatformData_CheckForGeneratorAfterWaitingForIsLoaded,
-		Generation_TryGenerateList,
+		Generation_TryReportGenerationManifest,
 		Generation_QueueGeneratedPackages,
 
 		CheckForIsGenerated,
@@ -286,7 +246,7 @@ namespace UE::Cook
 		Generation_CallObjectsToMove,
 		Generation_BeginCacheObjectsToMove,
 		Generation_FinishCacheObjectsToMove,
-		Generation_CallPopulate,
+		Generation_CallPreSave,
 		Generation_CallGetPostMoveObjects,
 
 		LastCookedPlatformData_CallingBegin,
@@ -429,6 +389,39 @@ namespace UE::Cook
 		TArray<TSharedRef<IPlugin>> EnabledPluginRefPtrs;
 	};
 
+	/**
+	 * Category for in which session a package was cooked. When cooking a project normally, every cooked package will be
+	 * cooked (or incrementally skipped) in the current session. But for DLC packages some packages may have been
+	 * previously cooked in the basegame or other DLCs. Whether a package was incrementally skipped does not affect this
+	 * category. If not cooked for a different basegame or plugin, incrementally skipped packages are still marked as
+	 * cooked in the current session.
+	 */
+	enum class EWhereCooked : uint8
+	{
+		/** Cooked in the current session, the default. */
+		ThisSession,
+		/** Current session is a DLC cook based on a basegame cook, and the package was cooked in the basegame. */
+		BaseGame,
+		/**
+		 * We were instructed by commandline argument to treat these packages as already cooked, without being told
+		 * in which other session they were cooked.
+		 */
+		ExtraReleaseVersionAssets,
+
+		Count,
+		NumBits = FPlatformMath::ConstExprCeilLogTwo(EWhereCooked::Count),
+	};
+
+	/**
+	 * Data identifiying a package for fetching Metadata about the package recorded in an earlier cook
+	 * (e.g. FIncrementalCookAttachments).
+	 */
+	struct FPackageIncrementalCookId
+	{
+		FName PackageName;
+		EWhereCooked WhereCooked;
+	};
+
 	/* Thread Local Storage access to identify which thread is the SchedulerThread for cooking. */
 	void InitializeTls();
 	bool IsSchedulerThread();
@@ -503,10 +496,10 @@ namespace UE::Cook
 		void CopyFromLocal(const UCookOnTheFlyServer& COTFS);
 
 		FString CookShowInstigator;
-		bool bCookIncremental = true;
+		bool bLegacyBuildDependencies = false;
 		bool bCookIncrementalAllowAllClasses = false;
 		TArray<FName> NeverCookPackageList;
-		TFastPointerMap<const ITargetPlatform*, TSet<FName>> PlatformSpecificNeverCookPackages;
+		TMap<const ITargetPlatform*, TSet<FName>> PlatformSpecificNeverCookPackages;
 
 		friend FCbWriter& ::operator<<(FCbWriter& Writer, const UE::Cook::FBeginCookConfigSettings& Value);
 		friend bool ::LoadFromCompactBinary(FCbFieldView Field, UE::Cook::FBeginCookConfigSettings& Value);
@@ -520,6 +513,7 @@ namespace UE::Cook
 
 	extern FGuid CookIncrementalVersion;
 
+	constexpr FStringView MPCookTransferRootRelPath(TEXTVIEW("MPCookTransfer"));
 } // namespace UE::Cook
 
 bool LexTryParseString(FPlatformMemoryStats::EMemoryPressureStatus& OutValue, FStringView Text);
@@ -547,14 +541,11 @@ public:
 	/** DlcName setup if we are cooking dlc will be used as the directory to save cooked files to */
 	FString							DlcName;
 
-	/** Create a release from this manifest and store it in the releases directory for this cgame */
-	FString							CreateReleaseVersion;
+	/** If cooking DLC or a patch, the release version of the basegame it is based on. */
+	FString							BasedOnReleaseVersion;
 
-	/**
-	 * If we are based on a release version of the game this is the set of packages which were cooked in that release.
-	 * Map from platform name to list of uncooked package filenames.
-	 */
-	TMap<FName, TArray<FName>>		BasedOnReleaseCookedPackages;
+	/** Create a release from this manifest and store it in the releases directory for this game. */
+	FString							CreateReleaseVersion;
 
 	/**
 	 * Mapping from source packages to their localized variants (based on the culture list in
@@ -672,7 +663,14 @@ private:
 	EDiscoveredPlatformSet Source;
 };
 
-}
+/** Platform-specific data about each ICookArtifact during cook start. */
+struct FCookArtifactsCurrentSettings
+{
+	FConfigFile Settings;
+	bool bRequestInvalidate = false;
+};
+
+} // namespace UE::Cook
 
 
 /** Helper struct for FBeginCookContext; holds the context data for each platform being cooked */
@@ -680,7 +678,7 @@ struct FBeginCookContextPlatform
 {
 	ITargetPlatform* TargetPlatform = nullptr;
 	UE::Cook::FPlatformData* PlatformData = nullptr;
-	TMap<FName, FString> CurrentCookSettings;
+	TMap<UE::Cook::ICookArtifact*, UE::Cook::FCookArtifactsCurrentSettings> CookArtifactsCurrentSettings;
 
 	/** If true, we are deleting all old results from the previous cook. If false, we are keeping the old results. */
 	bool bFullBuild = false;
@@ -822,3 +820,20 @@ IPackageWriter::ECommitStatus PackageResultToCommitStatus(ESavePackageResult Res
 extern int32 GCookProgressDisplay;
 
 const TCHAR* LexToString(UE::Cook::ECookResult CookResult);
+
+/**
+ * Uses the FMessageLog to log a message
+ *
+ * @param Message to log
+ * @param Severity of the message
+ */
+void LogCookerMessage(const FString& MessageText, EMessageSeverity::Type Severity);
+
+/**
+ * Parses commandline for -Param or -Param=<1|0|true|false|on|off>.
+ * If -Param=<CoercableToBoolValue> is found, bInOutValue is set to the value.
+ * Else If -Param is found, bInOutValue is set to true.
+ * If multiple occurrences of -Param= are found, the first value is used.
+ * If neither -Param nor -Param= is found, bInOutValue is unchanged.
+ */
+void ParseBoolParamOrValue(const TCHAR* CommandLine, const TCHAR* ParamNameNoDashOrEquals, bool& bInOutValue);

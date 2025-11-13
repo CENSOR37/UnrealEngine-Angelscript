@@ -111,8 +111,32 @@ void FMetaHumanLocalLiveLinkSubject::RemoveSubject()
 	});
 }
 
+void FMetaHumanLocalLiveLinkSubject::ReloadSubject()
+{
+	AsyncTask(ENamedThreads::GameThread, [this]() {
+		if (!bStopTask)
+		{
+			Stop();
+
+			FLiveLinkSubjectPreset Preset = LiveLinkClient->GetSubjectPreset({ SourceGuid, SubjectName }, nullptr);
+
+			LiveLinkClient->RemoveSubject_AnyThread({ SourceGuid, SubjectName });
+
+			LiveLinkClient->CreateSubject(Preset);
+		}
+	});
+}
+
 void FMetaHumanLocalLiveLinkSubject::FrameComplete(TSharedPtr<UE::MetaHuman::Pipeline::FPipelineData> InPipelineData)
 {
+	if (bStopTask)
+	{
+		// Short version: Dont process any message after stop has been requested.
+		// Long version: FrameComplete may be called as part of the destructor's WaitForCompletion call.
+		//				 Its not safe to execute a pure virtual function (ExtractPipelineData) once destruction has started.
+		return;
+	}
+
 	NumProcessedFrames++;
 
 	AsyncTask(ENamedThreads::GameThread, [SettingsCopy = Settings, InPipelineData]() {

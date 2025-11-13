@@ -157,13 +157,16 @@ UObject* UNNERuntimeIREEModelDataFactory::FactoryCreateBinary(UClass* Class, UOb
 	}
 
 	TConstArrayView<uint8> BufferView = MakeArrayView(Buffer, BufferEnd - Buffer);
-	FString FileDataString;
-	FileDataString.AppendChars((char*)BufferView.GetData(), BufferView.Num());
 
 	TObjectPtr<UNNERuntimeIREEModuleMetaData> ModuleMetaData = NewObject<UNNERuntimeIREEModuleMetaData>();
-	if (!ModuleMetaData->ParseFromString(FileDataString) || ModuleMetaData->FunctionMetaData.IsEmpty())
+	if (!ModuleMetaData->ParseFromBuffer(BufferView))
 	{
 		UE_LOG(LogNNERuntimeIREE, Error, TEXT("UNNERuntimeIREEModelDataFactory failed to parse the models meta data"));
+		return nullptr;
+	}
+	if (ModuleMetaData->FunctionMetaData.IsEmpty())
+	{
+		UE_LOG(LogNNERuntimeIREE, Error, TEXT("UNNERuntimeIREEModelDataFactory no public functions found in models meta data"));
 		return nullptr;
 	}
 

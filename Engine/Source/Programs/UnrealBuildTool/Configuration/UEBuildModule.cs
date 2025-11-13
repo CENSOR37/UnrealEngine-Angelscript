@@ -61,9 +61,14 @@ namespace UnrealBuildTool
 		public UEBuildBinary Binary = null!;
 
 		/// <summary>
-		/// The name of the _API define for this module
+		/// The name of the _API define for this module (for functions)
 		/// </summary>
 		protected readonly string ModuleApiDefine;
+
+		/// <summary>
+		/// The name of the _NON_ATTRIBUTED_API define for this module (for variables)
+		/// </summary>
+		protected readonly string ModuleNonAttributedDefine;
 
 		/// <summary>
 		/// Set of all the public definitions
@@ -168,7 +173,7 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Set of modules that have referenced this module
 		/// </summary>
-		protected HashSet<UEBuildModule>? ReferenceStackParentModules;
+		public HashSet<UEBuildModule>? ReferenceStackParentModules;
 
 		/// <summary>
 		/// Set of all allowed restricted folder references
@@ -206,6 +211,11 @@ namespace UnrealBuildTool
 		public HashSet<FileItem> NatvisFiles = new();
 
 		/// <summary>
+		/// AutoRTFM function-map definition files
+		/// </summary>
+		public HashSet<FileItem> PublicAutoRTFMExternalMappingFiles = new();
+
+		/// <summary>
 		/// Constructor
 		/// </summary>
 		/// <param name="Rules">Rules for this module</param>
@@ -219,9 +229,10 @@ namespace UnrealBuildTool
 			this.IntermediateDirectoryNoArch = IntermediateDirectoryNoArch;
 
 			ModuleApiDefine = Name.ToUpperInvariant() + "_API";
+			ModuleNonAttributedDefine = Name.ToUpperInvariant() + "_NON_ATTRIBUTED_API";
 
 			HashSet<string> PublicPreBuildLibraries = HashSetFromOptionalEnumerableStringParameter(Rules.PublicPreBuildLibraries);
-			PublicDefinitions = HashSetFromOptionalEnumerableStringParameter(Rules.PublicDefinitions);
+			PublicDefinitions = [.. HashSetFromOptionalEnumerableStringParameter(Rules.PublicDefinitions).Select(TrimDefinition)];
 			PublicIncludePaths = CreateDirectoryHashSet(Rules.PublicIncludePaths);
 			InternalIncludePaths = CreateDirectoryHashSet(Rules.InternalIncludePaths);
 			PublicSystemIncludePaths = CreateDirectoryHashSet(Rules.PublicSystemIncludePaths);
@@ -230,6 +241,7 @@ namespace UnrealBuildTool
 			PublicSystemLibraries = HashSetFromOptionalEnumerableStringParameter(Rules.PublicSystemLibraries);
 			PublicFrameworks = HashSetFromOptionalEnumerableStringParameter(Rules.PublicFrameworks);
 			PublicWeakFrameworks = HashSetFromOptionalEnumerableStringParameter(Rules.PublicWeakFrameworks);
+			PublicAutoRTFMExternalMappingFiles = [.. Rules.AutoRTFMExternalMappingFiles.Select(FileItem.GetItemByPath)];
 
 			foreach (string LibraryName in PublicAdditionalLibraries)
 			{
@@ -427,7 +439,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		protected HashSet<string> HashSetFromOptionalEnumerableStringParameter(IEnumerable<string> InEnumerableStrings)
 		{
-			return InEnumerableStrings == null ? new HashSet<string>() : new HashSet<string>(InEnumerableStrings.Select(x => ExpandPathVariables(x, null, null)));
+			return InEnumerableStrings == null ? [] : [.. InEnumerableStrings.Select(x => ExpandPathVariables(x, null, null))];
 		}
 
 		/// <summary>
@@ -436,6 +448,26 @@ namespace UnrealBuildTool
 		public bool HasCircularDependencyOn(UEBuildModule Module)
 		{
 			return Rules.CircularlyReferencedDependentModules.Contains(Module.Name);
+		}
+
+		/// <summary>
+		/// Add precompile build products from this module to the target
+		/// </summary>
+		/// <param name="ToolChain"></param>
+		/// <param name="BuildProducts"></param>
+		public virtual void GetBuildProducts(UEToolChain ToolChain, Dictionary<FileReference, BuildProductType> BuildProducts)
+		{
+			if (Rules.bPrecompile)
+			{
+				foreach (FileItem NatvisSourceFile in NatvisFiles)
+				{
+					FileItem? Item = ToolChain.LinkDebuggerVisualizer(NatvisSourceFile, IntermediateDirectory);
+					if (Item != null)
+					{
+						BuildProducts.Add(Item.Location, BuildProductType.BuildResource);
+					}
+				}
+			}
 		}
 
 		/// <summary>
@@ -598,33 +630,33 @@ namespace UnrealBuildTool
 		}
 
 		/// <summary>
-		/// Add definitions from source to target. This code also reformats defines to match strict rules which does not allow space before and after '='
+		/// Trims whitespace from a definition to match strict rules which does not allow space before and after '='.
 		/// </summary>
-		protected void AddDefinitions(List<string> Target, HashSet<string> Source)
+		/// <param name="Def"></param>
+		/// <returns>Trimmed string, or the current instance if unchanged</returns>
+		private static string TrimDefinition(string Def)
 		{
-			StringBuilder Builder = new();
-			foreach (string Def in Source)
+			int IndexOfAssign = Def.IndexOf('=');
+			if (IndexOfAssign != -1)
 			{
-				string FixedDef = Def;
-				int IndexOfAssign = Def.IndexOf("=");
-				if (IndexOfAssign != -1)
-				{
-					ReadOnlySpan<char> DefSpan = Def.AsSpan();
-					ReadOnlySpan<char> Name = DefSpan.Slice(0, IndexOfAssign);
-					ReadOnlySpan<char> NameTrim = Name.Trim();
-					ReadOnlySpan<char> Value = DefSpan.Slice(IndexOfAssign + 1);
-					ReadOnlySpan<char> ValueTrim = Value.Trim();
-					if (Name.Length != NameTrim.Length || Value.Length != ValueTrim.Length)
-					{
-						Builder.Clear();
-						Builder.Append(NameTrim);
-						Builder.Append('=');
-						Builder.Append(ValueTrim);
-						FixedDef = Builder.ToString();
-					}
-				}
-				Target.Add(FixedDef);
+				ReadOnlySpan<char> DefSpan = Def.AsSpan();
+				ReadOnlySpan<char> Name = DefSpan[..IndexOfAssign];
+				ReadOnlySpan<char> NameTrim = Name.Trim();
+				ReadOnlySpan<char> Value = DefSpan[(IndexOfAssign + 1)..];
+				ReadOnlySpan<char> ValueTrim = Value.Trim();
+				return Name.Length != NameTrim.Length || Value.Length != ValueTrim.Length
+					? $"{NameTrim}={ValueTrim}"
+					: Def;
 			}
+			return Def.Trim();
+		}
+
+		/// <summary>
+		/// Add definitions from source to target. TrimDefinition is called in the constructor to match strict rules which does not allow space before and after '='.
+		/// </summary>
+		protected static void AddDefinitions(List<string> Target, HashSet<string> Source)
+		{
+			Target.AddRange(Source);
 		}
 
 		/// <summary>
@@ -638,6 +670,7 @@ namespace UnrealBuildTool
 			HashSet<DirectoryReference> ModuleInterfacePaths,
 			List<string> Definitions,
 			List<UEBuildFramework> AdditionalFrameworks,
+			HashSet<FileItem> AutoRTFMExternalMappingFiles,
 			List<FileItem> AdditionalPrerequisites,
 			bool bLegacyPublicIncludePaths,
 			bool bLegacyParentIncludePaths
@@ -671,32 +704,42 @@ namespace UnrealBuildTool
 			// Add this module's public definitions
 			AddDefinitions(Definitions, PublicDefinitions);
 
-			// Add the import or export declaration for the module
 			if (Rules.Type == ModuleRules.ModuleType.CPlusPlus)
 			{
+				String ApiDefinition = String.Empty;
+
 				if (Rules.Target.LinkType == TargetLinkType.Monolithic)
 				{
 					if (Rules.Target.bShouldCompileAsDLL && (Rules.Target.bHasExports || Rules.ModuleSymbolVisibility == ModuleRules.SymbolVisibility.VisibileForDll))
 					{
-						Definitions.Add(ModuleApiDefine + "=DLLEXPORT");
-					}
-					else
-					{
-						Definitions.Add(ModuleApiDefine + "=");
+						ApiDefinition = "DLLEXPORT";
 					}
 				}
 				else if (Binary == null || (Rules.Target.bMergeModules ? (SourceBinary == null || SourceModule != this) : SourceBinary != Binary))
 				{
-					Definitions.Add(ModuleApiDefine + "=DLLIMPORT");
+					ApiDefinition = "DLLIMPORT";
 				}
-				else if (!Binary.bAllowExports || Rules.Target.bMergeModules)
+				else if (!(!Binary.bAllowExports || Rules.Target.bMergeModules))
 				{
-					Definitions.Add(ModuleApiDefine + "=");
+					ApiDefinition = "DLLEXPORT";
 				}
-				else
-				{
-					Definitions.Add(ModuleApiDefine + "=DLLEXPORT");
-				}
+
+				// We use a C-style attribute here because of where these macros are defined in UE. C++ attributes must come at the beginning of the function
+				// definition, like `[[my_attr]] void Foo();`, but these macros are used like `void FOO_API Foo();`, and if we used the C++ attribute name to
+				// disable AutoRTFM on this function the compiler would spit nails. But it'll happily consume the C-style attribute at that location and do
+				// the right thing, so we use that instead.
+				String AutoRTFMDisable = (Rules.Target.bUseAutoRTFMCompiler && Rules.bDisableAutoRTFMInstrumentation && Rules.bInjectAutoRTFMAttributeDisables) ?
+					"__attribute__((autortfm(disable)))" : String.Empty;
+
+				// Add a spacer if and only if we've actually used import/export above.
+				String Spacer = ApiDefinition.Length == 0 ? String.Empty : " ";
+
+				// Add the import or export declaration for the module
+				String ModuleApiDefinitionString = $"{ModuleApiDefine}={ApiDefinition}{Spacer}{AutoRTFMDisable}";
+				Definitions.Add(ModuleApiDefinitionString);
+
+				String ModuleNonAttributedApiDefinitionString = $"{ModuleNonAttributedDefine}={ApiDefinition}";
+				Definitions.Add(ModuleNonAttributedApiDefinitionString);
 			}
 
 			// Add the additional frameworks so that the compiler can know about their #include paths
@@ -715,6 +758,8 @@ namespace UnrealBuildTool
 					}
 				}
 			}
+
+			AutoRTFMExternalMappingFiles.UnionWith(PublicAutoRTFMExternalMappingFiles);
 		}
 
 		/// <summary>
@@ -726,6 +771,7 @@ namespace UnrealBuildTool
 			HashSet<DirectoryReference> ModuleInterfacePaths,
 			List<string> Definitions,
 			List<UEBuildFramework> AdditionalFrameworks,
+			HashSet<FileItem> AutoRTFMExternalMappingFiles,
 			List<FileItem> AdditionalPrerequisites,
 			bool bWithLegacyPublicIncludePaths,
 			bool bWithLegacyParentIncludePaths
@@ -741,7 +787,7 @@ namespace UnrealBuildTool
 			// Now set up the compile environment for the modules in the original order that we encountered them
 			foreach (UEBuildModule Module in ModuleToIncludePathsOnlyFlag.Keys)
 			{
-				Module.AddModuleToCompileEnvironment(this, Binary, IncludePaths, SystemIncludePaths, ModuleInterfacePaths, Definitions, AdditionalFrameworks, AdditionalPrerequisites, bWithLegacyPublicIncludePaths, bWithLegacyParentIncludePaths);
+				Module.AddModuleToCompileEnvironment(this, Binary, IncludePaths, SystemIncludePaths, ModuleInterfacePaths, Definitions, AdditionalFrameworks, AutoRTFMExternalMappingFiles, AdditionalPrerequisites, bWithLegacyPublicIncludePaths, bWithLegacyParentIncludePaths);
 			}
 		}
 
@@ -1175,7 +1221,7 @@ namespace UnrealBuildTool
 			// Check if this module is invalid for the current target, based on Plugin attributes
 			if (Rules.CppCompileWarningSettings.PluginModuleUnsupportedWarningLevel != WarningLevel.Off && Rules.Plugin != null)
 			{
-				if (!Rules.Plugin.Descriptor.IsModuleCompiledInConfiguration(Rules.Name, Rules.Target.Platform, Rules.Target.Configuration, Rules.Target.Name, Rules.Target.Type, Rules.Target.bBuildDeveloperTools, Rules.Target.bBuildRequiresCookedData, out string? InvalidReason))
+				if (!Rules.Plugin.Descriptor.IsModuleCompiledInConfiguration(Rules.Name, Rules.Target.Platform, Rules.Target.Configuration, Rules.Target.Name, Rules.Target.Type, Rules.Target.bBuildDeveloperTools, Rules.Target.bBuildRequiresCookedData, Rules.Target.Architectures, out string? InvalidReason))
 				{
 					if (Rules.CppCompileWarningSettings.PluginModuleUnsupportedWarningLevel == WarningLevel.Warning)
 					{
@@ -1267,7 +1313,7 @@ namespace UnrealBuildTool
 			}
 			if (Rules.CppCompileWarningSettings.PluginModuleUnsupportedWarningLevel == WarningLevel.Error && Rules.Plugin != null)
 			{
-				if (!Rules.Plugin.Descriptor.IsModuleCompiledInConfiguration(Rules.Name, Rules.Target.Platform, Rules.Target.Configuration, Rules.Target.Name, Rules.Target.Type, Rules.Target.bBuildDeveloperTools, Rules.Target.bBuildRequiresCookedData, out string? _))
+				if (!Rules.Plugin.Descriptor.IsModuleCompiledInConfiguration(Rules.Name, Rules.Target.Platform, Rules.Target.Configuration, Rules.Target.Name, Rules.Target.Type, Rules.Target.bBuildDeveloperTools, Rules.Target.bBuildRequiresCookedData, Rules.Target.Architectures, out string? _))
 				{
 					anyErrors = true;
 				}
@@ -1307,10 +1353,10 @@ namespace UnrealBuildTool
 
 			if (allowed.Any())
 			{
-				logger.LogDebug(KnownLogEvents.Validation, "Allowed circular dependency for '{RulesFile}' detected:", RulesFile.MakeRelativeTo(Unreal.EngineDirectory));
+				logger.LogTrace(KnownLogEvents.Validation, "Allowed circular dependency for '{RulesFile}' detected:", RulesFile.MakeRelativeTo(Unreal.EngineDirectory));
 				foreach (CircularReference circularReference in allowed)
 				{
-					logger.LogDebug(KnownLogEvents.Validation, "* {ReferenceStack} (allowed via {GuiltyModules})", String.Join(" -> ", circularReference.ReferenceStack), String.Join(", ", circularReference.GuiltyModules.Select(x => $"{x.Key} -> {x.Value}")));
+					logger.LogTrace(KnownLogEvents.Validation, "* {ReferenceStack} (allowed via {GuiltyModules})", String.Join(" -> ", circularReference.ReferenceStack), String.Join(", ", circularReference.GuiltyModules.Select(x => $"{x.Key} -> {x.Value}")));
 				}
 			}
 			return errors.Any();
@@ -1495,6 +1541,8 @@ namespace UnrealBuildTool
 			ExportJsonStringArray(Writer, "PublicWeakFrameworks", PublicWeakFrameworks);
 			ExportJsonStringArray(Writer, "PublicDelayLoadDLLs", PublicDelayLoadDLLs);
 			ExportJsonStringArray(Writer, "PublicDefinitions", PublicDefinitions);
+
+			ExportJsonStringArray(Writer, "AutoRTFMExternalMappingFiles", PublicAutoRTFMExternalMappingFiles.Select(x => x.FullName));
 
 			Writer.WriteArrayStart("CircularlyReferencedModules");
 			foreach (string ModuleName in Rules.CircularlyReferencedDependentModules)

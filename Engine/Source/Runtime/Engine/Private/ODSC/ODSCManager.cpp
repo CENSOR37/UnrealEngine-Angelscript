@@ -99,11 +99,11 @@ void FODSCManager::ResetCurrentPrimitiveSceneInfo()
 FODSCManager::FODSCManager()
 	: FTSTickerObjectBase(0.0f, FTSBackgroundableTicker::GetCoreTicker())
 {
-	FString Host;
-	const bool bODSCEnabled = FParse::Value(FCommandLine::Get(), TEXT("-odschost="), Host);
-
-	if (IsRunningCookOnTheFly() || bODSCEnabled)
+	if (IsODSCEnabled())
 	{
+		FString Host;
+		const bool bHostSet = FParse::Value(FCommandLine::Get(), TEXT("-odschost="), Host);
+
 		FCoreDelegates::OnEnginePreExit.AddRaw(this, &FODSCManager::OnEnginePreExit);
 		Thread = new FODSCThread(Host);
 		Thread->StartThread();
@@ -232,7 +232,7 @@ void FODSCManager::AddThreadedRequest(
 		if ((RecompileCommandType == ODSCRecompileCommand::Material || RecompileCommandType == ODSCRecompileCommand::Changed)
 			&& (CVarODSCRecompileMode.GetValueOnAnyThread() > 0))
 		{
-			Thread->ResetMaterialsODSCData(FeatureLevel);
+			Thread->ResetMaterialsODSCData(ShaderPlatform);
 
 			// Rendering commands got flushed by ResetMaterialsODSCData
 			MaterialNameToRecompile = FName(*RequestedMaterialName);	
@@ -268,6 +268,18 @@ void FODSCManager::AddThreadedShaderPipelineRequest(
 		Thread->AddShaderPipelineRequest(ShaderPlatform, FeatureLevel, QualityLevel, Material, ODSCManagerPrivate::CurrentPrimitiveSceneInfo, VertexFactoryName, PipelineName, ShaderTypeNames, PermutationId, RequestShaderIds);
 	}
 #endif
+}
+
+bool FODSCManager::IsODSCEnabled()
+{
+	FString Host;
+	const bool bODSCEnabled = FParse::Value(FCommandLine::Get(), TEXT("-odschost="), Host);
+
+	if (IsRunningCookOnTheFly() || bODSCEnabled)
+	{
+		return true;
+	}
+	return false;
 }
 
 void FODSCManager::RegisterMaterialInstance(const UMaterialInstance* MaterialInstance)
@@ -370,6 +382,13 @@ bool FODSCManager::ShouldForceRecompileInternal(const FMaterialShaderMap* Materi
 			Material->SetODSCMetaData((uint8)ODSCMetaData);
 		}
 		return ODSCMetaData == EODSCMetaDataType::IsDependentOnMaterialName;
+	}
+
+	// when running with cook on the fly there are full shader-maps built by the cooker already
+	// ODSC will only occur for this material if a shader is missing or changed
+	if (IsRunningCookOnTheFly())
+	{
+		return false;	
 	}
 
 	return true;

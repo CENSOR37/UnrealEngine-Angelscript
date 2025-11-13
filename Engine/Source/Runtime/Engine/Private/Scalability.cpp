@@ -12,6 +12,7 @@
 #include "Interfaces/IProjectManager.h"
 
 #if WITH_EDITOR
+#include "Editor.h"
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
 #endif
@@ -198,6 +199,7 @@ namespace Scalability
 static FQualityLevels GScalabilityBackupQualityLevels(false);
 static FQualityLevels GScalabilityQualityLevelsOverride(false);
 static bool GScalabilityUsingTemporaryQualityLevels = false;
+static bool bIsInitialized = false;
 
 // Select a the correct quality level for the given benchmark value and thresholds
 int32 ComputeOptionFromPerfIndex(const FString& GroupName, float CPUPerfIndex, float GPUPerfIndex)
@@ -429,7 +431,9 @@ static void SetGroupQualityLevel(const TCHAR* InGroupName, int32 InQualityLevel,
 					{
 						if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(*CVarName))
 						{
-							CVar->SetWithCurrentPriority(*CVarValue);
+							EConsoleVariableFlags MaxPriority = ECVF_SetByPreview;
+							EConsoleVariableFlags MinPriority = ECVF_SetByScalability;
+							CVar->ReplaceCurrentPriorityAndTag(*CVarValue, MaxPriority, MinPriority);
 						}
 					}
 				}
@@ -486,7 +490,7 @@ FQualityLevels GetDefaultQualityLevels()
 
 void ResetQualityLevelsToDefault()
 {
-	SetQualityLevels(GetDefaultQualityLevels(), false);
+	SetQualityLevels(GetDefaultQualityLevels());
 }
 #endif
 
@@ -610,15 +614,9 @@ void OnChangeLandscapeQuality(IConsoleVariable* Var)
 void InitScalabilitySystem()
 {
 	// needed only once
+	if (bIsInitialized)
 	{
-		static bool bInit = false;
-
-		if(bInit)
-		{
-			return;
-		}
-
-		bInit = true;
+		return;
 	}
 
 	CVarResolutionQuality.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&OnChangeResolutionQuality));
@@ -639,10 +637,11 @@ void InitScalabilitySystem()
 	bScalabilityShaderPlatformHasBeenChanged = false;
 #endif
 	// Set defaults
-	SetQualityLevels(FQualityLevels(), true);
+	SetQualityLevels(FQualityLevels());
 	GScalabilityBackupQualityLevels = FQualityLevels();
 	GScalabilityQualityLevelsOverride = FQualityLevels();
 	GScalabilityUsingTemporaryQualityLevels = false;
+	bIsInitialized = true;
 }
 
 /** Get the percentage scale for a given quality level */
@@ -891,11 +890,19 @@ template<typename T> void SetQualityLevelCVar(TAutoConsoleVariable<T>& CVarToEdi
 	{
 		CVarToEdit.AsVariable()->SetWithCurrentPriority(DesiredValue);
 	}
+#if WITH_EDITOR
+	else if (GEditor && GEditor->IsFeatureLevelPreviewActive())
+	{
+		EConsoleVariableFlags MaxPriority = ECVF_SetByPreview;
+		EConsoleVariableFlags MinPriority = ECVF_SetByScalability;
+		CVarToEdit.AsVariable()->ReplaceCurrentPriorityAndTag(DesiredValue, MaxPriority, MinPriority);
+	}
+#endif
 	else
 	{
 		T PreviousValue;
 		CVarToEdit.AsVariable()->GetValue(PreviousValue);
-		if (DesiredValue != PreviousValue)
+		if (DesiredValue != PreviousValue || !bIsInitialized)
 		{
 			CVarToEdit.AsVariable()->Set(DesiredValue, ECVF_SetByScalability);
 		}
@@ -919,10 +926,6 @@ void SetQualityLevels(const FQualityLevels& QualityLevels, bool bForce/* = false
 	ClampedLevels.SetShadingQuality(QualityLevels.ShadingQuality);
 	ClampedLevels.SetLandscapeQuality(QualityLevels.LandscapeQuality);
 
-#if WITH_EDITOR
-	bForce = bForce || bScalabilityShaderPlatformHasBeenChanged;
-#endif
-
 	if (GScalabilityUsingTemporaryQualityLevels && !bForce)
 	{
 		// When temporary scalability is active, non-temporary sets are
@@ -931,7 +934,7 @@ void SetQualityLevels(const FQualityLevels& QualityLevels, bool bForce/* = false
 	}
 
 	//Skip the broadcast and assignations if the levels were the same.
-	if (GetQualityLevels() != ClampedLevels || bForce)
+	if (GetQualityLevels() != ClampedLevels || bForce || !bIsInitialized)
 	{
 		SetQualityLevelCVar(CVarResolutionQuality, ClampedLevels.ResolutionQuality, GScalabilityQualityLevelsOverride.ResolutionQuality, bForce);
 		SetQualityLevelCVar(CVarViewDistanceQuality, ClampedLevels.ViewDistanceQuality, GScalabilityQualityLevelsOverride.ViewDistanceQuality, bForce);

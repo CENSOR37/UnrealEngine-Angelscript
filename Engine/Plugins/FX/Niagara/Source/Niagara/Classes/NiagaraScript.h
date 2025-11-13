@@ -18,7 +18,6 @@
 #include "NiagaraVersionedObject.h"
 #include "HAL/CriticalSection.h"
 #include "VectorVM.h"
-#include "NiagaraAssetTagDefinitions.h"
 
 #include "NiagaraScript.generated.h"
 
@@ -394,24 +393,6 @@ struct TStructOpsTypeTraits<FNiagaraVMExecutableByteCode> : public TStructOpsTyp
 	};
 };
 
-// Carrier for uncompressed, and optimmized bytecode returned from optimization task
-struct FNiagaraScriptAsyncOptimizeTaskState
-{
-	FNiagaraVMExecutableDataId CachedScriptVMId;
-	FNiagaraVMExecutableByteCode SourceByteCode;
-	FNiagaraVMExecutableByteCode OptimizedByteCode;
-
-	TArray<uint8, TInlineAllocator<32>> ExternalFunctionRegisterCounts;
-	
-	bool bShouldOptimizeByteCode = false;
-	bool bShouldFreeSourceByteCodeOnCooked = false;
-	bool bOptimizationComplete = false;
-		
-	NIAGARA_API void OptimizeByteCode();
-};
-using FNiagaraScriptAsyncOptimizeTaskStatePtr = TSharedPtr<FNiagaraScriptAsyncOptimizeTaskState, ESPMode::ThreadSafe>;
-
-
 /** Struct containing all of the data needed to run a Niagara VM executable script.*/
 USTRUCT()
 struct FNiagaraVMExecutableData
@@ -423,23 +404,6 @@ public:
 	/** Byte code to execute for this system. */
 	UPROPERTY()
 	FNiagaraVMExecutableByteCode ByteCode;
-
-	/** Optimized version of the byte code to execute for this system */
-	UPROPERTY(Transient)
-	FNiagaraVMExecutableByteCode OptimizedByteCode;
-	// Container for the optimization task that doesn't copy the task over when the executable data is copied
-	struct FOptimizationTask
-	{
-		FOptimizationTask() { }
-		FOptimizationTask(const FOptimizationTask&) { }
-		FOptimizationTask& operator=(const FOptimizationTask&) { return *this; }
-
-		// Optimization task if one is pending, that should be applied before execution
-		FNiagaraScriptAsyncOptimizeTaskStatePtr State;
-
-		// Lock used to apply the optimization results
-		FCriticalSection Lock;
-	} OptimizationTask;
 
 	/** Number of temp registers used by this script. */
 	UPROPERTY()
@@ -582,8 +546,6 @@ public:
 	UPROPERTY()
 	uint32 bNeedsGPUContextInit : 1;
 
-	NIAGARA_API void ApplyFinishedOptimization(const FNiagaraVMExecutableDataId& CachedScriptVMId, const FNiagaraScriptAsyncOptimizeTaskStatePtr& Result);
-
 	NIAGARA_API void SerializeData(FArchive& Ar, bool bDDCData);
 	
 	NIAGARA_API bool IsValid() const;
@@ -676,8 +638,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = Script)
 	FText Category;
 
-	UPROPERTY(EditAnywhere, Category = "Asset Options")
-	TArray<FNiagaraAssetTagDefinitionReference> AssetTagDefinitionReferences;
+	/** If this script is displayed inline in the overview (dynamic input in the overview node for example), use this display name.
+	 *  Should be short and concise. */
+	UPROPERTY(EditAnywhere, Category = Script)
+	FText InlineOverviewDisplayName;
 
 	/** If true, this script will be added to a 'Suggested' category at the top of menus during searches */
 	UPROPERTY(AssetRegistrySearchable, EditAnywhere, Category = Script)
@@ -892,6 +856,9 @@ private:
 	FGuid UsageId;
 
 #if WITH_EDITORONLY_DATA
+	UPROPERTY(EditAnywhere, Category="Preview", AssetRegistrySearchable, meta = (AllowedClasses="/Script/MediaAssets.FileMediaSource"))
+	FSoftObjectPath PreviewMoviePath;
+	
 	/** The exposed version is the version that is used by default when a user adds this script somewhere. It is basically the published version and allows a script maintainer to create and test newer versions that are not used by normal users. */
 	UPROPERTY()
 	FGuid ExposedVersion;
@@ -1010,7 +977,7 @@ public:
 	const FNiagaraVMExecutableDataId& GetComputedVMCompilationId() const
 	{
 #if WITH_EDITORONLY_DATA
-		if (!IsCooked)
+		if (!IsScriptCooked())
 		{
 			return GetLastGeneratedVMId();
 		}
@@ -1311,9 +1278,9 @@ public:
 	void RaiseOnGPUCompilationComplete();
 
 
-	FORCEINLINE FNiagaraVMExecutableData& GetVMExecutableData() { return CachedScriptVM; }
-	FORCEINLINE const FNiagaraVMExecutableData& GetVMExecutableData() const { return CachedScriptVM; }
-	FORCEINLINE const FNiagaraVMExecutableDataId& GetVMExecutableDataCompilationId() const { return CachedScriptVMId; }
+	inline FNiagaraVMExecutableData& GetVMExecutableData() { return CachedScriptVM; }
+	inline const FNiagaraVMExecutableData& GetVMExecutableData() const { return CachedScriptVM; }
+	inline const FNiagaraVMExecutableDataId& GetVMExecutableDataCompilationId() const { return CachedScriptVMId; }
 
 	TConstArrayView<FNiagaraDataInterfaceGPUParamInfo> GetDataInterfaceGPUParamInfos() const { return CachedScriptVM.ShaderScriptParametersMetadata.DataInterfaceParamInfo; }
 
@@ -1348,11 +1315,11 @@ public:
 
 	bool IsScriptCooked() const
 	{
-#if WITH_EDITORONLY_DATA
+	#if WITH_EDITORONLY_DATA
 		return IsCooked;
-#else
+	#else
 		return true;
-#endif
+	#endif
 	}
 
 private:
@@ -1365,16 +1332,9 @@ private:
 	/** Return the expected SimTarget for this script. Only returns a valid target if there is valid data to run with. */
 	TOptional<ENiagaraSimTarget> GetSimTarget() const;
 
-	bool ShouldDecompressByteCode() const;
-	bool ShouldOptimizeByteCode() const;
-	bool ShouldFreeUnoptimizedByteCode() const;
-
 	void ProcessCompilationErrors(bool bCompileSucceeded, TConstArrayView<FShaderCompilerError> CompilationErrors, TArray<FString>& ProcessedErrors);
 
 public:
-	/** Kicks off an async job to convert the ByteCode into an optimized version for the platform we are running on. */
-	FGraphEventRef HandleByteCodeOptimization(bool bShouldForceNow = false);
-
 	static int32 NIAGARA_API LogCompileStaticVars;
 
 private:

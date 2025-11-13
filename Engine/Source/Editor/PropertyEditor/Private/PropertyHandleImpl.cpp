@@ -594,15 +594,18 @@ FPropertyAccess::Result FPropertyValueImpl::ImportText( const TArray<FObjectBase
             				const UE::FPropertyValueInContainer ArchetypeValue = UE::TryResolvePropertyPath(PathName, Archetype);
             				const UE::FPropertyValueInContainer CurrObjValue = UE::TryResolvePropertyPath(PathName, CurObject);
 			            
-            				if (ArchetypeValue && CurrObjValue)
-            				{
-            					bool bWasSet = UE::FInitializedPropertyValueState(ArchetypeValue.Struct, ArchetypeValue.Container).IsSet(ArchetypeValue.Property, ArchetypeValue.ArrayIndex);
-            				 	UE::FInitializedPropertyValueState(CurrObjValue.Struct, CurrObjValue.Container).SetTo(bWasSet, CurrObjValue.Property, CurrObjValue.ArrayIndex);
-            				}
-            				else if (CurrObjValue)
-            				{
-            					UE::FInitializedPropertyValueState(CurrObjValue.Struct, CurrObjValue.Container).Clear(CurrObjValue.Property, CurrObjValue.ArrayIndex);
-            				}
+							if (CurrObjValue && !CurrObjValue.IsDynamicContainerElement()) // initilization state tracking for container elements is not supported
+							{
+								if (ArchetypeValue && !ArchetypeValue.IsDynamicContainerElement()) // initilization state tracking for container elements is not supported
+								{
+									bool bWasSet = UE::FInitializedPropertyValueState(ArchetypeValue.Struct, ArchetypeValue.Container).IsSet(ArchetypeValue.Property, ArchetypeValue.ArrayIndex);
+									UE::FInitializedPropertyValueState(CurrObjValue.Struct, CurrObjValue.Container).SetTo(bWasSet, CurrObjValue.Property, CurrObjValue.ArrayIndex);
+								}
+								else
+								{
+									UE::FInitializedPropertyValueState(CurrObjValue.Struct, CurrObjValue.Container).Clear(CurrObjValue.Property, CurrObjValue.ArrayIndex);
+								}
+							}
             			}
             		}
             	};
@@ -795,6 +798,54 @@ void FPropertyValueImpl::SetOnPropertyResetToDefault(const FSimpleDelegate& InOn
 	if (PropertyNode.IsValid())
 	{
 		PropertyNode.Pin()->OnPropertyResetToDefault().Add(InOnPropertyResetToDefault);
+	}
+}
+
+void FPropertyValueImpl::SetOnCanItemChange(const FCanPropertyItemChange& InDelegate)
+{
+	if (PropertyNode.IsValid())
+	{
+		PropertyNode.Pin()->OnCanItemChangeEvent() = InDelegate;
+	}
+}
+
+bool FPropertyValueImpl::CanItemChange(EPropertyChangeType::Type Type, int32 Index)
+{
+	if (const TSharedPtr<FPropertyNode> Node = PropertyNode.Pin())
+	{
+		const FCanPropertyItemChange& Event = Node->OnCanItemChangeEvent();
+		if (Event.IsBound())
+		{
+			FCanPropertyItemChangeRetType Result = Event.Execute(Type, Index);
+			if (Result.HasError())
+			{
+				const FPropertyChangeBlocked& ErrorEvent = Node->OnChangeBlockedEvent();
+				ErrorEvent.Broadcast(Node->GetProperty(), Result.GetError());
+				return false;
+			}
+
+			return Result.GetValue();
+		}
+	}
+
+	return true;
+}
+
+FDelegateHandle FPropertyValueImpl::SetOnChangeBlocked(const FPropertyChangeBlocked::FDelegate& InDelegate)
+{
+	if (PropertyNode.IsValid())
+	{
+		return PropertyNode.Pin()->OnChangeBlockedEvent().Add(InDelegate);
+	}
+
+	return { };
+}
+
+void FPropertyValueImpl::UnregisterOnChangeBlocked(FDelegateHandle Handle)
+{
+	if (PropertyNode.IsValid())
+	{
+		PropertyNode.Pin()->OnChangeBlockedEvent().Remove(Handle);
 	}
 }
 
@@ -2336,7 +2387,7 @@ void FPropertyValueImpl::DuplicateChild( TSharedPtr<FPropertyNode> ChildNodeToDu
 		}
 		
 		FScriptArrayHelper ArrayHelper(ArrayProperty, Addr);
-		FPropertyNode::DuplicateArrayEntry(NodeProperty, ArrayHelper, Index);
+		FPropertyNode::DuplicateArrayEntry(Obj, NodeProperty, ArrayHelper, Index);
 		
 		FPropertyChangedEvent ChangeEvent(ParentNode->GetProperty(), EPropertyChangeType::Duplicate, MakeArrayView(TopLevelObjects));
 		ChangeEvent.SetArrayIndexPerObject(ArrayIndicesPerObject);
@@ -4435,6 +4486,14 @@ FPropertyAccess::Result FPropertyHandleObject::SetValueFromFormattedString(const
 			{
 				QualifiedClass = QualifiedObject->GetClass();
 			}
+			
+			// Only instance new objects if required/directed
+			if ((Flags & EPropertyValueSetFlags::InstanceObjects) != 0
+				&& !NodeProperty->HasAnyPropertyFlags(CPF_InstancedReference)
+				&& !PropertyNodePin->HasNodeFlags(EPropertyNodeFlags::EditInlineNew))
+			{
+				Flags &= ~EPropertyValueSetFlags::InstanceObjects;
+			}
 
 			const FString& AllowedClassesString = NodeProperty->GetMetaData("AllowedClasses");
 			TArray<FString> AllowedClassNames;
@@ -5351,9 +5410,12 @@ FPropertyHandleItemAddResult FPropertyHandleArray::AddItem()
 	int32 Index = INDEX_NONE;
 	if( IsEditable() )
 	{
-		Implementation->AddChild();
-		Result = FPropertyAccess::Success;
-		return FPropertyHandleItemAddResult(Index, Result);
+		if (Implementation->CanItemChange(EPropertyChangeType::ArrayAdd, Index))
+		{
+			Index = Implementation->AddChild();
+			Result = FPropertyAccess::Success;
+			return FPropertyHandleItemAddResult(Index, Result);
+		}
 	}
 	return FPropertyHandleItemAddResult();
 }
@@ -5363,8 +5425,11 @@ FPropertyAccess::Result FPropertyHandleArray::EmptyArray()
 	FPropertyAccess::Result Result = FPropertyAccess::Fail;
 	if( IsEditable() )
 	{
-		Implementation->ClearChildren();
-		Result = FPropertyAccess::Success;
+		if (Implementation->CanItemChange(EPropertyChangeType::ArrayClear, INDEX_NONE))
+		{
+			Implementation->ClearChildren();
+			Result = FPropertyAccess::Success;
+		}
 	}
 
 	return Result;
@@ -5375,8 +5440,11 @@ FPropertyAccess::Result FPropertyHandleArray::Insert( int32 Index )
 	FPropertyAccess::Result Result = FPropertyAccess::Fail;
 	if( IsEditable() && Index < Implementation->GetNumChildren()  )
 	{
-		Implementation->InsertChild( Index );
-		Result = FPropertyAccess::Success;
+		if (Implementation->CanItemChange(EPropertyChangeType::ArrayAdd, Index))
+		{
+			Implementation->InsertChild( Index );
+			Result = FPropertyAccess::Success;
+		}
 	}
 
 	return Result;
@@ -5387,8 +5455,11 @@ FPropertyAccess::Result FPropertyHandleArray::DuplicateItem( int32 Index )
 	FPropertyAccess::Result Result = FPropertyAccess::Fail;
 	if( IsEditable() && Index < Implementation->GetNumChildren() )
 	{
-		Implementation->DuplicateChild( Index );
-		Result = FPropertyAccess::Success;
+		if (Implementation->CanItemChange(EPropertyChangeType::Duplicate, Index))
+		{
+			Implementation->DuplicateChild( Index );
+			Result = FPropertyAccess::Success;
+		}
 	}
 
 	return Result;
@@ -5399,8 +5470,11 @@ FPropertyAccess::Result FPropertyHandleArray::DeleteItem( int32 Index )
 	FPropertyAccess::Result Result = FPropertyAccess::Fail;
 	if( IsEditable() && Index < Implementation->GetNumChildren() )
 	{
-		Implementation->DeleteChild( Index );
-		Result = FPropertyAccess::Success;
+		if (Implementation->CanItemChange(EPropertyChangeType::ArrayRemove, Index))
+		{
+			Implementation->DeleteChild( Index );
+			Result = FPropertyAccess::Success;
+		}
 	}
 
 	return Result;
@@ -5411,8 +5485,12 @@ FPropertyAccess::Result FPropertyHandleArray::SwapItems(int32 FirstIndex, int32 
 	FPropertyAccess::Result Result = FPropertyAccess::Fail;
 	if (IsEditable() && FirstIndex >= 0 && SecondIndex >= 0 && FirstIndex < Implementation->GetNumChildren() && SecondIndex < Implementation->GetNumChildren())
 	{
-		Implementation->SwapChildren(FirstIndex, SecondIndex);
-		Result = FPropertyAccess::Success;
+		if (Implementation->CanItemChange(EPropertyChangeType::ArrayMove, FirstIndex) &&
+			Implementation->CanItemChange(EPropertyChangeType::ArrayMove, SecondIndex))
+		{
+			Implementation->SwapChildren(FirstIndex, SecondIndex);
+			Result = FPropertyAccess::Success;
+		}
 	}
 
 	return Result;
@@ -5432,6 +5510,21 @@ FDelegateHandle FPropertyHandleArray::SetOnNumElementsChanged( const FSimpleDele
 void FPropertyHandleArray::UnregisterOnNumElementsChanged(FDelegateHandle Handle)
 {
 	Implementation->UnregisterOnRebuildChildren(Handle);
+}
+
+void FPropertyHandleArray::SetOnCanItemChange(const FCanPropertyItemChange& InDelegate)
+{
+	Implementation->SetOnCanItemChange(InDelegate);
+}
+
+FDelegateHandle FPropertyHandleArray::SetOnChangeBlocked(const FPropertyChangeBlocked::FDelegate& InDelegate)
+{
+	return Implementation->SetOnChangeBlocked(InDelegate);
+}
+
+void FPropertyHandleArray::UnregisterOnChangeBlocked(FDelegateHandle Handle)
+{
+	return Implementation->UnregisterOnChangeBlocked(Handle);
 }
 
 TSharedPtr<IPropertyHandleArray> FPropertyHandleArray::AsArray()
@@ -5869,8 +5962,9 @@ FPropertyAccess::Result FPropertyHandleText::ImportFormattedTextString(const FSt
 				if (TextProperty && NewTextValue.IsInitializedFromString())
 				{
 					UPackage* OuterPackage = OuterPackages.IsValidIndex(ObjectIndex) ? OuterPackages[ObjectIndex] : nullptr;
+					UObject* Object = ObjectToModify.Object;
 
-					auto DeterministicTextKeyGenerator = [PropertyPath, OuterPackage, TextProperty]()
+					auto DeterministicTextKeyGenerator = [PropertyPath, OuterPackage, Object, TextProperty]()
 					{
 						auto GetNameKeyHash = [](const FName Name)
 						{
@@ -5888,8 +5982,9 @@ FPropertyAccess::Result FPropertyHandleText::ImportFormattedTextString(const FSt
 							return TextKeyUtil::HashString(Builder.ToString(), Builder.Len());
 						};
 
-						// Build a (hopefully) unique and deterministic key from a combination of the outer package and text property info
-						FGuid KeyGuid(GetObjectKeyHash(OuterPackage), TextKeyUtil::HashString(PropertyPath), GetNameKeyHash(TextProperty->GetOwnerStruct()->GetFName()), GetNameKeyHash(TextProperty->GetFName()));
+						// Build a unique and deterministic key from a combination of the outer package, object and text property info.
+						// We can use both the Object or Outerpackage because in some cases (like for structs), we might not have an object but, if we do, we need to use that to create a unique key.
+						FGuid KeyGuid(GetObjectKeyHash(Object != nullptr ? Object : OuterPackage), TextKeyUtil::HashString(PropertyPath), GetNameKeyHash(TextProperty->GetOwnerStruct()->GetFName()), GetNameKeyHash(TextProperty->GetFName()));
 #if USE_STABLE_LOCALIZATION_KEYS
 						if (OuterPackage)
 						{
@@ -6172,7 +6267,11 @@ FPropertyAccess::Result FPropertyHandleSet::SetValueFromFormattedString(const FS
 			}
 			const TSharedRef<IPropertyHandle> Property = GetElement( NumElements - 1 );
 			ensure(!Property->AsStruct());
-			if ( Property->IsValidHandle() && Property->SetValueFromFormattedString(Value, Flags) == FPropertyAccess::Fail)
+			
+			// Trim ""
+			FString FormattedString = Value.TrimQuotes();
+			
+			if ( Property->IsValidHandle() && Property->SetValueFromFormattedString(FormattedString, Flags) == FPropertyAccess::Fail)
 			{
 				Result = FPropertyAccess::Fail;
 			}

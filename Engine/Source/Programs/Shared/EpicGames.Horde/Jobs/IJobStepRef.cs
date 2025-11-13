@@ -68,14 +68,19 @@ namespace HordeServer.Jobs
 		public JobStepOutcome? Outcome { get; }
 
 		/// <summary>
-		/// Whether this step should update issues
+		/// Metadata for the step
 		/// </summary>
-		public bool UpdateIssues { get; }
+		public IReadOnlyList<string>? Metadata { get; }
 
 		/// <summary>
 		/// Issues ids affecting this job step
 		/// </summary>
 		public IReadOnlyList<int>? IssueIds { get; }
+
+		/// <summary>
+		/// Whether this step should update issues
+		/// </summary>
+		public bool UpdateIssues { get; }
 
 		/// <summary>
 		/// The last change that succeeded. Note that this is only set when the ref is updated; it is not necessarily consistent with steps run later.
@@ -96,6 +101,11 @@ namespace HordeServer.Jobs
 		/// Time taken for this batch to initialize
 		/// </summary>
 		public float BatchInitTime { get; }
+
+		/// <summary>
+		/// Time at which the job started
+		/// </summary>
+		public DateTime JobStartTimeUtc { get; }
 
 		/// <summary>
 		/// Time at which the step started.

@@ -12,6 +12,8 @@
 #include "Kismet/GameplayStatics.h"
 #include "Services/CameraParameterSetterService.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(GameplayCameraParameterSetterComponent)
+
 UGameplayCameraParameterSetterComponent::UGameplayCameraParameterSetterComponent(const FObjectInitializer& ObjInit)
 	: Super(ObjInit)
 {
@@ -94,7 +96,7 @@ void UGameplayCameraParameterSetterComponent::StartParameterSetters()
 	}
 
 	const UCameraRigAsset* CameraRig = CameraRigReference.GetCameraRig();
-	const FInstancedPropertyBag& ParameterValues = CameraRigReference.GetParameters();
+	const FInstancedOverridablePropertyBag& ParameterValues = CameraRigReference.GetParameters();
 	const uint8* ParameterValuesPtr = ParameterValues.GetValue().GetMemory();
 
 	for (const FCameraObjectInterfaceParameterDefinition& ParameterDefinition : CameraRig->GetParameterDefinitions())
@@ -104,7 +106,7 @@ void UGameplayCameraParameterSetterComponent::StartParameterSetters()
 			continue;
 		}
 
-		if (!CameraRigReference.IsParameterOverridden(ParameterDefinition.ParameterGuid))
+		if (!ParameterValues.IsPropertyOverriden(ParameterDefinition.ParameterGuid))
 		{
 			continue;
 		}

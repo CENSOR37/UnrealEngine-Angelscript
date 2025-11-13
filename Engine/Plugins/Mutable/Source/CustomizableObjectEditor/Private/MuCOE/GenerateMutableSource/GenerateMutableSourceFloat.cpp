@@ -10,8 +10,10 @@
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceImage.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceMacro.h"
+#include "MuCOE/GenerateMutableSource/GenerateMutableSourceMaterial.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceTable.h"
 #include "MuCOE/GraphTraversal.h"
+#include "MuCOE/Nodes/CONodeMaterialBreak.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeCurve.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeEnumParameter.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeFloatConstant.h"
@@ -28,11 +30,12 @@
 #include "MuT/NodeScalarTable.h"
 #include "MuT/NodeScalarVariation.h"
 #include "MuT/NodeScalarArithmeticOperation.h"
+#include "MuT/NodeScalarMaterialBreak.h"
 
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
 
 
-mu::Ptr<mu::NodeScalar> GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMutableGraphGenerationContext& GenerationContext)
+UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalar> GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMutableGraphGenerationContext& GenerationContext)
 {
 	check(Pin)
 	RETURN_ON_CYCLE(*Pin, GenerationContext)
@@ -43,10 +46,11 @@ mu::Ptr<mu::NodeScalar> GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMuta
 
 	UCustomizableObjectNode* Node = CastChecked<UCustomizableObjectNode>(Pin->GetOwningNode());
 
+	//TODO(Max) UE-314814: if this node generation come from a break material node, ignore the cache otherwise we won't be able to add new parameters.
 	const FGeneratedKey Key(reinterpret_cast<void*>(&GenerateMutableSourceFloat), *Pin, *Node, GenerationContext);
 	if (const FGeneratedData* Generated = GenerationContext.Generated.Find(Key))
 	{
-		return static_cast<mu::NodeScalar*>(Generated->Node.get());
+		return static_cast<UE::Mutable::Private::NodeScalar*>(Generated->Node.get());
 	}
 
 	if (Node->IsNodeOutDatedAndNeedsRefresh())
@@ -58,11 +62,11 @@ mu::Ptr<mu::NodeScalar> GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMuta
 	// Most nodes need to be added to the cache but there are some that don't. For exampel, MacroInstanceNodes
 	bool bCacheNode = true;
 
-	mu::Ptr<mu::NodeScalar> Result;
+	UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalar> Result;
 	
 	if (const UCustomizableObjectNodeFloatConstant* FloatConstantNode = Cast<UCustomizableObjectNodeFloatConstant>(Node))
 	{
-		mu::Ptr<mu::NodeScalarConstant> ScalarNode = new mu::NodeScalarConstant();
+		UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalarConstant> ScalarNode = new UE::Mutable::Private::NodeScalarConstant();
 		Result = ScalarNode;
 
 		ScalarNode->Value = FloatConstantNode->Value;
@@ -70,7 +74,7 @@ mu::Ptr<mu::NodeScalar> GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMuta
 
 	else if (const UCustomizableObjectNodeFloatParameter* FloatParameterNode = Cast<UCustomizableObjectNodeFloatParameter>(Node))
 	{
-		mu::Ptr<mu::NodeScalarParameter> ScalarNode = new mu::NodeScalarParameter();
+		UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalarParameter> ScalarNode = new UE::Mutable::Private::NodeScalarParameter();
 		Result = ScalarNode;
 
 		ScalarNode->Name = FloatParameterNode->GetParameterName(&GenerationContext.MacroNodesStack);
@@ -84,7 +88,7 @@ mu::Ptr<mu::NodeScalar> GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMuta
 
 	else if (const UCustomizableObjectNodeEnumParameter* EnumParamNode = Cast<UCustomizableObjectNodeEnumParameter>(Node))
 	{
-		mu::Ptr<mu::NodeScalarEnumParameter> EnumParameterNode = new mu::NodeScalarEnumParameter;
+		UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalarEnumParameter> EnumParameterNode = new UE::Mutable::Private::NodeScalarEnumParameter;
 
 		const int32 NumSelectors = EnumParamNode->Values.Num();
 
@@ -116,7 +120,7 @@ mu::Ptr<mu::NodeScalar> GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMuta
 	else if (const UCustomizableObjectNodeFloatSwitch* TypedNodeFloatSwitch = Cast<UCustomizableObjectNodeFloatSwitch>(Node))
 	{
 		// Using a lambda so control flow is easier to manage.
-		Result = [&]() -> mu::Ptr<mu::NodeScalar>
+		Result = [&]() -> UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalar>
 		{
 			const UEdGraphPin* SwitchParameter = TypedNodeFloatSwitch->SwitchParameter();
 
@@ -133,7 +137,7 @@ mu::Ptr<mu::NodeScalar> GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMuta
 			}
 
 			const UEdGraphPin* EnumPin = FollowInputPin(*SwitchParameter);
-			mu::Ptr<mu::NodeScalar> SwitchParam = GenerateMutableSourceFloat(EnumPin, GenerationContext);
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalar> SwitchParam = GenerateMutableSourceFloat(EnumPin, GenerationContext);
 
 			// Switch Param not generated
 			if (!SwitchParam)
@@ -148,7 +152,7 @@ mu::Ptr<mu::NodeScalar> GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMuta
 				return nullptr;
 			}
 
-			if (SwitchParam->GetType() != mu::NodeScalarEnumParameter::GetStaticType())
+			if (SwitchParam->GetType() != UE::Mutable::Private::NodeScalarEnumParameter::GetStaticType())
 			{
 				const FText Message = LOCTEXT("WrongSwitchParamType", "Switch parameter of incorrect type.");
 				GenerationContext.Log(Message, Node);
@@ -158,14 +162,14 @@ mu::Ptr<mu::NodeScalar> GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMuta
 
 			const int32 NumSwitchOptions = TypedNodeFloatSwitch->GetNumElements();
 
-			mu::NodeScalarEnumParameter* EnumParameter = static_cast<mu::NodeScalarEnumParameter*>(SwitchParam.get());
+			UE::Mutable::Private::NodeScalarEnumParameter* EnumParameter = static_cast<UE::Mutable::Private::NodeScalarEnumParameter*>(SwitchParam.get());
 			if (NumSwitchOptions != EnumParameter->Options.Num())
 			{
 				const FText Message = LOCTEXT("MismatchedSwitch", "Switch enum and switch node have different number of options. Please refresh the switch node to make sure the outcomes are labeled properly.");
 				GenerationContext.Log(Message, Node);
 			}
 
-			mu::Ptr<mu::NodeScalarSwitch> SwitchNode = new mu::NodeScalarSwitch;
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalarSwitch> SwitchNode = new UE::Mutable::Private::NodeScalarSwitch;
 			SwitchNode->Parameter = SwitchParam;
 			SwitchNode->Options.SetNum(NumSwitchOptions);
 
@@ -186,7 +190,7 @@ mu::Ptr<mu::NodeScalar> GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMuta
 
 	else if (const UCustomizableObjectNodeCurve* TypedNodeCurve = Cast<UCustomizableObjectNodeCurve>(Node))
 	{
-		mu::Ptr<mu::NodeScalarCurve> CurveNode = new mu::NodeScalarCurve();
+		UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalarCurve> CurveNode = new UE::Mutable::Private::NodeScalarCurve();
 		Result = CurveNode;
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeCurve->InputPin()))
@@ -233,12 +237,12 @@ mu::Ptr<mu::NodeScalar> GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMuta
 
 	else if (const UCustomizableObjectNodeFloatVariation* TypedNodeFloatVar = Cast<const UCustomizableObjectNodeFloatVariation>(Node))
 	{
-		mu::Ptr<mu::NodeScalarVariation> FloatNode = new mu::NodeScalarVariation();
+		UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalarVariation> FloatNode = new UE::Mutable::Private::NodeScalarVariation();
 		Result = FloatNode;
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeFloatVar->DefaultPin()))
 		{
-			mu::Ptr<mu::NodeScalar> ChildNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalar> ChildNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
 			if (ChildNode)
 			{
 				FloatNode->DefaultScalar = ChildNode;
@@ -260,7 +264,7 @@ mu::Ptr<mu::NodeScalar> GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMuta
 
 			if (const UEdGraphPin* ConnectedPin = FollowInputPin(*VariationPin))
 			{
-				mu::Ptr<mu::NodeScalar> ChildNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
+				UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalar> ChildNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
 				FloatNode->Variations[VariationIndex].Scalar = ChildNode;
 			}
 		}
@@ -268,37 +272,37 @@ mu::Ptr<mu::NodeScalar> GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMuta
 
 	else if (const UCustomizableObjectNodeFloatArithmeticOp* TypedNodeFloatArith = Cast<UCustomizableObjectNodeFloatArithmeticOp>(Node))
 	{
-		mu::Ptr<mu::NodeScalarArithmeticOperation> OpNode = new mu::NodeScalarArithmeticOperation();
+		UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalarArithmeticOperation> OpNode = new UE::Mutable::Private::NodeScalarArithmeticOperation();
 		Result = OpNode;
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeFloatArith->XPin()))
 		{
-			mu::Ptr<mu::NodeScalar> XNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalar> XNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
 			OpNode->A = XNode;
 		}
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeFloatArith->YPin()))
 		{
-			mu::Ptr<mu::NodeScalar> YNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalar> YNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
 			OpNode->B = YNode;
 		}
 
 		switch (TypedNodeFloatArith->Operation)
 		{
 		case EFloatArithmeticOperation::E_Add:
-			OpNode->Operation = mu::NodeScalarArithmeticOperation::EOperation::AO_ADD;
+			OpNode->Operation = UE::Mutable::Private::NodeScalarArithmeticOperation::EOperation::AO_ADD;
 			break;
 
 		case EFloatArithmeticOperation::E_Sub:
-			OpNode->Operation = mu::NodeScalarArithmeticOperation::EOperation::AO_SUBTRACT;
+			OpNode->Operation = UE::Mutable::Private::NodeScalarArithmeticOperation::EOperation::AO_SUBTRACT;
 			break;
 
 		case EFloatArithmeticOperation::E_Mul:
-			OpNode->Operation = mu::NodeScalarArithmeticOperation::EOperation::AO_MULTIPLY;
+			OpNode->Operation = UE::Mutable::Private::NodeScalarArithmeticOperation::EOperation::AO_MULTIPLY;
 			break;
 
 		case EFloatArithmeticOperation::E_Div:
-			OpNode->Operation = mu::NodeScalarArithmeticOperation::EOperation::AO_DIVIDE;
+			OpNode->Operation = UE::Mutable::Private::NodeScalarArithmeticOperation::EOperation::AO_DIVIDE;
 			break;
 
 		default:
@@ -309,12 +313,12 @@ mu::Ptr<mu::NodeScalar> GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMuta
 	else if (const UCustomizableObjectNodeTable* TypedNodeTable = Cast<UCustomizableObjectNodeTable>(Node))
 	{
 		//This node will add a default value in case of error
-		mu::Ptr<mu::NodeScalarConstant> ConstantValue = new mu::NodeScalarConstant();
+		UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalarConstant> ConstantValue = new UE::Mutable::Private::NodeScalarConstant();
 		ConstantValue->Value = 1.0f;
 
 		Result = ConstantValue;
 
-		if (Pin->PinType.PinCategory == Schema->PC_MaterialAsset)
+		if (Pin->PinType.PinCategory == Schema->PC_Material)
 		{
 			// Material pins have to skip the cache of nodes or they will return always the same column node
 			bCacheNode = false;
@@ -339,25 +343,17 @@ mu::Ptr<mu::NodeScalar> GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMuta
 			if (bSuccess)
 			{
 				// Generating a new data table if not exists
-				mu::Ptr<mu::FTable> Table;
+				UE::Mutable::Private::Ptr<UE::Mutable::Private::FTable> Table;
 				Table = GenerateMutableSourceTable(DataTable, TypedNodeTable, GenerationContext);
 
 				if (Table)
 				{
-					mu::Ptr<mu::NodeScalarTable> ScalarTableNode = new mu::NodeScalarTable();
-
-					if (Pin->PinType.PinCategory == Schema->PC_MaterialAsset)
-					{
-						// Materials use the parameter id as column names
-						ColumnName = GenerationContext.CurrentMaterialTableParameterId;
-					}
+					UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalarTable> ScalarTableNode = new UE::Mutable::Private::NodeScalarTable();
 
 					// Generating a new Float column if not exists
 					if (Table->FindColumn(ColumnName) == INDEX_NONE)
 					{
-						int32 Dummy = -1; // TODO MTBL-1512
-						bool Dummy2 = false;
-						bSuccess = GenerateTableColumn(TypedNodeTable, Pin, Table, ColumnName, Property, FMutableSourceMeshData(), Dummy, Dummy, GenerationContext.CurrentLOD, Dummy, Dummy2, GenerationContext);
+						bSuccess = GenerateTableColumn(TypedNodeTable, Pin, Table, ColumnName, Property, FMutableSourceMeshData(), GenerationContext);
 
 						if (!bSuccess)
 						{
@@ -393,13 +389,49 @@ mu::Ptr<mu::NodeScalar> GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMuta
 	else if (const UCustomizableObjectNodeMacroInstance* TypedNodeMacro = Cast<UCustomizableObjectNodeMacroInstance>(Node))
 	{
 		bCacheNode = false;
-		Result = GenerateMutableSourceMacro<mu::NodeScalar>(*Pin, GenerationContext, GenerateMutableSourceFloat);
+		Result = GenerateMutableSourceMacro<UE::Mutable::Private::NodeScalar>(*Pin, GenerationContext, GenerateMutableSourceFloat);
 	}
 
 	else if (const UCustomizableObjectNodeTunnel* TypedNodeTunnel = Cast<UCustomizableObjectNodeTunnel>(Node))
 	{
 		bCacheNode = false;
-		Result = GenerateMutableSourceMacro<mu::NodeScalar>(*Pin, GenerationContext, GenerateMutableSourceFloat);
+		Result = GenerateMutableSourceMacro<UE::Mutable::Private::NodeScalar>(*Pin, GenerationContext, GenerateMutableSourceFloat);
+	}
+
+	else if (const UCONodeMaterialBreak* TypedNodeMaterialBreak = Cast<UCONodeMaterialBreak>(Node))
+	{
+		Result = new UE::Mutable::Private::NodeScalarConstant();
+		check(TypedNodeMaterialBreak->MaterialPinRef.Get());
+
+		if (const UEdGraphPin* LinkedMaterial = FollowInputPin(*TypedNodeMaterialBreak->MaterialPinRef.Get()))
+		{
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalarMaterialBreak> MaterialBreak = new UE::Mutable::Private::NodeScalarMaterialBreak();
+
+			FName ParameterName = TypedNodeMaterialBreak->GetPinParameterName(*Pin);
+			check(!ParameterName.IsNone());
+
+			// Set the name of the parameter that represents the pin
+			MaterialBreak->ParameterName = ParameterName;
+
+			// Generate the material that is going to be broken into parameters
+			GenerationContext.CurrentMaterialBreakParameter = FMutableGraphGenerationContext::FMaterialBreakParameter{ ParameterName, EMaterialParameterType::Scalar };
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMaterial> LinkedNode = GenerateMutableSourceMaterial(LinkedMaterial, GenerationContext);
+			MaterialBreak->MaterialSource = LinkedNode;
+			GenerationContext.CurrentMaterialBreakParameter = FMutableGraphGenerationContext::FMaterialBreakParameter{ };
+
+			if (LinkedNode)
+			{
+				Result = MaterialBreak;
+			}
+			else
+			{
+				GenerationContext.Log(LOCTEXT("MaterialBreakNodeError", "Something went wrong generation the Material Node linked to the Material Break Node."), Node);
+			}
+		}
+		else
+		{
+			GenerationContext.Log(LOCTEXT("MaterialBreakPinError", "Material Break Nodes must be linked to an input Material Node."), Node);
+		}
 	}
 
 	else

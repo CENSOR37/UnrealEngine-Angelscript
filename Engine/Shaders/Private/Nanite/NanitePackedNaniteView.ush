@@ -22,7 +22,7 @@ struct FPackedNaniteView
 	float4		ViewSizeAndInvSize;
 	float4		ClipSpaceScaleOffset;
 	float4      MaterialCacheUnwrapMinAndInvSize;
-	float4      MaterialCachePageAdvanceAndInvCount;
+	float4      MaterialCachePageOffsetAndInvSize;
 	float3		PreViewTranslationHigh;
 	float		ViewOriginHighX;
 	float3		PrevPreViewTranslationHigh;
@@ -50,10 +50,12 @@ struct FPackedNaniteView
 	int4		HZBTestViewRect;
 
 	uint4		FirstPersonTransformRowsExceptRow2Z; // Packed into half floats
+	float3		PrevPreViewTranslationHZBHigh;
 	uint		FirstPersonTransformRow2Z;
+	float3		PrevPreViewTranslationHZBLow;
+	uint		PrevFirstPersonTransformRow2Z;
+	uint4		PrevFirstPersonTransformRowsExceptRow2Z; // Packed into half floats
+	float2		DynamicDepthCullRange;
 	uint		LightingChannelMask;
 	int			SceneRendererPrimaryViewId;
-	uint		Padding1;
-	float2		DynamicDepthCullRange;
-	uint2		Padding2;
 };

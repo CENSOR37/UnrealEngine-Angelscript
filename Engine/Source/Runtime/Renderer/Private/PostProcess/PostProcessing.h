@@ -35,7 +35,6 @@ void AddPostProcessingPasses(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View, int32 ViewIndex,
 	FSceneUniformBuffer& SceneUniformBuffer,
-	bool bAnyLumenActive,
 	EDiffuseIndirectMethod DiffuseIndirectMethod,
 	EReflectionsMethod ReflectionsMethod,
 	const FPostProcessingInputs& Inputs,
@@ -47,7 +46,14 @@ void AddPostProcessingPasses(
 	FScreenPassTexture TSRFlickeringInput,
 	FRDGTextureRef& InstancedEditorDepthTexture);
 
-void AddDebugViewPostProcessingPasses(FRDGBuilder& GraphBuilder, const FViewInfo& View, FSceneUniformBuffer &SceneUniformBuffer, const FPostProcessingInputs& Inputs, const Nanite::FRasterResults* NaniteRasterResults);
+void AddDebugViewPostProcessingPasses(
+	FRDGBuilder& GraphBuilder, 
+	const FViewInfo& View, 
+	int32 ViewIndex,
+	FSceneUniformBuffer& SceneUniformBuffer, 
+	const FPostProcessingInputs& Inputs, 
+	const Nanite::FRasterResults* NaniteRasterResults, 
+	FVirtualShadowMapArray* VirtualShadowMapArray);
 
 void AddVisualizeCalibrationMaterialPostProcessingPasses(FRDGBuilder& GraphBuilder, const FViewInfo& View, const FPostProcessingInputs& Inputs, const UMaterialInterface* InMaterialInterface);
 

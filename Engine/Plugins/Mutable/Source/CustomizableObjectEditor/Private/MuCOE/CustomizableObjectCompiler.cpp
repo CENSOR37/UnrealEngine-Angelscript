@@ -204,7 +204,7 @@ void FCustomizableObjectCompiler::PreloadingReferencerAssetsCallback(bool bAsync
 
 		for (FSoftObjectPath AssetToStream : AssetsToStream)
 		{
-			ArrayGCProtect.Add(MutablePrivate::LoadObject(AssetToStream)); // Already loaded.
+			ArrayGCProtect.Add(UE::Mutable::Private::LoadObject(AssetToStream)); // Already loaded.
 		}
 
 		AsynchronousStreamableHandlePtr = nullptr;
@@ -254,7 +254,7 @@ void FCustomizableObjectCompiler::Compile(const TSharedRef<FCompilationRequest>&
 		return;
 	}
 
-	if (InCompileRequest->bSkipIfOutOfDate)
+	if (InCompileRequest->bSkipIfNotOutOfDate)
 	{
 		TArray<FName> OutOfDatePackages;
 		TArray<FName> AddedPackages;
@@ -339,7 +339,7 @@ void FCustomizableObjectCompiler::Compile(const TSharedRef<FCompilationRequest>&
 	CompilationStartTime = FPlatformTime::Seconds();
 
 	// Platform data to cache all compiled resources
-	PlatformData = MakeShared<MutablePrivate::FMutableCachedPlatformData>();
+	PlatformData = MakeShared<UE::Mutable::Private::FMutableCachedPlatformData>();
 
 	// Now that we know for sure that the CO is locked and there are no pending updates of instances using the CO,
 	// destroy any live update instances, as they become invalid when recompiling the CO
@@ -440,9 +440,14 @@ void FCustomizableObjectCompiler::EnqueueCompileRequest(const TSharedRef<FCompil
 		}
 		else
 		{
+			// The engine and AR system might not get ticked when running a non-cook commandlet.
+			// In that case, force the search to be synchronous to ensure the compilation can proceed.
+			const bool bShouldSearchAssetsSync = (IsRunningCommandlet() && !IsRunningCookCommandlet()) ? true : !CompileRequest->bAsync;
+			
+			UE_LOG(LogMutable, Display, TEXT("Performing full %s Asset Registry search as required by the CO compilation process."), bShouldSearchAssetsSync ? *FString(TEXT("SYNC")) : *FString(TEXT("ASYNC")));
+			
 			// Scan for all the assets async/sync based on the compilation options as the AR has not yet been scanned
-			UE_LOG(LogMutable, Display, TEXT("Performing full Asset Registry search as required by the CO compilation process."));
-			AssetRegistry.SearchAllAssets(!CompileRequest->bAsync);
+			AssetRegistry.SearchAllAssets(bShouldSearchAssetsSync);
 		}
 	}
 
@@ -561,7 +566,7 @@ void ProcessChildObjectsRecursively(const UCustomizableObject* ParentObject, FMu
 	{
 		FSoftObjectPath SoftObjectPath = AssetData.GetSoftObjectPath();
 		
-		UCustomizableObject* ChildObject = Cast<UCustomizableObject>(MutablePrivate::LoadObject(SoftObjectPath));
+		UCustomizableObject* ChildObject = Cast<UCustomizableObject>(UE::Mutable::Private::LoadObject(SoftObjectPath));
 		if (!ChildObject || ChildObject->HasAnyFlags(RF_Transient))
 		{
 			continue;
@@ -625,7 +630,7 @@ void ProcessChildObjectsRecursively(const UCustomizableObject* ParentObject, FMu
 }
 
 
-mu::Ptr<mu::NodeObject> GenerateMutableRoot( 
+UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeObject> GenerateMutableRoot( 
 	const UCustomizableObject* Object, 
 	FMutableGraphGenerationContext& GenerationContext)
 {
@@ -671,9 +676,9 @@ mu::Ptr<mu::NodeObject> GenerateMutableRoot(
 		GenerationContext.NoNameNodeObjectArray.AddUnique(LocalRootNodeObject);
 	}
 
-	if ((Object->GetPrivate()->GetMeshCompileType() == EMutableCompileMeshType::Full) || GenerationContext.CompilationContext.Options.bIsCooking)
+	if ((Object->GetPrivate()->GetMeshCompileType() == EMutableCompileMeshType::Full) || GenerationContext.CompilationContext->Options.bIsCooking)
 	{
-		if (LocalRootNodeObject->ParentObject!=nullptr && GenerationContext.CompilationContext.Options.bIsCooking)
+		if (LocalRootNodeObject->ParentObject!=nullptr && GenerationContext.CompilationContext->Options.bIsCooking)
 		{
 			// This happens while packaging.
 			return nullptr;
@@ -754,9 +759,9 @@ mu::Ptr<mu::NodeObject> GenerateMutableRoot(
 		}
 	}, &GenerationContext.GroupIdToExternalNodeMap, &GenerationContext.MacroNodesStack);
 	
-    GenerationContext.CompilationContext.RealTimeMorphTargetsOverrides = RootNodeObject->RealTimeMorphSelectionOverrides;
+    GenerationContext.CompilationContext->RealTimeMorphTargetsOverrides = RootNodeObject->RealTimeMorphSelectionOverrides;
 
-	if (!GenerationContext.CompilationContext.Options.ParamNamesToSelectedOptions.IsEmpty())
+	if (!GenerationContext.CompilationContext->Options.ParamNamesToSelectedOptions.IsEmpty())
 	{
 		if (const UModelResources* ModelResources = Object->GetPrivate()->GetModelResources())
 		{
@@ -768,10 +773,8 @@ mu::Ptr<mu::NodeObject> GenerateMutableRoot(
 
 	// Generate the object expression
 	UE_LOG(LogMutable, Verbose, TEXT("PROFILE: [ %16.8f ] GenerateMutableSource start."), FPlatformTime::Seconds());
-	mu::Ptr<mu::NodeObject> MutableRoot = GenerateMutableSource(RootNodeObject->OutputPin(), GenerationContext);
+	UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeObject> MutableRoot = GenerateMutableSource(RootNodeObject->OutputPin(), GenerationContext);
 	UE_LOG(LogMutable, Verbose, TEXT("PROFILE: [ %16.8f ] GenerateMutableSource end."), FPlatformTime::Seconds());
-
-	GenerationContext.GenerateSharedSurfacesUniqueIds();
 
 	// Generate ReferenceSkeletalMeshes data;
 	PopulateReferenceSkeletalMeshesData(GenerationContext);
@@ -858,7 +861,7 @@ void FCustomizableObjectCompiler::ProcessCompileTasks()
 	check(IsInGameThread());
 
 	// See if there are compile-time tasks to run
-	constexpr double MaxSecondsPerFrame = 0.4;
+	constexpr double MaxSecondsPerFrame = 0.1;
 	double MaxTime = FPlatformTime::Seconds() + MaxSecondsPerFrame;
 
 	TFunction<void()> Task;
@@ -902,7 +905,7 @@ void FCustomizableObjectCompiler::CompileInternal(bool bAsync)
 	}
 
 	CompilationContext = MakeShared<FMutableCompilationContext>(CurrentObject, SharedThis(this), CurrentOptions);
-	FMutableGraphGenerationContext GenerationContext(*CompilationContext);
+	FMutableGraphGenerationContext GenerationContext(CompilationContext);
 
 	// Perform a first participating objects pass
 	TMap<FName, FGuid> ParticipatingObjects = ICustomizableObjectEditorModule::GetChecked().GetParticipatingObjects(CurrentObject, &CurrentOptions);
@@ -912,7 +915,7 @@ void FCustomizableObjectCompiler::CompileInternal(bool bAsync)
 	CompilationLogsContainer.ClearMessagesArray();
 
 	// Generate the mutable node expression
-	mu::Ptr<mu::NodeObject> MutableRoot = GenerateMutableRoot(CurrentObject, GenerationContext);
+	UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeObject> MutableRoot = GenerateMutableRoot(CurrentObject, GenerationContext);
 	if (!MutableRoot)
 	{
 		CompilerLog(FText(LOCTEXT("FailedToGenerateRoot", "Failed to generate the mutable node graph. Object not built.")));
@@ -922,11 +925,11 @@ void FCustomizableObjectCompiler::CompileInternal(bool bAsync)
 	{
 		TArray<FMutableSourceTextureData> NewCompileTimeReferencedTextures;
 		{
-			for (const TPair<TSoftObjectPtr<const UTexture>, FMutableGraphGenerationContext::FGeneratedReferencedTexture>& Pair : GenerationContext.CompileTimeTextureMap)
+			for (const TPair<TSoftObjectPtr<UTexture2D>, FMutableGraphGenerationContext::FGeneratedReferencedTexture>& Pair : GenerationContext.CompileTimeTextureMap)
 			{
 				check(Pair.Value.ID == NewCompileTimeReferencedTextures.Num());
 
-				FMutableSourceTextureData Tex(*MutablePrivate::LoadObject(Pair.Key));
+				FMutableSourceTextureData Tex(*UE::Mutable::Private::LoadObject(Pair.Key));
 				NewCompileTimeReferencedTextures.Add(Tex);
 			}
 		}
@@ -974,16 +977,19 @@ void FCustomizableObjectCompiler::CompileInternal(bool bAsync)
 			ModelResources->PassThroughTextures.Add(Pair.Key);
 		}
 
-		for (const TPair<TSoftObjectPtr<const UTexture>, FMutableGraphGenerationContext::FGeneratedReferencedTexture>& Pair : GenerationContext.RuntimeReferencedTextureMap)
+		for (const TPair<TSoftObjectPtr<UTexture2D>, FMutableGraphGenerationContext::FGeneratedReferencedTexture>& Pair : GenerationContext.RuntimeReferencedTextureMap)
 		{
 			check(Pair.Value.ID == ModelResources->RuntimeReferencedTextures.Num());
 			ModelResources->RuntimeReferencedTextures.Add(Pair.Key);
 		}
 
+		ModelResources->TextureParameterDefaultValues = MoveTemp(GenerationContext.TextureParameterDefaultValues);
+		ModelResources->SkeletalMeshParameterDefaultValues = MoveTemp(GenerationContext.SkeletalMeshParameterDefaultValues);
+		ModelResources->MaterialParameterDefaultValues = MoveTemp(GenerationContext.MaterialParameterDefaultValues);
+
 		ModelResources->AnimBPs = MoveTemp(GenerationContext.AnimBPAssets);
 
 		ModelResources->MaterialSlotNames = MoveTemp(GenerationContext.ReferencedMaterialSlotNames);
-		ModelResources->SocketArray = MoveTemp(GenerationContext.SocketArray);
 
 		TArray<FGeneratedImageProperties> ImageProperties;
 		GenerationContext.ImageProperties.GenerateValueArray(ImageProperties);
@@ -1007,7 +1013,7 @@ void FCustomizableObjectCompiler::CompileInternal(bool bAsync)
 										ImageProp.AddressX, ImageProp.AddressY });
 		}
 
-		const TArray<FMutableComponentInfo>& ComponentInfos = GenerationContext.CompilationContext.ComponentInfos;
+		const TArray<FMutableComponentInfo>& ComponentInfos = GenerationContext.CompilationContext->ComponentInfos;
 		for (const FMutableComponentInfo& ComponentInfo : ComponentInfos)
 		{
 			if (!Cast<UCustomizableObjectNodeComponentMesh>(ComponentInfo.Node))
@@ -1079,8 +1085,6 @@ void FCustomizableObjectCompiler::CompileInternal(bool bAsync)
 			CurrentObject->Modify();
 		}
 
-		ModelResources->StreamedResourceDataEditor = MoveTemp(GenerationContext.StreamedResourceData);
-		
 		CompileTask = MakeShareable(new FCustomizableObjectCompileRunnable(MutableRoot, SharedThis(this)));
 		CompileTask->Options = CurrentOptions;
 		CompileTask->ReferencedTextures = NewCompileTimeReferencedTextures;
@@ -1156,15 +1160,15 @@ void FCustomizableObjectCompiler::CompleteRequest(ECompilationStatePrivate State
 		{
 			if (Result == ECompilationResultPrivate::Success || Result == ECompilationResultPrivate::Warnings)
 			{
-				CurrentObject->GetPrivate()->SetModel(PlatformData->Model, GenerateIdentifier(*CurrentObject));
 				CurrentObject->GetPrivate()->SetModelResources(PlatformData->ModelResources.Get(), CurrentOptions.bIsCooking);
 				CurrentObject->GetPrivate()->SetModelStreamableBulkData(PlatformData->ModelStreamableBulkData, CurrentOptions.bIsCooking);
+				CurrentObject->GetPrivate()->SetModel(PlatformData->Model, GenerateIdentifier(*CurrentObject));
 			}
 			else
 			{
-				CurrentObject->GetPrivate()->SetModel(nullptr, {});
 				CurrentObject->GetPrivate()->SetModelResources(nullptr, CurrentOptions.bIsCooking);
 				CurrentObject->GetPrivate()->SetModelStreamableBulkData(nullptr, CurrentOptions.bIsCooking);
+				CurrentObject->GetPrivate()->SetModel(nullptr, {});
 			}
 
 			CurrentObject->GetPrivate()->PostCompile();
@@ -1343,10 +1347,10 @@ bool FCustomizableObjectCompiler::TryLoadCompiledDataFromDDC(UCustomizableObject
 	FCacheRecordPolicyBuilder PolicyBuilder(DefaultPolicy | ECachePolicy::SkipData);
 
 	// Overwrite the request policy for the resources we want to pull
-	PolicyBuilder.AddValuePolicy(MutablePrivate::GetDerivedDataModelResourcesId(), DefaultPolicy);
-	PolicyBuilder.AddValuePolicy(MutablePrivate::GetDerivedDataModelId(), DefaultPolicy);
-	PolicyBuilder.AddValuePolicy(MutablePrivate::GetDerivedDataModelStreamableBulkDataId(), DefaultPolicy);
-	PolicyBuilder.AddValuePolicy(MutablePrivate::GetDerivedDataBulkDataFilesId(), DefaultPolicy);
+	PolicyBuilder.AddValuePolicy(UE::Mutable::Private::GetDerivedDataModelResourcesId(), DefaultPolicy);
+	PolicyBuilder.AddValuePolicy(UE::Mutable::Private::GetDerivedDataModelId(), DefaultPolicy);
+	PolicyBuilder.AddValuePolicy(UE::Mutable::Private::GetDerivedDataModelStreamableBulkDataId(), DefaultPolicy);
+	PolicyBuilder.AddValuePolicy(UE::Mutable::Private::GetDerivedDataBulkDataFilesId(), DefaultPolicy);
 
 	FCacheGetRequest Request;
 	Request.Name = GetPathNameSafe(CurrentObject);
@@ -1364,16 +1368,16 @@ bool FCustomizableObjectCompiler::TryLoadCompiledDataFromDDC(UCustomizableObject
 			
 			if (Response.Status == EStatus::Ok)
 			{
-				const FCompressedBuffer& ModelCompressedBuffer = Response.Record.GetValue(MutablePrivate::GetDerivedDataModelId()).GetData();
+				const FCompressedBuffer& ModelCompressedBuffer = Response.Record.GetValue(UE::Mutable::Private::GetDerivedDataModelId()).GetData();
 				DDCHeapMemory->ModelBytesDDC = ModelCompressedBuffer.Decompress();
 
-				const FCompressedBuffer& ModelResourcesCompressedBuffer = Response.Record.GetValue(MutablePrivate::GetDerivedDataModelResourcesId()).GetData();
+				const FCompressedBuffer& ModelResourcesCompressedBuffer = Response.Record.GetValue(UE::Mutable::Private::GetDerivedDataModelResourcesId()).GetData();
 				DDCHeapMemory->ModelResourcesBytesDDC = ModelResourcesCompressedBuffer.Decompress();
 
-				const FCompressedBuffer& ModelStreamablesCompressedBuffer = Response.Record.GetValue(MutablePrivate::GetDerivedDataModelStreamableBulkDataId()).GetData();
+				const FCompressedBuffer& ModelStreamablesCompressedBuffer = Response.Record.GetValue(UE::Mutable::Private::GetDerivedDataModelStreamableBulkDataId()).GetData();
 				DDCHeapMemory->ModelStreamablesBytesDDC = ModelStreamablesCompressedBuffer.Decompress();
 
-				const FCompressedBuffer& BulkDataFilesCompressedBuffer = Response.Record.GetValue(MutablePrivate::GetDerivedDataBulkDataFilesId()).GetData();
+				const FCompressedBuffer& BulkDataFilesCompressedBuffer = Response.Record.GetValue(UE::Mutable::Private::GetDerivedDataBulkDataFilesId()).GetData();
 				DDCHeapMemory->BulkDataFilesBytesDDC = BulkDataFilesCompressedBuffer.Decompress();
 			}
 			
@@ -1460,18 +1464,18 @@ void FCustomizableObjectCompiler::FinishLoadingModelDataFromDDC()
 					const FCompilationOptions& Options = CurrentRequest->Options;
 
 					// Value Id to file mapping to reconstruct the cached data
-					TMap<FValueId, MutablePrivate::FFile> ValueIdToFile;
+					TMap<FValueId, UE::Mutable::Private::FFile> ValueIdToFile;
 
 					{
 						MUTABLE_CPUPROFILER_SCOPE(BuildValueIdToFile);
-						TArray<MutablePrivate::FFile> BulkDataFiles;
+						TArray<UE::Mutable::Private::FFile> BulkDataFiles;
 						FMemoryReaderView FilesReader(DDCHeapMemory->BulkDataFilesBytesDDC.GetView());
 						FilesReader << BulkDataFiles;
 
 						ValueIdToFile.Reserve(BulkDataFiles.Num());
 
 						uint32 FileIndex = 0;
-						for (MutablePrivate::FFile& File : BulkDataFiles)
+						for (UE::Mutable::Private::FFile& File : BulkDataFiles)
 						{
 							FValueId ValueId = GetDerivedDataValueIdForResource(File.DataType, FileIndex, File.ResourceType, File.Flags);
 							ValueIdToFile.Add(ValueId, MoveTemp(File));
@@ -1489,7 +1493,7 @@ void FCustomizableObjectCompiler::FinishLoadingModelDataFromDDC()
 					{
 						check(Value.IsValid());
 
-						const MutablePrivate::FFile* File = ValueIdToFile.Find(Value.GetId());
+						const UE::Mutable::Private::FFile* File = ValueIdToFile.Find(Value.GetId());
 						if (!File) // Skip value. It is not a streamable binary blob.
 						{
 							continue;
@@ -1505,25 +1509,25 @@ void FCustomizableObjectCompiler::FinishLoadingModelDataFromDDC()
 						// Filter and cache the data by DataType
 						switch (File->DataType)
 						{
-						case MutablePrivate::EStreamableDataType::Model:
+						case UE::Mutable::Private::EStreamableDataType::Model:
 						{
-							for (const MutablePrivate::FBlock& Block : File->Blocks)
+							for (const UE::Mutable::Private::FBlock& Block : File->Blocks)
 							{
 								PlatformData->ModelStreamableData.Set(Block.Id, TempData.GetData() + Block.Offset, Block.Size);
 							}
 							break;
 						}
-						case MutablePrivate::EStreamableDataType::RealTimeMorph:
+						case UE::Mutable::Private::EStreamableDataType::RealTimeMorph:
 						{
-							for (const MutablePrivate::FBlock& Block : File->Blocks)
+							for (const UE::Mutable::Private::FBlock& Block : File->Blocks)
 							{
 								PlatformData->MorphStreamableData.Set(Block.Id, TempData.GetData() + Block.Offset, Block.Size);
 							}
 							break;
 						}
-						case MutablePrivate::EStreamableDataType::Clothing:
+						case UE::Mutable::Private::EStreamableDataType::Clothing:
 						{
-							for (const MutablePrivate::FBlock& Block : File->Blocks)
+							for (const UE::Mutable::Private::FBlock& Block : File->Blocks)
 							{
 								PlatformData->ClothingStreamableData.Set(Block.Id, TempData.GetData() + Block.Offset, Block.Size);
 							}
@@ -1540,12 +1544,12 @@ void FCustomizableObjectCompiler::FinishLoadingModelDataFromDDC()
 					if (CVarMutableUseBulkData.GetValueOnAnyThread())
 					{
 						const uint32 NumBulkDataFilesPerBucket = MAX_uint8;
-						MutablePrivate::GenerateBulkDataFilesListWithFileLimit(PlatformData->Model, *PlatformData->ModelStreamableBulkData.Get(),
-							NumBulkDataFilesPerBucket, false, PlatformData->BulkDataFiles);
+						UE::Mutable::Private::GenerateBulkDataFilesListWithFileLimit(GenerateDataDistributionIdentifier(*CustomizableObject), PlatformData->Model, *PlatformData->ModelStreamableBulkData.Get(),
+							NumBulkDataFilesPerBucket, Options.bIsCooking, false, *Options.TargetPlatform, PlatformData->BulkDataFiles);
 					}
 					else
 					{
-						MutablePrivate::GenerateBulkDataFilesListWithSizeLimit(PlatformData->Model, *PlatformData->ModelStreamableBulkData.Get(),
+						UE::Mutable::Private::GenerateBulkDataFilesListWithSizeLimit(PlatformData->Model, *PlatformData->ModelStreamableBulkData.Get(),
 							Options.TargetPlatform, Options.PackagedDataBytesLimit, PlatformData->BulkDataFiles);
 					}
 				}
@@ -1584,7 +1588,7 @@ void FCustomizableObjectCompiler::FinishLoadingStreamableDataFromDDC()
 	{
 		if (CurrentOptions.bIsCooking)
 		{
-			MutablePrivate::FMutableCachedPlatformData& CachedPlatformData = CurrentObject->GetPrivate()->CachedPlatformsData.Add(CurrentOptions.TargetPlatform->PlatformName(), {});
+			UE::Mutable::Private::FMutableCachedPlatformData& CachedPlatformData = CurrentObject->GetPrivate()->CachedPlatformsData.Add(CurrentOptions.TargetPlatform->PlatformName(), {});
 			CachedPlatformData = MoveTemp(*PlatformData.Get());
 		}
 
@@ -1601,7 +1605,7 @@ void FCustomizableObjectCompiler::FinishLoadingStreamableDataFromDDC()
 }
 
 
-mu::Ptr<mu::Node> FCustomizableObjectCompiler::Export(UCustomizableObject* Object, const FCompilationOptions& InCompilerOptions, 
+UE::Mutable::Private::Ptr<UE::Mutable::Private::Node> FCustomizableObjectCompiler::Export(UCustomizableObject* Object, const FCompilationOptions& InCompilerOptions, 
 	TArray<TSoftObjectPtr<const UTexture>>& OutRuntimeReferencedTextures,
 	TArray<FMutableSourceTextureData>& OutCompilerReferencedTextures, 
 	TArray<TSoftObjectPtr<const UStreamableRenderAsset>>& OutRuntimeReferencedMeshes,
@@ -1625,10 +1629,10 @@ mu::Ptr<mu::Node> FCustomizableObjectCompiler::Export(UCustomizableObject* Objec
 	CompilerOptions.bAnimBpPhysicsManipulationEnabled = Object->GetPrivate()->IsEnabledAnimBpPhysicsAssetsManipulation();
 	
 	CompilationContext = MakeShared<FMutableCompilationContext>(Object, SharedThis(this), CompilerOptions);
-	FMutableGraphGenerationContext GenerationContext(*CompilationContext);
+	FMutableGraphGenerationContext GenerationContext(CompilationContext);
 	
 	// Generate the mutable node expression
-	mu::Ptr<mu::NodeObject> MutableRoot = GenerateMutableRoot(Object, GenerationContext);
+	UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeObject> MutableRoot = GenerateMutableRoot(Object, GenerationContext);
 	if (!MutableRoot)
 	{
 		CompilerLog(LOCTEXT("FailedToExport", "Failed to generate the mutable node graph. Object not built."), nullptr);
@@ -1637,18 +1641,18 @@ mu::Ptr<mu::Node> FCustomizableObjectCompiler::Export(UCustomizableObject* Objec
 
 	// Pass out the referenced textures
 	OutRuntimeReferencedTextures.Empty();
-	for (const TPair<TSoftObjectPtr<const UTexture>, FMutableGraphGenerationContext::FGeneratedReferencedTexture>& Pair : GenerationContext.RuntimeReferencedTextureMap)
+	for (const TPair<TSoftObjectPtr<UTexture2D>, FMutableGraphGenerationContext::FGeneratedReferencedTexture>& Pair : GenerationContext.RuntimeReferencedTextureMap)
 	{
 		check(Pair.Value.ID == OutRuntimeReferencedTextures.Num());
 		OutRuntimeReferencedTextures.Add(Pair.Key);
 	}
 
 	OutCompilerReferencedTextures.Empty();
-	for (const TPair<TSoftObjectPtr<const UTexture>, FMutableGraphGenerationContext::FGeneratedReferencedTexture>& Pair : GenerationContext.CompileTimeTextureMap)
+	for (const TPair<TSoftObjectPtr<UTexture2D>, FMutableGraphGenerationContext::FGeneratedReferencedTexture>& Pair : GenerationContext.CompileTimeTextureMap)
 	{
 		check(Pair.Value.ID == OutCompilerReferencedTextures.Num());
 
-		FMutableSourceTextureData Tex(*MutablePrivate::LoadObject(Pair.Key));
+		FMutableSourceTextureData Tex(*UE::Mutable::Private::LoadObject(Pair.Key));
 		OutCompilerReferencedTextures.Add(Tex);
 	}
 
@@ -1678,7 +1682,7 @@ void FCustomizableObjectCompiler::FinishCompilationTask()
 	check(CompileTask.IsValid());
 
 	UpdateCompilerLogData();
-	TSharedPtr<mu::FModel, ESPMode::ThreadSafe> Model = CompileTask->Model;
+	TSharedPtr<UE::Mutable::Private::FModel, ESPMode::ThreadSafe> Model = CompileTask->Model;
 	PlatformData->Model = Model;
 
 	// Generate a map that using the resource id tells the offset and size of the resource inside the bulk data
@@ -1708,6 +1712,8 @@ void FCustomizableObjectCompiler::FinishCompilationTask()
 
 		ModelResources->PhysicsAssets = MoveTemp(CompilationContext->PhysicsAssets);
 		ModelResources->AnimBpOverridePhysiscAssetsInfo = MoveTemp(CompilationContext->AnimBpOverridePhysicsAssetsInfo);
+		
+		ModelResources->Sockets = MoveTemp(CompilationContext->Sockets);
 
 		const int32 NumBones = CompilationContext->UniqueBoneNames.Num() + CompilationContext->RemappedBoneNames.Num();
 		ModelResources->BoneNamesMap.Reserve(NumBones);
@@ -1723,6 +1729,8 @@ void FCustomizableObjectCompiler::FinishCompilationTask()
 		}
 
 		ModelResources->SkinWeightProfilesInfo = MoveTemp(CompilationContext->SkinWeightProfilesInfo);
+
+		ModelResources->StreamedResourceDataEditor = MoveTemp(CompilationContext->StreamedResourceData);
 
 		TSharedPtr<FModelStreamableBulkData> ModelStreamableBulkData = PlatformData->ModelStreamableBulkData;
 		ModelStreamableBulkData->RealTimeMorphStreamables.Empty(32);
@@ -1855,7 +1863,7 @@ void FCustomizableObjectCompiler::FinishSavingDerivedDataTask()
 
 		check(!CurrentObject->GetPrivate()->CachedPlatformsData.Find(PlatformName));
 
-		MutablePrivate::FMutableCachedPlatformData& Data = CurrentObject->GetPrivate()->CachedPlatformsData.Add(PlatformName);
+		UE::Mutable::Private::FMutableCachedPlatformData& Data = CurrentObject->GetPrivate()->CachedPlatformsData.Add(PlatformName);
 		Data = MoveTemp(*PlatformData.Get());
 
 		Data.ModelResources->InitCookData(*CurrentObject);

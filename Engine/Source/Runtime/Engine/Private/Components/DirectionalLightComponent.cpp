@@ -372,27 +372,9 @@ public:
 		ShadowAmount = Component->ShadowAmount;
 	}
 
-	void UpdateLightShaftOverrideDirection_GameThread(const UDirectionalLightComponent* Component)
+	void SetAtmosphereSunDiskColorScale(FLinearColor NewValue)
 	{
-		FVector NewLightShaftOverrideDirection = Component->LightShaftOverrideDirection;
-		NewLightShaftOverrideDirection.Normalize();
-		FDirectionalLightSceneProxy* Proxy = this;
-		ENQUEUE_RENDER_COMMAND(FUpdateLightShaftOverrideDirectionCommand)(
-			[Proxy, NewLightShaftOverrideDirection](FRHICommandList& RHICmdList)
-			{
-				Proxy->UpdateLightShaftOverrideDirection_RenderThread(NewLightShaftOverrideDirection);
-			});
-	}
-
-	void UpdateAtmosphereSunDiskColorScale_GameThread(const UDirectionalLightComponent* Component)
-	{
-		FLinearColor NewAtmosphereSunDiskColorScale = Component->AtmosphereSunDiskColorScale;
-		FDirectionalLightSceneProxy* Proxy = this;
-		ENQUEUE_RENDER_COMMAND(FUpdateLightShaftOverrideDirectionCommand)(
-			[Proxy, NewAtmosphereSunDiskColorScale](FRHICommandList& RHICmdList)
-			{
-				Proxy->AtmosphereSunDiskColorScale = NewAtmosphereSunDiskColorScale;
-			});
+		AtmosphereSunDiskColorScale = NewValue;
 	}
 
 	/** Accesses parameters needed for rendering the light. */
@@ -1288,7 +1270,11 @@ void UDirectionalLightComponent::SetEnableLightShaftOcclusion(bool bNewValue)
 		&& bEnableLightShaftOcclusion != bNewValue)
 	{
 		bEnableLightShaftOcclusion = bNewValue;
-		MarkRenderStateDirty();
+		UpdateProxy([bEnableLightShaftOcclusion = (bool)bEnableLightShaftOcclusion](FLightSceneProxy* Proxy)
+			{
+				FDirectionalLightSceneProxy* DirectionalLightSceneProxy = (FDirectionalLightSceneProxy*)Proxy;
+				DirectionalLightSceneProxy->bEnableLightShaftOcclusion = bEnableLightShaftOcclusion;
+			});
 	}
 }
 
@@ -1317,11 +1303,11 @@ void UDirectionalLightComponent::SetLightShaftOverrideDirection(FVector NewValue
 		&& LightShaftOverrideDirection != NewValue)
 	{
 		LightShaftOverrideDirection = NewValue;
-		if (SceneProxy)
-		{
-			FDirectionalLightSceneProxy* DirectionalLightSceneProxy = (FDirectionalLightSceneProxy*)SceneProxy;
-			DirectionalLightSceneProxy->UpdateLightShaftOverrideDirection_GameThread(this);
-		}
+		UpdateProxy([LightShaftOverrideDirection = LightShaftOverrideDirection](FLightSceneProxy* Proxy)
+			{
+				FDirectionalLightSceneProxy* DirectionalLightSceneProxy = (FDirectionalLightSceneProxy*)Proxy;
+				DirectionalLightSceneProxy->LightShaftOverrideDirection = LightShaftOverrideDirection;
+			});
 	}
 }
 
@@ -1331,7 +1317,11 @@ void UDirectionalLightComponent::SetLightSourceAngle(float NewValue)
 		&& LightSourceAngle != NewValue)
 	{
 		LightSourceAngle = NewValue;
-		MarkRenderStateDirty();
+		UpdateProxy([LightSourceAngle = LightSourceAngle](FLightSceneProxy* Proxy)
+			{
+				FDirectionalLightSceneProxy* DirectionalLightSceneProxy = (FDirectionalLightSceneProxy*)Proxy;
+				DirectionalLightSceneProxy->LightSourceAngle = LightSourceAngle;
+			});
 	}
 }
 
@@ -1341,7 +1331,11 @@ void UDirectionalLightComponent::SetLightSourceSoftAngle(float NewValue)
 		&& LightSourceSoftAngle != NewValue)
 	{
 		LightSourceSoftAngle = NewValue;
-		MarkRenderStateDirty();
+		UpdateProxy([LightSourceSoftAngle = LightSourceSoftAngle](FLightSceneProxy* Proxy)
+			{
+				FDirectionalLightSceneProxy* DirectionalLightSceneProxy = (FDirectionalLightSceneProxy*)Proxy;
+				DirectionalLightSceneProxy->LightSourceSoftAngle = LightSourceSoftAngle;
+			});
 	}
 }
 
@@ -1351,7 +1345,11 @@ void UDirectionalLightComponent::SetShadowSourceAngleFactor(float NewValue)
 		&& ShadowSourceAngleFactor != NewValue)
 	{
 		ShadowSourceAngleFactor = NewValue;
-		MarkRenderStateDirty();
+		UpdateProxy([ShadowSourceAngleFactor = ShadowSourceAngleFactor](FLightSceneProxy* Proxy)
+			{
+				FDirectionalLightSceneProxy* DirectionalLightSceneProxy = (FDirectionalLightSceneProxy*)Proxy;
+				DirectionalLightSceneProxy->ShadowSourceAngleFactor = ShadowSourceAngleFactor;
+			});
 	}
 }
 
@@ -1391,11 +1389,11 @@ void UDirectionalLightComponent::SetAtmosphereSunDiskColorScale(FLinearColor New
 		&& AtmosphereSunDiskColorScale != NewValue)
 	{
 		AtmosphereSunDiskColorScale = NewValue;
-		if (SceneProxy)
-		{
-			FDirectionalLightSceneProxy* DirectionalLightSceneProxy = (FDirectionalLightSceneProxy*)SceneProxy;
-			DirectionalLightSceneProxy->UpdateAtmosphereSunDiskColorScale_GameThread(this);
-		}
+		UpdateProxy([AtmosphereSunDiskColorScale = AtmosphereSunDiskColorScale](FLightSceneProxy* Proxy)
+			{
+				FDirectionalLightSceneProxy* DirectionalLightSceneProxy = (FDirectionalLightSceneProxy*)Proxy;
+				DirectionalLightSceneProxy->SetAtmosphereSunDiskColorScale(AtmosphereSunDiskColorScale);
+			});
 	}
 }
 

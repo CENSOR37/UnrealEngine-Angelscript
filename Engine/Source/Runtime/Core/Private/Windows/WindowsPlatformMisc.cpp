@@ -75,7 +75,7 @@ THIRD_PARTY_INCLUDES_END
 #include <fcntl.h>
 #include <io.h>
 
-#if PLATFORM_COMPILER_CLANG
+#if PLATFORM_COMPILER_CLANG && PLATFORM_CPU_X86_FAMILY
 	#include <cpuid.h>
 #else
 	#include <intrin.h>
@@ -109,7 +109,7 @@ static TAutoConsoleVariable<int32> CVarDriverDetectionMethod(
 	     "  5: Use Windows SetupAPI functions"),
 	ECVF_RenderThreadSafe);
 
-#if PLATFORM_COMPILER_CLANG
+#if PLATFORM_COMPILER_CLANG && PLATFORM_CPU_X86_FAMILY
 	#define UE_CPUID(Info, FunctionID) __cpuid(FunctionID, Info[0], Info[1], Info[2], Info[3]);
 #else
 	#define UE_CPUID(Info, FunctionID) __cpuid(Info, FunctionID);
@@ -420,20 +420,22 @@ namespace
 		return false;
 	}
 
-	struct StorageDevice
+	struct FStorageDevice
 	{
 		FString SerialNumber;
 		WIDECHAR Drive;
 		FPlatformDriveStats Stats;
 
-		StorageDevice(FString&& SerialNumber, WIDECHAR DriveLetter)
-			: SerialNumber(MoveTemp(SerialNumber))
+		FStorageDevice(FString&& InSerialNumber, WIDECHAR DriveLetter)
+			: SerialNumber(MoveTemp(InSerialNumber))
 			, Drive(DriveLetter)
 			, Stats{ DriveLetter, 0, 0, EStorageDeviceType ::Unknown}
-		{}
+		{
+			SerialNumber.TrimStartAndEndInline();
+		}
 	};
 
-	TArray<StorageDevice> StorageDevices;
+	TArray<FStorageDevice> StorageDevices;
 
 	static void LogStorageInformationWarning(HRESULT HRes,  const TCHAR* message)
 	{
@@ -657,8 +659,11 @@ namespace
 			StorageWbemObject->Get(L"BusType", 0, &BusType, NULL, NULL);
 			StorageWbemObject->Get(L"SpindleSpeed", 0, &SpindleSpeed, NULL, NULL);
 
-			FString Serial(SerialNumber.bstrVal);
-			for (auto& StorageDevice : StorageDevices)
+			FString OriginalSerial(SerialNumber.bstrVal);
+			// Use a stringview as ::TrimStartAndEndInline would need to move data around if there is whitespace at the start of the string
+			FStringView Serial = FStringView(OriginalSerial).TrimStartAndEnd();
+
+			for (FStorageDevice& StorageDevice : StorageDevices)
 			{
 				if (StorageDevice.SerialNumber == Serial)
 				{
@@ -903,7 +908,11 @@ void FWindowsPlatformMisc::PlatformPreInit()
 	if (IsWindows8OrGreater())
 	{
 		// Try to load a bundled copy of dbghelp.dll. A bug with Windows 10 version 1709 
+#if PLATFORM_CPU_ARM_FAMILY && !PLATFORM_WINDOWS_ARM64EC
+		FString DbgHlpPath = FPaths::EngineDir() / TEXT("Binaries/ThirdParty/DbgHelp/arm64/dbghelp.dll");
+#else
 		FString DbgHlpPath = FPaths::EngineDir() / TEXT("Binaries/ThirdParty/DbgHelp/dbghelp.dll");
+#endif
 		FPlatformProcess::GetDllHandle(*DbgHlpPath);
 	}
 #endif
@@ -957,6 +966,9 @@ void FWindowsPlatformMisc::PlatformInit()
 	// Timer resolution.
 	UE_LOG(LogInit, Log, TEXT("High frequency timer resolution =%f MHz"), 0.000001 / FPlatformTime::GetSecondsPerCycle() );
 
+	// If the Device has been identified as a Handheld device
+	UE_LOG(LogInit, Log, TEXT("Handheld Device: %d"), FWindowsPlatformMisc::IsDeviceHandheld() ? 1 : 0);
+
 	// Register on the game thread.
 	FWindowsPlatformStackWalk::RegisterOnModulesChanged();
 
@@ -982,10 +994,6 @@ static BOOL WINAPI ConsoleCtrlHandler(DWORD CtrlType)
 	if (!AppTermDelegateBroadcast)
 	{
 		RequestEngineExit(TEXT("ConsoleCtrl RequestExit"));
-
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		FCoreDelegates::ApplicationWillTerminateDelegate.Broadcast();
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		FCoreDelegates::GetApplicationWillTerminateDelegate().Broadcast();
 
@@ -1175,6 +1183,11 @@ FString FWindowsPlatformMisc::GetEnvironmentVariable(const TCHAR* VariableName)
 
 void FWindowsPlatformMisc::SetEnvironmentVar(const TCHAR* VariableName, const TCHAR* Value)
 {
+	if (Value != nullptr && Value[0] == TEXT('\0'))
+	{
+		Value = nullptr;
+	}
+	
 	uint32 Error = ::SetEnvironmentVariable(VariableName, Value);
 	if (Error == 0)
 	{
@@ -1364,11 +1377,10 @@ void FWindowsPlatformMisc::RequestExitWithStatus(bool Force, uint8 ReturnCode, c
 
 	RequestEngineExit(TEXT("Win RequestExit"));
 
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	FCoreDelegates::ApplicationWillTerminateDelegate.Broadcast();
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-	FCoreDelegates::GetApplicationWillTerminateDelegate().Broadcast();
+	if (!UE::IsGCLocked())
+	{
+		FCoreDelegates::GetApplicationWillTerminateDelegate().Broadcast();
+	}
 
 	if (Force)
 	{
@@ -1920,7 +1932,15 @@ public:
 	static EAppReturnType::Type Show(HWND ParentWindowHandle, EAppMsgType::Type MsgType, const FString& Text, const FString& Caption)
 	{
 		FWindowsDialog Instance {};
-		Instance.Text = Text;
+		int MaxLength = 1 << 20;
+		if (Text.Len() > MaxLength)
+		{
+			Instance.Text = Text.Left(MaxLength) + TEXT("\r\n[Message truncated]");
+		}
+		else
+		{
+			Instance.Text = Text;
+		}
 		Instance.Caption = Caption;
 
 		switch (MsgType)
@@ -2390,6 +2410,12 @@ bool FWindowsPlatformMisc::IsValidAbsolutePathFormat(const FString& Path)
 
 	// Find any unnamed directory changes
 	if ( bIsValid && (Path.Find(TEXT("//"))!=INDEX_NONE || Path.Find(TEXT("\\/"))!=INDEX_NONE || Path.Find(TEXT("/\\"))!=INDEX_NONE || Path.Find(TEXT("\\\\"))!=INDEX_NONE) )
+	{
+		bIsValid = false;
+	}
+
+	// Avoid folders with only a space in their name e.g. "D:\TEMP\ " or "D:\TEMP\ \MyFolder"
+	if (bIsValid && Path.Find(TEXT("\\ \\")) != INDEX_NONE || Path.EndsWith(TEXT("\\ ")))
 	{
 		bIsValid = false;
 	}
@@ -3184,6 +3210,66 @@ FString FWindowsPlatformMisc::GetCPUBrand()
 	return FCPUIDQueriedData::GetBrand();
 }
 
+uint32 FWindowsPlatformMisc::GetCPUModelID()
+{
+	uint32 CpuID = FCPUIDQueriedData::GetCPUInfo();
+	uint32 SteppingID = CpuID & 0x0F;
+	uint32 ModelID = (CpuID >> 4) & 0x0F;
+	uint32 FamilyID = (CpuID >> 8) & 0x0F;
+
+	if (FamilyID == 0x06 || FamilyID == 0x0F)
+	{
+		uint32 ExtendedModelID = (CpuID >> 16) & 0x0F;
+		ModelID = (ExtendedModelID << 4) + ModelID;
+	}
+
+	if (FamilyID == 0x0F)
+	{
+		uint32 ExtendedFamilyID = (CpuID >> 20) & 0xFF;
+		FamilyID = FamilyID + ExtendedFamilyID;
+	}
+
+	// Repack Family (12 bits), Model (8 bits), Stepping (4 bits) into a single 32-bit integer.
+	return (FamilyID << 12) | (ModelID << 4) | SteppingID;
+}
+
+uint32 FWindowsPlatformMisc::GetCPUMicrocodeRevision()
+{
+	// The microcode revision number is only available in a model-specific register, so we can't read it from userland. However, Windows
+	// seems to store the value in the registry at boot time, so we can try to get it from there.
+
+	HKEY Key = 0;
+	if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, TEXT("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"), 0, KEY_READ, &Key) != ERROR_SUCCESS)
+	{
+		return 0;
+	}
+
+	uint32 MicrocodeVersion = 0;
+
+	uint32 MicrocodeVersionBuf[2];
+	::DWORD Size = 0, ValueType = 0;
+	if (RegQueryValueEx(Key, TEXT("Update Revision"), NULL, &ValueType, NULL, &Size) == ERROR_SUCCESS && ValueType == REG_BINARY && Size <= sizeof(MicrocodeVersionBuf))
+	{
+		if (RegQueryValueEx(Key, TEXT("Update Revision"), NULL, NULL, (LPBYTE)MicrocodeVersionBuf, &Size) == ERROR_SUCCESS)
+		{
+			if (Size == 8)
+			{
+				// On older Windows versions the registry key contains the full 64-bit value of the IA32_BIOS_SIGN_ID MSR. In that case,
+				// the microcode revision number is in the high 32 bits.
+				MicrocodeVersion = MicrocodeVersionBuf[1];
+			}
+			else if (Size == 4)
+			{
+				// In most cases, Windows already shifts the value and stores only the 32-bit microcode revision number.
+				MicrocodeVersion = MicrocodeVersionBuf[0];
+			}
+		}
+	}
+
+	RegCloseKey(Key);
+	return MicrocodeVersion;
+}
+
 #if PLATFORM_CPU_X86_FAMILY
 
 #ifdef _MSC_VER
@@ -3624,6 +3710,10 @@ static void GetVideoDriverDetailsFromSetup(const FString& DeviceName, bool bVerb
 		{
 			Out.SetIntel();
 		}
+		else if (Out.ProviderName.Contains(TEXT("Qualcomm")))
+		{
+			Out.SetQualcomm();
+		}
 	}
 
 	Out.UserDriverVersion = Out.InternalDriverVersion;
@@ -3708,6 +3798,10 @@ static void GetVideoDriverDetails(const FString& Key, FGPUDriverInfo& Out)
 		else if (Out.ProviderName.Find(TEXT("Intel")) != INDEX_NONE)	// usually TEXT("Intel Corporation")
 		{
 			Out.SetIntel();
+		}
+		else if (Out.ProviderName.Find(TEXT("Qualcomm")) != INDEX_NONE)
+		{
+			Out.SetQualcomm();
 		}
 	}
 
@@ -4207,6 +4301,57 @@ FText FWindowsPlatformMisc::GetFileManagerName()
 	return NSLOCTEXT("WindowsPlatform", "FileManagerName", "Explorer");
 }
 
+bool FWindowsPlatformMisc::IsDeviceHandheld()
+{
+#ifndef DEVICEFAMILYDEVICEFORM_GAMING_HANDHELD
+	#define DEVICEFAMILYDEVICEFORM_GAMING_HANDHELD    0x0000002E 
+#endif
+
+	static const TSet<FString> HandheldAPU_CPUBrandSet =
+	{
+		TEXT("AMD Custom APU 0405"),	//Steam Deck LCD
+		TEXT("AMD Custom APU 0932")		//Steam Deck OLED
+	};
+
+	static struct FWindowsHandheldCheck
+	{
+		bool DeviceHandheld = false;
+
+		FWindowsHandheldCheck()
+		{
+			// https://learn.microsoft.com/en-us/gaming/gdk/docs/gdk-dev/pc-dev/handheld/handheld-guidance
+			DWORD DeviceForm = 0;
+
+			HMODULE Handle = GetModuleHandle(TEXT("ntdll.dll"));
+			if (Handle != NULL)
+			{
+				typedef VOID(NTAPI *RtlGetDeviceFamilyInfoEnum)(_Out_opt_ ULONGLONG*, _Out_opt_ DWORD*, _Out_opt_ DWORD*);
+				RtlGetDeviceFamilyInfoEnum RtlGetDeviceFamilyInfo = (RtlGetDeviceFamilyInfoEnum)(void*)GetProcAddress(Handle, "RtlGetDeviceFamilyInfoEnum");
+				if (RtlGetDeviceFamilyInfo != NULL)
+				{
+					RtlGetDeviceFamilyInfo(nullptr, nullptr, &DeviceForm);
+				}
+			}
+
+			if (DeviceForm == DEVICEFAMILYDEVICEFORM_GAMING_HANDHELD)
+			{
+				DeviceHandheld = true;
+			}
+
+			if (!DeviceHandheld)
+			{
+				// Some devices are not correctly reporting that they are an Handheld device, check our hard-coded table of Handheld CPU Brand
+				if (HandheldAPU_CPUBrandSet.Contains(FWindowsPlatformMisc::GetCPUBrand()))
+				{
+					DeviceHandheld = true;
+				}
+			}
+		}
+	} HandheldCheck;
+
+	return HandheldCheck.DeviceHandheld;
+}
+
 static bool IsRunningOnBatteryInternal(SYSTEM_POWER_STATUS Status)
 {
 	BYTE BatteryPresentFlags = 4  // Critical-the battery capacity is at less than five percent.
@@ -4268,7 +4413,7 @@ FString FWindowsPlatformMisc::GetOperatingSystemId()
 
 FString FWindowsPlatformMisc::GetHostArchitecture()
 {
-#if defined(_M_ARM64EC) || defined(_M_ARM64)
+#if PLATFORM_CPU_ARM_FAMILY
 
 	// these build targets can only run on arm64 (assuming there's no emulation)
 	return TEXT("arm64");

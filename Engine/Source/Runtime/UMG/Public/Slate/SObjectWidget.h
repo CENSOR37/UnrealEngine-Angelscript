@@ -29,6 +29,7 @@ template< typename ObjectType > class TAttribute;
  */
 class SObjectWidget : public SCompoundWidget, public FGCObject
 {
+	SLATE_DECLARE_WIDGET_API(SObjectWidget, SCompoundWidget, UMG_API)
 	SLATE_BEGIN_ARGS(SObjectWidget)
 	{
 		_Visibility = EVisibility::SelfHitTestInvisible;
@@ -88,7 +89,7 @@ class SObjectWidget : public SCompoundWidget, public FGCObject
 	UMG_API virtual FReply OnDragOver(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent) override;
 	UMG_API virtual FReply OnDrop(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent) override;
 
-	UMG_API void OnDragCancelled(const FDragDropEvent& DragDropEvent, UDragDropOperation* Operation);
+	UMG_API virtual void OnDragCancelled(const FDragDropEvent& DragDropEvent, UDragDropOperation* Operation);
 	
 	UMG_API virtual FReply OnTouchGesture(const FGeometry& MyGeometry, const FPointerEvent& GestureEvent) override;
 	UMG_API virtual FReply OnTouchStarted(const FGeometry& MyGeometry, const FPointerEvent& InTouchEvent) override;
@@ -108,12 +109,12 @@ protected:
 	TObjectPtr<UUserWidget> WidgetObject;
 
 private:
-	FORCEINLINE bool CanRouteEvent() const
+	inline bool CanRouteEvent() const
 	{
 		return WidgetObject && WidgetObject->CanSafelyRouteEvent();
 	}
 
-	FORCEINLINE bool CanRoutePaint() const
+	inline bool CanRoutePaint() const
 	{
 		return WidgetObject && WidgetObject->CanSafelyRoutePaint();
 	}

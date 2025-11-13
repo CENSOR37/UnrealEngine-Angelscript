@@ -13,8 +13,14 @@
 #include "VerseVM/VVMNativeStruct.h"
 #include "VerseVM/VVMObject.h"
 #include "VerseVM/VVMProcedure.h"
+#include "VerseVM/VVMRef.h"
 #include "VerseVM/VVMUnreachable.h"
-#include "VerseVM/VVMVar.h"
+
+// NOTE: (yiliang.siew) Silence these warnings for now in the cases below.
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wswitch-enum"
+#endif
 
 namespace Verse
 {
@@ -32,7 +38,7 @@ bool VObject::AllFields(FAllocationContext Context, TBinaryFunction F)
 	return true;
 }
 
-inline FOpResult VObject::LoadField(FAllocationContext Context, const VUniqueString& Name, FCacheCase* OutCacheCase)
+inline FOpResult VObject::LoadField(FAllocationContext Context, const VUniqueString& Name, FLoadFieldCacheCase* OutCacheCase)
 {
 	VEmergentType* EmergentType = GetEmergentType();
 	return LoadField(Context, *EmergentType, EmergentType->Shape->GetField(Name), OutCacheCase);
@@ -55,7 +61,7 @@ inline FOpResult VObject::SetField(FAllocationContext Context, const VShape::VEn
 		case EFieldType::FProperty:
 			return VNativeRef::Set<false>(Context, nullptr, Data, Field.UProperty, Value);
 		case EFieldType::FPropertyVar:
-			return VNativeRef::Set<false>(Context, nullptr, Data, Field.UProperty, Value.StaticCast<VVar>().Get(Context));
+			return VNativeRef::Set<false>(Context, nullptr, Data, Field.UProperty, Value.StaticCast<VRef>().Get(Context));
 		case EFieldType::FVerseProperty:
 			Field.UProperty->ContainerPtrToValuePtr<VRestValue>(Data)->Set(Context, Value);
 			return {FOpResult::Return};
@@ -73,4 +79,7 @@ inline FOpResult VObject::SetField(FAllocationContext Context, const VUniqueStri
 }
 
 } // namespace Verse
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 #endif // WITH_VERSE_VM

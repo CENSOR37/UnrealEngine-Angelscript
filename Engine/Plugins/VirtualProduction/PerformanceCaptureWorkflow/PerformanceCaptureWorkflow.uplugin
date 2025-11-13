@@ -1,9 +1,9 @@
 {
 	"FileVersion": 3,
 	"Version": 1,
-	"VersionName": "0.1",
+	"VersionName": "0.2",
 	"FriendlyName": "Performance Capture Workflow",
-	"Description": "Performance Capture In-Editor Workflow tools.",
+	"Description": "Performance Capture In-Editor Workflow tools. Provides access to the Mocap Manager panel.",
 	"Category": "Animation",
 	"CreatedBy": "Epic Games",
 	"CreatedByURL": "https://epicgames.com",
@@ -19,9 +19,18 @@
 			"Name": "PerformanceCaptureWorkflow",
 			"Type": "Editor",
 			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "PerformanceCaptureWorkflowRuntime",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
 		}
 	],
 	"Plugins": [
+		{
+			"Name": "MultiUserClient",
+			"Enabled": true
+		},
 		{
 			"Name": "LiveLink",
 			"Enabled": true
@@ -68,6 +77,10 @@
 		},
 		{
 			"Name": "IKRig",
+			"Enabled": true
+		},
+		{
+			"Name": "LiveLinkUnrealDevice",
 			"Enabled": true
 		}
 	]

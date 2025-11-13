@@ -129,6 +129,12 @@ namespace UE::Editor::DataStorage
 		FQueryResult RunQuery(
 			FMassEntityManager& EntityManager,
 			FEnvironment& Environment,
+			Handle Query,
+			ERunQueryFlags Flags,
+			const Queries::TQueryFunction<void>& Callback);
+		FQueryResult RunQuery(
+			FMassEntityManager& EntityManager,
+			FEnvironment& Environment,
 			FMassExecutionContext& ParentContext,
 			Handle Query,
 			SubqueryCallbackRef Callback);
@@ -181,11 +187,12 @@ namespace UE::Editor::DataStorage
 			FEnvironment& Environment,
 			FMassExecutionContext* ParentContext,
 			Handle Query,
-		EDirectQueryExecutionFlags ExecutionFlags,
+			EDirectQueryExecutionFlags ExecutionFlags,
 			CallbackReference Callback);
 
 		FMassEntityQuery& SetupNativeQuery(FQueryDescription& Query, FExtendedQuery& StoredQuery, FEnvironment& Environment);
 		bool SetupDynamicColumns(FQueryDescription& Query, FEnvironment& Environment);
+		bool SetupHierarchyDependencies(FQueryDescription& Query, FEnvironment& Environment);
 		bool SetupSelectedColumns(FQueryDescription& Query, FMassEntityQuery& NativeQuery);
 		bool SetupConditions(FQueryDescription& Query, FEnvironment& Environment, FMassEntityQuery& NativeQuery);
 		bool SetupChunkFilters(Handle QueryHandle, FQueryDescription& Query, FEnvironment& Environment, FMassEntityQuery& NativeQuery);
@@ -193,7 +200,7 @@ namespace UE::Editor::DataStorage
 		bool SetupTickGroupDefaults(FQueryDescription& Query);
 		bool SetupProcessors(Handle QueryHandle, FExtendedQuery& StoredQuery, FEnvironment& Environment,
 			FMassEntityManager& EntityManager, FMassProcessingPhaseManager& PhaseManager);
-		bool SetupActivatable(Handle QueryHandle, FQueryDescription& Query);
+		bool SetupActivatable(Handle QueryHandle, FExtendedQuery& StoredQuery);
 
 		EMassFragmentAccess ConvertToNativeAccessType(EQueryAccessType AccessType);
 		EMassFragmentPresence ConvertToNativePresenceType(EQueryAccessType AccessType);
@@ -208,6 +215,8 @@ namespace UE::Editor::DataStorage
 
 		void UnregisterQueryData(Handle Query, FExtendedQuery& QueryData, FMassEntityManager& EntityManager, FMassProcessingPhaseManager& PhaseManager);
 
+		bool CheckCompatibility(const FQueryDescription& QueryDescription, const Queries::TQueryFunction<void> QueryCallback) const;
+
 		static const FQueryDescription EmptyDescription;
 
 		QueryStore Queries;
@@ -219,4 +228,4 @@ namespace UE::Editor::DataStorage
 		TArray<Handle> ActiveActivatables;
 		FDynamicColumnGenerator* DynamicColumnGenerator;
 	};
-} // namepsace UE::Editor::DataStorage
+} // namespace UE::Editor::DataStorage

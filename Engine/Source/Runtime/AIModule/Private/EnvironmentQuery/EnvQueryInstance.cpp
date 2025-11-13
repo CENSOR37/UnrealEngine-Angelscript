@@ -109,15 +109,18 @@ bool FEnvQueryInstance::bDebuggingInfoEnabled = true;
 
 bool FEnvQueryInstance::PrepareContext(UClass* ContextClass, FEnvQueryContextData& ContextData)
 {
-	if (ContextClass == NULL)
+	if (ContextClass == nullptr)
 	{
 		return false;
 	}
 
 	if (ContextClass != UEnvQueryContext_Item::StaticClass())
 	{
-		FEnvQueryContextData* CachedData = ContextCache.Find(ContextClass);
-		if (CachedData == NULL)
+		const FEnvQueryInstanceContextCacheItem* CachedData = ContextCache.FindByPredicate([ContextClass](const FEnvQueryInstanceContextCacheItem& Item)
+			{
+				return Item.Class == ContextClass;
+			});
+		if (CachedData == nullptr)
 		{
 			UEnvQueryManager* QueryManager = UEnvQueryManager::GetCurrent(World);
 			const UEnvQueryContext* ContextOb = QueryManager->PrepareLocalContext(ContextClass);
@@ -131,13 +134,13 @@ bool FEnvQueryInstance::PrepareContext(UClass* ContextClass, FEnvQueryContextDat
 			DEC_MEMORY_STAT_BY(STAT_AI_EQS_InstanceMemory, AllocatedSize);
 #endif // STATS
 
-			ContextCache.Add(ContextClass, ContextData);
+			ContextCache.Add({ContextClass, ContextData});
 
 			INC_MEMORY_STAT_BY(STAT_AI_EQS_InstanceMemory, GetContextAllocatedSize());
 		}
 		else
 		{
-			ContextData = *CachedData;
+			ContextData = CachedData->ContextData;
 		}
 	}
 
@@ -799,18 +802,46 @@ void FEnvQueryInstance::FinalizeQuery()
 {
 	if (NumValidItems > 0)
 	{
+		EEnvQueryResultNormalizationOption NormalizationOption = EEnvQueryResultNormalizationOption::Default;
+		if (const UEnvQueryGenerator* Generator = Options[OptionIndex].Generator)
+		{
+			NormalizationOption = Generator->GetNormalizationOption();
+		}
+
 		if (Mode == EEnvQueryRunMode::SingleResult)
 		{
 			// if last test was not pure condition: sort and pick one of best items
 			if (bFoundSingleResult == false && bPassOnSingleResult == false)
 			{
 				SortScores();
+
+				switch (NormalizationOption)
+				{
+				case EEnvQueryResultNormalizationOption::Default: // falling through on purpose
+				case EEnvQueryResultNormalizationOption::Unaltered:
+					break;
+				case EEnvQueryResultNormalizationOption::Normalized:
+					NormalizeScores();
+					break;
+				}
+
 				PickSingleItem(0);
 			}
 		}
 		else if (Mode == EEnvQueryRunMode::RandomBest5Pct || Mode == EEnvQueryRunMode::RandomBest25Pct)
 		{
 			SortScores();
+
+			switch (NormalizationOption)
+			{
+			case EEnvQueryResultNormalizationOption::Default: // falling through on purpose
+			case EEnvQueryResultNormalizationOption::Unaltered:
+				break;
+			case EEnvQueryResultNormalizationOption::Normalized:
+				NormalizeScores();
+				break;
+			}
+
 			const float ScoreRangePct = (Mode == EEnvQueryRunMode::RandomBest5Pct) ? 0.95f : 0.75f;
 			PickRandomItemOfScoreAtLeast(Items[0].Score * ScoreRangePct);
 		}
@@ -827,7 +858,15 @@ void FEnvQueryInstance::FinalizeQuery()
 
 			// normalizing after scoring and reducing number of elements to not 
 			// do anything for discarded items
-			NormalizeScores();
+			switch (NormalizationOption)
+			{
+			case EEnvQueryResultNormalizationOption::Unaltered:
+				break;
+			case EEnvQueryResultNormalizationOption::Default: // falling through on purpose
+			case EEnvQueryResultNormalizationOption::Normalized:
+				NormalizeScores();
+				break;
+			}
 		}
 
 		MarkAsFinishedWithoutIssues();
@@ -917,9 +956,9 @@ uint32 FEnvQueryInstance::GetAllocatedSize() const
 uint32 FEnvQueryInstance::GetContextAllocatedSize() const
 {
 	SIZE_T MemSize = ContextCache.GetAllocatedSize();
-	for (TMap<UClass*, FEnvQueryContextData>::TConstIterator It(ContextCache); It; ++It)
+	for (const FEnvQueryInstanceContextCacheItem& CacheItem : ContextCache)
 	{
-		MemSize += It.Value().GetAllocatedSize();
+		MemSize += CacheItem.ContextData.GetAllocatedSize();
 	}
 
 	return IntCastChecked<uint32>(MemSize);

@@ -16,6 +16,8 @@
 #include "OptimusNode.h"
 #include "SystemTextures.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DeformerGroomAttributeRead)
+
 
 FString UOptimusGroomAttributeReadDataInterface::GetDisplayName() const
 {
@@ -217,7 +219,11 @@ void UOptimusGroomAttributeReadDataInterface::GetSupportedInputs(TArray<FShaderF
 
 BEGIN_SHADER_PARAMETER_STRUCT(FOptimusGroomAttributeReadParameters, )
 	SHADER_PARAMETER(uint32, NumValues)
-	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<float>, ValueTypedData)
+	SHADER_PARAMETER(uint32, BaseValueIndex)
+	SHADER_PARAMETER(uint32, TotalValueCount)
+	SHADER_PARAMETER(uint32, bHasIndexMapping)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float>, ValueTypedData)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, IndexMappingBuffer)
 END_SHADER_PARAMETER_STRUCT()
 
 void UOptimusGroomAttributeReadDataInterface::GetShaderParameters(TCHAR const* UID, FShaderParametersMetadataBuilder& InOutBuilder, FShaderParametersMetadataAllocations& InOutAllocations) const
@@ -277,7 +283,26 @@ FOptimusGroomAttributeReadProviderProxy::FOptimusGroomAttributeReadProviderProxy
 	TArray<const UGroomComponent*> GroomComponents;
 	UE::Groom::Private::GatherGroomComponents(MeshComponent, GroomComponents);
 	UE::Groom::Private::GroomComponentsToInstances(GroomComponents, GroupInstances);
-	UE::Groom::Private::GetGroomInvocationElementGroups(GroomComponents,UOptimusGroomExecDataInterface::GetExecutionDomainName(GroomAttributeGroup), GroupElements, INDEX_NONE, true);
+	UE::Groom::Private::GetGroomInvocationElementGroups(GroomComponents,
+		UOptimusGroomExecDataInterface::GetExecutionDomainName(GroomAttributeGroup), GroupElements, true);
+
+	// Retrieve the rendering elements (not the source ones)
+	TArray<TPair<UGroomAsset*, UE::Groom::Private::FGroupElements>> InvocationElements;
+	UE::Groom::Private::GetGroomInvocationElementGroups(GroomComponents,
+		UOptimusGroomExecDataInterface::GetExecutionDomainName(GroomAttributeGroup), InvocationElements, false);
+
+	// Compute the number of elements for the base indices
+	NumElements.SetNumZeroed(InvocationElements.Num());
+	int32 AssetIndex = 0;
+	for (TPair<UGroomAsset*, UE::Groom::Private::FGroupElements>& Elements : InvocationElements)
+	{
+		NumElements[AssetIndex].Reset();
+		for (int32 GroupIndex = 0, NumGroups = Elements.Value.GroupOffsets.Num()-1; GroupIndex < NumGroups; ++GroupIndex)
+		{
+			NumElements[AssetIndex].Add(Elements.Value.GroupOffsets[GroupIndex+1]-Elements.Value.GroupOffsets[GroupIndex]);
+		}
+		++AssetIndex;
+	}
 }
 
 bool FOptimusGroomAttributeReadProviderProxy::IsValid(FValidationData const& InValidationData) const
@@ -501,7 +526,8 @@ FORCEINLINE int32 NumAttributeValues<FVector2f>()
 
 template<typename DataType>
 static void CreateInternalBuffers(const UGroomAsset* GroomAsset, const UE::Groom::Private::FGroupElements& GroupElements, const FName& AttributeName,
-	const EOptimusGroomExecDomain& AttributeGroup, FRDGBuilder& GraphBuilder, TArray<FRDGBufferSRVRef>& AttributeResources)
+	const EOptimusGroomExecDomain& AttributeGroup, FRDGBuilder& GraphBuilder, TArray<FRDGBufferSRVRef>& AttributeResources,
+		TArray<FRDGBufferSRVRef>& IndexMappings, TArray<uint32>& bHasIndexMapping)
 {
 	const FName GroupName = UOptimusGroomExecDataInterface::GetExecutionDomainName(AttributeGroup);
 	
@@ -526,6 +552,13 @@ static void CreateInternalBuffers(const UGroomAsset* GroomAsset, const UE::Groom
      			
      			if(FHairStrandsRestResource* RestResource = bIsGuide ? GroupInstance->Guides.RestResource : bIsStrand ? GroupInstance->Strands.RestResource : nullptr)
      			{
+     				// For now we only use index mapping for strands since there is no randomization for guides
+     				const bool bCurveMapping = ((AttributeGroup == EOptimusGroomExecDomain::Curve) && ((RestResource->BulkData.Header.Flags & FHairStrandsBulkData::DataFlags_HasCurveMapping) != 0));
+     				const bool bPointMapping = ((AttributeGroup == EOptimusGroomExecDomain::ControlPoint) && ((RestResource->BulkData.Header.Flags & FHairStrandsBulkData::DataFlags_HasPointMapping) != 0));
+     				
+     				IndexMappings.Add( RegisterAsSRV(GraphBuilder, bCurveMapping ? RestResource->CurveMappingBuffer : RestResource->PointMappingBuffer));
+     				bHasIndexMapping.Add(bCurveMapping || bPointMapping);
+     				
      				FRDGExternalBuffer* ExternalBuffer = RestResource->ExternalBuffers.Find(BufferName);
      				if(!ExternalBuffer)
      				{
@@ -557,67 +590,68 @@ static void CreateInternalBuffers(const UGroomAsset* GroomAsset, const UE::Groom
 }
 
 static void AddGroupResources(UGroomAsset* GroomAsset, const UE::Groom::Private::FGroupElements& GroupElements, const EOptimusGroomAttributeTypes GroomAttributeType,
-	const FName& GroomAttributeName,  const EOptimusGroomExecDomain& GroomAttributeGroup, FRDGBuilder& GraphBuilder, TArray<FRDGBufferSRVRef>& GroomAttributeResources)
+const FName& GroomAttributeName,  const EOptimusGroomExecDomain& GroomAttributeGroup, FRDGBuilder& GraphBuilder, TArray<FRDGBufferSRVRef>& GroomAttributeResources,
+	TArray<FRDGBufferSRVRef>& IndexMappingResources, TArray<uint32>& bHasIndexMapping)
 {
 	if(GroomAttributeType == EOptimusGroomAttributeTypes::Bool)
 	{
 		CreateInternalBuffers<bool>(GroomAsset, GroupElements, GroomAttributeName,
-			GroomAttributeGroup, GraphBuilder, GroomAttributeResources);
+			GroomAttributeGroup, GraphBuilder, GroomAttributeResources, IndexMappingResources,  bHasIndexMapping);
 	}
 	else if(GroomAttributeType == EOptimusGroomAttributeTypes::Int || GroomAttributeType == EOptimusGroomAttributeTypes::Uint)
 	{
 		CreateInternalBuffers<int32>(GroomAsset, GroupElements, GroomAttributeName,
-			GroomAttributeGroup, GraphBuilder, GroomAttributeResources);
+			GroomAttributeGroup, GraphBuilder, GroomAttributeResources, IndexMappingResources,  bHasIndexMapping);
 	}
 	else if(GroomAttributeType == EOptimusGroomAttributeTypes::IntVector2)
 	{
 		CreateInternalBuffers<FIntVector2>(GroomAsset, GroupElements, GroomAttributeName,
-			GroomAttributeGroup, GraphBuilder, GroomAttributeResources);
+			GroomAttributeGroup, GraphBuilder, GroomAttributeResources, IndexMappingResources,  bHasIndexMapping);
 	}
 	else if(GroomAttributeType == EOptimusGroomAttributeTypes::IntVector3)
 	{
 		CreateInternalBuffers<FIntVector3>(GroomAsset, GroupElements, GroomAttributeName,
-			GroomAttributeGroup, GraphBuilder, GroomAttributeResources);
+			GroomAttributeGroup, GraphBuilder, GroomAttributeResources, IndexMappingResources,  bHasIndexMapping);
 	}
 	else if(GroomAttributeType == EOptimusGroomAttributeTypes::IntVector4)
 	{
 		CreateInternalBuffers<FIntVector4>(GroomAsset, GroupElements, GroomAttributeName,
-			GroomAttributeGroup, GraphBuilder, GroomAttributeResources);
+			GroomAttributeGroup, GraphBuilder, GroomAttributeResources, IndexMappingResources,  bHasIndexMapping);
 	}
 	else if(GroomAttributeType == EOptimusGroomAttributeTypes::Float)
 	{
 		CreateInternalBuffers<float>(GroomAsset, GroupElements, GroomAttributeName,
-			GroomAttributeGroup, GraphBuilder, GroomAttributeResources);
+			GroomAttributeGroup, GraphBuilder, GroomAttributeResources, IndexMappingResources,  bHasIndexMapping);
 	}
 	else if(GroomAttributeType == EOptimusGroomAttributeTypes::Vector2)
 	{
 		CreateInternalBuffers<FVector2f>(GroomAsset, GroupElements,  GroomAttributeName,
-			GroomAttributeGroup, GraphBuilder, GroomAttributeResources);
+			GroomAttributeGroup, GraphBuilder, GroomAttributeResources, IndexMappingResources,  bHasIndexMapping);
 	}
 	else if(GroomAttributeType == EOptimusGroomAttributeTypes::Vector3 || GroomAttributeType == EOptimusGroomAttributeTypes::Rotator)
 	{
 		CreateInternalBuffers<FVector3f>(GroomAsset, GroupElements, GroomAttributeName,
-			GroomAttributeGroup, GraphBuilder, GroomAttributeResources);
+			GroomAttributeGroup, GraphBuilder, GroomAttributeResources, IndexMappingResources,  bHasIndexMapping);
 	}
 	else if(GroomAttributeType == EOptimusGroomAttributeTypes::Vector4)
 	{
 		CreateInternalBuffers<FVector4f>(GroomAsset, GroupElements, GroomAttributeName,
-			GroomAttributeGroup, GraphBuilder, GroomAttributeResources);
+			GroomAttributeGroup, GraphBuilder, GroomAttributeResources, IndexMappingResources,  bHasIndexMapping);
 	}
 	else if(GroomAttributeType == EOptimusGroomAttributeTypes::LinearColor)
 	{
 		CreateInternalBuffers<FLinearColor>(GroomAsset, GroupElements, GroomAttributeName,
-			GroomAttributeGroup, GraphBuilder, GroomAttributeResources);
+			GroomAttributeGroup, GraphBuilder, GroomAttributeResources, IndexMappingResources,  bHasIndexMapping);
 	}
 	else if(GroomAttributeType == EOptimusGroomAttributeTypes::Quat)
 	{
 		CreateInternalBuffers<FQuat4f>(GroomAsset, GroupElements, GroomAttributeName,
-			GroomAttributeGroup, GraphBuilder, GroomAttributeResources);
+			GroomAttributeGroup, GraphBuilder, GroomAttributeResources, IndexMappingResources,  bHasIndexMapping);
 	}
 	else if(GroomAttributeType == EOptimusGroomAttributeTypes::Transform || GroomAttributeType == EOptimusGroomAttributeTypes::Matrix3x4)
 	{
 		CreateInternalBuffers<FTransform3f>(GroomAsset, GroupElements, GroomAttributeName,
-			GroomAttributeGroup, GraphBuilder, GroomAttributeResources);
+			GroomAttributeGroup, GraphBuilder, GroomAttributeResources, IndexMappingResources,  bHasIndexMapping);
 	}
 }
 
@@ -626,7 +660,8 @@ void FOptimusGroomAttributeReadProviderProxy::CreateInternalBuffers(FRDGBuilder&
 	for (const TPair<UGroomAsset*,UE::Groom::Private::FGroupElements>& AssetPair : GroupElements)
 	{
 		AddGroupResources(AssetPair.Key, AssetPair.Value, GroomAttributeType, GroomAttributeName,
-				GroomAttributeGroup,GraphBuilder,AttributeValuesResources);
+				GroomAttributeGroup, GraphBuilder, AttributeValuesResources,
+				IndexMappingResources, bHasIndexMapping);
 	}
 }
 
@@ -635,6 +670,9 @@ void FOptimusGroomAttributeReadProviderProxy::AllocateResources(FRDGBuilder& Gra
 	if (!FallbackStructuredSRV) { FallbackStructuredSRV  = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, 16u)); }
 
 	AttributeValuesResources.Reset();
+	IndexMappingResources.Reset();
+	bHasIndexMapping.Reset();
+	
 	CreateInternalBuffers(GraphBuilder);
 }
 
@@ -645,24 +683,50 @@ void FOptimusGroomAttributeReadProviderProxy::GatherDispatchData(FDispatchData c
 	const TStridedView<FParameters> ParameterArray = MakeStridedParameterView<FParameters>(InDispatchData);
 
 	int32 InvocationIndex = 0;
-	for (const TPair<UGroomAsset*,UE::Groom::Private::FGroupElements>& AssetPair : GroupElements)
+	int32 BaseValueIndex = 0;
+	for (int32 AssetIndex = 0, NumAssets = GroupElements.Num(); AssetIndex < NumAssets; ++AssetIndex)
 	{
-		int32 InstanceIndex = 0;
-		for(int32 GroupIndex : AssetPair.Value.GroupIndices)
+		const UE::Groom::Private::FGroupElements& AssetElements = GroupElements[AssetIndex].Value;
+		for (int32 InstanceIndex = 0, NumInstances = GroupElements[AssetIndex].Value.GroupIndices.Num(); InstanceIndex < NumInstances; ++InstanceIndex)
 		{
+			const int32 GroupIndex = GroupElements[AssetIndex].Value.GroupIndices[InstanceIndex];
+			
 			FParameters& Parameters = ParameterArray[InvocationIndex];
-			if (const FHairGroupInstance* GroupInstance = AssetPair.Value.GroupInstances[InstanceIndex])
+			if (const FHairGroupInstance* GroupInstance = AssetElements.GroupInstances[InstanceIndex])
 			{
-				Parameters.NumValues = AssetPair.Value.GroupOffsets[GroupIndex+1]-AssetPair.Value.GroupOffsets[GroupIndex];
+				const int32 ElementCount = NumElements[AssetIndex][GroupIndex];
+
+				Parameters.NumValues = AssetElements.GroupOffsets[GroupIndex+1] - AssetElements.GroupOffsets[GroupIndex];
+				Parameters.BaseValueIndex = BaseValueIndex;
 				Parameters.ValueTypedData = AttributeValuesResources[InvocationIndex];
+
+				Parameters.bHasIndexMapping = bHasIndexMapping[InvocationIndex];
+				Parameters.IndexMappingBuffer = IndexMappingResources[InvocationIndex];
+
+				BaseValueIndex += ElementCount;
 			}
 			else
 			{
 				Parameters.NumValues = 0;
+				Parameters.BaseValueIndex = BaseValueIndex;
 				Parameters.ValueTypedData = FallbackStructuredSRV;
+
+				Parameters.bHasIndexMapping = 0;
+				Parameters.IndexMappingBuffer = FallbackStructuredSRV;
 			}
-			++InstanceIndex;
 			++InvocationIndex;
 		}
 	}
+
+	InvocationIndex = 0;
+	for (const TPair<UGroomAsset*, UE::Groom::Private::FGroupElements>& AssetPair : GroupElements)
+	{
+		for (int32 GroupIndex : AssetPair.Value.GroupIndices)
+		{
+			FParameters& Parameters = ParameterArray[InvocationIndex];
+			Parameters.TotalValueCount = BaseValueIndex;
+			++InvocationIndex;
+		}
+	}
+
 }

@@ -67,6 +67,7 @@ struct FRayTracingPickingFeedback;
 struct FDBufferTextures;
 struct FILCUpdatePrimTaskData;
 struct FLumenDirectLightingTaskData;
+struct FMegaLightsFrameTemporaries;
 
 namespace Froxel
 {
@@ -315,8 +316,6 @@ enum class EReflectionsMethod
 class FDeferredShadingSceneRenderer : public FSceneRenderer
 {
 public:
-	/** Defines which objects we want to render in the EarlyZPass. */
-	FDepthPassInfo DepthPass;
 
 	FLumenCardRenderer LumenCardRenderer;
 
@@ -325,7 +324,7 @@ public:
 	/** Determine and commit the final state of the pipeline for the view family and views. */
 	void CommitFinalPipelineState();
 
-	/** Commit all the pipeline state for indirect ligthing. */
+	/** Commit all the pipeline state for indirect lighting. */
 	void CommitIndirectLightingState();
 
 	/** Clears a view */
@@ -611,6 +610,14 @@ private:
 		const FLumenSceneFrameTemporaries& FrameTemporaries,
 		const FGlobalShaderMap* GlobalShaderMap);
 
+	void DilateCardPageOneTexel(
+		FRDGBuilder& GraphBuilder,
+		const FViewInfo& View,
+		int32 NumPagesNeedDilation,
+		FRDGBufferSRVRef CardCaptureRectBufferSRV,
+		TConstArrayView<FCardPageRenderData> CardPagesToRender,
+		struct FCardCaptureAtlas& CardCaptureAtlas);
+
 	void UpdateLumenSurfaceCacheAtlas(
 		FRDGBuilder& GraphBuilder,
 		const FViewInfo& View,
@@ -664,7 +671,6 @@ private:
 	/** Dispatch async Lumen work if possible. */
 	void DispatchAsyncLumenIndirectLightingWork(
 		FRDGBuilder& GraphBuilder,
-		class FCompositionLighting& CompositionLighting,
 		FSceneTextures& SceneTextures,
 		FInstanceCullingManager& InstanceCullingManager,
 		FLumenSceneFrameTemporaries& LumenFrameTemporaries,
@@ -702,11 +708,18 @@ private:
 		const FSceneTextures& SceneTextures,
 		TArray<FRDGTextureRef>& DynamicBentNormalAOTextures);
 
-	void RenderMegaLights(
+	TSharedPtr<FMegaLightsFrameTemporaries> GenerateMegaLightsSamples(
 		FRDGBuilder& GraphBuilder,
 		const FSceneTextures& SceneTextures,
-		FRDGTextureRef LightingChannelsTexture,
-		const FSortedLightSetSceneInfo& SortedLightSet);
+		const FLumenSceneFrameTemporaries& FrameTemporaries,
+		FRDGTextureRef LightingChannelsTexture);
+
+	void RenderMegaLights(
+		FRDGBuilder& GraphBuilder,
+		TSharedPtr<FMegaLightsFrameTemporaries> FrameTemporaries,
+		const FSceneTextures& SceneTextures,
+		const TArrayView<FRDGTextureRef> NaniteShadingMasks,
+		FRDGTextureRef LightingChannelsTexture);
 
 	FSSDSignalTextures RenderLumenFinalGather(
 		FRDGBuilder& GraphBuilder,
@@ -743,10 +756,11 @@ private:
 		ERDGPassFlags ComputePassFlags,
 		FLumenScreenSpaceBentNormalParameters& ScreenSpaceBentNormalParameters);
 
-	void StoreStochasticLightingSceneHistory(FRDGBuilder& GraphBuilder, FLumenSceneFrameTemporaries& FrameTemporaries, const FSceneTextures& SceneTextures);
+	bool RequiresStochasticLightingPass();
+	void StochasticLightingTileClassificationMark(FRDGBuilder& GraphBuilder, FLumenSceneFrameTemporaries& FrameTemporaries, const FSceneTextures& SceneTextures);
 
 	/** Extract current frame opaque (no water) depth and normal scene textures to use as history data. */
-	void QueueExtractStochasticLighting(FRDGBuilder& GraphBuilder, FLumenSceneFrameTemporaries& FrameTemporaries);
+	void QueueExtractStochasticLighting(FRDGBuilder& GraphBuilder, FLumenSceneFrameTemporaries& FrameTemporaries, const FMinimalSceneTextures& SceneTextures);
 
 	FSSDSignalTextures RenderLumenIrradianceFieldGather(
 		FRDGBuilder& GraphBuilder,
@@ -804,12 +818,14 @@ private:
 
 	/** Mark time line for gathering Lumen virtual surface cache feedback. */
 	void BeginGatheringLumenSurfaceCacheFeedback(FRDGBuilder& GraphBuilder, const FViewInfo& View, FLumenSceneFrameTemporaries& FrameTemporaries);
-	void FinishGatheringLumenSurfaceCacheFeedback(FRDGBuilder& GraphBuilder, const FViewInfo& View, FLumenSceneFrameTemporaries& FrameTemporaries);
+	void FinishGatheringLumenSurfaceCacheFeedback(FRDGBuilder& GraphBuilder, const FViewInfo& View, FLumenSceneFrameTemporaries& FrameTemporaries, const FFrontLayerTranslucencyData& FrontLayerTranslucencyData, const FMinimalSceneTextures& SceneTextures);
+
+	void RenderTranslucencyVolumeVisualization(FRDGBuilder& GraphBuilder, const FMinimalSceneTextures& SceneTextures, const FTranslucencyLightingVolumeTextures& TranslucencyLightingVolumeTextures);
 
 	/** 
 	 * True if the 'r.UseClusteredDeferredShading' flag is 1 and sufficient feature level. 
 	 */
-	bool ShouldUseClusteredDeferredShading() const;
+	bool ShouldUseClusteredDeferredShading(EShaderPlatform InPlatform) const;
 
 	/**
 	 * Have the lights been injected into the light grid?
@@ -980,7 +996,7 @@ private:
 	void RenderSimpleLightsStandardDeferred(
 		FRDGBuilder& GraphBuilder,
 		const FMinimalSceneTextures& SceneTextures,
-		const FSimpleLightArray& SimpleLights);
+		const FSortedLightSetSceneInfo& SortedLightSet);
 
 	FRDGTextureRef CopyStencilToLightingChannelTexture(
 		FRDGBuilder& GraphBuilder, 
@@ -1091,7 +1107,7 @@ private:
 	void ComputePathCompaction(FRHICommandListImmediate& RHICmdList, const FViewInfo& View, FRHITexture* RadianceTexture, FRHITexture* SampleCountTexture, FRHITexture* PixelPositionTexture,
 		FRHIUnorderedAccessView* RadianceSortedRedUAV, FRHIUnorderedAccessView* RadianceSortedGreenUAV, FRHIUnorderedAccessView* RadianceSortedBlueUAV, FRHIUnorderedAccessView* RadianceSortedAlphaUAV, FRHIUnorderedAccessView* SampleCountSortedUAV);
 
-	void SetupRayTracingRenderingData(FRDGBuilder& GraphBuilder);
+	void SetupRayTracingRenderingData(FRDGBuilder& GraphBuilder, RayTracing::FGatherInstancesTaskData& RayTracingGatherInstances);
 
 	/** Debug ray tracing functions. */
 	void RayTracingDisplayPicking(const FRayTracingPickingFeedback& PickingFeedback, FScreenMessageWriter& Writer);
@@ -1102,12 +1118,12 @@ private:
 
 	/** Functions to create ray tracing pipeline state objects for various effects */
 	void CreateMaterialRayTracingMaterialPipeline(FRDGBuilder& GraphBuilder, const TArrayView<FRHIRayTracingShader*>& RayGenShaderTable, uint32& OutMaxLocalBindingDataSize, bool& bOutIsUsingFallbackRTPSO);
-	void SetupMaterialRayTracingHitGroupBindings(FRDGBuilder& GraphBuilder, FViewInfo& View);
+	void SetupMaterialRayTracingHitGroupBindings(FRDGBuilder& GraphBuilder, FViewInfo& View, TConstArrayView<FRayTracingShaderBindingData> RayTracingShaderBindings);
 	
 	void CreateLumenHardwareRayTracingMaterialPipeline(FRDGBuilder& GraphBuilder, const TArrayView<FRHIRayTracingShader*>& RayGenShaderTable, uint32& OutMaxLocalBindingDataSize);
-	void SetupLumenHardwareRayTracingHitGroupBindings(FRDGBuilder& GraphBuilder, FViewInfo& View);	
-	
-	void SetupLumenHardwareRayTracingHitGroupBuffer(FRDGBuilder& GraphBuilder, FViewInfo& View);
+	void SetupLumenHardwareRayTracingHitGroupBindings(FRDGBuilder& GraphBuilder, FViewInfo& View, TConstArrayView<FRayTracingShaderBindingData> RayTracingShaderBindings);
+
+	FRDGBufferRef SetupLumenHardwareRayTracingHitGroupBuffer(FRDGBuilder& GraphBuilder, TConstArrayView<FRayTracingShaderBindingData> VisibleRayTracingShaderBindings);
 	void SetupLumenHardwareRayTracingUniformBuffer(FViewInfo& View);
 	
 	// #dxr_todo: UE-72565: refactor ray tracing effects to not be member functions of DeferredShadingRenderer. Register each effect at startup and just loop over them automatically

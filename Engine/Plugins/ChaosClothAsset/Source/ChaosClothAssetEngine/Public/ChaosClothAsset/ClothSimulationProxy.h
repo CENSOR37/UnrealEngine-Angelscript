@@ -11,10 +11,13 @@
 
 #define UE_API CHAOSCLOTHASSETENGINE_API
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5
-namespace Dataflow = UE::Dataflow;
-#else
-namespace UE_DEPRECATED(5.5, "Use UE::Dataflow instead.") Dataflow {}
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
+class UChaosClothAsset;
+class UChaosClothComponent;
+namespace Chaos
+{
+	class FClothVisualization;
+}
 #endif
 
 namespace Chaos
@@ -24,12 +27,10 @@ namespace Chaos
 	class FClothingSimulationCloth;
 	class FClothingSimulationConfig;
 	class FClothingSimulationCollider;
-	class FClothVisualization;
 	class FClothVisualizationNoGC;
 }
 
-class UChaosClothComponent;
-class UChaosClothAsset;
+class UChaosClothAssetBase;
 struct FChaosClothSimulationModel;
 struct FReferenceSkeleton;
 struct FClothingSimulationCacheData;
@@ -37,19 +38,20 @@ struct FClothingSimulationCacheData;
 namespace UE::Chaos::ClothAsset
 {
 	class FCollisionSourcesProxy;
+	class IClothComponentAdapter;
 	struct FClothSimulationContext;
 
 	/**
 	 * Cloth simulation proxy.
-	 * Class used to share data between the cloth simulation and the cloth component.
+	 * Class used to share data between the cloth simulation and the component.
 	 */
 	class FClothSimulationProxy : public FDataflowPhysicsSolverProxy
 	{
 	public:
-		UE_API explicit FClothSimulationProxy(const UChaosClothComponent& InClothComponent);
+		UE_API explicit FClothSimulationProxy(const IClothComponentAdapter& ClothComponentAdapter);
 		UE_API ~FClothSimulationProxy();
 
-		FClothSimulationProxy() = delete;  // This object cannot be created without a valid reference to a parent UChaosClothComponent 
+		FClothSimulationProxy() = delete;  // This object cannot be created without a valid reference to an owner component 
 		FClothSimulationProxy(const FClothSimulationProxy&) = delete;  // Disable the copy as there must be a single unique proxy per component
 		FClothSimulationProxy(FClothSimulationProxy&&) = delete;  // Disable the move to force it to be associated with a valid component reference
 		FClothSimulationProxy& operator=(const FClothSimulationProxy&) = delete;
@@ -79,6 +81,12 @@ namespace UE::Chaos::ClothAsset
 		/** Post setup, required for when the simulation didn't run. For specialized usage when not calling Tick_GameThread. */
 		UE_API void PostProcess_GameThread();
 
+		/* Force a pending cloth reset. For specialized usage when not calling Tick_GameThread. */
+		UE_API void ForcePendingReset_GameThread();
+
+		/** Hard reset the simulation after config changes. */
+		UE_API void HardResetSimulation_GameThread();
+
 		/**
 		 * Return a map of all simulation data as used by the skeletal rendering code.
 		 * The map key is the rendering section's cloth index as set in FSkelMeshRenderSection::CorrespondClothAssetIndex,
@@ -88,11 +96,7 @@ namespace UE::Chaos::ClothAsset
 
 		UE_API FBoxSphereBounds CalculateBounds_AnyThread() const;
 
-		UE_DEPRECATED(5.5, "Use GetClothVisualization instead.")
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		const ::Chaos::FClothVisualization* GetVisualization() const { return Visualization.Get(); }
-UE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
-		const ::Chaos::FClothVisualizationNoGC* GetClothVisualization() const;
+		UE_API const ::Chaos::FClothVisualizationNoGC* GetClothVisualization() const;
 
 		int32 GetNumCloths() const { return NumCloths; }
 		int32 GetNumKinematicParticles() const { return NumKinematicParticles; }
@@ -143,6 +147,9 @@ UE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		// Internal physics thread object
 		friend class FClothSimulationProxyParallelTask;
 
+		// Allow FSKMClothingSimulation to call private methods like Tick()
+		friend class FSKMClothingSimulation;
+
 		// Reference for the cloth parallel task, to detect whether or not a simulation is running
 		FGraphEventRef ParallelTask;
 
@@ -153,7 +160,7 @@ UE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		TMap<int32, FClothSimulData> CurrentSimulationData;
 
 		// Owner component
-		const UChaosClothComponent& ClothComponent;
+		const IClothComponentAdapter& ClothComponentAdapter;
 
 		// Simulation context used to store the required component data for the duration of the simulation
 		TUniquePtr<FClothSimulationContext> ClothSimulationContext;
@@ -170,9 +177,8 @@ UE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		TArray<TUniquePtr<::Chaos::FClothingSimulationCloth>> Cloths;
 		TArray<TUniquePtr<::Chaos::FClothingSimulationConfig>> Configs;
 		TArray<TUniquePtr<::Chaos::FClothingSimulationCollider>> Colliders;
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		TUniquePtr<::Chaos::FClothVisualization> Visualization;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+		TUniquePtr<::Chaos::FClothVisualizationNoGC> Visualization;
 
 		// Chaos Cache needs to have access to the solver.
 		friend class FClothComponentCacheAdapter;
@@ -198,19 +204,15 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		std::atomic<int32> LastLinearSolveIterations; // For single cloth only.
 		std::atomic<float> LastLinearSolveError; // For single cloth only.
 
-		mutable bool bHasInvalidReferenceBoneTransforms = false;
-
 		// Cached value of the MaxPhysicsDeltaTime setting for the life of this proxy
 		const float MaxDeltaTime;
 
-		// Whether the proxy has been running the simulation, for internal use only
-		bool bIsSimulating;
-
-		// Whether the proxy has finished initialization, for internal use only
-		bool bIsInitialized = false;
-
-		// Whether the proxy was initialized when Tick_GameThread/PreProcess_GameThread was called, for internal use only
-		bool bIsPreProcessed = false;
+		mutable bool bHasInvalidReferenceBoneTransforms : 1 = false;
+		mutable bool bHasNonMatchingReferenceBones : 1 = false;
+		bool bNeedResetClothFromNanCheck : 1 = false;
+		bool bIsSimulating : 1 = false;  // Whether the proxy has been running the simulation, for internal use only
+		bool bIsInitialized : 1 = false;  // Whether the proxy has finished initialization, for internal use only
+		bool bIsPreProcessed : 1 = false;  // Whether the proxy was initialized when Tick_GameThread/PreProcess_GameThread was called, for internal use only
 	};
 
 #if !defined(CHAOS_TRANSFORM_CLOTH_SIMUL_DATA_ISPC_ENABLED_DEFAULT)

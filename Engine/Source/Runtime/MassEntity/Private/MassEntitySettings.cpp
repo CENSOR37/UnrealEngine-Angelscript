@@ -4,8 +4,11 @@
 #include "MassProcessingPhaseManager.h"
 #include "VisualLogger/VisualLogger.h"
 #include "UObject/UObjectHash.h"
+#include "UObject/UObjectGlobals.h"
 #include "Misc/CoreDelegates.h"
 #include "MassArchetypeData.h"
+#include "Algo/RemoveIf.h"
+
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MassEntitySettings)
 
@@ -26,6 +29,10 @@ UMassEntitySettings::UMassEntitySettings(const FObjectInitializer& ObjectInitial
 	}
 
 	FCoreDelegates::OnPostEngineInit.AddUObject(this, &UMassEntitySettings::OnPostEngineInit);
+
+	// we need to get notified about modules being unloaded (like Game Feature Plugins) so that we can remove
+	// stored CDOs originating from the modules being removed.
+	FCoreUObjectDelegates::CompiledInUObjectsRemovedDelegate.AddUObject(this, &UMassEntitySettings::OnModulePackagesUnloaded);
 }
 
 void UMassEntitySettings::PostInitProperties()
@@ -37,6 +44,7 @@ void UMassEntitySettings::PostInitProperties()
 void UMassEntitySettings::BeginDestroy()
 {
 	FCoreDelegates::OnPostEngineInit.RemoveAll(this);
+	FCoreUObjectDelegates::CompiledInUObjectsRemovedDelegate.RemoveAll(this);
 	Super::BeginDestroy();
 }
 
@@ -44,6 +52,37 @@ void UMassEntitySettings::OnPostEngineInit()
 {
 	bEngineInitialized = true;
 	BuildProcessorListAndPhases();
+}
+
+void UMassEntitySettings::OnModulePackagesUnloaded(TConstArrayView<UPackage*> Packages)
+{
+	const int32 InitialNum = ProcessorCDOs.Num();
+
+	ProcessorCDOs.SetNum(Algo::RemoveIf(ProcessorCDOs,
+		[&Packages](const TObjectPtr<UMassProcessor>& CDO)
+		{
+			return !CDO || Packages.Contains(CDO->GetPackage());
+		})
+	);
+
+	if (ProcessorCDOs.Num() != InitialNum)
+	{
+		// rebuild the phase configs
+		for (FMassProcessingPhaseConfig& PhaseConfig : ProcessingPhasesConfig)
+		{
+			PhaseConfig.ProcessorCDOs.Reset();
+		}
+
+		for (TObjectPtr<UMassProcessor> ProcessorCDO : ProcessorCDOs)
+		{
+			if (ProcessorCDO->ShouldAutoAddToGlobalList())
+			{
+				ProcessingPhasesConfig[static_cast<int32>(ProcessorCDO->GetProcessingPhase())].ProcessorCDOs.Add(ProcessorCDO);
+			}
+		}
+
+		BuildPhases();
+	}
 }
 
 void UMassEntitySettings::BuildProcessorListAndPhases()
@@ -112,6 +151,13 @@ void UMassEntitySettings::BuildProcessorList()
 #endif // WITH_EDITOR
 		)
 		{
+			// Observers might register later than the GC disregard window, causing a GC mismatch between this early-initialized class and them.
+			const bool bIsDisregardForGC = GUObjectArray.IsDisregardForGC(this);
+			if (bIsDisregardForGC && !(GUObjectArray.IsDisregardForGC(ProcessorCDO) || ProcessorCDO->HasAnyFlags(RF_MarkAsRootSet)))
+			{
+				ProcessorCDO->AddToRoot();
+			}
+
 			ProcessorCDOs.Add(ProcessorCDO);
 			if (ProcessorCDO->ShouldAutoAddToGlobalList())
 			{

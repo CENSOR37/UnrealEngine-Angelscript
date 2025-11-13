@@ -62,7 +62,7 @@ void FIKRetargetDefaultMode::Render(const FSceneView* View, FViewport* Viewport,
 	RenderDebugProxies(PDI, Controller);
 }
 
-void FIKRetargetDefaultMode::RenderDebugProxies(FPrimitiveDrawInterface* PDI, const FIKRetargetEditorController* Controller) const
+void FIKRetargetDefaultMode::RenderDebugProxies(FPrimitiveDrawInterface* PDI, const FIKRetargetEditorController* Controller)
 {
 	// asset settings can disable debug drawing
 	const UIKRetargeter* Asset = Controller->AssetController->GetAsset();
@@ -78,11 +78,8 @@ void FIKRetargetDefaultMode::RenderDebugProxies(FPrimitiveDrawInterface* PDI, co
 		return;
 	}
 
-	// debug draw the currently selected op
-	int32 SelectedOpIndex = Controller->GetSelectedOpIndex();
-	UDebugSkelMeshComponent* TargetSkelMesh = Controller->GetSkeletalMeshComponent(ERetargetSourceOrTarget::Target);
-	const FIKRetargetDebugDrawState& EditorState = Controller->GetSelectionState();
-	RetargetProcessor->DebugDrawAllOps(PDI, TargetSkelMesh->GetComponentTransform(), EditorState, SelectedOpIndex);
+	// give ops a chance to debug draw
+	RetargetProcessor->DebugDrawAllOps(PDI, Controller->GetSelectionState());
 }
 
 bool FIKRetargetDefaultMode::HandleClick(FEditorViewportClient* InViewportClient, HHitProxy* HitProxy, const FViewportClick& Click)

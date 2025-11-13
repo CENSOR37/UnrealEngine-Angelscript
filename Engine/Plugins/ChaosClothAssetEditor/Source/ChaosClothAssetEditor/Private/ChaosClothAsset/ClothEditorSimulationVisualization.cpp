@@ -16,6 +16,7 @@
 #include "Widgets/Input/SSpinBox.h"
 #include "Widgets/Input/STextComboBox.h"
 #include "Types/SlateEnums.h"
+#include "EditorViewportClient.h"
 
 
 #define LOCTEXT_NAMESPACE "ClothEditorSimulationVisualization"
@@ -328,6 +329,18 @@ const FVisualizationOption FVisualizationOption::OptionData[] =
 			EditorVisualization.ExtendViewportShowMenuAerodynamicsLengthScale(MenuBuilder);
 		})),
 	FVisualizationOption(
+		FClothVisualizationDebugDraw::CreateLambda([](const FClothEditorSimulationVisualization& EditorVisualization, const ::Chaos::FClothVisualizationNoGC& Visualization, FPrimitiveDrawInterface* PDI)
+		{
+			Visualization.DrawWindVelocity(PDI, EditorVisualization.GetWindVelocityLengthScale());
+		}),
+		LOCTEXT("ChaosVisName_WindVelocity", "Wind Velocity"), 
+		LOCTEXT("ChaosVisName_WindVelocity_Tooltip", "Draws the Wind Velocity vector"),
+		/*bDisablesSimulation =*/false, /*bHidesClothSections=*/false, /*bDefaultFlagValue=*/false,
+		FAdditionalMenus::CreateLambda([](FClothEditorSimulationVisualization& EditorVisualization, FMenuBuilder& MenuBuilder)
+		{
+			EditorVisualization.ExtendViewportShowMenuWindVelocityLength(MenuBuilder);
+		})),
+	FVisualizationOption(
 		FClothVisualizationDebugDraw::CreateLambda([](const FClothEditorSimulationVisualization&, const ::Chaos::FClothVisualizationNoGC& Visualization, FPrimitiveDrawInterface* PDI)
 		{
 			Visualization.DrawLocalSpace(PDI);
@@ -439,6 +452,32 @@ const FVisualizationOption FVisualizationOption::OptionData[] =
 			EditorVisualization.ExtendViewportShowMenuMorphTargetSelector(MenuBuilder);
 		})),
 	FVisualizationOption(
+		FClothVisualizationDebugDraw::CreateLambda([](const FClothEditorSimulationVisualization& EditorVisualization, const ::Chaos::FClothVisualizationNoGC& Visualization, FPrimitiveDrawInterface* PDI)
+		{
+			const FString* const AccessoryMeshName = EditorVisualization.GetCurrentlySelectedAccessoryMesh();
+			Visualization.DrawAccessoryMesh(PDI, AccessoryMeshName ? FName(*AccessoryMeshName) : NAME_None);
+		}),
+		LOCTEXT("ChaosVisName_DrawAccessoryMesh", "Accessory Mesh"), 
+		LOCTEXT("ChaosVisName_DrawAccessoryMesh_ToolTip", "Draw an accessory mesh."), 
+		/*bDisablesSimulation =*/false, /*bHidesClothSections=*/false, /*bDefaultFlagValue=*/false,
+		FAdditionalMenus::CreateLambda([](FClothEditorSimulationVisualization& EditorVisualization, FMenuBuilder& MenuBuilder)
+		{
+			EditorVisualization.ExtendViewportShowMenuAccessoryMeshSelector(MenuBuilder);
+		})),
+	FVisualizationOption(
+		FClothVisualizationDebugDraw::CreateLambda([](const FClothEditorSimulationVisualization& EditorVisualization, const ::Chaos::FClothVisualizationNoGC& Visualization, FPrimitiveDrawInterface* PDI)
+		{
+			const FString* const AccessoryMeshName = EditorVisualization.GetCurrentlySelectedAccessoryMesh();
+			Visualization.DrawAccessoryMeshNormals(PDI, AccessoryMeshName ? FName(*AccessoryMeshName) : NAME_None, EditorVisualization.GetAccessoryMeshNormalLength());
+		}),
+		LOCTEXT("ChaosVisName_DrawAccessoryMeshNormals", "Accessory Mesh Normals"), 
+		LOCTEXT("ChaosVisName_DrawAccessoryMeshNormals_ToolTip", "Draw an accessory mesh's normals."), 
+		/*bDisablesSimulation =*/false, /*bHidesClothSections=*/false, /*bDefaultFlagValue=*/false,
+		FAdditionalMenus::CreateLambda([](FClothEditorSimulationVisualization& EditorVisualization, FMenuBuilder& MenuBuilder)
+		{
+			EditorVisualization.ExtendViewportShowMenuAccessoryMeshNormalsLength(MenuBuilder);
+		})),
+	FVisualizationOption(
 		FClothVisualizationDebugDraw::CreateLambda([](const FClothEditorSimulationVisualization&, const ::Chaos::FClothVisualizationNoGC& Visualization, FPrimitiveDrawInterface* PDI)
 		{
 			Visualization.DrawInpaintWeightsMatched(PDI);
@@ -463,14 +502,14 @@ FClothEditorSimulationVisualization::FClothEditorSimulationVisualization()
 }
 
 
-void FClothEditorSimulationVisualization::ExtendViewportShowMenu(FMenuBuilder& MenuBuilder, const TFunction<UChaosClothComponent*()>& GetClothComponentFunc)
+void FClothEditorSimulationVisualization::ExtendViewportShowMenu(FMenuBuilder& MenuBuilder, FEditorViewportClient& ViewportClient, const TFunction<UChaosClothComponent*()>& GetClothComponentFunc)
 {
 	MenuBuilder.BeginSection(TEXT("ChaosSimulation_Visualizations"), LOCTEXT("ClothVisualizationSection", "Chaos Cloth Visualization"));
 	{
 		for (uint32 OptionIndex = 0; OptionIndex < Private::FVisualizationOption::Count; ++OptionIndex)
 		{
 			// Handler for visualization entry being clicked
-			const FExecuteAction ExecuteAction = FExecuteAction::CreateLambda([this, OptionIndex, GetClothComponentFunc]()
+			const FExecuteAction ExecuteAction = FExecuteAction::CreateLambda([this, OptionIndex, ViewportClientPtr = &ViewportClient, GetClothComponentFunc]()
 			{
 				Flags[OptionIndex] = !Flags[OptionIndex];
 
@@ -489,6 +528,13 @@ void FClothEditorSimulationVisualization::ExtendViewportShowMenu(FMenuBuilder& M
 						const bool bIsClothSectionsVisible = !Flags[OptionIndex];
 						ShowClothSections(ClothComponent, bIsClothSectionsVisible);
 					}
+
+					// refresh the view
+					if (ViewportClientPtr)
+					{
+						ViewportClientPtr->Invalidate();
+					}
+
 				}
 			});
 
@@ -513,7 +559,7 @@ void FClothEditorSimulationVisualization::ExtendViewportShowMenu(FMenuBuilder& M
 {
 	TWeakPtr<FChaosClothAssetEditor3DViewportClient> ViewportClientWeakPtr(ViewportClient);
 
-	ExtendViewportShowMenu(MenuBuilder, [ViewportClientWeakPtr]() -> UChaosClothComponent*
+	ExtendViewportShowMenu(MenuBuilder, ViewportClient.Get(), [ViewportClientWeakPtr]() -> UChaosClothComponent*
 	{
 		if (TSharedPtr<FChaosClothAssetEditor3DViewportClient> ViewportClient = ViewportClientWeakPtr.Pin())
 		{
@@ -529,7 +575,7 @@ void FClothEditorSimulationVisualization::ExtendViewportShowMenu(FMenuBuilder& M
 {
 	TWeakPtr<FDataflowSimulationViewportClient> ViewportClientWeakPtr(ViewportClient);
 
-	ExtendViewportShowMenu(MenuBuilder, [ViewportClientWeakPtr]() -> UChaosClothComponent*
+	ExtendViewportShowMenu(MenuBuilder, ViewportClient.Get(), [ViewportClientWeakPtr]() -> UChaosClothComponent*
 	{
 		if (TSharedPtr<FDataflowSimulationViewportClient> ViewportClient = ViewportClientWeakPtr.Pin())
 		{
@@ -583,10 +629,17 @@ void FClothEditorSimulationVisualization::RefreshMenusForClothComponent(const UC
 {
 	TArray<FString> WeightMaps;
 	TArray<FString> MorphTargets;
+	TArray<FString> AccessoryMeshes;
 	if (const ::Chaos::FClothVisualizationNoGC* const Visualization = ClothComponent && ClothComponent->GetClothSimulationProxy() ? ClothComponent->GetClothSimulationProxy()->GetClothVisualization() : nullptr)
 	{
 		WeightMaps = Visualization->GetAllWeightMapNames();
 		MorphTargets = Visualization->GetAllMorphTargetNames();
+		const TArray<FName> AccessoryMeshNames = Visualization->GetAllAccessoryMeshNames();
+		AccessoryMeshes.Reserve(AccessoryMeshNames.Num());
+		for (const FName& AccessoryMeshName : AccessoryMeshNames)
+		{
+			AccessoryMeshes.Add(AccessoryMeshName.ToString());
+		}
 	}
 
 	auto RefreshMenuNames = [](const TArray<FString>& AllNames, FNameSelectionData& SelectionData)
@@ -622,6 +675,7 @@ void FClothEditorSimulationVisualization::RefreshMenusForClothComponent(const UC
 
 	RefreshMenuNames(WeightMaps, WeightMapSelection);
 	RefreshMenuNames(MorphTargets, MorphTargetSelection);
+	RefreshMenuNames(AccessoryMeshes, AccessoryMeshSelection);
 }
 
 void FClothEditorSimulationVisualization::DebugDrawSimulation(const UChaosClothComponent* ClothComponent, FPrimitiveDrawInterface* PDI)

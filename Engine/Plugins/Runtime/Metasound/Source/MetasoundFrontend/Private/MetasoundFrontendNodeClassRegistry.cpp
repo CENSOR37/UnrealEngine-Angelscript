@@ -23,6 +23,8 @@
 #include "MetasoundFrontendDataTypeRegistry.h"
 #include "MetasoundFrontendDocumentBuilder.h"
 #include "MetasoundFrontendGraph.h"
+#include "MetasoundFrontendModuleRegistrationMacros.h"
+#include "MetasoundFrontendPages.h"
 #include "MetasoundFrontendProxyDataCache.h"
 #include "MetasoundFrontendRegistryTransaction.h"
 #include "MetasoundFrontendSearchEngine.h"
@@ -191,6 +193,12 @@ namespace Metasound::Frontend
 				// overrides in FMetasoundFrontendDocument based nodes is unsupported. 
 				return TInstancedStruct<FMetaSoundFrontendNodeConfiguration>();
 			}
+
+			virtual bool IsCompatibleNodeConfiguration(TConstStructView<FMetaSoundFrontendNodeConfiguration> InNodeConfiguration) const override
+			{
+				// No node configuration supported for this node type, so only compatible if setting to invalid (null) configuration
+				return !InNodeConfiguration.IsValid();
+			}
 		private:
 			FMetasoundFrontendClass FrontendClass;
 			TSet<FMetasoundFrontendVersion> Interfaces;
@@ -229,6 +237,20 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 		return TInstancedStruct<FMetaSoundFrontendNodeConfiguration>();
 	}
+#endif
+
+#if WITH_EDITORONLY_DATA
+		FName INodeClassRegistryEntry::GetPluginName() const
+		{
+			// Default implementation returns default FName
+			return FName();
+		}
+
+		FName INodeClassRegistryEntry::GetModuleName() const
+		{
+			// Default implementation returns default FName
+			return FName();
+		}
 #endif
 
 	FNodeClassRegistryTransaction::FNodeClassRegistryTransaction(ETransactionType InType, const FNodeClassInfo& InNodeClassInfo, FNodeClassRegistryTransaction::FTimeType InTimestamp)
@@ -339,13 +361,14 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			return FNodeClassRegistryKey(InClassInfo);
 		}
 	} // namespace NodeClassRegistryKey
+	  
 
-	void FNodeClassRegistry::BuildAndRegisterGraphFromDocument(const FMetasoundFrontendDocument& InDocument, const FProxyDataCache& InProxyDataCache, FNodeClassInfo&& InNodeClassInfo, const FTopLevelAssetPath& AssetPath)
+	void FNodeClassRegistry::BuildAndRegisterGraphFromDocument(const FMetasoundFrontendDocument& InDocument, const FProxyDataCache& InProxyDataCache, FNodeClassInfo&& InNodeClassInfo, const FGraphRegistryKey& InGraphRegistryKey, TArrayView<const FGuid> InPageOrder)
 	{
 		using namespace RegistryPrivate;
 
 		METASOUND_TRACE_CPUPROFILER_EVENT_SCOPE(Metasound::FNodeClassRegistry::BuildAndRegisterGraphFromDocument);
-		METASOUND_TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("Metasound::FNodeClassRegistry::BuildAndRegisterGraphFromDocument asset %s"), *AssetPath.ToString()));
+		METASOUND_TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("Metasound::FNodeClassRegistry::BuildAndRegisterGraphFromDocument asset %s"), *InGraphRegistryKey.AssetPath.GetAssetName().ToString()));
 
 		FGuid AssetClassID;
 		if (IMetaSoundAssetManager* AssetManager = IMetaSoundAssetManager::Get())
@@ -354,15 +377,15 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 		else
 		{
-			UE_LOG(LogMetaSound, Warning, TEXT("No AssetManager registered, registering bespoke AssetClassID '%s' for asset '%s'"), *AssetClassID.ToString(), *AssetPath.ToString());
+			UE_LOG(LogMetaSound, Warning, TEXT("No AssetManager registered, registering bespoke AssetClassID '%s' for asset '%s'"), *AssetClassID.ToString(), *InGraphRegistryKey.AssetPath.ToString());
 			AssetClassID = FGuid::NewGuid();
 		}
 
 		// Use the asset class id for the graph id because it should be locally unique per asset.
-		TUniquePtr<FFrontendGraph> FrontendGraph = Frontend::FGraphBuilder::CreateGraph(InDocument, InProxyDataCache, AssetPath.ToString(), /*GraphId=*/AssetClassID);
+		TUniquePtr<FFrontendGraph> FrontendGraph = Frontend::FGraphBuilder::CreateGraph(InDocument, InProxyDataCache, InGraphRegistryKey.AssetPath, /*GraphId=*/ AssetClassID, InPageOrder);
 		if (!FrontendGraph.IsValid())
 		{
-			UE_LOG(LogMetaSound, Error, TEXT("Failed to build MetaSound graph in asset '%s'"), *AssetPath.ToString());
+			UE_LOG(LogMetaSound, Error, TEXT("Failed to build MetaSound graph in asset '%s'"), *InGraphRegistryKey.AssetPath.ToString());
 		}
 
 		TSharedPtr<const FGraph> GraphToRegister(FrontendGraph.Release());
@@ -371,15 +394,16 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			InDocument.Interfaces,
 			MoveTemp(InNodeClassInfo),
 			GraphToRegister,
-			AssetPath);
+			InGraphRegistryKey.AssetPath);
 
-		const FNodeClassRegistryKey RegistryKey = RegisterNodeInternal(MoveTemp(RegistryEntry));
+		const FNodeClassRegistryKey NodeRegistryKey = RegisterNodeInternal(MoveTemp(RegistryEntry));
+		checkf(NodeRegistryKey == InGraphRegistryKey.NodeKey, TEXT("Mismatched between expected node registry key for registered MetaSound graph. Expected %s but found %s"), *InGraphRegistryKey.NodeKey.ToString(), *NodeRegistryKey.ToString());
 
-		// Key must use the asset path provided to function and *NOT* that of the
-		// document's owning DocumentInterface object, as that may be a built/optimized
-		// transient object with a different, transient asset path.
-		const FGraphRegistryKey GraphKey { RegistryKey, AssetPath };
-		RegisterGraphInternal(GraphKey, GraphToRegister);
+		// Key must use the graph registry key provided to this function and *NOT* one created 
+		// from the document's owning DocumentInterface object, as that may have been 
+		// built/optimized using a transient object with a different, transient asset path 
+		// and different UObject UniqueID.
+		RegisterGraphInternal(InGraphRegistryKey, GraphToRegister);
 	}
 
 	FNodeClassRegistry* FNodeClassRegistry::LazySingleton = nullptr;
@@ -414,7 +438,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		METASOUND_LLM_SCOPE;
 		METASOUND_TRACE_CPUPROFILER_EVENT_SCOPE(metasound::FNodeClassRegistry::RegisterPendingNodes);
 		{
-			FScopeLock ScopeLock(&LazyInitCommandCritSection);
+			UE::TScopeLock ScopeLock(LazyInitCommandCritSection);
 
 			for (TUniqueFunction<void()>& Command : LazyInitCommands)
 			{
@@ -423,6 +447,13 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 			LazyInitCommands.Empty();
 		}
+
+		// For backwards compatibility, also register global registration list
+		// to mimic behavior before the introduction of the module specific registration
+		// lists.
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		RegistrationPrivate::FGlobalRegistrationList::RegisterAll(FModuleInfo{}, RegistrationPrivate::FGlobalRegistrationList::GetHeadAction());
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		if (!IsRunningCommandlet())
 		{
@@ -434,7 +465,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	bool FNodeClassRegistry::EnqueueInitCommand(TUniqueFunction<void()>&& InFunc)
 	{
 
-		FScopeLock ScopeLock(&LazyInitCommandCritSection);
+		UE::TScopeLock ScopeLock(LazyInitCommandCritSection);
 		if (LazyInitCommands.Num() >= MaxNumNodesAndDatatypesToInitialize)
 		{
 			UE_LOG(LogMetaSound, Warning, TEXT("Registering more that %d nodes and datatypes for metasounds! Consider increasing MetasoundFrontendRegistryContainer::MaxNumNodesAndDatatypesToInitialize."), MaxNumNodesAndDatatypesToInitialize);
@@ -446,7 +477,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	void FNodeClassRegistry::SetObjectReferencer(TUniquePtr<IObjectReferencer> InReferencer)
 	{
-		FScopeLock LockActiveReg(&ActiveRegistrationTasksCriticalSection);
+		UE::TScopeLock LockActiveReg(ActiveRegistrationTasksCriticalSection);
 		checkf(ActiveRegistrationTasks.IsEmpty(), TEXT("Object Referencer cannot be set while registry is actively being manipulated"));
 		ObjectReferencer = MoveTemp(InReferencer);
 	}
@@ -514,7 +545,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return MakeUnique<FNodeClassRegistryTransactionStream>(TransactionBuffer);
 	}
 
-	FGraphRegistryKey FNodeClassRegistry::RegisterGraph(const TScriptInterface<IMetaSoundDocumentInterface>& InDocumentInterface)
+	FGraphRegistryKey FNodeClassRegistry::RegisterGraph(const TScriptInterface<IMetaSoundDocumentInterface>& InDocumentInterface, TArrayView<const FGuid> InPageOrder)
 	{
 		using namespace UE;
 
@@ -523,14 +554,19 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		check(InDocumentInterface);
 		check(IsInGameThread());
 
+		uint32 OwningObjUniqueID = (uint32)INDEX_NONE;
+		if (const UObject* OwningObj = InDocumentInterface.GetObject())
+		{
+			OwningObjUniqueID = OwningObj->GetUniqueID();
+		}
 		const FMetasoundFrontendDocument& Document = InDocumentInterface->GetConstDocument();
 		const FTopLevelAssetPath AssetPath = InDocumentInterface->GetAssetPathChecked();
-		const FGraphRegistryKey RegistryKey { FNodeClassRegistryKey(Document.RootGraph), AssetPath };
+		const FGraphRegistryKey RegistryKey { FNodeClassRegistryKey(Document.RootGraph), AssetPath, OwningObjUniqueID };
 
 		if (!RegistryKey.IsValid())
 		{
 			// Do not attempt to build and register a MetaSound with an invalid registry key
-			UE_LOG(LogMetaSound, Warning, TEXT("Registry key is invalid when attempting to register graph for asset %s"), *AssetPath.ToString());
+			UE_LOG(LogMetaSound, Warning, TEXT("Registry key is invalid when attempting to register graph for asset %s, key %s"), *AssetPath.ToString(), *RegistryKey.ToString());
 			return RegistryKey;
 		}
 
@@ -545,24 +581,27 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		// built version as the build process may in fact create a new object with a transient path.
 		const TScriptInterface<IMetaSoundDocumentInterface> RegistryDocInterface = RegistryPrivate::BuildRegistryDocument(InDocumentInterface, bAsync);
 
-		UObject* OwningObject = RegistryDocInterface.GetObject();
-		check(OwningObject);
 
 		// Proxies are created synchronously to avoid creating proxies in async tasks. Proxies
 		// are created from UObjects which need to be protected from GC and non-GT access.
 		FProxyDataCache ProxyDataCache;
-		ProxyDataCache.CreateAndCacheProxies(Document);
+		ProxyDataCache.CreateAndCacheProxies(Document, InPageOrder);
 
 #if !NO_LOGGING
 		if (UE_LOG_ACTIVE(LogMetaSound, Verbose))
 		{
-			const FGuid PageID = IDocumentBuilderRegistry::GetChecked().ResolveTargetPageID(Document.RootGraph);
+			FGuid GraphPageID = DefaultPageID;
+			if (const FMetasoundFrontendGraph* GraphPage = FindPreferredPage(Document.RootGraph.GetConstGraphPages(), InPageOrder))
+			{
+				GraphPageID = GraphPage->PageID;
+			}
+
 			const bool bContainsMultipleGraphs = Document.RootGraph.GetConstGraphPages().Num() > 1;
-			if (bContainsMultipleGraphs || PageID != Metasound::Frontend::DefaultPageID)
+			if (bContainsMultipleGraphs || GraphPageID != Metasound::Frontend::DefaultPageID)
 			{
 				UE_LOG(LogMetaSound, Verbose, TEXT("Registered MetaSound '%s' Graph Page with PageID '%s'."),
 					*AssetPath.GetAssetName().ToString(),
-					*PageID.ToString());
+					*GraphPageID.ToString());
 				if (bContainsMultipleGraphs)
 				{
 					UE_LOG(LogMetaSound, Verbose, TEXT("Graphs found with following PageIDs Implemented:"));
@@ -585,15 +624,19 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		if (bAsync)
 		{
+			// Keep track of exact registration task to ensure correct task instance is removed upon task completion. 
+			int32 RegistrationTaskID = ++RegistrationTaskCntr;
+			
+			TArray<FGuid> PageOrder(InPageOrder.GetData(), InPageOrder.Num());
 			Tasks::FTask BuildAndRegisterTask = AsyncRegistrationPipe.Launch(
 				UE_SOURCE_LOCATION,
-				[RegistryKey, ClassInfo = MoveTemp(NodeClassInfo), AssetPath, RegistryDocInterface, ProxyDataCache = MoveTemp(ProxyDataCache)]() mutable
+				[RegistryKey, ClassInfo = MoveTemp(NodeClassInfo), RegistryDocInterface, ProxyDataCache = MoveTemp(ProxyDataCache), PageOrder = MoveTemp(PageOrder), RegistrationTaskID]() mutable
 				{
 					FNodeClassRegistry& Registry = FNodeClassRegistry::Get();
 					// Unregister the graph before re-registering
 					Registry.UnregisterGraphInternal(RegistryKey);
-					Registry.BuildAndRegisterGraphFromDocument(RegistryDocInterface->GetConstDocument(), ProxyDataCache, MoveTemp(ClassInfo), AssetPath);
-					Registry.RemoveRegistrationTask(RegistryKey, FNodeClassRegistryTransaction::ETransactionType::NodeRegistration);
+					Registry.BuildAndRegisterGraphFromDocument(RegistryDocInterface->GetConstDocument(), ProxyDataCache, MoveTemp(ClassInfo), RegistryKey, PageOrder);
+					Registry.RemoveRegistrationTask(RegistryKey, RegistrationTaskID, FNodeClassRegistryTransaction::ETransactionType::NodeRegistration);
 					Registry.RemoveDocumentReference(RegistryDocInterface);
 				}
 			);
@@ -603,7 +646,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			{
 				FNodeClassRegistryTransaction::ETransactionType::NodeRegistration,
 				BuildAndRegisterTask,
-				AssetPath
+				AssetPath,
+				RegistrationTaskID
 			});
 		}
 		else
@@ -611,7 +655,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			UnregisterGraphInternal(RegistryKey);
 
 			// Build and register graph synchronously
-			BuildAndRegisterGraphFromDocument(RegistryDocInterface->GetConstDocument(), ProxyDataCache, MoveTemp(NodeClassInfo), AssetPath);
+			BuildAndRegisterGraphFromDocument(RegistryDocInterface->GetConstDocument(), ProxyDataCache, MoveTemp(NodeClassInfo), RegistryKey, InPageOrder);
 		}
 
 		return RegistryKey;
@@ -619,26 +663,22 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	void FNodeClassRegistry::AddRegistrationTask(const FGraphRegistryKey& InKey, FActiveRegistrationTaskInfo&& TaskInfo)
 	{
-		FScopeLock LockActiveReg(&ActiveRegistrationTasksCriticalSection);
+		UE::TScopeLock LockActiveReg(ActiveRegistrationTasksCriticalSection);
 		ActiveRegistrationTasks.FindOrAdd(InKey.NodeKey).Add(MoveTemp(TaskInfo));
 	}
 
-	void FNodeClassRegistry::RemoveRegistrationTask(const FGraphRegistryKey& InKey, FNodeClassRegistryTransaction::ETransactionType TransactionType)
+	void FNodeClassRegistry::RemoveRegistrationTask(const FGraphRegistryKey& InKey, int32 InRegistrationTaskID, FNodeClassRegistryTransaction::ETransactionType TransactionType)
 	{
-		FScopeLock LockActiveReg(&ActiveRegistrationTasksCriticalSection);
+		UE::TScopeLock LockActiveReg(ActiveRegistrationTasksCriticalSection);
 
 		int32 NumRemoved = 0;
-		if (InKey.AssetPath.IsNull())  // Null provided path instructs to remove all tasks related to the underlying Node Registry Key
+		if (TArray<FActiveRegistrationTaskInfo>* TaskInfos = ActiveRegistrationTasks.Find(InKey.NodeKey))
 		{
-			NumRemoved = ActiveRegistrationTasks.Remove(InKey.NodeKey);
-		}
-		else if (TArray<FActiveRegistrationTaskInfo>* TaskInfos = ActiveRegistrationTasks.Find(InKey.NodeKey))
-		{
-			auto MatchesEntryInTask = [&InKey, &TransactionType](const FActiveRegistrationTaskInfo& Info)
+			auto MatchesEntryInTask = [&TransactionType, InRegistrationTaskID](const FActiveRegistrationTaskInfo& Info)
 			{
-				const bool bIsAssetPath = Info.AssetPath == InKey.AssetPath;
 				const bool bIsTransactionType = Info.TransactionType == TransactionType;
-				return bIsAssetPath && bIsTransactionType;
+				const bool bIsSameRegistrationTaskID = Info.RegistrationTaskID == InRegistrationTaskID;
+				return bIsTransactionType && bIsSameRegistrationTaskID;
 			};
 
 			NumRemoved = TaskInfos->RemoveAllSwap(MatchesEntryInTask, EAllowShrinking::No);
@@ -667,7 +707,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	void FNodeClassRegistry::AddDocumentReference(TScriptInterface<IMetaSoundDocumentInterface> DocumentInterface)
 	{
-		FScopeLock LockActiveReg(&ObjectReferencerCriticalSection);
+		UE::TScopeLock LockActiveReg(ObjectReferencerCriticalSection);
 		if (UObject* Object = DocumentInterface.GetObject())
 		{
 			if (ObjectReferencer)
@@ -679,7 +719,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	void FNodeClassRegistry::RemoveDocumentReference(TScriptInterface<IMetaSoundDocumentInterface> DocumentInterface)
 	{
-		FScopeLock LockActiveReg(&ObjectReferencerCriticalSection);
+		UE::TScopeLock LockActiveReg(ObjectReferencerCriticalSection);
 		if (UObject* Object = DocumentInterface.GetObject())
 		{
 			if (ObjectReferencer)
@@ -693,7 +733,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		using namespace RegistryPrivate;
 
-		FScopeLock Lock(&RegistryMapsCriticalSection);
+		UE::TScopeLock Lock(RegistryMapsCriticalSection);
 
 #if !NO_LOGGING
 		if (RegisteredGraphs.Contains(InKey))
@@ -711,7 +751,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		METASOUND_TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*InKey.ToString(TEXT("FNodeClassRegistry::UnregisterGraphInternal")));
 
-		FScopeLock Lock(&RegistryMapsCriticalSection);
+		UE::TScopeLock Lock(RegistryMapsCriticalSection);
 		{
 			if (!RegisteredGraphs.Contains(InKey))
 			{
@@ -784,21 +824,25 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		const bool bAsync = !(InDocumentInterface->IsActivelyBuilding() || ConsoleVariables::bDisableAsyncGraphRegistration);
 		if (bAsync)
 		{
+			// Keep track of exact registration task to ensure correct task instance is removed upon task completion. 
+			int32 RegistrationTaskID = ++RegistrationTaskCntr;
+
 			// Wait for any async tasks that are in flight which correspond to the same graph
 			WaitForAsyncGraphRegistration(InRegistryKey);
 
-			Tasks::FTask UnregisterTask = AsyncRegistrationPipe.Launch(UE_SOURCE_LOCATION, [RegistryKey = InRegistryKey]()
+			Tasks::FTask UnregisterTask = AsyncRegistrationPipe.Launch(UE_SOURCE_LOCATION, [RegistryKey = InRegistryKey, RegistrationTaskID]()
 			{
 				FNodeClassRegistry& Registry = FNodeClassRegistry::Get();
 				Registry.UnregisterGraphInternal(RegistryKey);
-				Registry.RemoveRegistrationTask(RegistryKey, FNodeClassRegistryTransaction::ETransactionType::NodeUnregistration);
+				Registry.RemoveRegistrationTask(RegistryKey, RegistrationTaskID, FNodeClassRegistryTransaction::ETransactionType::NodeUnregistration);
 			});
 
 			AddRegistrationTask(InRegistryKey, FActiveRegistrationTaskInfo
 			{
 				FNodeClassRegistryTransaction::ETransactionType::NodeUnregistration,
 				UnregisterTask,
-				InRegistryKey.AssetPath
+				InRegistryKey.AssetPath,
+				RegistrationTaskID
 			});
 		}
 		else
@@ -815,7 +859,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		TSharedPtr<const FGraph> Graph;
 		{
-			FScopeLock Lock(&RegistryMapsCriticalSection);
+			UE::TScopeLock Lock(RegistryMapsCriticalSection);
 			if (const TSharedPtr<const FGraph>* RegisteredGraph = RegisteredGraphs.Find(InKey))
 			{
 				Graph = *RegisteredGraph;
@@ -849,9 +893,9 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		TArray<TSharedRef<INodeClassRegistryEntry>> Entries;
 #endif // !NO_LOGGING
 
+		TSharedRef<INodeClassRegistryEntry, ESPMode::ThreadSafe> Entry(InEntry.Release());
 		{
-			TSharedRef<INodeClassRegistryEntry, ESPMode::ThreadSafe> Entry(InEntry.Release());
-			FScopeLock Lock(&RegistryMapsCriticalSection);
+			UE::TScopeLock Lock(RegistryMapsCriticalSection);
 			// check to see if an identical node was already registered, and log if necessary
 			// Store registry elements in map so nodes can be queried using registry key.
 			RegisteredNodes.Add(Key, Entry);
@@ -861,20 +905,27 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #endif // !NO_LOGGING
 		}
 
-#if !NO_LOGGING
+#if !NO_LOGGING 
 		if (Entries.Num() > 1)
 		{
 			if (IMetaSoundAssetManager* AssetManager = IMetaSoundAssetManager::Get())
 			{
-				const TArray<FTopLevelAssetPath> AssetPaths = AssetManager->FindAssetPaths(FMetaSoundAssetKey(Key));
-				TArray<FString> ExistingPaths;
-				Algo::Transform(AssetPaths, ExistingPaths, [](const FTopLevelAssetPath& AssetPath) { return AssetPath.ToString(); });
-				const FString ExistingAssetPaths = FString::Join(ExistingPaths, TEXT("\n"));
-				UE_LOG(LogMetaSound, Error,
-					TEXT("Multiple node classes with key '%s' registered. Assets currently registered with class name:\n%s"),
-						* Key.ToString(),
-						*ExistingAssetPaths
-				);
+				if (AssetManager->IsAssetClass(Entry->GetFrontendClass().Metadata))
+				{
+					const TArray<FTopLevelAssetPath> AssetPaths = AssetManager->FindAssetPaths(FMetaSoundAssetKey(Key));
+					TArray<FString> ExistingPaths;
+					Algo::Transform(AssetPaths, ExistingPaths, [](const FTopLevelAssetPath& AssetPath) { return AssetPath.ToString(); });
+					const FString ExistingAssetPaths = FString::Join(ExistingPaths, TEXT("\n"));
+					UE_LOG(LogMetaSound, Error,
+						TEXT("Multiple node classes with key '%s' registered. Assets currently registered with class name:\n%s"),
+							* Key.ToString(),
+							*ExistingAssetPaths
+					);
+				}
+				else
+				{
+					UE_LOG(LogMetaSound, Error, TEXT("Multiple node classes with key '%s' registered."),*Key.ToString());
+				}
 			}
 		}
 #endif // !NO_LOGGING
@@ -898,6 +949,135 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return Key;
 	}
 
+#if WITH_EDITORONLY_DATA
+	bool FNodeClassRegistry::RegisterNodeMigration(const FNodeMigrationInfo& InMigrationInfo)
+	{
+		FNodeClassInfo ClassInfo;
+		ClassInfo.ClassName = InMigrationInfo.ClassName;
+		ClassInfo.Version = FMetasoundFrontendVersionNumber{ .Major=InMigrationInfo.MajorVersion, .Minor=InMigrationInfo.MinorVersion };
+		ClassInfo.Type = EMetasoundFrontendClassType::External;
+
+		const FNodeClassRegistryKey Key{ClassInfo};
+
+		// Attempts to register the exact same migration info twice will result in bSuccess=false
+		bool bSuccess = false;
+
+		// Add to map of migrations
+		{
+			UE::TScopeLock Lock(RegistryMapsCriticalSection);
+			if (nullptr == NodeMigrations.FindPair(Key, InMigrationInfo))
+			{
+				NodeMigrations.Add(Key, InMigrationInfo);
+				bSuccess = true;
+			}
+		}
+
+		if (bSuccess)
+		{
+			// Add to transactions so that the search engine knows it exists. 
+			const FNodeClassRegistryTransaction::FTimeType Timestamp = FPlatformTime::Cycles64();
+			TransactionBuffer->AddTransaction(FNodeClassRegistryTransaction(FNodeClassRegistryTransaction::ETransactionType::NodeMigrationRegistration, ClassInfo, Timestamp));
+		}
+
+		UE_CLOG(!bSuccess, LogMetaSound, Error, TEXT("Invalid attempt to register node migration more than once: %s. Please ensure node migration info is unique."), *InMigrationInfo.ToString());
+
+
+		return bSuccess;
+	}
+
+	bool FNodeClassRegistry::UnregisterNodeMigration(const FNodeMigrationInfo& InMigrationInfo)
+	{
+		FNodeClassInfo ClassInfo;
+		ClassInfo.ClassName = InMigrationInfo.ClassName;
+		ClassInfo.Version = FMetasoundFrontendVersionNumber{ .Major=InMigrationInfo.MajorVersion, .Minor=InMigrationInfo.MinorVersion };
+		ClassInfo.Type = EMetasoundFrontendClassType::External;
+
+		const FNodeClassRegistryKey Key{ClassInfo};
+
+		// Attempts to unregister a migration that does not exist will result in bSuccess=false
+		bool bSuccess = false;
+
+		// remove from map of migrations
+		{
+			UE::TScopeLock Lock(RegistryMapsCriticalSection);
+			int32 NumRemoved = NodeMigrations.Remove(Key, InMigrationInfo);
+			if (NumRemoved > 0)
+			{
+				bSuccess = true;
+			}
+		}
+
+		if (bSuccess)
+		{
+			// Add to transactions so that the search engine knows it exists. 
+			const FNodeClassRegistryTransaction::FTimeType Timestamp = FPlatformTime::Cycles64();
+			TransactionBuffer->AddTransaction(FNodeClassRegistryTransaction(FNodeClassRegistryTransaction::ETransactionType::NodeMigrationUnregistration, ClassInfo, Timestamp));
+		}
+
+		UE_CLOG(!bSuccess, LogMetaSound, Error, TEXT("Invalid attempt to unregister node migration more than once: %s. Please ensure node migration info is unique."), *InMigrationInfo.ToString());
+
+		return bSuccess;
+	}
+
+	bool FNodeClassRegistry::RegisterNodeUpdateTransform(const FNodeClassRegistryKey& InNodeClassKey, const TSharedRef<const INodeUpdateTransform>& InNodeUpdateTransform)
+	{
+		if (IsNodeRegistered(InNodeClassKey))
+		{
+			UE::TScopeLock Lock(RegistryMapsCriticalSection);
+			NodeUpdateTransforms.Add(InNodeClassKey, InNodeUpdateTransform);
+			return true;
+		}
+		UE_LOG(LogMetaSound, Error, TEXT("Invalid attempt to register node update transform for node key %s that is not registered."), *InNodeClassKey.ToString());
+		return false;
+	}
+
+	bool FNodeClassRegistry::RegisterNodeUpdateTransform(const TArray<const FNodeClassRegistryKey>& InNodeClassKeys, const TSharedRef<const INodeUpdateTransform>& InNodeUpdateTransform)
+	{
+		bool bSuccess = true;
+		UE::TScopeLock Lock(RegistryMapsCriticalSection);
+		for (const FNodeClassRegistryKey& Key : InNodeClassKeys)
+		{
+			if (IsNodeRegistered(Key))
+			{
+				NodeUpdateTransforms.Add(Key, InNodeUpdateTransform);
+			}
+			else
+			{
+				bSuccess = false;
+				UE_LOG(LogMetaSound, Error, TEXT("Invalid attempt to register node update transform for node key %s that is not registered."), *Key.ToString());
+			}
+		}
+		return bSuccess;
+	}
+
+	bool FNodeClassRegistry::UnregisterNodeUpdateTransform(const FNodeClassRegistryKey& InNodeUpdateTransformKey)
+	{
+		UE::TScopeLock Lock(RegistryMapsCriticalSection);
+		return NodeUpdateTransforms.Remove(InNodeUpdateTransformKey) > 0;
+	}
+
+	bool FNodeClassRegistry::UnregisterNodeUpdateTransform(const TArray<const FNodeClassRegistryKey>& InNodeUpdateTransformKeys)
+	{
+		bool bSuccess = true;
+		UE::TScopeLock Lock(RegistryMapsCriticalSection);
+		for (const FNodeClassRegistryKey& Key : InNodeUpdateTransformKeys)
+		{
+			bSuccess &= NodeUpdateTransforms.Remove(Key) > 0;
+		}
+		return bSuccess;
+	}
+
+	TSharedPtr<const INodeUpdateTransform> FNodeClassRegistry::FindNodeUpdateTransform(const FNodeClassRegistryKey& InUpdateKey) const
+	{
+		const TSharedRef<const INodeUpdateTransform, ESPMode::ThreadSafe>* NodeUpdateTransform = NodeUpdateTransforms.Find(InUpdateKey);
+		if (NodeUpdateTransform)
+		{
+			return *NodeUpdateTransform;
+		}
+		return nullptr;
+	}
+#endif // WITH_EDITORONLY_DATA
+
 	FNodeClassRegistryKey FNodeClassRegistry::RegisterNodeTemplate(TUniquePtr<INodeTemplateRegistryEntry>&& InEntry)
 	{
 		METASOUND_LLM_SCOPE;
@@ -913,7 +1093,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			Key = FNodeClassRegistryKey(Entry->GetClassInfo());
 
 			{
-				FScopeLock Lock(&RegistryMapsCriticalSection);
+				UE::TScopeLock Lock(RegistryMapsCriticalSection);
 				// check to see if an identical node was already registered, and log
 				ensureAlwaysMsgf(
 					!RegisteredNodeTemplates.Contains(Key),
@@ -941,7 +1121,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		{
 			METASOUND_TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("FNodeClassRegistry::UnregisterNodeInternal key %s"), *InKey.ToString()))
 
-			FScopeLock Lock(&RegistryMapsCriticalSection);
+			UE::TScopeLock Lock(RegistryMapsCriticalSection);
 			if (const TSharedRef<INodeClassRegistryEntry, ESPMode::ThreadSafe>* EntryPtr = RegisteredNodes.Find(InKey))
 			{
 				const TSharedRef<INodeClassRegistryEntry>& Entry = *EntryPtr;
@@ -991,7 +1171,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				TransactionBuffer->AddTransaction(FNodeClassRegistryTransaction(FNodeClassRegistryTransaction::ETransactionType::NodeUnregistration, Entry->GetClassInfo(), Timestamp));
 
 				{
-					FScopeLock Lock(&RegistryMapsCriticalSection);
+					UE::TScopeLock Lock(RegistryMapsCriticalSection);
 					RegisteredNodeTemplates.Remove(InKey);
 				}
 				return true;
@@ -1026,7 +1206,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		auto IsNodeRegisteredInternal = [this, &InKey]() -> bool
 		{
-			FScopeLock Lock(&RegistryMapsCriticalSection);
+			UE::TScopeLock Lock(RegistryMapsCriticalSection);
 			return RegisteredNodes.Contains(InKey) || RegisteredNodeTemplates.Contains(InKey);
 		};
 
@@ -1046,7 +1226,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		WaitForAsyncGraphRegistration(InKey);
 
 		{
-			FScopeLock Lock(&RegistryMapsCriticalSection);
+			UE::TScopeLock Lock(RegistryMapsCriticalSection);
 			return RegisteredGraphs.Contains(InKey);
 		}
 	}
@@ -1085,6 +1265,18 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 
 		return false;
+	}
+
+	bool FNodeClassRegistry::IsCompatibleNodeConfiguration(const FNodeClassRegistryKey& InKey, TConstStructView<FMetaSoundFrontendNodeConfiguration> InNodeConfiguration) const
+	{
+		bool bIsCompatible = false;
+		auto GetNodeConfigurationCompatibility = [&bIsCompatible, &InNodeConfiguration](const INodeClassRegistryEntry& Entry)
+		{
+			bIsCompatible = Entry.IsCompatibleNodeConfiguration(InNodeConfiguration);
+		};
+
+		AccessNodeEntryThreadSafe(InKey, GetNodeConfigurationCompatibility);
+		return bIsCompatible;
 	}
 
 	TInstancedStruct<FMetaSoundFrontendNodeConfiguration> FNodeClassRegistry::CreateFrontendNodeConfiguration(const FNodeClassRegistryKey& InKey) const
@@ -1224,12 +1416,23 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		auto TryAccessNodeEntry = [this, &InKey, &InFunc]() -> bool
 		{
-			FScopeLock Lock(&RegistryMapsCriticalSection);
+			UE::TScopeLock Lock(RegistryMapsCriticalSection);
 			if (const TSharedRef<INodeClassRegistryEntry, ESPMode::ThreadSafe>* Entry = RegisteredNodes.Find(InKey))
 			{
 				InFunc(*(*Entry));
 				return true;
 			}
+#if WITH_EDITORONLY_DATA
+			else if (const FNodeMigrationInfo* Migration = NodeMigrations.Find(InKey))
+			{
+				TArray<const FNodeMigrationInfo*> Migrations;
+				NodeMigrations.MultiFindPointer(InKey, Migrations);
+				for (const FNodeMigrationInfo* Info : Migrations)
+				{
+					UE_LOG(LogMetaSound, Error, TEXT("Node cannot be found because it has been migrated. %s. Please update your MetaSound Graph or add plugin %s as a depedency."), *Info->ToString(), *Info->ToPlugin.ToString());
+				}
+			}
+#endif // if WITH_EDITORONLY_DATA
 			return false;
 		};
 
@@ -1247,7 +1450,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	const INodeTemplateRegistryEntry* FNodeClassRegistry::FindNodeTemplateEntry(const FNodeClassRegistryKey& InKey) const
 	{
-		FScopeLock Lock(&RegistryMapsCriticalSection);
+		UE::TScopeLock Lock(RegistryMapsCriticalSection);
 		if (const TSharedRef<INodeTemplateRegistryEntry, ESPMode::ThreadSafe>* Entry = RegisteredNodeTemplates.Find(InKey))
 		{
 			return &Entry->Get();
@@ -1274,7 +1477,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		TArray<FTask> TasksToWaitFor;
 		{
-			FScopeLock Lock(&ActiveRegistrationTasksCriticalSection);
+			UE::TScopeLock Lock(ActiveRegistrationTasksCriticalSection);
 			if (const TArray<FActiveRegistrationTaskInfo>* FoundTasks = ActiveRegistrationTasks.Find(InRegistryKey))
 			{
 				// Filter by asset path or ignore if not provided
@@ -1297,6 +1500,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	INodeClassRegistry* INodeClassRegistry::Get()
 	{
 		return &Metasound::Frontend::FNodeClassRegistry::Get();
+	}
+
+	INodeClassRegistry& INodeClassRegistry::GetChecked()
+	{
+		return Metasound::Frontend::FNodeClassRegistry::Get();
 	}
 
 	void INodeClassRegistry::ShutdownMetasoundFrontend()

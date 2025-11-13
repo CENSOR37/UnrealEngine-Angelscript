@@ -9,6 +9,8 @@
 #include "HAL/PlatformStackWalk.h"
 #include "HAL/ThreadHeartBeat.h"
 #include "Misc/FeedbackContext.h"
+#include "Templates/Greater.h"
+#include "Misc/StringOutputDevice.h"
 #include "UObject/FastReferenceCollector.h"
 #include "UObject/GCObject.h"
 #include "UObject/GarbageCollectionInternalFlags.h"
@@ -80,6 +82,7 @@ namespace UE::ReferenceChainSearch
 		{
 			const UObject* Object = VertexToObject(Vertex);
 			return Object->HasAnyInternalFlags(EInternalObjectFlags_RootFlags)
+				|| Object->GetRefCount() != 0
 				|| (GARBAGE_COLLECTION_KEEPFLAGS != RF_NoFlags && Object->HasAnyFlags(GARBAGE_COLLECTION_KEEPFLAGS)
 					&& !(SearchMode & EReferenceChainSearchMode::FullChain));
 		}
@@ -190,6 +193,7 @@ namespace UE::ReferenceChainSearch
 		{
 			ObjectType Object = VertexToObject(Vertex);
 			return Object->HasAnyInternalFlags(EInternalObjectFlags_RootFlags)
+				|| Object->GetRefCount() != 0
 				|| (GARBAGE_COLLECTION_KEEPFLAGS != RF_NoFlags && Object->HasAnyFlags(GARBAGE_COLLECTION_KEEPFLAGS)
 					&& !(SearchMode & EReferenceChainSearchMode::FullChain));
 		}
@@ -257,7 +261,7 @@ namespace UE::ReferenceChainSearch
 
 					if (Object != ReferencingObject)
 					{
-						This->HandleObjectReference(ThreadIndex, Object, ReferencingObject, MemberId, Origin);
+						This->HandleObjectReference(Context, ThreadIndex, Object, ReferencingObject, MemberId, Origin);
 					}
 				}
 			}
@@ -502,6 +506,7 @@ namespace UE::ReferenceChainSearch
 		}
 
 		void HandleObjectReference(
+			UE::GC::FWorkerContext& Context,
 			int32 ThreadIndex, UObject* Object, UObject* ReferencingObject, UE::GC::FTokenId TokenIndex, UE::GC::EOrigin TokenType)
 		{
 			FThreadData& ThreadData = AllThreadData[ThreadIndex];
@@ -567,6 +572,7 @@ namespace UE::ReferenceChainSearch
 		}
 
 		void HandleObjectReference(
+			UE::GC::FWorkerContext& Context,
 			int32 ThreadIndex,
 			UObject* Object,
 			UObject* ReferencingObject,
@@ -1069,6 +1075,7 @@ namespace UE::ReferenceChainSearch
 		}
 
 		void HandleObjectReference(
+			UE::GC::FWorkerContext& Context,
 			int32 ThreadIndex, UObject* Object, UObject* ReferencingObject, UE::GC::FMemberId MemberId, UE::GC::EOrigin Origin)
 		{
 			if (!Object || Object == ReferencingObject) // Skip self-references just in case
@@ -1095,8 +1102,7 @@ namespace UE::ReferenceChainSearch
 			*RefInfo = FReferenceChainSearch::FObjectReferenceInfo(ObjectInfo);
 			if (MemberId != UE::GC::EMemberlessId::Collector)
 			{
-				FName MemberName = GetMemberDebugInfo(ReferencingObject->GetClass()->ReferenceSchema.Get(), MemberId).Name;
-				RefInfo->ReferencerName = MemberName;
+				RefInfo->ReferencerName = Context.SchemaStack->ToString();
 				RefInfo->Type = FReferenceChainSearch::EReferenceType::Property;
 			}
 			else
@@ -1108,27 +1114,17 @@ namespace UE::ReferenceChainSearch
 
 				if (FGCObject::GGCObjectReferencer && (!ReferencingObject || ReferencingObject == FGCObject::GGCObjectReferencer))
 				{
-					FString RefName;
-					if (FGCObject::GGCObjectReferencer->GetReferencerName(Object, RefName, true))
+					if (FGCObject::GGCObjectReferencer->GetReferencerName(Object, RefInfo->ReferencerName, true))
 					{
-						// In case FGCObjects misbehave and give us long strings, truncate so we can make them an FName.
-						if (RefName.Len() >= NAME_SIZE)
-						{
-							RefName.LeftInline(NAME_SIZE - 1);
-						}
-						else
-						{
-							RefInfo->ReferencerName = FName(*RefName);
-						}
 					}
 					else if (FGCObject* ReferencingFGCObject = FGCObject::GGCObjectReferencer->GetCurrentlySerializingObject())
 					{
-						RefInfo->ReferencerName = *ReferencingFGCObject->GetReferencerName();
+						RefInfo->ReferencerName = ReferencingFGCObject->GetReferencerName();
 					}
 				}
 				else if (ReferencingObject)
 				{
-					RefInfo->ReferencerName = *ReferencingObject->GetFullName();
+					RefInfo->ReferencerName = ReferencingObject->GetFullName();
 				}
 			}
 		}
@@ -1167,7 +1163,7 @@ namespace UE::ReferenceChainSearch
 					if (RefInfo)
 					{
 						FReferenceChainSearch::EReferenceType ReferenceType = FReferenceChainSearch::EReferenceType::Unknown;
-						if (SourceVertex == GCObjReferencerVertex || RefInfo->ReferencerName == NAME_None)
+						if (SourceVertex == GCObjReferencerVertex || RefInfo->ReferencerName.IsNone())
 						{
 							ReferenceType = FReferenceChainSearch::EReferenceType::AddReferencedObjects;
 						}
@@ -1175,7 +1171,7 @@ namespace UE::ReferenceChainSearch
 						{
 							ReferenceType = FReferenceChainSearch::EReferenceType::Property;
 						}
-						TargetPair.Value = FReferenceChainSearch::FObjectReferenceInfo(TargetInfo, ReferenceType, RefInfo->ReferencerName);
+						TargetPair.Value = FReferenceChainSearch::FObjectReferenceInfo(TargetInfo, ReferenceType, RefInfo->ReferencerName.ToString());
 					}
 				}
 			}
@@ -1293,7 +1289,7 @@ FString FReferenceChainSearch::GetObjectFlags(const FGCObjectInfo& InObject)
 		Flags += TEXT("(Unreachable) ");
 	}
 
-	if (InObject.HasAnyInternalFlags(EInternalObjectFlags::RefCounted))
+	if (InObject.GetRefCount())
 	{
 		Flags += FString::Printf(TEXT("(refcounted<%d>) "), InObject.GetRefCount());
 	}
@@ -1447,13 +1443,13 @@ void FReferenceChainSearch::DumpChain(FReferenceChainSearch::FReferenceChain* Ch
 						*InnermostProperty->GetCPPType(),
 						OutermostProperty->GetOwnerClass()->GetPrefixCPP(),
 						*OutermostProperty->GetOwnerClass()->GetName(),
-						*ReferenceInfo->ReferencerName.ToString());
+						*ReferenceInfo->ReferencerName);
 				}
 				else
 				{
 					// Handle base UObject referencer info (it's only exposed to the GC token stream and not to the reflection system)
-					static const FName ClassPropertyName(TEXT("Class"));
-					static const FName OuterPropertyName(TEXT("Outer"));
+					static const FStringView ClassPropertyName = TEXTVIEW("Class");
+					static const FStringView OuterPropertyName = TEXTVIEW("Outer");
 
 					FString ClassName;
 					if (ReferenceInfo->ReferencerName == ClassPropertyName || ReferenceInfo->ReferencerName == OuterPropertyName)
@@ -1471,7 +1467,7 @@ void FReferenceChainSearch::DumpChain(FReferenceChainSearch::FReferenceChain* Ch
 						// Revert to the internal class name if not
 						ClassName = ReferencerObject->GetClassName();
 					}
-					ReferencingPropertyName = FString::Printf(TEXT("UObject* %s::%s"), *ClassName, *ReferenceInfo->ReferencerName.ToString());
+					ReferencingPropertyName = FString::Printf(TEXT("UObject* %s::%s"), *ClassName, *ReferenceInfo->ReferencerName);
 				}
 
 				Out.Logf(InVerbosityForPrint, TEXT("%s-> %s = %s %s"),
@@ -1483,7 +1479,7 @@ void FReferenceChainSearch::DumpChain(FReferenceChainSearch::FReferenceChain* Ch
 			else if (ReferenceInfo && ReferenceInfo->Type == EReferenceType::AddReferencedObjects)
 			{
 				FString UObjectOrGCObjectName;
-				if (ReferenceInfo->ReferencerName.IsNone())
+				if (ReferenceInfo->ReferencerName.IsEmpty())
 				{
 					UClass* ReferencerClass = Cast<UClass>(ReferencerObject->GetClass()->TryResolveObject());
 					if (ReferencerClass)
@@ -1498,7 +1494,7 @@ void FReferenceChainSearch::DumpChain(FReferenceChainSearch::FReferenceChain* Ch
 				}
 				else
 				{
-					UObjectOrGCObjectName = ReferenceInfo->ReferencerName.ToString();
+					UObjectOrGCObjectName = ReferenceInfo->ReferencerName;
 				}
 
 				Out.Logf(InVerbosityForPrint, TEXT("%s-> %s::AddReferencedObjects(%s %s)"),
@@ -1694,11 +1690,18 @@ int32 FReferenceChainSearch::PrintResults(bool bDumpAllChains /*= false*/, UObje
 	return PrintResults([](FCallbackParams& Params) { return true; }, bDumpAllChains, TargetObject, InVerbosityForPrint);
 }
 
+static TAutoConsoleVariable CVarMaxReferenceChainsToPrint(
+	TEXT("gc.MaxReferenceChainsToPrint"),
+	100,
+	TEXT("Sets the limit of how many reference chains ReferenceChainSearch utility will print"),
+	ECVF_Default
+);
+
 int32 FReferenceChainSearch::PrintResults(TFunctionRef<bool(FCallbackParams& Params)> ReferenceCallback, bool bDumpAllChains /*= false*/, UObject* TargetObject /*= nullptr*/, ELogVerbosity::Type InVerbosityForPrint /*= ELogVerbosity::Log*/) const
 {
 	FSlowHeartBeatScope DisableHangDetection; // This function can be very slow
 
-	const int32 MaxChainsToPrint = 100;
+	const int32 MaxChainsToPrint = CVarMaxReferenceChainsToPrint.GetValueOnAnyThread();
 	int32 NumPrintedChains = 0;
 
 	TMap<uint64, FString> CallstackCache;
@@ -1739,6 +1742,13 @@ int32 FReferenceChainSearch::PrintResults(TFunctionRef<bool(FCallbackParams& Par
 #if !NO_LOGGING
 				GWarn->CategorizedLogf(LogReferenceChain.GetCategoryName(), InVerbosityForPrint,
 					TEXT("%s%s is not currently reachable but it does have some of GARBAGE_COLLECTION_KEEPFLAGS set."), *GetObjectFlags(ObjInfo), *ObjInfo.GetFullName());
+#endif
+			}
+			else if (ObjInfo.GetRefCount() != 0)
+			{
+#if !NO_LOGGING
+				GWarn->CategorizedLogf(LogReferenceChain.GetCategoryName(), InVerbosityForPrint,
+					TEXT("%s%s is not currently reachable but it does have %d refcount set."), *GetObjectFlags(ObjInfo), *ObjInfo.GetFullName(), ObjInfo.GetRefCount());
 #endif
 			}
 			else
@@ -1834,7 +1844,7 @@ void FReferenceChainSearch::Cleanup()
 
 static FORCEINLINE bool HasGarbageCollectionKeepFlags(FGCObjectInfo* ObjectInfo)
 {
-	return ObjectInfo && (ObjectInfo->HasAnyFlags(GARBAGE_COLLECTION_KEEPFLAGS) || ObjectInfo->HasAnyInternalFlags(EInternalObjectFlags_RootFlags));
+	return ObjectInfo && (ObjectInfo->HasAnyFlags(GARBAGE_COLLECTION_KEEPFLAGS) || ObjectInfo->HasAnyInternalFlags(EInternalObjectFlags_RootFlags) || ObjectInfo->GetRefCount() != 0);
 }
 
 static bool PrintStaleReferenceChainsAndFindReferencingObjects(UObject* ObjectToFindReferencesTo, FReferenceChainSearch& RefChainSearch, FGCObjectInfo*& OutGarbageObject, FGCObjectInfo*& OutReferencingObject, ELogVerbosity::Type Verbosity)
@@ -2035,7 +2045,12 @@ TArray<FString> FReferenceChainSearch::FindAndPrintStaleReferencesToObjects(TCon
 
 	if ((Options & EPrintStaleReferencesOptions::Fatal) == EPrintStaleReferencesOptions::Fatal)
 	{
-		UE_LOG(LogLoad, Fatal, TEXT("Fatal world leaks detected. Logging first error, check logs for additional information") LINE_TERMINATOR TEXT("%s"),
+		// If you change the format of this string, update the corresponding AutomationUtils/Matcher/WorldLeakEventMatcher.cs
+		UE_LOG(LogLoad, Fatal, 
+			TEXT("====Fatal World Leaks====") LINE_TERMINATOR
+			TEXT("Logging first error, check logs for additional information") LINE_TERMINATOR 
+			TEXT("%s")
+			TEXT("====End Fatal World Leaks====") LINE_TERMINATOR,
 			Paths.Num() ? *Paths[0] : TEXT("No paths to leaked objects found!"));
 	}
 

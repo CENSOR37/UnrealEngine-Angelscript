@@ -2,9 +2,13 @@
 
 #pragma once
 
+#include "AssetRegistry/PackageReader.h"
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
+#include "Containers/DirectoryTree.h"
+#include "Containers/LockFreeList.h"
 #include "Containers/Map.h"
+#include "Containers/MpscQueue.h"
 #include "Containers/RingBuffer.h"
 #include "Containers/StringFwd.h"
 #include "Containers/StringView.h"
@@ -17,30 +21,69 @@
 #include "HAL/Runnable.h"
 #include "Misc/DateTime.h"
 #include "Misc/Optional.h"
+#include "NonBufferingReadOnlyArchive.h"
 #include "PackageDependencyData.h"
-#include "AssetRegistry/PackageReader.h"
+#include "Tasks/TaskConcurrencyLimiter.h"
 #include "Templates/UniquePtr.h"
 #include "UObject/NameTypes.h"
 
 #include <atomic>
 
 class FArchive;
-struct FAssetData;
-class FDiskCachedAssetData;
 class FAssetRegistryReader;
 class FAssetRegistryWriter; // Not defined if !ALLOW_NAME_BATCH_SAVING
-namespace UE::AssetRegistry { class FAssetRegistryImpl; }
-
-namespace UE::AssetDataGather::Private
+class FDiskCachedAssetData;
+struct FAssetData;
+namespace UE::AssetDataGather { struct FResults; }
+namespace UE::AssetDataGather::Private { class FAssetDataDiscovery; }
+namespace UE::AssetDataGather::Private { class FFileReadScheduler; }
+namespace UE::AssetDataGather::Private { class FFilesToSearch; }
+namespace UE::AssetDataGather::Private { struct FCachePayload; }
+namespace UE::AssetDataGather::Private { struct FDirectoryReadTaskData; }
+namespace UE::AssetDataGather::Private { struct FGatheredPathData; }
+namespace UE::AssetDataGather::Private { struct FPathExistence; }
+namespace UE::AssetDataGather::Private { struct FReadContext; }
+namespace UE::AssetDataGather::Private { struct FSetPathProperties; }
+namespace UE::AssetDataGather::Private { enum class EPriority : uint8; }
+namespace UE::AssetDataGather::Private 
+{ 
+struct FWaitBatchDirectory
 {
-class FAssetDataDiscovery;
-class FFilesToSearch;
-struct FCachePayload;
-struct FGatheredPathData;
-struct FPathExistence;
-struct FSetPathProperties;
-enum class EPriority : uint8;
+	FWaitBatchDirectory(const FStringView InPath, const bool InIsRecursive)
+		: Path(InPath)
+		, bIsRecursive(InIsRecursive)
+	{
+	}
+
+	friend int32 GetTypeHash(const FWaitBatchDirectory& WaitBatchDirectory)
+	{
+		return GetTypeHash(WaitBatchDirectory.Path);
+	}
+
+	FString Path;
+	bool bIsRecursive;
+};
+
+struct FWaitBatchDirectorySetFuncs : BaseKeyFuncs<FWaitBatchDirectory, FString>
+{
+	static FORCEINLINE const FString& GetSetKey(const FWaitBatchDirectory& Element)
+	{
+		return Element.Path;
+	}
+	static FORCEINLINE bool Matches(const FString& A, const FString& B)
+	{
+		return A.Equals(B, ESearchCase::CaseSensitive);
+	}
+	static FORCEINLINE uint32 GetKeyHash(const FString& Key)
+	{
+		return GetTypeHash(Key);
+	}
+};
+
+typedef TSet<FWaitBatchDirectory, FWaitBatchDirectorySetFuncs> FWaitBatchDirectorySet;
 }
+namespace UE::AssetRegistry { class FAssetRegistryImpl; }
+namespace UE::AssetRegistry::Impl { enum class EGatherStatus : uint8; }
 
 #if DO_CHECK
 typedef FCriticalSectionQueryable FGathererCriticalSection;
@@ -53,6 +96,8 @@ typedef FScopeLock FGathererScopeLock;
 #define CHECK_IS_LOCKED_CURRENT_THREAD(CritSec) do {} while (false)
 #define CHECK_IS_NOT_LOCKED_CURRENT_THREAD(CritSec) do {} while (false)
 #endif
+
+DECLARE_TS_MULTICAST_DELEGATE_OneParam(FGatheredResultsEvent, const UE::AssetDataGather::FResults&);
 
 struct FAssetGatherDiagnostics
 {
@@ -129,11 +174,17 @@ struct FResultContext
 class FAssetDataGatherer : public FRunnable
 {
 public:
-	FAssetDataGatherer(UE::AssetRegistry::FAssetRegistryImpl& InRegistryImpl);
+	FAssetDataGatherer(UAssetRegistryImpl& InRegistryImpl);
 	virtual ~FAssetDataGatherer();
 
+	/** 
+	* Update the the Gatherer's cache using in-memory state information before serializing. 
+	* This method must be called while owning the InterfaceLock.
+	*/
+	void UpdateCacheForSaving();
 	void OnInitialSearchCompleted();
 	void OnAdditionalMountSearchCompleted();
+	void RequestAsyncCacheSave();
 
 	// Controlling Async behavior
 
@@ -151,6 +202,8 @@ public:
 	/** Signals to end the thread and waits for it to close before returning */
 	void EnsureCompletion();
 
+	/** Returns reference to delegate invoked when search results have been gathered in GetAndTrimSearchResults. */
+	FGatheredResultsEvent& GetGatheredResultsEvent();
 
 	/** Gets search results from the data gatherer. */
 	void GetAndTrimSearchResults(UE::AssetDataGather::FResults& InOutResults,
@@ -184,7 +237,10 @@ public:
 	 * This function can be used to check whether there is any work to be done on the gatherer.
 	 */
 	bool IsComplete() const;
-
+	/** Returns true if the asset registry has written out the discovery cache after discovery has completed. 
+	* This function will return false if discovery is not yet complete, discovery caching isn't supported by the current platform 
+	* or cache writing has been disabled such as when using -NoAssetRegistryCacheWrite. */
+	bool HasSerializedDiscoveryCache() const;
 
 	// Reading/writing/triggering depot-wide properties and events (possibly while tick is running)
 
@@ -286,6 +342,15 @@ private:
 	 * thread or inline from synchronous functions on other threads.
 	 */
 	ETickResult TickInternal(double& TickStartTime, bool bPollDiscovery);
+	/**
+	* Conditionally Ticks the AssetRegistry from the background thread returning the result of gathering. Return the new status of the
+	* AssetRegistry's gather. If the background thread should not currently perfom ticking, EGatherStatus::Complete is returned.
+	*/
+	UE::AssetRegistry::Impl::EGatherStatus TryTickOnBackgroundThread();
+
+	/** Called outside the TickLock or ResultLock; it takes the ResultLock internally. */
+	bool ShouldBackgroundGatherThreadPauseGathering(bool& bOutGathererIsIdle);
+
 	/** Add any new package files from the background directory scan to our work list **/
 	void IngestDiscoveryResults();
 
@@ -392,8 +457,11 @@ private:
 	 */
 	mutable FGathererCriticalSection ResultsLock;
 
+	/** Delegates invoked when results are gathered in GetAndTrimSearchResults */
+	FGatheredResultsEvent GatheredResultsEvent;
+
 	// Variable section for variables that are constant during threading.
-	UE::AssetRegistry::FAssetRegistryImpl& AssetRegistry;
+	UAssetRegistryImpl& AssetRegistry;
 
 	/**
 	 * Thread to run async Ticks on. Constant during threading.
@@ -401,7 +469,6 @@ private:
 	 * If null, results will only be added when Wait functions are called. Constant during threading.
 	 */
 	FRunnableThread* Thread;
-	int32 TickInternalBatchSize = 1;
 
 	/**
 	 * True if async gathering is enabled, false if e.g. singlethreaded or disabled by commandline.
@@ -479,12 +546,16 @@ private:
 	int32 NumCachedAssetFiles = 0;
 	/** The total number of files in the search results that were not in the cache and were read by parsing the file. */
 	int32 NumUncachedAssetFiles = 0;
+	/** The total number of files in the search results that were not in the cache and are currently being read off disk. */
+	int32 NumUncachedAssetFilesOutstanding = 0;
 	/** Track whether the cache has been loaded. */
 	bool bHasLoadedCache;
 	/** Track whether the Discovery subsystem has gone idle and we have read all filenames from it. */
 	bool bDiscoveryIsComplete;
 	/** Track whether this Gather has gone idle and a caller has read all search data from it. */
 	bool bIsComplete;
+	/** Track whether the Gatherers background thread should interrupt reading from disk to tick the AssetRegistry. */
+	bool bRequestAssetRegistryTick;
 	/** Track whether this Gatherer has gone idle, either it has no more work or it's blocked on external events. */
 	bool bIsIdle;
 	/** Track the first tick after idle to set up e.g. timing data. */
@@ -512,8 +583,6 @@ private:
 	TMap<FName, FDiskCachedAssetData*> DiskCachedAssetDataMap;
 	/** Map of PackageName to cached discovered assets that will be written to disk at shutdown. */
 	TMap<FName, FDiskCachedAssetData*> NewCachedAssetDataMap;
-	/** Used to block on gather results. If non-negative, tick should end when WaitBatchCount files have been processed. */
-	int32 WaitBatchCount;
 	/** How many uncached asset files had been discovered at the last async cache save */
 	int32 LastCacheSaveNumUncachedAssetFiles;
 	/**
@@ -530,6 +599,10 @@ private:
 	bool bIsSavingAsyncCache;
 	/** Packages can be marked for retry up until bInitialPluginsLoaded is set. After it is set, we retry them once. */
 	bool bFlushedRetryFiles;
+	/** Directories to explicitly wait for all files under it to be gatherered the next time we tick. */
+	TOptional<UE::AssetDataGather::Private::FWaitBatchDirectorySet> WaitBatchDirectories;
+	/** Used to manage the async task for reading gathered files. */
+	TUniquePtr<UE::AssetDataGather::Private::FFileReadScheduler> FileReadScheduler;
 };
 
 
@@ -537,6 +610,15 @@ private:
 // Inline implementations
 ///////////////////////////////////////////////////////
 
+inline void FAssetDataGatherer::RequestAsyncCacheSave()
+{
+	bSaveAsyncCacheTriggered = true;
+}
+
+inline FGatheredResultsEvent& FAssetDataGatherer::GetGatheredResultsEvent()
+{
+	return GatheredResultsEvent;
+}
 
 inline void FAssetDataGatherer::SetGatherOnGameThreadOnly(bool bValue)
 {

@@ -41,12 +41,6 @@ void CVarEnableVRSCallback(IConsoleVariable* Var)
 {
 	const int32 Value = Var->GetInt();
 
-	// Maintain deprecated globals
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	GRHIGlobals.VariableRateShading.Enabled = (Value != 0) ? GRHISupportsPipelineVariableRateShading : false;
-	GRHIGlobals.VariableRateShading.AttachmentEnabled = (Value != 0) ? GRHISupportsAttachmentVariableRateShading : false;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
 	// If pipeline VRS is enabled, we need to update static meshes using per-material rates to reflect a change
 	if (GRHISupportsPipelineVariableRateShading)
 	{
@@ -403,28 +397,22 @@ void FVariableRateShadingImageManager::SetNeedStaticMeshUpdate(bool bInNeedStati
 	bNeedStaticMeshUpdate = bInNeedStaticMeshUpdate;
 }
 
-static EDisplayOutputFormat GetDisplayOutputFormat(const FViewInfo& View)
-{
-	FTonemapperOutputDeviceParameters Parameters = GetTonemapperOutputDeviceParameters(*View.Family);
-	return (EDisplayOutputFormat)Parameters.OutputDevice;
-}
-
 bool FVariableRateShadingImageManager::IsVRSCompatibleWithOutputType(const EDisplayOutputFormat& OutputFormat)
 {
-	// VRS texture generation is currently only compatible with SDR and HDR10
 	return OutputFormat == EDisplayOutputFormat::SDR_sRGB
+		|| OutputFormat == EDisplayOutputFormat::SDR_Rec709
+		|| OutputFormat == EDisplayOutputFormat::SDR_ExplicitGammaMapping
 		|| OutputFormat == EDisplayOutputFormat::HDR_ACES_1000nit_ST2084
 		|| OutputFormat == EDisplayOutputFormat::HDR_ACES_2000nit_ST2084;
 }
 
 bool FVariableRateShadingImageManager::IsVRSCompatibleWithView(const FViewInfo& ViewInfo)
 {
-	// TODO: Investigate if it's worthwhile getting scene captures working. Things that we'll need to take care of
-	// is to associate shading rate texture image with main scene, and scene capture.  But what if there is
-	// more than 1 scene capture?  Is there a unique identifier that connects two frames of scene capture.
+	FTonemapperOutputDeviceParameters Parameters = GetTonemapperOutputDeviceParameters(*ViewInfo.Family);
+
 	return !ViewInfo.bIsSceneCapture
 		&& ViewInfo.Family->bRealtimeUpdate
-		&& IsVRSCompatibleWithOutputType(GetDisplayOutputFormat(ViewInfo));
+		&& IsVRSCompatibleWithOutputType((EDisplayOutputFormat)Parameters.OutputDevice);
 }
 
 FIntPoint FVariableRateShadingImageManager::GetSRITileSize(bool bSoftwareVRS)
@@ -535,6 +523,7 @@ void FVariableRateShadingImageManager::PrepareImageBasedVRS(FRDGBuilder& GraphBu
 
 	bSoftwareVRSEnabledForFrame = 
 		CVarEnableVRSSoftwareImage.GetValueOnRenderThread() > 0 &&
+		UseNanite(ShaderPlatform) &&
 		CVarLocalNaniteSoftwareVRS->GetInt() > 0 &&
 		IsFeatureLevelSupported(ShaderPlatform, ERHIFeatureLevel::SM6);
 
@@ -714,7 +703,7 @@ void FVariableRateShadingImageManager::DrawDebugPreview(FRDGBuilder& GraphBuilde
 				OutputSceneColor);
 
 			FRHIBlendState* BlendState =
-				TStaticBlendState<CW_RGB, BO_Add, BF_SourceAlpha, BF_InverseSource1Alpha>::GetRHI();
+				TStaticBlendState<CW_RGB, BO_Add, BF_SourceAlpha, BF_InverseSourceAlpha>::GetRHI();
 			FRHIDepthStencilState* DepthStencilState = FScreenPassPipelineState::FDefaultDepthStencilState::GetRHI();
 
 			EScreenPassDrawFlags DrawFlags = EScreenPassDrawFlags::AllowHMDHiddenAreaMask;

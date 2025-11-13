@@ -60,7 +60,7 @@ void FUserInterfaceCommand::Run(  )
 
 	// load optional modules
 	FModuleManager::Get().LoadModule("DeviceManager");
-#if STATS && UE_DEPRECATED_PROFILER_ENABLED
+#if STATS && defined(UE_DEPRECATED_PROFILER_ENABLED) && UE_DEPRECATED_PROFILER_ENABLED
 	FModuleManager::Get().LoadModule("ProfilerClient");
 #endif
 	FModuleManager::Get().LoadModule("LegacyProjectLauncher");
@@ -167,7 +167,7 @@ void FUserInterfaceCommand::InitializeSlateApplication( const FString& LayoutIni
 						->AddTab(FName("MessagingDebugger"), ETabState::ClosedTab)
 						->AddTab(FName("SessionFrontend"), ETabState::OpenedTab)
 						->AddTab(FName("ProjectLauncher"), ETabState::OpenedTab)
-						->AddTab(FName("LegacyProjectLauncher"), ETabState::OpenedTab)
+						->AddTab(FName("LegacyProjectLauncher"), ETabState::ClosedTab)
 				)
 		)
 		->AddArea

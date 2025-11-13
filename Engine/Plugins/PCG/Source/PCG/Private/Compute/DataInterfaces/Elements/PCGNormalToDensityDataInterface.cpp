@@ -14,6 +14,8 @@
 #include "ShaderParameterMetadataBuilder.h"
 #include "ComputeFramework/ShaderParamTypeDefinition.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGNormalToDensityDataInterface)
+
 void UPCGNormalToDensityDataInterface::GetSupportedInputs(TArray<FShaderFunctionDefinition>& OutFunctions) const
 {
 	OutFunctions.AddDefaulted_GetRef()
@@ -72,7 +74,7 @@ UComputeDataProvider* UPCGNormalToDensityDataInterface::CreateDataProvider() con
 
 FComputeDataProviderRenderProxy* UPCGNormalToDensityProvider::GetRenderProxy()
 {
-	const UPCGNormalToDensitySettings* Settings = CastChecked<UPCGNormalToDensitySettings>(ProducerKernel->GetSettings());
+	const UPCGNormalToDensitySettings* Settings = CastChecked<UPCGNormalToDensitySettings>(GetProducerKernel()->GetSettings());
 
 	FPCGNormalToDensityDataProviderProxy::FNormalToDensityData_RenderThread ProxyData;
 	ProxyData.Normal = Settings->Normal;

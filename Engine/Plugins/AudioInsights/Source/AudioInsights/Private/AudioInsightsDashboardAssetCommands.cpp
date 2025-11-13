@@ -10,6 +10,7 @@
 
 #define LOCTEXT_NAMESPACE "AudioInsights"
 
+UE_DEFINE_TCOMMANDS(UE::Audio::Insights::FDashboardAssetCommands)
 
 namespace UE::Audio::Insights
 {
@@ -25,6 +26,8 @@ namespace UE::Audio::Insights
 
 		UI_COMMAND(Start, "Start Trace", "Starts the active trace session used by Audio Insights.", EUserInterfaceActionType::Button, FInputChord());
 		UI_COMMAND(Stop, "Stop Trace", "Stops the active trace session used by Audio Insights.", EUserInterfaceActionType::Button, FInputChord());
+
+		UI_COMMAND(CreateTraceBookmark, "Create Trace Bookmark", "Places a bookmark inside a trace file when tracing with Audio Insights.", EUserInterfaceActionType::Button, FInputChord(EKeys::M, EModifierKey::Control));
 	}
 
 	void FDashboardAssetCommands::AddAssetCommands(FToolBarBuilder& OutToolbarBuilder) const
@@ -66,6 +69,11 @@ namespace UE::Audio::Insights
 	TSharedPtr<const FUICommandInfo> FDashboardAssetCommands::GetStopCommand() const
 	{
 		return Stop;
+	}
+
+	TSharedPtr<const FUICommandInfo> FDashboardAssetCommands::GetTraceBookmarkCommand() const
+	{
+		return CreateTraceBookmark;
 	}
 
 	FSlateIcon FDashboardAssetCommands::GetStartIcon() const

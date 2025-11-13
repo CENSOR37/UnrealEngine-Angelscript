@@ -60,11 +60,11 @@ MOVIERENDERPIPELINECORE_API void GetPassCompositeData(FMoviePipelineMergerOutput
 		if(bUseOverride) \
 		{ \
 			InOutVariable = CVar->GetBool(); \
-			CVar->SetWithCurrentPriority(OverrideValue); \
+			CVar->SetWithCurrentPriority(OverrideValue, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability); \
 		} \
 		else \
 		{ \
-			CVar->SetWithCurrentPriority(InOutVariable); \
+			CVar->SetWithCurrentPriority(InOutVariable, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability); \
 		} \
 	} \
 }
@@ -78,11 +78,11 @@ MOVIERENDERPIPELINECORE_API void GetPassCompositeData(FMoviePipelineMergerOutput
 		if(bUseOverride) \
 		{ \
 			InOutVariable = CVar->GetInt(); \
-			CVar->SetWithCurrentPriority(OverrideValue); \
+			CVar->SetWithCurrentPriority(OverrideValue, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability); \
 		} \
 		else \
 		{ \
-			CVar->SetWithCurrentPriority(InOutVariable); \
+			CVar->SetWithCurrentPriority(InOutVariable, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability); \
 		} \
 	} \
 }
@@ -96,11 +96,11 @@ MOVIERENDERPIPELINECORE_API void GetPassCompositeData(FMoviePipelineMergerOutput
 		if(bUseOverride) \
 		{ \
 			InOutVariable = CVar->GetFloat(); \
-			CVar->SetWithCurrentPriority(OverrideValue); \
+			CVar->SetWithCurrentPriority(OverrideValue, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability); \
 		} \
 		else \
 		{ \
-			CVar->SetWithCurrentPriority(InOutVariable); \
+			CVar->SetWithCurrentPriority(InOutVariable, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability); \
 		} \
 	} \
 }
@@ -114,11 +114,11 @@ MOVIERENDERPIPELINECORE_API void GetPassCompositeData(FMoviePipelineMergerOutput
 		if(bUseOverride) \
 		{ \
 			InOutVariable = CVar->GetBool(); \
-			CVar->SetWithCurrentPriority(OverrideValue); \
+			CVar->SetWithCurrentPriority(OverrideValue, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability); \
 		} \
 		else \
 		{ \
-			CVar->SetWithCurrentPriority(InOutVariable); \
+			CVar->SetWithCurrentPriority(InOutVariable, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability); \
 		} \
 	} \
 }
@@ -132,11 +132,11 @@ MOVIERENDERPIPELINECORE_API void GetPassCompositeData(FMoviePipelineMergerOutput
 		if(bUseOverride) \
 		{ \
 			InOutVariable = CVar->GetInt(); \
-			CVar->SetWithCurrentPriority(OverrideValue); \
+			CVar->SetWithCurrentPriority(OverrideValue, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability); \
 		} \
 		else \
 		{ \
-			CVar->SetWithCurrentPriority(InOutVariable); \
+			CVar->SetWithCurrentPriority(InOutVariable, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability); \
 		} \
 	} \
 }
@@ -150,14 +150,41 @@ MOVIERENDERPIPELINECORE_API void GetPassCompositeData(FMoviePipelineMergerOutput
 		if(bUseOverride) \
 		{ \
 			InOutVariable = CVar->GetFloat(); \
-			CVar->SetWithCurrentPriority(OverrideValue); \
+			CVar->SetWithCurrentPriority(OverrideValue, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability); \
 		} \
 		else \
 		{ \
-			CVar->SetWithCurrentPriority(InOutVariablee); \
+			CVar->SetWithCurrentPriority(InOutVariablee, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability); \
 		} \
 	} \
 }
+
+/*
+ * Log a message once per render.
+ *
+ * Note that the arguments to this are the same as for UE_LOG, but also takes an additional `Identifier`. The identifier is what uniquely identifies
+ * this specific message within the current SCOPE (identifiers are NOT unique across scopes, so the same log message will be logged more than once per
+ * render if it appears in different scopes).
+ */
+#define MRG_LOG_ONCE_PER_RENDER(Identifier, LogCategory, LogVerbosity, LogFormat, ...)									\
+	static UWorld* PREPROCESSOR_JOIN(__LastRenderWorld__, Identifier) = nullptr;										\
+	static TArray<FString> PREPROCESSOR_JOIN(__LoggedMessages__, Identifier);											\
+																														\
+	/* If this world has not been encountered yet (ie, no renders yet, or this is a new render), clear out */			\
+	/* the messages that have been recorded as already logged. */														\
+	if (PREPROCESSOR_JOIN(__LastRenderWorld__, Identifier) != MoviePipeline::FindCurrentWorld())						\
+	{																													\
+		PREPROCESSOR_JOIN(__LastRenderWorld__, Identifier) = MoviePipeline::FindCurrentWorld();							\
+		PREPROCESSOR_JOIN(__LoggedMessages__, Identifier).Empty();														\
+	}																													\
+																														\
+	/* If this message hasn't been logged, record that it has been logged so we can skip it for other frames. */		\
+	const FString PREPROCESSOR_JOIN(__FinalLogMsg__, Identifier) = FString::Printf(LogFormat, ##__VA_ARGS__);			\
+	if (!PREPROCESSOR_JOIN(__LoggedMessages__, Identifier).Contains(PREPROCESSOR_JOIN(__FinalLogMsg__, Identifier)))	\
+	{																													\
+		UE_LOG(LogCategory, LogVerbosity, TEXT("%s"), *PREPROCESSOR_JOIN(__FinalLogMsg__, Identifier));					\
+		PREPROCESSOR_JOIN(__LoggedMessages__, Identifier).Add(PREPROCESSOR_JOIN(__FinalLogMsg__, Identifier));			\
+	}																													\
 
 namespace UE
 {
@@ -195,8 +222,11 @@ namespace UE
 		MOVIERENDERPIPELINECORE_API void GetSharedFormatArguments(TMap<FString, FString>& InFilenameArguments, TMap<FString, FString>& InFileMetadata, const FDateTime& InDateTime, const int32 InVersionNumber, const UMoviePipelineExecutorJob* InJob, const FTimespan& InInitializationTimeOffset = FTimespan());
 		MOVIERENDERPIPELINECORE_API void GetHardwareUsageMetadata(TMap<FString, FString>& InFileMetadata, const FString& InOutputDir);
 		MOVIERENDERPIPELINECORE_API void GetDiagnosticMetadata(TMap<FString, FString>& InFileMetadata, const bool bIsGraph);
-		MOVIERENDERPIPELINECORE_API void GetMetadataFromCineCamera(class UCineCameraComponent* InComponent, const FString& InCameraName, const FString& InRenderPassName, TMap<FString, FString>& InOutMetadata);
+		MOVIERENDERPIPELINECORE_API void GetMetadataFromCineCamera(UCineCameraComponent* InComponent, const FString& InPrefix, TMap<FString, FString>& InOutMetadata);
+		MOVIERENDERPIPELINECORE_API void GetMetadataFromCineCamera(UCineCameraComponent* InComponent, const FString& InCameraName, const FString& InRenderPassName, TMap<FString, FString>& InOutMetadata);
 		MOVIERENDERPIPELINECORE_API void GetMetadataFromCameraLocRot(const FString& InCameraName, const FString& InRenderPassName, const FVector& InCurLoc, const FRotator& InCurRot, const FVector& InPrevLoc, const FRotator& InPrevRot, TMap<FString, FString>& InOutMetadata);
+		MOVIERENDERPIPELINECORE_API void GetMetadataFromCameraLocRot(const FVector& InCurLoc, const FRotator& InCurRot, const FVector& InPrevLoc, const FRotator& InPrevRot, const FString& InPrefix, TMap<FString, FString>& InOutMetadata);
+
 		MOVIERENDERPIPELINECORE_API FMoviePipelineRenderPassMetrics GetRenderPassMetrics(UMoviePipelinePrimaryConfig* InPrimaryConfig, UMoviePipelineExecutorShot* InPipelineExecutorShot, const FMoviePipelineRenderPassMetrics& InRenderPassMetrics, const FIntPoint& InEffectiveOutputResolution);
 		MOVIERENDERPIPELINECORE_API bool CanWriteToFile(const TCHAR* InFilename, bool bOverwriteExisting);
 		MOVIERENDERPIPELINECORE_API FString GetPaddingFormatString(int32 InZeroPadCount, const int32 InFrameNumber);
@@ -222,6 +252,10 @@ namespace UE
 			/** Auto-exposure cubemap passes are laid out in a 3x2 arrangement, and rounded down to a multiple of 8 pixels. */
 			MOVIERENDERPIPELINECORE_API int32 ComputeAutoExposureCubeCaptureSize(FIntPoint Resolution);
 		}
+
+		// When using EXR metadata what is the prefix that metadata tokens should go under? This returns "unreal/<layerName>/<rendererName>/<cameraName>" but be aware that the metadata keys will be potentially
+		// renamed when actually writing the EXR to disk so that the per-layer data goes into a key that matches the EXR layer names (which makes the lookup in external software much easier).
+		MOVIERENDERPIPELINECORE_API FString GetMetadataPrefixPath(const FMovieGraphRenderDataIdentifier& Identifier);
 	}
 }
 

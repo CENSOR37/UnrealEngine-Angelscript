@@ -177,10 +177,14 @@ bool FPCGWorldRayHitQueryElement::ExecuteInternal(FPCGContext* Context) const
 	// if we are partitioned or non-partitioned. But with 3D partitioning we might want something different.
 	// Since it is not yet widely used, we'll stick with same behavior for all cases.
 	UPCGComponent* SourceComponent = Cast<UPCGComponent>(Context->ExecutionSource.Get());
-	UPCGComponent* OriginalComponent = SourceComponent ? SourceComponent->GetOriginalComponent() : nullptr;
-	AActor* Owner = OriginalComponent ? OriginalComponent->GetOwner() : nullptr;
-	FTransform Transform = Owner ? Owner->GetTransform() : FTransform::Identity;
-	FBox LocalBounds = Owner ? PCGHelpers::GetActorLocalBounds(Owner) : FBox(EForceInit::ForceInit);
+	if (!SourceComponent)
+	{
+		PCGLog::LogErrorOnGraph(LOCTEXT("NoSourceComponent", "Execution source is not a PCG Component."), Context);
+		return true;
+	}
+
+	const FTransform Transform = Context->ExecutionSource->GetExecutionState().GetOriginalTransform();
+	const FBox LocalBounds = Context->ExecutionSource->GetExecutionState().GetOriginalLocalSpaceBounds();
 
 	if (!QueryParams.bOverrideDefaultParams)
 	{
@@ -209,7 +213,6 @@ bool FPCGWorldRayHitQueryElement::ExecuteInternal(FPCGContext* Context) const
 		}
 	}
 
-	check(SourceComponent);
 	UWorld* World = SourceComponent->GetWorld();
 
 	UPCGWorldRayHitData* Data = FPCGContext::NewObject_AnyThread<UPCGWorldRayHitData>(Context);

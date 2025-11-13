@@ -51,6 +51,7 @@
 #include "NamingTokens/TakeRecorderNamingTokensContext.h"
 #include "SequencerUtilities.h"
 #include "TakeRecorderSourcesModule.h"
+#include "TakeRecorderTimeProcessing.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(TakeRecorderActorSource)
 
@@ -60,6 +61,12 @@ DEFINE_LOG_CATEGORY(ActorSerialization);
 static const FName MovieSceneSectionRecorderFactoryName("MovieSceneTrackRecorderFactory");
 static const FName SequencerTrackClassMetadataName("SequencerTrackClass");
 static const FName DoNotRecordTag("DoNotRecord");
+
+static TAutoConsoleVariable<bool> CVarTakeRecorderAllowPossessablePIEObjects(
+	TEXT("TakeRecorder.AllowPossessablePIEObjects"),
+	0,
+	TEXT("0: Don't allow recording PIE objects as possessable\n1: Override to allow recording PIE Objects as possessable (note the bindings will be broken!)"),
+	ECVF_Default);
 
 UTakeRecorderSource* UTakeRecorderActorSource::AddSourceForActor(AActor* InActor, UTakeRecorderSources* InSources)
 {
@@ -251,7 +258,8 @@ TArray<UTakeRecorderSource*> UTakeRecorderActorSource::PreRecording(ULevelSequen
 	if (GetRecordToPossessable())
 	{
 		// If a user adds a PIE-only instance as a recordable object, they can't record this to a possessable (because the binding will be broken when they exit PIE).
-		if (Target->GetWorld()->WorldType != EWorldType::Editor && GEditor && !GEditor->ObjectsThatExistInEditorWorld.Get(Target.Get()))
+		if (!CVarTakeRecorderAllowPossessablePIEObjects->GetBool() &&
+			Target->GetWorld()->WorldType != EWorldType::Editor && GEditor && !GEditor->ObjectsThatExistInEditorWorld.Get(Target.Get()))
 		{
 			UE_LOG(LogTakesCore, Warning, TEXT("Attempted to record an actor that does not exist in the editor world to a possessable. Forcing recording of %s as a Spawnable so that the resulting binding is not broken!"), *Target->GetName());
 			RecordType = ETakeRecorderActorRecordType::Spawnable;
@@ -740,7 +748,7 @@ void UTakeRecorderActorSource::ProcessRecordedTimes(ULevelSequence* InSequence)
 	UMovieSceneTakeTrack* TakeTrack = UE::TakeRecorderActorSource::Private::FindOrAddTakeTrack(MovieScene, CachedObjectBindingGuid);
 
 	// Add the recorded times to the take track.
-	TakeRecorderSourceHelpers::ProcessRecordedTimes(InSequence, TakeTrack, FrameRange, UTakeRecorderSources::RecordedTimes);
+	UE::TakesCore::ProcessRecordedTimes(InSequence, TakeTrack, FrameRange, UTakeRecorderSources::RecordedTimes);
 }
 
 UMovieSceneAnimationTrackRecorderEditorSettings* UTakeRecorderActorSource::GetBestTrackRecorderEditorSettings() const
@@ -1778,7 +1786,9 @@ bool UTakeRecorderActorSource::GetRecordToPossessable() const
 		return true;
 	}
 	
-	if (!AllowsSpawnableObjects())
+	// In non-editor worlds, we should defer to the record type versus what the global spawnable specifices.  This is to address cases where we change
+	// the recording type on pre-recording. See UE-306474.
+	if (Target->GetWorld()->WorldType == EWorldType::Editor && !AllowsSpawnableObjects())
 	{
 		return true;
 	}

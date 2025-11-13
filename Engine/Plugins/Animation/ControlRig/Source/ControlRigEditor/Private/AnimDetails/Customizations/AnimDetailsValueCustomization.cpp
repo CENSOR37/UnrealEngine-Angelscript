@@ -2,7 +2,9 @@
 
 #include "AnimDetailsValueCustomization.h"
 
+#include "Algo/AnyOf.h"
 #include "AnimDetails/AnimDetailsProxyManager.h"
+#include "AnimDetails/Customizations/AnimDetailsSetInstancedPropertyMetadata.h"
 #include "AnimDetails/Proxies/AnimDetailsProxyLocation.h"
 #include "AnimDetails/Proxies/AnimDetailsProxyRotation.h"
 #include "AnimDetails/Proxies/AnimDetailsProxyScale.h"
@@ -14,12 +16,70 @@
 #include "EditMode/ControlRigEditMode.h"
 #include "EditorModeManager.h"
 #include "IDetailChildrenBuilder.h"
+#include "PropertyEditorClipboard.h"
+#include "ScopedTransaction.h"
 #include "Widgets/Input/SNumericEntryBox.h"
 
 #define LOCTEXT_NAMESPACE "AnimDetailsValueCustomization"
 
 namespace UE::ControlRigEditor
 {
+	namespace Private
+	{
+		FAnimDetailsChildWidgetVisiblityHandler::FAnimDetailsChildWidgetVisiblityHandler(const TSharedRef<IPropertyHandle>& InStructPropertyHandle, const TArray<TWeakPtr<SWidget>>& InWeakWidgets)
+			: WeakStructPropertyHandle(InStructPropertyHandle)
+			, WeakWidgets(InWeakWidgets)
+		{
+			if (WeakWidgets.IsEmpty())
+			{
+				return;
+			}
+
+			TickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
+				[this](float DeltaTime)
+				{
+					check(!WeakWidgets.IsEmpty());
+
+					const TSharedPtr<SWidget> FirstWidget = WeakWidgets[0].Pin();
+					if (!FirstWidget.IsValid())
+					{
+						return false;
+					}
+
+					if (!WeakStructPropertyHandle.IsValid())
+					{
+						return false;
+					}
+
+					const EVisibility Visibility = WeakStructPropertyHandle.Pin()->IsExpanded() ?
+						EVisibility::Visible :
+						EVisibility::Collapsed;
+
+					if (FirstWidget->GetVisibility() != Visibility)
+					{
+						for (const TWeakPtr<SWidget>& WeaWidget : WeakWidgets)
+						{
+							if (WeaWidget.IsValid())
+							{
+								WeaWidget.Pin()->SetVisibility(Visibility);
+							}
+						}
+					}
+
+					return true;
+				}
+			));
+		}
+
+		FAnimDetailsChildWidgetVisiblityHandler::~FAnimDetailsChildWidgetVisiblityHandler()
+		{
+			if (TickerHandle.IsValid())
+			{
+				FTSTicker::RemoveTicker(TickerHandle);
+			}
+		}
+	}
+
 	TSharedRef<IPropertyTypeCustomization> FAnimDetailsValueCustomization::MakeInstance()
 	{
 		return MakeShared<FAnimDetailsValueCustomization>();
@@ -30,7 +90,11 @@ namespace UE::ControlRigEditor
 		IDetailChildrenBuilder& InStructBuilder, 
 		IPropertyTypeCustomizationUtils& InStructCustomizationUtils)
 	{
-		if (IsStructPropertyHiddenByFilter(InStructPropertyHandle))
+		FControlRigEditMode* EditMode = static_cast<FControlRigEditMode*>(GLevelEditorModeTools().GetActiveMode(FControlRigEditMode::ModeName));
+		UAnimDetailsProxyManager* ProxyManager = EditMode ? EditMode->GetAnimDetailsProxyManager() : nullptr;
+
+		if (!ProxyManager ||
+			IsStructPropertyHiddenByFilter(InStructPropertyHandle))
 		{
 			InStructPropertyHandle->MarkHiddenByCustomization();
 			return;
@@ -40,8 +104,9 @@ namespace UE::ControlRigEditor
 		DetailBuilder = &CategoryBuilder.GetParentLayout();
 
 		StructPropertyHandle = InStructPropertyHandle;
-
+		
 		// Show custom children if expanded, allowing to select individual controls in the property name row
+		TArray<TWeakPtr<SWidget>> ChildContentWidgets;
 		for (int32 ChildIndex = 0; ChildIndex < SortedChildHandles.Num(); ++ChildIndex)
 		{
 			TSharedRef<IPropertyHandle> ChildHandle = SortedChildHandles[ChildIndex];
@@ -51,32 +116,73 @@ namespace UE::ControlRigEditor
 				continue;
 			}
 
-			const FName PropertyName = ChildHandle->GetProperty()->GetFName();
-			const FText PropertyDisplayText = ChildHandle->GetPropertyDisplayName();
+			TArray<UObject*> OuterObjects;
+			ChildHandle->GetOuterObjects(OuterObjects);
 
+			UAnimDetailsProxyBase* FirstProxy = OuterObjects.IsEmpty() ? nullptr : Cast<UAnimDetailsProxyBase>(OuterObjects[0]);
+			if (!FirstProxy)
+			{
+				continue;
+			}
+
+			AnimDetailsMetaDataUtil::SetInstancedPropertyMetaData(*FirstProxy, ChildHandle);
+
+			const FText PropertyDisplayText = [FirstProxy, &ChildHandle, this]()
+				{
+					// Draw the proxy display name if the property has only one child.
+					const bool bShowHeaderRow = SortedChildHandles.Num() > 1;
+					if (!bShowHeaderRow)
+					{
+						if (FirstProxy)
+						{
+							const UControlRig* ControlRig = FirstProxy->GetControlRig();
+							const URigHierarchy* Hierarchy = ControlRig ? ControlRig->GetHierarchy() : nullptr;
+							const FRigControlElement* ControlElement = FirstProxy->GetControlElement();
+							if (ControlRig && Hierarchy && ControlElement)
+							{
+								// For single control rig controls, show the show the short element name
+								constexpr EElementNameDisplayMode NameDisplayMode = EElementNameDisplayMode::ForceShort;
+								return Hierarchy->GetDisplayNameForUI(ControlElement, NameDisplayMode);
+							}
+							else if (const UMovieSceneTrack* Track = FirstProxy->GetSequencerItem().GetMovieSceneTrack())
+							{
+								// For single sequencer bindings, show the track name
+								return Track->GetDisplayName();
+							}
+						}
+					}
+					
+					return ChildHandle->GetPropertyDisplayName();
+				}();
+
+			// Handle visibilty for child content widgets. This is required so that  
+			// FAnimDetailsNavigableWidgetRegistry can find the right widget to navigate to.
 			const TSharedRef<SWidget> ValueWidget = MakeChildWidget(InStructPropertyHandle, ChildHandle);
-			
+			if (const bool bCanBeExpanded = SortedChildHandles.Num() > 1)
+			{
+				ChildContentWidgets.Add(ValueWidget);
+			}
+
 			InStructBuilder.AddProperty(ChildHandle)
 				.CustomWidget()
 				.NameContent()
 				.HAlign(HAlign_Fill)
 				.VAlign(VAlign_Fill)
 				[
-					SNew(SAnimDetailsPropertySelectionBorder, ChildHandle)
+					SNew(SAnimDetailsPropertySelectionBorder, *ProxyManager, ChildHandle)
+					.NavigateToWidget(ValueWidget)
 					[
 						SNew(STextBlock)
+						.Text(PropertyDisplayText)
 						.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
-						.Text_Lambda([PropertyDisplayText]()
-							{
-								return PropertyDisplayText;
-							})
 					]
 				]
 				.ValueContent()
 				.HAlign(HAlign_Fill)
 				[
-					SNew(SAnimDetailsPropertySelectionBorder, ChildHandle)
-					.RequiresModifierKeys(true)
+					SNew(SAnimDetailsPropertySelectionBorder, *ProxyManager, ChildHandle)
+					.NavigateToWidget(ValueWidget)
+					.RequiresModifierKeys(true)				
 					[
 						ValueWidget
 					]
@@ -85,20 +191,58 @@ namespace UE::ControlRigEditor
 				[
 					ChildHandle->CreateDefaultPropertyButtonWidgets()
 				]
+				.OverrideResetToDefault(
+					FResetToDefaultOverride::Create
+					(
+						TAttribute<bool>::CreateSP(this, &FAnimDetailsValueCustomization::IsResetToDefaultVisible, ChildHandle.ToWeakPtr()),
+						FSimpleDelegate::CreateSP(this, &FAnimDetailsValueCustomization::OnResetToDefaultClicked, ChildHandle.ToWeakPtr())
+					))
+				.CopyAction(
+					FUIAction(
+						FExecuteAction::CreateLambda([WeakChildHandle = ChildHandle->AsWeak()]
+							{
+								const TSharedPtr<IPropertyHandle> PropertyHandle = WeakChildHandle.IsValid() ? WeakChildHandle.Pin() : nullptr;
+
+								FString Value;
+								if (PropertyHandle.IsValid() &&
+									PropertyHandle->IsValidHandle() &&
+									PropertyHandle->GetValueAsFormattedString(Value, PPF_Copy) == FPropertyAccess::Success)
+								{
+									FPropertyEditorClipboard::ClipboardCopy(*Value);
+								}
+							}),
+						FCanExecuteAction::CreateLambda([]()
+							{
+								return true;
+							})
+					)
+				)
 				.PasteAction(
 					FUIAction(
-						FExecuteAction::CreateLambda([]() 
-							{ 
-								checkNoEntry(); 
+						FExecuteAction::CreateLambda([WeakChildHandle = ChildHandle->AsWeak()]
+							{								
+								const TSharedPtr<IPropertyHandle> PropertyHandle = WeakChildHandle.IsValid() ? WeakChildHandle.Pin() : nullptr;
+
+								FString Value;
+								if (PropertyHandle.IsValid() &&
+									PropertyHandle->IsValidHandle())
+								{
+									FString ClipboardContent;
+									FPropertyEditorClipboard::ClipboardPaste(ClipboardContent);
+
+									PropertyHandle->SetValueFromFormattedString(ClipboardContent);
+								}
 							}),
-						FCanExecuteAction::CreateLambda([]() 
-							{ 
-								checkNoEntry(); 
-								return false; 
+						FCanExecuteAction::CreateLambda([]()
+							{
+								const bool bShiftDown = FSlateApplication::Get().GetModifierKeys().IsShiftDown();
+								return !bShiftDown;
 							})
 					)
 				);
 		}
+
+		ChildContentVisibilityHandler = MakeUnique<Private::FAnimDetailsChildWidgetVisiblityHandler>(InStructPropertyHandle, ChildContentWidgets);
 	}
 
 	void FAnimDetailsValueCustomization::MakeHeaderRow(TSharedRef<IPropertyHandle>& InStructPropertyHandle, FDetailWidgetRow& InRow)
@@ -112,7 +256,7 @@ namespace UE::ControlRigEditor
 		}
 
 		StructPropertyHandle = InStructPropertyHandle;
-		
+
 		// Make enough space for each child handle
 		const float DesiredWidth = 125.f * SortedChildHandles.Num();
 
@@ -139,7 +283,13 @@ namespace UE::ControlRigEditor
 				SAssignNew(HorizontalBox, SHorizontalBox)
 				.Visibility(this, &FAnimDetailsValueCustomization::GetVisibilityFromExpansionState)
 				.IsEnabled(this, &FMathStructCustomization::IsValueEnabled, StructPropertyHandle.ToWeakPtr())
-			];
+			]
+			.OverrideResetToDefault(
+				FResetToDefaultOverride::Create
+				(
+					TAttribute<bool>::CreateSP(this, &FAnimDetailsValueCustomization::IsResetToDefaultVisible, StructPropertyHandle.ToWeakPtr()),
+					FSimpleDelegate::CreateSP(this, &FAnimDetailsValueCustomization::OnResetToDefaultClicked, StructPropertyHandle.ToWeakPtr())
+				));
 
 		// Create inline children if collapsed, the children can only be selected in the property value row
 		for (int32 ChildIndex = 0; ChildIndex < SortedChildHandles.Num(); ++ChildIndex)
@@ -150,8 +300,6 @@ namespace UE::ControlRigEditor
 			{
 				continue;
 			}
-
-			Property->SetPropertyFlags(CPF_TextExportTransient); // Hack to turn off shift copy/paste
 
 			const TSharedRef<SWidget> ChildWidget = MakeChildWidget(InStructPropertyHandle, ChildHandle);
 
@@ -203,7 +351,7 @@ namespace UE::ControlRigEditor
 			{
 				return
 					SNew(STextBlock)
-					.Text(InStructPropertyHandle->GetPropertyDisplayName())
+					.Text(OuterProxy->GetDisplayNameText())
 					.Font(FAppStyle::Get().GetFontStyle("PropertyWindow.NormalFont"));
 			}
 		}
@@ -216,6 +364,7 @@ namespace UE::ControlRigEditor
 		TSharedRef<IPropertyHandle>& PropertyHandle)
 	{
 		const FProperty* Property = PropertyHandle->GetProperty();
+
 		if (!Property)
 		{
 			return SNullWidget::NullWidget;
@@ -229,44 +378,32 @@ namespace UE::ControlRigEditor
 		if (PropertyClass == FDoubleProperty::StaticClass())
 		{
 			return
-				SNew(SAnimDetailsPropertySelectionBorder, PropertyHandle)
-				.RequiresModifierKeys(true)
+				SNew(SAnimDetailsValueNumeric<double>, PropertyHandle)
+				.IsEnabled(this, &FMathStructCustomization::IsValueEnabled, PropertyHandle.ToWeakPtr())
+				.LabelPadding(FMargin(3))
+				.LabelLocation(SAnimDetailsValueNumeric<double>::ELabelLocation::Inside)
+				.Label()
 				[
-					SNew(SAnimDetailsValueNumeric<double>, PropertyHandle)
-					.IsEnabled(this, &FMathStructCustomization::IsValueEnabled, PropertyHandle.ToWeakPtr())
-					.LabelPadding(FMargin(3))
-					.LabelLocation(SAnimDetailsValueNumeric<double>::ELabelLocation::Inside)
-					.Label()
-					[
-						Label
-					]
+					Label
 				];
 		}
 		else if (PropertyClass == FInt64Property::StaticClass())
 		{
 			return
-				SNew(SAnimDetailsPropertySelectionBorder, PropertyHandle)
-				.RequiresModifierKeys(true)
+				SNew(SAnimDetailsValueNumeric<int64>, PropertyHandle)
+				.IsEnabled(this, &FMathStructCustomization::IsValueEnabled, PropertyHandle.ToWeakPtr())
+				.LabelPadding(FMargin(3))
+				.LabelLocation(SAnimDetailsValueNumeric<int64>::ELabelLocation::Inside)
+				.Label()
 				[
-					SNew(SAnimDetailsValueNumeric<int64>, PropertyHandle)
-					.IsEnabled(this, &FMathStructCustomization::IsValueEnabled, PropertyHandle.ToWeakPtr())
-					.LabelPadding(FMargin(3))
-					.LabelLocation(SAnimDetailsValueNumeric<int64>::ELabelLocation::Inside)
-					.Label()
-					[
-						Label
-					]
+					Label
 				];
 		}
 		else if (PropertyClass == FBoolProperty::StaticClass())
 		{
 			return
-				SNew(SAnimDetailsPropertySelectionBorder, PropertyHandle)
-				.RequiresModifierKeys(true)
-				[
-					SNew(SAnimDetailsValueBoolean, PropertyHandle)
-					.IsEnabled(this, &FMathStructCustomization::IsValueEnabled, PropertyHandle.ToWeakPtr())
-				];
+				SNew(SAnimDetailsValueBoolean, PropertyHandle)
+				.IsEnabled(this, &FMathStructCustomization::IsValueEnabled, PropertyHandle.ToWeakPtr());
 		}
 
 		ensureMsgf(false, TEXT("Unsupported property class, cannot create an Anim Detail Values customization."));
@@ -323,6 +460,69 @@ namespace UE::ControlRigEditor
 		}
 
 		return FLinearColor::White;
+	}
+
+	bool FAnimDetailsValueCustomization::IsResetToDefaultVisible(const TWeakPtr<IPropertyHandle> WeakPropertyHandle) const
+	{
+		const TSharedPtr<IPropertyHandle> PropertyHandle = WeakPropertyHandle.IsValid() ? WeakPropertyHandle.Pin() : nullptr;
+		const FProperty* Property = PropertyHandle.IsValid() ? PropertyHandle->GetProperty() : nullptr;
+		if (!PropertyHandle.IsValid() ||
+			!Property)
+		{
+			return false;
+		}
+
+		const FName PropertyName = Property->GetFName();
+
+		TArray<UObject*> OuterObjects;
+		PropertyHandle->GetOuterObjects(OuterObjects);
+
+		return Algo::AnyOf(OuterObjects,
+			[&PropertyName](const UObject* OuterObject)
+			{
+				if (const UAnimDetailsProxyBase* Proxy = Cast<const UAnimDetailsProxyBase>(OuterObject))
+				{
+					return Proxy && !Proxy->HasDefaultValue(PropertyName);
+				}
+
+				return false;
+			});
+	}
+
+	void FAnimDetailsValueCustomization::OnResetToDefaultClicked(const TWeakPtr<IPropertyHandle> WeakPropertyHandle)
+	{
+		const TSharedPtr<IPropertyHandle> PropertyHandle = WeakPropertyHandle.IsValid() ? WeakPropertyHandle.Pin() : nullptr;
+		const FProperty* Property = PropertyHandle.IsValid() ? PropertyHandle->GetProperty() : nullptr;
+		if (!PropertyHandle.IsValid() ||
+			!Property)
+		{
+			return;
+		}
+
+		const FName PropertyName = Property->GetFName();
+
+		TArray<UObject*> OuterObjects;
+		PropertyHandle->GetOuterObjects(OuterObjects);
+
+		const FScopedTransaction ResetValueToDefaultTransaction(LOCTEXT("ResetValueToDefaultTransaction", "Reset Value To Default"));
+
+		// Reset all then propagonate all values so all is evaluated in the new state
+		for (UObject* OuterObject : OuterObjects)
+		{
+			if (UAnimDetailsProxyBase* Proxy = Cast<UAnimDetailsProxyBase>(OuterObject))
+			{
+				Proxy->Modify();
+				Proxy->ResetPropertyToDefault(PropertyName);
+			}
+		}
+
+		for (UObject* OuterObject : OuterObjects)
+		{
+			if (UAnimDetailsProxyBase* Proxy = Cast<UAnimDetailsProxyBase>(OuterObject))
+			{
+				Proxy->PropagonateValues();
+			}
+		}
 	}
 }
 

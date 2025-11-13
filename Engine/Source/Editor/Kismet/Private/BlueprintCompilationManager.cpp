@@ -44,6 +44,7 @@
 #include "Trace/Trace.inl"
 #include "UObject/FortniteMainBranchObjectVersion.h"
 #include "UObject/MetaData.h"
+#include "UObject/ObjectInstancingGraph.h"
 #include "UObject/ReferenceChainSearch.h"
 #include "UObject/UObjectHash.h"
 #include "Kismet2/KismetDebugUtilities.h"
@@ -188,6 +189,7 @@ struct FBlueprintCompilationManagerImpl : public FGCObject
 	void VerifyNoQueuedRequests(const TArray<FCompilerData>& CurrentlyCompilingBPs);
 	void SaveConstructionHashes(const TArray<FCompilerData>& CurrentlyCompilingBPs);
 	void EnsureArchetypesArePostLoaded();
+	void DiscardFunctionEntryCaches(const TArray<FCompilerData>& CurrentlyCompilingBPs);
 
 	static void GatherArchetypesRequiringPostload(TConstArrayView<FBPCompileRequest> FromRequests, TArray<UObject*>& OutArchetypesRequiringPostload);
 	static void ReparentHierarchies(const TMap<UClass*, UClass*>& OldClassToNewClass, EReparentClassOptions Options);
@@ -449,10 +451,18 @@ void FBlueprintCompilationManagerImpl::CompileSynchronouslyImpl(const FBPCompile
 	{
 		if (!bSkipSaving)
 		{
+			UBlueprintEditorSettings* Settings = GetMutableDefault<UBlueprintEditorSettings>();
+			const bool bSaveBlueprintsAfterCompile = Settings->SaveOnCompile == SoC_Always;
+            const bool bSaveBlueprintAfterCompileSucceeded = Settings->SaveOnCompile == SoC_SuccessOnly;
+			
 			TArray<UPackage*> PackagesToSave;
 			for (UBlueprint* BP : CompiledBlueprintsToSave)
 			{
-				PackagesToSave.Add(BP->GetOutermost());
+				// The status of the blueprint might have changed during PostCDOCompiled
+				if(bSaveBlueprintsAfterCompile || (bSaveBlueprintAfterCompileSucceeded && BP->Status == BS_UpToDate))
+				{
+					PackagesToSave.Add(BP->GetOutermost());
+				}
 			}
 
 			FEditorFileUtils::PromptForCheckoutAndSave(PackagesToSave, /*bCheckDirty =*/true, /*bPromptToSave =*/false);
@@ -1027,10 +1037,11 @@ void FBlueprintCompilationManagerImpl::FlushCompilationQueueImpl(bool bSuppressB
 
 		SlowTask.EnterProgressFrame();
 
-		// STAGE VII: safely throw away old skeleton CDOs:
+		// STAGE VII: safely throw away old skeleton CDOs and function entry caches::
 		{
 			using namespace UE::Kismet::BlueprintCompilationManager;
 
+			DiscardFunctionEntryCaches(CurrentlyCompilingBPs);
 			TMap<UClass*, UClass*> NewSkeletonToOldSkeleton;
 			for (FCompilerData& CompilerData : CurrentlyCompilingBPs)
 			{
@@ -1514,19 +1525,21 @@ void FBlueprintCompilationManagerImpl::FlushCompilationQueueImpl(bool bSuppressB
 					{
 						CompilerData.Reinstancer->PropagateSparseClassDataToNewClass(BPGC);
 					}
-					// relink, generate CDO:
-					BPGC->bLayoutChanging = false;
-					BPGC->Bind();
-					BPGC->StaticLink(true);
 
 					// When compiling skeleton only, it's possible that a non-skeleton BPGC
 					// has not been compiled yet and has uninitialized class flags. Some class
 					// flags must be set in order for the CDO construction to work correctly,
 					// like for instancing subobjects. Make sure that BPGC has at least its
 					// inherited and property based class flags.
+					// Note: This will clear flags that are otherwise set at Link() time.
 					FBlueprintClassFlagUtils::PropagateParentClassFlags_CompileClassLayout(BPGC);
 					FBlueprintClassFlagUtils::PropagateParentClassFlags_FinishCompilingClass(BPGC);
 					FBlueprintClassFlagUtils::AppendPropertyBasedClassFlags(BPGC);
+
+					// relink, generate CDO:
+					BPGC->bLayoutChanging = false;
+					BPGC->Bind();
+					BPGC->StaticLink(true);
 
 					// Force recreate the CDO
 					BPGC->SetDefaultObject(nullptr);
@@ -2153,8 +2166,7 @@ void FBlueprintCompilationManagerImpl::FlushReinstancingQueueImpl(bool bFindAndR
 		}
 
 		// Special case when we run on ALT, we want to cleanup all classes flagged for reinstantiation right away.
-		const bool bIsInActualAsyncLoadingThread = IsInAsyncLoadingThread() && !IsInGameThread();
-		if (IsAsyncLoading() && (!IsAsyncLoadingMultithreaded() || !bIsInActualAsyncLoadingThread))
+		if (IsAsyncLoading() && (!IsAsyncLoadingMultithreaded() || !IsInActualLoadingThread()))
 		{
 			// While async loading we only remove classes that have no instances being
 			// async loaded. Those instances will need to be reinstanced once they finish
@@ -2346,6 +2358,26 @@ void FBlueprintCompilationManagerImpl::EnsureArchetypesArePostLoaded()
 	}
 	// @todo: record side effects in user postload, especially when there are other archetypes that are dependent
 	// upon the mutating archetype
+}
+
+void FBlueprintCompilationManagerImpl::DiscardFunctionEntryCaches(const TArray<FCompilerData>& CurrentlyCompilingBPs)
+{
+	for (const FCompilerData& CompilerData : CurrentlyCompilingBPs)
+	{
+		UBlueprint* BP = CompilerData.BP;
+		TArray<UEdGraph*> AllGraphs;
+		BP->GetAllGraphs(AllGraphs);
+		TArray<UK2Node_FunctionEntry*> EntryNodes;
+		for (UEdGraph* Graph : AllGraphs)
+		{
+			Graph->GetNodesOfClass(EntryNodes);
+			for (UK2Node_FunctionEntry* EntryNode : EntryNodes)
+			{
+				EntryNode->ClearCachedBlueprintData(BP);
+			}
+			EntryNodes.Reset(); // typically 1 or 0 so just avoiding repeated small allocations
+		}
+	}
 }
 
 void FBlueprintCompilationManagerImpl::GatherArchetypesRequiringPostload(TConstArrayView<FBPCompileRequest> FromRequests, TArray<UObject*>& OutArchetypesRequiringPostload)
@@ -2634,7 +2666,7 @@ void FBlueprintCompilationManagerImpl::BuildDSOMap(UObject* OldObject, UObject* 
 		{
 			OldSubobjects.Add(Object);
 		}
-	}, false);
+	}, /*bIncludeNestedObjects*/ false, /*ExclusionFlags*/ RF_MirroredGarbage);
 
 	for(UObject* OldSubobject : OldSubobjects)
 	{
@@ -2649,7 +2681,11 @@ void FBlueprintCompilationManagerImpl::BuildDSOMap(UObject* OldObject, UObject* 
 
 		// It may seem aggressive to ensure here, but we should always have a new version of the DSO. If that's
 		// not the case then some testing will need to be done on client of OutOldToNewDSO
-		OutOldToNewDSO.Add(OldSubobject, NewSubobject);
+		// If the new archetype does not exist, do not add it into the map. Otherwise we might reset the value inside a undo/redo transaction
+		if (NewSubobject)
+		{
+			OutOldToNewDSO.Add(OldSubobject, NewSubobject);
+		}
 		BuildDSOMap(OldSubobject, NewSubobject, InOldToNewClassMap, OutOldToNewDSO);
 	}
 }
@@ -2988,6 +3024,7 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 				{
 					FBlueprintCompileReinstancer::CopyPropertiesForUnrelatedObjects(Pair.Key, Pair.Value, /*bClearExternalReferences*/true, bUseDeltaSerialization, /*bOnlyHandleDirectSubObjects*/true, &OldToNewInstanceMap, &InOutOldToNewClassMap);
 				}
+				FOverridableManager::Get().RestoreOverrideState(OldCDO, NewCDO);
 
 				if (ReinstancingJob.Compiler.IsValid())
 				{
@@ -3211,13 +3248,9 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 				TArray<UObject*> Dependencies;
 				if (OldArchetypeInfo.ArchetypeTemplate && !OldArchetypeInfo.ArchetypeTemplate->HasAnyFlags(RF_ClassDefaultObject))
 				{
-					if(ArchetypeObjects.Contains(OldArchetypeInfo.ArchetypeTemplate))
+					if (ArchetypeObjects.Contains(OldArchetypeInfo.ArchetypeTemplate))
 					{
 						Dependencies.Add(OldArchetypeInfo.ArchetypeTemplate);
-					}
-					else
-					{
-						UE_LOG(LogBlueprint, Warning, TEXT("Expecting the template object (%s) of archetype (%s) to already be in the list of archetypes"), *GetNameSafe(OldArchetypeInfo.ArchetypeTemplate), *GetNameSafe(OldArchetypeInfo.Archetype));
 					}
 				}
 
@@ -3267,8 +3300,13 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 					Template = *NewArchetypeTemplate;
 				}
 
-				FObjectInstancingGraph InstancingGraph;
-				const bool bUseInstancingGraph = FBlueprintCompileReinstancer::PrePopulateInstancingGraphForArchetype(InstancingGraph, OldInstance, Template, &OldArchetypeToNewArchetype);
+				FObjectInstancingGraph PrePopulatedInstancingGraph;
+				const bool bUsePrePopulatedInstancingGraph = FBlueprintCompileReinstancer::PrePopulateInstancingGraphForArchetype(PrePopulatedInstancingGraph, OldInstance, Template, &OldArchetypeToNewArchetype);
+				if (bUsePrePopulatedInstancingGraph)
+				{
+					// Make sure the template object as all it references path up before using to instance another archetype
+					FArchiveReplaceObjectRef<UObject> ReplaceInCDOAr(Template, OldArchetypeToNewArchetype);
+				}
 
 				UObject* Destination = GetTransientOuterForRename(OldInstance->GetClass());
 				OldInstance->Rename(
@@ -3283,7 +3321,7 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 				FMakeClassSpawnableOnScope TemporarilySpawnable(NewClass);
 				const EObjectFlags FlagMask = RF_Public | RF_ArchetypeObject | RF_Transactional | RF_Transient | RF_TextExportTransient | RF_InheritableComponentTemplate | RF_Standalone; //TODO: what about RF_RootSet?
 
-				UObject* NewArchetype = NewObject<UObject>(OriginalOuter, NewClass, OriginalName, OriginalFlags & FlagMask, Template, false, bUseInstancingGraph ? &InstancingGraph : nullptr);
+				UObject* NewArchetype = NewObject<UObject>(OriginalOuter, NewClass, OriginalName, OriginalFlags & FlagMask, Template, false, bUsePrePopulatedInstancingGraph ? &PrePopulatedInstancingGraph : nullptr);
 
 				OldArchetypeToNewArchetype.Add(OldInstance, NewArchetype);
 				if (OldToNewTemplatesForClass)
@@ -3320,6 +3358,7 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 					{
 						FBlueprintCompileReinstancer::CopyPropertiesForUnrelatedObjects(Pair.Key, Pair.Value, /*bClearExternalReferences*/false, bUseDeltaSerialization, /*bOnlyHandleDirectSubObjects*/true, &OldToNewInstanceMap, &InOutOldToNewClassMap);
 					}
+					FOverridableManager::Get().RestoreOverrideState(OldInstance, NewArchetype);
 
 					if (OldToNewTemplates && !OldToNewInstanceMap.IsEmpty())
 					{
@@ -3334,6 +3373,10 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 						if (UObject** NewArchetypeMapping = OldArchetypeToNewArchetype.Find(Pair.Key))
 						{
 							*NewArchetypeMapping = Pair.Value;
+						}
+						else
+						{
+							OldArchetypeToNewArchetype.Add(Pair.Key, Pair.Value);
 						}
 					}
 
@@ -4356,7 +4399,7 @@ void FBlueprintCompilationManager::FlushCompilationQueue(FUObjectSerializeContex
 	}
 }
 
-void FBlueprintCompilationManager::FlushCompilationQueueAndReinstance()
+void FBlueprintCompilationManager::FlushCompilationQueueAndReinstance(const bool bFindAndReplaceCDOReferences /* = false*/)
 {
 // AS FIX (LV): Properly delay oncompiled broadcast until after reinstance here
 	if(BPCMImpl)
@@ -4366,8 +4409,10 @@ void FBlueprintCompilationManager::FlushCompilationQueueAndReinstance()
 		const bool bSuppressBroadcastCompiled = true;
 		TArray<UBlueprint*> CompiledBlueprints;
 		TArray<UBlueprint*> SkeletonCompiledBlueprints;
-		BPCMImpl->FlushCompilationQueueImpl(bSuppressBroadcastCompiled, &CompiledBlueprints, &SkeletonCompiledBlueprints, nullptr);
-		BPCMImpl->FlushReinstancingQueueImpl();
+
+		TMap<UClass*, TMap<UObject*, UObject*>> OldToNewTemplates;
+		BPCMImpl->FlushCompilationQueueImpl(bSuppressBroadcastCompiled, &CompiledBlueprints, &SkeletonCompiledBlueprints, nullptr, bFindAndReplaceCDOReferences ? &OldToNewTemplates : nullptr);
+		BPCMImpl->FlushReinstancingQueueImpl(bFindAndReplaceCDOReferences, bFindAndReplaceCDOReferences ? &OldToNewTemplates : nullptr);
 
 		if ( GEditor)
 		{

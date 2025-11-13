@@ -6,6 +6,7 @@
 #include "Engine/Scene.h"
 #include "Delegates/Delegate.h"
 #include "MetaHumanCharacter.h"
+#include "Settings/EditorViewportSettings.h"
 
 #include "MetaHumanCharacterEditorSettings.generated.h"
 
@@ -39,8 +40,10 @@ public:
 	UMetaHumanCharacterEditorSettings();
 
 	//~Begin UObject interface
+	virtual void PreEditChange(FProperty* InPropertyAboutToChange) override;
 	virtual void PostEditChangeProperty(struct FPropertyChangedEvent& InPropertyChangedEvent) override;
 	virtual void PostTransacted(const FTransactionObjectEvent& InTransactionEvent) override;
+	virtual bool CanEditChange(const FProperty* InProperty) const override;
 	//~End UObject interface
 
 	//~Begin UDeveloperSettings interface
@@ -52,12 +55,20 @@ public:
 	virtual FText GetSectionDescription() const override;
 	//~End UDeveloperSettings interface
 
+	/**
+	 * @brief Whether or not we should use virtual textures in the MetaHuman Character Editor
+	 */
+	const bool ShouldUseVirtualTextures() const;
+
 	/** Gets a reference to the OnPresetsDirectoriesChanged delegate */
 	FSimpleDelegate& GetOnPresetsDirectoriesChanged() { return OnPresetsDirectoriesChanged; }
 
 private:
 	/** The delegate executed when the presets directory paths have been changed */
 	FSimpleDelegate OnPresetsDirectoriesChanged;
+
+	/** Stores the value of bUseVirtualTextures */
+	bool bPreEditChangeUseVirtualTextures = false;
 
 public:
 
@@ -106,8 +117,11 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Viewport", meta = (ClampMin = "1", ClampMax = "5"))
 	int32 TextureStreamingBoost = 5;
 
-	UPROPERTY(Config, EditAnywhere, Category = "Camera Options", Meta = (ClampMin = "0", ClampMax = "10"))
-	int32 CameraSpeed = 2;
+	UPROPERTY(Config)
+	int32 CameraSpeed_DEPRECATED = 2;
+
+	UPROPERTY(Config, EditAnywhere, Category = "Camera Options")
+	FEditorViewportCameraSpeedSettings CameraSpeedSettings;
 
 	UPROPERTY(Config, EditAnywhere, Category = "Camera Options", Meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float MouseSensitivityModifier = 0.4;
@@ -116,8 +130,22 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Wardrobe", meta=(DisplayName="New Wardrobe Default Asset Paths"))
 	TArray<FMetaHumanCharacterAssetsSection> WardrobePaths;
 
-	UPROPERTY(config, EditAnywhere, Category = "RenderingQuality", EditFixedSize, NoClear)
+	// Whether or not to run validation of wardrobe items. Disabling this will allow potentially incompatible items to be applied
+	// to a MetaHuman Character
+	UPROPERTY(config, EditAnywhere, Category = "Wardrobe|Validation")
+	bool bEnableWardrobeItemValidation = true;
+
+	// If enabled, prevents the Message Log from automatically opening even if there are warnings or errors.
+	UPROPERTY(config, EditAnywhere, Category = "Wardrobe|Validation")
+	bool bSuppressMessageLogWhenValidatingItems = false;
+	
+	UPROPERTY(config, EditAnywhere, Category = "Rendering", EditFixedSize, NoClear)
 	TMap<EMetaHumanCharacterRenderingQuality, FPostProcessSettings> DefaultRenderingQualities;
+
+	// If Virtual Texture support is enabled this can be used to enable or disable the use of virtual textures within the MetaHuman Character editor
+	// This option is disabled if Virtual Textures are disabled in the Project Settings
+	UPROPERTY(Config, EditAnywhere, Category = "Rendering")
+	bool bUseVirtualTextures = true;
 
 	/** Triggers when we change the wardrobe paths */
 	DECLARE_MULTICAST_DELEGATE(FOnWardrobePathsChanged);

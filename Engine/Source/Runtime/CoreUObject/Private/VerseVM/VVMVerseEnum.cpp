@@ -10,6 +10,8 @@
 #include "UObject/CookedMetaData.h"
 #endif
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(VVMVerseEnum)
+
 UVerseEnum::UVerseEnum(const FObjectInitializer& ObjectInitialzer)
 	: UEnum(ObjectInitialzer)
 {
@@ -23,7 +25,7 @@ void UVerseEnum::Serialize(FArchive& Ar)
 	if (Ar.IsLoading())
 	{
 		// Try to bind native enums to their C++/VNI definitions.
-		if (!!(VerseEnumFlags & EVerseEnumFlags::NativeBound))
+		if (IsNativeBound())
 		{
 			Verse::IEngineEnvironment* Environment = Verse::VerseVM::GetEngineEnvironment();
 			ensure(Environment);

@@ -4,6 +4,11 @@
 
 #include "UObject/Package.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ViewportDragOperation)
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+
 UViewportDragOperationComponent::UViewportDragOperationComponent() : 
 	Super(),
 	DragOperation(nullptr)
@@ -46,3 +51,6 @@ bool UViewportDragOperationComponent::IsDragging() const
 {
 	return DragOperation != nullptr;
 }
+
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

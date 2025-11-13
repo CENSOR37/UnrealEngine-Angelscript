@@ -18,6 +18,7 @@ namespace uba
 		table.GetValueAsBool(writeReceivedCasFilesToDisk, TC("WriteReceivedCasFilesToDisk"));
 		table.GetValueAsBool(allowHintAsFallback, TC("AllowHintAsFallback"));
 		table.GetValueAsBool(createIndependentMappings, TC("CreateIndependentMappings"));
+		table.GetValueAsBool(dropIndependentMappingsOnCopy, TC("DropIndependentMappingsOnCopy"));
 	}
 
 	StorageServer::StorageServer(const StorageServerCreateInfo& info)
@@ -28,6 +29,7 @@ namespace uba
 		m_allowHintAsFallback = info.allowHintAsFallback;
 		m_writeReceivedCasFilesToDisk = info.writeReceivedCasFilesToDisk;
 		m_createIndependentMappings = info.createIndependentMappings;
+		m_dropIndependentMappingsOnCopy = info.dropIndependentMappingsOnCopy;
 
 		if (!CreateGuid(m_uid))
 			UBA_ASSERT(false);
@@ -45,9 +47,7 @@ namespace uba
 
 		m_server.RegisterOnClientConnected(ServiceId, [this](const Guid& clientUid, u32 clientId)
 			{
-				SCOPED_FUTEX(m_loadCasTableLock, lock);
-				if (!m_casTableLoaded)
-					LoadCasTable(true);
+				LoadCasTable(true);
 			});
 
 		m_server.RegisterOnClientDisconnected(ServiceId, [this](const Guid& clientUid, u32 clientId)
@@ -75,6 +75,17 @@ namespace uba
 	{
 		while (m_activeUnmap)
 			m_server.DoAdditionalWork();
+
+		// Need to make sure all wait entries are done before exiting.
+		while (true)
+		{
+			SCOPED_FUTEX_READ(m_waitEntriesLock, lock);
+			if (m_waitEntries.empty())
+				break;
+			lock.Leave();
+			m_server.DoAdditionalWork();
+		}
+
 	}
 
 	bool StorageServer::GetZone(StringBufferBase& out)
@@ -129,7 +140,15 @@ namespace uba
 					return m_logger.Info(TC("Timed out waiting %s for cas %s to be transferred from remote to storage (%s)"), TimeToText(waited).str, CasKeyString(casKey).str, hint).ToFalse();
 			}
 		}
-		return waitEntry.Success;
+		return waitEntry.success;
+	}
+
+	bool StorageServer::CopyOrLink(const CasKey& casKey, const tchar* destination, u32 fileAttributes, bool writeCompressed, u32 clientId, const FormattingFunc& formattingFunc, bool isTemp, bool allowHardLink)
+	{
+		bool res = StorageImpl::CopyOrLink(casKey, destination, fileAttributes, writeCompressed, clientId, formattingFunc, isTemp, allowHardLink);
+		if (clientId != 0)
+			ReleaseActiveRefCount(casKey, clientId);
+		return res;
 	}
 
 	void StorageServer::ActiveFetch::Release(StorageServer& server, const tchar* reason)
@@ -162,8 +181,7 @@ namespace uba
 			memoryBegin = nullptr;
 		}
 
-		SCOPED_WRITE_LOCK(casEntry->lock, entryLock);
-		--casEntry->readCount;
+		server.ReleaseCasEntry(*casEntry);
 	}
 
 	void StorageServer::OnDisconnected(u32 clientId)
@@ -181,6 +199,14 @@ namespace uba
 			}
 		}
 		{
+			struct StoreToRemove
+			{
+				FileAccessor* fileAccessor;
+				CasEntry* casEntry;
+				MappedView mappedView;
+			};
+			List<StoreToRemove> storesToRemove;
+
 			SCOPED_WRITE_LOCK(m_activeStoresLock, lock);
 			for (auto it=m_activeStores.begin(); it!=m_activeStores.end();)
 			{
@@ -191,14 +217,16 @@ namespace uba
 					continue;
 				}
 
-				{
-					SCOPED_WRITE_LOCK(store.casEntry->lock, entryLock);
-					store.casEntry->verified = false;
-					store.casEntry->beingWritten = false;
-					if (m_traceStore)
-						m_trace->FileStoreEnd(clientId, store.casEntry->key);
-				}
+				m_logger.Detail(TC("Cancelled store id %u because of disconnect of client with id %u"), u32(it->first), clientId);
+				
+				storesToRemove.push_back({store.fileAccessor, store.casEntry, store.mappedView});
 
+				it = m_activeStores.erase(it);
+			}
+			lock.Leave();
+
+			for (StoreToRemove& store : storesToRemove)
+			{
 				if (auto fa = store.fileAccessor)
 				{
 					const tchar* filename = fa->GetFileName();
@@ -209,7 +237,17 @@ namespace uba
 				m_casDataBuffer.UnmapView(store.mappedView, TC("OnDisconnected"));
 				if (store.mappedView.isIndependent)
 					CloseFileMapping(m_logger, store.mappedView.handle, TC("StoreDone"));
-				it = m_activeStores.erase(it);
+
+				SCOPED_WRITE_LOCK(store.casEntry->lock, entryLock);
+				if (!store.casEntry->beingWritten)
+					m_logger.Warning(TC("CasEntry does not have being written flag?")); // Searching for a bug
+
+				store.casEntry->verified = false;
+				store.casEntry->beingWritten = false;
+				if (m_traceStore)
+					m_trace->FileStoreEnd(clientId, store.casEntry->key);
+
+				UpdateWaitEntries(store.casEntry->key, false);
 			}
 		}
 		{
@@ -233,6 +271,80 @@ namespace uba
 				it = m_activeFetches.erase(it);
 			}
 		}
+
+		{
+			SCOPED_WRITE_LOCK(m_activeRefCountsLock, refCountLock);
+			auto findIt = m_activeRefCounts.find(clientId);
+			if (findIt != m_activeRefCounts.end())
+			{
+				auto refCounts = std::move(findIt->second);
+				m_activeRefCounts.erase(findIt);
+				refCountLock.Leave();
+				for (CasEntry* casEntry : refCounts)
+					ReleaseCasEntry(*casEntry);
+			}
+		}
+
+		{
+			SCOPED_WRITE_LOCK(m_connectionInfoLock, lock);
+			m_connectionInfo.erase(clientId);
+		}
+	}
+
+	void StorageServer::ReleaseCasEntry(CasEntry& casEntry)
+	{
+		SCOPED_WRITE_LOCK(casEntry.lock, casEntryLock);
+		ReleaseCasEntryNoLock(casEntry);
+	}
+
+	void StorageServer::ReleaseCasEntryNoLock(CasEntry& casEntry)
+	{
+		if (--casEntry.refCount)
+			return;
+		if (!casEntry.dropped || !m_dropIndependentMappingsOnCopy)
+			return;
+		if (!casEntry.mappingIsIndependent || !casEntry.mappingHandle.IsValid())
+			return;
+		FileMappingHandle mapping = casEntry.mappingHandle;
+		casEntry.mappingHandle = {};
+		casEntry.mappingIsIndependent = false;
+		casEntry.verified = true;
+		casEntry.exists = false;
+		casEntry.dropped = false;
+
+		m_server.AddWork([this, mapping](const WorkContext& context)
+			{
+				CloseFileMapping(m_logger, mapping, TC("ReleaseCasEntryNoLock"));
+			}, 1, TC("ReleaseCasEntryNoLock"));
+	}
+
+	void StorageServer::ReleaseActiveRefCount(const CasKey& casKey, u32 clientId)
+	{
+		SCOPED_WRITE_LOCK(m_activeRefCountsLock, refCountLock);
+		auto findIt = m_activeRefCounts.find(clientId);
+		if (findIt == m_activeRefCounts.end())
+			return;
+		for (auto it=findIt->second.begin();it!=findIt->second.end(); ++it)
+		{
+			CasEntry* casEntry = *it;
+			if (casEntry->key != casKey)
+				continue;
+			findIt->second.erase(it);
+			refCountLock.Leave();
+			ReleaseCasEntry(*casEntry);
+			break;
+		}
+	}
+
+	void StorageServer::UpdateWaitEntries(const CasKey& casKey, bool success)
+	{
+		SCOPED_FUTEX(m_waitEntriesLock, waitLock);
+		auto waitFindIt = m_waitEntries.find(casKey);
+		if (waitFindIt == m_waitEntries.end())
+			return;
+		WaitEntry& waitEntry = waitFindIt->second;
+		waitEntry.success = success;
+		waitEntry.done.Set();
 	}
 
 	bool StorageServer::IsDisallowedPath(const tchar* fileName)
@@ -269,7 +381,10 @@ namespace uba
 			CasKey key = casEntry.key;
 			entryLock.Leave();
 			Sleep(100);
-			entryLock.Enter();
+			auto g = MakeGuard([&]() { entryLock.Enter(); });
+
+			if (connectionInfo.ShouldDisconnect())
+				return false;
 
 			if (++waitCount < 12*60*10)
 				continue;
@@ -325,7 +440,8 @@ namespace uba
 	{
 		SCOPED_READ_LOCK(m_connectionInfoLock, lock);
 		auto findIt = m_connectionInfo.find(clientId);
-		UBA_ASSERT(findIt != m_connectionInfo.end());
+		if (findIt == m_connectionInfo.end())
+			return m_logger.Error(TC("Couldn't find connection info for client %u"), clientId);
 		Info& info = findIt->second;
 		lock.Leave();
 
@@ -421,20 +537,38 @@ namespace uba
 				writer.WriteGuid(m_uid);
 				writer.WriteByte(m_casCompressor);
 				writer.WriteByte(m_casCompressionLevel);
+				bool resendCas = m_dropIndependentMappingsOnCopy;
+				writer.WriteBool(resendCas);
 				return true;
 			}
 
 			case StorageMessageType_FetchBegin:
 			{
+				CasKey casKey;
+				StringBuffer<> hint;
+
 				// TODO: Remove this when we have tracked down the issue where clients time out
-				u32 todoRemoveMe = 0;
+				u32 todoRemoveMeIndex = 0;
+				u64 todoRemoveMeLastTime = GetTime();
+				u64 todoRemoveMeLongestIndex = 0;
+				auto todoRemoveMe = [&](int index)
+					{
+						u64 t = GetTime();
+						u64 delta = t - todoRemoveMeLastTime;
+						todoRemoveMeLastTime = t;
+						if (delta <= todoRemoveMeLongestIndex)
+							return;
+						todoRemoveMeIndex = index;
+						todoRemoveMeLongestIndex = delta;
+					};
+
 				auto timeoutGuard = MakeGuard([&, timeoutStartTime = GetTime()]()
 					{
 						u64 timeSpentMs = TimeToMs(GetTime() - timeoutStartTime);
 						if (timeSpentMs > 8 * 60 * 1000)
 						{
 							// Took more than 5 minutes to respond
-							m_logger.Warning(TC("Took more than 8 minutes to respond to FetchBegin to client %u (Hang code %u).."), connectionInfo.GetId(), todoRemoveMe);
+							m_logger.Warning(TC("Took more than 8 minutes to respond to FetchBegin to client %u (Hang code %u, cas %s, hint %s)"), connectionInfo.GetId(), todoRemoveMeIndex, CasKeyString(casKey).str, hint.data);
 						}
 					});
 
@@ -442,16 +576,15 @@ namespace uba
 				bool wantsProxy = (recvFlags & 1) != 0;
 				if (wantsProxy) // Wants proxy
 				{
-					todoRemoveMe = 1;
+					todoRemoveMe(1);
 					if (GetProxy(writer, connectionInfo.GetId(), true))
 						return true;
 				}
 
-				todoRemoveMe = 2;
+				todoRemoveMe(2);
 
 				u64 start = GetTime();
-				CasKey casKey = reader.ReadCasKey();
-				StringBuffer<> hint;
+				casKey = reader.ReadCasKey();
 				reader.ReadString(hint);
 
 				workContext.tracker.AddHint(StringView(hint).GetFileName());
@@ -464,11 +597,11 @@ namespace uba
 				auto traceFetchGuard = MakeGuard([&](){ if (detailedTrace) m_trace->FileFetchEnd(connectionInfo.GetId(), casKey); });
 
 
-				CasEntry* casEntry = nullptr;
-				bool has = HasCasFile(casKey, &casEntry); // HasCasFile also writes deferred cas entries if in queue
+				CasEntry* casEntryPtr = nullptr;
+				bool has = HasCasFile(casKey, &casEntryPtr); // HasCasFile writes deferred cas entries if in queue. Also increase CasEntry refcount
 				if (!has)
 				{
-					todoRemoveMe = 3;
+					todoRemoveMe(3);
 					if (!EnsureCasFile(casKey, nullptr) && m_allowHintAsFallback)
 					{
 						// Last resort.. use hint to load file into cas (hint should be renamed since it is now a critical parameter)
@@ -493,7 +626,7 @@ namespace uba
 							m_logger.Info(TC("Server did not find cas %s for %s in file table lookup. Recalculating cas key"), CasKeyString(casKey).str, hint.data);
 							if (!CalculateCasKey(checkedCasKey, hint.data))
 							{
-								m_logger.Error(TC("FetchBegin failed for cas file %s (%s) requested by %s. Can't calculate cas key for file"), CasKeyString(casKey).str, hint.data, GuidToString(connectionInfo.GetUid()).str);
+								m_logger.Error(TC("FetchBegin failed for cas file %s (%s) requested by client &u. Can't calculate cas key for file"), CasKeyString(casKey).str, hint.data, connectionInfo.GetId());
 								writer.WriteU16(0);
 								return false;
 							}
@@ -521,23 +654,28 @@ namespace uba
 						writer.WriteU16(0);
 						return true;
 					}
-					casEntry = &findIt->second;
+					casEntryPtr = &findIt->second;
 				}
 
-				SCOPED_WRITE_LOCK(casEntry->lock, entryLock);
-				if (!casEntry->exists)
+				CasEntry& casEntry = *casEntryPtr;
+				SCOPED_WRITE_LOCK(casEntry.lock, entryLock);
+				if (!has) // HasCasFile increase refcount, otherwise we have to do it manually
+					++casEntry.refCount;
+				if (!casEntry.refCount)
+					m_logger.Error(TC("CasEntry refcount wrap-around during fetch. This is bad, report to uba devs"));
+				entryLock.Leave();
+				auto rlg = MakeGuard([&]() { entryLock.Enter(); ReleaseCasEntryNoLock(casEntry); });
+
+				if (!casEntry.exists)
 				{
-					m_logger.Info(TC("FetchBegin failed for cas file %s (%s). Cas was deleted"), CasKeyString(casKey).str, hint.data);
+					m_logger.Info(TC("Client %u failed FetchBegin for cas file %s (%s). Cas was deleted"), connectionInfo.GetId(), CasKeyString(casKey).str, hint.data);
 					writer.WriteU16(0);
 					return true;
 				}
-				++casEntry->readCount;
-				entryLock.Leave();
-				auto rlg = MakeGuard([&]() { entryLock.Enter(); --casEntry->readCount; });
 
-				todoRemoveMe = 4;
+				todoRemoveMe(4);
 
-				if (casEntry->disallowed)
+				if (casEntry.disallowed)
 				{
 					writer.WriteU16(FetchCasIdDisallowed);
 					m_logger.Warning(TC("Client %u is asking for cas content of file that is not allowed to be transferred (%s)"), connectionInfo.GetId(), hint.data);
@@ -548,6 +686,7 @@ namespace uba
 				FileHandle readFileHandle = InvalidFileHandle;
 				auto rfg = MakeGuard([&]()
 					{
+						todoRemoveMe(13);
 						if (!CloseFile(nullptr, readFileHandle))
 							m_logger.Error(TC("Failed to close file %s (%s)"), casFile.data, LastErrorToText().data);
 					});
@@ -561,6 +700,7 @@ namespace uba
 					{
 						if (ownsMapping)
 						{
+							todoRemoveMe(11);
 							if (mappedView.memory)
 								if (!UnmapViewOfFile(m_logger, mappedView.memory, fileSize, TC("FetchBegin")))
 									m_logger.Error(TC("Failed to unmap memory %s at 0x%llx with size %llu (%s)"), hint.data, mappedView.memory, fileSize, LastErrorToText().data);
@@ -569,17 +709,20 @@ namespace uba
 									m_logger.Error(TC("Failed to close file mapping for %s with handle %llu (%s)"), hint.data, mappedView.handle.ToU64(), LastErrorToText().data);
 						}
 						else
+						{
+							todoRemoveMe(12);
 							m_casDataBuffer.UnmapView(mappedView, TC("FetchBegin"));
+						}
 					});
 
-				todoRemoveMe = 5;
+				todoRemoveMe(5);
 
-				bool useFileMapping = casEntry->mappingHandle.IsValid();
+				bool useFileMapping = casEntry.mappingHandle.IsValid();
 				if (useFileMapping)
 				{
-					mappedView = m_casDataBuffer.MapView(casEntry->mappingHandle, casEntry->mappingOffset, casEntry->mappingSize, CasKeyString(casKey).str, casEntry->mappingIsIndependent);
+					mappedView = m_casDataBuffer.MapView(casEntry.mappingHandle, casEntry.mappingOffset, casEntry.mappingSize, CasKeyString(casKey).str, casEntry.mappingIsIndependent);
 					memoryBegin = mappedView.memory;
-					fileSize = casEntry->mappingSize;
+					fileSize = casEntry.mappingSize;
 					if (!memoryBegin)
 						return m_logger.Error(TC("Failed to map memory map for %s. Will use file handle instead (%s)"), CasKeyString(casKey).str, LastErrorToText().data);
 					memoryPos = memoryBegin;
@@ -612,7 +755,7 @@ namespace uba
 					}
 				}
 
-				todoRemoveMe = 6;
+				todoRemoveMe(6);
 
 				if (detailedTrace)
 					m_trace->FileFetchSize(connectionInfo.GetId(), casKey, fileSize);
@@ -633,7 +776,7 @@ namespace uba
 				u32 toWrite = u32(Min(left, capacityLeft));
 				void* writeBuffer = writer.AllocWrite(toWrite);
 
-				todoRemoveMe = 7;
+				todoRemoveMe(7);
 
 				if (useFileMapping)
 				{
@@ -667,7 +810,7 @@ namespace uba
 					readFileHandle = InvalidFileHandle;
 				}
 
-				todoRemoveMe = 8;
+				todoRemoveMe(8);
 
 				u64 actualSize = fileSize;
 				if (m_storeCompressed)
@@ -689,7 +832,7 @@ namespace uba
 					return true;
 				}
 
-				todoRemoveMe = 9;
+				todoRemoveMe(9);
 
 				rlg.Cancel();
 				mvg.Cancel();
@@ -704,7 +847,7 @@ namespace uba
 				fetch.clientId = connectionInfo.GetId();
 				lock.Leave();
 
-				todoRemoveMe = 10;
+				todoRemoveMe(10);
 
 				mappedView.size = fileSize;
 
@@ -714,7 +857,7 @@ namespace uba
 				fetch.memoryBegin = memoryBegin;
 				fetch.memoryPos = memoryPos;
 				fetch.left = left;
-				fetch.casEntry = casEntry;
+				fetch.casEntry = &casEntry;
 				fetch.sendCasTime = GetTime() - start;
 
 				return true;
@@ -791,16 +934,19 @@ namespace uba
 				bool exists = casEntry.verified && casEntry.exists;
 
 				if (!exists && casEntry.exists)
-				{
 					if (!VerifyExists(exists, casEntry, entryLock, casKey))
 						return false;
-				}
+
+				UBA_ASSERTF(!m_dropIndependentMappingsOnCopy, TC("Not supported... ref count is increased in next"));
+
 				writer.WriteBool(exists);
 				return true;
 			}
 
 			case StorageMessageType_StoreBegin:
 			{
+				u32 clientId = connectionInfo.GetId();
+
 				u64 start = GetTime();
 				CasKey casKey = reader.ReadCasKey();
 				u64 fileSize = reader.ReadU64();
@@ -814,7 +960,20 @@ namespace uba
 				CasEntry& casEntry = casInsres.first->second;
 				lookupLock.Leave();
 
+				auto failGuard = MakeGuard([&]() { ReleaseActiveRefCount(casEntry.key, clientId); });
+				auto success = [&]() { failGuard.Cancel(); return true; };
+
 				SCOPED_WRITE_LOCK(casEntry.lock, entryLock);
+
+				// We need to take ref count on cas entry early since there are a bunch of sections
+				// that temporarily release cas entry lock where file could actually be dropped
+				{
+					++casEntry.refCount;
+					if (!casEntry.refCount)
+						m_logger.Error(TC("CasEntry refcount wrap-around during store. This is bad, report to uba devs"));
+					SCOPED_WRITE_LOCK(m_activeRefCountsLock, refCountLock);
+					m_activeRefCounts[clientId].push_back(&casEntry);
+				}
 
 				{
 					// Check if there is a deferred creation of this file, if there is we can just as well just use the local file
@@ -828,13 +987,13 @@ namespace uba
 						{
 							writer.WriteU16(u16(~0));
 							writer.WriteBool(m_traceStore);
-							m_logger.Debug(TC("Client %u Store request of %s which already exists in casdb (was in deferred list) (%s)"), connectionInfo.GetId(), CasKeyString(casKey).str, hint.data);
-							return true;
+							m_logger.Debug(TC("Client %u Store request of %s which already exists in casdb (was in deferred list) (%s)"), clientId, CasKeyString(casKey).str, hint.data);
+							UpdateWaitEntries(casEntry.key, true);
+							return success();
 						}
 						entryLock.Enter();
 					}
 				}
-
 
 				if (!casEntry.verified)
 				{
@@ -847,8 +1006,9 @@ namespace uba
 							// Unless writeReceivedCasFilesToDisk is set this is extremely unlikely to happen. "PerModuleInline.gen.cpp" seems to be the only one (they are supposed to all be the same)
 							writer.WriteU16(u16(~0));
 							writer.WriteBool(m_traceStore);
-							m_logger.Debug(TC("Client %u Store request of %s which already exists in casdb (%s)"), connectionInfo.GetId(), CasKeyString(casKey).str, hint.data);
-							return true;
+							m_logger.Debug(TC("Client %u Store request of %s which already exists in casdb (%s)"), clientId, CasKeyString(casKey).str, hint.data);
+							UpdateWaitEntries(casEntry.key, true);
+							return success();
 						}
 					}
 					else
@@ -865,13 +1025,14 @@ namespace uba
 						CasEntryAccessed(casEntry);
 						writer.WriteU16(u16(~0));
 						writer.WriteBool(m_traceStore);
-						//m_logger.Debug(TC("Client %u Store request of %s which was just added to casdb (%s)"), connectionInfo.GetId(), CasKeyString(casKey).str, hint.data);
-						return true;
+						//m_logger.Debug(TC("Client %u Store request of %s which was just added to casdb (%s)"), clientId, CasKeyString(casKey).str, hint.data);
+						UpdateWaitEntries(casEntry.key, true);
+						return success();
 					}
 				}
 				if (!fileSize)
 				{
-					m_logger.Error(TC("Client %u Store is of 0 size (%s)"), connectionInfo.GetId(), hint.data);
+					m_logger.Error(TC("Client %u Store is of 0 size (%s)"), clientId, hint.data);
 					casEntry.verified = false;
 					return false;
 				}
@@ -930,7 +1091,9 @@ namespace uba
 				firstStore->recvCasTime = GetTime() - start;
 
 				if (m_trace)
-					m_trace->FileStoreBegin(connectionInfo.GetId(), casKey, fileSize, hint, m_traceStore);
+					m_trace->FileStoreBegin(clientId, casKey, fileSize, hint, m_traceStore);
+
+				success();
 
 				[[fallthrough]];
 			}
@@ -1003,15 +1166,7 @@ namespace uba
 					stats.recvCasBytesComp += activeStore.fileSize;
 					stats.recvCasBytesRaw += activeStore.actualSize;
 
-					SCOPED_FUTEX(m_waitEntriesLock, waitLock);
-					auto waitFindIt = m_waitEntries.find(casEntry.key);
-					if (waitFindIt != m_waitEntries.end())
-					{
-						WaitEntry& waitEntry = waitFindIt->second;
-						waitEntry.Success = true;
-						waitEntry.done.Set();
-					}
-					waitLock.Leave();
+					UpdateWaitEntries(casEntry.key, true);
 
 					if (!firstStore)
 					{

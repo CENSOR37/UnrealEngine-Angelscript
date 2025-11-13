@@ -3,21 +3,5 @@
 #include "UObject/Interface.h"
 #include "UObject/Class.h"
 
-#if WITH_EDITOR
-IMPLEMENT_CORE_INTRINSIC_CLASS(UInterface, UObject,
-	{
-		Class->CppClassStaticFunctions = UOBJECT_CPPCLASS_STATICFUNCTIONS_FORCLASS(UInterface);
-		Class->SetMetaData(TEXT("IsBlueprintBase"), TEXT("true"));
-		Class->SetMetaData(TEXT("CannotImplementInterfaceInBlueprint"), TEXT(""));
-	}
-);
+#include UE_INLINE_GENERATED_CPP_BY_NAME(Interface)
 
-#else
-
-IMPLEMENT_CORE_INTRINSIC_CLASS(UInterface, UObject,
-{
-	Class->CppClassStaticFunctions = UOBJECT_CPPCLASS_STATICFUNCTIONS_FORCLASS(UInterface);
-}
-);
-
-#endif

@@ -19,6 +19,11 @@ typedef FInt64Vector3 FGridCellCoord;
 typedef FInt64Vector2 FGridCellCoord2;
 class FWorldPartitionDraw2DContext;
 
+namespace UE::Private::WorldPartition
+{
+	struct FStreamingDescriptor;
+};
+
 UENUM()
 enum class EWorldPartitionCVarProjectDefaultOverride : uint8
 {
@@ -333,6 +338,7 @@ public:
 
 	virtual TSubclassOf<URuntimeHashExternalStreamingObjectBase> GetExternalStreamingObjectClass() const override { return URuntimeSpatialHashExternalStreamingObject::StaticClass(); }
 
+	static ENGINE_API FString GetHLODGridName(uint32 InLODLevel, int32 InCellSize, double InLoadingRange);
 	static ENGINE_API FString GetCellNameString(UWorld* InOuterWorld, FName InGridName, const FGridCellCoord& InCellGlobalCoord, const FDataLayersID& InDataLayerID, const FGuid& InContentBundleID, FString* OutInstanceSuffix = nullptr);
 	static ENGINE_API FGuid GetCellGuid(FName InGridName, int32 InCellSize, const FGridCellCoord& InCellGlobalCoord, const FDataLayersID& InDataLayerID, const FGuid& InContentBundleID);
 
@@ -456,4 +462,5 @@ private:
 	friend class UWorldPartitionSubsystem;
 	friend class UWorldPartitionRuntimeHashSet;
 	friend struct FSpatialHashSettings;
+	friend UE::Private::WorldPartition::FStreamingDescriptor;
 };

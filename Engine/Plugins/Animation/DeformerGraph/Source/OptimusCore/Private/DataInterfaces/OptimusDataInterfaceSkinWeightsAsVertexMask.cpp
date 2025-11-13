@@ -5,6 +5,7 @@
 #include "OptimusDataDomain.h"
 #include "OptimusDataTypeRegistry.h"
 #include "OptimusDeformerInstance.h"
+#include "OptimusHelpers.h"
 #include "ShaderCompilerCore.h"
 #include "ShaderParameterMetadataBuilder.h"
 #include "SkeletalMeshDeformerHelpers.h"
@@ -15,6 +16,8 @@
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "Animation/SkinWeightProfileManager.h"
 #include "Components/SkeletalMeshComponent.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(OptimusDataInterfaceSkinWeightsAsVertexMask)
 
 FName UOptimusSkinWeightsAsVertexMaskDataInterface::GetSkinWeightProfilePropertyName()
 {
@@ -161,7 +164,7 @@ UComputeDataProvider* UOptimusSkinWeightsAsVertexMaskDataInterface::CreateDataPr
 
 void UOptimusSkinWeightsAsVertexMaskDataProvider::SetDeformerInstance(UOptimusDeformerInstance* InInstance)
 {
-	DeformerInstance = InInstance;
+	WeakDeformerInstance = InInstance;
 }
 
 void UOptimusSkinWeightsAsVertexMaskDataProvider::Init(const UOptimusSkinWeightsAsVertexMaskDataInterface* InDataInterface, USkeletalMeshComponent* InSkeletalMesh)
@@ -175,17 +178,21 @@ void UOptimusSkinWeightsAsVertexMaskDataProvider::Init(const UOptimusSkinWeights
 	ExpandTowardsLeaf = InDataInterface->ExpandTowardsLeaf;
 	bDebugDrawIncludedBones = InDataInterface->bDebugDrawIncludedBones;
 	DebugDrawColor = InDataInterface->DebugDrawColor;
+
+	// Request profiles early here for all the LODs that can run this deformer so that we can avoid requesting profiles
+	// during gameplay or LOD transitions as it can cause T-Posing for a few frames due to GPU readback delay
+	Optimus::RequestSkinWeightProfileForDeformer(InSkeletalMesh, SkinWeightProfile);
 }
 
 FComputeDataProviderRenderProxy* UOptimusSkinWeightsAsVertexMaskDataProvider::GetRenderProxy()
 {
 	FOptimusSkinWeightsAsVertexMaskDataProviderProxy* Proxy = new FOptimusSkinWeightsAsVertexMaskDataProviderProxy();
 
-	if (SkeletalMesh && SkeletalMesh->MeshObject)
+	if (SkeletalMesh.Get() && SkeletalMesh->MeshObject)
 	{
-
-		
-		if (const UOptimusSkinWeightsAsVertexMaskDataInterface* DataInterface = WeakDataInterface.Get())
+		const UOptimusSkinWeightsAsVertexMaskDataInterface* DataInterface = WeakDataInterface.Get();
+		UOptimusDeformerInstance* DeformerInstance = WeakDeformerInstance.Get();
+		if (DeformerInstance && DataInterface)
 		{
 			{
 				const FOptimusValueContainerStruct ValueContainer =
@@ -269,36 +276,15 @@ FComputeDataProviderRenderProxy* UOptimusSkinWeightsAsVertexMaskDataProvider::Ge
 		ExpandTowardsLeaf = FMath::Max(0, ExpandTowardsLeaf);
 		
 		FSkeletalMeshObject* SkeletalMeshObject = SkeletalMesh->MeshObject;
-		const int32 CurrentLodIndex = SkeletalMeshObject->GetLOD();
+		// Not a good idea to get lod from mesh object, which is from last frame and not updated until later by render thread.
+		// So using predicted lod level here, which mirrors the way we get lod during SendRenderDynamicData_Concurrent
+		const int32 CurrentLodIndex = SkeletalMesh->GetPredictedLODLevel();
 		FSkeletalMeshRenderData const& SkeletalMeshRenderData = SkeletalMeshObject->GetSkeletalMeshRenderData();
 		FSkeletalMeshLODRenderData const& CurrentLodRenderData = SkeletalMeshRenderData.LODRenderData[CurrentLodIndex];
 
-		bool bSkinWeightBufferReady = false;
-
-		if (SkinWeightProfile.IsNone())
+		if (!Optimus::IsSkinWeightProfileAvailable(CurrentLodRenderData, SkinWeightProfile))
 		{
-			bSkinWeightBufferReady = true;
-		}
-		else if (CurrentLodRenderData.SkinWeightProfilesData.ContainsProfile(SkinWeightProfile))
-		{
-			// Retrieve this profile's skin weight buffer
-			const FSkinWeightProfileStack ProfileStack{SkinWeightProfile};
-			FSkinWeightVertexBuffer* Buffer = CurrentLodRenderData.SkinWeightProfilesData.GetOverrideBuffer(ProfileStack);
-			bSkinWeightBufferReady = Buffer ? true : false;
-		}
-
-		if (!bSkinWeightBufferReady)
-		{
-			if (CurrentLodRenderData.SkinWeightProfilesData.ContainsProfile(SkinWeightProfile))
-			{
-				const FSkinWeightProfileStack ProfileStack{SkinWeightProfile};
-				// Put in a skin weight profile request
-				if (FSkinWeightProfileManager* Manager = FSkinWeightProfileManager::Get(SkeletalMesh->GetWorld()))
-				{
-					FRequestFinished DummyCallback = [](TWeakObjectPtr<USkeletalMesh> WeakMesh, FSkinWeightProfileStack ProfileStack){};
-					Manager->RequestSkinWeightProfileStack(ProfileStack, SkeletalMesh->GetSkinnedAsset(), this, DummyCallback);
-				}		
-			}
+			Optimus::RequestSkinWeightProfileForDeformer(SkeletalMesh.Get(), SkinWeightProfile, CurrentLodIndex);
 		}
 		else
 		{
@@ -405,22 +391,23 @@ FComputeDataProviderRenderProxy* UOptimusSkinWeightsAsVertexMaskDataProvider::Ge
 					{
 						if (WeakThis.IsValid())
 						{
-							USkeletalMeshComponent* Mesh = WeakThis->SkeletalMesh;
-							const FReferenceSkeleton& RefSkeleton = Mesh->GetSkinnedAsset()->GetRefSkeleton();
-					
-							const TArray<FTransform>& CurrentComponentSpaceBoneMatrix = Mesh->GetComponentSpaceTransforms();
-
-							for (int32 Index = 0 ; Index < CurrentComponentSpaceBoneMatrix.Num(); Index++)
+							if (USkeletalMeshComponent* Mesh = WeakThis->SkeletalMesh.Get())
 							{
-								int32 ParentIndex = RefSkeleton.GetParentIndex(Index);
-								if (ParentIndex!=INDEX_NONE && WeakThis->CachedSelectedBones.Contains(ParentIndex))
-								{
-									const FTransform& Child =  CurrentComponentSpaceBoneMatrix[Index] * Mesh->GetComponentTransform();
-									const FTransform& Parent = CurrentComponentSpaceBoneMatrix[ParentIndex] * Mesh->GetComponentTransform();
-									DrawDebugLine(Mesh->GetWorld(), Child.GetLocation(), Parent.GetLocation(), WeakThis->DebugDrawColor, false, -1, SDPG_Foreground);	
-								}
-							}
+								const FReferenceSkeleton& RefSkeleton = Mesh->GetSkinnedAsset()->GetRefSkeleton();
+					
+								const TArray<FTransform>& CurrentComponentSpaceBoneMatrix = Mesh->GetComponentSpaceTransforms();
 
+								for (int32 Index = 0 ; Index < CurrentComponentSpaceBoneMatrix.Num(); Index++)
+								{
+									int32 ParentIndex = RefSkeleton.GetParentIndex(Index);
+									if (ParentIndex!=INDEX_NONE && WeakThis->CachedSelectedBones.Contains(ParentIndex))
+									{
+										const FTransform& Child =  CurrentComponentSpaceBoneMatrix[Index] * Mesh->GetComponentTransform();
+										const FTransform& Parent = CurrentComponentSpaceBoneMatrix[ParentIndex] * Mesh->GetComponentTransform();
+										DrawDebugLine(Mesh->GetWorld(), Child.GetLocation(), Parent.GetLocation(), WeakThis->DebugDrawColor, false, -1, SDPG_Foreground);	
+									}
+								}	
+							}
 						}
 					}, TStatId(), NULL, ENamedThreads::GameThread);	
 #endif
@@ -451,6 +438,13 @@ bool FOptimusSkinWeightsAsVertexMaskDataProviderProxy::IsValid(FValidationData c
 	const int32 LodIndex = SkeletalMeshObject->GetLOD();
 	FSkeletalMeshRenderData const& SkeletalMeshRenderData = SkeletalMeshObject->GetSkeletalMeshRenderData();
 	FSkeletalMeshLODRenderData const* LodRenderData = &SkeletalMeshRenderData.LODRenderData[LodIndex];
+
+	// this mismatch can happen during map load for one frame sometimes, when predicted lod != actual lod
+	// TODO: avoid the mismatch in the first place, use actual lod to query NumInvocations
+	if (LodRenderData->RenderSections.Num() != InValidationData.NumInvocations)
+	{
+		return false;
+	}
 	
 	FSkinWeightVertexBuffer const* WeightBuffer = LodRenderData->GetSkinWeightVertexBuffer();
 	if (LodRenderData->SkinWeightProfilesData.ContainsProfile(SkinWeightProfile))
@@ -576,6 +570,11 @@ void FOptimusSkinWeightsAsVertexMaskDataProviderProxy::GatherDispatchData(FDispa
 	FRHIShaderResourceView* NullSRVBinding = GWhiteVertexBufferWithSRV->ShaderResourceViewRHI.GetReference();
 	
 	FSkinWeightVertexBuffer const* WeightBuffer = LodRenderData->GetSkinWeightVertexBuffer();
+	if (LodRenderData->SkinWeightProfilesData.ContainsProfile(SkinWeightProfile))
+	{
+		const FSkinWeightProfileStack ProfileStack{SkinWeightProfile};
+		WeightBuffer = LodRenderData->SkinWeightProfilesData.GetOverrideBuffer(ProfileStack);
+	}
 	check(WeightBuffer != nullptr);
 	FRHIShaderResourceView* SkinWeightBufferSRV = WeightBuffer->GetDataVertexBuffer()->GetSRV();
 	const bool bUnlimitedBoneInfluences = WeightBuffer->GetBoneInfluenceType() == GPUSkinBoneInfluenceType::UnlimitedBoneInfluence;

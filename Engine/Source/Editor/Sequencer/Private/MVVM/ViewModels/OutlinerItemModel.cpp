@@ -210,11 +210,11 @@ bool FOutlinerItemModelMixin::IsExpanded() const
 
 		TSharedPtr<FSequenceModel> SequenceModel = ViewModel->FindAncestorOfType<FSequenceModel>();
 		UMovieSceneSequence*       Sequence      = SequenceModel ? SequenceModel->GetSequence() : nullptr;
+		UMovieScene* MovieScene = Sequence ? Sequence->GetMovieScene() : nullptr;
 
-		if (Sequence)
+		if (MovieScene)
 		{
 			FStringView StringView = StringBuilder.ToView();
-			UMovieScene* MovieScene = Sequence->GetMovieScene();
 			FMovieSceneEditorData& EditorData = MovieScene->GetEditorData();
 			if (const FMovieSceneExpansionState* Expansion = EditorData.ExpansionStates.FindByHash(GetTypeHash(StringView), StringView))
 			{
@@ -265,7 +265,10 @@ void FOutlinerItemModelMixin::SetExpansion(bool bInIsExpanded)
 		if (SequenceModel)
 		{
 			TSharedPtr<FSequencer> Sequencer = SequenceModel->GetSequencerImpl();
-			Sequencer->GetNodeTree()->SaveExpansionState(*ViewModel, bInIsExpanded);
+			if (Sequencer)
+			{
+				Sequencer->GetNodeTree()->SaveExpansionState(*ViewModel, bInIsExpanded);
+			}
 		}
 	}
 }
@@ -300,8 +303,11 @@ bool FOutlinerItemModelMixin::IsPinned() const
 	{
 		TSharedPtr<FSequenceModel> SequenceModel = AsViewModel()->FindAncestorOfType<FSequenceModel>();
 		TSharedPtr<FSequencer> Sequencer = SequenceModel->GetSequencerImpl();
-		const bool bWasPinned = Sequencer->GetNodeTree()->GetSavedPinnedState(*AsViewModel());
-		const_cast<FOutlinerItemModelMixin*>(this)->FPinnableExtensionShim::SetPinned(bWasPinned);
+		if (Sequencer)
+		{
+			const bool bWasPinned = Sequencer->GetNodeTree()->GetSavedPinnedState(*AsViewModel());		
+			const_cast<FOutlinerItemModelMixin*>(this)->FPinnableExtensionShim::SetPinned(bWasPinned);
+		}
 	}
 
 	return FPinnableExtensionShim::IsPinned();
@@ -356,8 +362,11 @@ void FOutlinerItemModelMixin::ToggleRootModelPinned()
 		PinnableParent->SetPinned(bShouldPin);
 
 		TSharedPtr<FSequencer> Sequencer = RootModel->GetSequencerImpl();
-		Sequencer->GetNodeTree()->SavePinnedState(*AsViewModel(), bShouldPin);
-		Sequencer->RefreshTree();
+		if (Sequencer)
+		{
+			Sequencer->GetNodeTree()->SavePinnedState(*AsViewModel(), bShouldPin);
+			Sequencer->RefreshTree();
+		}
 	}
 }
 
@@ -1150,124 +1159,6 @@ bool FOutlinerItemModelMixin::PassesFilter(const FCurveEditorTreeFilter* InFilte
 		return Filter->Match(AsViewModel()->AsShared());
 	}
 	return false;
-}
-
-
-
-bool FEvaluableOutlinerItemModel::IsSolo() const
-{
-	TSharedPtr<FSequencerEditorViewModel> EditorViewModel = GetEditor();
-	TSharedPtr<FSequencer> Sequencer = EditorViewModel ? EditorViewModel->GetSequencerImpl() : nullptr;
-	if (Sequencer)
-	{
-		const TArray<FString>& SoloNodes = Sequencer->GetFocusedMovieSceneSequence()->GetMovieScene()->GetSoloNodes();
-
-		// Should be always called on the main thread, but thread_local for safety
-		static thread_local TStringBuilder<256> StaticBuffer;
-		StaticBuffer.Reset();
-
-		IOutlinerExtension::GetPathName(*AsViewModel(), StaticBuffer);
-
-		const TCHAR* NodePath = StaticBuffer.ToString();
-
-		// It's pretty ridiculous to do a linear string search within this array, but that's what we have
-		return SoloNodes.Contains(NodePath);
-	}
-	return false;
-}
-
-void FEvaluableOutlinerItemModel::SetIsSoloed(bool bIsSoloed)
-{
-	FViewModel* ViewModel = AsViewModel();
-	TSharedPtr<FSequenceModel> SequenceModel = ViewModel->FindAncestorOfType<FSequenceModel>();
-
-	if (SequenceModel)
-	{
-		UMovieScene* MovieScene = SequenceModel->GetMovieScene();
-		if (MovieScene->IsReadOnly())
-		{
-			return;
-		}
-
-		TArray<FString>& SoloNodes = MovieScene->GetSoloNodes();
-
-		// Should be always called on the main thread, but thread_local for safety
-		static thread_local TStringBuilder<256> StaticBuffer;
-		StaticBuffer.Reset();
-
-		IOutlinerExtension::GetPathName(*ViewModel, StaticBuffer);
-
-		const TCHAR* NodePath = StaticBuffer.ToString();
-
-		if (bIsSoloed)
-		{
-			// Mark Mute, being careful as we might be re-marking an already Mute node
-			SoloNodes.AddUnique(NodePath);
-		}
-		else
-		{
-			// UnMute
-			SoloNodes.Remove(NodePath);
-		}
-	}
-}
-
-bool FEvaluableOutlinerItemModel::IsMuted() const
-{
-	TSharedPtr<FSequencerEditorViewModel> EditorViewModel = GetEditor();
-	TSharedPtr<FSequencer> Sequencer = EditorViewModel ? EditorViewModel->GetSequencerImpl() : nullptr;
-	if (Sequencer)
-	{
-		const TArray<FString>& MuteNodes = Sequencer->GetFocusedMovieSceneSequence()->GetMovieScene()->GetMuteNodes();
-
-		// Should be always called on the main thread, but thread_local for safety
-		static thread_local TStringBuilder<256> StaticBuffer;
-		StaticBuffer.Reset();
-
-		IOutlinerExtension::GetPathName(*AsViewModel(), StaticBuffer);
-
-		const TCHAR* NodePath = StaticBuffer.ToString();
-
-		// It's pretty ridiculous to do a linear string search within this array, but that's what we have
-		return MuteNodes.Contains(NodePath);
-	}
-	return false;
-}
-
-void FEvaluableOutlinerItemModel::SetIsMuted(bool bIsMuted)
-{
-	FViewModel* ViewModel = AsViewModel();
-	TSharedPtr<FSequenceModel> SequenceModel = ViewModel->FindAncestorOfType<FSequenceModel>();
-
-	if (SequenceModel)
-	{
-		UMovieScene* MovieScene = SequenceModel->GetMovieScene();
-		if (MovieScene->IsReadOnly())
-		{
-			return;
-		}
-
-		TArray<FString>& MuteNodes = MovieScene->GetMuteNodes();
-
-		// Should be always called on the main thread, but thread_local for safety
-		static thread_local TStringBuilder<256> StaticBuffer;
-		StaticBuffer.Reset();
-
-		IOutlinerExtension::GetPathName(*ViewModel, StaticBuffer);
-
-		const TCHAR* NodePath = StaticBuffer.ToString();
-
-		if (bIsMuted)
-		{
-			// Mark Mute, being careful as we might be re-marking an already Mute node
-			MuteNodes.AddUnique(NodePath);
-		}
-		else
-		{
-			// UnMute
-			MuteNodes.Remove(NodePath);
-		}
-	}
 }
 
 bool FEvaluableOutlinerItemModel::IsDeactivated() const

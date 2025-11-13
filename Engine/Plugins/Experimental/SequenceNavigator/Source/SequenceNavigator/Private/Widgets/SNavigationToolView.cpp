@@ -24,6 +24,8 @@
 namespace UE::SequenceNavigator
 {
 
+using namespace Sequencer;
+
 void ExtractAssetSearchFilterTerms(const FText& SearchText, FString* OutFilterKey, FString* OutFilterValue, int32* OutSuggestionInsertionIndex)
 {
 	const FString SearchString = SearchText.ToString();
@@ -122,7 +124,7 @@ void SNavigationToolView::Construct(const FArguments& InArgs, const TSharedRef<F
 		FilterBar->OnFiltersChanged().AddSP(this, &SNavigationToolView::OnFiltersChanged);
 	}
 
-	RebuildWidget();
+	RebuildWidget(true);
 }
 
 SNavigationToolView::~SNavigationToolView()
@@ -137,7 +139,7 @@ SNavigationToolView::~SNavigationToolView()
 	}
 }
 
-void SNavigationToolView::RebuildWidget()
+void SNavigationToolView::RebuildWidget(const bool bInReconstructColumns)
 {
 	bIsEnterLastKeyPressed = false;
 
@@ -155,7 +157,10 @@ void SNavigationToolView::RebuildWidget()
 		}
 	}
 
-	ReconstructColumns();
+	if (bInReconstructColumns)
+	{
+		ReconstructColumns();
+	}
 
 	ChildSlot
 	[
@@ -273,7 +278,7 @@ TSharedRef<SWidget> SNavigationToolView::ConstructMainContent()
 			.HAlign(HAlign_Fill)
 			[
 				SAssignNew(TreeView, SNavigationToolTreeView, ToolViewRef)
-				.TreeViewArgs(STreeView<FNavigationToolItemPtr>::FArguments()
+				.TreeViewArgs(STreeView<FNavigationToolViewModelWeakPtr>::FArguments()
 					.HeaderRow(HeaderRowWidget)
 					.TreeItemsSource(&ToolViewRef->GetRootVisibleItems())
 					.OnGetChildren(ToolViewRef, &FNavigationToolView::GetChildrenOfItem)
@@ -283,13 +288,14 @@ TSharedRef<SWidget> SNavigationToolView::ConstructMainContent()
 					.OnContextMenuOpening(ToolViewRef, &FNavigationToolView::CreateItemContextMenu)
 					.OnSetExpansionRecursive(ToolViewRef, &FNavigationToolView::SetItemExpansionRecursive)
 					.HighlightParentNodesForSelection(true)
-					.AllowInvisibleItemSelection(true) //To select items that are still collapsed
+					.AllowInvisibleItemSelection(true) // To select items that are still collapsed
 					.SelectionMode(ESelectionMode::Multi)
-					.OnItemToString_Debug_Lambda([](const FNavigationToolItemPtr& InItem)
+					.OnItemToString_Debug_Lambda([](const FNavigationToolViewModelWeakPtr& InWeakItem)
 						{
-							return InItem->GetItemId().GetStringId();
+							const FNavigationToolViewModelPtr Item = InWeakItem.Pin();
+							return Item.IsValid() ? Item->GetItemId().GetStringId() : FString();
 						})
-				)
+					)
 			]
 		];
 
@@ -353,7 +359,7 @@ void SNavigationToolView::ReconstructColumns()
 
 	HeaderRowWidget->ClearColumns();
 
-	// Add the Columns allocated by the Owning Instance
+	// Add the columns allocated by the owning instance
 	for (const TPair<FName, TSharedPtr<INavigationToolColumn>>& Pair : ToolView->GetColumns())
 	{
 		OwnerTool->ForEachProvider([this, &ToolView, &OwnerTool, &Pair]
@@ -423,7 +429,8 @@ void SNavigationToolView::RequestTreeRefresh()
 	TreeView->RequestTreeRefresh();
 }
 
-void SNavigationToolView::SetItemSelection(const TArray<FNavigationToolItemPtr>& InItems, bool bSignalSelectionChange)
+void SNavigationToolView::SetItemSelection(const TArray<FNavigationToolViewModelWeakPtr>& InWeakItems
+	, const bool bInSignalSelectionChange)
 {
 	if (bSelectingItems)
 	{
@@ -434,51 +441,59 @@ void SNavigationToolView::SetItemSelection(const TArray<FNavigationToolItemPtr>&
 
 	TreeView->Private_ClearSelection();
 
-	if (!InItems.IsEmpty())
+	if (!InWeakItems.IsEmpty())
 	{
-		TreeView->SetItemSelection(InItems, true, ESelectInfo::Type::Direct);
+		TreeView->SetItemSelection(InWeakItems, true, ESelectInfo::Type::Direct);
 	}
 
-	if (bSignalSelectionChange)
+	if (bInSignalSelectionChange)
 	{
 		TreeView->Private_SignalSelectionChanged(ESelectInfo::OnMouseClick);
 	}
 }
 
-void SNavigationToolView::OnItemSelectionChanged(const FNavigationToolItemPtr InItem, ESelectInfo::Type InSelectionType)
-{
-	if (const TSharedPtr<FNavigationToolView> ToolView = WeakToolView.Pin())
-	{
-		const TArray<FNavigationToolItemPtr> SelectedItems = TreeView->GetSelectedItems();
-		const bool bUpdateModeTools = InSelectionType != ESelectInfo::Type::Direct;
-		ToolView->NotifyItemSelectionChanged(SelectedItems, InItem, bUpdateModeTools);
-	}
-}
-
-void SNavigationToolView::ScrollItemIntoView(const FNavigationToolItemPtr& InItem) const
-{
-	TreeView->ScrollItemIntoView(InItem);
-}
-
-bool SNavigationToolView::IsItemExpanded(const FNavigationToolItemPtr& InItem) const
-{
-	return TreeView->IsItemExpanded(InItem);
-}
-
-void SNavigationToolView::SetItemExpansion(const FNavigationToolItemPtr& Item, bool bInExpand) const
-{
-	TreeView->SetItemExpansion(Item, bInExpand);
-}
-
-void SNavigationToolView::UpdateItemExpansions(const FNavigationToolItemPtr& Item) const
-{
-	TreeView->UpdateItemExpansions(Item);
-}
-
-TSharedRef<ITableRow> SNavigationToolView::OnItemGenerateRow(const FNavigationToolItemPtr Item, const TSharedRef<STableViewBase>& OwnerTable)
+void SNavigationToolView::OnItemSelectionChanged(const FNavigationToolViewModelWeakPtr InWeakItem
+	, const ESelectInfo::Type InSelectionType)
 {
 	const TSharedPtr<FNavigationToolView> ToolView = WeakToolView.Pin();
-	check(Item.IsValid() && ToolView.IsValid());
+	if (!ToolView.IsValid())
+	{
+		return;
+	}
+
+	const TArray<FNavigationToolViewModelWeakPtr> WeakSelectedItems = TreeView->GetSelectedItems();
+	const bool bUpdateModeTools = InSelectionType != ESelectInfo::Type::Direct;
+	ToolView->NotifyItemSelectionChanged(WeakSelectedItems, InWeakItem.Pin(), bUpdateModeTools);
+}
+
+void SNavigationToolView::ScrollItemIntoView(const FNavigationToolViewModelWeakPtr& InWeakItem) const
+{
+	TreeView->RequestScrollIntoView(InWeakItem);
+}
+
+bool SNavigationToolView::IsItemExpanded(const FNavigationToolViewModelWeakPtr& InWeakItem) const
+{
+	return TreeView->IsItemExpanded(InWeakItem);
+}
+
+void SNavigationToolView::SetItemExpansion(const FNavigationToolViewModelWeakPtr& InWeakItem, const bool bInExpand) const
+{
+	TreeView->SetItemExpansion(InWeakItem, bInExpand);
+}
+
+void SNavigationToolView::UpdateItemExpansions(const FNavigationToolViewModelWeakPtr& InWeakItem) const
+{
+	TreeView->UpdateItemExpansions(InWeakItem);
+}
+
+TSharedRef<ITableRow> SNavigationToolView::OnItemGenerateRow(const FNavigationToolViewModelWeakPtr InWeakItem
+	, const TSharedRef<STableViewBase>& InOwnerTable)
+{
+	const TSharedPtr<FNavigationToolView> ToolView = WeakToolView.Pin();
+	check(ToolView.IsValid());
+
+	const FNavigationToolViewModelPtr Item = InWeakItem.Pin();
+	check(Item.IsValid());
 
 	const TSharedPtr<FNavigationToolFilterBar> FilterBar = GetFilterBar();
 	check(FilterBar.IsValid());
@@ -498,16 +513,16 @@ void SNavigationToolView::SetKeyboardFocus() const
 	}
 }
 
-void SNavigationToolView::OnMouseEnter(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+void SNavigationToolView::OnMouseEnter(const FGeometry& InGeometry, const FPointerEvent& InPointerEvent)
 {
 	if (const TSharedPtr<FNavigationToolView> ToolView = WeakToolView.Pin())
 	{
 		ToolView->UpdateRecentViews();
 	}
-	SCompoundWidget::OnMouseEnter(MyGeometry, MouseEvent);
+	SCompoundWidget::OnMouseEnter(InGeometry, InPointerEvent);
 }
 
-FReply SNavigationToolView::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
+FReply SNavigationToolView::OnKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent)
 {
 	bIsEnterLastKeyPressed = InKeyEvent.GetKey() == EKeys::Enter;
 	if (const TSharedPtr<FNavigationToolView> ToolView = WeakToolView.Pin())
@@ -520,10 +535,10 @@ FReply SNavigationToolView::OnKeyDown(const FGeometry& MyGeometry, const FKeyEve
 			return FReply::Handled();
 		}
 	}
-	return SCompoundWidget::OnKeyDown(MyGeometry, InKeyEvent);
+	return SCompoundWidget::OnKeyDown(InGeometry, InKeyEvent);
 }
 
-FReply SNavigationToolView::OnDrop(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent)
+FReply SNavigationToolView::OnDrop(const FGeometry& InGeometry, const FDragDropEvent& InDragDropEvent)
 {
 	const TSharedPtr<FNavigationToolView> ToolView = WeakToolView.Pin();
 	if (!ToolView.IsValid())
@@ -531,12 +546,12 @@ FReply SNavigationToolView::OnDrop(const FGeometry& MyGeometry, const FDragDropE
 		return FReply::Unhandled();
 	}
 
-	return ToolView->OnDrop(DragDropEvent, EItemDropZone::OntoItem, nullptr);
+	return ToolView->OnDrop(InDragDropEvent, EItemDropZone::OntoItem, nullptr);
 }
 
-void SNavigationToolView::OnDragEnter(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent)
+void SNavigationToolView::OnDragEnter(const FGeometry& InGeometry, const FDragDropEvent& InDragDropEvent)
 {
-	if (TSharedPtr<FNavigationToolItemDragDropOp> ItemDragDropOp = DragDropEvent.GetOperationAs<FNavigationToolItemDragDropOp>())
+	if (TSharedPtr<FNavigationToolItemDragDropOp> ItemDragDropOp = InDragDropEvent.GetOperationAs<FNavigationToolItemDragDropOp>())
 	{
 		bool bIsDragFromThisToolView = ItemDragDropOp->GetToolView() == WeakToolView;
 		bool bContainedItemDragDropOp = ItemDragDropOps.Remove(ItemDragDropOp) > 0;
@@ -552,26 +567,26 @@ void SNavigationToolView::OnDragEnter(const FGeometry& MyGeometry, const FDragDr
 
 	if (const TSharedPtr<FNavigationToolView> ToolView = WeakToolView.Pin())
 	{
-		ToolView->OnDragEnter(DragDropEvent, nullptr);
+		ToolView->OnDragEnter(InDragDropEvent, nullptr);
 	}
 }
 
-void SNavigationToolView::OnDragLeave(const FDragDropEvent& DragDropEvent)
+void SNavigationToolView::OnDragLeave(const FDragDropEvent& InDragDropEvent)
 {
-	if (const TSharedPtr<FNavigationToolItemDragDropOp> ItemDragDropOp = DragDropEvent.GetOperationAs<FNavigationToolItemDragDropOp>())
+	if (const TSharedPtr<FNavigationToolItemDragDropOp> ItemDragDropOp = InDragDropEvent.GetOperationAs<FNavigationToolItemDragDropOp>())
 	{
 		ItemDragDropOps.Add(ItemDragDropOp);
 	}
 
 	if (const TSharedPtr<FNavigationToolView> ToolView = WeakToolView.Pin())
 	{
-		ToolView->OnDragLeave(DragDropEvent, nullptr);
+		ToolView->OnDragLeave(InDragDropEvent, nullptr);
 	}
 }
 
-void SNavigationToolView::SetTreeBorderVisibility(bool bVisible)
+void SNavigationToolView::SetTreeBorderVisibility(const bool bInVisible)
 {
-	TreeBorder->SetVisibility(bVisible ? EVisibility::SelfHitTestInvisible : EVisibility::Hidden);
+	TreeBorder->SetVisibility(bInVisible ? EVisibility::SelfHitTestInvisible : EVisibility::Hidden);
 }
 
 void SNavigationToolView::GenerateColumnState(const FName InColumnId, FNavigationToolViewColumnSaveState& OutColumnState)
@@ -627,7 +642,8 @@ void SNavigationToolView::OnFilterBarStateChanged(const bool InIsVisible, const 
 	RebuildWidget();
 }
 
-void SNavigationToolView::OnFiltersChanged(const ENavigationToolFilterChange InChangeType, const TSharedRef<FNavigationToolFilter>& InFilter)
+void SNavigationToolView::OnFiltersChanged(const ENavigationToolFilterChange InChangeType
+	, const TSharedRef<FNavigationToolFilter>& InFilter)
 {
 	RebuildWidget();
 }

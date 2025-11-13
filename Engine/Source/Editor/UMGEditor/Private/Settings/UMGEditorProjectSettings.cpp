@@ -12,6 +12,8 @@
 #include "Components/HorizontalBox.h"
 #include "Components/VerticalBox.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(UMGEditorProjectSettings)
+
 UUMGEditorProjectSettings::UUMGEditorProjectSettings()
 {
 	Version = 0;
@@ -26,6 +28,7 @@ UUMGEditorProjectSettings::UUMGEditorProjectSettings()
 	bEnableHierarchyWindow = true;
 	bEnableBindWidgetWindow = true;
 	bEnableNavigationSimulationWindow = true;
+	bEnableUIComponentsProperty = true;
 
 	bUseEditorConfigPaletteFiltering = false;
 	bUseUserWidgetParentClassViewerSelector = true;

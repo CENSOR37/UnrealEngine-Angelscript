@@ -218,7 +218,6 @@ void FMetalCompileShaderSPIRV::DoCompileMetalShader(
 
 	FString PreprocessedShader = InPreprocessedShader;
 	bool bUsingInlineRayTracing = Input.Environment.CompilerFlags.Contains(CFLAG_InlineRayTracing);
-	const bool bBindlessEnabled = (Input.Environment.CompilerFlags.Contains(CFLAG_BindlessResources) || Input.Environment.CompilerFlags.Contains(CFLAG_BindlessSamplers));
 	const bool bOutputAnalysisArtifacts = Input.Environment.CompilerFlags.Contains(CFLAG_OutputAnalysisArtifacts);
 
 #if PLATFORM_MAC || PLATFORM_WINDOWS
@@ -228,16 +227,9 @@ void FMetalCompileShaderSPIRV::DoCompileMetalShader(
 		CrossCompiler::FShaderConductorContext CompilerContext;
 
 		// Initialize compilation options for ShaderConductor
-		CrossCompiler::FShaderConductorOptions Options;
+		CrossCompiler::FShaderConductorOptions Options(Input.Environment.CompilerFlags);
 
 		Options.TargetEnvironment = CrossCompiler::FShaderConductorOptions::ETargetEnvironment::Vulkan_1_1;
-		Options.bWarningsAsErrors = Input.Environment.CompilerFlags.Contains(CFLAG_WarningsAsErrors);
-
-		// Enable HLSL 2021 if specified
-		if (Input.Environment.CompilerFlags.Contains(CFLAG_HLSL2021))
-		{
-			Options.HlslVersion = 2021;
-		}
 
 		// Always disable FMA pass for Pixel and Compute shader,
 		// otherwise determine whether [[position, invariant]] qualifier is available in Metal or not.
@@ -702,36 +694,6 @@ void FMetalCompileShaderSPIRV::DoCompileMetalShader(
 					CCHeaderWriter.WriteUniformBlock(*Name, SetIndex);
 				}
 				
-				for (auto const& Binding : ReflectionBindings.SBufferSRVs)
-				{
-					check(BufferIndices);
-					uint32 Index = FPlatformMath::CountTrailingZeros64(BufferIndices);
-					
-					BufferIndices &= ~(1ull << (uint64)Index);
-					
-					OutputData.InvariantBuffers |= (1 << Index);
-					
-					CCHeaderWriter.WriteSRV(UTF8_TO_TCHAR(Binding->name), Index);
-
-					SPVRResult = Reflection.ChangeDescriptorBindingNumbers(Binding, Index, GlobalSetId);
-					check(SPVRResult == SPV_REFLECT_RESULT_SUCCESS);
-				}
-				
-				for (auto const& Binding : ReflectionBindings.AccelerationStructures)
-				{
-					check(BufferIndices);
-					uint32 Index = FPlatformMath::CountTrailingZeros64(BufferIndices);
-
-					BufferIndices &= ~(1ull << (uint64)Index);
-
-					OutputData.InvariantBuffers |= (1 << Index);
-
-					CCHeaderWriter.WriteSRV(UTF8_TO_TCHAR(Binding->name), Index);
-
-					SPVRResult = Reflection.ChangeDescriptorBindingNumbers(Binding, Index, GlobalSetId);
-					check(SPVRResult == SPV_REFLECT_RESULT_SUCCESS);
-				}
-
 				for (auto const& Binding : ReflectionBindings.UniformBuffers)
 				{
 					check(BufferIndices);
@@ -782,6 +744,38 @@ void FMetalCompileShaderSPIRV::DoCompileMetalShader(
 					SPVRResult = Reflection.ChangeDescriptorBindingNumbers(Binding, Index, GlobalSetId);
 					check(SPVRResult == SPV_REFLECT_RESULT_SUCCESS);
 				}
+				
+				for (auto const& Binding : ReflectionBindings.SBufferSRVs)
+				{
+					check(BufferIndices);
+					uint32 Index = FPlatformMath::CountTrailingZeros64(BufferIndices);
+					
+					BufferIndices &= ~(1ull << (uint64)Index);
+					
+					OutputData.InvariantBuffers |= (1 << Index);
+					
+					CCHeaderWriter.WriteSRV(UTF8_TO_TCHAR(Binding->name), Index);
+
+					SPVRResult = Reflection.ChangeDescriptorBindingNumbers(Binding, Index, GlobalSetId);
+					check(SPVRResult == SPV_REFLECT_RESULT_SUCCESS);
+				}
+				
+				for (auto const& Binding : ReflectionBindings.AccelerationStructures)
+				{
+					check(BufferIndices);
+					uint32 Index = FPlatformMath::CountTrailingZeros64(BufferIndices);
+
+					BufferIndices &= ~(1ull << (uint64)Index);
+
+					OutputData.InvariantBuffers |= (1 << Index);
+
+					CCHeaderWriter.WriteSRV(UTF8_TO_TCHAR(Binding->name), Index);
+
+					SPVRResult = Reflection.ChangeDescriptorBindingNumbers(Binding, Index, GlobalSetId);
+					check(SPVRResult == SPV_REFLECT_RESULT_SUCCESS);
+				}
+
+				
 				
 				for (auto const& Binding : ReflectionBindings.TBufferSRVs)
 				{

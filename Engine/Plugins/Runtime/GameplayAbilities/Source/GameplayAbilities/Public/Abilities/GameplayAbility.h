@@ -513,6 +513,7 @@ public:
 	UE_API virtual int32 GetFunctionCallspace(UFunction* Function, FFrame* Stack) override;
 	UE_API virtual bool CallRemoteFunction(UFunction* Function, void* Parameters, FOutParmRec* OutParms, FFrame* Stack) override;
 	UE_API virtual bool IsSupportedForNetworking() const override;
+	UE_API virtual void PreDestroyFromReplication() override;
 
 #if WITH_EDITOR
 	UE_API virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
@@ -521,10 +522,8 @@ public:
 	/** Overridden to allow Blueprint replicated properties to work */
 	UE_API virtual void GetLifetimeReplicatedProps(TArray< class FLifetimeProperty >& OutLifetimeProps) const;
 
-#if UE_WITH_IRIS
 	/** Register all replication fragments */
 	UE_API virtual void RegisterReplicationFragments(UE::Net::FFragmentRegistrationContext& Context, UE::Net::EFragmentRegistrationFlags RegistrationFlags) override;
-#endif // UE_WITH_IRIS
 
 	// --------------------------------------
 	//	IGameplayTaskOwnerInterface

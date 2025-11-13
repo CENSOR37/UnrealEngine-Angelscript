@@ -14,6 +14,7 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "DistanceFieldAtlas.h"
 #include "MeshCardBuild.h"
+#include "AI/Navigation/NavCollisionBase.h"
 #include "SceneInterface.h"
 
 #if WITH_EDITOR
@@ -344,7 +345,7 @@ void UStaticMesh::BatchBuild(const TArray<UStaticMesh*>& InStaticMeshes, const F
 				// Wait the result of the async task
 				const bool bHasRenderDataChanged = Task.Future.Get();
 
-				Task.StaticMesh->FinishBuildInternal(StaticMeshComponents.FindChecked(Task.StaticMesh), bHasRenderDataChanged, BuildParameters.bIgnoreBoundsDiff);
+				Task.StaticMesh->FinishBuildInternal(StaticMeshComponents.FindChecked(Task.StaticMesh), bHasRenderDataChanged);
 				FinalizeStaticMesh(Task.StaticMesh);
 			}
 		}
@@ -365,7 +366,7 @@ void UStaticMesh::BatchBuild(const TArray<UStaticMesh*>& InStaticMeshes, const F
 
 					const bool bHasRenderDataChanged = StaticMesh->ExecuteBuildInternal(BuildParameters);
 
-					StaticMesh->FinishBuildInternal(StaticMeshComponents.FindChecked(StaticMesh), bHasRenderDataChanged, BuildParameters.bIgnoreBoundsDiff);
+					StaticMesh->FinishBuildInternal(StaticMeshComponents.FindChecked(StaticMesh), bHasRenderDataChanged);
 					FinalizeStaticMesh(StaticMesh);
 				}
 			}
@@ -411,13 +412,23 @@ void UStaticMesh::BeginBuildInternal(FStaticMeshBuildContext* Context)
 
 	PreMeshBuild.Broadcast(this);
 
-#if WITH_EDITORONLY_DATA
-	CacheNaniteAssemblyReferences(false);
-#endif
+	if (!HasCachedNaniteAssemblyReferences())
+	{
+		RecacheNaniteAssemblyReferences(false);
+	}
 	
 	// Ensure we have a bodysetup.
 	CreateBodySetup();
 	check(GetBodySetup() != nullptr);
+	
+	// Make sure the object is created on the game-thread before going async
+	if (bHasNavigationData && GetBodySetup() != nullptr)
+	{
+		if (GetNavCollision() == nullptr)
+		{
+			SetNavCollision(UNavCollisionBase::ConstructNew(*this));
+		}
+	}
 
 	// Release the static mesh's resources.
 	ReleaseResources();
@@ -438,7 +449,11 @@ void UStaticMesh::BeginBuildInternal(FStaticMeshBuildContext* Context)
 		// Extended bounds are super important to avoid many stalls since a lot of different
 		// systems rely on mesh bounds. If mesh description is available and doesn't require being
 		// loaded, compute bounds right now so we can unlock the property before going async.
-		if (IsSourceModelValid(0) && GetSourceModel(0).GetCachedMeshDescription() != nullptr && !IsNaniteAssembly())
+		if (IsNaniteAssembly())
+		{
+			CachedMeshDescriptionBounds.Reset(); // Nanite Assembly bounds must come from Nanite build
+		}
+		else if (IsSourceModelValid(0) && GetSourceModel(0).GetCachedMeshDescription() != nullptr)
 		{
 			CachedMeshDescriptionBounds = GetSourceModel(0).GetCachedMeshDescription()->GetBounds();
 		}
@@ -520,6 +535,9 @@ bool UStaticMesh::ExecuteBuildInternal(const FBuildParameters& BuildParameters)
 	// TODO_STATICMESH: Not necessary any longer?
 	GetBodySetup()->InvalidatePhysicsData();
 	GetBodySetup()->CreatePhysicsMeshes();
+
+	// Update nav collision 
+	CreateNavCollision(/*bIsUpdate=*/true);
 
 	// Compare the derived data keys to see if renderable mesh data has actually changed.
 	check(GetRenderData());
@@ -632,7 +650,7 @@ bool UStaticMesh::ExecuteBuildInternal(const FBuildParameters& BuildParameters)
 	return bHasRenderDataChanged;
 }
 
-void UStaticMesh::FinishBuildInternal(const TArray<IStaticMeshComponent*>& InAffectedComponents, bool bHasRenderDataChanged, bool bIgnoreBoundsDiff, bool bShouldComputeExtendedBounds)
+void UStaticMesh::FinishBuildInternal(const TArray<IStaticMeshComponent*>& InAffectedComponents, bool bHasRenderDataChanged, bool bShouldComputeExtendedBounds)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UStaticMesh::PostBuildInternal);
 
@@ -644,11 +662,10 @@ void UStaticMesh::FinishBuildInternal(const TArray<IStaticMeshComponent*>& InAff
 		InitResources();
 	}
 
-
 	for (IStaticMeshComponent* Component : InAffectedComponents)
 	{
-		Component->OnMeshRebuild(bHasRenderDataChanged);			
-	}	
+		Component->OnMeshRebuild(bHasRenderDataChanged);
+	}
 
 	// If extended bounds were already calculated in the PreBuild step and are unlocked, 
 	// we will only validate here to avoid modifying the value while another thread could read it.
@@ -657,29 +674,7 @@ void UStaticMesh::FinishBuildInternal(const TArray<IStaticMeshComponent*>& InAff
 		// Calculate extended bounds
 		CalculateExtendedBounds();
 	}
-	else if (!IsNaniteLandscape() && !bIgnoreBoundsDiff)
-	{
-		// We don't care about minor differences but might want to highlight if big differences are noted.
-		const FBoxSphereBounds RenderBounds = GetRenderData()->Bounds;
-		const FBoxSphereBounds CachedBounds = CachedMeshDescriptionBounds.GetValue();
-
-		const float SizeDifferencePercent   = 100.f * 2.0f * FMath::Abs(CachedBounds.BoxExtent.Size() - RenderBounds.BoxExtent.Size()) / (FMath::Abs(CachedBounds.BoxExtent.Size() + RenderBounds.BoxExtent.Size()) + UE_KINDA_SMALL_NUMBER);
-		const float OriginDifferencePercent = 100.f * 2.0f * FVector::Dist(CachedBounds.Origin, RenderBounds.Origin) / ((CachedBounds.Origin + RenderBounds.Origin).Size() + UE_KINDA_SMALL_NUMBER);
-		// Anything more than 5% is probably worth investigating
-		if (SizeDifferencePercent > 5.0f || OriginDifferencePercent > 5.0f)
-		{	
-			UE_LOG(LogStaticMesh, Warning, TEXT("The difference between RenderData Bounds (%s) and MeshDescription Bounds (%s) is significative for %s"), *RenderBounds.ToString(), *CachedBounds.ToString(), *GetFullName());
-		}
-	}
-
-	// Update nav collision 
-	CreateNavCollision(/*bIsUpdate=*/true);
-
-#if WITH_EDITORONLY_DATA
-	// We can ditch the assembly references now
-	ClearNaniteAssemblyReferenceCache();
-#endif
-
+	
 	// Async build is finished, we can unlock everything now.
 	ReleaseAsyncProperty();
 

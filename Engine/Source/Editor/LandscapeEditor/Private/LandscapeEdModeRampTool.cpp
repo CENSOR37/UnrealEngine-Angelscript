@@ -126,9 +126,9 @@ public:
 	virtual void SetEditRenderType() override { GLandscapeEditRenderMode = ELandscapeEditRenderMode::None | (GLandscapeEditRenderMode & ELandscapeEditRenderMode::BitMaskForMask); }
 	virtual bool SupportsMask() override { return false; }
 
-	virtual ELandscapeToolTargetTypeMask::Type GetSupportedTargetTypes() override
+	virtual ELandscapeToolTargetTypeFlags GetSupportedTargetTypes() override
 	{
-		return ELandscapeToolTargetTypeMask::Heightmap;
+		return ELandscapeToolTargetTypeFlags::Heightmap;
 	}
 
 	virtual void EnterTool() override
@@ -545,7 +545,7 @@ public:
 		FLandscapeLayerDataCache<FHeightmapToolTarget> LayerHeightDataCache(EdMode->CurrentToolTarget, HeightCache);
 		LayerHeightDataCache.SetCacheEditingLayer(EditLayerGUID);
 
-		const bool bCombinedLayerOperation = EdMode->UISettings->bCombinedLayersOperation && Landscape && Landscape->HasLayersContent();
+		const bool bCombinedLayerOperation = EdMode->UISettings->bCombinedLayersOperation && Landscape;
 		LayerHeightDataCache.Initialize(EdMode->CurrentToolTarget.LandscapeInfo.Get(), bCombinedLayerOperation);
 
 		// Heights raster
@@ -594,24 +594,6 @@ public:
 
 			// Dirty any runtime virtual textures that our landscape components write to.
 			LandscapeInfo->DirtyRuntimeVirtualTextureForLandscapeArea(MinX, MinY, MaxX, MaxY);
-
-			if (!EdMode->HasLandscapeLayersContent())
-			{
-				TSet<ULandscapeComponent*> Components;
-				if (LandscapeEdit.GetComponentsInRegion(MinX, MinY, MaxX, MaxY, &Components))
-				{
-					for (ULandscapeComponent* Component : Components)
-					{
-						// Recreate collision for modified components and update the navmesh
-						ULandscapeHeightfieldCollisionComponent* CollisionComponent = Component->GetCollisionComponent();
-						if (CollisionComponent)
-						{
-							CollisionComponent->RecreateCollision();
-							FNavigationSystem::UpdateComponentData(*CollisionComponent);
-						}
-					}
-				}
-			}
 		}
  		if (Landscape)
  		{

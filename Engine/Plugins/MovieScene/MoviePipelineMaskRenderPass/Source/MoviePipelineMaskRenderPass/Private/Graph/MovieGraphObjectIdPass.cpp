@@ -11,6 +11,10 @@
 #include "Graph/Nodes/MovieGraphCameraNode.h"
 #include "Graph/Nodes/MovieGraphImagePassBaseNode.h"
 
+#if WITH_EDITOR
+#include "Editor/EditorPerProjectUserSettings.h"
+#endif
+
 namespace UE::MovieGraph
 {
 	/**
@@ -169,6 +173,9 @@ namespace UE::MovieGraph
 				// Don't allow OCIO, otherwise Cryptomatte colors will not be correct.
 				NewPayload->bAllowOCIO = false;
 
+				// Object ID passes are never beauty passes; each one is effectively a subresource without any parent pass.
+				NewPayload->bIsBeautyPass = false;
+
 				TUniquePtr<TImagePixelData<FLinearColor>> FinalPixelData = MakeUnique<TImagePixelData<FLinearColor>>(FIntPoint(FullSizeX, FullSizeY), MoveTemp(OutputLayers[Index]), NewPayload);
 
 				// Send each layer to the Output Builder
@@ -191,6 +198,11 @@ void FMovieGraphObjectIdPass::Setup(TWeakObjectPtr<UMovieGraphDefaultRenderer> I
 
 	LayerData = InLayer;
 
+	if (const UMovieGraphObjectIdNode* ObjectIdNode = Cast<UMovieGraphObjectIdNode>(InLayer.RenderPassNode.Get()))
+	{
+		bIncludeTranslucentObjects = ObjectIdNode->bIncludeTranslucentObjects;
+	}
+
 	// We output three layers. This equals 6 "ranks" in the Cryptomatte spec.
 	for (int32 Index = 0; Index < 3; Index++)
 	{
@@ -198,7 +210,7 @@ void FMovieGraphObjectIdPass::Setup(TWeakObjectPtr<UMovieGraphDefaultRenderer> I
 
 		NewIdentifier.RootBranchName = LayerData.BranchName;
 		NewIdentifier.LayerName = LayerData.LayerName;
-		NewIdentifier.RendererName = InRenderPassNode->GetRendererName();
+		NewIdentifier.RendererName = InLayer.RenderPassNode->GetRendererName();
 		NewIdentifier.CameraName = LayerData.CameraName;
 		NewIdentifier.SubResourceName = UE::MovieGraph::GetCryptomatteTypename(NewIdentifier, InLayer.NumCameras > 1) + FString::Printf(TEXT("%02d"), Index);
 		
@@ -248,7 +260,17 @@ UMovieGraphImagePassBaseNode* FMovieGraphObjectIdPass::GetParentNode(UMovieGraph
 
 void FMovieGraphObjectIdPass::Render(const FMovieGraphTraversalContext& InFrameTraversalContext, const FMovieGraphTimeStepData& InTimeData)
 {
+#if WITH_EDITOR
+	UEditorPerProjectUserSettings* EditorSettings = GetMutableDefault<UEditorPerProjectUserSettings>();
+	bPrevAllowSelectTranslucent = EditorSettings->bAllowSelectTranslucent;
+	EditorSettings->bAllowSelectTranslucent = bIncludeTranslucentObjects;
+#endif
+
 	FMovieGraphDeferredPass::Render(InFrameTraversalContext, InTimeData);
+
+#if WITH_EDITOR
+	EditorSettings->bAllowSelectTranslucent = bPrevAllowSelectTranslucent;
+#endif
 }
 
 TSharedRef<MoviePipeline::IMoviePipelineAccumulationArgs> FMovieGraphObjectIdPass::GetOrCreateAccumulator(TObjectPtr<UMovieGraphDefaultRenderer> InGraphRenderer, const UE::MovieGraph::FMovieGraphSampleState& InSampleState) const

@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Editor/SRigHierarchy.h"
+
 #include "Widgets/Input/SComboButton.h"
 #include "Styling/AppStyle.h"
 #include "Widgets/Input/SButton.h"
@@ -17,7 +18,7 @@
 #include "K2Node_VariableGet.h"
 #include "RigVMBlueprintUtils.h"
 #include "ControlRigHierarchyCommands.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "Graph/ControlRigGraph.h"
 #include "Graph/ControlRigGraphNode.h"
 #include "Graph/ControlRigGraphSchema.h"
@@ -74,18 +75,18 @@ const FName SRigHierarchy::DragDropMenuName = TEXT("ControlRigEditor.RigHierarch
 SRigHierarchy::~SRigHierarchy()
 {
 	IControlRigBaseEditor* Editor = ControlRigEditor.IsValid() ? ControlRigEditor.Pin().Get() : nullptr;
-	OnEditorClose(Editor, ControlRigBlueprint.Get());
+	OnEditorClose(Editor, ControlRigBlueprint.GetObject());
 }
 
 void SRigHierarchy::Construct(const FArguments& InArgs, TSharedRef<IControlRigBaseEditor> InControlRigEditor)
 {
 	ControlRigEditor = InControlRigEditor;
 
-	ControlRigBlueprint = ControlRigEditor.Pin()->GetControlRigBlueprint();
+	ControlRigBlueprint = ControlRigEditor.Pin()->GetControlRigAssetInterface();
 
-	ControlRigBlueprint->Hierarchy->OnModified().AddRaw(this, &SRigHierarchy::OnHierarchyModified);
-	ControlRigBlueprint->OnRefreshEditor().AddRaw(this, &SRigHierarchy::HandleRefreshEditorFromBlueprint);
-	ControlRigBlueprint->OnSetObjectBeingDebugged().AddRaw(this, &SRigHierarchy::HandleSetObjectBeingDebugged);
+	ControlRigBlueprint->GetHierarchy()->OnModified().AddRaw(this, &SRigHierarchy::OnHierarchyModified);
+	ControlRigBlueprint->GetRigVMAssetInterface()->OnRefreshEditor().AddRaw(this, &SRigHierarchy::HandleRefreshEditorFromBlueprint);
+	ControlRigBlueprint->GetRigVMAssetInterface()->OnSetObjectBeingDebugged().AddRaw(this, &SRigHierarchy::HandleSetObjectBeingDebugged);
 
 	if(UModularRigController* ModularRigController = ControlRigBlueprint->GetModularRigController())
 	{
@@ -257,7 +258,7 @@ void SRigHierarchy::Construct(const FArguments& InArgs, TSharedRef<IControlRigBa
 	}));
 }
 
-void SRigHierarchy::OnEditorClose(IControlRigBaseEditor* InEditor, UControlRigBlueprint* InBlueprint)
+void SRigHierarchy::OnEditorClose(IControlRigBaseEditor* InEditor, FControlRigAssetInterfacePtr InBlueprint)
 {
 	if (InEditor)
 	{
@@ -267,13 +268,13 @@ void SRigHierarchy::OnEditorClose(IControlRigBaseEditor* InEditor, UControlRigBl
 		InEditor->OnEditorClosed().RemoveAll(this);
 	}
 
-	if (UControlRigBlueprint* BP = Cast<UControlRigBlueprint>(InBlueprint))
+	if (InBlueprint)
 	{
-		BP->Hierarchy->OnModified().RemoveAll(this);
-		InBlueprint->OnRefreshEditor().RemoveAll(this);
-		InBlueprint->OnSetObjectBeingDebugged().RemoveAll(this);
+		InBlueprint->GetHierarchy()->OnModified().RemoveAll(this);
+		InBlueprint->GetRigVMAssetInterface()->OnRefreshEditor().RemoveAll(this);
+		InBlueprint->GetRigVMAssetInterface()->OnSetObjectBeingDebugged().RemoveAll(this);
 
-		if(UModularRigController* ModularRigController = BP->GetModularRigController())
+		if(UModularRigController* ModularRigController = InBlueprint->GetModularRigController())
 		{
 			ModularRigController->OnModified().RemoveAll(this);
 		}
@@ -358,19 +359,24 @@ void SRigHierarchy::BindCommands()
 		FExecuteAction::CreateSP(this, &SRigHierarchy::HandleResetTransform, false));
 
 	CommandList->MapAction(
-		Commands.SetInitialTransformFromClosestBone,
-		FExecuteAction::CreateSP(this, &SRigHierarchy::HandleSetInitialTransformFromClosestBone),
-		FCanExecuteAction::CreateSP(this, &SRigHierarchy::IsControlOrNullSelected, false));
+		Commands.ZeroControls,
+		FExecuteAction::CreateSP(this, &SRigHierarchy::HandleZeroControls),
+		FCanExecuteAction::CreateSP(this, &SRigHierarchy::CanHandleZeroControls));
 
 	CommandList->MapAction(
-		Commands.SetInitialTransformFromCurrentTransform,
-		FExecuteAction::CreateSP(this, &SRigHierarchy::HandleSetInitialTransformFromCurrentTransform),
-		FCanExecuteAction::CreateSP(this, &SRigHierarchy::IsMultiSelected, false));
+		Commands.ZeroControlsFromClosestBone,
+		FExecuteAction::CreateSP(this, &SRigHierarchy::HandleZeroControlsFromClosestBone),
+		FCanExecuteAction::CreateSP(this, &SRigHierarchy::CanHandleZeroControlsFromClosestBone));
 
 	CommandList->MapAction(
-		Commands.SetShapeTransformFromCurrent,
-		FExecuteAction::CreateSP(this, &SRigHierarchy::HandleSetShapeTransformFromCurrent),
-		FCanExecuteAction::CreateSP(this, &SRigHierarchy::IsControlSelected, false));
+		Commands.ZeroControlShape,
+		FExecuteAction::CreateSP(this, &SRigHierarchy::HandleZeroControlShape),
+		FCanExecuteAction::CreateSP(this, &SRigHierarchy::CanHandleZeroControlShape));
+
+	CommandList->MapAction(
+		Commands.SetInitialTransformFromCurrent,
+		FExecuteAction::CreateSP(this, &SRigHierarchy::HandleSetInitialTransformsAsCurrent),
+		FCanExecuteAction::CreateSP(this, &SRigHierarchy::CanHandleSetInitialTransformsAsCurrent));
 
 	CommandList->MapAction(
 		Commands.FrameSelection,
@@ -572,9 +578,9 @@ FReply SRigHierarchy::OnImportSkeletonClicked()
 
 FText SRigHierarchy::GetImportHierarchyText() const
 {
-	if (TStrongObjectPtr<UControlRigBlueprint> Blueprint = ControlRigBlueprint.Pin())
+	if (ControlRigBlueprint.IsValid())
 	{
-		if(Blueprint->IsControlRigModule())
+		if(ControlRigBlueprint->IsControlRigModule())
 		{
 			return LOCTEXT("SetPreviewMesh", "Set Preview Mesh");
 		}
@@ -723,7 +729,7 @@ void SRigHierarchy::OnHierarchyModified(ERigHierarchyNotification InNotif, URigH
 		return;
 	}
 	
-	if (ControlRigBlueprint->bSuspendAllNotifications)
+	if (ControlRigBlueprint->GetRigVMAssetInterface()->bSuspendAllNotifications)
 	{
 		return;
 	}
@@ -1031,7 +1037,7 @@ void SRigHierarchy::OnModularRigModified(EModularRigNotification InNotif, const 
 	}
 }
 
-void SRigHierarchy::HandleRefreshEditorFromBlueprint(URigVMBlueprint* InBlueprint)
+void SRigHierarchy::HandleRefreshEditorFromBlueprint(FRigVMAssetInterfacePtr InBlueprint)
 {
 	if (bIsChangingRigHierarchy)
 	{
@@ -1217,9 +1223,9 @@ TSharedRef< SWidget > SRigHierarchy::CreateFilterMenu()
 					const IControlRigBaseEditor* StrongEditor = ControlRigEditor.Pin().Get();
 					check(StrongEditor);
 					
-					if (UControlRigBlueprint* Blueprint = StrongEditor->GetControlRigBlueprint())
+					if (FControlRigAssetInterfacePtr Blueprint = StrongEditor->GetControlRigAssetInterface())
 					{
-						return static_cast<int32>(Blueprint->HierarchySettings.ElementNameDisplayMode);
+						return static_cast<int32>(Blueprint->GetHierarchySettings().ElementNameDisplayMode);
 					}
 					
 					return static_cast<int32>(EElementNameDisplayMode::AssetDefault);
@@ -1229,11 +1235,11 @@ TSharedRef< SWidget > SRigHierarchy::CreateFilterMenu()
 					IControlRigBaseEditor* StrongEditor = ControlRigEditor.Pin().Get();
 					check(StrongEditor);
 										
-					if (UControlRigBlueprint* Blueprint = StrongEditor->GetControlRigBlueprint())
+					if (FControlRigAssetInterfacePtr Blueprint = StrongEditor->GetControlRigAssetInterface())
 					{
 						FScopedTransaction Transaction(LOCTEXT("HierarchySetElementNameDisplayMode", "Change Name Mode"));
 						Blueprint->Modify();
-						Blueprint->HierarchySettings.ElementNameDisplayMode = static_cast<EElementNameDisplayMode>(InEnumValue);
+						Blueprint->GetHierarchySettings().ElementNameDisplayMode = static_cast<EElementNameDisplayMode>(InEnumValue);
 						StrongEditor->Compile();
 					}
 				})
@@ -1540,10 +1546,6 @@ void SRigHierarchy::CreateContextMenu()
 										SelectedElements.Add(SelectedItem->Key.GetElement());
 									}
 								}
-								if(SelectedElements.IsEmpty())
-								{
-									SelectedElements.Add(URigHierarchy::GetTopLevelComponentElementKey());
-								}
 
 								for(UScriptStruct* RigComponentStruct : RigComponentStructs)
 								{
@@ -1598,7 +1600,7 @@ void SRigHierarchy::CreateContextMenu()
 												RigHierarchyPanel->DisplaySettings.bShowComponents = true;
 
 												FScopedTransaction Transaction(ComponentLabel);
-												UControlRigBlueprint* CurrentControlRigBlueprint = RigHierarchyPanel->ControlRigBlueprint.Get();
+												FControlRigAssetInterfacePtr CurrentControlRigBlueprint = RigHierarchyPanel->ControlRigBlueprint.GetObject();
 												URigHierarchyController* Controller = CurrentControlRigBlueprint->GetHierarchyController();
 												TArray<FRigComponentKey> ComponentKeys;
 												for(const FRigElementKey& SelectedElementKey : SelectedElements)
@@ -1633,7 +1635,7 @@ void SRigHierarchy::CreateContextMenu()
 								{
 									return;
 								}
-								const UControlRigBlueprint* CurrentControlRigBlueprint = RigHierarchyPanel->ControlRigBlueprint.Get();
+								const FControlRigAssetInterfacePtr CurrentControlRigBlueprint = RigHierarchyPanel->ControlRigBlueprint.GetObject();
 								const TArray<const FRigBaseElement*> Elements = RigHierarchyPanel->GetHierarchy()->GetSelectedElements();
 								for(const FRigBaseElement* Element : Elements)
 								{
@@ -1646,7 +1648,7 @@ void SRigHierarchy::CreateContextMenu()
 											{
 												if(URigVMNode* Node = Cast<URigVMNode>(ControlRig->VM->GetByteCode().GetSubjectForInstruction(InstructionIndex)))
 												{
-													if(URigVMController* Controller = CurrentControlRigBlueprint->GetController(Node->GetGraph()))
+													if(URigVMController* Controller = CurrentControlRigBlueprint->GetRigVMAssetInterface()->GetController(Node->GetGraph()))
 													{
 														Controller->SelectNode(Node);
 														(void)Controller->RequestJumpToHyperlinkDelegate.ExecuteIfBound(Node);
@@ -1714,13 +1716,15 @@ void SRigHierarchy::CreateContextMenu()
 							}
 						}
 
-						const FText FromCurrentLabel = FText::Format(LOCTEXT("SetTransformFromCurrentTransform", "Set {0} Transform from Current"), FText::FromString(*Keyword));
-						const FText FromClosestBoneLabel = FText::Format(LOCTEXT("SetTransformFromClosestBone", "Set {0} Transform from Closest Bone"), FText::FromString(*Keyword));
-						TransformsSection.AddMenuEntry(Commands.SetInitialTransformFromCurrentTransform, FromCurrentLabel);
-						TransformsSection.AddMenuEntry(Commands.SetInitialTransformFromClosestBone, FromClosestBoneLabel);
+						const FText FromCurrentLabel = FText::Format(LOCTEXT("SetTransformFromCurrentTransform", "Zero {0}"), FText::FromString(*Keyword));
+						const FText FromClosestBoneLabel = FText::Format(LOCTEXT("SetTransformFromClosestBone", "Zero {0} from Closest Bone"), FText::FromString(*Keyword));
+						TransformsSection.AddMenuEntry(Commands.ZeroControls, FromCurrentLabel);
+						TransformsSection.AddMenuEntry(Commands.ZeroControlsFromClosestBone, FromClosestBoneLabel);
 					}
 					
-					TransformsSection.AddMenuEntry(Commands.SetShapeTransformFromCurrent);
+					TransformsSection.AddMenuEntry(Commands.ZeroControlShape);
+					TransformsSection.AddMenuEntry(Commands.SetInitialTransformFromCurrent);
+
 					TransformsSection.AddMenuEntry(Commands.Unparent);
 
 					FToolMenuSection& AssetsSection = InMenu->AddSection(TEXT("Assets"), LOCTEXT("AssetsHeader", "Assets"));
@@ -1908,7 +1912,7 @@ void SRigHierarchy::RefreshHierarchy(const FAssetData& InAssetData, bool bOnlyRe
 	USkeletalMesh* Mesh = Cast<USkeletalMesh>(InAssetData.GetAsset());
 	if (Mesh && Hierarchy)
 	{
-		TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->bSuspendAllNotifications, true);
+		TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->GetRigVMAssetInterface()->bSuspendAllNotifications, true);
 
 		FScopedTransaction Transaction(LOCTEXT("HierarchyRefresh", "Refresh Transform"));
 
@@ -1952,7 +1956,7 @@ void SRigHierarchy::RefreshHierarchy(const FAssetData& InAssetData, bool bOnlyRe
 
 	ControlRigBlueprint->PropagateHierarchyFromBPToInstances();
 	StrongEditor->OnHierarchyChanged();
-	ControlRigBlueprint->BroadcastRefreshEditor();
+	ControlRigBlueprint->GetRigVMAssetInterface()->BroadcastRefreshEditor();
 	RefreshTreeView();
 	FSlateApplication::Get().DismissAllMenus();
 
@@ -1989,9 +1993,9 @@ void SRigHierarchy::CreateImportMenu(FMenuBuilder& MenuBuilder)
 
 FRigHierarchyKey SRigHierarchy::OnGetResolvedKey(const FRigHierarchyKey& InKey)
 {
-	if (const UControlRigBlueprint* Blueprint = ControlRigEditor.Pin()->GetControlRigBlueprint())
+	if (const FControlRigAssetInterfacePtr Blueprint = ControlRigEditor.Pin()->GetControlRigAssetInterface())
 	{
-		const FRigElementKey ResolvedKey = Blueprint->ModularRigModel.Connections.FindTargetFromConnector(InKey.GetElement());
+		const FRigElementKey ResolvedKey = Blueprint->GetModularRigModel().Connections.FindTargetFromConnector(InKey.GetElement());
 		if(ResolvedKey.IsValid())
 		{
 			if(InKey.IsElement())
@@ -2056,7 +2060,7 @@ void SRigHierarchy::ImportHierarchy(const FAssetData& InAssetData)
 		
 		EditorSharedPtr->ClearDetailObject();
 		
-		TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->bSuspendAllNotifications, true);
+		TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->GetRigVMAssetInterface()->bSuspendAllNotifications, true);
 
 		FScopedTransaction Transaction(LOCTEXT("HierarchyImport", "Import Hierarchy"));
 
@@ -2078,8 +2082,8 @@ void SRigHierarchy::ImportHierarchy(const FAssetData& InAssetData)
 		Controller->ImportCurvesFromSkeletalMesh(Mesh, NAME_None, false, true, true);
 		Controller->ImportSocketsFromSkeletalMesh(Mesh, NAME_None, false, false, false, true, true);
 
-		ControlRigBlueprint->SourceHierarchyImport = Mesh->GetSkeleton();
-		ControlRigBlueprint->SourceCurveImport = Mesh->GetSkeleton();
+		ControlRigBlueprint->GetSourceHierarchyImport() = Mesh->GetSkeleton();
+		ControlRigBlueprint->GetSourceCurveImport() = Mesh->GetSkeleton();
 
 		if (ImportedBones.Num() > 0)
 		{
@@ -2089,7 +2093,7 @@ void SRigHierarchy::ImportHierarchy(const FAssetData& InAssetData)
 
 	ControlRigBlueprint->PropagateHierarchyFromBPToInstances();
 	EditorSharedPtr->OnHierarchyChanged();
-	ControlRigBlueprint->BroadcastRefreshEditor();
+	ControlRigBlueprint->GetRigVMAssetInterface()->BroadcastRefreshEditor();
 	RefreshTreeView();
 	FSlateApplication::Get().DismissAllMenus();
 
@@ -2324,7 +2328,7 @@ void SRigHierarchy::HandleDeleteItem()
 		for (const FRigHierarchyKey& SelectedKey : SelectedKeys)
 		{
 			TGuardValue<bool> GuardRigHierarchyChanges(bIsChangingRigHierarchy, true);
-			TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->bSuspendAllNotifications, true);
+			TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->GetRigVMAssetInterface()->bSuspendAllNotifications, true);
 
 			if(SelectedKey.IsElement())
 			{
@@ -2527,7 +2531,7 @@ void SRigHierarchy::HandleNewItem(ERigElementType InElementType, bool bIsAnimati
 						FString FailureReason;
 						if(!ControlRigBlueprint->CanTurnIntoControlRigModule(false, &FailureReason))
 						{
-							if(ControlRigBlueprint->Hierarchy->Num(ERigElementType::Connector) == 0)
+							if(ControlRigBlueprint->GetHierarchy()->Num(ERigElementType::Connector) == 0)
 							{
 								if(!ControlRigBlueprint->IsControlRigModule())
 								{
@@ -2581,7 +2585,7 @@ void SRigHierarchy::HandleNewItem(ERigElementType InElementType, bool bIsAnimati
 
 	if (ControlRigBlueprint.IsValid())
 	{
-		ControlRigBlueprint->BroadcastRefreshEditor();
+		ControlRigBlueprint->GetRigVMAssetInterface()->BroadcastRefreshEditor();
 	}
 	
 	if (Hierarchy && NewItemKey.IsValid())
@@ -2656,7 +2660,7 @@ void SRigHierarchy::HandleDuplicateItem()
 		ClearDetailPanel();
 		{
 			TGuardValue<bool> GuardRigHierarchyChanges(bIsChangingRigHierarchy, true);
-			TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->bSuspendAllNotifications, true);
+			TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->GetRigVMAssetInterface()->bSuspendAllNotifications, true);
 
 			FScopedTransaction Transaction(LOCTEXT("HierarchyTreeDuplicateSelected", "Duplicate selected items from hierarchy"));
 
@@ -2674,7 +2678,7 @@ void SRigHierarchy::HandleDuplicateItem()
 	ControlRigEditor.Pin()->OnHierarchyChanged();
 	{
 		TGuardValue<bool> GuardRigHierarchyChanges(bIsChangingRigHierarchy, true);
-		ControlRigBlueprint->BroadcastRefreshEditor();
+		ControlRigBlueprint->GetRigVMAssetInterface()->BroadcastRefreshEditor();
 	}
 	RefreshTreeView();
 }
@@ -2718,7 +2722,7 @@ void SRigHierarchy::HandleMirrorItem()
 			ClearDetailPanel();
 			{
 				TGuardValue<bool> GuardRigHierarchyChanges(bIsChangingRigHierarchy, true);
-				TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->bSuspendAllNotifications, true);
+				TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->GetRigVMAssetInterface()->bSuspendAllNotifications, true);
 
 				FScopedTransaction Transaction(LOCTEXT("HierarchyTreeMirrorSelected", "Mirror selected items from hierarchy"));
 
@@ -2853,7 +2857,7 @@ void SRigHierarchy::HandlePasteItems()
 	if (URigHierarchy* Hierarchy = GetDefaultHierarchy())
 	{
 		TGuardValue<bool> GuardRigHierarchyChanges(bIsChangingRigHierarchy, true);
-		TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->bSuspendAllNotifications, true);
+		TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->GetRigVMAssetInterface()->bSuspendAllNotifications, true);
 
 		FString Content;
 		FPlatformApplicationMisc::ClipboardPaste(Content);
@@ -2871,7 +2875,7 @@ void SRigHierarchy::HandlePasteItems()
 	ControlRigEditor.Pin()->OnHierarchyChanged();
 	{
 		TGuardValue<bool> GuardRigHierarchyChanges(bIsChangingRigHierarchy, true);
-		ControlRigBlueprint->BroadcastRefreshEditor();
+		ControlRigBlueprint->GetRigVMAssetInterface()->BroadcastRefreshEditor();
 	}
 	RefreshTreeView();
 }
@@ -2978,7 +2982,7 @@ URigHierarchy* SRigHierarchy::GetDefaultHierarchy() const
 {
 	if (ControlRigBlueprint.IsValid())
 	{
-		return ControlRigBlueprint->Hierarchy;
+		return ControlRigBlueprint->GetHierarchy();
 	}
 	return nullptr;
 }
@@ -3275,12 +3279,12 @@ TOptional<EItemDropZone> SRigHierarchy::OnCanAcceptDrop(const FDragDropEvent& Dr
 				return InvalidDropZone;
 			}
 
-			if(UControlRigBlueprint* AssetBlueprint = Cast<UControlRigBlueprint>(AssetData.GetAsset()))
+			if(FControlRigAssetInterfacePtr AssetBlueprint = AssetData.GetAsset())
 			{
 				if (UModularRigController* Controller = ControlRigBlueprint->GetModularRigController())
 				{
 					FRigModuleConnector* PrimaryConnector = nullptr;
-					for (FRigModuleConnector& Connector : AssetBlueprint->RigModuleSettings.ExposedConnectors)
+					for (FRigModuleConnector& Connector : AssetBlueprint->GetRigModuleSettings().ExposedConnectors)
 					{
 						if (Connector.IsPrimary())
 						{
@@ -3452,18 +3456,25 @@ FReply SRigHierarchy::OnAcceptDrop(const FDragDropEvent& DragDropEvent, EItemDro
 	{
 		for (const FAssetData& AssetData : AssetDragDropOp->GetAssets())
 		{
-			UClass* AssetClass = AssetData.GetClass();
-			if (!AssetClass->IsChildOf(UControlRigBlueprint::StaticClass()))
+			UClass* ControlRigClass = nullptr;
+			FRigModuleSettings ModuleSettings;
+			if(FControlRigAssetInterfacePtr AssetBlueprint = AssetData.GetAsset())
 			{
-				continue;
+				ControlRigClass = AssetBlueprint->GetControlRigClass();
+				ModuleSettings = AssetBlueprint->GetRigModuleSettings();
+			}
+			else if (UControlRigBlueprintGeneratedClass* GeneratedClass = Cast<UControlRigBlueprintGeneratedClass>(AssetData.GetAsset()))
+			{
+				ControlRigClass = GeneratedClass;
+				ModuleSettings = GeneratedClass->RigModuleSettings;
 			}
 
-			if(UControlRigBlueprint* AssetBlueprint = Cast<UControlRigBlueprint>(AssetData.GetAsset()))
+			if(ControlRigClass)
 			{
 				if (UModularRigController* Controller = ControlRigBlueprint->GetModularRigController())
 				{
-					const FRigName DesiredModuleName = Controller->GetSafeNewName(FRigName(AssetBlueprint->RigModuleSettings.Identifier.Name));
-					const FName ModuleName = Controller->AddModule(DesiredModuleName.GetFName(), AssetBlueprint->GetControlRigClass(), NAME_None);
+					const FRigName DesiredModuleName = Controller->GetSafeNewName(FRigName(ModuleSettings.Identifier.Name));
+					const FName ModuleName = Controller->AddModule(DesiredModuleName.GetFName(), ControlRigClass, NAME_None);
 					if(TargetItem.IsValid() && !ModuleName.IsNone())
 					{
 						FRigElementKey PrimaryConnectorKey;
@@ -3701,7 +3712,7 @@ void SRigHierarchy::HandleResetTransform(bool bSelectionOnly)
 {
 	if ((IsMultiSelected(true) || !bSelectionOnly) && ControlRigEditor.IsValid())
 	{
-		if (UControlRigBlueprint* Blueprint = ControlRigEditor.Pin()->GetControlRigBlueprint())
+		if (FControlRigAssetInterfacePtr Blueprint = ControlRigEditor.Pin()->GetControlRigAssetInterface())
 		{
 			if (URigHierarchy* DebuggedHierarchy = GetHierarchy())
 			{
@@ -3733,88 +3744,313 @@ void SRigHierarchy::HandleResetTransform(bool bSelectionOnly)
 	}
 }
 
-void SRigHierarchy::HandleSetInitialTransformFromCurrentTransform()
+void SRigHierarchy::HandleZeroControls()
 {
-	if (IsMultiSelected(false))
+	const TSharedPtr<IControlRigBaseEditor> PinnedControlRigEditor = ControlRigEditor.IsValid() ? ControlRigEditor.Pin() : nullptr;
+	const TScriptInterface<IControlRigAssetInterface> Blueprint = PinnedControlRigEditor.IsValid() ? PinnedControlRigEditor->GetControlRigAssetInterface() : nullptr;
+	URigHierarchy* DefaultHierarchy = GetDefaultHierarchy();
+	URigHierarchy* DebuggedHierarchy = GetHierarchy();
+
+	if (CanHandleZeroControls() &&
+		PinnedControlRigEditor.IsValid() &&
+		Blueprint &&
+		DefaultHierarchy &&
+		DebuggedHierarchy)
 	{
-		if (UControlRigBlueprint* Blueprint = ControlRigEditor.Pin()->GetControlRigBlueprint())
+		const FScopedTransaction Transaction(LOCTEXT("HandleZeroControlsTransaction", "Zero Controls"));
+
+		TArray<FRigElementKey> SelectedKeys = GetSelectedElementKeys();
+
+		TMap<FRigElementKey, FTransform> GlobalTransforms;
+		TMap<FRigElementKey, FTransform> ParentGlobalTransforms;
+		for (const FRigElementKey& SelectedKey : SelectedKeys)
 		{
-			if (URigHierarchy* DebuggedHierarchy = GetHierarchy())
+			if (SelectedKey.Type != ERigElementType::Control)
 			{
-				FScopedTransaction Transaction(LOCTEXT("HierarchySetInitialTransforms", "Set Initial Transforms"));
+				continue;
+			}
 
-				TArray<FRigElementKey> SelectedKeys = GetSelectedElementKeys();
-				TMap<FRigElementKey, FTransform> GlobalTransforms;
-				TMap<FRigElementKey, FTransform> ParentGlobalTransforms;
+			GlobalTransforms.FindOrAdd(SelectedKey) = DebuggedHierarchy->GetGlobalTransform(SelectedKey);
+			ParentGlobalTransforms.FindOrAdd(SelectedKey) = DebuggedHierarchy->GetParentTransform(SelectedKey);
+		}
 
-				for (const FRigElementKey& SelectedKey : SelectedKeys)
+		for (const FRigElementKey& SelectedKey : SelectedKeys)
+		{
+			if (SelectedKey.Type != ERigElementType::Control)
+			{
+				continue;
+			}
+
+			const FTransform GlobalTransform = GlobalTransforms[SelectedKey];
+			const FTransform LocalTransform = GlobalTransform.GetRelativeTransform(ParentGlobalTransforms[SelectedKey]);
+
+			constexpr bool bAffectChildren = true;
+			constexpr bool bSetupUndo = true;
+			constexpr bool bForce = false;
+			constexpr bool bPrintPythonCommand = true;
+
+			if (FRigControlElement* DebuggedControlElement = DebuggedHierarchy->Find<FRigControlElement>(SelectedKey))
+			{
+				DebuggedHierarchy->SetControlOffsetTransform(DebuggedControlElement, LocalTransform, ERigTransformType::InitialLocal, bAffectChildren, bSetupUndo, bForce, bPrintPythonCommand);
+				DebuggedHierarchy->SetControlOffsetTransform(DebuggedControlElement, LocalTransform, ERigTransformType::CurrentLocal, bAffectChildren, bSetupUndo, bForce, bPrintPythonCommand);
+				DebuggedHierarchy->SetTransform(DebuggedControlElement, FTransform::Identity, ERigTransformType::InitialLocal, bAffectChildren, bSetupUndo, bForce, bPrintPythonCommand);
+				DebuggedHierarchy->SetTransform(DebuggedControlElement, FTransform::Identity, ERigTransformType::CurrentLocal, bAffectChildren, bSetupUndo, bForce, bPrintPythonCommand);
+			}
+
+			if (FRigControlElement* DefaultControlElement = DefaultHierarchy->Find<FRigControlElement>(SelectedKey))
+			{
+				DefaultHierarchy->SetControlOffsetTransform(DefaultControlElement, LocalTransform, ERigTransformType::InitialLocal, bAffectChildren, bSetupUndo);
+				DefaultHierarchy->SetControlOffsetTransform(DefaultControlElement, LocalTransform, ERigTransformType::CurrentLocal, bAffectChildren, bSetupUndo);
+				DefaultHierarchy->SetTransform(DefaultControlElement, FTransform::Identity, ERigTransformType::InitialLocal, bAffectChildren, bSetupUndo);
+				DefaultHierarchy->SetTransform(DefaultControlElement, FTransform::Identity, ERigTransformType::CurrentLocal, bAffectChildren, bSetupUndo);
+			}
+		}
+	}
+}
+
+bool SRigHierarchy::CanHandleZeroControls() const
+{
+	if (IsProceduralSelected())
+	{
+		return false;
+	}
+
+	return GetSelectedElementKeys().ContainsByPredicate(
+		[](const FRigElementKey& SelectedKey)
+		{
+			return SelectedKey.Type == ERigElementType::Control;
+		});
+}
+
+void SRigHierarchy::HandleZeroControlsFromClosestBone()
+{
+	const TSharedPtr<IControlRigBaseEditor> PinnedControlRigEditor = ControlRigEditor.IsValid() ? ControlRigEditor.Pin() : nullptr;
+	const TScriptInterface<IControlRigAssetInterface> Blueprint = PinnedControlRigEditor.IsValid() ? PinnedControlRigEditor->GetControlRigAssetInterface() : nullptr;
+	URigHierarchy* DefaultHierarchy = GetDefaultHierarchy();
+	URigHierarchy* DebuggedHierarchy = GetHierarchy();
+
+	if (CanHandleZeroControlsFromClosestBone() &&
+		PinnedControlRigEditor.IsValid() &&
+		Blueprint &&
+		DefaultHierarchy &&
+		DebuggedHierarchy)
+	{
+		const FScopedTransaction Transaction(LOCTEXT("ZeroControlsFromClosestBoneTransaction", "Zero Controls from Closest Bone"));
+
+		const TArray<FRigElementKey> SelectedKeys = GetSelectedElementKeys();
+
+		TMap<FRigElementKey, FTransform> ClosestTransforms;
+		TMap<FRigElementKey, FTransform> ParentGlobalTransforms;
+		for (const FRigElementKey& SelectedKey : GetSelectedElementKeys())
+		{
+			if (SelectedKey.Type == ERigElementType::Control || SelectedKey.Type == ERigElementType::Null)
+			{
+				const FTransform GlobalTransform = DebuggedHierarchy->GetGlobalTransform(SelectedKey);
+				FTransform ClosestTransform;
+				FName ClosestRigElement;
+
+				if (!FindClosestBone(GlobalTransform.GetLocation(), ClosestRigElement, ClosestTransform))
 				{
-					GlobalTransforms.FindOrAdd(SelectedKey) = DebuggedHierarchy->GetGlobalTransform(SelectedKey);
-					ParentGlobalTransforms.FindOrAdd(SelectedKey) = DebuggedHierarchy->GetParentTransform(SelectedKey);
+					continue;
 				}
 
-				URigHierarchy* DefaultHierarchy = GetDefaultHierarchy();
-				
-				for (const FRigElementKey& SelectedKey : SelectedKeys)
+				ClosestTransforms.FindOrAdd(SelectedKey) = ClosestTransform;
+				ParentGlobalTransforms.FindOrAdd(SelectedKey) = DebuggedHierarchy->GetParentTransform(SelectedKey);
+			}
+		}
+
+		for (const FRigElementKey& SelectedKey : SelectedKeys)
+		{
+			if (!ClosestTransforms.Contains(SelectedKey))
+			{
+				continue;
+			}
+			const FTransform GlobalTransform = ClosestTransforms[SelectedKey];
+			const FTransform LocalTransform = GlobalTransform.GetRelativeTransform(ParentGlobalTransforms[SelectedKey]);
+
+			if (SelectedKey.Type == ERigElementType::Control)
+			{
+				constexpr bool bAffectChildren = true;
+				constexpr bool bSetupUndo = true;
+				constexpr bool bForce = false;
+				constexpr bool bPrintPythonCommand = true;
+
+				if (FRigControlElement* DebuggedControlElement = DebuggedHierarchy->Find<FRigControlElement>(SelectedKey))
 				{
-					FTransform GlobalTransform = GlobalTransforms[SelectedKey];
-					FTransform LocalTransform = GlobalTransform.GetRelativeTransform(ParentGlobalTransforms[SelectedKey]);
+					DebuggedHierarchy->SetControlOffsetTransform(DebuggedControlElement, LocalTransform, ERigTransformType::InitialLocal, bAffectChildren, bSetupUndo, bForce, bPrintPythonCommand);
+					DebuggedHierarchy->SetControlOffsetTransform(DebuggedControlElement, LocalTransform, ERigTransformType::CurrentLocal, bAffectChildren, bSetupUndo, bForce, bPrintPythonCommand);
+					DebuggedHierarchy->SetTransform(DebuggedControlElement, FTransform::Identity, ERigTransformType::InitialLocal, bAffectChildren, bSetupUndo, bForce, bPrintPythonCommand);
+					DebuggedHierarchy->SetTransform(DebuggedControlElement, FTransform::Identity, ERigTransformType::CurrentLocal, bAffectChildren, bSetupUndo, bForce, bPrintPythonCommand);
+				}
 
-					if (SelectedKey.Type == ERigElementType::Control)
-					{
-						if(FRigControlElement* ControlElement = DebuggedHierarchy->Find<FRigControlElement>(SelectedKey))
-						{
-							DebuggedHierarchy->SetControlOffsetTransform(ControlElement, LocalTransform, ERigTransformType::InitialLocal, true, true, false, true);
-							DebuggedHierarchy->SetControlOffsetTransform(ControlElement, LocalTransform, ERigTransformType::CurrentLocal, true, true, false, true);
-							DebuggedHierarchy->SetTransform(ControlElement, FTransform::Identity, ERigTransformType::InitialLocal, true, true, false, true);
-							DebuggedHierarchy->SetTransform(ControlElement, FTransform::Identity, ERigTransformType::CurrentLocal, true, true, false, true);
-						}
-
-						if(DefaultHierarchy)
-						{
-							if(FRigControlElement* ControlElement = DefaultHierarchy->Find<FRigControlElement>(SelectedKey))
-							{
-								DefaultHierarchy->SetControlOffsetTransform(ControlElement, LocalTransform, ERigTransformType::InitialLocal, true, true);
-								DefaultHierarchy->SetControlOffsetTransform(ControlElement, LocalTransform, ERigTransformType::CurrentLocal, true, true);
-								DefaultHierarchy->SetTransform(ControlElement, FTransform::Identity, ERigTransformType::InitialLocal, true, true);
-								DefaultHierarchy->SetTransform(ControlElement, FTransform::Identity, ERigTransformType::CurrentLocal, true, true);
-							}
-						}
-					}
-					else if (SelectedKey.Type == ERigElementType::Null ||
-						SelectedKey.Type == ERigElementType::Bone ||
-						SelectedKey.Type == ERigElementType::Connector)
-					{
-						FTransform InitialTransform = LocalTransform;
-						if (ControlRigEditor.Pin()->GetPreviewInstance())
-						{
-							if (FAnimNode_ModifyBone* ModifyBone = ControlRigEditor.Pin()->GetPreviewInstance()->FindModifiedBone(SelectedKey.Name))
-							{
-								InitialTransform.SetTranslation(ModifyBone->Translation);
-								InitialTransform.SetRotation(FQuat(ModifyBone->Rotation));
-								InitialTransform.SetScale3D(ModifyBone->Scale);
-							}
-						}
-
-						if(FRigTransformElement* TransformElement = DebuggedHierarchy->Find<FRigTransformElement>(SelectedKey))
-						{
-							DebuggedHierarchy->SetTransform(TransformElement, LocalTransform, ERigTransformType::InitialLocal, true, true, false, true);
-							DebuggedHierarchy->SetTransform(TransformElement, LocalTransform, ERigTransformType::CurrentLocal, true, true, false, true);
-						}
-
-						if(DefaultHierarchy)
-						{
-							if(FRigTransformElement* TransformElement = DefaultHierarchy->Find<FRigTransformElement>(SelectedKey))
-							{
-								DefaultHierarchy->SetTransform(TransformElement, LocalTransform, ERigTransformType::InitialLocal, true, true);
-								DefaultHierarchy->SetTransform(TransformElement, LocalTransform, ERigTransformType::CurrentLocal, true, true);
-							}
-						}
-					}
+				if (FRigControlElement* DefaultControlElement = DefaultHierarchy->Find<FRigControlElement>(SelectedKey))
+				{
+					DefaultHierarchy->SetControlOffsetTransform(DefaultControlElement, LocalTransform, ERigTransformType::InitialLocal, bAffectChildren, bSetupUndo);
+					DefaultHierarchy->SetControlOffsetTransform(DefaultControlElement, LocalTransform, ERigTransformType::CurrentLocal, bAffectChildren, bSetupUndo);
+					DefaultHierarchy->SetTransform(DefaultControlElement, FTransform::Identity, ERigTransformType::InitialLocal, bAffectChildren, bSetupUndo);
+					DefaultHierarchy->SetTransform(DefaultControlElement, FTransform::Identity, ERigTransformType::CurrentLocal, bAffectChildren, bSetupUndo);
 				}
 			}
 		}
 	}
+}
+
+bool SRigHierarchy::CanHandleZeroControlsFromClosestBone() const
+{
+	if (IsProceduralSelected())
+	{
+		return false;
+	}
+
+	return GetSelectedElementKeys().ContainsByPredicate(
+		[](const FRigElementKey& SelectedKey)
+		{
+			return SelectedKey.Type == ERigElementType::Control;
+		});
+}
+
+void SRigHierarchy::HandleZeroControlShape()
+{
+	const TSharedPtr<IControlRigBaseEditor> PinnedControlRigEditor = ControlRigEditor.IsValid() ? ControlRigEditor.Pin() : nullptr;
+	const TScriptInterface<IControlRigAssetInterface> Blueprint = PinnedControlRigEditor.IsValid() ? PinnedControlRigEditor->GetControlRigAssetInterface() : nullptr;
+	URigHierarchy* DebuggedHierarchy = GetHierarchy();
+
+	if (CanHandleZeroControlShape() &&
+		PinnedControlRigEditor.IsValid() &&
+		Blueprint &&
+		DebuggedHierarchy)
+	{
+		const FScopedTransaction Transaction(LOCTEXT("ZeroControlShapeTransaction", "Zero Control Shape"));
+
+		const FRigHierarchyInteractionBracket DebuggedInteractionBracket(DebuggedHierarchy);
+
+		TArray<TSharedPtr<FRigTreeElement>> SelectedItems = TreeView->GetSelectedItems();
+		for (const TSharedPtr<FRigTreeElement>& SelectedItem : SelectedItems)
+		{
+			if (!SelectedItem->Key.IsElement())
+			{
+				continue;
+			}
+			if (FRigControlElement* ControlElement = DebuggedHierarchy->Find<FRigControlElement>(SelectedItem->Key.GetElement()))
+			{
+				if (!ControlElement->Settings.SupportsShape())
+				{
+					continue;
+				}
+
+				const FRigElementKey Key = ControlElement->GetKey();
+
+				const FTransform OffsetGlobalTransform = DebuggedHierarchy->GetGlobalControlOffsetTransform(Key);
+				const FTransform ShapeGlobalTransform = DebuggedHierarchy->GetGlobalControlShapeTransform(Key);
+				const FTransform ShapeLocalTransform = ShapeGlobalTransform.GetRelativeTransform(OffsetGlobalTransform);
+
+				constexpr bool bInitial = true;
+				constexpr bool bNotInitial = false;
+				constexpr bool bSetupUndo = true;
+				constexpr bool bAffectChildren = true;
+				constexpr bool bPrintPythonCommand = true;
+
+				DebuggedHierarchy->SetControlShapeTransform(Key, ShapeLocalTransform, bInitial, bSetupUndo);
+				DebuggedHierarchy->SetControlShapeTransform(Key, ShapeLocalTransform, bNotInitial, bSetupUndo);
+				GetHierarchy()->SetControlShapeTransform(Key, ShapeLocalTransform, bInitial, bSetupUndo);
+				GetHierarchy()->SetControlShapeTransform(Key, ShapeLocalTransform, bNotInitial, bSetupUndo);
+
+				DebuggedHierarchy->SetLocalTransform(Key, FTransform::Identity, bNotInitial, bAffectChildren, bSetupUndo);
+				DebuggedHierarchy->SetLocalTransform(Key, FTransform::Identity, bInitial, bAffectChildren, bSetupUndo);
+				GetHierarchy()->SetLocalTransform(Key, FTransform::Identity, bNotInitial, bAffectChildren, bSetupUndo, bPrintPythonCommand);
+				GetHierarchy()->SetLocalTransform(Key, FTransform::Identity, bInitial, bAffectChildren, bSetupUndo, bPrintPythonCommand);
+
+				if (FControlRigEditorEditMode* EditMode = PinnedControlRigEditor->GetEditMode())
+				{
+					EditMode->RequestToRecreateControlShapeActors();
+				}
+			}
+		}
+	}
+}
+
+bool SRigHierarchy::CanHandleZeroControlShape() const
+{
+	if (IsProceduralSelected())
+	{
+		return false;
+	}
+
+	return GetSelectedElementKeys().ContainsByPredicate(
+		[](const FRigElementKey& SelectedKey)
+		{
+			return SelectedKey.Type == ERigElementType::Control;
+		});
+}
+
+void SRigHierarchy::HandleSetInitialTransformsAsCurrent()
+{
+	const TScriptInterface<IControlRigAssetInterface> Blueprint = ControlRigEditor.Pin()->GetControlRigAssetInterface();
+	URigHierarchy* DefaultHierarchy = GetDefaultHierarchy();
+	URigHierarchy* DebuggedHierarchy = GetHierarchy();
+
+	if (CanHandleSetInitialTransformsAsCurrent() &&
+		Blueprint &&
+		DefaultHierarchy &&
+		DebuggedHierarchy)
+	{
+		const FScopedTransaction Transaction(LOCTEXT("SetInitialTransformsAsCurrentTransaction", "Set Initial Transforms as Current"));
+
+		const TArray<FRigElementKey> SelectedKeys = GetSelectedElementKeys();
+
+		TMap<FRigElementKey, FTransform> GlobalTransforms;
+		TMap<FRigElementKey, FTransform> ParentGlobalTransforms;
+		for (const FRigElementKey& SelectedKey : SelectedKeys)
+		{
+			GlobalTransforms.FindOrAdd(SelectedKey) = DebuggedHierarchy->GetGlobalTransform(SelectedKey);
+			ParentGlobalTransforms.FindOrAdd(SelectedKey) = DebuggedHierarchy->GetParentTransform(SelectedKey);
+		}
+
+		for (const FRigElementKey& SelectedKey : SelectedKeys)
+		{
+			if (SelectedKey.Type == ERigElementType::Null ||
+				SelectedKey.Type == ERigElementType::Bone ||
+				SelectedKey.Type == ERigElementType::Connector)
+			{
+				const FTransform GlobalTransform = GlobalTransforms[SelectedKey];
+				const FTransform LocalTransform = GlobalTransform.GetRelativeTransform(ParentGlobalTransforms[SelectedKey]);
+
+				constexpr bool bAffectChildren = true;
+				constexpr bool bSetupUndo = true;
+				constexpr bool bForce = false;
+				constexpr bool bPrintPythonCommand = true;
+
+				if (FRigTransformElement* DebuggedTransformElement = DebuggedHierarchy->Find<FRigTransformElement>(SelectedKey))
+				{
+					DebuggedHierarchy->SetTransform(DebuggedTransformElement, LocalTransform, ERigTransformType::InitialLocal, bAffectChildren, bSetupUndo, bForce, bPrintPythonCommand);
+					DebuggedHierarchy->SetTransform(DebuggedTransformElement, LocalTransform, ERigTransformType::CurrentLocal, bAffectChildren, bSetupUndo, bForce, bPrintPythonCommand);
+				}
+				
+				if (FRigTransformElement* DefaultTransformElement = DefaultHierarchy->Find<FRigTransformElement>(SelectedKey))
+				{
+					DefaultHierarchy->SetTransform(DefaultTransformElement, LocalTransform, ERigTransformType::InitialLocal, bAffectChildren, bSetupUndo);
+					DefaultHierarchy->SetTransform(DefaultTransformElement, LocalTransform, ERigTransformType::CurrentLocal, bAffectChildren, bSetupUndo);
+				}
+			}
+		}
+	}
+}
+
+bool SRigHierarchy::CanHandleSetInitialTransformsAsCurrent() const
+{
+	if (IsProceduralSelected())
+	{
+		return false;
+	}
+
+	return GetSelectedElementKeys().ContainsByPredicate(
+		[](const FRigElementKey& SelectedKey)
+		{
+			return
+				SelectedKey.Type == ERigElementType::Null ||
+				SelectedKey.Type == ERigElementType::Bone ||
+				SelectedKey.Type == ERigElementType::Connector;
+		});
 }
 
 void SRigHierarchy::HandleFrameSelection()
@@ -3833,13 +4069,13 @@ void SRigHierarchy::HandleFrameSelection()
 
 void SRigHierarchy::HandleControlBoneOrSpaceTransform()
 {
-	UControlRigBlueprint* Blueprint = ControlRigEditor.Pin()->GetControlRigBlueprint();
+	FControlRigAssetInterfacePtr Blueprint = ControlRigEditor.Pin()->GetControlRigAssetInterface();
 	if (Blueprint == nullptr)
 	{
 		return;
 	}
 
-	UControlRig* DebuggedControlRig = Cast<UControlRig>(Blueprint->GetObjectBeingDebugged());
+	UControlRig* DebuggedControlRig = Cast<UControlRig>(Blueprint->GetRigVMAssetInterface()->GetObjectBeingDebugged());
 	if(DebuggedControlRig == nullptr)
 	{
 		return;
@@ -3862,7 +4098,7 @@ void SRigHierarchy::HandleControlBoneOrSpaceTransform()
 
 void SRigHierarchy::HandleUnparent()
 {
-	UControlRigBlueprint* Blueprint = ControlRigEditor.Pin()->GetControlRigBlueprint();
+	FControlRigAssetInterfacePtr Blueprint = ControlRigEditor.Pin()->GetControlRigAssetInterface();
 	if (Blueprint == nullptr)
 	{
 		return;
@@ -3887,7 +4123,7 @@ void SRigHierarchy::HandleUnparent()
 	for (const FRigElementKey& SelectedKey : SelectedKeys)
 	{
 		TGuardValue<bool> GuardRigHierarchyChanges(bIsChangingRigHierarchy, true);
-		TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->bSuspendAllNotifications, true);
+		TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->GetRigVMAssetInterface()->bSuspendAllNotifications, true);
 
 		URigHierarchy* Hierarchy = GetDefaultHierarchy();
 		check(Hierarchy);
@@ -4030,7 +4266,7 @@ FReply SRigHierarchy::ReparentOrMatchTransform(const TArray<FRigHierarchyKey>& D
 		}
 
 		// only suspend blueprint notifs if we are dragging non-components
-		bool bBlueprintSuspensionFlag = ControlRigBlueprint->bSuspendAllNotifications;
+		bool bBlueprintSuspensionFlag = ControlRigBlueprint->GetRigVMAssetInterface()->bSuspendAllNotifications;
 		for (const FRigHierarchyKey& DraggedKey : DraggedKeys)
 		{
 			if (!DraggedKey.IsComponent())
@@ -4040,7 +4276,7 @@ FReply SRigHierarchy::ReparentOrMatchTransform(const TArray<FRigHierarchyKey>& D
 		}
 
 		TGuardValue<bool> GuardRigHierarchyChanges(bIsChangingRigHierarchy, true);
-		TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->bSuspendAllNotifications, bBlueprintSuspensionFlag);
+		TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->GetRigVMAssetInterface()->bSuspendAllNotifications, bBlueprintSuspensionFlag);
 		FScopedTransaction Transaction(LOCTEXT("HierarchyDragAndDrop", "Drag & Drop"));
 		FRigHierarchyInteractionBracket InteractionBracket(Hierarchy);
 
@@ -4206,7 +4442,7 @@ FReply SRigHierarchy::ReparentOrMatchTransform(const TArray<FRigHierarchyKey>& D
 	if(bReparentItems)
 	{
 		TGuardValue<bool> GuardRigHierarchyChanges(bIsChangingRigHierarchy, true);
-		ControlRigBlueprint->BroadcastRefreshEditor();
+		ControlRigBlueprint->GetRigVMAssetInterface()->BroadcastRefreshEditor();
 		RefreshTreeView();
 	}
 
@@ -4226,7 +4462,7 @@ FReply SRigHierarchy::ResolveConnector(const FRigElementKey& DraggedKey, const F
 
 FReply SRigHierarchy::ResolveConnectorToArray(const FRigElementKey& DraggedKey, const TArray<FRigElementKey>& TargetKeys)
 {
-	if (UControlRigBlueprint* Blueprint = ControlRigEditor.Pin()->GetControlRigBlueprint())
+	if (FControlRigAssetInterfacePtr Blueprint = ControlRigEditor.Pin()->GetControlRigAssetInterface())
 	{
 		if (const URigHierarchy* DebuggedHierarchy = GetHierarchy())
 		{
@@ -4241,141 +4477,6 @@ FReply SRigHierarchy::ResolveConnectorToArray(const FRigElementKey& DraggedKey, 
 		}
 	}
 	return FReply::Unhandled();
-}
-
-void SRigHierarchy::HandleSetInitialTransformFromClosestBone()
-{
-	if (IsControlOrNullSelected(false))
-	{
-		if (UControlRigBlueprint* Blueprint = ControlRigEditor.Pin()->GetControlRigBlueprint())
-		{
-			if (URigHierarchy* DebuggedHierarchy = GetHierarchy())
-			{
-				URigHierarchy* Hierarchy = GetDefaultHierarchy();
-  				check(Hierarchy);
-
-				FScopedTransaction Transaction(LOCTEXT("HierarchySetInitialTransforms", "Set Initial Transforms"));
-
-				TArray<FRigElementKey> SelectedKeys = GetSelectedElementKeys();
-				TMap<FRigElementKey, FTransform> ClosestTransforms;
-				TMap<FRigElementKey, FTransform> ParentGlobalTransforms;
-
-				for (const FRigElementKey& SelectedKey : SelectedKeys)
-				{
-					if (SelectedKey.Type == ERigElementType::Control || SelectedKey.Type == ERigElementType::Null)
-					{
-						const FTransform GlobalTransform = DebuggedHierarchy->GetGlobalTransform(SelectedKey);
-						FTransform ClosestTransform;
-						FName ClosestRigElement;
-
-						if (!FindClosestBone(GlobalTransform.GetLocation(), ClosestRigElement, ClosestTransform))
-						{
-							continue;
-						}
-
-						ClosestTransforms.FindOrAdd(SelectedKey) = ClosestTransform;
-						ParentGlobalTransforms.FindOrAdd(SelectedKey) = DebuggedHierarchy->GetParentTransform(SelectedKey);
-					}
-				}
-
-				for (const FRigElementKey& SelectedKey : SelectedKeys)
-				{
-					if (!ClosestTransforms.Contains(SelectedKey))
-					{
-						continue;
-					}
-					FTransform GlobalTransform = ClosestTransforms[SelectedKey];
-					FTransform LocalTransform = GlobalTransform.GetRelativeTransform(ParentGlobalTransforms[SelectedKey]);
-
-					if (SelectedKey.Type == ERigElementType::Control)
-					{
-						if(FRigControlElement* ControlElement = Hierarchy->Find<FRigControlElement>(SelectedKey))
-						{
-							Hierarchy->SetControlOffsetTransform(ControlElement, LocalTransform, ERigTransformType::InitialLocal, true, true, false, true);
-							Hierarchy->SetControlOffsetTransform(ControlElement, LocalTransform, ERigTransformType::CurrentLocal, true, true, false, true);
-							Hierarchy->SetTransform(ControlElement, FTransform::Identity, ERigTransformType::InitialLocal, true, true, false, true);
-							Hierarchy->SetTransform(ControlElement, FTransform::Identity, ERigTransformType::CurrentLocal, true, true, false, true);
-						}
-						if(FRigControlElement* ControlElement = DebuggedHierarchy->Find<FRigControlElement>(SelectedKey))
-						{
-							DebuggedHierarchy->SetControlOffsetTransform(ControlElement, LocalTransform, ERigTransformType::InitialLocal, true, true);
-							DebuggedHierarchy->SetControlOffsetTransform(ControlElement, LocalTransform, ERigTransformType::CurrentLocal, true, true);
-							DebuggedHierarchy->SetTransform(ControlElement, FTransform::Identity, ERigTransformType::InitialLocal, true, true);
-							DebuggedHierarchy->SetTransform(ControlElement, FTransform::Identity, ERigTransformType::CurrentLocal, true, true);
-						}
-					}
-					else if (SelectedKey.Type == ERigElementType::Null ||
-                        SelectedKey.Type == ERigElementType::Bone)
-					{
-						FTransform InitialTransform = LocalTransform;
-
-						if(FRigTransformElement* TransformElement = Hierarchy->Find<FRigTransformElement>(SelectedKey))
-						{
-							Hierarchy->SetTransform(TransformElement, LocalTransform, ERigTransformType::InitialLocal, true, true, false, true);
-							Hierarchy->SetTransform(TransformElement, LocalTransform, ERigTransformType::CurrentLocal, true, true, false, true);
-						}
-						if(FRigTransformElement* TransformElement = DebuggedHierarchy->Find<FRigTransformElement>(SelectedKey))
-						{
-							DebuggedHierarchy->SetTransform(TransformElement, LocalTransform, ERigTransformType::InitialLocal, true, true);
-							DebuggedHierarchy->SetTransform(TransformElement, LocalTransform, ERigTransformType::CurrentLocal, true, true);
-						}
-					}
-				}
-			}
-		}
-	}
-}
-
-void SRigHierarchy::HandleSetShapeTransformFromCurrent()
-{
-	if (IsControlSelected(false))
-	{
-		if (UControlRigBlueprint* Blueprint = ControlRigEditor.Pin()->GetControlRigBlueprint())
-		{
-			if (URigHierarchy* DebuggedHierarchy = GetHierarchy())
-			{
-				FScopedTransaction Transaction(LOCTEXT("HierarchySetShapeTransforms", "Set Shape Transforms"));
-
-				FRigHierarchyInteractionBracket InteractionBracket(GetHierarchy());
-				FRigHierarchyInteractionBracket DebuggedInteractionBracket(DebuggedHierarchy);
-
-				TArray<TSharedPtr<FRigTreeElement>> SelectedItems = TreeView->GetSelectedItems();
-				for (const TSharedPtr<FRigTreeElement>& SelectedItem : SelectedItems)
-				{
-					if(!SelectedItem->Key.IsElement())
-					{
-						continue;
-					}
-					if(FRigControlElement* ControlElement = DebuggedHierarchy->Find<FRigControlElement>(SelectedItem->Key.GetElement()))
-					{
-						const FRigElementKey Key = ControlElement->GetKey();
-						
-						if (ControlElement->Settings.SupportsShape())
-						{
-							const FTransform OffsetGlobalTransform = DebuggedHierarchy->GetGlobalControlOffsetTransform(Key); 
-							const FTransform ShapeGlobalTransform = DebuggedHierarchy->GetGlobalControlShapeTransform(Key);
-							const FTransform ShapeLocalTransform = ShapeGlobalTransform.GetRelativeTransform(OffsetGlobalTransform);
-							
-							DebuggedHierarchy->SetControlShapeTransform(Key, ShapeLocalTransform, true, true);
-							DebuggedHierarchy->SetControlShapeTransform(Key, ShapeLocalTransform, false, true);
-							GetHierarchy()->SetControlShapeTransform(Key, ShapeLocalTransform, true, true);
-							GetHierarchy()->SetControlShapeTransform(Key, ShapeLocalTransform, false, true);
-
-							DebuggedHierarchy->SetLocalTransform(Key, FTransform::Identity, false, true, true);
-							DebuggedHierarchy->SetLocalTransform(Key, FTransform::Identity, true, true, true);
-							GetHierarchy()->SetLocalTransform(Key, FTransform::Identity, false, true, true, true);
-							GetHierarchy()->SetLocalTransform(Key, FTransform::Identity, true, true, true, true);
-						}
-
-						if (FControlRigEditorEditMode* EditMode = ControlRigEditor.Pin()->GetEditMode())
-						{
-							EditMode->RequestToRecreateControlShapeActors();
-						}
-					}
-				}
-			}
-		}
-	}
 }
 
 #undef LOCTEXT_NAMESPACE

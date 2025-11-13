@@ -4,6 +4,7 @@
 #include "Algo/Transform.h"
 #include "Containers/Array.h"
 #include "Containers/Map.h"
+#include "HAL/IConsoleManager.h"
 #include "IAudioParameterInterfaceRegistry.h"
 #include "Internationalization/Text.h"
 #include "MetasoundAccessPtr.h"
@@ -11,9 +12,11 @@
 #include "MetasoundOperatorData.h"
 #include "MetasoundNodeInterface.h"
 #include "MetasoundVertex.h"
+#include "Misc/EnumRange.h"
 #include "Misc/Guid.h"
 #include "StructUtils/InstancedStruct.h"
 #include "StructUtils/SharedStruct.h"
+#include "StructUtils/StructView.h"
 #include "Templates/Function.h"
 #include "Templates/Invoke.h"
 #include "Templates/TypeHash.h"
@@ -45,6 +48,8 @@ namespace Metasound
 
 	namespace Frontend
 	{
+		extern int32 MetaSoundAutoUpdateNativeClassesOfEqualVersionCVar;
+
 		constexpr FGuid DefaultPageID(0, 0, 0, 0);
 		constexpr TCHAR DefaultPageName[] = TEXT("Default");
 
@@ -136,7 +141,36 @@ enum class EMetasoundFrontendVertexAccessType
 				//< or ambiguous accessor level (it is resolved during document pre-processing).
 };
 
-UENUM()
+UENUM(meta = (Bitflags, UseEnumValuesAsMaskValuesInEditor = "true"))
+enum class EMetasoundFrontendClassAccessFlags : uint16
+{
+	None = 0 UMETA(Hidden),
+
+	// Class is marked as deprecated when referenced by
+	// MetaSounds in the editor.
+	Deprecated = 1 << 0,
+
+	// If set, MetaSound can be referenced by other MetaSounds in either
+	// editor or by builder Blueprint API.
+	Referenceable = 1 << 1,
+
+	Default = Referenceable UMETA(Hidden)
+};
+
+static_assert(static_cast<uint16>(EMetasoundFrontendClassAccessFlags::None) == static_cast<uint16>(Metasound::ENodeClassAccessFlags::None), "Enum values must match");
+static_assert(static_cast<uint16>(EMetasoundFrontendClassAccessFlags::Deprecated) == static_cast<uint16>(Metasound::ENodeClassAccessFlags::Deprecated), "Enum values must match");
+static_assert(static_cast<uint16>(EMetasoundFrontendClassAccessFlags::Referenceable) == static_cast<uint16>(Metasound::ENodeClassAccessFlags::Referenceable), "Enum values must match");
+static_assert(static_cast<uint16>(EMetasoundFrontendClassAccessFlags::Default) == static_cast<uint16>(Metasound::ENodeClassAccessFlags::Default), "Enum values must match");
+
+UE_API FString LexToString(const EMetasoundFrontendClassAccessFlags& InFlag);
+
+ENUM_CLASS_FLAGS(EMetasoundFrontendClassAccessFlags)
+
+ENUM_RANGE_BY_VALUES(EMetasoundFrontendClassAccessFlags,
+	EMetasoundFrontendClassAccessFlags::Deprecated,
+	EMetasoundFrontendClassAccessFlags::Referenceable)
+
+UENUM(MinimalAPI)
 enum class EMetasoundFrontendClassType : uint8
 {
 	// The MetaSound class is defined externally, in compiled code or in another document.
@@ -194,7 +228,7 @@ struct FMetasoundCommentNodeIntVector : public FIntVector2
 {
 	GENERATED_BODY()
 
-	UE_API FMetasoundCommentNodeIntVector() = default;
+	FMetasoundCommentNodeIntVector() = default;
 	UE_API FMetasoundCommentNodeIntVector(const FIntVector2& InValue);
 	UE_API FMetasoundCommentNodeIntVector(const FVector2f& InValue);
 	UE_API FMetasoundCommentNodeIntVector(const FVector2d& InValue);
@@ -331,7 +365,7 @@ struct FMetasoundFrontendVersionNumber
 
 	UE_API FString ToString() const;
 
-	friend FORCEINLINE uint32 GetTypeHash(const FMetasoundFrontendVersionNumber& InNumber)
+	friend inline uint32 GetTypeHash(const FMetasoundFrontendVersionNumber& InNumber)
 	{
 		return HashCombineFast(GetTypeHash(InNumber.Major), GetTypeHash(InNumber.Minor));
 	}
@@ -407,7 +441,7 @@ struct FMetasoundFrontendVersion
 		return InLHS == InRHS || InLHS < InRHS;
 	}
 
-	friend FORCEINLINE uint32 GetTypeHash(const FMetasoundFrontendVersion& InVersion)
+	friend inline uint32 GetTypeHash(const FMetasoundFrontendVersion& InVersion)
 	{
 		return HashCombineFast(GetTypeHash(InVersion.Name), GetTypeHash(InVersion.Number));
 	}
@@ -467,7 +501,7 @@ public:
 		return InLHS.NodeID != InRHS.NodeID || InLHS.VertexID != InRHS.VertexID;
 	}
 
-	friend FORCEINLINE uint32 GetTypeHash(const FMetasoundFrontendVertexHandle& InHandle)
+	friend inline uint32 GetTypeHash(const FMetasoundFrontendVertexHandle& InHandle)
 	{
 		return HashCombineFast(InHandle.NodeID.A, InHandle.VertexID.D);
 	}
@@ -656,8 +690,8 @@ struct FMetasoundFrontendNodeStyle
 
 	// Whether or not to display if
 	// the node's version has been updated
-	UPROPERTY()
-	bool bMessageNodeUpdated = false;
+	UPROPERTY(Transient)
+	mutable bool bMessageNodeUpdated = false;
 
 	UPROPERTY()
 	bool bIsPrivate = false;
@@ -715,7 +749,7 @@ struct FMetasoundFrontendEdge
 		return !(InLHS == InRHS);
 	}
 
-	friend FORCEINLINE uint32 GetTypeHash(const FMetasoundFrontendEdge& InEdge)
+	friend inline uint32 GetTypeHash(const FMetasoundFrontendEdge& InEdge)
 	{
 		const int32 FromHash = HashCombineFast(InEdge.FromNodeID.A, InEdge.FromVertexID.B);
 		const int32 ToHash = HashCombineFast(InEdge.ToNodeID.C, InEdge.ToVertexID.D);
@@ -1011,7 +1045,7 @@ public:
 	UE_API void IterateDefaults(TFunctionRef<void(const FGuid&, FMetasoundFrontendLiteral&)> IterFunc);
 	UE_API void IterateDefaults(TFunctionRef<void(const FGuid&, const FMetasoundFrontendLiteral&)> IterFunc) const;
 	UE_API bool RemoveDefault(const FGuid& InPageID);
-	UE_API void ResetDefaults();
+	UE_API void ResetDefaults(bool bInitializeDefaultPage = true);
 	UE_API void SetDefaults(TArray<FMetasoundFrontendClassInputDefault> InputDefaults);
 };
 
@@ -1077,7 +1111,10 @@ struct FMetasoundFrontendInterfaceStyle
 	UPROPERTY()
 	TMap<FName, FText> RequiredMembers;
 
+	UE_API void SortVertices(TArray<const FMetasoundFrontendVertex*>& OutVertices, TFunctionRef<FText(const FMetasoundFrontendVertex&)> InGetDisplayNamePredicate) const;
+
 	template <typename HandleType, typename NamePredicateType>
+	UE_DEPRECATED(5.7, "Use SortVertices and the builder API instead of this template (which is built primarily for use with the controller API, currently being deprecated)")
 	void SortDefaults(TArray<HandleType>& OutHandles, NamePredicateType InGetDisplayNamePredicate) const
 	{
 		TMap<FGuid, int32> NodeIDToSortIndex;
@@ -1285,7 +1322,7 @@ struct FMetasoundFrontendInterfaceVertexBinding
 		return FString::Format(TEXT("{0}->{1}"), { OutputName.ToString(), InputName.ToString() });
 	}
 
-	friend FORCEINLINE uint32 GetTypeHash(const FMetasoundFrontendInterfaceVertexBinding& InBinding)
+	friend inline uint32 GetTypeHash(const FMetasoundFrontendInterfaceVertexBinding& InBinding)
 	{
 		return HashCombineFast(GetTypeHash(InBinding.OutputName), GetTypeHash(InBinding.InputName));
 	}
@@ -1430,18 +1467,18 @@ struct FMetasoundFrontendClassName
 	// Parses string into class name.  For deserialization and debug use only.
 	static UE_API bool Parse(const FString& InClassName, FMetasoundFrontendClassName& OutClassName);
 
-	friend FORCEINLINE uint32 GetTypeHash(const FMetasoundFrontendClassName& ClassName)
+	friend inline uint32 GetTypeHash(const FMetasoundFrontendClassName& ClassName)
 	{
 		const int32 NameHash = HashCombineFast(GetTypeHash(ClassName.Namespace), GetTypeHash(ClassName.Name));
 		return HashCombineFast(NameHash, GetTypeHash(ClassName.Variant));
 	}
 
-	friend FORCEINLINE bool operator==(const FMetasoundFrontendClassName& InLHS, const FMetasoundFrontendClassName& InRHS)
+	friend inline bool operator==(const FMetasoundFrontendClassName& InLHS, const FMetasoundFrontendClassName& InRHS)
 	{
 		return (InLHS.Namespace == InRHS.Namespace) && (InLHS.Name == InRHS.Name) && (InLHS.Variant == InRHS.Variant);
 	}
 
-	friend FORCEINLINE bool operator<(const FMetasoundFrontendClassName& InLHS, const FMetasoundFrontendClassName& InRHS)
+	friend inline bool operator<(const FMetasoundFrontendClassName& InLHS, const FMetasoundFrontendClassName& InRHS)
 	{
 		if (InLHS.Namespace == InRHS.Namespace)
 		{
@@ -1513,11 +1550,13 @@ private:
 	UPROPERTY(Transient)
 	TArray<FText> CategoryHierarchyTransient;
 
+	// If true, this node is deprecated and should not be used in new MetaSounds.
+	UPROPERTY(meta = (Deprecated = 5.7, DeprecationMessage = "Use Access Flags instead"))
+	bool bIsDeprecated = false;
 #endif // WITH_EDITORONLY_DATA
 
-	// If true, this node is deprecated and should not be used in new MetaSounds.
-	UPROPERTY(EditAnywhere, Category = Metasound)
-	bool bIsDeprecated = false;
+	UPROPERTY(EditAnywhere, Category = Metasound, meta = (Bitmask, BitmaskEnum = "/Script/MetasoundFrontend.EMetasoundFrontendClassAccessFlags"))
+	uint16 AccessFlags = static_cast<uint8>(EMetasoundFrontendClassAccessFlags::Referenceable);
 
 #if WITH_EDITORONLY_DATA
 	// If true, auto-update will manage (add and remove)
@@ -1542,6 +1581,11 @@ private:
 
 public:
 #if WITH_EDITOR
+	static FName GetAccessFlagsPropertyName()
+	{
+		return GET_MEMBER_NAME_CHECKED(FMetasoundFrontendClassMetadata, AccessFlags);
+	}
+
 	static FName GetAuthorPropertyName()
 	{
 		return GET_MEMBER_NAME_CHECKED(FMetasoundFrontendClassMetadata, Author);
@@ -1562,9 +1606,12 @@ public:
 		return GET_MEMBER_NAME_CHECKED(FMetasoundFrontendClassMetadata, Description);
 	}
 
+	UE_DEPRECATED(5.7, "Deprecated in favor of access flags")
 	static FName GetIsDeprecatedPropertyName()
 	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return GET_MEMBER_NAME_CHECKED(FMetasoundFrontendClassMetadata, bIsDeprecated);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	static FName GetKeywordsPropertyName()
@@ -1590,15 +1637,13 @@ public:
 
 	UE_API void SetClassName(const FMetasoundFrontendClassName& InClassName);
 
-	EMetasoundFrontendClassType GetType() const
-	{
-		return Type;
-	}
-
-	const FMetasoundFrontendVersionNumber& GetVersion() const
-	{
-		return Version;
-	}
+	UE_API EMetasoundFrontendClassType GetType() const;
+	UE_API const FMetasoundFrontendVersionNumber& GetVersion() const;
+	UE_API void AddAccessFlags(EMetasoundFrontendClassAccessFlags InAccessFlags);
+	UE_API void ClearAccessFlags();
+	UE_API EMetasoundFrontendClassAccessFlags GetAccessFlags() const;
+	UE_API void RemoveAccessFlags(EMetasoundFrontendClassAccessFlags InAccessFlags);
+	UE_API void SetAccessFlags(EMetasoundFrontendClassAccessFlags InAccessFlags);
 
 #if WITH_EDITOR
 	const FText& GetDisplayName() const
@@ -1635,9 +1680,14 @@ public:
 	UE_API void SetCategoryHierarchy(const TArray<FText>& InCategoryHierarchy);
 	UE_API void SetDescription(const FText& InDescription);
 	UE_API void SetDisplayName(const FText& InDisplayName);
+
+	UE_DEPRECATED(5.7, "Use Add/Remove/Reset/Set/ClearAccessFlags instead")
 	UE_API void SetIsDeprecated(bool bInIsDeprecated);
+
 	UE_API void SetKeywords(const TArray<FText>& InKeywords);
 	UE_API void SetPromptIfMissing(const FText& InPromptIfMissing);
+
+
 
 	UE_API void SetSerializeText(bool bInSerializeText);
 #endif // WITH_EDITOR
@@ -1649,10 +1699,13 @@ public:
 		return ChangeID;
 	}
 
+#if WITH_EDITORONLY_DATA
+	UE_DEPRECATED(5.7, "Use GetAccessFlags instead")
 	bool GetIsDeprecated() const
 	{
 		return bIsDeprecated;
 	}
+#endif // WITH_EDITORONLY_DATA
 
 	void SetType(const EMetasoundFrontendClassType InType)
 	{
@@ -2076,25 +2129,84 @@ namespace Metasound::Frontend
 	using FForEachLiteralFunctionRef = TFunctionRef<void(const FName& InDataTypeName, const FMetasoundFrontendLiteral&)>;
 
 	/** Execute the provided function for each literal on a FMetasoundFrontendDocument.*/
-	METASOUNDFRONTEND_API void ForEachLiteral(const FMetasoundFrontendDocument& InDoc, FForEachLiteralFunctionRef OnLiteral);
-
-	/** Execute the provided function for each literal on a FMetasoundFrontendDocument filtered by the given PageID.*/
-	METASOUNDFRONTEND_API void ForEachLiteral(const FMetasoundFrontendDocument& InDoc, FForEachLiteralFunctionRef OnLiteral, const FGuid& InPageID);
+	UE_DEPRECATED(5.7, "Use version which requires a PageOrder")
+	UE_API void ForEachLiteral(const FMetasoundFrontendDocument& InDoc, FForEachLiteralFunctionRef OnLiteral);
 
 	/** Execute the provided function for each literal on a FMetasoundFrontendGraphClass.*/
-	METASOUNDFRONTEND_API void ForEachLiteral(const FMetasoundFrontendGraphClass& InGraphClass, FForEachLiteralFunctionRef OnLiteral);
-
-	/** Execute the provided function for each literal on a FMetasoundFrontendGraphClass filtered by the given PageID.*/
-	METASOUNDFRONTEND_API void ForEachLiteral(const FMetasoundFrontendGraphClass& InGraphClass, FForEachLiteralFunctionRef OnLiteral, const FGuid& InPageID);
+	UE_DEPRECATED(5.7, "Use version which requires a PageOrder")
+	UE_API void ForEachLiteral(const FMetasoundFrontendGraphClass& InGraphClass, FForEachLiteralFunctionRef OnLiteral);
 
 	/** Execute the provided function for each literal on a FMetasoundFrontendClass.*/
-	METASOUNDFRONTEND_API void ForEachLiteral(const FMetasoundFrontendClass& InClass, FForEachLiteralFunctionRef OnLiteral);
-
-	METASOUNDFRONTEND_API void ForEachLiteral(const FMetasoundFrontendClassInterface& InClassInterface, FForEachLiteralFunctionRef OnLiteral);
-
+	UE_DEPRECATED(5.7, "Use version which requires a PageOrder")
+	UE_API void ForEachLiteral(const FMetasoundFrontendClass& InClass, FForEachLiteralFunctionRef OnLiteral);
 
 	/** Execute the provided function for each literal on a FMetasoundFrontendNode.*/
-	METASOUNDFRONTEND_API void ForEachLiteral(const FMetasoundFrontendNode& InNode, FForEachLiteralFunctionRef OnLiteral);
+	UE_DEPRECATED(5.7, "Use version which requires a PageOrder")
+	UE_API void ForEachLiteral(const FMetasoundFrontendNode& InNode, FForEachLiteralFunctionRef OnLiteral);
+
+	UE_DEPRECATED(5.7, "Use version which requires a PageOrder")
+	UE_API void ForEachLiteral(const FMetasoundFrontendClassInterface& InClassInterface, FForEachLiteralFunctionRef OnLiteral);
+
+	/** Execute the provided function for each literal on a FMetasoundFrontendDocument.*/
+	UE_API void ForEachLiteral(const FMetasoundFrontendDocument& InDoc, FForEachLiteralFunctionRef OnLiteral, TArrayView<const FGuid> InPageOrder);
+	
+	/** Execute the provided function for each literal on a FMetasoundFrontendGraphClass.*/
+	UE_API void ForEachLiteral(const FMetasoundFrontendGraphClass& InGraphClass, FForEachLiteralFunctionRef OnLiteral, TArrayView<const FGuid> InPageOrder);
+	
+	/** Execute the provided function for each literal on a FMetasoundFrontendClass.*/
+	UE_API void ForEachLiteral(const FMetasoundFrontendClass& InClass, FForEachLiteralFunctionRef OnLiteral, TArrayView<const FGuid> InPageOrder);
+
+	/** Execute the provided function for each literal on a FMetasoundFrontendClassInterface.*/
+	UE_API void ForEachLiteral(const FMetasoundFrontendClassInterface& InClassInterface, FForEachLiteralFunctionRef OnLiteral, TArrayView<const FGuid> InPageOrder);
+
+	/** Execute the provided function for each literal on a FMetasoundFrontendNode.*/
+	UE_API void ForEachLiteral(const FMetasoundFrontendNode& InNode, FForEachLiteralFunctionRef OnLiteral, TArrayView<const FGuid> InPageOrder);
+
+#if WITH_EDITORONLY_DATA
+	// Provides list of interface members that have been added or removed
+	// when querying if a node's class has been updated. Editor only as 
+	// interface can only be updated from editor builds.
+	struct FClassInterfaceUpdates
+	{
+		FClassInterfaceUpdates() = default;
+		TArray<const FMetasoundFrontendClassInput*> AddedInputs;
+		TArray<const FMetasoundFrontendClassOutput*> AddedOutputs;
+		TArray<const FMetasoundFrontendClassInput*> RemovedInputs;
+		TArray<const FMetasoundFrontendClassOutput*> RemovedOutputs;
+		TInstancedStruct<FMetaSoundFrontendNodeConfiguration> AddedConfiguration;
+		TConstStructView<FMetaSoundFrontendNodeConfiguration> RemovedConfiguration;
+		TInstancedStruct<FMetasoundFrontendClassInterface> AddedClassInterfaceOverride;
+		TConstStructView<FMetasoundFrontendClassInterface> RemovedClassInterfaceOverride;
+
+		bool ContainsRemovedMembers() const
+		{
+			return !RemovedInputs.IsEmpty() || !RemovedOutputs.IsEmpty();
+		}
+
+		bool ContainsAddedMembers() const
+		{
+			return !AddedInputs.IsEmpty() || !AddedOutputs.IsEmpty();
+		}
+
+		bool ContainsUpdatedNodeConfig() const
+		{
+			return AddedConfiguration.IsValid() || RemovedConfiguration.IsValid();
+		}
+
+		bool ContainsUpdatedNodeClassInterfaceOverride() const
+		{
+			return AddedClassInterfaceOverride.IsValid() || RemovedClassInterfaceOverride.IsValid();
+		}
+
+		bool ContainsChanges() const
+		{
+			return ContainsRemovedMembers() || ContainsAddedMembers() || ContainsUpdatedNodeConfig() || ContainsUpdatedNodeClassInterfaceOverride();
+		}
+
+		// Cached copy of registry class potentially referenced by added members
+		FMetasoundFrontendClass RegistryClass;
+	};
+#endif // WITH_EDITORONLY_DATA
 } // namespace Metasound::Frontend
 
 #undef UE_API

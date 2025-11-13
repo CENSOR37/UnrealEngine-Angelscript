@@ -10,17 +10,27 @@
 #include "Templates/AlignmentTemplates.h"
 #include "Templates/UnrealTemplate.h"
 #include "ProfilingDebugging/CsvProfiler.h"
+#include "Logging/LogMacros.h"
+
+#if UE_MBC_LOG_LARGE_ALLOCATION || UE_MBC_LIGHTWEIGHT_BIN_CALLSTACK_TRACKER
+	#include "HAL/PlatformStackWalk.h"
+	#include "Misc/CoreDelegates.h"
+#endif
 
 PRAGMA_DISABLE_UNSAFE_TYPECAST_WARNINGS
 
 CSV_DEFINE_CATEGORY(MallocBinned, false);
+
+static_assert(DEFAULT_ALIGNMENT <= UE_MBC_MIN_SMALL_POOL_ALIGNMENT, "DEFAULT_ALIGNMENT is assumed to be zero");
+static_assert(sizeof(FMallocBinnedCommonBase::FBundleNode) <= UE_MBC_MIN_BIN_SIZE, "FBundleNode must fit into the smallest bin size");
 
 // Bin sizes are based around getting the maximum amount of allocations per block, with as little alignment waste as possible.
 // Bin sizes should be close to even divisors of the system page size, and well distributed.
 // They must be 16-byte aligned as well.
 static constexpr uint32 BinnedCommonSmallBinSizes4k[] =
 {
-	16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, // +16
+	8, 16, // +8
+	32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, // +16
 	224, 256, 288, 320, // +32
 	368,  // /11 ish
 	400,  // /10 ish
@@ -95,7 +105,7 @@ FSizeTableEntry::FSizeTableEntry(uint32 InBinSize, uint64 PlatformPageSize, uint
 	: BinSize(InBinSize)
 {
 	check((PlatformPageSize & (BasePageSize - 1)) == 0 && PlatformPageSize >= BasePageSize);
-	checkf(InBinSize % UE_MBC_MIN_SMALL_POOL_ALIGNMENT == 0, TEXT("Small bin size must be a multiple of UE_MBC_MINIMUM_ALIGNMENT"));
+	checkf(InBinSize % UE_MBC_MIN_BIN_SIZE == 0, TEXT("Small bin size must be a multiple of UE_MBC_MIN_BIN_SIZE"));
 
 	const uint64 NumBasePagesPerPlatformPage = PlatformPageSize / BasePageSize;
 
@@ -131,6 +141,8 @@ static inline void FillTable(FSizeTableEntry* SizeTable, int32& Index, const uin
 
 uint8 FSizeTableEntry::FillSizeTable(uint64 PlatformPageSize, FSizeTableEntry* SizeTable, uint32 BasePageSize, uint32 MaxSize, uint32 SizeIncrement)
 {
+	check(BasePageSize <= UE_MBC_MAX_SUPPORTED_PLATFORM_PAGE_SIZE);
+
 	int32 Index = 0;
 	FillTable(SizeTable, Index, BinnedCommonSmallBinSizes4k,  UE_ARRAY_COUNT(BinnedCommonSmallBinSizes4k),  1, PlatformPageSize, BasePageSize);
 	FillTable(SizeTable, Index, BinnedCommonSmallBinSizes8k,  UE_ARRAY_COUNT(BinnedCommonSmallBinSizes8k),  2, PlatformPageSize, BasePageSize);
@@ -617,5 +629,211 @@ void FMallocBinnedCommonBase::GetAllocatorStatsInternal(FGenericMemoryStats& Out
 	FMalloc::GetAllocatorStats(OutStats);
 }
 #endif	//~UE_MBC_ALLOCATOR_STATS
+
+void FMallocBinnedCommonBase::UnrecognizedPointerFatalError(void* Ptr)
+{
+	UE_LOG(LogMemory, Fatal, TEXT("FMallocBinnedCommon attempted to GetAllocationSizeExternal on an unrecognized pointer %p"), Ptr);
+	FPlatformProcess::SleepInfinite(); // Unreachable
+}
+
+#if UE_MBC_LOG_LARGE_ALLOCATION
+
+static int32 GLogLargeAllocationSizeInMB = 0;
+static FAutoConsoleVariableRef CVarLogLargeAllocationSizeInMB(
+	TEXT("MallocBinned.LogLargeAllocationInMB"),
+	GLogLargeAllocationSizeInMB,
+	TEXT("Log large memory allocations and their callstacks if the allocation size exceeds the specified MB threshold (default is 0, meaning no allocations are logged)."));
+
+void FMallocBinnedCommonBase::LogLargeAllocation(SIZE_T Size) const
+{
+	if (GLogLargeAllocationSizeInMB <= 0)
+	{
+		return;
+	}
+
+	const int32 AllocationSizeInMB = int32((Size / 1024) / 1024);
+
+	if (AllocationSizeInMB < GLogLargeAllocationSizeInMB)
+	{
+		return;
+	}
+
+	static bool bInFunction = false;
+	if (bInFunction)
+	{
+		return;
+	}
+
+	TGuardValue<bool> GuardInFunction(bInFunction, true);
+
+	// Grab callstack
+	static constexpr int32 MaxCallStackDepth = 16;
+	static constexpr int32 CallStackEntriesToSkipCount = 2;
+
+	uint64 FullCallStack[MaxCallStackDepth + CallStackEntriesToSkipCount] = { 0 };
+	FPlatformStackWalk::CaptureStackBackTrace(&FullCallStack[0], MaxCallStackDepth + CallStackEntriesToSkipCount);
+
+	// Skip first n entries as they are inside the allocator.
+	uint64* CallStack = &FullCallStack[CallStackEntriesToSkipCount];
+
+	UE_LOG(LogMemory, Log, TEXT("Allocating %d MB - 0x%08llx 0x%08llx 0x%08llx 0x%08llx 0x%08llx 0x%08llx 0x%08llx 0x%08llx 0x%08llx 0x%08llx 0x%08llx 0x%08llx 0x%08llx 0x%08llx 0x%08llx 0x%08llx"),
+		   AllocationSizeInMB,
+		   CallStack[0],
+		   CallStack[1],
+		   CallStack[2],
+		   CallStack[3],
+		   CallStack[4],
+		   CallStack[5],
+		   CallStack[6],
+		   CallStack[7],
+		   CallStack[8],
+		   CallStack[9],
+		   CallStack[10],
+		   CallStack[11],
+		   CallStack[12],
+		   CallStack[13],
+		   CallStack[14],
+		   CallStack[15]);
+}
+#endif
+
+#if UE_MBC_LIGHTWEIGHT_BIN_CALLSTACK_TRACKER
+static int32 GMBCBinSizeToTrack = 0;
+static FAutoConsoleVariableRef CVarGMBCBinSizeToTrack(
+	TEXT("MallocBinned.LightWeightBinTracker.BinSize"),
+	GMBCBinSizeToTrack,
+	TEXT("BinSize to track (default is 0, meaning no allocations are tracked)."));
+
+static int32 GMBCTotalBinSizeInMBThresholdToTrack = 0;
+static FAutoConsoleVariableRef CVarGMBCTotalBinSizeInMBThresholdToTrack(
+	TEXT("MallocBinned.LightWeightBinTracker.TotalBinSizeInMBThreshold"),
+	GMBCTotalBinSizeInMBThresholdToTrack,
+	TEXT("Track allocation callstack for bin (specified with MallocBinned.LightWeightTracker.BinSize) when its usage size is over a certain threshold in MB (default is 0, meaning no allocations are tracked)."));
+
+struct FBinCallStackTracker
+{
+	void Track(uint32 BinSize, uint32 TotalAllocatedMem);
+	void ForceCrash();
+
+	static constexpr const uint32 NumFramePointers = 16;
+	static constexpr const uint32 NumCallStacks = 512;
+
+	uint64 AllocationCallStacks[NumCallStacks][NumFramePointers];
+	int32 AllocationCallStacksFrame[NumCallStacks] = { -1 };
+
+	uint32 CallStackIndex = 0;
+	std::atomic<int32> CallStackFrame = 0;
+
+	FCriticalSection Mutex;
+} GMBCBinCallStackTracker;
+
+void FMallocBinnedCommonBase::TrackBinAllocation(uint32 BinSize, uint32 TotalAllocatedMem)
+{
+	GMBCBinCallStackTracker.Track(BinSize, TotalAllocatedMem);
+}
+
+void FBinCallStackTracker::Track(uint32 BinSize, uint32 TotalAllocatedMem)
+{
+	if (GMBCBinSizeToTrack <= 0 || GMBCTotalBinSizeInMBThresholdToTrack <= 0)
+	{
+		return;
+	}
+	
+	int32 TotalAllocatedMemInMb = (TotalAllocatedMem / 1024) / 1024;
+	if (GMBCBinSizeToTrack != BinSize || TotalAllocatedMemInMb < GMBCTotalBinSizeInMBThresholdToTrack)
+	{
+		return;
+	}
+
+	static bool bInFunction = false;
+	if (bInFunction)
+	{
+		return;
+	}
+
+	TGuardValue<bool> GuardInFunction(bInFunction, true);
+	FScopeLock Lock(&Mutex);
+
+	// Grab callstack
+	static constexpr int32 CallStackEntriesToSkipCount = 2;
+	static constexpr int32 MaxCallStackDepth = NumFramePointers + CallStackEntriesToSkipCount;
+
+	uint64 FullCallStack[MaxCallStackDepth] = { 0 };
+	FPlatformStackWalk::CaptureStackBackTrace(&FullCallStack[0], MaxCallStackDepth);
+
+	uint64* CallStackSrc = &FullCallStack[CallStackEntriesToSkipCount];
+	uint64* CallStackDst = &AllocationCallStacks[CallStackIndex][0];
+	FMemory::Memcpy(CallStackDst, CallStackSrc, NumFramePointers * sizeof(uint64));
+
+	AllocationCallStacksFrame[CallStackIndex] = CallStackFrame.load(std::memory_order_relaxed);
+
+	CallStackIndex++;
+	CallStackIndex = CallStackIndex % NumCallStacks;
+}
+
+// Intentionally disabling optimization and pgo profile to ensure breadcrumbing data are copied in the stack
+UE_DISABLE_OPTIMIZATION_SHIP
+UE_NO_PROFILE_ATTRIBUTE
+void FBinCallStackTracker::ForceCrash()
+{
+	// No need to force crash if tracker is disabled.
+	if (GMBCBinSizeToTrack <= 0 || GMBCTotalBinSizeInMBThresholdToTrack <= 0)
+	{
+		return;
+	}
+	
+	FScopeLock Lock(&Mutex);
+
+	// Allocate on stack and copy latest 32 callstack data so we could get them from a minidump
+	static constexpr int NumLocalCallStacks = 32;
+	static_assert(NumLocalCallStacks <= NumCallStacks);
+
+	uint64 StackAllocationCallStacks[NumLocalCallStacks][NumFramePointers];
+	int32 StackAllocationCallStacksFrame[NumLocalCallStacks];
+
+	for (int32 Index = 0; Index < NumLocalCallStacks; Index++)
+	{
+		CallStackIndex--;
+		CallStackIndex = CallStackIndex % NumCallStacks;
+
+		uint64* CallStackSrc = &AllocationCallStacks[CallStackIndex][0];
+		for (int32 FramePointerIndex = 0; FramePointerIndex < NumFramePointers; FramePointerIndex++)
+		{
+			StackAllocationCallStacks[Index][FramePointerIndex] = CallStackSrc[FramePointerIndex];
+		}
+		
+		StackAllocationCallStacksFrame[Index] = AllocationCallStacksFrame[CallStackIndex];
+	}
+
+	UE_LOG(LogMemory, Fatal, TEXT("OOM Force crash requested by MallocBinned Light Weight CallStack tracker, Frame %d"), CallStackFrame.load(std::memory_order_relaxed));
+}
+// Enable back optimization
+UE_ENABLE_OPTIMIZATION_SHIP
+#endif
+
+void FMallocBinnedCommonBase::OnMallocInitialized()
+{
+#if UE_MBC_LIGHTWEIGHT_BIN_CALLSTACK_TRACKER
+	// When OnMallocInitialized is called, global static OnBeginFrame is not yet allocated on some platforms. 
+	// As a workaround OnBeginFrame delegate is added via TSConfigReadyForUse which is called after global static initialization
+	FCoreDelegates::TSConfigReadyForUse().AddLambda([this]()
+		{
+			UE_CALL_ONCE([&]()
+			{
+				FCoreDelegates::OnBeginFrame.AddLambda([this]()
+					{
+						GMBCBinCallStackTracker.CallStackFrame++;
+						GMBCBinCallStackTracker.CallStackFrame &= 0xFFFF; // Wrap it around 65536 to get it more human readable
+					});
+			});
+		});
+
+
+	FCoreDelegates::GetOutOfMemoryDelegate().AddLambda([this]()
+		{
+			GMBCBinCallStackTracker.ForceCrash();
+		});
+#endif
+}
 
 PRAGMA_RESTORE_UNSAFE_TYPECAST_WARNINGS

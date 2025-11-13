@@ -9,11 +9,24 @@ public class CommonLaunchExtensions : ModuleRules
 		PrivateDependencyModuleNames.AddRange(
 		[
 			"Core",
+			"CoreUObject",
+			"Json",
 			"Slate",
 			"SlateCore",
 			"Sockets",
 			"TraceLog",
 			"ProjectLauncher",
+			"DeveloperSettings"
 		]);
+
+
+		if (Target.bBuildEditor)
+		{
+			PrivateDependencyModuleNames.AddRange(
+			[
+				"UnrealEd",
+				"Engine"
+			]);
+		}
 	}
 }

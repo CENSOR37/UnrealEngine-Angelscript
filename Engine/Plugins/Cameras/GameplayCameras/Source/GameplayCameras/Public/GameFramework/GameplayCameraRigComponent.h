@@ -36,17 +36,22 @@ public:
 public:
 
 	/** The camera rig asset to run. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category=Camera, meta=(SequencerHideProperty=true))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category=Camera, meta=(InterpNotify="NotifyChangeCameraRigReference", SequencerHideProperty=true))
 	FCameraRigAssetReference CameraRigReference;
 
 protected:
 
+	UFUNCTION()
+	void NotifyChangeCameraRigReference();
+
 	// UGameplayCameraComponentBase interface.
 	virtual UCameraAsset* GetCameraAsset() override;
-	virtual bool OnValidateCameraEvaluationContextActivation() override;
 	virtual void OnUpdateCameraEvaluationContext(bool bForceApplyParameterOverrides) override;
 
 private:
+
+	void BuildGeneratedCamera();
+	void OnCameraRigAssetBuiltImpl();
 
 #if WITH_EDITOR
 	void OnCameraRigAssetBuilt(const UCameraRigAsset* InCameraRigAsset);
@@ -54,11 +59,14 @@ private:
 
 private:
 
-	UPROPERTY()
+	/** Generated camera asset to run our camera rig. */
+	UPROPERTY(Transient)
 	TObjectPtr<UCameraAsset> GeneratedCameraAsset;
 
-#if WITH_EDITOR
+	/** Cached parameter overrides, for detecting when some of them change. */
+	UPROPERTY(Transient)
+	FInstancedPropertyBag CachedParameterOverrides;
+
 	bool bIsBuildingGeneratedCameraAsset = false;
-#endif
 };
 

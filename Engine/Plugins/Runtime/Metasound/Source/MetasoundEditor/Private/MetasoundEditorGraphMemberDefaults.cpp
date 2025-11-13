@@ -288,7 +288,7 @@ namespace Metasound::Editor
 								{
 									bModified = true;
 
-									LiteralType NewValue;
+									LiteralType NewValue {};
 									if (!TestLiteral.TryGet(NewValue))
 									{
 										UE_LOG(LogMetasoundEditor, Verbose, TEXT("Synchronizing Page Default: Setting member '%s' (type '%s') to literal value '%s'. Type has changed or literal could not be set and will be set to type's default constructed value."),
@@ -603,11 +603,6 @@ void UMetasoundEditorGraphMemberDefaultFloat::ClampDefaults()
 	}
 }
 
-float UMetasoundEditorGraphMemberDefaultFloat::GetDefault()
-{
-	return GetDefaultAs<float>();
-}
-
 EMetasoundFrontendLiteralType UMetasoundEditorGraphMemberDefaultFloat::GetLiteralType() const
 {
 	return EMetasoundFrontendLiteralType::Float;
@@ -619,11 +614,55 @@ void UMetasoundEditorGraphMemberDefaultFloat::InitDefault(const FGuid& InPageID)
 	MemberDefaultsPrivate::InitDefault<float>(*this, InPageID);
 }
 
+void UMetasoundEditorGraphMemberDefaultFloat::PostLoad()
+{
+	using namespace Metasound::Editor;
+	using namespace Metasound::Frontend;
+
+	Super::PostLoad();
+
+	FMetasoundAssetBase& MetaSound = FGraphBuilder::GetOutermostMetaSoundChecked(*this);
+	const FMetasoundFrontendDocument& Document = MetaSound.GetConstDocumentChecked();
+	const bool bIsPreset = Document.RootGraph.PresetOptions.bIsPreset;
+
+	// Set default input widget type from settings. Widgets do not apply to presets
+	if (bIsPreset)
+	{
+		if (WidgetType != EMetasoundMemberDefaultWidget::None)
+		{
+			WidgetType = EMetasoundMemberDefaultWidget::None;
+		}
+	}
+}
+
 void UMetasoundEditorGraphMemberDefaultFloat::Initialize()
 {
-	if (const UMetasoundEditorSettings* EditorSettings = ::GetDefault<UMetasoundEditorSettings>())
+	using namespace Metasound::Editor;
+	using namespace Metasound::Frontend;
+
+	FMetasoundAssetBase& MetaSound = FGraphBuilder::GetOutermostMetaSoundChecked(*this);
+	const FMetaSoundFrontendDocumentBuilder& Builder = IDocumentBuilderRegistry::GetChecked().FindOrBeginBuilding(MetaSound.GetOwningAsset());
+	const bool bIsPreset = Builder.IsPreset();
+
+	// Set default input widget type from settings. Widgets do not apply to presets
+	if (!bIsPreset)
 	{
-		WidgetType = EditorSettings->DefaultInputWidgetType;
+		if (const UMetasoundEditorSettings* EditorSettings = ::GetDefault<UMetasoundEditorSettings>())
+		{
+			WidgetType = EditorSettings->DefaultInputWidgetType;
+		}
+	}
+	// Fixup for preset input widget clamp default value.
+	// When rebuilding a preset, clamp default was defaulted to false on the parent graph 
+	// even if a range was applied because a widget was in use.
+	// In that case, we want to make clamp default true and clear out the widget setting.
+	else
+	{
+		if (WidgetType != EMetasoundMemberDefaultWidget::None)
+		{
+			ClampDefault = true;
+			WidgetType = EMetasoundMemberDefaultWidget::None;
+		}
 	}
 }
 

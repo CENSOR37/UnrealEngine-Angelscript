@@ -21,6 +21,9 @@ namespace uba
 		bool useOverlappedSend = true;
 		u32 iocpWorkerCount = 0; // Iocp is turned off by default
 
+		u32 recvBufferSize = 0; // 0 means default
+		u32 sendBufferSize = 0; // 0 means default
+
 		void Apply(const Config& config, const tchar* tableName = TC("NetworkBackendTcp"));
 	};
 
@@ -38,6 +41,7 @@ namespace uba
 		virtual void SetRecvTimeout(void* connection, u32 timeoutMs, void* context, RecvTimeoutCallback* callback) override;
 		virtual void SetDisconnectCallback(void* connection, void* context, DisconnectCallback* callback) override;
 		virtual void SetAllowLessThanBodySize(void* connection, bool allow) override;
+		virtual void SetPriority(void* connection) override;
 
 		virtual bool StartListen(Logger& logger, u16 port, const tchar* ip, const ListenConnectedFunc& connectedFunc) override;
 		virtual void StopListen() override;
@@ -45,8 +49,13 @@ namespace uba
 		virtual bool Connect(Logger& logger, const sockaddr& remoteSocketAddr, const ConnectedFunc& connectedFunc, bool* timedOut = nullptr, const tchar* nameHint = nullptr) override;
 		virtual void DeleteConnection(void* connection) override;
 
+		virtual void SetSendBufferSize(void* connection, u32 bytes) override;
+		virtual void SetRecvBufferSize(void* connection, u32 bytes) override;
+
 		virtual void GetTotalSendAndRecv(u64& outSend, u64& outRecv) override;
 		virtual void Validate(Logger& logger, const Vector<void*>& connections, bool full) override;
+
+		static bool CheckEnvironment(Logger& logger, bool printTips);
 
 	private:
 		bool EnsureInitialized(Logger& logger);
@@ -78,10 +87,15 @@ namespace uba
 		bool m_disableNagle;
 
 		#if PLATFORM_WINDOWS
-		bool m_wsaInitDone = false;
+		Futex m_initLock;
+		bool m_initDone = false;
+		bool m_initSuccess = false;
 		bool m_useOverlappedSend;
 		u16 m_iocpWorkerCount;
 		#endif
+
+		u32 m_recvBufferSize;
+		u32 m_sendBufferSize;
 
 		List<Thread> m_iocpThreads;
 		void* m_iocpHandle = nullptr;

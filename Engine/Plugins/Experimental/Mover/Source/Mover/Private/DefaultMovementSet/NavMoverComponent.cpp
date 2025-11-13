@@ -9,6 +9,8 @@
 #include "DefaultMovementSet/Settings/CommonLegacyMovementSettings.h"
 #include "MoveLibrary/MovementUtils.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NavMoverComponent)
+
 UNavMoverComponent::UNavMoverComponent()
 {
 	bWantsInitializeComponent = true;
@@ -231,17 +233,17 @@ bool UNavMoverComponent::CanStopPathFollowing() const
 
 void UNavMoverComponent::SetPathFollowingAgent(IPathFollowingAgentInterface* InPathFollowingAgent)
 {
-	PathFollowingComp = Cast<UObject>(InPathFollowingAgent);
+	PathFollowingComp = InPathFollowingAgent;
 }
 
 IPathFollowingAgentInterface* UNavMoverComponent::GetPathFollowingAgent()
 {
-	return Cast<IPathFollowingAgentInterface>(PathFollowingComp);
+	return PathFollowingComp.Get();
 }
 
 const IPathFollowingAgentInterface* UNavMoverComponent::GetPathFollowingAgent() const
 {
-	return Cast<const IPathFollowingAgentInterface>(PathFollowingComp);
+	return PathFollowingComp.Get();
 }
 
 const FNavAgentProperties& UNavMoverComponent::GetNavAgentPropertiesRef() const

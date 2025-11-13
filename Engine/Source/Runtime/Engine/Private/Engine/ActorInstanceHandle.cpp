@@ -181,6 +181,24 @@ bool FActorInstanceHandle::IsValid() const
 	return (ManagerInterface.IsValid() && InstanceIndex != INDEX_NONE) || IsActorValid();
 }
 
+bool FActorInstanceHandle::IsUnresolvedDehydratedActor() const
+{
+	if (ResolutionStatus == EResolutionStatus::NeedsResolving)
+	{
+		if (const UPrimitiveComponent* Component = CastChecked<UPrimitiveComponent>(ReferenceObject.Get(), ECastCheckedType::NullAllowed))
+		{
+			if (AActor* OwnerActor = Component->GetOwner())
+			{
+				if (OwnerActor->GetClass()->ImplementsInterface(UActorInstanceManagerInterface::StaticClass()))
+				{
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
 bool FActorInstanceHandle::DoesRepresentClass(const UClass* OtherClass) const
 {
 	if (const UClass* RepresentedClass = GetRepresentedClass())
@@ -381,14 +399,27 @@ bool FActorInstanceHandle::operator==(const FActorInstanceHandle& Other) const
 		return false;
 	}
 
-	// Try to compare the cached actors if available
-	const AActor* MyActor = GetCachedActor();
-	const AActor* OtherActor = Other.GetCachedActor();
+	// If both handles point to the same Manager/InstanceIndex pair, we can assume they'll point
+	// to the same ReferenceObject.
+	if ((InstanceIndex != INDEX_NONE && Other.InstanceIndex != INDEX_NONE) && (ManagerInterface == Other.ManagerInterface && InstanceIndex == Other.InstanceIndex))
+	{
+		return true;
+	}
 
 	// If both Actors are set, we can compare the pointers.
 	// But if one Actor is missing, there's a possibility that the Actor was spawned after the handle was initially setup.
 	// In that case we defer to operator==(AActor*) which will try to update the cached actor by calling FindActor on the manager interface.
 	// If one of the actor is set and FindActor returns null, we know both handles can't point to the same Actor.
+	const AActor* MyActor = GetCachedActor();
+	const AActor* OtherActor = Other.GetCachedActor();
+	if (MyActor == ManagerInterface.GetObject() && OtherActor == Other.ManagerInterface.GetObject())
+	{
+		// Both actors point to their own managers, so we can compare their Manager/InstanceIndex instead,
+		// since two handles may live inside the same manager. In this case, we'll just return false, since
+		// we already verified above that their Manager/InstanceIndex are different.
+		return false;
+	}
+	
 	if (MyActor)
 	{
 		if (OtherActor)
@@ -405,9 +436,7 @@ bool FActorInstanceHandle::operator==(const FActorInstanceHandle& Other) const
 		return operator==(OtherActor);
 	}
 
-	// The actors are null, try to compare managers and indices first if we have them.
-	// If the ManagerInterface and InstanceIndex of both handles are invalid, we consider them null and equal to each other.
-	return ManagerInterface == Other.ManagerInterface && InstanceIndex == Other.InstanceIndex;
+	return false;
 }
 
 bool FActorInstanceHandle::operator!=(const FActorInstanceHandle& Other) const

@@ -6,14 +6,14 @@
 #pragma once
 
 // Include UnrealString.h.inl's includes before defining the macros, in case the macros 'poison' other headers or there are re-entrant includes.
-#include "Containers/UnrealStringIncludes.h.inl"
+#include "Containers/UnrealStringIncludes.h.inl" // IWYU pragma: export
 
 #define UE_STRING_CLASS                        FString
 #define UE_STRING_CHARTYPE                     TCHAR
 #define UE_STRING_CHARTYPE_IS_TCHAR            1
 #define UE_STRING_PRINTF_FMT_CHARTYPE          TCHAR
 #define UE_STRING_DEPRECATED(Version, Message)
-	#include "Containers/UnrealString.h.inl"
+	#include "Containers/UnrealString.h.inl" // IWYU pragma: export
 #undef UE_STRING_DEPRECATED
 #undef UE_STRING_PRINTF_FMT_CHARTYPE
 #undef UE_STRING_CHARTYPE_IS_TCHAR
@@ -213,54 +213,6 @@ struct TTypeToString
 	}
 };
 
-/** Parse a string into this type, returning whether it was successful */
-/** Specialization for arithmetic types */
-template <
-	typename T,
-	typename CharType
-	UE_REQUIRES(std::is_arithmetic_v<T>)
->
-bool LexTryParseString(T& OutValue, const CharType* Buffer)
-{
-	if (Buffer[0] == '\0')
-	{
-		OutValue = 0;
-		return false;
-	}
-
-	LexFromString(OutValue, Buffer);
-	if (OutValue == 0 && FMath::IsFinite((float)OutValue)) //@TODO:FLOATPRECISION: ? huh ?
-	{
-		bool bSawZero = false;
-		CharType C = *Buffer;
-		while (C != CHARTEXT(CharType, '\0') && (C == CHARTEXT(CharType, '+') || C == CHARTEXT(CharType, '-') || TChar<CharType>::IsWhitespace(C)))
-		{
-			C = *(++Buffer);
-		}
-
-		while (C != CHARTEXT(CharType, '\0') && !TChar<CharType>::IsWhitespace(C) && (std::is_floating_point_v<T> || C != CHARTEXT(CharType, '.')))
-		{
-			bSawZero = bSawZero || (C == CHARTEXT(CharType, '0'));
-			if (!bSawZero && C != CHARTEXT(CharType, '.'))
-			{
-				return false;
-			}
-
-			C = *(++Buffer);
-		}
-		return bSawZero;
-	}
-
-	return true;
-}
-
-/** Try and parse a bool - always returns true */
-template <typename CharType>
-inline bool LexTryParseString(bool& OutValue, const CharType* Buffer)
-{
-	LexFromString(OutValue, Buffer);
-	return true;
-}
 
 template<typename T>
 struct TTypeFromString
@@ -278,140 +230,6 @@ namespace StringConv
 	CORE_API void InlineCombineSurrogates(FString& Str);
 }
 
-/*----------------------------------------------------------------------------
-	Special archivers.
-----------------------------------------------------------------------------*/
-
-//
-// String output device.
-//
-class FStringOutputDevice : public FString, public FOutputDevice
-{
-public:
-	FStringOutputDevice( const TCHAR* OutputDeviceName=TEXT("") ):
-		FString( OutputDeviceName )
-	{
-		bAutoEmitLineTerminator = false;
-	}
-	virtual void Serialize( const TCHAR* InData, ELogVerbosity::Type Verbosity, const class FName& Category ) override
-	{
-		FString::operator+=((TCHAR*)InData);
-		if(bAutoEmitLineTerminator)
-		{
-			*this += LINE_TERMINATOR;
-		}
-	}
-
-	FStringOutputDevice(FStringOutputDevice&&) = default;
-	FStringOutputDevice(const FStringOutputDevice&) = default;
-	FStringOutputDevice& operator=(FStringOutputDevice&&) = default;
-	FStringOutputDevice& operator=(const FStringOutputDevice&) = default;
-
-	// Make += operator virtual.
-	virtual FString& operator+=(const FString& Other)
-	{
-		return FString::operator+=(Other);
-	}
-};
-
-template <>
-struct TIsContiguousContainer<FStringOutputDevice>
-{
-	enum { Value = true };
-};
-
-//
-// String output device.
-//
-class FStringOutputDeviceCountLines : public FStringOutputDevice
-{
-	typedef FStringOutputDevice Super;
-
-	int32 LineCount;
-public:
-	FStringOutputDeviceCountLines( const TCHAR* OutputDeviceName=TEXT("") )
-	:	Super( OutputDeviceName )
-	,	LineCount(0)
-	{}
-
-	virtual void Serialize(const TCHAR* InData, ELogVerbosity::Type Verbosity, const class FName& Category) override
-	{
-		Super::Serialize(InData, Verbosity, Category);
-		int32 TermLength = FCString::Strlen(LINE_TERMINATOR);
-		for (;;)
-		{
-			InData = FCString::Strstr(InData, LINE_TERMINATOR);
-			if (!InData)
-			{
-				break;
-			}
-			LineCount++;
-			InData += TermLength;
-		}
-
-		if (bAutoEmitLineTerminator)
-		{
-			LineCount++;
-		}
-	}
-
-	/**
-	 * Appends other FStringOutputDeviceCountLines object to this one.
-	 */
-	virtual FStringOutputDeviceCountLines& operator+=(const FStringOutputDeviceCountLines& Other)
-	{
-		FString::operator+=(static_cast<const FString&>(Other));
-
-		LineCount += Other.GetLineCount();
-
-		return *this;
-	}
-
-	/**
-	 * Appends other FString (as well as its specializations like FStringOutputDevice)
-	 * object to this.
-	 */
-	virtual FString& operator+=(const FString& Other) override
-	{
-		Log(Other);
-
-		return *this;
-	}
-
-	int32 GetLineCount() const
-	{
-		return LineCount;
-	}
-
-	FStringOutputDeviceCountLines(const FStringOutputDeviceCountLines&) = default;
-	FStringOutputDeviceCountLines& operator=(const FStringOutputDeviceCountLines&) = default;
-
-	FORCEINLINE FStringOutputDeviceCountLines(FStringOutputDeviceCountLines&& Other)
-		: Super    ((Super&&)Other)
-		, LineCount(Other.LineCount)
-	{
-		Other.LineCount = 0;
-	}
-
-	FORCEINLINE FStringOutputDeviceCountLines& operator=(FStringOutputDeviceCountLines&& Other)
-	{
-		if (this != &Other)
-		{
-			(Super&)*this = (Super&&)Other;
-			LineCount     = Other.LineCount;
-
-			Other.LineCount = 0;
-		}
-		return *this;
-	}
-};
-
-template <>
-struct TIsContiguousContainer<FStringOutputDeviceCountLines>
-{
-	enum { Value = true };
-};
-
 struct FTextRange
 {
 	FTextRange()
@@ -428,15 +246,10 @@ struct FTextRange
 
 	}
 
-	FORCEINLINE bool operator==(const FTextRange& Other) const
+	inline bool UEOpEquals(const FTextRange& Other) const
 	{
 		return BeginIndex == Other.BeginIndex
 			&& EndIndex == Other.EndIndex;
-	}
-
-	FORCEINLINE bool operator!=(const FTextRange& Other) const
-	{
-		return !(*this == Other);
 	}
 
 	friend inline uint32 GetTypeHash(const FTextRange& Key)
@@ -479,3 +292,7 @@ namespace UE::Core::Private
 }
 
 #include "Misc/StringFormatArg.h"
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
+#include "Misc/StringOutputDevice.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7

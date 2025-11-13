@@ -14,7 +14,9 @@ using UE::Geometry::FMatrix3d;
 
 enum class ESculptBrushOpTargetType : uint8
 {
+	// The "live" mesh that is updated by each stamp
 	SculptMesh,
+	// The "base" mesh that is typically updated after every stroke
 	TargetMesh,
 	ActivePlane
 };
@@ -105,7 +107,19 @@ public:
 	bool bIsStrengthPressureEnabled = true;
 };
 
+/** Mesh Sculpting Brush Stroke Types */
+UENUM()
+enum class EMeshSculptStrokeType : uint8
+{
+	// Brushes stamp at regular distance intervals as the stroke is drawn
+	Spacing = 0,
+	// Brushes stamp at regular time intervals as the stroke is drawn
+	Airbrush = 1,
+	// Brushes stamp once per frame as the stroke is drawn.
+	Dots = 2,
 
+	LastValue UMETA(Hidden)
+};
 
 class FMeshSculptBrushOp
 {
@@ -257,10 +271,25 @@ public:
 		return false;
 	}
 
+	UE_DEPRECATED(5.7, "Deprecated in favor of SupportsStrokeType to provide more fine grained description of what strokes brushes support.")
 	virtual bool SupportsVariableSpacing() const
 	{
 		return false;
 	}
+
+	virtual bool SupportsStrokeType(EMeshSculptStrokeType StrokeType) const
+	{
+		switch (StrokeType)
+		{
+		case EMeshSculptStrokeType::Airbrush:
+		case EMeshSculptStrokeType::Dots:
+			return true;
+		case EMeshSculptStrokeType::Spacing:
+			return false;
+		default:
+			return false;
+		}
+	} 
 };
 
 

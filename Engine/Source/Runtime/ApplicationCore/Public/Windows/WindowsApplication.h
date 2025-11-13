@@ -8,6 +8,7 @@
 #include "HAL/IConsoleManager.h"
 #include "GenericPlatform/GenericApplication.h"
 #include "GenericPlatform/IInputInterface.h"
+#include "Tasks/Task.h"
 #include "Windows/AllowWindowsPlatformTypes.h"
 	#include <Ole2.h>
 	#include <oleidl.h>
@@ -21,6 +22,7 @@ class ITextInputMethodSystem;
 enum class FForceFeedbackChannelType;
 struct FForceFeedbackValues;
 struct FHapticFeedbackValues;
+class IModularFeature;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogWindowsDesktop, Log, All);
 
@@ -294,6 +296,29 @@ public:
 	 */
 	static APPLICATIONCORE_API FWindowsApplication* CreateWindowsApplication( const HINSTANCE InstanceHandle, const HICON IconHandle );
 
+	/** Perform operations after pumping messages on global application. */
+	static void StaticPostPumpMessages();
+
+	/** Perform operations after pumping messages. */
+	void PostPumpMessages();
+
+	struct RawMouseInputResult
+	{
+		bool bIsAbsoluteInput;
+		bool bSimulateRelativeMovement;
+		int32 DeltaX;
+		int32 DeltaY;
+	};
+
+	/** Process raw mouse input. */
+	void ProcessRawMouseInput(const RAWMOUSE& Mouse, RawMouseInputResult& OutResult);
+
+	/** Process raw mouse inputs gathered from a helper thread/window. */
+	void ProcessWorkerInputs();
+
+	/** Cache Win32 calls that can take a while. */
+	void CacheCursorInfo();
+
 	/** Virtual destructor. */
 	APPLICATIONCORE_API virtual ~FWindowsApplication();
 
@@ -349,11 +374,16 @@ public:
 	APPLICATIONCORE_API virtual void* GetCapture( void ) const override;
 	virtual bool IsMinimized() const override { return bMinimized; }
 	APPLICATIONCORE_API virtual void SetHighPrecisionMouseMode( const bool Enable, const TSharedPtr< FGenericWindow >& InWindow ) override;
+	void UpdateHighPrecisionMouseMode();
 	virtual bool IsUsingHighPrecisionMouseMode() const override { return bUsingHighPrecisionMouseInput; }
 	virtual bool IsMouseAttached() const override { return bIsMouseAttached; }
 	APPLICATIONCORE_API virtual bool IsGamepadAttached() const override;
 	APPLICATIONCORE_API virtual FModifierKeysState GetModifierKeys() const override;
 	APPLICATIONCORE_API virtual bool IsCursorDirectlyOverSlateWindow() const override;
+	static bool StaticGetCursorPosition(POINT& OutSursorPos);
+	bool GetCursorPosition(POINT& OutSursorPos);
+	static void StaticForceUpdateAsyncCursor();
+	void ForceUpdateAsyncCursor();
 	APPLICATIONCORE_API virtual FPlatformRect GetWorkArea( const FPlatformRect& CurrentWindow ) const override;
 	APPLICATIONCORE_API virtual void GetInitialDisplayMetrics( FDisplayMetrics& OutDisplayMetrics ) const override;
 	APPLICATIONCORE_API virtual EWindowTitleAlignment::Type GetWindowTitleAlignment() const override;
@@ -428,6 +458,9 @@ protected:
 	/** Processes a single Windows message. */
 	APPLICATIONCORE_API int32 ProcessMessage( HWND hwnd, uint32 msg, WPARAM wParam, LPARAM lParam );
 
+	/** Processes mouse button. */
+	void ProcessMouseButton(double CurrentTime, const TSharedPtr< FGenericWindow >& Window, USHORT ButtonFlags, USHORT DownFlag, USHORT UpFlag, EMouseButtons::Type MouseButton, FVector2D CursorPos);
+
 	/** Processes a deferred Windows message. */
 	APPLICATIONCORE_API int32 ProcessDeferredMessage( const FDeferredWindowsMessage& DeferredMessage );
 
@@ -488,6 +521,14 @@ private:
 
 	APPLICATIONCORE_API FPlatformRect GetWorkAreaFromOS(const FPlatformRect& CurrentWindow) const;
 
+	/** Registers for raw input */
+	void RegisterHighPrecisionMouseMode();
+
+	/** Unregisters for raw input */
+	void UnregisterHighPrecisionMouseMode();
+
+	void OnInputDeviceModuleRegistered(const FName& Type, IModularFeature* ModularFeature);
+
 private:
 
 	static APPLICATIONCORE_API const FIntPoint MinimizedWindowPosition;
@@ -497,6 +538,17 @@ private:
 	bool bMinimized;
 
 	bool bUsingHighPrecisionMouseInput;
+	bool bCachedUseWorkerThreadForRawInput;
+	HWND HighPrecisionMouseInputWindowHandle;
+	HWND CaptureWindowHandle;
+
+	UE::FEventCount AsyncCursorEventCount;
+	std::atomic<bool> bAsyncCursorTaskActive = false;
+	UE::Tasks::FTask AsyncCursorTask;
+	mutable FRWLock AsyncCursorRWLock;
+	BOOL bAsyncCursorPosValid{};
+	POINT AsyncCursorPos{};
+	HWND AsyncCursorWindowHandle = NULL;
 
 	bool bIsMouseAttached;
 
@@ -575,11 +627,13 @@ private:
 
 	bool bSimulatingHighPrecisionMouseInputForRDP;
 
-	FIntPoint CachedPreHighPrecisionMousePosForRDP;
 	FIntPoint LastCursorPoint;
 	FIntPoint LastCursorPointPreWrap;
 	int32 NumPreWrapMsgsToRespect;
 	RECT ClipCursorRect;
+	DWORD CachedDragAndDropKeyState;
+
+	double RepeatTime[EMouseButtons::Invalid];
 };
 
 

@@ -3,7 +3,6 @@
 #pragma once
 
 #include "CoreTypes.h"
-#include "CoreGlobals.h"
 #include <atomic>
 #include "HAL/MemoryBase.h"
 #include "HAL/PlatformMutex.h"
@@ -12,7 +11,7 @@
 #include "Async/WordMutex.h"
 #include "Misc/ScopeLock.h"
 #include "Templates/AlignmentTemplates.h"
-#include "Logging/LogMacros.h"
+#include "Templates/MemoryOps.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 
 
@@ -32,7 +31,7 @@
 #endif
 
 #if !defined(UE_MBC_NUM_LISTED_SMALL_POOLS)
-#	define UE_MBC_NUM_LISTED_SMALL_POOLS				51
+#	define UE_MBC_NUM_LISTED_SMALL_POOLS				52
 #endif
 
 #if !defined(BINNEDCOMMON_USE_SEPARATE_VM_PER_POOL)
@@ -43,9 +42,11 @@
 #	endif
 #endif
 
-#define UE_MBC_MIN_SMALL_POOL_ALIGNMENT					16	// Minimum alignment of bins
-#define UE_MBC_MIN_SMALL_POOL_ALIGNMENT_SHIFT			4	// Alignment of bins, expressed as a shift
+#define UE_MBC_MIN_SMALL_POOL_ALIGNMENT					8	// Minimum alignment of bins. Added to support 8 bytes bin. If you need to mask lower bits - use this!
 #define UE_MBC_MAX_SMALL_POOL_ALIGNMENT					256
+#define UE_MBC_STANDARD_ALIGNMENT						16	// Standard alignment for all allocations, except 8 bytes that is aligned by 8 bytes
+#define UE_MBC_MIN_BIN_SIZE								8	// Minimum supported bin size
+#define UE_MBC_BIN_SIZE_SHIFT							3	// Shift for a bin size to save memory
 
 #if !defined(AGGRESSIVE_MEMORY_SAVING)
 #	error "AGGRESSIVE_MEMORY_SAVING must be defined"
@@ -92,6 +93,20 @@
 #else
 #	define UE_MBC_UPDATE_STATS(x)
 #endif
+
+#ifndef UE_MBC_LOG_LARGE_ALLOCATION
+#	define UE_MBC_LOG_LARGE_ALLOCATION 0
+#endif
+
+#ifndef UE_MBC_LIGHTWEIGHT_BIN_CALLSTACK_TRACKER
+#	define UE_MBC_LIGHTWEIGHT_BIN_CALLSTACK_TRACKER		0
+#endif
+
+#if UE_MBC_LIGHTWEIGHT_BIN_CALLSTACK_TRACKER && !UE_MBC_ALLOCATOR_STATS
+#	error "MB lightweight bin callstack tracker needs UE_MBC_ALLOCATOR_STATS to be enabled."
+#endif
+
+#define UE_MBC_MAX_SUPPORTED_PLATFORM_PAGE_SIZE			16 * 1024	// MB3 and it's bins were designed around 4\16KB native page size. Having larger page size will increase memory waste and will be inefficient for current allocator design
 
 CSV_DECLARE_CATEGORY_EXTERN(MallocBinned);
 
@@ -168,21 +183,25 @@ struct FSizeTableEntry
 class FMallocBinnedCommonBase : public FMalloc
 {
 public:
-	// This needs to be small enough to fit inside the smallest allocation handled by MallocBinned2\3, hence the union.
+	// This needs to be small enough to fit inside the smallest allocation handled by MallocBinned2\3
 	struct FBundleNode
 	{
-		FBundleNode* NextNodeInCurrentBundle;
+		uint64 NextNodeInCurrentBundle : 48;
+		uint64 Count : 8;		// 8 bits is enough to store count as UE_DEFAULT_GMallocBinnedBundleCount is 64
+		uint64 Reserved : 8;	// Reserved for ARM HW for TBI, MTE, etc
 
-		// NextBundle ptr is valid when node is stored in FFreeBlockList in a thread-local list of reusable allocations.
-		// Count is valid when node is stored in global recycler and caches the number of nodes in the list formed by NextNodeInCurrentBundle.
-		union
+		void SetNextNodeInCurrentBundle(FBundleNode* Next)
 		{
-			FBundleNode* NextBundle;
-			int32 Count;
-		};
+			NextNodeInCurrentBundle = reinterpret_cast<uint64>(Next);
+		}
+
+		FBundleNode* GetNextNodeInCurrentBundle()
+		{
+			return (FBundleNode*)NextNodeInCurrentBundle;
+		}
 	};
 
-	static_assert(sizeof(FBundleNode) <= UE_MBC_MIN_SMALL_POOL_ALIGNMENT, "Bundle nodes must fit into the smallest block size");
+	CORE_API virtual void OnMallocInitialized() override; 
 
 protected:
 	struct FPtrToPoolMapping
@@ -212,7 +231,7 @@ protected:
 			AddressSpaceBase = AddressBase;
 		}
 
-		FORCEINLINE void GetHashBucketAndPoolIndices(const void* InPtr, uint32& OutBucketIndex, UPTRINT& OutBucketCollision, uint32& OutPoolIndex) const
+		inline void GetHashBucketAndPoolIndices(const void* InPtr, uint32& OutBucketIndex, UPTRINT& OutBucketCollision, uint32& OutPoolIndex) const
 		{
 			check((UPTRINT)InPtr >= AddressSpaceBase);
 			const UPTRINT Ptr = (UPTRINT)InPtr - AddressSpaceBase;
@@ -221,7 +240,7 @@ protected:
 			OutPoolIndex = uint32((Ptr >> PtrToPoolPageBitShift) & PoolMask);
 		}
 
-		FORCEINLINE uint64 GetMaxHashBuckets() const
+		UE_FORCEINLINE_HINT uint64 GetMaxHashBuckets() const
 		{
 			return MaxHashBuckets;
 		}
@@ -246,31 +265,30 @@ protected:
 private:
 	struct FBundle
 	{
-		FORCEINLINE FBundle()
+		UE_FORCEINLINE_HINT FBundle()
 		{
 			Reset();
 		}
 
-		FORCEINLINE void Reset()
+		inline void Reset()
 		{
 			Head = nullptr;
 			Count = 0;
 		}
 
-		FORCEINLINE void PushHead(FBundleNode* Node)
+		inline void PushHead(FBundleNode* Node)
 		{
-			Node->NextNodeInCurrentBundle = Head;
-			Node->NextBundle = nullptr;
+			Node->SetNextNodeInCurrentBundle(Head);
 			Head = Node;
 			Count++;
 		}
 
-		FORCEINLINE FBundleNode* PopHead()
+		inline FBundleNode* PopHead()
 		{
 			FBundleNode* Result = Head;
 
 			Count--;
-			Head = Head->NextNodeInCurrentBundle;
+			Head = Head->GetNextNodeInCurrentBundle();
 			return Result;
 		}
 
@@ -282,7 +300,7 @@ protected:
 	struct FFreeBlockList
 	{
 		// return true if we actually pushed it
-		FORCEINLINE bool PushToFront(void* InPtr, uint32 InPoolIndex, uint32 InBinSize)
+		inline bool PushToFront(void* InPtr, uint32 InPoolIndex, uint32 InBinSize)
 		{
 			checkSlow(InPtr);
 
@@ -299,12 +317,12 @@ protected:
 			return true;
 		}
 
-		FORCEINLINE bool CanPushToFront(uint32 InPoolIndex, uint32 InBinSize) const
+		UE_FORCEINLINE_HINT bool CanPushToFront(uint32 InPoolIndex, uint32 InBinSize) const
 		{
 			return !((!!FullBundle.Head) & ((PartialBundle.Count >= (uint32)GMallocBinnedBundleCount) | (PartialBundle.Count * InBinSize >= (uint32)GMallocBinnedBundleSize)));
 		}
 
-		FORCEINLINE void* PopFromFront(uint32 InPoolIndex)
+		inline void* PopFromFront(uint32 InPoolIndex)
 		{
 			if ((!PartialBundle.Head) & (!!FullBundle.Head))
 			{
@@ -325,7 +343,6 @@ protected:
 				if (!InGlobalRecycler.PushBundle(InPoolIndex, FullBundle.Head))
 				{
 					Result = FullBundle.Head;
-					Result->NextBundle = nullptr;
 				}
 				FullBundle.Reset();
 			}
@@ -342,7 +359,6 @@ protected:
 				if (PartialBundle.Head)
 				{
 					PartialBundle.Count = PartialBundle.Head->Count;
-					PartialBundle.Head->NextBundle = nullptr;
 					return true;
 				}
 				return false;
@@ -356,20 +372,25 @@ protected:
 			if (Partial)
 			{
 				PartialBundle.Reset();
-				Partial->NextBundle = nullptr;
 			}
 
 			FBundleNode* Full = FullBundle.Head;
 			if (Full)
 			{
 				FullBundle.Reset();
-				Full->NextBundle = nullptr;
 			}
 
 			FBundleNode* Result = Partial;
 			if (Result)
 			{
-				Result->NextBundle = Full;
+				FBundleNode* Prev = Result;
+				FBundleNode* Next = Result->GetNextNodeInCurrentBundle();
+				while (Next)
+				{
+					Prev = Next;
+					Next = Next->GetNextNodeInCurrentBundle();
+				}
+				Prev->SetNextNodeInCurrentBundle(Full);
 			}
 			else
 			{
@@ -407,11 +428,23 @@ protected:
 	void GetAllocatorStatsInternal(FGenericMemoryStats& OutStats, int64 TotalAllocatedSmallPoolMemory);
 #endif
 
-	static CA_NO_RETURN void OutOfMemory(uint64 Size, uint32 Alignment = 0)
+	[[noreturn]] static void OutOfMemory(uint64 Size, uint32 Alignment = 0)
 	{
 		// this is expected not to return
 		FPlatformMemory::OnOutOfMemory(Size, Alignment);
 	}
+
+	[[noreturn]] void UnrecognizedPointerFatalError(void* Ptr);
+
+#if UE_MBC_LOG_LARGE_ALLOCATION
+	void LogLargeAllocation(SIZE_T Size) const;
+#else
+	void LogLargeAllocation(SIZE_T Size) const {};
+#endif
+
+#if UE_MBC_LIGHTWEIGHT_BIN_CALLSTACK_TRACKER
+	void TrackBinAllocation(uint32 BinSize, uint32 TotalAllocatedMem);
+#endif
 };
 
 template <class AllocType, int NumSmallPools, int MaxSmallPoolSize>
@@ -464,9 +497,11 @@ public:
 	}
 
 protected:
+	static constexpr int SIZE_TO_POOL_INDEX_NUM = 1 + (MAX_SMALL_POOL_SIZE >> UE_MBC_BIN_SIZE_SHIFT);
+
 	struct FPerThreadFreeBlockLists
 	{
-		FORCEINLINE static FPerThreadFreeBlockLists* Get() TSAN_SAFE
+		inline static FPerThreadFreeBlockLists* Get() TSAN_SAFE
 		{
 			FPerThreadFreeBlockLists* ThreadSingleton = FPlatformTLS::IsValidTlsSlot(BinnedTlsSlot) ? (FPerThreadFreeBlockLists*)FPlatformTLS::GetTlsValue(BinnedTlsSlot) : nullptr;
 			// If the current thread doesn't have the Lock, we can't return the TLS cache for being used on the current thread as we risk racing with another thread doing trimming.
@@ -539,19 +574,19 @@ protected:
 			FPlatformTLS::SetTlsValue(BinnedTlsSlot, nullptr);
 		}
 
-		FORCEINLINE void* Malloc(uint32 InPoolIndex)
+		UE_FORCEINLINE_HINT void* Malloc(uint32 InPoolIndex)
 		{
 			return FreeLists[InPoolIndex].PopFromFront(InPoolIndex);
 		}
 
 		// return true if the pointer was pushed
-		FORCEINLINE bool Free(void* InPtr, uint32 InPoolIndex, uint32 InBinSize)
+		UE_FORCEINLINE_HINT bool Free(void* InPtr, uint32 InPoolIndex, uint32 InBinSize)
 		{
 			return FreeLists[InPoolIndex].PushToFront(InPtr, InPoolIndex, InBinSize);
 		}
 
 		// return true if a pointer can be pushed
-		FORCEINLINE bool CanFree(uint32 InPoolIndex, uint32 InBinSize) const
+		UE_FORCEINLINE_HINT bool CanFree(uint32 InPoolIndex, uint32 InBinSize) const
 		{
 			return FreeLists[InPoolIndex].CanPushToFront(InPoolIndex, InBinSize);
 		}
@@ -798,18 +833,17 @@ protected:
 		FPerThreadFreeBlockLists::UnlockTLS();
 	}
 
-	FORCEINLINE SIZE_T QuantizeSizeCommon(SIZE_T Count, uint32 Alignment, const AllocType& Alloc) const
+	inline SIZE_T QuantizeSizeCommon(SIZE_T Count, uint32 Alignment, const AllocType& Alloc) const
 	{
-		static_assert(DEFAULT_ALIGNMENT <= UE_MBC_MIN_SMALL_POOL_ALIGNMENT, "DEFAULT_ALIGNMENT is assumed to be zero"); // used below
 		checkSlow(FMath::IsPowerOfTwo(Alignment));
 		SIZE_T SizeOut;
-		if ((Count <= MAX_SMALL_POOL_SIZE) & (Alignment <= UE_MBC_MIN_SMALL_POOL_ALIGNMENT)) // one branch, not two
+		if ((Count <= MAX_SMALL_POOL_SIZE) & (Alignment <= UE_MBC_STANDARD_ALIGNMENT)) // one branch, not two
 		{
 			SizeOut = Alloc.PoolIndexToBinSize(BoundSizeToPoolIndex(Count, Alloc.MemSizeToPoolIndex));
 			check(SizeOut >= Count);
 			return SizeOut;
 		}
-		Alignment = FMath::Max<uint32>(Alignment, UE_MBC_MIN_SMALL_POOL_ALIGNMENT);
+		Alignment = FMath::Max<uint32>(Alignment, UE_MBC_STANDARD_ALIGNMENT);
 		Count = Align(Count, Alignment);
 		if ((Count <= MAX_SMALL_POOL_SIZE) & (Alignment <= UE_MBC_MAX_SMALL_POOL_ALIGNMENT))
 		{
@@ -834,21 +868,22 @@ protected:
 		return SizeOut;
 	}
 
-	FORCEINLINE uint32 BoundSizeToPoolIndex(SIZE_T Size, const uint8(&MemSizeToPoolIndex)[1 + (MAX_SMALL_POOL_SIZE >> UE_MBC_MIN_SMALL_POOL_ALIGNMENT_SHIFT)]) const
+	inline uint32 BoundSizeToPoolIndex(SIZE_T Size, const uint8(&MemSizeToPoolIndex)[SIZE_TO_POOL_INDEX_NUM]) const
 	{
-		const auto Index = ((Size + UE_MBC_MIN_SMALL_POOL_ALIGNMENT - 1) >> UE_MBC_MIN_SMALL_POOL_ALIGNMENT_SHIFT);
-		checkSlow(Index >= 0 && Index <= (MAX_SMALL_POOL_SIZE >> UE_MBC_MIN_SMALL_POOL_ALIGNMENT_SHIFT)); // and it should be in the table
+		const auto Index = ((Size + UE_MBC_MIN_SMALL_POOL_ALIGNMENT - 1) >> UE_MBC_BIN_SIZE_SHIFT);
+		checkSlow(Index >= 0 && Index < SIZE_TO_POOL_INDEX_NUM); // and it should be in the table
 		const uint32 PoolIndex = uint32(MemSizeToPoolIndex[Index]);
 		checkSlow(PoolIndex >= 0 && PoolIndex < NUM_SMALL_POOLS);
 		return PoolIndex;
 	}
 
-	bool PromoteToLargerBin(SIZE_T& Size, uint32& Alignment, const AllocType& Alloc) const
+	// force no inline, so it will not bloat fast code path since this is unlikely to happen
+	FORCENOINLINE bool PromoteToLargerBin(SIZE_T& Size, uint32& Alignment, const AllocType& Alloc) const
 	{
 		// try to promote our allocation request to a larger bin with a matching natural alignment
-		// if requested alignment is larger than UE_MBC_MIN_SMALL_POOL_ALIGNMENT but smaller than UE_MBC_MAX_SMALL_POOL_ALIGNMENT
+		// if requested alignment is larger than UE_MBC_STANDARD_ALIGNMENT but smaller than UE_MBC_MAX_SMALL_POOL_ALIGNMENT
 		// so we don't do a page allocation with a lot of memory waste
-		Alignment = FMath::Max<uint32>(Alignment, UE_MBC_MIN_SMALL_POOL_ALIGNMENT);
+		Alignment = FMath::Max<uint32>(Alignment, UE_MBC_STANDARD_ALIGNMENT);
 		const SIZE_T AlignedSize = Align(Size, Alignment);
 		if (UNLIKELY((AlignedSize <= MAX_SMALL_POOL_SIZE) && (Alignment <= UE_MBC_MAX_SMALL_POOL_ALIGNMENT)))
 		{
@@ -860,7 +895,7 @@ protected:
 				{
 					// we found a matching pool for our alignment and size requirements, so modify the size request to match
 					Size = SIZE_T(BlockSize);
-					Alignment = UE_MBC_MIN_SMALL_POOL_ALIGNMENT;
+					Alignment = UE_MBC_STANDARD_ALIGNMENT;
 					return true;
 				}
 
@@ -891,7 +926,7 @@ protected:
 
 		if (!Pool)
 		{
-			UE_LOG(LogMemory, Fatal, TEXT("FMallocBinned Attempt to GetAllocationSizeExternal an unrecognized pointer %p"), Ptr);
+			UnrecognizedPointerFatalError(Ptr);
 		}
 		const SIZE_T PoolOsBytes = Pool->GetOsAllocatedBytes();
 		const SIZE_T PoolOSRequestedBytes = Pool->GetOSRequestedBytes();

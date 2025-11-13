@@ -1,7 +1,6 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.Metrics;
 using System.Threading;
@@ -26,6 +25,7 @@ namespace Jupiter.Implementation
 		private readonly IReferencesStore _referencesStore;
 		private readonly IRefService _objectService;
 		private readonly IBlobIndex _blobIndex;
+		private readonly IRefService _refService;
 		private readonly IReplicationLog _replicationLog;
 		private readonly INamespacePolicyResolver _namespacePolicyResolver;
 		private readonly Tracer _tracer;
@@ -34,7 +34,7 @@ namespace Jupiter.Implementation
 		private readonly IOptionsMonitor<UnrealCloudDDCSettings> _cloudDDCSettings;
 
 		public RefLastAccessCleanup(IOptionsMonitor<GCSettings> settings, IOptionsMonitor<UnrealCloudDDCSettings> cloudDDCSettings,
-			IReferencesStore referencesStore, IRefService objectService, IBlobIndex blobIndex,
+			IReferencesStore referencesStore, IRefService objectService, IBlobIndex blobIndex, IRefService refService,
 			IReplicationLog replicationLog, INamespacePolicyResolver namespacePolicyResolver, Meter meter, Tracer tracer, ILogger<RefLastAccessCleanup> logger)
 		{
 			_settings = settings;
@@ -42,6 +42,7 @@ namespace Jupiter.Implementation
 			_referencesStore = referencesStore;
 			_objectService = objectService;
 			_blobIndex = blobIndex;
+			_refService = refService;
 			_replicationLog = replicationLog;
 			_namespacePolicyResolver = namespacePolicyResolver;
 			_tracer = tracer;
@@ -96,7 +97,7 @@ namespace Jupiter.Implementation
 			long consideredCount = 0;
 			DateTime cleanupStart = DateTime.Now;
 
-			ConcurrentDictionary<NamespaceId, ConcurrentDictionary<BucketId, bool>> namespacesWithRefs = new();
+			Task cleanupTrackedStateTask = _referencesStore.CleanupTrackedStateAsync();
 
 			await Parallel.ForEachAsync(_referencesStore.GetRecordsAsync(cancellationToken),
 				new ParallelOptions
@@ -106,10 +107,6 @@ namespace Jupiter.Implementation
 				}, async (tuple, token) =>
 				{
 					(NamespaceId ns, BucketId bucket, RefId name, DateTime lastAccessTime) = tuple;
-
-					// keep track of which namespaces and buckets we have seen
-					ConcurrentDictionary<BucketId, bool> bucketTracking = namespacesWithRefs.GetOrAdd(ns, new ConcurrentDictionary<BucketId, bool>());
-					bucketTracking.TryAdd(bucket, true);
 
 					if (!ShouldGCNamespace(ns))
 					{
@@ -157,39 +154,12 @@ namespace Jupiter.Implementation
 					}
 				});
 
+			await cleanupTrackedStateTask;
+
 			TimeSpan cleanupDuration = DateTime.Now - cleanupStart;
 			_logger.LogInformation(
 				"Finished cleaning refs. Refs considered: {ConsideredCount} Refs Deleted: {DeletedCount}. Cleanup took: {CleanupDuration}", consideredCount, countOfDeletedRecords, cleanupDuration);
 
-			await foreach (NamespaceId ns in _referencesStore.GetNamespacesAsync(cancellationToken))
-			{
-				bool refFound = false;
-				if (!namespacesWithRefs.TryGetValue(ns, out ConcurrentDictionary<BucketId, bool>? foundBuckets))
-				{
-					foundBuckets = new ConcurrentDictionary<BucketId, bool>();
-				}
-
-				await foreach (BucketId bucket in _referencesStore.GetBucketsAsync(ns, cancellationToken))
-				{
-					// if the bucket had a ref we should not remove its tracking
-					if (foundBuckets.ContainsKey(bucket))
-					{
-						refFound = true;
-						continue;
-					}
-					_logger.LogWarning("Namespace {Namespace} Bucket {Bucket} has no refs. Should be removed from tracking.", ns, bucket);
-					// TODO: We need a ligher way to drop a bucket that has no refs
-					// await _referencesStore.DeleteBucketAsync(ns, bucket, cancellationToken);
-				}
-
-				if (!refFound)
-				{
-					_logger.LogWarning("Namespace {Namespace} has no refs. Should be removed from tracking.", ns);
-
-					// TODO: We should have a lighter namespace drop that does not remove refs, option to it?
-					//await _referencesStore.DropNamespaceAsync(ns, cancellationToken);
-				}
-			}
 			return countOfDeletedRecords;
 		}
 
@@ -219,7 +189,7 @@ namespace Jupiter.Implementation
 					await _blobIndex.RemoveBlobFromBucketListAsync(ns, bucket, name, blobs, cancellationToken);
 				}
 
-				storeDelete = await _referencesStore.DeleteAsync(ns, bucket, name, cancellationToken);
+				storeDelete = await _refService.DeleteAsync(ns, bucket, name, cancellationToken);
 				if (storeDelete && _settings.CurrentValue.WriteDeleteToReplicationLog)
 				{
 					// insert a delete event into the transaction log

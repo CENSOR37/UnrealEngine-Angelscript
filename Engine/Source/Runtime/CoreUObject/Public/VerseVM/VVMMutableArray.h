@@ -11,7 +11,9 @@
 
 namespace Verse
 {
+struct FOp;
 struct FOpResult;
+struct VTask;
 
 struct VMutableArray : VArrayBase
 {
@@ -21,9 +23,14 @@ struct VMutableArray : VArrayBase
 public:
 	void Reset(FAllocationContext Context);
 
+	/** Adds `Value` at the end of the array. */
 	void AddValue(FAllocationContext Context, VValue Value);
 
+	/** Removes `Count` array elements, starting from `StartIndex`, keeping all other array elements in order. */
 	COREUOBJECT_API void RemoveRange(uint32 StartIndex, uint32 Count);
+
+	/** Eliminates the array element at `RemoveIndex`, and moves the last array element into its place. */
+	COREUOBJECT_API void RemoveSwap(uint32 RemoveIndex);
 
 	template <typename T>
 	void Append(FAllocationContext Context, VArrayBase& Array);
@@ -66,7 +73,7 @@ public:
 
 	static void SerializeLayout(FAllocationContext Context, VMutableArray*& This, FStructuredArchiveVisitor& Visitor) { SerializeLayoutImpl<VMutableArray>(Context, This, Visitor); }
 
-	COREUOBJECT_API FOpResult FreezeImpl(FAllocationContext Context);
+	COREUOBJECT_API FOpResult FreezeImpl(FAllocationContext Context, VTask*, FOp* AwaitPC);
 
 private:
 	VMutableArray(FAllocationContext Context, uint32 NumValues, uint32 InitialCapacity, EArrayType ArrayType)
@@ -90,6 +97,12 @@ private:
 		: VArrayBase(Context, String, &GlobalTrivialEmergentType.Get(Context))
 	{
 	}
+
+	/** Copies `Count` array elements from `SrcIndex` to `DstIndex`. */
+	void CopyRange(uint32 SrcIndex, uint32 DstIndex, uint32 Count);
+
+	/** Discards the last `ElementsToRemove` elements from the array's backing buffer; does not reclaim memory. */
+	void Truncate(uint32 ElementsToRemove);
 };
 
 } // namespace Verse

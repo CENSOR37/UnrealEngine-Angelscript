@@ -27,6 +27,7 @@ using System.Text.Json.Serialization;
 using System.Text.Json.Nodes;
 using AutomationUtils;
 using System.Net;
+using System.Net.Sockets;
 
 namespace AutomationScripts
 {
@@ -915,16 +916,76 @@ namespace AutomationScripts
 			return Field.AsHash();
 		}
 
-		private static List<ZenCookedFile> ReadZenCookedFilesFromZenServer(string Host, int Port, string ProjectId, string OplogId, ProjectParams Params, DeploymentContext SC, bool bAutoLaunch, string PackageStoreFileArgName, string PackageStoreFileArgValue)
+		/// <summary>
+		/// Returns the zen hostname and port connection information as a single string, e.g. "localhost:8558".
+		/// When not using unixsockets, SocketHostName and HttpHostName are identical, but when using unixsockets
+		/// they can be different. @see ZenRunContext.GetRobustHostNameAndPortStrings.
+		/// </summary>
+		private static void GetZenHostNameAndPort(DeploymentContext SC, out string SocketHostNameAndPort,
+			out string HttpHostNameAndPort)
+		{
+			if (SC.PackageStoreData == null || SC.PackageStoreData.ZenServerStore == null)
+			{
+				SocketHostNameAndPort = $"localhost:{ZenRunContext.DefaultPort}";
+				HttpHostNameAndPort = SocketHostNameAndPort;
+			}
+			else
+			{
+				GetZenHostNameAndPort(SC.PackageStoreData.ZenServerStore, out SocketHostNameAndPort,
+					out HttpHostNameAndPort);
+			}
+		}
+		/// <summary>
+		/// @see GetZenHostNameAndPort(DeploymentContext SC,...)
+		/// </summary>
+		private static void GetZenHostNameAndPort(ZenServerStoreData ZenServer, out string SocketHostNameAndPort,
+			out string HttpHostNameAndPort)
+		{
+			ZenRunContext.GetRobustHostNameAndPortStrings(ZenServer.HostName, ZenServer.HostPort,
+				out SocketHostNameAndPort, out HttpHostNameAndPort);
+		}
+
+		private static List<ZenCookedFile> ReadZenCookedFilesFromZenServer(ProjectParams Params, DeploymentContext SC,
+			bool bAutoLaunch, string PackageStoreFileArgName, string PackageStoreFileArgValue)
 		{
 			List<ZenCookedFile> ZenCookedFiles = new List<ZenCookedFile>();
 
-			bool bAttemptAutoLaunchOnFailure = bAutoLaunch;
-			HttpResponseMessage HttpGetResult = null;
-			for (; ; )
+			GetZenHostNameAndPort(SC, out string SocketHostNameAndPort, out string HttpHostNameAndPort);
+			string ProjectId = SC.PackageStoreData.ZenServerStore.ProjectId;
+			string OplogId = SC.PackageStoreData.ZenServerStore.OplogId;
+
+			if (!ZenUtils.IsZenServerRunning(SocketHostNameAndPort))
 			{
-				HttpClient HttpClient = new HttpClient();
-				string Uri = string.Format("http://{0}:{1}/prj/{2}/oplog/{3}/entries", Host, Port, ProjectId, OplogId);
+				if (!bAutoLaunch)
+				{
+					string ExceptionMessage = string.Format(
+						"Failed sending oplog request to Zen at {0}: ZenServer is not running (or is not responding), and bAutoLaunch == false.",
+						SocketHostNameAndPort);
+					throw new AutomationException(ExceptionMessage);
+				}
+
+				string Arguments = String.Format("IoStore -StartZenServerForStage -SponsorProcessID={0} -{1}={2}",
+					Environment.ProcessId, PackageStoreFileArgName, MakePathSafeToUseWithCommandLine(PackageStoreFileArgValue));
+				if (Params.Unattended)
+				{
+					Arguments += " -unattended";
+				}
+				RunUnrealPak(Params.RawProjectPath, Arguments, "ZenAutoLaunch");
+				if (!ZenUtils.IsZenServerRunning(SocketHostNameAndPort))
+				{
+					string ExceptionMessage = string.Format(
+						"Failed sending oplog request to Zen at {0}: ZenServer is not running (or is not responding), even after attempting to AutoLaunch.",
+						SocketHostNameAndPort);
+					throw new AutomationException(ExceptionMessage);
+				}
+			}
+
+			HttpResponseMessage HttpGetResult = null;
+			{
+				HttpClient HttpClient = ZenUtils.CreateHttpClient(SocketHostNameAndPort);
+				HttpClient.Timeout = TimeSpan.FromMinutes(20);
+
+				string Uri = string.Format("http://{0}/prj/{1}/oplog/{2}/entries", HttpHostNameAndPort, ProjectId, OplogId);
 				Uri += "?trim_by_referencedset=true";
 
 				using var Request = new HttpRequestMessage(HttpMethod.Get, Uri);
@@ -932,30 +993,20 @@ namespace AutomationScripts
 				try
 				{
 					HttpGetResult = HttpClient.Send(Request);
-					break;
 				}
-				catch
+				catch (Exception Ex)
 				{
-					if (bAttemptAutoLaunchOnFailure)
-					{
-						string Arguments = String.Format("IoStore -StartZenServerForStage -SponsorProcessID={0} -{1}={2}", Environment.ProcessId, PackageStoreFileArgName, MakePathSafeToUseWithCommandLine(PackageStoreFileArgValue));
-						if (Params.Unattended)
-						{
-							Arguments += " -unattended";
-						}
-
-						RunUnrealPak(Params.RawProjectPath, Arguments, "ZenAutoLaunch");
-						bAttemptAutoLaunchOnFailure = false;
-					}
-					else
-					{
-						throw new AutomationException(String.Format("Failed sending oplog request to Zen at {0}:{1}. Ensure that the server is running.", Host, Port));
-					}
+					string ExceptionMessage = String.Format("Failed sending oplog request to Zen at {0} for oplog {1}.{2}: {3}.",
+							SocketHostNameAndPort, ProjectId, OplogId, Ex.Message);
+					throw new AutomationException(ExceptionMessage);
 				}
 			}
 			if (!HttpGetResult.IsSuccessStatusCode)
 			{
-				throw new AutomationException(String.Format("Failed reading oplog {0}.{1} from Zen. Ensure that cooking was successful.", ProjectId, OplogId));
+				string ExceptionMessage = String.Format("Failed reading oplog from Zen at {0} for oplog {1}.{2}, "
+					+ "HttpClient.Send returned StatusCode {3}. Ensure that cooking was successful.",
+					SocketHostNameAndPort, ProjectId, OplogId, HttpGetResult.StatusCode);
+				throw new AutomationException(ExceptionMessage);
 			}
 			Task<byte[]> ReadOplogTask = HttpGetResult.Content.ReadAsByteArrayAsync();
 			ReadOplogTask.Wait();
@@ -978,9 +1029,13 @@ namespace AutomationScripts
 					foreach (CbField PackageDataField in EntryField["files"].AsArray())
 					{
 						string RelativeFilename = PackageDataField["clientpath"].AsString();
-						if (RelativeFilename.EndsWith(".bin") || RelativeFilename.EndsWith(".ushaderbytecode") ||
-							RelativeFilename.EndsWith(".metallib") || RelativeFilename.EndsWith(".metalmap") ||
-							(RelativeFilename.EndsWith(".txt") && RelativeFilename.Contains("/Metadata/ChunkManifest/"))
+						if (RelativeFilename.EndsWith(".bin")
+							|| RelativeFilename.EndsWith(".ushaderbytecode")
+							|| RelativeFilename.EndsWith(".metallib")
+							|| RelativeFilename.EndsWith(".metalmap")
+							|| (RelativeFilename.EndsWith(".txt") && RelativeFilename.Contains("/Metadata/ChunkManifest/"))
+							|| (RelativeFilename.EndsWith(".locmeta") && RelativeFilename.Contains("{project}/Content/Localization/") && RelativeFilename.Contains("locchunk"))
+							|| (RelativeFilename.EndsWith(".locres") && RelativeFilename.Contains("{project}/Content/Localization/") && RelativeFilename.Contains("locchunk"))
 							)
 						{
 							RelativeFilename = RelativeFilename.Replace("/{engine}/", "Engine/");
@@ -1032,7 +1087,7 @@ namespace AutomationScripts
 					Logger.LogInformation("Reading oplog from Zen...");
 					ZenServerStoreData ZenServer = ParsedProjectStore.ZenServer;
 					SC.PackageStoreData.ZenServerStore = ZenServer;
-					SC.PackageStoreData.ZenCookedFiles = ReadZenCookedFilesFromZenServer(ZenServer.HostName, ZenServer.HostPort, ZenServer.ProjectId, ZenServer.OplogId, Params, SC, true, "ProjectStore", ProjectStoreFile.FullName);
+					SC.PackageStoreData.ZenCookedFiles = ReadZenCookedFilesFromZenServer(Params, SC, true, "ProjectStore", ProjectStoreFile.FullName);
 					return;
 				}
 			}
@@ -1260,7 +1315,9 @@ namespace AutomationScripts
 
 		private static async Task<byte[]> ReadChunkId(HttpClient Client, ZenServerStoreData StoreData, IoHash ChunkId)
 		{
-			using var Request = new HttpRequestMessage(HttpMethod.Get, string.Format("http://{0}:{1}/prj/{2}/oplog/{3}/{4}", StoreData.HostName, StoreData.HostPort, StoreData.ProjectId, StoreData.OplogId, ChunkId));
+			GetZenHostNameAndPort(StoreData, out string SocketHostNameAndPort, out string HttpHostNameAndPort);
+			using var Request = new HttpRequestMessage(HttpMethod.Get, string.Format("http://{0}/prj/{1}/oplog/{2}/{3}",
+				HttpHostNameAndPort, StoreData.ProjectId, StoreData.OplogId, ChunkId));
 			Request.Headers.Add("Accept", "application/octet-stream");
 			return await Client.Send(Request).Content.ReadAsByteArrayAsync();
 		}
@@ -1330,7 +1387,8 @@ namespace AutomationScripts
 				{
 					CookedFiles.AddRange(DirectoryReference.EnumerateFiles(SC.PlatformCookDir, "*.projectstore", SearchOption.TopDirectoryOnly).ToList());
 				}
-				HttpClient Client = new HttpClient();
+				GetZenHostNameAndPort(SC, out string SocketHostNameAndPort, out string HttpHostNameAndPort);
+				HttpClient Client = ZenUtils.CreateHttpClient(SocketHostNameAndPort);
 				List<Task> TaskList = new List<Task>();
 				foreach (ZenCookedFile CookedFile in SC.PackageStoreData.ZenCookedFiles)
 				{
@@ -1351,6 +1409,35 @@ namespace AutomationScripts
 			return CookedFiles;
 		}
 
+		private static void StageLocalizationForCookedGameFeaturePlugins(DeploymentContext SC, List<string> CulturesToStage, List<KeyValuePair<StagedFileReference, FileReference>> StagedGameFeaturePlugins, List<FileReference> CookedFiles)
+		{
+			// build map of possible GFD -> Plugin
+			Dictionary<FileReference, FileReference> GameFeatureDataToPlugin = new Dictionary<FileReference, FileReference>();
+			foreach (KeyValuePair<StagedFileReference, FileReference> StagedPlugin in StagedGameFeaturePlugins)
+			{
+				string PluginNameWithExtension = StagedPlugin.Value.GetFileName();
+				string PluginContentDirectory = Path.Combine(SC.PlatformCookDir.FullName, StagedPlugin.Key.ToString().TrimEnd(PluginNameWithExtension.ToCharArray()), "Content");
+				FileReference PluginGFDAsset = new FileReference(Path.Combine(PluginContentDirectory, "GameFeatureData.uasset"));
+				FileReference PluginGFDAssetWithPluginName = new FileReference(Path.Combine(PluginContentDirectory, $"{StagedPlugin.Value.GetFileNameWithoutAnyExtensions()}.uasset"));
+				if (!GameFeatureDataToPlugin.ContainsKey(PluginGFDAsset))
+				{
+					GameFeatureDataToPlugin.Add(PluginGFDAsset, StagedPlugin.Value);
+				}
+				if (!GameFeatureDataToPlugin.ContainsKey(PluginGFDAssetWithPluginName))
+				{
+					GameFeatureDataToPlugin.Add(PluginGFDAssetWithPluginName, StagedPlugin.Value);
+				}
+			}
+			foreach (FileReference CookedFile in CookedFiles)
+			{
+				// GFD was cooked. Stage this localized plugin data now.
+				if (GameFeatureDataToPlugin.ContainsKey(CookedFile))
+				{
+					StageLocalizationDataForPlugin(SC, CulturesToStage, GameFeatureDataToPlugin[CookedFile]);
+				}
+			}
+		}
+
 		public static void CreateStagingManifest(ProjectParams Params, DeploymentContext SC)
 		{
 			if (!Params.Stage)
@@ -1367,6 +1454,7 @@ namespace AutomationScripts
 			}
 
 			ConfigHierarchy PlatformGameConfig = ConfigCache.ReadHierarchy(ConfigHierarchyType.Game, DirectoryReference.FromFile(Params.RawProjectPath), SC.StageTargetPlatform.IniPlatformType, SC.CustomConfig, IncludePluginsForTargetType:TargetType.Game);
+			DirectoryReference GameFeaturePluginDir = DirectoryReference.Combine(SC.ProjectRoot, "Plugins", "GameFeatures");
 
 			if (Params.HasIterateSharedCookedBuild)
 			{
@@ -1383,6 +1471,8 @@ namespace AutomationScripts
 				DirectoryReference PlatformEngineDir = DirectoryReference.Combine(SC.PlatformCookDir, "Engine");
 				DirectoryReference ProjectMetadataDir = DirectoryReference.Combine(SC.PlatformCookDir, SC.ShortProjectName, "Metadata");
 
+				List<string> CulturesToStage = GetCulturesToStage(Params, PlatformGameConfig, false);
+
 				// The .uplugin file is staged differently for different DLC
 				// The .uplugin file doesn't actually exist for mobile DLC
 				if (FileReference.Exists(Params.DLCFile))
@@ -1398,7 +1488,6 @@ namespace AutomationScripts
 					}
 
 					// Stage DLC localization targets
-					List<string> CulturesToStage = GetCulturesToStage(Params, PlatformGameConfig, false);
 					if (CulturesToStage != null)
 					{
 						StageLocalizationDataForPlugin(SC, CulturesToStage, Params.DLCFile);
@@ -1433,6 +1522,23 @@ namespace AutomationScripts
 
 				// Stage all the cooked data, this is the same rule as normal stage except we may skip Engine
 				List<FileReference> CookedFiles = DiscoverCookedFiles(Params, SC, /* bAlwaysFullyScanCookDir */ false);
+
+				if (Params.StageOnlyCookedLocalizationForGameFeatures && CulturesToStage != null)
+				{
+					List<KeyValuePair<StagedFileReference, FileReference>> GameFeaturePluginsToCheckIfCookedDuringDLC = new List<KeyValuePair<StagedFileReference, FileReference>>();
+					foreach (StageTarget Target in SC.StageTargets)
+					{
+						foreach (RuntimeDependency RuntimeDependency in Target.Receipt.RuntimeDependencies)
+						{
+							if (RuntimeDependency.Path.HasExtension(".uplugin") && RuntimeDependency.Path.IsUnderDirectory(GameFeaturePluginDir))
+							{
+								GameFeaturePluginsToCheckIfCookedDuringDLC.Add(new KeyValuePair<StagedFileReference, FileReference>(SC.GetStagedFileLocation(RuntimeDependency.Path), RuntimeDependency.Path));
+								continue;
+							}
+						}
+					}
+					StageLocalizationForCookedGameFeaturePlugins(SC, CulturesToStage, GameFeaturePluginsToCheckIfCookedDuringDLC, CookedFiles);
+				}
 
 				foreach (FileReference CookedFile in CookedFiles)
 				{
@@ -1497,6 +1603,7 @@ namespace AutomationScripts
 				{
 					ThisPlatform.GetFilesToStageForDLC(Params, SC);
 				}
+				SC.CustomStagingHandlers.ForEach(H => H.GetFilesToStageForDLC(Params, SC));
 
 				bCreatePluginManifest = true;
 			}
@@ -1509,6 +1616,7 @@ namespace AutomationScripts
 						ThisPlatform.GetFilesToDeployOrStage(Params, SC);
 					}
 					SC.CustomDeployment?.PostGetFilesToDeployOrStage(Params, SC);
+					SC.CustomStagingHandlers.ForEach(H => H.GetFilesToStage(Params, SC));
 
 					// Stage any extra runtime dependencies from the receipts
 					foreach (StageTarget Target in SC.StageTargets)
@@ -1588,6 +1696,12 @@ namespace AutomationScripts
 					SC.StageFile(StagedFileType.UFS, SC.RawProjectPath);
 
 					StageConfigFiles(SC, DirectoryReference.Combine(SC.ProjectRoot, "Config"), null);
+
+					if (!SC.StageTargetConfigurations.Any(Config => Config == UnrealTargetConfiguration.Shipping) && Params.StageTagMappingConfigFiles)
+					{
+						StageTagConfigFiles(SC, "Engine", SC.ProjectRoot.FullName);
+						StageTagConfigFiles(SC, "Engine", SC.EngineRoot.FullName);
+					}
 
 					bool bStageVerseSourceFiles = false;
 					if (SC.DedicatedServer)
@@ -1687,32 +1801,34 @@ namespace AutomationScripts
 									}
 								}
 							}
-						}
 
-						// Stage Verse source files?
-						if (bStageVerseSourceFiles)
-						{
-							DirectoryReference PluginContentDirectory = DirectoryReference.Combine(StagedPlugin.Value.Directory, "Content");
-							if (DirectoryReference.Exists(PluginContentDirectory))
+							// Stage Verse source files?
+							if (bStageVerseSourceFiles && Info.Descriptor.bCanContainVerse)
 							{
-								// Include Verse source files from the Content folder
-								StagedDirectoryReference StagedContentDirecory = StagedDirectoryReference.Combine(StagedPlugin.Key.Directory, "Content");
-								SC.StageFiles(StagedFileType.NonUFS, PluginContentDirectory, "*.verse", StageFilesSearch.AllDirectories, StagedContentDirecory);
-								SC.StageFiles(StagedFileType.NonUFS, PluginContentDirectory, "*.vmodule", StageFilesSearch.AllDirectories, StagedContentDirecory);
-							}
-
-							// Also include Verse source files of C++ modules
-							DirectoryReference PluginSourceDirectory = DirectoryReference.Combine(StagedPlugin.Value.Directory, "Source");
-							if (DirectoryReference.Exists(PluginSourceDirectory))
-							{
-								foreach (FileReference BuildCsFile in DirectoryReference.EnumerateFiles(PluginSourceDirectory, "*.Build.cs", SearchOption.AllDirectories))
+								if (Info.Descriptor.VersePath != null)
 								{
-									DirectoryReference MaybeVerseDirectory = DirectoryReference.Combine(DirectoryReference.FromFile(BuildCsFile), "Verse");
-									if (DirectoryReference.Exists(MaybeVerseDirectory))
+									DirectoryReference PluginContentDirectory = DirectoryReference.Combine(StagedPlugin.Value.Directory, "Content");
+									if (DirectoryReference.Exists(PluginContentDirectory))
 									{
-										string RelativeVerseDirectory = MaybeVerseDirectory.MakeRelativeTo(StagedPlugin.Value.Directory);
-										StagedDirectoryReference StagedVerseDirecory = StagedDirectoryReference.Combine(StagedPlugin.Key.Directory, RelativeVerseDirectory);
-										SC.StageFiles(StagedFileType.NonUFS, MaybeVerseDirectory, "*.*", StageFilesSearch.AllDirectories, StagedVerseDirecory);
+										// Include Verse source files from the Content folder
+										List<FileReference> ContentFiles = SC.FindFilesToStage(PluginContentDirectory, StageFilesSearch.AllDirectories);
+										SC.StageFiles(StagedFileType.NonUFS, ContentFiles.Where(x => x.HasExtension(".verse") || x.HasExtension(".vmodule")));
+									}
+								}
+
+								// Also include Verse source files of C++ modules
+								DirectoryReference PluginSourceDirectory = DirectoryReference.Combine(StagedPlugin.Value.Directory, "Source");
+								if (DirectoryReference.Exists(PluginSourceDirectory))
+								{
+									foreach (FileReference BuildCsFile in DirectoryReference.EnumerateFiles(PluginSourceDirectory, "*.Build.cs", SearchOption.AllDirectories))
+									{
+										DirectoryReference MaybeVerseDirectory = DirectoryReference.Combine(DirectoryReference.FromFile(BuildCsFile), "Verse");
+										if (DirectoryReference.Exists(MaybeVerseDirectory))
+										{
+											string RelativeVerseDirectory = MaybeVerseDirectory.MakeRelativeTo(StagedPlugin.Value.Directory);
+											StagedDirectoryReference StagedVerseDirecory = StagedDirectoryReference.Combine(StagedPlugin.Key.Directory, RelativeVerseDirectory);
+											SC.StageFiles(StagedFileType.NonUFS, MaybeVerseDirectory, "*.*", StageFilesSearch.AllDirectories, StagedVerseDirecory);
+										}
 									}
 								}
 							}
@@ -1722,9 +1838,19 @@ namespace AutomationScripts
 					// Stage all project localization targets
 					StageLocalizationDataForTargetsInDirectory(SC, PlatformGameConfig, CulturesToStage, DirectoryReference.Combine(SC.ProjectRoot, "Content", "Localization"));
 
+					List<KeyValuePair<StagedFileReference, FileReference>> PluginsSkippedStagingLocalization = new List<KeyValuePair<StagedFileReference, FileReference>>();
 					// Stage all plugin localization targets
 					foreach (KeyValuePair<StagedFileReference, FileReference> StagedPlugin in StagedPlugins)
 					{
+						if (Params.StageOnlyCookedLocalizationForGameFeatures)
+						{
+							// Only stage localization for this plugin if it was actually cooked. This is checked later.
+							if (StagedPlugin.Value.IsUnderDirectory(GameFeaturePluginDir))
+							{
+								PluginsSkippedStagingLocalization.Add(StagedPlugin);
+								continue;
+							}
+						}
 						StageLocalizationDataForPlugin(SC, CulturesToStage, StagedPlugin.Value);
 					}
 
@@ -1839,6 +1965,12 @@ namespace AutomationScripts
 					{
 						List<FileReference> CookedFiles = DiscoverCookedFiles(Params, SC, /* bAlwaysFullyScanCookDir */ true);
 
+						if (Params.StageOnlyCookedLocalizationForGameFeatures)
+						{
+							// now that we have the cooked files check which plugins should have their localization staged.
+							StageLocalizationForCookedGameFeaturePlugins(SC, CulturesToStage, PluginsSkippedStagingLocalization, CookedFiles);
+						}
+
 						foreach (FileReference CookedFile in CookedFiles)
 						{
 							// Skip metadata directory
@@ -1872,6 +2004,10 @@ namespace AutomationScripts
 								SC.StageFile(CookedFileStageType.Value, CookedFile, new StagedFileReference(CookedFile.MakeRelativeTo(SC.PlatformCookDir)));
 							}
 						}
+					}
+					else if (ShouldCreateIoStoreContainerFiles(Params, SC))
+					{
+						throw new AutomationException(String.Format("A package store manifest or project store is required when staging to IoStore. Expected to find cooked directory {0}. Ensure that cooking was successful.", SC.PlatformCookDir));
 					}
 
 					SC.StageVulkanValidationLayerFiles(Params, StagedFileType.NonUFS, DirectoryReference.Combine(SC.EngineRoot, "Binaries", "ThirdParty", "Vulkan", SC.PlatformDir), StageFilesSearch.AllDirectories);
@@ -1994,6 +2130,10 @@ namespace AutomationScripts
 						String TargetPlatformName = ThisPlatform.GetCookPlatform(Params.DedicatedServer, Params.Client);
 						FileReference OutputFile = FileReference.Combine(SC.ProjectRoot, "Intermediate", "Config", TargetPlatformName, "BinaryConfig.ini");
 						String UnrealPakParams = String.Format("MakeBinaryConfig -Project=\"{0}\" -Platform={1} -OutputFile=\"{2}\" -StagedPluginsFile=\"{3}\"", SC.RawProjectPath, ConfigHierarchy.GetIniPlatformName(ThisPlatform.IniPlatformType), OutputFile.FullName, ConfigCacheInputFile.FullName);
+						if (!string.IsNullOrEmpty(SC.CustomConfig))
+						{
+							UnrealPakParams += $" -CustomConfig={SC.CustomConfig}";
+						}
 
 						RunUnrealPak(Params.RawProjectPath, UnrealPakParams, "MakeBinaryConfig");
 
@@ -2147,6 +2287,43 @@ namespace AutomationScripts
 
 		}
 
+		static void StageTagConfigFiles(DeploymentContext SC, string StagedBaseFolder, string BasePath)
+		{
+			List<string> AllRestrictedFolderNames = RestrictedFolder.GetNames().ToList();
+			AllRestrictedFolderNames.AddRange(new List<string>() { "Platforms", "Restricted", SC.StageTargetPlatform.ToString() });
+
+			List<string> AllPaths = new List<string>() { BasePath };
+
+			GetPossibleRestrictedPaths(BasePath, AllRestrictedFolderNames, AllPaths);
+
+			string TagsSettingsDirPath;
+			foreach (var Dir in AllPaths)
+			{
+				TagsSettingsDirPath = Path.Combine(Dir, "Config", "Tests");
+				if (DirectoryExists(TagsSettingsDirPath))
+				{
+					string Allowed = Path.Combine(Path.GetRelativePath(new DirectoryReference(BasePath).ParentDirectory.FullName, TagsSettingsDirPath), "Tags.ini");
+					ConsoleUtils.WriteWarning("Allowing test tags config from restricted path " + Allowed);
+					SC.ConfigFilesAllowList.Add(new StagedFileReference(Allowed));
+					StageConfigFiles(SC, new DirectoryReference(TagsSettingsDirPath), null);
+				}
+			}
+		}
+
+		static void GetPossibleRestrictedPaths(string BasePath, List<string> RestrictedFolderNames, List<string> OutRestrictedFolders)
+		{
+			string PotentialPath;
+			foreach (string RestrictedFolderName in RestrictedFolderNames)
+			{
+				PotentialPath = Path.Combine(BasePath, RestrictedFolderName);
+				if (DirectoryExists(PotentialPath))
+				{
+					OutRestrictedFolders.Add(PotentialPath);
+					GetPossibleRestrictedPaths(PotentialPath, RestrictedFolderNames, OutRestrictedFolders);
+				}
+			}
+		}
+
 		/// <summary>
 		/// Stage the appropriate config files from the given input directory
 		/// </summary>
@@ -2156,7 +2333,8 @@ namespace AutomationScripts
 		static void StageConfigFiles(DeploymentContext SC, DirectoryReference ConfigDir, string PlatformExtensionName)
 		{
 			List<FileReference> ConfigFiles = SC.FindFilesToStage(ConfigDir, "*.ini", StageFilesSearch.AllDirectories);
-			foreach (FileReference ConfigFile in ConfigFiles)
+			ConcurrentBag<FileReference> ConfigsToStage = new ConcurrentBag<FileReference>();
+			ConfigFiles.AsParallel().ForAll(ConfigFile =>
 			{
 				Nullable<bool> ShouldStage = ShouldStageConfigFile(SC, ConfigDir, ConfigFile, PlatformExtensionName);
 				if (ShouldStage == null)
@@ -2168,13 +2346,17 @@ namespace AutomationScripts
 
 				if (ShouldStage ?? true)
 				{
-					SC.StageFile(StagedFileType.UFS, ConfigFile);
-					Logger.LogInformation("Including config file {ConfigFile}", ConfigFile);
+					ConfigsToStage.Add(ConfigFile);
 				}
 				else
 				{
 					Logger.LogInformation("Excluding config file {ConfigFile}", ConfigFile);
 				}
+			});
+			foreach (FileReference ConfigFile in ConfigsToStage)
+			{
+				SC.StageFile(StagedFileType.UFS, ConfigFile);
+				Logger.LogInformation("Including config file {ConfigFile}", ConfigFile);
 			}
 		}
 
@@ -2919,7 +3101,7 @@ namespace AutomationScripts
 				}
 			}
 
-			if (Params.ApplyIoStoreOnDemand)
+			if (Params.CreateDefaultOnDemandPakRule)
 			{
 				// If there are no pak rules for an 'OnDemand' container we will need to create one via CreateIoStoreOnDemandPakRules
 				if (RulesList.FindIndex(x => x.bOnDemand == true) == -1)
@@ -3046,6 +3228,8 @@ namespace AutomationScripts
 			return null;
 		}
 
+		const string OptionalBulkDataFileExtension = ".uptnl";
+
 		/// <summary>
 		/// Creates a pak file using staging context (single manifest)
 		/// </summary>
@@ -3061,24 +3245,45 @@ namespace AutomationScripts
 
 			List<PakFileRules> PakRulesList = GetPakFileRules(Params, SC);
 
-			ConcurrentBag<string> FilesToRemove = new ConcurrentBag<string>();
+			ConcurrentDictionary<string, string> DefaultPak = new ConcurrentDictionary<string, string>(Environment.ProcessorCount, UnrealPakResponseFile.Count());
+			ConcurrentDictionary<string, string> OptionalPak = new ConcurrentDictionary<string, string>(Environment.ProcessorCount, UnrealPakResponseFile.Count());
+			ConcurrentDictionary<string, string> OnDemandPak = new ConcurrentDictionary<string, string>(Environment.ProcessorCount, UnrealPakResponseFile.Count());
+			ConcurrentDictionary<string, string> OnDemandOptionalPak = new ConcurrentDictionary<string, string>(Environment.ProcessorCount, UnrealPakResponseFile.Count());
 
 			// Apply the pak file rules, this can remove things but will not override the pak file name
 			Parallel.ForEach(UnrealPakResponseFile, StagingFile =>
 			{
 				bool bExcludeFromPaks = false;
-				ApplyPakFileRules(PakRulesList, StagingFile, null, null, out bExcludeFromPaks);
+				PakFileRules? MatchingRule = ApplyPakFileRules(PakRulesList, StagingFile, null, null, out bExcludeFromPaks);
 
 				if (bExcludeFromPaks)
 				{
-					FilesToRemove.Add(StagingFile.Key);
+					return;
+				}
+
+				string OriginalFilename = StagingFile.Key;
+				string OrigExt = Path.GetExtension(OriginalFilename);
+
+				if (Params.GenerateOnDemandPakForNonChunkedBuild && MatchingRule.HasValue && MatchingRule.Value.bOnDemand)
+				{
+					if (Params.GenerateOptionalPakForNonChunkedBuild && OrigExt.Equals(OptionalBulkDataFileExtension))
+					{
+						OnDemandOptionalPak.TryAdd(StagingFile.Key, StagingFile.Value);
+					}
+					else
+					{
+						OnDemandPak.TryAdd(StagingFile.Key, StagingFile.Value);
+					}
+				}
+				else if (Params.GenerateOptionalPakForNonChunkedBuild && OrigExt.Equals(OptionalBulkDataFileExtension))
+				{
+					OptionalPak.TryAdd(StagingFile.Key, StagingFile.Value);
+				}
+				else
+				{
+					DefaultPak.TryAdd(StagingFile.Key, StagingFile.Value);
 				}
 			});
-
-			foreach (var FileToRemove in FilesToRemove.ToArray())
-			{
-				UnrealPakResponseFile.Remove(FileToRemove);
-			}
 
 			EncryptionAndSigning.CryptoSettings PakCryptoSettings = Params.DLCOverrideCryptoSettings;
 			if (PakCryptoSettings == null)
@@ -3087,7 +3292,23 @@ namespace AutomationScripts
 			}
 
 			List<CreatePakParams> PakInputs = new List<CreatePakParams>();
-			PakInputs.Add(new CreatePakParams(SC.ShortProjectName, UnrealPakResponseFile, Params.Compressed, Params.RehydrateAssets, Params.DLCOverrideEncryptionKeyGuid));
+			PakInputs.Add(new CreatePakParams(SC.ShortProjectName, DefaultPak.ToDictionary(), Params.Compressed, Params.RehydrateAssets, Params.DLCOverrideEncryptionKeyGuid));
+			if (!OptionalPak.IsEmpty)
+			{
+				string OptionalPakName = SC.ShortProjectName + "optional";
+				PakInputs.Add(new CreatePakParams(OptionalPakName, OptionalPak.ToDictionary(), Params.Compressed, Params.RehydrateAssets, Params.DLCOverrideEncryptionKeyGuid));
+			}
+			if (!OnDemandPak.IsEmpty)
+			{
+				string OnDemandPakName = SC.ShortProjectName + "ondemand";
+				PakInputs.Add(new CreatePakParams(OnDemandPakName, OnDemandPak.ToDictionary(), Params.Compressed, Params.RehydrateAssets, Params.DLCOverrideEncryptionKeyGuid, bOnDemand : true));
+			}
+			if (!OnDemandOptionalPak.IsEmpty)
+			{
+				string OnDemandOptionalPakName = SC.ShortProjectName + "ondemandoptional";
+				PakInputs.Add(new CreatePakParams(OnDemandOptionalPakName, OnDemandOptionalPak.ToDictionary(), Params.Compressed, Params.RehydrateAssets, Params.DLCOverrideEncryptionKeyGuid, bOnDemand : true));
+			}
+
 			CreatePaks(Params, SC, PakInputs, PakCryptoSettings);
 		}
 
@@ -3943,9 +4164,18 @@ namespace AutomationScripts
 				StagedFileReference OutputRelativeLocation;
 				if (Params.HasDLCName)
 				{
+					string DLCPakName = null;
+					if (Params.DLCSkipNamedPak)
+					{
+						DLCPakName = OutputFilename;
+					}
+					else
+					{
+						DLCPakName = Params.DLCFile.GetFileNameWithoutExtension() + OutputFilename;
+					}
 					if (Params.DLCOverrideStagedSubDir != null)
 					{
-						OutputRelativeLocation = StagedFileReference.Combine(SC.RelativeProjectRootForStage, Params.DLCOverrideStagedSubDir, "Content", "Paks", Params.DLCFile.GetFileNameWithoutExtension() + OutputFilename + ".pak");
+						OutputRelativeLocation = StagedFileReference.Combine(SC.RelativeProjectRootForStage, Params.DLCOverrideStagedSubDir, "Content", "Paks", DLCPakName + ".pak");
 					}
 					else
 					{
@@ -3959,7 +4189,7 @@ namespace AutomationScripts
 							// if the plugin is external, the MakeRelativeTo above will fail, so just use the plugin name as the directory
 							PluginSubdirectory = Params.DLCFile.GetFileNameWithoutAnyExtensions();
 						}
-						OutputRelativeLocation = StagedFileReference.Combine(SC.RelativeProjectRootForStage, PluginSubdirectory, "Content", "Paks", SC.FinalCookPlatform, Params.DLCFile.GetFileNameWithoutExtension() + OutputFilename + ".pak");
+						OutputRelativeLocation = StagedFileReference.Combine(SC.RelativeProjectRootForStage, PluginSubdirectory, "Content", "Paks", SC.FinalCookPlatform, DLCPakName + ".pak");
 					}
 				}
 				else
@@ -4339,7 +4569,8 @@ namespace AutomationScripts
 				{	
 					AdditionalArgs += " -AlphaSortClusterPackageLists";
 				}
-				
+
+				AdditionalArgs += $" -platform={ConfigHierarchy.GetIniPlatformName(SC.StageTargetPlatform.IniPlatformType)}";
 
 				AdditionalArgs += " " + Params.AdditionalIoStoreOptions;
 
@@ -4359,7 +4590,7 @@ namespace AutomationScripts
 				StringBuilder UploadArgs = new StringBuilder();
 				if (Params.Upload.ToLower() == "localzen")
 				{
-					int Port = 8558;
+					int Port = ZenRunContext.DefaultPort;
 					string ServiceUrl = string.Format("http://127.0.0.1:{0}", Port);
 					List<string> Addresses = GetHostAddresses(SC);
 					if (Addresses.Count > 0)
@@ -4450,6 +4681,10 @@ namespace AutomationScripts
 
 					InternalUtils.SafeCreateDirectory(Path.GetDirectoryName(ReleaseVersionPath));
 					InternalUtils.SafeCopyFile(OutputLocation.FullName, ReleaseVersionPath);
+					if (InternalUtils.SafeFileExists(Path.ChangeExtension(OutputLocation.FullName, ".sig")))
+					{
+						InternalUtils.SafeCopyFile(Path.ChangeExtension(OutputLocation.FullName, ".sig"), Path.ChangeExtension(ReleaseVersionPath, ".sig"));
+					}
 					if (bShouldCreateIoStoreContainerFiles)
 					{
 						InternalUtils.SafeCopyFile(Path.ChangeExtension(OutputLocation.FullName, ".utoc"), Path.ChangeExtension(ReleaseVersionPath, ".utoc"));
@@ -4590,6 +4825,7 @@ namespace AutomationScripts
 						{
 							HashSet<string> IncludedExtensions = new HashSet<string>();
 							IncludedExtensions.Add(OutputFilenameExtension);
+							IncludedExtensions.Add(".sig");
 							if (bShouldCreateIoStoreContainerFiles)
 							{
 								IncludedExtensions.Add(".ucas");
@@ -4883,8 +5119,10 @@ namespace AutomationScripts
 				{
 					HttpResponseMessage HttpGetResult = null;
 
-					HttpClient HttpClient = new HttpClient();
-					using var Request = new HttpRequestMessage(HttpMethod.Get, string.Format("http://{0}:{1}/prj/{2}/oplog/{3}/{4}", SC.PackageStoreData.ZenServerStore.HostName, SC.PackageStoreData.ZenServerStore.HostPort, SC.PackageStoreData.ZenServerStore.ProjectId, SC.PackageStoreData.ZenServerStore.OplogId, ZenFile.ChunkId.ToString()));
+					GetZenHostNameAndPort(SC, out string SocketHostNameAndPort, out string HttpHostNameAndPort);
+					HttpClient HttpClient = ZenUtils.CreateHttpClient(SocketHostNameAndPort);
+					using var Request = new HttpRequestMessage(HttpMethod.Get, string.Format("http://{0}/prj/{1}/oplog/{2}/{3}",
+						HttpHostNameAndPort, SC.PackageStoreData.ZenServerStore.ProjectId, SC.PackageStoreData.ZenServerStore.OplogId, ZenFile.ChunkId.ToString()));
 					Request.Headers.Add("Accept", "application/octet-stream");
 					try
 					{
@@ -4892,12 +5130,14 @@ namespace AutomationScripts
 					}
 					catch
 					{
-						throw new AutomationException(String.Format("Failed sending chunk request to Zen at {0}:{1}. Ensure that the server is running.", SC.PackageStoreData.ZenServerStore.HostName, SC.PackageStoreData.ZenServerStore.HostPort));
+						throw new AutomationException(String.Format("Failed sending chunk request to Zen at {0}. Ensure that the server is running.",
+							SocketHostNameAndPort));
 					}
 
 					if (!HttpGetResult.IsSuccessStatusCode)
 					{
-						throw new AutomationException(String.Format("Failed reading chunk {0}.{1} from Zen. Ensure that cooking was successful.", SC.PackageStoreData.ZenServerStore.ProjectId, SC.PackageStoreData.ZenServerStore.OplogId));
+						throw new AutomationException(String.Format("Failed reading chunk {0}.{1} from Zen. Ensure that cooking was successful.",
+							SC.PackageStoreData.ZenServerStore.ProjectId, SC.PackageStoreData.ZenServerStore.OplogId));
 					}
 					Task<byte[]> ReadChunkTask = HttpGetResult.Content.ReadAsByteArrayAsync();
 					ReadChunkTask.Wait();
@@ -5016,7 +5256,6 @@ namespace AutomationScripts
 					ChunkDefinitions.Add(CD);
 				}
 
-				const string OptionalBulkDataFileExtension = ".uptnl";
 				ConcurrentDictionary<string, ChunkDefinition> AdditionalChunks = new ConcurrentDictionary<string, ChunkDefinition>(StringComparer.InvariantCultureIgnoreCase);
 				ChunkDefinition DefaultChunk = ChunkDefinitions[DefaultChunkIndex];
 
@@ -5676,6 +5915,7 @@ namespace AutomationScripts
 				var ThisPlatform = SC.StageTargetPlatform;
 				ThisPlatform.PostStagingFileCopy(Params, SC);
 			}
+			SC.CustomStagingHandlers.ForEach(H => H.PostStagingFileCopy(Params, SC));
 		}
 
 		private static DirectoryReference GetIntermediateCommandlineDir(DeploymentContext SC)
@@ -6129,6 +6369,8 @@ namespace AutomationScripts
 				LogDeploymentContext(SC);
 
 				SC.CustomDeployment = SC.StageTargetPlatform?.GetCustomDeploymentHandler(Params, SC);
+				SC.CustomStagingHandlers = CustomStagingHandler.GetCustomStagingHandlers(Params, SC);
+
 
 				if (Params.PreModifyDeploymentContextCallback != null)
 				{
@@ -6164,6 +6406,7 @@ namespace AutomationScripts
 				try
 				{
 					SC.CustomStageCopyHandler = CustomStageCopyHandler.Create(CustomStageCopyHandlerName);
+					SC.CustomStageCopyHandler.Init(ConfigCache.ReadHierarchy(ConfigHierarchyType.Engine, DirectoryReference.FromFile(Params.RawProjectPath), SC.StageTargetPlatform.IniPlatformType));
 				}
 				catch
 				{

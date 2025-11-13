@@ -6,6 +6,7 @@ CustomizableObjectMeshUpdate.cpp: Helpers to stream in CustomizableObject skelet
 
 
 #include "MuCO/CustomizableObjectMeshUpdate.h"
+
 #include "Components/SkinnedMeshComponent.h"
 
 #include "MutableStreamRequest.h"
@@ -13,6 +14,7 @@ CustomizableObjectMeshUpdate.cpp: Helpers to stream in CustomizableObject skelet
 #include "MuCO/CustomizableObjectSystemPrivate.h"
 #include "MuCO/CustomizableObjectSkeletalMesh.h"
 #include "MuCO/UnrealConversionUtils.h"
+#include "MuCO/UnrealMutableImageProvider.h"
 
 #include "MuR/Model.h"
 #include "MuR/MeshBufferSet.h"
@@ -40,7 +42,7 @@ FCustomizableObjectMeshStreamIn::FCustomizableObjectMeshStreamIn(
 	const TSharedPtr<FModelStreamableBulkData>& ModelStreamableBulkData) :
 	FSkeletalMeshStreamIn(InMesh, CreateResourcesThread)
 {
-	OperationData = MakeShared<FMutableMeshOperationData>();
+	OperationData = MakeShared<FMutableUpdateMeshContext>();
 
 	// This must run in the mutable thread.
 	check(UCustomizableObjectSystem::IsCreated());
@@ -48,6 +50,10 @@ FCustomizableObjectMeshStreamIn::FCustomizableObjectMeshStreamIn(
 
 	OperationData->Model = InMesh->Model;
 	OperationData->Parameters = InMesh->Parameters;
+	OperationData->MeshIdRegistry = InMesh->MeshIdRegistry;
+	OperationData->ImageIdRegistry = InMesh->ImageIdRegistry;
+	OperationData->MaterialIdRegistry = InMesh->MaterialIdRegistry;
+	OperationData->ExternalResourceProvider = InMesh->ExternalResourceProvider;
 	OperationData->State = InMesh->State;
 
 	OperationData->ModelStreamableBulkData = ModelStreamableBulkData;
@@ -164,7 +170,7 @@ void FCustomizableObjectMeshStreamIn::DoCancelMeshUpdate(const FContext& Context
 
 namespace impl
 {
-	void Task_Mutable_UpdateMesh_End(const TSharedPtr<FMutableMeshOperationData> OperationData, TRefCountPtr<FCustomizableObjectMeshStreamIn>& Task, mu::FInstance::FID InstanceID)
+	void Task_Mutable_UpdateMesh_End(const TSharedPtr<FMutableUpdateMeshContext> OperationData, TRefCountPtr<FCustomizableObjectMeshStreamIn>& Task, UE::Mutable::Private::FInstance::FID InstanceID)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(Task_Mutable_UpdateMesh_End);
 
@@ -183,9 +189,9 @@ namespace impl
 	}
 
 	void Task_Mutable_UpdateMesh_Loop(
-		const TSharedPtr<FMutableMeshOperationData> OperationData,
+		const TSharedPtr<FMutableUpdateMeshContext> OperationData,
 		TRefCountPtr<FCustomizableObjectMeshStreamIn>& Task,
-		mu::FInstance::FID InstanceID,
+		UE::Mutable::Private::FInstance::FID InstanceID,
 		int32 LODIndex)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(Task_Mutable_UpdateMesh_Loop);
@@ -196,10 +202,10 @@ namespace impl
 			return;
 		}
 
-		const mu::FResourceID MeshID = OperationData->MeshIDs[LODIndex];
+		const UE::Mutable::Private::FMeshId& MeshID = OperationData->MeshIDs[LODIndex];
 
-		constexpr mu::EMeshContentFlags MeshContentFilter = mu::EMeshContentFlags::AllFlags;
-		UE::Tasks::TTask<TSharedPtr<const mu::FMesh>> GetMeshTask = OperationData->System->GetMesh(InstanceID, MeshID, MeshContentFilter);
+		constexpr UE::Mutable::Private::EMeshContentFlags MeshContentFilter = UE::Mutable::Private::EMeshContentFlags::AllFlags;
+		UE::Tasks::TTask<TSharedPtr<const UE::Mutable::Private::FMesh>> GetMeshTask = OperationData->System->GetMesh(InstanceID, MeshID, MeshContentFilter);
 
 		UE::Tasks::AddNested(UE::Tasks::Launch(TEXT("Task_MutableGetMeshes_GetMesh_Post"), [=]() mutable
 			{
@@ -211,7 +217,7 @@ namespace impl
 			LowLevelTasks::ETaskPriority::Inherit));
 	}
 
-	void Task_Mutable_UpdateMesh(const TSharedPtr<FMutableMeshOperationData> OperationData, TRefCountPtr<FCustomizableObjectMeshStreamIn>& Task)
+	void Task_Mutable_UpdateMesh(const TSharedPtr<FMutableUpdateMeshContext> OperationData, TRefCountPtr<FCustomizableObjectMeshStreamIn>& Task)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(Task_Mutable_UpdateMesh);
 
@@ -222,8 +228,8 @@ namespace impl
 
 		TRACE_BEGIN_REGION(UE_MUTABLE_UPDATE_MESH_REGION);
 
-		TSharedPtr<mu::FSystem> System = OperationData->System;
-		const TSharedPtr<mu::FModel, ESPMode::ThreadSafe> Model = OperationData->Model;
+		TSharedPtr<UE::Mutable::Private::FSystem> System = OperationData->System;
+		const TSharedPtr<UE::Mutable::Private::FModel, ESPMode::ThreadSafe> Model = OperationData->Model;
 
 #if WITH_EDITOR
 		// Recompiling a CO in the editor will invalidate the previously generated Model. Check that it is valid before accessing the streamed data.
@@ -236,14 +242,21 @@ namespace impl
 #endif
 
 		// For now, we are forcing the recreation of mutable-side instances with every update.
-		mu::FInstance::FID InstanceID = System->NewInstance(Model);
+		UE::Mutable::Private::FInstance::FID InstanceID = System->NewInstance(Model, OperationData->ExternalResourceProvider);
 		UE_LOG(LogMutable, Verbose, TEXT("Creating Mutable instance with id [%d] for a mesh update"), InstanceID);
 
 		// LOD mask, set to all ones to build all LODs
 		const uint32 LODMask = 0xFFFFFFFF;
 
 		// Main instance generation step
-		TSharedPtr<const mu::FInstance> Instance = System->BeginUpdate(InstanceID, OperationData->Parameters, OperationData->State, LODMask);
+		TSharedPtr<const UE::Mutable::Private::FInstance> Instance = System->BeginUpdate_MutableThread(InstanceID,
+			OperationData->Parameters,
+			OperationData->MeshIdRegistry,
+			OperationData->ImageIdRegistry,
+			OperationData->MaterialIdRegistry,
+			OperationData->State,
+			LODMask);
+		
 		check(Instance);
 
 		Task_Mutable_UpdateMesh_Loop(OperationData, Task, InstanceID, OperationData->PendingFirstLODIdx + OperationData->AssetLODBias);
@@ -301,7 +314,7 @@ void FCustomizableObjectMeshStreamIn::RequestMeshUpdate(const FContext& Context)
 			FMutableStreamRequest StreamRequest(RefThis->OperationData->ModelStreamableBulkData);
 
 			// Get morphs to be streamed.
-			for (TSharedPtr<const mu::FMesh>& Mesh : RefThis->OperationData->Meshes)
+			for (TSharedPtr<const UE::Mutable::Private::FMesh>& Mesh : RefThis->OperationData->Meshes)
 			{
 				if (!Mesh)
 				{
@@ -382,7 +395,9 @@ void FCustomizableObjectMeshStreamIn::ConvertMesh(const FContext& Context, bool&
 
 	for (int32 LODIndex = PendingFirstLODIdx; LODIndex < CurrentFirstLODIdx; ++LODIndex)
 	{
-		TSharedPtr<const mu::FMesh> MutableMesh = OperationData->Meshes[LODIndex + Context.AssetLODBias];
+		const int32 LODIndexAbsolute = LODIndex + Context.AssetLODBias;
+
+		TSharedPtr<const UE::Mutable::Private::FMesh> MutableMesh = OperationData->Meshes[LODIndexAbsolute];
 
 		if (!MutableMesh)
 		{
@@ -397,15 +412,15 @@ void FCustomizableObjectMeshStreamIn::ConvertMesh(const FContext& Context, bool&
 			Abort();
 			return;
 		}
-
-		const bool bNeedsCPUAccess = Mesh->GetResourceForRendering()->RequiresCPUSkinning(GMaxRHIFeatureLevel) || Mesh->NeedCPUData(LODIndex);
+		
+		const bool bNeedsCPUAccess = Mesh->GetResourceForRendering()->RequiresCPUSkinning(GMaxRHIFeatureLevel) || Mesh->NeedCPUData(LODIndexAbsolute);
 
 		FSkeletalMeshLODRenderData& LODResource = *Context.LODResourcesView[LODIndex];
 		UnrealConversionUtils::CopyMutableVertexBuffers(LODResource, MutableMesh.Get(), bNeedsCPUAccess);
-		UnrealConversionUtils::CopyMutableIndexBuffers(LODResource, MutableMesh.Get(), Mesh->SurfaceIDs[LODIndex], bOutMarkRenderStateDirty);
-		UnrealConversionUtils::CopyMutableSkinWeightProfilesBuffers(LODResource, *const_cast<UCustomizableObjectSkeletalMesh*>(Mesh), LODIndex, MutableMesh.Get(), Mesh->SkinWeightProfileIDs);
-		UnrealConversionUtils::MorphTargetVertexInfoBuffers(LODResource, *Mesh, *MutableMesh.Get(), OperationData->MorphTargetMeshData, LODIndex);
-		UnrealConversionUtils::ClothVertexBuffers(LODResource, *MutableMesh.Get(), OperationData->ClothingMeshData, LODIndex);
+		UnrealConversionUtils::CopyMutableIndexBuffers(LODResource, MutableMesh.Get(), Mesh->SurfaceIDs[LODIndexAbsolute], bOutMarkRenderStateDirty);
+		UnrealConversionUtils::CopyMutableSkinWeightProfilesBuffers(LODResource, *const_cast<UCustomizableObjectSkeletalMesh*>(Mesh), LODIndexAbsolute, MutableMesh.Get(), Mesh->SkinWeightProfileIDs);
+		UnrealConversionUtils::MorphTargetVertexInfoBuffers(LODResource, *Mesh, *MutableMesh.Get(), OperationData->MorphTargetMeshData, LODIndexAbsolute);
+		UnrealConversionUtils::ClothVertexBuffers(LODResource, *MutableMesh.Get(), OperationData->ClothingMeshData, LODIndexAbsolute);
 		
 		UnrealConversionUtils::UpdateSkeletalMeshLODRenderDataBuffersSize(LODResource);
 	}

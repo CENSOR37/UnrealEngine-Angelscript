@@ -12,7 +12,10 @@
 #include "InsightsCore/Common/TimeUtils.h"
 
 // TraceInsights
+#include "Insights/InsightsManager.h"
 #include "Insights/Log.h"
+
+#define LOCTEXT_NAMESPACE "UE::Insights::SLogView"
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 // FLogMessageRecord
@@ -22,7 +25,6 @@ FLogMessageRecord::FLogMessageRecord(const TraceServices::FLogMessageInfo& Trace
 	: Time(TraceLogMessage.Time)
 	//, Category(FText::FromString(TraceLogMessage.Category))
 	//, Message(FText::FromString(TraceLogMessage.Message))
-	, File(FText::FromString(TraceLogMessage.File))
 	, Line(TraceLogMessage.Line)
 	, Index(static_cast<uint32>(TraceLogMessage.Index))
 	, Verbosity(TraceLogMessage.Verbosity)
@@ -34,6 +36,10 @@ FLogMessageRecord::FLogMessageRecord(const TraceServices::FLogMessageInfo& Trace
 		CategoryStr.RightChopInline(3, EAllowShrinking::No);
 	}
 	Category = FText::FromString(MoveTemp(CategoryStr));
+
+	FString UsableFile;
+	UE::Insights::FInsightsManager::Get()->GetSourceFilePathHelper().GetUsableFilePath(TraceLogMessage.File, UsableFile);
+	File = FText::FromString(UsableFile);
 
 	// Strip the trailing whitespaces (ex. some messages ends with "\n" and we do not want the LogView rows to have an unnecessary increased height).
 	FString MessageStr(TraceLogMessage.Message);
@@ -53,6 +59,26 @@ FText FLogMessageRecord::GetIndexAsText() const
 FText FLogMessageRecord::GetTimeAsText() const
 {
 	return FText::FromString(UE::Insights::FormatTimeHMS(Time, UE::Insights::FTimeValue::Microsecond));
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FText FLogMessageRecord::GetAbsoluteDateTime(double BaseDateTime) const
+{
+	if (BaseDateTime == 0)
+	{
+		return LOCTEXT("UnknownDateTime", "Unknown Date-Time");
+	}
+	
+	FDateTime DT = FDateTime::FromUnixTimestampDecimal(BaseDateTime + Time);
+	return FText::FromString(FString::Printf(TEXT("%04d.%02d.%02d-%02d.%02d.%02d:%03d"),
+		DT.GetYear(),
+		DT.GetMonth(),
+		DT.GetDay(),
+		DT.GetHour(),
+		DT.GetMinute(),
+		DT.GetSecond(),
+		DT.GetMillisecond()));
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -170,3 +196,5 @@ TSharedPtr<FLogMessageRecord> FLogMessageCache::GetUncached(uint64 Index) const
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////////////////////////
+
+#undef LOCTEXT_NAMESPACE

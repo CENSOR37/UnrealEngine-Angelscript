@@ -14,8 +14,6 @@
 #include "ShaderParameterStruct.h"
 #include "SystemTextures.h"
 #include "TextureResource.h"
-#include "Models/AnamorphicLensModel.h"
-#include "Models/SphericalLensModel.h"
 
 TAutoConsoleVariable<int32> CVarLensDistortionInvertGridDensity(
 	TEXT("r.LensDistortion.InvertGridDensity"),
@@ -50,64 +48,17 @@ void FLensDistortionSceneViewExtension::UpdateDistortionState_AnyThread(ACameraA
 	DistortionStateMap.Add(CameraActor->GetUniqueID(), MoveTemp(CamProxy));
 }
 
+bool FLensDistortionSceneViewExtension::HasDistortionState_AnyThread() const
+{
+	FScopeLock ScopeLock(&DistortionStateMapCriticalSection);
+	return DistortionStateMap.Num() > 0;
+}
+
 void FLensDistortionSceneViewExtension::ClearDistortionState_AnyThread(ACameraActor* CameraActor)
 {
 	FScopeLock ScopeLock(&DistortionStateMapCriticalSection);
 	DistortionStateMap.Remove(CameraActor->GetUniqueID());
 }
-
-BEGIN_SHADER_PARAMETER_STRUCT(FSphericalDistortionParams, )
-	SHADER_PARAMETER(FVector2f, FocalLength)
-	SHADER_PARAMETER(FVector2f, ImageCenter)
-	SHADER_PARAMETER(float, K1)
-	SHADER_PARAMETER(float, K2)
-	SHADER_PARAMETER(float, K3)
-	SHADER_PARAMETER(float, P1)
-	SHADER_PARAMETER(float, P2)
-END_SHADER_PARAMETER_STRUCT()
-
-BEGIN_SHADER_PARAMETER_STRUCT(FAnamorphicDistortionParams, )
-	SHADER_PARAMETER(float, PixelAspect)
-	SHADER_PARAMETER(FVector2f, FilmbackSize)
-	SHADER_PARAMETER(FVector2f, Squeeze)
-	SHADER_PARAMETER(float, LensRotation)
-	SHADER_PARAMETER(float, CX02)
-	SHADER_PARAMETER(float, CX04)
-	SHADER_PARAMETER(float, CX22)
-	SHADER_PARAMETER(float, CX24)
-	SHADER_PARAMETER(float, CX44)
-	SHADER_PARAMETER(float, CY02)
-	SHADER_PARAMETER(float, CY04)
-	SHADER_PARAMETER(float, CY22)
-	SHADER_PARAMETER(float, CY24)
-	SHADER_PARAMETER(float, CY44)
-END_SHADER_PARAMETER_STRUCT()
-
-class FDrawDistortionDisplacementMapCS : public FGlobalShader
-{
-	DECLARE_GLOBAL_SHADER(FDrawDistortionDisplacementMapCS);
-	SHADER_USE_PARAMETER_STRUCT(FDrawDistortionDisplacementMapCS, FGlobalShader);
-
-	class FDistortionModelDim : SHADER_PERMUTATION_ENUM_CLASS("DISTORTION_MODEL", FLensDistortionSceneViewExtension::EDistortionModel);
-	using FPermutationDomain = TShaderPermutationDomain<FDistortionModelDim>;
-	
-	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
-		SHADER_PARAMETER(FVector2f, ThreadIdToUV)
-		SHADER_PARAMETER(float, InverseOverscan)
-		SHADER_PARAMETER(float, CameraOverscan)
-		SHADER_PARAMETER_STRUCT_INCLUDE(FSphericalDistortionParams, SphericalDistortionParams)
-		SHADER_PARAMETER_STRUCT_INCLUDE(FAnamorphicDistortionParams, AnamorphicDistortionParams)
-		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D, OutDistortionMap)
-	END_SHADER_PARAMETER_STRUCT()
-
-	// Called by the engine to determine which permutations to compile for this shader
-	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
-	{
-		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
-	}
-};
-
-IMPLEMENT_GLOBAL_SHADER(FDrawDistortionDisplacementMapCS, "/Plugin/CameraCalibrationCore/Private/DrawDisplacementMaps.usf", "MainCS", SF_Compute);
 
 
 class FBlendDistortionDisplacementMapCS : public FGlobalShader
@@ -135,7 +86,7 @@ class FBlendDistortionDisplacementMapCS : public FGlobalShader
 	// Called by the engine to determine which permutations to compile for this shader
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
-		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
+		return GetMaxSupportedFeatureLevel(Parameters.Platform) >= ERHIFeatureLevel::SM5;
 	}
 };
 
@@ -231,7 +182,7 @@ public:
 
 IMPLEMENT_GLOBAL_SHADER(FRecenterSTDisplacementMapPS, "/Plugin/CameraCalibrationCore/Private/RecenterSTDisplacementMaps.usf", "MainPS", SF_Pixel);
 
-void FLensDistortionSceneViewExtension::DrawDisplacementMap_RenderThread(FRDGBuilder& GraphBuilder, const FLensDistortionState& CurrentState, EDistortionModel DistortionModel, float InverseOverscan, float CameraOverscan, const FVector2D& SensorSize, FRDGTextureRef& OutDistortionMapWithOverscan)
+void FLensDistortionSceneViewExtension::DrawDisplacementMap_RenderThread(FRDGBuilder& GraphBuilder, const FLensDistortionState& CurrentState, ULensDistortionModelHandlerBase* ModelHandler, float InverseOverscan, float CameraOverscan, const FVector2D& SensorSize, FRDGTextureRef& OutDistortionMapWithOverscan) const
 {
 	if (CurrentState.DistortionInfo.Parameters.IsEmpty())
 	{
@@ -239,58 +190,21 @@ void FLensDistortionSceneViewExtension::DrawDisplacementMap_RenderThread(FRDGBui
 		return;
 	}
 
-	FDrawDistortionDisplacementMapCS::FPermutationDomain PermutationVector;
-	PermutationVector.Set<FDrawDistortionDisplacementMapCS::FDistortionModelDim>(DistortionModel);
-	
-	FDrawDistortionDisplacementMapCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FDrawDistortionDisplacementMapCS::FParameters>();
-
-	PassParameters->OutDistortionMap = GraphBuilder.CreateUAV(OutDistortionMapWithOverscan);
+	// Check if we have a valid handler
+	if (!ModelHandler)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("No model handler available in DrawDisplacementMap_RenderThread, using dummy texture"));
+		OutDistortionMapWithOverscan = GSystemTextures.GetBlackDummy(GraphBuilder);
+		return;
+	}
 
 	FIntPoint DistortionMapResolution = OutDistortionMapWithOverscan->Desc.Extent;
-	PassParameters->ThreadIdToUV = FVector2f(1.0f) / FVector2f(DistortionMapResolution);
 
-	if (DistortionModel == EDistortionModel::SphericalDistortion)
-	{
-		PassParameters->SphericalDistortionParams.ImageCenter = FVector2f(CurrentState.ImageCenter.PrincipalPoint);
-		PassParameters->SphericalDistortionParams.FocalLength = FVector2f(CurrentState.FocalLengthInfo.FxFy);
-
-		PassParameters->SphericalDistortionParams.K1 = CurrentState.DistortionInfo.Parameters[0];
-		PassParameters->SphericalDistortionParams.K2 = CurrentState.DistortionInfo.Parameters[1];
-		PassParameters->SphericalDistortionParams.K3 = CurrentState.DistortionInfo.Parameters[2];
-		PassParameters->SphericalDistortionParams.P1 = CurrentState.DistortionInfo.Parameters[3];
-		PassParameters->SphericalDistortionParams.P2 = CurrentState.DistortionInfo.Parameters[4];
-	}
-	else if (DistortionModel == EDistortionModel::AnamorphicDistortion)
-	{
-		PassParameters->AnamorphicDistortionParams.FilmbackSize = FVector2f(SensorSize.X * CurrentState.DistortionInfo.Parameters[0], SensorSize.Y);
-		PassParameters->AnamorphicDistortionParams.PixelAspect = CurrentState.DistortionInfo.Parameters[0];
-		PassParameters->AnamorphicDistortionParams.CX02 = CurrentState.DistortionInfo.Parameters[1];
-		PassParameters->AnamorphicDistortionParams.CX04 = CurrentState.DistortionInfo.Parameters[2];
-		PassParameters->AnamorphicDistortionParams.CX22 = CurrentState.DistortionInfo.Parameters[3];
-		PassParameters->AnamorphicDistortionParams.CX24 = CurrentState.DistortionInfo.Parameters[4];
-		PassParameters->AnamorphicDistortionParams.CX44 = CurrentState.DistortionInfo.Parameters[5];
-		PassParameters->AnamorphicDistortionParams.CY02 = CurrentState.DistortionInfo.Parameters[6];
-		PassParameters->AnamorphicDistortionParams.CY04 = CurrentState.DistortionInfo.Parameters[7];
-		PassParameters->AnamorphicDistortionParams.CY22 = CurrentState.DistortionInfo.Parameters[8];
-		PassParameters->AnamorphicDistortionParams.CY24 = CurrentState.DistortionInfo.Parameters[9];
-		PassParameters->AnamorphicDistortionParams.CY44 = CurrentState.DistortionInfo.Parameters[10];
-		PassParameters->AnamorphicDistortionParams.Squeeze = FVector2f(CurrentState.DistortionInfo.Parameters[11], CurrentState.DistortionInfo.Parameters[12]);
-		PassParameters->AnamorphicDistortionParams.LensRotation = CurrentState.DistortionInfo.Parameters[13];
-	}
-	
-	PassParameters->InverseOverscan = InverseOverscan;
-	PassParameters->CameraOverscan = CameraOverscan;
-
-	TShaderMapRef<FDrawDistortionDisplacementMapCS> ComputeShader(GetGlobalShaderMap(GMaxRHIFeatureLevel), PermutationVector);
-	FComputeShaderUtils::AddPass(
-		GraphBuilder,
-		RDG_EVENT_NAME("DrawDistortionDisplacementMap"),
-		ComputeShader,
-		PassParameters,
-		FIntVector(FMath::DivideAndRoundUp(DistortionMapResolution.X, 8), FMath::DivideAndRoundUp(DistortionMapResolution.Y, 8), 1));
+	// Fully generic shader execution through handler - enables unlimited third-party extensibility
+	ModelHandler->ExecuteDistortionShader(GraphBuilder, CurrentState, InverseOverscan, CameraOverscan, SensorSize, OutDistortionMapWithOverscan);
 }
 
-void FLensDistortionSceneViewExtension::CropDisplacementMap_RenderThread(FRDGBuilder& GraphBuilder, const FRDGTextureRef& InDistortionMapWithOverscan, FRDGTextureRef& OutDistortionMap)
+void FLensDistortionSceneViewExtension::CropDisplacementMap_RenderThread(FRDGBuilder& GraphBuilder, const FRDGTextureRef& InDistortionMapWithOverscan, FRDGTextureRef& OutDistortionMap) const
 {
 	FCropDistortionDisplacementMapCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FCropDistortionDisplacementMapCS::FParameters>();
 
@@ -309,14 +223,14 @@ void FLensDistortionSceneViewExtension::CropDisplacementMap_RenderThread(FRDGBui
 		FIntVector(FMath::DivideAndRoundUp(LUTResolution.X, 8), FMath::DivideAndRoundUp(LUTResolution.Y, 8), 1));
 }
 
-void FLensDistortionSceneViewExtension::BlendDisplacementMaps_RenderThread(FRDGBuilder& GraphBuilder, const FDisplacementMapBlendingParams& BlendState, EDistortionModel DistortionModel, float InverseOverscan, float CameraOverscan, const FVector2D& SensorSize, FRDGTextureRef& OutDistortionMapWithOverscan)
+void FLensDistortionSceneViewExtension::BlendDisplacementMaps_RenderThread(FRDGBuilder& GraphBuilder, const FDisplacementMapBlendingParams& BlendState, ULensDistortionModelHandlerBase* ModelHandler, float InverseOverscan, float CameraOverscan, const FVector2D& SensorSize, FRDGTextureRef& OutDistortionMapWithOverscan) const
 {
 	FBlendDistortionDisplacementMapCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FBlendDistortionDisplacementMapCS::FParameters>();
 
 	// Draw the first distortion map, which should always be valid
 	{
 		FRDGTextureRef Distortion1 = GraphBuilder.CreateTexture(OutDistortionMapWithOverscan->Desc, TEXT("DistortingDisplacement1"));
-		DrawDisplacementMap_RenderThread(GraphBuilder, BlendState.States[0], DistortionModel, InverseOverscan, CameraOverscan, SensorSize, Distortion1);
+		DrawDisplacementMap_RenderThread(GraphBuilder, BlendState.States[0], ModelHandler, InverseOverscan, CameraOverscan, SensorSize, Distortion1);
 		PassParameters->InputDistortionMap1 = GraphBuilder.CreateSRV(Distortion1);
 	}
 
@@ -324,7 +238,7 @@ void FLensDistortionSceneViewExtension::BlendDisplacementMaps_RenderThread(FRDGB
 	if (BlendState.BlendType != EDisplacementMapBlendType::OneFocusOneZoom)
 	{
 		FRDGTextureRef Distortion2 = GraphBuilder.CreateTexture(OutDistortionMapWithOverscan->Desc, TEXT("DistortingDisplacement2"));
-		DrawDisplacementMap_RenderThread(GraphBuilder, BlendState.States[1], DistortionModel, InverseOverscan, CameraOverscan, SensorSize, Distortion2);
+		DrawDisplacementMap_RenderThread(GraphBuilder, BlendState.States[1], ModelHandler, InverseOverscan, CameraOverscan, SensorSize, Distortion2);
 		PassParameters->InputDistortionMap2 = GraphBuilder.CreateSRV(Distortion2);
 	}
 
@@ -334,8 +248,8 @@ void FLensDistortionSceneViewExtension::BlendDisplacementMaps_RenderThread(FRDGB
 		FRDGTextureRef Distortion3 = GraphBuilder.CreateTexture(OutDistortionMapWithOverscan->Desc, TEXT("DistortingDisplacement3"));
 		FRDGTextureRef Distortion4 = GraphBuilder.CreateTexture(OutDistortionMapWithOverscan->Desc, TEXT("DistortingDisplacement4"));
 
-		DrawDisplacementMap_RenderThread(GraphBuilder, BlendState.States[2], DistortionModel, InverseOverscan, CameraOverscan, SensorSize, Distortion3);
-		DrawDisplacementMap_RenderThread(GraphBuilder, BlendState.States[3], DistortionModel, InverseOverscan, CameraOverscan, SensorSize, Distortion4);
+		DrawDisplacementMap_RenderThread(GraphBuilder, BlendState.States[2], ModelHandler, InverseOverscan, CameraOverscan, SensorSize, Distortion3);
+		DrawDisplacementMap_RenderThread(GraphBuilder, BlendState.States[3], ModelHandler, InverseOverscan, CameraOverscan, SensorSize, Distortion4);
 
 		PassParameters->InputDistortionMap3 = GraphBuilder.CreateSRV(Distortion3);
 		PassParameters->InputDistortionMap4 = GraphBuilder.CreateSRV(Distortion4);
@@ -392,7 +306,7 @@ void FLensDistortionSceneViewExtension::BlendDisplacementMaps_RenderThread(FRDGB
 		FIntVector(FMath::DivideAndRoundUp(DistortionMapResolution.X, 8), FMath::DivideAndRoundUp(DistortionMapResolution.Y, 8), 1));
 }
 
-void FLensDistortionSceneViewExtension::InvertDistortionMap_RenderThread(FRDGBuilder& GraphBuilder, const FRDGTextureRef& InDistortionMap, float InInverseOverscan, FRDGTextureRef& OutUndistortionMap)
+void FLensDistortionSceneViewExtension::InvertDistortionMap_RenderThread(FRDGBuilder& GraphBuilder, const FRDGTextureRef& InDistortionMap, float InInverseOverscan, FRDGTextureRef& OutUndistortionMap) const
 {
 	FInvertDisplacementParameters* PassParameters = GraphBuilder.AllocParameters<FInvertDisplacementParameters>();
 
@@ -482,7 +396,7 @@ void FLensDistortionSceneViewExtension::InvertDistortionMap_RenderThread(FRDGBui
 		});
 }
 
-void FLensDistortionSceneViewExtension::FillSTDisplacementMap_RenderThread(FRDGBuilder& GraphBuilder, const FRDGTextureRef& InUndisplacementMap, float InOverscan, FRDGTextureRef& OutFilledDisplacementMap)
+void FLensDistortionSceneViewExtension::FillSTDisplacementMap_RenderThread(FRDGBuilder& GraphBuilder, const FRDGTextureRef& InUndisplacementMap, float InOverscan, FRDGTextureRef& OutFilledDisplacementMap) const
 {
 	FFillSTDisplacementMapParameters* PassParameters = GraphBuilder.AllocParameters<FFillSTDisplacementMapParameters>();
 
@@ -569,7 +483,7 @@ void FLensDistortionSceneViewExtension::FillSTDisplacementMap_RenderThread(FRDGB
 		});
 }
 
-void FLensDistortionSceneViewExtension::RecenterSTDisplacementMap_RenderThread(FRDGBuilder& GraphBuilder, const FRDGTextureRef& InDisplacementMap, float InOverscan, FRDGTextureRef& OutRecenteredDisplacementMap)
+void FLensDistortionSceneViewExtension::RecenterSTDisplacementMap_RenderThread(FRDGBuilder& GraphBuilder, const FRDGTextureRef& InDisplacementMap, float InOverscan, FRDGTextureRef& OutRecenteredDisplacementMap) const
 {
 	FScreenPassRenderTarget Output;
 	Output.Texture = OutRecenteredDisplacementMap;
@@ -611,38 +525,24 @@ void FLensDistortionSceneViewExtension::RecenterSTDisplacementMap_RenderThread(F
 	});
 }
 
-bool FLensDistortionSceneViewExtension::IsDistortionModelForwardDistorting(EDistortionModel InDistortionModel) const
-{
-	switch (InDistortionModel)
-	{
-	case EDistortionModel::AnamorphicDistortion:
-		return false;
-
-	case EDistortionModel::SphericalDistortion:
-	default:
-		return true;
-	}
-}
-
-float FLensDistortionSceneViewExtension::GetInverseOverscan(ULensDistortionModelHandlerBase* LensDistortionHandler, EDistortionModel InDistortionModel) const
-{
-	if (IsDistortionModelForwardDistorting(InDistortionModel))
-	{
-		return LensDistortionHandler->ComputeOverscanFactor();
-	}
-	else
-	{
-		return LensDistortionHandler->ComputeInverseOverscanFactor();
-	}
-}
 
 void FLensDistortionSceneViewExtension::PreRenderView_RenderThread(FRDGBuilder& GraphBuilder, FSceneView& InView)
 {
+	FLensDistortionLUT ViewDistortionLUT;
+
+	if (RenderViewDistortionLUT(GraphBuilder, InView.ViewActor.ActorUniqueId, ViewDistortionLUT))
+	{
+		LensDistortion::SetLUTUnsafe(InView, ViewDistortionLUT);
+	}
+}
+
+bool FLensDistortionSceneViewExtension::RenderViewDistortionLUT(FRDGBuilder& GraphBuilder, uint32 InViewActorID, FLensDistortionLUT& ViewDistortionLUT) const
+{
 	FScopeLock ScopeLock(&DistortionStateMapCriticalSection);
-	FCameraDistortionProxy* Proxy = DistortionStateMap.Find(InView.ViewActor.ActorUniqueId);
+	const FCameraDistortionProxy* Proxy = DistortionStateMap.Find(InViewActorID);
 	if (!Proxy)
 	{
-		return;
+		return false;
 	}
 
 	FVector2D SensorSize = FVector2D(Proxy->FilmbackSettings.SensorWidth, Proxy->FilmbackSettings.SensorHeight);
@@ -650,39 +550,35 @@ void FLensDistortionSceneViewExtension::PreRenderView_RenderThread(FRDGBuilder& 
 
 	TStrongObjectPtr<ULensDistortionModelHandlerBase> ModelHandler = Proxy->LensDistortionHandler.Pin();
 	
-	EDistortionModel DistortionModel = EDistortionModel::None;
+	bool bIsSTMap = false;
+	bool bForwardDistort = true;
+	float RawInverseOverscan = 1.0f;
+	FTextureRHIRef UndistortionMapTextureRef = nullptr;
+	FTextureRHIRef DistortionMapTextureRef = nullptr;
+	
 	if (ModelHandler.IsValid())
 	{
-		if (Proxy->Params.States[0].DistortionInfo.Parameters.Num())
+		if (!Proxy->Params.States[0].DistortionInfo.Parameters.Num())
 		{
-			if (ModelHandler->GetLensModelClass() == USphericalLensModel::StaticClass())
-			{
-				DistortionModel = EDistortionModel::SphericalDistortion;
-			}
-			else if (ModelHandler->GetLensModelClass() == UAnamorphicLensModel::StaticClass())
-			{
-				DistortionModel = EDistortionModel::AnamorphicDistortion;
-			}
+			bIsSTMap = true;
+
+			UndistortionMapTextureRef = ModelHandler->GetDistortionDisplacementMap()->GetResource()->GetTexture2DRHI();
+			DistortionMapTextureRef = ModelHandler->GetUndistortionDisplacementMap()->GetResource()->GetTexture2DRHI();
 		}
-		else
-		{
-			DistortionModel = EDistortionModel::STMap;
-		}
+		
+		bForwardDistort = ModelHandler->IsForwardDistorting();
+		RawInverseOverscan = bForwardDistort ? ModelHandler->ComputeOverscanFactor() : ModelHandler->ComputeInverseOverscanFactor();
 	}
 	
-	FLensDistortionLUT ViewDistortionLUT;
-	
-	if (DistortionModel == EDistortionModel::STMap)
+	if (bIsSTMap)
 	{
 		// ST Maps generally have their top left corner corresponding to the distortion at the original frustum, not the overscanned frustum, which means that
 		// for cases where the distortion would require overscanned pixels, we must generate those distortion values for the distortion map from the undistortion map
 		// Further, ST maps may have intrinsic inaccuracies that can cause artifacting in TSR, so use a warp grid inversion to generate a fully approximate
 		// distortion ST map from the undistortion map. We also need to recenter the undistortion map to correspond to the overscan, as well as scaling its displacement
 		// by the overscan amount
-		FTextureRHIRef UndistortionMapTextureRef = ModelHandler->GetDistortionDisplacementMap()->GetResource()->GetTexture2DRHI();
 		FRDGTextureRef OriginalUndistortionMap = GraphBuilder.RegisterExternalTexture(CreateRenderTarget(UndistortionMapTextureRef, TEXT("OriginalUndistortionDisplacementMap")));
 
-		FTextureRHIRef DistortionMapTextureRef = ModelHandler->GetUndistortionDisplacementMap()->GetResource()->GetTexture2DRHI();
 		FRDGTextureRef OriginalDistortionMap = GraphBuilder.RegisterExternalTexture(CreateRenderTarget(DistortionMapTextureRef, TEXT("OriginalDistortionDisplacementMap")));
 
 		FRDGTextureDesc FilledDistortionMapDesc = FRDGTextureDesc::Create2D(
@@ -714,18 +610,15 @@ void FLensDistortionSceneViewExtension::PreRenderView_RenderThread(FRDGBuilder& 
 		ViewDistortionLUT.DistortionOverscan = Proxy->CameraOverscan * OverscanAdjustment;
 		ViewDistortionLUT.DistortionGridDimensions = FIntPoint(32 * Proxy->CameraOverscan, 20 * Proxy->CameraOverscan);
 		
-		LensDistortion::SetLUTUnsafe(InView, ViewDistortionLUT);
-		return;
+		return true;
 	}
 	
-	const bool bForwardDistort = IsDistortionModelForwardDistorting(DistortionModel);
-	
 	ScopeLock.Unlock();
-
 
 	// Create the distortion map and undistortion map textures for the FLensDistortionLUT for this frame
 	const FIntPoint DisplacementMapResolution = FIntPoint(256, 256);
 
+	// Define forward and reverse distortion texture descriptors (matching original logic)
 	FRDGTextureDesc ForwardDistortionMapDesc = FRDGTextureDesc::Create2D(
 		DisplacementMapResolution,
 		PF_G32R32F,
@@ -737,15 +630,14 @@ void FLensDistortionSceneViewExtension::PreRenderView_RenderThread(FRDGBuilder& 
 		PF_G32R32F,
 		FClearValueBinding::Black,
 		TexCreate_ShaderResource | TexCreate_RenderTargetable);
-	
+		
+	// Choose texture descriptors based on distortion direction
 	FRDGTextureDesc DistortionMapDesc = bForwardDistort ? ForwardDistortionMapDesc : InverseDistortionMapDesc;
 	FRDGTextureDesc UndistortionMapDesc = bForwardDistort ? InverseDistortionMapDesc : ForwardDistortionMapDesc;
 	
 	ViewDistortionLUT.DistortingDisplacementTexture = GraphBuilder.CreateTexture(DistortionMapDesc, TEXT("DistortionDisplacementMap"));
 	ViewDistortionLUT.UndistortingDisplacementTexture = GraphBuilder.CreateTexture(UndistortionMapDesc, TEXT("UndistortionDisplacementMap"));
-
-	// In order to guarantee that we can generate a complete undistortion map, the distortion map we invert needs to have some overscan 
-	float InverseOverscan = FMath::Clamp(GetInverseOverscan(ModelHandler.Get(), DistortionModel), 0.0f, 2.0f);
+	float InverseOverscan = FMath::Clamp(RawInverseOverscan, 0.0f, 2.0f);
 	
 	// Adjust the overscan resolution to be square, with each side being a multiple of 8
 	const FIntPoint OverscanResolution = FIntPoint(FMath::CeilToInt(InverseOverscan * 32) * 8);
@@ -760,13 +652,14 @@ void FLensDistortionSceneViewExtension::PreRenderView_RenderThread(FRDGBuilder& 
 
 	FRDGTextureRef DistortionMapWithOverscan = GraphBuilder.CreateTexture(OverscanDesc, TEXT("DistortionMapWithOverscan"));
 
+	// Generate distortion map through handler, then invert it to create undistortion map
 	// Anamorphic model uses a precise equation for its _undistort_ map instead of its distort map, so draw the undistort map first and invert it to find the distort map
 	FRDGTextureRef ForwardDistortionMap = bForwardDistort ? ViewDistortionLUT.DistortingDisplacementTexture : ViewDistortionLUT.UndistortingDisplacementTexture;
 	FRDGTextureRef InverseDistortionMap = bForwardDistort ? ViewDistortionLUT.UndistortingDisplacementTexture : ViewDistortionLUT.DistortingDisplacementTexture;
 	
-	BlendDisplacementMaps_RenderThread(GraphBuilder, BlendState, DistortionModel, InverseOverscan, Proxy->CameraOverscan, SensorSize, DistortionMapWithOverscan);
+	BlendDisplacementMaps_RenderThread(GraphBuilder, BlendState, ModelHandler.Get(), InverseOverscan, Proxy->CameraOverscan, SensorSize, DistortionMapWithOverscan);
 	InvertDistortionMap_RenderThread(GraphBuilder, DistortionMapWithOverscan, InverseOverscan, InverseDistortionMap);
 	CropDisplacementMap_RenderThread(GraphBuilder, DistortionMapWithOverscan, ForwardDistortionMap);
 
-	LensDistortion::SetLUTUnsafe(InView, ViewDistortionLUT);
+	return true;
 }

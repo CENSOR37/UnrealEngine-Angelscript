@@ -7,7 +7,7 @@
 #include "Misc/IntrusiveUnsetOptionalState.h"
 #include "Templates/UnrealTypeTraits.h"
 #include "Containers/IndirectArray.h"
-
+#include "Traits/IsTriviallyRelocatable.h"
 
 namespace UE4ChunkedArray_Private
 {
@@ -75,7 +75,7 @@ public:
 
 private:
 	template <typename ArrayType>
-	FORCEINLINE static void Move(ArrayType& ToArray, ArrayType& FromArray)
+	inline static void Move(ArrayType& ToArray, ArrayType& FromArray)
 	{
 		ToArray.Chunks      = (ChunksType&&)FromArray.Chunks;
 		ToArray.NumElements = FromArray.NumElements;
@@ -96,6 +96,11 @@ public:
 		}
 
 		return *this;
+	}
+
+	~TChunkedArray()
+	{
+		UE_STATIC_ASSERT_WARN(TIsTriviallyRelocatable_V<InElementType>, "TChunkedArray can only be used with trivially relocatable types");
 	}
 
 	[[nodiscard]] TChunkedArray(const TChunkedArray&) = default;
@@ -174,7 +179,7 @@ public:
 	*
 	* @returns True if index is valid. False otherwise.
 	*/
-	[[nodiscard]] FORCEINLINE bool IsValidIndex(int32 Index) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool IsValidIndex(int32 Index) const
 	{
 		return Index >= 0 && Index < NumElements;
 	}
@@ -210,7 +215,7 @@ public:
 	 *
 	 * @param Other The array to append.
 	 */
-	FORCEINLINE TChunkedArray& operator+=(const TArray<ElementType>& Other) 
+	inline TChunkedArray& operator+=(const TArray<ElementType>& Other) 
 	{ 
 		if( (UPTRINT*)this != (UPTRINT*)&Other )
 		{
@@ -222,7 +227,7 @@ public:
 		return *this; 
 	}
 
-	FORCEINLINE TChunkedArray& operator+=(const TChunkedArray& Other) 
+	inline TChunkedArray& operator+=(const TChunkedArray& Other) 
 	{ 
 		if( (UPTRINT*)this != (UPTRINT*)&Other )
 		{
@@ -254,7 +259,6 @@ public:
 	template<typename OtherAllocator>
 	void CopyToLinearArray(TArray<ElementType, OtherAllocator>& DestinationArray)
 	{
-		static_assert(TIsPODType<ElementType>::Value, "CopyToLinearArray does not support a constructor / destructor on the element class.");
 		if (NumElements > 0)
 		{
 			int32 OriginalNumElements = DestinationArray.Num();
@@ -265,9 +269,30 @@ public:
 			{
 				const int32 NumElementsInCurrentChunk = FMath::Min<int32>(NumElements - ChunkIndex * NumElementsPerChunk, NumElementsPerChunk);
 				check(NumElementsInCurrentChunk > 0);
-				FMemory::Memcpy(CopyDestPtr, &Chunks[ChunkIndex].Elements[0], NumElementsInCurrentChunk * sizeof(ElementType)); //-V598
+				ConstructItems<ElementType>(CopyDestPtr, &Chunks[ChunkIndex].Elements[0], NumElementsInCurrentChunk);
 				CopyDestPtr += NumElementsInCurrentChunk;
 			}
+		}
+	}
+
+	template<typename OtherAllocator>
+	void MoveToLinearArray(TArray<ElementType, OtherAllocator>& DestinationArray)
+	{
+		if (NumElements > 0)
+		{
+			int32 OriginalNumElements = DestinationArray.Num();
+			DestinationArray.AddUninitialized(NumElements);
+			InElementType* CopyDestPtr = &DestinationArray[OriginalNumElements];
+
+			for (int32 ChunkIndex = 0; ChunkIndex < Chunks.Num(); ChunkIndex++)
+			{
+				const int32 NumElementsInCurrentChunk = FMath::Min<int32>(NumElements - ChunkIndex * NumElementsPerChunk, NumElementsPerChunk);
+				check(NumElementsInCurrentChunk > 0);
+				MoveConstructItems<ElementType>(CopyDestPtr, &Chunks[ChunkIndex].Elements[0], NumElementsInCurrentChunk);
+				CopyDestPtr += NumElementsInCurrentChunk;
+			}
+
+			Empty();
 		}
 	}
 

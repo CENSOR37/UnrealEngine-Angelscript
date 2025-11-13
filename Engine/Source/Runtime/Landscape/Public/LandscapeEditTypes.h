@@ -7,12 +7,6 @@
 
 #include "LandscapeEditTypes.generated.h"
 
-// APIs marked with LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL are experimental and therefore purposefully marked as UE_EXPERIMENTAL : 
-//  These APIs are part of a large refactor of the landscape edit layers system (batched merge) that will eventually replace the previous global 
-//  and local merge code paths but is still optional and therefore considered experimental for the time being. Since the API will likely evolve 
-//  until then, use at your own risk.
-#define LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL UE_EXPERIMENTAL(5.5, "Landscape edit layers batched merge is still being actively developed, this API may change.")
-
 UENUM()
 enum class ELandscapeToolTargetType : uint8
 {
@@ -34,6 +28,14 @@ enum class ELandscapeToolTargetTypeFlags : uint8
 };
 ENUM_CLASS_FLAGS(ELandscapeToolTargetTypeFlags);
 
+UENUM()
+enum class ELandscapeTargetLayerBlendMethod : uint8
+{
+	None = 0 UMETA(DisplayName = "No Weight Blending", Tooltip = "The target layer's weight is unaffected by other target layers."),
+	FinalWeightBlending UMETA(DisplayName = "Weight Blending (Legacy)", Tooltip = "The target layer's weight is adjusted against the weights of the other (legacy) weight-blended target layers such that their sum is 0. Doesn't work well when combined with edit layers, as this (horizontal) blend is only applied at the end of the edit layers (vertical) blending."),
+	PremultipliedAlphaBlending UMETA(DisplayName = "Advanced Weight Blending", Tooltip = "The target layer's weight is adjusted against the weights of the other advanced weight-blended target layers such that their sum is 0. Takes into account edit layers : the blending is applied at each edit layer, such that the target layer's weight will always be weight-blended but will also retain its relative weight against other edit layers underneath."),
+	Count UMETA(Hidden), // Only the elements above actually count as proper target types
+};
 
 namespace UE::Landscape
 {

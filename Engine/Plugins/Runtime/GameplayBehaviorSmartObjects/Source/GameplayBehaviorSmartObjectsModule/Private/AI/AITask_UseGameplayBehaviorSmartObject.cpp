@@ -219,7 +219,7 @@ bool UAITask_UseGameplayBehaviorSmartObject::StartInteraction()
 	}
 
 	const UGameplayBehaviorSmartObjectBehaviorDefinition* SmartObjectGameplayBehaviorDefinition = SmartObjectSubsystem->MarkSlotAsOccupied<UGameplayBehaviorSmartObjectBehaviorDefinition>(ClaimedHandle);
-	const UGameplayBehaviorConfig* GameplayBehaviorConfig = SmartObjectGameplayBehaviorDefinition != nullptr ? SmartObjectGameplayBehaviorDefinition->GameplayBehaviorConfig : nullptr;
+	const UGameplayBehaviorConfig* GameplayBehaviorConfig = SmartObjectGameplayBehaviorDefinition != nullptr ? SmartObjectGameplayBehaviorDefinition->GameplayBehaviorConfig.Get() : nullptr;
 	GameplayBehavior = GameplayBehaviorConfig != nullptr ? GameplayBehaviorConfig->GetBehavior(*World) : nullptr;
 	if (GameplayBehavior == nullptr)
 	{
@@ -268,10 +268,15 @@ void UAITask_UseGameplayBehaviorSmartObject::OnDestroy(const bool bInOwnerFinish
 {
 	if (ClaimedHandle.IsValid())
 	{
-		USmartObjectSubsystem* SmartObjectSubsystem = USmartObjectSubsystem::GetCurrent(OwnerController->GetWorld());
-		check(SmartObjectSubsystem);
-		SmartObjectSubsystem->MarkSlotAsFree(ClaimedHandle);
-		SmartObjectSubsystem->UnregisterSlotInvalidationCallback(ClaimedHandle);
+		if (ensureMsgf(IsValid(OwnerController), TEXT("OwnerController is expected to always be valid")))
+		{
+			USmartObjectSubsystem* SmartObjectSubsystem = USmartObjectSubsystem::GetCurrent(OwnerController->GetWorld());
+			if (IsValid(SmartObjectSubsystem))
+			{
+				SmartObjectSubsystem->MarkSlotAsFree(ClaimedHandle);
+				SmartObjectSubsystem->UnregisterSlotInvalidationCallback(ClaimedHandle);
+			}
+		}
 		ClaimedHandle.Invalidate();
 	}
 
@@ -310,9 +315,13 @@ void UAITask_UseGameplayBehaviorSmartObject::Abort()
 		if (GameplayBehavior != nullptr)
 		{
 			check(OwnerController);
-			check(OwnerController->GetPawn());
 			GameplayBehavior->GetOnBehaviorFinishedDelegate().Remove(OnBehaviorFinishedNotifyHandle);
-			GameplayBehavior->AbortBehavior(*OwnerController->GetPawn());
+
+			// Check for a valid pawn first - this is used by the 'shutdown' path so pawn is not guaranteed to still be valid.
+			if (APawn* OwnerPawn = OwnerController->GetPawn())
+			{
+				GameplayBehavior->AbortBehavior(*OwnerPawn);
+			}
 		}
 	}
 
@@ -321,8 +330,7 @@ void UAITask_UseGameplayBehaviorSmartObject::Abort()
 
 void UAITask_UseGameplayBehaviorSmartObject::OnSmartObjectBehaviorFinished(UGameplayBehavior& Behavior, AActor& Avatar, const bool bInterrupted)
 {
-	// Adding an ensure in case the assumptions change in the future.
-	ensure(OwnerController != nullptr);
+	ensureMsgf(IsValid(OwnerController), TEXT("OwnerController is expected to always be valid"));
 
 	// make sure we handle the right pawn - we can get this notify for a different
 	// Avatar if the behavior sending it out is not instanced (CDO is being used to perform actions)

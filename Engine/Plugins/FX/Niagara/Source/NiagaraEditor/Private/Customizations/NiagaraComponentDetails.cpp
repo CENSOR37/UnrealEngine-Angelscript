@@ -29,6 +29,8 @@
 #include "UserParameters/NiagaraComponentUserParametersBuilder.h"
 #include "UserParameters/NiagaraSystemUserParametersBuilder.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraComponentDetails)
+
 #define LOCTEXT_NAMESPACE "NiagaraComponentDetails"
 
 TSharedRef<IDetailCustomization> FNiagaraSystemUserParameterDetails::MakeInstance()
@@ -125,7 +127,7 @@ void FNiagaraComponentDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuil
 	Builder = &DetailBuilder;
 
 	static const FName ParamCategoryName = TEXT("NiagaraComponent_Parameters");
-	static const FName ParamUtilitiesName = TEXT("NiagaraComponent_Utilities");
+	static const FName ParamUtilitiesName = TEXT("Niagara Utilities");
 	static const FName ScriptCategoryName = TEXT("Parameters");
 
 	static bool bFirstTime = true;
@@ -196,7 +198,7 @@ void FNiagaraComponentDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuil
 			];
 	}
 	
-	IDetailCategoryBuilder& CustomCategory = DetailBuilder.EditCategory(ParamUtilitiesName, LOCTEXT("ParamUtilsCategoryName", "Niagara Utilities"), ECategoryPriority::Important);
+	IDetailCategoryBuilder& CustomCategory = DetailBuilder.EditCategory(ParamUtilitiesName, FText::GetEmpty(), ECategoryPriority::Important);
 
 	CustomCategory.AddCustomRow(FText::GetEmpty())
 		.WholeRowContent()
@@ -257,14 +259,20 @@ FReply FNiagaraComponentDetails::OnResetSelectedSystem()
 		{
 			if (AActor* Actor = Cast<AActor>(SelectedObjects[Idx].Get()))
 			{
+				// Note: Must gather then reset as the array we are iterating will be modified with the ReregisterComponent call
+				TArray<UNiagaraComponent*> ComponentsToReset;
 				for (UActorComponent* AC : Actor->GetComponents())
 				{
-					UNiagaraComponent* NiagaraComponent = Cast<UNiagaraComponent>(AC);
-					if (NiagaraComponent)
+					if (UNiagaraComponent* NiagaraComponent = Cast<UNiagaraComponent>(AC))
 					{
-						NiagaraComponent->Activate(true);
-						NiagaraComponent->ReregisterComponent();
+						ComponentsToReset.Add(NiagaraComponent);
 					}
+				}
+
+				for (UNiagaraComponent* NiagaraComponent : ComponentsToReset)
+				{
+					NiagaraComponent->Activate(true);
+					NiagaraComponent->ReregisterComponent();
 				}
 			}
 			else if (UNiagaraComponent* NiagaraComponent = Cast<UNiagaraComponent>(SelectedObjects[Idx].Get()))
@@ -361,12 +369,10 @@ FReply FNiagaraComponentDetails::OnCaptureSelectedSystem()
 		SimCache->SetFlags(RF_Transient);
 		CapturedCaches.Emplace(SimCache);
 
-	
 		FNiagaraSimCacheCaptureParameters CaptureParameters;
-
 		CaptureParameters.CaptureRate = 1;
 		// A value of 0 would capture until completion. Since this can apply broadly, looping systems would not finish capturing, so don't go below 1.
-		CaptureParameters.NumFrames = FMath::Max(1, GetDefault<UNiagaraSettings>()->QuickSimCacheCaptureFrameCount);
+		CaptureParameters.NumFrames = FMath::Max(1, NiagaraComponentToUse->SimCacheDebugNumFramesToCapture.Get(GetDefault<UNiagaraSettings>()->QuickSimCacheCaptureFrameCount));
 		CaptureParameters.bCaptureAllFramesImmediatly = false;
 		
 		if(NiagaraComponentToUse->GetWorld())

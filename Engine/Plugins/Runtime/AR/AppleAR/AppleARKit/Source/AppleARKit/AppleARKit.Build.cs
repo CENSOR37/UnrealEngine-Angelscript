@@ -17,9 +17,8 @@ public class AppleARKit : ModuleRules
 			"Core",
 			"Engine",
 			"MRMesh",
-			"EyeTracker",
+			"EyeTracker",			
 		});
-			
 		
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
@@ -36,8 +35,7 @@ public class AppleARKit : ModuleRules
 			"Projects",
 			"ARUtilities",
 		});
-		
-		
+            
 		DynamicallyLoadedModuleNames.AddRange(new string[]
 		{
 		});
@@ -54,12 +52,29 @@ public class AppleARKit : ModuleRules
 				"CoreLocation",
 			});
 			
+			PrivateDependencyModuleNames.AddRange(new string[] {
+        	    "MetalRHI",
+        	});
+        	
+			PublicWeakFrameworks.Add("Metal");
+			AddEngineThirdPartyPrivateStaticDependencies(Target, "MetalCPP");
+		
 			string PluginPath = Utils.MakePathRelativeTo(ModuleDirectory, Target.RelativeEnginePath);
             AdditionalPropertiesForReceipt.Add("IOSPlugin", Path.Combine(PluginPath, "AppleARKit_IOS_UPL.xml"));
 		}
 		else if (Target.Platform == UnrealTargetPlatform.Mac)
 		{
-			PublicFrameworks.Add("MetalPerformanceShaders");
+			PublicFrameworks.AddRange(new string[]
+			{
+				"MetalPerformanceShaders",
+			});
+			
+			PrivateDependencyModuleNames.AddRange(new string[] {
+        	    "MetalRHI",
+        	});
+			
+			PublicWeakFrameworks.Add("Metal");
+			AddEngineThirdPartyPrivateStaticDependencies(Target, "MetalCPP");
 		}
 	}
 }

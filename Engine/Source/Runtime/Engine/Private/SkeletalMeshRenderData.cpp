@@ -222,6 +222,16 @@ void FSkeletalMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, USkin
 	check(NaniteResourcesPtr.IsValid());
 	Nanite::FResources& NaniteResources = *NaniteResourcesPtr.Get();
 
+	if (USkeletalMesh* SkelMesh = Cast<USkeletalMesh>(Owner))
+	{
+		if (SkelMesh->IsNaniteAssembly() && !NaniteAssembliesSupported())
+		{
+			// Pop up a notification to warn the user about assembly support
+			extern void ShowNaniteAssembliesDisabledWarningNotification();
+			ShowNaniteAssembliesDisabledWarningNotification();
+		}
+	}
+
 	auto SerializeLODModelDDCData = [&Owner](FSkeletalMeshLODModel* LODModel, FArchive& Ar)
 	{
 		//Make sure we add everything FSkeletalMeshLODModel got modified by the skeletal mesh builder
@@ -465,6 +475,8 @@ FSkeletalMeshRenderData::FSkeletalMeshRenderData()
 
 FSkeletalMeshRenderData::~FSkeletalMeshRenderData()
 {
+	FRenderResourceNameScope FatalScope(OwnerName);
+	
 	FSkeletalMeshLODRenderData** LODRenderDataArray = LODRenderData.GetData();
 	for (int32 LODIndex = 0; LODIndex < LODRenderData.Num(); ++LODIndex)
 	{
@@ -614,7 +626,7 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
-void FSkeletalMeshRenderData::InitResources(bool bNeedsVertexColors, TArray<UMorphTarget*>& InMorphTargets, USkinnedAsset* Owner)
+void FSkeletalMeshRenderData::InitResources(bool bNeedsVertexColors, USkinnedAsset* Owner)
 {
 	if (!bInitialized)
 	{
@@ -636,7 +648,7 @@ void FSkeletalMeshRenderData::InitResources(bool bNeedsVertexColors, TArray<UMor
 
 			if(RenderData.GetNumVertices() > 0)
 			{
-				RenderData.InitResources(bNeedsVertexColors, LODIndex, InMorphTargets, Owner);
+				RenderData.InitResources(bNeedsVertexColors, LODIndex, Owner);
 			}
 		}
 

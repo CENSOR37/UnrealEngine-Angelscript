@@ -44,22 +44,22 @@ static TAutoConsoleVariable<int32> CVarDistantLightMode(
 );
 
 static TAutoConsoleVariable<float> CVarDistantLightForceCacheFootprintFraction(
-	TEXT("r.Shadow.Virtual.DistantLightForceCacheFootprintFraction"),
+	TEXT("r.Shadow.Virtual.DistantLightForceCacheFootprintFraction_WillBeRemoved"),
 	0.0f,
-	TEXT("Fraction of footprint size below which start force-caching lights that are invalidated (i.e., are moving or re-added)\n")
-	TEXT("  Larger values may improve performance but may also produce more visible artifacts\n")
-	TEXT("  The base footprint is based on the page size.\n")
-	TEXT("  0.0 == Never force-cache (default), 1.0 == Always force-cache."),
+	TEXT("Will be removed."),
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
+static FAutoConsoleVariableDeprecated CVarDistantLightForceCacheFootprintFraction_Deprecated(TEXT("r.Shadow.Virtual.DistantLightForceCacheFootprintFraction"), TEXT("r.Shadow.Virtual.DistantLightForceCacheFootprintFraction_WillBeRemoved"), TEXT("5.7"));
 
 static TAutoConsoleVariable<bool> CVarUseConservativeDistantLightThreshold(
-	TEXT("r.Shadow.Virtual.UseConservativeDistantLightThreshold"),
-	false,
-	TEXT("Base the distant light cutoff on the minimum mip level instead of the shadow resolution calculated through the old path.\n")
-	TEXT("  This fixes problems around the use of an inscribed sphere."),
+	TEXT("r.Shadow.Virtual.UseConservativeDistantLightThreshold_WillBeRemoved"),
+	true,
+	TEXT("Note: Will be removed in a future release!\n")
+	TEXT("  Base the distant light cutoff on the minimum mip level instead of the shadow resolution calculated through the old path.\n")
+	TEXT("  Disabling this causes problems with long narrow spot lights, due to the use of an inscribed sphere in the original heuristic, but also typically leads to somewhat more lights being classified as \"distant\" which reduces cost."),
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
+static FAutoConsoleVariableDeprecated CVarUseConservativeDistantLightThreshold_Deprecated(TEXT("r.Shadow.Virtual.UseConservativeDistantLightThreshold"), TEXT("r.Shadow.Virtual.UseConservativeDistantLightThreshold_WillBeRemoved"), TEXT("5.7"));
 
 static TAutoConsoleVariable<float> CVarNaniteShadowsLODBias(
 	TEXT("r.Shadow.NaniteLODBias"),
@@ -114,11 +114,16 @@ static TAutoConsoleVariable<int32> CVarVirtualShadowMapNaniteAllowMultipassViews
 static TAutoConsoleVariable<int32>  CVarForceInvalidateLocalVSM(
 	TEXT("r.Shadow.Virtual.Cache.ForceInvalidateLocal"),
 	0,
-	TEXT("Forces local light VSMs (including distant lights) to always invalidate every frame. Generally only used for debugging."),
+	TEXT("Controls local light VSM invalidation behavior:\n")
+	TEXT("0: No forced invalidation (default)\n")
+	TEXT("1: Force invalidate all non-distant lights\n")
+	TEXT("2: Force invalidate all lights"),
 	ECVF_RenderThreadSafe);
 
 extern TAutoConsoleVariable<int32> CVarMarkPixelPagesMipModeLocal;
 extern float GMinScreenRadiusForShadowCaster;
+
+extern TAutoConsoleVariable<int32> CVarMarkCoarsePagesLocal;
 
 bool IsVSMOnePassProjectionEnabled(const FEngineShowFlags& ShowFlags)
 {
@@ -266,7 +271,7 @@ void FShadowSceneRenderer::PreInitViews(FRDGBuilder& GraphBuilder)
 		for (const FHeapPair &HeapPair : DistantLightUpdateQueue)
 		{
 			// Mark frame it was scheduled, this is picked up later in AddLocalLightShadow to trigger invalidation 
-			HeapPair.CacheEntry->Current.ScheduledFrameNumber = SceneFrameNumber;
+			HeapPair.CacheEntry->MarkScheduled(SceneFrameNumber);
 		}
 	});
 }
@@ -366,7 +371,7 @@ TSharedPtr<FVirtualShadowMapPerLightCacheEntry> FShadowSceneRenderer::AddLocalLi
 	LocalLightSetup.ProjectedShadowInfo = ProjectedShadowInfo;
 	LocalLightSetup.LightSceneInfo = LightSceneInfo;
 
-	const FLightSceneProxy* LightSceneProxy = ProjectedShadowInfo->GetLightSceneInfo().Proxy;
+	const FLightSceneProxy* LightSceneProxy = LightSceneInfo->Proxy;
 	const float ResolutionLODBiasLocal = GetResolutionLODBiasLocal(ShadowScene.GetLightMobilityFactor(LightId), LightSceneProxy->GetVSMResolutionLodBias());
 
 	// Compute conservative mip level estimate based on radius of the bounding sphere.
@@ -426,33 +431,43 @@ TSharedPtr<FVirtualShadowMapPerLightCacheEntry> FShadowSceneRenderer::AddLocalLi
 			
 			const float DistantLightForceCacheFootprintFraction = FMath::Clamp(CVarDistantLightForceCacheFootprintFraction.GetValueOnRenderThread(), 0.0f, 1.0f);
 			bShouldForceTimeSliceDistantUpdate = (bIsDistantLight && MaxScreenRadius <= BiasedFootprintThreshold * DistantLightForceCacheFootprintFraction);
-
 		}
 	}
-
-
+	
 	const int32 NumMaps = ProjectedShadowInitializer.bOnePassPointLightShadow ? 6 : 1;
+
 	TSharedPtr<FVirtualShadowMapPerLightCacheEntry> PerLightCacheEntry = CacheManager->FindCreateLightCacheEntry(LightId, 0, NumMaps);
 	LocalLightSetup.PerLightCacheEntry = PerLightCacheEntry;
+
+	const int32 ForceInvalidateLocalMode = CVarForceInvalidateLocalVSM.GetValueOnRenderThread();
+	// In mode 1 we force invalidate all non-distant lights
+	// In mode 2 we force invalidate all lights, even distant ones
+	const bool bAllowInvalidation = !bShouldForceTimeSliceDistantUpdate;
+	bool bForceInvalidate = !CacheManager->IsCacheEnabled();
+	if (ForceInvalidateLocalMode > 1)
+	{
+		bForceInvalidate = true;
+	}
+	else if (ForceInvalidateLocalMode != 0)
+	{
+		bForceInvalidate = bForceInvalidate || (!bIsDistantLight);
+	}
 
 	PerLightCacheEntry->UpdateLocal(
 		ProjectedShadowInitializer,
 		LightSceneProxy->GetOrigin(),
 		LightSceneProxy->GetRadius(),
 		bIsDistantLight,
-		!CacheManager->IsCacheEnabled() || (CVarForceInvalidateLocalVSM.GetValueOnRenderThread() != 0),
-		!bShouldForceTimeSliceDistantUpdate,
+		bForceInvalidate,
+		bAllowInvalidation,
 		IsVirtualShadowMapLocalReceiverMaskEnabled());
 
-	if (bIsDistantLight && PerLightCacheEntry->Prev.ScheduledFrameNumber == Scene.GetFrameNumber())
+	if (bIsDistantLight && PerLightCacheEntry->GetLastScheduledFrameNumber() == Scene.GetFrameNumber())
 	{
 		PerLightCacheEntry->Invalidate();
 	}
 
 	// Update info on the ProjectionShadowInfo; eventually this should all move into local data structures here
-	const int32 VirtualShadowMapId = VirtualShadowMapArray.Allocate(bIsDistantLight, NumMaps);
-	LocalLightSetup.VirtualShadowMapId = VirtualShadowMapId;
-	ProjectedShadowInfo->VirtualShadowMapId = VirtualShadowMapId;
 	ProjectedShadowInfo->VirtualShadowMapPerLightCacheEntry = PerLightCacheEntry;
 	ProjectedShadowInfo->bShouldRenderVSM = !PerLightCacheEntry->IsFullyCached();
 
@@ -460,6 +475,14 @@ TSharedPtr<FVirtualShadowMapPerLightCacheEntry> FShadowSceneRenderer::AddLocalLi
 		uint32 PackedCullingViewId = FVirtualShadowMapProjectionShaderData::PackCullingViewId(SceneRenderer.Views[ClosestCullingViewIndex].SceneRendererPrimaryViewId, SceneRenderer.Views[ClosestCullingViewIndex].PersistentViewId);
 		uint32 Flags = PerLightCacheEntry->IsUncached() ? VSM_PROJ_FLAG_UNCACHED : 0U;
 		Flags |= PerLightCacheEntry->ShouldUseReceiverMask() ? VSM_PROJ_FLAG_USE_RECEIVER_MASK : 0U;
+
+		// If the coarse pages mode is 2, we suppress invalidaitons of pages not marked as "detail geometry". 
+		// Coarse pages are not marked with this flag so will not be invalidated.
+		if (CVarMarkCoarsePagesLocal.GetValueOnRenderThread() == 2)
+		{
+			Flags |= VSM_PROJ_FLAG_FORCE_CACHE_DYNAMIC_COARSE;
+		}
+
 		const FLightSceneProxy* Proxy = ProjectedShadowInfo->GetLightSceneInfo().Proxy;
 
 		// For now just tie this to whether anything has invalidated the light (including movement)
@@ -468,9 +491,8 @@ TSharedPtr<FVirtualShadowMapPerLightCacheEntry> FShadowSceneRenderer::AddLocalLi
 
 		for (int32 Index = 0; Index < NumMaps; ++Index)
 		{
-			const int32 FaceVirtualShadowMapId = VirtualShadowMapId + Index;
 			FVirtualShadowMapCacheEntry& VirtualSmCacheEntry = PerLightCacheEntry->ShadowMapEntries[Index];
-			VirtualSmCacheEntry.Update(VirtualShadowMapArray, *PerLightCacheEntry, FaceVirtualShadowMapId);
+			VirtualSmCacheEntry.Update(*PerLightCacheEntry);
 
 			FVirtualShadowMapProjectionShaderData& ProjectionData = VirtualSmCacheEntry.ProjectionData;
 
@@ -488,17 +510,18 @@ TSharedPtr<FVirtualShadowMapPerLightCacheEntry> FShadowSceneRenderer::AddLocalLi
 			ProjectionData.Flags				= Flags;
 			ProjectionData.MinMipLevel			= MinMipLevel;
 			ProjectionData.PackedCullingViewId	= PackedCullingViewId;
+			ProjectionData.LightId				= Proxy->GetLightSceneInfo()->GetPersistentIndex();
 		}
 	}
 
 	// TODO: This is remarkably slow and shouldn't really need to be evaluated multiple times
-	FLightOcclusionType OcclusionType = GetLightOcclusionType(*LightSceneInfo->Proxy, SceneRenderer.ViewFamily);
+	ELightOcclusionType OcclusionType = GetLightOcclusionType(*LightSceneInfo->Proxy, SceneRenderer.ViewFamily);
 	// Depending on which type of projection we're going to use, mark that we need to associated path for later
-	if (OcclusionType == FLightOcclusionType::Shadowmap)
+	if (OcclusionType == ELightOcclusionType::Shadowmap)
 	{
 		bNeedVSMOnePassProjection = true;
 	}
-	else if (OcclusionType == FLightOcclusionType::MegaLightsVSM)
+	else if (OcclusionType == ELightOcclusionType::MegaLightsVSM)
 	{
 		bNeedMegaLightsProjection = true;
 	}
@@ -563,8 +586,6 @@ void FShadowSceneRenderer::AddDirectionalLightShadow(FLightSceneInfo& LightScene
 
 		// NOTE: only contains "regular" clipmaps, the alternate types are internal to the system and needs to be queried for.
 		VisibleLightInfo.VirtualShadowMapClipmaps.Add(VirtualShadowMapClipmap);
-		// NOTE: If there are multiple camera views this will simply be associated with "one of them"
-		VisibleLightInfo.VirtualShadowMapId = VirtualShadowMapClipmap->GetVirtualShadowMapId();
 
 		RegularInfo.ProjectedShadowInfo = AddLegacySetup(VirtualShadowMapClipmap, true);
 		RegularInfo.Clipmap = VirtualShadowMapClipmap;
@@ -596,25 +617,101 @@ void FShadowSceneRenderer::AddDirectionalLightShadow(FLightSceneInfo& LightScene
 
 		FPInfo.ProjectedShadowInfo = AddLegacySetup(FPInfo.Clipmap, false);
 
+		// Record the first chunk
+		check((ExplicitChunkDrawInstanceIds.Num() % INSTANCE_HIERARCHY_MAX_CHUNK_SIZE) == 0);
+		FPInfo.ProjectedShadowInfo->ExplicitNaniteInstanceChunkStartOffset = ExplicitChunkDrawInstanceIds.Num() / INSTANCE_HIERARCHY_MAX_CHUNK_SIZE;
+
 		for (FPrimitiveSceneInfo* PrimitiveSceneInfo : ShadowScene.FirstPersonWorldSpacePrimitives)
 		{
-			// _invert_ the shadow relevance because we want to render the thing despite being owner no see, and NOT anyting that is the opposite (owned by other views).
-			FPInfo.ProjectedShadowInfo->AddSubjectPrimitive(PrimitiveSceneInfo, SceneRenderer.Views, false, true);
+			// This is the visibility results we want for a First Person World Space Representation (FPWSR) primitive owned by Player A:
+			// 
+			// 			| Main View | Regular Clipmap | FP Clipmap
+			// ---------|-----------|-----------------|-----------
+			// Player A |	False	|	False		  |	True
+			// Player B	|	True	|	True		  | False
+			// 
+			// The way we achieve that is that we force FPWSR primitives to bOwnerNoSee=true and bCastHiddenShadow=false, which will result in their bShadowRelevance only being
+			// true for views which do NOT own the primitive (all views except Player A). In order to also draw the primitive into Player A's FP clipmap,
+			// we explicitly invert the shadow relevance here. Also in order to not draw the primitive into Player B's FP clipmap, we need to explicitly check for ownership here.
+			if (PrimitiveSceneInfo->Proxy->IsOwnedBy(View.ViewActor))
+			{
+				if (!PrimitiveSceneInfo->Proxy->IsNaniteMesh())
+				{
+					FPInfo.ProjectedShadowInfo->AddSubjectPrimitive(PrimitiveSceneInfo, SceneRenderer.Views, false, true);
+				}
+				else
+				{
+					const int32 InstanceSceneDataOffset = PrimitiveSceneInfo->GetInstanceSceneDataOffset();
+					// Note: for larger instance counts one could also use the RLE capabilities here
+					for (int32 InstanceIndex = 0; InstanceIndex < PrimitiveSceneInfo->GetNumInstanceSceneDataEntries(); ++InstanceIndex)
+					{
+						ExplicitChunkDrawInstanceIds.Emplace(InstanceSceneDataOffset + InstanceIndex);
+					}
+				}
+			}
 		}
+
+		// Round up to even chunk size
+		const int32 NumExplicitChunkDrawInstanceIds = ExplicitChunkDrawInstanceIds.Num();
+		const int32 ExplicitChunkDrawInstanceIdsRemainder = NumExplicitChunkDrawInstanceIds % INSTANCE_HIERARCHY_MAX_CHUNK_SIZE;
+		const int32 AlignedNumExplicitChunkDrawInstanceIds = FMath::DivideAndRoundUp(NumExplicitChunkDrawInstanceIds, int32(INSTANCE_HIERARCHY_MAX_CHUNK_SIZE)) * INSTANCE_HIERARCHY_MAX_CHUNK_SIZE;
+		FPInfo.ProjectedShadowInfo->ExplicitNaniteInstanceLastChunkSize = NumExplicitChunkDrawInstanceIds > 0 && ExplicitChunkDrawInstanceIdsRemainder == 0 ? INSTANCE_HIERARCHY_MAX_CHUNK_SIZE : ExplicitChunkDrawInstanceIdsRemainder;
+		FPInfo.ProjectedShadowInfo->ExplicitNaniteInstanceChunkEndOffset = AlignedNumExplicitChunkDrawInstanceIds / INSTANCE_HIERARCHY_MAX_CHUNK_SIZE;
+		ExplicitChunkDrawInstanceIds.SetNumZeroed(AlignedNumExplicitChunkDrawInstanceIds);
 	}
 
-	FLightOcclusionType OcclusionType = GetLightOcclusionType(*LightSceneInfo.Proxy, SceneRenderer.ViewFamily);
+	ELightOcclusionType OcclusionType = GetLightOcclusionType(*LightSceneInfo.Proxy, SceneRenderer.ViewFamily);
 	// Mark that we need MegaLights projection pass if this light uses it
 	// We don't need to explicitly mark VSM projection here since directional lights don't go through one pass projection,
 	// and thus will naturally go down the path that will render into the screen shadow mask.
-	if (OcclusionType == FLightOcclusionType::MegaLightsVSM)
+	if (OcclusionType == ELightOcclusionType::MegaLightsVSM)
 	{
 		bNeedMegaLightsProjection = true;
 	}
 }
 
+void FShadowSceneRenderer::AllocateVirtualShadowMapIds()
+{
+	if (!VirtualShadowMapArray.IsEnabled())
+	{
+		return;
+	}
+
+	// Directional lights allocated first
+	for (const FDirectionalLightShadowFrameSetup& FrameSetup : DirectionalLights)
+	{
+		for (const auto& ClipmapInfo : FrameSetup.ClipmapInfos)
+		{
+			if (!ClipmapInfo.Clipmap.IsValid())
+			{
+				continue;
+			}
+
+			const TSharedPtr<FVirtualShadowMapPerLightCacheEntry>& CacheEntry = ClipmapInfo.Clipmap->GetCacheEntry();
+			const int32 NextVirtualShadowMapId = VirtualShadowMapArray.AllocateDirectional(CacheEntry->ShadowMapEntries.Num());
+			CacheEntry->UpdateVirtualShadowMapId(NextVirtualShadowMapId);
+		}
+	}
+
+	// Then local lights
+	for (const FLocalLightShadowFrameSetup& FrameSetup : LocalLights)
+	{
+		const TSharedPtr<FVirtualShadowMapPerLightCacheEntry>& CacheEntry = FrameSetup.PerLightCacheEntry;
+		const int32 NextVirtualShadowMapId = VirtualShadowMapArray.AllocateLocal(CacheEntry->bIsDistantLight, CacheEntry->ShadowMapEntries.Num());
+		CacheEntry->UpdateVirtualShadowMapId(NextVirtualShadowMapId);
+	}
+
+	// Then add any unreferenced lights that we still may keep around their cached pages at the end, and allocate VSM IDs for everything
+	if (VirtualShadowMapArray.CacheManager)
+	{
+		VirtualShadowMapArray.CacheManager->UpdateUnreferencedCacheEntries(VirtualShadowMapArray);
+	}
+}
+
 void FShadowSceneRenderer::PostInitDynamicShadowsSetup()
 {
+	AllocateVirtualShadowMapIds();
+
 	// Dispatch async Nanite culling job if appropriate
 	if (CVarVSMMaterialVisibility.GetValueOnRenderThread() != 0)
 	{
@@ -728,6 +825,8 @@ void FShadowSceneRenderer::RenderVirtualShadowMaps(FRDGBuilder& GraphBuilder, bo
 
 void FShadowSceneRenderer::DispatchVirtualShadowMapViewAndCullingSetup(FRDGBuilder& GraphBuilder, TConstArrayView<FProjectedShadowInfo*> VirtualShadowMapShadows)
 {
+	SCOPED_NAMED_EVENT(FShadowSceneRenderer_DispatchVirtualShadowMapViewAndCullingSetup, FColor::Orange);
+
 	// Unconditionally update GPU physical pages (on all GPUs) with new VSM IDs/addresses
 	VirtualShadowMapArray.UpdatePhysicalPageAddresses(GraphBuilder);
 
@@ -783,7 +882,7 @@ void FShadowSceneRenderer::PostSetupDebugRender()
 				}
 				else
 				{
-					DrawWireSphereAutoSides(&DebugPDI, -LightSetup.ProjectedShadowInfo->PreShadowTranslation, Color, LightSetup.LightSceneInfo->Proxy->GetRadius(), SDPG_World);
+					DrawWireSphereAutoSides(&DebugPDI, LightSetup.LightSceneInfo->Proxy->GetOrigin(), Color, LightSetup.LightSceneInfo->Proxy->GetRadius(), SDPG_World);
 				}
 			}
 		}
@@ -793,9 +892,8 @@ void FShadowSceneRenderer::PostSetupDebugRender()
 #endif
 }
 
-void FShadowSceneRenderer::RenderVirtualShadowMaps(
-	FRDGBuilder& GraphBuilder, 
-	bool bNaniteEnabled, 
+void FShadowSceneRenderer::BeginMarkVirtualShadowMapPages(
+	FRDGBuilder& GraphBuilder,
 	const FSingleLayerWaterPrePassResult* SingleLayerWaterPrePassResult,
 	const FFrontLayerTranslucencyData& FrontLayerTranslucencyData,
 	const Froxel::FRenderer& FroxelRenderer)
@@ -805,15 +903,34 @@ void FShadowSceneRenderer::RenderVirtualShadowMaps(
 		return;
 	}
 
-	VirtualShadowMapArray.BuildPageAllocations(GraphBuilder,
-		SceneRenderer.GetActiveSceneTextures(),
-		SceneRenderer.Views,
+	RDG_EVENT_SCOPE(GraphBuilder, "VirtualShadowMapMarkPages");
+
+	RDG_EVENT_SCOPE_STAT(GraphBuilder, ShadowDepths, "ShadowDepths");
+	RDG_GPU_STAT_SCOPE(GraphBuilder, ShadowDepths);
+
+	VirtualShadowMapArray.BeginMarkPages(
+		GraphBuilder,
 		SceneRenderer,
-		SceneRenderer.VisibleLightInfos,
 		SingleLayerWaterPrePassResult,
 		FrontLayerTranslucencyData,
 		FroxelRenderer,
-		AreAnyLocalLightsPreset()
+		AreAnyLocalLightsPresent()
+	);
+}
+
+void FShadowSceneRenderer::RenderVirtualShadowMaps(
+	FRDGBuilder& GraphBuilder, 
+	bool bNaniteEnabled)
+{
+	if (!VirtualShadowMapArray.IsEnabled())
+	{
+		return;
+	}
+
+	VirtualShadowMapArray.BuildPageAllocations(
+		GraphBuilder,
+		SceneRenderer.GetActiveSceneTextures(),
+		SceneRenderer.Views
 	);
 
 	RenderVirtualShadowMaps(GraphBuilder, bNaniteEnabled, CVarNaniteShadowsUpdateStreaming.GetValueOnRenderThread() != 0);
@@ -905,7 +1022,7 @@ void FShadowSceneRenderer::RenderVirtualShadowMapProjection(
 TArray<int32, SceneRenderingAllocator> FShadowSceneRenderer::GatherClipmapIds(int32 ViewIndex) const
 {
 	TArray<int32, SceneRenderingAllocator> Result;
-	Result.Reserve(DirectionalLights.Num() * EVirtualShadowTypeId::Max );
+	Result.Reserve(DirectionalLights.Num() * EVirtualShadowTypeId::Max);
 
 	for (const FDirectionalLightShadowFrameSetup& DirSetup : DirectionalLights)
 	{
@@ -935,8 +1052,13 @@ void FShadowSceneRenderer::ApplyVirtualShadowMapProjectionForLight(
 		return;
 	}
 
-	FLightSceneInfo::FPersistentId LightId = LightSceneInfo->Id;
+	// Some lights can elide the screen shadow mask entirely, in which case they will be sampled directly in the lighting shader
+	if (!OutputScreenShadowMaskTexture)
+	{
+		return;
+	}
 
+	FLightSceneInfo::FPersistentId LightId = LightSceneInfo->Id;
 	const FLightCommonFrameSetup& CommonSetup = CommonSetups[LightId];
 
 	// No VSM set up this frame
@@ -944,19 +1066,7 @@ void FShadowSceneRenderer::ApplyVirtualShadowMapProjectionForLight(
 	{
 		return;
 	}
-	const FVisibleLightInfo& VisibleLightInfo = SceneRenderer.VisibleLightInfos[LightId];
-
-	if (!VisibleLightInfo.HasVirtualShadowMap())
-	{
-		return;
-	}
-
-	// Some lights can elide the screen shadow mask entirely, in which case they will be sampled directly in the lighting shader
-	if (!OutputScreenShadowMaskTexture)
-	{
-		return;
-	}
-
+	
 	for (int32 ViewIndex = 0; ViewIndex < SceneRenderer.Views.Num(); ++ViewIndex)
 	{
 		RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, SceneRenderer.Views.Num() > 1, "View%d", ViewIndex);
@@ -1014,7 +1124,7 @@ void FShadowSceneRenderer::ApplyVirtualShadowMapProjectionForLight(
 						ScissorRect,
 						VirtualShadowMapArray,
 						InputType,
-						LocalLightSetup.VirtualShadowMapId,
+						LocalLightSetup.PerLightCacheEntry->GetVirtualShadowMapId(),
 						InputType == EVirtualShadowMapProjectionInputType::HairStrands ? VirtualShadowMapMaskBitsHairStrands : VirtualShadowMapMaskBits,
 						OutputScreenShadowMaskTexture);
 				}
@@ -1031,7 +1141,7 @@ void FShadowSceneRenderer::ApplyVirtualShadowMapProjectionForLight(
 						ScissorRect,
 						InputType,
 						*LightSceneInfo,
-						LocalLightSetup.VirtualShadowMapId,
+						LocalLightSetup.PerLightCacheEntry->GetVirtualShadowMapId(),
 						OutputScreenShadowMaskTexture);
 				}
 			}			
@@ -1133,31 +1243,41 @@ void FShadowSceneRenderer::CreateNaniteRenderPasses(
 	FSceneCullingRenderer* SceneCullingRenderer = SceneRenderer.GetSceneExtensionsRenderers().GetRendererPtr<FSceneCullingRenderer>();
 	if (ensure(SceneCullingRenderer))
 	{
+		FRDGBufferRef ExplicitChunkDrawInstanceIdsRDG = !ExplicitChunkDrawInstanceIds.IsEmpty() ? CreateStructuredBuffer(GraphBuilder, TEXT("Shadow.Virtual.ExplicitChunkDrawInstanceIds"), ExplicitChunkDrawInstanceIds) : nullptr;
+		TArray<FInstanceCullingGroupWork, SceneRenderingAllocator> ExplicitChunkDraws;
+		
 		const bool bAllowMultipass = CVarVirtualShadowMapNaniteAllowMultipassViews.GetValueOnRenderThread() != 0;		
 		FNaniteVirtualShadowMapRenderPass RenderPass;
-		auto Flush = [this](FNaniteVirtualShadowMapRenderPass& NaniteRenderPass)
+		auto Flush = [this, ExplicitChunkDrawInstanceIdsRDG, &ExplicitChunkDraws, &GraphBuilder](FNaniteVirtualShadowMapRenderPass& NaniteRenderPass)
 		{
 			if (NaniteRenderPass.MaxCullingViews > 0)
 			{
 				// Flush any previous render pass
 				check(NaniteRenderPass.TotalPrimaryViews > 0);
 				check(NaniteRenderPass.SceneInstanceCullingQuery);
+				
+				if (!ExplicitChunkDraws.IsEmpty())
+				{
+					check(ExplicitChunkDrawInstanceIdsRDG);
+					Nanite::FExplicitChunkDrawInfo* ExplicitChunkDrawInfo = GraphBuilder.AllocObject<Nanite::FExplicitChunkDrawInfo>();
+					ExplicitChunkDrawInfo->NumChunks = ExplicitChunkDraws.Num();
+					ExplicitChunkDrawInfo->ExplicitChunkDraws = CreateStructuredBuffer(GraphBuilder, TEXT("Shadow.Virtual.ExplicitChunkDraws"), MoveTemp(ExplicitChunkDraws));
+					ExplicitChunkDrawInfo->InstanceIds = ExplicitChunkDrawInstanceIdsRDG;
+
+					NaniteRenderPass.ExplicitChunkDrawInfo = ExplicitChunkDrawInfo;
+				}
+
 				NaniteRenderPasses.Add(NaniteRenderPass);
 				NaniteRenderPass = FNaniteVirtualShadowMapRenderPass();
+				ExplicitChunkDraws = {};
 			}
 		};
 
 		for (FProjectedShadowInfo* ProjectedShadowInfo : Shadows)
 		{
-			// First person VSM clipmaps currently do not support Nanite primitives because Nanite does not yet support filtering for such primitives
-			// so that they'll end up in the correct clipmap. Without this check, all Nanite primitives will end being rendered into the first person clipmap,
-			// when we actually only want primitives tagged as FirstPersonWorldSpaceRepresentation to be rendered into it.
-			if (ProjectedShadowInfo->VirtualShadowMapClipmap && ProjectedShadowInfo->VirtualShadowMapClipmap->IsFirstPersonShadow())
-			{
-				continue;
-			}
-
-			if (ProjectedShadowInfo->bShouldRenderVSM)
+			const bool bIsFirstPersonShadowClipmap = ProjectedShadowInfo->VirtualShadowMapClipmap && ProjectedShadowInfo->VirtualShadowMapClipmap->IsFirstPersonShadow();
+			const bool bHasExplicitInstanceChunks = ProjectedShadowInfo->ExplicitNaniteInstanceChunkStartOffset < ProjectedShadowInfo->ExplicitNaniteInstanceChunkEndOffset;
+			if (ProjectedShadowInfo->bShouldRenderVSM && (!bIsFirstPersonShadowClipmap || bHasExplicitInstanceChunks))
 			{
 				FVSMRenderViewInfo Info = GetRenderViewInfo(ProjectedShadowInfo);
 
@@ -1173,7 +1293,25 @@ void FShadowSceneRenderer::CreateNaniteRenderPasses(
 				{
 					RenderPass.SceneInstanceCullingQuery = SceneCullingRenderer->CreateInstanceQuery(GraphBuilder);
 				}
-				RenderPass.SceneInstanceCullingQuery->Add(RenderPass.TotalPrimaryViews, Info.NumPrimaryViews, Info.MaxCullingViews, Info.CullingVolume);
+
+				if (bHasExplicitInstanceChunks)
+				{
+					const int32 ViewGroupIndex = RenderPass.SceneInstanceCullingQuery->AddViewDrawGroup(RenderPass.TotalPrimaryViews, Info.NumPrimaryViews);
+					for (int32 ChunkIndex = ProjectedShadowInfo->ExplicitNaniteInstanceChunkStartOffset; ChunkIndex < ProjectedShadowInfo->ExplicitNaniteInstanceChunkEndOffset; ++ChunkIndex)
+					{
+						const bool bIsLastChunk = (ChunkIndex + 1) == ProjectedShadowInfo->ExplicitNaniteInstanceChunkEndOffset;
+						const int32 CurrentChunkCount = bIsLastChunk ? ProjectedShadowInfo->ExplicitNaniteInstanceLastChunkSize : INSTANCE_HIERARCHY_MAX_CHUNK_SIZE;
+						
+						FInstanceCullingGroupWork& InstanceCullingGroupWork = ExplicitChunkDraws.AddDefaulted_GetRef();
+						InstanceCullingGroupWork.ViewGroupId = static_cast<uint32>(ViewGroupIndex);
+						InstanceCullingGroupWork.PackedItemChunkDesc = uint32(ChunkIndex) | (uint32(CurrentChunkCount) << INSTANCE_HIERARCHY_ITEM_CHUNK_COUNT_SHIFT);
+						InstanceCullingGroupWork.ActiveViewMask = UINT32_MAX; // This mask will later be properly set on the GPU after view compaction.
+					}
+				}
+				else
+				{
+					RenderPass.SceneInstanceCullingQuery->Add(RenderPass.TotalPrimaryViews, Info.NumPrimaryViews, Info.CullingVolume);
+				}
 
 				RenderPass.MaxCullingViews += Info.MaxCullingViews;
 				RenderPass.TotalPrimaryViews += Info.NumPrimaryViews;

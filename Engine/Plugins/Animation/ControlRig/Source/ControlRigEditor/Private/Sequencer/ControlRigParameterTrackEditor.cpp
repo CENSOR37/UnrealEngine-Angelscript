@@ -82,7 +82,7 @@
 #include "Tracks/MovieSceneSkeletalAnimationTrack.h"
 #include "Exporters/AnimSeqExportOption.h"
 #include "SBakeToControlRigDialog.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "RigVMBlueprintGeneratedClass.h"
 #include "Animation/SkeletalMeshActor.h"
 #include "TimerManager.h"
@@ -115,6 +115,8 @@
 #include "InstancedPropertyBagStructureDataProvider.h"
 #include "Editor/RigVMEditorTools.h"
 #include "Sequencer/AnimLayers/AnimLayers.h"
+#include "Decorations/MovieSceneMuteSoloDecoration.h"
+#include "Editor/Constraints/ConstraintCreationOptions.h"
 
 #define LOCTEXT_NAMESPACE "FControlRigParameterTrackEditor"
 
@@ -332,8 +334,6 @@ void FControlRigParameterTrackEditor::OnInitialize()
 			FControlRigEditMode* ControlRigEditMode = GetEditMode();
 			if (ControlRigEditMode)
 			{
-				const TArray<FString>& MuteNodes = MovieScene->GetMuteNodes();
-
 				const TArrayView<const TWeakObjectPtr<UControlRig>> ControlRigs = ControlRigEditMode->GetControlRigs();
 				for (const TWeakObjectPtr<UControlRig>& ControlRigPtr : ControlRigs)
 				{
@@ -341,11 +341,12 @@ void FControlRigParameterTrackEditor::OnInitialize()
 					{
 						if (ControlRig->GetObjectBinding() && ControlRig->GetObjectBinding()->GetBoundObject() == nullptr)
 						{
-							IterateTracks([this, ControlRig, &MuteNodes, &bRequestEvaluate](UMovieSceneControlRigParameterTrack* Track)
+							IterateTracks([this, ControlRig, &bRequestEvaluate](UMovieSceneControlRigParameterTrack* Track)
 							{
 								if (ControlRig == Track->GetControlRig())
 								{
-									if (MuteNodes.Find(Track->GetName()) != INDEX_NONE) //only re-evalute if  not muted, TODO, need function to test to see if a track is evaluating at a certain time
+									UMovieSceneMuteSoloDecoration* MuteSoloDecoration = Track->FindDecoration<UMovieSceneMuteSoloDecoration>();
+									if (!MuteSoloDecoration || !MuteSoloDecoration->IsMuted()) //only re-evalute if  not muted, TODO, need function to test to see if a track is evaluating at a certain time
 									{
 										bRequestEvaluate = true;
 									}
@@ -508,8 +509,16 @@ void FControlRigParameterTrackEditor::OnInitialize()
 	// Register all modified/selections for control rigs
 	IterateTracks([this](UMovieSceneControlRigParameterTrack* Track)
 	{
+			
 		if (UControlRig* ControlRig = Track->GetControlRig())
 		{
+			// Make sure the delegates are bound before the control rig initializes
+			// Usually delegates should have been bound during Track PostLoad, and they stay bound even if the rig is recompiled via FCoreUObjectDelegates::OnObjectsReplaced above
+			// However, the logic in OnObjectsReplaced only runs if the sequencer is running. When the rig is recompiled while the sequencer is closed
+			// the new Control Rig received by the Track won't have its delegates bound to the Track, so we have to rebind them here such
+			// that the track can pull information from latest version of the rig after construction event
+			Track->BindControlRigDelegates();
+			
 			BindControlRig(ControlRig);
 		}
 
@@ -533,17 +542,20 @@ FControlRigParameterTrackEditor::~FControlRigParameterTrackEditor()
 
 void FControlRigParameterTrackEditor::BindControlRig(UControlRig* ControlRig)
 {
-	if (ControlRig && BoundControlRigs.Contains(ControlRig) == false)
+	if (ControlRig)
 	{
-		ControlRig->ControlModified().AddRaw(this, &FControlRigParameterTrackEditor::HandleControlModified);
-		ControlRig->OnPostConstruction_AnyThread().AddRaw(this, &FControlRigParameterTrackEditor::HandleOnPostConstructed);
-		ControlRig->ControlSelected().AddRaw(this, &FControlRigParameterTrackEditor::HandleControlSelected);
-		ControlRig->ControlUndoBracket().AddRaw(this, &FControlRigParameterTrackEditor::HandleControlUndoBracket);
-		ControlRig->ControlRigBound().AddRaw(this, &FControlRigParameterTrackEditor::HandleOnControlRigBound);
+		if (!BoundControlRigs.Contains(ControlRig))
+		{
+			ControlRig->ControlModified().AddRaw(this, &FControlRigParameterTrackEditor::HandleControlModified);
+			ControlRig->OnPostConstruction_AnyThread().AddRaw(this, &FControlRigParameterTrackEditor::HandleOnPostConstructed);
+			ControlRig->ControlSelected().AddRaw(this, &FControlRigParameterTrackEditor::HandleControlSelected);
+			ControlRig->ControlUndoBracket().AddRaw(this, &FControlRigParameterTrackEditor::HandleControlUndoBracket);
+			ControlRig->ControlRigBound().AddRaw(this, &FControlRigParameterTrackEditor::HandleOnControlRigBound);
 		
-		BoundControlRigs.Add(ControlRig);
-		UMovieSceneControlRigParameterTrack* Track = FindTrack(ControlRig);
-		if (Track)
+			BoundControlRigs.Add(ControlRig);
+		}
+
+		if (UMovieSceneControlRigParameterTrack* Track = FindTrack(ControlRig))
 		{
 			for (UMovieSceneSection* BaseSection : Track->GetAllSections())
 			{
@@ -565,8 +577,16 @@ void FControlRigParameterTrackEditor::BindControlRig(UControlRig* ControlRig)
 					}
 				}
 			}
-			Track->SpaceChannelAdded().AddRaw(this, &FControlRigParameterTrackEditor::HandleOnSpaceAdded);
-			Track->ConstraintChannelAdded().AddRaw(this, &FControlRigParameterTrackEditor::HandleOnConstraintAdded);
+
+			if (!Track->SpaceChannelAdded().IsBoundToObject(this))
+			{
+				Track->SpaceChannelAdded().AddRaw(this, &FControlRigParameterTrackEditor::HandleOnSpaceAdded);
+			}
+
+			if (!Track->ConstraintChannelAdded().IsBoundToObject(this))
+			{
+				Track->ConstraintChannelAdded().AddRaw(this, &FControlRigParameterTrackEditor::HandleOnConstraintAdded);
+			}
 		}
 	}
 }
@@ -635,13 +655,11 @@ void FControlRigParameterTrackEditor::ObjectImplicitlyRemoved(UObject* InObject)
 
 void FControlRigParameterTrackEditor::OnRelease()
 {
-	UWorld* World = GCurrentLevelEditingViewportClient ? GCurrentLevelEditingViewportClient->GetWorld() : nullptr;
-	FConstraintsManagerController& Controller = FConstraintsManagerController::Get(World);
 	for (FDelegateHandle& Handle : ConstraintHandlesToClear)
 	{
 		if (Handle.IsValid())
 		{
-			Controller.GetNotifyDelegate().Remove(Handle);
+			FConstraintsManagerController::GetNotifyDelegate().Remove(Handle);
 		}
 	}
 	ConstraintHandlesToClear.Reset();
@@ -720,7 +738,7 @@ void FControlRigParameterTrackEditor::OnRelease()
 
 		if (OnMovieSceneBindingsChangeHandle.IsValid())
 		{
-			Sequencer->OnChannelChanged().Remove(OnMovieSceneBindingsChangeHandle);
+			Sequencer->OnMovieSceneBindingsChanged().Remove(OnMovieSceneBindingsChangeHandle);
 			OnMovieSceneBindingsChangeHandle.Reset();
 		}
 
@@ -1330,15 +1348,17 @@ void FControlRigParameterTrackEditor::BakeToControlRig(UClass* InClass, FGuid Ob
 					for (UMovieSceneSkeletalAnimationTrack* SkelTrack : SkelAnimationTracks)
 					{
 						SkelTrack->Modify();
-						
-						//can't just turn off the track so need to mute the sections
-						const TArray<UMovieSceneSection*>& Sections = SkelTrack->GetAllSections();
-						for (UMovieSceneSection* Section : Sections)
+
+						// Disable the entire track or each of the rows
+						if (SkelTrack->GetMaxRowIndex() == 0)
 						{
-							if (Section)
+							SkelTrack->SetEvalDisabled(true);
+						}
+						else
+						{
+							for (int32 RowIndex = 0; RowIndex <= SkelTrack->GetMaxRowIndex(); ++RowIndex)
 							{
-								Section->TryModify();
-								Section->SetIsActive(false);
+								SkelTrack->SetRowEvalDisabled(true, RowIndex);
 							}
 						}
 					}
@@ -1726,7 +1746,7 @@ void FControlRigParameterTrackEditor::FRecreateRigOperator::OnRigSettingsChanged
 	Track->Modify();
 	ControlRig->Modify();
 
-	Track->UpdateAndApplyControlRigSettingsOverrides(SettingsForNewControlRig);
+	Track->UpdateControlRigSettingsOverrides(SettingsForNewControlRig);
 	ControlRig->Initialize();
 	ControlRig->Evaluate_AnyThread();
 
@@ -1738,7 +1758,6 @@ void FControlRigParameterTrackEditor::FRecreateRigOperator::OnRigSettingsChanged
 			if (CRSection)
 			{
 				Section->Modify();
-				CRSection->ClearAllParameters();
 				CRSection->RecreateWithThisControlRig(CRSection->GetControlRig(), true);
 			}
 		}
@@ -1935,6 +1954,7 @@ void FControlRigParameterTrackEditor::HandleAddTrackSubMenu(FMenuBuilder& MenuBu
 			AssetPickerConfig.InitialAssetViewType = EAssetViewType::List;
 			AssetPickerConfig.Filter.bRecursiveClasses = true;
 			AssetPickerConfig.Filter.ClassPaths.Add((UControlRigBlueprint::StaticClass())->GetClassPathName());
+			AssetPickerConfig.Filter.ClassPaths.Add((UControlRigBlueprintGeneratedClass::StaticClass())->GetClassPathName());
 			AssetPickerConfig.SaveSettingsName = TEXT("SequencerControlRigTrackAssetPicker");
 			TSharedRef<FFrontendFilterCategory>	ControlRigFilterCategory = MakeShared<FFrontendFilterCategory>(LOCTEXT("ControlRigFilterCategoryName", "Control Rig Tags"), LOCTEXT("ControlRigFilterCategoryToolTip", "Filter ControlRigs by variant tags specified in ControlRig Blueprint class settings"));
 			const URigVMProjectSettings* Settings = GetDefault<URigVMProjectSettings>(URigVMProjectSettings::StaticClass());
@@ -1995,7 +2015,17 @@ bool FControlRigParameterTrackEditor::IsControlRigAllowed(const FAssetData& Asse
 			if (!AssetData.GetTagValueRef<bool>(GET_MEMBER_NAME_CHECKED(UControlRigBlueprint, bAllowMultipleInstances)))
 			{
 				return false;
-			}	
+			}
+		}
+	}
+	else if (UControlRigBlueprintGeneratedClass* LoadedGeneratedClass = Cast<UControlRigBlueprintGeneratedClass>(AssetData.FastGetAsset()))
+	{
+		if (ExistingRigs.Contains(LoadedGeneratedClass))
+		{
+			if (!AssetData.GetTagValueRef<bool>(GET_MEMBER_NAME_CHECKED(UControlRigBlueprintGeneratedClass, bAllowMultipleInstances)))
+			{
+				return false;
+			}
 		}
 	}
 
@@ -2154,8 +2184,9 @@ static UMovieSceneControlRigParameterTrack* AddControlRig(TSharedPtr<ISequencer>
 	FScopedTransaction AddControlRigTrackTransaction(LOCTEXT("AddControlRigTrack", "Add Control Rig Track"));
 
 	TArray<UMovieSceneControlRigParameterTrack*> ExistingRigTracks;
-	
-	if (USkeletalMeshComponent* SkeletalMeshComponent = AcquireSkeletalMeshFromObjectGuid(ObjectBinding, SharedSequencer))
+
+	USkeletalMeshComponent* SkeletalMeshComponent = AcquireSkeletalMeshFromObjectGuid(ObjectBinding, SharedSequencer);
+	if (SkeletalMeshComponent)
 	{
 		ExistingRigTracks = GetExistingControlRigTracksForSkeletalMeshComponent(OwnerMovieScene, SkeletalMeshComponent);
 	}
@@ -2211,7 +2242,16 @@ static UMovieSceneControlRigParameterTrack* AddControlRig(TSharedPtr<ISequencer>
 		{
 			ControlRig->SetIsAdditive(bIsAdditiveControlRig);
 		}
+
+		// The bound object and the data source must be initialized before construction is executed so that
+		// things like FRigUnit_HierarchyImportFromSkeleton can work properly 
 		ControlRig->SetObjectBinding(MakeShared<FControlRigObjectBinding>());
+		if (SkeletalMeshComponent)
+		{
+			ControlRig->GetObjectBinding()->BindToObject(SkeletalMeshComponent);
+			ControlRig->GetDataSourceRegistry()->RegisterDataSource(UControlRig::OwnerComponent, SkeletalMeshComponent);
+		}
+		
 		// Do not re-initialize existing control rig
 		if (!InExistingControlRig)
 		{
@@ -2324,6 +2364,10 @@ void FControlRigParameterTrackEditor::AddControlRig(const FAssetData& InAsset, U
 	if (UControlRigBlueprint* ControlRigBlueprint = Cast<UControlRigBlueprint>(InAsset.GetAsset()))
 	{
 		AddControlRig(ControlRigBlueprint->GetRigVMBlueprintGeneratedClass(), BoundActor, ObjectBinding);
+	}
+	else if (UControlRigBlueprintGeneratedClass* GeneratedClass = Cast<UControlRigBlueprintGeneratedClass>(InAsset.GetAsset()))
+	{
+		AddControlRig(GeneratedClass, BoundActor, ObjectBinding);
 	}
 }
 
@@ -2502,7 +2546,7 @@ static void EvaluateThisControl(UMovieSceneControlRigParameterSection* Section, 
 					TOptional <bool> Value = Section->EvaluateBoolParameter(FrameTime, ControlName);
 					if (Value.IsSet())
 					{
-						ControlRig->SetControlValue<bool>(ControlName, Value.GetValue(), true, EControlRigSetKey::DoNotCare, bSetupUndo);
+						ControlRig->SetControlValue<bool>(ControlName, Value.GetValue(), true, EControlRigSetKey::Never, bSetupUndo);
 					}
 				}
 				break;
@@ -2517,7 +2561,7 @@ static void EvaluateThisControl(UMovieSceneControlRigParameterSection* Section, 
 						if (Value.IsSet())
 						{
 							int32 IVal = (int32)Value.GetValue();
-							ControlRig->SetControlValue<int32>(ControlName, IVal, true, EControlRigSetKey::DoNotCare, bSetupUndo);
+							ControlRig->SetControlValue<int32>(ControlName, IVal, true, EControlRigSetKey::Never, bSetupUndo);
 						}
 					}
 					else
@@ -2525,7 +2569,7 @@ static void EvaluateThisControl(UMovieSceneControlRigParameterSection* Section, 
 						TOptional <int32> Value = Section->EvaluateIntegerParameter(FrameTime, ControlName);
 						if (Value.IsSet())
 						{
-							ControlRig->SetControlValue<int32>(ControlName, Value.GetValue(), true, EControlRigSetKey::DoNotCare, bSetupUndo);
+							ControlRig->SetControlValue<int32>(ControlName, Value.GetValue(), true, EControlRigSetKey::Never, bSetupUndo);
 						}
 					}
 				}
@@ -2538,7 +2582,7 @@ static void EvaluateThisControl(UMovieSceneControlRigParameterSection* Section, 
 				TOptional <float> Value = Section->EvaluateScalarParameter(FrameTime, ControlName);
 				if (Value.IsSet())
 				{
-					ControlRig->SetControlValue<float>(ControlName, Value.GetValue(), true, EControlRigSetKey::DoNotCare, bSetupUndo);
+					ControlRig->SetControlValue<float>(ControlName, Value.GetValue(), true, EControlRigSetKey::Never, bSetupUndo);
 				}
 				break;
 			}
@@ -2547,7 +2591,7 @@ static void EvaluateThisControl(UMovieSceneControlRigParameterSection* Section, 
 				TOptional <FVector2D> Value = Section->EvaluateVector2DParameter(FrameTime, ControlName);
 				if (Value.IsSet())
 				{
-					ControlRig->SetControlValue<FVector2D>(ControlName, Value.GetValue(), true, EControlRigSetKey::DoNotCare, bSetupUndo);
+					ControlRig->SetControlValue<FVector2D>(ControlName, Value.GetValue(), true, EControlRigSetKey::Never, bSetupUndo);
 				}
 				break;
 			}
@@ -2559,7 +2603,7 @@ static void EvaluateThisControl(UMovieSceneControlRigParameterSection* Section, 
 				if (Value.IsSet())
 				{
 					FVector3f FloatVal = (FVector3f)Value.GetValue();
-					ControlRig->SetControlValue<FVector3f>(ControlName, FloatVal, true, EControlRigSetKey::DoNotCare, bSetupUndo);
+					ControlRig->SetControlValue<FVector3f>(ControlName, FloatVal, true, EControlRigSetKey::Never, bSetupUndo);
 				}
 				break;
 			}
@@ -2579,14 +2623,14 @@ static void EvaluateThisControl(UMovieSceneControlRigParameterSection* Section, 
 					{
 						FVector EulerAngle(Value.GetValue().Rotation.Roll, Value.GetValue().Rotation.Pitch, Value.GetValue().Rotation.Yaw);
 						RigHierarchy->SetControlSpecifiedEulerAngle(ControlElement, EulerAngle);
-						ControlRig->SetControlValue<FRigControlValue::FTransform_Float>(ControlName, Value.GetValue().ToFTransform(), true, EControlRigSetKey::DoNotCare, bSetupUndo);
+						ControlRig->SetControlValue<FRigControlValue::FTransform_Float>(ControlName, Value.GetValue().ToFTransform(), true, EControlRigSetKey::Never, bSetupUndo);
 					}
 					else if (ControlElement->Settings.ControlType == ERigControlType::TransformNoScale)
 					{
 						FTransformNoScale NoScale = Value.GetValue().ToFTransform();
 						FVector EulerAngle(Value.GetValue().Rotation.Roll, Value.GetValue().Rotation.Pitch, Value.GetValue().Rotation.Yaw);
 						RigHierarchy->SetControlSpecifiedEulerAngle(ControlElement, EulerAngle);
-						ControlRig->SetControlValue<FRigControlValue::FTransformNoScale_Float>(ControlName, NoScale, true, EControlRigSetKey::DoNotCare, bSetupUndo);
+						ControlRig->SetControlValue<FRigControlValue::FTransformNoScale_Float>(ControlName, NoScale, true, EControlRigSetKey::Never, bSetupUndo);
 					}
 					else if (ControlElement->Settings.ControlType == ERigControlType::EulerTransform)
 					{
@@ -2597,7 +2641,7 @@ static void EvaluateThisControl(UMovieSceneControlRigParameterSection* Section, 
 						FRotator UERotator(Quat);
 						FEulerTransform Transform = Euler;
 						Transform.Rotation = UERotator;
-						ControlRig->SetControlValue<FRigControlValue::FEulerTransform_Float>(ControlName, Transform, true, EControlRigSetKey::DoNotCare, bSetupUndo);
+						ControlRig->SetControlValue<FRigControlValue::FEulerTransform_Float>(ControlName, Transform, true, EControlRigSetKey::Never, bSetupUndo);
 
 					}
 				}
@@ -2673,10 +2717,22 @@ void FControlRigParameterTrackEditor::OnChannelChanged(const FMovieSceneChannelM
 	}
 }
 
-void FControlRigParameterTrackEditor::AddConstraintToSequencer(const TSharedPtr<ISequencer>& InSequencer, UTickableTransformConstraint* InConstraint)
+void FControlRigParameterTrackEditor::AddConstraintToSequencer(const TSharedPtr<ISequencer>& InSequencer, UTickableTransformConstraint* InConstraint,
+	const UConstraintCreationOptions* InSequencerOptions)
 {
-	TGuardValue<bool> DisableTrackCreation(bAutoGenerateControlRigTrack, false);
-	FMovieSceneConstraintChannelHelper::AddConstraintToSequencer(InSequencer, InConstraint);
+	if (InConstraint)
+	{
+		TGuardValue<bool> DisableTrackCreation(bAutoGenerateControlRigTrack, false);
+		if (InSequencerOptions)
+		{
+			InConstraint->Evaluate();
+		}
+	
+		static const FSequencerCreationOptions DefaultOptions;
+		const FSequencerCreationOptions& Options = InSequencerOptions ? InSequencerOptions->SequencerOptions : DefaultOptions;
+	
+		FMovieSceneConstraintChannelHelper::AddConstraintToSequencer(InSequencer, InConstraint, Options);
+	}
 }
 
 void FControlRigParameterTrackEditor::AddTrackForComponent(USceneComponent* InComponent, FGuid InBinding) 
@@ -3114,78 +3170,81 @@ void FControlRigParameterTrackEditor::SelectRigsAndControls(UControlRig* Control
 		if (MovieSection)
 		{
 			ControlRig = MovieSection->GetControlRig();
-			//Only create the edit mode if we have a KeyAra selected and it's not set and we have some boundobjects.
-			if (!ControlRigEditMode)
+			if (ControlRig)
 			{
-				ControlRigEditMode = GetEditMode(true);
-				if (TSharedPtr<IControlRigObjectBinding> ObjectBinding = ControlRig->GetObjectBinding())
+				//Only create the edit mode if we have a KeyAra selected and it's not set and we have some boundobjects.
+				if (!ControlRigEditMode)
 				{
-					if (ControlRigEditMode)
+					ControlRigEditMode = GetEditMode(true);
+					if (TSharedPtr<IControlRigObjectBinding> ObjectBinding = ControlRig->GetObjectBinding())
 					{
-						ControlRigEditMode->AddControlRigObject(ControlRig, Sequencer);
-					}
-				}
-			}
-			else
-			{
-				if (ControlRigEditMode->AddControlRigObject(ControlRig, Sequencer))
-				{
-					//force an evaluation, this will get the control rig setup so edit mode looks good.
-					if (Sequencer)
-					{
-						Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::Unknown);
-					}
-				}
-			}
-
-			const FMovieSceneChannelMetaData* MetaData = KeyArea->GetChannel().GetMetaData();
-			if (MetaData)
-			{
-				StringArray.SetNum(0);
-				FString String = MetaData->Name.ToString();
-				String.ParseIntoArray(StringArray, TEXT("."));
-				if (StringArray.Num() > 0)
-				{
-					const FName ControlName(*StringArray[0]);
-
-					// skip nested controls which have the shape enabled flag turned on
-					if(const URigHierarchy* Hierarchy = ControlRig->GetHierarchy())
-					{
-
-						if(const FRigControlElement* ControlElement = Hierarchy->Find<FRigControlElement>(FRigElementKey(ControlName, ERigElementType::Control)))
+						if (ControlRigEditMode)
 						{
-						
-							if (ControlElement->Settings.ControlType == ERigControlType::Bool ||
-								ControlElement->Settings.ControlType == ERigControlType::Float ||
-								ControlElement->Settings.ControlType == ERigControlType::ScaleFloat ||
-								ControlElement->Settings.ControlType == ERigControlType::Integer)
-							{
-								if (ControlElement->Settings.SupportsShape() || !Hierarchy->IsAnimatable(ControlElement))
-								{
+							ControlRigEditMode->AddControlRigObject(ControlRig, Sequencer);
+						}
+					}
+				}
+				else
+				{
+					if (ControlRigEditMode->AddControlRigObject(ControlRig, Sequencer))
+					{
+						//force an evaluation, this will get the control rig setup so edit mode looks good.
+						if (Sequencer)
+						{
+							Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::Unknown);
+						}
+					}
+				}
 
-									if (const FRigControlElement* ParentControlElement = Cast<FRigControlElement>(Hierarchy->GetFirstParent(ControlElement)))
+				const FMovieSceneChannelMetaData* MetaData = KeyArea->GetChannel().GetMetaData();
+				if (MetaData)
+				{
+					StringArray.SetNum(0);
+					FString String = MetaData->Name.ToString();
+					String.ParseIntoArray(StringArray, TEXT("."));
+					if (StringArray.Num() > 0)
+					{
+						const FName ControlName(*StringArray[0]);
+
+						// skip nested controls which have the shape enabled flag turned on
+						if(const URigHierarchy* Hierarchy = ControlRig->GetHierarchy())
+						{
+
+							if(const FRigControlElement* ControlElement = Hierarchy->Find<FRigControlElement>(FRigElementKey(ControlName, ERigElementType::Control)))
+							{
+						
+								if (ControlElement->Settings.ControlType == ERigControlType::Bool ||
+									ControlElement->Settings.ControlType == ERigControlType::Float ||
+									ControlElement->Settings.ControlType == ERigControlType::ScaleFloat ||
+									ControlElement->Settings.ControlType == ERigControlType::Integer)
+								{
+									if (ControlElement->Settings.SupportsShape() || !Hierarchy->IsAnimatable(ControlElement))
 									{
-										if (const TSet<FName>* Controls = RigsAndControls.Find(ControlRig))
+
+										if (const FRigControlElement* ParentControlElement = Cast<FRigControlElement>(Hierarchy->GetFirstParent(ControlElement)))
 										{
-											if (Controls->Contains(ParentControlElement->GetFName()))
+											if (const TSet<FName>* Controls = RigsAndControls.Find(ControlRig))
 											{
-												continue;
+												if (Controls->Contains(ParentControlElement->GetFName()))
+												{
+													continue;
+												}
 											}
 										}
 									}
 								}
+								RigsAndControls.FindOrAdd(ControlRig).Add(ControlName);
 							}
-							RigsAndControls.FindOrAdd(ControlRig).Add(ControlName);
 						}
 					}
 				}
-			}
 			
-			if (bSelectedSectionSetsSectionToKey)
-			{
-				if (UMovieSceneTrack* Track = MovieSection->GetTypedOuter<UMovieSceneTrack>())
+				if (bSelectedSectionSetsSectionToKey)
 				{
-					TracksAndSections.FindOrAdd(Track).Add(MovieSection);
+					if (UMovieSceneTrack* Track = MovieSection->GetTypedOuter<UMovieSceneTrack>())
+					{
+						TracksAndSections.FindOrAdd(Track).Add(MovieSection);
+					}
 				}
 			}
 		}
@@ -3605,12 +3664,8 @@ void FControlRigParameterTrackEditor::ClearOutAllSpaceAndConstraintDelegates(con
 
 				if (CRSection->OnConstraintRemovedHandle.IsValid())
 				{
-					if (const UControlRig* ControlRig = CRSection->GetControlRig())
-					{
-						FConstraintsManagerController& Controller = FConstraintsManagerController::Get(ControlRig->GetWorld());
-						Controller.GetNotifyDelegate().Remove(CRSection->OnConstraintRemovedHandle);
-						CRSection->OnConstraintRemovedHandle.Reset();
-					}
+					FConstraintsManagerController::GetNotifyDelegate().Remove(CRSection->OnConstraintRemovedHandle);
+					CRSection->OnConstraintRemovedHandle.Reset();
 				}
 			}
 		}
@@ -3646,13 +3701,12 @@ namespace
 			// get constraint name
 			auto GetControlName = [InSection, Index]()
 			{
-				using NameInfoIterator = TMap<FName, FChannelMapInfo>::TRangedForConstIterator;
-				for (NameInfoIterator It = InSection->ControlChannelMap.begin(); It; ++It)
+				for (const TPair<FName, FChannelMapInfo>& It : InSection->ControlChannelMap)
 				{
-					const FChannelMapInfo& Info = It->Value;
+					const FChannelMapInfo& Info = It.Value;
 					if (Info.ConstraintsIndex.Contains(Index))
 					{
-						return It->Key;
+						return It.Key;
 					}
 				}
 
@@ -3778,16 +3832,18 @@ void FControlRigParameterTrackEditor::HandleConstraintKeyMoved(
 void FControlRigParameterTrackEditor::HandleConstraintRemoved(IMovieSceneConstrainedSection* InSection) 
 {
 	UMovieSceneControlRigParameterSection* Section = Cast<UMovieSceneControlRigParameterSection>(InSection);
+	if (!Section)
+	{
+		return;
+	}
 
 	if (const UControlRig* ControlRig = Section->GetControlRig())
 	{
-		FConstraintsManagerController& Controller = FConstraintsManagerController::Get(ControlRig->GetWorld());
-
-		if (!InSection->OnConstraintRemovedHandle.IsValid())
+		if (!Section->OnConstraintRemovedHandle.IsValid())
 		{
-			InSection->OnConstraintRemovedHandle =
-			Controller.GetNotifyDelegate().AddLambda(
-				[InSection, Section, this](EConstraintsManagerNotifyType InNotifyType, UObject *InObject)
+			Section->OnConstraintRemovedHandle =
+			FConstraintsManagerController::GetNotifyDelegate().AddLambda(
+				[WeakSection = MakeWeakObjectPtr(Section), this](EConstraintsManagerNotifyType InNotifyType, UObject *InObject)
 			{
 				switch (InNotifyType)
 				{
@@ -3797,12 +3853,13 @@ void FControlRigParameterTrackEditor::HandleConstraintRemoved(IMovieSceneConstra
 					case EConstraintsManagerNotifyType::ConstraintRemovedWithCompensation:
 						{
 							const UTickableConstraint* Constraint = Cast<UTickableConstraint>(InObject);
-							if (!IsValid(Constraint))
+							UMovieSceneControlRigParameterSection* Section = WeakSection.IsValid() ? WeakSection.Get() : nullptr;
+							if (!IsValid(Constraint) || !Section)
 							{
 								return;
 							}
 
-							const FConstraintAndActiveChannel* ConstraintChannel = InSection->GetConstraintChannel(Constraint->ConstraintID);
+							const FConstraintAndActiveChannel* ConstraintChannel = Section->GetConstraintChannel(Constraint->ConstraintID);
 							if (!ConstraintChannel || ConstraintChannel->GetConstraint().Get() != Constraint)
 							{
 								return;
@@ -3822,7 +3879,7 @@ void FControlRigParameterTrackEditor::HandleConstraintRemoved(IMovieSceneConstra
 							   }
 							}
 
-							InSection->RemoveConstraintChannel(Constraint);
+							Section->RemoveConstraintChannel(Constraint);
 
 							if (Sequencer)
 							{
@@ -3831,14 +3888,17 @@ void FControlRigParameterTrackEditor::HandleConstraintRemoved(IMovieSceneConstra
 						}
 						break;
 					case EConstraintsManagerNotifyType::ManagerUpdated:
-						InSection->OnConstraintsChanged();
+						if(UMovieSceneControlRigParameterSection* Section = WeakSection.IsValid() ? WeakSection.Get() : nullptr)
+						{
+							Section->OnConstraintsChanged();
+						}
 						break;
 					case EConstraintsManagerNotifyType::GraphUpdated:
 						break;
 				}
 			});
 
-			ConstraintHandlesToClear.Add(InSection->OnConstraintRemovedHandle);
+			ConstraintHandlesToClear.Add(Section->OnConstraintRemovedHandle);
 		}
 	}
 }
@@ -4156,7 +4216,7 @@ void FControlRigParameterTrackEditor::HandleControlUndoBracket(UControlRig* Subj
 	if(IsInGameThread() && bOpenUndoBracket && ControlUndoBracket == 0)
 	{
 		FScopeLock ScopeLock(&ControlUndoTransactionMutex);
-		ControlUndoTransaction = MakeShareable(new FScopedTransaction(LOCTEXT("KeyMultipleControls", "Auto-Key multiple controls")));
+		ControlUndoTransaction = MakeShareable(new FScopedTransaction(LOCTEXT("KeyMultipleControls", "Auto-Key multiple controls"), !GIsTransacting));
 		ControlChangedDuringUndoBracket = 0;
 	}
 
@@ -4295,7 +4355,7 @@ void FControlRigParameterTrackEditor::GetControlRigKeys(
 	}
 	URigHierarchy* Hierarchy = InControlRig->GetHierarchy();
 
-	//Need seperate index fo bools,ints and enums and floats since there are seperate entries for each later when they are accessed by the set key stuff.
+	//Need separate index for bools, ints and enums and floats since there are separate entries for each later when they are accessed by the set key stuff.
 	int32 SpaceChannelIndex = 0;
 	for (int32 LocalControlIndex = 0; LocalControlIndex < Controls.Num(); ++LocalControlIndex)
 	{
@@ -4625,16 +4685,23 @@ FKeyPropertyResult FControlRigParameterTrackEditor::AddKeysToControlRigHandle(UO
 			UMovieSceneControlRigParameterSection* ParamSection = Cast<UMovieSceneControlRigParameterSection>(Track->GetSectionToKey(ControlRigName));
 			if (UControlRig* SectionControlRig = ParamSection ? ParamSection->GetControlRig() : nullptr)
 			{
-				TOptional<FFrameNumber> OptionalKeyTime = KeyTime;
+				// avoid reentrant evaluation: space switching & constraints evaluates the rig at T-1
+				// but this must not happen if it's already being evaluated.
+				if (!SectionControlRig->IsEvaluating())
+				{
+					TOptional<FFrameNumber> OptionalKeyTime = KeyTime;
 
-				// compensate spaces
-				FControlRigSpaceChannelHelpers::CompensateIfNeeded(
-					SectionControlRig, Sequencer.Get(), ParamSection,
-					OptionalKeyTime, true /*comp previous*/);
+					constexpr bool bComputePreviousTick = true;
+					
+					// compensate spaces
+					FControlRigSpaceChannelHelpers::CompensateIfNeeded(
+						SectionControlRig, Sequencer.Get(), ParamSection,
+						OptionalKeyTime, bComputePreviousTick);
 
-				// compensate constraints
-				const uint32 ControlHash = UTransformableControlHandle::ComputeHash(SectionControlRig, RigControlName);
-				FMovieSceneConstraintChannelHelper::CompensateIfNeeded(Sequencer, ParamSection, OptionalKeyTime, true /*bCompPreviousTick*/, ControlHash);
+					// compensate constraints
+					const uint32 ControlHash = UTransformableControlHandle::ComputeHash(SectionControlRig, RigControlName);
+					FMovieSceneConstraintChannelHelper::CompensateIfNeeded(Sequencer, ParamSection, OptionalKeyTime, bComputePreviousTick, ControlHash);
+				}
 			}
 		}
 	}
@@ -5418,14 +5485,28 @@ bool FControlRigParameterTrackEditor::HandleAssetAdded(UObject* Asset, const FGu
 		return false;
 	}
 
-	UControlRigBlueprint* ControlRigBlueprint = Cast<UControlRigBlueprint>(Asset);
-	URigVMBlueprintGeneratedClass* RigClass = ControlRigBlueprint->GetRigVMBlueprintGeneratedClass();
-	if (!RigClass)
+	USkeletalMesh* SkeletalMesh = nullptr;
+	URigVMBlueprintGeneratedClass* RigClass = nullptr;
+	if (UControlRigBlueprint* ControlRigBlueprint = Cast<UControlRigBlueprint>(Asset))
+	{
+		RigClass = ControlRigBlueprint->GetRigVMBlueprintGeneratedClass();
+		if (!RigClass)
+		{
+			return false;
+		}
+		SkeletalMesh = ControlRigBlueprint->GetPreviewMesh();
+	}
+	else if (UControlRigBlueprintGeneratedClass* GeneratedClass = Cast<UControlRigBlueprintGeneratedClass>(Asset))
+	{
+		RigClass = GeneratedClass;
+		const FSoftObjectPath Path(GeneratedClass->PreviewSkeletalMesh);
+		SkeletalMesh = Cast<USkeletalMesh>(Path.TryLoad());
+	}
+	else
 	{
 		return false;
 	}
 
-	USkeletalMesh* SkeletalMesh = ControlRigBlueprint->GetPreviewMesh();
 	if (!SkeletalMesh)
 	{
 		FNotificationInfo Info(LOCTEXT("NoPreviewMesh", "Control rig has no preview mesh to create a spawnable skeletal mesh actor from"));

@@ -10,6 +10,8 @@
 
 #include "StallLogSubsystem.generated.h"
 
+#define UE_API STALLLOGSUBSYSTEM_API
+
 class FDelegateHandle;
 class FSpawnTabArgs;
 class FStallLogHistory;
@@ -20,22 +22,19 @@ class SWidget;
 /**
  * Subsystem that provides feedback on stall detection
  */
-UCLASS()
-class STALLLOGSUBSYSTEM_API UStallLogSubsystem  : public UEditorSubsystem
+UCLASS(MinimalAPI)
+class UStallLogSubsystem  : public UEditorSubsystem
 {
 	GENERATED_BODY()
 
 public:
-	virtual bool ShouldCreateSubsystem(UObject* Outer) const override;
-	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
-	virtual void Deinitialize() override;
+	UE_API virtual bool ShouldCreateSubsystem(UObject* Outer) const override;
+	UE_API virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	UE_API virtual void Deinitialize() override;
+
+	UE_API TSharedRef<SWidget> CreateStallLogPanel();
 
 private:
-
-	TSharedRef<SDockTab> CreateStallLogTab(const FSpawnTabArgs& InArgs);
-	const FSlateBrush* GetStatusBarBadgeIcon() const;
-	const FSlateBrush* GetStatusBarBadgeNotificationIcon() const;
-
 	void RegisterStallDetectedDelegates();
 	void UnregisterStallDetectedDelegates();
 
@@ -44,7 +43,6 @@ private:
 	FDelegateHandle OnStallDetectedDelegate;
 	FDelegateHandle OnStallCompletedDelegate;
 	TSharedPtr<FStallLogHistory, ESPMode::ThreadSafe> StallLogHistory;
-	
-	TSharedPtr<SWidget> StallLog;
-	TWeakPtr<SDockTab> StallLogTab;
 };
+
+#undef UE_API

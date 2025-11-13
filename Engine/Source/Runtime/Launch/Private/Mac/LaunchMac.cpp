@@ -66,27 +66,6 @@ void EngineFullCrashHandler(const FGenericCrashContext& GenericContext)
     Context.GenerateCrashInfoAndLaunchReporter();
 }
 
-static int32 MacOSVersionCompare(const NSOperatingSystemVersion& VersionA, const NSOperatingSystemVersion& VersionB)
-{
-	NSInteger ValuesA[3] = { VersionA.majorVersion, VersionA.minorVersion, VersionA.patchVersion };
-	NSInteger ValuesB[3] = { VersionB.majorVersion, VersionB.minorVersion, VersionB.patchVersion };
-
-	for (uint32 i = 0; i < 3; i++)
-	{
-		if (ValuesA[i] < ValuesB[i])
-		{
-			return -1;
-		}
-		else if (ValuesA[i] > ValuesB[i])
-		{
-			return 1;
-		}
-	}
-
-	return 0;
-}
-
-
 @implementation UEAppDelegate
 
 -(id)init
@@ -113,6 +92,19 @@ static int32 MacOSVersionCompare(const NSOperatingSystemVersion& VersionA, const
 		}
 		GSavedCommandLine += Argument;
 	}
+	
+#if !UE_BUILD_SHIPPING
+	if (GSavedCommandLine.Contains(TEXT("metalshadervalidation")))
+	{
+		FPlatformMisc::SetEnvironmentVar(TEXT("MTL_SHADER_VALIDATION"), TEXT("1"));
+		FPlatformMisc::SetEnvironmentVar(TEXT("MTL_SHADER_VALIDATION_DEFAULT_STATE"), TEXT("none"));
+	}
+	
+	if (GSavedCommandLine.Contains(TEXT("metalapivalidation")))
+	{
+		FPlatformMisc::SetEnvironmentVar(TEXT("MTL_DEBUG_LAYER"), TEXT("1"));
+	}
+#endif
 
 #if UE_GAME
 	// On Mac we always want games to save files to user dir instead of inside the app bundle
@@ -319,13 +311,13 @@ static int32 MacOSVersionCompare(const NSOperatingSystemVersion& VersionA, const
 	MinimumSystemVersion.patchVersion = VersionComponents.count > 2 ? [[VersionComponents objectAtIndex:2] integerValue] : 0;
 
 	// Make sure that the min version in Info.plist is at least 10.14.6, as that's the absolute minimum
-	if (MacOSVersionCompare(MinimumSystemVersion, MinSupportedMacOSVersion) < 0)
+	if (FMacPlatformMisc::VersionCompare(MinimumSystemVersion, MinSupportedMacOSVersion) < 0)
 	{
 		MinimumSystemVersion = MinSupportedMacOSVersion;
 		MinimumSystemVersionString = MinSupportedMacOSVersionString;
 	}
 
-	if (MacOSVersionCompare(CurrentSystemVersion, MinimumSystemVersion) < 0)
+	if (FMacPlatformMisc::VersionCompare(CurrentSystemVersion, MinimumSystemVersion) < 0)
 	{
 		CFDictionaryRef SessionDictionary = CGSessionCopyCurrentDictionary();
 		const bool bIsWindowServerAvailable = SessionDictionary != nullptr;
@@ -380,7 +372,7 @@ static int32 MacOSVersionCompare(const NSOperatingSystemVersion& VersionA, const
 	
 #if !IS_MONOLITHIC
 	// UE-172403: dlopen crash on Ventura [13.0~13.3)
-	if (MacOSVersionCompare(CurrentSystemVersion, {13, 0, 0}) >= 0 && MacOSVersionCompare(CurrentSystemVersion, {13, 3, 0}) < 0)
+	if (FMacPlatformMisc::VersionCompare(CurrentSystemVersion, {13, 0, 0}) >= 0 && FMacPlatformMisc::VersionCompare(CurrentSystemVersion, {13, 3, 0}) < 0)
 	{
 		CFDictionaryRef SessionDictionary = CGSessionCopyCurrentDictionary();
 		const bool bIsWindowServerAvailable = SessionDictionary != nullptr;

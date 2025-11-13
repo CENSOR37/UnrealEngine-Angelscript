@@ -17,6 +17,8 @@
 #include "TextureCompiler.h"
 #endif
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(TG_Expression_MaterialBase)
+
 
 EDrawMaterialAttributeTarget UTG_Expression_MaterialBase::ConvertEMaterialPropertyToEDrawMaterialAttributeTarget(EMaterialProperty InMaterialProperty)
 {
@@ -185,27 +187,42 @@ void UTG_Expression_MaterialBase::Evaluate(FTG_EvaluationContext* InContext)
 	Output = TextureHelper::GetBlack();
 	if (GetMaterial())
 	{
+		UTG_Node* Node = GetParentNode();
+
 
 		FString AssetName = GetMaterial()->GetName();
 		UMaterialInstanceConstant* MIC = GetEvaluationMaterialInstanceConstant(InContext);
 
 		for (int32 i = 0; i < AvailableMaterialAttributeIds.Num(); ++i)
 		{
-			const auto RenderMaterial = std::make_shared<RenderMaterial_BP>(AssetName, MIC);
-			TiledBlobPtr Result = TextureHelper::GetBlack();
-			Result = CreateRenderMaterialJob(InContext, RenderMaterial, Output.GetBufferDescriptor(), AvailableMaterialAttributeIds[i]);
-			Outputs[i] = Result;
-
-			if (GetRenderedAttributeId() == AvailableMaterialAttributeIds[i])
+			bool IsDefaultOutput = GetRenderedAttributeId() == AvailableMaterialAttributeIds[i];
+			if (IsDefaultOutput || Node->GetPin(MatAttributesOutputArgNames[i])->IsConnected())
 			{
-				Output = Result;
+				const auto RenderMaterial = std::make_shared<RenderMaterial_BP>(AssetName, MIC, GetNumVirtualTextureWarmupFrames());
+				TiledBlobPtr Result = TextureHelper::GetBlack();
+				Result = CreateRenderMaterialJob(InContext, RenderMaterial, Output.GetBufferDescriptor(), AvailableMaterialAttributeIds[i]);
+				Outputs[i] = Result;
+
+				if (IsDefaultOutput)
+				{
+					Output = Result;
+				}
+
+				// Reassign the generated result to the corresponding Output arg
+				FTG_Var* OutVar = InContext->Outputs.GetVar(MatAttributesOutputArgNames[i]);
+				if (OutVar)
+				{
+					OutVar->EditAs<FTG_Texture>() = Result;
+				}
 			}
-
-			// Reassign the generated result to the corresponding Output arg
-			FTG_Var* OutVar = InContext->Outputs.GetVar(MatAttributesOutputArgNames[i]);
-			if (OutVar)
+			else
 			{
-				OutVar->EditAs<FTG_Texture>() = Result;
+				// For non generated attributes, assign black
+				FTG_Var* OutVar = InContext->Outputs.GetVar(MatAttributesOutputArgNames[i]);
+				if (OutVar)
+				{
+					OutVar->EditAs<FTG_Texture>() = TextureHelper::GetBlack();
+				}
 			}
 		}
 	}
@@ -214,7 +231,7 @@ void UTG_Expression_MaterialBase::Evaluate(FTG_EvaluationContext* InContext)
 
 TiledBlobPtr UTG_Expression_MaterialBase::CreateRenderMaterialJob(FTG_EvaluationContext* InContext, const FString& InName, const FString& InMaterialPath, const BufferDescriptor& InDescriptor, EDrawMaterialAttributeTarget InDrawMaterialAttributeTarget)
 {
-	const RenderMaterial_BPPtr RenderMaterial = TextureGraphEngine::GetMaterialManager()->CreateMaterial_BP(InName, InMaterialPath);
+	const RenderMaterial_BPPtr RenderMaterial = TextureGraphEngine::GetMaterialManager()->CreateMaterial_BP(InName, InMaterialPath, GetNumVirtualTextureWarmupFrames());
 	return CreateRenderMaterialJob(InContext, RenderMaterial, InDescriptor, InDrawMaterialAttributeTarget);
 }
 
@@ -229,7 +246,7 @@ TiledBlobPtr UTG_Expression_MaterialBase::CreateRenderMaterialJob(FTG_Evaluation
 
 	TArray<UTexture*> ReferencedTextures;
 	
-	InRenderMaterial->Instance()->GetUsedTextures(ReferencedTextures, EMaterialQualityLevel::Num, false, ERHIFeatureLevel::Num, true);
+	InRenderMaterial->Instance()->GetUsedTextures(ReferencedTextures, GetCurrentMaterialQualityLevelChecked());
 
 	for (int32 i = 0; i < ReferencedTextures.Num(); ++i)
 	{
@@ -261,6 +278,7 @@ TiledBlobPtr UTG_Expression_MaterialBase::CreateRenderMaterialJob(FTG_Evaluation
 	MaterialJob->AddArg(ARG_VECTOR(PSControl, "PSControl"));
 	MaterialJob->AddArg(std::make_shared<JobArg_TileInfo>(tileInfo, "TileInfo")); /// Enable the tileinfo parameters
 	MaterialJob->AddArg(std::make_shared<JobArg_ForceTiling>()); /// Force hashing individual tiles differently
+	MaterialJob->AddArg(ARG_INT(GetNumVirtualTextureWarmupFrames(), "NumVirtualTextureWarmupFrames")); // Inject the num warmup frames as part of the caching key
 
 	BufferDescriptor Desc = InDescriptor;
 

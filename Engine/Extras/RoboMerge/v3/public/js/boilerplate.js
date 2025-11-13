@@ -9,6 +9,7 @@
 
 // Global user information map
 let robomergeUser
+let helpPageURL = '/help'
 
 window.showNodeLastChanges = false
 window.allowNodeReconsiders = false
@@ -88,9 +89,7 @@ function makeClLink(cl, swarmURL, alias) {
 	if (swarmURL) {
 		return `<a href="${swarmURL}/changes/${cl}" target="_blank">${alias || cl}</a>`
 	}
-	else {
-		return `${alias || cl}`
-	}
+	return `<span>${alias || cl}</span>`
 }
 
 function makeSwarmFileLink(depotPath, swarmURL, alias) {
@@ -303,10 +302,10 @@ function getBranch(botname, branchname, callback) {
 	});
 }
 
-function getUserWorkspaces(callback) {
+function getUserWorkspaces(serverID, callback) {
 	clearErrorText();
 	$.ajax({
-		url: `/api/user/workspaces`,
+		url: `/api/user/${serverID}/workspaces`,
 		type: 'get',
 		dataType: 'json',
 		success: callback,
@@ -439,7 +438,7 @@ function generateRobomergeHeader(createSignedInUserDiv = true) {
 
 	const bigHelpButton = $('<button>')
 		.addClass('btn btn-outline-dark big-help')
-		.click(function() { window.location.href='/help' })
+		.click(function() { window.open(helpPageURL, "_blank") })
 		.html('<strong>Help Page</strong>')
 	topright.append(bigHelpButton)
 
@@ -564,13 +563,13 @@ function generateRobomergeFooter() {
 
 	let helpButton = $('<button id="helpButton">')
 	helpButton.addClass("btn btn-sm btn-outline-dark")
-	helpButton.click(function() { window.location.href='/help' })
+	helpButton.click(function() { window.open(helpPageURL, "_blank") })
 	helpButton.html('<strong>Help Page</strong>')
 	rightButtonDiv.append(helpButton)
 
 	let contactButton = $('<button id="contactButton">')
 	contactButton.addClass("btn btn-sm btn-outline-dark")
-	contactButton.click(function() { window.location.href='/contact' })
+	contactButton.click(function() { window.open('/contact', "_blank") })
 	contactButton.html('Contact Us')
 	rightButtonDiv.append(contactButton)
 	
@@ -1367,15 +1366,18 @@ function renderActionsCell_Common(actionCell, data, operationFunction, operation
 		specificActionButton = createActionButton(
 			`Unpause`,
 			function() {
-				operationFunction(...operationArgs, '/unpause', function(success) {
-					if (success) {
-						displaySuccessfulMessage(`Unpaused ${dataDisplayName}.`)
-					} else {
-						displayErrorMessage(`Error unpausing ${dataFullName}, please check logs.`)
-						$('#helpButton').trigger('click')
-					}
-					updateBranchList(botname)
-				})
+				let unpauseConfirmation = confirm(`Are you sure you want to unpause ${dataDisplayName}?`)
+				if (unpauseConfirmation) {
+					operationFunction(...operationArgs, '/unpause', function(success) {
+						if (success) {
+							displaySuccessfulMessage(`Unpaused ${dataDisplayName}.`)
+						} else {
+							displayErrorMessage(`Error unpausing ${dataFullName}, please check logs.`)
+							$('#helpButton').trigger('click')
+						}
+						updateBranchList(botname)
+					})
+				}
 			},
 			`Resume Robomerge monitoring of ${dataDisplayName}`
 		)
@@ -1938,6 +1940,10 @@ function preprocessData(data) {
  ***********************/
 
 const onLoginPage = window.location.pathname === "/login"
+
+$(async () => {
+	helpPageURL = await $.get('/helpPageURL')
+})
 
 // Define some standard header and footer for our pages
 generateRobomergeHeader(!onLoginPage)

@@ -13,8 +13,6 @@
 #include "MediaSourceOptions.h"
 #include "MediaTexture.h"
 #include "MovieScene.h"
-#include "UObject/Package.h"
-#include "UObject/GCObject.h"
 
 #include "MovieSceneMediaData.h"
 #include "MovieSceneMediaPlayerStore.h"
@@ -115,18 +113,122 @@ namespace UE::MediaSectionBaseMediaUtils
 	}
 
 	/**
-	 * Utility to convert a frame number to a timespan at the given frame rate. 
+	 * Utility function to obtain the frame rate used for alignment of the "block on range".
+	 * @param InContext Evaluation context, which should contain a "tick" rate we can fall back to.
+	 * @param InMediaSection Media section should give us the parent movie scene to obtain actual display rate.
+	 * @param InPersistentData Persistent evaluation data used to retrieve the media section data.
+	 * @return movie scene display rate if available, sequencer tick rate otherwise.
+	 */
+	FFrameRate GetAlignedFrameRate(const FMovieSceneContext& InContext, const UMovieSceneMediaSection* InMediaSection, const FPersistentEvaluationData& InPersistentData)
+	{
+		// Manual frame alignment has been specified.
+		if (InMediaSection && InMediaSection->bManualFrameRateAlignment)
+		{
+			return InMediaSection->FrameRateAlignment;
+		}
+
+		// Try to get the media's frame rate.
+		if (FMovieSceneMediaData* SectionData = InPersistentData.FindSectionData<FMovieSceneMediaData>())
+		{
+			if (UMediaPlayer* MediaPlayer = SectionData->GetMediaPlayer())
+			{
+				const int32 SelectedTrack = MediaPlayer->GetSelectedTrack(EMediaPlayerTrack::Video);
+				const int32 SelectedFormat = MediaPlayer->GetTrackFormat(EMediaPlayerTrack::Video, SelectedTrack);
+				const float Framerate = MediaPlayer->GetVideoTrackFrameRate(SelectedTrack, SelectedFormat);
+				if (Framerate > 0.0f)
+				{
+					// Fractional frame rates are considered "drop frame"
+					if (FMath::Fractional(Framerate) > UE_KINDA_SMALL_NUMBER)
+					{
+						return FFrameRate(FMath::CeilToInt(Framerate) * 1000, 1001);
+					}
+					return FFrameRate(Framerate, 1);
+				}
+			}
+		}
+
+		// As a fallback, we use the tick frame rate, which may also be the display rate when sequencer is running in locked mode.
+		return InContext.GetFrameRate();
+	}
+
+	/**
+	 * Utility to convert a frame number to a timespan at the given frame rate.
+	 * The timespan is either the first or second tick of the frame.
+	 * This can be used to specify the player's block on range accurately.
 	 */
 	FTimespan FrameNumberToTimespan(const FFrameNumber& InFrameNumber, const FFrameRate& InFrameRate)
 	{
-		// Caution: A larger denominator limits the frame number range. 
-		// Example: for 59.94, 29.97 or 23.975, because denominator is 1001, the maximum frame number is going to be 1073741823 (which is ~207 days at 59.94).
-		const int64 DenominatorTicks = InFrameRate.Denominator * ETimespan::TicksPerSecond;
-		// Using Ceil to ensure the tick value is part of the desired frame, and not the frame before
-		// regardless of the internal media player's implementation of "time to frame".
-		return FTimespan(FMath::DivideAndRoundUp(int64(InFrameNumber.Value * DenominatorTicks), int64(InFrameRate.Numerator)));
+		if (InFrameRate.Numerator != 0)
+		{
+			// Caution: A larger denominator limits the frame number range. 
+			// Example: for 59.94, 29.97 or 23.975, because denominator is 1001, the maximum frame number is going to be 1073741823 (which is ~207 days at 59.94).
+			const int64 DenominatorTicks = InFrameRate.Denominator * ETimespan::TicksPerSecond;
+			// Using Ceil to ensure the tick value is part of the desired frame, and not the frame before
+			// regardless of the internal media player's implementation of "time to frame".
+			return FTimespan(FMath::DivideAndRoundUp(int64(InFrameNumber.Value * DenominatorTicks), int64(InFrameRate.Numerator)));
+		}
+		return FTimespan();
 	}
-	
+
+	/**
+	 * Utility function to calculate the exact frame duration for the given frame, so that
+	 * FrameTick + FrameDurationTick = exactly the last tick of the frame. 
+	 * Calculating this way takes into account the different rounding given the frame rate.
+	 * Some frame rates, like 30 fps have an oscillating frame duration when rounded in ticks.
+	 * 
+	 * @param InFrameNumber Frame number we want to calculate the exact duration of.
+	 * @param InFrameRate Frame rate.
+	 * @return An exact frame duration in ticks.
+	 */
+	FTimespan GetFrameDuration(const FFrameNumber& InFrameNumber, const FFrameRate& InFrameRate)
+	{
+		const FTimespan FrameStartTime = FrameNumberToTimespan(InFrameNumber, InFrameRate);
+		const FTimespan NextFrameStartTime = FrameNumberToTimespan(InFrameNumber+ 1, InFrameRate);
+		return FTimespan(FMath::Max(NextFrameStartTime.GetTicks() - FrameStartTime.GetTicks() - 1, 1));
+	}
+
+	/**
+	 * Returns the frame duration rounded to nearest tick. So, it may have +- 1 tick of inaccuracy. 
+	 * Note: for Block on range specification, the frame accurate version, GetFrameDuration,
+	 * should be used instead.
+	 * @param InFrameRate Input frame rate 
+	 * @return rounded frame duration in ticks.
+	 */
+	FTimespan GetRoundedFrameDuration(const FFrameRate& InFrameRate)
+	{
+		return InFrameRate.Numerator != 0 ? FTimespan::FromSeconds(InFrameRate.AsInterval()) : FTimespan(1);
+	}
+
+	/**
+	 * Helper function to get the aligned frame duration given the context.
+	 * Same note applies as for GetRoundedFrameDuration.
+	 * 
+	 * @param InContext Evaluation context
+	 * @param InMediaSection Media section to get display rate from.
+	 * @param InPersistentData Persistent evaluation data used to retrieve the media section data.
+	 * @return Rounded frame duration.
+	 */
+	FTimespan GetRoundedAlignedFrameDuration(const FMovieSceneContext& InContext, const UMovieSceneMediaSection* InMediaSection, const FPersistentEvaluationData& InPersistentData)
+	{
+		return GetRoundedFrameDuration(GetAlignedFrameRate(InContext, InMediaSection, InPersistentData));
+	}
+
+	/**
+	 * Calculates the frame number aligned to the given alignment frame rate.
+	 * @param InTickFrameNumber Current sequencer tick frame number
+	 * @param InTickFrameRate Current sequencer tick framerate (24000, 60000, etc)
+	 * @param InAlignmentFrameRate Desired alignment frame rate for the media (24, 60, etc)
+	 * @return Calculated sequencer display frame number.
+	 */
+	FFrameNumber GetAlignedFrame(const FFrameNumber& InTickFrameNumber, const FFrameRate& InTickFrameRate, const FFrameRate& InAlignmentFrameRate)
+	{
+		if (InTickFrameRate.Numerator != 0 && InAlignmentFrameRate.Denominator != 0)
+		{
+			return FFrameRate::TransformTime(FFrameTime(InTickFrameNumber), InTickFrameRate, InAlignmentFrameRate).GetFrame();
+		}
+		return FFrameNumber(0);
+	}
+
 	/**
 	 * Utility to convert a sequencer's (absolute) frame number to a player's timespan.
 	 */
@@ -230,23 +332,13 @@ namespace UE::MediaSectionBaseMediaUtils
 		InMediaPlayer->SetBlockOnTimeRange(TRange<FTimespan>(RangeLowerBound, RangeUpperBound));
 	}
 
-	/** Calculate the timespan of a frame duration given the sequencer's framerate */
-	FTimespan GetFrameDuration(const FMovieSceneContext& InContext) 
-	{
-		const FFrameRate FrameRate = InContext.GetFrameRate();
-		// With zero-length frames (which can occur occasionally), we use the fixed frame time, matching previous behavior.
-		const double FrameDurationInSeconds = FMath::Max(FrameRate.AsSeconds(FFrameTime(1)), (InContext.GetRange().Size<FFrameTime>()) / FrameRate);
-		const int64 FrameDurationTicks = static_cast<int64>(FrameDurationInSeconds * ETimespan::TicksPerSecond);
-		return FTimespan(FrameDurationTicks);
-	}
-
 	/** Prepare the playback parameters for the execution token. */
-	FMovieSceneMediaPlaybackParams MakePlaybackParams(const FMovieSceneContext& InContext, const FMovieSceneMediaSectionParams& InParams, const UMovieSceneMediaSection* InMediaSection)
+	FMovieSceneMediaPlaybackParams MakePlaybackParams(const FMovieSceneContext& InContext, const FMovieSceneMediaSectionParams& InParams, const UMovieSceneMediaSection* InMediaSection, const FTimespan& InFrameDuration)
 	{
 		FMovieSceneMediaPlaybackParams Params;
 		Params.SectionTimeRange = CVarUpdatePlaybackRange.GetValueOnGameThread() ?
 			CalculateSectionPlaybackTimeRange(InParams, InMediaSection, InContext.GetFrameRate()) : TRange<FTimespan>::Empty(); 
-		Params.FrameDuration = GetFrameDuration(InContext);
+		Params.FrameDuration = InFrameDuration;
 		Params.bIsLooping = InParams.bLooping;
 		return Params;
 	}
@@ -257,6 +349,41 @@ namespace UE::MediaSectionBaseMediaUtils
 		// Fixme: IsClosed() returns false when the player was never opened.
 		// We check the internal player name as a workaround for that (i.e. no player name means it was never opened and thus is currently closed). 
 		return InMediaPlayer.GetPlayerName() == NAME_None || InMediaPlayer.IsClosed();
+	}
+
+	/**
+	 * Utility function to find the player proxy interface object (that implements UMediaPlayerProxyInterface)
+	 * from the sequencer binding operand. 
+	 */
+	UObject* FindMediaPlayerProxyInterfaceObject(const FMovieSceneEvaluationOperand& InOperand, IMovieScenePlayer& InScenePlayer)
+	{
+		if (InOperand.ObjectBindingID.IsValid())
+		{
+			if (IMediaAssetsModule* MediaAssetsModule = FModuleManager::LoadModulePtr<IMediaAssetsModule>("MediaAssets"))
+			{
+				// Iterate over all bound objects for this operand.
+				for (TWeakObjectPtr<> WeakObject : InScenePlayer.FindBoundObjects(InOperand))
+				{
+					if (UObject* BoundObject = WeakObject.Get())
+					{
+						// Use the media asset module to resolve to a player proxy object.
+						UObject* PlayerProxy = nullptr;
+						MediaAssetsModule->GetPlayerFromObject(BoundObject, PlayerProxy);
+
+						// Remark: we are not interested in the media player itself. The media section will create and manage its own player.
+						// We are only interested in the player proxy interface, which is used for querying the media texture
+						// and other rendering parameters.
+
+						// If we have found a player proxy interface object, we can stop searching.
+						if (PlayerProxy && PlayerProxy->Implements<UMediaPlayerProxyInterface>())
+						{
+							return PlayerProxy;
+						}
+					}
+				}
+			}
+		}
+		return nullptr;
 	}
 }
 
@@ -384,12 +511,8 @@ private:
 };
 
 struct FMediaSectionPostRollExecutionToken
-	: FMediaSectionBaseExecutionToken
+	: IMovieSceneExecutionToken
 {
-	FMediaSectionPostRollExecutionToken(UMediaSource* InMediaSource, const FMediaSectionBaseMediaSourceOptions& InMediaSourceOptions, const FMovieSceneMediaPlaybackParams& InPlaybackParams, FMovieSceneObjectBindingID InMediaSourceProxy, int32 InMediaSourceProxyIndex)
-		: FMediaSectionBaseExecutionToken(InMediaSource, InMediaSourceOptions, InPlaybackParams, InMediaSourceProxy, InMediaSourceProxyIndex)
-	{ }
-
 	virtual void Execute(const FMovieSceneContext& Context, const FMovieSceneEvaluationOperand& Operand, FPersistentEvaluationData& PersistentData, IMovieScenePlayer& Player) override
 	{
 		FMovieSceneMediaData& SectionData = PersistentData.GetSectionData<FMovieSceneMediaData>();
@@ -493,6 +616,7 @@ struct FMediaSectionExecutionToken
 		//const FMediaSourceCacheSettings CurrentCacheSettings = GetBaseMediaSourceOptions().CacheSettings;
 		const FMediaSourceCacheSettings CurrentCacheSettings = GetCurrentCacheSettingsFromPlayer(MediaPlayer);
 		const bool bCacheSettingsChanged = PlayerProxyInterface ? CurrentCacheSettings != PlayerProxyInterface->GetCacheSettings() : false;
+		const bool bEnableBlockingRequests = (Context.GetStatus() != EMovieScenePlayerStatus::Scrubbing && Context.GetStatus() != EMovieScenePlayerStatus::Stopped) || GetBaseMediaSourceOptions().bSynchronousScrubbing;
 
 		// open the media source if necessary
 		if (MediaPlayer->GetUrl() != MediaSource->GetUrl() || bCacheSettingsChanged)
@@ -501,8 +625,11 @@ struct FMediaSectionExecutionToken
 
 			FMediaPlayerOptions Options = MakeMediaPlayerOptions(PlayerProxyInterface, SectionData);
 
-			// Setup an initial blocking range - MediaFramework will block (even through the opening process) in its next tick...
-			SetPlayerBlockOnTimeRange(MediaPlayer, CurrentTime, GetPlaybackParams());
+			if (bEnableBlockingRequests)
+			{
+				// Setup an initial blocking range - MediaFramework will block (even through the opening process) in its next tick...
+				SetPlayerBlockOnTimeRange(MediaPlayer, CurrentTime, GetPlaybackParams());
+			}
 			MediaPlayer->OpenSourceWithOptions(MediaSource, Options);
 			return;
 		}
@@ -512,7 +639,10 @@ struct FMediaSectionExecutionToken
 		if (MediaPlayer->IsPreparing())
 		{
 			SectionData.SeekOnOpen(CurrentTime);
-			SetPlayerBlockOnTimeRange(MediaPlayer, CurrentTime, GetPlaybackParams());
+			if (bEnableBlockingRequests)
+			{
+				SetPlayerBlockOnTimeRange(MediaPlayer, CurrentTime, GetPlaybackParams());
+			}
 			return;
 		}
 
@@ -598,17 +728,16 @@ struct FMediaSectionExecutionToken
 			SeekPlayer(Context, MediaPlayer, MediaTime);
 		}
 
-		if ((Context.GetStatus() == EMovieScenePlayerStatus::Scrubbing || Context.GetStatus() == EMovieScenePlayerStatus::Stopped)
-			&& GetBaseMediaSourceOptions().bSynchronousScrubbing == false)
-		{
-			// When scrubbing, seek requests are non-blocking.
-			MediaPlayer->SetBlockOnTimeRange(TRange<FTimespan>::Empty());
-		}
-		else
+		if (bEnableBlockingRequests)
 		{
 			// Set blocking range / time-range to display
 			// (we always use the full current time for this, any adjustments to player timestamps are done internally)
 			SetPlayerBlockOnTimeRange(MediaPlayer, CurrentTime, GetPlaybackParams());
+		}
+		else
+		{
+			// When scrubbing, seek requests are non-blocking.
+			MediaPlayer->SetBlockOnTimeRange(TRange<FTimespan>::Empty());
 		}
 		
 		// Mark the section data as having been evaluated.
@@ -668,31 +797,32 @@ void FMovieSceneMediaSectionTemplate::Evaluate(const FMovieSceneEvaluationOperan
 	bool bCanPlayerBeOpen = true;
 	MediaSection->ChannelCanPlayerBeOpen.Evaluate(Context.GetTime(), bCanPlayerBeOpen);
 
+	using namespace UE::MediaSectionBaseMediaUtils;
+	const FFrameRate AlignedFrameRate = GetAlignedFrameRate(Context, MediaSection, PersistentData);
+	
 	if (Context.IsPreRoll() && bCanPlayerBeOpen)
 	{
-		const FFrameRate FrameRate = Context.GetFrameRate();
-		const FFrameNumber StartFrame = Context.HasPreRollEndTime() ? Context.GetPreRollEndFrame() - Params.SectionStartFrame + Params.StartFrameOffset : Params.StartFrameOffset;
-		const FTimespan StartTime = UE::MediaSectionBaseMediaUtils::FrameNumberToTimespan(StartFrame, FrameRate);
+		const FFrameNumber StartTickFrame = Context.HasPreRollEndTime() ? Context.GetPreRollEndFrame() - Params.SectionStartFrame + Params.StartFrameOffset : Params.StartFrameOffset;
+		const FFrameNumber StartAlignedFrame = GetAlignedFrame(StartTickFrame, Context.GetFrameRate(), AlignedFrameRate); 
+		const FTimespan StartTime = FrameNumberToTimespan(StartAlignedFrame, AlignedFrameRate);
+		const FTimespan AlignedFrameDuration = GetFrameDuration(StartAlignedFrame, AlignedFrameRate);
 
 		FMediaSectionBaseMediaSourceOptions Options;
 		Options.CacheSettings = Params.CacheSettings;
 		Options.bSynchronousScrubbing = false; // not relevant during pre-roll
-		const FMovieSceneMediaPlaybackParams PlaybackParams = UE::MediaSectionBaseMediaUtils::MakePlaybackParams(Context, Params, MediaSection);
+		const FMovieSceneMediaPlaybackParams PlaybackParams = MakePlaybackParams(Context, Params, MediaSection, AlignedFrameDuration);
 		ExecutionTokens.Add(FMediaSectionPreRollExecutionToken(MediaSource, Options, PlaybackParams, Params.MediaSourceProxy, Params.MediaSourceProxyIndex, StartTime));
 	}
 	else if (Context.IsPostRoll() && bCanPlayerBeOpen)
 	{
-		FMediaSectionBaseMediaSourceOptions Options;
-		Options.CacheSettings = Params.CacheSettings;
-		Options.bSynchronousScrubbing = false; // not relevant during post-roll
-		const FMovieSceneMediaPlaybackParams PlaybackParams = UE::MediaSectionBaseMediaUtils::MakePlaybackParams(Context, Params, MediaSection);
-		ExecutionTokens.Add(FMediaSectionPostRollExecutionToken(MediaSource, Options, PlaybackParams, Params.MediaSourceProxy, Params.MediaSourceProxyIndex));
+		ExecutionTokens.Add(FMediaSectionPostRollExecutionToken());
 	}
 	else if (!Context.IsPostRoll() && (Context.GetTime().FrameNumber < Params.SectionEndFrame))
 	{
-		const FFrameRate FrameRate = Context.GetFrameRate();
-		const FFrameNumber FrameNumber = Context.GetTime().FrameNumber - Params.SectionStartFrame + Params.StartFrameOffset;
-		const FTimespan FrameTime = UE::MediaSectionBaseMediaUtils::FrameNumberToTimespan(FrameNumber, FrameRate);
+		const FFrameNumber TickFrameNumber = Context.GetTime().FrameNumber - Params.SectionStartFrame + Params.StartFrameOffset;
+		const FFrameNumber AlignedFrameNumber = GetAlignedFrame(TickFrameNumber, Context.GetFrameRate(), AlignedFrameRate); 
+		const FTimespan FrameTime = FrameNumberToTimespan(AlignedFrameNumber, AlignedFrameRate);
+		const FTimespan AlignedFrameDuration = GetFrameDuration(AlignedFrameNumber, AlignedFrameRate);
 		
 		const float ProxyTextureBlend = MediaSection->EvaluateEasing(Context.GetTime());
 
@@ -704,7 +834,7 @@ void FMovieSceneMediaSectionTemplate::Evaluate(const FMovieSceneEvaluationOperan
 				FrameRate.Numerator,
 				FrameRate.Denominator,
 				FrameTime.GetTicks(),
-				UE::MediaSectionBaseMediaUtils::GetFrameDuration(Context).GetTicks()
+				AlignedFrameDuration.GetTicks()
 			);
 		#endif
 
@@ -713,7 +843,7 @@ void FMovieSceneMediaSectionTemplate::Evaluate(const FMovieSceneEvaluationOperan
 		FMediaSectionBaseMediaSourceOptions Options;
 		Options.CacheSettings = Params.CacheSettings;
 		Options.bSynchronousScrubbing = MediaTrack ? MediaTrack->bSynchronousScrubbing : false;
-		FMovieSceneMediaPlaybackParams PlaybackParams = UE::MediaSectionBaseMediaUtils::MakePlaybackParams(Context, Params, MediaSection);
+		FMovieSceneMediaPlaybackParams PlaybackParams = MakePlaybackParams(Context, Params, MediaSection, AlignedFrameDuration);
 
 		// Scrubbing or stepping outside the playback range is allowed by the sequencer,
 		// in which case we have to reset the player's playback range.
@@ -753,43 +883,53 @@ void FMovieSceneMediaSectionTemplate::Initialize(const FMovieSceneEvaluationOper
 			ProxyLayerIndex = MediaSection->GetRowIndex();
 		}
 
-		// Are we overriding the media player?
-		UMediaPlayer* MediaPlayer = Params.MediaPlayer;
-		UObject* PlayerProxy = nullptr;
-		if (MediaPlayer == nullptr)
+		using namespace UE::MediaSectionBaseMediaUtils;
+
+		// If the media section doesn't specify an external media player, we try to find the
+		// media player proxy from the bound objects.
+		UObject* MediaPlayerProxy = nullptr;
+		if (Params.MediaPlayer == nullptr)
 		{
-			// Nope... do we have an object binding?
-			if (Operand.ObjectBindingID.IsValid())
-			{
-				// Yes. Get the media player from the object.
-				IMediaAssetsModule* MediaAssetsModule = FModuleManager::LoadModulePtr<IMediaAssetsModule>("MediaAssets");
-				if (MediaAssetsModule != nullptr)
-				{
-					for (TWeakObjectPtr<> WeakObject : Player.FindBoundObjects(Operand))
-					{
-						UObject* BoundObject = WeakObject.Get();
-						if (BoundObject != nullptr)
-						{
-							MediaAssetsModule->GetPlayerFromObject(BoundObject, PlayerProxy);
-							break;
-						}
-					}
-				}
-			}
+			MediaPlayerProxy = FindMediaPlayerProxyInterfaceObject(Operand, Player);
 		}
 
 		// Add section data.
 		SectionData = &PersistentData.AddSectionData<FMovieSceneMediaData>();
 		const TSharedPtr<FMovieSceneMediaPlayerStore> MediaPlayerStore = FMovieSceneMediaPlayerStoreContainer::GetOrAdd(PersistentData).GetMediaPlayerStore();
 		// Prepare these values in the section data to have them set in the player when it is opened (as early as possible before the first seek).
-		FMovieSceneMediaPlaybackParams PlaybackParams = UE::MediaSectionBaseMediaUtils::MakePlaybackParams(Context, Params, MediaSection);
+		const FTimespan FrameDuration = GetRoundedAlignedFrameDuration(Context, MediaSection, PersistentData);
+		FMovieSceneMediaPlaybackParams PlaybackParams = MakePlaybackParams(Context, Params, MediaSection, FrameDuration);
 
-		SectionData->Setup(MediaPlayerStore, MediaSection, MediaPlayer, PlayerProxy, ProxyLayerIndex, ProxyTextureIndex, PlaybackParams);
+		SectionData->Setup(MediaPlayerStore, MediaSection, Params.MediaPlayer, MediaPlayerProxy, ProxyLayerIndex, ProxyTextureIndex, PlaybackParams);
+
+		// Assign the media player priority to resolve overlapping access to a common media texture.
+		if (MediaPlayerStore && SectionData->GetMediaPlayer())
+		{
+			FMovieSceneMediaPlayerPriority PlayerPriority;
+			// The proxy layer index is the "row index" of the media section, which can be used to determine priority.
+			PlayerPriority.Priority = ProxyLayerIndex;
+			// For the "top-left" priority evaluation, we need the section start (leftmost boundary).
+			PlayerPriority.SectionStartFrame = Params.SectionStartFrame;
+			
+			MediaPlayerStore->SetMediaPlayerPriority(SectionData->GetMediaPlayer(), PlayerPriority);
+		}
 	}
 
 	if (!ensure(SectionData != nullptr))
 	{
 		return;
+	}
+
+	// If the player proxy became stale, we try to restore it.
+	// This may happen if the player proxy object is a spawnable.
+	if (SectionData->IsPlayerProxyStale())
+	{
+		// Note: if the proxy is not found, it is likely that it is not spawned yet.
+		// We keep it "stale" in the media section so that we keep trying to restore it until it is spawned again.
+		if (UObject* MediaPlayerProxy = UE::MediaSectionBaseMediaUtils::FindMediaPlayerProxyInterfaceObject(Operand, Player))
+		{
+			SectionData->UpdatePlayerProxy(MediaPlayerProxy);
+		}
 	}
 
 	UMediaPlayer* MediaPlayer = SectionData->GetMediaPlayer();
@@ -821,16 +961,44 @@ void FMovieSceneMediaSectionTemplate::Initialize(const FMovieSceneEvaluationOper
 			Params.MediaSoundComponent->SetMediaPlayer(nullptr);
 		}
 	}
+	
+	TSharedPtr<FMediaTextureSampleQueue> PreRollSampleQueue;
+
+	if (IsEvaluating)
+	{
+		// Make sure to transfer the sample queue used for pre-roll (on the first evaluation), even if it
+		// isn't used by a media texture, otherwise it will block the player by not consuming the samples.
+		PreRollSampleQueue = SectionData->TransferSampleQueue();
+	}
 
 	if (Params.MediaTexture != nullptr)
 	{
 		if (IsEvaluating)
 		{
-			#if MOVIESCENEMEDIATEMPLATE_TRACE_EVALUATION
-				GLog->Logf(ELogVerbosity::Log, TEXT("Setting media player %p on media texture %p"), MediaPlayer, Params.MediaTexture.Get());
-			#endif
+			// Don't steal the media texture from higher priority players.
+			bool bCanUsePlayer = true;
 
-			Params.MediaTexture->SetMediaPlayer(MediaPlayer, SectionData->TransferSampleQueue());
+			if (const TSharedPtr<FMovieSceneMediaPlayerStore> MediaPlayerStore = FMovieSceneMediaPlayerStoreContainer::GetOrAdd(PersistentData).GetMediaPlayerStore())
+			{
+				// Resolving concurrent media texture access using the associated media player priorities.
+				// We compare the current player, i.e. the one currently assigned to the media texture, with the new one from this section.
+				TOptional<FMovieSceneMediaPlayerPriority> CurrentPriority = MediaPlayerStore->GetMediaPlayerPriority(Params.MediaTexture->GetMediaPlayer());
+				TOptional<FMovieSceneMediaPlayerPriority> NewPriority = MediaPlayerStore->GetMediaPlayerPriority(MediaPlayer);
+
+				// Current rule is that the top-left most player gets the texture.
+				if (CurrentPriority.IsSet() && NewPriority.IsSet() && NewPriority.GetValue() > CurrentPriority.GetValue())
+				{
+					bCanUsePlayer = false;
+				}
+			}
+
+			if (bCanUsePlayer)
+			{
+#if MOVIESCENEMEDIATEMPLATE_TRACE_EVALUATION
+				GLog->Logf(ELogVerbosity::Log, TEXT("Setting media player %p on media texture %p"), MediaPlayer, Params.MediaTexture.Get());
+#endif
+				Params.MediaTexture->SetMediaPlayer(MediaPlayer, PreRollSampleQueue);
+			}
 		}
 		else if (Params.MediaTexture->GetMediaPlayer() == MediaPlayer)
 		{
@@ -839,15 +1007,6 @@ void FMovieSceneMediaSectionTemplate::Initialize(const FMovieSceneEvaluationOper
 			#endif
 
 			Params.MediaTexture->SetMediaPlayer(nullptr);
-		}
-	}
-	else
-	{
-		// Make sure to discard the sample queue used for pre-roll if it isn't transferred to a media texture
-		// otherwise it will block the player by not consuming the samples.
-		if (IsEvaluating)
-		{
-			SectionData->TransferSampleQueue();
 		}
 	}
 

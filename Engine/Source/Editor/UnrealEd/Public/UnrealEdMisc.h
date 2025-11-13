@@ -286,6 +286,10 @@ public:
 	UNREALED_API bool SpawnEditorInstance(const FString& ProjectName);
 
 private:
+	/** Delegates to support multi-select of message tokens.  Selections from calls to OnMessageTokenActivated or OnActorTokenActivated are batched and selected as a group. */
+	UNREALED_API void OnMultiSelectActorFromMessageTokenBegin();
+	UNREALED_API void OnMultiSelectActorFromMessageTokenEnd();
+
 	UNREALED_API void SelectActorFromMessageToken(AActor* InActor);
 
 	UNREALED_API void PreSaveWorld(class UWorld* World, FObjectPreSaveContext ObjectSaveContext);
@@ -349,6 +353,7 @@ private:
 
 	FTimerHandle EditorAnalyticsHeartbeatTimerHandle;	
 
-	/** Handle used to register the "OnProfileGPU" delegate in the RHI. */
-	FDelegateHandle OnProfileGPUHandle;
+	bool bActorMultiSelect = false;
+	TArray<AActor*> ActorsSelected;
+	TArray<FGuid> UnloadedActorsSelected;
 };

@@ -73,6 +73,51 @@ TAutoConsoleVariable<int32> GVulkanAllowSync2BarriersCVar(
 	ECVF_ReadOnly
 );
 
+TAutoConsoleVariable<int32> GVulkanAllowDynamicRenderingCVar(
+	TEXT("r.Vulkan.AllowDynamicRendering"),
+	0,
+	TEXT("Enables the use of VK_KHR_dynamic_rendering to remove the need for render passes. \n")
+	TEXT("0: Do not enable support for dynamic rendering (default)\n")
+	TEXT("1: Enable dynamic rendering"),
+	ECVF_ReadOnly
+);
+
+TAutoConsoleVariable<int32> GVulkanAllowDynamicStatesCVar(
+	TEXT("r.Vulkan.AllowDynamicStates"),
+	0,
+	TEXT("Enables the use of VK_EXT_extended_dynamic_state1,2,3 to reduce amount of unique pipelines. \n")
+	TEXT("0: Do not enable support for all the dynamic state extensions (default)\n")
+	TEXT("1: Enable all the dynamic state extensions"),
+	ECVF_ReadOnly
+);
+
+TAutoConsoleVariable<int32> GVulkanAllowShaderObjectCVar(
+	TEXT("r.Vulkan.AllowShaderObject"),
+	0,
+	TEXT("Enables the use of VK_EXT_shader_object to replace graphic pipelines. \n")
+	TEXT("0: Do not enable support for shader objects (default)\n")
+	TEXT("1: Enable shader objects"),
+	ECVF_ReadOnly
+);
+
+TAutoConsoleVariable<int32> GVulkanAllowGraphicPipelineLibraryCVar(
+	TEXT("r.Vulkan.AllowGraphicPipelineLibrary"),
+	0,
+	TEXT("Enables the use of VK_EXT_graphics_pipeline_library to replace graphic pipelines. \n")
+	TEXT("0: Do not enable support for graphic pipeline library (default)\n")
+	TEXT("1: Enable graphic pipeline library"),
+	ECVF_ReadOnly
+);
+
+TAutoConsoleVariable<int32> GVulkanAllowHostImageCopyCVar(
+	TEXT("r.Vulkan.AllowHostImageCopy"),
+	0,
+	TEXT("Enables the use of VK_EXT_host_image_copy to avoid an extra copy on unified memory devices. \n")
+	TEXT("0: Do not enable support for Host Image Copy (default)\n")
+	TEXT("1: Enable Host Image Copy"),
+	ECVF_ReadOnly
+);
+
 TAutoConsoleVariable<int32> GVulkanVariableRateShadingFormatCVar(
 	TEXT("r.Vulkan.VRSFormat"),
 	0,
@@ -182,16 +227,28 @@ public:
 		ExtensionFlags.HasKHRMaintenance4 = bRequirementsPassed;
 	}
 
+	virtual void PrePhysicalDeviceProperties(VkPhysicalDeviceProperties2KHR& PhysicalDeviceProperties2) override final
+	{
+		if (bRequirementsPassed)
+		{
+			ZeroVulkanStruct(Maintenance4Properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES_KHR);
+			AddToPNext(PhysicalDeviceProperties2, Maintenance4Properties);
+		}
+	}
+
 	virtual void PreCreateDevice(VkDeviceCreateInfo& DeviceCreateInfo) override final
 	{
 		if (bRequirementsPassed)
 		{
 			AddToPNext(DeviceCreateInfo, Maintenance4Features);
+
+			GRHIGlobals.MaxViewSizeBytesForNonTypedBuffer = FMath::Min<uint64>(Maintenance4Properties.maxBufferSize, GRHIGlobals.MaxViewSizeBytesForNonTypedBuffer);
 		}
 	}
 
 private:
-	VkPhysicalDeviceMaintenance4FeaturesKHR Maintenance4Features;
+	VkPhysicalDeviceMaintenance4Features Maintenance4Features;
+	VkPhysicalDeviceMaintenance4Properties Maintenance4Properties;
 };
 
 
@@ -201,7 +258,7 @@ class FVulkanKHRMaintenance5Extension : public FVulkanDeviceExtension
 public:
 
 	FVulkanKHRMaintenance5Extension(FVulkanDevice* InDevice)
-		: FVulkanDeviceExtension(InDevice, VK_KHR_MAINTENANCE_5_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED)
+		: FVulkanDeviceExtension(InDevice, VK_KHR_MAINTENANCE_5_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED, VK_API_VERSION_1_4)
 	{}
 
 	virtual void PrePhysicalDeviceFeatures(VkPhysicalDeviceFeatures2KHR& PhysicalDeviceFeatures2) override final
@@ -232,6 +289,54 @@ private:
 };
 
 
+// ***** VK_KHR_maintenance7
+class FVulkanKHRMaintenance7Extension : public FVulkanDeviceExtension
+{
+public:
+
+	FVulkanKHRMaintenance7Extension(FVulkanDevice* InDevice)
+		: FVulkanDeviceExtension(InDevice, VK_KHR_MAINTENANCE_7_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED)
+	{
+	}
+
+	virtual void PrePhysicalDeviceFeatures(VkPhysicalDeviceFeatures2KHR& PhysicalDeviceFeatures2) override final
+	{
+		ZeroVulkanStruct(Maintenance7Features, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_7_FEATURES_KHR);
+		AddToPNext(PhysicalDeviceFeatures2, Maintenance7Features);
+	}
+
+	virtual void PostPhysicalDeviceFeatures(FOptionalVulkanDeviceExtensions& ExtensionFlags) override final
+	{
+		bRequirementsPassed = (Maintenance7Features.maintenance7 == VK_TRUE);
+		if (bRequirementsPassed)
+		{
+			ExtensionFlags.HasKHRMaintenance7 = true;
+		}
+	}
+
+	virtual void PrePhysicalDeviceProperties(VkPhysicalDeviceProperties2KHR& PhysicalDeviceProperties2) override final
+	{
+		if (bRequirementsPassed)
+		{
+			VkPhysicalDeviceMaintenance7PropertiesKHR& PhysicalDeviceMaintenance7Properties = GetDeviceExtensionProperties().PhysicalDeviceMaintenance7Properties;
+			ZeroVulkanStruct(PhysicalDeviceMaintenance7Properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_7_PROPERTIES_KHR);
+			AddToPNext(PhysicalDeviceProperties2, PhysicalDeviceMaintenance7Properties);
+		}
+	}
+
+	virtual void PreCreateDevice(VkDeviceCreateInfo& DeviceCreateInfo) override final
+	{
+		if (bRequirementsPassed)
+		{
+			AddToPNext(DeviceCreateInfo, Maintenance7Features);
+		}
+	}
+
+private:
+	VkPhysicalDeviceMaintenance7FeaturesKHR Maintenance7Features;
+};
+
+
 // ***** VK_KHR_driver_properties
 class FVulkanKHRDriverPropertiesExtension : public FVulkanDeviceExtension
 {
@@ -248,7 +353,7 @@ public:
 		AddToPNext(PhysicalDeviceProperties2, PhysicalDeviceDriverProperties);
 	}
 
-	virtual void PostPhysicalDeviceProperties() override final
+	virtual void PostPhysicalDeviceProperties(FOptionalVulkanDeviceExtensions& ExtensionFlags) override final
 	{
 		const VkPhysicalDeviceDriverPropertiesKHR& PhysicalDeviceDriverProperties = GetDeviceExtensionProperties().PhysicalDeviceDriverProperties;
 		UE_LOG(LogVulkanRHI, Display, TEXT("Vulkan Physical Device Driver Properties:"));
@@ -576,7 +681,7 @@ public:
 		}
 	}
 
-	virtual void PostPhysicalDeviceProperties() override final
+	virtual void PostPhysicalDeviceProperties(FOptionalVulkanDeviceExtensions& ExtensionFlags) override final
 	{
 		VkPhysicalDeviceFragmentShadingRateFeaturesKHR& FragmentShadingRateFeatures = GetDeviceExtensionProperties().FragmentShadingRateFeatures;
 		if (FragmentShadingRateFeatures.attachmentFragmentShadingRate == VK_TRUE)
@@ -655,7 +760,7 @@ public:
 		AddToPNext(PhysicalDeviceFeatures2, FragmentDensityMapFeatures);
 	}
 
-	virtual void PostPhysicalDeviceProperties() override final
+	virtual void PostPhysicalDeviceProperties(FOptionalVulkanDeviceExtensions& ExtensionFlags) override final
 	{
 		// Use the Fragment Density Map extension if the Fragment Shading Rate extension is not available or if both are available but 
 		// Fragment Density Map is the preferred user choice.
@@ -766,7 +871,7 @@ public:
 		GRHIGlobals.SupportsBarycentricsSemantic = bRequirementsPassed;
 	}
 
-	virtual void PostPhysicalDeviceProperties() override final
+	virtual void PostPhysicalDeviceProperties(FOptionalVulkanDeviceExtensions& ExtensionFlags) override final
 	{
 		VkPhysicalDeviceFragmentShaderBarycentricPropertiesKHR& FragmentShaderBarycentricProps = GetDeviceExtensionProperties().FragmentShaderBarycentricProps;
 		//UE_LOG(LogVulkanRHI, Verbose, TEXT("triStripVertexOrderIndependentOfProvokingVertex is %s"), FragmentShaderBarycentricProps.triStripVertexOrderIndependentOfProvokingVertex ? TEXT("true") : TEXT("false"));
@@ -1123,7 +1228,7 @@ public:
 	FVulkanAMDBufferMarkerExtension(FVulkanDevice* InDevice)
 		: FVulkanDeviceExtension(InDevice, VK_AMD_BUFFER_MARKER_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED)
 	{
-		bEnabledInCode = bEnabledInCode && UE::RHI::UseGPUCrashDebugging() && UE::RHICore::AllowVendorDevice();
+		bEnabledInCode = bEnabledInCode && UE::RHI::UseGPUCrashBreadcrumbs() && UE::RHICore::AllowVendorDevice();
 	}
 
 	virtual void PostPhysicalDeviceFeatures(FOptionalVulkanDeviceExtensions& ExtensionFlags) override final
@@ -1682,14 +1787,15 @@ private:
 	VkPhysicalDeviceImageCompressionControlFeaturesEXT PhysicalDeviceImageCompressionControlFeatures;
 };
 
-// ***** VK_KHR_graphics_pipeline_library
-class FVulkanKHRGraphicsPipelineLibraryExtension : public FVulkanDeviceExtension
+// ***** VK_EXT_graphics_pipeline_library
+class FVulkanEXTGraphicsPipelineLibraryExtension : public FVulkanDeviceExtension
 {
 public:
 
-	FVulkanKHRGraphicsPipelineLibraryExtension(FVulkanDevice* InDevice)
+	FVulkanEXTGraphicsPipelineLibraryExtension(FVulkanDevice* InDevice)
 		: FVulkanDeviceExtension(InDevice, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED)
 	{
+		bEnabledInCode = bEnabledInCode && (GVulkanAllowGraphicPipelineLibraryCVar.GetValueOnAnyThread() != 0);
 	}
 
 	virtual void PrePhysicalDeviceFeatures(VkPhysicalDeviceFeatures2KHR& PhysicalDeviceFeatures2) override final
@@ -1701,6 +1807,7 @@ public:
 	virtual void PostPhysicalDeviceFeatures(FOptionalVulkanDeviceExtensions& ExtensionFlags) override final
 	{
 		bRequirementsPassed = (GraphicsPipelineLibraryFeatures.graphicsPipelineLibrary == VK_TRUE);
+		ExtensionFlags.HasEXTGraphicsPipelineLibrary = bRequirementsPassed;
 	}
 
 	virtual void PrePhysicalDeviceProperties(VkPhysicalDeviceProperties2KHR& PhysicalDeviceProperties2) override final
@@ -1756,6 +1863,361 @@ public:
 	VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT MutableDescriptorTypeFeatures;
 };
 
+// ***** VK_KHR_dynamic_rendering
+class FVulkanKHRDynamicRenderingExtension : public FVulkanDeviceExtension
+{
+public:
+
+	FVulkanKHRDynamicRenderingExtension(FVulkanDevice* InDevice)
+		: FVulkanDeviceExtension(InDevice, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED, VK_API_VERSION_1_3)
+	{
+	}
+
+	virtual void PrePhysicalDeviceFeatures(VkPhysicalDeviceFeatures2KHR& PhysicalDeviceFeatures2) override final
+	{
+		ZeroVulkanStruct(DynamicRenderingFeatures, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES);
+		AddToPNext(PhysicalDeviceFeatures2, DynamicRenderingFeatures);
+	}
+
+	virtual void PostPhysicalDeviceFeatures(FOptionalVulkanDeviceExtensions& ExtensionFlags) override final
+	{
+		bRequirementsPassed = (DynamicRenderingFeatures.dynamicRendering == VK_TRUE);
+
+		// We still want to load the extension if dynamic rendering isn't used (it's a dependency for Maintenance5).
+		if (GVulkanAllowDynamicRenderingCVar.GetValueOnAnyThread() != 0)
+		{
+			ExtensionFlags.HasKHRDynamicRendering = bRequirementsPassed;
+		}
+	}
+
+	virtual void PreCreateDevice(VkDeviceCreateInfo& DeviceCreateInfo) override final
+	{
+		if (bRequirementsPassed)
+		{
+			AddToPNext(DeviceCreateInfo, DynamicRenderingFeatures);
+		}
+	}
+
+	VkPhysicalDeviceDynamicRenderingFeaturesKHR DynamicRenderingFeatures;
+};
+
+// ***** VK_KHR_dynamic_rendering_local_read
+class FVulkanKHRDynamicRenderingLocalReadExtension : public FVulkanDeviceExtension
+{
+public:
+
+	FVulkanKHRDynamicRenderingLocalReadExtension(FVulkanDevice* InDevice)
+		: FVulkanDeviceExtension(InDevice, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED, VK_API_VERSION_1_4)
+	{
+		bEnabledInCode = bEnabledInCode && (GVulkanAllowDynamicRenderingCVar.GetValueOnAnyThread() != 0);
+	}
+
+	virtual void PrePhysicalDeviceFeatures(VkPhysicalDeviceFeatures2KHR& PhysicalDeviceFeatures2) override final
+	{
+		ZeroVulkanStruct(DynamicRenderingLocalReadFeatures, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES);
+		AddToPNext(PhysicalDeviceFeatures2, DynamicRenderingLocalReadFeatures);
+	}
+
+	virtual void PostPhysicalDeviceFeatures(FOptionalVulkanDeviceExtensions& ExtensionFlags) override final
+	{
+		// Depends on the base dynamic rendering extension 
+		if (ExtensionFlags.HasKHRDynamicRendering)
+		{
+			bRequirementsPassed = (DynamicRenderingLocalReadFeatures.dynamicRenderingLocalRead == VK_TRUE);
+			ExtensionFlags.HasKHRDynamicRendering = bRequirementsPassed;
+		}
+		else
+		{
+			bRequirementsPassed = false;
+		}
+	}
+
+	virtual void PreCreateDevice(VkDeviceCreateInfo& DeviceCreateInfo) override final
+	{
+		if (bRequirementsPassed)
+		{
+			AddToPNext(DeviceCreateInfo, DynamicRenderingLocalReadFeatures);
+		}
+	}
+
+	VkPhysicalDeviceDynamicRenderingLocalReadFeatures DynamicRenderingLocalReadFeatures;
+};
+
+// ***** VK_EXT_dynamic_rendering_unused_attachments
+class FVulkanKHRDynamicRenderingUnusedAttachmentsExtension : public FVulkanDeviceExtension
+{
+public:
+
+	FVulkanKHRDynamicRenderingUnusedAttachmentsExtension(FVulkanDevice* InDevice)
+		: FVulkanDeviceExtension(InDevice, VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED)
+	{
+		bEnabledInCode = bEnabledInCode && (GVulkanAllowDynamicRenderingCVar.GetValueOnAnyThread() != 0);
+	}
+
+	virtual void PrePhysicalDeviceFeatures(VkPhysicalDeviceFeatures2KHR& PhysicalDeviceFeatures2) override final
+	{
+		ZeroVulkanStruct(DynamicRenderingUnusedAttachmentsFeatures, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_FEATURES_EXT);
+		AddToPNext(PhysicalDeviceFeatures2, DynamicRenderingUnusedAttachmentsFeatures);
+	}
+
+	virtual void PostPhysicalDeviceFeatures(FOptionalVulkanDeviceExtensions& ExtensionFlags) override final
+	{
+		// Depends on the base dynamic rendering extension 
+		if (ExtensionFlags.HasKHRDynamicRendering)
+		{
+			bRequirementsPassed = (DynamicRenderingUnusedAttachmentsFeatures.dynamicRenderingUnusedAttachments == VK_TRUE);
+			ExtensionFlags.HasKHRDynamicRendering = bRequirementsPassed;
+		}
+		else
+		{
+			bRequirementsPassed = false;
+		}
+	}
+
+	virtual void PreCreateDevice(VkDeviceCreateInfo& DeviceCreateInfo) override final
+	{
+		if (bRequirementsPassed)
+		{
+			AddToPNext(DeviceCreateInfo, DynamicRenderingUnusedAttachmentsFeatures);
+		}
+	}
+
+	VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT DynamicRenderingUnusedAttachmentsFeatures;
+};
+
+// ***** VK_EXT_extended_dynamic_state
+class FVulkanEXTExtendedDynamicStateExtension : public FVulkanDeviceExtension
+{
+public:
+
+	FVulkanEXTExtendedDynamicStateExtension(FVulkanDevice* InDevice)
+		: FVulkanDeviceExtension(InDevice, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED, VK_API_VERSION_1_3)
+	{
+		bEnabledInCode = bEnabledInCode && (GVulkanAllowDynamicStatesCVar.GetValueOnAnyThread() != 0);
+	}
+
+	virtual void PrePhysicalDeviceFeatures(VkPhysicalDeviceFeatures2KHR& PhysicalDeviceFeatures2) override final
+	{
+		ZeroVulkanStruct(ExtendedDynamicStateFeatures, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT);
+		AddToPNext(PhysicalDeviceFeatures2, ExtendedDynamicStateFeatures);
+	}
+
+	virtual void PostPhysicalDeviceFeatures(FOptionalVulkanDeviceExtensions& ExtensionFlags) override final
+	{
+		bRequirementsPassed = (ExtendedDynamicStateFeatures.extendedDynamicState == VK_TRUE);
+		ExtensionFlags.HasEXTExtendedDynamicState1 = bRequirementsPassed;
+	}
+
+	virtual void PreCreateDevice(VkDeviceCreateInfo& DeviceCreateInfo) override final
+	{
+		if (bRequirementsPassed)
+		{
+			AddToPNext(DeviceCreateInfo, ExtendedDynamicStateFeatures);
+		}
+	}
+
+	VkPhysicalDeviceExtendedDynamicStateFeaturesEXT ExtendedDynamicStateFeatures;
+};
+
+// ***** VK_EXT_extended_dynamic_state2
+class FVulkanEXTExtendedDynamicState2Extension : public FVulkanDeviceExtension
+{
+public:
+
+	FVulkanEXTExtendedDynamicState2Extension(FVulkanDevice* InDevice)
+		: FVulkanDeviceExtension(InDevice, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED, VK_API_VERSION_1_3)
+	{
+		bEnabledInCode = bEnabledInCode && (GVulkanAllowDynamicStatesCVar.GetValueOnAnyThread() != 0);
+	}
+
+	virtual void PrePhysicalDeviceFeatures(VkPhysicalDeviceFeatures2KHR& PhysicalDeviceFeatures2) override final
+	{
+		ZeroVulkanStruct(ExtendedDynamicState2Features, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT);
+		AddToPNext(PhysicalDeviceFeatures2, ExtendedDynamicState2Features);
+	}
+
+	virtual void PostPhysicalDeviceFeatures(FOptionalVulkanDeviceExtensions& ExtensionFlags) override final
+	{
+		bRequirementsPassed = (ExtendedDynamicState2Features.extendedDynamicState2 == VK_TRUE);
+		ExtensionFlags.HasEXTExtendedDynamicState2 = bRequirementsPassed;
+	}
+
+	virtual void PreCreateDevice(VkDeviceCreateInfo& DeviceCreateInfo) override final
+	{
+		if (bRequirementsPassed)
+		{
+			AddToPNext(DeviceCreateInfo, ExtendedDynamicState2Features);
+		}
+	}
+
+	VkPhysicalDeviceExtendedDynamicState2FeaturesEXT ExtendedDynamicState2Features;
+};
+
+// ***** VK_EXT_extended_dynamic_state3
+class FVulkanEXTExtendedDynamicState3Extension : public FVulkanDeviceExtension
+{
+public:
+
+	FVulkanEXTExtendedDynamicState3Extension(FVulkanDevice* InDevice)
+		: FVulkanDeviceExtension(InDevice, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED)
+	{
+		bEnabledInCode = bEnabledInCode && (GVulkanAllowDynamicStatesCVar.GetValueOnAnyThread() != 0);
+	}
+
+	virtual void PrePhysicalDeviceFeatures(VkPhysicalDeviceFeatures2KHR& PhysicalDeviceFeatures2) override final
+	{
+		ZeroVulkanStruct(ExtendedDynamicState3Features, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT);
+		AddToPNext(PhysicalDeviceFeatures2, ExtendedDynamicState3Features);
+	}
+
+	virtual void PostPhysicalDeviceFeatures(FOptionalVulkanDeviceExtensions& ExtensionFlags) override final
+	{
+		bRequirementsPassed = 
+			(ExtendedDynamicState3Features.extendedDynamicState3PolygonMode == VK_TRUE) &&
+			(ExtendedDynamicState3Features.extendedDynamicState3ColorBlendEnable == VK_TRUE) &&
+			(ExtendedDynamicState3Features.extendedDynamicState3ColorBlendEquation == VK_TRUE) &&
+			(ExtendedDynamicState3Features.extendedDynamicState3ColorWriteMask == VK_TRUE) &&
+			(ExtendedDynamicState3Features.extendedDynamicState3RasterizationSamples == VK_TRUE) &&
+			(ExtendedDynamicState3Features.extendedDynamicState3AlphaToCoverageEnable == VK_TRUE);
+		ExtensionFlags.HasEXTExtendedDynamicState3 = bRequirementsPassed;
+	}
+
+	virtual void PreCreateDevice(VkDeviceCreateInfo& DeviceCreateInfo) override final
+	{
+		if (bRequirementsPassed)
+		{
+			AddToPNext(DeviceCreateInfo, ExtendedDynamicState3Features);
+		}
+	}
+
+	VkPhysicalDeviceExtendedDynamicState3FeaturesEXT ExtendedDynamicState3Features;
+};
+
+// ***** VK_EXT_vertex_input_dynamic_state
+class FVulkanEXTVertexInputDynamicStateExtension : public FVulkanDeviceExtension
+{
+public:
+
+	FVulkanEXTVertexInputDynamicStateExtension(FVulkanDevice* InDevice)
+		: FVulkanDeviceExtension(InDevice, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED)
+	{
+		bEnabledInCode = bEnabledInCode && (GVulkanAllowDynamicStatesCVar.GetValueOnAnyThread() != 0);
+	}
+
+	virtual void PrePhysicalDeviceFeatures(VkPhysicalDeviceFeatures2KHR& PhysicalDeviceFeatures2) override final
+	{
+		ZeroVulkanStruct(VertexInputDynamicStateFeatures, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT);
+		AddToPNext(PhysicalDeviceFeatures2, VertexInputDynamicStateFeatures);
+	}
+
+	virtual void PostPhysicalDeviceFeatures(FOptionalVulkanDeviceExtensions& ExtensionFlags) override final
+	{
+		bRequirementsPassed = (VertexInputDynamicStateFeatures.vertexInputDynamicState == VK_TRUE);
+		ExtensionFlags.HasEXTVertexInputDynamicState = bRequirementsPassed;
+	}
+
+	virtual void PreCreateDevice(VkDeviceCreateInfo& DeviceCreateInfo) override final
+	{
+		if (bRequirementsPassed)
+		{
+			AddToPNext(DeviceCreateInfo, VertexInputDynamicStateFeatures);
+		}
+	}
+
+	VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT VertexInputDynamicStateFeatures;
+};
+
+// ***** VK_EXT_shader_object
+class FVulkanEXTShaderObjectExtension : public FVulkanDeviceExtension
+{
+public:
+
+	FVulkanEXTShaderObjectExtension(FVulkanDevice* InDevice)
+		: FVulkanDeviceExtension(InDevice, VK_EXT_SHADER_OBJECT_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED)
+	{
+		bEnabledInCode = bEnabledInCode && 
+			(GVulkanAllowDynamicStatesCVar.GetValueOnAnyThread() != 0) &&
+			(GVulkanAllowShaderObjectCVar.GetValueOnAnyThread() != 0);
+	}
+
+	virtual void PrePhysicalDeviceFeatures(VkPhysicalDeviceFeatures2KHR& PhysicalDeviceFeatures2) override final
+	{
+		ZeroVulkanStruct(ShaderObjectFeatures, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OBJECT_FEATURES_EXT);
+		AddToPNext(PhysicalDeviceFeatures2, ShaderObjectFeatures);
+	}
+
+	virtual void PostPhysicalDeviceFeatures(FOptionalVulkanDeviceExtensions& ExtensionFlags) override final
+	{
+		bRequirementsPassed = (ShaderObjectFeatures.shaderObject == VK_TRUE);
+		ExtensionFlags.HasEXTShaderObject = bRequirementsPassed;
+	}
+
+	virtual void PreCreateDevice(VkDeviceCreateInfo& DeviceCreateInfo) override final
+	{
+		if (bRequirementsPassed)
+		{
+			AddToPNext(DeviceCreateInfo, ShaderObjectFeatures);
+		}
+	}
+
+	VkPhysicalDeviceShaderObjectFeaturesEXT ShaderObjectFeatures;
+};
+
+
+// ***** VK_EXT_host_image_copy
+class FVulkanEXTHostImageCopyExtension : public FVulkanDeviceExtension
+{
+public:
+
+	FVulkanEXTHostImageCopyExtension(FVulkanDevice* InDevice)
+		: FVulkanDeviceExtension(InDevice, VK_EXT_HOST_IMAGE_COPY_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED, VK_API_VERSION_1_4)
+	{
+		bEnabledInCode = bEnabledInCode && (GVulkanAllowHostImageCopyCVar.GetValueOnAnyThread() != 0);
+	}
+
+	virtual void PrePhysicalDeviceFeatures(VkPhysicalDeviceFeatures2KHR& PhysicalDeviceFeatures2) override final
+	{
+		ZeroVulkanStruct(HostImageCopyFeatures, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_FEATURES);
+		AddToPNext(PhysicalDeviceFeatures2, HostImageCopyFeatures);
+	}
+
+	virtual void PostPhysicalDeviceFeatures(FOptionalVulkanDeviceExtensions& ExtensionFlags) override final
+	{
+		bRequirementsPassed = (HostImageCopyFeatures.hostImageCopy == VK_TRUE);
+	}
+
+	virtual void PrePhysicalDeviceProperties(VkPhysicalDeviceProperties2KHR& PhysicalDeviceProperties2) override final
+	{
+		if (bRequirementsPassed)
+		{
+			ZeroVulkanStruct(HostImageCopyProperties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_PROPERTIES);
+			AddToPNext(PhysicalDeviceProperties2, HostImageCopyProperties);
+		}
+	}
+
+	virtual void PostPhysicalDeviceProperties(FOptionalVulkanDeviceExtensions& ExtensionFlags) override final
+	{
+		bRequirementsPassed = bRequirementsPassed && (HostImageCopyProperties.identicalMemoryTypeRequirements == VK_TRUE);
+		ExtensionFlags.HasEXTHostImageCopy = bRequirementsPassed;
+		if (bRequirementsPassed)
+		{
+			UE_LOG(LogVulkanRHI, Display, TEXT("Host Image Copy Enabled (SrcCount=%d, DstCount=%d)"), 
+				HostImageCopyProperties.copySrcLayoutCount, HostImageCopyProperties.copyDstLayoutCount);
+		}
+	}
+
+	virtual void PreCreateDevice(VkDeviceCreateInfo& DeviceCreateInfo) override final
+	{
+		if (bRequirementsPassed)
+		{
+			AddToPNext(DeviceCreateInfo, HostImageCopyFeatures);
+		}
+	}
+
+	VkPhysicalDeviceHostImageCopyFeatures HostImageCopyFeatures;
+	VkPhysicalDeviceHostImageCopyProperties HostImageCopyProperties;
+};
+
 
 template <typename ExtensionType>
 static void FlagExtensionSupport(const TArray<VkExtensionProperties>& ExtensionProperties, TArray<TUniquePtr<ExtensionType>>& UEExtensions, uint32 ApiVersion, const TCHAR* ExtensionTypeName)
@@ -1806,10 +2268,9 @@ FVulkanDeviceExtensionArray FVulkanDeviceExtension::GetUESupportedDeviceExtensio
 	ADD_SIMPLE_EXTENSION(VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME,	 VULKAN_EXTENSION_ENABLED,             VK_API_VERSION_1_2,            DEVICE_EXT_FLAG_SETTER(HasShaderFloatControls));
 	ADD_SIMPLE_EXTENSION(VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME,        VULKAN_EXTENSION_ENABLED,             VK_API_VERSION_1_2,            DEVICE_EXT_FLAG_SETTER(HasKHRImageFormatList));
 	ADD_SIMPLE_EXTENSION(VK_EXT_VALIDATION_CACHE_EXTENSION_NAME,         VULKAN_SUPPORTS_VALIDATION_CACHE,     VULKAN_EXTENSION_NOT_PROMOTED, DEVICE_EXT_FLAG_SETTER(HasEXTValidationCache));
-	ADD_SIMPLE_EXTENSION(VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME,       VULKAN_EXTENSION_ENABLED,             VULKAN_EXTENSION_NOT_PROMOTED, DEVICE_EXT_FLAG_SETTER(HasEXTLoadStoreOpNone));
+	ADD_SIMPLE_EXTENSION(VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME,       VULKAN_EXTENSION_ENABLED,             VK_API_VERSION_1_4,            DEVICE_EXT_FLAG_SETTER(HasEXTLoadStoreOpNone));
 	ADD_SIMPLE_EXTENSION(VK_QCOM_RENDER_PASS_SHADER_RESOLVE_EXTENSION_NAME, VULKAN_SUPPORTS_QCOM_RENDERPASS_SHADER_RESOLVE, VULKAN_EXTENSION_NOT_PROMOTED, DEVICE_EXT_FLAG_SETTER(HasQcomRenderPassShaderResolve));
 	ADD_SIMPLE_EXTENSION(VK_EXT_TOOLING_INFO_EXTENSION_NAME, VULKAN_HAS_DEBUGGING_ENABLED || VULKAN_ENABLE_DRAW_MARKERS, VK_API_VERSION_1_3,  DEVICE_EXT_FLAG_SETTER(HasEXTToolingInfo));
-	ADD_SIMPLE_EXTENSION(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME,        VULKAN_EXTENSION_ENABLED,             VK_API_VERSION_1_3,            nullptr); // Only enabled because maintenance5 depends on it
 	ADD_SIMPLE_EXTENSION(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME,         VULKAN_EXTENSION_ENABLED,             VULKAN_EXTENSION_NOT_PROMOTED, DEVICE_EXT_FLAG_SETTER(HasKHRPipelineLibrary));
 
 	// Externally activated extensions (supported by the engine, but enabled externally by plugin or other) :
@@ -1820,6 +2281,7 @@ FVulkanDeviceExtensionArray FVulkanDeviceExtension::GetUESupportedDeviceExtensio
 	ADD_CUSTOM_EXTENSION(FVulkanKHRDriverPropertiesExtension);
 	ADD_CUSTOM_EXTENSION(FVulkanKHRMaintenance4Extension);
 	ADD_CUSTOM_EXTENSION(FVulkanKHRMaintenance5Extension);
+	ADD_CUSTOM_EXTENSION(FVulkanKHRMaintenance7Extension);
 	ADD_CUSTOM_EXTENSION(FVulkanShaderAtomicInt64Extension);
 	ADD_CUSTOM_EXTENSION(FVulkanShaderImageAtomicInt64Extension);
 	ADD_CUSTOM_EXTENSION(FVulkanEXTScalarBlockLayoutExtension);
@@ -1848,8 +2310,17 @@ FVulkanDeviceExtensionArray FVulkanDeviceExtension::GetUESupportedDeviceExtensio
 	ADD_CUSTOM_EXTENSION(FVulkanKHRTimelineSemaphoreExtension);
 	ADD_CUSTOM_EXTENSION(FVulkanEXTMeshShaderExtension);
 	ADD_CUSTOM_EXTENSION(FVulkanEXTImageCompressionControlExtension);
-	ADD_CUSTOM_EXTENSION(FVulkanKHRGraphicsPipelineLibraryExtension);
+	ADD_CUSTOM_EXTENSION(FVulkanEXTGraphicsPipelineLibraryExtension);
 	ADD_CUSTOM_EXTENSION(FVulkanEXTMutableDescriptorTypeExtension);
+	ADD_CUSTOM_EXTENSION(FVulkanKHRDynamicRenderingExtension);			// must be kept BEFORE DynamicRenderingLocalRead!
+	ADD_CUSTOM_EXTENSION(FVulkanKHRDynamicRenderingLocalReadExtension);	// must be kept AFTER DynamicRendering!
+	ADD_CUSTOM_EXTENSION(FVulkanKHRDynamicRenderingUnusedAttachmentsExtension);	// must be kept AFTER DynamicRendering!
+	ADD_CUSTOM_EXTENSION(FVulkanEXTExtendedDynamicStateExtension);
+	ADD_CUSTOM_EXTENSION(FVulkanEXTExtendedDynamicState2Extension);
+	ADD_CUSTOM_EXTENSION(FVulkanEXTExtendedDynamicState3Extension);
+	ADD_CUSTOM_EXTENSION(FVulkanEXTVertexInputDynamicStateExtension);
+	ADD_CUSTOM_EXTENSION(FVulkanEXTShaderObjectExtension);
+	ADD_CUSTOM_EXTENSION(FVulkanEXTHostImageCopyExtension);
 
 	// Needed for Raytracing
 	ADD_CUSTOM_EXTENSION(FVulkanKHRBufferDeviceAddressExtension);

@@ -3,15 +3,18 @@
 #pragma once
 
 #include "FrameAnimationData.h"
+#include "AudioDrivenAnimationMood.h"
 
 #include "AudioDrivenAnimationConfig.generated.h"
 
+#define UE_API METAHUMANSPEECH2FACE_API
+
 USTRUCT(BlueprintType)
-struct METAHUMANSPEECH2FACE_API FAudioDrivenAnimationModels
+struct FAudioDrivenAnimationModels
 {
 	GENERATED_BODY()
 
-	FAudioDrivenAnimationModels();
+	UE_API FAudioDrivenAnimationModels();
 
 	// The model which will be used for audio encoding
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Properties, meta = (AllowedClasses = "/Script/NNE.NNEModelData"))
@@ -29,29 +32,8 @@ enum class EAudioDrivenAnimationOutputControls : uint8
 	MouthOnly,
 };
 
-UENUM(BlueprintType)
-enum class EAudioDrivenAnimationMood : uint8
-{
-	// Auto Detect (255)
-	AutoDetect = 255,
-	// Neutral (0)
-	Neutral = 0,
-	// Happy (1)
-	Happy = 1,
-	// Sad (2)
-	Sad = 2,
-	// Disgust (3)
-	Disgust = 3,
-	// Anger (4)
-	Anger = 4,
-	// Surprise (5)
-	Surprise = 5,
-	// Fear (6)
-	Fear = 6,
-};
-
 USTRUCT(BlueprintType)
-struct METAHUMANSPEECH2FACE_API FAudioDrivenAnimationSolveOverrides
+struct FAudioDrivenAnimationSolveOverrides
 {
 	GENERATED_BODY()
 
@@ -61,3 +43,5 @@ struct METAHUMANSPEECH2FACE_API FAudioDrivenAnimationSolveOverrides
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Properties, Meta = (UIMin = 0.0, ClampMin = 0.0, UIMax = 1.0, ClampMax = 1.0, Delta = 0.01))
 	float MoodIntensity = 1.0;
 };
+
+#undef UE_API

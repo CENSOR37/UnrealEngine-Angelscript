@@ -30,8 +30,11 @@
 	<Option Name="IsContentOnlyProject" DefaultValue="false" Restrict="true|false" Description="Is the project a content only project?"/>	
 
 	<Option Name="TargetName" DefaultValue="" Restrict="" Description="If your project supports both Game and Client you can set this, otherwise one will be selected"/>
+	<Option Name="TargetNameClient" DefaultValue="" Restrict="" Description="Project target name used for a client"/>
+	<Option Name="TargetNameServer" DefaultValue="$(TargetName)Server" Restrict="" Description="Project target name used for the server"/>
 	<Option Name="EditorTargetName" DefaultValue="" Restrict="" Description="Specify the editor target name if different than (ProjectName)Editor"/>
 	<Option Name="CookedEditorTargetName" DefaultValue="" Restrict="" Description="Specify the cooked editor target name if different than (ProjectName)CookedEditor"/>
+	<Property Name="TargetName" Value="$(TargetNameClient)" If="'$(TargetNameClient)' != ''"/>
 
 	<Option Name="PreNodeName" DefaultValue="$(ProjectName)" Description="String to prepend to node name"/>
 	<Option Name="PreLabelName" DefaultValue="" Description="String to prepend to label name"/>
@@ -42,9 +45,11 @@
 	<Option Name="ExtraToolCompileArguments" DefaultValue="" Restrict="" Description="Extra arguments to use when building the tools" />
 	<Option Name="ExtraEditorCompileArguments" DefaultValue="" Restrict="" Description="Extra arguments to use when building the editor" />
 	<Option Name="ExtraTargetCompileArguments" DefaultValue="" Restrict="" Description="Extra arguments to use when building targets" />
+	<Option Name="ExtraTargetEntitlementArguments" DefaultValue="" Restrict="" Description="Extra arguments to use when building targets" />
 	<Option Name="MapIniSection" DefaultValue="" Restrict="" Description="MapIniSection argument to pass when cooking" />
 	<Option Name="ExtraCookArguments" DefaultValue="" Restrict="" Description="Extra arguments to use when cooking" />
 	<Option Name="ExtraStageAndPackageArguments" DefaultValue="" Restrict="" Description="Extra arguments to use when staging and packaging" />
+	<Option Name="ExtraStageAndPackageServerArguments" DefaultValue="" Restrict="" Description="Extra arguments to use when staging and packaging for dedicated server" />
 	<Option Name="ExtraPackageOnlyArguments" DefaultValue="" Restrict="" Description="Extra arguments to use when staging only" />	
 	<Option Name="TargetPlatformFilteredExtraStageAndPackageArguments" DefaultValue="" Restrict="" Description="Extra arguments to use when staging and packaging.  Filtered to specific platforms via TargetPlatformFilteredExtraStageAndPackageArgumentsFilter." />
 	<Option Name="TargetPlatformFilteredExtraStageAndPackageArgumentsFilter" DefaultValue="" Restrict="" Description="Platform filter applied to TargetPlatformFilteredExtraStageAndPackageArguments." />
@@ -101,10 +106,12 @@
 
 	<!-- Does this project require a dedicated server for testing? (not currently implemented!)-->
 	<Option Name="DedicatedServer" DefaultValue="false" Description="Project uses a dedicated server" />
+	<Option Name="ServerPackagedSeparately" DefaultValue="false" Description="Whether dedicated server is packaged separately" />
 
 	<!-- Customizations -->
 	<Option Name="Versioned" Restrict="true|false" DefaultValue="false" Description="Whether to embed changelist number into binaries"/>
 	<Option Name="SkipBuild" DefaultValue="false" Description="Whether to skip building" />
+	<Option Name="SkipEditorBuild" DefaultValue="false" Description="Whether to skip building the editor" />
 	<Option Name="SkipCook" DefaultValue="false" Description="Whether to skip cooking and packaging" />
 	<Option Name="SkipPackage" DefaultValue="false" Description="Whether to skip packaging" />
 	<Option Name="SkipPublish" DefaultValue="false" Description="Whether to skip cooking, packaging, publishing" />
@@ -125,6 +132,15 @@
 	<Option Name="CookedEditorPlatformsToSkipBootTests" DefaultValue="$(CookedEditorPlatformsToSkipTests)" Description="Cooked editor platforms that should skip boot tests."/>
 	<Option Name="RequiringEditorTargetTestList" DefaultValue="" Description="List of tests that require the editor to run. Test1+Test2 etc. Match is partial"/>
 
+	<!-- Similar to below but they are specifically added before the other tests -->
+	<!-- -->
+	<Option Name="PreTargetTestsExtendFile" DefaultValue="" Description="For extend the AdditionalPreTestNodes Macro" />
+	<Macro Name="PreTargetTests" />
+	<Do If="'$(PreTargetTestsExtendFile)' != ''">
+		<Error Message="$(PreTargetTestsExtendFile) does not seem to exist" If="!Exists('$(PreTargetTestsExtendFile)')" />
+		<Include Script="$(PreTargetTestsExtendFile)" />
+	</Do>
+
 	<!-- Macro that allows adding additional per-platform, per-configuration test nodes -->
 	<!-- Expand the macro inside the AdditionalTestNodesExtendFile --> 
 	<Option Name="AdditionalTestNodesExtendFile" DefaultValue="" Description="For extend the AdditionalTestNodes Macro" />
@@ -136,9 +152,13 @@
 
 	<Option Name="TestsRequireEditor" DefaultValue="false" Description="Whether to force tests to require editor compilation"/>
 
-	<!-- Macros that allows custom pre-steps -->
+	<!-- Macros that allows custom post-editor build and pre-cook steps -->
 	<Macro Name="PreCookStep"/>
-	
+	<Macro Name="PostEditorPlatformStep"/>
+
+	<!-- Macro that allows user to specify additional cook requirements by populating $(PlatformCookAdditionalRequirements) property -->
+	<Macro Name="CookAdditionalRequirements"/>
+
 	<!-- Macros that allow custom post tests steps -->
 	<Option Name="PostEditorTestsExtendFile" DefaultValue="" Description="Path to the file containing all post editor tests macro extends"/>
 	<Macro Name="PostEditorTestsStep"/>
@@ -161,7 +181,7 @@
 	<Include Script="Inc/CommonProperties.xml" />
 
 	<!-- Common settings but can be overidden -->
-	<Option Name="UseNetworkShare" DefaultValue="$(IsBuildMachine)" Restrict="true|false" Description="Whether to use network share for build output"/>
+	<Option Name="UseNetworkShare" DefaultValue="$(IsBuildMachine)" Restrict="true|false" Description="This option is deprecated. Please use PublishToNetworkOutputDirectory  instead"/>
 	<Include Script="$(PathSettingsFile)" />
 	<Include Script="$(GauntletSettingsFile)" />
 	<Do If="'$(PreStepsExtendFile)' != ''">
@@ -170,7 +190,7 @@
 	</Do>
 
 	<!-- Test configs -->
-	<Include Script="Inc/TestConfigs.xml"/>
+	<Include Script="Inc/TestConfigs.xml" IgnoreDuplicateIncludes="true"/>
 	<Do If="'$(TestConfigList)' == ''">
 		<Expand Name="AddTestConfig" TestConfigName=""/>
 	</Do>
@@ -205,10 +225,11 @@
 		<Property Name="PlatformsToSkipPackaging" Value="$(EditorPlatforms)+$(TargetPlatforms)" />
 	</Do>
 
+	<Property Name="TargetCompileArguments" Value="$(ExtraTargetCompileArguments) $(ExtraTargetEntitlementArguments)" />
 	<Do If="$(UseIncrementalAgents)" >
 		<Property Name="ExtraToolCompileArguments" Value="$(ExtraToolCompileArguments) -allmodules -nodebuginfo -Strict -WarningsAsErrors"/>
 		<Property Name="ExtraEditorCompileArguments" Value="$(ExtraEditorCompileArguments) -allmodules -nodebuginfo -Strict -WarningsAsErrors"/>
-		<Property Name="ExtraTargetCompileArguments" Value="$(ExtraTargetCompileArguments) -nodebuginfo -WarningsAsErrors"/>
+		<Property Name="TargetCompileArguments" Value="$(TargetCompileArguments) -nodebuginfo -WarningsAsErrors"/>
 	</Do>
 
 	<!-- On Epic build machines, we want to:
@@ -219,6 +240,7 @@
 		<Property Name="ExtraCookArguments" Value="$(ExtraCookArguments) -cookincremental"/>
 	</Do>
 	<Option Name="RetrieveUsingCloudArtifacts" DefaultValue="false" Restrict="true|false" Description="Enable to retrieve cloud artifacts" />
+	<Option Name="PublishToNetworkOutputDirectory" DefaultValue="$(IsBuildMachine)" Restrict="true|false" Description="Enable to publish artifacts to network output directory" />
 	<Option Name="PublishCloudArtifacts" DefaultValue="$(RetrieveUsingCloudArtifacts)" Description="Enable to publish cloud artifacts" />
 	<Option Name="PublishHordeArtifacts" DefaultValue="$(IsEpicBuildMachine)" Description="Enable to publish horde artifacts"/>
 
@@ -323,7 +345,7 @@
 						<TagReceipt Files="#$(CompileEditor)" BuildProducts="true" With="#$(CompileEditor)"/>
 					</Case>
 					<Default>
-						<Compile Target="$(EditorTargetName)" Platform="$(EditorPlatform)" Configuration="Development" Arguments="$(GenericCompileArguments) $(ExtraEditorCompileArguments)"/>
+						<Compile Target="$(EditorTargetName)" Project="$(TargetProject)" Platform="$(EditorPlatform)" Configuration="Development" Arguments="$(GenericCompileArguments) $(ExtraEditorCompileArguments)"/>
 					</Default>
 				</Switch>
 			</Node>
@@ -334,7 +356,8 @@
 				</ForEach>
 			</Node>
 			<!--Add these nodes to our dependency list -->
-			<Property Name="GeneratedToolNodes" Value="$(CompileEditor);$(PreNodeName)Compile Tools $(EditorPlatform)" If="!$(SkipBuild)" />
+			<Property Name="GeneratedToolNodes" Value="$(CompileEditor)" If="!$(SkipEditorBuild)" />
+			<Property Name="GeneratedToolNodes" Value="$(GeneratedToolNodes);$(PreNodeName)Compile Tools $(EditorPlatform)" If="!$(SkipBuild)" />
 			<!-- Editor Labels -->
 			<Label Category="Editors" Name="$(PreLabelName)Editor $(EditorPlatform)" Requires="$(GeneratedToolNodes)" />
 		</Agent>
@@ -403,6 +426,8 @@
 				<Property Name="GeneratedEditorTestNodes" Value="$(GeneratedEditorTestNodes);$(PlatformEditorTestNodes)" />
 			</Do>
 		</Agent>
+
+		<Expand Name="PostEditorPlatformStep"/>
 	</ForEach>
 
 	<!-- Cooked editor Targets -->
@@ -438,7 +463,7 @@
 			<!-- Publish CookedEditor -->
 			<Node Name="$(PlatformPublishNodeName)" Requires="$(PreNodeName)Stage CookedEditor $(EditorPlatform)">
 				<Property Name="TargetDirectory" Value="$(ProjectOutputDirectory)/$(EditorPlatformPath)CookedEditor"/>
-				<Do If="$(UseNetworkShare)">
+				<Do If="$(PublishToNetworkOutputDirectory)">
 					<Log Message="Copying to $(NetworkOutputDirectory)/$(EditorPlatformPath)CookedEditor"/>
 					<Do If="!$(SkipPublish)">
 						<Copy Files="..." From="$(TargetDirectory)" To="$(NetworkOutputDirectory)/$(EditorPlatformPath)CookedEditor"/>
@@ -450,7 +475,15 @@
 					<CreateArtifact Name="$(ProjectName)-Staged-Cooked-Editor-$(EditorPlatform)" Type="staged-build" BaseDir="$(TargetDirectory)" Keys="Project=$(ProjectName)" Metadata="Stream=$(Branch);Platform=$(EditorPlatform);Configuration=Development;BuildName=$(BuildNamePath);dashboard-category=Development Builds" Files="#Staged CookedEditor Files"/>
 				</Do>
 				<Do If="$(PublishCloudArtifacts)">
-					<CreateCloudArtifact Name="$(BuildNamePath)-Staged-Cooked-Editor" HordeArtifactName="Cloud-$(ProjectName)-Staged-Cooked-Editor-$(EditorPlatform)" Type="staged-build" BaseDir="$(TargetDirectory)" Metadata="Configuration=Development;dashboard-category=Staged Builds - Cloud" Project="$(TargetProject)" Platform="$(EditorPlatform)" Files="#Staged CookedEditor Files"/>
+					<CreateCloudArtifact 
+						Name="$(ProjectName)-$(EditorPlatform)-Staged-Cooked-Editor" 
+						BuildGroup="$(BuildVersion)" 
+						Type="staged-build" 
+						BaseDir="$(TargetDirectory)" 
+						Metadata="Configuration=Development;dashboard-category=Staged Builds - Cloud" 
+						Project="$(TargetProject)" 
+						Platform="$(EditorPlatform)" 
+						Files="#Staged CookedEditor Files"/>
 				</Do>
 				<Delete Files="$(TargetDirectory)/artifactmetadata.json"/>
 			</Node>
@@ -478,7 +511,12 @@
 			<Do If="$(RetrieveUsingCloudArtifacts)">
 				<Property Name="CloudArtifactPlatformRetrieve" Value="$(PreNodeName)Retrieve CookedEditor Build Artifact $(EditorPlatform) (Cloud)"/>
 				<Node Name="$(CloudArtifactPlatformRetrieve)" Requires="$(TestPrerequisites);$(PlatformPublishNodeName)">
-					<RetrieveCloudArtifact Name="$(BuildNamePath)-Staged-Cooked-Editor" Type="staged-build" OutputDir="$(ProjectOutputDirectory)/$(EditorPlatformPath)CookedEditor" Project="$(TargetProject)" Platform="$(EditorPlatform)" />
+					<RetrieveCloudArtifact 
+						Name="$(ProjectName)-$(EditorPlatform)-Staged-Cooked-Editor" 
+						Type="staged-build" 
+						OutputDir="$(ProjectOutputDirectory)/$(EditorPlatformPath)CookedEditor" 
+						Project="$(TargetProject)" 
+						Platform="$(EditorPlatform)" />
 				</Node>
 				<Property Name="TestPrerequisites" Value="$(TestPrerequisites);$(CloudArtifactPlatformRetrieve)" />
 				<Property Name="CookedEditorBuildPath" Value="$(ProjectOutputDirectory)/$(EditorPlatformPath)CookedEditor" />
@@ -602,13 +640,19 @@
 		<Property Name="CloudArtifactPlatformPackagedNodeName" Value="$(PlatformPublishPackagedNodeName) (Cloud)" />
 		<Property Name="CloudArtifactPlatformRetrieve" Value="$(PreNodeNameWithPlatform)Retrieve Build Artifact $(TargetPlatform)" />
 		<Property Name="RequirePlatformStaged" Value="$(PlatformStageNodeName)" />
+		<Property Name="RequirePlatformStaged" Value="$(PlatformStageNodeName) Server" If="$(DedicatedServer)"/>
 		<Property Name="RequirePlatformStaged" Value="$(RequirePlatformStaged);$(PlatformStagedArtifactNodeName)" If="!$(SkipPublish) And $(PublishHordeArtifacts)"/>
+		<Property Name="RequirePlatformStaged" Value="$(RequirePlatformStaged);$(PlatformStagedArtifactNodeName) Server" If="!$(SkipPublish) And $(PublishHordeArtifacts) And $(DedicatedServer)"/>
 		<Property Name="RequirePlatformStaged" Value="$(RequirePlatformStaged);$(CloudPlatformStagedArtifactNodeName)" If="!$(SkipPublish) And $(PublishCloudArtifacts)"/>
 		<Property Name="RequirePlatformStaged" Value="$(RequirePlatformStaged);$(PlatformPublishStagedNodeName)" If="!$(SkipPublish) And $(PublishBuilds)"/>
-		<Property Name="RequirePlatformPackaged" Value="$(PlatformPackageNodeName)" />
+		<Property Name="RequirePlatformStaged" Value="$(RequirePlatformStaged);$(PlatformPublishStagedNodeName) Server" If="!$(SkipPublish) And $(PublishBuilds) And $(DedicatedServer)"/>
+		<Property Name="RequirePlatformPackaged" Value="$(PlatformPackageNodeName)"/>
+		<Property Name="RequirePlatformPackaged" Value="$(PlatformPackageNodeName) Server" If="$(DedicatedServer)"/>
 		<Property Name="RequirePlatformPackaged" Value="$(RequirePlatformPackaged);$(HordeArtifactPlatformPackagedNodeName)" If="!$(SkipPublish) And $(PublishHordeArtifacts)"/>
+		<Property Name="RequirePlatformPackaged" Value="$(RequirePlatformPackaged);$(HordeArtifactPlatformPackagedNodeName) Server" If="!$(SkipPublish) And $(PublishHordeArtifacts) And $(DedicatedServer)"/>
 		<Property Name="RequirePlatformPackaged" Value="$(RequirePlatformPackaged);$(CloudArtifactPlatformPackagedNodeName)" If="!$(SkipPublish) And $(PublishCloudArtifacts)"/>
 		<Property Name="RequirePlatformPackaged" Value="$(RequirePlatformPackaged);$(PlatformPublishPackagedNodeName)"  If="!$(SkipPublish) And $(PublishBuilds)"/>
+		<Property Name="RequirePlatformPackaged" Value="$(RequirePlatformPackaged);$(PlatformPublishPackagedNodeName) Server"  If="!$(SkipPublish) And $(PublishBuilds) And $(DedicatedServer)"/>
 		
 		<!-- Set CookPlatform since it isn't always the same as the target -->
 		<Property Name="CookPlatform" Value="$(TargetPlatform)" />
@@ -629,12 +673,13 @@
 		<!-- Default BuildCookRun args needed when staging/packaging/archiving this configuration -->
 		<Property Name="BCRArgs" Value="-project=$(TargetProject) -platform=$(TargetPlatform) -cookflavor=&quot;$(BCRCookFlavor)&quot;" />
 		<Property Name="BCRArgs" Value="$(BCRArgs) -client" If="'$(TargetType)' == 'Client'" />
-		<Property Name="BCRArgs" Value="$(BCRArgs) -server" If="'$(DedicatedServer)'" />
 
 		<!-- Support additional stage and package arguments that are only active on some platforms -->
 		<Property Name="StageAndPackageArguments" Value="$(ExtraStageAndPackageArguments)" />
 		<Property Name="StageAndPackageArguments" Value="$(StageAndPackageArguments) $(TargetPlatformFilteredExtraStageAndPackageArguments)" If="'$(TargetPlatformFilteredExtraStageAndPackageArgumentsFilter)' != '' and ContainsItem('$(TargetPlatformFilteredExtraStageAndPackageArgumentsFilter)', '$(TargetPlatform)', '+')" />
 		<Property Name="PackageOnlyArguments" Value="$(ExtraPackageOnlyArguments)" />
+
+		<Property Name="StageAndPackageServerArguments" Value="$(ExtraStageAndPackageServerArguments)" />
 
 		<Property Name="BuildSizeLimit" Value=""/>
 		<Regex Pattern="(?&lt;!\w)$(TargetPlatform):([0-9]+)" Capture="BuildSizeLimit" Input="$(CheckBuildSizePlatforms)"/>
@@ -646,7 +691,7 @@
 			<Node Name="$(PlatformCompileNodeName)" Requires="$(PlatformToolsNodeName)">
 				<Switch>
 					<Case If="$(IsContentOnlyProject)">
-						<Command Name="BuildGame" Arguments="$(BCRArgs) -configuration=$(TargetConfigurations) -notools -ubtargs=&quot;-BuildVersion=$(BuildVersion) $(GenericCompileArguments) $(ExtraTargetCompileArguments)&quot;" />
+						<Command Name="BuildGame" Arguments="$(BCRArgs) -configuration=$(TargetConfigurations) -notools -ubtargs=&quot;-BuildVersion=$(BuildVersion) $(GenericCompileArguments) $(TargetCompileArguments)&quot;" />
 						<Tag Files="$(ProjectPath)/Binaries/..." Filter="$(TargetName)*.target" With="#$(PlatformCompileNodeName)"/>
 						<Tag Files="$(ProjectPath)/Binaries/..." Filter="UnrealGame*.target" With="#UnrealGameTarget"/>
 						<Copy Files="#UnrealGameTarget" From="$(ProjectPath)" To="Engine" Tag="#$(PlatformCompileNodeName)"/>
@@ -654,13 +699,19 @@
 					</Case>
 					<Default>
 						<ForEach Name="TargetConfiguration" Values="$(TargetConfigurations)" Separator="+">
-							<Compile Target="$(TargetName)" Platform="$(TargetPlatform)" Configuration="$(TargetConfiguration)" Arguments="-BuildVersion=&quot;$(BuildVersion)&quot; $(GenericCompileArguments) $(ExtraTargetCompileArguments)"/>
-							<Do If="'$(DedicatedServer)'" >
-								<Compile Target="$(TargetName)Server" Platform="Win64" Configuration="$(TargetConfiguration)" Arguments="-BuildVersion=&quot;$(BuildVersion)&quot; $(GenericCompileArguments) $(ExtraTargetCompileArguments)"/>
-							</Do>
+							<Compile Target="$(TargetName)" Project="$(TargetProject)" Platform="$(TargetPlatform)" Configuration="$(TargetConfiguration)" Arguments="-BuildVersion=&quot;$(BuildVersion)&quot; $(GenericCompileArguments) $(TargetCompileArguments)"/>
 						</ForEach>
 					</Default>
 				</Switch>
+			</Node>
+
+			<Node Name="$(PlatformCompileNodeName) Server" Requires="$(PlatformToolsNodeName)">
+				<ForEach Name="TargetConfiguration" Values="$(TargetConfigurations)" Separator="+">
+					<Property Name="ServerPlatform" Value="Win64"/>
+					<Property Name="ServerPlatform" Value="Linux" If="$(IsTargetPlatformLinux)"/>
+					<Property Name="ServerCompileArguments" Value="-BuildVersion=&quot;$(BuildVersion)&quot; $(GenericCompileArguments) $(TargetCompileArguments)"/>
+					<Compile Target="$(TargetNameServer)" Platform="$(ServerPlatform)" Configuration="$(TargetConfiguration)" Arguments="$(ServerCompileArguments)"/>
+				</ForEach>	
 			</Node>
 
 			<!-- (Optional) Upload Symbols -->
@@ -673,16 +724,40 @@
 
 		</Agent>
 
+		<Property Name="PlatformCookAdditionalRequirements" Value=""/>
+		<Expand Name="CookAdditionalRequirements"/>
+
+		<Property Name="PlatformEditorNodeName" Value="" If="$(SkipEditorBuild)" />
 		<!-- Separate agent for cooking / staging, so the cook can happen in parallel with the client compile -->
 		<Agent Name="Package $(PlatformAgentName)" Type="$(PackageAgentType)">
 
 			<!-- Cook -->
-			<Node Name="$(PlatformCookNodeName)" Requires="$(PlatformEditorNodeName)" Produces="#$(PlatformCookNodeName) Complete" RunEarly="true">
+			<Node Name="$(PlatformCookNodeName)" Requires="$(PlatformEditorNodeName);$(PlatformCookAdditionalRequirements)" Produces="#$(PlatformCookNodeName) Complete;#$(PlatformCookNodeName) CookShaderSymbols" RunEarly="true">
 				<Do If="!$(SkipCook)">
 					<Expand Name="PreCookStep"/>
 					<Property Name="CookArgs" Value="" />
 					<Property Name="CookArgs" Value="-MapIniSection=&quot;$(MapIniSection)&quot; $(CookPlatform)" If="'$(MapIniSection)' != ''"/>				
 					<Cook Project="$(TargetProject)" Platform="$(CookPlatform)" TagOutput="false" Arguments="$(CookArgs) $(ExtraCookArguments)"/>
+
+					<!-- If Reshape, keep the symbols around for later -->
+					<Do If="$(DoGPUReshape)">
+						<Tag Files="$(RootDir)\$(ProjectPath)\Saved\ShaderSymbols\..." With="#$(PlatformCookNodeName) CookShaderSymbols"/>
+						<Property Name="RequirePlatformStaged" Value="$(RequirePlatformStaged);#$(PlatformCookNodeName) CookShaderSymbols"/>
+					</Do>
+				</Do>
+			</Node>
+			
+			<Node Name="$(PlatformCookNodeName) Server" Requires="$(PlatformEditorNodeName);$(PlatformCookAdditionalRequirements)" Produces="#$(PlatformCookNodeName) Server Complete" RunEarly="true">
+				<Do If="!$(SkipCook)">
+					<Expand Name="PreCookStep"/>
+					<Property Name="CookArgs" Value="" />
+					<Property Name="CookArgs" Value="-MapIniSection=&quot;$(MapIniSection)&quot; $(CookPlatform)" If="'$(MapIniSection)' != ''"/>	
+
+					<Property Name="ServerPlatformCook" Value="Windows"/>
+					<Property Name="ServerPlatformCook" Value="Linux" If="$(IsTargetPlatformLinux)"/>
+					<Property Name="ServerPlatformCook" Value="$(ServerPlatformCook)Server"/>
+
+					<Cook Project="$(TargetProject)" Platform="$(ServerPlatformCook)" TagOutput="false" Arguments="$(CookArgs) $(ExtraCookArguments)"/>
 				</Do>
 			</Node>
 			
@@ -695,9 +770,16 @@
 						</ForEach>
 					</Case>
 					<Default>
-						<Command Name="BuildCookRun" Arguments="$(BCRArgs) -configuration=$(PackageConfigurations) $(StageAndPackageArguments) -skipbuild -skipcook -stage -pak -NoCodeSign" />
+						<Property Name="ClientStageArguments" Value="$(BCRArgs) -configuration=$(PackageConfigurations) $(StageAndPackageArguments) -skipbuild -skipcook -stage -pak -NoCodeSign" />
+						<Command Name="BuildCookRun" Arguments="$(ClientStageArguments)" />
 					</Default>
 				</Switch>
+			</Node>
+
+			<Node Name="$(PlatformStageNodeName) Server" Requires="$(PlatformCompileNodeName) Server;#$(PlatformCookNodeName) Server Complete">
+				<Property Name="BCRArgsServer" Value="$(BCRArgs) -server" />
+				<Property Name="ServerStageArguments" Value="$(BCRArgsServer) -configuration=$(PackageConfigurations) $(StageAndPackageServerArguments) -skipbuild -skipcook -stage -pak -NoCodeSign" />
+				<Command Name="BuildCookRun" Arguments="$(ServerStageArguments)" />
 			</Node>
 			
 			<!-- Hash -->
@@ -733,7 +815,7 @@
 						<!-- Publish to builds cloud storage endpoint -->
 						<Property Name="SnapshotBuildBaselineBranch" Value="$(Branch)"/>
 						<Property Name="SnapshotBuildBaselineBranch" Value="$(UE-CloudPublishBaselineBranch)" If="'$(UE-CloudPublishBaselineBranch)' != ''"/>
-						<Property Name="SnapshotBuildMetaData" Value="name=$(SnapshotIdentifier);depot=$(Depot);branch=$(Branch);baselineBranch=$(SnapshotBuildBaselineBranch);project=$(ProjectName);runtime=$(TargetType);platform=$(TargetPlatform);cookPlatform=$(CookPlatform);changelist=$(Change);codeChangelist=$(CodeChange);isPreflight=$(IsPreflight);isBuildMachine=$(IsBuildMachine);isHordeEnv=$(IsHordeEnv)"/>
+						<Property Name="SnapshotBuildMetaData" Value="name=$(SnapshotIdentifier);depot=$(Depot);branch=$(Branch);baselineBranch=$(SnapshotBuildBaselineBranch);project=$(ProjectName);runtime=$(TargetType);platform=$(TargetPlatform);cookPlatform=$(CookPlatform);changelist=$(Change);commit=$(Change);codeChangelist=$(CodeChange);codeCommit=$(CodeChange);isPreflight=$(IsPreflight);isBuildMachine=$(IsBuildMachine);isHordeEnv=$(IsHordeEnv);buildgroup=$(BuildVersion)"/>
 						<Property Name="SnapshotBuildMetaData" Value="$(SnapshotBuildMetaData);cookFlavor=$(BCRCookFlavor)" If="'$(BCRCookFlavor)' != ''" />
 						<Property Name="SnapshotBuildMetaData" Value="$(SnapshotBuildMetaData);preflightChangelist=$(PreflightChange)" If="'$(PreflightChange)' != ''" />
 						<Property Name="SnapshotBuildMetaData" Value="$(SnapshotBuildMetaData);hordeTemplateId=$(UE_HORDE_TEMPLATEID)" If="'$(UE_HORDE_TEMPLATEID)' != ''" />
@@ -760,9 +842,21 @@
 			
 			<!-- Publish (Staged) -->
 			<Node Name="$(PlatformPublishStagedNodeName)" Requires="$(PlatformPublishStageDependencyName)">
-				<Error Message="NetworkOutputDirectory is not set" If="'$(NetworkOutputDirectory)' == ''"/>
-				<Copy Files="..." From="$(ProjectOutputDirectory)/$(StagedPlatformFolder)" To="$(NetworkOutputDirectory)/$(StagedPlatformFolder)/Staged"/>
-				<Copy Files="..." From="$(ShaderSymbolsDirectory)/*$(TargetPlatform)*" To="$(NetworkOutputDirectory)/$(StagedPlatformFolder)/ShaderSymbols"/>
+				<Log Message="Network upload is disabled, skipping upload." If="!$(PublishToNetworkOutputDirectory)"/>
+				<Do If="$(PublishToNetworkOutputDirectory)">				
+					<Error Message="NetworkOutputDirectory is not set" If="'$(NetworkOutputDirectory)' == ''"/>
+					<Copy Files="..." From="$(ProjectOutputDirectory)/$(StagedPlatformFolder)" To="$(NetworkOutputDirectory)/$(StagedPlatformFolder)/Staged"/>
+					<Copy Files="..." From="$(ShaderSymbolsDirectory)/*$(TargetPlatform)*" To="$(NetworkOutputDirectory)/$(StagedPlatformFolder)/ShaderSymbols"/>
+				</Do>
+			</Node>
+			
+			<Node Name="$(PlatformPublishStagedNodeName) Server" Requires="$(PlatformPublishStageDependencyName)">
+				<Log Message="Network upload is disabled, skipping upload." If="!$(PublishToNetworkOutputDirectory)"/>
+				<Do If="$(PublishToNetworkOutputDirectory)">				
+					<Error Message="NetworkOutputDirectory is not set" If="'$(NetworkOutputDirectory)' == ''"/>
+					<Copy Files="..." From="$(ProjectOutputDirectory)/$(StagedPlatformFolder)Server" To="$(NetworkOutputDirectory)/$(StagedPlatformFolder)Server/Staged"/>
+					<Copy Files="..." From="$(ShaderSymbolsDirectory)/*$(TargetPlatform)Server*" To="$(NetworkOutputDirectory)/$(StagedPlatformFolder)Server/ShaderSymbols"/>
+				</Do>
 			</Node>
 
 			<!-- Publish (Staged) (Cloud) -->
@@ -772,7 +866,15 @@
 					<Expand Name="WriteArtifactMetadataFile" Type="staged-build" Platform="$(StagedPlatformFolder)" Configuration="$(PackageConfigurations)" ArtifactDir="$(TargetDirectory)" />
 					<Tag Files="$(TargetDirectory)/..." With="#$(PlatformStageNodeName) Files"/>
 
-					<CreateCloudArtifact Name="$(BuildNamePath)-Staged" HordeArtifactName="Cloud-$(ProjectName)-Staged-$(StagedPlatformFolder)" Type="staged-build" BaseDir="$(TargetDirectory)" Metadata="dashboard-category=Staged Builds - Cloud" Project="$(TargetProject)" Platform="$(StagedPlatformFolder)" Files="#$(PlatformStageNodeName) Files"/>
+					<CreateCloudArtifact 
+						Name="$(ProjectName)-$(TargetPlatform)-Staged" 
+						BuildGroup="$(BuildVersion)" 
+						Type="staged-build" 
+						BaseDir="$(TargetDirectory)" 
+						Metadata="cookPlatform=$(StagedPlatformFolder);dashboard-category=Staged Builds - Cloud" 
+						Project="$(TargetProject)" 
+						Platform="$(StagedPlatformFolder)" 
+						Files="#$(PlatformStageNodeName) Files"/>
 					<Delete Files="$(TargetDirectory)/artifactmetadata.json"/>
 				</Node>
 			</Do>
@@ -780,41 +882,86 @@
 			<!-- Publish (Staged) (Horde) -->
 			<Do If="$(PublishHordeArtifacts)">
 				<Node Name="$(PlatformStagedArtifactNodeName)" Requires="$(PlatformStageNodeName)">
-					<Expand Name="WriteArtifactMetadataFile" Type="staged-build" Platform="$(StagedPlatformFolder)" Configuration="$(PackageConfigurations)" ArtifactDir="$(ProjectOutputDirectory)/$(StagedPlatformFolder)"/>
-					<Tag Files="$(ProjectOutputDirectory)/$(StagedPlatformFolder)/..." With="#$(PlatformStageNodeName) Files"/>
+					<Property Name="ArtifactsPath" Value="$(ProjectOutputDirectory)/$(StagedPlatformFolder)" />
+					
+					<Expand Name="WriteArtifactMetadataFile" Type="staged-build" Platform="$(StagedPlatformFolder)" Configuration="$(PackageConfigurations)" ArtifactDir="$(ArtifactsPath)"/>
+					<Tag Files="$(ArtifactsPath)/..." With="#$(PlatformStageNodeName) Files"/>
 
-					<CreateArtifact Name="$(ProjectName)-Staged-$(StagedPlatformFolder)" Type="staged-build" BaseDir="$(ProjectOutputDirectory)/$(StagedPlatformFolder)" Keys="Project=$(ProjectName)" Metadata="Stream=$(Branch);Platform=$(StagedPlatformFolder);BuildName=$(BuildNamePath);dashboard-category=Staged Builds" Files="#$(PlatformStageNodeName) Files"/>
+					<CreateArtifact Name="$(ProjectName)-Staged-$(StagedPlatformFolder)" Type="staged-build" BaseDir="$(ArtifactsPath)" Keys="Project=$(ProjectName)" Metadata="Stream=$(Branch);Platform=$(StagedPlatformFolder);BuildName=$(BuildNamePath);dashboard-category=Staged Builds" Files="#$(PlatformStageNodeName) Files"/>
+				</Node>
+			</Do>
+			
+			<Do If="$(PublishHordeArtifacts)">
+				<Node Name="$(PlatformStagedArtifactNodeName) Server" Requires="$(PlatformStageNodeName)">
+					<Property Name="ServerArtifactsPath" Value="$(ProjectOutputDirectory)/$(StagedPlatformFolder)" />
+					<Property Name="ServerArtifactsPath" Value="$(ProjectOutputDirectory)/$(StagedPlatformFolder)Server" If="$(ServerPackagedSeparately)" />
+					
+					<Expand Name="WriteArtifactMetadataFile" Type="staged-build" Platform="$(StagedPlatformFolder)" Configuration="$(PackageConfigurations)" ArtifactDir="$(ServerArtifactsPath)"/>
+					<Tag Files="$(ServerArtifactsPath)/..." Except="$(TargetPlatform)Server/..." With="#$(PlatformStageNodeName) Server Files"/>
+
+					<CreateArtifact Name="$(ProjectName)-Server-Staged-$(StagedPlatformFolder)" Type="staged-build" BaseDir="$(ServerArtifactsPath)" Keys="Project=$(ProjectName)" Metadata="Stream=$(Branch);Platform=$(StagedPlatformFolder);BuildName=$(BuildNamePath);dashboard-category=Staged Builds" Files="#$(PlatformStageNodeName) Server Files"/>
 				</Node>
 			</Do>
 
 			<!-- Package -->
 			<Node Name="$(PlatformPackageNodeName)" Requires="$(PlatformPublishStageDependencyName)">
 				<ForEach Name="PackageConfiguration" Values="$(PackageConfigurations)" Separator="+">
-					<Command Name="BuildCookRun" Arguments="$(BCRArgs) -configuration=$(PackageConfiguration) $(StageAndPackageArguments) -skipbuild -skipcook -skipstage -skippak -package $(PackageOnlyArguments) -archive -archivedirectory=&quot;$(ProjectOutputDirectory)/Packages/$(StagedPlatformFolder)/$(PackageConfiguration)&quot;" />
+					<Property Name="ArchiveDirectory" Value="$(ProjectOutputDirectory)/Packages/$(StagedPlatformFolder)/$(PackageConfiguration)" />
+					<Command Name="BuildCookRun" Arguments="$(BCRArgs) -configuration=$(PackageConfiguration) $(StageAndPackageArguments) -skipbuild -skipcook -skipstage -skippak -package $(PackageOnlyArguments) -archive -archivedirectory=&quot;$(ArchiveDirectory)&quot;" />
+				</ForEach>
+			</Node>
+			
+			<Node Name="$(PlatformPackageNodeName) Server" Requires="$(PlatformPublishStageDependencyName)">
+				<ForEach Name="PackageConfiguration" Values="$(PackageConfigurations)" Separator="+">
+					<Property Name="ServerArchiveDirectory" Value="$(ProjectOutputDirectory)/Packages/$(StagedPlatformFolder)/$(PackageConfiguration)" />
+					<Property Name="ServerArchiveDirectory" Value="$(ProjectOutputDirectory)/Packages/$(TargetPlatform)Server/$(PackageConfiguration)" If="$(ServerPackagedSeparately)" />
+					<Property Name="BCRArgsServer" Value="$(BCRArgs) -server" />	
+				<Command Name="BuildCookRun" Arguments="$(BCRArgsServer) -configuration=$(PackageConfiguration) $(StageAndPackageServerArguments) -skipbuild -skipcook -skipstage -skippak -package $(PackageOnlyArguments) -archive -archivedirectory=&quot;$(ServerArchiveDirectory)&quot;" />
 				</ForEach>
 			</Node>
 			
 			<!-- Publish (Packages) -->
 			<Node Name="$(PlatformPublishPackagedNodeName)" Requires="$(PlatformPackageNodeName)">
-				<Error Message="NetworkOutputDirectory is not set" If="'$(NetworkOutputDirectory)' == ''"/>
-				<ForEach Name="PackageConfiguration" Values="$(PackageConfigurations)" Separator="+">
-					<Command Name="BuildCookRun" Arguments="$(BCRArgs) -configuration=$(PackageConfiguration) $(StageAndPackageArguments) -skipbuild -skipcook -skipstage -skippak -skippackage -archive -archivedirectory=&quot;$(NetworkOutputDirectory)/$(StagedPlatformFolder)/Packages&quot;" />
-				</ForEach>
+				<Log Message="Network upload is disabled, skipping upload." If="!$(PublishToNetworkOutputDirectory)"/>
+				<Do If="$(PublishToNetworkOutputDirectory)">
+					<Error Message="NetworkOutputDirectory is not set" If="'$(NetworkOutputDirectory)' == ''"/>
+					<ForEach Name="PackageConfiguration" Values="$(PackageConfigurations)" Separator="+">
+						<Property Name="ArchiveDirectory" Value="$(NetworkOutputDirectory)/Packages/$(StagedPlatformFolder)"/>
+						<Command Name="BuildCookRun" Arguments="$(BCRArgs) -configuration=$(PackageConfiguration) $(StageAndPackageArguments) -skipbuild -skipcook -skipstage -skippak -skippackage -archive -archivedirectory=&quot;$(ArchiveDirectory)&quot;" />
+					</ForEach>
+				</Do>
+			</Node>
+			
+			<Node Name="$(PlatformPublishPackagedNodeName) Server" Requires="$(PlatformPackageNodeName)">
+				<Log Message="Network upload is disabled, skipping upload." If="!$(PublishToNetworkOutputDirectory)"/>
+				<Do If="$(PublishToNetworkOutputDirectory)">
+					<Error Message="NetworkOutputDirectory is not set" If="'$(NetworkOutputDirectory)' == ''"/>
+					<ForEach Name="PackageConfiguration" Values="$(PackageConfigurations)" Separator="+">
+						<Property Name="ServerArchiveDirectory" Value="$(NetworkOutputDirectory)/Packages/$(StagedPlatformFolder)"/>
+						<Property Name="ServerArchiveDirectory" Value="$(NetworkOutputDirectory)/Packages/$(TargetPlatform)Server" If="$(ServerPackagedSeparately)"/>
+						<Property Name="BCRArgsServer" Value="$(BCRArgs) -server" />	
+						<Command Name="BuildCookRun" Arguments="$(BCRArgsServer) -configuration=$(PackageConfiguration) $(StageAndPackageServerArguments) -skipbuild -skipcook -skipstage -skippak -skippackage -archive -archivedirectory=&quot;$(ServerArchiveDirectory)&quot;" />
+					</ForEach>
+				</Do>
 			</Node>
 
 			<!-- Publish (Packages) (Cloud) -->
 			<Do  If="$(PublishCloudArtifacts)">
-				<Property Name="CloudPackageSkipBCRArguments" Value="-stage -package"/>
-				<Property Name="CloudPackageSkipBCRArguments" Value="-skipstage -skippackage" If="'$(TargetPlatform)' == 'Mac'"/>
-
 				<Node Name="$(CloudArtifactPlatformPackagedNodeName)" Requires="$(PlatformPackageNodeName)">
 					<ForEach Name="PackageConfiguration" Values="$(PackageConfigurations)" Separator="+">
-						<Property Name="TargetDirectory" Value="$(ProjectOutputDirectory)/Packages/$(StagedPlatformFolder)/$(PackageConfiguration)"/>
-						<Command Name="BuildCookRun" Arguments="$(BCRArgs) -configuration=$(PackageConfiguration) $(StageAndPackageArguments) -skipbuild -skipcook -skippak $(CloudPackageSkipBCRArguments) -archive -archivedirectory=&quot;$(TargetDirectory)&quot;" />
+						<Property Name="TargetDirectory" Value="$(ProjectOutputDirectory)/Packages/$(StagedPlatformFolder)/$(PackageConfiguration)"/>						
 						<Expand Name="WriteArtifactMetadataFile" Type="packaged-build" Platform="$(StagedPlatformFolder)" Configuration="$(PackageConfiguration)" ArtifactDir="$(TargetDirectory)" />
 						<Tag Files="$(TargetDirectory)/..." With="#$(PlatformPackageNodeName) $(PackageConfiguration) Files"/>
 
-						<CreateCloudArtifact Name="$(BuildNamePath)-Packaged-$(PackageConfiguration)" HordeArtifactName="Cloud-$(ProjectName)-Packaged-$(StagedPlatformFolder)-$(PackageConfiguration)" Type="packaged-build" BaseDir="$(TargetDirectory)" Metadata="Configuration=$(PackageConfiguration);dashboard-category=Packaged Builds - Cloud" Project="$(TargetProject)" Platform="$(StagedPlatformFolder)" Files="#$(PlatformPackageNodeName) $(PackageConfiguration) Files"/>
+						<CreateCloudArtifact 
+						Name="$(ProjectName)-$(TargetPlatform)-Packaged-$(PackageConfiguration)" 
+						BuildGroup="$(BuildVersion)"
+						Type="packaged-build" 
+						BaseDir="$(TargetDirectory)" 
+						Metadata="cookPlatform=$(StagedPlatformFolder);Configuration=$(PackageConfiguration);dashboard-category=Packaged Builds - Cloud" 
+						Project="$(TargetProject)" 
+						Platform="$(StagedPlatformFolder)" 
+						Files="#$(PlatformPackageNodeName) $(PackageConfiguration) Files"/>
 						<Delete Files="$(TargetDirectory)/artifactmetadata.json"/>
 					</ForEach>
 				</Node>
@@ -827,11 +974,22 @@
 
 				<Node Name="$(HordeArtifactPlatformPackagedNodeName)" Requires="$(PlatformPackageNodeName)">
 					<ForEach Name="PackageConfiguration" Values="$(PackageConfigurations)" Separator="+">
-						<Command Name="BuildCookRun" Arguments="$(BCRArgs) -configuration=$(PackageConfiguration) $(StageAndPackageArguments) -skipbuild -skipcook -skippak $(HordePackageSkipBCRArguments) -archive -archivedirectory=&quot;$(ProjectOutputDirectory)/Packages/$(StagedPlatformFolder)/$(PackageConfiguration)&quot;" />
-						<Expand Name="WriteArtifactMetadataFile" Type="packaged-build" Platform="$(StagedPlatformFolder)" Configuration="$(PackageConfiguration)" ArtifactDir="$(ProjectOutputDirectory)/Packages/$(StagedPlatformFolder)/$(PackageConfiguration)"/>
-						<Tag Files="$(ProjectOutputDirectory)/Packages/$(StagedPlatformFolder)/$(PackageConfiguration)/..." With="#$(PlatformPackageNodeName) $(PackageConfiguration) Files"/>
-
-						<CreateArtifact Name="$(ProjectName)-Packaged-$(StagedPlatformFolder)-$(PackageConfiguration)" Type="packaged-build" BaseDir="$(ProjectOutputDirectory)/Packages/$(StagedPlatformFolder)/$(PackageConfiguration)" Keys="Project=$(ProjectName)" Metadata="Stream=$(Branch);Platform=$(StagedPlatformFolder);Configuration=$(PackageConfiguration);BuildName=$(BuildNamePath);dashboard-category=$(PackageConfiguration) Builds" Files="#$(PlatformPackageNodeName) $(PackageConfiguration) Files"/>
+						<Property Name="ArchivePath" Value="$(ProjectOutputDirectory)/Packages/$(StagedPlatformFolder)/$(PackageConfiguration)" />
+						<Command Name="BuildCookRun" Arguments="$(BCRArgs) -configuration=$(PackageConfiguration) $(StageAndPackageArguments) -skipbuild -skipcook -skippak $(HordePackageSkipBCRArguments) -archive -archivedirectory=&quot;$(ArchivePath)&quot;" />
+						<Expand Name="WriteArtifactMetadataFile" Type="packaged-build" Platform="$(StagedPlatformFolder)" Configuration="$(PackageConfiguration)" ArtifactDir="$(ArchivePath)"/>
+						<Tag Files="$(ArchivePath)/..." Except="$(TargetPlatform)Server/...;*$(TargetPlatform)Server*" With="#$(PlatformPackageNodeName) $(PackageConfiguration) Files"/>
+						<CreateArtifact Name="$(ProjectName)-Packaged-$(StagedPlatformFolder)-$(PackageConfiguration)" Type="packaged-build" BaseDir="$(ArchivePath)" Keys="Project=$(ProjectName)" Metadata="Stream=$(Branch);Platform=$(StagedPlatformFolder);Configuration=$(PackageConfiguration);BuildName=$(BuildNamePath);dashboard-category=$(PackageConfiguration) Builds" Files="#$(PlatformPackageNodeName) $(PackageConfiguration) Files"/>
+					</ForEach>
+				</Node>
+			
+				<Node Name="$(HordeArtifactPlatformPackagedNodeName) Server" Requires="$(PlatformPackageNodeName)">
+					<ForEach Name="PackageConfiguration" Values="$(PackageConfigurations)" Separator="+">
+						<Property Name="ServerArchivePath" Value="$(ProjectOutputDirectory)/Packages/$(StagedPlatformFolder)/$(PackageConfiguration)" />
+						<Property Name="ServerArchivePath" Value="$(ProjectOutputDirectory)/Packages/$(StagedPlatformFolder)Server/$(PackageConfiguration)" If="$(ServerPackagedSeparately)" />
+						<Property Name="BCRArgsServer" Value="$(BCRArgs) -server" />
+						<Command Name="BuildCookRun" Arguments="$(BCRArgsServer) -configuration=$(PackageConfiguration) $(StageAndPackageServerArguments) -skipbuild -skipcook -skippak $(HordePackageSkipBCRArguments) -archive -archivedirectory=&quot;$(ServerArchivePath)&quot;" />
+						<Tag Files="$(ServerArchivePath)/..."  Except="$(TargetPlatform)Server/..." With="#$(PlatformPackageNodeName) $(PackageConfiguration) Server Files"/>
+						<CreateArtifact Name="$(ProjectName)-Server-Packaged-$(TargetPlatform)-$(PackageConfiguration)" Type="packaged-build" BaseDir="$(ServerArchivePath)" Keys="Project=$(ProjectName)" Metadata="Stream=$(Branch);Platform=$(TargetPlatform);Configuration=$(PackageConfiguration);BuildName=$(BuildNamePath);dashboard-category=$(PackageConfiguration) Builds" Files="#$(PlatformPackageNodeName) $(PackageConfiguration) Server Files"/>
 					</ForEach>
 				</Node>
 			</Do>
@@ -914,10 +1072,20 @@
 							<Node Name="$(CloudArtifactPlatformRetrieveWithConfig)" Requires="$(TestPrerequisites)">
 								<Switch>
 									<Case If="$(UsePackaged)">
-										<RetrieveCloudArtifact Name="$(BuildNamePath)-Packaged-$(TestConfiguration)" Type="packaged-build" OutputDir="$(ProjectOutputDirectory)/Packages/$(StagedPlatformFolder)/$(TestConfiguration)" Project="$(TargetProject)" Platform="$(StagedPlatformFolder)" />
+										<RetrieveCloudArtifact 
+										Name="$(ProjectName)-$(TargetPlatform)-Packaged-$(TestConfiguration)" 
+										Type="packaged-build" 
+										OutputDir="$(ProjectOutputDirectory)/Packages/$(StagedPlatformFolder)/$(TestConfiguration)" 
+										Project="$(TargetProject)" 
+										Platform="$(StagedPlatformFolder)" />
 									</Case>
 									<Default>
-										<RetrieveCloudArtifact Name="$(BuildNamePath)-Staged" Type="staged-build" OutputDir="$(ProjectOutputDirectory)/$(StagedPlatformFolder)" Project="$(TargetProject)" Platform="$(StagedPlatformFolder)" />
+										<RetrieveCloudArtifact 
+										Name="$(ProjectName)-$(TargetPlatform)-Staged" 
+										Type="staged-build" 
+										OutputDir="$(ProjectOutputDirectory)/$(StagedPlatformFolder)" 
+										Project="$(TargetProject)" 
+										Platform="$(StagedPlatformFolder)" />
 									</Default>
 								</Switch>
 							</Node>
@@ -952,6 +1120,9 @@
 							<Property Name="GauntletTestArgs" Value="$(GauntletTestArgs) $(GauntletTestSkipInstallArgs)"/>
 						</Do>
 
+						<!-- Expand the tests here -->
+						<Expand Name="PreTargetTests"/>
+
 						<!-- Declare a boot test for the target-->
 						<Property Name="NodeAnnotations" Value=""/>
 						<Property Name="NodeAnnotations" Value="Workflow=$(AnnotationsTarget)" If="ContainsItem('$(AnnotationsPlatforms)', '$(TargetPlatform)', ';') and ContainsItem('$(AnnotationsTests)', 'BootTest', ';')"/>
@@ -965,6 +1136,7 @@
 							<!-- Run the boot test -->
 							<Command Name="RunUnreal" Arguments="-project=$(TargetProject) -test=&quot;UE.BootTest&quot; -platform=$(TargetPlatform) -configuration=$(TestConfiguration) -target=$(TargetName) $(GauntletBuildArg) $(GauntletTestArgs) $(GauntletReportArgs) $(TestConfigArgs)" />
 						</Node>
+
 						<!-- Link the boot test in to the prerequisites and generated nodes if its enabled-->
 						<Do If="$(TargetBootTest) and !ContainsItem('$(TargetPlatformsToSkipBootTests)', '$(TargetPlatform)', '+')">
 							<Property Name="TestPrerequisites" Value="$(TestPrerequisites);$(BootTestName)" />
@@ -1019,6 +1191,9 @@
 		<Label Category="Clients" Name="$(PreLabelName)$(TargetPlatform)" Requires="$(PlatformCompileNodeName);$(UploadSymbolsNodeName)" />
 		<Label Category="Clients" Name="$(PreLabelName)Content $(TargetPlatform)" Requires="$(PlatformCookNodeName);$(PlatformStageNodeName);$(PlatformPackageNodeName)" />
 		<Label Category="Clients" Name="$(PreLabelName)Publish $(TargetPlatform)" Requires="$(PlatformPublishPackagedNodeName);$(PlatformPublishPackagedNodeName);$(PlatformPublishStagedNodeName);$(PlatformHashNodeName)" />
+		<Label Category="Servers" Name="$(PreLabelName)$(TargetPlatform) Server" Requires="$(PlatformCompileNodeName) Server" />
+		<Label Category="Servers" Name="$(PreLabelName)Content $(TargetPlatform) Server" Requires="$(PlatformCookNodeName) Server;$(PlatformStageNodeName) Server;$(PlatformPackageNodeName) Server" />
+		<Label Category="Servers" Name="$(PreLabelName)Publish $(TargetPlatform) Server " Requires="$(PlatformPublishPackagedNodeName) Server;$(PlatformPublishStagedNodeName) Server" />
 		<Label Category="Tests" Name="$(PreLabelName)Install $(TargetPlatform)" Requires="$(AllPlatformInstallNodes)" />
 		<Label Category="Tests" Name="$(PreLabelName)BootTest $(TargetPlatform)" Requires="$(AllPlatformBootTestNodes)" />
 		<Label Category="Tests" Name="$(PreLabelName)Test $(TargetPlatform)" Requires="$(AllPlatformTestNodes)" />
@@ -1026,7 +1201,9 @@
 		<!-- Tie all steps into our platform tasks unless excluded -->
 		<Property Name="PlatformTasks" Value="" />
 		<Property Name="PlatformTasks" Value="$(PlatformCompileNodeName);$(UploadSymbolsNodeName)" If="!$(SkipBuild)" />
+		<Property Name="PlatformTasks" Value="$(PlatformCompileNodeName) Server" If="!$(SkipBuild) and $(DedicatedServer)" />
 		<Property Name="PlatformTasks" Value="$(PlatformTasks);$(PlatformCookNodeName)" If="!$(SkipCook) and !$(SkipPublish)" />
+		<Property Name="PlatformTasks" Value="$(PlatformTasks);$(PlatformCookNodeName) Server" If="!$(SkipCook) and !$(SkipPublish) and $(DedicatedServer)" />
 		<Property Name="PlatformTasks" Value="$(PlatformTasks);$(RequirePlatformStaged)" If="!$(SkipPublish)" />
 		<Property Name="PlatformTasks" Value="$(PlatformTasks);$(RequirePlatformPackaged)" If="!$(SkipPackage) and !$(SkipPublish)" />
 		<Property Name="PlatformTasks" Value="$(PlatformTasks);$(PlatformHashNodeName)"  If="$(PublishHashedStagingData)" />	

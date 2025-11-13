@@ -1,7 +1,7 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
- 
+// Copyright Epic Games, Inc. All Rights Reserved.
+
 #include "ChaosMover/Character/Modes/ChaosSwimmingMode.h"
- 
+
 #include "ChaosMover/ChaosMoverLog.h"
 #include "ChaosMover/ChaosMoverSimulation.h"
 #include "ChaosMover/Character/Settings/SharedChaosCharacterMovementSettings.h"
@@ -11,23 +11,22 @@
 #include "MoveLibrary/MovementUtils.h"
 #include "MoveLibrary/FloorQueryUtils.h"
 #include "MoveLibrary/WaterMovementUtils.h"
- 
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ChaosSwimmingMode)
- 
+
 UChaosSwimmingMode::UChaosSwimmingMode(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
 	bSupportsAsync = true;
 	GameplayTags.AddTag(Mover_IsSwimming);
- 
+
 	RadialForceLimit = 0.0f;
 	SwingTorqueLimit = 3000.0f;
 	TwistTorqueLimit = 0.0f;
- 
+
 	Transitions.Add(CreateDefaultSubobject<UChaosCharacterWaterCheck>(TEXT("DefaultWaterCheck")));
-	Transitions.Add(CreateDefaultSubobject<UChaosCharacterJumpCheck>(TEXT("DefaultJumpCheck")));
 }
- 
+
 void UChaosSwimmingMode::GenerateMove_Implementation(const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, FProposedMove& OutProposedMove) const
 {
 	if (!Simulation)
@@ -35,7 +34,7 @@ void UChaosSwimmingMode::GenerateMove_Implementation(const FMoverTickStartData& 
 		UE_LOG(LogChaosMover, Warning, TEXT("No Simulation set on ChaosSwimmingMode"));
 		return;
 	}
- 
+
 	const FChaosMoverSimulationDefaultInputs* DefaultSimInputs = Simulation->GetLocalSimInput().FindDataByType<FChaosMoverSimulationDefaultInputs>();
 	const FCharacterDefaultInputs* CharacterInputs = StartState.InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
 	if (!DefaultSimInputs || !CharacterInputs)
@@ -57,7 +56,7 @@ void UChaosSwimmingMode::GenerateMove_Implementation(const FMoverTickStartData& 
 	SimBlackboard->Invalidate(CommonBlackboard::LastWaterResult);
 	FFloorCheckResult FloorResult;
 	FWaterCheckResult WaterResult;
- 
+
 	const float QueryDistance = 2.0f * HalfHeight;
 	FVector DeltaPos = Velocity * DeltaSeconds;
 	UE::ChaosMover::Utils::FFloorSweepParams SweepParams{
@@ -73,9 +72,9 @@ void UChaosSwimmingMode::GenerateMove_Implementation(const FMoverTickStartData& 
 		.TargetHeight = GetTargetHeight(),
 		.CollisionChannel = DefaultSimInputs->CollisionChannel
 	};
- 
+
 	UE::ChaosMover::Utils::FloorSweep_Internal(SweepParams, FloorResult, WaterResult);
- 
+
 	if (WaterResult.IsSwimmableVolume())
 	{
 		FUpdateWaterSplineDataParams SplineParams;
@@ -85,10 +84,10 @@ void UChaosSwimmingMode::GenerateMove_Implementation(const FMoverTickStartData& 
 		SplineParams.PlayerVelocity = StartingSyncState->GetVelocity_WorldSpace();
 		SplineParams.CapsuleHalfHeight = HalfHeight;
 		SplineParams.PlayerLocation = StartingSyncState->GetLocation_WorldSpace();
- 
+
 		UWaterMovementUtils::UpdateWaterSplineData(SplineParams, WaterResult);
 	}
- 
+
 	SimBlackboard->Set(CommonBlackboard::LastFloorResult, FloorResult);
 	SimBlackboard->Set(CommonBlackboard::LastWaterResult, WaterResult);
 	
@@ -99,12 +98,12 @@ void UChaosSwimmingMode::GenerateMove_Implementation(const FMoverTickStartData& 
 		const float ReciprocalHeight = 0.5f / HalfHeight;
 		const float ReciprocalOriginalHeight = 0.5f / OriginalHalfHeight;
 		const FVector Location = StartingSyncState->GetLocation_WorldSpace();
- 
+
 		const float ImmersionDepth = WaterData.ImmersionDepth + HalfHeight;
 		const float ImmersionPercent = FMath::Clamp(ImmersionDepth * ReciprocalHeight, UE_KINDA_SMALL_NUMBER, 1.f);
 		const float IdealDepth = SwimmingIdealImmersionDepth + HalfHeight;
 		const float IdealImmersionPercent = FMath::Clamp(IdealDepth * ReciprocalOriginalHeight, UE_KINDA_SMALL_NUMBER, 1.f);
- 
+
 		const float GravityForce = DefaultSimInputs->Gravity.Z;
 		
 		// Using IdealDepth, we compute the Buoyancy such that (Buoyancy * IdealImmersionPercent) = -G force
@@ -114,9 +113,9 @@ void UChaosSwimmingMode::GenerateMove_Implementation(const FMoverTickStartData& 
 		float BobbingForce = (BuoyancyForce * ImmersionPercent) + GravityForce;
 		const float MaxForce = SurfaceSwimmingWaterControlSettings.BobbingMaxForce;
 		BobbingForce = FMath::Clamp(BobbingForce, -MaxForce, MaxForce);
- 
+
 		Velocity.Z += BobbingForce * DeltaSeconds;
- 
+
 		// Vertical fluid friction for bobbing
 		if (!FMath::IsNearlyZero(Velocity.Z, (FVector::FReal)0.1f))
 		{
@@ -146,7 +145,7 @@ void UChaosSwimmingMode::GenerateMove_Implementation(const FMoverTickStartData& 
 			}
 		}
 	}
- 
+
 	// Vertical speed limit in Water
 	{
 		const float MaxVerticalWaterSpeedUp = SurfaceSwimmingWaterControlSettings.MaxSpeedUp;
@@ -154,7 +153,7 @@ void UChaosSwimmingMode::GenerateMove_Implementation(const FMoverTickStartData& 
 	
 		Velocity.Z = FMath::Clamp(Velocity.Z, -FMath::Abs(MaxVerticalWaterSpeedDown), FMath::Abs(MaxVerticalWaterSpeedUp));
 	}
- 
+
 	// Calculate and apply the requested move here
 	{
 		// Force from Water flow's WaterVelocity 
@@ -174,7 +173,7 @@ void UChaosSwimmingMode::GenerateMove_Implementation(const FMoverTickStartData& 
 		{
 			IntendedOrientation_WorldSpace = CharacterInputs->GetOrientationIntentDir_WorldSpace().ToOrientationRotator();
 		}
- 
+
 		const FQuat WorldToGravityTransform = FQuat::FindBetweenNormals(FVector::UpVector, DefaultSimInputs->UpDir);
 		IntendedOrientation_WorldSpace = UMovementUtils::ApplyGravityToOrientationIntent(IntendedOrientation_WorldSpace, WorldToGravityTransform, bShouldCharacterRemainUpright);
 		
@@ -182,7 +181,7 @@ void UChaosSwimmingMode::GenerateMove_Implementation(const FMoverTickStartData& 
 		if (CharacterInputs)
 		{
 			Params.MoveInputType = CharacterInputs->GetMoveInputType();
- 
+
 			const bool bMaintainInputMagnitude = true;
 			Params.MoveInput = CharacterInputs->GetMoveInput_WorldSpace();
 			// Params.MoveInput = UPlanarConstraintUtils::ConstrainDirectionToPlane(MoverComp->GetPlanarConstraint(), CharacterInputs->GetMoveInput_WorldSpace(), bMaintainInputMagnitude);
@@ -198,14 +197,14 @@ void UChaosSwimmingMode::GenerateMove_Implementation(const FMoverTickStartData& 
 		Params.PriorOrientation = StartingSyncState->GetOrientation_WorldSpace();
 		Params.TurningRate = SharedSettings->TurningRate;
 		Params.TurningBoost = SharedSettings->TurningBoost;
-		Params.MaxSpeed = SharedSettings->MaxSpeed;
-		Params.Acceleration = SharedSettings->Acceleration;
+		Params.MaxSpeed = GetMaxSpeed();
+		Params.Acceleration = GetAcceleration();
 		Params.Deceleration = SharedSettings->Deceleration;
 		Params.DeltaSeconds = DeltaSeconds;
 		Params.MoveSpeed = WaterSpeed;
 		Params.MoveAcceleration = WaterAcceleration;
 		Params.WorldToGravityQuat = WorldToGravityTransform;
- 
+
 		// Calculate the move
 		OutProposedMove = UWaterMovementUtils::ComputeControlledWaterMove(Params);
 		
@@ -213,7 +212,7 @@ void UChaosSwimmingMode::GenerateMove_Implementation(const FMoverTickStartData& 
 		OutProposedMove.LinearVelocity.Z = Velocity.Z;
 	}
 }
- 
+
 void UChaosSwimmingMode::SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
 {
 	if (!Simulation)
@@ -227,33 +226,32 @@ void UChaosSwimmingMode::SimulationTick_Implementation(const FSimulationTickPara
 	const FCharacterDefaultInputs* CharacterInputs = StartState.InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
 	FProposedMove ProposedMove = Params.ProposedMove;
 	const FVector UpDir = DefaultSimInputs->UpDir;
- 
+
 	const FMoverDefaultSyncState* StartingSyncState = StartState.SyncState.SyncStateCollection.FindDataByType<FMoverDefaultSyncState>();
 	check(StartingSyncState);
- 
+
 	FMoverDefaultSyncState& OutputSyncState = OutputState.SyncState.SyncStateCollection.FindOrAddMutableDataByType<FMoverDefaultSyncState>();
 	OutputSyncState = *StartingSyncState;
- 
+
 	OutputSyncState.MoveDirectionIntent = ProposedMove.bHasDirIntent ? ProposedMove.DirectionIntent : FVector::ZeroVector;
- 
+
 	const float DeltaSeconds = Params.TimeStep.StepMs * 0.001f;
- 
+
 	FRotator TargetOrient = StartingSyncState->GetOrientation_WorldSpace();
-	if (!UMovementUtils::IsAngularVelocityZero(ProposedMove.AngularVelocity))
-	{
-		TargetOrient += (ProposedMove.AngularVelocity * DeltaSeconds);
-	}
- 
+	TargetOrient = UMovementUtils::ApplyAngularVelocityToRotator(TargetOrient, ProposedMove.AngularVelocityDegrees, DeltaSeconds);
+
 	FVector TargetVel = ProposedMove.LinearVelocity;
 	TargetVel -= DefaultSimInputs->PhysicsObjectGravity * DefaultSimInputs->UpDir * DeltaSeconds;;
- 
+
 	FVector TargetPos = StartingSyncState->GetLocation_WorldSpace();
 	TargetPos += TargetVel * DeltaSeconds;
- 
+
 	OutputSyncState.SetTransforms_WorldSpace(
 		TargetPos,
 		TargetOrient,
-		TargetVel);
- 
+		TargetVel,
+		ProposedMove.AngularVelocityDegrees);
+
 	OutputState.MovementEndState.RemainingMs = 0.0f;
+	OutputState.MovementEndState.NextModeName = Params.StartState.SyncState.MovementMode;
 }

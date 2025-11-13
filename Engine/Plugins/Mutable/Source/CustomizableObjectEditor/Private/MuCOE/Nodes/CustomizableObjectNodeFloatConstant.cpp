@@ -10,6 +10,8 @@
 #include "Widgets/Input/SSpinBox.h"
 #include "Widgets/SOverlay.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeFloatConstant)
+
 class UCustomizableObjectNodeRemapPins;
 struct FPropertyChangedEvent;
 struct FSlateBrush;
@@ -45,8 +47,7 @@ FText UCustomizableObjectNodeFloatConstant::GetNodeTitle(ENodeTitleType::Type Ti
 
 FLinearColor UCustomizableObjectNodeFloatConstant::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Float);
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(UEdGraphSchema_CustomizableObject::PC_Float);
 }
 
 

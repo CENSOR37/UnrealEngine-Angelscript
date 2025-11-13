@@ -10,6 +10,8 @@
 #include "HAL/PlatformMisc.h"
 #include "Misc/EnumClassFlags.h"
 #include "Templates/Function.h"
+#include "Templates/Tuple.h"
+#include "Templates/SharedPointer.h"
 
 class FEvent;
 
@@ -28,7 +30,7 @@ class FEvent;
 #	include <intrin.h>
 #	if defined(_M_ARM)
 #		include <armintr.h>
-#	elif defined(_M_ARM64) || defined(_M_ARM64EC)
+#	elif PLATFORM_WINDOWS && PLATFORM_CPU_ARM_FAMILY
 #		include <arm64intr.h>
 #	endif
 #endif
@@ -90,27 +92,27 @@ struct TProcHandle
 public:
 
 	/** Default constructor. */
-	FORCEINLINE TProcHandle()
+	UE_FORCEINLINE_HINT constexpr TProcHandle()
 		: Handle( InvalidHandleValue )
 	{ }
 
 	/** Initialization constructor. */
-	FORCEINLINE explicit TProcHandle( T Other )
+	UE_FORCEINLINE_HINT explicit TProcHandle( T Other )
 		: Handle( Other )
 	{ }
 
 	/** Accessors. */
-	FORCEINLINE T Get() const
+	UE_FORCEINLINE_HINT T Get() const
 	{
 		return Handle;
 	}
 
-	FORCEINLINE void Reset()
+	UE_FORCEINLINE_HINT void Reset()
 	{
 		Handle = InvalidHandleValue;
 	}
 
-	FORCEINLINE bool IsValid() const
+	UE_FORCEINLINE_HINT bool IsValid() const
 	{
 		return Handle != InvalidHandleValue;
 	}
@@ -168,6 +170,77 @@ namespace UE::Profiling
 		double						AverageIdleTime;
 	};
 }
+
+namespace UE::HAL
+{
+	struct FReadHandle
+	{
+		void* Value = nullptr;
+		
+		operator void*() const
+		{
+			return Value;
+		}
+	};
+	
+	struct FWriteHandle
+	{
+		void* Value = nullptr;
+		
+		operator void*() const
+		{
+			return Value;
+		}
+	};
+	
+	struct FProcessStartInfo
+	{
+		const TCHAR* Uri;
+		const TCHAR* Arguments = TEXT("");
+		const TCHAR* WorkingDirectory = nullptr;
+		int32 PriorityModifier = 0;
+		bool bDetached = false;
+		bool bHidden = false;
+		bool bInheritHandles = false;
+		FReadHandle StdIn;
+		FWriteHandle StdOut;
+		FWriteHandle StdErr = StdOut;
+	};
+	
+	enum struct EProcessId: uint32 {};
+}
+
+
+/**
+  * A helper class that creates and checks for existence of a sentinel file that can be tied to process lifetime. 
+  * NOTE: The generic version will not handle the case where a process just dies without crashing - the file
+  * will not be deleted. The three desktop platforms have subclasses that will make sure that 
+  * DoesSentinelFileExist will return false if the process that created it is not running. DO NOT assume 
+  * FileExists() type calls would be accurate (and also there's not a public method to retrieve the path to 
+  * discourage such a check anyway).
+ */
+class IProcessSentinel
+{
+public:
+	/** Query for existence of a sentinel file (usually from another process than created it) */	
+	static bool CORE_API DoesSentinelFileExist(const TCHAR* Name, FString* OptionalOutContents=nullptr);
+	
+	/**
+	 * Create the sentinel file, if possible 
+	 * @return false if the file could not be created (because another process has it locked)
+	 */
+	virtual bool CreateSentinelFile(const TCHAR* Name, const FString& Contents) = 0;
+
+protected:	
+	/** Helper to create the path for the sentinel file. Defaults to ProcessIntermediate() dir */
+	virtual FString CORE_API MakeFilename(const TCHAR* Name);
+	
+	/** 
+	 * The actual implementation to determine if the sentinel file is exists and is valid (due to a process dying,
+	 * the file may actually exist on disk, but isn't a valid file anymore, so a simple FileExists may not be good enough
+	 */
+	virtual bool DoesSentinelFileExistImpl(const TCHAR* Name, FString* OptionalOutContents=nullptr) = 0;
+};
 
 /**
 * Generic implementation for most platforms, these tend to be unused and unimplemented
@@ -237,25 +310,25 @@ struct FGenericPlatformProcess
 	static CORE_API void* GetDllExport( void* DllHandle, const TCHAR* ProcName );
 
 	/** Adds a directory to search in when resolving implicitly loaded or filename-only DLLs. **/
-	FORCEINLINE static void AddDllDirectory(const TCHAR* Directory)
+	UE_FORCEINLINE_HINT static void AddDllDirectory(const TCHAR* Directory)
 	{
 
 	}
 
 	/** Set a directory to look for DLL files. NEEDS to have a Pop call when complete */
-	FORCEINLINE static void PushDllDirectory(const TCHAR* Directory)
+	UE_FORCEINLINE_HINT static void PushDllDirectory(const TCHAR* Directory)
 	{
 	
 	}
 
 	/** Unsets a directory to look for DLL files. The same directory must be passed in as the Push call to validate */
-	FORCEINLINE static void PopDllDirectory(const TCHAR* Directory)
+	UE_FORCEINLINE_HINT static void PopDllDirectory(const TCHAR* Directory)
 	{
 
 	}
 
 	/** Get the list of registered directories to search in when resolving implicitly loaded or filename-only DLLs. **/
-	FORCEINLINE static void GetDllDirectories(TArray<FString>& OutDllDirectories)
+	UE_FORCEINLINE_HINT static void GetDllDirectories(TArray<FString>& OutDllDirectories)
 	{
 
 	}
@@ -535,6 +608,13 @@ struct FGenericPlatformProcess
 	 */
 	static CORE_API FProcHandle CreateProc( const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild, void* PipeStdErrChild);
 
+	/**
+	 * Creates a new process using StartInfo. The new process runs the specified executable file in the security context of the calling process.
+	 * @param StartInfo				The starting parameters 
+	 * @return	The process Handle and Id for use in other process functions
+	 */
+	static CORE_API TTuple<FProcHandle, UE::HAL::EProcessId> CreateProc(const UE::HAL::FProcessStartInfo& StartInfo);
+	
 	/**
 	 * Opens an existing process. 
 	 *
@@ -824,6 +904,11 @@ struct FGenericPlatformProcess
 	static CORE_API bool IsFirstInstance();
 
 	/**
+	 * Stop reporting that we are the first instance
+	 */
+	static CORE_API void CeaseBeingFirstInstance();
+
+	/**
 	 * Tears down allocated process resources.
 	 */
 	static CORE_API void TearDown();
@@ -848,23 +933,33 @@ struct FGenericPlatformProcess
 	 */
 	static CORE_API void ModifyThreadAssignmentForUObjectReferenceCollector( int32& NumThreads, int32& NumBackgroundThreads, ENamedThreads::Type& NormalThreadName, ENamedThreads::Type& BackgroundThreadName );
 
+	/** 
+	 * Create a GenericProcessSentinel, or a subclass, object
+	 */
+	static CORE_API TSharedPtr<IProcessSentinel> CreateProcessSentinelObject();
+
+	/** 
+	 * Create a GenericProcessSentinel, or a subclass, object, and then uses it to create the actual sentinel file on disk
+	 */
+	static CORE_API TSharedPtr<IProcessSentinel> CreateProcessSentinel(const TCHAR* Name, const FString& Contents);	
+
 	/**
 	 * Tells the processor to pause for implementation-specific amount of time. Is used for spin-loops to improve the speed at 
 	 * which the code detects the release of the lock and power-consumption.
 	 */
-	static FORCEINLINE void Yield()
+	static inline void Yield()
 	{
 #if PLATFORM_USE_SSE2_FOR_THREAD_YIELD
 		_mm_pause();
 #elif PLATFORM_CPU_ARM_FAMILY
-#	if !defined(__clang__)
-		__yield(); // MSVC
+#	if defined(_MSC_VER)
+		__isb(0);
 #	else
-		__builtin_arm_yield();
+		__asm__ __volatile__("isb");
 #	endif
 #else
-	// the platform with other architectures must override this to not have this function be called
-	unimplemented();
+		// the platform with other architectures must override this to not have this function be called
+		unimplemented();
 #endif
 	}
 
@@ -872,7 +967,7 @@ struct FGenericPlatformProcess
 	* Tells the processor to pause for at least the amount of cycles given. Is used for spin-loops to improve the speed at 
 	* which the code detects the release of the lock and power-consumption.
 	*/
-	static FORCEINLINE void YieldCycles(uint64 Cycles)
+	static inline void YieldCycles(uint64 Cycles)
 	{
 #if PLATFORM_CPU_X86_FAMILY
 		auto ReadCycleCounter = []()
@@ -884,8 +979,8 @@ struct FGenericPlatformProcess
 #elif __has_builtin(__builtin_readcyclecounter)
 			return __builtin_readcyclecounter();
 #else
-	// the platform with other architectures must override this to not have this function be called
-	unimplemented();
+			// the platform with other architectures must override this to not have this function be called
+			unimplemented();
 #endif
 		};
 
@@ -902,7 +997,7 @@ struct FGenericPlatformProcess
 #elif __has_builtin(__builtin_ia32_tpause)
 			__builtin_ia32_tpause(0, (uint32)(PauseCycles >> 32), (uint32)PauseCycles);
 #else
-#	error Unsupported architecture!
+#			error Unsupported architecture!
 #endif
 		}
 		else
@@ -918,7 +1013,15 @@ struct FGenericPlatformProcess
 		// We can't read cycle counter from user mode on these platform
 		for (uint64 i = 0; i < Cycles; i++)
 		{
-			Yield();
+#if PLATFORM_CPU_ARM_FAMILY
+#	if defined(_MSC_VER)
+			__yield();
+#	else
+			__builtin_arm_yield();
+#	endif
+#else
+#			error "Not implemented on this platform"
+#endif
 		}
 #endif
 	}

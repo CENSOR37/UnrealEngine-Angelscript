@@ -27,6 +27,7 @@ struct FFrontLayerTranslucencyData;
 class FSceneInstanceCullingQuery;
 class FInstanceCullingManager;
 struct FPersistentViewId;
+class FVirtualShadowMapSetupContext;
 
 namespace Froxel
 {
@@ -38,6 +39,7 @@ namespace Nanite
 	struct FPackedView;
 	class  FPackedViewArray;
 	struct FRasterResults;
+	struct FExplicitChunkDrawInfo;
 }
 
 
@@ -49,6 +51,7 @@ struct FNaniteVirtualShadowMapRenderPass
 	uint32 TotalPrimaryViews = 0u;
 	uint32 MaxCullingViews = 0u;
 	Nanite::FPackedViewArray* VirtualShadowMapViews = nullptr;
+	Nanite::FExplicitChunkDrawInfo* ExplicitChunkDrawInfo = nullptr;
 };
 
 inline bool IsSinglePageVirtualShadowMap(int32 VirtualShadowMapId)
@@ -83,6 +86,8 @@ public:
 
 	
 	static_assert(MaxMipLevels <= 8, ">8 mips requires more PageFlags bits. See VSM_PAGE_FLAGS_BITS_PER_HMIP in PageAccessCommon.ush");
+
+	static EVSMStatSection::Type GetEnabledStatSections();
 
 	// TODO: Currently only used for these constants... probably rename the cache structure to virtual shadow map now instead
 private:
@@ -128,18 +133,25 @@ struct FVirtualShadowMapProjectionShaderData
 	float TexelDitherScale;
 	
 	uint32 MinMipLevel = 0u;
+
+	int32 LightId = -1;
+
 	// Note: Seems the FMatrix forces 16-byte alignment so pad as needed.
+	uint32 Padding[3];
 
 	static uint32 PackCullingViewId(int32 SceneRendererPrimaryViewId, const FPersistentViewId& PersistentViewId);
 };
-static_assert(sizeof(FVirtualShadowMapProjectionShaderData) == (16*18), "FVirtualShadowMapProjectionShaderData does not match size in shader. See VirtualShadowMapProjectionStructs.ush.");
+static_assert(sizeof(FVirtualShadowMapProjectionShaderData) == VSM_PSD_STRIDE, "FVirtualShadowMapProjectionShaderData does not match size in shader. See VirtualShadowMapProjectionStructs.ush.");
 
 BEGIN_SHADER_PARAMETER_STRUCT(FVirtualShadowMapPerViewParameters, )
-	// Light grid with only the lights that have VSMs present
+	// Pruned light grid with only the lights that have VSMs present
 	// Still references the original indices from the global light grid
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, LightGridData)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, NumCulledLightsGrid)
-	SHADER_PARAMETER(uint32, MaxLightGridEntryIndex)	
+	SHADER_PARAMETER(uint32, MaxLightGridEntryIndex)
+	// Directional lights associated with this view
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<int>, DirectionalLightIds)
+	SHADER_PARAMETER(uint32, DirectionalLightIdCount)
 END_SHADER_PARAMETER_STRUCT()
 
 BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FVirtualShadowMapUniformParameters, )
@@ -164,6 +176,7 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FVirtualShadowMapUniformParameters, )
 	SHADER_PARAMETER(uint32, PageTableRowMask)
 	// xy == PageTableTextureSize, zw == 1.0f/PageTableTextureSize
 	SHADER_PARAMETER(FVector4f, PageTableTextureSizeInvSize) 
+	SHADER_PARAMETER(FVector4f, PageReceiverMaskTextureSizeInvSize)
 
 	// Set to 1 if r.Shadow.Virtual.NonNanite.IncludeInCoarsePages is set to 0 in order to signal that we want to use the legacy path for just excluding non-nanite
 	SHADER_PARAMETER(uint32, bExcludeNonNaniteFromCoarsePages)
@@ -175,7 +188,6 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FVirtualShadowMapUniformParameters, )
 	SHADER_PARAMETER(uint32, SceneFrameNumber)
 
 	SHADER_PARAMETER(float, GlobalResolutionLodBias)
-	SHADER_PARAMETER(int32, bEnableReceiverMasks)
 	SHADER_PARAMETER(int32, MipModeLocal)
 
 	// SMRT parameters that are sometimes used globally
@@ -216,6 +228,12 @@ BEGIN_SHADER_PARAMETER_STRUCT(FVirtualShadowMapSamplingParameters, )
 	// NOTE: These parameters must only be uniform buffers/references! Loose parameters do not get bound
 	// in some of the forward passes that use this structure.
 	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FVirtualShadowMapUniformParameters, VirtualShadowMap)
+END_SHADER_PARAMETER_STRUCT()
+
+BEGIN_SHADER_PARAMETER_STRUCT(FVirtualShadowMapMarkingParameters, )
+	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FVirtualShadowMapUniformParameters, VirtualShadowMap)
+	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<uint>, OutPageRequestFlags)
+	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<uint>, OutPageReceiverMasks)
 END_SHADER_PARAMETER_STRUCT()
 
 FMatrix CalcTranslatedWorldToShadowUVMatrix(const FMatrix& TranslatedWorldToShadowView, const FMatrix& ViewToClip);
@@ -287,15 +305,23 @@ public:
 		return bEnabled;
 	}
 
-	// Returns the first in a continuously allocated range of new VirtualShadowMapIds
-	int32 Allocate(bool bSinglePageShadowMap, int32 Count);
-
-	// TODO: Can probably make this 1:1 with allocate directly
-	void UpdateNextData(int32 PrevVirtualShadowMapId, int32 CurrentVirtualShadowMapId, FInt32Point PageOffset = FInt32Point(0, 0));
-
-	static bool IsSinglePage(int VirtualShadowMapId)
+	// NOTE: All directional lights must be allocated before all local lights
+	// due to receiver mask allocation logic. Unreferenced lights must be allocated last.
+	int32 AllocateDirectional(int32 Count);
+	int32 AllocateLocal(bool bSinglePageShadowMap, int32 Count);
+	int32 AllocateUnreferenced(bool bSinglePageShadowMap, int32 Count);
+	
+	void UpdateNextData(int32 PrevVirtualShadowMapId, const FNextVirtualShadowMapData& Data);
+	
+	static bool IsSinglePage(int32 VirtualShadowMapId)
 	{
 		return (VirtualShadowMapId < VSM_MAX_SINGLE_PAGE_SHADOW_MAPS);
+	}
+
+	bool IsDirectional(int32 VirtualShadowMapId)
+	{
+		int32 FullId = VirtualShadowMapId - int32(VSM_MAX_SINGLE_PAGE_SHADOW_MAPS);
+		return FullId >= 0 && FullId < NumDirectionalShadowMaps;
 	}
 
 	int32 GetNumShadowMapSlots() const
@@ -339,16 +365,18 @@ public:
 
 	void UpdatePhysicalPageAddresses(FRDGBuilder& GraphBuilder);
 
-	void BuildPageAllocations(
+	void BeginMarkPages(
 		FRDGBuilder& GraphBuilder,
-		const FMinimalSceneTextures& SceneTextures,
-		const TConstArrayView<FViewInfo> &Views,
 		const FSceneRenderer& SceneRenderer,
-		const TConstArrayView<FVisibleLightInfo>& VisibleLightInfos,
 		const FSingleLayerWaterPrePassResult* SingleLayerWaterPrePassResult,
 		const FFrontLayerTranslucencyData& FrontLayerTranslucencyData,
 		const Froxel::FRenderer& FroxelRenderer,
 		bool bAnyLocalLightsWithVSMs);
+
+	void BuildPageAllocations(
+		FRDGBuilder& GraphBuilder,
+		const FMinimalSceneTextures& SceneTextures,
+		const TConstArrayView<FViewInfo> &Views);
 
 	bool IsAllocated() const
 	{
@@ -395,6 +423,9 @@ public:
 	// It is safe to bind this buffer even if VSMs are disabled, but the sampling should be branched around in the shader.
 	// This data becomes valid after the shadow depths pass if VSMs are enabled
 	FVirtualShadowMapSamplingParameters GetSamplingParameters(FRDGBuilder& GraphBuilder, int32 ViewIndex) const;
+
+	FVirtualShadowMapMarkingParameters GetMarkingParameters(FRDGBuilder& GraphBuilder, int32 ViewIndex) const;
+
 	TRDGUniformBufferRef<FVirtualShadowMapUniformParameters> GetUniformBuffer(int32 ViewIndex) const
 	{
 		if (CachedUniformBuffers.IsEmpty())
@@ -422,7 +453,18 @@ public:
 		TArray<Nanite::FPackedView,	SceneRenderingAllocator>& OutVirtualShadowViews) const;
 
 	// Add visualization composite pass, if enabled
-	FScreenPassTexture AddVisualizePass(FRDGBuilder& GraphBuilder, const FViewInfo& View, int32 ViewIndex, EVSMVisualizationPostPass Pass, FScreenPassTexture& SceneColor, FScreenPassRenderTarget& Output);
+	bool IsVisualizePassEnabled(const FViewInfo& View, int32 ViewIndex, EVSMVisualizationPostPass Pass) const;
+	FScreenPassTexture AddVisualizePass(
+		FRDGBuilder& GraphBuilder, 
+		const FViewInfo& View, 
+		int32 ViewIndex, 
+		EVSMVisualizationPostPass Pass, 
+		FSceneUniformBuffer& SceneUniformBuffer, 
+		FScreenPassTexture& SceneColor, 
+		const FScreenPassTexture& SceneDepth, 
+		FScreenPassRenderTarget& Output);
+
+	void RenderShadowCasterBounds(FRDGBuilder& GraphBuilder, const FViewInfo& View, int32 ViewIndex, FSceneUniformBuffer& SceneUniformBuffer, const FIntRect& ViewRect, FRDGTextureRef OutputColor, FRDGTextureRef OutputDepth, FRDGTextureRef SceneDepth);
 
 	//
 	bool UseHzbOcclusion() const { return bUseHzbOcclusion; }
@@ -432,6 +474,11 @@ public:
 	 * This could occur fairly easily since it is possible to both set the values through console as well as scalability.
 	 */
 	static float InterpolateResolutionBias(float BiasNonMoving, float BiasMoving, float LightMobilityFactor);
+
+	/**
+	 * Creates an uniform buffer filled with dummy values that can be used in scenarios where a shader is used that pulls in the VSM sampling UB but is not actually expected to do anything useful. 
+	 */
+	static FVirtualShadowMapSamplingParameters CreateDummySamplingParameters(FRDGBuilder& GraphBuilder);
 
 	// We keep a reference to the cache manager that was used to initialize this frame as it owns some of the buffers
 	FVirtualShadowMapArrayCacheManager* CacheManager = nullptr;
@@ -462,6 +509,10 @@ public:
 	// Buffer that receives stats from Nanite about the geometry that was rendered into each VSM
 	FRDGBufferRef NanitePerformanceFeedbackRDG = nullptr;
 
+	// Buffer that stores data related to past and current VSM load and performance
+	FRDGBufferRef ThrottleBufferRDG = nullptr;
+	bool bThrottlingEnabled = false;
+
 	// List(s) of physical pages used during allocation/updates
 	// These can be saved frame to frame to allow keeping an LRU-sorted order for cached pages
 	FRDGBufferRef PhysicalPageListsRDG = nullptr;
@@ -479,6 +530,8 @@ public:
 	bool bHZBBuiltThisFrame = false;
 
 	static constexpr uint32 MaxPageAreaDiagnosticSlots = 32;
+	static constexpr uint32 MaxNPFDiagnosticSlotsSinglePage = 32;
+	static constexpr uint32 MaxNPFDiagnosticSlotsMultiPage = 96;
 
 	FRDGBufferRef StatsBufferRDG = nullptr;
 	FRDGBufferUAVRef StatsBufferUAV = nullptr;
@@ -491,6 +544,8 @@ public:
 	bool bEnableNaniteVisualization = false;
 
 private:
+	int32 AllocateShadowMapSlots(bool bSinglePageShadowMap, int32 Count);
+
 	void UpdateVisualizeLight(
 		const TConstArrayView<FViewInfo> &Views,
 		const TConstArrayView<FVisibleLightInfo>& VisibleLightInfos);
@@ -516,13 +571,25 @@ private:
 
 	TRDGUniformBufferRef<FVirtualShadowMapUniformParameters> GetUncachedUniformBuffer(FRDGBuilder& GraphBuilder) const;
 	void UpdateCachedUniformBuffers(FRDGBuilder& GraphBuilder);
-			
+	
 	// Track mapping of previous VSM data -> current frame VSM data
 	// This is primarily an indirection that allows us to reallocate/repack VirtualShadowMapIds each frame
 	TArray<FNextVirtualShadowMapData, SceneRenderingAllocator> NextData;
 
-	int32 NumShadowMapSlots = 0;
-	int32 NumSinglePageShadowMaps = 0;
+	FVirtualShadowMapSetupContext* VirtualShadowMapSetupContext = nullptr;
+
+	// Allocation/page table order is:
+	// - Single page local light shadow maps (fixed number of slots)
+	// - Directional light shadow maps (always full)
+	// - Full local light shadow maps
+	// - Any unreferenced lights of any type (see FVirtualShadowMapCacheManager::UpdateUnreferencedCacheEntries)
+
+	int32 NumDirectionalShadowMaps = 0;
+	int32 NumLocalShadowMaps = 0;			// Includes both single page and full
+	int32 NumUnreferencedShadowMaps = 0;	// Includes both single page and full
+
+	int32 NumSinglePageShadowMaps = 0;	// Single page slot allocation counter
+	int32 NumShadowMapSlots = 0;		// Total/full allocation counter
 
 	// Gets created in dummy form at initialization time, then updated after VSM data is computed
 	TArray<TRDGUniformBufferRef<FVirtualShadowMapUniformParameters>> CachedUniformBuffers;
@@ -540,4 +607,6 @@ private:
 	bool bCullBackfacingPixels = false;
 
 	FRDGTextureRef PageTableDummyRDG = nullptr;
+
+	FRDGBufferRef PrevProjectionData = nullptr;
 };

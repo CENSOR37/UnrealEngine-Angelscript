@@ -315,10 +315,7 @@ void UAnimationAsset::PostLoad()
 	// skeleton is ready
 	if (Skeleton)
 	{
-		if (FLinkerLoad* SkeletonLinker = Skeleton->GetLinker())
-		{
-			SkeletonLinker->Preload(Skeleton);
-		}
+		Skeleton->ConditionalPreload();
 		Skeleton->ConditionalPostLoad();
 	}
 
@@ -326,10 +323,7 @@ void UAnimationAsset::PostLoad()
 	// Load Parent Asset, to make sure anything accessing from PostLoad has valid data to access
 	if (ParentAsset)
 	{
-		if (FLinkerLoad* ParentAssetLinker = ParentAsset->GetLinker())
-		{
-			ParentAssetLinker->Preload(ParentAsset);
-		}
+		ParentAsset->ConditionalPreload();
 		ParentAsset->ConditionalPostLoad();
 	}
 #endif
@@ -485,21 +479,18 @@ bool UAnimationAsset::ReplaceSkeleton(USkeleton* NewSkeleton, bool bConvertSpace
 		for (UAnimationAsset* AnimAsset : AnimAssetsToReplace)
 		{
 			//Make sure animation has finished loading before we start messing with it
-			if (FLinkerLoad* AnimLinker = AnimAsset->GetLinker())
-			{
-				AnimLinker->Preload(AnimAsset);
-			}
+			AnimAsset->ConditionalPreload();
 			AnimAsset->ConditionalPostLoad();
 
 			if (AnimAsset->GetSkeleton() != GetSkeleton())
 			{
 				UE_LOG(LogAnimation, Warning, TEXT("AnimationAsset referencing asset using different skeleton. This will generate undeterministic builds and may cause additional warnings from undeterministic ordering of skeleton conforming. Please Fix the Asset : AnimationAsset: [%s] (Skeleton: [%s]) - ReferencedAsset : [%s] (Skeleton: [%s]) (Conforming Skeleton from [%s] to [%s]"),
-					*GetName(),
-					*GetSkeleton()->GetName(),
-					*AnimAsset->GetName(),
-					*AnimAsset->GetSkeleton()->GetName(),
-					*AnimAsset->GetSkeleton()->GetName(),
-					*NewSkeleton->GetName());
+					*GetPathName(),
+					*GetSkeleton()->GetPathName(),
+					*AnimAsset->GetPathName(),
+					*AnimAsset->GetSkeleton()->GetPathName(),
+					*AnimAsset->GetSkeleton()->GetPathName(),
+					*NewSkeleton->GetPathName());
 			}
 
 			// This ensure that in subsequent behaviour the RawData GUID is never 'new-ed' but always calculated from the 
@@ -809,7 +800,8 @@ void FBlendSampleData::NormalizeDataWeight(TArray<FBlendSampleData>& SampleDataL
 	check(SampleDataList.Num() > 0);
 	const int32 NumBones = SampleDataList[0].PerBoneBlendData.Num();
 
-	TArray<float> PerBoneTotalSums;
+	FMemMark Mark(FMemStack::Get());
+	TArray<float, TMemStackAllocator<>> PerBoneTotalSums;
 	PerBoneTotalSums.AddZeroed(NumBones);
 
 	for (int32 PoseIndex = 0; PoseIndex < SampleDataList.Num(); PoseIndex++)

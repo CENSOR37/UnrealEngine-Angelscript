@@ -5,7 +5,7 @@
 #include "Containers/Set.h"
 #include "Containers/StringConv.h"
 #include "Containers/UnrealString.h"
-#include "Async/Fundamental/Scheduler.h"
+#include "Async/Fundamental/Oversubscription.h"
 #include "CoreGlobals.h"
 #include "GenericPlatform/GenericPlatformFile.h"
 #include "HAL/PlatformAffinity.h"
@@ -205,9 +205,11 @@ void* FWindowsPlatformProcess::GetDllHandle( const TCHAR* FileName )
 {
 	check(FileName);
 
-	// Combine the explicit DLL search directories with the contents of the directory stack 
+	// Combine the explicit DLL search directories with the contents of the directory stack
 	// Note that the search path logic here needs to match the logic found in ResolveImport
-	TArray<FString> SearchPaths;
+	// Use an inline allocator because this can be called from assertions within the
+	// allocator and the array allocations may fail in that situation.
+	TArray<FString, TInlineAllocator<16>> SearchPaths;
 	SearchPaths.Reserve(1 + ((DllDirectoryStack.Num() > 0) ? 1 : 0) + DllDirectories.Num());
 	SearchPaths.Add(FPlatformProcess::GetModulesDirectory());
 	if(DllDirectoryStack.Num() > 0)
@@ -271,9 +273,9 @@ FString FWindowsPlatformProcess::GenerateApplicationPath( const FString& AppName
 
 const TCHAR* FWindowsPlatformProcess::GetArchitectureSuffix()
 {
-#if defined(_M_ARM64EC)
+#if PLATFORM_WINDOWS_ARM64EC
 	return TEXT("arm64ec");
-#elif defined(_M_ARM64)
+#elif PLATFORM_CPU_ARM_FAMILY
 	return TEXT("arm64");
 #else
 	return nullptr;
@@ -462,104 +464,231 @@ void FWindowsPlatformProcess::LaunchURLInternal(const TCHAR* URL, const TCHAR* P
 
 FProcHandle FWindowsPlatformProcess::CreateProc(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild)
 {
+	if (PipeWriteChild)
+	{
+		DWORD Flags;
+		ensure(GetHandleInformation(HANDLE(PipeWriteChild), &Flags));
+		if (!(Flags & HANDLE_FLAG_INHERIT))
+		{
+			UE_LOG(LogWindows, Error, TEXT("PipeWriteChild passed to CreateProc is not inheritable."));
+			PipeWriteChild = nullptr;
+		}
+	}
+	if (PipeReadChild)
+	{
+		DWORD Flags;
+		ensure(GetHandleInformation(HANDLE(PipeReadChild), &Flags));
+		if (!(Flags & HANDLE_FLAG_INHERIT))
+		{
+			UE_LOG(LogWindows, Error, TEXT("PipeReadChild passed to CreateProc is not inheritable."));
+			PipeReadChild = nullptr;
+		}
+	}
 	// CreateProc used to only have a single "write" pipe argument that both stdout and stderr would be piped into on Windows,
 	// so for this overload we'll preserve that behaviour for compatibility with existing code
-	return CreateProc(URL, Parms, bLaunchDetached, bLaunchHidden, bLaunchReallyHidden, OutProcessID, PriorityModifier, OptionalWorkingDirectory, PipeWriteChild, PipeReadChild, PipeWriteChild);
+	return CreateProcInternal(URL, Parms, bLaunchDetached, bLaunchHidden, bLaunchReallyHidden, OutProcessID, PriorityModifier, OptionalWorkingDirectory, PipeWriteChild, PipeReadChild, PipeWriteChild, false);
 }
 
 FProcHandle FWindowsPlatformProcess::CreateProc(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild, void* PipeStdErrChild)
 {
-	//UE_LOG(LogWindows, Log,  TEXT("CreateProc %s %s"), URL, Parms );
-
-	// initialize process creation flags
-	uint32 CreateFlags = NORMAL_PRIORITY_CLASS;
-	if (PriorityModifier < 0)
+	if (PipeWriteChild)
 	{
-		CreateFlags = (PriorityModifier == -1) ? BELOW_NORMAL_PRIORITY_CLASS : IDLE_PRIORITY_CLASS;
+		DWORD Flags;
+		ensure(GetHandleInformation(HANDLE(PipeWriteChild), &Flags));
+		if (!(Flags & HANDLE_FLAG_INHERIT))
+		{
+			UE_LOG(LogWindows, Error, TEXT("PipeWriteChild passed to CreateProc is not inheritable."));
+			PipeWriteChild = nullptr;
+		}
 	}
-	else if (PriorityModifier > 0)
+	if (PipeReadChild)
 	{
-		CreateFlags = (PriorityModifier == 1) ? ABOVE_NORMAL_PRIORITY_CLASS : HIGH_PRIORITY_CLASS;
+		DWORD Flags;
+		ensure(GetHandleInformation(HANDLE(PipeReadChild), &Flags));
+		if (!(Flags & HANDLE_FLAG_INHERIT))
+		{
+			UE_LOG(LogWindows, Error, TEXT("PipeReadChild passed to CreateProc is not inheritable."));
+			PipeReadChild = nullptr;
+		}
 	}
-
-	if (bLaunchDetached)
+	if (PipeStdErrChild)
 	{
-		CreateFlags |= DETACHED_PROCESS;
+		DWORD Flags;
+		ensure(GetHandleInformation(HANDLE(PipeStdErrChild), &Flags));
+		if (!(Flags & HANDLE_FLAG_INHERIT))
+		{
+			UE_LOG(LogWindows, Error, TEXT("PipeStdErrChild passed to CreateProc is not inheritable."));
+			PipeStdErrChild = nullptr;
+		}
 	}
+	return CreateProcInternal(URL, Parms, bLaunchDetached, bLaunchHidden, bLaunchReallyHidden, OutProcessID, PriorityModifier, OptionalWorkingDirectory, PipeWriteChild, PipeReadChild, PipeStdErrChild, false);
+}
 
-	// initialize window flags
-	uint32 dwFlags = 0;
-	uint16 ShowWindowFlags = SW_HIDE;
-	if (bLaunchReallyHidden)
+TTuple<FProcHandle, UE::HAL::EProcessId> FWindowsPlatformProcess::CreateProc(const UE::HAL::FProcessStartInfo& StartInfo)
+{
+	uint32 Id;
+	FProcHandle Handle = CreateProcInternal(StartInfo.Uri, StartInfo.Arguments, StartInfo.bDetached, false, StartInfo.bHidden, &Id, StartInfo.PriorityModifier, StartInfo.WorkingDirectory, StartInfo.StdOut, StartInfo.StdIn, StartInfo.StdErr, StartInfo.bInheritHandles);
+	return {Handle, UE::HAL::EProcessId{Id}};
+}
+
+#include "Windows/AllowWindowsPlatformTypes.h"
+FProcHandle FWindowsPlatformProcess::CreateProcInternal(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild, void* PipeStdErrChild, bool bInheritHandles)
+{
+	check(URL);
+	check(URL[0] != '\"');
+	check(Parms);
+	
+	auto HandleError = [&URL, &Parms, &OutProcessID]
 	{
-		dwFlags = STARTF_USESHOWWINDOW;
-	}
-	else if (bLaunchHidden)
-	{
-		dwFlags = STARTF_USESHOWWINDOW;
-		ShowWindowFlags = SW_SHOWMINNOACTIVE;
-	}
-
-	if (PipeWriteChild != nullptr || PipeReadChild != nullptr || PipeStdErrChild != nullptr)
-	{
-		dwFlags |= STARTF_USESTDHANDLES;
-	}
-
-	// initialize startup info
-	STARTUPINFO StartupInfo = {
-		sizeof(STARTUPINFO),
-		NULL, NULL, NULL,
-		(::DWORD)CW_USEDEFAULT,
-		(::DWORD)CW_USEDEFAULT,
-		(::DWORD)CW_USEDEFAULT,
-		(::DWORD)CW_USEDEFAULT,
-		(::DWORD)0, (::DWORD)0, (::DWORD)0,
-		(::DWORD)dwFlags,
-		ShowWindowFlags,
-		0, NULL,
-		HANDLE(PipeReadChild),
-		HANDLE(PipeWriteChild),
-		HANDLE(PipeStdErrChild)
-	};
-
-	bool bInheritHandles = (dwFlags & STARTF_USESTDHANDLES) != 0;
-
-	// create the child process
-	FString CommandLine = FString::Printf(TEXT("\"%s\" %s"), URL, Parms);
-	PROCESS_INFORMATION ProcInfo;
-
-	if (!CreateProcess(NULL, CommandLine.GetCharArray().GetData(), nullptr, nullptr, bInheritHandles, (::DWORD)CreateFlags, NULL, OptionalWorkingDirectory, &StartupInfo, &ProcInfo))
-	{
-		DWORD ErrorCode = GetLastError();
-
+#if !UE_BUILD_SHIPPING
+		DWORD Error = GetLastError();
 		TCHAR ErrorMessage[512];
-		FWindowsPlatformMisc::GetSystemErrorMessage(ErrorMessage, 512, ErrorCode);
+		FWindowsPlatformMisc::GetSystemErrorMessage(ErrorMessage, 512, Error);
 
-		UE_LOG(LogWindows, Warning, TEXT("CreateProc failed: %s (0x%08x)"), ErrorMessage, ErrorCode);
-		if (ErrorCode == ERROR_NOT_ENOUGH_MEMORY || ErrorCode == ERROR_OUTOFMEMORY)
+		UE_LOG(LogWindows, Warning, TEXT("CreateProc failed: %s (0x%08x)"), ErrorMessage, Error);
+		if (Error == ERROR_NOT_ENOUGH_MEMORY || Error == ERROR_OUTOFMEMORY)
 		{
 			// These errors are common enough that we want some available memory information
 			FPlatformMemoryStats Stats = FPlatformMemory::GetStats();
 			UE_LOG(LogWindows, Warning, TEXT("Mem used: %.2f MB, OS Free %.2f MB"), Stats.UsedPhysical / 1048576.0f, Stats.AvailablePhysical / 1048576.0f);
 		}
 		UE_LOG(LogWindows, Warning, TEXT("URL: %s %s"), URL, Parms);
-		if (OutProcessID != nullptr)
+		
+#endif
+		if (OutProcessID)
 		{
 			*OutProcessID = 0;
 		}
-
-		return FProcHandle();
-	}
-
-	if (OutProcessID != nullptr)
+	};
+	
+	// CREATE_NEW_PROCESS_GROUP for consistency with Unix-like platforms
+	DWORD CreationFlags = CREATE_NEW_PROCESS_GROUP;
+	
+	if (PriorityModifier < 0)
 	{
-		*OutProcessID = ProcInfo.dwProcessId;
+		CreationFlags |= PriorityModifier == -1 ? BELOW_NORMAL_PRIORITY_CLASS : IDLE_PRIORITY_CLASS;
+	}
+	else if (PriorityModifier > 0)
+	{
+		CreationFlags |= PriorityModifier == 1 ? ABOVE_NORMAL_PRIORITY_CLASS : HIGH_PRIORITY_CLASS;
+	}
+	else
+	{
+		CreationFlags |= NORMAL_PRIORITY_CLASS;
 	}
 
-	::CloseHandle( ProcInfo.hThread );
+	if (bLaunchDetached)
+	{
+		// CREATE_NO_WINDOW because DETACHED_PROCESS can cause console windows to appear if the child spawns a process
+		// https://ikriv.com/dev/cpp/ConsoleProxy/flags has the best explanation
+		CreationFlags |= bLaunchReallyHidden ? CREATE_NO_WINDOW : DETACHED_PROCESS;
+	}
 
-	return FProcHandle(ProcInfo.hProcess);
+	DWORD Flags;
+	WORD ShowWindow;
+	if (bLaunchReallyHidden)
+	{
+		Flags = STARTF_USESHOWWINDOW;
+		ShowWindow = SW_HIDE;
+	}
+	else if (bLaunchHidden)
+	{
+		Flags = STARTF_USESHOWWINDOW;
+		ShowWindow = SW_SHOWMINNOACTIVE;
+	}
+	else
+	{
+		Flags = 0;
+		ShowWindow = 0;
+	}
+
+	// Required to exist until DeleteProcThreadAttributeList is called
+	HANDLE Handles[3];
+	LPPROC_THREAD_ATTRIBUTE_LIST AttributeList = nullptr;
+	ON_SCOPE_EXIT
+	{
+		if (AttributeList)
+		{
+			DeleteProcThreadAttributeList(AttributeList);
+		}
+	};
+
+	if (!bInheritHandles)
+	{
+		uint32 HandleCount = 0;
+		if (PipeWriteChild)
+		{
+			Handles[HandleCount++] = HANDLE(PipeWriteChild);
+		}
+		if (PipeReadChild && PipeReadChild != PipeWriteChild)
+		{
+			Handles[HandleCount++] = HANDLE(PipeReadChild);
+		}
+		if (PipeStdErrChild && PipeStdErrChild != PipeWriteChild && PipeStdErrChild != PipeReadChild)
+		{
+			Handles[HandleCount++] = HANDLE(PipeStdErrChild);
+		}
+		
+		if (HandleCount)
+		{
+			SIZE_T Size = 0;
+			verify(!InitializeProcThreadAttributeList(nullptr, 1, 0, &Size));
+			check(GetLastError() == ERROR_INSUFFICIENT_BUFFER);
+			check(Size > 0);
+			check(Size < 1024);
+			// Doing what .NET does here for efficiency
+			void* Buffer = _alloca(Size);
+
+			if (!InitializeProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST(Buffer), 1, 0, &Size))
+			{
+				HandleError();
+				return {};
+			}
+
+			AttributeList = LPPROC_THREAD_ATTRIBUTE_LIST(Buffer);
+
+			if (!UpdateProcThreadAttribute(AttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, Handles, HandleCount * sizeof(HANDLE), nullptr, nullptr))
+			{
+				HandleError();
+				return {};
+			}
+
+			CreationFlags |= EXTENDED_STARTUPINFO_PRESENT;
+			Flags |= STARTF_USESTDHANDLES;
+		}
+	}
+
+	FString CommandLine = FString::Printf(TEXT("\"%s\" %s"), URL, Parms);
+	STARTUPINFOEX StartupInfoEx
+	{
+		{
+			.cb = sizeof(STARTUPINFOEX),
+			.dwFlags = Flags,
+			.wShowWindow = ShowWindow,
+			.hStdInput = HANDLE(PipeReadChild),
+			.hStdOutput = HANDLE(PipeWriteChild),
+			.hStdError = HANDLE(PipeStdErrChild)
+		},
+		AttributeList
+	};
+	PROCESS_INFORMATION ProcessInfomation;
+
+	if (!CreateProcess(nullptr, CommandLine.GetCharArray().GetData(), nullptr, nullptr, bInheritHandles || AttributeList, CreationFlags, nullptr, OptionalWorkingDirectory, &StartupInfoEx.StartupInfo, &ProcessInfomation))
+	{
+		HandleError();
+		return {};
+	}
+
+	CloseHandle(ProcessInfomation.hThread);
+
+	if (OutProcessID)
+	{
+		*OutProcessID = ProcessInfomation.dwProcessId;
+	}
+
+	return FProcHandle{ProcessInfomation.hProcess};
 }
+#include "Windows/HideWindowsPlatformTypes.h"
 
 bool FWindowsPlatformProcess::SetProcPriority(FProcHandle& InProcHandle, int32 PriorityModifier)
 {
@@ -972,6 +1101,8 @@ bool FWindowsPlatformProcess::ExecProcess(const TCHAR* URL, const TCHAR* Params,
 
 	HANDLE hStdOutRead = NULL;
 	HANDLE hStdErrRead = NULL;
+	// Required to exist until DeleteProcThreadAttributeList is called
+	HANDLE InheritHandles[2];
 	TArray<uint8> AttributeList;
 
 	if(OutStdOut != nullptr || OutStdErr != nullptr)
@@ -994,7 +1125,8 @@ bool FWindowsPlatformProcess::ExecProcess(const TCHAR* URL, const TCHAR* Params,
 			verify(InitializeProcThreadAttributeList(StartupInfoEx.lpAttributeList, 1, 0, &BufferSize));
 		}
 
-		HANDLE InheritHandles[2] = { StartupInfoEx.StartupInfo.hStdOutput, StartupInfoEx.StartupInfo.hStdError };
+		InheritHandles[0] = StartupInfoEx.StartupInfo.hStdOutput;
+		InheritHandles[1] = StartupInfoEx.StartupInfo.hStdError;
 		verify(UpdateProcThreadAttribute(StartupInfoEx.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, InheritHandles, sizeof(InheritHandles), NULL, NULL));
 	}
 
@@ -1010,10 +1142,13 @@ bool FWindowsPlatformProcess::ExecProcess(const TCHAR* URL, const TCHAR* Params,
 		CommandLine = FString::Printf(TEXT("%s %s"), URL, Params);
 	}
 
+	// CREATE_NEW_PROCESS_GROUP for consistency with Unix-like platforms
+	// CREATE_NO_WINDOW because DETACHED_PROCESS can cause console windows to appear if the child spawns a process
+	// https://ikriv.com/dev/cpp/ConsoleProxy/flags has the best explanation
+	uint32 CreateFlags = NORMAL_PRIORITY_CLASS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
 	// We only want to add the EXTENDED_STARTUPINFO_PRESENT flag if StartupInfoEx.lpAttributeList is actually setup.
 	// If StartupInfoEx.lpAttributeList is NULL when the EXTENDED_STARTUPINFO_PRESENT flag is used, then CreateProcess causes an Access Violation crash on some Win32 configurations.
 	// This is specific to when the call is redirected to APIHook_CreateProcessW in AcLayers.dll rather than the standard CreateProcessW implementation in kernel32.dll.
-	uint32 CreateFlags = NORMAL_PRIORITY_CLASS | DETACHED_PROCESS;
 	if (StartupInfoEx.lpAttributeList != NULL)
 	{
 		CreateFlags |= EXTENDED_STARTUPINFO_PRESENT;
@@ -2200,7 +2335,7 @@ static bool ReadLibraryImports(const TCHAR* FileName, TArray<FString>& ImportNam
 	return bResult;
 }
 
-bool FWindowsPlatformProcess::ResolveImport(const FString& Name, const TArray<FString>& SearchPaths, FString& OutFileName)
+bool FWindowsPlatformProcess::ResolveImport(const FString& Name, TConstArrayView<FString> SearchPaths, FString& OutFileName)
 {
 	IPlatformFile& PlatformFile = IPlatformFile::GetPlatformPhysical();
 	auto SearchPathsFunc = [&PlatformFile, &OutFileName, &SearchPaths, &Name](int StartIdx, int EndIdx)
@@ -2274,7 +2409,7 @@ UE_TRACE_EVENT_END()
 
 #endif // CPUPROFILERTRACE_ENABLED
 
-void FWindowsPlatformProcess::ResolveMissingImportsRecursive(const FString& FileName, const TArray<FString>& SearchPaths, TArray<FString>& ImportFileNames, TSet<FString>& VisitedImportNames)
+void FWindowsPlatformProcess::ResolveMissingImportsRecursive(const FString& FileName, TConstArrayView<FString> SearchPaths, TArray<FString>& ImportFileNames, TSet<FString>& VisitedImportNames)
 {
 #if CPUPROFILERTRACE_ENABLED
 	UE_TRACE_LOG_SCOPED_T(Cpu, ResolveMissingImports, CpuChannel)
@@ -2315,7 +2450,7 @@ void FWindowsPlatformProcess::ResolveMissingImportsRecursive(const FString& File
  * @param FileName Path to the library to load
  * @param SearchPaths Search directories to scan for imports
  */
-static void LogImportDiagnostics(const FString& FileName, const TArray<FString>& SearchPaths)
+static void LogImportDiagnostics(const FString& FileName, TConstArrayView<FString> SearchPaths)
 {
 	TArray<FString> ImportNames;
 	if(ReadLibraryImports(*FileName, ImportNames))
@@ -2347,7 +2482,7 @@ UE_TRACE_EVENT_END()
 
 #endif // CPUPROFILERTRACE_ENABLED
 
-void *FWindowsPlatformProcess::LoadLibraryWithSearchPaths(const FString& FileName, const TArray<FString>& SearchPaths)
+void* FWindowsPlatformProcess::LoadLibraryWithSearchPaths(const FString& FileName, TConstArrayView<FString> SearchPaths)
 {
 	UE_SCOPED_IO_ACTIVITY(*WriteToString<256>("Loading Dll ", FileName));
 
@@ -2525,7 +2660,14 @@ bool FWindowsPlatformProcess::TryGetMemoryUsage(FProcHandle& ProcessHandle, FPla
 	FPlatformMemory::Memzero(&ProcessMemoryCounters, sizeof(ProcessMemoryCounters));
 	if (!::GetProcessMemoryInfo(ProcessHandle.Get(), &ProcessMemoryCounters, sizeof(ProcessMemoryCounters)))
 	{
-		UE_LOG(LogWindows, Warning, TEXT("Failure in call to GetProcessMemoryInfo (GetLastError=%d)"), ::GetLastError());
+		if (FWindowsPlatformMisc::IsWine() && ::GetLastError() == ERROR_ACCESS_DENIED)
+		{
+			// Under Wine, GetProcessMemoryInfo() incorrectly returns ERROR_ACCESS_DENIED if a process is no longer running.
+		}
+		else
+		{
+			UE_LOG(LogWindows, Warning, TEXT("Failure in call to GetProcessMemoryInfo (GetLastError=%d)"), ::GetLastError());
+		}
 		return false;
 	}
 	OutStats.UsedPhysical = ProcessMemoryCounters.WorkingSetSize;
@@ -2635,6 +2777,88 @@ void FWindowsPlatformProcess::SetThreadName( const TCHAR* ThreadName )
 void FWindowsPlatformProcess::SetThreadPriority(EThreadPriority NewPriority)
 {
 	::SetThreadPriority(::GetCurrentThread(), FRunnableThreadWin::TranslateThreadPriority(NewPriority));
+}
+
+class FWindowsProcessSentinel : public IProcessSentinel
+{
+public:
+	virtual ~FWindowsProcessSentinel()
+	{
+		// this will also delete the file
+		CloseHandle(FileHandle);
+	}
+
+	virtual bool CreateSentinelFile(const TCHAR* Name, const FString& Contents) override
+	{
+		FString Filename = MakeFilename(Name);
+
+		// if the file exists, another process is running, so can't create it
+		if (IFileManager::Get().FileExists(*Filename))
+		{
+			return false;
+		}
+		
+		// create the file in a way that will delete itself when the process closes
+		IFileManager::Get().MakeDirectory(*FPaths::GetPath(Filename), true);
+		DWORD Sharing = FILE_SHARE_READ | FILE_SHARE_DELETE;
+		DWORD Flags = FILE_FLAG_DELETE_ON_CLOSE;
+		FileHandle = CreateFile(*Filename, GENERIC_WRITE, Sharing, nullptr, CREATE_ALWAYS, Flags, nullptr);
+		
+		// write and flush the contents
+		FTCHARToUTF8 Convert(*Contents);
+		DWORD BytesWritten = 0;
+		WriteFile(FileHandle, Convert.Get(), Convert.Length(), &BytesWritten, nullptr);
+		FlushFileBuffers(FileHandle);
+		return FileHandle != nullptr;
+	}
+	
+	virtual bool DoesSentinelFileExistImpl(const TCHAR* Name, FString* OptionalOutContents) override
+	{
+		FString Filename = MakeFilename(Name);
+
+		// must also open with FILE_SHARE_DELETE for the above FILE_FLAG_DELETE_ON_CLOSE
+		DWORD Sharing = FILE_SHARE_DELETE | FILE_SHARE_WRITE;
+		DWORD Flags = 0;
+		HANDLE Handle = CreateFile(*Filename, GENERIC_READ, Sharing, nullptr, OPEN_EXISTING, Flags, nullptr);
+
+		// if this fails to open, it's because the file didn't exist - if it existed with a process running, it would return a value
+		if (Handle == INVALID_HANDLE_VALUE)
+		{
+			if (IFileManager::Get().FileExists(*Filename))
+			{
+				UE_LOG(LogWindows, Error, TEXT("WindowsSentinel: Didn't expect the file to exist if the Handle is invalid!"));
+			}
+
+			return false;
+		}
+
+		if (OptionalOutContents != nullptr)
+		{
+			// get the filesize, without using GetFileSize which was always returning 0 (possibly due ot the FILE_FLAG_DELETE_ON_CLOSE)
+			DWORD FileSize = SetFilePointer(Handle, 0, nullptr, FILE_END);
+			SetFilePointer(Handle, 0, nullptr, FILE_BEGIN);
+
+			// read in the contents
+			ANSICHAR* Buf = (ANSICHAR*)FMemory::Malloc(FileSize + 1);
+			if (ReadFile(Handle, Buf, FileSize, nullptr, nullptr))
+			{
+				Buf[FileSize] = 0;
+				*OptionalOutContents = FString(Buf);
+			}
+			FMemory::Free(Buf);
+
+		}
+
+		CloseHandle(Handle);
+		return true;
+	}
+	
+	HANDLE FileHandle;
+};
+
+TSharedPtr<IProcessSentinel> FWindowsPlatformProcess::CreateProcessSentinelObject()
+{
+	return TSharedPtr<IProcessSentinel>(new FWindowsProcessSentinel());
 }
 
 PRAGMA_RESTORE_UNSAFE_TYPECAST_WARNINGS

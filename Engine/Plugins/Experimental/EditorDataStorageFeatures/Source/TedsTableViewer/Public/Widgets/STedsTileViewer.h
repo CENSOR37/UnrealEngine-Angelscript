@@ -2,7 +2,7 @@
 #pragma once
 
 #include "ITedsTableViewer.h"
-#include "Elements/Common/TypedElementHandles.h"
+#include "DataStorage/Handles.h"
 #include "TedsQueryStackInterfaces.h"
 #include "TedsTableViewerModel.h"
 #include "Widgets/SCompoundWidget.h"
@@ -100,6 +100,12 @@ namespace UE::Editor::DataStorage
 		TEDSTABLEVIEWER_API virtual bool IsSelected(RowHandle InRow) const override;
 
 		TEDSTABLEVIEWER_API virtual bool IsSelectedExclusively(RowHandle InRow) const override;
+
+		// Clear the current list of columns being displayed and set it to the given list
+		TEDSTABLEVIEWER_API virtual void SetColumns(const TArray<TWeakObjectPtr<const UScriptStruct>>& Columns) override;
+
+		// Add a custom per-row widget to the table viewer (that doesn't necessarily map to a TEDS column)
+		TEDSTABLEVIEWER_API virtual void AddCustomRowWidget(const TSharedRef<FTedsTableViewerColumn>& InColumn) override;
 
 	protected:
 		

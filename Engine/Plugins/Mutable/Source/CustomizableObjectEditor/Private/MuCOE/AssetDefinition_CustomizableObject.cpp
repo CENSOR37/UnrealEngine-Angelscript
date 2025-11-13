@@ -20,6 +20,8 @@
 #include "MuCO/LoadUtils.h"
 #include "MuCOE/CompileRequest.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AssetDefinition_CustomizableObject)
+
 
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
 
@@ -57,7 +59,7 @@ EAssetCommandResult UAssetDefinition_CustomizableObject::ActivateAssets(const FA
 		if ( ActivateArgs.Assets.Num() == 1 )
 		{
 			const FAssetData* FirstAsset = AssetsToActivate.GetData();
-			GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(MutablePrivate::LoadObject(*FirstAsset));
+			GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(UE::Mutable::Private::LoadObject(*FirstAsset));
 		}
 		else if ( ActivateArgs.Assets.Num() > 1 )
 		{
@@ -66,7 +68,7 @@ EAssetCommandResult UAssetDefinition_CustomizableObject::ActivateAssets(const FA
 			ObjectsToOpen.Reserve(AssetsToActivate.Num());
 			for (const FAssetData& ToOpen : AssetsToActivate)
 			{
-				ObjectsToOpen.Add(MutablePrivate::LoadObject(ToOpen));
+				ObjectsToOpen.Add(UE::Mutable::Private::LoadObject(ToOpen));
 			}
 			ObjectsToOpen.Shrink();
 			
@@ -146,35 +148,13 @@ namespace MenuExtension_CustomizableObject
 		}
 	}
 
-
-	void ExecuteDebug(const FToolMenuContext& InContext)
-	{
-		const UContentBrowserAssetContextMenuContext* Context = UContentBrowserAssetContextMenuContext::FindContextWithAssets(InContext);
-		check(Context);
-		
-		for (UCustomizableObject* Object : Context->LoadSelectedObjects<UCustomizableObject>())
-		{
-			if (!AssetViewUtils::OpenEditorForAsset(Object))
-			{
-				continue;
-			}
-
-			if (IAssetEditorInstance* AssetEditor = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->FindEditorForAsset(Object, true))
-			{
-				if (const FCustomizableObjectEditor* CustomizableObjectEditor = StaticCast<FCustomizableObjectEditor*>(AssetEditor))
-				{
-					CustomizableObjectEditor->DebugObject();
-				}
-			}
-		}
-	}
-
 	enum class ERecompileCO
 	{
 		RCO_All,
 		RCO_AllRootObjects,
 		RCO_Selected,
-		RCO_InMemory
+		RCO_InMemory,
+		RCO_SelectedGatherReferences,
 	};
 	
 	void RecompileObjects(const FToolMenuContext& InMenuContext, ERecompileCO RecompileType)
@@ -193,7 +173,7 @@ namespace MenuExtension_CustomizableObject
 		TArray<TSharedRef<FCompilationRequest>> CompilationRequests;
 
 
-		if (RecompileType == ERecompileCO::RCO_Selected)
+		if (RecompileType == ERecompileCO::RCO_Selected || RecompileType == ERecompileCO::RCO_SelectedGatherReferences)
 		{
 			const UContentBrowserAssetContextMenuContext* Context = UContentBrowserAssetContextMenuContext::FindContextWithAssets(InMenuContext);
 			check(Context);
@@ -207,6 +187,12 @@ namespace MenuExtension_CustomizableObject
 				{
 					TSharedRef<FCompilationRequest> NewRequest = MakeShared<FCompilationRequest>(*Object);
 					NewRequest->bSilentCompilation = true;
+					
+					if (RecompileType == ERecompileCO::RCO_SelectedGatherReferences)
+					{
+						NewRequest->Options.bGatherReferences = true;
+					}
+
 					CompilationRequests.Add(NewRequest);
 				}
 			}
@@ -245,7 +231,7 @@ namespace MenuExtension_CustomizableObject
 						continue;
 					}
 
-					UCustomizableObject* Object = Cast<UCustomizableObject>(MutablePrivate::LoadObject(Asset));
+					UCustomizableObject* Object = Cast<UCustomizableObject>(UE::Mutable::Private::LoadObject(Asset));
 					if (Object)
 					{
 						TSharedRef<FCompilationRequest> NewRequest = MakeShared<FCompilationRequest>(*Object);
@@ -277,6 +263,18 @@ namespace MenuExtension_CustomizableObject
 			UIAction.ExecuteAction = FToolMenuExecuteAction::CreateStatic(&RecompileObjects,ERecompileCO::RCO_Selected);
 			Section.AddMenuEntry("CustomizableObject_ExecuteCompileSelected", Label, ToolTip, Icon, UIAction);
 		}
+	
+		// Recompile Selected Gather References.
+		{
+			const TAttribute<FText> Label = NSLOCTEXT("UAssetDefinition_CustomizableObject", "CustomizableObject_RecompileSelectedGatherReferences", "Selected and Gather references");
+			const TAttribute<FText> ToolTip = NSLOCTEXT("UAssetDefinition_CustomizableObject", "CustomizableObject_RecompileSelectedGatherReferencesTooltip", "Recompile selected Customizable Object and gather references.");
+			const FSlateIcon Icon = FSlateIcon();
+			
+			FToolUIAction UIAction;
+			UIAction.ExecuteAction = FToolMenuExecuteAction::CreateStatic(&RecompileObjects,ERecompileCO::RCO_SelectedGatherReferences);
+			Section.AddMenuEntry("CustomizableObject_ExecuteCompileSelectedGatherReferences", Label, ToolTip, Icon, UIAction);
+		}
+
 
 		// Recompile All
 		{
@@ -352,20 +350,6 @@ namespace MenuExtension_CustomizableObject
 			        FToolUIAction UIAction;
 			        UIAction.ExecuteAction = FToolMenuExecuteAction::CreateStatic(&ExecuteNewInstance);
 			        InSection.AddMenuEntry("CustomizableObject_ExecuteNewInstance", Label, ToolTip, Icon, UIAction);
-		        }
-
-		        // Debug
-		        {
-			        const TAttribute<FText> Label = NSLOCTEXT("UAssetDefinition_CustomizableObject",
-			                                                  "CustomizableObject_Debug", "Debug");
-			        const TAttribute<FText> ToolTip = NSLOCTEXT("UAssetDefinition_CustomizableObject",
-			                                                    "CustomizableObject_DebugTooltip",
-			                                                    "Open the debugger for the customizable object.");
-			        const FSlateIcon Icon = FSlateIcon();
-
-			        FToolUIAction UIAction;
-			        UIAction.ExecuteAction = FToolMenuExecuteAction::CreateStatic(&ExecuteDebug);
-			        InSection.AddMenuEntry("CustomizableObject_ExecuteDebug", Label, ToolTip, Icon, UIAction);
 		        }
 
 		        // Recompile submenu

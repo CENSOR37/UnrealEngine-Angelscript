@@ -8,6 +8,29 @@ namespace UnrealBuildTool.Rules
 {
 	public class UnrealUSDWrapper : ModuleRules
 	{
+		// Attention: When you include UnrealUSDWrapper as a dependency and include USDMemory.h, use the USD scoped allocs or IMPLEMENT_MODULE_USD
+		// within your module, make sure that you call CheckAndSetupUsdSdk so that your module is properly setup for USD use.
+		public static bool CheckAndSetupUsdSdk(ReadOnlyTargetRules Target, ModuleRules Module)
+		{
+			// Currently disabled but will be enabled in a future release
+			bool bUseUsdMemoryOverloadsIfSupported = false;
+			bool bIsUsdSdkEnabled = EnableUsdSdk(Target, Module);
+			bool bEnableUsdMemoryOverloads = (bIsUsdSdkEnabled && bUseUsdMemoryOverloadsIfSupported) &&
+				((Target.Platform == UnrealTargetPlatform.Win64 && Target.Architecture == UnrealArch.X64) //||
+				//Target.Platform == UnrealTargetPlatform.Mac ||
+				//Target.Platform == UnrealTargetPlatform.Linux
+				);
+			Module.PublicDefinitions.Add("ENABLE_USD_MEMORY_OVERLOADS=" + (bEnableUsdMemoryOverloads ? "1" : "0"));
+
+			Module.PublicDefinitions.Add("USD_MERGED_MODULES=" + (Target.bMergeModules ? "1" : "0"));
+			if (!Target.bMergeModules && !bEnableUsdMemoryOverloads)
+			{
+				Module.PrivateDefinitions.Add("SUPPRESS_PER_MODULE_INLINE_FILE"); // This module does not use core's standard operator new/delete overloads
+			}
+
+			return bIsUsdSdkEnabled;
+		}
+
 		public UnrealUSDWrapper(ReadOnlyTargetRules Target) : base(Target)
 		{
 			bUseRTTI = true;
@@ -24,37 +47,51 @@ namespace UnrealBuildTool.Rules
 				}
 			);
 
+			bool bIsUsdSdkEnabled = CheckAndSetupUsdSdk(Target, this);
+
 			// Temporarily disabled runtime USD support until Mac and Linux dynamic linking issues are resolved
-			if (EnableUsdSdk(Target) && (Target.Type == TargetType.Editor || Target.Platform == UnrealTargetPlatform.Win64))
+			if (bIsUsdSdkEnabled && (Target.Type == TargetType.Editor || Target.Platform == UnrealTargetPlatform.Win64))
 			{
 				PublicDependencyModuleNames.Add("Python3");
 
 				PublicDefinitions.Add("USE_USD_SDK=1");
 				PublicDefinitions.Add("ENABLE_USD_DEBUG_PATH=0");
 
+				string ThirdPartyUSDDirectory = Path.Combine(ModuleDirectory, "..", "ThirdParty", "USD");
+				string USDIncludeDirectory = Path.Combine(ThirdPartyUSDDirectory, "include");
+
 				var EngineDir = Path.GetFullPath(Target.RelativeEnginePath);
-				var PythonSourceTPSDir = Path.Combine(EngineDir, "Source", "ThirdParty", "Python3", Target.Platform.ToString());
-				var PythonBinaryTPSDir = Path.Combine(EngineDir, "Binaries", "ThirdParty", "Python3", Target.Platform.ToString());
-				string USDLibsDir = Path.Combine(ModuleDirectory, "..", "ThirdParty", "USD", "lib");
+				var PythonPlatformName = (Target.Platform == UnrealTargetPlatform.Win64 && Target.Architecture == UnrealArch.Arm64) ? "WinArm64" : Target.Platform.ToString();
+				var PythonSourceTPSDir = Path.Combine(EngineDir, "Source", "ThirdParty", "Python3", PythonPlatformName);
+				var PythonBinaryTPSDir = Path.Combine(EngineDir, "Binaries", "ThirdParty", "Python3", PythonPlatformName);
 
 				if (Target.Platform == UnrealTargetPlatform.Win64)
 				{
 					PublicDefinitions.Add("USD_USES_SYSTEM_MALLOC=1");
 
 					// Python3
+					string ArchDir = (Target.Architecture == UnrealArch.Arm64) ? "arm64" : "";
 					PublicSystemIncludePaths.Add(Path.Combine(PythonSourceTPSDir, "include"));
 					PublicSystemLibraryPaths.Add(Path.Combine(PythonSourceTPSDir, "libs"));
-					RuntimeDependencies.Add(Path.Combine("$(TargetOutputDir)", "python311.dll"), Path.Combine(PythonBinaryTPSDir, "python311.dll"));
+					RuntimeDependencies.Add(Path.Combine("$(TargetOutputDir)", ArchDir, "python311.dll"), Path.Combine(PythonBinaryTPSDir, "python311.dll"));
 
 					// USD
-					PublicSystemIncludePaths.Add(Path.Combine(ModuleDirectory, "..", "ThirdParty", "USD", "include"));
-					PublicSystemLibraryPaths.Add(USDLibsDir);
-					foreach (string UsdLib in Directory.EnumerateFiles(USDLibsDir, "*.lib", SearchOption.AllDirectories))
+					PublicSystemIncludePaths.Add(USDIncludeDirectory);
+					string USDLibDir = Path.Combine(
+						ThirdPartyUSDDirectory,
+						"VS" + Target.WindowsPlatform.GetVisualStudioCompilerVersionName(),
+						Target.Architecture.WindowsLibDir,
+						"lib");
+					PublicSystemLibraryPaths.Add(USDLibDir);
+					foreach (string UsdLib in Directory.EnumerateFiles(USDLibDir, "*.lib", SearchOption.AllDirectories))
 					{
-
 						PublicAdditionalLibraries.Add(UsdLib);
 					}
-					var USDBinDir = Path.Combine(ModuleDirectory, "..", "ThirdParty", "USD", "bin");
+					string USDBinDir = Path.Combine(
+						ThirdPartyUSDDirectory,
+						"VS" + Target.WindowsPlatform.GetVisualStudioCompilerVersionName(),
+						Target.Architecture.WindowsLibDir,
+						"bin");
 					foreach (string UsdDll in Directory.EnumerateFiles(USDBinDir, "*.dll", SearchOption.AllDirectories))
 					{
 						// We can't delay-load the USD dlls as they contain data and vtables: They need to be next to the executable and implicitly linked
@@ -78,10 +115,14 @@ namespace UnrealBuildTool.Rules
 					RuntimeDependencies.Add(Path.Combine(PythonBinaryTPSDir, "bin", "python3.11"));
 
 					// USD
-					PublicSystemIncludePaths.Add(Path.Combine(ModuleDirectory, "..", "ThirdParty", "USD", "include"));
-					var USDBinDir = Path.Combine(ModuleDirectory, "..", "ThirdParty", "Linux", "bin", Target.Architecture.LinuxName);
-					PrivateRuntimeLibraryPaths.Add(USDBinDir);
-					foreach (string LibPath in Directory.EnumerateFiles(USDBinDir, "*.so", SearchOption.AllDirectories))
+					PublicSystemIncludePaths.Add(USDIncludeDirectory);
+					string USDLibDir = Path.Combine(
+						ThirdPartyUSDDirectory,
+						"Unix",
+						Target.Architecture.LinuxName,
+						"lib");
+					PrivateRuntimeLibraryPaths.Add(USDLibDir);
+					foreach (string LibPath in Directory.EnumerateFiles(USDLibDir, "*.so", SearchOption.AllDirectories))
 					{
 						PublicAdditionalLibraries.Add(LibPath);
 						RuntimeDependencies.Add(LibPath);
@@ -106,9 +147,12 @@ namespace UnrealBuildTool.Rules
 					RuntimeModulePaths.Add(Path.Combine(PythonBinaryTPSDir, "lib", "libpython3.11.dylib"));
 
 					// USD
-					PublicSystemIncludePaths.Add(Path.Combine(ModuleDirectory, "..", "ThirdParty", "USD", "include"));
-					var USDBinDir = Path.Combine(ModuleDirectory, "..", "ThirdParty", "Mac", "bin");
-					foreach (string LibPath in Directory.EnumerateFiles(USDBinDir, "*.dylib", SearchOption.AllDirectories))
+					PublicSystemIncludePaths.Add(USDIncludeDirectory);
+					string USDLibDir = Path.Combine(
+						ThirdPartyUSDDirectory,
+						"Mac",
+						"lib");
+					foreach (string LibPath in Directory.EnumerateFiles(USDLibDir, "*.dylib", SearchOption.AllDirectories))
 					{
 						RuntimeModulePaths.Add(LibPath);
 					}
@@ -144,15 +188,9 @@ namespace UnrealBuildTool.Rules
 				PublicDefinitions.Add("USE_USD_SDK=0");
 				PublicDefinitions.Add("USD_USES_SYSTEM_MALLOC=0");
 			}
-
-			PublicDefinitions.Add("USD_MERGED_MODULES=" + (Target.bMergeModules ? "1" : "0"));
-			if (!Target.bMergeModules)
-			{
-				PrivateDefinitions.Add("SUPPRESS_PER_MODULE_INLINE_FILE"); // This module does not use core's standard operator new/delete overloads
-			}
 		}
 
-		bool EnableUsdSdk(ReadOnlyTargetRules Target)
+		static bool EnableUsdSdk(ReadOnlyTargetRules Target, ModuleRules Module)
 		{
 			// USD SDK has been built against Python 3 and won't launch if the editor is using Python 2
 
@@ -163,6 +201,11 @@ namespace UnrealBuildTool.Rules
 
 			// Don't enable USD when running the include tool because it has issues parsing Boost headers
 			if (Target.GlobalDefinitions.Contains("UE_INCLUDE_TOOL=1"))
+			{
+				bEnableUsdSdk = false;
+			}
+
+			if (!Target.bCompilePython)
 			{
 				bEnableUsdSdk = false;
 			}
@@ -198,12 +241,12 @@ namespace UnrealBuildTool.Rules
 				((Target.StaticAllocator != StaticAllocatorType.Ansi) || !Target.GlobalDefinitions.Contains("UE_USE_MALLOC_FILL_BYTES=0"))
 			)
 			{
-				PublicDefinitions.Add("USD_FORCE_DISABLED=1");
+				Module.PublicDefinitions.Add("USD_FORCE_DISABLED=1");
 				bEnableUsdSdk = false;
 			}
 			else
 			{
-				PublicDefinitions.Add("USD_FORCE_DISABLED=0");
+				Module.PublicDefinitions.Add("USD_FORCE_DISABLED=0");
 			}
 
 			return bEnableUsdSdk;

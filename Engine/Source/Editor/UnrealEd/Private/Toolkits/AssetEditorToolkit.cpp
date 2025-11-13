@@ -496,7 +496,7 @@ bool FAssetEditorToolkit::CloseWindow()
 
 bool FAssetEditorToolkit::CloseWindow(EAssetEditorCloseReason InCloseReason)
 {
-	if (OnRequestClose(InCloseReason))
+	if (DoesSharedInstanceExist() && OnRequestClose(InCloseReason))
 	{
 		// We are closing, unbind OnRequestClose since we're past that point and we want to make sure we don't redo the request close process when closing the host tab
 		if (TSharedPtr<SStandaloneAssetEditorToolkitHost> StandaloneHostPtr = StandaloneHost.Pin())
@@ -924,6 +924,11 @@ void FAssetEditorToolkit::SetAssetEditorModeManager(FAssetEditorModeManager* InM
 		EditorModeManager = AssetEditorModeManager->AsShared();
 	}
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+FReply FAssetEditorToolkit::OnViewportDrop(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent)
+{
+	return FReply::Unhandled();
 }
 
 void FAssetEditorToolkit::RemoveEditingAsset(UObject* Asset)

@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Engine/StreamableManager.h"
+#include "Experimental/UnifiedError/CoreErrorTypes.h"
 #include "Experimental/UnifiedError/UnifiedError.h"
 #include "Engine/Experimental/StreamableManagerError.h"
 #include "Experimental/IO/IoStatusError.h"
@@ -42,15 +43,47 @@ static FAutoConsoleVariableRef CVarStreamableFlushAllAsyncLoadRequestsOnWait(
 	ECVF_Default
 );
 
-static bool GStreamableStripDebugNameInShipping = false;
-static FAutoConsoleVariableRef CVarStreamableStripDebugNameInShipping(
-	TEXT("s.StreamableStripDebugNameInShipping"),
-	GStreamableStripDebugNameInShipping,
+static bool GStreamableStripDebugName = false;
+static FAutoConsoleVariableRef CVarStreamableStripDebugName(
+	TEXT("s.StreamableStripDebugName"),
+	GStreamableStripDebugName,
 	TEXT("Whether to strip the bundle names DebugName when changing bundle. Saves memory when disabled, provides more debug information when enabled."),
 	ECVF_Default
 );
 
+static bool GStreamableStripDebugNameInShipping = false;
+static FAutoConsoleVariableRef CVarStreamableStripDebugNameInShipping(
+	TEXT("s.StreamableStripDebugNameInShipping"),
+	GStreamableStripDebugNameInShipping,
+	TEXT("Whether to strip the bundle names DebugName when changing bundle. Saves memory when disabled, provides more debug information when enabled. Only applied to shipping builds."),
+	ECVF_Default
+);
 
+static bool GStreamableLogAsyncLoadErrorsAsErrors = false;
+static FAutoConsoleVariableRef CVarLogAsyncLoadErrorsAsErrors(
+	TEXT("s.LogAsyncLoadErrorsAsErrors"),
+	GStreamableLogAsyncLoadErrorsAsErrors,
+	TEXT("Wether async loading errors should be logged as errors. If disabled, async load errors will be logged as verbose."),
+	ECVF_Default
+);
+
+static bool GStreamableLogStreamableFailuresAsErrors = false;
+static FAutoConsoleVariableRef CVarLogStreamableFailuresAsErrors(
+		TEXT("s.LogStreamableFailuresAsErrors"),
+	GStreamableLogStreamableFailuresAsErrors,
+		TEXT("Log all streamable failures as errors."),
+		ECVF_Default
+	);
+
+#if !UE_BUILD_SHIPPING
+static FString GStreamableErrorOnRequest = "";
+static FAutoConsoleVariableRef CVarStreamableErrorOnRequest(
+		TEXT("s.errorOnRequest"),
+		GStreamableErrorOnRequest,
+		TEXT("If this is set and the errorOnRequest string partially matches the current debug name of the asset being loaded, then an error will be thrown instead of completion."),
+		ECVF_Default
+	);
+#endif
 FStreamableDownloadCachePin::FStreamableDownloadCachePin() = default;
 FStreamableDownloadCachePin::~FStreamableDownloadCachePin() = default;
 FString FStreamableDownloadCachePin::GetDebugName() const { return LexToString(ContentHandle); }
@@ -446,13 +479,18 @@ namespace UE::StreamableManager::Private
 
 			InstallArgs.Priority = Priority;
 
+			
 			InstallRequest = IoStore->Install(MoveTemp(InstallArgs),
-				[WeakOwningHandle = OwningHandle.ToWeakPtr()](const UE::IoStore::FOnDemandInstallResult& OnDemandInstallResult)
+				[WeakOwningHandle = OwningHandle.ToWeakPtr(), DebugString = OwningHandle->GetDebugName()](UE::IoStore::FOnDemandInstallResult&& OnDemandInstallResult)
 				{
 					TSharedPtr<FStreamableHandle> OwningHandle = WeakOwningHandle.Pin();
 					if (OwningHandle && OwningHandle->DownloadContext)
 					{
-						OwningHandle->DownloadContext->OnInstallComplete(OwningHandle.ToSharedRef(), OnDemandInstallResult);
+						OwningHandle->DownloadContext->OnInstallComplete(OwningHandle.ToSharedRef(), MoveTemp(OnDemandInstallResult));
+					}
+					else
+					{
+						UE_LOG(LogStreamableManager, Warning, TEXT("Owning handle was cleaned up before completion event was run. Owning handle name %s"), *DebugString);
 					}
 				},
 				[WeakOwningHandle = OwningHandle.ToWeakPtr()](const UE::IoStore::FOnDemandInstallProgress& InProgress)
@@ -466,21 +504,21 @@ namespace UE::StreamableManager::Private
 			);
 		}
 
-		void OnInstallComplete(const TSharedRef<FStreamableHandle>& OwningHandle, const UE::IoStore::FOnDemandInstallResult& OnDemandInstallResult)
+		void OnInstallComplete(const TSharedRef<FStreamableHandle>& OwningHandle, UE::IoStore::FOnDemandInstallResult&& OnDemandInstallResult)
 		{
 			// Destroy self at end of scope
 			TUniquePtr<FDownloadContext> Self = MoveTemp(OwningHandle->DownloadContext);
 			OwningHandle->DownloadContext = nullptr;
 
-			if (!OnDemandInstallResult.Status.IsOk())
+			if (!OnDemandInstallResult.IsOk())
 			{
-				if (OwningHandle->WasCanceled() && OnDemandInstallResult.Status.GetErrorCode() == EIoErrorCode::Cancelled)
+				if (OwningHandle->WasCanceled() && UE::UnifiedError::IsCancellationError(OnDemandInstallResult.Error.GetValue()))
 				{
 					CompleteLoad(OwningHandle);
 				}
 				else
 				{
-					CompleteLoad(OwningHandle, UE::UnifiedError::IoStore::ConvertError(OnDemandInstallResult.Status));
+					CompleteLoad(OwningHandle, MoveTemp(OnDemandInstallResult.Error.GetValue()));
 				}
 
 				return;
@@ -519,6 +557,7 @@ FStreamableHandle::FStreamableHandle(FPrivateToken, UE::FSourceLocation&& InLoca
 #if WITH_EDITOR
 	, CookLoadType(ECookLoadType::Unspecified)
 #endif
+	, bLoadStarted(false)
 	, bLoadCompleted(false)
 	, bReleased(false)
 	, bCanceled(false)
@@ -903,7 +942,7 @@ void FStreamableHandle::CancelHandle()
 
 	// Remove from referenced list. If it is stalled then it won't have been registered with
 	// the manager yet
-	if (!bStalled && !DownloadContext)
+	if (bLoadStarted)
 	{
 		for (const FSoftObjectPath& AssetRef : RequestedAssets)
 		{
@@ -966,10 +1005,13 @@ void FStreamableHandle::ReleaseHandle()
 
 		TSharedRef<FStreamableHandle> SharedThis = AsShared();
 
-		// Remove from referenced list
-		for (const FSoftObjectPath& AssetRef : RequestedAssets)
+		if (bLoadStarted)
 		{
-			OwningManager->RemoveReferencedAsset(AssetRef, SharedThis);
+			// Remove from referenced list
+			for (const FSoftObjectPath& AssetRef : RequestedAssets)
+			{
+				OwningManager->RemoveReferencedAsset(AssetRef, SharedThis);
+			}
 		}
 
 		// Remove from explicit list
@@ -1029,16 +1071,13 @@ FStreamableHandle::~FStreamableHandle()
 {
 	checkf(IsInGameThread(), TEXT("Streamable handles aren't thread-safe and must be destroyed on the game thread"));
 
-	if (IsActive())
+	if (IsActive() && bLoadStarted)
 	{
-		if (!bStalled)
+		for (const FSoftObjectPath&  RequestedAsset : RequestedAssets)
 		{
-			for (const FSoftObjectPath&  RequestedAsset : RequestedAssets)
+			if (FStreamable* Streamable = OwningManager->FindStreamable(RequestedAsset))
 			{
-				if (FStreamable* Streamable = OwningManager->FindStreamable(RequestedAsset))
-				{
-					RemoveActiveHandle(*Streamable, *this);
-				}
+				RemoveActiveHandle(*Streamable, *this);
 			}
 		}
 
@@ -1051,11 +1090,18 @@ FStreamableHandle::~FStreamableHandle()
 
 void FStreamableHandle::CompleteLoad()
 {
-	// Only complete if it's still active
 	if (Error.IsSet())
 	{
-		UE_LOG(LogStreamableManager, Verbose, TEXT("FStreamableHandle::CompleteLoad failed load %s, with error %s!"), *DebugName, *Error->GetErrorMessage().ToString());
+		if (GStreamableLogStreamableFailuresAsErrors)
+		{
+			UE_LOG(LogStreamableManager, Error, TEXT("Encounted error: %s"), *Error->GetErrorMessage(true).ToString());
+		}
+		else
+		{
+			UE_LOG(LogStreamableManager, Verbose, TEXT("Encounted error: %s"), *Error->GetErrorMessage(true).ToString());
+		}
 	}
+	// Only complete if it's still active
 	if (IsActive())
 	{
 		bLoadCompleted = true;
@@ -1194,8 +1240,12 @@ void FStreamableHandle::SetError(const UE::UnifiedError::FError& InError)
 {
 	if (!Error)
 	{
-		SetErrorOnParents(InError);
 		Error = InError;
+		// add some additional context for this specific request 
+		UE::UnifiedError::StreamableManager::FStreamableManagerRequestContext RequestContext = { DebugName, RequestedAssets };
+		Error->PushErrorContext(MoveTemp(RequestContext), UE::UnifiedError::EDetailFilter::Default);
+
+		SetErrorOnParents(Error.GetValue());
 	}
 }
 
@@ -1225,11 +1275,12 @@ void FStreamableHandle::AsyncLoadCallbackWrapper(const FName& PackageName, UPack
 		if (Result != EAsyncLoadingResult::Succeeded)
 		{
 			MaybeError = UE::UnifiedError::StreamableManager::GetStreamableError(Result);
-			TRefCountPtr<UE::UnifiedError::IErrorDetails> ErrorDetails(new UE::UnifiedError::StreamableManager::FStreamableManagerErrorDetails(TargetName.ToString()));
-			MaybeError->PushErrorDetails(ErrorDetails);
+			/*TRefCountPtr<UE::UnifiedError::IErrorDetails> ErrorDetails(new UE::UnifiedError::StreamableManager::FStreamableManagerErrorDetails(TargetName.ToString()));
+			MaybeError->PushErrorDetails(ErrorDetails);*/
 
-			/*UE::UnifiedError::StreamableManager::FStreamableManagerAdditionalContext MoreContext = {TargetName.ToString()};
-			MaybeError->PushErrorStruct(MoveTemp(MoreContext));*/
+			UE::UnifiedError::StreamableManager::FStreamableManagerAdditionalContext MoreContext = {PackageName.ToString(), TargetName.ToString()};
+			MaybeError->PushErrorContext(MoveTemp(MoreContext), UE::UnifiedError::EDetailFilter::Default);
+
 			SetError(*MaybeError);
 		}
 
@@ -1493,54 +1544,36 @@ void FStreamableManager::OnPreGarbageCollect()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FStreamableManager::OnPreGarbageCollect);
 
-	// Find streamables without active handles
-	TBitArray<> InactiveStreamables;
-	InactiveStreamables.SetNumUninitialized(StreamableItems.Num());
-	int32 Idx = 0;
-	for (const TPair<FSoftObjectPath, FStreamable*>& Pair : StreamableItems)
-	{
-		InactiveStreamables[Idx++] = Pair.Value->ActiveHandles.IsEmpty();
-	}
+	TSet<FSoftObjectPath, DefaultKeyFuncs<FSoftObjectPath>, TInlineSetAllocator<256>> RedirectsToRemove;
 
-	int32 NumInactive = InactiveStreamables.CountSetBits();
-	if (NumInactive == 0)
+	const bool bRemoveRedirects = !StreamableRedirects.IsEmpty();
+
+	// Delete and remove inactive streamables
+	for (TStreamableMap::TIterator It(StreamableItems); It; ++It)
 	{
-		return;
+		FStreamable* Value = It.Value();
+		if (Value->ActiveHandles.IsEmpty())
+		{
+			if (bRemoveRedirects)
+			{
+				RedirectsToRemove.Add(It.Key());
+			}
+
+			Value->FreeHandles();
+			delete Value;
+			It.RemoveCurrent();
+		}
 	}
 
 	// Remove redirects
-	if (StreamableRedirects.Num() > 0)
+	if (!RedirectsToRemove.IsEmpty())
 	{
-		TSet<FSoftObjectPath> RedirectsToRemove;
-		RedirectsToRemove.Reserve(NumInactive);
-
-		Idx = 0;
-		for (const TPair<FSoftObjectPath, FStreamable*>& Pair : StreamableItems)
-		{
-			if (InactiveStreamables[Idx++])
-			{
-				RedirectsToRemove.Add(Pair.Key);
-			}
-		}
-
 		for (TStreamableRedirects::TIterator It(StreamableRedirects); It; ++It)
 		{
 			if (RedirectsToRemove.Contains(It.Value().NewPath))
 			{
 				It.RemoveCurrent();
 			}
-		}
-	}
-
-	// Delete and remove inactive streamables
-	Idx = 0;
-	for (TStreamableMap::TIterator It(StreamableItems); It; ++It)
-	{
-		if (InactiveStreamables[Idx++])
-		{
-			It->Value->FreeHandles();
-			delete It->Value;
-			It.RemoveCurrent();
 		}
 	}
 }
@@ -1659,6 +1692,38 @@ FStreamable* FStreamableManager::StreamInternal(const FSoftObjectPath& InTargetN
 		FindInMemory(TargetName, Existing);
 	}
 	
+
+#if !UE_BUILD_SHIPPING
+
+	if (!GStreamableErrorOnRequest.IsEmpty())
+	{
+		if (FCString::Strstr(*Handle->DebugName, *GStreamableErrorOnRequest) != nullptr)
+		{
+			TOptional<UE::UnifiedError::FError> Error;
+			switch(FMath::Rand() / (RAND_MAX / 4))
+			{
+			case 0:
+				Error = UE::UnifiedError::StreamableManager::PackageLoadFailed::MakeError();
+				break;
+			case 1:
+				Error = UE::UnifiedError::StreamableManager::PackageLoadCanceled::MakeError();
+				break;
+			case 2:
+				Error = UE::UnifiedError::StreamableManager::DownloadError::MakeError();
+				break;
+			default:
+				Error = UE::UnifiedError::StreamableManager::PackageNameInvalid::MakeError();
+				break;
+			}
+
+			Handle->SetError(Error.GetValue());
+			Existing->bAsyncLoadRequestOutstanding = false;
+			Existing->bLoadFailed = true;
+			return Existing;
+		}
+	}
+#endif
+
 	if (!Existing->Target)
 	{
 		// Disable failed flag as it may have been added at a later point
@@ -1736,11 +1801,9 @@ FStreamable* FStreamableManager::StreamInternal(const FSoftObjectPath& InTargetN
 
 bool FStreamableManager::ShouldStripDebugName()
 {
-	bool bShouldStripDebugName = false;
-#if (PLATFORM_IOS || PLATFORM_ANDROID)
-	bShouldStripDebugName = true;
-#elif UE_BUILD_SHIPPING
-	bShouldStripDebugName = GStreamableStripDebugNameInShipping;
+	bool bShouldStripDebugName = GStreamableStripDebugName;
+#if UE_BUILD_SHIPPING
+	bShouldStripDebugName = bShouldStripDebugName || GStreamableStripDebugNameInShipping;
 #endif
 	return bShouldStripDebugName;
 }
@@ -1927,6 +1990,8 @@ void FStreamableManager::StartHandleRequests(TSharedRef<FStreamableHandle> Handl
 		return;
 	}
 
+	Handle->bLoadStarted = true;
+
 	TRACE_LOADTIME_REQUEST_GROUP_SCOPE(TEXT("StreamableManager - %s"), *Handle->GetDebugName());
 
 	TArray<FStreamable *> ExistingStreamables;
@@ -2045,7 +2110,7 @@ void FStreamableManager::FindInMemory(FSoftObjectPath& InOutTargetName, struct F
 	}
 	else
 	{
-		Asset = StaticFindObject(UObject::StaticClass(), InOutTargetName.GetAssetPath(), /*ExactClass*/false);
+		Asset = StaticFindObject(UObject::StaticClass(), InOutTargetName.GetAssetPath(), EFindObjectFlags::None);
 	}
 
 	if (Asset)
@@ -2113,11 +2178,29 @@ void FStreamableManager::AsyncLoadCallback(FSoftObjectPath TargetName, UPackage*
 		{
 			// Async load failed to find the object
 			Existing->bLoadFailed = true;
-			UE_LOG(LogStreamableManager, Verbose, TEXT("    Failed async load for %s"), *TargetName.ToString());
+			constexpr static const TCHAR LogFmt[] = TEXT("    Failed async load for %s");
+			if (GStreamableLogAsyncLoadErrorsAsErrors)
+			{
+				UE_LOG(LogStreamableManager, Error, LogFmt, *TargetName.ToString());
+			}
+			else
+			{
+				UE_LOG(LogStreamableManager, Verbose, LogFmt, *TargetName.ToString());
+			}
 		}
 
 		if (AsyncLoadError)
 		{
+			constexpr static const TCHAR LogFmt[] = TEXT("    Encountered error while async loading %s: %s");
+			if (GStreamableLogAsyncLoadErrorsAsErrors)
+			{
+				UE_LOG(LogStreamableManager, Error, LogFmt, *TargetName.ToString(), *AsyncLoadError->GetErrorMessage(true).ToString());
+			}
+			else
+			{
+				UE_LOG(LogStreamableManager, Verbose, LogFmt, *TargetName.ToString(), *AsyncLoadError->GetErrorMessage(true).ToString());
+			}
+
 			for (const TSharedRef<FStreamableHandle>& Handle : Existing->LoadingHandles)
 			{
 				Handle->SetError(*AsyncLoadError);
@@ -2471,7 +2554,12 @@ FSoftObjectPath FStreamableManager::ResolveRedirects(const FSoftObjectPath& Targ
 		UE_LOG(LogStreamableManager, Verbose, TEXT("Redirected %s -> %s"), *Target.ToString(), *Redir->NewPath.ToString());
 		return Redir->NewPath;
 	}
-	return Target;
+
+	// If it wasn't an asset redirect, try applying CoreRedirects
+	FSoftObjectPath ReturnPath = Target;
+	ReturnPath.FixupCoreRedirects();
+	
+	return ReturnPath;
 }
 
 FSoftObjectPath FStreamableManager::HandleLoadedRedirector(UObjectRedirector* LoadedRedirector, FSoftObjectPath RequestedPath, FStreamable* RequestedStreamable)

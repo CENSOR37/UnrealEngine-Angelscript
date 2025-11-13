@@ -37,6 +37,8 @@ bool MobileMergeLocalLightsInBasepassEnabled(const FStaticShaderPlatform Platfor
 struct FMobileBasePassTextures
 {
 	FDBufferTextures DBufferTextures = {};
+	FRDGTextureRef ScreenSpaceShadowMaskTexture = nullptr;
+	FRDGTextureRef AmbientOcclusionTexture = nullptr;
 };
 
 BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FMobileBasePassUniformParameters, )
@@ -65,6 +67,11 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FMobileBasePassUniformParameters, )
 	SHADER_PARAMETER_SAMPLER(SamplerState, HalfResLocalFogVolumeViewSampler)
 	SHADER_PARAMETER_STRUCT_INCLUDE(FDBufferParameters, DBuffer)
 	SHADER_PARAMETER_STRUCT(FMobileScreenSpaceReflectionParams, SSRParams)
+	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SceneColorCopyTexture)
+	SHADER_PARAMETER_SAMPLER(SamplerState, SceneColorCopySampler)
+	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SceneDepthCopyTexture)
+	SHADER_PARAMETER_SAMPLER(SamplerState, SceneDepthCopySampler)
+	SHADER_PARAMETER(FVector4f, DistortionParams)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
 enum class EMobileBasePass
@@ -78,9 +85,11 @@ extern void SetupMobileBasePassUniformParameters(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View,
 	EMobileBasePass BasePass,
-	const FMobileBasePassTextures& MobileBasePassTextures,
-	FMobileBasePassUniformParameters& BasePassParameters,
-	bool bForRealtimeSkyCapture);
+	EMobileSceneTextureSetupMode SetupMode,
+	FMobileBasePassUniformParameters& BasePassParameters, 
+	const FMobileBasePassTextures& MobileBasePassTextures = {},
+	bool bForRealtimeSkyCapture = false,
+	bool bIsRenderingDeferredBasepass = false);
 
 extern TRDGUniformBufferRef<FMobileBasePassUniformParameters> CreateMobileBasePassUniformBuffer(
 	FRDGBuilder& GraphBuilder,
@@ -88,7 +97,8 @@ extern TRDGUniformBufferRef<FMobileBasePassUniformParameters> CreateMobileBasePa
 	EMobileBasePass BasePass,
 	EMobileSceneTextureSetupMode SetupMode,
 	const FMobileBasePassTextures& MobileBasePassTextures = {},
-	bool bForRealtimeSkyCapture = false);
+	bool bForRealtimeSkyCapture = false,
+	bool bIsRenderingDeferredBasepass = false);
 
 extern void SetupMobileDirectionalLightUniformParameters(
 	const FScene& Scene,
@@ -316,6 +326,7 @@ public:
 	TMobileBasePassPSBaseType() {}
 };
 
+typedef TArray<ELightMapPolicyType, TInlineAllocator<4>> FMobileLightMapPolicyTypeList;
 
 namespace MobileBasePass
 {
@@ -327,6 +338,8 @@ namespace MobileBasePass
 		bool bUsedDeferredShading,
 		bool bIsLitMaterial,
 		bool bIsTranslucent);
+
+	FMobileLightMapPolicyTypeList GetUniformLightMapPolicyTypeForPSOCollection(bool bLitMaterial, bool bTranslucent/*not used*/, bool bUsesDeferredShading, bool bCanReceiveCSM, bool bMovable);
 
 	bool GetShaders(
 		ELightMapPolicyType LightMapPolicyType,
@@ -355,8 +368,9 @@ public:
 		// We compile the point light shader combinations based on the project settings
 		const bool bIsLit = Parameters.MaterialParameters.ShadingModels.IsLit();
 		const bool bDeferredShadingEnabled = IsMobileDeferredShadingEnabled(Parameters.Platform);
-		const bool bIsTranslucent = IsTranslucentBlendMode(Parameters.MaterialParameters) || Parameters.MaterialParameters.ShadingModels.HasShadingModel(MSM_SingleLayerWater);
-		const bool bMaterialUsesForwardShading = bIsLit && bIsTranslucent;
+		const bool bIsTranslucent = IsTranslucentBlendMode(Parameters.MaterialParameters);
+		const bool bIsSLW = Parameters.MaterialParameters.ShadingModels.HasShadingModel(MSM_SingleLayerWater);
+		const bool bMaterialUsesForwardShading = bIsLit && (bIsTranslucent || bIsSLW);
 		// Translucent materials always support clustered shading on mobile deferred
 		const bool bForwardShading = !bDeferredShadingEnabled || bMaterialUsesForwardShading;
 
@@ -382,9 +396,11 @@ public:
 		const bool bMobileUsesShadowMaskTexture = MobileUsesShadowMaskTexture(Parameters.Platform);
 		const bool bEnableClusteredReflections = MobileForwardEnableClusteredReflections(Parameters.Platform);
 		const bool bDeferredShadingEnabled = IsMobileDeferredShadingEnabled(Parameters.Platform);
-		const bool bTranslucentMaterial = IsTranslucentBlendMode(Parameters.MaterialParameters) || Parameters.MaterialParameters.ShadingModels.HasShadingModel(MSM_SingleLayerWater);
+		const bool bTranslucentMaterial = IsTranslucentBlendMode(Parameters.MaterialParameters);
+		const bool bIsSLW = Parameters.MaterialParameters.ShadingModels.HasShadingModel(MSM_SingleLayerWater);
+		const bool bTranslucentOrSLWMaterial = bTranslucentMaterial || bIsSLW;
 		const bool bIsLit = Parameters.MaterialParameters.ShadingModels.IsLit();
-		const bool bMaterialUsesForwardShading = bIsLit && bTranslucentMaterial;
+		const bool bMaterialUsesForwardShading = bIsLit && bTranslucentOrSLWMaterial;
 		// Translucent materials always support clustered shading on mobile deferred
 		const bool bForwardShading = !bDeferredShadingEnabled || bMaterialUsesForwardShading;
 				
@@ -401,18 +417,18 @@ public:
 		uint32 MergedLocalLights = 0u;
 		if (LocalLightSetting == EMobileLocalLightSetting::LOCAL_LIGHTS_BUFFER)
 		{
-			if (MobileMergeLocalLightsInPrepassEnabled(Parameters.Platform) && !bTranslucentMaterial)
+			if (MobileMergeLocalLightsInPrepassEnabled(Parameters.Platform) && !bTranslucentOrSLWMaterial)
 			{
 				MergedLocalLights = 1u;
 			}
-			else if (MobileMergeLocalLightsInBasepassEnabled(Parameters.Platform) || bTranslucentMaterial)
+			else if (MobileMergeLocalLightsInBasepassEnabled(Parameters.Platform) || bTranslucentOrSLWMaterial)
 			{
 				MergedLocalLights = 2u;
 			}
 		}
 		OutEnvironment.SetDefine(TEXT("MERGED_LOCAL_LIGHTS_MOBILE"), MergedLocalLights);
 		OutEnvironment.SetDefine(TEXT("ENABLE_CLUSTERED_REFLECTION"), bEnableClusteredReflections ? 1u : 0u);
-		OutEnvironment.SetDefine(TEXT("USE_SHADOWMASKTEXTURE"), bMobileUsesShadowMaskTexture && !bTranslucentMaterial ? 1u : 0u);
+		OutEnvironment.SetDefine(TEXT("ENABLE_SHADOWMASKTEXTURE"), bMobileUsesShadowMaskTexture && !bTranslucentOrSLWMaterial ? 1u : 0u);
 		OutEnvironment.SetDefine(TEXT("ENABLE_DBUFFER_TEXTURES"), Parameters.MaterialParameters.MaterialDomain == MD_Surface ? 1u : 0u);
 		EMobileTranslucentColorTransmittanceMode TranslucentColorTransmittanceMode = EMobileTranslucentColorTransmittanceMode::DEFAULT;
 		if (MaterialRequiresColorTransmittanceBlending(Parameters.MaterialParameters))
@@ -422,7 +438,10 @@ public:
 		OutEnvironment.SetDefine(TEXT("MOBILE_TRANSLUCENT_COLOR_TRANSMITTANCE_DUAL_SRC_BLENDING"), TranslucentColorTransmittanceMode == EMobileTranslucentColorTransmittanceMode::DUAL_SRC_BLENDING ? 1u : 0u);
 		OutEnvironment.SetDefine(TEXT("MOBILE_TRANSLUCENT_COLOR_TRANSMITTANCE_PROGRAMMABLE_BLENDING"), TranslucentColorTransmittanceMode == EMobileTranslucentColorTransmittanceMode::PROGRAMMABLE_BLENDING ? 1u : 0u);
 		OutEnvironment.SetDefine(TEXT("MOBILE_TRANSLUCENT_COLOR_TRANSMITTANCE_SINGLE_SRC_BLENDING"), TranslucentColorTransmittanceMode == EMobileTranslucentColorTransmittanceMode::SINGLE_SRC_BLENDING ? 1u : 0u);
-		OutEnvironment.SetDefine(TEXT("MOBILE_SSR_ENABLED"), AreMobileScreenSpaceReflectionsEnabled(Parameters.Platform) ? 1u : 0u);
+		OutEnvironment.SetDefine(TEXT("MOBILE_SSR_ENABLED"), ((!bDeferredShadingEnabled && AreMobileScreenSpaceReflectionsEnabled(Parameters.Platform)) || (bIsSLW && MobileSupportsSM5MaterialNodes(Parameters.Platform))) ? 1u : 0u);
+
+		const bool bSupportCapsule = MobileSupportsSM5MaterialNodes(Parameters.Platform);
+		OutEnvironment.SetDefine(TEXT("MOBILE_SHADING_PATH_SUPPORT_CAPSULE_LIGHT"), bSupportCapsule ? 1u : 0u);
 	}
 	
 	/** Initialization constructor. */
@@ -507,6 +526,7 @@ private:
 	const bool bDeferredShading; 
 	// Whether this pass uses deferred shading
 	const bool bPassUsesDeferredShading; 
+	EDepthDrawingMode EarlyZPassMode;
 };
 
 ENUM_CLASS_FLAGS(FMobileBasePassMeshProcessor::EFlags);

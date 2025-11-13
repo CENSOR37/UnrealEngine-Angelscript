@@ -82,6 +82,8 @@ namespace RenderInterpolationCVars
 {
 	bool bRenderInterpDebugDrawResimTrigger = false;
 	static FAutoConsoleVariableRef CVarRenderInterpDebugDrawResimTrigger(TEXT("p.RenderInterp.DebugDraw.ResimTrigger"), bRenderInterpDebugDrawResimTrigger, TEXT("Draw debug lines for physics render interpolation, also needs p.Chaos.DebugDraw.Enabled set"));
+	float RenderInterpDebugDrawResimBoxScale= 1.0f;
+	static FAutoConsoleVariableRef CVarRenderInterpDebugDrawResimBoxScale(TEXT("p.RenderInterp.DebugDraw.ResimBoxScale"), RenderInterpDebugDrawResimBoxScale, TEXT("Draw debug lines for physics render interpolation, also needs p.Chaos.DebugDraw.Enabled set"));
 }
 
 namespace PhysicsReplicationCVars
@@ -144,6 +146,9 @@ namespace PhysicsReplicationCVars
 
 		bool bDrawDebug = false;
 		static FAutoConsoleVariableRef CVarResimDrawDebug(TEXT("np2.Resim.DrawDebug"), bDrawDebug, TEXT("Resimulation debug draw-calls"));
+
+		float LogOutOfBoundsTimeLimit = 5.0f;
+		static FAutoConsoleVariableRef CVarResimLogOutOfBoundsTimeLimit(TEXT("np2.Resim.LogOutOfBoundsTimeLimit"), LogOutOfBoundsTimeLimit, TEXT("Time that received targets needs to be within rewind bounds again before printing log that we are back in sync again. A new desync log will not be printed before an in-sync log has been printed."));
 	}
 
 	namespace PredictiveInterpolationCVars
@@ -633,12 +638,13 @@ bool FPhysicsReplication::ApplyRigidBodyState(float DeltaSeconds, FBodyInstance*
 	bool bCorrectConnectedBodiesFriction = PhysicsReplicationCVars::DefaultReplicationCVars::bCorrectConnectedBodiesFriction;
 
 	// Assign per-actor settings from NetworkPhysicSettingsComponent if this actor has one
-	if (SettingsCurrent.Get())
+	if (SettingsCurrent.IsValid())
 	{
-		MaxLinearHardSnapDistance = SettingsCurrent.Get()->DefaultReplicationSettings.GetMaxLinearHardSnapDistance(MaxLinearHardSnapDistance);
-		bHardsnapLegacyInPT = SettingsCurrent.Get()->DefaultReplicationSettings.GetHardsnapDefaultLegacyInPT();
-		bCorrectConnectedBodies = SettingsCurrent.Get()->DefaultReplicationSettings.GetCorrectConnectedBodies();
-		bCorrectConnectedBodiesFriction = SettingsCurrent.Get()->DefaultReplicationSettings.GetCorrectConnectedBodiesFriction();
+		const FNetworkPhysicsSettingsData& SettingsData = SettingsCurrent.Pin()->GetSettings();
+		MaxLinearHardSnapDistance = SettingsData.DefaultReplicationSettings.GetMaxLinearHardSnapDistance(MaxLinearHardSnapDistance);
+		bHardsnapLegacyInPT = SettingsData.DefaultReplicationSettings.GetHardsnapDefaultLegacyInPT();
+		bCorrectConnectedBodies = SettingsData.DefaultReplicationSettings.GetCorrectConnectedBodies();
+		bCorrectConnectedBodiesFriction = SettingsData.DefaultReplicationSettings.GetCorrectConnectedBodiesFriction();
 	}
 
 	// Get Current state
@@ -886,19 +892,19 @@ void FPhysicsReplicationAsync::OnPhysicsObjectUnregistered_Internal(Chaos::FCons
 	ObjectToSettings.Remove(PhysicsObject);
 }
 
-void FPhysicsReplicationAsync::RegisterSettings(Chaos::FConstPhysicsObjectHandle PhysicsObject, FNetworkPhysicsSettingsAsync InSettings)
+void FPhysicsReplicationAsync::RegisterSettings(Chaos::FConstPhysicsObjectHandle PhysicsObject, TWeakPtr<const FNetworkPhysicsSettingsData> InSettings)
 {
 	if (PhysicsObject != nullptr)
 	{
-		FNetworkPhysicsSettingsAsync& Settings = ObjectToSettings.FindOrAdd(PhysicsObject);
+		TWeakPtr<const FNetworkPhysicsSettingsData>& Settings = ObjectToSettings.FindOrAdd(PhysicsObject);
 		Settings = InSettings;
 	}
 }
 
 void FPhysicsReplicationAsync::FetchObjectSettings(Chaos::FConstPhysicsObjectHandle PhysicsObject)
 {
-	FNetworkPhysicsSettingsAsync* CustomSettings = ObjectToSettings.Find(PhysicsObject);
-	SettingsCurrent = (CustomSettings != nullptr) ? *CustomSettings : SettingsDefault;
+	TWeakPtr<const FNetworkPhysicsSettingsData>* CustomSettings = ObjectToSettings.Find(PhysicsObject);
+	SettingsCurrent = (CustomSettings && (*CustomSettings).IsValid()) ? *(*CustomSettings).Pin().Get() : SettingsDefault;
 }
 
 void FPhysicsReplicationAsync::OnPostInitialize_Internal()
@@ -917,6 +923,8 @@ void FPhysicsReplicationAsync::OnPreSimulate_Internal()
 
 	Chaos::FPBDRigidsSolver* RigidsSolver = static_cast<Chaos::FPBDRigidsSolver*>(GetSolver());
 	check(RigidsSolver);
+
+	ResimErrorLogTimer += RigidsSolver->GetAsyncDeltaTime();
 
 	// Early out if this is a resim frame
 	Chaos::FRewindData* RewindData = RigidsSolver->GetRewindData();
@@ -1051,7 +1059,7 @@ void FPhysicsReplicationAsync::UpdateRewindDataTarget(const FPhysicsRepAsyncInpu
 	{
 		// Cache all target states inside RewindData
 		const int32 LocalFrame = Input.ServerFrame - *Input.FrameOffset;
-		RewindData->SetTargetStateAtFrame(*Handle, LocalFrame, Chaos::FFrameAndPhase::EParticleHistoryPhase::PostPushData,
+		RewindData->SetTargetStateAtFrame(*Handle, LocalFrame, Chaos::FFrameAndPhase::EParticleHistoryPhase::PrePushData,
 			Input.TargetState.Position, Input.TargetState.Quaternion,
 			Input.TargetState.LinVel, FMath::DegreesToRadians(Input.TargetState.AngVel), (Input.TargetState.Flags & ERigidBodyFlags::Sleeping));
 	}
@@ -1385,10 +1393,28 @@ void FPhysicsReplicationAsync::CheckTargetResimValidity(FReplicatedPhysicsTarget
 
 			Target.RepMode = EPhysicsReplicationMode::PredictiveInterpolation;
 		}
+		
+		if (ResimOutOfBoundsCounter == 0)
+		{
+			UE_LOG(LogPhysics, Warning, TEXT("FPhysicsReplication DESYNCED - received target frame (%d) out of rewind data bounds (%d, %d) - %s - Target will use %s")
+				, LocalFrame, RewindData->GetEarliestFrame_Internal(), RewindData->CurrentFrame()
+					, (LocalFrame < RewindData->GetEarliestFrame_Internal()) 
+					? TEXT("Client is far ahead of the server, server might be dropping frames.") 
+					: TEXT("Client is behind the server, client might be dropping frames."), *UEnum::GetValueAsString(Target.RepMode));
+		}
 
-		UE_LOG(LogPhysics, Warning, TEXT("FPhysicsReplication received target frame (%d) out of rewind data bounds (%d, %d) - %s - Target will use EPhysicsReplicationMode: %s"),
-			LocalFrame, RewindData->GetEarliestFrame_Internal(), RewindData->CurrentFrame(), (LocalFrame < RewindData->GetEarliestFrame_Internal()) ? TEXT("Client is far ahead of the server, server might be dropping frames.") : TEXT("Client is behind the server, client might be dropping frames."), *UEnum::GetValueAsString(Target.RepMode));
-	}	
+		ResimOutOfBoundsCounter++;
+		ResimErrorLogTimer = 0;
+	}
+	else
+	{
+		if (ResimOutOfBoundsCounter > 0 && ResimErrorLogTimer > PhysicsReplicationCVars::ResimulationCVars::LogOutOfBoundsTimeLimit)
+		{
+			UE_LOG(LogPhysics, Log, TEXT("FPhysicsReplication IN-SYNC - Received targets have now been within rewind data bounds again for at least %f seconds"), ResimErrorLogTimer);
+
+			ResimOutOfBoundsCounter = 0;
+		}
+	}
 }
 
 void FPhysicsReplicationAsync::ApplyPhysicsReplicationLOD(Chaos::FConstPhysicsObjectHandle PhysicsObjectHandle, FReplicatedPhysicsTargetAsync& Target, const uint32 LODFLags)
@@ -2187,7 +2213,7 @@ bool FPhysicsReplicationAsync::ResimulationReplication(Chaos::FPBDRigidParticleH
 	const bool bShouldSleep = (Target.TargetState.Flags & ERigidBodyFlags::Sleeping) != 0;
 	bool bClearTarget = true;
 
-	static constexpr Chaos::FFrameAndPhase::EParticleHistoryPhase RewindPhase = Chaos::FFrameAndPhase::EParticleHistoryPhase::PostPushData;
+	static constexpr Chaos::FFrameAndPhase::EParticleHistoryPhase RewindPhase = Chaos::FFrameAndPhase::EParticleHistoryPhase::PrePushData;
 	
 	// Get state from locally cached history for frame corresponding to received data
 	const Chaos::FGeometryParticleState PastState = RewindData->GetPastStateAtFrame(*Handle, LocalFrame, RewindPhase);
@@ -2275,7 +2301,8 @@ bool FPhysicsReplicationAsync::ResimulationReplication(Chaos::FPBDRigidParticleH
 		if (bShouldTriggerResim)
 		{
 			FVector Box = RenderInterpolationCVars::bRenderInterpDebugDrawResimTrigger ? FVector(6, 3, 2) : FVector(40, 20, 10);
-			const float DrawThickness = RenderInterpolationCVars::bRenderInterpDebugDrawResimTrigger ? 0.5f : 1.5f;
+			Box *= RenderInterpolationCVars::RenderInterpDebugDrawResimBoxScale;
+			const float DrawThickness = (RenderInterpolationCVars::bRenderInterpDebugDrawResimTrigger ? 0.5f : 1.5f) * RenderInterpolationCVars::RenderInterpDebugDrawResimBoxScale;
 
 			if (RenderInterpolationCVars::bRenderInterpDebugDrawResimTrigger) // Resim debug draw extension for render interpolation 
 			{

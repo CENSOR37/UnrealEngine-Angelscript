@@ -11,6 +11,7 @@ namespace mx = MaterialX;
 FMaterialXBase::FMaterialXBase(UInterchangeBaseNodeContainer& BaseNodeContainer)
 	: NodeContainer(BaseNodeContainer)
 	, bIsSubstrateEnabled(FMaterialXManager::GetInstance().IsSubstrateEnabled())
+	, bIsSubstrateAdaptiveGBufferEnabled(FMaterialXManager::GetInstance().IsSubstrateAdaptiveGBufferEnabled())
 {}
 
 void FMaterialXBase::UpdateDocumentRecursively(MaterialX::GraphElementPtr Graph)
@@ -22,6 +23,7 @@ void FMaterialXBase::UpdateDocumentRecursively(MaterialX::GraphElementPtr Graph)
 	//For example the node tiledimage is just a succession of the nodes image, multiply, add, etc.
 	Graph->flattenSubgraphs(mx::EMPTY_STRING, [](mx::NodePtr Node){return FMaterialXManager::GetInstance().FilterNodeGraph(Node);} );
 
+	ConvertGeomPropValueNodesToTexCoord(Graph);
 	ConvertNeutralNodesToDot(Graph);
 
 	mx::DocumentPtr Document = Graph->getDocument();
@@ -40,6 +42,10 @@ void FMaterialXBase::SetNodeDefinition(const char* NodeDef)
 	this->NodeDefinition = NodeDef;
 }
 
+void FMaterialXBase::SetTranslator(const UInterchangeTranslatorBase* InTranslator)
+{
+	Translator = InTranslator;
+}
 
 void FMaterialXBase::AddTexCoordToTiledImageNodes(MaterialX::ElementPtr Graph)
 {
@@ -150,6 +156,27 @@ void FMaterialXBase::ConvertNeutralNodesToDot(MaterialX::ElementPtr NodeGraph)
 	}
 }
 
+void FMaterialXBase::ConvertGeomPropValueNodesToTexCoord(MaterialX::GraphElementPtr Graph)
+{
+	const std::vector<mx::NodePtr> Nodes = Graph->getChildrenOfType<mx::Node>(mx::Category::GeomPropValue);
+	for (mx::NodePtr Node : Nodes)
+	{
+		if (Node->getType() != mx::Type::Vector2)
+		{
+			continue;
+		}
+
+		mx::InputPtr Input = Node->getInput("geomprop");
+		if (!(Input && Input->getValueString() == "st"))
+		{
+			continue;
+		}
+
+		// the default UV set is 0 (input "index" value=0)
+		Graph->changeChildCategory(Node, mx::Category::TexCoord);
+	}
+}
+
 MaterialX::NodePtr FMaterialXBase::CreateNode(MaterialX::ElementPtr NodeGraph, const char* NodeName, const char* Category, const TArray<FInputToCopy>& InputsToCopy, const TArray<FInputToCreate>& InputsToCreate)
 {
 	std::string UniqueNodeName{ NodeName + std::string{"_"} + Category };
@@ -226,7 +253,7 @@ MaterialX::InputPtr FMaterialXBase::GetInput(MaterialX::NodePtr Node, const char
 	return Input;
 }
 
-FLinearColor FMaterialXBase::GetLinearColor(MaterialX::InputPtr Input)
+FLinearColor FMaterialXBase::GetLinearColor(MaterialX::InputPtr Input) const
 {
 	//we assume that the default color space is linear
 	FLinearColor LinearColor = FLinearColor::Black;
@@ -258,7 +285,7 @@ FLinearColor FMaterialXBase::GetLinearColor(MaterialX::InputPtr Input)
 	}
 	else
 	{
-		UE_LOG(LogInterchangeImport, Warning, TEXT("<%hs>-<%hs>: Colorspace %s is not supported yet, falling back to linear"),
+		MTLX_LOG("MaterialXGetLinearColor", "<{0}>-<{1}>: Colorspace {2} is not supported yet, falling back to linear space",
 			   Input->getParent()->getName().c_str(),
 			   Input->getName().c_str(),
 			   *ColorSpace);

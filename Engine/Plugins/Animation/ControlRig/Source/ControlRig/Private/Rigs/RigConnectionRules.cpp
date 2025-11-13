@@ -216,6 +216,10 @@ FRigElementResolveResult FRigAndConnectionRule::Resolve(const FRigBaseElement* I
 	TSharedPtr<FStructOnScope> Storage;
 	for(const FRigConnectionRuleStash& ChildRule : ChildRules)
 	{
+		if (!ChildRule.IsValid())
+		{
+			continue;
+		}
 		if(const FRigConnectionRule* Rule = ChildRule.Get(Storage))
 		{
 			Result = Rule->Resolve(InTarget, InRuleInput);
@@ -241,6 +245,10 @@ FRigElementResolveResult FRigOrConnectionRule::Resolve(const FRigBaseElement* In
 	TSharedPtr<FStructOnScope> Storage;
 	for(const FRigConnectionRuleStash& ChildRule : ChildRules)
 	{
+		if (!ChildRule.IsValid())
+		{
+			continue;
+		}
 		if(const FRigConnectionRule* Rule = ChildRule.Get(Storage))
 		{
 			Result = Rule->Resolve(InTarget, InRuleInput);
@@ -333,9 +341,9 @@ FRigElementResolveResult FRigChildOfPrimaryConnectionRule::Resolve(const FRigBas
 		}
 	}
 
-	static const FNoDependenciesProvider NoDependencyProvider;
+	static const FEmptyRigDependenciesProvider EmptyRigDependenciesProvider;
 	if(!InRuleInput.GetHierarchy()->IsParentedTo(
-		const_cast<FRigBaseElement*>(InTarget), const_cast<FRigTransformElement*>(PrimaryTarget), NoDependencyProvider))
+		const_cast<FRigBaseElement*>(InTarget), const_cast<FRigTransformElement*>(PrimaryTarget), EmptyRigDependenciesProvider))
 	{
 		Result.SetInvalidTarget(FText::FromString(FString::Printf(IsNotAChildOfFormat, *InTarget->GetKey().ToString())));
 	}

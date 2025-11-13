@@ -30,6 +30,7 @@
 #include "ObjectTools.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "ToolMenu.h"
+#include "VerseVM/VVMVerseClass.h"
 #include "Virtualization/VirtualizationSystem.h"
 
 #define LOCTEXT_NAMESPACE "ContentBrowserAssetDataSource"
@@ -192,6 +193,13 @@ void EnumerateAssetItemPayloads(const UContentBrowserDataSource* InOwnerDataSour
 
 bool IsPrimaryAsset(const FAssetData& InAssetData)
 {
+	if (InAssetData.AssetClassPath == UVerseClass::VerseClassTopLevelAssetPath)
+	{
+		// We should not be showing generic compiled Verse classes, only `creative_device` subclasses and other types that 
+		// can be drag-and-dropped into the level. We create aliases to display these elsewhere (ie: See FVerseClassAlias)
+		return false;
+	}
+
 	// Both GetOptionalOuterPathName and IsUAsset currently do not work on cooked assets
 	//
 	// GetOptionalOuterPathName is not serialized to the asset registry during cook
@@ -212,6 +220,13 @@ bool IsPrimaryAsset(const FAssetData& InAssetData)
 
 bool IsPrimaryAsset(UObject* InObject)
 {
+	if (const UVerseClass* VerseClass = Cast<UVerseClass>(InObject))
+	{
+		// We should not be showing generic compiled Verse classes, only `creative_device` subclasses and other types that 
+		// can be drag-and-dropped into the level. We create aliases to display these elsewhere (ie: See FVerseClassAlias)
+		return false;
+	}
+
 	// External assets are not displayed in the Content Browser or other asset pickers
 	const bool bIsExternalAsset = InObject->IsPackageExternal();
 	
@@ -830,7 +845,7 @@ bool CanPrivatizeAssetFileItem(IAssetTools* InAssetTools, const FContentBrowserA
 	return true;
 }
 
-bool DeleteItems(IAssetTools* InAssetTools, IAssetRegistry* InAssetRegistry, const UContentBrowserDataSource* InOwnerDataSource, TArrayView<const FContentBrowserItemData> InItems)
+bool DeleteItems(FContentBrowserModule* InContentBrowserModule, IAssetTools* InAssetTools, IAssetRegistry* InAssetRegistry, const UContentBrowserDataSource* InOwnerDataSource, TArrayView<const FContentBrowserItemData> InItems)
 {
 	TArray<TSharedRef<const FContentBrowserAssetFolderItemDataPayload>, TInlineAllocator<16>> FolderPayloads;
 	TArray<FAssetData> AssetDatas;
@@ -872,7 +887,7 @@ bool DeleteItems(IAssetTools* InAssetTools, IAssetRegistry* InAssetRegistry, con
 
 	if (FolderPayloads.Num() > 0)
 	{
-		bDidDelete |= DeleteAssetFolderItems(FolderPayloads);
+		bDidDelete |= DeleteAssetFolderItems(InContentBrowserModule, FolderPayloads);
 	}
 
 	if (AssetDatas.Num() > 0)
@@ -918,7 +933,7 @@ bool PrivatizeItems(IAssetTools* InAssetTools, IAssetRegistry* InAssetRegistry, 
 	return ObjectTools::PrivatizeAssets(AssetsToPrivatize, /*bShowConfirmation*/true, InAssetAccessSpecifier) > 0;
 }
 
-bool DeleteAssetFolderItems(TArrayView<const TSharedRef<const FContentBrowserAssetFolderItemDataPayload>> InFolderPayloads)
+bool DeleteAssetFolderItems(FContentBrowserModule* InContentBrowserModule, TArrayView<const TSharedRef<const FContentBrowserAssetFolderItemDataPayload>> InFolderPayloads)
 {
 	TArray<FContentBrowserItemPath> ItemPathsToDelete;
 	ItemPathsToDelete.Reserve(InFolderPayloads.Num());
@@ -928,8 +943,7 @@ bool DeleteAssetFolderItems(TArrayView<const TSharedRef<const FContentBrowserAss
 		ItemPathsToDelete.Add(FContentBrowserItemPath(FolderPayload->GetInternalPath(), EContentBrowserPathType::Internal));
 	}
 
-	FContentBrowserModule& ContentBrowserModule = FModuleManager::Get().GetModuleChecked<FContentBrowserModule>(TEXT("ContentBrowser"));
-	ContentBrowserModule.GetOnDeleteFolders().Broadcast(ItemPathsToDelete);
+	InContentBrowserModule->GetOnDeleteFolders().Broadcast(ItemPathsToDelete);
 
 	TArray<FString> FoldersToDelete;
 	Algo::Transform(ItemPathsToDelete, FoldersToDelete, [](FContentBrowserItemPath ItemPath) { return ItemPath.GetInternalPathString(); });
@@ -1439,18 +1453,11 @@ void AppendAssetExportText(const FAssetData& AssetData, FString& InOutStr)
 
 void AppendAssetObjectPath(const FAssetData& AssetData, FString& InOutStr)
 {
-	if (InOutStr.IsEmpty())
+	if (!InOutStr.IsEmpty())
 	{
-		InOutStr = AssetData.GetObjectPathString();
+		InOutStr += LINE_TERMINATOR;
 	}
-	else
-	{
-		if (InOutStr.Len() > 0)
-		{
-			InOutStr += LINE_TERMINATOR;
-		}
-		InOutStr += AssetData.GetObjectPathString();
-	}
+	AssetData.AppendObjectPath(InOutStr);
 }
 
 void AppendAssetPackageName(const FAssetData& AssetData, FString& InOutStr)
@@ -1719,8 +1726,17 @@ void GetGenericItemAttribute(const FName InTagKey, const FString& InTagValue, co
 	}
 }
 
-bool GetItemAttribute(const UContentBrowserDataSource* InOwnerDataSource, const FContentBrowserItemData& InItem, const bool InIncludeMetaData, const FName InAttributeKey, FContentBrowserItemDataAttributeValue& OutAttributeValue)
+bool GetItemAttribute(FContentBrowserModule* InContentBrowserModule, const UContentBrowserDataSource* InOwnerDataSource, const FContentBrowserItemData& InItem, const bool InIncludeMetaData, const FName InAttributeKey, FContentBrowserItemDataAttributeValue& OutAttributeValue)
 {
+	// First see if another module hooked this to provide its own customizations. If it did, we can be done here.
+	for(const FGetItemDataAttribute& Delegate : InContentBrowserModule->GetAllItemDataAttributeDelegates())
+	{
+		if (Delegate.Execute(InItem, InIncludeMetaData, InAttributeKey, OutAttributeValue))
+		{
+			return true;
+		}
+	}
+
 	if (TSharedPtr<const FContentBrowserAssetFolderItemDataPayload> FolderPayload = GetAssetFolderItemPayload(InOwnerDataSource, InItem))
 	{
 		return GetAssetFolderItemAttribute(*FolderPayload, InIncludeMetaData, InAttributeKey, OutAttributeValue);
@@ -1821,10 +1837,10 @@ bool GetAssetFileItemAttribute(const FContentBrowserAssetFileItemDataPayload& In
 		{
 			if (TSharedPtr<IAssetTypeActions> AssetTypeActions = InAssetPayload.GetAssetTypeActions())
 			{
-				const FText AssetDisplayName = AssetTypeActions->GetDisplayNameFromAssetData(InAssetPayload.GetAssetData());
+				FText AssetDisplayName = AssetTypeActions->GetDisplayNameFromAssetData(InAssetPayload.GetAssetData());
 				if (!AssetDisplayName.IsEmpty())
 				{
-					OutAttributeValue.SetValue(AssetDisplayName);
+					OutAttributeValue.SetValue(MoveTemp(AssetDisplayName));
 				}
 				else
 				{
@@ -1841,10 +1857,10 @@ bool GetAssetFileItemAttribute(const FContentBrowserAssetFileItemDataPayload& In
 			{
 				FWarnIfAssetsLoadedInScope WarnIfAssetLoadedInScope({ InAssetPayload.GetAssetData() });
 				
-				const FText AssetDescription = AssetDefinition->GetAssetDescription(InAssetPayload.GetAssetData());
+				FText AssetDescription = AssetDefinition->GetAssetDescription(InAssetPayload.GetAssetData());
 				if (!AssetDescription.IsEmpty())
 				{
-					OutAttributeValue.SetValue(AssetDescription);
+					OutAttributeValue.SetValue(MoveTemp(AssetDescription));
 					return true;
 				}
 			}
@@ -2059,6 +2075,32 @@ bool GetAssetDataAttributes(const FAssetData& InAssetData, const bool InIncludeM
 	}
 
 	return true;
+}
+
+bool GetAssetAccessSpecifier(const UContentBrowserDataSource* InOwnerDataSource, const FContentBrowserItemData& InItem, EAssetAccessSpecifier& OutAssetAccessSpecifier)
+{
+	if (TSharedPtr<const FContentBrowserAssetFileItemDataPayload> AssetPayload = GetAssetFileItemPayload(InOwnerDataSource, InItem))
+	{
+		OutAssetAccessSpecifier = AssetPayload->GetAssetData().GetAssetAccessSpecifier();
+		return true;
+	}
+
+	return false;
+}
+
+bool CanModifyAssetAccessSpecifier(IAssetTools* InAssetTools, const UContentBrowserDataSource* InOwnerDataSource, const FContentBrowserItemData& InItem)
+{
+	check(InAssetTools);
+
+	if (TSharedPtr<const FContentBrowserAssetFileItemDataPayload> AssetPayload = GetAssetFileItemPayload(InOwnerDataSource, InItem))
+	{
+		FNameBuilder AssetPath;
+		FTopLevelAssetPath(AssetPayload->GetAssetData().PackageName, AssetPayload->GetAssetData().AssetName).AppendString(AssetPath);
+
+		return InAssetTools->CanAssetBePublic(AssetPath);
+	}
+
+	return false;
 }
 
 void PopulateAssetFolderContextMenu(UContentBrowserDataSource* InOwnerDataSource, UToolMenu* InMenu, FAssetFolderContextMenu& InAssetFolderContextMenu)

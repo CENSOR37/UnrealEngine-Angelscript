@@ -7,6 +7,8 @@
 #include "Containers/Array.h"
 #include "ContentBrowserDelegates.h"
 #include "CoreMinimal.h"
+#include "AssetTypeCategories.h"
+#include "IAssetTools.h"
 #include "Delegates/Delegate.h"
 #include "Experimental/ContentBrowserViewExtender.h"
 #include "HAL/PlatformCrt.h"
@@ -175,6 +177,12 @@ public:
 	/** Delegates to be called to extend list of content browser Plugin Filters*/
 	virtual TArray<FAddPathViewPluginFilters>& GetAddPathViewPluginFilters() { return PathViewPluginFilters; }
 
+	/** Delegates to call to provide the value for a ContentBrowserItemData's attribute */
+	PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+	UE_EXPERIMENTAL(5.7, "GetAllItemDataAttributeDelegates() is experimental while a newer system is in active development.")
+	virtual TArray<FGetItemDataAttribute>& GetAllItemDataAttributeDelegates() { return ItemDataAttributeDelegates; }
+	PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
+
 	/** Register a delegate that creates a custom view that can show up inside SAssetView in the Content Browser */
 	virtual void SetContentBrowserViewExtender(const FCreateViewExtender& InCreateViewExtender);
 	/** Get the currently registered custom view */
@@ -219,9 +227,24 @@ public:
 	{
 		return OnSetFolderColor;
 	}
-	
+
+	struct FWizard
+	{
+		FName WizardIdentifier;
+		FText DisplayName;
+		FText Description;
+		FSlateIcon Icon;
+		FAdvancedAssetCategory CategoryPath;
+		FSimpleDelegate OnOpen;
+	};
+
+	CONTENTBROWSER_API void RegisterWizard(const FWizard& InWizard);
+	CONTENTBROWSER_API void UnregisterWizard(const FName WizardIdentifier);
+	CONTENTBROWSER_API const TArray<FWizard>& GetWizards() const;
 
 private:
+	TArray<FWizard> Wizards;
+	
 	/** Handle changes to content browser settings */
 	void ContentBrowserSettingChanged(FName InName);
 	
@@ -253,6 +276,11 @@ private:
 
 	/** All delegates that extend available path view plugin filters */
 	TArray<FAddPathViewPluginFilters> PathViewPluginFilters;
+
+	/** All delegates that return values for ContentItemData attributes */
+	PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+	TArray<FGetItemDataAttribute> ItemDataAttributeDelegates;
+	PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
 
 	FOnFilterChanged OnFilterChanged;
 	FOnSearchBoxChanged OnSearchBoxChanged;

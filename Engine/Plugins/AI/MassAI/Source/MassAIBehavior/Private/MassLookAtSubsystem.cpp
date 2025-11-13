@@ -9,6 +9,8 @@
 #include "MassSignalSubsystem.h"
 #include "MassStateTreeTypes.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MassLookAtSubsystem)
+
 namespace UE::Mass::LookAt::Private
 {
 void FlushCommands(FMassEntityManager& EntityManager, const TSharedPtr<FMassCommandBuffer>& CommandBuffer)
@@ -57,10 +59,10 @@ bool CreateRequests(FMassEntityManager& InEntityManager
 				, CustomInterpolationSpeed
 			})});
 
-		UE_VLOG_UELOG(InEntityManager.GetOwner(), LogMassBehavior, Log, TEXT("Created LookAt Request '%s', Target '%s', Priority=%s")
+		UE_VLOG_UELOG(InEntityManager.GetOwner(), LogMassBehavior, Log, TEXT("Created LookAt Request '%s', Target '%s', Priority=%u")
 			, *LexToString(Requests[Index])
 			, *LexToString(TargetEntity)
-			, *LexToString(Priority.Get()))
+			, Priority.Get());
 	}
 
 	return true;
@@ -290,7 +292,7 @@ FMassLookAtRequestHandle UMassLookAtSubsystem::CreateLookAtPositionRequest(
 
 	UE::Mass::LookAt::Private::FlushCommands(EntityManager, CommandBuffer);
 
-	return FMassLookAtRequestHandle{RequestEntity, TargetEntity};
+	return FMassLookAtRequestHandle{RequestEntity, TargetEntity, /*bTargetEntityOwnedByRequest*/true};
 }
 
 FMassLookAtRequestHandle UMassLookAtSubsystem::CreateLookAtActorRequest(
@@ -367,7 +369,7 @@ FMassLookAtRequestHandle UMassLookAtSubsystem::CreateLookAtActorRequest(
 
 	UE::Mass::LookAt::Private::FlushCommands(EntityManager, CommandBuffer);
 
-	return FMassLookAtRequestHandle{RequestEntity, TargetEntity};
+	return FMassLookAtRequestHandle{RequestEntity, TargetEntity, /*bTargetEntityOwnedByRequest*/false};
 }
 
 void UMassLookAtSubsystem::DeleteRequest(const FMassLookAtRequestHandle RequestHandle) const
@@ -398,7 +400,14 @@ void UMassLookAtSubsystem::DeleteRequest(const FMassLookAtRequestHandle RequestH
 	const TSharedPtr<FMassCommandBuffer> CommandBuffer = MakeShareable(new FMassCommandBuffer());
 	CommandBuffer->PushCommand<FMassDeferredDestroyCommand>([RequestHandle](FMassEntityManager& InEntityManager)
 		{
-			InEntityManager.BatchDestroyEntities({ RequestHandle.Request, RequestHandle.Target });
+			if (RequestHandle.bTargetEntityOwnedByRequest)
+			{
+				InEntityManager.BatchDestroyEntities({ RequestHandle.Request, RequestHandle.Target });
+			}
+			else
+			{
+				InEntityManager.DestroyEntity(RequestHandle.Request);
+			}
 		});
 
 	UE::Mass::LookAt::Private::FlushCommands(EntitySubsystem->GetMutableEntityManager(), CommandBuffer);
@@ -650,7 +659,7 @@ FString UMassLookAtSubsystem::DebugGetRequestsString(const FMassEntityHandle InE
 	const int32* ViewerDataIndex = ViewerHandleToIndexMap.Find(InEntity);
 
 	TStringBuilder<256> Builder;
-	if (*ViewerDataIndex && *ViewerDataIndex != INDEX_NONE)
+	if (ViewerDataIndex && *ViewerDataIndex != INDEX_NONE)
 	{
 		for (const int32 RequestIndex : PerViewerRequests[*ViewerDataIndex].RequestIndices)
 		{

@@ -5,16 +5,17 @@
 #include "ChaosClothAsset/ClothCollectionGroup.h"
 #include "ChaosClothAsset/ClothGeometryTools.h"
 #include "Chaos/ChaosArchive.h"
+#include "UObject/SoftObjectPath.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
 
 namespace UE::Chaos::ClothAsset
 {
 	FCollectionClothConstFacade::FCollectionClothConstFacade(const TSharedRef<const FManagedArrayCollection>& ManagedArrayCollection)
-		: ClothCollection(MakeShared<const FClothCollection>(ConstCastSharedRef<FManagedArrayCollection>(ManagedArrayCollection)))
+		: ClothCollection(MakeShared<FConstClothCollection>(ManagedArrayCollection))
 	{
 	}
 
-	FCollectionClothConstFacade::FCollectionClothConstFacade(const TSharedRef<const FClothCollection>& ClothCollection)
+	FCollectionClothConstFacade::FCollectionClothConstFacade(const TSharedRef<const FConstClothCollection>& ClothCollection)
 		:ClothCollection(ClothCollection)
 	{
 	}
@@ -59,8 +60,9 @@ namespace UE::Chaos::ClothAsset
 		uint32 ResultHash = PreviousHash;
 
 		//~ LOD (single per collection) Group
-		ResultHash = HashCombineFast(ResultHash, GetTypeHash(GetSkeletalMeshPathName()));
-		ResultHash = HashCombineFast(ResultHash, GetTypeHash(GetPhysicsAssetPathName()));
+		ResultHash = HashCombineFast(ResultHash, GetTypeHash(GetPhysicsAssetSoftObjectPathName()));
+		ResultHash = HashCombineFast(ResultHash, GetTypeHash(GetSkeletalMeshSoftObjectPathName()));
+		ResultHash = HashCombineFast(ResultHash, GetTypeHash(GetReferenceBoneName()));
 
 		//~ Solvers Group
 		ResultHash = HashCombineFast(ResultHash, GetTypeHash(GetSolverGravity()));
@@ -88,7 +90,7 @@ namespace UE::Chaos::ClothAsset
 		ResultHash = HashCombineFast(ResultHash, ClothCollection->GetElementsTypeHash(ClothCollection->GetRenderVerticesEnd()));
 		ResultHash = HashCombineFast(ResultHash, ClothCollection->GetElementsTypeHash(ClothCollection->GetRenderFacesStart()));
 		ResultHash = HashCombineFast(ResultHash, ClothCollection->GetElementsTypeHash(ClothCollection->GetRenderFacesEnd()));
-		ResultHash = HashCombineFast(ResultHash, ClothCollection->GetElementsTypeHash(ClothCollection->GetRenderMaterialPathName()));
+		ResultHash = HashCombineFast(ResultHash, ClothCollection->GetElementsTypeHash(ClothCollection->GetRenderMaterialSoftObjectPathName()));
 		ResultHash = HashCombineFast(ResultHash, ClothCollection->GetElementsTypeHash(ClothCollection->GetRenderDeformerNumInfluences()));
 
 		//~ Sim Faces Group
@@ -193,16 +195,21 @@ namespace UE::Chaos::ClothAsset
 	template CHAOSCLOTHASSET_API uint32 FCollectionClothConstFacade::CalculateUserDefinedAttributesTypeHash<FVector3f>(const FName& GroupName, uint32 PreviousHash) const;
 	template CHAOSCLOTHASSET_API uint32 FCollectionClothConstFacade::CalculateUserDefinedAttributesTypeHash<TArray<int32>>(const FName& GroupName, uint32 PreviousHash) const;
 
-	const FString& FCollectionClothConstFacade::GetPhysicsAssetPathName() const
+	const FSoftObjectPath& FCollectionClothConstFacade::GetPhysicsAssetSoftObjectPathName() const
 	{
-		static const FString EmptyString;
-		return ClothCollection->GetPhysicsAssetPathName() && ClothCollection->GetNumElements(ClothCollectionGroup::Lods) > 0 ? (*ClothCollection->GetPhysicsAssetPathName())[0] : EmptyString;
+		static const FSoftObjectPath EmptyString;
+		return ClothCollection->GetPhysicsAssetSoftObjectPathName() && ClothCollection->GetNumElements(ClothCollectionGroup::Lods) > 0 ? (*ClothCollection->GetPhysicsAssetSoftObjectPathName())[0] : EmptyString;
 	}
 
-	const FString& FCollectionClothConstFacade::GetSkeletalMeshPathName() const
+	const FSoftObjectPath& FCollectionClothConstFacade::GetSkeletalMeshSoftObjectPathName() const
 	{
-		static const FString EmptyString;
-		return ClothCollection->GetSkeletalMeshPathName() && ClothCollection->GetNumElements(ClothCollectionGroup::Lods) > 0 ? (*ClothCollection->GetSkeletalMeshPathName())[0] : EmptyString;
+		static const FSoftObjectPath EmptyString;
+		return ClothCollection->GetSkeletalMeshSoftObjectPathName() && ClothCollection->GetNumElements(ClothCollectionGroup::Lods) > 0 ? (*ClothCollection->GetSkeletalMeshSoftObjectPathName())[0] : EmptyString;
+	}
+
+	FName FCollectionClothConstFacade::GetReferenceBoneName() const
+	{
+		return ClothCollection->GetReferenceBoneName() && ClothCollection->GetNumElements(ClothCollectionGroup::Lods) > 0 ? (*ClothCollection->GetReferenceBoneName())[0] : NAME_None;
 	}
 
 	bool FCollectionClothConstFacade::HasSolverElement() const
@@ -243,6 +250,11 @@ namespace UE::Chaos::ClothAsset
 	TConstArrayView<int32> FCollectionClothConstFacade::GetSimVertex3DLookup() const
 	{
 		return ClothCollection->GetElements(ClothCollection->GetSimVertex3DLookup());
+	}
+
+	TConstArrayView<int32> FCollectionClothConstFacade::GetSimImportVertexID() const
+	{
+		return ClothCollection->GetElements(ClothCollection->GetSimImportVertexID());
 	}
 
 	int32 FCollectionClothConstFacade::GetNumSimVertices3D() const
@@ -383,6 +395,54 @@ namespace UE::Chaos::ClothAsset
 		return ClothCollection->GetElements(ClothCollection->GetSimMorphTargetSimVertex3DIndex());
 	}
 
+	int32 FCollectionClothConstFacade::GetNumSimAccessoryMeshes() const
+	{
+		return ClothCollection->GetNumElements(ClothCollectionGroup::SimAccessoryMeshes);
+	}
+
+	int32 FCollectionClothConstFacade::FindSimAccessoryMeshIndexByName(const FName& AccessoryMeshName) const
+	{
+		TConstArrayView<FName> SimAccessoryMeshNames = GetSimAccessoryMeshName();
+		for (int32 Index = 0; Index < SimAccessoryMeshNames.Num(); ++Index)
+		{
+			if (SimAccessoryMeshNames[Index] == AccessoryMeshName)
+			{
+				return Index;
+			}
+		}
+		return INDEX_NONE;
+	}
+
+	FCollectionClothSimAccessoryMeshConstFacade FCollectionClothConstFacade::GetSimAccessoryMesh(int32 MeshIndex) const
+	{
+		return FCollectionClothSimAccessoryMeshConstFacade(ClothCollection, MeshIndex);
+	}
+
+	TConstArrayView<FName> FCollectionClothConstFacade::GetSimAccessoryMeshName() const
+	{
+		return ClothCollection->GetElements(ClothCollection->GetSimAccessoryMeshName());
+	}
+
+	TConstArrayView<FName> FCollectionClothConstFacade::GetSimAccessoryMeshPosition3DAttribute() const
+	{
+		return ClothCollection->GetElements(ClothCollection->GetSimAccessoryMeshPosition3DAttribute());
+	}
+
+	TConstArrayView<FName> FCollectionClothConstFacade::GetSimAccessoryMeshNormalAttribute() const
+	{
+		return ClothCollection->GetElements(ClothCollection->GetSimAccessoryMeshNormalAttribute());
+	}
+
+	TConstArrayView<FName> FCollectionClothConstFacade::GetSimAccessoryMeshBoneIndicesAttribute() const
+	{
+		return ClothCollection->GetElements(ClothCollection->GetSimAccessoryMeshBoneIndicesAttribute());
+	}
+
+	TConstArrayView<FName> FCollectionClothConstFacade::GetSimAccessoryMeshBoneWeightsAttribute() const
+	{
+		return ClothCollection->GetElements(ClothCollection->GetSimAccessoryMeshBoneWeightsAttribute());
+	}
+
 	int32 FCollectionClothConstFacade::GetNumRenderPatterns() const
 	{
 		return ClothCollection->GetNumElements(ClothCollectionGroup::RenderPatterns);
@@ -398,9 +458,9 @@ namespace UE::Chaos::ClothAsset
 		return ClothCollection->GetElements(ClothCollection->GetRenderDeformerNumInfluences());
 	}
 
-	TConstArrayView<FString> FCollectionClothConstFacade::GetRenderMaterialPathName() const
+	TConstArrayView<FSoftObjectPath> FCollectionClothConstFacade::GetRenderMaterialSoftObjectPathName() const
 	{
-		return ClothCollection->GetElements(ClothCollection->GetRenderMaterialPathName());
+		return ClothCollection->GetElements(ClothCollection->GetRenderMaterialSoftObjectPathName());
 	}
 
 	int32 FCollectionClothConstFacade::FindRenderPatternByVertex(int32 VertexIndex) const
@@ -635,7 +695,7 @@ namespace UE::Chaos::ClothAsset
 	}
 
 	FCollectionClothFacade::FCollectionClothFacade(const TSharedRef<FManagedArrayCollection>& ManagedArrayCollection)
-		: FCollectionClothConstFacade(ManagedArrayCollection)
+		: FCollectionClothConstFacade(MakeShared<FClothCollection>(ManagedArrayCollection))
 	{
 	}
 
@@ -648,6 +708,11 @@ namespace UE::Chaos::ClothAsset
 	{
 		GetClothCollection()->DefineSchema(OptionalSchemas);
 		SetDefaults();
+	}
+
+	void FCollectionClothFacade::PostSerialize(const FArchive& Ar)
+	{
+		GetClothCollection()->PostSerialize(Ar);
 	}
 
 	void FCollectionClothFacade::Reset()
@@ -666,6 +731,7 @@ namespace UE::Chaos::ClothAsset
 		}
 		SetNumSimMorphTargets(0);
 		SetNumCustomResizingRegions(0);
+		SetNumSimAccessoryMeshes(0);
 	}
 
 	void FCollectionClothFacade::Initialize(const FCollectionClothConstFacade& Other)
@@ -696,13 +762,17 @@ namespace UE::Chaos::ClothAsset
 
 		// LODs Group 
 		// Keep original data unless our data is empty. Then take Other's data.
-		if (GetPhysicsAssetPathName().IsEmpty())
+		if (GetPhysicsAssetSoftObjectPathName().IsNull())
 		{
-			SetPhysicsAssetPathName(Other.GetPhysicsAssetPathName());
+			SetPhysicsAssetSoftObjectPathName(Other.GetPhysicsAssetSoftObjectPathName());
 		}
-		if (GetSkeletalMeshPathName().IsEmpty())
+		if (GetSkeletalMeshSoftObjectPathName().IsNull())
 		{
-			SetSkeletalMeshPathName(Other.GetSkeletalMeshPathName());
+			SetSkeletalMeshSoftObjectPathName(Other.GetSkeletalMeshSoftObjectPathName());
+		}
+		if (GetReferenceBoneName() == NAME_None)
+		{
+			SetReferenceBoneName(Other.GetReferenceBoneName());
 		}
 
 		const bool bOtherHasResizingData = Other.IsValid(EClothCollectionExtendedSchemas::Resizing);
@@ -743,6 +813,7 @@ namespace UE::Chaos::ClothAsset
 		}
 
 		// Sim Patterns Group
+		const bool bHadImportData = IsValid(EClothCollectionExtendedSchemas::Import);
 		const int32 StartNumSimVertices2D = GetNumSimVertices2D();
 		const int32 StartNumSimPatterns = GetNumSimPatterns();
 		const int32 OtherNumSimPatterns = Other.GetNumSimPatterns();
@@ -750,6 +821,16 @@ namespace UE::Chaos::ClothAsset
 		for (int32 PatternIndex = 0; PatternIndex < OtherNumSimPatterns; ++PatternIndex)
 		{
 			GetSimPattern(StartNumSimPatterns + PatternIndex).Initialize(Other.GetSimPattern(PatternIndex), StartNumSimVertices3D, StartNumFabrics);
+		}
+		const bool bOtherHasImportData = Other.IsValid(EClothCollectionExtendedSchemas::Import);
+		if (bOtherHasImportData && !bHadImportData)
+		{
+			DefineSchema(EClothCollectionExtendedSchemas::Import);
+			TArrayView<int32> ImportVertexID = GetSimImportVertexID();
+			for (int32 Index = 0; Index < StartNumSimVertices2D; ++Index)
+			{
+				ImportVertexID[Index] = INDEX_NONE;
+			}
 		}
 
 		// Seams Group
@@ -804,6 +885,49 @@ namespace UE::Chaos::ClothAsset
 			SetNumCustomResizingRegions(StartNumResizingBindingGroups + OtherNumResizingBindingGroups);
 			FClothCollection::CopyArrayViewData(GetCustomResizingRegionSet().Right(OtherNumResizingBindingGroups), Other.GetCustomResizingRegionSet());
 			FClothCollection::CopyArrayViewData(GetCustomResizingRegionType().Right(OtherNumResizingBindingGroups), Other.GetCustomResizingRegionType());
+		}
+
+		// Sim Accessory Meshes
+		// Merge accessory meshes with the same name.
+		// Fill in with existing sim mesh data when an accessory mesh exists in one end of the merge but not the other.
+		const int32 StartNumAccessoryMeshes = GetNumSimAccessoryMeshes();
+		const int32 OtherNumAccessoryMeshes = Other.GetNumSimAccessoryMeshes();
+		TConstArrayView<FName> OtherSimAccessoryMeshNames = Other.GetSimAccessoryMeshName();
+		for (int32 ExistingMeshIndex = 0; ExistingMeshIndex < StartNumAccessoryMeshes; ++ExistingMeshIndex)
+		{
+			FCollectionClothSimAccessoryMeshFacade MeshFacade = GetSimAccessoryMesh(ExistingMeshIndex);
+			const int32 OtherMatchingMeshIndex = OtherSimAccessoryMeshNames.IndexOfByKey(MeshFacade.GetSimAccessoryMeshName());
+			if (OtherMatchingMeshIndex != INDEX_NONE)
+			{
+				FCollectionClothSimAccessoryMeshConstFacade OtherMeshFacade = Other.GetSimAccessoryMesh(OtherMatchingMeshIndex);
+				FClothCollection::CopyArrayViewData(MeshFacade.GetSimAccessoryMeshPosition3D().Right(OtherNumSimVertices3D), OtherMeshFacade.GetSimAccessoryMeshPosition3D());
+				FClothCollection::CopyArrayViewData(MeshFacade.GetSimAccessoryMeshNormal().Right(OtherNumSimVertices3D), OtherMeshFacade.GetSimAccessoryMeshNormal());
+				FClothCollection::CopyArrayViewData(MeshFacade.GetSimAccessoryMeshBoneIndices().Right(OtherNumSimVertices3D), OtherMeshFacade.GetSimAccessoryMeshBoneIndices());
+				FClothCollection::CopyArrayViewData(MeshFacade.GetSimAccessoryMeshBoneWeights().Right(OtherNumSimVertices3D), OtherMeshFacade.GetSimAccessoryMeshBoneWeights());
+			}
+			else
+			{
+				FClothCollection::CopyArrayViewData(MeshFacade.GetSimAccessoryMeshPosition3D().Right(OtherNumSimVertices3D), Other.GetSimPosition3D());
+				FClothCollection::CopyArrayViewData(MeshFacade.GetSimAccessoryMeshNormal().Right(OtherNumSimVertices3D), Other.GetSimNormal());
+				FClothCollection::CopyArrayViewData(MeshFacade.GetSimAccessoryMeshBoneIndices().Right(OtherNumSimVertices3D), Other.GetSimBoneIndices());
+				FClothCollection::CopyArrayViewData(MeshFacade.GetSimAccessoryMeshBoneWeights().Right(OtherNumSimVertices3D), Other.GetSimBoneWeights());
+			}
+		}
+		for (int32 OtherMeshIndex = 0; OtherMeshIndex < OtherNumAccessoryMeshes; ++OtherMeshIndex)
+		{
+			FCollectionClothSimAccessoryMeshConstFacade OtherMeshFacade = Other.GetSimAccessoryMesh(OtherMeshIndex);
+			const int32 MatchingMeshIndex = GetSimAccessoryMeshName().IndexOfByKey(OtherMeshFacade.GetSimAccessoryMeshName());
+			if (MatchingMeshIndex == INDEX_NONE)
+			{
+				FCollectionClothSimAccessoryMeshFacade MeshFacade = AddGetSimAccessoryMesh();
+				// Initialize with sim mesh data and then copy over other accessory mesh data.
+				MeshFacade.Initialize(OtherMeshFacade.GetSimAccessoryMeshName(), GetSimPosition3D(), GetSimNormal(), GetSimBoneIndices(), GetSimBoneWeights());
+				FClothCollection::CopyArrayViewData(MeshFacade.GetSimAccessoryMeshPosition3D().Right(OtherNumSimVertices3D), OtherMeshFacade.GetSimAccessoryMeshPosition3D());
+				FClothCollection::CopyArrayViewData(MeshFacade.GetSimAccessoryMeshNormal().Right(OtherNumSimVertices3D), OtherMeshFacade.GetSimAccessoryMeshNormal());
+				FClothCollection::CopyArrayViewData(MeshFacade.GetSimAccessoryMeshBoneIndices().Right(OtherNumSimVertices3D), OtherMeshFacade.GetSimAccessoryMeshBoneIndices());
+				FClothCollection::CopyArrayViewData(MeshFacade.GetSimAccessoryMeshBoneWeights().Right(OtherNumSimVertices3D), OtherMeshFacade.GetSimAccessoryMeshBoneWeights());				
+
+			} // Else case handled above
 		}
 
 		// Weight maps
@@ -863,21 +987,38 @@ namespace UE::Chaos::ClothAsset
 		// Sim Vertices 3D Group
 		GetClothCollection()->SetNumElements(Other.GetNumSimVertices3D(), ClothCollectionGroup::SimVertices3D);
 		FClothCollection::CopyArrayViewData(GetPreResizedSimPosition3D().Right(Other.GetNumSimVertices3D()), Other.GetPreResizedSimPosition3D());
+
+		// Sim AccessoryMeshes
+		SetNumSimAccessoryMeshes(0);
+		const int32 OtherNumSimAccessoryMeshes = Other.GetNumSimAccessoryMeshes();
+		SetNumSimAccessoryMeshes(OtherNumSimAccessoryMeshes);
+		for (int32 MeshIndex = 0; MeshIndex < OtherNumSimAccessoryMeshes; ++MeshIndex)
+		{
+			GetSimAccessoryMesh(MeshIndex).Initialize(Other.GetSimAccessoryMesh(MeshIndex));
+		}
 	}
 
-	void FCollectionClothFacade::SetPhysicsAssetPathName(const FString& PathName)
+	void FCollectionClothFacade::SetPhysicsAssetSoftObjectPathName(const FSoftObjectPath& PathName)
 	{
-		if (ClothCollection->GetNumElements(ClothCollectionGroup::Lods))
+		if (ClothCollection->GetNumElements(ClothCollectionGroup::Lods) && GetClothCollection()->GetPhysicsAssetSoftObjectPathName())
 		{
-			(*GetClothCollection()->GetPhysicsAssetPathName())[0] = PathName;
+			(*GetClothCollection()->GetPhysicsAssetSoftObjectPathName())[0] = PathName;
 		}
 	}
 	
-	void FCollectionClothFacade::SetSkeletalMeshPathName(const FString& PathName)
+	void FCollectionClothFacade::SetSkeletalMeshSoftObjectPathName(const FSoftObjectPath& PathName)
+	{
+		if (ClothCollection->GetNumElements(ClothCollectionGroup::Lods) && GetClothCollection()->GetSkeletalMeshSoftObjectPathName())
+		{
+			(*GetClothCollection()->GetSkeletalMeshSoftObjectPathName())[0] = PathName;
+		}
+	}
+
+	void FCollectionClothFacade::SetReferenceBoneName(const FName& BoneName)
 	{
 		if (ClothCollection->GetNumElements(ClothCollectionGroup::Lods))
 		{
-			(*GetClothCollection()->GetSkeletalMeshPathName())[0] = PathName;
+			(*GetClothCollection()->GetReferenceBoneName())[0] = BoneName;
 		}
 	}
 	
@@ -925,6 +1066,15 @@ namespace UE::Chaos::ClothAsset
 	TArrayView<int32> FCollectionClothFacade::GetSimVertex3DLookupPrivate()
 	{
 		return GetClothCollection()->GetElements(GetClothCollection()->GetSimVertex3DLookup());
+	}
+
+	TArrayView<int32> FCollectionClothFacade::GetSimImportVertexID()
+	{
+		if (!IsValid(EClothCollectionExtendedSchemas::Import))
+		{
+			DefineSchema(EClothCollectionExtendedSchemas::Import);
+		}
+		return GetClothCollection()->GetElements(GetClothCollection()->GetSimImportVertexID());
 	}
 
 	TArrayView<FVector3f> FCollectionClothFacade::GetSimPosition3D()
@@ -1151,6 +1301,75 @@ namespace UE::Chaos::ClothAsset
 		GetClothCollection()->RemoveElements(ClothCollectionGroup::SimMorphTargetVertices, SortedDeletionList);
 	}
 
+	void FCollectionClothFacade::SetNumSimAccessoryMeshes(int32 InNumMeshes, bool bCookedOnly)
+	{
+		const EClothCollectionExtendedSchemas OptionalSchemas = bCookedOnly ? EClothCollectionExtendedSchemas::CookedOnly : EClothCollectionExtendedSchemas::SimAccessoryMeshes;
+		if (!IsValid(OptionalSchemas))
+		{
+			DefineSchema(OptionalSchemas);
+		}
+
+		const int32 NumMeshes = GetNumSimAccessoryMeshes();
+
+		for (int32 MeshIndex = InNumMeshes; MeshIndex < NumMeshes; ++MeshIndex)
+		{
+			GetSimAccessoryMesh(MeshIndex).Reset();
+		}
+
+		GetClothCollection()->SetNumElements(InNumMeshes, ClothCollectionGroup::SimAccessoryMeshes);
+
+		for (int32 MeshIndex = NumMeshes; MeshIndex < InNumMeshes; ++MeshIndex)
+		{
+			GetSimAccessoryMesh(MeshIndex).SetDefaults();
+		}
+	}
+
+	int32 FCollectionClothFacade::AddSimAccessoryMesh()
+	{
+		const int32 MeshIndex = GetNumSimAccessoryMeshes();
+		SetNumSimAccessoryMeshes(MeshIndex + 1);
+		return MeshIndex;
+	}
+
+	FCollectionClothSimAccessoryMeshFacade FCollectionClothFacade::GetSimAccessoryMesh(int32 MeshIndex)
+	{
+		return FCollectionClothSimAccessoryMeshFacade(GetClothCollection(), MeshIndex);
+	}
+
+	void FCollectionClothFacade::RemoveSimAccessoryMeshes(const TArray<int32>& SortedDeletionList)
+	{
+		for (const int32 MeshToRemove : SortedDeletionList)
+		{
+			GetSimAccessoryMesh(MeshToRemove).Reset();
+		}
+		GetClothCollection()->RemoveElements(ClothCollectionGroup::SimAccessoryMeshes, SortedDeletionList);
+	}
+
+	TArrayView<FName> FCollectionClothFacade::GetSimAccessoryMeshName()
+	{
+		return GetClothCollection()->GetElements(GetClothCollection()->GetSimAccessoryMeshName());
+	}
+
+	TArrayView<FName> FCollectionClothFacade::GetSimAccessoryMeshPosition3DAttribute()
+	{
+		return GetClothCollection()->GetElements(GetClothCollection()->GetSimAccessoryMeshPosition3DAttribute());
+	}
+
+	TArrayView<FName> FCollectionClothFacade::GetSimAccessoryMeshNormalAttribute()
+	{
+		return GetClothCollection()->GetElements(GetClothCollection()->GetSimAccessoryMeshNormalAttribute());
+	}
+
+	TArrayView<FName> FCollectionClothFacade::GetSimAccessoryMeshBoneIndicesAttribute()
+	{
+		return GetClothCollection()->GetElements(GetClothCollection()->GetSimAccessoryMeshBoneIndicesAttribute());
+	}
+
+	TArrayView<FName> FCollectionClothFacade::GetSimAccessoryMeshBoneWeightsAttribute()
+	{
+		return GetClothCollection()->GetElements(GetClothCollection()->GetSimAccessoryMeshBoneWeightsAttribute());
+	}
+
 	void FCollectionClothFacade::SetNumRenderPatterns(int32 InNumPatterns)
 	{
 		const int32 NumPatterns = GetNumRenderPatterns();
@@ -1195,9 +1414,9 @@ namespace UE::Chaos::ClothAsset
 		return GetClothCollection()->GetElements(GetClothCollection()->GetRenderDeformerNumInfluences());
 	}
 
-	TArrayView<FString> FCollectionClothFacade::GetRenderMaterialPathName()
+	TArrayView<FSoftObjectPath> FCollectionClothFacade::GetRenderMaterialSoftObjectPathName()
 	{
-		return GetClothCollection()->GetElements(GetClothCollection()->GetRenderMaterialPathName());
+		return GetClothCollection()->GetElements(GetClothCollection()->GetRenderMaterialSoftObjectPathName());
 	}
 
 	void FCollectionClothFacade::SetNumSeams(int32 InNumSeams)
@@ -1441,6 +1660,11 @@ namespace UE::Chaos::ClothAsset
 			SetSolverSubSteps(FDefaultSolver::SubSteps);
 			SetSolverTimeStep(FDefaultSolver::TimeStep);
 		}
+	}
+
+	TSharedRef<class FClothCollection> FCollectionClothFacade::GetClothCollection()
+	{
+		return StaticCastSharedRef<class FClothCollection>(ConstCastSharedRef<class FConstClothCollection>(ClothCollection));
 	}
 
 } // End namespace UE::Chaos::ClothAsset

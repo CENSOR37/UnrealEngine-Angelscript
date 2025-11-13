@@ -4,6 +4,7 @@
 
 #include "Engine/PendingNetGame.h"
 #include "Engine/ChildConnection.h"
+#include "Engine/PackageMapClient.h"
 #include "GameFramework/OnlineReplStructs.h"
 #include "IpNetDriver.h"
 #include "IpConnection.h"
@@ -12,11 +13,37 @@
 enum class EProxyConnectionState : uint8
 {
 	Disconnected,
+	Connecting,
 	ConnectingPrimary,
-	ConnectedPrimary
+	Connected,
+	ConnectedPrimary,
+	PendingReassign,
+	PendingClose
 };
 
-FString LexToString(EProxyConnectionState State);
+/** 
+ * A NetGUID cache used by UProxyNetDriver that doesn't assign new NetGUIDs but uses an already assigned NetGUID
+ * from a backend server connection's NetGUID cache.
+ */
+class FProxyNetGUIDCache : public FNetGUIDCache
+{
+public:
+	FProxyNetGUIDCache(UNetDriver* NetDriver);
+
+	virtual FNetworkGUID AssignNewNetGUID_Server(UObject* Object);
+	virtual FNetworkGUID AssignNewNetGUIDFromPath_Server(const FString& PathName, UObject* ObjOuter, UClass* ObjClass);
+
+private:
+	FNetworkGUID LookupNetGUIDFromBackendCache(UObject *Object);
+};
+
+class FProxyBackendNetGUIDCache : public FNetGUIDCache
+{
+public:
+	FProxyBackendNetGUIDCache(UNetDriver* NetDriver);
+
+	virtual bool IsNetGUIDAuthority() const;
+};
 
 USTRUCT()
 struct FGameServerSplitJoinRequest
@@ -32,20 +59,29 @@ struct FGameServerSplitJoinRequest
 };
 
 /**
- * All of the state associated with a proxy server connection to a backend game server.
+ * A physical connection from the proxy server to a single game server.
+ *
+ * All proxy client connections are multiplexed to backend servers through this physical connection.
  */ 
 USTRUCT()
 struct FGameServerConnectionState
 {
 	GENERATED_BODY()
 
-	int32 Port;
+	FGameServerConnectionState(const FURL& InGameServerURL)
+	: GameServerURL(InGameServerURL)
+	{
+	}
+
+	/** The URL address of the Game Server (does not indicate a live connection, only intent) */
+	UPROPERTY()
+	FURL GameServerURL;
 
 	UPROPERTY()
 	TObjectPtr<class UWorld> World;
 
 	UPROPERTY()
-	TObjectPtr<class UNetDriver> NetDriver;
+	TObjectPtr<class UProxyBackendNetDriver> NetDriver;
 	
 	FName NetDriverName;
 
@@ -57,21 +93,73 @@ struct FGameServerConnectionState
 
 	UPROPERTY()
 	TArray<FGameServerSplitJoinRequest> PendingSplitJoinRequests;
+
+	// We are only valid with a URL, but a default constructor is needed for serialization
+	FGameServerConnectionState() = default;
 };
 
+/** 
+ * A route from a proxy client connection to a single game server.
+ */ 
 USTRUCT()
 struct FMultiServerProxyInternalConnectionRoute
 {
 	GENERATED_BODY()
 
+	uint32 ClientHandshakeId;
+
+	/** The client connection to the proxy (the beginning of the route). */
 	UPROPERTY()
 	TObjectPtr<UNetConnection> ProxyConnection;
 
+	/** The parent connection to the backend server. */
 	UPROPERTY()
 	TObjectPtr<UNetConnection> ParentGameServerConnection;
 
+	/** The actual connection to the backend server. */
+	UPROPERTY()
+	TObjectPtr<UNetConnection> GameServerConnection;
+
+	/** The player used to represent this route in the game systems. */
 	UPROPERTY()
 	TObjectPtr<class ULocalPlayer> Player;
+
+	/**
+	 * The player controller.
+	 * 
+	 * The pointer to APlayerController is const in order to make sure changes to the pointer are
+	 * explicit using const_cast. This is important because accidental changes to the controller, 
+	 * especially when being reassigned, can lead to difficult to find routing bugs.
+	 */
+	UPROPERTY()
+	mutable TObjectPtr<const class APlayerController> PlayerController;
+
+	/** The state of the route. */
+	mutable EProxyConnectionState State = EProxyConnectionState::Disconnected;
+	
+	mutable double LastUpdateViewTargetSec;
+	mutable FVector LastViewTargetPos;
+};
+
+/** 
+ * State associated with the reassignment or migration of a player controller from one game server to another.
+*/
+USTRUCT()
+struct FPlayerControllerReassignment
+{
+	GENERATED_BODY()
+
+	bool bReceivedNoPawnPlayerController = false;
+	bool bReceivedGamePlayerController = false;
+
+	uint64 PreviousClientHandshakeId = 0;
+	uint64 ClientHandshakeId = 0;
+
+	UPROPERTY()
+	TObjectPtr<class ULocalPlayer> PreviousPrimaryPlayer;
+
+	UPROPERTY()
+	TObjectPtr<class ULocalPlayer> PrimaryPlayer;
 };
 
 /** 
@@ -193,8 +281,11 @@ public:
 	virtual bool InitBase(bool bInitAsClient, FNetworkNotify* InNotify, const FURL& URL, bool bReuseAddressAndPort, FString& Error);
 	virtual void ForwardRemoteFunction(UObject* RootObject, UObject* SubObject, UFunction* Function, void* Parms) override;
 	virtual bool ShouldSkipRepNotifies() const override;
-	virtual UChildConnection* CreateChild(UNetConnection* Parent) override;
 	virtual void InternalProcessRemoteFunction(class AActor* Actor, class UObject* SubObject, class UNetConnection* Connection, class UFunction* Function, void* Parms, FOutParmRec* OutParms, FFrame* Stack, bool bIsServer) override;
+	virtual bool ShouldClientDestroyActor(AActor* Actor, EChannelCloseReason CloseReason) const;
+
+	virtual bool ShouldUpdateStats() const override;
+	virtual bool ShouldRegisterMetricsDatabaseListeners() const override;
 
 private:
 
@@ -218,31 +309,7 @@ private:
 * (ROLE_SimulatedProxy or ROLE_AutonomousProxy) and will be replicated as-is to the proxy client.
 *
 * When a proxy connection (UNetConnection) is opened in UProxyNetDriver it opens a game server 
-* connection (UNetConnection) to each registered backend server. Each proxy connection and game 
-* server connection is associated with it's own instance of APlayerController. There will always 
-* be an equal number of connections and player controllers on a proxy and can be calculated with
-* this equation: i+(j*i), where i is the number of clients connected to the proxy and j is the 
-* number of registered game servers.
-*
-* The proxy and game server player controllers are related through an instance of ULocalPlayer
-* for each proxy connection to a registered game server: the equation for the number of players
-* on the proxy is (i*j), where i is the number of clients connected to the proxy and j in the 
-* number of registered game servers.
-*
-* The relationship between proxy connections and game server connections is done through pointers
-* in the respective classes:
-*
-* ProxyConnection <-> ProxyPlayerController <-> LocalPlayer <- GameServerPlayerController <-> GameServerConnection
-*
-* From this representation of the relationship we can see that ProxyConnection has a pointer to 
-* ProxyPlayerController, and ProxyPlayerController has a pointer to ProxyConnection. Using these
-* existing pointers enables the use of existing UE code and avoids the need for additional data
-* structures to hold the relationship betweeen the clients connected to the proxy
-* and registered game servers.
-*
-* IMPORTANT: There isn't a relationship from LocalPlayer to GameServerPlayerController because
-* the exiting pointer (ULocalPlayer::PlayerController) that is being used can only point to one
-* controller.
+* connection (UNetConnection) to each registered backend server.
 *
 * For each proxy connection one of the game servers are considered the primary game server. This
 * is the game server that spawns the proxy client's pawn, player controller, receive RPCs from
@@ -261,7 +328,7 @@ class MULTISERVERREPLICATION_API UProxyNetDriver : public UIpNetDriver
 public:
 	
 	/** Register a game server. */
-	void RegisterGameServer(int32 Port);
+	void RegisterGameServer(const FURL& GameServerURL);
 
 	/** Return true if all registered servers are connected. */
 	bool IsConnectedToAllGameServers() const;
@@ -270,18 +337,24 @@ public:
 	int32 GetGameServerConnectionCount() const;
 	FGameServerConnectionState* GetGameServerConnection(int32 Index);
 
+	/** Return the number of child connections to the game servers. */
+	int32 GetGameServerChildConnectionCount() const;
+
 	/** UNetDriver interface function. */
 	virtual bool InitBase(bool bInitAsClient, FNetworkNotify* InNotify, const FURL& URL, bool bReuseAddressAndPort, FString& Error) override;
+	virtual void SetupNetworkMetrics() override;
 	virtual bool InitConnect(class FNetworkNotify* InNotify, const FURL& ConnectURL, FString& Error) override;
 	virtual void ForwardRemoteFunction(UObject* RootObject, UObject* SubObject, UFunction* Function, void* Parms) override;
 	virtual bool ShouldReplicateFunction(AActor* Actor, UFunction* Function) const override;
 	virtual void NotifyActorChannelOpen(UActorChannel* Channel, AActor* Actor) override;
 	virtual void AddNetworkActor(AActor* Actor) override;
+	virtual void RemoveNetworkActor(AActor* Actor) override;
 	virtual bool ShouldCallRemoteFunction(UObject* Object, UFunction* Function, const FReplicationFlags& RepFlags) const;
 	virtual void InternalProcessRemoteFunction(class AActor* Actor, class UObject* SubObject, class UNetConnection* Connection, class UFunction* Function, void* Parms, FOutParmRec* OutParms, FFrame* Stack, bool bIsServer) override;
 	virtual int32 ServerReplicateActors(float DeltaSeconds) override;
 	virtual bool CanDowngradeActorRole(UNetConnection* ProxyConnection, AActor* Actor) const override;
 	virtual void Shutdown() override;
+	virtual void TickFlush(float DeltaSeconds) override;
 	
 	/** Get the next identifier for outgoing connections to game servers. */
 	int32 GetNextGameServerClientId();
@@ -292,70 +365,101 @@ public:
 	/** Called when the player controller associated with a connection is changed (either at the end of initial connection handshake, or if changed after successfully connected). */
 	void GameServerAssignPlayerController(UNetConnection* ChildGameServerConnection, UNetConnection* ParentGameServerConnection, APlayerController* PlayerController);
 
-private:
-
-	friend class UProxyListenerNotify;
-
-	// Classes in EngineTest that test the behavior of UMultiServerProxy.
-	friend class FNetTestProxyRPCRouting;
-	friend class FNetTestProxyConnectionRouting;
-	friend class FNetTestProxyMovePlayerController;
+	/** Return a pointer to the shared NetGUID cache used by backend network connections. */
+	TSharedPtr<FNetGUIDCache> GetSharedBackendNetGuidCache();
 	
-	friend class UProxyBackendNetDriver;
-
-	/** Set all of the configuration options that disable executing actor functionality or game specific code. */
-	void DisableActorLogicAndGameCode();
-
-	/** Return true if an actor is explicitly spawned by the proxy. */
-	bool IsProxySpawned(AActor* Actor) const;
+	/** Called when an incoming proxy connection has been closed and closes connections to backend servers. */
+	void HandleClosedProxyConnection(UNetConnection* ProxyConnection);
 	
 	/** Send any split join requests that have been queued up to the game server. */
 	void FlushSplitJoinRequests(FGameServerConnectionState* GameServerConnectionState);
 
-	/** Return a game server index that a player is connected to. */
-	int32 GetGameServerWithPlayer(class ULocalPlayer* Player);
+private:
 
-	/** Disassociate a proxy connection with a game server as a primary game server. */
-	void DeregisterPrimaryGameServer(UNetConnection* ProxyConnection);
+	friend class UProxyListenerNotify;
 
-	/** Associate a proxy connection with a primary game server. */
-	void RegisterPrimaryGameServer(UNetConnection* ProxyConnection, class ULocalPlayer* PrimaryPlayer, int32 GameServerConnectionStateIndex);
-
-	/** Attach a new player, player controller and connection. */
-	void AttachPlayerController(APlayerController* PlayerController, UNetConnection* Connection, ULocalPlayer* Player);
-
-	/** Detach an existing player, player controller and connection. */
-	void DetachPlayerController(APlayerController* PlayerController);
+	// Classes in EngineTest that test the behavior of UProxyNetDriver.
+	friend class FNetTestProxyConnectionRouting;
+	friend class FNetTestProxyCloseSecondClientBeforeConnectedToBackend;
+	friend class FNetTestProxyCloseFirstClientBeforeBackendParentConnected;
 	
-	/** Detach an existing player, player controller and connection and destroy the controller. */
-	void DetachAndDestroyPlayerController(APlayerController* PlayerController);
+	friend class UProxyBackendNetDriver;
 
-	/** Create and destroy a proxy player controller. Returns null if failed to spawn the controller. */
-	APlayerController* SpawnPlayerController();
+	/** Close a route's connection and perform any clean up. */
+	void CloseAndCleanUpConnectionRoute(const FMultiServerProxyInternalConnectionRoute* Route);
 
-	/** Destroy a player controller spawned by the proxy. */
-	void DestroyPlayerController(APlayerController* PlayerController);
+	/** Called when the connection handshake to a game server is completed (i.e. the first player controller has been replicated on that connection). */
+	void FinalizeGameServerConnection(FMultiServerProxyInternalConnectionRoute* Route, UNetConnection* GameServerConnection, APlayerController* PlayerController);
+
+	/** Called when a player controller is switching on the remote game server (i.e. during migration). */
+	void ReassignPlayerController(const FMultiServerProxyInternalConnectionRoute* Route, UNetConnection* GameServerConnection, APlayerController* PlayerController);
+
+	void ProcessConnectionState_Connecting(FMultiServerProxyInternalConnectionRoute* Route, UNetConnection* GameServerConnection, APlayerController* PlayerController);
+	void ProcessConnectionState_ConnectingPrimary(FMultiServerProxyInternalConnectionRoute* Route, UNetConnection* GameServerConnection, APlayerController* PlayerController);
+	void ProcessConnectionState_Connected(const FMultiServerProxyInternalConnectionRoute* Route, UNetConnection* GameServerConnection, APlayerController* PlayerController);
+	void ProcessConnectionState_ConnectedPrimary(const FMultiServerProxyInternalConnectionRoute* Route, UNetConnection* GameServerConnection, APlayerController* PlayerController);
+	void ProcessConnectionState_Reassign(const FMultiServerProxyInternalConnectionRoute* Route, UNetConnection* GameServerConnection, APlayerController* PlayerController);
+	void ProcessConnectionState_PendingClose(FMultiServerProxyInternalConnectionRoute* Route, UNetConnection* GameServerConnection, APlayerController* PlayerController);
+
+	void UpdateProxyNetworkMetrics();
+	void AggregateBackendNetDriverMetrics();
+	void ResetProxyNetworkMetrics();
+
+	/** 
+	 * Receive a new game player controller for an already open route.
+	 * 
+	 * This route becomes a route to a primary game server.
+	 */
+	void ReceivedReassignedGamePlayerController(const FMultiServerProxyInternalConnectionRoute* Route);
 	
+	/** 
+	 * Receive a new no-pawn player controller for an already open route.
+	 * 
+	 * This route stops being a route to a primary game server.
+	 */
+	void ReceivedReassignedNoPawnPlayerController(const FMultiServerProxyInternalConnectionRoute* Route);
+
+	/** Perform any logic that depends on the order of game and no pawn player controllers being re-assigned. */
+	void FinalizePlayerControllerReassignment(UNetConnection* ProxyConnection, const FPlayerControllerReassignment& Migration);
+
+	/** Set all of the configuration options that disable executing actor functionality or game specific code. */
+	void DisableActorLogicAndGameCode();
+
+	/** Prepare state on the proxy to be used for relevancy when replicating to proxy connections. */
+	void PrepareStateForRelevancy();
+
+	/** Update the view target on player controllers used by proxy client connections. */
+	void UpdateLocalViewTarget(const APlayerController* PrimaryPlayerController);
+
+	/** Set the view target on no pawn connections to the game server. */
+	void SetRemoteViewTarget(const class ANoPawnPlayerController* PlayerController, FVector ViewTargetPos);
+
 	/** Return a proxy connection from a primary player (a player on a primary game server). */
-	static UNetConnection* GetProxyConnectionFromPrimaryPlayer(UPlayer* Player);
-
-	/** Return a proxy player controller given a primary game server controller. */
-	APlayerController* GetProxyControllerFromPrimaryGameServerController(APlayerController* GameServerPlayerController);
+	UNetConnection* GetProxyConnectionFromPrimaryPlayer(ULocalPlayer* Player);
 	
-	/** Associate a request to connect to a game server with a route from a proxy connection to game server. */
-	UPROPERTY()
-	TMap<uint32, FMultiServerProxyInternalConnectionRoute> ClientHandshakeIdToInternalRoute;
+	/** Returns the internal route that uses a player controller. */
+	const FMultiServerProxyInternalConnectionRoute* GetRouteWithPlayerController(const APlayerController* PlayerController);
 
-	/** Map a player to it's primary game server index into GameServerConnections. */
+	/**
+	 * Map client handshake ids to a route data structure.
+	 * 	
+	 * The size of this map is (m*n), where m is the number of proxy connections and n is the number of 
+	 * game servers. For this reason enumerating of this map should be avoided and rather use the functions
+	 * GetRouteWithPlayerController(), GetRouteWithClientHandshakeId(), and other internal map data structures.
+	 */
 	UPROPERTY()
-	TMap<TObjectPtr<class ULocalPlayer>, int32> ProxyPlayerToPrimaryGameServer;
+	TMap<uint32, FMultiServerProxyInternalConnectionRoute> InternalRoutes;
 
 	/** Map a player to it's primary game server player controller. */
 	UPROPERTY()
-	TMap<TObjectPtr<class ULocalPlayer>, TObjectPtr<APlayerController>> ProxyPlayerToPrimaryGameServerPlayerController;
+	TMap<TObjectPtr<class ULocalPlayer>, TObjectPtr<const APlayerController>> PlayerToPrimaryGameServerPlayerController;
 
-	/** The state of each incoming proxy connection. */
-	TMap<TObjectPtr<UNetConnection>, EProxyConnectionState> ProxyConnectionState;
+	UPROPERTY()
+	TMap<TObjectPtr<UNetConnection>, FPlayerControllerReassignment> DeferredReassignment;
+
+	/** Map a proxy connection to the primary game server player controller. */
+	UPROPERTY()
+	TMap<TObjectPtr<UNetConnection>, TObjectPtr<const APlayerController>> ProxyConnectionToPrimaryGameServerPlayerController;
 
 	/** Net drivers and associated state used to connect to backend game servers. */
 	UPROPERTY()
@@ -364,11 +468,10 @@ private:
 	/** Proxy listener handshake logic. */
 	UPROPERTY()
 	TObjectPtr<UProxyListenerNotify> ProxyListenerNotify;
-
-	/** A set of actors that have been spawned by the proxy. */
-	UPROPERTY()
-	TSet<TObjectPtr<AActor>> ProxySpawnedActors;
 	
+	/** A single NetGUID cache used by all netdrivers used to connect to backend servers. */
+	TSharedPtr<FNetGUIDCache> SharedBackendNetGuidCache;
+
 	int32 NextGameServerClientId = 0;
 	
 	uint32 NextClientHandshakeId = 123;
@@ -378,4 +481,20 @@ private:
 
 	// After a client connects to the proxy increment the value of PrimaryGameServerForNextClient.
 	bool bCyclePrimaryGameServer = false;
+
+	// As a client connects to the proxy, randomize PrimaryGameServerForNextClient to one of the known game servers.
+	bool bRandomizePrimaryGameServerForNextClient = false;
+};
+
+/** 
+* A network connection used by UProxyNetDriver.
+*/
+UCLASS()
+class MULTISERVERREPLICATION_API UProxyNetConnection : public UIpConnection
+{
+	GENERATED_BODY()
+
+public:
+
+	virtual void CleanUp() override;
 };

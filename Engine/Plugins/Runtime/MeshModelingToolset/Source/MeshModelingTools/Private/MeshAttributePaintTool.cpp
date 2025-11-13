@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MeshAttributePaintTool.h"
+#include "Engine/Engine.h" // for GEngine->VertexColorViewModeMaterial_ColorOnly
+#include "Materials/Material.h"
 #include "InteractiveToolManager.h"
 #include "ToolBuilderUtil.h"
 #include "Drawing/MeshDebugDrawing.h"
@@ -11,10 +13,13 @@
 
 #include "MeshDescription.h"
 
+#include "TargetInterfaces/DynamicMeshProvider.h"
+#include "TargetInterfaces/DynamicMeshCommitter.h"
 #include "TargetInterfaces/MeshDescriptionProvider.h"
 #include "TargetInterfaces/MeshDescriptionCommitter.h"
-#include "TargetInterfaces/PrimitiveComponentBackedTarget.h"
+#include "TargetInterfaces/SceneComponentBackedTarget.h"
 #include "ModelingToolTargetUtil.h"
+#include "DynamicMesh/DynamicMeshAttributeSet.h"
 #include "DynamicMesh/NonManifoldMappingSupport.h"
 #include "ToolTargetManager.h"
 
@@ -57,8 +62,90 @@ public:
 	}
 };
 
+class FDynamicMeshVertexAttributeAdapter : public IMeshVertexAttributeAdapter
+{
+public:
+	FDynamicMesh3* Mesh;
+	FDynamicMeshWeightAttribute* WeightAttribute;
+
+	FDynamicMeshVertexAttributeAdapter(FDynamicMesh3* InMesh, FDynamicMeshWeightAttribute* InWeightAttribute)
+		: Mesh(InMesh), WeightAttribute(InWeightAttribute)
+	{
+	}
+
+	virtual int32 ElementNum() const override
+	{
+		return Mesh->MaxVertexID();
+	}
+
+	virtual float GetValue(int32 Index) const override
+	{
+		float Wt;
+		WeightAttribute->GetValue(Index, &Wt);
+		return Wt;
+	}
+
+	virtual void SetValue(int32 Index, float Value) override
+	{
+		WeightAttribute->SetScalarValue(Index, Value);
+	}
+
+	virtual FInterval1f GetValueRange() override
+	{
+		return FInterval1f(0.0f, 1.0f);
+	}
+};
+
+class FDynamicMeshVertexAttributeSource : public IMeshVertexAttributeSource
+{
+public:
+	FDynamicMesh3* Mesh = nullptr;
+
+	FDynamicMeshVertexAttributeSource(FDynamicMesh3* MeshIn)
+	{
+		Mesh = MeshIn;
+	}
+
+	virtual int32 GetAttributeElementNum() override
+	{
+		return Mesh->MaxVertexID();
+	}
+
+	virtual TArray<FName> GetAttributeList() override
+	{
+		TArray<FName> Result;
+		
+		if (FDynamicMeshAttributeSet* Attributes = Mesh->Attributes())
+		{
+			const int32 NumLayers = Attributes->NumWeightLayers();
+			Result.Reserve(NumLayers);
+			for (int32 LayerIdx = 0; LayerIdx < NumLayers; ++LayerIdx)
+			{
+				Result.Add(Attributes->GetWeightLayer(LayerIdx)->GetName());
+			}
+		}
+		return Result;
+	}
 
 
+	virtual TUniquePtr<IMeshVertexAttributeAdapter> GetAttribute(FName AttributeName) override
+	{
+		if (FDynamicMeshAttributeSet* Attributes = Mesh->Attributes())
+		{
+			const int32 NumLayers = Attributes->NumWeightLayers();
+			for (int32 LayerIdx = 0; LayerIdx < NumLayers; ++LayerIdx)
+			{
+				FDynamicMeshWeightAttribute* WeightLayer = Attributes->GetWeightLayer(LayerIdx);
+				if (WeightLayer->GetName() == AttributeName)
+				{
+					return MakeUnique<FDynamicMeshVertexAttributeAdapter>(Mesh, WeightLayer);
+				}
+			}
+		}
+		return nullptr;
+	}
+
+};
 
 
 class FMeshDescriptionVertexAttributeSource : public IMeshVertexAttributeSource
@@ -159,15 +246,15 @@ void UMeshAttributePaintEditActions::PostAction(EMeshAttributePaintToolActions A
 
 UMeshSurfacePointTool* UMeshAttributePaintToolBuilder::CreateNewTool(const FToolBuilderState& SceneState) const
 {
-	UMeshAttributePaintTool* SelectionTool = NewObject<UMeshAttributePaintTool>(SceneState.ToolManager);
-	SelectionTool->SetWorld(SceneState.World);
+	UMeshAttributePaintTool* NewTool = NewObject<UMeshAttributePaintTool>(SceneState.ToolManager);
+	NewTool->SetWorld(SceneState.World);
 
 	if (ColorMapFactory)
 	{
-		SelectionTool->SetColorMap(ColorMapFactory());
+		NewTool->SetColorMap(ColorMapFactory());
 	}
 
-	return SelectionTool;
+	return NewTool;
 }
 
 // TODO: May want a base class for brush tools with selection?
@@ -198,9 +285,9 @@ const FToolTargetTypeRequirements& UMeshAttributePaintToolBuilder::GetTargetRequ
 {
 	static FToolTargetTypeRequirements TypeRequirements({
 		UMaterialProvider::StaticClass(),
-		UMeshDescriptionProvider::StaticClass(),
-		UMeshDescriptionCommitter::StaticClass(),
-		UPrimitiveComponentBackedTarget::StaticClass()
+		UDynamicMeshProvider::StaticClass(),
+		UDynamicMeshCommitter::StaticClass(),
+		USceneComponentBackedTarget::StaticClass()
 		});
 	return TypeRequirements;
 }
@@ -225,7 +312,18 @@ void UMeshAttributePaintTool::Setup()
 	BrushActionProps->RestoreProperties(this);
 	AddToolPropertySource(BrushActionProps);
 
+	ViewProperties = NewObject<UMeshAttributePaintToolVisualizationProperties>(this);
+	ViewProperties->RestoreProperties(this);
+	AddToolPropertySource(ViewProperties);
+
+	// Bake the rotate and scale into the mesh to avoid skewed stamps.
+	bBakeRotateScale = true;
 	UDynamicMeshBrushTool::Setup();
+	if (ensure(BrushProperties))
+	{
+		BrushProperties->bToolSupportsPressureSensitivity = true;
+		BrushProperties->bShowHitBackFaces = true;
+	}
 
 	// hide strength and falloff
 	BrushProperties->RestoreProperties(this);
@@ -254,7 +352,7 @@ void UMeshAttributePaintTool::Setup()
 		Mesh.Attributes()->DisablePrimaryColors();
 		Mesh.Attributes()->EnablePrimaryColors();
 		// Create an overlay that has no split elements, init with zero value.
-		Mesh.Attributes()->PrimaryColors()->CreateFromPredicate([](int ParentVID, int TriIDA, int TriIDB){return true;}, 0.f);
+		Mesh.Attributes()->PrimaryColors()->CreatePerVertex(0.f);
 
 		if (GeometrySelection.IsSet())
 		{
@@ -282,11 +380,7 @@ void UMeshAttributePaintTool::Setup()
 	// build octree
 	VerticesOctree.Initialize(PreviewMesh->GetMesh(), true);
 
-	UMaterialInterface* VtxColorMaterial = ToolSetupUtil::GetVertexColorMaterial(GetToolManager());
-	if (VtxColorMaterial != nullptr)
-	{
-		PreviewMesh->SetOverrideRenderMaterial(VtxColorMaterial);
-	}
+	UpdateMaterialMode(ViewProperties->MaterialMode);
 
 	RecalculateBrushRadius();
 
@@ -297,17 +391,19 @@ void UMeshAttributePaintTool::Setup()
 
 	ColorMapper = MakeUnique<FFloatAttributeColorMapper>();
 
-	EditedMesh = MakeUnique<FMeshDescription>();
-	*EditedMesh = *UE::ToolTarget::GetMeshDescription(Target);
-
-	AttributeSource = MakeUnique<FMeshDescriptionVertexAttributeSource>(EditedMesh.Get());
-	AttribProps->Initialize(AttributeSource->GetAttributeList(), true);
-
-	if (AttribProps->Attributes.Num() == 0)
+	if (bPreferMeshDescription && Cast<IMeshDescriptionProvider>(Target) && Cast<IMeshDescriptionCommitter>(Target))
 	{
-		GetToolManager()->DisplayMessage(
-			LOCTEXT("StartAttribPaintFailed", "No Float attributes exist for this mesh. Use the Attribute Editor to create one."),
-			EToolMessageLevel::UserWarning);
+		EditedMesh = MakeUnique<FMeshDescription>();			
+		AttributeSource = MakeUnique<FMeshDescriptionVertexAttributeSource>(EditedMesh.Get());
+		*EditedMesh = *UE::ToolTarget::GetMeshDescription(Target);
+	}
+	else
+	{
+		EditedDynamicMesh = MakeUnique<FDynamicMesh3>();
+		FGetMeshParameters Params;
+		Params.bWantMeshTangents = true;
+		*EditedDynamicMesh = UE::ToolTarget::GetDynamicMeshCopy(Target, Params);
+		AttributeSource = MakeUnique< FDynamicMeshVertexAttributeSource>(EditedDynamicMesh.Get());
 	}
 
 	InitializeAttributes();
@@ -325,9 +421,12 @@ void UMeshAttributePaintTool::Setup()
 	{
 		PreviewMesh->SetSecondaryBuffersVisibility(!BrushActionProps->bIsolateGeometrySelection);
 	});
+
+	ViewProperties->WatchProperty(ViewProperties->MaterialMode,
+		[this](EMeshAttributePaintMaterialMode NewMode) { UpdateMaterialMode(NewMode); });
+	ViewProperties->WatchProperty(ViewProperties->bFlatShading,
+		[this](bool bNewValue) { UpdateFlatShadingSetting(bNewValue); });
 }
-
-
 
 void UMeshAttributePaintTool::RegisterActions(FInteractiveToolActionSet& ActionSet)
 {
@@ -448,19 +547,17 @@ bool UMeshAttributePaintTool::OnUpdateHover(const FInputDeviceRay& DevicePos)
 
 bool UMeshAttributePaintTool::HitTest(const FRay& Ray, FHitResult& OutHit)
 {
-	TFunction<bool(int32)> Filter = nullptr;
-	if (ShouldFilterTriangles())
-	{
-		Filter = [this](int32 Tid) { return SelectionTids.Contains(Tid); };
-	}
-		
-	return PreviewMesh->FindRayIntersection(FRay3d(Ray), OutHit, Filter);
+	return PreviewMesh->FindRayIntersection(FRay3d(Ray), OutHit, [this](int32 Tid)
+		{
+			return (IsFilteringTrianglesBySelection() ? SelectionTids.Contains(Tid) : true) &&
+				(IsFilteringTrianglesByFrontFacing() ? !IsTriangleBackFacing(Tid, PreviewMesh->GetMesh()) : true);
+		});
 }
 
 
 void UMeshAttributePaintTool::CalculateVertexROI(const FBrushStampData& Stamp, TArray<int>& VertexROI)
 {
-	FTransform3d Transform(Cast<IPrimitiveComponentBackedTarget>(Target)->GetWorldTransform());
+	FTransform3d Transform(PreviewMesh->GetTransform());
 	FVector3d StampPosLocal = Transform.InverseTransformPosition((FVector3d)Stamp.WorldPosition);
 
 	float Radius = GetCurrentBrushRadiusLocal();
@@ -468,12 +565,33 @@ void UMeshAttributePaintTool::CalculateVertexROI(const FBrushStampData& Stamp, T
 	const FDynamicMesh3* Mesh = PreviewMesh->GetPreviewDynamicMesh();
 	FAxisAlignedBox3d QueryBox(StampPosLocal, Radius);
 	
-	if (ShouldFilterTriangles() && ensure(!SelectionVids.IsEmpty()))
+	if (IsFilteringTrianglesBySelection() || IsFilteringTrianglesByFrontFacing())
 	{
+		FVector3d LocalEyePosition;
+		if (IsFilteringTrianglesByFrontFacing())
+		{
+			FViewCameraState StateOut;
+			GetToolManager()->GetContextQueriesAPI()->GetCurrentViewState(StateOut);
+			LocalEyePosition = (CurrentTargetTransform.InverseTransformPosition((FVector3d)StateOut.Position));
+		}
+		
 		VerticesOctree.RangeQuery(QueryBox,
-			[this, Mesh, &StampPosLocal, RadiusSqr](int32 VertexID)
-		{ 
-			return SelectionVids.Contains(VertexID) 
+			[this, Mesh, &StampPosLocal, RadiusSqr, &LocalEyePosition](int32 VertexID)
+		{
+			const bool bIsSelectionValid = !IsFilteringTrianglesBySelection() || SelectionVids.Contains(VertexID);
+			bool bIsFrontFaceValid = !IsFilteringTrianglesByFrontFacing();
+			if (!bIsFrontFaceValid)
+			{
+				bIsFrontFaceValid = true;
+				Mesh->EnumerateVertexTriangles(VertexID, [this, Mesh, &LocalEyePosition, &bIsFrontFaceValid](int32 TriID)
+				{
+					FVector3d Normal, Centroid;
+					double Area;
+					Mesh->GetTriInfo(TriID, Normal, Area, Centroid);
+					bIsFrontFaceValid = bIsFrontFaceValid && Normal.Dot((Centroid - LocalEyePosition)) < 0;
+				});
+			}
+			return bIsSelectionValid && bIsFrontFaceValid
 				&& DistanceSquared(Mesh->GetVertex(VertexID), StampPosLocal) < RadiusSqr; 
 		}, VertexROI);
 	}
@@ -496,6 +614,20 @@ void UMeshAttributePaintTool::CalculateVertexROI(const FBrushStampData& Stamp, T
 
 void UMeshAttributePaintTool::InitializeAttributes()
 {
+	AttribProps->Initialize(AttributeSource->GetAttributeList(), true);
+
+	if (AttribProps->Attributes.Num() == 0)
+	{
+		GetToolManager()->DisplayMessage(
+			LOCTEXT("StartAttribPaintFailed", "No Float attributes exist for this mesh. Use the Attribute Editor to create one."),
+			EToolMessageLevel::UserWarning);
+	}
+	else
+	{
+		// Clear any existing error messages.
+		GetToolManager()->DisplayMessage(FText(), EToolMessageLevel::UserWarning);
+	}
+
 	AttributeBufferCount = AttributeSource->GetAttributeElementNum();
 	TArray<FName> AttributeNames = AttributeSource->GetAttributeList();
 
@@ -603,7 +735,9 @@ void UMeshAttributePaintTool::ApplyStamp(const FBrushStampData& Stamp)
 	FStampActionData ActionData;
 	CalculateVertexROI(Stamp, ActionData.ROIVertices);
 
-	if (BrushActionProps->BrushAction == EBrushActionMode::FloodFill)
+	switch (BrushActionProps->BrushAction)
+	{
+	case EBrushActionMode::FloodFill:
 	{
 		const bool bEmptyROIVertices = (ActionData.ROIVertices.Num() == 0);
 		if (bEmptyROIVertices) // append a vertex from the hit triangle to start the flood fill.
@@ -617,10 +751,19 @@ void UMeshAttributePaintTool::ApplyStamp(const FBrushStampData& Stamp)
 			}
 		}
 		ApplyStamp_FloodFill(Stamp, ActionData);
+		break;
 	}
-	else
-	{
-		ApplyStamp_Paint(Stamp, ActionData);
+	case EBrushActionMode::Paint:
+		ApplyStamp_Paint(Stamp, ActionData, {BrushActionProps->BrushValue, bInSmoothStroke, bInRemoveStroke});
+		break;
+	case EBrushActionMode::Smooth:
+		ApplyStamp_Paint(Stamp, ActionData, {BrushActionProps->BrushValue, true, bInRemoveStroke});
+		break;
+	case EBrushActionMode::Erase:
+		ApplyStamp_Paint(Stamp, ActionData, {BrushActionProps->BrushValue, bInSmoothStroke, !bInRemoveStroke});
+		break;
+	default:
+		ensure(false);
 	}
 
 
@@ -654,10 +797,49 @@ void UMeshAttributePaintTool::ApplyStamp(const FBrushStampData& Stamp)
 	PreviewMesh->NotifyDeferredEditCompleted(UPreviewMesh::ERenderUpdateMode::FastUpdate, EMeshRenderAttributeFlags::VertexColors, false);
 }
 
+void UMeshAttributePaintTool::UpdateMaterialMode(EMeshAttributePaintMaterialMode MaterialMode)
+{
+	if (MaterialMode == EMeshAttributePaintMaterialMode::Shaded)
+	{
+		UMaterialInterface* SculptMaterial = ToolSetupUtil::GetVertexColorSculptMaterial(GetToolManager());
+		if (SculptMaterial != nullptr)
+		{
+			ActiveOverrideMaterial = UMaterialInstanceDynamic::Create(SculptMaterial, this);
+		}
+	}
+	else if (MaterialMode == EMeshAttributePaintMaterialMode::ColorOnly && 
+			GEngine && GEngine->VertexColorViewModeMaterial_ColorOnly)
+	{
+		// use the engine color-only material, which has no shading
+		ActiveOverrideMaterial = nullptr;
+		PreviewMesh->SetOverrideRenderMaterial(GEngine->VertexColorViewModeMaterial_ColorOnly);
+	}
+
+	if (ActiveOverrideMaterial != nullptr)
+	{
+		PreviewMesh->SetOverrideRenderMaterial(ActiveOverrideMaterial);
+		ActiveOverrideMaterial->SetScalarParameterValue(TEXT("FlatShading"), (ViewProperties->bFlatShading) ? 1.0f : 0.0f);
+	}
+
+	PreviewMesh->SetShadowsEnabled(false);
+}
+
+void UMeshAttributePaintTool::UpdateFlatShadingSetting(bool bNewValue)
+{
+	if (ActiveOverrideMaterial != nullptr)
+	{
+		ActiveOverrideMaterial->SetScalarParameterValue(TEXT("FlatShading"), (bNewValue) ? 1.0f : 0.0f);
+	}
+}
 
 void UMeshAttributePaintTool::ApplyStamp_Paint(const FBrushStampData& Stamp, FStampActionData& ActionData)
 {
-	FTransform3d Transform(Cast<IPrimitiveComponentBackedTarget>(Target)->GetWorldTransform());
+	ApplyStamp_Paint(Stamp, ActionData, {1.0f, bInSmoothStroke, bInRemoveStroke});
+}
+
+void UMeshAttributePaintTool::ApplyStamp_Paint(const FBrushStampData& Stamp, FStampActionData& ActionData, const FBrushActionData& BrushData)
+{
+	FTransform3d Transform(PreviewMesh->GetTransform());
 	FVector3d StampPosLocal = Transform.InverseTransformPosition((FVector3d)Stamp.WorldPosition);
 
 	int32 NumVertices = ActionData.ROIVertices.Num();
@@ -668,9 +850,9 @@ void UMeshAttributePaintTool::ApplyStamp_Paint(const FBrushStampData& Stamp, FSt
 
 	const FDynamicMesh3* CurrentMesh = PreviewMesh->GetMesh();
 	FNonManifoldMappingSupport NonManifoldMappingSupport(*CurrentMesh);
-	if (bInSmoothStroke)
+	if (BrushData.bSmooth)
 	{
-		float SmoothSpeed = 0.25f;
+		constexpr float SmoothSpeed = 0.25f;
 
 		for (int32 k = 0; k < NumVertices; ++k)
 		{
@@ -697,17 +879,17 @@ void UMeshAttributePaintTool::ApplyStamp_Paint(const FBrushStampData& Stamp, FSt
 	}
 	else
 	{
-		bool bInvert = bInRemoveStroke;
-		float Sign = (bInvert) ? -1.0f : 1.0f;
-		float UseStrength = Sign * BrushProperties->BrushStrength * CurrentValueRange.Length();
+		const float TargetValue = BrushData.bErase ? CurrentValueRange.Min : BrushData.BrushValue;
+		const float UseStrength = BrushProperties->BrushStrength * CurrentValueRange.Length();
 		for (int32 k = 0; k < NumVertices; ++k)
 		{
-			int32 vid = ActionData.ROIVertices[k];
-			int32 srcvid =  NonManifoldMappingSupport.GetOriginalNonManifoldVertexID(vid);
-			FVector3d Position = CurrentMesh->GetVertex(vid);
-			float Falloff = (float)CalculateBrushFalloff(Distance(Position, StampPosLocal));
+			const int32 vid = ActionData.ROIVertices[k];
+			const int32 srcvid =  NonManifoldMappingSupport.GetOriginalNonManifoldVertexID(vid);
+			const FVector3d Position = CurrentMesh->GetVertex(vid);
+			const float Falloff = static_cast<float>(CalculateBrushFalloff(Distance(Position, StampPosLocal)));
 			ActionData.ROIBefore[k] = AttribData.CurrentValues[srcvid];
-			ActionData.ROIAfter[k] = CurrentValueRange.Clamp(ActionData.ROIBefore[k] + UseStrength*Falloff);
+			const float ValueAfter = FMath::Lerp(ActionData.ROIBefore[k], TargetValue, UseStrength*Falloff);
+			ActionData.ROIAfter[k] = CurrentValueRange.Clamp(ValueAfter);
 		}
 	}
 }
@@ -722,7 +904,7 @@ void UMeshAttributePaintTool::ApplyStamp_FloodFill(const FBrushStampData& Stamp,
 	TSet<int32> RemainingTriangles;
 	for (int32 vid : ActionData.ROIVertices)
 	{
-		if (ShouldFilterTriangles())
+		if (IsFilteringTrianglesBySelection())
 		{
 			CurrentMesh->EnumerateVertexTriangles(vid, [&](int32 tid) 
 			{ 
@@ -757,7 +939,7 @@ void UMeshAttributePaintTool::ApplyStamp_FloodFill(const FBrushStampData& Stamp,
 		// get a single set element via an iterator
 		InputTriROI.Add(*RemainingTriangles.CreateConstIterator());
 		TFunction<bool(int32, int32)> TidFilter = [](int32, int32){ return true; };
-		if (ShouldFilterTriangles())
+		if (IsFilteringTrianglesBySelection())
 		{
 			TidFilter = [this](int32 Index, int32 Tid) { return SelectionTids.Contains(Tid); };
 		}
@@ -812,6 +994,7 @@ void UMeshAttributePaintTool::OnShutdown(EToolShutdownType ShutdownType)
 {
 	BrushProperties->SaveProperties(this);
 	BrushActionProps->SaveProperties(this);
+	ViewProperties->SaveProperties(this);
 
 	StoreCurrentAttribute();
 
@@ -820,7 +1003,14 @@ void UMeshAttributePaintTool::OnShutdown(EToolShutdownType ShutdownType)
 		// this block bakes the modified DynamicMeshComponent back into the StaticMeshComponent inside an undo transaction
 		GetToolManager()->BeginUndoTransaction(LOCTEXT("MeshAttributePaintTool", "Edit Attributes"));
 
-		UE::ToolTarget::CommitMeshDescriptionUpdate(Target, EditedMesh.Get());
+		if (EditedMesh.IsValid())
+		{
+			UE::ToolTarget::CommitMeshDescriptionUpdate(Target, EditedMesh.Get());
+		}
+		else
+		{
+			UE::ToolTarget::CommitDynamicMeshUpdate(Target, *EditedDynamicMesh, false);
+		}
 
 		GetToolManager()->EndUndoTransaction();
 	}
@@ -909,14 +1099,32 @@ void UMeshAttributePaintTool::ExternalUpdateValues(int32 AttribIndex, const TArr
 	}
 }
 
-bool UMeshAttributePaintTool::ShouldFilterTriangles() const
+bool UMeshAttributePaintTool::IsFilteringTrianglesBySelection() const
 {
-	return BrushActionProps->bIsolateGeometrySelection 
-		// Could check GeometrySelection.IsSet(), but might as well check SelectionTids instead
-		//  which will be nonempty if there was a selection, since that's what we'll actually use.
-		&& !SelectionTids.IsEmpty();
+	return BrushActionProps->bIsolateGeometrySelection && !SelectionTids.IsEmpty();
 }
 
+bool UMeshAttributePaintTool::IsFilteringTrianglesByFrontFacing() const
+{
+	return !BrushProperties->bHitBackFaces;
+}
+
+bool UMeshAttributePaintTool::IsTriangleBackFacing(int32 TriangleID, const FDynamicMesh3* QueryMesh) const
+{
+	if (TriangleID != IndexConstants::InvalidID)
+	{
+		FViewCameraState StateOut;
+		GetToolManager()->GetContextQueriesAPI()->GetCurrentViewState(StateOut);
+		FVector3d LocalEyePosition(CurrentTargetTransform.InverseTransformPosition((FVector3d)StateOut.Position));
+
+		FVector3d Normal, Centroid;
+		double Area;
+		QueryMesh->GetTriInfo(TriangleID, Normal, Area, Centroid);
+
+		return (Normal.Dot((Centroid - LocalEyePosition)) >= 0);
+	}
+	return false;
+}
 
 
 

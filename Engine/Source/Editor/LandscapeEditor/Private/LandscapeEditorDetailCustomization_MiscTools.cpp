@@ -8,6 +8,7 @@
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Input/SVectorInputBox.h"
 #include "LandscapeEditorObject.h"
 
 #include "DetailLayoutBuilder.h"
@@ -19,6 +20,7 @@
 #include "Widgets/Input/SNumericEntryBox.h"
 #include "SFlattenHeightEyeDropperButton.h"
 #include "LandscapeEdModeTools.h"
+#include "LandscapeSplineSelection.h"
 
 #define LOCTEXT_NAMESPACE "LandscapeEditor.Tools"
 
@@ -31,6 +33,11 @@ BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
 void FLandscapeEditorDetailCustomization_MiscTools::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
 {
 	IDetailCategoryBuilder& ToolsCategory = DetailBuilder.EditCategory("Tool Settings");
+	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
+	if (!LandscapeEdMode)
+	{
+		return;
+	}
 
 	if (IsBrushSetActive("BrushSet_Component"))
 	{
@@ -126,59 +133,6 @@ void FLandscapeEditorDetailCustomization_MiscTools::CustomizeDetails(IDetailLayo
 
 	if (IsToolActive("Splines"))
 	{
-		ToolsCategory.AddCustomRow(LOCTEXT("ApplySplinesLabel", "Apply Splines"))
-		[
-			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot()
-			.Padding(0, 6, 0, 0)
-			[
-				SNew(STextBlock)
-				.Font(DetailBuilder.GetDetailFont())
-				.ShadowOffset(FVector2D::UnitVector)
-				.Text(LOCTEXT("Spline.ApplySplines", "Deform Landscape to Splines:"))
-			]
-		];
-
-		const FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-
-		// Once a Splines Edit Layer exists, disable the buttons since spline updates happen automatically
-		ToolsCategory.AddCustomRow(LOCTEXT("ApplySplinesLabel", "Apply Splines"))
-		[
-			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot()
-			[
-				SNew(SButton)
-				.ToolTipText_Lambda([LandscapeEdMode]()
-				{
-					return LandscapeEdMode && LandscapeEdMode->HasSplinesEditLayer() ? LOCTEXT("Spline.SplineEditLayerEnabled", "The landscape deformation is controlled by the Splines Edit Layer. Changes made to the spline are instantly reflected to the landscape.")
-						: LOCTEXT("Spline.ApplySplines.All.Tooltip", "Deforms and paints the landscape to fit all the landscape spline segments and points.");
-				})
-				.Text(LOCTEXT("Spline.ApplySplines.All", "All Splines"))
-				.HAlign(HAlign_Center)
-				.OnClicked_Static(&FLandscapeEditorDetailCustomization_MiscTools::OnApplyAllSplinesButtonClicked)
-				.IsEnabled_Lambda([LandscapeEdMode]()
-				{
-					return LandscapeEdMode && !LandscapeEdMode->HasSplinesEditLayer();
-				})
-			]
-			+ SHorizontalBox::Slot()
-			[
-				SNew(SButton)
-				.ToolTipText_Lambda([LandscapeEdMode]()
-				{
-					return LandscapeEdMode && LandscapeEdMode->HasSplinesEditLayer() ? LOCTEXT("Spline.SplineEditLayerEnabled", "The landscape deformation is controlled by the Splines Edit Layer. Changes made to the spline are instantly reflected to the landscape.")
-						: LOCTEXT("Spline.ApplySplines.Segments.Tooltip", "Deforms and paints the landscape to fit only the selected landscape spline segments.");
-				})
-				.Text(LOCTEXT("Spline.ApplySplines.Selected", "Selected Segments"))
-				.HAlign(HAlign_Center)
-				.OnClicked_Static(&FLandscapeEditorDetailCustomization_MiscTools::OnApplySelectedSplinesButtonClicked)
-				.IsEnabled_Lambda([LandscapeEdMode]()
-				{
-					return LandscapeEdMode && !LandscapeEdMode->HasSplinesEditLayer();
-				})
-			]
-		];
-
 		ToolsCategory.AddCustomRow(LOCTEXT("SelectAllLabel", "Select all"))
 		[
 			SNew(SHorizontalBox)
@@ -329,8 +283,117 @@ void FLandscapeEditorDetailCustomization_MiscTools::CustomizeDetails(IDetailLayo
 		]
 		.Visibility(TAttribute<EVisibility>(this, &FLandscapeEditorDetailCustomization_MiscTools::GetMiscLandscapeErrorVisibility));
 	}
+
+	// Display the Current Gizmo location (Vector3) 
+	// Only revealing a single ALandscapeGizmoActiveActor property - if more fields need to be exposed later, consider registering a struct customization instead
+	TSharedRef<IPropertyHandle> CurrentGizmoHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(ULandscapeEditorObject, CurrentGizmoActor));
+	TWeakObjectPtr<ALandscapeGizmoActiveActor> GizmoActor = LandscapeEdMode->UISettings->CurrentGizmoActor.Get();
+	if (GizmoActor.IsValid())
+	{
+		FSlateFontInfo FontInfo = IDetailLayoutBuilder::GetDetailFont();
+
+		ToolsCategory.AddProperty(CurrentGizmoHandle)
+			.CustomWidget()
+			.NameContent()
+			[
+				SNew(STextBlock)
+					.Text(LOCTEXT("LandscapeImportGizmoLocation", "Import Gizmo Location"))
+					.Font(IDetailLayoutBuilder::GetDetailFont())
+			]
+			.ValueContent()
+			.MinDesiredWidth(125.0f * 3.0f)
+			.MaxDesiredWidth(125.0f * 3.0f)
+			.VAlign(VAlign_Center)
+			[
+				// Since FComponentTransformDetails::GenerateChildContent is not exposed, create a minimal vector component to display location
+				// Drag features intentionally omitted to keep this widget minimal
+				SNew(SVectorInputBox)
+					.bColorAxisLabels(true)
+					.Font(FontInfo)
+					.X(TAttribute<TOptional<float>>::Create([GizmoActor]() { return GizmoActor.IsValid() ? GizmoActor->GetActorLocation().X : 0; }))
+					.Y(TAttribute<TOptional<float>>::Create([GizmoActor]() { return GizmoActor.IsValid() ? GizmoActor->GetActorLocation().Y : 0; }))
+					.Z(TAttribute<TOptional<float>>::Create([GizmoActor]() { return GizmoActor.IsValid() ? GizmoActor->GetActorLocation().Z : 0; }))
+					.OnXCommitted_Lambda([GizmoActor](float NewX, ETextCommit::Type) 
+					{
+						if (GizmoActor.IsValid())
+						{
+							FScopedTransaction Transaction(LOCTEXT("LandscapeUpdateGizmoX", "Landscape Update Gizmo X Location"));
+							GizmoActor->Modify();
+							// Apply delta from the current location
+							GizmoActor->EditorApplyTranslation(FVector(NewX - GizmoActor->GetActorLocation().X, 0, 0), /*bAltDown =*/false, /*bShiftDown =*/false, /*bCtrlDown =*/false);
+						}
+					})
+					.OnYCommitted_Lambda([GizmoActor](float NewY, ETextCommit::Type) 
+					{
+						if (GizmoActor.IsValid())
+						{
+							FScopedTransaction Transaction(LOCTEXT("LandscapeUpdateGizmoY", "Landscape Update Gizmo Y Location"));
+							GizmoActor->Modify();
+							// Apply delta from the current location
+							GizmoActor->EditorApplyTranslation(FVector(0, NewY - GizmoActor->GetActorLocation().Y, 0), /*bAltDown =*/false, /*bShiftDown =*/false, /*bCtrlDown =*/false);
+						}
+					})
+					.OnZCommitted_Lambda([GizmoActor](float NewZ, ETextCommit::Type) 
+					{
+						if (GizmoActor.IsValid())
+						{
+							FScopedTransaction Transaction(LOCTEXT("LandscapeUpdateGizmoZ", "Landscape Update Gizmo Z Location"));
+							GizmoActor->Modify();
+							// Apply delta from the current location
+							GizmoActor->EditorApplyTranslation(FVector(0, 0, NewZ - GizmoActor->GetActorLocation().Z), /*bAltDown =*/false, /*bShiftDown =*/false, /*bCtrlDown =*/false);
+						}
+					})
+			]
+			.OverrideResetToDefault(FResetToDefaultOverride::Create(
+				FIsResetToDefaultVisible::CreateStatic(&FLandscapeEditorDetailCustomization_MiscTools::IsResetGizmoButtonShown),
+				FResetToDefaultHandler::CreateStatic(&FLandscapeEditorDetailCustomization_MiscTools::ResetGizmoToOrigin)
+			));
+	}
 }
 END_SLATE_FUNCTION_BUILD_OPTIMIZATION
+
+bool FLandscapeEditorDetailCustomization_MiscTools::IsResetGizmoButtonShown(TSharedPtr<IPropertyHandle> InProperty)
+{
+	if (FEdModeLandscape * LandscapeEdMode = GetEditorMode())
+	{
+		TWeakObjectPtr<ULandscapeInfo> LandscapeInfo = LandscapeEdMode->CurrentToolTarget.LandscapeInfo;
+		TWeakObjectPtr<ALandscapeGizmoActiveActor> CurrentGizmoActor = LandscapeEdMode->UISettings->CurrentGizmoActor;
+
+		check(LandscapeInfo.Get());
+		check(CurrentGizmoActor.Get());
+
+		FIntRect LandscapeExtent;
+		LandscapeInfo->GetLandscapeExtent(LandscapeExtent);
+		const FTransform LandscapeToWorldTransform = LandscapeInfo->GetLandscapeProxy()->LandscapeActorToWorld();
+		const FVector LandscapeOrigin = LandscapeToWorldTransform.TransformPosition(FVector(LandscapeExtent.Min.X, LandscapeExtent.Min.Y, 0.0f));
+
+		return CurrentGizmoActor->GetActorLocation() != LandscapeOrigin;
+	}
+	return false;
+}
+
+void FLandscapeEditorDetailCustomization_MiscTools::ResetGizmoToOrigin(TSharedPtr<IPropertyHandle> InProperty)
+{
+	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
+	if (!LandscapeEdMode)
+	{
+		return;
+	}
+
+	TWeakObjectPtr<ULandscapeInfo> LandscapeInfo = LandscapeEdMode->CurrentToolTarget.LandscapeInfo;
+	TWeakObjectPtr<ALandscapeGizmoActiveActor> CurrentGizmoActor = LandscapeEdMode->UISettings->CurrentGizmoActor;
+
+	check(LandscapeInfo.Get());
+	check(CurrentGizmoActor.Get());
+
+	FIntRect LandscapeExtent;
+	LandscapeInfo->GetLandscapeExtent(LandscapeExtent);
+	const FTransform LandscapeToWorldTransform = LandscapeInfo->GetLandscapeProxy()->LandscapeActorToWorld();
+	const FVector LandscapeOrigin = LandscapeToWorldTransform.TransformPosition(FVector(LandscapeExtent.Min.X, LandscapeExtent.Min.Y, 0.0f));
+
+	CurrentGizmoActor->Modify();
+	CurrentGizmoActor->EditorApplyTranslation(LandscapeOrigin - CurrentGizmoActor->GetActorLocation(), /*bAltDown =*/false, /*bShiftDown =*/false, /*bCtrlDown =*/false);
+}
 
 EVisibility FLandscapeEditorDetailCustomization_MiscTools::GetClearComponentSelectionVisibility()
 {
@@ -412,35 +475,13 @@ FReply FLandscapeEditorDetailCustomization_MiscTools::OnClearRegionSelectionButt
 	return FReply::Handled();
 }
 
-FReply FLandscapeEditorDetailCustomization_MiscTools::OnApplyAllSplinesButtonClicked()
-{
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode)
-	{
-		FScopedTransaction Transaction(LOCTEXT("LandscapeSpline_ApplyAllSplines", "Apply All Splines to Landscape"));
-		LandscapeEdMode->UpdateLandscapeSplines(false);
-	}
-	return FReply::Handled();
-}
-
-FReply FLandscapeEditorDetailCustomization_MiscTools::OnApplySelectedSplinesButtonClicked()
-{
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode)
-	{
-		FScopedTransaction Transaction(LOCTEXT("LandscapeSpline_ApplySelectedSplines", "Apply Selected Splines to Landscape"));
-		LandscapeEdMode->UpdateLandscapeSplines(true);
-	}
-
-	return FReply::Handled();
-}
-
 FReply FLandscapeEditorDetailCustomization_MiscTools::OnSelectAllControlPointsButtonClicked()
 {
 	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
 	if (LandscapeEdMode && LandscapeEdMode->CurrentToolTarget.LandscapeInfo.IsValid())
 	{
-		LandscapeEdMode->SelectAllSplineControlPoints();
+		// Clears current selection before selecting all control points
+		LandscapeEdMode->SelectAllSplineControlPoints(ESplineNavigationFlags::None);
 	}
 
 	return FReply::Handled();
@@ -451,7 +492,8 @@ FReply FLandscapeEditorDetailCustomization_MiscTools::OnSelectAllSegmentsButtonC
 	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
 	if (LandscapeEdMode && LandscapeEdMode->CurrentToolTarget.LandscapeInfo.IsValid())
 	{
-		LandscapeEdMode->SelectAllSplineSegments();
+		// Clears current selection before selecting all segments
+		LandscapeEdMode->SelectAllSplineSegments(ESplineNavigationFlags::None);
 	}
 
 	return FReply::Handled();

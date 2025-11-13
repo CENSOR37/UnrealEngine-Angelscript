@@ -127,6 +127,8 @@ public:
 	virtual float GetElapsedTime() const override { return 0.0f; }
 	virtual void SetDelegateThreadPolicy(EHttpRequestDelegateThreadPolicy InDelegateThreadPolicy) override {}
 	virtual EHttpRequestDelegateThreadPolicy GetDelegateThreadPolicy() const override { return EHttpRequestDelegateThreadPolicy::CompleteOnGameThread; }
+	HTTP_API virtual void SetPriority(EHttpRequestPriority InPriority) override {}
+	HTTP_API virtual EHttpRequestPriority GetPriority() const override { return EHttpRequestPriority::Normal; }
 	virtual void SetTimeout(float InTimeoutSecs) override {}
 	virtual void ClearTimeout() override {}
 	virtual void ResetTimeoutStatus() override {}
@@ -320,13 +322,6 @@ IHttpRequest* FGenericPlatformHttp::ConstructRequest()
 {
 	return new FGenericPlatformHttpRequest();
 }
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-bool FGenericPlatformHttp::UsesThreadedHttp()
-{
-	return true;
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 static bool IsAllowedChar(UTF8CHAR LookupChar)
 {

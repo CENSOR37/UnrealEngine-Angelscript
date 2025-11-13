@@ -275,11 +275,6 @@ public:
 	RENDERCORE_API void Finalize();
 #endif
 
-	UE_DEPRECATED(5.5, "Use overload accepting a TArray<FSharedBuffer> for shader code")
-	void DecompressShader(int32 Index, const TArray<TArray<uint8>>& ShaderCode, TArray<uint8>& OutDecompressedShader) const
-	{
-	}
-
 	RENDERCORE_API void DecompressShader(int32 Index, const TArray<FSharedBuffer>& ShaderCode, TArray<uint8>& OutDecompressedShader) const;
 
 	RENDERCORE_API void Serialize(FArchive& Ar);
@@ -424,6 +419,11 @@ public:
 	virtual FSHAHash GetShaderHash(int32 ShaderMapIndex, int32 ShaderIndex) override
 	{
 		return SerializedShaders.GetShaderHashes()[GetShaderIndex(ShaderMapIndex, ShaderIndex)];
+	};
+
+	virtual FSHAHash GetShaderMapHash(int32 ShaderMapIndex) const override
+	{
+		return SerializedShaders.GetShaderMapHashes()[ShaderMapIndex];
 	};
 
 	virtual bool PreloadShader(int32 ShaderIndex, FGraphEventArray& OutCompletionEvents) override;
@@ -687,6 +687,11 @@ public:
 	virtual FSHAHash GetShaderHash(int32 ShaderMapIndex, int32 ShaderIndex) override
 	{
 		return Header.ShaderHashes[GetShaderIndex(ShaderMapIndex, ShaderIndex)];
+	}
+
+	virtual FSHAHash GetShaderMapHash(int32 ShaderMapIndex) const override
+	{
+		return Header.ShaderMapHashes[ShaderMapIndex];
 	}
 
 	virtual bool IsPreloading(int32 ShaderIndex, FGraphEventArray& OutCompletionEvents) override;

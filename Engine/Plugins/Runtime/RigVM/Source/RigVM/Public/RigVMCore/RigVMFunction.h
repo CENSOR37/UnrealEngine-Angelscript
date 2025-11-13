@@ -8,6 +8,7 @@
 #include "Containers/UnrealString.h"
 #include "CoreMinimal.h"
 #include "CoreTypes.h"
+#include "RigVMRegistryHandle.h"
 #include "RigVMExecuteContext.h"
 #include "RigVMMemory.h"
 #include "RigVMTypeIndex.h"
@@ -21,6 +22,7 @@ class UScriptStruct;
 struct FRigVMExtendedExecuteContext;
 struct FRigVMMemoryHandle;
 struct FRigVMPredicateBranch;
+struct FRigVMRegistry_NoLock;
 
 typedef TArrayView<FRigVMMemoryHandle> FRigVMMemoryHandleArray;
 typedef TArrayView<FRigVMPredicateBranch> FRigVMPredicateBranchArray;
@@ -57,41 +59,56 @@ enum class ERigVMFunctionArgumentDirection : uint8
 	Invalid // The max value for this enum - used for guarding.
 };
 
+// Version of FRigVMFunctionArgument for UHT code generation
+struct FRigVMCompiledInFunctionArgument
+{
+	const TCHAR* Name = nullptr;
+	const TCHAR* Type = nullptr;
+	ERigVMFunctionArgumentDirection Direction = ERigVMFunctionArgumentDirection::Input;
+};
+
+struct FRigVMCompiledInFunction
+{
+	const TCHAR* MethodName = nullptr;
+	FRigVMFunctionPtr Function = nullptr;
+	TConstArrayView<FRigVMCompiledInFunctionArgument> Parameters;
+};
+
 /**
  * The FRigVMFunctionArgument describes an argument necessary for the C++ invocation of the RIGVM_METHOD backed function
  */
-struct FRigVMFunctionArgument
+struct FRigVMFunctionArgument : public FRigVMCompiledInFunctionArgument
 {
-	const TCHAR* Name;
-	const TCHAR* Type;
 	TSharedPtr<FString> NameString;
 	TSharedPtr<FString> TypeString;
-	ERigVMFunctionArgumentDirection Direction;
 
 	FRigVMFunctionArgument()
-		: Name(nullptr)
-		, Type(nullptr)
-		, Direction(ERigVMFunctionArgumentDirection::Invalid)
+		: FRigVMCompiledInFunctionArgument{ .Direction = ERigVMFunctionArgumentDirection::Invalid }
+	{
+	}
+
+	FRigVMFunctionArgument(FRigVMCompiledInFunctionArgument InBase)
+		: FRigVMCompiledInFunctionArgument(InBase)
 	{
 	}
 
 	FRigVMFunctionArgument(const TCHAR* InName, const TCHAR* InType, const ERigVMFunctionArgumentDirection InDirection = ERigVMFunctionArgumentDirection::Input)
-		: Name(InName)
-		, Type(InType)
-		, Direction(InDirection)
+		: FRigVMCompiledInFunctionArgument{ .Name = InName, .Type = InType, .Direction = InDirection }
 	{
 	}
 
 	FRigVMFunctionArgument(const FString& InName, const FString& InType, const ERigVMFunctionArgumentDirection InDirection = ERigVMFunctionArgumentDirection::Input)
-		: Name(nullptr)
-		, Type(nullptr)
-		, Direction(InDirection)
+		: FRigVMCompiledInFunctionArgument{ .Direction = InDirection }
 	{
 		NameString = MakeShareable(new FString(InName));
 		TypeString = MakeShareable(new FString(InType));
 		Name = NameString->operator*();
 		Type = TypeString->operator*();
 	}
+
+	void Serialize_NoLock(FArchive& Ar);
+
+	RIGVM_API bool operator ==(const FRigVMFunctionArgument& InOther) const;
 };
 
 typedef TArray<FRigVMFunctionArgument> FRigVMFunctionArgumentArray;
@@ -129,9 +146,11 @@ struct FRigVMFunction
 	FString Name;
 	UScriptStruct* Struct;
 	FRigVMDispatchFactory* Factory;
+	FRigVMRegistry_NoLock* OwnerRegistry;
 	FRigVMFunctionPtr FunctionPtr;
 	int32 Index;
 	int32 TemplateIndex;
+	int32 PermutationIndex;
 	TArray<FRigVMFunctionArgument> Arguments;
 	mutable TArray<TRigVMTypeIndex> ArgumentTypeIndices;
 	mutable TArray<FName> ArgumentNames;
@@ -140,9 +159,11 @@ struct FRigVMFunction
 		: Name()
 		, Struct(nullptr)
 		, Factory(nullptr)
+		, OwnerRegistry(nullptr)
 		, FunctionPtr(nullptr)
 		, Index(INDEX_NONE)
 		, TemplateIndex(INDEX_NONE)
+		, PermutationIndex(INDEX_NONE)
 		, Arguments()
 		, ArgumentTypeIndices()
 		, ArgumentNames()
@@ -155,9 +176,11 @@ struct FRigVMFunction
 	: Name(InName)
 	, Struct(nullptr)
 	, Factory(InFactory)
+	, OwnerRegistry(nullptr)
 	, FunctionPtr(InFunctionPtr)
 	, Index(InIndex)
 	, TemplateIndex(INDEX_NONE)
+	, PermutationIndex(INDEX_NONE)
 	, Arguments(InArguments)
 	, ArgumentNames()
 	{
@@ -170,9 +193,14 @@ struct FRigVMFunction
 	RIGVM_API FString GetModuleRelativeHeaderPath() const;
 	const TArray<FRigVMFunctionArgument>& GetArguments() const { return Arguments; }
 	RIGVM_API const TArray<TRigVMTypeIndex>& GetArgumentTypeIndices() const;
+	RIGVM_API const TArray<TRigVMTypeIndex>& GetArgumentTypeIndices_NoLock(FRigVMRegistryHandle& InRegistry) const;
+	RIGVM_API void GetArgumentTypeIndices_NoLock(FRigVMRegistryHandle& InRegistry, TArray<TRigVMTypeIndex>& OutTypeIndices) const;
 	RIGVM_API const FRigVMTemplate* GetTemplate() const;
-	RIGVM_API const FRigVMTemplate* GetTemplate_NoLock() const;
-	RIGVM_API const UScriptStruct* GetExecuteContextStruct(bool bLockRegistry = true) const;
+	RIGVM_API const FRigVMTemplate* GetTemplate_NoLock(const FRigVMRegistryHandle& InRegistry) const;
+	RIGVM_API const UScriptStruct* GetExecuteContextStruct() const;
+	RIGVM_API const UScriptStruct* GetExecuteContextStruct_NoLock(const FRigVMRegistryHandle& InRegistry) const;
 	RIGVM_API bool SupportsExecuteContextStruct(const UScriptStruct* InExecuteContextStruct) const;
-	RIGVM_API const FName& GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const;
+	RIGVM_API bool SupportsExecuteContextStruct_NoLock(const UScriptStruct* InExecuteContextStruct, const FRigVMRegistryHandle& InRegistry) const;
+	RIGVM_API const FName& GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const;
+	RIGVM_API void Serialize_NoLock(FArchive& Ar, FRigVMRegistryHandle& InRegistry);
 };

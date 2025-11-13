@@ -62,6 +62,7 @@
 #include "D3D12Stats.h"
 #include "D3D12Device.h"
 #include "D3D12Adapter.h"
+#include "D3D12Access.h"
 
 template< typename t_A, typename t_B >
 inline t_A RoundUpToNextMultiple(const t_A& a, const t_B& b)
@@ -160,6 +161,7 @@ class FD3D12DynamicRHI : public ID3D12PlatformDynamicRHI
 	friend class FD3D12CommandContext;
 
 	static FD3D12DynamicRHI* SingleD3DRHI;
+	static bool bFormatAliasedTexturesMustBeCreatedUsingCommonLayout;
 
 public:
 
@@ -176,6 +178,12 @@ public:
 
 	// Main crash function for handling D3D API errors
 	void HandleFailedD3D12Result(HRESULT D3DResult, ID3D12Device* Device, bool bCreatingTextures, const TCHAR* Message);
+
+#if WITH_RHI_BREADCRUMBS
+	// Prints the active breadcrumb tree to the log.
+	// Can only be called on the interrupt thread.
+	void DumpActiveBreadcrumbs(FRHIBreadcrumbState::EVerbosity Verbosity);
+#endif
 
 private:
 	// Calls OutputGpuCrashReport, and also forces a quit.
@@ -354,7 +362,9 @@ public:
 	virtual void RHIGetTextureMemoryStats(FTextureMemoryStats& OutStats) final override;
 	virtual bool RHIGetTextureMemoryVisualizeData(FColor* TextureData, int32 SizeX, int32 SizeY, int32 Pitch, int32 PixelSize) final override;
 	virtual FTextureRHIRef RHIAsyncCreateTexture2D(uint32 SizeX, uint32 SizeY, uint8 Format, uint32 NumMips, ETextureCreateFlags Flags, ERHIAccess InResourceState, void** InitialMipData, uint32 NumInitialMips, const TCHAR* DebugName, FGraphEventRef& OutCompletionEvent) final override;
-	virtual FTextureRHIRef RHICreateTexture(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc) override;
+	
+	[[nodiscard]] virtual FRHITextureInitializer RHICreateTextureInitializer(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc) override;
+
 	virtual uint32 RHIComputeMemorySize(FRHITexture* TextureRHI) final override;
 	virtual FTextureRHIRef RHIAsyncReallocateTexture2D(FRHITexture* Texture2D, int32 NewMipCount, int32 NewSizeX, int32 NewSizeY, FThreadSafeCounter* RequestStatus) override;
 
@@ -392,7 +402,7 @@ public:
 	virtual uint64 RHIComputeStatePrecachePSOHash(const FGraphicsPipelineStateInitializer& Initializer) final override;
 	virtual uint64 RHIComputePrecachePSOHash(const FGraphicsPipelineStateInitializer& Initializer) final override;
 	virtual bool RHIMatchPrecachePSOInitializers(const FGraphicsPipelineStateInitializer& LHS, const FGraphicsPipelineStateInitializer& RHS) final override;
-	virtual void RHIAdvanceFrameForGetViewportBackBuffer(FRHIViewport* Viewport) final override;
+	virtual void RHIAdvanceFrameForGetViewportBackBuffer(FRHIViewport* Viewport, bool bPresent) final override;
 	virtual void RHIFlushResources() final override;
 	virtual FViewportRHIRef RHICreateViewport(void* WindowHandle, uint32 SizeX, uint32 SizeY, bool bIsFullscreen, EPixelFormat PreferredPixelFormat) final override;
 	virtual void RHIResizeViewport(FRHIViewport* Viewport, uint32 SizeX, uint32 SizeY, bool bIsFullscreen) final override;
@@ -433,6 +443,7 @@ public:
 	virtual FUnorderedAccessViewRHIRef RHICreateUnorderedAccessView(class FRHICommandListBase& RHICmdList, FRHIViewableResource* Resource, FRHIViewDesc const& ViewDesc) override;
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
 	virtual FRHIResourceCollectionRef RHICreateResourceCollection(FRHICommandListBase& RHICmdList, TConstArrayView<FRHIResourceCollectionMember> InMembers) override;
+	virtual void RHIUpdateResourceCollection(FRHICommandListBase& RHICmdList, FRHIResourceCollection* InResourceCollection, uint32 InStartIndex, TConstArrayView<FRHIResourceCollectionMember> InMemberUpdates) override;
 #endif
 
 	// ID3D12DynamicRHI interface.
@@ -472,6 +483,7 @@ public:
 
 	virtual FRayTracingAccelerationStructureSize RHICalcRayTracingSceneSize(const FRayTracingSceneInitializer& Initializer) final override;
 	virtual FRayTracingAccelerationStructureSize RHICalcRayTracingGeometrySize(const FRayTracingGeometryInitializer& Initializer) final override;
+	virtual FRayTracingClusterOperationSize RHICalcRayTracingClusterOperationSize(const FRayTracingClusterOperationInitializer& Initializer) final override;
 
 	virtual FRayTracingAccelerationStructureOfflineMetadata RHIGetRayTracingGeometryOfflineMetadata(const FRayTracingGeometryOfflineDataHeader& OfflineDataHeader) final override;
 
@@ -509,7 +521,13 @@ public:
 public:
 
 #if	PLATFORM_SUPPORTS_VIRTUAL_TEXTURES
-	virtual void* CreateVirtualTexture(ETextureCreateFlags InFlags, D3D12_RESOURCE_DESC& ResourceDesc, const struct FD3D12TextureLayout& TextureLayout, FD3D12Resource** ppResource, FPlatformMemory::FPlatformVirtualMemoryBlock& RawTextureBlock, D3D12_RESOURCE_STATES InitialUsage = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) = 0;
+	virtual void* CreateVirtualTexture(
+		ETextureCreateFlags InFlags,
+		D3D12_RESOURCE_DESC& ResourceDesc,
+		const struct FD3D12TextureLayout& TextureLayout,
+		FD3D12Resource** ppResource,
+		FPlatformMemory::FPlatformVirtualMemoryBlock& RawTextureBlock,
+		ED3D12Access InitialD3D12Access) = 0;
 	virtual void DestroyVirtualTexture(ETextureCreateFlags InFlags, void* RawTextureMemory, FPlatformMemory::FPlatformVirtualMemoryBlock& RawTextureBlock, uint64 CommittedTextureSize) = 0;
 #endif
 	virtual bool HandleSpecialLock(FRHILockTextureResult& Result, FD3D12Texture* InTexture, const FRHILockTextureArgs& Arguments) { return false; }
@@ -570,43 +588,28 @@ protected:
 
 public:
 
-	virtual FD3D12ResourceDesc GetResourceDesc(const FRHITextureDesc& CreateInfo) const;
+	static void SetFormatAliasedTexturesMustBeCreatedUsingCommonLayout(bool bValue);
 
-	// Fills in the ClearValue argument based on the ResourceDesc and CreateDesc flags.
-	D3D12_CLEAR_VALUE* FillClearValue(D3D12_CLEAR_VALUE& ClearValue, const FD3D12ResourceDesc& ResourceDesc, const FRHITextureCreateDesc& CreateDesc) const;
+	virtual FD3D12ResourceDesc GetResourceDesc(const FRHITextureDesc& CreateInfo) const;
 
 	struct FCreateTextureInternalResult
 	{
 		FD3D12Texture* Texture{};
-		D3D12_RESOURCE_STATES CreateState{};
-		D3D12_RESOURCE_STATES DesiredState{};
+		ED3D12Access CreateD3D12Access{};
+		ED3D12Access DesiredD3D12Access{};
 	};
 
 	// Per-platform D3D12Texture creation.
-	virtual FCreateTextureInternalResult CreateTextureInternal(const FRHITextureCreateDesc& CreateDesc, bool bHasInitialData, ID3D12ResourceAllocator* ResourceAllocator = nullptr);
-
-	// Per-platform D3D12Texture post-creation adjustments, like changing the resource state or uploading data.
-	virtual FD3D12Texture* FinalizeCreateTexture(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc, const FCreateTextureInternalResult& CreateResult) const;
+	virtual FCreateTextureInternalResult CreateTextureInternal(const FRHITextureCreateDesc& CreateDesc, ID3D12ResourceAllocator* ResourceAllocator = nullptr);
 
 	// Create D3D12 texture with a resource allocator. Does not currently support any post-creation state or uploading of data.
 	FD3D12Texture* CreateD3D12Texture(const FRHITextureCreateDesc& CreateDesc, ID3D12ResourceAllocator* ResourceAllocator)
 	{
 		check(CreateDesc.BulkData == nullptr);
-		constexpr bool bHasInitialData = false;
 
-		FCreateTextureInternalResult CreateResult = CreateTextureInternal(CreateDesc, bHasInitialData, ResourceAllocator);
-		checkSlow(CreateResult.CreateState == CreateResult.DesiredState);
+		FCreateTextureInternalResult CreateResult = CreateTextureInternal(CreateDesc, ResourceAllocator);
+		checkSlow(CreateResult.CreateD3D12Access == CreateResult.DesiredD3D12Access);
 		return CreateResult.Texture;
-	}
-
-	// Create D3D12 texture with a command list, meaning we can upload data and adjust resource states
-	FD3D12Texture* CreateD3D12Texture(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc)
-	{
-		const bool bHasInitialData = (CreateDesc.BulkData != nullptr);
-		constexpr ID3D12ResourceAllocator* ResourceAllocator = nullptr;
-
-		const FCreateTextureInternalResult CreateResult = CreateTextureInternal(CreateDesc, bHasInitialData, ResourceAllocator);
-		return FinalizeCreateTexture(RHICmdList, CreateDesc, CreateResult);
 	}
 
 	virtual FD3D12Texture* CreateNewD3D12Texture(const FRHITextureCreateDesc& CreateDesc, class FD3D12Device* Device);
@@ -614,7 +617,7 @@ public:
 	struct FCreateBufferInternalResult
 	{
 		FD3D12Buffer* Buffer{};
-		D3D12_RESOURCE_STATES DesiredState{};
+		ED3D12Access DesiredD3D12Access{};
 	};
 
 	FCreateBufferInternalResult CreateBufferInternal(const FRHIBufferCreateDesc& CreateDesc, bool bHasInitialData, ID3D12ResourceAllocator* ResourceAllocator);
@@ -715,45 +718,60 @@ private:
 class FScopedResourceBarrier
 {
 private:
-	FD3D12ContextCommon&        Context;
-	FD3D12Resource* const Resource;
-	FD3D12ResourceLocation* const ResourceLocation;
-	D3D12_RESOURCE_STATES const DesiredState;
-	D3D12_RESOURCE_STATES  BeforeState;
-	uint32                const Subresource;
-
-	bool bRestoreState = false;
+	FD3D12ContextCommon&  Context;
+	const FD3D12Resource* pResource;
+	ED3D12Access BeforeD3D12Access;
+	const ED3D12Access DesiredD3D12Access;
+	const uint32 Subresource;
+	bool bRestoreState;
 
 public:
-	FScopedResourceBarrier(FD3D12ContextCommon& Context, FD3D12Resource* Resource, FD3D12ResourceLocation* InResourceLocation, D3D12_RESOURCE_STATES DesiredState, uint32 Subresource, D3D12_RESOURCE_STATES BeforeState = D3D12_RESOURCE_STATE_TBD)
-		: Context     (Context)
-		, Resource(Resource)
-		, ResourceLocation(InResourceLocation)
-		, DesiredState(DesiredState)
-		, BeforeState(BeforeState)
-		, Subresource (Subresource)
+	FScopedResourceBarrier(
+		FD3D12ContextCommon& InContext,
+		const FD3D12Resource* InResource,
+		ED3D12Access InBeforeD3D12Access,
+		ED3D12Access InDesiredD3D12Access,
+		uint32 InSubresource)
+	: Context(InContext)
+	, pResource(InResource)
+	, BeforeD3D12Access(InBeforeD3D12Access)
+	, DesiredD3D12Access(InDesiredD3D12Access)
+	, Subresource (InSubresource)
+	, bRestoreState(false)
 	{
-		if ((!Resource->RequiresResourceStateTracking()) || (BeforeState != D3D12_RESOURCE_STATE_TBD))
+		check(IsValidAccess(DesiredD3D12Access));
+		check(DesiredD3D12Access != ED3D12Access::Unknown);
+
+		const bool bBeforED3D12AccessIsKnown = BeforeD3D12Access != ED3D12Access::Unknown;
+		if (!pResource->RequiresResourceStateTracking() || bBeforED3D12AccessIsKnown)
 		{
-			// Resources that do not require state tracking are kept in a default state, meaning the previous state for the transition is known.
-			D3D12_RESOURCE_STATES CurrentState = (BeforeState != D3D12_RESOURCE_STATE_TBD) ? BeforeState : Resource->GetDefaultResourceState();
+			BeforeD3D12Access = bBeforED3D12AccessIsKnown ? BeforeD3D12Access : pResource->GetDefaultAccess();
+			check(IsValidAccess(BeforeD3D12Access));
+			check(BeforeD3D12Access != ED3D12Access::Unknown);
 
-			// Some states such as D3D12_RESOURCE_STATE_GENERIC_READ already includes D3D12_RESOURCE_STATE_COPY_SOURCE as well as other states, therefore transition isn't required.
-			if (CurrentState != DesiredState && !EnumHasAllFlags(CurrentState, DesiredState))
-			{
-				Context.AddTransitionBarrier(Resource, CurrentState, DesiredState, Subresource);
-
-				// We will add a transition, we need to transition back to the default state when the scoped object dies.
-				bRestoreState = true;
-			}
+			Context.AddBarrier(pResource, BeforeD3D12Access, DesiredD3D12Access, Subresource);
+			bRestoreState = true;
 		}
 	}
+
+	FScopedResourceBarrier(
+		FD3D12ContextCommon& InContext,
+		const FD3D12Resource* InResource,
+		ED3D12Access InDesiredD3D12Access,
+		uint32 InSubresource)
+	: FScopedResourceBarrier(
+		InContext,
+		InResource,
+		ED3D12Access::Unknown,
+		InDesiredD3D12Access,
+		InSubresource)
+	{}
 
 	~FScopedResourceBarrier()
 	{
 		if (bRestoreState)
 		{
-			Context.AddTransitionBarrier(Resource, DesiredState, (BeforeState != D3D12_RESOURCE_STATE_TBD) ? BeforeState : Resource->GetDefaultResourceState(), Subresource);
+			Context.AddBarrier(pResource, DesiredD3D12Access, BeforeD3D12Access, Subresource);
 		}
 	}
 };

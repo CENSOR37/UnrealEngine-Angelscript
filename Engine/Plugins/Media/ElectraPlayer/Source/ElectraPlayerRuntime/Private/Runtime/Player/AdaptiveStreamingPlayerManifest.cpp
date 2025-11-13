@@ -28,6 +28,7 @@ static const FString MIMETypeDASH(TEXT("application/dash+xml"));
 static const FString MIMETypeMKV(TEXT("video/x-matroska"));
 static const FString MIMETypeMKA(TEXT("audio/x-matroska"));
 static const FString MIMETypeMPEGAudio(TEXT("audio/mpeg"));
+static const FString MIMETypeMPEGAudio4(TEXT("audio/aac"));
 
 
 
@@ -83,6 +84,7 @@ FString GetMIMETypeForURL(const FString& URL)
 		static const FString kTextWEBM(TEXT("webm"));
 		static const FString kTextMPA(TEXT("mpa"));
 		static const FString kTextMP3(TEXT("mp3"));
+		static const FString kTextAAC(TEXT("aac"));
 		if (LowerCaseExtension == kTextMP4 || LowerCaseExtension == kTextMP4V)
 		{
 			MimeType = MIMETypeMP4;
@@ -114,6 +116,10 @@ FString GetMIMETypeForURL(const FString& URL)
 		else if (LowerCaseExtension == kTextMPA || LowerCaseExtension == kTextMP3)
 		{
 			MimeType = MIMETypeMPEGAudio;
+		}
+		else if (LowerCaseExtension == kTextAAC)
+		{
+			MimeType = MIMETypeMPEGAudio4;
 		}
 	}
 
@@ -222,6 +228,7 @@ void FAdaptiveStreamingPlayer::InternalLoadManifest(const FString& InURL, const 
 			{
 				ManifestReader = IPlaylistHandlerHLS::Create(this);
 				ManifestType = EMediaFormatType::HLS;
+				CMCDHandler->SetStreamingFormat(FCMCDHandler::EStreamingFormat::HLS);
 			}
 			else if (mimeType == Playlist::MIMETypeMP4 || mimeType == Playlist::MIMETypeMP4A || mimeType == Playlist::MIMETypeQuickTime)
 			{
@@ -232,13 +239,14 @@ void FAdaptiveStreamingPlayer::InternalLoadManifest(const FString& InURL, const 
 			{
 				ManifestReader = IPlaylistReaderDASH::Create(this);
 				ManifestType = EMediaFormatType::DASH;
+				CMCDHandler->SetStreamingFormat(FCMCDHandler::EStreamingFormat::DASH);
 			}
 			else if (mimeType == Playlist::MIMETypeMKV || mimeType == Playlist::MIMETypeMKA)
 			{
 				ManifestReader = IPlaylistReaderMKV::Create(this);
 				ManifestType = EMediaFormatType::MKV;
 			}
-			else if (mimeType == Playlist::MIMETypeMPEGAudio)
+			else if (mimeType == Playlist::MIMETypeMPEGAudio || mimeType == Playlist::MIMETypeMPEGAudio4)
 			{
 				ManifestReader = IPlaylistReaderMPEGAudio::Create(this);
 				ManifestType = EMediaFormatType::MPEGAudio;
@@ -254,7 +262,14 @@ void FAdaptiveStreamingPlayer::InternalLoadManifest(const FString& InURL, const 
 
 			if (ManifestReader.IsValid())
 			{
-				ManifestReader->LoadAndParse(URL);
+				if (EventReplayParams.ParseFromURL(URL))
+				{
+					FLoopState ls;
+					PlaybackState.GetLoopState(ls);
+					URL = EventReplayParams.GetCleanedURL();
+					EventReplayParams.SetLoopingAtStart(ls.bIsEnabled);
+				}
+				ManifestReader->LoadAndParse(URL, EventReplayParams);
 			}
 		}
 		else
@@ -265,10 +280,6 @@ void FAdaptiveStreamingPlayer::InternalLoadManifest(const FString& InURL, const 
 			err.SetCode(INTERR_UNSUPPORTED_FORMAT);
 			PostError(err);
 		}
-	}
-	else
-	{
-// TODO: Error: Not idle
 	}
 }
 
@@ -345,7 +356,7 @@ bool FAdaptiveStreamingPlayer::SelectManifest()
 			PlayerConfig.RebufferMinTimeAvailBeforePlayback = Utils::Min(minBufTimeMPD, PlayerConfig.RebufferMinTimeAvailBeforePlayback);
 
 			// For an mp4 or mkv stream we can now get rid of the manifest reader. It is no longer needed and we don't need to have it linger.
-			if (ManifestType == EMediaFormatType::ISOBMFF || ManifestType == EMediaFormatType::MKV)
+			if (ManifestType == EMediaFormatType::ISOBMFF || ManifestType == EMediaFormatType::MKV || ManifestType == EMediaFormatType::MPEGAudio)
 			{
 				InternalCloseManifestReader();
 			}
@@ -357,6 +368,28 @@ bool FAdaptiveStreamingPlayer::SelectManifest()
 			if (NewPresentation->GetPresentationType() == IManifest::EType::Live && HttpResponseCache.IsValid())
 			{
 				HttpResponseCache->Disable();
+			}
+
+			// Update the CMCD handler
+			switch(ManifestType)
+			{
+				case EMediaFormatType::HLS:
+				{
+					CMCDHandler->SetStreamingFormat(FCMCDHandler::EStreamingFormat::HLS);
+					CMCDHandler->SetStreamType(NewPresentation->GetPresentationType() == IManifest::EType::OnDemand ? FCMCDHandler::EStreamType::VOD : FCMCDHandler::EStreamType::Live);
+					break;
+				}
+				case EMediaFormatType::DASH:
+				{
+					CMCDHandler->SetStreamingFormat(NewPresentation->GetLowLatencyDescriptor().IsValid() ? FCMCDHandler::EStreamingFormat::LowLatencyDASH : FCMCDHandler::EStreamingFormat::DASH);
+					CMCDHandler->SetStreamType(NewPresentation->GetPresentationType() == IManifest::EType::OnDemand ? FCMCDHandler::EStreamType::VOD : FCMCDHandler::EStreamType::Live);
+					break;
+				}
+				default:
+				{
+					CMCDHandler->SetStreamingFormat(FCMCDHandler::EStreamingFormat::Undefined);
+					break;
+				}
 			}
 
 			return true;
@@ -492,7 +525,7 @@ IPlayerSessionServices::ECustomPropertyResult FAdaptiveStreamingPlayer::Validate
 			TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> JsonWriter = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&PropertyJSON, 0);
 			if (FJsonSerializer::Serialize(RootObject, JsonWriter))
 			{
-				PlayerOptions.Set(AsName, FVariantValue(PropertyJSON));
+				GetMediaInfoDictionary().Set(AsName, FVariantValue(PropertyJSON));
 				return IPlayerSessionServices::ECustomPropertyResult::Accept;
 			}
 		}

@@ -15,6 +15,8 @@ class UMVVMBlueprintViewEvent;
 class UMVVMBlueprintViewCondition;
 class FWidgetBlueprintEditor;
 
+struct FMVVMBlueprintPinId;
+
 namespace UE::MVVM
 {
 class SBindingsPanel;
@@ -50,6 +52,21 @@ public:
 
 	void SetSelection(TConstArrayView<const TSharedPtr<FBindingEntry>> InEntries);
 
+	void SelectBinding(FGuid BindingId, bool bShouldScrollIntoView);
+	void SelectEvent(const UMVVMBlueprintViewEvent* Event, bool bShouldScrollIntoView);
+	void SelectCondition(const UMVVMBlueprintViewCondition* Condition, bool bShouldScrollIntoView);
+	void SelectParameter(const FMVVMBlueprintPinId& PinId, bool bShouldScrollIntoView);
+
+	enum class EFilterMode : uint8
+	{
+		All = 0, // Display all bindings, no filtering
+		Viewmodel = 1, // Display only bindings associated to a viewmodel
+		Verse = 2	// Display only bindings associated to a verse field
+	};
+
+	EFilterMode GetActiveFilterMode() const;
+	void OnActiveFilterModeChanged(EFilterMode InFilterMode);
+
 private:
 	TSharedRef<ITableRow> GenerateEntryRow(TSharedPtr<FBindingEntry> Entry, const TSharedRef<STableViewBase>& OwnerTable);
 	void OnSourceListSelectionChanged(TSharedPtr<FBindingEntry> Entry, ESelectInfo::Type SelectionType) const;
@@ -72,6 +89,7 @@ private:
 	TWeakPtr<FWidgetBlueprintEditor> WeakBlueprintEditor;
 	mutable bool bSelectionChangedGuard = false;
 	FText FilterText;
+	EFilterMode FilterMode = EFilterMode::All;
 };
 
 } // namespace UE::MVVM

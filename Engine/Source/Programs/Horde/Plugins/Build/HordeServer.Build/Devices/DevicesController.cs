@@ -58,10 +58,6 @@ namespace HordeServer.Devices
 			}
 
 			IUser? internalUser = await _userCollection.GetUserAsync(User, cancellationToken);
-			if (internalUser == null)
-			{
-				return NotFound();
-			}
 
 			IDevicePlatform? platform = _deviceService.GetPlatform(new DevicePlatformId(deviceRequest.PlatformId!));
 
@@ -92,7 +88,7 @@ namespace HordeServer.Devices
 			string name = deviceRequest.Name.Trim();
 			string? address = deviceRequest.Address?.Trim();
 
-			IDevice? device = await _deviceService.TryCreateDeviceAsync(DeviceId.Sanitize(name), name, platform.Id, pool.Id, deviceRequest.Enabled, address, modelId, internalUser.Id);
+			IDevice? device = await _deviceService.TryCreateDeviceAsync(DeviceId.Sanitize(name), name, platform.Id, pool.Id, deviceRequest.Enabled, address, modelId, internalUser?.Id, deviceRequest.Tags);
 
 			if (device == null)
 			{
@@ -140,7 +136,7 @@ namespace HordeServer.Devices
 					ReservationFinishUtc = u.ReservationFinishUtc
 				}).ToList();
 
-				responses.Add(new GetDeviceResponse(device.Id.ToString(), device.PlatformId.ToString(), device.PoolId.ToString(), device.Name, device.Enabled, device.Address, device.ModelId?.ToString(), device.ModifiedByUser, device.Notes, device.ProblemTimeUtc, device.MaintenanceTimeUtc, utilization, device.CheckedOutByUser, device.CheckOutTime, checkoutExpiration, device.CleanRequired, device.CleanStartTimeUtc, device.CleanFinishTimeUtc));
+				responses.Add(new GetDeviceResponse(device.Id.ToString(), device.PlatformId.ToString(), device.PoolId.ToString(), device.Name, device.Enabled, device.Address, device.ModelId?.ToString(), device.ModifiedByUser, device.Notes, device.ProblemTimeUtc, device.MaintenanceTimeUtc, utilization, device.CheckedOutByUser, device.CheckOutTime, checkoutExpiration, device.CleanRequired, device.CleanStartTimeUtc, device.CleanFinishTimeUtc, device.Tags));
 			}
 
 			return responses;
@@ -244,7 +240,7 @@ namespace HordeServer.Devices
 			string? name = update.Name?.Trim();
 			string? address = update.Address?.Trim();
 
-			await _deviceService.UpdateDeviceAsync(deviceIdValue, poolIdValue, name, address, modelIdValue, update.Notes, update.Enabled, update.Problem, update.Maintenance, internalUser?.Id, update.Message);
+			await _deviceService.UpdateDeviceAsync(deviceIdValue, poolIdValue, name, address, modelIdValue, update.Notes, update.Enabled, update.Problem, update.Maintenance, internalUser?.Id, update.Message, update.Tags);
 
 			return Ok();
 		}
@@ -545,7 +541,14 @@ namespace HordeServer.Devices
 					}
 				}
 
-				requestedDevices.Add(new DeviceRequestData(platformIdValue, platformIdValue.ToString(), deviceRequest.IncludeModels, deviceRequest.ExcludeModels));
+				HashSet<string>? duplicateTags = deviceRequest.Tags?.GetDuplicateEntries();
+				if (duplicateTags != null && duplicateTags.Count > 0)
+				{
+					string duplicateList = String.Join(", ", duplicateTags);
+					return BadRequest($"The following device tags were requested more than once: {duplicateList}");
+				}
+
+				requestedDevices.Add(new DeviceRequestData(platformIdValue, platformIdValue.ToString(), deviceRequest.IncludeModels, deviceRequest.ExcludeModels, tags: deviceRequest.Tags));
 			}
 
 			(IDeviceReservation? reservation, string? errorMessage, bool installRequired) = await _deviceService.TryCreateReservationAsync(poolIdValue, requestedDevices);
@@ -560,6 +563,7 @@ namespace HordeServer.Devices
 			CreateDeviceReservationResponse response = new CreateDeviceReservationResponse();
 
 			response.Id = reservation.Id.ToString();
+			response.Devices = new List<GetDeviceResponse>();
 
 			foreach (IDevice device in devices)
 			{
@@ -569,7 +573,7 @@ namespace HordeServer.Devices
 					StepId = u.StepId,
 					ReservationStartUtc = u.ReservationStartUtc,
 					ReservationFinishUtc = u.ReservationFinishUtc
-				}).ToList();
+				}).ToList();				
 				response.Devices.Add(new GetDeviceResponse(device.Id.ToString(), device.PlatformId.ToString(), device.PoolId.ToString(), device.Name, device.Enabled, device.Address, device.ModelId?.ToString(), device.ModifiedByUser, device.Notes, device.ProblemTimeUtc, device.MaintenanceTimeUtc, utilization));
 			}
 
@@ -909,7 +913,14 @@ namespace HordeServer.Devices
 					}
 				}
 
-				requestedDevices.Add(new DeviceRequestData(platform.Id, platformName, includeModels, excludeModels, request.DeviceName));
+				requestedDevices.Add(new DeviceRequestData(platform.Id, platformName, includeModels, excludeModels, request.DeviceName, request.Tags));
+			}
+
+			HashSet<string>? duplicateTags = request.Tags?.GetDuplicateEntries();
+			if (duplicateTags != null && duplicateTags.Count > 0)
+			{
+				string duplicateList = String.Join(", ", duplicateTags);
+				return BadRequest($"The following device tags were requested more than once: {duplicateList}");
 			}
 
 			(IDeviceReservation? reservation, string? errorMessage, bool installRequired) = await _deviceService.TryCreateReservationAsync(poolIdValue, requestedDevices, request.Hostname, request.ReservationDetails, request.JobId == null ? null : JobId.Parse(request.JobId), request.StepId == null ? null : JobStepId.Parse(request.StepId));
@@ -1051,6 +1062,7 @@ namespace HordeServer.Devices
 			response.Model = device.ModelId ?? "Base";
 			response.DeviceData = "";
 			response.PerfSpec = "Minimum";
+			response.Tags = device.Tags ?? new List<string>();
 
 			if (device.ModelId != null)
 			{

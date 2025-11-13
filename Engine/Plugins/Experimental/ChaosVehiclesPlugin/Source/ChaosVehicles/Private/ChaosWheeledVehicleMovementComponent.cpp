@@ -620,7 +620,7 @@ void UChaosWheeledVehicleSimulation::ApplySuspensionForces(float DeltaTime, TArr
 
 							Chaos::FPhysicsSolver* Solver = Proxy->GetSolver<Chaos::FPhysicsSolver>();
 
-							Solver->SetSuspensionTarget(Constraint, TargetPos, HitResult.ImpactNormal, PWheel.InContact());
+							Solver->SetSuspensionTarget(Constraint, TargetPos, HitResult.Normal, PWheel.InContact());
 						}
 					}
 				}
@@ -1491,7 +1491,7 @@ void UChaosWheeledVehicleMovementComponent::SetupVehicle(TUniquePtr<Chaos::FSimp
 		{
 			ActorName = GetOwner()->GetName();
 		}
-		UE_LOG(LogVehicle, Warning, TEXT("Vehicle %s has no torque curve defined, disabling mechanical simulation."), *ActorName);
+		UE_LOG(LogVehicle, Log, TEXT("Vehicle %s has no torque curve defined, disabling mechanical simulation."), *ActorName);
 
 		bMechanicalSimEnabled = false;
 	}
@@ -2074,9 +2074,12 @@ void UChaosWheeledVehicleMovementComponent::DrawDebug(UCanvas* Canvas, float& YL
 
 		for (int Gear = 1; Gear <= TSetup.ForwardGearRatios.Num(); Gear++)
 		{
+			const float GearRatio = TSetup.GetGearRatio(Gear);
+			check(GearRatio != 0.f);
+
 			for (int EngineRPM = 0; EngineRPM <= ESetup.MaxRPM; EngineRPM += 10)
 			{
-				float RPMOut = EngineRPM / TSetup.GetGearRatio(Gear);
+				float RPMOut = EngineRPM / GearRatio;
 
 				float X = RPMOut / (ESetup.MaxRPM / LongGearRatio);
 				float Y = ESetup.GetTorqueFromRPM(EngineRPM) * TSetup.GetGearRatio(Gear) / (MaxTorque*MaxGearRatio);

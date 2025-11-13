@@ -160,7 +160,7 @@ FGeometryCollectionSceneProxyBase::FGeometryCollectionSceneProxyBase(UGeometryCo
 	: bIsNanite(bInIsNanite)
 	, FeatureLevel(Component->GetScene()->GetFeatureLevel())
 	, MeshResource(Component->GetRestCollection()->RenderData->MeshResource)
-	, MaterialRelevance(Component->GetMaterialRelevance(FeatureLevel))
+	, MaterialRelevance(Component->GetMaterialRelevance(Component->GetScene()->GetShaderPlatform()))
 	, VertexFactory(FeatureLevel)
 	, bUseShaderBoneTransform(VertexFactory.UseShaderBoneTransform(Component->GetScene()->GetShaderPlatform()))
 	, bSupportsTripleBufferVertexUpload(GRHISupportsMapWriteNoOverwrite)
@@ -188,6 +188,8 @@ FGeometryCollectionSceneProxyBase::FGeometryCollectionSceneProxyBase(UGeometryCo
 			}
 		}
 	}
+
+	PreSkinnedBounds = Component->GetRestCollection()->RenderData->PreSkinnedBounds;
 
 	DynamicData = Component->InitDynamicData(true);
 }
@@ -561,6 +563,16 @@ void FGeometryCollectionSceneProxyBase::GetDynamicRayTracingInstances(FRayTracin
 
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_GeometryCollectionSceneProxyBase_GetDynamicRayTracingInstances);
 
+	TConstArrayView<const FSceneView*> Views = Collector.GetViews();
+	const uint32 VisibilityMap = Collector.GetVisibilityMap();
+
+	// RT geometry will be generated based on first active view and then reused for all other views
+	// TODO: Expose a way for developers to control whether to reuse RT geometry or create one per-view
+	const int32 FirstActiveViewIndex = FMath::CountTrailingZeros(VisibilityMap);
+	checkf(Views.IsValidIndex(FirstActiveViewIndex), TEXT("There should be at least one active view when calling GetDynamicRayTracingInstances(...)."));
+
+	const FSceneView* FirstActiveView = Views[FirstActiveViewIndex];
+
 	if (!GRayTracingGeometryCollectionWPO)
 	{
 		bAnyMaterialHasWorldPositionOffset = false;
@@ -661,6 +673,7 @@ void FGeometryCollectionSceneProxyBase::GetDynamicRayTracingInstances(FRayTracin
 		{
 			const uint32 VertexCount = MaxVertexIndex + 1;
 			Collector.AddRayTracingGeometryUpdate(
+				FirstActiveViewIndex,
 				FRayTracingDynamicGeometryUpdateParams
 				{
 					RayTracingInstance.Materials,
@@ -675,7 +688,15 @@ void FGeometryCollectionSceneProxyBase::GetDynamicRayTracingInstances(FRayTracin
 			);
 		}
 
-		Collector.AddRayTracingInstance(MoveTemp(RayTracingInstance));
+		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
+		{
+			if ((VisibilityMap & (1 << ViewIndex)) == 0)
+			{
+				continue;
+			}
+
+			Collector.AddRayTracingInstance(ViewIndex, RayTracingInstance);
+		}
 	}
 
 	for (int32 SectionIndex = 0; SectionIndex < PartRayTracingGeometries.Num(); ++SectionIndex)
@@ -710,7 +731,15 @@ void FGeometryCollectionSceneProxyBase::GetDynamicRayTracingInstances(FRayTracin
 			//#TODO: bone color, bone selection and render bound?
 		}
 
-		Collector.AddRayTracingInstance(MoveTemp(RayTracingInstance));
+		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
+		{
+			if ((VisibilityMap & (1 << ViewIndex)) == 0)
+			{
+				continue;
+			}
+
+			Collector.AddRayTracingInstance(ViewIndex, RayTracingInstance);
+		}
 	}
 }
 #endif
@@ -1134,7 +1163,7 @@ HHitProxy* FGeometryCollectionSceneProxy::CreateHitProxies(UPrimitiveComponent* 
 
 void FGeometryCollectionSceneProxy::GetPreSkinnedLocalBounds(FBoxSphereBounds& OutBounds) const
 {
-	OutBounds = MeshDescription.PreSkinnedBounds; 
+	OutBounds = PreSkinnedBounds; 
 }
 
 uint32 FGeometryCollectionSceneProxy::GetAllocatedSize() const
@@ -1341,9 +1370,8 @@ void FNaniteGeometryCollectionSceneProxy::CreateRenderThreadResources(FRHIComman
 	FGeometryCollectionSceneProxyBase::CreateRenderThreadResources(RHICmdList);
 
 	// Should have valid Nanite data at this point.
-	NaniteResourceID = GeometryCollection->GetNaniteResourceID();
-	NaniteHierarchyOffset = GeometryCollection->GetNaniteHierarchyOffset();
-	check(NaniteResourceID != INDEX_NONE && NaniteHierarchyOffset != INDEX_NONE);
+	Nanite::FResources& NaniteResources = *GeometryCollection->RenderData->NaniteResourcesPtr.Get();
+	check(NaniteResources.RuntimeResourceID != INDEX_NONE && NaniteResources.HierarchyOffset != INDEX_NONE);
 
 	FGeometryCollectionSceneProxyBase::SetDynamicData_RenderThread(RHICmdList, DynamicData);
 }
@@ -1357,6 +1385,11 @@ SIZE_T FNaniteGeometryCollectionSceneProxy::GetTypeHash() const
 {
 	static size_t UniquePointer;
 	return reinterpret_cast<size_t>(&UniquePointer);
+}
+
+void FNaniteGeometryCollectionSceneProxy::GetPreSkinnedLocalBounds(FBoxSphereBounds& OutBounds) const
+{
+	OutBounds = PreSkinnedBounds;
 }
 
 FPrimitiveViewRelevance FNaniteGeometryCollectionSceneProxy::GetViewRelevance(const FSceneView* View) const
@@ -1415,14 +1448,6 @@ uint32 FNaniteGeometryCollectionSceneProxy::GetAllocatedSize() const
 		+ FGeometryCollectionSceneProxyBase::GetAllocatedSize();
 }
 
-void FNaniteGeometryCollectionSceneProxy::GetNaniteResourceInfo(uint32& ResourceID, uint32& HierarchyOffset, uint32& AssemblyTransformOffset, uint32& ImposterIndex) const
-{
-	ResourceID = NaniteResourceID;
-	HierarchyOffset = NaniteHierarchyOffset;
-	AssemblyTransformOffset = INDEX_NONE; // TODO: Nanite-Assemblies
-	ImposterIndex = INDEX_NONE;	// Imposters are not supported (yet?)
-}
-
 Nanite::FResourceMeshInfo FNaniteGeometryCollectionSceneProxy::GetResourceMeshInfo() const
 {
 	Nanite::FResources& NaniteResources = *GeometryCollection->RenderData->NaniteResourcesPtr.Get();
@@ -1440,6 +1465,21 @@ Nanite::FResourceMeshInfo FNaniteGeometryCollectionSceneProxy::GetResourceMeshIn
 
 	// TODO: SegmentMapping
 	OutInfo.NumSegments = 0;
+
+	return MoveTemp(OutInfo);
+}
+
+Nanite::FResourcePrimitiveInfo FNaniteGeometryCollectionSceneProxy::GetResourcePrimitiveInfo() const
+{
+	Nanite::FResources& NaniteResources = *GeometryCollection->RenderData->NaniteResourcesPtr.Get();
+
+	Nanite::FResourcePrimitiveInfo OutInfo;
+
+	OutInfo.ResourceID = NaniteResources.RuntimeResourceID;
+	OutInfo.HierarchyOffset = NaniteResources.HierarchyOffset;
+	
+	// TODO: Nanite-Imposters?
+	// TODO: Nanite-Assemblies?
 
 	return MoveTemp(OutInfo);
 }

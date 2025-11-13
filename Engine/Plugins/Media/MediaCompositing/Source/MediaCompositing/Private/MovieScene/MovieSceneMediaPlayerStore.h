@@ -8,6 +8,42 @@
 class UMediaPlayer;
 
 /**
+ * Defines a priority for media players used in media sections.
+ * The priority is derived from the section's information and used for comparing
+ * media players when resolving evaluation conflicts.
+ */
+struct FMovieSceneMediaPlayerPriority
+{
+	/** Primary sort priority (hierarchical) */
+	int32 Priority = 0;
+	/** Secondary sort temporal priority */
+	FFrameNumber SectionStartFrame = FFrameNumber(0);
+
+	bool operator==(const FMovieSceneMediaPlayerPriority& InOther) const
+	{
+		return Priority == InOther.Priority && SectionStartFrame == InOther.SectionStartFrame;
+	}
+
+	bool operator >(const FMovieSceneMediaPlayerPriority& InOther) const
+	{
+		if (Priority != InOther.Priority)
+		{
+			return Priority > InOther.Priority;
+		}
+		return SectionStartFrame > InOther.SectionStartFrame;
+	}
+
+	bool operator <(const FMovieSceneMediaPlayerPriority& InOther) const
+	{
+		if (Priority != InOther.Priority)
+		{
+			return Priority < InOther.Priority;
+		}
+		return SectionStartFrame < InOther.SectionStartFrame;
+	}
+};
+
+/**
  * Keep a temporary store of media players so they can be reused after recompiling a media section.
  * During the track evaluation, the expired templates will be torn down first, then the new templates
  * get initialized.
@@ -41,6 +77,25 @@ public:
 	UMediaPlayer* TryAcquireMediaPlayer(const FObjectKey& InPersistentObjectKey);
 
 	/**
+	 * Associate a priority to media players used to play a media section.
+	 * This priority is used to resolve which player has access to a media texture in
+	 * case of overlap of multiple media sections with the same media texture.
+	 * 
+	 * @param InMediaPlayer Media player
+	 * @param InPriority Priority
+	 */
+	void SetMediaPlayerPriority(const UMediaPlayer* InMediaPlayer, const FMovieSceneMediaPlayerPriority& InPriority);
+
+	/**
+	 * Retrieve the associated priority for the media player (if it has one).
+	 * Only players managed by media section data will have a priority associated to them.
+	 * 
+	 * @param InMediaPlayer Media Player 
+	 * @return Associated priority, if found, for this player.
+	 */
+	TOptional<FMovieSceneMediaPlayerPriority> GetMediaPlayerPriority(const UMediaPlayer* InMediaPlayer) const;
+	
+	/**
 	 * @brief Close the given media player and remove from root.
 	 * @param InMediaPlayer Input media player, validity is checked.
 	 * @param bInCleanUpBeforeDestroy Optionally calls CleanUpBeforeDestroy() to ensure player resources a freed immediately.
@@ -48,8 +103,11 @@ public:
 	static void CloseMediaPlayer(UMediaPlayer* InMediaPlayer, bool bInCleanUpBeforeDestroy = true);
 
 private:
-	/** Delegate handler for OneEndFrame. This is used to hook up CloseRemainingPlayers() somewhere after the end of the sequence evaluation. */
+	/** Delegate handler for OnEndFrame. This is used to hook up CloseRemainingPlayers() somewhere after the end of the sequence evaluation. */
 	void OnEndFrame();
+
+	/** Delegate handler for OnPreExit. This is used to hook up CloseRemainingPlayers() before the final GC in case the application exits. */
+	void OnPreExit();
 
 	/** Called after the evaluation is completed to close all non-acquired players. */
 	void CloseRemainingPlayers();
@@ -57,7 +115,11 @@ private:
 	/** Map of media players. */
 	TMap<FObjectKey, UMediaPlayer*> MediaPlayers;
 
+	/** Map of media player priorities used to resolve media texture access. */
+	TMap<FObjectKey, FMovieSceneMediaPlayerPriority> MediaPlayerPriorities;
+
 	FDelegateHandle OnEndFrameDelegateHandle;
+	FDelegateHandle OnPreExitDelegateHandle;
 };
 
 /**

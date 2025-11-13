@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "Templates/SharedPointer.h"
 #include "ConvexVolume.h"
 #include "DebugViewModeHelpers.h"
 #include "DynamicRenderScaling.h"
@@ -31,6 +32,10 @@ class FVolumetricFogViewResources;
 class ISceneRenderer;
 class ISpatialUpscaler;
 struct FMinimalViewInfo;
+namespace UE::RenderViewportFeedback
+{
+	class FCollector;
+}
 
 namespace UE::Renderer::Private
 {
@@ -818,6 +823,7 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT_WITH_CONSTRUCTOR(FMobileDirectionalLightSha
 	SHADER_PARAMETER(uint32, DirectionalLightShadowMapChannelMask)
 	SHADER_PARAMETER_TEXTURE(Texture2D, DirectionalLightShadowTexture)
 	SHADER_PARAMETER_SAMPLER(SamplerState, DirectionalLightShadowSampler)
+	SHADER_PARAMETER(uint32, ShadowedBits)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
 //////////////////////////////////////////////////////////////////////////
@@ -962,6 +968,7 @@ enum ETranslucencyVolumeCascade
 	VIEW_UNIFORM_BUFFER_MEMBER(float, GeneralPurposeTweak2) \
 	VIEW_UNIFORM_BUFFER_MEMBER_EX(float, DemosaicVposOffset, EShaderPrecisionModifier::Half) \
 	VIEW_UNIFORM_BUFFER_MEMBER(float, DecalDepthBias) \
+	VIEW_UNIFORM_BUFFER_MEMBER(FVector3f, SceneColorTextureFormatQuantizationError) \
 	VIEW_UNIFORM_BUFFER_MEMBER(FVector3f, IndirectLightingColorScale) \
 	VIEW_UNIFORM_BUFFER_MEMBER(FVector3f, PrecomputedIndirectLightingColorScale) \
 	VIEW_UNIFORM_BUFFER_MEMBER(FVector3f, PrecomputedIndirectSpecularColorScale) \
@@ -1284,7 +1291,6 @@ END_GLOBAL_SHADER_PARAMETER_STRUCT()
 #undef VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW_EX
 #undef VIEW_UNIFORM_BUFFER_MEMBER_ARRAY
 #undef VIEW_UNIFORM_BUFFER_MEMBER_ARRAY_PER_VIEW
-#undef INSTANCED_VIEW_COUNT
 
 #define VIEW_UNIFORM_BUFFER_MEMBER(type, identifier) \
 	if ( CopyViewId == 0 ) \
@@ -1337,6 +1343,50 @@ namespace InstancedViewParametersUtils
 #undef VIEW_UNIFORM_BUFFER_MEMBER_EX
 #undef VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW_EX
 #undef VIEW_UNIFORM_BUFFER_MEMBER_ARRAY
+#undef VIEW_UNIFORM_BUFFER_MEMBER_ARRAY_PER_VIEW
+
+/** Copy of a base view uniform shader parameters structure into another. But only parameters, not resources, and not instanced views. */
+#define VIEW_UNIFORM_BUFFER_MEMBER(type, identifier) \
+	FMemory::Memcpy(&DstView.identifier, &SrcView.identifier, sizeof(type));
+
+#define VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(type, identifier) \
+	FMemory::Memcpy(&DstView.identifier, &SrcView.identifier, sizeof(type));
+
+#define VIEW_UNIFORM_BUFFER_MEMBER_EX(type, identifier, precision) \
+	FMemory::Memcpy(&DstView.identifier, &SrcView.identifier, sizeof(type));
+
+#define VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW_EX(type, identifier, precision) \
+	FMemory::Memcpy(&DstView.identifier, &SrcView.identifier, sizeof(type));
+
+#define VIEW_UNIFORM_BUFFER_MEMBER_ARRAY(type, identifier, dimension) \
+	for (uint32 ElementIndex = 0; ElementIndex < dimension; ElementIndex++) \
+	{ \
+		FMemory::Memcpy(&DstView.identifier[ElementIndex], &SrcView.identifier[ElementIndex], sizeof(type)); \
+	} \
+
+#define VIEW_UNIFORM_BUFFER_MEMBER_ARRAY_PER_VIEW(type, identifier, dimension) \
+	for (uint32 ElementIndex = 0; ElementIndex < dimension; ElementIndex++) \
+	{ \
+		FMemory::Memcpy(&DstView.identifier[ElementIndex], &SrcView.identifier[ElementIndex], sizeof(type)); \
+	} \
+
+namespace ViewParametersUtils
+{
+	// This only copy the base view, not any instanced view data.
+	static void CopyViewParametersOnly(FViewUniformShaderParameters& DstView, const FViewUniformShaderParameters& SrcView)
+	{
+		VIEW_UNIFORM_BUFFER_MEMBER_TABLE
+	}
+}
+
+#undef VIEW_UNIFORM_BUFFER_MEMBER
+#undef VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW
+#undef VIEW_UNIFORM_BUFFER_MEMBER_EX
+#undef VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW_EX
+#undef VIEW_UNIFORM_BUFFER_MEMBER_ARRAY
+#undef VIEW_UNIFORM_BUFFER_MEMBER_ARRAY_PER_VIEW
+
+#undef INSTANCED_VIEW_COUNT
 #undef VIEW_UNIFORM_BUFFER_MEMBER_TABLE
 
 BEGIN_SHADER_PARAMETER_STRUCT(FViewShaderParameters, )
@@ -1710,6 +1760,9 @@ public:
 	TStaticArray<FLinearColor, 6> AdditionalSelectionOutlineColors;
 	/** True if any components are selected in isolation (independent of actor selection) */
 	bool bHasSelectedComponents;
+
+	/** In editor, this is used to feed rendering info back to the viewport. May be null. */
+	TSharedPtr<UE::RenderViewportFeedback::FCollector> ViewportFeedback;
 #endif
 
 	/**
@@ -1809,7 +1862,7 @@ public:
 	ENGINE_API bool VerifyMembersChecks() const;
 #endif
 
-	FORCEINLINE bool AllowGPUParticleUpdate() const { return !bIsPlanarReflection && !bIsSceneCapture && !bIsReflectionCapture; }
+	inline bool AllowGPUParticleUpdate() const { return !bIsPlanarReflection && !bIsSceneCapture && !bIsReflectionCapture; }
 
 	/** Transforms a point from world-space to the view's screen-space. */
 	ENGINE_API FVector4 WorldToScreen(const FVector& WorldPoint) const;
@@ -1983,20 +2036,17 @@ public:
 	/** Current ray tracing debug visualization mode */
 	FName CurrentRayTracingDebugVisualizationMode;
 
-	UE_DEPRECATED(5.2, "Use HasValidEyeAdaptationBuffer() instead.")
-	ENGINE_API bool HasValidEyeAdaptationTexture() const;
-
 	/** Tells if the eye adaptation buffer exists without attempting to allocate it. */
 	ENGINE_API bool HasValidEyeAdaptationBuffer() const;
-
-	UE_DEPRECATED(5.2, "Use GetEyeAdaptationBuffer() instead.")
-	ENGINE_API IPooledRenderTarget* GetEyeAdaptationTexture() const;
 
 	/** Returns the eye adaptation buffer or null if it doesn't exist. */
 	ENGINE_API FRDGPooledBuffer* GetEyeAdaptationBuffer() const;
 
 	/** Returns the eye adaptation exposure or 0.0f if it doesn't exist. */
 	ENGINE_API float GetLastEyeAdaptationExposure() const;
+
+	/** Returns the average luminance or 0.0f if it doesn't exist. */
+	ENGINE_API float GetLastAverageSceneLuminance() const;
 
 	/** Get the primary view associated with the secondary view. */
 	ENGINE_API const FSceneView* GetPrimarySceneView() const;
@@ -2411,30 +2461,41 @@ public:
 	EShaderPlatform GetShaderPlatform() const { return GetFeatureLevelShaderPlatform(GetFeatureLevel()); }
 
 #if WITH_DEBUG_VIEW_MODES
-	EDebugViewShaderMode DebugViewShaderMode;
+	UE_DEPRECATED(5.7, "Use GetDebugViewShaderMode()")
+	mutable EDebugViewShaderMode DebugViewShaderMode = DVSM_MAX; // should be private
+	UE_DEPRECATED(5.7, "Use GetViewModeParam()")
 	int32 ViewModeParam;
+	UE_DEPRECATED(5.7, "Use GetViewModeParamName()")
 	FName ViewModeParamName;
 
-	FORCEINLINE EDebugViewShaderMode GetDebugViewShaderMode() const { return DebugViewShaderMode; }
-	FORCEINLINE int32 GetViewModeParam() const { return ViewModeParam; }
-	FORCEINLINE const FName& GetViewModeParamName() const { return ViewModeParamName; }
+	UE_DEPRECATED(5.7, "Use GetDebugViewShaderMode()")
 	ENGINE_API EDebugViewShaderMode ChooseDebugViewShaderMode() const;
-	FORCEINLINE bool UseDebugViewPS() const { return DebugViewShaderMode != DVSM_None; }
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	// Return the debug viewmode last set by SetDebugViewShaderMode.
+	// If no debug viewmode was set, this function will set one based on showflags.
+	ENGINE_API EDebugViewShaderMode GetDebugViewShaderMode() const;
+	void SetDebugViewShaderMode(EDebugViewShaderMode InMode) { DebugViewShaderMode = InMode; }
+	inline int32 GetViewModeParam() const { return ViewModeParam; }
+	inline const FName& GetViewModeParamName() const { return ViewModeParamName; }	
+	inline bool UseDebugViewPS() const { return GetDebugViewShaderMode() != DVSM_None; }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #else
-	FORCEINLINE EDebugViewShaderMode GetDebugViewShaderMode() const { return DVSM_None; }
-	FORCEINLINE int32 GetViewModeParam() const { return -1; }
-	FORCEINLINE FName GetViewModeParamName() const { return NAME_None; }
-	FORCEINLINE bool UseDebugViewPS() const { return false; }
+	inline EDebugViewShaderMode GetDebugViewShaderMode() const { return DVSM_None; }
+	void SetDebugViewShaderMode(EDebugViewShaderMode InMode) { }
+	inline int32 GetViewModeParam() const { return -1; }
+	inline FName GetViewModeParamName() const { return NAME_None; }
+	inline bool UseDebugViewPS() const { return false; }
 #endif
 
 	/** Returns whether the screen percentage show flag is supported or not for this view family. */
 	ENGINE_API bool SupportsScreenPercentage() const;
 
-	FORCEINLINE bool AllowTranslucencyAfterDOF() const { return bAllowTranslucencyAfterDOF; }
+	inline bool AllowTranslucencyAfterDOF() const { return bAllowTranslucencyAfterDOF; }
 
-	FORCEINLINE bool AllowStandardTranslucencySeparated() const { return bAllowStandardTranslucencySeparated; }
+	inline bool AllowStandardTranslucencySeparated() const { return bAllowStandardTranslucencySeparated; }
 
-	FORCEINLINE const ISceneViewFamilyScreenPercentage* GetScreenPercentageInterface() const
+	inline const ISceneViewFamilyScreenPercentage* GetScreenPercentageInterface() const
 	{
 		return ScreenPercentageInterface;
 	}
@@ -2448,14 +2509,14 @@ public:
 	 * The renderer reserves the right to delete and replace the view family's screen percentage interface
 	 * for testing purposes with the r.Test.OverrideScreenPercentageInterface CVar.
 	 */
-	FORCEINLINE void SetScreenPercentageInterface(ISceneViewFamilyScreenPercentage* InScreenPercentageInterface)
+	inline void SetScreenPercentageInterface(ISceneViewFamilyScreenPercentage* InScreenPercentageInterface)
 	{
 		check(InScreenPercentageInterface);
 		checkf(ScreenPercentageInterface == nullptr, TEXT("View family already had a screen percentage interface assigned."));
 		ScreenPercentageInterface = InScreenPercentageInterface;
 	}
 
-	FORCEINLINE void SetScreenPercentageInterface_Unchecked(ISceneViewFamilyScreenPercentage* InScreenPercentageInterface)
+	inline void SetScreenPercentageInterface_Unchecked(ISceneViewFamilyScreenPercentage* InScreenPercentageInterface)
 	{
 		ScreenPercentageInterface = InScreenPercentageInterface;
 	}
@@ -2497,38 +2558,38 @@ public:
 		return ViewExtensionData;
 	}
 
-	FORCEINLINE void SetTemporalUpscalerInterface(UE::Renderer::Private::ITemporalUpscaler* InTemporalUpscalerInterface)
+	inline void SetTemporalUpscalerInterface(UE::Renderer::Private::ITemporalUpscaler* InTemporalUpscalerInterface)
 	{
 		check(InTemporalUpscalerInterface);
 		checkf(TemporalUpscalerInterface == nullptr, TEXT("View family already had a temporal upscaler assigned."));
 		TemporalUpscalerInterface = InTemporalUpscalerInterface;
 	}
 
-	FORCEINLINE const UE::Renderer::Private::ITemporalUpscaler* GetTemporalUpscalerInterface() const
+	inline const UE::Renderer::Private::ITemporalUpscaler* GetTemporalUpscalerInterface() const
 	{
 		return TemporalUpscalerInterface;
 	}
 
-	FORCEINLINE void SetPrimarySpatialUpscalerInterface(ISpatialUpscaler* InSpatialUpscalerInterface)
+	inline void SetPrimarySpatialUpscalerInterface(ISpatialUpscaler* InSpatialUpscalerInterface)
 	{
 		check(InSpatialUpscalerInterface);
 		checkf(PrimarySpatialUpscalerInterface == nullptr, TEXT("View family already had a primary spatial upscaler assigned."));
 		PrimarySpatialUpscalerInterface = InSpatialUpscalerInterface;
 	}
 
-	FORCEINLINE const ISpatialUpscaler* GetPrimarySpatialUpscalerInterface() const
+	inline const ISpatialUpscaler* GetPrimarySpatialUpscalerInterface() const
 	{
 		return PrimarySpatialUpscalerInterface;
 	}
 
-	FORCEINLINE void SetSecondarySpatialUpscalerInterface(ISpatialUpscaler* InSpatialUpscalerInterface)
+	inline void SetSecondarySpatialUpscalerInterface(ISpatialUpscaler* InSpatialUpscalerInterface)
 	{
 		check(InSpatialUpscalerInterface);
 		checkf(SecondarySpatialUpscalerInterface == nullptr, TEXT("View family already had a secondary spatial upscaler assigned."));
 		SecondarySpatialUpscalerInterface = InSpatialUpscalerInterface;
 	}
 
-	FORCEINLINE const ISpatialUpscaler* GetSecondarySpatialUpscalerInterface() const
+	inline const ISpatialUpscaler* GetSecondarySpatialUpscalerInterface() const
 	{
 		return SecondarySpatialUpscalerInterface;
 	}

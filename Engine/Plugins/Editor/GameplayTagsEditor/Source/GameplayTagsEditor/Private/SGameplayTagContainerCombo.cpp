@@ -40,6 +40,9 @@ void SGameplayTagContainerCombo::Construct(const FArguments& InArgs)
 	Filter = InArgs._Filter;
 	SettingsName = InArgs._SettingsName;
 	bIsReadOnly = InArgs._ReadOnly;
+	bDisplayShortTagNames = InArgs._DisplayShortTagNames;
+	OnTagCleared = InArgs._OnTagCleared;
+	OnTagContainerComboClosed = InArgs._OnTagContainerComboClosed;
 	OnTagContainerChanged = InArgs._OnTagContainerChanged;
 	PropertyHandle = InArgs._PropertyHandle;
 
@@ -53,6 +56,7 @@ void SGameplayTagContainerCombo::Construct(const FArguments& InArgs)
 			Filter = UGameplayTagsManager::Get().GetCategoriesMetaFromPropertyHandle(PropertyHandle);
 		}
 		bIsReadOnly = PropertyHandle->IsEditConst();
+		bDisplayShortTagNames |= PropertyHandle->GetBoolMetaData("DisplayShortTagNames");
 	}
 	else
 	{
@@ -168,6 +172,15 @@ bool SGameplayTagContainerCombo::IsValueEnabled() const
 
 TSharedRef<ITableRow> SGameplayTagContainerCombo::MakeTagListViewRow(TSharedPtr<FEditableItem> Item, const TSharedRef<STableViewBase>& OwnerTable)
 {
+	FString TagName = Item->Tag.GetTagName().ToString();
+	if (bDisplayShortTagNames)
+	{
+		if (TagName.Len() > Filter.Len())
+		{
+			TagName.RemoveFromStart(Filter + TEXT("."));
+		}
+	}
+	
 	return SNew(STableRow<TSharedPtr<FEditableItem>>, OwnerTable)
 		.Style(&FAppStyle::Get().GetWidgetStyle<FTableRowStyle>("SimpleTableView.Row"))
 		.Padding(FMargin(0,2))
@@ -175,7 +188,7 @@ TSharedRef<ITableRow> SGameplayTagContainerCombo::MakeTagListViewRow(TSharedPtr<
 			SNew(SGameplayTagChip)
 			.ReadOnly(bIsReadOnly)
 			.ShowClearButton(true)
-			.Text(FText::FromName(Item->Tag.GetTagName()))
+			.Text(FText::FromString(TagName))
 			.ToolTipText(this, &SGameplayTagContainerCombo::GetTagToolTipText, Item->Tag)
 			.IsSelected(!Item->bMultipleValues)
 			.OnClearPressed(this, &SGameplayTagContainerCombo::OnClearTagClicked, Item->Tag)
@@ -193,6 +206,10 @@ void SGameplayTagContainerCombo::OnMenuOpenChanged(const bool bOpen)
 			TagToHilight = TagsToEdit[0]->Tag;
 		}
 		TagPicker->RequestScrollToView(TagToHilight);
+	}
+	else
+	{
+		OnTagContainerComboClosed.ExecuteIfBound(CachedTagContainers[0]);
 	}
 	// Reset tag to hilight
 	TagToHilight = FGameplayTag();
@@ -536,6 +553,7 @@ FReply SGameplayTagContainerCombo::OnClearTagClicked(const FGameplayTag TagToCle
 	}
 
 	RefreshTagContainers();
+	OnTagCleared.ExecuteIfBound();
 
 	return FReply::Handled();
 }

@@ -93,14 +93,15 @@ void FGameplayTagRedirectors::RefreshTagRedirects()
 
 }
 
-const FGameplayTag* FGameplayTagRedirectors::RedirectTag(const FName& InTagName) const
+bool FGameplayTagRedirectors::RedirectTag(const FName& InTagName, FGameplayTag& OutTag) const
 {
 	if (const FGameplayTag* NewTag = TagRedirects.Find(InTagName))
 	{
-		return NewTag;
+		OutTag = *NewTag;
+		return true;
 	}
 
-	return nullptr;
+	return false;
 }
 
 void FGameplayTagRedirectors::AddRedirects(const TArray<FGameplayTagRedirect>& Redirects)

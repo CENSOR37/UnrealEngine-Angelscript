@@ -12,6 +12,8 @@ class FLayeredCookArtifactReader
 public:
 	FLayeredCookArtifactReader() = default;
 
+	void Initialize(bool bCleanBuild) override { for (TSharedRef<ICookArtifactReader>& Layer : Layers) { Layer->Initialize(bCleanBuild); } }
+
 	IOSTOREUTILITIES_API void AddLayer(TSharedRef<ICookArtifactReader> InLayer);
 	IOSTOREUTILITIES_API bool RemoveLayer(TSharedRef<ICookArtifactReader> InLayer);
 	IOSTOREUTILITIES_API void EmptyLayers();

@@ -613,6 +613,8 @@ void UGameInstance::OnWorldChanged(UWorld* OldWorld, UWorld* NewWorld)
 		// Clear our world context if our world is cleared
 		WorldContext = nullptr;
 	}
+
+	FWorldDelegates::OnGameInstanceWorldChanged.Broadcast(this, OldWorld, NewWorld);
 }
 
 // This can be defined in the target.cs file to allow map overrides in shipping builds
@@ -883,6 +885,11 @@ ULocalPlayer* UGameInstance::CreateLocalPlayer(FPlatformUserId UserId, FString& 
 		}
 
 		NewPlayer = NewObject<ULocalPlayer>(GetEngine(), GetEngine()->LocalPlayerClass);
+		
+		static int32 NextLocalPlayerIdentifier = 0;
+		NewPlayer->SetConnectionIdentifier(NextLocalPlayerIdentifier);
+		NextLocalPlayerIdentifier++;
+		
 		InsertIndex = AddLocalPlayer(NewPlayer, UserId);
 		UWorld* CurrentWorld = GetWorld();
 		if (bSpawnPlayerController && InsertIndex != INDEX_NONE && CurrentWorld != nullptr)
@@ -1270,6 +1277,16 @@ bool UGameInstance::PlayReplay(const FString& Name, UWorld* WorldOverride, const
 		return ReplaySubsystem->PlayReplay(Name, WorldOverride, AdditionalOptions);
 	}
 	
+	return false;
+}
+
+bool UGameInstance::IsReplayDeferred(const FString& ReplayName) const
+{
+	if (UReplaySubsystem* ReplaySubsystem = GetSubsystem<UReplaySubsystem>())
+	{
+		return ReplaySubsystem->IsReplayDeferred(ReplayName);
+	}
+
 	return false;
 }
 

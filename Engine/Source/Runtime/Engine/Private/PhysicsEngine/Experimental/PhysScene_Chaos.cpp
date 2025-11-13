@@ -536,13 +536,13 @@ struct FPhysScenePendingComponentTransform_Chaos
 };
 
 FPhysScene_Chaos::FPhysScene_Chaos(AActor* InSolverActor
-#if CHAOS_DEBUG_NAME
+#if CHAOS_SOLVER_DEBUG_NAME
 	, const FName& DebugName
 #endif
 )
 	: Super(InSolverActor ? InSolverActor->GetWorld() : nullptr
 		, UPhysicsSettings::Get()->bTickPhysicsAsync ? UPhysicsSettings::Get()->AsyncFixedTimeStepSize : -1
-#if CHAOS_DEBUG_NAME
+#if CHAOS_SOLVER_DEBUG_NAME
 		, DebugName
 #endif
 	)
@@ -2515,38 +2515,58 @@ void FPhysScene_Chaos::OnSyncBodies(Chaos::FPhysicsSolverBase* Solver)
 	};
 
 	FDispatcher Dispatcher;
-	FPhysicsCommand::ExecuteWrite(this, [this, Solver, &Dispatcher](FPhysScene* PhysScene)
+	auto ExecuteCallback = [this, Solver, &Dispatcher]()
 	{
-		Dispatcher.Outer = this;
-		Dispatcher.PhysScene = PhysScene;
-		Dispatcher.Solver = Solver;
-		Solver->PullPhysicsStateForEachDirtyProxy_External(Dispatcher);
-	});
+		FPhysicsCommand::ExecuteWrite(this, [this, Solver, &Dispatcher](FPhysScene* PhysScene)
+		{
+			Dispatcher.Outer = this;
+			Dispatcher.PhysScene = PhysScene;
+			Dispatcher.Solver = Solver;
+			Solver->PullPhysicsStateForEachDirtyProxy_External(Dispatcher);
+		});
+	};
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	static FName TransactionalDispatcherWorkName(TEXT("FPhysScene_Chaos::OnSyncBodies-Dispatcher"));
+	UE::RemoteExecutor::ExecuteTransactional(TransactionalDispatcherWorkName, ExecuteCallback);
+#else
+	ExecuteCallback();
+#endif
 
 	for (const FPhysScenePendingComponentTransform_Chaos& ComponentTransform : Dispatcher.PendingTransforms)
 	{
-		if (ComponentTransform.OwningComp != nullptr)
+		auto DoWorkCallback = [this, &ComponentTransform]
 		{
-			AActor* OwnerPtr = ComponentTransform.OwningComp->GetOwner();
-
-			if (ComponentTransform.bHasValidTransform)
+			if (ComponentTransform.OwningComp != nullptr)
 			{
-				ComponentTransform.OwningComp->MoveComponent(ComponentTransform.NewTranslation, ComponentTransform.NewRotation, false, NULL, MOVECOMP_SkipPhysicsMove);
+				AActor* OwnerPtr = ComponentTransform.OwningComp->GetOwner();
+
+				if (ComponentTransform.bHasValidTransform)
+				{
+					ComponentTransform.OwningComp->MoveComponent(ComponentTransform.NewTranslation, ComponentTransform.NewRotation, false, NULL, MOVECOMP_SkipPhysicsMove);
+				}
+
+				if (IsValid(OwnerPtr))
+				{
+					OwnerPtr->CheckStillInWorld();
+				}
 			}
 
-			if (IsValid(OwnerPtr))
+			if (ComponentTransform.OwningComp != nullptr)
 			{
-				OwnerPtr->CheckStillInWorld();
+				if (ComponentTransform.WakeEvent != Chaos::EWakeEventEntry::None)
+				{
+					ComponentTransform.OwningComp->DispatchWakeEvents(ComponentTransform.WakeEvent == EWakeEventEntry::Awake ? ESleepEvent::SET_Wakeup : ESleepEvent::SET_Sleep, NAME_None);
+				}
 			}
-		}
+		};
 
-		if (ComponentTransform.OwningComp != nullptr)
-		{
-			if (ComponentTransform.WakeEvent != Chaos::EWakeEventEntry::None)
-			{
-				ComponentTransform.OwningComp->DispatchWakeEvents(ComponentTransform.WakeEvent == EWakeEventEntry::Awake ? ESleepEvent::SET_Wakeup : ESleepEvent::SET_Sleep, NAME_None);
-			}
-		}
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		static FName TransactionalWorkName(TEXT("FPhysScene_Chaos::OnSyncBodies"));
+		UE::RemoteExecutor::ExecuteTransactional(TransactionalWorkName, DoWorkCallback);
+#else
+		DoWorkCallback();
+#endif
 	}
 }
 

@@ -2,10 +2,13 @@
 
 #include "UObject/PropertyAccessUtil.h"
 #include "UObject/EnumProperty.h"
+#include "UObject/StrProperty.h"
 #include "UObject/TextProperty.h"
 #include "UObject/Object.h"
 #include "UObject/Class.h"
 #include "Misc/DefaultValueHelper.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PropertyAccessUtil)
 
 namespace UE::PropertyAccessUtil::Private
 {

@@ -26,6 +26,11 @@ namespace UE::Input
 	static FAutoConsoleVariableRef CVarReconcileRemovedMappingDelegates(TEXT("EnhancedInput.ReconcileRemovedMappingDelegates"),
 		ReconcileRemovedMappingDelegates,
 		TEXT("When the mappings are rebuilt, they have been 'in process'. If this is true, we will set their value to zero so that they fire the 'Canceled' event on their next evaluation."));
+
+	static bool bEnableListenerConsumption = true;
+	static FAutoConsoleVariableRef CVarEnableListenerConsumption(TEXT("EnhancedInput.EnableListenerConsumption"),
+		bEnableListenerConsumption,
+		TEXT("If true, then bound listeners have the option to consume any Enhanced Input delegates on lower priority input components."));
 }
 
 namespace UE::EnhancedInput
@@ -335,6 +340,56 @@ void UEnhancedPlayerInput::EvaluateInputDelegates(const TArray<UInputComponent*>
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(EnhPIS_Main);
 
+	Super::EvaluateInputDelegates(InputComponentStack, DeltaTime, bGamePaused, KeysWithEvents);
+
+	// Calculate the current delta time as a fallback in case the Time Dilation is set to 0.0
+	// This will ensure that Timed Triggers are calculated in real time
+	const UWorld* World = GetWorld();
+	// If there is no world, then add 1/60 to the last frame time to try and recover at least some
+	// semblance of real time passing. 
+	float CurrentTime = World ? World->GetRealTimeSeconds() : LastFrameTime + (1.0f / 60.0f);
+	
+	// Reset action instance timers where necessary post delegate calls
+	for (TPair<TObjectPtr<const UInputAction>, FInputActionInstance>& ActionPair : ActionInstanceData)
+	{
+		FInputActionInstance& ActionData = ActionPair.Value;
+		switch (ActionData.TriggerEvent)
+		{
+		case ETriggerEvent::None:
+		case ETriggerEvent::Canceled:
+		case ETriggerEvent::Completed:
+			ActionData.ElapsedProcessedTime = 0.f;
+			break;
+		}
+		if (ActionData.TriggerEvent != ETriggerEvent::Triggered)
+		{
+			ActionData.ElapsedTriggeredTime = 0.f;
+		}
+
+		// Delay MappingTriggerState reset until here to allow dependent triggers (e.g. chords) access to this tick's values.
+		ActionData.TriggerStateTracker = FTriggerStateTracker();
+	}
+
+	// Remove any input actions that are no longer mapped to the player. At this point they will have been evaluated and 
+	// fired any "Canceled" input events needed
+	for (const UInputAction* IA : ActionsThatHaveBeenRemovedFromMappings)
+	{
+		ActionInstanceData.Remove(IA);
+	}
+
+	// We can clear our queue of mappings that have been removed on the next iteration directly after a key rebuild.
+	ActionsThatHaveBeenRemovedFromMappings.Reset();
+
+	LastFrameTime = CurrentTime;
+	KeysPressedThisTick.Reset();
+	bIsFlushingInputThisFrame = false;
+	ConsumedInputActions.Reset();
+}
+
+void UEnhancedPlayerInput::PrepareInputDelegatesForEvaluation(const TArray<UInputComponent*>& InputComponentStack, const float DeltaTime, const bool bGamePaused, const TArray<TPair<FKey, FKeyState*>>& KeysWithEvents)
+{
+	Super::PrepareInputDelegatesForEvaluation(InputComponentStack, DeltaTime, bGamePaused, KeysWithEvents);
+
 	// Process Action bindings
 	ActionsWithEventsThisTick.Reset();
 
@@ -396,6 +451,12 @@ void UEnhancedPlayerInput::EvaluateInputDelegates(const TArray<UInputComponent*>
 					break;
 				}
 			}
+		}
+		// Virtual Keys have different values which are set at runtime depending on the platform. We need to make sure
+		// that we are grabbing the actual FKey name that it represents
+		else if (Mapping.Key.IsVirtual())
+		{
+			KeyState = GetKeyState(Mapping.Key.GetVirtualKey());
 		}
 		else
 		{
@@ -544,28 +605,20 @@ void UEnhancedPlayerInput::EvaluateInputDelegates(const TArray<UInputComponent*>
 			ActionData.LastTriggeredWorldTime = CurrentTime;
 		}
 	}
+}
 
-
-	// Execute appropriate delegates
+bool UEnhancedPlayerInput::EvaluateInputComponentDelegates(UInputComponent* const InputComponent, const TArray<TPair<FKey, FKeyState*>>& KeysWithEvents, const float DeltaTime, const bool bGamePaused)
+{
+	bool bBlocksInput = false;
 
 #if DEV_ONLY_KEY_BINDINGS_AVAILABLE
 	// Cache modifier key states for debug key bindings
 	const bool bAlt = IsAltPressed(), bCtrl = IsCtrlPressed(), bShift = IsShiftPressed(), bCmd = IsCmdPressed();
 #endif
-
-	// TODO: Process APlayerController::InputComponent only!
-	// Walk the stack, top to bottom, grabbing actions and firing triggered delegates
-	int32 StackIndex = InputComponentStack.Num() - 1;
-	for (; StackIndex >= 0; --StackIndex)
+	
+	// We only want to process enhanced input components in this subclass
+	if (UEnhancedInputComponent* const IC = Cast<UEnhancedInputComponent>(InputComponent))
 	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(EnhPIS_Delegates);
-
-		UEnhancedInputComponent* IC = Cast<UEnhancedInputComponent>(InputComponentStack[StackIndex]);
-		if (!IsValid(IC))
-		{
-			continue;
-		}
-
 		// Trigger bound event delegates
 		static TArray<TUniquePtr<FEnhancedInputActionEventBinding>> TriggeredDelegates;
 		for (const TUniquePtr<FEnhancedInputActionEventBinding>& Binding : IC->GetActionEventBindings())
@@ -620,6 +673,13 @@ void UEnhancedPlayerInput::EvaluateInputDelegates(const TArray<UInputComponent*>
 			TObjectPtr<const UInputAction> DelegateAction = Delegate->GetAction();
 			bool bCanTrigger = true;
 
+			// Skip input actions which have been marked for consumption by a higher priority UEnhancedInputComponent
+			if (UE::Input::bEnableListenerConsumption && ConsumedInputActions.Contains(DelegateAction))
+			{
+				UE_LOG(LogEnhancedInput, Verbose, TEXT("Input action '%s' was consumed by a higher priority input component listener. It will no longer fire"), *DelegateAction->GetName());
+				continue;
+			}
+
 			if (UE::Input::ShouldOnlyTriggerLastActionInChord)
 			{
 				// If this delegate is referenced by a UInputTriggerChordAction::ChordAction
@@ -661,6 +721,13 @@ void UEnhancedPlayerInput::EvaluateInputDelegates(const TArray<UInputComponent*>
 					{
 						Delegate->Execute(*ActionData);
 					}					
+				}
+
+				// Keep track of any delegates which want to consume input away from other lower priority listeners
+				// bound to this same input action.
+				if (UE::Input::bEnableListenerConsumption && Delegate->ShouldConsume())
+				{
+					ConsumedInputActions.Add(DelegateAction);
 				}
 			}
 		}
@@ -731,65 +798,25 @@ void UEnhancedPlayerInput::EvaluateInputDelegates(const TArray<UInputComponent*>
 		}
 		TriggeredDebugDelegates.Reset();
 #endif
-
-
-		// Early termination if this component is blocking input.
-		// TODO: Remove support for this?
-		if (IC->bBlockInput)
-		{
-			// stop traversing the stack, all input has been consumed by this InputComponent
-			--StackIndex;
-			break;
-		}
 	}
+	
+	
+	const bool bLegacyBlocksInput = Super::EvaluateInputComponentDelegates(InputComponent, KeysWithEvents, DeltaTime, bGamePaused);
 
-	for (; StackIndex >= 0; --StackIndex)
+	return bBlocksInput || bLegacyBlocksInput;
+}
+
+void UEnhancedPlayerInput::EvaluateBlockedInputComponent(UInputComponent* InputComponent)
+{
+	Super::EvaluateBlockedInputComponent(InputComponent);
+
+	if (UEnhancedInputComponent* IC = Cast<UEnhancedInputComponent>(InputComponent))
 	{
-		if (UEnhancedInputComponent* IC = Cast<UEnhancedInputComponent>(InputComponentStack[StackIndex]))
+		for (const FEnhancedInputActionValueBinding& Binding : IC->GetActionValueBindings())
 		{
-			for (const FEnhancedInputActionValueBinding& Binding : IC->GetActionValueBindings())
-			{
-				Binding.CurrentValue.Reset();
-			}
+			Binding.CurrentValue.Reset();
 		}
 	}
-
-	// Reset action instance timers where necessary post delegate calls
-	for (TPair<TObjectPtr<const UInputAction>, FInputActionInstance>& ActionPair : ActionInstanceData)
-	{
-		FInputActionInstance& ActionData = ActionPair.Value;
-		switch (ActionData.TriggerEvent)
-		{
-		case ETriggerEvent::None:
-		case ETriggerEvent::Canceled:
-		case ETriggerEvent::Completed:
-			ActionData.ElapsedProcessedTime = 0.f;
-			break;
-		}
-		if (ActionData.TriggerEvent != ETriggerEvent::Triggered)
-		{
-			ActionData.ElapsedTriggeredTime = 0.f;
-		}
-
-		// Delay MappingTriggerState reset until here to allow dependent triggers (e.g. chords) access to this tick's values.
-		ActionData.TriggerStateTracker = FTriggerStateTracker();
-	}
-
-	// Remove any input actions that are no longer mapped to the player. At this point they will have been evaluated and 
-	// fired any "Canceled" input events needed
-	for (const UInputAction* IA : ActionsThatHaveBeenRemovedFromMappings)
-	{
-		ActionInstanceData.Remove(IA);
-	}
-
-	// We can clear our queue of mappings that have been removed on the next iteration directly after a key rebuild.
-	ActionsThatHaveBeenRemovedFromMappings.Reset();
-
-	LastFrameTime = CurrentTime;
-	KeysPressedThisTick.Reset();
-	bIsFlushingInputThisFrame = false;
-
-	Super::EvaluateInputDelegates(InputComponentStack, DeltaTime, bGamePaused, KeysWithEvents);
 }
 
 void UEnhancedPlayerInput::FlushPressedKeys()
@@ -801,6 +828,12 @@ void UEnhancedPlayerInput::FlushPressedKeys()
 
 FInputActionValue UEnhancedPlayerInput::GetActionValue(TObjectPtr<const UInputAction> ForAction) const
 {
+	if (!ForAction)
+	{
+		UE_LOG(LogEnhancedInput, Error, TEXT("[%hs] Attempting to get the value of an invalid Input action!"), __func__);
+		return FInputActionValue();
+	}
+
 	const FInputActionInstance* ActionData = FindActionInstanceData(ForAction);
 	return ActionData ? ActionData->GetValue() : FInputActionValue(ForAction->ValueType, FInputActionValue::Axis3D::ZeroVector);
 }

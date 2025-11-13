@@ -6,13 +6,11 @@
 #include "Animation/AnimTrace.h"
 #include "Animation/AnimCurveTypes.h"
 #include "Animation/AnimCurveUtils.h"
-#include "HierarchyTable.h"
-#include "MaskProfile/HierarchyTableTypeMask.h"
 #include "Animation/AttributeTypes.h"
 #include "Animation/IAttributeBlendOperator.h"
-#include "SkeletonHierarchyTableType.h"
 #include "HierarchyTableBlendProfile.h"
 #include "BlendProfileStandalone.h"
+#include "Animation/AnimInstance.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AnimNode_BlendProfileLayeredBlend)
 
@@ -27,15 +25,30 @@ void FAnimNode_BlendProfileLayeredBlend::Initialize_AnyThread(const FAnimationIn
 
 bool FAnimNode_BlendProfileLayeredBlend::ArePerBoneBlendWeightsValid(const USkeleton* InSkeleton) const
 {
-	return (InSkeleton != nullptr && InSkeleton->GetGuid() == SkeletonGuid && InSkeleton->GetVirtualBoneGuid() == VirtualBoneGuid && CachedBlendProfile == BlendProfileAsset);
+	return InSkeleton != nullptr
+		&& InSkeleton->GetGuid() == SkeletonGuid
+		&& InSkeleton->GetVirtualBoneGuid() == VirtualBoneGuid
+		&& CachedBlendProfile == BlendProfileAsset
+#if WITH_EDITOR
+		/* Support editor-only live updating blend weights when the blend profile values change */
+		&& (BlendProfileAsset && !BlendProfileAsset->IsCachedDataStale());
+#else
+		;
+#endif
 }
-
 void FAnimNode_BlendProfileLayeredBlend::UpdateCachedBoneData(const FBoneContainer& RequiredBones, USkeleton* Skeleton)
 {
 	if (ArePerBoneBlendWeightsValid(Skeleton) && RequiredBonesSerialNumber == RequiredBones.GetSerialNumber())
 	{
 		return;
 	}
+	
+#if WITH_EDITOR
+	if (BlendProfileAsset && BlendProfileAsset->IsCachedDataStale())
+	{
+		BlendProfileAsset->UpdateCachedData();
+	}
+#endif // WITH_EDITOR
 
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_BlendProfileLayeredBlend_UpdateCachedBoneData);
 	
@@ -226,8 +239,8 @@ void FAnimNode_BlendProfileLayeredBlend::Evaluate_AnyThread(FPoseContext& Output
 			TargetPoseMaxWeight = FMath::Max(TargetPoseMaxWeight, BoneBlendWeight);
 		}
 
-		const TArray<const FBlendedCurve*> SourceCurves = { &BasePoseData.GetCurve(), &BlendPoseData.GetCurve() };
-		const TArray<float> SourceWeights = { BlendWeight, TargetPoseMaxWeight };
+		const FBlendedCurve* SourceCurves[] = { &BasePoseData.GetCurve(), &BlendPoseData.GetCurve() };
+		const float SourceWeights[] = { BlendWeight, TargetPoseMaxWeight };
 
 		BlendCurves(SourceCurves, SourceWeights, Output.Curve, CurveBlendingOption);
 	}
@@ -277,12 +290,12 @@ void FAnimNode_BlendProfileLayeredBlend::Evaluate_AnyThread(FPoseContext& Output
 		// 2. For each attribute that has a custom weight, i.e. one's that shouldn't be weighted by its attached bone, go and correct the blended value.
 		for (const FBlendProfileStandaloneCachedData::FMaskedAttributeWeight& MaskedAttribute : CachedAttributeMaskWeights)
 		{
-			const TArray<TWeakObjectPtr<UScriptStruct>>& UniqueTypes = OutputAttributes.GetUniqueTypes();
+			const TConstArrayView<TWeakObjectPtr<UScriptStruct>> UniqueTypes = OutputAttributes.GetUniqueTypes();
 
 			for (int32 UniqueTypeIndex = 0; UniqueTypeIndex < UniqueTypes.Num(); ++UniqueTypeIndex)
 			{
-				const TArray<FAttributeId>& AttributeKeys = OutputAttributes.GetKeys(UniqueTypeIndex);
-				const TArray<TWrappedAttribute<FAnimStackAllocator>>& AttributeValues = OutputAttributes.GetValues(UniqueTypeIndex);
+				const TConstArrayView<FAttributeId> AttributeKeys = OutputAttributes.GetKeys(UniqueTypeIndex);
+				const TConstArrayView<TWrappedAttribute<FAnimStackAllocator>> AttributeValues = OutputAttributes.GetValues(UniqueTypeIndex);
 				
 				const TWeakObjectPtr<UScriptStruct> AttributeType = UniqueTypes[UniqueTypeIndex];
 				const IAttributeBlendOperator* Operator = UE::Anim::AttributeTypes::GetTypeOperator(AttributeType);

@@ -11,6 +11,7 @@
 #include "VulkanContext.h"
 #include "VulkanLLM.h"
 #include "VulkanDescriptorSets.h"
+#include "VulkanBindlessDescriptorManager.h"
 #include "Containers/SortedMap.h"
 
 #if PLATFORM_WINDOWS
@@ -605,7 +606,7 @@ namespace VulkanRHI
 
 		bHasUnifiedMemory = FVulkanPlatform::HasUnifiedMemory();
 
-		DeviceHandle = Device->GetInstanceHandle();
+		DeviceHandle = Device->GetHandle();
 		UpdateMemoryProperties();
 
 		PrimaryHeapIndex = -1;
@@ -1598,7 +1599,7 @@ namespace VulkanRHI
 	FVulkanResourceHeap::FVulkanResourceHeap(FMemoryManager* InOwner, uint32 InMemoryTypeIndex, uint32 InOverridePageSize)
 		: Owner(InOwner)
 		, MemoryTypeIndex((uint16)InMemoryTypeIndex)
-		, HeapIndex((uint16)InOwner->GetParent()->GetDeviceMemoryManager().GetHeapIndex(InMemoryTypeIndex))
+		, HeapIndex((uint16)InOwner->GetDevice().GetDeviceMemoryManager().GetHeapIndex(InMemoryTypeIndex))
 		, bIsHostCachedSupported(false)
 		, bIsLazilyAllocatedSupported(false)
 		, OverridePageSize(InOverridePageSize)
@@ -1617,7 +1618,7 @@ namespace VulkanRHI
 			{
 				FVulkanSubresourceAllocator* Page = UsedPages[Index];
 				bLeak |= !Page->JoinFreeBlocks();
-				Owner->GetParent()->GetDeviceMemoryManager().Free(Page->MemoryAllocation);
+				Owner->GetDevice().GetDeviceMemoryManager().Free(Page->MemoryAllocation);
 				delete Page;
 			}
 			UsedPages.Reset(0);
@@ -1630,7 +1631,7 @@ namespace VulkanRHI
 		}
 		if (bDump)
 		{
-			Owner->GetParent()->GetMemoryManager().DumpMemory();
+			Owner->GetDevice().GetMemoryManager().DumpMemory();
 			GLog->Flush();
 		}
 	}
@@ -1639,7 +1640,7 @@ namespace VulkanRHI
 		Owner->UnregisterSubresourceAllocator(InPage);
 		FDeviceMemoryAllocation* Allocation = InPage->MemoryAllocation;
 		InPage->MemoryAllocation = 0;
-		Owner->GetParent()->GetDeviceMemoryManager().Free(Allocation );
+		Owner->GetDevice().GetDeviceMemoryManager().Free(Allocation );
 		UsedMemory -= InPage->MaxSize;
 		delete InPage;
 	}
@@ -1682,7 +1683,7 @@ namespace VulkanRHI
 		ReleasePage(InPage);
 	}
 
-	uint64 FVulkanResourceHeap::EvictOne(FVulkanDevice& Device, FVulkanCommandListContext& Context)
+	uint64 FVulkanResourceHeap::EvictOne(FVulkanDevice& Device, const FVulkanContextArray& Contexts)
 	{
 		FScopeLock ScopeLock(&PagesLock);
 		for(int32 Index = MAX_BUCKETS - 2; Index >= 0; Index--)
@@ -1693,7 +1694,7 @@ namespace VulkanRHI
 				FVulkanSubresourceAllocator* Allocator = Pages[Index2];
 				if (!Allocator->bIsEvicting && Allocator->GetSubresourceAllocatorFlags() & VulkanAllocationFlagsCanEvict)
 				{
-					return Allocator->EvictToHost(Device, Context);
+					return Allocator->EvictToHost(Device, Contexts);
 				}
 			}
 		}
@@ -1739,7 +1740,7 @@ namespace VulkanRHI
 		return Allocator->GetIsDefragging();
 	}
 
-	void FVulkanResourceHeap::DefragTick(FVulkanDevice& Device, FVulkanCommandListContext& Context, uint32 Count)
+	void FVulkanResourceHeap::DefragTick(FVulkanDevice& Device, const FVulkanContextArray& Contexts, uint32 Count)
 	{
 		SCOPED_NAMED_EVENT(FVulkanSubresourceAllocator_DefragTick, FColor::Cyan);
 
@@ -1833,7 +1834,7 @@ namespace VulkanRHI
 			{
 				VULKAN_LOGMEMORY(TEXT("Defragging heap [%d] Max %6.2fMB Free %6.2fMB   %2d"), CurrentDefragTarget->AllocatorIndex, MaxSize / (1024.f*1024.f), FreeSpace / (1024.f * 1024.f), DefragCountDown);
 			}
-			if (CurrentDefragTarget->DefragTick(Device, Context, this, Count) > 0)
+			if (CurrentDefragTarget->DefragTick(Device, Contexts, this, Count) > 0)
 			{
 				DefragCountDown = 3;
 			}
@@ -1905,7 +1906,7 @@ namespace VulkanRHI
 	//Try to reallocate an allocation on a different page. Used When defragging
 	bool FVulkanResourceHeap::TryRealloc(FVulkanAllocation& OutAllocation, FVulkanEvictable* AllocationOwner, EType Type, uint32 Size, uint32 Alignment, EVulkanAllocationMetaType MetaType)
 	{
-		FDeviceMemoryManager& DeviceMemoryManager = Owner->GetParent()->GetDeviceMemoryManager();
+		FDeviceMemoryManager& DeviceMemoryManager = Owner->GetDevice().GetDeviceMemoryManager();
 		FVulkanPageSizeBucket MemoryBucket;
 		uint32 BucketId = GetPageSizeBucket(MemoryBucket, Type, Size, false);
 
@@ -1946,7 +1947,7 @@ namespace VulkanRHI
 
 		bForceSeparateAllocation = bForceSeparateAllocation || GVulkanSingleAllocationPerResource != 0;
 
-		FDeviceMemoryManager& DeviceMemoryManager = Owner->GetParent()->GetDeviceMemoryManager();
+		FDeviceMemoryManager& DeviceMemoryManager = Owner->GetDevice().GetDeviceMemoryManager();
 		FVulkanPageSizeBucket MemoryBucket;
 		uint32 BucketId = GetPageSizeBucket(MemoryBucket, Type, Size, bForceSeparateAllocation);
 
@@ -1980,7 +1981,7 @@ namespace VulkanRHI
 					}
 				}
 			}
-			AllocationSize = FMath::Max(Size, MemoryBucket.PageSize); // for allocations above max, which are forced to be seperate allocations
+			AllocationSize = FMath::Max(Size, MemoryBucket.PageSize); // for allocations above max, which are forced to be separate allocations
 		}
 		else
 		{
@@ -2044,7 +2045,7 @@ namespace VulkanRHI
 		VkMemoryDedicatedAllocateInfoKHR DedicatedAllocInfo;
 		ZeroVulkanStruct(DedicatedAllocInfo, VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO_KHR);
 		DedicatedAllocInfo.image = Image;
-		FDeviceMemoryAllocation* DeviceMemoryAllocation = Owner->GetParent()->GetDeviceMemoryManager().Alloc(true, AllocationSize, MemoryTypeIndex, &DedicatedAllocInfo, VULKAN_MEMORY_HIGHEST_PRIORITY, bExternal, File, Line);
+		FDeviceMemoryAllocation* DeviceMemoryAllocation = Owner->GetDevice().GetDeviceMemoryManager().Alloc(true, AllocationSize, MemoryTypeIndex, &DedicatedAllocInfo, VULKAN_MEMORY_HIGHEST_PRIORITY, bExternal, File, Line);
 		if(!DeviceMemoryAllocation)
 		{
 			return false;
@@ -2073,9 +2074,9 @@ namespace VulkanRHI
 #endif
 	}
 
-	FMemoryManager::FMemoryManager(FVulkanDevice* InDevice)
-		: FDeviceChild(InDevice)
-		, DeviceMemoryManager(&InDevice->GetDeviceMemoryManager())
+	FMemoryManager::FMemoryManager(FVulkanDevice& InDevice)
+		: Device(InDevice)
+		, DeviceMemoryManager(&InDevice.GetDeviceMemoryManager())
 		, AllBufferAllocationsFreeListHead(-1)
 	{
 	}
@@ -2214,8 +2215,8 @@ namespace VulkanRHI
 					UE_LOG(LogVulkanRHI, Warning, TEXT("Suballocation(s) for Buffer %p were not released.%s"), (void*)BufferAllocation->Buffer, *VULKAN_TRACK_STRING(BufferAllocation->Track));
 				}
 
-				BufferAllocation->Destroy(GetParent());
-				GetParent()->GetDeviceMemoryManager().Free(BufferAllocation->MemoryAllocation);
+				BufferAllocation->Destroy(&Device);
+				Device.GetDeviceMemoryManager().Free(BufferAllocation->MemoryAllocation);
 				delete BufferAllocation;
 			}
 			UsedAllocations.Empty(0);
@@ -2226,8 +2227,8 @@ namespace VulkanRHI
 			for (int32 Index = 0; Index < FreeAllocations.Num(); ++Index)
 			{
 				FVulkanSubresourceAllocator* BufferAllocation = FreeAllocations[Index];
-				BufferAllocation->Destroy(GetParent());
-				GetParent()->GetDeviceMemoryManager().Free(BufferAllocation->MemoryAllocation);
+				BufferAllocation->Destroy(&Device);
+				Device.GetDeviceMemoryManager().Free(BufferAllocation->MemoryAllocation);
 				delete BufferAllocation;
 			}
 			FreeAllocations.Empty(0);
@@ -2257,7 +2258,7 @@ namespace VulkanRHI
 		{
 			FVulkanSubresourceAllocator* BufferAllocation = BufferAllocationsToRelease[Index];
 
-			BufferAllocation->Destroy(GetParent());
+			BufferAllocation->Destroy(&Device);
 
 			FVulkanResourceHeap* Heap = ResourceTypeHeaps[BufferAllocation->MemoryTypeIndex];
 			Heap->ReleasePage(BufferAllocation);
@@ -2266,7 +2267,7 @@ namespace VulkanRHI
 		DeviceMemoryManager->TrimMemory(bImmediately);
 	}
 
-	void FMemoryManager::ReleaseFreedPages(FVulkanCommandListContext& Context)
+	void FMemoryManager::ReleaseFreedPages(const FVulkanContextArray& Contexts)
 	{
 		auto CanDefragHeap = [](FVulkanResourceHeap* Heap)
 		{
@@ -2342,7 +2343,7 @@ namespace VulkanRHI
 		if(BestEvictHeap && ((GVulkanEvictOnePage || UpdateEvictThreshold(true)) && PrimaryHeapIndex >= 0))
 		{
 			GVulkanEvictOnePage = 0;
-			PendingEvictBytes += BestEvictHeap->EvictOne(*Device, Context);
+			PendingEvictBytes += BestEvictHeap->EvictOne(Device, Contexts);
 		}
 
 #if !PLATFORM_ANDROID
@@ -2358,7 +2359,7 @@ namespace VulkanRHI
 			{
 				DumpMemory();
 			}
-			BestDefragHeap->DefragTick(*Device, Context, Count);
+			BestDefragHeap->DefragTick(Device, Contexts, Count);
 
 			if(GVulkanDefragOnce)
 			{
@@ -2494,7 +2495,7 @@ namespace VulkanRHI
 		else
 		{
 			GetSubresourceAllocator(Allocation.AllocatorIndex)->SetFreePending(Allocation);
-			Device->GetDeferredDeletionQueue().EnqueueResourceAllocation(Allocation);
+			Device.GetDeferredDeletionQueue().EnqueueResourceAllocation(Allocation);
 		}
 		check(!Allocation.HasAllocation());
 	}
@@ -2505,7 +2506,7 @@ namespace VulkanRHI
 		// Does not need to go in the deferred deletion queue
 		if(Buffer != VK_NULL_HANDLE)
 		{
-			VulkanRHI::vkDestroyBuffer(Device->GetInstanceHandle(), Buffer, VULKAN_CPU_ALLOCATOR);
+			VulkanRHI::vkDestroyBuffer(Device->GetHandle(), Buffer, VULKAN_CPU_ALLOCATOR);
 			Buffer = VK_NULL_HANDLE;
 		}
 	}
@@ -2645,7 +2646,7 @@ namespace VulkanRHI
 
 	uint32 FMemoryManager::CalculateBufferAlignment(FVulkanDevice& InDevice, EBufferUsageFlags InUEUsage, bool bZeroSize)
 	{
-		const VkBufferUsageFlags VulkanBufferUsage = FVulkanBuffer::UEToVKBufferUsageFlags(&InDevice, InUEUsage, bZeroSize);
+		const VkBufferUsageFlags VulkanBufferUsage = FVulkanBuffer::UEToVKBufferUsageFlags(InDevice, InUEUsage, bZeroSize);
 
 		uint32 Alignment = CalculateBufferAlignmentFromVKUsageFlags(InDevice, VulkanBufferUsage);
 
@@ -2734,7 +2735,7 @@ namespace VulkanRHI
 		SCOPED_NAMED_EVENT(FResourceHeapManager_AllocateBufferPooled, FColor::Cyan);
 		check(OutAllocation.Type == EVulkanAllocationEmpty);
 
-		uint32 Alignment = FMath::Max(MinAlignment, CalculateBufferAlignmentFromVKUsageFlags(*Device, BufferUsageFlags));
+		uint32 Alignment = FMath::Max(MinAlignment, CalculateBufferAlignmentFromVKUsageFlags(Device, BufferUsageFlags));
 		const float Priority = CalculateBufferPriority(BufferUsageFlags);
 
 		const int32 PoolSize = (int32)GetPoolTypeForAlloc(Size, Alignment);
@@ -2778,15 +2779,15 @@ namespace VulkanRHI
 
 		// New Buffer
 		const uint32 BufferSize = FMath::Max(Size, BufferSizes[PoolSize]);
-		VkBuffer Buffer = Device->CreateBuffer(BufferSize, BufferUsageFlags);
+		VkBuffer Buffer = Device.CreateBuffer(BufferSize, BufferUsageFlags);
 
 		VkMemoryRequirements MemReqs;
-		VulkanRHI::vkGetBufferMemoryRequirements(Device->GetInstanceHandle(), Buffer, &MemReqs);
+		VulkanRHI::vkGetBufferMemoryRequirements(Device.GetHandle(), Buffer, &MemReqs);
 		Alignment = FMath::Max((uint32)MemReqs.alignment, Alignment);
 		ensure(MemReqs.size >= BufferSize);
 
 		uint32 MemoryTypeIndex;	
-		VERIFYVULKANRESULT(Device->GetDeviceMemoryManager().GetMemoryTypeFromProperties(MemReqs.memoryTypeBits, MemoryPropertyFlags, &MemoryTypeIndex));		
+		VERIFYVULKANRESULT(Device.GetDeviceMemoryManager().GetMemoryTypeFromProperties(MemReqs.memoryTypeBits, MemoryPropertyFlags, &MemoryTypeIndex));
 
 		bool bHasUnifiedMemory = DeviceMemoryManager->HasUnifiedMemory();
 		FDeviceMemoryAllocation* DeviceMemoryAllocation = DeviceMemoryManager->Alloc(true, MemReqs.size, MemoryTypeIndex, nullptr, Priority, false, File, Line);
@@ -2794,7 +2795,7 @@ namespace VulkanRHI
 		{
 			MemoryPropertyFlags &= (~VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 			const uint32 ForbiddenMemoryTypeIndex = MemoryTypeIndex;
-			if (GVulkanMemoryMemoryFallbackToHost && VK_SUCCESS == Device->GetDeviceMemoryManager().GetMemoryTypeFromPropertiesExcluding(MemReqs.memoryTypeBits, MemoryPropertyFlags, ForbiddenMemoryTypeIndex, &MemoryTypeIndex))
+			if (GVulkanMemoryMemoryFallbackToHost && VK_SUCCESS == Device.GetDeviceMemoryManager().GetMemoryTypeFromPropertiesExcluding(MemReqs.memoryTypeBits, MemoryPropertyFlags, ForbiddenMemoryTypeIndex, &MemoryTypeIndex))
 			{
 				DeviceMemoryAllocation = DeviceMemoryManager->Alloc(false, MemReqs.size, MemoryTypeIndex, nullptr, Priority, false, File, Line);
 			}
@@ -2804,7 +2805,7 @@ namespace VulkanRHI
 			HandleOOM(false);
 			checkNoEntry();
 		}
-		VERIFYVULKANRESULT(VulkanRHI::vkBindBufferMemory(Device->GetInstanceHandle(), Buffer, DeviceMemoryAllocation->GetHandle(), 0));
+		VERIFYVULKANRESULT(VulkanRHI::vkBindBufferMemory(Device.GetHandle(), Buffer, DeviceMemoryAllocation->GetHandle(), 0));
 		uint8 AllocationFlags = 0;
 		if(!bHasUnifiedMemory && MetaTypeCanEvict(MetaType))
 		{
@@ -3047,7 +3048,7 @@ namespace VulkanRHI
 		ZeroVulkanStruct(MemoryRequirements, VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2);
 		MemoryRequirements.pNext = &DedicatedRequirements;
 
-		VulkanRHI::vkGetBufferMemoryRequirements2(Device->GetInstanceHandle(), &BufferMemoryRequirementsInfo, &MemoryRequirements);
+		VulkanRHI::vkGetBufferMemoryRequirements2(Device.GetHandle(), &BufferMemoryRequirementsInfo, &MemoryRequirements);
 
 		// Allow caller to force his own alignment requirements
 		MemoryRequirements.memoryRequirements.alignment = FMath::Max(MemoryRequirements.memoryRequirements.alignment, (VkDeviceSize)InForceMinAlignment);
@@ -3070,15 +3071,15 @@ namespace VulkanRHI
 				VkBindBufferMemoryInfo BindBufferMemoryInfo;
 				ZeroVulkanStruct(BindBufferMemoryInfo, VK_STRUCTURE_TYPE_BIND_BUFFER_MEMORY_INFO);
 				BindBufferMemoryInfo.buffer = InBuffer;
-				BindBufferMemoryInfo.memory = OutAllocation.GetDeviceMemoryHandle(Device);
+				BindBufferMemoryInfo.memory = OutAllocation.GetDeviceMemoryHandle(&Device);
 				BindBufferMemoryInfo.memoryOffset = OutAllocation.Offset;
 
-				VERIFYVULKANRESULT(VulkanRHI::vkBindBufferMemory2(Device->GetInstanceHandle(), 1, &BindBufferMemoryInfo));
+				VERIFYVULKANRESULT(VulkanRHI::vkBindBufferMemory2(Device.GetHandle(), 1, &BindBufferMemoryInfo));
 			}
 
 			if (InDebugName)
 			{
-				VULKAN_SET_DEBUG_NAME((*Device), VK_OBJECT_TYPE_BUFFER, InBuffer, TEXT("%s"), InDebugName);
+				VULKAN_SET_DEBUG_NAME(Device, VK_OBJECT_TYPE_BUFFER, InBuffer, TEXT("%s"), InDebugName);
 			}
 		}
 		else
@@ -3108,7 +3109,7 @@ namespace VulkanRHI
 		ZeroVulkanStruct(MemoryReqs2, VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2_KHR);
 		MemoryReqs2.pNext = &DedMemoryReqs;
 
-		VulkanRHI::vkGetImageMemoryRequirements2(Device->GetInstanceHandle(), &ImageMemoryReqs2, &MemoryReqs2);
+		VulkanRHI::vkGetImageMemoryRequirements2(Device.GetHandle(), &ImageMemoryReqs2, &MemoryReqs2);
 
 		bool bUseDedicated = DedMemoryReqs.prefersDedicatedAllocation != VK_FALSE || DedMemoryReqs.requiresDedicatedAllocation != VK_FALSE;
 		if (bUseDedicated)
@@ -3152,7 +3153,7 @@ namespace VulkanRHI
 	void FMemoryManager::DumpMemory(bool bFullDump)
 	{
 		FScopeLock ScopeLock(&UsedFreeBufferAllocationsLock);
-		Device->GetDeviceMemoryManager().DumpMemory();
+		Device.GetDeviceMemoryManager().DumpMemory();
 		VULKAN_LOGMEMORY(TEXT("/******************************************* FMemoryManager ********************************************\\"));
 		VULKAN_LOGMEMORY(TEXT("HEAP DUMP"));
 
@@ -3364,8 +3365,8 @@ namespace VulkanRHI
 
 		FResourceHeapStats Staging;
 		TArray<FResourceHeapStats> DeviceHeaps;
-		Device->GetStagingManager().GetMemoryDump(Staging);
-		Device->GetDeviceMemoryManager().GetMemoryDump(DeviceHeaps);
+		Device.GetStagingManager().GetMemoryDump(Staging);
+		Device.GetDeviceMemoryManager().GetMemoryDump(DeviceHeaps);
 
 		VULKAN_LOGMEMORY(TEXT("SUMMARY"));
 		VULKAN_LOGMEMORY(TEXT("\t\tDevice Heaps                       |    Memory       Reserved      FreeMem       TotalMem   |  Allocs     -         |  Allocs              | Flags | Type   "));
@@ -3764,7 +3765,7 @@ namespace VulkanRHI
 	}
 
 	FVulkanAllocation::FVulkanAllocation()
-		: bHasOwnership(0)
+		: bHasOwnership(0), bTransient(false)
 	{
 		SetType(EVulkanAllocationEmpty);
 	}
@@ -3880,7 +3881,7 @@ namespace VulkanRHI
 	void FVulkanAllocation::BindBuffer(FVulkanDevice* Device, VkBuffer Buffer)
 	{
 		VkDeviceMemory MemoryHandle = GetDeviceMemoryHandle(Device);
-		VkResult Result = VulkanRHI::vkBindBufferMemory(Device->GetInstanceHandle(), Buffer, MemoryHandle, Offset);
+		VkResult Result = VulkanRHI::vkBindBufferMemory(Device->GetHandle(), Buffer, MemoryHandle, Offset);
 		if (Result == VK_ERROR_OUT_OF_DEVICE_MEMORY || Result == VK_ERROR_OUT_OF_HOST_MEMORY)
 		{
 			Device->GetMemoryManager().DumpMemory();
@@ -3890,7 +3891,7 @@ namespace VulkanRHI
 	void FVulkanAllocation::BindImage(FVulkanDevice* Device, VkImage Image)
 	{
 		VkDeviceMemory MemoryHandle = GetDeviceMemoryHandle(Device);
-		VkResult Result = VulkanRHI::vkBindImageMemory(Device->GetInstanceHandle(), Image, MemoryHandle, Offset);
+		VkResult Result = VulkanRHI::vkBindImageMemory(Device->GetHandle(), Image, MemoryHandle, Offset);
 		if (Result == VK_ERROR_OUT_OF_DEVICE_MEMORY || Result == VK_ERROR_OUT_OF_HOST_MEMORY)
 		{
 			Device->GetMemoryManager().DumpMemory();
@@ -4000,7 +4001,7 @@ namespace VulkanRHI
 	{
 		if (!MemoryAllocation->IsCoherent() || GForceCoherent != 0)
 		{
-			const VkDeviceSize NonCoherentAtomSize = Owner->GetParent()->GetLimits().nonCoherentAtomSize;
+			const VkDeviceSize NonCoherentAtomSize = Owner->GetDevice().GetLimits().nonCoherentAtomSize;
 			MemoryAllocation->FlushMappedMemory(Offset, AdjustToNonCoherentAtomSize(Offset, AllocationSize, MemoryAllocation->GetSize(), NonCoherentAtomSize));
 		}
 	}
@@ -4008,7 +4009,7 @@ namespace VulkanRHI
 	{
 		if (!MemoryAllocation->IsCoherent() || GForceCoherent != 0)
 		{
-			const VkDeviceSize NonCoherentAtomSize = Owner->GetParent()->GetLimits().nonCoherentAtomSize;
+			const VkDeviceSize NonCoherentAtomSize = Owner->GetDevice().GetLimits().nonCoherentAtomSize;
 			MemoryAllocation->InvalidateMappedMemory(Offset, AdjustToNonCoherentAtomSize(Offset, AllocationSize, MemoryAllocation->GetSize(), NonCoherentAtomSize));
 		}
 	}
@@ -4129,7 +4130,7 @@ namespace VulkanRHI
 	// One tick of incremental defrag. This will move max Count_ allocations from this suballocator to other SubAllocators on the same Heap
 	// This will eventually free up the page, which can then be released
 	// Returns # of allocations moved.
-	int32 FVulkanSubresourceAllocator::DefragTick(FVulkanDevice& Device, FVulkanCommandListContext& Context, FVulkanResourceHeap* Heap, uint32 Count_)
+	int32 FVulkanSubresourceAllocator::DefragTick(FVulkanDevice& Device, const FVulkanContextArray& Contexts, FVulkanResourceHeap* Heap, uint32 Count_)
 	{
 		LastDefragFrame = GFrameNumberRenderThread;
 		int32 DefragCount = 0;
@@ -4189,7 +4190,7 @@ namespace VulkanRHI
 
 								//Move the Rendertarget to the new allocation
 								//Function swaps the old allocation into the Allocation object
-								Texture->Move(Device, Context, Allocation);
+								Texture->Move(Device, Contexts, Allocation);
 								DefragCount++;
 								Device.GetMemoryManager().FreeVulkanAllocation(Allocation);
 
@@ -4218,7 +4219,7 @@ namespace VulkanRHI
 		return DefragCount;
 	}
 
-	uint64 FVulkanSubresourceAllocator::EvictToHost(FVulkanDevice& Device, FVulkanCommandListContext& Context)
+	uint64 FVulkanSubresourceAllocator::EvictToHost(FVulkanDevice& Device, const FVulkanContextArray& Contexts)
 	{
 		FScopeLock ScopeLock(&SubresourceAllocatorCS);
 		bIsEvicting = true;
@@ -4233,7 +4234,7 @@ namespace VulkanRHI
 					FVulkanEvictable* Texture = Alloc.AllocationOwner;
 					if (Texture->CanEvict())
 					{
-						Texture->Evict(Device, Context);
+						Texture->Evict(Device, Contexts);
 					}
 				}
 				break;
@@ -4295,9 +4296,13 @@ namespace VulkanRHI
 	void FStagingBuffer::Destroy()
 	{
 		//// Does not need to go in the deferred deletion queue
-		VulkanRHI::vkDestroyBuffer(Device->GetInstanceHandle(), Buffer, VULKAN_CPU_ALLOCATOR);
+		VulkanRHI::vkDestroyBuffer(Device->GetHandle(), Buffer, VULKAN_CPU_ALLOCATOR);
 		Buffer = VK_NULL_HANDLE;
 		Device->GetMemoryManager().FreeVulkanAllocation(Allocation);
+	}
+
+	FStagingManager::FStagingManager()
+	{
 	}
 
 	FStagingManager::~FStagingManager()
@@ -4519,204 +4524,8 @@ namespace VulkanRHI
 		ProcessPendingFreeNoLock(bImmediately, bFreeToOS);
 	}
 
-	FFence::FFence(FVulkanDevice* InDevice, FFenceManager* InOwner, bool bCreateSignaled)
-		: State(bCreateSignaled ? FFence::EState::Signaled : FFence::EState::NotReady)
-		, Owner(InOwner)
-	{
-		VkFenceCreateInfo Info;
-		ZeroVulkanStruct(Info, VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
-		Info.flags = bCreateSignaled ? VK_FENCE_CREATE_SIGNALED_BIT : 0;
-		VERIFYVULKANRESULT(VulkanRHI::vkCreateFence(InDevice->GetInstanceHandle(), &Info, VULKAN_CPU_ALLOCATOR, &Handle));
-	}
-
-	FFence::~FFence()
-	{
-		checkf(Handle == VK_NULL_HANDLE, TEXT("Didn't get properly destroyed by FFenceManager!"));
-	}
-
-	FFenceManager::~FFenceManager()
-	{
-		ensure(UsedFences.Num() == 0);
-	}
-
-	inline void FFenceManager::DestroyFence(FFence* Fence)
-	{
-		// Does not need to go in the deferred deletion queue
-		VulkanRHI::vkDestroyFence(Device->GetInstanceHandle(), Fence->GetHandle(), VULKAN_CPU_ALLOCATOR);
-		Fence->Handle = VK_NULL_HANDLE;
-		delete Fence;
-	}
-
-	void FFenceManager::Init(FVulkanDevice* InDevice)
-	{
-		Device = InDevice;
-	}
-
-	void FFenceManager::Deinit()
-	{
-		FScopeLock Lock(&FenceLock);
-		ensureMsgf(UsedFences.Num() == 0, TEXT("No all fences are done!"));
-		VkDevice DeviceHandle = Device->GetInstanceHandle();
-		for (FFence* Fence : FreeFences)
-		{
-			DestroyFence(Fence);
-		}
-	}
-
-	FFence* FFenceManager::AllocateFence(bool bCreateSignaled)
-	{
-		FScopeLock Lock(&FenceLock);
-		if (FreeFences.Num() != 0)
-		{
-			FFence* Fence = FreeFences[0];
-			FreeFences.RemoveAtSwap(0, EAllowShrinking::No);
-			UsedFences.Add(Fence);
-
-			if (bCreateSignaled)
-			{
-				Fence->State = FFence::EState::Signaled;
-			}
-			return Fence;
-		}
-
-		FFence* NewFence = new FFence(Device, this, bCreateSignaled);
-		UsedFences.Add(NewFence);
-		return NewFence;
-	}
-
-	// Sets it to nullptr
-	void FFenceManager::ReleaseFence(FFence*& Fence)
-	{
-		FScopeLock Lock(&FenceLock);
-		ResetFence(Fence);
-		UsedFences.RemoveSingleSwap(Fence, EAllowShrinking::No);
-#if VULKAN_REUSE_FENCES
-		FreeFences.Add(Fence);
-#else
-		DestroyFence(Fence);
-#endif
-		Fence = nullptr;
-	}
-
-	void FFenceManager::WaitAndReleaseFence(FFence*& Fence, uint64 TimeInNanoseconds)
-	{
-		FScopeLock Lock(&FenceLock);
-		if (!Fence->IsSignaled())
-		{
-			WaitForFence(Fence, TimeInNanoseconds);
-		}
-
-		ResetFence(Fence);
-		UsedFences.RemoveSingleSwap(Fence, EAllowShrinking::No);
-		FreeFences.Add(Fence);
-		Fence = nullptr;
-	}
-
-	bool FFenceManager::CheckFenceState(FFence* Fence)
-	{
-		check(UsedFences.Contains(Fence));
-		check(Fence->State == FFence::EState::NotReady);
-		VkResult Result = VulkanRHI::vkGetFenceStatus(Device->GetInstanceHandle(), Fence->Handle);
-		switch (Result)
-		{
-		case VK_SUCCESS:
-			Fence->State = FFence::EState::Signaled;
-			return true;
-
-		case VK_NOT_READY:
-			break;
-
-		default:
-			VERIFYVULKANRESULT(Result);
-			break;
-		}
-
-		return false;
-	}
-
-	bool FFenceManager::WaitForFence(FFence* Fence, uint64 TimeInNanoseconds)
-	{
-#if VULKAN_ENABLE_AGGRESSIVE_STATS
-		SCOPE_CYCLE_COUNTER(STAT_VulkanWaitFence);
-#endif
-
-		check(UsedFences.Contains(Fence));
-		check(Fence->State == FFence::EState::NotReady);
-		VkResult Result = VulkanRHI::vkWaitForFences(Device->GetInstanceHandle(), 1, &Fence->Handle, true, TimeInNanoseconds);
-		switch (Result)
-		{
-		case VK_SUCCESS:
-			Fence->State = FFence::EState::Signaled;
-			return true;
-		case VK_TIMEOUT:
-			break;
-		default:
-			VERIFYVULKANRESULT(Result);
-			break;
-		}
-
-		return false;
-	}
-
-	bool FFenceManager::WaitForAnyFence(TArrayView<FFence*> Fences, uint64 TimeInNanoseconds)
-	{
-		// Mostly used for waits on queues, inlinealloc to that size
-		TArray<VkFence, TInlineAllocator<(int32)EVulkanQueueType::Count>> FenceHandles;
-		for (FFence* Fence : Fences)
-		{
-			if (Fence && !Fence->IsSignaled())
-			{
-				check(UsedFences.Contains(Fence));
-				FenceHandles.Add(Fence->GetHandle());
-			}
-		}
-
-		const VkResult Result = VulkanRHI::vkWaitForFences(Device->GetInstanceHandle(), FenceHandles.Num(), FenceHandles.GetData(), false, TimeInNanoseconds);
-		switch (Result)
-		{
-		case VK_SUCCESS:
-			if (Fences.Num() == 1)
-			{
-				Fences[0]->State = FFence::EState::Signaled;
-			}
-			return true;
-		case VK_TIMEOUT:
-			break;
-		default:
-			VERIFYVULKANRESULT(Result);
-			break;
-		}
-
-		return false;
-	}
-
-	void FFenceManager::ResetFence(FFence* Fence)
-	{
-		if (Fence->State != FFence::EState::NotReady)
-		{
-			VERIFYVULKANRESULT(VulkanRHI::vkResetFences(Device->GetInstanceHandle(), 1, &Fence->Handle));
-			Fence->State = FFence::EState::NotReady;
-		}
-	}
-
-
-	FGPUEvent::FGPUEvent(FVulkanDevice* InDevice)
-		: FDeviceChild(InDevice)
-	{
-		VkEventCreateInfo Info;
-		ZeroVulkanStruct(Info, VK_STRUCTURE_TYPE_EVENT_CREATE_INFO);
-		VERIFYVULKANRESULT(VulkanRHI::vkCreateEvent(InDevice->GetInstanceHandle(), &Info, VULKAN_CPU_ALLOCATOR, &Handle));
-	}
-
-	FGPUEvent::~FGPUEvent()
-	{
-		Device->GetDeferredDeletionQueue().EnqueueResource(VulkanRHI::FDeferredDeletionQueue2::EType::Event, Handle);
-	}
-
-
-
-	FDeferredDeletionQueue2::FDeferredDeletionQueue2(FVulkanDevice* InDevice)
-		: FDeviceChild(InDevice)
+	FDeferredDeletionQueue2::FDeferredDeletionQueue2(FVulkanDevice& InDevice)
+		: Device(InDevice)
 	{
 	}
 
@@ -4727,8 +4536,6 @@ namespace VulkanRHI
 
 	void FDeferredDeletionQueue2::EnqueueGenericResource(EType Type, uint64 Handle)
 	{
-		FVulkanQueue* Queue = Device->GetGraphicsQueue();
-
 		FEntry Entry;
 		Entry.StructureType = Type;
 		Entry.FrameNumber = GVulkanRHIDeletionFrameNumber;
@@ -4752,7 +4559,6 @@ namespace VulkanRHI
 	void FDeferredDeletionQueue2::EnqueueDeviceAllocation(FDeviceMemoryAllocation* DeviceMemoryAllocation)
 	{
 		check(DeviceMemoryAllocation);
-		FVulkanQueue* Queue = Device->GetGraphicsQueue();
 
 		FEntry Entry;
 		Entry.StructureType = EType::DeviceMemoryAllocation;
@@ -4773,7 +4579,6 @@ namespace VulkanRHI
 			return;
 		}
 		Allocation.Disown();
-		FVulkanQueue* Queue = Device->GetGraphicsQueue();
 
 		FEntry Entry;
 		Entry.StructureType = EType::ResourceAllocation;
@@ -4830,9 +4635,9 @@ namespace VulkanRHI
 
 			if (TempEntries.Num())
 			{
-				FVulkanDynamicRHI::Get().EnqueueEndOfPipeTask([Device = Device, Array = MoveTemp(TempEntries)]()
+				FVulkanDynamicRHI::Get().EnqueueEndOfPipeTask([&Device = Device, Array = MoveTemp(TempEntries)]()
 				{
-					Device->GetDeferredDeletionQueue().ReleaseResourcesImmediately(Array);
+					Device.GetDeferredDeletionQueue().ReleaseResourcesImmediately(Array);
 				});
 			}
 		}
@@ -4840,7 +4645,7 @@ namespace VulkanRHI
 
 	void FDeferredDeletionQueue2::ReleaseResourcesImmediately(const TArray<FEntry>& InEntries)
 	{
-		VkDevice DeviceHandle = Device->GetInstanceHandle();
+		VkDevice DeviceHandle = Device.GetHandle();
 
 		// Traverse list backwards so the swap switches to elements already tested
 		for (const FEntry& Entry : InEntries)
@@ -4866,14 +4671,14 @@ namespace VulkanRHI
 			{
 				FVulkanAllocation Allocation = Entry.Allocation;
 				Allocation.Own();
-				Device->GetMemoryManager().FreeVulkanAllocation(Allocation, EVulkanFreeFlag_DontDefer);
+				Device.GetMemoryManager().FreeVulkanAllocation(Allocation, EVulkanFreeFlag_DontDefer);
 				break;
 			}
 			case EType::DeviceMemoryAllocation:
 			{
 				check(Entry.DeviceMemoryAllocation);
 				FDeviceMemoryAllocation* DeviceMemoryAllocation = Entry.DeviceMemoryAllocation;
-				Device->GetDeviceMemoryManager().Free(DeviceMemoryAllocation);
+				Device.GetDeviceMemoryManager().Free(DeviceMemoryAllocation);
 				break;
 			}
 			case EType::AccelerationStructure:
@@ -4883,12 +4688,9 @@ namespace VulkanRHI
 			}
 			case EType::BindlessHandle:
 			{
-				check(Device->SupportsBindless());
-				uint32 BindlessType = (uint32)(Entry.Handle >> 32);
-				check(BindlessType < MAX_uint8);
-				uint32 BindlessIndex = (uint32)(Entry.Handle & 0xFFFFFFFF);
-				FRHIDescriptorHandle DescriptorHandle((uint8)BindlessType, BindlessIndex);
-				Device->GetBindlessDescriptorManager()->Unregister(DescriptorHandle);
+				check(Device.SupportsBindless());
+				const FRHIDescriptorHandle& DescriptorHandle = reinterpret_cast<const FRHIDescriptorHandle&>(Entry.Handle);
+				Device.GetBindlessDescriptorManager()->FreeDescriptor(DescriptorHandle);
 				break;
 			}
 
@@ -4901,8 +4703,8 @@ namespace VulkanRHI
 
 
 
-	FTempBlockAllocator::FTempBlockAllocator(FVulkanDevice* InDevice, uint32 InBlockSize, uint32 InBlockAlignment, VkBufferUsageFlags InBufferUsage)
-		: FDeviceChild(InDevice)
+	FTempBlockAllocator::FTempBlockAllocator(FVulkanDevice& InDevice, uint32 InBlockSize, uint32 InBlockAlignment, VkBufferUsageFlags InBufferUsage)
+		: Device(InDevice)
 		, BlockSize(InBlockSize)
 		, BlockAlignment(InBlockAlignment)
 		, BufferUsage(InBufferUsage)
@@ -4912,10 +4714,10 @@ namespace VulkanRHI
 
 	FTempBlockAllocator::~FTempBlockAllocator()
 	{
-		auto FreeBlock = [](FVulkanDevice* InDevice, FTempMemoryBlock* Block)
+		auto FreeBlock = [](FVulkanDevice& InDevice, FTempMemoryBlock* Block)
 		{
-			VulkanRHI::vkDestroyBuffer(InDevice->GetInstanceHandle(), Block->Buffer, VULKAN_CPU_ALLOCATOR);
-			InDevice->GetMemoryManager().FreeVulkanAllocation(Block->Allocation, VulkanRHI::EVulkanFreeFlag_DontDefer);
+			VulkanRHI::vkDestroyBuffer(InDevice.GetHandle(), Block->Buffer, VULKAN_CPU_ALLOCATOR);
+			InDevice.GetMemoryManager().FreeVulkanAllocation(Block->Allocation, VulkanRHI::EVulkanFreeFlag_DontDefer);
 			delete Block;
 		};
 
@@ -4941,7 +4743,7 @@ namespace VulkanRHI
 
 		// Create buffer
 		{
-			NewBlock->Buffer = Device->CreateBuffer(BlockSize, BufferUsage);
+			NewBlock->Buffer = Device.CreateBuffer(BlockSize, BufferUsage);
 		}
 
 		// Allocate memory
@@ -4951,22 +4753,22 @@ namespace VulkanRHI
 				VulkanRHI::EVulkanAllocationFlags::PreferBAR |
 				VulkanRHI::EVulkanAllocationFlags::AutoBind |
 				VulkanRHI::EVulkanAllocationFlags::Dedicated;
-			Device->GetMemoryManager().AllocateBufferMemory(NewBlock->Allocation, NewBlock->Buffer, AllocFlags, TEXT("FTempBlockAllocator"), BlockAlignment);
+			Device.GetMemoryManager().AllocateBufferMemory(NewBlock->Allocation, NewBlock->Buffer, AllocFlags, TEXT("FTempBlockAllocator"), BlockAlignment);
 
 			// Pull the stat of the generic "buffer other" to put it in the temp block bucket (will get cleaned up soon)
 			DEC_DWORD_STAT_BY(STAT_VulkanAllocation_BufferOther, NewBlock->Allocation.Size);
 			INC_DWORD_STAT_BY(STAT_VulkanAllocation_TempBlocks, NewBlock->Allocation.Size);
 
-			NewBlock->MappedPointer = (uint8*)NewBlock->Allocation.GetMappedPointer(Device);
+			NewBlock->MappedPointer = (uint8*)NewBlock->Allocation.GetMappedPointer(&Device);
 		}
 
 		// Get the device addr if needed
-		if (VKHasAllFlags(BufferUsage, VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) && Device->GetOptionalExtensions().HasBufferDeviceAddress)
+		if (VKHasAllFlags(BufferUsage, VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) && Device.GetOptionalExtensions().HasBufferDeviceAddress)
 		{
 			VkBufferDeviceAddressInfo BufferInfo;
 			ZeroVulkanStruct(BufferInfo, VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO);
 			BufferInfo.buffer = NewBlock->Buffer;
-			NewBlock->BufferAddress = VulkanRHI::vkGetBufferDeviceAddressKHR(Device->GetInstanceHandle(), &BufferInfo);
+			NewBlock->BufferAddress = VulkanRHI::vkGetBufferDeviceAddressKHR(Device.GetHandle(), &BufferInfo);
 		}
 
 		return NewBlock;
@@ -5096,83 +4898,8 @@ namespace VulkanRHI
 			}
 		}
 	}
-
-
-
-
-	FSemaphore::FSemaphore(FVulkanDevice& InDevice, EVulkanSemaphoreFlags InFlags, uint64 InInitialTimelineValue)
-		: Device(InDevice)
-		, SemaphoreHandle(VK_NULL_HANDLE)
-		, Flags(InFlags)
-	{
-		// Create semaphore
-		VkSemaphoreCreateInfo CreateInfo;
-		ZeroVulkanStruct(CreateInfo, VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
-
-		VkSemaphoreTypeCreateInfo TypeCreateInfo;
-		if (IsTimeline())
-		{
-			checkf(InDevice.GetOptionalExtensions().HasKHRTimelineSemaphore, TEXT("Trying to create timeline semaphore without device support!"));
-			ZeroVulkanStruct(TypeCreateInfo, VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO);
-			TypeCreateInfo.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
-			TypeCreateInfo.initialValue = (uint64_t)InInitialTimelineValue;
-			CreateInfo.pNext = &TypeCreateInfo;
-		}
-
-		VERIFYVULKANRESULT(VulkanRHI::vkCreateSemaphore(Device.GetInstanceHandle(), &CreateInfo, VULKAN_CPU_ALLOCATOR, &SemaphoreHandle));
-	}
-
-	FSemaphore::FSemaphore(FVulkanDevice& InDevice, const VkSemaphore& InExternalSemaphore)
-		: Device(InDevice)
-		, SemaphoreHandle(InExternalSemaphore)
-		, Flags(EVulkanSemaphoreFlags::ExternallySignaled)
-	{}
-
-	FSemaphore::~FSemaphore()
-	{
-		check(SemaphoreHandle != VK_NULL_HANDLE);
-		if (EnumHasAnyFlags(Flags, EVulkanSemaphoreFlags::ImmediateDeletion))
-		{
-			VulkanRHI::vkDestroySemaphore(Device.GetInstanceHandle(), SemaphoreHandle, VULKAN_CPU_ALLOCATOR);
-		}
-		else if (!IsExternallyOwned())
-		{
-			Device.GetDeferredDeletionQueue().EnqueueResource(VulkanRHI::FDeferredDeletionQueue2::EType::Semaphore, SemaphoreHandle);
-		}
-		SemaphoreHandle = VK_NULL_HANDLE;
-	}
-
-	bool FSemaphore::WaitForTimelineSemaphoreValue(uint64 Value, uint64 Timeout)
-	{
-		checkf(IsTimeline(), TEXT("WaitForTimelineSemaphoreValue not available!  Semaphore was not created with EVulkanSemaphoreFlags::Timeline."));
-		checkSlow(SemaphoreHandle != VK_NULL_HANDLE);
-		VkSemaphoreWaitInfo WaitInfo;
-		ZeroVulkanStruct(WaitInfo, VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO);
-		WaitInfo.semaphoreCount = 1;
-		WaitInfo.pSemaphores = &SemaphoreHandle;
-		WaitInfo.pValues = (uint64_t*)&Value;
-		const VkResult Result = VulkanRHI::vkWaitSemaphoresKHR(Device.GetInstanceHandle(), &WaitInfo, Timeout);
-		switch (Result)
-		{
-		case VK_SUCCESS:
-			return true;
-		case VK_TIMEOUT:
-			break;
-		default:
-			VERIFYVULKANRESULT(Result);
-			break;
-		}
-		return false;
-	}
-
-	uint64 FSemaphore::GetTimelineSemaphoreValue()
-	{
-		checkf(IsTimeline(), TEXT("GetTimelineSemaphoreValue not available!  Semaphore was not created with EVulkanSemaphoreFlags::Timeline."));
-		uint64 Value = 0;
-		VERIFYVULKANRESULT(VulkanRHI::vkGetSemaphoreCounterValueKHR(Device.GetInstanceHandle(), SemaphoreHandle, (uint64_t*)&Value));
-		return Value;
-	}
 }
+
 
 
 #if VULKAN_CUSTOM_MEMORY_MANAGER_ENABLED

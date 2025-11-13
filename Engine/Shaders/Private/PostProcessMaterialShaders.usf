@@ -25,6 +25,8 @@ uint YCbCrSrgbToLinear;
 #define POST_PROCESS_MATERIAL 0
 #endif
 
+#define ALLOW_SUBSTRATE_PUBLIC_ACCESS (SUBSTRATE_ENABLED)
+
 #if (POST_PROCESS_MATERIAL == 0)
 #error POST_PROCESS_MATERIAL must be defined to non-zero in the shader compilation environment.
 #endif
@@ -89,6 +91,16 @@ SamplerState PathTracingPostProcessInput_2_Sampler;
 SamplerState PathTracingPostProcessInput_3_Sampler;
 SamplerState PathTracingPostProcessInput_4_Sampler;
 #endif
+
+#if PATH_TRACING_POST_PROCESS_MATERIAL
+// Allow users to customize the behavior of the material for the path tracing with PathTraicngQualitySwitch node
+bool GetPathTracingQualitySwitch() { return true;  }
+bool GetPathTracingIsShadow() { return false; }
+bool GetPathTracingIsIndirectDiffuse() { return false; }
+bool GetPathTracingIsIndirectSpecular() { return false; }
+bool GetPathTracingIsIndirectVolume() { return false; }
+#endif
+
 
 #include "NeuralPostProcessCommon.usf"
 
@@ -318,7 +330,7 @@ void MainPS(
 	// we need to stick to 0.0f as the default value.
 	float Alpha = 0.0f;
 	float3 EmissiveColor = 0.0f;
-#if SUBSTRATE_ENABLED
+#if SUBSTRATE_ENABLED && TEMPLATE_USES_SUBSTRATE
 
 	// Post process node forces a single unlit BSDF. We get the raw data from the Substrate post process node from the raw BSDF on the tree.
 	FSubstratePixelHeader SubstratePixelHeader = Parameters.GetFrontSubstrateHeader();
@@ -444,19 +456,23 @@ void MainVS(
 	GetMaterialCustomizedUVs(VertexParameters, CustomizedUVs);
 	GetCustomInterpolators(VertexParameters, CustomizedUVs);
 
-	UNROLL
-	for (int CoordinateIndex = 0; CoordinateIndex < NUM_MATERIAL_TEXCOORDS; CoordinateIndex++)
 	{
-	#if POST_PROCESS_AR_PASSTHROUGH
-		SetUV(Output, CoordinateIndex, OutUV);
-	#else
-		SetUV(Output, CoordinateIndex, InPosition.xy);
-	#endif
+		UNROLL
+		for (int CoordinateIndex = 0; CoordinateIndex < NUM_MATERIAL_TEXCOORDS; CoordinateIndex++)
+		{
+		#if POST_PROCESS_AR_PASSTHROUGH
+			SetUV(Output, CoordinateIndex, OutUV);
+		#else
+			SetUV(Output, CoordinateIndex, InPosition.xy);
+		#endif
+		}
 	}
-	UNROLL
-	for (int CoordinateIndex = NUM_MATERIAL_TEXCOORDS; CoordinateIndex < NUM_TEX_COORD_INTERPOLATORS; CoordinateIndex++)
 	{
-		SetUV(Output, CoordinateIndex, CustomizedUVs[CoordinateIndex]);
+		UNROLL
+		for (int CoordinateIndex = NUM_MATERIAL_TEXCOORDS; CoordinateIndex < NUM_TEX_COORD_INTERPOLATORS; CoordinateIndex++)
+		{
+			SetUV(Output, CoordinateIndex, CustomizedUVs[CoordinateIndex]);
+		}
 	}
 #endif
 }
@@ -476,19 +492,23 @@ void MainPS(
 	float2 BufferUV = ViewportUVToBufferUV(ViewportUV);
 	
 #if NUM_TEX_COORD_INTERPOLATORS
-	UNROLL
-	for (int CoordinateIndex = 0; CoordinateIndex < NUM_MATERIAL_TEXCOORDS; CoordinateIndex++)
 	{
-	#if POST_PROCESS_AR_PASSTHROUGH
-		Parameters.TexCoords[CoordinateIndex] = GetUV(Input, CoordinateIndex);
-	#else
-		Parameters.TexCoords[CoordinateIndex] = ViewportUV;
-	#endif
+		UNROLL
+		for (int CoordinateIndex = 0; CoordinateIndex < NUM_MATERIAL_TEXCOORDS; CoordinateIndex++)
+		{
+		#if POST_PROCESS_AR_PASSTHROUGH
+			Parameters.TexCoords[CoordinateIndex] = GetUV(Input, CoordinateIndex);
+		#else
+			Parameters.TexCoords[CoordinateIndex] = ViewportUV;
+		#endif
+		}
 	}
-	UNROLL
-	for (int CoordinateIndex = NUM_MATERIAL_TEXCOORDS; CoordinateIndex < NUM_TEX_COORD_INTERPOLATORS; CoordinateIndex++)
 	{
-		Parameters.TexCoords[CoordinateIndex] = GetUV(Input, CoordinateIndex);
+		UNROLL
+		for (int CoordinateIndex = NUM_MATERIAL_TEXCOORDS; CoordinateIndex < NUM_TEX_COORD_INTERPOLATORS; CoordinateIndex++)
+		{
+			Parameters.TexCoords[CoordinateIndex] = GetUV(Input, CoordinateIndex);
+		}
 	}
 #endif
 	Parameters.VertexColor = 1;
@@ -503,7 +523,7 @@ void MainPS(
 
 	float Alpha = 0.0f;
 	float3 EmissiveColor = 0.0f;
-#if SUBSTRATE_ENABLED
+#if SUBSTRATE_ENABLED && TEMPLATE_USES_SUBSTRATE
 
 	// Unlit forces a single BSDF
 	FSubstrateBSDF UnlitBSDF = PixelMaterialInputs.FrontMaterial.InlinedBSDF;

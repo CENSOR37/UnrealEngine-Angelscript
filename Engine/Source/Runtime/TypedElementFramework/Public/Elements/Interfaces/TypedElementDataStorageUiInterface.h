@@ -2,9 +2,11 @@
 
 #pragma once
 
+#include "Containers/Array.h"
+#include "Containers/ArrayView.h"
 #include "Containers/ContainersFwd.h"
 #include "Containers/StringFwd.h"
-#include "Elements/Common/TypedElementQueryConditions.h"
+#include "DataStorage/Queries/Conditions.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Elements/Framework/TypedElementMetaData.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
@@ -13,6 +15,7 @@
 #include "Templates/UnrealTypeTraits.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/Interface.h"
+#include "UObject/WeakObjectPtrTemplates.h"
 
 #include "TypedElementDataStorageUiInterface.generated.h"
 
@@ -23,22 +26,22 @@ namespace UE::Editor::DataStorage
 }
 
 class SWidget;
+struct FWidgetPurposeNameColumn;
 
 /**
- * Base class used to construct Typed Element widgets with.
- * See below for the options to register a constructor with the Data Storage.
- * In most cases you want to inherit from FSimpleWidgetConstructor instead which has a simpler pipeline to create widgets
+ * Base class for Widget Constructors in TEDS.
+ * Contains common functionality needed by the different types of widget constructors that TEDS UI supports.
  */
 USTRUCT()
-struct FTypedElementWidgetConstructor
+struct FTedsWidgetConstructorBase
 {
+public:
+
 	GENERATED_BODY()
 
-public:
-	TYPEDELEMENTFRAMEWORK_API explicit FTypedElementWidgetConstructor(const UScriptStruct* InTypeInfo);
-	explicit FTypedElementWidgetConstructor(EForceInit) {} //< For compatibility and shouldn't be directly used.
-
-	virtual ~FTypedElementWidgetConstructor() = default;
+	TYPEDELEMENTFRAMEWORK_API explicit FTedsWidgetConstructorBase(const UScriptStruct* InTypeInfo);
+	explicit FTedsWidgetConstructorBase(EForceInit) {} //< For compatibility and shouldn't be directly used.
+	virtual ~FTedsWidgetConstructorBase() = default;
 	
 	/** Initializes a new constructor based on the provided arguments. */
 	TYPEDELEMENTFRAMEWORK_API virtual bool Initialize(const UE::Editor::DataStorage::FMetaDataView& InArguments,
@@ -51,7 +54,54 @@ public:
 	
 	/** Retrieves the query conditions that need to match for this widget constructor to produce a widget. */
 	TYPEDELEMENTFRAMEWORK_API virtual const UE::Editor::DataStorage::Queries::FConditions* GetQueryConditions(const UE::Editor::DataStorage::ICoreProvider* Storage) const;
+protected:
+	
+	bool Initialize_Internal(const UE::Editor::DataStorage::FMetaDataView& InArguments,
+		TArray<TWeakObjectPtr<const UScriptStruct>> InMatchedColumnTypes);
 
+protected:
+	// The columns this widget constructor matched against
+	TArray<TWeakObjectPtr<const UScriptStruct>> MatchedColumnTypes;
+
+	// If the constructor matched against any dynamic columns, map from the base template for the column -> FName identifier
+	TMap<TWeakObjectPtr<const UScriptStruct>, FName> MatchedDynamicTemplates;
+
+	// The row containing the widget factory this constructor was factories from
+	UE::Editor::DataStorage::RowHandle WidgetFactoryRow = UE::Editor::DataStorage::InvalidRowHandle;
+
+	// The query conditions required by this constructor
+	const UE::Editor::DataStorage::Queries::FConditions* QueryConditions = nullptr;
+
+	// The constructor's typeinfo
+	const UScriptStruct* TypeInfo = nullptr;
+};
+
+template<>
+struct TStructOpsTypeTraits<FTedsWidgetConstructorBase> : public TStructOpsTypeTraitsBase2<FTedsWidgetConstructorBase>
+{
+	enum
+	{
+		WithNoInitConstructor = true,
+		WithPureVirtual = true,
+	};
+};
+
+/**
+ * Base class used to construct TEDS UI widgets with.
+ * See below for the options to register a constructor with the Data Storage.
+ * In most cases you want to inherit from FSimpleWidgetConstructor instead which has a simpler pipeline to create widgets
+ */
+USTRUCT()
+struct FTypedElementWidgetConstructor : public FTedsWidgetConstructorBase
+{
+	GENERATED_BODY()
+
+public:
+	TYPEDELEMENTFRAMEWORK_API explicit FTypedElementWidgetConstructor(const UScriptStruct* InTypeInfo);
+	explicit FTypedElementWidgetConstructor(EForceInit) : FTedsWidgetConstructorBase(ForceInit) {} //< For compatibility and shouldn't be directly used.
+
+	virtual ~FTypedElementWidgetConstructor() override = default;
+	
 	/** Returns a list of additional columns the widget requires to be added to its rows. */
 	TYPEDELEMENTFRAMEWORK_API virtual TConstArrayView<const UScriptStruct*> GetAdditionalColumnsList() const;
 	
@@ -102,17 +152,18 @@ public:
 	 */
 	TYPEDELEMENTFRAMEWORK_API virtual TArray<TSharedPtr<const UE::Editor::DataStorage::FColumnSorterInterface>> ConstructColumnSorters(
 		UE::Editor::DataStorage::ICoreProvider* DataStorage,
+		UE::Editor::DataStorage::IUiProvider* DataStorageUi,
 		const UE::Editor::DataStorage::FMetaDataView& Arguments);
 
-	/** Initializes a new constructor based on the provided arguments.. */
-	UE_DEPRECATED(5.6, "Use Initialize that takes in the factory row handle instead")
-	TYPEDELEMENTFRAMEWORK_API virtual bool Initialize(const UE::Editor::DataStorage::FMetaDataView& InArguments,
-		TArray<TWeakObjectPtr<const UScriptStruct>> InMatchedColumnTypes, const UE::Editor::DataStorage::Queries::FConditions& InQueryConditions);
+	/**
+	 * Helper function to get the row containing the widget factory this constructor was factoried from
+	 */
+	TYPEDELEMENTFRAMEWORK_API UE::Editor::DataStorage::RowHandle GetWidgetFactoryRow() const;
 
-	/** Retrieves the query conditions that need to match for this widget constructor to produce a widget. */
-	UE_DEPRECATED(5.6, "Use GetQueryConditions that takes in ICoreProvider* instead")
-	TYPEDELEMENTFRAMEWORK_API virtual const UE::Editor::DataStorage::Queries::FConditions* GetQueryConditions() const final;
-	
+	/*
+	 * Deprecated public functions
+	 */
+
 	/**
 	 * Returns a friendly name for the data the created widget represents.
 	 * By default the associated column is used. If there are multiple columns associated with the constructor
@@ -122,6 +173,19 @@ public:
 	UE_DEPRECATED(5.6, "CreateWidgetDisplayName is deprecated, please use CreateWidgetDisplayNameText instead, which will return FText rather than an FString.")
 	TYPEDELEMENTFRAMEWORK_API virtual FString CreateWidgetDisplayName(
 		UE::Editor::DataStorage::ICoreProvider* DataStorage, UE::Editor::DataStorage::RowHandle Row) const final;
+
+	// To get around name hiding since the deprecated functions overload methods from the base class
+	using FTedsWidgetConstructorBase::Initialize;
+	using FTedsWidgetConstructorBase::GetQueryConditions;
+
+	/** Initializes a new constructor based on the provided arguments.. */
+	UE_DEPRECATED(5.6, "Use Initialize that takes in the factory row handle instead")
+	TYPEDELEMENTFRAMEWORK_API virtual bool Initialize(const UE::Editor::DataStorage::FMetaDataView& InArguments,
+		TArray<TWeakObjectPtr<const UScriptStruct>> InMatchedColumnTypes, const UE::Editor::DataStorage::Queries::FConditions& InQueryConditions);
+
+	/** Retrieves the query conditions that need to match for this widget constructor to produce a widget. */
+	UE_DEPRECATED(5.6, "Use GetQueryConditions that takes in ICoreProvider* instead")
+	TYPEDELEMENTFRAMEWORK_API virtual const UE::Editor::DataStorage::Queries::FConditions* GetQueryConditions() const final;
 
 protected:
 	/** Create a new instance of the target widget. This is a required function. */
@@ -158,27 +222,6 @@ protected:
 	 */
 	TYPEDELEMENTFRAMEWORK_API UE::Editor::DataStorage::RowHandle GetTargetRow(
 		UE::Editor::DataStorage::ICoreProvider* DataStorage, UE::Editor::DataStorage::RowHandle WidgetRow) const;
-	
-protected:
-
-	// The columns this widget constructor matched against
-	TArray<TWeakObjectPtr<const UScriptStruct>> MatchedColumnTypes;
-
-	// If the constructor matched against any dynamic columns, map from the base template for the column -> FName identifier
-	TMap<TWeakObjectPtr<const UScriptStruct>, FName> MatchedDynamicTemplates;
-
-	// The row containing the widget factory this constructor was factories from
-	UE::Editor::DataStorage::RowHandle WidgetFactoryRow = UE::Editor::DataStorage::InvalidRowHandle;
-
-	// The query conditions required by this constructor
-	const UE::Editor::DataStorage::Queries::FConditions* QueryConditions = nullptr;
-
-	// The constructor's typeinfo
-	const UScriptStruct* TypeInfo = nullptr;
-
-private:
-	bool Initialize_Internal(const UE::Editor::DataStorage::FMetaDataView& InArguments,
-	TArray<TWeakObjectPtr<const UScriptStruct>> InMatchedColumnTypes);
 };
 
 /**
@@ -262,6 +305,8 @@ namespace UE::Editor::DataStorage
 	class IUiProvider : public IModularFeature
 	{
 	public:
+		inline static const FName PurposeMappingDomain = "WidgetPurpose";
+
 		enum class EPurposeType : uint8
 		{
 			/** General purpose name which allows multiple factory registrations. */
@@ -326,13 +371,29 @@ namespace UE::Editor::DataStorage
 			TYPEDELEMENTFRAMEWORK_API FPurposeInfo(const FName& InLegacyPurposeName, EPurposeType InPurposeType, const FText& InDescription,
 				const FPurposeID& InParent = FPurposeID());
 
+			/** Create an FPurposeInfo struct using FWidgetPurposeNameColumn */
+			TYPEDELEMENTFRAMEWORK_API explicit FPurposeInfo(const FWidgetPurposeNameColumn& WidgetPurposeNameColumn);
+
 			/** Convert this PurposeInfo to a PurposeID that can be used to look up the purpose row */
 			TYPEDELEMENTFRAMEWORK_API FPurposeID GeneratePurposeID() const;
+
+			/** Convert this PurposeInfo to a human-readable name in the legacy format ("Namespace.Name.Frame") */
+			TYPEDELEMENTFRAMEWORK_API FName ToString() const;
 		};
 
 		using WidgetCreatedCallback = TFunctionRef<void(const TSharedRef<SWidget>& NewWidget, UE::Editor::DataStorage::RowHandle Row)>;
 		using WidgetConstructorCallback = TFunctionRef<bool(TUniquePtr<FTypedElementWidgetConstructor>, TConstArrayView<TWeakObjectPtr<const UScriptStruct>>)>;
 		using WidgetPurposeCallback = TFunctionRef<void(FName, EPurposeType, const FText&)>;
+		using PropertySorterConstructorCallback = 
+			TFunction<TSharedPtr<const FColumnSorterInterface>(TWeakObjectPtr<const UScriptStruct> ColumnType, const FProperty& Property)>;
+
+		/**
+		 * @section Widget purposes
+		 * Widget purposes indicates how widgets can be used and categorizes/organizes the available widget factories. Purposes as used to 
+		 * match columns to widget constructors and provide contextual information on how the widgets get setup. In practice this allows 
+		 * tools to provide what purposes they support and TEDS UI will find the closest matching widget constructors that are compatible
+		 * with the purpose.
+		 */
 
 		/**
 		 * Register a widget purpose. Widget purposes indicates how widgets can be used and categorizes/organizes the available 
@@ -351,7 +412,27 @@ namespace UE::Editor::DataStorage
 		 * @param InPurposeInfo Struct with init params for the purpose
 		 */
 		virtual RowHandle RegisterWidgetPurpose(const FPurposeID& PurposeID, const FPurposeInfo& InPurposeInfo) = 0;
+
+		/** Find the row handle for a purpose by looking it up using the purpose ID */
+		virtual RowHandle FindPurpose(const FPurposeID& PurposeID) const = 0;
+
+		/** Calls the provided callback for all known registered widget purposes. */
+		virtual void ListWidgetPurposes(const WidgetPurposeCallback& Callback) const = 0;
+
+
+		/** Get the name of the default TEDS UI widget purpose used to register default widgets for different types of data (e.g FText -> STextBlock) */
+		virtual FPurposeID GetDefaultWidgetPurposeID() const = 0;
+
+		/** Get the name of the general TEDS UI purpose used to register general purpose widgets for columns */
+		virtual FPurposeID GetGeneralWidgetPurposeID() const = 0;
 	
+		/**
+		 * @section Widget constructors.
+		 * Widget constructors are the glue between TEDS data and Slate. They are associated with specific columns and provide ways
+		 * to generate Slate widgets for those columns. They also facilitate communication back-and-forth between TEDS and Slate.
+		 * Widget purposes can be used to specify what widget constructor to use when, allowing multiple widget constructors to
+		 * work on the same columns. Through the meta data object individual widgets can be further specialized on an individual baseis.
+		 */
 	
 		/** 
 		 * Registers a widget factory that will be called when the purpose it's registered under is requested.
@@ -395,24 +476,22 @@ namespace UE::Editor::DataStorage
 		bool RegisterWidgetFactory(RowHandle PurposeRow, Queries::FConditions Columns);
 
 		/**
-		 * Registers a widget factory that will be called when the purpose it's registered under is requested.
-		 * This version uses a previously created instance of the Constructor. The benefit of this is that it store
-		 * configuration options. The downside is that it takes up more memory and requires copying when it's
-		 * used. If the purpose has not been registered the factory will not be recorded and a warning will be printed.
-		 * If registration is successful true will be returned otherwise false.
+		 * Registers a decorator widget factory against a specific column
+		 * Decorator widgets are added onto TEDS UI widgets for the specified purpose when the widget row
+		 * has the column/tag they are registered against.
+		 * @see FTedsDecoratorWidgetConstructor
 		 */
-		virtual bool RegisterWidgetFactory(RowHandle PurposeRow, TUniquePtr<FTypedElementWidgetConstructor>&& Constructor) = 0;
-	
+		template<TColumnType ColumnType>
+		bool RegisterDecoratorWidgetFactory(RowHandle PurposeRow, const UScriptStruct* Constructor);
+
 		/**
-		 * Registers a widget factory that will be called when the purpose it's registered under is requested.
-		 * This version uses a previously created instance of the Constructor. The benefit of this is that it store
-		 * configuration options. The downside is that it takes up more memory and requires copying when it's
-		 * used. If the purpose has not been registered the factory will not be recorded and a warning will be printed.
-		 * The provided columns will be used when matching the factory during widget construction.
-		 * If registration is successful true will be returned otherwise false.
+		 * Registers a decorator widget factory against a specific column.
+		 * Decorator widgets are added onto TEDS UI widgets for the specified purpose when the widget row
+		 * has the column/tag they are registered against.
+		 * @see FTedsDecoratorWidgetConstructor
 		 */
-		virtual bool RegisterWidgetFactory(RowHandle PurposeRow, TUniquePtr<FTypedElementWidgetConstructor>&& Constructor, 
-			Queries::FConditions Columns) = 0;
+		virtual bool RegisterDecoratorWidgetFactory(RowHandle PurposeRow, const UScriptStruct* Constructor,
+			const UScriptStruct* Column) = 0;
 	
 		/** 
 		 * Creates widget constructors for the requested purpose.
@@ -454,13 +533,13 @@ namespace UE::Editor::DataStorage
 		virtual TSharedPtr<SWidget> ConstructWidget(RowHandle Row, FTypedElementWidgetConstructor& Constructor,
 			const FMetaDataView& Arguments) = 0;
 
-		/** Calls the provided callback for all known registered widget purposes. */
-		virtual void ListWidgetPurposes(const WidgetPurposeCallback& Callback) const = 0;
-
-		/** Check if a custom extension is supported. This can be used to check for in-development features, custom extensions, etc. */
-		virtual bool SupportsExtension(FName Extension) const = 0;
-		/** Provides a list of all extensions that are enabled. */
-		virtual void ListExtensions(TFunctionRef<void(FName)> Callback) const = 0;
+		/** 
+		 * Creates a single widget using the provided constructor. Alternative to ConstructWidget that doesn't create the ContainerTedsWidget that
+		 * wraps the actual widget. Only recommended for advanced use cases, in most situations you want to use ConstructWidget
+		 * NOTE: This will include any decorator widgets that match with the given row
+		 */
+		virtual TSharedPtr<SWidget> ConstructInternalWidget(RowHandle Row, FTypedElementWidgetConstructor& Constructor,
+			const FMetaDataView& Arguments) = 0;
 
 		/** Create the container widget that every TEDS UI widget is stored in */
 		virtual TSharedPtr<ITedsWidget> CreateContainerTedsWidget(RowHandle UiRowHandle) const = 0;
@@ -468,15 +547,56 @@ namespace UE::Editor::DataStorage
 		/** Get the table where TEDS UI widgets are stored */
 		virtual TableHandle GetWidgetTable() const = 0;
 
-		/** Find the row handle for a purpose by looking it up using the purpose ID */
-		virtual RowHandle FindPurpose(const FPurposeID& PurposeID) const = 0;
+		/**
+		 * @section Sorter generation
+		 * Widget constructors can provide a custom sorter object that will allows Slate columns to sort by the data that the sorter
+		 * supports. If none is provided however, TEDS UI will generate one based on the properties in a column that are marked with
+		 * the meta data "Sortable". Out of the box TEDS UI supports a variety of property types, but additional properties can be 
+		 * registered with the functions below as well. Note that this is mechanic is exclusively for properties that are used in
+		 * the dynamic generation of sorters. For complex sorting that involves data specific knowledge or combines multiple values
+		 * it's highly recommended to create a custom sorter and attach it to the appropriate widget constructor.
+		 */
+
+		/** Build sorters for the provided list of columns */
+		virtual void GeneratePropertySorters(TArray<TSharedPtr<const FColumnSorterInterface>>& Results,
+			TArrayView<TWeakObjectPtr<const UScriptStruct>> Columns) const = 0;
+
+		/** Register a function to handle converting a property into a sorter. */
+		virtual void RegisterSorterGeneratorForProperty(const FFieldClass* PropertyType, 
+			PropertySorterConstructorCallback PropertySorterConstructor) = 0;
+
+		/** Register a function to handle converting a property into a sorter. */
+		template<typename PropertyClassType> requires(std::is_base_of_v<FProperty, PropertyClassType>)
+			void RegisterSorterGeneratorForProperty(PropertySorterConstructorCallback PropertySorterConstructor);
+
+		/** Unregister a function to handle converting a property into a sorter. */
+		virtual void UnregisterSorterGeneratorForProperty(const FFieldClass* PropertyType) = 0;
+
+		/** Unregister a function to handle converting a property into a sorter. */
+		template<typename PropertyClassType> requires(std::is_base_of_v<FProperty, PropertyClassType>)
+			void UnregisterSorterGeneratorForProperty();
+
+		/**
+		 * @section Miscellaneous
+		 */
+
+		/** Check if a custom extension is supported. This can be used to check for in-development features, custom extensions, etc. */
+		virtual bool SupportsExtension(FName Extension) const = 0;
+		/** Provides a list of all extensions that are enabled. */
+		virtual void ListExtensions(TFunctionRef<void(FName)> Callback) const = 0;
+
+		/**
+		 * @section Deprecated
+		 * Please replace use of the functions below with the recommended replacements.
+		 */
+
+		UE_DEPRECATED(5.7, "Registering Widget Factories by instance is not supported anymore, register them by type instead")
+		virtual bool RegisterWidgetFactory(RowHandle PurposeRow, TUniquePtr<FTypedElementWidgetConstructor>&& Constructor) = 0;
 	
-		/** Get the name of the default TEDS UI widget purpose used to register default widgets for different types of data (e.g FText -> STextBlock) */
-		virtual FPurposeID GetDefaultWidgetPurposeID() const = 0;
-	
-		/** Get the name of the general TEDS UI purpose used to register general purpose widgets for columns */
-		virtual FPurposeID GetGeneralWidgetPurposeID() const = 0;
-	
+		UE_DEPRECATED(5.7, "Registering Widget Factories by instance is not supported anymore, register them by type instead")
+		virtual bool RegisterWidgetFactory(RowHandle PurposeRow, TUniquePtr<FTypedElementWidgetConstructor>&& Constructor, 
+			Queries::FConditions Columns) = 0;
+		
 		UE_DEPRECATED(5.6, "Use the version that takes in an FPurposeInfo struct instead")
 		virtual void RegisterWidgetPurpose(FName Purpose, EPurposeType Type, FText Description) = 0;
 	
@@ -546,5 +666,23 @@ namespace UE::Editor::DataStorage
 	bool IUiProvider::RegisterWidgetFactory(RowHandle PurposeRow, Queries::FConditions Columns)
 	{
 		return this->RegisterWidgetFactory(PurposeRow, ConstructorType::StaticStruct(), Columns);
+	}
+
+	template<TColumnType ColumnType>
+	bool IUiProvider::RegisterDecoratorWidgetFactory(RowHandle PurposeRow, const UScriptStruct* Constructor)
+	{
+		return this->RegisterDecoratorWidgetFactory(PurposeRow, Constructor, ColumnType::StaticStruct());
+	}
+
+	template<typename PropertyClassType> requires(std::is_base_of_v<FProperty, PropertyClassType>)
+		void IUiProvider::RegisterSorterGeneratorForProperty(PropertySorterConstructorCallback PropertySorterConstructor)
+	{
+		RegisterSorterGeneratorForProperty(PropertyClassType::StaticClass(), PropertySorterConstructor);
+	}
+
+	template<typename PropertyClassType> requires(std::is_base_of_v<FProperty, PropertyClassType>)
+		void IUiProvider::UnregisterSorterGeneratorForProperty()
+	{
+		UnregisterSorterGeneratorForProperty(PropertyClassType::StaticClass());
 	}
 }

@@ -4,6 +4,7 @@
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
+#include "Async/EventCount.h"
 #include "Async/Mutex.h"
 #include "Async/UniqueLock.h"
 #include "Containers/Array.h"
@@ -15,11 +16,11 @@
 #include "Templates/AlignmentTemplates.h"
 #include "Templates/Function.h"
 #include "Templates/TypeCompatibleBytes.h"
+#include "VerseVM/VVMLocalAllocator.h"
 #include "VerseVM/VVMLog.h"
-
-#include "VVMLocalAllocator.h"
-#include "VVMMarkStack.h"
-#include "VVMSubspace.h"
+#include "VerseVM/VVMMarkStack.h"
+#include "VerseVM/VVMSubspace.h"
+#include "VerseVM/VVMValue.h"
 #include "pas_thread_local_cache_node_ue.h"
 #include "verse_heap_config_ue.h"
 #include "verse_heap_ue.h"
@@ -40,6 +41,7 @@ struct FOp;
 struct FRunningContext;
 struct FStoppedWorld;
 struct FThreadLocalContextHolder;
+struct FTrail;
 struct FTransaction;
 struct VCell;
 struct VFailureContext;
@@ -47,7 +49,7 @@ struct VFrame;
 struct VNativeFunction;
 struct VPackage;
 struct VTask;
-struct VValue;
+struct VTaskGroup;
 struct VWeakCellMap;
 
 template <typename T>
@@ -88,17 +90,27 @@ enum class EEnterVMMode
 // A frame which we execute C++ from in the VM
 struct FNativeFrame
 {
-	VFailureContext* FailureContext;
-	VTask* Task;
-	const VNativeFunction* Callee;
-	const FOp* CallerPC;
-	VFrame* CallerFrame;
-	FNativeFrame* PreviousNativeFrame;
+	VFailureContext* FailureContext = nullptr;
+	VTask* Task = nullptr;
+	FOp* AwaitPC = nullptr;
+
+	VValue EffectToken;
+
+	const VNativeFunction* Callee = nullptr;
+	const FOp* CallerPC = nullptr;
+	VFrame* CallerFrame = nullptr;
+	FNativeFrame* PreviousNativeFrame = nullptr;
 
 	COREUOBJECT_API ~FNativeFrame();
 
 	COREUOBJECT_API void Start(FRunningContext Context) const;
+	COREUOBJECT_API bool IsCurrent(FRunningContext Context) const;
 	COREUOBJECT_API void CommitIfNoAbort(FRunningContext Context) const;
+
+	// Chases VFailureContext::Parent pointers from FailureContext until
+	// reaching and returning the root VFailureContext.
+	COREUOBJECT_API VFailureContext* RootFailureContext() const;
+
 	template <typename FrameCallback>
 	void WalkTaskFrames(VTask* InTask, FrameCallback Callback) const
 	{
@@ -140,6 +152,7 @@ struct FContextImpl
 
 	void AcquireAccess()
 	{
+		checkSlow(!CurrentTrail());
 		// Changing whether or not you have access can only happen while not in conservative stack.
 		// That's to ensure that changes to the conservative stack data structures can only happen
 		// when you do have access, and changes to access can only happen when you don't have
@@ -160,11 +173,14 @@ struct FContextImpl
 		{
 			RelinquishAccessSlow();
 		}
+		checkSlow(!CurrentTrail());
 	}
 
 	template <typename IfDebuggerOrProfilerCallback>
 	void CheckForHandshake(IfDebuggerOrProfilerCallback Callback)
 	{
+		AutoRTFM::UnreachableIfClosed("#jira SOL-8415");
+
 		std::atomic_signal_fence(std::memory_order_seq_cst);
 		uint8 CurrentState = State.load(std::memory_order_relaxed);
 		if (CurrentState != HasAccessBit)
@@ -354,6 +370,7 @@ struct FContextImpl
 
 		V_DIE_UNLESS(WeakBarrierState == EWeakBarrierState::AttemptingToTerminate);
 		FHeap::WeakBarrierState = EWeakBarrierState::MarkOnRead;
+		FHeap::ConditionVariable.NotifyAll();
 		MarkFunc(Cell);
 		return Cell;
 	}
@@ -426,7 +443,27 @@ struct FContextImpl
 		_CurrentTransaction = Transaction;
 	}
 
-	const FNativeFrame* NativeFrame() const
+	VTaskGroup* CurrentTaskGroup() const
+	{
+		return _CurrentTaskGroup;
+	}
+
+	void SetCurrentTaskGroup(VTaskGroup* TaskGroup)
+	{
+		_CurrentTaskGroup = TaskGroup;
+	}
+
+	FTrail* CurrentTrail() const
+	{
+		return _CurrentTrail;
+	}
+
+	void SetCurrentTrail(FTrail* Trail)
+	{
+		_CurrentTrail = Trail;
+	}
+
+	FNativeFrame* NativeFrame() const
 	{
 		return _NativeFrame;
 	}
@@ -434,7 +471,15 @@ struct FContextImpl
 	// Run the functor in the same transaction with the given native context stashed in this context
 	// TFunctor is ()->void
 	template <typename TFunctor>
-	void PushNativeFrame(VFailureContext*, const VNativeFunction* Callee, const FOp*, VFrame*, VTask*, const TFunctor&);
+	auto PushNativeFrame(
+		VFailureContext* FailureContext,
+		VTask* Task,
+		FOp* AwaitPC,
+		VValue& EffectToken,
+		const VNativeFunction* Callee,
+		const FOp* CallerPC,
+		VFrame* CallerFrame,
+		const TFunctor&);
 
 	COREUOBJECT_API void StartComputationWatchdog();
 	void PauseComputationWatchdog() { bVerseIsRunning.store(false, std::memory_order_seq_cst); }
@@ -605,7 +650,9 @@ private:
 	FConservativeStackEntryFrame* TopEntryFrame = nullptr;
 	FConservativeStackExitFrame* TopExitFrame = nullptr;
 
+	FTrail* _CurrentTrail = nullptr;
 	FTransaction* _CurrentTransaction = nullptr;
+	VTaskGroup* _CurrentTaskGroup = nullptr;
 	FNativeFrame* _NativeFrame = nullptr;
 
 	EContextHeapRole HeapRole;
@@ -649,12 +696,10 @@ private:
 
 	// A thread which is kicked off to check the computation time limit of executing Verse (mutator threads only)
 	FThread ComputationWatchdog;
-	std::thread StdComputationWatchdog;
 	std::atomic<double> StartTime = 0.0;
 	std::atomic<bool> bStopRequested = false;
 	std::atomic<bool> bVerseIsRunning = true;
-	FCriticalSection WaitMutex;
-	UE::FConditionVariable WaitForVerseCondition;
+	UE::FEventCount WaitForVerseEvent;
 
 #if WITH_EDITORONLY_DATA
 	VWeakCellMap* CellToPackage = nullptr;

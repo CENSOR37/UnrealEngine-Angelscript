@@ -145,10 +145,7 @@ private:
 	}
 	void OnDataflowAssetChanged(const FAssetData& InAssetData)
 	{
-		if (UDataflow* NewDataflow = Cast<UDataflow>(InAssetData.GetAsset()))
-		{
-			DataflowAsset = NewDataflow;
-		}
+		DataflowAsset = Cast<UDataflow>(InAssetData.GetAsset());
 	}
 
 	FString GetPhysicalMaterialPath() const
@@ -161,10 +158,7 @@ private:
 	}
 	void OnPhysicalMaterialChanged(const FAssetData& InAssetData)
 	{
-		if (UPhysicalMaterial* NewPhysicalMaterial = Cast<UPhysicalMaterial>(InAssetData.GetAsset()))
-		{
-			PhysicalMaterial = NewPhysicalMaterial;
-		}
+		PhysicalMaterial = Cast<UPhysicalMaterial>(InAssetData.GetAsset());
 	}
 	
 
@@ -699,7 +693,7 @@ FString UFractureToolGenerateAsset::GetDefaultAssetPath(const TArray<AActor*>& A
 			const UStaticMesh* FoundMeshAsset = nullptr;
 			for (UStaticMeshComponent* StaticMeshComponent : StaticMeshComponents)
 			{
-				FoundMeshAsset = StaticMeshComponent ? StaticMeshComponent->GetStaticMesh() : nullptr;
+				FoundMeshAsset = StaticMeshComponent ? StaticMeshComponent->GetStaticMesh().Get() : nullptr;
 				if (FoundMeshAsset)
 				{
 					break;

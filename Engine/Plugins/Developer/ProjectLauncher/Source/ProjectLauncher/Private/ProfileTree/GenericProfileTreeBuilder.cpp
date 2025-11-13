@@ -41,6 +41,11 @@ namespace ProjectLauncher
 			return (ContentScheme == EContentScheme::PakFiles || ContentScheme == EContentScheme::DevelopmentPackage);
 		};
 
+		ForZen = [this]()
+		{
+			return (ContentScheme == EContentScheme::ZenStreaming || ContentScheme == EContentScheme::ZenPakStreaming);
+		};
+
 		ForZenWS = [this]()
 		{
 			return (ContentScheme == EContentScheme::ZenPakStreaming);
@@ -81,6 +86,12 @@ namespace ProjectLauncher
 			return FString();
 		};
 
+		Profile->OnCustomValidation().AddRaw( this, &FGenericProfileTreeBuilder::OnValidateProfile );
+	}
+	
+	FGenericProfileTreeBuilder::~FGenericProfileTreeBuilder()
+	{
+		Profile->OnCustomValidation().RemoveAll( this );
 	}
 
 	void FGenericProfileTreeBuilder::Construct()
@@ -112,6 +123,9 @@ namespace ProjectLauncher
 			// - the first entry is the name of the property on the left-hand side
 			// - the seecond parameter is the widget itself that appears on the right-hand side
 			HeadingNode.AddWidget( LOCTEXT("ProjectLabel", "Project"), 
+				{
+					.Validation = FValidation( {ELauncherProfileValidationErrors::NoProjectSelected} ),
+				},
 				SNew(SCustomLaunchProjectCombo)
 				.OnSelectionChanged(this, &FGenericProfileTreeBuilder::SetProjectName)
 				.SelectedProject(this, &FGenericProfileTreeBuilder::GetProjectPath)
@@ -123,6 +137,9 @@ namespace ProjectLauncher
 		else
 		{
 			HeadingNode.AddWidget( LOCTEXT("ProjectLabel", "Project"), 
+				{
+					.Validation = FValidation( {ELauncherProfileValidationErrors::NoProjectSelected} ),
+				},
 				SNew(SCustomLaunchProjectCombo)
 				.OnSelectionChanged(this, &FGenericProfileTreeBuilder::SetProjectName)
 				.SelectedProject(this, &FGenericProfileTreeBuilder::GetProjectPath)
@@ -145,8 +162,9 @@ namespace ProjectLauncher
 				{
 					.IsDefault = [this]()		{ return !Profile->HasBuildTargetSpecified() || Profile->GetBuildTarget().IsEmpty(); },
 					.SetToDefault = [this]()	{ SetBuildTarget(FString()); },
+					.Validation = FValidation( {ELauncherProfileValidationErrors::BuildTargetCookVariantMismatch, ELauncherProfileValidationErrors::BuildTargetIsRequired, ELauncherProfileValidationErrors::CookOnTheFlyDoesntSupportServer} ),
 				},
-				SNew(SCustomLaunchBuildTargetCombo)
+				SNew(SCustomLaunchBuildTargetCombo, Model)
 				.OnSelectionChanged(this, &FGenericProfileTreeBuilder::SetBuildTarget)
 				.SelectedBuildTarget(this, &FGenericProfileTreeBuilder::GetBuildTarget)
 				.SelectedProject(this, &FGenericProfileTreeBuilder::GetProjectPath)
@@ -160,8 +178,9 @@ namespace ProjectLauncher
 					.IsDefault = [this]()		{ return !Profile->HasBuildTargetSpecified() || Profile->GetBuildTarget().IsEmpty(); },
 					.SetToDefault = [this]()	{ SetBuildTarget(FString()); },
 					.IsEnabled = [this]()		{ return Profile->HasProjectSpecified(); },
+					.Validation = FValidation( {ELauncherProfileValidationErrors::BuildTargetCookVariantMismatch, ELauncherProfileValidationErrors::BuildTargetIsRequired, ELauncherProfileValidationErrors::CookOnTheFlyDoesntSupportServer} ),
 				},
-				SNew(SCustomLaunchBuildTargetCombo)
+				SNew(SCustomLaunchBuildTargetCombo, Model)
 				.OnSelectionChanged(this, &FGenericProfileTreeBuilder::SetBuildTarget)
 				.SelectedBuildTarget(this, &FGenericProfileTreeBuilder::GetBuildTarget)
 				.SupportedTargetTypes(this, &FGenericProfileTreeBuilder::GetSupportedBuildTargetTypes)
@@ -174,6 +193,9 @@ namespace ProjectLauncher
 	void FGenericProfileTreeBuilder::AddPlatformProperty( FLaunchProfileTreeNode& HeadingNode )
 	{
 		HeadingNode.AddWidget( LOCTEXT("PlatformLabel", "Platform"), 
+			{
+				.Validation = FValidation({ELauncherProfileValidationErrors::NoPlatformSelected, ELauncherProfileValidationErrors::NoPlatformSDKInstalled})
+			},
 			SNew(SCustomLaunchPlatformCombo)
 			.SelectedPlatforms(this, &FGenericProfileTreeBuilder::GetSelectedPlatforms)
 			.OnSelectionChanged(this, &FGenericProfileTreeBuilder::SetSelectedPlatforms)
@@ -197,6 +219,9 @@ namespace ProjectLauncher
 		}
 
 		HeadingNode.AddWidget( LOCTEXT("ConfigurationLabel", "Configuration"), 
+			{
+				.Validation = FValidation({ELauncherProfileValidationErrors::NoBuildConfigurationSelected, ELauncherProfileValidationErrors::ShippingDoesntSupportCommandlineOptionsCantUseCookOnTheFly}),
+			},
 			SNew(SCustomLaunchLexToStringCombo<EBuildConfiguration>)
 			.OnSelectionChanged(this, &FGenericProfileTreeBuilder::SetBuildConfiguration)
 			.SelectedItem(this, &FGenericProfileTreeBuilder::GetBuildConfiguration)
@@ -207,6 +232,10 @@ namespace ProjectLauncher
 	void FGenericProfileTreeBuilder::AddContentSchemeProperty( FLaunchProfileTreeNode& HeadingNode )
 	{
 		HeadingNode.AddWidget( LOCTEXT("ContentSchemeLabel", "Content Scheme"), 
+			{
+				.Validation = FValidation( {ELauncherProfileValidationErrors::CookOnTheFlyDoesntSupportServer, ELauncherProfileValidationErrors::ShippingDoesntSupportCommandlineOptionsCantUseCookOnTheFly, ELauncherProfileValidationErrors::ZenPakStreamingRequiresDeployAndLaunch}, 
+											{TEXT("Validation_ZenNeedsIoStore")} ),
+			},
 			SNew(SCustomLaunchContentSchemeCombo)
 			.OnSelectionChanged(this, &FGenericProfileTreeBuilder::SetContentScheme)
 			.SelectedContentScheme_Lambda( [this]() { return ContentScheme; } )
@@ -231,12 +260,17 @@ namespace ProjectLauncher
 
 	void FGenericProfileTreeBuilder::AddUseIoStoreProperty( FLaunchProfileTreeNode& HeadingNode )
 	{
+		auto IoStorePropertyVisible = [this]()
+		{
+			return ForPak()  && !Model->GetProjectSettings(Profile).bUseIoStore;
+		};
+
 		HeadingNode.AddBoolean( LOCTEXT("UseIoStoreLabel", "Use Io Store"),
 			{
 				.GetValue = [this]()			{ return Profile->IsUsingIoStore(); },
 				.SetValue = [this](bool bValue)	{ Profile->SetUseIoStore(bValue); },
 				.GetDefaultValue = [this]()		{ return DefaultProfile->IsUsingIoStore(); },
-				.IsVisible = ForPak,
+				.IsVisible = IoStorePropertyVisible,
 			}
 		);
 	}
@@ -249,8 +283,26 @@ namespace ProjectLauncher
 				.SetValue = [this](bool bValue)	{ Profile->SetGenerateChunks(bValue); },
 				.GetDefaultValue = [this]()		{ return DefaultProfile->IsGeneratingChunks(); },
 				.IsVisible = ForPak,
+				.Validation = FValidation({ELauncherProfileValidationErrors::GeneratingChunksRequiresCookByTheBook, ELauncherProfileValidationErrors::GeneratingChunksRequiresUnrealPak}),
 			}
 		);
+	}
+
+	void FGenericProfileTreeBuilder::AddZenSnapshotProperty(FLaunchProfileTreeNode& HeadingNode)
+	{
+		HeadingNode.AddWidget(LOCTEXT("ZenSnapshotLabel", "Closest Zen Snapshot"),
+			{
+				.IsVisible = [this]() { return ForContent(); }
+			},
+			SNew(STextBlock)
+			.Text(this, &FGenericProfileTreeBuilder::GetZenSnapshotText)
+			.Font(FCoreStyle::Get().GetFontStyle("SmallFont")));
+	}
+
+	FText FGenericProfileTreeBuilder::GetZenSnapshotText() const
+	{
+		int32 Build = Profile->GetZenSnapshot();
+		return FText::FromString(FString::FromInt(Build));
 	}
 
 	void FGenericProfileTreeBuilder::AddImportZenSnapshotProperty( FLaunchProfileTreeNode& HeadingNode )
@@ -261,6 +313,7 @@ namespace ProjectLauncher
 				.SetValue = [this](bool bValue)	{ Profile->SetImportingZenSnapshot(bValue); },
 				.GetDefaultValue = [this]()		{ return DefaultProfile->IsImportingZenSnapshot(); },
 				.IsVisible = ForContent,
+				.Validation = FValidation({ELauncherProfileValidationErrors::CopyToDeviceRequiresCookByTheBook}),
 			}
 		);
 	}
@@ -273,6 +326,7 @@ namespace ProjectLauncher
 				.SetValue = [this](FString Value)	{ Profile->SetZenPakStreamingPath(Value); },
 				.GetDefaultValue = EmptyString,
 				.IsVisible = ForZenWS,
+				.Validation = FValidation({ELauncherProfileValidationErrors::ZenPakStreamingRequiresDeployAndLaunch}),
 			}
 		);
 	}
@@ -306,6 +360,7 @@ namespace ProjectLauncher
 				.IsDefault = [this]()		{ return GetIncrementalCookMode() == DefaultProfile->GetIncrementalCookMode(); },
 				.SetToDefault = [this]()	{ SetIncrementalCookMode(DefaultProfile->GetIncrementalCookMode()); },
 				.IsVisible = ForEnabledCooked,
+				.Validation = FValidation({ELauncherProfileValidationErrors::UnversionedAndIncremental}),
 			},
 			SNew(SCustomLaunchCombo<ELauncherProfileIncrementalCookMode::Type>)
 			.OnSelectionChanged(this, &FGenericProfileTreeBuilder::SetIncrementalCookMode)
@@ -331,7 +386,8 @@ namespace ProjectLauncher
 				.GetValue = [this]()			{ return GetCook(); },
 				.SetValue = [this](bool bValue)	{ SetCook(bValue); },
 				.GetDefaultValue = [this]()		{ return GetCook(DefaultProfile); },
-				.IsVisible = ForCooked
+				.IsVisible = ForCooked,
+				.Validation = FValidation({ELauncherProfileValidationErrors::CopyToDeviceRequiresCookByTheBook, ELauncherProfileValidationErrors::GeneratingPatchesCanOnlyRunFromByTheBookCookMode, ELauncherProfileValidationErrors::GeneratingChunksRequiresCookByTheBook}),
 			}
 		);
 	}
@@ -381,7 +437,7 @@ namespace ProjectLauncher
 		);
 	}
 
-	void FGenericProfileTreeBuilder::AddBuidUATProperty( FLaunchProfileTreeNode& HeadingNode )
+	void FGenericProfileTreeBuilder::AddBuildUATProperty( FLaunchProfileTreeNode& HeadingNode )
 	{
 		HeadingNode.AddBoolean( LOCTEXT("BuildUATLabel", "Build UAT"),
 			{
@@ -420,6 +476,7 @@ namespace ProjectLauncher
 				.SetValue = [this](FString Value)	{ Profile->SetPackageDirectory(Value); },
 				.GetDefaultValue = EmptyString,
 				.IsVisible = ForCooked,
+				.Validation = FValidation({ELauncherProfileValidationErrors::NoPackageDirectorySpecified}),
 			}
 		);
 	}
@@ -445,7 +502,8 @@ namespace ProjectLauncher
 				.SetValue = [this](FString Value)	{ Profile->SetArchiveDirectory(Value); },
 				.GetDefaultValue = EmptyString,
 				.IsVisible = ForCooked,				
-				.IsEnabled = [this]()				{ return Profile->IsArchiving(); }
+				.IsEnabled = [this]()				{ return Profile->IsArchiving(); },
+				.Validation = FValidation({ELauncherProfileValidationErrors::NoArchiveDirectorySpecified}),
 			}
 		);
 	}
@@ -459,7 +517,8 @@ namespace ProjectLauncher
 				.GetValue = [this]()			{ return GetDeployToDevice(); },
 				.SetValue = [this](bool bValue)	{ SetDeployToDevice(bValue); },
 				.GetDefaultValue = [this]()		{ return GetDeployToDevice(DefaultProfile); },
-				.IsVisible = [this]()			{ return (ContentScheme != EContentScheme::CookOnTheFly); }
+				.IsVisible = [this]()			{ return (ContentScheme != EContentScheme::CookOnTheFly); },
+				.Validation = FValidation({ELauncherProfileValidationErrors::CopyToDeviceRequiresCookByTheBook, ELauncherProfileValidationErrors::CopyToDeviceRequiresNoPackaging, ELauncherProfileValidationErrors::ZenPakStreamingRequiresDeployAndLaunch, ELauncherProfileValidationErrors::DeployedDeviceGroupRequired }),
 			}
 		);
 	}
@@ -481,6 +540,7 @@ namespace ProjectLauncher
 		HeadingNode.AddWidget( LOCTEXT("TargetDeviceLabel", "Target Device"), 
 			{
 				.IsEnabled = ForDeployment,
+				.Validation = FValidation( {ELauncherProfileValidationErrors::BuildTargetCookVariantMismatch, ELauncherProfileValidationErrors::LaunchDeviceIsUnauthorized} ),
 			},
 			CreateDeployDeviceWidget()
 		);
@@ -494,6 +554,8 @@ namespace ProjectLauncher
 				.GetValue = [this]()			{ return GetIsRunning(); },
 				.SetValue = [this](bool bValue)	{ SetIsRunning(bValue); },
 				.GetDefaultValue = [this]()		{ return GetIsRunning(DefaultProfile); },
+				.IsVisible = [this]()           { return Profile->GetAutomatedTests().Num() == 0; }, // run is implied when there are automated tests
+				.Validation = FValidation({ELauncherProfileValidationErrors::ZenPakStreamingRequiresDeployAndLaunch, ELauncherProfileValidationErrors::NoLaunchRoleDeviceAssigned}),
 			}
 		);
 	}
@@ -507,6 +569,7 @@ namespace ProjectLauncher
 				.IsDefault = [this]()		{ return Profile->GetDefaultLaunchRole()->GetInitialMap().IsEmpty(); },
 				.SetToDefault = [this]()	{ Profile->GetDefaultLaunchRole()->SetInitialMap(FString()); InitalMapCombo->SetSelectedItem(GetInitialMap()); },
 				.IsEnabled = ForRun,
+				.Validation = FValidation({ELauncherProfileValidationErrors::InitialMapNotAvailable}),
 			},
 			SAssignNew(InitalMapCombo, SSearchableComboBox)
 			.OptionsSource(&CachedStartupMaps)
@@ -530,7 +593,8 @@ namespace ProjectLauncher
 				.GetValue = [this]()				{ return GetCommandLine(); },
 				.SetValue = [this](FString Value)	{ SetCommandLine(Value); },
 				.GetDefaultValue = EmptyString,
-				.IsEnabled = ForRun
+				.IsEnabled = ForRun,
+				.Validation = FValidation({ELauncherProfileValidationErrors::MalformedLaunchCommandLine}),
 			}
 		);
 	}
@@ -556,6 +620,15 @@ namespace ProjectLauncher
 
 
 
+	void FGenericProfileTreeBuilder::OnValidateProfile()
+	{
+		// verify that IoStore is available when a Zen Workflow is in use
+		if ((ContentScheme == EContentScheme::ZenStreaming || ContentScheme == EContentScheme::ZenPakStreaming) && !Model->GetProjectSettings(Profile).bUseIoStore)
+		{
+			Profile->AddCustomError(TEXT("Validation_ZenNeedsIoStore"), LOCTEXT("Error_ZenNeedsIoStore", "Zen Workflows require IoStore to be enabled in your project's Packaging Settings. It cannot be overridden in a profile"));
+		}
+	}
+
 
 	void FGenericProfileTreeBuilder::OnPropertyChanged()
 	{
@@ -568,7 +641,7 @@ namespace ProjectLauncher
 			Model->GetProfileManager()->SaveJSONProfile(Profile);
 		}
 
-		TreeData->RequestTreeRefresh();
+		TreeData->OnPropertyChanged();
 	}
 
 
@@ -631,7 +704,7 @@ namespace ProjectLauncher
 
 		if (bUseFriendlyBuildTargetSelection)
 		{
-			FTargetInfo BuildTargetInfo = FModel::GetBuildTargetInfo(GetBuildTarget(), GetProjectPath());
+			FTargetInfo BuildTargetInfo = Model->GetBuildTargetInfo(GetBuildTarget(), GetProjectPath());
 
 			for (const FString& Platform : SelectedPlatforms)
 			{
@@ -810,10 +883,11 @@ namespace ProjectLauncher
 	{
 		ELauncherProfileDeploymentModes::Type DeploymentMode = GetDeployToDevice() ? ELauncherProfileDeploymentModes::CopyToDevice : ELauncherProfileDeploymentModes::DoNotDeploy;
 		Model->SetProfileContentScheme(InContentScheme, Profile, bShouldCook, DeploymentMode );
-		OnPropertyChanged();
 
 		// refresh the cached content scheme in case the option that was selected is not available
 		ContentScheme = Model->DetermineProfileContentScheme(Profile);
+
+		OnPropertyChanged();
 	}
 
 	bool FGenericProfileTreeBuilder::IsContentSchemeAvailable(EContentScheme InContentScheme, FText& OutReason) const

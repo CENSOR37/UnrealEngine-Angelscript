@@ -11,6 +11,8 @@
 #include "UObject/EnumProperty.h"
 #include "UObject/PropertyAccessUtil.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(KismetTextLibrary)
+
 #define LOCTEXT_NAMESPACE "Kismet"
 
 UKismetTextLibrary::UKismetTextLibrary(const FObjectInitializer& ObjectInitializer)
@@ -219,11 +221,6 @@ FText UKismetTextLibrary::Conv_DoubleToText(double Value, TEnumAsByte<ERoundingM
 	NumberFormatOptions.MaximumFractionalDigits = MaximumFractionalDigits;
 	
 	return FText::AsNumber(Value, &NumberFormatOptions);
-}
-
-FText UKismetTextLibrary::Conv_FloatToText(float Value, TEnumAsByte<ERoundingMode> RoundingMode, bool bAlwaysSign/* = false*/, bool bUseGrouping/* = true*/, int32 MinimumIntegralDigits/* = 1*/, int32 MaximumIntegralDigits/* = 324*/, int32 MinimumFractionalDigits/* = 0*/, int32 MaximumFractionalDigits/* = 3*/)
-{
-	return Conv_DoubleToText(Value, RoundingMode, bAlwaysSign, bUseGrouping, MinimumIntegralDigits, MaximumIntegralDigits, MinimumFractionalDigits, MaximumFractionalDigits);
 }
 
 FText UKismetTextLibrary::AsCurrencyBase(int32 BaseValue, const FString& CurrencyCode)

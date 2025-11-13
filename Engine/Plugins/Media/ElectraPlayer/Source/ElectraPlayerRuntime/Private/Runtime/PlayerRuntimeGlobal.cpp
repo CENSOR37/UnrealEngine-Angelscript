@@ -2,6 +2,7 @@
 
 #include "PlayerCore.h"
 #include "PlayerRuntimeGlobal.h"
+#include "PlayerPlatform.h"
 #include "Misc/CoreDelegates.h"
 #include "Modules/ModuleManager.h"
 
@@ -95,7 +96,14 @@ namespace Electra
 	 */
 	bool Startup(const Configuration& InConfiguration)
 	{
-		FMediaRunnable::Startup();
+		// Load the modules we depend on. They may have been loaded already, but we do it explicitly here to ensure that
+		// they will not be unloaded on shutdown before this module here, otherwise there could be crashes.
+		FModuleManager::Get().LoadModule(TEXT("ElectraBase"));
+		FModuleManager::Get().LoadModule(TEXT("ElectraSamples"));
+		FModuleManager::Get().LoadModule(TEXT("ElectraCodecFactory"));
+		FModuleManager::Get().LoadModule(TEXT("ElectraHTTPStream"));
+		FModuleManager::Get().LoadModule(TEXT("ElectraSubtitles"));
+		FModuleManager::Get().LoadModule(TEXT("ElectraCDM"));
 
 		if (!ApplicationTerminatingDelegate.IsValid())
 		{
@@ -110,15 +118,6 @@ namespace Electra
 			ApplicationResumeDelegate = FCoreDelegates::ApplicationHasEnteredForegroundDelegate.AddStatic(&HandleApplicationHasEnteredForeground);
 		}
 
-		// Load the modules we depend on. They may have been loaded already, but we do it explicitly here to ensure that
-		// they will not be unloaded on shutdown before this module here, otherwise there could be crashes.
-		FModuleManager::Get().LoadModule(TEXT("ElectraBase"));
-		FModuleManager::Get().LoadModule(TEXT("ElectraSamples"));
-		FModuleManager::Get().LoadModule(TEXT("ElectraCodecFactory"));
-		FModuleManager::Get().LoadModule(TEXT("ElectraHTTPStream"));
-		FModuleManager::Get().LoadModule(TEXT("ElectraSubtitles"));
-		FModuleManager::Get().LoadModule(TEXT("ElectraCDM"));
-
 		EnabledAnalyticsEvents = InConfiguration.EnabledAnalyticsEvents;
 
 #if ELECTRA_PRECREATE_HTTP_MANAGER
@@ -128,6 +127,9 @@ namespace Electra
 			return false;
 		}
 #endif
+
+		// Dummy get the platform ID once so any potential statics are created right away.
+		Platform::GetPlatformID();
 		return true;
 	}
 
@@ -156,8 +158,6 @@ namespace Electra
 		{
 			FCoreDelegates::GetApplicationWillTerminateDelegate().Remove(ApplicationTerminatingDelegate);
 		}
-
-		FMediaRunnable::Shutdown();
 	}
 
 
@@ -198,7 +198,7 @@ namespace Electra
 		const bool* bEventEnabled = EnabledAnalyticsEvents.Find(AnalyticsEventName);
 		return bEventEnabled && *bEventEnabled;
 	}
-	
+
 	class PendingTaskCounter
 	{
 	public:

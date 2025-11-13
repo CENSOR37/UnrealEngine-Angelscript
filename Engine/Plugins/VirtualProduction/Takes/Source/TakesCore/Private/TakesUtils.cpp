@@ -22,6 +22,9 @@
 namespace TakesUtils
 {
 
+static bool bSaveTakesWithNoErrorFlag = false;
+static FAutoConsoleVariableRef  CVarSaveTakesWithNoError(TEXT("Takes.SaveTakesWithNoErrorFlag"), bSaveTakesWithNoErrorFlag, TEXT("For DrySquash only."));
+
 /** Helper function - get the first PIE world (or first PIE client world if there is more than one) */
 UWorld* GetFirstPIEWorld()
 {
@@ -114,11 +117,21 @@ void SaveAsset(UObject* InObject)
 
 	FSavePackageArgs SaveArgs;
 	SaveArgs.TopLevelFlags = RF_Standalone;
-	SaveArgs.SaveFlags = SAVE_NoError | SAVE_Async;
-	UPackage::SavePackage(Package, NULL, *PackageFileName, SaveArgs);
-
-	double ElapsedTime = FPlatformTime::Seconds() - StartTime;
-	UE_LOG(LogTakesCore, Log, TEXT("Saved %s in %0.2f seconds"), *PackageName, ElapsedTime);
+	SaveArgs.SaveFlags = SAVE_Async;
+	if (bSaveTakesWithNoErrorFlag)
+	{
+		SaveArgs.SaveFlags = SaveArgs.SaveFlags | SAVE_NoError;  
+	}
+	if (UPackage::SavePackage(Package, NULL, *PackageFileName, SaveArgs))
+	{
+		UPackage::WaitForAsyncFileWrites();
+		double ElapsedTime = FPlatformTime::Seconds() - StartTime;
+		UE_LOG(LogTakesCore, Log, TEXT("Saved %s in %0.2f seconds"), *PackageName, ElapsedTime);
+	}
+	else
+	{
+		UE_LOG(LogTakesCore, Log, TEXT("Failed to save %s."), *PackageName);
+	}
 }
 
 void CreateCameraCutTrack(ULevelSequence* LevelSequence, const FGuid& RecordedCameraGuid, const FMovieSceneSequenceID& SequenceID, const TRange<FFrameNumber>& InRange)
@@ -193,34 +206,38 @@ TSharedPtr<ISequencer> OpenSequencer(ULevelSequence* LevelSequence, FText* OutEr
 	return Sequencer;
 }
 
-FQualifiedFrameTime GetRecordTime(TSharedPtr<ISequencer> Sequencer, ULevelSequence* SequenceAsset, const FTimecode& TimecodeAtStart, bool bStartAtCurrentTimecode)
+FQualifiedFrameTime GetRecordTime(TSharedPtr<ISequencer> Sequencer, ULevelSequence* SequenceAsset,
+	const FTimecode& TimecodeAtStart, bool bStartAtCurrentTimecode, float TimeDilation)
 {
 	FQualifiedFrameTime RecordTime;
 
 	if (Sequencer.IsValid())
 	{
+		// Sequencer handles time dilation.
 		RecordTime = Sequencer->GetGlobalTime();
 	}
 	else if (SequenceAsset)
 	{
 		if (UMovieScene* MovieScene = SequenceAsset->GetMovieScene())
 		{
-			FFrameRate FrameRate = MovieScene->GetDisplayRate();
-			FFrameRate TickResolution = MovieScene->GetTickResolution();
+			const FFrameRate FrameRate = MovieScene->GetDisplayRate();
+			const FFrameRate TickResolution = MovieScene->GetTickResolution();
 
-			FTimecode CurrentTimecode = FApp::GetTimecode();
-		
-			FFrameNumber CurrentFrame = FFrameRate::TransformTime(FFrameTime(CurrentTimecode.ToFrameNumber(FrameRate)), FrameRate, TickResolution).FloorToFrame();
-			FFrameNumber FrameAtStart = FFrameRate::TransformTime(FFrameTime(TimecodeAtStart.ToFrameNumber(FrameRate)), FrameRate, TickResolution).FloorToFrame();
+			const FTimecode CurrentTimecode = FApp::GetTimecode();
 
-			if (bStartAtCurrentTimecode)
-			{
-				RecordTime = FQualifiedFrameTime(CurrentFrame, TickResolution);
-			}
-			else
-			{
-				RecordTime = FQualifiedFrameTime(CurrentFrame - FrameAtStart, TickResolution);
-			}
+			const FFrameTime CurrentFrameTime = FFrameRate::TransformTime(FFrameTime(CurrentTimecode.ToFrameNumber(FrameRate)), FrameRate, TickResolution);
+			const FFrameTime StartFrameTime = FFrameRate::TransformTime(FFrameTime(TimecodeAtStart.ToFrameNumber(FrameRate)), FrameRate, TickResolution);
+
+			// If we are managing time dilation, then we need to apply it to the delta only.
+			const FFrameTime DeltaFrameTime = CurrentFrameTime - StartFrameTime;
+			const FFrameTime DilatedFrameTime = DeltaFrameTime * TimeDilation;
+
+			// Offset with the start time after dilation has been applied, if applicable.
+			const FFrameTime FinalFrameTime = bStartAtCurrentTimecode
+				? StartFrameTime + DilatedFrameTime
+				: DilatedFrameTime;
+			
+			RecordTime = FQualifiedFrameTime(FinalFrameTime, TickResolution);
 		}
 	}
 

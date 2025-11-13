@@ -3,11 +3,12 @@
 
 #pragma once
 
+#include "uLang/Semantics/CaptureScope.h"
+#include "uLang/Semantics/ControlScope.h"
 #include "uLang/Semantics/Definition.h"
 #include "uLang/Semantics/Expression.h"
 #include "uLang/Semantics/Revision.h"
 #include "uLang/Semantics/Signature.h"
-#include "uLang/Semantics/ControlScope.h"
 #include "uLang/Semantics/SemanticTypes.h"
 #include "uLang/Common/Text/Named.h"
 #include "uLang/Common/Misc/Optional.h"
@@ -70,7 +71,7 @@ enum class EExtensionFieldAccessorKind
  *
  * All sub-expressions have their code text indexes relative to this containing context.
  **/
-class CFunction : public CDefinition, public CLogicalScope
+class CFunction : public CDefinition, public CLogicalScope, public CCaptureScope
 {
 public:
     static const CDefinition::EKind StaticDefinitionKind = CDefinition::EKind::Function;
@@ -82,6 +83,12 @@ public:
     EExtensionFieldAccessorKind _ExtensionFieldAccessorKind = EExtensionFieldAccessorKind::Function;
 
     const CFunctionType* _NegativeType = nullptr;
+
+    /// Functions whose types have a more precise result than `this` function
+    /// for a given parameter type.  If both `this` function and
+    /// any of `_LowerIdenticalFunctions` are in the same overload set,
+    /// `this` function should removed from the set.
+    TArray<const CFunction*> _LowerIdenticalFunctions;
 
     UE_API CFunction(const int32_t Index, const CSymbol& FunctionName, CScope& EnclosingScope);
 
@@ -175,6 +182,7 @@ public:
     bool IsCoercedOverride() const { return _bCoercedOverride; }
 
     UE_API bool HasImplementation() const;
+
     UE_API bool IsNative() const;
 
     UE_API bool IsConstructor() const;
@@ -193,9 +201,15 @@ public:
 
     virtual bool IsPersistenceCompatConstraint() const override { return false; }
 
+    virtual CCaptureScope* GetParentCaptureScope() const override
+    {
+        return _EnclosingScope.GetCaptureScope();
+    }
+
     mutable bool _bIsAccessorOfSomeClassVar = false; // HACK: using mutable here to set this after the fact
 
     UE_API bool CanBeCalledFromPredicts() const;
+	UE_API const CFunction* GetPredictsCoercedOriginalFunction() const;
 
 private:
     const int32_t _Index;

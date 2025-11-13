@@ -9,6 +9,7 @@
 #include "uLang/Common/Containers/RangeView.h"
 #include "uLang/Common/Containers/Set.h"
 #include "uLang/Common/Containers/UniquePointerArray.h"
+#include "uLang/Common/Misc/EnumUtils.h"
 #include "uLang/Common/Text/Named.h"
 #include "uLang/Common/Text/UTF8StringBuilder.h"
 #include "uLang/Semantics/Effects.h"
@@ -46,6 +47,8 @@ class CUnknownType;
 class CAliasType;
 class CClassDefinition;
 class CDataDefinition;
+class CCastableType;
+class CConcreteType;
 
 // NOTE: (YiLiangSiew) Currently, Visual Verse relies on the numerical values of these enumerations. If you
 // change this, be sure to update `BaseVisualVerseSettings.ini` as well.
@@ -80,7 +83,9 @@ class CDataDefinition;
     v(Function, CFunctionType) \
     v(Variable, CTypeVariable) \
     v(Named, CNamedType) \
-    v(Persistable, CPersistableType)
+    v(Persistable, CPersistableType) \
+    v(Castable, CCastableType) \
+    v(Concrete, CConcreteType)
 
 
 enum class ETypeKind : uint8_t
@@ -118,6 +123,16 @@ enum class ETypeStringFlag : uint8_t
     Qualified
 };
 
+enum class ETypeConstraintFlags : uint8_t
+{
+    None = 0,
+    Castable = 1 << 0,
+    Concrete = 1 << 1,
+};
+ULANG_ENUM_BIT_FLAGS(ETypeConstraintFlags, inline);
+
+VERSECOMPILER_API const char* GetConstraintTypeAsCString(ETypeConstraintFlags TypeConstraints, bool bIsSubtype);
+
 /// Base class for all types
 class CTypeBase
 {
@@ -143,8 +158,6 @@ public:
     virtual bool CanBeCustomAccessorDataType() const = 0;
 
     virtual bool CanBePredictsVarDataType() const { return false; }
-
-    virtual bool RequiresCastable() const { return false; }
 
     /**
      * Converts this class into its source code string equivalent, for use in error messages.
@@ -203,7 +216,6 @@ private:
 class CNormalType : public CTypeBase
 {
 public:
-
     CNormalType(ETypeKind Kind, CSemanticProgram& Program): CTypeBase(Program), _Kind(Kind) {}
 
     ETypeKind GetKind() const { return _Kind; }
@@ -241,8 +253,12 @@ public:
     virtual EComparability GetComparability() const { return EComparability::Incomparable; }
 
     /** Returns whether this type is `persistable` */
-    virtual bool IsPersistable() const { return false; }
+    virtual bool IsPersistable() const = 0;
+
+    virtual bool IsExplicitlyCastable() const = 0;
     
+    virtual bool IsExplicitlyConcrete() const = 0;
+
     /**
      * Look up a member in this type.
      */
@@ -315,6 +331,16 @@ public:
             ETypeKind::Persistable>;
     }
 
+    virtual bool IsExplicitlyCastable() const override
+    {
+        return Kind == ETypeKind::False;
+    }
+
+    virtual bool IsExplicitlyConcrete() const override
+    {
+        return Kind == ETypeKind::False;
+    }
+
     virtual bool CanBeCustomAccessorDataType() const override
     {
         return Kind == Cases<
@@ -351,18 +377,15 @@ using CPathType = CGlobalType<ETypeKind::Path>;
 using CRangeType = CGlobalType<ETypeKind::Range>;
 using CPersistableType = CGlobalType<ETypeKind::Persistable>;
 
-enum class ERequiresCastable { No, Yes, Negative, Positive };
-
 class CTypeType : public CNormalType
 {
 public:
     static const ETypeKind StaticTypeKind = ETypeKind::Type;
 
-    CTypeType(CSemanticProgram& Program, const CTypeBase* NegativeType, const CTypeBase* PositiveType, const ERequiresCastable RequiresCastable = ERequiresCastable::Positive)
+    CTypeType(CSemanticProgram& Program, const CTypeBase* NegativeType, const CTypeBase* PositiveType)
         : CNormalType(StaticTypeKind, Program)
         , _NegativeType(NegativeType)
         , _PositiveType(PositiveType)
-        , _RequiresCastable(RequiresCastable)
     {
     }
 
@@ -382,54 +405,39 @@ public:
 
     const CTypeBase* PositiveType() const { return _PositiveType; }
 
-    // You probably want to call RequiresCastable() instead of this.
-    // Access to the TypeType _RequiresCastable value is only useful when 
-    // propagating types through the semantic analyzer.
-    ERequiresCastable GetRequiresCastableSetting() const { return _RequiresCastable; }
+    bool IsPersistable() const override { return false; }
 
-    virtual bool RequiresCastable() const override 
-    { 
-        switch (_RequiresCastable)
-        {
-        case ERequiresCastable::No: return false;
-        case ERequiresCastable::Yes: return true;
-        case ERequiresCastable::Negative: return _NegativeType->RequiresCastable();
-        case ERequiresCastable::Positive: return _PositiveType->RequiresCastable();
-        }
+    bool IsExplicitlyCastable() const override { return false; }
 
-        ULANG_UNREACHABLE();
-    }
+    bool IsCastableSubtype() const { return _PositiveType->GetNormalType().IsExplicitlyCastable(); }
+
+    bool IsExplicitlyConcrete() const override { return false; }
+
+    bool IsConcreteSubtype() const { return _PositiveType->GetNormalType().IsExplicitlyConcrete(); }
 
     struct Key
     {
         const CTypeBase* NegativeType;
         const CTypeBase* PositiveType;
-        const ERequiresCastable RequiresCastable;
 
         friend bool operator==(const Key& Left, const Key& Right)
         {
             return
                 Left.NegativeType == Right.NegativeType &&
-                Left.PositiveType == Right.PositiveType && 
-                Left.RequiresCastable == Right.RequiresCastable;
+                Left.PositiveType == Right.PositiveType;
         }
 
         friend bool operator!=(const Key& Left, const Key& Right)
         {
             return
                 Left.NegativeType != Right.NegativeType ||
-                Left.PositiveType != Right.PositiveType ||
-                Left.RequiresCastable != Right.RequiresCastable;
+                Left.PositiveType != Right.PositiveType;
         }
 
         friend bool operator<(const Key& Left, const Key& Right)
         {
             if (Left.NegativeType == Right.NegativeType)
             {
-                if (Left.PositiveType == Right.PositiveType)
-                {
-                    return Left.RequiresCastable < Right.RequiresCastable;
-                }
                 return Left.PositiveType < Right.PositiveType;
             }
             return Left.NegativeType < Right.NegativeType;
@@ -438,7 +446,7 @@ public:
 
     operator Key() const
     {
-        return { _NegativeType, _PositiveType, _RequiresCastable };
+        return {_NegativeType, _PositiveType};
     }
 
     virtual bool CanBeCustomAccessorDataType() const override { return false; }
@@ -446,8 +454,154 @@ public:
 private:
     const CTypeBase* _NegativeType;
     const CTypeBase* _PositiveType;
-    const ERequiresCastable _RequiresCastable;
 };
+
+class CCastableType : public CNormalType
+{
+public:
+    static const ETypeKind StaticTypeKind = ETypeKind::Castable;
+
+    CCastableType(CSemanticProgram& Program, const CTypeBase& SuperType)
+        : CNormalType(StaticTypeKind, Program), _SuperType(&SuperType)
+    {
+    }
+
+    virtual const CTypeBase* GetInnerType() const override
+    {
+        return _SuperType->GetNormalType().GetInnerType();
+    }
+
+    const CTypeBase& SuperType() const
+    {
+        return *_SuperType;
+    }
+
+    // Needed for map insertion
+    struct Key
+    {
+        const CTypeBase* SuperType;
+
+        friend bool operator==(const Key& Left, const Key& Right)
+        {
+            return Left.SuperType == Right.SuperType;
+        }
+
+        friend bool operator!=(const Key& Left, const Key& Right)
+        {
+            return Left.SuperType != Right.SuperType;
+        }
+
+        friend bool operator<(const Key& Left, const Key& Right)
+        {
+            return Left.SuperType < Right.SuperType;
+        }
+    };
+
+    operator Key() const { return {_SuperType}; }
+
+    virtual CUTF8String AsCodeRecursive(
+        ETypeSyntaxPrecedence OuterPrecedence,
+        TArray<const CFlowType*>& VisitedFlowTypes,
+        bool bLinkable,
+        ETypeStringFlag Flag) const
+    {
+        return _SuperType->AsCodeRecursive(OuterPrecedence, VisitedFlowTypes, bLinkable, Flag);
+    }
+
+    virtual bool IsPersistable() const override { return false; }
+
+    virtual bool IsExplicitlyCastable() const override { return true; }
+    
+    virtual bool IsExplicitlyConcrete() const override { return false; }
+
+    virtual bool CanBeCustomAccessorDataType() const override { return false; }
+
+    virtual SmallDefinitionArray FindInstanceMember(const CSymbol& MemberName, EMemberOrigin Origin, const SQualifier& Qualifier, const CAstPackage* ContextPackage, VisitStampType VisitStamp) const override
+    {
+        return _SuperType->GetNormalType().FindInstanceMember(MemberName, Origin, Qualifier, ContextPackage, VisitStamp);
+    }
+    virtual SmallDefinitionArray FindTypeMember(const CSymbol& MemberName, EMemberOrigin Origin, const SQualifier& Qualifier, VisitStampType VisitStamp) const override
+    {
+        return _SuperType->GetNormalType().FindTypeMember(MemberName, Origin, Qualifier, VisitStamp);
+    }
+
+protected:
+    const CTypeBase* _SuperType;
+};
+
+class CConcreteType : public CNormalType
+{
+public:
+    static const ETypeKind StaticTypeKind = ETypeKind::Concrete;
+
+    CConcreteType(CSemanticProgram& Program, const CTypeBase& SuperType)
+        : CNormalType(StaticTypeKind, Program), _SuperType(&SuperType)
+    {
+    }
+
+    virtual const CTypeBase* GetInnerType() const override
+    {
+        return _SuperType->GetNormalType().GetInnerType();
+    }
+
+    const CTypeBase& SuperType() const
+    {
+        return *_SuperType;
+    }
+
+    // Needed for map insertion
+    struct Key
+    {
+        const CTypeBase* SuperType;
+
+        friend bool operator==(const Key& Left, const Key& Right)
+        {
+            return Left.SuperType == Right.SuperType;
+        }
+
+        friend bool operator!=(const Key& Left, const Key& Right)
+        {
+            return Left.SuperType != Right.SuperType;
+        }
+
+        friend bool operator<(const Key& Left, const Key& Right)
+        {
+            return Left.SuperType < Right.SuperType;
+        }
+    };
+
+    operator Key() const { return { _SuperType }; }
+
+    virtual CUTF8String AsCodeRecursive(
+        ETypeSyntaxPrecedence OuterPrecedence,
+        TArray<const CFlowType*>& VisitedFlowTypes,
+        bool bLinkable,
+        ETypeStringFlag Flag) const
+    {
+        return _SuperType->AsCodeRecursive(OuterPrecedence, VisitedFlowTypes, bLinkable, Flag);
+    }
+
+    virtual bool IsPersistable() const override { return false; }
+
+    virtual bool IsExplicitlyCastable() const override { return false; }
+
+    virtual bool IsExplicitlyConcrete() const override { return true; }
+
+    virtual bool CanBeCustomAccessorDataType() const override { return false; }
+
+    virtual SmallDefinitionArray FindInstanceMember(const CSymbol& MemberName, EMemberOrigin Origin, const SQualifier& Qualifier, const CAstPackage* ContextPackage, VisitStampType VisitStamp) const override
+    {
+        return _SuperType->GetNormalType().FindInstanceMember(MemberName, Origin, Qualifier, ContextPackage, VisitStamp);
+    }
+    virtual SmallDefinitionArray FindTypeMember(const CSymbol& MemberName, EMemberOrigin Origin, const SQualifier& Qualifier, VisitStampType VisitStamp) const override
+    {
+        return _SuperType->GetNormalType().FindTypeMember(MemberName, Origin, Qualifier, VisitStamp);
+    }
+
+protected:
+    const CTypeBase* _SuperType;
+};
+
 
 /// Class defining instance and class objects
 class CNominalType : public CNormalType
@@ -462,7 +616,6 @@ public:
 
     // CNormalType interface.
     virtual const CNominalType* AsNominalType() const override  { return this; }
-
 };
 
 class CInvariantValueType : public CNormalType
@@ -543,6 +696,12 @@ public:
             PositiveValueType()->AsCodeRecursive(ETypeSyntaxPrecedence::Call, VisitedFlowTypes, bLinkable, Flag).AsCString());
     }
 
+    virtual bool IsPersistable() const override { return false; }
+
+    virtual bool IsExplicitlyCastable() const override { return false; }
+
+    virtual bool IsExplicitlyConcrete() const override { return false; }
+
     virtual bool CanBeCustomAccessorDataType() const override { return false; }
 };
 
@@ -567,6 +726,12 @@ public:
             PositiveValueType()->AsCodeRecursive(ETypeSyntaxPrecedence::Call, VisitedFlowTypes, bLinkable, Flag).AsCString());
     }
 
+    virtual bool IsPersistable() const override { return false; }
+
+    virtual bool IsExplicitlyCastable() const override { return false; }
+    
+    virtual bool IsExplicitlyConcrete() const override { return false; }
+
     virtual bool CanBeCustomAccessorDataType() const override { return false; };
 };
 
@@ -576,7 +741,6 @@ public:
 class CValueType : public CNormalType
 {
 public:
-
     CValueType(ETypeKind Kind, CSemanticProgram& Program, const CTypeBase* ValueType) : CNormalType(Kind, Program), _ValueType(ValueType) {}
 
     // CNormalType interface.
@@ -613,6 +777,8 @@ public:
     // CNormalType interface.
     virtual EComparability GetComparability() const override { return _ValueType->GetNormalType().GetComparability(); }
     virtual bool IsPersistable() const override { return _ValueType->GetNormalType().IsPersistable(); }
+    virtual bool IsExplicitlyCastable() const override { return false; }
+    virtual bool IsExplicitlyConcrete() const override { return false; }
 };
 
 /**
@@ -666,6 +832,16 @@ public:
     {
         return GetElementType()->GetNormalType().IsPersistable();
     }
+
+    virtual bool IsExplicitlyCastable() const override
+    {
+        return false;
+    }
+
+    virtual bool IsExplicitlyConcrete() const override
+    {
+        return false;
+    }
 };
 
 /**
@@ -687,6 +863,13 @@ public:
     {
         return CUTF8String("generator(%s)", GetElementType()->AsCodeRecursive(ETypeSyntaxPrecedence::Call, VisitedFlowTypes, bLinkable, Flag).AsCString());
     }
+
+    virtual bool IsPersistable() const override { return false; }
+
+    virtual bool IsExplicitlyCastable() const override { return false; }
+
+    virtual bool IsExplicitlyConcrete() const override { return false; }
+
     virtual bool CanBeCustomAccessorDataType() const override { return false; }
 };
 
@@ -742,6 +925,16 @@ public:
             !_bWeak &&
             GetKeyType()->GetNormalType().IsPersistable() &&
             GetValueType()->GetNormalType().IsPersistable();
+    }
+
+    virtual bool IsExplicitlyCastable() const override
+    {
+        return false;
+    }
+
+    virtual bool IsExplicitlyConcrete() const override
+    {
+        return false;
     }
 
     // CTypeBase interface.
@@ -846,6 +1039,8 @@ public:
     // CNormalType interface.
     UE_API virtual EComparability GetComparability() const override;
     UE_API virtual bool IsPersistable() const override;
+    virtual bool IsExplicitlyCastable() const override { return false; }
+    virtual bool IsExplicitlyConcrete() const override { return false; }
 
 private:
     ElementArray _Elements;
@@ -914,6 +1109,13 @@ public:
 
     // CTypeBase interface.
     UE_API virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override;
+
+    virtual bool IsPersistable() const override { return false; }
+
+    virtual bool IsExplicitlyCastable() const override { return false; }
+    
+    virtual bool IsExplicitlyConcrete() const override { return false; }
+
     virtual bool CanBeCustomAccessorDataType() const override { return false; }
 
     UE_API bool CanBeCalledFromPredicts() const;
@@ -972,8 +1174,6 @@ public:
     UE_API virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override;
 
     virtual bool CanBeCustomAccessorDataType() const override { return false; }
-
-    virtual bool RequiresCastable() const override { return _Child->RequiresCastable(); }
 
 private:
     ETypePolarity _Polarity;
@@ -1140,6 +1340,12 @@ public:
         return {_Name, _ValueType, _HasValue};
     }
 
+    virtual bool IsPersistable() const override { return false; }
+
+    virtual bool IsExplicitlyCastable() const override { return false; }
+    
+    virtual bool IsExplicitlyConcrete() const override { return false; }
+
     virtual bool CanBeCustomAccessorDataType() const override { return false; }
 
 private:
@@ -1169,6 +1375,8 @@ public:
     virtual EComparability GetComparability() const override { return EComparability::ComparableAndHashable; }
 
     virtual bool IsPersistable() const override { return true; }
+    virtual bool IsExplicitlyCastable() const override { return false; }
+    virtual bool IsExplicitlyConcrete() const override { return false; }
 
     virtual bool CanBeCustomAccessorDataType() const override { return true; }
     virtual bool CanBePredictsVarDataType() const override { return true; }
@@ -1207,6 +1415,8 @@ public:
 
     virtual EComparability GetComparability() const override { return EComparability::ComparableAndHashable; }
     virtual bool IsPersistable() const override { return true; }
+    virtual bool IsExplicitlyCastable() const override { return false; }
+    virtual bool IsExplicitlyConcrete() const override { return false; }
 
     virtual bool CanBeCustomAccessorDataType() const override { return true; }
     virtual bool CanBePredictsVarDataType() const override { return true; }
@@ -1218,6 +1428,38 @@ private:
     int64_t _MaxRanking;
 };
 
+struct STypeVariablePolarity
+{
+    const CTypeVariable* TypeVariable;
+    ETypePolarity Polarity;
+
+    friend bool operator<(const STypeVariablePolarity& Left, const STypeVariablePolarity& Right)
+    {
+        if (Left.TypeVariable < Right.TypeVariable)
+        {
+            return true;
+        }
+        if (Right.TypeVariable < Left.TypeVariable)
+        {
+            return false;
+        }
+        return Left.Polarity < Right.Polarity;
+    }
+};
+
+using STypeVariablePolarities = TArray<STypeVariablePolarity>;
+
+struct SNormalTypePolarity
+{
+    const CNormalType* NormalType;
+    const ETypePolarity Polarity;
+
+    friend bool operator==(const SNormalTypePolarity& Left, const SNormalTypePolarity& Right)
+    {
+        return Left.NormalType == Right.NormalType && Left.Polarity == Right.Polarity;
+    }
+};
+
 /**
  * Helper utilities for managing different types.
  **/
@@ -1227,11 +1469,11 @@ namespace SemanticTypeUtils
 
     VERSECOMPILER_API const CInterface* AsSingleInterface(const CNormalType& NegativeType, const CNormalType& PositiveType);
 
-    VERSECOMPILER_API TArray<STypeVariableSubstitution> Instantiate(const TArray<const CTypeVariable*>& TypeVariables);
+    VERSECOMPILER_API TArray<STypeVariableSubstitution> Instantiate(const TArray<const CTypeVariable*>& TypeVariables, const uint32_t UploadedAtFnVersion);
 
     VERSECOMPILER_API const CTypeBase* Substitute(const CTypeBase&, ETypePolarity Polarity, const TArray<STypeVariableSubstitution>& InstTypeVariables);
 
-    VERSECOMPILER_API const CFunctionType* Instantiate(const CFunctionType*);
+    VERSECOMPILER_API const CFunctionType* Instantiate(const CFunctionType* FunctionType, const uint32_t UploadedAtFnVersion);
 
     /// Replace all types with equivalent representations with a single
     /// canonical type - the type used when emitting code.  In particular,
@@ -1247,37 +1489,37 @@ namespace SemanticTypeUtils
     VERSECOMPILER_API const CTypeBase& AsNegative(const CTypeBase&, const TArray<SInstantiatedTypeVariable>&);
 
     /// Constrain `PositiveType1` to be a subtype of `NegativeType2`
-    VERSECOMPILER_API bool Constrain(const CTypeBase* PositiveType1, const CTypeBase* NegativeType2);
+    VERSECOMPILER_API bool Constrain(const CTypeBase* PositiveType1, const CTypeBase* NegativeType2, const uint32_t UploadedAtFnVersion);
 
     /// Determine if `PositiveType1` is a subtype of `PositiveType2`
-    VERSECOMPILER_API bool IsSubtype(const CTypeBase* PositiveType1, const CTypeBase* PositiveType2);
+    VERSECOMPILER_API bool IsSubtype(const CTypeBase* PositiveType1, const CTypeBase* PositiveType2, const uint32_t UploadedAtFnVersion);
     
     /// Determine if `PositiveType1` is equivalent to `PositiveType2`
-    VERSECOMPILER_API bool IsEquivalent(const CTypeBase* PositiveType1, const CTypeBase* PositiveType2);
+    VERSECOMPILER_API bool IsEquivalent(const CTypeBase* PositiveType1, const CTypeBase* PositiveType2, const uint32_t UploadedAtFnVersion);
 
     /// Determine if argument `PositiveType1` is a match for parameter `NegativeType2`
-    VERSECOMPILER_API bool Matches(const CTypeBase* PositiveType1, const CTypeBase* NegativeType2);
+    VERSECOMPILER_API bool Matches(const CTypeBase* PositiveType1, const CTypeBase* NegativeType2, const uint32_t UploadedAtFnVersion);
 
-    VERSECOMPILER_API const CTypeBase& SkipIdentityFlowType(const CFlowType&, ETypePolarity);
+    VERSECOMPILER_API const CTypeBase& SkipIdentityFlowType(const CFlowType&, ETypePolarity, const uint32_t UploadedAtFnVersion);
 
-    VERSECOMPILER_API const CTypeBase& SkipIdentityFlowType(const CTypeBase&, ETypePolarity);
+    VERSECOMPILER_API const CTypeBase& SkipIdentityFlowType(const CTypeBase&, ETypePolarity, const uint32_t UploadedAtFnVersion);
 
     VERSECOMPILER_API const CTypeBase& SkipEmptyFlowType(const CTypeBase&);
 
     /// Compute the join of Type1 and Type2: the "least" type that contains all values contained by either Type1 or Type2.
-    VERSECOMPILER_API const CTypeBase* Join(const CTypeBase* Type1, const CTypeBase* Type2);
+    VERSECOMPILER_API const CTypeBase* Join(const CTypeBase* Type1, const CTypeBase* Type2, const uint32_t UploadedAtFnVersion);
 
     /// Compute the meet of Type1 and Type2: the "greatest" type that contains only values contained by both Type1 and Type2.
-    VERSECOMPILER_API const CTypeBase* Meet(const CTypeBase* Type1, const CTypeBase* Type2);
+    VERSECOMPILER_API const CTypeBase* Meet(const CTypeBase* Type1, const CTypeBase* Type2, const uint32_t UploadedAtFnVersion);
 
     /// Determine whether there two types are distinct; i.e. that there are no values that are members of both types.
-    VERSECOMPILER_API bool AreDomainsDistinct(const CTypeBase* DomainType1, const CTypeBase* DomainType2);
+    VERSECOMPILER_API bool AreDomainsDistinct(const CTypeBase* DomainType1, const CTypeBase* DomainType2, const uint32_t UploadedAtFnVersion);
 
     VERSECOMPILER_API bool IsUnknownType(const CTypeBase* Type);
 
     VERSECOMPILER_API bool IsAttributeType(const CTypeBase* Type);
 
-    VERSECOMPILER_API void VisitAllDefinitions(const CTypeBase* Type, const TFunction<void(const CDefinition&,const CSymbol&)>& Functor);
+    VERSECOMPILER_API void VisitAllDefinitions(const CTypeBase* Type, const CAstPackage* VisitorPackage, const TFunction<void(const CDefinition&,const CSymbol&)>& Functor);
 
     /// Apply a function to each immediately possibly contained value's type.
     /// Note for `CFunctionType`, the function is not applied, as values of a
@@ -1295,6 +1537,15 @@ namespace SemanticTypeUtils
             && NormalType.AsChecked<CArrayType>().IsStringType();
     }
 
+    // Returns whether the type is a localizable message type
+    bool IsMessageType(const CNormalType& NormalType);
+
+    // Returns whether the type is agent
+    bool IsAgentTypeExclusive(const CTypeBase* Type);
+
+    // Returns whether the type is a leaderboard type
+    bool IsLeaderboardType(const CNormalType& NormalType);
+
     // Returns whether a type can be used with @editable.
     // An enum is used instead of a bool to make it possible to produce a more informative error message.
     enum class EIsEditable
@@ -1303,6 +1554,8 @@ namespace SemanticTypeUtils
         NotEditableType,
         MissingConcrete,
         CastableTypesNotEditable,
+        // @HACK: corresponds to hack in SemanticTypeUtils::IsEditableClassType
+        ClassifiableSubsetParametricArgumentInvalid,
     };
     VERSECOMPILER_API const char* IsEditableToCMessage(EIsEditable IsEditable);
     VERSECOMPILER_API EIsEditable IsEditableType(const uLang::CTypeBase* Type, const CAstPackage* ContextPackage);
@@ -1310,10 +1563,23 @@ namespace SemanticTypeUtils
 
     VERSECOMPILER_API const CTypeBase* RemovePointer(const CTypeBase* Type /* can be null */, ETypePolarity Polarity);
     VERSECOMPILER_API const CTypeBase* RemoveReference(const CTypeBase* Type /* can be null */, ETypePolarity Polarity);
+    VERSECOMPILER_API const CNormalType& StripVariableAndConstraints(const CNormalType&);
+    VERSECOMPILER_API const CNormalType& StripVariableAndConstraints(const CNormalType&, ETypeConstraintFlags& outConstraintFlags);
     VERSECOMPILER_API CClassDefinition* EnclosingClassOfDataDefinition(const CDataDefinition* Def /* can be null */);
+
+    VERSECOMPILER_API const CTypeBase* DecayReference(const CTypeBase*);
+    VERSECOMPILER_API const CTypeBase* DecayReference(const CTypeBase&);
+
+    VERSECOMPILER_API void FillTypeVariablePolarities(
+        const CTypeBase*,
+        ETypePolarity,
+        STypeVariablePolarities&);
+    VERSECOMPILER_API void FillTypeVariablePolaritiesImpl(
+        const CTypeBase*,
+        ETypePolarity,
+        STypeVariablePolarities&,
+        TArray<SNormalTypePolarity>& Visited);
 }
-
-
 }  // namespace uLang
 
 #undef UE_API

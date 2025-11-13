@@ -8,14 +8,7 @@
 #include "GameInputLogging.h"
 #include "Misc/App.h"
 #include "Modules/ModuleManager.h"
-
-#if GAME_INPUT_SUPPORT
-THIRD_PARTY_INCLUDES_START
-#include "Microsoft/AllowMicrosoftPlatformTypes.h"
-#include <GameInput.h>
-#include "Microsoft/HideMicrosoftPlatformTypes.h"
-THIRD_PARTY_INCLUDES_END
-#endif	// GAME_INPUT_SUPPORT
+#include "GameInputBaseIncludes.h"
 
 namespace UE::GameInput
 {
@@ -36,6 +29,8 @@ bool FGameInputWindowsModule::IsAvailable()
 TSharedPtr<IInputDevice> FGameInputWindowsModule::CreateInputDevice(const TSharedRef<FGenericApplicationMessageHandler>& InMessageHandler)
 {
 #if GAME_INPUT_SUPPORT
+	//Get FGameInputBaseModule before anything else to make sure that it is loaded
+	FGameInputBaseModule& BaseModule = FGameInputBaseModule::Get();
 	IGameInput* BaseGameInputPtr = FGameInputBaseModule::GetGameInput();
 	TSharedPtr<FGameInputWindowsInputDevice> DevicePtr = MakeShared<FGameInputWindowsInputDevice>(InMessageHandler, BaseGameInputPtr);
 	
@@ -44,8 +39,7 @@ TSharedPtr<IInputDevice> FGameInputWindowsModule::CreateInputDevice(const TShare
 		DevicePtr->Initialize();
 	}
 	else
-	{
-		FGameInputBaseModule& BaseModule = FGameInputBaseModule::Get();
+	{	
 		BaseModule.OnGameInputCreation.AddLambda([&DevicePtr](IGameInput* GameInputPtr)
 		{
 			if (ensure(DevicePtr.IsValid()))

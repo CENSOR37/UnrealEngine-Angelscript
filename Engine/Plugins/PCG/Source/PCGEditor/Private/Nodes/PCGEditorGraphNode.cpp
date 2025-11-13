@@ -1,6 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "PCGEditorGraphNode.h"
+#include "Nodes/PCGEditorGraphNode.h"
 
 #include "PCGNode.h"
 #include "PCGPin.h"
@@ -17,6 +17,8 @@
 
 #include "SPCGEditorGraphNode.h"
 #include "SPCGEditorGraphNodeCompact.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGEditorGraphNode)
 
 #define LOCTEXT_NAMESPACE "PCGEditorGraphNode"
 
@@ -101,9 +103,10 @@ void UPCGEditorGraphNode::OnRenameNode(const FString& NewName)
 	const FName Name = FName(NewName);
 	if (PCGNode->NodeTitle != Name)
 	{
-		Modify();
-		PCGNode->Modify();
-		PCGNode->NodeTitle = Name;
+		if (PCGNode->SetNodeTitle(Name))
+		{
+			Modify();
+		}
 	}
 }
 

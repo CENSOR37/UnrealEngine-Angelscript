@@ -236,14 +236,6 @@
 			]
 		},
 		{
-			"Name": "DNAInterchange",
-			"Type": "Editor",
-			"LoadingPhase": "Default",
-			"PlatformAllowList": [
-				"Win64"
-			]
-		},
-		{
 			"Name": "MeshTrackerInterface",
 			"Type": "Editor",
 			"LoadingPhase": "Default",
@@ -326,6 +318,16 @@
 		{
 			"Name": "MetaHuman",
 			"LoadingPolicy": "Editor",
+			"ConfigGenerationPolicy": "Auto"
+		},
+		{
+			"Name": "MetaHuman_Properties",
+			"LoadingPolicy": "PropertyNames",
+			"ConfigGenerationPolicy": "Auto"
+		},
+		{
+			"Name": "MetaHuman_Tooltips",
+			"LoadingPolicy": "ToolTips",
 			"ConfigGenerationPolicy": "Auto"
 		}
 	]

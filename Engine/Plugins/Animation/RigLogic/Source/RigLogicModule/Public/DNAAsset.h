@@ -6,6 +6,8 @@
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
 
+#include "Misc/TransactionallySafeRWLock.h"
+
 #include "Engine/AssetUserData.h"
 #include "Interfaces/Interface_AssetUserData.h"
 
@@ -34,7 +36,7 @@ enum class EDNADataLayer: uint8;
   * Currently, the design-time part still loads the geometry, as it is needed for the skeletal mesh update; once SkeletalMeshDNAReader is
   * fully implemented, it will be able to read the geometry directly from the SkeletalMesh and won't load it into this asset 
   **/
-UCLASS(MinimalAPI, BlueprintType, meta = (DisplayName = "MetaHuman DNA data"))
+UCLASS(MinimalAPI, BlueprintType, meta = (DisplayName = "MetaHuman DNA Data"))
 class UDNAAsset : public UAssetUserData
 {
 	GENERATED_BODY()
@@ -103,6 +105,12 @@ public:
 	UE_API TSharedPtr<FSharedRigRuntimeContext> GetRigRuntimeContext();
 	UE_API TSharedPtr<FDNAIndexMapping> GetDNAIndexMapping(const USkeleton* Skeleton, const USkeletalMesh* SkeletalMesh);
 
+	/** 
+	 * Convert the UDNAAsset to a shared ref to IDNAReader
+	 */ 
+	UE_API TSharedRef<IDNAReader> GetDnaReaderFromAsset();
+
+
 private:
 	friend struct FAnimNode_RigLogic;
 	friend struct FRigUnit_RigLogic;
@@ -132,13 +140,13 @@ private:
 
 private:
 	// Synchronize DNA updates
-	FRWLock DNAUpdateLock;
+	FTransactionallySafeRWLock DNAUpdateLock;
 
 	// Synchronize Rig Runtime Context updates
-	FRWLock RigRuntimeContextUpdateLock;
+	FTransactionallySafeRWLock RigRuntimeContextUpdateLock;
 
 	// Synchronize DNA Index Mapping updates
-	FRWLock DNAIndexMappingUpdateLock;
+	FTransactionallySafeRWLock DNAIndexMappingUpdateLock;
 
 	/** Part of the .dna file needed for run-time execution of RigLogic;
 	 **/

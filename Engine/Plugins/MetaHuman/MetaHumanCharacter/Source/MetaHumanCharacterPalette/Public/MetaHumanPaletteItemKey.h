@@ -86,6 +86,8 @@ private:
 	UPROPERTY(VisibleAnywhere, Category = "Pipeline", meta=(Untracked))
 	TSoftObjectPtr<UObject> PrincipalAssetOrExternalWardrobeItem;
 
-	UPROPERTY(VisibleAnywhere, Category = "Pipeline")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pipeline", meta = (AllowPrivateAccess))
 	bool bReferencesExternalWardrobeItem = false;
 };
+
+

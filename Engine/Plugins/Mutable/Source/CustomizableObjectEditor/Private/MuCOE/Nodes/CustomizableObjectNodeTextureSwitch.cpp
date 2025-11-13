@@ -5,6 +5,8 @@
 #include "MuCO/CustomizableObjectCustomVersion.h"
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeTextureSwitch)
+
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
 
 
@@ -30,7 +32,7 @@ void UCustomizableObjectNodeTextureSwitch::BackwardsCompatibleFixup(int32 Custom
 
 FName UCustomizableObjectNodeTextureSwitch::GetCategory() const
 {
-	return UEdGraphSchema_CustomizableObject::PC_Image;
+	return UEdGraphSchema_CustomizableObject::PC_Texture;
 }
 
 

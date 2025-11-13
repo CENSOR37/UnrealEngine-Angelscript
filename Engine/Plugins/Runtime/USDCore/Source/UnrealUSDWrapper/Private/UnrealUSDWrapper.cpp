@@ -26,11 +26,17 @@
 #include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(UnrealUSDWrapper)
+
 #define LOCTEXT_NAMESPACE "UnrealUSDWrapper"
 
 #if USE_USD_SDK
 
 #include "USDIncludesStart.h"
+
+#if !USE_USD_MEMORY_MANAGER
+#include "pxr/base/arch/memoryOverloads.h"
+#endif
 
 #include "pxr/base/gf/rotation.h"
 #include "pxr/base/plug/plugin.h"
@@ -90,6 +96,9 @@ namespace UnrealIdentifiers
 	const TfToken LOD("LOD");
 	const TfToken LodSubtreeAPI("LodSubtreeAPI");
 	const TfToken UnrealLodSubtreeLevels = TfToken("unreal:lodSubtree:levels");
+	
+	const TfToken SubdivisionAPI("SubdivisionAPI");
+	const TfToken SubdivisionLevel = TfToken("unreal:subdivisionLevel");
 
 	const TfToken MaterialAssignment = TfToken("unrealMaterial");
 	const TfToken Unreal = TfToken("unreal");
@@ -177,6 +186,18 @@ namespace UnrealIdentifiers
 	const TfToken CollapsingAllow = TfToken("allow");
 	const TfToken CollapsingDefault = TfToken("default");
 	const TfToken CollapsingNever = TfToken("never");
+
+	const TfToken NaniteAssemblyRootAPI = TfToken("NaniteAssemblyRootAPI");
+	const TfToken NaniteAssemblyExternalRefAPI = TfToken("NaniteAssemblyExternalRefAPI");
+	const TfToken NaniteAssemblySkelBindingAPI = TfToken("NaniteAssemblySkelBindingAPI");
+	const TfToken UnrealNaniteAssemblyMeshType = TfToken("unreal:naniteAssembly:meshType");
+	const TfToken UnrealNaniteAssemblyMeshAssetPath = TfToken("unreal:naniteAssembly:meshAssetPath");
+	const TfToken UnrealNaniteAssemblySkeleton = TfToken("unreal:naniteAssembly:skeleton");
+	const TfToken PrimvarsUnrealNaniteAssemblyBindJoints = TfToken("primvars:unreal:naniteAssembly:bindJoints");
+	const TfToken PrimvarsUnrealNaniteAssemblyBindJointWeights = TfToken("primvars:unreal:naniteAssembly:bindJointWeights");
+	const TfToken NaniteAssemblyStaticMesh = TfToken("staticMesh");
+	const TfToken NaniteAssemblySkeletalMesh = TfToken("skeletalMesh");
+
 }	 // namespace UnrealIdentifiers
 
 bool IUsdPrim::IsValidPrimName(const FString& Name, FText& OutReason)
@@ -520,8 +541,89 @@ namespace UsdWrapperUtils
 	}
 }
 
-#if USE_USD_SDK
+FSdfTimeCode::FSdfTimeCode(double InTime)
+	: Time(InTime)
+{
+}
 
+FSdfTimeCode::operator double() const
+{
+	return Time;
+}
+
+FSdfAssetPath::FSdfAssetPath(const FString& InAssetPath, const FString& InResolvedPath)
+	: AssetPath(InAssetPath)
+	, ResolvedPath(InResolvedPath)
+{
+}
+
+FSdfAssetPath::operator FString() const
+{
+	return AssetPath;
+}
+
+FQuat4h::FQuat4h(float InX, float InY, float InZ, float InW)
+	: X(InX)
+	, Y(InY)
+	, Z(InZ)
+	, W(InW)
+{
+}
+
+FQuat4h::FQuat4h(const FQuat4f& InQuat)
+	: X(InQuat.X)
+	, Y(InQuat.Y)
+	, Z(InQuat.Z)
+	, W(InQuat.W)
+{
+}
+
+FQuat4h::operator FQuat4f() const
+{
+	return FQuat4f{X, Y, Z, W};
+}
+
+FVector3h::FVector3h(float InX, float InY, float InZ)
+	: X(InX)
+	, Y(InY)
+	, Z(InZ)
+{
+}
+
+FVector3h::FVector3h(const FVector3f& InVector)
+	: X(InVector.X)
+	, Y(InVector.Y)
+	, Z(InVector.Z)
+{
+}
+
+FVector3h::operator FVector3f() const
+{
+	return FVector3f{X, Y, Z};
+}
+
+FVector4h::FVector4h(float InX, float InY, float InZ, float InW)
+	: X(InX)
+	, Y(InY)
+	, Z(InZ)
+	, W(InW)
+{
+}
+
+FVector4h::FVector4h(const FVector4f& InVector)
+	: X(InVector.X)
+	, Y(InVector.Y)
+	, Z(InVector.Z)
+	, W(InVector.W)
+{
+}
+
+FVector4h::operator FVector4f() const
+{
+	return FVector4f{X, Y, Z, W};
+}
+
+#if USE_USD_SDK
 double UnrealUSDWrapper::GetDefaultTimeCode()
 {
 	return UsdTimeCode::Default().GetValue();
@@ -843,7 +945,8 @@ namespace UE::UnrealUSDWrapper::Private
 			// Layers are cached in the layer registry independently of the stage cache. If the layer is already in
 			// the registry by the time we try to open a stage, even if we're not using a stage cache at all the
 			// layer will be reused and the file will *not* be re-read, so here we manually reload them.
-			pxr::SdfLayerHandleVector StageLayers = Stage->GetLayerStack();
+			// GetUsedLayers also returns layers from external references and such
+			pxr::SdfLayerHandleVector StageLayers = Stage->GetUsedLayers();
 			for (pxr::SdfLayerHandle StageLayer : StageLayers)
 			{
 				if (LoadedLayers.count(StageLayer) > 0)
@@ -985,14 +1088,14 @@ UE::FUsdStage UnrealUSDWrapper::NewStage()
 #endif	  // #if USE_USD_SDK
 }
 
-UE::FUsdStage UnrealUSDWrapper::GetClipboardStage()
+UE::FUsdStage UnrealUSDWrapper::GetClipboardStage(bool bCreateIfNeeded)
 {
 	static UE::FUsdStage ClipboardStage;
 
 #if USE_USD_SDK
 	FScopedUsdAllocs UsdAllocs;
 
-	if (!ClipboardStage)
+	if (!ClipboardStage && bCreateIfNeeded)
 	{
 		// Use this specific name so that we can check for it on our automated tests
 		pxr::UsdStageCacheContext StageCacheContext{pxr::UsdUtilsStageCache::Get()};
@@ -1055,6 +1158,12 @@ void UnrealUSDWrapper::ClearDiagnosticDelegate()
 {
 }
 
+// Memory wrapper is declared in ModuleBoilerPlate.h
+// Needed for FMemory::Malloc to fit the signature of std::malloc
+void* FMemory_Malloc(size_t Size, size_t Alignment);
+// Needed for FMemory::Free to fit the signature of std::free
+void FMemory_Free(void* Data);
+
 class FUnrealUSDWrapperModule : public IUnrealUSDWrapperModule
 {
 public:
@@ -1063,35 +1172,60 @@ public:
 #if USE_USD_SDK
 		LLM_SCOPE_BYTAG(Usd);
 
+#if !USE_USD_MEMORY_MANAGER
+		pxr::MemoryOverloads::RegisterMallocFree(FMemory_Malloc, FMemory_Free);
+#endif
+		
 		// Path to USD base plugins
 		FString UsdPluginsPath = FPaths::Combine(TEXT(".."), TEXT("ThirdParty"), TEXT("USD"), TEXT("UsdResources"));
 		UsdPluginsPath = FPaths::ConvertRelativePathToFull(UsdPluginsPath);
 #if PLATFORM_WINDOWS
-		UsdPluginsPath /= FPaths::Combine(TEXT("Win64"), TEXT("plugins"));
+#if PLATFORM_CPU_ARM_FAMILY
+		UsdPluginsPath /= FPaths::Combine(TEXT("Win64"), TEXT("Arm64"), TEXT("plugins"));
+#else
+		UsdPluginsPath /= FPaths::Combine(TEXT("Win64"), TEXT("X64"), TEXT("plugins"));
+#endif
 #elif PLATFORM_LINUX
-		UsdPluginsPath /= FPaths::Combine(TEXT("Linux"), TEXT("plugins"));
+#if PLATFORM_CPU_ARM_FAMILY
+		UsdPluginsPath /= FPaths::Combine(TEXT("Linux"), TEXT("Arm64"), TEXT("plugins"));
+#else
+		UsdPluginsPath /= FPaths::Combine(TEXT("Linux"), TEXT("X64"), TEXT("plugins"));
+#endif
 #elif PLATFORM_MAC
 		UsdPluginsPath /= FPaths::Combine(TEXT("Mac"), TEXT("plugins"));
 #endif	  // PLATFORM_WINDOWS
 
 #ifdef USE_LIBRARIES_FROM_PLUGIN_FOLDER
-		// e.g. "../../../Engine/Plugins/Runtime/USDCore/Source/ThirdParty"
+		// e.g. "../../../Engine/Plugins/Runtime/USDCore/Source/ThirdParty/USD"
 		FString TargetDllFolder = FPaths::Combine(
 			IPluginManager::Get().FindPlugin(TEXT("USDCore"))->GetBaseDir(),
 			TEXT("Source"),
-			TEXT("ThirdParty")
+			TEXT("ThirdParty"),
+			TEXT("USD")
 		);
 
 #if PLATFORM_WINDOWS
-		TargetDllFolder /= FPaths::Combine(TEXT("USD"), TEXT("bin"));
+		// VS2015 aligns with UnrealBuildTool's
+		// Target.WindowsPlatform.GetVisualStudioCompilerVersionName()
+#if PLATFORM_CPU_ARM_FAMILY
+		TargetDllFolder /= FPaths::Combine(TEXT("VS2015"), TEXT("ARM64"), TEXT("bin"));
+#else
+		TargetDllFolder /= FPaths::Combine(TEXT("VS2015"), TEXT("x64"), TEXT("bin"));
+#endif
 #elif PLATFORM_LINUX
-		TargetDllFolder /= FPaths::Combine(TEXT("Linux"), TEXT("bin"), TEXT("x86_64-unknown-linux-gnu"));
+#if PLATFORM_CPU_ARM_FAMILY
+		TargetDllFolder /= FPaths::Combine(TEXT("Unix"), TEXT("aarch64-unknown-linux-gnueabi"), TEXT("lib"));
+#else
+		TargetDllFolder /= FPaths::Combine(TEXT("Unix"), TEXT("x86_64-unknown-linux-gnu"), TEXT("lib"));
+#endif
 #elif PLATFORM_MAC
-		TargetDllFolder /= FPaths::Combine(TEXT("Mac"), TEXT("bin"));
+		TargetDllFolder /= FPaths::Combine(TEXT("Mac"), TEXT("lib"));
 #endif	  // PLATFORM_WINDOWS
 
 #else
-		FString TargetDllFolder = FPlatformProcess::BaseDir();
+		FString TargetDllFolder = FPlatformProcess::ExecutablePath();
+		FPaths::NormalizeFilename(TargetDllFolder);
+		TargetDllFolder = FPaths::GetPath(TargetDllFolder);
 #endif	  // USE_LIBRARIES_FROM_PLUGIN_FOLDER
 
 		// Path to the MaterialX standard data libraries.
@@ -1152,12 +1286,23 @@ public:
 		}
 
 		// Set the default search path for USD's default resolver using any path specified in the settings.
-		const TArray<FDirectoryPath> SearchPath = ProjectSettings->DefaultResolverSearchPath;
+		TArray<FDirectoryPath> SearchPath = ProjectSettings->DefaultResolverSearchPath;
+
+		FString ArSearchPathEnvVar = FPlatformMisc::GetEnvironmentVariable(TEXT("PXR_AR_DEFAULT_SEARCH_PATH"));
+		if (!ArSearchPathEnvVar.IsEmpty())
+		{
+			TArray<FString> SearchPaths;
+			ArSearchPathEnvVar.ParseIntoArray(SearchPaths, FPlatformMisc::GetPathVarDelimiter());
+			SearchPath.Append(SearchPaths);
+		}
+
 		UnrealUSDWrapper::SetDefaultResolverDefaultSearchPath(SearchPath);
 
 #endif	  // USE_USD_SDK
 
+#if USE_USD_MEMORY_MANAGER
 		FUsdMemoryManager::Initialize();
+#endif
 
 		UsdUnreal::MaterialUtils::RegisterRenderContext(UnrealIdentifiers::UniversalRenderContext);
 		UsdUnreal::MaterialUtils::RegisterRenderContext(UnrealIdentifiers::UnrealRenderContext);
@@ -1192,7 +1337,9 @@ public:
 		UsdUnreal::MaterialUtils::UnregisterRenderContext(UnrealIdentifiers::UniversalRenderContext);
 		UsdUnreal::MaterialUtils::UnregisterRenderContext(UnrealIdentifiers::UnrealRenderContext);
 
+#if USE_USD_MEMORY_MANAGER
 		FUsdMemoryManager::Shutdown();
+#endif
 	}
 };
 

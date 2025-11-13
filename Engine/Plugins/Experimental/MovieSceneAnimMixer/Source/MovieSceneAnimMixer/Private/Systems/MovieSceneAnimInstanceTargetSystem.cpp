@@ -178,11 +178,11 @@ bool FSequencerMixedAnimInstanceProxy::Evaluate(FPoseContext& Output)
 
 	if (MixerTask)
 	{
-		using namespace UE::AnimNext;
+		using namespace UE::UAF;
 		FDataHandle RefPoseHandle = FDataRegistry::Get()->GetOrGenerateReferencePose(SkeletalMeshComponent);
 		FAnimNextGraphReferencePose GraphReferencePose(RefPoseHandle);
 
-		const UE::AnimNext::FReferencePose& RefPose = RefPoseHandle.GetRef<UE::AnimNext::FReferencePose>();
+		const UE::UAF::FReferencePose& RefPose = RefPoseHandle.GetRef<UE::UAF::FReferencePose>();
 		FAnimNextGraphLODPose ResultPose;
 		ResultPose.LODPose = FLODPoseHeap(RefPose, LODLevel, true, Output.ExpectsAdditivePose());
 
@@ -296,7 +296,7 @@ namespace UE::MovieScene
 	struct FPreAnimatedMixedSkeletalAnimationState
 	{
 		EAnimationMode::Type AnimationMode;
-		TStrongObjectPtr<UAnimInstance> CachedAnimInstance;
+		TWeakObjectPtr<UAnimInstance> CachedAnimInstance;
 		FSkeletalMeshRestoreState SkeletalMeshRestoreState;
 	};
 
@@ -313,7 +313,7 @@ namespace UE::MovieScene
 			if (ensure(Component))
 			{
 				OutCachedValue.AnimationMode = Component->GetAnimationMode();
-				OutCachedValue.CachedAnimInstance.Reset(Component->AnimScriptInstance);
+				OutCachedValue.CachedAnimInstance = Component->AnimScriptInstance;
 				OutCachedValue.SkeletalMeshRestoreState.SaveState(Component);
 			}
 			return OutCachedValue;
@@ -338,10 +338,11 @@ namespace UE::MovieScene
 				// if we're using same anim blueprint, we don't want to keep reinitializing it. 
 				Component->SetAnimationMode(InOutCachedValue.AnimationMode);
 			}
-			UAnimInstance* PreviousAnimInstance = InOutCachedValue.CachedAnimInstance.Get();
-			if (PreviousAnimInstance && IsValid(PreviousAnimInstance) && PreviousAnimInstance->GetSkelMeshComponent() == Component)
+
+			TStrongObjectPtr<UAnimInstance> PreviousAnimInstance = InOutCachedValue.CachedAnimInstance.Pin();
+			if (PreviousAnimInstance && IsValid(PreviousAnimInstance.Get()) && PreviousAnimInstance->GetSkelMeshComponent() == Component)
 			{
-				Component->AnimScriptInstance = PreviousAnimInstance;
+				Component->AnimScriptInstance = PreviousAnimInstance.Get();
 				InOutCachedValue.CachedAnimInstance.Reset();
 				if (Component->AnimScriptInstance && Component->GetSkeletalMeshAsset() && Component->AnimScriptInstance->CurrentSkeleton != Component->GetSkeletalMeshAsset()->GetSkeleton())
 				{
@@ -446,7 +447,12 @@ namespace UE::MovieScene
 			TWeakObjectPtr CurrentAnimInstanceWeakPtr (SkeletalMeshComponent->GetAnimInstance());
 			TWeakObjectPtr SkeletalMeshComponentWeakPtr (SkeletalMeshComponent);
 #endif
-			
+			// By using the anim instance target, we are implicitly using AnimationCustomMode. We set it here explicitly to ensure the first frame initializes properly.
+			if (SkeletalMeshComponent->GetAnimationMode() != EAnimationMode::AnimationCustomMode)
+			{
+				SkeletalMeshComponent->SetAnimationMode(EAnimationMode::AnimationCustomMode);
+			}
+
 			USequencerMixedAnimInstance* SequencerInstance = FAnimCustomInstanceHelper::BindToSkeletalMeshComponent<USequencerMixedAnimInstance>(SkeletalMeshComponent, bWasCreated);
 
 			if (SequencerInstance)
@@ -476,19 +482,8 @@ namespace UE::MovieScene
 						FAnimCustomInstanceHelper::UnbindFromSkeletalMeshComponent<USequencerMixedAnimInstance>(SkeletalMeshComponentWeakPtr.Get());
 					}
 				});
-				
-				auto UnregisteredLambda = USkeletalMeshComponent::FOnSkeletalMeshUnregisteredDelegate::CreateLambda([CurrentAnimInstanceWeakPtr, SkeletalMeshComponentWeakPtr](const USkeletalMeshComponent* InMeshComponent)
-				{
-					if (CurrentAnimInstanceWeakPtr.IsValid() && SkeletalMeshComponentWeakPtr.IsValid() && InMeshComponent == SkeletalMeshComponentWeakPtr.Get())
-					{
-						FAnimCustomInstanceHelper::UnbindFromSkeletalMeshComponent<USequencerMixedAnimInstance>(SkeletalMeshComponentWeakPtr.Get());
-					}
-				});
-
-				FDelegateHandle SkeletalMeshUnregisteredHandle = SkeletalMeshComponent->RegisterOnSkeletalMeshUnregistered(UnregisteredLambda);
 			
 				System->PreCompileHandles.Add(PreCompileHandle);
-				System->MeshUnregisteredHandles.Add({SkeletalMeshUnregisteredHandle, SkeletalMeshComponentWeakPtr});
 			}
 #endif
 			
@@ -551,14 +546,6 @@ UMovieSceneAnimInstanceTargetSystem::~UMovieSceneAnimInstanceTargetSystem()
 		for (FDelegateHandle Handle : PreCompileHandles)
 		{
 			GEditor->OnBlueprintPreCompile().Remove(Handle);
-		}
-
-		for (TTuple<FDelegateHandle, TWeakObjectPtr<USkeletalMeshComponent>> HandlePair : MeshUnregisteredHandles)
-		{
-			if (TStrongObjectPtr<USkeletalMeshComponent> SkeletalMeshComponent = HandlePair.Value.Pin())
-			{
-				SkeletalMeshComponent->UnregisterOnSkeletalMeshUnregistered(HandlePair.Key);
-			}
 		}
 	}
 }

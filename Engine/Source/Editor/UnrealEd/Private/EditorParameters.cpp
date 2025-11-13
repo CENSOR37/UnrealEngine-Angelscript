@@ -12,8 +12,9 @@
 #include "MaterialEditor/DEditorStaticSwitchParameterValue.h"
 #include "MaterialEditor/DEditorTextureParameterValue.h"
 #include "MaterialEditor/DEditorTextureCollectionParameterValue.h"
+#include "MaterialEditor/DEditorParameterCollectionParameterValue.h"
 #include "MaterialEditor/DEditorVectorParameterValue.h"
-#include "MaterialTypes.h"
+#include "Materials/MaterialParameters.h"
 #include "Math/Color.h"
 #include "Math/Vector4.h"
 #include "Misc/AssertionMacros.h"
@@ -63,6 +64,11 @@ UDEditorTextureCollectionParameterValue::UDEditorTextureCollectionParameterValue
 {
 }
 
+UDEditorParameterCollectionParameterValue::UDEditorParameterCollectionParameterValue(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+}
+
 UDEditorVectorParameterValue::UDEditorVectorParameterValue(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -91,6 +97,8 @@ static UDEditorParameterValue* CreateParameter_Scalar(UObject* Owner, const FMat
 		Parameter->ParameterValue = Meta.Value.AsScalar();
 		Parameter->SliderMin = Meta.ScalarMin;
 		Parameter->SliderMax = Meta.ScalarMax;
+		Parameter->Enumeration = Meta.ScalarEnumeration;
+		Parameter->EnumerationIndex = Meta.ScalarEnumerationIndex;
 		Parameter->AtlasData.bIsUsedAsAtlasPosition = Meta.bUsedAsAtlasPosition;
 		Parameter->AtlasData.Atlas = Meta.ScalarAtlas;
 		Parameter->AtlasData.Curve = Meta.ScalarCurve;
@@ -184,6 +192,16 @@ static UDEditorParameterValue* CreateParameter_StaticSwitch(UObject* Owner, cons
 	return Parameter;
 }
 
+static UDEditorParameterValue* CreateParameter_ParameterCollection(UObject* Owner, const FMaterialParameterMetadata& Meta)
+{
+	UDEditorParameterCollectionParameterValue* Parameter = NewObject<UDEditorParameterCollectionParameterValue>(Owner);
+	if (Meta.Value.Type == EMaterialParameterType::ParameterCollection)
+	{
+		Parameter->ParameterValue = Meta.Value.ParameterCollection;
+	}
+	return Parameter;
+}
+
 static UDEditorParameterValue* CreateParameter_StaticComponentMask(UObject* Owner, const FMaterialParameterMetadata& Meta)
 {
 	UDEditorStaticComponentMaskParameterValue* Parameter = NewObject<UDEditorStaticComponentMaskParameterValue>(Owner);
@@ -214,6 +232,7 @@ UDEditorParameterValue* UDEditorParameterValue::Create(UObject* Owner,
 	case EMaterialParameterType::SparseVolumeTexture: Parameter = CreateParameter_SparseVolumeTexture(Owner, Meta); break;
 	case EMaterialParameterType::Font: Parameter = CreateParameter_Font(Owner, Meta); break;
 	case EMaterialParameterType::StaticSwitch: Parameter = CreateParameter_StaticSwitch(Owner, Meta); break;
+	case EMaterialParameterType::ParameterCollection: Parameter = CreateParameter_ParameterCollection(Owner, Meta); break;
 	case EMaterialParameterType::StaticComponentMask: Parameter = CreateParameter_StaticComponentMask(Owner, Meta); break;
 	default: break;
 	}

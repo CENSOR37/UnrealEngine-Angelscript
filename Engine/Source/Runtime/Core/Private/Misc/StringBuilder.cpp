@@ -24,24 +24,31 @@ TStringBuilderBase<C>::~TStringBuilderBase()
 {
 	if (bIsDynamic)
 	{
-		FreeBuffer(Base, static_cast<SIZE_T>(End - Base));
+		FreeBuffer(Base);
 	}
 }
 
 template <typename C>
 void TStringBuilderBase<C>::Extend(SIZE_T ExtraCapacity)
 {
+	checkf(!bIsExternal, TEXT("Extending the capacity of an external string builder is not supported. "
+		"Size = %" SIZE_T_FMT " Capacity = %" SIZE_T_FMT" ExtraCapacity = %" SIZE_T_FMT "."),
+		SIZE_T(CurPos - Base), SIZE_T(End - Base), ExtraCapacity);
+
 	const SIZE_T OldCapacity = End - Base;
 	const SIZE_T NewCapacity = FPlatformMath::Max<SIZE_T>(NextPowerOfTwo(OldCapacity + ExtraCapacity), 32);
 
 	C* NewBase = (C*)AllocBuffer(NewCapacity);
 
 	SIZE_T Pos = CurPos - Base;
-	FMemory::Memcpy(NewBase, Base, Pos * sizeof(C));
+	if (Pos)
+	{
+		FMemory::Memcpy(NewBase, Base, Pos * sizeof(C));
+	}
 
 	if (bIsDynamic)
 	{
-		FreeBuffer(Base, OldCapacity);
+		FreeBuffer(Base);
 	}
 
 	Base		= NewBase;
@@ -51,13 +58,13 @@ void TStringBuilderBase<C>::Extend(SIZE_T ExtraCapacity)
 }
 
 template <typename C>
-void* TStringBuilderBase<C>::AllocBuffer(SIZE_T CharCount)
+inline void* TStringBuilderBase<C>::AllocBuffer(SIZE_T CharCount)
 {
-	return FMemory::Malloc(CharCount * sizeof(C));
+	return FMemory::Malloc(CharCount * sizeof(C), alignof(C));
 }
 
 template <typename C>
-void TStringBuilderBase<C>::FreeBuffer(void* Buffer, SIZE_T CharCount)
+inline void TStringBuilderBase<C>::FreeBuffer(void* Buffer)
 {
 	FMemory::Free(Buffer);
 }
@@ -67,22 +74,22 @@ TStringBuilderBase<C>& TStringBuilderBase<C>::AppendV(const C* Fmt, va_list Args
 {
 	for (;;)
 	{
-		va_list ArgPack;
-		va_copy(ArgPack, Args);
-		const int32 RemainingSize = (int32)(End - CurPos);
-		const int32 Result = TCString<C>::GetVarArgs(CurPos, RemainingSize, Fmt, ArgPack);
-		va_end(ArgPack);
+		if (const int32 RemainingSize = (int32)(End - CurPos))
+		{
+			va_list ArgPack;
+			va_copy(ArgPack, Args);
+			const int32 Result = TCString<C>::GetVarArgs(CurPos, RemainingSize, Fmt, ArgPack);
+			va_end(ArgPack);
 
-		if (Result >= 0 && Result < RemainingSize)
-		{
-			CurPos += Result;
-			return *this;
+			if (Result >= 0 && Result < RemainingSize)
+			{
+				CurPos += Result;
+				return *this;
+			}
 		}
-		else
-		{
-			// Total size will be rounded up to the next power of two. Start with at least 64.
-			Extend(64);
-		}
+
+		// Total size will be rounded up to the next power of two. Start with at least 64.
+		Extend(64);
 	}
 }
 

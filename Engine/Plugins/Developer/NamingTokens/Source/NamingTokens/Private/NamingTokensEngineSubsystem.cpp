@@ -14,6 +14,8 @@
 #include "Internationalization/Regex.h"
 #include "Misc/PackageName.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NamingTokensEngineSubsystem)
+
 TArray<FString> UNamingTokensEngineSubsystem::GetAllNamespaces() const
 {
 	const FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
@@ -217,6 +219,7 @@ FNamingTokenResultData UNamingTokensEngineSubsystem::EvaluateTokenText(const FTe
 	Namespaces.Append(InFilter.AdditionalNamespacesToInclude); // Tokens could have been written without the namespace but should still be scoped to the filter.
 
 	FNamingTokensEvaluationData EvaluationData;
+	EvaluationData.Initialize();
 	EvaluationData.Contexts = InContexts;
 	EvaluationData.bForceCaseSensitive = InFilter.bForceCaseSensitive;
 	for (const FString& Namespace : Namespaces)
@@ -285,6 +288,23 @@ FNamingTokenResultData UNamingTokensEngineSubsystem::EvaluateTokenString(const F
 FNamingTokenResultData UNamingTokensEngineSubsystem::EvaluateTokenString(const FString& InTokenString, const FNamingTokenFilterArgs& InFilter)
 {
 	return EvaluateTokenString(InTokenString, InFilter, {});
+}
+
+TArray<FNamingTokenValueData> UNamingTokensEngineSubsystem::EvaluateTokenList(const TArray<FString>& InTokenList, const FNamingTokenFilterArgs& InFilter,
+                                                                           const TArray<UObject*>& InContexts)
+{
+	const FString TokenStringCombined = FString::JoinBy(InTokenList, TEXT(", "),
+		[](const FString& InToken)
+		{
+			return UE::NamingTokens::Utils::CreateFormattedToken(FNamingTokenData(InToken));
+		});
+	FNamingTokenResultData Result = EvaluateTokenString(TokenStringCombined, InFilter, InContexts);
+	return Result.TokenValues;
+}
+
+TArray<FNamingTokenValueData> UNamingTokensEngineSubsystem::EvaluateTokenList(const TArray<FString>& InTokenList, const FNamingTokenFilterArgs& InFilter)
+{
+	return EvaluateTokenList(InTokenList, InFilter, {});
 }
 
 void UNamingTokensEngineSubsystem::RegisterGlobalNamespace(const FString& InNamespace)

@@ -3,6 +3,7 @@
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "VerseVM/VVMObject.h"
 #include "VerseVM/Inline/VVMObjectInline.h"
+#include "VerseVM/VVMAccessor.h"
 #include "VerseVM/VVMCppClassInfo.h"
 #include "VerseVM/VVMDebuggerVisitor.h"
 
@@ -11,7 +12,7 @@ namespace Verse
 DEFINE_DERIVED_VCPPCLASSINFO(VObject);
 DEFINE_TRIVIAL_VISIT_REFERENCES(VObject);
 
-FOpResult VObject::LoadField(FAllocationContext Context, VEmergentType& EmergentType, const VShape::VEntry* Field, FCacheCase* OutCacheCase)
+FOpResult VObject::LoadField(FAllocationContext Context, VEmergentType& EmergentType, const VShape::VEntry* Field, FLoadFieldCacheCase* OutCacheCase)
 {
 	V_DIE_IF(Field == nullptr);
 
@@ -25,7 +26,7 @@ FOpResult VObject::LoadField(FAllocationContext Context, VEmergentType& Emergent
 			if (OutCacheCase)
 			{
 				uint64 Offset = BitCast<char*>(Value) - BitCast<char*>(this);
-				*OutCacheCase = FCacheCase::Offset(&EmergentType, Offset);
+				*OutCacheCase = FLoadFieldCacheCase::Offset(&EmergentType, Offset);
 			}
 			V_RETURN(Value->Get(Context));
 		}
@@ -37,13 +38,13 @@ FOpResult VObject::LoadField(FAllocationContext Context, VEmergentType& Emergent
 			V_RETURN(Field->UProperty->ContainerPtrToValuePtr<VRestValue>(GetData(CppClassInfo))->Get(Context));
 		case EFieldType::Constant:
 		{
-			VValue FieldValue = Field->Value.Get();
+			VValue FieldValue = Field->Value.Follow();
 			V_DIE_IF(FieldValue.IsCellOfType<VProcedure>());
 			if (VFunction* Function = FieldValue.DynamicCast<VFunction>(); Function && !Function->HasSelf())
 			{
 				if (OutCacheCase)
 				{
-					*OutCacheCase = FCacheCase::Function(&EmergentType, Function);
+					*OutCacheCase = FLoadFieldCacheCase::Function(&EmergentType, Function);
 				}
 				// NOTE: (yiliang.siew) Update the function-without-`Self` to point to the current object instance.
 				// We only do this if the function doesn't already have a `Self` bound - in the case of fields that
@@ -54,13 +55,21 @@ FOpResult VObject::LoadField(FAllocationContext Context, VEmergentType& Emergent
 			{
 				if (OutCacheCase)
 				{
-					*OutCacheCase = FCacheCase::NativeFunction(&EmergentType, NativeFunction);
+					*OutCacheCase = FLoadFieldCacheCase::NativeFunction(&EmergentType, NativeFunction);
 				}
 				V_RETURN(NativeFunction->Bind(Context, *this));
 			}
+			if (VAccessor* Accessor = FieldValue.DynamicCast<VAccessor>())
+			{
+				if (OutCacheCase)
+				{
+					*OutCacheCase = FLoadFieldCacheCase::Accessor(&EmergentType, Accessor);
+				}
+				V_RETURN(VAccessChain::New(Context, Accessor, *this));
+			}
 			if (OutCacheCase)
 			{
-				*OutCacheCase = FCacheCase::Constant(&EmergentType, FieldValue);
+				*OutCacheCase = FLoadFieldCacheCase::Constant(&EmergentType, FieldValue);
 			}
 			V_RETURN(FieldValue);
 		}

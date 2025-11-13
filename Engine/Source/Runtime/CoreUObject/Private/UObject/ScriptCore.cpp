@@ -4,6 +4,7 @@
 	ScriptCore.cpp: Kismet VM execution and support code.
 =============================================================================*/
 #include "CoreMinimal.h"
+#include "Misc/AssertionMacros.h"
 #include "Misc/CoreMisc.h"
 #include "Misc/CommandLine.h"
 #include "Logging/LogScopedCategoryAndVerbosityOverride.h"
@@ -14,6 +15,7 @@
 #include "UObject/ScriptInterface.h"
 #include "UObject/Script.h"
 #include "UObject/ObjectMacros.h"
+#include "UObject/StrProperty.h"
 #include "UObject/UObjectBaseUtility.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/Object.h"
@@ -96,7 +98,7 @@ static FAutoConsoleVariableRef CVarMaxFunctionStatDepth(
 //
 // Native function table.
 //
-COREUOBJECT_API FNativeFuncPtr GNatives[EX_Max];
+COREUOBJECT_API constinit TStaticArray<FNativeFuncPtr, EX_Max> GNatives(InPlace, &UObject::execUndefined);
 COREUOBJECT_API int32 GNativeDuplicate=0;
 
 COREUOBJECT_API int32 GMaximumScriptLoopIterations = 1000000;
@@ -856,19 +858,9 @@ int32 FScriptInstrumentationSignal::GetScriptCodeOffset() const
 //
 COREUOBJECT_API uint8 GRegisterNative(int32 NativeBytecodeIndex, const FNativeFuncPtr& Func)
 {
-	static bool bInitialized = false;
-	if (!bInitialized)
-	{
-		bInitialized = true;
-		for (uint32 i = 0; i < UE_ARRAY_COUNT(GNatives); i++)
-		{
-			GNatives[i] = &UObject::execUndefined;
-		}
-	}
-
 	if( NativeBytecodeIndex != INDEX_NONE )
 	{
-		if( NativeBytecodeIndex<0 || (uint32)NativeBytecodeIndex > UE_ARRAY_COUNT(GNatives) || GNatives[NativeBytecodeIndex] != &UObject::execUndefined) 
+		if( NativeBytecodeIndex<0 || NativeBytecodeIndex > GNatives.Num() || GNatives[NativeBytecodeIndex] != &UObject::execUndefined) 
 		{
 			CA_SUPPRESS(6385)
 			if (!ReloadNotifyFunctionRemap(Func, GNatives[NativeBytecodeIndex]))
@@ -883,20 +875,10 @@ COREUOBJECT_API uint8 GRegisterNative(int32 NativeBytecodeIndex, const FNativeFu
 	return 0;
 }
 
-static FNativeFuncPtr GCasts[CST_Max];
+static constinit TStaticArray<FNativeFuncPtr, CST_Max> GCasts(InPlace, &UObject::execUndefined);
 
 static uint8 GRegisterCast(ECastToken CastCode, const FNativeFuncPtr& Func)
 {
-	static int32 bInitialized = false;
-	if (!bInitialized)
-	{
-		bInitialized = true;
-		for (uint32 i = 0; i < UE_ARRAY_COUNT(GCasts); i++)
-		{
-			GCasts[i] = &UObject::execUndefined;
-		}
-	}
-
 	if (CastCode != CST_Max)
 	{
 		GCasts[CastCode] = Func;
@@ -1146,17 +1128,18 @@ void UObject::CallFunction( FFrame& Stack, RESULT_DECL, UFunction* Function )
 			FMemory::Memzero(Buffer, Function->ParmsSize);
 
 			// Form the RPC parameters.
-			for( TFieldIterator<FProperty> It(Function); It && (It->PropertyFlags & (CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It )
+			for (TFieldIterator<FProperty> It(Function); It && (It->PropertyFlags & (CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It)
 			{
 				uint8* CurrentPropAddr = It->ContainerPtrToValuePtr<uint8>(Buffer);
-				if ( CastField<FBoolProperty>(*It) && It->ArrayDim == 1 )
+				if (CastField<FBoolProperty>(*It) && It->ArrayDim == 1)
 				{
-					// we're going to get '1' returned for bools that are set, so we need to manually mask it in to the proper place
-					bool bValue = false;
-					Stack.Step(Stack.Object, &bValue);
-					if (bValue)
+					uint8 TempValue = 0;
+					Stack.Step(Stack.Object, &TempValue);
+					const bool NewBoolValue = (TempValue != 0);
+
+					if (NewBoolValue)
 					{
-						((FBoolProperty*)*It)->SetPropertyValue( CurrentPropAddr, true );
+						((FBoolProperty*)*It)->SetPropertyValue(CurrentPropAddr, true);
 					}
 				}
 				else
@@ -2703,14 +2686,14 @@ DEFINE_FUNCTION(UObject::execJumpIfNot)
 	// Get code offset.
 	CodeSkipSizeType Offset = Stack.ReadCodeSkipCount();
 
-	// Get boolean test value.
-	bool Value=0;
-	Stack.Step( Stack.Object, &Value );
+	uint8 TempValue = 0;
+	Stack.Step(Stack.Object, &TempValue);
+	const bool NewBoolValue = (TempValue != 0);
 
 	// Jump if false.
-	if( !Value )
+	if (!NewBoolValue)
 	{
-		Stack.Code = &Stack.Node->Script[ Offset ];
+		Stack.Code = &Stack.Node->Script[Offset];
 	}
 }
 IMPLEMENT_VM_FUNCTION( EX_JumpIfNot, execJumpIfNot );
@@ -2775,11 +2758,11 @@ DEFINE_FUNCTION(UObject::execPopExecutionFlowIfNot)
 	// Since this is a branch function, check for runaway script execution
 	CheckRunaway();
 
-	// Get boolean test value.
-	bool Value=0;
-	Stack.Step( Stack.Object, &Value );
+	uint8 TempValue = 0;
+	Stack.Step(Stack.Object, &TempValue);
+	const bool NewBoolValue = (TempValue != 0);
 
-	if (!Value)
+	if (!NewBoolValue)
 	{
 		// Try to pop an entry off the stack and go there
 		if (Stack.FlowStack.Num())
@@ -3138,21 +3121,26 @@ DEFINE_FUNCTION(UObject::execLetBool)
 		}
 	}
 
-	bool NewValue = false;
+	// Evaluate the r-value for this expression into Value
+	// Note that a bool property can represent bitfields,
+	// which is why a uint8 is needed here.
 
-	// evaluate the r-value for this expression into Value
-	Stack.Step( Stack.Object, &NewValue );
-	if( BoolAddr )
+	uint8 TempValue = 0;
+	Stack.Step(Stack.Object, &TempValue);
+
+	if (BoolAddr)
 	{
+		const bool NewBoolValue = (TempValue != 0);
+
 		checkSlow(CastField<FBoolProperty>(BoolProperty));
 		if (BoolProperty->HasSetter())
 		{
 			check(PropertyContainer != nullptr);
-			BoolProperty->SetValue_InContainer(PropertyContainer, &NewValue);
+			BoolProperty->SetValue_InContainer(PropertyContainer, &NewBoolValue);
 		}
 		else
 		{
-			BoolProperty->SetPropertyValue(BoolAddr, NewValue);
+			BoolProperty->SetPropertyValue(BoolAddr, NewBoolValue);
 		}
 	}
 }
@@ -3260,50 +3248,47 @@ void UObject::ProcessContextOpcode( FFrame& Stack, RESULT_DECL, bool bCanFailSil
 
 		if (!bCanFailSilently)
 		{
-			UE_AUTORTFM_OPEN
+			if (NewContext && !IsValid(NewContext))
 			{
-				if (NewContext && !IsValid(NewContext))
-				{
-					FBlueprintExceptionInfo ExceptionInfo(
-						EBlueprintExceptionType::AccessViolation,
-						FText::Format(
-							LOCTEXT("AccessPendingKill", "Attempted to access {0} via property {1}, but {0} is not valid (pending kill or garbage)"),
-							FText::FromString(GetNameSafe(NewContext)),
-							FText::FromString(GetNameSafe(Stack.MostRecentProperty))
-						)
-					);
-					FBlueprintCoreDelegates::ThrowScriptException(this, Stack, ExceptionInfo);
-				}
-				else if (Stack.MostRecentProperty != NULL)
-				{
-						FBlueprintExceptionInfo ExceptionInfo(
-							EBlueprintExceptionType::AccessViolation,
-							Stack.MostRecentProperty->GetOwner<UClass>()
-							? FText::Format(
-								LOCTEXT("AccessNoneUClassContext", "Accessed None trying to read {2} property {0} in {1}"),
-								FText::FromString(Stack.MostRecentProperty->GetName()),
-								FText::FromString(Stack.MostRecentProperty->GetOwner<UClass>()->GetName()),
-								FText::FromString(Stack.MostRecentProperty->HasAllPropertyFlags(CPF_Virtual)?"(virtual)":"(real)"))
-							: FText::Format(
-								LOCTEXT("AccessNoneContext", "Accessed None trying to read {1} property {0} in not an UClass"),
-								FText::FromString(Stack.MostRecentProperty->GetName()),
-								FText::FromString(Stack.MostRecentProperty->HasAllPropertyFlags(CPF_Virtual) ? "(virtual)" : "(real)"))
-						);
-						FBlueprintCoreDelegates::ThrowScriptException(this, Stack, ExceptionInfo);
-				}
-				else
-				{
-					// Stack.MostRecentProperty will be NULL under the following conditions:
-					//   1. the context expression was a function call which returned an object
-					//   2. the context expression was a literal object reference
-					//   3. the context expression was an instance variable that no longer exists (it was editor-only, etc.)
-					FBlueprintExceptionInfo ExceptionInfo(
-						EBlueprintExceptionType::AccessViolation,
-						LOCTEXT("AccessNoneNoContext", "Accessed None")
-					);
-					FBlueprintCoreDelegates::ThrowScriptException(this, Stack, ExceptionInfo);
-				}
-			};
+				FBlueprintExceptionInfo ExceptionInfo(
+					EBlueprintExceptionType::AccessViolation,
+					FText::Format(
+						LOCTEXT("AccessPendingKill", "Attempted to access {0} via property {1}, but {0} is not valid (pending kill or garbage)"),
+						FText::FromString(GetNameSafe(NewContext)),
+						FText::FromString(GetNameSafe(Stack.MostRecentProperty))
+					)
+				);
+				FBlueprintCoreDelegates::ThrowScriptException(this, Stack, ExceptionInfo);
+			}
+			else if (Stack.MostRecentProperty != NULL)
+			{
+				FBlueprintExceptionInfo ExceptionInfo(
+					EBlueprintExceptionType::AccessViolation,
+					Stack.MostRecentProperty->GetOwner<UClass>()
+					? FText::Format(
+						LOCTEXT("AccessNoneUClassContext", "Accessed None trying to read {2} property {0} in {1}"),
+						FText::FromString(Stack.MostRecentProperty->GetName()),
+						FText::FromString(Stack.MostRecentProperty->GetOwner<UClass>()->GetName()),
+						FText::FromString(Stack.MostRecentProperty->HasAllPropertyFlags(CPF_Virtual)?"(virtual)":"(real)"))
+					: FText::Format(
+						LOCTEXT("AccessNoneContext", "Accessed None trying to read {1} property {0} in not an UClass"),
+						FText::FromString(Stack.MostRecentProperty->GetName()),
+						FText::FromString(Stack.MostRecentProperty->HasAllPropertyFlags(CPF_Virtual) ? "(virtual)" : "(real)"))
+				);
+				FBlueprintCoreDelegates::ThrowScriptException(this, Stack, ExceptionInfo);
+			}
+			else
+			{
+				// Stack.MostRecentProperty will be NULL under the following conditions:
+				//   1. the context expression was a function call which returned an object
+				//   2. the context expression was a literal object reference
+				//   3. the context expression was an instance variable that no longer exists (it was editor-only, etc.)
+				FBlueprintExceptionInfo ExceptionInfo(
+					EBlueprintExceptionType::AccessViolation,
+					LOCTEXT("AccessNoneNoContext", "Accessed None")
+				);
+				FBlueprintCoreDelegates::ThrowScriptException(this, Stack, ExceptionInfo);
+			}
 		}
 
 		const CodeSkipSizeType wSkip = Stack.ReadCodeSkipCount(); // Code offset for NULL expressions. Code += sizeof(CodeSkipSizeType)
@@ -3546,13 +3531,13 @@ DEFINE_FUNCTION(UObject::execFloatConst)
 IMPLEMENT_VM_FUNCTION( EX_FloatConst, execFloatConst );
 
 // Disable false positive buffer overrun warning during pgoprofile linking step
-PRAGMA_DISABLE_BUFFER_OVERRUN_WARNING
+PGO_LINK_DISABLE_WARNINGS
 DEFINE_FUNCTION(UObject::execDoubleConst)
 {
 	*(double*)RESULT_PARAM = Stack.ReadInt<double>();
 }
 IMPLEMENT_VM_FUNCTION( EX_DoubleConst, execDoubleConst );
-PRAGMA_ENABLE_BUFFER_OVERRUN_WARNING
+PGO_LINK_ENABLE_WARNINGS
 
 DEFINE_FUNCTION(UObject::execStringConst)
 {
@@ -4303,10 +4288,12 @@ IMPLEMENT_VM_FUNCTION( EX_AutoRtfmStopTransact, execAutoRtfmStopTransact );
 DEFINE_FUNCTION(UObject::execAutoRtfmAbortIfNot)
 {
 	// evaluate a boolean expression
-	bool Result = false;
-	Stack.Step(Stack.Object, &Result);
+	uint8 TempValue = 0;
+	Stack.Step(Stack.Object, &TempValue);
+	const bool NewBoolValue = (TempValue != 0);
+
 	// if the expression returned false, abort the current transaction
-	if (!Result)
+	if (!NewBoolValue)
 	{
 		AutoRTFM::AbortTransaction();
 	}

@@ -11,11 +11,11 @@ namespace HarmonixMetasound::Analysis
 	struct FSongMapChain;
 }
 
-struct FMetasoundMusicClockDriver : public FMusicClockDriverBase
+class FMetasoundMusicClockDriver : public FMusicClockDriverBase
 {
 public:
-	FMetasoundMusicClockDriver(UObject* WorldContextObj, float DefaultTempo, int32 DefaultTimeSigNum, int32 DefaultTimeSigDenom)
-		: FMusicClockDriverBase(WorldContextObj, DefaultTempo, DefaultTimeSigNum, DefaultTimeSigDenom) {}
+	FMetasoundMusicClockDriver(UObject* WorldContextObj, const FMetasoundMusicClockSettings& Settings)
+		: FMusicClockDriverBase(WorldContextObj, Settings) {}
 
 	virtual bool CalculateSongPosWithOffset(float MsOffset, ECalibratedMusicTimebase Timebase, FMidiSongPos& OutResult) const override;
 
@@ -51,6 +51,7 @@ private:
 	TWeakObjectPtr<UAudioComponent> AudioComponentToWatch;
 	// We need a strong object ptr to this next thing since we will be the only one holding a reference to it...
 	TStrongObjectPtr<UMetasoundGeneratorHandle> CurrentGeneratorHandle;
+	TWeakPtr<Metasound::FMetasoundGenerator> UnderlyingGenerator;
 
 	Metasound::Frontend::FAnalyzerAddress MidiSongPosAnalyzerAddress;
 

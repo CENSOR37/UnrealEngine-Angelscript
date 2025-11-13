@@ -22,8 +22,15 @@ extern RENDERCORE_API FTexture* GTransparentBlackTexture;
 // A global black transparent texture with an SRV
 extern RENDERCORE_API FTextureWithSRV* GTransparentBlackTextureWithSRV;
 
+// A global dummy texture used for manual transition (Ex: when the VS is sampling produce in a previous pass, and needs a barrier)
+UE_DEPRECATED(5.7, "This is no longer being used.")
+extern RENDERCORE_API FTexture* GDummyTransitionTexture;
+
 // An empty vertex buffer with a UAV
 extern RENDERCORE_API FVertexBufferWithSRV* GEmptyVertexBufferWithUAV;
+
+// An empty uint4 vertex buffer with a UAV
+extern RENDERCORE_API FVertexBufferWithSRV* GEmptyVertexBufferUInt4WithUAV;
 
 // An empty structured buffer with a UAV
 extern RENDERCORE_API FVertexBufferWithSRV* GEmptyStructuredBufferWithUAV;
@@ -161,6 +168,19 @@ public:
 };
 extern RENDERCORE_API TGlobalResource<FTwoTrianglesIndexBuffer, FRenderResource::EInitPhase::Pre> GTwoTrianglesIndexBuffer;
 
+class FEmptyResourceCollection : public FRenderResource
+{
+public:
+	FEmptyResourceCollection() = default;
+	~FEmptyResourceCollection() = default;
+
+	RENDERCORE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
+	RENDERCORE_API virtual void ReleaseRHI() override;
+
+	FRHIResourceCollectionRef ResourceCollection;
+};
+
+extern RENDERCORE_API TGlobalResource<FEmptyResourceCollection, FRenderResource::EInitPhase::Pre> GEmptyResourceCollection;
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // FGlobalDynamicVertexBuffer
@@ -183,7 +203,7 @@ struct FGlobalDynamicVertexBufferAllocation
 	uint32 VertexOffset = 0;
 
 	/** Returns true if the allocation is valid. */
-	FORCEINLINE bool IsValid() const
+	inline bool IsValid() const
 	{
 		return Buffer != nullptr;
 	}
@@ -251,7 +271,7 @@ struct FGlobalDynamicIndexBufferAllocation
 	uint32 FirstIndex = 0;
 
 	/** Returns true if the allocation is valid. */
-	FORCEINLINE bool IsValid() const
+	inline bool IsValid() const
 	{
 		return Buffer != nullptr;
 	}
@@ -313,7 +333,7 @@ public:
 	 * @returns an FAllocation with information regarding the allocated memory.
 	 */
 	template <typename IndexType>
-	FORCEINLINE FAllocationEx Allocate(uint32 NumIndices)
+	inline FAllocationEx Allocate(uint32 NumIndices)
 	{
 		return FAllocationEx(Allocate(NumIndices, sizeof(IndexType)), NumIndices, sizeof(IndexType));
 	}

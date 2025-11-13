@@ -8,6 +8,8 @@
 
 #include "Delegates/Delegate.h"
 
+#define UE_API METAHUMANCAPTUREPROTOCOLSTACK_API
+
 class FControlUpdate;
 class FControlUpdateCreator final
 {
@@ -15,94 +17,95 @@ public:
     static TProtocolResult<TSharedRef<FControlUpdate>> Create(const FString& InAddressPath);
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FControlUpdate
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module")FControlUpdate
 {
 public:
 
     DECLARE_DELEGATE_OneParam(FOnUpdateMessage, TSharedPtr<FControlUpdate> InUpdateMessage);
 
-    FControlUpdate(FString InAddressPath);
+    UE_API FControlUpdate(FString InAddressPath);
     virtual ~FControlUpdate() = default;
 
-    const FString& GetAddressPath() const;
+    UE_API const FString& GetAddressPath() const;
 
-    virtual TProtocolResult<void> Parse(TSharedPtr<FJsonObject> InBody);
+    UE_API virtual TProtocolResult<void> Parse(TSharedPtr<FJsonObject> InBody);
 
 private:
 
     FString AddressPath;
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FSessionStopped final : public FControlUpdate
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module")FSessionStopped final : public FControlUpdate
 {
 public:
 
-    FSessionStopped();
+    UE_API FSessionStopped();
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FRecordingStatusUpdate final : public FControlUpdate
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module")FRecordingStatusUpdate final : public FControlUpdate
 {
 public:
 
-    FRecordingStatusUpdate();
+    UE_API FRecordingStatusUpdate();
 
-    virtual TProtocolResult<void> Parse(TSharedPtr<FJsonObject> InBody) override;
+    UE_API virtual TProtocolResult<void> Parse(TSharedPtr<FJsonObject> InBody) override;
 
-    bool IsRecording() const;
+    UE_API bool IsRecording() const;
 
 private:
 
     bool bIsRecording;
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FBaseTakeUpdate : public FControlUpdate
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module")FBaseTakeUpdate : public FControlUpdate
 {
 public:
 
 	using FControlUpdate::FControlUpdate;
 
-	virtual TProtocolResult<void> Parse(TSharedPtr<FJsonObject> InBody) override;
+	UE_API virtual TProtocolResult<void> Parse(TSharedPtr<FJsonObject> InBody) override;
 
-	const FString& GetTakeName() const;
+	UE_API const FString& GetTakeName() const;
 
 private:
 
 	FString TakeName;
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FTakeAddedUpdate final : public FBaseTakeUpdate
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FTakeAddedUpdate final : public FBaseTakeUpdate
 {
 public:
 
-	FTakeAddedUpdate();
+	UE_API FTakeAddedUpdate();
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FTakeRemovedUpdate final : public FBaseTakeUpdate
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FTakeRemovedUpdate final : public FBaseTakeUpdate
 {
 public:
 
-	FTakeRemovedUpdate();
+	UE_API FTakeRemovedUpdate();
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FTakeUpdatedUpdate final : public FBaseTakeUpdate
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FTakeUpdatedUpdate final : public FBaseTakeUpdate
 {
 public:
 
-	FTakeUpdatedUpdate();
+	UE_API FTakeUpdatedUpdate();
 };
 
 // IOS
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FDiskCapacityUpdate final : public FControlUpdate
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FDiskCapacityUpdate final : public FControlUpdate
 {
 public:
 
-    FDiskCapacityUpdate();
+    UE_API FDiskCapacityUpdate();
 
-    virtual TProtocolResult<void> Parse(TSharedPtr<FJsonObject> InBody) override;
+    UE_API virtual TProtocolResult<void> Parse(TSharedPtr<FJsonObject> InBody) override;
 
-    uint64 GetTotal() const;
-    uint64 GetRemaining() const;
+    UE_API uint64 GetTotal() const;
+    UE_API uint64 GetRemaining() const;
 
 private:
 
@@ -110,22 +113,22 @@ private:
     uint64 Remaining;
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FBatteryPercentageUpdate final : public FControlUpdate
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FBatteryPercentageUpdate final : public FControlUpdate
 {
 public:
 
-    FBatteryPercentageUpdate();
+    UE_API FBatteryPercentageUpdate();
 
-    virtual TProtocolResult<void> Parse(TSharedPtr<FJsonObject> InBody) override;
+    UE_API virtual TProtocolResult<void> Parse(TSharedPtr<FJsonObject> InBody) override;
 
-    float GetLevel() const;
+    UE_API float GetLevel() const;
 
 private:
 
     float Level;
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FThermalStateUpdate final : public FControlUpdate
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FThermalStateUpdate final : public FControlUpdate
 {
 public:
 
@@ -139,15 +142,18 @@ public:
         Invalid
     };
 
-    FThermalStateUpdate();
+    UE_API FThermalStateUpdate();
 
-    virtual TProtocolResult<void> Parse(TSharedPtr<FJsonObject> InBody) override;
+    UE_API virtual TProtocolResult<void> Parse(TSharedPtr<FJsonObject> InBody) override;
 
-    EState GetState() const;
+    UE_API EState GetState() const;
 
 private:
 
-    static EState ConvertState(const FString& InStateString);
+    static UE_API EState ConvertState(const FString& InStateString);
 
     EState State;
 };
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+#undef UE_API

@@ -195,6 +195,7 @@ void FClothingSimulationContextCommon::FillSolverGeometryScale(const USkeletalMe
 // FClothingSimulationCommon
 //==============================================================================
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS  // UE_DEPRECATED(5.7, "Use IClothingSimulationInterface instead.")
 FClothingSimulationCommon::FClothingSimulationCommon()
 {
 	MaxPhysicsDelta = UPhysicsSettings::Get()->MaxPhysicsDeltaTime;
@@ -202,15 +203,9 @@ FClothingSimulationCommon::FClothingSimulationCommon()
 
 FClothingSimulationCommon::~FClothingSimulationCommon()
 {}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-void FClothingSimulationCommon::FillContext(USkeletalMeshComponent* InComponent, float InDeltaTime, IClothingSimulationContext* InOutContext)
-{
-	// Deprecated version always fills RefToLocals with current animation results instead of using reference pose on initialization
-	const bool bIsInitialization = false;
-	FillContext(InComponent, InDeltaTime, InOutContext, bIsInitialization);
-}
-
-void FClothingSimulationCommon::FillContext(USkeletalMeshComponent* InComponent, float InDeltaTime, IClothingSimulationContext* InOutContext, bool bIsInitialization)
+void FClothingSimulationCommon::FillContextAndPrepareTick(const USkeletalMeshComponent* InComponent, float InDeltaTime, IClothingSimulationContext* InOutContext, bool bIsInitialization, bool bForceTeleportResetOnly)
 {
 	check(InOutContext);
 	FClothingSimulationContextCommon* const Context = static_cast<FClothingSimulationContextCommon*>(InOutContext);

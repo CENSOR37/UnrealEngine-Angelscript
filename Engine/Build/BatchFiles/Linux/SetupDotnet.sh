@@ -44,8 +44,11 @@ if [ $IS_DOTNET_INSTALLED -eq 0 ]; then
 	ARCH=x64
 	[ $(uname -m) == "arm64" ] && ARCH=arm64 
 
-	export UE_DOTNET_DIR="$CUR_DIR/../../../Binaries/ThirdParty/DotNet/8.0.300/linux-$ARCH"
-	chmod u+x "$UE_DOTNET_DIR/dotnet"
+	UE_DOTNET_DIR=$(realpath "$CUR_DIR/../../../Binaries/ThirdParty/DotNet/8.0.412/linux-$ARCH")
+	export UE_DOTNET_DIR="$UE_DOTNET_DIR"
+	if [ ! -x "$UE_DOTNET_DIR/dotnet" ]; then
+		chmod u+x "$UE_DOTNET_DIR/dotnet"
+	fi
 	export PATH="$UE_DOTNET_DIR:$PATH"
 	export DOTNET_ROOT="$UE_DOTNET_DIR"
 

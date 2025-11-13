@@ -17,26 +17,30 @@ CustomizableObjectMeshUpdate.h: Helpers to stream in skeletal mesh LODs.
 struct FModelStreamableBulkData;
 class UCustomizableObjectSkeletalMesh;
 
-namespace mu 
+namespace UE::Mutable::Private 
 { 
 	class FParameters;
 }
 
-struct FMutableMeshOperationData
+struct FMutableUpdateMeshContext
 {
-	TSharedPtr<mu::FSystem> System;
-	TSharedPtr<mu::FModel, ESPMode::ThreadSafe> Model;
-	TSharedPtr<const mu::FParameters> Parameters;
+	TSharedPtr<UE::Mutable::Private::FSystem> System;
+	TSharedPtr<UE::Mutable::Private::FModel> Model;
+	TSharedPtr<UE::Mutable::Private::FMeshIdRegistry> MeshIdRegistry;
+	TSharedPtr<UE::Mutable::Private::FImageIdRegistry> ImageIdRegistry;
+	TSharedPtr<UE::Mutable::Private::FMaterialIdRegistry> MaterialIdRegistry;
+	TSharedPtr<FUnrealMutableResourceProvider> ExternalResourceProvider;
+	TSharedPtr<const UE::Mutable::Private::FParameters> Parameters;
 
 	TSharedPtr<FModelStreamableBulkData> ModelStreamableBulkData;
 	
 	int32 State = -1;
 
 	// IDs of the meshes to generate per LOD.
-	TArray<mu::FResourceID> MeshIDs;
+	TArray<UE::Mutable::Private::FMeshId> MeshIDs;
 
 	// Meshes generated per LOD
-	TArray<TSharedPtr<const mu::FMesh>> Meshes;
+	TArray<TSharedPtr<const UE::Mutable::Private::FMesh>> Meshes;
 
 	/** Serialized data per block. */
 	TMap<uint32, FMorphTargetMeshData> MorphTargetMeshData;
@@ -92,13 +96,13 @@ private:
 	/** Cancels the MeshUpdate task. */
 	void CancelMeshUpdate(const FContext& Context);
 
-	/** Converts from mu::FMesh to FSkeletalMeshLODRenderData. */
+	/** Converts from UE::Mutable::Private::FMesh to FSkeletalMeshLODRenderData. */
 	void ConvertMesh(const FContext& Context, bool& bOutMarkRenderStateDirty);
 
 	void MarkRenderStateDirty(const FContext& Context);
 
 	/** Context of the MeshUpdate. */
-	TSharedPtr<FMutableMeshOperationData> OperationData;
+	TSharedPtr<FMutableUpdateMeshContext> OperationData;
 
 	/** MeshUpdate task Id to cancel the task if the stream in task is aborted. */
 	uint32 MutableTaskId = 0;

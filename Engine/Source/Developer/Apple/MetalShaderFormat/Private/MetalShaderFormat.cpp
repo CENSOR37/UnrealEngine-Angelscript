@@ -42,12 +42,12 @@ extern void OutputMetalDebugData(const FShaderCompilerInput& Input, const FShade
 
 extern bool StripShader_Metal(TArray<uint8>& Code, class FString const& DebugPath, bool const bNative);
 extern uint64 AppendShader_Metal(class FString const& ArchivePath, const FSHAHash& Hash, TArray<uint8>& Code);
-extern bool FinalizeLibrary_Metal(class FName const& Format, class FString const& ArchivePath, class FString const& LibraryPath, TSet<uint64> const& Shaders, class FString const& DebugOutputDir);
+extern bool FinalizeLibrary_Metal(class FName const& Format, class FString const& ArchivePath, class FString const& LibraryPath, TSet<uint64> const& Shaders, class FString const& DebugOutputDir, bool bStripLibs);
 
 /** Version for shader format, this becomes part of the DDC key. */
 static const FGuid UE_SHADER_METAL_VER = FGuid("B0DC25EF-C34D-437A-94E5-5E5146AF1B9A");
 
-class FMetalShaderFormat : public IShaderFormat
+class FMetalShaderFormat : public UE::ShaderCompilerCommon::FBaseShaderFormat 
 {
 public:
 	FMetalShaderFormat()
@@ -144,14 +144,6 @@ public:
 		CompileMetalShader(Input, PreprocessOutput, Output);
 	}
 
-	virtual void OutputDebugData(
-		const FShaderCompilerInput& Input,
-		const FShaderPreprocessOutput& PreprocessOutput,
-		const FShaderCompilerOutput& Output) const override final
-	{
-		OutputMetalDebugData(Input, PreprocessOutput, Output);
-	}
-
 	virtual bool CanStripShaderCode(bool const bNativeFormat) const override final
 	{
 		return CanCompileBinaryShaders() && bNativeFormat;
@@ -188,8 +180,11 @@ public:
 
 		check(ShaderFormatName == NAME_SF_METAL_ES3_1_IOS || ShaderFormatName == NAME_SF_METAL_SM5_IOS || ShaderFormatName == NAME_SF_METAL_ES3_1_TVOS || ShaderFormatName == NAME_SF_METAL_SM5_TVOS || ShaderFormatName == NAME_SF_METAL_SM5 || ShaderFormatName == NAME_SF_METAL_SM6 || ShaderFormatName == NAME_SF_METAL_SIM || ShaderFormatName == NAME_SF_METAL_ES3_1);
 
-		// SM6 needs a lower limit of shaders per library as the packing process takes a significant amount of RAM
-		if(ShaderFormatName == NAME_SF_METAL_SM6)
+		// Bindless needs a lower limit of shaders per library as the packing process takes a significant amount of RAM
+		const EShaderPlatform Platform = FMetalCompilerToolchain::MetalShaderFormatToLegacyShaderPlatform(ShaderFormatName);
+		if(FDataDrivenShaderPlatformInfo::GetSupportsBindless(Platform)
+		   && UE::ShaderCompiler::GetBindlessConfiguration(Platform) != ERHIBindlessConfiguration::Disabled
+		   && ShouldGenerateShaderSymbolsInfo(ShaderFormatName))
 		{
 			NumShadersPerLibrary = 1000;
 		}
@@ -249,9 +244,14 @@ public:
 			}
 
 			// Enqueue the library compilation as a task so we can go wide
-			FGraphEventRef CompletionFence = FFunctionGraphTask::CreateAndDispatchWhenReady([ShaderFormatName, ArchivePath, LibraryPath, PartialShaders, DebugOutputDir, &CompiledLibraries]()
+			FGraphEventRef CompletionFence = FFunctionGraphTask::CreateAndDispatchWhenReady([ShaderFormatName, ArchivePath, LibraryPath, PartialShaders, DebugOutputDir, &CompiledLibraries, Platform]()
 				{
-					if (FinalizeLibrary_Metal(ShaderFormatName, ArchivePath, LibraryPath, PartialShaders, DebugOutputDir))
+					static const auto CVarSymbols = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Shaders.Symbols"));
+					static const auto CVarExtraData = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Shaders.ExtraData"));
+				
+					bool bStripLibrary = FDataDrivenShaderPlatformInfo::GetIsMobile(Platform) && CVarSymbols->GetInt() == 0 && CVarExtraData->GetInt() == 0;
+				
+					if (FinalizeLibrary_Metal(ShaderFormatName, ArchivePath, LibraryPath, PartialShaders, DebugOutputDir, bStripLibrary))
 					{
 						FPlatformAtomics::InterlockedIncrement(&CompiledLibraries);
 					}
@@ -384,8 +384,7 @@ public:
 
 		Input.Environment.SetDefine(TEXT("COMPILER_HLSLCC"), 2);
 #if UE_METAL_USE_METAL_SHADER_CONVERTER
-		const bool bUseMetalShaderConverter = Input.Target.GetPlatform() == EShaderPlatform::SP_METAL_SM6
-		&& RHIGetBindlessSupport(EShaderPlatform::SP_METAL_SM6) != ERHIBindlessSupport::Unsupported;
+		const bool bUseMetalShaderConverter = FDataDrivenShaderPlatformInfo::GetSupportsBindless(Input.Target.GetPlatform());
 		
 		if (bUseMetalShaderConverter)
 		{
@@ -605,12 +604,14 @@ FString FMetalCompilerToolchain::MetalObjectExtension(TEXT(".air"));
 FString FMetalCompilerToolchain::MetalFrontendBinary(TEXT("metal.exe"));
 FString FMetalCompilerToolchain::MetalArBinary(TEXT("metal-ar.exe"));
 FString FMetalCompilerToolchain::MetalLibraryBinary(TEXT("metallib.exe"));
-FString FMetalCompilerToolchain::AirPackBinary(TEXT("air-pack.exe"));
+FString FMetalCompilerToolchain::MetalPackBinary(TEXT("metal-pack.exe"));
+FString FMetalCompilerToolchain::MetalStripBinary(TEXT("metal-strip.exe"));
 #else
 FString FMetalCompilerToolchain::MetalFrontendBinary(TEXT("metal"));
 FString FMetalCompilerToolchain::MetalArBinary(TEXT("metal-ar"));
 FString FMetalCompilerToolchain::MetalLibraryBinary(TEXT("metallib"));
-FString FMetalCompilerToolchain::AirPackBinary(TEXT("air-pack"));
+FString FMetalCompilerToolchain::MetalPackBinary(TEXT("metal-pack"));
+FString FMetalCompilerToolchain::MetalStripBinary(TEXT("metal-strip"));
 #endif
 
 FString FMetalCompilerToolchain::MetalMapExtension(TEXT(".metalmap"));
@@ -619,8 +620,8 @@ FString FMetalCompilerToolchain::XcrunPath(TEXT("/usr/bin/xcrun"));
 FString FMetalCompilerToolchain::MetalMacSDK(TEXT("macosx"));
 FString FMetalCompilerToolchain::MetalMobileSDK(TEXT("iphoneos"));
 
-FString FMetalCompilerToolchain::WindowsToolchainVersion(TEXT("4.4"));
-FString FMetalCompilerToolchain::WindowsToolchainSubversion(TEXT(""));
+FString FMetalCompilerToolchain::WindowsToolchainVersion(TEXT("5.3"));
+FString FMetalCompilerToolchain::WindowsToolchainSubversion(TEXT("32023"));
 
 // Static methods
 
@@ -871,16 +872,21 @@ FMetalCompilerToolchain::EMetalToolchainStatus FMetalCompilerToolchain::DoMacNat
 			MetalLibBinaryCommand[AppleSDKMac] = ToolchainBase / TEXT("macos") / TEXT("bin") / MetalLibraryBinary;
 			MetalLibBinaryCommand[AppleSDKMobile] = ToolchainBase / TEXT("ios") / TEXT("bin") / MetalLibraryBinary;
 
-			AirPackBinaryCommand[AppleSDKMac] = ToolchainBase / TEXT("macos") / TEXT("bin") / AirPackBinary;
-            AirPackBinaryCommand[AppleSDKMobile] = ToolchainBase / TEXT("ios") / TEXT("bin") / AirPackBinary;
+			MetalPackBinaryCommand[AppleSDKMac] = ToolchainBase / TEXT("macos") / TEXT("bin") / MetalPackBinary;
+            MetalPackBinaryCommand[AppleSDKMobile] = ToolchainBase / TEXT("ios") / TEXT("bin") / MetalPackBinary;
+			
+			MetalStripBinaryCommand[AppleSDKMac] = ToolchainBase / TEXT("macos") / TEXT("bin") / MetalStripBinary;
+			MetalStripBinaryCommand[AppleSDKMobile] = ToolchainBase / TEXT("ios") / TEXT("bin") / MetalStripBinary;
 
 			if (!FPaths::FileExists(MetalArBinaryCommand[AppleSDKMac]) ||
 				!FPaths::FileExists(MetalArBinaryCommand[AppleSDKMobile]) ||
 				!FPaths::FileExists(MetalLibBinaryCommand[AppleSDKMac]) ||
 				!FPaths::FileExists(MetalLibBinaryCommand[AppleSDKMobile]) ||
 				!FPaths::FileExists(MetalLibBinaryCommand[AppleSDKMobile]) ||
-                !FPaths::FileExists(AirPackBinaryCommand[AppleSDKMac]) ||
-                !FPaths::FileExists(AirPackBinaryCommand[AppleSDKMobile]))
+                !FPaths::FileExists(MetalPackBinaryCommand[AppleSDKMac]) ||
+                !FPaths::FileExists(MetalPackBinaryCommand[AppleSDKMobile]) ||
+				!FPaths::FileExists(MetalStripBinaryCommand[AppleSDKMac]) ||
+				!FPaths::FileExists(MetalStripBinaryCommand[AppleSDKMobile]))
 			{
 				UE_LOG(LogMetalCompilerSetup, Warning, TEXT("Missing toolchain binaries in %s."), *ToolchainBase);
 				return EMetalToolchainStatus::ToolchainNotFound;
@@ -981,15 +987,20 @@ FMetalCompilerToolchain::EMetalToolchainStatus FMetalCompilerToolchain::DoWindow
 	MetalLibBinaryCommand[AppleSDKMac] = MacBinaryBasePath / MetalLibraryBinary;
 	MetalLibBinaryCommand[AppleSDKMobile] = IOSBinaryBasePath / MetalLibraryBinary;
 
-	AirPackBinaryCommand[AppleSDKMac] = MacBinaryBasePath / AirPackBinary;
-    AirPackBinaryCommand[AppleSDKMobile] = IOSBinaryBasePath / AirPackBinary;
+	MetalPackBinaryCommand[AppleSDKMac] = MacBinaryBasePath / MetalPackBinary;
+    MetalPackBinaryCommand[AppleSDKMobile] = IOSBinaryBasePath / MetalPackBinary;
+	
+	MetalStripBinaryCommand[AppleSDKMac] = MacBinaryBasePath / MetalStripBinary;
+	MetalStripBinaryCommand[AppleSDKMobile] = IOSBinaryBasePath / MetalStripBinary;
     
 	if (!FPaths::FileExists(MetalArBinaryCommand[AppleSDKMac]) ||
 		!FPaths::FileExists(MetalArBinaryCommand[AppleSDKMobile]) ||
 		!FPaths::FileExists(MetalLibBinaryCommand[AppleSDKMac]) ||
 		!FPaths::FileExists(MetalLibBinaryCommand[AppleSDKMobile]) ||
-        !FPaths::FileExists(AirPackBinaryCommand[AppleSDKMac]) ||
-        !FPaths::FileExists(AirPackBinaryCommand[AppleSDKMobile]))
+        !FPaths::FileExists(MetalPackBinaryCommand[AppleSDKMac]) ||
+        !FPaths::FileExists(MetalPackBinaryCommand[AppleSDKMobile]) ||
+		!FPaths::FileExists(MetalStripBinaryCommand[AppleSDKMac]) ||
+		!FPaths::FileExists(MetalStripBinaryCommand[AppleSDKMobile]))
 	{
 		if (GCheckCompilerToolChainSetup > 0)
 		{
@@ -1033,18 +1044,18 @@ bool FMetalCompilerToolchain::ExecMetalLib(EAppleSDKType SDK, const TCHAR* Param
 	return ExecGenericCommand(*this->MetalLibBinaryCommand[SDK], Parameters, OutReturnCode, OutStdOut, OutStdErr);
 }
 
-bool FMetalCompilerToolchain::ExecAirPack(EAppleSDKType SDK, const TCHAR* Parameters, int32* OutReturnCode, FString* OutStdOut, FString* OutStdErr) const
+bool FMetalCompilerToolchain::ExecMetalPack(EAppleSDKType SDK, const TCHAR* Parameters, int32* OutReturnCode, FString* OutStdOut, FString* OutStdErr) const
 {
     check(this->bToolchainBinariesPresent);
 #if PLATFORM_MAC
-    if (this->AirPackBinaryCommand[SDK].IsEmpty())
+    if (this->MetalPackBinaryCommand[SDK].IsEmpty())
     {
-        FString BuiltParams = FString::Printf(TEXT("--sdk %s %s %s"), *SDKToString(SDK), *this->AirPackBinary, Parameters);
+        FString BuiltParams = FString::Printf(TEXT("--sdk %s %s %s"), *SDKToString(SDK), *this->MetalPackBinary, Parameters);
         return ExecGenericCommand(*XcrunPath, *BuiltParams, OutReturnCode, OutStdOut, OutStdErr);
     }
     else
 #endif
-    return ExecGenericCommand(*this->AirPackBinaryCommand[SDK], Parameters, OutReturnCode, OutStdOut, OutStdErr);
+    return ExecGenericCommand(*this->MetalPackBinaryCommand[SDK], Parameters, OutReturnCode, OutStdOut, OutStdErr);
 }
 
 bool FMetalCompilerToolchain::ExecMetalAr(EAppleSDKType SDK, const TCHAR* ScriptFile, int32* OutReturnCode, FString* OutStdOut, FString* OutStdErr) const
@@ -1076,6 +1087,20 @@ bool FMetalCompilerToolchain::ExecMetalAr(EAppleSDKType SDK, const TCHAR* Script
 		UE_LOG(LogMetalShaderCompiler, Error, TEXT("Error creating .metalar. %s."), **OutStdErr);
 	}
 	return bSuccess;
+}
+
+bool FMetalCompilerToolchain::ExecMetalStrip(EAppleSDKType SDK, const TCHAR* Parameters, int32* OutReturnCode, FString* OutStdOut, FString* OutStdErr) const
+{
+	check(this->bToolchainBinariesPresent);
+#if PLATFORM_MAC
+	if (this->MetalStripBinaryCommand[SDK].IsEmpty())
+	{
+		FString BuiltParams = FString::Printf(TEXT("--sdk %s %s %s"), *SDKToString(SDK), *this->MetalStripBinary, Parameters);
+		return ExecGenericCommand(*XcrunPath, *BuiltParams, OutReturnCode, OutStdOut, OutStdErr);
+	}
+	else
+#endif
+	return ExecGenericCommand(*this->MetalStripBinaryCommand[SDK], Parameters, OutReturnCode, OutStdOut, OutStdErr);
 }
 
 bool FMetalCompilerToolchain::ExecGenericCommand(const TCHAR* Command, const TCHAR* Params, int32* OutReturnCode, FString* OutStdOut, FString* OutStdErr, bool bIsConsoleApp) const

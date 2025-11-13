@@ -274,7 +274,7 @@ namespace
 			StaticMesh->BuildFromMeshDescriptions({ &MeshDescription });
 			
 			StaticMesh->SetLightingGuid(FGuid::NewGuid());
-			StaticMesh->ImportVersion = EImportStaticMeshVersion::LastVersion;
+			StaticMesh->SetImportVersion(EImportStaticMeshVersion::LastVersion);
 			StaticMesh->PostEditChange();
 		}
 	}
@@ -370,7 +370,7 @@ namespace
 			StaticMesh->SetStaticMaterials(StaticMaterials);
 
 			StaticMesh->SetLightingGuid(FGuid::NewGuid()) ;
-			StaticMesh->ImportVersion = EImportStaticMeshVersion::LastVersion;
+			StaticMesh->SetImportVersion(EImportStaticMeshVersion::LastVersion);
 			StaticMesh->PostEditChange();
 			StaticMesh->MarkPackageDirty();
 		}
@@ -469,7 +469,7 @@ namespace
 			SelectedPoints.Reserve(NumPoints);
 			ProcessAll([&SelectedPoints](ALidarPointCloudActor* Actor)
 			{
-				Actor->GetPointCloudComponent()->GetSelectedPointsAsCopies(SelectedPoints);
+				Actor->GetPointCloudComponent()->GetSelectedPointsAsCopies(SelectedPoints, true);
 			});
 			
 			NewPointCloud->SetData(SelectedPoints);

@@ -215,10 +215,11 @@ void ApplyFetchEnvironmentInternal(FShaderMaterialPropertyDefines& SrcDefines, c
 	FETCH_COMPILE_BOOL(IS_BASE_PASS);
 	FETCH_COMPILE_BOOL(COMPUTE_SHADED);
 	FETCH_COMPILE_BOOL(USES_WORLD_POSITION_OFFSET);
+	FETCH_COMPILE_BOOL(USES_FIRST_PERSON_INTERPOLATION);
 	FETCH_COMPILE_BOOL(IS_MATERIAL_SHADER);
 
 	FETCH_COMPILE_BOOL(SUBSTRATE_ENABLED);
-	FETCH_COMPILE_INT(SUBTRATE_GBUFFER_FORMAT);
+	FETCH_COMPILE_INT(SUBSTRATE_GBUFFER_FORMAT);
 	FETCH_COMPILE_BOOL(MATERIAL_IS_SUBSTRATE);
 
 	FETCH_COMPILE_BOOL(PROJECT_OIT);
@@ -328,7 +329,7 @@ static FShaderGlobalDefines FetchShaderGlobalDefines(EShaderPlatform TargetPlatf
 
 	{
 		static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.ClearCoatNormal"));
-		Ret.CLEAR_COAT_BOTTOM_NORMAL = CVar ? (CVar->GetValueOnAnyThread() != 0) && !bIsMobilePlatform : 0;
+		Ret.CLEAR_COAT_BOTTOM_NORMAL = CVar ? (CVar->GetValueOnAnyThread() != 0 && (!bIsMobilePlatform || MobileSupportsSM5MaterialNodes(TargetPlatform))) : 0;
 	}
 
 	{
@@ -439,15 +440,6 @@ static FShaderGlobalDefines FetchShaderGlobalDefines(EShaderPlatform TargetPlatf
 	Ret.PLATFORM_ALLOW_SCENE_DATA_COMPRESSED_TRANSFORMS = FDataDrivenShaderPlatformInfo::GetSupportSceneDataCompressedTransforms(EShaderPlatform(TargetPlatform)) ? 1 : 0;
 
 	Ret.bSupportsDualBlending = RHISupportsDualSourceBlending(TargetPlatform);
-
-	{
-		Ret.bNeedVelocityDepth = NeedsVelocityDepth(TargetPlatform);
-	}
-
-	{
-		static IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.GBufferFormat"));
-		Ret.LegacyGBufferFormat = CVar->GetInt();
-	}
 
 	return Ret;
 }
@@ -1169,10 +1161,12 @@ static FString CreateGBufferDecodeFunctionDirect(const FGBufferInfo& BufferInfo)
 	}
 	FullStr += TEXT(" \n\tfloat CustomNativeDepth");
 	FullStr += TEXT(",\n\tfloat4 AnisotropicData");
+	FullStr += TEXT(",\n\tfloat4 SGGXData");
 	FullStr += TEXT(",\n\tuint CustomStencil");
 	FullStr += TEXT(",\n\tfloat SceneDepth");
 	FullStr += TEXT(",\n\tbool bGetNormalizedNormal");
-	FullStr += TEXT(",\n\tbool bChecker)\n");
+	FullStr += TEXT(",\n\tbool bChecker");
+	FullStr += TEXT(",\n\tbool bForceUnlitOrDefaultLit = false)\n");
 
 	FullStr += TEXT("{\n");
 
@@ -1357,8 +1351,12 @@ static FString CreateGBufferDecodeFunctionDirect(const FGBufferInfo& BufferInfo)
 		}
 	}
 
+	FullStr += TEXT("\tif(bForceUnlitOrDefaultLit && Ret.ShadingModelID != 0) Ret.ShadingModelID = 1;\n");
+
 	FullStr += TEXT("\tRet.WorldTangent = AnisotropicData.xyz;\n");
 	FullStr += TEXT("\tRet.Anisotropy = AnisotropicData.w;\n");
+
+	FullStr += TEXT("\tRet.NormalDistribution = DecodeNormal(SGGXData.xyz);\n");
 
 	FullStr += TEXT("\n");
 	FullStr += TEXT("\tGBufferPostDecode(Ret,bChecker,bGetNormalizedNormal);\n");
@@ -1417,7 +1415,7 @@ static FString CreateGBufferDecodeFunctionVariation(const FGBufferInfo& BufferIn
 
 	FullStr += TEXT("// @param PixelPos relative to left top of the rendertarget (not viewport)\n");
 
-	FullStr += FString::Printf(TEXT("FGBufferData DecodeGBufferData%s(%s %s, bool bGetNormalizedNormal = true)\n"),
+	FullStr += FString::Printf(TEXT("FGBufferData DecodeGBufferData%s(%s %s, bool bGetNormalizedNormal = true, bool bForceUnlitOrDefaultLit = false)\n"),
 		Suffix.GetCharArray().GetData(),
 		CoordType.GetCharArray().GetData(),
 		CoordName.GetCharArray().GetData());
@@ -1435,6 +1433,7 @@ static FString CreateGBufferDecodeFunctionVariation(const FGBufferInfo& BufferIn
 
 		FullStr += FString::Printf(TEXT("\tfloat SceneDepth = CalcSceneDepth(%s);\n"), CoordName.GetCharArray().GetData());
 		FullStr += TEXT("\tfloat4 AnisotropicData = Texture2DSampleLevel(SceneTexturesStruct.GBufferFTexture, SceneTexturesStruct_GBufferFTextureSampler, UV, 0).xyzw;\n");
+		FullStr += TEXT("\tfloat4 SGGXData = Texture2DSampleLevel(SceneTexturesStruct.GBufferSGGXTexture, SceneTexturesStruct_SGGXTextureSampler, UV, 0).xyzw;\n");
 	}
 	else if (DecodeType == CoordUInt)
 	{
@@ -1442,6 +1441,7 @@ static FString CreateGBufferDecodeFunctionVariation(const FGBufferInfo& BufferIn
 		FullStr += FString::Printf(TEXT("\tuint CustomStencil = SceneTexturesStruct.CustomStencilTexture.Load(int3(%s, 0)) STENCIL_COMPONENT_SWIZZLE;\n"), CoordName.GetCharArray().GetData());
 		FullStr += FString::Printf(TEXT("\tfloat SceneDepth = CalcSceneDepth(%s);\n"), CoordName.GetCharArray().GetData());
 		FullStr += TEXT("\tfloat4 AnisotropicData = SceneTexturesStruct.GBufferFTexture.Load(int3(PixelPos, 0)).xyzw;\n");
+		FullStr += TEXT("\tfloat4 SGGXData = SceneTexturesStruct.GBufferSGGXTexture.Load(int3(PixelPos, 0)).xyzw;\n");
 	}
 	else if (DecodeType == SceneTextures)
 	{
@@ -1450,6 +1450,7 @@ static FString CreateGBufferDecodeFunctionVariation(const FGBufferInfo& BufferIn
 		FullStr += FString::Printf(TEXT("\tfloat DeviceZ = SampleDeviceZFromSceneTexturesTempCopy(%s);\n"), CoordName.GetCharArray().GetData());
 		FullStr += TEXT("\tfloat SceneDepth = ConvertFromDeviceZ(DeviceZ);\n");
 		FullStr += TEXT("\tfloat4 AnisotropicData = GBufferFTexture.SampleLevel(GBufferFTextureSampler, UV, 0).xyzw;\n");
+		FullStr += TEXT("\tfloat4 SGGXData = GBufferSGGXTexture.SampleLevel(GBufferSGGXTextureSampler, UV, 0).xyzw;\n");
 	}
 	else if (DecodeType == SceneTexturesLoad)
 	{
@@ -1458,6 +1459,7 @@ static FString CreateGBufferDecodeFunctionVariation(const FGBufferInfo& BufferIn
 		FullStr += FString::Printf(TEXT("\tfloat DeviceZ = SceneDepthTexture.Load(int3(%s, 0)).r;\n"), CoordName.GetCharArray().GetData());
 		FullStr += TEXT("\tfloat SceneDepth = ConvertFromDeviceZ(DeviceZ);\n");
 		FullStr += TEXT("\tfloat4 AnisotropicData = GBufferFTexture.Load(int3(PixelCoord, 0)).xyzw;\n");
+		FullStr += TEXT("\tfloat4 SGGXData = GBufferSGGXTexture.Load(int3(PixelCoord, 0)).xyzw;\n");
 	}
 	else
 	{
@@ -1578,12 +1580,14 @@ static FString CreateGBufferDecodeFunctionVariation(const FGBufferInfo& BufferIn
 	}
 	FullStr += TEXT(" \n\t\tCustomNativeDepth");
 	FullStr += TEXT(",\n\t\tAnisotropicData");
+	FullStr += TEXT(",\n\t\tSGGXData");
 	FullStr += TEXT(",\n\t\tCustomStencil");
 	FullStr += TEXT(",\n\t\tSceneDepth");
 	FullStr += TEXT(",\n\t\tbGetNormalizedNormal");
-	FullStr += FString::Printf(TEXT(",\n\t\t%s(%s));\n"),
+	FullStr += FString::Printf(TEXT(",\n\t\t%s(%s)"),
 					CheckerFunc.GetCharArray().GetData(),
 					CoordName.GetCharArray().GetData());
+	FullStr += TEXT(",\n\t\tbForceUnlitOrDefaultLit);\n");
 
 	FullStr += TEXT("\n");
 	FullStr += TEXT("\treturn Ret;\n");
@@ -1808,7 +1812,7 @@ static void DetermineUsedMaterialSlots(
 	bool bWritesVelocity = Dst.WRITES_VELOCITY_TO_GBUFFER;
 	bool bHasStaticLighting = Dst.GBUFFER_HAS_PRECSHADOWFACTOR || Dst.WRITES_PRECSHADOWFACTOR_TO_GBUFFER;
 	bool bIsSubstrateMaterial = Mat.SUBSTRATE_ENABLED; // Similarly to FetchFullGBufferInfo, we do not check for MATERIAL_IS_SUBSTRATE as this is decided per project.
-	bool bIsSubstrateNewGBuffer = Mat.SUBTRATE_GBUFFER_FORMAT==1; // Similarly to FetchFullGBufferInfo, we do not check for MATERIAL_IS_SUBSTRATE as this is decided per project.
+	bool bIsSubstrateNewGBuffer = Mat.SUBSTRATE_GBUFFER_FORMAT==1; // Similarly to FetchFullGBufferInfo, we do not check for MATERIAL_IS_SUBSTRATE as this is decided per project.
 
 	// Substrate doesn't use gbuffer, and thus doesn't need CustomData
 	const bool bUseCustomData = !bIsSubstrateMaterial || !bIsSubstrateNewGBuffer;
@@ -2044,7 +2048,7 @@ void FShaderCompileUtilities::ApplyDerivedDefines(FShaderCompilerEnvironment& Ou
 		}
 	}
 
-	if (MaterialDefines.MATERIAL_IS_SUBSTRATE && MaterialDefines.SUBTRATE_GBUFFER_FORMAT==1 && SubstrateFirstMRT > 0)
+	if (MaterialDefines.MATERIAL_IS_SUBSTRATE && MaterialDefines.SUBSTRATE_GBUFFER_FORMAT==1 && SubstrateFirstMRT > 0)
 	{
 		OutEnvironment.SetDefine(TEXT("SUBSTRATE_FIRST_MRT_INDEX"), SubstrateFirstMRT);
 	}

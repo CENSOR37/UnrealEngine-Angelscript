@@ -1,16 +1,16 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
- 
+// Copyright Epic Games, Inc. All Rights Reserved.
+
 #include "ChaosMover/Character/Transitions/ChaosCharacterWaterCheck.h"
- 
+
 #include "CharacterMovementComponentAsync.h"
 #include "ChaosMover/ChaosMoverLog.h"
 #include "ChaosMover/ChaosMoverSimulation.h"
 #include "ChaosMover/ChaosMoverSimulationTypes.h"
 #include "MoveLibrary/WaterMovementUtils.h"
 #include "MoverSimulationTypes.h"
- 
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ChaosCharacterWaterCheck)
- 
+
 UChaosCharacterWaterCheck::UChaosCharacterWaterCheck(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -20,15 +20,15 @@ UChaosCharacterWaterCheck::UChaosCharacterWaterCheck(const FObjectInitializer& O
 	GroundModeName = DefaultModeNames::Walking;
 	AirModeName = DefaultModeNames::Falling;
 }
- 
+
 FTransitionEvalResult UChaosCharacterWaterCheck::Evaluate_Implementation(const FSimulationTickParams& Params) const
 {
 	check(Simulation);
- 
+
 	FTransitionEvalResult EvalResult;
- 
+
 	const FMoverTickStartData& StartState = Params.StartState;
- 
+
 	if (const FChaosMoverSimulationDefaultInputs* SimInputs = Simulation->GetLocalSimInput().FindDataByType<FChaosMoverSimulationDefaultInputs>())
 	{
 		const UMoverBlackboard* Blackboard = Simulation->GetBlackboard();
@@ -40,7 +40,7 @@ FTransitionEvalResult UChaosCharacterWaterCheck::Evaluate_Implementation(const F
 		{
 			return EvalResult;
 		}
- 
+
 		if (const IChaosCharacterMovementModeInterface* Mode = Cast<IChaosCharacterMovementModeInterface>(Simulation->FindMovementModeByName(Params.StartState.SyncState.MovementMode)))
 		{
 			const float DeltaSeconds = Params.TimeStep.StepMs * 0.001f;
@@ -48,10 +48,10 @@ FTransitionEvalResult UChaosCharacterWaterCheck::Evaluate_Implementation(const F
 			const float VerticalVelocity = SimInputs->UpDir.Dot(LinearVelocity);
 			const bool bJumping = CharacterInputs && CharacterInputs->bIsJumpJustPressed;
 			const bool bIsMovingUp = bJumping || (VerticalVelocity > UE_KINDA_SMALL_NUMBER);
- 
+
 			FFindFloorResult FloorResult;
 			FWaterCheckResult WaterResult;
- 
+
 			Blackboard->TryGet(CommonBlackboard::LastFloorResult, FloorResult);
 			Blackboard->TryGet(CommonBlackboard::LastWaterResult, WaterResult);
 			
@@ -59,7 +59,7 @@ FTransitionEvalResult UChaosCharacterWaterCheck::Evaluate_Implementation(const F
 			const bool bStartSwimming = ProjectedImmersionDepth > WaterModeStartImmersionDepth;
 			const bool bInWater = StartState.SyncState.MovementMode == WaterModeName;
 			const bool bStopSwimming = bInWater && (ProjectedImmersionDepth < WaterModeStopImmersionDepth);
- 
+
 			// Check if we need to enter/exit water mode
 			if (WaterResult.IsSwimmableVolume() && bStartSwimming)
 			{
@@ -113,10 +113,10 @@ FTransitionEvalResult UChaosCharacterWaterCheck::Evaluate_Implementation(const F
 			}
 		}
 	}
- 
+
 	return EvalResult;
 }
- 
+
 void UChaosCharacterWaterCheck::Trigger_Implementation(const FSimulationTickParams& Params)
 {
 }

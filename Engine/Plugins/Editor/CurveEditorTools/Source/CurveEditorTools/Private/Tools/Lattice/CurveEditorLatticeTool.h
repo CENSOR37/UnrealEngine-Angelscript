@@ -16,6 +16,7 @@
 #include "Misc/LatticeDrawUtils.h"
 #include "PerCurveLatticeData.h"
 #include "ScopedTransaction.h"
+#include "Modification/Utils/ScopedCurveChange.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/UnrealType.h"
 
@@ -32,8 +33,17 @@ struct FLatticeBounds;
 enum class ELatticeUpdateFlags : uint8
 {
 	None,
-	/** Don't generate any transaction for this update. */
-	NoTransaction = 1 << 1
+	
+	/**
+	 * Tries to restore the grid bounds from what is saved in the undo object.
+	 * This is set when an undo operation is performed.
+	 *
+	 * If the data is compatible, the grid is restored to that and the grid is not recomputed.
+	 * If the data is incompatible, the entire deformer is recomputed.
+	 *
+	 * The data may be incompatible, if e.g. you switched from normalized view to absolute view.
+	 */
+	TryRestoreBoundsFromUndo = 1 << 1,
 };
 ENUM_CLASS_FLAGS(ELatticeUpdateFlags);
 	
@@ -105,7 +115,7 @@ private:
 		TMap<FCurveModelID, FPerCurveLatticeData> PerCurveData; 
 
 		/** Tells us when a curve is externally modified, so we can update the bounds. */
-		FCurveChangeListener CurveChangeListener;
+		CurveEditor::FCurveChangeListener CurveChangeListener;
 		/** Tells us when the panel is regenerated, in which case we must regenerate the lattice shape (e.g. could go from absolute -> normalized mode). */
 		FCurveViewRebuildListener PanelRebuildListener;
 		
@@ -123,8 +133,6 @@ private:
 	};
 	/** Set when there is a valid selection in view. */
 	TOptional<FLatticeDeformerState> LatticeDeformerState;
-	/** The selection serial number when the deformer was initialized. */
-	uint32 SelectionSerialNumber = 0;
 	
 	/** How to draw LatticeDeformer. Set only when the selection, over which the controls are drawn, is visible.*/
 	TOptional<FLatticeControlsDrawData> DrawData;
@@ -139,6 +147,8 @@ private:
 		TUniquePtr<FLatticeDragOp> DragOp;
 		/** This transaction is active for the duration of the drag. */
 		TUniquePtr<FScopedTransaction> Transaction;
+		/** Transactions the key changes */
+		TUniquePtr<CurveEditor::FScopedCurveChange> KeyChange;
 		
 		/** Adjust tangents while dragging on an edge.*/
 		TMap<FCurveModelID, FLatticeEdgeTangentsMirrorOp> EdgeTangentMirroringOps;
@@ -148,9 +158,19 @@ private:
 		/** False until the first drag actually changes keys. We only need to capture undo state just before the first change. */
 		bool bSavedUndoState = false;
 
-		explicit FDragOpData(TUniquePtr<FLatticeDragOp> DragOp, const FText& TransactionText)
+		explicit FDragOpData(TWeakPtr<FCurveEditor> InCurveEditor, TUniquePtr<FLatticeDragOp> DragOp, const FText& TransactionText)
 			: DragOp(MoveTemp(DragOp))
 			, Transaction(MakeUnique<FScopedTransaction>(TEXT("CurveEditorLatticeTool"), TransactionText, nullptr))
+			, KeyChange([InCurveEditor]
+			{
+				using namespace UE::CurveEditor;
+				return MakeUnique<FScopedCurveChange>(
+					FCurvesSnapshotBuilder(
+						InCurveEditor,
+						ECurveChangeFlags::MoveKeysAndRemoveStackedKeys | ECurveChangeFlags::KeyAttributes
+						).TrackSelectedCurves()
+					);
+			}())
 		{}
 	};
 
@@ -183,14 +203,14 @@ private:
 	TObjectPtr<UCurveEditorTools_LatticeUndoObject> UndoObject;
 
 	/** Creates or destroys LatticeDeformer based on the selection. */
-	void UpdateDeformerBounds(const TSharedRef<FCurveEditor>& InCurveEditor, ELatticeUpdateFlags InRefreshFlags = ELatticeUpdateFlags::None);
+	void UpdateDeformerBounds(const TSharedRef<FCurveEditor>& InCurveEditor);
 
 	/** Updates the bounds after the user has externally moved the keys, e.g. MMB move keys, etc. */
 	void OnCurvesModified();
+	/** Skips recomputing the bounds if the selection was changed due us modifying curves (e.g. because of stacked keys being removed) */
+	void OnSelectionChanged();
 	/** Regenerates the lattice. */
-	void OnCurvePanelRebuilt() { RecomputeLatticeGrid(ELatticeUpdateFlags::NoTransaction); }
-	/** Handles selection transactional changes: updates the lattice shape change in the same transaction. */
-	void OnUndoCommandAppended(const CurveEditor::FCurveEditorCommandChange& InCommand);
+	void OnCurvePanelRebuilt() { RecomputeLatticeGrid(); }
 	/**  */
 	void OnTransactionStateChanged(const FTransactionContext& TransactionContext, ETransactionStateEventType TransactionStateEvent);
 	
@@ -249,7 +269,7 @@ private:
 
 	/** Saves the undo state in the undo object. */
 	void SaveUndoState(const FCurveEditor& InCurveEditor);
-	void ApplyUndoState(FCurveEditor& InCurveEditor);
+	bool ApplyUndoState(FCurveEditor& InCurveEditor);
 };
 
 inline void FCurveEditorLatticeTool::RecomputeLatticeGrid(ELatticeUpdateFlags InRefreshFlags)

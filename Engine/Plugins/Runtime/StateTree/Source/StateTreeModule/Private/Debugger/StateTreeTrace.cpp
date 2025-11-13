@@ -5,12 +5,14 @@
 #include "Debugger/StateTreeTrace.h"
 #include "Debugger/StateTreeTraceTypes.h"
 #include "Exporters/Exporter.h"
+#include "Misc/StringOutputDevice.h"
 #include "Misc/TransactionallySafeRWLock.h"
 #include "Misc/MTTransactionallySafeAccessDetector.h"
 #include "ObjectTrace.h"
 #include "Serialization/BufferArchive.h"
 #include "StateTree.h"
 #include "StateTreeDelegates.h"
+#include "StateTreeExecutionContext.h"
 #include "StateTreeExecutionTypes.h"
 #include "UObject/Package.h"
 #include "Trace/Trace.inl"
@@ -137,7 +139,7 @@ struct FPhaseTraceStatusPair
 	}
 
 	EStateTreeUpdatePhase Phase = EStateTreeUpdatePhase::Unset;
-	FStateTreeStateHandle StateHandle = FStateTreeStateHandle::Invalid; 
+	FStateTreeStateHandle StateHandle = FStateTreeStateHandle::Invalid;
 	bool bTraced = false;
 };
 
@@ -149,17 +151,6 @@ struct FAssetDebugIdEventBufferedData
 	FAssetDebugIdEventBufferedData() = default;
 	explicit FAssetDebugIdEventBufferedData(const UStateTree* StateTree, const FStateTreeIndex16 AssetDebugId) : WeakStateTree(StateTree), AssetDebugId(AssetDebugId)
 	{
-	}
-
-	void Trace() const
-	{
-		if (ensureMsgf(UE_TRACE_CHANNELEXPR_IS_ENABLED(StateTreeDebugChannel), TEXT("Tracing a buffered data is expected only if channel is enabled.")))
-		{
-			if (const UStateTree* StateTree = WeakStateTree.Get())
-			{
-				OutputAssetDebugIdEvent(StateTree, AssetDebugId);
-			}
-		}
 	}
 
 	TWeakObjectPtr<const UStateTree> WeakStateTree;
@@ -191,17 +182,12 @@ struct FInstanceEventBufferedData
 	};
 
 	FInstanceEventBufferedData() = default;
-	explicit FInstanceEventBufferedData(
-		const UStateTree* StateTree,
-		const FStateTreeInstanceDebugId InstanceId,
-		const FString& InstanceName)
-		: InstanceName(InstanceName)
-		, WeakStateTree(StateTree)
-		, InstanceId(InstanceId)
+	explicit FInstanceEventBufferedData(const FStateTreeInstanceDebugId InstanceId)
+		: InstanceId(InstanceId)
 	{
 	}
 
-	void CloseRecording(double WorldTime) const
+	void CloseRecording(const double WorldTime) const
 	{
 		// Output and empty active states event at the last recorded world time to close active states
 		UE_TRACE_LOG(StateTreeDebugger, WorldTimestampEvent, StateTreeDebugChannel) << WorldTimestampEvent.WorldTime(WorldTime);
@@ -209,25 +195,6 @@ struct FInstanceEventBufferedData
 		EmptyState.Output(InstanceId);
 	}
 
-	void Trace() const
-	{
-		if (ensureMsgf(UE_TRACE_CHANNELEXPR_IS_ENABLED(StateTreeDebugChannel), TEXT("Tracing a buffered data is expected only if channel is enabled.")))
-		{
-			if (const UStateTree* StateTree = WeakStateTree.Get())
-			{
-				OutputInstanceLifetimeEvent(InstanceId, StateTree, *InstanceName, EStateTreeTraceEventType::Push);
-
-				if (ActiveStates.IsValid())
-				{
-					ActiveStates.Output(InstanceId);
-				}
-			}
-		}
-	}
-
-	FActiveStates ActiveStates;
-	FString InstanceName;
-	TWeakObjectPtr<const UStateTree> WeakStateTree;
 	FStateTreeInstanceDebugId InstanceId;
 
 	/** Stack to keep track of all received phase events so matching "closing" events (i.e., Pop) will control "IF" and "WHEN" a given phase will be sent. */
@@ -258,14 +225,39 @@ struct FBufferedDataList
 	/** Converts the provided list of execution frames to traceable data format and outputs it to the trace. */
 	void OutputActiveStates_AnyThread(const FStateTreeInstanceDebugId InstanceId, const TConstArrayView<FStateTreeExecutionFrame> ActiveFrames);
 
-	/** Converts the provided list of execution frames to traceable data format and updates the buffered data for the provided instance. */
-	void UpdateActiveStates_AnyThread(const FStateTreeInstanceDebugId InstanceId, const TConstArrayView<FStateTreeExecutionFrame> ActiveFrames);
-
-	/** Keeps track of created/destroyed statetree instances */
-	void UpdateInstanceLifetime_AnyThread(const FStateTreeInstanceDebugId InstanceId, const UStateTree* StateTree, const TCHAR* InstanceName, const EStateTreeTraceEventType EventType);
-
 	/** Sets the world time that might need to be traced by worker threads. */
 	void SetWorldTime_GameThread(const double WorldTime);
+
+	void Reset()
+	{
+		{
+			FRWScopeLock RWScopeLock(TracedInstancesRWLock, SLT_Write);
+			TracedInstances.Empty();
+		}
+
+		RecordingWorldTime = UNINITIALIZED_WORLD_TIME;
+		TracedRecordingWorldTime = UNINITIALIZED_WORLD_TIME;
+
+		AssetDebugIdMap.Reset();
+		BufferedEventsMap.Reset();
+		NextAssetDebugId = 1;
+	}
+
+	bool ShouldTraceInstance(const FStateTreeInstanceDebugId InstanceId) const
+	{
+		// Note this pattern is the same as AnimNextTrace; both should be updated if a change/fix is needed
+		FRWScopeLock RWScopeLock(TracedInstancesRWLock, SLT_ReadOnly);
+		if (!TracedInstances.Contains(InstanceId))
+		{
+			RWScopeLock.ReleaseReadOnlyLockAndAcquireWriteLock_USE_WITH_CAUTION();
+
+			// Note that we might double add here due to 2x people writing at the same time, but it doesn't matter
+			TracedInstances.Add(InstanceId);
+			return true;
+		}
+
+		return false;
+	}
 
 private:
 	static constexpr double UNINITIALIZED_WORLD_TIME = -1;
@@ -275,6 +267,10 @@ private:
 
 	/** World time traced only once by the first worker thread that needs to trace an event */
 	std::atomic<double> TracedRecordingWorldTime = UNINITIALIZED_WORLD_TIME;
+
+	/** List of traced instances */
+	mutable TSet<FStateTreeInstanceDebugId> TracedInstances;
+	mutable FRWLock TracedInstancesRWLock;
 
 	/** List of asset debug ids events that will be output if channel gets enabled. */
 	TArray<FAssetDebugIdEventBufferedData> AssetDebugIdMap;
@@ -290,13 +286,7 @@ private:
 	/** MT access detector used to validate that AssetDebugIdEvents and InstanceLifetimeEvents are never flushed while getting accessed by worker threads. */
 	UE_MT_DECLARE_TS_RW_ACCESS_DETECTOR(BufferedEventsMapMTDetector);
 
-	/** Flag use to prevent reentrant calls when buffered events gets flushed when starting a new trace (i.e., OnTracesStarted) */
-	bool bFlushingLifetimeEvents = false;
-
 	uint16 NextAssetDebugId = 1;
-	int32 CurrentVersion = 0;
-	int32 FlushedVersion = -1;
-
 
 	/** Called by TraceBufferedEvents from the OutputXYZ methods to make sure current world time was traced. */
 	void TraceWorldTimeIfNeeded_AnyThread();
@@ -308,6 +298,13 @@ private:
 	 */
 	void TraceStackedPhases_AnyThread(const FStateTreeInstanceDebugId InstanceId);
 };
+
+/**
+ * Buffered events (e.g. lifetime, active state, scoped phase) in case channel is not active yet or phase are empty and don't need to be traced.
+ * This can be accessed from any thread and based on the assumption that a given instance data can never be accessed by multiple thread simultaneously in the same frame
+ * so we only need to protect access to the main maps.
+ */
+FBufferedDataList GBufferedEvents;
 
 FInstanceEventBufferedData::FActiveStates::FActiveStates(FBufferedDataList& BufferedData, const TConstArrayView<FStateTreeExecutionFrame> ActiveFrames)
 {
@@ -339,12 +336,12 @@ void FBufferedDataList::Flush_AnyThread(const FStateTreeInstanceDebugId Instance
 void FBufferedDataList::TraceWorldTimeIfNeeded_AnyThread()
 {
 	checkf(RecordingWorldTime != UNINITIALIZED_WORLD_TIME
-	       , TEXT("Expecting world time to always be set at the beginning of the frame before any worker thread attempts to trace."));
+		, TEXT("Expecting world time to always be set at the beginning of the frame before any worker thread attempts to trace."));
 	double Expected = UNINITIALIZED_WORLD_TIME;
 	if (TracedRecordingWorldTime.compare_exchange_strong(Expected, RecordingWorldTime))
 	{
 		UE_TRACE_LOG(StateTreeDebugger, WorldTimestampEvent, StateTreeDebugChannel)
-				<< WorldTimestampEvent.WorldTime(RecordingWorldTime);
+			<< WorldTimestampEvent.WorldTime(RecordingWorldTime);
 	}
 }
 
@@ -367,7 +364,7 @@ void FBufferedDataList::TraceStackedPhases_AnyThread(const FStateTreeInstanceDeb
 		UE_MT_SCOPED_READ_ACCESS(BufferedEventsMapMTDetector);
 		if (FInstanceEventBufferedData* Data = BufferedEventsMap.Find(InstanceId))
 		{
-			// Keep local copy to trace outside the critical section and only perform the 
+			// Keep local copy to trace outside the critical section and only perform the
 			// minimal required changes while we hold the lock (i.e., updating that status)
 			PhaseStackToTrace = Data->PhaseStack;
 			for (FPhaseTraceStatusPair& StackEntry : Data->PhaseStack)
@@ -397,23 +394,6 @@ void FBufferedDataList::OnTracesStarted_GameThread()
 {
 	checkf(IsInGameThread(), TEXT("Expecting to only be called by the statetree delegate on the main thread before worker threads trace events."));
 
-	// Trace asset events first since they are required for instance lifetime event types.
-	// Events are preserved in case the trace session is stopped and then a new one gets started
-	// in the same game session. In which case we need to output AssetDebugIdEvents to that new trace.
-	const bool bFlushingLifetimeEventsRequired = FlushedVersion != CurrentVersion;
-	TGuardValue<bool> GuardReentry(bFlushingLifetimeEvents, bFlushingLifetimeEventsRequired);
-
-	if (bFlushingLifetimeEventsRequired)
-	{
-		FlushedVersion = CurrentVersion;
-
-		UE_MT_SCOPED_READ_ACCESS(BufferedEventsMapMTDetector);
-		for (const FAssetDebugIdEventBufferedData& AssetDebugIdEventData : AssetDebugIdMap)
-		{
-			AssetDebugIdEventData.Trace();
-		}
-	}
-
 	// Delegate can be received before first call to SetWorldTime_GameThread()
 	// In that case we set the time to 0 for any pending lifetime events
 	if (RecordingWorldTime == UNINITIALIZED_WORLD_TIME)
@@ -422,19 +402,6 @@ void FBufferedDataList::OnTracesStarted_GameThread()
 	}
 
 	TraceWorldTimeIfNeeded_AnyThread();
-
-	// Then trace instance lifetime events since they are required for other event types.
-	// They are associated to an older world time but to simplify the logic on the analysis side
-	// we will send them as if the instances were created at the beginning of the recording.
-	// Those events are also preserved for the same reason as AssetDebugIdEvents.
-	if (bFlushingLifetimeEventsRequired)
-	{
-		UE_MT_SCOPED_READ_ACCESS(BufferedEventsMapMTDetector);
-		for (TPair<FStateTreeInstanceDebugId, FInstanceEventBufferedData>& Pair : BufferedEventsMap)
-		{
-			Pair.Value.Trace();
-		}
-	}
 }
 
 void FBufferedDataList::OnStoppingTraces_GameThread()
@@ -446,9 +413,6 @@ void FBufferedDataList::OnStoppingTraces_GameThread()
 	{
 		Pair.Value.CloseRecording(TracedRecordingWorldTime);
 	}
-
-	// Bump version so shareable data will be flush in the next trace (e.g. Asset ids, instance lifetime events, etc.)
-	++CurrentVersion;
 
 	// Reset for next trace
 	RecordingWorldTime = UNINITIALIZED_WORLD_TIME;
@@ -534,44 +498,6 @@ void FBufferedDataList::OutputActiveStates_AnyThread(const FStateTreeInstanceDeb
 	ActiveStates.Output(InstanceId);
 }
 
-void FBufferedDataList::UpdateActiveStates_AnyThread(const FStateTreeInstanceDebugId InstanceId, const TConstArrayView<FStateTreeExecutionFrame> ActiveFrames)
-{
-	TReadScopeLock ReadSection(BufferedEventsMapLock);
-	UE_MT_SCOPED_READ_ACCESS(BufferedEventsMapMTDetector);
-
-	// We keep only the most recent active states since all we need to know is the last active states of the instance
-	// when we start receiving events once the channel gets enabled.
-	if (FInstanceEventBufferedData* ExistingBufferedData = BufferedEventsMap.Find(InstanceId))
-	{
-		ExistingBufferedData->ActiveStates = FInstanceEventBufferedData::FActiveStates(*this, ActiveFrames);
-	}
-}
-
-void FBufferedDataList::UpdateInstanceLifetime_AnyThread(const FStateTreeInstanceDebugId InstanceId, const UStateTree* StateTree, const TCHAR* InstanceName
-	, const EStateTreeTraceEventType EventType)
-{
-	// This can be called by worker threads from statetree trace macros and by the game thread during the flush.
-	// For the latter we don't want to queue again events that are getting flushed.
-	if (!bFlushingLifetimeEvents)
-	{
-		TWriteScopeLock WriteSection(BufferedEventsMapLock);
-		UE_MT_SCOPED_WRITE_ACCESS(BufferedEventsMapMTDetector);
-
-		if (EventType == EStateTreeTraceEventType::Push)
-		{
-			BufferedEventsMap.Emplace(InstanceId, FInstanceEventBufferedData(StateTree, InstanceId, InstanceName));
-		}
-		else if (EventType == EStateTreeTraceEventType::Pop)
-		{
-			BufferedEventsMap.Remove(InstanceId);
-		}
-		else
-		{
-			ensureMsgf(false, TEXT("Unexpected EventType '%s' for instance lifetime event."), *UEnum::GetDisplayValueAsText(EventType).ToString());
-		}
-	}
-}
-
 void FBufferedDataList::SetWorldTime_GameThread(const double WorldTime)
 {
 	checkf(IsInGameThread(), TEXT("Expecting to only be called by the world delegate on the main thread before worker threads trace events."));
@@ -582,18 +508,17 @@ void FBufferedDataList::SetWorldTime_GameThread(const double WorldTime)
 }
 
 /**
- * Buffered events (e.g. lifetime, active state, scoped phase) in case channel is not active yet or phase are empty and don't need to be traced.
- * This can be accessed from any thread and based on the assumption that a given instance data can never be accessed by multiple thread simultaneously in the same frame
- * so we only need to protect access to the main maps.
- */
-FBufferedDataList GBufferedEvents;
-
-/**
  * Pushed or pops an entry on the Phase stack for a given Instance.
  * Will send the Pop events for phases popped if their associated Push events were sent.
  */
-void OutputPhaseScopeEvent(const FStateTreeInstanceDebugId InstanceId, const EStateTreeUpdatePhase Phase, const EStateTreeTraceEventType EventType, const FStateTreeStateHandle StateHandle)
+void OutputPhaseScopeEvent(
+	TNotNull<const FStateTreeReadOnlyExecutionContext*> Context,
+	const EStateTreeUpdatePhase Phase,
+	const EStateTreeTraceEventType EventType,
+	const FStateTreeStateHandle StateHandle)
 {
+	const FStateTreeInstanceDebugId InstanceId = Context->GetInstanceDebugId();
+
 	const TOptional<FPhaseTraceStatusPair> RemovedPair = GBufferedEvents.UpdatePhaseScope_AnyThread(InstanceId, Phase, EventType, StateHandle);
 
 	// Phase was previously traced (i.e., other events were traced in that scope so we need to trace the closing (i.e., Pop) event)
@@ -614,20 +539,62 @@ void OutputPhaseScopeEvent(const FStateTreeInstanceDebugId InstanceId, const ESt
 /**
  * Called by the OutputXYZ methods to flush pending events (e.g. Push or WorldTime).
  */
-void TraceBufferedEvents(const FStateTreeInstanceDebugId InstanceId)
+void TraceBufferedEvents(TNotNull<const FStateTreeReadOnlyExecutionContext*> Context)
 {
+	const UObject* Owner = Context->GetOwner();
+	if (CANNOT_TRACE_OBJECT(Owner))
+	{
+		return;
+	}
+
+	const FStateTreeInstanceDebugId InstanceId = Context->GetInstanceDebugId();
+	if (GBufferedEvents.ShouldTraceInstance(InstanceId))
+	{
+		const UStateTree* StateTree = Context->GetStateTree();
+		const FString InstanceName = Context->GetInstanceDebugDescription();
+		const uint64 OuterTraceId = Context->GetOuterTraceId();
+
+#if OBJECT_TRACE_ENABLED
+		const uint64 OuterId = OuterTraceId == 0 ? FObjectTrace::GetObjectId(Owner) : OuterTraceId;
+#else
+		const uint64 OuterId = OuterTraceId;
+#endif
+
+		// Trace the owner (Object trace specific)
+		TRACE_OBJECT(Owner);
+
+		// Trace the struct instance (Object trace specific)
+		TRACE_INSTANCE(Owner, InstanceId.ToUint64(), OuterId, FStateTreeInstanceData::StaticStruct(), StateTree->GetName());
+
+		// Will trace Asset debug Id if needed (StateTree trace specific)
+		const FStateTreeIndex16 AssetDebugId = GBufferedEvents.FindOrAddDebugIdForAsset_AnyThread(StateTree);
+
+		// Trace instance (StateTree trace specific)
+		UE_TRACE_LOG(StateTreeDebugger, InstanceEvent, StateTreeDebugChannel)
+			<< InstanceEvent.Cycle(FPlatformTime::Cycles64())
+			<< InstanceEvent.InstanceId(InstanceId.Id)
+			<< InstanceEvent.InstanceSerial(InstanceId.SerialNumber)
+			<< InstanceEvent.InstanceName(*InstanceName, InstanceName.Len())
+			<< InstanceEvent.EventType(static_cast<std::underlying_type_t<EStateTreeTraceEventType>>(EStateTreeTraceEventType::Push))
+			<< InstanceEvent.AssetDebugId(AssetDebugId.Get());
+
+		// Trace active states (StateTree trace specific)
+		OutputActiveStatesEventTrace(Context, Context->GetActiveFrames());
+	}
+
 	GBufferedEvents.Flush_AnyThread(InstanceId);
 }
 
 void SerializeDebugDataToArchive(FBufferArchive& Ar, FNodeCustomDebugData&& CustomDebugData, const FStateTreeDataView DataView)
 {
-	constexpr uint32 PortFlags = 
-		PPF_PropertyWindow // limit to properties visible in Editor 
+	constexpr uint32 PortFlags =
+		PPF_PropertyWindow // limit to properties visible in Editor
 		| PPF_ExportsNotFullyQualified
 		| PPF_Delimited // property data should be wrapped in quotes
 		| PPF_ExternalEditor // uses authored names instead of internal names and default values are always written out
 		| PPF_SimpleObjectText // object property values should be exported without the package or class information
-		| PPF_ForDiff; // do not emit object path
+		| PPF_ForDiff // do not emit object path
+		| PPF_IncludeTransient; // transient properties should be exported
 
 	FString TypePath;
 	FString InstanceDataAsText;
@@ -637,7 +604,7 @@ void SerializeDebugDataToArchive(FBufferArchive& Ar, FNodeCustomDebugData&& Cust
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(UE::StateTree::ExportStructAsText);
 		TypePath = ScriptStruct->GetPathName();
-		
+
 		if (!CustomDebugData.ShouldOverrideDataView())
 		{
 			ScriptStruct->ExportText(InstanceDataAsText, DataView.GetMemory(), DataView.GetMemory(), /*OwnerObject*/nullptr, PortFlags | PPF_SeparateDefine, /*ExportRootScope*/nullptr);
@@ -683,13 +650,17 @@ void RegisterGlobalDelegates()
 	{
 		if (TraceStatus == EStateTreeTraceStatus::TracesStarted)
 		{
+			GBufferedEvents.Reset();
 			GBufferedEvents.OnTracesStarted_GameThread();
 		}
-
 		// Traces are about to be stopped so allow the buffered events to react.
-		if (TraceStatus == EStateTreeTraceStatus::StoppingTrace)
+		else if (TraceStatus == EStateTreeTraceStatus::StoppingTrace)
 		{
 			GBufferedEvents.OnStoppingTraces_GameThread();
+		}
+		else if (TraceStatus == EStateTreeTraceStatus::Cleared)
+		{
+			GBufferedEvents.Reset();
 		}
 	});
 }
@@ -703,21 +674,22 @@ void UnregisterGlobalDelegates()
 	GTracingStateChangedDelegateHandle.Reset();
 }
 
-// Deprecated
-FStateTreeIndex16 FindOrAddDebugIdForAsset(const UStateTree* StateTree)
+void TraceInstance(TNotNull<const FStateTreeReadOnlyExecutionContext*> Context)
 {
-	return GBufferedEvents.FindOrAddDebugIdForAsset_AnyThread(StateTree);
+	if (!UE_TRACE_CHANNELEXPR_IS_ENABLED(StateTreeDebugChannel))
+	{
+		return;
+	}
+
+	TraceBufferedEvents(Context);
 }
 
 void OutputAssetDebugIdEvent(
 	const UStateTree* StateTree,
-	const FStateTreeIndex16 AssetDebugId
-	)
+	const FStateTreeIndex16 AssetDebugId)
 {
 	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(StateTreeDebugChannel))
 	{
-		TraceBufferedEvents(FStateTreeInstanceDebugId::Invalid);
-
 		check(StateTree);
 		const FString TreeName = StateTree->GetName();
 		const FString TreePath = StateTree->GetPathName();
@@ -732,43 +704,35 @@ void OutputAssetDebugIdEvent(
 }
 
 void OutputInstanceLifetimeEvent(
-	const FStateTreeInstanceDebugId InstanceId,
-	const UStateTree* StateTree,
-	const TCHAR* InstanceName,
-	const EStateTreeTraceEventType EventType
-	)
+	TNotNull<const FStateTreeReadOnlyExecutionContext*> Context,
+	const EStateTreeTraceEventType EventType)
 {
+	const UObject* Owner = Context->GetOwner();
+
 	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(StateTreeDebugChannel))
 	{
-		TraceBufferedEvents(InstanceId);
-
-		const FStateTreeIndex16 AssetDebugId = GBufferedEvents.FindOrAddDebugIdForAsset_AnyThread(StateTree);
-
-		UE_TRACE_LOG(StateTreeDebugger, InstanceEvent, StateTreeDebugChannel)
-			<< InstanceEvent.Cycle(FPlatformTime::Cycles64())
-			<< InstanceEvent.InstanceId(InstanceId.Id)
-			<< InstanceEvent.InstanceSerial(InstanceId.SerialNumber)
-			<< InstanceEvent.InstanceName(InstanceName)
-			<< InstanceEvent.EventType(static_cast<std::underlying_type_t<EStateTreeTraceEventType>>(EventType))
-			<< InstanceEvent.AssetDebugId(AssetDebugId.Get());
+		if (EventType == EStateTreeTraceEventType::Push)
+		{
+			TraceInstance(Context);
+		}
+		else if (EventType == EStateTreeTraceEventType::Pop)
+		{
+			TRACE_INSTANCE_LIFETIME_END(Owner, Context->GetInstanceDebugId().ToUint64());
+		}
 	}
-
-	// Update buffered events regardless of the status of the channel since they will be used
-	// when flushing buffered event when a late recording is started or more than one trace are started
-	// during the same game session (i.e. Start Traces -> Stop Traces -> Start Traces).
-	GBufferedEvents.UpdateInstanceLifetime_AnyThread(InstanceId, StateTree, InstanceName, EventType);
 }
 
 void OutputInstanceAssetEvent(
-	const FStateTreeInstanceDebugId InstanceId,
-	const UStateTree* StateTree
-	)
+	TNotNull<const FStateTreeReadOnlyExecutionContext*> Context,
+	const UStateTree* StateTree)
 {
 	check(StateTree != nullptr);
 
 	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(StateTreeDebugChannel))
 	{
-		TraceBufferedEvents(InstanceId);
+		const FStateTreeInstanceDebugId InstanceId = Context->GetInstanceDebugId();
+
+		TraceInstance(Context);
 
 		const FStateTreeIndex16 AssetDebugId = GBufferedEvents.FindOrAddDebugIdForAsset_AnyThread(StateTree);
 
@@ -778,31 +742,27 @@ void OutputInstanceAssetEvent(
 			<< InstanceFrameEvent.InstanceSerial(InstanceId.SerialNumber)
 			<< InstanceFrameEvent.AssetDebugId(AssetDebugId.Get());
 	}
-
-	// No need to buffer anything here since these events are sent each time a FCurrentlyProcessedFrameScope
-	// is used by a FStateTreeExecutionContext, and we don't expect the trace channel to be enabled/disabled
-	// during a single execution context update.
 }
 
 void OutputInstanceFrameEvent(
-	const FStateTreeInstanceDebugId InstanceId,
-	const FStateTreeExecutionFrame* Frame
-	)
+	TNotNull<const FStateTreeReadOnlyExecutionContext*> Context,
+	const FStateTreeExecutionFrame* Frame)
 {
 	check(Frame != nullptr);
-	OutputInstanceAssetEvent(InstanceId, Frame->StateTree.Get());
+	OutputInstanceAssetEvent(Context, Frame->StateTree.Get());
 }
 
 void OutputLogEventTrace(
-	const FStateTreeInstanceDebugId InstanceId,
-	ELogVerbosity::Type Verbosity,
-	const TCHAR* Fmt, ...
-	)
+	TNotNull<const FStateTreeReadOnlyExecutionContext*> Context,
+	const ELogVerbosity::Type Verbosity,
+	const TCHAR* Fmt, ...)
 {
+	const FStateTreeInstanceDebugId InstanceId = Context->GetInstanceDebugId();
+
 	static TCHAR TraceStaticBuffer[8192];
 	GET_TYPED_VARARGS(TCHAR, TraceStaticBuffer, UE_ARRAY_COUNT(TraceStaticBuffer), UE_ARRAY_COUNT(TraceStaticBuffer) - 1, Fmt, Fmt);
 
-	TraceBufferedEvents(InstanceId);
+	TraceInstance(Context);
 
 	UE_TRACE_LOG(StateTreeDebugger, LogEvent, StateTreeDebugChannel)
 		<< LogEvent.Cycle(FPlatformTime::Cycles64())
@@ -813,12 +773,13 @@ void OutputLogEventTrace(
 }
 
 void OutputStateEventTrace(
-	const FStateTreeInstanceDebugId InstanceId,
+	TNotNull<const FStateTreeReadOnlyExecutionContext*> Context,
 	const FStateTreeStateHandle StateHandle,
-	const EStateTreeTraceEventType EventType
-	)
+	const EStateTreeTraceEventType EventType)
 {
-	TraceBufferedEvents(InstanceId);
+	const FStateTreeInstanceDebugId InstanceId = Context->GetInstanceDebugId();
+
+	TraceInstance(Context);
 
 	UE_TRACE_LOG(StateTreeDebugger, StateEvent, StateTreeDebugChannel)
 		<< StateEvent.Cycle(FPlatformTime::Cycles64())
@@ -829,15 +790,18 @@ void OutputStateEventTrace(
 }
 
 void OutputTaskEventTrace(
-	const FStateTreeInstanceDebugId InstanceId,
-	FNodeCustomDebugData&& CustomDebugData,
-	FStateTreeIndex16 TaskIdx, FStateTreeDataView DataView,
-	EStateTreeTraceEventType EventType, EStateTreeRunStatus Status)
+	TNotNull<const FStateTreeReadOnlyExecutionContext*> Context,
+	const FStateTreeIndex16 TaskIdx,
+	const FStateTreeDataView DataView,
+	EStateTreeTraceEventType EventType,
+	EStateTreeRunStatus Status)
 {
-	FBufferArchive Archive;
-	SerializeDebugDataToArchive(Archive, MoveTemp(CustomDebugData), DataView);
+	const FStateTreeInstanceDebugId InstanceId = Context->GetInstanceDebugId();
 
-	TraceBufferedEvents(InstanceId);
+	FBufferArchive Archive;
+	SerializeDebugDataToArchive(Archive, Context->StealNodeCustomDebugTraceData(), DataView);
+
+	TraceInstance(Context);
 
 	UE_TRACE_LOG(StateTreeDebugger, TaskEvent, StateTreeDebugChannel)
 		<< TaskEvent.Cycle(FPlatformTime::Cycles64())
@@ -850,16 +814,17 @@ void OutputTaskEventTrace(
 }
 
 void OutputEvaluatorEventTrace(
-	const FStateTreeInstanceDebugId InstanceId,
-	FNodeCustomDebugData&& CustomDebugData,
-	FStateTreeIndex16 EvaluatorIdx,
-	FStateTreeDataView DataView,
+	TNotNull<const FStateTreeReadOnlyExecutionContext*> Context,
+	const FStateTreeIndex16 EvaluatorIdx,
+	const FStateTreeDataView DataView,
 	EStateTreeTraceEventType EventType)
 {
-	FBufferArchive Archive;
-	SerializeDebugDataToArchive(Archive, MoveTemp(CustomDebugData), DataView);
+	const FStateTreeInstanceDebugId InstanceId = Context->GetInstanceDebugId();
 
-	TraceBufferedEvents(InstanceId);
+	FBufferArchive Archive;
+	SerializeDebugDataToArchive(Archive, Context->StealNodeCustomDebugTraceData(), DataView);
+
+	TraceInstance(Context);
 
 	UE_TRACE_LOG(StateTreeDebugger, EvaluatorEvent, StateTreeDebugChannel)
 		<< EvaluatorEvent.Cycle(FPlatformTime::Cycles64())
@@ -871,21 +836,23 @@ void OutputEvaluatorEventTrace(
 }
 
 void OutputTransitionEventTrace(
-	const FStateTreeInstanceDebugId InstanceId,
+	TNotNull<const FStateTreeReadOnlyExecutionContext*> Context,
 	const FStateTreeTransitionSource Source,
 	const EStateTreeTraceEventType EventType
-	)
+)
 {
+	const FStateTreeInstanceDebugId InstanceId = Context->GetInstanceDebugId();
+
 	// Output an instance Frame/Asset event to put the transition data in the proper context when it gets read.
 	if (const UStateTree* StateTree = Source.Asset.Get())
 	{
-		OutputInstanceAssetEvent(InstanceId, StateTree);
+		OutputInstanceAssetEvent(Context, StateTree);
 	}
 
 	FBufferArchive Archive;
 	Archive << EventType;
 
-	TraceBufferedEvents(InstanceId);
+	TraceInstance(Context);
 
 	UE_TRACE_LOG(StateTreeDebugger, TransitionEvent, StateTreeDebugChannel)
 	<< TransitionEvent.Cycle(FPlatformTime::Cycles64())
@@ -899,16 +866,17 @@ void OutputTransitionEventTrace(
 }
 
 void OutputConditionEventTrace(
-	const FStateTreeInstanceDebugId InstanceId,
-	FNodeCustomDebugData&& CustomDebugData,
-	FStateTreeIndex16 ConditionIdx,
-	FStateTreeDataView DataView,
+	TNotNull<const FStateTreeReadOnlyExecutionContext*> Context,
+	const FStateTreeIndex16 ConditionIdx,
+	const FStateTreeDataView DataView,
 	EStateTreeTraceEventType EventType)
 {
-	FBufferArchive Archive;
-	SerializeDebugDataToArchive(Archive, MoveTemp(CustomDebugData), DataView);
+	const FStateTreeInstanceDebugId InstanceId = Context->GetInstanceDebugId();
 
-	TraceBufferedEvents(InstanceId);
+	FBufferArchive Archive;
+	SerializeDebugDataToArchive(Archive, Context->StealNodeCustomDebugTraceData(), DataView);
+
+	TraceInstance(Context);
 
 	UE_TRACE_LOG(StateTreeDebugger, ConditionEvent, StateTreeDebugChannel)
 	<< ConditionEvent.Cycle(FPlatformTime::Cycles64())
@@ -920,20 +888,78 @@ void OutputConditionEventTrace(
 }
 
 void OutputActiveStatesEventTrace(
-	const FStateTreeInstanceDebugId InstanceId,
+	TNotNull<const FStateTreeReadOnlyExecutionContext*> Context,
 	const TConstArrayView<FStateTreeExecutionFrame> ActiveFrames
-	)
+)
 {
+	const FStateTreeInstanceDebugId InstanceId = Context->GetInstanceDebugId();
+
 	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(StateTreeDebugChannel))
 	{
-		TraceBufferedEvents(InstanceId);
+		TraceInstance(Context);
 
 		GBufferedEvents.OutputActiveStates_AnyThread(InstanceId, ActiveFrames);
 	}
-	else
-	{
-		GBufferedEvents.UpdateActiveStates_AnyThread(InstanceId, ActiveFrames);
-	}
+}
+
+// Deprecated
+FStateTreeIndex16 FindOrAddDebugIdForAsset(const UStateTree* StateTree)
+{
+	return GBufferedEvents.FindOrAddDebugIdForAsset_AnyThread(StateTree);
+}
+
+// Deprecated
+void OutputPhaseScopeEvent(const FStateTreeInstanceDebugId InstanceId, const EStateTreeUpdatePhase Phase, const EStateTreeTraceEventType EventType, const FStateTreeStateHandle StateHandle)
+{
+}
+
+// Deprecated
+void OutputInstanceLifetimeEvent(const FStateTreeInstanceDebugId InstanceId, const UStateTree* StateTree, const TCHAR* InstanceName, const EStateTreeTraceEventType EventType)
+{
+}
+
+// Deprecated
+void OutputInstanceAssetEvent(const FStateTreeInstanceDebugId InstanceId, const UStateTree* StateTree)
+{
+}
+// Deprecated
+void OutputInstanceFrameEvent(const FStateTreeInstanceDebugId InstanceId, const FStateTreeExecutionFrame* Frame)
+{
+}
+
+// Deprecated
+void OutputLogEventTrace(const FStateTreeInstanceDebugId InstanceId, const ELogVerbosity::Type Verbosity, const TCHAR* Fmt, ...)
+{
+}
+
+// Deprecated
+void OutputStateEventTrace(const FStateTreeInstanceDebugId InstanceId, const FStateTreeStateHandle StateHandle, const EStateTreeTraceEventType EventType)
+{
+}
+
+// Deprecated
+void OutputTaskEventTrace(const FStateTreeInstanceDebugId InstanceId, FNodeCustomDebugData&& DebugData, const FStateTreeIndex16 TaskIdx, const FStateTreeDataView DataView, const EStateTreeTraceEventType EventType, const EStateTreeRunStatus Status)
+{
+}
+
+// Deprecated
+void OutputEvaluatorEventTrace(const FStateTreeInstanceDebugId InstanceId, FNodeCustomDebugData&& DebugData, const FStateTreeIndex16 EvaluatorIdx, const FStateTreeDataView DataView, const EStateTreeTraceEventType EventType)
+{
+}
+
+// Deprecated
+void OutputConditionEventTrace(const FStateTreeInstanceDebugId InstanceId, FNodeCustomDebugData&& DebugData, const FStateTreeIndex16 ConditionIdx, const FStateTreeDataView DataView, const EStateTreeTraceEventType EventType)
+{
+}
+
+// Deprecated
+void OutputTransitionEventTrace(const FStateTreeInstanceDebugId InstanceId, const FStateTreeTransitionSource TransitionSource, const EStateTreeTraceEventType EventType)
+{
+}
+
+// Deprecated
+void OutputActiveStatesEventTrace(const FStateTreeInstanceDebugId InstanceId, const TConstArrayView<FStateTreeExecutionFrame> ActiveFrames)
+{
 }
 
 } // UE::StateTreeTrace

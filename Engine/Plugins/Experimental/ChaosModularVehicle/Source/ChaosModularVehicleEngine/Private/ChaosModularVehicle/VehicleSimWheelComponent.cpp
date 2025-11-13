@@ -4,6 +4,8 @@
 #include "SimModule/SimModulesInclude.h"
 #include "VehicleUtility.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(VehicleSimWheelComponent)
+
 
 UVehicleSimWheelComponent::UVehicleSimWheelComponent()
 {
@@ -55,4 +57,17 @@ Chaos::ISimulationModuleBase* UVehicleSimWheelComponent::CreateNewCoreModule() c
 	Wheel->SetAnimationEnabled(bAnimationEnabled);
 
 	return Wheel;
+}
+
+void UVehicleSimWheelComponent::OnOutputReady(const Chaos::FSimOutputData* OutputData)
+{
+	if (OutputData)
+	{
+		const Chaos::FWheelOutputData* WheelOutData = static_cast<const Chaos::FWheelOutputData*>(OutputData);
+
+		for (const Chaos::FWheelTouchChangeEvent& Event : WheelOutData->WheelTouchEvents)
+		{
+			OnWheelTouchChangeNativeEvent.Broadcast(WheelOutData->ModuleGuid, Event.bIsInContact);
+		}
+	}
 }

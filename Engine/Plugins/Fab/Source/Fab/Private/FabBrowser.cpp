@@ -43,6 +43,8 @@
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Docking/SDockTab.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(FabBrowser)
+
 #define LOCTEXT_NAMESPACE "Fab"
 
 TSharedPtr<SWebBrowser> FFabBrowser::WebBrowserInstance = nullptr;
@@ -293,6 +295,9 @@ TSharedRef<SDockTab> FFabBrowser::OpenTab(const FSpawnTabArgs&)
 	FString FinalUrl                = FPaths::Combine(TEXT("file:///"), IndexUrl);
 	WindowSettings.InitialURL       = FinalUrl;
 	WindowSettings.BrowserFrameRate = 60;
+#if PLATFORM_MAC
+	WindowSettings.bMobileJSReturnInDict = false;
+#endif
 
 	IWebBrowserSingleton* WebBrowserSingleton = WebBrowserModule.GetSingleton();
 	WebBrowserSingleton->SetDevToolsShortcutEnabled(true);
@@ -362,6 +367,12 @@ TSharedRef<SDockTab> FFabBrowser::OpenTab(const FSpawnTabArgs&)
 	[
 		WebBrowserInstance.ToSharedRef()
 	];
+	
+#if PLATFORM_MAC && !WITH_CEF3
+	FSlateApplication::Get().ToggleDisableLastDragOnDragEnter(true);
+#endif
+	
+	WebBrowserWindow->SetParentDockTab(DockTab);
 
 	return DockTab.ToSharedRef();
 }
@@ -382,6 +393,11 @@ void FFabBrowser::OnPluginTabClosed(TSharedRef<SDockTab> InParentTab)
 		}
 	);
 
+#if PLATFORM_MAC && !WITH_CEF3
+	WebBrowserWindow->SetIsDisabled(true);
+	WebBrowserWindow->SetParentDockTab(nullptr);
+#endif
+	
 	AsyncTask(ENamedThreads::AnyBackgroundThreadNormalTask, []()
 	{
 		// add a small delay so that the frontend can register the close event
@@ -393,6 +409,10 @@ void FFabBrowser::OnPluginTabClosed(TSharedRef<SDockTab> InParentTab)
 			WebBrowserInstance.Reset();
 			WebBrowserWindow.Reset();
 			DockTab.Reset();
+			
+#if PLATFORM_MAC && !WITH_CEF3
+			FSlateApplication::Get().ToggleDisableLastDragOnDragEnter(false);
+#endif
 		});
 	});
 }
@@ -418,7 +438,7 @@ void FFabBrowser::Shutdown()
 
 void FFabBrowser::LoggedIn(const FString& InAccessToken)
 {
-	ExecuteJavascript(FString::Printf(TEXT("window.ue.fab.onLoginSuccessful('%s');"), *InAccessToken));
+	ExecuteJavascript(FString::Printf(TEXT("window.ue.fab.onLoginSuccessful('%s')"), *InAccessToken));
 }
 
 void FFabBrowser::GetSignedUrl(const FString& AssetId, const int32 Tier)
@@ -436,21 +456,24 @@ void FFabBrowser::LogEvent(const FFabAnalyticsPayload& Payload)
 
 void FFabBrowser::ShowSettings()
 {
-	const TSharedRef<SWindow> Window = SNew(SWindow)
-		.Title(LOCTEXT("FabSettingsLabel", "Fab Settings"))
-		.ClientSize(FVector2D(600.f, 300.f))
-		.SizingRule(ESizingRule::UserSized);
+	AsyncTask(ENamedThreads::Type::GameThread, []() 
+    {
+		const TSharedRef<SWindow> Window = SNew(SWindow)
+			.Title(LOCTEXT("FabSettingsLabel", "Fab Settings"))
+			.ClientSize(FVector2D(600.f, 300.f))
+			.SizingRule(ESizingRule::UserSized);
 
-	TSharedPtr<SFabSettingsWindow> SettingsWindow;
-	Window->SetContent(SAssignNew(SettingsWindow, SFabSettingsWindow).WidgetWindow(Window));
-	TSharedPtr<SWindow> ParentWindow;
-	if (FModuleManager::Get().IsModuleLoaded("MainFrame"))
-	{
-		const IMainFrameModule& MainFrame = FModuleManager::LoadModuleChecked<IMainFrameModule>("MainFrame");
-		ParentWindow                      = MainFrame.GetParentWindow();
-	}
+		TSharedPtr<SFabSettingsWindow> SettingsWindow;
+		Window->SetContent(SAssignNew(SettingsWindow, SFabSettingsWindow).WidgetWindow(Window));
+		TSharedPtr<SWindow> ParentWindow;
+		if (FModuleManager::Get().IsModuleLoaded("MainFrame"))
+		{
+			const IMainFrameModule& MainFrame = FModuleManager::LoadModuleChecked<IMainFrameModule>("MainFrame");
+			ParentWindow                      = MainFrame.GetParentWindow();
+		}
 
-	FSlateApplication::Get().AddModalWindow(Window, ParentWindow, false);
+		FSlateApplication::Get().AddModalWindow(Window, ParentWindow, false);
+	});
 }
 
 void FFabBrowser::OpenURL(const FString& InURL)

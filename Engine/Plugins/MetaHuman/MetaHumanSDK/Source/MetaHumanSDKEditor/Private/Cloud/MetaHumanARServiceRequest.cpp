@@ -1,30 +1,45 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #include "Cloud/MetaHumanARServiceRequest.h"
 #include "Cloud/MetaHumanCloudServicesSettings.h"
-#include "Cloud/MetaHumanZlib.h"
+#include "Cloud/MetaHumanDdcUtils.h"
 #include "Logging/StructuredLog.h"
+#include "Containers/SharedString.h"
 #include "Misc/EngineVersion.h"
 #include "DNAUtils.h"
 #include "DNACommon.h"
 #include "DNAReader.h"
 
-// enable this in order to save out a copy of the protobuf payload for requests
-#define DEBUG_SAVE_PROTOBUF_PAYLOAD 0
-#if DEBUG_SAVE_PROTOBUF_PAYLOAD
+#include "HAL/IConsoleManager.h"
 #include "Misc/Paths.h"
 #include "Misc/FileHelper.h"
-#endif // #ifdef DEBUG_SAVE_PROTOBUF_PAYLOAD
 
 THIRD_PARTY_INCLUDES_START
+#pragma push_macro("verify")
+#undef verify
 #pragma warning(disable:4068)
 #pragma pvs(push)
 #pragma pvs(disable: 590)
 #pragma pvs(disable: 568)
 #include "Proto/metahuman_service_api.pb.cc.inc"
 #pragma pvs(pop)
+#pragma pop_macro("verify")
 THIRD_PARTY_INCLUDES_END
 
 DEFINE_LOG_CATEGORY_STATIC(LogAutorigServiceRequest, Log, All)
+
+static TAutoConsoleVariable<bool> CVarSaveAutorigProtobuffers(
+	TEXT("MetaHuman.Cloud.Autorig.SaveProtobuffers"),
+	false,
+	TEXT("Enable or disable saving protobuffer contents in project directory"),
+	ECVF_Default
+);
+
+static TAutoConsoleVariable<bool> CVarAutorigUseDdc(
+	TEXT("MetaHuman.Cloud.Autorig.UseDdc"),
+	false,
+	TEXT("Enable or disable using DDC for autorig requests"),
+	ECVF_Default
+);
 
 namespace UE::MetaHuman
 {
@@ -33,23 +48,19 @@ namespace UE::MetaHuman
 	/** Number of vertices of the eye mesh on the LOD0. */
 	static const int32 EyeMeshVertexCount = 770;
 
+	struct FAutorigRequestContext : FRequestContextBase
+	{
+		FAutorigRequestContext(TSharedRef<FMetaHumanServiceRequestBase> Owner)
+			: FRequestContextBase(Owner)
+		{
+		}
+		TArray<uint8> ProtobufPayload;
+		FString CacheKey;
+	};
+
 	void FAutoRigServiceRequest::RequestSolveAsync()
 	{
-		ExecuteRequestAsync(nullptr);
-	}
-
-	TSharedRef<FAutoRigServiceRequest> FAutoRigServiceRequest::CreateRequest(const FTargetSolveParameters& InSolveParams)
-	{
-		TSharedRef<FAutoRigServiceRequest> Request = MakeShared<FAutoRigServiceRequest>();
-		Request->SolveParameters = InSolveParams;
-		return Request;
-	}
-
-	bool FAutoRigServiceRequest::DoBuildRequest(TSharedRef<IHttpRequest> HttpRequest, FRequestContextBasePtr Context)
-	{
-		const UMetaHumanCloudServicesSettings* Settings = GetDefault<UMetaHumanCloudServicesSettings>();		
-		HttpRequest->SetVerb("POST");
-		HttpRequest->SetURL(Settings->AutorigServiceUrl);
+		TSharedPtr<FAutorigRequestContext> RequestContext = MakeShared<FAutorigRequestContext>(AsShared());
 		
 		const auto FillProtoMesh = [](metahuman_service_api::Mesh* Mesh, const TArray<FVector>& SourceArray) -> bool
 			{
@@ -71,10 +82,10 @@ namespace UE::MetaHuman
 				return true;
 			};
 
-		// build Protobuf message
+	// build Protobuf message
 		{
 #define MH_ARS_ALLOCATE_MESSAGE(Type, Name)\
-	metahuman_service_api::Type * Name = new metahuman_service_api::Type
+metahuman_service_api::Type * Name = new metahuman_service_api::Type
 
 			MH_ARS_ALLOCATE_MESSAGE(Head, Head);
 			MH_ARS_ALLOCATE_MESSAGE(Mesh, Face);
@@ -106,6 +117,10 @@ namespace UE::MetaHuman
 			MH_ARS_ALLOCATE_MESSAGE(Mesh, Cartilage);
 			FillProtoMesh(Cartilage, SolveParameters.ConformedCartilageVertices);
 			Head->set_allocated_cartilage(Cartilage);
+
+			MH_ARS_ALLOCATE_MESSAGE(Mesh, Saliva);
+			FillProtoMesh(Saliva, SolveParameters.ConformedSalivaVertices);
+			Head->set_allocated_saliva(Saliva);
 
 			metahuman_service_api::AutorigRequest ProtoRequest;
 			ProtoRequest.set_allocated_head(Head);
@@ -162,31 +177,82 @@ namespace UE::MetaHuman
 			UEVersion->set_minor(FEngineVersion::Current().GetMinor());
 			UEVersion->set_major(FEngineVersion::Current().GetMajor());
 			ProtoRequest.set_allocated_ue_version(UEVersion);
-			
+
 			const size_t SizeOfProtoRequest = ProtoRequest.ByteSizeLong();
-			TArray<uint8> ProtoRequestData;
-			ProtoRequestData.SetNumUninitialized(SizeOfProtoRequest);
-			ProtoRequest.SerializeToArray(ProtoRequestData.GetData(), SizeOfProtoRequest);
-
-#if DEBUG_SAVE_PROTOBUF_PAYLOAD
-			{
-				const FString PayloadSaveName = FPaths::ProjectDir() / TEXT("ars_proto.bin");
-				FFileHelper::SaveArrayToFile(ProtoRequestData, *PayloadSaveName);
-			}
-#endif
-
-			HttpRequest->SetHeader("Content-Type", TEXT("application/octet-stream"));
-			HttpRequest->SetContent(MoveTemp(ProtoRequestData));
+			RequestContext->ProtobufPayload.SetNumUninitialized(SizeOfProtoRequest);
+			ProtoRequest.SerializeToArray(RequestContext->ProtobufPayload.GetData(), SizeOfProtoRequest);
 		}
 
+		// check the DDC first, in case the user has just requested a new autorig when nothig has really changed
+		FSHA1 Sha1;
+		Sha1.Update(RequestContext->ProtobufPayload.GetData(), RequestContext->ProtobufPayload.NumBytes());
+		const FSHAHash HashedPayload = Sha1.Finalize();
+		const FString HashedPayloadStr = HashedPayload.ToString();
+
+		if( CVarSaveAutorigProtobuffers.GetValueOnAnyThread() )
+		{
+			// save out as <HASH>.pb.bin
+			const FString PayloadSaveName = FPaths::ProjectDir() / (HashedPayloadStr + TEXT(".pb.bin"));
+			FFileHelper::SaveArrayToFile(RequestContext->ProtobufPayload, *PayloadSaveName);
+		}
+#define AUTORIGSERVICE_DERIVEDDATA_VER TEXT("UEMHCAR_41a2767b4ae049ecb5a4bea25afdb736_")
+		FString CacheKey = AUTORIGSERVICE_DERIVEDDATA_VER + HashedPayloadStr;
+		bool bFetchFromService = true;
+		if (CVarAutorigUseDdc.GetValueOnAnyThread())
+		{
+			FSharedBuffer DNABuffer = TryCacheFetch(CacheKey);
+			if (!DNABuffer.IsNull())
+			{
+				TArray<uint8> TempBuffer;
+				TempBuffer.SetNumUninitialized(DNABuffer.GetSize());
+				FMemory::Memcpy(TempBuffer.GetData(), DNABuffer.GetData(), DNABuffer.GetSize());
+				MetaHumanServiceRequestProgressDelegate.ExecuteIfBound(1.0f);
+				OnRequestCompleted(TempBuffer, RequestContext);
+				bFetchFromService = false;
+			}
+		}
+		
+		if(bFetchFromService)
+		{
+			// set the key so that the cache can be updated with the response
+			RequestContext->CacheKey = MoveTemp(CacheKey);
+			ExecuteRequestAsync(RequestContext);
+		}
+	}
+
+	TSharedRef<FAutoRigServiceRequest> FAutoRigServiceRequest::CreateRequest(const FTargetSolveParameters& InSolveParams)
+	{
+		TSharedRef<FAutoRigServiceRequest> Request = MakeShared<FAutoRigServiceRequest>();
+		Request->SolveParameters = InSolveParams;
+		return Request;
+	}
+
+	bool FAutoRigServiceRequest::DoBuildRequest(TSharedRef<IHttpRequest> HttpRequest, FRequestContextBasePtr Context)
+	{
+		FAutorigRequestContext* RequestContext = reinterpret_cast<FAutorigRequestContext*>(Context.Get());
+		const UMetaHumanCloudServicesSettings* Settings = GetDefault<UMetaHumanCloudServicesSettings>();
+		HttpRequest->SetVerb("POST");
+		HttpRequest->SetURL(Settings->AutorigServiceUrl);
+		HttpRequest->SetHeader("Content-Type", TEXT("application/octet-stream"));
+		HttpRequest->SetContent(MoveTemp(RequestContext->ProtobufPayload));
+		
 		return true;
 	}
 
 	void FAutoRigServiceRequest::OnRequestCompleted(const TArray<uint8>& Content, FRequestContextBasePtr Context)
 	{
+		FAutorigRequestContext* RequestContext = reinterpret_cast<FAutorigRequestContext*>(Context.Get());
 		FAutorigResponse Response(Content);
 		if (Response.IsValid())
 		{
+			if (CVarAutorigUseDdc.GetValueOnAnyThread())
+			{
+				if (!RequestContext->CacheKey.IsEmpty())
+				{
+					const FSharedBuffer SharedBuffer = FSharedBuffer::Clone(Content.GetData(), Content.Num());
+					UpdateCacheAsync(RequestContext->CacheKey, FSharedString(TEXT("MetaHumanAutorigService")), SharedBuffer);
+				}
+			}
 			AutorigRequestCompleteDelegate.ExecuteIfBound(Response);
 		}
 		else

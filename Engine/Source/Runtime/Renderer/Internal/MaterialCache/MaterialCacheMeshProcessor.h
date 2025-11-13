@@ -25,7 +25,7 @@ struct FMaterialCacheMeshDrawCommand
 class FMaterialCacheMeshProcessor : public FSceneRenderingAllocatorObject<FMaterialCacheMeshProcessor>, public FMeshPassProcessor
 {
 public:
-	FMaterialCacheMeshProcessor(const FScene* Scene, ERHIFeatureLevel::Type FeatureLevel, const FSceneView* InViewIfDynamicMeshCommand, const FMeshPassProcessorRenderState& InPassDrawRenderState, FMeshPassDrawListContext* InDrawListContext, const FMaterialRenderProxy* OverrideLayerMaterialProxy);
+	FMaterialCacheMeshProcessor(const FScene* Scene, ERHIFeatureLevel::Type FeatureLevel, const FGuid& TagGuid, const FSceneView* InViewIfDynamicMeshCommand, const FMeshPassProcessorRenderState& InPassDrawRenderState, FMeshPassDrawListContext* InDrawListContext, const FMaterialRenderProxy* OverrideLayerMaterialProxy);
 
 	/** FMeshPassProcessor */
 	virtual void AddMeshBatch(const FMeshBatch& RESTRICT MeshBatch, uint64 BatchElementMask, const FPrimitiveSceneProxy* RESTRICT PrimitiveSceneProxy, int32 StaticMeshId = -1) override final;
@@ -36,6 +36,9 @@ private:
 
 	/** Optional, override layer material for the mesh */
 	const FMaterialRenderProxy* OverrideLayerMaterialProxy = nullptr;
+
+	/** Current tag being processed */
+	FGuid TagGuid;
 	
 	FMeshPassProcessorRenderState PassDrawRenderState;
 };
@@ -57,15 +60,16 @@ public:
 
 #if WITH_EDITOR
 /** Check if all materials needed for caching are ready, only relevant for editor */
-extern bool IsMaterialCacheMaterialReady(ERHIFeatureLevel::Type FeatureLevel, const FPrimitiveSceneProxy* Proxy);
+extern bool IsMaterialCacheMaterialReady(EShaderPlatform InShaderPlatform, const FPrimitiveSceneProxy* Proxy);
 #endif // WITH_EDITOR
 
 /** Create a static mesh command with a layer material */
-void CreateMaterialCacheStaticLayerDrawCommand(
+bool CreateMaterialCacheStaticLayerDrawCommand(
 	FScene& Scene,
 	const FPrimitiveSceneProxy* Proxy,
 	const FMaterialRenderProxy* MaterialRenderProxy,
 	const FStaticMeshBatch& MeshBatch,
+	const FGuid& TagGuid,
 	FMaterialCacheMeshDrawCommand& OutMeshCommand
 );
 
@@ -76,14 +80,7 @@ extern bool CreateMaterialCacheComputeLayerShadingCommand(
 	const FPrimitiveSceneProxy* SceneProxy,
 	const FMaterialRenderProxy* Material,
 	bool bAllowDefaultFallback,
+	const FGuid& TagGuid,
 	FRHICommandListBase& RHICmdList,
 	FMaterialCacheLayerShadingCSCommand& OutShadingCommand
-);
-
-/** Load the Nanite material caching shading pipeline */
-extern bool LoadMaterialCacheNaniteShadingPipeline(
-	const FScene& Scene,
-	const Nanite::FSceneProxyBase* SceneProxy,
-	const Nanite::FSceneProxyBase::FMaterialSection& Section,
-	FNaniteShadingPipeline& ShadingPipeline
 );

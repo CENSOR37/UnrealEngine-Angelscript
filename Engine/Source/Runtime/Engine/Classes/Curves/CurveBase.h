@@ -59,10 +59,25 @@ public:
 
 	//~ FCurveOwnerInterface interface
 
+	UE_DEPRECATED(5.6, "Use version taking a TAdderReserverRef")
 	virtual TArray<FRichCurveEditInfoConst> GetCurves() const override
 	{
 		TArray<FRichCurveEditInfoConst> Curves;
 		return Curves;
+	}
+
+	virtual void GetCurves(TAdderReserverRef<FRichCurveEditInfoConst> Curves) const override
+	{
+		// @todo: remove this entire implementation, since the default behavior should be to not return anything,
+		// once the GetCurves 5.6 deprecation gets removed
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		const TArray<FRichCurveEditInfoConst> TempCurves = GetCurves();
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+		for (const FRichCurveEditInfoConst& TempCurve : TempCurves)
+		{
+			Curves.Add(TempCurve);
+		}
 	}
 
 	virtual TArray<FRichCurveEditInfo> GetCurves() override
@@ -75,7 +90,8 @@ public:
 	ENGINE_API virtual TArray<const UObject*> GetOwners() const override;
 	ENGINE_API virtual void MakeTransactional() override;
 	ENGINE_API virtual void OnCurveChanged(const TArray<FRichCurveEditInfo>& ChangedCurveEditInfos) override;
-	
+	ENGINE_API virtual void SetOnCurveChangedIsInteractive(bool bInteractive) override;
+
 	virtual bool RepointCurveOwner(const FPackageReloadedEvent& InPackageReloadedEvent, FCurveOwnerInterface*& OutNewCurveOwner) const override
 	{
 		return RepointCurveOwnerAsset(InPackageReloadedEvent, this, OutNewCurveOwner);
@@ -115,5 +131,7 @@ public:
 	// Delegate called whenever the curve data is updated
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnUpdateCurve, UCurveBase* /*Curve*/, EPropertyChangeType::Type /*ChangeType*/);
 	FOnUpdateCurve OnUpdateCurve;
+
+	bool bOnCurveUpdateInteractive = false;
 #endif
 };

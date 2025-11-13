@@ -17,6 +17,7 @@ class UNiagaraStackNote;
 class UNiagaraClipboardContent;
 class UNiagaraStackEntry;
 struct FNiagaraStackNoteData;
+class IToolTip;
 
 UENUM()
 enum class EStackIssueSeverity : uint8
@@ -271,8 +272,10 @@ public:
 	NIAGARAEDITOR_API UNiagaraStackEditorData& GetStackEditorData() const;
 
 	NIAGARAEDITOR_API FString GetStackEditorDataKey() const;
-
+	
 	NIAGARAEDITOR_API virtual FText GetTooltipText() const;
+	NIAGARAEDITOR_API virtual bool UsesCustomTooltipWidget() const;
+	NIAGARAEDITOR_API virtual TSharedPtr<IToolTip> GetCustomTooltipWidget() const;
 
 	NIAGARAEDITOR_API virtual bool GetCanExpand() const;
 
@@ -535,7 +538,7 @@ public:
 
 	virtual bool TestCanCopyWithMessage(FText& OutMessage) const { return false; }
 
-	virtual void Copy(UNiagaraClipboardContent* ClipboardContent) const { OnCopyPasteDelegate.ExecuteIfBound(); }
+	virtual void Copy(UNiagaraClipboardContent* ClipboardContent) const { RequestPulse(); }
 
 	virtual bool SupportsPaste() const { return false; }
 
@@ -543,9 +546,10 @@ public:
 
 	virtual FText GetPasteTransactionText(const UNiagaraClipboardContent* ClipboardContent) const { return FText(); }
 
-	virtual void Paste(const UNiagaraClipboardContent* ClipboardContent, FText& OutPasteWarning) { OnCopyPasteDelegate.ExecuteIfBound(); }
+	virtual void Paste(const UNiagaraClipboardContent* ClipboardContent, FText& OutPasteWarning) { RequestPulse(); }
 
-	FSimpleDelegate& OnCopyPaste() { return OnCopyPasteDelegate; }
+	void RequestPulse() const { OnPulseRequestedDelegate.ExecuteIfBound(); }
+	FSimpleDelegate& OnPulseRequested() { return OnPulseRequestedDelegate; }
 	
 	virtual bool SupportsDelete() const { return false; }
 
@@ -568,7 +572,7 @@ public:
 	NIAGARAEDITOR_API virtual void OnRenamed(FText NewName);
 
 	/** Generally, all stack items with a valid stack key would support the note feature. We only allow them on specific types of of entries. */
-	NIAGARAEDITOR_API virtual bool SupportsStackNotes() const { return false; }
+	virtual bool SupportsStackNotes() const { return false; }
 	NIAGARAEDITOR_API bool HasStackNoteData() const;
 	NIAGARAEDITOR_API FNiagaraStackNoteData GetStackNoteData() const;
 	NIAGARAEDITOR_API void SetStackNoteData(FNiagaraStackNoteData InStackNoteData);
@@ -639,7 +643,7 @@ protected:
 
 	bool IsSystemViewModelValid() const { return SystemViewModel.IsValid(); }
 
-	FSimpleDelegate OnCopyPasteDelegate;
+	FSimpleDelegate OnPulseRequestedDelegate;
 private:
 	NIAGARAEDITOR_API void ChildStructureChanged(ENiagaraStructureChangedFlags Info);
 

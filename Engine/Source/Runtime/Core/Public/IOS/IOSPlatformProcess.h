@@ -13,12 +13,12 @@ struct FProcHandle : public TProcHandle<void*, nullptr>
 {
 public:
 	/** Default constructor. */
-	FORCEINLINE FProcHandle()
+	UE_FORCEINLINE_HINT constexpr FProcHandle()
 		: TProcHandle()
 	{}
 
 	/** Initialization constructor. */
-	FORCEINLINE explicit FProcHandle( HandleType Other )
+	UE_FORCEINLINE_HINT explicit FProcHandle( HandleType Other )
 		: TProcHandle( Other )
 	{}
 };
@@ -32,6 +32,7 @@ struct CORE_API FIOSPlatformProcess : public FApplePlatformProcess
 	static const TCHAR* BaseDir();
 	static FRunnableThread* CreateRunnableThread();
 	static void LaunchURL( const TCHAR* URL, const TCHAR* Parms, FString* Error );
+	static void LaunchSyncURL( const TCHAR* URL, const TCHAR* Parms, float Timeout, FString* Error );
 	static bool CanLaunchURL(const TCHAR* URL);
 	static FString GetGameBundleId();
 	static void SetupGameThread();

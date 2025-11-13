@@ -11,6 +11,8 @@
 #include "Widgets/Input/SVectorInputBox.h"
 #include "Widgets/Layout/SGridPanel.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeTransformConstant)
+
 
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
 
@@ -216,8 +218,7 @@ FText UCustomizableObjectNodeTransformConstant::GetNodeTitle(ENodeTitleType::Typ
 
 FLinearColor UCustomizableObjectNodeTransformConstant::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Transform);
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(UEdGraphSchema_CustomizableObject::PC_Transform);
 }
 
 

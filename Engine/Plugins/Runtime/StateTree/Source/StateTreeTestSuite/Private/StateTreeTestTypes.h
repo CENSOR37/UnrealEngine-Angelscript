@@ -11,6 +11,9 @@
 #include "StateTreePropertyRef.h"
 #include "StateTreePropertyFunctionBase.h"
 #include "StateTreeDelegate.h"
+#include "AutoRTFM.h"
+#include <atomic>
+
 #include "StateTreeTestTypes.generated.h"
 
 class UStateTree;
@@ -39,9 +42,8 @@ struct FStateTreeTestLog
 
 struct FTestStateTreeExecutionContext : public FStateTreeExecutionContext
 {
-	
-	FTestStateTreeExecutionContext(UObject& InOwner, const UStateTree& InStateTree, FStateTreeInstanceData& InInstanceData)
-		: FStateTreeExecutionContext(InOwner, InStateTree, InInstanceData)
+	FTestStateTreeExecutionContext(UObject& InOwner, const UStateTree& InStateTree, FStateTreeInstanceData& InInstanceData, const FOnCollectStateTreeExternalData& CollectExternalDataCallback = {}, const EStateTreeRecordTransitions RecordTransitions = EStateTreeRecordTransitions::No)
+		: FStateTreeExecutionContext(InOwner, InStateTree, InInstanceData, CollectExternalDataCallback, RecordTransitions)
 	{
 		// Handle getting pointer to the test log.
 		FStateTreeDataView TestLogView(TBaseStructure<FStateTreeTestLog>::Get(), (uint8*)&Log);
@@ -90,7 +92,7 @@ struct FTestStateTreeExecutionContext : public FStateTreeExecutionContext
 			return FLogOrder(*Context, NextIndex);
 		}
 
-		FLogOrder Then(const FName& Name, const FString& Message) const
+		FLogOrder Then(const FName& Name, const FStringView Message) const
 		{
 			int32 NextIndex = Index;
 			while (NextIndex < Context->Log.Items.Num())
@@ -120,7 +122,7 @@ struct FTestStateTreeExecutionContext : public FStateTreeExecutionContext
 		return FLogOrder(*this, 0).Then(Name);
 	}
 
-	FLogOrder Expect(const FName& Name, const FString& Message) const
+	FLogOrder Expect(const FName& Name, const FStringView Message) const
 	{
 		return FLogOrder(*this, 0).Then(Name, Message);
 	}
@@ -178,6 +180,58 @@ struct FTestEval_A : public FStateTreeEvaluatorBase
 	virtual ~FTestEval_A() override {}
 
 	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
+};
+
+USTRUCT()
+struct FTestEval_Custom : public FStateTreeEvaluatorBase
+{
+	GENERATED_BODY()
+
+	using FInstanceDataType = FTestEval_AInstanceData;
+
+	FTestEval_Custom() = default;
+	FTestEval_Custom(const FName InName) { Name = InName; }
+
+	virtual const UStruct* GetInstanceDataType() const override
+	{
+		return FInstanceDataType::StaticStruct();
+	}
+
+	virtual void TreeStart(FStateTreeExecutionContext& Context) const override
+	{
+		if (CustomEnterStateFunc)
+		{
+			CustomEnterStateFunc(Context, this);
+		}
+	}
+
+	virtual void TreeStop(FStateTreeExecutionContext& Context) const override 
+	{
+		if (CustomExitStateFunc)
+		{
+			CustomExitStateFunc(Context, this);
+		}
+	}
+
+	virtual void Tick(FStateTreeExecutionContext& Context, const float DeltaTime) const override
+	{
+		if (CustomTickFunc)
+		{
+			CustomTickFunc(Context, this);
+		}
+	}
+
+	virtual bool Link(FStateTreeLinker& Linker) override
+	{
+		Linker.LinkExternalData(LogHandle);
+		return true;
+	}
+
+	TStateTreeExternalDataHandle<FStateTreeTestLog> LogHandle;
+
+	TFunction<void(FStateTreeExecutionContext&, const FTestEval_Custom*)> CustomEnterStateFunc;
+	TFunction<void(FStateTreeExecutionContext&, const FTestEval_Custom*)> CustomExitStateFunc;
+	TFunction<void(FStateTreeExecutionContext&, const FTestEval_Custom*)> CustomTickFunc;
 };
 
 USTRUCT()
@@ -265,24 +319,39 @@ struct FTestTask_PrintValueInstanceData
 };
 
 USTRUCT()
+struct FTestTask_PrintValueExecutionRuntimeData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, Category = "Parameter")
+	int32 Value = 0;
+};
+
+USTRUCT()
 struct FTestTask_PrintValue : public FStateTreeTaskBase
 {
 	GENERATED_BODY()
 
 	using FInstanceDataType = FTestTask_PrintValueInstanceData;
+	using FExecutionRuntimeDataType = FTestTask_PrintValueExecutionRuntimeData;
 
 	FTestTask_PrintValue() = default;
 	FTestTask_PrintValue(const FName InName) { Name = InName; }
 	virtual ~FTestTask_PrintValue() override {}
 	
 	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
+	virtual const UStruct* GetExecutionRuntimeDataType() const override { return FExecutionRuntimeDataType::StaticStruct(); }
 
 	virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override
 	{
 		FStateTreeTestLog& TestLog = Context.GetExternalData(LogHandle);
 		const FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
-		TestLog.Log(Name,  FString::Printf(TEXT("EnterState%d"), InstanceData.Value));
+		TestLog.Log(Name, FString::Printf(TEXT("EnterState%d"), InstanceData.Value));
 		TestLog.Log(Name, FString::Printf(TEXT("EnterState:%s"), *InstanceData.GetArrayDescription()));
+		TestLog.Log(Name, FString::Printf(TEXT("EnterState=%s"), *StaticEnum<EStateTreeStateChangeType>()->GetNameStringByValue((int64)Transition.ChangeType)));
+
+		const FExecutionRuntimeDataType& ExecData = Context.GetExecutionRuntimeData(*this);
+		TestLog.Log(Name, FString::Printf(TEXT("EnterStateExec=%d"), ExecData.Value));
 		if (CustomEnterStateFunc)
 		{
 			CustomEnterStateFunc(Context, this);
@@ -294,8 +363,9 @@ struct FTestTask_PrintValue : public FStateTreeTaskBase
 	{
 		FStateTreeTestLog& TestLog = Context.GetExternalData(LogHandle);
 		const FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
-		TestLog.Log(Name,  FString::Printf(TEXT("ExitState%d"), InstanceData.Value));
+		TestLog.Log(Name, FString::Printf(TEXT("ExitState%d"), InstanceData.Value));
 		TestLog.Log(Name, FString::Printf(TEXT("ExitState:%s"), *InstanceData.GetArrayDescription()));
+		TestLog.Log(Name, FString::Printf(TEXT("ExitState=%s"), *StaticEnum<EStateTreeStateChangeType>()->GetNameStringByValue((int64)Transition.ChangeType)));
 		if (CustomExitStateFunc)
 		{
 			CustomExitStateFunc(Context, this);
@@ -306,8 +376,8 @@ struct FTestTask_PrintValue : public FStateTreeTaskBase
 	{
 		FStateTreeTestLog& TestLog = Context.GetExternalData(LogHandle);
 		const FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
-		TestLog.Log(Name,  FString::Printf(TEXT("Tick%d"), InstanceData.Value));
-		TestLog.Log(Name,  FString::Printf(TEXT("Tick:%s"), *InstanceData.GetArrayDescription()));
+		TestLog.Log(Name, FString::Printf(TEXT("Tick%d"), InstanceData.Value));
+		TestLog.Log(Name, FString::Printf(TEXT("Tick:%s"), *InstanceData.GetArrayDescription()));
 		if (CustomTickFunc)
 		{
 			CustomTickFunc(Context, this);
@@ -411,7 +481,6 @@ struct FTestTask_PrintValue_TransitionNoTick : public FTestTask_PrintValue
 	}
 };
 
-
 USTRUCT()
 struct FTestTask_StopTreeInstanceData
 {
@@ -499,6 +568,7 @@ struct FTestTask_Stand : public FStateTreeTaskBase
 	{
 		FStateTreeTestLog& TestLog = Context.GetExternalData(LogHandle);
 		TestLog.Log(Name, TEXT("EnterState"));
+		TestLog.Log(Name, FString::Printf(TEXT("EnterState=%s"), *StaticEnum<EStateTreeStateChangeType>()->GetNameStringByValue((int64)Transition.ChangeType)));
 
 		FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
 		
@@ -525,8 +595,9 @@ struct FTestTask_Stand : public FStateTreeTaskBase
 		{
 			TestLog.Log(Name, TEXT("ExitStopped"));
 		}
-		
+
 		TestLog.Log(Name, TEXT("ExitState"));
+		TestLog.Log(Name, FString::Printf(TEXT("ExitState=%s"), *StaticEnum<EStateTreeStateChangeType>()->GetNameStringByValue((int64)Transition.ChangeType)));
 	}
 
 	virtual void StateCompleted(FStateTreeExecutionContext& Context, const EStateTreeRunStatus CompletionStatus, const FStateTreeActiveStates& CompletedActiveStates) const override
@@ -582,6 +653,89 @@ struct FTestTask_StandNoTick : public FTestTask_Stand
 	}
 };
 
+
+USTRUCT()
+struct FTestTask_IntegersOutput_InstanceData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, Category=Output)
+	int32 IntA = 0;
+
+	UPROPERTY(EditAnywhere, Category=Output)
+	int32 IntB = 0;
+
+};
+
+USTRUCT()
+struct FTestTask_IntegersOutput : public FStateTreeTaskBase
+{
+	GENERATED_BODY()
+
+	using FInstanceDataType = FTestTask_IntegersOutput_InstanceData;
+
+	FTestTask_IntegersOutput() = default;
+
+	explicit FTestTask_IntegersOutput(FName InName)
+	{
+		Name = InName;
+	}
+
+	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
+
+	virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override
+	{
+		if (CustomEnterStateFunc)
+		{
+			CustomEnterStateFunc(Context, *this);
+		}
+
+		return EStateTreeRunStatus::Running;
+	}
+
+	TFunction<void(FStateTreeExecutionContext&, const FTestTask_IntegersOutput&)> CustomEnterStateFunc;
+};
+
+USTRUCT()
+struct FTestTask_PropertyRefOnNodeAndInstance_InstanceData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, Category = Parameter, meta = (RefType = "int32"))
+	FStateTreePropertyRef RefOnInstance;
+};
+
+USTRUCT()
+struct FTestTask_PropertyRefOnNodeAndInstance : public FStateTreeTaskBase
+{
+	GENERATED_BODY()
+
+	using FInstanceDataType = FTestTask_PropertyRefOnNodeAndInstance_InstanceData;
+
+	FTestTask_PropertyRefOnNodeAndInstance() = default;
+	FTestTask_PropertyRefOnNodeAndInstance(FName InName)
+	{
+		Name = InName;
+	}
+
+	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
+
+	virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override
+	{
+		if (CustomEnterStateFunc)
+		{
+			CustomEnterStateFunc(Context, *this);
+		}
+
+		return EStateTreeRunStatus::Running;
+	}
+
+	UPROPERTY(EditAnywhere, Category = Parameter, meta = (RefType = "int32"))
+	FStateTreePropertyRef RefOnNode;
+
+	TFunction<void(FStateTreeExecutionContext&, const FTestTask_PropertyRefOnNodeAndInstance&)> CustomEnterStateFunc;
+};
+
 USTRUCT()
 struct FStateTreeTestConditionInstanceData
 {
@@ -592,6 +746,7 @@ struct FStateTreeTestConditionInstanceData
 
 	static std::atomic<int32> GlobalCounter;
 };
+STATETREE_POD_INSTANCEDATA(FStateTreeTestConditionInstanceData);
 
 USTRUCT(meta = (Hidden))
 struct FStateTreeTestCondition : public FStateTreeConditionCommonBase
@@ -605,8 +760,15 @@ struct FStateTreeTestCondition : public FStateTreeConditionCommonBase
 	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
 	virtual bool TestCondition(FStateTreeExecutionContext& Context) const override
 	{
-		FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
-		InstanceData.GlobalCounter.fetch_add(InstanceData.Count);
+		std::atomic<int32>& GlobalCounter = Context.GetInstanceData(*this).GlobalCounter;
+		UE_AUTORTFM_OPEN
+		{
+			++GlobalCounter;
+		};
+		UE_AUTORTFM_ONABORT(&GlobalCounter)
+		{
+			--GlobalCounter;
+		};
 		return bTestConditionResult;
 	}
 
@@ -802,6 +964,7 @@ struct FTestPropertyFunction_InstanceData
 	UPROPERTY()
 	int32 Result = 0;
 };
+STATETREE_POD_INSTANCEDATA(FTestPropertyFunction_InstanceData);
 
 USTRUCT()
 struct FTestPropertyFunction : public FStateTreePropertyFunctionBase
@@ -823,6 +986,41 @@ struct FTestPropertyFunction : public FStateTreePropertyFunctionBase
 };
 
 USTRUCT()
+struct FTestTask_PrintValue_StructRef_NoBindingUpdateInstanceData : public FTestTask_PrintValueInstanceData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, Category = "Parameter")
+	FStateTreeTest_PropertyStruct PropertyStruct;
+
+	UPROPERTY(EditAnywhere, Category = "Parameter", meta = (BaseStruct = "/Script/StateTreeTestSuite.StateTreeTest_PropertyStruct"))
+	FStateTreeStructRef StructRef;
+};
+
+USTRUCT()
+struct FTestTask_PrintValue_StructRef_NoBindingUpdate : public FTestTask_PrintValue
+{
+	GENERATED_BODY()
+
+	using FInstanceDataType = FTestTask_PrintValue_StructRef_NoBindingUpdateInstanceData;
+
+	virtual const UStruct* GetInstanceDataType() const override
+	{
+		return FInstanceDataType::StaticStruct();
+	}
+
+	FTestTask_PrintValue_StructRef_NoBindingUpdate()
+	{
+		bShouldCopyBoundPropertiesOnTick = false;
+	}
+	FTestTask_PrintValue_StructRef_NoBindingUpdate(const FName InName)
+		: FTestTask_PrintValue(InName)
+	{
+		bShouldCopyBoundPropertiesOnTick = false;
+	}
+};
+
+USTRUCT()
 struct FStateTreeTestBooleanConditionInstanceData
 {
 	GENERATED_BODY()
@@ -830,6 +1028,7 @@ struct FStateTreeTestBooleanConditionInstanceData
 	UPROPERTY(EditAnywhere, Category = Parameters)
 	bool bSuccess = true;
 };
+STATETREE_POD_INSTANCEDATA(FStateTreeTestBooleanConditionInstanceData);
 
 USTRUCT(meta = (Hidden))
 struct FStateTreeTestBooleanCondition : public FStateTreeConditionCommonBase
@@ -1063,4 +1262,220 @@ struct FTestTask_CustomFuncOnDelegate : public FStateTreeTaskBase
 	TFunction<void(const FStateTreeWeakExecutionContext&, FStateTreeDelegateListener)> CustomFunc;
 
 	bool bRemoveOnExit = true;
+};
+
+USTRUCT()
+struct FTestTask_DispatcherOnNodeAndInstance_InstanceData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, Category = Parameter)
+	FStateTreeDelegateDispatcher DispatcherOnInstance;
+};
+
+USTRUCT()
+struct FTestTask_DispatcherOnNodeAndInstance : public FStateTreeTaskBase
+{
+	GENERATED_BODY()
+
+	using FInstanceDataType = FTestTask_DispatcherOnNodeAndInstance_InstanceData;
+
+	FTestTask_DispatcherOnNodeAndInstance() = default;
+
+	explicit FTestTask_DispatcherOnNodeAndInstance(FName InName)
+	{
+		Name = InName;
+	}
+
+	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
+
+	virtual EStateTreeRunStatus Tick(FStateTreeExecutionContext& Context, const float DeltaTime) const override
+	{
+		const FInstanceDataType& InstanceData = Context.GetInstanceData<FInstanceDataType>(*this);
+
+		Context.BroadcastDelegate(DispatcherOnNode);
+		Context.BroadcastDelegate(InstanceData.DispatcherOnInstance);
+
+		return EStateTreeRunStatus::Running;
+	}
+
+	UPROPERTY(EditAnywhere, Category = Parameter)
+	FStateTreeDelegateDispatcher DispatcherOnNode;
+};
+
+USTRUCT()
+struct FTestTask_ListenerOnNode_InstanceData
+{
+	GENERATED_BODY()
+};
+
+USTRUCT()
+struct FTestTask_ListenerOnNode : public FStateTreeTaskBase
+{
+	GENERATED_BODY()
+
+	using FInstanceDataType = FTestTask_ListenerOnNode_InstanceData;
+
+	FTestTask_ListenerOnNode() = default;
+
+	explicit FTestTask_ListenerOnNode(FName InName)
+	{
+		Name = InName;
+	}
+
+	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct();  }
+
+	virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override
+	{
+		Context.BindDelegate(ListenerOnNode, FSimpleDelegate::CreateLambda(
+			[this, WeakExecContext = Context.MakeWeakExecutionContext()]()
+			{
+				CustomFunc(WeakExecContext);
+			}));
+
+		return EStateTreeRunStatus::Running;
+	}
+
+	UPROPERTY(EditAnywhere, Category = Parameter)
+	FStateTreeDelegateListener ListenerOnNode;
+
+	TFunction<void(const FStateTreeWeakExecutionContext&)> CustomFunc;
+};
+
+USTRUCT()
+struct FTestTask_ListenerOnInstance_InstanceData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, Category = Parameter)
+	FStateTreeDelegateListener ListenerOnInstance;
+};
+
+USTRUCT()
+struct FTestTask_ListenerOnInstance : public FStateTreeTaskBase
+{
+	GENERATED_BODY()
+
+	using FInstanceDataType = FTestTask_ListenerOnInstance_InstanceData;
+
+	FTestTask_ListenerOnInstance() = default;
+
+	explicit FTestTask_ListenerOnInstance(FName InName)
+	{
+		Name = InName;
+	}
+
+	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
+
+	virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override
+	{
+		const FInstanceDataType& InstanceData = Context.GetInstanceData<FInstanceDataType>(*this);
+		Context.BindDelegate(InstanceData.ListenerOnInstance, FSimpleDelegate::CreateLambda(
+			[this, WeakExecContext = Context.MakeWeakExecutionContext()]()
+			{
+				CustomFunc(WeakExecContext);
+			}));
+
+		return EStateTreeRunStatus::Running;
+	}
+
+	TFunction<void(const FStateTreeWeakExecutionContext&)> CustomFunc;
+};
+
+// @todo: add tests for CArray type
+USTRUCT()
+struct FIntWrapper
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, Category = Default)
+	int32 Value = 0;
+
+
+	bool operator==(const FIntWrapper& Other) const = default;
+};
+
+USTRUCT()
+struct FTestTask_OutputBindingsTaskInstanceData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, Category = Parameter)
+	FIntWrapper InputIntWrapper;
+
+	UPROPERTY(EditAnywhere, Category = Parameter)
+	TArray<FIntWrapper> InputIntWrapperArray;
+
+	UPROPERTY(EditAnywhere, Category = Parameter)
+	int32 InputIntA = 0;
+
+	UPROPERTY(EditAnywhere, Category = Parameter)
+	int32 InputIntB = 0;
+
+	UPROPERTY(EditAnywhere, Category = Output)
+	uint8 OutputBool : 1 = false;
+
+	UPROPERTY(EditAnywhere, Category = Output)
+	int32 OutputInt = 0;
+
+	UPROPERTY(EditAnywhere, Category = Output)
+	FIntWrapper OutputIntWrapper;
+
+	UPROPERTY(EditAnywhere, Category = Output)
+	TArray<FIntWrapper> OutputIntWrapperArray;
+};
+
+USTRUCT()
+struct FTestTask_OutputBindingsTask : public FStateTreeTaskBase
+{
+	GENERATED_BODY()
+
+	using FInstanceDataType = FTestTask_OutputBindingsTaskInstanceData;
+
+	FTestTask_OutputBindingsTask() = default;
+
+	explicit FTestTask_OutputBindingsTask(FName InName)
+	{
+		Name = InName;
+	}
+
+	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
+
+	virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override
+	{
+		if (CustomEnterFunc.IsSet())
+		{
+			CustomEnterFunc(Context.GetInstanceData(*this));
+		}
+
+		return bShouldFailEnter ? EStateTreeRunStatus::Failed : EStateTreeRunStatus::Running;
+	}
+
+	virtual EStateTreeRunStatus Tick(FStateTreeExecutionContext& Context, const float DeltaTime) const override
+	{
+		if (CustomTickFunc.IsSet())
+		{
+			CustomTickFunc(Context.GetInstanceData(*this));
+		}
+
+		return bShouldFailTick ? EStateTreeRunStatus::Failed : EStateTreeRunStatus::Running;
+	}
+
+	virtual void ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override
+	{
+		if (CustomExitFunc.IsSet())
+		{
+			CustomExitFunc(Context.GetInstanceData(*this));
+		}
+	}
+
+	TFunction<void(FTestTask_OutputBindingsTaskInstanceData&)> CustomEnterFunc;
+	TFunction<void(FTestTask_OutputBindingsTaskInstanceData&)> CustomTickFunc;
+	TFunction<void(FTestTask_OutputBindingsTaskInstanceData&)> CustomExitFunc;
+
+	UPROPERTY()
+	uint8 bShouldFailEnter : 1 = false;
+
+	UPROPERTY()
+	uint8 bShouldFailTick : 1 = false;
 };

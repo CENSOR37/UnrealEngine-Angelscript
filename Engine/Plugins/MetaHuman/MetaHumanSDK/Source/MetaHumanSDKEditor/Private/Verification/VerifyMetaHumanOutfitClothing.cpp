@@ -12,6 +12,8 @@
 #include "Misc/Paths.h"
 #include "Misc/RuntimeErrors.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(VerifyMetaHumanOutfitClothing)
+
 #define LOCTEXT_NAMESPACE "VerifyMetaHumanOutfitClothing"
 
 namespace UE::MetaHuman::Private
@@ -42,7 +44,7 @@ void VerifyWardrobeItem(const UObject* OutfitAsset, UMetaHumanAssetReport* Repor
 }
 }
 
-void UVerifyMetaHumanOutfitClothing::Verify_Implementation(const UObject* ToVerify, UMetaHumanAssetReport* Report, const FMetaHumansVerificationOptions& Options) const
+void UVerifyMetaHumanOutfitClothing::Verify_Implementation(const UObject* ToVerify, UMetaHumanAssetReport* Report, const FMetaHumanVerificationOptions& Options) const
 {
 	using namespace UE::MetaHuman::Private;
 	if (!ensureAsRuntimeWarning(ToVerify) || !ensureAsRuntimeWarning(Report))
@@ -50,27 +52,17 @@ void UVerifyMetaHumanOutfitClothing::Verify_Implementation(const UObject* ToVeri
 		return;
 	}
 
-	FString RootFolder = FPaths::GetPath(ToVerify->GetPathName());
-
-	TArray<FAssetData> TopLevelItems;
-	IAssetRegistry::GetChecked().GetAssetsByPath(FName(RootFolder), TopLevelItems);
-
-	for (const FAssetData& Item : TopLevelItems)
-	{
-		if (FPaths::GetBaseFilename(Item.PackageName.ToString()).StartsWith(TEXT("WI_")))
-		{
-			UE::MetaHuman::FMetaHumanCharacterVerification::Get().VerifyOutfitWardrobeItem(Item.GetAsset(), ToVerify, Report);
-		}
-	}
-
 	// Verify the structure of the OutfitAsset itself (need to defer implementation to another module due to dependencies)
 	UE::MetaHuman::FMetaHumanCharacterVerification::Get().VerifyOutfitAsset(ToVerify, Report);
 
-	// Check any wardrobe items that are present
-	VerifyWardrobeItem(ToVerify, Report);
+	if (Options.bVerifyPackagingRules)
+	{
+		// Check any wardrobe items that are present
+		VerifyWardrobeItem(ToVerify, Report);
 
-	// Verify that all clothing assets in the package are compatible
-	UVerifyMetaHumanSkeletalClothing::VerifyClothingCompatibleAssets(ToVerify, Report);
+		// Verify that all clothing assets in the package are compatible
+		UVerifyMetaHumanSkeletalClothing::VerifyClothingCompatibleAssets(ToVerify, Report);
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

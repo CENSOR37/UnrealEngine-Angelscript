@@ -5,6 +5,10 @@
 #include "../LargeWorldCoordinates.ush"
 #include "../ByteBuffer.ush"
 #include "/Engine/Shared/VirtualShadowMapDefinitions.h"
+#include "VirtualShadowMapHandle.ush"
+
+#define VSM_PSD_OFFSET_RESOLUTION_LOD_BIAS 236 // todo: should use structuredbuffer or improvised offsetof instead
+#define VSM_PSD_OFFSET_LIGHT_TYPE 204
 
 // Rougly the same structure as in VirtualShadowMapArray.h, with some logic around LWC values
 struct FVirtualShadowMapProjectionShaderData
@@ -35,22 +39,25 @@ struct FVirtualShadowMapProjectionShaderData
 	int SceneRendererPrimaryViewId;
 	int PersistentViewId;
 
+	int LightId;
+
 	// Derived data for convenience when passing the structure around
-	int VirtualShadowMapId;
+	//int VirtualShadowMapId;
+	FVirtualShadowMapHandle VirtualShadowMapHandle;
 	bool bUnCached; // see VSM_PROJ_FLAG_UNCACHED
 	bool bUnreferenced; // see VSM_PROJ_FLAG_UNREFERENCED
 	bool bIsCoarseClipLevel; // see VSM_PROJ_FLAG_IS_COARSE_CLIP_LEVEL
 	bool bUseReceiverMask; // see VSM_PROJ_FLAG_USE_RECEIVER_MASK
+	bool bForceCacheDynamicCoarse; // see VSM_PROJ_FLAG_FORCE_CACHE_DYNAMIC_COARSE
 };
 
-FVirtualShadowMapProjectionShaderData DecodeVirtualShadowMapProjectionData(ByteAddressBuffer ProjectionData, int VirtualShadowMapId)
+FVirtualShadowMapProjectionShaderData DecodeVirtualShadowMapProjectionData(ByteAddressBuffer ProjectionData, FVirtualShadowMapHandle VirtualShadowMapHandle)
 {
 	FVirtualShadowMapProjectionShaderData Result;
-	Result.VirtualShadowMapId = VirtualShadowMapId;
+	Result.VirtualShadowMapHandle = VirtualShadowMapHandle;
 
-	// Seems the FMatrix forces 16-byte alignment, so ensure padding matches the C++ structure size
-	const uint Stride = 16 * 18;
-	uint CurrentLoadOffset = VirtualShadowMapId * Stride;
+	const uint VSMOffset = VirtualShadowMapHandle.GetDataIndex() * VSM_PSD_STRIDE;
+	uint CurrentLoadOffset = VSMOffset;
 	LoadAndIncrementOffset(Result.ShadowViewToClipMatrix, ProjectionData, CurrentLoadOffset);
 	LoadAndIncrementOffset(Result.TranslatedWorldToShadowUVMatrix, ProjectionData, CurrentLoadOffset);
 	LoadAndIncrementOffset(Result.TranslatedWorldToShadowUVNormalMatrix, ProjectionData, CurrentLoadOffset);
@@ -59,6 +66,7 @@ FVirtualShadowMapProjectionShaderData DecodeVirtualShadowMapProjectionData(ByteA
 	// of the data in the calling code and we want to ensure the compiler has simple DCE options.
 	LoadAndIncrementOffset(Result.LightDirection, ProjectionData, CurrentLoadOffset);
 	LoadAndIncrementOffset(Result.LightType, ProjectionData, CurrentLoadOffset);
+	checkSlow(VSM_PSD_OFFSET_LIGHT_TYPE == (CurrentLoadOffset - VSMOffset));
 		 
 	float3 PreViewTranslationHigh;
 	LoadAndIncrementOffset(PreViewTranslationHigh, ProjectionData, CurrentLoadOffset);
@@ -66,6 +74,7 @@ FVirtualShadowMapProjectionShaderData DecodeVirtualShadowMapProjectionData(ByteA
 
 	float3 PreViewTranslationLow;
 	LoadAndIncrementOffset(PreViewTranslationLow, ProjectionData, CurrentLoadOffset);
+	checkSlow(VSM_PSD_OFFSET_RESOLUTION_LOD_BIAS == (CurrentLoadOffset - VSMOffset));
 	LoadAndIncrementOffset(Result.ResolutionLodBias, ProjectionData, CurrentLoadOffset);
 
 	float3 NegativeClipmapWorldOriginOffset;
@@ -97,6 +106,8 @@ FVirtualShadowMapProjectionShaderData DecodeVirtualShadowMapProjectionData(ByteA
 	
 	LoadAndIncrementOffset(Result.TexelDitherScale, ProjectionData, CurrentLoadOffset);
 	LoadAndIncrementOffset(Result.MinMipLevel, ProjectionData, CurrentLoadOffset);
+
+	LoadAndIncrementOffset(Result.LightId, ProjectionData, CurrentLoadOffset);
 	
 	// Computed data
 	Result.PreViewTranslation				= MakeDFVector3(PreViewTranslationHigh, PreViewTranslationLow);
@@ -106,11 +117,12 @@ FVirtualShadowMapProjectionShaderData DecodeVirtualShadowMapProjectionData(ByteA
 	Result.bUnreferenced = (Result.Flags & VSM_PROJ_FLAG_UNREFERENCED) != 0U;
 	Result.bIsCoarseClipLevel = (Result.Flags & VSM_PROJ_FLAG_IS_COARSE_CLIP_LEVEL) != 0U;
 	Result.bUseReceiverMask = (Result.Flags & VSM_PROJ_FLAG_USE_RECEIVER_MASK) != 0;
+	Result.bForceCacheDynamicCoarse = (Result.Flags & VSM_PROJ_FLAG_FORCE_CACHE_DYNAMIC_COARSE) != 0;
 
 	return Result;
 }
 
-FVirtualShadowMapProjectionShaderData GetVirtualShadowMapProjectionData(int VirtualShadowMapId)
+FVirtualShadowMapProjectionShaderData GetVirtualShadowMapProjectionData(FVirtualShadowMapHandle VirtualShadowMapHandle)
 {
-	return DecodeVirtualShadowMapProjectionData(VirtualShadowMap.ProjectionData, VirtualShadowMapId);
+	return DecodeVirtualShadowMapProjectionData(VirtualShadowMap.ProjectionData, VirtualShadowMapHandle);
 }

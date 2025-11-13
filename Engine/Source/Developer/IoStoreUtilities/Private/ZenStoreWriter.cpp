@@ -8,6 +8,7 @@
 #include "AssetRegistry/AssetRegistryState.h"
 #include "Async/Async.h"
 #include "Containers/Queue.h"
+#include "Experimental/ZenProjectStoreWriter.h"
 #include "GenericPlatform/GenericPlatformFile.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
@@ -223,7 +224,6 @@ FZenStoreWriter::FZenStoreWriter(
 {
 	StaticInit();
 
-	FString ParentProjectId;
 	GetZenStoreProjectId(ProjectId, ParentProjectId);
 
 	if (FParse::Value(FCommandLine::Get(), TEXT("-ZenStorePlatform="), OplogId) == false)
@@ -385,48 +385,52 @@ void FZenStoreWriter::WriteAdditionalFile(const FAdditionalFileInfo& Info, const
 	FPendingPackageState& ExistingState = GetPendingPackage(Info.PackageName);
 
 	FFileDataEntry& FileEntry = ExistingState.FileData.AddDefaulted_GetRef();
-	
-	FileData.EnsureOwned();
 
-	auto WriteToFile = [](const FString& Filename, const FIoBuffer& FileData)
+	// TODO: Change FileData into FIoBuffer&&.
+	// SavePackage currently allows us to destroy not only the FileData structure but even the data it points to,
+	// but it would be nice to indicate that contract in the function call.
+	FSharedBuffer FileDataSharedBuffer = IoBufferToSharedBuffer(const_cast<FIoBuffer&>(FileData));
+
+#if !WITH_EDITOR
+	// ZenStoreWriter is only used on editor, and we've added some dependencies on editor-only functionality of
+	// SavePackage.
+	checkNoEntry();
+#else
+	UE::SavePackageUtilities::IncrementOutstandingAsyncWrites();
+	FileEntry.CompressedPayload = Async(EAsyncExecution::TaskGraph,
+		[this, FileDataSharedBuffer, Filename=Info.Filename]()
 	{
 		ON_SCOPE_EXIT
 		{
 			UE::SavePackageUtilities::DecrementOutstandingAsyncWrites();
 		};
 
-		IFileManager& FileManager = IFileManager::Get();
-		int64 DataSize = IntCastChecked<int64>(FileData.DataSize());
+		UE::PackageWriter::Private::FWriteFileData WriteFileData;
+		WriteFileData.Filename = Filename;
+		WriteFileData.Buffer = FCompositeBuffer(FileDataSharedBuffer);
+		WriteFileData.bIsSidecar = true;
+		WriteFileData.bContributeToHash = false;
+		// For robustness, we handle all AdditionalFiles reported by UObject::CookAdditionalFiles as if they might be
+		// written by multiple packages, without regard for their filename.
+		WriteFileData.bPackageSpecificFilename = false;
 
-		for (int Tries = 0; Tries < 3; ++Tries)
+		// WriteFileOnCookDirector or HashAndWrite will calculate the hash for us if we pass in
+		// EWriteOptions::WriteHash, but we need a different hash - the hash of the compressed file that we store
+		// in ZenServer. So omit WriteHash and just pass in unused placeholders for the hash output.
+		FMD5 UnusedHash;
+		TRefCountPtr<FPackageHashes> UnusedHashes;
+		if (Cooker)
 		{
-			if (FArchive* Ar = FileManager.CreateFileWriter(*Filename))
-			{
-				Ar->Serialize(const_cast<uint8*>(FileData.GetData()), DataSize);
-				bool bArchiveError = Ar->IsError();
-				delete Ar;
-
-				int64 ActualSize = FileManager.FileSize(*Filename);
-				if (ActualSize != DataSize)
-				{
-					FileManager.Delete(*Filename);
-
-					UE_LOG(LogZenStoreWriter, Fatal, TEXT("Could not save to %s! Tried to write %" INT64_FMT " bytes but resultant size was %" INT64_FMT ".%s"),
-						*Filename, DataSize, ActualSize, bArchiveError ? TEXT(" Ar->Serialize failed.") : TEXT(""));
-				}
-				return;
-			}
+			Cooker->WriteFileOnCookDirector(WriteFileData, UnusedHash, UnusedHashes, EWriteOptions::Write);
+		}
+		else
+		{
+			UE::PackageWriter::Private::HashAndWrite(WriteFileData, UnusedHash, UnusedHashes, EWriteOptions::Write);
 		}
 
-		UE_LOG(LogZenStoreWriter, Fatal, TEXT("Could not write to %s!"), *Filename);
-	};
-
-	UE::SavePackageUtilities::IncrementOutstandingAsyncWrites();
-	FileEntry.CompressedPayload = Async(EAsyncExecution::TaskGraph, [this, Info, FileData, WriteToFile]()
-	{
-		WriteToFile(Info.Filename, FileData);
-		return FCompressedBuffer::Compress(FSharedBuffer::MakeView(FileData.GetView()), Compressor, CompressionLevel);
+		return FCompressedBuffer::Compress(FileDataSharedBuffer, Compressor, CompressionLevel);
 	});
+#endif
 
 	const FZenFileSystemManifestEntry& ManifestEntry = ZenFileSystemManifest->CreateManifestEntry(Info.Filename);
 	FileEntry.Info					= Info;
@@ -455,9 +459,9 @@ void FZenStoreWriter::WritePackageTrailer(const FPackageTrailerInfo& Info, const
 void FZenStoreWriter::RegisterDeterminismHelper(UObject* SourceObject,
 	const TRefCountPtr<UE::Cook::IDeterminismHelper>& DeterminismHelper)
 {
-	if (RegisterDeterminismHelperCallback)
+	if (Cooker)
 	{
-		RegisterDeterminismHelperCallback(SourceObject, DeterminismHelper);
+		Cooker->RegisterDeterminismHelper(this, SourceObject, DeterminismHelper);
 	}
 }
 
@@ -480,80 +484,22 @@ void FZenStoreWriter::Initialize(const FCookInfo& Info)
 		}
 
 		FString OplogLifetimeMarkerPath = OutputPath / TEXT("ue.projectstore");
-		TUniquePtr<FArchive> OplogMarker(IFileManager::Get().CreateFileWriter(*OplogLifetimeMarkerPath));
+		Zen::FZenProjectStoreWriter ProjectStoreWriter(*OplogLifetimeMarkerPath);
 
 		bool bOplogEstablished = HttpClient->TryCreateOplog(ProjectId, OplogId, OplogLifetimeMarkerPath);
 
-		if (bOplogEstablished && OplogMarker)
-		{
-			bool IsRunningLocally = false;
+		FStringView ServiceHostName = TEXT("localhost");
+		uint16 ServicePort = 8558;
+		bool IsRunningLocally = false;
+
 #if UE_WITH_ZEN
-			IsRunningLocally = HttpClient->GetZenServiceInstance().IsServiceRunningLocally();
+		const Zen::FZenServiceInstance& ZenServiceInstance = HttpClient->GetZenServiceInstance();
+		IsRunningLocally = ZenServiceInstance.IsServiceRunningLocally();
+		ServiceHostName = ZenServiceInstance.GetEndpoint().GetName();
+		ServicePort = ZenServiceInstance.GetEndpoint().GetPort();
 #endif
-			TSharedRef<TJsonWriter<UTF8CHAR, TPrettyJsonPrintPolicy<UTF8CHAR>>> Writer = TJsonWriterFactory<UTF8CHAR, TPrettyJsonPrintPolicy<UTF8CHAR>>::Create(OplogMarker.Get());
-			Writer->WriteObjectStart();
-			Writer->WriteObjectStart(TEXT("zenserver"));
-			Writer->WriteValue(TEXT("islocalhost"), IsRunningLocally);
-			Writer->WriteValue(TEXT("hostname"), HttpClient->GetHostName());
-			if (IsRunningLocally)
-			{
-				ISocketSubsystem* SocketSubsystem = ISocketSubsystem::Get();
-				if (SocketSubsystem != nullptr)
-				{
-					TArray<TSharedPtr<FInternetAddr>> Addresses;
-					if (SocketSubsystem->GetLocalAdapterAddresses(Addresses))
-					{
-						Writer->WriteArrayStart("remotehostnames");
-						for (const TSharedPtr<FInternetAddr>& Address : Addresses)
-						{
-							Writer->WriteValue(Address->ToString(false));
-						}
-						FString MachineHostName;
-						if (SocketSubsystem->GetHostName(MachineHostName))
-						{
-							// Try to acquire FQDN
-							FAddressInfoResult GAIRequest = SocketSubsystem->GetAddressInfo(*MachineHostName, nullptr, EAddressInfoFlags::AllResultsWithMapping | EAddressInfoFlags::OnlyUsableAddresses | EAddressInfoFlags::AllResults | EAddressInfoFlags::FQDomainName, NAME_None);
-							if (GAIRequest.ReturnCode == SE_NO_ERROR && !GAIRequest.CanonicalNameResult.IsEmpty())
-							{
-								MachineHostName = GAIRequest.CanonicalNameResult;
-							}
 
-							Writer->WriteValue(TEXT("hostname://") + MachineHostName);
-						}
-#if PLATFORM_MAC
-						// Store the Bonjour hostname when on a mac so that the client can attempt to connect via USB.
-						// This is done since the "Link Local" IP of the USB connection changes everytime
-						// the cable is plugged in, so there is no stable IP to save.
-						bool bAppleTarget = TargetPlatformFName == TEXT("IOS") || TargetPlatformFName == TEXT("TVOS");
-						if (bAppleTarget)
-						{
-							FString MacBonjourName = FPlatformMisc::GetBonjourName();
-							
-							// If there is no Bonjour name, fallback to the mac's hostname
-							if (MacBonjourName.IsEmpty())
-							{
-								MacBonjourName = FPlatformProcess::ComputerName();
-							}
-							
-							if (!MacBonjourName.IsEmpty())
-							{
-								Writer->WriteValue(TEXT("macserver://") + MacBonjourName);
-							}
-						}
-#endif
-						Writer->WriteArrayEnd();
-					}
-				}
-			}
-			Writer->WriteValue(TEXT("hostport"), HttpClient->GetPort());
-			Writer->WriteValue(TEXT("projectid"), ProjectId);
-			Writer->WriteValue(TEXT("oplogid"), OplogId);
-			Writer->WriteObjectEnd();
-			Writer->WriteObjectEnd();
-			Writer->Close();
-		}
-
-		OplogMarker.Reset();
+		ProjectStoreWriter.Write(ServiceHostName, ServicePort, IsRunningLocally, *ProjectId, *OplogId, TargetPlatformFName);
 
 		if (!bOplogEstablished && CleanBuild)
 		{
@@ -634,10 +580,14 @@ void FZenStoreWriter::Initialize(const FCookInfo& Info)
 
 					if (!ServerPath.IsEmpty())
 					{
-						FIoChunkId FileChunkId;
-						FileChunkId.Set(FileId.GetView());
+						const FString AbsPath = ZenFileSystemManifest->ServerRootPath() / ServerPath;
+						if (FPaths::FileExists(AbsPath))
+						{
+							FIoChunkId FileChunkId;
+							FileChunkId.Set(FileId.GetView());
 
-						ZenFileSystemManifest->AddManifestEntry(FileChunkId, MoveTemp(ServerPath), MoveTemp(ClientPath));
+							ZenFileSystemManifest->AddManifestEntry(FileChunkId, MoveTemp(ServerPath), MoveTemp(ClientPath));
+						}
 					}
 				}
 
@@ -678,7 +628,7 @@ void FZenStoreWriter::BeginCook(const FCookInfo& Info)
 
 	if (CookMode == ICookedPackageWriter::FCookInfo::CookOnTheFlyMode)
 	{
-		ZenFileSystemManifest->Generate();
+		ZenFileSystemManifest->Generate(MetadataDirectoryPath, Info.ReferencedPlugins);
 		TIoStatusOr<uint64> Status = HttpClient->AppendOp(CreateProjectMetaDataOpPackage("CookOnTheFly"));
 		UE_CLOG(!Status.IsOk(), LogZenStoreWriter, Fatal, TEXT("Failed to append OpLog"));
 	}
@@ -712,7 +662,7 @@ void FZenStoreWriter::EndCook(const FCookInfo& Info)
 
 	if (!Info.bWorkerOnSharedSandbox)
 	{
-		ZenFileSystemManifest->Generate();
+		ZenFileSystemManifest->Generate(MetadataDirectoryPath, Info.ReferencedPlugins);
 		if (FCbPackage ReferencedSetPackage = CreateReferencedSetOpPackage())
 		{
 			TIoStatusOr<uint64> Status = HttpClient->AppendOp(MoveTemp(ReferencedSetPackage));
@@ -729,6 +679,8 @@ void FZenStoreWriter::EndCook(const FCookInfo& Info)
 
 FZenStoreWriter::ZenHostInfo FZenStoreWriter::GetHostInfo() const
 {
+	const Zen::FZenServiceInstance& Instance = HttpClient->GetZenServiceInstance();
+
 	FZenStoreWriter::ZenHostInfo Info;
 	Info.ProjectId = ProjectId;
 	Info.OplogId = OplogId;
@@ -738,9 +690,9 @@ FZenStoreWriter::ZenHostInfo FZenStoreWriter::GetHostInfo() const
 	}
 	else
 	{
-		Info.HostName = HttpClient->GetHostName();
+		Info.HostName = Instance.GetEndpoint().GetHostName();
 	}
-	Info.HostPort = HttpClient->GetPort();
+	Info.HostPort = Instance.GetEndpoint().GetPort();
 	return Info;
 }
 
@@ -1061,7 +1013,7 @@ void FZenStoreWriter::CommitPackageInternal(FZenCommitInfo&& ZenCommitInfo)
 			if (CommitEventArgs.EntryIndex == PackageStoreEntries.Num())
 			{
 				PackageStoreEntries.Emplace();
-				CookedPackagesInfo.Emplace();
+				CookedPackagesInfo.Emplace(CommitInfo.PackageName);
 			}
 			PackageStoreEntries[CommitEventArgs.EntryIndex] = MoveTemp(PackageStoreEntry);
 
@@ -1236,10 +1188,10 @@ FCbObject FZenStoreWriter::GetOplogAttachment(FName PackageName, FUtf8StringView
 }
 
 void FZenStoreWriter::GetOplogAttachments(TArrayView<FName> PackageNames,
-	TArrayView<FUtf8StringView> AttachmentKeys,
+	TArrayView<FUtf8StringView> InAttachmentKeys,
 	TUniqueFunction<void(FName PackageName, FUtf8StringView AttachmentKey, FCbObject&& Attachment)>&& Callback)
 {
-	const int MaximumHashCount = PackageNames.Num() * AttachmentKeys.Num();
+	const int MaximumHashCount = PackageNames.Num() * InAttachmentKeys.Num();
 	TArray<FIoHash> AttachmentHashes;
 	AttachmentHashes.Reserve(MaximumHashCount);
 	struct FAttachmentHashParam
@@ -1258,10 +1210,20 @@ void FZenStoreWriter::GetOplogAttachments(TArrayView<FName> PackageNames,
 	TArray<FAttachmentHashParam> InvalidAttachmentHashParams;
 	InvalidAttachmentHashParams.Reserve(MaximumHashCount);
 
-	TArray<const UTF8CHAR*, TInlineAllocator<2>> AttachmentIds;
-	for (FUtf8StringView AttachmentKey : AttachmentKeys)
+	TArray<FUtf8StringView, TInlineAllocator<2>> AttachmentIds;
+	for (FUtf8StringView AttachmentKey : InAttachmentKeys)
 	{
-		AttachmentIds.Add(UE::FZenStoreHttpClient::FindAttachmentId(AttachmentKey));
+		const UTF8CHAR* Id = UE::FZenStoreHttpClient::FindOrAddAttachmentId(AttachmentKey);
+		FUtf8StringView NewKey(Id);
+		// The AttachmentId is supposed to be byte identical to the attachment looked up,
+		// we look it up only so that we can have a single pointer value to use as Id.
+		// Enforce the contract that the id is byte identical. If we ever change id to something
+		// else (e.g. an abbreviation), then we will need to get a pointer to a persistent copy
+		// of the key. We can not use the original AttachmentKey as our key because we store it
+		// in an async function and we do not require that the caller maintain their copy of it
+		// in memory after we return.
+		check(NewKey.Equals(AttachmentKey, ESearchCase::CaseSensitive));
+		AttachmentIds.Add(NewKey);
 	}
 
 	{
@@ -1271,10 +1233,9 @@ void FZenStoreWriter::GetOplogAttachments(TArrayView<FName> PackageNames,
 		{
 			const int32* Idx = PackageNameToIndex.Find(PackageName);
 
-			for (int32 InputAttachmentIndex = 0; InputAttachmentIndex < AttachmentKeys.Num(); ++InputAttachmentIndex)
+			for (FUtf8StringView AttachmentKey : AttachmentIds)
 			{
-				FUtf8StringView AttachmentKey = AttachmentKeys[InputAttachmentIndex];
-				const UTF8CHAR* AttachmentId = AttachmentIds[InputAttachmentIndex];
+				const UTF8CHAR* AttachmentId = AttachmentKey.GetData();
 
 				FIoHash AttachmentHash;
 				ON_SCOPE_EXIT
@@ -1351,6 +1312,159 @@ void FZenStoreWriter::GetOplogAttachments(TArrayView<FName> PackageNames,
 	});
 }
 
+void FZenStoreWriter::GetBaseGameOplogAttachments(TArrayView<FName> PackageNames,
+	TArrayView<FUtf8StringView> InAttachmentKeys,
+	TUniqueFunction<void(FName PackageName, FUtf8StringView AttachmentKey, FCbObject&& Attachment)>&& Callback)
+{
+	if (ParentProjectId.IsEmpty())
+	{
+		for (FName PackageName : PackageNames)
+		{
+			for (FUtf8StringView AttachmentKey : InAttachmentKeys)
+			{
+				Callback(PackageName, AttachmentKey, FCbObject());
+			}
+		}
+		return;
+	}
+
+	TArray<FUtf8StringView> AttachmentIds;
+	AttachmentIds.Reserve(InAttachmentKeys.Num());
+	for (FUtf8StringView AttachmentKey : InAttachmentKeys)
+	{
+		const UTF8CHAR* Id = UE::FZenStoreHttpClient::FindOrAddAttachmentId(AttachmentKey);
+		FUtf8StringView NewKey(Id);
+		// The AttachmentId is supposed to be byte identical to the attachment looked up,
+		// we look it up only so that we can have a single pointer value to use as Id.
+		// Enforce the contract that the id is byte identical. If we ever change id to something
+		// else (e.g. an abbreviation), then we will need to get a pointer to a persistent copy
+		// of the key. We can not use the original AttachmentKey as our key because we store it
+		// in an async function and we do not require that the caller maintain their copy of it
+		// in memory after we return.
+		check(NewKey.Equals(AttachmentKey, ESearchCase::CaseSensitive));
+		AttachmentIds.Add(NewKey);
+	}
+	TArray<FName> PackageNamesBuffer(PackageNames);
+	TArray<FString> EntryKeys;
+	EntryKeys.Reserve(PackageNames.Num());
+	for (FName PackageName : PackageNames)
+	{
+		EntryKeys.Add(PackageName.ToString().ToLower());
+	}
+
+	HttpClient->GetOplogEntries(ParentProjectId, OplogId, MoveTemp(EntryKeys)).Next(
+		[HttpClient = this->HttpClient.Get(), AttachmentIds = MoveTemp(AttachmentIds), Callback = MoveTemp(Callback),
+		PackageNames = MoveTemp(PackageNamesBuffer)]
+		(TArray<TIoStatusOr<FCbObject>> Entries) mutable
+		{
+			const int MaximumHashCount = PackageNames.Num() * AttachmentIds.Num();
+			TArray<FIoHash> AttachmentHashes;
+			AttachmentHashes.Reserve(MaximumHashCount);
+			struct FAttachmentHashParam
+			{
+				FName PackageName;
+				FUtf8StringView AttachmentKey;
+
+				FAttachmentHashParam(const FName& InPackageName, FUtf8StringView InAttachmentKey)
+					: PackageName(InPackageName), AttachmentKey(InAttachmentKey)
+				{
+				}
+			};
+			TMultiMap<FIoHash, FAttachmentHashParam> AttachmentHashParams;
+			AttachmentHashParams.Reserve(MaximumHashCount);
+
+			TArray<FAttachmentHashParam> InvalidAttachmentHashParams;
+			InvalidAttachmentHashParams.Reserve(MaximumHashCount);
+
+			TMap<FName, TMap<const UTF8CHAR*, FIoHash>> AttachmentsForPackage;
+			for (TIoStatusOr<FCbObject>& EntryStatus : Entries)
+			{
+				if (!EntryStatus.IsOk())
+				{
+					continue;
+				}
+
+				FCbObject QueryResultObj = EntryStatus.ConsumeValueOrDie();
+				FCbObjectView OplogObj = QueryResultObj["entry"].AsObjectView();
+				if (OplogObj["packagestoreentry"])
+				{
+					FPackageStoreEntryResource Entry = FPackageStoreEntryResource::FromCbObject(OplogObj["packagestoreentry"].AsObjectView());
+					const FName PackageName = Entry.PackageName;
+
+					TMap<const UTF8CHAR*, FIoHash>& Attachments = AttachmentsForPackage.FindOrAdd(PackageName);
+
+					for (FCbFieldView Field : OplogObj)
+					{
+						FUtf8StringView FieldName = Field.GetName();
+						if (IsReservedOplogKey(FieldName))
+						{
+							continue;
+						}
+						if (Field.IsHash())
+						{
+							const UTF8CHAR* AttachmentId = UE::FZenStoreHttpClient::FindOrAddAttachmentId(FieldName);
+							Attachments.Add(AttachmentId, Field.AsHash());
+						}
+					}
+				}
+			}
+
+			for (FName PackageName : PackageNames)
+			{
+				TMap<const UTF8CHAR*, FIoHash>* Attachments = AttachmentsForPackage.Find(PackageName);
+
+				for (FUtf8StringView AttachmentKey : AttachmentIds)
+				{
+					const UTF8CHAR* AttachmentId = AttachmentKey.GetData();
+					FIoHash* AttachmentHash = (Attachments && AttachmentId) ? Attachments->Find(AttachmentId) : nullptr;
+					if (AttachmentHash)
+					{
+						AttachmentHashes.Add(*AttachmentHash);
+						AttachmentHashParams.Emplace(*AttachmentHash, FAttachmentHashParam{ PackageName, AttachmentKey });
+					}
+					else
+					{
+						InvalidAttachmentHashParams.Emplace(PackageName, AttachmentKey);
+					}
+				}
+			}
+
+			// Invoke the callback for all invalid attachment hashes
+			for (FAttachmentHashParam& InvalidAttachmentHashParam : InvalidAttachmentHashParams)
+			{
+				Callback(InvalidAttachmentHashParam.PackageName, InvalidAttachmentHashParam.AttachmentKey, FCbObject());
+			}
+
+			if (AttachmentHashes.IsEmpty())
+			{
+				return;
+			}
+
+			HttpClient->ReadChunksAsync(AttachmentHashes,
+				[Callback = MoveTemp(Callback), AttachmentHashParams = MoveTemp(AttachmentHashParams)]
+				(const FIoHash& RawHash, TIoStatusOr<FIoBuffer> Result)
+				{
+					for (auto It(AttachmentHashParams.CreateConstKeyIterator(RawHash)); It; ++It)
+					{
+						const FAttachmentHashParam& Param = It.Value();
+						if (!Result.IsOk())
+						{
+							Callback(Param.PackageName, Param.AttachmentKey, FCbObject());
+							continue;
+						}
+
+						FIoBuffer Buffer = Result.ConsumeValueOrDie();
+						if (Buffer.DataSize() == 0)
+						{
+							Callback(Param.PackageName, Param.AttachmentKey, FCbObject());
+							continue;
+						}
+						FSharedBuffer SharedBuffer = IoBufferToSharedBuffer(Buffer);
+						Callback(Param.PackageName, Param.AttachmentKey, FCbObject(SharedBuffer));
+					}
+				});
+		});
+}
 IPackageWriter::ECommitStatus FZenStoreWriter::GetCommitStatus(FName PackageName)
 {
 	FReadScopeLock _(EntriesLock);
@@ -1422,12 +1536,11 @@ void FZenStoreWriter::RemoveCookedPackages()
 	PackageNameToIndex.Empty();
 }
 
-void FZenStoreWriter::UpdatePackageModificationStatus(FName PackageName, bool bIncrementallyUnmodified,
-	bool& bInOutShouldIncrementallySkip)
+void FZenStoreWriter::UpdatePackageModifiedStatus(FUpdatePackageModifiedStatusContext& Context)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(FZenStoreWriter::UpdatePackageModificationStatus);
+	TRACE_CPUPROFILER_EVENT_SCOPE(FZenStoreWriter::UpdatePackageModifiedStatus);
 
-	if (!bIncrementallyUnmodified)
+	if (!Context.bIncrementallyUnmodified)
 	{
 		return;
 	}
@@ -1436,13 +1549,13 @@ void FZenStoreWriter::UpdatePackageModificationStatus(FName PackageName, bool bI
 
 	{
 		FWriteScopeLock _(EntriesLock);
-		int32* Index = PackageNameToIndex.Find(PackageName);
+		int32* Index = PackageNameToIndex.Find(Context.PackageName);
 		if (!Index)
 		{
-			if (!FPackageName::IsScriptPackage(WriteToString<128>(PackageName)))
+			if (!FPackageName::IsScriptPackage(WriteToString<128>(Context.PackageName)))
 			{
-				UE_LOG(LogZenStoreWriter, Verbose, TEXT("UpdatePackageModificationStatus called with package %s that is not in the oplog."),
-					*PackageName.ToString());
+				UE_LOG(LogZenStoreWriter, Verbose, TEXT("UpdatePackageModifiedStatus called with package %s that is not in the oplog."),
+					*Context.PackageName.ToString());
 			}
 			return;
 		}
@@ -1508,7 +1621,8 @@ void FZenStoreWriter::CompleteExportsArchiveForDiff(FPackageInfo& Info, FLargeMe
 EPackageWriterResult FZenStoreWriter::BeginCacheForCookedPlatformData(
 	FBeginCacheForCookedPlatformDataInfo& Info)
 {
-	return BeginCacheCallback(Info);
+	check(Cooker); // Fallback for non-cooker case not yet implemented
+	return Cooker->CookerBeginCacheForCookedPlatformData(Info);
 }
 
 TFuture<FCbObject> FZenStoreWriter::WriteMPCookMessageForPackage(FName PackageName)

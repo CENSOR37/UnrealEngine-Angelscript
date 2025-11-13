@@ -212,7 +212,7 @@ void STagWidget::Construct(const FArguments& InArgs)
 				.AutoWidth()
 				[
 					SNew(SBox)
-					.MinDesiredWidth(70)
+					.MinDesiredWidth(60)
 					[
 						SNew(SButton)
 						.HAlign(HAlign_Center)
@@ -254,10 +254,10 @@ void STagWidget::Construct(const FArguments& InArgs)
 		.AutoWidth()
 		[
 			SNew(SBox)
-			.MinDesiredWidth(70)
+			.MinDesiredWidth(60)
 			[
 				SNew(SSelectSourceControlUserWidget)
-				.ButtonText(FText::FromString("Users"))
+				.ButtonText(FText::FromString("User"))
 				.ModelInterface(ModelInterface)
 				.Tag(this->Tag)
 				.IsEnabled_Lambda([this]() { return FModelInterface::GetInputEnabled();})
@@ -269,10 +269,10 @@ void STagWidget::Construct(const FArguments& InArgs)
 		.AutoWidth()
 		[
 			SNew(SBox)
-			.MinDesiredWidth(70)
+			.MinDesiredWidth(60)
 			[
 				SNew(SSelectSourceControlGroupWidget)
-				.ButtonText(FText::FromString("Groups"))
+				.ButtonText(FText::FromString("Group"))
 				.ModelInterface(ModelInterface)
 				.Tag(this->Tag)
 				.IsEnabled_Lambda([this]() { return FModelInterface::GetInputEnabled();})
@@ -297,7 +297,7 @@ void STagWidget::Construct(const FArguments& InArgs)
 			.AutoWidth()
 			[
 				SNew(SBox)
-				.MinDesiredWidth(70)
+				.MinDesiredWidth(60)
 				[
 					SNew(SComboButton)
 					.IsEnabled(this->SelectValues.Num() > 0)
@@ -361,7 +361,7 @@ void STagWidget::Construct(const FArguments& InArgs)
 			.AutoWidth()
 			[
 				SNew(SBox)
-				.MinDesiredWidth(70)
+				.MinDesiredWidth(60)
 				[
 					SNew(SButton)
 					.OnClicked(this, &STagWidget::OnJiraClick)
@@ -418,7 +418,7 @@ void STagWidget::Construct(const FArguments& InArgs)
 			.AutoWidth()
 			[
 				SNew(SBox)
-				.MinDesiredWidth(70)
+				.MinDesiredWidth(60)
 				[
 					SNew(SComboButton)
 					.IsEnabled_Lambda([this](){ return PreflightListUI->Num() > 0; })
@@ -434,6 +434,44 @@ void STagWidget::Construct(const FArguments& InArgs)
 					[
 						SAssignNew(Contents, SVerticalBox)
 					]					
+				]
+			];
+			
+		HorizontalBox->AddSlot()
+			.Padding(3, 0, 0, 0)
+			.AutoWidth()
+			[
+				SNew(SBox)
+				.MaxDesiredWidth(35)
+				[
+					SNew(SButton)
+					.ContentPadding(-5)
+					.IsEnabled_Lambda([this]{ return FModelInterface::GetInputEnabled() && Tag->GetValues().Num() > 0; })
+					.IsFocusable(true)
+					.ToolTipText(FText::FromString(TEXT("Open in browser")))
+					.OnClicked_Lambda([this]()
+					{
+						for (const TSharedPtr<FPreflightData>& PFData : *PreflightListUI)
+						{
+							if (Tag->GetValues().ContainsByPredicate([&PFData](const FString& InTagValue) { return InTagValue.Contains(PFData->ID); }))
+							{
+								FPlatformProcess::LaunchURL(*FString::Printf(TEXT("%sjob/%s"), *ModelInterface->GetParameters().HordeParameters.HordeServerAddress, *PFData->ID), nullptr, nullptr);
+							}
+						}
+
+						return FReply::Handled();
+					})
+					[
+						SNew(SBox)
+						.VAlign(VAlign_Center)
+						.HAlign(HAlign_Center)
+						.MaxDesiredHeight(12)
+						.MaxDesiredWidth(12)
+						[
+							SNew(SImage)
+							.Image(FSubmitToolStyle::Get().GetBrush("AppIcon.OpenExternal"))
+						]
+					]
 				]
 			];
 
@@ -502,53 +540,78 @@ void STagWidget::Construct(const FArguments& InArgs)
 						];
 				})					
 			];
-
+			
 		HorizontalBox->AddSlot()
 			.Padding(3, 0, 0, 0)
 			.AutoWidth()
 			[
 				SNew(SBox)
-				.MinDesiredWidth(70)
+				.MinDesiredWidth(60)
 				[
 					SNew(SButton)
-					.OnClicked(this, &STagWidget::OnPreflightClick)
-					.IsEnabled_Lambda([&ModelInterface = ModelInterface] { return !ModelInterface->IsPreflightQueued() && !ModelInterface->IsPreflightRequestInProgress(); })
+					.OnClicked_Lambda([this]{ ModelInterface->RequestPreflight(); return FReply::Handled(); })
+					.IsEnabled_Lambda([&ModelInterface = ModelInterface] { return FModelInterface::GetInputEnabled() && !ModelInterface->IsPreflightQueued() && !ModelInterface->IsPreflightRequestInProgress(); })
 					.HAlign(HAlign_Center)
 					.VAlign(VAlign_Center)
 					[
 						SNew(STextBlock)
 						.Justification(ETextJustify::Center)
 						.Font(FAppStyle::Get().GetFontStyle("SmallFont"))
-						.Text_Lambda([&ModelInterface = ModelInterface]() 
-						{
-							if(ModelInterface->IsPreflightRequestInProgress())
+						.Text_Lambda([&ModelInterface = ModelInterface]()
 							{
-								return FText::FromString(TEXT("Requesting..."));
-							}
-							else if(ModelInterface->IsPreflightQueued())
+								if (ModelInterface->IsPreflightRequestInProgress())
+								{
+									return FText::FromString(TEXT("Requesting..."));
+								}
+								else if (ModelInterface->IsPreflightQueued())
+								{
+									return FText::FromString(TEXT("Queued"));
+								}
+								else
+								{
+									return FText::FromString(TEXT("Queue"));
+								}
+							})
+						.ToolTipText_Lambda([&ModelInterface = ModelInterface]()
 							{
-								return FText::FromString(TEXT("Queued"));
-							}
-							else
-							{
-								return FText::FromString(TEXT("Start"));
-							}
-						})
-						.ToolTipText_Lambda([&ModelInterface = ModelInterface]() 
-						{ 
-							if(ModelInterface->IsPreflightRequestInProgress())
-							{
-								return FText::FromString(TEXT("Preflight request in progress..."));
-							}
-							else if(ModelInterface->IsPreflightQueued())
-							{
-								return FText::FromString(TEXT("Preflight will start once the CL has run local validations"));
-							}
-							else
-							{
-								return FText::FromString(TEXT("Starts a Preflight in the browser"));
-							}
-						})
+								if (ModelInterface->IsPreflightRequestInProgress())
+								{
+									return FText::FromString(TEXT("Preflight request in progress..."));
+								}
+								else if (ModelInterface->IsPreflightQueued())
+								{
+									return FText::FromString(TEXT("Preflight will start once the CL has run local validations"));
+								}
+								else
+								{
+									return FText::FromString(TEXT("Enqueues a Preflight for when local validations have finished"));
+								}
+							})
+					]
+				]
+			];
+			
+		HorizontalBox->AddSlot()
+			.Padding(3, 0, 0, 0)
+			.AutoWidth()
+			[
+				SNew(SBox)
+				.MinDesiredWidth(60)
+				[
+					SNew(SButton)
+					.OnClicked_Lambda([this]{
+						ModelInterface->RequestPreflight(true); 
+						return FReply::Handled();
+					})
+					.IsEnabled_Lambda([&ModelInterface = ModelInterface] { return FModelInterface::GetInputEnabled() && !ModelInterface->IsPreflightRequestInProgress(); })
+					.HAlign(HAlign_Center)
+					.VAlign(VAlign_Center)
+					[
+						SNew(STextBlock)
+						.Justification(ETextJustify::Center)
+						.Font(FAppStyle::Get().GetFontStyle("SmallFont"))
+						.Text(FText::FromString(TEXT("Start")))
+						.ToolTipText(FText::FromString(TEXT("Starts a Preflight in Horde")))
 					]
 				]
 			];

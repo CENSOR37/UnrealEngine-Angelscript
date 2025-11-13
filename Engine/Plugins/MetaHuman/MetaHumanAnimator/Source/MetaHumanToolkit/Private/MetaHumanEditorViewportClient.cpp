@@ -46,8 +46,11 @@ FMetaHumanEditorViewportClient::FMetaHumanEditorViewportClient(FPreviewScene* In
 	SetLookAtLocation(ViewportSettings->CameraState.LookAt);
 	ViewFOV = ViewportSettings->CameraState.ViewFOV;
 
-	CameraSpeedSetting = ViewportSettings->CameraState.SpeedSetting;
-	CameraSpeedScalar = ViewportSettings->CameraState.SpeedScalar;
+	CameraSpeedSettings = FEditorViewportCameraSpeedSettings::FromUIRange(
+		ViewportSettings->CameraState.CameraSpeed,
+		ViewportSettings->CameraState.MinCameraSpeed,
+		ViewportSettings->CameraState.MaxCameraSpeed
+	);
 
 	DepthDataFootage.SetNear(ViewportSettings->DepthNear);
 	DepthDataFootage.SetFar(ViewportSettings->DepthFar);
@@ -267,16 +270,12 @@ void FMetaHumanEditorViewportClient::UpdateMouseDelta()
 	}
 }
 
-void FMetaHumanEditorViewportClient::SetCameraSpeedSetting(int32 InSpeedSetting)
+void FMetaHumanEditorViewportClient::SetCameraSpeedSettings(const FEditorViewportCameraSpeedSettings& InCameraSpeedSettings)
 {
-	FEditorViewportClient::SetCameraSpeedSetting(InSpeedSetting);
-	ViewportSettings->CameraState.SpeedSetting = InSpeedSetting;
-}
-
-void FMetaHumanEditorViewportClient::SetCameraSpeedScalar(float InSpeedScalar)
-{
-	FEditorViewportClient::SetCameraSpeedScalar(InSpeedScalar);
-	ViewportSettings->CameraState.SpeedScalar = InSpeedScalar;
+	FEditorViewportClient::SetCameraSpeedSettings(InCameraSpeedSettings);
+	ViewportSettings->CameraState.CameraSpeed = InCameraSpeedSettings.GetCurrentSpeed();
+	ViewportSettings->CameraState.MinCameraSpeed = InCameraSpeedSettings.GetMinUISpeed();
+	ViewportSettings->CameraState.MaxCameraSpeed = InCameraSpeedSettings.GetMaxUISpeed();
 }
 
 void FMetaHumanEditorViewportClient::AddReferencedObjects(FReferenceCollector& InCollector)
@@ -800,8 +799,9 @@ void FMetaHumanEditorViewportClient::StoreCameraStateInViewportSettings()
 	ViewportSettings->CameraState.Rotation = GetViewRotation();
 	ViewportSettings->CameraState.LookAt = GetLookAtLocation();
 	ViewportSettings->CameraState.ViewFOV = ViewFOV;
-	ViewportSettings->CameraState.SpeedSetting = CameraSpeedSetting;
-	ViewportSettings->CameraState.SpeedScalar = CameraSpeedScalar;
+	ViewportSettings->CameraState.CameraSpeed = GetCameraSpeedSettings().GetCurrentSpeed();
+	ViewportSettings->CameraState.MinCameraSpeed = GetCameraSpeedSettings().GetAbsoluteMinSpeed();
+	ViewportSettings->CameraState.MaxCameraSpeed = GetCameraSpeedSettings().GetAbsoluteMaxSpeed();
 }
 
 void FMetaHumanEditorViewportClient::SetABViewMode(EABImageViewMode InViewMode)

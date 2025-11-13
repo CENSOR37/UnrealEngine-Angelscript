@@ -6,14 +6,6 @@
 #include "PrimitiveComponentId.h"
 
 class FPrimitiveSceneProxy;
-class UMaterialCacheStackProvider;
-
-struct FMaterialCacheProviderData
-{
-	IAllocatedVirtualTexture* Texture = nullptr;
-	
-	TWeakObjectPtr<UMaterialCacheStackProvider> StackProvider;
-};
 
 struct FMaterialCachePrimitiveCachedLayerCommands
 {
@@ -27,15 +19,23 @@ struct FMaterialCachePrimitiveCachedLayerCommands
 	TOptional<FMaterialCacheLayerShadingCSCommand> VertexInvariantShadingCommand;
 };
 
-struct FMaterialCachePrimitiveCachedCommands
+struct FMaterialCachePrimitiveCachedTagCommands
 {
 	/** Lifetime of material tied to the proxy, any change invalidates the proxy, in turn clearing the cache */
 	TMap<UMaterialInterface*, TUniquePtr<FMaterialCachePrimitiveCachedLayerCommands>> Layers;
 };
 
+struct FMaterialCachePrimitiveCachedCommands
+{
+	/** All cached material layers for a given teg */
+	TMap<FGuid, FMaterialCachePrimitiveCachedTagCommands> Tags;
+};
+
 struct FMaterialCachePrimitiveData
 {
-	FMaterialCacheProviderData Provider;
+	/** Proxy tied to the primitive */
+	FPrimitiveSceneProxy* Proxy = nullptr;
 
+	/** All cached commands */
 	FMaterialCachePrimitiveCachedCommands CachedCommands;
 };

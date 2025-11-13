@@ -4,10 +4,13 @@
 
 #include "MuR/ImagePrivate.h"
 #include "MuR/Platform.h"
+#include "MuR/ParallelExecutionUtils.h" 
+
 #include "Math/VectorRegister.h"
 
-namespace mu
+namespace UE::Mutable::Private
 {
+
 	template<bool bUseVectorImpl = false>
 	inline void ImageSaturate(FImage* AImage, float Factor)
 	{
@@ -30,7 +33,10 @@ namespace mu
 		constexpr int32 NumBatchElems = 1 << 14;
 		const int32 NumBatches = AImage->DataStorage.GetNumBatches(NumBatchElems, BytesPerElem); 
 
-		auto ProcessBatch = [AImage, NumBatchElems, BytesPerElem, FactorUNorm](int32 BatchId)
+		ParallelExecutionUtils::InvokeBatchParallelFor(NumBatches,
+		[
+			AImage, NumBatchElems, BytesPerElem, FactorUNorm
+		](int32 BatchId)
 		{
 			TArrayView<uint8> AView = AImage->DataStorage.GetBatch(BatchId, NumBatchElems, BytesPerElem);
 			uint8* ABuf = AView.GetData(); 
@@ -210,15 +216,6 @@ namespace mu
 			default:
 				check(false);
 			}
-		};
-
-		if (NumBatches == 1)
-		{
-			ProcessBatch(0);
-		}
-		else
-		{
-			ParallelFor(NumBatches, ProcessBatch);
-		}
+		});
 	}
 }

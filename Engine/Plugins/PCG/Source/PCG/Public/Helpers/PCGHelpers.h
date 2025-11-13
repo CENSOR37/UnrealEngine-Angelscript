@@ -20,6 +20,7 @@ class ALandscapeProxy;
 class IPCGGraphExecutionSource;
 class UPCGComponent;
 class UPCGGraph;
+class UPCGData;
 class UPCGMetadata;
 class UPCGSettings;
 class UWorld;
@@ -69,6 +70,9 @@ namespace PCGHelpers
 #if WITH_EDITOR
 	PCG_API void GatherDependencies(UObject* Object, TSet<TObjectPtr<UObject>>& OutDependencies, int32 MaxDepth = -1, const TArray<UClass*>& InExcludedClasses = {});
 	PCG_API void GatherDependencies(FProperty* Property, const void* InContainer, TSet<TObjectPtr<UObject>>& OutDependencies, int32 MaxDepth, const TArray<UClass*>& InExcludedClasses = {});
+
+	/** Returns true if it's running a World Partition builder commandlet. */
+	PCG_API bool IsInWorldPartitionBuilderCommandletContext();
 #endif
 
 	/** 
@@ -105,6 +109,10 @@ namespace PCGHelpers
 
 	/** Get an array of a randomized, uniformly distributed indices to a provided array view. */
 	PCG_API TArray<int32> GetRandomIndices(FRandomStream& RandomStream, const int32 ArraySize, const int32 NumSelections);
+
+	PCG_API bool IsServer(const UWorld* InWorld);
+	PCG_API bool IsDedicatedServer(const UWorld* InWorld);
+	PCG_API bool IsListenServer(const UWorld* InWorld);
 
 	/** Shuffles the elements of an array randomly and uniformly. */
 	template <typename T>
@@ -178,6 +186,10 @@ namespace PCGHelpers
 			::ExecuteOnGameThread(DebugName, std::forward<FunctorType>(Functor));
 		}
 	}
+
+	// Create keys for a hypothetical attribute in the 'Elements' domain, get its count, and create a const value accessor for retrieving it
+	// Only available if the data supports the Elements domain 
+	PCG_API int32 GetNumberOfElements(const UPCGData* InData);
 
 #if UE_ENABLE_DEBUG_DRAWING 
 	PCG_API void DebugDrawGenerationVolume(FPCGContext* InContext, const FColor* InOverrideColor = nullptr);

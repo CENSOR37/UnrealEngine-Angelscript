@@ -13,8 +13,6 @@ namespace PlainProps
 {
 
 class FLeafRangeLoadView;
-class FMemberLoader;
-class FMemberPrinter;
 struct FEnumSchema;
 struct FSchemaBatch;
 struct FStructSchema;
@@ -30,7 +28,7 @@ class FSchemaBatchId
 
 // @param Schemas must outlive read batch
 PLAINPROPS_API const FSchemaBatch*		ValidateSchemas(FMemoryView Schemas);
-PLAINPROPS_API FSchemaBatchId				MountReadSchemas(const FSchemaBatch* Schemas);
+PLAINPROPS_API FSchemaBatchId			MountReadSchemas(const FSchemaBatch* Schemas);
 PLAINPROPS_API const FSchemaBatch*		UnmountReadSchemas(FSchemaBatchId Batch);
 
 PLAINPROPS_API uint32					NumStructSchemas(FSchemaBatchId Batch);
@@ -206,7 +204,7 @@ struct FLeafView
 	FOptionalEnumSchemaId	Enum;
 	FMemberValue			Value;
 
-	FORCEINLINE bool		AsBool() const		{ return Value.bValue; }
+	FORCEINLINE bool		AsBool() const		{ return As<bool>(); }
 	FORCEINLINE int8		AsS8() const		{ return As<int8>(); }
 	FORCEINLINE uint8		AsU8() const		{ return As<uint8>(); }
 	FORCEINLINE int16		AsS16() const		{ return As<int16>(); }
@@ -233,6 +231,14 @@ struct FLeafView
 		check(Leaf == ExpectedLeaf);
 		return *reinterpret_cast<const T*>(Value.Ptr);
 	}
+
+	template<>
+	FORCEINLINE bool		As() const
+	{
+		check(Leaf == ReflectLeaf<bool>);
+		return Value.bValue;
+	}
+
 };
 
 //////////////////////////////////////////////////////////////////////////
@@ -308,8 +314,8 @@ public:
 	PLAINPROPS_API FNestedRangeView	AsRanges() const;		// @pre IsNestedRange()
 
 private:
-	friend FMemberLoader;
-	friend FMemberPrinter;
+	friend FRangeSchema GetSchema(FRangeView Range);
+	friend FMemoryView GetValues(FRangeView Range);
 	friend FMemberReader;
 	friend FNestedRangeIterator;
 
@@ -512,6 +518,9 @@ private:
 	FOptionalEnumSchemaId			Enum;
 	uint64							NumItems;
 	const uint8*					Values;
+
+	friend FUnpackedLeafType GetType(FLeafRangeView Range);
+	friend const uint8* GetValues(FLeafRangeView Range);
 };
 
 //////////////////////////////////////////////////////////////////////////

@@ -7,7 +7,6 @@
 
 #pragma once
 
-#include "GpuProfilerTrace.h" // TODO Move defines into RHIDefinitions
 #include "Math/NumericLimits.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/EnumClassFlags.h"
@@ -54,9 +53,30 @@ static_assert(sizeof(void*) <= SHADER_PARAMETER_POINTER_ALIGNMENT, "The alignmen
 #endif
 #endif
 
+#ifndef RHI_USE_SYNC_POINT_DEBUG_NAME
+#if (UE_BUILD_SHIPPING)
+#define RHI_USE_SYNC_POINT_DEBUG_NAME	0
+#else
+#define RHI_USE_SYNC_POINT_DEBUG_NAME	1
+#endif
+#endif
 
 #ifndef RHI_RAYTRACING
 #define RHI_RAYTRACING 0
+#endif
+
+#ifndef RHI_NEW_GPU_PROFILER
+#define RHI_NEW_GPU_PROFILER 1
+#endif
+
+#ifndef GPUPROFILERTRACE_ENABLED
+#if UE_TRACE_ENABLED && !UE_BUILD_SHIPPING
+// The trace implementation for the old GPU Profiler (FGpuProfilerTrace API) is deprecated in UE 5.6.
+// The new GPU Profiler has a different trace implementation (see UE_TRACE_GPU_PROFILER_ENABLED and FGPUProfilerSink_Trace).
+#define GPUPROFILERTRACE_ENABLED !RHI_NEW_GPU_PROFILER
+#else
+#define GPUPROFILERTRACE_ENABLED 0
+#endif
 #endif
 
 #ifndef HAS_GPU_STATS
@@ -160,7 +180,7 @@ enum class ERHIFeatureSupport : uint8
 	NumBits = 2,
 };
 
-enum class ERHIBindlessSupport : uint8
+enum class UE_DEPRECATED(5.7, "ERHIBindlessSupport is not used anymore, it is now a boolean") ERHIBindlessSupport : uint8
 {
 	Unsupported,
 	RayTracingOnly,
@@ -1030,12 +1050,10 @@ enum ERHIResourceType : uint8
 	RRT_UniformBuffer,
 	RRT_Buffer,
 	RRT_Texture,
-	// @todo: texture type unification - remove these
-	RRT_Texture2D,
-	RRT_Texture2DArray,
-	RRT_Texture3D,
-	RRT_TextureCube,
-	// @todo: texture type unification - remove these
+	RRT_Texture2D      UE_DEPRECATED(5.7,      "RRT_Texture2D is unused. Remove any remaining uses of it. There is a single RHI texture type which always uses RRT_Texture. RHI texture references use RRT_TextureReference."),
+	RRT_Texture2DArray UE_DEPRECATED(5.7, "RRT_Texture2DArray is unused. Remove any remaining uses of it. There is a single RHI texture type which always uses RRT_Texture. RHI texture references use RRT_TextureReference."),
+	RRT_Texture3D      UE_DEPRECATED(5.7,      "RRT_Texture3D is unused. Remove any remaining uses of it. There is a single RHI texture type which always uses RRT_Texture. RHI texture references use RRT_TextureReference."),
+	RRT_TextureCube    UE_DEPRECATED(5.7,    "RRT_TextureCube is unused. Remove any remaining uses of it. There is a single RHI texture type which always uses RRT_Texture. RHI texture references use RRT_TextureReference."),
 	RRT_TextureReference,
 	RRT_TimestampCalibrationQuery,
 	RRT_GPUFence,
@@ -1049,7 +1067,6 @@ enum ERHIResourceType : uint8
 	RRT_StagingBuffer,
 	RRT_CustomPresent,
 	RRT_ShaderLibrary,
-	RRT_PipelineBinaryLibrary,
 	RRT_ShaderBundle,
 	RRT_WorkGraphShader,
 	RRT_WorkGraphPipelineState,
@@ -1100,12 +1117,9 @@ enum class ETextureCreateFlags : uint64
     Tiling3D                          = 1ull << 11,
     // This texture has no GPU or CPU backing. It only exists in tile memory on TBDR GPUs (i.e., mobile).
     Memoryless                        = 1ull << 12,
-    // Create the texture with the flag that allows mip generation later, only applicable to D3D11
-    GenerateMipCapable UE_DEPRECATED(5.5,
-		"The GenerateMipCapable flag is no longer used."
-		" Use ETextureCreateFlags::UAV to make a texture compatible with compute-based mip generation,"
-		" or use ETextureCreateFlags::RenderTargetable for raster-based mip generation.")
-		                              = 1ull << 13,
+
+    //UNUSED_BIT_13                   = 1ull << 13,
+
     // The texture can be partially allocated in fastvram
     FastVRAMPartialAlloc              = 1ull << 14,
     // Do not create associated shader resource view, only applicable to D3D11 and D3D12
@@ -1330,37 +1344,128 @@ enum class ERHIDescriptorHeapType : uint8
 	Invalid = MAX_uint8
 };
 
+enum class ERHIDescriptorType : uint8
+{
+	BufferSRV,
+	BufferUAV,
+
+	TypedBufferSRV,
+	TypedBufferUAV,
+
+	TextureSRV,
+	TextureUAV,
+
+	CBV,
+	Sampler,
+
+	AccelerationStructure,
+
+	Invalid
+};
+
+enum class ERHIDescriptorTypeMask : uint16
+{
+	None = 0,
+
+	BufferSRV = (1 << static_cast<int32>(ERHIDescriptorType::BufferSRV)),
+	BufferUAV = (1 << static_cast<int32>(ERHIDescriptorType::BufferUAV)),
+
+	TypedBufferSRV = (1 << static_cast<int32>(ERHIDescriptorType::TypedBufferSRV)),
+	TypedBufferUAV = (1 << static_cast<int32>(ERHIDescriptorType::TypedBufferUAV)),
+
+	TextureSRV = (1 << static_cast<int32>(ERHIDescriptorType::TextureSRV)),
+	TextureUAV = (1 << static_cast<int32>(ERHIDescriptorType::TextureUAV)),
+
+	CBV = (1 << static_cast<int32>(ERHIDescriptorType::CBV)),
+	Sampler = (1 << static_cast<int32>(ERHIDescriptorType::Sampler)),
+
+	AccelerationStructure = (1 << static_cast<int32>(ERHIDescriptorType::AccelerationStructure)),
+
+	SRV = (BufferSRV | TypedBufferSRV | TextureSRV),
+	UAV = (BufferUAV | TypedBufferUAV | TextureUAV),
+
+	Standard = (SRV | UAV | CBV | AccelerationStructure),
+};
+ENUM_CLASS_FLAGS(ERHIDescriptorTypeMask);
+
+inline constexpr ERHIDescriptorTypeMask RHIDescriptorTypeMaskFromType(ERHIDescriptorType InType)
+{
+	if (InType == ERHIDescriptorType::Invalid)
+	{
+		return ERHIDescriptorTypeMask::None;
+	}
+	return static_cast<ERHIDescriptorTypeMask>(1 << static_cast<int32>(InType));
+}
+
 struct FRHIDescriptorHandle
 {
 	FRHIDescriptorHandle() = default;
-	FRHIDescriptorHandle(ERHIDescriptorHeapType InType, uint32 InIndex)
-		: Index(InIndex)
-		, Type((uint8)InType)
-	{
-	}
-	FRHIDescriptorHandle(uint8 InType, uint32 InIndex)
+
+	FRHIDescriptorHandle(ERHIDescriptorType InType, uint32 InIndex)
 		: Index(InIndex)
 		, Type(InType)
 	{
 	}
 
-	inline uint32                 GetIndex() const { return Index; }
-	inline ERHIDescriptorHeapType GetType() const { return (ERHIDescriptorHeapType)Type; }
-	inline uint8                  GetRawType() const { return Type; }
+	uint32 GetIndex() const
+	{
+		return Index;
+	}
 
-	inline bool IsValid() const { return Index != MAX_uint32 && Type != (uint8)ERHIDescriptorHeapType::Invalid; }
+	ERHIDescriptorType GetType() const
+	{
+		return Type;
+	}
+
+	bool IsValid() const
+	{
+		return Index != MAX_uint32 && Type != ERHIDescriptorType::Invalid;
+	}
 
 private:
-	uint32    Index{ MAX_uint32 };
-	uint8     Type{ (uint8)ERHIDescriptorHeapType::Invalid };
+	uint32             Index{ MAX_uint32 };
+	ERHIDescriptorType Type{ ERHIDescriptorType::Invalid };
 };
 
+// Configuration levels for Bindless. Each value should include more shaders than the previous.
 enum class ERHIBindlessConfiguration
 {
 	Disabled,
-	AllShaders,
-	RayTracingShaders,
+
+	// Only RayTracing shaders
+	RayTracing,
+
+	// RayTracing + Materials + shader types that have opted-in for bindless
+	Minimal,
+
+	// All shaders
+	All
 };
+
+inline bool IsBindlessDisabled(ERHIBindlessConfiguration Configuration)
+{
+	return Configuration == ERHIBindlessConfiguration::Disabled;
+}
+
+inline bool IsBindlessEnabledForOnlyRayTracing(ERHIBindlessConfiguration Configuration)
+{
+	return Configuration == ERHIBindlessConfiguration::RayTracing;
+}
+
+inline bool IsBindlessEnabledForRayTracing(ERHIBindlessConfiguration Configuration)
+{
+	return Configuration >= ERHIBindlessConfiguration::RayTracing;
+}
+
+inline bool IsBindlessEnabledForAnyGraphics(ERHIBindlessConfiguration Configuration)
+{
+	return Configuration >= ERHIBindlessConfiguration::Minimal;
+}
+
+inline bool IsBindlessFullyEnabled(ERHIBindlessConfiguration Configuration)
+{
+	return Configuration == ERHIBindlessConfiguration::All;
+}
 
 enum class EColorSpaceAndEOTF
 {
@@ -1617,21 +1722,10 @@ inline bool IsWorkGraphShaderFrequency(EShaderFrequency Frequency)
 	}
 }
 
-inline ERHIResourceType GetRHIResourceType(ETextureDimension Dimension)
+UE_DEPRECATED(5.7, "GetRHIResourceType(ETextureDimension Dimension) is deprecated. There is a single RHI texture type which always uses RRT_Texture now, which makes this function pointless. Remove any remaining uses of this function.")
+inline ERHIResourceType GetRHIResourceType(ETextureDimension /*Dimension*/)
 {
-	switch (Dimension)
-	{
-	case ETextureDimension::Texture2D:
-		return ERHIResourceType::RRT_Texture2D;
-	case ETextureDimension::Texture2DArray:
-		return ERHIResourceType::RRT_Texture2DArray;
-	case ETextureDimension::Texture3D:
-		return ERHIResourceType::RRT_Texture3D;
-	case ETextureDimension::TextureCube:
-	case ETextureDimension::TextureCubeArray:
-		return ERHIResourceType::RRT_TextureCube;
-	}
-	return ERHIResourceType::RRT_None;
+	return ERHIResourceType::RRT_Texture;
 }
 
 #if PLATFORM_SUPPORTS_GEOMETRY_SHADERS

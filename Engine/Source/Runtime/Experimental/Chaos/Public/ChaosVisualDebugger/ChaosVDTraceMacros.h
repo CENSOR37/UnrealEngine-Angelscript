@@ -6,17 +6,17 @@
 
 	#ifndef CVD_DEFINE_TRACE_VECTOR
 		#define CVD_DEFINE_TRACE_VECTOR(Type, Name) \
-		UE_TRACE_EVENT_FIELD(Type, Name##X) \
-		UE_TRACE_EVENT_FIELD(Type, Name##Y) \
-		UE_TRACE_EVENT_FIELD(Type, Name##Z)
+		UE_TRACE_MINIMAL_EVENT_FIELD(Type, Name##X) \
+		UE_TRACE_MINIMAL_EVENT_FIELD(Type, Name##Y) \
+		UE_TRACE_MINIMAL_EVENT_FIELD(Type, Name##Z)
 	#endif
 
 	#ifndef CVD_DEFINE_TRACE_ROTATOR
 		#define CVD_DEFINE_TRACE_ROTATOR(Type, Name) \
-		UE_TRACE_EVENT_FIELD(Type, Name##X) \
-		UE_TRACE_EVENT_FIELD(Type, Name##Y) \
-		UE_TRACE_EVENT_FIELD(Type, Name##Z) \
-		UE_TRACE_EVENT_FIELD(Type, Name##W)
+		UE_TRACE_MINIMAL_EVENT_FIELD(Type, Name##X) \
+		UE_TRACE_MINIMAL_EVENT_FIELD(Type, Name##Y) \
+		UE_TRACE_MINIMAL_EVENT_FIELD(Type, Name##Z) \
+		UE_TRACE_MINIMAL_EVENT_FIELD(Type, Name##W)
 	#endif
 
 	#ifndef CVD_TRACE_VECTOR_ON_EVENT
@@ -130,6 +130,11 @@
 		FChaosVisualDebuggerTrace::InvalidateGeometryFromCache(ImplicitObjectPtr);
 	#endif
 
+	#ifndef CVD_TRACE_INVALIDATE_CACHED_PARTICLE_METADATA
+		#define CVD_TRACE_INVALIDATE_CACHED_PARTICLE_METADATA(ParticleHandlePtr) \
+		FChaosVisualDebuggerTrace::InvalidateParticleMetadataFromCache(ParticleHandlePtr);
+	#endif
+
 	#ifndef CVD_TRACE_SCOPED_SCENE_QUERY
 		#define CVD_TRACE_SCENE_QUERY_START(InputGeometry, GeometryOrientation, Start, End, TraceChannel, Params, ResponseParams, ObjectParams, QueryType, QueryMode, SolverID, bIsRetry) \
 		FChaosVisualDebuggerTrace::TraceSceneQueryStart(InputGeometry, GeometryOrientation, Start, End, TraceChannel, Params, ResponseParams, ObjectParams, QueryType, QueryMode, SolverID, bIsRetry);
@@ -214,6 +219,11 @@
 		FChaosVisualDebuggerTrace::TraceDebugDrawImplicitObject(ImplicitObject, ParentTransform,  ##__VA_ARGS__)
 	#endif
 
+	#ifndef CVD_SET_RELEVANCY_VOLUME
+		#define CVD_SET_RELEVANCY_VOLUME(VolumeBox) \
+		FChaosVisualDebuggerTrace::SetTraceRelevancyVolume(VolumeBox)
+	#endif
+
 #else // WITH_CHAOS_VISUAL_DEBUGGER
 
 	#ifndef CVD_TRACE_PARTICLE
@@ -286,6 +296,10 @@
 		#define CVD_TRACE_INVALIDATE_CACHED_GEOMETRY(ImplicitObjectPtr)
 	#endif
 
+	#ifndef CVD_TRACE_INVALIDATE_CACHED_PARTICLE_METADATA
+		#define CVD_TRACE_INVALIDATE_CACHED_PARTICLE_METADATA(ParticleHandlePtr)
+	#endif
+
 	#ifndef CVD_TRACE_SCOPED_SCENE_QUERY
 		#define CVD_TRACE_SCENE_QUERY_START(InputGeometry, GeometryOrientation, Start, End, TraceChannel, Params, ResponseParams, ObjectParams, QueryType, QueryMode, SolverID)
 	#endif
@@ -340,6 +354,10 @@
 
 	#ifndef CVD_TRACE_DEBUG_DRAW_IMPLICIT_OBJECT
 		#define CVD_TRACE_DEBUG_DRAW_IMPLICIT_OBJECT(ImplicitObject, ParentTransform, ...)
+	#endif
+
+	#ifndef CVD_SET_RELEVANCY_VOLUME
+		#define CVD_SET_RELEVANCY_VOLUME(VolumeBox)
 	#endif
 
 #endif // WITH_CHAOS_VISUAL_DEBUGGER

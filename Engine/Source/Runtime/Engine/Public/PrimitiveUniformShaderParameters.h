@@ -44,6 +44,7 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FPrimitiveUniformShaderParameters,ENGINE_AP
 	SHADER_PARAMETER(FVector3f,		PreSkinnedLocalBoundsMax)								// Local space bounds, pre-skinning
 	SHADER_PARAMETER(uint32,		NaniteHierarchyOffset)
 	SHADER_PARAMETER(uint32,		NaniteAssemblyTransformOffset)
+	SHADER_PARAMETER(uint32,		NaniteAssemblyTransformCount)
 	SHADER_PARAMETER(FVector3f,		LocalObjectBoundsMin)									// This is used in a custom material function (ObjectLocalBounds.uasset)
 	SHADER_PARAMETER(float,			ObjectBoundsY)											// Only needed for editor/development
 	SHADER_PARAMETER(FVector3f,		LocalObjectBoundsMax)									// This is used in a custom material function (ObjectLocalBounds.uasset)
@@ -60,8 +61,9 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FPrimitiveUniformShaderParameters,ENGINE_AP
 	SHADER_PARAMETER(float,			InstanceWPODisableDistanceSquared)
 	SHADER_PARAMETER(float,			PixelProgrammableDistanceSquared)
 	SHADER_PARAMETER(float,			MaterialDisplacementFadeOutSize)
+	SHADER_PARAMETER(float,			AnimationMinScreenSize)
 	SHADER_PARAMETER(FUintVector2,	MeshPaintTextureDescriptor)
-	SHADER_PARAMETER(FUintVector2,	MaterialCacheTextureDescriptor)
+	SHADER_PARAMETER(uint32,        MaterialCacheDescriptor)
 	SHADER_PARAMETER(uint32,		NaniteRayTracingDataOffset)
 	SHADER_PARAMETER(float,			MaxWPOExtent)
 	SHADER_PARAMETER(uint32,		CustomStencilValueAndMask)
@@ -95,7 +97,3 @@ public:
 /** Global primitive uniform buffer resource containing identity transformations. */
 extern ENGINE_API TGlobalResource<FIdentityPrimitiveUniformBuffer> GIdentityPrimitiveUniformBuffer;
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_3
-#include "PrimitiveUniformShaderParametersBuilder.h"
-#include "PrimitiveSceneShaderData.h"
-#endif

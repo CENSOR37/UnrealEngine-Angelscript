@@ -3,20 +3,11 @@
 #include "AllocatedVirtualTexture.h"
 
 #include "Misc/StringBuilder.h"
+#include "VT/VirtualTexturePoolConfig.h"
 #include "VT/VirtualTextureScalability.h"
 #include "VT/VirtualTextureSystem.h"
 #include "VT/VirtualTextureSpace.h"
 #include "VT/VirtualTexturePhysicalSpace.h"
-
-bool GSupport16BitPageTable = true;
-static FAutoConsoleVariableRef CVarVTSupport16BitPageTable(
-	TEXT("r.VT.Support16BitPageTable"),
-	GSupport16BitPageTable,
-	TEXT("Enable support for 16 bit page table entries.\n")
-	TEXT("This can reduce page table memory when only 16bit addressing is needed.\n")
-	TEXT("But this can increase the number of page table spaces required when a mixture of 16bit and 32bit addressing is needed.\n")
-	TEXT("Defaults on.\n"),
-	ECVF_ReadOnly);
 
 FAllocatedVirtualTexture::FAllocatedVirtualTexture(
 	FRHICommandListBase& RHICmdList,
@@ -86,15 +77,16 @@ FAllocatedVirtualTexture::FAllocatedVirtualTexture(
 	// Lock tiles
 	LockOrUnlockTiles(InSystem, true);
 
-	// Use 16bit page table entries if all physical spaces are small enough
-	bool bSupport16BitPageTable = GSupport16BitPageTable;
-	for (int32 Index = 0; Index < UniquePageTableLayers.Num(); ++Index)
+	// Use 16bit page table entries if all physical spaces are small enough.
+	// We gate this on the config support because using both 16bit and 32bit spaces can increase the total number of virtual texture spaces used and there is a hard limit.
+	// But private spaces always use their own space, so we ignore the config for that case.
+	bool bSupport16BitPageTable = VirtualTexturePool::Support16BitPageTables() || InDesc.bPrivateSpace;
+	for (int32 Index = 0; bSupport16BitPageTable && Index < UniquePageTableLayers.Num(); ++Index)
 	{
 		const FVirtualTexturePhysicalSpace* PhysicalSpace = UniquePageTableLayers[Index].PhysicalSpace;
 		if (PhysicalSpace && !PhysicalSpace->DoesSupport16BitPageTable())
 		{
 			bSupport16BitPageTable = false;
-			break;
 		}
 	}
 
@@ -303,15 +295,11 @@ bool FAllocatedVirtualTexture::TryMapLockedTiles(FVirtualTextureSystem* InSystem
 		}
 	}
 
-	// Display a warning message if we've failed to map pages for this after a set number of frames
+	// Display a message if we've failed to map pages for this after a set number of frames
 	// Generally there should be no delay, but if the system is saturated, it's possible that locked pages may not be loaded immediately
 	if (bHasMissingTiles && InSystem->GetFrame() > FrameAllocated + 30u)
 	{
-		static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.VT.Verbose"));
-		if (CVar->GetValueOnRenderThread())
-		{ 
-			UE_LOG(LogVirtualTexturing, Warning, TEXT("Failed to map lowest resolution mip for AllocatedVT %s (%d frames)"), *Description.Name.ToString(), InSystem->GetFrame() - FrameAllocated);
-		}
+		UE_LOG(LogVirtualTexturing, Verbose, TEXT("Failed to map lowest resolution mip for AllocatedVT %s (%d frames)"), *Description.Name.ToString(), InSystem->GetFrame() - FrameAllocated);
 	}
 
 	return !bHasMissingTiles;
@@ -485,6 +473,14 @@ static inline uint32 BitcastFloatToUInt32(float v)
 
 void FAllocatedVirtualTexture::GetPackedPageTableUniform(FUintVector4* OutUniform) const
 {
+	// Force invalidate the page table when the space is no longer in the supported feedback range.
+	// This will cause us to sample the fallback color only.
+	if (UNLIKELY(SpaceID >= VIRTUALTEXTURE_MAX_FEEDBACK_SPACES))
+	{
+		OutUniform[0] = OutUniform[1] = FUintVector4(0, 0, 0, 0);
+		return;
+	}
+
 	const uint32 vPageX = VirtualPageX;
 	const uint32 vPageY = VirtualPageY;
 	const uint32 vPageSize = GetVirtualTileSize();
@@ -507,7 +503,6 @@ void FAllocatedVirtualTexture::GetPackedPageTableUniform(FUintVector4* OutUnifor
 	checkSlow(MipBiasGroup < 4u);
 	checkSlow(MaxLevel < 16u);
 	checkSlow(AdaptiveLevelBias < 16u);
-	checkSlow(SpaceID < 16u);
 
 	OutUniform[0].X = BitcastFloatToUInt32(1.0f / (float)WidthInBlocks);
 	OutUniform[0].Y = BitcastFloatToUInt32(1.0f / (float)HeightInBlocks);

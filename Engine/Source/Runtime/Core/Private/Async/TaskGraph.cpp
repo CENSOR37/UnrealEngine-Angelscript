@@ -99,6 +99,8 @@ static FAutoConsoleVariableRef CVarForkedProcessMaxWorkerThreads(
 	TEXT("Configures the number of worker threads a forked process should spawn if it allows multithreading.")
 );
 
+// NOTE: the ECVF_ReadOnly cvars must be set in ini files that are read before InitThreadConfig
+
 CORE_API bool GTaskGraphUseDynamicPrioritization = 1;
 static FAutoConsoleVariableRef CVarTaskDynamicPrioritization(
 	TEXT("TaskGraph.UseDynamicPrioritization"),
@@ -126,8 +128,6 @@ static FAutoConsoleVariableRef CVarTaskDynamicThreadCreation(
 	ECVF_ReadOnly
 );
 
-UE_DEPRECATED(5.5, "This variable is no longer used and will be removed.")
-CORE_API int32 GUseNewTaskBackend = 1;
 CORE_API int32 GNumForegroundWorkers = 2;
 static FAutoConsoleVariableRef CVarNumForegroundWorkers(
 	TEXT("TaskGraph.NumForegroundWorkers"),
@@ -435,6 +435,18 @@ static ENamedThreads::Type ThreadPriorityFromChar(TCHAR InChar)
 		return ENamedThreads::HighThreadPriority;
 	}
 	return ENamedThreads::BackgroundThreadPriority;
+}
+
+FAutoConsoleTaskPriority::FAutoConsoleTaskPriority(const TCHAR* Name, const TCHAR* Help, ENamedThreads::Type DefaultThreadPriority, ENamedThreads::Type DefaultTaskPriority, ENamedThreads::Type DefaultTaskPriorityIfForcedToNormalThreadPriority)
+	: RawSetting(ConfigStringFromPriorities(DefaultThreadPriority, DefaultTaskPriority, DefaultTaskPriorityIfForcedToNormalThreadPriority))
+	, FullHelpText(CreateFullHelpText(Name, Help))
+	, Variable(Name, RawSetting, *FullHelpText, FConsoleVariableDelegate::CreateRaw(this, &FAutoConsoleTaskPriority::OnSettingChanged), ECVF_Default)
+	, ThreadPriority(DefaultThreadPriority)
+	, TaskPriority(DefaultTaskPriority)
+	, TaskPriorityIfForcedToNormalThreadPriority(DefaultTaskPriorityIfForcedToNormalThreadPriority)
+{
+	// if you are asking for a hi or background thread priority, you must provide a separate task priority to use if those threads are not available.
+	check(TaskPriorityIfForcedToNormalThreadPriority != ENamedThreads::UnusedAnchor || ThreadPriority == ENamedThreads::NormalThreadPriority);
 }
 
 FString FAutoConsoleTaskPriority::CreateFullHelpText(const TCHAR* Name, const TCHAR* OriginalHelp)
@@ -1763,6 +1775,8 @@ void FTaskGraphInterface::Startup(int32 NumThreads)
 	}
 
 	FParse::Value(FCommandLine::Get(), TEXT("-foregroundworkers="), GNumForegroundWorkers);
+	FParse::Value(FCommandLine::Get(), TEXT("-oversubscriptionratio="), GTaskGraphOversubscriptionRatio);
+
 	TaskGraphImplementationSingleton = new FTaskGraphCompatibilityImplementation(NumThreads);
 }
 
@@ -1797,7 +1811,7 @@ FGraphEventImplAllocator& GetGraphEventImplAllocator()
 
 DECLARE_CYCLE_STAT(TEXT("FBroadcastTask"), STAT_FBroadcastTask, STATGROUP_TaskGraphTasks);
 
-static int32 GPrintBroadcastWarnings = true;
+static int32 GPrintBroadcastWarnings = false;
 
 static FAutoConsoleVariableRef CVarPrintBroadcastWarnings(
 	TEXT("TaskGraph.PrintBroadcastWarnings"),

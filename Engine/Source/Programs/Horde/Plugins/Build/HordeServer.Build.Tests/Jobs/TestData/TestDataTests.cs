@@ -342,6 +342,7 @@ namespace HordeServer.Tests.Jobs.TestData
 			IJobStep step2 = job2.Batches[0].Steps[0];
 			IJob job3 = CreateJob(_mainStreamId, 106, "Test Build", _graph);
 			IJobStep step3 = job3.Batches[0].Steps[0];
+			IJobStep step4 = job3.Batches[0].Steps[1];
 
 			BsonDocument testData = BsonDocument.Parse(String.Join('\n', _sessionTestDataV2Lines));
 			List<(string key, BsonDocument)> data = new List<(string key, BsonDocument)>();
@@ -369,6 +370,7 @@ namespace HordeServer.Tests.Jobs.TestData
 			await TestDataCollectionV2.AddAsync(job2, step2, data.ToArray());
 			await TestDataCollectionV2.AddAsync(job3, step3, data.ToArray());
 			await TestDataCollectionV2.AddAsync(job3, step3, data2.ToArray());
+			await TestDataCollectionV2.AddAsync(job3, step4, data.ToArray());
 
 			await TestDataService.TickForTestingAsync();
 
@@ -432,16 +434,18 @@ namespace HordeServer.Tests.Jobs.TestData
 			Assert.IsNotNull(testSessionResult);
 			Assert.IsNotNull(testSessionResult.Value);
 			List<GetTestSessionResponse> sessions = testSessionResult.Value;
-			Assert.AreEqual(5, sessions.Count);
+			Assert.AreEqual(6, sessions.Count);
 			Assert.AreEqual(TestOutcome.Failure, sessions[0].Outcome);
+			Assert.IsTrue(sessions[0].TagIds?.All(id => tags.Any(t => t.Id == id)));
 
 			GetPhaseSessionsRequest phaseSessionRequest = new GetPhaseSessionsRequest() { StreamIds = streamIds.ToList(), PhaseIds = tests.SelectMany(t => t.Phases.Select(p => p.Id)).ToList() };
 			ActionResult<List<GetTestPhaseSessionResponse>> phaseSessionResult = await TestDataController.GetTestPhaseSessionsV2Async(phaseSessionRequest);
 			Assert.IsNotNull(phaseSessionResult);
 			Assert.IsNotNull(phaseSessionResult.Value);
 			List<GetTestPhaseSessionResponse> phaseSessions = phaseSessionResult.Value;
-			Assert.AreEqual(12, phaseSessions.Count);
+			Assert.AreEqual(15, phaseSessions.Count);
 			Assert.AreEqual(TestPhaseOutcome.Failed, phaseSessions.First(p => p.PhaseRef == phaseId).Outcome);
+			Assert.IsTrue(phaseSessions.Any(s => s.TagIds?.All(id => tags.Any(t => t.Id == id)) ?? false));
 
 			// Get the sessions for one phase in one stream
 			phaseSessionRequest = new GetPhaseSessionsRequest() { StreamIds = [streamIds[0]], PhaseIds = [tests[0].Phases[0].Id] };
@@ -449,11 +453,23 @@ namespace HordeServer.Tests.Jobs.TestData
 			Assert.IsNotNull(phaseSessionResult);
 			Assert.IsNotNull(phaseSessionResult.Value);
 			phaseSessions = phaseSessionResult.Value;
-			Assert.AreEqual(3, phaseSessions.Count);
+			Assert.AreEqual(4, phaseSessions.Count);
 
 			ActionResult<object> testdata =  await TestDataController.GetTestDataV2Async(sessions[0].TestDataId.ToString());
 			Assert.IsNotNull(testdata);
 			Assert.IsNotNull(testdata.Value);
+
+			ActionResult<List<GetJobStepTestDataIDResponse>> testDataIds = await TestDataController.GetJobStepTestDataV2Async(job3.Id.ToString(), step3.Id.ToString());
+			Assert.IsNotNull(testDataIds);
+			Assert.IsNotNull(testDataIds.Value);
+			Assert.AreEqual(3, testDataIds.Value.Count);
+			Assert.IsTrue(testDataIds.Value.All(item => sessions.Any(s => s.TestDataId == item.TestDataId)));
+			Assert.IsTrue(testDataIds.Value.All(item => sessions.First(s => s.TestDataId == item.TestDataId).NameRef == item.TestNameRef));
+
+			testDataIds = await TestDataController.GetJobStepTestDataV2Async(job3.Id.ToString());
+			Assert.IsNotNull(testDataIds);
+			Assert.IsNotNull(testDataIds.Value);
+			Assert.AreEqual(4, testDataIds.Value.Count);
 		}
 
 		private readonly string[] _simpleTestDataLines =
@@ -839,6 +855,7 @@ namespace HordeServer.Tests.Jobs.TestData
 			@"                        ""dateTime"": ""2025-03-03T18:08:08"",",
 			@"                        ""timeElapseSec"": 0.008163903,",
 			@"                        ""outcome"": ""Success"",",
+			@"                        ""tags"": [""Group""],",
 			@"                        ""deviceKeys"": [",
 			@"                            ""9AF6B8CC484096D351EC56ABDFBB919F""",
 			@"                        ]",
@@ -850,6 +867,7 @@ namespace HordeServer.Tests.Jobs.TestData
 			@"                        ""timeElapseSec"": 0.1961886,",
 			@"                        ""outcome"": ""Failed"",",
 			@"                        ""errorFingerprint"": ""a6efc189"",",
+			@"                        ""tags"": [""Engine""],",
 			@"                        ""deviceKeys"": [",
 			@"                            ""9AF6B8CC484096D351EC56ABDFBB919F""",
 			@"                        ],",
@@ -920,6 +938,7 @@ namespace HordeServer.Tests.Jobs.TestData
 			@"                        ""dateTime"": ""2025-03-03T18:08:08"",",
 			@"                        ""timeElapseSec"": 0.008163903,",
 			@"                        ""outcome"": ""Success"",",
+			@"                        ""tags"": [""Parser""],",
 			@"                        ""deviceKeys"": [",
 			@"                            ""9AF6B8CC484096D351EC56ABDFBB919F""",
 			@"                        ]",
@@ -931,6 +950,7 @@ namespace HordeServer.Tests.Jobs.TestData
 			@"                        ""timeElapseSec"": 0.1961886,",
 			@"                        ""outcome"": ""Failed"",",
 			@"                        ""errorFingerprint"": ""a6efc189"",",
+			@"                        ""tags"": [""Engine""],",
 			@"                        ""deviceKeys"": [",
 			@"                            ""9AF6B8CC484096D351EC56ABDFBB919F""",
 			@"                        ],",

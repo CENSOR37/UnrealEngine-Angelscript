@@ -9,13 +9,42 @@
 
 namespace uLang
 {
+SQualifier SQualifier::GetConstrainedQualifier() const
+{
+    if (_Type == EType::NominalType)
+    {
+        const CDefinition* ConstrainedDefinition = U._NominalType->Definition()->GetConstrainedDefinition();
+        ULANG_ASSERT(ConstrainedDefinition);
+        const CLogicalScope* ConstrainedLogicalScope = ConstrainedDefinition->DefinitionAsLogicalScopeNullable();
+        ULANG_ASSERT(ConstrainedLogicalScope);
+        const CTypeBase* ConstrainedType = ConstrainedLogicalScope->ScopeAsType();
+        ULANG_ASSERT(ConstrainedType);
+        const CNominalType* ConstrainedNominalType = ConstrainedType->GetNormalType().AsNominalType();
+        ULANG_ASSERT(ConstrainedNominalType);
+        return SQualifier::NominalType(ConstrainedNominalType);
+    }
+    if (_Type == EType::LogicalScope)
+    {
+        const CDefinition* Definition = U._LogicalScope->ScopeAsDefinition();
+        ULANG_ASSERT(Definition);
+        const CDefinition* ConstrainedDefinition = Definition->GetConstrainedDefinition();
+        ULANG_ASSERT(ConstrainedDefinition);
+        const CLogicalScope* ConstrainedLogicalScope = ConstrainedDefinition->DefinitionAsLogicalScopeNullable();
+        ULANG_ASSERT(ConstrainedLogicalScope);
+        return SQualifier::LogicalScope(ConstrainedLogicalScope);
+    }
+    return *this;
+}
+
 CDefinition::CDefinition(EKind Kind, CScope& EnclosingScope, const CSymbol& Name)
     : CNamed(Name)
     , _EnclosingScope(EnclosingScope)
     , _ParentScopeOrdinal(EnclosingScope.GetLogicalScope().AllocateNextDefinitionOrdinal())
     , _Qualifier{SQualifier::Unknown()}
     , _Kind(Kind)
-{}
+{
+    EnclosingScope.GetProgram()._SymbolMap.FindOrInsert(Name)._Value.Add(this);
+}
 
 CDefinition::~CDefinition()
 {
@@ -130,10 +159,59 @@ const CDefinition* CDefinition::GetEnclosingDefinition() const
     return nullptr;
 }
 
+bool CDefinition::IsExplicitlyLocallyQualified() const
+{
+    return _Qualifier._Type == SQualifier::EType::Local;
+}
+
+bool CDefinition::IsLocallyQualified() const
+{
+    // If it's explicitly `(local:)`-qualified, it's still local.
+    if (IsExplicitlyLocallyQualified())
+    {
+        return true;
+    }
+    // Anything within a function local-scope and which isn't explicitly-qualified
+    // is implicitly `(local:)`.
+    return _Qualifier._Type == SQualifier::EType::Unknown && _EnclosingScope.GetScopeOfKind(CScope::EKind::Function) != nullptr;
+}
+
 SQualifier CDefinition::GetImplicitQualifier() const
 {
     const CDefinition& BaseDefinition = GetBaseOverriddenDefinition();
     return BaseDefinition._EnclosingScope.GetLogicalScope().AsQualifier();
+}
+
+void CDefinition::SetName(const CSymbol& NewName)
+{
+    const CSymbol& OldName = GetName();
+
+    if (CLogicalScope* EnclosingLogicalScope = _EnclosingScope.AsLogicalScopeNullable())
+    {
+        // Renaming a definition requires that we reindex it into the Name map.
+        if (SmallDefinitionArray* ScopeDefinitions = EnclosingLogicalScope->GetDefinitionNameMap().Find(OldName))
+        {
+            ScopeDefinitions->Remove(this);
+            if (ScopeDefinitions->IsEmpty())
+            {
+                EnclosingLogicalScope->GetDefinitionNameMap().Remove(OldName);
+            }
+        }
+        EnclosingLogicalScope->GetDefinitionNameMap().FindOrInsert(NewName)._Value.Add(this);
+    }
+
+    // Update the program-wide CSymbol->Definition map
+    if (SSymbolDefinitionArray* SymbolDefinitions = _EnclosingScope.GetProgram()._SymbolMap.Find(OldName))
+    {
+        SymbolDefinitions->Remove(this);
+        if (SymbolDefinitions->IsEmpty())
+        {
+            _EnclosingScope.GetProgram()._SymbolMap.Remove(OldName);
+        }
+    }
+    _EnclosingScope.GetProgram()._SymbolMap.FindOrInsert(NewName)._Value.Add(this);
+
+    _Name = NewName;
 }
 
 }  // namespace uLang

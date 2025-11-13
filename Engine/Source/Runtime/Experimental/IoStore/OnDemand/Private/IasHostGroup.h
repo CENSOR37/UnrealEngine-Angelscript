@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "Async/Mutex.h"
+#include "HAL/CriticalSection.h"
 #include "IO/IoStatus.h"
 #include "OnDemandBackendStatus.h"
 #include "Templates/Function.h"
@@ -68,10 +68,11 @@ private:
 
 class FHostGroupManager final
 {
-	FHostGroupManager() =default;
+	FHostGroupManager() = default;
 	~FHostGroupManager() = default;
 
 public:
+	DECLARE_TS_MULTICAST_DELEGATE(FOnHostGroupDisconnectedDelegate);
 
 	static FHostGroupManager& Get(); 
 
@@ -89,11 +90,18 @@ public:
 	void DisconnectAll(); 
 	uint32 GetNumDisconnctedHosts() const;
 
+	FOnHostGroupDisconnectedDelegate& OnHostGroupDisconncted()
+	{
+		return HostGroupDisconnectedDelegate;
+	}
+
 private:
 
 	TArray<FIASHostGroup> HostGroups;
 
-	mutable UE::FMutex Mutex;
+	FOnHostGroupDisconnectedDelegate HostGroupDisconnectedDelegate;
+
+	mutable FRWLock Mutex;
 };
 
 } //namespace UE::IoStore

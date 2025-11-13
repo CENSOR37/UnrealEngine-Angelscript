@@ -8,6 +8,9 @@ namespace UnrealBuildTool.Rules
 	{
 		public InterchangeFbxParser(ReadOnlyTargetRules Target) : base(Target)
 		{
+			// see _UCRT_LEGACY_INFINITY below. Generate own pch to have this define used
+			PCHUsage = PCHUsageMode.NoPCHs;
+
 			if (Target.Type != TargetType.Editor && Target.Type != TargetType.Program)
 			{
 				throw new BuildException("InterchangeFbxParser module can be build only on editor or program target.");
@@ -42,30 +45,40 @@ namespace UnrealBuildTool.Rules
 					"InterchangeNodes",
 					"MeshDescription",
 					"SkeletalMeshDescription",
-					"StaticMeshDescription"
+					"StaticMeshDescription", 
 				}
 			);
 
 			if (Target.bCompileAgainstEngine)
 			{
+				PrivateDefinitions.Add("WITH_MESH_DESCRIPTION_BUILDER");
+
 				PrivateDependencyModuleNames.AddRange(
 					new string[] {
 						"Engine",
-						"InterchangeEngine"
+						"InterchangeEngine",
+						"MeshConversion",
 					}
 				);
 
 				PrivateIncludePathModuleNames.AddRange(
 					new string[] {
-						"InterchangeImport"
+						"InterchangeImport",
 					}
 				);
 				
 			}
 
-			AddEngineThirdPartyPrivateStaticDependencies(Target,
-				"FBX"
-			);
+			AddEngineThirdPartyPrivateStaticDependencies(Target, "FBX");
+
+			// ufbx
+			string UfbxDir = Path.GetFullPath(Path.Combine(ModuleDirectory, "..", "ThirdParty", "uFBX", "0.18.2"));
+			PublicSystemIncludePaths.Add(UfbxDir);
+			PublicDebugVisualizerPaths.Add(Path.Combine(UfbxDir, "misc", "ufbx.natvis"));
+			// Allow compilation of ufbx.c with newer Windows SDK(10.0.26100) where INFINITY is defined as (float)1e+300 which caused
+			// error C4756: overflow in constant arithmetic
+			PrivateDefinitions.Add("_UCRT_LEGACY_INFINITY");
+
 		}
 	}
 }

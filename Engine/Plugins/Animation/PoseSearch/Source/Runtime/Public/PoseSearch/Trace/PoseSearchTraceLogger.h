@@ -2,6 +2,10 @@
 
 #pragma once
 
+#include "ObjectTraceDefines.h"
+#if OBJECT_TRACE_ENABLED
+#include "ObjectTrace.h"
+#endif
 #include "PoseSearch/PoseSearchContext.h"
 #include "PoseSearch/PoseSearchLibrary.h"
 
@@ -12,7 +16,7 @@ UE_TRACE_CHANNEL_EXTERN(PoseSearchChannel, POSESEARCH_API);
 namespace UE::PoseSearch
 {
 
-struct FTraceLogger
+struct UE_DEPRECATED(5.7, "FTraceLogger is no longer necessary and it'll be removed") FTraceLogger
 {
 	/** Used for reading trace data */
     static UE_API const FName Name;
@@ -59,6 +63,14 @@ POSESEARCH_API FArchive& operator<<(FArchive& Ar, FTraceMotionMatchingStateDatab
  */
 struct FTraceMotionMatchingStateMessage : public FTraceMessage
 {
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FTraceMotionMatchingStateMessage() = default;
+	FTraceMotionMatchingStateMessage(const FTraceMotionMatchingStateMessage& Other) = default;
+	FTraceMotionMatchingStateMessage(FTraceMotionMatchingStateMessage&& Other) = default;
+	FTraceMotionMatchingStateMessage& operator=(const FTraceMotionMatchingStateMessage& Other) = default;
+	FTraceMotionMatchingStateMessage& operator=(FTraceMotionMatchingStateMessage&& Other) = default;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 	/** Amount of time since the last pose switch */
 	float ElapsedPoseSearchTime = 0.f;
 
@@ -85,10 +97,10 @@ struct FTraceMotionMatchingStateMessage : public FTraceMessage
 
 	TArray<UE::PoseSearch::FArchivedPoseHistory> PoseHistories;
 
-	/** Index of the current database in DatabaseEntries */
+	UE_DEPRECATED(5.7, "This API will soon be removed. Look for a FTraceMotionMatchingStateDatabaseEntry::PoseEntries with PoseCandidateFlags containg EPoseCandidateFlags::Valid_ContinuingPose for the 'current database and pose index' instead")
 	int32 CurrentDbEntryIdx = INDEX_NONE;
 
-	/** Index of the current pose in DatabaseEntries[CurrentDbEntryIdx].PoseEntries */
+	UE_DEPRECATED(5.7, "This API will soon be removed. Look for a FTraceMotionMatchingStateDatabaseEntry::PoseEntries with PoseCandidateFlags containg EPoseCandidateFlags::Valid_ContinuingPose for the 'current database and pose index' instead")
 	int32 CurrentPoseEntryIdx = INDEX_NONE;
 
 	EPoseSearchInterruptMode InterruptMode = EPoseSearchInterruptMode::DoNotInterrupt;
@@ -96,11 +108,15 @@ struct FTraceMotionMatchingStateMessage : public FTraceMessage
 	/** Output the current state info to the logger */
 	UE_API void Output();
 
+	UE_DEPRECATED(5.7, "This API will soon be removed. Look for a FTraceMotionMatchingStateDatabaseEntry::PoseEntries with PoseCandidateFlags containg EPoseCandidateFlags::Valid_ContinuingPose for the 'current database and pose index' instead")
 	UE_API const UPoseSearchDatabase* GetCurrentDatabase() const;
+	UE_DEPRECATED(5.7, "This API will soon be removed. Look for a FTraceMotionMatchingStateDatabaseEntry::PoseEntries with PoseCandidateFlags containg EPoseCandidateFlags::Valid_ContinuingPose for the 'current database and pose index' instead")
 	UE_API int32 GetCurrentDatabasePoseIndex() const;
+	UE_DEPRECATED(5.7, "This API will soon be removed. Look for a FTraceMotionMatchingStateDatabaseEntry::PoseEntries with PoseCandidateFlags containg EPoseCandidateFlags::Valid_ContinuingPose for the 'current database and pose index' instead")
 	UE_API const FTraceMotionMatchingStatePoseEntry* GetCurrentPoseEntry() const;
 
 	template<typename T>
+	UE_DEPRECATED(5.7, "This API will soon be removed. Look for ResolveDatabaseFromId to resolve databases from ids")
 	static const T* GetObjectFromId(uint64 ObjectId)
 	{
 #if OBJECT_TRACE_ENABLED
@@ -117,6 +133,7 @@ struct FTraceMotionMatchingStateMessage : public FTraceMessage
 		return nullptr;
 	}
 
+	UE_DEPRECATED(5.6, "Use FObjectTrace::GetObjectId instead")
 	static uint64 GetIdFromObject(const UObject* Object)
 	{
 #if OBJECT_TRACE_ENABLED
@@ -126,8 +143,10 @@ struct FTraceMotionMatchingStateMessage : public FTraceMessage
 #endif
 	}
 	
+	UE_DEPRECATED(5.6, "Use FText GenerateSearchName(const FTraceMotionMatchingStateMessage&, const IGameplayProvider*) instead")
 	UE_API FText GenerateSearchName() const;
 
+	UE_DEPRECATED(5.7, "FTraceMotionMatchingStateMessage::Name is no longer necessary and it'll be removed")
 	static UE_API const FName Name;
 };
 

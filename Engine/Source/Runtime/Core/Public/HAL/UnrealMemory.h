@@ -29,7 +29,7 @@
 #if MALLOC_GT_HOOKS
 CORE_API void DoGamethreadHook(int32 Index);
 #else
-FORCEINLINE void DoGamethreadHook(int32 Index)
+UE_FORCEINLINE_HINT void DoGamethreadHook(int32 Index)
 { 
 }
 #endif
@@ -47,12 +47,12 @@ struct FScopedMallocTimer
 	int32 Index;
 	uint64 Cycles;
 
-	FORCEINLINE FScopedMallocTimer(int32 InIndex)
+	inline FScopedMallocTimer(int32 InIndex)
 		: Index(InIndex)
 		, Cycles(FPlatformTime::Cycles64())
 	{
 	}
-	FORCEINLINE ~FScopedMallocTimer()
+	inline ~FScopedMallocTimer()
 	{
 		uint64 Add = uint64(FPlatformTime::Cycles64() - Cycles);
 		FPlatformAtomics::InterlockedAdd((volatile int64*)&GTotalCycles[Index], Add);
@@ -64,7 +64,7 @@ struct FScopedMallocTimer
 			Spew();
 		}
 	}
-	static FORCEINLINE void Miss(int32 InIndex)
+	static UE_FORCEINLINE_HINT void Miss(int32 InIndex)
 	{
 		FPlatformAtomics::InterlockedAdd((volatile int64*)&GTotalMisses[InIndex], 1);
 	}
@@ -73,13 +73,13 @@ struct FScopedMallocTimer
 #else
 struct FScopedMallocTimer
 {
-	FORCEINLINE FScopedMallocTimer(int32 InIndex)
+	UE_FORCEINLINE_HINT FScopedMallocTimer(int32 InIndex)
 	{
 	}
-	FORCEINLINE ~FScopedMallocTimer()
+	UE_FORCEINLINE_HINT ~FScopedMallocTimer()
 	{
 	}
-	FORCEINLINE void Hit(int32 InIndex)
+	UE_FORCEINLINE_HINT void Hit(int32 InIndex)
 	{
 	}
 }; 
@@ -106,35 +106,35 @@ struct FMemory
 
 	/** @name Memory functions (wrapper for FPlatformMemory) */
 
-	static FORCEINLINE void* Memmove( void* Dest, const void* Src, SIZE_T Count )
+	static UE_FORCEINLINE_HINT void* Memmove( void* Dest, const void* Src, SIZE_T Count )
 	{
 		return FPlatformMemory::Memmove( Dest, Src, Count );
 	}
 
-	static FORCEINLINE int32 Memcmp( const void* Buf1, const void* Buf2, SIZE_T Count )
+	static UE_FORCEINLINE_HINT int32 Memcmp( const void* Buf1, const void* Buf2, SIZE_T Count )
 	{
 		return FPlatformMemory::Memcmp( Buf1, Buf2, Count );
 	}
 
-	static FORCEINLINE void* Memset(void* Dest, uint8 Char, SIZE_T Count)
+	static UE_FORCEINLINE_HINT void* Memset(void* Dest, uint8 Char, SIZE_T Count)
 	{
 		return FPlatformMemory::Memset( Dest, Char, Count );
 	}
 
 	template< class T > 
-	static FORCEINLINE void Memset( T& Src, uint8 ValueToSet )
+	static inline void Memset( T& Src, uint8 ValueToSet )
 	{
 		static_assert( !TIsPointer<T>::Value, "For pointers use the three parameters function");
 		Memset( &Src, ValueToSet, sizeof( T ) );
 	}
 
-	static FORCEINLINE void* Memzero(void* Dest, SIZE_T Count)
+	static UE_FORCEINLINE_HINT void* Memzero(void* Dest, SIZE_T Count)
 	{
 		return FPlatformMemory::Memzero( Dest, Count );
 	}
 
 	/** Returns true if memory is zeroes, false otherwise. */
-	static FORCEINLINE bool MemIsZero(const void* Ptr, SIZE_T Count)
+	static inline bool MemIsZero(const void* Ptr, SIZE_T Count)
 	{
 		// first pass implementation
 		uint8* Start = (uint8*)Ptr;
@@ -151,40 +151,40 @@ struct FMemory
 	}
 
 	template< class T > 
-	static FORCEINLINE void Memzero( T& Src )
+	static inline void Memzero( T& Src )
 	{
 		static_assert( !TIsPointer<T>::Value, "For pointers use the two parameters function");
 		Memzero( &Src, sizeof( T ) );
 	}
 
-	static FORCEINLINE void* Memcpy(void* Dest, const void* Src, SIZE_T Count)
+	static UE_FORCEINLINE_HINT void* Memcpy(void* Dest, const void* Src, SIZE_T Count)
 	{
 		return FPlatformMemory::Memcpy(Dest,Src,Count);
 	}
 
 	template< class T > 
-	static FORCEINLINE void Memcpy( T& Dest, const T& Src )
+	static inline void Memcpy( T& Dest, const T& Src )
 	{
 		static_assert( !TIsPointer<T>::Value, "For pointers use the three parameters function");
 		Memcpy( &Dest, &Src, sizeof( T ) );
 	}
 
-	static FORCEINLINE void* BigBlockMemcpy(void* Dest, const void* Src, SIZE_T Count)
+	static UE_FORCEINLINE_HINT void* BigBlockMemcpy(void* Dest, const void* Src, SIZE_T Count)
 	{
 		return FPlatformMemory::BigBlockMemcpy(Dest,Src,Count);
 	}
 
-	static FORCEINLINE void* StreamingMemcpy(void* Dest, const void* Src, SIZE_T Count)
+	static UE_FORCEINLINE_HINT void* StreamingMemcpy(void* Dest, const void* Src, SIZE_T Count)
 	{
 		return FPlatformMemory::StreamingMemcpy(Dest,Src,Count);
 	}
 
-	static FORCEINLINE void* ParallelMemcpy(void* Dest, const void* Src, SIZE_T Count, EMemcpyCachePolicy Policy = EMemcpyCachePolicy::StoreCached)
+	static UE_FORCEINLINE_HINT void* ParallelMemcpy(void* Dest, const void* Src, SIZE_T Count, EMemcpyCachePolicy Policy = EMemcpyCachePolicy::StoreCached)
 	{
 		return FPlatformMemory::ParallelMemcpy(Dest, Src, Count, Policy);
 	}
 
-	static FORCEINLINE void Memswap( void* Ptr1, void* Ptr2, SIZE_T Size )
+	static UE_FORCEINLINE_HINT void Memswap( void* Ptr1, void* Ptr2, SIZE_T Size )
 	{
 		FPlatformMemory::Memswap(Ptr1,Ptr2,Size);
 	}
@@ -192,14 +192,14 @@ struct FMemory
 	//
 	// C style memory allocation stubs that fall back to C runtime
 	//
-	UE_ALLOCATION_FUNCTION(1) static FORCEINLINE void* SystemMalloc(SIZE_T Size)
+	UE_ALLOCATION_FUNCTION(1) static inline void* SystemMalloc(SIZE_T Size)
 	{
 		void* Ptr = ::malloc(Size);
 		MemoryTrace_Alloc(uint64(Ptr), Size, 0, EMemoryTraceRootHeap::SystemMemory);
 		return Ptr;
 	}
 
-	static FORCEINLINE void SystemFree(void* Ptr)
+	static inline void SystemFree(void* Ptr)
 	{
 		MemoryTrace_Free(uint64(Ptr), EMemoryTraceRootHeap::SystemMemory);
 		::free(Ptr);
@@ -209,12 +209,12 @@ struct FMemory
 	// C style memory allocation stubs.
 	//
 
-	UE_ALLOCATION_FUNCTION(1, 2) static CORE_API void* Malloc(SIZE_T Count, uint32 Alignment = DEFAULT_ALIGNMENT);
-	UE_ALLOCATION_FUNCTION(2, 3) static CORE_API void* Realloc(void* Original, SIZE_T Count, uint32 Alignment = DEFAULT_ALIGNMENT);
-	static CORE_API void Free(void* Original);
-	static CORE_API SIZE_T GetAllocSize(void* Original);
+	UE_ALLOCATION_FUNCTION(1, 2) static FORCENOINLINE CORE_API void* Malloc(SIZE_T Count, uint32 Alignment = DEFAULT_ALIGNMENT);
+	UE_ALLOCATION_FUNCTION(2, 3) static FORCENOINLINE CORE_API void* Realloc(void* Original, SIZE_T Count, uint32 Alignment = DEFAULT_ALIGNMENT);
+	static FORCENOINLINE CORE_API void Free(void* Original);
+	static FORCENOINLINE CORE_API SIZE_T GetAllocSize(void* Original);
 
-	UE_ALLOCATION_FUNCTION(1, 2) static CORE_API void* MallocZeroed(SIZE_T Count, uint32 Alignment = DEFAULT_ALIGNMENT);
+	UE_ALLOCATION_FUNCTION(1, 2) static FORCENOINLINE CORE_API void* MallocZeroed(SIZE_T Count, uint32 Alignment = DEFAULT_ALIGNMENT);
 
 	/**
 	* For some allocators this will return the actual size that should be requested to eliminate
@@ -222,7 +222,7 @@ struct FMemory
 	* and shrink containers to optimal sizes.
 	* This call is always fast and threadsafe with no locking.
 	*/
-	static CORE_API SIZE_T QuantizeSize(SIZE_T Count, uint32 Alignment = DEFAULT_ALIGNMENT);
+	static FORCENOINLINE CORE_API SIZE_T QuantizeSize(SIZE_T Count, uint32 Alignment = DEFAULT_ALIGNMENT);
 
 	/**
 	* Releases as much memory as possible. Must be called from the main thread.
@@ -272,32 +272,6 @@ struct FMemory
 	*/
 	static CORE_API void ExplicitInit(FMalloc& Allocator);
 
-	/**
-	* Functions to handle special memory given to the title from the platform
-	* This memory is allocated like a stack, it's never really freed
-	*/
-	UE_DEPRECATED(5.5, "Persistent Auxiliary allocator is obsolete and is replaced by a GetPersistentLinearAllocator()")
-	static inline void RegisterPersistentAuxiliary(void* /*InMemory*/, SIZE_T /*InSize*/) {}
-
-	UE_DEPRECATED(5.5, "Persistent Auxiliary allocator is obsolete and is replaced by a GetPersistentLinearAllocator()")
-	static CORE_API void* MallocPersistentAuxiliary(SIZE_T InSize, uint32 InAlignment = 0);
-
-	UE_DEPRECATED(5.5, "Persistent Auxiliary allocator is obsolete and is replaced by a GetPersistentLinearAllocator()")
-	static inline void FreePersistentAuxiliary(void* InPtr) {}
-
-	UE_DEPRECATED(5.5, "Persistent Auxiliary allocator is obsolete and is replaced by a GetPersistentLinearAllocator()")
-	static CORE_API bool IsPersistentAuxiliaryActive();
-
-	UE_DEPRECATED(5.5, "Persistent Auxiliary allocator is obsolete and is replaced by a GetPersistentLinearAllocator()")
-	static inline void DisablePersistentAuxiliary() {}
-
-	UE_DEPRECATED(5.5, "Persistent Auxiliary allocator is obsolete and is replaced by a GetPersistentLinearAllocator()")
-	static inline void EnablePersistentAuxiliary() {}
-
-	UE_DEPRECATED(5.5, "Persistent Auxiliary allocator is obsolete and is replaced by a GetPersistentLinearAllocator()")
-	static CORE_API SIZE_T GetUsedPersistentAuxiliary();
-private:
-	static CORE_API void GCreateMalloc();
 	// These versions are called either at startup or in the event of a crash
 	static CORE_API void* MallocExternal(SIZE_T Count, uint32 Alignment = DEFAULT_ALIGNMENT);
 	static CORE_API void* ReallocExternal(void* Original, SIZE_T Count, uint32 Alignment = DEFAULT_ALIGNMENT);
@@ -305,21 +279,7 @@ private:
 	static CORE_API SIZE_T GetAllocSizeExternal(void* Original);
 	static CORE_API void* MallocZeroedExternal(SIZE_T Count, uint32 Alignment = DEFAULT_ALIGNMENT);
 	static CORE_API SIZE_T QuantizeSizeExternal(SIZE_T Count, uint32 Alignment = DEFAULT_ALIGNMENT);
+
+private:
+	static CORE_API void GCreateMalloc();
 };
-
-#define INLINE_FMEMORY_OPERATION (0) // untested, but should work. Inlines FMemory::Malloc, etc
-
-#if INLINE_FMEMORY_OPERATION
-	#if PLATFORM_USES_FIXED_GMalloc_CLASS
-		#error "PLATFORM_USES_FIXED_GMalloc_CLASS and INLINE_FMEMORY_OPERATION are not compatible. PLATFORM_USES_FIXED_GMalloc_CLASS is inlined below."
-	#endif
-
-	#define FMEMORY_INLINE_FUNCTION_DECORATOR FORCEINLINE
-// IWYU pragma: begin_export
-	#include "FMemory.inl" // HEADER_UNIT_IGNORE - Causes circular includes
-// IWYU pragma: end_export
-#endif
-
-#if PLATFORM_USES_FIXED_GMalloc_CLASS && !FORCE_ANSI_ALLOCATOR && USE_MALLOC_BINNED2
-	#include "HAL/MallocBinned2.h" // HEADER_UNIT_IGNORE - Causes circular includes
-#endif

@@ -2,14 +2,14 @@
 
 #include "MuT/ASTOpMeshMorph.h"
 
-#include "MuT/ASTOpMeshAddTags.h"
+#include "MuT/ASTOpMeshAddMetadata.h"
 #include "MuR/ModelPrivate.h"
 #include "MuR/RefCounted.h"
 #include "MuR/Types.h"
 #include "HAL/PlatformMath.h"
 
 
-namespace mu
+namespace UE::Mutable::Private
 {
 
 	//---------------------------------------------------------------------------------------------
@@ -40,9 +40,10 @@ namespace mu
 
 
 	//---------------------------------------------------------------------------------------------
-	mu::Ptr<ASTOp> ASTOpMeshMorph::Clone(MapChildFuncRef mapChild) const
+	UE::Mutable::Private::Ptr<ASTOp> ASTOpMeshMorph::Clone(MapChildFuncRef mapChild) const
 	{
 		Ptr<ASTOpMeshMorph> n = new ASTOpMeshMorph();
+		n->Name = Name;
 		n->Factor = mapChild(Factor.child());
 		n->Base = mapChild(Base.child());
 		n->Target = mapChild(Target.child());
@@ -62,7 +63,8 @@ namespace mu
 	//---------------------------------------------------------------------------------------------
 	uint64 ASTOpMeshMorph::Hash() const
 	{
-		uint64 res = std::hash<ASTOp*>()(Factor.child().get());
+		uint64 res = GetTypeHash(Name);
+		hash_combine(res, Factor.child().get());
 		hash_combine(res, Base.child().get());
 		hash_combine(res, Target.child().get());
 		return res;
@@ -80,6 +82,9 @@ namespace mu
 			program.OpAddress.Add((uint32_t)program.ByteCode.Num());
 			AppendCode(program.ByteCode, EOpType::ME_MORPH);
 
+			OP::ADDRESS NameAt = program.AddConstant(Name.ToString());
+			AppendCode(program.ByteCode, NameAt);
+			
 			OP::ADDRESS FactorAt = Factor ? Factor->linkedAddress : 0;
 			AppendCode(program.ByteCode, FactorAt);
 
@@ -93,7 +98,7 @@ namespace mu
 
 
 	//-------------------------------------------------------------------------------------------------
-	mu::Ptr<ASTOp> ASTOpMeshMorph::OptimiseSink(const FModelOptimizationOptions&, FOptimizeSinkContext&) const
+	UE::Mutable::Private::Ptr<ASTOp> ASTOpMeshMorph::OptimiseSink(const FModelOptimizationOptions&, FOptimizeSinkContext&) const
 	{
 		Ptr<ASTOp> NewOp;
 
@@ -107,19 +112,19 @@ namespace mu
 		switch (BaseType)
 		{
 
-		case EOpType::ME_ADDTAGS:
+		case EOpType::ME_ADDMETADATA:
 		{
 			// Add the base tags after morphing
-			Ptr<ASTOpMeshAddTags> NewAddTags = mu::Clone<ASTOpMeshAddTags>(Base.child());
+			Ptr<ASTOpMeshAddMetadata> NewAddMetadata = UE::Mutable::Private::Clone<ASTOpMeshAddMetadata>(Base.child());
 
-			if (NewAddTags->Source)
+			if (NewAddMetadata->Source)
 			{
-				Ptr<ASTOpMeshMorph> New = mu::Clone<ASTOpMeshMorph>(this);
-				New->Base = NewAddTags->Source.child();
-				NewAddTags->Source = New;
+				Ptr<ASTOpMeshMorph> New = UE::Mutable::Private::Clone<ASTOpMeshMorph>(this);
+				New->Base = NewAddMetadata->Source.child();
+				NewAddMetadata->Source = New;
 			}
 
-			NewOp = NewAddTags;
+			NewOp = NewAddMetadata;
 			break;
 		}
 
@@ -136,13 +141,13 @@ namespace mu
 			switch (MorphType)
 			{
 
-			case EOpType::ME_ADDTAGS:
+			case EOpType::ME_ADDMETADATA:
 			{
 				// Ignore the morph target tags
-				const ASTOpMeshAddTags* AddTags = static_cast<const ASTOpMeshAddTags*>(Target.child().get());
+				const ASTOpMeshAddMetadata* AddMetadata = static_cast<const ASTOpMeshAddMetadata*>(Target.child().get());
 
-				Ptr<ASTOpMeshMorph> New = mu::Clone<ASTOpMeshMorph>(this);
-				New->Target = AddTags->Source.child();
+				Ptr<ASTOpMeshMorph> New = UE::Mutable::Private::Clone<ASTOpMeshMorph>(this);
+				New->Target = AddMetadata->Source.child();
 				NewOp = New;
 
 				break;

@@ -10,7 +10,7 @@
 class UMotionWarpingSwitchOffCondition;
 struct FMotionWarpingTarget;
 
-USTRUCT(BlueprintType)
+USTRUCT(BlueprintType, Experimental)
 struct FSwitchOffConditionData
 {
 	GENERATED_BODY()
@@ -39,7 +39,7 @@ struct FSwitchOffConditionData
 };
 
 /**Result of switch off condition.*/
-UENUM(BlueprintType, Category = "MotionWarping")
+UENUM(BlueprintType, Category = "MotionWarping", meta = (Experimental))
 enum class ESwitchOffConditionEffect : uint8
 {
 	/**Changes associated motion warping target from component to a location of this component
@@ -56,7 +56,7 @@ enum class ESwitchOffConditionEffect : uint8
 	PauseRootMotion UMETA(DisplayName = "Pause Root Motion")
 };
 
-UCLASS(MinimalAPI, Abstract, EditInlineNew, ClassGroup = MotionWarping)
+UCLASS(MinimalAPI, Abstract, EditInlineNew, Experimental, ClassGroup = MotionWarping)
 class UMotionWarpingSwitchOffCondition : public UObject
 {
 	GENERATED_BODY()
@@ -82,6 +82,12 @@ public:
 	 * If bUseWarpTargetAsTargetLocation is false, this will return target actor location.
 	 */
 	UE_API FVector GetTargetLocation() const;
+
+	/**
+	* If bUseWarpTargetAsTargetLocation is true, this will return target FMotionWarpingTarget rotation.
+	* If bUseWarpTargetAsTargetLocation is false, this will return target actor rotation.
+	*/
+	UE_API FRotator GetTargetRotation() const;
 
 	/**
 	 * Set warp target as context for calculating switch off condition result
@@ -112,14 +118,14 @@ protected:
 	const FMotionWarpingTarget* MotionWarpingTarget = nullptr;
 };
 
-UENUM(BlueprintType, Category = "MotionWarping")
+UENUM(BlueprintType, Category = "MotionWarping", meta = (Experimental))
 enum class ESwitchOffConditionDistanceOp : uint8
 {
 	LessThan,
 	GreaterThan
 };
 
-UENUM(BlueprintType, Category = "MotionWarping")
+UENUM(BlueprintType, Category = "MotionWarping", meta = (Experimental))
 enum class ESwitchOffConditionDistanceAxesType : uint8
 {
 	AllAxes,
@@ -127,7 +133,7 @@ enum class ESwitchOffConditionDistanceAxesType : uint8
 	OnlyZAxis,
 };
 
-UCLASS()
+UCLASS(Experimental)
 class UMotionWarpingSwitchOffDistanceCondition : public UMotionWarpingSwitchOffCondition
 {
 	GENERATED_BODY()
@@ -174,14 +180,14 @@ protected:
 };
 
 
-UENUM(BlueprintType, Category = "MotionWarping")
+UENUM(BlueprintType, Category = "MotionWarping", meta = (Experimental))
 enum class ESwitchOffConditionAngleOp : uint8
 {
 	LessThan,
 	GreaterThan
 };
 
-UCLASS()
+UCLASS(Experimental)
 class UMotionWarpingSwitchOffAngleToTargetCondition : public UMotionWarpingSwitchOffCondition
 {
 	GENERATED_BODY()
@@ -201,7 +207,7 @@ public:
 	 * @param InTargetActor Target Actor to use as a context for this Switch Off Condition if Use Warp Target As Location parameter is false.
 	 * @return Created Switch Off Condition. This Switch Off Condition can be added to Motion Warping Component with Add Switch Off Condition node.
 	 */
-	UFUNCTION(BlueprintCallable, Category="Motion Warping", meta=(AdvancedDisplay="bInUseWarpTargetAsTargetLocation, InTargetActor"))
+	UFUNCTION(BlueprintCallable, Category="Motion Warping|Experimental", meta=(AdvancedDisplay="bInUseWarpTargetAsTargetLocation, InTargetActor"))
 	static UMotionWarpingSwitchOffAngleToTargetCondition* CreateSwitchOffAngleToTargetCondition(
 		UPARAM(DisplayName = "Owner Actor", ref)		AActor* InOwnerActor,
 		UPARAM(DisplayName = "Effect")					ESwitchOffConditionEffect InEffect,
@@ -227,14 +233,14 @@ protected:
 	bool bIgnoreZAxis;
 };
 
-UENUM(BlueprintType, Category = "MotionWarping")
+UENUM(BlueprintType, Category = "MotionWarping", meta = (Experimental))
 enum class ESwitchOffConditionCompositeOp : uint8
 {
 	Or UMETA(DisplayName = "OR"),
 	And UMETA(DisplayName = "AND")
 };
 
-UCLASS()
+UCLASS(Experimental)
 class UMotionWarpingSwitchOffCompositeCondition : public UMotionWarpingSwitchOffCondition
 {
 	GENERATED_BODY()
@@ -255,7 +261,7 @@ public:
 	 * @param InTargetActor Target Actor to use as a context for this Switch Off Condition if Use Warp Target As Location parameter is false.
 	 * @return Created Switch Off Condition. This Switch Off Condition can be added to Motion Warping Component with Add Switch Off Condition node.
 	 */
-	UFUNCTION(BlueprintCallable, Category="Motion Warping", meta=(AdvancedDisplay="bInUseWarpTargetAsTargetLocation, InTargetActor"))
+	UFUNCTION(BlueprintCallable, Category="Motion Warping|Experimental", meta=(AdvancedDisplay="bInUseWarpTargetAsTargetLocation, InTargetActor"))
 	static UMotionWarpingSwitchOffCompositeCondition* CreateSwitchOffCompositeCondition(
 		UPARAM(DisplayName = "Owner Actor", ref)			AActor* InOwnerActor,
 		UPARAM(DisplayName = "Effect")						ESwitchOffConditionEffect InEffect,
@@ -281,7 +287,7 @@ protected:
 	TObjectPtr<UMotionWarpingSwitchOffCondition> SwitchOffConditionB;
 };
 
-UCLASS(Blueprintable)
+UCLASS(Blueprintable, Experimental)
 class UMotionWarpingSwitchOffBlueprintableCondition : public UMotionWarpingSwitchOffCondition
 {
 	GENERATED_BODY()
@@ -299,7 +305,7 @@ class UMotionWarpingSwitchOffBlueprintableCondition : public UMotionWarpingSwitc
 	 * @param InTargetActor Target Actor to use as a context for this Switch Off Condition if Use Warp Target As Location parameter is false.
 	 * @return Created Switch Off Condition. This Switch Off Condition can be added to Motion Warping Component with Add Switch Off Condition node.
 	 */
-	UFUNCTION(BlueprintCallable, Category="Motion Warping", meta=(AdvancedDisplay="bInUseWarpTargetAsTargetLocation, InTargetActor"))
+	UFUNCTION(BlueprintCallable, Category="Motion Warping|Experimental", meta=(AdvancedDisplay="bInUseWarpTargetAsTargetLocation, InTargetActor"))
 	static UMotionWarpingSwitchOffBlueprintableCondition* CreateSwitchOffBlueprintableCondition(
 		UPARAM(DisplayName = "Owner Actor", ref)					AActor* InOwnerActor,
 		UPARAM(DisplayName = "Effect")								ESwitchOffConditionEffect InEffect,

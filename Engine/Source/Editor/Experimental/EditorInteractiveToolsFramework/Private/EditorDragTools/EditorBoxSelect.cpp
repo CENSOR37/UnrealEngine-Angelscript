@@ -15,7 +15,6 @@
 #include "Engine/LevelStreaming.h"
 #include "EngineUtils.h"
 #include "GameFramework/Volume.h"
-#include "LevelEditorSubsystem.h"
 #include "LevelEditorViewport.h"
 #include "Model.h"
 #include "SceneView.h"
@@ -66,24 +65,13 @@ void RemoveHoverEffect(const FViewportHoverTarget& InHoverTarget)
 
 } // namespace UE::EditorDragTools::Private
 
-void FEditorBoxSelect::Render(const FSceneView* View, FCanvas* Canvas)
-{
-	FCanvasBoxItem BoxItem(
-		FVector2D(Start.X, Start.Y) / Canvas->GetDPIScale(),
-		FVector2D(End.X - Start.X, End.Y - Start.Y) / Canvas->GetDPIScale()
-	);
-	BoxItem.SetColor(FLinearColor::White);
-	Canvas->DrawItem(BoxItem);
-}
-
 FInputRayHit FEditorBoxSelect::CanBeginClickDragSequence(const FInputDeviceRay& InPressPos)
 {
 	if (FEditorViewportClient* const EditorViewportClient = EditorViewportClientProxy->GetEditorViewportClient())
 	{
 		if (IsCurrentModeSupported())
 		{
-			if (EditorViewportClient->IsOrtho()
-				&& !IEditorViewportClientProxy::IsMouseOnWidgetAxis(EditorViewportClientProxy))
+			if (EditorViewportClient->IsOrtho())
 			{
 				return FInputRayHit(TNumericLimits<float>::Max());
 			}
@@ -170,7 +158,7 @@ void FEditorBoxSelect::OnClickDrag(const FInputDeviceRay& InDragPos)
 	{
 		const bool bStrictDragSelection = GetDefault<ULevelEditorViewportSettings>()->bStrictBoxSelection;
 
-		UTypedElementSelectionSet* SelectionSet = GEditor->GetEditorSubsystem<ULevelEditorSubsystem>()->GetSelectionSet();
+		UTypedElementSelectionSet* SelectionSet = ModeTools->GetEditorSelectionSet();
 
 		UBrushEditingSubsystem* BrushSubsystem = GEditor->GetEditorSubsystem<UBrushEditingSubsystem>();
 		const bool bGeometryMode = BrushSubsystem ? BrushSubsystem->IsGeometryEditorModeActive() : false;
@@ -307,10 +295,9 @@ void FEditorBoxSelect::OnClickRelease(const FInputDeviceRay& InReleasePos)
 			// If the edit mode didn't handle the selection, try normal actor box selection.
 			if (!bEditorModeHandledBoxSelection && !bComponentVisHandledSelection)
 			{
-				const bool bStrictDragSelection = GetDefault<ULevelEditorViewportSettings>()->bStrictBoxSelection;
+				const bool bMustEncompassEntireElement = IsWindowSelection();
 
-				UTypedElementSelectionSet* SelectionSet =
-					GEditor->GetEditorSubsystem<ULevelEditorSubsystem>()->GetSelectionSet();
+				UTypedElementSelectionSet* SelectionSet = ModeTools->GetEditorSelectionSet();
 				FTypedElementSelectionOptions ElementSelectionOption;
 				if (!bControlDown && !bShiftDown)
 				{
@@ -321,7 +308,7 @@ void FEditorBoxSelect::OnClickRelease(const FInputDeviceRay& InReleasePos)
 				FWorldSelectionElementArgs SelectionArgs{
 					SelectionSet,           ETypedElementSelectionMethod::Primary,
 					ElementSelectionOption, &(EditorViewportClient->EngineShowFlags),
-					bStrictDragSelection,   bGeometryMode
+					bMustEncompassEntireElement,   bGeometryMode
 				};
 
 				// Select all element that are within the selection box area.  Be aware that certain modes do special processing below.
@@ -372,7 +359,7 @@ void FEditorBoxSelect::OnClickRelease(const FInputDeviceRay& InReleasePos)
 					// Check every node in the model
 					for (int32 NodeIndex = 0; NodeIndex < Model.Nodes.Num(); NodeIndex++)
 					{
-						if (IntersectsBox(Model, NodeIndex, SelBBox, bStrictDragSelection))
+						if (IntersectsBox(Model, NodeIndex, SelBBox, bMustEncompassEntireElement))
 						{
 							// If the node intersected the frustum select the corresponding surface
 							GEditor->SelectBSPSurf(&Model, Model.Nodes[NodeIndex].iSurf, bShouldSelect, false);

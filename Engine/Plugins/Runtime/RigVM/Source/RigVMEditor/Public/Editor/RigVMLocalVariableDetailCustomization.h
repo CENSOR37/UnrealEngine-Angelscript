@@ -6,7 +6,7 @@
 #include "IDetailCustomization.h"
 #include "IPropertyTypeCustomization.h"
 #include "RigVMHost.h"
-#include "RigVMBlueprint.h"
+#include "RigVMBlueprintLegacy.h"
 #include "Editor/RigVMDetailsViewWrapperObject.h"
 #include "EdGraph/RigVMEdGraph.h"
 #include "Widgets/SRigVMGraphPinNameListValueWidget.h"
@@ -14,14 +14,17 @@
 #include "IPropertyUtilities.h"
 #include "EdGraph/RigVMEdGraphSchema.h"
 
-class IPropertyHandle;
+#define UE_API RIGVMEDITOR_API
 
-class RIGVMEDITOR_API FRigVMLocalVariableDetailCustomization : public IDetailCustomization
+class IPropertyHandle;
+struct FRigVMMemoryStorageStruct;
+
+class FRigVMLocalVariableDetailCustomization : public IDetailCustomization
 {
 	FRigVMLocalVariableDetailCustomization()
 	: GraphBeingCustomized(nullptr)
 	, BlueprintBeingCustomized(nullptr)
-	, NameValidator(nullptr, nullptr, NAME_None)
+	, NameValidator((const FRigVMAssetInterfacePtr)nullptr, nullptr, NAME_None)
 	{}
 
 	
@@ -34,12 +37,12 @@ public:
 	}
 
 	/** IDetailCustomization interface */
-	virtual void CustomizeDetails(IDetailLayoutBuilder& DetailBuilder) override;
+	UE_API virtual void CustomizeDetails(IDetailLayoutBuilder& DetailBuilder) override;
 
 private:
 
 	URigVMGraph* GraphBeingCustomized;
-	URigVMBlueprint* BlueprintBeingCustomized;
+	FRigVMAssetInterfacePtr BlueprintBeingCustomized;
 	FRigVMGraphVariableDescription VariableDescription;
 	TArray<TWeakObjectPtr<URigVMDetailsViewWrapperObject>> ObjectsBeingCustomized;
 
@@ -47,20 +50,22 @@ private:
 	TSharedPtr<IPropertyHandle> TypeHandle;
 	TSharedPtr<IPropertyHandle> TypeObjectHandle;
 	TSharedPtr<IPropertyHandle> DefaultValueHandle;
+	TSharedPtr<FRigVMMemoryStorageStruct> MemoryStorage;
 
 	FRigVMLocalVariableNameValidator NameValidator;
 	TArray<TSharedPtr<FString>> EnumOptions;
 
-	FText GetName() const;
-	void SetName(const FText& InNewText, ETextCommit::Type InCommitType);
-	bool OnVerifyNameChanged(const FText& InText, FText& OutErrorMessage);
+	UE_API FText GetName() const;
+	UE_API void SetName(const FText& InNewText, ETextCommit::Type InCommitType);
+	UE_API bool OnVerifyNameChanged(const FText& InText, FText& OutErrorMessage);
 	
-	FEdGraphPinType OnGetPinInfo() const;
-	void HandlePinInfoChanged(const FEdGraphPinType& PinType);
+	UE_API FEdGraphPinType OnGetPinInfo() const;
+	UE_API void HandlePinInfoChanged(const FEdGraphPinType& PinType);
 
-	ECheckBoxState HandleBoolDefaultValueIsChecked( ) const;
-	void OnBoolDefaultValueChanged(ECheckBoxState InCheckBoxState);
+	UE_API ECheckBoxState HandleBoolDefaultValueIsChecked( ) const;
+	UE_API void OnBoolDefaultValueChanged(ECheckBoxState InCheckBoxState);
 };
 
 
 
+#undef UE_API

@@ -283,7 +283,7 @@ public:
 	}
 
 	// Returns the ini setting with any macros expanded out
-	FORCEINLINE FString GetValue() const
+	inline FString GetValue() const
 	{
 #if UE_WITH_CONFIG_TRACKING
 		UE::ConfigAccessTracking::Private::OnConfigValueRead(SectionAccess, ValueName, *this);
@@ -300,16 +300,6 @@ public:
 		return SavedValue;
 	}
 #if UE_WITH_CONFIG_TRACKING
-	UE_DEPRECATED(5.4, "No longer written. Use UE::ConfigAccessTracking::AddConfigValueReadCallback instead")
-	inline const bool HasBeenRead() const
-	{
-		return false;
-	}
-	UE_DEPRECATED(5.4, "No longer read.")
-	inline void SetHasBeenRead(bool InBRead ) const
-	{
-	}
-
 	void SetSectionAccess(UE::ConfigAccessTracking::FSection* InSectionAccess)
 	{
 		SectionAccess = InSectionAccess;
@@ -378,7 +368,7 @@ public:
 #endif
 
 	/** Gets the expanded value (GetValue) without marking it as having been accessed for e.g. writing out to a ConfigFile to disk */
-	FORCEINLINE FString GetValueForWriting() const
+	UE_FORCEINLINE_HINT FString GetValueForWriting() const
 	{
 		return bExpandOnDemand ? ExpandValue(SavedValue) : SavedValue;
 	};
@@ -464,6 +454,15 @@ public:
 		}
 	}
 
+	CORE_API bool GetString(const TCHAR* Key, FString& Value) const;
+	CORE_API bool GetText(const TCHAR* Section, const TCHAR* Key, FText& Value) const;
+	CORE_API bool GetInt(const TCHAR* Key, int32& Value) const;
+	CORE_API bool GetUInt(const TCHAR* Key, uint32& Value) const;
+	CORE_API bool GetFloat(const TCHAR* Key, float& Value) const;
+	CORE_API bool GetDouble(const TCHAR* Key, double& Value) const;
+	CORE_API bool GetInt64(const TCHAR* Key, int64& Value) const;
+	CORE_API bool GetBool(const TCHAR* Key, bool& Value) const;
+	CORE_API int32 GetArray(const TCHAR* Key, TArray<FString>& Value) const;
 
 	// look for "array of struct" keys for overwriting single entries of an array
 	TMap<FName, FString> ArrayOfStructKeys;
@@ -618,138 +617,99 @@ public:
 	CORE_API FConfigFile& operator=(FConfigFile&& Other);
 
 	// looks for a section by name, and creates an empty one if it can't be found
-	UE_DEPRECATED(5.4, "Use FindOrAddConfigSection, and/or use the new AddToSection, etc APIs to modify sections without retrieving the section. See top of ConfigCacheIni.h for more info.")
-	CORE_API FConfigSection* FindOrAddSection(const FString& Name);
 	CORE_API const FConfigSection* FindOrAddConfigSection(const FString& Name);
 
-	///////////////////////////////////
-	// Replacement functionality of TMap so we can deprecate the direct access to FConfigSection
-	UE_DEPRECATED(5.4, "Use FindSection, and/or use the new AddToSection, etc APIs to modify sections without retrieving the section. See top of ConfigCacheIni.h for more info.")
-	FORCEINLINE const FConfigSection* Find(const FString& SectionName) const
+	inline const FConfigSection* FindSection(const FString& SectionName) const
 	{
 		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Find(SectionName);
 	}
 
-	UE_DEPRECATED(5.4, "Use FindSection, and/or use the new AddToSection, etc APIs to modify sections without retrieving the section. See top of ConfigCacheIni.h for more info.")
-	FORCEINLINE FConfigSection* Find(const FString& SectionName)
-	{
-		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
-		return FConfigFileMap::Find(SectionName);
-	}
-
-	FORCEINLINE const FConfigSection* FindSection(const FString& SectionName) const
-	{
-		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
-		return FConfigFileMap::Find(SectionName);
-	}
-
-	FORCEINLINE int32 Num() const
+	inline int32 Num() const
 	{
 		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Num();
 	}
 
-	FORCEINLINE bool IsEmpty() const
+	inline bool IsEmpty() const
 	{
 		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::IsEmpty();
 	}
 
-	FORCEINLINE void Empty(int32 ExpectedNumElements = 0)
+	inline void Empty(int32 ExpectedNumElements = 0)
 	{
 		UE::TWriteScopeLock ScopeLock(ConfigFileMapLock);
 		FConfigFileMap::Empty(ExpectedNumElements);
 	}
 
-	FORCEINLINE bool Contains(const FString& SectionName) const
+	inline bool Contains(const FString& SectionName) const
 	{
 		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Contains(SectionName);
 	}
 
-	FORCEINLINE int32 GetKeys(TArray<FString>& Keys) const
+	inline int32 GetKeys(TArray<FString>& Keys) const
 	{
 		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::GetKeys(Keys);
 	}
 
-	FORCEINLINE int32 GetKeys(TSet<FString>& Keys) const
+	inline int32 GetKeys(TSet<FString>& Keys) const
 	{
 		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::GetKeys(Keys);
 	}
 
-	FORCEINLINE int32 Remove(KeyConstPointerType InKey)
+	inline int32 Remove(KeyConstPointerType InKey)
 	{
 		UE::TWriteScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Remove(InKey);
 	}
 
-	FORCEINLINE ValueType& Add(const KeyType& InKey, const ValueType& InValue)
+	inline ValueType& Add(const KeyType& InKey, const ValueType& InValue)
 	{
 		UE::TWriteScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Add(InKey, InValue);
 	}
 
-	FORCEINLINE ValueType& Add(const KeyType&  InKey, ValueType&& InValue)
+	inline ValueType& Add(const KeyType&  InKey, ValueType&& InValue)
 	{
 		UE::TWriteScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Add(InKey, MoveTempIfPossible(InValue));
 	}
 
-	FORCEINLINE ValueType& Add(KeyType&& InKey, const ValueType&  InValue)
+	inline ValueType& Add(KeyType&& InKey, const ValueType&  InValue)
 	{
 		UE::TWriteScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Add(MoveTempIfPossible(InKey), InValue);
 	}
 
-	FORCEINLINE ValueType& Add(KeyType&& InKey,	ValueType&& InValue)
+	inline ValueType& Add(KeyType&& InKey,	ValueType&& InValue)
 	{
 		UE::TWriteScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Add(MoveTempIfPossible(InKey), MoveTempIfPossible(InValue));
 	}
 	
-	FORCEINLINE void Append(TMap<FString, FConfigSection> Other)
+	inline void Append(TMap<FString, FConfigSection> Other)
 	{
 		UE::TWriteScopeLock ScopeLock(ConfigFileMapLock);
 		FConfigFileMap::Append(MoveTemp(Other));
 	}
 
-	FORCEINLINE void Reset()
+	inline void Reset()
 	{
 		UE::TWriteScopeLock ScopeLock(ConfigFileMapLock);
 		FConfigFileMap::Reset();
 	}
 
-	UE_DEPRECATED(5.4, "Use FindOrAddConfigSection, and/or use the new AddToSection, etc APIs to modify sections without retrieving the section. See top of ConfigCacheIni.h for more info.")
-	FORCEINLINE ValueType& FindOrAdd(const FString& Key)
-	{
-		UE::TWriteScopeLock ScopeLock(ConfigFileMapLock);
-		return FConfigFileMap::FindOrAdd(Key);
-	}
-
-	UE_DEPRECATED(5.4, "Use const ranged for iterators, (wrap your FConfigFile variable in AsConst to force the const iterator). See top of ConfigCacheIni.h for more info.")
-	FORCEINLINE TRangedForIterator begin()
-	{
-		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
-		return TRangedForIterator(Pairs.begin());
-	}
-
-	FORCEINLINE TRangedForConstIterator begin() const
+	inline TRangedForConstIterator begin() const
 	{
 		UE::TReadScopeLock ScopeLock(ConfigFileMapLock); 
 		return TRangedForConstIterator(Pairs.begin());
 	}
 
-	UE_DEPRECATED(5.4, "Use const ranged for iterators, (wrap your FConfigFile variable in AsConst to force the const iterator). See top of ConfigCacheIni.h for more info.")
-	FORCEINLINE TRangedForIterator end()
-	{
-		UE::TReadScopeLock ScopeLock(ConfigFileMapLock); 
-		return TRangedForIterator(Pairs.end());
-	}
-
-	FORCEINLINE TRangedForConstIterator end() const
+	inline TRangedForConstIterator end() const
 	{
 		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return TRangedForConstIterator(Pairs.end());
@@ -760,7 +720,7 @@ public:
 	bool operator==( const FConfigFile& Other ) const;
 	bool operator!=( const FConfigFile& Other ) const;
 
-	CORE_API bool Combine( const FString& Filename);
+	CORE_API bool Combine(const FString& Filename);
 	CORE_API void CombineFromBuffer(const FString& Buffer, const FString& FileHint);
 	CORE_API void Read( const FString& Filename );
 
@@ -826,7 +786,7 @@ private:
 
 	FConfigSection* FindOrAddSectionInternal(const FString& SectionName);
 
-	FORCEINLINE FConfigSection* FindInternal(const FString& SectionName)
+	inline FConfigSection* FindInternal(const FString& SectionName)
 	{
 		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Find(SectionName);
@@ -839,13 +799,78 @@ private:
 public:
 	CORE_API void Dump(FOutputDevice& Ar);
 
-	CORE_API bool GetString( const TCHAR* Section, const TCHAR* Key, FString& Value ) const;
-	CORE_API bool GetText( const TCHAR* Section, const TCHAR* Key, FText& Value ) const;
-	CORE_API bool GetInt(const TCHAR* Section, const TCHAR* Key, int32& Value) const;
-	CORE_API bool GetFloat(const TCHAR* Section, const TCHAR* Key, float& Value) const;
-	CORE_API bool GetDouble(const TCHAR* Section, const TCHAR* Key, double& Value) const;
-	CORE_API bool GetInt64( const TCHAR* Section, const TCHAR* Key, int64& Value ) const;
-	CORE_API bool GetBool( const TCHAR* Section, const TCHAR* Key, bool& Value ) const;
+	bool GetString(const TCHAR* Section, const TCHAR* Key, FString& Value) const
+	{
+		if (const FConfigSection* ConfigSection = FindSection(Section))
+		{
+			return ConfigSection->GetString(Key, Value);
+		}
+		return false;
+	}
+
+	bool GetText(const TCHAR* Section, const TCHAR* Key, FText& Value) const
+	{
+		if (const FConfigSection* ConfigSection = FindSection(Section))
+		{
+			return ConfigSection->GetText(Section, Key, Value);
+		}
+		return false;
+	}
+
+	bool GetInt(const TCHAR* Section, const TCHAR* Key, int32& Value) const
+	{
+		if (const FConfigSection* ConfigSection = FindSection(Section))
+		{
+			return ConfigSection->GetInt(Key, Value);
+		}
+		return false;
+	}
+
+	bool GetUInt(const TCHAR* Section, const TCHAR* Key, uint32& Value) const
+	{
+		if (const FConfigSection* ConfigSection = FindSection(Section))
+		{
+			return ConfigSection->GetUInt(Key, Value);
+		}
+		return false;
+	}
+
+	bool GetFloat(const TCHAR* Section, const TCHAR* Key, float& Value) const
+	{
+		if (const FConfigSection* ConfigSection = FindSection(Section))
+		{
+			return ConfigSection->GetFloat(Key, Value);
+		}
+		return false;
+	}
+
+	bool GetDouble(const TCHAR* Section, const TCHAR* Key, double& Value) const
+	{
+		if (const FConfigSection* ConfigSection = FindSection(Section))
+		{
+			return ConfigSection->GetDouble(Key, Value);
+		}
+		return false;
+	}
+
+	bool GetInt64(const TCHAR* Section, const TCHAR* Key, int64& Value) const
+	{
+		if (const FConfigSection* ConfigSection = FindSection(Section))
+		{
+			return ConfigSection->GetInt64(Key, Value);
+		}
+		return false;
+	}
+
+	bool GetBool(const TCHAR* Section, const TCHAR* Key, bool& Value) const
+	{
+		if (const FConfigSection* ConfigSection = FindSection(Section))
+		{
+			return ConfigSection->GetBool(Key, Value);
+		}
+		return false;
+	}
+
 	CORE_API int32 GetArray(const TCHAR* Section, const TCHAR* Key, TArray<FString>& Value) const;
 
 	/* Generic versions for use with templates */
@@ -893,6 +918,12 @@ public:
 	CORE_API void SetArray(const TCHAR* Section, const TCHAR* Key, const TArray<FString>& Value);
 	
 
+	/**
+	 * Sets the given key/value pair to the Section in the given File. This will replace any existing values (as if ResetKeyInSection had been called)
+	 * @return true if the section was modified
+	 */
+	CORE_API bool SetInSection(const TCHAR* SectionName, FName Key, const FString& Value);
+		
 	/**
 	 * Adds the given key/value pair to the Section. This will always add this pair to the section, even if the pair already exists.
 	 * This is equivalent to the . operator in .ini files
@@ -1018,7 +1049,7 @@ private:
 	 *
 	 * @param InBaseIniName Ini name.
 	 * @param InPlatformName Platform name, nullptr means to use the current platform
-	 * @param OutHierarchy An array which is to receive the generated hierachy of ini filenames.
+	 * @param OutHierarchy An array which is to receive the generated hierarchy of ini filenames.
 	 */
 	void AddStaticLayersToHierarchy(const TCHAR* InBaseIniName, const TCHAR* InPlatformName, const TCHAR* EngineConfigDir, const TCHAR* SourceConfigDir);
 	static void AddStaticLayersToHierarchy(FConfigContext& Context);
@@ -1143,6 +1174,28 @@ public:
 	CORE_API void SafeUnload();
 	CORE_API void SafeReload();
 
+	/** Recalculate the usable values from all static and dynamic layers. Useful if you update a layer and need to see results in 
+	 * the InMemoryFile (ie what GConfig->GetXXX returns) 
+	 */
+	CORE_API void ReapplyLayers();
+
+	/** 
+	 * Apply all static layers up, but not including, the given layer name substring (so passing "DefaultEngine" will give all values before the DefaultEngine layer)
+	 * This only works if static layers are being tracked (generally in the editor and not client builds - see EBranchReplayMethod::FullReplay)
+	 * @return true if the layer was found, or false if the layer name was not found (which means all static layers will be combined and returned)
+	 */
+	CORE_API bool MergeStaticLayersUpTo(const FString& LayerNameSubstring, FConfigFile& OutFile) const;
+	
+	/**
+	 * Same as MergeStaticLayersUpTo, but includes the passed in layer
+	 */
+	CORE_API bool MergeStaticLayersUpToAndIncluding(const FString& LayerNameSubstring, FConfigFile& OutFile) const;
+
+	/**
+	 * Find the static layer that first matches the substring (or full) name of the layer filename
+	 */
+	CORE_API const FConfigCommandStream* GetStaticLayer(const FString& LayerSubstring) const;
+
 	/**
 	 * Removes the section completely from all layers of this branch 
 	 * This is destructive! It will not reload on demand (like SafeUnload does). Use this only when you know you will _never_ need
@@ -1178,7 +1231,7 @@ private:
 	friend class FConfigCacheIni;
 	
 	// when we last Found the branch to pull data from it, this is used to unload after it's been unused for some time
-	double InactiveTimer;
+	TSAN_ATOMIC(double) InactiveTimer;
 };
 
 
@@ -1323,13 +1376,6 @@ public:
 	CORE_API bool GetText( const TCHAR* Section, const TCHAR* Key, FText& Value, const FString& Filename );
 	CORE_API bool GetSection( const TCHAR* Section, TArray<FString>& Result, const FString& Filename );
 	CORE_API bool DoesSectionExist(const TCHAR* Section, const FString& Filename);
-
-	/**
-	 * @param Force Whether to create the Section on Filename if it did not exist previously.
-	 * @param Const If Const (and not Force), then it will not modify File->Dirty. If not Const (or Force is true), then File->Dirty will be set to true.
-	 */
-	UE_DEPRECATED(5.4, "Use GetSection instead, and/or use the new AddToSection, etc APIs to modify sections without retrieving the section. See top of ConfigCacheIni.h for more info.")
-	CORE_API FConfigSection* GetSectionPrivate( const TCHAR* Section, const bool Force, const bool Const, const FString& Filename );
 
 	CORE_API const FConfigSection* GetSection( const TCHAR* Section, const bool Force, const FString& Filename );
 	CORE_API void SetString( const TCHAR* Section, const TCHAR* Key, const TCHAR* Value, const FString& Filename );
@@ -1658,12 +1704,21 @@ public:
 		const FString&	Filename
 	);
 	
+
+	/**
+	 * Sets the given key/value pair to the Section in the given File. This will replace any existing values (as if ResetKeyInSection had been called)
+	 * @return true if the section was modified
+	 */
+	CORE_API bool SetInSection(const TCHAR* Section, FName Key, const FString& Value, const FString& Filename);
+	CORE_API bool SetInSectionOfStaticLayer(const TCHAR* Section, FName Key, const FString& Value, const FString& BranchName, const FString& LayerSubstring, bool bWriteFile);
+
 	/**
 	 * Adds the given key/value pair to the Section in the given File. This will always add this pair to the section, even if the pair already exists.
 	 * This is equivalent to the . operator in .ini files
 	 * @return true if the section was modified
 	 */
 	CORE_API bool AddToSection(const TCHAR* Section, FName Key, const FString& Value, const FString& Filename);
+	CORE_API bool AddToSectionOfStaticLayer(const TCHAR* Section, FName Key, const FString& Value, const FString& BranchName, const FString& LayerSubstring, bool bWriteFile);
 
 	/**
 	 * Adds the given key/value pair to the Section in the given File, if the pair didn't already exist
@@ -1671,6 +1726,7 @@ public:
 	 * @return true if the section was modified
 	 */
 	CORE_API bool AddUniqueToSection(const TCHAR* Section, FName Key, const FString& Value, const FString& Filename);
+	CORE_API bool AddUniqueToSectionOfStaticLayer(const TCHAR* Section, FName Key, const FString& Value, const FString& BranchName, const FString& LayerSubstring, bool bWriteFile);
 
 	/**
 	 * Removes every entry in the Section in the given File that has Key, no matter what the Value is
@@ -1678,6 +1734,7 @@ public:
 	 * @return true if the section was modified
 	 */
 	CORE_API bool RemoveKeyFromSection(const TCHAR* Section, FName Key, const FString& Filename);
+	CORE_API bool RemoveKeyFromSectionOfStaticLayer(const TCHAR* Section, FName Key, const FString& BranchName, const FString& LayerSubstring, bool bWriteFile);
 
 	/**
 	 * Removes every  entry in the Section in the given File that has the Key/Value pair
@@ -1685,6 +1742,7 @@ public:
 	 * @return true if the section was modified
 	 */
 	CORE_API bool RemoveFromSection(const TCHAR* Section, FName Key, const FString& Value, const FString& Filename);
+	CORE_API bool RemoveFromSectionOfStaticLayer(const TCHAR* Section, FName Key, const FString& Value, const FString& BranchName, const FString& LayerSubstring, bool bWriteFile);
 
 	/**
 	 * Similar to RemvoeKeyFromSection, but if this File's changes are being tracked, then we remove all changes to the
@@ -1694,6 +1752,9 @@ public:
 	 * @return true if the section was modified
 	 */
 	CORE_API bool ResetKeyInSection(const TCHAR* Section, FName Key, const FString& Filename);
+	CORE_API bool ResetKeyInSectionOfStaticLayer(const TCHAR* Section, FName Key, const FString& BranchName, const FString& LayerSubstring, bool bWriteFile);
+
+	CORE_API bool SetArrayInSectionOfStaticLayer(const TCHAR* Section, FName Key, const TArray<FString>& Values, bool bClearArray, const FString& BranchName, const FString& LayerSubstring, bool bWriteFile);
 
 	/**
 	 * Clears out the memory of a branch, but can reload it on demand if needed
@@ -1969,6 +2030,7 @@ private:
 	FKnownConfigFiles KnownFiles;
 
 	TMap<FString, FConfigBranch*> OtherFiles;
+	mutable FTransactionallySafeCriticalSection OtherFilesLock;
 	
 	/** Parallel array to OtherFiles */
 	TArray<FString> OtherFileNames;

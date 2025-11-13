@@ -5,7 +5,9 @@
 #include "IPropertyTypeCustomization.h"
 #include "Input/Reply.h"
 
+class FStateTreeViewModel;
 class IPropertyHandle;
+class IPropertyHandleArray;
 class IPropertyUtilities;
 class IDetailChildrenBuilder;
 class FDetailWidgetRow;
@@ -38,7 +40,9 @@ private:
 	bool GetDelayTransition() const;
 
 	void OnCopyTransition() const;
-	void OnPasteTransition() const;
+	void OnCopyAllTransitions() const;
+
+	void OnPasteTransitions() const;
 
 	FSlateColor GetContentRowColor() const;
 
@@ -48,7 +52,8 @@ private:
 	void OnDeleteTransition() const;
 	void OnDeleteAllTransitions() const;
 	void OnDuplicateTransition() const;
-	
+
+	TSharedPtr<FStateTreeViewModel> StateTreeViewModel;
 	TSharedPtr<IPropertyHandle> TriggerProperty;
 	TSharedPtr<IPropertyHandle> PriorityProperty;
 	TSharedPtr<IPropertyHandle> RequiredEventProperty;
@@ -59,9 +64,12 @@ private:
 	TSharedPtr<IPropertyHandle> DelayRandomVarianceProperty;
 	TSharedPtr<IPropertyHandle> ConditionsProperty;
 	TSharedPtr<IPropertyHandle> IDProperty;
-	
-	TSharedPtr<SBorder> RowBorder; 
+
+	TSharedPtr<SBorder> RowBorder;
 
 	TSharedPtr<IPropertyUtilities> PropUtils;
 	TSharedPtr<IPropertyHandle> StructProperty;
+
+	TSharedPtr<IPropertyHandle> ParentProperty;
+	TSharedPtr<IPropertyHandleArray> ParentArrayProperty;
 };

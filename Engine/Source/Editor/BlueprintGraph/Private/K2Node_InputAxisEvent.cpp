@@ -30,6 +30,8 @@
 #include "UObject/ObjectVersion.h"
 #include "Blueprint/UserWidget.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(K2Node_InputAxisEvent)
+
 #define LOCTEXT_NAMESPACE "K2Node_InputAxisEvent"
 
 UK2Node_InputAxisEvent::UK2Node_InputAxisEvent(const FObjectInitializer& ObjectInitializer)
@@ -150,6 +152,40 @@ bool UK2Node_InputAxisEvent::IsCompatibleWithGraph(const UEdGraph* TargetGraph) 
 	return bIsCompatible && Super::IsCompatibleWithGraph(TargetGraph);
 }
 
+bool UK2Node_InputAxisEvent::IsDeprecated() const
+{
+	const UInputSettings* Settings = GetDefault<UInputSettings>();
+	return Super::IsDeprecated() || (Settings->bEnabledLegacyMappingDeprecationWarnings && Settings->IsActionMappingDeprecated(InputAxisName));
+}
+
+bool UK2Node_InputAxisEvent::HasDeprecatedReference() const
+{
+	const bool bDeprecationWarningEnabled = GetDefault<UInputSettings>()->bEnabledLegacyMappingDeprecationWarnings;
+
+	if (!bDeprecationWarningEnabled)
+	{
+		return false;
+	}
+	
+	return GetDefault<UInputSettings>()->IsActionMappingDeprecated(InputAxisName);	
+}
+
+FEdGraphNodeDeprecationResponse UK2Node_InputAxisEvent::GetDeprecationResponse(EEdGraphNodeDeprecationType DeprecationType) const
+{
+	FEdGraphNodeDeprecationResponse Response = Super::GetDeprecationResponse(DeprecationType);
+	
+	if (DeprecationType == EEdGraphNodeDeprecationType::NodeHasDeprecatedReference)
+	{
+		Response.MessageType = EEdGraphNodeDeprecationMessageType::Warning;
+
+		FFormatNamedArguments Args;
+		Args.Add(TEXT("ActionName"), FText::FromName(InputAxisName));
+		Response.MessageText = FText::Format(LOCTEXT("AxisMappingDeprecationWarning", "The Axis Mapping '{ActionName}' has been deprecated."), Args);
+	}
+
+	return Response;
+}
+
 void UK2Node_InputAxisEvent::GetMenuActions(FBlueprintActionDatabaseRegistrar& ActionRegistrar) const
 {
 	TArray<FName> AxisNames;
@@ -185,8 +221,16 @@ void UK2Node_InputAxisEvent::GetMenuActions(FBlueprintActionDatabaseRegistrar& A
 			FEditorDelegates::OnActionAxisMappingsChanged.AddStatic(RefreshClassActions);
 		}
 
+		const UInputSettings* Settings = GetDefault<UInputSettings>();
+		
 		for (const FName& AxisName : AxisNames)
 		{
+			// Don't show any deprecated axis mappings in the BP action menu
+			if (Settings->bEnabledLegacyMappingDeprecationWarnings && Settings->IsActionMappingDeprecated(AxisName))
+			{
+				continue;
+			}
+			
 			UBlueprintNodeSpawner* NodeSpawner = UBlueprintNodeSpawner::Create(GetClass());
 			check(NodeSpawner != nullptr);
 

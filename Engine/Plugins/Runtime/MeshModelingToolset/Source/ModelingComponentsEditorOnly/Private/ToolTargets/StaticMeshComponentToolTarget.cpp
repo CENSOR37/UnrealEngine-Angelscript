@@ -133,8 +133,6 @@ const FMeshDescription* UStaticMeshComponentReadOnlyToolTarget::GetMeshDescripti
 {
 	if (ensure(IsValid()))
 	{
-		ensure(GetMeshParams.bWantMeshTangents == false);		// cannot support in this path because we have to modify the FoundMeshDescription pointer!
-
 		UStaticMesh* StaticMesh = Cast<UStaticMeshComponent>(Component)->GetStaticMesh();
 		EMeshLODIdentifier UseLOD = EditingLOD;
 		if (StaticMesh && GetMeshParams.bHaveRequestLOD)
@@ -299,7 +297,7 @@ IInterface_CollisionDataProvider* UStaticMeshComponentReadOnlyToolTarget::GetCom
 const UStaticMesh* UStaticMeshComponentToolTargetFactory::SourceToStaticMesh(const UObject* SourceObject)
 {
 	const UStaticMeshComponent* Component = GetValid(Cast<UStaticMeshComponent>(SourceObject));
-	const UStaticMesh* StaticMesh = (Component && !Component->IsUnreachable() && Component->IsValidLowLevel()) ? Component->GetStaticMesh() : nullptr;
+	const UStaticMesh* StaticMesh = (Component && !Component->IsUnreachable() && Component->IsValidLowLevel()) ? Component->GetStaticMesh().Get() : nullptr;
 	return StaticMesh;
 }
 

@@ -108,12 +108,6 @@ namespace UE
 				FString PropertyName = FFbxConvert::MakeString(Property.GetName());
 				UE::Interchange::SanitizeName(PropertyName);
 
-				if (PropertyName.Equals(TEXT("none"), ESearchCase::IgnoreCase))
-				{
-					//Replace None by Null because None clash with NAME_None and the create asset will instead call the object ClassName_X
-					PropertyName = TEXT("Null");
-				}
-
 				return PropertyName;
 			}
 
@@ -125,13 +119,10 @@ namespace UE
 				}
 
 				FString ObjName = FFbxConvert::MakeString(Object->GetName());
-				UE::Interchange::SanitizeName(ObjName, bIsJoint);
 
-				if (ObjName.Equals(TEXT("none"), ESearchCase::IgnoreCase))
-				{
-					//Replace None by Null because None clash with NAME_None and the create asset will instead call the object ClassName_X
-					ObjName = TEXT("Null");
-				}
+				ManageNamespace(ObjName);
+
+				UE::Interchange::SanitizeName(ObjName, bIsJoint);
 
 				return ObjName;
 			}
@@ -146,7 +137,13 @@ namespace UE
 				const FbxNode* ParentNode = Node;
 				while (ParentNode)
 				{
-					UniqueIDTokens.Add(GetFbxObjectName(ParentNode));
+					//As we don't want the name to have the namespace removed,
+					//we manually generate the name here:
+
+					FString ParentNodeName = FFbxConvert::MakeString(ParentNode->GetName());
+					UE::Interchange::SanitizeName(ParentNodeName);
+
+					UniqueIDTokens.Add(ParentNodeName);
 					ParentNode = ParentNode->GetParent();
 				}
 				FString UniqueID;
@@ -159,6 +156,50 @@ namespace UE
 					}
 				}
 				return UniqueID;
+			}
+
+			void FFbxHelper::ManageNamespace(FString& ObjectName) const
+			{
+				if (bKeepFbxNamespace)
+				{
+					if (ObjectName.Contains(TEXT(":")))
+					{
+						ObjectName.ReplaceInline(TEXT(":"), TEXT("_"));
+					}
+				}
+				else
+				{
+					// Remove namespaces
+					int32 LastNamespaceTokenIndex = INDEX_NONE;
+					if (ObjectName.FindLastChar(TEXT(':'), LastNamespaceTokenIndex))
+					{
+						//+1 to remove the ':' character we found
+						ObjectName.RightChopInline(LastNamespaceTokenIndex + 1, EAllowShrinking::Yes);
+					}
+				}
+			}
+
+			void FFbxHelper::ManageNamespaceAndRenameObject(FString& ObjectName, FbxObject* Object) const
+			{
+				if (bKeepFbxNamespace)
+				{
+					if (ObjectName.Contains(TEXT(":")))
+					{
+						ObjectName.ReplaceInline(TEXT(":"), TEXT("_"));
+						Object->SetName(TCHAR_TO_UTF8(*ObjectName));
+					}
+				}
+				else
+				{
+					// Remove namespaces
+					int32 LastNamespaceTokenIndex = INDEX_NONE;
+					if (ObjectName.FindLastChar(TEXT(':'), LastNamespaceTokenIndex))
+					{
+						//+1 to remove the ':' character we found
+						ObjectName.RightChopInline(LastNamespaceTokenIndex + 1, EAllowShrinking::Yes);
+						Object->SetName(TCHAR_TO_UTF8(*ObjectName));
+					}
+				}
 			}
 
 			FString FFbxHelper::GetUniqueIDString(const uint64 UniqueID) const

@@ -24,14 +24,11 @@
 #include "NaniteSceneProxy.h" // TODO: PROG_RASTER
 #include "ComponentRecreateRenderStateContext.h"
 #include "DataDrivenShaderPlatformInfo.h"
-#include "SceneInterface.h"
 #include "PrimitiveUniformShaderParametersBuilder.h"
-#include "Components/InstancedStaticMeshComponent.h"
 #include "InstanceDataSceneProxy.h"
 #include "GameFramework/ActorPrimitiveColorHandler.h"
 
 #if WITH_EDITOR
-#include "FoliageHelper.h"
 #include "ObjectCacheEventSink.h"
 #endif
 
@@ -282,144 +279,6 @@ FPrimitiveSceneProxyDesc::FPrimitiveSceneProxyDesc(const UPrimitiveComponent* In
 
 FPrimitiveSceneProxy::FPrimitiveSceneProxy(FPrimitiveSceneProxy const&) = default;
 
-void FPrimitiveSceneProxyDesc::InitializeFromPrimitiveComponent(const UPrimitiveComponent* InComponent)
-{
-	CastShadow = InComponent->CastShadow;
-	bReceivesDecals = InComponent->bReceivesDecals;
-	bOnlyOwnerSee = InComponent->bOnlyOwnerSee;
-	bOwnerNoSee = InComponent->bOwnerNoSee;
-	bLevelInstanceEditingState = InComponent->GetLevelInstanceEditingState();
-	bUseViewOwnerDepthPriorityGroup  = InComponent->bUseViewOwnerDepthPriorityGroup ;
-	bVisibleInReflectionCaptures = InComponent->bVisibleInReflectionCaptures;
-	bVisibleInRealTimeSkyCaptures = InComponent->bVisibleInRealTimeSkyCaptures;
-	bVisibleInRayTracing = InComponent->bVisibleInRayTracing;
-	bRenderInDepthPass = InComponent->bRenderInDepthPass;
-	bRenderInMainPass = InComponent->bRenderInMainPass;
-	bTreatAsBackgroundForOcclusion = InComponent->bTreatAsBackgroundForOcclusion;
-	bCastDynamicShadow = InComponent->bCastDynamicShadow;
-	bCastStaticShadow = InComponent->bCastStaticShadow;
-	bEmissiveLightSource = InComponent->bEmissiveLightSource;
-	bAffectDynamicIndirectLighting = InComponent->bAffectDynamicIndirectLighting;
-	bAffectIndirectLightingWhileHidden = InComponent->bAffectIndirectLightingWhileHidden;
-	bAffectDistanceFieldLighting = InComponent->bAffectDistanceFieldLighting;
-	bCastVolumetricTranslucentShadow = InComponent->bCastVolumetricTranslucentShadow;
-	bCastContactShadow = InComponent->bCastContactShadow;
-	bCastHiddenShadow = InComponent->bCastHiddenShadow;
-	bCastShadowAsTwoSided = InComponent->bCastShadowAsTwoSided;
-	bSelfShadowOnly = InComponent->bSelfShadowOnly;
-	bCastInsetShadow = InComponent->bCastInsetShadow;
-	bCastCinematicShadow = InComponent->bCastCinematicShadow;
-	bCastFarShadow = InComponent->bCastFarShadow;
-	bLightAttachmentsAsGroup = InComponent->bLightAttachmentsAsGroup;
-	bSingleSampleShadowFromStationaryLights = InComponent->bSingleSampleShadowFromStationaryLights;
-	bUseAsOccluder = InComponent->bUseAsOccluder;
-	bSelectable = InComponent->bSelectable;
-	bHasPerInstanceHitProxies = InComponent->bHasPerInstanceHitProxies;
-	bUseEditorCompositing = InComponent->bUseEditorCompositing;
-	bIsBeingMovedByEditor = InComponent->bIsBeingMovedByEditor;
-	bReceiveMobileCSMShadows = InComponent->bReceiveMobileCSMShadows;
-	bRenderCustomDepth = InComponent->bRenderCustomDepth;
-	bVisibleInSceneCaptureOnly = InComponent->bVisibleInSceneCaptureOnly;
-	bHiddenInSceneCapture = InComponent->bHiddenInSceneCapture;
-	bForceMipStreaming = InComponent->bForceMipStreaming;
-	bRayTracingFarField = InComponent->bRayTracingFarField;
-	bHoldout = InComponent->bHoldout;
-	bWantsEditorEffects = InComponent->bWantsEditorEffects;
-	bIsFirstPerson = InComponent->FirstPersonPrimitiveType == EFirstPersonPrimitiveType::FirstPerson;
-	bIsFirstPersonWorldSpaceRepresentation = InComponent->FirstPersonPrimitiveType == EFirstPersonPrimitiveType::WorldSpaceRepresentation;
-	
-	bIsVisible = InComponent->IsVisible();
-	bIsVisibleEditor = InComponent->GetVisibleFlag();
-	bSelected = InComponent->IsSelected();
-	bIndividuallySelected = InComponent->IsComponentIndividuallySelected();
-	bShouldRenderSelected = InComponent->ShouldRenderSelected();
-	bCollisionEnabled = InComponent->IsCollisionEnabled(); 
-	
-	if (const AActor* ActorOwner = InComponent->GetOwner())
-	{
-		bIsHidden = ActorOwner->IsHidden(); 
-#if WITH_EDITOR
-		bIsHiddenEd = ActorOwner->IsHiddenEd(); 	
-		bIsOwnedByFoliage = FFoliageHelper::IsOwnedByFoliage(ActorOwner);
-#endif
-
-		if(bOnlyOwnerSee || bOwnerNoSee || bUseViewOwnerDepthPriorityGroup || bIsFirstPersonWorldSpaceRepresentation)
-		{
-			// Make a list of the actors which directly or indirectly own the InComponent.
-			for(const AActor* CurrentOwner = ActorOwner;CurrentOwner;CurrentOwner = CurrentOwner->GetOwner())
-			{
-				ActorOwners.Add(CurrentOwner->GetUniqueID());
-			}
-		}
-		
-		bIsOwnerEditorOnly = InComponent->GetOwner()->IsEditorOnly(); 
-	}
-	bSupportsWorldPositionOffsetVelocity = InComponent->SupportsWorldPositionOffsetVelocity();
-	bIsInstancedStaticMesh = Cast<UInstancedStaticMeshComponent>(InComponent) != nullptr; 
-
-	Mobility = InComponent->Mobility;;
-	TranslucencySortPriority = InComponent->TranslucencySortPriority;
-	TranslucencySortDistanceOffset = InComponent->TranslucencySortDistanceOffset;
-	LightmapType = InComponent->GetLightmapType();
-	ViewOwnerDepthPriorityGroup = InComponent->ViewOwnerDepthPriorityGroup;
-	CustomDepthStencilValue = InComponent->CustomDepthStencilValue;
-	CustomDepthStencilWriteMask = InComponent->CustomDepthStencilWriteMask;
-	LightingChannels = InComponent->LightingChannels;
-	RayTracingGroupCullingPriority = InComponent->RayTracingGroupCullingPriority;
-	IndirectLightingCacheQuality = InComponent->IndirectLightingCacheQuality;
-	ShadowCacheInvalidationBehavior = InComponent->ShadowCacheInvalidationBehavior;
-	DepthPriorityGroup = InComponent->GetStaticDepthPriorityGroup();
-	
-	VirtualTextureLodBias = InComponent->VirtualTextureLodBias ;
-	VirtualTextureCullMips = InComponent->VirtualTextureCullMips ;
-	VirtualTextureMinCoverage = InComponent->VirtualTextureMinCoverage ;
-	ComponentId = InComponent->GetPrimitiveSceneId() ;
-	VisibilityId = InComponent->VisibilityId ;
-	CachedMaxDrawDistance = InComponent->CachedMaxDrawDistance ;
-	MinDrawDistance = InComponent->MinDrawDistance ;
-	BoundsScale = InComponent->BoundsScale ;
-	RayTracingGroupId = InComponent->GetRayTracingGroupId() ;
-
-	bHasStaticLighting = InComponent->HasStaticLighting();
-	bHasValidSettingsForStaticLighting = InComponent->HasValidSettingsForStaticLighting(false);
-	bIsPrecomputedLightingValid = InComponent->IsPrecomputedLightingValid();
-	bShadowIndirectOnly = InComponent->GetShadowIndirectOnly();	
-
-	Component = const_cast<UPrimitiveComponent*>(InComponent); 
-	Owner = InComponent->GetOwner();
-
-	#if !WITH_STATE_STREAM
-	World = InComponent->GetWorld();
-	#endif
-
-	CustomPrimitiveData = &InComponent->GetCustomPrimitiveData();
-	Scene = InComponent->GetScene();
-	PrimitiveComponentInterface = InComponent->GetPrimitiveComponentInterface();
-	
-	if (Scene)
-	{
-		FeatureLevel = Scene->GetFeatureLevel();
-	}
-
-#if WITH_EDITOR
-	HiddenEditorViews = InComponent->GetHiddenEditorViews();
-	OverlayColor = InComponent->OverlayColor;
-#endif
-	bShouldRenderProxyFallbackToDefaultMaterial = InComponent->ShouldRenderProxyFallbackToDefaultMaterial();
-
-	AdditionalStatObjectPtr = InComponent->AdditionalStatObject();
-	StatId = AdditionalStatObjectPtr? AdditionalStatObjectPtr->GetStatID(true) : InComponent->GetStatID(true);
-
-	TArray<URuntimeVirtualTexture*> const& VirtualTextures = InComponent->GetRuntimeVirtualTextures();	
-	RuntimeVirtualTextures = MakeArrayView( const_cast<URuntimeVirtualTexture**>(VirtualTextures.GetData()), VirtualTextures.Num());	
-	VirtualTextureRenderPassType = InComponent->GetVirtualTextureRenderPassType();
-	VirtualTextureMainPassMaxDrawDistance = InComponent->GetVirtualTextureMainPassMaxDrawDistance();
-
-#if MESH_DRAW_COMMAND_STATS
-	MeshDrawCommandStatsCategory = InComponent->GetMeshDrawCommandStatsCategory();
-#endif
-}
-
 
 FPrimitiveSceneProxy::FPrimitiveSceneProxy(const UPrimitiveComponent* InComponent, FName InResourceName)
 	: FPrimitiveSceneProxy(FPrimitiveSceneProxyDesc(InComponent), InResourceName)
@@ -507,9 +366,13 @@ FPrimitiveSceneProxy::FPrimitiveSceneProxy(const FPrimitiveSceneProxyDesc& InPro
 ,	bHasWorldPositionOffsetVelocity(false)
 ,	bAnyMaterialHasWorldPositionOffset(false)
 ,	bAnyMaterialAlwaysEvaluatesWorldPositionOffset(false)
-,	bAnyMaterialHasPixelAnimation(false)	
+,	bAnyMaterialHasPixelAnimation(false)
+,   bAnyMaterialUsesTemporalResponsiveness(false)
+,   bAnyMaterialUsesMotionVectorWorldOffset(false)
 ,	bSupportsDistanceFieldRepresentation(false)
 ,	bSupportsHeightfieldRepresentation(false)
+,	bLumenHeightfield(InProxyDesc.bLumenHeightfield)
+,   bIsLandscapeProxy(false)
 ,	bIsLandscapeNaniteProxy(false)
 ,	bCompatibleWithLumenCardSharing(false)
 ,	bSupportsSortedTriangles(false)
@@ -521,6 +384,7 @@ FPrimitiveSceneProxy::FPrimitiveSceneProxy(const FPrimitiveSceneProxyDesc& InPro
 ,   bHoldout(InProxyDesc.bHoldout)
 ,	bSplineMesh(false)
 ,	bSkinnedMesh(false)
+,	bInstancedSkinnedMesh(false)
 ,	bIsFirstPerson(InProxyDesc.bIsFirstPerson)
 ,	bIsFirstPersonWorldSpaceRepresentation(InProxyDesc.bIsFirstPersonWorldSpaceRepresentation)
 ,	bSupportsRuntimeVirtualTexture(false)
@@ -679,15 +543,17 @@ FPrimitiveSceneProxy::FPrimitiveSceneProxy(const FPrimitiveSceneProxyDesc& InPro
 
 	bAnyMaterialHasWorldPositionOffset = false;
 	bAnyMaterialHasPixelAnimation = false;
+	bAnyMaterialUsesTemporalResponsiveness = false;
+	bAnyMaterialUsesMotionVectorWorldOffset = false;
 	{
 		// Find if we have any WPO materials.
-		ERHIFeatureLevel::Type FeatureLevel = GetScene().GetFeatureLevel();
+		EShaderPlatform ShaderPlatform = GetScene().GetShaderPlatform();
 
 		TArray<UMaterialInterface*> UsedMaterials;
 		InProxyDesc.GetUsedMaterials(UsedMaterials);
 		for (const UMaterialInterface* MaterialInterface : UsedMaterials)
 		{
-			if (MaterialInterface && MaterialInterface->IsUsingWorldPositionOffset_Concurrent(FeatureLevel))
+			if (MaterialInterface && MaterialInterface->IsUsingWorldPositionOffset_Concurrent(ShaderPlatform))
 			{
 				bAnyMaterialHasWorldPositionOffset = true;
 				break;
@@ -708,6 +574,24 @@ FPrimitiveSceneProxy::FPrimitiveSceneProxy(const FPrimitiveSceneProxyDesc& InPro
 						break;
 					}
 				}
+			}
+
+			for (const UMaterialInterface* MaterialInterface : UsedMaterials)
+			{
+				if (MaterialInterface && MaterialInterface->IsUsingTemporalResponsiveness_Concurrent(ShaderPlatform))
+				{
+					bAnyMaterialUsesTemporalResponsiveness = true;
+					break;
+				}
+			}
+		}
+
+		for (const UMaterialInterface* MaterialInterface : UsedMaterials)
+		{
+			if (MaterialInterface && MaterialInterface->IsUsingMotionVectorWorldOffset_Concurrent(ShaderPlatform))
+			{
+				bAnyMaterialUsesMotionVectorWorldOffset = true;
+				break;
 			}
 		}
 	}
@@ -869,6 +753,14 @@ void FPrimitiveSceneProxy::BuildUniformShaderParameters(FPrimitiveUniformShaderP
 	FBoxSphereBounds PreSkinnedLocalBounds;
 	GetPreSkinnedLocalBounds(PreSkinnedLocalBounds);
 
+#if RHI_RAYTRACING
+	const bool bHasRayTracingRepresentation = IsRayTracingEnabled()
+		? HasRayTracingRepresentation() && IsVisibleInRayTracing()
+		: HasDistanceFieldRepresentation();
+#else
+	const bool bHasRayTracingRepresentation = HasDistanceFieldRepresentation();
+#endif
+
 	// Update the uniform shader parameters.
 	Builder = FPrimitiveUniformShaderParametersBuilder{}
 		.Defaults()
@@ -888,7 +780,7 @@ void FPrimitiveSceneProxy::BuildUniformShaderParameters(FPrimitiveUniformShaderP
 			.LightmapUVIndex(GetLightMapCoordinateIndex())
 			.SingleCaptureIndex(SingleCaptureIndex)
 			.CustomPrimitiveData(GetCustomPrimitiveData())
-			.HasDistanceFieldRepresentation(HasDistanceFieldRepresentation())
+			.HasRayTracingRepresentation(bHasRayTracingRepresentation)
 			.HasCapsuleRepresentation(HasDynamicIndirectShadowCasterRepresentation())
 			.UseSingleSampleShadowFromStationaryLights(UseSingleSampleShadowFromStationaryLights())
 			.UseVolumetricLightmap(bHasPrecomputedVolumetricLightmap)
@@ -900,6 +792,7 @@ void FPrimitiveSceneProxy::BuildUniformShaderParameters(FPrimitiveUniformShaderP
 			.AllowInstanceCullingOcclusionQueries(AllowInstanceCullingOcclusionQueries())
 			.VisibleInGame(IsDrawnInGame())
 			.VisibleInEditor(IsDrawnInEditor())
+			.VisibleInMainPass(ShouldRenderInMainPass())
 			.VisibleInReflectionCaptures(IsVisibleInReflectionCaptures())
 			.VisibleInRealTimeSkyCaptures(IsVisibleInRealTimeSkyCaptures())
 			.VisibleInRayTracing(IsVisibleInRayTracing())
@@ -915,13 +808,13 @@ void FPrimitiveSceneProxy::BuildUniformShaderParameters(FPrimitiveUniformShaderP
 			.RayTracingFarField(IsRayTracingFarField())
 			.RayTracingHasGroupId(GetRayTracingGroupId() != FPrimitiveSceneProxy::InvalidRayTracingGroupId)
 			.MeshPaintTextureDescriptor(GetMeshPaintTextureDescriptor())
-			.MaterialCacheTextureDescriptor(GetMaterialCacheTextureDescriptor())
-			.IsFirstPerson(IsFirstPerson());
+			.MaterialCacheDescriptor(GetMaterialCacheDescriptor())
+			.IsFirstPerson(IsFirstPerson())
+			.AnimationMinScreenSize(GetAnimationMinScreenSize());
 
 	if (PrimitiveSceneInfo != nullptr)
 	{
 		Builder.LightmapDataIndex(PrimitiveSceneInfo->GetLightmapDataOffset())
-			.CacheShadowAsStatic(PrimitiveSceneInfo->ShouldCacheShadowAsStatic())
 			.InstanceSceneDataOffset(PrimitiveSceneInfo->GetInstanceSceneDataOffset())
 			.NumInstanceSceneDataEntries(PrimitiveSceneInfo->GetNumInstanceSceneDataEntries())
 			.InstancePayloadDataOffset(PrimitiveSceneInfo->GetInstancePayloadDataOffset())
@@ -933,21 +826,17 @@ void FPrimitiveSceneProxy::BuildUniformShaderParameters(FPrimitiveUniformShaderP
 	{
 		const Nanite::FSceneProxyBase* NaniteProxy = static_cast<const Nanite::FSceneProxyBase*>(this);
 
-		uint32 NaniteResourceID = INDEX_NONE;
-		uint32 NaniteHierarchyOffset = INDEX_NONE;
-		uint32 NaniteAssemblyTransformOffset = INDEX_NONE;
-		uint32 NaniteImposterIndex = INDEX_NONE;
-		NaniteProxy->GetNaniteResourceInfo(NaniteResourceID, NaniteHierarchyOffset, NaniteAssemblyTransformOffset, NaniteImposterIndex);
+		Nanite::FResourcePrimitiveInfo NaniteResourcePrimitiveInfo = NaniteProxy->GetResourcePrimitiveInfo();
 		uint32 NaniteFilterFlags = uint32(NaniteProxy->GetFilterFlags());
 		uint32 NaniteRayTracingDataOffset = NaniteProxy->GetRayTracingDataOffset();
 		bool bReverseCulling = NaniteProxy->IsCullingReversedByComponent(); // needed because Nanite doesn't use raster state
 		float PixelProgrammableDistance = NaniteProxy->GetPixelProgrammableDistance();
 		float MaterialDisplacementFadeOutSize = NaniteProxy->GetMaterialDisplacementFadeOutSize();
 		
-		Builder.NaniteResourceID(NaniteResourceID)
-			.NaniteHierarchyOffset(NaniteHierarchyOffset)
-			.NaniteAssemblyTransformOffset(NaniteAssemblyTransformOffset)
-			.NaniteImposterIndex(NaniteImposterIndex)
+		Builder.NaniteResourceID(NaniteResourcePrimitiveInfo.ResourceID)
+			.NaniteHierarchyOffset(NaniteResourcePrimitiveInfo.HierarchyOffset)
+			.NaniteAssemblyInfo(NaniteResourcePrimitiveInfo.AssemblyTransformOffset, NaniteResourcePrimitiveInfo.AssemblyTransformCount)
+			.NaniteImposterIndex(NaniteResourcePrimitiveInfo.ImposterIndex)
 			.NaniteFilterFlags(NaniteFilterFlags)
 			.NaniteRayTracingDataOffset(NaniteRayTracingDataOffset)
 			.ReverseCulling(bReverseCulling)
@@ -1373,6 +1262,12 @@ void FPrimitiveSceneProxy::FDebugMassData::DrawDebugMass(class FPrimitiveDrawInt
 	PDI->DrawLine(COMWorldPosition + ZAxis * Size, COMWorldPosition - Size * ZAxis, FColor(0, 0, 255), SDPG_World, ZThickness);
 }
 #endif
+
+uint32 FPrimitiveSceneProxy::GetMaterialCacheDescriptor() const
+{
+	checkf(!bSupportsMaterialCache || MaterialCacheDescriptor != UINT32_MAX, TEXT("Primitive writes to material cache with an unallocated descriptor"));
+	return MaterialCacheDescriptor;
+}
 
 const FInstanceSceneDataBuffers *FPrimitiveSceneProxy::GetInstanceSceneDataBuffers(EInstanceBufferAccessFlags AccessFlags) const
 { 
@@ -2028,14 +1923,30 @@ ERayTracingPrimitiveFlags FPrimitiveSceneProxy::GetCachedRayTracingInstance(FRay
 
 	return ResultFlags;
 }
-#endif
 
-void FPrimitiveSceneProxyDesc::GetUsedMaterials(TArray<UMaterialInterface*>& OutMaterials, bool bGetDebugMaterials) const 
+ERayTracingProxyType FPrimitiveSceneProxy::GetRayTracingProxyType() const
 {
-	// Only UPrimitiveComponent should rely on this method 
-	const UPrimitiveComponent* AsComponent = Cast<UPrimitiveComponent>(Component);
-	check(AsComponent);
-	
-	return AsComponent->GetUsedMaterials(OutMaterials, bGetDebugMaterials);	
+	ERayTracingProxyType ProxyType = ERayTracingProxyType::None;
+	if (bIsStaticMesh)
+	{
+		EnumAddFlags(ProxyType, ERayTracingProxyType::StaticMesh);
+	}
+	if (bIsHierarchicalInstancedStaticMesh)
+	{
+		EnumAddFlags(ProxyType, ERayTracingProxyType::HierarchicalInstancedStaticMesh);
+	}
+	if (bIsLandscapeGrass)
+	{
+		EnumAddFlags(ProxyType, ERayTracingProxyType::LandscapeGrass);
+	}
+	if (bSkinnedMesh)
+	{
+		EnumAddFlags(ProxyType, ERayTracingProxyType::SkeletalMesh);
+	}
+	if (bInstancedSkinnedMesh)
+	{
+		EnumAddFlags(ProxyType, ERayTracingProxyType::InstanceSkeletalMesh);
+	}
+	return ProxyType;
 }
-
+#endif // RHI_RAYTRACING

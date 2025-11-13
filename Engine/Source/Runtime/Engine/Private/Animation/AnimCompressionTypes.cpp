@@ -27,6 +27,8 @@
 #include "Animation/AttributesRuntime.h"
 #include "UObject/Package.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AnimCompressionTypes)
+
 static FString GCompressionJsonOutput;
 static FAutoConsoleVariableRef CVarCompressionJsonOutput(
 	TEXT("a.Compression.CompressibleDataOutput"),
@@ -576,7 +578,7 @@ void FCompressibleAnimData::WriteCompressionDataToJSON(TArrayView<FName> Origina
 	{
 		FString JSONString;
 		TSharedRef<TJsonStringWriter<>> Writer = TJsonStringWriter<>::Create(&JSONString);
-		const UEnum* InterpolationEnum = FindObject<UEnum>(nullptr, TEXT("/Script/Engine.EAnimInterpolationType"), true);
+		const UEnum* InterpolationEnum = FindObject<UEnum>(nullptr, TEXT("/Script/Engine.EAnimInterpolationType"), EFindObjectFlags::ExactClass);
 
 		Writer->WriteObjectStart();
 		{
@@ -726,9 +728,9 @@ void FCompressibleAnimData::WriteCompressionDataToJSON(TArrayView<FName> Origina
 							
 						if(FloatCurve.FloatCurve.GetConstRefOfKeys().Num())
 						{
-							const UEnum* CurveInterpolationEnum = FindObject<UEnum>(nullptr, TEXT("/Script/Engine.ERichCurveInterpMode"), true);
-							const UEnum* TangentModeEnum = FindObject<UEnum>(nullptr, TEXT("/Script/Engine.ERichCurveTangentMode"), true);
-							const UEnum* TangentWeightModeEnum = FindObject<UEnum>(nullptr, TEXT("/Script/Engine.ERichCurveTangentWeightMode"), true);
+							const UEnum* CurveInterpolationEnum = FindObject<UEnum>(nullptr, TEXT("/Script/Engine.ERichCurveInterpMode"), EFindObjectFlags::ExactClass);
+							const UEnum* TangentModeEnum = FindObject<UEnum>(nullptr, TEXT("/Script/Engine.ERichCurveTangentMode"), EFindObjectFlags::ExactClass);
+							const UEnum* TangentWeightModeEnum = FindObject<UEnum>(nullptr, TEXT("/Script/Engine.ERichCurveTangentWeightMode"), EFindObjectFlags::ExactClass);
 								
 							Writer->WriteArrayStart(TEXT("key_data"));
 							for (const FRichCurveKey& Key : FloatCurve.FloatCurve.GetConstRefOfKeys())
@@ -1218,10 +1220,7 @@ template void FUECompressedAnimData::ByteSwapData(TArrayView<uint8> CompressedDa
 void ValidateUObjectLoaded(UObject* Obj, UObject* Source)
 {
 #if WITH_EDITOR
-	if (FLinkerLoad* ObjLinker = Obj->GetLinker())
-	{
-		ObjLinker->Preload(Obj);
-	}
+	Obj->ConditionalPreload();
 #endif
 	checkf(!Obj->HasAnyFlags(RF_NeedLoad), TEXT("Failed to load %s in %s"), *Obj->GetFullName(), *Source->GetFullName()); // in non editor should have been preloaded by GetPreloadDependencies
 }

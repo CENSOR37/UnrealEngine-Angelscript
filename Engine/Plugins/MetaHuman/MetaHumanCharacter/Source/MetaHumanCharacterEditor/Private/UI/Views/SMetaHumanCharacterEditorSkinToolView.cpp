@@ -15,6 +15,7 @@
 #include "UI/Widgets/SMetaHumanCharacterEditorTextComboBox.h"
 #include "UObject/StructOnScope.h"
 #include "Widgets/Input/SNumericEntryBox.h"
+#include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SSeparator.h"
 #include "Widgets/Text/STextBlock.h"
@@ -48,14 +49,14 @@ void SMetaHumanCharacterEditorSkinToolView::MakeToolView()
 				.AutoHeight()
 				[
 					SNew(SBox)
-						.Padding(4.f)
-						[
-							SNew(SWarningOrErrorBox)
-								.AutoWrapText(true)
-								.MessageStyle(EMessageStyle::Warning)
-								.Visibility(this, &SMetaHumanCharacterEditorSkinToolView::GetSkinEditWarningVisibility)
-								.Message(LOCTEXT("SkinEditDisabledWarningMessage", "Skin editing is disabled. Enable the MetaHuman Content option in the UE installer to enable skin editing."))
-						]
+					.Padding(4.f)
+					[
+						SNew(SWarningOrErrorBox)
+						.AutoWrapText(true)
+						.MessageStyle(EMessageStyle::Warning)
+						.Visibility(this, &SMetaHumanCharacterEditorSkinToolView::GetSkinEditWarningVisibility)
+						.Message(LOCTEXT("SkinEditDisabledWarningMessage", "Skin editing is disabled. Enable the MetaHuman Content option in the UE installer to enable skin editing."))
+					]
 				]
 
 				+ SVerticalBox::Slot()
@@ -77,6 +78,13 @@ void SMetaHumanCharacterEditorSkinToolView::MakeToolView()
 				.AutoHeight()
 				[
 					CreateSkinToolViewAccentsSection()
+				]
+
+				+ SVerticalBox::Slot()
+				.Padding(4.f)
+				.AutoHeight()
+				[
+					CreateTextureSourceSection()
 				]
 
 				+ SVerticalBox::Slot()
@@ -163,14 +171,14 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateSkinToolViewSki
 	VerticalBox->AddSlot()
 		.AutoHeight()
 		[
-			CreatePropertySpinBoxWidget(TEXT("Body Texture Index"), BodyTextureIndexProperty, SkinProperties, 4)
+			CreatePropertySpinBoxWidget(BodyTextureIndexProperty->GetDisplayNameText(), BodyTextureIndexProperty, SkinProperties, 4)
 		];
 
 	// Texture spinbox section
 	VerticalBox->AddSlot()
 		.AutoHeight()
 		[
-			CreatePropertyCheckBoxWidget(TEXT("Use Texture Index Filters"), SkinFilterEnabledProperty, SkinToolProperties)
+			CreatePropertyCheckBoxWidget(SkinFilterEnabledProperty->GetDisplayNameText(), SkinFilterEnabledProperty, SkinToolProperties)
 		];
 
 	for (int32 Idx = 0; Idx < NumTextureAttributes; ++Idx)
@@ -193,8 +201,8 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateSkinToolViewSki
 					.Padding(14.f, 0.f)
 					[
 						SNew(STextBlock)
-							.Text(FText::FromString(MetaHumanCharacterSubsystem->GetFaceTextureAttributeMap().GetAttributeName(Idx)))
-							.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
+						.Text(FText::FromString(MetaHumanCharacterSubsystem->GetFaceTextureAttributeMap().GetAttributeName(Idx)))
+						.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
 					]
 
 					+ SHorizontalBox::Slot()
@@ -225,7 +233,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateSkinToolViewSki
 							}
 							return EVisibility::Collapsed;
 						})
-			];;
+			];
 
 	}
 
@@ -253,8 +261,8 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateSkinToolViewSki
 						.Padding(10.f, 0.f)
 						[
 							SNew(STextBlock)
-								.Text(LOCTEXT("FaceFilterIndexLabel", "Face Filter Index"))
-								.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
+							.Text(SkinFilterIndexProperty->GetDisplayNameText())
+							.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
 						]
 
 						// SpinBox slider section
@@ -271,7 +279,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateSkinToolViewSki
 	VerticalBox->AddSlot()
 		.AutoHeight()
 		[
-			CreatePropertySpinBoxWidget(TEXT("Face Texture Index"), FaceTextureIndexProperty, SkinProperties, 4)
+			CreatePropertySpinBoxWidget(FaceTextureIndexProperty->GetDisplayNameText(), FaceTextureIndexProperty, SkinProperties, 4)
 		];
 
 	// Roughness spinbox section
@@ -285,14 +293,14 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateSkinToolViewSki
 	VerticalBox->AddSlot()
 		.AutoHeight()
 		[
-			CreatePropertyCheckBoxWidget(TEXT("Show Top Underwear"), ShowTopUnderwearProperty, SkinProperties)
+			CreatePropertyCheckBoxWidget(ShowTopUnderwearProperty->GetDisplayNameText(), ShowTopUnderwearProperty, SkinProperties)
 		];
 
 	// Geometry HF Delta spinbox section
 	VerticalBox->AddSlot()
 		.AutoHeight()
 		[
-			CreatePropertySpinBoxWidget(TEXT("Texture Position Offset"), HighFrequencyDeltaProperty, FaceEvaluationProperties)
+			CreatePropertySpinBoxWidget(HighFrequencyDeltaProperty->GetDisplayNameText(), HighFrequencyDeltaProperty, FaceEvaluationProperties)
 		];
 	
 
@@ -337,7 +345,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateSkinToolViewFre
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertySpinBoxWidget(TEXT("Density"), DensityProperty, FrecklesProperties)
+				CreatePropertySpinBoxWidget(DensityProperty->GetDisplayNameText(), DensityProperty, FrecklesProperties)
 			]
 
 			// Strength spinbox section
@@ -346,7 +354,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateSkinToolViewFre
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertySpinBoxWidget(TEXT("Strength"), StrengthProperty, FrecklesProperties)
+				CreatePropertySpinBoxWidget(StrengthProperty->GetDisplayNameText(), StrengthProperty, FrecklesProperties)
 			]
 
 			// Saturation spinbox section
@@ -355,7 +363,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateSkinToolViewFre
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertySpinBoxWidget(TEXT("Saturation"), SaturationProperty, FrecklesProperties)
+				CreatePropertySpinBoxWidget(SaturationProperty->GetDisplayNameText(), SaturationProperty, FrecklesProperties)
 			]
 
 			// ToneShift spinbox section
@@ -364,7 +372,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateSkinToolViewFre
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertySpinBoxWidget(TEXT("Tone Shift"), ToneShiftProperty, FrecklesProperties)
+				CreatePropertySpinBoxWidget(ToneShiftProperty->GetDisplayNameText(), ToneShiftProperty, FrecklesProperties)
 			]
 
 			+ SVerticalBox::Slot()
@@ -420,7 +428,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateSkinToolViewAcc
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreateAccentRegionPropertySpinBoxWidget(TEXT("Redness"), RednessProperty)
+				CreateAccentRegionPropertySpinBoxWidget(RednessProperty->GetDisplayNameText(), RednessProperty)
 			]
 
 			// Saturation spinbox section
@@ -429,7 +437,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateSkinToolViewAcc
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreateAccentRegionPropertySpinBoxWidget(TEXT("Saturation"), SaturationProperty)
+				CreateAccentRegionPropertySpinBoxWidget(SaturationProperty->GetDisplayNameText(), SaturationProperty)
 			]
 
 			// Lightness spinbox section
@@ -438,11 +446,94 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateSkinToolViewAcc
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreateAccentRegionPropertySpinBoxWidget(TEXT("Lightness"), LightnessProperty)
+				CreateAccentRegionPropertySpinBoxWidget(LightnessProperty->GetDisplayNameText(), LightnessProperty)
 			]
 		];
 
 	return AccentsSectionWidget;
+}
+
+TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateTextureSourceSection()
+{
+	UMetaHumanCharacterEditorSkinToolProperties* SkinToolProperties = Cast<UMetaHumanCharacterEditorSkinToolProperties>(GetToolProperties());
+	if (!SkinToolProperties)
+	{
+		return SNullWidget::NullWidget;
+	}
+
+	FPropertyEditorModule& PropertyEditorModule = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");
+	FDetailsViewArgs DetailsViewArgs;
+	DetailsViewArgs.bUpdatesFromSelection = false;
+	DetailsViewArgs.bLockable = false;
+	DetailsViewArgs.bAllowSearch = false;
+	DetailsViewArgs.bHideSelectionTip = true;
+	DetailsViewArgs.NotifyHook = this;
+	DetailsViewArgs.NameAreaSettings = FDetailsViewArgs::HideNameArea;
+
+	FStructureDetailsViewArgs StructureViewArgs;
+	StructureViewArgs.bShowObjects = true;
+	StructureViewArgs.bShowAssets = true;
+	StructureViewArgs.bShowClasses = true;
+	StructureViewArgs.bShowInterfaces = true;
+
+	TSharedRef<FStructOnScope> TextureSourcesResolutionsStruct = MakeShared<FStructOnScope>(FMetaHumanCharacterTextureSourceResolutions::StaticStruct(), (uint8*) &SkinToolProperties->DesiredTextureSourcesResolutions);
+	TSharedRef<IStructureDetailsView> TextureSourcesDetailsView = PropertyEditorModule.CreateStructureDetailView(DetailsViewArgs, StructureViewArgs, TextureSourcesResolutionsStruct);
+	check(TextureSourcesDetailsView->GetWidget().IsValid());
+
+	TSharedRef<SHorizontalBox> ResolutionsPresetBox = SNew(SHorizontalBox);
+
+	for (ERequestTextureResolution Resolution : TEnumRange<ERequestTextureResolution>())
+	{
+		ResolutionsPresetBox->AddSlot()
+		[
+			SNew(SCheckBox)
+			.Style(&FAppStyle::Get().GetWidgetStyle<FCheckBoxStyle>("ToggleButtonCheckbox"))
+			.Type(ESlateCheckBoxType::ToggleButton)
+			.IsChecked_Lambda([SkinToolProperties, Resolution]
+			{			
+				return SkinToolProperties->DesiredTextureSourcesResolutions.AreAllResolutionsEqualTo(Resolution) ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+			})
+			.OnCheckStateChanged_Lambda([SkinToolProperties, Resolution](ECheckBoxState NewState)
+			{
+				SkinToolProperties->DesiredTextureSourcesResolutions.SetAllResolutionsTo(Resolution);
+
+				FProperty* TextureResolutionsProperty = UMetaHumanCharacterEditorSkinToolProperties::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMetaHumanCharacterEditorSkinToolProperties, DesiredTextureSourcesResolutions));
+
+				FPropertyChangedEvent ChangeEvent(TextureResolutionsProperty, EPropertyChangeType::ValueSet);
+				SkinToolProperties->PostEditChangeProperty(ChangeEvent);
+			})
+			[
+				SNew(STextBlock)
+				.Text(UEnum::GetDisplayValueAsText(Resolution))
+			]
+		];
+	}
+
+	const TSharedRef<SWidget> TextureSourcesSectionWidget =
+		SNew(SMetaHumanCharacterEditorToolPanel)
+		.Label(LOCTEXT("TextureManagementSectionLabel", "Textures Sources"))
+		.Content()
+		[
+			SNew(SVerticalBox)
+
+			// Resolution Presets
+			+ SVerticalBox::Slot()
+			.MinHeight(24.f)
+			.AutoHeight()
+			[
+				ResolutionsPresetBox
+			]
+
+			// Texture Sources section
+			+ SVerticalBox::Slot()
+			.MinHeight(24.f)
+			.AutoHeight()
+			[
+				TextureSourcesDetailsView->GetWidget().ToSharedRef()
+			]
+		];
+
+	return TextureSourcesSectionWidget;
 }
 
 TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateSkinToolViewTextureOverridesSection()
@@ -480,16 +571,16 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateSkinToolViewTex
 		[
 			SNew(SVerticalBox)
 
-			// Density spinbox section
+			// Enable Texture Overrides check box
 			+ SVerticalBox::Slot()
 			.MinHeight(24.f)
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertyCheckBoxWidget(TEXT("Enable Texture Overrides"), EnableTexturesProperty, SkinToolProperties)
+				CreatePropertyCheckBoxWidget(EnableTexturesProperty->GetDisplayNameText(), EnableTexturesProperty, SkinToolProperties)
 			]
 
-			// Strength spinbox section
+			// Texture Overrides section
 			+ SVerticalBox::Slot()
 			.MinHeight(24.f)
 			.AutoHeight()
@@ -505,7 +596,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateSkinToolViewTex
 	return TextureOverridesSectionWidget;
 }
 
-TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateAccentRegionPropertySpinBoxWidget(const FString Label, FProperty* Property, const int32 FractionalDigits)
+TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateAccentRegionPropertySpinBoxWidget(const FText LabelText, FProperty* Property, const int32 FractionalDigits)
 {
 	if (!Property)
 	{
@@ -528,7 +619,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateAccentRegionPro
 			.Padding(10.f, 0.f)
 			[
 				SNew(STextBlock)
-				.Text(FText::FromString(Label))
+				.Text(LabelText)
 				.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
 			]
 
@@ -547,7 +638,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorSkinToolView::CreateAccentRegionPro
 				.MaxSliderValue(this, &SMetaHumanCharacterEditorSkinToolView::GetFloatPropertyMaxValue, Property)
 				.SpinBoxStyle(&FCoreStyle::Get().GetWidgetStyle<FSpinBoxStyle>("SpinBox"))
 				.Value(this, &SMetaHumanCharacterEditorSkinToolView::GetAccentRegionFloatPropertyValue, Property)
-				.OnBeginSliderMovement(this, &SMetaHumanCharacterEditorSkinToolView::OnPreEditChangeProperty, Property, Label)
+				.OnBeginSliderMovement(this, &SMetaHumanCharacterEditorSkinToolView::OnPreEditChangeProperty, Property, LabelText.ToString())
 				.OnEndSliderMovement(this, &SMetaHumanCharacterEditorSkinToolView::OnAccentRegionFloatPropertyValueChanged, /* bIsInteractive */ false, Property)
 				.OnValueChanged(this, &SMetaHumanCharacterEditorSkinToolView::OnAccentRegionFloatPropertyValueChanged, /* bIsDragging */ true, Property)
 				.PreventThrottling(true)
@@ -695,6 +786,5 @@ bool SMetaHumanCharacterEditorSkinToolView::IsPropertyEnabled(FProperty* Propert
 	}
 	return SMetaHumanCharacterEditorToolView::IsPropertyEnabled(Property, PropertyContainerPtr);
 }
-
 
 #undef LOCTEXT_NAMESPACE

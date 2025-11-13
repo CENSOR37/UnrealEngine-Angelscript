@@ -27,9 +27,24 @@ namespace UE::Dataflow
 			FData& Data = DataPerOutput.FindOrAdd(Connection->GetGuid());
 			Data.ExclusiveTimeMs = FMath::Max(Data.ExclusiveTimeMs, (float)FPlatformTime::ToMilliseconds64(TotalTime - ExternalTime));
 			Data.InclusiveTimeMs = FMath::Max(Data.InclusiveTimeMs, (float)FPlatformTime::ToMilliseconds64(TotalTime));
+			Data.NumCalls++;
 			Data.LastTimestamp = Connection->GetOwningNodeTimestamp();
 		}
 	}
+
+	void FContextPerfData::Append(const FContextPerfData& InPerfData)
+	{
+		for (const TPair<FGuid, FData>& InEntry: InPerfData.DataPerOutput)
+		{
+			const FData& InData = InEntry.Value;
+			FData& Data = DataPerOutput.FindOrAdd(InEntry.Key);
+			Data.ExclusiveTimeMs = FMath::Max(Data.ExclusiveTimeMs, InData.ExclusiveTimeMs);
+			Data.InclusiveTimeMs = FMath::Max(Data.InclusiveTimeMs, InData.InclusiveTimeMs);
+			Data.NumCalls = FMath::Max(Data.NumCalls, InData.NumCalls);
+			Data.LastTimestamp = FMath::Max(Data.LastTimestamp, InData.LastTimestamp);
+		}
+	}
+
 	////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	void FContextCallstack::Push(const FDataflowConnection* Connection)
@@ -90,6 +105,80 @@ namespace UE::Dataflow
 	uint64 FTimestamp::Current() { return FPlatformTime::Cycles64(); }
 
 	//////////////////////////////////////////////////////////////////////
+
+	void FContext::SetDataFromStructView(FContextCacheKey InKey, const FProperty* InProperty, const FConstStructView& StructView, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp)
+	{
+		TUniquePtr<FContextCacheElementBase> DataStoreEntry = MakeUnique<FContextCacheElementUStruct>(InNodeGuid, InProperty, StructView, InNodeHash, InTimestamp);
+		SetDataImpl(InKey, MoveTemp(DataStoreEntry));
+	}
+
+	void FContext::SetDataFromStructArrayView(FContextCacheKey InKey, const FProperty* InProperty, const FConstStructArrayView& StructArrayView, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp)
+	{
+		TUniquePtr<FContextCacheElementBase> DataStoreEntry = MakeUnique<FContextCacheElementUStructArray>(InNodeGuid, InProperty, StructArrayView, InNodeHash, InTimestamp);
+		SetDataImpl(InKey, MoveTemp(DataStoreEntry));
+	}
+
+	void FContext::SetDataReference(FContextCacheKey Key, const FProperty* Property, FContextCacheKey ReferenceKey, const FTimestamp& InTimestamp)
+	{
+		// find the reference key to get 
+		if (const TUniquePtr<FContextCacheElementBase>* CacheElement = GetDataImpl(ReferenceKey))
+		{
+			TUniquePtr<FContextCacheElementBase> CacheReferenceElement = (*CacheElement)->CreateReference(ReferenceKey);
+			CacheReferenceElement->SetTimestamp(InTimestamp);
+
+			SetDataImpl(Key, MoveTemp(CacheReferenceElement));
+		}
+		else
+		{
+			ensure(false); // could not find the original cache element 
+		}
+	}
+
+	// this is useful when there's a need to have to have cache entry but  the type is not known and there no connected output
+	// ( like reroute nodes with unconnected input for example ) 
+	// in that case posting an invalid reference, will allow the evaluatino to go through and the node reading it will get a default value instead
+	void FContext::SetNullData(FContextCacheKey InKey, const FProperty* InProperty, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp)
+	{
+		TUniquePtr<FContextCacheElementNull> CacheNullElement = MakeUnique<FContextCacheElementNull>(InNodeGuid, InProperty, InNodeHash, InTimestamp);
+		SetDataImpl(InKey, MoveTemp(CacheNullElement));
+	}
+
+	const void* FContext::GetUntypedData(FContextCacheKey Key, const FProperty* InProperty) const
+	{
+		if (const TUniquePtr<FContextCacheElementBase>* Cache = GetDataImpl(Key))
+		{
+			return (*Cache)->GetUntypedData(*this, InProperty);
+		}
+		return nullptr;
+	}
+
+	bool FContext::HasData(FContextCacheKey Key, FTimestamp InTimestamp) const
+	{
+		FContextCacheKey IntKey = (FContextCacheKey)Key;
+		return HasDataImpl(Key, InTimestamp);
+	}
+
+	bool FContext::IsEmpty() const
+	{
+		return IsEmptyImpl();
+	}
+
+	void FContext::Serialize(FArchive& Ar)
+	{
+		FTimestamp Timestamp = FTimestamp::Invalid;
+		Ar << Timestamp;
+		Ar << DataStore;
+	}
+
+	const TUniquePtr<FContextCacheElementBase>* FContext::FindCacheElement(FContextCacheKey InKey) const
+	{
+		return GetDataImpl(InKey);
+	}
+
+	bool FContext::HasCacheElement(FContextCacheKey InKey, FTimestamp InTimestamp) const
+	{
+		return HasDataImpl(InKey, InTimestamp);
+	}
 
 	void FContext::SetThreaded(bool bValue)
 	{
@@ -166,6 +255,16 @@ namespace UE::Dataflow
 		return FTimestamp::Invalid;
 	}
 
+	const FContextPerfData& FContext::GetPerfData() const 
+	{ 
+#if DATAFLOW_EDITOR_EVALUATION
+		return PerfData; 
+#else
+		static const FContextPerfData Default;
+		return Default;
+#endif
+	}
+
 	FContextPerfData::FData FContext::GetPerfDataForNode(const FDataflowNode& Node) const
 	{
 		FContextPerfData::FData NodeData;
@@ -178,6 +277,7 @@ namespace UE::Dataflow
 				{
 					NodeData.ExclusiveTimeMs += OutputData->ExclusiveTimeMs;
 					NodeData.InclusiveTimeMs += OutputData->InclusiveTimeMs;
+					NodeData.NumCalls = FMath::Max(NodeData.NumCalls, OutputData->NumCalls);
 				}
 			}
 		}
@@ -202,6 +302,20 @@ namespace UE::Dataflow
 				}
 			}
 		}
+#endif
+	}
+
+	void FContext::AddExternalPerfData(const FContextPerfData& InPerfData)
+	{
+#if DATAFLOW_EDITOR_EVALUATION
+		PerfData.Append(InPerfData);
+#endif
+	}
+
+	void FContext::ClearAllPerfData()
+	{
+#if DATAFLOW_EDITOR_EVALUATION
+		PerfData.Reset();
 #endif
 	}
 
@@ -393,6 +507,7 @@ namespace UE::Dataflow
 #endif // EDITOR_ONLY
 	}
 
+	// DEPRECATED 5.7
 	int32 FContext::GetArraySizeFromData(const FContextCacheKey InKey) const
 	{
 		// Query the size without knowning the type ( the cache elements do know it )
@@ -404,6 +519,7 @@ namespace UE::Dataflow
 		return 0;
 	}
 
+	// DEPRECATED 5.7
 	void FContext::SetArrayElementFromData(const FContextCacheKey InArrayKey, int32 Index, const FContextCacheKey InElementKey, const FProperty* InProperty, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp)
 	{
 		// get the element from the cache 

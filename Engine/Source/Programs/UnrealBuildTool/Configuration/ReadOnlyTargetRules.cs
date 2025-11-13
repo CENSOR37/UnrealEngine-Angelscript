@@ -82,9 +82,6 @@ namespace UnrealBuildTool
 
 		public string? OutputFile => Inner.OutputFile;
 
-		[Obsolete("Deprecated in UE5.5 - No longer used in engine.")]
-		public bool bUsesSteam => Inner.bUsesSteam;
-
 		public bool bUsesCEF3 => Inner.bUsesCEF3;
 
 		public bool bUsesSlate => Inner.bUsesSlate;
@@ -142,29 +139,11 @@ namespace UnrealBuildTool
 		public bool bAutoRTFMVerify => Inner.bAutoRTFMVerify;
 		public bool bAutoRTFMClosedStaticLinkage => Inner.bAutoRTFMClosedStaticLinkage;
 
-		[Obsolete("Deprecated in UE5.1 - No longer used as Chaos is always enabled.")]
-		public bool bCompileChaos => Inner.bCompileChaos;
-
-		[Obsolete("Deprecated in UE5.1 - No longer used as Chaos is always enabled.")]
-		public bool bUseChaos => Inner.bUseChaos;
-
 		public bool bUseChaosMemoryTracking => Inner.bUseChaosMemoryTracking;
 
 		public bool bCompileChaosVisualDebuggerSupport => Inner.bCompileChaosVisualDebuggerSupport;
 
 		public bool bUseChaosChecked => Inner.bUseChaosChecked;
-
-		[Obsolete("Deprecated in UE5.1 - No longer used in engine.")]
-		public bool bCustomSceneQueryStructure => Inner.bCustomSceneQueryStructure;
-
-		[Obsolete("Deprecated in UE5.1 - No longer used as Chaos is always enabled.")]
-		public bool bCompilePhysX => Inner.bCompilePhysX;
-
-		[Obsolete("Deprecated in UE5.1 - No longer used as Chaos is always enabled.")]
-		public bool bCompileAPEX => Inner.bCompileAPEX;
-
-		[Obsolete("Deprecated in UE5.1 - No longer used as Chaos is always enabled.")]
-		public bool bCompileNvCloth => Inner.bCompileNvCloth;
 
 		public bool bCompileICU => Inner.bCompileICU;
 
@@ -178,12 +157,7 @@ namespace UnrealBuildTool
 
 		public bool bCompileIoStoreOnDemand => Inner.bCompileIoStoreOnDemand;
 
-		public bool bUseIris => Inner.bUseIris;
-
 		public bool bTrackRHIResourceInfoForTest => Inner.bTrackRHIResourceInfoForTest;
-
-		[Obsolete("Deprecated in UE5.4 - No longer used.")]
-		public bool bCompileIntelMetricsDiscovery => Inner.bCompileIntelMetricsDiscovery;
 
 		public bool bCompilePython => Inner.bCompilePython;
 
@@ -210,6 +184,8 @@ namespace UnrealBuildTool
 		public bool bCompileAgainstEngine => Inner.bCompileAgainstEngine;
 
 		public bool bCompileAgainstCoreUObject => Inner.bCompileAgainstCoreUObject;
+
+		public bool bEnableConstInitUObject => Inner.bEnableConstInitUObject;
 
 		public bool bCompileAgainstApplicationCore => Inner.bCompileAgainstApplicationCore;
 
@@ -263,9 +239,6 @@ namespace UnrealBuildTool
 
 		public bool bUseDebugLiveCodingConsole => Inner.bUseDebugLiveCodingConsole;
 
-		[Obsolete("Deprecated in UE 5.6 - DirectXMath path was incompatible with LWC and unused since 5.0")]
-		public bool bWithDirectXMath => Inner.bWithDirectXMath;
-
 		public bool bWithFixedTimeStepSupport => Inner.bWithFixedTimeStepSupport;
 
 		public bool bUseLoggingInShipping => Inner.bUseLoggingInShipping;
@@ -290,10 +263,9 @@ namespace UnrealBuildTool
 
 		public bool bUseExecCommandsInShipping => Inner.bUseExecCommandsInShipping;
 
-		[Obsolete("Deprecated in UE5.1 - Please use OptimizationLevel instead.")]
-		public bool bCompileForSize => Inner.bCompileForSize;
-
 		public OptimizationMode OptimizationLevel => Inner.OptimizationLevel;
+
+		public bool bDefineForceInlineHintToInline => Inner.bDefineForceInlineHintToInline;
 
 		public FPSemanticsMode FPSemantics => Inner.FPSemantics;
 
@@ -361,34 +333,7 @@ namespace UnrealBuildTool
 
 		public WarningLevel DefaultWarningLevel => Inner.DefaultWarningLevel;
 
-		[Obsolete("Deprecated in UE5.6 - Replace with ReadOnlyTargetRules.CppCompileWarningSettings.DeprecationWarningLevel")]
-		public WarningLevel DeprecationWarningLevel => Inner.CppCompileWarningSettings.DeprecationWarningLevel;
-
 		public ReadOnlyCppCompileWarnings CppCompileWarningSettings { get; init; }
-
-		[Obsolete("Deprecated in UE5.6 - Replace with ReadOnlyTargetRules.CppCompileWarningSettings.ShadowVariableWarningLevel")]
-		public WarningLevel ShadowVariableWarningLevel => Inner.CppCompileWarningSettings.ShadowVariableWarningLevel;
-
-		[Obsolete("Deprecated in UE5.6 - Replace with ReadOnlyTargetRules.CppCompileWarningSettings.UnsafeTypeCastWarningLevel")]
-		public WarningLevel UnsafeTypeCastWarningLevel => Inner.CppCompileWarningSettings.UnsafeTypeCastWarningLevel;
-
-		[Obsolete("Deprecated in UE5.6 - Replace with ReadOnlyTargetRules.CppCompileWarningSettings.UndefinedIdentifierWarningLevel")]
-		public WarningLevel UndefinedIdentifierWarningLevel => Inner.CppCompileWarningSettings.UndefinedIdentifierWarningLevel;
-
-		[Obsolete("Deprecated in UE5.5 - Replace with ModuleRules.UndefinedIdentifierWarningLevel")]
-		public bool bUndefinedIdentifierErrors => Inner.bUndefinedIdentifierErrors;
-
-		[Obsolete("Deprecated in UE5.6 - Replace with ReadOnlyTargetRules.CppCompileWarningSettings.PCHPerformanceIssueWarningLevel")]
-		public WarningLevel PCHPerformanceIssueWarningLevel => Inner.CppCompileWarningSettings.PCHPerformanceIssueWarningLevel;
-
-		[Obsolete("Deprecated in UE5.6 - Replace with ReadOnlyTargetRules.CppCompileWarningSettings.ModuleIncludePathWarningLevel")]
-		public WarningLevel ModuleIncludePathWarningLevel => Inner.CppCompileWarningSettings.ModuleIncludePathWarningLevel;
-
-		[Obsolete("Deprecated in UE5.6 - Replace with ReadOnlyTargetRules.CppCompileWarningSettings.ModuleIncludePrivateWarningLevel")]
-		public WarningLevel ModuleIncludePrivateWarningLevel => Inner.CppCompileWarningSettings.ModuleIncludePrivateWarningLevel;
-
-		[Obsolete("Deprecated in UE5.6 - Replace with ReadOnlyTargetRules.CppCompileWarningSettings.ModuleIncludeSubdirectoryWarningLevel")]
-		public WarningLevel ModuleIncludeSubdirectoryWarningLevel => Inner.CppCompileWarningSettings.ModuleIncludeSubdirectoryWarningLevel;
 
 		public bool bShowIncludes => Inner.bShowIncludes;
 
@@ -402,12 +347,6 @@ namespace UnrealBuildTool
 
 		public bool bStressTestUnity => Inner.bStressTestUnity;
 
-		[Obsolete("Deprecated in UE5.6")]
-		public bool bDetailedUnityFiles => Inner.bDetailedUnityFiles;
-
-		[Obsolete("Deprecated in UE5.4 - Replace with ReadOnlyTargetRules.DebugInfo")]
-		public bool bDisableDebugInfo => Inner.bDisableDebugInfo;
-
 		public DebugInfoMode DebugInfo => Inner.DebugInfo;
 
 		public IReadOnlySet<string> DisableDebugInfoModules => Inner.DisableDebugInfoModules;
@@ -419,6 +358,14 @@ namespace UnrealBuildTool
 		public IReadOnlySet<string> DebugInfoLineTablesOnlyModules => Inner.DebugInfoLineTablesOnlyModules;
 
 		public IReadOnlySet<string> DebugInfoLineTablesOnlyPlugins => Inner.DebugInfoLineTablesOnlyPlugins;
+
+		public DebugInfoMode DebugInfoNoInlineLineTables => Inner.DebugInfoNoInlineLineTables;
+		public IReadOnlySet<string> DebugInfoInlineLineTablesModules => Inner.DebugInfoInlineLineTablesModules;
+		public IReadOnlySet<string> DebugInfoInlineLineTablesPlugins => Inner.DebugInfoInlineLineTablesPlugins;
+		
+		public DebugInfoMode DebugInfoSimpleTemplateNames => Inner.DebugInfoSimpleTemplateNames;
+		public IReadOnlySet<string> DebugInfoSimpleTemplateNamesModules => Inner.DebugInfoSimpleTemplateNamesModules;
+		public IReadOnlySet<string> DebugInfoSimpleTemplateNamesPlugins => Inner.DebugInfoSimpleTemplateNamesPlugins;
 
 		public bool bDisableDebugInfoForGeneratedCode => Inner.bDisableDebugInfoForGeneratedCode;
 
@@ -432,13 +379,13 @@ namespace UnrealBuildTool
 
 		public bool bUseVFS => Inner.bUseVFS;
 
+		public string? CacheSalt => Inner.CacheSalt;
+
 		public bool bChainPCHs => Inner.bChainPCHs;
 
 		public bool bForceIncludePCHHeadersForGenCppFilesWhenPCHIsDisabled => Inner.bForceIncludePCHHeadersForGenCppFilesWhenPCHIsDisabled;
 
 		public bool bPreprocessOnly => Inner.bPreprocessOnly;
-
-		public bool bPreprocessDepends => Inner.bPreprocessDepends;
 
 		public bool bWithAssembly => Inner.bWithAssembly;
 
@@ -466,6 +413,8 @@ namespace UnrealBuildTool
 
 		public bool bPreferThinLTO => Inner.bPreferThinLTO;
 
+		public bool bThinLTODistributed => Inner.bThinLTODistributed;
+
 		public bool bCompressDebugFile => Inner.bCompressDebugFile;
 
 		public bool bPGOProfile => Inner.bPGOProfile;
@@ -480,12 +429,7 @@ namespace UnrealBuildTool
 
 		public bool bEnableCppModules => Inner.bEnableCppModules;
 
-		public bool bEnableCppCoroutinesForEvaluation => Inner.bEnableCppCoroutinesForEvaluation;
-
 		public bool bEnableProcessPriorityControl => Inner.bEnableProcessPriorityControl;
-
-		[Obsolete("Deprecated in UE5.3 - No longer used as MallocProfiler is removed in favor of UnrealInsights.")]
-		public bool bUseMallocProfiler => Inner.bUseMallocProfiler;
 
 		public bool bShaderCompilerWorkerTrace => Inner.bShaderCompilerWorkerTrace;
 
@@ -499,6 +443,7 @@ namespace UnrealBuildTool
 
 		public bool bBreakBuildOnLicenseViolation => Inner.bBreakBuildOnLicenseViolation;
 
+		[Obsolete("Deprecated in UE5.7 - No longer recommended")]
 		public bool? bUseFastPDBLinking => Inner.bUseFastPDBLinking;
 
 		public bool bCreateMapFile => Inner.bCreateMapFile;
@@ -539,6 +484,8 @@ namespace UnrealBuildTool
 
 		public bool bPublicSymbolsByDefault => Inner.bPublicSymbolsByDefault;
 
+		public bool bIdenticalCodeFolding => Inner.bIdenticalCodeFolding;
+
 		public string? ToolChainName => Inner.ToolChainName;
 
 		public float MSVCCompileActionWeight => Inner.MSVCCompileActionWeight;
@@ -571,17 +518,29 @@ namespace UnrealBuildTool
 
 		public bool bMergeModules => Inner.bMergeModules;
 
+		public bool bCheckDelegateLifetime => Inner.bCheckDelegateLifetime;
+
+		public IReadOnlySet<string> MergeAdditionalCommonModules => Inner.MergeAdditionalCommonModules;
+
 		public IReadOnlyList<string> MergePlugins => Inner.MergePlugins;
 
 		public IReadOnlyList<string> MergePluginsIgnored => Inner.MergePluginsIgnored;
+
+		public IReadOnlyList<string> MergePluginsExcluded => Inner.MergePluginsExcluded;
 
 		public IReadOnlyDictionary<string, IEnumerable<string>> MergePluginsShared => Inner.MergePluginsShared.ToDictionary(k => k.Key, v => v.Value.AsEnumerable());
 
 		public IReadOnlyList<string> MergePluginsLaunch => Inner.MergePluginsLaunch;
 
+		public bool MergeOnlyGameFeatures => Inner.bMergeOnlyGameFeatures;
+
+		public bool bReportModuleMergingData => Inner.bReportModuleMergingData;
+
 		public IReadOnlyList<string> GlobalDefinitions => Inner.GlobalDefinitions.AsReadOnly();
 
 		public IReadOnlyList<string> ProjectDefinitions => Inner.ProjectDefinitions.AsReadOnly();
+
+		public ReadOnlyAdditionalProperties AdditionalProperties => Inner.AdditionalProperties;
 
 		public string? LaunchModuleName => Inner.LaunchModuleName;
 
@@ -708,6 +667,12 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <returns>true if the plugin is allowed</returns>
 		public bool ShouldIgnorePluginDependency(PluginInfo parentInfo, PluginReferenceDescriptor childDescriptor) => Inner.ShouldIgnorePluginDependency(parentInfo, childDescriptor);
+
+		/// <summary>
+		/// Report merged modules structure to the target so that the game may use this information.
+		/// </summary>
+		public virtual void ReportMergedModules(Dictionary<string, IEnumerable<ModuleRules>> ModuleGroups, Dictionary<string, Dictionary<string, List<string>>> RootPluginUsage)
+			=> Inner.ReportMergedModules(ModuleGroups, RootPluginUsage);
 
 		/// <summary>
 		/// Determines if the automation tests should be compiled based on the current configuration and optional forced settings.

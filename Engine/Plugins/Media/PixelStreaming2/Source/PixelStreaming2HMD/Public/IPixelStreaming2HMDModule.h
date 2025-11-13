@@ -2,7 +2,6 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
 #include "IHeadMountedDisplayModule.h"
 #include "IPixelStreaming2HMD.h"
 #include "Modules/ModuleManager.h"
@@ -11,7 +10,7 @@
 /**
  * The public interface provides functionality for interacting with Pixel Streaming and Head Mounted Display (HMD) systems.
  */
-class PIXELSTREAMING2HMD_API IPixelStreaming2HMDModule : public IHeadMountedDisplayModule
+class IPixelStreaming2HMDModule : public IHeadMountedDisplayModule
 {
 public:
 	/**

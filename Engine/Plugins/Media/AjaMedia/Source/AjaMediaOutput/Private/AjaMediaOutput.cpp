@@ -2,10 +2,12 @@
 
 #include "AjaMediaOutput.h"
 
+#include "AjaDeviceProvider.h"
 #include "AJALib.h"
 #include "AjaMediaCapture.h"
 #include "AjaMediaSettings.h"
 #include "IAjaMediaModule.h"
+#include "IMediaIOCoreModule.h"
 #include "Modules/ModuleManager.h"
 #include "UObject/EnterpriseObjectVersion.h"
 
@@ -202,6 +204,40 @@ EMediaCaptureConversionOperation UAjaMediaOutput::GetConversionOperation(EMediaC
 	}
 	return Result;
 }
+
+#if WITH_EDITOR
+FString UAjaMediaOutput::GetDescriptionString() const
+{
+	IMediaIOCoreDeviceProvider* DeviceProviderPtr = IMediaIOCoreModule::Get().GetDeviceProvider(FAjaDeviceProvider::GetProviderName());
+	if (DeviceProviderPtr)
+	{
+		return DeviceProviderPtr->ToText(OutputConfiguration).ToString(); 
+	}
+
+	return Super::GetDescriptionString();
+}
+
+void UAjaMediaOutput::GetDetailsPanelInfoElements(TArray<FInfoElement>& OutInfoElements) const
+{
+	IMediaIOCoreDeviceProvider* DeviceProviderPtr = IMediaIOCoreModule::Get().GetDeviceProvider(FAjaDeviceProvider::GetProviderName());
+	if (!DeviceProviderPtr)
+	{
+		return;
+	}
+	
+	const FText ConfigHeader = LOCTEXT("MediaConfigurationHeader", "Media Configuration");
+
+	const FText SourceText = FText::Format(LOCTEXT("TransportFormat", "{0} {1}"),
+		DeviceProviderPtr->GetTransportName(OutputConfiguration.MediaConfiguration.MediaConnection.TransportType, OutputConfiguration.MediaConfiguration.MediaConnection.QuadTransportType),
+		FText::AsNumber(OutputConfiguration.MediaConfiguration.MediaConnection.PortIdentifier));
+	
+	OutInfoElements.Add(FInfoElement(ConfigHeader, LOCTEXT("DeviceLabel", "Device"), FText::FromName(OutputConfiguration.MediaConfiguration.MediaConnection.Device.DeviceName)));
+	OutInfoElements.Add(FInfoElement(ConfigHeader, LOCTEXT("SourceLabel", "Source"), SourceText));
+	OutInfoElements.Add(FInfoElement(ConfigHeader, LOCTEXT("ResolutionLabel", "Resolution"), OutputConfiguration.MediaConfiguration.MediaMode.GetModeName()));
+	OutInfoElements.Add(FInfoElement(ConfigHeader, LOCTEXT("StandardLabel", "Standard"), UEnum::GetDisplayValueAsText(OutputConfiguration.MediaConfiguration.MediaMode.Standard)));
+	OutInfoElements.Add(FInfoElement(ConfigHeader, LOCTEXT("FramerateLabel", "Framerate"), OutputConfiguration.MediaConfiguration.MediaMode.FrameRate.ToPrettyText()));
+}
+#endif // WITH_EDITOR
 
 UMediaCapture* UAjaMediaOutput::CreateMediaCaptureImpl()
 {

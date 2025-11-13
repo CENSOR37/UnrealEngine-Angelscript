@@ -1,5 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using EpicGames.Core;
+using Microsoft.CodeAnalysis;
+using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -7,8 +10,6 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
-using EpicGames.Core;
-using Microsoft.Extensions.Logging;
 using UnrealBuildBase;
 
 namespace UnrealBuildTool
@@ -36,6 +37,7 @@ namespace UnrealBuildTool
 			public readonly List<FileItem> SwiftFiles = new List<FileItem>();
 			public readonly List<FileItem> RCFiles = new List<FileItem>();
 			public readonly List<FileItem> ISPCFiles = new List<FileItem>();
+			public readonly List<FileItem> ProtoFiles = new List<FileItem>();
 
 			public IEnumerable<FileItem> AllHeaderFiles => HeaderFiles.Concat(ISPCHeaderFiles);
 			public IEnumerable<FileItem> AllCompiledFiles => IXXFiles.Concat(CPPFiles).Concat(CFiles).Concat(CCFiles).Concat(CXXFiles).Concat(MFiles).Concat(MMFiles).Concat(SwiftFiles).Concat(RCFiles).Concat(ISPCFiles);
@@ -60,6 +62,11 @@ namespace UnrealBuildTool
 		/// If UHT found any associated UObjects in this module's source files
 		/// </summary>
 		public bool bHasUObjects;
+
+		/// <summary>
+		/// If any proto files were found in the module's source files
+		/// </summary>
+		public bool bHasProto;
 
 		/// <summary>
 		/// The directory for this module's generated code
@@ -110,6 +117,48 @@ namespace UnrealBuildTool
 		/// The Verse source code directory associated with this module if any
 		/// </summary>
 		public override DirectoryReference? VerseDirectory => AssociatedVerseDirectory;
+
+		/// <inheritdoc/>
+		public override void GetBuildProducts(UEToolChain ToolChain, Dictionary<FileReference, BuildProductType> BuildProducts)
+		{
+			base.GetBuildProducts(ToolChain, BuildProducts);
+
+			if (Rules.bPrecompile)
+			{
+				if (GeneratedCodeDirectory != null && DirectoryReference.Exists(GeneratedCodeDirectory))
+				{
+					foreach (FileReference GeneratedCodeFile in DirectoryReference.EnumerateFiles(GeneratedCodeDirectory, "*", SearchOption.AllDirectories))
+					{
+						// Exclude timestamp files, since they're always updated and cause collisions between builds
+						if (!GeneratedCodeFile.GetFileName().Equals("Timestamp", StringComparison.OrdinalIgnoreCase) && !GeneratedCodeFile.HasExtension(".cpp"))
+						{
+							BuildProducts.Add(GeneratedCodeFile, BuildProductType.BuildResource);
+						}
+					}
+				}
+				foreach (string filename in Rules.FilesToGenerate.Keys)
+				{
+					FileReference generatedItem = FileReference.Combine(IntermediateDirectory, "Gen", filename);
+					if (generatedItem.HasExtension(".h"))
+					{
+						BuildProducts.Add(generatedItem, BuildProductType.BuildResource);
+					}
+				}
+				if (Rules.Target.LinkType == TargetLinkType.Monolithic)
+				{
+					BuildProducts.Add(PrecompiledManifestLocation, BuildProductType.BuildResource);
+
+					if (FileReference.Exists(PrecompiledManifestLocation)) // May be single file compile; skipped modulePrecompiledManifestLocation{
+					{
+						PrecompiledManifest ModuleManifest = PrecompiledManifest.Read(PrecompiledManifestLocation);
+						foreach (FileReference OutputFile in ModuleManifest.OutputFiles)
+						{
+							BuildProducts.TryAdd(OutputFile, BuildProductType.BuildResource);
+						}
+					}
+				}
+			}
+		}
 
 		protected override void GetReferencedDirectories(HashSet<DirectoryReference> Directories)
 		{
@@ -257,6 +306,13 @@ namespace UnrealBuildTool
 				AssociatedVerseDirectory = MaybeVerseDirectory;
 				bDependsOnVerse = true;
 			}
+			
+			// Check for a Proto directory next to the rules file
+			DirectoryReference MaybeProtoDirectory = DirectoryReference.Combine(Rules.File.Directory, "Proto");
+			if (IsValidProtoDirectory(MaybeProtoDirectory))
+			{
+				bHasProto = true;
+			}
 
 			if (Rules.bAddDefaultIncludePaths)
 			{
@@ -290,6 +346,13 @@ namespace UnrealBuildTool
 							Name, CircularlyReferencedModuleName);
 					}
 				}
+			}
+
+			CppStandardVersion CppStandard = Rules.CppStandard ?? (Rules.bTreatAsEngineModule ? Rules.Target.CppStandardEngine : Rules.Target.CppStandard);
+			if (CppStandard < CppStandardVersion.Minimum && !Rules.Target.bGenerateProjectFiles)
+			{
+				logger.LogError("{Module} CppStandard CppStandardVersion.{CppStandard} is no longer supported.", Name, CppStandard);
+				anyErrors = true;
 			}
 
 			// Make sure that engine modules use shared PCHs or have an explicit private PCH
@@ -396,7 +459,9 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Path to the precompiled manifest location
 		/// </summary>
-		public virtual FileReference PrecompiledManifestLocation => FileReference.Combine(IntermediateDirectoryNoArch, String.Format("{0}.precompiled", Name));
+		public virtual FileReference PrecompiledManifestLocation => UnrealArchitectureConfig.ForPlatform(Rules.Target.Platform).Mode <= UnrealArchitectureMode.OneTargetPerArchitecture
+			? FileReference.Combine(IntermediateDirectory, $"{Name}.precompiled")
+			: FileReference.Combine(IntermediateDirectoryNoArch, $"{Name}.precompiled");
 
 		/// <summary>
 		/// Sets up the environment for compiling any module that includes the public interface of this module.
@@ -409,6 +474,7 @@ namespace UnrealBuildTool
 			HashSet<DirectoryReference> ModuleInterfacePaths,
 			List<string> Definitions,
 			List<UEBuildFramework> AdditionalFrameworks,
+			HashSet<FileItem> AutoRTFMExternalMappingFiles,
 			List<FileItem> AdditionalPrerequisites,
 			bool bLegacyPublicIncludePaths,
 			bool bLegacyParentIncludePaths
@@ -438,7 +504,7 @@ namespace UnrealBuildTool
 
 			ModuleInterfacePaths.Add(UEToolChain.GetModuleInterfaceDir(IntermediateDirectory));
 
-			base.AddModuleToCompileEnvironment(SourceModule, SourceBinary, IncludePaths, SystemIncludePaths, ModuleInterfacePaths, Definitions, AdditionalFrameworks, AdditionalPrerequisites, bLegacyPublicIncludePaths, bLegacyParentIncludePaths);
+			base.AddModuleToCompileEnvironment(SourceModule, SourceBinary, IncludePaths, SystemIncludePaths, ModuleInterfacePaths, Definitions, AdditionalFrameworks, AutoRTFMExternalMappingFiles, AdditionalPrerequisites, bLegacyPublicIncludePaths, bLegacyParentIncludePaths);
 		}
 
 		// UEBuildModule interface.
@@ -588,6 +654,34 @@ namespace UnrealBuildTool
 				ModuleCompileEnvironment.UserIncludePaths.Add(IntermediateDirectory);
 			}
 
+			if (bHasProto)
+			{
+				DirectoryReference ProtoDirectory = DirectoryReference.Combine(Rules.File.Directory, "Proto");
+				ProtocOutput OutputFiles = ProtoExecution.CompileProtoFiles(InputFiles.ProtoFiles, ProtoDirectory, IntermediateDirectory, Graph);
+				CppCompileEnvironment.AdditionalPrerequisites.AddRange(OutputFiles.HeaderFiles);
+				ModuleCompileEnvironment.AdditionalPrerequisites.AddRange(OutputFiles.HeaderFiles);
+				CppCompileEnvironment.UserIncludePaths.Add(IntermediateDirectory);
+				ModuleCompileEnvironment.UserIncludePaths.Add(IntermediateDirectory);
+
+				CppCompileEnvironment ProtoCompileEnvironment = new CppCompileEnvironment(CppCompileEnvironment);
+				ProtoCompileEnvironment.PrecompiledHeaderAction = PrecompiledHeaderAction.None;
+				ProtoCompileEnvironment.bUseUnity = false;
+				ProtoCompileEnvironment.bWarningsAsErrors = false;
+				// Disable dynamic analysis on generated proto code as it causes issues when the proto/grpc libs are not
+				// compiled the same way. This can cause false positive in some situations, for example with address
+				// sanitize enabled (see: https://github.com/protocolbuffers/protobuf/issues/13115).
+				ProtoCompileEnvironment.bDisableDynamicAnalysis = true;
+				// Disable warnings that are common in generated proto cpp
+				ProtoCompileEnvironment.CppCompileWarnings.DeprecationWarningLevel = WarningLevel.Off;
+				ProtoCompileEnvironment.CppCompileWarnings.ShortenSizeTToIntWarningLevel = WarningLevel.Off;
+				ProtoCompileEnvironment.CppCompileWarnings.UnusedParameterWarningLevel = WarningLevel.Off;
+				ProtoCompileEnvironment.CppCompileWarnings.DeprecationWarningLevel = WarningLevel.Off;
+
+				CPPOutput Output = ToolChain.CompileAllCPPFiles(ProtoCompileEnvironment, OutputFiles.CppFiles, IntermediateDirectory, Name, Graph);
+
+				LinkInputFiles.AddRange(Output.ObjectFiles);
+			}
+
 			// Write all the definitions to a separate file
 			CreateHeaderForDefinitions(CppCompileEnvironment, IntermediateDirectory, null, Graph);
 
@@ -644,19 +738,19 @@ namespace UnrealBuildTool
 							string Key = Prefix + ListOfInlinedGenCppsItem;
 							if (GeneratedFiles.Remove(Key, out FileItem? FoundGenCppFile))
 							{
-								if (!CppCompileEnvironment.FileInlineGenCPPMap.ContainsKey(CPPFileItem))
+								if (!CppCompileEnvironment.FileInlineSourceMap.ContainsKey(CPPFileItem))
 								{
-									CppCompileEnvironment.FileInlineGenCPPMap[CPPFileItem] = new List<FileItem>();
+									CppCompileEnvironment.FileInlineSourceMap[CPPFileItem] = [];
 								}
-								CppCompileEnvironment.FileInlineGenCPPMap[CPPFileItem].Add(FoundGenCppFile);
+								CppCompileEnvironment.FileInlineSourceMap[CPPFileItem].Add(FoundGenCppFile);
 							}
 							else
 							{
-								Logger.LogError("'{CPPFileItem}' is looking for a generated cpp with named '{HeaderFile}.gen.cpp'", CPPFileItem.AbsolutePath, ListOfInlinedGenCppsItem);
+								Logger.LogError("'{CPPFileItem}' is looking for a generated cpp with named '{HeaderFile}.gen.cpp' (Found {FoundCount}) time)", CPPFileItem.AbsolutePath, ListOfInlinedGenCppsItem, ListOfInlinedGenCpps.Count);
 							}
 						}
 					}
-					ModuleCompileEnvironment.FileInlineGenCPPMap = CppCompileEnvironment.FileInlineGenCPPMap;
+					ModuleCompileEnvironment.FileInlineSourceMap = CppCompileEnvironment.FileInlineSourceMap;
 
 					if (Rules.CppCompileWarningSettings.NonInlinedGenCppWarningLevel >= WarningLevel.Warning)
 					{
@@ -719,6 +813,11 @@ namespace UnrealBuildTool
 				}
 			}
 
+			if (GeneratedCPPCompileEnvironment == CppCompileEnvironment)
+			{
+				GeneratedCPPCompileEnvironment = new(CppCompileEnvironment);
+			}
+
 			if (Target.WindowsPlatform.bEnableInstrumentation)
 			{
 				CppCompileEnvironment.UserIncludePaths.Add(DirectoryReference.Combine(Unreal.EngineSourceDirectory, "Runtime", "Instrumentation", "Public"));
@@ -756,6 +855,18 @@ namespace UnrealBuildTool
 				FileItem PerModuleFile = Graph.CreateIntermediateTextFile(NewDeleteOverrides, Content, false);
 				CPPFiles.Add(PerModuleFile);
 			}
+
+			// Generate files provided through module rules.
+			foreach (KeyValuePair<string, IEnumerable<string>> kv in Rules.FilesToGenerate)
+			{
+				FileReference generatedFileRef = FileReference.Combine(IntermediateDirectory, "Gen", kv.Key);
+				FileItem generatedFile = Graph.CreateIntermediateTextFile(generatedFileRef, kv.Value, false);
+				if (generatedFileRef.HasExtension(".cpp"))
+				{
+					CPPFiles.Add(generatedFile);
+				}
+			}
+
 
 			// Engine modules will always use unity build mode unless MinSourceFilesForUnityBuildOverride is specified in
 			// the module rules file.  By default, game modules only use unity of they have enough source files for that
@@ -808,13 +919,14 @@ namespace UnrealBuildTool
 					Logger.LogTrace("Module '{ModuleName}' using unity build mode", Name);
 					bModuleUsesUnityBuild = true;
 				}
+				bModuleUsesUnityBuild = bModuleUsesUnityBuild && Rules.UnityFileTypes.HasFlag(ModuleRules.UnityFileType.Cpp);
 			}
 			else
 			{
 				Logger.LogTrace("Module '{ModuleName}' not using unity build mode", Name);
 			}
 
-			CppCompileEnvironment.bUseUnity = bModuleUsesUnityBuild && Rules.UnityFileTypes.HasFlag(ModuleRules.UnityFileType.Cpp);
+			CppCompileEnvironment.bUseUnity = bModuleUsesUnityBuild;
 			GeneratedCPPCompileEnvironment.bUseUnity = CppCompileEnvironment.bUseUnity;
 
 			// Create and register a special action that can be used to compile single files (even when unity is enabled) for generated files
@@ -842,7 +954,7 @@ namespace UnrealBuildTool
 			}
 
 			// Compile Generated CPP Files, always use unity for .gen.cpp even if disabled for the current module
-			if (bModuleUsesUnityBuild && bMergeUnityFiles && Rules.UnityFileTypes.HasFlag(ModuleRules.UnityFileType.Cpp))
+			if (bModuleUsesUnityBuild && bMergeUnityFiles)
 			{
 				CPPFiles.AddRange(GeneratedFileItems);
 			}
@@ -851,8 +963,8 @@ namespace UnrealBuildTool
 				GeneratedCPPCompileEnvironment.bUseUnity = true;
 				Unity.GenerateUnitySource(Target, GeneratedFileItems, new List<FileItem>(), GeneratedCPPCompileEnvironment, WorkingSet, (Rules.ShortName ?? Name) + ".gen", IntermediateDirectory, Graph, SourceFileToUnityFile,
 					out List<FileItem> NormalGeneratedFiles, out List<FileItem> AdaptiveGeneratedFiles, NumIncludedBytesPerUnityCPP);
-				ModuleCompileEnvironment.FileInlineGenCPPMap = new(GeneratedCPPCompileEnvironment.FileInlineGenCPPMap);
-				CppCompileEnvironment.FileInlineGenCPPMap = new(GeneratedCPPCompileEnvironment.FileInlineGenCPPMap);
+				ModuleCompileEnvironment.FileInlineSourceMap = new(GeneratedCPPCompileEnvironment.FileInlineSourceMap);
+				CppCompileEnvironment.FileInlineSourceMap = new(GeneratedCPPCompileEnvironment.FileInlineSourceMap);
 				LinkInputFiles.AddRange(CompileFilesWithToolChain(Target, ToolChain, GeneratedCPPCompileEnvironment, ModuleCompileEnvironment, NormalGeneratedFiles, AdaptiveGeneratedFiles, Graph, Logger).ObjectFiles);
 			}
 			else
@@ -898,11 +1010,11 @@ namespace UnrealBuildTool
 			// Compile CPP files
 			if (CPPFiles.Count > 0)
 			{
-				if (bModuleUsesUnityBuild && Rules.UnityFileTypes.HasFlag(ModuleRules.UnityFileType.Cpp))
+				if (bModuleUsesUnityBuild)
 				{
 					Unity.GenerateUnitySource(Target, CPPFiles, InputFiles.HeaderFiles, CppCompileEnvironment, WorkingSet, Rules.ShortName ?? Name, IntermediateDirectory, Graph, SourceFileToUnityFile,
 						out List<FileItem> NormalFiles, out List<FileItem> AdaptiveFiles, NumIncludedBytesPerUnityCPP);
-					ModuleCompileEnvironment.FileInlineGenCPPMap = new(CppCompileEnvironment.FileInlineGenCPPMap);
+					ModuleCompileEnvironment.FileInlineSourceMap = new(CppCompileEnvironment.FileInlineSourceMap);
 					LinkInputFiles.AddRange(CompileFilesWithToolChain(Target, ToolChain, CppCompileEnvironment, ModuleCompileEnvironment, NormalFiles, AdaptiveFiles, Graph, Logger).ObjectFiles);
 				}
 				else
@@ -1081,9 +1193,20 @@ namespace UnrealBuildTool
 				List<FileItem> HeaderFileItems = GetCompilableHeaders(InputFiles, CppCompileEnvironment);
 				if (HeaderFileItems.Count > 0)
 				{
-					CppCompileEnvironment HeaderCompileEnvironment = new CppCompileEnvironment(ModuleCompileEnvironment);
-					DirectoryReference HeaderIntermediateDirectory = DirectoryReference.Combine(IntermediateDirectory, "H");
+					CppCompileEnvironment HeaderCompileEnvironment;
 
+					if (Target.bIWYU)
+					{
+						// We want to use CppCompileEnvironment with shared rsp etc in iwyu case
+						HeaderCompileEnvironment = new CppCompileEnvironment(CppCompileEnvironment);
+					}
+					else
+					{
+						HeaderCompileEnvironment = new CppCompileEnvironment(ModuleCompileEnvironment);
+						HeaderCompileEnvironment.bUseUnity = false;
+					}
+
+					DirectoryReference HeaderIntermediateDirectory = DirectoryReference.Combine(IntermediateDirectory, "H");
 					CreateHeaderForDefinitions(HeaderCompileEnvironment, HeaderIntermediateDirectory, "h", Graph);
 
 					// Duplicate named headers are allowed, so adjust the IntermediateDirectory to compensate for this by using an index
@@ -1094,20 +1217,28 @@ namespace UnrealBuildTool
 						List<FileItem> HeadersToCompile = new();
 						foreach (FileItem Header in HeaderFileItems.Where(x => x.Directory == ParentDir))
 						{
-							string IncludeFileString = Header.AbsolutePath;
-							if (HeaderCompileEnvironment.RootPaths.GetVfsOverlayPath(Header.Location, out string? VfsPath))
+							if (Target.bIWYU)
 							{
-								IncludeFileString = VfsPath;
+								// IWYU needs the actual headers as main file input
+								HeadersToCompile.Add(Header);
 							}
-							else if (Header.Location.IsUnderDirectory(Unreal.RootDirectory))
+							else
 							{
-								IncludeFileString = Header.Location.MakeRelativeTo(Unreal.EngineSourceDirectory);
-							}
+								string IncludeFileString = Header.AbsolutePath;
+								if (HeaderCompileEnvironment.RootPaths.GetVfsOverlayPath(Header.Location, out string? VfsPath))
+								{
+									IncludeFileString = VfsPath;
+								}
+								else if (Header.Location.IsUnderDirectory(Unreal.RootDirectory))
+								{
+									IncludeFileString = Header.Location.MakeRelativeTo(Unreal.EngineSourceDirectory);
+								}
 
-							List<string> GeneratedHeaderCppContents = UEBuildModuleCPP.GenerateHeaderCpp(Header.Name, IncludeFileString);
-							FileItem GeneratedHeaderCpp = FileItem.GetItemByFileReference(FileReference.Combine(HeaderSubIntermediateDirectory, $"{Header.Name}.cpp"));
-							Graph.CreateIntermediateTextFile(GeneratedHeaderCpp, GeneratedHeaderCppContents);
-							HeadersToCompile.Add(GeneratedHeaderCpp);
+								List<string> GeneratedHeaderCppContents = UEBuildModuleCPP.GenerateHeaderCpp(Header.Name, IncludeFileString);
+								FileItem GeneratedHeaderCpp = FileItem.GetItemByFileReference(FileReference.Combine(HeaderSubIntermediateDirectory, $"{Header.Name}.cpp"));
+								Graph.CreateIntermediateTextFile(GeneratedHeaderCpp, GeneratedHeaderCppContents);
+								HeadersToCompile.Add(GeneratedHeaderCpp);
+							}
 						}
 
 						// Add the compile actions
@@ -1565,7 +1696,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <param name="ModuleCompileEnvironment">The module compile environment</param>
 		/// <param name="CompileEnvironment">The shared PCH compile environment</param>
-		/// <returns>True if the two compile enviroments are compatible</returns>
+		/// <returns>True if the two compile environments are compatible</returns>
 		internal static bool IsCompatibleForSharedPCH(CppCompileEnvironment ModuleCompileEnvironment, CppCompileEnvironment CompileEnvironment)
 		{
 			if (ModuleCompileEnvironment.bTreatAsEngineModule != CompileEnvironment.bTreatAsEngineModule)
@@ -1736,8 +1867,8 @@ namespace UnrealBuildTool
 			// Always add the cpp standard into the filename to prevent variants when the engine standard is mismatched with a project
 			switch (CompileEnvironment.CppStandard)
 			{
-				case CppStandardVersion.Cpp17: Variant += ".Cpp17"; break;
 				case CppStandardVersion.Cpp20: Variant += ".Cpp20"; break;
+				case CppStandardVersion.Cpp23: Variant += ".Cpp23"; break;
 				case CppStandardVersion.Latest: Variant += ".CppLatest"; break;
 			}
 
@@ -1775,6 +1906,7 @@ namespace UnrealBuildTool
 			CompileEnvironment.bValidateFormatStrings = ModuleCompileEnvironment.bValidateFormatStrings;
 			CompileEnvironment.bValidateInternalApi = ModuleCompileEnvironment.bValidateInternalApi;
 			CompileEnvironment.bValidateExperimentalApi = ModuleCompileEnvironment.bValidateExperimentalApi;
+			CompileEnvironment.bUseUnity = ModuleCompileEnvironment.bUseUnity; // Used by cache bucket. We want shared pch in same bucket
 		}
 
 		/// <summary>
@@ -1982,9 +2114,10 @@ namespace UnrealBuildTool
 						FileItem PrivateDefinitionsFileItem;
 						{
 							// Only add new definitions that are not already existing in the shared pch
-							List<string> NewDefinitions = new();
-							List<string> Undefintions = new();
+							List<string> NewDefinitions = [];
+							List<string> Undefinitions = [];
 							bool ModuleApiUndef = false;
+							bool ModuleNonAttributedUndef = false;
 							foreach (string Definition in CompileEnvironment.Definitions)
 							{
 								if (Instance.ImmutableDefinitions.Contains(Definition))
@@ -1998,12 +2131,19 @@ namespace UnrealBuildTool
 								if (!ModuleApiUndef && Definition.StartsWith(ModuleApiDefine, StringComparison.Ordinal))
 								{
 									ModuleApiUndef = true;
-									Undefintions.Add(ModuleApiDefine);
+									Undefinitions.Add(ModuleApiDefine);
+								}
+
+								// Remove the module _NON_ATTRIBUTED_API definition for cases where there are circular dependencies between the shared PCH module and modules using it
+								if (!ModuleNonAttributedUndef && Definition.StartsWith(ModuleNonAttributedDefine, StringComparison.Ordinal))
+								{
+									ModuleNonAttributedUndef = true;
+									Undefinitions.Add(ModuleNonAttributedDefine);
 								}
 							}
 
 							StringBuilder Writer = new();
-							WriteDefinitions($"Shared PCH Definitions for {Name}", new string[] { Instance.DefinitionsFile.Name }, NewDefinitions, Undefintions, Writer);
+							WriteDefinitions($"Shared PCH Definitions for {Name}", new string[] { Instance.DefinitionsFile.Name }, NewDefinitions, Undefinitions, Writer);
 							PrivateDefinitionsFileItem = Graph.CreateIntermediateTextFile(PrivateDefinitionsFile, Writer.ToString());
 						}
 
@@ -2181,6 +2321,11 @@ namespace UnrealBuildTool
 				return;
 			}
 
+			if (Target.bPGOProfile)
+			{
+				Result.bDebugLineTablesOnly = true;
+			}
+
 			if (Rules.Target.ProjectFile != null && Rules.File.IsUnderDirectory(Rules.Target.ProjectFile.Directory))
 			{
 				if (Target.DebugInfoLineTablesOnly.HasFlag(DebugInfoMode.ProjectPlugins) && Rules.Plugin != null)
@@ -2190,6 +2335,24 @@ namespace UnrealBuildTool
 				else if (Target.DebugInfoLineTablesOnly.HasFlag(DebugInfoMode.Project) && Rules.Plugin == null)
 				{
 					Result.bDebugLineTablesOnly = true;
+				}
+
+				if (Target.DebugInfoNoInlineLineTables.HasFlag(DebugInfoMode.ProjectPlugins) && Rules.Plugin != null)
+				{
+					Result.bDebugNoInlineLineTables = true;
+				}
+				else if (Target.DebugInfoNoInlineLineTables.HasFlag(DebugInfoMode.Project) && Rules.Plugin == null)
+				{
+					Result.bDebugNoInlineLineTables = true;
+				}
+
+				if (Target.DebugInfoSimpleTemplateNames.HasFlag(DebugInfoMode.ProjectPlugins) && Rules.Plugin != null)
+				{
+					Result.bDebugSimpleTemplateNames = true;
+				}
+				else if (Target.DebugInfoSimpleTemplateNames.HasFlag(DebugInfoMode.Project) && Rules.Plugin == null)
+				{
+					Result.bDebugSimpleTemplateNames = true;
 				}
 			}
 			else
@@ -2202,6 +2365,24 @@ namespace UnrealBuildTool
 				{
 					Result.bDebugLineTablesOnly = true;
 				}
+
+				if (Target.DebugInfoNoInlineLineTables.HasFlag(DebugInfoMode.EnginePlugins) && Rules.Plugin != null)
+				{
+					Result.bDebugNoInlineLineTables = true;
+				}
+				else if (Target.DebugInfoNoInlineLineTables.HasFlag(DebugInfoMode.Engine) && Rules.Plugin == null)
+				{
+					Result.bDebugNoInlineLineTables = true;
+				}
+
+				if (Target.DebugInfoSimpleTemplateNames.HasFlag(DebugInfoMode.EnginePlugins) && Rules.Plugin != null)
+				{
+					Result.bDebugSimpleTemplateNames = true;
+				}
+				else if (Target.DebugInfoSimpleTemplateNames.HasFlag(DebugInfoMode.Engine) && Rules.Plugin == null)
+				{
+					Result.bDebugSimpleTemplateNames = true;
+				}
 			}
 
 			if (Rules.Plugin != null && Rules.Target.DebugInfoLineTablesOnlyPlugins.Contains(Rules.Plugin.Name))
@@ -2213,6 +2394,26 @@ namespace UnrealBuildTool
 				Result.bDebugLineTablesOnly = true;
 			}
 
+			// Note that these rules are the opposite of DebugInfoLineTablesOnly* - they selectively reintroduce line tables for 
+			// inlined functions even if the blanket rules above would remove them.
+			if (Rules.Plugin != null && Rules.Target.DebugInfoInlineLineTablesPlugins.Contains(Rules.Plugin.Name))
+			{
+				Result.bDebugNoInlineLineTables = false;
+			}
+			else if (Rules.Target.DebugInfoInlineLineTablesModules.Contains(Name))
+			{
+				Result.bDebugNoInlineLineTables = false;
+			}
+
+			if (Rules.Plugin != null && Rules.Target.DebugInfoSimpleTemplateNamesPlugins.Contains(Rules.Plugin.Name))
+			{
+				Result.bDebugSimpleTemplateNames = true;
+			}
+			else if (Rules.Target.DebugInfoSimpleTemplateNamesModules.Contains(Name))
+			{
+				Result.bDebugSimpleTemplateNames = true;
+			}
+
 			if (Result.bDebugLineTablesOnly)
 			{
 				// Don't disable debug info if only line tables are requested
@@ -2220,7 +2421,7 @@ namespace UnrealBuildTool
 			}
 
 			// Disable debug info for modules if requested
-			if (!Target.bUsePDBFiles || !Target.Platform.IsInGroup("Microsoft"))
+			if (!Target.bUsePDBFiles || !Target.Platform.IsInGroup(UnrealPlatformGroup.Microsoft))
 			{
 				if (Rules.Target.ProjectFile != null && Rules.File.IsUnderDirectory(Rules.Target.ProjectFile.Directory))
 				{
@@ -2391,13 +2592,8 @@ namespace UnrealBuildTool
 			{
 				Result.CppStandard = Result.CppStandardEngine;
 			}
-			// CppModules require at least Cpp20.
-			if (Target.bEnableCppModules && Result.CppStandard < CppStandardVersion.Cpp20)
-			{
-				Result.CppStandard = CppStandardVersion.Cpp20;
-			}
 
-			if (Result.CppStandard < Result.CppStandardEngine)
+			if (Result.CppStandard != Result.CppStandardEngine)
 			{
 				// SharedPCH is disallowed for modules that compile against an older CppStandard than the engine
 				if (Rules.PCHUsage == ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs)
@@ -2487,7 +2683,7 @@ namespace UnrealBuildTool
 			}
 
 			// Setup the compile environment for the module.
-			SetupPrivateCompileEnvironment(Result.UserIncludePaths, Result.SystemIncludePaths, Result.ModuleInterfacePaths, Result.Definitions, Result.AdditionalFrameworks, Result.AdditionalPrerequisites, Rules.bLegacyPublicIncludePaths, Rules.bLegacyParentIncludePaths);
+			SetupPrivateCompileEnvironment(Result.UserIncludePaths, Result.SystemIncludePaths, Result.ModuleInterfacePaths, Result.Definitions, Result.AdditionalFrameworks, Result.AutoRTFMExternalMappingFiles, Result.AdditionalPrerequisites, Rules.bLegacyPublicIncludePaths, Rules.bLegacyParentIncludePaths);
 
 			foreach (string ForceIncludeFile in Rules.ForceIncludeFiles)
 			{
@@ -2582,7 +2778,7 @@ namespace UnrealBuildTool
 			// Now set up the compile environment for the modules in the original order that we encountered them
 			foreach (UEBuildModule Module in ModuleToIncludePathsOnlyFlag.Keys)
 			{
-				Module.AddModuleToCompileEnvironment(this, null, CompileEnvironment.UserIncludePaths, CompileEnvironment.SystemIncludePaths, CompileEnvironment.ModuleInterfacePaths, CompileEnvironment.Definitions, CompileEnvironment.AdditionalFrameworks, CompileEnvironment.AdditionalPrerequisites, Rules.bLegacyPublicIncludePaths, Rules.bLegacyParentIncludePaths);
+				Module.AddModuleToCompileEnvironment(this, null, CompileEnvironment.UserIncludePaths, CompileEnvironment.SystemIncludePaths, CompileEnvironment.ModuleInterfacePaths, CompileEnvironment.Definitions, CompileEnvironment.AdditionalFrameworks, CompileEnvironment.AutoRTFMExternalMappingFiles, CompileEnvironment.AdditionalPrerequisites, Rules.bLegacyPublicIncludePaths, Rules.bLegacyParentIncludePaths);
 			}
 			return CompileEnvironment;
 		}
@@ -2652,6 +2848,7 @@ namespace UnrealBuildTool
 			".cpp", ".cxx", ".ixx", ".c", ".cc",
 			".m", ".mm", ".swift",
 			".rc", ".ispc",
+			".proto",
 		};
 
 		/// <summary>
@@ -2739,6 +2936,10 @@ namespace UnrealBuildTool
 					SourceFiles.Add(InputFile);
 					InputFiles.ISPCFiles.Add(InputFile);
 				}
+				else if (InputFile.HasExtension(".proto"))
+				{
+					InputFiles.ProtoFiles.Add(InputFile);
+				}
 				// if you add any extension checks here, make sure to update KnownInputFileExtensions
 			}
 			return SourceFiles.ToArray();
@@ -2811,6 +3012,20 @@ namespace UnrealBuildTool
 			}
 
 			return false;
+		}
+		
+
+		/// <summary>
+		/// Checks a given directory path whether it exists and if it contains any Proto source files
+		/// </summary>
+		public static bool IsValidProtoDirectory(DirectoryReference MaybeProtoDirectory)
+		{
+			if (!DirectoryReference.Exists(MaybeProtoDirectory))
+			{
+				return false;
+			}
+
+			return Directory.EnumerateFiles(MaybeProtoDirectory.FullName, "*.proto", SearchOption.AllDirectories).Any();
 		}
 	}
 }

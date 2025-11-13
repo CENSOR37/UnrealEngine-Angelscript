@@ -108,6 +108,108 @@ namespace Metasound::Editor
 	{
 		static const FLazyName AssetToolName { "AssetTools" };
 
+		static TOptional<EMetasoundFrontendClassAccessFlags> ShowAccessFlagSelectDialog()
+		{
+			TOptional<EMetasoundFrontendClassAccessFlags> TargetFlags = EMetasoundFrontendClassAccessFlags::None;
+			if (!GEditor)
+			{
+				return TargetFlags;
+			}
+
+			TSharedRef<SWindow> DialogWindow =
+				SNew(SWindow)
+				.Title(LOCTEXT("MetaSoundSetAccessFlagTitle", "Set MetaSound(s) Access Flags..."))
+				.SupportsMinimize(false)
+				.SupportsMaximize(false)
+				.SizingRule(ESizingRule::Autosized)
+				.AutoCenter(EAutoCenter::PreferredWorkArea);
+				
+			TSharedPtr<SVerticalBox> AccessFlagVerticalBox;
+			TSharedRef<SBox> DialogContent = SNew(SBox)
+				.HAlign(HAlign_Center)
+				.VAlign(VAlign_Center)
+				[
+					SAssignNew(AccessFlagVerticalBox, SVerticalBox)
+				];
+
+			const UEnum* FlagsEnum = StaticEnum<EMetasoundFrontendClassAccessFlags>();
+			check(FlagsEnum);
+			for (EMetasoundFrontendClassAccessFlags Flag : TEnumRange<EMetasoundFrontendClassAccessFlags>())
+			{
+				FText FlagDisplayName;
+				FlagsEnum->FindDisplayNameTextByValue(FlagDisplayName, (int64)(Flag));
+				AccessFlagVerticalBox->AddSlot()
+					.HAlign(HAlign_Left)
+					.VAlign(VAlign_Center)
+					[
+						SNew(SCheckBox)
+							.IsChecked_Lambda([&TargetFlags, Flag]()
+							{
+								if (EnumHasAllFlags(*TargetFlags, Flag))
+								{
+									return ECheckBoxState::Checked;
+								}
+								return ECheckBoxState::Unchecked;
+							})
+							.OnCheckStateChanged_Lambda([&TargetFlags, Flag](ECheckBoxState InNewState)
+							{
+								if (InNewState == ECheckBoxState::Checked)
+								{
+									EnumAddFlags(*TargetFlags, Flag);
+								}
+								else
+								{
+									EnumRemoveFlags(*TargetFlags, Flag);
+								}
+							})
+							[
+								SNew(STextBlock)
+									.Text(FlagDisplayName)
+									.Font(IDetailLayoutBuilder::GetDetailFont())
+							]
+					];
+			}
+
+			AccessFlagVerticalBox->AddSlot()
+				.HAlign(HAlign_Center)
+				.VAlign(VAlign_Center)
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.HAlign(HAlign_Left)
+				.VAlign(VAlign_Bottom)
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("MetaSoundSetAccessFlagAction_Accept", "Accept"))
+					.OnClicked_Lambda([&DialogWindow]()
+					{
+						DialogWindow->RequestDestroyWindow();
+						return FReply::Handled();
+					})
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.HAlign(HAlign_Right)
+				.VAlign(VAlign_Bottom)
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("MetaSoundSetAccessFlagAction_Cancel", "Cancel"))
+					.OnClicked_Lambda([&TargetFlags, &DialogWindow]()
+					{
+						TargetFlags.Reset();
+						DialogWindow->RequestDestroyWindow();
+						return FReply::Handled();
+					})
+				]
+			];
+				
+			DialogWindow->SetContent(DialogContent);
+			GEditor->EditorAddModalWindow(DialogWindow);
+
+			return TargetFlags;
+		}
+
 		void AddVersionDocumentFolderMenuEntry(UToolMenu* Menu)
 		{
 			if (!Menu)
@@ -122,7 +224,7 @@ namespace Metasound::Editor
 			}
 
 			bool bRecursePaths = false;
-			auto CreateVersioningExecutionLambda = [&Context](bool bRecursePaths) -> FExecuteAction
+			auto CreateVersioningExecutionLambda = [Context](bool bRecursePaths) -> FExecuteAction
 			{
 				return FExecuteAction::CreateLambda([FolderPaths = Context->GetSelectedPackagePaths(), bRecursePaths]()
 				{
@@ -200,6 +302,87 @@ namespace Metasound::Editor
 				FText::Format(LOCTEXT("ResaveMetaSoundAssetsMenuEntryTooltip", "{0} {1} {2}"), ResaveContextRecursive, ResaveContextFlat, ResaveEntryWarning),
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Save"),
 				FToolUIActionChoice(CreateVersioningExecutionLambda(true /* bRecursePaths */))
+			));
+
+			auto CreateSetAccessFlagsExecutionLambda = [Context](bool bRecursePaths) -> FExecuteAction
+			{
+				return FExecuteAction::CreateLambda([bRecursePaths, FolderPaths = Context->GetSelectedPackagePaths()]()
+				{
+					using namespace Frontend;
+
+					const TOptional<EMetasoundFrontendClassAccessFlags> TargetAccessFlags = ModulePrivate::ShowAccessFlagSelectDialog();
+					if (!TargetAccessFlags.IsSet())
+					{
+						return;
+					}
+
+					FNotificationInfo Info(LOCTEXT("SetMetaSoundsAccessFlagsNotifyTitle", "Setting MetaSound(s) AccessFlags..."));
+					Info.bFireAndForget = false;
+					Info.ExpireDuration = 0.0f;
+					Info.bUseThrobber = true;
+					TSharedPtr<SNotificationItem> Notify = FSlateNotificationManager::Get().AddNotification(Info);
+					if (Notify.IsValid())
+					{
+						Notify->SetCompletionState(SNotificationItem::CS_Pending);
+					}
+
+					const IMetaSoundAssetManager::FVersionAssetResults Results = IMetaSoundAssetManager::GetChecked().SetAccessFlagsOnAssetsInFolders(FolderPaths, *TargetAccessFlags, bRecursePaths);
+					if (!Results.DocumentsFoundInPackages())
+					{
+						if (Notify.IsValid())
+						{
+							Notify->SetCompletionState(SNotificationItem::CS_None);
+						}
+						UE_LOG(LogMetasoundEditor, Display, TEXT("No MetaSound(s) Versioned: Folder/child folder(s) contain(s) no MetaSound asset(s)."));
+					}
+					else if (Results.PackagesToReserialize.IsEmpty())
+					{
+						if (Notify.IsValid())
+						{
+							Notify->SetCompletionState(SNotificationItem::CS_None);
+						}
+						UE_LOG(LogMetasoundEditor, Display, TEXT("No MetaSound(s) Versioned: Folder/child folder(s) contain(s) no MetaSound asset(s) requiring versioning."));
+					}
+					else if (!Results.FailedPackages.IsEmpty())
+					{
+						if (Notify.IsValid())
+						{
+							Notify->SetCompletionState(SNotificationItem::CS_Fail);
+						}
+						UE_LOG(LogMetasoundEditor, Display, TEXT("%i MetaSound(s) Reserialized but '%i' failed: See output log for details."), Results.PackagesToReserialize.Num(), Results.FailedPackages.Num());
+						FEditorFileUtils::PromptToCheckoutPackages(false, Results.PackagesToReserialize);
+					}
+					else
+					{
+						if (Notify.IsValid())
+						{
+							Notify->SetCompletionState(SNotificationItem::CS_Success);
+						}
+						UE_LOG(LogMetasoundEditor, Display, TEXT("%i MetaSound(s) Successfully Reserialized."), Results.PackagesToReserialize.Num());
+						FEditorFileUtils::PromptToCheckoutPackages(false, Results.PackagesToReserialize);
+					}
+
+					if (Notify.IsValid())
+					{
+						Notify->ExpireAndFadeout();
+					}
+				});
+			};
+
+			Menu->AddMenuEntry("MetaSounds", FToolMenuEntry::InitMenuEntry(
+				"SetMetaSoundAccessFlags",
+				LOCTEXT("SetAccessFlagsMetaSoundAssetsMenuEntry", "Set MetaSound Access Flags"),
+				LOCTEXT("SetMetaSoundFlags", "Sets given AccessFlag values on all MetaSounds in the given folder."),
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Save"),
+				FToolUIActionChoice(CreateSetAccessFlagsExecutionLambda(false /* bRecursePaths */))
+			));
+
+			Menu->AddMenuEntry("MetaSounds", FToolMenuEntry::InitMenuEntry(
+				"SetMetaSoundAccessFlagsRecursively",
+				LOCTEXT("SetAccessFlagsMetaSoundAssetsMenuEntry_Recursive", "Set MetaSound Access Flags (Recursive)"),
+				LOCTEXT("SetMetaSoundFlags_RecurseContext", "Sets given AccessFlag values on all MetaSounds in the given folder (and all sub-folders)."),
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Save"),
+				FToolUIActionChoice(CreateSetAccessFlagsExecutionLambda(true /* bRecursePaths */))
 			));
 		}
 	} // namespace ModulePrivate
@@ -712,6 +895,8 @@ namespace Metasound::Editor
 				return;
 			}
 
+			const UMetasoundEditorSettings* EditorSettings = GetDefault<UMetasoundEditorSettings>();
+			
 			if (UMetaSoundSettings* Settings = GetMutableDefault<UMetaSoundSettings>())
 			{
 				Settings->GetOnDefaultRenamedDelegate().AddLambda([]()
@@ -724,21 +909,18 @@ namespace Metasound::Editor
 				});
 			}
 
-			const UMetasoundEditorSettings* EditorSettings = GetDefault<UMetasoundEditorSettings>();
-			FDocumentBuilderRegistry::GetChecked().GetOnResolveAuditionPageDelegate().BindUObject(EditorSettings, &UMetasoundEditorSettings::ResolveAuditionPage);
-
 			FEditorDelegates::PreBeginPIE.AddWeakLambda(EditorSettings, [this](const bool /* bSimulating */)
 			{
 				using namespace Metasound::Frontend;
 
 				if (const UMetasoundEditorSettings* EdSettings = GetDefault<UMetasoundEditorSettings>())
 				{
-					FOnResolveEditorPage& OnResolveAuditionPage = FDocumentBuilderRegistry::GetChecked().GetOnResolveAuditionPageDelegate();
-					if (OnResolveAuditionPage.IsBoundToObject(EdSettings))
+					if (UMetaSoundSettings* Settings = GetMutableDefault<UMetaSoundSettings>())
 					{
 						if (!EdSettings->bApplyAuditionSettingsInPIE)
 						{
-							OnResolveAuditionPage.Unbind();
+
+							Settings->OverrideTargetPageSettings({}); // Clear out page override if we want it disabled in PIE
 						}
 					}
 
@@ -747,12 +929,12 @@ namespace Metasound::Editor
 			});
 			FEditorDelegates::EndPIE.AddWeakLambda(EditorSettings, [](const bool /* bSimulating */)
 			{
+
 				if (const UMetasoundEditorSettings* EdSettings = GetDefault<UMetasoundEditorSettings>())
 				{
-					FOnResolveEditorPage& OnResolveAuditionPage = FDocumentBuilderRegistry::GetChecked().GetOnResolveAuditionPageDelegate();
-					if (!OnResolveAuditionPage.IsBoundToObject(EdSettings))
+					if (UMetaSoundSettings* Settings = GetMutableDefault<UMetaSoundSettings>())
 					{
-						OnResolveAuditionPage.BindUObject(EdSettings, &UMetasoundEditorSettings::ResolveAuditionPage);
+						Settings->OverrideTargetPageSettings(EdSettings->GetPageForAudition());
 					}
 				}
 			});
@@ -973,9 +1155,11 @@ namespace Metasound::Editor
 			{
 				using namespace Engine;
 
-				// Use the editor version of RegisterWithFrontend so it refreshes any open MetaSound editors.
-				const bool bForceViewSynchronization = AssetContext == ERegistrationAssetContext::Renaming;
-				FGraphBuilder::RegisterGraphWithFrontend(InMetaSound, bForceViewSynchronization);
+				{
+					Frontend::FMetaSoundAssetRegistrationOptions RegOptions = FGraphBuilder::GetDefaultRegistrationOptions();
+					RegOptions.bForceViewSynchronization = AssetContext == ERegistrationAssetContext::Renaming;
+					FGraphBuilder::RegisterGraphWithFrontend(InMetaSound, MoveTemp(RegOptions));
+				}
 			});
 			MetaSoundEngineModule.GetOnGraphUnregisteredDelegate().BindLambda([](UObject& InMetaSound, Engine::ERegistrationAssetContext AssetContext)
 			{
@@ -987,12 +1171,15 @@ namespace Metasound::Editor
 					case ERegistrationAssetContext::Removing:
 					case ERegistrationAssetContext::Renaming:
 					{
-						UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
-						if (AssetEditorSubsystem)
+						if (GIsEditor)
 						{
-							// Close the editors so the internal reference to the builder doesn't suddenly 
-							// upon GC enter an invalid state (pointing to a null MetaSound asset)
-							AssetEditorSubsystem->CloseAllEditorsForAsset(&InMetaSound);
+							UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+							if (AssetEditorSubsystem)
+							{
+								// Close the editors so the internal reference to the builder doesn't suddenly 
+								// upon GC enter an invalid state (pointing to a null MetaSound asset)
+								AssetEditorSubsystem->CloseAllEditorsForAsset(&InMetaSound);
+							}
 						}
 						break;
 					}
@@ -1024,6 +1211,14 @@ namespace Metasound::Editor
 
 			RegisterSettingsDelegates();
 			RegisterFolderBulkOperations();
+
+			// Set page auditioning overrides
+			const UMetasoundEditorSettings* EditorSettings = GetDefault<UMetasoundEditorSettings>();
+			UMetaSoundSettings* Settings = GetMutableDefault<UMetaSoundSettings>();
+			if (Settings && EditorSettings)
+			{
+				Settings->OverrideTargetPageSettings(EditorSettings->GetPageForAudition());
+			}
 		}
 
 		virtual void ShutdownModule() override

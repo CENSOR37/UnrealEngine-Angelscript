@@ -115,7 +115,7 @@ public:
 	/** Common array access semantics. */
 	uint32 operator[](int32 i) { return (uint32)(b32Bit ? ((const uint32*)UntypedIndexData)[i] : ((const uint16*)UntypedIndexData)[i]); }
 	uint32 operator[](int32 i) const { return (uint32)(b32Bit ? ((const uint32*)UntypedIndexData)[i] : ((const uint16*)UntypedIndexData)[i]); }
-	FORCEINLINE int32 Num() const { return NumIndices; }
+	inline int32 Num() const { return NumIndices; }
 
 private:
 	/** Pointer to the untyped index data. */
@@ -255,7 +255,7 @@ public:
 	/**
 	 * Computes the number of indices stored in this buffer.
 	 */
-	FORCEINLINE int32 GetNumIndices() const
+	inline int32 GetNumIndices() const
 	{
 		return CachedNumIndices >= 0 ? CachedNumIndices : (b32Bit ? (IndexStorage.Num()/4) : (IndexStorage.Num()/2));
 	}
@@ -263,12 +263,12 @@ public:
 	/**
 	 * Computes the amount of memory allocated to store the indices.
 	 */
-	FORCEINLINE SIZE_T GetAllocatedSize() const
+	inline SIZE_T GetAllocatedSize() const
 	{
 		return IndexStorage.GetAllocatedSize();
 	}
 
-	FORCEINLINE bool GetAllowCPUAccess() const
+	inline bool GetAllowCPUAccess() const
 	{
 		return IndexStorage.GetAllowCPUAccess();
 	}
@@ -353,9 +353,17 @@ public:
 		return SRVValue;
 	}
 
-protected:
-	ENGINE_API bool IsSRVNeeded(bool bAllowCPUAccess) const;
+	// Allows for creating SRV on demand
+	// Note: consider cache the SRV locally if multiple compute tasks all need access to one in a single frame
+	virtual FShaderResourceViewRHIRef GetOrCreateSRV(FRHICommandListBase& RHICmdList) const = 0;
 
+protected:
+	ENGINE_API bool IsSRVCreatedByDefault(bool bAllowCPUAccess) const;
+	ENGINE_API bool IsShaderResource(bool bAllowCPUAccess) const;
+
+	UE_DEPRECATED(5.7, "Use IsSRVCreatedByDefault or IsShaderResource instead, which gives more granular control over platform specific behavior")	
+	ENGINE_API bool IsSRVNeeded(bool bAllowCPUAccess) const;
+	
 	/** Similar to Init/ReleaseRHI but only update existing SRV so references to the SRV stays valid */
 	void InitRHIForStreaming(FRHIBuffer* IntermediateBuffer, size_t IndexSize, FRHIResourceReplaceBatcher& Batcher);
 	void ReleaseRHIForStreaming(FRHIResourceReplaceBatcher& Batcher);
@@ -367,7 +375,7 @@ protected:
 		int32 IndexCount,
 		size_t IndexSize,
 		FResourceArrayInterface* ResourceArray,
-		bool bNeedSRV
+		bool bIsShaderResource
 	);
 
 	// guaranteed only to be valid if the vertex buffer is valid and the buffer was created with the SRV flags
@@ -394,17 +402,11 @@ public:
 	*/
 	virtual void InitRHI(FRHICommandListBase& RHICmdList) override
 	{
-		const bool bHadIndexData = Num() > 0;
 		IndexBufferRHI = CreateRHIBuffer(RHICmdList);
 
-		if (IndexBufferRHI && IsSRVNeeded(Indices.GetAllowCPUAccess()) && bHadIndexData)
+		if (IsSRVCreatedByDefault(Indices.GetAllowCPUAccess()))
 		{
-			// If the index buffer is a placeholder we still need to create a FRHIShaderResourceView.
-			SRVValue = RHICmdList.CreateShaderResourceView(
-				IndexBufferRHI,
-				FRHIViewDesc::CreateBufferSRV()
-					.SetType(FRHIViewDesc::EBufferType::Typed)
-					.SetFormat(sizeof(INDEX_TYPE) == 2 ? PF_R16_UINT : PF_R32_UINT));
+			SRVValue = GetOrCreateSRV(RHICmdList);
 		}
 	}
 	
@@ -415,6 +417,32 @@ public:
 		SRVValue.SafeRelease();
 	}
 
+	virtual FShaderResourceViewRHIRef GetOrCreateSRV(FRHICommandListBase& RHICmdList) const override
+	{
+		if (SRVValue.IsValid())
+		{
+			return SRVValue;
+		}
+		
+		if (!IndexBufferRHI)
+		{
+			return {};
+		}
+		
+		if (!IsShaderResource(Indices.GetAllowCPUAccess()))
+		{
+			return {};
+		}
+		
+		FShaderResourceViewRHIRef ExternalSRV = RHICmdList.CreateShaderResourceView(
+				IndexBufferRHI,
+				FRHIViewDesc::CreateBufferSRV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(sizeof(INDEX_TYPE) == 2 ? PF_R16_UINT : PF_R32_UINT));
+		
+		return ExternalSRV;
+	}
+	
 	/**
 	* Serializer for this class
 	* @param Ar - archive to serialize to
@@ -517,7 +545,7 @@ public:
 				Indices.Num(),
 				sizeof(INDEX_TYPE),
 				&Indices,
-				IsSRVNeeded(Indices.GetAllowCPUAccess())
+				IsShaderResource(Indices.GetAllowCPUAccess())
 			);
 		}
 		return nullptr;

@@ -20,6 +20,7 @@
 #include "VulkanRayTracing.h"
 #include "VulkanDescriptorSets.h"
 #include "VulkanChunkedPipelineCache.h"
+#include "VulkanBindlessDescriptorManager.h"
 
 static TAutoConsoleVariable<int32> GRHIAllowAsyncComputeCvar(
 	TEXT("r.Vulkan.AllowAsyncCompute"),
@@ -74,6 +75,13 @@ static TAutoConsoleVariable<int32> GCVarVulkanTempBlockSizeKB(
 	4096,
 	TEXT("Size in KB of the temporary blocks allocate by contexts, used for single use ub allocs and copies (default: 4096KB)."),
 	ECVF_ReadOnly
+);
+
+static TAutoConsoleVariable<int32> GCVarVulkanUseMinimalSubmits(
+	TEXT("r.Vulkan.UseMinimalSubmits"),
+	0,
+	TEXT("Can be specified in device profiles to keep submit counts low on devices with a single queue and single RHI thread."),
+	ECVF_RenderThreadSafe
 );
 
 // Mirror GPixelFormats with format information for buffers
@@ -228,8 +236,9 @@ void FVulkanPhysicalDeviceFeatures::Query(VkPhysicalDevice PhysicalDevice, uint3
 
 FVulkanDevice::FVulkanDevice(FVulkanDynamicRHI* InRHI, VkPhysicalDevice InGpu)
 	: Device(VK_NULL_HANDLE)
-	, MemoryManager(this)
-	, DeferredDeletionQueue(this)
+	, MemoryManager(*this)
+	, DeferredDeletionQueue(*this)
+	, FenceManager(*this)
 	, Gpu(InGpu)
 	, ImmediateContext(nullptr)
 	, PipelineStateCache(nullptr)
@@ -356,7 +365,7 @@ void FVulkanDevice::CreateDevice(TArray<const ANSICHAR*>& DeviceLayers, FVulkanD
 			// - a new family index is available
 			// - Sync2 is available
 			if ((ComputeQueueFamilyIndex == -1) &&
-				(GRHIAllowAsyncComputeCvar.GetValueOnAnyThread() != 0 || GAllowPresentOnComputeQueue.GetValueOnAnyThread() != 0) && 
+				(GRHIAllowAsyncComputeCvar.GetValueOnAnyThread() != 0 || GAllowPresentOnComputeQueue.GetValueOnAnyThread() != 0 || FParse::Param(FCommandLine::Get(), TEXT("ForceAsyncCompute"))) &&
 				(GfxQueueFamilyIndex != FamilyIndex) && 
 				SupportsParallelRendering())
 			{
@@ -490,6 +499,16 @@ void FVulkanDevice::CreateDevice(TArray<const ANSICHAR*>& DeviceLayers, FVulkanD
 
 	SetupDrawMarkers();
 }
+
+bool FVulkanDevice::UseMinimalSubmits() const
+{
+	return (ActiveQueueFamilies.Num() == 1) && 
+		!GRHIGlobals.SupportsParallelRHIExecute &&
+		!FVulkanDynamicRHI::Get().HasInterruptThread() &&
+		!FVulkanDynamicRHI::Get().HasSubmissionThread() &&
+		GCVarVulkanUseMinimalSubmits.GetValueOnRenderThread();
+}
+
 
 #if VULKAN_ENABLE_DRAW_MARKERS
 TAutoConsoleVariable<int32> CVarVulkanDebugMarkers(
@@ -1325,7 +1344,7 @@ void FVulkanDevice::InitGPU()
 		{
 			if (UEExtension->InUse())
 			{
-				UEExtension->PostPhysicalDeviceProperties();
+				UEExtension->PostPhysicalDeviceProperties(OptionalDeviceExtensions);
 			}
 		}
 	}
@@ -1345,8 +1364,6 @@ void FVulkanDevice::InitGPU()
 
 	MemoryManager.Init();
 
-	FenceManager.Init(this);
-
 	StagingManager.Init(this);
 
 	// TempBlockAllocator is currently used for UB uploads and copies
@@ -1363,7 +1380,7 @@ void FVulkanDevice::InitGPU()
 		}
 
 		const int32 VulkanTempBlockSize = GCVarVulkanTempBlockSizeKB.GetValueOnAnyThread() * 1024;
-		TempBlockAllocator = new VulkanRHI::FTempBlockAllocator(this, VulkanTempBlockSize, BlockAlignment, BufferUsageFlags);
+		TempBlockAllocator = new VulkanRHI::FTempBlockAllocator(*this, VulkanTempBlockSize, BlockAlignment, BufferUsageFlags);
 	}
 
 	RenderPassManager = new FVulkanRenderPassManager(*this);
@@ -1412,7 +1429,7 @@ void FVulkanDevice::InitGPU()
 	if (RHISupportsRayTracing(GMaxRHIShaderPlatform) && GetOptionalExtensions().HasRaytracingExtensions())
 	{
 		check(RayTracingCompactionRequestHandler == nullptr);
-		RayTracingCompactionRequestHandler = new FVulkanRayTracingCompactionRequestHandler(this);
+		RayTracingCompactionRequestHandler = new FVulkanRayTracingCompactionRequestHandler(*this);
 	}
 
 	FVulkanPlatform::PostInitGPU(*this);
@@ -1530,7 +1547,7 @@ void FVulkanDevice::NotifyDeletedImage(VkImage Image, bool bRenderTarget)
 	}
 }
 
-void FVulkanDevice::NotifyDeletedGfxPipeline(class FVulkanRHIGraphicsPipelineState* Pipeline)
+void FVulkanDevice::NotifyDeletedGfxPipeline(class FVulkanGraphicsPipelineState* Pipeline)
 {
 	//#todo-rco: Loop through all contexts!
 	if (ImmediateContext && ImmediateContext->PendingGfxState)
@@ -1573,7 +1590,7 @@ FVulkanTransientHeapCache& FVulkanDevice::GetOrCreateTransientHeapCache()
 {
 	if (!TransientHeapCache)
 	{
-		TransientHeapCache = FVulkanTransientHeapCache::Create(this);
+		TransientHeapCache = FVulkanTransientHeapCache::Create(*this);
 	}
 	return *TransientHeapCache;
 }
@@ -1598,7 +1615,7 @@ void FVulkanDevice::GetCalibrationTimestamp(FVulkanTiming& InOutTiming)
 		const bool bHasHostTimeDomain = (CalibratedTimestampInfo[1].timeDomain != VK_TIME_DOMAIN_DEVICE_KHR);
 		const uint32 TimestampCount = bHasHostTimeDomain ? 2 : 1;
 
-		VERIFYVULKANRESULT(VulkanDynamicAPI::vkGetCalibratedTimestampsEXT(GetInstanceHandle(), TimestampCount, CalibratedTimestampInfo, Timestamps, MaxDeviations));
+		VERIFYVULKANRESULT(VulkanDynamicAPI::vkGetCalibratedTimestampsEXT(GetHandle(), TimestampCount, CalibratedTimestampInfo, Timestamps, MaxDeviations));
 
 		InOutTiming.GPUTimestamp = Timestamps[0];
 		switch (CalibratedTimestampInfo[1].timeDomain)
@@ -1695,7 +1712,7 @@ void FVulkanDevice::InitGlobalSamplers()
 	static_assert((uint32)FVulkanShaderHeader::EGlobalSamplerType::Count == 6, "Need to add new global sampler decl!");
 
 	// Make sure if bindless handles are being generated that these samplers are the very first
-	check(!GlobalSamplers[0]->GetBindlessHandle().IsValid() || GlobalSamplers[0]->GetBindlessHandle().GetIndex() == 1);
+	check(!GlobalSamplers[0]->GetBindlessHandle().IsValid() || GlobalSamplers[0]->GetBindlessHandle().GetIndex() == 0);
 }
 
 VkBuffer FVulkanDevice::CreateBuffer(VkDeviceSize BufferSize, VkBufferUsageFlags BufferUsageFlags, VkBufferCreateFlags BufferCreateFlags) const

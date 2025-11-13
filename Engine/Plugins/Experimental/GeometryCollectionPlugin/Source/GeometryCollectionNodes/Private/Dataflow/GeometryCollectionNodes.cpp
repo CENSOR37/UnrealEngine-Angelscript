@@ -44,6 +44,7 @@
 #include "Dataflow/DataflowRenderingViewMode.h"
 #endif
 #include "Dataflow/GeometryCollectionUtils.h"
+#include "Dataflow/DataflowDebugDrawInterface.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GeometryCollectionNodes)
 
@@ -214,11 +215,21 @@ void FLogStringDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDa
 	}
 }
 
+///////////////////////////////////////////////////////////////////////////////////////////////
 
+FBoundingBoxDataflowNode::FBoundingBoxDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid)
+	: FDataflowNode(InParam, InGuid)
+{
+	RegisterInputConnection(&Collection);
+
+	RegisterOutputConnection(&BoundingBox);
+	RegisterOutputConnection(&Center);
+	RegisterOutputConnection(&Dimensions);
+}
 
 void FBoundingBoxDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
 {
-	if (Out->IsA<FBox>(&BoundingBox))
+	if (Out->IsA(&BoundingBox) || Out->IsA(&Center) || Out->IsA(&Dimensions))
 	{
 		const FManagedArrayCollection& InCollection = GetValue<FManagedArrayCollection>(Context, &Collection);
 
@@ -226,8 +237,12 @@ void FBoundingBoxDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const F
 		const FBox& BoundingBoxInCollectionSpace = BoundsFacade.GetBoundingBoxInCollectionSpace();
 
 		SetValue(Context, BoundingBoxInCollectionSpace, &BoundingBox);
+		SetValue(Context, BoundingBoxInCollectionSpace.GetCenter(), &Center);
+		SetValue(Context, BoundingBoxInCollectionSpace.GetSize(), &Dimensions);
 	}
 }
+
+///////////////////////////////////////////////////////////////////////////////////////////////
 
 void FGetBoxLengthsDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
 {
@@ -484,44 +499,180 @@ void FGetRootIndexFromCollectionDataflowNode::Evaluate(UE::Dataflow::FContext& C
 	}
 }
 
+//-----------------------------------------------------------------------------------------------
+
+FGetCentroidsFromCollectionDataflowNode::FGetCentroidsFromCollectionDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid) 
+	: FDataflowNode(InParam, InGuid)
+{
+	RegisterInputConnection(&Collection);
+	RegisterInputConnection(&TransformSelection);
+	RegisterOutputConnection(&Centroids);
+	
+	// This is a temporary solution to store temp data
+	RegisterOutputConnection(&Levels) .SetCanHidePin(true) .SetPinIsHidden(true); 
+
+	PointSize.GetRichCurve()->AddKey(0.f, 12.f);
+	PointSize.GetRichCurve()->AddKey(1.f, 6.f);
+}
+
 void FGetCentroidsFromCollectionDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
 {
-	if (Out->IsA<TArray<FVector>>(&Centroids))
+	if (Out->IsA(&Centroids))
 	{
-		const FManagedArrayCollection& InCollection = GetValue<FManagedArrayCollection>(Context, &Collection);
-		const FDataflowTransformSelection& InTransformSelection = GetValue<FDataflowTransformSelection>(Context, &TransformSelection);
+		TArray<FVector> OutCentroids;
+		TArray<int32> OutLevels;
+
+		FManagedArrayCollection InCollection = GetValue(Context, &Collection);
+
+		Chaos::Facades::FCollectionHierarchyFacade HierarchyFacade(InCollection);
+		if (!HierarchyFacade.HasLevelAttribute())
+		{
+			HierarchyFacade.GenerateLevelAttribute();
+		}
+		
+		const FDataflowTransformSelection& InTransformSelection = GetValue(Context, &TransformSelection);
+
+		const bool bIsSelectionConnected = IsConnected(&TransformSelection);
 
 		GeometryCollection::Facades::FBoundsFacade BoundsFacade(InCollection);
-		const TArray<FVector>& InCentroids = BoundsFacade.GetCentroids();
-
 		GeometryCollection::Facades::FCollectionTransformFacade TransformFacade(InCollection);
-
-		TArray<FVector> CentroidsArr;
-		for (int32 Idx = 0; Idx < InCentroids.Num(); ++Idx)
+		if (BoundsFacade.IsValid() && TransformFacade.IsValid())
 		{
-			const FVector PositionInBoneSpace(InCentroids[Idx]);
+			const TArray<FVector>& InCentroids = BoundsFacade.GetCentroids();
+			const TManagedArray<int32>& TransformToGeometryIndex = BoundsFacade.GetTransformToGeometryIndex();
+			const TManagedArray<int32>& LevelsArr = InCollection.GetAttribute<int32>(FTransformCollection::LevelAttribute, FTransformCollection::TransformGroup);
 
-			// Transform from BoneSpace to CollectionSpace
-			const FTransform CollectionSpaceTransform = TransformFacade.ComputeCollectionSpaceTransform(Idx);
-			const FVector PositionInCollectionSpace = CollectionSpaceTransform.TransformPosition(PositionInBoneSpace);
-
-			if (IsConnected<FDataflowTransformSelection>(&TransformSelection))
+			const int32 NumTransforms = InCollection.NumElements(FTransformCollection::TransformGroup);
+			for (int32 TransformIdx = 0; TransformIdx < NumTransforms; ++TransformIdx)
 			{
-				if (InTransformSelection.IsSelected(Idx))
+				const int32 GeometryIndex = TransformToGeometryIndex.IsValidIndex(TransformIdx) ? TransformToGeometryIndex[TransformIdx] : INDEX_NONE;
+				if (InCentroids.IsValidIndex(GeometryIndex))
 				{
-					CentroidsArr.Add(PositionInCollectionSpace);
+					const FVector PositionInBoneSpace(InCentroids[GeometryIndex]);
+					const FTransform CollectionSpaceTransform = TransformFacade.ComputeCollectionSpaceTransform(TransformIdx);
+					const FVector PositionInCollectionSpace = CollectionSpaceTransform.TransformPosition(PositionInBoneSpace);
+					if (!bIsSelectionConnected || TransformIdx >= InTransformSelection.Num() || InTransformSelection.IsSelected(TransformIdx))
+					{
+						OutCentroids.Add(PositionInCollectionSpace);
+						OutLevels.Add(LevelsArr[TransformIdx]);
+					}
 				}
-			}
-			else
-			{
-				CentroidsArr.Add(PositionInCollectionSpace);
 			}
 		}
 
-		SetValue(Context, MoveTemp(CentroidsArr), &Centroids);
+		SetValue(Context, MoveTemp(OutLevels), &Levels);
+		SetValue(Context, MoveTemp(OutCentroids), &Centroids);
 	}
 }
 
+#if WITH_EDITOR
+bool FGetCentroidsFromCollectionDataflowNode::CanDebugDraw() const
+{
+	return true;
+}
+
+bool FGetCentroidsFromCollectionDataflowNode::CanDebugDrawViewMode(const FName& ViewModeName) const
+{
+	return ViewModeName == UE::Dataflow::FDataflowConstruction3DViewMode::Name;
+}
+
+void FGetCentroidsFromCollectionDataflowNode::DebugDraw(UE::Dataflow::FContext& Context, IDataflowDebugDrawInterface& DataflowRenderingInterface, const FDebugDrawParameters& DebugDrawParameters) const
+{
+	if ((DebugDrawParameters.bNodeIsSelected || DebugDrawParameters.bNodeIsPinned))
+	{
+		if (IsConnected(&Collection))
+		{
+			FManagedArrayCollection InCollection = GetValue(Context, &Collection);
+			Chaos::Facades::FCollectionHierarchyFacade HierarchyFacade(InCollection);
+
+			if (HierarchyFacade.IsValid())
+			{
+				if (!HierarchyFacade.HasLevelAttribute())
+				{
+					HierarchyFacade.GenerateLevelAttribute();
+				}
+				float LevelsMin, LevelsMax;
+				const TManagedArray<int32>& LevelsArr = InCollection.GetAttribute<int32>(FTransformCollection::LevelAttribute, FTransformCollection::TransformGroup);
+
+				GeometryCollection::Facades::FCollectionTransformFacade TransformFacade(InCollection);
+				if (TransformFacade.IsValid())
+				{
+					TransformFacade.ComputeLevelsBounds(LevelsMin, LevelsMax);
+
+					const FDataflowOutput* CentroidsOutput = FindOutput(&Centroids);
+					if (CentroidsOutput)
+					{
+						const TArray<FVector> EmptyArray;
+						const TArray<FVector>& OutCentroids = CentroidsOutput->GetValue<TArray<FVector>>(Context, EmptyArray);
+
+						DataflowRenderingInterface.SetWireframe(true);
+						DataflowRenderingInterface.SetWorldPriority();
+						DataflowRenderingInterface.SetShaded(false);
+						DataflowRenderingInterface.SetColor(Color);
+
+						if (OutCentroids.Num() > 0)
+						{
+							for (int32 Idx = 0; Idx < OutCentroids.Num(); ++Idx)
+							{
+								if (bColorByLevel)
+								{
+									DataflowRenderingInterface.SetColor(UE::Dataflow::Utils::GetColorByLevel(InCollection, LevelsArr[Idx]));
+								}
+
+								float x;
+								if (LevelsMin == LevelsMax)
+								{
+									x = (float)LevelsMin;
+								}
+								else
+								{
+									x = ((float)LevelsArr[Idx] - (float)LevelsMin) / ((float)LevelsMax - (float)LevelsMin);
+								}
+								const float PointSizeComputed = PointSize.GetRichCurveConst()->Eval(x);
+
+								if (bSizeByLevel)
+								{
+									DataflowRenderingInterface.SetPointSize(PointSizeComputed);
+								}
+								else
+								{
+									DataflowRenderingInterface.SetPointSize(Size);
+								}
+
+								DataflowRenderingInterface.DrawPoint(FVector(OutCentroids[Idx]));
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+#endif
+
+//-----------------------------------------------------------------------------------------------
+
+FTransformCollectionDataflowNode::FTransformCollectionDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid)
+	: FDataflowNode(InParam, InGuid)
+{
+	RegisterInputConnection(&Collection);
+	RegisterInputConnection(&TransformSelection);
+	RegisterInputConnection(&Translate);
+	RegisterInputConnection(&Rotate);
+	RegisterInputConnection(&Scale);
+	RegisterInputConnection(&RotationOrder)
+		.SetCanHidePin(true).SetPinIsHidden(true);
+	RegisterInputConnection(&UniformScale)
+		.SetCanHidePin(true).SetPinIsHidden(true);
+	RegisterInputConnection(&RotatePivot)
+		.SetCanHidePin(true).SetPinIsHidden(true);
+	RegisterInputConnection(&ScalePivot)
+		.SetCanHidePin(true).SetPinIsHidden(true);
+	RegisterInputConnection(&bInvertTransformation)
+		.SetCanHidePin(true).SetPinIsHidden(true);
+	
+	RegisterOutputConnection(&Collection, &Collection);
+}
 
 void FTransformCollectionDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
 {
@@ -532,16 +683,21 @@ void FTransformCollectionDataflowNode::Evaluate(UE::Dataflow::FContext& Context,
 		const FVector InTranslate = GetValue(Context, &Translate);
 		const FVector InRotate = GetValue(Context, &Rotate);
 		const FVector InScale = GetValue(Context, &Scale);
+		const ERotationOrderEnum InRotationOrder = GetValue(Context, &RotationOrder);
+		const float InUniformScale = GetValue(Context, &UniformScale);
+		const FVector InRotatePivot = GetValue(Context, &RotatePivot);
+		const FVector InScalePivot = GetValue(Context, &ScalePivot);
+		const bool bInInvertTransformation = GetValue(Context, &bInvertTransformation);
 
-		FTransform NewTransform = GeometryCollection::Facades::FCollectionTransformFacade::BuildTransform(
+		const FTransform NewTransform = GeometryCollection::Facades::FCollectionTransformFacade::BuildTransform(
 			InTranslate,
-			(uint8)RotationOrder,
+			(uint8)InRotationOrder,
 			InRotate,
 			InScale,
-			UniformScale,
-			RotatePivot,
-			ScalePivot,
-			bInvertTransformation);
+			InUniformScale,
+			InRotatePivot,
+			InScalePivot,
+			bInInvertTransformation);
 
 		GeometryCollection::Facades::FCollectionTransformFacade TransformFacade(InCollection);
 
@@ -1710,12 +1866,15 @@ void FVisualizeTetrahedronsDataflowNode::Evaluate(UE::Dataflow::FContext& Contex
 					{
 						const FTransform CollectionSpaceTransform = CollectionSpaceTransforms[TransformIndex];
 						const int32 GeoIndex = TransformToGeometryIndex[TransformIndex];
-						const int32 VertexStart = VertexStartArr[GeoIndex];
-						const int32 VertexCount = VertexCountArr[GeoIndex];
-
-						for (int32 VertexIdx = VertexStart; VertexIdx < VertexStart + VertexCount; ++VertexIdx)
+						if (VertexStartArr.IsValidIndex(GeoIndex))
 						{
-							VerticesInCollectionSpace[VertexIdx] = CollectionSpaceTransform.TransformPosition((FVector)Vertex[VertexIdx]);
+							const int32 VertexStart = VertexStartArr[GeoIndex];
+							const int32 VertexCount = VertexCountArr[GeoIndex];
+
+							for (int32 VertexIdx = VertexStart; VertexIdx < VertexStart + VertexCount; ++VertexIdx)
+							{
+								VerticesInCollectionSpace[VertexIdx] = CollectionSpaceTransform.TransformPosition((FVector)Vertex[VertexIdx]);
+							}
 						}
 					}
 

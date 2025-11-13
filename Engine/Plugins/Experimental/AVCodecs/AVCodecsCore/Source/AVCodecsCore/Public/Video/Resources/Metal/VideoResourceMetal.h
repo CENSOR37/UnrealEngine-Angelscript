@@ -19,68 +19,31 @@ THIRD_PARTY_INCLUDES_END
  * Metal platform video context and resource.
  */
 
-class AVCODECSCORE_API FVideoContextMetal : public FAVContext
+class FVideoContextMetal : public FAVContext
 {
 public:
 	MTL::Device* Device;
 
-	FVideoContextMetal(MTL::Device* Device);
+	AVCODECSCORE_API FVideoContextMetal(MTL::Device* Device);
 };
 
 
-class AVCODECSCORE_API FVideoResourceMetal : public TVideoResource<FVideoContextMetal>
+class FVideoResourceMetal : public TVideoResource<FVideoContextMetal>
 {
 private:
     MTL::Texture* Raw;
 
 public:
-	static FVideoDescriptor GetDescriptorFrom(TSharedRef<FAVDevice> const& Device, MTL::Texture* Raw);
+	static AVCODECSCORE_API FVideoDescriptor GetDescriptorFrom(TSharedRef<FAVDevice> const& Device, MTL::Texture* Raw);
 
-	FORCEINLINE MTL::Texture* GetRaw() const { return Raw; }
+	inline MTL::Texture* GetRaw() const { return Raw; }
 
-	FVideoResourceMetal(TSharedRef<FAVDevice> const& Device, MTL::Texture* Raw, FAVLayout const& Layout);
-    virtual ~FVideoResourceMetal() override;
+	AVCODECSCORE_API FVideoResourceMetal(TSharedRef<FAVDevice> const& Device, MTL::Texture* Raw, FAVLayout const& Layout);
+    AVCODECSCORE_API virtual ~FVideoResourceMetal() override;
 	
-	FAVResult CopyFrom(CVPixelBufferRef Other);
+	AVCODECSCORE_API FAVResult CopyFrom(CVPixelBufferRef Other);
     
-	virtual FAVResult Validate() const override;
-};
-
-/**
- * Passes a CVPixelBufferRef through to the RHI to wrap in an RHI texture without traversing system memory.
- */
-class AVCODECSCORE_API FBulkDataMetal : public FResourceBulkDataInterface
-{
-public:
-    FBulkDataMetal(CFTypeRef InImageBuffer)
-        : ImageBuffer(InImageBuffer)
-    {
-        check(ImageBuffer);
-        CFRetain(ImageBuffer);
-    }
-    virtual ~FBulkDataMetal()
-    {
-        CFRelease(ImageBuffer);
-        ImageBuffer = nullptr;
-    }
-public:
-    virtual void Discard() override
-    {
-        delete this;
-    }
-    virtual const void* GetResourceBulkData() const override
-    {
-        return ImageBuffer;
-    }
-    virtual uint32 GetResourceBulkDataSize() const override
-    {
-        return ImageBuffer ? ~0u : 0;
-    }
-    virtual EBulkDataType GetResourceType() const override
-    {
-        return EBulkDataType::MediaTexture;
-    }
-    CFTypeRef ImageBuffer;
+	AVCODECSCORE_API virtual FAVResult Validate() const override;
 };
 
 DECLARE_TYPEID(FVideoContextMetal, AVCODECSCORE_API);

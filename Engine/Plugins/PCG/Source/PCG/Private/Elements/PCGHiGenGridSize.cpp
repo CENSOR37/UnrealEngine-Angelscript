@@ -2,6 +2,7 @@
 
 #include "Elements/PCGHiGenGridSize.h"
 
+#include "PCGCommon.h"
 #include "PCGComponent.h"
 #include "PCGContext.h"
 #include "PCGGraph.h"
@@ -9,6 +10,8 @@
 #include "PCGPin.h"
 #include "Data/PCGVolumeData.h"
 #include "Helpers/PCGConversion.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGHiGenGridSize)
 
 #define LOCTEXT_NAMESPACE "PCGHiGenGridSizeElement"
 
@@ -72,7 +75,7 @@ TArray<FPCGPreConfiguredSettingsInfo> UPCGHiGenGridSizeSettings::GetPreconfigure
 }
 #endif
 
-EPCGDataType UPCGHiGenGridSizeSettings::GetCurrentPinTypes(const UPCGPin* InPin) const
+FPCGDataTypeIdentifier UPCGHiGenGridSizeSettings::GetCurrentPinTypesID(const UPCGPin* InPin) const
 {
 	check(InPin);
 	// Non-dynamically-typed pins
@@ -80,10 +83,10 @@ EPCGDataType UPCGHiGenGridSizeSettings::GetCurrentPinTypes(const UPCGPin* InPin)
 	{
 		return InPin->Properties.AllowedTypes;
 	}
-
-	// Output pin narrows to union of inputs on first pin
-	const EPCGDataType InputTypeUnion = GetTypeUnionOfIncidentEdges(PCGPinConstants::DefaultInputLabel);
-	return InputTypeUnion != EPCGDataType::None ? InputTypeUnion : EPCGDataType::Any;
+	else
+	{
+		return Super::GetCurrentPinTypesID(InPin);
+	}
 }
 
 TArray<FPCGPinProperties> UPCGHiGenGridSizeSettings::InputPinProperties() const
@@ -268,6 +271,11 @@ void FPCGHiGenGridSizeElement::GetDependenciesCrc(const FPCGGetDependenciesCrcPa
 	}
 
 	OutCrc = Crc;
+}
+
+bool FPCGHiGenGridSizeElement::SupportsGPUResidentData(FPCGContext* InContext) const
+{
+	return PCGSystemSwitches::CVarPassGPUDataThroughGridLinks.GetValueOnAnyThread();
 }
 
 #undef LOCTEXT_NAMESPACE

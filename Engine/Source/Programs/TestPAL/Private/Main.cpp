@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "TestPALLog.h"
 #include "Parent.h"
+#include "Logging/StructuredLog.h"
 #include "Misc/Guid.h"
 #include "Stats/StatsMisc.h"
 #include "HAL/RunnableThread.h"
@@ -320,6 +321,12 @@ int32 SysInfoTest(const TCHAR* CommandLine)
 		ToMB(StatsEx.Shared_Clean), ToMB(StatsEx.Shared_Dirty));
 	UE_LOG(LogTestPAL, Display, TEXT("Private_Clean:%.2fMB Private_Dirty:%.2fMB"),
 		ToMB(StatsEx.Private_Clean), ToMB(StatsEx.Private_Dirty));
+
+	if (StatsEx.bIs_KSM_Enabled)
+	{
+		UE_LOG(LogTestPAL, Display, TEXT("KSM_Process_Profit:%.2fMB"),
+			ToMB(StatsEx.KSM_Process_Profit));
+	}
 #endif // PLATFORM_LINUX
 
 	FEngineLoop::AppPreExit();
@@ -337,6 +344,8 @@ int32 CrashTest(const TCHAR* CommandLine)
 
 	GEngineLoop.PreInit(CommandLine);
 	UE_LOG(LogTestPAL, Display, TEXT("Running crash test (this should not exit)."));
+
+	UE_LOG_CONTEXT("FunctionName", "CrashTest");
 
 	if (FParse::Param(CommandLine, TEXT("logfatal")))
 	{

@@ -25,14 +25,24 @@ void UMassObserverProcessor::PostInitProperties()
 
 	if (HasAnyFlags(RF_ClassDefaultObject) && MyClass->HasAnyClassFlags(CLASS_Abstract) == false)
 	{
-		if (ObservedType != nullptr && Operation != EMassObservedOperation::MAX)
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		if (Operation != EMassObservedOperation::MAX)
+		{
+			ObservedOperations |= (Operation == EMassObservedOperation::Add)
+				? EMassObservedOperationFlags::Add
+				: EMassObservedOperationFlags::Remove;
+			Operation = EMassObservedOperation::MAX;
+		}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+		if (ObservedType != nullptr && ObservedOperations != EMassObservedOperationFlags::None)
 		{
 			Register();
 		}
 		else if (bAutoRegisterWithObserverRegistry)
 		{
-			UE_LOG(LogMass, Error, TEXT("%s attempting to register %s while it\'s misconfigured, Type: %s, Operation: %s")
-				, ANSI_TO_TCHAR(__FUNCTION__), *MyClass->GetName(), *GetNameSafe(ObservedType), *UEnum::GetValueAsString(Operation));
+			UE_LOG(LogMass, Error, TEXT("%hs attempting to register %s while it\'s misconfigured, Type: %s, OperationFlags: %#x")
+				, __FUNCTION__, *MyClass->GetName(), *GetNameSafe(ObservedType), ObservedOperations);
 		}
 	}
 }
@@ -42,7 +52,7 @@ void UMassObserverProcessor::Register()
 	if (bAutoRegisterWithObserverRegistry)
 	{
 		check(ObservedType);
-		UMassObserverRegistry::GetMutable().RegisterObserver(*ObservedType, Operation, GetClass());
+		UMassObserverRegistry::GetMutable().RegisterObserver(ObservedType, static_cast<uint8>(ObservedOperations), GetClass());
 	}
 }
 

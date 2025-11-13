@@ -7,6 +7,7 @@
 #endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassStateTreeTypes.h"
 #include "SmartObjectRuntime.h"
+#include "StateTreePropertyRef.h"
 #include "MassClaimSmartObjectTask.generated.h"
 
 struct FStateTreeExecutionContext;
@@ -19,6 +20,10 @@ namespace UE::MassBehavior
 {
 	struct FStateTreeDependencyBuilder;
 };
+namespace UE::Mass::SmartObject
+{
+	struct FMRUSlotsFragment;
+}
 
 /**
  * Tasks to claim a smart object from search results and release it when done.
@@ -29,8 +34,8 @@ struct FMassClaimSmartObjectTaskInstanceData
 	GENERATED_BODY()
 
 	/** Result of the candidates search request (Input) */
-	UPROPERTY(VisibleAnywhere, Category = Input, meta = (BaseStruct = "/Script/MassSmartObjects.MassSmartObjectCandidateSlots"))
-	FStateTreeStructRef CandidateSlots;
+	UPROPERTY(VisibleAnywhere, Category = Input, meta = (RefType = "/Script/MassSmartObjects.MassSmartObjectCandidateSlots"))
+	FStateTreePropertyRef CandidateSlots;
 
 	UPROPERTY(VisibleAnywhere, Category = Output)
 	FSmartObjectClaimHandle ClaimedSlot;
@@ -54,6 +59,7 @@ protected:
 	MASSAIBEHAVIOR_API virtual void GetDependencies(UE::MassBehavior::FStateTreeDependencyBuilder& Builder) const override;
 
 	TStateTreeExternalDataHandle<FMassSmartObjectUserFragment> SmartObjectUserHandle;
+	TStateTreeExternalDataHandle<UE::Mass::SmartObject::FMRUSlotsFragment, EStateTreeExternalDataRequirement::Optional> SmartObjectMRUSlotsHandle;
 	TStateTreeExternalDataHandle<USmartObjectSubsystem> SmartObjectSubsystemHandle;
 	TStateTreeExternalDataHandle<UMassSignalSubsystem> MassSignalSubsystemHandle;
 

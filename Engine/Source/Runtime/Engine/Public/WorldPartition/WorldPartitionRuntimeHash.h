@@ -101,6 +101,8 @@ public:
 	//~End IWorldPartitionCookPackageObject interface
 
 	const static TCHAR* GetCookedExternalStreamingObjectName() { return TEXT("RuntimeHashExternalStreamingObjectBase"); }
+	ENGINE_API const FString& GetPackagePathToCreate() const;
+	ENGINE_API void SetPackagePathToCreate(const FString& InPath);
 
 protected:
 	virtual void DumpStateLog(FHierarchicalLogArchive& Ar);
@@ -140,6 +142,10 @@ protected:
 
 #if DO_CHECK
 	TWeakObjectPtr<UWorldPartition> TargetInjectedWorldPartition;
+#endif
+
+#if WITH_EDITOR
+	FString PackagePathToCreate;
 #endif
 
 	friend class UWorldPartition;
@@ -207,7 +213,7 @@ class UWorldPartitionRuntimeHash : public UObject
 	URuntimeHashExternalStreamingObjectBase* StoreStreamingContentToExternalStreamingObject(FName InStreamingObjectName) { return StoreStreamingContentToExternalStreamingObject(); }
 
 	ENGINE_API virtual void FlushStreamingContent();
-	ENGINE_API virtual TSubclassOf<URuntimeHashExternalStreamingObjectBase> GetExternalStreamingObjectClass() const PURE_VIRTUAL(UWorldPartitionRuntimeHash::GetExternalStreamingObjectClass, return nullptr;);
+	virtual TSubclassOf<URuntimeHashExternalStreamingObjectBase> GetExternalStreamingObjectClass() const PURE_VIRTUAL(UWorldPartitionRuntimeHash::GetExternalStreamingObjectClass, return nullptr;);
 	ENGINE_API virtual void DumpStateLog(FHierarchicalLogArchive& Ar) const;
 
 	//~Begin Deprecation
@@ -280,6 +286,7 @@ public:
 	virtual bool IsStreaming3D() const { return true; }
 	virtual bool GetShouldMergeStreamingSourceInfo() const { return false; }
 	virtual const FGuid* GetStandaloneHLODActorSourceCellOverride(const FGuid& InActorGuid) const { return nullptr; }
+	virtual const FGuid* GetCustomHLODActorSourceCellOverride(const FGuid& InActorGuid) const { return nullptr; }
 
 	static ENGINE_API URuntimeHashExternalStreamingObjectBase* CreateExternalStreamingObject(TSubclassOf<URuntimeHashExternalStreamingObjectBase> InClass, UObject* InOuter, UWorld* InOuterWorld);
 	ENGINE_API UWorldPartitionRuntimeCell* CreateRuntimeCell(UClass* CellClass, UClass* CellDataClass, const FString& CellName, const FString& CellInstanceSuffix, UObject* InOuter = nullptr);

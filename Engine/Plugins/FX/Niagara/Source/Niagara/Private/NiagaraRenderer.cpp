@@ -103,7 +103,7 @@ public:
 
 	virtual void InitRHI(FRHICommandListBase& RHICmdList) override
 	{
-		const FRHITextureCreateDesc Desc = FRHITextureCreateDesc(*DebugName, Dimension)
+		FRHITextureCreateDesc Desc = FRHITextureCreateDesc(*DebugName, Dimension)
 			.SetExtent(1, 1)
 			.SetDepth(1)
 			.SetArraySize(1)
@@ -112,36 +112,27 @@ public:
 
 		// Create a 1x1 texture.
 
-		uint32 Stride;
 		switch (Dimension)
 		{
 			case ETextureDimension::Texture2D:
-			{
-				Texture = RHICreateTexture(Desc);
-				void* Pixels = RHILockTexture2D(Texture, 0, RLM_WriteOnly, Stride, false);
-				FMemory::Memset(Pixels, 0, Stride);
-				RHIUnlockTexture2D(Texture, 0, 0, false);
-				break;
-			}
-
 			case ETextureDimension::Texture2DArray:
 			{
-				Texture = RHICreateTexture(Desc);
-				void* Pixels = RHILockTexture2DArray(Texture, 0, 0, RLM_WriteOnly, Stride, false);
-				FMemory::Memset(Pixels, 0, Stride);
-				RHIUnlockTexture2DArray(Texture, 0, 0, false);
+				FRHITextureInitializer Initializer = RHICmdList.CreateTextureInitializer(Desc.SetInitActionInitializer());
+				FRHITextureSubresourceInitializer Subresource = Initializer.GetSubresource(FRHITextureInitializer::FSubresourceIndex());
+				FMemory::Memzero(Subresource.Data, Subresource.Size);
+				Texture = Initializer.Finalize();
 				break;
 			}
 
 			case ETextureDimension::Texture3D:
 			{
-				FTextureRHIRef Texture3D = RHICreateTexture(Desc);
+				FTextureRHIRef Texture3D = RHICmdList.CreateTexture(Desc);
 				Texture = Texture3D;
 
 				const FPixelFormatInfo& Info = GPixelFormats[PixelFormat];
 				TArray<uint8, TInlineAllocator<16>> Data;
 				Data.AddZeroed(Info.BlockBytes);
-				RHIUpdateTexture3D(Texture3D, 0, FUpdateTextureRegion3D(0, 0, 0, 0, 0, 0, 1, 1, 1), Info.BlockBytes, Info.BlockBytes, Data.GetData());
+				RHICmdList.UpdateTexture3D(Texture3D, 0, FUpdateTextureRegion3D(0, 0, 0, 0, 0, 0, 1, 1, 1), Info.BlockBytes, Info.BlockBytes, Data.GetData());
 				break;
 			}
 
@@ -160,6 +151,41 @@ public:
 	}
 };
 
+class FNiagaraEmptyByteAddressBufferSRV : public FRenderResource
+{
+public:
+	FNiagaraEmptyByteAddressBufferSRV(const FString& InDebugName) : DebugName(InDebugName) {}
+
+	FString DebugName;
+	FBufferRHIRef Buffer;
+	FShaderResourceViewRHIRef SRV;
+
+	virtual void InitRHI(FRHICommandListBase& RHICmdList) override
+	{
+		constexpr int32 NumBytes = sizeof(FUintVector4);
+
+		FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateByteAddress(*DebugName, NumBytes, 0)
+			.AddUsage(EBufferUsageFlags::Static | EBufferUsageFlags::ShaderResource)
+			.SetInitialState(ERHIAccess::SRVMask)
+			.SetInitActionZeroData();
+
+		Buffer = RHICmdList.CreateBuffer(CreateDesc);
+
+		SRV = RHICmdList.CreateShaderResourceView(
+			Buffer,
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Raw)
+		);
+	}
+
+	virtual void ReleaseRHI() override
+	{
+		SRV.SafeRelease();
+		Buffer.SafeRelease();
+	}
+};
+
 static TGlobalResource<FNiagaraEmptyBufferSRV> DummyFloatBuffer(PF_R32_FLOAT, TEXT("NiagaraRenderer::DummyFloat"));
 static TGlobalResource<FNiagaraEmptyBufferSRV> DummyFloat2Buffer(PF_G16R16F, TEXT("NiagaraRenderer::DummyFloat2"));
 static TGlobalResource<FNiagaraEmptyBufferSRV> DummyFloat4Buffer(PF_A32B32G32R32F, TEXT("NiagaraRenderer::DummyFloat4"));
@@ -169,6 +195,7 @@ static TGlobalResource<FNiagaraEmptyBufferSRV> DummyUIntBuffer(PF_R32_UINT, TEXT
 static TGlobalResource<FNiagaraEmptyBufferSRV> DummyUInt2Buffer(PF_R32G32_UINT, TEXT("NiagaraRenderer::DummyUInt2"));
 static TGlobalResource<FNiagaraEmptyBufferSRV> DummyUInt4Buffer(PF_R32G32B32A32_UINT, TEXT("NiagaraRenderer::DummyUInt4"));
 static TGlobalResource<FNiagaraEmptyBufferSRV> DummyHalfBuffer(PF_R16F, TEXT("NiagaraRenderer::DummyHalf"));
+static TGlobalResource<FNiagaraEmptyByteAddressBufferSRV> DummyByteAddressBuffer(TEXT("NiagaraRenderer::DummyByteAddressBuffer"));
 
 FRHIShaderResourceView* FNiagaraRenderer::GetDummyFloatBuffer()
 {
@@ -213,6 +240,11 @@ FRHIShaderResourceView* FNiagaraRenderer::GetDummyUInt4Buffer()
 FRHIShaderResourceView* FNiagaraRenderer::GetDummyHalfBuffer()
 {
 	return DummyHalfBuffer.SRV;
+}
+
+FRHIShaderResourceView* FNiagaraRenderer::GetDummyByteAddressBuffer()
+{
+	return DummyByteAddressBuffer.SRV;
 }
 
 FParticleRenderData FNiagaraRenderer::TransferDataToGPU(FRHICommandListBase& RHICmdList, FGlobalDynamicReadBuffer& DynamicReadBuffer, const FNiagaraRendererLayout* RendererLayout, TConstArrayView<uint32> IntComponents, const FNiagaraDataBuffer* SrcData)
@@ -350,7 +382,7 @@ void FNiagaraRenderer::Initialize(const UNiagaraRendererProperties* InProps, con
 		Index ++;
 		if (Mat)
 		{
-			BaseMaterialRelevance_GT |= Mat->GetRelevance_Concurrent(FeatureLevel);
+			BaseMaterialRelevance_GT |= Mat->GetRelevance_Concurrent(GetFeatureLevelShaderPlatform_Checked(FeatureLevel));
 
 			// If partial depth was sampled, we need to make sure this emitter does not end up in it but only in this full depth texture.
 			// For exemple, this is to avoid self collision.
@@ -527,13 +559,17 @@ void FNiagaraRenderer::ProcessMaterialParameterBindings(const FNiagaraRendererMa
 						{
 							UObject* Var = nullptr;
 							InEmitter->GetBoundRendererValue_GT(Binding.GetParamMapBindableVariable(), Binding.NiagaraChildVariable, &Var);
-							if (Var)
+							UTexture* Tex = Cast<UTexture>(Var);
+							if (Tex && Tex->GetResource())
 							{
-								UTexture* Tex = Cast<UTexture>(Var);
-								if (Tex && Tex->GetResource() != nullptr)
-								{
-									MatDyn->SetTextureParameterValue(Binding.MaterialParameterName, Tex);
-								}
+								MatDyn->SetTextureParameterValue(Binding.MaterialParameterName, Tex);
+							}
+							// Not a valid texture?  Setting nullptr will not remove the override and set to default.
+							// We have to do this manually getting the parent material default.
+							else if ( const UMaterial* ParentMaterial = MatDyn->GetMaterial() )
+							{
+								ParentMaterial->GetTextureParameterValue(Binding.MaterialParameterName, Tex, false);
+								MatDyn->SetTextureParameterValue(Binding.MaterialParameterName, Tex);
 							}
 						}
 					}

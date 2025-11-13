@@ -257,6 +257,11 @@ void SCurveEditor::Construct(const FArguments& InArgs)
 		FCanExecuteAction::CreateLambda( []{ return true; } ),
 		FIsActionChecked::CreateLambda( [this]{ return Settings->GetTangentVisibility() == ECurveEditorTangentVisibility::AllTangents; } ) );
 
+	Commands->MapAction(FCurveEditorCommands::Get().SetUserTangentsVisibility,
+		FExecuteAction::CreateLambda( [this]{ Settings->SetTangentVisibility( ECurveEditorTangentVisibility::UserTangents ); } ),
+		FCanExecuteAction::CreateLambda( []{ return true; } ),
+		FIsActionChecked::CreateLambda( [this]{ return Settings->GetTangentVisibility() == ECurveEditorTangentVisibility::UserTangents; } ) );
+	
 	Commands->MapAction(FCurveEditorCommands::Get().SetSelectedKeysTangentVisibility,
 		FExecuteAction::CreateLambda( [this]{ Settings->SetTangentVisibility( ECurveEditorTangentVisibility::SelectedKeys ); } ),
 		FCanExecuteAction::CreateLambda( []{ return true; } ),
@@ -608,6 +613,7 @@ TSharedRef<SWidget> SCurveEditor::CreateCurveSelectionWidget() const
 					.UncheckedImage(FAppStyle::Get().GetBrush("Icons.Hidden"))
 					.UncheckedHoveredImage(FAppStyle::Get().GetBrush("Icons.Hidden"))
 					.UncheckedPressedImage(FAppStyle::Get().GetBrush("Icons.Hidden"))
+					.Padding(8.0f)
 				]
 
 				+ SHorizontalBox::Slot()
@@ -626,6 +632,7 @@ TSharedRef<SWidget> SCurveEditor::CreateCurveSelectionWidget() const
 					.UncheckedImage(FAppStyle::Get().GetBrush("Icons.Unlock"))
 					.UncheckedHoveredImage(FAppStyle::Get().GetBrush("Icons.Unlock"))
 					.UncheckedPressedImage(FAppStyle::Get().GetBrush("Icons.Unlock"))
+					.Padding(8.0f)
 					.Visibility(bCanEditTrack ? EVisibility::Visible : EVisibility::Collapsed)
 				]
 			];
@@ -3833,6 +3840,9 @@ void SCurveEditor::RefreshDetailsView()
 	//To clean up dangling references
 	EmptyAllSelection();
 	EmptyAllCurveViewModels();
+
+	// Refresh will still happen in the current frame, but it's important to make it asynchronous because its possible the user sets value through property handle multiple times inside an atomic action
+	// Making it synchronous will invalidate property nodes for all the subsequent property handle set value operation.
 	RegisterActiveTimer(0.f, FWidgetActiveTimerDelegate::CreateSPLambda(
 		this,
 		[this](double, float)

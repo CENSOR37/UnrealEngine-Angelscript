@@ -5,6 +5,7 @@
 #include "ISourceControlProvider.h"
 #include "ISourceControlModule.h"
 #include "ISourceControlWindowsModule.h"
+#include "SourceControlProviders.h"
 #include "SourceControlWindows.h"
 #include "UnsavedAssetsTrackerModule.h"
 #include "FileHelpers.h"
@@ -22,6 +23,7 @@
 #include "EditorModeManager.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/MessageDialog.h"
+#include "Misc/ScopedSlowTask.h"
 #include "RevisionControlStyle/RevisionControlStyle.h"
 #include "Bookmarks/BookmarkScoped.h"
 #include "Styling/StyleColors.h"
@@ -136,12 +138,12 @@ bool FSourceControlCommands::SubmitContent_IsVisible()
 		return false;
 	}
 
-	if (ISourceControlModule::Get().GetProvider().GetName() == TEXT("Unreal Revision Control"))
+	if (ISourceControlModule::Get().GetProvider().GetName() == SourceControlProviders::GetUrcProviderName())
 	{
 		return false;
 	}
 
-	return true;
+	return ISourceControlModule::Get().IsEnabled();
 }
 
 bool FSourceControlCommands::ViewSnapshotHistory_CanExecute()
@@ -151,7 +153,7 @@ bool FSourceControlCommands::ViewSnapshotHistory_CanExecute()
 
 bool FSourceControlCommands::ViewSnapshotHistory_IsVisible()
 {
-	return ISourceControlModule::Get().GetProvider().GetName() == TEXT("Unreal Revision Control");
+	return ISourceControlModule::Get().GetProvider().GetName() == SourceControlProviders::GetUrcProviderName();
 }
 
 void FSourceControlCommands::ViewChangelists_Clicked()
@@ -230,12 +232,16 @@ void FSourceControlCommands::RevertAllModifiedFiles_Clicked()
 		const bool bPromptUserToSave = false;
 		const bool bSaveMapPackages = true;
 		const bool bSaveContentPackages = true;
-		const bool bFastSave = true;
+		const bool bFastSave = false;
 		const bool bNotifyNoPackagesSaved = false;
 		const bool bCanBeDeclined = false;
 		FEditorFileUtils::SaveDirtyPackages(bPromptUserToSave, bSaveMapPackages, bSaveContentPackages, bFastSave, bNotifyNoPackagesSaved, bCanBeDeclined);
 
 		FBookmarkScoped BookmarkScoped;
+		FScopedSlowTask SlowTaskScoped(1.f, NSLOCTEXT("SourceControl", "RevertAll", "Reverting change(s)..."));
+		SlowTaskScoped.MakeDialog();
+		SlowTaskScoped.EnterProgressFrame(1.f);
+
 		FSourceControlWindows::RevertAllChangesAndReloadWorld();
 	}
 }

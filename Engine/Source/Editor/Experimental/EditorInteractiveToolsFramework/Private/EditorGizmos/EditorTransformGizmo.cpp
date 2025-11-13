@@ -10,6 +10,8 @@
 #include "Misc/AssertionMacros.h"
 #include "Templates/Casts.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(EditorTransformGizmo)
+
 #define LOCTEXT_NAMESPACE "UEditorTransformGizmo"
 
 DEFINE_LOG_CATEGORY_STATIC(LogEditorTransformGizmo, Log, All);
@@ -27,6 +29,22 @@ void UEditorTransformGizmo::Render(IToolsContextRenderAPI* RenderAPI)
 	if (bEngineShowFlagsModeWidget)
 	{
 		Super::Render(RenderAPI);
+	}
+}
+
+void UEditorTransformGizmo::DrawHUD(FCanvas* Canvas, IToolsContextRenderAPI* RenderAPI)
+{
+	const FSceneView* SceneView = RenderAPI ? RenderAPI->GetSceneView() : nullptr;
+	const FSceneViewFamily* SceneViewFamily = SceneView ? SceneView->Family : nullptr;
+	if (!SceneViewFamily)
+	{
+		return;
+	}
+
+	const bool bEngineShowFlagsModeWidget = SceneViewFamily->EngineShowFlags.ModeWidgets && !SceneViewFamily->EngineShowFlags.Game;
+	if (bEngineShowFlagsModeWidget)
+	{
+		Super::DrawHUD(Canvas, RenderAPI);
 	}
 }
 

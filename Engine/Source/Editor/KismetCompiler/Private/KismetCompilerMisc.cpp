@@ -199,8 +199,8 @@ static bool DoesTypeNotMatchProperty(UEdGraphPin* SourcePin, const FEdGraphPinTy
 			FObjectPropertyBase* ObjProperty = CastField<FObjectPropertyBase>(TestProperty);
 			if (ObjProperty != nullptr && ObjProperty->PropertyClass)
 			{
-				const UClass* OutputClass = (Direction == EGPD_Output) ? ObjectType : ObjProperty->PropertyClass;
-				const UClass* InputClass  = (Direction == EGPD_Output) ? ObjProperty->PropertyClass : ObjectType;
+				const UClass* OutputClass = (Direction == EGPD_Output) ? ObjectType : ObjProperty->PropertyClass.Get();
+				const UClass* InputClass  = (Direction == EGPD_Output) ? ObjProperty->PropertyClass.Get() : ObjectType;
 
 				// Fixup stale types to avoid unwanted mismatches during the reinstancing process
 				if (OutputClass->HasAnyClassFlags(CLASS_NewerVersionExists))
@@ -769,9 +769,17 @@ bool FKismetCompilerUtilities::ValidateSelfCompatibility(const UEdGraphPin* Pin,
 
 UEdGraphPin* FKismetCompilerUtilities::GenerateAssignmentNodes(class FKismetCompilerContext& CompilerContext, UEdGraph* SourceGraph, UK2Node* CallBeginSpawnNode, UEdGraphNode* SpawnNode, UEdGraphPin* CallBeginResult, const UClass* ForClass, const UEdGraphPin* CallBeginClassInput)
 {
+	static const FName ProblemBPClassName(TEXT("QuestUpdatesLog_C"));
 	static const FName ObjectParamName(TEXT("Object"));
 	static const FName ValueParamName(TEXT("Value"));
 	static const FName PropertyNameParamName(TEXT("PropertyName"));
+
+	bool bDoTempValidate = false;
+	int32 NumAssignments = 0;
+	if(CompilerContext.NewClass && CompilerContext.NewClass->GetFName() == ProblemBPClassName)
+	{
+		bDoTempValidate = true;
+	}
 
 	const UEdGraphSchema_K2* Schema = CompilerContext.GetSchema();
 	UEdGraphPin* LastThen = CallBeginSpawnNode->GetThenPin();
@@ -915,6 +923,8 @@ UEdGraphPin* FKismetCompilerUtilities::GenerateAssignmentNodes(class FKismetComp
 			}
 			else if (UFunction* SetByNameFunction = Schema->FindSetVariableByNameFunction(OrgPin->PinType))
 			{
+				++NumAssignments;
+
 				UK2Node_CallFunction* SetVarNode = nullptr;
 				if (OrgPin->PinType.IsArray())
 				{
@@ -980,6 +990,17 @@ UEdGraphPin* FKismetCompilerUtilities::GenerateAssignmentNodes(class FKismetComp
 				}
 			}
 		}
+	}
+
+	if(bDoTempValidate)
+	{
+		ensureMsgf(
+			NumAssignments == 4, 
+				TEXT("Incorrect link set detected, %d %s %s %d"), 
+				NumAssignments, 
+				*ForClass->GetName(), 
+				ForClass->bLayoutChanging ? TEXT("layout changing") : TEXT("layout NOT changing"),
+				ForClass->PropertiesSize);
 	}
 
 	return LastThen;
@@ -1707,7 +1728,7 @@ FFieldVariant FKismetCompilerUtilities::CheckPropertyNameOnScope(UStruct* Scope,
 {
 	FString NameStr = PropertyName.ToString();
 
-	if (UObject* ExistingObject = FindObject<UObject>(Scope, *NameStr, false))
+	if (UObject* ExistingObject = FindObject<UObject>(Scope, *NameStr, EFindObjectFlags::None))
 	{
 		return ExistingObject;
 	}
@@ -2238,10 +2259,20 @@ ConvertibleSignatureMatchResult FKismetCompilerUtilities::DoSignaturesHaveConver
 		TFieldIterator<FProperty> PropAIt(A);
 		TFieldIterator<FProperty> PropBIt(B);
 
-		while (PropAIt)
+		while (PropAIt && (PropAIt->PropertyFlags & CPF_Parm))
 		{
-			if (PropBIt)
+			if (PropBIt && (PropBIt->PropertyFlags & CPF_Parm))
 			{
+				// @todo: we should probably check these flags, but I'm unsure
+				// if it's strictly necessary to prevent binding e.g. a blueprint function
+				// that takes a struct by value from a delegate that takes a reference:
+				//const uint64 PropertyMash = PropAIt->PropertyFlags ^ PropBIt->PropertyFlags;
+				//const uint64 IgnoreFlags = UFunction::GetDefaultIgnoredSignatureCompatibilityFlags();
+				//if((PropertyMash & ~IgnoreFlags) != 0)
+				//{
+				//	return ConvertibleSignatureMatchResult::Different;
+				//}
+
 				if (!FStructUtils::ArePropertiesTheSame(*PropAIt, *PropBIt, false))
 				{
 					bool bHasConvertibleProperties =
@@ -2265,7 +2296,7 @@ ConvertibleSignatureMatchResult FKismetCompilerUtilities::DoSignaturesHaveConver
 		}
 
 		// If PropBIt still has parameters, then there was a mismatch
-		return PropBIt ? ConvertibleSignatureMatchResult::Different : ConvertibleSignatureMatchResult::HasConvertibleFloatParams;
+		return (PropBIt && PropBIt->PropertyFlags & CPF_Parm) ? ConvertibleSignatureMatchResult::Different : ConvertibleSignatureMatchResult::HasConvertibleFloatParams;
 	}
 
 	return ConvertibleSignatureMatchResult::ExactMatch;
@@ -2303,7 +2334,7 @@ void FNodeHandlingFunctor::ResolveAndRegisterScopedTerm(FKismetFunctionContext& 
 		{
 			Term->SetVarTypeLocal(true);
 		}
-		else if (BoundProperty->HasAnyPropertyFlags(CPF_BlueprintReadOnly) || (Context.IsConstFunction() && Context.NewClass && Context.NewClass->IsChildOf(SearchScope)))
+		else if (BoundProperty->HasAnyPropertyFlags(CPF_BlueprintReadOnly) || (Context.IsConstFunction() && Context.NewClass->IsChildOf(SearchScope)))
 		{
 			// Read-only variables and variables in const classes are both const
 			Term->bIsConst = true;
@@ -2730,10 +2761,12 @@ void FKismetFunctionContext::FinalSortLinearExecList()
 		}
 
 		// Start next chain if the current is done
-		while (NodesToStartNextChain.Num() && !NextNode)
+		for (auto Iter = NodesToStartNextChain.CreateIterator(); !NextNode && Iter; ++Iter)
 		{
-			auto Iter = NodesToStartNextChain.CreateIterator();
-			NextNode = UnsortedExecutionSet.Remove(*Iter) ? *Iter : NULL;
+			if (UnsortedExecutionSet.Remove(*Iter))
+			{
+				NextNode = *Iter;
+			}
 			Iter.RemoveCurrent();
 		}
 

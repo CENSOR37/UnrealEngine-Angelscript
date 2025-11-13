@@ -23,20 +23,113 @@
 
 #include "Blueprint/UserWidget.h"
 #include "ContextObjectStore.h"
+#include "Overlay/SDraggableBoxOverlay.h"
 #include "Utility/ScriptableToolContextObjects.h"
 #include "Slate/SObjectWidget.h"
-#include "ModelingWidgets/SDraggableBox.h"
 #include "Components/Widget.h"
 
 
 #include "UObject/EnumProperty.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ScriptableInteractiveTool)
+
 #define LOCTEXT_NAMESPACE "UScriptableInteractiveTool"
+
+DECLARE_LOG_CATEGORY_CLASS(LogScriptableInteractiveTool, Log, All);
 
 namespace ScriptableInteractiveToolLocals
 {
 	class SScriptableToolViewportOverlayDragContainer : public SObjectWidget
 	{ };
+}
+namespace UELocal
+{
+
+	template<typename PropertyType>
+	PropertyType* FindValidPropertyByTypeAndName(
+		UScriptableInteractiveToolPropertySet* PropertySet,
+		FString PropertyName,
+		FString CallerString)
+	{
+		if (PropertySet == nullptr)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("%s: Property Set is null"), *CallerString);
+			return nullptr;
+		}
+
+		for (TFieldIterator<FProperty> PropIt(PropertySet->GetClass(), EFieldIterationFlags::None); PropIt; ++PropIt)
+		{
+			FProperty* Property = *PropIt;
+			if (Property->GetName() == PropertyName)
+			{
+				if (PropertyType* TypedProp = CastField<PropertyType>(*PropIt))
+				{
+					return TypedProp;
+				}
+				else
+				{
+					UE_LOG(LogTemp, Warning, TEXT("%s: Property %s does not have a compatible Type"), *CallerString, *PropertyName);
+					return nullptr;
+				}
+			}
+		}
+
+		UE_LOG(LogTemp, Warning, TEXT("%s: Could not find a Property named %s in the Property Set %s"), *CallerString, *PropertyName,
+			*PropertySet->GetName());
+		return nullptr;
+	}
+
+} // end namespace UELocal
+
+
+UScriptableInteractiveToolPropertySet* UScriptableInteractiveToolPropertySet::SetPropertyAsReadOnly(FString PropertyName, bool bReadOnly)
+{
+	FProperty* Property = UELocal::FindValidPropertyByTypeAndName<FProperty>(
+		this, PropertyName, TEXT("SetReadOnly"));
+	if (Property == nullptr)
+	{
+		return this;
+	}
+	if (!bReadOnly)
+	{
+		Property->ClearPropertyFlags(EPropertyFlags::CPF_EditConst);
+	}
+	else
+	{
+		Property->SetPropertyFlags(EPropertyFlags::CPF_EditConst);
+	}
+
+	if (UScriptableInteractiveTool* OwningTool = ParentTool.Get())
+	{
+		OwningTool->OnPropertyModifiedDirectlyByTool.Broadcast(this);
+	}
+
+	return this;
+}
+
+UScriptableInteractiveToolPropertySet* UScriptableInteractiveToolPropertySet::SetPropertyAsHidden(FString PropertyName, bool bHidden)
+{
+	FProperty* Property = UELocal::FindValidPropertyByTypeAndName<FProperty>(
+		this, PropertyName, TEXT("SetHidden"));
+	if (Property == nullptr)
+	{
+		return this;
+	}
+	if (bHidden)
+	{
+		Property->ClearPropertyFlags(EPropertyFlags::CPF_Edit);
+	}
+	else
+	{
+		Property->SetPropertyFlags(EPropertyFlags::CPF_Edit);
+	}
+
+	if (UScriptableInteractiveTool* OwningTool = ParentTool.Get())
+	{
+		OwningTool->OnPropertyModifiedDirectlyByTool.Broadcast(this);
+	}
+
+	return this;
 }
 
 UScriptableInteractiveTool* UScriptableInteractiveToolPropertySet::GetOwningTool(EToolsFrameworkOutcomePins& Outcome)
@@ -371,8 +464,8 @@ void UScriptableInteractiveTool::SetTargetWorld(UWorld* World)
 }
 
 UWorld* UScriptableInteractiveTool::GetWorld() const 
-{ 
-	return TargetWorld.Get(); 
+{
+	return TargetWorld.Get() ; 
 }
 
 
@@ -520,44 +613,6 @@ UScriptableInteractiveToolPropertySet* UScriptableInteractiveTool::SavePropertyS
 
 
 
-namespace UELocal
-{
-
-template<typename PropertyType>
-PropertyType* FindValidPropertyByTypeAndName(
-	UScriptableInteractiveToolPropertySet* PropertySet,
-	FString PropertyName,
-	FString CallerString )
-{
-	if ( PropertySet == nullptr )
-	{
-		UE_LOG(LogTemp, Warning, TEXT("%s: Property Set is null"), *CallerString);
-		return nullptr;
-	}
-
-	for (TFieldIterator<FProperty> PropIt(PropertySet->GetClass(), EFieldIterationFlags::None); PropIt; ++PropIt)
-	{
-		FProperty* Property = *PropIt;
-		if (Property->GetName() == PropertyName)
-		{
-			if (PropertyType* TypedProp = CastField<PropertyType>(*PropIt))
-			{
-				return TypedProp;
-			}
-			else
-			{
-				UE_LOG(LogTemp, Warning, TEXT("%s: Property %s does not have a compatible Type"), *CallerString, *PropertyName);
-				return nullptr;
-			}
-		}
-	}
-
-	UE_LOG(LogTemp, Warning, TEXT("%s: Could not find a Property named %s in the Property Set %s"), *CallerString, *PropertyName, 
-		*PropertySet->GetName());
-	return nullptr;
-}
-
-} // end namespace UELocal
 
 
 UScriptableInteractiveToolPropertySet* UScriptableInteractiveTool::WatchFloatProperty(
@@ -1172,11 +1227,11 @@ void UScriptableInteractiveTool::AddLogMessage(FText Message, bool bHighlighted)
 	{
 		if (bHighlighted)
 		{
-			UE_LOG(LogTemp, Warning, TEXT("%s"), *Message.ToString() );
+			UE_LOG(LogScriptableInteractiveTool, Warning, TEXT("%s"), *Message.ToString() );
 		}
 		else
 		{
-			UE_LOG(LogTemp, Log, TEXT("%s"), *Message.ToString() );
+			UE_LOG(LogScriptableInteractiveTool, Display, TEXT("%s"), *Message.ToString() );
 		}
 	}
 }
@@ -1224,7 +1279,10 @@ TArray<UToolTarget*> UScriptableInteractiveTool::GetToolTargets() const
 }
 
 
-
+AActor* UScriptableInteractiveTool::GetDrawableGeometryActor() const
+{
+	return ToolDrawableGeometry ? ToolDrawableGeometry->GetActor() : nullptr;
+}
 
 UScriptableToolLineSet* UScriptableInteractiveTool::GetDefaultLineSet() const
 {
@@ -1270,6 +1328,25 @@ UScriptableToolTriangleSet* UScriptableInteractiveTool::AddTriangleSet()
 }
 
 
+void UScriptableInteractiveTool::SetToolPanelToolHeaderWidget(UUserWidget* Widget)
+{
+	ToolPanelToolHeaderWidget = Widget;
+
+	// Must invoke TakeWidget here to ensure that the underlying Slate widget is created
+	// on this call, otherwise calls to set properties on the widget will fail during
+	// OnScriptSetup.
+	if (ToolPanelToolHeaderWidget)
+	{
+		ToolPanelToolHeaderWidget->TakeWidget();
+	}
+}
+
+TSharedRef<SWidget> UScriptableInteractiveTool::GetToolPanelToolHeaderWidget() const
+{
+	return ToolPanelToolHeaderWidget ? ToolPanelToolHeaderWidget->TakeWidget() : SNullWidget::NullWidget;
+}
+
+
 void UScriptableInteractiveTool::SetOverlayWidget(UUserWidget* Widget, bool bMakeDraggable )
 {
 	UContextObjectStore* ContextStore = GetToolManager()->GetContextObjectStore();
@@ -1283,7 +1360,7 @@ void UScriptableInteractiveTool::SetOverlayWidget(UUserWidget* Widget, bool bMak
 			TSharedRef<SWidget> WrappedWidget = Widget->TakeDerivedWidget<ScriptableInteractiveToolLocals::SScriptableToolViewportOverlayDragContainer>([](UUserWidget* Widget, TSharedRef<SWidget> Content) {
 				return SNew(ScriptableInteractiveToolLocals::SScriptableToolViewportOverlayDragContainer, Widget)
 					[
-						SNew(SDraggableBoxOverlay)
+						SNew(UE::ToolWidgets::SDraggableBoxOverlay)
 						[
 							Content
 						]
@@ -1308,6 +1385,17 @@ void UScriptableInteractiveTool::ClearOverlayWidget()
 	if (ViewportWidgetAPI)
 	{
 		ViewportWidgetAPI->ClearOverlayWidget();
+	}
+}
+
+void UScriptableInteractiveTool::SetFocusInViewport()
+{
+	UContextObjectStore* ContextStore = GetToolManager()->GetContextObjectStore();
+
+	UScriptableToolViewportFocusAPI* ViewportFocusAPI = ContextStore->FindContext< UScriptableToolViewportFocusAPI>();
+	if (ViewportFocusAPI)
+	{
+		ViewportFocusAPI->SetFocusInViewport();
 	}
 }
 

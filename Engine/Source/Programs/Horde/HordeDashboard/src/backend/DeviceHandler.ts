@@ -1,3 +1,5 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
 import moment from "moment";
 import backend from "../backend";
 import { GetDevicePlatformResponse, GetDevicePoolResponse, GetDeviceReservationResponse, GetDevicePoolTelemetryResponse, GetDevicePlatformTelemetryResponse, GetDeviceResponse, GetUserResponse, DevicePoolTelemetryQuery } from "../backend/Api";
@@ -107,6 +109,10 @@ export class DeviceHandler extends PollBase {
             });
 
          }
+
+         const uniqueTags = new Set<string>(); 
+         this.devices.forEach(device => device.tags?.forEach(tag => uniqueTags.add(tag)))
+         this.tags = Array.from(uniqueTags);
          
          this.loaded = true;         
          this.setUpdated();
@@ -295,6 +301,8 @@ export class DeviceHandler extends PollBase {
    }
 
    loaded = false;
+
+   tags: string[] = [];
 
    private devices: GetDeviceResponse[] = [];
 

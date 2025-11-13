@@ -3,63 +3,109 @@
 #include "Materials/MaterialIRModule.h"
 #include "Materials/MaterialIR.h"
 #include "Materials/MaterialIRTypes.h"
+#include "Materials/MaterialIRInternal.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialAttributeDefinitionMap.h"
+#include "ParameterCollection.h"
 
 #if WITH_EDITOR
 
 FMaterialIRModule::FMaterialIRModule()
 {
-	for (int32 i = 0; i < MIR::NumStages; ++i)
-	{
-		RootBlock[i] = new MIR::FBlock;
-	}
 }
 
 FMaterialIRModule::~FMaterialIRModule()
 {
 	Empty();
-
-	for (int32 i = 0; i < MIR::NumStages; ++i)
-	{
-		delete RootBlock[i];
-	}
 }
 
 void FMaterialIRModule::Empty()
 {
-	for (int32 i = 0; i < MIR::NumStages; ++i)
-	{
-		RootBlock[i]->Instructions = nullptr;
-		Outputs[i].Empty();
-	}
-
-	for (MIR::FValue* Value : Values)
-	{
-		FMemory::Free(Value);
-	}
-
+	Errors.Empty();
+	ShadingModelsFromCompilation = {};
+	FunctionHLSLs.Empty();
+	ParameterCollections.Empty();
+	EnvironmentDefines.Empty();
+	UserStrings.Empty();
+	ParameterIdToData.Empty();
+	ParameterInfoToId.Empty();
+	Statistics = {};
+	MIR::ZeroArray(TArrayView<MIR::FValue*>{ PropertyValues, MP_MAX });
+	EntryPoints.Empty();
 	Values.Empty();
+	CompilationOutput = {};
+	Allocator.Flush();
 
-	// Reset module statistics.
+	// Initialize statistics used external input usage mask.
 	for (int i = 0; i < MIR::NumStages; ++i)
 	{
 		Statistics.ExternalInputUsedMask[i].Init(false, (int)MIR::EExternalInput::Count);
 	}
-
-	Statistics.NumVertexTexCoords = 0;
-	Statistics.NumPixelTexCoords = 0;
-
-	Allocator.Flush();
 }
 
-const TCHAR* FMaterialIRModule::PushUserString(FString InString)
+int32 FMaterialIRModule::AddEntryPoint(FStringView Name, MIR::EStage Stage, int32 NumOutputs)
 {
-	UserStrings.Add(MoveTemp(InString));
-	return GetData(UserStrings.Last());
+	uint32 Index = EntryPoints.Num();
+
+	EntryPoints.Push({
+		.Name = InternString(Name),
+		.Stage = Stage,
+		.RootBlock = {},
+		.Outputs = AllocateArray<MIR::FValue*>(NumOutputs),
+	});
+
+	MIR::ZeroArray(EntryPoints.Last().Outputs);
+
+	return Index;
+}
+
+FStringView FMaterialIRModule::InternString(FStringView InString)
+{
+	// Allocate the buffer to contain the string
+	FStringView::ElementType* String = (FStringView::ElementType*)Allocator.PushBytes(InString.NumBytes() + sizeof(FStringView::ElementType), alignof(FStringView::ElementType));
+
+	// Copy the string over to the interned location
+	FMemory::Memcpy(String, InString.GetData(), InString.NumBytes());
+
+	// Mark the null-character at the end
+	String[InString.Len()] = 0;
+
+	return { String, InString.Len() };
 }
 
 void FMaterialIRModule::AddError(UMaterialExpression* Expression, FString Message)
 {
 	Errors.Push({ Expression, MoveTemp(Message) });
+}
+
+int32 FMaterialIRModule::FindOrAddParameterCollection(UMaterialParameterCollection* ParameterCollection)
+{
+	int32 CollectionIndex = ParameterCollections.Find(ParameterCollection);
+
+	if (CollectionIndex == INDEX_NONE)
+	{
+		if (ParameterCollections.Num() >= MaxNumParameterCollectionsPerMaterial)
+		{
+			return INDEX_NONE;
+		}
+		else
+		{
+			ParameterCollections.Add(ParameterCollection);
+			CollectionIndex = ParameterCollections.Num() - 1;
+		}
+	}
+
+	return CollectionIndex;
+}
+
+void FMaterialIRModule::AddShadingModel(EMaterialShadingModel InShadingModel)
+{
+	ShadingModelsFromCompilation.AddShadingModel(InShadingModel);
+}
+
+bool FMaterialIRModule::IsMaterialPropertyUsed(EMaterialProperty InProperty) const
+{
+	return PropertyValues[InProperty] && !PropertyValues[InProperty]->EqualsConstant(FMaterialAttributeDefinitionMap::GetDefaultValue(InProperty));
 }
 
 #endif // #if WITH_EDITOR

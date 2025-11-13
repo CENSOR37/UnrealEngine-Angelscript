@@ -10,6 +10,8 @@
 #include "Tasks/Task.h"
 #include "MovieGraphDefaultRenderer.generated.h"
 
+#define UE_API MOVIERENDERPIPELINECORE_API
+
 // Forward Declares
 class UMovieGraphRenderPassNode;
 class UTextureRenderTarget2D;
@@ -88,6 +90,7 @@ namespace UE::MovieGraph::DefaultRenderer
 			, TargetGamma(0.f)
 			, bForceLinearGamma(false)
 			, PixelFormat(EPixelFormat::PF_Unknown)
+			, bIncludeInPreviewWindow(true)
 		{
 		}
 
@@ -96,12 +99,16 @@ namespace UE::MovieGraph::DefaultRenderer
 		bool bForceLinearGamma;
 		EPixelFormat PixelFormat;
 
+		/** Whether this render target is shown in the "preview" window that displays during a render. */
+		bool bIncludeInPreviewWindow;
+
 		bool operator == (const FRenderTargetInitParams& InRHS) const
 		{
 			return Size == InRHS.Size
 				&& TargetGamma == InRHS.TargetGamma
 				&& bForceLinearGamma == InRHS.bForceLinearGamma
-				&& PixelFormat == InRHS.PixelFormat;
+				&& PixelFormat == InRHS.PixelFormat
+				&& bIncludeInPreviewWindow == InRHS.bIncludeInPreviewWindow;
 		}
 
 		bool operator != (const FRenderTargetInitParams& InRHS) const
@@ -111,7 +118,11 @@ namespace UE::MovieGraph::DefaultRenderer
 
 		friend uint32 GetTypeHash(FRenderTargetInitParams Params)
 		{
-			return HashCombineFast(GetTypeHash(Params.Size), HashCombineFast(GetTypeHash(Params.TargetGamma), HashCombineFast(GetTypeHash(Params.bForceLinearGamma), GetTypeHash(Params.PixelFormat))));
+			return HashCombineFast(GetTypeHash(Params.Size),
+				HashCombineFast(GetTypeHash(Params.TargetGamma),
+				HashCombineFast(GetTypeHash(Params.bForceLinearGamma),
+				HashCombineFast(GetTypeHash(Params.PixelFormat),
+				GetTypeHash(Params.bIncludeInPreviewWindow)))));
 		}
 	};
 
@@ -264,7 +275,7 @@ namespace UE::MovieGraph::DefaultRenderer
 			return LastCompletionEvent;
 		}
 
-		FORCEINLINE TStatId GetStatId() const
+		inline TStatId GetStatId() const
 		{
 			RETURN_QUICK_DECLARE_CYCLE_STAT(FMovieGraphAccumulationTask, STATGROUP_ThreadPoolAsyncTasks);
 		}
@@ -284,27 +295,27 @@ namespace UE::MovieGraph::DefaultRenderer
 * passes, inherit from UMovieGraphRenderPassNode and add it to your configuration, at which point
 * MRQ will call function on the CDO of it that allow you to set up your own render data.
 */
-UCLASS(BlueprintType)
-class MOVIERENDERPIPELINECORE_API UMovieGraphDefaultRenderer : public UMovieGraphRendererBase
+UCLASS(MinimalAPI, BlueprintType)
+class UMovieGraphDefaultRenderer : public UMovieGraphRendererBase
 {
 	GENERATED_BODY()
 
 public:
 	// UMovieGraphRendererBase Interface
-	virtual TArray<FMovieGraphImagePreviewData> GetPreviewData() const override;
-	virtual void Render(const FMovieGraphTimeStepData& InTimeData) override;
-	virtual void SetupRenderingPipelineForShot(UMoviePipelineExecutorShot* InShot) override;
-	virtual void TeardownRenderingPipelineForShot(UMoviePipelineExecutorShot* InShot) override;
-	virtual UE::MovieGraph::FRenderTimeStatistics* GetRenderTimeStatistics(const int32 InFrameNumber);
+	UE_API virtual TArray<FMovieGraphImagePreviewData> GetPreviewData() const override;
+	UE_API virtual void Render(const FMovieGraphTimeStepData& InTimeData) override;
+	UE_API virtual void SetupRenderingPipelineForShot(UMoviePipelineExecutorShot* InShot) override;
+	UE_API virtual void TeardownRenderingPipelineForShot(UMoviePipelineExecutorShot* InShot) override;
+	UE_API virtual UE::MovieGraph::FRenderTimeStatistics* GetRenderTimeStatistics(const int32 InFrameNumber);
 	// ~UMovieGraphRendererBase Interface
 
 	// UObject Interface
-	static void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
+	static UE_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 	// ~UObject Interface
 
-	void AddOutstandingRenderTask_AnyThread(UE::Tasks::FTask InTask);
+	UE_API void AddOutstandingRenderTask_AnyThread(UE::Tasks::FTask InTask);
 	/** Fetches information for the given camera index. Should be "-1" when not using multi-camera rendering, or [0, n] based on the shot's sidecar camera data when using multi-camera rendering. */
-	UE::MovieGraph::DefaultRenderer::FCameraInfo GetCameraInfo(const int32 InCameraIndex) const;
+	UE_API UE::MovieGraph::DefaultRenderer::FCameraInfo GetCameraInfo(const int32 InCameraIndex) const;
 	void SetHasRenderedFirstViewThisFrame(bool bInValue) { bHasRenderedFirstViewThisFrame = bInValue; }
 	bool GetHasRenderedFirstViewThisFrame() const { return bHasRenderedFirstViewThisFrame; }
 
@@ -312,15 +323,15 @@ public:
 	 * Gets the overscan value for the specified camera. First checks to see if any cached overscan value exists and returning it, and if
 	 * no cached value was found, gets the camera's live overscan value and caches it.
 	 */
-	float GetCameraOverscan(int32 InCameraIndex);
+	UE_API float GetCameraOverscan(int32 InCameraIndex);
 
 	/** Outputs a warning message regarding animated overscan to the MRQ log if one has not already been output  */
 	UE_DEPRECATED(5.6, "WarnAboutAnimatedOverscan is no longer used; animated overscan is supported in 5.6")
-	void WarnAboutAnimatedOverscan(float InInitialOverscan);
+	UE_API void WarnAboutAnimatedOverscan(float InInitialOverscan);
 	
 public:
-	UTextureRenderTarget2D* GetOrCreateViewRenderTarget(const UE::MovieGraph::DefaultRenderer::FRenderTargetInitParams& InInitParams, const FMovieGraphRenderDataIdentifier& InIdentifier);
-	FMoviePipelineSurfaceQueuePtr GetOrCreateSurfaceQueue(const UE::MovieGraph::DefaultRenderer::FRenderTargetInitParams& InInitParams);
+	UE_API UTextureRenderTarget2D* GetOrCreateViewRenderTarget(const UE::MovieGraph::DefaultRenderer::FRenderTargetInitParams& InInitParams, const FMovieGraphRenderDataIdentifier& InIdentifier);
+	UE_API FMoviePipelineSurfaceQueuePtr GetOrCreateSurfaceQueue(const UE::MovieGraph::DefaultRenderer::FRenderTargetInitParams& InInitParams);
 	
 	template <typename AccumulatorType>
 	FMoviePipelineAccumulatorPoolPtr GetOrCreateAccumulatorPool()
@@ -339,15 +350,15 @@ public:
 	}
 
 protected:
-	TObjectPtr<UTextureRenderTarget2D> CreateViewRenderTarget(const UE::MovieGraph::DefaultRenderer::FRenderTargetInitParams& InInitParams) const;
-	FMoviePipelineSurfaceQueuePtr CreateSurfaceQueue(const UE::MovieGraph::DefaultRenderer::FRenderTargetInitParams& InInitParams) const;
+	UE_API TObjectPtr<UTextureRenderTarget2D> CreateViewRenderTarget(const UE::MovieGraph::DefaultRenderer::FRenderTargetInitParams& InInitParams) const;
+	UE_API FMoviePipelineSurfaceQueuePtr CreateSurfaceQueue(const UE::MovieGraph::DefaultRenderer::FRenderTargetInitParams& InInitParams) const;
 	
 	/** 
 	* Gets the camera locations for the current frame to inform the grass system of where streaming is required. If bIncludeSidecar is false, only the primary camera location is considered,
 	* otherwise it'll provide all the camera locations for multi-camera streaming (which can increase resource requirements).
 	*/
-	void GetCameraLocationsForFrame(TArray<FVector>& OutLocations, UMoviePipelineExecutorShot* InShot, bool bIncludeSidecar = false) const;
-	void FlushAsyncEngineSystems(const TObjectPtr<UMovieGraphEvaluatedConfig>& InConfig) const;
+	UE_API void GetCameraLocationsForFrame(TArray<FVector>& OutLocations, UMoviePipelineExecutorShot* InShot, bool bIncludeSidecar = false) const;
+	UE_API void FlushAsyncEngineSystems(const TObjectPtr<UMovieGraphEvaluatedConfig>& InConfig) const;
 
 protected:
 	/** A pointer to the CDOs of the Render Pass nodes that are valid for the current shot render. */
@@ -395,3 +406,5 @@ protected:
 	/** Indicates if the user has already been warned about animate overscan if it is detected so that logs aren't flooded with warning messages */
 	bool bHasWarnedAboutAnimatedOverscan = false;
 };
+
+#undef UE_API

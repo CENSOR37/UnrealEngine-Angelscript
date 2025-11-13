@@ -3,6 +3,7 @@
 #pragma once
 
 #include "ChaosModularVehicle/ChaosSimModuleManagerAsyncCallback.h"
+#include "Delegates/Delegate.h"
 #include "SimModule/SimModuleTree.h"
 #include "SimModule/SimModulesInclude.h"
 #include "ModularVehicleBuilder.h"
@@ -36,6 +37,8 @@ namespace Chaos
 {
 	class FClusterUnionPhysicsProxy;
 	class FSingleParticlePhysicsProxy;
+	DECLARE_MULTICAST_DELEGATE_SixParams(FModularVehicleSimulationCallback, float, const FModularVehicleAsyncInput&, FAllInputs&, IPhysicsProxyBase*, Chaos::FPBDRigidParticleHandle*, Chaos::FSimModuleTree*);
+	
 }
 
 
@@ -52,16 +55,24 @@ public:
 
 	virtual ~FModularVehicleSimulation()
 	{
-		SimModuleTree.Reset();
+		Terminate();
 	}
 
 	UE_API void Initialize(TUniquePtr<Chaos::FSimModuleTree>& InSimModuleTree);
 	UE_API void Terminate();
+
+	void SetInputQuantizationType(EModuleInputQuantizationType InInputQuantizationType)
+	{ 
+		UE::TWriteScopeLock InputConfigLock(InputConfigurationLock);
+		InputQuantizationType = InInputQuantizationType; 
+	}	
+
 	void SetInputMappings(const FInputNameMap& InNameMap)
 	{ 
 		UE::TWriteScopeLock InputConfigLock(InputConfigurationLock);
 		InputNameMap = InNameMap; 
 	}
+
 	void SetStateMappings(const FInputNameMap& InNameMap)
 	{
 		UE::TWriteScopeLock InputConfigLock(InputConfigurationLock);
@@ -75,6 +86,10 @@ public:
 		TestInputBuffer = InTestInputBuffer;
 		TestInputBufferStartFrame = -1;
 	}
+
+	UE_API void AppendTreeUpdates(Chaos::FSimTreeUpdates* InNextTreeUpdatesInternal);
+	UE_API void ActionTreeUpdates();
+	UE_API void GenerateReplicationStructure(FNetworkModularVehicleStates& State);
 
 	UE_API void CacheRootParticle(IPhysicsProxyBase* Proxy);
 
@@ -105,9 +120,11 @@ public:
 
 	/** Current control inputs that is being used on the PT */
 	FModularVehicleInputs VehicleInputs;
+	EModuleInputQuantizationType InputQuantizationType = EModuleInputQuantizationType::Default_16Bits;
 	FInputNameMap InputNameMap;
 	FInputNameMap StateNameMap;
 	FTransactionallySafeRWLock InputConfigurationLock;
+	FTransactionallySafeRWLock TreeConfigurationLock;
 
 	int8 NetMode;
 
@@ -116,9 +133,12 @@ public:
 	bool ImplementsTestBuffer() { return TestInputBuffer.Num() > 0; }
 	bool ImplementsLoopingTestBuffer() { return bIsLoopingTestInputBuffer; }
 	TArray<FModuleInputContainer> TestInputBuffer;
+	TArray<Chaos::FSimTreeUpdates> NextTreeUpdatesInternal;
+	TArray<Chaos::FCreatedModules> NewlyCreatedModuleGuids;
 
 	Chaos::FPBDRigidParticleHandle* RootParticle = nullptr; // cached root particle
-
+	
+	Chaos::FModularVehicleSimulationCallback VehicleSimulationCallback;
 };
 
 #undef UE_API

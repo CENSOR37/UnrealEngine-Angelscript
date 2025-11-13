@@ -35,6 +35,7 @@
 #include "Materials/MaterialInstanceConstant.h"
 #include "PhysicsEngine/PhysicsConstraintComponent.h"
 #include "SKismetInspector.h"
+#include "SnappingUtils.h"
 
 FDisplayClusterConfiguratorSCSEditorViewportClient::FDisplayClusterConfiguratorSCSEditorViewportClient(
 	TWeakPtr<FBlueprintEditor>& InBlueprintEditorPtr, FPreviewScene* InPreviewScene,
@@ -541,10 +542,7 @@ bool FDisplayClusterConfiguratorSCSEditorViewportClient::InputWidgetDelta(FViewp
 				// (mirrored from Level Editor VPC) - we don't scale components when we only have a very small scale change
 				if (!Scale.IsNearlyZero())
 				{
-					if (GEditor->UsePercentageBasedScaling())
-					{
-						ModifiedScale = Scale * ((GEditor->GetScaleGridSize() / 100.0f) / GEditor->GetGridSize());
-					}
+					FSnappingUtils::AdjustPercentageBasedScale(ModifiedScale);
 				}
 				else
 				{
@@ -891,14 +889,14 @@ FMatrix FDisplayClusterConfiguratorSCSEditorViewportClient::GetWidgetCoordSystem
 	return Matrix;
 }
 
-int32 FDisplayClusterConfiguratorSCSEditorViewportClient::GetCameraSpeedSetting() const
+const FEditorViewportCameraSpeedSettings& FDisplayClusterConfiguratorSCSEditorViewportClient::GetCameraSpeedSettings() const
 {
-	return GetDefault<UEditorPerProjectUserSettings>()->SCSViewportCameraSpeed;
+	return GetDefault<UEditorPerProjectUserSettings>()->SCSViewportCameraSpeedSettings;
 }
 
-void FDisplayClusterConfiguratorSCSEditorViewportClient::SetCameraSpeedSetting(int32 SpeedSetting)
+void FDisplayClusterConfiguratorSCSEditorViewportClient::SetCameraSpeedSettings(const FEditorViewportCameraSpeedSettings& InCameraSpeedSettings)
 {
-	GetMutableDefault<UEditorPerProjectUserSettings>()->SCSViewportCameraSpeed = SpeedSetting;
+	GetMutableDefault<UEditorPerProjectUserSettings>()->SCSViewportCameraSpeedSettings = InCameraSpeedSettings;
 }
 
 HHitProxy* FDisplayClusterConfiguratorSCSEditorViewportClient::GetHitProxyWithoutGizmos(int32 X, int32 Y)

@@ -6,6 +6,8 @@
 #include "IPlacementModeModule.h"
 #include "Modules/ModuleManager.h"
 
+#define UE_API PERFORMANCECAPTUREWORKFLOW_API
+
 DECLARE_LOG_CATEGORY_EXTERN(LogPCap, Log, All);
 class FPlacementModeID;
 
@@ -20,23 +22,16 @@ public:
 	/** This function will be bound to Command (by default it will bring up plugin window) */
 	void PluginButtonClicked();
 
+	/** Message Log Name for the PerformanceCapture module. */
+	UE_API static const FLazyName MessageLogName; // "PerformanceCapture"
+
 private:
 
 	void RegisterMenus();
-
-	/** Register items to show up in the Place Actors panel. */
-	void RegisterPlacementModeItems();
-
-	/** Unregister items in Place Actors panel */
-	void UnregisterPlacementModeItems();
-
-	/** Gathers the Info on the Virtual Production Place Actors Category */
-	const FPlacementCategoryInfo* GetVirtualProductionCategoryRegisteredInfo() const;
-
-	TArray<TOptional<FPlacementModeID>> PlaceActors;
-	FDelegateHandle PostEngineInitHandle;
 
 	TSharedRef<class SDockTab> OnSpawnMocapManager(const class FSpawnTabArgs& SpawnTabArgs);
 	
 	TSharedPtr<class FUICommandList> PluginCommands;
 };
+
+#undef UE_API

@@ -4,8 +4,8 @@
 
 #include "AnalysisCache.h"
 #include "Containers/HashTable.h"
-#include "Common/SlabAllocator.h"
 #include "Common/StringStore.h"
+#include "TraceServices/Containers/SlabAllocator.h"
 
 // TraceAnalysis
 #include "Trace/Analysis.h"
@@ -53,13 +53,15 @@ public:
 	virtual double GetDurationSeconds() const override { Lock.ReadAccessCheck(); return DurationSeconds; }
 	virtual void UpdateDurationSeconds(double Duration) override { Lock.WriteAccessCheck(); DurationSeconds = FMath::Max(Duration, DurationSeconds); }
 
+	virtual double GetBaseDateTime() const override { return BaseDateTime; }
+	virtual void SetBaseDateTime(double InBaseDateTime) override { BaseDateTime = InBaseDateTime; }
+	
 	virtual uint32 GetMetadataCount() const override { Lock.ReadAccessCheck(); return Metadata.Num(); }
 	virtual void EnumerateMetadata(TFunctionRef<void(const FTraceSessionMetadata& Metadata)> Callback) const override;
 	virtual void AddMetadata(FName InName, int64 InValue) override;
 	virtual void AddMetadata(FName InName, double InValue) override;
 	virtual void AddMetadata(FName InName, FString InValue) override;
 
-	virtual FMessageLog* GetLog() const override {return nullptr;};
 	virtual uint32 GetNumPendingMessages() const override;
 	virtual TArray<FAnalysisMessage> DrainPendingMessages() override;
 
@@ -96,6 +98,7 @@ private:
 	FString Name;
 	uint32 TraceId = 0;
 	double DurationSeconds = 0.0;
+	double BaseDateTime = 0.0;
 	TMap<FName, FTraceSessionMetadata> Metadata;
 	FSlabAllocator Allocator;
 	FStringStore StringStore;

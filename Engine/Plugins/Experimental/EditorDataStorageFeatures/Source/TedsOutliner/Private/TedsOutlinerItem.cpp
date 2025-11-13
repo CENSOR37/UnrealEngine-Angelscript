@@ -10,8 +10,8 @@
 #include "UObject/PropertyBagRepository.h"
 
 #include "Columns/TedsOutlinerColumns.h"
+#include "DataStorage/Features.h"
 #include "Elements/Columns/TypedElementCompatibilityColumns.h"
-#include "Elements/Common//EditorDataStorageFeatures.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 
 
@@ -44,15 +44,17 @@ FSceneOutlinerTreeItemID FTedsOutlinerTreeItem::GetID() const
 
 FString FTedsOutlinerTreeItem::GetDisplayString() const
 {
+	using namespace UE::Editor::DataStorage;
+
 	if (const TSharedPtr<const FTedsOutlinerImpl> TedsOutlinerImplPin = TedsOutlinerImpl.Pin())
 	{
 		if (const FTypedElementLabelColumn* LabelColumn = TedsOutlinerImplPin->GetStorage()->GetColumn<FTypedElementLabelColumn>(RowHandle))
 		{
 			return LabelColumn->Label;
 		}
-		if (const FNameColumn* NameColumn = TedsOutlinerImplPin->GetStorage()->GetColumn<FNameColumn>(RowHandle))
+		if (const FUObjectIdNameColumn* NameColumn = TedsOutlinerImplPin->GetStorage()->GetColumn<FUObjectIdNameColumn>(RowHandle))
 		{
-			return NameColumn->Name.ToString();
+			return NameColumn->IdName.ToString();
 		}
 	}
 	
@@ -68,7 +70,7 @@ bool FTedsOutlinerTreeItem::CanInteract() const
 TSharedRef<SWidget> FTedsOutlinerTreeItem::GenerateLabelWidget(ISceneOutliner& Outliner,
 	const STableRow<FSceneOutlinerTreeItemPtr>& InRow)
 {
-	return TedsOutlinerImpl.IsValid() ? TedsOutlinerImpl.Pin()->CreateLabelWidgetForItem(RowHandle, InRow, CanInteract()) : SNullWidget::NullWidget;
+	return TedsOutlinerImpl.IsValid() ? TedsOutlinerImpl.Pin()->CreateLabelWidgetForItem(RowHandle, *this, InRow, CanInteract()) : SNullWidget::NullWidget;
 }
 
 void FTedsOutlinerTreeItem::GenerateContextMenu(UToolMenu* Menu, SSceneOutliner& Outliner)

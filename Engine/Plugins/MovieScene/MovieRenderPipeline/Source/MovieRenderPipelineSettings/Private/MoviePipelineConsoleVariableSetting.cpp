@@ -34,15 +34,15 @@ namespace UE
 			// cast to integer first (to avoid scientific notation) if we know the cvar is an integer.
 			if (InCVar->IsVariableInt())
 			{
-				InCVar->SetWithCurrentPriority(static_cast<int32>(InValue));
+				InCVar->SetWithCurrentPriority(static_cast<int32>(InValue), NAME_None, ECVF_SetByConsole, ECVF_SetByScalability);
 			}
 			else if (InCVar->IsVariableBool())
 			{
-				InCVar->SetWithCurrentPriority(InValue != 0.f ? true : false);
+				InCVar->SetWithCurrentPriority(InValue != 0.f ? true : false, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability);
 			}
 			else
 			{
-				InCVar->SetWithCurrentPriority(InValue);
+				InCVar->SetWithCurrentPriority(InValue, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability);
 			}
 		}
 
@@ -367,9 +367,15 @@ void UMoviePipelineConsoleVariableSetting::MergeInPresetConsoleVariables()
 		for (const TTuple<FString, FString>& CVarPair : PresetCVars)
 		{
 			float CVarFloatValue = 0.0f;
+			bool bCvarBoolValue = false;
+			
 			if (FDefaultValueHelper::ParseFloat(CVarPair.Value, CVarFloatValue))
 			{
 				MergedConsoleVariables.Add(FMoviePipelineConsoleVariableEntry(CVarPair.Key, CVarFloatValue));
+			}
+			else if (FDefaultValueHelper::ParseBool(CVarPair.Value, bCvarBoolValue))
+			{
+				MergedConsoleVariables.Add(FMoviePipelineConsoleVariableEntry(CVarPair.Key, bCvarBoolValue ? 1.0f : 0.0f));
 			}
 			else
 			{

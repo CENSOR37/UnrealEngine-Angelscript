@@ -18,6 +18,8 @@
 #include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(USDStageAssetImportFactory)
+
 #define LOCTEXT_NAMESPACE "USDStageAssetImportFactory"
 
 UUsdStageAssetImportFactory::UUsdStageAssetImportFactory(const FObjectInitializer& ObjectInitializer)
@@ -253,15 +255,17 @@ EReimportResult::Type UUsdStageAssetImportFactory::Reimport(UObject* Obj)
 
 	ImportContext.bReadFromStageCache = false;
 
+	const bool bIsAutomated = IsAutomatedImport() || IsAutomatedReimport();
+
 	// We shouldn't be able to import actors when doing a manual asset reimport (from the content browser)
 	TOptional<UsdUtils::FScopedSuppressActorImport> SuppressActorImport;
-	if (!IsAutomatedImport())
+	if (!bIsAutomated)
 	{
 		SuppressActorImport.Emplace(ImportContext.ImportOptions);
 	}
 
 	const bool bIsReimport = true;
-	if (!ImportContext.Init(Obj->GetName(), ReimportFilePath, Obj->GetName(), Obj->GetFlags(), IsAutomatedImport(), bIsReimport))
+	if (!ImportContext.Init(Obj->GetName(), ReimportFilePath, Obj->GetName(), Obj->GetFlags(), bIsAutomated, bIsReimport))
 	{
 		USD_LOG_USERERROR(FText::Format(
 			LOCTEXT("ReimportErrorNoContext", "Failed to initialize re-import context for asset '{0}'!"),

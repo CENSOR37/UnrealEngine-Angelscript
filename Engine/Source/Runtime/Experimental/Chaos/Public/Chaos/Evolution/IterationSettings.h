@@ -27,7 +27,7 @@ namespace Chaos
 			static const int32 InvalidIterations = INDEX_NONE;
 			static const int32 MaxIterations = std::numeric_limits<FIndexType>::max();
 
-			static TIterationSettings<FIndexType> Empty()
+			static TIterationSettings<FIndexType> MakeEmpty()
 			{
 				return TIterationSettings<FIndexType>(InvalidIterations, InvalidIterations, InvalidIterations);
 			}
@@ -64,6 +64,16 @@ namespace Chaos
 			void SetNumPositionIterations(const int32 InNum) { NumPositionIterations = FIndexType(FMath::Clamp(InNum, InvalidIterations, MaxIterations)); }
 			void SetNumVelocityIterations(const int32 InNum) { NumVelocityIterations = FIndexType(FMath::Clamp(InNum, InvalidIterations, MaxIterations)); }
 			void SetNumProjectionIterations(const int32 InNum) { NumProjectionIterations = FIndexType(FMath::Clamp(InNum, InvalidIterations, MaxIterations)); }
+
+			friend bool operator==(const TIterationSettings& L, const TIterationSettings& R)
+			{
+				return (L.NumPositionIterations == R.NumPositionIterations) && (L.NumVelocityIterations == R.NumVelocityIterations) && (L.NumProjectionIterations == R.NumProjectionIterations);
+			}
+
+			friend bool operator!=(const TIterationSettings& L, const TIterationSettings& R)
+			{
+				return !(L == R);
+			}
 		};
 
 		// NOTE: only use signed types (or modify how we handle TIterationSettings::InvalidIterations above)

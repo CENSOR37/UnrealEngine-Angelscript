@@ -33,6 +33,14 @@ static FAutoConsoleVariableRef GCVarGlobalAxisConfigMode(
 	TEXT("Whether or not to apply Global Axis Config settings. 0 = Default (Mouse Only), 1 = All, 2 = None")
 );
 
+static bool bRespectIMCPriorityForTriggers = true;
+static FAutoConsoleVariableRef CVarRespectIMCPriorityForTriggers(
+	TEXT("input.bRespectIMCPriortyForTriggers"),
+	bRespectIMCPriorityForTriggers,
+	TEXT("If true, then when an IMC with the same triggers but a higher priority is added, the triggers on the higher priority IMC will be used.\n")
+		 TEXT("This CVar will be removed in a future release.")
+);
+
 template<typename T>
 void DeepCopyPtrArray(const TArray<T*>& From, TArray<T*>& To)
 {
@@ -199,6 +207,11 @@ void IEnhancedInputSubsystemInterface::StopContinuousInputInjectionForPlayerMapp
 	{
 		UE_LOG(LogEnhancedInput, Warning, TEXT("Could not find a valid UEnhancedInputUserSettings object, is it enabled in the project settings?"));
 	}
+}
+
+bool IEnhancedInputSubsystemInterface::HasContinuousInputInjectionForAction(const UInputAction* Action) const
+{
+	return const_cast<IEnhancedInputSubsystemInterface*>(this)->GetContinuouslyInjectedInputs().Contains(Action);
 }
 
 void IEnhancedInputSubsystemInterface::InjectInputVectorForPlayerMapping(const FName MappingName, FVector Value, const TArray<UInputModifier*>& Modifiers, const TArray<UInputTrigger*>& Triggers)
@@ -464,6 +477,10 @@ EMappingQueryResult IEnhancedInputSubsystemInterface::QueryMapKeyInContextSet(co
 
 	EMappingQueryResult Result = EMappingQueryResult::MappingAvailable;
 
+	UEnhancedInputUserSettings* CurrentUserSettings = GetUserSettings();
+	UEnhancedPlayerMappableKeyProfile* PlayerKeyProfile = CurrentUserSettings ? CurrentUserSettings->GetActiveKeyProfile() : nullptr;
+	const FString& CurrentProfileId = PlayerKeyProfile ? PlayerKeyProfile->GetProfileIdString() : TEXT("");
+
 	// These will be ordered by priority
 	for (const UInputMappingContext* BlockingContext : PrioritizedActiveContexts)
 	{
@@ -482,7 +499,7 @@ EMappingQueryResult IEnhancedInputSubsystemInterface::QueryMapKeyInContextSet(co
 			Stage = EStage::Main;
 		}
 
-		for (const FEnhancedActionKeyMapping& Mapping : BlockingContext->GetMappings())
+		for (const FEnhancedActionKeyMapping& Mapping : BlockingContext->GetMappingsForProfile(CurrentProfileId))
 		{
 			if (Mapping.Key == Key && Mapping.Action)
 			{
@@ -948,7 +965,7 @@ void IEnhancedInputSubsystemInterface::RebuildControlMappings()
 			continue;
 		}
 		
-		TArray<FEnhancedActionKeyMapping> OrderedMappings = ReorderMappings(MappingContext->GetMappings(), PlayerInput->DependentChordActions);
+		TArray<FEnhancedActionKeyMapping> OrderedMappings = ReorderMappings(MappingContext->GetMappingsForProfile(PlayerKeyProfile ? PlayerKeyProfile->GetProfileIdString() : TEXT("")), PlayerInput->DependentChordActions);
 
 		for (FEnhancedActionKeyMapping& Mapping : OrderedMappings)
 		{
@@ -1101,6 +1118,14 @@ void IEnhancedInputSubsystemInterface::RebuildControlMappings()
 				});
 			if (Idx != INDEX_NONE)
 			{
+				// Fix for UE-270589, behind a CVar for now just in case projects may have been relying on the old behavior
+				// and need a switch off to retain functionality. 
+				if (bRespectIMCPriorityForTriggers)
+				{
+					OldMappings[Idx].Triggers = MoveTemp(Mapping.Triggers);
+					OldMappings[Idx].Modifiers = MoveTemp(Mapping.Modifiers);
+				}
+
 				Mapping = MoveTemp(OldMappings[Idx]);
 				OldMappings.RemoveAtSwap(Idx);
 			}

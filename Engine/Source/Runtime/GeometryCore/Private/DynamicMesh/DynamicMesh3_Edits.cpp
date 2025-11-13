@@ -286,13 +286,15 @@ EMeshResult FDynamicMesh3::InsertTriangle(int tid, const FIndex3i& tv, int gid, 
 
 
 
-void FDynamicMesh3::RemoveUnusedVertices()
+int32 FDynamicMesh3::RemoveUnusedVertices()
 {
+	int32 NumRemoved = 0;
 	for (int32 VID = 0; VID < MaxVertexID(); ++VID)
 	{
 		// If vertex exists but is not referenced by any triangles
 		if (VertexRefCounts.GetRefCount(VID) == 1)
 		{
+			NumRemoved++;
 			VertexRefCounts.Decrement(VID);
 
 			if (HasAttributes())
@@ -304,7 +306,11 @@ void FDynamicMesh3::RemoveUnusedVertices()
 		}
 	}
 
-	UpdateChangeStamps(true, true);
+	if (NumRemoved > 0)
+	{
+		UpdateChangeStamps(true, true);
+	}
+	return NumRemoved;
 }
 
 bool FDynamicMesh3::HasUnusedVertices() const
@@ -495,7 +501,7 @@ void FDynamicMesh3::CompactInPlace(FCompactMaps* CompactInfo)
 	// trim triangles data structures
 	TriangleRefCounts.Trim(TriangleCount());
 	Triangles.Resize(TriangleCount());
-	TriangleEdges.Resize(TriangleCount() * 3);
+	TriangleEdges.Resize(TriangleCount());
 	if (HasTriangleGroups())
 	{
 		TriangleGroups->Resize(TriangleCount());
@@ -634,7 +640,7 @@ EMeshResult FDynamicMesh3::RemoveVertex(int vID, bool bPreserveManifold)
 	}
 
 	// Remove incident triangles
-	TArray<int> tris;
+	FDynamicMesh3::FLocalIntArray tris;
 	GetVtxTriangles(vID, tris);
 	for (int tID : tris)
 	{
@@ -2050,7 +2056,7 @@ EMeshResult UE::Geometry::FDynamicMesh3::MergeEdges(int eKeep, int eDiscard, dou
 			continue;
 		}
 
-		TArray<int> edges_v;
+		FDynamicMesh3::FLocalIntArray edges_v;
 		GetVertexEdgesList(v1, edges_v);
 		int Nedges = (int)edges_v.Num();
 		int FoundNum = 0;

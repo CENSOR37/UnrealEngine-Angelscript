@@ -233,6 +233,13 @@ struct FNiagaraDataInterfaceGPUParamInfo
 	UPROPERTY()
 	TArray<FNiagaraDataInterfaceGeneratedFunction> GeneratedFunctions;
 
+	/**
+	Check to see if this is an external parameter or not.
+	An external parameter is defined as one that is not contained within the Niagara system, i.e. a user or parameter collection parameter.
+	*/
+	NIAGARASHADER_API bool IsExternalParameter() const;
+
+	UE_DEPRECATED(5.7, "Please use IsExternalParameter as IsUserParameter does not cover NPCs and can result in incorrect behavior")
 	NIAGARASHADER_API bool IsUserParameter() const;
 
 	NIAGARASHADER_API bool Serialize(FArchive& Ar);
@@ -892,10 +899,10 @@ public:
 
 	NIAGARASHADER_API bool IsShaderMapComplete() const;
 
-	FORCEINLINE bool IsShaderMapComplete_RenderThread() const { check(IsInRenderingThread()); return CachedData_RenderThread.bIsComplete != 0; }
-	FORCEINLINE int32 GetNumPermutations_RenderThread() const { check(IsInRenderingThread()); return CachedData_RenderThread.NumPermutations; }
-	FORCEINLINE bool IsExternalConstantBufferUsed_RenderThread(int32 Index) const { return (CachedData_RenderThread.bExternalConstantBufferUsed & (1 << Index)) != 0; }
-	FORCEINLINE bool IsViewUniformBufferUsed_RenderThread() const { return CachedData_RenderThread.bViewUniformBufferUsed != 0; }
+	inline bool IsShaderMapComplete_RenderThread() const { check(IsInRenderingThread()); return CachedData_RenderThread.bIsComplete != 0; }
+	inline int32 GetNumPermutations_RenderThread() const { check(IsInRenderingThread()); return CachedData_RenderThread.NumPermutations; }
+	inline bool IsExternalConstantBufferUsed_RenderThread(int32 Index) const { return (CachedData_RenderThread.bExternalConstantBufferUsed & (1 << Index)) != 0; }
+	inline bool IsViewUniformBufferUsed_RenderThread() const { return CachedData_RenderThread.bViewUniformBufferUsed != 0; }
 
 	FNiagaraCompileHash GetBaseCompileHash()const { return BaseCompileHash; }
 
@@ -1009,6 +1016,7 @@ private:
 
 /** CVars */
 extern NIAGARASHADER_API int32 GNiagaraTranslatorFailIfNotSetSeverity;
+extern NIAGARASHADER_API int32 GbNiagaraEnableTraversalCache;
 
 namespace FNiagaraCVarUtilities
 {

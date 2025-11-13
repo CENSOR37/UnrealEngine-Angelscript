@@ -36,14 +36,6 @@ TAutoConsoleVariable<bool> CVarPCGEnablePointArrayData(
 namespace PCGContextHelpers
 {
 	thread_local bool bIsInitializingSettings = false;
-
-	template <typename T>
-	bool GetOverrideParamValue(const IPCGAttributeAccessor& InAccessor, T& OutValue)
-	{
-		// Override were using the first entry (0) by default.
-		FPCGAttributeAccessorKeysEntries FirstEntry(PCGFirstEntryKey);
-		return InAccessor.Get<T>(OutValue, FirstEntry, EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible);
-	}
 }
 
 FPCGContext::~FPCGContext()
@@ -252,7 +244,7 @@ void FPCGContext::InitializeSettings(bool bSkipPostLoad)
 						}
 
 						FSoftObjectPath ObjectPath;
-						if (PCGContextHelpers::GetOverrideParamValue(*AttributeAccessor, ObjectPath))
+						if (PCGAttributeAccessorHelpers::GetOverrideParamValue(*AttributeAccessor, ObjectPath))
 						{
 							FGCScopeGuard GCScope;
 							if (!ObjectPath.ResolveObject())
@@ -422,9 +414,14 @@ void FPCGContext::OverrideSettings()
 			FPCGAttributeAccessorKeysEntries FirstEntry(PCGFirstEntryKey);
 					
 			PropertyType Value{};
-			if (!PCGContextHelpers::GetOverrideParamValue(*AttributeAccessor, Value))
+			if (!PCGAttributeAccessorHelpers::GetOverrideParamValue(*AttributeAccessor, Value))
 			{
-				PCGE_LOG_C(Warning, GraphAndLog, this, FText::Format(LOCTEXT("ConversionFailed", "Parameter '{0}' cannot be converted from attribute '{1}'"), FText::FromName(Param.Label), FText::FromName(AttributeName)));
+				PCGE_LOG_C(Warning, GraphAndLog, this, FText::Format(LOCTEXT("ConversionFailed", "Parameter '{0}' ({1}) cannot be converted from attribute '{2}' ({3})"),
+					FText::FromName(Param.Label), 
+					PCG::Private::GetTypeNameText(PCG::Private::MetadataTypes<PropertyType>::Id),
+					FText::FromName(AttributeName),
+					PCG::Private::GetTypeNameText(AttributeAccessor->GetUnderlyingType())));
+				
 				return false;
 			}
 
@@ -495,9 +492,24 @@ void FPCGContext::OverrideSettings()
 	SettingsWithOverride->CacheCrc();
 }
 
-bool FPCGContext::IsValueOverriden(const FName PropertyName)
+bool FPCGContext::IsValueOverriden(const TArrayView<const FName>& PropertyNameChain) const
 {
-	const FPCGSettingsOverridableParam** OverriddenParam = OverriddenParams.FindByPredicate([PropertyName](const FPCGSettingsOverridableParam* ParamToCheck)
+	if (PropertyNameChain.IsEmpty())
+	{
+		return false;
+	}
+
+	const FPCGSettingsOverridableParam* const* OverrideParam = OverriddenParams.FindByPredicate([&PropertyNameChain](const FPCGSettingsOverridableParam* ParamToCheck)
+	{
+		return ParamToCheck && ParamToCheck->PropertiesNames == PropertyNameChain;
+	});
+
+	return OverrideParam != nullptr;
+}
+
+bool FPCGContext::IsValueOverriden(const FName PropertyName) const
+{
+	const FPCGSettingsOverridableParam* const* OverriddenParam = OverriddenParams.FindByPredicate([PropertyName](const FPCGSettingsOverridableParam* ParamToCheck)
 	{
 		return ParamToCheck && !ParamToCheck->PropertiesNames.IsEmpty() && ParamToCheck->PropertiesNames[0] == PropertyName;
 	});
@@ -528,6 +540,14 @@ bool FPCGContext::HasVisualLogs() const
 	}
 
 	return false;
+}
+
+bool FPCGContext::IsExecutingGraphInspected() const
+{
+	const FPCGStack* StackPtr = GetStack();
+	const UPCGGraph* Graph = StackPtr ? StackPtr->GetGraphForCurrentFrame() : nullptr;
+
+	return Graph && Graph->IsInspecting() && Graph->GetInspectedStack() == *StackPtr;
 }
 #endif // WITH_EDITOR
 

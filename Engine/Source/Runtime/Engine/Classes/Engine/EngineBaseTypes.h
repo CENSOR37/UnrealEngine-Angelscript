@@ -478,10 +478,15 @@ public:
 	 * @param CurrentThread - thread we are executing on, useful to pass along as new tasks are created
 	 * @param MyCompletionGraphEvent - completion event for this task. Useful for holding the completetion of this task until certain child tasks are complete.
 	 **/
-	ENGINE_API virtual void ExecuteTick(float DeltaTime, ELevelTick TickType, ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent) PURE_VIRTUAL(,);
+	virtual void ExecuteTick(float DeltaTime, ELevelTick TickType, ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent) PURE_VIRTUAL(,);
 	
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	FName CachedDiagnosticContext;
+	FString CachedDiagnosticMessage;
+#endif
+
 	/** Abstract function to describe this tick. Used to print messages about illegal cycles in the dependency graph **/
-	ENGINE_API virtual FString DiagnosticMessage() PURE_VIRTUAL(, return TEXT("DiagnosticMessage() not implemented"););
+	virtual FString DiagnosticMessage() PURE_VIRTUAL(, return TEXT("DiagnosticMessage() not implemented"););
 	
 	/** Function to give a 'context' for this tick, used for grouped active tick reporting */
 	virtual FName DiagnosticContext(bool bDetailed)
@@ -928,7 +933,7 @@ struct FURL
  * The network mode the game is currently running.
  * @see https://docs.unrealengine.com/latest/INT/Gameplay/Networking/Overview/
  */
-enum ENetMode
+enum ENetMode : int
 {
 	/** Standalone: a game without networking, with one or more local players. Still considered a server because it has all server functionality. */
 	NM_Standalone,
@@ -1038,6 +1043,21 @@ enum EViewModeIndex : int
 
 	/** Visualize Actor Coloration. */
 	VMI_VisualizeActorColoration = 38 UMETA(DisplayName = "Actor Coloration Visualization"),
+
+	/** Visualize Shadow Casters */
+	VMI_ShadowCasters = 39 UMETA(DisplayName = "Shadow Casters Visualization"),
+
+	/** Displays using clay material to evaluate surface curvature and smoothness. */
+	VMI_Clay = 40 UMETA(DisplayName = "Clay"),
+
+	/** Displays simulated light reflections using stripes to evaluate surface curvature and smoothness. */
+	VMI_Zebra = 41 UMETA(DisplayName = "Zebra"),
+
+	/** Highlights front-facing and back-facing polygons differently to evaluate face normals. */
+	VMI_FrontBackFace = 42 UMETA(DisplayName = "Front/Back Face"),
+
+	/** Assigns random colors to individual elements or components to improve visual distinction between overlapping or adjacent parts. */
+	VMI_RandomColor = 43 UMETA(DisplayName = "Random"),
 
 	VMI_Max UMETA(Hidden),
 

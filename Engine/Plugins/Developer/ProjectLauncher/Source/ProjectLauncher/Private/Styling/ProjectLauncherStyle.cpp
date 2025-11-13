@@ -73,9 +73,10 @@ void FProjectLauncherStyle::Initialize()
 
 	StyleSet->Set("Icons.DiffersFromDefault", new CORE_IMAGE_BRUSH_SVG( "../Editor/Slate/Starship/Common/ResetToDefault", Icon16x16) );
 	StyleSet->Set("Icons.DeviceManager", new CORE_IMAGE_BRUSH_SVG( "../Editor/Slate/Starship/Common/DeviceManager", Icon16x16) );
-	StyleSet->Set("Icons.EllipsisVerticalNarrow", new CORE_IMAGE_BRUSH_SVG("Starship/Common/ellipsis-vertical-narrow", FVector2f(6.f, 20.f))); // @todo: temporary - extension menu will move elsewhere
+	StyleSet->Set("Icons.Plugins", new CORE_IMAGE_BRUSH_SVG("../Editor/Slate/Starship/Common/Plugins", Icon16x16));
 
-	StyleSet->Set("Icons.Asset", new CORE_IMAGE_BRUSH( "Icons/doc_16x", Icon16x16 ) );
+	StyleSet->Set("Icons.Asset", new CORE_IMAGE_BRUSH( "./Editor/Slate/Icons/doc_16x", Icon16x16 ) );
+	StyleSet->Set("Icons.WarningWithColor.Small", new CORE_IMAGE_BRUSH_SVG("../Editor/Slate/Starship/Common/AlertTriangleSolid", Icon16x16, FStyleColors::Warning));
 
 	StyleSet->Set( "PathPickerButton", new CORE_IMAGE_BRUSH( "Icons/ellipsis_12x", Icon12x12 ) );
 
@@ -88,6 +89,8 @@ void FProjectLauncherStyle::Initialize()
 	StyleSet->Set("Icons.Task.Deploy", new CORE_IMAGE_BRUSH_SVG( "../Editor/Slate/Starship/Common/DeviceManager", Icon16x16 ) );
 	StyleSet->Set("Icons.Task.Archive", new CORE_IMAGE_BRUSH_SVG("../Editor/Slate/Starship/Common/SaveCurrent", Icon16x16));
 	StyleSet->Set("Icons.Task.Package", new CORE_IMAGE_BRUSH_SVG("../Editor/Slate/Starship/Common/ProjectPackage", Icon16x16));
+	StyleSet->Set("Icons.Task.TestAutomation", new CORE_IMAGE_BRUSH_SVG("Starship/Common/Test", Icon16x16));
+
 
 	StyleSet->Set("Profile.NoPlatform", new CORE_IMAGE_BRUSH_SVG("Starship/Launcher/PaperAirplane", Icon24x24));
 	StyleSet->Set("Profile.NoPlatform.Large", new CORE_IMAGE_BRUSH_SVG("Starship/Launcher/PaperAirplane", Icon64x64));
@@ -122,7 +125,6 @@ const FName& FProjectLauncherStyle::GetStyleSetName()
 
 const FSlateBrush* FProjectLauncherStyle::GetBrushForTask(ILauncherTaskPtr Task)
 {
-	// fixme: use bespoke icons
 	if (Task.IsValid())
 	{
 		FString TaskName = Task->GetName();
@@ -161,6 +163,10 @@ const FSlateBrush* FProjectLauncherStyle::GetBrushForTask(ILauncherTaskPtr Task)
 		else if (TaskName.Contains(TEXT("Run")))
 		{
 			return GetBrush("Icons.Task.Run");
+		}
+		else if (TaskName.Contains(TEXT("Automated Testing")))
+		{
+			return GetBrush("Icons.Task.TestAutomation");
 		}
 	}
 

@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "NiagaraShader.h"
+#include "NiagaraSettings.h"
 #include "NiagaraShared.h"
 #include "NiagaraScriptBase.h"
 #include "RenderingThread.h"
@@ -49,6 +50,14 @@ static FAutoConsoleVariableRef CVarNiagaraShaderForceBindEverything(
 	TEXT("fx.Niagara.Shader.ForceBindEverything"),
 	GNiagaraShaderForceBindEverything,
 	TEXT("Forces Niagara to display errors about missing shader bindings.")
+);
+
+bool GNiagaraEnableHLSL2021 = false;
+static FAutoConsoleVariableRef CVarNiagaraEnableHLSL2021(
+	TEXT("fx.Niagara.Shader.EnableHLSL2021"),
+	GNiagaraEnableHLSL2021,
+	TEXT("Enable HLSL 2021 compilation flag.\n")
+	TEXT("Note: Only GPU simulations on some platforms will work with HLSL 2021.")
 );
 
 #if ENABLE_COOK_STATS
@@ -358,6 +367,11 @@ void FNiagaraShaderType::BeginCompileShader(
 	NewJob->Input.Environment.SetDefine(TEXT("THREADGROUP_SIZE_Y"), ThreadGroupSize.Y);
 	NewJob->Input.Environment.SetDefine(TEXT("THREADGROUP_SIZE_Z"), ThreadGroupSize.Z);
 
+	if (GNiagaraEnableHLSL2021)
+	{
+		NewJob->Input.Environment.CompilerFlags.Add(CFLAG_HLSL2021);
+	}
+
 	Script->ModifyCompilationEnvironment(Platform, NewJob->Input.Environment);
 
 	AddUniformBufferIncludesToEnvironment(NewJob->Input.Environment, Platform);
@@ -412,7 +426,11 @@ void FNiagaraShaderType::BeginCompileShaderFromSource(
 		return;
 	}
 	NewJob->ShaderParameters = MakeShared<const FParameters, ESPMode::ThreadSafe>(ShaderParameters);
-	NewJob->Input.SharedEnvironment = CompilationEnvironment;
+	if (CompilationEnvironment)
+	{
+		// Initialize the Environment with what we've captured from the DI and the rest of the compilation process
+		NewJob->Input.Environment = *CompilationEnvironment;
+	}
 	NewJob->Input.Target = Target;
 	NewJob->Input.ShaderFormat = LegacyShaderPlatformToShaderFormat(Platform);
 	NewJob->Input.VirtualSourceFilePath = TEXT("/Plugin/FX/Niagara/Private/NiagaraEmitterInstanceShader.usf");
@@ -435,6 +453,11 @@ void FNiagaraShaderType::BeginCompileShaderFromSource(
 	NewJob->Input.Environment.SetDefine(TEXT("THREADGROUP_SIZE_X"), ThreadGroupSize.X);
 	NewJob->Input.Environment.SetDefine(TEXT("THREADGROUP_SIZE_Y"), ThreadGroupSize.Y);
 	NewJob->Input.Environment.SetDefine(TEXT("THREADGROUP_SIZE_Z"), ThreadGroupSize.Z);
+
+	if (GNiagaraEnableHLSL2021)
+	{
+		NewJob->Input.Environment.CompilerFlags.Add(CFLAG_HLSL2021);
+	}
 
 	AddUniformBufferIncludesToEnvironment(NewJob->Input.Environment, Platform);
 
@@ -630,9 +653,6 @@ void FNiagaraShaderMap::Compile(
 			TArray<FNiagaraShaderScript*> NewCorrespondingScripts;
 			NewCorrespondingScripts.Add(Script);
 			NiagaraShaderMapsBeingCompiled.Add(this, NewCorrespondingScripts);
-#if DEBUG_INFINITESHADERCOMPILE
-			UE_LOG(LogTemp, Display, TEXT("Added Niagara ShaderMap 0x%08X%08X with Script 0x%08X%08X to NiagaraShaderMapsBeingCompiled"), (int)((int64)(this) >> 32), (int)((int64)(this)), (int)((int64)(Script) >> 32), (int)((int64)(Script)));
-#endif  
 			// Setup the compilation environment.
 			Script->SetupShaderCompilationEnvironment(InPlatform, *CompilationEnvironment);
   
@@ -858,9 +878,6 @@ bool FNiagaraShaderMap::TryToAddToExistingCompilationTask(FNiagaraShaderScript* 
 
 		UE_LOG(LogShaders, Log, TEXT("TryToAddToExistingCompilationTask %p %d"), Script, GetCompilingId());
 
-#if DEBUG_INFINITESHADERCOMPILE
-		UE_LOG(LogTemp, Display, TEXT("Added shader map 0x%08X%08X from Niagara script 0x%08X%08X"), (int)((int64)(this) >> 32), (int)((int64)(this)), (int)((int64)(Script) >> 32), (int)((int64)(Script)));
-#endif
 		return true;
 	}
 
@@ -1096,12 +1113,6 @@ bool FNiagaraShaderMap::RemovePendingScript(FNiagaraShaderScript* Script)
 			}
 			bRemoved = true;
 		}
-#if DEBUG_INFINITESHADERCOMPILE
-		if ( Result )
-		{
-			UE_LOG(LogTemp, Display, TEXT("Removed shader map 0x%08X%08X from script 0x%08X%08X"), (int)((int64)(It.Key().GetReference()) >> 32), (int)((int64)(It.Key().GetReference())), (int)((int64)(Script) >> 32), (int)((int64)(Script)));
-		}
-#endif
 	}
 
 	return bRemoved;
@@ -1282,6 +1293,11 @@ void FNiagaraDataInterfaceParamRef::WriteFrozenParameters(FMemoryImageWriter& Wr
 {
 	const UNiagaraDataInterfaceBase* Base = DIType.Get(Writer.TryGetPrevPointerTable());
 	InParameters.WriteMemoryImageWithDerivedType(Writer, Base->GetShaderStorageType());
+}
+
+bool FNiagaraDataInterfaceGPUParamInfo::IsExternalParameter() const
+{
+	return DataInterfaceHLSLSymbol.StartsWith(TEXT("User_")) || DataInterfaceHLSLSymbol.StartsWith(TEXT("NPC_"));
 }
 
 bool FNiagaraDataInterfaceGPUParamInfo::IsUserParameter() const

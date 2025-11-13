@@ -2,7 +2,6 @@
 
 #pragma once
 
-#include "CoreTypes.h"
 #include "UObject/Interface.h"
 
 #include "IPixelStreaming2AudioProducer.generated.h"
@@ -22,7 +21,7 @@ class UPixelStreaming2AudioProducer : public UInterface
  *
  * Note: Any audio you push in with `PushAudio` will be mixed with other audio producers before being streamed
  */
-class PIXELSTREAMING2CORE_API IPixelStreaming2AudioProducer
+class IPixelStreaming2AudioProducer
 {
 	GENERATED_BODY()
 
@@ -34,5 +33,15 @@ public:
 	 * @param NumChannels Number of audio channels. For example 2 for stero audio.
 	 * @param SampleRate Audio sample rate in samples per second.
 	 */
-	virtual void PushAudio(const float* InBuffer, int32 NumSamples, int32 NumChannels, int32 SampleRate) = 0;
+	virtual void PushAudio(const float* InBuffer, int32 NumSamples, int32 NumChannels, int32 SampleRate) final
+	{
+		OnAudioPushed.Broadcast(InBuffer, NumSamples, NumChannels, SampleRate);
+	}
+
+	/**
+	 * Event triggered when a frame is pushed to the audio producer. You can use this to hook into the frame stream.
+	 * Currently, streamers will listen to this event to know when a new frame is available for encoding.
+	 */
+	DECLARE_EVENT_FourParams(IPixelStreaming2AudioProducer, FOnAudioPushed, const float* /*InBuffer*/, int32 /*NumSamples*/, int32 /*NumChannels*/, int32 /*SampleRate*/);
+	FOnAudioPushed OnAudioPushed;
 };

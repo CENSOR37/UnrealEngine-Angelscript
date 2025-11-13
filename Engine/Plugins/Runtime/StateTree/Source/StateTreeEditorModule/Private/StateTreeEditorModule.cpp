@@ -5,36 +5,38 @@
 #include "Blueprint/StateTreeConsiderationBlueprintBase.h"
 #include "Blueprint/StateTreeEvaluatorBlueprintBase.h"
 #include "Blueprint/StateTreeTaskBlueprintBase.h"
-#include "StateTreePropertyFunctionBase.h"
 #include "Customizations/StateTreeAnyEnumDetails.h"
-#include "Customizations/StateTreeEnumValueScorePairsDetails.h"
+#include "Customizations/StateTreeBindingExtension.h"
+#include "Customizations/StateTreeBlueprintPropertyRefDetails.h"
 #include "Customizations/StateTreeEditorColorDetails.h"
 #include "Customizations/StateTreeEditorDataDetails.h"
 #include "Customizations/StateTreeEditorNodeDetails.h"
+#include "Customizations/StateTreeEnumValueScorePairsDetails.h"
+#include "Customizations/StateTreeEventDescDetails.h"
 #include "Customizations/StateTreeReferenceDetails.h"
 #include "Customizations/StateTreeReferenceOverridesDetails.h"
 #include "Customizations/StateTreeStateDetails.h"
 #include "Customizations/StateTreeStateLinkDetails.h"
 #include "Customizations/StateTreeStateParametersDetails.h"
 #include "Customizations/StateTreeTransitionDetails.h"
-#include "Customizations/StateTreeEventDescDetails.h"
-#include "Customizations/StateTreeBindingExtension.h"
-#include "Customizations/StateTreeBlueprintPropertyRefDetails.h"
-#include "IRewindDebuggerExtension.h"
-#include "PropertyEditorModule.h"
-#include "StateTree.h"
-#include "StateTreeCompiler.h"
-#include "StateTreeCompilerLog.h"
-#include "StateTreeEditorData.h"
 #include "Debugger/StateTreeDebuggerCommands.h"
 #include "Debugger/StateTreeRewindDebuggerExtensions.h"
+#include "Debugger/StateTreeRewindDebuggerTrack.h"
+#include "IRewindDebuggerExtension.h"
+#include "Modules/ModuleManager.h"
+#include "PropertyEditorModule.h"
+#include "StateTree.h"
+#include "StateTreeCompilerLog.h"
+#include "StateTreeCompilerManager.h"
 #include "StateTreeDelegates.h"
 #include "StateTreeEditingSubsystem.h"
 #include "StateTreeEditor.h"
 #include "StateTreeEditorCommands.h"
+#include "StateTreeEditorData.h"
+#include "StateTreeEditorSchema.h"
 #include "StateTreeEditorStyle.h"
 #include "StateTreeNodeClassCache.h"
-#include "Modules/ModuleManager.h"
+#include "StateTreePropertyFunctionBase.h"
 
 #define LOCTEXT_NAMESPACE "StateTreeEditor"
 
@@ -51,6 +53,22 @@ namespace UE::StateTree::Editor
 		return UStateTreeEditingSubsystem::CompileStateTree(&StateTree, Log);
 	}
 
+	static TSharedRef<FStateTreeNodeClassCache> InitNodeClassCache()
+	{
+		TSharedRef<FStateTreeNodeClassCache> NodeClassCache = MakeShareable(new FStateTreeNodeClassCache());
+		NodeClassCache->AddRootScriptStruct(FStateTreeEvaluatorBase::StaticStruct());
+		NodeClassCache->AddRootScriptStruct(FStateTreeTaskBase::StaticStruct());
+		NodeClassCache->AddRootScriptStruct(FStateTreeConditionBase::StaticStruct());
+		NodeClassCache->AddRootScriptStruct(FStateTreeConsiderationBase::StaticStruct());
+		NodeClassCache->AddRootScriptStruct(FStateTreePropertyFunctionBase::StaticStruct());
+		NodeClassCache->AddRootClass(UStateTreeEvaluatorBlueprintBase::StaticClass());
+		NodeClassCache->AddRootClass(UStateTreeTaskBlueprintBase::StaticClass());
+		NodeClassCache->AddRootClass(UStateTreeConditionBlueprintBase::StaticClass());
+		NodeClassCache->AddRootClass(UStateTreeConsiderationBlueprintBase::StaticClass());
+		NodeClassCache->AddRootClass(UStateTreeSchema::StaticClass());
+		return NodeClassCache;
+	}
+
 }; // UE::StateTree::Editor
 
 FStateTreeEditorModule& FStateTreeEditorModule::GetModule()
@@ -65,15 +83,22 @@ FStateTreeEditorModule* FStateTreeEditorModule::GetModulePtr()
 
 void FStateTreeEditorModule::StartupModule()
 {
-	UE::StateTree::Delegates::OnRequestCompile.BindStatic(&UE::StateTree::Editor::CompileStateTree);
 	UE::StateTree::Delegates::OnRequestEditorHash.BindLambda([](const UStateTree& InStateTree) -> uint32 { return UStateTreeEditingSubsystem::CalculateStateTreeHash(&InStateTree); });
+	UE::StateTree::Compiler::FCompilerManager::Startup();
+
+	OnPostEngineInitHandle = FCoreDelegates::OnPostEngineInit.AddLambda([this]()
+		{
+			NodeClassCache = UE::StateTree::Editor::InitNodeClassCache();
+		});
 
 #if WITH_STATETREE_TRACE_DEBUGGER
 	FStateTreeDebuggerCommands::Register();
-	RewindDebuggerExtension = MakePimpl<UE::StateTreeDebugger::FRewindDebuggerExtension>();
-	IModularFeatures::Get().RegisterModularFeature(IRewindDebuggerExtension::ModularFeatureName, RewindDebuggerExtension.Get());
-	RewindDebuggerRuntimeExtension = MakePimpl<UE::StateTreeDebugger::FRewindDebuggerRuntimeExtension>();
-	IModularFeatures::Get().RegisterModularFeature(IRewindDebuggerRuntimeExtension::ModularFeatureName, RewindDebuggerRuntimeExtension.Get());
+
+	RewindDebuggerPlaybackExtension = MakePimpl<UE::StateTreeDebugger::FRewindDebuggerPlaybackExtension>();
+	IModularFeatures::Get().RegisterModularFeature(IRewindDebuggerExtension::ModularFeatureName, RewindDebuggerPlaybackExtension.Get());
+
+	RewindDebuggerTrackCreator = MakePimpl<UE::StateTreeDebugger::FRewindDebuggerTrackCreator>();
+	IModularFeatures::Get().RegisterModularFeature(RewindDebugger::IRewindDebuggerTrackCreator::ModularFeatureName, RewindDebuggerTrackCreator.Get());
 #endif // WITH_STATETREE_TRACE_DEBUGGER
 
 	MenuExtensibilityManager = MakeShareable(new FExtensibilityManager);
@@ -104,20 +129,6 @@ void FStateTreeEditorModule::StartupModule()
 
 void FStateTreeEditorModule::ShutdownModule()
 {
-	UE::StateTree::Delegates::OnRequestCompile.Unbind();
-
-#if WITH_STATETREE_TRACE_DEBUGGER
-	IModularFeatures::Get().UnregisterModularFeature(IRewindDebuggerRuntimeExtension::ModularFeatureName, RewindDebuggerRuntimeExtension.Get());
-	IModularFeatures::Get().UnregisterModularFeature(IRewindDebuggerExtension::ModularFeatureName, RewindDebuggerExtension.Get());
-	FStateTreeDebuggerCommands::Unregister();
-#endif // WITH_STATETREE_TRACE_DEBUGGER
-	
-	MenuExtensibilityManager.Reset();
-	ToolBarExtensibilityManager.Reset();
-
-	FStateTreeEditorStyle::Unregister();
-	FStateTreeEditorCommands::Unregister();
-
 	// Unregister the details customization
 	if (FModuleManager::Get().IsModuleLoaded("PropertyEditor"))
 	{
@@ -137,6 +148,24 @@ void FStateTreeEditorModule::ShutdownModule()
 		PropertyModule.UnregisterCustomClassLayout("StateTreeEditorData");
 		PropertyModule.NotifyCustomizationModuleChanged();
 	}
+
+	FStateTreeEditorStyle::Unregister();
+	FStateTreeEditorCommands::Unregister();
+
+	MenuExtensibilityManager.Reset();
+	ToolBarExtensibilityManager.Reset();
+
+#if WITH_STATETREE_TRACE_DEBUGGER
+	IModularFeatures::Get().UnregisterModularFeature(RewindDebugger::IRewindDebuggerTrackCreator::ModularFeatureName, RewindDebuggerTrackCreator.Get());
+	IModularFeatures::Get().UnregisterModularFeature(IRewindDebuggerExtension::ModularFeatureName, RewindDebuggerPlaybackExtension.Get());
+	FStateTreeDebuggerCommands::Unregister();
+#endif // WITH_STATETREE_TRACE_DEBUGGER
+
+	FCoreDelegates::OnPostEngineInit.Remove(OnPostEngineInitHandle);
+	NodeClassCache.Reset();
+
+	UE::StateTree::Compiler::FCompilerManager::Shutdown();
+	UE::StateTree::Delegates::OnRequestEditorHash.Unbind();
 }
 
 TSharedRef<IStateTreeEditor> FStateTreeEditorModule::CreateStateTreeEditor(const EToolkitMode::Type Mode, const TSharedPtr< class IToolkitHost >& InitToolkitHost, UStateTree* StateTree)
@@ -154,57 +183,148 @@ void FStateTreeEditorModule::SetDetailPropertyHandlers(IDetailsView& DetailsView
 
 TSharedPtr<FStateTreeNodeClassCache> FStateTreeEditorModule::GetNodeClassCache()
 {
-	if (!NodeClassCache.IsValid())
-	{
-		NodeClassCache = MakeShareable(new FStateTreeNodeClassCache());
-		NodeClassCache->AddRootScriptStruct(FStateTreeEvaluatorBase::StaticStruct());
-		NodeClassCache->AddRootScriptStruct(FStateTreeTaskBase::StaticStruct());
-		NodeClassCache->AddRootScriptStruct(FStateTreeConditionBase::StaticStruct());
-		NodeClassCache->AddRootScriptStruct(FStateTreeConsiderationBase::StaticStruct());
-		NodeClassCache->AddRootScriptStruct(FStateTreePropertyFunctionBase::StaticStruct());
-		NodeClassCache->AddRootClass(UStateTreeEvaluatorBlueprintBase::StaticClass());
-		NodeClassCache->AddRootClass(UStateTreeTaskBlueprintBase::StaticClass());
-		NodeClassCache->AddRootClass(UStateTreeConditionBlueprintBase::StaticClass());
-		NodeClassCache->AddRootClass(UStateTreeConsiderationBlueprintBase::StaticClass());
-		NodeClassCache->AddRootClass(UStateTreeSchema::StaticClass());
-	}
-
+	check(NodeClassCache.IsValid());
 	return NodeClassCache;
+}
+
+bool FStateTreeEditorModule::FEditorTypes::HasData() const
+{
+	return EditorData.IsValid() || EditorSchema.IsValid();
+}
+
+namespace UE::StateTreeEditor::Private
+{
+	TOptional<int32> GetDepth(TNotNull<const UStruct*> Struct, TNotNull<const UStruct*> MatchingParent)
+	{
+		int32 Depth = 0;
+		if (Struct == MatchingParent)
+		{
+			return Depth;
+		}
+
+		for (const UStruct* TempStruct : Struct->GetSuperStructIterator())
+		{
+			++Depth;
+			if (TempStruct == MatchingParent)
+			{
+				return Depth;
+			}
+		}
+
+		return {};
+	}
 }
 
 void FStateTreeEditorModule::RegisterEditorDataClass(TNonNullSubclassOf<const UStateTreeSchema> Schema, TNonNullSubclassOf<const UStateTreeEditorData> EditorData)
 {
-	const bool bContains = EditorDataTypes.ContainsByPredicate(
-		[Schema](const FEditorDataType& Other)
+	FEditorTypes* EditorType = EditorTypes.FindByPredicate(
+		[Schema](const FEditorTypes& Other)
 		{
 			return Other.Schema == Schema.Get();
 		});
-	if (ensureMsgf(!bContains, TEXT("The type %s is already registered."), *Schema.Get()->GetName()))
+	if (EditorType)
 	{
-		EditorDataTypes.Emplace(TWeakObjectPtr<const UClass>(Schema.Get()), TWeakObjectPtr<const UClass>(EditorData.Get()));
+		ensureMsgf(EditorType->EditorData.IsExplicitlyNull(), TEXT("The type %s is already registered."), *Schema.Get()->GetName());
+		EditorType->EditorData = EditorData.Get();
+	}
+	else
+	{
+		FEditorTypes& NewEditorType = EditorTypes.AddDefaulted_GetRef();
+		NewEditorType.Schema = Schema.Get();
+		NewEditorType.EditorData = EditorData.Get();
 	}
 }
 
 void FStateTreeEditorModule::UnregisterEditorDataClass(TNonNullSubclassOf<const UStateTreeSchema> Schema)
 {
-	EditorDataTypes.RemoveAllSwap(
-		[Schema](const FEditorDataType& Other)
+	const int32 FoundIndex = EditorTypes.IndexOfByPredicate(
+		[Schema](const FEditorTypes& Other)
 		{
 			return Other.Schema == Schema.Get();
 		});
+	if (FoundIndex != INDEX_NONE)
+	{
+		EditorTypes[FoundIndex].EditorData.Reset();
+		if (!EditorTypes[FoundIndex].HasData())
+		{
+			EditorTypes.RemoveAtSwap(FoundIndex);
+		}
+	}
 }
 
 TNonNullSubclassOf<UStateTreeEditorData> FStateTreeEditorModule::GetEditorDataClass(TNonNullSubclassOf<const UStateTreeSchema> Schema) const
 {
-	const FEditorDataType* FoundEditorData = EditorDataTypes.FindByPredicate(
-		[Schema](const FEditorDataType& Other)
+	int32 BestDepth = INT_MAX;
+	const FEditorTypes* BestEditorType = nullptr;
+	for (const FEditorTypes& EditorType : EditorTypes)
+	{
+		const UClass* OtherSchema = EditorType.Schema.Get();
+		TOptional<int32> Depth = UE::StateTreeEditor::Private::GetDepth(OtherSchema, Schema.Get());
+		if (Depth.IsSet() && Depth.GetValue() < BestDepth)
 		{
-			const UClass* OtherSchema = Other.Schema.Get();
-			return OtherSchema && Schema.Get()->IsChildOf(OtherSchema);
-		});
-	const UClass* Result = FoundEditorData && FoundEditorData->EditorData.Get() ? FoundEditorData->EditorData.Get() : UStateTreeEditorData::StaticClass();
+			BestDepth = Depth.GetValue();
+			BestEditorType = &EditorType;
+		}
+	}
+
+	const UClass* Result = BestEditorType && BestEditorType->EditorData.Get() ? BestEditorType->EditorData.Get() : UStateTreeEditorData::StaticClass();
 	return const_cast<UClass*>(Result); // NewObject wants none const UClass
 }
 
+void FStateTreeEditorModule::RegisterEditorSchemaClass(TNonNullSubclassOf<const UStateTreeSchema> Schema, TNonNullSubclassOf<const UStateTreeEditorSchema> EditorSchema)
+{
+	FEditorTypes* EditorType = EditorTypes.FindByPredicate(
+		[Schema](const FEditorTypes& Other)
+		{
+			return Other.Schema == Schema.Get();
+		});
+	if (EditorType)
+	{
+		ensureMsgf(EditorType->EditorSchema.IsExplicitlyNull(), TEXT("The type %s is already registered."), *Schema.Get()->GetName());
+		EditorType->EditorSchema = EditorSchema.Get();
+	}
+	else
+	{
+		FEditorTypes& NewEditorType = EditorTypes.AddDefaulted_GetRef();
+		NewEditorType.Schema = Schema.Get();
+		NewEditorType.EditorSchema = EditorSchema.Get();
+	}
+}
+
+void FStateTreeEditorModule::UnregisterEditorSchemaClass(TNonNullSubclassOf<const UStateTreeSchema> Schema)
+{
+	const int32 FoundIndex = EditorTypes.IndexOfByPredicate(
+		[Schema](const FEditorTypes& Other)
+		{
+			return Other.Schema == Schema.Get();
+		});
+	if (FoundIndex != INDEX_NONE)
+	{
+		EditorTypes[FoundIndex].EditorSchema.Reset();
+		if (!EditorTypes[FoundIndex].HasData())
+		{
+			EditorTypes.RemoveAtSwap(FoundIndex);
+		}
+	}
+}
+
+TNonNullSubclassOf<UStateTreeEditorSchema> FStateTreeEditorModule::GetEditorSchemaClass(TNonNullSubclassOf<const UStateTreeSchema> Schema) const
+{
+	int32 BestDepth = INT_MAX;
+	const FEditorTypes* BestEditorType = nullptr;
+	for (const FEditorTypes& OtherEditorType : EditorTypes)
+	{
+		const UClass* OtherSchema = OtherEditorType.Schema.Get();
+		TOptional<int32> Depth = UE::StateTreeEditor::Private::GetDepth(OtherSchema, Schema.Get());
+		if (Depth.IsSet() && Depth.GetValue() < BestDepth)
+		{
+			BestDepth = Depth.GetValue();
+			BestEditorType = &OtherEditorType;
+		}
+	}
+
+	const UClass* Result = BestEditorType && BestEditorType->EditorSchema.Get() ? BestEditorType->EditorSchema.Get() : UStateTreeEditorSchema::StaticClass();
+	return const_cast<UClass*>(Result); // NewObject wants none const UClass
+}
 
 #undef LOCTEXT_NAMESPACE

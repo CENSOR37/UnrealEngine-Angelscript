@@ -6,11 +6,11 @@
 #include "Items/NavigationToolItemUtils.h"
 #include "Items/NavigationToolSequence.h"
 #include "MovieScene.h"
-#include "ScopedTransaction.h"
 #include "MVVM/ObjectBindingModelStorageExtension.h"
 #include "MVVM/ViewModels/SequencerEditorViewModel.h"
 #include "MVVM/ViewModels/TrackModel.h"
 #include "NavigationToolScopedSelection.h"
+#include "ScopedTransaction.h"
 #include "Sections/MovieSceneSubSection.h"
 #include "Styling/SlateIconFinder.h"
 #include "Styling/StyleColors.h"
@@ -22,13 +22,15 @@
 namespace UE::SequenceNavigator
 {
 
-using namespace UE::Sequencer;
+using namespace Sequencer;
+
+UE_SEQUENCER_DEFINE_CASTABLE(FNavigationToolBinding)
 
 FNavigationToolBinding::FNavigationToolBinding(INavigationTool& InTool
-	, const FNavigationToolItemPtr& InParentItem
+	, const FNavigationToolViewModelPtr& InParentItem
 	, const TSharedPtr<FNavigationToolSequence>& InParentSequenceItem
 	, const FMovieSceneBinding& InBinding)
-	: Super(InTool, InParentItem)
+	: FNavigationToolItem(InTool, InParentItem)
 	, WeakParentSequenceItem(InParentSequenceItem)
 	, Binding(InBinding)
 {
@@ -52,16 +54,20 @@ bool FNavigationToolBinding::IsAllowedInTool() const
 	return IsItemValid();
 }
 
-void FNavigationToolBinding::FindChildren(TArray<FNavigationToolItemPtr>& OutChildren, const bool bInRecursive)
+void FNavigationToolBinding::FindChildren(TArray<FNavigationToolViewModelWeakPtr>& OutWeakChildren, const bool bInRecursive)
 {
 	CacheBoundObject();
 
-	Super::FindChildren(OutChildren, bInRecursive);
+	FNavigationToolItem::FindChildren(OutWeakChildren, bInRecursive);
 }
 
 FText FNavigationToolBinding::GetDisplayName() const
 {
-	return FText::FromString(Binding.GetName());
+	if (UMovieScene* const MovieScene = GetMovieScene())
+	{
+		return MovieScene->GetObjectDisplayName(Binding.GetObjectGuid());
+	}
+	return FText::GetEmpty();
 }
 
 FText FNavigationToolBinding::GetClassName() const
@@ -71,11 +77,6 @@ FText FNavigationToolBinding::GetClassName() const
 		return WeakBoundObjectClass->GetDisplayNameText();
 	}
 	return FText::GetEmpty();
-}
-
-FSlateColor FNavigationToolBinding::GetItemLabelColor() const
-{
-	return IconColor;
 }
 
 FSlateIcon FNavigationToolBinding::GetIcon() const
@@ -115,7 +116,7 @@ void FNavigationToolBinding::Select(FNavigationToolScopedSelection& InSelection)
 	
 void FNavigationToolBinding::OnSelect()
 {
-	Super::OnSelect();
+	FNavigationToolItem::OnSelect();
 }
 
 void FNavigationToolBinding::OnDoubleClick()
@@ -157,11 +158,56 @@ bool FNavigationToolBinding::CanRename() const
 	//return WeakBoundObject.IsValid();
 }
 
-bool FNavigationToolBinding::Rename(const FString& InName)
+void FNavigationToolBinding::Rename(const FText& InNewName)
 {
-	Binding.SetName(InName);
+	UMovieSceneSequence* const Sequence = GetSequence();
+	if (!Sequence)
+	{
+		return;
+	}
 
-	return false;
+	UMovieScene* const MovieScene = Sequence->GetMovieScene();
+	if (!MovieScene)
+	{
+		return;
+	}
+
+	const TSharedPtr<ISequencer> Sequencer = Tool.GetSequencer();
+	if (!Sequencer.IsValid())
+	{
+		return;
+	}
+
+	const FGuid ObjectBindingID = Binding.GetObjectGuid();
+	const FString NewNameString = InNewName.ToString();
+
+	const FScopedTransaction Transaction(LOCTEXT("SetTrackName", "Set Track Name"));
+
+	// Modify the movie scene so that it gets marked dirty and renames are saved consistently.
+	MovieScene->Modify();
+
+	// If there is only one binding, set the name of the bound actor
+	const TArrayView<TWeakObjectPtr<>> Objects = Sequencer->FindObjectsInCurrentSequence(ObjectBindingID);
+	if (Objects.Num() == 1)
+	{
+		if (AActor* const Actor = Cast<AActor>(Objects[0].Get()))
+		{
+			Actor->SetActorLabel(NewNameString);
+		}
+	}
+
+	if (FMovieSceneSpawnable* const Spawnable = MovieScene->FindSpawnable(ObjectBindingID))
+	{
+		Spawnable->SetName(NewNameString);
+	}
+	else if (FMovieScenePossessable* const Possessable = MovieScene->FindPossessable(ObjectBindingID))
+	{
+		Possessable->SetName(NewNameString);
+	}
+	else
+	{
+		MovieScene->SetObjectDisplayName(ObjectBindingID, InNewName);
+	}
 }
 /*
 EItemSequenceLockState FNavigationToolBinding::GetLockState() const
@@ -209,8 +255,21 @@ void FNavigationToolBinding::SetIsLocked(const bool bInIsLocked)
 	}
 }*/
 
+FText FNavigationToolBinding::GetId() const
+{
+	return FText::FromString(Binding.GetObjectGuid().ToString());
+}
+
 EItemContainsPlayhead FNavigationToolBinding::ContainsPlayhead() const
 {
+	for (const FNavigationToolViewModelWeakPtr& WeakItem : GetChildren())
+	{
+		if (const TViewModelPtr<IPlayheadExtension> PlayheadExtension = WeakItem.ImplicitPin())
+		{
+			return PlayheadExtension->ContainsPlayhead();
+		}
+	}
+
 	const TSharedPtr<ISequencer> Sequencer = Tool.GetSequencer();
 	if (!Sequencer.IsValid())
 	{
@@ -218,13 +277,15 @@ EItemContainsPlayhead FNavigationToolBinding::ContainsPlayhead() const
 	}
 
 	const FQualifiedFrameTime PlayheadTime = Sequencer->GetLocalTime();
+	const FFrameNumber PlayheadFrame = PlayheadTime.ConvertTo(Sequencer->GetFocusedTickResolution()).FloorToFrame();
 
 	for (const UMovieSceneTrack* const Track : Binding.GetTracks())
 	{
 		const TArray<UMovieSceneSection*> Sections = Track->GetAllSections();
 		for (const UMovieSceneSection* const Section : Sections)
 		{
-			if (Section->GetTrueRange().Contains(PlayheadTime.Time.FrameNumber))
+			const TRange<FFrameNumber> Range = Section->ComputeEffectiveRange();
+			if (Range.Contains(PlayheadFrame))
 			{
 				return EItemContainsPlayhead::ContainsPlayhead;
 			}
@@ -241,6 +302,8 @@ UObject* FNavigationToolBinding::GetCachedBoundObject() const
 
 UObject* FNavigationToolBinding::CacheBoundObject()
 {
+	using namespace ItemUtils;
+
 	const TSharedPtr<ISequencer> Sequencer = Tool.GetSequencer();
 	if (!Sequencer.IsValid())
 	{
@@ -276,6 +339,15 @@ UMovieSceneSequence* FNavigationToolBinding::GetSequence() const
 	if (const TSharedPtr<FNavigationToolSequence> ParentSequenceItem = WeakParentSequenceItem.Pin())
 	{
 		return ParentSequenceItem->GetSequence();
+	}
+	return nullptr;
+}
+
+UMovieScene* FNavigationToolBinding::GetMovieScene() const
+{
+	if (UMovieSceneSequence* const Sequence = GetSequence())
+	{
+		return Sequence->GetMovieScene();
 	}
 	return nullptr;
 }

@@ -19,6 +19,7 @@
 #include "PropertyTextUtilities.h"
 #include "PropertyEditorEditConstPolicy.h"
 #include "PropertyEditorArchetypePolicy.h"
+#include "PropertyPermissionList.h"
 #include "StringPrefixTree.h"
 #include "StructurePropertyNode.h"
 
@@ -402,6 +403,37 @@ void FPropertyNode::InitNode(const FPropertyNodeInitParams& InitParams)
 		bRequiresValidation |= HasNodeFlags(EPropertyNodeFlags::SupportsDynamicInstancing);
 		
 		SetNodeFlags( EPropertyNodeFlags::RequiresValidation, bRequiresValidation );
+
+		UEnum* Enum = nullptr;
+		if (const FByteProperty* ByteProperty = CastField<FByteProperty>(MyProperty))
+		{
+			if (ByteProperty->IsEnum())
+			{
+				Enum = ByteProperty->Enum;
+			}
+		}
+		else if (const FEnumProperty* EnumProperty = CastField<FEnumProperty>(MyProperty))
+		{
+			Enum = EnumProperty->GetEnum();
+		}
+
+		if (Enum && FEnumValuePermissionList::Get().HasFiltering(Enum))
+		{
+			TSharedRef<FPropertyRestriction> Restriction = MakeShared<FPropertyRestriction>(FText::FromString(TEXT("Not available")));
+
+			for (int32 Index = 0; Index < Enum->NumEnums(); ++Index)
+			{
+				const FString NameString = Enum->GetNameStringByIndex(Index);
+
+				if (!FEnumValuePermissionList::Get().DoesEnumValuePassFilter(Enum, FName(NameString)))
+				{
+					Restriction->AddHiddenValue(NameString);
+					Restriction->AddDisabledValue(NameString);
+				}
+			}
+
+			AddRestriction(MoveTemp(Restriction));
+		}
 	}
 
 	InitExpansionFlags();
@@ -1625,26 +1657,31 @@ void FPropertyNode::ToggleEditConditionState()
 				
 				for (int32 InstanceIndex = 0; InstanceIndex < ArchetypeInstances.Num(); ++InstanceIndex)
 				{
-					uint8* ArchetypeBaseOffset;
+					uint8* ArchetypeBaseOffset = nullptr;
 					if (!bIsSparse)
 					{
 						ArchetypeBaseOffset = MyParentNode->GetValueAddressFromObject(ArchetypeInstances[InstanceIndex]);
 					}
 					else
 					{
-						uint8* ConditionedPropertyAddress = GetValueAddressFromObject(ArchetypeInstances[InstanceIndex]);
-						const int32 ConditionedPropertyOffset = GetProperty()->GetOffset_ForInternal();
-						uint8* OwningStructStartAddress = ConditionedPropertyAddress - ConditionedPropertyOffset;
-						ArchetypeBaseOffset = OwningStructStartAddress;
+						if(uint8* ConditionedPropertyAddress = GetValueAddressFromObject(ArchetypeInstances[InstanceIndex]))
+						{
+							const int32 ConditionedPropertyOffset = GetProperty()->GetOffset_ForInternal();
+							uint8* OwningStructStartAddress = ConditionedPropertyAddress - ConditionedPropertyOffset;
+							ArchetypeBaseOffset = OwningStructStartAddress;
+						}
 					}
 					
-					uint8* ArchetypeValueAddr = EditConditionProperty->ContainerPtrToValuePtr<uint8>(ArchetypeBaseOffset);
-
-					// Only propagate if the current value on the instance matches the previous value on the template.
-					const bool CurValue = EditConditionProperty->GetPropertyValue(ArchetypeValueAddr);
-					if (OldValue == CurValue)
+					if(ArchetypeBaseOffset != nullptr)
 					{
-						EditConditionProperty->SetPropertyValue(ArchetypeValueAddr, !OldValue);
+						uint8* ArchetypeValueAddr = EditConditionProperty->ContainerPtrToValuePtr<uint8>(ArchetypeBaseOffset);
+
+						// Only propagate if the current value on the instance matches the previous value on the template.
+						const bool CurValue = EditConditionProperty->GetPropertyValue(ArchetypeValueAddr);
+						if (OldValue == CurValue)
+						{
+							EditConditionProperty->SetPropertyValue(ArchetypeValueAddr, !OldValue);
+						}
 					}
 				}
 			}
@@ -3906,7 +3943,7 @@ void FPropertyNode::GatherInstancesAffectedByContainerPropertyChange(UObject* Mo
 	}
 }
 
-void FPropertyNode::DuplicateArrayEntry(FProperty* NodeProperty, FScriptArrayHelper& ArrayHelper, int32 Index)
+void FPropertyNode::DuplicateArrayEntry(UObject* ModifiedObject, FProperty* NodeProperty, FScriptArrayHelper& ArrayHelper, int32 Index)
 {
 	ArrayHelper.InsertValues(Index);
 
@@ -3918,34 +3955,42 @@ void FPropertyNode::DuplicateArrayEntry(FProperty* NodeProperty, FScriptArrayHel
 	// Copy the selected item's value to the new item.
 	NodeProperty->CopyCompleteValue(DestAddress, SrcAddress);
 
-	if (FObjectProperty* ObjProp = CastField<FObjectProperty>(NodeProperty))
+	bool bHasDynamicInstancedReferences = false;
+	if (ModifiedObject && ModifiedObject->GetClass()->ShouldUseDynamicSubobjectInstancing())
 	{
-		if (ObjProp->HasAnyPropertyFlags(CPF_InstancedReference))
-		{
-			UObject* CurrentObject = ObjProp->GetObjectPropertyValue(DestAddress);
+		bHasDynamicInstancedReferences = true;
+	}
 
-			// Make a deep copy
-			UObject* DuplicatedObject = DuplicateObject(CurrentObject, CurrentObject ? CurrentObject->GetOuter() : nullptr);
-			ObjProp->SetObjectPropertyValue(SrcAddress, DuplicatedObject);
-		}
-	}
-	else if (NodeProperty->HasAnyPropertyFlags(CPF_ContainsInstancedReference))
+	auto IsDynamicInstancedReference = [bHasDynamicInstancedReferences, ModifiedObject](const UObject* ReferencedObject)
 	{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		// If this is a container with instanced references within it the new entry will reference the old subobjects
-		// Go through and duplicate the subobjects so that each container has unique instances
-		FInstancedPropertyPath NodePropertyPath(NodeProperty);
-		FFindInstancedReferenceSubobjectHelper::ForEachInstancedSubObject<void*>(
-			NodePropertyPath,
-			SrcAddress,
-			[](const FInstancedSubObjRef& Ref, void* PropertyValueAddress)
+		return bHasDynamicInstancedReferences && ReferencedObject->IsInOuter(ModifiedObject);
+	};
+
+	// If this is a property with instanced references within it the new entry will reference the old subobjects
+	// Go through and duplicate the subobjects so that each new entry has unique instances
+	FPropertyVisitorPath Path;
+	Path.Push(FPropertyVisitorInfo(NodeProperty));
+	FPropertyVisitorData Data(SrcAddress, nullptr);
+	FPropertyVisitorContext VisitorContext(Path, Data, FPropertyVisitorContext::EScope::ObjectRefs);
+	NodeProperty->Visit(VisitorContext, [&IsDynamicInstancedReference](const FPropertyVisitorContext& Context) -> EPropertyVisitorControlFlow
+	{
+		if (const FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Context.Path.Top().Property))
+		{
+			UObject* ReferencedObject = ObjectProperty->GetObjectPropertyValue(Context.Data.PropertyData);
+			if (ReferencedObject && (ObjectProperty->HasAnyPropertyFlags(CPF_InstancedReference) || IsDynamicInstancedReference(ReferencedObject)))
 			{
-				UObject* Obj = Ref;
-				((FObjectProperty*)Ref.PropertyPath.Head())->SetObjectPropertyValue(PropertyValueAddress, DuplicateObject(Obj, Obj->GetOuter()));
+				// Make a deep copy
+				UObject* DuplicatedObject = DuplicateObject(ReferencedObject, ReferencedObject->GetOuter());
+				ObjectProperty->SetObjectPropertyValue(Context.Data.PropertyData, DuplicatedObject);
 			}
-		);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
+			
+			// Continue on to the next property/item.
+			return EPropertyVisitorControlFlow::StepOver;
+		}
+
+		// In the case of container/optional properties, this will recurse into any inner value(s).
+		return EPropertyVisitorControlFlow::StepInto;
+	});
 }
 
 void FPropertyNode::PropagateContainerPropertyChange( UObject* ModifiedObject, const void* OriginalContainerAddr, const TArray<UObject*>& AffectedInstances, EPropertyArrayChangeType::Type ChangeType, int32 Index, int32 SwapIndex /*= INDEX_NONE*/)
@@ -4026,7 +4071,7 @@ void FPropertyNode::PropagateContainerPropertyChange( UObject* ModifiedObject, c
 				ArrayHelper.RemoveValues(ArrayIndex, 1);
 				break;
 			case EPropertyArrayChangeType::Duplicate:
-				DuplicateArrayEntry(NodeProperty, ArrayHelper, ArrayIndex);
+				DuplicateArrayEntry(InstanceToChange, NodeProperty, ArrayHelper, ArrayIndex);
 				break;
 			case EPropertyArrayChangeType::Swap:
 				if (SwapIndex != INDEX_NONE)

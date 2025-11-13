@@ -32,21 +32,12 @@ SamplerState SceneSampler;
 
 float UILevel;
 float UILuminance;
+int UICompositeEOTF;
 
-// Invert the encoding applied by the ApplyGammaCorrection function.
+// Apply "EOTF" on SDR UI for HDR composition.
 float3 LinearizeColor(float3 EncodedColor)
 {
-	#if MAC
-		// Note, MacOSX native output is raw gamma 2.2 not sRGB!
-		return pow(EncodedColor, 2.2);
-	#else
-		#if USE_709
-			// Didn't profile yet if the branching version would be faster (different linear segment).
-			return Rec709ToLinear(EncodedColor);
-		#else
-			return sRGBToLinear(EncodedColor);
-		#endif
-	#endif
+	return (UICompositeEOTF == 0) ? pow(EncodedColor, 2.4) : sRGBToLinear(EncodedColor);
 }
 
 static const float ScRGBScaleFactor = 80.0f; // used to convert between ScRGB and nits
@@ -121,8 +112,14 @@ float3 ComputeHDRSceneColor(float3 SceneColor)
 	return SceneColor;
 }
 
+struct FCompositeVertexInput
+{
+	noperspective float4 UV : TEXCOORD0;
+	float4 Position : SV_POSITION;
+};
+
 void Main(
-	FScreenVertexOutput Input,
+	FCompositeVertexInput Input,
 	out float4 OutColor : SV_Target0
 	)
 {
@@ -138,7 +135,7 @@ void Main(
 #endif
 #endif
 
-	float4 UIColor = ComputeHDRUIColor(Input.UV);
+	float4 UIColor = ComputeHDRUIColor(Input.UV.xy);
 #if PLATFORM_SUPPORTS_RENDERTARGET_WRITE_MASK
 	// If the UI texture has a mask of 0, this means the UI color needs to be forced to 0 as it may contain uninitialized data
 	if (CompositeUIMask == 0)
@@ -147,7 +144,7 @@ void Main(
 	}
 #endif
 
-	float3 SceneColor = Texture2DSample(SceneTexture, SceneSampler, Input.UV).xyz;
+	float3 SceneColor = Texture2DSample(SceneTexture, SceneSampler, Input.UV.xy).xyz;
 	SceneColor = ComputeHDRSceneColor(SceneColor);
 	OutColor.xyz = ComposeUIAndScene(SceneColor.xyz, UIColor, UILevel);
 

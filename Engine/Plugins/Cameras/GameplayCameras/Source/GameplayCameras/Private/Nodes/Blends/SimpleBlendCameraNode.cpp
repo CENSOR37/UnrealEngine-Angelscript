@@ -57,6 +57,8 @@ void FSimpleBlendCameraNodeEvaluator::OnBlendResults(const FCameraNodeBlendParam
 
 void FSimpleBlendCameraNodeEvaluator::OnSerialize(const FCameraNodeEvaluatorSerializeParams& Params, FArchive& Ar)
 {
+	Super::OnSerialize(Params, Ar);
+
 	Ar << BlendFactor;
 	Ar << bIsBlendFinished;
 	Ar << bReverse;
@@ -90,7 +92,8 @@ void FSimpleFixedTimeBlendCameraNodeEvaluator::OnInitialize(const FCameraNodeEva
 	Super::OnInitialize(Params, OutResult);
 
 	const USimpleFixedTimeBlendCameraNode* BlendNode = GetCameraNodeAs<USimpleFixedTimeBlendCameraNode>();
-	TotalTime = BlendNode->BlendTime;
+	BlendTimeReader.Initialize(BlendNode->BlendTime);
+	TotalTime = BlendTimeReader.Get(OutResult.VariableTable);
 }
 
 void FSimpleFixedTimeBlendCameraNodeEvaluator::OnRun(const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult)
@@ -103,6 +106,13 @@ void FSimpleFixedTimeBlendCameraNodeEvaluator::OnRun(const FCameraNodeEvaluation
 	}
 
 	FSimpleBlendCameraNodeEvaluator::OnRun(Params, OutResult);
+}
+
+void FSimpleFixedTimeBlendCameraNodeEvaluator::OnSerialize(const FCameraNodeEvaluatorSerializeParams& Params, FArchive& Ar)
+{
+	Super::OnSerialize(Params, Ar);
+
+	Ar << CurrentTime;
 }
 
 bool FSimpleFixedTimeBlendCameraNodeEvaluator::OnInitializeFromInterruption(const FCameraNodeBlendInterruptionParams& Params)

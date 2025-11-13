@@ -4,53 +4,29 @@
 
 #include "CoreMinimal.h"
 
+#include "Workflows/FabWorkflow.h"
+
 #include "FabBrowserApi.generated.h"
-
-class IFabWorkflow;
-
-USTRUCT()
-struct FFabAssetMetadata
-{
-	GENERATED_BODY()
-
-	UPROPERTY()
-	FString AssetId;
-
-	UPROPERTY()
-	FString AssetName;
-
-	UPROPERTY()
-	FString AssetType;
-
-	UPROPERTY()
-	FString ListingType;
-
-	UPROPERTY()
-	bool IsQuixel = false;
-
-	UPROPERTY()
-	FString AssetNamespace;
-
-	UPROPERTY()
-	TArray<FString> DistributionPointBaseUrls;
-};
 
 USTRUCT()
 struct FFabApiVersion
 {
 	GENERATED_BODY()
 
+	// These three uproperties need to be in this case (NOT PascalCase)
+	// otherwise we will break compatibility with the engine plugin 
+	// Fab's JS on the macOS WebKit WebBrowser plugin backend.
 	UPROPERTY()
-	FString Ue;
+	FString ue;
 
 	UPROPERTY()
-	FString Api;
+	FString api;
 
 	UPROPERTY()
-	FString PluginVersion;
-	
+	FString pluginversion;
+
 	UPROPERTY()
-	FString Platform;
+	FString platform;
 };
 
 USTRUCT()
@@ -58,11 +34,14 @@ struct FFabFrontendSettings
 {
 	GENERATED_BODY()
 
+	// These two uproperties need to be in this case (NOT PascalCase)
+	// otherwise we will break compatibility with the engine plugin 
+	// Fab's JS on the macOS WebKit WebBrowser plugin backend.
 	UPROPERTY()
-	FString PreferredFormat;
+	FString preferredformat;
 
 	UPROPERTY()
-	FString PreferredQuality;
+	FString preferredquality;
 };
 
 UCLASS()
@@ -123,7 +102,7 @@ public:
 
 	UFUNCTION()
 	void PluginOpened();
-	
+
 	UFUNCTION()
 	FString GetUrl();
 

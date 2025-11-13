@@ -50,10 +50,16 @@ struct FValidatorDefinition
 	FString Type;
 
 	///
-	///	If true, this validator will be disabled and not loaded, useful for config overriding a parent validator
+	///	If true, this validator will be disabled
 	/// 
 	UPROPERTY()
 	bool bIsDisabled = false;
+
+	///
+	///	If false, this validator won't have the disable button available
+	/// 
+	UPROPERTY()
+	bool bCanBeDisabledByUser = true;
 
 	/// 
 	/// Whether the validator is required to allow submission or not, a failing required validation will always block submission
@@ -93,19 +99,18 @@ struct FValidatorDefinition
 	FString NotApplicableToCLMessage;
 
 	///
-	/// DEPRECATED: USE AppliesToCLRegex
+	/// Incompatible with AppliesToCLRegex
 	/// Files with any of these extensions will be included
 	/// 
 	UPROPERTY()
 	TArray<FString> IncludeFilesWithExtension;
 
 	///
-	/// DEPRECATED: USE AppliesToCLRegex
+	/// Incompatible with AppliesToCLRegex
 	///	Only run this validator for files under this directory
 	/// 
 	UPROPERTY()
 	FString IncludeFilesInDirectory;
-	
 
 	///
 	/// Only run this validator for files with this extension under these directories
@@ -145,13 +150,25 @@ struct FValidatorDefinition
 	///	Skip this validator when the addendum is already present in the CL description
 	/// 
 	UPROPERTY()
-	bool bSkipWhenAddendumInDescription;
+	bool bSkipWhenAddendumInDescription = false;
+
+	///
+	///	Skip this validator when Submit tool is invoked from editor (has the -from-editor cmdline flag)
+	///
+	UPROPERTY()
+	bool bSkipWhenCalledFromEditor = false;
 
 	///
 	///	Skip is forbidden when this text if found in the CL description
 	/// 
 	UPROPERTY()
 	TArray<FString> SkipForbiddenTags;
+
+	///
+	/// Skip is forbidden when the CL contains any of these filepatterns
+	/// 
+	UPROPERTY()
+	TArray<FString> SkipForbiddenFiles;
 
 	///
 	///	Skip is forbidden when this text if found in the CL description
@@ -209,6 +226,9 @@ struct FValidatorDefinition
 	/// 
 	UPROPERTY()
 	ETaskArea TaskArea = ETaskArea::Everything;
+
+	UPROPERTY()
+	bool bBlocksPreflightStart = true;
 };
 
 USTRUCT()
@@ -224,6 +244,9 @@ struct FValidatorRunExecutableDefinition : public FValidatorDefinition
 
 	UPROPERTY()
 	bool bValidateExecutableExists = true;
+
+	UPROPERTY()
+	bool bAllowProcessConcurrency = false;
 
 	///
 	///	Path to the executable that this validator runs
@@ -307,7 +330,7 @@ struct FValidatorRunExecutableDefinition : public FValidatorDefinition
 	///	Regex for identifying warnings from the output of a process
 	/// 
 	UPROPERTY()
-	FString RegexWarningParsing = TEXT("^(?!.*(?:Display: |Log: ).*( warning |warning:).*$");
+	FString RegexWarningParsing = TEXT("^(?!.*(?:Display: |Log: )).*( warning |warning:).*$");
 
 	TSharedPtr<FRegexPattern> BuiltRegexWarning;
 
@@ -407,4 +430,16 @@ struct FVirtualizationToolDefinition : public FValidatorRunExecutableDefinition
 
 	UPROPERTY()
 	FString BuildCommandArgs;
+};
+
+USTRUCT()
+struct FEditorCommandletValidatorDefinition : public FValidatorRunExecutableDefinition
+{
+	GENERATED_BODY()
+	
+	UPROPERTY()
+	FString MainProject;
+
+	UPROPERTY()
+	FString EditorRecordsFile;
 };

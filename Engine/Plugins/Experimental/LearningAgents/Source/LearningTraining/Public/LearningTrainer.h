@@ -8,6 +8,8 @@
 #include "Templates/SharedPointer.h"
 #include "HAL/PlatformProcess.h"
 
+#define UE_API LEARNINGTRAINING_API
+
 class FJsonObject;
 
 namespace UE::Learning
@@ -75,10 +77,10 @@ namespace UE::Learning
 	/**
 	* Simple managed subprocess similar to FMonitoredProcess
 	*/
-	struct LEARNINGTRAINING_API FSubprocess
+	struct FSubprocess
 	{
 		/** Will Terminate the subprocess if it is running. */
-		~FSubprocess();
+		UE_API ~FSubprocess();
 
 		/**
 		 * Launches a new subprocess.
@@ -88,22 +90,22 @@ namespace UE::Learning
 		 * @param Flags Subprocess flags.
 		 * @returns true if the launch was successful, otherwise false
 		 */
-		bool Launch(const FString& Path, const FString& Params, const ESubprocessFlags Flags);
+		UE_API bool Launch(const FString& Path, const FString& Params, const ESubprocessFlags Flags);
 
 		/** 
 		* Return true if the Subprocess is launched and running, otherwise false.
 		*/
-		bool IsRunning() const;
+		UE_API bool IsRunning() const;
 
 		/**
 		* Terminates the subprocess
 		*/
-		void Terminate();
+		UE_API void Terminate();
 
 		/**
 		* Outputs anything the subprocess has written to stdout to the log line-by-line and returns true if the subprocess is still running.
 		*/
-		bool Update();
+		UE_API bool Update();
 
 	private:
 
@@ -148,12 +150,12 @@ namespace UE::Learning
 		/**
 		* Converts a ETrainerDevice into a string.
 		*/
-		LEARNINGTRAINING_API const TCHAR* GetDeviceString(const ETrainerDevice Device);
+		UE_API const TCHAR* GetDeviceString(const ETrainerDevice Device);
 
 		/**
 		* Converts a ETrainerResponse into a string for use in logging and error messages.
 		*/
-		LEARNINGTRAINING_API const TCHAR* GetResponseString(const ETrainerResponse Response);
+		UE_API const TCHAR* GetResponseString(const ETrainerResponse Response);
 
 		/**
 		* Compute the discount factor that corresponds to a particular HalfLife and DeltaTime.
@@ -162,7 +164,7 @@ namespace UE::Learning
 		* @param DeltaTime		DeltaTime taken upon each step of the environment
 		* @returns				Corresponding discount factor
 		*/
-		LEARNINGTRAINING_API float DiscountFactorFromHalfLife(const float HalfLife, const float DeltaTime);
+		UE_API float DiscountFactorFromHalfLife(const float HalfLife, const float DeltaTime);
 
 		/**
 		* Compute the discount factor that corresponds to a particular HalfLife provided in terms of number of steps
@@ -170,46 +172,100 @@ namespace UE::Learning
 		* @param HalfLifeSteps	Number of steps taken at which the reward should be discounted by half
 		* @returns				Corresponding discount factor
 		*/
-		LEARNINGTRAINING_API float DiscountFactorFromHalfLifeSteps(const int32 HalfLifeSteps);
+		UE_API float DiscountFactorFromHalfLifeSteps(const int32 HalfLifeSteps);
 
 		/**
 		* Gets the python executable path from the engine directory.
 		*/
-		LEARNINGTRAINING_API FString GetPythonExecutablePath(const FString& EngineDir);
+		UE_API FString GetPythonExecutablePath(const FString& EngineDir);
 
 		/**
 		* Gets the PythonFoundationPackages site-packages path from the engine directory.
 		*/
-		LEARNINGTRAINING_API FString GetSitePackagesPath(const FString& EngineDir);
+		UE_API FString GetSitePackagesPath(const FString& EngineDir);
 
 		/**
 		* Gets the LearningAgents Content path from the engine directory.
 		*/
-		LEARNINGTRAINING_API FString GetPythonContentPath(const FString& EngineDir);
+		UE_API FString GetPythonContentPath(const FString& EngineDir);
 
 		/**
 		* Gets the project's Python Content path.
 		*/
-		LEARNINGTRAINING_API FString GetProjectPythonContentPath();
+		UE_API FString GetProjectPythonContentPath();
 
 		/**
 		* Gets the LearningAgents Intermediate path from the intermediate directory.
 		*/
-		LEARNINGTRAINING_API FString GetIntermediatePath(const FString& IntermediateDir);
+		UE_API FString GetIntermediatePath(const FString& IntermediateDir);
 
 		/**
 		* Converts an observation schema element into a JSON representation.
 		*/
-		LEARNINGTRAINING_API TSharedPtr<FJsonObject> ConvertObservationSchemaToJSON(
+		UE_API TSharedPtr<FJsonObject> ConvertObservationSchemaToJSON(
 			const Observation::FSchema& ObservationSchema,
 			const Observation::FSchemaElement& ObservationSchemaElement);
 
 		/**
 		* Converts an action schema element into a JSON representation.
 		*/
-		LEARNINGTRAINING_API TSharedPtr<FJsonObject> ConvertActionSchemaToJSON(
+		UE_API TSharedPtr<FJsonObject> ConvertActionSchemaToJSON(
+			const Action::FSchema& ActionSchema,
+			const Action::FSchemaElement& ActionSchemaElement);
+
+		/* Returns true if the schema and element are a subset of the provided JSON. */
+		UE_API bool IsObservationSchemaSubsetCompatible(
+			const FString& SourceJsonString,
+			const Observation::FSchema& ObservationSchema,
+			const Observation::FSchemaElement& ObservationSchemaElement);
+
+		/* Returns true if the schema and element are a subset of the provided JSON. */
+		UE_API bool IsObservationSchemaSubsetCompatible(
+			const TSharedRef<FJsonObject> Object,
+			const Observation::FSchema& ObservationSchema,
+			const Observation::FSchemaElement& ObservationSchemaElement);
+
+		/* Computes the indices to copy from a subset compatible JSON. */
+		UE_API TArray<int32> ComputeObservationSchemaSubsetIndices(
+			const FString& SourceJsonString,
+			const Observation::FSchema& ObservationSchema,
+			const Observation::FSchemaElement& ObservationSchemaElement);
+
+		/* Computes the indices to copy from a subset compatible JSON. */
+		UE_API void ComputeObservationSchemaSubsetIndices(
+			int32& NextIndex,
+			TArray<int32>& Indices,
+			const TSharedRef<FJsonObject> Object,
+			const Observation::FSchema& ObservationSchema,
+			const Observation::FSchemaElement& ObservationSchemaElement);
+
+		/* Returns true if the schema and element are a subset of the provided JSON. */
+		UE_API bool IsActionSchemaSubsetCompatible(
+			const FString& SourceJsonString,
+			const Action::FSchema& ActionSchema,
+			const Action::FSchemaElement& ActionSchemaElement);
+
+		/* Returns true if the schema and element are a subset of the provided JSON. */
+		UE_API bool IsActionSchemaSubsetCompatible(
+			const TSharedRef<FJsonObject> Object,
+			const Action::FSchema& ActionSchema,
+			const Action::FSchemaElement& ActionSchemaElement);
+
+		/* Computes the indices to copy from a subset compatible JSON. */
+		UE_API TArray<int32> ComputeActionSchemaSubsetIndices(
+			const FString& SourceJsonString,
+			const Action::FSchema& ActionSchema,
+			const Action::FSchemaElement& ActionSchemaElement);
+
+		/* Computes the indices to copy from a subset compatible JSON. */
+		UE_API void ComputeActionSchemaSubsetIndices(
+			int32& NextIndex,
+			TArray<int32>& Indices,
+			const TSharedRef<FJsonObject> Object,
 			const Action::FSchema& ActionSchema,
 			const Action::FSchemaElement& ActionSchemaElement);
 	}
 
 }
+
+#undef UE_API

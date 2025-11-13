@@ -12,13 +12,16 @@
 #include "StackRange.h"
 #include "Stats.h"
 #include "TaskArray.h"
+#include "Utils.h"
 #include "WriteLog.h"
+
+#include <optional>
 
 namespace AutoRTFM
 {
 class FContext;
 
-class FTransaction final
+class AUTORTFM_DISABLE FTransaction final
 {
 	friend class TIntrusivePool<FTransaction, 16>;
 
@@ -71,7 +74,7 @@ public:
 		Done,
 	};
 
-	void Initialize(FTransaction* Parent, bool bIsScoped, FStackRange StackRange);
+	void Initialize(FTransaction* InParent, bool bInIsStackScoped, FStackRange InStackRange);
 
 	// Clears the tracked transaction state and resets back to the default Uninitialized state.
 	void Reset();
@@ -98,7 +101,9 @@ public:
 	inline bool IsScopedTransaction() const { return bIsStackScoped; }
 
 	void DeferUntilCommit(TTask<void()>&&);
+	void DeferUntilPreAbort(TTask<void()>&&);
 	void DeferUntilAbort(TTask<void()>&&);
+	void DeferUntilComplete(TTask<void()>&&);
 	void PushDeferUntilCommitHandler(const void* Key, TTask<void()>&&);
 	void PopDeferUntilCommitHandler(const void* Key);
 	void PopAllDeferUntilCommitHandlers(const void* Key);
@@ -162,6 +167,9 @@ private:
 	void CommitNested();
 	bool AttemptToCommitOuterNest();
 
+	void ResetCommitTasksWithValidation();
+	void CallAbortTasksWithValidation(FTaskArray& Tasks);
+
 	// Calculates the hash of all the memory written during the transaction and stores it to
 	// RecordedWriteHash.
 	void RecordWriteHash();
@@ -171,15 +179,19 @@ private:
 	// See CalculateNestedWriteHash().
 	void ValidateWriteHash() const;
 
+	// Warns / errors when a validation hash mismatch is detected.
+	void OnValidatorWriteHashMismatch(EMemoryValidationLevel MemoryValidationLevel, const char* Message, ...) const;
+	
 	// Returns a hash of all the memory written during this transaction and all parent transactions.
 	// Can be used to ensure that no transaction written memory is modified during an open.
-	FWriteHash CalculateNestedWriteHash() const;
+	// FunctionAddress is the address of the function that triggered this hash.
+	FWriteHash CalculateNestedWriteHash(const void *FunctionAddress) const;
 	
 	// Returns a hash of all the memory written during this transaction and all parent transactions.
 	// Can be used to ensure that no transaction written memory is modified during an open.
 	// NumWriteEntries is the number of write entries to hash before stopping.
-	// OpenReturnAddress is the return address for the open that triggered this hash.
-	FWriteHash CalculateNestedWriteHashWithLimit(size_t NumWriteEntries, const void *OpenReturnAddress) const;
+	// FunctionAddress is the address of the function that triggered this hash.
+	FWriteHash CalculateNestedWriteHashWithLimit(size_t NumWriteEntries, const void *FunctionAddress) const;
 
 	void CollectStats() const;
 
@@ -192,14 +204,25 @@ private:
 
 	FContext* Context;
 
-	// Are we nested? Then this is the parent.
+	// This field is used for two purposes:
+	// - When the transaction is active, the Parent field is used to support transaction nesting.
+	//   This field points to our immediate outer nest; it's null when this is the top level.
+	// - When the transaction is "freed"--sitting in the FTransactionPool free list--this field is
+	//   used to point to the next free item, forming a linked list of reusable FTransactions. 
+	//   (See GetIntrusiveAddress.)
 	FTransaction* Parent;
 
 	// Commit tasks run on commit in forward order.
 	FTaskArray CommitTasks;
 
-	// Abort tasks run on abort in reverse order.
+	// Abort tasks run on abort (pre memory rollback) in reverse order.
+	FTaskArray PreAbortTasks;
+
+	// Abort tasks run on abort (post memory rollback) in reverse order.
 	FTaskArray AbortTasks;
+
+	// Completion tasks run at the end of the transaction, in forward order.
+	std::optional<FTaskArray> CompletionTasks;
 
 	// If a call to `PopOnCommitHandler` could not find a commit to pop, it is deferred
 	// and tried again on the parent transaction.

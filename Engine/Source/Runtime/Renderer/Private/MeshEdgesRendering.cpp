@@ -99,7 +99,7 @@ public:
 		);
 		SamplerStateRHI = GetOrCreateSamplerState(SamplerStateInitializer);
 
-		RenderTargetTextureRHI = TextureRHI = RHICreateTexture(Desc);
+		RenderTargetTextureRHI = TextureRHI = RHICmdList.CreateTexture(Desc);
 	}
 
 	virtual uint32 GetSizeX() const
@@ -179,24 +179,38 @@ const FMeshEdgesViewSettings& GetMeshEdgesViewSettings(const FSceneViewFamily& V
 {
 	FMeshEdgesViewFamilyData* FamilyData = const_cast<FSceneViewFamily&>(ViewFamily).GetOrCreateExtentionData<FMeshEdgesViewFamilyData>();
 
-	if (FamilyData->ViewSettings.IsEmpty())
+	// Init on first access, and handles edge-case where viewcount has changed since last access.
+	if (ViewIndex >= FamilyData->ViewSettings.Num())
 	{
-		// Allocate 1 extra as a fallback for weird edgecase where the view can't be found in the viewfamily.
-		FamilyData->ViewSettings.Init(FMeshEdgesViewSettings{}, ViewFamily.Views.Num() + 1);
+		FamilyData->ViewSettings.SetNum(ViewFamily.Views.Num());
 	}
 
 	return FamilyData->ViewSettings[ViewIndex];
+}
+
+static int FindViewIndex(const FSceneView& View)
+{
+	if (!View.Family)
+	{
+		return INDEX_NONE;
+	}
+
+	for (int ViewIndex = 0; ViewIndex < View.Family->Views.Num(); ViewIndex++)
+	{
+		if (View.Family->Views[ViewIndex] == &View)
+		{
+			return ViewIndex;
+		}
+	}
+	return INDEX_NONE;
 }
 
 const FMeshEdgesViewSettings& GetMeshEdgesViewSettings(const FSceneView& View)
 {
 	check(View.Family);
 
-	int ViewIndex = 0;
-	for (; ViewIndex < View.Family->Views.Num(); ViewIndex++)
-	{
-		if (View.Family->Views[ViewIndex] == &View) break;
-	}
+	int ViewIndex = FindViewIndex(View);
+	if (ViewIndex == INDEX_NONE) { ViewIndex = 0; }
 
 	return GetMeshEdgesViewSettings(*View.Family, ViewIndex);
 }
@@ -224,32 +238,25 @@ class FMeshEdgesExtension : public FSceneViewExtensionBase
 public:
 	FMeshEdgesExtension( const FAutoRegister& AutoRegister)
 	: FSceneViewExtensionBase( AutoRegister )
-	{}
+	{
+		FCoreDelegates::OnEnginePreExit.AddLambda([]()
+			{ 
+				Instance = nullptr;
+			});
+	}
 
 	virtual void PostCreateSceneRenderer(const FSceneViewFamily& InViewFamily, ISceneRenderer* Renderer) override
 	{
 		RenderMeshEdges(static_cast<FSceneRenderer*>(Renderer)->ViewFamily);
 	}
 
-	inline static TSharedPtr<FMeshEdgesExtension,ESPMode::ThreadSafe> Instance;
-
-private:
-	struct FStaticConstructor
-	{
-		FStaticConstructor()
-		{
-			FCoreDelegates::OnPostEngineInit.AddLambda([]()
-			{ 
-				Instance = FSceneViewExtensions::NewExtension<FMeshEdgesExtension>(); 
-			});
-			FCoreDelegates::OnEnginePreExit.AddLambda([]()
-			{ 
-				Instance = nullptr;
-			});
-		}
-	};
-	static inline FStaticConstructor StaticConstructor;
+	inline static TSharedPtr<FMeshEdgesExtension,ESPMode::ThreadSafe> Instance = nullptr;
 };
+
+void InitMeshEdgesViewExtension()
+{
+	FMeshEdgesExtension::Instance = FSceneViewExtensions::NewExtension<FMeshEdgesExtension>(); 
+}
 
 void CopyViewFamily(const FSceneViewFamily& SrcViewFamily, FSceneViewFamily& ViewFamily)
 {
@@ -318,6 +325,7 @@ void RenderMeshEdges(FSceneViewFamily& ViewFamily)
 		WireframeShowFlags.SetCompositeEditorPrimitives(false);
 		WireframeShowFlags.SetGrid(false);
 		WireframeShowFlags.SetShaderPrint(false);
+		WireframeShowFlags.SetLensDistortion(false);
 		//WireframeShowFlags.SetScreenPercentage(false);
 		//WireframeShowFlags.SetTranslucency(false);
 	}
@@ -371,6 +379,8 @@ void RenderMeshEdges(FSceneViewFamily& ViewFamily)
 		SceneRenderBuilder.Execute();
 	};
 
+	ViewFamilyData->ViewRects.SetNumZeroed(ViewFamily.Views.Num());
+
 	SceneRenderBuilder.AddRenderer(SceneRenderer, TEXT("RenderMeshEdges"),
 		[ViewFamilyData] (FRDGBuilder& GraphBuilder, const FSceneRenderFunctionInputs& Inputs)
 	{
@@ -381,7 +391,11 @@ void RenderMeshEdges(FSceneViewFamily& ViewFamily)
 
 		for (const FViewInfo& ViewInfo : Inputs.Renderer->Views)
 		{
-			ViewFamilyData->ViewRects.Emplace(ViewInfo.ViewRect);
+			int ViewIndex = FindViewIndex(ViewInfo);
+			if (ViewIndex != INDEX_NONE)
+			{
+				ViewFamilyData->ViewRects[ViewIndex] = ViewInfo.ViewRect;
+			}
 		}
 
 		return true;
@@ -393,20 +407,36 @@ void ComposeMeshEdges(FRDGBuilder& GraphBuilder,
                         FScreenPassRenderTarget& EditorPrimitivesColor,
                         FScreenPassRenderTarget& EditorPrimitivesDepth)
 {
+	check(View.Family);
 	const FSceneViewFamily& ViewFamily = *View.Family;
 	if (!ViewFamily.EngineShowFlags.MeshEdges)
 	{
 		return;
 	}
 
-	int ViewIndex = 0;
-	for (; ViewIndex < ViewFamily.Views.Num(); ViewIndex++)
+	int ViewIndex = FindViewIndex(View);
+	if (ViewIndex == INDEX_NONE)
 	{
-		if (ViewFamily.Views[ViewIndex] == &View) break;
+		// Could not find view
+		return;
+	}
+
+	if (ViewIndex >= ViewFamily.Views.Num())
+	{
+		// View was not found in its own ViewFamily (?), let's abort.
+		return;
 	}
 
 	const FMeshEdgesViewFamilyData* ViewFamilyData = ViewFamily.GetExtentionData<FMeshEdgesViewFamilyData>();
 	check(ViewFamilyData); // should have been created in RenderMeshEdges
+	if (ViewFamilyData->ViewRects.Num() == 0)
+	{
+		// Cannot compose if the prepass did not render
+		return;
+	}
+	check(ViewFamilyData->ViewRects.Num() > ViewIndex);
+	check(ViewFamilyData->WireframeColor);
+	check(ViewFamilyData->WireframeDepth);
 	const FMeshEdgesViewSettings& ViewSettings = GetMeshEdgesViewSettings(ViewFamily, ViewIndex);
 
 	FRenderTargetTexture& WireframeTextureColor = *ViewFamilyData->WireframeColor;
@@ -443,8 +473,8 @@ void ComposeMeshEdges(FRDGBuilder& GraphBuilder,
 	FComposeMeshEdgesPS::FPermutationDomain PermutationVector;
 	PermutationVector.Set<FComposeMeshEdgesPS::FSampleCountDimension>(MSAASampleCountDim);
 
-	const FGlobalShaderMap* GlobalShaderMap = View.ShaderMap;
-	const TShaderRef<FComposeMeshEdgesPS>& PixelShader = TShaderMapRef<FComposeMeshEdgesPS>(View.ShaderMap, PermutationVector);
+	check(View.ShaderMap);
+	const TShaderRef<FComposeMeshEdgesPS> PixelShader = View.ShaderMap->GetShader<FComposeMeshEdgesPS>(PermutationVector);
 
 	FIntRect Viewport = EditorPrimitivesColor.ViewRect;
 

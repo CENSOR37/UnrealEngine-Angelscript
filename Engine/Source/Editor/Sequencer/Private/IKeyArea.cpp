@@ -473,7 +473,7 @@ TUniquePtr<FCurveModel> IKeyArea::CreateCurveEditorModel(TSharedRef<ISequencer> 
 			CurveModel->SetChannelName(MetaData->Name);
 			if (Color.IsSet())
 			{
-				CurveModel->SetColor(Color.GetValue(),false);
+				CurveModel->SetColor(Color.GetValue());
 			}
 
 			//Use editor preference color if it's been set, this function is const so we can't set just Color optional
@@ -486,7 +486,7 @@ TUniquePtr<FCurveModel> IKeyArea::CreateCurveEditorModel(TSharedRef<ISequencer> 
 				TOptional<FLinearColor> SettingColor = Settings->GetCustomColor(Object->GetClass(), Name);
 				if (SettingColor.IsSet())
 				{
-					CurveModel->SetColor(SettingColor.GetValue(),false);
+					CurveModel->SetColor(SettingColor.GetValue());
 				}
 			}
 
@@ -514,4 +514,16 @@ bool IKeyArea::ShouldShowCurve() const
 	}
 
 	return false;
+}
+
+EMovieSceneKeyInterpolation IKeyArea::GetInterpolationMode(FFrameNumber InTime, EMovieSceneKeyInterpolation DefaultMode) const
+{
+	ISequencerChannelInterface* EditorInterface = FindChannelEditorInterface();
+	FMovieSceneChannel* Channel = ChannelHandle.Get();
+	if (EditorInterface && Channel)
+	{
+		return EditorInterface->GetInterpolationMode_Raw(Channel, InTime, DefaultMode);
+	}
+
+	return DefaultMode;
 }

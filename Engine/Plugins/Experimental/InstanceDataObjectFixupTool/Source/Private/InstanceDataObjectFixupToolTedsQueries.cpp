@@ -2,9 +2,9 @@
 
 #include "InstanceDataObjectFixupToolTedsQueries.h"
 
+#include "DataStorage/Features.h"
 #include "Elements/Columns/TypedElementCompatibilityColumns.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Engine/World.h"
@@ -13,6 +13,8 @@
 #include "Framework/Notifications/NotificationManager.h"
 #include "TedsAlerts.h"
 #include "Widgets/Notifications/SNotificationList.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(InstanceDataObjectFixupToolTedsQueries)
 
 #define LOCTEXT_NAMESPACE "FixupToolTedsQueries"
 

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "AutoRTFM.h"
+#include "AutoRTFM/OpenWrapper.h"
 #include "HAL/Platform.h"
 #include "MTAccessDetector.h"
 #include "Misc/AssertionMacros.h"
@@ -45,7 +46,7 @@ private:
 	 * Acquires read access, will check if there are any writers
 	 * @return true if no errors were detected
 	 */
-	FORCEINLINE bool AcquireReadAccess() const
+	inline bool AcquireReadAccess() const
 	{
 		if (AutoRTFM::IsTransactional() || AutoRTFM::IsCommittingOrAborting())
 		{
@@ -89,7 +90,7 @@ private:
 	 * Releases read access, will check if there are any writers
 	 * @return true if no errors were detected
 	 */
-	FORCEINLINE bool ReleaseReadAccess() const
+	inline bool ReleaseReadAccess() const
 	{
 		if (AutoRTFM::IsTransactional() || AutoRTFM::IsCommittingOrAborting())
 		{
@@ -110,7 +111,7 @@ private:
 	 * Acquires write access, will check if there are readers or other writers
 	 * @return true if no errors were detected
 	 */
-	FORCEINLINE bool AcquireWriteAccess() const
+	inline bool AcquireWriteAccess() const
 	{
 		if (AutoRTFM::IsTransactional() || AutoRTFM::IsCommittingOrAborting())
 		{
@@ -163,7 +164,7 @@ private:
 	 * Releases write access, will check if there are readers or other writers
 	 * @return true if no errors were detected
 	 */
-	FORCEINLINE bool ReleaseWriteAccess() const
+	inline bool ReleaseWriteAccess() const
 	{
 		if (AutoRTFM::IsTransactional() || AutoRTFM::IsCommittingOrAborting())
 		{
@@ -233,18 +234,24 @@ private:
 		}
 	}
 
-	FORCEINLINE void RegisterOnAbortRelease() const
+	UE_FORCEINLINE_HINT void RegisterOnAbortRelease() const
 	{
 		// We explicitly copy the state here for the case that `this` was stack
 		// allocated and has already died before the on-abort is hit.
-		AutoRTFM::OnAbort([State = this->State] { ReleaseAccess(State); });
+		AutoRTFM::OnAbort([State = AutoRTFM::TOpenWrapper{this->State}]
+		{
+			ReleaseAccess(State.Object);
+		});
 	}
 
-	FORCEINLINE void RegisterOnCommitRelease() const
+	UE_FORCEINLINE_HINT void RegisterOnCommitRelease() const
 	{
 		// We explicitly copy the state here for the case that `this` was stack
 		// allocated and has already died before the on-abort is hit.
-		AutoRTFM::OnCommit([State = this->State] { ReleaseAccess(State); });
+		AutoRTFM::OnCommit([State = AutoRTFM::TOpenWrapper{this->State}]
+		{
+			ReleaseAccess(State.Object);
+		});
 	}
 
 	// The state held for calls made when in a transaction.

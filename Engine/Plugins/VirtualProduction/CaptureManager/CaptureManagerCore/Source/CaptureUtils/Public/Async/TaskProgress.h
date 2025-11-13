@@ -8,32 +8,34 @@
 
 #include "Monitor.h"
 
+#define UE_API CAPTUREUTILS_API
+
 namespace UE::CaptureManager
 {
 
-class CAPTUREUTILS_API FTaskProgress : public TSharedFromThis<FTaskProgress>
+class FTaskProgress : public TSharedFromThis<FTaskProgress>
 {
 public:
 
 	DECLARE_DELEGATE_OneParam(FProgressReporter, double InProgress);
 
-	class CAPTUREUTILS_API FTask
+	class FTask
 	{
 	public:
 
-		FTask();
+		UE_API FTask();
 
-		FTask(const FTask& InTask);
-		FTask& operator=(const FTask& InTask);
+		UE_API FTask(const FTask& InTask);
+		UE_API FTask& operator=(const FTask& InTask);
 
-		FTask(FTask&& InTask);
-		FTask& operator=(FTask&& InTask);
+		UE_API FTask(FTask&& InTask);
+		UE_API FTask& operator=(FTask&& InTask);
 
-		void Update(double InProgress);
+		UE_API void Update(double InProgress);
 
 	private:
 
-		FTask(TWeakPtr<FTaskProgress> InTaskProgress, int32 InId);
+		UE_API FTask(TWeakPtr<FTaskProgress> InTaskProgress, int32 InId);
 
 		TWeakPtr<FTaskProgress> TaskProgress;
 		int32 Id;
@@ -41,22 +43,28 @@ public:
 		friend FTaskProgress;
 	};
 
-	FTaskProgress(uint32 InAmountOfWork, FProgressReporter InReport);
+	UE_API FTaskProgress(uint32 InAmountOfWork, FProgressReporter InReport);
+	UE_API void SetReportThreshold(double InReportThresholdPercent);
 
-	FTask StartTask();
+	UE_API FTask StartTask();
 
-	double GetTotalProgress() const;
+	UE_API double GetTotalProgress() const;
 
 private:
 
-	void Update(int32 InTaskToUpdate, double InProgress);
-	void Report() const;
+	UE_API void Update(int32 InTaskToUpdate, double InProgress);
+	UE_API void Report();
 
 	FProgressReporter Reporter;
 
 	std::atomic<int32> CurrentTask;
+	double ReportThreshold = 0.0;
 
-	mutable FMonitor<TArray<double>> CurrentProgressValues;
+	std::atomic<double> LastReportedValue = 0.0;
+
+	mutable TMonitor<TArray<double>> CurrentProgressValues;
 };
 
 }
+
+#undef UE_API

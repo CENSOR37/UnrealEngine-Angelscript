@@ -18,8 +18,6 @@ void UMotorPhysicsSimComponent::Update(FAudioMotorSimInputContext& Input, FAudio
 	const float GearRatio = GetGearRatio(RuntimeInfo.Gear, Input.bClutchEngaged);
 	const float Throttle = FMath::Abs(Input.Throttle);
 	
-	const float SpeedKmh = AudioMotorSim::CmsToKmh(Input.Speed);
-
 	int32& Gear = RuntimeInfo.Gear;
 	const int32 PrevGear = Gear;
 	
@@ -30,22 +28,23 @@ void UMotorPhysicsSimComponent::Update(FAudioMotorSimInputContext& Input, FAudio
 	const float CurrentEngineTorque = EngineTorque * Throttle * GearRatio * ClutchModifier;
 	
 	const float BrakingForce = Input.Brake * BrakingHorsePower;
-	const float WindResistance = WindResistancePerVelocity * FMath::Square(SpeedKmh);
-	const float FrictionResistance = Weight * GroundFriction * Input.SurfaceFrictionModifier * ClutchDecelModifier;
-	const float EngineResistance = CurrentEngineTorque * FMath::Max(Input.MotorFrictionModifier - Throttle, 0.0f) * EngineFriction;
+	const float WindResistance = WindResistancePerVelocity * FMath::Square(RuntimeInfo.VirtualSpeedKmh);	
+	const float GroundFrictionResistance = Weight * GroundFriction * Input.SurfaceFrictionModifier;
+	const float EngineResistance = EngineTorque * FMath::Max(Input.MotorFrictionModifier - Throttle, 0.0f) * EngineFriction * ClutchDecelModifier;
 	
-	const float NetForce = CurrentEngineTorque - BrakingForce - WindResistance - FrictionResistance - EngineResistance;
+	const float NetForce = CurrentEngineTorque - BrakingForce - WindResistance - GroundFrictionResistance - EngineResistance;
 
-	UE_LOG(LogAudioMotorSim, Verbose, TEXT("[UMotorPhysicsSimComponent] NetForce: %f (CurrentEngineTorque: %f - BrakingForce: %f - WindResistance %f - FrictionResistance %f - EngineResistance %f"), NetForce, CurrentEngineTorque, BrakingForce, WindResistance, FrictionResistance, EngineResistance)
+	UE_LOG(LogAudioMotorSim, Verbose, TEXT("[UMotorPhysicsSimComponent] NetForce: %f (CurrentEngineTorque: %f - BrakingForce: %f - WindResistance %f - GroundFrictionResistance %f - EngineResistance %f"), NetForce, CurrentEngineTorque, BrakingForce, WindResistance, GroundFrictionResistance, EngineResistance)
 
 	// Convert Rpm to velocity to apply forces
 	float VirtualSpeedKmh =  CalcVelocity(GearRatio, RuntimeInfo.Rpm);
 	VirtualSpeedKmh += ((NetForce / Weight) * Input.DeltaTime);
 	VirtualSpeedKmh = FMath::Max(VirtualSpeedKmh, 0.0f);
+	RuntimeInfo.VirtualSpeedKmh = VirtualSpeedKmh;
 
 	// Now working backwards, what is the engine RPM as a results of this velocity and gear ratio.
 	float Rpm = CalcRpm(GearRatio, VirtualSpeedKmh);
-
+	
 	UE_LOG(LogAudioMotorSim, Verbose, TEXT("[UMotorPhysicsSimComponent] Curr Gear %d - RPM: %f"), Gear, Rpm);
 	UE_LOG(LogAudioMotorSim, Verbose, TEXT("[UMotorPhysicsSimComponent] Prev Gear %d - RPM: %f"), (Gear >= 1 ? Gear - 1 : 0), CalcRpm(GetGearRatio((Gear >= 1 ? Gear - 1 : 0), Input.bClutchEngaged), VirtualSpeedKmh));
 	
@@ -72,6 +71,32 @@ void UMotorPhysicsSimComponent::Update(FAudioMotorSimInputContext& Input, FAudio
 	}
 
 	RuntimeInfo.Rpm = FMath::FInterpTo(RuntimeInfo.Rpm, Rpm, Input.DeltaTime, RpmInterpSpeed);
+
+#if !UE_BUILD_SHIPPING
+	if(ShouldCollectDebugData())
+	{
+		if(!CachedDebugData.IsValid())
+		{
+			CachedDebugData.InitializeAs<FAudioMotorSimDebugDataBase>();;
+		}
+		
+		if(FAudioMotorSimDebugDataBase* DebugData = CachedDebugData.GetMutablePtr<FAudioMotorSimDebugDataBase>())
+		{
+			DebugData->ParameterValues.Add("CurrentEngineTorque", CurrentEngineTorque);
+			DebugData->ParameterValues.Add("BrakingForce", BrakingForce);
+			DebugData->ParameterValues.Add("WindResistance", WindResistance);
+			DebugData->ParameterValues.Add("GroundFrictionResistance", GroundFrictionResistance);
+			DebugData->ParameterValues.Add("EngineResistance", EngineResistance);
+			DebugData->ParameterValues.Add("NetForce", NetForce);
+			DebugData->ParameterValues.Add("VirtualSpeedKmh", VirtualSpeedKmh);
+			DebugData->ParameterValues.Add("ClutchDecelModifier", ClutchDecelModifier);
+			DebugData->ParameterValues.Add("Gear", Gear);
+			DebugData->ParameterValues.Add("GearRatio", GetGearRatio(Gear, Input.bClutchEngaged));
+			DebugData->ParameterValues.Add("RPM", GetGearRatio(Gear, Input.bClutchEngaged));
+
+		}
+	}
+#endif
 
 	Super::Update(Input, RuntimeInfo);
 }

@@ -4,7 +4,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using EpicGames.Core;
@@ -18,6 +20,33 @@ namespace UnrealGameSync
 	interface IArchiveInfoSource
 	{
 		IReadOnlyList<IArchiveChannel> AvailableArchiveChannels { get; }
+	}
+
+	internal class PerforceMonitorCache
+	{
+		public Dictionary<string, DateTime> Streams { get; set; } = new Dictionary<string, DateTime>();
+
+		public static bool Get(FileReference path, out PerforceMonitorCache? cache)
+		{
+			if (File.Exists(path.FullName))
+			{
+				string content = File.ReadAllText(path.FullName);
+				cache = JsonSerializer.Deserialize<PerforceMonitorCache>(content);
+				return cache != null;
+			}
+
+			cache = null;
+			return false;
+		}
+
+		public static void Set(FileReference path, PerforceMonitorCache? cache)
+		{
+			if(cache != null)
+			{
+				string content = JsonSerializer.Serialize(cache);
+				File.WriteAllText(path.FullName, content);
+			}
+		}
 	}
 
 	class PerforceMonitor : IDisposable, IArchiveInfoSource
@@ -56,8 +85,10 @@ namespace UnrealGameSync
 		readonly IHordeClient? _hordeClient;
 #pragma warning restore CA2213
 		private readonly ICloudStorage? _cloudStorage;
-
 		string[] prevCodeRules = Array.Empty<string>();
+		string[] prevUefnRules = Array.Empty<string>();
+
+		readonly FileReference CacheFile;
 
 		readonly SynchronizationContext _synchronizationContext;
 		public event Action? OnUpdate;
@@ -73,7 +104,7 @@ namespace UnrealGameSync
 			private set;
 		}
 
-		public PerforceMonitor(IPerforceSettings perforceSettings, ProjectInfo projectInfo, ConfigFile projectConfigFile, DirectoryReference cacheFolder, List<KeyValuePair<FileReference, DateTime>> localConfigFiles, IServiceProvider serviceProvider)
+		public PerforceMonitor(IPerforceSettings perforceSettings, ProjectInfo projectInfo, Workspace workspace, ConfigFile projectConfigFile, DirectoryReference cacheFolder, List<KeyValuePair<FileReference, DateTime>> localConfigFiles, IServiceProvider serviceProvider)
 		{
 			_perforceSettings = perforceSettings;
 			_branchClientPath = projectInfo.ClientRootPath;
@@ -92,6 +123,9 @@ namespace UnrealGameSync
 			_cancellationSource = new CancellationTokenSource();
 			_hordeClient = serviceProvider.GetService<IHordeClient>();
 			_cloudStorage = serviceProvider.GetService<ICloudStorage>();
+
+			DirectoryReference configDir = UserSettings.GetConfigDir(workspace.RootDir);
+			CacheFile = FileReference.Combine(configDir, "perforce_monitor_cache.json");
 
 			AvailableArchiveChannels = (new List<IArchiveChannel>()).AsReadOnly();
 		}
@@ -217,6 +251,75 @@ namespace UnrealGameSync
 						if (newStreamName != streamName)
 						{
 							_synchronizationContext.Post(_ => OnStreamChange?.Invoke(), null);
+						}
+
+						if (!String.IsNullOrWhiteSpace(streamName))
+						{
+							Dictionary<string, DateTime> currentStreamUpdate = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+
+							StreamRecord record = await perforce.GetStreamAsync(streamName, true, cancellationToken);
+
+							if (record != null)
+							{
+								currentStreamUpdate.Add(streamName, record.Update);
+
+								string? parentStream = record.Parent;
+								while (!String.IsNullOrWhiteSpace(parentStream) && !parentStream.Equals("none", StringComparison.OrdinalIgnoreCase))
+								{
+									StreamRecord parentRecord = await perforce.GetStreamAsync(parentStream, true, cancellationToken);
+									currentStreamUpdate.Add(parentStream, parentRecord.Update);
+									parentStream = parentRecord.Parent;
+								}
+							}
+
+							if (PerforceMonitorCache.Get(CacheFile, out PerforceMonitorCache ? cache))
+							{
+								bool streamHasChanged = false;
+								foreach (KeyValuePair<string, DateTime> kvp in currentStreamUpdate)
+								{
+									if (cache!.Streams.TryGetValue(kvp.Key, out DateTime value))
+									{
+										if (DateTime.Compare(kvp.Value, value) != 0)
+										{
+											streamHasChanged = true;
+											break;
+										}
+									}
+								}
+
+								streamHasChanged |= currentStreamUpdate.Keys.Any(k => !cache!.Streams.ContainsKey(k));
+								streamHasChanged |= cache!.Streams.Keys.Any(k => !currentStreamUpdate.ContainsKey(k));
+
+								if (streamHasChanged)
+								{
+									// Only refresh the sync state if we already have a stored out stream hierarchy
+									// Added condition - to revisit later - only trigger if the current stream is a virtual stream
+									bool isVirtual = false;
+									if (record != null)
+									{
+										isVirtual = record.Type?.Equals("virtual", StringComparison.OrdinalIgnoreCase) ?? false;
+									}
+
+									if (isVirtual && cache!.Streams.Any())
+									{
+										_synchronizationContext.Post(_ => OnStreamChange?.Invoke(), null);
+									}
+
+									PerforceMonitorCache newCache = new PerforceMonitorCache()
+									{
+										Streams = currentStreamUpdate
+									};
+									PerforceMonitorCache.Set(CacheFile, newCache);
+								}
+							}
+							else
+							{
+								PerforceMonitorCache newCache = new PerforceMonitorCache()
+								{
+									Streams = currentStreamUpdate
+								};
+								PerforceMonitorCache.Set(CacheFile,newCache);
+							}
 						}
 
 						// Check for any p4 changes
@@ -416,6 +519,13 @@ namespace UnrealGameSync
 				prevCodeRules = codeRules;
 			}
 
+			string[] uefnRules = Utility.GetUEFNFilter(LatestProjectConfigFile);
+			if (!Enumerable.SequenceEqual(uefnRules, prevUefnRules))
+			{
+				_changeDetails.Clear();
+				prevUefnRules = uefnRules;
+			}
+
 			// Find the changes we need to query
 			List<int> queryChangeNumbers = new List<int>();
 			lock (_lockObject)
@@ -434,7 +544,7 @@ namespace UnrealGameSync
 			using (CancellationTokenSource cancellationSource = new CancellationTokenSource())
 			{
 				Task notifyTask = Task.CompletedTask;
-				await foreach (PerforceChangeDetails details in Utility.EnumerateChangeDetails(perforce, queryChangeNumbers.ToAsyncEnumerable(), codeRules, cancellationToken))
+				await foreach (PerforceChangeDetails details in Utility.EnumerateChangeDetails(perforce, queryChangeNumbers.ToAsyncEnumerable(), codeRules, uefnRules, cancellationToken))
 				{
 					cancellationToken.ThrowIfCancellationRequested();
 
@@ -519,7 +629,7 @@ namespace UnrealGameSync
 		async Task UpdateProjectConfigFileAsync(IPerforceConnection perforce, CancellationToken cancellationToken)
 		{
 			_localConfigFiles.Clear();
-			LatestProjectConfigFile = await ConfigUtils.ReadProjectConfigFileAsync(perforce, _branchClientPath, _selectedClientFileName, _cacheFolder, _localConfigFiles, _logger, cancellationToken);
+			LatestProjectConfigFile = await ConfigUtils.ReadProjectConfigFileAsync(perforce, _branchClientPath, _selectedClientFileName, _selectedProjectIdentifier, _cacheFolder, _localConfigFiles, _logger, cancellationToken);
 		}
 
 		public List<ChangesRecord> GetChanges()

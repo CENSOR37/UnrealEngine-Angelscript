@@ -39,8 +39,8 @@ TAutoConsoleVariable<FString> CVarHttpUrlPatternsToDisableFailedLog(
 	TEXT("List of url patterns to disable failed log: \"epicgames.com unrealengine.com ...\"")
 );
 
-TAutoConsoleVariable<FString> CVarHttpUrlPatternsToMockFailure(
-	TEXT("http.UrlPatternsToMockFailure"),
+TAutoConsoleVariable<FString> CVarHttpUrlPatternsToMockResponse(
+	TEXT("http.UrlPatternsToMockResponse"),
 	TEXT(""),
 	TEXT("List of url patterns to mock failure with response code, 0 indicates ConnectionError: \"epicgames.com->0 unrealengine.com->503 ...\""),
 	ECVF_SaveForNextBoot
@@ -60,9 +60,6 @@ const TCHAR* LexToString(const EHttpFlushReason& FlushReason)
 	switch (FlushReason)
 	{
 	case EHttpFlushReason::Default:		return TEXT("Default");
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	case EHttpFlushReason::Background:	return TEXT("Background");
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	case EHttpFlushReason::Shutdown:	return TEXT("Shutdown");
 	case EHttpFlushReason::FullFlush:	return TEXT("FullFlush");
 	}
@@ -130,15 +127,15 @@ void FHttpManager::Initialize()
 	UpdateUrlPatternsToDisableFailedLog(CVarHttpUrlPatternsToDisableFailedLog.AsVariable());
 	CVarHttpUrlPatternsToDisableFailedLog.AsVariable()->OnChangedDelegate().AddRaw(this, &FHttpManager::UpdateUrlPatternsToDisableFailedLog);
 
-	UpdateUrlPatternsToMockFailure(CVarHttpUrlPatternsToMockFailure.AsVariable());
-	CVarHttpUrlPatternsToMockFailure.AsVariable()->OnChangedDelegate().AddRaw(this, &FHttpManager::UpdateUrlPatternsToMockFailure);
+	UpdateUrlPatternsToMockResponse(CVarHttpUrlPatternsToMockResponse.AsVariable());
+	CVarHttpUrlPatternsToMockResponse.AsVariable()->OnChangedDelegate().AddRaw(this, &FHttpManager::UpdateUrlPatternsToMockResponse);
 }
 
 void FHttpManager::Shutdown()
 {
 	CVarHttpUrlPatternsToLogResponse.AsVariable()->OnChangedDelegate().Clear();
 	CVarHttpUrlPatternsToDisableFailedLog.AsVariable()->OnChangedDelegate().Clear();
-	CVarHttpUrlPatternsToMockFailure.AsVariable()->OnChangedDelegate().Clear();
+	CVarHttpUrlPatternsToMockResponse.AsVariable()->OnChangedDelegate().Clear();
 
 	{
 		FScopeLock ScopeLock(&RequestLock);
@@ -747,38 +744,86 @@ bool FHttpManager::ShouldDisableFailedLog(FStringView Url) const
 	return false;
 }
 
-void FHttpManager::UpdateUrlPatternsToMockFailure(IConsoleVariable* CVar)
+void FHttpManager::UpdateUrlPatternsToMockResponse(IConsoleVariable* CVar)
 {
-	const FScopeLock CacheLock(&UrlPatternsToMockFailureCriticalSection);
-	const FString UrlPatternsToMockFailureStr = CVar->AsVariable()->GetString();
+	const FScopeLock CacheLock(&UrlPatternsToMockResponseCriticalSection);
+	const FString UrlPatternsToMockResponseStr = CVar->AsVariable()->GetString();
 
-	TArray<FString> UrlPatternsToMockFailureStrings;
-	UrlPatternsToMockFailureStr.ParseIntoArray(UrlPatternsToMockFailureStrings, TEXT(" "));
+	TArray<FString> UrlPatternsToMockResponseStrings;
+	UrlPatternsToMockResponseStr.ParseIntoArray(UrlPatternsToMockResponseStrings, TEXT(" "));
 
-	UrlPatternsToMockFailure.Empty();
+	UrlPatternsToMockResponse.Empty();
 
-	for (const FString& UrlPatternToMockFailureString : UrlPatternsToMockFailureStrings)
+	for (const FString& UrlPatternToMockResponseString : UrlPatternsToMockResponseStrings)
 	{
+		// Example runtime args(NOTE: It can't contain space in body of each url pattern): 
+		//  -ini:Engine:[ConsoleVariables]:http.UrlPatternsToMockResponse="www.mydomain.com/mypath++POST->403++{\"friendly_error\":\"online.presence.restricted\",\"error_code\":3456}++Content-Type:application/json"
 		TArray<FString> UrlPattern;
-		UrlPatternToMockFailureString.ParseIntoArray(UrlPattern, TEXT("->"));
+		UrlPatternToMockResponseString.ParseIntoArray(UrlPattern, TEXT("->"));
+		const FStringView PayloadSeparator = TEXT("++");
+
 		if (UrlPattern.Num() == 2)
 		{
-			int32 ResponseCode = FCString::Atoi(*UrlPattern[1]);
-			UrlPatternsToMockFailure.Emplace(UrlPattern[0], ResponseCode);
+			FMockResponse MockResponse;
+
+			FString MockResponseStr = UrlPattern[1];
+			const int32 PayloadSeparatorIndex = UE::String::FindFirst(MockResponseStr, PayloadSeparator);
+			if (PayloadSeparatorIndex != INDEX_NONE)
+			{
+				MockResponse.StatusCode = FCString::Atoi(*MockResponseStr.Left(PayloadSeparatorIndex));
+				FString ResponsePayload = MockResponseStr.RightChop(PayloadSeparatorIndex + PayloadSeparator.Len());
+				const int32 HeaderSeparatorIndex = UE::String::FindFirst(ResponsePayload, PayloadSeparator);
+				if (HeaderSeparatorIndex != INDEX_NONE)
+				{
+					FString HeadersStr = ResponsePayload.RightChop(HeaderSeparatorIndex + PayloadSeparator.Len());
+					ResponsePayload = ResponsePayload.Left(HeaderSeparatorIndex);
+
+					TArray<FString> ResponseHeaderStrings;
+					HeadersStr.ParseIntoArray(ResponseHeaderStrings, TEXT(","));
+					for (const FString& ResponseHeaderString : ResponseHeaderStrings)
+					{
+						FString HeaderKey;
+						FString HeaderValue;
+						if (ResponseHeaderString.Split(TEXT(":"), &HeaderKey, &HeaderValue))
+						{
+							MockResponse.ResponseHeaders.Emplace(MoveTemp(HeaderKey), MoveTemp(HeaderValue));
+						}
+					}
+				}
+
+				MockResponse.ResponsePayload = StringCast<UTF8CHAR>(*ResponsePayload);
+			}
+			else
+			{
+				MockResponse.StatusCode = FCString::Atoi(*MockResponseStr);
+			}
+
+			TArray<FString> UrlInfo;
+			UrlPattern[0].ParseIntoArray(UrlInfo, PayloadSeparator.GetData());
+
+			FUrlToMatch UrlToMatch;
+			UrlToMatch.Str = UrlInfo[0];
+			if (UrlInfo.Num() > 1)
+			{
+				UrlToMatch.Verb = UrlInfo[1];
+			}
+			UrlPatternsToMockResponse.Emplace(UrlToMatch, MoveTemp(MockResponse));
 		}
 	}
 }
 
-TOptional<int32> FHttpManager::GetMockFailure(FStringView Url) const
+TOptional<FHttpManager::FMockResponse> FHttpManager::GetMockResponse(FStringView Url, FStringView Verb) const
 {
-	TOptional<int32> Result;
-	const FScopeLock CacheLock(&UrlPatternsToMockFailureCriticalSection);
+	TOptional<FMockResponse> Result;
+	const FScopeLock CacheLock(&UrlPatternsToMockResponseCriticalSection);
 
-	for (const TPair<FString, int32>& UrlPattern : UrlPatternsToMockFailure)
+	for (const TPair<FUrlToMatch, FMockResponse>& UrlPatternPair : UrlPatternsToMockResponse)
 	{
-		if (Url.Contains(UrlPattern.Key))
+		const FUrlToMatch& UrlToMatch = UrlPatternPair.Key;
+		if (Url.Contains(UrlToMatch.Str) && (UrlToMatch.Verb.IsEmpty() || UrlToMatch.Verb.Compare(FString(Verb), ESearchCase::IgnoreCase) == 0))
 		{
-			Result = UrlPattern.Value;
+			Result = UrlPatternPair.Value;
+			break;
 		}
 	}
 

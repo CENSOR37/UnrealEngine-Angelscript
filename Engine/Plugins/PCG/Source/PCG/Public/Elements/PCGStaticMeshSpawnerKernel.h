@@ -8,7 +8,7 @@
 
 class UPCGStaticMeshSpawnerSettings;
 
-namespace PCGStaticMeshSpawnerConstants
+namespace PCGStaticMeshSpawnerKernelConstants
 {
 	const FName InstanceCountsPinLabel = TEXT("InstanceCounts");
 }
@@ -19,10 +19,10 @@ class UPCGStaticMeshSpawnerKernel : public UPCGComputeKernel
 	GENERATED_BODY()
 
 public:
-	virtual bool ComputeOutputBindingDataDesc(const UPCGComputeGraph* InGraph, FName InOutputPinLabel, UPCGDataBinding* InBinding, FPCGDataCollectionDesc& OutDataDesc) const override;
+	virtual TSharedPtr<const FPCGDataCollectionDesc> ComputeOutputBindingDataDesc(FName InOutputPinLabel, UPCGDataBinding* InBinding) const override;
 	virtual int ComputeThreadCount(const UPCGDataBinding* Binding) const override;
 #if WITH_EDITOR
-	virtual FString GetCookedSource(FPCGGPUCompilationContext& InOutContext) const override;
+	virtual const TCHAR* GetSourceFilePath() const override { return TEXT("/Plugin/PCG/Private/Elements/PCGStaticMeshSpawner.usf"); }
 	virtual FString GetEntryPoint() const override { return TEXT("PCGStaticMeshSpawnerCS"); }
 	void CreateAdditionalInputDataInterfaces(FPCGGPUCompilationContext& InOutContext, UObject* InObjectOuter, TArray<TObjectPtr<UComputeDataInterface>>& OutDataInterfaces) const override;
 	void CreateAdditionalOutputDataInterfaces(FPCGGPUCompilationContext& InOutContext, UObject* InObjectOuter, TArray<TObjectPtr<UComputeDataInterface>>& OutDataInterfaces) const override;
@@ -33,8 +33,15 @@ public:
 	virtual void GetInputPins(TArray<FPCGPinProperties>& OutPins) const override;
 	virtual void GetOutputPins(TArray<FPCGPinPropertiesGPU>& OutPins) const override;
 
+	void SetUseRawInstanceCountsBuffer(bool bInUseRawInstanceCountsBuffer) { bUseRawInstanceCountsBuffer = bInUseRawInstanceCountsBuffer; }
+
 protected:
 #if WITH_EDITOR
 	virtual bool PerformStaticValidation() override;
 #endif
+
+protected:
+	/** Consume the instance counts as a raw buffer instead of an attribute set. */
+	UPROPERTY()
+	bool bUseRawInstanceCountsBuffer = false;
 };

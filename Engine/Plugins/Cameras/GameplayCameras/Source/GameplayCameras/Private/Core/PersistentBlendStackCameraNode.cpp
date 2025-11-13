@@ -166,6 +166,7 @@ void FPersistentBlendStackCameraNodeEvaluator::RemoveEntry(int32 EntryIndex, con
 				FCameraNodeEvaluatorInitializeParams BlendOutInitParams;
 				BlendOutInitParams.Evaluator = OwningEvaluator;
 				BlendOutInitParams.EvaluationContext = Entry.EvaluationContext.Pin();
+				BlendOutInitParams.Layer = Layer;
 				BlendOutEvaluator->Initialize(BlendOutInitParams, Entry.Result);
 
 				// Reverse this blend so it plays as a blend-out. Also, see if we are going to 
@@ -211,7 +212,7 @@ void FPersistentBlendStackCameraNodeEvaluator::OnRun(const FCameraNodeEvaluation
 
 	// Validate our entries and resolve evaluation context weak pointers.
 	TArray<FResolvedEntry> ResolvedEntries;
-	ResolveEntries(ResolvedEntries);
+	ResolveEntries(Params, ResolvedEntries);
 
 	// Run the stack!
 	InternalUpdate(ResolvedEntries, Params, OutResult);
@@ -229,7 +230,7 @@ void FPersistentBlendStackCameraNodeEvaluator::InternalUpdate(TArrayView<FResolv
 		FCameraRigEntry& Entry(ResolvedEntry.Entry);
 		FCameraRigEntryExtraInfo& EntryExtraInfo(EntryExtraInfos[ResolvedEntry.EntryIndex]);
 
-		if (!Entry.Flags.bIsFrozen)
+		if (!Entry.Flags.bIsFrozen && ResolvedEntry.Context.IsValid())
 		{
 			FCameraNodeEvaluationParams CurParams(Params);
 			CurParams.EvaluationContext = ResolvedEntry.Context;
@@ -248,8 +249,10 @@ void FPersistentBlendStackCameraNodeEvaluator::InternalUpdate(TArrayView<FResolv
 				CurResult.PostProcessSettings.OverrideAll(OutResult.PostProcessSettings);
 
 				// Override it with whatever the evaluation context has set on its result.
+				// NOTE: don't override the camera pose, because additive/persistent blend stacks are designed to be
+				//       used for "modifier rigs". As such they shouldn't reset the camera pose to wherever their 
+				//       context is located. They should only modify it.
 				const FCameraNodeEvaluationResult& ContextResult(Entry.ContextResult);
-				CurResult.CameraPose.OverrideChanged(ContextResult.CameraPose);
 				CurResult.VariableTable.OverrideAll(ContextResult.VariableTable, true);
 				CurResult.ContextDataTable.OverrideAll(ContextResult.ContextDataTable);
 
@@ -361,8 +364,8 @@ const UCameraRigTransition* FPersistentBlendStackCameraNodeEvaluator::FindEnterT
 	// Find a transition that works for blending the given camera rig in.
 	return FCameraRigTransitionFinder::FindTransition(
 			Params.CameraRig->EnterTransitions,
-			nullptr, nullptr, false,
-			Params.CameraRig, nullptr);
+			nullptr, nullptr, nullptr, false,
+			Params.EvaluationContext, Params.CameraRig, nullptr);
 }
 
 const UCameraRigTransition* FPersistentBlendStackCameraNodeEvaluator::FindExitTransition(const FCameraRigEntry& Entry, const UCameraRigTransition* TransitionOverride) const
@@ -376,8 +379,8 @@ const UCameraRigTransition* FPersistentBlendStackCameraNodeEvaluator::FindExitTr
 	// Find a transition that works for blending the given camera rig out.
 	return FCameraRigTransitionFinder::FindTransition(
 			Entry.CameraRig->ExitTransitions,
-			Entry.CameraRig, nullptr, Entry.Flags.bIsFrozen,
-			nullptr, nullptr);
+			Entry.EvaluationContext.Pin(), Entry.CameraRig, nullptr, Entry.Flags.bIsFrozen,
+			nullptr, nullptr, nullptr);
 }
 
 #if WITH_EDITOR

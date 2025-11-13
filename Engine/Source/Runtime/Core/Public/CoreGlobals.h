@@ -339,6 +339,13 @@ CORE_API int32 GetMultiprocessId();
 namespace UE::Private
 {
 CORE_API void SetMultiprocessId(int32 MultiprocessId);
+struct FScopeDisableRunningCookCommandlet
+{
+	CORE_API FScopeDisableRunningCookCommandlet();
+	CORE_API ~FScopeDisableRunningCookCommandlet();
+private:
+	bool bPrevious = false;
+};
 }
 
 class FIsDuplicatingClassForReinstancing
@@ -493,19 +500,6 @@ extern CORE_API void (*SuspendTextureStreamingRenderTasks)();
 /** Resume texture updates caused by completed async IOs. */
 extern CORE_API void (*ResumeTextureStreamingRenderTasks)();
 
-class UE_DEPRECATED(5.5, "This will be removed.") FIsEditorLoadingPackage
-{
-public:
-	CORE_API FIsEditorLoadingPackage& operator= (bool InValue);
-	CORE_API operator bool() const;
-};
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-/** Whether the editor is currently loading a package or not */
-UE_DEPRECATED(5.5, "Use UE::GetIsEditorLoadingPackage() and UE::SetIsEditorLoadingPackage() instead.")
-extern CORE_API FIsEditorLoadingPackage GIsEditorLoadingPackage;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
 namespace UE
 {
 	CORE_API bool GetIsEditorLoadingPackage();
@@ -515,21 +509,12 @@ namespace UE
 /** Whether the cooker is currently loading a package or not */
 extern CORE_API bool GIsCookerLoadingPackage;
 
-/** Whether GWorld points to the play in editor world */
+/**
+ * Whether GWorld should point to the play in editor world.
+ * @warning There are times when GIsPlayInEditorWorld == true and GWorld == nullptr! Notably during LoadMap 
+ * during PIE, which can happen when PIE initiates a Browse to another level.
+ */
 extern CORE_API bool GIsPlayInEditorWorld;
-
-class UE_DEPRECATED(5.5, "This will be removed.") FPlayInEditorID
-{
-public:
-	CORE_API FPlayInEditorID& operator= (int32 InOther);
-	CORE_API operator int32() const;
-};
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-/** In the editor, this is set to the specific world context PIEInstance that is being currently processed */
-UE_DEPRECATED(5.5, "Use UE::GetPlayInEditorID() and UE::SetPlayInEditorID() instead.")
-extern CORE_API FPlayInEditorID GPlayInEditorID;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 namespace UE
 {
@@ -671,6 +656,7 @@ enum class ETaskTag : int32
 	EParallelRenderingThread	= ERenderingThread | EParallelThread,
 	EParallelGameThread			= EGameThread | EParallelThread,
 	EParallelRhiThread			= ERhiThread | EParallelThread,
+	EParallelLoadingThread		= EAsyncLoadingThread | EParallelThread,
 };
 
 ENUM_CLASS_FLAGS(ETaskTag);
@@ -749,6 +735,12 @@ extern CORE_API bool IsInGameThread();
 /** @return True if called from the game thread in a parallel for. */
 extern CORE_API bool IsInParallelGameThread();
 
+/** @return True if called from a parallel loading thread task. */
+extern CORE_API bool IsInParallelLoadingThread();
+
+/** @return True if called from a worker thread. */
+extern CORE_API bool IsInWorkerThread();
+
 extern CORE_API bool IsAudioThreadRunning();
 
 /** @return True if called from the audio thread, and not merely a thread calling audio functions. */
@@ -773,6 +765,9 @@ extern CORE_API bool IsInActualRenderingThread();
 /** @return True if called from the async loading thread if it's enabled, otherwise if called from game thread while is async loading code. */
 extern CORE_API bool (*IsInAsyncLoadingThread)();
 
+/** @return True only if called from the async loading thread if it's enabled. */
+extern CORE_API bool IsInActualLoadingThread();
+
 /** Thread used for rendering */
 UE_DEPRECATED(4.26, "Please use `GIsThreadedRendering` or `IsInActualRenderingThread()`")
 extern CORE_API FRunnableThread* GRenderingThread;
@@ -796,7 +791,12 @@ CORE_API void NotifyLoadingStateChanged(bool bState, const TCHAR *Message);
 struct FScopedLoadingState
 {
 	FString Message;
-	FScopedLoadingState(const TCHAR* InMessage)
+	FScopedLoadingState(FString&& InMessage)
+		: Message(MoveTemp(InMessage))
+	{
+		NotifyLoadingStateChanged(true, *Message);
+	}
+	FScopedLoadingState(const FString& InMessage)
 		: Message(InMessage)
 	{
 		NotifyLoadingStateChanged(true, *Message);
@@ -812,7 +812,8 @@ FORCEINLINE void NotifyLoadingStateChanged(bool bState, const TCHAR *Message)
 }
 struct FScopedLoadingState
 {
-	FORCEINLINE FScopedLoadingState(const TCHAR* InMessage)
+	template <typename T>
+	FORCEINLINE FScopedLoadingState(T&& InMessage)
 	{
 	}
 };
@@ -852,3 +853,12 @@ namespace UE {
  */
 UE_DEPRECATED(5.6, "IsThisNotNull has been deprecated.")
 CORE_API FORCENOINLINE bool IsThisNotNull(const void* This, const ANSICHAR* Function);
+
+namespace UE
+{
+	CORE_API bool IsGCLocked();
+}
+namespace UE::Private
+{
+	CORE_API void SetIsGCLockedFunction(bool(*InIsGCLockedFuncPtr)());
+}

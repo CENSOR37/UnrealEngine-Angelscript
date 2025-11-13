@@ -651,6 +651,23 @@ EUpdateClockSource UMovieSceneSequenceExtensions::GetClockSource(UMovieSceneSequ
 	return EUpdateClockSource::Tick;
 }
 
+UMovieSceneClock* UMovieSceneSequenceExtensions::GetCustomClock(UMovieSceneSequence* InSequence)
+{
+	if (!InSequence)
+	{
+		FFrame::KismetExecutionMessage(TEXT("Cannot call GetCustomClock on a null sequence"), ELogVerbosity::Error);
+		return nullptr;
+	}
+
+	UMovieScene* MovieScene = GetMovieScene(InSequence);
+	if (MovieScene)
+	{
+		return MovieScene->GetCustomClock();
+	}
+
+	return nullptr;
+}
+
 FMovieSceneBindingProxy UMovieSceneSequenceExtensions::FindBindingByName(UMovieSceneSequence* Sequence, FString Name)
 {
 	if (!Sequence)
@@ -662,10 +679,22 @@ FMovieSceneBindingProxy UMovieSceneSequenceExtensions::FindBindingByName(UMovieS
 	UMovieScene* MovieScene = GetMovieScene(Sequence);
 	if (MovieScene)
 	{
-		const FMovieSceneBinding* Binding = Algo::FindBy(MovieScene->GetBindings(), Name, &FMovieSceneBinding::GetName);
-		if (Binding)
+		for (int32 Index = 0; Index < MovieScene->GetPossessableCount(); ++Index)
 		{
-			return FMovieSceneBindingProxy(Binding->GetObjectGuid(), Sequence);
+			const FMovieScenePossessable& Possessable = MovieScene->GetPossessable(Index);
+			if (Possessable.GetName() == Name)
+			{
+				return FMovieSceneBindingProxy(Possessable.GetGuid(), Sequence);
+			}
+		}
+
+		for (int32 Index = 0; Index < MovieScene->GetSpawnableCount(); ++Index)
+		{
+			const FMovieSceneSpawnable& Spawnable = MovieScene->GetSpawnable(Index);
+			if (Spawnable.GetName() == Name)
+			{
+				return FMovieSceneBindingProxy(Spawnable.GetGuid(), Sequence);
+			}
 		}
 	}
 	return FMovieSceneBindingProxy();
@@ -701,7 +730,7 @@ TArray<FMovieSceneBindingProxy> UMovieSceneSequenceExtensions::GetBindings(UMovi
 
 	TArray<FMovieSceneBindingProxy> AllBindings;
 
-	UMovieScene* MovieScene = GetMovieScene(Sequence);
+	const UMovieScene* MovieScene = GetMovieScene(Sequence);
 	if (MovieScene)
 	{
 		for (const FMovieSceneBinding& Binding : MovieScene->GetBindings())

@@ -3,6 +3,7 @@
 #include "UObject/UnrealType.h"
 
 #include "Misc/ScopeExit.h"
+#include "UObject/ObjectInstancingGraph.h"
 #include "UObject/OverriddenPropertySet.h"
 #include "UObject/PropertyHelper.h"
 #include "UObject/PropertyPathFunctions.h"
@@ -368,11 +369,11 @@ void FMapProperty::SerializeItem(FStructuredArchive::FSlot Slot, void* Value, co
 							if (MapHelper.RemovePair(TempKeyValueStorage))
 							{
 								// Need to fetch the MapOverriddenPropertyNode every loop as the previous might have reallocated the node.
-								if (FOverriddenPropertyNode* MapOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->SetOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, UnderlyingArchive.GetSerializedPropertyChain(), /*Property*/nullptr) : nullptr)
+								if (FOverriddenPropertyNode* MapOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->RestoreOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, UnderlyingArchive.GetSerializedPropertyChain(), /*Property*/nullptr) : nullptr)
 								{
 									// Rebuild the overridden info
 									FOverriddenPropertyNodeID RemovedKeyID = FOverriddenPropertyNodeID::FromMapKey(KeyProp, TempKeyValueStorage);
-									OverriddenProperties->SetSubPropertyOperation(EOverriddenPropertyOperation::Remove, *MapOverriddenPropertyNode, RemovedKeyID);
+									OverriddenProperties->RestoreSubPropertyOperation(EOverriddenPropertyOperation::Remove, *MapOverriddenPropertyNode, RemovedKeyID);
 								}
 							}
 						}
@@ -413,11 +414,11 @@ void FMapProperty::SerializeItem(FStructuredArchive::FSlot Slot, void* Value, co
 							if (Index != INDEX_NONE)
 							{
 								// Need to fetch the MapOverriddenPropertyNode every loop as the previous might have reallocated the node.
-								if (FOverriddenPropertyNode* MapOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->SetOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, UnderlyingArchive.GetSerializedPropertyChain(), /*Property*/nullptr) : nullptr)
+								if (FOverriddenPropertyNode* MapOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->RestoreOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, UnderlyingArchive.GetSerializedPropertyChain(), /*Property*/nullptr) : nullptr)
 								{
 									// Rebuild the overridden info
 									FOverriddenPropertyNodeID ModifiedKeyID = FOverriddenPropertyNodeID::FromMapKey(KeyProp, TempKeyValueStorage);
-									OverriddenProperties->SetSubPropertyOperation(EOverriddenPropertyOperation::Modified, *MapOverriddenPropertyNode, ModifiedKeyID);
+									OverriddenProperties->RestoreSubPropertyOperation(EOverriddenPropertyOperation::Modified, *MapOverriddenPropertyNode, ModifiedKeyID);
 								}
 							}
 						}
@@ -496,11 +497,11 @@ void FMapProperty::SerializeItem(FStructuredArchive::FSlot Slot, void* Value, co
 							}
 
 							// Need to fetch the MapOverriddenPropertyNode every loop as the previous might have reallocated the node.
-							if (FOverriddenPropertyNode* MapOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->SetOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, UnderlyingArchive.GetSerializedPropertyChain(), /*Property*/nullptr) : nullptr)
+							if (FOverriddenPropertyNode* MapOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->RestoreOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, UnderlyingArchive.GetSerializedPropertyChain(), /*Property*/nullptr) : nullptr)
 							{
 								// Rebuild the overridden info
 								FOverriddenPropertyNodeID AddedKeyID = FOverriddenPropertyNodeID::FromMapKey(KeyProp, TempKeyValueStorage);
-								OverriddenProperties->SetSubPropertyOperation(EOverriddenPropertyOperation::Add, *MapOverriddenPropertyNode, AddedKeyID);
+								OverriddenProperties->RestoreSubPropertyOperation(EOverriddenPropertyOperation::Add, *MapOverriddenPropertyNode, AddedKeyID);
 							}
 						}
 					}
@@ -530,8 +531,8 @@ void FMapProperty::SerializeItem(FStructuredArchive::FSlot Slot, void* Value, co
 					}
 					else
 					{
-						// Only instanced subobjects keys are not supported
-						bReplaceMap = CastField<FObjectProperty>(KeyProp) && KeyProp->HasAnyPropertyFlags(CPF_PersistentInstance) && !CastField<FClassProperty>(KeyProp); // Class property should never be instanced
+						// In the case we do not have overridable serialization enable, let write the entire content of the array
+						bReplaceMap = true;
 					}
 
 					if(!bReplaceMap)
@@ -554,14 +555,13 @@ void FMapProperty::SerializeItem(FStructuredArchive::FSlot Slot, void* Value, co
 							if (const FOverriddenPropertyNode* MapOverriddenPropertyNode = OverriddenProperties->GetOverriddenPropertyNode(UnderlyingArchive.GetSerializedPropertyChain()))
 							{
 								// Figure out the modifications of the map
-								for (const auto& Pair : MapOverriddenPropertyNode->SubPropertyNodeKeys)
+								for (const FOverriddenPropertyNode& SubNode : MapOverriddenPropertyNode->GetSubPropertyNodes())
 								{
-									const EOverriddenPropertyOperation OverrideOp = OverriddenProperties->GetSubPropertyOperation(Pair.Value);
-									switch (OverrideOp)
+									switch (SubNode.GetOperation())
 									{
 										case EOverriddenPropertyOperation::Remove:
 										{
-											const int32 InternalIndex = Pair.Key.ToMapInternalIndex(DefaultsMapHelper);
+											const int32 InternalIndex = SubNode.GetNodeID().ToMapInternalIndex(DefaultsMapHelper);
 											if (InternalIndex != INDEX_NONE)
 											{
 												RemovedIndices.Add(InternalIndex);
@@ -570,7 +570,7 @@ void FMapProperty::SerializeItem(FStructuredArchive::FSlot Slot, void* Value, co
 										}
 										case EOverriddenPropertyOperation::Add:
 										{
-											const int32 InternalIndex = Pair.Key.ToMapInternalIndex(MapHelper);
+											const int32 InternalIndex = SubNode.GetNodeID().ToMapInternalIndex(MapHelper);
 											if (InternalIndex != INDEX_NONE)
 											{
 												AddedIndices.Add(InternalIndex);
@@ -580,7 +580,7 @@ void FMapProperty::SerializeItem(FStructuredArchive::FSlot Slot, void* Value, co
 										}
 										case EOverriddenPropertyOperation::Modified:
 										{
-											const int32 InternalIndex = Pair.Key.ToMapInternalIndex(MapHelper);
+											const int32 InternalIndex = SubNode.GetNodeID().ToMapInternalIndex(MapHelper);
 											if (InternalIndex != INDEX_NONE)
 											{
 												ModifiedIndices.Add(InternalIndex);
@@ -1350,7 +1350,7 @@ void FMapProperty::InstanceSubobjects(void* Data, void const* DefaultData, TNotN
 		return;
 	}
 
-	const bool bUsesDynamicInstancing = InstanceGraph && InstanceGraph->CanUseDynamicInstancing();
+	const bool bUsesDynamicInstancing = InOwner->GetClass()->ShouldUseDynamicSubobjectInstancing();
 	const bool bInstancedKey   = KeyProp  ->ContainsInstancedObjectProperty() || bUsesDynamicInstancing;
 	const bool bInstancedValue = ValueProp->ContainsInstancedObjectProperty() || bUsesDynamicInstancing;
 
@@ -1397,6 +1397,12 @@ void FMapProperty::InstanceSubobjects(void* Data, void const* DefaultData, TNotN
 			}
 		}
 	}
+
+	// Instancing keys will likely have invalidated the hash, so rehash
+	if (bInstancedKey)
+	{
+		MapHelper.Rehash();
+	}
 }
 
 bool FMapProperty::SameType(const FProperty* Other) const
@@ -1405,7 +1411,7 @@ bool FMapProperty::SameType(const FProperty* Other) const
 	return Super::SameType(Other) && KeyProp && ValueProp && KeyProp->SameType(MapProp->KeyProp) && ValueProp->SameType(MapProp->ValueProp);
 }
 
-EConvertFromTypeResult FMapProperty::ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults)
+EConvertFromTypeResult FMapProperty::ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults)
 {
 	// Ar related calls in this function must be mirrored in FMapProperty::SerializeItem
 	FArchive& UnderlyingArchive = Slot.GetUnderlyingArchive();
@@ -1466,7 +1472,7 @@ EConvertFromTypeResult FMapProperty::ConvertFromType(const FPropertyTag& Tag, FS
 		return EConvertFromTypeResult::CannotConvert;
 	}
 
-	const auto SerializeOrConvert = [Context = FUObjectThreadContext::Get().GetSerializeContext()](bool bCanSerialize, FProperty* Inner, const FPropertyTag& InnerTag, FName InnerName, FStructuredArchive::FSlot InnerSlot, uint8* InnerData, UStruct* InnerDefaultsStruct) -> bool
+	const auto SerializeOrConvert = [Context = FUObjectThreadContext::Get().GetSerializeContext()](bool bCanSerialize, FProperty* Inner, const FPropertyTag& InnerTag, FName InnerName, FStructuredArchive::FSlot InnerSlot, uint8* InnerData, const UStruct* InnerDefaultsStruct) -> bool
 	{
 		UE::FSerializedPropertyPathScope SerializedPropertyPath(Context, {InnerName});
 
@@ -1785,17 +1791,18 @@ bool FMapProperty::CanSerializeFromTypeName(UE::FPropertyTypeName Type) const
 	return LocalKeyProp->CanSerializeFromTypeName(Type.GetParameter(0)) && LocalValueProp->CanSerializeFromTypeName(Type.GetParameter(1));
 }
 
-EPropertyVisitorControlFlow FMapProperty::Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& /*Conmtext*/)> InFunc) const
+EPropertyVisitorControlFlow FMapProperty::Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& /*Context*/)> InFunc) const
 {
+	FScriptMapHelper MapHelper(this, Context.Data.PropertyData);
+
 	// Indicate in the path that this property contains inner properties
-	Context.Path.Top().bContainsInnerProperties = true;
+	Context.Path.Top().bContainsInnerProperties = MapHelper.Num() > 0;
 
 	EPropertyVisitorControlFlow RetVal = Super::Visit(Context, InFunc);
 
 	if (RetVal == EPropertyVisitorControlFlow::StepInto)
 	{
 		checkf(KeyProp && ValueProp, TEXT("Expecting a valid inner property type"));
-		FScriptMapHelper MapHelper(this, Context.Data.PropertyData);
 
 		for (FScriptMapHelper::FIterator It(MapHelper); It; ++It)
 		{

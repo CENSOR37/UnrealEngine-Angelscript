@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Android/AndroidPlatformMisc.h"
-#include "Android/AndroidJavaEnv.h"
+#include "Android/AndroidJniGameActivity.h"
 #include "HAL/PlatformStackWalk.h"
 #include "Misc/FileHelper.h"
 #include "Misc/App.h"
@@ -10,14 +10,15 @@
 #include "Misc/CoreDelegates.h"
 #include "Misc/FeedbackContext.h"
 #include "Misc/OutputDeviceRedirector.h"
+#include "Misc/EngineVersion.h"
 #include "HAL/IConsoleManager.h"
 #include "Modules/ModuleManager.h"
+#include "BuildSettings.h"
 #include <string.h>
 #include <dlfcn.h>
 #include <sys/statfs.h>
 #include <sys/syscall.h>
 #include <sched.h>
-#include <jni.h>
 
 #include "Android/AndroidPlatformCrashContext.h"
 #include "HAL/PlatformMallocCrash.h"
@@ -60,6 +61,9 @@
 #include "VulkanCommon.h"
 #include "IVulkanDynamicRHI.h"
 #include <vulkan/vulkan_android.h>
+#include "Android/AndroidPlatformProperties.h"
+
+#include "AndroidVKQuality.h"
 
 #if USE_ANDROID_JNI
 extern AAssetManager * AndroidThunkCpp_GetAssetManager();
@@ -378,50 +382,64 @@ static struct
 } CurrentVolume;
 
 #if USE_ANDROID_JNI && !USE_ANDROID_STANDALONE
-extern "C"
+namespace UE::Jni
 {
-
-	JNIEXPORT void Java_com_epicgames_unreal_HeadsetReceiver_stateChanged(JNIEnv * jni, jclass clazz, jint state)
+	struct FHeadsetReceiver: Java::Lang::FObject
 	{
-		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("nativeHeadsetEvent(%i)"), state);
-		HeadPhonesArePluggedIn = (state == 1);
-	}
-
-	JNIEXPORT void Java_com_epicgames_unreal_VolumeReceiver_volumeChanged(JNIEnv * jni, jclass clazz, jint volume)
-	{
-		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("nativeVolumeEvent(%i)"), volume);
-		ReceiversLock.Lock();
-		CurrentVolume.Volume = volume;
-		CurrentVolume.TimeOfChange = FApp::GetCurrentTime();
-		ReceiversLock.Unlock();
-	}
-
-	JNIEXPORT void Java_com_epicgames_unreal_BatteryReceiver_dispatchEvent(JNIEnv * jni, jclass clazz, jint status, jint level, jint temperature)
-	{
-		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("nativeBatteryEvent(stat = %i, lvl = %i %, temp = %3.2f \u00B0C)"), status, level, float(temperature)/10.f);
-
-		ReceiversLock.Lock();
-		const bool bWasInLowPowerMode = CurrentBatteryState.Level <= GAndroidLowPowerBatteryThreshold;
-
-		FAndroidMisc::FBatteryState state;
-		state.State = (FAndroidMisc::EBatteryState)status;
-		state.Level = level;
-		state.Temperature = float(temperature)/10.f;
-		CurrentBatteryState = state;
-
-		const bool bIsInLowPowerMode = CurrentBatteryState.Level <= GAndroidLowPowerBatteryThreshold;
-		ReceiversLock.Unlock();
-
-		// When we cross the low power battery level threshold, inform the active application
-		if (bIsInLowPowerMode != bWasInLowPowerMode)
+		static constexpr FAnsiStringView ClassName = "com/epicgames/unreal/HeadsetReceiver";
+		
+		static void JNICALL stateChanged(JNIEnv * jni, jclass clazz, jint state)
 		{
-			FGraphEventRef LowPowerTask = FFunctionGraphTask::CreateAndDispatchWhenReady([=]()
-			{
-				UE_LOG(LogAndroid, Display, TEXT("Low Power Mode Changed: %d"), bIsInLowPowerMode);
-				FCoreDelegates::OnLowPowerMode.Broadcast(bIsInLowPowerMode);
-			}, TStatId(), NULL, ENamedThreads::GameThread);	
+			FPlatformMisc::LowLevelOutputDebugStringf(TEXT("nativeHeadsetEvent(%i)"), state);
+			HeadPhonesArePluggedIn = (state == 1);
 		}
-	}
+	};
+
+	struct FVolumeReceiver: Java::Lang::FObject
+	{
+		static constexpr FAnsiStringView ClassName = "com/epicgames/unreal/VolumeReceiver";
+		
+		static void JNICALL volumeChanged(JNIEnv * jni, jclass clazz, jint volume)
+		{
+			FPlatformMisc::LowLevelOutputDebugStringf(TEXT("nativeVolumeEvent(%i)"), volume);
+			ReceiversLock.Lock();
+			CurrentVolume.Volume = volume;
+			CurrentVolume.TimeOfChange = FApp::GetCurrentTime();
+			ReceiversLock.Unlock();
+		}
+	};
+
+	struct FBatteryReceiver: Java::Lang::FObject
+	{
+		static constexpr FAnsiStringView ClassName = "com/epicgames/unreal/BatteryReceiver";
+		
+		static void JNICALL dispatchEvent(JNIEnv * jni, jclass clazz, jint status, jint level, jint temperature)
+		{
+			FPlatformMisc::LowLevelOutputDebugStringf(TEXT("nativeBatteryEvent(stat = %i, lvl = %i %, temp = %3.2f \u00B0C)"), status, level, float(temperature)/10.f);
+
+			ReceiversLock.Lock();
+			const bool bWasInLowPowerMode = CurrentBatteryState.Level <= GAndroidLowPowerBatteryThreshold;
+
+			FAndroidMisc::FBatteryState state;
+			state.State = (FAndroidMisc::EBatteryState)status;
+			state.Level = level;
+			state.Temperature = float(temperature)/10.f;
+			CurrentBatteryState = state;
+
+			const bool bIsInLowPowerMode = CurrentBatteryState.Level <= GAndroidLowPowerBatteryThreshold;
+			ReceiversLock.Unlock();
+
+			// When we cross the low power battery level threshold, inform the active application
+			if (bIsInLowPowerMode != bWasInLowPowerMode)
+			{
+				FGraphEventRef LowPowerTask = FFunctionGraphTask::CreateAndDispatchWhenReady([=]()
+				{
+					UE_LOG(LogAndroid, Display, TEXT("Low Power Mode Changed: %d"), bIsInLowPowerMode);
+					FCoreDelegates::OnLowPowerMode.Broadcast(bIsInLowPowerMode);
+				}, TStatId(), NULL, ENamedThreads::GameThread);	
+			}
+		}
+	};
 }
 #endif
 
@@ -437,9 +455,9 @@ static struct
 	jmethodID		StopReceiver;
 } JavaEventReceivers[] =
 {
-	{ "com/epicgames/unreal/VolumeReceiver",{ "volumeChanged", "(I)V",  (void *)Java_com_epicgames_unreal_VolumeReceiver_volumeChanged } },
-	{ "com/epicgames/unreal/BatteryReceiver",{ "dispatchEvent", "(III)V",(void *)Java_com_epicgames_unreal_BatteryReceiver_dispatchEvent } },
-	{ "com/epicgames/unreal/HeadsetReceiver",{ "stateChanged",  "(I)V",  (void *)Java_com_epicgames_unreal_HeadsetReceiver_stateChanged } },
+	{ UE::Jni::FVolumeReceiver::ClassName.GetData(),{ "volumeChanged", "(I)V",  (void*)UE::Jni::FVolumeReceiver::volumeChanged } },
+	{ UE::Jni::FBatteryReceiver::ClassName.GetData(),{ "dispatchEvent", "(III)V",(void*)UE::Jni::FBatteryReceiver::dispatchEvent } },
+	{ UE::Jni::FHeadsetReceiver::ClassName.GetData(),{ "stateChanged",  "(I)V",  (void*)UE::Jni::FHeadsetReceiver::stateChanged } },
 };
 
 void InitializeJavaEventReceivers()
@@ -620,12 +638,16 @@ void FAndroidMisc::PlatformInit()
 	InitCpuThermalSensor();
 
 	AndroidScudoMemoryTrace::Init();
+
+	FAndroidPlatformMemory::AndroidMemoryProbeStart();
 }
 
 extern void AndroidThunkCpp_DismissSplashScreen();
 
 void FAndroidMisc::PlatformTearDown()
 {
+	FAndroidPlatformMemory::AndroidMemoryProbeStop();
+
 #if (STATS || ENABLE_STATNAMEDEVENTS)
 	StopTraceMarkers();
 #endif
@@ -1648,6 +1670,11 @@ bool FAndroidMisc::SupportsTouchInput()
 	return true;
 }
 
+const TCHAR* FAndroidMisc::GetDefaultDeviceProfileName()
+{ 
+	return ANDROID_DEFAULT_DEVICE_PROFILE_NAME; 
+}
+
 extern void AndroidThunkCpp_RegisterForRemoteNotifications();
 extern void AndroidThunkCpp_UnregisterForRemoteNotifications();
 extern bool AndroidThunkCpp_IsAllowedRemoteNotifications();
@@ -1703,7 +1730,7 @@ static void HandleNewIntentUri_GameThread()
 	}
 	else if (ProtocolActivationTickerHandle.IsValid())
 	{
-		FTSTicker::GetCoreTicker().RemoveTicker(ProtocolActivationTickerHandle);
+		FTSTicker::RemoveTicker(ProtocolActivationTickerHandle);
 		ProtocolActivationTickerHandle.Reset();
 	}
 }
@@ -1993,6 +2020,7 @@ enum class EDeviceVulkanSupportStatus
 };
 
 static FString VulkanVersionString;
+static FString VulkanDeviceNameString;
 static EDeviceVulkanSupportStatus VulkanSupport = EDeviceVulkanSupportStatus::Uninitialized;
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -2023,6 +2051,9 @@ namespace AndroidPlatformMisc
 
 #define UE_VK_API_VERSION	VK_MAKE_VERSION(1, 1, 0)
 
+// Only valid if EDeviceVulkanSupportStatus is EDeviceVulkanSupportStatus::Supported
+VkPhysicalDeviceProperties VulkanPhysicalDeviceProperties;
+
 static EDeviceVulkanSupportStatus AttemptVulkanInit(void* VulkanLib)
 {
 	if (VulkanLib == nullptr)
@@ -2043,21 +2074,29 @@ static EDeviceVulkanSupportStatus AttemptVulkanInit(void* VulkanLib)
 		return EDeviceVulkanSupportStatus::NotSupported;
 	}
 
-	// try to create instance to verify driver available
-	VkApplicationInfo App;
-	FMemory::Memzero(App);
-	App.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-	App.pApplicationName = "UE";
-	App.applicationVersion = 0;
-	App.pEngineName = "UE";
-	App.engineVersion = 0;
-	App.apiVersion = UE_VK_API_VERSION;
+	// Try to create instance to verify driver available. Logic here matches that in VulkanRHI.cpp.
+	// Drivers need to detect the app and potentially return VK_ERROR_INCOMPATIBLE_DRIVER to disable Vulkan support for known incompatibility
+	auto* CVarDisableEngineAndAppRegistration = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.DisableEngineAndAppRegistration"));
+	bool bDisableEngineRegistration = (CVarDisableEngineAndAppRegistration && CVarDisableEngineAndAppRegistration->GetValueOnAnyThread() != 0);
+
+	FString EngineName = FApp::GetEpicProductIdentifier() + FEngineVersion::Current().ToString(EVersionComponent::Minor);
+	FTCHARToUTF8 EngineNameConverter(*EngineName);
+	FTCHARToUTF8 ProjectNameConverter(FApp::GetProjectName());
+
+	VkApplicationInfo AppInfo;
+	FMemory::Memzero(AppInfo);
+	AppInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+	AppInfo.pApplicationName = bDisableEngineRegistration ? nullptr : ProjectNameConverter.Get();
+	AppInfo.applicationVersion = static_cast<uint32>(BuildSettings::GetCurrentChangelist()) | (BuildSettings::IsLicenseeVersion() ? 0x80000000 : 0);
+	AppInfo.pEngineName = bDisableEngineRegistration ? nullptr : EngineNameConverter.Get();
+	AppInfo.engineVersion = FEngineVersion::Current().GetMinor();
+	AppInfo.apiVersion = UE_VK_API_VERSION;
 
 	VkInstanceCreateInfo InstInfo;
 	FMemory::Memzero(InstInfo);
 	InstInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
 	InstInfo.pNext = nullptr;
-	InstInfo.pApplicationInfo = &App;
+	InstInfo.pApplicationInfo = &AppInfo;
 	InstInfo.enabledExtensionCount = 0;
 	InstInfo.ppEnabledExtensionNames = nullptr;
 
@@ -2087,8 +2126,7 @@ static EDeviceVulkanSupportStatus AttemptVulkanInit(void* VulkanLib)
 	}
 
 	// Don't care which device - This code is making the assumption that all devices will have same api version.
-	VkPhysicalDeviceProperties DeviceProperties;
-	vkGetPhysicalDeviceProperties(PhysicalDevices[0], &DeviceProperties);
+	vkGetPhysicalDeviceProperties(PhysicalDevices[0], &VulkanPhysicalDeviceProperties);
 
 	//for now we are allowing devices without the timing extension to run with a basic CPU frame pacer.
 #if 0
@@ -2134,8 +2172,9 @@ static EDeviceVulkanSupportStatus AttemptVulkanInit(void* VulkanLib)
 	}
 #endif
 
-	VulkanVersionString = FString::Printf(TEXT("%d.%d.%d"), VK_VERSION_MAJOR(DeviceProperties.apiVersion), VK_VERSION_MINOR(DeviceProperties.apiVersion), VK_VERSION_PATCH(DeviceProperties.apiVersion));
+	VulkanVersionString = FString::Printf(TEXT("%d.%d.%d"), VK_VERSION_MAJOR(VulkanPhysicalDeviceProperties.apiVersion), VK_VERSION_MINOR(VulkanPhysicalDeviceProperties.apiVersion), VK_VERSION_PATCH(VulkanPhysicalDeviceProperties.apiVersion));
 	vkDestroyInstance(Instance, nullptr);
+	VulkanDeviceNameString = VulkanPhysicalDeviceProperties.deviceName;
 
 	return EDeviceVulkanSupportStatus::Supported;
 }
@@ -2145,15 +2184,12 @@ static EDeviceVulkanSupportStatus AttemptVulkanInit(void* VulkanLib)
 
 bool FAndroidMisc::HasVulkanDriverSupport()
 {
-// @todo Lumin: this isn't really the best #define to check here - but basically, without JNI and other version checking, we can't safely do it - we'll need
-// non-JNI platforms that support Vulkan to figure out a way to force it (if they want GL + Vulkan support)
 #if !USE_ANDROID_JNI
 	VulkanSupport = EDeviceVulkanSupportStatus::NotSupported;
 	VulkanVersionString = TEXT("0.0.0");
 #else
 	// this version does not check for VulkanRHI or disabled by cvars!
 	if (VulkanSupport == EDeviceVulkanSupportStatus::Uninitialized)
-
 	{
 		// assume no
 		VulkanSupport = EDeviceVulkanSupportStatus::NotSupported;
@@ -2253,7 +2289,6 @@ bool FAndroidMisc::IsVulkanAvailable()
 			GConfig->GetBool(TEXT("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings"), TEXT("bDetectVulkanByDefault"), bDetectVulkanByDefault, GEngineIni);
 			const bool bDetectVulkanCmdLine = FParse::Param(FCommandLine::Get(), TEXT("detectvulkan"));
 
-			// @todo Lumin: Double check all this stuff after merging general android Vulkan SM5 from main
 			const bool bSupportsVulkanSM5 = IsDesktopVulkanAvailable();
 
 			const bool bVulkanDisabledCmdLine = FParse::Param(FCommandLine::Get(), TEXT("GL")) || FParse::Param(FCommandLine::Get(), TEXT("OpenGL"));
@@ -2359,6 +2394,36 @@ FString FAndroidMisc::GetVulkanVersion()
 	return VulkanVersionString;
 }
 
+FString FAndroidMisc::GetVulkanDeviceNameString()
+{
+	check(VulkanSupport != EDeviceVulkanSupportStatus::Uninitialized);
+	return VulkanDeviceNameString;
+}
+
+FString FAndroidMisc::GetVKQualityRecommendation()
+{
+	static bool bCachedResult = false;
+	static FString Result;
+
+#if USE_ANDROID_JNI
+	if (bCachedResult)
+	{
+		return Result;
+	}
+
+	if (VulkanSupport == EDeviceVulkanSupportStatus::Supported)
+	{
+		if (AndroidVKQuality::LoadVkQuality(TCHAR_TO_UTF8(*FAndroidMisc::GetGLVersion()), &AndroidPlatformMisc::VulkanPhysicalDeviceProperties))
+		{
+			Result = AndroidVKQuality::GetVKQualityRecommendation();
+			bCachedResult = true;
+			AndroidVKQuality::UnloadVkQuality();
+		}
+	}
+#endif
+	return Result;
+}
+
 bool FAndroidMisc::IsExternalMemoryAndroidHardwareBufferExtensionLoaded()
 {
 	if (GIsRHIInitialized && ShouldUseVulkan())
@@ -2369,15 +2434,15 @@ bool FAndroidMisc::IsExternalMemoryAndroidHardwareBufferExtensionLoaded()
 		// Consider replace the following check by using PhysicalDeviceFeatures.Core_1_1.samplerYcbcrConversion
 		if (!LoadedDeviceExtensions.Find(FAnsiString(VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME)))
 		{
-			UE_LOG(LogAndroid, Log, TEXT("Selecting CPU path because GPU extension '" VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME "' is not available!"));
+			UE_LOG(LogAndroid, Log, TEXT("VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION is not available!"));
 		}
 		else if (!LoadedDeviceExtensions.Find(FAnsiString(VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME)))
 		{
-			UE_LOG(LogAndroid, Log, TEXT("Selecting CPU path because GPU extension '" VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME "' is not available!"));
+			UE_LOG(LogAndroid, Log, TEXT("VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION is not available!"));
 		}
 		else
 		{
-			UE_LOG(LogAndroid, Log, TEXT("Selecting GPU path because it is enabled via Electra.AndroidUseGpuOutputPath = 1"));
+			UE_LOG(LogAndroid, Log, TEXT("VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION is loaded."));
 			return true;
 		}
 	}
@@ -2425,7 +2490,8 @@ bool FAndroidMisc::AllowThreadHeartBeat()
 	return AllowThreadHeartBeatOnce == 1;
 }
 
-JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeSetConfigRulesVariables(JNIEnv* jenv, jobject thiz, jobjectArray KeyValuePairs)
+#if USE_ANDROID_JNI
+void JNICALL UE::Jni::FGameActivity::nativeSetConfigRulesVariables(JNIEnv* jenv, jobject thiz, Java::Lang::TArray<jstring>* KeyValuePairs)
 {
 	int32 Count = jenv->GetArrayLength(KeyValuePairs);
 	int32 Index = 0;
@@ -2441,11 +2507,13 @@ JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeSetConfigRulesVaria
 	AvailableConfigRuleVarsEvent.Notify();
 }
 
+#endif
 extern bool AndroidThunkCpp_HasMetaDataKey(const FString& Key);
 
 static bool bDetectedDebugger = false;
 
-JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeSetAndroidStartupState(JNIEnv* jenv, jobject thiz, jboolean bDebuggerAttached)
+#if USE_ANDROID_JNI
+void JNICALL UE::Jni::FGameActivity::nativeSetAndroidStartupState(JNIEnv* jenv, jobject thiz, jboolean bDebuggerAttached)
 {
 	// if Java debugger attached, mark detected (but don't lose previous trigger state)
 	if (bDebuggerAttached)
@@ -2454,6 +2522,7 @@ JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeSetAndroidStartupSt
 	}
 }
 
+#endif
 bool FAndroidMisc::UseNewWindowBehavior()
 {
 #if USE_ANDROID_STANDALONE
@@ -2757,9 +2826,8 @@ bool FAndroidMisc::HasActiveWiFiConnection()
 	return (ConnectionType == ENetworkConnectionType::WiFi ||
 			ConnectionType == ENetworkConnectionType::WiMAX);
 }
-#endif
 
-JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeNetworkChanged(JNIEnv* jenv, jobject thiz)
+void JNICALL UE::Jni::FGameActivity::nativeNetworkChanged(JNIEnv* jenv, jobject thiz)
 {
 	LastNetworkConnectionType = PrivateGetNetworkConnectionType();
 	bLastConnectionTypeValid = true;
@@ -2773,6 +2841,7 @@ JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeNetworkChanged(JNIE
 	}
 }
 
+#endif
 static FAndroidMisc::ReInitWindowCallbackType OnReInitWindowCallback;
 
 FAndroidMisc::ReInitWindowCallbackType FAndroidMisc::GetOnReInitWindowCallback()

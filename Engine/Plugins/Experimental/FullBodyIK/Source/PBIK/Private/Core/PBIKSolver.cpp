@@ -22,13 +22,9 @@ namespace PBIK
 		const FQuat& InRotationGoal,
 		const FEffectorSettings& InSettings)
 	{
-		PositionOrig = Bone->Position;
-		RotationOrig = Bone->Rotation;
-
-		Position = PositionGoal = InPositionGoal;
-		Rotation = RotationGoal = InRotationGoal;
-
 		Settings = InSettings;
+		PositionGoal = InPositionGoal;
+		RotationGoal = InRotationGoal;
 	}
 
 	void FEffector::UpdateChainStates()
@@ -38,6 +34,7 @@ namespace PBIK
 		ChainRootBody = nullptr;
 		const int32 MaxDepth = Settings.ChainDepth;
 		const FBone* Parent = Bone->Parent;
+		const FBone* Child = Bone;
 		int32 Depth = 1;
 		while (Parent)
 		{
@@ -52,12 +49,13 @@ namespace PBIK
 			const bool bIsAtChainRoot = MaxDepth > 0 ? Depth > MaxDepth || bIsAtAnyRoot : bIsAtAnyRoot;
 			if (bIsAtChainRoot)
 			{
-				ChainRootBody = Parent->Body;
+				ChainRootBody = Child->Body;
 				break;
 			}
 			
 			Parent->Body->bIsPartOfSubChain = true;
 			++Depth;
+			Child = Parent;
 			Parent = Parent->Parent;
 		}
 
@@ -66,20 +64,24 @@ namespace PBIK
 
 	void FEffector::UpdateFromInputs(const FBone& InSolverRoot, const bool bAllowStretch)
 	{
-		// blend effector transform by alpha
-		Position = FMath::Lerp(PositionOrig, PositionGoal, Settings.PositionAlpha);
-		Rotation = FMath::Lerp(RotationOrig, RotationGoal, Settings.RotationAlpha);
+		// update original transform based on input bone pose
+		PositionOrig = Bone->Position;
+		RotationOrig = Bone->Rotation;
+		
+		// update final position/rotation by blending from input bone pose to goal by alpha
+		PositionFinal = FMath::Lerp(PositionOrig, PositionGoal, Settings.PositionAlpha);
+		RotationFinal = FQuat::Slerp(RotationOrig, RotationGoal, Settings.RotationAlpha);
 
 		// if the solver root is pinned, we clamp the effector position so that it cannot pull excessively,
 		// this prevents extreme constraint forces that cause solve instability
 		if (FMath::IsNearlyZero(InSolverRoot.Body->InvMass) && !bAllowStretch)
 		{
 			const float DistToSolveRootAlongBones = CalculateDistanceToSolveRootAlongBones();
-			Position = InSolverRoot.Position + (Position - InSolverRoot.Position).GetClampedToMaxSize(DistToSolveRootAlongBones);
+			PositionFinal = InSolverRoot.Position + (PositionFinal - InSolverRoot.Position).GetClampedToMaxSize(DistToSolveRootAlongBones);
 		}
 
-		// set pin goal transform
-		Pin.Pin()->SetGoal(Position, Rotation, Settings.StrengthAlpha);
+		// set pin constraint final transform
+		Pin->SetGoal(PositionFinal, RotationFinal, Settings.StrengthAlpha);
 		
 		// update length of chain this effector controls in the input pose
 		DistToChainRootInInputPose = CalculateDistanceToChainRoot();
@@ -146,8 +148,8 @@ namespace PBIK
 		// if the parent sub-root is attached to an effector, use the effector's position
 		// otherwise use the current position of the FRigidBody
 		const FEffector* ParentEffector = ChainRootBody->Effector;
-		const FVector ParentSubRootPosition = ParentEffector ? ParentEffector->Position : ChainRootBody->Position;
-		const float DistToSubRootCurrent = (ParentSubRootPosition - Position).Size();
+		const FVector ParentSubRootPosition = ParentEffector ? ParentEffector->PositionFinal : ChainRootBody->Position;
+		const float DistToSubRootCurrent = (ParentSubRootPosition - PositionFinal).Size();
 		if (DistToSubRootCurrent >= DistToChainRootInInputPose)
 		{
 			return; // limb is stretched
@@ -240,12 +242,6 @@ void FPBIKSolver::Solve(const FPBIKSolverSettings& InSolverSettings)
 		Body.UpdateFromInputs(InSolverSettings);
 	}
 
-	// update constraints with new local pin locations relative to (possibly) translated joint positions
-	for (const TSharedPtr<PBIK::FConstraint>& Constraint : Constraints)
-	{
-		Constraint->UpdateFromInputs();
-	}
-
 	// optionally pin root in-place (convenience, does not require an effector)
 	if (InSolverSettings.RootBehavior == EPBIKRootBehavior::PinToInput)
 	{
@@ -264,6 +260,12 @@ void FPBIKSolver::Solve(const FPBIKSolverSettings& InSolverSettings)
 		Effector.UpdateFromInputs(*SolverRoot, InSolverSettings.bAllowStretch);
 	}
 
+	// update constraints with new local pin locations relative to (possibly) translated joint positions
+	for (const TSharedPtr<PBIK::FConstraint>& Constraint : Constraints)
+	{
+		Constraint->UpdateFromInputs();
+	}
+		
 	// do all constraint solving
 	UpdateBodies(InSolverSettings);
 
@@ -274,7 +276,7 @@ void FPBIKSolver::Solve(const FPBIKSolverSettings& InSolverSettings)
 void FPBIKSolver::UpdateBodies(const FPBIKSolverSettings& Settings)
 {
 	using PBIK::FRigidBody;
-	
+
 	// apply large scale gross movement to entire skeleton based on effector deltas
 	// (this creates a better pose from which to start the constraint solving)
 	ApplyRootPrePull(Settings.RootBehavior, Settings.PrePullRootSettings);
@@ -284,7 +286,7 @@ void FPBIKSolver::UpdateBodies(const FPBIKSolverSettings& Settings)
 
 	// pull each effector's chain towards itself
 	ApplyPullChainAlpha(Settings.GlobalPullChainAlpha);
-		
+
 	// run ALL constraint iterations
 	SolveConstraints(Settings);
 }
@@ -294,55 +296,66 @@ void FPBIKSolver::UpdateBonesFromBodies()
 	using PBIK::FRigidBody;
 	using PBIK::FBone;
 	using PBIK::FEffector;
-	
-	// update Bone transforms controlled by Bodies
-	for (FRigidBody& Body : Bodies)
-	{
-		Body.Bone->Position = Body.Position + Body.Rotation * Body.BoneLocalPosition;
-		Body.Bone->Rotation = Body.Rotation;
-	}
 
-	// update Bone transforms controlled by effectors
-	for (const FEffector& Effector : Effectors)
-	{
-		FBone* Bone = Effector.Bone;
-		if (Bone->bIsSolverRoot)
-		{
-			continue; // if there's an effector on the root, leave it where the body ended up
-		}
-
-		// if effector is between other effectors, it will have an associated rigid body
-		// so leave transform where body ended up after solve (applied above)
-		// otherwise, snap position back to FK location
-		if (!Bone->Body)
-		{
-			if (Bone->Parent)
-			{
-				Bone->Position = Bone->Parent->Position + Bone->Parent->Rotation * Bone->LocalPositionFromInput;
-			}
-			else
-			{
-				// effector was on the solver root
-				Bone->Position = Effector.Position;
-			}
-		}
-
-		// optionally pin rotation to that of effector
-		const FQuat RotationWithoutEffector = Bone->Parent ? Bone->Parent->Rotation * Bone->LocalRotationFromInput : Bone->Rotation; 
-		const float RotAmount = FMath::Clamp(Effector.Settings.PinRotation, 0.0f, 1.0f);
-		Bone->Rotation = FQuat::FastLerp(RotationWithoutEffector, Effector.Rotation, RotAmount).GetNormalized();
-	}
-
-	// propagate to non-solved bones (requires storage in root to tip order)
+	// iterate over ALL bones in root-to-leaf order
 	for (FBone& Bone : Bones)
 	{
-		if (Bone.bIsSolved || !Bone.Parent)
+		// bone is located outside the solving branch in the hierarchy
+		if (!Bone.bIsPartOfSolvedBranch)
 		{
 			continue;
 		}
 
-		Bone.Position = Bone.Parent->Position + Bone.Parent->Rotation * Bone.LocalPositionFromInput;
-		Bone.Rotation = Bone.Parent->Rotation * Bone.LocalRotationFromInput;
+		// trivial leaf bones (children of simulated bones)
+		if (!Bone.bIsSolved && Bone.Parent)
+		{
+			Bone.Position = Bone.Parent->Position + Bone.Parent->Rotation * Bone.LocalPositionFromInput;
+			Bone.Rotation = Bone.Parent->Rotation * Bone.LocalRotationFromInput;
+			continue;
+		}
+		
+		// if bone is controlled by a body, then update it from the body local offset
+		if (Bone.Body)
+		{
+			Bone.Position = Bone.Body->Position + Bone.Body->Rotation * Bone.Body->BoneLocalPosition;
+			Bone.Rotation = Bone.Body->Rotation;
+		}
+		
+		// if bone is controlled by an effector, we optionally apply the effector rotation
+		if (Bone.EffectorIndex != INDEX_NONE)
+		{
+			// get the effector associated with this bone
+			const FEffector& Effector = Effectors[Bone.EffectorIndex];
+			
+			// if effector is between other effectors, it will have an associated rigid body
+			// so leave transform where body ended up after solve (applied above)
+			// otherwise, snap position back to FK location
+			if (!Bone.Body)
+			{
+				if (Bone.Parent)
+				{
+					Bone.Position = Bone.Parent->Position + Bone.Parent->Rotation * Bone.LocalPositionFromInput;
+				}
+				else
+				{
+					// effector was on the solver root
+					Bone.Position = Effector.PositionFinal;
+				}
+			}
+
+			// optionally pin rotation to that of effector
+			if (FMath::IsNearlyEqual(Effector.Settings.PinRotation, 1.0f))
+			{
+				Bone.Rotation = Effector.RotationFinal;
+			}
+			else
+			{
+				// blend between bone rotation and effector rotation
+				const FQuat RotationWithoutEffector = Bone.Parent ? Bone.Parent->Rotation * Bone.LocalRotationFromInput : Bone.Rotation; 
+				const float RotAmount = FMath::Clamp(Effector.Settings.PinRotation, 0.0f, 1.0f);
+				Bone.Rotation = FQuat::FastLerp(RotationWithoutEffector, Effector.RotationFinal, RotAmount).GetNormalized();
+			}	
+		}
 	}
 }
 
@@ -364,7 +377,7 @@ void FPBIKSolver::ApplyRootPrePull(const EPBIKRootBehavior RootBehavior, const F
 	for (FEffector& Effector : Effectors)
 	{
 		InitialPoints.Add(Effector.PositionOrig);
-		CurrentPoints.Add(Effector.Position);
+		CurrentPoints.Add(Effector.PositionFinal);
 	}
 
 	// calculate "best fit" rotational delta from deformed effector configuration
@@ -391,14 +404,14 @@ void FPBIKSolver::ApplyRootPrePull(const EPBIKRootBehavior RootBehavior, const F
 	// move and rotate all bodies rigidly with the root
 	const FRigidBody* RootBody = SolverRoot->Body;
 	const FVector RootPosition = RootBody->Position;
-	const FQuat RootRotation = RootBody->Rotation;
+	const FQuat RootRotationInv = RootBody->Rotation.Inverse();
 	const FVector NewRootPosition = RootPosition + PositionOffset;
 	const FQuat NewRootRotation = FinalRotationOffset * RootBody->Rotation;
 	for (FRigidBody& Body : Bodies)
 	{
-		FVector LocalPos = RootRotation.Inverse() * (Body.Position - RootPosition);
-		FQuat LocalRot = RootRotation.Inverse() * Body.Rotation;
-		Body.Position = NewRootPosition + (NewRootRotation * LocalPos);
+		FVector BodyLocalPos = RootRotationInv * (Body.Position - RootPosition);
+		FQuat LocalRot = RootRotationInv * Body.Rotation;
+		Body.Position = NewRootPosition + (NewRootRotation * BodyLocalPos);
 		Body.Rotation = NewRootRotation * LocalRot;
 	}
 }
@@ -431,46 +444,44 @@ void FPBIKSolver::ApplyPullChainAlpha(const float GlobalPullChainAlpha)
 			continue;
 		}
 
-		// get original chain vector
-		const FVector ChainStartOrig = Effector.ChainRootBody->InputPosition;
-		const FVector ChainEndOrig = Effector.PositionOrig;
-		FVector ChainVecOrig;
-		float ChainLenOrig;
-		(ChainEndOrig - ChainStartOrig).ToDirectionAndLength(ChainVecOrig, ChainLenOrig);
+		// get the current start point on the chain
+		FRigidBody* RootBody = Effector.ChainRootBody;
+		FVector ChainStartPosition = RootBody->Position + RootBody->Rotation * RootBody->BoneLocalPosition;
+
+		// if the chain root has an effector we have to add it's offset here
+		if (RootBody->Effector)
+		{
+			const FEffector* RootEffector = RootBody->Effector;
+			FVector RootEffectorDelta = RootEffector->PositionFinal - RootEffector->PositionOrig;
+			ChainStartPosition += RootEffectorDelta;
+		}
+
+		// get current chain vector
+		FVector ChainVecCurrent;
+		float ChainLenCurrent;
+		(Effector.Pin->GetCurrentPinPoint() - ChainStartPosition).ToDirectionAndLength(ChainVecCurrent, ChainLenCurrent);
 
 		// get new chain vector
-		FVector ChainStartNew;
-		if (Effector.ChainRootBody->Effector)
-		{
-			// add effector offset to chain root
-			const FEffector* RootEffector = Effector.ChainRootBody->Effector;
-			FVector RootEffectorDelta = RootEffector->Position - RootEffector->PositionOrig;
-			ChainStartNew = Effector.ChainRootBody->Position + RootEffectorDelta;
-		}else
-		{
-			ChainStartNew = Effector.ChainRootBody->Position;
-		}
-		const FVector ChainEndNew = Effector.Position;
 		FVector ChainVecNew;
 		float ChainLenNew;
-		(ChainEndNew - ChainStartNew).ToDirectionAndLength(ChainVecNew, ChainLenNew);
+		(Effector.PositionFinal - ChainStartPosition).ToDirectionAndLength(ChainVecNew, ChainLenNew);
 
-		FQuat ChainDeltaRotation = FQuat::FindBetweenNormals(ChainVecOrig, ChainVecNew);
+		FQuat ChainDeltaRotation = FQuat::FindBetweenNormals(ChainVecCurrent, ChainVecNew);
 		const float ChainDeltaAlpha = Effector.Settings.PullChainAlpha * Effector.Settings.StrengthAlpha * GlobalPullChainAlpha;
-		ChainDeltaRotation = FQuat::FastLerp(FQuat::Identity, ChainDeltaRotation, ChainDeltaAlpha);
-		FVector ChainDeltaPosition = ChainVecNew * (ChainLenNew - ChainLenOrig) * ChainDeltaAlpha;
+		ChainDeltaRotation = FQuat::FastLerp(FQuat::Identity, ChainDeltaRotation, ChainDeltaAlpha).GetNormalized();
+		FVector ChainDeltaPosition = ChainVecNew * (ChainLenNew - ChainLenCurrent) * ChainDeltaAlpha;
 
 		const FBone* Bone = Effector.Bone->Parent;
 		int32 ChainIndex = 0;
 		const float InvChainLength = 1.0f / Effector.DistToChainRootAlongBones;
-		while (Bone && Bone->Body != Effector.ChainRootBody)
+		while (Bone)
 		{
 			// move body along with chain
 			if (!Bone->Body->IsPositionLocked())
 			{
 				// move first to the rotated chain position
-				const FVector BodyRelativeToChain = Bone->Body->Position - ChainStartNew;
-				const FVector RotatedBodyPos = ChainStartNew + ChainDeltaRotation.RotateVector(BodyRelativeToChain);
+				const FVector BodyRelativeToChain = Bone->Body->Position - ChainStartPosition;
+				const FVector RotatedBodyPos = ChainStartPosition + ChainDeltaRotation.RotateVector(BodyRelativeToChain);
 				Bone->Body->Position = RotatedBodyPos;
 
 				// translate along chain proportional to chain stretch amount
@@ -482,6 +493,11 @@ void FPBIKSolver::ApplyPullChainAlpha(const float GlobalPullChainAlpha)
 			if (!Bone->Body->IsRotationLocked())
 			{
 				Bone->Body->Rotation = ChainDeltaRotation * Bone->Body->Rotation;
+			}
+
+			if (Bone->Body == RootBody)
+			{
+				break;
 			}
 			
 			Bone = Bone->Parent;
@@ -541,33 +557,46 @@ void FPBIKSolver::SolveConstraints(const FPBIKSolverSettings& InSolverSettings)
 		}
 	};
 
-	// run pre-pass where we lock everything not in a sub-chain
-	if (bHasSubChains && InSolverSettings.SubIterations > 0)
+	auto RunSubIterations = [this, &RunConstraintPass, &InSolverSettings]()
 	{
+		// run pre-pass where we lock everything not in a sub-chain
+		if (!bHasSubChains || InSolverSettings.SubIterations <= 0)
+		{
+			return;
+		}
 		// first lock all the bodies not in a sub chain
 		for (FRigidBody& Body : Bodies)
 		{
 			Body.bIsLockedBySubSolve = !Body.bIsPartOfSubChain;
 		}
-		
+
 		// solve all constraints (locked constraints are skipped in this pass)
 		for (int32  I = 0; I < InSolverSettings.SubIterations; ++I)
 		{
 			RunConstraintPass(I, InSolverSettings.SubIterations);
 		}
-		
+
 		// unlock all bodies so we can proceed with normal constraint solve
 		for (FRigidBody& Body : Bodies)
 		{
 			Body.bIsLockedBySubSolve = false;
 		}
-	}
+	};
 
-	// run main constraint pass
-	for (int32  I = 0; I < InSolverSettings.Iterations; ++I)
+	auto RunMainIterations = [this, &RunConstraintPass, &InSolverSettings]()
 	{
-		RunConstraintPass(I, InSolverSettings.Iterations);
-	}
+		// run main constraint pass
+		for (int32  I = 0; I < InSolverSettings.Iterations; ++I)
+		{
+			RunConstraintPass(I, InSolverSettings.Iterations);
+		}
+	};
+
+	// run the sub iterations with non-chain bodies locked
+	RunSubIterations();
+	
+	// run the main iterations with all bodies un-locked
+	RunMainIterations();
 }
 
 bool FPBIKSolver::Initialize()
@@ -660,6 +689,27 @@ bool FPBIKSolver::InitBones()
 
 		// record parent
 		Bone.Parent = &Bones[Bone.ParentIndex];
+	}
+
+	// initialize bIsChildOfSolverRoot
+	for (FBone& Bone : Bones)
+	{
+		if (Bone.bIsSolverRoot)
+		{
+			Bone.bIsPartOfSolvedBranch = true;
+			continue;
+		}
+		
+		FBone* CurrentParent = Bone.Parent;
+		while (CurrentParent)
+		{
+			if (CurrentParent->bIsSolverRoot)
+			{
+				Bone.bIsPartOfSolvedBranch = true;
+				break;
+			}
+			CurrentParent = CurrentParent->Parent;
+		}
 	}
 
 	// walk upwards from each effector to the root to initialize "Bone.IsSolved"
@@ -792,8 +842,8 @@ bool FPBIKSolver::InitConstraints()
 		}
 
 		FRigidBody* Body = BodyBone->Body;
-		TSharedPtr<FPinConstraint> Constraint = MakeShared<FPinConstraint>(Body, Effector.Position, Effector.Rotation);
-		Effector.Pin = Constraint;
+		TSharedPtr<FPinConstraint> Constraint = MakeShared<FPinConstraint>(Body, Effector.Bone);
+		Effector.Pin = Constraint.Get();
 		Body->Effector = &Effector;
 		Body->Pin = Constraint.Get();
 		Constraints.Add(Constraint);
@@ -870,10 +920,10 @@ void FPBIKSolver::Reset()
 	
 	bReadyToSimulate = false;
 	SolverRoot = nullptr;
-	Bodies.Empty();
-	Bones.Empty();
-	Constraints.Empty();
-	Effectors.Empty();
+	Bodies.Reset();
+	Bones.Reset();
+	Constraints.Reset();
+	Effectors.Reset();
 }
 
 bool FPBIKSolver::IsReadyToSimulate() const
@@ -897,8 +947,9 @@ int32 FPBIKSolver::AddEffector(const FName BoneName)
 	{
 		if (Bone.Name == BoneName)
 		{
-			Effectors.Emplace(&Bone);
-			return Effectors.Num() - 1;
+			const int32 NewEffectorIndex = Effectors.Emplace(&Bone);
+			Bone.EffectorIndex = NewEffectorIndex;
+			return NewEffectorIndex;
 		}
 	}
 
@@ -955,12 +1006,12 @@ int32 FPBIKSolver::GetBoneIndex(FName BoneName) const
 
 void FPBIKSolver::SetEffectorGoal(
 	const int32 Index,
-	const FVector& InPosition,
-	const FQuat& InRotation,
+	const FVector& InGoalPosition,
+	const FQuat& InGoalRotation,
 	const PBIK::FEffectorSettings& InSettings)
 {
 	check(Index >= 0 && Index < Effectors.Num());
-	Effectors[Index].SetGoal(InPosition, InRotation, InSettings);
+	Effectors[Index].SetGoal(InGoalPosition, InGoalRotation, InSettings);
 }
 
 // given a set of points in an initial configuration and the same set of points in a deformed configuration,

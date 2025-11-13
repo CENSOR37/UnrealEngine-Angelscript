@@ -4,6 +4,8 @@
 
 #include "Dataflow/DataflowObject.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DataflowDynamicConnections)
+
 FDataflowDynamicConnections::FDataflowDynamicConnections()
 	: PinDirection(UE::Dataflow::FPin::EDirection::NONE)
 	, OwnerInterface(nullptr)
@@ -49,6 +51,8 @@ void FDataflowDynamicConnections::Refresh()
 		return;
 	}
 
+	OwnerNode->PauseInvalidations();
+
 	// save the remote connections from the dynamic connections
 	using FRemoteConnections = TArray<FDataflowConnection*>;
 	TMap<FGuid, FRemoteConnections> RemoteConnectionsByPropertyId;
@@ -67,10 +71,11 @@ void FDataflowDynamicConnections::Refresh()
 		}
 	}
 	// clear all the dynamic connections
+	// and first keep the name to id mapping in case we need it for the fallback of not finding the id from the new properties in the bag 
+	TMap<FName, FGuid> PreviousConnectionNameToPropertyId = MoveTemp(ConnectionNameToPropertyId);
 	ClearDynamicConnections();
 
-	ConnectionNameToPropertyId.Reset();
-	DynamicProperties.Reset();
+	OwnerNode->ResumeInvalidations();
 
 	// Go through all the properties of the property bag recreate the output and reconnect them if needed
 	const TConnectionReference<FDataflowAllTypes> NullReference(nullptr);
@@ -85,8 +90,19 @@ void FDataflowDynamicConnections::Refresh()
 				const FName CppType = GetCppTypeFromPropertyDesc(PropertyDesc);
 				if (FDataflowConnection* NewConnection = AddNewConnectionFromPropertyDesc(PropertyDesc))
 				{
+					FRemoteConnections* RemoteConnections = RemoteConnectionsByPropertyId.Find(PropertyDesc.ID);
+					if (!RemoteConnections)
+					{
+						// Ids may not match anymore ( internal logic of the property bag ) 
+						// so let's fall back to the name
+						if (const FGuid* PropertyId = PreviousConnectionNameToPropertyId.Find(NewConnection->GetName()))
+						{
+							RemoteConnections = RemoteConnectionsByPropertyId.Find(*PropertyId);
+						}
+					}
+
 					// now try to reconnect what was connected before
-					if (FRemoteConnections* RemoteConnections = RemoteConnectionsByPropertyId.Find(PropertyDesc.ID))
+					if (RemoteConnections)
 					{
 						for (FDataflowConnection* RemoteConnection : *RemoteConnections)
 						{
@@ -96,12 +112,13 @@ void FDataflowDynamicConnections::Refresh()
 				}
 			}
 		}
-		// Todo : need to also remove the one that are no longer necessary
-		// ( need to disconnect if needed ? or keep the one that are still connected ?)
-		OwnerNode->Invalidate();
-
-		DataflowAsset->RefreshEdNodeByGuid(OwnerNode->GetGuid());
 	}
+
+	// Todo : need to also remove the one that are no longer necessary
+	// ( need to disconnect if needed ? or keep the one that are still connected ?)
+	OwnerNode->Invalidate();
+
+	DataflowAsset->RefreshEdNodeByGuid(OwnerNode->GetGuid());
 }
 
 FDataflowConnection* FDataflowDynamicConnections::AddNewConnectionFromPropertyDesc(const FPropertyBagPropertyDesc& PropertyDesc)
@@ -247,13 +264,18 @@ void FDataflowDynamicConnections::ClearDynamicConnections()
 {
 	if (FDataflowNode* OwnerNode = OwnerInterface ? OwnerInterface->GetOwner(this) : nullptr)
 	{
-		if (PinDirection == UE::Dataflow::FPin::EDirection::INPUT)
+		for (int32 ConnectionIndex = 0; ConnectionIndex < DynamicProperties.Num(); ++ConnectionIndex)
 		{
-			OwnerNode->ClearInputs();
-		}
-		else if (PinDirection == UE::Dataflow::FPin::EDirection::OUTPUT)
-		{
-			OwnerNode->ClearOutputs();
+			if (PinDirection == UE::Dataflow::FPin::EDirection::INPUT)
+			{
+				OwnerNode->UnregisterInputConnection(GetConnectionReference(ConnectionIndex));
+			}
+			else if (PinDirection == UE::Dataflow::FPin::EDirection::OUTPUT)
+			{
+				OwnerNode->UnregisterOutputConnection(GetConnectionReference(ConnectionIndex));
+			}
 		}
 	}
+	ConnectionNameToPropertyId.Reset();
+	DynamicProperties.Reset();
 }

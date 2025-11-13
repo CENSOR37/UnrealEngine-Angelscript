@@ -21,6 +21,12 @@
 
 #define LOCTEXT_NAMESPACE "SHeaderRow"
 
+template <>
+struct TWidgetTypeTraits<class STableColumnHeader>
+{
+	static constexpr bool SupportsInvalidation() { return true; }
+};
+
 class STableColumnHeader : public SCompoundWidget
 {
 public:
@@ -38,6 +44,7 @@ public:
 		, SortPriority( EColumnSortPriority::Primary )
 		, IsSorting( false )
 		, OnSortModeChanged()
+		, CanManuallySort( true )
 		, ContextMenuContent( SNullWidget::NullWidget )
 		, ColumnId( NAME_None )
 		, Style( nullptr )
@@ -60,11 +67,14 @@ public:
 		SortMode = Column.SortMode;
 		SortPriority = Column.SortPriority;
 		IsSorting = Column.IsSorting;
+		CanManuallySort = Column.CanManuallySort;
 
 		OnSortModeChanged = Column.OnSortModeChanged;
 		ContextMenuContent = OverrideHeaderMenuContent;
 
 		ComboVisibility = Column.HeaderComboVisibility;
+
+		bHasBeenManuallySorted = false;
 
 		TAttribute< FText > LabelText = Column.DefaultText;
 		if (Column.HeaderContent.Widget == SNullWidget::NullWidget)
@@ -101,53 +111,71 @@ public:
 
 		if ( OnSortModeChanged.IsBound() )
 		{
-			//optional main button with the column's title. Used to toggle sorting modes.
-			Box->AddSlot()
-			.FillWidth( 1.0f )
-			.HAlign( HAlign_Fill )
-			[
-				SNew( SButton )
-				.ButtonStyle( FAppStyle::Get(), "NoBorder" )
-				.ForegroundColor( FSlateColor::UseForeground() )
-				.OnClicked( this, &STableColumnHeader::OnTitleClicked )
-				.ContentPadding( 0.0f )
+			TSharedRef<SWidget> SortedHeaderContent = SNew(SBox)
+				.HAlign(Column.HeaderHAlignment)
+				.VAlign(Column.HeaderVAlignment)
 				[
-					SNew(SBox)
-					.HAlign( Column.HeaderHAlignment )
-					.VAlign( Column.HeaderVAlignment )
-					[
-						SNew( SHorizontalBox )
-						+SHorizontalBox::Slot()
+					SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot()
 						.AutoWidth()
-						.Padding( FMargin( 0.0f ) )
+						.Padding(FMargin(0.0f))
 						[
 							PrimaryContent
 						]
-						+SHorizontalBox::Slot()
+						+ SHorizontalBox::Slot()
 						.AutoWidth()
-						.HAlign( HAlign_Left )
-						.VAlign( VAlign_Center)
-						.Padding( FMargin( 4.0f, 0.0f, 0.0f, 0.0f) )
+						.HAlign(HAlign_Left)
+						.VAlign(VAlign_Center)
+						.Padding(FMargin(4.0f, 0.0f, 0.0f, 0.0f))
 						[
-							SNew( SOverlay )
-							+SOverlay::Slot()
-							[
-								SNew( SImage )
-								.ColorAndOpacity( FSlateColor::UseForeground() )
-								.Image( this, &STableColumnHeader::GetSortingBrush )
-								.Visibility( this, &STableColumnHeader::GetSortModeVisibility )
-							]
-							+SOverlay::Slot()
-							[
-								SNew(SCircularThrobber)
-								.Radius(10.0f)
-								.PieceImage(FAppStyle::Get().GetBrush("Throbber.CircleChunk.Small"))
-								.Visibility( this, &STableColumnHeader::GetSortProcessingVisibility )
-							]
+							SNew(SOverlay)
+								+ SOverlay::Slot()
+								[
+									SNew(SImage)
+										.ColorAndOpacity(FSlateColor::UseForeground())
+										.Image(this, &STableColumnHeader::GetSortingBrush)
+										.Visibility(this, &STableColumnHeader::GetSortModeVisibility)
+								]
+								+ SOverlay::Slot()
+								[
+									SNew(SCircularThrobber)
+										.Radius(10.0f)
+										.PieceImage(FAppStyle::Get().GetBrush("Throbber.CircleChunk.Small"))
+										.Visibility(this, &STableColumnHeader::GetSortProcessingVisibility)
+								]
 						]
-					]
-				]
-			];
+				];
+
+			if (CanManuallySort.Get())
+			{
+				//optional main button with the column's title. Used to toggle sorting modes.
+				Box->AddSlot()
+					.FillWidth(1.0f)
+					.HAlign(HAlign_Fill)
+					[
+						SNew(SButton)
+							.ButtonStyle(FAppStyle::Get(), "NoBorder")
+							.ForegroundColor(FSlateColor::UseForeground())
+							.OnClicked(this, &STableColumnHeader::OnTitleClicked)
+							.ContentPadding(0.0f)
+							[
+								SortedHeaderContent
+							]
+					];
+			}
+			else
+			{
+				// Variation that shows sorting direction without allowing user controls over sorting
+				Box->AddSlot()
+					.FillWidth(1.0f)
+					.HAlign(HAlign_Fill)
+					[
+						SortedHeaderContent							
+					];
+                   ApplySortMode();
+			}
+
+			
 		}
 		else
 		{
@@ -249,7 +277,14 @@ public:
 	/** Gets sorting mode */
 	EColumnSortMode::Type GetSortMode() const
 	{
-		return SortMode.Get();
+		if (SortMode.Get() == EColumnSortMode::None && !CanManuallySort.Get() )
+		{
+			return GetInitialSortMode();
+		}
+		else
+		{
+			return SortMode.Get();
+		}
 	}
 
 	/** Sets sorting mode */
@@ -389,7 +424,7 @@ private:
 	{
 		EColumnSortPriority::Type ColumnSortPriority = SortPriority.Get();
 
-		return ( SortMode.Get() == EColumnSortMode::Ascending ? 
+		return (GetSortMode() == EColumnSortMode::Ascending ?
 			(ColumnSortPriority == EColumnSortPriority::Secondary ? &Style->SortSecondaryAscendingImage : &Style->SortPrimaryAscendingImage) :
 			(ColumnSortPriority == EColumnSortPriority::Secondary ? &Style->SortSecondaryDescendingImage : &Style->SortPrimaryDescendingImage) );
 	}
@@ -397,8 +432,8 @@ private:
 	/** Checks if sorting mode has been selected */
 	EVisibility GetSortModeVisibility() const
 	{
-		EColumnSortMode::Type ColumnSortMode = SortMode.Get();
-		const bool bShow = ColumnSortMode != EColumnSortMode::None && !IsSorting.Get();
+		EColumnSortMode::Type ColumnSortMode = GetSortMode();
+		const bool bShow = ColumnSortMode != EColumnSortMode::None && bHasBeenManuallySorted && !IsSorting.Get();
 		return bShow ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
 	}
 
@@ -411,13 +446,20 @@ private:
 	/** Called when the column title has been clicked to change sorting mode */
 	FReply OnTitleClicked()
 	{
-		if ( OnSortModeChanged.IsBound() )
+		bHasBeenManuallySorted = true;
+		ApplySortMode();
+		return FReply::Handled();
+	}
+
+	void ApplySortMode()
+	{
+		if (OnSortModeChanged.IsBound())
 		{
 			FSlateApplication::Get().CloseToolTip();
 
 			const bool bIsShiftClicked = FSlateApplication::Get().GetModifierKeys().IsShiftDown();
 			EColumnSortPriority::Type ColumnSortPriority = SortPriority.Get();
-			EColumnSortMode::Type ColumnSortMode = SortMode.Get();
+			EColumnSortMode::Type ColumnSortMode = GetSortMode();
 			if (ColumnSortMode == EColumnSortMode::None)
 			{
 				if (bIsShiftClicked && SortPriority.IsBound())
@@ -450,8 +492,6 @@ private:
 
 			OnSortModeChanged.Execute(ColumnSortPriority, ColumnId, ColumnSortMode);
 		}
-
-		return FReply::Handled();
 	}
 
 	void OpenContextMenu(const FPointerEvent& MouseEvent)
@@ -480,9 +520,12 @@ private:
 	
 	/** Whether or not the list under the header is being sorted. */
 	TAttribute< bool > IsSorting;
-	
+
 	/** Callback triggered when sorting mode changes */
 	FOnSortModeChanged OnSortModeChanged;
+
+	/** Whether or not the sorting mode should be under manual user control. */
+	TAttribute< bool > CanManuallySort;
 
 	TSharedRef< SWidget > ContextMenuContent;
 
@@ -496,6 +539,8 @@ private:
 	FName ColumnId;
 
 	const FTableColumnHeaderStyle* Style;
+
+	bool bHasBeenManuallySorted = false;
 };
 
 void SHeaderRow::Construct( const FArguments& InArgs )
@@ -693,6 +738,18 @@ bool SHeaderRow::ShouldGeneratedColumn(const FName& InColumnId) const
 	return false;
 }
 
+bool SHeaderRow::ShouldGenerateEmptyColumnForSpacing(const FName& InColumnId) const
+{
+	for (const FColumn& SomeColumn : Columns)
+	{
+		if (SomeColumn.ColumnId == InColumnId)
+		{
+			return SomeColumn.ShouldGenerateWidget.Get(true) && SomeColumn.ShouldGenerateEmptyWidgetForSpacing.Get(true) && SomeColumn.bIsVisible;
+		}
+	}
+	return false;
+}
+
 bool SHeaderRow::IsColumnGenerated(const FName& InColumnId) const
 {
 	for (const TSharedPtr<STableColumnHeader>& ColumnHeader : HeaderWidgets)
@@ -831,6 +888,7 @@ void SHeaderRow::RegenerateWidgets()
 						.Value(WidthBinding)
 						.SizeRule(SSplitter::FractionOfParent)
 						.OnSlotResized(SSplitter::FOnSlotResized::CreateRaw(&SomeColumn, &FColumn::SetWidth))
+						.MinSize(SomeColumn.MinSize)
 						[
 							NewHeader
 						];
@@ -920,6 +978,7 @@ void SHeaderRow::RegenerateWidgets()
 					Splitter->AddSlot()
 						.SizeRule(SSplitter::SizeToContent)
 						.Resizable(false)
+						.MinSize(SomeColumn.MinSize)
 						[
 							SNew(SBox)
 							.WidthOverride(WidthBinding)
@@ -954,6 +1013,7 @@ void SHeaderRow::RegenerateWidgets()
 						.SizeRule(SSplitter::SizeToContent)
 						.Resizable(true)
 						.OnSlotResized(SSplitter::FOnSlotResized::CreateRaw(&SomeColumn, &FColumn::SetWidth))
+						.MinSize(SomeColumn.MinSize)
 						[
 							SNew(SBox)
 							.WidthOverride(WidthBinding)

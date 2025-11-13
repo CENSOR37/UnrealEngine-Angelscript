@@ -4,18 +4,37 @@
 
 // Default input producer
 
-void UVehicleDefaultInputProducer::InitializeContainer(TArray<FModuleInputSetup>& SetupData, FInputNameMap& NameMapOut)
+#include UE_INLINE_GENERATED_CPP_BY_NAME(InputProducer)
+
+void UVehicleDefaultInputProducer::InitializeContainer(TArray<FModuleInputSetup>& SetupData, FInputNameMap& NameMapOut, EModuleInputQuantizationType InInputQuantizationType)
 {
+	Super::InitializeContainer(SetupData, NameMapOut, InInputQuantizationType);
+
 	MergedInput.Initialize(SetupData, NameMapOut);
 }
 
-void UVehicleDefaultInputProducer::BufferInput(const FInputNameMap& InNameMap, const FName InName, const FModuleInputValue& InValue)
+void UVehicleDefaultInputProducer::BufferInput(const FInputNameMap& InNameMap, const FName InName, const FModuleInputValue& InValue, EModuleInputBufferActionType BufferAction)
 {
 	//UE_LOG(LogTemp, Warning, TEXT("BufferInput - InName %s Val=%s"), *InName.ToString(), *InValue.ToString());
 
-	// inputs are merged here rather than buffered, since they would be merged anyway before use in ProduceInput
-	FInputInterface Inputs(InNameMap, MergedInput);
-	Inputs.MergeValue(InName, InValue);
+	switch(BufferAction)
+	{
+	case EModuleInputBufferActionType::Override:
+		{
+			// inputs are merged here rather than buffered, since they would be merged anyway before use in ProduceInput
+			FInputInterface Inputs(InNameMap, MergedInput, InputQuantizationType);
+			Inputs.MergeValue(InName, InValue);
+			break;
+		}
+	case EModuleInputBufferActionType::Combine:
+		{
+			FInputInterface Inputs(InNameMap, MergedInput, InputQuantizationType);
+			Inputs.CombineValue(InName, InValue);
+			break;
+		}
+	default:
+		break;
+	}
 }
 
 void UVehicleDefaultInputProducer::ProduceInput(int32 PhysicsStep, int32 NumSteps, const FInputNameMap& InNameMap, FModuleInputContainer& InOutContainer)
@@ -34,8 +53,10 @@ void UVehicleDefaultInputProducer::ProduceInput(int32 PhysicsStep, int32 NumStep
 
 // Example Playback Input Producer
 
-void UVehiclePlaybackInputProducer::InitializeContainer(TArray<FModuleInputSetup>& SetupData, FInputNameMap& NameMapOut)
+void UVehiclePlaybackInputProducer::InitializeContainer(TArray<FModuleInputSetup>& SetupData, FInputNameMap& NameMapOut, EModuleInputQuantizationType InInputQuantizationType)
 {
+	Super::InitializeContainer(SetupData, NameMapOut, InInputQuantizationType);
+
 	int32 Seed = 123;
 	FRandomStream Random(Seed);
 	StartStep = 0;
@@ -51,14 +72,14 @@ void UVehiclePlaybackInputProducer::InitializeContainer(TArray<FModuleInputSetup
 		PlaybackBuffer.Emplace(InputsForFrame);
 
 		// change value of some intputs
-		FInputInterface Inputs(NameMapOut, PlaybackBuffer[I]);
+		FInputInterface Inputs(NameMapOut, PlaybackBuffer[I], InputQuantizationType);
 		Inputs.SetValue("Throttle", Random.FRand());
 		Inputs.SetValue("Steering", 1.0f - 2.0f * Random.FRand());
 	}
 
 }
 
-void UVehiclePlaybackInputProducer::BufferInput(const FInputNameMap& InNameMap, const FName InName, const FModuleInputValue& InValue)
+void UVehiclePlaybackInputProducer::BufferInput(const FInputNameMap& InNameMap, const FName InName, const FModuleInputValue& InValue, EModuleInputBufferActionType BufferAction)
 {
 	// NOP
 }
@@ -87,12 +108,14 @@ void UVehiclePlaybackInputProducer::ProduceInput(int32 PhysicsStep, int32 NumSte
 
 // Example Random Input Producer
 
-void UVehicleRandomInputProducer::InitializeContainer(TArray<FModuleInputSetup>& SetupData, FInputNameMap& NameMapOut)
+void UVehicleRandomInputProducer::InitializeContainer(TArray<FModuleInputSetup>& SetupData, FInputNameMap& NameMapOut, EModuleInputQuantizationType InInputQuantizationType)
 {
+	Super::InitializeContainer(SetupData, NameMapOut, InInputQuantizationType);
+
 	PlaybackContainer.Initialize(SetupData, NameMapOut);
 }
 
-void UVehicleRandomInputProducer::BufferInput(const FInputNameMap& InNameMap, const FName InName, const FModuleInputValue& InValue)
+void UVehicleRandomInputProducer::BufferInput(const FInputNameMap& InNameMap, const FName InName, const FModuleInputValue& InValue, EModuleInputBufferActionType BufferAction)
 {
 	// NOP
 }
@@ -110,7 +133,7 @@ void UVehicleRandomInputProducer::ProduceInput(int32 PhysicsStep, int32 NumSteps
 		PlaybackContainer.ZeroValues();
 
 		// generate new random input
-		FInputInterface Inputs(InNameMap, PlaybackContainer);
+		FInputInterface Inputs(InNameMap, PlaybackContainer, InputQuantizationType);
 		Inputs.SetValue("Throttle", Random.FRand());
 		Inputs.SetValue("Steering", 1.0f - 2.0f * Random.FRand());
 	}

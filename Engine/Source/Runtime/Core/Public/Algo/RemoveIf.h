@@ -15,7 +15,7 @@ namespace Algo
 	 * @param  Range  The range of elements to manipulate.
 	 * @param  Pred   A callable which maps elements to truthy values, specifying elements to be removed.
 	 *
-	 * @return The index of the first element after those which were not removed.
+	 * @return The number of elements that should be kept.
 	 */
 	template <typename RangeType, typename Predicate>
 	[[nodiscard]] int32 RemoveIf(RangeType& Range, Predicate Pred)
@@ -46,23 +46,22 @@ namespace Algo
 			// Skip removed elements at the end
 			for (;;)
 			{
-				if (!Invoke(Pred, *(IterEnd - 1)))
-				{
-					break;
-				}
-
 				--IterEnd;
 
 				if (IterStart == IterEnd)
 				{
 					return UE_PTRDIFF_TO_INT32(IterStart - First);
 				}
+
+				if (!Invoke(Pred, *IterEnd))
+				{
+					break;
+				}
 			}
 
-			*IterStart = MoveTemp(*(IterEnd - 1));
+			*IterStart = MoveTemp(*IterEnd);
 
 			++IterStart;
-			--IterEnd;
 		}
 	}
 
@@ -74,7 +73,7 @@ namespace Algo
 	 * @param  Range  The range of elements to manipulate.
 	 * @param  Pred   A callable which maps elements to truthy values, specifying elements to be removed.
 	 *
-	 * @return The index of the first element after those which were not removed.
+	 * @return The number of elements that should be kept.
 	 */
 	template <typename RangeType, typename Predicate>
 	[[nodiscard]] int32 StableRemoveIf(RangeType&& Range, Predicate Pred)

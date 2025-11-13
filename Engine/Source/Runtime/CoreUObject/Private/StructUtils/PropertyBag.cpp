@@ -3,6 +3,8 @@
 #include "StructUtils/PropertyBag.h"
 
 #include "HAL/IConsoleManager.h"
+#include "Hash/xxhash.h"
+#include "Misc/NotNull.h"
 #include "Misc/ScopeLock.h"
 #include "Misc/TransactionallySafeCriticalSection.h"
 #include "UObject/EnumProperty.h"
@@ -57,22 +59,25 @@ FCustomVersionRegistration GPropertyBagCustomVersion(FPropertyBagCustomVersion::
 
 namespace UE::StructUtils::Private
 {
-	uint64 CalcPropertyDescArrayHash(const TConstArrayView<FPropertyBagPropertyDesc> Descs);
 
 	bool CanCastTo(const UStruct* From, const UStruct* To)
 	{
 		return From != nullptr && To != nullptr && From->IsChildOf(To);
 	}
 
-	uint64 GetObjectHash(const UObject* Object)
+	void AppendPropertyDescs(FXxHash64Builder& HashBuilder, const FPropertyBagPropertyDesc& Desc);
+
+	void AppendPathName(FStringBuilderBase& StringBuilder, const UObject* Object)
 	{
-		const FString PathName = GetPathNameSafe(Object);
-		return CityHash64(reinterpret_cast<const char*>(GetData(PathName)), PathName.Len() * sizeof(TCHAR));
+		if (Object)
+		{
+			Object->GetPathName(nullptr, StringBuilder);
+		}
 	}
 
-	uint64 CalcValueObjectHash(const UObject* InValueObject)
+	void AppendValueObjectHash(FXxHash64Builder& HashBuilder, FStringBuilderBase& StringBuilder, const UObject* InValueObject)
 	{
-		uint64 ValueTypeObjectHash = GetObjectHash(InValueObject);
+		AppendPathName(StringBuilder, InValueObject);
 #if WITH_EDITOR
 		// for user defined structures we need to hash each property. after changing a user defined structure
 		// we may find the same property bag again if the hash is not sufficient, even though the memory layout
@@ -81,12 +86,13 @@ namespace UE::StructUtils::Private
 		{
 			for(const FField* Property = UserDefinedStruct->ChildProperties; Property != nullptr; Property = Property->Next)
 			{
-				ValueTypeObjectHash = CityHash128to64({ValueTypeObjectHash, GetTypeHash(Property)});
+				const uint32 FieldHash = GetTypeHash(Property);
+				HashBuilder.Update(&FieldHash, sizeof(FieldHash));
 				if(const FStructProperty* StructProperty = CastField<FStructProperty>(Property))
 				{
 					if(StructProperty->Struct)
 					{
-						ValueTypeObjectHash = CityHash128to64({ValueTypeObjectHash, CalcValueObjectHash(StructProperty->Struct)});
+						AppendValueObjectHash(HashBuilder, StringBuilder, StructProperty->Struct);
 					}
 				}
 			}
@@ -94,30 +100,41 @@ namespace UE::StructUtils::Private
 		// for property bags we recurse
 		else if(const UPropertyBag* PropertyBag = Cast<UPropertyBag>(InValueObject))
 		{
-			ValueTypeObjectHash = CityHash128to64({ValueTypeObjectHash, CalcPropertyDescArrayHash(PropertyBag->GetPropertyDescs())});
+			for (const FPropertyBagPropertyDesc& Desc : PropertyBag->GetPropertyDescs())
+			{
+				AppendPropertyDescs(HashBuilder, Desc);
+			}
 		}
 #endif
-		return ValueTypeObjectHash;
 	}
 
-	uint64 CalcPropertyDescHash(const FPropertyBagPropertyDesc& Desc)
+	void AppendPropertyDescs(FXxHash64Builder& HashBuilder, const FPropertyBagPropertyDesc& Desc)
 	{
+		TStringBuilder<256> StringBuilder;
+		HashBuilder.Update(&Desc.ID, sizeof(Desc.ID));
+		StringBuilder << Desc.Name;
+		HashBuilder.Update(&Desc.ValueType, sizeof(Desc.ValueType));
+		HashBuilder.Update(&Desc.ContainerTypes, sizeof(Desc.ContainerTypes));
+		HashBuilder.Update(&Desc.PropertyFlags, sizeof(Desc.PropertyFlags));
 #if WITH_EDITORONLY_DATA
-		const uint32 Hashes[] = { GetTypeHash(Desc.ID), GetTypeHash(Desc.Name), GetTypeHash(Desc.ValueType), GetTypeHash(Desc.ContainerTypes), GetTypeHash(Desc.PropertyFlags), GetTypeHash(Desc.MetaData) };
-#else
-		const uint32 Hashes[] = { GetTypeHash(Desc.ID), GetTypeHash(Desc.Name), GetTypeHash(Desc.ValueType), GetTypeHash(Desc.ContainerTypes), GetTypeHash(Desc.PropertyFlags) };
+		for (const FPropertyBagPropertyDescMetaData& MetaData : Desc.MetaData)
+		{
+			StringBuilder << MetaData.Key;
+			HashBuilder.Update(*MetaData.Value, MetaData.Value.Len() * sizeof(FString::ElementType));
+		}
 #endif
-		return CityHash64WithSeed(reinterpret_cast<const char*>(Hashes), sizeof(Hashes), CalcValueObjectHash(Desc.ValueTypeObject));
+		AppendValueObjectHash(HashBuilder, StringBuilder, Desc.ValueTypeObject);
+		HashBuilder.Update(StringBuilder.ToString(), StringBuilder.Len() * sizeof(TStringBuilder<256>::ElementType));
 	}
 
 	uint64 CalcPropertyDescArrayHash(const TConstArrayView<FPropertyBagPropertyDesc> Descs)
 	{
-		uint64 Hash = 0;
+		FXxHash64Builder HashBuilder;
 		for (const FPropertyBagPropertyDesc& Desc : Descs)
 		{
-			Hash = CityHash128to64(Uint128_64(Hash, CalcPropertyDescHash(Desc)));
+			AppendPropertyDescs(HashBuilder, Desc);
 		}
-		return Hash;
+		return HashBuilder.Finalize().Hash;
 	}
 
 	FPropertyBagContainerTypes GetContainerTypesFromProperty(const FProperty* InSourceProperty)
@@ -1351,12 +1368,15 @@ namespace UE::StructUtils::Private
 	}
 
 	/**
-	 * Copies properties from Source to Target property bag. The bag layouts does not need to match.
-	 * Properties are matched based on the ID in the property bag descs.
-	 * If bHasOverrides == true, then only the matching properties, whose ID is found in Overrides are copied (if Overrides is empty, nothing is copied).
-	 * If bHasOverrides == false, all matching properties are copied.
+	 * Copies properties from Source to Target property bag. The bag layouts do not need to match.
+	 * 
+	 * The provided FindTargetPropertyFunction should return the matching property in the Target 
+	 * property bag, or nullptr if there isn't one.
 	 */
-	void CopyMatchingValuesByID(const FConstStructView Source, FStructView Target, bool bHasOverrides, TConstArrayView<FGuid> Overrides)
+	void CopyMatchingValues(
+		const FConstStructView Source, 
+		FStructView Target, 
+		TFunctionRef<const FPropertyBagPropertyDesc*(TNotNull<const UPropertyBag*> /* TargetBagStruct */, const FPropertyBagPropertyDesc& /* SourceDesc */)> FindTargetPropertyFunction)
 	{
 		if (!Source.IsValid() || !Target.IsValid())
 		{
@@ -1374,13 +1394,7 @@ namespace UE::StructUtils::Private
 		// Iterate over source and copy to target if possible. Source is expected to usually have less items.
 		for (const FPropertyBagPropertyDesc& SourceDesc : SourceBagStruct->GetPropertyDescs())
 		{
-			const bool bShouldCopy = !bHasOverrides || Overrides.Contains(SourceDesc.ID);
-			if (!bShouldCopy)
-			{
-				continue;
-			}
-			
-			const FPropertyBagPropertyDesc* PotentialTargetDesc = TargetBagStruct->FindPropertyDescByID(SourceDesc.ID);
+			const FPropertyBagPropertyDesc* PotentialTargetDesc = FindTargetPropertyFunction(TargetBagStruct, SourceDesc);
 			if (PotentialTargetDesc == nullptr
 				|| PotentialTargetDesc->CachedProperty == nullptr
 				|| SourceDesc.CachedProperty == nullptr)
@@ -1449,12 +1463,29 @@ namespace UE::StructUtils::Private
 
 	void CopyMatchingValuesByID(const FConstStructView Source, FStructView Target)
 	{
-		CopyMatchingValuesByID(Source, Target, /*bHasOverrides*/false, {});
+		CopyMatchingValues(
+			Source, 
+			Target, 
+			[](TNotNull<const UPropertyBag*> TargetBagStruct, const FPropertyBagPropertyDesc& SourceDesc)
+			{
+				return TargetBagStruct->FindPropertyDescByID(SourceDesc.ID);
+			});
 	}
 
 	void CopyMatchingValuesByIDWithOverrides(const FConstStructView Source, FStructView Target, TConstArrayView<FGuid> Overrides)
 	{
-		CopyMatchingValuesByID(Source, Target, /*bHasOverrides*/true, Overrides);
+		CopyMatchingValues(
+			Source, 
+			Target, 
+			[&Overrides](TNotNull<const UPropertyBag*> TargetBagStruct, const FPropertyBagPropertyDesc& SourceDesc) -> const FPropertyBagPropertyDesc*
+			{
+				if (Overrides.Contains(SourceDesc.ID))
+				{
+					return TargetBagStruct->FindPropertyDescByID(SourceDesc.ID);
+				}
+
+				return nullptr;
+			});
 	}
 
 	void RemovePropertyByName(TArray<FPropertyBagPropertyDesc>& Descs, const FName PropertyName, const int32 StartIndex = 0)
@@ -1536,36 +1567,21 @@ namespace UE::StructUtils::Private
 			return EPropertyBagAlterationResult::TargetPropertyNotFound;
 		}
 
-		TArray<FPropertyBagPropertyDesc> NewDescs;
-		NewDescs.Reserve(Descs.Num());
+		FPropertyBagPropertyDesc SourceDesc = MoveTemp(Descs[SourcePropertyIndex]);
+		Descs.RemoveAt(SourcePropertyIndex);
 
-		const int32 Min = std::min(SourcePropertyIndex, TargetPropertyIndex);
-		const int32 SourceSpacer = SourcePropertyIndex < TargetPropertyIndex;
-
-		// Elements before the source and target properties.
-		int32 ReadIndex;
-		for (ReadIndex = 0; ReadIndex < Min; ++ReadIndex)
+		int32 NewTargetPropertyIndex = TargetPropertyIndex;
+		if (SourcePropertyIndex < TargetPropertyIndex)
 		{
-			NewDescs.Emplace(std::move(Descs[ReadIndex]));
+			--NewTargetPropertyIndex;
 		}
 
-		// Between the source and target properties (skip source if needed)
-		for (ReadIndex += SourceSpacer; ReadIndex < TargetPropertyIndex; ++ReadIndex)
+		if (!bInsertBefore)
 		{
-			NewDescs.Emplace(std::move(Descs[ReadIndex]));
+			++NewTargetPropertyIndex;
 		}
 
-		// Source and target property
-		NewDescs.Emplace(std::move(Descs[bInsertBefore ? SourcePropertyIndex : TargetPropertyIndex]));
-		NewDescs.Emplace(std::move(Descs[bInsertBefore ? TargetPropertyIndex : SourcePropertyIndex]));
-
-		// The remaining elements
-		for (++ReadIndex; ReadIndex < Descs.Num(); ++ReadIndex)
-		{
-			NewDescs.Emplace(std::move(Descs[ReadIndex]));
-		}
-
-		Descs = std::move(NewDescs);
+		Descs.Insert(MoveTemp(SourceDesc), NewTargetPropertyIndex);
 
 		return EPropertyBagAlterationResult::Success;
 	}
@@ -1846,6 +1862,50 @@ bool FPropertyBagPropertyDesc::CompatibleType(const FPropertyBagPropertyDesc& Ot
 	return true;
 }
 
+#if WITH_EDITOR
+bool FPropertyBagPropertyDesc::HasMetaData(FName SpecifierName) const
+{
+	return MetaData.ContainsByPredicate([SpecifierName](const FPropertyBagPropertyDescMetaData& MetaData)
+	{
+		return MetaData.Key == SpecifierName;
+	});
+}
+
+void FPropertyBagPropertyDesc::SetMetaData(FName SpecifierName, const FString& InValue)
+{
+	if (FPropertyBagPropertyDescMetaData* Specifier =
+		MetaData.FindByPredicate([SpecifierName](const FPropertyBagPropertyDescMetaData& InMetaData) { return InMetaData.Key == SpecifierName; }))
+	{
+		Specifier->Value = InValue;
+	}
+	else
+	{
+		MetaData.Emplace(FPropertyBagPropertyDescMetaData(SpecifierName, InValue));
+	}
+}
+
+FString FPropertyBagPropertyDesc::GetMetaData(FName SpecifierName) const
+{
+	if (const FPropertyBagPropertyDescMetaData* Specifier = MetaData.FindByPredicate(
+		[SpecifierName](const FPropertyBagPropertyDescMetaData& MetaData) { return MetaData.Key == SpecifierName; }))
+	{
+		return *Specifier->Value;
+	}
+	else
+	{
+		return {};
+	}
+}
+
+void FPropertyBagPropertyDesc::RemoveMetadata(FName SpecifierName)
+{
+	MetaData.RemoveAll([SpecifierName](const FPropertyBagPropertyDescMetaData& MetaData)
+	{
+		return MetaData.Key == SpecifierName;
+	});
+}
+#endif // WITH_EDITOR
+
 //----------------------------------------------------------------//
 //  FInstancedPropertyBag
 //----------------------------------------------------------------//
@@ -1855,9 +1915,34 @@ void FInstancedPropertyBag::InitializeFromBagStruct(const UPropertyBag* NewBagSt
 	Value.InitializeAs(NewBagStruct);
 }
 
-void FInstancedPropertyBag::CopyMatchingValuesByID(const FInstancedPropertyBag& Other)
+void FInstancedPropertyBag::CopyMatchingValuesByID(const FInstancedPropertyBag& Other, TOptional<TConstArrayView<FGuid>> OptionalPropertyIdsSubset)
 {
-	UE::StructUtils::Private::CopyMatchingValuesByID(Other.Value, Value);
+	if (OptionalPropertyIdsSubset.IsSet())
+	{
+		UE::StructUtils::Private::CopyMatchingValuesByIDWithOverrides(Other.Value, Value, OptionalPropertyIdsSubset.GetValue());
+	}
+	else
+	{
+		UE::StructUtils::Private::CopyMatchingValuesByID(Other.Value, Value);
+	}
+}
+
+void FInstancedPropertyBag::CopyMatchingValuesByName(const FInstancedPropertyBag& Other, TOptional<TConstArrayView<FName>> OptionalPropertyNamesSubset)
+{
+	UE::StructUtils::Private::CopyMatchingValues(
+		Other.Value,
+		Value,
+		[&OptionalPropertyNamesSubset](TNotNull<const UPropertyBag*> TargetBagStruct, const FPropertyBagPropertyDesc& SourceDesc) -> const FPropertyBagPropertyDesc*
+		{
+			if (OptionalPropertyNamesSubset.IsSet() && !OptionalPropertyNamesSubset->Contains(SourceDesc.Name))
+			{
+				return nullptr;
+			}
+			else
+			{
+				return TargetBagStruct->FindPropertyDescByName(SourceDesc.Name);
+			}
+		});
 }
 
 int32 FInstancedPropertyBag::GetNumPropertiesInBag() const
@@ -1897,8 +1982,9 @@ EPropertyBagAlterationResult FInstancedPropertyBag::AddProperties(const TConstAr
 		{
 			if (bOverwrite)
 			{
-				ExistingProperty->ValueType = NewDesc.ValueType;
-				ExistingProperty->ValueTypeObject = NewDesc.ValueTypeObject;
+				const FGuid ExistingID = ExistingProperty->ID;
+				*ExistingProperty = NewDesc;
+				ExistingProperty->ID = ExistingID;
 			}
 			else
 			{
@@ -1936,6 +2022,52 @@ EPropertyBagAlterationResult FInstancedPropertyBag::AddContainerProperty(const F
 EPropertyBagAlterationResult FInstancedPropertyBag::AddProperty(const FName InName, const FProperty* InSourceProperty, const bool bOverwrite)
 {
 	return AddProperties({ FPropertyBagPropertyDesc(InName, InSourceProperty ) }, bOverwrite);
+}
+
+EPropertyBagAlterationResult FInstancedPropertyBag::DuplicateProperty(const FName InName, FName* InOutNewName)
+{
+	if (const FPropertyBagPropertyDesc* Desc = FindPropertyDescByName(InName))
+	{
+		FName NewName = InOutNewName ? *InOutNewName : NAME_None;
+		if (NewName.IsNone())
+		{
+			NewName = InName;
+
+			do
+			{
+				// We start from _2 (so Number=3)
+				NewName.SetNumber(FMath::Max(NewName.GetNumber() + 1, 3));
+			}
+			while (FindPropertyDescByName(NewName));
+
+			if (InOutNewName)
+			{
+				*InOutNewName = NewName;
+			}
+		}
+
+		FPropertyBagPropertyDesc NewDesc = *Desc;
+		NewDesc.ID = FGuid();
+		NewDesc.Name = NewName;
+
+		const EPropertyBagAlterationResult Result = AddProperties({ NewDesc }, false);
+		if (Result != EPropertyBagAlterationResult::Success)
+		{
+			return Result;
+		}
+
+		const FPropertyBagPropertyDesc* OriginalDesc = FindPropertyDescByName(InName);
+		const FPropertyBagPropertyDesc* AddedDesc = FindPropertyDescByName(NewName);
+		check(OriginalDesc && AddedDesc && OriginalDesc->CachedProperty && AddedDesc->CachedProperty);
+
+		void* TargetAddress = Value.GetMutableMemory() + AddedDesc->CachedProperty->GetOffset_ForInternal();
+		void const* SourceAddress = Value.GetMemory() + OriginalDesc->CachedProperty->GetOffset_ForInternal();
+		AddedDesc->CachedProperty->CopyCompleteValue(TargetAddress, SourceAddress);
+
+		return EPropertyBagAlterationResult::Success;
+	}
+
+	return EPropertyBagAlterationResult::SourcePropertyNotFound;
 }
 
 EPropertyBagResult FInstancedPropertyBag::ReplaceAllPropertiesAndValues(const TConstArrayView<FPropertyBagPropertyDesc> InDescs, const TConstArrayView<TConstArrayView<uint8>> InValues)
@@ -2129,6 +2261,11 @@ void* FInstancedPropertyBag::GetMutableValueAddress(const FPropertyBagPropertyDe
 		return nullptr;
 	}
 	return Value.GetMutableMemory() + Desc->CachedProperty->GetOffset_ForInternal();
+}
+
+FInstancedStruct FInstancedPropertyBag::Detach()
+{
+	return FInstancedStruct(MoveTemp(Value));
 }
 
 TValueOrError<bool, EPropertyBagResult> FInstancedPropertyBag::GetValueBool(const FName Name) const
@@ -3834,7 +3971,7 @@ const UPropertyBag* UPropertyBag::GetOrCreateFromDescs(const TConstArrayView<FPr
 	// we need to use StaticFindObjectFastInternal with ExclusiveInternalFlags = EInternalObjectFlags::None
 	// here because objects with RF_NeedPostLoad cannot be found by regular FindObject calls as they will have
 	// ExclusiveInternalFlags = EInternalObjectFlags::AsyncLoading when called from game thread.
-	if (UObject* ExistingObject = StaticFindObjectFastInternal(UPropertyBag::StaticClass(), GetTransientPackage(), *ScriptStructName, true, RF_NoFlags, EInternalObjectFlags::None))
+	if (UObject* ExistingObject = StaticFindObjectFastInternal(UPropertyBag::StaticClass(), GetTransientPackage(), *ScriptStructName, EFindObjectFlags::ExactClass, RF_NoFlags, EInternalObjectFlags::None))
 	{
 		if (const UPropertyBag* ExistingBag = Cast<UPropertyBag>(ExistingObject))
 		{
@@ -3949,7 +4086,9 @@ bool UPropertyBag::ContainsUserDefinedStruct(const UUserDefinedStruct* UserDefin
 				if (OwnedUserDefinedStruct == UserDefinedStruct
 					|| OwnedUserDefinedStruct->PrimaryStruct == UserDefinedStruct
 					|| OwnedUserDefinedStruct == UserDefinedStruct->PrimaryStruct
-					|| OwnedUserDefinedStruct->PrimaryStruct == UserDefinedStruct->PrimaryStruct)
+					|| (OwnedUserDefinedStruct->PrimaryStruct == UserDefinedStruct->PrimaryStruct
+						&& OwnedUserDefinedStruct->PrimaryStruct != nullptr)
+					)
 				{
 					return true;
 				}

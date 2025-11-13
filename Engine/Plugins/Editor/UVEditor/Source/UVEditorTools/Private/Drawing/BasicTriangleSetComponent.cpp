@@ -10,6 +10,8 @@
 #include "SceneInterface.h"
 #include "StaticMeshResources.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(BasicTriangleSetComponent)
+
 
 struct FBasicTriangleSetMeshBatchData
 {
@@ -27,7 +29,7 @@ public:
 	template <typename BasicTriangleSetComponent>
 	FBasicTriangleSetSceneProxy(BasicTriangleSetComponent* Component)
 		: FPrimitiveSceneProxy(Component),
-		MaterialRelevance(Component->GetMaterialRelevance(GetScene().GetFeatureLevel())),
+		MaterialRelevance(Component->GetMaterialRelevance(GetScene().GetShaderPlatform())),
 		VertexFactory(GetScene().GetFeatureLevel(), "FTriangleSetSceneProxy")
 	{
 		const int32 NumTriangleVertices = Component->NumElements() * 3;

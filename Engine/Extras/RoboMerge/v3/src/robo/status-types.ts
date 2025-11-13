@@ -121,6 +121,8 @@ export type EdgeStatusFields = BotStatusFields & {
 	lastGoodCLDate?: Date
 	waitingForCISLink?: string
 
+	serverID: string
+
 	num_changes_remaining: number
 }
 
@@ -151,6 +153,7 @@ export type BranchDefForStatus = {
 	bot: string
 	config: any //NodeOptions
 	defaultFlow: string[]
+	graphFilteredTargets: string[]
 	flowsTo: string[]
 	forceFlowTo: string[]
 }

@@ -444,6 +444,7 @@ private:
 		SetHLODColoration(false);
 		SetVisualizeGPUSkinCache(false);
 		SetVisualizeLWCComplexity(false);
+		SetVisualizeShadowCasters(false);
 		SetStreamingBounds(false);
 		SetHISMCOcclusionBounds(false);
 		SetHISMCClusterTree(false);
@@ -481,6 +482,7 @@ private:
 		SetHighResScreenshotMask(false);
 		SetHMDDistortion(false); // only effective if a HMD is in use
 		SetAlphaInvert(false);
+		SetStereoMotionVectors(false);
 		SetStereoRendering(false);
 		SetDistanceCulledPrimitives(InitMode == ESFIM_Editor);
 		SetVisualizeLightCulling(false);
@@ -529,6 +531,11 @@ private:
 		SetLumenFarFieldTraces(true);
 		SetLumenSecondaryBounces(true);
 		SetLumenShortRangeAmbientOcclusion(true);
+
+		SetClay(false);
+		SetZebra(false);
+		SetFrontBackFace(false);
+		SetRandomColor(false);
 	}
 
 

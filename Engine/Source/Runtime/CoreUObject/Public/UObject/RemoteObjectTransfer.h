@@ -56,18 +56,12 @@ namespace UE::RemoteObject::Transfer
 	};
 
 	/**
-	* (Advanced API) Adds the remote object to the current transaction's requested object list, causing
-	* the object to be migrated to this server. Does not abort the transaction if the object isn't yet local
-	*/
-	COREUOBJECT_API void PrefetchRemoteObject(FRemoteObjectId ObjectId, UObject* DestinationOuter);
-
-	/**
 	* Called when remote object data has been received from a remote server
 	* @param ObjectId Remote object id
 	* @param RemoteServerId Server that sent object data
 	* @param Data Remote object data. Data ownership is transferred to the remote object queue
 	*/
-	COREUOBJECT_API void OnObjectDataReceived(FRemoteServerId OwnerServerId, FRemoteServerId PhysicsId, FRemoteObjectId ObjectId, FRemoteServerId RemoteServerId, FRemoteObjectData& Data);
+	COREUOBJECT_API void OnObjectDataReceived(FRemoteServerId OwnerServerId, FRemoteServerId PhysicsId, uint32 PhysicsLocalIslandId, FRemoteObjectId ObjectId, FRemoteServerId RemoteServerId, FRemoteObjectData& Data);
 
 	/**
 	* Called when a remote object request was denied by a remote server
@@ -109,7 +103,7 @@ namespace UE::RemoteObject::Transfer
 	* Utility that converts FRemoteObjectId to TObjectPtr of a given type. Will not resolve the object if it's not local.
 	*/
 	UE_DEPRECATED(5.6, "RemoteObjectIdToObjectPtr is deprecated use FObjectPtr(FRemoteObjectId) instead.")
-	FORCEINLINE FObjectPtr RemoteObjectIdToObjectPtr(FRemoteObjectId RemoteId)
+	UE_FORCEINLINE_HINT FObjectPtr RemoteObjectIdToObjectPtr(FRemoteObjectId RemoteId)
 	{
 #if UE_WITH_REMOTE_OBJECT_HANDLE
 		return FObjectPtr(UE::CoreUObject::Private::FRemoteObjectHandlePrivate::FromIdNoResolve(RemoteId));
@@ -205,7 +199,7 @@ public:
 	{
 	}
 
-	FORCEINLINE bool operator==(const FRemoteObjectReference& Other) const
+	UE_FORCEINLINE_HINT bool operator==(const FRemoteObjectReference& Other) const
 	{
 		return ObjectId == Other.ObjectId;
 	}
@@ -214,28 +208,23 @@ public:
 	COREUOBJECT_API FWeakObjectPtr ToWeakPtr() const;
 	COREUOBJECT_API UObject* Resolve() const;
 
-	FORCEINLINE FRemoteObjectId GetRemoteId() const
+	UE_FORCEINLINE_HINT FRemoteObjectId GetRemoteId() const
 	{
 		return ObjectId;
 	}
-	FORCEINLINE FRemoteServerId GetSharingServerId() const
+	UE_FORCEINLINE_HINT FRemoteServerId GetSharingServerId() const
 	{
 		return ServerId;
 	}
-	FORCEINLINE bool IsRemote() const
+	UE_FORCEINLINE_HINT bool IsRemote() const
 	{
 		return UE::RemoteObject::Handle::IsRemote(ObjectId);
 	}
 
-	bool Serialize(FArchive& Ar)
-	{
-		Ar << *this;
-		return true;
-	}
-
+	COREUOBJECT_API bool Serialize(FArchive& Ar);
 	COREUOBJECT_API bool NetSerialize(FArchive& Ar, class UPackageMap* Map, bool& bOutSuccess);
 
-	friend COREUOBJECT_API FArchive& operator<<(FArchive& Ar, FRemoteObjectReference& Ref);
+	friend FArchive& operator<<(FArchive& Ar, FRemoteObjectReference& Ref);
 
 private:
 	friend struct UE::Net::FRemoteObjectReferenceNetSerializer;
@@ -251,3 +240,9 @@ struct TStructOpsTypeTraits<FRemoteObjectReference> : public TStructOpsTypeTrait
 		WithSerializer = true,
 	};
 };
+
+inline FArchive& operator<<(FArchive& Ar, FRemoteObjectReference& Ref)
+{
+	Ref.Serialize(Ar);
+	return Ar;
+}

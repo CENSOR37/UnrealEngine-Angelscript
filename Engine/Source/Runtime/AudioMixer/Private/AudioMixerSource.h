@@ -98,10 +98,6 @@ namespace Audio
 		void UpdateCPUCoreUtilization();
 #endif // ENABLE_AUDIO_DEBUG
 
-#if UE_AUDIO_PROFILERTRACE_ENABLED
-		void OnTraceStarted(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination);
-#endif // UE_AUDIO_PROFILERTRACE_ENABLED
-
 		/** Computes the mono-channel map. */
 		bool ComputeMonoChannelMap(Audio::FAlignedFloatBuffer& OutChannelMap);
 
@@ -135,6 +131,8 @@ namespace Audio
 	private:
 		void UpdateSubmixSendLevels(const FSoundSubmixSendInfoBase& InSendInfo, EMixerSourceSubmixSendStage InSendStage, TSet<FMixerSubmixWeakPtr>& OutTouchedSubmixes);
 
+		bool Is3D(const FSoundBuffer* SoundBuffer) const;
+		
 		FMixerDevice* MixerDevice;
 		FMixerBuffer* MixerBuffer;
 		TSharedPtr<FMixerSourceBuffer, ESPMode::ThreadSafe> MixerSourceBuffer;
@@ -155,6 +153,9 @@ namespace Audio
 		{
 			float SendLevel = 0.0f;
 			uint32 BusId = 0;
+#if ENABLE_AUDIO_DEBUG
+			FString BusName;
+#endif // ENABLE_AUDIO_DEBUG
 			ESourceBusSendLevelControlMethod BusSendLevelControlMethod = ESourceBusSendLevelControlMethod::Manual;
 			EBusSendType BusSendType = EBusSendType::PreEffect;
 			float MinSendLevel = 0.0f;

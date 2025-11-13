@@ -8,6 +8,7 @@
 #include "VVMFalse.h"
 #include "VVMGlobalTrivialEmergentTypePtr.h"
 #include "VVMScope.h"
+#include "VVMVerse.h"
 
 namespace Verse
 {
@@ -32,21 +33,21 @@ struct VFunction : VHeapValue
 	/// The lexical scope that this function is allocated with. This includes all lexical captures, including `(super:)`.
 	TWriteBarrier<VScope> ParentScope;
 
-	FORCEINLINE FOpResult Invoke(FRunningContext Context, VValue Argument, TWriteBarrier<VUniqueString>* NamedArg = nullptr)
+	V_FORCEINLINE FOpResult Invoke(FRunningContext Context, VValue Argument, TWriteBarrier<VUniqueString>* NamedArg = nullptr)
 	{
 		return InvokeWithSelf(Context, Self.Get(), Argument, NamedArg);
 	}
-	FORCEINLINE FOpResult Invoke(FRunningContext Context, Args&& Arguments, TArray<TWriteBarrier<VUniqueString>>* NamedArgs = nullptr, Args* NamedArgVals = nullptr)
+	V_FORCEINLINE FOpResult Invoke(FRunningContext Context, Args&& Arguments, TArray<TWriteBarrier<VUniqueString>>* NamedArgs = nullptr, Args* NamedArgVals = nullptr)
 	{
 		return InvokeWithSelf(Context, Self.Get(), MoveTemp(Arguments), NamedArgs, NamedArgVals);
 	}
 	COREUOBJECT_API FOpResult InvokeWithSelf(FRunningContext Context, VValue Self, VValue Argument, TWriteBarrier<VUniqueString>* NamedArg = nullptr);
-	COREUOBJECT_API FOpResult InvokeWithSelf(FRunningContext Context, VValue Self, Args&& Arguments, TArray<TWriteBarrier<VUniqueString>>* NamedArgs = nullptr, Args* NamedArgVals = nullptr);
+	COREUOBJECT_API FOpResult InvokeWithSelf(FRunningContext Context, VValue Self, Args&& Arguments, TArray<TWriteBarrier<VUniqueString>>* NamedArgs = nullptr, Args* NamedArgVals = nullptr, bool bRequireConcreteEffectToken = true);
 	COREUOBJECT_API static FOpResult Spawn(FRunningContext Context, VValue Callee, Args&& Arguments, TArray<TWriteBarrier<VUniqueString>>* NamedArgs = nullptr, Args* NamedArgVals = nullptr);
 
-	static VFunction& New(FAllocationContext Context, VProcedure& Procedure, VValue Self)
+	static VFunction& New(FAllocationContext Context, VProcedure& Procedure, VValue Self, VScope* ParentScope = nullptr)
 	{
-		return *new (Context.AllocateFastCell(sizeof(VFunction))) VFunction(Context, &Procedure, Self, nullptr);
+		return *new (Context.AllocateFastCell(sizeof(VFunction))) VFunction(Context, &Procedure, Self, ParentScope);
 	}
 
 	/// Use this when you're constructing a function where you passing captures to it for its lexical scope - i.e. a
@@ -68,7 +69,7 @@ struct VFunction : VHeapValue
 	/// Checks if the function is already bound.
 	COREUOBJECT_API bool HasSelf() const;
 
-	void AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth);
+	COREUOBJECT_API void AppendToStringImpl(FAllocationContext Context, FUtf8StringBuilderBase& Builder, EValueStringFormat Format, TSet<const void*>& VisitedObjects, uint32 RecursionDepth);
 
 	static void SerializeLayout(FAllocationContext Context, VFunction*& This, FStructuredArchiveVisitor& Visitor);
 	void SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor);

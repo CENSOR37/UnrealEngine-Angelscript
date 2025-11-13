@@ -84,9 +84,6 @@ ALevelSequenceActor::ALevelSequenceActor(const FObjectInitializer& Init)
 PRAGMA_DISABLE_DEPRECATION_WARNINGS // make SequencePlayer protected and remove this for 5.6
 	SequencePlayer = Init.CreateDefaultSubobject<ULevelSequencePlayer>(this, "AnimationPlayer");
 PRAGMA_ENABLE_DEPRECATION_WARNINGS // SequencePlayer
-	GetSequencePlayer()->OnPlay.AddDynamic(this, &ALevelSequenceActor::ShowBurnin);
-	GetSequencePlayer()->OnPlayReverse.AddDynamic(this, &ALevelSequenceActor::ShowBurnin);
-	GetSequencePlayer()->OnStop.AddDynamic(this, &ALevelSequenceActor::HideBurnin);
 	bOverrideInstanceData = false;
 
 	// The level sequence actor defaults to never ticking by the tick manager because it is ticked separately in LevelTick
@@ -182,7 +179,18 @@ void ALevelSequenceActor::PreInitializeComponents()
 		ULevelStreaming* LevelStreaming = ULevelStreaming::FindStreamingLevel(Level);
 		if (LevelStreaming)
 		{
-			StreamingWorld = Level->GetTypedOuter<UWorld>();
+			// Sub world partitions as always loaded cells + traditional level streaming
+			if (Level->IsWorldPartitionRuntimeCell())
+			{
+				StreamingWorld = LevelStreaming->GetStreamingWorld();
+				check(StreamingWorld);
+
+				LevelStreaming = ULevelStreaming::FindStreamingLevel(StreamingWorld->PersistentLevel);
+			}
+			else
+			{
+				StreamingWorld = Level->GetTypedOuter<UWorld>();
+			}
 		}
 
 		if (LevelStreaming)
@@ -229,6 +237,9 @@ void ALevelSequenceActor::BeginPlay()
 	if (GetSequencePlayer())
 	{
 		AddReplicatedSubObject(GetSequencePlayer());
+		GetSequencePlayer()->OnPlay.AddDynamic(this, &ALevelSequenceActor::ShowBurnin);
+		GetSequencePlayer()->OnPlayReverse.AddDynamic(this, &ALevelSequenceActor::ShowBurnin);
+		GetSequencePlayer()->OnStop.AddDynamic(this, &ALevelSequenceActor::HideBurnin);
 	}
 
 	if (PlaybackSettings.bAutoPlay)

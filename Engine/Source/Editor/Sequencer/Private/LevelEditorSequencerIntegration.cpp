@@ -56,6 +56,8 @@
 #include "Subsystems/UnrealEditorSubsystem.h"
 #include "ToolMenus.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(LevelEditorSequencerIntegration)
+
 #define LOCTEXT_NAMESPACE "LevelEditorSequencerIntegration"
 
 
@@ -536,6 +538,12 @@ void FLevelEditorSequencerIntegration::OnNewActorsDropped(const TArray<UObject*>
 	);
 }
 
+static TAutoConsoleVariable<bool> CVarEnableHitProxyInvalidationDuringEvaluation(
+	TEXT("LevelSequence.EnableHitProxyInvalidationDuringEvaluation"),
+	false,
+	TEXT("Whether Sequencer evaluation should cause the viewport's hit proxies to be invalidated. If enabled, this causes FPS drops while moving the mouse in the viewport while playing back Sequencer.")
+	);
+
 void FLevelEditorSequencerIntegration::OnSequencerEvaluated()
 {
 	RestoreSpawnablePilotData();
@@ -558,7 +566,16 @@ void FLevelEditorSequencerIntegration::OnSequencerEvaluated()
 			{
 				LevelVC->RequestRealTimeFrames(1);
 			}
-			LevelVC->Invalidate();
+
+			// Summary: When Sequencer evaluates moving the mouse in the viewport caused a drop in FPS.
+			// This fix is for 5.7, related to UE-320241.
+			// This CVar exists only for safety, since this change is coming in late to 5.7. In 5.8, it should be removed (replace "bInvalidateHitProxies" with "false").
+			// The cause WAS that every frame, hit proxies were invalidated due to the below FEditorViewportClient::Invalidate call.
+			// Invalidating hit proxies is expensive because it causes the game thread to call FlushRenderingCommands (FViewport::GetRawHitProxyData).
+			// After evaluation, it should be enough just to redraw the viewport (the rendered content) and skip the hit proxies. 
+			// Hit proxies are still invalidated automatically by FSlateApplication when it processes a mouse event.
+			const bool bInvalidateHitProxies = CVarEnableHitProxyInvalidationDuringEvaluation.GetValueOnAnyThread();
+			LevelVC->Invalidate(true, bInvalidateHitProxies);
 		}
 	}
 
@@ -954,6 +971,9 @@ void FLevelEditorSequencerIntegration::BindDetailHandler(const FLevelEditorSeque
 		ActivateDetailHandler();
 	});
 
+	// run the handler for any open details panels.
+	ActivateDetailHandler();
+	
 	// unbind keyframe handler
 	auto DeactivateDetailKeyframeHandler = [this, OnPropertyEditorOpenedHandle]()
 	{		
@@ -1601,7 +1621,7 @@ void AddActorsToBindingsMapRecursive(FSequencer& Sequencer, UMovieSceneSequence*
 
 void AddPropertiesToBindingsMap(TWeakPtr<FSequencer> Sequencer, UMovieSceneSequence* Sequence, FMovieSceneSequenceIDRef SequenceID, TMap<FObjectKey, TArray<FString> >& PropertyBindingsMap)
 {
-	UMovieScene* MovieScene = Sequence->GetMovieScene();
+	const UMovieScene* MovieScene = Sequence->GetMovieScene();
 
 	for (FMovieSceneBinding Binding : MovieScene->GetBindings())
 	{

@@ -23,7 +23,12 @@ public:
 	FRecursiveMutex(const FRecursiveMutex&) = delete;
 	FRecursiveMutex& operator=(const FRecursiveMutex&) = delete;
 
-	UE_API bool TryLock();
+	[[nodiscard]] inline bool IsLocked() const
+	{
+		return !!(State.load(std::memory_order_relaxed) & LockCountMask);
+	}
+
+	[[nodiscard]] UE_API bool TryLock();
 	UE_API void Lock();
 	UE_API void Unlock();
 

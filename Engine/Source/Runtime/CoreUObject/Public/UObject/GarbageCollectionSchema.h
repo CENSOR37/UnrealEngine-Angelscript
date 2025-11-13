@@ -29,7 +29,7 @@ enum class EMemberType : uint8
 	ReferenceArray,						// Member - Array of references, e.g. TArray<MyObject*> and TArray<TObjectPtr<MyObject>>
 	StructArray,						// Array of structs
 	StridedArray,						// Array of structs with single reference per struct (~half of struct instances)
-	SparseStructArray,					// TMap/TSet of structs
+	StructSet,							// TMap/TSet of structs
 	FieldPath,							// Field path strong reference to owner
 	FieldPathArray,					 	// Array of field paths
 	FreezableReferenceArray,			// Freezable array of references
@@ -76,6 +76,7 @@ public:
 	 * @returns true if the conversion was successful, false otherwise
 	 */
 	COREUOBJECT_API static bool ConvertPathToProperties(UClass* ObjectClass, FName InPropertyPath, TArray<FProperty*>& OutProperties);
+	COREUOBJECT_API static bool ConvertPathToProperties(UClass* ObjectClass, FStringView InPropertyPath, TArray<FProperty*>& OutProperties);
 private:
 	friend class FPropertyStackScope;
 	TArray<const FProperty*> Props;
@@ -155,8 +156,8 @@ enum class EMemberlessId
 class FMemberId
 {
 public:
-	FORCEINLINE /* implicit */ FMemberId(EMemberlessId Memberless) : Index(0), MemberlessId((uint32)Memberless) {}
-	FORCEINLINE explicit FMemberId(uint32 Idx) : Index(Idx), MemberlessId(0) {}
+	UE_FORCEINLINE_HINT /* implicit */ FMemberId(EMemberlessId Memberless) : Index(0), MemberlessId((uint32)Memberless) {}
+	UE_FORCEINLINE_HINT explicit FMemberId(uint32 Idx) : Index(Idx), MemberlessId(0) {}
 	
 	bool IsMemberless() const { return MemberlessId != 0; }
 	uint32 GetIndex() const { check(!IsMemberless()); return Index; }

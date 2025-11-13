@@ -18,6 +18,7 @@
 #include "WorldPartition/DataLayer/DataLayerManager.h"
 #include "WorldPartition/DataLayer/ExternalDataLayerManager.h"
 #include "WorldPartition/WorldPartitionSettings.h"
+#include "WorldPartition/WorldPartitionCookPackageSplitter.h"
 #include "GameFramework/WorldSettings.h"
 #include "ProfilingDebugging/ScopedTimers.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
@@ -40,6 +41,7 @@
 #include "LocationVolume.h"
 #include "Engine/ExternalObjectAndActorDependencyGatherer.h"
 #include "Engine/LevelScriptBlueprint.h"
+#include "Serialization/ArchiveReplaceObjectRef.h"
 #include "Settings/EditorExperimentalSettings.h"
 #include "WorldPartition/DataLayer/WorldDataLayersActorDesc.h"
 #include "WorldPartition/IWorldPartitionEditorModule.h"
@@ -381,11 +383,35 @@ UWorldPartition::UWorldPartition(const FObjectInitializer& ObjectInitializer)
 	DataLayersLogicOperator = EWorldPartitionDataLayersLogicOperator::Or;
 	StreamingStateEpoch = 0;
 
-#if WITH_EDITOR
-	bAllowShowingHLODsInEditor = true;
 	bHasStandaloneHLOD = false;
 	bIsStandaloneHLODWorld = false;
+
+#if WITH_EDITOR
+	bAllowShowingHLODsInEditor = true;
 	WorldPartitionStreamingPolicyClass = UWorldPartitionLevelStreamingPolicy::StaticClass();
+
+	if (HasAnyFlags(RF_ClassDefaultObject) && !HasAnyFlags(RF_ImmutableDefaultObject) && IsRunningCookCommandlet())
+	{
+		FWorldCookPackageSplitter::RegisterCookPackageSubSplitterFactory(
+			GetClass(),
+			{
+				.ShouldSplit =
+					[](TNotNull<const UWorld*> World) -> bool
+        			{
+						return World->IsPartitionedWorld();
+					},
+				.MakeInstance =
+					[](TNotNull<const UWorld*> World) -> FWorldCookPackageSplitter::ISubSplitter*
+        			{
+						return new FWorldPartitionCookPackageSplitter();
+					},
+				.ReleaseInstance = 
+					[](TNotNull<const UWorld*> World, TNotNull<FWorldCookPackageSplitter::ISubSplitter*> CookPackageSplitter)
+					{
+						delete NotNullGet(CookPackageSplitter);
+					}
+			});
+	}
 #endif
 }
 
@@ -1726,6 +1752,14 @@ bool UWorldPartition::ResolveSubobject(const TCHAR* SubObjectPath, UObject*& Out
 void UWorldPartition::BeginDestroy()
 {
 	check(InitState == EWorldPartitionInitState::Uninitialized);
+
+#if WITH_EDITOR
+	if (HasAnyFlags(RF_ClassDefaultObject) && !HasAnyFlags(RF_ImmutableDefaultObject) && IsRunningCookCommandlet())
+	{
+		FWorldCookPackageSplitter::UnregisterCookPackageSubSplitterFactory(GetClass());
+	}
+#endif
+
 	Super::BeginDestroy();
 }
 
@@ -2124,6 +2158,8 @@ void UWorldPartition::DumpActorDescs(const FString& Path)
 	}
 }
 
+TOptional<UWorldPartition::FStreamingGenerationErrorHandlerOverride> UWorldPartition::StreamingGenerationErrorHandlerOverride;
+
 void UWorldPartition::AppendAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const
 {
 	FAssetRegistryTagsContextData Context(this, EAssetRegistryTagsCaller::Uncategorized);
@@ -2439,12 +2475,16 @@ void UWorldPartition::ApplyRuntimeCellsTransformerStack(ULevel* InLevel)
 {
 	if (!RuntimeCellsTransformerStack.IsEmpty())
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(ApplyRuntimeCellsTransformerStack);
+
 		auto ApplyTransformPhase = [this, InLevel](TFunction<void(const FRuntimeCellTransformerInstance& TransformerInstance, ULevel* Level)> Func)
 		{
 			for (const FRuntimeCellTransformerInstance& TransformerInstance : RuntimeCellsTransformerStack)
 			{
 				if (TransformerInstance.Class)
 				{
+					TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*TransformerInstance.Class->GetName());
+
 					TPair<double, int32>& TotalStats = RuntimeCellsTransformerStackTimes.FindOrAdd(TransformerInstance.Class);
 					TotalStats.Key -= FPlatformTime::Seconds();
 
@@ -2456,28 +2496,138 @@ void UWorldPartition::ApplyRuntimeCellsTransformerStack(ULevel* InLevel)
 			}
 		};
 
-		// Rerun construction scripts for actors in levels before executing the cell transformers, as the Blueprint parent classes might have changed 
-		// and we want to make sure the constructed actors are up to date.
-		TArray<TObjectPtr<AActor>> LevelActors;
-		Algo::CopyIf(InLevel->Actors, LevelActors, [](AActor* InActor)
 		{
-			return IsValid(InActor) && !InActor->IsChildActor();
-		});
-	
-		for (TObjectPtr<AActor>& LevelActor : LevelActors)
-		{
-			// Deal with deleted child actors that might have been deleted from previous calls to RerunConstructionScripts
-			if (IsValid(LevelActor))
+			TRACE_CPUPROFILER_EVENT_SCOPE(RerunConstructionScripts);
+
+			// Rerun construction scripts for actors in levels before executing the cell transformers, as the Blueprint parent classes might have changed 
+			// and we want to make sure the constructed actors are up to date.
+			TArray<TObjectPtr<AActor>> LevelActors;
+			Algo::CopyIf(InLevel->Actors, LevelActors, [](AActor* InActor)
 			{
-				LevelActor->RerunConstructionScripts();
+				return IsValid(InActor) && !InActor->IsChildActor();
+			});
+		
+			TMap<UObject*, UObject*> CombinedReplacementMap;
+
+			for (TObjectPtr<AActor>& LevelActor : LevelActors)
+			{
+				// Deal with deleted child actors that might have been deleted from previous calls to RerunConstructionScripts
+				if (IsValid(LevelActor))
+				{
+					FDelegateHandle OnComponentsReplacedHandle = LevelActor->OnComponentsReplaced.AddLambda([&CombinedReplacementMap](const TMap<UObject*, UObject*>& ReplacementMap)
+					{
+						CombinedReplacementMap.Append(ReplacementMap);
+					});
+
+					LevelActor->RerunConstructionScripts();
+					
+					LevelActor->OnComponentsReplaced.Remove(OnComponentsReplacedHandle);
+				}
 			}
+		
+			TMap<UObject*, UObject*> FinalReplacementMap;
+			TSet<UObject*> CurrentlyResolving;
+			TFunction<UObject*(UObject*)> ResolveFinalReplacement = [&CombinedReplacementMap, &FinalReplacementMap, &CurrentlyResolving, &ResolveFinalReplacement](UObject* Object) -> UObject*
+			{
+				// Already resolved
+				if (UObject** Final = FinalReplacementMap.Find(Object))
+				{
+					return *Final;
+				}
+			
+				// Track objects being currently resolved to enable cycle detection
+				bool bIsAlreadyInSet = false;
+				CurrentlyResolving.Add(Object, &bIsAlreadyInSet);
+
+				// Cycle detection
+				if (bIsAlreadyInSet)
+				{
+					UE_LOG(LogWorldPartition, Log, TEXT("Detected cycle in object remapping during ApplyRuntimeCellsTransformerStack at %s, ignoring"), *GetNameSafe(Object));
+					return nullptr;
+				}
+			
+				// Resolve final replacement recursively
+				UObject* FinalReplacement = Object;
+				if (UObject** ReplacementObject = CombinedReplacementMap.Find(Object))
+				{
+					FinalReplacement = ResolveFinalReplacement(*ReplacementObject);
+				}
+			
+				// Finished resolving, remove from currently resolving objects
+				CurrentlyResolving.Remove(Object);
+
+				// Add to the final map if found replacement
+				if (FinalReplacement != Object)
+				{
+					FinalReplacementMap.Add(Object, FinalReplacement);
+				}
+
+				return FinalReplacement;
+			};
+		
+			// Find final replacement for each replaced object, combines A -> B and B -> C replacements into A -> C
+			for (TPair<UObject*, UObject*> Replacement : CombinedReplacementMap)
+			{
+				ResolveFinalReplacement(Replacement.Key);
+			}
+		
+			// Apply final replacements
+			FArchiveReplaceObjectRef<UObject> ReplaceAr(InLevel, FinalReplacementMap);
 		}
 
-		ApplyTransformPhase([](const FRuntimeCellTransformerInstance& TransformerInstance, ULevel* Level) { TransformerInstance.PreTransform(Level); });
-		ApplyTransformPhase([](const FRuntimeCellTransformerInstance& TransformerInstance, ULevel* Level) { TransformerInstance.Transform(Level); });
-		ApplyTransformPhase([](const FRuntimeCellTransformerInstance& TransformerInstance, ULevel* Level) { TransformerInstance.PostTransform(Level); });
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(PreTransform);
+			ApplyTransformPhase([](const FRuntimeCellTransformerInstance& TransformerInstance, ULevel* Level) { TransformerInstance.PreTransform(Level); });
+		}
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(Transform);
+			ApplyTransformPhase([](const FRuntimeCellTransformerInstance& TransformerInstance, ULevel* Level) { TransformerInstance.Transform(Level); });
+		}
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(PostTransform);
+			ApplyTransformPhase([](const FRuntimeCellTransformerInstance& TransformerInstance, ULevel* Level) { TransformerInstance.PostTransform(Level); });
+		}
 	}
 }
+
+bool UWorldPartition::HasRuntimeCellTransformerOfType(const UClass* InCellTransformerClass)
+{
+	for (const FRuntimeCellTransformerInstance& TransformerInstance : RuntimeCellsTransformerStack)
+	{
+		if (TransformerInstance.Class.Get() == InCellTransformerClass)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void UWorldPartition::AddRuntimeCellTransformerOfType(TSubclassOf<UWorldPartitionRuntimeCellTransformer> InCellTransformerClass, int32 PositionToInsert)
+{
+	UClass* CellTransformerClass = InCellTransformerClass;
+	if (ensure(CellTransformerClass != nullptr))
+	{
+		int32 Index;
+		if (PositionToInsert >= 0)
+		{
+			Index = PositionToInsert;
+		}
+		else
+		{
+			// negative numbers insert at a location relative to the end: -1 inserts at the end, -2 second form the end, etc
+			Index = RuntimeCellsTransformerStack.Num() + 1 + PositionToInsert;
+		}
+		// Note that for insertion there are N+1 valid indices for a list of length N
+		if (ensure((Index >= 0) && (Index <= RuntimeCellsTransformerStack.Num())))
+		{
+			RuntimeCellsTransformerStack.InsertDefaulted(Index);
+			FRuntimeCellTransformerInstance& TransformerInstance = RuntimeCellsTransformerStack[Index];
+			TransformerInstance.Class = CellTransformerClass;
+			TransformerInstance.Instance = TransformerInstance.Class ? NewObject<UWorldPartitionRuntimeCellTransformer>(this, TransformerInstance.Class, NAME_None) : nullptr;
+		}
+	}
+}
+
 #endif
 
 bool UWorldPartition::SupportsWorldAssetStreaming(const FName& InTargetGrid)

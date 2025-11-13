@@ -8,6 +8,7 @@
 #include "Misc/CoreMisc.h"
 #include "Misc/Paths.h"
 #include "Misc/FeedbackContext.h"
+#include "UObject/ObjectInstancingGraph.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/Object.h"
 #include "UObject/Class.h"
@@ -510,12 +511,47 @@ static const TCHAR* ImportProperties(
 
 				TemplateClass = BaseTemplate->GetClass();
 			}
+			
+			const bool bOverrideT3DSupported = FOverridableSerializationLogic::HasCapabilities(FOverridableSerializationLogic::ECapabilities::T3DSerialization);
+
+			// Using override semantics means we do not import (shadowed) subobject references, as they are not explicitly overridden.
+			// The legacy path will always use exported subobjects and replace references to default subobjects after moving them aside.
+			const bool bUseOverrideSemantics = bOverrideT3DSupported && FOverridableSerializationLogic::HasCapabilities(FOverridableSerializationLogic::ECapabilities::SubObjectsShadowSerialization);
 
 			// because the outer won't be a default object
 
 			checkSlow(TemplateClass != NULL);
 			if (bRedefiningSubobject)
 			{
+				// When using override semantics, during the initial definition phase (the 'else' case below), the exported
+				// subobject may have been found to not be type-compatible with the default subobject that was instanced for
+				// the outer object at construction time (e.g. due to schema changes after exporting). In that case, we will
+				// have created a unique instance to serve as the destination for the redefinition here. This means that any
+				// exported instance data will not be imported to the instanced default subobject, and its data will be lost.
+				//
+				// Note: Referencing properties are also NOT imported in this case unless explicitly overridden at export time,
+				// so outside of that scenario, inner references (by design) are not remapped to the unique instance on import.
+				//
+				// @todo - IDO support will be needed to capture the unique instance and preserve its imported instance data.
+				if (bUseOverrideSemantics
+					&& FOverridableManager::Get().IsEnabled(BaseTemplate))
+				{
+					FSoftObjectPath ExportedObjectPath(ExportedObjectFullName);
+					checkf(ObjectRemapper, TEXT("Object remapper expected to be non-NULL when importing with override semantics."));
+					if (!ensureMsgf(bExportPath, TEXT("Subobject redefinition is missing the object's export path while importing it.")))
+					{
+						// Fall back to the resolved subobject, however its path can differ from the exported path that it was mapped
+						// to if e.g. there was a name collision within the outer scope, so it's not as reliable as the exported path.
+						ExportedObjectPath = FSoftObjectPath(BaseTemplate);
+					}
+
+					UObject* const* RemappedObject = ObjectRemapper->Find(ExportedObjectPath);
+					if (RemappedObject)
+					{
+						BaseTemplate = *RemappedObject;
+					}
+				}
+
 				// since we're redefining an object in the same text block, only need to import properties again
 				SourceText = ImportObjectProperties( (uint8*)BaseTemplate, SourceText, TemplateClass, SubobjectRoot, BaseTemplate,
 													Warn, Depth + 1, ContextSupplier ? ContextSupplier->CurrentLine : 0, &InstanceGraph, ObjectRemapper );
@@ -531,7 +567,6 @@ static const TCHAR* ImportProperties(
 			{
 				FName OverriddenOperationName = NAME_None;
 				const bool bParsed = FParse::Value(Str,TEXT("OverriddenOperation="), OverriddenOperationName);
-				const bool bOverrideT3DSupported = FOverridableSerializationLogic::HasCapabilities(FOverridableSerializationLogic::ECapabilities::T3DSerialization);
 				TOptional<EOverriddenPropertyOperation> OverriddenOperation = bParsed && bOverrideT3DSupported ? GetOverriddenOperationFromName(OverriddenOperationName) : TOptional<EOverriddenPropertyOperation>();
 
 				UObject* Archetype = NULL;
@@ -628,7 +663,7 @@ static const TCHAR* ImportProperties(
 					Archetype = BaseTemplate;
 				}
 
-				UObject* OldComponent = NULL;
+				UObject* OldComponent = nullptr;
 				if (ComponentTemplate)
 				{
 					// HAZE FIX(LV): 
@@ -645,10 +680,44 @@ static const TCHAR* ImportProperties(
 
 					if (!bIsOkToReuse)
 					{
-						UE_LOG(LogEditorObject, Log, TEXT("Could not reuse component instance %s, name clash?"), *ComponentTemplate->GetFullName());
-						ComponentTemplate->Rename(nullptr, nullptr, REN_DontCreateRedirectors); // just abandon the existing component, we are going to create
-						OldComponent = ComponentTemplate;
-						ComponentTemplate = NULL;
+						if (bUseOverrideSemantics
+							&& FOverridableManager::Get().IsEnabled(ComponentTemplate)
+							&& !ComponentTemplate->GetClass()->IsChildOf(TemplateClass))
+						{
+							// If we found an existing instanced subobject above that is not type-compatible,
+							// create a new object to serve as the destination for importing instance data.
+							// Otherwise, we allow instance data to be imported into the existing subobject.
+							// 
+							// This differs from the non-override path, which moves the instanced subobject
+							// aside and constructs a new type-compatible subobject in its place (see below).
+							// That path will remain in place for legacy support and backwards-compatibility.
+							// 
+							// When exporting override T3D, all reference property values will be "shadowed" on
+							// import if they were not otherwise explicitly overridden at export time. Shadowed
+							// reference values are skipped at import time, so it means we intentionally sidestep
+							// the reference replacement pass below, and instead defer replacement to occur only
+							// when we import object properties and find an explicitly-overridden reference value.
+							// In that case the override will be resolved through the export path remapping table.
+							// 
+							// This effectively matches what happens on level load when a serialized export blocks
+							// deferred subobject instancing due to e.g. a schema change that occurs while unloaded.
+							// In that case archetype lookup will fail due to type incompatibility, and the exported
+							// subobject is moved aside to allow a default instance of the updated type to be created.
+							//
+							// @todo - IDO support will be needed to capture the new instance that will result
+							// in order to avoid data loss. If the new instance is not otherwise referenced by
+							// an explicitly-overridden property at import time, then it will become unreachable.
+							TemplateName = MakeUniqueObjectName(SubobjectOuter, TemplateClass, TemplateName);
+						}
+						else
+						{
+							UE_LOG(LogEditorObject, Log, TEXT("Could not reuse component instance %s, name clash?"), *ComponentTemplate->GetFullName());
+							ComponentTemplate->Rename(nullptr, nullptr, REN_DontCreateRedirectors); // just abandon the existing component, we are going to create
+							OldComponent = ComponentTemplate;
+						}
+
+						// Forces a new instance to be created below
+						ComponentTemplate = nullptr;
 					}
 				}
 
@@ -693,6 +762,17 @@ static const TCHAR* ImportProperties(
 					ComponentTemplate->SetFlags(NewFlags);
 				}
 
+				// Make sure we have an up-to-date mapping in the object graph. This may not always be the case after defining an object.
+				//
+				// For example, if it was exported as an instance-added subobject with no non-default archetype, UE will bypass the subobject
+				// instancing pass at construction time, and so the object graph will not include a mapping for it. This can cause the explicit
+				// instancing pass that gets run after importing properties to assert, for example, if this object has its own default subobjects.
+				//
+				// Notes:
+				//	- It is ok if the archetype is NULL. Including it avoids a redundant GetArchetype() call when it has already been set.
+				//	- It is safe to assume that we're always inside a root object scope here, because we're importing a Begin Object block.
+				InstanceGraph.AddNewInstance(ComponentTemplate, Archetype);
+
 				// replace all properties in this subobject outer' class that point to the original subobject with the new subobject
 				TMap<UObject*, UObject*> ReplacementMap;
 				if (Archetype)
@@ -701,7 +781,6 @@ static const TCHAR* ImportProperties(
 					//checkSlow(ComponentTemplate->GetArchetype() == Archetype);
 					// END HAZE FIX
 					ReplacementMap.Add(Archetype, ComponentTemplate);
-					InstanceGraph.AddNewInstance(ComponentTemplate, Archetype);
 				}
 				if (OldComponent)
 				{
@@ -853,9 +932,17 @@ const TCHAR* ImportObjectProperties( FImportObjectParams& InParams )
 	FObjectInstancingGraph TempGraph;
 	FObjectInstancingGraph& InstanceGraph = InParams.InInstanceGraph && !bShouldUseDedicatedInstancingGraph ? *InParams.InInstanceGraph : TempGraph;
 
+	// Use TOptional to avoid heap allocations and only pay for construction/destruction if Emplace is called.
+	TOptional<TMap<FSoftObjectPath, UObject*>> ExportedPathToObjectCreated;
 	if (bShouldUseDedicatedInstancingGraph)
 	{
 		InstanceGraph.SetDestinationRoot(InParams.SubobjectOuter);
+
+		// When using override T3D, always map exported subobject paths so they can be resolved at redefinition time
+		if (!InParams.ObjectRemapper)
+		{
+			InParams.ObjectRemapper = &ExportedPathToObjectCreated.Emplace();
+		}
 	}
 	else if ( InParams.SubobjectRoot && InParams.SubobjectRoot != UObject::StaticClass()->GetDefaultObject() )
 	{
@@ -907,6 +994,12 @@ const TCHAR* ImportObjectProperties( FImportObjectParams& InParams )
 			ContextSupplier = NULL;
 			InParams.Warn->SetContext(NULL);
 		}
+	}
+
+	if (ExportedPathToObjectCreated.IsSet())
+	{
+		// Remove dangling reference to ExportedPathToObjectCreated on the stack
+		InParams.ObjectRemapper = nullptr;
 	}
 
 	return NewSourceText;
@@ -1317,13 +1410,23 @@ static const TCHAR* ImportCreateSubObjectsStep(
 					ComponentTemplate->SetFlags(NewFlags);
 				}
 
+				// Make sure we have an up-to-date mapping in the object graph. This may not always be the case after defining an object.
+				//
+				// For example, if it was exported as an instance-added subobject with no non-default archetype, UE will bypass the subobject
+				// instancing pass at construction time, and so the object graph will not include a mapping for it. This can cause the explicit
+				// instancing pass that gets run after importing properties to assert, for example, if this object has its own default subobjects.
+				//
+				// Notes:
+				//	- It is ok if the archetype is NULL. Including it avoids a redundant GetArchetype() call when it has already been set.
+				//	- It is safe to assume that we're always inside a root object scope here, because we're importing a Begin Object block.
+				InstanceGraph.AddNewInstance(ComponentTemplate, Archetype);
+
 				// replace all properties in this subobject outer' class that point to the original subobject with the new subobject
 				TMap<UObject*, UObject*> ReplacementMap;
 				if (Archetype)
 				{
 					checkSlow(ComponentTemplate->GetArchetype() == Archetype);
 					ReplacementMap.Add(Archetype, ComponentTemplate);
-					InstanceGraph.AddNewInstance(ComponentTemplate, Archetype);
 				}
 				if (OldComponent)
 				{

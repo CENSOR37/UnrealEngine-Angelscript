@@ -113,6 +113,10 @@ namespace Gauntlet
 
 		private string NoPlayProtectSetting = null;
 
+		private AndroidAppInstall InstallCache = null;
+
+		private bool bUseAFSWithoutToken;
+
 		public TargetDeviceAndroid(string InDeviceName = "", AndroidDeviceData DeviceData = null, string InCachePath = null)
 		{
 			AutoParam.ApplyParamsAndDefaults(this, Globals.Params.AllArguments);
@@ -362,6 +366,8 @@ namespace Gauntlet
 				return;
 			}
 
+			bUseAFSWithoutToken = Build.UseAFSWithoutToken;
+
 			string ExternalStoragePath = StoragePath + "/UnrealGame/" + AppConfig.ProjectName;
 			string ExternalFilesPath = StoragePath + "/Android/data/" + Build.AndroidPackageName + "/files/UnrealGame/" + AppConfig.ProjectName;
 
@@ -379,6 +385,8 @@ namespace Gauntlet
 			{
 				throw new AutomationException("Unsupported build type {0} for Android!", AppConfig.Build.GetType());
 			}
+
+			bUseAFSWithoutToken = Build.UseAFSWithoutToken;
 
 			string Package = Build.AndroidPackageName;
 			KillRunningProcess(Package);
@@ -406,6 +414,8 @@ namespace Gauntlet
 				throw new AutomationException("Unsupported build type {0} for Android!", AppConfig.Build.GetType());
 			}
 
+			bUseAFSWithoutToken = Build.UseAFSWithoutToken;
+
 			string ExternalStoragePath = StoragePath + "/UnrealGame/" + AppConfig.ProjectName;
 			string ExternalFilesPath = StoragePath + "/Android/data/" + Build.AndroidPackageName + "/files/UnrealGame/" + AppConfig.ProjectName;
 
@@ -414,9 +424,11 @@ namespace Gauntlet
 			DeviceLogPath = string.Format("{0}/Logs/{1}.log", Build.UsesPublicLogs ? DeviceExternalFilesSavedPath : DeviceExternalStorageSavedPath, AppConfig.ProjectName);
 			DeviceArtifactPath = Build.UsesExternalFilesDir ? DeviceExternalFilesSavedPath : DeviceExternalStorageSavedPath;
 
-			PopulateDirectoryMappings(Path.GetDirectoryName(DeviceArtifactPath));
+			PopulateDirectoryMappings(AppConfig);
 
-			return new AndroidAppInstall(AppConfig, this, AppConfig.ProjectName, Build.AndroidPackageName, AppConfig.CommandLine, AppConfig.ProjectFile, AppConfig.Build.Configuration);
+			InstallCache = new AndroidAppInstall(AppConfig, this, AppConfig.ProjectName, Build.AndroidPackageName, AppConfig.CommandLine, AppConfig.ProjectFile, AppConfig.Build.Configuration);
+
+			return InstallCache;
 		}
 
 		public void CopyAdditionalFiles(IEnumerable<UnrealFileToCopy> FilesToCopy)
@@ -428,7 +440,16 @@ namespace Gauntlet
 				{
 					FileInfo SourceFile = new FileInfo(FileToCopy.SourceFileLocation);
 					SourceFile.IsReadOnly = false;
-					CopyFileToDevice(null, SourceFile.FullName, DestinationFile); // todo: add AFS support
+
+					// InstallCache may be null so I'll add back the previous call in that case
+					if (InstallCache != null)
+					{
+						CopyFileToDevice(InstallCache.AndroidPackageName, SourceFile.FullName, DestinationFile, InstallCache.ProjectFile, InstallCache.Configuration);
+					}
+					else
+					{
+						CopyFileToDevice(null, SourceFile.FullName, DestinationFile);
+					}
 				}
 				else
 				{
@@ -451,6 +472,7 @@ namespace Gauntlet
 
 			// Now, create and push the UECommandline.txt file
 			bool bUseExternalFileDirectory = (Install.AppConfig.Build as AndroidBuild)?.UsesExternalFilesDir ?? false;
+			bUseAFSWithoutToken = (Install.AppConfig.Build as AndroidBuild)?.UseAFSWithoutToken ?? false;
 			CopyCommandlineFile(Install.AppConfig, Install.AppConfig.CommandLine, Install.AndroidPackageName, Install.AppConfig.ProjectName, bUseExternalFileDirectory);
 
 			// kill any currently running instance:
@@ -465,7 +487,7 @@ namespace Gauntlet
 			RunAdbDeviceCommand("logcat --clear");
 
 			// Ensure artifact directories exist
-			if (UsingAndroidFileServer(Install.ProjectFile, Install.Configuration, out _, out string AFSToken, out _, out _, out _))
+			if (UsingAndroidFileServer(Install.ProjectFile, Install.Configuration, out _, out string AFSToken, out _, out _, out _, bUseAFSWithoutToken))
 			{
 				RunAFSDeviceCommand(string.Format("-p \"{0}\" -k \"{1}\" mkdir \"^saved\"", Install.AndroidPackageName, AFSToken));
 			}
@@ -473,6 +495,27 @@ namespace Gauntlet
 			{
 				RunAdbDeviceCommand(string.Format("shell mkdir -p {0}/", DeviceExternalStorageSavedPath));
 				RunAdbDeviceCommand(string.Format("shell mkdir -p {0}/", DeviceExternalFilesSavedPath));
+			}
+
+			if (!Globals.IsRunningDev && UseAFS(Install.AppConfig))
+			{
+				AndroidBuild Build = Install.AppConfig.Build as AndroidBuild;
+				if (Path.GetFileName(Build.SourceApkPath).StartsWith("AFS_"))
+				{
+					Log.Info("Installing non-AFS apk before Launching the {0}", Build.AndroidPackageName);
+
+					string QuotedSourcePath = Build.SourceApkPath.Replace("AFS_", "");
+					if (QuotedSourcePath.Contains(" "))
+					{
+						QuotedSourcePath = '"' + QuotedSourcePath + '"';
+					}
+
+					IProcessResult AdbResult = RunAdbDeviceCommand(string.Format("install -r {0}", QuotedSourcePath));
+					if (AdbResult.ExitCode != 0)
+					{
+						throw new DeviceException("Failed to install non-AFS APK {0}. Error {1}", QuotedSourcePath, AdbResult.Output);
+					}
+				}
 			}
 
 			// start the app on device!
@@ -483,28 +526,52 @@ namespace Gauntlet
 		}
 		#endregion
 
-		public void PopulateDirectoryMappings(string ProjectDir)
+		public void PopulateDirectoryMappings(UnrealAppConfig AppConfig)
 		{
 			LocalDirectoryMappings.Clear();
 
-			ProjectDir = ProjectDir.Replace('\\', '/');
-			if (!ProjectDir.EndsWith('/'))
+			if (UseAFS(AppConfig))
 			{
-				ProjectDir += '/';
+				LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Build, "^build");
+				LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Binaries, "^binaries");
+				LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Config, "^saved/Config");
+				LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Content, "^content");
+				LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Demos, "^saved/Demos");
+				LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.PersistentDownloadDir, "^saved/PersistentDownloadDir");
+				LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Profiling, "^saved/Profiling");
+				LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Saved, "^saved");
 			}
-
-			LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Build, ProjectDir + "Build");
-			LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Binaries, ProjectDir + "Binaries");
-			LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Config, ProjectDir + "Saved/Config");
-			LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Content, ProjectDir + "Content");
-			LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Demos, ProjectDir + "Saved/Demos");
-			LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.PersistentDownloadDir, ProjectDir + "Saved/PersistentDownloadDir");
-			LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Profiling, ProjectDir + "Saved/Profiling");
-			LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Saved, ProjectDir + "Saved");
+			else
+			{
+				string ProjectDir = Path.GetDirectoryName(DeviceArtifactPath);
+				ProjectDir = ProjectDir.Replace('\\', '/');
+				if (!ProjectDir.EndsWith('/'))
+				{
+					ProjectDir += '/';
+				}
+				
+				LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Build, ProjectDir + "Build");
+				LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Binaries, ProjectDir + "Binaries");
+				LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Config, ProjectDir + "Saved/Config");
+				LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Content, ProjectDir + "Content");
+				LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Demos, ProjectDir + "Saved/Demos");
+				LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.PersistentDownloadDir, ProjectDir + "Saved/PersistentDownloadDir");
+				LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Profiling, ProjectDir + "Saved/Profiling");
+				LocalDirectoryMappings.Add(EIntendedBaseCopyDirectory.Saved, ProjectDir + "Saved");
+			}
 		}
 
-		public static bool UsingAndroidFileServer(FileReference RawProjectPath, UnrealTargetConfiguration TargetConfiguration, out bool bEnablePlugin, out string AFSToken, out bool bIsShipping, out bool bIncludeInShipping, out bool bAllowExternalStartInShipping)
+		public static bool UsingAndroidFileServer(FileReference RawProjectPath, UnrealTargetConfiguration TargetConfiguration, out bool bEnablePlugin, out string AFSToken, out bool bIsShipping, out bool bIncludeInShipping, out bool bAllowExternalStartInShipping, bool bUseAFSWithoutToken = false)
 		{
+			if (bUseAFSWithoutToken)
+			{
+				bEnablePlugin = true;
+				AFSToken = "";
+				bIsShipping = false;
+				bIncludeInShipping = false;
+				bAllowExternalStartInShipping = false;
+				return true;
+			}
 			if(RawProjectPath == null || !FileReference.Exists(RawProjectPath) || TargetConfiguration == UnrealTargetConfiguration.Unknown)
 			{
 				bEnablePlugin = false;
@@ -551,7 +618,9 @@ namespace Gauntlet
 				throw new AutomationException("Unsupported build type {0} for Android!", AppConfig.Build.GetType());
 			}
 
-			return UsingAndroidFileServer(AppConfig.ProjectFile, Build.Configuration, out _, out _, out _, out _, out _);
+			bUseAFSWithoutToken = Build.UseAFSWithoutToken;
+
+			return UsingAndroidFileServer(AppConfig.ProjectFile, Build.Configuration, out _, out _, out _, out _, out _, bUseAFSWithoutToken);
 		}
 
 		/// <summary>
@@ -795,13 +864,22 @@ namespace Gauntlet
 			FileReference ProjectFile = null, UnrealTargetConfiguration Configuration = UnrealTargetConfiguration.Unknown, bool IgnoreDependencies = false)
 		{
 			string AFSToken;
-			bool UseAFS = UsingAndroidFileServer(ProjectFile, Configuration, out _, out AFSToken, out _, out _, out _);
+			bool UseAFS = UsingAndroidFileServer(ProjectFile, Configuration, out _, out AFSToken, out _, out _, out _, bUseAFSWithoutToken);
 			bool IsAPK = string.Equals(Path.GetExtension(SourcePath), ".apk", StringComparison.OrdinalIgnoreCase);
 
 			// for the APK there's no easy/reliable way to get the date of the version installed, so
 			// we write this out to a dependency file in the demote dir and check it each time.
 			// current file time
 			DateTime LocalModifiedTime = File.GetLastWriteTime(SourcePath);
+			
+			// If not using AFS and the APK starts with AFS_, rename to use the normal one
+			if (!Globals.IsRunningDev && IsAPK && !UseAFS)
+			{
+				if (Path.GetFileName(SourcePath).StartsWith("AFS_"))
+				{
+					SourcePath = SourcePath.Replace("AFS_", "");
+				}
+			}
 
 			string QuotedSourcePath = SourcePath;
 			if (SourcePath.Contains(" "))
@@ -1027,7 +1105,9 @@ namespace Gauntlet
 					throw new AutomationException("Unsupported build type {0} for Android!", AppConfig.Build.GetType());
 				}
 
-				if (UsingAndroidFileServer(AppConfig.ProjectFile, Build.Configuration, out bAFSEnablePlugin, out AFSToken, out bIsShipping, out bAFSIncludeInShipping, out bAFSAllowExternalStartInShipping))
+				bUseAFSWithoutToken = Build.UseAFSWithoutToken;
+
+				if (UsingAndroidFileServer(AppConfig.ProjectFile, Build.Configuration, out bAFSEnablePlugin, out AFSToken, out bIsShipping, out bAFSIncludeInShipping, out bAFSAllowExternalStartInShipping, bUseAFSWithoutToken))
 				{
 					useADB = false;
 				}
@@ -1130,7 +1210,7 @@ namespace Gauntlet
 			FileReference ProjectFile = null, UnrealTargetConfiguration Configuration = UnrealTargetConfiguration.Unknown)
 		{
 			string AFSToken;
-			bool UseAFS = UsingAndroidFileServer(ProjectFile, Configuration, out _, out AFSToken, out _, out _, out _);
+			bool UseAFS = UsingAndroidFileServer(ProjectFile, Configuration, out _, out AFSToken, out _, out _, out _, bUseAFSWithoutToken);
 
 			IProcessResult AdbResult;
 			if (UseAFS)
@@ -1186,9 +1266,11 @@ namespace Gauntlet
 			bool bAFSIncludeInShipping;
 			bool bAFSAllowExternalStartInShipping;
 			bool useADB = true;
+
+			bUseAFSWithoutToken = Build.UseAFSWithoutToken;
 			if (AppConfig != null)
 			{
-				if (UsingAndroidFileServer(AppConfig.ProjectFile, Build.Configuration, out bAFSEnablePlugin, out AFSToken, out bIsShipping, out bAFSIncludeInShipping, out bAFSAllowExternalStartInShipping))
+				if (UsingAndroidFileServer(AppConfig.ProjectFile, Build.Configuration, out bAFSEnablePlugin, out AFSToken, out bIsShipping, out bAFSIncludeInShipping, out bAFSAllowExternalStartInShipping, bUseAFSWithoutToken))
 				{
 					useADB = false;
 				}
@@ -1310,7 +1392,7 @@ namespace Gauntlet
 				if (LocalDirectoryMappings.Count == 0)
 				{
 					Console.WriteLine("Populating Directory");
-					PopulateDirectoryMappings(Path.GetDirectoryName(DeviceArtifactPath));
+					PopulateDirectoryMappings(AppConfig);
 				}
 				foreach (UnrealFileToCopy FileToCopy in AppConfig.FilesToCopy)
 				{
@@ -1610,9 +1692,10 @@ namespace Gauntlet
 			}
 		}
 		public void StartRecording()
-		{	
+		{
+			bool bAlwaysUseAFS = (Install.AppConfig.Build as AndroidBuild)?.UseAFSWithoutToken ?? false;
 			// Ensure artifact directories exist
-			if (TargetDeviceAndroid.UsingAndroidFileServer(Install.ProjectFile, Install.Configuration, out _, out string AFSToken, out _, out _, out _))
+			if (TargetDeviceAndroid.UsingAndroidFileServer(Install.ProjectFile, Install.Configuration, out _, out string AFSToken, out _, out _, out _, bAlwaysUseAFS))
 			{
 				Install.AndroidDevice.RunAFSDeviceCommand(string.Format("-p \"{0}\" -k \"{1}\" mkdir \"^saved/Logs\"", Install.AndroidPackageName, AFSToken));
 			}
@@ -1876,7 +1959,7 @@ namespace Gauntlet
 
 		public static void RestoreBackupKeys()
 		{
-			string LocalKeyPath = Path.Combine(Environment.GetEnvironmentVariable("USERPROFILE"), ".android");
+			string LocalKeyPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".android");
 			string LocalKeyFile = Path.Combine(LocalKeyPath, "adbkey");
 			string LocalPubKeyFile = Path.Combine(LocalKeyPath, "adbkey.pub");
 			string BackupSentry = Path.Combine(LocalKeyPath, "gauntlet.inuse");
@@ -1967,7 +2050,7 @@ namespace Gauntlet
 
 					Log.Info("Using adb keys at {0}", KeyPath);
 
-					string LocalKeyPath = Path.Combine(Environment.GetEnvironmentVariable("USERPROFILE"), ".android");
+					string LocalKeyPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".android");
 					if(!Directory.Exists(LocalKeyPath))
 					{
 						Directory.CreateDirectory(LocalKeyPath);

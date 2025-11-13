@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SOutputLog.h"
+
+#include "Algo/BinarySearch.h"
 #include "ConsoleSettings.h"
 #include "Framework/Commands/UICommandInfo.h"
 #include "Framework/Text/IRun.h"
@@ -1216,6 +1218,8 @@ void SOutputLog::Construct( const FArguments& InArgs, bool bCreateDrawerDockButt
 	bEnableLoggingLimit = InArgs._LoggingLineLimit.IsSet();
 	LoggingLineLimit = InArgs._LoggingLineLimit.Get(10000);
 
+	OnCloseConsole = InArgs._OnCloseConsole;
+
 	MessagesTextMarshaller = FOutputLogTextLayoutMarshaller::Create(InArgs._Messages, &Filter);
 
 	MessagesTextBox = SNew(SMultiLineEditableTextBox)
@@ -1349,7 +1353,7 @@ void SOutputLog::Construct( const FArguments& InArgs, bool bCreateDrawerDockButt
 				return FOutputLogModule::Get().ShouldHideConsole() ? EVisibility::Collapsed : EVisibility::Visible;
 			}))
 			.OnConsoleCommandExecuted(this, &SOutputLog::OnConsoleCommandExecuted)
-			.OnCloseConsole(InArgs._OnCloseConsole)
+			.OnCloseConsole(OnCloseConsole)
 			// Always place suggestions above the input line for the output log widget
 			.SuggestionListPlacement(MenuPlacement_AboveAnchor) 
 		]
@@ -1779,6 +1783,8 @@ void SOutputLog::SetClearOnPIE(ECheckBoxState InValue)
 
 void SOutputLog::BuildInitialLogCategoryFilter(const FArguments& InArgs)
 {
+	Filter.AllowLogCategoryCallback = InArgs._AllowInitialLogCategory;
+
 	for (const auto& Message : InArgs._Messages)
 	{
 		const bool bIsDeselectedByDefault = InArgs._AllowInitialLogCategory.IsBound() && !InArgs._AllowInitialLogCategory.Execute(Message->Category);
@@ -2313,13 +2319,14 @@ TSharedRef<SWidget> SOutputLog::CreateDrawerDockButton()
 		return
 			SNew(SButton)
 			.ButtonStyle(FOutputLogStyle::Get(), "SimpleButton")
-			.ToolTipText(LOCTEXT("DockInLayout_Tooltip", "Docks this output log in the current layout.\nThe drawer will still be usable as a temporary log."))
-			.ContentPadding(FMargin(1, 0))
-			.Visibility_Lambda(
+			.ToolTipText_Lambda(
 				[]()
 				{
-					return FOutputLogModule::Get().GetOutputLogTab() == nullptr ? EVisibility::Visible : EVisibility::Hidden;
+					return !FOutputLogModule::Get().GetOutputLogTab().IsValid() ?
+						LOCTEXT("DockInLayout_Tooltip", "Docks this output log in the current layout.\nThe drawer will still be usable as a temporary log.") :
+						LOCTEXT("FocusOnDocked_Tooltip", "Close the drawer and focus on the currently docked output log.");
 				})
+			.ContentPadding(FMargin(1, 0))
 			.OnClicked(this, &SOutputLog::OnDockInLayoutClicked)
 			[
 				SNew(SHorizontalBox)
@@ -2337,7 +2344,13 @@ TSharedRef<SWidget> SOutputLog::CreateDrawerDockButton()
 				.Padding(4.0, 0.0f)
 				[
 					SNew(STextBlock)
-					.Text(LOCTEXT("DockInLayout", "Dock in Layout"))
+					.Text_Lambda(
+					[]()
+					{
+						return !FOutputLogModule::Get().GetOutputLogTab().IsValid() ?
+							LOCTEXT("DockInLayout", "Dock in Layout") :
+							LOCTEXT("FocusOnDocked", "Focus On Docked");
+					})
 					.ColorAndOpacity(FSlateColor::UseForeground())
 				]
 			];
@@ -2390,6 +2403,8 @@ FReply SOutputLog::OnDockInLayoutClicked()
 	{
 		FGlobalTabmanager::Get()->TryInvokeTab(OutputLogTabName);
 	}
+
+	OnCloseConsole.ExecuteIfBound();
 
 	return FReply::Handled();
 }
@@ -2500,22 +2515,23 @@ ELogLevelFilter FOutputLogFilter::GetMessageLevelFilter(const TSharedPtr<FOutput
 
 void FOutputLogFilter::AddAvailableLogCategory(const FName& LogCategory, TOptional<bool> InitiallySelected)
 {
-	// Use an insert-sort to keep AvailableLogCategories alphabetically sorted
-	int32 InsertIndex = 0;
-	for (InsertIndex = Categories.Num()-1; InsertIndex >= 0; --InsertIndex)
+	const int32 InsertIndex = Algo::LowerBoundBy(Categories, LogCategory, &FOutputLogCategorySettings::Name,
+		[](const FName& A, const FName& B)
+		{
+			return A.Compare(B) < 0;
+		});
+
+	const bool bCategoryExists = InsertIndex < Categories.Num() && Categories[InsertIndex].Name == LogCategory;
+	if (bCategoryExists)
 	{
-		FOutputLogCategorySettings& CheckCategory = Categories[InsertIndex];
-		// No duplicates
-		if (CheckCategory.Name == LogCategory)
-		{
-			return;
-		}
-		else if (CheckCategory.Name.Compare(LogCategory) < 0)
-		{
-			break;
-		}
+		return;
 	}
-	Categories.Insert({ LogCategory, InitiallySelected.Get(bSelectNewCategories) }, InsertIndex+1);
+
+	const bool bEnabled = InitiallySelected.IsSet()
+		? InitiallySelected.GetValue()
+		: (bSelectNewCategories && (!AllowLogCategoryCallback.IsBound() || AllowLogCategoryCallback.Execute(LogCategory)));
+
+	Categories.EmplaceAt(InsertIndex, LogCategory, bEnabled);
 }
 
 bool FOutputLogFilter::IsLogCategoryAvailable(const FName& LogCategory) const
@@ -2525,28 +2541,24 @@ bool FOutputLogFilter::IsLogCategoryAvailable(const FName& LogCategory) const
 
 FOutputLogCategorySettings* FOutputLogFilter::FindCategoryFilter(const FName& LogCategory)
 {
-	// TODO: Could in theory use a binary search as AddAvailableLogCategory() ensures `Categories` will be sorted.
-	for (FOutputLogCategorySettings& Item : Categories)
-	{
-		if (Item.Name == LogCategory)
+	const int32 FoundIndex = Algo::BinarySearchBy(Categories, LogCategory, &FOutputLogCategorySettings::Name,
+		[](const FName& A, const FName& B)
 		{
-			return &Item;
-		}
-	}
-	return nullptr;
+			return A.Compare(B) < 0;
+		});
+	
+	return FoundIndex != INDEX_NONE ? &Categories[FoundIndex] : nullptr;
 }
 
 const FOutputLogCategorySettings* FOutputLogFilter::FindCategoryFilter(const FName& LogCategory) const
 {
-	// TODO: Could in theory use a binary search as AddAvailableLogCategory() ensures `Categories` will be sorted.
-	for (const FOutputLogCategorySettings& Item : Categories)
-	{
-		if (Item.Name == LogCategory)
+	const int32 FoundIndex = Algo::BinarySearchBy(Categories, LogCategory, &FOutputLogCategorySettings::Name,
+		[](const FName& A, const FName& B)
 		{
-			return &Item;
-		}
-	}
-	return nullptr;
+			return A.Compare(B) < 0;
+		});
+
+	return FoundIndex != INDEX_NONE ? &Categories[FoundIndex] : nullptr;
 }
 
 void FOutputLogFilter::SetLogCategoryEnabled(const FName& LogCategory, bool bEnabled)
@@ -2596,4 +2608,3 @@ void FOutputLogFilter::ClearSelectedLogCategories()
 }
 #undef LOCTEXT_NAMESPACE
 
-#pragma optimize("", on)

@@ -821,7 +821,7 @@ public:
 };
 
 template<>
-class CONTROLRIG_API FSampleTrack<FInstancedStruct> : public UE::ControlRig::Internal::FSampleTrackShared<FInstancedStruct>
+class FSampleTrack<FInstancedStruct> : public UE::ControlRig::Internal::FSampleTrackShared<FInstancedStruct>
 {
 	using Base = FSampleTrackShared<FInstancedStruct>;
 public:
@@ -830,16 +830,16 @@ public:
 	virtual ~FSampleTrack() override {}
 	
 	// Specialized functions for this type.
-	virtual void Serialize(FArchive& InArchive) override;
-	virtual int32 GetSizePerValue() const override;
-	virtual void AddSampleFromProperty(const FProperty* InProperty, const uint8* InMemory) override;
-	virtual void GetSampleForProperty(int32 InTimeIndex, FSampleTrackIndex& InOutSampleTrackIndex, const FProperty* InProperty, uint8* OutMemory) const override;
+	CONTROLRIG_API virtual void Serialize(FArchive& InArchive) override;
+	CONTROLRIG_API virtual int32 GetSizePerValue() const override;
+	CONTROLRIG_API virtual void AddSampleFromProperty(const FProperty* InProperty, const uint8* InMemory) override;
+	CONTROLRIG_API virtual void GetSampleForProperty(int32 InTimeIndex, FSampleTrackIndex& InOutSampleTrackIndex, const FProperty* InProperty, uint8* OutMemory) const override;
 	
 	friend class FControlRigBasicsSampleTrackTest;
 };
 
 template<>
-class CONTROLRIG_API FSampleTrack<TArray<FInstancedStruct>> : public UE::ControlRig::Internal::FSampleTrackShared<TArray<FInstancedStruct>>
+class FSampleTrack<TArray<FInstancedStruct>> : public UE::ControlRig::Internal::FSampleTrackShared<TArray<FInstancedStruct>>
 {
 	using Base = FSampleTrackShared<TArray<FInstancedStruct>>;
 public:
@@ -848,17 +848,13 @@ public:
 	virtual ~FSampleTrack() override {}
 
 	// Specialized functions for this type.
-	virtual void Serialize(FArchive& InArchive) override;
+	CONTROLRIG_API virtual void Serialize(FArchive& InArchive) override;
 	virtual int32 GetSizePerValue() const override
 	{
 		return sizeof(TArray<FInstancedStruct>);
 	}
-	virtual void AddSampleFromProperty(const FProperty* InProperty, const uint8* InMemory) override;
-	virtual void GetSampleForProperty(int32 InTimeIndex, FSampleTrackIndex& InOutSampleTrackIndex, const FProperty* InProperty, uint8* OutMemory) const override;
+	CONTROLRIG_API virtual void AddSampleFromProperty(const FProperty* InProperty, const uint8* InMemory) override;
+	CONTROLRIG_API virtual void GetSampleForProperty(int32 InTimeIndex, FSampleTrackIndex& InOutSampleTrackIndex, const FProperty* InProperty, uint8* OutMemory) const override;
 
 	friend class FControlRigBasicsSampleTrackTest;
 };
-
-
-extern template class CONTROLRIG_API FSampleTrack<FInstancedStruct>;
-extern template class CONTROLRIG_API FSampleTrack<TArray<FInstancedStruct>>;

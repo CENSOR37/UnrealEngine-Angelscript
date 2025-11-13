@@ -32,11 +32,6 @@
 UNiagaraSimCache::FOnCacheBeginWrite	UNiagaraSimCache::OnCacheBeginWrite;
 UNiagaraSimCache::FOnCacheEndWrite		UNiagaraSimCache::OnCacheEndWrite;
 
-namespace FNiagaraSimCacheInternal
-{
-	FNiagaraDataInterfaceUtilities::FDataInterfaceSearchOptions DISearchOptions = { true };
-}
-
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 FNiagaraSimCacheCreateParameters FNiagaraSimCacheCreateParameters::CreateForDebugging()
@@ -319,6 +314,8 @@ bool UNiagaraSimCache::BeginWrite(FNiagaraSimCacheCreateParameters InCreateParam
 
 bool UNiagaraSimCache::BeginWrite(FNiagaraSimCacheCreateParameters InCreateParameters, UNiagaraComponent* NiagaraComponent, FNiagaraSimCacheFeedbackContext& FeedbackContext)
 {
+	UE::TWriteScopeLock RWGuard(RWLock);
+
 	check(PendingCommandsInFlight == 0);
 
 	OnCacheBeginWrite.Broadcast(this);
@@ -386,7 +383,14 @@ bool UNiagaraSimCache::BeginWrite(FNiagaraSimCacheCreateParameters InCreateParam
 	#if WITH_EDITORONLY_DATA
 		for ( const FNiagaraEmitterHandle& EmitterHandle : Helper.NiagaraSystem->GetEmitterHandles() )
 		{
-			EmitterHandle.GetInstance().GetEmitterData()->ForEachEnabledRenderer(
+			//-TODO:Stateless
+			FVersionedNiagaraEmitterData* EmitterData = EmitterHandle.GetInstance().GetEmitterData();
+			if (EmitterData == nullptr)
+			{
+				continue;
+			}
+
+			EmitterData->ForEachEnabledRenderer(
 				[&](UNiagaraRendererProperties* RenderProperties)
 				{
 					for (FNiagaraVariableBase BoundAttribute : RenderProperties->GetBoundAttributes())
@@ -421,7 +425,7 @@ bool UNiagaraSimCache::BeginWrite(FNiagaraSimCacheCreateParameters InCreateParam
 			CreateParameters.ExplicitCaptureAttributes.AddUnique(NameBuilder.ToString());
 		}
 
-		ForEachDataInterface(
+		FNiagaraDataInterfaceUtilities::ForEachDataInterface(
 			Helper.SystemInstance,
 			[&](const FNiagaraDataInterfaceUtilities::FDataInterfaceUsageContext& UsageContext)
 			{
@@ -433,8 +437,7 @@ bool UNiagaraSimCache::BeginWrite(FNiagaraSimCacheCreateParameters InCreateParam
 					}
 				}
 				return true;
-			},
-			FNiagaraSimCacheInternal::DISearchOptions
+			}
 		);
 	}
 
@@ -452,7 +455,7 @@ bool UNiagaraSimCache::BeginWrite(FNiagaraSimCacheCreateParameters InCreateParam
 	if ( CreateParameters.bAllowDataInterfaceCaching )
 	{
 		TSet<FNiagaraVariableBase> VisitedDataInterfaces;
-		ForEachDataInterface(
+		FNiagaraDataInterfaceUtilities::ForEachDataInterface(
 			Helper.SystemInstance,
 			[&](const FNiagaraVariableBase& Variable, UNiagaraDataInterface* DataInterface)
 			{
@@ -477,8 +480,7 @@ bool UNiagaraSimCache::BeginWrite(FNiagaraSimCacheCreateParameters InCreateParam
 					}
 				}
 				return true;
-			},
-			FNiagaraSimCacheInternal::DISearchOptions
+			}
 		);
 	}
 
@@ -523,6 +525,8 @@ bool UNiagaraSimCache::BeginAppend(FNiagaraSimCacheCreateParameters InCreatePara
 
 bool UNiagaraSimCache::BeginAppend(FNiagaraSimCacheCreateParameters InCreateParameters, UNiagaraComponent* NiagaraComponent, FNiagaraSimCacheFeedbackContext& FeedbackContext)
 {
+	UE::TWriteScopeLock RWGuard(RWLock);
+
 	check(PendingCommandsInFlight == 0);
 
 	OnCacheBeginWrite.Broadcast(this);
@@ -597,6 +601,8 @@ bool UNiagaraSimCache::WriteFrame(UNiagaraComponent* NiagaraComponent)
 
 bool UNiagaraSimCache::WriteFrame(UNiagaraComponent* NiagaraComponent, FNiagaraSimCacheFeedbackContext& FeedbackContext)
 {
+	UE::TWriteScopeLock RWGuard(RWLock);
+
 	FNiagaraSimCacheHelper Helper(NiagaraComponent);
 	if (Helper.HasValidSimulationData() == false)
 	{
@@ -733,7 +739,7 @@ bool UNiagaraSimCache::WriteFrame(UNiagaraComponent* NiagaraComponent, FNiagaraS
 		FString DataInterfaceName;
 		TSet<FNiagaraVariableBase> VisitedDataInterfaces;
 
-		ForEachDataInterface(
+		FNiagaraDataInterfaceUtilities::ForEachDataInterface(
 			Helper.SystemInstance,
 			[&](const FNiagaraVariableBase& Variable, UNiagaraDataInterface* DataInterface)
 			{
@@ -754,8 +760,7 @@ bool UNiagaraSimCache::WriteFrame(UNiagaraComponent* NiagaraComponent, FNiagaraS
 					}
 				}
 				return true;
-			},
-			FNiagaraSimCacheInternal::DISearchOptions
+			}
 		);
 
 		// A data interface failed to write information
@@ -771,6 +776,8 @@ bool UNiagaraSimCache::WriteFrame(UNiagaraComponent* NiagaraComponent, FNiagaraS
 
 bool UNiagaraSimCache::EndWrite(bool bAllowAnalytics)
 {
+	UE::TWriteScopeLock RWGuard(RWLock);
+
 	check(PendingCommandsInFlight == 0);
 	if ( CacheFrames.Num() == 0 )
 	{
@@ -917,6 +924,7 @@ bool UNiagaraSimCache::CanRead(UNiagaraSystem* NiagaraSystem)
 				{
 					bNeedsReadComponentMappingRecache = true;
 				}
+				++CacheVMIndex;
 			}
 		);
 	}
@@ -924,6 +932,10 @@ bool UNiagaraSimCache::CanRead(UNiagaraSystem* NiagaraSystem)
 
 	if (bNeedsReadComponentMappingRecache)
 	{
+		// This modifies the component mappings that concurrent reading could be using
+		// We should never really hit any concurrent readers while entering here, this is for safety
+		UE::TWriteScopeLock RWGuard(RWLock);
+
 		const int32 NumEmitters = NiagaraSystem->GetEmitterHandles().Num();
 		if (NumEmitters != CacheLayout.EmitterLayouts.Num())
 		{
@@ -962,6 +974,28 @@ bool UNiagaraSimCache::CanRead(UNiagaraSystem* NiagaraSystem)
 		CachedScriptVMIds.Shrink();
 #endif
 		bNeedsReadComponentMappingRecache = false;
+
+		// Determine if we can run async or not
+		bCanRunAsync = !HasStoredDataInterfaces();
+		if (bCanRunAsync)
+		{
+			bool bHasAnyPostReadDataInterface = false;
+			FNiagaraDataInterfaceUtilities::ForEachDataInterface(
+				NiagaraSystem,
+				[&bHasAnyPostReadDataInterface](const FNiagaraDataInterfaceUtilities::FDataInterfaceUsageContext& DIContext)->bool
+				{
+					if (Cast<INiagaraSimCacheCustomStorageInterface>(DIContext.DataInterface) != nullptr)
+					{
+						bHasAnyPostReadDataInterface = true;
+					}
+					return !bHasAnyPostReadDataInterface;
+				}
+			);
+			if (bHasAnyPostReadDataInterface)
+			{
+				bCanRunAsync = false;
+			}
+		}
 	}
 
 	return true;
@@ -969,11 +1003,13 @@ bool UNiagaraSimCache::CanRead(UNiagaraSystem* NiagaraSystem)
 
 bool UNiagaraSimCache::Read(float TimeSeconds, FNiagaraSystemInstance* SystemInstance) const
 {
+	UE::TReadScopeLock RWGuard(RWLock);
+
 	// Adjust time to match our allow resolution
 	TimeSeconds = FMath::RoundToFloat(TimeSeconds * CacheAgeResolution) / CacheAgeResolution;
 
 	const float RelativeTime = FMath::Max(TimeSeconds - StartSeconds, 0.0f);
-	if ( RelativeTime > DurationSeconds )
+	if ( RelativeTime > DurationSeconds || CacheFrames.Num() == 0 )
 	{
 		// Complete
 		return false;
@@ -1027,6 +1063,8 @@ bool UNiagaraSimCache::Read(float TimeSeconds, FNiagaraSystemInstance* SystemIns
 
 bool UNiagaraSimCache::ReadFrame(int32 FrameIndex, float FrameFraction, FNiagaraSystemInstance* SystemInstance) const
 {
+	UE::TReadScopeLock RWGuard(RWLock);
+
 	FNiagaraSimCacheHelper Helper(SystemInstance);
 	if ( !Helper.HasValidSimulation() )
 	{
@@ -1104,7 +1142,7 @@ bool UNiagaraSimCache::ReadFrame(int32 FrameIndex, float FrameFraction, FNiagara
 
 		bool bDataInterfacesSucess = true;
 
-		ForEachDataInterface(
+		FNiagaraDataInterfaceUtilities::ForEachDataInterface(
 			Helper.SystemInstance,
 			[&](const FNiagaraVariableBase& Variable, UNiagaraDataInterface* DataInterface)
 			{
@@ -1167,8 +1205,7 @@ bool UNiagaraSimCache::ReadFrame(int32 FrameIndex, float FrameFraction, FNiagara
 					}
 				}
 				return true;
-			},
-			FNiagaraSimCacheInternal::DISearchOptions
+			}
 		);
 
 

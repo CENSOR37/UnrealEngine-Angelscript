@@ -211,7 +211,6 @@ void FShaderParameterMap::UpdateHash(FSHA1& HashState) const
 	}
 }
 
-bool FShaderType::bInitializedSerializationHistory = false;
 
 static TArray<FShaderType*>& GetSortedShaderTypes(FShaderType::EShaderTypeForDynamicCast Type)
 {
@@ -288,10 +287,6 @@ FShaderType::FShaderType(
 {
 	FTypeLayoutDesc::Register(InTypeLayout);
 
-	// This will trigger if an IMPLEMENT_SHADER_TYPE was in a module not loaded before InitializeShaderTypes
-	// Shader types need to be implemented in modules that are loaded before that
-	checkf(!bInitializedSerializationHistory, TEXT("Shader type was loaded after engine init, use ELoadingPhase::PostConfigInit on your module to cause it to load earlier."));
-
 	//make sure the name is shorter than the maximum serializable length
 	check(FCString::Strlen(InName) < NAME_SIZE);
 
@@ -318,6 +313,7 @@ FShaderType::~FShaderType()
 	SortedTypes.RemoveAt(SortedIndex);
 }
 
+bool FShaderTypeRegistration::bShaderTypesInitialized = false;
 static TArray<const FShaderTypeRegistration*>* GShaderTypeRegistrationInstances = nullptr;
 TArray<const FShaderTypeRegistration*>& FShaderTypeRegistration::GetInstances()
 {
@@ -335,6 +331,12 @@ void FShaderTypeRegistration::CommitAll()
 		FShaderType& ShaderType = Instance->LazyShaderTypeAccessor(); // constructs and registers type
 	}
 	GetInstances().Empty();
+	bShaderTypesInitialized = true;
+}
+
+bool FShaderTypeRegistration::AreShaderTypesInitialized()
+{
+	return bShaderTypesInitialized;
 }
 
 TLinkedList<FShaderType*>*& FShaderType::GetTypeList()
@@ -626,8 +628,6 @@ void FShaderType::Initialize(const TMap<FString, TArray<const TCHAR*> >& ShaderF
 #endif
 	}
 #endif // WITH_EDITOR
-
-	bInitializedSerializationHistory = true;
 }
 
 int32 FShaderMapPointerTable::AddIndexedPointer(const FTypeLayoutDesc& TypeDesc, void* Ptr)
@@ -1736,7 +1736,7 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 	{
 		static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.ClearCoatNormal"));
 		KeyGen.AppendSeparator();
-		KeyGen.Append((CVar && CVar->GetValueOnAnyThread() != 0) ? TEXT("CCBN") : TEXT("NoCCBN"));
+		KeyGen.Append((CVar && CVar->GetValueOnAnyThread() != 0 && (!IsMobilePlatform(Platform) || MobileSupportsSM5MaterialNodes(Platform))) ? TEXT("CCBN") : TEXT("NoCCBN"));
 	}
 
 	{
@@ -1974,8 +1974,7 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 		}
 
 		{
-			static IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Mobile.AllowDitheredLODTransition"));
-			if (CVar && CVar->GetInt() != 0)
+			if (FReadOnlyCVARCache::MobileAllowDitheredLODTransition(Platform))
 			{
 				KeyGen.AppendSeparator();
 				KeyGen.Append(TEXT("DLODT"));
@@ -2031,17 +2030,20 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 					KeyGen.AppendSeparator();
 					KeyGen.Append(TEXT("MobFCR"));
 				}
+
+				if (AreMobileScreenSpaceReflectionsEnabled(Platform))
+				{
+					KeyGen.AppendSeparator();
+					KeyGen.Append(TEXT("MobSSR"));
+				}
 			}
 		}
 
 		{
 			static IConsoleVariable* MobileGTAOPreIntegratedTextureTypeCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Mobile.GTAOPreIntegratedTextureType"));
-			static IConsoleVariable* MobileAmbientOcclusionCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Mobile.AmbientOcclusion"));
 			int32 GTAOPreIntegratedTextureType = MobileGTAOPreIntegratedTextureTypeCVar ? MobileGTAOPreIntegratedTextureTypeCVar->GetInt() : 0;
-			if (MobileAmbientOcclusionCVar && MobileAmbientOcclusionCVar->GetInt() != 0 && IsMobileHDR())
+			if (IsMobileHDR())
 			{
-				KeyGen.AppendSeparator();
-				KeyGen.Append(TEXT("MobileAO"));
 				KeyGen.AppendSeparator();
 				KeyGen.Append(GTAOPreIntegratedTextureType);
 			}
@@ -2074,16 +2076,16 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 			KeyGen.Append(TEXT("MobFDP"));
 		}
 
-		if (AreMobileScreenSpaceReflectionsEnabled(Platform))
-		{
-			KeyGen.AppendSeparator();
-			KeyGen.Append(TEXT("MobSSR"));
-		}
-
 		if (MobileAllowFramebufferFetch(Platform) == false)
 		{
 			KeyGen.AppendSeparator();
 			KeyGen.Append(TEXT("NoFBF"));
+		}
+
+		if (MobileRequiresSceneDepthAux(Platform))
+		{
+			KeyGen.AppendSeparator();
+			KeyGen.Append(TEXT("DAux"));
 		}
 	}
 	else
@@ -2167,14 +2169,12 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 		bool bEnableMathOptimisations = true;
 		bool bForceFloats = false;
         bool bSupportAppleA8 = false;
-		int32 IndirectArgumentTier = 0;
 		bool bMetalOptimizeBySize = false;
 
 		if (IsPCPlatform(Platform))
 		{
 			GConfig->GetBool(TEXT("/Script/MacTargetPlatform.MacTargetSettings"), TEXT("UseFastIntrinsics"), bAllowFastIntrinsics, GEngineIni);
 			GConfig->GetBool(TEXT("/Script/MacTargetPlatform.MacTargetSettings"), TEXT("EnableMathOptimisations"), bEnableMathOptimisations, GEngineIni);
-			GConfig->GetInt(TEXT("/Script/MacTargetPlatform.MacTargetSettings"), TEXT("IndirectArgumentTier"), IndirectArgumentTier, GEngineIni);
 			GConfig->GetBool(TEXT("/Script/MacTargetPlatform.MacTargetSettings"), TEXT("MetalOptimizeBySize"), bMetalOptimizeBySize, GEngineIni);
 		}
 		else
@@ -2182,7 +2182,6 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 			GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("UseFastIntrinsics"), bAllowFastIntrinsics, GEngineIni);
 			GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("EnableMathOptimisations"), bEnableMathOptimisations, GEngineIni);
 			GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("ForceFloats"), bForceFloats, GEngineIni);
-			GConfig->GetInt(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("IndirectArgumentTier"), IndirectArgumentTier, GEngineIni);
             GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bSupportAppleA8"), bSupportAppleA8, GEngineIni);
 			GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("MetalOptimizeBySize"), bMetalOptimizeBySize, GEngineIni);
 		}
@@ -2220,7 +2219,6 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
         
 		KeyGen.AppendSeparator();
 		KeyGen.Append(TEXT("IAB"));
-		KeyGen.Append(IndirectArgumentTier);
 		
 		// Shaders built for archiving - for Metal that requires compiling the code in a different way so that we can strip it later
 		bool bArchive = false;
@@ -2246,15 +2244,11 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 	// Is DXC shader compiler enabled for this platform?
 	KeyGen.AppendSeparator();
 	KeyGen.Append(IsDxcEnabledForPlatform(Platform) ? TEXT("DXC1") : TEXT("DXC0"));
-
-	if (IsFeatureLevelSupported(Platform, ERHIFeatureLevel::SM5))
+	
+	if (IsStencilForLODDitherEnabled(Platform))
 	{
-		static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.StencilForLODDither"));
-		if (CVar && CVar->GetValueOnAnyThread() > 0)
-		{
-			KeyGen.AppendSeparator();
-			KeyGen.Append(TEXT("SD"));
-		}
+		KeyGen.AppendSeparator();
+		KeyGen.Append(TEXT("SD"));
 	}
 
 	{
@@ -2364,10 +2358,28 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 	}
 
 	{
+		static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.VolumetricCloud.Support"));
+		if (CVar && CVar->GetValueOnAnyThread() > 0)
+		{
+			KeyGen.AppendSeparator();
+			KeyGen.Append(TEXT("VCLOUD"));
+		}
+	}
+
+	{
 		if (DoesProjectSupportExpFogMatchesVolumetricFog())
 		{
 			KeyGen.AppendSeparator();
 			KeyGen.Append(TEXT("EXPVFOG"));
+		}
+	}
+
+	{
+		static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.ClusteredDeferredShading.EnableForProject"));
+		if (CVar && CVar->GetValueOnAnyThread() > 0)
+		{
+			KeyGen.AppendSeparator();
+			KeyGen.Append(TEXT("CLUDEFF"));
 		}
 	}
 
@@ -2466,12 +2478,6 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 			KeyGen.Append(TEXT("HIDDENCONV"));
 		}
 
-		if (Substrate::IsBackCompatibilityEnabled())
-		{
-			KeyGen.AppendSeparator();
-			KeyGen.Append(TEXT("BACKCOMPAT"));
-		}
-
 		if (Substrate::IsOpaqueRoughRefractionEnabled(Platform))
 		{
 			KeyGen.AppendSeparator();
@@ -2484,7 +2490,7 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 			KeyGen.Append(TEXT("STRTNRMQ"));
 		}
 
-		if (Substrate::IsAdvancedVisualizationEnabled())
+		if (Substrate::IsAdvancedVisualizationEnabled(Platform))
 		{
 			KeyGen.AppendSeparator();
 			KeyGen.Append(TEXT("ADVDEBUG"));
@@ -2517,7 +2523,9 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 
 	{
 		static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Material.RoughDiffuse"));
-		if (CVar && CVar->GetValueOnAnyThread() > 0)
+		const bool bSubstrateRough = Substrate::IsSubstrateEnabled() && Substrate::IsRoughDiffuseEnabled(Platform);
+		const bool bMaterialtRough = CVar && CVar->GetValueOnAnyThread() > 0;
+		if (bSubstrateRough || bMaterialtRough)
 		{
 			KeyGen.AppendSeparator();
 			KeyGen.Append(TEXT("MATRDIFF"));
@@ -2555,6 +2563,32 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 		{
 			KeyGen.AppendSeparator();
 			KeyGen.Append(TEXT("MATENERGY"));
+		}
+	}
+
+	{
+		int32 MaterialShadingPathOverride = GetMaterialShadingPathNodeOverride(Platform);
+		if (MaterialShadingPathOverride != -1)
+		{
+			KeyGen.AppendSeparator();
+			switch (ERHIShadingPath::Type(MaterialShadingPathOverride))
+			{
+				case ERHIShadingPath::Deferred:
+					KeyGen.Append(TEXT("MATSPD"));
+					break;
+				case ERHIShadingPath::Forward:
+					KeyGen.Append(TEXT("MATSPF"));
+					break;
+				case ERHIShadingPath::Mobile:
+					KeyGen.Append(TEXT("MATSPM"));
+					break;
+			}
+		}
+
+		if (MobileSupportsSM5MaterialNodes(Platform))
+		{
+			KeyGen.AppendSeparator();
+			KeyGen.Append(TEXT("MATMOBSM5"));
 		}
 	}
 
@@ -2722,23 +2756,26 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 		KeyGen.Append(TEXT("MS_T1"));
 	}
 
-	if (RHIGetBindlessSupport(Platform) != ERHIBindlessSupport::Unsupported)
+	if (FDataDrivenShaderPlatformInfo::GetSupportsBindless(Platform))
 	{
-		const ERHIBindlessConfiguration ResourcesConfig = UE::ShaderCompiler::GetBindlessResourcesConfiguration(ShaderFormatName);
-		const ERHIBindlessConfiguration SamplersConfig = UE::ShaderCompiler::GetBindlessSamplersConfiguration(ShaderFormatName);
-
-		if (ResourcesConfig != ERHIBindlessConfiguration::Disabled)
+		const ERHIBindlessConfiguration BindlessConfig = UE::ShaderCompiler::GetBindlessConfiguration(Platform);
+		if (BindlessConfig != ERHIBindlessConfiguration::Disabled)
 		{
 			KeyGen.AppendSeparator();
-			KeyGen.Append(ResourcesConfig == ERHIBindlessConfiguration::RayTracingShaders ?
-				TEXT("BNDLSRTRES") : TEXT("BNDLSRES"));
-		}
+			KeyGen.Append("BNDLS");
 
-		if (SamplersConfig != ERHIBindlessConfiguration::Disabled)
-		{
-			KeyGen.AppendSeparator();
-			KeyGen.Append(SamplersConfig == ERHIBindlessConfiguration::RayTracingShaders ?
-				TEXT("BNDLSRTSAM") : TEXT("BNDLSSAM"));
+			switch (BindlessConfig)
+			{
+			case ERHIBindlessConfiguration::RayTracing:
+				KeyGen.Append("RT");
+				break;
+			case ERHIBindlessConfiguration::Minimal:
+				KeyGen.Append("MIN");
+				break;
+			case ERHIBindlessConfiguration::All:
+				KeyGen.Append("ALL");
+				break;
+			}
 		}
 	}
 
@@ -2794,6 +2831,18 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 	{
 		KeyGen.AppendSeparator();
 		KeyGen.Append(TEXT("VED"));
+	}
+
+	if (VelocitySupportsTemporalResponsiveness(Platform))
+	{
+		KeyGen.AppendSeparator();
+		KeyGen.Append(TEXT("VTR"));
+	}
+	
+	if (VelocitySupportsPixelShaderMotionVectorWorldOffset(Platform))
+	{
+		KeyGen.AppendSeparator();
+		KeyGen.Append(TEXT("VPSMVWO"));
 	}
 
 	{
@@ -2867,6 +2916,10 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 		KeyGen.Append(CVarAllowSpline ? CVarAllowSpline->GetInt() : 0);
 		KeyGen.AppendDebugText(TEXT("Skinned"));
 		KeyGen.Append(CVarAllowSkinned ? CVarAllowSkinned->GetInt() : 0);
+		KeyGen.AppendDebugText(TEXT("Assemblies"));
+		KeyGen.Append(NaniteAssembliesSupported() ? 1 : 0);
+		KeyGen.AppendDebugText(TEXT("Voxels"));
+		KeyGen.Append(NaniteVoxelsSupported() ? 1 : 0);
 	}
 }
 

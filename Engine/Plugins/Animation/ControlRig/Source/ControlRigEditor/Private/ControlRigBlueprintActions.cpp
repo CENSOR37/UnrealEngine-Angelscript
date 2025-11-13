@@ -2,7 +2,7 @@
 
 #include "ControlRigBlueprintActions.h"
 #include "ControlRigBlueprintFactory.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "ControlRig.h"
 #include "Editor/RigVMEditorStyle.h"
 #include "IControlRigEditorModule.h"
@@ -310,9 +310,20 @@ UControlRigBlueprint* FControlRigBlueprintActions::CreateControlRigFromSkeletalM
 
 USkeletalMesh* FControlRigBlueprintActions::GetSkeletalMeshFromControlRigBlueprint(const FAssetData& InAsset)
 {
-	if (InAsset.GetClass() != UControlRigBlueprint::StaticClass())
+	// The asset could be a UControlRigBlueprint, or a UControlRigBlueprintGeneratedClass (in the case of a UEFN rig)
+	
+	if (InAsset.GetClass() != UControlRigBlueprint::StaticClass()
+		&& InAsset.GetClass() != UControlRigBlueprintGeneratedClass::StaticClass())
 	{
 		return nullptr;
+	}
+
+	if (const UControlRigBlueprintGeneratedClass* Class = Cast<UControlRigBlueprintGeneratedClass>(InAsset.GetAsset()))
+	{
+		if(Class->PreviewSkeletalMesh.IsValid())
+		{
+			return Cast<USkeletalMesh>(Class->PreviewSkeletalMesh.TryLoad());
+		}
 	}
 	
 	if (const UControlRigBlueprint* Blueprint = Cast<UControlRigBlueprint>(InAsset.GetAsset()))
@@ -354,13 +365,20 @@ void FControlRigBlueprintActions::OnSpawnedSkeletalMeshActorChanged(UObject* InO
 	{
 		ASkeletalMeshActor* MeshActor = Cast<ASkeletalMeshActor>(InObject);
 		check(MeshActor);
-		UControlRigBlueprint* RigBlueprint = Cast<UControlRigBlueprint>(InAsset);
-		if (RigBlueprint == nullptr)
+		UClass* ControlRigClass = nullptr;
+		if (UControlRigBlueprint* RigBlueprint = Cast<UControlRigBlueprint>(InAsset))
+		{
+			ControlRigClass = RigBlueprint->GeneratedClass;
+		}
+		else if(UControlRigBlueprintGeneratedClass* GeneratedClass = Cast<UControlRigBlueprintGeneratedClass>(InAsset))
+		{
+			ControlRigClass = GeneratedClass;
+		}
+
+		if (!ControlRigClass)
 		{
 			return;
 		}
-
-		UClass* ControlRigClass = RigBlueprint->GeneratedClass;
 
 		TGuardValue<bool> DisableTrackCreation(FControlRigParameterTrackEditor::bAutoGenerateControlRigTrack, false);
 

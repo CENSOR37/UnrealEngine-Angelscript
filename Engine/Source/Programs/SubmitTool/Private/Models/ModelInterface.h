@@ -128,9 +128,11 @@ public:
 
 	void ValidateChangelist() const													{ ValidationService->QueueAll(); }
 	void ValidateSingle(const FName& ValidatorId, bool bForce = true)				{ ValidationService->QueueSingle(ValidatorId, bForce); }
+	void ToggleValidator(const FName& ValidatorId);
 	void ValidateCLDescription() const												{ ValidationService->StopTasksByArea(ETaskArea::Changelist); ValidationService->QueueByArea(ETaskArea::Changelist); }
 	bool IsCLValid() const															{ return ValidationService->GetIsRunSuccessful(!IsIntegrationRequired()); }
 	bool CanLaunchPreflight() const;
+	void EvaluateDisabledValidatorsTag();
 	void ReevaluateSubmitToolTag();
 	void UpdateSubmitToolTag(bool InbAdd);
 	bool HasSubmitToolTag() const;
@@ -173,7 +175,7 @@ public:
 	bool IsSubmitBlocked() const													{ return SubmitToolState == ESubmitToolAppState::SubmitLocked; }
 	void DeleteShelvedFiles() const													{ ChangelistService->DeleteShelvedFiles(DeleteShelveCallback); }
 
-	void RequestPreflight();
+	void RequestPreflight(bool bForceStart = false);
 	bool IsPreflightRequestInProgress() const										{ return PreflightService->IsRequestInProgress(); }
 	bool IsPreflightQueued() const													{ return bPreflightQueued; }
 	void RefreshPreflightInformation() const										{ PreflightService->FetchPreflightInfo(); UE_LOG(LogSubmitTool, Log, TEXT("Requesting preflight information...")); }
@@ -191,9 +193,9 @@ public:
 
 	TSharedRef<FSubmitToolServiceProvider> GetServiceProvider() { return ServiceProvider.ToSharedRef(); }
 
-	TSharedPtr<FJiraService> GetJiraService() { return this->JiraService; }
-	TSharedPtr<FSwarmService> GetSwarmService() { return this->SwarmService; }
-	TSharedPtr<FPreflightService> GetPreflightService() { return this->PreflightService; }
+	TWeakPtr<FJiraService> GetJiraService() { return this->JiraService; }
+	TWeakPtr<FSwarmService> GetSwarmService() { return this->SwarmService; }
+	TWeakPtr<FPreflightService> GetPreflightService() { return this->PreflightService; }
 
 	bool bIsUserInAllowlist = false;
 

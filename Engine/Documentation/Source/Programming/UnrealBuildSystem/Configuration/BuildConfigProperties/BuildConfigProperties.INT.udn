@@ -2,7 +2,7 @@ Availability: NoPublish
 Title: Build Configuration Properties Page
 Crumbs:
 Description: This is a procedurally generated markdown page.
-Version: 5.6
+Version: 5.7
 
 ### BuildConfiguration
 
@@ -59,6 +59,8 @@ $ UndefinedIdentifierWarningLevel : Indicates what warning/error level to treat 
 
 $ SwitchUnhandledEnumeratorWarningLevel : Indicates what warning/error level to treat unhandled enumerators in switches on enumeration-typed values. MSVC - 4061 - https://learn.microsoft.com/en-us/cpp/error-messages/compiler-warnings/compiler-warning-level-4-c4061 44061 - Note: The extra 4 is not a typo, /wLXXXX sets warning XXXX to level L Clang - https://clang.llvm.org/docs/DiagnosticsReference.html#wswitch-enum
 
+$ ShortenSizeTToIntWarningLevel : The compiler detected a conversion from size_t to a smaller type. MSVC - https://learn.microsoft.com/en-us/cpp/error-messages/compiler-warnings/compiler-warning-level-3-c4267 4267 - 'var' : conversion from 'size_t' to 'type', possible loss of data
+
 $ DeprecationWarningLevel : Indicates what warning/error level to treat usages of functions, methods, or variables, that are marked as deprecated. Clang - https://clang.llvm.org/docs/DiagnosticsReference.html#wdeprecated-declarations
 
 $ PCHPerformanceIssueWarningLevel : Indicates what warning/error level to treat potential PCH performance issues.
@@ -93,6 +95,8 @@ $ bAutoRTFMClosedStaticLinkage : Whether to link closed function declarations st
 
 $ bUseInlining : Enable inlining for all modules.
 
+$ bWithLiveCoding : Whether to enable support for live coding
+
 $ bUseDebugLiveCodingConsole : Whether to enable support for live coding
 
 $ bUseXGEController : Whether the XGE controller worker and modules should be included in the engine build. These are required for distributed shader compilation using the XGE interception interface.
@@ -121,8 +125,6 @@ $ bValidateFormatStrings : Emits compilation errors for incorrect UE_LOG format 
 
 $ bWarningsAsErrors : Whether to enable all warnings as errors. UE enables most warnings as errors already, but disables a few (such as deprecation warnings).
 
-$ bUndefinedIdentifierErrors : Forces the use of undefined identifiers in conditional expressions to be treated as errors.
-
 $ bRetainFramePointers : Forces frame pointers to be retained this is usually required when you want reliable callstacks e.g. mallocframeprofiler
 
 $ bUseFastMonoCalls : New Monolithic Graphics drivers have optional "fast calls" replacing various D3d functions
@@ -133,13 +135,13 @@ $ bDisableModuleNumIncludedBytesPerUnityCPPOverride : Disables overrides that ar
 
 $ bStressTestUnity : Whether to stress test the C++ unity build robustness by including all C++ files files in a project from a single unified file.
 
-$ bDetailedUnityFiles : Whether to add additional information to the unity files, such as '_of_X' in the file name. Not recommended.
-
-$ bDisableDebugInfo : Whether to globally disable debug info generation; Obsolete, please use TargetRules.DebugInfoMode instead
-
 $ DebugInfo : How much debug info should be generated. See DebugInfoMode enum for more details
 
 $ DebugInfoLineTablesOnly : True if only debug line number tables should be emitted in debug information for compilers that support doing so. Overrides TargetRules.DebugInfo See https://clang.llvm.org/docs/UsersManual.html#cmdoption-gline-tables-only for more information
+
+$ DebugInfoNoInlineLineTables : True if debug line number tables should be omitted in debug information for inline functions, compilers that support doing so.
+
+$ DebugInfoSimpleTemplateNames : True if template type names should be simplified to reduce the size of debug info for compilers that support doing so.
 
 $ bDisableDebugInfoForGeneratedCode : Whether to disable debug info generation for generated files. This improves link times and reduces pdb size for modules that have a lot of generated glue code.
 
@@ -153,11 +155,11 @@ $ bDeterministic : Set flags require for deterministic compiling and linking. En
 
 $ bUseVFS : Experimental work in progress: Set flags to use toolchain virtual file system support, to generate consistent pathing in outputs
 
+$ CacheSalt : Salt value to modify cache bucket calculation, can be used to invalidate cached actions outputs
+
 $ bChainPCHs : Whether PCHs should be chained when compiling with clang.
 
 $ bForceIncludePCHHeadersForGenCppFilesWhenPCHIsDisabled : Whether PCH headers should be force included for gen.cpp files when PCH is disabled.
-
-$ bPreprocessDepends : Generate dependency files by preprocessing. This is only recommended when distributing builds as it adds additional overhead.
 
 $ StaticAnalyzer : Whether static code analysis should be enabled.
 
@@ -185,6 +187,8 @@ $ ThinLTOCacheDirectory : Directory where to put the ThinLTO cache on supported 
 
 $ ThinLTOCachePruningArguments : Arguments that will be applied to prune the ThinLTO cache on supported platforms. Arguments will only be applied if ThinLTOCacheDirectory is set.
 
+$ bThinLTODistributed : When ThinLTO is enabled we use distributed linking if supported This can save a lot of time for large binaries
+
 $ bPGOProfile : Whether to enable Profile Guided Optimization (PGO) instrumentation in this build.
 
 $ bPGOOptimize : Whether to optimize this build with Profile Guided Optimization (PGO).
@@ -206,8 +210,6 @@ $ bUseCheckedPhysXLibraries : True if Development and Release builds should use 
 $ bCheckLicenseViolations : Tells the UBT to check if module currently being built is violating EULA.
 
 $ bBreakBuildOnLicenseViolation : Tells the UBT to break build if module currently being built is violating EULA.
-
-$ bUseFastPDBLinking : Whether to use the :FASTLINK option when building with /DEBUG to create local PDBs on Windows. Fast, but currently seems to have problems finding symbols in the debugger.
 
 $ bCreateMapFile : Outputs a map file as part of the build.
 
@@ -241,9 +243,17 @@ $ MinCpuArchX64 : Direct the compiler to generate AVX instructions wherever SSE 
 
 $ MinArm64CpuTarget : Select a minimum ARM64 target CPU. This will change what ARMv8(9)-A ISA + extension code will be compiled for. Changing it from default will guarantee not to work on all ARM64 CPUs. Currently supported by clang compiler only
 
+$ bDetailedUnityFiles : Whether to add additional information to the unity files, such as '_of_X' in the file name. Not recommended.
+
+$ bDisableDebugInfo : Whether to globally disable debug info generation; Obsolete, please use TargetRules.DebugInfoMode instead
+
+$ bUndefinedIdentifierErrors : Forces the use of undefined identifiers in conditional expressions to be treated as errors.
+
 $ ActionStallReportTime : Number of second of no completed actions to trigger an action stall report. If zero, stall reports will not be enabled.
 
 $ ActionStallTerminateTime : Number of second of no completed actions to trigger to terminate the queue. If zero, force termination not be enabled.
+
+$ bPrioritizeDependencyScanning : When enabled, dependency scanning is prioritized to avoid being slowed down by running local jobs.
 
 $ bStopSNDBSCompilationAfterErrors : When enabled, SN-DBS will stop compiling targets after a compile error occurs.  Recommended, as it saves computing resources for others.
 
@@ -257,25 +267,29 @@ $ BaseLogFileName : Specifies the file to use for logging.
 
 $ IWYUBaseLogFileName : Specifies the file to use for logging.
 
-$ bStripSymbols : Whether to strip iOS symbols or not (implied by Shipping config).
+$ bStripSymbols : Whether to strip symbols or not (implied by Shipping config).
 
-$ bUseDSYMFiles : Enables the generation of .dsym files. This can be disabled to enable faster iteration times during development.
+$ bCreateStripFlagFile : Whether to create a ".stripped" file when stripping symbols or not.
 
 $ bSkipClangValidation : Disables clang build verification checks on static libraries
 
 $ bEnableAddressSanitizer : Enables address sanitizer (ASan)
 
-$ bEnableLibFuzzer : Enables LibFuzzer.
-
 $ bEnableThreadSanitizer : Enables thread sanitizer (TSan).
 
 $ bEnableUndefinedBehaviorSanitizer : Enables undefined behavior sanitizer (UBSan)
+
+$ bUseDSYMFiles : Enables the generation of .dsym files. This can be disabled to enable faster iteration times during development.
+
+$ bEnableLibFuzzer : Enables LibFuzzer.
 
 $ bEnableMemorySanitizer : Enables memory sanitizer (MSan)
 
 $ bTuneDebugInfoForLLDB : Turns on tuning of debug info for LLDB
 
 $ bDisableDumpSyms : Whether to globally disable calling dump_syms
+
+$ bDisableStripSymbols : Whether to globally skip symbol stripping
 
 $ bEnableInstrumentation : Enables instrumentation.
 
@@ -337,7 +351,7 @@ $ bVCFastFail : True if /fastfail should be passed to the msvc compiler and link
 
 $ bVCExtendedWarningInfo : True if /d2ExtendedWarningInfo should be passed to the compiler and /d2:-ExtendedWarningInfo to the linker
 
-$ bClangStandaloneDebug : True if optimizations to reduce the size of debug information should be disabled See https://clang.llvm.org/docs/UsersManual.html#cmdoption-fstandalone-debug for more information
+$ bClangStandaloneDebug : True if optimizations to reduce the size of debug information should be disabled. Disabling this option can decrease pdb size but may degrade the debugging experience. See https://clang.llvm.org/docs/UsersManual.html#cmdoption-fstandalone-debug for more information
 
 $ bAllowClangLinker : True if we should use the Clang linker (LLD) when we are compiling with Clang or Intel oneAPI, otherwise we use the MSVC linker.
 
@@ -346,16 +360,6 @@ $ bAllowRadLinker : True if we should use the Rad linker
 $ WindowsSdkVersion : The specific Windows SDK version to use. This may be a specific version number (for example, "8.1", "10.0" or "10.0.10150.0"), or the string "Latest", to select the newest available version. By default, and if it is available, we use the Windows SDK version indicated by WindowsPlatform.DefaultWindowsSdkVersion (otherwise, we use the latest version).
 
 $ bWriteSarif : Whether .sarif files containing errors and warnings are written alongside each .obj, if supported
-
-$ bUpdatedCPPMacro : Enables updated __cplusplus macro (/Zc:__cplusplus).
-
-$ bStrictInlineConformance : Enables inline conformance (Remove unreferenced COMDAT) (/Zc:inline).
-
-$ bStrictPreprocessorConformance : Enables new preprocessor conformance (/Zc:preprocessor). This is always enabled for C++20 modules.
-
-$ bStrictEnumTypesConformance : Enables enum types conformance (/Zc:enumTypes) in VS2022 17.4 Preview 4.0+.
-
-$ bStrictODRViolationConformance : Enables enforcing standard C++ ODR violations (/Zc:checkGwOdr) in VS2022 17.5 Preview 2.0+
 
 $ bStripPrivateSymbols : Whether to request the linker create a stripped pdb file as part of the build. If enabled the full debug pdb will have the extension .full.pdb
 
@@ -391,7 +395,17 @@ $ ToolchainVersionWarningLevel : Warning level when reporting toolchains that ar
 
 $ bStrictConformanceMode : Enables strict standard conformance mode (/permissive-).
 
-$ bDisableVolatileMetadata : Volatile Metadata is enabled by default and improves x64 emulation on arm64, but may come at a small perfomance cost (/volatileMetadata-).
+$ bUpdatedCPPMacro : Enables updated __cplusplus macro (/Zc:__cplusplus).
+
+$ bStrictInlineConformance : Enables inline conformance (Remove unreferenced COMDAT) (/Zc:inline).
+
+$ bStrictPreprocessorConformance : Enables preprocessor conformance (/Zc:preprocessor).
+
+$ bStrictEnumTypesConformance : Enables enum types conformance (/Zc:enumTypes).
+
+$ bStrictODRViolationConformance : Enables enforcing standard C++ ODR violations (/Zc:checkGwOdr).
+
+$ bDisableVolatileMetadata : Volatile Metadata is enabled by default and improves x64 emulation on arm64, but may come at a small performance cost (/volatileMetadata-).
 
 $ StructMemberAlignment : Controls how the members of a structure are packed into memory and specifies the same packing for all structures in a module. See https://learn.microsoft.com/en-us/cpp/build/reference/zp-struct-member-alignment
 
@@ -436,6 +450,10 @@ $ Cache : Address of the uba cache service. Will automatically use cache if conn
 $ WriteCache : Set cache to write, expects one of [True, False, BuildMachineOnly]
 
 $ RequireVFS : Set cache to require VFS to be enabled
+
+$ CacheCrypto : Crypto used to connect to cache server.
+
+$ CacheDesiredConnectionCount : Desired connection count. When there is latency it might be a good idea to have multiple tcp connections
 
 $ Providers : List of provider names for remote connections.
 
@@ -512,6 +530,8 @@ $ CacheMaxWorkers : Max number of cache download tasks that can execute in paral
 $ CacheShuffle : Shuffle the list of cache servers before each read attempt
 
 $ ReportCacheMissReason : Report reason a cache miss happened. Useful when searching for determinism/portability issues
+
+$ CacheLinkActions : Control if link actions should be downloaded from cache or not
 
 $ CompressionLevel : Compression level. Options are None, SuperFast, VeryFast, Fast, Normal, Optimal1 to Optimal5
 
@@ -598,6 +618,10 @@ $ Cluster : Compute cluster ID to use in Horde. Set to "_auto" to let Horde serv
 $ LocalHost : Which ip UBA server should give to agents. This will invert so host listens and agents connect
 
 $ MaxCores : Max cores allowed to be used by build session
+
+$ MaxWorkers : Max workers allowed to be used by build session
+
+$ MaxIdle : Max idle time in seconds to maintain a connection to a worker when no pending actions are currently available due to waiting on dependencies
 
 $ StartupDelay : How long UBT should wait to ask for help. Useful in build configs where machine can delay remote work and still get same wall time results (pch dependencies etc)
 
@@ -690,6 +714,34 @@ $ bUseDangerouslyFastMode : If this is set, then we do not do any post-compile s
 ### WindowsTargetRules
 
 $ ObjSrcMapFile : Whether we should export a file containing .obj to source file mappings.
+
+### AndroidStudioFileGenerator
+
+$ bIncludeDocumentation : True if we should include documentation in the generated projects.
+
+$ bUsePrecompiled : True if build targets should pass the -useprecompiled argument.
+
+$ bIncludeEngineSource : True if we should include engine source in the generated solution.
+
+$ bIncludeShaderSource : True if shader source files should be included in generated projects.
+
+$ bIncludeConfigFiles : True if we should include config (.ini) files in the generated project.
+
+$ bIncludeTemplateFiles : True if we should include template files in the generated project.
+
+$ bIncludeEnginePrograms : True if we should include program projects in the generated solution.
+
+$ IncludeCppSource : Whether to include C++ targets
+
+$ bIncludeDotNetPrograms : True if we should include csharp program projects in the generated solution. Pass "-DotNet" to enable this.
+
+$ bIncludeTempTargets : Whether to include temporary targets generated by UAT to support content only projects with non-default settings.
+
+$ PrimaryProjectName : Name of the primary project file -- for example, the base file name for the Visual Studio solution file, or the Xcode project file on Mac.
+
+$ bPrimaryProjectNameFromFolder : If true, sets the primary project name according to the name of the folder it is in.
+
+$ bPrimaryProjectNameAppendDriveLetter : If true, append the drive letter to the primary project name.
 
 ### CLionGenerator
 
@@ -926,34 +978,6 @@ $ AddDebugCoreConfig : Whether VS Code project generation should include debug c
 $ NoCompileCommands : Do not create compile commands json files with compiler arguments for each file; works better with VS Code extension using UBT server mode.
 
 $ UseVSCodeExtension : Create a workspace file for use with VS Code extension that communicates directly with UBT.
-
-$ bIncludeDocumentation : True if we should include documentation in the generated projects.
-
-$ bUsePrecompiled : True if build targets should pass the -useprecompiled argument.
-
-$ bIncludeEngineSource : True if we should include engine source in the generated solution.
-
-$ bIncludeShaderSource : True if shader source files should be included in generated projects.
-
-$ bIncludeConfigFiles : True if we should include config (.ini) files in the generated project.
-
-$ bIncludeTemplateFiles : True if we should include template files in the generated project.
-
-$ bIncludeEnginePrograms : True if we should include program projects in the generated solution.
-
-$ IncludeCppSource : Whether to include C++ targets
-
-$ bIncludeDotNetPrograms : True if we should include csharp program projects in the generated solution. Pass "-DotNet" to enable this.
-
-$ bIncludeTempTargets : Whether to include temporary targets generated by UAT to support content only projects with non-default settings.
-
-$ PrimaryProjectName : Name of the primary project file -- for example, the base file name for the Visual Studio solution file, or the Xcode project file on Mac.
-
-$ bPrimaryProjectNameFromFolder : If true, sets the primary project name according to the name of the folder it is in.
-
-$ bPrimaryProjectNameAppendDriveLetter : If true, append the drive letter to the primary project name.
-
-### VCMacProjectFileGenerator
 
 $ bIncludeDocumentation : True if we should include documentation in the generated projects.
 

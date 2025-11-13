@@ -3,12 +3,13 @@
 #pragma once
 
 #include "HAL/Platform.h"
+#include "Misc/UEOps.h"
 #include "Serialization/StructuredArchive.h"
 #include "Templates/IsTObjectPtr.h"
+#include "Templates/NonNullPointer.h"
 #include "UObject/GarbageCollectionGlobals.h"
 #include "UObject/ObjectHandle.h"
 #include "UObject/UObjectGlobals.h"
-#include "Templates/NonNullPointer.h"
 
 #include <type_traits>
 
@@ -40,16 +41,7 @@
 #define UE_TRANSITIONAL_OBJECT_PTR_TEMPLATE2_ARG_BOTH(Templ, Type1, Type2) auto 
 #define UE_TRANSITIONAL_OBJECT_PTR_TEMPLATE2_ARG_BOTH_SUFFIXED(Templ, Type1, Type2, Suffix) auto 
 
-#if PLATFORM_MICROSOFT && defined(_MSC_EXTENSIONS)
-	/**
-	 * Non-conformance mode in MSVC has issues where the presence of a conversion operator to bool (even an explicit one)
-	 * leads to operator ambiguity for operator== and operator!= with a NULL (not nullptr).  This macro controls the presence
-	 * of code to deal with this issue.
-	 */
-	#define UE_OBJECT_PTR_NONCONFORMANCE_SUPPORT 1
-#else
-	#define UE_OBJECT_PTR_NONCONFORMANCE_SUPPORT 0
-#endif
+#define UE_OBJECT_PTR_NONCONFORMANCE_SUPPORT 0 UE_DEPRECATED_MACRO(5.6, "UE_OBJECT_PTR_NONCONFORMANCE_SUPPORT has been deprecated and shouldn't be used")
 
 class UClass;
 
@@ -62,21 +54,21 @@ struct TObjectPtr;
 struct FObjectPtr
 {
 public:
-	[[nodiscard]] FObjectPtr()
+	[[nodiscard]] constexpr FObjectPtr()
 		: Handle(UE::CoreUObject::Private::MakeObjectHandle(nullptr))
 	{
 	}
 
-	[[nodiscard]] explicit FObjectPtr(ENoInit)
+	[[nodiscard]] explicit constexpr FObjectPtr(ENoInit)
 	{
 	}
 
-	[[nodiscard]] FORCEINLINE FObjectPtr(TYPE_OF_NULLPTR)
+	[[nodiscard]] FORCEINLINE constexpr FObjectPtr(TYPE_OF_NULLPTR)
 		: Handle(UE::CoreUObject::Private::MakeObjectHandle(nullptr))
 	{
 	}
 
-	[[nodiscard]] explicit FORCEINLINE FObjectPtr(UObject* Object)
+	[[nodiscard]] explicit FORCEINLINE constexpr FObjectPtr(UObject* Object)
 		: Handle(UE::CoreUObject::Private::MakeObjectHandle(Object))
 	{
 #if UE_OBJECT_PTR_GC_BARRIER
@@ -121,13 +113,13 @@ public:
 
 
 #if UE_OBJECT_PTR_GC_BARRIER
-	[[nodiscard]] FObjectPtr(FObjectPtr&& InOther)
+	[[nodiscard]] constexpr FObjectPtr(FObjectPtr&& InOther)
 		: Handle(MoveTemp(InOther.Handle))
 	{
 		ConditionallyMarkAsReachable(*this);
 	}
 
-	[[nodiscard]] FObjectPtr(const FObjectPtr& InOther)
+	[[nodiscard]] constexpr FObjectPtr(const FObjectPtr& InOther)
 		: Handle(InOther.Handle)
 	{
 		ConditionallyMarkAsReachable(*this);
@@ -147,8 +139,8 @@ public:
 		return *this;
 	}
 #else
-	[[nodiscard]] FObjectPtr(FObjectPtr&&) = default;
-	[[nodiscard]] FObjectPtr(const FObjectPtr&) = default;
+	[[nodiscard]] constexpr FObjectPtr(FObjectPtr&&) = default;
+	[[nodiscard]] constexpr FObjectPtr(const FObjectPtr&) = default;
 	FObjectPtr& operator=(FObjectPtr&&) = default;
 	FObjectPtr& operator=(const FObjectPtr&) = default;
 #endif // UE_OBJECT_PTR_GC_BARRIER
@@ -175,8 +167,10 @@ public:
 		return *this;
 	}
 
-	[[nodiscard]] FORCEINLINE bool operator==(FObjectPtr Other) const { return (Handle == Other.Handle); }
-	[[nodiscard]] FORCEINLINE bool operator!=(FObjectPtr Other) const { return (Handle != Other.Handle); }
+	[[nodiscard]] FORCEINLINE bool UEOpEquals(const FObjectPtr& Other) const
+	{
+		return (Handle == Other.Handle);
+	}
 
 	UE_OBJPTR_DEPRECATED(5.0, "Use of ToTObjectPtr is unsafe and is deprecated.")
 	[[nodiscard]] FORCEINLINE TObjectPtr<UObject>& ToTObjectPtr();
@@ -201,7 +195,7 @@ public:
 	// @TODO OBJPTR: Deprecate this.
 	[[nodiscard]] FString GetPath() const { return GetPathName(); }
 
-#if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE
+#if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE || UE_WITH_REMOTE_OBJECT_HANDLE
 	// Gets the PathName of the object without resolving the object reference.
 	[[nodiscard]] COREUOBJECT_API FString GetPathName() const;
 
@@ -309,21 +303,27 @@ private:
 	};
 
 #if UE_OBJECT_PTR_GC_BARRIER
-	FORCEINLINE void ConditionallyMarkAsReachable(const FObjectPtr& InPtr) const
+	FORCEINLINE constexpr void ConditionallyMarkAsReachable(const FObjectPtr& InPtr) const
 	{
-		if (UE::GC::GIsIncrementalReachabilityPending && InPtr.IsResolved())
+		UE_IF_NOT_CONSTEVAL
 		{
-			if (UObject* Obj = UE::CoreUObject::Private::ReadObjectHandlePointerNoCheck(InPtr.GetHandleRef()))
+			if (UE::GC::GIsIncrementalReachabilityPending && InPtr.IsResolved())
 			{
-				UE::GC::MarkAsReachable(Obj);
+				if (UObject* Obj = UE::CoreUObject::Private::ReadObjectHandlePointerNoCheck(InPtr.GetHandleRef()))
+				{
+					UE::GC::MarkAsReachable(Obj);
+				}
 			}
 		}
 	}
-	FORCEINLINE void ConditionallyMarkAsReachable(const UObject* InObj) const
+	FORCEINLINE constexpr void ConditionallyMarkAsReachable(const UObject* InObj) const
 	{
-		if (UE::GC::GIsIncrementalReachabilityPending && InObj)
-		{
-			UE::GC::MarkAsReachable(InObj);
+		UE_IF_NOT_CONSTEVAL
+		{ 
+			if (UE::GC::GIsIncrementalReachabilityPending && InObj)
+			{
+				UE::GC::MarkAsReachable(InObj);
+			}
 		}
 	}
 #endif // UE_OBJECT_PTR_GC_BARRIER
@@ -340,20 +340,6 @@ namespace ObjectPtr_Private
 	{
 		return Other;
 	}
-
-#if UE_OBJECT_PTR_NONCONFORMANCE_SUPPORT
-	/**
-	 * Force acceptance of explicitly TYPE_OF_NULL to avoid ambiguity issues triggered by the presence of a type conversion operator to bool.
-	 * This has the negative consequence of making it possible to coerce an arbitrary integer for the purpose of use in the comparison operators.
-	 */
-	template <typename T>
-	UE_OBJPTR_DEPRECATED(5.0, "Coercing a NULL for operations with a TObjectPtr is deprecated when running in a non-standards conforming compiler mode.")
-	constexpr const T* CoerceToPointer(TYPE_OF_NULL Other)
-	{
-		checkfSlow(Other == 0, TEXT("TObjectPtr cannot be compared to a non-zero NULL type value."));
-		return nullptr;
-	}
-#endif
 
 	/** Coerce to pointer through implicit conversion to CommonPointerType where CommonPointerType is deduced, and must be a C++ pointer, not a wrapper type. */
 	template <
@@ -513,7 +499,7 @@ struct TObjectPtr
 public:
 	using ElementType = T;
 
-	[[nodiscard]] TObjectPtr()
+	[[nodiscard]] constexpr TObjectPtr()
 		: ObjectPtr()
 	{
 	}
@@ -532,18 +518,23 @@ public:
 	TObjectPtr(const TObjectPtr<T>& Other) = default;
 #endif // UE_OBJECT_PTR_GC_BARRIER
 
-	[[nodiscard]] explicit FORCEINLINE TObjectPtr(ENoInit)
+	[[nodiscard]] explicit constexpr FORCEINLINE TObjectPtr(ENoInit)
 		: ObjectPtr(NoInit)
 	{
 	}
 
-	[[nodiscard]] FORCEINLINE TObjectPtr(TYPE_OF_NULLPTR)
+	[[nodiscard]] FORCEINLINE constexpr TObjectPtr(TYPE_OF_NULLPTR)
 		: ObjectPtr(nullptr)
 	{
 	}
 
-	[[nodiscard]] explicit FORCEINLINE TObjectPtr(FObjectPtr ObjPtr)
+	[[nodiscard]] explicit FORCEINLINE constexpr TObjectPtr(FObjectPtr ObjPtr)
 		: ObjectPtr(ObjPtr)
+	{
+	}
+
+	[[nodiscard]] explicit FORCEINLINE consteval TObjectPtr(EConstEval, T* Object)
+		: ObjectPtr(static_cast<UObject*>(Object))
 	{
 	}
 
@@ -551,7 +542,7 @@ public:
 		typename U
 		UE_REQUIRES(std::is_convertible_v<U*, T*>)
 	>
-	[[nodiscard]] FORCEINLINE TObjectPtr(const TObjectPtr<U>& Other)
+	[[nodiscard]] FORCEINLINE constexpr TObjectPtr(const TObjectPtr<U>& Other)
 		: ObjectPtr(Other.ObjectPtr)
 	{
 		IWYU_MARKUP_IMPLICIT_CAST(U, T);
@@ -561,7 +552,7 @@ public:
 		typename U
 		UE_REQUIRES(!TIsTObjectPtr_V<std::decay_t<U>> && std::is_convertible_v<U, T*>)
 	>
-	[[nodiscard]] FORCEINLINE TObjectPtr(const U& Object)
+	[[nodiscard]] constexpr FORCEINLINE TObjectPtr(const U& Object)
 		: ObjectPtr(const_cast<std::remove_const_t<T>*>(ImplicitConv<T*>(Object)))
 	{
 	}
@@ -631,7 +622,7 @@ public:
 		typename U,
 		typename Base = std::common_type_t<T*, U*>
 	>
-	[[nodiscard]] FORCEINLINE bool operator==(const TObjectPtr<U>& Other) const
+	[[nodiscard]] FORCEINLINE bool UEOpEquals(const TObjectPtr<U>& Other) const
 	{
 #if UE_WITH_OBJECT_HANDLE_TYPE_SAFETY
 		// Do a NULL test first before comparing the underlying handles, in case either side is
@@ -649,7 +640,7 @@ public:
 	}
 
 	// Equality/Inequality comparisons against nullptr
-	[[nodiscard]] FORCEINLINE bool operator==(TYPE_OF_NULLPTR) const
+	[[nodiscard]] FORCEINLINE bool UEOpEquals(TYPE_OF_NULLPTR) const
 	{
 		return ObjectPtr_Private::IsObjectPtrNull<T>(ObjectPtr);
 	}
@@ -659,18 +650,10 @@ public:
 		typename U,
 		typename = decltype(ObjectPtr_Private::IsObjectPtrEqual(std::declval<const TObjectPtr<T>&>(), std::declval<const U&>()))
 	>
-	[[nodiscard]] FORCEINLINE bool operator==(const U& Other) const
+	[[nodiscard]] FORCEINLINE bool UEOpEquals(const U& Other) const
 	{
 		return ObjectPtr_Private::IsObjectPtrEqual(*this, Other);
 	}
-
-#if __cplusplus < 202002L
-	template <typename U>
-	[[nodiscard]] FORCEINLINE auto operator!=(const U& Other) const -> decltype(!(*this == Other))
-	{
-		return !(*this == Other);
-	}
-#endif
 
 	// @TODO: OBJPTR: There is a risk that the FObjectPtr is storing a reference to the wrong type.  This could
 	//			happen if data was serialized at a time when a pointer field was declared to be of type A, but then the declaration
@@ -792,6 +775,16 @@ public:
 		Slot << ObjectPtr;
 	}
 
+	TObjectPtr<T>& GetAccessTrackedObjectPtr() 
+	{
+		return *this;
+	}
+
+	const TObjectPtr<T>& GetAccessTrackedObjectPtr() const
+	{
+		return *this;
+	}
+
 #if UE_WITH_REMOTE_OBJECT_HANDLE
 	[[nodiscard]] FORCEINLINE FRemoteObjectId GetRemoteId() const
 	{
@@ -887,15 +880,21 @@ namespace ObjectPtr_Private
 	class TNonAccessTrackedObjectPtr
 	{
 	public:
-		TNonAccessTrackedObjectPtr() = default;
+		constexpr TNonAccessTrackedObjectPtr() = default;
 
 		explicit TNonAccessTrackedObjectPtr(ENoInit)
 			: ObjectPtr{NoInit}
 		{
 		}
 
-		explicit TNonAccessTrackedObjectPtr(T* Ptr)
+		explicit constexpr TNonAccessTrackedObjectPtr(T* Ptr)
 			: ObjectPtr{Ptr}
+		{
+		}
+
+		// Unsafe constructor that doesn't check that the argument really is a T 
+		explicit consteval TNonAccessTrackedObjectPtr(EConstEval, UObject* Ptr)
+			: ObjectPtr{FObjectPtr(Ptr)}
 		{
 		}
 
@@ -962,28 +961,6 @@ FORCEINLINE void operator<<(FStructuredArchiveSlot Slot, TObjectPtr<T>& InObject
 {
 	ObjectPtr_Private::Friend::SerializePtrStructured(Slot, InObjectPtr);
 }
-
-#if !PLATFORM_COMPILER_HAS_GENERATED_COMPARISON_OPERATORS
-// Equality/Inequality comparisons against another type that can be implicitly converted to the pointer type kept in a TObjectPtr
-template <
-	typename T,
-	typename U,
-	decltype(ObjectPtr_Private::IsObjectPtrEqual(std::declval<const TObjectPtr<T>&>(), std::declval<const U&>()))* = nullptr
->
-[[nodiscard]] FORCEINLINE bool operator==(const U& Other, const TObjectPtr<T>& Ptr)
-{
-	return ObjectPtr_Private::IsObjectPtrEqual(Ptr, Other);
-}
-template <
-	typename T,
-	typename U,
-	decltype(ObjectPtr_Private::IsObjectPtrEqual(std::declval<const TObjectPtr<T>&>(), std::declval<const U&>()))* = nullptr
->
-[[nodiscard]] FORCEINLINE bool operator!=(const U& Other, const TObjectPtr<T>& Ptr)
-{
-	return !ObjectPtr_Private::IsObjectPtrEqual(Ptr, Other);
-}
-#endif
 
 template <typename T>
 TPrivateObjectPtr<T> MakeObjectPtrUnsafe(const UObject* Obj);

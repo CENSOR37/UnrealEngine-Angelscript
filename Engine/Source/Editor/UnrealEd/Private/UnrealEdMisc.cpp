@@ -7,6 +7,7 @@
 #include "Model.h"
 #include "TickableEditorObject.h"
 #include "Components/PrimitiveComponent.h"
+#include "Containers/VersePath.h"
 #include "Misc/MessageDialog.h"
 #include "HAL/FileManager.h"
 #include "Misc/CommandLine.h"
@@ -21,6 +22,7 @@
 #include "Framework/Docking/TabManager.h"
 #include "Toolkits/FConsoleCommandExecutor.h"
 #include "TexAlignTools.h"
+#include "IAssetTools.h"
 #include "ISourceControlModule.h"
 #include "Editor/UnrealEdEngine.h"
 #include "Settings/EditorExperimentalSettings.h"
@@ -559,6 +561,8 @@ void FUnrealEdMisc::OnInit()
 
 	// install message log delegates
 	FMessageLog::OnMessageSelectionChanged().BindRaw(this, &FUnrealEdMisc::OnMessageSelectionChanged);
+	FMessageLog::OnMultiSelectActorBegin().BindRaw(this, &FUnrealEdMisc::OnMultiSelectActorFromMessageTokenBegin);
+	FMessageLog::OnMultiSelectActorEnd().BindRaw(this, &FUnrealEdMisc::OnMultiSelectActorFromMessageTokenEnd);
 	FUObjectToken::DefaultOnMessageTokenActivated().BindRaw(this, &FUnrealEdMisc::OnMessageTokenActivated);
 	FUObjectToken::DefaultOnGetObjectDisplayName().BindRaw(this, &FUnrealEdMisc::OnGetDisplayName);
 	FAssetNameToken::OnGotoAsset().BindRaw(this, &FUnrealEdMisc::OnGotoAsset);
@@ -598,14 +602,6 @@ void FUnrealEdMisc::OnInit()
 	FEditorDelegates::OnEditorInitialized.Broadcast(TotalEditorStartupTime);
 	
 	GShaderCompilingManager->PrintStats();
-
-#if RHI_NEW_GPU_PROFILER
-	OnProfileGPUHandle = UE::RHI::GPUProfiler::OnProfileGPU.AddLambda([this]()
-	{
-		FOutputLogModule& OutputLogModule = FModuleManager::Get().LoadModuleChecked<FOutputLogModule>("OutputLog");
-		OutputLogModule.FocusOutputLogAndScrollToEnd();
-	});
-#endif
 }
 
 FString FUnrealEdMisc::FindMapFileFromPartialName(const FString& PartialMapName)
@@ -836,7 +832,7 @@ void FUnrealEdMisc::EditorAnalyticsHeartbeat()
 	{
 		bWasDebuggerPresent = bIsDebuggerPresent;
 	}
-	const bool bInVRMode = IVREditorModule::Get().IsVREditorModeActive();
+	const bool bInVRMode = IVREditorModule::Get().GetVRModeBase() != nullptr;
 	const bool bIsEnterprise = IProjectManager::Get().IsEnterpriseProject();
 
 	const double LastInteractionTime = FSlateApplication::Get().GetLastUserInteractionTime();
@@ -1061,13 +1057,6 @@ void FUnrealEdMisc::OnExit()
 		NavigationBuildingNotificationHandler = NULL;
 	}
 
-#if RHI_NEW_GPU_PROFILER
-	if (OnProfileGPUHandle.IsValid())
-	{
-		UE::RHI::GPUProfiler::OnProfileGPU.Remove(OnProfileGPUHandle);
-	}
-#endif
-
 	// Report session maximum window and tab counts to engine analytics, if available
 	if (FEngineAnalytics::IsAvailable())
 	{
@@ -1096,6 +1085,8 @@ void FUnrealEdMisc::OnExit()
 
 	FInputBindingManager::Get().UnregisterUserDefinedChordChanged(OnUserDefinedChordChangedDelegateHandle);
 	FMessageLog::OnMessageSelectionChanged().Unbind();
+	FMessageLog::OnMultiSelectActorBegin().Unbind();
+	FMessageLog::OnMultiSelectActorEnd().Unbind();
 	FUObjectToken::DefaultOnMessageTokenActivated().Unbind();
 	FUObjectToken::DefaultOnGetObjectDisplayName().Unbind();
 	FAssetNameToken::OnGotoAsset().Unbind();
@@ -1242,7 +1233,7 @@ void FUnrealEdMisc::CB_RefreshEditor()
 void FUnrealEdMisc::PreSaveWorld(UWorld* World, FObjectPreSaveContext ObjectSaveContext)
 {
 	LogAssetUpdate(World, ObjectSaveContext);
-	const bool bAutosaveOrPIE = (ObjectSaveContext.GetSaveFlags() & SAVE_FromAutosave) != 0;
+	const bool bAutosaveOrPIE = ObjectSaveContext.IsFromAutoSave();
 	if (bAutosaveOrPIE || !World || World != GEditor->GetEditorWorldContext().World() || !FEngineAnalytics::IsAvailable())
 	{
 		return;
@@ -1433,6 +1424,12 @@ void FUnrealEdMisc::OnMessageTokenActivated(const TSharedRef<IMessageToken>& Tok
 		ULightmappedSurfaceCollection* SurfaceCollection = Cast<ULightmappedSurfaceCollection>(Object);
 		if (SurfaceCollection)
 		{
+			// Ignore surface collection for actor multi-select
+			if (bActorMultiSelect)
+			{
+				return;
+			}
+
 			// Deselect all selected object...
 			GEditor->SelectNone( true, true );
 
@@ -1472,6 +1469,12 @@ void FUnrealEdMisc::OnMessageTokenActivated(const TSharedRef<IMessageToken>& Tok
 			}
 			else
 			{
+				// Ignore blueprint objects for actor multi-select
+				if (bActorMultiSelect)
+				{
+					return;
+				}
+
 				TArray<UObject*> ObjectArray;
 
 				if (Object->IsInBlueprint())
@@ -1524,7 +1527,19 @@ FText FUnrealEdMisc::OnGetAssetDataDisplayName(const FAssetData& InObject, const
 		Buffer << TEXT(")");
 		return FText::FromStringView(Buffer.ToView());
 	}
-	else if (bFullPath)
+	
+	// Verse paths only exist for top level assets, so show the same value regardless of bFullPath;
+	// we will fall through if we have a subobject.
+	if (IAssetTools::Get().ShowingContentVersePath())
+	{
+		UE::Core::FVersePath VersePath = InObject.GetVersePath();
+		if (VersePath.IsValid())
+		{
+			return FText::FromString(MoveTemp(VersePath).ToString());
+		}
+	}
+	
+	if (bFullPath)
 	{
 		InObject.AppendObjectPath(Buffer);
 		return FText::FromStringView(Buffer.ToView());
@@ -1545,6 +1560,12 @@ void FUnrealEdMisc::OnAssetDataTokenActivated(const TSharedRef<class IMessageTok
 	// If this is a standalone asset, jump to it in the content browser
 	if (AssetData.GetOptionalOuterPathName().IsNone())
 	{
+		// Actor multi-select only cares about actors, not assets
+		if (bActorMultiSelect)
+		{
+			return;
+		}
+
 		GEditor->SyncBrowserToObjects({ AssetData });
 	}
 	// If this is a loaded actor, resolve the pointer and select it
@@ -1562,12 +1583,26 @@ void FUnrealEdMisc::OnAssetDataTokenActivated(const TSharedRef<class IMessageTok
 			TUniquePtr<FWorldPartitionActorDesc> Desc = FWorldPartitionActorDescUtils::GetActorDescriptorFromAssetData(AssetData);
 			if (Desc.IsValid())
 			{
-				GEditor->BroadcastSelectUnloadedActors({ Desc->GetGuid() });
+				if (bActorMultiSelect)
+				{
+					// Selection is deferred to OnMultiSelectActorEnd when multi-select is active
+					UnloadedActorsSelected.AddUnique(Desc->GetGuid());
+				}
+				else
+				{
+					GEditor->BroadcastSelectUnloadedActors({ Desc->GetGuid() });
+				}
 			}
 		}
 		// If this is an actor in an unloaded level, jump to the level in the content browser
 		else 
 		{
+			// Actor multi-select doesn't care about browsing to unloaded levels
+			if (bActorMultiSelect)
+			{
+				return;
+			}
+
 			FAssetRegistryModule& AssetRegistryModule = FModuleManager::GetModuleChecked<FAssetRegistryModule>("AssetRegistry");
 			IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
 			TArray<FAssetData> OutAssets;
@@ -1588,18 +1623,71 @@ void FUnrealEdMisc::OnActorTokenActivated(const TSharedRef<class IMessageToken>&
 		}
 		else
 		{
-			GEditor->BroadcastSelectUnloadedActors({ ActorToken->GetActorGuid() });
+			if (bActorMultiSelect)
+			{
+				// Selection is deferred to OnMultiSelectActorEnd when multi-select is active
+				UnloadedActorsSelected.AddUnique(ActorToken->GetActorGuid());
+			}
+			else
+			{
+				GEditor->BroadcastSelectUnloadedActors({ ActorToken->GetActorGuid() });
+			}
 		}
 	}
 }
 
 void FUnrealEdMisc::SelectActorFromMessageToken(AActor* InActor)
 {
+	if (bActorMultiSelect)
+	{
+		// Selection is deferred to OnMultiSelectActorEnd when multi-select is active
+		ActorsSelected.AddUnique(InActor);
+		return;
+	}
+
 	// Select the actor
 	GEditor->SelectNone(false, true);
 	GEditor->SelectActor(InActor, /*InSelected=*/true, /*bNotify=*/false, /*bSelectEvenIfHidden=*/true);
 	GEditor->NoteSelectionChange();
 	GEditor->MoveViewportCamerasToActor(*InActor, false);
+
+	// Update the property windows and create one if necessary
+	GUnrealEd->ShowActorProperties();
+	GUnrealEd->UpdateFloatingPropertyWindows();
+}
+
+UNREALED_API void FUnrealEdMisc::OnMultiSelectActorFromMessageTokenBegin()
+{
+	ensure(bActorMultiSelect == false);
+	bActorMultiSelect = true;
+}
+
+UNREALED_API void FUnrealEdMisc::OnMultiSelectActorFromMessageTokenEnd()
+{
+	ensure(bActorMultiSelect == true);
+	bActorMultiSelect = false;
+
+	// Clear selection
+	GEditor->SelectNone(false, true);
+
+	// Notify about selection of unloaded actors
+	if (UnloadedActorsSelected.Num())
+	{
+		GEditor->BroadcastSelectUnloadedActors(UnloadedActorsSelected);
+		UnloadedActorsSelected.Empty();
+	}
+
+	// Select the actors
+	if (ActorsSelected.Num())
+	{
+		for (AActor* Actor : ActorsSelected)
+		{
+			GEditor->SelectActor(Actor, /*InSelected=*/true, /*bNotify=*/false, /*bSelectEvenIfHidden=*/true);
+		}
+		GEditor->NoteSelectionChange();
+		GEditor->MoveViewportCamerasToActor(ActorsSelected, false);
+		ActorsSelected.Empty();
+	}
 
 	// Update the property windows and create one if necessary
 	GUnrealEd->ShowActorProperties();
@@ -1625,9 +1713,30 @@ FText FUnrealEdMisc::OnGetDisplayName(const UObject* InObject, const bool bFullP
 		{
 			Name = FText::FromString( bFullPath ? Actor->GetPathName() : Actor->GetName() );
 		}
-		else if (InObject != NULL)
+		else if (InObject != nullptr)
 		{
-			Name = FText::FromString( bFullPath ? InObject->GetPathName() : InObject->GetName() );
+			if (bFullPath)
+			{
+				UE::Core::FVersePath VersePath;
+
+				if (IAssetTools::Get().ShowingContentVersePath())
+				{
+					VersePath = InObject->GetVersePath();
+				}
+
+				if (VersePath.IsValid())
+				{
+					Name = FText::FromString(MoveTemp(VersePath).ToString());
+				}
+				else
+				{
+					Name = FText::FromString(InObject->GetPathName());
+				}
+			}
+			else
+			{
+				Name = FText::FromString(InObject->GetName());
+			}
 		}
 	}
 

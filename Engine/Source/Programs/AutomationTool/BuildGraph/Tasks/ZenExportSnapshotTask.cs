@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
 using EpicGames.Core;
@@ -413,7 +414,7 @@ namespace AutomationTool.Tasks
 			writer.WriteObjectEnd();
 		}
 
-		private static bool TryRunAndLogWithoutSpew(string app, string commandLine, bool ignoreFailure)
+		private static bool TryRunAndLogWithoutSpew(string app, string commandLine, bool ignoreFailure, out int exitCode)
 		{
 			ProcessResult.SpewFilterCallbackType silentOutputFilter = new ProcessResult.SpewFilterCallbackType(line =>
 				{
@@ -429,8 +430,12 @@ namespace AutomationTool.Tasks
 				{
 					Logger.LogWarning("{Text}", e.ToString());
 				}
+
+				exitCode = (int)e.ErrorCode;
 				return false;
 			}
+
+			exitCode = 0;
 			return true;
 		}
 
@@ -438,14 +443,24 @@ namespace AutomationTool.Tasks
 		{
 			int attemptLimit = 2;
 			int attempt = 0;
+			// increasingly long time to wait before retrying
+			int[] waitDurationWebSeconds = [60, 300, 900];
+
 			while (attempt < attemptLimit)
 			{
-				if (TryRunAndLogWithoutSpew(app, commandLine, false))
+				if (TryRunAndLogWithoutSpew(app, commandLine, false, out int exitCode))
 				{
 					return true;
 				}
-				Logger.LogWarning("Attempt {AttemptNum} of exporting the oplog failed, {Action}...", attempt + 1, attempt < (attemptLimit - 1) ? "retrying" : "abandoning");
 
+				bool isGatewayError = exitCode is 502 or 504;
+				int waitDuration = isGatewayError ? waitDurationWebSeconds[attempt] : 0;
+				bool willRetry = attempt < (attemptLimit - 1);
+				Logger.LogWarning("Attempt {AttemptNum} of exporting the oplog failed, {Action}...", attempt + 1, willRetry ? $"retrying after {waitDuration}s" : "abandoning");
+				if (willRetry)
+				{
+					Thread.Sleep(TimeSpan.FromSeconds(waitDuration));
+				}
 				attempt = attempt + 1;
 			}
 			return false;
@@ -627,10 +642,36 @@ namespace AutomationTool.Tasks
 						string destinationId;
 						if (destinationStorageType == SnapshotStorageType.Builds)
 						{
+							StringBuilder metadata = new StringBuilder();
+							metadata.AppendFormat("type=oplog;createdAt={0}", DateTime.UtcNow.ToString("O"));
+
+							// Add keys for the job that's executing
+							string? stepId = null;
+							string? jobId = Environment.GetEnvironmentVariable("UE_HORDE_JOBID");
+							if (!String.IsNullOrEmpty(jobId))
+							{
+								metadata.AppendFormat(";job={0}", jobId);
+
+								stepId = Environment.GetEnvironmentVariable("UE_HORDE_STEPID");
+								if (!String.IsNullOrEmpty(stepId))
+								{
+									metadata.AppendFormat(";step={0}", stepId);
+								}
+							}
+
+							string? hordeUrl = Environment.GetEnvironmentVariable("UE_HORDE_URL");
+							// if we are running in horde and have the required environment variables we append a link back to the horde job into metadata
+							if (!String.IsNullOrEmpty(hordeUrl) && !String.IsNullOrEmpty(jobId) && !String.IsNullOrEmpty(stepId))
+							{
+								metadata.Append($";buildurl={hordeUrl}job/{jobId}?step={stepId}");
+							}
+
 							if (!String.IsNullOrEmpty(_parameters.Metadata))
 							{
-								exportSingleSourceCommandline.AppendFormat(" --builds-metadata \"{0}\"", _parameters.Metadata);
+								metadata.AppendFormat(";{0}", _parameters.Metadata);
 							}
+
+							exportSingleSourceCommandline.AppendFormat(" --builds-metadata \"{0}\"", metadata.ToString());
 							CbObjectId objectId = CbObjectId.NewObjectId();
 							destinationId = objectId.ToString().ToLowerInvariant();
 						}
@@ -665,7 +706,7 @@ namespace AutomationTool.Tasks
 
 					StringBuilder createProjectCommandline = new StringBuilder();
 					createProjectCommandline.AppendFormat("project-create --hosturl {0} {1}", _parameters.DestinationZenHost, projectName);
-					TryRunAndLogWithoutSpew(zenExe.FullName, createProjectCommandline.ToString(), true);
+					TryRunAndLogWithoutSpew(zenExe.FullName, createProjectCommandline.ToString(), true, out int _);
 
 					oplogExportCommandline.AppendFormat(" --zen {0}", _parameters.DestinationZenHost);
 

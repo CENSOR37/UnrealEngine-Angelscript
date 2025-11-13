@@ -88,6 +88,14 @@ UScriptStruct* FRigVMParameter::GetScriptStruct() const
 	return ScriptStruct;
 }
 
+#define UE_RIGVM_GET_READ_REGISTRY_CONTEXT() \
+TUniquePtr<FRigVMRegistryReadLock> RegistryReadLock; \
+if(!LocalizedRegistry.IsValid()) \
+{ \
+	RegistryReadLock = MakeUnique<FRigVMRegistryReadLock>(); \
+} \
+FRigVMRegistryHandle& RegistryHandle = RegistryReadLock.IsValid() ? *RegistryReadLock.Get() : LocalizedRegistry->GetHandle_NoLock();
+
 URigVM::URigVM()
 	: ByteCodePtr(&ByteCodeStorage)
     , FunctionNamesPtr(&FunctionNamesStorage)
@@ -96,17 +104,10 @@ URigVM::URigVM()
 {
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS // required until we eliminate ExecutionReachedExit and ExecutionHalted
 URigVM::~URigVM()
 {
 	Reset_Internal();
-
-	ExecutionReachedExit().Clear();
-#if WITH_EDITOR
-	ExecutionHalted().Clear();
-#endif
 }
-PRAGMA_ENABLE_DEPRECATION_WARNINGS // required until we eliminate ExecutionReachedExit and ExecutionHalted
 
 void URigVM::Serialize(FArchive& Ar)
 {
@@ -163,8 +164,40 @@ void URigVM::Save(FArchive& Ar)
 	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("LiteralMemoryStorage"));
 	Ar << DefaultWorkMemoryStorage;
 	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("DefaultWorkMemoryStorage"));
-	Ar << DefaultDebugMemoryStorage;
-	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("DefaultDebugMemoryStorage"));
+
+	if(Ar.IsPersistent() && CVarRigVMEnableLocalizedRegistry.GetValueOnAnyThread() && LocalizedRegistry.IsValid())
+	{
+		FRigVMMemoryStorageStruct EmptyDebugMemoryStruct;
+		Ar << EmptyDebugMemoryStruct;
+		UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("DefaultDebugMemoryStorage"));
+
+		bool bStoredLocalizedRegistry = true;
+		Ar << bStoredLocalizedRegistry;
+
+		const int64 ArchivePosBeforeSerializedRegistry = Ar.Tell();
+
+		int64 ArchivePosAfterSerializedRegistry = 0;
+		Ar << ArchivePosAfterSerializedRegistry;
+
+		LocalizedRegistry->Serialize_NoLock(Ar);
+
+		// store the archive positions after the registry so we
+		// can skip it during load
+		ArchivePosAfterSerializedRegistry = Ar.Tell();
+		Ar.Seek(ArchivePosBeforeSerializedRegistry);
+		Ar << ArchivePosAfterSerializedRegistry;
+		Ar.Seek(ArchivePosAfterSerializedRegistry);
+		UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("LocalizedRegistry"));
+	}
+	else
+	{
+		Ar << DefaultDebugMemoryStorage;
+		UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("DefaultDebugMemoryStorage"));
+
+		bool bStoredLocalizedRegistry = false;
+		Ar << bStoredLocalizedRegistry;
+		UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("LocalizedRegistry"));
+	}
 }
 
 void URigVM::Load(FArchive& Ar)
@@ -280,6 +313,31 @@ void URigVM::Load(FArchive& Ar)
 		Ar << DefaultWorkMemoryStorage;
 		Ar << DefaultDebugMemoryStorage;
 	}
+
+	if (Ar.CustomVer(FRigVMObjectVersion::GUID) >= FRigVMObjectVersion::LocalizedRegistry)
+	{
+		bool bStoredLocalizedRegistry = false;
+		Ar << bStoredLocalizedRegistry;
+
+		LocalizedRegistry.Reset();
+		if(bStoredLocalizedRegistry)
+		{
+			int64 ArchivePosAfterSerializedRegistry = 0;
+			Ar << ArchivePosAfterSerializedRegistry;
+
+			if(CVarRigVMEnableLocalizedRegistry.GetValueOnAnyThread() == false)
+			{
+				// disabling warning since it is causing cooking errors.
+				// UE_LOG(LogRigVM, Warning, TEXT("VM '%s' was serialized with a localized registry, but CVarRigVMEnableLocalizedRegistry is disabled."), *GetPathName());
+				Ar.Seek(ArchivePosAfterSerializedRegistry);
+			}
+			else
+			{
+				LocalizedRegistry = FRigVMRegistry_NoLock::CreateLocalizedRegistry();
+				LocalizedRegistry->Serialize_NoLock(Ar);
+			}
+		}
+	}
 }
 
 void URigVM::CopyDataForSerialization(URigVM* InVM)
@@ -300,6 +358,12 @@ void URigVM::CopyDataForSerialization(URigVM* InVM)
 	LiteralMemoryStorage = InVM->LiteralMemoryStorage;
 	DefaultWorkMemoryStorage = InVM->DefaultWorkMemoryStorage;
 	DefaultDebugMemoryStorage = InVM->DefaultDebugMemoryStorage;
+
+	LocalizedRegistry.Reset();
+	if (InVM->LocalizedRegistry.IsValid())
+	{
+		LocalizedRegistry = FRigVMRegistry_NoLock::CloneLocalizedRegistry(InVM->LocalizedRegistry.Get());
+	}
 }
 
 void URigVM::PostLoad()
@@ -340,7 +404,19 @@ void URigVM::RefreshArgumentNameCaches()
 {
 	// make sure that the functions cannot change at the same time as
 	// the argument name caches are being updated.
-	FScopeLock ResolveFunctionsScopeLock(&ResolveFunctionsMutex);
+	UE::TScopeLock ResolveFunctionsScopeLock(ResolveFunctionsMutex);
+
+	int32 TotalNumFactories;
+	if(LocalizedRegistry.IsValid())
+	{
+		TotalNumFactories = LocalizedRegistry->GetFactories_NoLock().Num();
+	}
+	else
+	{
+		TotalNumFactories = FRigVMRegistry::Get().GetFactories().Num();
+	}
+
+	TArray<const FRigVMDispatchFactory*> Factories;
 
 	// make sure to update all argument name caches
 	const TArray<const FRigVMFunction*>& Functions = GetFunctions();
@@ -353,8 +429,26 @@ void URigVM::RefreshArgumentNameCaches()
 			{
 				if (const FRigVMDispatchFactory* Factory = Functions[Op.FunctionIndex]->Factory)
 				{
-					FRigVMOperandArray Operands = ByteCodeStorage.GetOperandsForExecuteOp(Instruction);
-					(void)Factory->UpdateArgumentNameCache(Operands.Num());
+					if(Factories.IsEmpty())
+					{
+						Factories.AddZeroed(TotalNumFactories);
+					}
+					
+					if(Factories[Factory->GetFactoryIndex()] == nullptr)
+					{
+						Factories[Factory->GetFactoryIndex()] = Factory;
+						
+						FRigVMOperandArray Operands = ByteCodeStorage.GetOperandsForExecuteOp(Instruction);
+						if(LocalizedRegistry.IsValid())
+						{
+							(void)Factory->UpdateArgumentNameCache_NoLock(Operands.Num(), LocalizedRegistry->GetHandle_NoLock());
+						}
+						else
+						{
+							FRigVMRegistryReadLock ReadLock;
+							(void)Factory->UpdateArgumentNameCache(Operands.Num(), ReadLock);
+						}
+					}
 				}
 			}
 		}
@@ -622,6 +716,7 @@ void URigVM::Reset_Internal()
 	LazyBranches.Reset();
 
 	InvalidateCachedMemory_Internal();
+	LocalizedRegistry.Reset();
 }
 
 void URigVM::Reset(FRigVMExtendedExecuteContext& Context)
@@ -667,7 +762,15 @@ int32 URigVM::AddRigVMFunction(const FString& InFunctionName)
 		return FunctionIndex;
 	}
 
-	const FRigVMFunction* Function = FRigVMRegistry_RWLock::Get().FindFunction(*InFunctionName);
+	const FRigVMFunction* Function = nullptr;
+	if(LocalizedRegistry.IsValid())
+	{
+		Function = LocalizedRegistry.Get()->FindFunction_NoLock(*InFunctionName);
+	}
+	else
+	{
+		Function = FRigVMRegistry_RWLock::Get().FindFunction(*InFunctionName);
+	}
 	if (Function == nullptr)
 	{
 		return INDEX_NONE;
@@ -942,12 +1045,7 @@ bool URigVM::CanExecuteEntry(const FRigVMExtendedExecuteContext& Context, const 
 
 bool URigVM::ResumeExecution(FRigVMExtendedExecuteContext& Context, const FName& InEntryName)
 {
-	if (FRigVMDebugInfo* RigVMDebugInfo = Context.GetRigVMDebugInfo())
-	{
-		RigVMDebugInfo->ResumeExecution();
-	}
-
-	return ExecuteVM(Context, InEntryName) != ERigVMExecuteResult::Failed;
+	return false;
 }
 
 #endif 
@@ -984,7 +1082,15 @@ FRigVMParameter URigVM::GetParameterByName(const FName& InParameterName)
 
 bool URigVM::ResolveFunctionsIfRequired()
 {
-	FScopeLock ResolveFunctionsScopeLock(&ResolveFunctionsMutex);
+	// only create the function resolval lock if we are running
+	// on the global registry.
+#if WITH_EDITOR
+	TUniquePtr<UE::TScopeLock<FTransactionallySafeCriticalSection>> ResolveFunctionsScopeLock;
+	if(!LocalizedRegistry.IsValid())
+	{
+		ResolveFunctionsScopeLock = MakeUnique<UE::TScopeLock<FTransactionallySafeCriticalSection>>(ResolveFunctionsMutex);
+	}
+#endif
 	
 	bool bSuccess = true;
 	
@@ -1004,11 +1110,13 @@ bool URigVM::ResolveFunctionsIfRequired()
 			});
 		}
 
+		UE_RIGVM_GET_READ_REGISTRY_CONTEXT();
+		
 		TArray<FName>& FunctionNames = GetFunctionNames();
 		for (int32 FunctionIndex = 0; FunctionIndex < FunctionNames.Num(); FunctionIndex++)
 		{
 			const FString FunctionNameString = FunctionNames[FunctionIndex].ToString();
-			if(const FRigVMFunction* Function = FRigVMRegistry_RWLock::Get().FindFunction(*FunctionNameString, TypeResolver))
+			if(const FRigVMFunction* Function = RegistryHandle->FindFunction_NoLock(*FunctionNameString, TypeResolver))
 			{
 				GetFunctions()[FunctionIndex] = Function;
 				GetFactories()[FunctionIndex] = Function->Factory;
@@ -1025,6 +1133,21 @@ bool URigVM::ResolveFunctionsIfRequired()
 			{
 				// We cannot recover from missing functions.
 				UE_LOG(LogRigVM, Error, TEXT("No handler found for function '%s' for VM '%s'"), *FunctionNameString, *GetPathName());
+
+				// Print more information to help with debugging
+				if (LocalizedRegistry.IsValid())
+				{
+					for (int32 FactoryIndex = 0; FactoryIndex < LocalizedRegistry->GetFactories_NoLock().Num(); FactoryIndex++)
+					{
+						const FRigVMDispatchFactory* AvailableFactory = LocalizedRegistry->GetFactories_NoLock()[FactoryIndex];
+						UE_LOG(LogRigVM, Error, TEXT("Available factory [%03d] '%s' for VM '%s'"), FactoryIndex, *AvailableFactory->GetFactoryName().ToString(), *GetPathName());
+					}
+					for (const FRigVMFunction& AvailableFunction : LocalizedRegistry->GetFunctions_NoLock())
+					{
+						UE_LOG(LogRigVM, Error, TEXT("Available function [%03d] '%s' for VM '%s'"), AvailableFunction.Index, *AvailableFunction.Name, *GetPathName());
+					}
+				}
+				
 				bSuccess = false;
 			}
 		}
@@ -1059,7 +1182,18 @@ void URigVM::InvalidateCachedMemory(FRigVMExtendedExecuteContext& Context)
 	Context.InvalidateCachedMemory();
 }
 
-void URigVM::InstructionOpEval(FRigVMExtendedExecuteContext& Context, int32 InstructionIndex, int32 InHandleBaseIndex, const TFunctionRef<void(FRigVMExtendedExecuteContext& Context, int32 InHandleIndex, const FRigVMBranchInfoKey& InBranchInfoKey, const FRigVMOperand& InArg)>& InOpFunc)
+void URigVM::InstructionOpEval(
+	FRigVMExtendedExecuteContext& Context,
+	FRigVMRegistryHandle& RegistryHandle,
+	int32 InstructionIndex,
+	int32 InHandleBaseIndex,
+	const TFunctionRef<void(
+		FRigVMExtendedExecuteContext& /*Context*/,
+		FRigVMRegistryHandle& /*RegistryHandle*/,
+		int32 /*InHandleIndex*/,
+		const FRigVMBranchInfoKey& /*InBranchInfoKey*/,
+		const FRigVMOperand& /*InArg*/
+	)>& InOpFunc)
 {
 	const FRigVMByteCode& ByteCode = GetByteCode();
 	const TArray<const FRigVMFunction*>& Functions = GetFunctions();
@@ -1071,13 +1205,18 @@ void URigVM::InstructionOpEval(FRigVMExtendedExecuteContext& Context, int32 Inst
 		const FRigVMExecuteOp& Op = ByteCode.GetOpAt<FRigVMExecuteOp>(Instructions[InstructionIndex]);
 		FRigVMOperandArray Operands = ByteCode.GetOperandsForExecuteOp(Instructions[InstructionIndex]);
 		const FRigVMFunction* Function = Functions[Op.FunctionIndex];
+		if(Function == nullptr)
+		{
+			return;
+		}
 
 		for (int32 ArgIndex = 0; ArgIndex < Operands.Num(); ArgIndex++)
 		{
 			InOpFunc(
 				Context,
+				RegistryHandle,
 				InHandleBaseIndex++,
-				{ InstructionIndex, ArgIndex, Function->GetArgumentNameForOperandIndex(ArgIndex, Operands.Num()) },
+				{ InstructionIndex, ArgIndex, Function->GetArgumentNameForOperandIndex(ArgIndex, Operands.Num(), RegistryHandle) },
 				Operands[ArgIndex]);
 		}
 	}
@@ -1092,14 +1231,14 @@ void URigVM::InstructionOpEval(FRigVMExtendedExecuteContext& Context, int32 Inst
 		case ERigVMOpCode::Decrement:
 		{
 			const FRigVMUnaryOp& Op = ByteCode.GetOpAt<FRigVMUnaryOp>(Instructions[InstructionIndex]);
-			InOpFunc(Context, InHandleBaseIndex, {}, Op.Arg);
+			InOpFunc(Context, RegistryHandle, InHandleBaseIndex, {}, Op.Arg);
 			break;
 		}
 		case ERigVMOpCode::Copy:
 		{
 			const FRigVMCopyOp& Op = ByteCode.GetOpAt<FRigVMCopyOp>(Instructions[InstructionIndex]);
-			InOpFunc(Context, InHandleBaseIndex + 0, {}, Op.Source);
-			InOpFunc(Context, InHandleBaseIndex + 1, {}, Op.Target);
+			InOpFunc(Context, RegistryHandle, InHandleBaseIndex + 0, {}, Op.Source);
+			InOpFunc(Context, RegistryHandle, InHandleBaseIndex + 1, {}, Op.Target);
 			break;
 		}
 		case ERigVMOpCode::Equals:
@@ -1107,11 +1246,11 @@ void URigVM::InstructionOpEval(FRigVMExtendedExecuteContext& Context, int32 Inst
 		{
 			const FRigVMComparisonOp& Op = ByteCode.GetOpAt<FRigVMComparisonOp>(Instructions[InstructionIndex]);
 			FRigVMOperand Arg = Op.A;
-			InOpFunc(Context, InHandleBaseIndex + 0, {}, Arg);
+			InOpFunc(Context, RegistryHandle, InHandleBaseIndex + 0, {}, Arg);
 			Arg = Op.B;
-			InOpFunc(Context, InHandleBaseIndex + 1, {}, Arg);
+			InOpFunc(Context, RegistryHandle, InHandleBaseIndex + 1, {}, Arg);
 			Arg = Op.Result;
-			InOpFunc(Context, InHandleBaseIndex + 2, {}, Arg);
+			InOpFunc(Context, RegistryHandle, InHandleBaseIndex + 2, {}, Arg);
 			break;
 		}
 		case ERigVMOpCode::JumpAbsolute:
@@ -1126,14 +1265,14 @@ void URigVM::InstructionOpEval(FRigVMExtendedExecuteContext& Context, int32 Inst
 		{
 			const FRigVMJumpIfOp& Op = ByteCode.GetOpAt<FRigVMJumpIfOp>(Instructions[InstructionIndex]);
 			const FRigVMOperand& Arg = Op.Arg;
-			InOpFunc(Context, InHandleBaseIndex, {}, Arg);
+			InOpFunc(Context, RegistryHandle, InHandleBaseIndex, {}, Arg);
 			break;
 		}
 		case ERigVMOpCode::ChangeType:
 		{
 			const FRigVMChangeTypeOp& Op = ByteCode.GetOpAt<FRigVMChangeTypeOp>(Instructions[InstructionIndex]);
 			const FRigVMOperand& Arg = Op.Arg;
-			InOpFunc(Context, InHandleBaseIndex, {}, Arg);
+			InOpFunc(Context, RegistryHandle, InHandleBaseIndex, {}, Arg);
 			break;
 		}
 		case ERigVMOpCode::Exit:
@@ -1143,8 +1282,8 @@ void URigVM::InstructionOpEval(FRigVMExtendedExecuteContext& Context, int32 Inst
 		case ERigVMOpCode::BeginBlock:
 		{
 			const FRigVMBinaryOp& Op = ByteCode.GetOpAt<FRigVMBinaryOp>(Instructions[InstructionIndex]);
-			InOpFunc(Context, InHandleBaseIndex + 0, {}, Op.ArgA);
-			InOpFunc(Context, InHandleBaseIndex + 1, {}, Op.ArgB);
+			InOpFunc(Context, RegistryHandle, InHandleBaseIndex + 0, {}, Op.ArgA);
+			InOpFunc(Context, RegistryHandle, InHandleBaseIndex + 1, {}, Op.ArgB);
 			break;
 		}
 		case ERigVMOpCode::EndBlock:
@@ -1159,21 +1298,21 @@ void URigVM::InstructionOpEval(FRigVMExtendedExecuteContext& Context, int32 Inst
 		{
 			const FRigVMJumpToBranchOp& Op = ByteCode.GetOpAt<FRigVMJumpToBranchOp>(Instructions[InstructionIndex]);
 			const FRigVMOperand& Arg = Op.Arg;
-			InOpFunc(Context, InHandleBaseIndex, {}, Arg);
+			InOpFunc(Context, RegistryHandle, InHandleBaseIndex, {}, Arg);
 			break;
 		}
 		case ERigVMOpCode::RunInstructions:
 		{
 			const FRigVMRunInstructionsOp& Op = ByteCode.GetOpAt<FRigVMRunInstructionsOp>(Instructions[InstructionIndex]);
 			const FRigVMOperand& Arg = Op.Arg;
-			InOpFunc(Context, InHandleBaseIndex, {}, Arg);
+			InOpFunc(Context, RegistryHandle, InHandleBaseIndex, {}, Arg);
 			break;
 		}
 		case ERigVMOpCode::SetupTraits:
 		{
 			const FRigVMSetupTraitsOp& Op = ByteCode.GetOpAt<FRigVMSetupTraitsOp>(Instructions[InstructionIndex]);
 			const FRigVMOperand& Arg = Op.Arg;
-			InOpFunc(Context, InHandleBaseIndex, {}, Arg);
+			InOpFunc(Context, RegistryHandle, InHandleBaseIndex, {}, Arg);
 			break;
 		}
 		case ERigVMOpCode::Invalid:
@@ -1211,13 +1350,20 @@ void URigVM::PrepareMemoryForExecution(FRigVMExtendedExecuteContext& Context)
 	// Make sure we have enough room to prevent repeated allocations.
 	FirstHandleForInstruction.Reset(Instructions.Num() + 1);
 
+	TUniquePtr<FRigVMRegistryReadLock> RegistryReadLock;
+	if(!LocalizedRegistry.IsValid())
+	{
+		RegistryReadLock = MakeUnique<FRigVMRegistryReadLock>();
+	}
+	FRigVMRegistryHandle& RegistryHandle = RegistryReadLock.IsValid() ? *RegistryReadLock.Get() : LocalizedRegistry->GetHandle_NoLock();
+
 	// Count how many handles we need and set up the indirection offsets for the handles.
 	int32 HandleCount = 0;
 	FirstHandleForInstruction.Add(0);
 	for (int32 InstructionIndex = 0; InstructionIndex < Instructions.Num(); InstructionIndex++)
 	{
-		InstructionOpEval(Context, InstructionIndex, INDEX_NONE,
-			[&HandleCount](FRigVMExtendedExecuteContext& Context, int32, const FRigVMBranchInfoKey&, const FRigVMOperand&)
+		InstructionOpEval(Context, RegistryHandle, InstructionIndex, INDEX_NONE,
+			[&HandleCount](FRigVMExtendedExecuteContext&, const FRigVMRegistryHandle&, int32, const FRigVMBranchInfoKey&, const FRigVMOperand&)
 			{
 				HandleCount++;
 			});
@@ -1244,14 +1390,17 @@ void URigVM::CacheMemoryHandlesIfRequired(FRigVMExtendedExecuteContext& Context)
 
 	// Allocate all the space and zero it out to ensure all pages required for it are paged in immediately.
 	Context.CachedMemoryHandles.SetNumUninitialized(MemoryHandleCount);
-	
-	// Now cache the handles as needed.
-	ParallelFor(Instructions.Num(),	[&](int32 InstructionIndex)
+
+	UE_RIGVM_GET_READ_REGISTRY_CONTEXT();
+
+	// Now cache the handles as needed, in several batches as needed
+	const int32 TaskBatchSize = 10;
+	ParallelFor(TEXT("CacheMemoryHandlesIfRequired"), Instructions.Num(), TaskBatchSize, [this, &Context, &RegistryHandle](int32 InstructionIndex)
 		{
-			InstructionOpEval(Context, InstructionIndex, FirstHandleForInstruction[InstructionIndex],
-				[&](FRigVMExtendedExecuteContext& Context, int32 InHandleIndex, const FRigVMBranchInfoKey& InBranchInfoKey, const FRigVMOperand& InOp)
+			InstructionOpEval(Context, RegistryHandle, InstructionIndex, FirstHandleForInstruction[InstructionIndex],
+				[&](FRigVMExtendedExecuteContext& InContext, const FRigVMRegistryHandle& InRegistry, int32 InHandleIndex, const FRigVMBranchInfoKey& InBranchInfoKey, const FRigVMOperand& InOp)
 				{
-					CacheSingleMemoryHandle(Context, InHandleIndex, InBranchInfoKey, InOp);
+					CacheSingleMemoryHandle(InContext, InRegistry, InHandleIndex, InBranchInfoKey, InOp);
 				});
 		}
 	);
@@ -1292,198 +1441,6 @@ void URigVM::RebuildByteCodeOnLoad()
 	}
 }
 
-#if WITH_EDITOR
-bool URigVM::ShouldHaltAtInstruction(FRigVMExtendedExecuteContext& Context, const FName& InEventName, const int32 InstructionIndex)
-{
-	FRigVMDebugInfo* RigVMDebugInfo = Context.GetRigVMDebugInfo();
-
-	if (RigVMDebugInfo == nullptr)
-	{
-		return false;
-	}
-
-	if(RigVMDebugInfo->IsEmpty())
-	{
-		return false;
-	}
-	
-	FRigVMByteCode& ByteCode = GetByteCode();
-	FRigVMExecuteContext& ContextPublicData = Context.GetPublicData<>();
-
-	TArray<FRigVMBreakpoint> BreakpointsAtInstruction = RigVMDebugInfo->FindBreakpointsAtInstruction(InstructionIndex);
-	for (FRigVMBreakpoint Breakpoint : BreakpointsAtInstruction)
-	{
-		if (RigVMDebugInfo->IsActive(Breakpoint))
-		{
-			switch (RigVMDebugInfo->GetCurrentBreakpointAction())
-			{
-				case ERigVMBreakpointAction::None:
-				{
-					// Halted at breakpoint. Check if this is a new breakpoint different from the previous halt.
-					if (RigVMDebugInfo->GetHaltedAtBreakpoint() != Breakpoint ||
-						RigVMDebugInfo->GetHaltedAtBreakpointHit() != RigVMDebugInfo->GetBreakpointHits(Breakpoint))
-					{
-						RigVMDebugInfo->SetHaltedAtBreakpoint(Breakpoint);
-						RigVMDebugInfo->SetHaltedAtBreakpointHit(RigVMDebugInfo->GetBreakpointHits(Breakpoint));
-						RigVMDebugInfo->SetCurrentActiveBreakpoint(Breakpoint);
-						
-						// We want to keep the callstack up to the node that produced the halt
-						const TArray<TWeakObjectPtr<UObject>>* FullCallstack = ByteCode.GetCallstackForInstruction(ContextPublicData.InstructionIndex);
-						if (FullCallstack)
-						{
-							RigVMDebugInfo->SetCurrentActiveBreakpointCallstack(TArray<TWeakObjectPtr<UObject>>(FullCallstack->GetData(), FullCallstack->Find((TWeakObjectPtr<UObject>)Breakpoint.Subject)+1));
-						}
-						UObject* BreakpointNode = Breakpoint.Subject.IsValid() ? Breakpoint.Subject.Get() : nullptr;
-						RigVMDebugInfo->ExecutionHalted().Broadcast(ContextPublicData.InstructionIndex, BreakpointNode, InEventName);
-					}
-					return true;
-				}
-				case ERigVMBreakpointAction::Resume:
-				{
-					RigVMDebugInfo->SetCurrentBreakpointAction(ERigVMBreakpointAction::None);
-
-					if (RigVMDebugInfo->IsTemporaryBreakpoint(Breakpoint))
-					{
-						RigVMDebugInfo->RemoveBreakpoint(Breakpoint);
-					}
-					else
-					{
-						RigVMDebugInfo->IncrementBreakpointActivationOnHit(Breakpoint);
-						RigVMDebugInfo->HitBreakpoint(Breakpoint);
-					}
-					break;
-				}
-				case ERigVMBreakpointAction::StepOver:
-				case ERigVMBreakpointAction::StepInto:
-				case ERigVMBreakpointAction::StepOut:
-				{
-					// If we are stepping, check if we were halted at the current instruction, and remember it 
-					if (!RigVMDebugInfo->GetCurrentActiveBreakpoint())
-					{
-						RigVMDebugInfo->SetCurrentActiveBreakpoint(Breakpoint);
-						const TArray<TWeakObjectPtr<UObject>>* FullCallstack = ByteCode.GetCallstackForInstruction(ContextPublicData.InstructionIndex);
-						
-						// We want to keep the callstack up to the node that produced the halt
-						if (FullCallstack)
-						{
-							RigVMDebugInfo->SetCurrentActiveBreakpointCallstack(TArray<TWeakObjectPtr<UObject>>(FullCallstack->GetData(), FullCallstack->Find((TWeakObjectPtr<UObject>)RigVMDebugInfo->GetCurrentActiveBreakpoint().Subject)+1));
-						}
-					}
-					
-					break;	
-				}
-				default:
-				{
-					ensure(false);
-					break;
-				}
-			}
-		}
-		else
-		{
-			RigVMDebugInfo->HitBreakpoint(Breakpoint);
-		}
-	}
-
-	// If we are stepping, and the last active breakpoint was set, check if this is the new temporary breakpoint
-	if (RigVMDebugInfo->GetCurrentBreakpointAction() != ERigVMBreakpointAction::None && RigVMDebugInfo->GetCurrentActiveBreakpoint())
-	{
-		const TArray<TWeakObjectPtr<UObject>>* CurrentCallstack = ByteCode.GetCallstackForInstruction(ContextPublicData.InstructionIndex);
-		if (CurrentCallstack && !CurrentCallstack->IsEmpty())
-		{
-			UObject* NewBreakpointNode = nullptr;
-
-			// Find the first difference in the callstack
-			int32 DifferenceIndex = INDEX_NONE;
-			TArray<TWeakObjectPtr<UObject>>& PreviousCallstack = RigVMDebugInfo->GetCurrentActiveBreakpointCallstack();
-			for (int32 i=0; i<PreviousCallstack.Num(); ++i)
-			{
-				if (CurrentCallstack->Num() == i)
-				{
-					DifferenceIndex = i-1;
-					break;
-				}
-				if (PreviousCallstack[i] != CurrentCallstack->operator[](i))
-				{
-					DifferenceIndex = i;
-					break;
-				}
-			}
-
-			if (RigVMDebugInfo->GetCurrentBreakpointAction() == ERigVMBreakpointAction::StepOver)
-			{
-				if (DifferenceIndex != INDEX_NONE)
-				{
-					if ((*CurrentCallstack)[DifferenceIndex].IsValid())
-					{
-						NewBreakpointNode = (*CurrentCallstack)[DifferenceIndex].Get();
-					}
-				}
-			}
-			else if (RigVMDebugInfo->GetCurrentBreakpointAction() == ERigVMBreakpointAction::StepInto)
-			{
-				if (DifferenceIndex == INDEX_NONE)
-				{
-					if (!CurrentCallstack->IsEmpty() && !PreviousCallstack.IsEmpty() && CurrentCallstack->Last() != PreviousCallstack.Last())
-					{
-						const int32 MinIndex = FMath::Min(PreviousCallstack.Num(), CurrentCallstack->Num()-1);
-						if ((*CurrentCallstack)[MinIndex].IsValid())
-						{
-							NewBreakpointNode = (*CurrentCallstack)[MinIndex].Get();
-						}
-					}
-				}
-				else
-				{
-					if ((*CurrentCallstack)[DifferenceIndex].IsValid())
-					{
-						NewBreakpointNode = (*CurrentCallstack)[DifferenceIndex].Get();
-					}
-				}
-			}
-			else if (RigVMDebugInfo->GetCurrentBreakpointAction() == ERigVMBreakpointAction::StepOut)
-			{
-				if (DifferenceIndex != INDEX_NONE && DifferenceIndex <= PreviousCallstack.Num() - 2)
-                {
-					if ((*CurrentCallstack)[DifferenceIndex].IsValid())
-					{
-						NewBreakpointNode = (*CurrentCallstack)[DifferenceIndex].Get();
-					}
-                }
-			}
-			
-			if (NewBreakpointNode)
-			{
-				// Remove or hit previous breakpoint
-				if (RigVMDebugInfo->IsTemporaryBreakpoint(RigVMDebugInfo->GetCurrentActiveBreakpoint()))
-				{
-					RigVMDebugInfo->RemoveBreakpoint(RigVMDebugInfo->GetCurrentActiveBreakpoint());
-				}
-				else
-				{
-					RigVMDebugInfo->IncrementBreakpointActivationOnHit(RigVMDebugInfo->GetCurrentActiveBreakpoint());
-					RigVMDebugInfo->HitBreakpoint(RigVMDebugInfo->GetCurrentActiveBreakpoint());
-				}
-
-				// Create new temporary breakpoint
-				const FRigVMBreakpoint& NewBreakpoint = RigVMDebugInfo->AddBreakpoint(ContextPublicData.InstructionIndex, NewBreakpointNode, 0, true);
-				RigVMDebugInfo->SetBreakpointHits(NewBreakpoint, static_cast<uint16>(GetInstructionVisitedCount(Context, ContextPublicData.InstructionIndex)));
-				RigVMDebugInfo->SetBreakpointActivationOnHit(NewBreakpoint, static_cast<uint16>(GetInstructionVisitedCount(Context, ContextPublicData.InstructionIndex)));
-				RigVMDebugInfo->SetCurrentBreakpointAction(ERigVMBreakpointAction::None);
-
-				RigVMDebugInfo->SetHaltedAtBreakpoint(NewBreakpoint);
-				RigVMDebugInfo->SetHaltedAtBreakpointHit(RigVMDebugInfo->GetBreakpointHits(RigVMDebugInfo->GetHaltedAtBreakpoint()));
-				RigVMDebugInfo->ExecutionHalted().Broadcast(ContextPublicData.InstructionIndex, NewBreakpointNode, InEventName);
-		
-				return true;
-			}
-		}
-	}
-
-	return false;
-}
-#endif
-
 bool URigVM::Initialize(FRigVMExtendedExecuteContext& Context)
 {
 	if (Context.ExecutingThreadId != INDEX_NONE)
@@ -1493,8 +1450,8 @@ bool URigVM::Initialize(FRigVMExtendedExecuteContext& Context)
 	
 	TGuardValue<int32> GuardThreadId(Context.ExecutingThreadId, FPlatformTLS::GetCurrentThreadId());
 
-	ResolveFunctionsIfRequired();
 	RefreshInstructionsIfRequired();
+	ResolveFunctionsIfRequired();
 
 	if (Instructions.Num() == 0)
 	{
@@ -1527,6 +1484,7 @@ bool URigVM::InitializeInstance(FRigVMExtendedExecuteContext& Context, bool bCop
 #endif // WITH_EDITOR
 	}
 
+	UE::TScopeLock CreateLocalizedRegistryScopeLock(CreateLocalizedRegistryMutex);
 	CacheMemoryHandlesIfRequired(Context);
 
 	return true;
@@ -1653,16 +1611,6 @@ ERigVMExecuteResult URigVM::ExecuteVM(FRigVMExtendedExecuteContext& Context, con
 
 	FEntryExecuteGuard EntryExecuteGuard(Context.EntriesBeingExecuted, EntryIndexToPush);
 
-#if WITH_EDITOR
-	if (bIsRootEntry)
-	{
-		if (FRigVMDebugInfo* RigVMDebugInfo = Context.GetRigVMDebugInfo())
-		{
-			RigVMDebugInfo->StartExecution();
-		}
-	}
-#endif
-
 	if(bIsRootEntry)
 	{
 		ContextPublicData.NumExecutions++;
@@ -1691,21 +1639,66 @@ ERigVMExecuteResult URigVM::ExecuteVM(FRigVMExtendedExecuteContext& Context, con
 	
 #endif
 
-	Context.CurrentExecuteResult = ExecuteInstructions(Context, ContextPublicData.InstructionIndex, Instructions.Num() - 1);
+	// find the last instruction
+	int32 LastInstruction = Instructions.Num() - 1;
+	for (int32 InstructionIndex = ContextPublicData.InstructionIndex + 1; InstructionIndex < Instructions.Num(); InstructionIndex++)
+	{
+		if (Instructions[InstructionIndex].OpCode == ERigVMOpCode::Exit)
+		{
+			LastInstruction = InstructionIndex;
+			break;
+		}
+	}
+
+#if WITH_EDITOR
+	FRigVMDebugInfo* RigVMDebugInfo = Context.GetRigVMDebugInfo();
+	FRigVMDebugInfo PreviousDebugInfo;
+	if(bIsRootEntry && RigVMDebugInfo)
+	{
+		PreviousDebugInfo.CopyFrom(*RigVMDebugInfo);
+		
+		if (!RigVMDebugInfo->IsEmpty())
+		{
+			// if the instruction we are about to early exit from is outside of the set of instructions
+			// we are about to run - disable the debug info.
+			const int32 EarlyExistInstructionIndex = RigVMDebugInfo->GetInstructionForEarlyExit();
+			if (EarlyExistInstructionIndex != FMath::Clamp(EarlyExistInstructionIndex, ContextPublicData.InstructionIndex, LastInstruction))
+			{
+				RigVMDebugInfo->Reset();
+			}
+			else
+			{
+				LastInstruction = EarlyExistInstructionIndex;
+			}
+		}
+		
+		if (!RigVMDebugInfo->IsEmpty())
+		{
+			RigVMDebugInfo->ExecutionHalted().Broadcast(INDEX_NONE, nullptr, InEntryName);
+		}
+	}
+#endif
+
+	Context.CurrentExecuteResult = ExecuteInstructions(Context, ContextPublicData.InstructionIndex, LastInstruction);
 
 #if WITH_EDITOR
 	if(bIsRootEntry)
 	{
 		Context.CurrentVMMemory.Reset();
 		
-		if (FRigVMDebugInfo* RigVMDebugInfo = Context.GetRigVMDebugInfo())
+		if (RigVMDebugInfo)
 		{
-			if (RigVMDebugInfo->GetHaltedAtBreakpoint().IsValid() && Context.CurrentExecuteResult != ERigVMExecuteResult::Halted)
+			if (!RigVMDebugInfo->IsEmpty())
 			{
-				RigVMDebugInfo->SetCurrentActiveBreakpoint(FRigVMBreakpoint());
-				RigVMDebugInfo->GetHaltedAtBreakpoint().Reset();
-				RigVMDebugInfo->ExecutionHalted().Broadcast(INDEX_NONE, nullptr, InEntryName);
+				if (Context.CurrentExecuteResult != ERigVMExecuteResult::Failed)
+				{
+					Context.CurrentExecuteResult = ERigVMExecuteResult::Halted;
+					RigVMDebugInfo->ExecutionHalted().Broadcast(RigVMDebugInfo->GetInstructionForEarlyExit(), nullptr, InEntryName);
+				}
 			}
+
+			// restore it
+			RigVMDebugInfo->CopyFrom(PreviousDebugInfo);
 		}
 	}
 #endif
@@ -1736,31 +1729,16 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 #if WITH_EDITOR
 	TArray<FName>& FunctionNames = GetFunctionNames();
 	FRigVMInstructionVisitInfo* RigVMInstructionVisitInfo = Context.GetRigVMInstructionVisitInfo();
-	FRigVMDebugInfo* RigVMDebugInfo = Context.GetRigVMDebugInfo();
 	FRigVMProfilingInfo* RigVMProfilingInfo = Context.GetRigVMProfilingInfo();
 #endif
 	
 	while (Instructions.IsValidIndex(ContextPublicData.InstructionIndex))
 	{
 #if WITH_EDITOR
-		if (ShouldHaltAtInstruction(Context, Context.CurrentEntryName, ContextPublicData.InstructionIndex))
-		{
-#if UE_RIGVM_DEBUG_EXECUTION
-			if (CVarControlRigDebugAllVMExecutions->GetBool() || ContextPublicData.bDebugExecution)
-			{
-				ContextPublicData.Log(EMessageSeverity::Info, ContextPublicData.DebugMemoryString);
-			}
-#endif
-			// we'll recursively exit all invoked
-			// entries here.
-			return Context.CurrentExecuteResult = ERigVMExecuteResult::Halted;
-		}
-
 		if(Context.CurrentExecuteResult == ERigVMExecuteResult::Halted)
 		{
 			return Context.CurrentExecuteResult;
 		}
-
 #endif
 		
 		if(ContextPublicData.InstructionIndex > (uint16)InLastInstruction)
@@ -1858,11 +1836,11 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 				const FRigVMMemoryHandle& Handle = Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]];
 				if(Handle.GetProperty()->IsA<FIntProperty>())
 				{
-					*((int32*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetData()) = 0;
+					*((int32*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetInputData()) = 0;
 				}
 				else if(Handle.GetProperty()->IsA<FNameProperty>())
 				{
-					*((FName*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetData()) = NAME_None;
+					*((FName*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetInputData()) = NAME_None;
 				}
 #if WITH_EDITOR
 				if(GetDebugMemory(Context) && GetDebugMemory(Context)->Num() > 0)
@@ -1877,13 +1855,13 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 			}
 			case ERigVMOpCode::BoolFalse:
 			{
-				*((bool*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetData()) = false;
+				*((bool*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetInputData()) = false;
 				ContextPublicData.InstructionIndex++;
 				break;
 			}
 			case ERigVMOpCode::BoolTrue:
 			{
-				*((bool*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetData()) = true;
+				*((bool*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetInputData()) = true;
 				ContextPublicData.InstructionIndex++;
 				break;
 			}
@@ -1907,7 +1885,7 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 			}
 			case ERigVMOpCode::Increment:
 			{
-				(*((int32*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetData()))++;
+				(*((int32*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetInputData()))++;
 #if WITH_EDITOR
 				if(GetDebugMemory(Context) && GetDebugMemory(Context)->Num() > 0)
 				{
@@ -1920,7 +1898,7 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 			}
 			case ERigVMOpCode::Decrement:
 			{
-				(*((int32*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetData()))--;
+				(*((int32*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetInputData()))--;
 #if WITH_EDITOR
 				if(GetDebugMemory(Context) && GetDebugMemory(Context)->Num() > 0)
 				{
@@ -1938,9 +1916,9 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 
 				FRigVMMemoryHandle& HandleA = Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]];
 				FRigVMMemoryHandle& HandleB = Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex] + 1];
-				const bool Result = HandleA.GetProperty()->Identical(HandleA.GetData(true), HandleB.GetData(true));
+				const bool Result = HandleA.GetProperty()->Identical(HandleA.GetInputData(), HandleB.GetInputData());
 
-				*((bool*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]+2].GetData()) = Result;
+				*((bool*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]+2].GetOutputData()) = Result;
 				ContextPublicData.InstructionIndex++;
 				break;
 			}
@@ -1965,7 +1943,7 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 			case ERigVMOpCode::JumpAbsoluteIf:
 			{
 				const FRigVMJumpIfOp& Op = ByteCode.GetOpAt<FRigVMJumpIfOp>(Instruction);
-				const bool Condition = *(bool*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetData();
+				const bool Condition = *(bool*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetInputData();
 				if (Condition == Op.Condition)
 				{
 					ContextPublicData.InstructionIndex = Op.InstructionIndex;
@@ -1979,7 +1957,7 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 			case ERigVMOpCode::JumpForwardIf:
 			{
 				const FRigVMJumpIfOp& Op = ByteCode.GetOpAt<FRigVMJumpIfOp>(Instruction);
-				const bool Condition = *(bool*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetData();
+				const bool Condition = *(bool*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetInputData();
 				if (Condition == Op.Condition)
 				{
 					ContextPublicData.InstructionIndex += Op.InstructionIndex;
@@ -1993,7 +1971,7 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 			case ERigVMOpCode::JumpBackwardIf:
 			{
 				const FRigVMJumpIfOp& Op = ByteCode.GetOpAt<FRigVMJumpIfOp>(Instruction);
-				const bool Condition = *(bool*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetData();
+				const bool Condition = *(bool*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetInputData();
 				if (Condition == Op.Condition)
 				{
 					ContextPublicData.InstructionIndex -= Op.InstructionIndex;
@@ -2014,17 +1992,13 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 				if(Context.bCurrentlyRunningRootEntry)
 				{
 					StopProfiling(Context);
-					Context.ExecutionReachedExit().Broadcast(Context.CurrentEntryName);
-#if WITH_EDITOR					
-					if (RigVMDebugInfo != nullptr)
+
+					if (Context.OnExecutionReachedExitCallback)
 					{
-						if (RigVMDebugInfo->GetHaltedAtBreakpoint().IsValid())
-						{
-							RigVMDebugInfo->GetHaltedAtBreakpoint().Reset();
-							RigVMDebugInfo->SetCurrentActiveBreakpoint(FRigVMBreakpoint());
-							RigVMDebugInfo->ExecutionHalted().Broadcast(INDEX_NONE, nullptr, Context.CurrentEntryName);
-						}
+						Context.OnExecutionReachedExitCallback(Context.CurrentEntryName);
 					}
+
+#if WITH_EDITOR					
 #if UE_RIGVM_DEBUG_EXECUTION
 					if (CVarControlRigDebugAllVMExecutions->GetBool() || ContextPublicData.bDebugExecution)
 					{
@@ -2037,8 +2011,8 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 			}
 			case ERigVMOpCode::BeginBlock:
 			{
-				const int32 Count = (*((int32*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetData()));
-				const int32 Index = (*((int32*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex] + 1].GetData()));
+				const int32 Count = (*((int32*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetInputData()));
+				const int32 Index = (*((int32*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex] + 1].GetInputData()));
 				Context.BeginSlice(Count, Index);
 				ContextPublicData.InstructionIndex++;
 				break;
@@ -2066,14 +2040,6 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 					{
 						return Context.CurrentExecuteResult = ExecuteResult;
 					}
-
-#if WITH_EDITOR
-					// if we are halted at a break point we need to exit here
-					if (ShouldHaltAtInstruction(Context, Context.CurrentEntryName, ContextPublicData.InstructionIndex))
-					{
-						return Context.CurrentExecuteResult = ERigVMExecuteResult::Halted;
-					}
-#endif
 				}
 					
 				ContextPublicData.InstructionIndex++;
@@ -2083,7 +2049,7 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 			{
 				const FRigVMJumpToBranchOp& Op = ByteCode.GetOpAt<FRigVMJumpToBranchOp>(Instruction);
 				// BranchLabel = Op.Arg
-				FName BranchLabel = *(FName*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetData();
+				FName BranchLabel = *(FName*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetInputData();
 
 				// iterate over the branches stored in the bytecode,
 				// starting at the first branch index stored in the operator.
@@ -2135,7 +2101,7 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 			case ERigVMOpCode::RunInstructions:
 			{
 				const FRigVMRunInstructionsOp& Op = ByteCode.GetOpAt<FRigVMRunInstructionsOp>(Instruction);
-				FRigVMInstructionSetExecuteState& ExecutionState = *(FRigVMInstructionSetExecuteState*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetData();
+				FRigVMInstructionSetExecuteState& ExecutionState = *(FRigVMInstructionSetExecuteState*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetPrivateData(INDEX_NONE);
 
 				if((Op.StartInstruction != INDEX_NONE) &&
 					(Op.EndInstruction != INDEX_NONE) &&
@@ -2160,7 +2126,7 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 				ContextPublicData.Traits.Reset();
 				ContextPublicData.AdditionalTraitMemoryHandles.Reset();
 
-				const TArray<int32>& TraitList = *(TArray<int32>*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetData();
+				const TArray<int32>& TraitList = *(TArray<int32>*)Context.CachedMemoryHandles[FirstHandleForInstruction[ContextPublicData.InstructionIndex]].GetInputData();
 				ContextPublicData.Traits.Reserve(TraitList.Num());
 				ContextPublicData.AdditionalTraitMemoryHandles.Reserve(TraitList.Num());
 				int32 AdditionalStartIndex = INDEX_NONE;
@@ -2231,7 +2197,6 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 				RigVMProfilingInfo->AddOverallCycles(Cycles);
 			}
 		}
-
 #if UE_RIGVM_DEBUG_EXECUTION
 		if (CVarControlRigDebugAllVMExecutions->GetBool() || ContextPublicData.bDebugExecution)
 		{
@@ -2254,7 +2219,7 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 					CurrentWorkMemory.Add(FString::Printf(TEXT(" -- %s"), *Line));
 				}
 			}
-			for (const FRigVMExternalVariable& ExternalVariable : ExternalVariables)
+			for (const FRigVMExternalVariable& ExternalVariable : GetExternalVariables(Context))
 			{
 				if (ExternalVariable.Memory == nullptr)
 				{
@@ -2353,6 +2318,311 @@ void URigVM::SetPropertyValueFromString(FRigVMExtendedExecuteContext& Context, c
 	}
 
 	Memory->SetDataFromString(InOperand.GetRegisterIndex(), InDefaultValue);
+}
+
+FRigVMRegistry_NoLock* URigVM::GetLocalizedRegistry() const
+{
+	UE::TScopeLock CreateLocalizedRegistryScopeLock(CreateLocalizedRegistryMutex);
+	
+	if(LocalizedRegistry.IsValid())
+	{
+		return LocalizedRegistry.Get();
+	}
+	return nullptr;
+}
+
+bool URigVM::CreateLocalizedRegistryIfRequired(bool bForce)
+{
+	UE::TScopeLock CreateLocalizedRegistryScopeLock(CreateLocalizedRegistryMutex);
+
+	if(LocalizedRegistry.IsValid())
+	{
+		return true;
+	}
+
+	if(!bForce && CVarRigVMEnableLocalizedRegistry.GetValueOnAnyThread() == false)
+	{
+		return false;
+	}
+		
+	// create a new registry
+	TSharedRef<FRigVMRegistry_NoLock> TemporaryRegistry = FRigVMRegistry_NoLock::CreateLocalizedRegistry();
+	FRigVMRegistryHandle TemporaryHandle(&TemporaryRegistry.Get());
+
+	RefreshInstructionsIfRequired();
+	if(ExternalPropertyPaths.IsEmpty())
+	{
+		RefreshExternalPropertyPaths();
+	}
+	ResolveFunctionsIfRequired();
+
+	const FRigVMByteCode& ByteCode = GetByteCode();
+
+	// add all required types to it
+	for (int32 InstructionIndex = 0; InstructionIndex < Instructions.Num(); InstructionIndex++)
+	{
+		FRigVMOperandArray Operands = ByteCode.GetOperandsForOp(Instructions[InstructionIndex]);
+		for(const FRigVMOperand& Operand : Operands)
+		{
+			const FProperty* Property = nullptr;
+			switch(Operand.GetMemoryType())
+			{
+				case ERigVMMemoryType::Literal:
+				{
+					if(Operand.GetRegisterOffset() != INDEX_NONE)
+					{
+						Property = LiteralMemoryStorage.GetPropertyPaths()[Operand.GetRegisterOffset()].GetTailProperty();
+					}
+					else
+					{
+						Property = LiteralMemoryStorage.GetProperty(Operand.GetRegisterIndex());
+					}
+					break;
+				}
+				case ERigVMMemoryType::Work:
+				{
+					if(Operand.GetRegisterOffset() != INDEX_NONE)
+					{
+						Property = DefaultWorkMemoryStorage.GetPropertyPaths()[Operand.GetRegisterOffset()].GetTailProperty();
+					}
+					else
+					{
+						Property = DefaultWorkMemoryStorage.GetProperty(Operand.GetRegisterIndex());
+					}
+					break;
+				}
+				case ERigVMMemoryType::External:
+				{
+					if(Operand.GetRegisterOffset() != INDEX_NONE)
+					{
+						if(!ExternalPropertyPaths.IsValidIndex(Operand.GetRegisterOffset()))
+						{
+							RefreshExternalPropertyPaths();
+						}
+						Property = ExternalPropertyPaths[Operand.GetRegisterOffset()].GetTailProperty();
+					}
+					else
+					{
+						Property = ExternalVariables[Operand.GetRegisterIndex()].Property;
+					}
+					break;
+				}
+				case ERigVMMemoryType::Debug:
+				default:
+				{
+					break;
+				}
+			}
+
+			if(Property == nullptr)
+			{
+				continue;
+			}
+
+			// just creating the argument will register the type as needed
+			FRigVMTemplateArgument::Make_NoLock(const_cast<FProperty*>(Property), TemporaryHandle);
+		}
+	}
+
+	// for dispatch functions we need to register all of the argument types for the given permutations
+	// otherwise we won't be able to retrieve the permutation from string again later.
+	{
+		FRigVMRegistryReadLock ReadLock;
+		for(const FRigVMFunction* Function : FunctionsStorage)
+		{
+			if(Function && Function->Factory)
+			{
+				TArray<TRigVMTypeIndex> ArgumentTypeIndices;
+				Function->GetArgumentTypeIndices_NoLock(ReadLock, ArgumentTypeIndices);
+			
+				for(const TRigVMTypeIndex& ArgumentTypeIndex : ArgumentTypeIndices)
+				{
+					if (ArgumentTypeIndex != INDEX_NONE)
+					{
+						const FRigVMTemplateArgumentType& Type = ReadLock->GetType_NoLock(ArgumentTypeIndex);
+						TemporaryRegistry->FindOrAddType_NoLock(Type);
+					}
+				}
+			}
+		}
+	}
+
+	// register all of the factories
+	TMap<const FRigVMDispatchFactory*, TArray<const FRigVMFunction*>> RequiredFactories;
+	for(const FRigVMFunction* Function : FunctionsStorage)
+	{
+		if(Function == nullptr)
+		{
+			continue;
+		}
+		if(Function->Factory)
+		{
+			RequiredFactories.FindOrAdd(Function->Factory).Add(Function);
+		}
+	}
+	for(const TPair<const FRigVMDispatchFactory*, TArray<const FRigVMFunction*>>& Pair : RequiredFactories)
+	{
+		const FRigVMDispatchFactory* Factory = Pair.Key;
+		if (Factory == nullptr)
+		{
+			UE_LOG(LogRigVM, Error, TEXT("Found an unexpected nullptr for required dispatch factories in VM '%s'."), *GetPathName());
+			return false;
+		}
+
+		UScriptStruct* FactoryStruct = Factory->GetScriptStruct();
+		if (FactoryStruct == nullptr)
+		{
+			UE_LOG(LogRigVM, Error, TEXT("Dispatch factory '%s' has an unexpected nullptr for its script struct in VM '%s'."), *Factory->GetFactoryName().ToString(), *GetPathName());
+			return false;
+		}
+
+		const TArray<const FRigVMFunction*>& OriginalFunctionsForFactory = Pair.Value; 
+
+		// flatten the argument infos to the permutations used only
+		TArray<FRigVMTemplateArgumentInfo> TemporaryArgumentInfos;
+		{
+			FRigVMRegistryReadLock ReadLock;
+			const TArray<FRigVMTemplateArgumentInfo> FlattenedArgumentInfos = Factory->GetTemplate_NoLock(ReadLock)->GetFlattenedArgumentInfosForFunctions_NoLock(OriginalFunctionsForFactory, ReadLock);
+			TemporaryArgumentInfos.Reserve(FlattenedArgumentInfos.Num());
+
+			for(const FRigVMTemplateArgumentInfo& ArgumentInfo : FlattenedArgumentInfos)
+			{
+				const TArray<TRigVMTypeIndex>& OriginalTypeIndices = ArgumentInfo.GetArgument_NoLock(ReadLock).TypeIndices;
+				TArray<TRigVMTypeIndex> TemporaryTypeIndices;
+				TemporaryTypeIndices.Reserve(OriginalTypeIndices.Num());
+				
+				for(int32 TypeIndex = 0; TypeIndex < OriginalTypeIndices.Num(); TypeIndex++)
+				{
+					const FRigVMTemplateArgumentType OriginalType = ReadLock.GetRegistry().GetType_NoLock(OriginalTypeIndices[TypeIndex]);
+					if (!OriginalType.IsValid())
+					{
+						UE_LOG(LogRigVM, Error, TEXT("Cannot register dispatch dispatch '%s' for VM '%s'. Invalid types found.\nCannot localize registry."), *Factory->GetFactoryName().ToString(), *GetPathName());
+						return false;
+					}
+
+					TemporaryTypeIndices.Add(TemporaryRegistry->FindOrAddType_NoLock(OriginalType));
+					if (TemporaryTypeIndices.Last() == INDEX_NONE)
+					{
+						UE_LOG(LogRigVM, Error, TEXT("Cannot register type '%s' in dispatch '%s' for VM '%s'\nCannot localize registry."), *OriginalType.CPPType.ToString(), *Factory->GetFactoryName().ToString(), *GetPathName());
+						return false;
+					}
+
+					const FRigVMTemplateArgumentType TemporaryType = TemporaryRegistry->GetType_NoLock(TemporaryTypeIndices.Last());
+					if(TemporaryType != OriginalType)
+					{
+						UE_LOG(LogRigVM, Error, TEXT("Registered type '%s' in dispatch '%s' does not match ('%s') for VM '%s'\nCannot localize registry."), *OriginalType.CPPType.ToString(), *Factory->GetFactoryName().ToString(), *TemporaryType.CPPType.ToString(), *GetPathName());
+						return false;
+					}
+				}
+				TemporaryArgumentInfos.Add(FRigVMTemplateArgumentInfo::MakeFlattenedFromTypeIndices(ArgumentInfo.Name, ArgumentInfo.Direction, TemporaryTypeIndices));
+			}
+		}
+
+		// register the factory
+		FRigVMDispatchFactory* TemporaryFactory = const_cast<FRigVMDispatchFactory*>(TemporaryRegistry->RegisterFactory_NoLock(FactoryStruct, TemporaryArgumentInfos));
+
+		// update all argument name caches,
+		// force create all function pointers
+		if(FRigVMTemplate* Template = const_cast<FRigVMTemplate*>(TemporaryFactory->GetTemplate_NoLock(TemporaryHandle)))
+		{
+			(void)TemporaryFactory->UpdateArgumentNameCache_NoLock(Template->NumArguments(), TemporaryHandle);
+
+			TArray<const FRigVMFunction*> TemporaryFunctionsForFactory;
+			TemporaryFunctionsForFactory.Reserve(OriginalFunctionsForFactory.Num());
+			
+			for (int32 PermutationIndex = 0; PermutationIndex < Template->NumPermutations_NoLock(TemporaryHandle); PermutationIndex++)
+			{
+				const FRigVMFunction* TemporaryPermutation = Template->GetOrCreatePermutation_NoLock(PermutationIndex, TemporaryHandle);
+				if (!TemporaryPermutation)
+				{
+					FRigVMTemplateTypeMap Types = Template->GetTypesForPermutation_NoLock(PermutationIndex, TemporaryHandle);
+					const FString TypesString = Template->GetStringFromArgumentTypes(Types, TemporaryHandle);
+					UE_LOG(LogRigVM, Error, TEXT("Cannot create permutation [%03d] of template '%s' types '%s' for VM '%s'\nCannot localize registry."), PermutationIndex, *Template->GetNotation().ToString(), *TypesString, *GetPathName());
+					return false;
+				}
+
+				TemporaryFunctionsForFactory.Add(TemporaryPermutation);
+			}
+
+			for (const FRigVMFunction* OriginalFunction : OriginalFunctionsForFactory)
+			{
+				int32 TemporaryFunctionIndex = TemporaryFunctionsForFactory.IndexOfByPredicate([OriginalFunction](const FRigVMFunction* TemporaryFunction)
+				{
+					return OriginalFunction->Name == TemporaryFunction->Name;
+				});
+
+				if (TemporaryFunctionIndex == INDEX_NONE)
+				{
+					for (int32 OriginalFunctionIndex = 0; OriginalFunctionIndex < OriginalFunctionsForFactory.Num(); OriginalFunctionIndex++)
+					{
+						UE_LOG(LogRigVM, Error, TEXT("Original function [%03d] '%s' of template '%s' for VM '%s'."), OriginalFunctionIndex, *OriginalFunctionsForFactory[OriginalFunctionIndex]->Name, *Template->GetNotation().ToString(), *GetPathName());
+					}
+					for (TemporaryFunctionIndex = 0; TemporaryFunctionIndex < TemporaryFunctionsForFactory.Num(); TemporaryFunctionIndex++)
+					{
+						UE_LOG(LogRigVM, Error, TEXT("Temporary function [%03d] '%s' of template '%s' for VM '%s'."), TemporaryFunctionIndex, *TemporaryFunctionsForFactory[TemporaryFunctionIndex]->Name, *Template->GetNotation().ToString(), *GetPathName());
+					}
+					UE_LOG(LogRigVM, Error, TEXT("Missing expected permutation '%s' of template '%s' for VM '%s'.\nCannot localize registry."), *OriginalFunction->Name, *Template->GetNotation().ToString(), *GetPathName());
+					return false;
+				}
+			}
+		}
+	}
+
+	// register all functions
+	for(const FRigVMFunction* Function : FunctionsStorage)
+	{
+		if(Function == nullptr)
+		{
+			continue;
+		}
+		
+		if(Function->Factory)
+		{
+			// pulling on the function makes sure the permutation exists
+			if (!TemporaryRegistry->FindFunction_NoLock(*Function->Name))
+			{
+				for (int32 FactoryIndex = 0; FactoryIndex < TemporaryRegistry->GetFactories_NoLock().Num(); FactoryIndex++)
+				{
+					const FRigVMDispatchFactory* AvailableFactory = TemporaryRegistry->GetFactories_NoLock()[FactoryIndex];
+					UE_LOG(LogRigVM, Error, TEXT("Available factory [%03d] '%s' for VM '%s'"), FactoryIndex, *AvailableFactory->GetFactoryName().ToString(), *GetPathName());
+				}
+				for (const FRigVMFunction& AvailableFunction : TemporaryRegistry->GetFunctions_NoLock())
+				{
+					UE_LOG(LogRigVM, Error, TEXT("Available function [%03d] '%s' for VM '%s'"), AvailableFunction.Index, *AvailableFunction.Name, *GetPathName());
+				}
+
+				UE_LOG(LogRigVM, Error, TEXT("Cannot find expected permutation '%s' for VM '%s'\nCannot localize registry."), *Function->Name, *GetPathName());
+				return false;
+			}
+		}
+		else
+		{
+			// registering the function will also register it's potential template
+			TemporaryRegistry->Register_NoLock(*Function->Name, Function->FunctionPtr, Function->Struct, Function->Arguments);
+		}
+	}
+
+	// finally relate this VM to the localized registry
+	LocalizedRegistry = TemporaryRegistry.ToSharedPtr();
+
+	// now that we've registered all functions - let's re-resolve the functions
+	FunctionsStorage.Reset();
+	FactoriesStorage.Reset();
+
+	// if any of the functions fail to resolve we'll revert back to the global registry
+	if(!ResolveFunctionsIfRequired())
+	{
+		UE_LOG(LogRigVM, Error, TEXT("Cannot localize registry due to missing function."));
+
+		LocalizedRegistry.Reset();
+
+		FunctionsStorage.Reset();
+		FactoriesStorage.Reset();
+		verify(ResolveFunctionsIfRequired());
+		return false;
+	}
+	
+	return true;
 }
 
 #if WITH_EDITOR
@@ -2655,7 +2925,7 @@ void URigVM::ClearDebugMemory(FRigVMExtendedExecuteContext& Context)
 #endif
 }
 
-void URigVM::CacheSingleMemoryHandle(FRigVMExtendedExecuteContext& Context, int32 InHandleIndex, const FRigVMBranchInfoKey& InBranchInfoKey, const FRigVMOperand& InArg, bool bForExecute)
+void URigVM::CacheSingleMemoryHandle(FRigVMExtendedExecuteContext& Context, const FRigVMRegistryHandle& InRegistry, int32 InHandleIndex, const FRigVMBranchInfoKey& InBranchInfoKey, const FRigVMOperand& InArg, bool bForExecute)
 {
 	FRigVMMemoryStorageStruct* Memory = GetMemoryByType(Context, InArg.GetMemoryType()/*, false*/);
 
@@ -2680,7 +2950,7 @@ void URigVM::CacheSingleMemoryHandle(FRigVMExtendedExecuteContext& Context, int3
 		Context.CachedMemoryHandles[InHandleIndex] = {ExternalVariableRuntimeData.Memory, ExternalVariable.Property, PropertyPath};
 #if UE_BUILD_DEBUG
 		// make sure the handle points to valid memory
-		check(Context.CachedMemoryHandles[InHandleIndex].GetData(false) != nullptr);
+		check(Context.CachedMemoryHandles[InHandleIndex].GetOutputData() != nullptr);
 #endif
 		return;
 	}
@@ -2690,6 +2960,11 @@ void URigVM::CacheSingleMemoryHandle(FRigVMExtendedExecuteContext& Context, int3
 	{
 		check(Memory->GetPropertyPaths().IsValidIndex(InArg.GetRegisterOffset()));
 		PropertyPath = &Memory->GetPropertyPaths()[InArg.GetRegisterOffset()];
+		if (PropertyPath->IsEmpty())
+		{
+			UE_LOG(LogRigVM, Error, TEXT("VM '%s' uses an invalid property path."), *GetPathName());
+			PropertyPath = nullptr;
+		}
 	}
 
 	// if you are hitting this it's likely that the VM was created outside of a valid
@@ -2714,10 +2989,10 @@ void URigVM::CacheSingleMemoryHandle(FRigVMExtendedExecuteContext& Context, int3
 
 #if UE_BUILD_DEBUG
 	// make sure the handle points to valid memory
-	check(Handle.GetData(false) != nullptr);
+	check(Handle.GetOutputData() != nullptr);
 	if(PropertyPath)
 	{
-		uint8* MemoryPtr = Handle.GetData(false);
+		uint8* MemoryPtr = Handle.GetOutputData();
 		// don't check the result - since it may be an array element
 		// that doesn't exist yet. 
 		PropertyPath->GetData<uint8>(MemoryPtr, Property);
@@ -2813,6 +3088,44 @@ void URigVM::RefreshExternalPropertyPaths()
 	}
 }
 
+TArray<const UObject*> URigVM::GetUserDefinedDependencies(const TArray<const FRigVMMemoryStorageStruct*> InMemory)
+{
+	TArray<const UObject*> Dependencies;
+	for (const FRigVMMemoryStorageStruct* MemoryStorage : InMemory)
+	{
+		MemoryStorage->GetUserDefinedDependencies(Dependencies);
+	}
+
+	const TArray<const FRigVMFunction*>& Functions = GetFunctions();
+	for (const FRigVMFunction* Function : Functions)
+	{
+		FRigVMRegistry_NoLock* Registry = GetLocalizedRegistry();
+
+		// if the VM doesn't have a localized registry
+		// then access the global one and lock it for reading.
+		TUniquePtr<FRigVMRegistryReadLock> ReadLock;
+		if(Registry == nullptr)
+		{
+			FRigVMRegistry_RWLock& RegistryRef = FRigVMRegistry_RWLock::Get();
+			Registry = &RegistryRef;
+			ReadLock = MakeUnique<FRigVMRegistryReadLock>(RegistryRef);
+		}
+		
+		const TArray<TRigVMTypeIndex>& TypeIndices = Function->GetArgumentTypeIndices_NoLock(Registry->GetHandle_NoLock());
+		for (const TRigVMTypeIndex& TypeIndex : TypeIndices)
+		{
+			const FRigVMTemplateArgumentType& Type = Registry->GetType_NoLock(TypeIndex);
+			if (Cast<UUserDefinedStruct>(Type.CPPTypeObject) ||
+				Cast<UUserDefinedEnum>(Type.CPPTypeObject))
+			{
+				Dependencies.AddUnique(Type.CPPTypeObject);
+			}
+		}
+	}
+
+	return Dependencies;
+}
+
 void URigVM::SetupInstructionTracking(FRigVMExtendedExecuteContext& Context, int32 InInstructionCount)
 {
 #if WITH_EDITOR
@@ -2842,3 +3155,5 @@ void URigVM::StopProfiling(FRigVMExtendedExecuteContext& Context)
 	}
 #endif
 }
+
+#undef UE_RIGVM_GET_READ_REGISTRY_CONTEXT

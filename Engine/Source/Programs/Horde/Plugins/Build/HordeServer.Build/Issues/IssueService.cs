@@ -754,13 +754,41 @@ namespace HordeServer.Issues
 			}
 			handlers.SortBy(x => -x.Priority);
 
-			// Create all the issue definitions by passing each log event to the handlers in order until one attaches it to an issue
+			// General events which have no significant context
+			HashSet<EventId> generalEvents = new HashSet<EventId> { KnownLogEvents.ExitCode };
+
+			// Generate internal issue events from log anchors
 			List<ILogAnchor> stepAnchors = await log.GetAnchorsAsync(cancellationToken: cancellationToken);
+			List<IssueEventInternal> issueEvents = new List<IssueEventInternal>();
+
+			bool found = false;
 			foreach (ILogAnchor stepAnchor in stepAnchors)
 			{
 				ILogEventData stepEventData = await stepAnchor.GetDataAsync(cancellationToken);
 
-				IssueEventInternal issueEvent = new IssueEventInternal(stepAnchor, stepEventData);
+				bool general = stepEventData.EventId.HasValue && generalEvents.Contains(stepEventData.EventId.Value);
+
+				// Remove any general events after specific events, as these generate noise in those cases
+				if (found && general)
+				{
+					continue;
+				}
+
+				if (!found && !general)
+				{
+					found = true;
+				}
+
+				issueEvents.Add(new IssueEventInternal(stepAnchor, stepEventData));
+			}
+
+			// Create all the issue definitions by passing each log event to the handlers in order until one attaches it to an issue
+			foreach (IssueEventInternal issueEvent in issueEvents)
+			{
+				// Attach issue audit log buffers to each issue event
+				issueEvent.AuditLogger = new IssueAuditLogger();
+				issueEvent.AuditLogger.LogDebug("Logging events from Job {JobId}, step {StepId}", job.Id, step.Id);
+
 				foreach (IssueHandler handler in handlers)
 				{
 					if (handler.HandleEvent(issueEvent))
@@ -784,6 +812,10 @@ namespace HordeServer.Issues
 				foreach (IssueEventGroup issue in issues)
 				{
 					issue.Type = $"{issue.Type}:{group}";
+					foreach (IssueEvent e in issue.Events)
+					{
+						e.AuditLogger?.LogDebug("Fingerprint: '{IssueType}' modified by node annotation: '{Group}'", issue.Type, group);
+					}
 				}
 			}
 
@@ -860,6 +892,11 @@ namespace HordeServer.Issues
 						foreach (IssueEventGroupInternal eventGroup in matchEventGroups)
 						{
 							_logger.LogDebug("Matched fingerprint {Digest} ({NumLogEvents} log events) to span {SpanId}", eventGroup.Id, eventGroup.Events.Count, newSpan.Id);
+
+							foreach (IssueEvent e in eventGroup.Events)
+							{
+								e.AuditLogger?.LogDebug("Matched {Event} log event to span {SpanId}", e.Render(), newSpan.Id);
+							}
 						}
 
 						// Assign all the events to the span
@@ -867,6 +904,10 @@ namespace HordeServer.Issues
 
 						// Remove the matches from the set of events
 						newEventGroups.ExceptWith(matchEventGroups);
+
+						// Flush audit log buffers in event groups
+						ILogger issueLogger = _issueCollection.GetLogger(newSpan.IssueId);
+						EmitIssueAuditLogs(issueLogger, matchEventGroups);
 					}
 
 					// Add the span id to the list of checked spans, so we don't have to check it again
@@ -900,6 +941,47 @@ namespace HordeServer.Issues
 		}
 
 		/// <summary>
+		/// Dedupes and emits all buffered audit log entries in the event groups
+		/// </summary>
+		/// <param name="auditLogger">Issue audit log chanel to log to</param>
+		/// <param name="eventGroups">List of event groups to emit buffered log entries for</param>
+		static void EmitIssueAuditLogs(ILogger auditLogger, List<IssueEventGroupInternal> eventGroups)
+		{
+			HashSet<IssueAuditLogEntry> uniqueEntries = new HashSet<IssueAuditLogEntry>();
+			foreach (IssueEventGroupInternal eventGroup in eventGroups)
+			{
+				uniqueEntries.UnionWith(eventGroup.Events.SelectMany(e => (e.AuditLogger != null && e.AuditLogger?.GetEntries().Count > 0) ? e.AuditLogger.GetEntries() : []));
+			}
+
+			if (uniqueEntries != null && uniqueEntries.Count > 0)
+			{
+				foreach (IssueAuditLogEntry e in uniqueEntries)
+				{
+					object[]? args = e.GetArgs() ?? [];
+
+					#pragma warning disable CA2254 // Template should be a static 
+					if (e.GetLogLevel() == LogLevel.Error)
+					{
+						auditLogger.LogError(e.GetMessageTemplate(), args);
+					}
+					else if (e.GetLogLevel() == LogLevel.Warning)
+					{
+						auditLogger.LogWarning(e.GetMessageTemplate(), args);
+					}
+					else if (e.GetLogLevel() == LogLevel.Information)
+					{
+						auditLogger.LogInformation(e.GetMessageTemplate(), args);
+					}
+					else
+					{
+						auditLogger.LogDebug(e.GetMessageTemplate(), args);
+					}
+					#pragma warning restore CA2254 // Template should be a static 
+				}
+			}
+		}
+
+		/// <summary>
 		/// Adds new spans for the given events
 		/// </summary>
 		/// <param name="streamConfig">The stream containing the job</param>
@@ -930,6 +1012,11 @@ namespace HordeServer.Issues
 					{
 						IssueEventGroupInternal newEventGroup = eventGroup.MergeWith(otherEventGroup);
 						_logger.LogDebug("Merging group {Group} with group {OtherGroup} to form {NewGroup}", eventGroup.Id.ToString(), otherEventGroup.Id.ToString(), newEventGroup.Id.ToString());
+						foreach (IssueEventInternal e in eventGroup.Events)
+						{
+							e.AuditLogger?.LogDebug("Group {Group} merged with group {OtherGroup} to form group {NewGroup} based on matching fingerprint: '{Fingerprint}'", eventGroup.Id.ToString(), otherEventGroup.Id.ToString(), newEventGroup.Id.ToString(), eventGroup.Fingerprint);
+						}
+			
 						sourceEventGroups.Add(otherEventGroup);
 						eventGroup = newEventGroup;
 					}
@@ -958,6 +1045,11 @@ namespace HordeServer.Issues
 				IIssue newIssue = await FindOrAddIssueForSpanAsync(spanData, cancellationToken);
 				IIssueSpan newSpan = await _issueCollection.AddSpanAsync(newIssue.Id, spanData, cancellationToken);
 				IIssueStep newStep = await _issueCollection.AddStepAsync(newSpan.Id, stepData, cancellationToken);
+
+				// Flush audit log buffers in event group
+				ILogger issueLogger = _issueCollection.GetLogger(newIssue.Id);
+				EmitIssueAuditLogs(issueLogger, [eventGroup]);
+
 				await UpdateIssueDerivedDataAsync(newIssue, cancellationToken);
 
 				// Update the log events
@@ -1287,8 +1379,15 @@ namespace HordeServer.Issues
 			{
 				_logger.LogDebug("Querying for changes in {StreamName} between {LastSuccess} and {FirstFailure}", streamConfig.Name, lastSuccess, firstFailure);
 
+				// Use fingerprint type to get commit tags and narrow search window
+				List<CommitTag>? tags = null;
+				if (fingerprint.Type.StartsWith("Compile", StringComparison.OrdinalIgnoreCase))
+				{
+					tags = [CommitTag.Code];
+				}
+
 				// Get the submitted changes before this job
-				List<ICommit> changes = await _commitService.GetCollection(streamConfig).FindAsync(lastSuccess, includeMinCommit: false, firstFailure, includeMaxCommit: true, MaxChanges, cancellationToken: cancellationToken).ToListAsync(cancellationToken);
+				List<ICommit> changes = await _commitService.GetCollection(streamConfig).FindAsync(lastSuccess, includeMinCommit: false, firstFailure, includeMaxCommit: true, MaxChanges, tags, cancellationToken: cancellationToken).ToListAsync(cancellationToken);
 				_logger.LogDebug("Found {NumResults} changes", changes.Count);
 
 				// Get all the parameters used to rank suspects
@@ -1301,6 +1400,17 @@ namespace HordeServer.Issues
 					if (key.Type == IssueKeyType.File)
 					{
 						suspectFiles.Add(key.Name);
+					}
+				}
+
+				if (fingerprint.Metadata != null)
+				{
+					foreach (IssueMetadata metadata in fingerprint.Metadata)
+					{
+						if (metadata.Key == "File")
+						{
+							suspectFiles.Add(metadata.Value);
+						}
 					}
 				}
 
@@ -1328,7 +1438,26 @@ namespace HordeServer.Issues
 				int maxRank = -1;
 				foreach (ICommit commit in changes)
 				{
-					int rank = await GetChangeScoreAsync(commit, filter, suspectFiles, suspectNotes, suspectSymbols, _tracer);
+					int rank = -1;
+					try
+					{
+						rank = await GetChangeScoreAsync(commit, filter, suspectFiles, suspectNotes, suspectSymbols, _tracer);
+					}
+					catch (NullReferenceException nullRefEx)
+					{
+						_logger.LogError("Exception ranking suspect change {Commit}: {Message} - {Callstack}", commit.Id, nullRefEx.Message, nullRefEx.StackTrace);
+
+					}
+					catch (EpicGames.Perforce.PerforceException perforceEx)
+					{
+						_logger.LogError("Exception ranking suspect change {Commit}: {Message} - {Callstack}", commit.Id, perforceEx.Message, perforceEx.StackTrace);
+
+						// re-throw any perforce exceptions that aren't known or expected here
+						if (!perforceEx.Message.Contains("does not contain any files in", System.StringComparison.OrdinalIgnoreCase))
+						{
+							throw;
+						}
+					}
 					if (rank > maxRank)
 					{
 						suspects.Clear();

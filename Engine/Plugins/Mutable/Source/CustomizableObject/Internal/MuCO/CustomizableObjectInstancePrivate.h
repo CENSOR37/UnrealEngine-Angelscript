@@ -17,11 +17,10 @@
 
 #define UE_API CUSTOMIZABLEOBJECT_API
 
-namespace mu 
+namespace UE::Mutable::Private 
 {
 	class FPhysicsBody;
 	class FMesh;
-	typedef uint64 FResourceID;
 }
 
 struct FMutableModelImageProperties;
@@ -50,7 +49,7 @@ CUSTOMIZABLEOBJECT_API extern const FString POSE_PARAMETER_POSTFIX;
 
 /** \param OnlyLOD: If not 0, extract and convert only one single LOD from the source image.
   * \param ExtractChannel: If different than -1, extract a single-channel image with the specified source channel data. */
-CUSTOMIZABLEOBJECT_API void ConvertImage(UTexture2D* Texture, TSharedPtr<const mu::FImage> MutableImage, const FMutableModelImageProperties& Props, int32 OnlyLOD = -1, int32 ExtractChannel = -1);
+CUSTOMIZABLEOBJECT_API void ConvertImage(UTexture2D* Texture, TSharedPtr<const UE::Mutable::Private::FImage> MutableImage, const FMutableModelImageProperties& Props, int32 OnlyLOD = -1, int32 ExtractChannel = -1);
 
 
 /** CustomizableObject Instance flags for internal use  */
@@ -148,7 +147,7 @@ struct FCustomizableInstanceComponentData
 	/** Array of generated MeshIds per each LOD, used to decide if the mesh should be updated or not.
 	 *  Size == NumLODsAvailable
 	 *  LODs without mesh will be set to the maximum value of FResourceID (Max_uint64). */
-	TArray<mu::FResourceID> LastMeshIdPerLOD;
+	TArray<UE::Mutable::Private::FMeshId> LastMeshIdPerLOD;
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UMaterialInterface>> OverrideMaterials;
@@ -206,6 +205,38 @@ enum class ESkeletalMeshStatus : uint8
 };
 
 
+USTRUCT()
+struct FTextureReuseCacheKey
+{
+	GENERATED_BODY()
+	
+	FTextureReuseCacheKey() = default;
+	FTextureReuseCacheKey(int32 InLODIndex, int32 InComponentIndex, uint32 InSurfaceIndex, int32 InImageIndex)
+	{
+		LODIndex = InLODIndex;
+		ComponentIndex = InComponentIndex;
+		SurfaceIndex = InSurfaceIndex;
+		ImageIndex = InImageIndex;
+	}
+
+	friend uint32 GetTypeHash(FTextureReuseCacheKey In)
+	{
+		return HashCombine(GetTypeHash(In.LODIndex), GetTypeHash(In.ComponentIndex), GetTypeHash(In.SurfaceIndex), GetTypeHash(In.ImageIndex));
+	}
+	
+	bool operator==(const FTextureReuseCacheKey& Other) const
+	{
+		return	LODIndex == Other.LODIndex && ComponentIndex == Other.ComponentIndex &&
+				SurfaceIndex == Other.SurfaceIndex && ImageIndex == Other.ImageIndex;
+	}
+
+	uint32 SurfaceIndex = 0;
+	int32 LODIndex = -1;
+	int32 ComponentIndex = -1;
+	int32 ImageIndex = -1;
+};
+
+
 UCLASS(MinimalAPI)
 class UCustomizableInstancePrivate : public UObject
 {
@@ -227,12 +258,11 @@ public:
 	TArray<int> RelevantParameters;
 
 	// If Texture reuse is enabled, stores which texture is being used in a particular <LODIndex, ComponentIndex, MeshSurfaceIndex, image>
-	// \TODO: Create a key based on a struct instead of generating strings dynamically.
 	UPROPERTY(Transient)
-	TMap<FString, TWeakObjectPtr<UTexture2D>> TextureReuseCache;
+	TMap<FTextureReuseCacheKey, TWeakObjectPtr<UTexture2D>> TextureReuseCache;
 	
 	// Only used in LiveUpdateMode to reuse core instances between updates and their temp data to speed up updates, but spend way more memory
-	mu::FInstance::FID LiveUpdateModeInstanceID = 0;
+	UE::Mutable::Private::FInstance::FID LiveUpdateModeInstanceID = 0;
 
 #if WITH_EDITOR
 	UE_API virtual void PostDuplicate(bool bDuplicateForPIE) override;
@@ -248,32 +278,25 @@ public:
 	UE_API void InitCustomizableObjectData(const UCustomizableObject* InCustomizableObject);
 
 	UE_API FCustomizableInstanceComponentData* GetComponentData(const FName& ComponentName);
+	void ClearInstanceComponentData(const FName& ComponentName);
 
 	ECOInstanceFlags GetCOInstanceFlags() const { return InstanceFlagsPrivate; }
 	void SetCOInstanceFlags(ECOInstanceFlags FlagsToSet) { InstanceFlagsPrivate = (ECOInstanceFlags)(InstanceFlagsPrivate | FlagsToSet); }
 	void ClearCOInstanceFlags(ECOInstanceFlags FlagsToClear) { InstanceFlagsPrivate = (ECOInstanceFlags)(InstanceFlagsPrivate & ~FlagsToClear); }
 	bool HasCOInstanceFlags(ECOInstanceFlags FlagsToCheck) const { return (InstanceFlagsPrivate & FlagsToCheck) != 0; }
 
-	UE_API void BuildMaterials(const TSharedRef<FUpdateContextPrivate>& OperationData, UCustomizableObjectInstance* Public);
+	UE_API void BuildMaterials(const TSharedRef<FUpdateContextPrivate>& Context, UCustomizableObjectInstance* Public);
 
 	UE_API void ReuseTexture(UTexture2D* Texture, TSharedRef<FTexturePlatformData, ESPMode::ThreadSafe>& PlatformData);
-
-	/** Returns the task that will be called when all assets and data are loaded, may be already completed if no assets or data needs loading.
-	 * If no StreamableManager is provided, it will load assets synchronously. */
-	UE_API UE::Tasks::FTask LoadAdditionalAssetsAndData(const TSharedRef<FUpdateContextPrivate>& OperationData);
-
-	UE_API void AdditionalAssetsAsyncLoaded(TSharedRef<FUpdateContextPrivate> OperationData, UE::Tasks::FTaskEvent Event);
 
 	UE_API void TickUpdateCloseCustomizableObjects(UCustomizableObjectInstance& Public, FMutableInstanceUpdateMap& InOutRequestedUpdates);
 	UE_API void UpdateInstanceIfNotGenerated(UCustomizableObjectInstance& Public, FMutableInstanceUpdateMap& InOutRequestedUpdates);
 
 	// Returns true if success (?)
-	UE_API bool UpdateSkeletalMesh_PostBeginUpdate0(UCustomizableObjectInstance* Public, const TSharedRef<FUpdateContextPrivate>& OperationData);
-
-	static UE_API void ReleaseMutableTexture(const FMutableImageCacheKey& MutableTextureKey, UTexture2D* Texture, struct FMutableResourceCache& Cache);
-
+	UE_API bool UpdateSkeletalMesh_PostBeginUpdate0(UCustomizableObjectInstance* Instance, const TSharedRef<FUpdateContextPrivate>& Context);
+	
 	// Copy data generated in the mutable thread over to the instance and initializes additional data required during the update
-	UE_API void PrepareForUpdate(const TSharedRef<FUpdateContextPrivate>& OperationData);
+	UE_API void PrepareForUpdate();
 
 	// The following method is basically copied from PostEditChangeProperty and/or SkeletalMesh.cpp to be able to replicate PostEditChangeProperty without the editor
 	UE_API void PostEditChangePropertyWithoutEditor();
@@ -281,10 +304,7 @@ public:
 	/** Calls ReleaseResources on all SkeletalMeshes generated by this instance and invalidates the generated data.
 	  * It should not be called if the meshes are still in use or shared with other instances. */
 	UE_API void DiscardResources();
-
-	// Releases all the mutable resources this instance holds, should only be called when it is not going to be used any more.
-	UE_API void ReleaseMutableResources(bool bCalledFromBeginDestroy, const UCustomizableObjectInstance& Instance);
-
+	
 	/** Set the reference SkeletalMesh, or an empty mesh, to all actors using this instance. */
 	UE_API void SetReferenceSkeletalMesh() const;
 
@@ -292,42 +312,18 @@ public:
 
 	/** */
 #if WITH_EDITORONLY_DATA
-	UE_API void RegenerateImportedModels();
+	UE_API void RegenerateImportedModels(const TSharedRef<FUpdateContextPrivate>& OperationData);
 #endif
-
-private:
-
-	UE_API void InitSkeletalMeshData(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh* SkeletalMesh, const FMutableRefSkeletalMeshData& RefSkeletalMeshData, const UCustomizableObject& CustomizableObject, FCustomizableObjectComponentIndex ObjectComponentIndex);
-
-	UE_API bool BuildSkeletonData(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh& SkeletalMesh, const FMutableRefSkeletalMeshData& RefSkeletalMeshData, UCustomizableObject& CustomizableObject, FCustomizableObjectInstanceComponentIndex InstanceComponentIndex);
-	UE_API void BuildMeshSockets(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh* SkeletalMesh, const UModelResources& ModelResources, const FMutableRefSkeletalMeshData& RefSkeletalMeshData, TSharedPtr<const mu::FMesh> MutableMesh);
-	UE_API void BuildOrCopyElementData(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh* SkeletalMesh, UCustomizableObject& CustomizableObjectInstance, FCustomizableObjectInstanceComponentIndex InstanceComponentIndex);
-	UE_API void BuildOrCopyMorphTargetsData(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh* SkeletalMesh, const USkeletalMesh* SrcSkeletalMesh, UCustomizableObject& CustomizableObject, FCustomizableObjectInstanceComponentIndex InstanceComponentIndex);
-	UE_API bool BuildOrCopyRenderData(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh* SkeletalMesh, const USkeletalMesh* SrcSkeletalMesh, UCustomizableObjectInstance* CustomizableObjectInstance, FCustomizableObjectInstanceComponentIndex InstanceComponentIndex);
-
-	static UE_API void BuildOrCopyClothingData(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh* SkeletalMesh, const UModelResources& CustomizableObjectInstance, FCustomizableObjectInstanceComponentIndex InstanceComponentIndex, const TArray<TObjectPtr<UPhysicsAsset>>& ClothingPhysicsAssets);
-
+	
 	// 
 	UE_API FCustomizableInstanceComponentData* GetComponentData(FCustomizableObjectComponentIndex ObjectComponentIndex);
 	UE_API const FCustomizableInstanceComponentData* GetComponentData(FCustomizableObjectComponentIndex ObjectComponentIndex) const;
-	
-	//
-	UE_API USkeleton* MergeSkeletons(UCustomizableObject& CustomizableObject, const FMutableRefSkeletalMeshData& RefSkeletalMeshData, FCustomizableObjectComponentIndex ObjectComponentIndex, bool& bOutCreatedNewSkeleton);
-
-	//
-	UE_API UPhysicsAsset* GetOrBuildMainPhysicsAsset(const TSharedRef<FUpdateContextPrivate>& OperationData, TObjectPtr<class UPhysicsAsset> TamplateAsset, const mu::FPhysicsBody* PhysicsBody, bool bDisableCollisionBetweenAssets, FCustomizableObjectInstanceComponentIndex InstanceComponentIndex);
 	
 	// Create a transient texture and add it to the TextureTrackerArray
 	UE_API UTexture2D* CreateTexture(const FString& TextureName);
 
 	UE_API void InvalidateGeneratedData();
 
-	UE_API bool DoComponentsNeedUpdate(UCustomizableObjectInstance* CustomizableObjectInstance, const TSharedRef<FUpdateContextPrivate>& OperationData, bool& bOutEmptyMesh);
-
-	// TODO: Why is this a method?
-	UE_API void SetLastMeshId(FCustomizableObjectComponentIndex ObjectComponentIndex, int32 LODIndex, mu::FResourceID MeshId);
-
-public:
 	UE_API bool LoadParametersFromProfile(int32 ProfileIndex);
 	
 	UE_API bool SaveParametersToProfile(int32 ProfileIndex);
@@ -363,10 +359,6 @@ public:
 
 	/** Finds in ProjectorParameters a parameter with name ParamName, returns the index if found, -1 otherwise. */
 	UE_API int32 FindProjectorParameterNameIndex(const FString& ParamName) const;
-
-#if WITH_EDITOR
-	UE_API void UpdateSkeletalMeshAsyncResult(FInstanceUpdateNativeDelegate Callback, bool bIgnoreCloseDist = false, bool bForceHighPriority = false, TSharedPtr<FMutableSystemSettingsOverrides> MutableSystemSettingsOverride = nullptr);
-#endif
 	
 	UE_API UCustomizableObjectInstance* GetPublic() const;
 
@@ -383,9 +375,7 @@ public:
 
 	// Converts a ReferencedMaterials index from the CustomizableObject to an index in the ReferencedMaterials in the Instance
 	TMap<int32, uint32> ObjectToInstanceIndexMap;
-
-	TArray<FGeneratedTexture> TexturesToRelease;
-
+	
 	UPROPERTY(Transient)
 	TArray< TObjectPtr<UPhysicsAsset> > ClothingPhysicsAssets;
 
@@ -405,16 +395,6 @@ public:
 	// The pass-through assets that will be loaded during an update
 	TArray<TSoftObjectPtr<const UTexture>> PassThroughTexturesToLoad;
 	TArray<TSoftObjectPtr<const UStreamableRenderAsset>> PassThroughMeshesToLoad;
-
-	// Used during an update to prevent the pass-through textures loaded by LoadAdditionalAssetsAsync() from being unloaded by GC
-	// between AdditionalAssetsAsyncLoaded() and their setting into the generated materials in BuildMaterials()
-	UPROPERTY(Transient)
-	TArray<TObjectPtr<const UTexture>> LoadedPassThroughTexturesPendingSetMaterial;
-
-	// Used during an update to prevent the pass-through meshes loaded by LoadAdditionalAssetsAsync() from being unloaded by GC
-	// between AdditionalAssetsAsyncLoaded() and their setting into the generated materials in BuildMaterials()
-	UPROPERTY(Transient)
-	TArray<TObjectPtr<const UStreamableRenderAsset>> LoadedPassThroughMeshesPendingSetMaterial;
 
 private:
 	ECOInstanceFlags InstanceFlagsPrivate = ECOInstanceFlags::ECONone;
@@ -461,5 +441,31 @@ public:
 	FObjectInstanceTransactedDelegate OnInstanceTransactedDelegate;
 #endif // WITH_EDITOR
 };
+
+
+UE_API UPhysicsAsset* GetOrBuildMainPhysicsAsset(const TSharedRef<FUpdateContextPrivate>& Context, TObjectPtr<UPhysicsAsset> TamplateAsset, const UE::Mutable::Private::FPhysicsBody* PhysicsBody, bool bDisableCollisionBetweenAssets, FCustomizableObjectInstanceComponentIndex InstanceComponentIndex);
+
+UE_API USkeleton* MergeSkeletons(UCustomizableObject& CustomizableObject, FCustomizableInstanceComponentData& ObjectComponentIndex, bool& bOutCreatedNewSkeleton);
+
+UE_API void InitSkeletalMeshData(const TSharedRef<FUpdateContextPrivate>& Context, USkeletalMesh* SkeletalMesh, const FMutableRefSkeletalMeshData& RefSkeletalMeshData, const UCustomizableObject& CustomizableObject, FCustomizableObjectComponentIndex ObjectComponentIndex);
+
+UE_API void BuildOrCopyClothingData(const TSharedRef<FUpdateContextPrivate>& Context, USkeletalMesh* SkeletalMesh, const UModelResources& CustomizableObjectInstance, FCustomizableObjectInstanceComponentIndex InstanceComponentIndex, const TArray<TObjectPtr<UPhysicsAsset>>& ClothingPhysicsAssets);
+
+UE_API bool BuildSkeletonData(const TSharedRef<FUpdateContextPrivate>& Context, USkeletalMesh& SkeletalMesh, FCustomizableObjectInstanceComponentIndex InstanceComponentIndex);
+
+UE_API void BuildMeshSockets(USkeletalMesh* SkeletalMesh, const UModelResources& ModelResources, const FMutableRefSkeletalMeshData& RefSkeletalMeshData, TSharedPtr<const UE::Mutable::Private::FMesh> MutableMesh);
+
+UE_API bool BuildOrCopyRenderData(const TSharedRef<FUpdateContextPrivate>& Context, USkeletalMesh* SkeletalMesh, UCustomizableObjectInstance* CustomizableObjectInstance, FCustomizableObjectInstanceComponentIndex InstanceComponentIndex);
+
+UE_API void BuildOrCopyElementData(const TSharedRef<FUpdateContextPrivate>& Context, USkeletalMesh* SkeletalMesh, FCustomizableObjectInstanceComponentIndex InstanceComponentIndex);
+
+UE_API void BuildOrCopyMorphTargetsData(const TSharedRef<FUpdateContextPrivate>& Context, USkeletalMesh* SkeletalMesh, FCustomizableObjectInstanceComponentIndex InstanceComponentIndex);
+	
+UE_API bool DoComponentsNeedUpdate(const TSharedRef<FUpdateContextPrivate>& Context, bool& bOutEmptyMesh);
+
+UE_API UE::Tasks::FTask LoadAdditionalAssetsAndData(const TSharedRef<FUpdateContextPrivate>& Context);
+
+UE_API void AdditionalAssetsAsyncLoaded(TSharedRef<FUpdateContextPrivate> Context, UE::Tasks::FTaskEvent Event);
+
 
 #undef UE_API

@@ -33,6 +33,9 @@ struct FPluginReferenceDescriptor
 
 	/** Whether this plugin is optional, and the game should silently ignore it not being present */
 	bool bOptional;
+
+	/** Whether this plugin dependency should also activate when the parent plugin is activated by the GameFeaturePlugin system. */
+	bool bActivate;
 	
 	/** Description of the plugin for users that do not have it installed. */
 	FString Description;
@@ -76,7 +79,7 @@ struct FPluginReferenceDescriptor
 #endif //if WITH_EDITOR
 
 	/** Constructor */
-	PROJECTS_API FPluginReferenceDescriptor(const FString& InName = TEXT(""), bool bInEnabled = false);
+	PROJECTS_API FPluginReferenceDescriptor(FString InName = TEXT(""), bool bInEnabled = false);
 
 	/** Determines whether the plugin is enabled for the given platform */
 	PROJECTS_API bool IsEnabledForPlatform(const FString& Platform) const;

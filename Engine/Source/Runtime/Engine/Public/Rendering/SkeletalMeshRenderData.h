@@ -11,7 +11,6 @@ struct FMeshUVChannelInfo;
 class USkeletalMesh;
 class USkinnedAsset;
 struct FSkeletalMaterial;
-class UMorphTarget;
 struct FResourceSizeEx;
 
 class FSkeletalMeshRenderData
@@ -44,6 +43,9 @@ public:
 	/** Whether ray tracing acceleration structures should be created for this mesh. Derived from owner USkinnedAsset. */
 	bool bSupportRayTracing;
 
+	/** Optional, name of the owning skeletal mesh */
+	FName OwnerName = NAME_None;
+
 #if RHI_RAYTRACING
 	RayTracing::FGeometryGroupHandle RayTracingGeometryGroupHandle = INDEX_NONE;
 #endif
@@ -73,7 +75,7 @@ public:
 	ENGINE_API void Serialize(FArchive& Ar, USkinnedAsset* Owner);
 
 	/** Initializes rendering resources. */
-	ENGINE_API void InitResources(bool bNeedsVertexColors, TArray<UMorphTarget*>& InMorphTargets, USkinnedAsset* Owner);
+	ENGINE_API void InitResources(bool bNeedsVertexColors, USkinnedAsset* Owner);
 
 	/** Releases rendering resources. */
 	ENGINE_API void ReleaseResources();
@@ -116,7 +118,7 @@ public:
 	ENGINE_API int32 GetFirstValidLODIdx(int32 MinLODIdx) const;
 
 	/** Return the pending first LODIdx that can be used. */
-	FORCEINLINE int32 GetPendingFirstLODIdx(int32 MinLODIdx) const
+	inline int32 GetPendingFirstLODIdx(int32 MinLODIdx) const
 	{
 		return GetFirstValidLODIdx(FMath::Max<int32>(PendingFirstLODIdx, MinLODIdx));
 	}
@@ -129,7 +131,7 @@ public:
 	 * This takes into account the streaming status from PendingFirstLODIdx, 
 	 * and MinLODIdx is expected to be USkeletalMesh::MinLOD, which is platform specific.
 	 */
-	FORCEINLINE const FSkeletalMeshLODRenderData* GetPendingFirstLOD(int32 MinLODIdx) const
+	inline const FSkeletalMeshLODRenderData* GetPendingFirstLOD(int32 MinLODIdx) const
 	{
 		const int32 PendingFirstIdx = GetPendingFirstLODIdx(MinLODIdx);
 		return PendingFirstIdx == INDEX_NONE ? nullptr : &LODRenderData[PendingFirstIdx];

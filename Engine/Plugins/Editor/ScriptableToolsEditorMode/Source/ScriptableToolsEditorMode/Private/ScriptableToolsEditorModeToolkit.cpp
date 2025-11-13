@@ -442,6 +442,8 @@ void FScriptableToolsEditorModeToolkit::Init(const TSharedPtr<IToolkitHost>& Ini
 		[
 			SNew(SToolPaletteTagPanel, this)
 		];
+	ToolPaletteTagPanel->SetVisibility(bShowToolTagFilterBar ? EVisibility::Visible : EVisibility::Collapsed);
+
 
 	ToolPaletteLoadBar = SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot()
@@ -463,6 +465,8 @@ void FScriptableToolsEditorModeToolkit::Init(const TSharedPtr<IToolkitHost>& Ini
 		[
 			ToolPaletteLoadBar->AsShared()
 		];
+
+	ToolDetailsHeader = SNew(SVerticalBox);
 
 	if (bUsesToolkitBuilder)
 	{
@@ -497,7 +501,8 @@ void FScriptableToolsEditorModeToolkit::Init(const TSharedPtr<IToolkitHost>& Ini
 		ToolkitSections->ModeWarningArea = ModeWarningArea;
 		ToolkitSections->DetailsView = ModeDetailsView;
 		ToolkitSections->ToolWarningArea = ToolWarningArea;
-		ToolkitSections->Footer = ToolPaletteHeader;
+		ToolkitSections->Header = ToolPaletteHeader;
+		ToolkitSections->ToolHeader = ToolDetailsHeader;
 
 		SAssignNew(ToolkitWidget, SBorder)
 		.HAlign(HAlign_Fill)
@@ -828,7 +833,10 @@ void FScriptableToolsEditorModeToolkit::BuildToolPalette(FName PaletteIndex, cla
 
 		// if a custom icon is defined, try to find it, this can fail in many ways, in that case
 		// the default icon is kept
-		if (ToolCDO->CustomIconPath.IsEmpty() == false)
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		const FString CustomIconPath = ToolCDO->CustomIconPath;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		if (CustomIconPath.IsEmpty() == false)
 		{
 			FName ToolIconToken( FString("ScriptableToolsEditorModeToolCommands.") + ToolIdentifier );
 
@@ -841,10 +849,10 @@ void FScriptableToolsEditorModeToolkit::BuildToolPalette(FName PaletteIndex, cla
 			FString PathPart, FilenamePart, ExtensionPart;
 			FPaths::Split(FullPathName, PathPart, FilenamePart, ExtensionPart);
 
-			FString FullIconPath = ToolCDO->CustomIconPath;
+			FString FullIconPath = CustomIconPath;
 			if (PathPart.StartsWith("/Game"))
 			{
-				FullIconPath = FPaths::ProjectContentDir() / ToolCDO->CustomIconPath;
+				FullIconPath = FPaths::ProjectContentDir() / CustomIconPath;
 			}
 			else
 			{
@@ -853,15 +861,17 @@ void FScriptableToolsEditorModeToolkit::BuildToolPalette(FName PaletteIndex, cla
 				if (PathParts.Num() > 0)
 				{
 					FString PluginContentDir = IPluginManager::Get().FindPlugin(PathParts[0])->GetContentDir();
-					FullIconPath = PluginContentDir / ToolCDO->CustomIconPath;
+					FullIconPath = PluginContentDir / CustomIconPath;
 				}
 				else  // something is wrong, fall back to project content dir
 				{
-					FullIconPath = FPaths::ProjectContentDir() / ToolCDO->CustomIconPath;
+					FullIconPath = FPaths::ProjectContentDir() / CustomIconPath;
 				}
 			}
 
-			if (FScriptableToolsEditorModeStyle::TryRegisterCustomIcon(ToolIconToken, FullIconPath, ToolCDO->CustomIconPath))
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			if (FScriptableToolsEditorModeStyle::TryRegisterCustomIcon(ToolIconToken, FullIconPath, CustomIconPath))
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			{
 				Icon = FSlateIcon(FScriptableToolsEditorModeStyle::Get()->GetStyleSetName(), ToolIconToken);
 			}
@@ -958,6 +968,17 @@ void FScriptableToolsEditorModeToolkit::OnToolStarted(UInteractiveToolManager* M
 		{
 			ActiveToolName = ScriptableTool->ToolName;
 		}
+
+		if (HasToolkitBuilder())
+		{
+			TSharedRef<SWidget> ActiveToolPanelHeaderWidget = ScriptableTool->GetToolPanelToolHeaderWidget(); 
+			ToolDetailsHeader->ClearChildren();
+			ToolDetailsHeader->AddSlot()
+			.AutoHeight()
+			[
+				ActiveToolPanelHeaderWidget
+			];
+		}
 	}
 
 	if (HasToolkitBuilder())
@@ -994,6 +1015,8 @@ void FScriptableToolsEditorModeToolkit::OnToolEnded(UInteractiveToolManager* Man
 	{
 		ToolkitBuilder->SetActiveToolDisplayName(FText::GetEmpty());
 		ToolkitBuilder->SetActivePaletteCommandsVisibility(EVisibility::Visible);
+
+		ToolDetailsHeader->ClearChildren();
 	}
 	
 	ModeHeaderArea->SetVisibility(EVisibility::Visible);
@@ -1064,11 +1087,13 @@ void FScriptableToolsEditorModeToolkit::RebuildModeToolBar()
 		.AutoHeight()
 		.Padding(1.f)
 		[
-			SNew(SBox)
+			SAssignNew(ToolPaletteTagPanel, SBox)
 			[
 				SNew(SToolPaletteTagPanel, this)
 			]
 		];
+		ToolPaletteTagPanel->SetVisibility(bShowToolTagFilterBar ? EVisibility::Visible : EVisibility::Collapsed);
+
 
 		ModeToolbarBoxPinned->AddSlot()
 		.AutoHeight()
@@ -1137,6 +1162,14 @@ bool FScriptableToolsEditorModeToolkit::ShouldShowModeToolbar() const
 	return true;
 }
 
+void FScriptableToolsEditorModeToolkit::SetShowToolTagFilterBar(bool bShowToolTagFilterBarIn)
+{
+	bShowToolTagFilterBar = bShowToolTagFilterBarIn;
+	if (ToolPaletteTagPanel)
+	{
+		ToolPaletteTagPanel->SetVisibility(bShowToolTagFilterBar ? EVisibility::Visible : EVisibility::Collapsed);
+	}
+}
 
 void FScriptableToolsEditorModeToolkit::RebuildModeToolPaletteWidgets()
 {
@@ -1214,6 +1247,11 @@ void FScriptableToolsEditorModeToolkit::RebuildModeToolkitBuilderPalettes()
 				}
 			}
 
+			Algo::SortBy(PaletteCommandList, [](const TSharedPtr<FUICommandInfo>& Data)
+			{
+				return Data->GetCommandName().ToString();
+			});
+
 			bool bFoundLoadPaletteCommand = false;
 			const FString LoadPaletteName = "LoadPalette" + PaletteName.ToString();
 			TSharedPtr<FUICommandInfo> LoadPaletteCommand = Commands.FindToolByName(LoadPaletteName, bFoundLoadPaletteCommand);
@@ -1229,9 +1267,8 @@ void FScriptableToolsEditorModeToolkit::RebuildModeToolkitBuilderPalettes()
 		ToolkitBuilder->SetActivePaletteOnLoad(ActivePaletteOnLoad.Get());
 	}
 	
-	// Invoke UpdateWidget to update the CategoryToolbarVisibility on the ToolkitBuilder.
 	// This must be called prior to RefreshCategoryToolbarWidget since the visibility is not registered as a lambda.
-	ToolkitBuilder->UpdateWidget();
+	ToolkitBuilder->SetCategoryToolbarVisibility(PaletteCount > 1 ? EVisibility::Visible : EVisibility::Collapsed);
 	ToolkitBuilder->RefreshCategoryToolbarWidget(true);
 }
 

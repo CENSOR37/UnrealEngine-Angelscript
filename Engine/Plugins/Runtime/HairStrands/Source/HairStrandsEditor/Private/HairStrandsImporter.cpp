@@ -170,7 +170,7 @@ UGroomAsset* FHairStrandsImporter::ImportHair(const FHairImportContext& ImportCo
 	}
 
 	const bool bUseGroupRemapping = GHairStrandsReimportGroupRemapping > 0;
-	if (OldExistingHair && bUseGroupRemapping)
+	if (OldExistingHair && OldExistingHair->CanRebuildFromDescription() && bUseGroupRemapping) // make sure OldExistingHair is not a new empty groom asset
 	{
 		FHairDescriptionGroups NewHairDescriptionGroups;
 		FGroomBuilder::BuildHairDescriptionGroups(NewHairDescription, NewHairDescriptionGroups);
@@ -219,7 +219,7 @@ UGroomAsset* FHairStrandsImporter::ImportHair(const FHairImportContext& ImportCo
 	check(OutHairAsset->AreGroupsValid());
 	check(uint32(OutHairAsset->GetNumHairGroups()) == GroupCount);
 
-	OutHairAsset->CommitHairDescription(MoveTemp(NewHairDescription), UGroomAsset::EHairDescriptionType::Source);
+	OutHairAsset->CommitHairDescription(MoveTemp(NewHairDescription), EHairDescriptionType::Source);
 
 	const bool bSucceeded = OutHairAsset->CacheDerivedDatas();
 	if (!bSucceeded)

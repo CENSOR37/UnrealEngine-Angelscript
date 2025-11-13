@@ -16,9 +16,11 @@
 
 #include "MetaHumanMovieSceneChannel.generated.h"
 
+#define UE_API METAHUMANSEQUENCER_API
+
 
 USTRUCT()
-struct METAHUMANSEQUENCER_API FMetaHumanMovieSceneChannel : public FMovieSceneChannel
+struct FMetaHumanMovieSceneChannel : public FMovieSceneChannel
 {
 	GENERATED_BODY()
 
@@ -31,7 +33,7 @@ struct METAHUMANSEQUENCER_API FMetaHumanMovieSceneChannel : public FMovieSceneCh
 	 *
 	 * @return An object that is able to manipulate this channel's data
 	 */
-	virtual FORCEINLINE TMovieSceneChannelData<bool> GetData()
+	virtual inline TMovieSceneChannelData<bool> GetData()
 	{
 		return TMovieSceneChannelData<bool>(&Times, &Values, this, &KeyHandles);
 	}
@@ -41,7 +43,7 @@ struct METAHUMANSEQUENCER_API FMetaHumanMovieSceneChannel : public FMovieSceneCh
 	 *
 	 * @return An object that is able to interrogate this channel's data
 	 */
-	virtual FORCEINLINE TMovieSceneChannelData<const bool> GetData() const
+	virtual inline TMovieSceneChannelData<const bool> GetData() const
 	{
 		return TMovieSceneChannelData<const bool>(&Times, &Values);
 	}
@@ -49,7 +51,7 @@ struct METAHUMANSEQUENCER_API FMetaHumanMovieSceneChannel : public FMovieSceneCh
 	/**
 	 * Const access to this channel's times
 	 */
-	FORCEINLINE TArrayView<const FFrameNumber> GetTimes() const
+	inline TArrayView<const FFrameNumber> GetTimes() const
 	{
 		return Times;
 	}
@@ -57,7 +59,7 @@ struct METAHUMANSEQUENCER_API FMetaHumanMovieSceneChannel : public FMovieSceneCh
 	/**
 	 * Const access to this channel's values
 	 */
-	FORCEINLINE TArrayView<const bool> GetValues() const
+	inline TArrayView<const bool> GetValues() const
 	{
 		return Values;
 	}
@@ -65,7 +67,7 @@ struct METAHUMANSEQUENCER_API FMetaHumanMovieSceneChannel : public FMovieSceneCh
 	/**
 	 * Check whether this channel has any data
 	 */
-	FORCEINLINE bool HasAnyData() const
+	inline bool HasAnyData() const
 	{
 		return Times.Num() != 0 || bHasDefaultValue == true;
 	}
@@ -77,24 +79,24 @@ struct METAHUMANSEQUENCER_API FMetaHumanMovieSceneChannel : public FMovieSceneCh
 	 * @param OutValue   A value to receive the result
 	 * @return true if the channel was evaluated successfully, false otherwise
 	 */
-	virtual bool Evaluate(FFrameTime InTime, bool& OutValue) const;
+	UE_API virtual bool Evaluate(FFrameTime InTime, bool& OutValue) const;
 
 public:
 
 	// ~ FMovieSceneChannel Interface
-	virtual void GetKeys(const TRange<FFrameNumber>& WithinRange, TArray<FFrameNumber>* OutKeyTimes, TArray<FKeyHandle>* OutKeyHandles) override;
-	virtual void GetKeyTimes(TArrayView<const FKeyHandle> InHandles, TArrayView<FFrameNumber> OutKeyTimes) override;
-	virtual void SetKeyTimes(TArrayView<const FKeyHandle> InHandles, TArrayView<const FFrameNumber> InKeyTimes) override;
-	virtual void DuplicateKeys(TArrayView<const FKeyHandle> InHandles, TArrayView<FKeyHandle> OutNewHandles) override;
-	virtual void DeleteKeys(TArrayView<const FKeyHandle> InHandles) override;
-	virtual void DeleteKeysFrom(FFrameNumber InTime, bool bDeleteKeysBefore) override;
-	virtual void RemapTimes(const UE::MovieScene::IRetimingInterface& Retimer) override;
-	virtual TRange<FFrameNumber> ComputeEffectiveRange() const override;
-	virtual int32 GetNumKeys() const override;
-	virtual void Reset() override;
-	virtual void Offset(FFrameNumber DeltaPosition) override;
-	virtual void Optimize(const FKeyDataOptimizationParams& InParameters) override;
-	virtual void ClearDefault() override;
+	UE_API virtual void GetKeys(const TRange<FFrameNumber>& WithinRange, TArray<FFrameNumber>* OutKeyTimes, TArray<FKeyHandle>* OutKeyHandles) override;
+	UE_API virtual void GetKeyTimes(TArrayView<const FKeyHandle> InHandles, TArrayView<FFrameNumber> OutKeyTimes) override;
+	UE_API virtual void SetKeyTimes(TArrayView<const FKeyHandle> InHandles, TArrayView<const FFrameNumber> InKeyTimes) override;
+	UE_API virtual void DuplicateKeys(TArrayView<const FKeyHandle> InHandles, TArrayView<FKeyHandle> OutNewHandles) override;
+	UE_API virtual void DeleteKeys(TArrayView<const FKeyHandle> InHandles) override;
+	UE_API virtual void DeleteKeysFrom(FFrameNumber InTime, bool bDeleteKeysBefore) override;
+	UE_API virtual void RemapTimes(const UE::MovieScene::IRetimingInterface& Retimer) override;
+	UE_API virtual TRange<FFrameNumber> ComputeEffectiveRange() const override;
+	UE_API virtual int32 GetNumKeys() const override;
+	UE_API virtual void Reset() override;
+	UE_API virtual void Offset(FFrameNumber DeltaPosition) override;
+	UE_API virtual void Optimize(const FKeyDataOptimizationParams& InParameters) override;
+	UE_API virtual void ClearDefault() override;
 
 public:
 
@@ -103,7 +105,7 @@ public:
 	 *
 	 * @param InDefaultValue The desired default value
 	 */
-	FORCEINLINE void SetDefault(bool InDefaultValue)
+	inline void SetDefault(bool InDefaultValue)
 	{
 		bHasDefaultValue = true;
 		DefaultValue = InDefaultValue;
@@ -114,7 +116,7 @@ public:
 	 *
 	 * @return (Optional) The channel's default value
 	 */
-	FORCEINLINE TOptional<bool> GetDefault() const
+	inline TOptional<bool> GetDefault() const
 	{
 		return bHasDefaultValue ? TOptional<bool>(DefaultValue) : TOptional<bool>();
 	}
@@ -122,7 +124,7 @@ public:
 	/**
 	 * Remove this channel's default value causing the channel to have no effect where no keys are present
 	 */
-	FORCEINLINE void RemoveDefault()
+	inline void RemoveDefault()
 	{
 		bHasDefaultValue = false;
 	}
@@ -151,3 +153,5 @@ struct TMovieSceneChannelTraits<FMetaHumanMovieSceneChannel> : TMovieSceneChanne
 	
 	typedef TMovieSceneExternalValue<bool> ExtendedEditorDataType;
 };
+
+#undef UE_API

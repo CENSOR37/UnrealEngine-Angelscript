@@ -13,7 +13,7 @@
 #include "Editor/ControlRigEditor.h"
 #include "Engine/SkeletalMesh.h"
 #include "Animation/Skeleton.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "ScopedTransaction.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Rigs/RigHierarchyController.h"
@@ -141,11 +141,12 @@ float SRigCurveListRow::GetValue() const
 void SRigCurveContainer::Construct(const FArguments& InArgs, TSharedRef<IControlRigBaseEditor> InControlRigEditor)
 {
 	ControlRigEditor = InControlRigEditor;
-	ControlRigBlueprint = InControlRigEditor.Get().GetControlRigBlueprint();
+	ControlRigBlueprint = InControlRigEditor.Get().GetControlRigAssetInterface();
 	bIsChangingRigHierarchy = false;
 
-	ControlRigBlueprint->Hierarchy->OnModified().AddRaw(this, &SRigCurveContainer::OnHierarchyModified);
-	ControlRigBlueprint->OnRefreshEditor().AddRaw(this, &SRigCurveContainer::HandleRefreshEditorFromBlueprint);
+	ControlRigBlueprint->GetHierarchy()->OnModified().AddRaw(this, &SRigCurveContainer::OnHierarchyModified_AnyThread);
+	ControlRigBlueprint->GetRigVMAssetInterface()->OnSetObjectBeingDebugged().AddRaw(this, &SRigCurveContainer::HandleSetObjectBeingDebugged);
+	ControlRigBlueprint->GetRigVMAssetInterface()->OnRefreshEditor().AddRaw(this, &SRigCurveContainer::HandleRefreshEditorFromBlueprint);
 
 	UEditorEngine* Editor = Cast<UEditorEngine>(GEngine);
 	if (Editor != nullptr)
@@ -207,12 +208,22 @@ void SRigCurveContainer::Construct(const FArguments& InArgs, TSharedRef<IControl
 	{
 		ControlRigEditor.Pin()->OnEditorClosed().AddSP(this, &SRigCurveContainer::OnEditorClose);
 	}
+
+	// after opening the editor the debugged rig won't exist yet. we'll have to wait for a tick so
+	// that we have a valid rig to listen to.
+	RegisterActiveTimer(0.f, FWidgetActiveTimerDelegate::CreateLambda([this](double, float) {
+		if(ControlRigBlueprint.IsValid())
+		{
+			(void)HandleSetObjectBeingDebugged(ControlRigBlueprint->GetDebuggedControlRig());
+		}
+		return EActiveTimerReturnType::Stop;
+	}));
 }
 
 SRigCurveContainer::~SRigCurveContainer()
 {
 	IControlRigBaseEditor* Editor = ControlRigEditor.IsValid() ? ControlRigEditor.Pin().Get() : nullptr;
-	OnEditorClose(Editor, ControlRigBlueprint.Get());
+	OnEditorClose(Editor, ControlRigBlueprint.ToScriptInterface());
 }
 
 FReply SRigCurveContainer::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
@@ -256,14 +267,14 @@ void SRigCurveContainer::BindCommands()
 
 void SRigCurveContainer::OnPreviewMeshChanged(class USkeletalMesh* OldPreviewMesh, class USkeletalMesh* NewPreviewMesh)
 {
-	RefreshCurveList();
+	RefreshCurveList_AnyThread();
 }
 
 void SRigCurveContainer::OnFilterTextChanged( const FText& SearchText )
 {
 	FilterText = SearchText;
 
-	RefreshCurveList();
+	RefreshCurveList_AnyThread();
 }
 
 void SRigCurveContainer::OnFilterTextCommitted( const FText& SearchText, ETextCommit::Type CommitInfo )
@@ -310,12 +321,13 @@ TSharedPtr<SWidget> SRigCurveContainer::OnGetContextMenuContent() const
 	return MenuBuilder.MakeWidget();
 }
 
-void SRigCurveContainer::OnEditorClose(IControlRigBaseEditor* InEditor, UControlRigBlueprint* InBlueprint)
+void SRigCurveContainer::OnEditorClose(IControlRigBaseEditor* InEditor, FControlRigAssetInterfacePtr InBlueprint)
 {
 	if (InBlueprint)
 	{
-		InBlueprint->Hierarchy->OnModified().RemoveAll(this);
-		InBlueprint->OnRefreshEditor().RemoveAll(this);
+		InBlueprint->GetHierarchy()->OnModified().RemoveAll(this);
+		InBlueprint->GetRigVMAssetInterface()->OnRefreshEditor().RemoveAll(this);
+		InBlueprint->GetRigVMAssetInterface()->OnSetObjectBeingDebugged().RemoveAll(this);
 	}
 
 	if (InEditor)
@@ -362,7 +374,7 @@ void SRigCurveContainer::CreateNewNameEntry(const FText& CommittedText, ETextCom
 	FSlateApplication::Get().DismissAllMenus();
 	if (!CommittedText.IsEmpty() && CommitType == ETextCommit::OnEnter)
 	{
-		URigHierarchy* Hierarchy = GetHierarchy();
+		URigHierarchy* Hierarchy = GetDefaultHierarchy();
 		if (Hierarchy)
 		{
 			TGuardValue<bool> GuardReentry(bIsChangingRigHierarchy, true);
@@ -395,7 +407,7 @@ void SRigCurveContainer::CreateRigCurveList( const FString& SearchText )
 		return;
 	}
 	
-	URigHierarchy* Hierarchy = GetHierarchy();
+	URigHierarchy* Hierarchy = GetDefaultHierarchy();
 	if (Hierarchy)
 	{
 		RigCurveList.Reset();
@@ -444,6 +456,21 @@ void SRigCurveContainer::CreateRigCurveList( const FString& SearchText )
 
 }
 
+void SRigCurveContainer::RefreshCurveList_AnyThread()
+{
+	if(IsInGameThread())
+	{
+		RefreshCurveList();
+	}
+	else
+	{
+		FFunctionGraphTask::CreateAndDispatchWhenReady([this]()
+		{
+			RefreshCurveList();
+		}, TStatId(), nullptr, ENamedThreads::GameThread);
+	}
+}
+
 void SRigCurveContainer::RefreshCurveList()
 {
 	CreateRigCurveList(FilterText.ToString());
@@ -451,7 +478,7 @@ void SRigCurveContainer::RefreshCurveList()
 
 void SRigCurveContainer::OnNameCommitted(const FText& InNewName, ETextCommit::Type CommitType, FDisplayedRigCurveInfoPtr Item)
 {
-	URigHierarchy* Hierarchy = GetHierarchy();
+	URigHierarchy* Hierarchy = GetDefaultHierarchy();
 	if (Hierarchy)
 	{
 		if (CommitType == ETextCommit::OnEnter)
@@ -484,10 +511,10 @@ void SRigCurveContainer::PostRedo(bool bSuccess)
 
 void SRigCurveContainer::OnDeleteNameClicked()
 {
-	URigHierarchy* Hierarchy = GetHierarchy();
+	URigHierarchy* Hierarchy = GetDefaultHierarchy();
 	if (Hierarchy)
 	{
-		TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->bSuspendAllNotifications, true);
+		TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->GetRigVMAssetInterface()->bSuspendAllNotifications, true);
 
 		TArray< FDisplayedRigCurveInfoPtr > SelectedItems = RigCurveListView->GetSelectedItems();
 		for (auto Item : SelectedItems)
@@ -510,7 +537,7 @@ bool SRigCurveContainer::CanDelete()
 
 void SRigCurveContainer::SetCurveValue(const FName& CurveName, float CurveValue)
 {
-	URigHierarchy* Hierarchy = GetHierarchy();
+	URigHierarchy* Hierarchy = GetDefaultHierarchy();
 	if (Hierarchy)
 	{
 		Hierarchy->SetCurveValue(FRigElementKey(CurveName, ERigElementType::Curve), CurveValue, true);
@@ -519,7 +546,9 @@ void SRigCurveContainer::SetCurveValue(const FName& CurveName, float CurveValue)
 
 float SRigCurveContainer::GetCurveValue(const FName& CurveName)
 {
-	URigHierarchy* Hierarchy = GetInstanceHierarchy();
+	// For actions that involve topological changes, the code uses the default hierarchy
+	// But here, we use the instance, in order to be able to see the curve values while they change in the debugged instance
+	URigHierarchy* Hierarchy = GetHierarchy();
 	if (Hierarchy)
 	{
 		return Hierarchy->GetCurveValue(FRigElementKey(CurveName, ERigElementType::Curve));
@@ -531,7 +560,7 @@ void SRigCurveContainer::ChangeCurveName(const FName& OldName, const FName& NewN
 {
 	TGuardValue<bool> GuardReentry(bIsChangingRigHierarchy, true);
 
-	URigHierarchy* Hierarchy = GetHierarchy();
+	URigHierarchy* Hierarchy = GetDefaultHierarchy();
 	if (Hierarchy)
 	{
 		if(URigHierarchyController* Controller = Hierarchy->GetController())
@@ -548,7 +577,7 @@ void SRigCurveContainer::OnSelectionChanged(FDisplayedRigCurveInfoPtr Selection,
 		return;
 	}
 
-	URigHierarchy* Hierarchy = GetHierarchy();
+	URigHierarchy* Hierarchy = GetDefaultHierarchy();
 	if (Hierarchy)
 	{
 		URigHierarchyController* Controller = Hierarchy->GetController();
@@ -586,6 +615,51 @@ void SRigCurveContainer::OnSelectionChanged(FDisplayedRigCurveInfoPtr Selection,
 	}
 }
 
+void SRigCurveContainer::OnHierarchyModified_AnyThread(ERigHierarchyNotification InNotif, URigHierarchy* InHierarchy, const FRigNotificationSubject& InSubject)
+{
+	if(bIsChangingRigHierarchy)
+	{
+		return;
+	}
+	
+	if(!ControlRigBeingDebuggedPtr.IsValid())
+	{
+		return;
+	}
+
+	if(InHierarchy != ControlRigBeingDebuggedPtr->GetHierarchy())
+	{
+		return;
+	}
+
+	if(IsInGameThread())
+	{
+		OnHierarchyModified(InNotif, InHierarchy, InSubject);
+	}
+	else
+	{
+		FRigElementKey Key;
+		if(const FRigBaseElement* InElement = InSubject.Element)
+		{
+			Key = InElement->GetKey();
+		}
+		
+		TWeakObjectPtr<URigHierarchy> WeakHierarchy = InHierarchy;
+		FFunctionGraphTask::CreateAndDispatchWhenReady([this, InNotif, WeakHierarchy,Key]()
+		{
+			if(!WeakHierarchy.IsValid())
+			{
+				return;
+			}
+
+			if (const FRigBaseElement* Element = WeakHierarchy.Get()->Find(Key))
+			{
+				OnHierarchyModified(InNotif, WeakHierarchy.Get(), Element);
+			}
+		}, TStatId(), NULL, ENamedThreads::GameThread);
+	}
+}
+
 void SRigCurveContainer::OnHierarchyModified(ERigHierarchyNotification InNotif, URigHierarchy* InHierarchy, const FRigNotificationSubject& InSubject)
 {
 	if (bIsChangingRigHierarchy)
@@ -604,7 +678,7 @@ void SRigCurveContainer::OnHierarchyModified(ERigHierarchyNotification InNotif, 
 
 	if (ControlRigBlueprint.IsValid())
 	{
-		if (ControlRigBlueprint->bSuspendAllNotifications)
+		if (ControlRigBlueprint->GetRigVMAssetInterface()->bSuspendAllNotifications)
 		{
 			return;
 		}
@@ -618,7 +692,7 @@ void SRigCurveContainer::OnHierarchyModified(ERigHierarchyNotification InNotif, 
 		case ERigHierarchyNotification::ElementReordered:
 		case ERigHierarchyNotification::HierarchyReset:
 		{
-			RefreshCurveList();
+			RefreshCurveList_AnyThread();
 			break;
 		}
 		case ERigHierarchyNotification::ElementSelected:
@@ -645,9 +719,49 @@ void SRigCurveContainer::OnHierarchyModified(ERigHierarchyNotification InNotif, 
     }
 }
 
-void SRigCurveContainer::HandleRefreshEditorFromBlueprint(URigVMBlueprint* InBlueprint)
+void SRigCurveContainer::OnPostConstruction(UControlRig* InControlRig, const FName& InName)
 {
-	RefreshCurveList();
+	RefreshCurveList_AnyThread();
+}
+
+void SRigCurveContainer::HandleSetObjectBeingDebugged(UObject* InObject)
+{
+	if(ControlRigBeingDebuggedPtr.Get() == InObject)
+	{
+		return;
+	}
+
+	if(ControlRigBeingDebuggedPtr.IsValid())
+	{
+		if(UControlRig* ControlRigBeingDebugged = ControlRigBeingDebuggedPtr.Get())
+		{
+			if(!URigVMHost::IsGarbageOrDestroyed(ControlRigBeingDebugged))
+			{
+				ControlRigBeingDebugged->GetHierarchy()->OnModified().RemoveAll(this);
+			}
+		}
+	}
+
+	ControlRigBeingDebuggedPtr.Reset();
+	
+	if(UControlRig* ControlRig = Cast<UControlRig>(InObject))
+	{
+		ControlRigBeingDebuggedPtr = ControlRig;
+		if(URigHierarchy* Hierarchy = ControlRig->GetHierarchy())
+		{
+			Hierarchy->OnModified().RemoveAll(this);
+			Hierarchy->OnModified().AddSP(this, &SRigCurveContainer::OnHierarchyModified_AnyThread);
+		}
+		ControlRig->OnPostConstruction_AnyThread().RemoveAll(this);
+		ControlRig->OnPostConstruction_AnyThread().AddSP(this, &SRigCurveContainer::OnPostConstruction);
+	}
+
+	RefreshCurveList_AnyThread();
+}
+
+void SRigCurveContainer::HandleRefreshEditorFromBlueprint(FRigVMAssetInterfacePtr InBlueprint)
+{
+	RefreshCurveList_AnyThread();
 }
 
 void SRigCurveContainer::CreateImportMenu(FMenuBuilder& MenuBuilder)
@@ -686,22 +800,22 @@ bool SRigCurveContainer::ShouldFilterOnImport(const FAssetData& AssetData) const
 
 void SRigCurveContainer::ImportCurve(const FAssetData& InAssetData)
 {
-	URigHierarchy* Hierarchy = GetHierarchy();
+	URigHierarchy* Hierarchy = GetDefaultHierarchy();
 	if (Hierarchy)
 	{
-		TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->bSuspendAllNotifications, true);
+		TGuardValue<bool> SuspendBlueprintNotifs(ControlRigBlueprint->GetRigVMAssetInterface()->bSuspendAllNotifications, true);
 
 		USkeleton* Skeleton = nullptr;
 		USkeletalMesh* Mesh = Cast<USkeletalMesh>(InAssetData.GetAsset());
 		if (Mesh)
 		{
 			Skeleton = Mesh->GetSkeleton();
-			ControlRigBlueprint->SourceCurveImport = Skeleton;
+			ControlRigBlueprint->GetSourceCurveImport() = Skeleton;
 		}
 		else 
 		{
 			Skeleton = Cast<USkeleton>(InAssetData.GetAsset());
-			ControlRigBlueprint->SourceCurveImport = Skeleton;
+			ControlRigBlueprint->GetSourceCurveImport() = Skeleton;
 		}
 
 		if (Skeleton)
@@ -736,20 +850,26 @@ URigHierarchy* SRigCurveContainer::GetHierarchy() const
 {
 	if (ControlRigBlueprint.IsValid())
 	{
-		return ControlRigBlueprint->Hierarchy;
+		if (UControlRig* DebuggedRig = ControlRigBeingDebuggedPtr.Get())
+		{
+			return DebuggedRig->GetHierarchy();
+		}
 	}
-	return nullptr;
-}
-
-URigHierarchy* SRigCurveContainer::GetInstanceHierarchy() const
-{
 	if (ControlRigEditor.IsValid())
 	{
-		UControlRig* ControlRig = ControlRigEditor.Pin()->GetControlRig();
-		if (ControlRig)
+		if (UControlRig* CurrentRig = ControlRigEditor.Pin()->GetControlRig())
 		{
-			return ControlRig->GetHierarchy();
+			return CurrentRig->GetHierarchy();
 		}
+	}
+	return GetDefaultHierarchy();
+}
+
+URigHierarchy* SRigCurveContainer::GetDefaultHierarchy() const
+{
+	if (ControlRigBlueprint.IsValid())
+	{
+		return ControlRigBlueprint->GetHierarchy();
 	}
 	return nullptr;
 }

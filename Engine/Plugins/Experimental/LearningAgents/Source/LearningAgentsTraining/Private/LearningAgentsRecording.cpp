@@ -6,6 +6,13 @@
 
 #include "UObject/Package.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+#include "Dom/JsonObject.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(LearningAgentsRecording)
 
 ULearningAgentsRecording::ULearningAgentsRecording() = default;
 ULearningAgentsRecording::ULearningAgentsRecording(FVTableHelper& Helper) : Super(Helper) {}
@@ -19,16 +26,110 @@ namespace UE::Learning::Agents::Recording::Private
 
 void ULearningAgentsRecording::ResetRecording()
 {
+	Schemas.Empty();
 	Records.Empty();
 	ForceMarkDirty();
 }
 
 void ULearningAgentsRecording::AppendRecording()
 {
-	AppendRecordingFromFile(RecordingFile);
+	AppendRecordingFromFile(RecordingFile, NewSchemaName, NewTag);
 }
 
-void ULearningAgentsRecording::LoadRecordingFromFile(const FFilePath& File)
+void ULearningAgentsRecording::AppendAllRecordingsFromFolder()
+{
+	if (RecordingFolder.Path.IsEmpty())
+	{
+		UE_LOG(LogLearning, Error, TEXT("%s: RecordingFolder path is empty."), *GetName());
+		return;
+	}
+
+	IFileManager& FileManager = IFileManager::Get();
+	FString BasePathAbs = FPaths::ConvertRelativePathToFull(RecordingFolder.Path);
+	FPaths::NormalizeDirectoryName(BasePathAbs);
+
+	TArray<FString> FileNames;
+	FileManager.FindFilesRecursive(FileNames, *BasePathAbs, TEXT("*.record"), true, false);
+
+	if (FileNames.Num() == 0)
+	{
+		UE_LOG(LogLearning, Warning, TEXT("%s: No .record files found in folder: %s"), *GetName(), *BasePathAbs);
+		return;
+	}
+
+	TArray<FLearningAgentsRecord> RecordsFromDir;
+
+	for (const FString& FileName : FileNames)
+	{
+		if (!FileManager.FileExists(*FileName))
+		{
+			UE_LOG(LogLearning, Warning, TEXT("%s: Skipping missing file discovered earlier: %s"), *GetName(), *FileName);
+			continue;
+		}
+
+		FFilePath FilePath;
+		FilePath.FilePath = FileName;
+
+		TArray<FLearningAgentsRecord> RecordsFromFile;
+		LoadRecordingFromFile(FilePath, NewSchemaName, NewTag, RecordsFromFile);
+
+		if (!RecordsFromFile.IsEmpty())
+		{
+			RecordsFromDir.Reserve(RecordsFromDir.Num() + RecordsFromFile.Num());
+			RecordsFromDir.Append(MoveTemp(RecordsFromFile));
+		}
+	}
+
+	if (!RecordsFromDir.IsEmpty())
+	{
+		Records.Reserve(Records.Num() + RecordsFromDir.Num());
+		Records.Append(MoveTemp(RecordsFromDir));
+	}
+
+	ForceMarkDirty();
+}
+
+void ULearningAgentsRecording::AppendSchema()
+{
+	AppendSchemaFromFile(NewSchemaName, SchemaFile);
+}
+
+void ULearningAgentsRecording::AppendSchemaFromFile(const FName& SchemaName, const FFilePath& Schema)
+{
+	FString FileString;
+	if (FFileHelper::LoadFileToString(FileString, *Schema.FilePath))
+	{
+		TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(FileString);
+		TSharedPtr<FJsonObject> JsonObject;
+		if (FJsonSerializer::Deserialize(Reader, JsonObject) && JsonObject.IsValid())
+		{
+			FLearningAgentsSchema NewSchema;
+
+			const TSharedPtr<FJsonObject>& ObservationJson = JsonObject->GetObjectField(TEXT("ObservationSchema"));
+			TSharedRef<TJsonWriter<>> ObservationWriter = TJsonWriterFactory<>::Create(&NewSchema.ObservationSchemaJson);
+			FJsonSerializer::Serialize(ObservationJson.ToSharedRef(), ObservationWriter);
+
+			const TSharedPtr<FJsonObject>& ActionJson = JsonObject->GetObjectField(TEXT("ActionSchema"));
+			TSharedRef<TJsonWriter<>> ActionWriter = TJsonWriterFactory<>::Create(&NewSchema.ActionSchemaJson);
+			FJsonSerializer::Serialize(ActionJson.ToSharedRef(), ActionWriter);
+
+			Schemas.Add(SchemaName, NewSchema);
+			ForceMarkDirty();
+		}
+		else
+		{
+			UE_LOG(LogLearning, Error, TEXT("%s: Failed to load schema. Failed to parse JSON from: \"%s\""), *GetName(), *Schema.FilePath);
+			return;
+		}
+	}
+	else
+	{
+		UE_LOG(LogLearning, Error, TEXT("%s: Failed to load schema. File not found: \"%s\""), *GetName(), *Schema.FilePath);
+		return;
+	}
+}
+
+void ULearningAgentsRecording::LoadRecordingFromFile(const FFilePath& File, const FName& SchemaName, const FGameplayTag& Tag, TArray<FLearningAgentsRecord>& OutRecords)
 {
 	TArray<uint8> RecordingData;
 
@@ -62,23 +163,30 @@ void ULearningAgentsRecording::LoadRecordingFromFile(const FFilePath& File)
 
 		int32 RecordNum;
 		UE::Learning::DeserializeFromBytes(Offset, RecordingData, RecordNum);
+		check(RecordNum > 0);
 
-		Records.SetNum(RecordNum);
-
+		OutRecords.Reset(RecordNum);
+		
 		for (int32 RecordIdx = 0; RecordIdx < RecordNum; RecordIdx++)
 		{
-			UE::Learning::DeserializeFromBytes(Offset, RecordingData, Records[RecordIdx].StepNum);
-			UE::Learning::DeserializeFromBytes(Offset, RecordingData, Records[RecordIdx].ObservationDimNum);
-			UE::Learning::DeserializeFromBytes(Offset, RecordingData, Records[RecordIdx].ActionDimNum);
-			UE::Learning::DeserializeFromBytes(Offset, RecordingData, Records[RecordIdx].ObservationCompatibilityHash);
-			UE::Learning::DeserializeFromBytes(Offset, RecordingData, Records[RecordIdx].ActionCompatibilityHash);
-			UE::Learning::Array::DeserializeFromBytes32<2, float>(Offset, RecordingData, Records[RecordIdx].ObservationData);
-			UE::Learning::Array::DeserializeFromBytes32<2, float>(Offset, RecordingData, Records[RecordIdx].ActionData);
+			FLearningAgentsRecord Record;
+
+			UE::Learning::DeserializeFromBytes(Offset, RecordingData, Record.StepNum);
+			UE::Learning::DeserializeFromBytes(Offset, RecordingData, Record.ObservationDimNum);
+			UE::Learning::DeserializeFromBytes(Offset, RecordingData, Record.ActionDimNum);
+			UE::Learning::DeserializeFromBytes(Offset, RecordingData, Record.ObservationCompatibilityHash);
+			UE::Learning::DeserializeFromBytes(Offset, RecordingData, Record.ActionCompatibilityHash);
+			UE::Learning::Array::DeserializeFromBytes32<2, float>(Offset, RecordingData, Record.ObservationData);
+			UE::Learning::Array::DeserializeFromBytes32<2, float>(Offset, RecordingData, Record.ActionData);
+			
+			Record.Name = FPaths::GetBaseFilename(File.FilePath);
+			Record.SchemaName = SchemaName;
+			Record.Tags.AddTag(Tag);
+
+			OutRecords.Add(MoveTemp(Record));
 		}
 
 		check(Offset == RecordingData.Num());
-
-		ForceMarkDirty();
 	}
 	else
 	{
@@ -133,13 +241,16 @@ void ULearningAgentsRecording::SaveRecordingToFile(const FFilePath& File) const
 	}
 }
 
-void ULearningAgentsRecording::AppendRecordingFromFile(const FFilePath& File)
+void ULearningAgentsRecording::AppendRecordingFromFile(const FFilePath& File, const FName& SchemaName, const FGameplayTag& Tag)
 {
-	ULearningAgentsRecording* TempRecording = NewObject<ULearningAgentsRecording>(this);
-	TempRecording->LoadRecordingFromFile(File);
-
-	Records.Append(TempRecording->Records);
-	ForceMarkDirty();
+	TArray<FLearningAgentsRecord> RecordsFromFile;
+	LoadRecordingFromFile(File, SchemaName, Tag, RecordsFromFile);
+	if (!RecordsFromFile.IsEmpty())
+	{
+		Records.Reserve(Records.Num() + RecordsFromFile.Num());
+		Records.Append(MoveTemp(RecordsFromFile));
+		ForceMarkDirty();
+	}
 }
 
 void ULearningAgentsRecording::LoadRecordingFromAsset(ULearningAgentsRecording* RecordingAsset)

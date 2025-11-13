@@ -30,7 +30,7 @@ if(NOT EXISTS ${CMAKE_SYSROOT})
 	message(FATAL_ERROR "Target '${UE_LINUX_TARGET}' does not exist in '${LINUX_MULTIARCH_ROOT}'!")
 endif()
 
-SET(LIBCXX_PATH "${CMAKE_CURRENT_LIST_DIR}/../../../Unix/LibCxx")
+SET(LIBCXX_PATH "${CMAKE_SYSROOT}")
 
 string(CONCAT UE_FLAGS
 	" -fPIC"
@@ -66,13 +66,19 @@ if(BUILD_WITH_LIBCXX)
 	string(CONCAT LIBCXX_FLAGS
 		"${LIBCXX_FLAGS}"
 		" -stdlib=libc++"
-		" -L${LIBCXX_PATH}/lib/Unix/${UE_LINUX_TARGET}"
-		" ${LIBCXX_PATH}/lib/Unix/${UE_LINUX_TARGET}/libc++.a"
-		" ${LIBCXX_PATH}/lib/Unix/${UE_LINUX_TARGET}/libc++abi.a"
+		" -L${LIBCXX_PATH}/lib64"
+		" ${LIBCXX_PATH}/lib64/libc++.a"
+		" ${LIBCXX_PATH}/lib64/libc++abi.a"
 		)
 	set(CMAKE_MODULE_LINKER_FLAGS "${LIBCXX_FLAGS}")
 	set(CMAKE_EXE_LINKER_FLAGS "${LIBCXX_FLAGS}")
-	set(CMAKE_SHARED_LINKER_FLAGS "${LIBCXX_FLAGS}")
+	set(CMAKE_SHARED_LINKER_FLAGS "${LIBCXX_FLAGS} -Wno-unused-command-line-argument -fuse-ld=lld -nodefaultlibs -lm -lc -lgcc_s -lgcc")
+endif()
+
+if(WIN32)
+	set(TOOL_EXT ".exe")
+else()
+	set(TOOL_EXT "")
 endif()
 
 set(CMAKE_C_FLAGS           "${UE_FLAGS} ${UE_FLAGS_C}"   CACHE STRING "C Flags"           FORCE)
@@ -86,17 +92,17 @@ set(CMAKE_ASM_COMPILER_TARGET "${UE_LINUX_TARGET}")
 set(CMAKE_C_COMPILER_TARGET   "${UE_LINUX_TARGET}")
 set(CMAKE_CXX_COMPILER_TARGET "${UE_LINUX_TARGET}")
 
-set(CMAKE_C_COMPILER   "${CMAKE_SYSROOT}/bin/clang.exe"                      CACHE PATH "C Compiler")
-set(CMAKE_CXX_COMPILER "${CMAKE_SYSROOT}/bin/clang++.exe"                    CACHE PATH "C++ Compiler")
-set(CMAKE_CXX_COMPILER_RANLIB "${CMAKE_SYSROOT}/bin/${UE_LINUX_TARGET}-ranlib.exe"  CACHE PATH "Cxx Ranlib")
+set(CMAKE_C_COMPILER   "${CMAKE_SYSROOT}/bin/clang${TOOL_EXT}"                      CACHE PATH "C Compiler")
+set(CMAKE_CXX_COMPILER "${CMAKE_SYSROOT}/bin/clang++${TOOL_EXT}"                    CACHE PATH "C++ Compiler")
+set(CMAKE_CXX_COMPILER_RANLIB "${CMAKE_SYSROOT}/bin/${UE_LINUX_TARGET}-ranlib${TOOL_EXT}"  CACHE PATH "Cxx Ranlib")
 
-set(CMAKE_AR           "${CMAKE_SYSROOT}/bin/llvm-ar.exe"                    CACHE PATH "Archive")
-set(CMAKE_AS           "${CMAKE_SYSROOT}/bin/${UE_LINUX_TARGET}-as.exe"      CACHE PATH "Assembler")
-set(CMAKE_LINKER       "${CMAKE_SYSROOT}/bin/lld.exe"                        CACHE PATH "Linker")
-set(CMAKE_NM           "${CMAKE_SYSROOT}/bin/${UE_LINUX_TARGET}-nm.exe"      CACHE PATH "NM")
-set(CMAKE_OBJCOPY      "${CMAKE_SYSROOT}/bin/${UE_LINUX_TARGET}-objcopy.exe" CACHE PATH "ObjCopy")
-set(CMAKE_OBJDUMP      "${CMAKE_SYSROOT}/bin/${UE_LINUX_TARGET}-objdump.exe" CACHE PATH "ObjDump")
-set(CMAKE_RANLIB       "${CMAKE_SYSROOT}/bin/${UE_LINUX_TARGET}-ranlib.exe"  CACHE PATH "Ranlib")
+set(CMAKE_AR           "${CMAKE_SYSROOT}/bin/llvm-ar${TOOL_EXT}"                    CACHE PATH "Archive")
+set(CMAKE_AS           "${CMAKE_SYSROOT}/bin/${UE_LINUX_TARGET}-as${TOOL_EXT}"      CACHE PATH "Assembler")
+set(CMAKE_LINKER       "${CMAKE_SYSROOT}/bin/lld${TOOL_EXT}"                        CACHE PATH "Linker")
+set(CMAKE_NM           "${CMAKE_SYSROOT}/bin/${UE_LINUX_TARGET}-nm${TOOL_EXT}"      CACHE PATH "NM")
+set(CMAKE_OBJCOPY      "${CMAKE_SYSROOT}/bin/${UE_LINUX_TARGET}-objcopy${TOOL_EXT}" CACHE PATH "ObjCopy")
+set(CMAKE_OBJDUMP      "${CMAKE_SYSROOT}/bin/${UE_LINUX_TARGET}-objdump${TOOL_EXT}" CACHE PATH "ObjDump")
+set(CMAKE_RANLIB       "${CMAKE_SYSROOT}/bin/${UE_LINUX_TARGET}-ranlib${TOOL_EXT}"  CACHE PATH "Ranlib")
 
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)

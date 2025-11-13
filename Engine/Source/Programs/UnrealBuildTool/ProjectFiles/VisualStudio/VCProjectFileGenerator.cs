@@ -18,6 +18,7 @@ namespace UnrealBuildTool
 	{
 		Default,          // Default to the best installed version, but allow SDKs to override
 		VisualStudio2022,
+		VisualStudio2026,
 	}
 
 	class VCProjectFileSettings
@@ -224,34 +225,33 @@ namespace UnrealBuildTool
 		/// "4.0", "12.0", or "14.0", etc...
 		public static string GetProjectFileToolVersionString(VCProjectFileFormat ProjectFileFormat)
 		{
-			switch (ProjectFileFormat)
+			return ProjectFileFormat switch
 			{
-				case VCProjectFileFormat.VisualStudio2022:
-					return "17.0";
-			}
-			return String.Empty;
+				VCProjectFileFormat.VisualStudio2022 => "17.0",
+				VCProjectFileFormat.VisualStudio2026 => "18.0",
+				_ => String.Empty,
+			};
 		}
 
 		/// for instance: <PlatformToolset>v110</PlatformToolset>
 		public static string GetProjectFilePlatformToolsetVersionString(VCProjectFileFormat ProjectFileFormat)
 		{
-			switch (ProjectFileFormat)
+			return ProjectFileFormat switch
 			{
-				case VCProjectFileFormat.VisualStudio2022:
-					return "v143";
-
-			}
-			return String.Empty;
+				VCProjectFileFormat.VisualStudio2022 => "v143",
+				VCProjectFileFormat.VisualStudio2026 => "v145",
+				_ => String.Empty,
+			};
 		}
 
 		public static WindowsCompiler GetCompilerForIntellisense(VCProjectFileFormat ProjectFileFormat)
 		{
-			switch (ProjectFileFormat)
+			return ProjectFileFormat switch
 			{
-				case VCProjectFileFormat.VisualStudio2022:
-					return WindowsCompiler.VisualStudio2022;
-			}
-			return WindowsCompiler.VisualStudio2022;
+				VCProjectFileFormat.VisualStudio2022 => WindowsCompiler.VisualStudio2022,
+				VCProjectFileFormat.VisualStudio2026 => WindowsCompiler.VisualStudio2026,
+				_ => WindowsCompiler.VisualStudio2022,
+			};
 		}
 
 		public static void AppendPlatformToolsetProperty(StringBuilder VCProjectFileContent, VCProjectFileFormat ProjectFileFormat)
@@ -262,7 +262,7 @@ namespace UnrealBuildTool
 		}
 
 		// parses project ini for Android to get architecture(s) enabled
-		private static UnrealArchitectures GetAndroidProjectArchitectures(FileReference? ProjectFile, bool bGetAllSupported)
+		public static UnrealArchitectures GetAndroidProjectArchitectures(FileReference? ProjectFile, bool bGetAllSupported)
 		{
 			List<string> ActiveArches = new();
 
@@ -334,6 +334,14 @@ namespace UnrealBuildTool
 					Settings.ProjectFileFormat = VCProjectFileFormat.Default;
 				}
 			}
+			else if (Settings.ProjectFileFormat == VCProjectFileFormat.VisualStudio2026)
+			{
+				if (!WindowsPlatform.HasCompiler(WindowsCompiler.VisualStudio2026, UnrealArch.X64, Logger))
+				{
+					Logger.LogWarning("Visual Studio C++ 2026 installation not found - ignoring preferred project file format.");
+					Settings.ProjectFileFormat = VCProjectFileFormat.Default;
+				}
+			}
 
 			// Certain platforms override the project file format because their debugger add-ins may not yet support the latest
 			// version of Visual Studio.  This is their chance to override that.
@@ -341,7 +349,8 @@ namespace UnrealBuildTool
 			if (Settings.ProjectFileFormat == VCProjectFileFormat.Default)
 			{
 				// Enumerate all the valid installations. This list is already sorted by preference.
-				List<VisualStudioInstallation> Installations = MicrosoftPlatformSDK.FindVisualStudioInstallations(Logger).Where(x => WindowsPlatform.HasCompiler(x.Compiler, UnrealArch.X64, Logger)).ToList();
+				IEnumerable<VisualStudioInstallation> Installations = MicrosoftPlatformSDK.FindVisualStudioInstallations(Logger)
+					.Where(x => WindowsPlatform.HasCompiler(x.Compiler, UnrealArch.X64, Logger));
 
 				// Get the corresponding project file format
 				VCProjectFileFormat Format = VCProjectFileFormat.Default;
@@ -350,6 +359,11 @@ namespace UnrealBuildTool
 					if (Installation.Compiler == WindowsCompiler.VisualStudio2022)
 					{
 						Format = VCProjectFileFormat.VisualStudio2022;
+						break;
+					}
+					else if (Installation.Compiler == WindowsCompiler.VisualStudio2026)
+					{
+						Format = VCProjectFileFormat.VisualStudio2026;
 						break;
 					}
 				}
@@ -692,6 +706,14 @@ namespace UnrealBuildTool
 				VCSolutionFileContent.AppendLine("VisualStudioVersion = 17.0.31314.256");
 				VCSolutionFileContent.AppendLine("MinimumVisualStudioVersion = 10.0.40219.1");
 			}
+			else if (Settings.ProjectFileFormat == VCProjectFileFormat.VisualStudio2026)
+			{
+				VCSolutionFileContent.AppendLine();
+				VCSolutionFileContent.AppendLine("Microsoft Visual Studio Solution File, Format Version 12.00");
+				VCSolutionFileContent.AppendLine("# Visual Studio Version 18");
+				VCSolutionFileContent.AppendLine("VisualStudioVersion = 18.0.11005.162");
+				VCSolutionFileContent.AppendLine("MinimumVisualStudioVersion = 10.0.40219.1");
+			}
 			else
 			{
 				throw new BuildException("Unexpected ProjectFileFormat");
@@ -756,7 +778,6 @@ namespace UnrealBuildTool
 				}
 
 				// Project files
-				//List<MSBuildProjectFile> AllProjectFilesSorted = AllProjectFiles.OrderBy((ProjFile) => ProjFile.ProjectFilePath.GetFileNameWithoutExtension()).Cast<MSBuildProjectFile>().ToList();
 				foreach (MSBuildProjectFile CurProject in AllProjectFiles)
 				{
 					// Visual Studio uses different GUID types depending on the project type
@@ -769,29 +790,19 @@ namespace UnrealBuildTool
 					// Use the existing project's GUID that's already known to us
 					string ProjectGUID = CurProject.ProjectGUID.ToString("B").ToUpperInvariant();
 
-					VCSolutionFileContent.AppendLine("Project(\"" + ProjectTypeGUID + "\") = \"" + ProjectNameInSolution + "\", \"" + CurProject.ProjectFilePath.MakeRelativeTo(ProjectFileGenerator.PrimaryProjectPath) + "\", \"" + ProjectGUID + "\"");
+					VCSolutionFileContent.AppendLine($"Project(\"{ProjectTypeGUID}\") = \"{ProjectNameInSolution}\", \"{CurProject.ProjectFilePath.MakeRelativeTo(ProjectFileGenerator.PrimaryProjectPath)}\", \"{ProjectGUID}\"");
 
-					// Setup dependency on UnrealBuildTool, if we need that.  This makes sure that UnrealBuildTool is
-					// freshly compiled before kicking off any build operations on this target project
 					if (!CurProject.IsStubProject)
 					{
-						List<ProjectFile> Dependencies = new List<ProjectFile>();
-						if (CurProject.IsGeneratedProject && UBTProject != null && CurProject != UBTProject)
-						{
-							Dependencies.Add(UBTProject);
-							Dependencies.AddRange(UBTProject.DependsOnProjects);
-						}
-						Dependencies.AddRange(CurProject.DependsOnProjects);
-
-						if (Dependencies.Count > 0)
+						if (CurProject.DependsOnProjects.Count > 0)
 						{
 							VCSolutionFileContent.AppendLine("\tProjectSection(ProjectDependencies) = postProject");
 
 							// Setup any addition dependencies this project has...
-							foreach (ProjectFile DependsOnProject in Dependencies)
+							foreach (ProjectFile DependsOnProject in CurProject.DependsOnProjects)
 							{
 								string DependsOnProjectGUID = ((MSBuildProjectFile)DependsOnProject).ProjectGUID.ToString("B").ToUpperInvariant();
-								VCSolutionFileContent.AppendLine("\t\t" + DependsOnProjectGUID + " = " + DependsOnProjectGUID);
+								VCSolutionFileContent.AppendLine($"\t\t{DependsOnProjectGUID} = {DependsOnProjectGUID}");
 							}
 
 							VCSolutionFileContent.AppendLine("\tEndProjectSection");
@@ -912,8 +923,7 @@ namespace UnrealBuildTool
 						// filter)'s GUID, and Guid2 is the solution filter directory to parent the child project (or solution
 						// filter) to.  This sets up the hierarchical solution explorer tree for all solution folders and projects.
 
-						System.Action<StringBuilder /* VCSolutionFileContent */, List<PrimaryProjectFolder> /* Folders */ >? FolderProcessorFunction = null;
-						FolderProcessorFunction = (LocalVCSolutionFileContent, LocalPrimaryProjectFolders) =>
+						void FolderProcessorFunction(StringBuilder LocalVCSolutionFileContent, List<PrimaryProjectFolder> LocalPrimaryProjectFolders)
 							{
 								foreach (PrimaryProjectFolder CurFolder in LocalPrimaryProjectFolders)
 								{
@@ -939,7 +949,7 @@ namespace UnrealBuildTool
 									}
 
 									// Recurse into subfolders
-									FolderProcessorFunction!(LocalVCSolutionFileContent, CurFolder.SubFolders);
+									FolderProcessorFunction(LocalVCSolutionFileContent, CurFolder.SubFolders);
 								}
 							};
 						FolderProcessorFunction(VCSolutionFileContent, RootFolder.SubFolders);
@@ -963,15 +973,12 @@ namespace UnrealBuildTool
 			if (bSuccess && Settings.bWriteSolutionOptionFile && OperatingSystem.IsWindows())
 			{
 				// Figure out the filename for the SUO file. VS will automatically import the options from earlier versions if necessary.
-				FileReference SolutionOptionsFileName;
-				switch (Settings.ProjectFileFormat)
+				FileReference SolutionOptionsFileName = Settings.ProjectFileFormat switch
 				{
-					case VCProjectFileFormat.VisualStudio2022:
-						SolutionOptionsFileName = FileReference.Combine(PrimaryProjectPath, ".vs", Path.GetFileNameWithoutExtension(SolutionFileName), "v17", ".suo");
-						break;
-					default:
-						throw new BuildException("Unsupported Visual Studio version");
-				}
+					VCProjectFileFormat.VisualStudio2022 => FileReference.Combine(PrimaryProjectPath, ".vs", Path.GetFileNameWithoutExtension(SolutionFileName), "v17", ".suo"),
+					VCProjectFileFormat.VisualStudio2026 => FileReference.Combine(PrimaryProjectPath, ".vs", Path.GetFileNameWithoutExtension(SolutionFileName), "v18", ".suo"),
+					_ => throw new BuildException("Unsupported Visual Studio version"),
+				};
 
 				// Check it doesn't exist before overwriting it. Since these files store the user's preferences, it'd be bad form to overwrite them.
 				if (!FileReference.Exists(SolutionOptionsFileName))
@@ -1049,12 +1056,6 @@ namespace UnrealBuildTool
 							{
 								if (!CurProject.IsStubProject)
 								{
-									if (CurProject.ProjectTargets.Count == 0)
-									{
-										throw new BuildException("Expecting project '" + CurProject.ProjectFilePath +
-																 "' to have at least one ProjectTarget associated with it!");
-									}
-
 									// Figure out the set of valid target configuration names
 									foreach (ProjectTarget ProjectTarget in CurProject.ProjectTargets.OfType<ProjectTarget>())
 									{
@@ -1130,19 +1131,20 @@ namespace UnrealBuildTool
 						}
 						else
 						{
-							foreach (UnrealArch Arch in Architectures.Architectures)
+							if (BuildPlatform.ArchitectureConfig.Mode == UnrealArchitectureMode.SingleTargetLinkSeparately && BuildPlatform.Platform == UnrealTargetPlatform.Android)
 							{
-								AddSolutionConfig(Arch, OutSolutionConfigs);
-							}
+								AddSolutionConfig(null, OutSolutionConfigs);
 
-							if (BuildPlatform.ArchitectureConfig.Mode == UnrealArchitectureMode.SingleTargetLinkSeparately)
-							{
-								if (BuildPlatform.Platform == UnrealTargetPlatform.Android)
+								foreach (UnrealArch Arch in BuildPlatform.ArchitectureConfig.AllSupportedArchitectures.Architectures)
 								{
-									foreach (UnrealArch Arch in BuildPlatform.ArchitectureConfig.AllSupportedArchitectures.Architectures)
-									{
-										AddSolutionConfig(Arch, OutSolutionConfigs, true);
-									}
+									AddSolutionConfig(Arch, OutSolutionConfigs, true);
+								}
+							}
+							else
+							{
+								foreach (UnrealArch Arch in Architectures.Architectures)
+								{
+									AddSolutionConfig(Arch, OutSolutionConfigs);
 								}
 							}
 						}

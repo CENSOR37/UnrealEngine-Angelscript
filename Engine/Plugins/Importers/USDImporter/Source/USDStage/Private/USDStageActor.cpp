@@ -62,6 +62,7 @@
 #include "Engine/World.h"
 #include "EngineAnalytics.h"
 #include "Framework/Notifications/NotificationManager.h"
+#include "GeometryCacheComponent.h"
 #include "HAL/IConsoleManager.h"
 #include "LevelSequence.h"
 #include "LiveLinkComponentController.h"
@@ -105,6 +106,8 @@
 #include "pxr/usd/usdPhysics/tokens.h"
 #include "USDIncludesEnd.h"
 #endif	  // USE_USD_SDK
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(USDStageActor)
 
 #define LOCTEXT_NAMESPACE "USDStageActor"
 
@@ -1048,17 +1051,7 @@ AUsdStageActor::AUsdStageActor()
 			);
 		}
 
-		FCoreUObjectDelegates::OnObjectPropertyChanged.AddUObject(this, &AUsdStageActor::OnObjectPropertyChanged);
-
-		// Also prevent standalone from doing this
-		if (GIsEditor && GEditor)
-		{
-			if (UBlueprintGeneratedClass* BPClass = Cast<UBlueprintGeneratedClass>(GetClass()))
-			{
-				FRecompilationTracker::SetupEvents();
-				FCoreUObjectDelegates::OnObjectsReplaced.AddUObject(this, &AUsdStageActor::OnObjectsReplaced);
-			}
-		}
+		// Note that we subscribe to some additional events from PostInitProperties()
 
 		LevelSequenceHelper.GetOnSkelAnimationBaked().AddUObject(this, &AUsdStageActor::OnSkelAnimationBaked);
 
@@ -2199,7 +2192,10 @@ UUsdPrimTwin* AUsdStageActor::ExpandPrim(
 	if (TwinSceneComponent && !TranslationContext.bIsJustRepopulatingLevelSequence)
 	{
 #if WITH_EDITOR
-		TwinSceneComponent->PostEditChange();
+		if (TwinSceneComponent->IsA<UGeometryCacheComponent>() || TwinSceneComponent->IsA<USkyLightComponent>())
+		{
+			TwinSceneComponent->PostEditChange();
+		}
 #endif	  // WITH_EDITOR
 
 		if (!TwinSceneComponent->IsRegistered())
@@ -4127,6 +4123,26 @@ void AUsdStageActor::BeginDestroy()
 void AUsdStageActor::PostInitProperties()
 {
 	Super::PostInitProperties();
+
+#if WITH_EDITOR
+	// Don't register FCoreUObjectDelegates from the constructor as that can lead to a race condition when async loading (see UE-294491)
+	if (!IsTemplate())
+	{
+		FCoreUObjectDelegates::OnObjectPropertyChanged.RemoveAll(this);
+		FCoreUObjectDelegates::OnObjectPropertyChanged.AddUObject(this, &AUsdStageActor::OnObjectPropertyChanged);
+
+		// Also prevent standalone from doing this
+		if (GIsEditor && GEditor)
+		{
+			if (UBlueprintGeneratedClass* BPClass = Cast<UBlueprintGeneratedClass>(GetClass()))
+			{
+				FRecompilationTracker::SetupEvents();
+				FCoreUObjectDelegates::OnObjectsReplaced.RemoveAll(this);
+				FCoreUObjectDelegates::OnObjectsReplaced.AddUObject(this, &AUsdStageActor::OnObjectsReplaced);
+			}
+		}
+	}
+#endif	  // WITH_EDITOR
 }
 
 void AUsdStageActor::PostRegisterAllComponents()
@@ -4488,7 +4504,7 @@ void AUsdStageActor::OnObjectPropertyChanged(UObject* ObjectBeingModified, FProp
 						if (bIsRootComponent)
 						{
 							// Maybe all the sequence has is a track directly on the actor. That's still enough to
-							// supress a root component animation in case the property is just mirrored on the actor,
+							// suppress a root component animation in case the property is just mirrored on the actor,
 							// so let's try checking for that
 							BindingsToCheck.Add(Sequence->FindBindingFromObject(OwnerActor, PinnedSequencer->GetSharedPlaybackState()));
 						}

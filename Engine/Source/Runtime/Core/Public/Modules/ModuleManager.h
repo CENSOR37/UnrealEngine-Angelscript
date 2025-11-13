@@ -218,6 +218,14 @@ public:
 	CORE_API IModuleInterface* GetModule( const FName InModuleName );
 
 	/**
+	 * Checks whether a module is compiled-in, or currently loaded, with all code inside safe to call.
+	 * 
+	 * @param InModuleName Name of the module to check.
+	 * @return true for a module that exists and is not compiled into the executable.
+	 */
+	CORE_API bool IsModuleSafeToUse( const FName InModuleName ) const;
+
+	/**
 	 * Checks whether the specified module is currently loaded.
 	 *
 	 * This is an O(1) operation.
@@ -354,7 +362,7 @@ public:
 	  * @see GetModuleChecked, LoadModulePtr, LoadModuleChecked
 	  */
 	template<typename TModuleInterface>
-	static FORCEINLINE TModuleInterface* GetModulePtr( const FName ModuleName )
+	static UE_FORCEINLINE_HINT TModuleInterface* GetModulePtr( const FName ModuleName )
 	{
 		return static_cast<TModuleInterface*>(GetModulePtr_Internal(ModuleName));
 	}
@@ -431,16 +439,16 @@ public:
 	/** Delegate that's used by the module manager to initialize a registered module that we statically linked with (monolithic only) */
 	DECLARE_DELEGATE_RetVal( IModuleInterface*, FInitializeStaticallyLinkedModule )
 
+	/** Raw function type used during module registration. */
+	typedef IModuleInterface *FInitializeStaticallyLinkedModuleRaw();
+
 	/**
 	 * Registers an initializer for a module that is statically linked.
 	 *
 	 * @param InModuleName The name of this module.
 	 * @param InInitializerDelegate The delegate that will be called to initialize an instance of this module.
 	 */
-	void RegisterStaticallyLinkedModule( const FLazyName InModuleName, const FInitializeStaticallyLinkedModule& InInitializerDelegate )
-	{
-		PendingStaticallyLinkedModuleInitializers.Emplace( InModuleName, InInitializerDelegate );
-	}
+	static CORE_API void RegisterStaticallyLinkedModule( const FLazyName InModuleName, FInitializeStaticallyLinkedModuleRaw* InInitializer );
 
 	/**
 	 * Called by the engine at startup to let the Module Manager know that it's now
@@ -542,9 +550,9 @@ public:
 	 *
 	 * @return The delegate.
 	 */
-	TMulticastDelegateRegistration<void(TConstArrayView<FName>)>& OnRemoveLoadedObjectsCallback()
+	TMulticastDelegateRegistration<void(TConstArrayView<FName>)>& OnModulesUnloaded()
 	{
-		return RemoveLoadedObjectsCallback;
+		return OnModulesUnloadCallback;
 	}
 
 	/**
@@ -676,12 +684,12 @@ private:
 	CORE_API ModuleInfoPtr FindModule(FName InModuleName);
 	CORE_API ModuleInfoRef FindModuleChecked(FName InModuleName);
 
-	FORCEINLINE TSharedPtr<const FModuleInfo, ESPMode::ThreadSafe> FindModule(FName InModuleName) const
+	UE_FORCEINLINE_HINT TSharedPtr<const FModuleInfo, ESPMode::ThreadSafe> FindModule(FName InModuleName) const
 	{
 		return const_cast<FModuleManager*>(this)->FindModule(InModuleName);
 	}
 
-	FORCEINLINE TSharedRef<const FModuleInfo, ESPMode::ThreadSafe> FindModuleChecked(FName InModuleName) const
+	UE_FORCEINLINE_HINT TSharedRef<const FModuleInfo, ESPMode::ThreadSafe> FindModuleChecked(FName InModuleName) const
 	{
 		return const_cast<FModuleManager*>(this)->FindModuleChecked(InModuleName);
 	}
@@ -706,8 +714,16 @@ private:
 	void InternalFreeLibrary(FName ModuleName, void* Handle);
 
 #if UE_MERGED_MODULES
-	/** Get all modules linking to a particular file */
-	TArray<FName> GetLibraryUsers(const FString& ModuleFile) const;
+
+	/** Get all loaded modules linked into a particular merged library */
+	TArray<FName> GetLoadedModulesForLibrary(const FString& LibraryFilename) const;
+
+	/** Get all loaded merged libraries that depend on a particular shared merged library */
+	TArray<FName> GetLoadedLibrariesForSharedLibrary(const FString& LibraryFilename) const;
+
+	/** Get all shared library dependencies, loaded or not, for a particular merged library */
+	TArray<FName> GetAllSharedLibrariesForLibrary(const FString& LibraryFilename) const;
+
 #endif // UE_MERGED_MODULES
 
 
@@ -734,6 +750,9 @@ private:
 	/** True once AddExtraBinarySearchPaths has been called */
 	bool bExtraBinarySearchPathsAdded;
 
+	/** Check if we're in the middle of loading a dynamic library */
+	bool bIsLoadingDynamicLibrary;
+
 	/** Cache of known module paths. Used for performance. Can increase editor startup times by up to 30% */
 	mutable TMap<FName, FString> ModulePathsCache;
 
@@ -745,7 +764,7 @@ private:
 	TMulticastDelegate<void(FName, bool)> ProcessLoadedObjectsCallback;
 
 	/** Multicast delegate called to remove any loaded objects for a list of modules. */
-	TMulticastDelegate<void(TConstArrayView<FName>)> RemoveLoadedObjectsCallback;
+	TMulticastDelegate<void(TConstArrayView<FName>)> OnModulesUnloadCallback;
 
 	/** Delegate called to check whether any module to delay-unload still has live objects. */
 	TDelegate<bool(TConstArrayView<FName>)> CheckLiveObjectsInModulesCallback;
@@ -776,6 +795,9 @@ private:
 	/** Merged libraries that should be unloaded after the next object cleanup, with their associated modules */
 	TMap<FString, TArray<FName>> DelayUnloadLibraries;
 
+	/** Dependency map for merged libraries, for use with shared merged libraries */
+	mutable TMap<FString, TArray<FString>> LibraryDependencies;
+
 #endif // UE_MERGED_MODULES
 };
 
@@ -792,14 +814,9 @@ public:
 	 */
 	FStaticallyLinkedModuleRegistrant( FLazyName InModuleName )
 	{
-		// Create a delegate to our InitializeModule method
-		FModuleManager::FInitializeStaticallyLinkedModule InitializerDelegate = FModuleManager::FInitializeStaticallyLinkedModule::CreateRaw(
-				this, &FStaticallyLinkedModuleRegistrant<ModuleClass>::InitializeModule );
-
-		// Register this module
-		FModuleManager::Get().RegisterStaticallyLinkedModule(
+		FModuleManager::RegisterStaticallyLinkedModule(
 			InModuleName,			// Module name
-			InitializerDelegate );	// Initializer delegate
+			&InitializeModule );	// Initializer
 	}
 	
 	/**
@@ -810,7 +827,7 @@ public:
 	 *
 	 * @return A pointer to a new instance of the module.
 	 */
-	IModuleInterface* InitializeModule( )
+	static IModuleInterface* InitializeModule( )
 	{
 		return new ModuleClass();
 	}

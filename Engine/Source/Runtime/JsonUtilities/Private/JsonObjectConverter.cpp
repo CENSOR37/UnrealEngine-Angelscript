@@ -1,17 +1,23 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "JsonObjectConverter.h"
+#include "JsonObjectStructInterface.h"
+#include "JsonObjectWrapper.h"
 #include "Internationalization/Culture.h"
 #include "Misc/PackageName.h"
+#include "Misc/ScopeExit.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/Class.h"
+#include "UObject/StrProperty.h"
 #include "UObject/UnrealType.h"
 #include "UObject/EnumProperty.h"
 #include "UObject/TextProperty.h"
+#include "UObject/PropertyOptional.h"
 #include "UObject/PropertyPortFlags.h"
 #include "UObject/Package.h"
+#include "UObject/VerseStringProperty.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
-#include "JsonObjectWrapper.h"
+#include "VerseVM/VVMNames.h"
 
 #define LOCTEXT_NAMESPACE "JsonObjectConverter"
 
@@ -206,13 +212,50 @@ TSharedPtr<FJsonValue> ConvertScalarFPropertyToJsonValueWithContainer(FProperty*
 	}
 	else if (FStructProperty *StructProperty = CastField<FStructProperty>(Property))
 	{
-		UScriptStruct::ICppStructOps* TheCppStructOps = StructProperty->Struct->GetCppStructOps();
 		// Intentionally exclude the JSON Object wrapper, which specifically needs to export JSON in an object representation instead of a string
-		if (StructProperty->Struct != FJsonObjectWrapper::StaticStruct() && TheCppStructOps && TheCppStructOps->HasExportTextItem())
+		if (StructProperty->Struct != FJsonObjectWrapper::StaticStruct())
 		{
-			FString OutValueStr;
-			TheCppStructOps->ExportTextItem(OutValueStr, Value, nullptr, nullptr, PPF_None, nullptr);
-			return MakeShared<FJsonValueString>(OutValueStr);
+			if (const IJsonObjectStructConverter* ConverterInterface = UE::Json::Private::GetStructConverterInterface(StructProperty->Struct))
+			{
+				TSharedPtr<FJsonObject> OutFromConverter = MakeShared<FJsonObject>();
+				switch (ConverterInterface->ConvertToJson(Value, OutFromConverter))
+				{
+				case EJsonObjectConvertResult::UseDefaultConverter:
+				{
+					// Continue to default converter.
+					break;
+				}
+				case EJsonObjectConvertResult::FailAndAbort:
+				{
+					// A failed ConvertToJson(...) gets treated as a null TSharedPtr, which can be seen as an error and may also abort the entire conversion.
+					// For example, UStructToJsonAttributesWithContainer will check JsonValue.IsValid() and treat invalid values as errors. 
+					return TSharedPtr<FJsonValue>();
+				}
+				case EJsonObjectConvertResult::IgnoreAndContinue:
+				{
+					// An ignored ConvertToJson(...) gets treated as an empty object (i.e. '{}'), but will not fail the conversion tree. 
+					return MakeShared<FJsonValueObject>(MakeShared<FJsonObject>());
+				}
+				case EJsonObjectConvertResult::Converted:
+				{
+					return MakeShared<FJsonValueObject>(OutFromConverter);
+				}
+				default:
+				{
+					unimplemented();
+					break;
+				}
+				}
+			}
+
+			// Default converter behavior is to use ExportTextItem if the struct has that function.
+			UScriptStruct::ICppStructOps* TheCppStructOps = StructProperty->Struct->GetCppStructOps();
+			if (TheCppStructOps && TheCppStructOps->HasExportTextItem())
+			{
+				FString OutValueStr;
+				TheCppStructOps->ExportTextItem(OutValueStr, Value, nullptr, nullptr, PPF_None, nullptr);
+				return MakeShared<FJsonValueString>(OutValueStr);
+			}
 		}
 
 		TSharedRef<FJsonObject> Out = MakeShared<FJsonObject>();
@@ -254,6 +297,29 @@ TSharedPtr<FJsonValue> ConvertScalarFPropertyToJsonValueWithContainer(FProperty*
 			Property->ExportTextItem_Direct(StringValue, Value, nullptr, nullptr, PPF_None);
 			return MakeShared<FJsonValueString>(StringValue);
 		}
+	}
+	else if (FOptionalProperty* OptionalProperty = CastField<FOptionalProperty>(Property))
+	{
+		if (const void* InnerValue = OptionalProperty->GetValuePointerForReadIfSet(Value))
+		{
+			return ConvertScalarFPropertyToJsonValueWithContainer(OptionalProperty->GetValueProperty(), InnerValue, Container, ExportedObjects, CheckFlags, SkipFlags, ExportCb, OptionalProperty, ConversionFlags);
+		}
+		else
+		{
+			check(!OptionalProperty->IsSet(Value));
+			// Note: Unset optional properties are skipped by UStructToJsonAttributesWithContainer, however custom export callbacks or explicit calls to 
+			// UPropertyToJsonValue may still arrive here.
+			return MakeShared<FJsonValueNull>();
+		}
+	}
+	else if (FVerseStringProperty* VerseStringProperty = CastField<FVerseStringProperty>(Property))
+	{
+		const ::Verse::FNativeString* VerseStringValue = VerseStringProperty->GetPropertyValuePtr(Value);
+		return MakeShared<FJsonValueString>(FString(*VerseStringValue));
+	}
+	else if (const FByteProperty* ByteProperty = CastField<FByteProperty>(Property))
+	{
+		return MakeShared<FJsonValueNumber>(ByteProperty->GetPropertyValue(Value));
 	}
 	else
 	{
@@ -315,14 +381,23 @@ bool UStructToJsonAttributesWithContainer(const UStruct* StructDefinition, const
 		{
 			continue;
 		}
+		
+		const void* Value = Property->ContainerPtrToValuePtr<uint8>(Struct);
+
+		// Skip unset optional properties
+		if (const FOptionalProperty* OptionalProperty = CastField<FOptionalProperty>(Property))
+		{
+			if (!OptionalProperty->IsSet(Value))
+			{
+				continue;
+			}
+		}
 
 		FString VariableName = Property->GetAuthoredName();
 		if (!EnumHasAnyFlags(ConversionFlags, EJsonObjectConversionFlags::SkipStandardizeCase))
 		{
 			VariableName = FJsonObjectConverter::StandardizeCase(VariableName);
 		}
-
-		const void* Value = Property->ContainerPtrToValuePtr<uint8>(Struct);
 
 		// convert the property to a FJsonValue
 		TSharedPtr<FJsonValue> JsonValue = FPropertyToJsonValueWithContainer(Property, Value, Container, ExportedObjects, CheckFlags, SkipFlags, ExportCb, nullptr, ConversionFlags);
@@ -597,6 +672,11 @@ namespace
 				int32 MapSize = ObjectValue->Values.Num();
 				Helper.EmptyValues(MapSize);
 
+				ON_SCOPE_EXIT
+				{
+					Helper.Rehash();
+				};
+
 				// set the property values
 				for (const auto& Entry : ObjectValue->Values)
 				{
@@ -627,8 +707,6 @@ namespace
 						}
 					}
 				}
-
-				Helper.Rehash();
 			}
 			else
 			{
@@ -650,6 +728,11 @@ namespace
 				FScriptSetHelper Helper(SetProperty, OutValue);
 				Helper.EmptyElements(ArrLen);
 
+				ON_SCOPE_EXIT
+				{
+					Helper.Rehash();
+				};
+
 				// set the property values
 				for (int32 i = 0; i < ArrLen; ++i)
 				{
@@ -668,8 +751,6 @@ namespace
 						}
 					}
 				}
-
-				Helper.Rehash();
 			}
 			else
 			{
@@ -729,14 +810,53 @@ namespace
 			{
 				TSharedPtr<FJsonObject> Obj = JsonValue->AsObject();
 				check(Obj.IsValid()); // should not fail if Type == EJson::Object
-				if (!JsonAttributesToUStructWithContainer(Obj->Values, StructProperty->Struct, OutValue, ContainerStruct, Container, CheckFlags & (~CPF_ParmFlags), SkipFlags, bStrictMode, OutFailReason, ImportCb))
+
+				bool bUseDefaultConverter = true;
+
+				if (const IJsonObjectStructConverter* ConverterInterface = UE::Json::Private::GetStructConverterInterface(StructProperty->Struct))
 				{
-					UE_LOG(LogJson, Error, TEXT("JsonValueToUProperty - Unable to import JSON object into %s property %s"), *StructProperty->Struct->GetAuthoredName(), *Property->GetAuthoredName());
-					if (OutFailReason)
+					switch (ConverterInterface->ConvertFromJson(OutValue, Obj))
 					{
-						*OutFailReason = FText::Format(LOCTEXT("FailImportStructFromObject", "Unable to import JSON object into {0} property {1}\n{2}"), FText::FromString(StructProperty->Struct->GetAuthoredName()), FText::FromString(Property->GetAuthoredName()), *OutFailReason);
+					case EJsonObjectConvertResult::UseDefaultConverter:
+					{
+						bUseDefaultConverter = true;
+						break;
 					}
-					return false;
+					case EJsonObjectConvertResult::FailAndAbort:
+					{
+						UE_LOG(LogJson, Error, TEXT("JsonValueToUProperty - Unable to convert JSON object into %s property %s while use a IJsonObjectStructConverter"), *StructProperty->Struct->GetAuthoredName(), *Property->GetAuthoredName());
+						if (OutFailReason)
+						{
+							*OutFailReason = FText::Format(LOCTEXT("FailConvertStructFromObject", "Unable to convert JSON object into {0} property {1}\n{2} while using a IJsonObjectStructConverter"), FText::FromString(StructProperty->Struct->GetAuthoredName()), FText::FromString(Property->GetAuthoredName()), *OutFailReason);
+						}
+						return false;
+					}
+					case EJsonObjectConvertResult::IgnoreAndContinue:
+					case EJsonObjectConvertResult::Converted:
+					{
+						// IgnoreAndContinue and Converted are treated the same here
+						bUseDefaultConverter = false;
+						break;
+					}
+					default:
+					{
+						unimplemented();
+						break;
+					}
+					}
+				}
+
+				if (bUseDefaultConverter)
+				{
+					if (!JsonAttributesToUStructWithContainer(Obj->Values, StructProperty->Struct, OutValue, ContainerStruct, Container, CheckFlags & (~CPF_ParmFlags), SkipFlags, bStrictMode, OutFailReason, ImportCb))
+					{
+						UE_LOG(LogJson, Error, TEXT("JsonValueToUProperty - Unable to import JSON object into %s property %s"), *StructProperty->Struct->GetAuthoredName(), *Property->GetAuthoredName());
+						if (OutFailReason)
+						{
+							*OutFailReason = FText::Format(LOCTEXT("FailImportStructFromObject", "Unable to import JSON object into {0} property {1}\n{2}"), FText::FromString(StructProperty->Struct->GetAuthoredName()), FText::FromString(Property->GetAuthoredName()), *OutFailReason);
+						}
+						return false;
+					}
 				}
 			}
 			else if (JsonValue->Type == EJson::String && StructProperty->Struct->GetFName() == NAME_LinearColor)
@@ -842,7 +962,7 @@ namespace
 			if (JsonValue->Type == EJson::Object)
 			{
 				UObject* Outer = GetTransientPackage();
-				if (ContainerStruct->IsChildOf(UObject::StaticClass()))
+				if (ContainerStruct && ContainerStruct->IsChildOf(UObject::StaticClass()))
 				{
 					Outer = (UObject*)Container;
 				}
@@ -860,6 +980,26 @@ namespace
 					{
 						PropertyClass = FoundClass;
 					}
+					else
+					{
+						UE_LOG(LogJson, Error, TEXT("JsonValueToUProperty - Unable to import JSON object for %s property %s. Class %s was not found."), *PropertyClass->GetAuthoredName(), *Property->GetAuthoredName(), *ClassString);
+						if (OutFailReason)
+						{
+							*OutFailReason = FText::Format(LOCTEXT("FailImportObjectClassNotFound", "Unable to import JSON object into {0} property {1}. Class {2} was not found\n{3}"), FText::FromString(PropertyClass->GetAuthoredName()), FText::FromString(Property->GetAuthoredName()), FText::FromString(ClassString), *OutFailReason);
+						}
+						// Continue execution to keep consistency with original behavior, but log error.
+					}
+				}
+
+				// Abstract classes should not be instantiated 
+				if (PropertyClass->HasAnyClassFlags(CLASS_Abstract))
+				{
+					UE_LOG(LogJson, Error, TEXT("JsonValueToUProperty - Unable to import JSON object into %s property %s. Class is abstract."), *PropertyClass->GetAuthoredName(), *Property->GetAuthoredName());
+					if (OutFailReason)
+					{
+						*OutFailReason = FText::Format(LOCTEXT("FailImportObjectAbstractClass", "Unable to import JSON object into {0} property {1}. Class is abstract\n{2}"), FText::FromString(PropertyClass->GetAuthoredName()), FText::FromString(Property->GetAuthoredName()), *OutFailReason);
+					}
+					return false;
 				}
 
 				UObject* createdObj = StaticAllocateObject(PropertyClass, Outer, NAME_None, EObjectFlags::RF_NoFlags, EInternalObjectFlags::None, false);
@@ -891,6 +1031,11 @@ namespace
 					return false;
 				}
 			}
+		}
+		else if (FOptionalProperty* OptionalProperty = CastField<FOptionalProperty>(Property))
+		{
+			void* OutValueInner = OptionalProperty->MarkSetAndGetInitializedValuePointerToReplace(OutValue);
+			return ConvertScalarJsonValueToFPropertyWithContainer(JsonValue, OptionalProperty->GetValueProperty(), OutValueInner, ContainerStruct, Container, CheckFlags, SkipFlags, bStrictMode, OutFailReason, ImportCb);
 		}
 		else
 		{

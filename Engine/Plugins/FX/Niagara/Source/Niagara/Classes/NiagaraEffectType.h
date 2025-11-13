@@ -85,7 +85,7 @@ struct FNiagaraLinearRamp
 	UPROPERTY(EditAnywhere, Category = "Ramp")
 	float EndY = 1.0f;
 
-	FORCEINLINE float Evaluate(float X)const 
+	inline float Evaluate(float X)const 
 	{
 		if (X <= StartX)
 		{
@@ -365,7 +365,7 @@ class UNiagaraSignificanceHandler : public UObject
 	GENERATED_BODY()
 
 public:
-	NIAGARA_API virtual void CalculateSignificance(TConstArrayView<UNiagaraComponent*> Components, TArrayView<FNiagaraScalabilityState> OutState, TConstArrayView<FNiagaraScalabilitySystemData> SystemData, TArray<int32>& OutIndices)PURE_VIRTUAL(CalculateSignificance, );
+	virtual void CalculateSignificance(TConstArrayView<UNiagaraComponent*> Components, TArrayView<FNiagaraScalabilityState> OutState, TConstArrayView<FNiagaraScalabilitySystemData> SystemData, TArray<int32>& OutIndices)PURE_VIRTUAL(CalculateSignificance, );
 };
 
 /** Significance is determined by the system's distance to the nearest camera. Closer systems are more significant. */
@@ -454,8 +454,8 @@ class UNiagaraEffectType : public UObject
 	TArray<TObjectPtr<UNiagaraValidationRuleSet>> ValidationRuleSets;
 #endif
 
-	FORCEINLINE const FNiagaraSystemScalabilitySettingsArray& GetSystemScalabilitySettings()const { return SystemScalabilitySettings; }
-	FORCEINLINE const FNiagaraEmitterScalabilitySettingsArray& GetEmitterScalabilitySettings()const { return EmitterScalabilitySettings; }
+	inline const FNiagaraSystemScalabilitySettingsArray& GetSystemScalabilitySettings()const { return SystemScalabilitySettings; }
+	inline const FNiagaraEmitterScalabilitySettingsArray& GetEmitterScalabilitySettings()const { return EmitterScalabilitySettings; }
 
 	NIAGARA_API const FNiagaraSystemScalabilitySettings& GetActiveSystemScalabilitySettings()const;
 	NIAGARA_API const FNiagaraEmitterScalabilitySettings& GetActiveEmitterScalabilitySettings()const;
@@ -471,7 +471,7 @@ class UNiagaraEffectType : public UObject
 #if NIAGARA_PERF_BASELINES
 	UNiagaraBaselineController* GetPerfBaselineController() { return PerformanceBaselineController; }
 	FNiagaraPerfBaselineStats& GetPerfBaselineStats()const { return PerfBaselineStats; }
-	FORCEINLINE bool IsPerfBaselineValid()const { return PerfBaselineVersion == CurrentPerfBaselineVersion; }
+	inline bool IsPerfBaselineValid()const { return PerfBaselineVersion == CurrentPerfBaselineVersion; }
 	NIAGARA_API void UpdatePerfBaselineStats(FNiagaraPerfBaselineStats& NewBaselineStats);
 
 	NIAGARA_API void InvalidatePerfBaseline();

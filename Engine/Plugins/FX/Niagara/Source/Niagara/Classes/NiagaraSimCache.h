@@ -68,11 +68,17 @@ struct FNiagaraSimCacheCreateParameters
 	/**
 	When enabled we allow the cache to be generated for interpolation.
 	This will increase the memory usage for the cache slightly but can allow you to reduce the capture rate.
-	By default we will capture and interpolate all Position & Quat types, you can adjust this using the include / exclude list.
 	*/
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="SimCache")
 	uint32 bAllowInterpolation : 1 = false;
 
+	/**
+	When enabled all support types for interpolation will be included, this set may increase in future releases.
+	When disabled we only interpolate Position / Quat attributes.
+	*/
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SimCache", meta = (EditCondition = "bAllowInterpolation"))
+	uint32 bInterpolateAllTypes : 1 = true;
+	
 	/**
 	When enabled we allow the cache to be generated for extrapolation.
 	This will force the velocity attribute to be maintained.
@@ -451,6 +457,8 @@ public:
 	NIAGARA_API bool Read(float TimeSeconds, FNiagaraSystemInstance* SystemInstance) const;
 	NIAGARA_API bool ReadFrame(int32 FrameIndex, float FrameFraction, FNiagaraSystemInstance* SystemInstance) const;
 
+	bool CanRunAsync() const { return bCanRunAsync; }
+
 	/** Get the time the simulation was at when recorded. */
 	UFUNCTION(BlueprintCallable, Category = NiagaraSimCache)
 	float GetStartSeconds() const { return StartSeconds; }
@@ -479,6 +487,9 @@ public:
 	/** Returns a list of emitters we have captured in the SimCache. */
 	UFUNCTION(BlueprintCallable, Category = NiagaraSimCache)
 	NIAGARA_API TArray<FName> GetEmitterNames() const;
+
+	/** Returns true if we have stored data interfaces, otherwise false. */
+	bool HasStoredDataInterfaces() const { return !DataInterfaceStorage.IsEmpty(); }
 
 	/** Returns a list of data interfaces we have captured in the SimCache. */
 	NIAGARA_API TArray<FNiagaraVariableBase> GetStoredDataInterfaces() const;
@@ -628,6 +639,9 @@ private:
 	UPROPERTY(transient)
 	bool bNeedsReadComponentMappingRecache = true;
 
+	UPROPERTY(transient)
+	bool bCanRunAsync = false;
+
 #if WITH_EDITORONLY_DATA
 	UPROPERTY(transient)
 	TArray<FNiagaraVMExecutableDataId> CachedScriptVMIds;
@@ -649,6 +663,8 @@ private:
 	double CaptureStartTime = 0;
 
 	mutable std::atomic<int32> PendingCommandsInFlight;
+
+	mutable FRWLock RWLock;
 
 public:
 	static NIAGARA_API FOnCacheBeginWrite	OnCacheBeginWrite;

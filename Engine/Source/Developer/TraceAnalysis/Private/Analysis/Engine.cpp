@@ -316,6 +316,7 @@ struct FTiming
 	uint64	TimestampHz = 0;
 	double	InvTimestampHz = 0.0;
 	uint64	EventTimestamp = 0;
+	double  BaseDateTimestamp = 0.0;
 };
 
 
@@ -355,6 +356,12 @@ double IAnalyzer::FEventTime::AsSecondsAbsolute(int64 DurationCycles64) const
 	return double(DurationCycles64) * Timing->InvTimestampHz;
 }
 
+////////////////////////////////////////////////////////////////////////////////
+double IAnalyzer::FEventTime::GetBaseDateTimestamp() const
+{
+	const auto* Timing = (const FTiming*)this;
+	return Timing->BaseDateTimestamp;
+}
 
 
 // {{{1 dispatch ---------------------------------------------------------------
@@ -780,7 +787,7 @@ const void* IAnalyzer::FArrayReader::GetImpl(uint32 Index, int8& SizeAndType) co
 		return nullptr;
 	}
 
-	SizeAndType = (SizeAndType < 0) ? -SizeAndType : SizeAndType;
+	SizeAndType = (SizeAndType < 0) ? static_cast<int8>(-SizeAndType) : SizeAndType;
 	return Inner->Data + (Index * SizeAndType);
 }
 
@@ -1267,7 +1274,7 @@ const FTypeRegistry::FTypeInfo* FTypeRegistry::AddVersion4(const void* TraceData
 		int8 TypeSize = (int8)(1 << (Field.TypeInfo & Protocol0::Field_Pow2SizeMask));
 		if (Field.TypeInfo & Protocol0::Field_Float)
 		{
-			TypeSize = -TypeSize;
+			TypeSize = static_cast<int8>(-TypeSize);
 		}
 
 		auto& OutField = Builder.AddField(NameCursor, Field.NameSize, Field.Size);
@@ -1327,7 +1334,7 @@ const FTypeRegistry::FTypeInfo* FTypeRegistry::AddVersion6(const void* TraceData
 			int8 TypeSize = (int8)(1 << (Field.Regular.TypeInfo & Protocol0::Field_Pow2SizeMask));
 			if (Field.Regular.TypeInfo & Protocol0::Field_Float)
 			{
-				TypeSize = -TypeSize;
+				TypeSize = static_cast<int8>(-TypeSize);
 			}
 
 			auto& OutField = Builder.AddField(NameCursor, Field.Regular.NameSize, Field.Regular.Size);
@@ -1964,10 +1971,12 @@ void FTraceAnalyzer::OnTiming(const FOnEventContext& Context)
 {
 	uint64 StartCycle = Context.EventData.GetValue<uint64>("StartCycle");
 	uint64 CycleFrequency = Context.EventData.GetValue<uint64>("CycleFrequency");
+	double StartDateTime = Context.EventData.GetValue<double>("StartDateTime");
 
 	State.Timing.BaseTimestamp = StartCycle;
 	State.Timing.TimestampHz = CycleFrequency;
 	State.Timing.InvTimestampHz = 1.0 / double(CycleFrequency);
+	State.Timing.BaseDateTimestamp = StartDateTime;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2618,7 +2627,8 @@ class FProtocol0Stage
 {
 public:
 						FProtocol0Stage(FTransport* InTransport);
-						~FProtocol0Stage();
+	virtual				~FProtocol0Stage();
+
 	virtual EStatus		OnData(FStreamReader& Reader, const FMachineContext& Context) override;
 	virtual void		EnterStage(const FMachineContext& Context) override;
 	virtual void		ExitStage(const FMachineContext& Context) override;
@@ -2733,7 +2743,8 @@ class FProtocol2Stage
 {
 public:
 						FProtocol2Stage(uint32 Version, FTransport* InTransport);
-						~FProtocol2Stage();
+	virtual				~FProtocol2Stage();
+
 	virtual EStatus		OnData(FStreamReader& Reader, const FMachineContext& Context) override;
 	virtual void		EnterStage(const FMachineContext& Context) override;
 	virtual void		ExitStage(const FMachineContext& Context) override;
@@ -2910,8 +2921,10 @@ FProtocol2Stage::EStatus FProtocol2Stage::OnData(
 			break;
 		}
 
-		TArrayView<FRotaItem> ActiveRota(Rota.GetData(), ActiveCount);
-		Algo::Sort(ActiveRota);
+		{
+			TArrayView<FRotaItem> ActiveRota(Rota.GetData(), ActiveCount);
+			Algo::Sort(ActiveRota);
+		}
 
 		int32 MinLogSerial = Rota[0].Serial;
 		if (ActiveCount > 1)
@@ -3391,9 +3404,15 @@ int32 FProtocol4Stage::OnDataKnown(
 	case Protocol4::EKnownEventUids::NewEvent:
 		{
 			const auto* Size = Reader.GetPointer<uint16>();
-			check(Size != nullptr);
+			if (!Size)
+			{
+				return 0;
+			}
 			const void* EventTypeAndData = Reader.GetPointer(sizeof(*Size) + *Size);
-			check(EventTypeAndData != nullptr);
+			if (!EventTypeAndData)
+			{
+				return 0;
+			}
 			const FTypeRegistry::FTypeInfo* TypeInfo = TypeRegistry.Add(Size + 1, 4);
 #if UE_TRACE_ANALYSIS_DEBUG
 			Bridge.DebugLogNewEvent(Uid, TypeInfo, uint32(State.TempUidBytes + sizeof(*Size) + *Size));
@@ -3420,7 +3439,7 @@ int32 FProtocol4Stage::OnDataKnown(
 	case Protocol4::EKnownEventUids::EnterScope_T:
 		{
 			const uint8* Stamp = Reader.GetPointer(sizeof(uint64) - 1);
-			if (Stamp == nullptr)
+			if (!Stamp)
 			{
 				return 0;
 			}
@@ -3438,7 +3457,7 @@ int32 FProtocol4Stage::OnDataKnown(
 	case Protocol4::EKnownEventUids::LeaveScope_T:
 		{
 			const uint8* Stamp = Reader.GetPointer(sizeof(uint64) - 1);
-			if (Stamp == nullptr)
+			if (!Stamp)
 			{
 				return 0;
 			}
@@ -3469,6 +3488,8 @@ class FProtocol5Stage
 {
 public:
 						FProtocol5Stage(FTransport* InTransport);
+	virtual				~FProtocol5Stage();
+
 	virtual void		ExitStage(const FMachineContext& Context) override;
 
 protected:
@@ -3565,6 +3586,7 @@ protected:
 #endif // UE_TRACE_ANALYSIS_DEBUG
 
 	FTypeRegistry			TypeRegistry;
+	FTransport*				BaseTransport;
 	FTidPacketTransport&	Transport;
 	EventDescArray			EventDescs;
 	EventDescArray			SerialGaps;
@@ -3579,10 +3601,17 @@ protected:
 
 ////////////////////////////////////////////////////////////////////////////////
 FProtocol5Stage::FProtocol5Stage(FTransport* InTransport)
-: Transport(*(FTidPacketTransport*)InTransport)
+: BaseTransport(InTransport)
+, Transport(*(FTidPacketTransport*)InTransport)
 , SyncCount(Transport.GetSyncCount())
 {
 	EventDescs.Reserve(8 << 10);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+FProtocol5Stage::~FProtocol5Stage()
+{
+	delete BaseTransport;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3949,9 +3978,25 @@ FProtocol5Stage::EStatus FProtocol5Stage::OnDataNormal(const FMachineContext& Co
 		NextSerialWaitCount > MaxNextSerialWaitCount)
 	{
 		UE_TRACE_ANALYSIS_DEBUG_LOG("Error: Trace analysis accumulated too much data (%d parsed events) and will start to skip the missing serial sync events!", NumAvailableEvents);
+		UE_TRACE_ANALYSIS_DEBUG_LOG("NextSerial=%u", NextSerial);
+
 		if (!bSkipSerialError)
 		{
 			bSkipSerialError = true;
+#if UE_TRACE_ANALYSIS_DEBUG && UE_TRACE_ANALYSIS_DEBUG_LEVEL >= 2
+			for (const auto& Stream : EventDescHeap)
+			{
+				const FEventDesc* EventDesc = Stream.EventDescs;
+				while (EventDesc->Serial != ESerial::Terminal)
+				{
+					if (EventDesc->Serial == NextSerial)
+					{
+						UE_TRACE_ANALYSIS_DEBUG_LOG("Found next serial on thread %u (event %d)", Stream.ThreadId, (int32)(EventDesc - Stream.EventDescs));
+					}
+					++EventDesc;
+				}
+			}
+#endif
 			Context.EmitMessagef(
 				EAnalysisMessageSeverity::Error,
 				TEXT("Trace analysis accumulated too much data (%d parsed events) and will start to skip the missing serial sync events!"), NumAvailableEvents);
@@ -4139,9 +4184,7 @@ int32 FProtocol5Stage::DispatchNormalEvents(const FMachineContext& Context, TArr
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-int32 FProtocol5Stage::DispatchEvents(
-	const FMachineContext& Context,
-	TArray<FEventDescStream>& EventDescHeap)
+int32 FProtocol5Stage::DispatchEvents(const FMachineContext& Context, TArray<FEventDescStream>& EventDescHeap)
 {
 #if UE_TRACE_ANALYSIS_DEBUG
 	FAnalysisState& State = Context.Bridge.GetState();
@@ -4151,12 +4194,17 @@ int32 FProtocol5Stage::DispatchEvents(
 	{
 		if (EventDesc->Serial != ESerial::Terminal)
 		{
+			// Stream reference is for an element of EventDescHeap array, so we copy it before modifying the array.
 			FEventDescStream Next = Stream;
 			Next.EventDescs = EventDesc;
-			EventDescHeap.Add(Next);
+			// We can now discard the top stream from the heap and push the updated stream to the heap.
+			EventDescHeap.HeapPopDiscard(FSerialDistancePredicate{ NextSerial }, EAllowShrinking::No);
+			EventDescHeap.HeapPush(Next, FSerialDistancePredicate{ NextSerial });
 		}
-
-		EventDescHeap.HeapPopDiscard(FSerialDistancePredicate{NextSerial}, EAllowShrinking::No);
+		else
+		{
+			EventDescHeap.HeapPopDiscard(FSerialDistancePredicate{ NextSerial }, EAllowShrinking::No);
+		}
 	};
 
 	int32 NumDispatchedEvents = 0;
@@ -4183,7 +4231,7 @@ int32 FProtocol5Stage::DispatchEvents(
 			UE_TRACE_ANALYSIS_DEBUG_LOG("Skip serial gap (%u +%u) --> NextSerial=%u", EndDesc->Serial, EndDesc->GapLength, NextSerial);
 #endif
 			UpdateHeap(Stream, EndDesc + 1);
-			NumDispatchedEvents += ((EndDesc + 1)->Serial == ESerial::Terminal) ? 2 : 1;// GapThreadId event + Terminal event
+			NumDispatchedEvents += ((EndDesc + 1)->Serial == ESerial::Terminal) ? 2 : 1; // GapThreadId event + Terminal event
 			continue;
 		}
 
@@ -4235,11 +4283,10 @@ int32 FProtocol5Stage::DispatchEvents(
 				uint32 BufferSize = 0;
 				uint32 DataSize = 0; // parsed data size + remaining data size
 				uint32 RemainingSize = 0;
-				FTidPacketTransport* InnerTransport = (FTidPacketTransport*)(&Transport);
-				for (uint32 i = 0, n = InnerTransport->GetThreadCount(); i < n; ++i)
+				for (uint32 i = 0, n = Transport.GetThreadCount(); i < n; ++i)
 				{
-					FStreamBuffer* ThreadReader = (FStreamBuffer*)InnerTransport->GetThreadStream(i);
-					uint32 ThreadId = InnerTransport->GetThreadId(i);
+					FStreamBuffer* ThreadReader = (FStreamBuffer*)Transport.GetThreadStream(i);
+					uint32 ThreadId = Transport.GetThreadId(i);
 					if (ThreadId == EventDescStream.ThreadId)
 					{
 						BufferSize = ThreadReader->GetBufferSize();
@@ -4368,7 +4415,7 @@ int32 FProtocol5Stage::ParseEvents(FStreamReader& Reader, EventDescArray& OutEve
 #if UE_TRACE_ANALYSIS_DEBUG && UE_TRACE_ANALYSIS_DEBUG_LEVEL >= 2
 				UE_TRACE_ANALYSIS_DEBUG_LOG("Warning: Incomplete aux stack (Uid=%u)! Rewind %d parsed events.", EventDesc.Uid, OutEventDescs.Num() - RewindDescsNum);
 #endif
-				OutEventDescs.SetNum(RewindDescsNum);
+				OutEventDescs.SetNum(RewindDescsNum, EAllowShrinking::No);
 				Reader.RestoreMark(RewindMark);
 				break;
 			}
@@ -4480,7 +4527,7 @@ int32 FProtocol5Stage::ParseEventsWithAux(FStreamReader& Reader, EventDescArray&
 	if (bUnsorted)
 	{
 		uint32 NumDescs = OutEventDescs.Num() - FirstDescIndex;
-#if UE_TRACE_ANALYSIS_DEBUG && UE_TRACE_ANALYSIS_DEBUG_LEVEL >= 2
+#if UE_TRACE_ANALYSIS_DEBUG && UE_TRACE_ANALYSIS_DEBUG_LEVEL >= 3
 		UE_TRACE_ANALYSIS_DEBUG_LOG("Sorting %u event descs", NumDescs);
 #endif
 		TArrayView<FEventDesc> DescsView(OutEventDescs.GetData() + FirstDescIndex, NumDescs);
@@ -4581,9 +4628,7 @@ int32 FProtocol5Stage::ParseEvent(FStreamReader& Reader, FEventDesc& EventDesc, 
 
 ////////////////////////////////////////////////////////////////////////////////
 template <typename Callback>
-void FProtocol5Stage::ForEachSerialGap(
-	const TArray<FEventDescStream>& EventDescHeap,
-	Callback&& InCallback)
+void FProtocol5Stage::ForEachSerialGap(const TArray<FEventDescStream>& EventDescHeap, Callback&& InCallback)
 {
 	TArray<FEventDescStream> HeapCopy(EventDescHeap);
 	int Serial = HeapCopy.HeapTop().EventDescs[0].Serial;
@@ -4664,8 +4709,10 @@ void FProtocol5Stage::DetectSerialGaps(TArray<FEventDescStream>& EventDescHeap)
 
 	SyncCount = Transport.GetSyncCount();
 	UE_TRACE_ANALYSIS_DEBUG_LOG("SyncCount: %d (%d previous serial gaps)", SyncCount, SerialGaps.Num());
-
-	if (SyncCount == 1)
+	
+	// We expect 3 syncpoints before we consider the stream complete. Once the second
+	// sync is parsed we can collect the gaps in serials
+	if (SyncCount == 2)
 	{
 		// On the first update we will just collect gaps.
 		auto GatherGap = [this] (int32 Lhs, int32 Rhs)
@@ -4677,9 +4724,9 @@ void FProtocol5Stage::DetectSerialGaps(TArray<FEventDescStream>& EventDescHeap)
 		};
 		ForEachSerialGap(EventDescHeap, GatherGap);
 	}
-	else
+	else if (SyncCount == 3)
 	{
-		// On the second update we detect where gaps from the previous update
+		// On the third update we detect where gaps from the previous update
 		// start getting filled in. Any gaps preceding that point are genuine.
 		uint32 GapCount = 0;
 		auto RecordGap = [this, &GapCount] (int32 Lhs, int32 Rhs)
@@ -4808,15 +4855,13 @@ bool FProtocol5Stage::DispatchKnownEvent(const FMachineContext& Context, uint32 
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-int32 FProtocol5Stage::DispatchEvents(
-	const FMachineContext& Context,
-	const FEventDesc* EventDesc, uint32 Count)
+int32 FProtocol5Stage::DispatchEvents(const FMachineContext& Context, const FEventDesc* EventDesc, uint32 Count)
 {
 	using namespace Protocol5;
 
 	FAuxDataCollector AuxCollector;
 
-#if UE_TRACE_ANALYSIS_DEBUG && UE_TRACE_ANALYSIS_DEBUG_LEVEL >= 2
+#if UE_TRACE_ANALYSIS_DEBUG && UE_TRACE_ANALYSIS_DEBUG_LEVEL >= 3
 	UE_TRACE_ANALYSIS_DEBUG_LOG("Dispatch run of %u consecutive events (Tid=%u)", Count, Context.Bridge.GetActiveThreadId());
 #endif
 
@@ -4922,6 +4967,7 @@ class FProtocol6Stage
 {
 public:
 						FProtocol6Stage(FTransport* InTransport);
+
 	virtual void		ExitStage(const FMachineContext& Context) override;
 };
 
@@ -4957,6 +5003,7 @@ class FProtocol7Stage
 {
 public:
 						FProtocol7Stage(FTransport* InTransport);
+
 	virtual void		ExitStage(const FMachineContext& Context) override;
 	virtual void		SetSizeIfKnownEvent(uint32 Uid, uint32& InOutEventSize) override;
 	virtual bool		DispatchKnownEvent(const FMachineContext& Context, uint32 Uid, const FEventDesc* Cursor) override;

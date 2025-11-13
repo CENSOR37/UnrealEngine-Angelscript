@@ -19,6 +19,8 @@
 #include "Stats/StatsMisc.h"
 #include "UObject/UObjectIterator.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AssetRegUtilCommandlet)
+
 DEFINE_LOG_CATEGORY(LogAssetRegUtil);
 
 const static FName NAME_UnresolvedPackageName = FName(TEXT("UnresolvedPackageName"));
@@ -529,23 +531,24 @@ bool UAssetRegUtilCommandlet::LoadOrderFiles(const FString& OrderFilePath, TSet<
 
 bool UAssetRegUtilCommandlet::GeneratePartiallyUpdatedOrderFile(const FString& OldOrderFilePath, const FString& NewOrderFilePath, const FString& OutOrderFilePath, const float PatchSizePerfBalanceFactor)
 {
-	TSet<FName> OldOrderFileLineSet;
+	TSet<FName> OldOrderFileLineFullSet;
 	TSet<FName> NewOrderFileLineSet;
-	if (!LoadOrderFiles(OldOrderFilePath, OldOrderFileLineSet) ||
+	if (!LoadOrderFiles(OldOrderFilePath, OldOrderFileLineFullSet) ||
 		!LoadOrderFiles(NewOrderFilePath, NewOrderFileLineSet))
 	{
 		return false;
 	}
 
-	// Remove deleted files from old order file lines
-	for (auto OldOrderFileIter = OldOrderFileLineSet.CreateIterator(); OldOrderFileIter; ++OldOrderFileIter)
+	TSet<FName> OldOrderFileLineSet;
+
+	// Remove deleted files from old order file lines, don't use .Intersect so we keep the original order
+	for (const FName& OldOrderFileIter : OldOrderFileLineFullSet)
 	{
-		if (!NewOrderFileLineSet.Contains(*OldOrderFileIter))
+		if (NewOrderFileLineSet.Contains(OldOrderFileIter))
 		{
-			OldOrderFileIter.RemoveCurrent();
+			OldOrderFileLineSet.Add(OldOrderFileIter);
 		}
 	}
-	OldOrderFileLineSet.CompactStable();
 
 	// Add new files to old order file lines
 	int LastFoundIndexInOldFileLines = -1;

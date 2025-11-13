@@ -13,6 +13,7 @@
 
 #include <atomic>
 
+enum class EAssetAccessSpecifier : uint8;
 class FContentBrowserItemData;
 class FString;
 class FText;
@@ -54,6 +55,18 @@ public:
 
 	void RemoveItemData(const FContentBrowserMinimalItemData& InItemKey);
 
+	/** Configures the type of path GetAssetPathText should return. */
+	UE_INTERNAL void ConfigureAssetPathText(bool bInShowingContentVersePath);
+
+	/** Caches the Verse path to use when filtering items. */
+	UE_INTERNAL void CacheVersePathTextForTextFiltering();
+
+	/** Gets the asset path to use when viewing or sorting the path column. */
+	UE_INTERNAL const FText& GetAssetPathText() const;
+
+	/** Gets the Verse path to use when filtering items. Requires a call to CacheVersePathTextForTextFiltering first. */
+	UE_INTERNAL const FText& GetVersePathTextForTextFiltering() const;
+
 	/** Clear cached custom column data */
 	void ClearCachedCustomColumns();
 
@@ -72,6 +85,45 @@ public:
 	/** Get the value (and optionally also the type) of a named tag on this item */
 	bool GetTagValue(const FName Tag, FString& OutString, UObject::FAssetRegistryTag::ETagType* OutType = nullptr) const;
 
+	/**
+	 * Query the EAssetAccessSpecifier of the item.
+	 *
+	 * @param OutAssetAccessSpecifier The EAssetAccessSpecifier reference that will be filled.
+	 *
+	 * @return True if OutAssetAccessSpecifier was filled.
+	 */
+	bool GetItemAssetAccessSpecifier(EAssetAccessSpecifier& OutAssetAccessSpecifier) const;
+	
+	/**
+	 * Query a readable FText of the EAssetAccessSpecifier for the item.
+	 
+	 * @return If the item has a modifiable EAssetAccessSpecifier, then a readable text version. Otherwise blank.
+	 */
+	FText GetItemAssetAccessSpecifierText() const;
+
+	/**
+	 * Query the icon brush style name to use for the EAssetAccessSpecifier of the item.
+
+	 * @return If the item has a modifiable EAssetAccessSpecifier, then the style name of the brush to use. Otherwise NAME_None.
+	 */
+	FName GetItemAssetAccessSpecifierIconStyleName(const TCHAR* InSizeSuffix = TEXT("")) const;
+
+	/**
+	 * Query the item's ability to modify its EAssetAccessSpecifier.
+	 *
+	 * @return True if the item has an EAssetAccessSpecifier that can be modified.
+	 */
+	bool CanModifyItemAssetAccessSpecifier() const;
+
+	 /** Returns the brush style name to use for a public asset access specifier */
+	static FName GetPublicAssetAccessSpecifierIconStyleName(const TCHAR* InSizeSuffix = TEXT(""));
+
+	/** Returns the brush style name to use for a private asset access specifier */
+	static FName GetPrivateAssetAccessSpecifierIconStyleName(const TCHAR* InSizeSuffix = TEXT(""));
+
+	/** Returns the brush style name to use for an Epic Internal asset access specifier */
+	static FName GetEpicInternalAssetAccessSpecifierIconStyleName(const TCHAR* InSizeSuffix = TEXT(""));
+
 	/** Get the underlying Content Browser item */
 	CONTENTBROWSER_API const FContentBrowserItem& GetItem() const;
 
@@ -83,6 +135,7 @@ public:
 
 	// Called when the view explicitly wants to notify widgets of changes
 	// Not called during bulk rebuilds when the view will be re-populated even if items are being recycled
+	// Updates cached paths then raises the OnItemDataChanged event.
 	void BroadcastItemDataChanged();
 
 	/** Get the event fired when the data for this item changes */
@@ -98,6 +151,9 @@ public:
 	static FString ItemToString_Debug(TSharedPtr<FAssetViewItem> AssetItem);
 
 private:
+	void CacheAssetPathText();
+	void CacheVersePathText() const;
+
 	/** Underlying Content Browser item data */
 	FContentBrowserItem Item;
 
@@ -106,6 +162,11 @@ private:
 	 * Can be used to detect an item being added to the collection twice by mistake.
 	 */
 	std::atomic<int32> Index;
+
+	bool bShowingContentVersePath;
+	mutable bool bHasCachedVersePathText;
+	FText CachedAssetPathText;
+	mutable FText CachedVersePathText;
 
 	/** An event to fire when the data for this item changes */
 	FSimpleMulticastDelegate ItemDataChangedEvent;

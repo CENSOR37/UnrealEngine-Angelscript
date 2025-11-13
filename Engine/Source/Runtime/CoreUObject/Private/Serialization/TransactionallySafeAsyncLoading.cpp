@@ -8,6 +8,10 @@
 #include "UObject/Package.h"
 #include "Async/Mutex.h"
 #include "Misc/ScopeLock.h"
+#include "HAL/IConsoleManager.h"
+
+bool CVar_TransactionallySafeAsyncLoadingLegacyTrashedPackages = false;
+static FAutoConsoleVariableRef CVarTransactionallySafeAsyncLoadingLegacyTrashedPackages(TEXT("TransactionallySafeAsyncLoading.LegacyTrashedPackages"), CVar_TransactionallySafeAsyncLoadingLegacyTrashedPackages, TEXT("Use the legacy trashed packages handling (EG. ignore them!)."), ECVF_Default);
 
 // A transactionally safe async package loader that wraps an underlying actual
 // async package loader but allows it to be interacted with safely while also
@@ -41,6 +45,40 @@
 // - When flushing a previous request-id, we check if the request-id was one
 //   that we know has already been flushed. If not, we need to abort and retry
 //   the transaction with the flush happening in between the abort and the retry.
+//
+// There is an additional issue we've had to address, dealing with trashing packages and
+// then issuing sync-loads for them in the same transaction. The problem is:
+// 
+// - `FindObject` returns `A`.
+// - We call `TrashPackage` on `A`.
+// - We do `LoadPackage` which does abort.
+// - We undo `TrashPackage` of `A`.
+// - We then issue the `LoadPackage`, which will return the pointer to `A` because there
+//   is already an object with the name.
+// - We retry.
+// - Repeat forever.
+// 
+// What we actually need to happen is:
+// 
+// - `FindObject` returns `A`.
+// - We call `TrashPackage` on `A`.
+// - We do `LoadPackage` which does abort.
+// - We undo `TrashPackage` of `A`.
+// - We then issue the `LoadPackage`, which needs to return a new package `B` that will
+//   eventually get the same name as `A`.
+// - We retry.
+// - `FindObject` returns `A`.
+// - We call `TrashPackage` on `A`.
+// - We do `LoadPackage` which returns `B`.
+//
+// To get this to work we detect the case where we are aborting-and-retrying to do a
+// sync-load for a package that already exists, and this case can *only* occur when
+// a package has been trashed and then a new sync-load has been issued in the same
+// transaction nest. We have to rename the old package temporarily, load a new package
+// that'll get a new object backing it, then rename the old package back to the original
+// package name. This ensures that we have both `A` (the original package we are going
+// to trash) and `B` (the new package ready to take over once `A` is trashed and we do
+// the sync-load) ready for the transactional retry.
 class FTransactionallySafeAsyncPackageLoader final : public IAsyncPackageLoader
 {
 public:
@@ -84,6 +122,11 @@ public:
 			const FLinkerInstancingContext* InInstancingContext,
 			uint32 InLoadFlags) override
 	{
+		if (CustomPackageName.IsNone())
+		{
+			CustomPackageName = PackagePath.GetPackageFName();
+		}
+
 		if (AutoRTFM::IsClosed())
 		{
 			return AutoRTFM::Open([&]
@@ -166,15 +209,29 @@ public:
 					(void)AutoRTFM::Close([&]
 					{
 						ensure(MapPayload->IsStillValid());
-						InCompletionDelegate.ExecuteIfBound(MapPayload->PackageName, MapPayload->LoadedPackage.Get(), MapPayload->Result);
+						
+						UPackage* const Package = MapPayload->GetPackage().Get();
+					
+						if (LIKELY(!CVar_TransactionallySafeAsyncLoadingLegacyTrashedPackages))
+						{
+							// Now that the package has come into actual use we rename it to the actual
+							// package name that it originally was conceived with, making it discoverable
+							// in `FindObject` calls.
+							if (Package)
+							{
+								Package->Rename(*CustomPackageName.ToString(), nullptr, REN_DontCreateRedirectors | REN_NonTransactional | REN_DoNotDirty);
+							}
+						}
+
+						InCompletionDelegate.ExecuteIfBound(CustomPackageName, Package, MapPayload->Result);
 					});
+
 					return PackageCacheHit;
 				}
 			});
 		}
 		else
 		{
-			AutoRTFM::UnreachableIfTransactional(UnreachableMessage);
 			return LoadAndCachePackage(PackagePath,
 				CustomPackageName,
 				InCompletionDelegate,
@@ -250,7 +307,7 @@ public:
 							WrappedPackageLoader->FlushLoading({});
 						});
 					});
-					ensure(Status == AutoRTFM::EContextStatus::OnTrack);
+					check(Status == AutoRTFM::EContextStatus::OnTrack);
 					return;
 				}
 
@@ -300,16 +357,18 @@ public:
 							AutoRTFM::PopOnAbortHandler(this);
 						}
 
-						AutoRTFM::CascadingRetryTransaction([this, RequestIdsClone = ::MoveTemp(RequestIdsClone)]() mutable
+						AutoRTFM::OnComplete([this, RequestIdsClone = ::MoveTemp(RequestIdsClone)]() mutable
 						{
+							check(AutoRTFM::IsRetrying());
 							UE_LOG(LogStreaming, Display, TEXT("A call to `FlushLoading` that is flushing non-cached packages is causing Verse to abort and retry."));
-							DrainTransactionallyDeferredLoadPackages(false, &RequestIdsClone, true);
+							DrainTransactionallyDeferredLoadPackages(&RequestIdsClone, true);
 							UpdateMaxFlushedRequestId(RequestIdsClone);
 							WrappedPackageLoader->FlushLoading(RequestIdsClone);
 							UE_LOG(LogStreaming, Display, TEXT("`FlushLoading` has completed after Verse aborted, and we are now retrying."));
 						});
+						AutoRTFM::CascadingRetryTransaction();
 					});
-					ensure(Status == AutoRTFM::EContextStatus::AbortedByCascadingRetry);
+					check(Status == AutoRTFM::EContextStatus::AbortedByCascadingRetry);
 				}
 			});
 		}
@@ -400,7 +459,7 @@ public:
 		WrappedPackageLoader->NotifyUnreachableObjects(UnreachableObjects);
 	}
 
-	void NotifyRegistrationEvent(const TCHAR* PackageName, const TCHAR* Name, ENotifyRegistrationType NotifyRegistrationType, ENotifyRegistrationPhase NotifyRegistrationPhase, UObject* (*InRegister)(), bool InbDynamic, UObject* FinishedObject) override
+	void NotifyRegistrationEvent(FName PackageName, FName Name, ENotifyRegistrationType NotifyRegistrationType, ENotifyRegistrationPhase NotifyRegistrationPhase, UObject* (*InRegister)(), bool InbDynamic, UObject* FinishedObject) override
 	{
 		AutoRTFM::UnreachableIfTransactional(UnreachableMessage);
 		WrappedPackageLoader->NotifyRegistrationEvent(PackageName, Name, NotifyRegistrationType, NotifyRegistrationPhase, InRegister, InbDynamic, FinishedObject);
@@ -447,12 +506,11 @@ private:
 	struct FMapPayload final
 	{
 		FMapPayload() = default;
-		FMapPayload(FName PackageName, UPackage* const LoadedPackage, EAsyncLoadingResult::Type Result) :
-			PackageName(PackageName), LoadedPackage(MakeWeakObjectPtr(LoadedPackage)), Result(Result) {}
+		FMapPayload(UPackage* const LoadedPackage, EAsyncLoadingResult::Type Result) :
+			LoadedPackages({ MakeWeakObjectPtr(LoadedPackage) }), Result(Result) {}
 
-		FName PackageName;
-		TWeakObjectPtr<UPackage> LoadedPackage;
-		EAsyncLoadingResult::Type Result;
+		TArray<TWeakObjectPtr<UPackage>> LoadedPackages;
+		EAsyncLoadingResult::Type Result = EAsyncLoadingResult::Failed;
 
 		// Tells us whether a given map payload entry is still valid (EG. a cached loaded package didn't get GC'ed).
 		bool IsStillValid() const
@@ -461,12 +519,51 @@ private:
 			// became null (meaning the GC did its thing).
 			if (EAsyncLoadingResult::Succeeded == Result)
 			{
-				return LoadedPackage.IsValid();
+				TWeakObjectPtr<UPackage> Package = GetPackage();
+
+				// If the package has been GC'ed then it is not still valid.
+				if (!Package.IsValid())
+				{
+					return false;
+				}
+
+				return true;
 			}
 			else
 			{
 				return true;
 			}
+		}
+
+		TWeakObjectPtr<UPackage> GetPackage() const
+		{
+			if (LoadedPackages.IsEmpty())
+			{
+				return nullptr;
+			}
+
+			if (UNLIKELY(CVar_TransactionallySafeAsyncLoadingLegacyTrashedPackages))
+			{
+				ensure(LoadedPackages.Num() <= 1);
+				return LoadedPackages[0].Get();
+			}
+
+			for (TWeakObjectPtr<UPackage> LoadedPackage : LoadedPackages)
+			{
+				if (LoadedPackage.IsValid())
+				{
+					// Skip trashed packages.
+					static FString TrashedPackage = FName(NAME_TrashedPackage).ToString();
+					if (LoadedPackage->GetFName().ToString().StartsWith(TrashedPackage))
+					{
+						continue;
+					}
+
+					return LoadedPackage;
+				}
+			}
+
+			return nullptr;
 		}
 	};
 
@@ -502,16 +599,31 @@ private:
 	{
 		AutoRTFM::UnreachableIfTransactional(UnreachableMessage);
 
+		FString PackagePathStr = PackagePath.GetDebugNameWithExtension();
+
 		FLoadPackageAsyncDelegate WrapperDelegate;
-		WrapperDelegate.BindLambda([this, PackagePathStr = PackagePath.GetDebugNameWithExtension(), CompletionDelegate = ::MoveTemp(InCompletionDelegate)](
+		WrapperDelegate.BindLambda([this, PackagePathStr, CustomPackageName, CompletionDelegate = ::MoveTemp(InCompletionDelegate)](
 			const FName& Name, UPackage* const Package, EAsyncLoadingResult::Type Type)
 		{
 			if (EAsyncLoadingResult::Canceled != Type)
 			{
-				FMapPayload Payload(Name, Package, Type);
-
 				UE::TScopeLock _(Mutex);
-				PackageCache.FindOrAdd(PackagePathStr) = Payload;
+
+				if (FMapPayload* const Payload = PackageCache.Find(PackagePathStr))
+				{
+					// If we are not retrying it means we've done a package load outside of a transaction, so we want to just forget all previous loaded packages,
+					// and start from a blank array.
+					if (!AutoRTFM::IsRetrying())
+					{
+						Payload->LoadedPackages.Empty();
+					}
+
+					Payload->LoadedPackages.Add(Package);
+				}
+				else
+				{
+					PackageCache.FindOrAdd(PackagePathStr) = FMapPayload(Package, Type);
+				}
 			}
 
 			CompletionDelegate.ExecuteIfBound(Name, Package, Type);
@@ -527,15 +639,17 @@ private:
 			InLoadFlags);
 	}
 
-	void DrainTransactionallyDeferredLoadPackages(const bool bCallOriginalCompletionDelegate = true, TArray<int32>* RequestIds = nullptr, const bool bLogPackagePaths = false)
+	void DrainTransactionallyDeferredLoadPackages(TArray<int32>* RequestIds = nullptr, const bool bLogPackagePaths = false)
 	{
 		AutoRTFM::UnreachableIfTransactional(UnreachableMessage);
+
+		const bool bIsRetrying = AutoRTFM::IsRetrying();
 
 		for (const FTransactionallyDeferredLoadPackagePayload& Payload : TransactionallyDeferredLoadPackages)
 		{
 			const int32 RequestId = LoadAndCachePackage(Payload.PackagePath,
-				Payload.CustomPackageName,
-				bCallOriginalCompletionDelegate ? Payload.CompletionDelegate : FLoadPackageAsyncDelegate(),
+				bIsRetrying && LIKELY(!CVar_TransactionallySafeAsyncLoadingLegacyTrashedPackages) ? MakeUniqueObjectName(nullptr, UPackage::StaticClass(), NAME_AutoRTFMUnusedPackage) : Payload.CustomPackageName,
+				bIsRetrying ? FLoadPackageAsyncDelegate() : Payload.CompletionDelegate,
 				Payload.PackageFlags,
 				Payload.PIEInstanceID,
 				Payload.PackagePriority,

@@ -6,6 +6,8 @@
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 #include "MuCOE/UnrealEditorPortabilityHelpers.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeTextureLayer)
+
 class UCustomizableObjectNodeRemapPins;
 class UEdGraph;
 
@@ -49,22 +51,22 @@ void UCustomizableObjectNodeTextureLayer::AllocateDefaultPins(UCustomizableObjec
 {
 	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
 
-	UEdGraphPin* OutputPin = CustomCreatePin(EGPD_Output, Schema->PC_Image, FName(TEXT("Texture")));
+	UEdGraphPin* OutputPin = CustomCreatePin(EGPD_Output, Schema->PC_Texture, FName(TEXT("Texture")));
 	OutputPin->bDefaultValueIsIgnored = true;
 
 	OutputPinReference = FEdGraphPinReference(OutputPin);
 
-	UEdGraphPin* BasePin = CustomCreatePin(EGPD_Input, Schema->PC_Image, FName(TEXT("Base")));
+	UEdGraphPin* BasePin = CustomCreatePin(EGPD_Input, Schema->PC_Texture, FName(TEXT("Base")));
 	BasePin->bDefaultValueIsIgnored = true;
 	
 	for (int32 LayerIndex = 0; LayerIndex < Layers.Num() ; ++LayerIndex )
 	{
 		FString PinName = FString::Printf( TEXT("Layer %d "), LayerIndex );
-		UEdGraphPin* LayerPin = CustomCreatePin(EGPD_Input, Schema->PC_Image, *PinName);
+		UEdGraphPin* LayerPin = CustomCreatePin(EGPD_Input, Schema->PC_Texture, *PinName);
 		LayerPin->bDefaultValueIsIgnored = true;
 
 		PinName = FString::Printf( TEXT("Mask %d "), LayerIndex );
-		UEdGraphPin* MaskPin = CustomCreatePin(EGPD_Input, Schema->PC_Image, *PinName);
+		UEdGraphPin* MaskPin = CustomCreatePin(EGPD_Input, Schema->PC_Texture, *PinName);
 		MaskPin->bDefaultValueIsIgnored = true;
 	}
 }
@@ -93,8 +95,7 @@ FText UCustomizableObjectNodeTextureLayer::GetNodeTitle(ENodeTitleType::Type Tit
 
 FLinearColor UCustomizableObjectNodeTextureLayer::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Image);
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(UEdGraphSchema_CustomizableObject::PC_Texture);
 }
 
 
@@ -136,7 +137,7 @@ bool UCustomizableObjectNodeTextureLayer::CanConnect(const UEdGraphPin* InOwnedI
 	{
 		if (LayerPin(LayerIndex) == InOwnedInputPin )
 		{
-			return (InOutputPin->PinType.PinCategory==Schema->PC_Image)
+			return (InOutputPin->PinType.PinCategory==Schema->PC_Texture)
 				|| (InOutputPin->PinType.PinCategory==Schema->PC_Color);
 		}
 	}

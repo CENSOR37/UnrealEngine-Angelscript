@@ -2,6 +2,7 @@
 #pragma once 
 
 #include "AudioInsightsDashboardFactory.h"
+#include "AudioInsightsTimingViewExtender.h"
 #include "AudioInsightsTraceModule.h"
 #include "Framework/Docking/TabManager.h"
 #include "IAudioInsightsModule.h"
@@ -11,9 +12,6 @@
 #include "Views/DashboardViewFactory.h"
 #include "Widgets/Docking/SDockTab.h"
 
-#if !WITH_EDITOR
-#include "AudioInsightsTimingViewExtender.h"
-#endif // !WITH_EDITOR
 
 namespace UE::Audio::Insights
 {
@@ -25,8 +23,12 @@ namespace UE::Audio::Insights
 	{
 	public:
 		FAudioInsightsModule() = default;
-
 		virtual ~FAudioInsightsModule() = default;
+
+		FAudioInsightsModule(const FAudioInsightsModule&) = delete;
+		FAudioInsightsModule& operator=(const FAudioInsightsModule&) = delete;
+		FAudioInsightsModule(FAudioInsightsModule&&) = delete;
+		FAudioInsightsModule& operator=(FAudioInsightsModule&&) = delete;
 
 		virtual void StartupModule() override;
 		virtual void ShutdownModule() override;
@@ -38,10 +40,16 @@ namespace UE::Audio::Insights
 		static FAudioInsightsModule* GetModulePtr();
 		virtual IAudioInsightsTraceModule& GetTraceModule() override;
 
+#if WITH_EDITOR
+		virtual class FAudioInsightsCacheManager& GetCacheManager() override;
+#endif // WITH_EDITOR
+
 #if !WITH_EDITOR
 		TSharedPtr<FAudioInsightsComponent> GetAudioInsightsComponent() { return AudioInsightsComponent; };
-		FAudioInsightsTimingViewExtender& GetTimingViewExtender() { return AudioInsightsTimingViewExtender; };
 #endif // !WITH_EDITOR
+
+		FAudioInsightsTimingViewExtender& GetTimingViewExtender() { return AudioInsightsTimingViewExtender; };
+		const FAudioInsightsTimingViewExtender& GetTimingViewExtender() const { return AudioInsightsTimingViewExtender; };
 
 		TSharedRef<FDashboardFactory> GetDashboardFactory();
 		const TSharedRef<FDashboardFactory> GetDashboardFactory() const;
@@ -51,11 +59,16 @@ namespace UE::Audio::Insights
 	private:
 		TSharedPtr<FDashboardFactory> DashboardFactory;
 		TUniquePtr<FTraceModule> TraceModule;
-		TUniquePtr<FRewindDebugger> RewindDebuggerExtension;
+		TUniquePtr<FRewindDebuggerAudioInsightsRuntime> RewindDebuggerExtension;
+
+#if WITH_EDITOR
+		TUniquePtr<class FAudioInsightsCacheManager> CacheManager;
+#endif // WITH_EDITOR
 
 #if !WITH_EDITOR
 		TSharedPtr<FAudioInsightsComponent> AudioInsightsComponent;
-		FAudioInsightsTimingViewExtender AudioInsightsTimingViewExtender;
 #endif // !WITH_EDITOR
+
+		FAudioInsightsTimingViewExtender AudioInsightsTimingViewExtender;
 	};
 } // namespace UE::Audio::Insights

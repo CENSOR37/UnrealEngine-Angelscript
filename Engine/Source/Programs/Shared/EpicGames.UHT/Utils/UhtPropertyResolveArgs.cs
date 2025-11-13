@@ -75,7 +75,7 @@ namespace EpicGames.UHT.Utils
 		/// <summary>
 		/// If true, a template argument is being resolved
 		/// </summary>
-		public readonly bool IsTemplate => TypeTokens.SegmentIndex != 0;
+		public readonly bool IsTemplate => TypeTokens.DeclarationSegmentIndex != 0;
 
 		/// <summary>
 		/// When processing type, make sure that the next token is the expected token
@@ -87,7 +87,7 @@ namespace EpicGames.UHT.Utils
 			{
 				TokenReader.LogError("Const properties are not supported.");
 			}
-			foreach (UhtToken token in TypeTokens.MyType.Span)
+			foreach (UhtToken token in TypeTokens.TypeTokens.Span)
 			{
 				if (!TokenReader.TryOptional(token.Value))
 				{
@@ -103,7 +103,7 @@ namespace EpicGames.UHT.Utils
 		/// resolve any previously parsed property to the final version.
 		/// </summary>
 		/// <returns></returns>
-		public UhtProperty? ResolveProperty()
+		public readonly UhtProperty? ResolveProperty()
 		{
 			if (ResolvePropertyType(out UhtPropertyType propertyType))
 			{
@@ -164,7 +164,7 @@ namespace EpicGames.UHT.Utils
 			specifierContext.AccessSpecifier = UhtAccessSpecifier.None;
 			specifierContext.MessageSite = TokenReader;
 			specifierContext.PropertySettings.Copy(PropertySettings);
-			specifierContext.PropertySettings.TypeTokens = new(TypeTokens, GetTypeTokenSegment());
+			specifierContext.PropertySettings.TypeTokens = new(TypeTokens, GetTypeTokenSegment(), TypeTokens.FullDeclarationSegmentIndex);
 			specifierContext.MetaData = PropertySettings.MetaData;
 			specifierContext.MetaNameIndex = UhtMetaData.IndexNone;
 			specifierContext.SeenEditSpecifier = false;
@@ -178,6 +178,31 @@ namespace EpicGames.UHT.Utils
 			// Parse the type
 			UhtPropertyResolveArgs templateArgs = new(ResolvePhase, specifierContext.PropertySettings, TokenReader);
 			return templateArgs.ResolveProperty();
+		}
+
+		/// <summary>
+		/// For types such as TPtr or TVal, this method parses the template parameter and extracts the type
+		/// </summary>
+		/// <param name="additionalFlags">Additional flags to be applied to the property</param>
+		/// <param name="additionalExportFlags">Additional export flags to be applied to the property</param>
+		/// <returns></returns>
+		public readonly UhtProperty? ParseWrappedType(EPropertyFlags additionalFlags, UhtPropertyExportFlags additionalExportFlags)
+		{
+			if (!SkipExpectedType())
+			{
+				return null;
+			}
+
+			PropertySettings.PropertyFlags |= additionalFlags;
+			PropertySettings.PropertyExportFlags |= additionalExportFlags;
+			TokenReader.Require('<');
+			UhtProperty? inner = ParseWrappedType();
+			if (inner == null)
+			{
+				return null;
+			}
+			TokenReader.Require('>');
+			return inner;
 		}
 
 		/// <summary>
@@ -198,15 +223,20 @@ namespace EpicGames.UHT.Utils
 			}
 
 			bool isNativeConstTemplateArg = false;
-			UhtToken identifier = new();
+			UhtTokenList? identifier = null;
 			TokenReader
 				.Require('<')
 				.Optional("const", () => { isNativeConstTemplateArg = true; })
 				.Optional("class")
-				.RequireIdentifier((ref UhtToken token) => { identifier = token; })
-				.ExceptionIf("::", "Template arguments to object types do not currently support namespaces")
+				.RequireCppIdentifier(UhtCppIdentifierOptions.None, (UhtTokenList tokenList) => { identifier = tokenList; })
 				.Optional("const", () => { isNativeConstTemplateArg = true; })
 				.Require('>');
+
+			if (identifier == null)
+			{
+				throw new UhtIceException("Expected an identifier list");
+			}
+			identifier.RedirectTypeIdentifier(Config);
 
 			if (isNativeConstTemplateArg)
 			{
@@ -216,21 +246,22 @@ namespace EpicGames.UHT.Utils
 				// END HAZE FIX
 			}
 
-			Config.RedirectTypeIdentifier(ref identifier);
-
 			string scratchString;
 			if (mode == UhtTemplateObjectMode.NativeInterfaceProxy)
 			{
-				if (!identifier.Value.Span.StartsWith("I") || !identifier.Value.Span.EndsWith(UhtNames.VerseProxySuffix))
+				UhtTokenList last = identifier.Last;
+				UhtToken token = last.Token;
+				if (!token.Value.Span.StartsWith("I") || !token.Value.Span.EndsWith(UhtNames.VerseProxySuffix))
 				{
-					TokenReader.LogError(identifier.InputLine, $"Expected a Verse interface proxy.  Must begin with 'I' and end with '{UhtNames.VerseProxySuffix}'");
+					TokenReader.LogError(token.InputLine, $"Expected a Verse interface proxy.  Must begin with 'I' and end with '{UhtNames.VerseProxySuffix}'");
 					return null;
 				}
-				scratchString = $"U{identifier.Value.Span[1..(identifier.Value.Length - UhtNames.VerseProxySuffix.Length)]}";
-				identifier.Value = scratchString;
+				scratchString = $"U{token.Value.Span[1..(token.Value.Length - UhtNames.VerseProxySuffix.Length)]}";
+				token.Value = scratchString;
+				last.Token = token;
 			}
 
-			UhtClass? returnClass = PropertySettings.Outer.FindType(UhtFindOptions.SourceName | UhtFindOptions.Class, ref identifier, TokenReader) as UhtClass;
+			UhtClass? returnClass = PropertySettings.Outer.FindType(UhtFindOptions.SourceName | UhtFindOptions.Class, identifier, TokenReader) as UhtClass;
 			if (returnClass != null && returnClass.AlternateObject != null && mode == UhtTemplateObjectMode.Normal)
 			{
 				returnClass = returnClass.AlternateObject as UhtClass;
@@ -262,8 +293,6 @@ namespace EpicGames.UHT.Utils
 		/// <returns>Referenced class</returns>
 		public readonly UhtClass? ParseTemplateClass()
 		{
-			UhtToken identifier = new();
-
 			if (TokenReader.TryOptional("const"))
 			{
 				PropertySettings.MetaData.Add(UhtNames.NativeConst, "");
@@ -274,15 +303,20 @@ namespace EpicGames.UHT.Utils
 				return null;
 			}
 
+			UhtTokenList? identifier = null;
 			TokenReader
 				.Require('<')
 				.Optional("class")
-				.RequireIdentifier((ref UhtToken token) => { identifier = token; })
-				.ExceptionIf("::", "Template arguments to object types do not currently support namespaces")
+				.RequireCppIdentifier(UhtCppIdentifierOptions.None, (UhtTokenList tokenList) => { identifier = tokenList; })
 				.Require('>');
 
-			Config.RedirectTypeIdentifier(ref identifier);
-			UhtClass? returnClass = PropertySettings.Outer.FindType(UhtFindOptions.SourceName | UhtFindOptions.Class, ref identifier, TokenReader) as UhtClass;
+			if (identifier == null)
+			{
+				throw new UhtIceException("Expected an identifier list");
+			}
+			identifier.RedirectTypeIdentifier(Config);
+
+			UhtClass? returnClass = PropertySettings.Outer.FindType(UhtFindOptions.SourceName | UhtFindOptions.Class, identifier, TokenReader) as UhtClass;
 			if (returnClass != null && returnClass.AlternateObject != null)
 			{
 				returnClass = returnClass.AlternateObject as UhtClass;
@@ -296,8 +330,6 @@ namespace EpicGames.UHT.Utils
 		/// <returns>Referenced class</returns>
 		public readonly UhtScriptStruct? ParseTemplateScriptStruct()
 		{
-			UhtToken identifier = new();
-
 			if (TokenReader.TryOptional("const"))
 			{
 				PropertySettings.MetaData.Add(UhtNames.NativeConst, "");
@@ -308,29 +340,31 @@ namespace EpicGames.UHT.Utils
 				return null;
 			}
 
+			UhtTokenList? identifier = null;
 			TokenReader
 				.Require('<')
 				.Optional("struct")
-				.RequireIdentifier((ref UhtToken token) => { identifier = token; })
-				.ExceptionIf("::", "Template arguments to object types do not currently support namespaces")
+				.RequireCppIdentifier(UhtCppIdentifierOptions.None, (UhtTokenList tokenList) => { identifier = tokenList; })
 				.Require('>');
 
-			Config.RedirectTypeIdentifier(ref identifier);
-			return PropertySettings.Outer.FindType(UhtFindOptions.SourceName | UhtFindOptions.ScriptStruct, ref identifier, TokenReader) as UhtScriptStruct;
+			if (identifier == null)
+			{
+				throw new UhtIceException("Expected an identifier list");
+			}
+			identifier.RedirectTypeIdentifier(Config);
+
+			return PropertySettings.Outer.FindType(UhtFindOptions.SourceName | UhtFindOptions.ScriptStruct, identifier, TokenReader) as UhtScriptStruct;
 		}
 
 		/// <summary>
 		/// Logs message for Object pointers to convert UObject* to TObjectPtr or the reverse
 		/// </summary>
-		/// <param name="engineBehavior">Expected behavior for engine types</param>
-		/// <param name="enginePluginBehavior">Expected behavior for engine plugin types</param>
-		/// <param name="nonEngineBehavior">Expected behavior for non-engine types</param>
+		/// <param name="behaviorSet">Behavior set being tested against</param>
 		/// <param name="pointerTypeDesc">Description of the pointer type</param>
 		/// <param name="typeStartPos">Starting character position of the type</param>
 		/// <param name="alternativeTypeDesc">Suggested alternate declaration</param>
 		/// <exception cref="UhtIceException">Thrown if the behavior type is unexpected</exception>
-		public readonly void ConditionalLogPointerUsage(UhtIssueBehavior engineBehavior, UhtIssueBehavior enginePluginBehavior,
-			UhtIssueBehavior nonEngineBehavior, string pointerTypeDesc, int typeStartPos, string? alternativeTypeDesc)
+		public readonly void ConditionalLogPointerUsage(UhtIssueBehaviorSet behaviorSet, string pointerTypeDesc, int typeStartPos, string? alternativeTypeDesc)
 		{
 			if (PropertySettings.PropertyCategory != UhtPropertyCategory.Member)
 			{
@@ -338,17 +372,12 @@ namespace EpicGames.UHT.Utils
 			}
 
 			UhtModule module = PropertySettings.Outer.Module;
-			UhtIssueBehavior behavior = nonEngineBehavior;
-			if (module.IsPartOfEngine)
+			UhtIssueBehavior behavior = behaviorSet.GetBehavior(module);
+
+			// HACK for CoreUObject tests - allow raw pointers in non-intrinsic classes there.
+			if (module.ShortName == "CoreUObject" && PropertySettings.Outer.HeaderFile.ModuleRelativeFilePath.StartsWith("Tests", StringComparison.InvariantCultureIgnoreCase))
 			{
-				if (module.IsPlugin)
-				{
-					behavior = enginePluginBehavior;
-				}
-				else
-				{
-					behavior = engineBehavior;
-				}
+				behavior = UhtIssueBehavior.AllowSilently;
 			}
 
 			if (behavior == UhtIssueBehavior.AllowSilently)
@@ -396,10 +425,10 @@ namespace EpicGames.UHT.Utils
 		/// <returns>The referenced property type or null if we don't have a parser for the type in question.</returns>
 		private readonly bool ResolvePropertyType(out UhtPropertyType propertyType)
 		{
-			ReadOnlySpan<UhtToken> type = TypeTokens.MyType.Span;
+			ReadOnlySpan<UhtToken> type = TypeTokens.TypeTokens.Span;
 
 			// Remove any leading 'class', 'struct', or 'enum' keyword
-			if (TypeTokens.Segment.FindFilter != UhtFindOptions.None)
+			if (TypeTokens.DeclarationSegment.FindFilter != UhtFindOptions.None)
 			{
 				type = type[1..];
 			}
@@ -439,7 +468,6 @@ namespace EpicGames.UHT.Utils
 			return Session.TryGetPropertyType(fullType, out propertyType);
 		}
 
-
 		/// <summary>
 		/// Given the current position of the token reader, return the segment being parsed
 		/// </summary>
@@ -449,8 +477,8 @@ namespace EpicGames.UHT.Utils
 		{
 			// From the current segment index, look forward for the template segment being parsed
 			int tokenIndex = TokenReader.GetReplayTokenIndex();
-			int templateSegmentIndex = TypeTokens.SegmentIndex + 1;
-			foreach (UhtTypeSegment segment in TypeTokens.Segments[(TypeTokens.SegmentIndex + 1)..].Span)
+			int templateSegmentIndex = TypeTokens.DeclarationSegmentIndex + 1;
+			foreach (UhtTypeSegment segment in TypeTokens.Segments[(TypeTokens.DeclarationSegmentIndex + 1)..].Span)
 			{
 				if (tokenIndex < segment.Start)
 				{

@@ -115,6 +115,12 @@ void FRehydrateCommand::Serialize(FJsonSerializerBase& Serializer)
 	Serializer.Serialize(TEXT("ShouldCheckout"), bShouldCheckout);
 }
 
+bool FRehydrateCommand::IsProjectValidForCommand(const FProject& Project) const
+{
+	// Currently all project types can be rehydrated but a valid project path is required.
+	return !Project.GetProjectFilePath().IsEmpty();
+}
+
 bool FRehydrateCommand::ProcessProject(const FProject& Project, TUniquePtr<FCommandOutput>& Output)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FRehydrateCommand::ProcessProject);
@@ -169,9 +175,22 @@ bool FRehydrateCommand::ProcessProject(const FProject& Project, TUniquePtr<FComm
 		return false;
 	}
 
-	if (bShouldCheckout)
+	if (!Result.RehydratedPackages.IsEmpty())
 	{
-		UE_LOG(LogVirtualizationTool, Display, TEXT("\t\t%d packages were checked out of revision control"), Result.CheckedOutPackages.Num());
+		UE_LOG(LogVirtualizationTool, Display, TEXT("\t\t%d packages were hydrated"), Result.RehydratedPackages.Num());
+		UE_LOG(LogVirtualizationTool, Display, TEXT("\t\tTotal hydration increase %s (%s -> %s)"),
+			*FText::AsMemory(Result.PostOperationSize - Result.PreOperationSize).ToString(),
+			*FText::AsMemory(Result.PreOperationSize).ToString(),
+			*FText::AsMemory(Result.PostOperationSize).ToString());
+
+		if (bShouldCheckout)
+		{
+			UE_LOG(LogVirtualizationTool, Display, TEXT("\t\t%d packages were checked out of revision control"), Result.CheckedOutPackages.Num());
+		}
+	}
+	else
+	{
+		UE_LOG(LogVirtualizationTool, Display, TEXT("\t\tNo package files were hydrated"));
 	}
 
 	UE_LOG(LogVirtualizationTool, Display, TEXT("\t\tTime taken %.2f(s)"), Result.TimeTaken);

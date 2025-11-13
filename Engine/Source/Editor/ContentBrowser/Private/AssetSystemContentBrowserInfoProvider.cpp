@@ -15,10 +15,12 @@
 #include "CollectionManagerModule.h"
 #include "Containers/VersePath.h"
 #include "ContentBrowserDataSource.h"
+#include "ContentBrowserDataSubsystem.h"
 #include "ContentBrowserUtils.h"
 #include "IAssetTools.h"
 #include "ICollectionContainer.h"
 #include "ICollectionManager.h"
+#include "IContentBrowserDataModule.h"
 #include "Misc/EngineBuildSettings.h"
 
 #define LOCTEXT_NAMESPACE "AssetSystemContentBrowserInfoProvider"
@@ -77,7 +79,7 @@ void FAssetSystemContentBrowserInfoProvider::PopulateAssetInfo(TArray<FAssetDisp
 		}
 		else
 		{
-			PathInfo.StatusDescription = FText::FromName(AssetItem->GetItem().GetVirtualPath());
+			PathInfo.StatusDescription = IContentBrowserDataModule::Get().GetSubsystem()->ConvertVirtualPathToDisplay(AssetItem->GetItem());
 		}
 		OutAssetDisplayInfo.Add(PathInfo);
 
@@ -114,17 +116,11 @@ void FAssetSystemContentBrowserInfoProvider::PopulateAssetInfo(TArray<FAssetDisp
 			CookPathLenInfo.StatusDescription = FText::Format(LOCTEXT("TileViewTooltipPathLengthForCookingValue", "{0} / {1}"), FText::AsNumber(PackageNameLengthForCooking), FText::AsNumber(MaxCookPathLen));
 			OutAssetDisplayInfo.Add(CookPathLenInfo);
 			
-			if (ItemAssetData.GetAssetAccessSpecifier() == EAssetAccessSpecifier::Public)
+			PublicStateText = AssetItem->GetItemAssetAccessSpecifierText();
+			if (!PublicStateText.IsEmpty())
 			{
-				PublicStateText = LOCTEXT("PublicAssetState", "Public");
-			}
-			else if (ItemAssetData.GetAssetAccessSpecifier() == EAssetAccessSpecifier::EpicInternal)
-			{
-				PublicStateText = LOCTEXT("EpicInternalAssetState", "Epic Internal");
-			}
-			else
-			{
-				PublicStateText = LOCTEXT("PrivateAssetState", "Private");
+				// An icon is required for the PublicStateText to display. So, set one if there's a value to show.
+				PublicStateIcon = FAppStyle::GetBrush(AssetItem->GetItemAssetAccessSpecifierIconStyleName(TEXT(".Small")));
 			}
 		}
 

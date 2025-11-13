@@ -5,11 +5,12 @@
 #include "HAL/Platform.h"
 #include "Engine/NetDriver.h"
 
+#include "Containers/Array.h"
 #include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
 
 class IConsoleVariable;
 class UGameInstance;
-class UWorld;
 class UReplicationSystem;
 class UObjectReplicationBridge;
 
@@ -19,6 +20,14 @@ struct FGameInstancePIEParameters;
 
 namespace UE::Net
 {
+
+template<class T>
+int32 NumActors(UWorld* World)
+{
+	TArray<AActor*> Actors;
+	UGameplayStatics::GetAllActorsOfClass(Cast<UObject>(World), T::StaticClass(), Actors);
+	return Actors.Num();
+}
 
 /*
  * Used to set a cvar and restore it to it's original value when destroyed
@@ -111,7 +120,7 @@ struct FTestWorldInstance
 
 public:
 	ENGINE_API static FTestWorldInstance CreateServer(const TCHAR* InURL, const EReplicationSystem ReplicationSystem = EReplicationSystem::Default);
-	ENGINE_API static FTestWorldInstance CreateClient(int32 ServerPort);
+	ENGINE_API static FTestWorldInstance CreateClient(int32 ServerPort, int32 NumLocalPlayers = 1);
 	ENGINE_API static FTestWorldInstance CreateProxy();
 
 	ENGINE_API ~FTestWorldInstance();
@@ -144,10 +153,13 @@ public:
 	{
 		UWorld* World = nullptr;
 		UNetDriver* NetDriver = nullptr;
-#if UE_WITH_IRIS
 		UReplicationSystem* IrisRepSystem = nullptr;
 		UObjectReplicationBridge* IrisRepBridge = nullptr;
-#endif
+
+		bool IsValid() const
+		{
+			return World && NetDriver && IrisRepSystem && IrisRepBridge;
+		}
 	};
 
 public:
@@ -188,8 +200,11 @@ struct FTestWorlds
 	ENGINE_API void SetTickInSeconds(float TickInSeconds);
 	float GetTickDeltaSeconds() const { return TickDeltaSeconds; }
 	
-	/** Create a client and fully connect it to the server before returning */
+	/** Create a client and fully connect it to the server. Returns true if the connection succeeded */
 	ENGINE_API bool CreateAndConnectClient();
+
+	/** Create a new client and connect it to the server. Returns the ClientID of the new client or INDEX_NONE if it failed to connect. */
+	ENGINE_API int32 ConnectNewClient();
 
 	/** Ticks all server & client worlds NumTick times synchronously. */
 	ENGINE_API void TickAll(int32 NumTicks=1);
@@ -304,6 +319,9 @@ inline bool FTestWorlds::TickAllUntil(const PredicateT& Predicate, float DeltaSe
 
 	return bPredicateResult;
 }
+
+ENGINE_API bool IsClientConnected(FTestWorldInstance& Instance);
+ENGINE_API bool IsServerConnected(FTestWorldInstance& Instance);
 
 } // end namespace UE::Net
 

@@ -31,6 +31,7 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FHairCardsVertexFactoryUniformShaderParamet
 	SHADER_PARAMETER(uint32, AttributeTextureIndex)
 	SHADER_PARAMETER(uint32, AttributeChannelIndex)
 	SHADER_PARAMETER(uint32, MaxVertexCount)
+	SHADER_PARAMETER(uint32, NumUVs)
 	SHADER_PARAMETER(float, CoverageBias)
 	SHADER_PARAMETER_SRV(Buffer<float4>, PositionBuffer)
 	SHADER_PARAMETER_SRV(Buffer<float4>, PreviousPositionBuffer)
@@ -303,21 +304,21 @@ struct FHairGroupInstance : public FHairStrandsInstance
 	virtual const EHairGeometryType GetHairGeometry() const { return GeometryType; }
 
 	/** Get the rest local to world transform according to the internal binding type */
-	FORCEINLINE const FTransform& GetRestLocalToWorld() const
+	inline const FTransform& GetRestLocalToWorld() const
 	{
 		return (BindingType == EHairBindingType::Skinning) ? Debug.SkinningRestLocalToWorld: 
 															 Debug.RigidRestLocalToWorld;
 	}
 
 	/** Get the current local to world transform according to the internal binding type */
-	FORCEINLINE const FTransform& GetCurrentLocalToWorld() const
+	inline const FTransform& GetCurrentLocalToWorld() const
 	{
 		return (BindingType == EHairBindingType::Skinning) ? Debug.SkinningCurrentLocalToWorld: 
 															 Debug.RigidCurrentLocalToWorld;
 	}
 
 	/** Get the previous local to world transform according to the internal binding type */
-	FORCEINLINE const FTransform& GetPreviousLocalToWorld() const
+	inline const FTransform& GetPreviousLocalToWorld() const
 	{
 		return (BindingType == EHairBindingType::Skinning) ? Debug.SkinningPreviousLocalToWorld :
 															 Debug.RigidPreviousLocalToWorld;

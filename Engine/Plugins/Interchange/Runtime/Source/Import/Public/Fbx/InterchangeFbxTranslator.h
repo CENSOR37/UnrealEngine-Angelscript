@@ -21,19 +21,30 @@
 
 /* Fbx translator class support import of texture, material, static mesh, skeletal mesh, */
 
+UENUM(BlueprintType)
+enum class EInterchangeCoordinateSystemPolicy : uint8
+{
+	MatchUpForwardAxes UMETA(DisplayName = "Match Up and Forward Axes", Tooltip = "The Up and Front axes in the FBX are mapped to the Up and Forward axes in UEFN.\nAfter import, the model will have the same apparent orientation in UEFN as itn oes in the FBX"),
+	MatchUpAxis UMETA(DisplayName = "Match Up Axis", Tooltip = "The Up axis in the FBX is mapped to the Up axis in UEFN.\nAfter import, the model will have the same apparent vertical axis in UEFN as it does in the FBX, but its Forward and Left orientations may not match the FBX."),
+	KeepXYZAxes UMETA(DisplayName = "Keep XYZ Axes", Tooltip = "The X, Y, and Z axes in the FBX are mapped directly to UEFN's internal X, Y, and Z axes, only flipping the Y axis to change from right - handed to left - handed coordinates.\nThis applies the least change to the data, but is least likely to match UEFN's Left, Up, and Forward axis conventions."),
+};
+
+
 UCLASS(BlueprintType, editinlinenew, MinimalAPI)
 class UInterchangeFbxTranslatorSettings : public UInterchangeTranslatorSettings
 {
 	GENERATED_BODY()
 
 public:
+	UPROPERTY(EditAnywhere, Transient, Category = "Fbx Translator", meta = (EditCondition = "bUsingLUFCoordinateSystem", EditConditionHides, ToolTip = "Select strategy to map FBX coordinates system to UE coordinates system"))
+	EInterchangeCoordinateSystemPolicy CoordinateSystemPolicy = EInterchangeCoordinateSystemPolicy::MatchUpForwardAxes;
 
 	/** Whether to convert FBX scene axis system to Unreal axis system. */
-	UPROPERTY(EditAnywhere, Category = "Fbx Translator")
+	UPROPERTY(EditAnywhere, Category = "Fbx Translator", meta = (EditCondition = "!bUsingLUFCoordinateSystem", EditConditionHides))
 	bool bConvertScene = true;
 
 	/** Whether to force the front axis to be align with X instead of -Y default. */
-	UPROPERTY(EditAnywhere, Category = "Fbx Translator", meta = (EditCondition = "bConvertScene"))
+	UPROPERTY(EditAnywhere, Category = "Fbx Translator", meta = (EditCondition = "bConvertScene && !bUsingLUFCoordinateSystem", EditConditionHides))
 	bool bForceFrontXAxis = false;
 
 	/** Whether to convert the scene from FBX unit to UE unit (centimeter). */
@@ -43,6 +54,23 @@ public:
 	/** Whether to keep the name space from FBX name. */
 	UPROPERTY(EditAnywhere, Category = "Fbx Translator")
 	bool bKeepFbxNamespace = false;
+
+	/** Whether to use the uFBX parser. */
+	UPROPERTY(EditAnywhere, Category = "Fbx Translator", meta = (EditCondition = "bDisplayUfbxParser", EditConditionHides, DisplayName="Use ufbx translator (Experimental)", Tooltip = "If enabled, the ufbx SDK is used instead of the FBX SDK. This feature is experimental"))
+	bool bUseUfbxParser = false;
+
+	/* Use to enable or not the UEFN UI */
+	UPROPERTY(Transient, VisibleDefaultsOnly, Category = InternalOnly, meta = (EditCondition = "false", EditConditionHides))
+	bool bUsingLUFCoordinateSystem;
+
+	/* Use to enable or not the UEFN UI */
+	UPROPERTY(Transient, VisibleDefaultsOnly, Category = InternalOnly, meta = (EditCondition = "false", EditConditionHides))
+	bool bDisplayUfbxParser = true;
+
+	virtual void PostDuplicate(bool bDuplicateForPIE) override;
+#if WITH_EDITOR
+	virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
+#endif
 };
 
 UCLASS(MinimalAPI, BlueprintType)
@@ -144,5 +172,12 @@ private:
 	mutable UE::Interchange::FInterchangeFbxParser FbxParser;
 #endif //WITH_EDITOR
 	FString ResultFolder;
+	mutable uint64 StartTime = 0;
+	mutable FString FileName;
+	// #interchange_debug
+	mutable uint64 MeshPayloadTime = 0;
+	mutable uint64 MeshMeshCount = 0;
+	mutable uint64 MeshTriangleCount = 0;
+	mutable uint64 MeshVertexCount = 0;
 };
 

@@ -37,6 +37,14 @@ static FAutoConsoleVariableRef CVarVulkanForceStagingBufferOnLock(
 	ECVF_RenderThreadSafe
 );
 
+static TAutoConsoleVariable<int32> CVarVulkanSparseBufferAllocSizeMB(
+	TEXT("r.Vulkan.SparseBufferAllocSizeMB"),
+	16,
+	TEXT("Size of the backing memory blocks for sparse buffers in megabytes (default 16MB)."),
+	ECVF_ReadOnly
+);
+
+
 static FORCEINLINE FVulkanPendingBufferLock GetPendingBufferLock(FVulkanBuffer* Buffer)
 {
 	FVulkanPendingBufferLock PendingLock;
@@ -61,19 +69,19 @@ static void UpdateVulkanBufferStats(const FRHIBufferDesc& BufferDesc, int64 Buff
 	UE::RHICore::UpdateGlobalBufferStats(BufferDesc, BufferSize, bAllocating);
 }
 
-static VkDeviceAddress GetBufferDeviceAddress(FVulkanDevice* Device, VkBuffer Buffer)
+static VkDeviceAddress GetBufferDeviceAddress(FVulkanDevice& Device, VkBuffer Buffer)
 {
-	if (Device->GetOptionalExtensions().HasBufferDeviceAddress)
+	if (Device.GetOptionalExtensions().HasBufferDeviceAddress)
 	{
 		VkBufferDeviceAddressInfoKHR DeviceAddressInfo;
 		ZeroVulkanStruct(DeviceAddressInfo, VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO);
 		DeviceAddressInfo.buffer = Buffer;
-		return VulkanRHI::vkGetBufferDeviceAddressKHR(Device->GetInstanceHandle(), &DeviceAddressInfo);
+		return VulkanRHI::vkGetBufferDeviceAddressKHR(Device.GetHandle(), &DeviceAddressInfo);
 	}
 	return 0;
 }
 
-VkBufferUsageFlags FVulkanBuffer::UEToVKBufferUsageFlags(FVulkanDevice* InDevice, EBufferUsageFlags InUEUsage, bool bZeroSize)
+VkBufferUsageFlags FVulkanBuffer::UEToVKBufferUsageFlags(FVulkanDevice& InDevice, EBufferUsageFlags InUEUsage, bool bZeroSize)
 {
 	// Always include TRANSFER_SRC since hardware vendors confirmed it wouldn't have any performance cost and we need it for some debug functionalities.
 	VkBufferUsageFlags OutVkUsage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -99,7 +107,7 @@ VkBufferUsageFlags FVulkanBuffer::UEToVKBufferUsageFlags(FVulkanDevice* InDevice
 
 		TranslateFlag(BUF_Volatile, 0, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
 
-		if (InDevice->GetOptionalExtensions().HasRaytracingExtensions())
+		if (InDevice.GetOptionalExtensions().HasRaytracingExtensions())
 		{
 			OutVkUsage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
 
@@ -107,7 +115,7 @@ VkBufferUsageFlags FVulkanBuffer::UEToVKBufferUsageFlags(FVulkanDevice* InDevice
 		}
 
 		// For descriptors buffers
-		if (InDevice->GetOptionalExtensions().HasBufferDeviceAddress)
+		if (InDevice.GetOptionalExtensions().HasBufferDeviceAddress)
 		{
 			OutVkUsage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
 		}
@@ -116,9 +124,9 @@ VkBufferUsageFlags FVulkanBuffer::UEToVKBufferUsageFlags(FVulkanDevice* InDevice
 	return OutVkUsage;
 }
 
-FVulkanBuffer::FVulkanBuffer(FVulkanDevice* InDevice, const FRHIBufferCreateDesc& CreateDesc, const FRHITransientHeapAllocation* InTransientHeapAllocation)
+FVulkanBuffer::FVulkanBuffer(FVulkanDevice& InDevice, const FRHIBufferCreateDesc& CreateDesc, const FRHITransientHeapAllocation* InTransientHeapAllocation)
 	: FRHIBuffer(CreateDesc)
-	, VulkanRHI::FDeviceChild(InDevice)
+	, Device(InDevice)
 {
 	VULKAN_TRACK_OBJECT_CREATE(FVulkanBuffer, this);
 
@@ -127,18 +135,51 @@ FVulkanBuffer::FVulkanBuffer(FVulkanDevice* InDevice, const FRHIBufferCreateDesc
 
 	if (!bZeroSize)
 	{
-		check(InDevice);
-
-		const bool bUnifiedMem = InDevice->HasUnifiedMemory();
-		const uint32 BufferAlignment = VulkanRHI::FMemoryManager::CalculateBufferAlignment(*InDevice, CreateDesc.Usage, bZeroSize);
+		const bool bUnifiedMem = InDevice.HasUnifiedMemory();
+		const uint32 BufferAlignment = VulkanRHI::FMemoryManager::CalculateBufferAlignment(InDevice, CreateDesc.Usage, bZeroSize);
+		const bool bIsSparseResource = EnumHasAnyFlags(CreateDesc.Usage, BUF_ReservedResource);
 
 		if (InTransientHeapAllocation != nullptr)
 		{
+			checkf(!bIsSparseResource, TEXT("Resources with the ReservedResource flag cannot be backed by a transient allocation."));
 			CurrentBufferAlloc.Alloc = FVulkanTransientHeap::GetVulkanAllocation(*InTransientHeapAllocation);
-			CurrentBufferAlloc.HostPtr = bUnifiedMem ? CurrentBufferAlloc.Alloc.GetMappedPointer(Device) : nullptr;
+			CurrentBufferAlloc.HostPtr = bUnifiedMem ? CurrentBufferAlloc.Alloc.GetMappedPointer(&Device) : nullptr;
 			CurrentBufferAlloc.DeviceAddress = GetBufferDeviceAddress(InDevice, CurrentBufferAlloc.Alloc.GetBufferHandle()) + CurrentBufferAlloc.Alloc.Offset;
 			check(CurrentBufferAlloc.Alloc.Offset % BufferAlignment == 0);
 			check(CurrentBufferAlloc.Alloc.Size >= CreateDesc.Size);
+		}
+		else if (bIsSparseResource)
+		{
+			checkf(!EnumHasAnyFlags(GetUsage(), BUF_Dynamic) && !EnumHasAnyFlags(GetUsage(), BUF_Volatile), TEXT("The ReservedResource flag is incompatible with dynamic and volatile buffers."));
+
+			const uint64 SparseBlockSize = (uint64)CVarVulkanSparseBufferAllocSizeMB.GetValueOnAnyThread() * 1024 * 1024;
+			const uint32 BufferSize = Align(GetSize(), GRHIGlobals.ReservedResources.TileSizeInBytes);
+			const VkBufferCreateFlags BufferCreateFlags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT;
+
+			CurrentBufferAlloc.Alloc.Size = BufferSize;
+			const VkBuffer BufferHandle = Device.CreateBuffer(BufferSize, BufferUsageFlags, BufferCreateFlags);
+			CurrentBufferAlloc.Alloc.VulkanHandle = (uint64)BufferHandle;
+			CurrentBufferAlloc.DeviceAddress = GetBufferDeviceAddress(Device, BufferHandle);
+
+			ReservedResourceData = MakeUnique<FVulkanReservedResourceData>();
+			ReservedResourceData->LastBlockSize = Align(GetSize() % SparseBlockSize, GRHIGlobals.ReservedResources.TileSizeInBytes);
+			ReservedResourceData->BlockCount = GetSize() / SparseBlockSize;
+			if (ReservedResourceData->LastBlockSize == 0)
+			{
+				ReservedResourceData->LastBlockSize = SparseBlockSize;
+			}
+			else
+			{
+				ReservedResourceData->BlockCount++;
+			}
+			VulkanRHI::vkGetBufferMemoryRequirements(Device.GetHandle(), BufferHandle, &ReservedResourceData->MemoryRequirements);
+			checkf(SparseBlockSize % ReservedResourceData->MemoryRequirements.alignment == 0, 
+				TEXT("The value of r.Vulkan.SparseBufferAllocSizeMB (%dMB) is not compatible with this resource's tile size requirements (%d)."),
+				CVarVulkanSparseBufferAllocSizeMB.GetValueOnAnyThread(), ReservedResourceData->MemoryRequirements.alignment);
+			checkf(ReservedResourceData->LastBlockSize % ReservedResourceData->MemoryRequirements.alignment == 0,
+				TEXT("The value of GRHIGlobals.ReservedResources.TileSizeInBytes (%d) is not compatible with this resource's tile size requirements (%d)."),
+				GRHIGlobals.ReservedResources.TileSizeInBytes, ReservedResourceData->MemoryRequirements.alignment);
+			UpdateVulkanBufferStats(GetDesc(), BufferSize, true);
 		}
 		else
 		{
@@ -149,6 +190,12 @@ FVulkanBuffer::FVulkanBuffer(FVulkanDevice* InDevice, const FRHIBufferCreateDesc
 
 FVulkanBuffer::~FVulkanBuffer()
 {
+	if (ReservedResourceData)
+	{
+		Device.GetDeferredDeletionQueue().EnqueueResource(VulkanRHI::FDeferredDeletionQueue2::EType::Buffer, GetHandle());
+		CommitReservedResource(0);
+	}
+
 	VULKAN_TRACK_OBJECT_DELETE(FVulkanBuffer, this);
 	ReleaseOwnership();
 }
@@ -157,7 +204,7 @@ FVulkanBuffer::~FVulkanBuffer()
 void FVulkanBuffer::AllocateMemory(FBufferAlloc& OutAlloc)
 {
 	VkMemoryPropertyFlags BufferMemFlags = 0;
-	const bool bUnifiedMem = Device->HasUnifiedMemory();
+	const bool bUnifiedMem = Device.HasUnifiedMemory();
 	const bool bDynamic = EnumHasAnyFlags(GetUsage(), BUF_Dynamic) || EnumHasAnyFlags(GetUsage(), BUF_Volatile);
 	if (bUnifiedMem)
 	{
@@ -172,17 +219,98 @@ void FVulkanBuffer::AllocateMemory(FBufferAlloc& OutAlloc)
 		BufferMemFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 	}
 	const uint32 BufferSize = Align(GetSize(), 4);  // keep allocated size a multiple of 4 (for use with vkCmdFillBuffer)
-	const uint32 BufferAlignment = VulkanRHI::FMemoryManager::CalculateBufferAlignment(*Device, GetUsage(), (BufferSize == 0));
+	const uint32 BufferAlignment = VulkanRHI::FMemoryManager::CalculateBufferAlignment(Device, GetUsage(), (BufferSize == 0));
 
 	FBufferAlloc& NewBufferAlloc = OutAlloc;
-	if (!Device->GetMemoryManager().AllocateBufferPooled(NewBufferAlloc.Alloc, nullptr, BufferSize, BufferAlignment, BufferUsageFlags, BufferMemFlags, VulkanRHI::EVulkanAllocationMetaMultiBuffer, __FILE__, __LINE__))
+	if (!Device.GetMemoryManager().AllocateBufferPooled(NewBufferAlloc.Alloc, nullptr, BufferSize, BufferAlignment, BufferUsageFlags, BufferMemFlags, VulkanRHI::EVulkanAllocationMetaMultiBuffer, __FILE__, __LINE__))
 	{
-		Device->GetMemoryManager().HandleOOM();
+		Device.GetMemoryManager().HandleOOM();
 	}
-	NewBufferAlloc.HostPtr = (bUnifiedMem || bDynamic) ? NewBufferAlloc.Alloc.GetMappedPointer(Device) : nullptr;
+	NewBufferAlloc.HostPtr = (bUnifiedMem || bDynamic) ? NewBufferAlloc.Alloc.GetMappedPointer(&Device) : nullptr;
 	NewBufferAlloc.DeviceAddress = GetBufferDeviceAddress(Device, NewBufferAlloc.Alloc.GetBufferHandle()) + NewBufferAlloc.Alloc.Offset;
 
 	UpdateVulkanBufferStats(GetDesc(), NewBufferAlloc.Alloc.Size, true);
+}
+
+TArray<VkSparseMemoryBind> FVulkanBuffer::CommitReservedResource(uint64 RequiredCommitSizeInBytes)
+{
+	checkf(RequiredCommitSizeInBytes <= GetSize(), TEXT("Commit size too large for reserve resource's maximum size."));
+	checkf(ReservedResourceData, TEXT("CommitReservedResource called on a resource without any ReservedResourceData.  Resource needs to be created with the ReservedResource flag."));
+
+	// Figure out the allocation needs
+	const uint64 SparseBlockSize = (uint64)CVarVulkanSparseBufferAllocSizeMB.GetValueOnAnyThread() * 1024 * 1024;
+	const uint64 RequiredBlockCount = Align(RequiredCommitSizeInBytes, SparseBlockSize) / SparseBlockSize;
+	const uint64 CurrentBlockCount = ReservedResourceData->Allocations.Num();
+
+	// Figure out the tile needs
+	const uint64 TileSize = GRHIGlobals.ReservedResources.TileSizeInBytes;
+	const uint64 RequiredTileCount = Align(RequiredCommitSizeInBytes, TileSize) / TileSize;
+	const uint64 CurrentTileCount = ReservedResourceData->NumCommittedTiles;
+
+	TArray<VkSparseMemoryBind> Binds;
+	if (RequiredTileCount > CurrentTileCount)
+	{
+		// Make sure we will have all the memory we need
+		ReservedResourceData->Allocations.Reserve(RequiredBlockCount);
+		for (uint64 BlockCount = CurrentBlockCount; BlockCount < RequiredBlockCount; BlockCount++)
+		{
+			const uint32 BlockSize = (BlockCount == ReservedResourceData->BlockCount - 1) ? ReservedResourceData->LastBlockSize : SparseBlockSize;
+			FVulkanReservedResourceData::FSparseAllocation& NewBlockAlloc = ReservedResourceData->Allocations.AddDefaulted_GetRef();
+			if (!Device.GetMemoryManager().AllocateBufferPooled(
+				NewBlockAlloc.Allocation, nullptr, BlockSize,
+				ReservedResourceData->MemoryRequirements.alignment, BufferUsageFlags,
+				VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VulkanRHI::EVulkanAllocationMetaMultiBuffer,
+				__FILE__, __LINE__))
+			{
+				Device.GetMemoryManager().HandleOOM();
+			}
+			NewBlockAlloc.ResourceOffset = BlockCount * SparseBlockSize;
+		}
+
+		// Bind all the individual tiles
+		Binds.Reserve(RequiredTileCount - CurrentTileCount);
+		for (uint64 TileIndex = CurrentTileCount; TileIndex < RequiredTileCount; TileIndex++)
+		{
+			const uint32 TileOffset = (TileIndex * TileSize);
+
+			const uint32 AllocIndex = TileOffset / SparseBlockSize;
+			const FVulkanReservedResourceData::FSparseAllocation& SparseAlloc = ReservedResourceData->Allocations[AllocIndex];
+
+			VkSparseMemoryBind& NewBind = Binds.AddZeroed_GetRef();
+			NewBind.size = TileSize;
+			NewBind.memory = SparseAlloc.Allocation.GetDeviceMemoryHandle(&Device);
+			NewBind.memoryOffset = SparseAlloc.Allocation.Offset + TileOffset - SparseAlloc.ResourceOffset;
+			NewBind.resourceOffset = TileOffset;
+		}
+
+		const int64 CommitDeltaInBytes = TileSize * Binds.Num();
+		UE::RHICore::UpdateReservedResourceStatsOnCommit(CommitDeltaInBytes, true /* bBuffer */, true /* bCommitting */);
+	}
+	else if (RequiredTileCount < CurrentTileCount)
+	{
+		Binds.Reserve(CurrentTileCount - RequiredTileCount);
+		for (int64 TileIndex = CurrentTileCount - 1; TileIndex >= (int64)RequiredTileCount; TileIndex--)
+		{
+			VkSparseMemoryBind& NewBind = Binds.AddZeroed_GetRef();
+			NewBind.size = TileSize;
+			NewBind.memory = VK_NULL_HANDLE;
+			NewBind.memoryOffset = 0;
+			NewBind.resourceOffset = (TileIndex * TileSize);
+		}
+
+		// Free up unused blocks (deletion is deferred, don't have to wait for binds to be submitted)
+		while (ReservedResourceData->Allocations.Num() > RequiredBlockCount)
+		{
+			ReservedResourceData->Allocations.Last().Allocation.Free(Device);
+			ReservedResourceData->Allocations.Pop();
+		}
+
+		const int64 CommitDeltaInBytes = TileSize * Binds.Num();
+		UE::RHICore::UpdateReservedResourceStatsOnCommit(CommitDeltaInBytes, true /* bBuffer */, false /* bCommitting */);
+	}
+
+	ReservedResourceData->NumCommittedTiles = RequiredTileCount;
+	return Binds;
 }
 
 void* FVulkanBuffer::Lock(FRHICommandListBase& RHICmdList, EResourceLockMode LockMode, uint32 LockSize, uint32 Offset)
@@ -200,11 +328,12 @@ void* FVulkanBuffer::Lock(FRHICommandListBase& RHICmdList, EResourceLockMode Loc
 	// Static:     A single Device_Local buffer is allocated at creation.  For Lock/Unlock, use a staging buffer for the upload:
 	//             host writes to staging buffer on lock, a copy on GPU is issued on unlock to update the device_local memory.
 
-	const bool bUnifiedMem = Device->HasUnifiedMemory();
+	const bool bUnifiedMem = Device.HasUnifiedMemory();
 	const bool bDynamic = EnumHasAnyFlags(GetUsage(), BUF_Dynamic) || EnumHasAnyFlags(GetUsage(), BUF_Volatile);
 	const bool bStatic = EnumHasAnyFlags(GetUsage(), BUF_Static) || !bDynamic;
 	const bool bUAV = EnumHasAnyFlags(GetUsage(), BUF_UnorderedAccess);
 	const bool bSR = EnumHasAnyFlags(GetUsage(), BUF_ShaderResource);
+	const bool bIsSparseResource = EnumHasAnyFlags(GetUsage(), BUF_ReservedResource);
 
 	check(bStatic || bDynamic || bUAV || bSR);
 
@@ -221,7 +350,7 @@ void* FVulkanBuffer::Lock(FRHICommandListBase& RHICmdList, EResourceLockMode Loc
 		else 
 		{
 			// Create a staging buffer we can use to copy data from device to cpu.
-			VulkanRHI::FStagingBuffer* StagingBuffer = Device->GetStagingManager().AcquireBuffer(LockSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+			VulkanRHI::FStagingBuffer* StagingBuffer = Device.GetStagingManager().AcquireBuffer(LockSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
 
 			VkBufferCopy Regions;
 			Regions.size = LockSize;
@@ -271,6 +400,10 @@ void* FVulkanBuffer::Lock(FRHICommandListBase& RHICmdList, EResourceLockMode Loc
 	{
 		check((LockMode == RLM_WriteOnly) || (LockMode == RLM_WriteOnly_NoOverwrite));
 
+		// When the entire buffer is locked on unified memory devices, 
+		// we can use a new allocation instead of staging+copy (at no extra cost since all memory is host visible)
+		const bool bEntireBuffer = bUnifiedMem && (LockSize == GetSize()) && (Offset == 0);
+
 		// If this is the first lock on host visible memory, then the memory is still untouched so use it directly
 		const bool bIsHostVisible = (bUnifiedMem || bDynamic);
 		if (bIsHostVisible && (bIsFirstLock || (LockMode == RLM_WriteOnly_NoOverwrite)))
@@ -280,7 +413,7 @@ void* FVulkanBuffer::Lock(FRHICommandListBase& RHICmdList, EResourceLockMode Loc
 			DataOffset = Offset;
 			LockStatus = ELockStatus::PersistentMapping;
 		}
-		else if (bStatic || GVulkanForceStagingBufferOnLock)
+		else if ((bStatic && !bEntireBuffer) || GVulkanForceStagingBufferOnLock || bIsSparseResource)
 		{
 			FVulkanPendingBufferLock PendingLock;
 			PendingLock.Offset = Offset;
@@ -288,7 +421,7 @@ void* FVulkanBuffer::Lock(FRHICommandListBase& RHICmdList, EResourceLockMode Loc
 			PendingLock.LockMode = LockMode; 
 			PendingLock.FirstLock = bIsFirstLock;
 
-			VulkanRHI::FStagingBuffer* StagingBuffer = Device->GetStagingManager().AcquireBuffer(LockSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+			VulkanRHI::FStagingBuffer* StagingBuffer = Device.GetStagingManager().AcquireBuffer(LockSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
 			PendingLock.StagingBuffer = StagingBuffer;
 			Data = StagingBuffer->GetMappedPointer();
 
@@ -300,19 +433,15 @@ void* FVulkanBuffer::Lock(FRHICommandListBase& RHICmdList, EResourceLockMode Loc
 			AllocateMemory(NewAlloc);
 			NewAlloc.Alloc.Disown();
 
-			RHICmdList.EnqueueLambda(TEXT("FVulkanBuffer::Lock"), [Buffer = this, NewAlloc](FRHICommandListBase& CmdList)
-			{
-				UpdateVulkanBufferStats(Buffer->GetDesc(), Buffer->CurrentBufferAlloc.Alloc.Size, false);
-				Buffer->CurrentBufferAlloc.Alloc.Free(*Buffer->GetParent());
-				Buffer->CurrentBufferAlloc = NewAlloc;
-				Buffer->CurrentBufferAlloc.Alloc.Own();
-				Buffer->UpdateLinkedViews();
-			});
-
-			if (RHICmdList.IsTopOfPipe())
-			{
-				RHICmdList.RHIThreadFence(true);
-			}
+			RHICmdList.EnqueueLambdaMultiPipe(GetEnabledRHIPipelines(), FRHICommandListBase::EThreadFence::Enabled, TEXT("FVulkanBuffer::Lock"),
+				[Buffer = this, NewAlloc](const FVulkanContextArray& Contexts)
+				{
+					UpdateVulkanBufferStats(Buffer->GetDesc(), Buffer->CurrentBufferAlloc.Alloc.Size, false);
+					Buffer->CurrentBufferAlloc.Alloc.Free(Buffer->Device);
+					Buffer->CurrentBufferAlloc = NewAlloc;
+					Buffer->CurrentBufferAlloc.Alloc.Own();
+					Buffer->UpdateLinkedViews(Contexts);
+				});
 
 			Data = NewAlloc.HostPtr;
 			DataOffset = Offset;
@@ -327,7 +456,7 @@ void* FVulkanBuffer::Lock(FRHICommandListBase& RHICmdList, EResourceLockMode Loc
 
 void FVulkanBuffer::Unlock(FRHICommandListBase& RHICmdList)
 {
-	const bool bUnifiedMem = Device->HasUnifiedMemory();
+	const bool bUnifiedMem = Device.HasUnifiedMemory();
 	const bool bDynamic = EnumHasAnyFlags(GetUsage(), BUF_Dynamic) || EnumHasAnyFlags(GetUsage(), BUF_Volatile);
 	const bool bStatic = EnumHasAnyFlags(GetUsage(), BUF_Static) || !bDynamic;
 	const bool bSR = EnumHasAnyFlags(GetUsage(), BUF_ShaderResource);
@@ -353,7 +482,7 @@ void FVulkanBuffer::Unlock(FRHICommandListBase& RHICmdList)
 			if (PendingLock.LockMode == RLM_ReadOnly)
 			{
 				// Just remove the staging buffer here.
-				Buffer->Device->GetStagingManager().ReleaseBuffer(nullptr, StagingBuffer);
+				Buffer->Device.GetStagingManager().ReleaseBuffer(nullptr, StagingBuffer);
 			}
 			else if (PendingLock.LockMode == RLM_WriteOnly)
 			{
@@ -386,7 +515,7 @@ void FVulkanBuffer::Unlock(FRHICommandListBase& RHICmdList)
 				VkMemoryBarrier BarrierAfter = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
 				VulkanRHI::vkCmdPipelineBarrier(CommandBufferHandle, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &BarrierAfter, 0, nullptr, 0, nullptr);
 
-				Buffer->GetParent()->GetStagingManager().ReleaseBuffer(CommonContext, StagingBuffer);
+				Buffer->Device.GetStagingManager().ReleaseBuffer(CommonContext, StagingBuffer);
 			}
 		});
 	}
@@ -397,7 +526,6 @@ void FVulkanBuffer::Unlock(FRHICommandListBase& RHICmdList)
 void FVulkanBuffer::TakeOwnership(FVulkanBuffer& Other)
 {
 	check(Other.LockStatus == ELockStatus::Unlocked);
-	check(GetParent() == Other.GetParent());
 
 	// Clean up any resource this buffer already owns
 	ReleaseOwnership();
@@ -419,7 +547,7 @@ void FVulkanBuffer::ReleaseOwnership()
 	if (CurrentBufferAlloc.Alloc.HasAllocation())
 	{
 		UpdateVulkanBufferStats(GetDesc(), CurrentBufferAlloc.Alloc.Size, false);
-		Device->GetMemoryManager().FreeVulkanAllocation(CurrentBufferAlloc.Alloc);
+		Device.GetMemoryManager().FreeVulkanAllocation(CurrentBufferAlloc.Alloc);
 	}
 
 	FRHIBuffer::ReleaseOwnership();
@@ -436,7 +564,7 @@ FRHIBufferInitializer FVulkanDynamicRHI::RHICreateBufferInitializer(FRHICommandL
 	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.GetTraceClassName(), ELLMTagSet::AssetClasses);
 	UE_TRACE_METADATA_SCOPE_ASSET_FNAME(CreateDesc.DebugName, CreateDesc.GetTraceClassName(), CreateDesc.OwnerName);
 
-	FVulkanBuffer* Buffer = new FVulkanBuffer(Device, CreateDesc);
+	FVulkanBuffer* Buffer = new FVulkanBuffer(*Device, CreateDesc);
 
 	if (CreateDesc.IsNull() || CreateDesc.InitAction == ERHIBufferInitAction::Default)
 	{

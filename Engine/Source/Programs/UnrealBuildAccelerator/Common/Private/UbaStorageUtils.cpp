@@ -145,7 +145,7 @@ namespace uba
 		return ToCasKey(hasher, storeCompressed);
 	}
 
-	bool SendBatchMessages(Logger& logger, NetworkClient& client, u16 fetchId, u8* slot, u64 capacity, u64 left, u32 messageMaxSize, u32& readIndex, u32& responseSize, const Function<bool()>& runInWaitFunc, const tchar* hint, u32* outError)
+	bool SendBatchMessages(Logger& logger, NetworkClient& client, u16 fetchId, u8* slot, u64 capacity, u64 left, u32 messageMaxSize, u32& readIndex, u32& responseSize, const Function<bool()>& runInWaitFunc, const tchar* hint, u32* outError, const Function<bool(u64)>& progressFunc)
 	{
 		responseSize = 0;
 
@@ -163,17 +163,29 @@ namespace uba
 		u64 sendCountCapacity = capacity / messageMaxSize;
 		u64 sendCount = left/messageMaxSize;
 
-		if (sendCount > sendCountCapacity)
-			sendCount = sendCountCapacity;
-		else if (sendCount < sendCountCapacity && (left - sendCount * messageMaxSize) > 0)
-			++sendCount;
-		
-		UBA_ASSERT(sendCount);
+		if (left <= capacity)
+		{
+			if (sendCount * messageMaxSize < left)
+				++sendCount;
+		}
+		else
+		{
+			if (sendCount > sendCountCapacity)
+				sendCount = sendCountCapacity;
+			else if (sendCount < sendCountCapacity && (left - sendCount * messageMaxSize) > 0)
+				++sendCount;
+
+			UBA_ASSERT(sendCount);
+		}
 
 		u64 entriesMem[sizeof(Entry) * 8];
-		UBA_ASSERT(sizeof(Entry)*sendCount <= sizeof(entriesMem));
-
 		Entry* entries = (Entry*)entriesMem;
+
+		if (sizeof(Entry)*sendCount > sizeof(entriesMem))
+		{
+			entries = (Entry*)malloc(sizeof(Entry)*sendCount);
+			UBA_ASSERT(u64(entries) % alignof(Entry) == 0);
+		}
 
 		bool success = true;
 		u32 error = 0;
@@ -222,10 +234,23 @@ namespace uba
 			}
 			else
 				responseSize += u32(entry.reader.GetLeft());
+
+			if (success && progressFunc)
+			{
+				if (!progressFunc(responseSize))
+				{
+					success = false;
+					if (!error)
+						error = 100;
+				}
+			}
 		}
 
 		for (u32 i=0; i!=inFlightCount; ++i)
 			entries[i].~Entry();
+
+		if (entries != (Entry*)entriesMem)
+			free(entries);
 
 		readIndex += u32(sendCount);
 
@@ -235,84 +260,131 @@ namespace uba
 		return success;
 	}
 
-	bool SendFile(Logger& logger, NetworkClient& client, const CasKey& casKey, const u8* sourceMem, u64 sourceSize, const tchar* hint)
+	UBA_NOINLINE bool SendFileBeginMessage(NetworkClient& client, const CasKey& casKey, const u8* sourceData, u64 sourceSize, const tchar* hint, StackBinaryReader<128>& reader, u64& outToWrite)
+	{
+		StackBinaryWriter<SendMaxSize> writer;
+		NetworkMessage msg(client, StorageServiceId, StorageMessageType_StoreBegin, writer);
+		writer.WriteCasKey(casKey);
+		writer.WriteU64(sourceSize);
+		writer.WriteU64(sourceSize);
+		writer.WriteString(hint);
+
+		u64 toWrite = Min(sourceSize, writer.GetCapacityLeft());
+		writer.WriteBytes(sourceData, toWrite);
+
+		outToWrite = toWrite;
+
+		return msg.Send(reader);
+	}
+
+	UBA_NOINLINE bool SendFileSegmentMessage(NetworkClient& client, u16 storeId, u64 sendPos, const u8* data, u64 dataSize)
+	{
+		StackBinaryWriter<SendMaxSize> writer;
+		NetworkMessage msg(client, StorageServiceId, StorageMessageType_StoreSegment, writer);
+		writer.WriteU16(storeId);
+		writer.WriteU64(sendPos);
+		writer.WriteBytes(data, dataSize);
+		return msg.Send();
+	}
+
+	bool SendFile(Logger& logger, NetworkClient& client, WorkManager* workManager, const CasKey& casKey, const u8* sourceMem, u64 sourceSize, const tchar* hint)
 	{
 		UBA_ASSERT(casKey != CasKeyZero);
 
 		const u8* readData = sourceMem;
-		u64 fileSize = sourceSize;
 
 		u16 storeId = 0;
-		bool isFirst = true;
 		bool sendEnd = false;
-		u64 sendLeft = fileSize;
+		u64 sendLeft = sourceSize;
 		u64 sendPos = 0;
 
 		auto sendEndMessage = [&]()
 			{
 				if (!sendEnd)
 					return true;
-				StackBinaryWriter<128> writer;
+				StackBinaryWriter<32> writer;
 				NetworkMessage msg(client, StorageServiceId, StorageMessageType_StoreEnd, writer);
 				writer.WriteCasKey(casKey);
 				return msg.Send();
 			};
 
-		while (sendLeft)
+		if (sendLeft)
 		{
-			StackBinaryWriter<SendMaxSize> writer;
-			NetworkMessage msg(client, StorageServiceId, isFirst ? StorageMessageType_StoreBegin : StorageMessageType_StoreSegment, writer);
-			if (isFirst)
-			{
-				writer.WriteCasKey(casKey);
-				writer.WriteU64(fileSize);
-				writer.WriteU64(sourceSize);
-				writer.WriteString(hint);
-			}
-			else
-			{
-				UBA_ASSERT(storeId != 0);
-				writer.WriteU16(storeId);
-				writer.WriteU64(sendPos);
-			}
-
-			u64 capacityLeft = writer.GetCapacityLeft();
-			u64 toWrite = Min(sendLeft, capacityLeft);
-			writer.WriteBytes(readData, toWrite);
+			StackBinaryReader<128> reader;
+			u64 toWrite = 0;
+			if (!SendFileBeginMessage(client, casKey, readData, sendLeft, hint, reader, toWrite))
+				return false;
 
 			readData += toWrite;
 			sendLeft -= toWrite;
 			sendPos += toWrite;
 
-			bool isDone = sendLeft == 0;
+			storeId = reader.ReadU16();
+			sendEnd = reader.ReadBool();
 
-			if (isFirst) // First message must always be acknowledged (provide a reader) to make sure there is an entry on server that can be waited on.
+			if (sendLeft == 0)
+				return sendEndMessage();
+
+			if (!storeId) // Zero means error
+				return logger.Error(TC("Server failed to start storing file %s (%s)"), CasKeyString(casKey).str, hint);
+
+			if (storeId == u16(~0)) // File already exists on server
 			{
-				StackBinaryReader<128> reader;
-				if (!msg.Send(reader))
-					return false;
-				storeId = reader.ReadU16();
-				sendEnd = reader.ReadBool();
-				if (isDone)
-					break;
-
-				if (!storeId) // Zero means error
-					return logger.Error(TC("Server failed to start storing file %s (%s)"), CasKeyString(casKey).str, hint);
-
-				if (storeId == u16(~0)) // File already exists on server
-				{
-					//logger.Info(TC("Server already has file %s (%s)"), CasKeyString(casKey).str, hint);
-					return sendEndMessage();
-				}
-
-				isFirst = false;
+				//logger.Info(TC("Server already has file %s (%s)"), CasKeyString(casKey).str, hint);
+				return sendEndMessage();
 			}
-			else
+		}
+
+		u64 messageHeader = client.GetMessageHeaderSize();
+		u64 messageCapacity = client.GetMessageMaxSize() - (messageHeader + sizeof(u16) + sizeof(u64));
+		u64 sendCount = (sendLeft + messageCapacity - 1) / messageCapacity;
+
+		u32 connectionCount = client.GetConnectionCount();
+		if (workManager && connectionCount > 1) // Use parallel send.. to make sure all sockets send buffers are fully utilized
+		{
+			struct Container
 			{
-				if (!msg.Send())
+				struct iterator
+				{
+					iterator() : index(0) {}
+					iterator(u32 i) : index(i) {}
+					iterator operator++(int) { return iterator(index++); }
+					bool operator==(const iterator& o) const { return index == o.index; }
+					u32 index;
+				};
+				Container(u64 c) : count(u32(c)) {}
+				iterator begin() const { return iterator(0); }
+				iterator end() const { return iterator(count); }
+				u32 size() { return count; }
+				u32 count;
+			} container(sendCount);
+
+			Atomic<bool> error;
+
+			workManager->ParallelFor(connectionCount - 1, container, [&](const WorkContext&, auto& it)
+				{
+					u64 sendPos2 = sendPos + it.index * messageCapacity;
+					const u8* writeData = readData + it.index * messageCapacity;
+					u64 toWrite = messageCapacity;
+					if (it.index == sendCount - 1)
+						toWrite = sendLeft % messageCapacity;
+					if (!SendFileSegmentMessage(client, storeId, sendPos2, writeData, toWrite))
+						error = true;
+				}, TCV("SendFile"));
+
+			if (error)
+				return false;
+		}
+		else
+		{
+			while (sendLeft)
+			{
+				u64 toWrite = Min(sendLeft, messageCapacity);
+				if (!SendFileSegmentMessage(client, storeId, sendPos, readData, toWrite))
 					return false;
-				if (isDone)
-					break;
+				readData += toWrite;
+				sendLeft -= toWrite;
+				sendPos += toWrite;
 			}
 		}
 
@@ -535,7 +607,6 @@ namespace uba
 				actualSize = *(u64*)readBuffer;
 		}
 
-		bytesReceived = fileSize;
 		sizeOnDisk = writeCompressed ? (sizeof(CompressedFileHeader) + fileSize) : actualSize;
 
 		FileAccessor destinationFile(logger, destination);
@@ -595,25 +666,119 @@ namespace uba
 			lastResponseSize += sizeof(CompressedFileHeader);
 			new (lastSource) CompressedFileHeader{ casKey };
 
-			auto writePrev = [&]() { return WriteDestination(lastSource, lastResponseSize); };
-
-			u64 leftCompressed = fileSize - responseSize;
-			while (leftCompressed)
+			if (fileMappingMem)
 			{
-				if (fetchId == u16(~0))
-					return logger.Error(TC("Cas content error (2). Server believes %s was only one segment but client sees more. "));//UncompressedSize: %llu LeftUncompressed: %llu Size: %llu Left to read: %llu ResponseSize: %u. (%s)"), destination, actualSize, leftUncompressed, fileSize, left, responseSize, CasKeyString(casKey).str);
+				auto writePrev = [&]() { bool res = WriteDestination(lastSource, lastResponseSize); sg.Execute(); return res;};
+				if (u64 leftCompressed = fileSize - responseSize)
+				{
+					u64 destOffset2 = destOffset + lastResponseSize;
+					u32 error;
+					if (!SendBatchMessages(logger, client, fetchId, fileMappingMem + destOffset2, leftCompressed, leftCompressed, sizeOfFirstMessage, readIndex, responseSize, writePrev, destination, &error))
+						return logger.Error(TC("Failed to send batched messages to server while retrieving cas %s to %s. Error: %u"), CasKeyString(casKey).str, destination, error);
+					UBA_ASSERT(responseSize == leftCompressed);
+				}
+				else if (!writePrev())
+					return false;
+			}
+			else
+			{
+				auto writePrev = [&]() { return WriteDestination(lastSource, lastResponseSize); };
+
+				u64 leftCompressed = fileSize - responseSize;
+				while (leftCompressed)
+				{
+					if (fetchId == u16(~0))
+						return logger.Error(TC("Cas content error (2). Server believes %s was only one segment but client sees more. "));//UncompressedSize: %llu LeftUncompressed: %llu Size: %llu Left to read: %llu ResponseSize: %u. (%s)"), destination, actualSize, leftUncompressed, fileSize, left, responseSize, CasKeyString(casKey).str);
+
+					u32 error;
+					if (!SendBatchMessages(logger, client, fetchId, source, BufferSlotHalfSize, leftCompressed, sizeOfFirstMessage, readIndex, responseSize, writePrev, destination, &error))
+						return logger.Error(TC("Failed to send batched messages to server while retrieving cas %s to %s. Error: %u"), CasKeyString(casKey).str, destination, error);
+
+					lastSource = source;
+					lastResponseSize = responseSize;
+					source = source == slot ? slot + BufferSlotHalfSize : slot;
+
+					leftCompressed -= responseSize;
+				}
+				if (!writePrev())
+					return false;
+			}
+		}
+		else if (actualSize && (fileMappingMem || destinationMem))
+		{
+			u64 fileSize2 = fileSize - sizeof(u64);
+			readBuffer += sizeof(u64); // Size is stored first
+			responseSize -= sizeof(u64);
+
+			u8* destMem = fileMappingMem;
+
+			if (!destMem)
+				destMem = (u8*)destinationMem->Allocate(actualSize, 1, TC(""));
+
+			u64 initialRead = 0;
+			u32 compressedSize = 0;
+			u32 decompressedSize = 0;
+			u64 nextOffset = 0;
+			void* decoderMem = nullptr;
+			u64 decoderMemSize = 0;
+
+			auto decompressAndWrite = [&](u64 pos)
+				{
+					u64 offset = pos + initialRead;
+					while (true)
+					{
+						if (!compressedSize && offset >= nextOffset + 8)
+						{
+							compressedSize =  ((u32*)readBuffer)[0];
+							decompressedSize = ((u32*)readBuffer)[1];
+							readBuffer += 8;
+							nextOffset += compressedSize + 8;
+						}
+
+						if (offset < nextOffset)
+							return true;
+
+						TimerScope ts2(m_stats.decompressRecv);
+						OO_SINTa decompLen = OodleLZ_Decompress(readBuffer, int(compressedSize), destMem, int(decompressedSize), OodleLZ_FuzzSafe_Yes, OodleLZ_CheckCRC_No, OodleLZ_Verbosity_None, NULL, 0, NULL, NULL, decoderMem, decoderMemSize);
+						if (decompLen != decompressedSize)
+							return logger.Error(TC("Expected %u but got %i when decompressing %u bytes for file %s"), decompressedSize, int(decompLen), compressedSize, destination);
+
+						readBuffer += compressedSize;
+						destMem += decompressedSize;
+						compressedSize = 0;
+
+						if (offset < nextOffset + 8)
+							break;
+					}
+					return true;
+				};
+
+			if (u64 leftCompressed = fileSize2 - responseSize)
+			{
+				initialRead = responseSize;
+
+				u8* compressedData = readBuffer;
+
+				u64 sizeThatFitsInSlot = BufferSlotSize - (readBuffer - slot);
+				bool useAllocation = fileSize2 > sizeThatFitsInSlot;
+				if (useAllocation)
+				{
+					compressedData = (u8*)malloc(fileSize2);
+					memcpy(compressedData, readBuffer, responseSize);
+					
+					sg.Execute();
+					//decoderMem = slot;
+					//decoderMemSize = BufferSlotSize;
+				}
+				auto mbg = MakeGuard([&]() { if (useAllocation) free(compressedData); });
+
+				readBuffer = compressedData;
 
 				u32 error;
-				if (!SendBatchMessages(logger, client, fetchId, source, BufferSlotHalfSize, leftCompressed, sizeOfFirstMessage, readIndex, responseSize, writePrev, destination, &error))
+				if (!SendBatchMessages(logger, client, fetchId, compressedData + responseSize, leftCompressed, leftCompressed, sizeOfFirstMessage, readIndex, responseSize, {}, destination, &error, decompressAndWrite))
 					return logger.Error(TC("Failed to send batched messages to server while retrieving cas %s to %s. Error: %u"), CasKeyString(casKey).str, destination, error);
-
-				lastSource = source;
-				lastResponseSize = responseSize;
-				source = source == slot ? slot + BufferSlotHalfSize : slot;
-
-				leftCompressed -= responseSize;
 			}
-			if (!writePrev())
+			else if (!decompressAndWrite(responseSize))
 				return false;
 		}
 		else if (actualSize)
@@ -748,7 +913,7 @@ namespace uba
 					lastDecompressSize = decompressedSize;
 					leftUncompressed -= decompressedSize;
 
-					constexpr bool decompressMultiple = false; // This does not seem to be a win.. it batches more but didn't save any time
+					constexpr bool decompressMultiple = true; // This does not seem to be a win.. it batches more but didn't save any time
 
 					if (!decompressMultiple)
 						break;
@@ -811,6 +976,8 @@ namespace uba
 		if (!destinationMem)
 			if (!destinationFile.Close(&lastWritten))
 				return false;
+
+		bytesReceived = fileSize;
 
 		m_stats.recvCasBytesRaw += actualSize;
 		m_stats.recvCasBytesComp += fileSize;

@@ -89,7 +89,7 @@ rm -rf $INSTALL_UNIX_ARCH_LOCATION
 
 # Run Engine/Build/BatchFiles/Linux/SetupToolchain.sh first to ensure
 # that the toolchain is setup and verify that this name matches.
-TOOLCHAIN_NAME=v25_clang-18.1.0-rockylinux8
+TOOLCHAIN_NAME=v26_clang-20.1.8-rockylinux8
 
 UE_TOOLCHAIN_LOCATION="$UE_ENGINE_LOCATION/Extras/ThirdPartyNotUE/SDKs/HostLinux/Linux_x64/$TOOLCHAIN_NAME"
 UE_TOOLCHAIN_ARCH_INCLUDE_LOCATION="$UE_TOOLCHAIN_LOCATION/$ARCH_NAME/include/c++/v1"
@@ -116,7 +116,7 @@ if [ $ALREADY_HAVE_SOURCES -eq 0 ]
 then
     # Download Boost source file.
     BOOST_SOURCE_FILE="$LIBRARY_VERSION_FILENAME.tar.gz"
-    BOOST_URL="https://boostorg.jfrog.io/artifactory/main/release/$LIBRARY_VERSION/source/$BOOST_SOURCE_FILE"
+    BOOST_URL="https://archives.boost.io/release/$LIBRARY_VERSION/source/$BOOST_SOURCE_FILE"
 
     echo [`date +"%r"`] Downloading $BOOST_URL...
     curl -# -L -o $BOOST_SOURCE_FILE $BOOST_URL

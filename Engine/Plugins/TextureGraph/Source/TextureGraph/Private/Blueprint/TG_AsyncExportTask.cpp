@@ -8,6 +8,8 @@
 #include "UObject/Package.h"
 #include "Model/Mix/MixSettings.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(TG_AsyncExportTask)
+
 UTG_AsyncExportTask::UTG_AsyncExportTask(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -48,7 +50,7 @@ const TArray<UTextureRenderTarget2D*>& UTG_AsyncExportTask::ActivateBlocking(Job
 	Super::ActivateBlocking(Batch);
 
 	bool bExportDone = false;
-	TextureExporter::ExportAsUAsset(TextureGraphPtr, TargetExportSettings, "").then([&bExportDone]()
+	TextureExporter::ExportAsUAsset(TextureGraphPtr, MakeShared<FExportSettings>(TargetExportSettings), "").then([&bExportDone]()
 		{
 			bExportDone = true;
 		});

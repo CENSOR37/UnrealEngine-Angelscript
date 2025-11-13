@@ -144,10 +144,10 @@ void FWorldTileCollectionModel::UnloadLevels(const FLevelModelList& InLevelList)
 
 		// We need to unload all children of an dirty tiles,
 		// to make sure that relative positions will be correct after parent tile information is discarded
-		struct FHierachyCollector : public FLevelModelVisitor
+		struct FHierarchyCollector : public FLevelModelVisitor
 		{
 			FLevelModelList& DirtyHierarchy;
-			FHierachyCollector(FLevelModelList& LevelToUnload) : DirtyHierarchy(LevelToUnload) {}
+			FHierarchyCollector(FLevelModelList& LevelToUnload) : DirtyHierarchy(LevelToUnload) {}
 
 			virtual void Visit(FLevelModel& Item) override
 			{
@@ -155,14 +155,14 @@ void FWorldTileCollectionModel::UnloadLevels(const FLevelModelList& InLevelList)
 			}
 		};
 
-		FHierachyCollector HierachyCollector(LevelsToUnload);
+		FHierarchyCollector HierarchyCollector(LevelsToUnload);
 
 		for (TSharedPtr<FLevelModel> LevelModel : InLevelList)
 		{
 			ULevel* Level = LevelModel->GetLevelObject();
 			if (Level && Level->GetOutermost()->IsDirty())
 			{
-				LevelModel->Accept(HierachyCollector);
+				LevelModel->Accept(HierarchyCollector);
 			}
 		}
 	}
@@ -818,7 +818,7 @@ void FWorldTileCollectionModel::OnLevelsCollectionChanged()
 	// populate tree structure of the root folder
 	StaticTileList.Empty();
 	UWorld* ThisWorld = CurrentWorld.Get();
-	UWorldComposition* WorldComposition = ThisWorld ? ThisWorld->WorldComposition : nullptr;
+	UWorldComposition* WorldComposition = ThisWorld ? ThisWorld->WorldComposition.Get() : nullptr;
 	if (WorldComposition)
 	{
 		// Force rescanning world composition tiles
@@ -1590,8 +1590,7 @@ static void SetupLandscapeImportLayers(const FTiledLandscapeImportSettings& InIm
 		}
 
 		LayerImportInfo.LayerInfo = GetLandscapeLayerInfoObject(LayerImportInfo.LayerName, ContentPath);
-		LayerImportInfo.LayerInfo->Modify();
-		LayerImportInfo.LayerInfo->bNoWeightBlend = LayerSettings.bNoBlendWeight;
+		LayerImportInfo.LayerInfo->SetBlendMethod(LayerSettings.bNoBlendWeight ? ELandscapeTargetLayerBlendMethod::None : ELandscapeTargetLayerBlendMethod::FinalWeightBlending, /*bInModify = */true);
 
 		OutLayerInfo.Add(LayerImportInfo);
 	}
@@ -1641,7 +1640,6 @@ void FWorldTileCollectionModel::ImportTiledLandscape_Executed()
 			SetupLandscapeImportLayers(ImportSettings, GetWorld()->GetOutermost()->GetName(), INDEX_NONE, ImportLayers);
 
 			// Set landscape configuration
-			Landscape->bCanHaveLayersContent = ImportSettings.bEditLayersEnabled;
 			Landscape->LandscapeMaterial	= ImportSettings.LandscapeMaterial.Get();
 			Landscape->ComponentSizeQuads	= ImportSettings.QuadsPerSection*ImportSettings.SectionsPerComponent;
 			Landscape->NumSubsections		= ImportSettings.SectionsPerComponent;
@@ -1799,12 +1797,12 @@ void FWorldTileCollectionModel::ReimportTiledLandscape_Executed(FName TargetLaye
 			for (const TPair<FName, FLandscapeTargetLayerSettings>& Pair : Landscape->GetTargetLayers())
 			{
 				const FLandscapeTargetLayerSettings& LayerSettings = Pair.Value;
-				if (LayerSettings.LayerInfoObj && (LayerSettings.LayerInfoObj->LayerName == TargetLayer || TargetLayer == NAME_None))
+				if (LayerSettings.LayerInfoObj && (LayerSettings.LayerInfoObj->GetLayerName() == TargetLayer || TargetLayer == NAME_None))
 				{
 					if (!LayerSettings.ReimportLayerFilePath.IsEmpty())
 					{
 						TArray<uint8> RawData;
-						ReadWeightmapFile(RawData, *LayerSettings.ReimportLayerFilePath, LayerSettings.LayerInfoObj->LayerName, NumSamplesX, NumSamplesY);
+						ReadWeightmapFile(RawData, *LayerSettings.ReimportLayerFilePath, LayerSettings.LayerInfoObj->GetLayerName(), NumSamplesX, NumSamplesY);
 						FScopedSetLandscapeEditingLayer Scope(Landscape->GetLandscapeActor(), Landscape->ReimportDestinationLayerGuid);
 						LandscapeEditorUtils::SetWeightmapData(Landscape, LayerSettings.LayerInfoObj, RawData);
 
@@ -2180,7 +2178,7 @@ bool FWorldTileCollectionModel::GenerateLODLevels(FLevelModelList InLevelList, i
 				StaticMesh->GetStaticMaterials().Add(FStaticMaterial(StaticLandscapeMaterial));
 
 				//Set the Imported version before calling the build
-				StaticMesh->ImportVersion = EImportStaticMeshVersion::LastVersion;
+				StaticMesh->SetImportVersion(EImportStaticMeshVersion::LastVersion);
 			}
 			FMeshDescription* LandscapeRawMesh = StaticMesh->CreateMeshDescription(0);
 			FStaticMeshAttributes Attributes(*LandscapeRawMesh);

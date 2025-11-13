@@ -5,6 +5,7 @@
 #include "Components/ActorComponent.h"
 #include "ChaosVDSolverDataComponent.generated.h"
 
+struct FChaosVDSceneCompositionTestData;
 struct FChaosVDFrameStageData;
 struct FChaosVDSolverFrameData;
 class FChaosVDScene;
@@ -17,7 +18,7 @@ class UChaosVDSolverDataComponent : public UActorComponent
 {
 	GENERATED_BODY()
 public:
-	CHAOSVD_API virtual void ClearData() PURE_VIRTUAL(UChaosVDSolverDataComponent::ClearData);
+	virtual void ClearData() PURE_VIRTUAL(UChaosVDSolverDataComponent::ClearData);
 	CHAOSVD_API virtual void SetScene(const TWeakPtr<FChaosVDScene>& InSceneWeakPtr);
 
 	virtual void UpdateFromNewGameFrameData(const FChaosVDGameFrameData& InGameFrameData) {}
@@ -37,6 +38,14 @@ public:
 	{
 		SolverID = InSolverID;
 	}
+
+	/**
+	 * Appends Scene Data relevant for functional tests
+	 * @param OutStateTestData Structure instance where to add the data
+	 * @note If you change the data being added here, you need to re-generate the snapshots used by the
+	 * scene integrity playback tests in the Simulation Tests Plugin
+	 */
+	virtual void AppendSceneCompositionTestData(FChaosVDSceneCompositionTestData& OutStateTestData) {}
 
 protected:
 

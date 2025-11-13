@@ -5,6 +5,7 @@
 =============================================================================*/
 
 #include "Android/AndroidPlatformProcess.h"
+#include "Android/AndroidJniGameActivity.h"
 #include "Android/AndroidPlatform.h"
 #include "Android/AndroidPlatformRunnableThread.h"
 #include "Android/AndroidPlatformAffinity.h"
@@ -15,8 +16,6 @@
 #include <pthread.h>
 #include <dlfcn.h>
 #include <sys/resource.h>
-
-#include "Android/AndroidJavaEnv.h"
 
 #include "Misc/CoreDelegates.h"
 
@@ -262,14 +261,16 @@ static bool EnableLittleCoreAffinity = false;
 static int32 BigCoreMask = 0;
 static int32 LittleCoreMask = 0;
 
+#if USE_ANDROID_JNI
 //This function is declared in the Java-defined class, GameActivity.java: "public native void nativeSetAffinityInfo(boolean bEnableAffinity, int bigCoreMask, int littleCoreMask);
-JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeSetAffinityInfo(JNIEnv* jenv, jobject thiz, jboolean bEnableAffinity, jint bigCoreMask, jint littleCoreMask)
+void JNICALL UE::Jni::FGameActivity::nativeSetAffinityInfo(JNIEnv* jenv, jobject thiz, jboolean bEnableAffinity, jint bigCoreMask, jint littleCoreMask)
 {
 	EnableLittleCoreAffinity = bEnableAffinity;
 	BigCoreMask = bigCoreMask;
 	LittleCoreMask = littleCoreMask;
 }
 
+#endif
 uint64 FAndroidAffinity::GetLittleCoreMask()
 {
 	static int Mask = 0;

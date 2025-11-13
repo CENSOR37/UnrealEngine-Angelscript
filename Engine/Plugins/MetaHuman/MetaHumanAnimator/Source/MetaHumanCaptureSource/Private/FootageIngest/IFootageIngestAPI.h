@@ -14,6 +14,8 @@ class IFootageIngestAPI
 	: public FCommandHandler, public FCaptureEventSource
 {
 public:
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
 	DECLARE_DELEGATE(FOnStartupFinished)
 	DECLARE_DELEGATE_OneParam(FOnGetTakesFinished, const TArray<FMetaHumanTake>& InTakes)
 
@@ -49,4 +51,6 @@ public:
 	virtual void GetTakes(const TArray<TakeId>& InIdList, TPerTakeCallback<void> InCallback) = 0;
 
 	virtual ~IFootageIngestAPI() = default;
+
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 };

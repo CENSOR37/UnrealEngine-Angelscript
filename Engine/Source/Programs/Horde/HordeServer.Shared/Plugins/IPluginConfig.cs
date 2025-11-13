@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 using HordeServer.Acls;
+using Microsoft.Extensions.Logging;
 
 namespace HordeServer.Plugins
 {
@@ -13,13 +14,13 @@ namespace HordeServer.Plugins
 		/// Called to fixup a plugin's configuration after deserialization
 		/// </summary>
 		/// <param name="configOptions">Options for configuring the plugin</param>
-		Task PostLoadAsync(PluginConfigOptions configOptions);
+		void PostLoad(PluginConfigOptions configOptions);
 	}
 
 	/// <summary>
-	/// Options passed to <see cref="IPluginConfig.PostLoadAsync(PluginConfigOptions)"/>
+	/// Options passed to <see cref="IPluginConfig.PostLoad(PluginConfigOptions)"/>
 	/// </summary>
-	public record class PluginConfigOptions(ConfigVersion Version, IEnumerable<IPluginConfig> Plugins, AclConfig ParentAcl);
+	public record class PluginConfigOptions(ConfigVersion Version, IEnumerable<IPluginConfig> Plugins, AclConfig ParentAcl, ILogger? Logger = null);
 
 	/// <summary>
 	/// Empty implementation of <see cref="IPluginConfig"/>
@@ -27,9 +28,7 @@ namespace HordeServer.Plugins
 	public sealed class EmptyPluginConfig : IPluginConfig
 	{
 		/// <inheritdoc/>
-		public Task PostLoadAsync(PluginConfigOptions configOptions)
-		{
-			return Task.CompletedTask;
-		}
+		public void PostLoad(PluginConfigOptions configOptions)
+		{ }
 	}
 }

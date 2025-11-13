@@ -14,15 +14,15 @@ namespace GameFeatureVersePathMapper
 	template <typename ValueType>
 	struct FCaseSensitiveKeyMapFuncs : BaseKeyFuncs<ValueType, FString, /*bInAllowDuplicateKeys*/false>
 	{
-		static FORCEINLINE const FString& GetSetKey(const TPair<FString, ValueType>& Element)
+		static inline const FString& GetSetKey(const TPair<FString, ValueType>& Element)
 		{
 			return Element.Key;
 		}
-		static FORCEINLINE bool Matches(const FString& A, const FString& B)
+		static inline bool Matches(const FString& A, const FString& B)
 		{
 			return A.Equals(B, ESearchCase::CaseSensitive);
 		}
-		static FORCEINLINE uint32 GetKeyHash(const FString& Key)
+		static inline uint32 GetKeyHash(const FString& Key)
 		{
 			return FCrc::StrCrc32(*Key);
 		}
@@ -39,6 +39,15 @@ namespace GameFeatureVersePathMapper
 		TMap<FString, FName, FDefaultSetAllocator, GameFeatureVersePathMapper::FCaseSensitiveKeyMapFuncs<FName>> VersePathToGfpMap;
 		TMap<FName, FGameFeaturePluginInfo> GfpInfoMap;
 	};
+
+	struct FDLCInfo
+	{
+		FString DLCName;
+		FString InstallBundleName;
+		TArray<FString> Plugins;
+	};
+
+	GAMEFEATURES_API TArray<FDLCInfo> FindGFPToDLC(const ITargetPlatform* TargetPlatform);
 
 	GAMEFEATURES_API FString GetVerseAppDomain();
 	GAMEFEATURES_API FString GetAltVerseAppDomain();
@@ -106,6 +115,7 @@ namespace GameFeatureVersePathMapper
 	{
 		None = 0,
 		OnlyBaseBuildPlugins = 1 << 0, // Only include GFPs that are intrinsic to the current target
+		WithCloudCookPlugins = 1 << 1, // Include GFPs with CookBehavior.Type=ContentWorker
 	};
 	ENUM_CLASS_FLAGS(EBuildLookupOptions)
 

@@ -1,6 +1,7 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "NavigationToolMiscUtils.h"
+#include "EngineAnalytics.h"
 #include "INavigationTool.h"
 #include "ISourceControlModule.h"
 #include "ISourceControlProvider.h"
@@ -18,6 +19,17 @@
 
 namespace UE::SequenceNavigator
 {
+
+using namespace Sequencer;
+
+void RecordUsageAnalytics(const FString& InParamName, const FString& InParamValue)
+{
+	if (FEngineAnalytics::IsAvailable())
+	{
+		FEngineAnalytics::GetProvider().RecordEvent(TEXT("Editor.Usage.SequenceNavigator")
+			, InParamName, InParamValue);
+	}
+}
 
 FSourceControlStatePtr FindSourceControlState(UPackage* const InPackage)
 {
@@ -112,13 +124,15 @@ void FocusSequence(const INavigationTool& InTool
 			Sequencer->SelectSection(SubSection);
 		}
 	}
+
+	RecordUsageAnalytics(TEXT("FocusItemInSequencer"), TEXT("SubSection"));
 }
 
 void FocusSequence(const INavigationTool& InTool
 	, UMovieSceneSequence& InSequence
 	, const FNavigationToolTrack& InTrackItem)
 {
-	using namespace UE::Sequencer;
+	using namespace Sequencer;
 
 	FocusSequence(InTool, InSequence);
 
@@ -139,13 +153,15 @@ void FocusSequence(const INavigationTool& InTool
 			}
 		}
 	}
+
+	RecordUsageAnalytics(TEXT("FocusItemInSequencer"), TEXT("Track"));
 }
 
 void FocusSequence(const INavigationTool& InTool
 	, UMovieSceneSequence& InSequence
 	, const FNavigationToolBinding& InBindingItem)
 {
-	using namespace UE::Sequencer;
+	using namespace Sequencer;
 
 	FocusSequence(InTool, InSequence);
 
@@ -162,11 +178,13 @@ void FocusSequence(const INavigationTool& InTool
 			}
 		}
 	}
+
+	RecordUsageAnalytics(TEXT("FocusItemInSequencer"), TEXT("ObjectBinding"));
 }
 
 void SelectSequencerBindingTrack(const ISequencer& InSequencer, const FGuid& InObjectId)
 {
-	using namespace UE::Sequencer;
+	using namespace Sequencer;
 
 	const TSharedPtr<FSequencerEditorViewModel> ViewModel = InSequencer.GetViewModel();
 	if (!ViewModel.IsValid())
@@ -214,23 +232,23 @@ void FocusSequence(const INavigationTool& InTool
 	}
 }
 
-void FocusItemInSequencer(const INavigationTool& InTool, const FNavigationToolItemPtr& InItem)
+void FocusItemInSequencer(const INavigationTool& InTool, const FNavigationToolViewModelPtr& InItem)
 {
-	if (const FNavigationToolSequence* const SequenceItem = InItem->CastTo<FNavigationToolSequence>())
+	if (const TViewModelPtr<FNavigationToolSequence> SequenceItem = InItem.ImplicitCast())
 	{
 		if (UMovieSceneSequence* const ParentSequence = SequenceItem->GetSequence())
 		{
 			FocusSequence(InTool, *ParentSequence);
 		}
 	}
-	else if (const FNavigationToolTrack* const TrackItem = InItem->CastTo<FNavigationToolTrack>())
+	else if (const TViewModelPtr<FNavigationToolTrack> TrackItem = InItem.ImplicitCast())
 	{
 		if (UMovieSceneSequence* const Sequence = TrackItem->GetSequence())
 		{
 			FocusSequence(InTool, *Sequence, *TrackItem);
 		}
 	}
-	else if (const FNavigationToolBinding* const BindingItem = InItem->CastTo<FNavigationToolBinding>())
+	else if (const TViewModelPtr<FNavigationToolBinding> BindingItem = InItem.ImplicitCast())
 	{
 		if (UMovieSceneSequence* const Sequence = BindingItem->GetSequence())
 		{

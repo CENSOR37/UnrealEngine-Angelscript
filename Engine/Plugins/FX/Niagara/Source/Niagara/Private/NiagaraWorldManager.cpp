@@ -43,6 +43,41 @@ DECLARE_CYCLE_STAT(TEXT("Niagara Manager Wait Pre Garbage Collect [GT]"), STAT_N
 DECLARE_CYCLE_STAT(TEXT("Niagara Manager Refresh Owner Allows Scalability"), STAT_NiagaraWorldManRefreshOwnerAllowsScalability, STATGROUP_Niagara);
 DECLARE_CYCLE_STAT(TEXT("Niagara Manager Tick Parameter Collections [GT]"), STAT_NiagaraWorldManTickParamCollections, STATGROUP_Niagara);
 
+
+namespace NiagaraRollbackCVars
+{
+	//Rollback gate for new world cleanup flow.
+	//Scheduled for removal in UE-347574
+	bool NewWorldCleanup = true;
+	static FAutoConsoleVariableRef CVarRollback_NewWorldCleanup(
+		TEXT("fx.Niagara.Rollback.NewWorldCleanup"),
+		NewWorldCleanup,
+		TEXT("When true we'll use the new World Manager Cleanup flows. False will use old legacy code."),
+		ECVF_Default
+	);
+	
+	//Rollback gate for world initialization changes.
+	//Scheduled for removal in UE-348784
+	bool WorldManagerRespectsWorldCreateFXSystem = false;
+	static FAutoConsoleVariableRef CVarRollback_WorldManagerRespectsWorldCreateFXSystem(
+		TEXT("fx.Niagara.Rollback.WorldManagerRespectsWorldCreateFXSystem"),
+		WorldManagerRespectsWorldCreateFXSystem,
+		TEXT("When true, Niagara world managers will only be created for worlds with bCreateFXSystem==true in it's initialization options."),
+		ECVF_Default
+	);
+	
+	//Rollback gate for delaying NDC init. Avoids some cases where UWorlds are created but not "real" UWorlds. 
+	//They don't need FX and having NDC managers created that themselves reference the world can cause some GC issues.
+	//Scheduled for removal in UE-348786
+	bool DelayNDCManagerInitialiation = true;
+	static FAutoConsoleVariableRef CVarRollback_DelayNDCManagerInitialiation(
+		TEXT("fx.Niagara.Rollback.DelayNDCManagerInitialiation"),
+		DelayNDCManagerInitialiation,
+		TEXT("When true, Niagara will not initialize it's NDC managers until the first tick of the world manager or first NDC use."),
+		ECVF_Default
+	);
+}
+
 bool GNiagaraWorldManagerUseTickPasses = false;
 static FAutoConsoleVariableRef CVarNiagaraWorldManagerUseTickPasses(
 	TEXT("fx.Niagara.WorldManager.UseTickPasses"),
@@ -251,6 +286,7 @@ FDelegateHandle FNiagaraWorldManager::OnPostWorldCleanupHandle;
 FDelegateHandle FNiagaraWorldManager::OnPreWorldFinishDestroyHandle;
 FDelegateHandle FNiagaraWorldManager::OnWorldBeginTearDownHandle;
 FDelegateHandle FNiagaraWorldManager::TickWorldStartHandle;
+FDelegateHandle FNiagaraWorldManager::TickWorldEndHandle;
 FDelegateHandle FNiagaraWorldManager::TickWorldHandle;
 FDelegateHandle FNiagaraWorldManager::OnWorldPreActorTickHandle;
 FDelegateHandle FNiagaraWorldManager::OnWorldPreSendAllEndOfFrameUpdatesHandle;
@@ -387,6 +423,9 @@ void FNiagaraWorldManager::Init(UWorld* InWorld)
 
 	World = InWorld;
 
+	LastRenderThreadUpdateTime = MakeShared<std::atomic<float>>();
+	LastRenderThreadUpdateTime->store(InWorld->GetTimeSeconds());
+
 	ComponentPool = NewObject<UNiagaraComponentPool>();
 
 	for (int32 TickGroup = 0; TickGroup < NiagaraNumTickGroups; ++TickGroup)
@@ -433,7 +472,10 @@ void FNiagaraWorldManager::Init(UWorld* InWorld)
 
 void FNiagaraWorldManager::OnPostWorldInit()
 {
-	DataChannelManager->Init();
+	if(NiagaraRollbackCVars::DelayNDCManagerInitialiation == false)
+	{
+		DataChannelManager->Init();
+	}
 }
 
 FNiagaraWorldManager::~FNiagaraWorldManager()
@@ -463,6 +505,7 @@ void FNiagaraWorldManager::OnStartup()
 	OnPreWorldFinishDestroyHandle = FWorldDelegates::OnPreWorldFinishDestroy.AddStatic(&FNiagaraWorldManager::OnPreWorldFinishDestroy);
 	OnWorldBeginTearDownHandle = FWorldDelegates::OnWorldBeginTearDown.AddStatic(&FNiagaraWorldManager::OnWorldBeginTearDown);
 	TickWorldStartHandle = FWorldDelegates::OnWorldTickStart.AddStatic(&FNiagaraWorldManager::TickWorldStart);
+	TickWorldEndHandle = FWorldDelegates::OnWorldTickEnd.AddStatic(&FNiagaraWorldManager::TickWorldEnd);
 	TickWorldHandle = FWorldDelegates::OnWorldPostActorTick.AddStatic(&FNiagaraWorldManager::TickWorld);
 	OnWorldPreActorTickHandle = FWorldDelegates::OnWorldPreActorTick.AddStatic(&FNiagaraWorldManager::OnWorldPreActorTick);
 	OnWorldPreSendAllEndOfFrameUpdatesHandle = FWorldDelegates::OnWorldPreSendAllEndOfFrameUpdates.AddLambda(
@@ -499,9 +542,11 @@ void FNiagaraWorldManager::OnShutdown()
 	FWorldDelegates::OnPostWorldCleanup.Remove(OnPostWorldCleanupHandle);
 	FWorldDelegates::OnPreWorldFinishDestroy.Remove(OnPreWorldFinishDestroyHandle);
 	FWorldDelegates::OnWorldBeginTearDown.Remove(OnWorldBeginTearDownHandle);
+	FWorldDelegates::OnWorldTickStart.Remove(TickWorldStartHandle);
+	FWorldDelegates::OnWorldTickEnd.Remove(TickWorldEndHandle);
+	FWorldDelegates::OnWorldPreActorTick.Remove(OnWorldPreActorTickHandle);
 	FWorldDelegates::OnWorldPostActorTick.Remove(TickWorldHandle);
 	FWorldDelegates::OnWorldPreSendAllEndOfFrameUpdates.Remove(OnWorldPreSendAllEndOfFrameUpdatesHandle);
-
 	FCoreUObjectDelegates::GetPreGarbageCollectDelegate().Remove(PreGCHandle);
 	FCoreUObjectDelegates::PostReachabilityAnalysis.Remove(PostReachabilityAnalysisHandle);
 	FCoreUObjectDelegates::GetPostGarbageCollect().Remove(PostGCHandle);
@@ -559,7 +604,10 @@ FString FNiagaraWorldManager::GetReferencerName() const
 UNiagaraCullProxyComponent* FNiagaraWorldManager::GetCullProxy(UNiagaraComponent* Component)
 {
 	UNiagaraSystem* System = Component->GetAsset();
-	if (ensure(System) && GNiagaraAllowCullProxies)
+
+	//Don't create or return the cull proxy if the world is cleaning up.
+	bool bIsWorldCleaningUp = NiagaraRollbackCVars::NewWorldCleanup && (bIsTearingDown || bIsCleaningUp);
+	if (ensure(System) && GNiagaraAllowCullProxies && bIsWorldCleaningUp == false)
 	{
 		auto& CullProxy = CullProxyMap.FindOrAdd(System);
 
@@ -620,7 +668,7 @@ UNiagaraParameterCollectionInstance* FNiagaraWorldManager::GetParameterCollectio
 		UNiagaraParameterCollectionInstance* DefaultInstance = Collection->GetDefaultInstance();
 		OverrideInst = &ParameterCollections.Add(Collection);
 		*OverrideInst = CastChecked<UNiagaraParameterCollectionInstance>(StaticDuplicateObject(DefaultInstance, World));
-#if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
 		//Bind to the default instance so that changes to the collection propagate through.
 		DefaultInstance->GetParameterStore().Bind(&(*OverrideInst)->GetParameterStore());
 #endif
@@ -634,16 +682,19 @@ UNiagaraParameterCollectionInstance* FNiagaraWorldManager::GetParameterCollectio
 
 void FNiagaraWorldManager::CleanupParameterCollections()
 {
-#if WITH_EDITOR
 	for (TPair<UNiagaraParameterCollection*, UNiagaraParameterCollectionInstance*> CollectionInstPair : ParameterCollections)
 	{
 		UNiagaraParameterCollection* Collection = CollectionInstPair.Key;
 		UNiagaraParameterCollectionInstance* CollectionInst = CollectionInstPair.Value;
+
+		CollectionInst->Unbind(World);
+
+#if WITH_EDITOR
 		//Ensure that the default instance is not bound to the override.
 		UNiagaraParameterCollectionInstance* DefaultInst = Collection->GetDefaultInstance();
 		DefaultInst->GetParameterStore().Unbind(&CollectionInst->GetParameterStore());
-	}
 #endif
+	}
 	ParameterCollections.Empty();
 }
 
@@ -762,7 +813,104 @@ void FNiagaraWorldManager::OnComputeDispatchInterfaceDestroyed_Internal(FNiagara
 	DeferredDeletionQueue.Empty();
 }
 
+void FNiagaraWorldManager::CleanupTransientObjectsAndManagers()
+{
+	//TODO: Move as much of cleanup as possible in here.
+	//Some world cleanup flows don't call BeginTearDown or even OnWorldCleanup sometimes so anything that could be cleaned up immediately on teardown should go in here.
+	if (ComponentPool)
+	{
+		ComponentPool->Cleanup(World);
+	}
+	DataChannelManager->Cleanup();
+
+	for (auto it = CullProxyMap.CreateIterator(); it; ++it)
+	{
+		if (it->Value)
+		{
+			it->Value->DestroyComponent();
+		}
+	}
+	CullProxyMap.Empty();
+
+	ScalabilityManagers.Empty();
+}
+
 void FNiagaraWorldManager::OnWorldBeginTearDown()
+{
+	bIsTearingDown = true;
+	if(NiagaraRollbackCVars::NewWorldCleanup)
+	{
+		CleanupTransientObjectsAndManagers();
+	}
+	else
+	{
+		LegacyOnWorldBeginTearDown();
+	}
+}
+
+void FNiagaraWorldManager::OnWorldCleanup(bool bSessionEnded, bool bCleanupResources)
+{
+	bIsCleaningUp = true;
+	if(NiagaraRollbackCVars::NewWorldCleanup)
+	{
+		DeferredMethods.ExecuteAndClear();
+	
+		CleanupTransientObjectsAndManagers();
+
+		for (int TG = 0; TG < NiagaraNumTickGroups; ++TG)
+		{
+			for (int iTickPass = 0; iTickPass < int(ENiagaraWorldManagerTickPass::Num); ++iTickPass)
+			{
+				for (TPair<UNiagaraSystem*, FNiagaraSystemSimulationRef>& SimPair : SystemSimulations[TG][iTickPass])
+				{
+					SimPair.Value->Destroy();
+				}
+				SystemSimulations[TG][iTickPass].Empty();
+			}
+		}
+		CleanupParameterCollections();
+
+		SimulationsWithPostActorWork.Empty();
+		SimulationsWithEndOfFrameWait.Empty();
+
+		DeferredDeletionQueue.Empty();
+
+		DIGeneratedData.Empty();
+
+	#if WITH_EDITOR
+		for (FSystemDelegateMap::TConstIterator DelegateIt(SystemPostChangeDelegateHandles); DelegateIt; ++DelegateIt)
+		{
+			if (UNiagaraSystem* System = DelegateIt.Key().Get())
+			{
+				System->OnSystemPostEditChange().Remove(DelegateIt.Value());
+			}
+		}
+		SystemPostChangeDelegateHandles.Empty();
+	#endif
+	}
+	else
+	{
+		LegacyOnWorldCleanup(bSessionEnded, bCleanupResources);
+	}
+}
+
+void FNiagaraWorldManager::OnPostWorldCleanup(bool bSessionEnded, bool bCleanupResources)
+{	
+	if(NiagaraRollbackCVars::NewWorldCleanup)
+	{
+		//Ensure we've already cleaned everything up. In some cases OnWorldCleanup doesn't appear to be called by the world cleanup flows.
+		OnWorldCleanup(bSessionEnded, bCleanupResources);
+	}
+	else
+	{
+		LegacyOnPostWorldCleanup(bSessionEnded, bCleanupResources);
+	}
+}
+
+//////////////////////////////////////////////////////////////////////////
+//Legacy cleanup code.
+//Scheduled for removal in UE-347574
+void FNiagaraWorldManager::LegacyOnWorldBeginTearDown()
 {
 	bIsTearingDown = true;
 	if (ComponentPool)
@@ -772,7 +920,7 @@ void FNiagaraWorldManager::OnWorldBeginTearDown()
 	DataChannelManager->Cleanup();
 }
 
-void FNiagaraWorldManager::OnWorldCleanup(bool bSessionEnded, bool bCleanupResources)
+void FNiagaraWorldManager::LegacyOnWorldCleanup(bool bSessionEnded, bool bCleanupResources)
 {
 	bIsCleaningUp = true;
 
@@ -819,13 +967,17 @@ void FNiagaraWorldManager::OnWorldCleanup(bool bSessionEnded, bool bCleanupResou
 #endif
 }
 
-void FNiagaraWorldManager::OnPostWorldCleanup(bool bSessionEnded, bool bCleanupResources)
+void FNiagaraWorldManager::LegacyOnPostWorldCleanup(bool bSessionEnded, bool bCleanupResources)
 {
 	if (ComponentPool)
 	{
 		ComponentPool->Cleanup(World);
 	}
+
+	DataChannelManager->Cleanup();
 }
+
+//////////////////////////////////////////////////////////////////////////
 
 void FNiagaraWorldManager::PreGarbageCollect()
 {
@@ -875,6 +1027,16 @@ void FNiagaraWorldManager::PostGarbageCollect()
 {
 	//Clear out and scalability managers who's EffectTypes have been GCd.
 	while (ScalabilityManagers.Remove(nullptr)) {}
+
+	#if WITH_NIAGARA_DEBUGGER
+	for (auto It = SystemScalabilityKillCounts.CreateIterator(); It; ++It)
+	{
+		if (It.Key().IsValid() == false)
+		{
+			It.RemoveCurrent();
+		}
+	}
+	#endif
 
 #if WITH_NIAGARA_LEAK_DETECTOR
 	if (ComponentLeakDetector.IsValid() && HasActiveWorld())
@@ -946,12 +1108,15 @@ void FNiagaraWorldManager::WaitForAsyncWork()
 
 void FNiagaraWorldManager::OnWorldInit(UWorld* World, const UWorld::InitializationValues IVS)
 {
-	FNiagaraWorldManager*& NewManager = WorldManagers.FindOrAdd(World);
-	if (!NewManager)
+	if(IVS.bCreateFXSystem || !NiagaraRollbackCVars::WorldManagerRespectsWorldCreateFXSystem)
 	{
-		NewManager = new FNiagaraWorldManager();
+		FNiagaraWorldManager*& NewManager = WorldManagers.FindOrAdd(World);
+		if (!NewManager)
+		{
+			NewManager = new FNiagaraWorldManager();
+		}
+		NewManager->Init(World);
 	}
-	NewManager->Init(World);
 }
 
 void FNiagaraWorldManager::OnPostWorldInit(UWorld* World, const UWorld::InitializationValues IVS)
@@ -1046,17 +1211,34 @@ void FNiagaraWorldManager::DestroyAllSystemSimulations(class UNiagaraSystem* Sys
 
 void FNiagaraWorldManager::TickWorldStart(UWorld* World, ELevelTick TickType, float DeltaSeconds)
 {
-	Get(World)->TickStart(DeltaSeconds);
+	if(FNiagaraWorldManager* WorldMan = Get(World))
+	{
+		WorldMan->TickStart(DeltaSeconds);
+	}	
+}
+
+void FNiagaraWorldManager::TickWorldEnd(UWorld* World, ELevelTick TickType, float DeltaSeconds)
+{
+	if(FNiagaraWorldManager* WorldMan = Get(World))
+	{
+		WorldMan->TickEnd(DeltaSeconds);
+	}
 }
 
 void FNiagaraWorldManager::TickWorld(UWorld* World, ELevelTick TickType, float DeltaSeconds)
 {
-	Get(World)->PostActorTick(DeltaSeconds);
+	if(FNiagaraWorldManager* WorldMan = Get(World))
+	{
+		WorldMan->PostActorTick(DeltaSeconds);
+	}
 }
 
 void FNiagaraWorldManager::OnWorldPreActorTick(UWorld* InWorld, ELevelTick InLevelTick, float InDeltaSeconds)
 {
-	Get(InWorld)->PreActorTick(InLevelTick, InDeltaSeconds);
+	if(FNiagaraWorldManager* WorldMan = Get(InWorld))
+	{
+		WorldMan->PreActorTick(InLevelTick, InDeltaSeconds);
+	}
 }
 
 void FNiagaraWorldManager::OnPreGarbageCollect()
@@ -1106,6 +1288,20 @@ void FNiagaraWorldManager::TickStart(float DeltaSeconds)
 	LLM_SCOPE(ELLMTag::Niagara);
 	SCOPE_CYCLE_COUNTER(STAT_NiagaraWorldManTick);
 
+	//Have the render thread signal the most recent world time it has consumed.
+	//This will cause a several frame delay in render based visibility culling.
+	//However it will make the culling less sensitive to variable RT times and hitches etc
+	//that would otherwise cause systems to be culled in error.
+	check(LastRenderThreadUpdateTime.IsValid());
+	float WorldTime = GetWorld()->GetTimeSeconds();
+	RenderThreadWorldTimeLag = WorldTime - LastRenderThreadUpdateTime->load(std::memory_order_relaxed);
+	ENQUEUE_RENDER_COMMAND(FNiagaraWorldManagerRTUpdateTime)(
+		[LRT = LastRenderThreadUpdateTime, WorldTime](FRHICommandListImmediate& RHICmdList)
+		{
+			LRT->store(WorldTime, std::memory_order_relaxed);
+		}
+	);
+
 	DataChannelManager->BeginFrame(DeltaSeconds);
 
 #if WITH_NIAGARA_LEAK_DETECTOR
@@ -1115,6 +1311,41 @@ void FNiagaraWorldManager::TickStart(float DeltaSeconds)
 		ComponentLeakDetector->Tick(World);
 	}
 #endif
+}
+
+void FNiagaraWorldManager::TickEnd(float DeltaSeconds)
+{
+	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(Effects);
+	LLM_SCOPE(ELLMTag::Niagara);
+	SCOPE_CYCLE_COUNTER(STAT_NiagaraWorldManTick);
+
+	//Do any end of tick bookkeeping that must occur even when paused.	
+	FNiagaraSharedObject::FlushDeletionList();
+	NiagaraWorldManagerInternal::ExecuteGlobalDeferredCallbacks();
+
+	// Delete any instances that were pending deletion
+	//-TODO: This could be done after each system sim has run
+	DeferredDeletionQueue.Empty();
+
+#if WITH_NIAGARA_DEBUGGER
+	// Tick debug HUD for the world
+	if (NiagaraDebugHud != nullptr)
+	{
+		QUICK_SCOPE_CYCLE_COUNTER(STAT_NiagaraDebugHUD);
+		CSV_SCOPED_TIMING_STAT(Particles, CoreSystems_NiagaraDebugHUD);
+		NiagaraDebugHud->GatherSystemInfo();
+	}
+#endif
+
+	if (DebugPlaybackMode == ENiagaraDebugPlaybackMode::Step)
+	{
+		RequestedDebugPlaybackMode = ENiagaraDebugPlaybackMode::Paused;
+		DebugPlaybackMode = ENiagaraDebugPlaybackMode::Paused;
+	}
+
+	HandleCSVStats(DeltaSeconds);
+
+	DataChannelManager->EndFrame(DeltaSeconds);
 }
 
 void FNiagaraWorldManager::PreActorTick(ELevelTick InLevelTick, float InDeltaSeconds)
@@ -1195,26 +1426,6 @@ void FNiagaraWorldManager::PostActorTick(float DeltaSeconds)
 	// Clear cached player view location list, it should never be used outside of the world tick
 	CachedViewInfo.Reset();
 
-	// Delete any instances that were pending deletion
-	//-TODO: This could be done after each system sim has run
-	DeferredDeletionQueue.Empty();
-
-#if WITH_NIAGARA_DEBUGGER
-	// Tick debug HUD for the world
-	if (NiagaraDebugHud != nullptr)
-	{
-		QUICK_SCOPE_CYCLE_COUNTER(STAT_NiagaraDebugHUD);
-		CSV_SCOPED_TIMING_STAT(Particles, CoreSystems_NiagaraDebugHUD);
-		NiagaraDebugHud->GatherSystemInfo();
-	}
-#endif
-
-	if ( DebugPlaybackMode == ENiagaraDebugPlaybackMode::Step )
-	{
-		RequestedDebugPlaybackMode = ENiagaraDebugPlaybackMode::Paused;
-		DebugPlaybackMode = ENiagaraDebugPlaybackMode::Paused;
-	}
-
 	for (auto it = CullProxyMap.CreateIterator(); it; ++it)
 	{
 		UNiagaraSystem* System = it->Key;
@@ -1232,10 +1443,6 @@ void FNiagaraWorldManager::PostActorTick(float DeltaSeconds)
 			it.RemoveCurrent();
 		}
 	}
-
-	HandleCSVStats(DeltaSeconds);
-
-	DataChannelManager->EndFrame(DeltaSeconds);
 }
 
 void FNiagaraWorldManager::HandleCSVStats(float DeltaSeconds)
@@ -1458,8 +1665,6 @@ void FNiagaraWorldManager::ExecutePreTickWork(ETickingGroup TickGroup, float Del
 			PrimePoolForAllSystems();
 			bPoolIsPrimed = true;
 		}
-
-		FNiagaraSharedObject::FlushDeletionList();
 
 #if WITH_EDITOR //PLATFORM_DESKTOP
 		{
@@ -1734,11 +1939,11 @@ void FNiagaraWorldManager::UpdateScalabilityManagers(float DeltaSeconds, bool bN
 
 		if (bNewSpawnsOnly)
 		{
-			ScalabilityMan.Update(this, DeltaSeconds, true);
+			ScalabilityMan.Update(DeltaSeconds, true);
 		}
 		else
 		{
-			ScalabilityMan.Update(this, DeltaSeconds, false);
+			ScalabilityMan.Update(DeltaSeconds, false);
 		}
 	}
 }
@@ -1760,7 +1965,7 @@ void FNiagaraWorldManager::RegisterWithScalabilityManager(UNiagaraComponent* Com
 		#if DO_CHECK
 			ensureMsgf(bScalabilityManagersLocked == false, TEXT("ScalabilityManagers modified while iterating, by Component (%s) System (%s)"), *GetNameSafe(Component), *GetNameSafe(Component ? Component->GetAsset() : nullptr));
 		#endif
-			ScalabilityManager = &ScalabilityManagers.Add(EffectType);
+			ScalabilityManager = &ScalabilityManagers.Emplace(EffectType, this);
 			ScalabilityManager->EffectType = EffectType;
 		}
 
@@ -1797,6 +2002,9 @@ bool FNiagaraWorldManager::ShouldPreCull(UNiagaraSystem* System, UNiagaraCompone
 				FNiagaraScalabilityState State;
 				const FNiagaraSystemScalabilitySettings& ScalabilitySettings = System->GetScalabilitySettings();
 				CalculateScalabilityState(System, ScalabilitySettings, EffectType, Component, true, FFXBudget::GetWorstAdjustedUsage(), State);
+				#if WITH_NIAGARA_DEBUGGER
+				GetSystemScalabilityKillCounts(System).Add(State);				
+				#endif
 				return State.bCulled;
 			}
 		}
@@ -1877,7 +2085,7 @@ void FNiagaraWorldManager::CalculateScalabilityState(UNiagaraSystem* System, con
 	{
 		FBoxSphereBounds Bounds = Component->CalcBounds(Component->GetComponentToWorld());		
 
-		const float TimeSinceRendered = float(FMath::Max(0.0f, GetWorld()->LastRenderTime - Component->GetLastRenderTime() - World->GetDeltaSeconds() - GLastRenderTimeSafetyBias));
+		const float TimeSinceRendered = float(FMath::Max(0.0f, GetWorld()->LastRenderTime - Component->GetLastRenderTime() - World->GetDeltaSeconds() - RenderThreadWorldTimeLag - GLastRenderTimeSafetyBias));
 
 		if(bIsPreCull)
 		{

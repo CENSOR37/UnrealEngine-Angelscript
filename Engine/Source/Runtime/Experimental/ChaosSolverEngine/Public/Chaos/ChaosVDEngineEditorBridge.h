@@ -3,11 +3,21 @@
 #pragma once
 #include "Chaos/ChaosVDRemoteSessionsManager.h"
 
+namespace Chaos::VD
+{
+	class ITraceDataRelayTransport;
+}
+
 #if WITH_CHAOS_VISUAL_DEBUGGER
 
+#include "Chaos/ParticleHandleFwd.h"
+#include "DataWrappers/ChaosVDParticleDataWrapper.h"
 #include "Delegates/IDelegateInstance.h"
 #include "HAL/Platform.h"
 
+class IPhysicsProxyBase;
+class UBodySetup;
+class UChaosVDTraceDataChannel;
 class UGameInstance;
 
 namespace Chaos
@@ -17,6 +27,10 @@ namespace Chaos
 		struct FChaosVDOptionalDataChannel;
 	}
 }
+
+#ifndef WITH_CHAOS_VISUAL_DEBUGGER_EXTERNAL_MESSAGING
+	#define WITH_CHAOS_VISUAL_DEBUGGER_EXTERNAL_MESSAGING 0
+#endif
 
 /** Object that bridges the gap between the ChaosVD runtime module and the Engine & CVD editor.
  * As the ChaosVDRuntime module does not have access to the engine module, this object reacts to events and performs necessary operation the runtime module cannot do directly
@@ -43,10 +57,29 @@ public:
 
 	using FChaosVDDataDataChannel = Chaos::VisualDebugger::FChaosVDOptionalDataChannel;
 
+	TSharedPtr<Chaos::VD::ITraceDataRelayTransport> GetRelayTransportInstance()
+	{
+		return RelayTraceDataTransportInstance;
+	}
+
+	bool IsInitialized() const
+	{
+		return bIsInitialized;
+	}
+
+	FSimpleMulticastDelegate& OnEngineEditorBridgeInitialized()
+	{
+		return EngineEditorBridgeInitializedDelegate;
+	}
+
+	CHAOSSOLVERENGINE_API void SetExternalTraceRelayInstance(const TSharedPtr<Chaos::VD::ITraceDataRelayTransport>& InExternalTraceRelayInstance);
+
 private:
-	void AddOnScreenRecordingMessage();
+	void HandleTraceConnectionDetailsUpdated();
+	bool AddOnScreenRecordingMessage(float DummyDeltaTime = 0.1f);
 	void RemoveOnScreenRecordingMessage();
 	void HandleCVDRecordingStarted();
+	void HandleCVDPostRecordingStarted();
 	void HandleCVDRecordingStopped();
 	void HandleCVDRecordingStartFailed(const FText& InFailureReason) const;
 	void HandlePIEStarted(UGameInstance* GameInstance);
@@ -57,7 +90,10 @@ private:
 	
 	bool BroadcastSessionStatus(float DeltaTime);
 
+	static FChaosVDParticleMetadata GenerateParticleMetadata(const IPhysicsProxyBase* ParticleProxy, const Chaos::FGeometryParticleHandle* ParticleHandle);
+
 	FDelegateHandle RecordingStartedHandle;
+	FDelegateHandle PostRecordingStartedHandle;
 	FDelegateHandle RecordingStoppedHandle;
 	FDelegateHandle RecordingStartFailedHandle;
 	uint64 CVDRecordingMessageKey = 0;
@@ -66,9 +102,16 @@ private:
 	FDelegateHandle PIEStartedHandle;
 #endif
 
+	TSharedPtr<Chaos::VD::ITraceDataRelayTransport> RelayTraceDataTransportInstance;
+
 	TSharedRef<FChaosVDRemoteSessionsManager> RemoteSessionsManager;
 	
 	FTSTicker::FDelegateHandle RecordingStatusUpdateHandle;
+	FTSTicker::FDelegateHandle DeferredShowMessageOnScreenHandle;
+
+	FSimpleMulticastDelegate EngineEditorBridgeInitializedDelegate;
+
+	bool bIsInitialized = false;
 };
 #else
 
@@ -78,6 +121,11 @@ public:
 	CHAOSSOLVERENGINE_API static FChaosVDEngineEditorBridge& Get();
 	
 	TSharedPtr<FChaosVDRemoteSessionsManager> GetRemoteSessionsManager()
+	{
+		return nullptr;
+	}
+
+	TSharedPtr<Chaos::VD::ITraceDataRelayTransport> GetRelayTransportInstance()
 	{
 		return nullptr;
 	}

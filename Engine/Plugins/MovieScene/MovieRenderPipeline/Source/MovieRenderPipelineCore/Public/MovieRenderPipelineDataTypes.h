@@ -17,6 +17,8 @@
 #include "Graph/MovieGraphRenderDataIdentifier.h"
 #include "MovieRenderPipelineDataTypes.generated.h"
 
+#define UE_API MOVIERENDERPIPELINECORE_API
+
 class UMovieSceneCinematicShotSection;
 
 template<typename ElementType> class TRange;
@@ -127,6 +129,11 @@ struct FMoviePipelinePassIdentifier
 		return HashCombine(GetTypeHash(OutputState.Name), GetTypeHash(OutputState.CameraName));
 	}
 
+	friend FString LexToString(const FMoviePipelinePassIdentifier InIdentifier)
+	{
+		return FString::Printf(TEXT("Name: %s, Camera: %s"), *InIdentifier.Name, *InIdentifier.CameraName);
+	}
+
 public:
 	// The name of the pass such as "FinalImage" or "ObjectId", etc.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movie Pipeline")
@@ -142,12 +149,12 @@ public:
  * Represents a console variable override that can be enabled/disabled.
  */
 USTRUCT(BlueprintType)
-struct MOVIERENDERPIPELINECORE_API FMoviePipelineConsoleVariableEntry
+struct FMoviePipelineConsoleVariableEntry
 {
 	GENERATED_BODY()
 	
-	FMoviePipelineConsoleVariableEntry(const FString& InName, const float InValue, const bool bInIsEnabled = true);
-	FMoviePipelineConsoleVariableEntry();
+	UE_API FMoviePipelineConsoleVariableEntry(const FString& InName, const float InValue, const bool bInIsEnabled = true);
+	UE_API FMoviePipelineConsoleVariableEntry();
 
 	/* The name of the console variable. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settings")
@@ -222,7 +229,7 @@ namespace MoviePipeline
 		FString PassName;
 	};
 
-	struct MOVIERENDERPIPELINECORE_API FTileWeight1D
+	struct FTileWeight1D
 	{
 	public:
 		/**
@@ -263,7 +270,7 @@ namespace MoviePipeline
 		}
 
 		/** Is equal operator.**/
-		bool operator==(const FTileWeight1D& Rhs) const;
+		UE_API bool operator==(const FTileWeight1D& Rhs) const;
 
 		/**
 		 * The full tile is of size PadLeft + SizeCenter + PadRight
@@ -277,11 +284,11 @@ namespace MoviePipeline
 		 *           X0                  X1                  X2              X3
 		 * Also note that PadLeft and PadRight are allowed to be zero, but SizeCenter must be > 0;
 		 **/
-		void InitHelper(int32 PadLeft, int32 SizeCenter, int32 PadRight);
+		UE_API void InitHelper(int32 PadLeft, int32 SizeCenter, int32 PadRight);
 
-		float CalculateWeight(int32 Pixel) const;
+		UE_API float CalculateWeight(int32 Pixel) const;
 
-		void CalculateArrayWeight(TArray<float>& WeightData, int Size) const;
+		UE_API void CalculateArrayWeight(TArray<float>& WeightData, int Size) const;
 
 		int32 X0;
 		int32 X1;
@@ -646,7 +653,7 @@ public:
 			TimeDilation = 1.f;
 		}
 
-		FORCEINLINE bool IsTimeDilated() const { return !FMath::IsNearlyEqual(TimeDilation, 1.f); }
+		inline bool IsTimeDilated() const { return !FMath::IsNearlyEqual(TimeDilation, 1.f); }
 	};
 
 	FMoviePipelineFrameOutputState()
@@ -666,8 +673,8 @@ public:
 	}
 
 	/** Is this the first temporal sample for the output frame? */
-	FORCEINLINE bool IsFirstTemporalSample() const { return TemporalSampleIndex == 0; }
-	FORCEINLINE bool IsLastTemporalSample() const { return TemporalSampleIndex == (TemporalSampleCount - 1); }
+	inline bool IsFirstTemporalSample() const { return TemporalSampleIndex == 0; }
+	inline bool IsLastTemporalSample() const { return TemporalSampleIndex == (TemporalSampleCount - 1); }
 
 	/**
 	* The expected output frame count that the render is working towards creating.
@@ -802,6 +809,11 @@ public:
 	bool operator != (const FMoviePipelineFrameOutputState& InRHS) const
 	{
 		return !(*this == InRHS);
+	}
+
+	bool operator < (const FMoviePipelineFrameOutputState& InRHS) const
+	{
+		return this->OutputFrameNumber < InRHS.OutputFrameNumber;
 	}
 
 	friend uint32 GetTypeHash(FMoviePipelineFrameOutputState OutputState)
@@ -977,12 +989,12 @@ public:
 
 
 	/** Get a 0-(TileCount-1) version of TileIndex. */
-	FORCEINLINE int32 GetTileIndex() const
+	inline int32 GetTileIndex() const
 	{
 		return (TileIndexes.Y * TileCounts.Y) + TileIndexes.X;
 	}
 
-	FORCEINLINE int32 GetTileCount() const
+	inline int32 GetTileCount() const
 	{
 		return (TileCounts.X * TileCounts.Y);
 	}
@@ -1178,31 +1190,31 @@ struct FImagePixelDataPayload : IImagePixelDataPayload, public TSharedFromThis<F
 	}
 
 	/** Is this the first tile of an image and we should start accumulating? */
-	FORCEINLINE bool IsFirstTile() const
+	inline bool IsFirstTile() const
 	{
 		return SampleState.TileIndexes.X == 0 && SampleState.TileIndexes.Y == 0 && SampleState.SpatialSampleIndex == 0;
 	}
 
 	/** Is this the last tile of an image and we should finish accumulating? */
-	FORCEINLINE bool IsLastTile() const
+	inline bool IsLastTile() const
 	{
 		return SampleState.TileIndexes.X == SampleState.TileCounts.X - 1 &&
 			   SampleState.TileIndexes.Y == SampleState.TileCounts.Y - 1 &&
 			   SampleState.SpatialSampleIndex == SampleState.SpatialSampleCount - 1;
 	}
 
-	FORCEINLINE bool IsFirstTemporalSample() const
+	inline bool IsFirstTemporalSample() const
 	{
 		return SampleState.TemporalSampleIndex == 0;
 	}
 
-	FORCEINLINE bool IsLastTemporalSample() const
+	inline bool IsLastTemporalSample() const
 	{
 		return SampleState.TemporalSampleIndex == SampleState.TemporalSampleCount - 1;
 	}
 };
 
-struct MOVIERENDERPIPELINECORE_API FMoviePipelineMergerOutputFrame
+struct FMoviePipelineMergerOutputFrame
 {
 public:
 	FMoviePipelineMergerOutputFrame() {}
@@ -1270,16 +1282,16 @@ public:
 namespace MoviePipeline
 {
 	/** The interface that all accumulators should derive from. */
-	struct MOVIERENDERPIPELINECORE_API IMoviePipelineAccumulator
+	struct IMoviePipelineAccumulator
 	{
 	};
 
 	/** The interface that all accumulation args should derive from. */
-	struct MOVIERENDERPIPELINECORE_API IMoviePipelineAccumulationArgs
+	struct IMoviePipelineAccumulationArgs
 	{
 	};
 	
-	struct MOVIERENDERPIPELINECORE_API IMoviePipelineOverlappedAccumulator : IMoviePipelineAccumulator, TSharedFromThis<IMoviePipelineOverlappedAccumulator>
+	struct IMoviePipelineOverlappedAccumulator : IMoviePipelineAccumulator, TSharedFromThis<IMoviePipelineOverlappedAccumulator>
 	{
 	};
 
@@ -1791,3 +1803,5 @@ struct TAsyncCropImage
 	/** the rectangle to crop the source image to */
 	FIntRect CropRect;
 };
+
+#undef UE_API

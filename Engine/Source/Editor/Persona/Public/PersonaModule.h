@@ -13,6 +13,8 @@
 #include "SPersonaToolBox.h"
 #include "IBlendProfilePickerExtender.h"
 
+#define UE_API PERSONA_API
+
 class IMorphTargetViewer;
 class FBlueprintEditor;
 class IDetailsView;
@@ -36,10 +38,10 @@ struct FAnimAssetFindReplaceConfig;
 extern const FName PersonaAppName;
 
 // Editor mode constants
-struct PERSONA_API FPersonaEditModes
+struct FPersonaEditModes
 {
 	/** Selection/manipulation of bones & sockets */
-	const static FEditorModeID SkeletonSelection;
+	UE_API const static FEditorModeID SkeletonSelection;
 };
 
 DECLARE_DELEGATE_TwoParams(FIsRecordingActive, USkeletalMeshComponent* /*Component*/, bool& /* bIsRecording */);
@@ -313,6 +315,19 @@ struct FPersonaViewportArgs
 };
 
 /**
+ * Some settings for the detail customization inside the advanced preview scene settings tab.
+ * This allows you to hide specific categories.
+ */
+struct FPersonaAdvancedPreviewSceneTabSettings
+{
+	bool bHideAnimationCategory = false;
+	bool bHideAnimationBlueprintCategory = false;
+	bool bHideMeshCategory = false;
+	bool bHidePhysicsCategory = false;
+	bool bHideAdditionalMeshesCategory = false;
+};
+
+/**
  * Persona module manages the lifetime of all instances of Persona editors.
  */
 class FPersonaModule : public IModuleInterface,
@@ -375,6 +390,7 @@ public:
 
 	/** Create a tab factory used to configure preview scene settings */
 	virtual TSharedRef<FWorkflowTabFactory> CreateAdvancedPreviewSceneTabFactory(const TSharedRef<class FWorkflowCentricApplication>& InHostingApp, const TSharedRef<IPersonaPreviewScene>& InPreviewScene) const;
+	virtual TSharedRef<FWorkflowTabFactory> CreateAdvancedPreviewSceneTabFactory(const TSharedRef<class FWorkflowCentricApplication>& InHostingApp, const TSharedRef<IPersonaPreviewScene>& InPreviewScene, const FPersonaAdvancedPreviewSceneTabSettings& DetailCustomizationSettings) const;
 
 	/** Create a tab factory for the animation asset browser */
 	virtual TSharedRef<FWorkflowTabFactory> CreateAnimationAssetBrowserTabFactory(const TSharedRef<class FWorkflowCentricApplication>& InHostingApp, const TSharedRef<IPersonaToolkit>& InPersonaToolkit, FOnOpenNewAsset InOnOpenNewAsset, FOnAnimationSequenceBrowserCreated InOnAnimationSequenceBrowserCreated, bool bInShowHistory) const;
@@ -542,6 +558,13 @@ public:
 	UE_DEPRECATED(5.3, "Please use CreateCurvePicker that takes a const USkeleton*")
 	virtual TSharedRef<SWidget> CreateCurvePicker(TSharedRef<IEditableSkeleton> InEditableSkeleton, FOnCurvePicked InOnCurvePicked, FIsCurveNameMarkedForExclusion InIsCurveNameMarkedForExclusion = FIsCurveNameMarkedForExclusion());
 
+	/** Create a widget that can choose an attribute. Derives available attributes from the asset registry list of assets that use the specified skeleton. */
+	virtual TSharedRef<SWidget> CreateAttributePicker(
+		const TObjectPtr<const USkeleton> InSkeleton,
+		FOnAttributesPicked InOnAttributesPicked,
+		const bool bEnableMultiSelect,
+		const bool bCanShowOtherSkeletonAttributes);
+
 	/** Create a widget that can choose a notify name. @see SSkeletonAnimNotifies. */
 	virtual TSharedRef<SWidget> CreateSkeletonNotifyPicker(FOnNotifyPicked InOnNotifyPicked, TSharedPtr<IEditableSkeleton> InEditableSkeleton = nullptr, TSharedPtr<FAssetEditorToolkit> InHostingApp = nullptr, bool bInShowSyncMarkers = false, bool bInShowNotifies = true, bool bInShowCompatibleSkeletonAssets = true, bool bInShowOtherAssets = true);
 
@@ -657,3 +680,4 @@ private:
 	uint32 NotifyHostAssetVersion = 0;
 };
 
+#undef UE_API

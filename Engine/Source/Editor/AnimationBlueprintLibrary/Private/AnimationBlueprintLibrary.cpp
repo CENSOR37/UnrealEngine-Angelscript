@@ -61,6 +61,9 @@
 #include "UObject/UnrealNames.h"
 #include "Animation/AnimData/IAnimationDataModel.h"
 #include "AnimPose.h"
+#include "UObject/UnrealTypePrivate.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AnimationBlueprintLibrary)
 
 #define LOCTEXT_NAMESPACE "AnimationBlueprintLibrary"
 
@@ -706,6 +709,94 @@ UAnimNotify* UAnimationBlueprintLibrary::AddAnimationNotifyEvent(UAnimSequenceBa
 	}
 
 	return Notify;
+}
+
+UAnimNotify* UAnimationBlueprintLibrary::AddAnimationNotifyEventFromSource(UAnimSequenceBase* AnimationSequenceBase, float StartTime, FAnimNotifyEvent NotifyEvent, FName NotifyTrackName)
+{
+	UAnimNotify* ResNotify = nullptr;
+	
+	if (AnimationSequenceBase)
+	{
+		TObjectPtr<UAnimNotify> Notify = NotifyEvent.Notify;
+		const bool bValidNotify = Notify != nullptr;
+		const bool bValidNotifyState = NotifyEvent.NotifyStateClass != nullptr;
+		const bool bValidOuter = bValidNotify && Notify->GetOuter() == AnimationSequenceBase;
+		const bool bIsValidTrackName = IsValidAnimNotifyTrackName(AnimationSequenceBase, NotifyTrackName);
+		const bool bIsValidTime = IsValidTimeInternal(AnimationSequenceBase, StartTime);
+		
+		if (bValidNotify && bIsValidTrackName && bIsValidTime && !bValidNotifyState)
+		{
+			// Our actual new event we will copy.
+			FAnimNotifyEvent& NewEvent = AnimationSequenceBase->Notifies.AddDefaulted_GetRef();
+
+			// Copy over only blueprint exposed types (to support for adding info such as trigger weight threshold, filtering type, etc).
+			const UScriptStruct* ScriptStruct = FAnimNotifyEvent::StaticStruct();
+			for (TFieldIterator<FProperty> PropIt(ScriptStruct); PropIt; ++PropIt)
+			{
+				FProperty* Property = *PropIt;
+				if (Property->HasAnyPropertyFlags(CPF_BlueprintVisible | CPF_Edit))
+				{
+					Property->CopyCompleteValue_InContainer(&NewEvent, &NotifyEvent);
+				}
+			}
+
+			// Duplicate notify since its outer is not the target animation sequence.
+			if (!bValidOuter)
+			{
+				UAnimNotify* DuplicatedNotify = static_cast<UAnimNotify*>(StaticDuplicateObject(Notify, AnimationSequenceBase, NAME_None, RF_AllFlags, nullptr, EDuplicateMode::Normal, ~EInternalObjectFlags::RootSet));
+				check(DuplicatedNotify && DuplicatedNotify->CanBePlaced(AnimationSequenceBase));
+				
+				NewEvent.Notify = DuplicatedNotify;
+			}
+			else
+			{
+				NewEvent.Notify = Notify;
+			}
+
+			// Now we have our final notify instance.
+			ResNotify = NewEvent.Notify;
+			
+			// Update info on new notify.
+			NewEvent.NotifyName = NAME_None;
+			NewEvent.Link(AnimationSequenceBase, StartTime);
+			NewEvent.TriggerTimeOffset = GetTriggerTimeOffsetForType(AnimationSequenceBase->CalculateOffsetForNotify(StartTime));
+			NewEvent.TrackIndex = GetTrackIndexForAnimationNotifyTrackName(AnimationSequenceBase, NotifyTrackName);
+			NewEvent.NotifyStateClass = nullptr;
+			NewEvent.Guid = FGuid::NewGuid();		
+
+			// Refresh all cached data
+			AnimationSequenceBase->MarkPackageDirty();
+			AnimationSequenceBase->RefreshCacheData();
+		}
+		else
+		{
+			if (!bValidNotify)
+			{
+				UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("Invalid Animation Notify in AddAnimationNotifyEventObject"));
+			}
+			
+			if (bValidNotifyState)
+			{
+				UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("Adding Animation Notify States is not supported yet."))
+			}
+			
+			if (!bIsValidTrackName)
+			{
+				UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("Animation Notify Track %s does not exist on Animation Sequence %s"), *NotifyTrackName.ToString(), *AnimationSequenceBase->GetName());
+			}
+
+			if (!bIsValidTime)
+			{
+				UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("%f is outside of Animation Sequence %s range"), StartTime, *AnimationSequenceBase->GetName());
+			}
+		}
+	}
+	else
+	{
+		UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("Invalid Animation Sequence for AddAnimationNotifyEventObject"));
+	}
+
+	return ResNotify;
 }
 
 UAnimNotifyState* UAnimationBlueprintLibrary::AddAnimationNotifyStateEvent(UAnimSequenceBase* AnimationSequenceBase, FName NotifyTrackName, float StartTime, float Duration, TSubclassOf<UAnimNotifyState> NotifyStateClass)
@@ -1563,6 +1654,127 @@ bool UAnimationBlueprintLibrary::DoesBoneNameExistInternal(USkeleton* Skeleton, 
 {
 	checkf(Skeleton != nullptr, TEXT("Invalid Skeleton ptr"));
 	return Skeleton->GetReferenceSkeleton().FindBoneIndex(BoneName) != INDEX_NONE;
+}
+
+int32 UAnimationBlueprintLibrary::GetNumCurveMetaData(const USkeleton* Skeleton)
+{
+	if (Skeleton)
+	{
+		return Skeleton->GetNumCurveMetaData();
+	}
+	else
+	{
+		UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("Invalid Skeleton ptr for GetNumCurveMetaData"));
+	}
+
+	return 0;
+}
+
+bool UAnimationBlueprintLibrary::AddCurveMetaData(USkeleton* Skeleton, FName CurveName, bool bTransact /*= true*/)
+{
+	if (Skeleton)
+	{
+		return Skeleton->AddCurveMetaData(CurveName, bTransact);
+	}
+	else
+	{
+		UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("Invalid Skeleton ptr for AddCurveMetaData"));
+	}
+
+	return false;
+}
+
+void UAnimationBlueprintLibrary::GetCurveMetaDataNames(const USkeleton* Skeleton, TArray<FName>& OutNames)
+{
+	if (Skeleton)
+	{
+		Skeleton->GetCurveMetaDataNames(OutNames);
+	}
+	else
+	{
+		UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("Invalid Skeleton ptr for GetCurveMetaDataNames"));
+	}
+}
+
+bool UAnimationBlueprintLibrary::RenameCurveMetaData(USkeleton* Skeleton, FName OldName, FName NewName)
+{
+	if (Skeleton)
+	{
+		return Skeleton->RenameCurveMetaData(OldName, NewName);
+	}
+	else
+	{
+		UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("Invalid Skeleton ptr for RenameCurveMetaData"));
+	}
+
+	return false;
+}
+
+bool UAnimationBlueprintLibrary::RemoveCurveMetaData(USkeleton* Skeleton, FName CurveName)
+{
+	if (Skeleton)
+	{
+		return Skeleton->RemoveCurveMetaData(CurveName);
+	}
+	else
+	{
+		UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("Invalid Skeleton ptr for RemoveCurveMetaData"));
+	}
+
+	return false;
+}
+
+bool UAnimationBlueprintLibrary::GetCurveMetaDataMaterial(const USkeleton* Skeleton, FName CurveName)
+{
+	if (Skeleton)
+	{
+		return Skeleton->GetCurveMetaDataMaterial(CurveName);
+	}
+	else
+	{
+		UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("Invalid Skeleton ptr for GetCurveMetaDataMaterial"));
+	}
+
+	return false;
+}
+
+bool UAnimationBlueprintLibrary::GetCurveMetaDataMorphTarget(const USkeleton* Skeleton, FName CurveName)
+{
+	if (Skeleton)
+	{
+		return Skeleton->GetCurveMetaDataMorphTarget(CurveName);
+	}
+	else
+	{
+		UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("Invalid Skeleton ptr for GetCurveMetaDataMorphTarget"));
+	}
+
+	return false;
+}
+
+void UAnimationBlueprintLibrary::SetCurveMetaDataMaterial(USkeleton* Skeleton, FName CurveName, bool bOverrideMaterial)
+{
+	if (Skeleton)
+	{
+		Skeleton->SetCurveMetaDataMaterial(CurveName, bOverrideMaterial);
+	}
+	else
+	{
+		UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("Invalid Skeleton ptr for SetCurveMetaDataMaterial"));
+	}
+}
+
+
+void UAnimationBlueprintLibrary::SetCurveMetaDataMorphTarget(USkeleton* Skeleton, FName CurveName, bool bOverrideMorphTarget)
+{
+	if (Skeleton)
+	{
+		Skeleton->SetCurveMetaDataMorphTarget(CurveName, bOverrideMorphTarget);
+	}
+	else
+	{
+		UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("Invalid Skeleton ptr for SetCurveMetaDataMorphTarget"));
+	}
 }
 
 void UAnimationBlueprintLibrary::GetFloatKeys(UAnimSequenceBase* AnimationSequenceBase, FName CurveName, TArray<float>& Times, TArray<float>& Values)

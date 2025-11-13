@@ -27,6 +27,8 @@
 #include "HairStrands/HairStrandsData.h"
 #include "BasePassRendering.h"
 #include "BlueNoise.h"
+#include "ShaderPermutationUtils.h"
+#include "PostProcess/DiaphragmDOF.h"
 
 #define MAX_TEST_PERMUTATION 0
 
@@ -54,6 +56,7 @@ static TAutoConsoleVariable<int32> CVarSubsurfaceShadowMinSourceAngle(
 	ECVF_RenderThreadSafe
 );
 
+extern TAutoConsoleVariable<float> CVarMaxDOFResolutionBias;
 
 #if MAX_TEST_PERMUTATION > 0
 static TAutoConsoleVariable<int32> CVarTestPermutation(
@@ -105,7 +108,7 @@ class FVirtualShadowMapProjectionCS : public FGlobalShader
 	class FUseTileList				: SHADER_PERMUTATION_BOOL("USE_TILE_LIST");
 	class FFirstPersonShadow		: SHADER_PERMUTATION_BOOL("FIRST_PERSON_SHADOW");
 	// -1 means dynamic count
-	class FSMRTStaticSampleCount	: SHADER_PERMUTATION_RANGE_INT("SMRT_TEMPLATE_STATIC_SAMPLES_PER_RAY", -1, 2);
+	class FSMRTStaticSampleCount	: SHADER_PERMUTATION_SPARSE_INT("SMRT_TEMPLATE_STATIC_SAMPLES_PER_RAY", -1, 2, 4);
 	// Used for A/B testing a change that affects reg allocation, etc.
 	class FTestDim					: SHADER_PERMUTATION_INT("TEST_PERMUTATION", MAX_TEST_PERMUTATION+1);
 
@@ -154,6 +157,9 @@ class FVirtualShadowMapProjectionCS : public FGlobalShader
 		SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer, TileListData)
 		RDG_BUFFER_ACCESS(IndirectDispatchArgs, ERHIAccess::IndirectArgs)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>, OutStatsBuffer)
+		// DoF
+		SHADER_PARAMETER(float, DOFBiasStrength)
+		SHADER_PARAMETER_STRUCT_INCLUDE(DiaphragmDOF::FDOFCocModelShaderParameters, CocModel)
 	END_SHADER_PARAMETER_STRUCT()
 
 	static void ModifyCompilationEnvironment( const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment )
@@ -174,6 +180,8 @@ class FVirtualShadowMapProjectionCS : public FGlobalShader
 		}
 
 		OutEnvironment.SetDefine(TEXT("WORK_TILE_SIZE"), VSMProjectionWorkTileSize);
+
+		OutEnvironment.SetDefine(TEXT("VSM_WITH_DOF_BIAS"), 1);
 	}
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
@@ -189,6 +197,12 @@ class FVirtualShadowMapProjectionCS : public FGlobalShader
 		
 		// Only need the first person permutation for directional lights.
 		if( PermutationVector.Get< FFirstPersonShadow >() && !PermutationVector.Get< FDirectionalLightDim >() )
+		{
+			return false;
+		}
+		
+		// FOnePassProjectionDim is not used together with the tile list
+		if( PermutationVector.Get< FUseTileList >() && PermutationVector.Get< FOnePassProjectionDim >() )
 		{
 			return false;
 		}
@@ -259,6 +273,9 @@ static void RenderVirtualShadowMapProjectionCommon(
 	bool bOnePassProjection = LightProxy == nullptr;
 	if (bOnePassProjection)
 	{
+		// These are mutually exclusive in practice, enforce to cut down on permutations
+		check(!bUseTileList);
+
 		// One pass projection
 		PassParameters->ForwardLightStruct = View.ForwardLightingResources.ForwardLightUniformBuffer;
 		PassParameters->OutShadowMaskBits = GraphBuilder.CreateUAV( OutputTexture );
@@ -273,17 +290,24 @@ static void RenderVirtualShadowMapProjectionCommon(
 		PassParameters->LightUniformVirtualShadowMapId = VirtualShadowMapId;
 		PassParameters->OutShadowFactor = GraphBuilder.CreateUAV( OutputTexture );
 	}
+
+	DiaphragmDOF::FPhysicalCocModel CocModel;
+	CocModel.Compile(View);
+	DiaphragmDOF::SetCocModelParameters(GraphBuilder, &PassParameters->CocModel, CocModel, View.ViewRect.Size().X);
+	PassParameters->DOFBiasStrength = FMath::Max(0.0f, DiaphragmDOF::IsEnabled(View) ? CVarMaxDOFResolutionBias.GetValueOnRenderThread() : 0.0f);
  	
 	bool bDebugOutput = false;
-#if !UE_BUILD_SHIPPING
+#if VSM_ENABLE_VISUALIZATION
 	if ( !VirtualShadowMapArray.DebugVisualizationOutput.IsEmpty() && InputType == EVirtualShadowMapProjectionInputType::GBuffer)
 	{
 		const FVirtualShadowMapVisualizationData& VisualizationData = GetVirtualShadowMapVisualizationData();
 
+		int VisualizeVirtualShadowMapId = VirtualShadowMapArray.VisualizeLight[ViewIndex].GetVirtualShadowMapId();
+
 		bDebugOutput = true;
 		PassParameters->VisualizeModeId = VisualizationData.GetActiveModeID();
 		PassParameters->bVisualizeCachedPagesOnly = GVisualizeCachedPagesOnly;
-		PassParameters->VisualizeVirtualShadowMapId = VirtualShadowMapArray.VisualizeLight[ViewIndex].GetVirtualShadowMapId();
+		PassParameters->VisualizeVirtualShadowMapId = VisualizeVirtualShadowMapId;
 		PassParameters->PhysicalPageMetaData = GraphBuilder.CreateSRV( VirtualShadowMapArray.PhysicalPageMetaDataRDG );
 		PassParameters->OutVisualize = GraphBuilder.CreateUAV( VirtualShadowMapArray.DebugVisualizationOutput[ViewIndex] );
 	}
@@ -294,7 +318,7 @@ static void RenderVirtualShadowMapProjectionCommon(
 	// If the requested samples per ray matches one of our static permutations, pick that one
 	// Otherwise use the dynamic samples per ray permutation (-1).
 	int SamplesPerRay = (bDirectionalLight ? VirtualShadowMapArray.UniformParameters.SMRTSamplesPerRayDirectional : VirtualShadowMapArray.UniformParameters.SMRTSamplesPerRayLocal);
-	int StaticSamplesPerRay = SamplesPerRay	== 0 ? SamplesPerRay : -1;
+	int StaticSamplesPerRay = UE::ShaderPermutationUtils::DoesDimensionContainValue<FVirtualShadowMapProjectionCS::FSMRTStaticSampleCount>(SamplesPerRay) ? SamplesPerRay : -1;
 	float ExtrapolateMaxSlope = (bDirectionalLight ? VirtualShadowMapArray.UniformParameters.SMRTExtrapolateMaxSlopeDirectional : VirtualShadowMapArray.UniformParameters.SMRTExtrapolateMaxSlopeLocal);
 
 	FVirtualShadowMapProjectionCS::FPermutationDomain PermutationVector;

@@ -2,8 +2,9 @@
  
 #pragma once
 
-#include "Elements/Common/TypedElementCommonTypes.h"
+#include "DataStorage/CommonTypes.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
+#include "Elements/Framework/TypedElementQueryFunctions.h"
 #include "TedsQueryStackInterfaces.h"
 
 namespace UE::Editor::DataStorage
@@ -14,83 +15,74 @@ namespace UE::Editor::DataStorage
 namespace UE::Editor::DataStorage::QueryStack
 {
 	/**
-	 * A specialized query stack node that takes another row node as input and only keeps rows that contain (or don't contain) a specific row
+	 * Query stack node that filters out rows based on the provided filter.
+	 * Performance-wise this will be slower than using filters on queries, but this node can be used when using
+	 * query level filters is not possible.
 	 */
-	template<TColumnType ColumnType>
-	class FRowFilterNode : public IRowNode
+	class FRowFilterNode final : public IRowNode
 	{
 	public:
-
-		/**
-		 * Construct an FHierarchyTopLevelRowNode
-		 *
-		 * @param InStorage	The root elements of the new graph to be generated
-		 * @param InParentRowNode Different visualization settings, such as whether it should display the referencers or the dependencies of the NewGraphRootIdentifiers
-		 * @param bInRowsShouldHaveColumn If true, only keep rows that have the required column. If false, only keep rows that DON'T have the required column 
-		 */
-		FRowFilterNode(ICoreProvider* InStorage, const TSharedPtr<IRowNode>& InParentRowNode, bool bInRowsShouldHaveColumn)
-		: Storage(InStorage)
-		, ParentRowNode(InParentRowNode)
-		, CachedParentRevisionID(InParentRowNode->GetRevision())
-		, bRowsShouldHaveColumn(bInRowsShouldHaveColumn)
+		FRowFilterNode(ICoreProvider* Storage, const TSharedPtr<IRowNode>& ParentRowNode, ICoreProvider::EFilterOptions Options, 
+			const Queries::TQueryFunction<bool>& Filter)
+			: Storage(Storage)
+			, Filter(Filter)
+			, ParentRowNode(ParentRowNode)
+			, CachedParentRevisionID(ParentRowNode->GetRevision())
+			, Options(Options)
 		{
-			
 		}
-		
+    
+		FRowFilterNode(ICoreProvider* Storage, const TSharedPtr<IRowNode>& ParentRowNode, const Queries::TQueryFunction<bool>& Filter)
+			: FRowFilterNode(
+				Storage, 
+				ParentRowNode, 
+				ICoreProvider::EFilterOptions::Inclusive, 
+				Filter)
+		{}
+            
+		/*
+		 * Require that the template type cannot already be a TQueryFunction so it will pass to the defined constructor instead of this one.
+		 */
+		template< typename FilterFunction UE_REQUIRES(
+			!std::is_same_v<std::remove_cvref_t<FilterFunction>, Queries::TQueryFunction<bool>>) >
+		FRowFilterNode(ICoreProvider* Storage, const TSharedPtr<IRowNode>& ParentRowNode, ICoreProvider::EFilterOptions Options, 
+			FilterFunction&& Filter)
+			: FRowFilterNode(
+				Storage, 
+				ParentRowNode, 
+				Options, 
+				Queries::BuildQueryFunction<bool>(Forward<FilterFunction>(Filter)))
+		{}
+
+		/*
+		 * Require that the template type cannot already be a TQueryFunction so it will pass to the defined constructor instead of this one.
+		 */
+		template< typename FilterFunction UE_REQUIRES(
+			!std::is_same_v<std::remove_cvref_t<FilterFunction>, Queries::TQueryFunction<bool>>) >
+		FRowFilterNode(ICoreProvider* Storage, const TSharedPtr<IRowNode>& ParentRowNode, FilterFunction&& Filter)
+			: FRowFilterNode(
+				Storage, 
+				ParentRowNode, 
+				ICoreProvider::EFilterOptions::Inclusive, 
+				Queries::BuildQueryFunction<bool>(Forward<FilterFunction>(Filter)))
+		{}
+
 		virtual ~FRowFilterNode() override = default;
 
-		// IRowNode interface
-		virtual FRowHandleArrayView GetRows() const override
-		{
-			return Rows.GetRows();
-		}
+		TEDSQUERYSTACK_API virtual FRowHandleArrayView GetRows() const override;
+		TEDSQUERYSTACK_API virtual FRowHandleArray& GetMutableRows() override;
+		TEDSQUERYSTACK_API virtual RevisionId GetRevision() const override;
+		TEDSQUERYSTACK_API virtual void Update() override;
 		
-		virtual FRowHandleArray* GetMutableRows() override
-		{
-			return nullptr;
-		}
-		
-		virtual RevisionId GetRevision() const override
-		{
-			return ParentRowNode->GetRevision();
-		}
-		
-		virtual void Update() override
-		{
-			if (CachedParentRevisionID != ParentRowNode->GetRevision())
-			{
-				UpdateRows();
-				CachedParentRevisionID = ParentRowNode->GetRevision();
-			}
-		}
-		// ~IRowNode interface
+		/** Call this when external inputs into the filter, such as search strings or filtering groups, have been updated. */
+		TEDSQUERYSTACK_API void ForceRefresh();
 
-	protected:
-
-		// Update our list of top level rows
-		void UpdateRows()
-		{
-			Rows.Reset();
-
-			FRowHandleArrayView ParentRows = ParentRowNode->GetRows();
-
-			for (RowHandle Row : ParentRows)
-			{
-				const bool bHasColumn = Storage->HasColumns<ColumnType>(Row);
-
-				if (bRowsShouldHaveColumn ? bHasColumn : !bHasColumn)
-				{
-					Rows.Add(Row);
-				}
-			}
-		}
-
-	protected:
-
-		FRowHandleArray Rows;
+	private:
 		ICoreProvider* Storage;
+		Queries::TQueryFunction<bool> Filter;
+		FRowHandleArray Rows;
 		TSharedPtr<IRowNode> ParentRowNode;
 		RevisionId CachedParentRevisionID;
-		bool bRowsShouldHaveColumn;
+		ICoreProvider::EFilterOptions Options;
 	};
 }

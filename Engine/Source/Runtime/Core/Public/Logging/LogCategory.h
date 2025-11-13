@@ -10,8 +10,10 @@
 
 #if defined(UE_LOG_LAZY_CATEGORY_NAMES) && UE_LOG_LAZY_CATEGORY_NAMES
 using FLogCategoryName = FLazyName;
+#define UE_FNAME_TO_LOG_CATEGORY_NAME(Name) FLazyName(Name)
 #else
 using FLogCategoryName = FName;
+#define UE_FNAME_TO_LOG_CATEGORY_NAME(Name) Name
 #endif
 
 /** Base class for all log categories. */
@@ -26,11 +28,20 @@ struct FLogCategoryBase
 	 */
 	UE_API FLogCategoryBase(const FLogCategoryName& CategoryName, ELogVerbosity::Type DefaultVerbosity, ELogVerbosity::Type CompileTimeVerbosity);
 
+	/**
+	 * Constructor, registers with the log suppression system and sets up the default values.
+	 *
+	 * @param CategoryName           Name of the category.
+	 * @param DefaultVerbosity       Default verbosity used to filter this category at runtime.
+	 * @param CompileTimeVerbosity   Verbosity used to filter this category at compile time.
+	 */
+	UE_API FLogCategoryBase(const TCHAR* CategoryName, ELogVerbosity::Type DefaultVerbosity, ELogVerbosity::Type CompileTimeVerbosity);
+
 	/** Destructor, unregisters from the log suppression system. */
 	UE_API ~FLogCategoryBase();
 
 	/** Should not generally be used directly. Tests the runtime verbosity and maybe triggers a debug break, etc. */
-	FORCEINLINE constexpr bool IsSuppressed(ELogVerbosity::Type VerbosityLevel) const
+	UE_FORCEINLINE_HINT constexpr bool IsSuppressed(ELogVerbosity::Type VerbosityLevel) const
 	{
 		return !((VerbosityLevel & ELogVerbosity::VerbosityMask) <= Verbosity);
 	}
@@ -80,7 +91,12 @@ struct FLogCategory : public FLogCategoryBase
 
 	inline constexpr ELogVerbosity::Type GetCompileTimeVerbosity() const { return CompileTimeVerbosity; }
 
-	FORCEINLINE FLogCategory(const FLogCategoryName& InCategoryName)
+	UE_FORCEINLINE_HINT FLogCategory(const FLogCategoryName& InCategoryName)
+		: FLogCategoryBase(InCategoryName, InDefaultVerbosity, CompileTimeVerbosity)
+	{
+	}
+
+	UE_FORCEINLINE_HINT FLogCategory(const TCHAR* InCategoryName)
 		: FLogCategoryBase(InCategoryName, InDefaultVerbosity, CompileTimeVerbosity)
 	{
 	}

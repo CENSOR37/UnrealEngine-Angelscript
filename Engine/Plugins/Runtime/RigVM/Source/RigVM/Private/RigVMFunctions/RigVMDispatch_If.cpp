@@ -6,7 +6,7 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RigVMDispatch_If)
 
-FName FRigVMDispatch_If::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const
+FName FRigVMDispatch_If::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const
 {
 	static const FLazyName ArgumentNames[] = {
 		ConditionName,
@@ -18,26 +18,25 @@ FName FRigVMDispatch_If::GetArgumentNameForOperandIndex(int32 InOperandIndex, in
 	return ArgumentNames[InOperandIndex];
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_If::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_If::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if(Infos.IsEmpty())
+	if(CachedArgumentInfos.IsEmpty())
 	{
 		static const TArray<FRigVMTemplateArgument::ETypeCategory> ValueCategories = {
 			FRigVMTemplateArgument::ETypeCategory_SingleAnyValue,
 			FRigVMTemplateArgument::ETypeCategory_ArrayAnyValue
 		};
-		
-		Infos.Emplace(ConditionName, ERigVMPinDirection::Input, RigVMTypeUtils::TypeIndex::Bool);
-		Infos.Emplace(TrueName, ERigVMPinDirection::Input, ValueCategories);
-		Infos.Emplace(FalseName, ERigVMPinDirection::Input, ValueCategories);
-		Infos.Emplace(ResultName, ERigVMPinDirection::Output, ValueCategories);
+	
+		CachedArgumentInfos.Emplace(ConditionName, ERigVMPinDirection::Input, RigVMTypeUtils::TypeIndex::Bool);
+		CachedArgumentInfos.Emplace(TrueName, ERigVMPinDirection::Input, ValueCategories);
+		CachedArgumentInfos.Emplace(FalseName, ERigVMPinDirection::Input, ValueCategories);
+		CachedArgumentInfos.Emplace(ResultName, ERigVMPinDirection::Output, ValueCategories);
 	}
-	return Infos;
+	return CachedArgumentInfos;
 }
 
 FRigVMTemplateTypeMap FRigVMDispatch_If::OnNewArgumentType(const FName& InArgumentName,
-	TRigVMTypeIndex InTypeIndex) const
+	TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const
 {
 	FRigVMTemplateTypeMap Types;
 	Types.Add(ConditionName, RigVMTypeUtils::TypeIndex::Bool);
@@ -63,7 +62,7 @@ FString FRigVMDispatch_If::GetArgumentMetaData(const FName& InArgumentName, cons
 
 #endif
 
-FRigVMFunctionPtr FRigVMDispatch_If::GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes) const
+FRigVMFunctionPtr FRigVMDispatch_If::GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const
 {
 	return &FRigVMDispatch_If::Execute;
 }
@@ -76,7 +75,7 @@ void FRigVMDispatch_If::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMM
 	check(Handles[0].IsBool());
 #endif
 
-	const bool& Condition = *(const bool*)Handles[0].GetData();
+	const bool& Condition = *(const bool*)Handles[0].GetInputData();
 
 	FRigVMMemoryHandle& InputHandle = Condition ? Handles[1] : Handles[2];
 	if(InputHandle.IsLazy())
@@ -84,11 +83,11 @@ void FRigVMDispatch_If::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMM
 		InputHandle.ComputeLazyValueIfNecessary(InContext, InContext.GetSliceHash());
 	}
 
-	const uint8* Input = InputHandle.GetData();
-	uint8* Result = Handles[3].GetData();
+	const uint8* Input = InputHandle.GetInputData();
+	uint8* Result = Handles[3].GetOutputData();
 
 	(void)CopyProperty(
 		Handles[3].GetProperty(), Result,
-		InputHandle.GetProperty(), Input);
+		InputHandle.GetResolvedProperty(), Input);
 }
 

@@ -158,8 +158,8 @@ void FMobileDirectionalLightAndCSMPolicy::ModifyCompilationEnvironment(const FMa
 
 bool FMobileDirectionalLightAndCSMPolicy::ShouldCompilePermutation(const FMeshMaterialShaderPermutationParameters& Parameters)
 {
-	if (IsMobileDeferredShadingEnabled(Parameters.Platform)
-		&& !Parameters.MaterialParameters.ShadingModels.HasShadingModel(MSM_SingleLayerWater))
+	if (IsMobileDeferredShadingEnabled(Parameters.Platform) && 
+		!(Parameters.MaterialParameters.ShadingModels.HasShadingModel(MSM_SingleLayerWater) || Parameters.MaterialParameters.bIsTranslucentSurfaceLighting))
 	{
 		return false;
 	}
@@ -170,8 +170,9 @@ bool FMobileDirectionalLightAndCSMPolicy::ShouldCompilePermutation(const FMeshMa
 		return false;
 	}
 	
-	return Parameters.MaterialParameters.ShadingModels.IsLit() && !IsTranslucentBlendMode(Parameters.MaterialParameters) 
-		&& (!IsStaticLightingAllowed() || FReadOnlyCVARCache::MobileEnableStaticAndCSMShadowReceivers());
+	return Parameters.MaterialParameters.ShadingModels.IsLit() &&
+		(!IsTranslucentBlendMode(Parameters.MaterialParameters) || !!Parameters.MaterialParameters.bIsTranslucentSurfaceLighting) && // receive CSM when opaque or translucent surface lighting
+		(!IsStaticLightingAllowed() || FReadOnlyCVARCache::MobileEnableStaticAndCSMShadowReceivers());
 }
 
 bool FMobileDistanceFieldShadowsAndLQLightMapPolicy::ShouldCompilePermutation(const FMeshMaterialShaderPermutationParameters& Parameters)
@@ -179,8 +180,8 @@ bool FMobileDistanceFieldShadowsAndLQLightMapPolicy::ShouldCompilePermutation(co
 	static auto* CVarMobileAllowDistanceFieldShadows = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Mobile.AllowDistanceFieldShadows"));
 	const bool bMobileAllowDistanceFieldShadows = CVarMobileAllowDistanceFieldShadows->GetValueOnAnyThread() == 1;
 	
-	return bMobileAllowDistanceFieldShadows && 
-		!IsTranslucentBlendMode(Parameters.MaterialParameters) &&
+	return bMobileAllowDistanceFieldShadows &&
+		(!IsTranslucentBlendMode(Parameters.MaterialParameters) || !!Parameters.MaterialParameters.bIsTranslucentSurfaceLighting) && // receive CSM when opaque or translucent surface lighting
 		Super::ShouldCompilePermutation(Parameters);
 }
 
@@ -208,12 +209,14 @@ void FMobileDistanceFieldShadowsLightMapAndCSMLightingPolicy::ModifyCompilationE
 
 bool FMobileDirectionalLightCSMAndLightMapPolicy::ShouldCompilePermutation(const FMeshMaterialShaderPermutationParameters& Parameters)
 {
-	if (IsMobileDeferredShadingEnabled(Parameters.Platform))
+	if (IsMobileDeferredShadingEnabled(Parameters.Platform) && 
+		!Parameters.MaterialParameters.bIsTranslucentSurfaceLighting)
 	{
 		return false;
 	}
 
-	return !IsTranslucentBlendMode(Parameters.MaterialParameters) && Super::ShouldCompilePermutation(Parameters);
+	return (!IsTranslucentBlendMode(Parameters.MaterialParameters) || !!Parameters.MaterialParameters.bIsTranslucentSurfaceLighting) && // receive CSM when opaque or translucent surface lighting
+		Super::ShouldCompilePermutation(Parameters);
 }
 
 void FMobileDirectionalLightCSMAndLightMapPolicy::ModifyCompilationEnvironment(const FMaterialShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
@@ -242,7 +245,7 @@ bool FMobileDirectionalLightCSMAndSHIndirectPolicy::ShouldCompilePermutation(con
 	}
 
 	return FReadOnlyCVARCache::MobileEnableStaticAndCSMShadowReceivers() &&
-		!IsTranslucentBlendMode(Parameters.MaterialParameters) &&
+		(!IsTranslucentBlendMode(Parameters.MaterialParameters) || !!Parameters.MaterialParameters.bIsTranslucentSurfaceLighting) && // receive CSM when opaque or translucent surface lighting
 		Super::ShouldCompilePermutation(Parameters);
 }
 

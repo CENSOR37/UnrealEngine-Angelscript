@@ -58,10 +58,12 @@ class FSkeletalMeshLODRenderData;
 class FSkeletalMeshObjectGPUSkin;
 class FSkeletalMeshVertexClothBuffer;
 class FVertexOffsetBuffers;
+class FDynamicMeshBoundsBuffer;
 struct FClothSimulData;
 struct FSkelMeshRenderSection;
 struct FVertexBufferAndSRV;
 struct FRayTracingGeometrySegment;
+struct FGlobalShaderPermutationParameters;
 
 extern bool ShouldWeCompileGPUSkinVFShaders(EShaderPlatform Platform, ERHIFeatureLevel::Type FeatureLevel);
 
@@ -104,6 +106,22 @@ enum class EGPUSkinCacheEntryMode
 	RayTracing
 };
 
+BEGIN_SHADER_PARAMETER_STRUCT(FDynamicMeshBoundsShaderParameters, ENGINE_API)
+	SHADER_PARAMETER(uint32, DynamicMeshBoundsMax)
+	SHADER_PARAMETER_SRV(StructuredBuffer<int4>, DynamicMeshBoundsBuffer)
+END_SHADER_PARAMETER_STRUCT()
+
+// Get the dynamic mesh bounds assigned by GPU skin cache on this graph builder, or dummy values otherwise.
+ENGINE_API FDynamicMeshBoundsShaderParameters GetDynamicMeshBoundsShaderParameters(FRDGBuilder& GraphBuilder);
+
+// Set required shader defines for any shader using the dynamic mesh bounds (through FDynamicMeshBoundsShaderParameters), 
+// without this the operations are compiled out as well as if r.SkinCache.DynamicMeshBounds is off.
+ENGINE_API void DynamicMeshBoundsModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
+
+UE_DEPRECATED(5.7, "This is just a stub. Use the above version that takes a FGlobalShaderPermutationParameters argument.")
+inline void DynamicMeshBoundsModifyCompilationEnvironment(FShaderCompilerEnvironment& OutEnvironment) { };
+
+
 class FGPUSkinCache
 {
 public:
@@ -119,13 +137,88 @@ public:
 		IntermediateAccumBufferNumInts = 8,
 	};
 
-	FGPUSkinCache() = delete;
-	ENGINE_API FGPUSkinCache(ERHIFeatureLevel::Type InFeatureLevel, bool bInRequiresMemoryLimit, UWorld* InWorld);
+	UE_DEPRECATED(5.7, "SkinCache no longer requires a memory limit")
+	FGPUSkinCache(ERHIFeatureLevel::Type InFeatureLevel, bool bInRequiresMemoryLimit, UWorld* InWorld)
+		: FGPUSkinCache(InFeatureLevel, InWorld)
+	{}
+
+	ENGINE_API FGPUSkinCache(ERHIFeatureLevel::Type InFeatureLevel, UWorld* InWorld);
 	ENGINE_API ~FGPUSkinCache();
 
 	static void UpdateSkinWeightBuffer(FGPUSkinCacheEntry* Entry);
 	static void SetEntryGPUSkin(FGPUSkinCacheEntry* Entry, FSkeletalMeshObject* Skin);
 
+	struct FProcessEntrySection
+	{
+		FGPUBaseSkinVertexFactory* SourceVertexFactory = nullptr;
+		const FSkelMeshRenderSection* Section = nullptr;
+		int32 SectionIndex = 0;
+		const FClothSimulData* ClothSimulationData = nullptr;
+		FMatrix44f ClothToLocal = FMatrix44f::Identity;
+	};
+
+	struct FProcessEntryInputs
+	{
+		EGPUSkinCacheEntryMode Mode;
+		TConstArrayView<FProcessEntrySection> Sections;
+		FSkeletalMeshObject* Skin = nullptr;
+		FGPUSkinPassthroughVertexFactory* TargetVertexFactory = nullptr;
+		FMorphVertexBuffer* MorphVertexBuffer = nullptr;
+		const FSkeletalMeshVertexClothBuffer* ClothVertexBuffer = nullptr;
+		FVector3f ClothWorldScale = FVector3f(1.0f, 1.0f, 1.0f);
+		float ClothBlendWeight = 0.0f;
+		uint32 CurrentRevisionNumber = 0;
+		int32 LODIndex = 0;
+		bool bRecreating = false;
+	};
+
+	void ProcessEntry(FRHICommandList& RHICmdList, const FProcessEntryInputs& Inputs, FGPUSkinCacheEntry*& InOutEntry);
+
+	/** Dequeue a skin cache entry from the pending skin cache dispatches */
+	static void Dequeue(FGPUSkinCacheEntry* SkinCacheEntry);
+	static void Release(FGPUSkinCacheEntry*& SkinCacheEntry);
+
+	static bool IsEntryValid(FGPUSkinCacheEntry* SkinCacheEntry, int32 Section);
+	static FColor GetVisualizationDebugColor(const FName& GPUSkinCacheVisualizationMode, FGPUSkinCacheEntry* Entry, FGPUSkinCacheEntry* RayTracingEntry, uint32 SectionIndex);
+	ENGINE_API void DrawVisualizationInfoText(const FName& GPUSkinCacheVisualizationMode, FScreenMessageWriter& ScreenMessageWriter) const;
+
+	static bool IsGPUSkinCacheRayTracingSupported();
+
+	static FRWBuffer* GetPositionBuffer(FRDGBuilder& GraphBuilder, FGPUSkinCacheEntry const* Entry, uint32 SectionIndex);
+	static FRWBuffer* GetPreviousPositionBuffer(FRDGBuilder& GraphBuilder, FGPUSkinCacheEntry const* Entry, uint32 SectionIndex);
+	static FRWBuffer* GetTangentBuffer(FRDGBuilder& GraphBuilder, FGPUSkinCacheEntry const* Entry, uint32 SectionIndex);
+
+#if RHI_RAYTRACING
+	void ProcessRayTracingGeometryToUpdate(FRHICommandList& RHICmdList, FGPUSkinCacheEntry* SkinCacheEntry);
+#endif // RHI_RAYTRACING
+	
+	ENGINE_API static ERHIPipeline GetDispatchPipeline(FRDGBuilder& GraphBuilder);
+
+	ENGINE_API UE::Tasks::FTask Dispatch(FRDGBuilder& GraphBuilder, const UE::Tasks::FTask& PrerequisitesTask, ERHIPipeline Pipeline);
+
+	ENGINE_API static void AddAsyncComputeSignal(FRDGBuilder& GraphBuilder);
+	ENGINE_API static void AddAsyncComputeWait(FRDGBuilder& GraphBuilder);
+
+	inline ERHIFeatureLevel::Type GetFeatureLevel() const
+	{
+		return FeatureLevel;
+	}
+
+	inline bool HasWork() const
+	{
+		return !BatchDispatches.IsEmpty();
+	}
+
+	UE_DEPRECATED(5.6, "Use Dispatch instead.")
+	void DoDispatch(FRHICommandList& RHICmdList) {}
+
+	UE_DEPRECATED(5.6, "GetUpdatedFrame is no longer used")
+	static uint32 GetUpdatedFrame(FGPUSkinCacheEntry const*, uint32) { return 0; }
+
+	UE_DEPRECATED(5.7, "Skin Cache no longer has an explicit budget.")
+	uint64 GetExtraRequiredMemoryAndReset() { return 0; }
+
+	UE_DEPRECATED(5.7, "Use FProcessEntryInputs")
 	bool ProcessEntry(
 		EGPUSkinCacheEntryMode Mode,
 		FRHICommandList& RHICmdList, 
@@ -143,52 +236,16 @@ public:
 		int32 Section,
 		int32 LOD,
 		bool& bRecreating,
-		FGPUSkinCacheEntry*& InOutEntry
-		);
-
-	/** Dequeue a skin cache entry from the pending skin cache dispatches */
-	static void Dequeue(FGPUSkinCacheEntry* SkinCacheEntry);
-	static void Release(FGPUSkinCacheEntry*& SkinCacheEntry);
-
-	static bool IsEntryValid(FGPUSkinCacheEntry* SkinCacheEntry, int32 Section);
-	static FColor GetVisualizationDebugColor(const FName& GPUSkinCacheVisualizationMode, FGPUSkinCacheEntry* Entry, FGPUSkinCacheEntry* RayTracingEntry, uint32 SectionIndex);
-	ENGINE_API void DrawVisualizationInfoText(const FName& GPUSkinCacheVisualizationMode, FScreenMessageWriter& ScreenMessageWriter) const;
-
-	ENGINE_API uint64 GetExtraRequiredMemoryAndReset();
-
-	static bool IsGPUSkinCacheRayTracingSupported();
-
-	FGPUSkinCacheEntry const* GetSkinCacheEntry(uint32 ComponentId) const;
-	static FRWBuffer* GetPositionBuffer(FRDGBuilder& GraphBuilder, FGPUSkinCacheEntry const* Entry, uint32 SectionIndex);
-	static FRWBuffer* GetPreviousPositionBuffer(FRDGBuilder& GraphBuilder, FGPUSkinCacheEntry const* Entry, uint32 SectionIndex);
-	static FRWBuffer* GetTangentBuffer(FRDGBuilder& GraphBuilder, FGPUSkinCacheEntry const* Entry, uint32 SectionIndex);
-
-#if RHI_RAYTRACING
-	void ProcessRayTracingGeometryToUpdate(FRHICommandList& RHICmdList, FGPUSkinCacheEntry* SkinCacheEntry);
-#endif // RHI_RAYTRACING
-	
-	ENGINE_API static ERHIPipeline GetDispatchPipeline(FRDGBuilder& GraphBuilder);
-
-	ENGINE_API UE::Tasks::FTask Dispatch(FRDGBuilder& GraphBuilder, const UE::Tasks::FTask& PrerequisitesTask, ERHIPipeline Pipeline);
-
-	ENGINE_API void AddAsyncComputeSignal(FRDGBuilder& GraphBuilder);
-	ENGINE_API void AddAsyncComputeWait(FRDGBuilder& GraphBuilder);
-
-	inline ERHIFeatureLevel::Type GetFeatureLevel() const
+		FGPUSkinCacheEntry*& InOutEntry)
 	{
-		return FeatureLevel;
+		return false;
 	}
 
-	inline bool HasWork() const
-	{
-		return !BatchDispatches.IsEmpty();
-	}
+	// Allocates a new slot for dynamic bounds for a mesh with NumSlots sections.
+	ENGINE_API int32 AllocateDynamicMeshBoundsSlot(int32 NumSlots);
 
-	UE_DEPRECATED(5.6, "Use Dispatch instead.")
-	void DoDispatch(FRHICommandList& RHICmdList) {}
-
-	UE_DEPRECATED(5.6, "GetUpdatedFrame is no longer used")
-	static uint32 GetUpdatedFrame(FGPUSkinCacheEntry const*, uint32) { return 0; }
+	// Releases the dynamic mesh bounds slot associated with a mesh.
+	ENGINE_API void ReleaseDynamicMeshBoundsSlot(int32 Offset, int32 NumSlots);
 
 private:
 	friend FGPUSkinCacheEntry;
@@ -220,6 +277,7 @@ private:
 	void DispatchPassExecute(FTaskData& TaskData);
 
 	void TransitionBuffers(FRHICommandList& RHICmdList, TArray<FSkinCacheRWBuffer*>& Buffers, ERHIAccess ToState);
+	void TransitionBufferUAVs(FRHICommandList& RHICmdList, TArray<FRHITransitionInfo, FConcurrentLinearArrayAllocator>& Transitions, const TArray<FSkinCacheRWBuffer*>& InBuffers, TArray<FRHIUnorderedAccessView*>& OutUAVs);
 	void TransitionBufferUAVs(FRHICommandList& RHICmdList, const TArray<FSkinCacheRWBuffer*>& InBuffers, TArray<FRHIUnorderedAccessView*>& OutUAVs);
 
 	TArray<FRWBuffersAllocation*> Allocations;
@@ -234,14 +292,14 @@ private:
 	static void ReleaseSkinCacheEntry(FGPUSkinCacheEntry* SkinCacheEntry);
 	void InvalidateAllEntries();
 
-	uint64 UsedMemoryInBytes;
-	uint64 ExtraRequiredMemory;
-	int32 FlushCounter;
-	bool bRequiresMemoryLimit;
+	uint64 UsedMemoryInBytes = 0;
+	int32 FlushCounter = 0;
+
+	TPimplPtr<FDynamicMeshBoundsBuffer> DynamicMeshBoundsBuffer;
 
 	// For recompute tangents, holds the data required between compute shaders
 	TArray<FSkinCacheRWBuffer> StagingBuffers;
-	int32 CurrentStagingBufferIndex;
+	int32 CurrentStagingBufferIndex = 0;
 
 	ERHIFeatureLevel::Type FeatureLevel;
 	UWorld* World;

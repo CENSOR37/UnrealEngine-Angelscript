@@ -447,13 +447,13 @@ public:
 
 #if WITH_EDITOR
 	/** Set this node unrelated or not. */
-	FORCEINLINE void SetNodeUnrelated(bool bNodeUnrelated)
+	inline void SetNodeUnrelated(bool bNodeUnrelated)
 	{
 		bUnrelated = bNodeUnrelated;
 	}
 
 	/** Determines whether this node is unrelated to the selected nodes or not. */
-	FORCEINLINE bool IsNodeUnrelated() const
+	inline bool IsNodeUnrelated() const
 	{
 		return bUnrelated;
 	}
@@ -857,7 +857,7 @@ public:
 
 	/** Update node size to new value */
 	UE_DEPRECATED(5.6, "Use the version of the function accepting FVector2f")
-	ENGINE_API virtual void ResizeNode(const FVector2D& NewSize) UE_SLATE_DEPRECATED_VECTOR_VIRTUAL_FUNCTION {}
+	virtual void ResizeNode(const FVector2D& NewSize) UE_SLATE_DEPRECATED_VECTOR_VIRTUAL_FUNCTION {}
 	ENGINE_API virtual void ResizeNode(const FVector2f& NewSize);
 
 	/**
@@ -997,6 +997,10 @@ public:
 	 */
 	ENGINE_API void ForEachNodeDirectlyConnectedToOutputs(TFunctionRef<void(UEdGraphNode*)> Func);
 	
+	// snapping
+	ENGINE_API bool IsSnappedToAny(const TSet<TObjectPtr<UObject>>& NodeSet ) const;
+	ENGINE_API UEdGraphNode* GetRootSnappedParent(const TSet<TObjectPtr<UObject>>& NodeSet) const;
+	// snapping
 protected:
 #if WITH_EDITORONLY_DATA
 	/** Internal function used to gather pins from a graph node for localization */

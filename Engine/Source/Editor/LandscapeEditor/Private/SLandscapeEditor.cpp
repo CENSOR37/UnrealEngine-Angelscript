@@ -26,16 +26,6 @@
 
 #define LOCTEXT_NAMESPACE "LandscapeEditor"
 
-namespace UE::Landscape::Private {
-	static bool bEnableRetopoTool = false;
-	static FAutoConsoleVariableRef CVarEnableRetopoTool(
-		TEXT("landscape.EnableRetopologizeTool"),
-		bEnableRetopoTool,
-		TEXT("Enable the Retopologize tool.  The tool will be fully deprecated in UE5.6, but this cvar will enable it for 5.5"),
-		ECVF_Default
-	);
-}
-
 void SLandscapeAssetThumbnail::Construct(const FArguments& InArgs, UObject* Asset, TSharedRef<FAssetThumbnailPool> ThumbnailPool, const FName& ClassThumbnailBrushOverride)
 {
 	FIntPoint ThumbnailSize = InArgs._ThumbnailSize;
@@ -56,13 +46,22 @@ void SLandscapeAssetThumbnail::Construct(const FArguments& InArgs, UObject* Asse
 		AssetThumbnailConfig.AllowAssetStatusThumbnailOverlay = false;
 		AssetThumbnailConfig.ThumbnailLabel = EThumbnailLabel::Type::NoLabel;
 	}
+
+	TSharedRef<SWidget> AssetThumbnailWidget = AssetThumbnail->MakeThumbnailWidget(AssetThumbnailConfig);
+
+	// Disable the tooltip instead of showing a "None" tooltip for invalid assets
+	if (Asset == nullptr)
+	{
+		AssetThumbnailWidget->SetToolTip(TSharedPtr<IToolTip>());
+	}
+
 	ChildSlot
 	[
 		SNew(SBox)
 		.WidthOverride(static_cast<float>(ThumbnailSize.X))
 		.HeightOverride(static_cast<float>(ThumbnailSize.Y))
 		[
-			AssetThumbnail->MakeThumbnailWidget(AssetThumbnailConfig)
+			AssetThumbnailWidget
 		]
 	];
 
@@ -127,7 +126,7 @@ void FLandscapeToolKit::Init(const TSharedPtr<IToolkitHost>& InitToolkitHost)
 	MAP_MODE("ToolMode_Paint");
 #undef MAP_MODE
 
-#define MAP_TOOL(ToolName) CommandList->MapAction(NameToCommandMap.FindChecked("Tool_" ToolName), FUIAction(FExecuteAction::CreateSP(this, &FLandscapeToolKit::OnChangeTool, FName(ToolName)), FCanExecuteAction::CreateSP(this, &FLandscapeToolKit::IsToolEnabled, FName(ToolName)), FIsActionChecked::CreateSP(this, &FLandscapeToolKit::IsToolActive, FName(ToolName)), FIsActionButtonVisible::CreateSP(this, &FLandscapeToolKit::IsToolAvailable, FName(ToolName))));
+#define MAP_TOOL(ToolName) CommandList->MapAction(NameToCommandMap.FindChecked("Tool_" ToolName), FUIAction(FExecuteAction::CreateSP(this, &FLandscapeToolKit::OnChangeTool, FName(ToolName)), FCanExecuteAction::CreateSP(this, &FLandscapeToolKit::IsToolEnabled, FName(ToolName)), FIsActionChecked::CreateSP(this, &FLandscapeToolKit::IsToolActive, FName(ToolName))));
 	MAP_TOOL("NewLandscape");
 	MAP_TOOL("ResizeLandscape");
 	MAP_TOOL("ImportExport");
@@ -141,7 +140,6 @@ void FLandscapeToolKit::Init(const TSharedPtr<IToolkitHost>& InitToolkitHost)
 	MAP_TOOL("Erosion");
 	MAP_TOOL("HydraErosion");
 	MAP_TOOL("Noise");
-	MAP_TOOL("Retopologize");
 	MAP_TOOL("Visibility");
 	MAP_TOOL("BlueprintBrush");
 
@@ -259,10 +257,6 @@ void FLandscapeToolKit::BuildToolPalette(FName PaletteName, class FToolBarBuilde
 		ToolBarBuilder.AddToolBarButton(Commands.ErosionTool);
 		ToolBarBuilder.AddToolBarButton(Commands.HydroErosionTool);
 		ToolBarBuilder.AddToolBarButton(Commands.NoiseTool);
-		if (!Settings->InRestrictiveMode())
-		{
-			ToolBarBuilder.AddToolBarButton(Commands.RetopologizeTool);
-		}
 		ToolBarBuilder.AddToolBarButton(Commands.VisibilityTool);
 
 		ToolBarBuilder.AddToolBarButton(Commands.MirrorTool);
@@ -420,11 +414,6 @@ bool FLandscapeToolKit::IsToolEnabled(FName ToolName) const
 			return true;
 		}
 
-		if (ToolName == "Retopologize")
-		{
-			return UE::Landscape::Private::bEnableRetopoTool && !LandscapeEdMode->CanHaveLandscapeLayersContent();
-		}
-
 		// Other tools are available if there is an existing landscape.
 		if (LandscapeEdMode->GetLandscapeList().Num() > 0)
 		{
@@ -433,21 +422,6 @@ bool FLandscapeToolKit::IsToolEnabled(FName ToolName) const
 	}
 
 	return false;
-}
-
-bool FLandscapeToolKit::IsToolAvailable(FName ToolName) const
-{
-	// Hide Tools that are available in Edit Layers only
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode != nullptr)
-	{
-		if ((ToolName == "BlueprintBrush" || ToolName == "Erase") && !LandscapeEdMode->CanHaveLandscapeLayersContent())
-		{
-			return false;
-		}
-	}
-
-	return true;
 }
 
 bool FLandscapeToolKit::IsToolActive(FName ToolName) const
@@ -646,11 +620,11 @@ FText SLandscapeEditor::GetErrorText() const
 		{
 			if (LandscapeEdMode->NewLandscapePreviewMode != ENewLandscapePreviewMode::None)
 			{
-				return LOCTEXT("IsFLError_create", "Can't create landscape with a feature level less than SM4!");
+				return LOCTEXT("IsFLError_create", "Can't create landscape with a feature level less than SM5!");
 			}
 			else
 			{
-				return LOCTEXT("IsFLError_edit", "Can't edit landscape with a feature level less than SM4!");
+				return LOCTEXT("IsFLError_edit", "Can't edit landscape with a feature level less than SM5!");
 			}
 		}
 		case ELandscapeEditingState::NoLandscape:
@@ -773,14 +747,6 @@ bool FLandscapeToolKit::GetIsPropertyVisibleFromProperty(const FProperty& Proper
 				return false;
 			}
 		}
-		if (Property.HasMetaData("ShowForLandscapeLayerSystem"))
-		{
-			if (!LandscapeEdMode->HasLandscapeLayersContent())
-			{
-				return false;
-			}
-		}
-
 		return true;
 	}
 

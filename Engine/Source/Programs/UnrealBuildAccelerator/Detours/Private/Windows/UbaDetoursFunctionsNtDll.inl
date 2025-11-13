@@ -774,7 +774,10 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 			if (!CanDetour(createFileName))
 				suppressCreateFileDetour = true;
 			else if (!FixPath(fileName, createFileName))
-				UBA_ASSERTF(false, L"FixPath failed for string '%ls'", createFileName);
+			{
+				DEBUG_LOG(L"FixPath failed for string '%ls'", createFileName);
+				suppressCreateFileDetour = true;
+			}
 
 			// TODO: Instead of using t_createFileFileName.. should we just resolve the path from ObjectAttributes->RootDirectory?
 			ObjectAttributes->RootDirectory = nullptr;
@@ -1194,7 +1197,12 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 
 	if (lpFileName[0] == '^') // It is a HANDLE from session process
 	{
-		UBA_ASSERTF(!isWrite, TC("Mapped file cant be open for write (%s)"), info.originalName);
+		if (isWrite)
+		{
+			Rpc_WriteLogf(TC("Mapped file %s cant be open for write (%s)"), lpFileName, info.originalName);
+			UBA_ASSERTF(false, TC("Mapped file %s cant be open for write (%s)"), lpFileName, info.originalName);
+			return STATUS_ACCESS_DENIED;
+		}
 
 		const wchar_t* handleStr = lpFileName + 1;
 		const wchar_t* handleStrEnd = wcschr(handleStr, '-');
@@ -1216,7 +1224,7 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 		{
 			Rpc_WriteLogf(L"Can't duplicate handle 0x%llx (%ls) for file %ls (Error %u)", uintptr_t(mappingHandle), lpFileName, info.originalName, GetLastError());
 			UBA_ASSERTF(info.trueFileMapHandle, L"Can't duplicate handle 0x%llx (%ls) for file %ls (Error %u)", uintptr_t(mappingHandle), lpFileName, info.originalName, GetLastError());
-			return STATUS_UNSUCCESSFUL;
+			return STATUS_ACCESS_DENIED;
 		}
 
 		lookupLock.Leave();
@@ -1283,7 +1291,7 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 				if (!isWrite)
 				{
 					*hFileHandle = INVALID_HANDLE_VALUE;
-					DEBUG_LOG_DETOURED(funcName, L"NOTEXISTS (%ls) -> Error", fileName.data);
+					DEBUG_LOG_DETOURED(funcName, L"NOTEXISTS1 (%ls) -> Error", fileName.data);
 					return STATUS_OBJECT_NAME_NOT_FOUND;
 				}
 
@@ -1300,7 +1308,7 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 				if (res2 != STATUS_SUCCESS)
 				{
 					*hFileHandle = INVALID_HANDLE_VALUE;
-					DEBUG_LOG_DETOURED(funcName, L"NOTEXISTS (%ls) -> Error", fileName.data);
+					DEBUG_LOG_DETOURED(funcName, L"NOTEXISTS2 (%ls) -> Error", fileName.data);
 					return res2;
 				}
 
@@ -1602,6 +1610,11 @@ NTSTATUS NTAPI Detoured_NtClose(HANDLE handle)
 				u64 size;
 				Rpc_CreateFileW(fixedName, fileNameKey, AccessFlag_Write, temp, sizeof_array(temp), size, fo->closeId, true);
 			}
+
+			PROCESS_MEMORY_COUNTERS_EX pmc;
+			GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pmc, sizeof(pmc));
+			AtomicMax(g_stats.peakMemory, pmc.PagefileUsage);
+
 
 			if (!fo->newName.empty())
 			{

@@ -12,57 +12,21 @@
 #include "Channels/MovieSceneChannel.h"
 #include "MovieSceneSection.h"
 #include "MovieSceneTrack.h"
+#include "SequencerCommonHelpers.h"
 
 namespace UE::Sequencer
 {
 
-void FKeySelection::RemoveDuplicateKeys(TArrayView<FKeyHandle> KeyHandles)
-{
-	TMap<TViewModelPtr<FChannelModel>, TArray<FKeyHandle> > ChannelToKeyHandles;
-
-	for (const FKeyHandle& KeyHandle : KeyHandles)
-	{
-		TViewModelPtr<FChannelModel> ChannelModel = GetModelForKey(KeyHandle);
-		if (ChannelModel)
-		{
-			if (FMovieSceneChannel* Channel = ChannelModel->GetChannel())
-			{
-				if (Channel->GetIndex(KeyHandle) == INDEX_NONE)
-				{
-					continue;
-				}
-
-				FFrameNumber KeyTime;
-				Channel->GetKeyTime(KeyHandle, KeyTime);
-
-				TArray<FFrameNumber> OutKeyTimes;
-				TArray<FKeyHandle> OutKeyHandles;
-				Channel->GetKeys(TRange<FFrameNumber>(KeyTime, KeyTime), &OutKeyTimes, &OutKeyHandles);
-				OutKeyHandles.Remove(KeyHandle);
-
-				ChannelToKeyHandles.FindOrAdd(ChannelModel).Append(OutKeyHandles);
-			}
-		}
-	}
-
-	for (TPair<TViewModelPtr<FChannelModel>, TArray<FKeyHandle> >& ChannelToKey : ChannelToKeyHandles)
-	{
-		TViewModelPtr<FChannelModel> ChannelModel = ChannelToKey.Key;
-		ChannelModel->GetSection()->Modify();
-		ChannelModel->GetChannel()->DeleteKeys(ChannelToKey.Value);
-	}
-}
-
 void FKeySelection::Deselect(FKeyHandle InKey)
 {
-	RemoveDuplicateKeys(MakeArrayView(&InKey, 1));
+	SequencerHelpers::RemoveDuplicateKeys(*this, MakeArrayView(&InKey, 1));
 
 	TUniqueFragmentSelectionSet<FKeyHandle, FChannelModel>::Deselect(InKey);
 }
 
 void FKeySelection::Empty()
 {
-	RemoveDuplicateKeys(MakeArrayView(GetSelected().Array()));
+	SequencerHelpers::RemoveDuplicateKeys(*this, MakeArrayView(GetSelected().Array()));
 
 	TUniqueFragmentSelectionSet<FKeyHandle, FChannelModel>::Empty();
 }
@@ -212,7 +176,8 @@ void FSequencerSelection::PreBroadcastChangeEvent()
 		bool bFound = false;
 		bool bAnyIndirectSelection = false;
 
-		TSharedPtr<IObjectBindingExtension> ObjectBindingItem = OutlinerItem.AsModel()->FindAncestorOfType<IObjectBindingExtension>(true);
+		const TSet<TViewModelPtr<IObjectBindingExtension>> ObjectBindingAncestors = OutlinerItem.AsModel()->GetAncestorsOfType<IObjectBindingExtension>(true).Populate<TSet>();
+
 
 		for (TViewModelPtr<IOutlinerExtension> IndirectItem : IterateIndirectOutlinerSelection())
 		{
@@ -224,9 +189,9 @@ void FSequencerSelection::PreBroadcastChangeEvent()
 				break;
 			}
 
-			for (TSharedPtr<IObjectBindingExtension> IndirectObjectBindingItem : IndirectItem.AsModel()->GetAncestorsOfType<IObjectBindingExtension>(true))
+			for (TViewModelPtr<IObjectBindingExtension> IndirectObjectBindingItem : IndirectItem.AsModel()->GetAncestorsOfType<IObjectBindingExtension>(true))
 			{
-				if (IndirectObjectBindingItem == ObjectBindingItem)
+				if (ObjectBindingAncestors.Contains(IndirectObjectBindingItem))
 				{
 					bFound = true;
 					break;
@@ -253,9 +218,9 @@ FIndirectOutlinerSelectionIterator FSequencerSelection::IterateIndirectOutlinerS
 	return FIndirectOutlinerSelectionIterator{ &NodesWithKeysOrSections };
 }
 
-TArray<FGuid> FSequencerSelection::GetBoundObjectsGuids()
+TSet<FGuid> FSequencerSelection::GetBoundObjectsGuids()
 {
-	TArray<FGuid> OutGuids;
+	TSet<FGuid> OutGuids;
 
 	for (const TWeakViewModelPtr<IOutlinerExtension>& WeakModel : NodesWithKeysOrSections)
 	{
@@ -270,7 +235,7 @@ TArray<FGuid> FSequencerSelection::GetBoundObjectsGuids()
 		}
 	}
 
-	if (OutGuids.Num() == 0)
+	if (OutGuids.IsEmpty())
 	{
 		for (FViewModelPtr Model : Outliner)
 		{

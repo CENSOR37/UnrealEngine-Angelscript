@@ -2,27 +2,30 @@
 
 #pragma once
 
-#include "Styling/SlateStyle.h"
+#include "StateTreeStyle.h"
+
+#define UE_API STATETREEEDITORMODULE_API
 
 enum class EStateTreeStateSelectionBehavior : uint8;
 enum class EStateTreeStateType : uint8;
 
 class ISlateStyle;
 
-class STATETREEEDITORMODULE_API FStateTreeEditorStyle
-	: public FSlateStyleSet
+class FStateTreeEditorStyle : public FStateTreeStyle
 {
 public:
-	static FStateTreeEditorStyle& Get();
-	
-	static const FSlateBrush* GetBrushForSelectionBehaviorType(EStateTreeStateSelectionBehavior InBehaviour, bool bHasChildren, EStateTreeStateType StateType);	
+	static UE_API FStateTreeEditorStyle& Get();
+
+	static UE_API const FSlateBrush* GetBrushForSelectionBehaviorType(EStateTreeStateSelectionBehavior InSelectionBehavior, bool bInHasChildren, EStateTreeStateType InStateType);
 
 protected:
 	friend class FStateTreeEditorModule;
 
-	static void Register();
-	static void Unregister();
+	static UE_API void Register();
+	static UE_API void Unregister();
 
 private:
-	FStateTreeEditorStyle();
+	UE_API FStateTreeEditorStyle();
 };
+
+#undef UE_API

@@ -18,6 +18,7 @@ namespace TraceServices
 struct FAggregatedTimingStats
 {
 	uint64 InstanceCount = 0;
+	double AverageInstanceCount = 0.0;
 	double TotalInclusiveTime = 0.0;
 	double MinInclusiveTime = DBL_MAX;
 	double MaxInclusiveTime = -DBL_MAX;
@@ -92,7 +93,8 @@ public:
 											BucketMappingFunc BucketMapper,
 											const TArray<FFrameData>& Frames,
 											TSharedPtr<FCancellationToken> CancellationToken,
-											TMap<BucketKeyType, FAggregatedTimingStats>& Result)
+											TMap<BucketKeyType, FAggregatedTimingStats>& Result,
+											double RatioOfThreadsToUse)
 	{
 		TMap<BucketKeyType, FInternalFrameAggregationEntry> GlobalResult;
 		TMap<BucketKeyType, FAggregatedTimingStats> InitialTimerMap;
@@ -124,8 +126,7 @@ public:
 		}
 
 		TQueue<TSharedPtr<TMap<BucketKeyType, FAggregatedTimingStats>>, EQueueMode::Mpsc> FrameResultsQueue;
-
-		constexpr float RatioOfThreadsToUse = 0.75f;
+		
 		int32 NumTasks = FMath::Max(1, (int32)((float)GThreadPool->GetNumThreads() * RatioOfThreadsToUse));
 		NumTasks = FMath::Min((int32)NumTasks, Frames.Num());
 		int32 FramesPerTask = Frames.Num() / NumTasks;
@@ -168,9 +169,6 @@ public:
 					{
 						FAggregatedTimingStats& FrameStats = FrameResultIterator->Value;
 						FAggregatedTimingStats& TaskResultStats = TaskResultIterator->Value;
-
-						// TODO: Add Instance Count per frame column
-						// ResultStats.InstanceCount = (ResultStats.InstanceCount * Index + FrameStats.InstanceCount) / (Index + 1);
 
 						TaskResultStats.InstanceCount += FrameStats.InstanceCount;
 
@@ -234,9 +232,6 @@ public:
 				FAggregatedTimingStats& TaskStats = TaskResultIterator->Value;
 				FAggregatedTimingStats& ResultStats = ResultIterator->Value.Inner.Stats;
 
-				// TODO: Add Instance Count per frame column
-				// ResultStats.InstanceCount = (ResultStats.InstanceCount * Index + FrameStats.InstanceCount) / (Index + 1);
-
 				ResultStats.InstanceCount += TaskStats.InstanceCount;
 
 				ResultStats.TotalInclusiveTime += TaskStats.TotalInclusiveTime;
@@ -277,6 +272,7 @@ public:
 		{
 			KV.Value.Inner.Stats.AverageInclusiveTime = KV.Value.Inner.Stats.TotalInclusiveTime / FramesNum;
 			KV.Value.Inner.Stats.AverageExclusiveTime = KV.Value.Inner.Stats.TotalExclusiveTime / FramesNum;
+			KV.Value.Inner.Stats.AverageInstanceCount = static_cast<double>(KV.Value.Inner.Stats.InstanceCount) / FramesNum;
 
 			Result.Add(KV.Key, KV.Value.Inner.Stats);
 		}
@@ -525,6 +521,7 @@ private:
 		double InvCount = 1.0f / static_cast<double>(Stats.InstanceCount);
 		Stats.AverageInclusiveTime = Stats.TotalInclusiveTime * InvCount;
 		Stats.AverageExclusiveTime = Stats.TotalExclusiveTime * InvCount;
+		Stats.AverageInstanceCount = static_cast<double>(Stats.InstanceCount);
 
 		if (ComputeMedian)
 		{

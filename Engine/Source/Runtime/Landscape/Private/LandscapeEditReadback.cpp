@@ -61,7 +61,7 @@ void InitTask_GameThread(FLandscapeEditReadbackTaskImpl& Task, UTexture2D const*
 }
 
 /** Initialize the read back task resources. */
-bool InitTask_RenderThread(FLandscapeEditReadbackTaskImpl& Task)
+bool InitTask_RenderThread(FRHICommandListImmediate& RHICmdList, FLandscapeEditReadbackTaskImpl& Task)
 {
 	using namespace UE::Landscape::Private;
 
@@ -78,7 +78,7 @@ bool InitTask_RenderThread(FLandscapeEditReadbackTaskImpl& Task)
 				FRHITextureCreateDesc::Create2D(TEXT("LandscapeEditReadbackTask"), MipWidth, MipHeight, Task.Format)
 				.SetFlags(ETextureCreateFlags::CPUReadback);
 
-			Task.StagingTextures[MipIndex] = RHICreateTexture(Desc);
+			Task.StagingTextures[MipIndex] = RHICmdList.CreateTexture(Desc);
 		}
 
 		Task.StagingTexturesAllocatedSize += CalcTextureSize(Task.Size.X, Task.Size.Y, Task.Format, Task.NumMips);
@@ -328,8 +328,6 @@ FLandscapeEditLayerReadback::~FLandscapeEditLayerReadback()
 	{
 		GReadbackTaskPool.Free(TaskHandle);
 	}
-
-	ensure(!bLastReadbackWasIntermediate);  // Expecting intermediate render data to always be cleaned up by a regular render.  It shouldn't escape the lifetime of this object.
 }
 
 bool FLandscapeEditLayerReadback::SetHash(uint64 InHash)
@@ -337,16 +335,6 @@ bool FLandscapeEditLayerReadback::SetHash(uint64 InHash)
 	const bool bChanged = InHash != Hash;
 	Hash = InHash;
 	return bChanged;
-}
-
-void FLandscapeEditLayerReadback::SetLastReadbackWasIntermediate(bool bValue)
-{
-	bLastReadbackWasIntermediate = bValue;
-}
-
-bool FLandscapeEditLayerReadback::GetLastReadbackWasIntermediate() const
-{
-	return bLastReadbackWasIntermediate;
 }
 
 void FLandscapeEditLayerReadback::Enqueue(UTexture2D const* InSourceTexture, FReadbackContext&& InReadbackContext)
@@ -358,7 +346,7 @@ void FLandscapeEditLayerReadback::Enqueue(UTexture2D const* InSourceTexture, FRe
 
 		ENQUEUE_RENDER_COMMAND(FLandscapeEditLayerReadback_Queue)([TaskHandle](FRHICommandListImmediate& RHICmdList)
 		{
-			InitTask_RenderThread(GReadbackTaskPool.Pool[TaskHandle]);
+			InitTask_RenderThread(RHICmdList, GReadbackTaskPool.Pool[TaskHandle]);
 			KickTask_RenderThread(RHICmdList, GReadbackTaskPool.Pool[TaskHandle]);
 		});
 	}

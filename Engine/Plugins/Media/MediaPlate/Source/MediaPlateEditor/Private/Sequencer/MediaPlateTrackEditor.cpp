@@ -10,6 +10,7 @@
 #include "MediaPlate.h"
 #include "MediaPlateComponent.h"
 #include "MediaPlaylist.h"
+#include "Misc/ITransaction.h"
 #include "Misc/MessageDialog.h"
 #include "Modules/ModuleManager.h"
 #include "MovieSceneObjectBindingID.h"
@@ -111,13 +112,15 @@ void FMediaPlateTrackEditor::HandleAddMediaTrackToObjectBindingMenuEntryExecute(
 	{
 		if (InObjectBindingID.IsValid())
 		{
-			// Add media track.
-			UMovieSceneMediaTrack* NewObjectTrack = FocusedMovieScene->AddTrack<UMovieSceneMediaTrack>(InObjectBindingID);
-			NewObjectTrack->SetDisplayName(LOCTEXT("MediaTrackName", "Media"));
-
-			if (GetSequencer().IsValid())
+			// Add media track.			
+			if (UMovieSceneMediaTrack* NewObjectTrack = FocusedMovieScene->AddTrack<UMovieSceneMediaTrack>(InObjectBindingID))
 			{
-				GetSequencer()->OnAddTrack(NewObjectTrack, InObjectBindingID);
+				NewObjectTrack->SetDisplayName(LOCTEXT("MediaTrackName", "Media"));
+
+				if (GetSequencer().IsValid())
+				{
+					GetSequencer()->OnAddTrack(NewObjectTrack, InObjectBindingID);
+				}
 			}
 		}
 	}
@@ -185,19 +188,31 @@ void FMediaPlateTrackEditor::AddTrackForComponent(UMediaPlateComponent* Componen
 	// Make sure the media plate's player is not playing
 	Component->Close();
 
+	// Helper function to implement the "apply to all" logic and response tracking over multiple operations.
+	auto AskForDisable = [](const FText& InMessage, FDialogResponseInfo& InResponseInfo)
+	{
+		// We are using the current transaction id to establish a context for our response info.
+		const FGuid CurrentContextId = GUndo ? GUndo->GetContext().TransactionId : FGuid();
+
+		// See if we need to ask again or can reuse previous answer.	
+		if (!InResponseInfo.ContextId.IsValid() || InResponseInfo.ContextId != CurrentContextId || !InResponseInfo.bAll)
+		{
+			const EAppReturnType::Type Reply = FMessageDialog::Open(EAppMsgType::YesNoYesAllNoAll, InMessage);
+			InResponseInfo.ContextId = CurrentContextId;
+			InResponseInfo.bAll = Reply == EAppReturnType::YesAll || Reply == EAppReturnType::NoAll;
+			InResponseInfo.bApply = Reply == EAppReturnType::Yes || Reply == EAppReturnType::YesAll;
+		}
+		return InResponseInfo.bApply;
+	};
+
 	// Does the media plate have autoplay?
 	if (Component->bAutoPlay)
 	{
 		// Ask the user if it can be disabled.
-		EAppReturnType::Type YesNoCancelReply = FMessageDialog::Open(EAppMsgType::YesNo,
-			LOCTEXT("Prompt_DisableAutoplay", "Would you like to disable autoplay on the MediaPlate actor (recommended)?"));
-
-		switch (YesNoCancelReply)
+		if (AskForDisable(LOCTEXT("Prompt_DisableAutoplay", "Would you like to disable autoplay on the MediaPlate actor (recommended)?"), LastAutoPlayDisableResponse))
 		{
-			case EAppReturnType::Yes:
-				Component->Modify();
-				Component->bAutoPlay = false;
-				break;
+			Component->Modify();
+			Component->bAutoPlay = false;
 		}
 	}
 
@@ -205,10 +220,7 @@ void FMediaPlateTrackEditor::AddTrackForComponent(UMediaPlateComponent* Componen
 	if (Component->bEnableAudio)
 	{
 		// Ask the user if it can be disabled.
-		const EAppReturnType::Type Reply = FMessageDialog::Open(EAppMsgType::YesNo,
-			LOCTEXT("Prompt_DisableAudio", "Would you like to disable audio on the MediaPlate actor (recommended)?"));
-
-		if (Reply == EAppReturnType::Yes)
+		if (AskForDisable(LOCTEXT("Prompt_DisableAudio", "Would you like to disable audio on the MediaPlate actor (recommended)?"), LastAudioDisableResponse))
 		{
 			Component->Modify();
 			Component->SetEnableAudio(false);

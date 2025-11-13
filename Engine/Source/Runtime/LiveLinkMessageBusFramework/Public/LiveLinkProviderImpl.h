@@ -8,6 +8,8 @@
 #include "LiveLinkProvider.h"
 #include "MessageEndpoint.h"
 
+#define UE_API LIVELINKMESSAGEBUSFRAMEWORK_API
+
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 // Subject that the application has told us about
 struct FTrackedSubject
@@ -29,7 +31,7 @@ struct FTrackedSubject
 };
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-struct LIVELINKMESSAGEBUSFRAMEWORK_API FLiveLinkProvider : public ILiveLinkProvider
+struct FLiveLinkProvider : public ILiveLinkProvider
 {
 private:
 	const FString ProviderName;
@@ -53,12 +55,13 @@ private:
 
 private:
 	//Message bus message handlers
-	void HandlePingMessage(const FLiveLinkPingMessage& Message,
-						   const TSharedRef<class IMessageContext, ESPMode::ThreadSafe>& Context);
+	// Handles ping message and sends back a pong
+	void HandlePingMessage(const FLiveLinkPingMessage& Message, const TSharedRef<class IMessageContext, ESPMode::ThreadSafe>& Context);
+
 	void HandleHeartbeat(const FLiveLinkHeartbeatMessage& Message,
 						 const TSharedRef<class IMessageContext, ESPMode::ThreadSafe>& Context);
 	// End message bus message handlers
-	
+
 	FTrackedSubject& GetTrackedSubject(const FName& SubjectName);
 
 	void SendSubject(FName SubjectName, const struct FTrackedSubject& Subject);
@@ -84,24 +87,31 @@ private:
 	struct FLiveLinkSerializedFrameData SerializeAnimationData(struct FLiveLinkAnimationFrameData* AnimData);
 
 protected:
+	// Get the minimum supported version of livelink clients that can connect to this provider.
+	UE_API static int32 GetSupportedLiveLinkVersion();
+
 	// Update connected addresses and send information to the connected source
-	void HandleConnectMessage(const FLiveLinkConnectMessage& Message, const TSharedRef<class IMessageContext, ESPMode::ThreadSafe>& Context);
+	UE_API void HandleConnectMessage(const FLiveLinkConnectMessage& Message, const TSharedRef<class IMessageContext, ESPMode::ThreadSafe>& Context);
 
 	// Create the message bus message endoing responsble for dispatching message bus messages to their respective handlers
-	void CreateMessageEndpoint(struct FMessageEndpointBuilder& EndpointBuilder);
+	UE_API void CreateMessageEndpoint(struct FMessageEndpointBuilder& EndpointBuilder);
 	
 	// Get the addresses of all connected instances.
-	void GetConnectedAddresses(TArray<FMessageAddress>& Addresses);
+	UE_API void GetConnectedAddresses(TArray<FMessageAddress>& Addresses);
 
 	// Validate our current connections, removing those that have timed out.
-	void ValidateConnections();
+	UE_API void ValidateConnections();
 
 	// Close a connection using its address.
-	void CloseConnection(FMessageAddress Address);
+	UE_API void CloseConnection(FMessageAddress Address);
 
 	// Get the cached data struct for a subject
-	TPair<UClass*, FLiveLinkStaticDataStruct*> GetLastSubjectStaticDataStruct(FName SubjectName);
+	UE_API TPair<UClass*, FLiveLinkStaticDataStruct*> GetLastSubjectStaticDataStruct(FName SubjectName);
 
+	// Invoked by MessageBus when a node is registered or unregistered.
+	virtual void OnMessageBusNotification(const FMessageBusNotification& Notification) {}
+
+	// Send message (only to connected addresses)
 	template<typename MessageType>
 	void SendMessage(MessageType* Message, EMessageFlags Flags = EMessageFlags::None)
 	{
@@ -118,28 +128,31 @@ protected:
 		}
 	}
 
+	// Send message to a specific address.
 	template<typename MessageType>
-	void SendMessage(MessageType* Message, const FMessageAddress& Address, EMessageFlags Flags = EMessageFlags::None)
+	void SendMessage(MessageType* Message, const FMessageAddress& Address, EMessageFlags Flags = EMessageFlags::None, const TMap<FName, FString>& Annotations = {})
 	{
 		if (!Message || !Address.IsValid())
 		{
 			return;
 		}
 
-		MessageEndpoint->Send(Message, Flags, {}, nullptr, { Address }, FTimespan::Zero(), FDateTime::MaxValue());
+		MessageEndpoint->Send(Message, Flags, Annotations, nullptr, { Address }, FTimespan::Zero(), FDateTime::MaxValue());
 	}
 
+	// Send message to a list of addresses.
 	template<typename MessageType>
-	void SendMessage(MessageType* Message, const TArray<FMessageAddress>& Addresses, EMessageFlags Flags = EMessageFlags::None)
+	void SendMessage(MessageType* Message, const TArray<FMessageAddress>& Addresses, EMessageFlags Flags = EMessageFlags::None, const TMap<FName, FString>& Annotations = {})
 	{
 		if (!Message || !Addresses.Num())
 		{
 			return;
 		}
 
-		MessageEndpoint->Send(Message, Flags, {}, nullptr, Addresses, FTimespan::Zero(), FDateTime::MaxValue());
+		MessageEndpoint->Send(Message, Flags, Annotations, nullptr, Addresses, FTimespan::Zero(), FDateTime::MaxValue());
 	}
 
+	// Broadcast message on the network.
 	template<typename MessageType>
 	void Publish(MessageType* Message)
 	{
@@ -151,6 +164,7 @@ protected:
 		MessageEndpoint->Publish(Message);
 	}
 
+	// Subscribe to a message that's been published.
 	template<typename MessageType>
 	void Subscribe()
 	{
@@ -160,11 +174,13 @@ protected:
 		}
 	}
 
+	// Get the name of this provider.
 	const FString& GetProviderName() const
 	{
 		return ProviderName;
 	}
 	
+	// Get the name of this machine.
 	const FString& GetMachineName() const
 	{
 		return MachineName;
@@ -191,41 +207,43 @@ protected:
 	}
 
 	// Send a clear subject message to indicate that the subject should be removed from the connected client.
-	void SendClearSubjectToConnections(FName SubjectName);
+	UE_API void SendClearSubjectToConnections(FName SubjectName);
 
 	// Get the MessageBus address of the provider.
-	FMessageAddress GetEndpointAddress() const;
+	UE_API FMessageAddress GetEndpointAddress() const;
 
 	// Constructor for derived classes that allows specifying that no endpoint should be created.
-	FLiveLinkProvider(const FString& InProviderName, bool bInCreateEndpoint);
+	UE_API FLiveLinkProvider(const FString& InProviderName, bool bInCreateEndpoint);
 
 public:
-	FLiveLinkProvider(const FString& InProviderName);
+	UE_API FLiveLinkProvider(const FString& InProviderName);
 
-	FLiveLinkProvider(const FString& InProviderName, struct FMessageEndpointBuilder&& EndpointBuilder);
+	UE_API FLiveLinkProvider(const FString& InProviderName, struct FMessageEndpointBuilder&& EndpointBuilder);
 
-	virtual ~FLiveLinkProvider() override;
+	UE_API virtual ~FLiveLinkProvider() override;
 
-	virtual void UpdateSubject(const FName& SubjectName, const TArray<FName>& BoneNames, const TArray<int32>& BoneParents);
+	UE_API virtual void UpdateSubject(const FName& SubjectName, const TArray<FName>& BoneNames, const TArray<int32>& BoneParents);
 
-	virtual bool UpdateSubjectStaticData(const FName SubjectName, TSubclassOf<ULiveLinkRole> Role, FLiveLinkStaticDataStruct&& StaticData, const TMap<FName, FString>& ExtraAnnotations = {}) override;
+	UE_API virtual bool UpdateSubjectStaticData(const FName SubjectName, TSubclassOf<ULiveLinkRole> Role, FLiveLinkStaticDataStruct&& StaticData, const TMap<FName, FString>& ExtraAnnotations = {}) override;
 
-	virtual void ClearSubject(const FName& SubjectName);
+	UE_API virtual void ClearSubject(const FName& SubjectName);
 
-	virtual void RemoveSubject(const FName SubjectName) override;
+	UE_API virtual void RemoveSubject(const FName SubjectName) override;
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
+UE_API PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	virtual void UpdateSubjectFrame(const FName& SubjectName, const TArray<FTransform>& BoneTransforms, const TArray<FLiveLinkCurveElement>& CurveData, double Time);
 
-	virtual void UpdateSubjectFrame(const FName& SubjectName, const TArray<FTransform>& BoneTransforms, const TArray<FLiveLinkCurveElement>& CurveData,
+	UE_API virtual void UpdateSubjectFrame(const FName& SubjectName, const TArray<FTransform>& BoneTransforms, const TArray<FLiveLinkCurveElement>& CurveData,
 									const FLiveLinkMetaData& MetaData, double Time);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+UE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	virtual bool UpdateSubjectFrameData(const FName SubjectName, FLiveLinkFrameDataStruct&& FrameData, const TMap<FName, FString>& ExtraAnnotations = {}) override;
 
-	virtual bool HasConnection() const override;
+	UE_API virtual bool HasConnection() const override;
 
-	virtual FDelegateHandle RegisterConnStatusChangedHandle(const FLiveLinkProviderConnectionStatusChanged::FDelegate& ConnStatusChanged) override;
+	UE_API virtual FDelegateHandle RegisterConnStatusChangedHandle(const FLiveLinkProviderConnectionStatusChanged::FDelegate& ConnStatusChanged) override;
 
-	virtual void UnregisterConnStatusChangedHandle(FDelegateHandle Handle) override;
+	UE_API virtual void UnregisterConnStatusChangedHandle(FDelegateHandle Handle) override;
 };
+
+#undef UE_API

@@ -212,7 +212,6 @@ enum class EUsdListPosition : uint8
  * these types from USD.
  */
 USTRUCT(BlueprintType)
-
 struct FMatrix2D
 {
 	GENERATED_BODY()
@@ -222,6 +221,8 @@ struct FMatrix2D
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "USD")
 	FVector2D Row1 = FVector2D(0.0, 1.0);
+
+	bool operator==(const FMatrix2D& Other) const = default;
 };
 
 /**
@@ -229,7 +230,6 @@ struct FMatrix2D
  * these types from USD.
  */
 USTRUCT(BlueprintType)
-
 struct FMatrix3D
 {
 	GENERATED_BODY()
@@ -242,6 +242,65 @@ struct FMatrix3D
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "USD")
 	FVector Row2 = FVector(0.0, 0.0, 1.0);
+
+	bool operator==(const FMatrix3D& Other) const = default;
+};
+
+struct FSdfTimeCode
+{
+	double Time;
+
+	UNREALUSDWRAPPER_API FSdfTimeCode(double Time = 0.0);
+	bool operator==(const FSdfTimeCode& Other) const = default;
+	UNREALUSDWRAPPER_API operator double() const;
+};
+
+struct FSdfAssetPath
+{
+	FString AssetPath;
+	FString ResolvedPath;
+
+	UNREALUSDWRAPPER_API FSdfAssetPath(const FString& AssetPath = {}, const FString& ResolvedPath = {});
+	bool operator==(const FSdfAssetPath& Other) const = default;
+	UNREALUSDWRAPPER_API operator FString() const;
+};
+
+struct FQuat4h
+{
+	FFloat16 X;
+	FFloat16 Y;
+	FFloat16 Z;
+	FFloat16 W;
+
+	UNREALUSDWRAPPER_API FQuat4h(float X = 0.0f, float Y = 0.0f, float Z = 0.0f, float W = 0.0f);
+	UNREALUSDWRAPPER_API FQuat4h(const FQuat4f& Quat);
+	bool operator==(const FQuat4h& Other) const = default;
+	UNREALUSDWRAPPER_API operator FQuat4f() const;
+};
+
+struct FVector3h
+{
+	FFloat16 X;
+	FFloat16 Y;
+	FFloat16 Z;
+
+	UNREALUSDWRAPPER_API FVector3h(float X = 0.0f, float Y = 0.0f, float Z = 0.0f);
+	UNREALUSDWRAPPER_API FVector3h(const FVector3f& Vec);
+	bool operator==(const FVector3h& Other) const = default;
+	UNREALUSDWRAPPER_API operator FVector3f() const;
+};
+
+struct FVector4h
+{
+	FFloat16 X;
+	FFloat16 Y;
+	FFloat16 Z;
+	FFloat16 W;
+
+	UNREALUSDWRAPPER_API FVector4h(float X = 0.0f, float Y = 0.0f, float Z = 0.0f, float W = 0.0f);
+	UNREALUSDWRAPPER_API FVector4h(const FVector4f& Vec);
+	bool operator==(const FVector4h& Other) const = default;
+	UNREALUSDWRAPPER_API operator FVector4f() const;
 };
 
 class IUnrealUSDWrapperModule : public IModuleInterface
@@ -350,9 +409,11 @@ public:
 	/**
 	 * Get the singleton, persistent stage used as a clipboard for prim cut/copy/paste operations.
 	 * WARNING: This stage may remain open indefinitely! If you use this directly, be aware that there may be unintended
-	 * consequences (e.g. a sublayer added to this stage may never fully close)
+	 * consequences (e.g. a sublayer added to this stage may never fully close). When invoking a paste or clear of the
+	 * clipboard stage when it is unknown whether a previous cut or copy was done, setting the bCreateIfNeeded parameter
+	 * to false will avoid needlessly creating the stage.
 	 */
-	UNREALUSDWRAPPER_API static UE::FUsdStage GetClipboardStage();
+	UNREALUSDWRAPPER_API static UE::FUsdStage GetClipboardStage(bool bCreateIfNeeded = true);
 
 	/** Returns all the stages that are currently opened in the USD utils stage cache, shared between C++ and Python */
 	UNREALUSDWRAPPER_API static TArray<UE::FUsdStage> GetAllStagesFromCache();
@@ -415,6 +476,9 @@ namespace UnrealIdentifiers
 	extern UNREALUSDWRAPPER_API const pxr::TfToken LOD;
 	extern UNREALUSDWRAPPER_API const pxr::TfToken LodSubtreeAPI;
 	extern UNREALUSDWRAPPER_API const pxr::TfToken UnrealLodSubtreeLevels;
+
+	extern UNREALUSDWRAPPER_API const pxr::TfToken SubdivisionAPI;
+	extern UNREALUSDWRAPPER_API const pxr::TfToken SubdivisionLevel;
 
 	/* Attribute name when assigning Unreal materials to UsdGeomMeshes */
 	extern UNREALUSDWRAPPER_API const pxr::TfToken MaterialAssignment;
@@ -508,6 +572,18 @@ namespace UnrealIdentifiers
 	extern UNREALUSDWRAPPER_API const pxr::TfToken CollapsingAllow;
 	extern UNREALUSDWRAPPER_API const pxr::TfToken CollapsingDefault;
 	extern UNREALUSDWRAPPER_API const pxr::TfToken CollapsingNever;
+
+	extern UNREALUSDWRAPPER_API const pxr::TfToken NaniteAssemblyRootAPI;
+	extern UNREALUSDWRAPPER_API const pxr::TfToken NaniteAssemblyExternalRefAPI;
+	extern UNREALUSDWRAPPER_API const pxr::TfToken NaniteAssemblySkelBindingAPI;
+	extern UNREALUSDWRAPPER_API const pxr::TfToken UnrealNaniteAssemblyMeshType;
+	extern UNREALUSDWRAPPER_API const pxr::TfToken UnrealNaniteAssemblyMeshAssetPath;
+	extern UNREALUSDWRAPPER_API const pxr::TfToken UnrealNaniteAssemblySkeleton;
+	extern UNREALUSDWRAPPER_API const pxr::TfToken PrimvarsUnrealNaniteAssemblyBindJoints;
+	extern UNREALUSDWRAPPER_API const pxr::TfToken PrimvarsUnrealNaniteAssemblyBindJointWeights;
+	extern UNREALUSDWRAPPER_API const pxr::TfToken NaniteAssemblyStaticMesh;
+	extern UNREALUSDWRAPPER_API const pxr::TfToken NaniteAssemblySkeletalMesh;
+
 #endif	  // #if USE_USD_SDK
 
 	extern UNREALUSDWRAPPER_API const TCHAR* LayerSavedComment;
@@ -591,9 +667,9 @@ namespace UnrealIdentifiers
 
 }	 // namespace UnrealIdentifiers
 
-struct UNREALUSDWRAPPER_API FUsdDelegates
+struct FUsdDelegates
 {
 	DECLARE_MULTICAST_DELEGATE_OneParam(FUsdImportDelegate, FString /* FilePath */);
-	static FUsdImportDelegate OnPreUsdImport;
-	static FUsdImportDelegate OnPostUsdImport;
+	static UNREALUSDWRAPPER_API FUsdImportDelegate OnPreUsdImport;
+	static UNREALUSDWRAPPER_API FUsdImportDelegate OnPostUsdImport;
 };

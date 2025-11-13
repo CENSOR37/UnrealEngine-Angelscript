@@ -116,18 +116,17 @@ TSharedRef<FEditorViewportClient> SCascadePreviewViewport::MakeEditorViewportCli
 	return ViewportClient.ToSharedRef();
 }
 
-TSharedPtr<SWidget> SCascadePreviewViewport::MakeViewportToolbar()
-{
-	return
-	SNew(SCascadePreviewViewportToolBar)
-		.CascadePtr(CascadePtr)
-		.IsEnabled(FSlateApplication::Get().GetNormalExecutionAttribute());
-}
-
-
 void SCascadePreviewViewport::PopulateViewportOverlays(TSharedRef<SOverlay> Overlay)
 {
 	SEditorViewport::PopulateViewportOverlays(Overlay);
+	
+	Overlay->AddSlot()
+		.VAlign(VAlign_Top)
+		[
+			SNew(SCascadePreviewViewportToolBar)
+			.CascadePtr(CascadePtr)
+			.IsEnabled(FSlateApplication::Get().GetNormalExecutionAttribute())
+		];
 
 	// this widget will display the current viewed feature level
 	Overlay->AddSlot()
@@ -135,7 +134,7 @@ void SCascadePreviewViewport::PopulateViewportOverlays(TSharedRef<SOverlay> Over
 		.HAlign(HAlign_Right)
 		.Padding(5.0f)
 		[
-			BuildFeatureLevelWidget()
+			BuildShaderPlatformWidget()
 		];
 }
 

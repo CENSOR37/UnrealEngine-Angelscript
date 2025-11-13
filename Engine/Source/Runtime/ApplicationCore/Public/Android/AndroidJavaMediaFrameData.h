@@ -37,11 +37,12 @@ public:
 	bool Set(jobject InFrameData);
 	void CleanUp();
 
-	jobject Extract(FVector2f& OutScale, FVector2f& OutOffset);
+	jobject Extract();
 	bool ExtractToTextureVulkan(FRHICommandListImmediate& RHICmdList, FTextureRHIRef& InDstTexture, IMediaTextureSample* TextureSample);
 	bool ExtractToTextureOES(FRHICommandListImmediate& RHICmdList, FTextureRHIRef& InDstTexture, IMediaTextureSample* TextureSample);
 
 private:
+	TRefCountPtr<FRHITexture> Texture;
 	TRefCountPtr<FRHIGPUFence> Fence;
 
 	/** The java frame data from the surface provider*/

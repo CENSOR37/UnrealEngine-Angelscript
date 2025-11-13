@@ -18,9 +18,7 @@ class ITargetPlatform;
 class UCookOnTheFlyServer;
 namespace UE::Cook { class IAssetRegistryReporter; }
 
-namespace UE
-{
-namespace Cook
+namespace UE::Cook
 {
 
 	/*
@@ -101,6 +99,12 @@ namespace Cook
 
 		/** Returns the TargetPlatforms that are active for the CurrentCookByTheBook session or CookOnTheFly request. */
 		const TArray<const ITargetPlatform*>& GetSessionPlatforms() const;
+		/**
+		 * Calls the Callback with each platform in GetSessionPlatforms. This is the accessor that must be used when
+		 * trying to read the SessionPlatforms from an async thread in an FPlatformManager::FReadScopeLock.
+		 */
+		template <typename CallbackType>
+		void EnumerateSessionPlatforms(CallbackType&& Callback) const;
 		int32 GetNumSessionPlatforms() const;
 
 		/** Return whether the given platform is already in the list of platforms for the current session. */
@@ -197,7 +201,7 @@ namespace Cook
 		static uint32 IsInPlatformsLockTLSSlot;
 
 		/** A collection of flags and other data we maintain for each platform we have encountered in any session. */
-		TFastPointerMap<FPlatformId, FPlatformData*> PlatformDatas;
+		TMap<FPlatformId, FPlatformData*> PlatformDatas;
 		TMap<FName, FPlatformData*> PlatformDatasByName;
 
 		/*
@@ -233,14 +237,19 @@ namespace Cook
 		bool bHasSelectedSessionPlatforms = false;
 	};
 
-}
-}
+} // namespace UE::Cook
+
+
+///////////////////////////////////////////////////////
+// Inline implementations
+///////////////////////////////////////////////////////
+
 
 template <typename Value>
-void RemapMapKeys(TFastPointerMap<const ITargetPlatform*, Value>& Map, const TMap<ITargetPlatform*,
+void RemapMapKeys(TMap<const ITargetPlatform*, Value>& Map, const TMap<ITargetPlatform*,
 	ITargetPlatform*>& Remap)
 {
-	TFastPointerMap<const ITargetPlatform*, Value> NewMap;
+	TMap<const ITargetPlatform*, Value> NewMap;
 	NewMap.Reserve(Map.Num());
 	for (TPair<const ITargetPlatform*, Value>& OldPair : Map)
 	{
@@ -257,3 +266,20 @@ inline void RemapArrayElements(TArray<const ITargetPlatform*>& Array, const TMap
 		Old = Remap[Old];
 	}
 }
+
+
+namespace UE::Cook
+{
+
+template <typename CallbackType>
+void FPlatformManager::EnumerateSessionPlatforms(CallbackType&& Callback) const
+{
+	checkf(IsSchedulerThread() || IsInPlatformsLock(), TEXT("Access to SessionPlatforms is only legal on non-scheduler threads when inside a ReadLockPlatforms scope."));
+	checkf(bHasSelectedSessionPlatforms, TEXT("Calling GetSessionPlatforms or (any of the top level cook functions that call it) without first calling SelectSessionPlatforms is invalid"));
+	for (const ITargetPlatform* TargetPlatform : SessionPlatforms)
+	{
+		Callback(TargetPlatform);
+	}
+}
+
+} // namespace UE::Cook

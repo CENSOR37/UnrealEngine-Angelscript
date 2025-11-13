@@ -19,9 +19,11 @@
 #include "Model/DynamicMaterialModelEditorOnlyData.h"
 #include "Utils/DMInputNodeBuilder.h"
 #include "Utils/DMPrivate.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DMMaterialStageBlend)
  
 #define LOCTEXT_NAMESPACE "DMMaterialProperty"
- 
+
 TArray<TStrongObjectPtr<UClass>> UDMMaterialStageBlend::Blends = {};
  
 UDMMaterialStageBlend::UDMMaterialStageBlend()
@@ -93,6 +95,31 @@ void UDMMaterialStageBlend::BlendOpacityLayer(const TSharedRef<FDMMaterialBuildS
 {
 	CreateBlendOpacityLayer<UMaterialExpressionMax>(InBuildState, InBaseLayerOpacityExpression, InBaseOutputIndex, InBaseOutputChannel,
 		InMyLayerOpacityExpression, InMyOutputIndex, InMyOutputChannel, OutAddedExpressions, OutOutputIndex, OutOutputChannel);
+}
+
+UDMMaterialStageInputValue* UDMMaterialStageBlend::GetOpacityValue(UDMMaterialStage* InStage) const
+{
+	if (!InStage)
+	{
+		return nullptr;
+	}
+
+	const TArray<UDMMaterialStageInput*>& StageInputs = InStage->GetInputs();
+	const TArray<FDMMaterialStageConnection>& InputConnectionMap = InStage->GetInputConnectionMap();
+
+	constexpr int32 OpacityIndex = 0;
+
+	if (InputConnectionMap.IsValidIndex(OpacityIndex) && !InputConnectionMap[OpacityIndex].Channels.IsEmpty())
+	{
+		if (InputConnectionMap[OpacityIndex].Channels[0].SourceIndex >= FDMMaterialStageConnectorChannel::FIRST_STAGE_INPUT)
+		{
+			const int32 StageInputIndex = InputConnectionMap[OpacityIndex].Channels[0].SourceIndex - FDMMaterialStageConnectorChannel::FIRST_STAGE_INPUT;
+
+			return Cast<UDMMaterialStageInputValue>(StageInputs[StageInputIndex]);
+		}
+	}
+
+	return nullptr;
 }
 
 int32 UDMMaterialStageBlend::GetDefaultBaseChannelOverrideOutputIndex() const
@@ -397,13 +424,25 @@ bool UDMMaterialStageBlend::GenerateStagePreviewMaterial(UDMMaterialStage* InSta
 
 	if (InputConnectionMap[InputB].Channels[0].OutputChannel != FDMMaterialStageConnectorChannel::WHOLE_CHANNEL)
 	{
-		LastExpression = BuildState->GetBuildUtils().CreateExpressionBitMask(
+		const int32 MaskedOutput = BuildState->GetBuildUtils().FindOutputForBitmask(
 			LastExpression,
-			OutputIndex,
 			InputConnectionMap[InputB].Channels[0].OutputChannel
 		);
 
-		OutputIndex = 0;
+		if (MaskedOutput == INDEX_NONE)
+		{
+			LastExpression = BuildState->GetBuildUtils().CreateExpressionBitMask(
+				LastExpression,
+				OutputIndex,
+				InputConnectionMap[InputB].Channels[0].OutputChannel
+			);
+
+			OutputIndex = 0;
+		}
+		else
+		{
+			OutputIndex = MaskedOutput;
+		}
 	}
 
 	OutMaterialExpression = LastExpression;

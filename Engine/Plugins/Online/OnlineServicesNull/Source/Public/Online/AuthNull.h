@@ -13,14 +13,6 @@ namespace UE::Online {
 
 class FOnlineServicesNull;
 
-class UE_DEPRECATED(5.5, "FOnlineAccountIdRegistryNull now uses TOnlineBasicAccountIdRegistry, and FOnlineAccountIdString was never exposed external to FOnlineAccountIdRegistryNull") FOnlineAccountIdString
-{
-public:
-	FString Data;
-	int32 AccountIndex;
-	FAccountId AccountId;
-};
-
 class FOnlineAccountIdRegistryNull
 	: public IOnlineAccountIdRegistry
 {
@@ -35,6 +27,7 @@ public:
 	virtual FString ToLogString(const FAccountId& AccountId) const override;
 	virtual TArray<uint8> ToReplicationData(const FAccountId& AccountId) const override;
 	virtual FAccountId FromReplicationData(const TArray<uint8>& ReplicationString) override;
+	virtual FAccountId FromStringData(const FString& StringData) override;
 	// End IOnlineAccountIdRegistry
 
 	virtual ~FOnlineAccountIdRegistryNull() = default;

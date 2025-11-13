@@ -27,6 +27,15 @@ TAutoConsoleVariable<bool> CVarHttpCurlAllowHTTP2(
 	ECVF_Default
 );
 
+TAutoConsoleVariable<bool> CVarHttpAlwaysSetContentLengthEnabled(
+	TEXT("http.AlwaysSetContentLengthEnabled"),
+	false,
+	TEXT("Always set Content-Length header even if there is no content to upload when do the http request"),
+	ECVF_SaveForNextBoot
+);
+
+extern TAutoConsoleVariable<bool> CVarHttpCurlReuseConnectionEnabled;
+
 #if WITH_SSL
 static int SslCertVerify(int PreverifyOk, X509_STORE_CTX* Context)
 {
@@ -145,7 +154,7 @@ FCurlHttpRequest::FCurlHttpRequest()
 		curl_easy_setopt(EasyHandle, CURLOPT_NOPROXY, TCHAR_TO_ANSI(*HttpNoProxy));
 	}
 
-	if (FCurlHttpManager::CurlRequestOptions.bDontReuseConnections)
+	if (!CVarHttpCurlReuseConnectionEnabled.GetValueOnAnyThread())
 	{
 		curl_easy_setopt(EasyHandle, CURLOPT_FORBID_REUSE, 1L);
 	}
@@ -821,7 +830,10 @@ bool FCurlHttpRequest::SetupRequest()
 	// content-length should be present http://www.w3.org/Protocols/rfc2616/rfc2616-sec4.html#sec4.4
 	if (GetHeader(TEXT("Content-Length")).IsEmpty())
 	{
-		SetHeader(TEXT("Content-Length"), FString::Printf(TEXT("%llu"), RequestPayload->GetContentLength()));
+		if (RequestPayload->GetContentLength() != 0 || CVarHttpAlwaysSetContentLengthEnabled.GetValueOnAnyThread())
+		{
+			SetHeader(TEXT("Content-Length"), FString::Printf(TEXT("%llu"), RequestPayload->GetContentLength()));
+		}
 	}
 
 	// Remove "Expect: 100-continue" since this is supposed to cause problematic behavior on Amazon ELB (and WinInet doesn't send that either)
@@ -1240,7 +1252,6 @@ void FCurlHttpRequest::FinishRequest()
 		{
 			BroadcastNewlyReceivedHeaders();
 		}
-		Response->bIsReady = true;
 	}
 
 	bool bSucceeded = Response.IsValid() && Response->bSucceeded;
@@ -1316,27 +1327,8 @@ void FCurlHttpRequest::MockResponseData()
 FCurlHttpResponse::FCurlHttpResponse(const FCurlHttpRequest& InRequest)
 	: FHttpResponseCommon(InRequest)
 	, ContentLength(0)
-	, bIsReady(0)
 	, bSucceeded(0)
 {
-}
-
-FString FCurlHttpResponse::GetHeader(const FString& HeaderName) const
-{
-	FString Result;
-	if (!bIsReady)
-	{
-		UE_LOG(LogHttp, Warning, TEXT("Can't get cached header [%s]. Response still processing. %s"), *HeaderName, *GetURL());
-	}
-	else
-	{
-		const FString* Header = Headers.Find(HeaderName);
-		if (Header != NULL)
-		{
-			Result = *Header;
-		}
-	}
-	return Result;
 }
 
 TArray<FString> FCurlHttpResponse::GetAllHeaders() const
@@ -1366,22 +1358,5 @@ uint64 FCurlHttpResponse::GetContentLength() const
 {
 	return ContentLength;
 }
-
-const TArray<uint8>& FCurlHttpResponse::GetContent() const
-{
-	if (!bIsReady)
-	{
-		UE_LOG(LogHttp, Warning, TEXT("Payload is incomplete. Response still processing. %s"), *GetURL());
-	}
-	return Payload;
-}
-
-FString FCurlHttpResponse::GetContentAsString() const
-{
-	// Content is NOT null-terminated; we need to specify lengths here
-	FUTF8ToTCHAR TCHARData(reinterpret_cast<const ANSICHAR*>(Payload.GetData()), Payload.Num());
-	return FString(TCHARData.Length(), TCHARData.Get());
-}
-
 
 #endif //WITH_CURL

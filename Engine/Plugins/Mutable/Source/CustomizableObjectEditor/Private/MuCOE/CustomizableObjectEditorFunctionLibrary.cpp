@@ -14,6 +14,8 @@
 #include "MuCOE/CustomizableObjectFactory.h"
 #include "UObject/SavePackage.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectEditorFunctionLibrary)
+
 
 ECustomizableObjectCompilationState UCustomizableObjectEditorFunctionLibrary::CompileCustomizableObjectSynchronously(
 	UCustomizableObject* CustomizableObject,
@@ -33,7 +35,7 @@ ECustomizableObjectCompilationState UCustomizableObjectEditorFunctionLibrary::Co
 	Params.bAsync = false;
 	Params.OptimizationLevel = InOptimizationLevel;
 	Params.TextureCompression = InTextureCompression;
-	Params.bGatherReferneces = bGatherReferences;
+	Params.bGatherReferences = bGatherReferences;
 
 	bool bCompilationSuccess = false;
 	Params.CallbackNative.BindLambda([&bCompilationSuccess](const FCompileCallbackParams& Params)

@@ -44,7 +44,6 @@ void SCurveEditorKeyBarView::Construct(const FArguments& InArgs, TWeakPtr<FCurve
 
 	OutputMin = -0.5;
 	OutputMax =  0.5;
-	WeakCurveEditor = InCurveEditor;
 	SortBias = 25;
 
 	SInteractiveCurveEditorView::Construct(InArgs, InCurveEditor);
@@ -141,12 +140,15 @@ void SCurveEditorKeyBarView::DrawLabels(const FGeometry& AllottedGeometry, FSlat
 			for (int32 Index = 0;Index < Ranges.Num(); ++Index)
 			{
 				const FKeyBarCurveModel::FBarRange& Range = Ranges[Index];
-				const double LowerSeconds = Range.Range.GetLowerBoundValue();
-				double UpperSeconds = Range.Range.GetUpperBoundValue();
-				if (LowerSeconds == UpperSeconds)
+
+				double LowerSeconds = Range.Range.HasLowerBound() ? Range.Range.GetLowerBoundValue() : InputMin;
+				double UpperSeconds = Range.Range.HasUpperBound() ? Range.Range.GetUpperBoundValue() : InputMax;
+				
+				if (UpperSeconds == LowerSeconds)
 				{
 					UpperSeconds = InputMax;
 				}
+
 				const bool bOutsideUpper = (Index != Ranges.Num() - 1) && UpperSeconds < InputMin;
 				if (LowerSeconds > InputMax || bOutsideUpper) //out of range
 				{

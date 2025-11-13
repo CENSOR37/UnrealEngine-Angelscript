@@ -8,8 +8,8 @@
 
 #include "USDAssetUserData.generated.h"
 
-UCLASS(BlueprintType)
-class USDCLASSES_API UUsdAssetUserData : public UAssetUserData
+UCLASS(MinimalAPI, BlueprintType)
+class UUsdAssetUserData : public UAssetUserData
 {
 	GENERATED_BODY()
 
@@ -30,19 +30,34 @@ public:
 	FString OriginalHash;
 };
 
-UCLASS(BlueprintType)
-class USDCLASSES_API UUsdAnimSequenceAssetUserData : public UUsdAssetUserData
+UCLASS(MinimalAPI, BlueprintType)
+class UUsdAnimSequenceAssetUserData : public UUsdAssetUserData
 {
 	GENERATED_BODY()
 
 public:
-	// Offset into the stage in seconds to when this AnimSequence should start playing to match the
-	// skeletal animation in that stage. This is required because UAnimSequences just range from the
-	// first skeletal timeSample to the last, and the first sample is not necessarily the startTimeCode
-	// for the stage. Note that this is wrt. the startTimeCode of the *layer*, and not the composed stage.
-	// This is only used for animating USkeletalMeshComponents via the AUsdStageActor, and it is in
-	// seconds since it will need to drive the UAnimSequence with a time value in the [0, LenghtSeconds] range.
-	// This should be applied *after* any offset/scale conversions on the time coordinate.
+	// Offset into the stage in seconds to when this AnimSequence should start
+	// playing to match the skeletal animation in that stage. This is required
+	// because UAnimSequences just range from the first skeletal timeSample to the
+	// last, and the first sample is not necessarily the startTimeCode for the
+	// stage. Note that this is wrt. the startTimeCode of the *stage*, and not the
+	// individual layer. This is used for animating USkeletalMeshComponents via
+	// the AUsdStageActor and building the LevelSequences, and it is in seconds 
+	// since it will need to drive the UAnimSequence with a time value in the 
+	// [0, LenghtSeconds] range. This should be applied *after* any offset/scale 
+	// conversions on the time coordinate.
+	UPROPERTY()
+	float StageStartOffsetSeconds = 0.0f;
+
+	// Total scale difference (as in, "MapToRoot") between the baked AnimSequence
+	// playback speed and the stage playback speed.
+	// E.g. If we have root.usda referencing ref1.usda with scale 2.0, and ref1.usda has
+	// sublayer animseq.usda with scale 3.0 (where the SkelAnimation prim is authored),
+	// then this property will hold 6.0
+	UPROPERTY()
+	float StageScaleSeconds = 1.0f;
+
+	UE_DEPRECATED(5.7, "Use StageStartOffsetSeconds instead.")
 	UPROPERTY()
 	float LayerStartOffsetSeconds = 0.0f;
 };
@@ -58,8 +73,8 @@ struct FUsdPrimPathList
 };
 
 /** AssetImportData assigned to Unreal materials that are generated when parsing USD Material prims */
-UCLASS(BlueprintType)
-class USDCLASSES_API UUsdMaterialAssetUserData : public UUsdAssetUserData
+UCLASS(MinimalAPI, BlueprintType)
+class UUsdMaterialAssetUserData : public UUsdAssetUserData
 {
 	GENERATED_BODY()
 
@@ -86,8 +101,8 @@ public:
 };
 
 /** We assign these to UStaticMeshes or USkeletalMeshes generated from USD */
-UCLASS(BlueprintType)
-class USDCLASSES_API UUsdMeshAssetUserData : public UUsdAssetUserData
+UCLASS(MinimalAPI, BlueprintType)
+class UUsdMeshAssetUserData : public UUsdAssetUserData
 {
 	GENERATED_BODY()
 
@@ -106,14 +121,18 @@ public:
 };
 
 /** We assign these to UGeometryCaches generated from USD */
-UCLASS(BlueprintType)
-class USDCLASSES_API UUsdGeometryCacheAssetUserData : public UUsdMeshAssetUserData
+UCLASS(MinimalAPI, BlueprintType)
+class UUsdGeometryCacheAssetUserData : public UUsdMeshAssetUserData
 {
 	GENERATED_BODY()
 
 public:
 	// Check analogous comment on UUsdAnimSequenceAssetUserData
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "USD")
+	UPROPERTY()
+	float StageStartOffsetSeconds = 0.0f;
+
+	UE_DEPRECATED(5.7, "Use StageStartOffsetSeconds instead.")
+	UPROPERTY()
 	float LayerStartOffsetSeconds = 0.0f;
 };
 
@@ -146,8 +165,8 @@ public:
 /**
  * We use this mainly to help in mapping between stage timeCode and the FrameIndex for animated SVTs
  */
-UCLASS(BlueprintType)
-class USDCLASSES_API UUsdSparseVolumeTextureAssetUserData : public UUsdAssetUserData
+UCLASS(MinimalAPI, BlueprintType)
+class UUsdSparseVolumeTextureAssetUserData : public UUsdAssetUserData
 {
 	GENERATED_BODY()
 

@@ -1,9 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #include "MetasoundFrontendDataTypeRegistry.h"
 
+#include "Containers/UnrealString.h"
 #include "MetasoundLiteral.h"
 #include "MetasoundTrace.h"
 #include "Misc/ScopeLock.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #include "Misc/App.h"
 
 namespace Metasound
@@ -142,6 +144,12 @@ namespace Metasound
 				{
 					// By default, data type related nodes do not offer any extensions. 
 					return TInstancedStruct<FMetaSoundFrontendNodeConfiguration>();
+				}
+				
+				virtual bool IsCompatibleNodeConfiguration(TConstStructView<FMetaSoundFrontendNodeConfiguration> InNodeConfiguration) const override
+				{
+					// No node configuration supported for this node type, so only compatible if setting to invalid (null) configuration
+					return !InNodeConfiguration.IsValid();
 				}
 
 			protected:
@@ -694,8 +702,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				// UObject type names to DataTypeNames
 				TMap<const UClass*, FName> RegisteredObjectClasses;
 
-				mutable FCriticalSection RegistryMapMutex;
-				mutable FCriticalSection RegistryObjectMapMutex;
+				mutable FTransactionallySafeCriticalSection RegistryMapMutex;
+				mutable FTransactionallySafeCriticalSection RegistryObjectMapMutex;
 			};
 
 			bool FDataTypeRegistry::RegisterDataType(TUniquePtr<IDataTypeRegistryEntry>&& InEntry)
@@ -709,8 +717,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					const FName Name = Entry->GetDataTypeInfo().DataTypeName;
 
 					{
-						FScopeLock RegistryLock(&RegistryMapMutex);
-						FScopeLock ObjectRegistryLock(&RegistryObjectMapMutex);
+						UE::TScopeLock RegistryLock(RegistryMapMutex);
+						UE::TScopeLock ObjectRegistryLock(RegistryObjectMapMutex);
 
 						if (!ensureAlwaysMsgf(!RegisteredDataTypes.Contains(Name),
 							TEXT("Name collision when trying to register Metasound Data Type [Name:%s]. DataType must have "
@@ -763,7 +771,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 			void FDataTypeRegistry::GetRegisteredDataTypeNames(TArray<FName>& OutNames) const
 			{
-				FScopeLock Lock(&RegistryMapMutex);
+				UE::TScopeLock Lock(RegistryMapMutex);
 				RegisteredDataTypes.GetKeys(OutNames);
 			}
 
@@ -776,7 +784,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			{
 				if (InObject)
 				{
-					FScopeLock Lock(&RegistryObjectMapMutex);
+					UE::TScopeLock Lock(RegistryObjectMapMutex);
 					for (UClass* Class = InObject->GetClass(); Class != UObject::StaticClass(); Class = Class->GetSuperClass())
 					{
 						if (const FName* DataTypeName = RegisteredObjectClasses.Find(Class))
@@ -810,7 +818,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 			void FDataTypeRegistry::IterateDataTypeInfo(TFunctionRef<void(const FDataTypeRegistryInfo&)> InFunction) const
 			{
-				FScopeLock Lock(&RegistryMapMutex);
+				UE::TScopeLock Lock(RegistryMapMutex);
 				for (const TPair<FName, TSharedRef<IDataTypeRegistryEntry, ESPMode::ThreadSafe>>& Entry : RegisteredDataTypes)
 				{
 					InFunction(Entry.Value->GetDataTypeInfo());
@@ -819,7 +827,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 			bool FDataTypeRegistry::IsRegistered(const FName& InDataType) const
 			{
-				FScopeLock Lock(&RegistryMapMutex);
+				UE::TScopeLock Lock(RegistryMapMutex);
 				return RegisteredDataTypes.Contains(InDataType);
 			}
 
@@ -965,7 +973,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					return false;
 				}
 
-				FScopeLock Lock(&RegistryObjectMapMutex);
+				UE::TScopeLock Lock(RegistryObjectMapMutex);
 				UClass* ObjectClass = InObject->GetClass();
 				while (ObjectClass != UObject::StaticClass())
 				{
@@ -1018,8 +1026,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					{
 						if (InUObject)
 						{
-							FScopeLock ObjectRegistryLock(&RegistryObjectMapMutex);
-							FScopeLock RegistryLock(&RegistryMapMutex);
+							UE::TScopeLock ObjectRegistryLock(RegistryObjectMapMutex);
+							UE::TScopeLock RegistryLock(RegistryMapMutex);
 
 							const UClass* ObjectClass = InUObject->GetClass();
 							while (ObjectClass != UObject::StaticClass())
@@ -1500,7 +1508,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 			const IDataTypeRegistryEntry* FDataTypeRegistry::FindDataTypeEntry(const FName& InDataTypeName) const
 			{
-				FScopeLock Lock(&RegistryMapMutex);
+				UE::TScopeLock Lock(RegistryMapMutex);
 				{
 					const TSharedRef<IDataTypeRegistryEntry, ESPMode::ThreadSafe>* Entry = RegisteredDataTypes.Find(InDataTypeName);
 
@@ -1516,6 +1524,60 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 				return nullptr;
 			}
+		}
+
+		void FPolymorphicDataTypeBase::ResolveParent(const IDataTypeRegistry& InRegistry) const
+		{
+			static const FName VoidString = TEXT("void");
+			if (!ParentDataType.IsValid() && !ParentTypeName.IsNone() && ParentTypeName != VoidString)
+			{
+				if (const IDataTypeRegistryEntry* Entry = InRegistry.FindDataTypeRegistryEntry(ParentTypeName))
+				{
+					PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS					
+					ParentDataType = Entry->GetPolymorphicInterface();
+					PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS					
+				}
+				UE_CLOG(!ParentDataType.IsValid(), LogMetaSound, Warning, TEXT("Failed to resolve Polymorphic Type '%s' Parent Type '%s'"),
+					*DataTypeName.ToString(), *ParentTypeName.ToString());
+			}
+		}
+
+		FPolymorphicDataTypeBase::FPolymorphicDataTypeBase(const FName InDataTypeName, const FName InParentName, const bool InbIsAbstract)
+			: DataTypeName(InDataTypeName), ParentTypeName(InParentName), bIsAbstract(InbIsAbstract)
+		{
+			UE_LOG(LogMetaSound, Verbose, TEXT("PolymorphicInterface Type=%s, Base=%s, bIsAbstract=%d"),
+				*InDataTypeName.ToString(), *ParentTypeName.ToString(), (int32)bIsAbstract);
+			
+			// Register with Core Registry.
+			PRAGMA_DISABLE_INTERNAL_WARNINGS
+			FPolyRegistry::Get().Register(
+				{
+					.TypeName = InDataTypeName,
+					.BaseTypeName = InParentName,
+					.bIsPolymorphic = true
+					}
+				);
+			PRAGMA_ENABLE_INTERNAL_WARNINGS			
+		}
+
+		bool FPolymorphicDataTypeBase::IsA(const FName InDataTypeName, const IDataTypeRegistry& InRegistry) const
+		{
+			if (DataTypeName == InDataTypeName)
+			{
+				return true;
+			}
+
+			// Resolve.
+			ResolveParent(InRegistry);
+		
+			if (const TSharedPtr<const IPolymorphicDataTypeInterface> Parent = ParentDataType.Pin())
+			{
+				PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+				return Parent->IsA(InDataTypeName);
+				PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS				
+			}
+			
+			return false;
 		}
 
 		IDataTypeRegistry& IDataTypeRegistry::Get()

@@ -18,7 +18,7 @@ using HordeServer.Commits;
 using HordeServer.Jobs.Graphs;
 using HordeServer.Jobs.Templates;
 using HordeServer.Notifications;
-using HordeServer.Perforce;
+using HordeServer.VersionControl.Perforce;
 using HordeServer.Server;
 using HordeServer.Streams;
 using HordeServer.Users;
@@ -87,6 +87,11 @@ namespace HordeServer.Jobs
 			if (!streamConfig.Authorize(JobAclAction.CreateJob, User))
 			{
 				return Forbid(JobAclAction.CreateJob, streamConfig.Id);
+			}
+
+			if (create.RunAsScheduler == true && !_buildConfig.Value.Authorize(ServerAclAction.Debug, User))
+			{
+				return Forbid(ServerAclAction.Debug);
 			}
 
 			// Get the name of the template ref
@@ -199,19 +204,22 @@ namespace HordeServer.Jobs
 			else if (create.UpdateIssues.HasValue)
 			{
 				updateIssues = create.UpdateIssues.Value;
-			}
+			}			
 
 			// Create options for the new job
 			CreateJobOptions options = new CreateJobOptions(templateRefConfig);
 			options.PreflightCommitId = create.PreflightCommitId;
-			options.PreflightDescription = shelfInfo?.Description;
-			options.StartedByUserId = User.GetUserId();
+			options.PreflightDescription = shelfInfo?.Description;			
 			options.Priority = priority;
 			options.AutoSubmit = create.AutoSubmit;
 			options.UpdateIssues = updateIssues;
 			options.ParentJobId = create.ParentJobId == null ? null : JobId.Parse(create.ParentJobId);
 			options.ParentJobStepId = create.ParentJobStepId == null ? null : JobStepId.Parse(create.ParentJobStepId);
-			options.Claims.AddRange(User.Claims.Select(x => new AclClaimConfig(x)));
+			if (!create.RunAsScheduler.HasValue || !create.RunAsScheduler.Value)
+			{
+				options.StartedByUserId = User.GetUserId();
+				options.Claims.AddRange(User.Claims.Select(x => new AclClaimConfig(x)));
+			}			
 			options.JobOptions ??= create.JobOptions;
 
 			if (create.AdditionalArguments != null)
@@ -387,6 +395,53 @@ namespace HordeServer.Jobs
 		}
 
 		/// <summary>
+		/// Updates a specific job.
+		/// </summary>
+		/// <param name="jobId">Id of the job to find</param>
+		/// <param name="request">Settings to update in the job</param>
+		/// <param name="cancellationToken">Cancellation token</param>
+		/// <returns>Async task</returns>
+		[HttpPut]
+		[Route("/api/v1/jobs/{jobId}/metadata")]
+		public async Task<ActionResult> UpdateJobMetaDataAsync(JobId jobId, [FromBody] PutJobMetadataRequest request, CancellationToken cancellationToken = default)
+		{
+			IJob? job = await _jobService.GetJobAsync(jobId, cancellationToken);
+			if (job == null)
+			{
+				return NotFound(jobId);
+			}
+
+			StreamConfig? streamConfig;
+			if (!_buildConfig.Value.TryGetStream(job.StreamId, out streamConfig))
+			{
+				return NotFound(job.StreamId);
+			}
+
+			if (!streamConfig.Authorize(JobAclAction.UpdateJob, User))
+			{
+				if (job.StartedByUserId != null || !JobService.AuthorizeSession(job, User))
+				{
+					return Forbid(JobAclAction.UpdateJob, jobId);
+				}					
+			}
+
+			Dictionary<JobStepId, List<string>>? stepMetaData = null;
+
+			if (request.StepMetaData != null)
+			{
+				stepMetaData = new Dictionary<JobStepId, List<string>>();
+				foreach(KeyValuePair<string, List<string>> entry in request.StepMetaData)
+				{
+					stepMetaData[JobStepId.Parse(entry.Key)] = entry.Value;
+				}
+			}
+
+			await _jobService.UpdateMetadataAsync(jobId, request.JobMetaData, stepMetaData, cancellationToken);
+			
+			return Ok();
+		}
+
+		/// <summary>
 		/// Updates notifications for a specific job.
 		/// </summary>
 		/// <param name="jobId">Id of the job to find</param>
@@ -446,6 +501,7 @@ namespace HordeServer.Jobs
 			{
 				return NotFound(job.StreamId);
 			}
+
 			if (!streamConfig.Authorize(NotificationAclAction.CreateSubscription, User))
 			{
 				return Forbid(NotificationAclAction.CreateSubscription, jobId);
@@ -487,10 +543,15 @@ namespace HordeServer.Jobs
 			{
 				return NotFound(job.StreamId);
 			}
+
 			if (!streamConfig.Authorize(JobAclAction.ViewJob, User))
 			{
-				return Forbid(JobAclAction.ViewJob, job.StreamId);
+				if (job.StartedByUserId != null || !JobService.AuthorizeSession(job, User))
+				{
+					return Forbid(JobAclAction.ViewJob, job.StreamId);
+				}				
 			}
+
 			if (modifiedAfter != null && job.UpdateTimeUtc <= modifiedAfter.Value)
 			{
 				return new Dictionary<string, object>();
@@ -671,6 +732,7 @@ namespace HordeServer.Jobs
 			response.CanUpdate = canUpdate;
 			response.ParentJobId = job.ParentJobId.ToString();
 			response.ParentJobStepId = job.ParentJobStepId.ToString();
+			response.Metadata = job.Metadata.ToList();
 			return response;
 		}
 
@@ -809,6 +871,7 @@ namespace HordeServer.Jobs
 			response.FinishTime = step.FinishTimeUtc;
 			response.Reports = step.Reports?.ConvertAll(x => CreateGetReportResponse(x));
 			response.SpawnedJobs = step.SpawnedJobs?.ConvertAll(x => x.ToString());
+			response.Metadata = step.Metadata.ToList();
 
 			if (step.Properties != null && step.Properties.Count > 0)
 			{
@@ -1175,6 +1238,7 @@ namespace HordeServer.Jobs
 		/// </summary>
 		/// <param name="streamId">The stream to search for</param>
 		/// <param name="templates">List of templates to find</param>
+		/// <param name="templateIds">Alternative to templates query param, used to shorten URLs with many templates</param>
 		/// <param name="preflightStartedByUserId">User id for which to include preflight jobs</param>
 		/// <param name="maxCreateTime">Maximum creation time</param>
 		/// <param name="modifiedAfter">If specified, only jobs updated after the given time will be returned</param>
@@ -1189,7 +1253,8 @@ namespace HordeServer.Jobs
 		[ProducesResponseType(typeof(List<GetJobResponse>), 200)]
 		public async Task<ActionResult<List<object>>> FindJobsByStreamWithTemplatesAsync(
 			string streamId,
-			[FromQuery(Name = "template")] string[] templates,
+			[FromQuery(Name = "template")] string[]? templates = null,
+			[FromQuery(Name = "t")] string[]? templateIds = null,
 			[FromQuery] string? preflightStartedByUserId = null,
 			[FromQuery] DateTimeOffset? maxCreateTime = null,
 			[FromQuery] DateTimeOffset? modifiedAfter = null,
@@ -1200,7 +1265,27 @@ namespace HordeServer.Jobs
 			CancellationToken cancellationToken = default)
 		{
 			StreamId streamIdValue = new StreamId(streamId);
-			TemplateId[] templateRefIds = templates.Select(x => new TemplateId(x)).ToArray();
+
+			IEnumerable<TemplateId>? allTemplates = null;
+			if (templates != null && templates.Length > 0 && templateIds != null && templateIds.Length > 0)
+			{
+				allTemplates = templates.Select(x => new TemplateId(x)).Union(templateIds.Select(x => new TemplateId(x)));
+			}
+			else if (templates != null && templates.Length > 0)
+			{
+				allTemplates = templates.Select(x => new TemplateId(x));
+			}
+			else if (templateIds != null && templateIds.Length > 0)
+			{
+				allTemplates = templateIds.Select(x => new TemplateId(x));
+			}
+			else
+			{
+				return BadRequest("Templates must be included in query, use template or t parameters.");
+			}
+
+			TemplateId[] templateRefIds = allTemplates.ToArray();
+
 			UserId? preflightStartedByUserIdValue = preflightStartedByUserId != null ? UserId.Parse(preflightStartedByUserId) : null;
 			count = Math.Min(1000, count);
 

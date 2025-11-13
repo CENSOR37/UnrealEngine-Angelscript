@@ -73,6 +73,31 @@ namespace
 		TEXT("will have no influence.\n"),
 		ECVF_RenderThreadSafe);
 
+	TAutoConsoleVariable<bool> CVarEyeAdaptationExposureCompensationCurveLUT(
+		TEXT("r.EyeAdaptation.ExposureCompensationCurveLUT"),
+		true,
+		TEXT("Whether to bake the Exposure Compensation Curve to a LUT.\n")
+		TEXT("This allows (approximate) evaluation of the curve on the GPU, avoiding delays due to GPU->CPU readback."),
+		ECVF_RenderThreadSafe);
+
+	TAutoConsoleVariable<int32> CVarEyeAdaptationExposureCompensationCurveLUTNumSamples(
+		TEXT("r.EyeAdaptation.ExposureCompensationCurveLUT.NumSamples"),
+		64,
+		TEXT("Number of samples to use when baking Exposure Compensation Curve to a LUT."),
+		ECVF_RenderThreadSafe);
+
+	TAutoConsoleVariable<float> CVarEyeAdaptationExposureCompensationCurveLUTMinX(
+		TEXT("r.EyeAdaptation.ExposureCompensationCurveLUT.MinX"),
+		-10.0f,
+		TEXT("Minimum X to use when baking Exposure Compensation Curve to a LUT."),
+		ECVF_RenderThreadSafe);
+
+	TAutoConsoleVariable<float> CVarEyeAdaptationExposureCompensationCurveLUTMaxX(
+		TEXT("r.EyeAdaptation.ExposureCompensationCurveLUT.MaxX"),
+		20.0f,
+		TEXT("Maximum X to use when baking Exposure Compensation Curve to a LUT."),
+		ECVF_RenderThreadSafe);
+
 	TAutoConsoleVariable<bool> CVarAutoExposureIgnoreMaterials(
 		TEXT("r.AutoExposure.IgnoreMaterials"),
 		false,
@@ -374,6 +399,51 @@ float CalculateManualAutoExposure(const FViewInfo& View, bool bForceDisablePhysi
 	return FoundLuminance;
 }
 
+FVector2f GetExposureCompensationCurveLUTScaleBias()
+{
+	const float MinX = CVarEyeAdaptationExposureCompensationCurveLUTMinX.GetValueOnRenderThread();
+	const float MaxX = CVarEyeAdaptationExposureCompensationCurveLUTMaxX.GetValueOnRenderThread();
+	const int32 NumSamples = FMath::Max(1, CVarEyeAdaptationExposureCompensationCurveLUTNumSamples.GetValueOnRenderThread());
+
+	const float Scale = (NumSamples - 1) / (NumSamples * (MaxX - MinX));
+	const float Bias = (0.5f / NumSamples) - (MinX * Scale);
+
+	return FVector2f(Scale, Bias);
+}
+
+void BeginUpdateExposureCompensationCurveLUT(TArrayView<FViewInfo> Views, FUpdateExposureCompensationCurveLUTTaskData* TaskData)
+{
+	TaskData->Task = LaunchSceneRenderTask(TEXT("UpdateExposureCompensationCurveLUTs"),
+		[TaskData, Views]
+		{
+			TaskData->CmdList = new FRHICommandList();
+			TaskData->CmdList->SwitchPipeline(ERHIPipeline::Graphics);
+
+			for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ++ViewIndex)
+			{
+				const FViewInfo& View = Views[ViewIndex];
+				if (View.ViewState != nullptr)
+				{
+					View.ViewState->UpdateExposureCompensationCurveLUT(*TaskData->CmdList, View.FinalPostProcessSettings.AutoExposureBiasCurve);
+				}
+			}
+
+			TaskData->CmdList->FinishRecording();
+		});
+}
+
+void FinishUpdateExposureCompensationCurveLUT(FRHICommandListImmediate& RHICmdList, FUpdateExposureCompensationCurveLUTTaskData* TaskData)
+{
+	if (TaskData->Task.IsValid())
+	{
+		TaskData->Task.Wait();
+		TaskData->Task = {};
+
+		RHICmdList.QueueAsyncCommandListSubmit(TaskData->CmdList);
+		TaskData->CmdList = nullptr;
+	}
+}
+
 FEyeAdaptationParameters GetEyeAdaptationParameters(const FViewInfo& View)
 {
 	const bool bExtendedLuminanceRange = IsExtendLuminanceRangeEnabled();
@@ -399,11 +469,29 @@ FEyeAdaptationParameters GetEyeAdaptationParameters(const FViewInfo& View)
 	float MinWhitePointLuminance = 1.0f;
 	float MaxWhitePointLuminance = 1.0f;
 
+	const bool bUseCurveLUT = 
+		Settings.AutoExposureBiasCurve != nullptr
+		&& View.ViewState != nullptr
+		&& View.ViewState->GetExposureCompensationCurveLUT() != nullptr
+		&& CVarEyeAdaptationExposureCompensationCurveLUT.GetValueOnRenderThread();
+
+	FTextureRHIRef ExposureCompensationCurveLUT = nullptr;
+
+	if (bUseCurveLUT)
+	{
+		ExposureCompensationCurveLUT = View.ViewState->GetExposureCompensationCurveLUT();
+	}
+	else
+	{
+		ExposureCompensationCurveLUT = GWhiteTexture->TextureRHI;
+	}
+
 	// Get the exposure compensation from the post process volume settings (everything except the curve)
 	float ExposureCompensationSettings = GetAutoExposureCompensationFromSettings(View);
 
 	// Get the exposure compensation from the curve
-	float ExposureCompensationCurve = GetAutoExposureCompensationFromCurve(View);
+	float ExposureCompensationCurve = bUseCurveLUT ? 1.0f : GetAutoExposureCompensationFromCurve(View);
+
 	const float BlackHistogramBucketInfluence = CVarEyeAdaptationBlackHistogramBucketInfluence.GetValueOnRenderThread();
 
 	const float kMiddleGrey = 0.18f;
@@ -417,12 +505,14 @@ FEyeAdaptationParameters GetEyeAdaptationParameters(const FViewInfo& View)
 	{
 		ExposureCompensationSettings = 1.0f;
 		ExposureCompensationCurve = 1.0f;
+		ExposureCompensationCurveLUT = GWhiteTexture->TextureRHI;
 	}
 	// Fixed exposure override in effect.
 	else if (View.Family->ExposureSettings.bFixed)
 	{
 		ExposureCompensationSettings = 1.0f;
 		ExposureCompensationCurve = 1.0f;
+		ExposureCompensationCurveLUT = GWhiteTexture->TextureRHI;
 
 		// ignores bExtendedLuminanceRange
 		MinWhitePointLuminance = MaxWhitePointLuminance = CalculateFixedAutoExposure(View);
@@ -514,7 +604,7 @@ FEyeAdaptationParameters GetEyeAdaptationParameters(const FViewInfo& View)
 	// if it is a camera cut we force the exposure to go all the way to the target exposure without blending.
 	// if it is manual mode, we also force the exposure to hit the target, which matters for HDR Visualization
 	// if we don't have a valid range (AutoExposureMinBrightness == AutoExposureMaxBrightness) then force it like Manual as well.
-	const float ForceTarget = (View.bCameraCut || AutoExposureMethod == EAutoExposureMethod::AEM_Manual || !bValidRange || !bValidSpeeds) ? 1.0f : 0.0f;
+	const float ForceTarget = (View.bCameraCut || View.bPrevTransformsReset || AutoExposureMethod == EAutoExposureMethod::AEM_Manual || !bValidRange || !bValidSpeeds) ? 1.0f : 0.0f;
 
 	FEyeAdaptationParameters Parameters;
 	Parameters.ExposureLowPercent = ExposureLowPercent;
@@ -541,6 +631,9 @@ FEyeAdaptationParameters GetEyeAdaptationParameters(const FViewInfo& View)
 	Parameters.IgnoreMaterialsReconstructFromSceneColor = CVarAutoExposureIgnoreMaterialsReconstructFromSceneColor.GetValueOnRenderThread();
 	Parameters.ForceTarget = ForceTarget;
 	Parameters.VisualizeDebugType = CVarEyeAdaptationVisualizeDebugType.GetValueOnRenderThread();
+	Parameters.EV100ToExposureCompensationCurveLUTScaleBias = GetExposureCompensationCurveLUTScaleBias();
+	Parameters.ExposureCompensationCurveLUT = ExposureCompensationCurveLUT;
+	Parameters.ExposureCompensationCurveSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 	Parameters.MeterMaskTexture = MeterMask;
 	Parameters.MeterMaskSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 
@@ -575,6 +668,111 @@ float GetEyeAdaptationFixedExposure(const FViewInfo& View)
 
 	// We're ignoring any curve influence
 	return ExposureScale * Parameters.ExposureCompensationSettings;
+}
+
+static FTextureRHIRef CreateCurveLUT(FRHICommandList& RHICmdList, UCurveFloat* Curve, float MinX, float MaxX, int32 NumSamples)
+{
+	TArray<FFloat16> Data;
+	Data.SetNumUninitialized(NumSamples);
+
+	const float Delta = (MaxX - MinX) / (NumSamples - 1);
+
+	for (int32 Index = 0; Index < NumSamples; ++Index)
+	{
+		const float LuminanceEV100 = MinX + Delta * Index;
+
+		const float Bias = Curve->GetFloatValue(LuminanceEV100);
+
+		FFloat16& Value = Data[Index];
+		Value = FMath::Pow(2.0f, Bias);
+	}
+
+	FResourceBulkDataArrayView BulkDataInterface(Data);
+
+	const FRHITextureCreateDesc Desc = FRHITextureCreateDesc::Create2D(TEXT("ExposureCompensationCurveLUT"), NumSamples, 1, PF_R16F)
+		.SetFlags(ETextureCreateFlags::ShaderResource)
+		.SetInitActionBulkData(&BulkDataInterface);
+
+	return RHICmdList.CreateTexture(Desc);
+}
+
+static uint32 GlobalExposureCompensationCurveLUTVersion = 0;
+
+static void BumpGlobalExposureCompensationCurveLUTVersion()
+{
+	ENQUEUE_RENDER_COMMAND(BumpExposureCompensationCurveLUTVersionCommand)(
+		[](FRHICommandListImmediate& RHICmdList)
+		{
+			++GlobalExposureCompensationCurveLUTVersion;
+		});
+}
+
+void FSceneViewState::SetExposureCompensationCurve(UCurveFloat* NewCurve)
+{
+	check(IsInGameThread());
+
+	// Use OnUpdateCurve delegate to get notified about changes to the curves.
+	// At the moment the render thread is informed that curve LUTs need to be update by bumping a global version number.
+	// TODO: could setup a more fine grained invalidation mechanism.
+
+#if WITH_EDITORONLY_DATA
+	if (!CVarEyeAdaptationExposureCompensationCurveLUT.GetValueOnAnyThread())
+	{
+		NewCurve = nullptr;
+	}
+
+	if (ExposureCompensationCurveLUT.Curve_GameThread != NewCurve)
+	{
+		if (ExposureCompensationCurveLUT.Curve_GameThread != nullptr)
+		{
+			ExposureCompensationCurveLUT.Curve_GameThread->OnUpdateCurve.Remove(ExposureCompensationCurveLUT.CurveUpdateDelegateHandle);
+			ExposureCompensationCurveLUT.CurveUpdateDelegateHandle.Reset();
+		}
+
+		ExposureCompensationCurveLUT.Curve_GameThread = NewCurve;
+
+		if (ExposureCompensationCurveLUT.Curve_GameThread != nullptr)
+		{
+			ExposureCompensationCurveLUT.CurveUpdateDelegateHandle = ExposureCompensationCurveLUT.Curve_GameThread->OnUpdateCurve.AddLambda([](UCurveBase* /*Curve*/, EPropertyChangeType::Type /*ChangeType*/) { BumpGlobalExposureCompensationCurveLUTVersion(); });
+		}
+	}
+#endif
+}
+
+void FSceneViewState::UpdateExposureCompensationCurveLUT(FRHICommandList& RHICmdList, UCurveFloat* Curve)
+{
+	if (!CVarEyeAdaptationExposureCompensationCurveLUT.GetValueOnRenderThread())
+	{
+		Curve = nullptr;
+	}
+
+	TRACE_CPUPROFILER_EVENT_SCOPE(UpdateExposureCompensationCurveLUT);
+
+	const float MinX = CVarEyeAdaptationExposureCompensationCurveLUTMinX.GetValueOnRenderThread();
+	const float MaxX = CVarEyeAdaptationExposureCompensationCurveLUTMaxX.GetValueOnRenderThread();
+	const int32 NumSamples = FMath::Max(1, CVarEyeAdaptationExposureCompensationCurveLUTNumSamples.GetValueOnRenderThread());
+
+	bool bNeedToUpdate = false;
+	bNeedToUpdate |= (ExposureCompensationCurveLUT.Texture == nullptr || ExposureCompensationCurveLUT.Texture->GetSizeX() != NumSamples);
+	bNeedToUpdate |= (ExposureCompensationCurveLUT.Curve != Curve);
+#if WITH_EDITORONLY_DATA
+	bNeedToUpdate |= (ExposureCompensationCurveLUT.Version != GlobalExposureCompensationCurveLUTVersion);
+#endif
+	
+	if (Curve != nullptr && bNeedToUpdate)
+	{
+		ExposureCompensationCurveLUT.Texture = CreateCurveLUT(RHICmdList, Curve, MinX, MaxX, NumSamples);
+
+#if WITH_EDITORONLY_DATA
+		ExposureCompensationCurveLUT.Version = GlobalExposureCompensationCurveLUTVersion;
+#endif
+	}
+	else if (Curve == nullptr)
+	{
+		ExposureCompensationCurveLUT.Texture = nullptr;
+	}
+
+	ExposureCompensationCurveLUT.Curve = Curve;
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -859,11 +1057,6 @@ FRDGBufferRef AddHistogramEyeAdaptationPass(
 			PassParameters,
 			FIntVector(1, 1, 1));
 
-		{
-			FRDGTextureRef OutputTexture = GraphBuilder.RegisterExternalTexture(View.GetEyeAdaptationTexture(GraphBuilder), ERDGTextureFlags::MultiFrame);
-			AddCopyEyeAdaptationDataToTexturePass(GraphBuilder, View.ShaderMap, OutputBuffer, OutputTexture);
-		}
-
 		View.EnqueueEyeAdaptationExposureBufferReadback(GraphBuilder);
 	}
 	else
@@ -1012,13 +1205,6 @@ FRDGBufferRef AddBasicEyeAdaptationPass(
 			ComputeShader,
 			PassParameters,
 			FIntVector(1, 1, 1));
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		{
-			FRDGTextureRef OutputTexture = GraphBuilder.RegisterExternalTexture(View.GetEyeAdaptationTexture(GraphBuilder), ERDGTextureFlags::MultiFrame);
-			AddCopyEyeAdaptationDataToTexturePass(GraphBuilder, View.ShaderMap, OutputBuffer, OutputTexture);
-		}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		View.EnqueueEyeAdaptationExposureBufferReadback(GraphBuilder);
 	}
@@ -1255,7 +1441,8 @@ void FViewInfo::UpdatePreExposure()
 	else
 	{
 		// How much the SceneColorTint changes the overall brightness of the image.
-		const float SceneColorTint = FinalPostProcessSettings.SceneColorTint.GetLuminance();
+		// (prevent tint form being zero, because would trigger preExposure ensure)
+		const float SceneColorTint = FMath::Max(FinalPostProcessSettings.SceneColorTint.GetLuminance(), 0.0001);
 
 		// How much the vignette changes the overall brightness of the image. ComputeVignetteMask() always returns 1 at the center and dim
 		// the edge of the screen.

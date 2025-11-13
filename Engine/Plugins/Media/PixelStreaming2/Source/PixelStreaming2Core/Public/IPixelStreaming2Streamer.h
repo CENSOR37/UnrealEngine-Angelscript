@@ -2,13 +2,14 @@
 
 #pragma once
 
-#include "CoreTypes.h"
 #include "Features/IModularFeature.h"
+#include "IPixelStreaming2AudioProducer.h"
 #include "IPixelStreaming2AudioSink.h"
 #include "IPixelStreaming2VideoProducer.h"
 #include "IPixelStreaming2VideoSink.h"
 #include "Templates/SharedPointer.h"
-#include "UObject/Interface.h"
+
+#define UE_API PIXELSTREAMING2CORE_API
 
 class UTexture2D;
 namespace UE::PixelStreaming2
@@ -21,7 +22,7 @@ namespace UE::PixelStreaming2
  * This class manages the core operations of streaming, such as setting the framerate, handling video input,
  * and interacting with the signalling server. It also allows for control over connected players and sending data to them.
  */
-class PIXELSTREAMING2CORE_API IPixelStreaming2Streamer
+class IPixelStreaming2Streamer
 {
 public:
 	virtual ~IPixelStreaming2Streamer() = default;
@@ -63,6 +64,24 @@ public:
 	 * @return The IPixelStreaming2VideoProducer that this streamer will stream.
 	 */
 	virtual TWeakPtr<IPixelStreaming2VideoProducer> GetVideoProducer() = 0;
+
+	/**
+	 * @brief Add an audio producer to the streamer.
+	 * @param AudioProducer An IPixelStreaming2AudioProducer that this streamer will mix with engine audio before streaming.
+	 */
+	virtual void AddAudioProducer(TSharedPtr<IPixelStreaming2AudioProducer> AudioProducer) = 0;
+
+	/**
+	 * @brief Remove an audio producer from the streamer.
+	 * @param AudioProducer The IPixelStreaming2AudioProducer to remove.
+	 */
+	virtual void RemoveAudioProducer(TSharedPtr<IPixelStreaming2AudioProducer> AudioProducer) = 0;
+
+	/**
+	 * @brief Get the audio producers currently added to this streamer.
+	 * @return An array of weak pointers to the IPixelStreaming2AudioProducers currently added to this streamer.
+	 */
+	virtual TArray<TWeakPtr<IPixelStreaming2AudioProducer>> GetAudioProducers() = 0;
 
 	/**
 	 * @brief Set the URL this streamer will connect to.
@@ -247,7 +266,7 @@ public:
 	virtual void SetConfigOption(const FName& OptionName, const FString& Value) = 0;
 
 	/**
-	 * @brief Get the Gonfigerartion value for a specific option.
+	 * @brief Get the configuration value for a specific option.
 	 * @param OptionName The name of the config option to get.
 	 * @param Value The value of the config option retrieved.
 	 */
@@ -271,24 +290,26 @@ public:
  * The IPixelStreaming2StreamerFactory interface provides functionality for creating custom streamers based on an identifier.
  *
  */
-class PIXELSTREAMING2CORE_API IPixelStreaming2StreamerFactory : public IModularFeature
+class IPixelStreaming2StreamerFactory : public IModularFeature
 {
 public:
-	IPixelStreaming2StreamerFactory();
-	virtual ~IPixelStreaming2StreamerFactory();
+	UE_API IPixelStreaming2StreamerFactory();
+	UE_API virtual ~IPixelStreaming2StreamerFactory();
 
 	virtual FString GetStreamType() = 0;
 
-	static void RegisterStreamerFactory(IPixelStreaming2StreamerFactory* InFactory);
+	static UE_API void RegisterStreamerFactory(IPixelStreaming2StreamerFactory* InFactory);
 
-	static void UnregisterStreamerFactory(IPixelStreaming2StreamerFactory* InFactory);
+	static UE_API void UnregisterStreamerFactory(IPixelStreaming2StreamerFactory* InFactory);
 
-	static IPixelStreaming2StreamerFactory* Get(const FString& InType);
+	static UE_API IPixelStreaming2StreamerFactory* Get(const FString& InType);
 
-	static TArray<FString> GetAvailableFactoryTypes();
+	static UE_API TArray<FString> GetAvailableFactoryTypes();
 
 private:
 	// Only the module should call CreateNewStreamer on the factories.
 	friend UE::PixelStreaming2::FPixelStreaming2Module;
 	virtual TSharedPtr<IPixelStreaming2Streamer> CreateNewStreamer(const FString& StreamerId) = 0;
 };
+
+#undef UE_API

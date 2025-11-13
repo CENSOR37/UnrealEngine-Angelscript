@@ -373,15 +373,9 @@ public:
 	virtual bool TryFindDefault(FMetasoundFrontendLiteral& OutLiteral, const FGuid* InPageID = nullptr) const override;
 	virtual void UpdatePreviewInstance(const Metasound::FVertexName& InParameterName, TScriptInterface<IAudioParameterControllerInterface>& InParameterInterface) const override;
 	virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& InPropertyChangedEvent) override;
-
-	UE_DEPRECATED(5.5, "Use SetFromLiteral instead")
-	void SetDefault(const float InDefault) { }
-
+	virtual void PostLoad() override;
 	// Set Range to reasonable limit given current Default value
 	void SetInitialRange();
-
-	UE_DEPRECATED(5.5, "Use TryFindDefault or GetDefaultAs template call provided from parent class 'UMetaSoundFrontendMemberMetadata' providing an applicable page ID instead")
-	float GetDefault();
 
 	FVector2D GetRange() const;
 	void SetRange(const FVector2D InRange);

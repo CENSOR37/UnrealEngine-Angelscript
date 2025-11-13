@@ -8,16 +8,18 @@
 
 namespace Chaos
 {
-	FVec3f CalculateInertiaConditioning(const FRealSingle InvM, const FVec3f& InvI, const FVec3f& ConstraintExtents, const FRealSingle MaxDistance, const FRealSingle MaxRotationRatio, const FRealSingle MaxInvInertiaComponentRatio)
+	FVec3f CalculateInertiaConditioning(const FRealSingle InvM, const FVec3f& InvI, const FVec3f& ConstraintExtents, const FRealSingle MaxDistance, const FRealSingle MaxRotationRatio, const FRealSingle MaxInvInertiaComponentRatio, const FInertiaConditioningTolerances& Tolerances)
 	{
-		check(InvM > 0);
-		check(!InvI.IsZero());
-
 		FVec3f InvInertiaScale = FVec3f(1);
 
-		// Sanity check for zero dimensions along at least one axis
+		// Sanity check for zero mass or zero dimensions along at least one axis
 		// We should never get this unless there are asset errors
-		if (ConstraintExtents.GetMin() > UE_SMALL_NUMBER)
+		bool bIsValid = 
+			(InvM > Tolerances.InvMassTolerance)
+			&& (InvI.GetMin() > Tolerances.InvInertiaTolerance)
+			&& (ConstraintExtents.GetMin() > Tolerances.ExtentTolerance);
+
+		if (bIsValid)
 		{
 			// The I,J elements of this matrix can be interpreted the ratio of the rotation correction versus the translation 
 			// correction for a constraint arm along the Ith axis and a correction along the Jth axis. It has zero diagonal 
@@ -111,14 +113,13 @@ namespace Chaos
 		return FVec3::Max(ColisionExtents, ConstraintExtents);
 	}
 
-	FVec3f CalculateParticleInertiaConditioning(const FPBDRigidParticleHandle* Rigid, const FRealSingle MaxDistance, const FRealSingle MaxRotationRatio, const FRealSingle MaxInvInertiaComponentRatio)
+	FVec3f CalculateParticleInertiaConditioning(const FPBDRigidParticleHandle* Rigid, const FRealSingle MaxDistance, const FRealSingle MaxRotationRatio, const FRealSingle MaxInvInertiaComponentRatio, const FInertiaConditioningTolerances& Tolerances)
 	{
-		if (FMath::IsNearlyZero(Rigid->InvM()) || Rigid->InvI().IsNearlyZero())
+		if (Rigid->IsDynamic())
 		{
-			return FVec3f(1);
+			const FVec3 ConstraintExtents = CalculateCoMConstraintExtents(Rigid);
+			return CalculateInertiaConditioning(FRealSingle(Rigid->InvM()), Rigid->InvI(), ConstraintExtents, MaxDistance, MaxRotationRatio, MaxInvInertiaComponentRatio, Tolerances);
 		}
-
-		const FVec3 ConstraintExtents = CalculateCoMConstraintExtents(Rigid);
-		return CalculateInertiaConditioning(FRealSingle(Rigid->InvM()), Rigid->InvI(), ConstraintExtents, MaxDistance, MaxRotationRatio, MaxInvInertiaComponentRatio);
+		return FVec3f(1);
 	}
 }

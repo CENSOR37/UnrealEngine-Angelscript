@@ -339,6 +339,9 @@ namespace HordeServer.Jobs.TestData
 			[BsonIgnoreIfNull, BsonElement("ef")]
 			public string? ErrorFingerprint { get; set; }
 
+			[BsonIgnoreIfNull, BsonElement("tg")]
+			public IReadOnlyList<TestTagId>? Tags { get; set; }
+
 			[BsonRequired, BsonElement("jid")]
 			public JobId JobId { get; set; }
 
@@ -383,6 +386,15 @@ namespace HordeServer.Jobs.TestData
 			[BsonElement("Change")]
 			public int CommitOrder { get; set; }
 
+			[BsonIgnore]
+			public CommitId? PreflightCommitId
+			{
+				get => PreflightCommitName != null ? new CommitId(PreflightCommitName) : null;
+				set => PreflightCommitName = value?.Name;
+			}
+
+			public string? PreflightCommitName { get; set; }
+
 			public string Key { get; set; }
 			public BsonDocument Data { get; set; }
 
@@ -400,6 +412,7 @@ namespace HordeServer.Jobs.TestData
 				JobId = job.Id;
 				StepId = jobStep.Id;
 				CommitId = job.CommitId;
+				PreflightCommitId = job.PreflightCommitId;
 				Key = key;
 				Data = value;
 			}
@@ -427,6 +440,7 @@ namespace HordeServer.Jobs.TestData
 			_logger = logger;
 
 			List<MongoIndex<TestDataDocument>> indexes = new List<MongoIndex<TestDataDocument>>();
+			indexes.Add(keys => keys.Descending(x => x.JobId).Descending(x => x.StepId));
 			_testDataDocuments = mongoService.GetCollection<TestDataDocument>("TestDataV2", indexes);
 
 			List<MongoIndex<TestMetadataDocument>> metaIndexes = new List<MongoIndex<TestMetadataDocument>>();
@@ -673,6 +687,22 @@ namespace HordeServer.Jobs.TestData
 		}
 
 		/// <inheritdoc/>
+		public async Task<IReadOnlyList<ITestData>> GetJobStepTestDataAsync(JobId jobId, JobStepId? stepId = null, CancellationToken cancellationToken = default)
+		{
+			FilterDefinition<TestDataDocument> filter = FilterDefinition<TestDataDocument>.Empty;
+			FilterDefinitionBuilder<TestDataDocument> filterBuilder = Builders<TestDataDocument>.Filter;
+
+			filter &= filterBuilder.Eq(x => x.JobId, jobId);
+
+			if (stepId != null)
+			{
+				filter &= filterBuilder.Eq(x => x.StepId, stepId);
+			}
+
+			return await _testDataDocuments.Find(filter).ToListAsync(cancellationToken);
+		}
+
+		/// <inheritdoc/>
 		public async Task<ITestData?> GetAsync(ObjectId id, CancellationToken cancellationToken)
 		{
 			return await _testDataDocuments.Find<TestDataDocument>(x => x.Id == id).FirstOrDefaultAsync(cancellationToken);
@@ -717,6 +747,8 @@ namespace HordeServer.Jobs.TestData
 				public bool? HasWarning { get; set; }
 				[BsonIgnoreIfNull, BsonElement("eventStreamPath")]
 				public string? EventStreamPath { get; set; }
+				[BsonIgnoreIfNull, BsonElement("tags")]
+				public List<string>? Tags { get; set; }
 			}
 
 			[BsonRequired, BsonElement("summary")]
@@ -781,6 +813,8 @@ namespace HordeServer.Jobs.TestData
 					sessionDoc.StartDateTime = startDateTime;
 				}
 				sessionDoc.Duration = TimeSpan.FromSeconds(testSession.Summary.TimeElapseSec);
+				// tags
+				sessionDoc.Tags = tags?.Select(t => t.Id).ToList();
 
 				// phase session
 				List<TestPhaseSessionDocument> phaseSessions = new();
@@ -804,6 +838,8 @@ namespace HordeServer.Jobs.TestData
 						phaseDoc.StartDateTime = startDateTime;
 					}
 					phaseDoc.Duration = TimeSpan.FromSeconds(phase.TimeElapseSec);
+					// tags
+					phaseDoc.Tags = tags?.Where(tag => phase.Tags?.Contains(tag.Name) ?? false).Select(tag => tag.Id).ToList();
 
 					phaseSessions.Add(phaseDoc);
 				}
@@ -900,6 +936,7 @@ namespace HordeServer.Jobs.TestData
 				UpdateDefinitionBuilder<TestNameDocument> updateBuilder = Builders<TestNameDocument>.Update;
 				List<UpdateDefinition<TestNameDocument>> updates = new List<UpdateDefinition<TestNameDocument>>();
 				updates.Add(updateBuilder.Set(x => x.LastSeenUtc, DateTime.UtcNow));
+				updates.Add(updateBuilder.Set(x => x.Name, name));
 				await _tests.FindOneAndUpdateAsync(x => x.Id == test.Id, updateBuilder.Combine(updates), null, cancellationToken);
 			}
 
@@ -980,6 +1017,7 @@ namespace HordeServer.Jobs.TestData
 				UpdateDefinitionBuilder<TestPhaseDocument> updateBuilder = Builders<TestPhaseDocument>.Update;
 				List<UpdateDefinition<TestPhaseDocument>> updates = new List<UpdateDefinition<TestPhaseDocument>>();
 				updates.Add(updateBuilder.Set(x => x.LastSeenUtc, DateTime.UtcNow));
+				updates.Add(updateBuilder.Set(x => x.Name, name));
 				await _testPhases.FindOneAndUpdateAsync(x => x.Id == phase.Id, updateBuilder.Combine(updates), null, cancellationToken);
 			}
 

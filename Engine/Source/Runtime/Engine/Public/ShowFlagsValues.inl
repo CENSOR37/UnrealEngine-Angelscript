@@ -18,7 +18,7 @@
 #define SHOWFLAG_FIXED_IN_SHIPPING(v,a,...) SHOWFLAG_ALWAYS_ACCESSIBLE(a,__VA_ARGS__)
 #endif
 
-/** Affects all postprocessing features, depending on viewmode this is on or off, for now SHOWFLAG_ALWAYS_ACCESSIBLE because it's used by ReflectionEnviromentCapture */
+/** Affects all postprocessing features, depending on viewmode this is on or off, for now SHOWFLAG_ALWAYS_ACCESSIBLE because it's used by ReflectionEnvironmentCapture */
 SHOWFLAG_ALWAYS_ACCESSIBLE(PostProcessing, SFG_Hidden, NSLOCTEXT("UnrealEd", "PostProcessingSF", "Post-processing"))
 /** Bloom, for now SHOWFLAG_ALWAYS_ACCESSIBLE because it's exposed in SceneCapture */
 SHOWFLAG_ALWAYS_ACCESSIBLE(Bloom, SFG_PostProcess, NSLOCTEXT("UnrealEd", "BloomSF", "Bloom"))
@@ -400,7 +400,7 @@ SHOWFLAG_FIXED_IN_SHIPPING(0, OcclusionMeshes, SFG_Visualize, NSLOCTEXT("UnrealE
 /** Visualize Occlusion Query bounding meshes */
 SHOWFLAG_FIXED_IN_SHIPPING(0, VisualizeInstanceOcclusionQueries, SFG_Visualize, NSLOCTEXT("UnrealEd", "VisualizeInstanceOcclusionQueriesSF", "Visualize Instance Culling Occlusion Queries"))
 /** Disable hardware occlusion queries, similar to setting r.AllowOcclusionQueries=0, but just for this scene. */
-SHOWFLAG_FIXED_IN_SHIPPING(0, DisableOcclusionQueries, SFG_Developer, NSLOCTEXT("UnrealEd", "DisableOcclusionQueries", "Disable Hardware Occlusion Queries"))
+SHOWFLAG_ALWAYS_ACCESSIBLE(DisableOcclusionQueries, SFG_Hidden, NSLOCTEXT("UnrealEd", "DisableOcclusionQueries", "Disable Hardware Occlusion Queries"))
 
 // RHI_RAYTRACING begin
 SHOWFLAG_ALWAYS_ACCESSIBLE(PathTracing, SFG_Hidden, NSLOCTEXT("UnrealEd", "PathTracing", "Path tracing"))
@@ -460,7 +460,9 @@ SHOWFLAG_ALWAYS_ACCESSIBLE(NaniteStreamingGeometry, SFG_Nanite, NSLOCTEXT("Unrea
 /** Visualize Skin Cache */
 SHOWFLAG_FIXED_IN_SHIPPING(0, VisualizeGPUSkinCache, SFG_Hidden, NSLOCTEXT("UnrealEd", "VisualizeGPUSkinCache", "Visualize GPU Skin Cache"))
 
-SHOWFLAG_FIXED_IN_SHIPPING(0, VisualizeLWCComplexity, SFG_Hidden, NSLOCTEXT("UnrealEd", "VisualizeLWCComplexity", "Visualize Material LWC Fumction Usage"))
+SHOWFLAG_FIXED_IN_SHIPPING(0, VisualizeLWCComplexity, SFG_Hidden, NSLOCTEXT("UnrealEd", "VisualizeLWCComplexity", "Visualize Material LWC Function Usage"))
+
+SHOWFLAG_FIXED_IN_SHIPPING(0, VisualizeShadowCasters, SFG_Hidden, NSLOCTEXT("UnrealEd", "VisualizeShadowCasters", "Visualize VSM Shadow Casters"))
 
 /** Enables ShaderPrint functionality that is used for debug printing from shaders (e.g. 'Nanitestats' command). Disable this for certain editor rendering (e.g. thumbnail rendering) */
 SHOWFLAG_ALWAYS_ACCESSIBLE(ShaderPrint, SFG_Developer, NSLOCTEXT("UnrealEd", "ShaderPrint", "Shader Print"))
@@ -479,6 +481,15 @@ SHOWFLAG_ALWAYS_ACCESSIBLE(AllowPrimitiveAlphaHoldout, SFG_Advanced, NSLOCTEXT("
 
 /** Invert the alpha channel at tne end of post processing. */
 SHOWFLAG_ALWAYS_ACCESSIBLE(AlphaInvert, SFG_PostProcess, NSLOCTEXT("UnrealEd", "AlphaInvertSF", "Invert Alpha Channel"))
+
+/** Directly render motion vectors and motion vector depth for OpenXR extensions when normal velocity rendering is unsupported. Motion vectors/depth must be in Vulkan NDC-space and can be requested at any size. */
+SHOWFLAG_ALWAYS_ACCESSIBLE(StereoMotionVectors, SFG_Hidden, NSLOCTEXT("UnrealEd", "MotionVectorsSF", "Render Stereo Motion Vectors for OpenXR"))
+
+/** Geometry Inspection modes. */
+SHOWFLAG_FIXED_IN_SHIPPING(0, Clay, SFG_Hidden, NSLOCTEXT("UnrealEd", "Clay", "Clay"))
+SHOWFLAG_FIXED_IN_SHIPPING(0, Zebra, SFG_Hidden, NSLOCTEXT("UnrealEd", "Zebra", "Zebra"))
+SHOWFLAG_FIXED_IN_SHIPPING(0, FrontBackFace, SFG_Hidden, NSLOCTEXT("UnrealEd", "FrontBackFace", "Front/Back Face"))
+SHOWFLAG_FIXED_IN_SHIPPING(0, RandomColor, SFG_Hidden, NSLOCTEXT("UnrealEd", "RandomColor", "RandomColor"))
 
 #undef SHOWFLAG_ALWAYS_ACCESSIBLE
 #undef SHOWFLAG_FIXED_IN_SHIPPING

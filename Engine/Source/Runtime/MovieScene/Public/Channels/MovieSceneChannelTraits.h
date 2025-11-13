@@ -47,6 +47,14 @@ struct TMovieSceneChannelTraitsBase
 #endif
 };
 
+template<typename ValueType>
+struct FMovieSceneChannelTraitsTransform
+{
+	ValueType Offset = {};
+	ValueType Scale = {};
+	ValueType Pivot = {};
+};
+
 /**
  * Traits structure to be specialized for any channel type passed to FMovieSceneChannelProxy
  */
@@ -54,6 +62,9 @@ template<typename ChannelType>
 struct TMovieSceneChannelTraits : TMovieSceneChannelTraitsBase<ChannelType>
 {
 };
+
+template<typename ChannelType>
+using TGetMovieSceneChannelTraits = TMovieSceneChannelTraits<typename std::remove_cv_t<ChannelType>>;
 
 namespace UE
 {
@@ -186,12 +197,12 @@ namespace MovieScene
 	 * @param DefaultValue   The new default value
 	 */
 	template<typename ChannelType, typename ValueType>
-	typename TEnableIf<TMovieSceneChannelTraits<ChannelType>::SupportsDefaults>::Type SetChannelDefault(ChannelType* Channel, ValueType&& DefaultValue)
+	typename TEnableIf<TGetMovieSceneChannelTraits<ChannelType>::SupportsDefaults>::Type SetChannelDefault(ChannelType* Channel, ValueType&& DefaultValue)
 	{
 		Channel->SetDefault(DefaultValue);
 	}
 	template<typename ChannelType, typename ValueType>
-	typename TEnableIf<!TMovieSceneChannelTraits<ChannelType>::SupportsDefaults>::Type SetChannelDefault(ChannelType* Channel, ValueType&& DefaultValue)
+	typename TEnableIf<!TGetMovieSceneChannelTraits<ChannelType>::SupportsDefaults>::Type SetChannelDefault(ChannelType* Channel, ValueType&& DefaultValue)
 	{}
 
 	/**
@@ -200,12 +211,12 @@ namespace MovieScene
 	* @param InChannel      The channel to remove the default from.
 	*/
 	template<typename ChannelType>
-	typename TEnableIf<TMovieSceneChannelTraits<ChannelType>::SupportsDefaults>::Type RemoveChannelDefault(ChannelType* Channel)
+	typename TEnableIf<TGetMovieSceneChannelTraits<ChannelType>::SupportsDefaults>::Type RemoveChannelDefault(ChannelType* Channel)
 	{
 		Channel->RemoveDefault();
 	}
 	template<typename ChannelType>
-	typename TEnableIf<!TMovieSceneChannelTraits<ChannelType>::SupportsDefaults>::Type RemoveChannelDefault(ChannelType* Channel)
+	typename TEnableIf<!TGetMovieSceneChannelTraits<ChannelType>::SupportsDefaults>::Type RemoveChannelDefault(ChannelType* Channel)
 	{}
 
 	/**
@@ -215,7 +226,7 @@ namespace MovieScene
 	* @return	If there is a default value or not.
 	*/
 	template<typename ChannelType, typename ValueType>
-	typename TEnableIf<TMovieSceneChannelTraits<ChannelType>::SupportsDefaults, bool>::Type GetChannelDefault(ChannelType* Channel, ValueType& OutDefaultValue)
+	typename TEnableIf<TGetMovieSceneChannelTraits<ChannelType>::SupportsDefaults, bool>::Type GetChannelDefault(ChannelType* Channel, ValueType& OutDefaultValue)
 	{
 		if (Channel->GetDefault().IsSet())
 		{
@@ -226,7 +237,7 @@ namespace MovieScene
 	}
 
 	template<typename ChannelType, typename ValueType>
-	typename TEnableIf<!TMovieSceneChannelTraits<ChannelType>::SupportsDefaults, bool>::Type GetChannelDefault(ChannelType* Channel, ValueType& OutDefaultValue)
+	typename TEnableIf<!TGetMovieSceneChannelTraits<ChannelType>::SupportsDefaults, bool>::Type GetChannelDefault(ChannelType* Channel, ValueType& OutDefaultValue)
 	{
 		return false;
 	}
@@ -276,6 +287,12 @@ namespace MovieScene
 
 	template<typename ValueType>
 	void InvertValue(ValueType& InOutValue){}
+
+	template<typename ValueType>
+	void ReciprocalValue(ValueType& InOutValue) {}
+
+	template<typename ValueType>
+	void TransformValue(ValueType& InOutValue, const FMovieSceneChannelTraitsTransform<ValueType>& Transform) {}
 
 } // namespace MovieScene
 } // namespace UE

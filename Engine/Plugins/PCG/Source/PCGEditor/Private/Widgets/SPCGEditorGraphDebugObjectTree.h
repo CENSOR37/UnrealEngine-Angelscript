@@ -98,23 +98,24 @@ protected:
 	FPCGStack PCGStack;
 };
 
-class FPCGEditorGraphDebugObjectItem_PCGComponent : public FPCGEditorGraphDebugObjectItem
+class FPCGEditorGraphDebugObjectItem_PCGSource : public FPCGEditorGraphDebugObjectItem
 {
 public:
-	explicit FPCGEditorGraphDebugObjectItem_PCGComponent(
-		UPCGComponent* InPCGComponent,
+	explicit FPCGEditorGraphDebugObjectItem_PCGSource(
+		IPCGGraphExecutionSource* InSource,
 		const UPCGGraph* InPCGGraph,
 		const FPCGStack& InPCGStack,
 		bool bInIsDebuggable,
 		bool bInHasInspectionData)
 		: FPCGEditorGraphDebugObjectItem(bInHasInspectionData)
-		, PCGComponent(InPCGComponent)
+		, PCGSource(InSource)
 		, PCGGraph(InPCGGraph)
 		, PCGStack(InPCGStack)
 		, bIsDebuggable(bInIsDebuggable)
 	{}
 
 	virtual FString GetLabel(bool bForSorting = false) const override;
+	void SetLabel(const FString& InLabel) { LabelOverride = InLabel; }
 	virtual const FPCGStack* GetPCGStack() const override { return &PCGStack; }
 	virtual bool IsDebuggable() const override { return bIsDebuggable; }
 	virtual const UPCGGraph* GetPCGGraph() const override { return PCGGraph.Get(); }
@@ -122,11 +123,12 @@ public:
 protected:
 	virtual FPCGStack* GetMutablePCGStack() override { return &PCGStack; }
 
-	TSoftObjectPtr<UPCGComponent> PCGComponent;
+	FPCGSoftGraphExecutionSource PCGSource;
 	TSoftObjectPtr<const UPCGGraph> PCGGraph;
 
 	FPCGStack PCGStack;
 	bool bIsDebuggable = false;
+	TOptional<FString> LabelOverride;
 };
 
 enum class EPCGEditorSubgraphNodeType : uint8
@@ -260,7 +262,8 @@ public:
 
 	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
 
-	void RequestRefresh();
+	// Request a refresh of the widget. If bForce is true, will ask for refresh even if the widget is closed.
+	void RequestRefresh(bool bForce = false);
 
 	void SetNodeBeingInspected(const UPCGNode* InPCGNode);
 
@@ -271,6 +274,10 @@ public:
 	bool GetFirstStackFromSelection(const UPCGNode* InNode, const UPCGGraph* InGraph, FPCGStack& OutStack) const;
 
 private:
+	void OnTick(double InCurrentTime, bool bForceRefresh = false);
+	
+	bool IsOpen() const;
+	
 	FReply FocusOnDebugObject_OnClicked() const;
 	bool IsFocusOnDebugObjectButtonEnabled() const;
 
@@ -285,15 +292,15 @@ private:
 
 	void AddStacksToTree(
 		const TArray<FPCGStackSharedPtr>& Stacks,
-		TMap<AActor*, TSharedPtr<FPCGEditorGraphDebugObjectItem_Actor>>& InOutActorItems,
+		TMap<UObject*, FPCGEditorGraphDebugObjectItemPtr>& InOutOwnerItems,
 		TMap<const FPCGStack, FPCGEditorGraphDebugObjectItemPtr>& InOutStackToItem);
 	void AddStacksToTree(
 		const TArray<FPCGStack>& Stacks,
-		TMap<AActor*, TSharedPtr<FPCGEditorGraphDebugObjectItem_Actor>>& InOutActorItems,
+		TMap<UObject*, FPCGEditorGraphDebugObjectItemPtr>& InOutOwnerItems,
 		TMap<const FPCGStack, FPCGEditorGraphDebugObjectItemPtr>& InOutStackToItem);
 	void AddStackToTree(const FPCGStack& Stack,
 		const UPCGGraph* GraphBeingEdited,
-		TMap<AActor*, TSharedPtr<FPCGEditorGraphDebugObjectItem_Actor>>& InOutActorItems,
+		TMap<UObject*, FPCGEditorGraphDebugObjectItemPtr>& InOutOwnerItems,
 		TMap<const FPCGStack, FPCGEditorGraphDebugObjectItemPtr>& InOutStackToItem);
 
 	void OnEditorSelectionChanged(UObject* InObject);
@@ -358,7 +365,7 @@ private:
 	TSoftObjectPtr<const AActor> SelectedOwner = nullptr;
 	uint32 SelectedGridSize = PCGHiGenGrid::UnboundedGridSize();
 	FIntVector SelectedGridCoord = FIntVector::ZeroValue;
-	TSoftObjectPtr<UPCGComponent> SelectedOriginalComponent = nullptr;
+	FPCGSoftGraphExecutionSource SelectedOriginalSource;
 	TSoftObjectPtr<const UPCGNode> PCGNodeBeingInspected = nullptr;
 
 	/** Controls whether only stacks containing errors/warnings should be shown. */

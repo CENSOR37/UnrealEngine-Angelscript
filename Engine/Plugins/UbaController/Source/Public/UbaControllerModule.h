@@ -19,7 +19,7 @@ public:
 	UBACONTROLLER_API static FUbaControllerModule& Get();
 	UBACONTROLLER_API virtual bool IsSupported() override final;
 
-	UBACONTROLLER_API virtual const FString GetName() override final { return FString("UBA Controller"); };
+	virtual const FString GetName() override final { return FString("UBA Controller"); };
 	
 	virtual void StartupModule() override final;
 	virtual void ShutdownModule() override final;
@@ -54,6 +54,9 @@ public:
 private:
 	void LoadDependencies();
 
+	void StartDispatcherThread();
+	void StopAndWaitForDispatcherThread();
+
 	bool bSupported;
 	bool bModuleInitialized;
 	bool bControllerInitialized;
@@ -66,5 +69,5 @@ private:
 	TAtomic<int32> NextTaskID;
 	TAtomic<int32> MaxNumLocalWorkers = -1;
 
-	TSharedPtr<FUbaJobProcessor> JobDispatcherThread;
+	TUniquePtr<FUbaJobProcessor> JobDispatcherThread;
 };

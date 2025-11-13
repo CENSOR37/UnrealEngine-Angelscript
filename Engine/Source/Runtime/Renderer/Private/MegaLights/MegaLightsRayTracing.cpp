@@ -43,6 +43,37 @@ static TAutoConsoleVariable<float> CVarMegaLightsScreenTraceRelativeDepthThresho
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
+static TAutoConsoleVariable<float> CVarMegaLightsScreenTracesRelativeDepthThicknessWhenNoFallback(
+	TEXT("r.MegaLights.ScreenTraces.RelativeDepthThicknessWhenNoFallback"),
+	0.01f,
+	TEXT("Determines depth thickness of objects hit by HZB tracing, as a relative depth threshold, when there is no world space representation to resume the occluded ray."),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<int32> CVarMegaLightsDistantScreenTraces(
+	TEXT("r.MegaLights.DistantScreenTraces"),
+	2,
+	TEXT("Whether to do a linear screen trace starting where Ray Tracing Scene ends to handle distant shadows.\n")
+	TEXT("0 - Off\n")
+	TEXT("1 - Enable when not using far field\n")
+	TEXT("2 - Enable (default)"),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<float> GVarMegaLightsDistantScreenTraceDepthThreshold(
+	TEXT("r.MegaLights.DistantScreenTraces.DepthThreshold"),
+	2.0f,
+	TEXT("Depth threshold for the linear screen traces done where other traces have missed."),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<float> GVarMegaLightsDistantScreenTraceLength(
+	TEXT("r.MegaLights.DistantScreenTraces.Length"),
+	0.2f,
+	TEXT("Length of distant screen traces (in screen percentage)."),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
 static TAutoConsoleVariable<int32> CVarMegaLightsWorldSpaceTraces(
 	TEXT("r.MegaLights.WorldSpaceTraces"),
 	1,
@@ -125,15 +156,10 @@ static TAutoConsoleVariable<int32> CVarMegaLightsHardwareRayTracingMeshSectionVi
 	ECVF_RenderThreadSafe | ECVF_Scalability
 );
 
-// #ml_todo: Separate config cvars from Lumen once we support multiple SBT with same RayTracingPipeline or Global Uniform Buffers in Ray Tracing
-static TAutoConsoleVariable<int32> CVarMegaLightsHardwareRayTracingAvoidSelfIntersections(
-	TEXT("r.MegaLights.HardwareRayTracing.AvoidSelfIntersections"),
-	1,
-	TEXT("Whether to skip back face hits for a small distance in order to avoid self-intersections when BLAS mismatches rasterized geometry.\n")
-	TEXT("Currently shares config with Lumen:\n")
-	TEXT("0 - Disabled. May have extra leaking, but it's the fastest mode.\n")
-	TEXT("1 - Enabled. This mode retraces to skip first backface hit up to r.Lumen.HardwareRayTracing.SkipBackFaceHitDistance. Good default on most platforms.\n")
-	TEXT("2 - Enabled. This mode uses AHS to skip any backface hits up to r.Lumen.HardwareRayTracing.SkipBackFaceHitDistance. Faster on platforms with inline AHS support."),
+static TAutoConsoleVariable<bool> CVarMegaLightsHardwareRayTracingForceTwoSided(
+	TEXT("r.MegaLights.HardwareRayTracing.ForceTwoSided"),
+	true,
+	TEXT("Whether to force two-sided on all meshes. This greatly speedups ray tracing, but may cause mismatches with rasterization."),
 	ECVF_Scalability | ECVF_RenderThreadSafe);
 
 static TAutoConsoleVariable<int32> CVarMegaLightsHardwareRayTracingFarField(
@@ -157,6 +183,20 @@ static TAutoConsoleVariable<float> CVarMegaLightsHardwareRayTracingFarFieldBias(
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
+static TAutoConsoleVariable<bool> CVarMegaLightsHairScreenTraces(
+	TEXT("r.MegaLights.Hair.ScreenTraces"),
+	true,
+	TEXT("Whether to use screen space tracing for hair."),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<float> CVarMegaLightsHairScreenTracesBias(
+	TEXT("r.MegaLights.Hair.ScreenTraces.Bias"),
+	1.0f,
+	TEXT("Extra ray bias for rays starting from hair pixels. Increasing this value can reduce screen space trace noise on hair, but also removes some contact shadows."),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
 static TAutoConsoleVariable<int32> CVarMegaLightsHairVoxelTraces(
 	TEXT("r.MegaLights.HairVoxelTraces"),
 	1,
@@ -169,9 +209,9 @@ static TAutoConsoleVariable<int32> CVarMegaLightsVolumeWorldSpaceTraces(
 	TEXT("Whether to trace world space shadow rays for volume samples. Useful for debugging."),
 	ECVF_Scalability | ECVF_RenderThreadSafe);
 
-static TAutoConsoleVariable<int32> CVarMegaLightsScreenTracesHairStrands(
+static TAutoConsoleVariable<bool> CVarMegaLightsScreenTracesHairStrands(
 	TEXT("r.MegaLights.HairStrands.ScreenTraces"),
-	0,
+	false,
 	TEXT("Whether to use screen space tracing for shadow rays with hair strands."),
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
@@ -197,8 +237,6 @@ namespace MegaLights
 			if (IsRayTracingEnabled()
 				&& CVarMegaLightsHardwareRayTracing.GetValueOnRenderThread() != 0
 				&& (GRHISupportsRayTracingShaders || (GRHISupportsInlineRayTracing && CVarMegaLightsHardwareRayTracingInline.GetValueOnRenderThread() != 0))
-				// HWRT does not support multiple views yet due to TLAS, but stereo views can be allowed as they reuse TLAS for View[0]
-				&& (ViewFamily.Views.Num() == 1 || (ViewFamily.Views.Num() == 2 && IStereoRendering::IsStereoEyeView(*ViewFamily.Views[0])))
 				&& ViewFamily.Views[0]->IsRayTracingAllowedForView())
 			{
 				return true;
@@ -246,6 +284,16 @@ namespace MegaLights
 		}
 	}
 
+	bool UseHairScreenTraces(EMegaLightsInput InputType)
+	{
+		switch (InputType)
+		{
+			case EMegaLightsInput::GBuffer: return CVarMegaLightsHairScreenTraces.GetValueOnRenderThread();
+			case EMegaLightsInput::HairStrands: return true;
+			default: checkf(false, TEXT("MegaLight::UseHairScreenTraces not implemented")); return false;
+		}
+	}
+
 	bool IsUsingClosestHZB(const FSceneViewFamily& ViewFamily)
 	{
 		return IsEnabled(ViewFamily)
@@ -267,11 +315,19 @@ namespace MegaLights
 	}
 #endif
 
-	LumenHardwareRayTracing::EAvoidSelfIntersectionsMode GetAvoidSelfIntersectionsMode()
+	bool ShouldForceTwoSided()
 	{
-		return (LumenHardwareRayTracing::EAvoidSelfIntersectionsMode)
-			FMath::Clamp(CVarMegaLightsHardwareRayTracingAvoidSelfIntersections.GetValueOnRenderThread(), 0, (uint32)LumenHardwareRayTracing::EAvoidSelfIntersectionsMode::MAX - 1);
+		return CVarMegaLightsHardwareRayTracingForceTwoSided.GetValueOnAnyThread() != 0;
 	}
+
+	bool UseDistantScreenTraces(const FViewInfo& View, bool bUseFarField)
+	{
+		const int32 DistantScreenTraces = CVarMegaLightsDistantScreenTraces.GetValueOnRenderThread();
+
+		return (DistantScreenTraces == 2 || (DistantScreenTraces != 0 && !bUseFarField))
+			&& RayTracing::GetCullingMode(View.Family->EngineShowFlags) != RayTracing::ECullingMode::Disabled;
+	}
+
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FHairVoxelTraceParameters, )
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FHairStrandsViewUniformParameters, HairStrands)
@@ -298,13 +354,14 @@ namespace MegaLights
 		const FIntPoint SampleBufferSize,
 		FRDGTextureRef LightSamples,
 		const FMegaLightsParameters& MegaLightsParameters,
+		EMegaLightsInput InputType,
 		bool bCompactForScreenSpaceTraces);
 
 	FCompactedTraceParameters CompactMegaLightsVolumeTraces(
 		const FViewInfo& View,
 		FRDGBuilder& GraphBuilder,
 		const FIntVector VolumeSampleBufferSize,
-		FRDGTextureRef VolumeLightSamples,
+		FRDGTextureRef VolumeLightSampleRays,
 		const FMegaLightsParameters& MegaLightsParameters,
 		const FMegaLightsVolumeParameters& MegaLightsVolumeParameters);
 
@@ -319,7 +376,7 @@ namespace MegaLights
 
 	EMaterialMode GetMaterialMode()
 	{
-		EMaterialMode MaterialMode = (EMaterialMode)FMath::Clamp(CVarMegaLightsHardwareRayTracingEvaluateMaterialMode.GetValueOnRenderThread(), 0, 2);
+		EMaterialMode MaterialMode = (EMaterialMode)FMath::Clamp(CVarMegaLightsHardwareRayTracingEvaluateMaterialMode.GetValueOnAnyThread(), 0, 2);
 
 		if (!GRHISupportsRayTracingShaders)
 		{
@@ -360,6 +417,7 @@ class FCompactLightSampleTracesCS : public FGlobalShader
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<uint>, RWCompactedTraceTexelAllocator)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>, LightSampleRays)
 		SHADER_PARAMETER(uint32, CompactForScreenSpaceTraces)
+		SHADER_PARAMETER(uint32, UseHairScreenTraces)
 	END_SHADER_PARAMETER_STRUCT()
 
 	static int32 GetGroupSize()
@@ -400,7 +458,7 @@ class FVolumeCompactLightSampleTracesCS : public FGlobalShader
 		SHADER_PARAMETER_STRUCT_INCLUDE(FMegaLightsVolumeParameters, MegaLightsVolumeParameters)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<uint>, RWCompactedTraceTexelData)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<uint>, RWCompactedTraceTexelAllocator)
-		SHADER_PARAMETER_RDG_TEXTURE(Texture3D<uint>, VolumeLightSamples)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture3D<uint>, VolumeLightSampleRays)
 	END_SHADER_PARAMETER_STRUCT()
 
 	static int32 GetGroupSize()
@@ -511,7 +569,6 @@ class FHardwareRayTraceLightSamples : public FLumenHardwareRayTracingShaderBase
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<uint>, RWLightSamples)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<uint>, RWLightSampleRays)
 		SHADER_PARAMETER(float, RayTracingBias)
-		SHADER_PARAMETER(float, RayTracingEndBias)
 		SHADER_PARAMETER(float, RayTracingNormalBias)
 		SHADER_PARAMETER(float, RayTracingPullbackBias)
 		// Ray Tracing
@@ -534,22 +591,36 @@ class FHardwareRayTraceLightSamples : public FLumenHardwareRayTracingShaderBase
 
 		// Nanite Ray Tracing
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FNaniteRayTracingUniformParameters, NaniteRayTracing)
+
+		// Distant Screen Traces
+		SHADER_PARAMETER(float, DistantScreenTraceSlopeCompareTolerance)
+		SHADER_PARAMETER(float, DistantScreenTraceStartDistance)
+		SHADER_PARAMETER(float, DistantScreenTraceLength)
 	END_SHADER_PARAMETER_STRUCT()
 
 	class FEvaluateMaterials : SHADER_PERMUTATION_BOOL("MEGA_LIGHTS_EVALUATE_MATERIALS");
 	class FLightingChannels : SHADER_PERMUTATION_BOOL("MEGA_LIGHTS_LIGHTING_CHANNELS");
 	class FSupportContinuation : SHADER_PERMUTATION_BOOL("SUPPORT_CONTINUATION");
 	class FEnableFarFieldTracing : SHADER_PERMUTATION_BOOL("ENABLE_FAR_FIELD_TRACING");
-	class FAvoidSelfIntersectionsMode : SHADER_PERMUTATION_ENUM_CLASS("AVOID_SELF_INTERSECTIONS_MODE", LumenHardwareRayTracing::EAvoidSelfIntersectionsMode);
+	class FForceTwoSided : SHADER_PERMUTATION_BOOL("FORCE_TWO_SIDED");
 	class FHairVoxelTraces : SHADER_PERMUTATION_BOOL("HAIR_VOXEL_TRACES");
+	class FDistantScreenTraces : SHADER_PERMUTATION_BOOL("DISTANT_SCREEN_TRACES");
 	class FDebugMode : SHADER_PERMUTATION_BOOL("DEBUG_MODE");
-	using FPermutationDomain = TShaderPermutationDomain<FLumenHardwareRayTracingShaderBase::FBasePermutationDomain, FEvaluateMaterials, FLightingChannels, FSupportContinuation, FEnableFarFieldTracing, FAvoidSelfIntersectionsMode, FHairVoxelTraces, FDebugMode>;
+	using FPermutationDomain = TShaderPermutationDomain<
+		FLumenHardwareRayTracingShaderBase::FBasePermutationDomain,
+		FEvaluateMaterials,
+		FLightingChannels,
+		FSupportContinuation,
+		FEnableFarFieldTracing,
+		FForceTwoSided,
+		FHairVoxelTraces,
+		FDistantScreenTraces,
+		FDebugMode>;
 
 	static FPermutationDomain RemapPermutation(FPermutationDomain PermutationVector)
 	{
 		if (PermutationVector.Get<FEvaluateMaterials>())
 		{
-			PermutationVector.Set<FAvoidSelfIntersectionsMode>(LumenHardwareRayTracing::EAvoidSelfIntersectionsMode::Disabled);
 			PermutationVector.Set<FLightingChannels>(false);
 		}
 
@@ -572,6 +643,38 @@ class FHardwareRayTraceLightSamples : public FLumenHardwareRayTracingShaderBase
 
 		return MegaLights::ShouldCompileShaders(Parameters.Platform)  
 			&& FLumenHardwareRayTracingShaderBase::ShouldCompilePermutation(Parameters, ShaderDispatchType);
+	}
+
+	static EShaderPermutationPrecacheRequest ShouldPrecachePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		FPermutationDomain PermutationVector(Parameters.PermutationId);
+
+		if (PermutationVector.Get<FDebugMode>())
+		{
+			return EShaderPermutationPrecacheRequest::NotPrecached;
+		}
+
+		if (PermutationVector.Get<FForceTwoSided>() != MegaLights::ShouldForceTwoSided())
+		{
+			return EShaderPermutationPrecacheRequest::NotPrecached;
+		}
+
+		bool bMegaLightFarField = CVarMegaLightsHardwareRayTracingFarField.GetValueOnAnyThread() != 0;
+		if (PermutationVector.Get<FEnableFarFieldTracing>() != bMegaLightFarField)
+		{
+			return EShaderPermutationPrecacheRequest::NotPrecached;
+		}
+
+		// inline code path (no materials)
+		if (!PermutationVector.Get<FEvaluateMaterials>())
+		{
+			if (PermutationVector.Get<FSupportContinuation>())
+			{
+				return EShaderPermutationPrecacheRequest::NotPrecached;
+			}
+		}
+
+		return FGlobalShader::ShouldPrecachePermutation(Parameters);
 	}
 
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, Lumen::ERayTracingShaderDispatchType ShaderDispatchType, FShaderCompilerEnvironment& OutEnvironment)
@@ -609,7 +712,6 @@ class FVolumeHardwareRayTraceLightSamples : public FLumenHardwareRayTracingShade
 		SHADER_PARAMETER_STRUCT_INCLUDE(FMegaLightsVolumeParameters, MegaLightsVolumeParameters)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture3D<uint>, RWVolumeLightSamples)
 		SHADER_PARAMETER(float, RayTracingBias)
-		SHADER_PARAMETER(float, RayTracingEndBias)
 		SHADER_PARAMETER(float, RayTracingNormalBias)
 		// Ray Tracing
 		SHADER_PARAMETER(float, NearFieldSceneRadius)
@@ -663,6 +765,24 @@ class FVolumeHardwareRayTraceLightSamples : public FLumenHardwareRayTracingShade
 		MegaLights::ModifyCompilationEnvironment(Parameters.Platform, OutEnvironment);
 	}
 
+	static EShaderPermutationPrecacheRequest ShouldPrecachePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		FPermutationDomain PermutationVector(Parameters.PermutationId);
+				
+		if (PermutationVector.Get<FDebugMode>())
+		{
+			return EShaderPermutationPrecacheRequest::NotPrecached;
+		}		
+		
+		bool bEnableFarField = CVarMegaLightsHardwareRayTracingFarField.GetValueOnAnyThread() != 0;
+		if (PermutationVector.Get<FEnableFarFieldTracing>() && !bEnableFarField)
+		{
+			return EShaderPermutationPrecacheRequest::NotPrecached;
+		}
+
+		return CVarMegaLightsVolumeWorldSpaceTraces.GetValueOnAnyThread() != 0 ? FLumenHardwareRayTracingShaderBase::ShouldPrecachePermutation(Parameters) : EShaderPermutationPrecacheRequest::NotPrecached;;
+	}
+
 	static ERayTracingPayloadType GetRayTracingPayloadType(const int32 PermutationId)
 	{
 		return ERayTracingPayloadType::LumenMinimal;
@@ -695,8 +815,9 @@ class FSoftwareRayTraceLightSamplesCS : public FGlobalShader
 	}
 
 	class FHairVoxelTraces : SHADER_PERMUTATION_BOOL("HAIR_VOXEL_TRACES");
+	class FDistantScreenTraces : SHADER_PERMUTATION_BOOL("DISTANT_SCREEN_TRACES");
 	class FDebugMode : SHADER_PERMUTATION_BOOL("DEBUG_MODE");
-	using FPermutationDomain = TShaderPermutationDomain<FHairVoxelTraces, FDebugMode>;
+	using FPermutationDomain = TShaderPermutationDomain<FHairVoxelTraces, FDistantScreenTraces, FDebugMode>;
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
@@ -786,10 +907,12 @@ class FScreenSpaceRayTraceLightSamplesCS : public FGlobalShader
 		SHADER_PARAMETER_STRUCT_INCLUDE(FMegaLightsParameters, MegaLightsParameters)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<uint>, RWLightSamples)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<uint>, RWLightSampleRays)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>, NaniteShadingMask)
+		SHADER_PARAMETER(float, HairScreenTraceBias)
 		SHADER_PARAMETER(float, MaxHierarchicalScreenTraceIterations)
 		SHADER_PARAMETER(float, MaxTraceDistance)
 		SHADER_PARAMETER(float, RelativeDepthThickness)
-		SHADER_PARAMETER(float, HistoryDepthTestRelativeThickness)
+		SHADER_PARAMETER(float, RelativeDepthThicknessNoFallback)
 		SHADER_PARAMETER(uint32, MinimumTracingThreadOccupancy)
 	END_SHADER_PARAMETER_STRUCT()
 
@@ -798,9 +921,11 @@ class FScreenSpaceRayTraceLightSamplesCS : public FGlobalShader
 		return 64;
 	}
 
-	class FDebugMode : SHADER_PERMUTATION_BOOL("DEBUG_MODE");
 	class FLightingChannels : SHADER_PERMUTATION_BOOL("MEGA_LIGHTS_LIGHTING_CHANNELS");
-	using FPermutationDomain = TShaderPermutationDomain<FDebugMode, FLightingChannels>;
+	class FUseRayTracingRepresentationBit : SHADER_PERMUTATION_BOOL("USE_RAY_TRACING_REPRESENTATION_BIT");
+	class FNaniteCompositeDim : SHADER_PERMUTATION_BOOL("NANITE_COMPOSITE");
+	class FDebugMode : SHADER_PERMUTATION_BOOL("DEBUG_MODE");
+	using FPermutationDomain = TShaderPermutationDomain<FLightingChannels, FUseRayTracingRepresentationBit, FNaniteCompositeDim, FDebugMode>;
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
@@ -813,6 +938,7 @@ class FScreenSpaceRayTraceLightSamplesCS : public FGlobalShader
 		MegaLights::ModifyCompilationEnvironment(Parameters.Platform, OutEnvironment);
 		OutEnvironment.CompilerFlags.Add(CFLAG_Wave32);
 		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE"), GetGroupSize());
+		OutEnvironment.SetDefine(TEXT("STENCIL_RAY_TRACING_REPRESENTATION_BIT_ID"), STENCIL_RAY_TRACING_REPRESENTATION_BIT_ID);
 	}
 
 	static EShaderPermutationPrecacheRequest ShouldPrecachePermutation(const FGlobalShaderPermutationParameters& Parameters)
@@ -876,6 +1002,44 @@ class FVirtualShadowMapTraceLightSamplesCS : public FGlobalShader
 
 IMPLEMENT_GLOBAL_SHADER(FVirtualShadowMapTraceLightSamplesCS, "/Engine/Private/MegaLights/MegaLightsVSMTracing.usf", "VirtualShadowMapTraceLightSamplesCS", SF_Compute);
 
+class FVirtualShadowMapMarkLightSamplesCS : public FGlobalShader
+{
+	DECLARE_GLOBAL_SHADER(FVirtualShadowMapMarkLightSamplesCS)
+	SHADER_USE_PARAMETER_STRUCT(FVirtualShadowMapMarkLightSamplesCS, FGlobalShader);
+
+	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_STRUCT_INCLUDE(MegaLights::FCompactedTraceParameters, CompactedTraceParameters)
+		SHADER_PARAMETER_STRUCT_INCLUDE(FMegaLightsParameters, MegaLightsParameters)
+		SHADER_PARAMETER_STRUCT_INCLUDE(FVirtualShadowMapMarkingParameters, VirtualShadowMapMarkingParameters)
+		// TODO: These can probably be SRVs in this pass
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<uint>, RWLightSamples)
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<uint>, RWLightSampleRays)
+	END_SHADER_PARAMETER_STRUCT()
+
+	static int32 GetGroupSize()
+	{
+		return 64;
+	}
+
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return MegaLights::ShouldCompileShaders(Parameters.Platform);
+	}
+
+	FORCENOINLINE static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
+	{
+		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+		MegaLights::ModifyCompilationEnvironment(Parameters.Platform, OutEnvironment);
+		FVirtualShadowMapArray::SetShaderDefines(OutEnvironment);
+		//OutEnvironment.CompilerFlags.Add(CFLAG_Wave32);
+		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE"), GetGroupSize());
+	}
+};
+
+IMPLEMENT_GLOBAL_SHADER(FVirtualShadowMapMarkLightSamplesCS, "/Engine/Private/MegaLights/MegaLightsVSMMarking.usf", "VirtualShadowMapMarkLightSamplesCS", SF_Compute);
+
+
+
 #if RHI_RAYTRACING
 void FDeferredShadingSceneRenderer::PrepareMegaLightsHardwareRayTracing(const FViewInfo& View, const FScene& Scene, TArray<FRHIRayTracingShader*>& OutRayGenShaders)
 {
@@ -901,8 +1065,9 @@ void FDeferredShadingSceneRenderer::PrepareMegaLightsHardwareRayTracing(const FV
 			PermutationVector.Set<FHardwareRayTraceLightSamplesRGS::FLightingChannels>(MegaLights::IsUsingLightingChannels(Scene.RayTracingScene));
 			PermutationVector.Set<FHardwareRayTraceLightSamplesRGS::FSupportContinuation>(false);
 			PermutationVector.Set<FHardwareRayTraceLightSamplesRGS::FEnableFarFieldTracing>(bUseFarField);
-			PermutationVector.Set<FHardwareRayTraceLightSamplesRGS::FAvoidSelfIntersectionsMode>(MegaLights::GetAvoidSelfIntersectionsMode());
+			PermutationVector.Set<FHardwareRayTraceLightSamplesRGS::FForceTwoSided>(MegaLights::ShouldForceTwoSided());
 			PermutationVector.Set<FHardwareRayTraceLightSamplesRGS::FHairVoxelTraces>(HairVoxelTraces != 0);
+			PermutationVector.Set<FHardwareRayTraceLightSamplesRGS::FDistantScreenTraces>(MegaLights::UseDistantScreenTraces(View, bUseFarField));
 			PermutationVector.Set<FHardwareRayTraceLightSamplesRGS::FDebugMode>(DebugModeIt != 0);
 			PermutationVector = FHardwareRayTraceLightSamplesRGS::RemapPermutation(PermutationVector);
 
@@ -938,8 +1103,9 @@ void FDeferredShadingSceneRenderer::PrepareMegaLightsHardwareRayTracingLumenMate
 			PermutationVector.Set<FHardwareRayTraceLightSamplesRGS::FLightingChannels>(MegaLights::IsUsingLightingChannels(Scene.RayTracingScene));
 			PermutationVector.Set<FHardwareRayTraceLightSamplesRGS::FSupportContinuation>(MaterialMode == MegaLights::EMaterialMode::RetraceAHS);
 			PermutationVector.Set<FHardwareRayTraceLightSamplesRGS::FEnableFarFieldTracing>(bUseFarField);
-			PermutationVector.Set<FHardwareRayTraceLightSamplesRGS::FAvoidSelfIntersectionsMode>(MegaLights::GetAvoidSelfIntersectionsMode());
+			PermutationVector.Set<FHardwareRayTraceLightSamplesRGS::FForceTwoSided>(MegaLights::ShouldForceTwoSided());
 			PermutationVector.Set<FHardwareRayTraceLightSamplesRGS::FHairVoxelTraces>(HairVoxelTraces != 0);
+			PermutationVector.Set<FHardwareRayTraceLightSamplesRGS::FDistantScreenTraces>(MegaLights::UseDistantScreenTraces(View, bUseFarField));
 			PermutationVector.Set<FHardwareRayTraceLightSamplesRGS::FDebugMode>(DebugModeIt != 0);
 			PermutationVector = FHardwareRayTraceLightSamplesRGS::RemapPermutation(PermutationVector);
 
@@ -996,7 +1162,6 @@ namespace MegaLights
 		PassParameters->RWLightSamples = GraphBuilder.CreateUAV(LightSamples);
 		PassParameters->RWLightSampleRays = GraphBuilder.CreateUAV(LightSampleRays);
 		PassParameters->RayTracingBias = CVarMegaLightsHardwareRayTracingBias.GetValueOnRenderThread();
-		PassParameters->RayTracingEndBias = CVarMegaLightsHardwareRayTracingEndBias.GetValueOnRenderThread();
 		PassParameters->RayTracingNormalBias = CVarMegaLightsHardwareRayTracingNormalBias.GetValueOnRenderThread();
 		PassParameters->RayTracingPullbackBias = CVarMegaLightsHardwareRayTracingPullbackBias.GetValueOnRenderThread();
 
@@ -1016,15 +1181,18 @@ namespace MegaLights
 		PassParameters->FarFieldMaxTraceDistance = CVarMegaLightsHardwareRayTracingFarFieldMaxDistance.GetValueOnRenderThread();
 
 		// Inline
-		// TODO: Do we still need to use View.GetPrimaryView()? And if so should it also be done when initializing RayTracingSceneMetadata?
-		checkf(View.VisibleRayTracingShaderBindingsFinalizeTask.IsCompleted(), TEXT("VisibleRayTracingShaderBindingsFinalizeTask must be completed before accessing MegaLights HWRT data."));
-		PassParameters->HitGroupData = View.GetPrimaryView()->LumenHardwareRayTracingHitDataBuffer ? GraphBuilder.CreateSRV(View.GetPrimaryView()->LumenHardwareRayTracingHitDataBuffer) : nullptr;
-		PassParameters->LumenHardwareRayTracingUniformBuffer = View.GetPrimaryView()->LumenHardwareRayTracingUniformBuffer;
+		PassParameters->HitGroupData = View.LumenHardwareRayTracingHitDataBuffer ? GraphBuilder.CreateSRV(View.LumenHardwareRayTracingHitDataBuffer) : nullptr;
+		PassParameters->LumenHardwareRayTracingUniformBuffer = View.LumenHardwareRayTracingUniformBuffer;
 		PassParameters->RayTracingSceneMetadata = View.InlineRayTracingBindingDataBuffer ? GraphBuilder.CreateSRV(View.InlineRayTracingBindingDataBuffer) : nullptr;
 		PassParameters->NaniteRayTracing = Nanite::GRayTracingManager.GetUniformBuffer();
 
 		// Feedback Buffer
 		PassParameters->RWInstanceHitCountBuffer = View.GetRayTracingInstanceHitCountUAV(GraphBuilder);
+
+		// Distant Screen Traces
+		PassParameters->DistantScreenTraceSlopeCompareTolerance = GVarMegaLightsDistantScreenTraceDepthThreshold.GetValueOnRenderThread();
+		PassParameters->DistantScreenTraceStartDistance = RayTracing::GetCullingMode(View.Family->EngineShowFlags) != RayTracing::ECullingMode::Disabled ? GetRayTracingCullingRadius() : FLT_MAX;
+		PassParameters->DistantScreenTraceLength = GVarMegaLightsDistantScreenTraceLength.GetValueOnRenderThread();
 	}
 
 	void SetHardwareRayTracingPassParameters(
@@ -1039,7 +1207,6 @@ namespace MegaLights
 		PassParameters->MegaLightsParameters = MegaLightsParameters;
 		PassParameters->RWVolumeLightSamples = GraphBuilder.CreateUAV(VolumeLightSamples);
 		PassParameters->RayTracingBias = CVarMegaLightsHardwareRayTracingBias.GetValueOnRenderThread();
-		PassParameters->RayTracingEndBias = CVarMegaLightsHardwareRayTracingEndBias.GetValueOnRenderThread();
 		PassParameters->RayTracingNormalBias = CVarMegaLightsHardwareRayTracingNormalBias.GetValueOnRenderThread();
 
 		const bool bUseFarField = MegaLights::UseFarField(*View.Family); // #ml_todo: check if far field has any instances
@@ -1058,10 +1225,8 @@ namespace MegaLights
 		PassParameters->FarFieldMaxTraceDistance = CVarMegaLightsHardwareRayTracingFarFieldMaxDistance.GetValueOnRenderThread();
 
 		// Inline
-		// TODO: Do we still need to use View.GetPrimaryView()? And if so should it also be done when initializing RayTracingSceneMetadata?
-		checkf(View.VisibleRayTracingShaderBindingsFinalizeTask.IsCompleted(), TEXT("VisibleRayTracingShaderBindingsFinalizeTask must be completed before accessing MegaLights HWRT data."));
-		PassParameters->HitGroupData = View.GetPrimaryView()->LumenHardwareRayTracingHitDataBuffer ? GraphBuilder.CreateSRV(View.GetPrimaryView()->LumenHardwareRayTracingHitDataBuffer) : nullptr;
-		PassParameters->LumenHardwareRayTracingUniformBuffer = View.GetPrimaryView()->LumenHardwareRayTracingUniformBuffer;
+		PassParameters->HitGroupData = View.LumenHardwareRayTracingHitDataBuffer ? GraphBuilder.CreateSRV(View.LumenHardwareRayTracingHitDataBuffer) : nullptr;
+		PassParameters->LumenHardwareRayTracingUniformBuffer = View.LumenHardwareRayTracingUniformBuffer;
 		PassParameters->RayTracingSceneMetadata = View.InlineRayTracingBindingDataBuffer ? GraphBuilder.CreateSRV(View.InlineRayTracingBindingDataBuffer) : nullptr;
 		PassParameters->NaniteRayTracing = Nanite::GRayTracingManager.GetUniformBuffer();
 
@@ -1078,6 +1243,7 @@ MegaLights::FCompactedTraceParameters MegaLights::CompactMegaLightsTraces(
 	const FIntPoint SampleBufferSize,
 	FRDGTextureRef LightSampleRays,
 	const FMegaLightsParameters& MegaLightsParameters,
+	EMegaLightsInput InputType,
 	bool bCompactForScreenSpaceTraces)
 {
 	FRDGBufferRef CompactedTraceTexelData = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(sizeof(uint32), SampleBufferSize.X * SampleBufferSize.Y),
@@ -1100,6 +1266,7 @@ MegaLights::FCompactedTraceParameters MegaLights::CompactMegaLightsTraces(
 		PassParameters->MegaLightsParameters = MegaLightsParameters;
 		PassParameters->LightSampleRays = LightSampleRays;
 		PassParameters->CompactForScreenSpaceTraces = bCompactForScreenSpaceTraces ? 1 : 0;
+		PassParameters->UseHairScreenTraces = UseHairScreenTraces(InputType) ? 1 : 0;
 
 		const bool bWaveOps = MegaLights::UseWaveOps(View.GetShaderPlatform())
 			&& GRHIMinimumWaveSize <= 32
@@ -1147,7 +1314,7 @@ MegaLights::FCompactedTraceParameters MegaLights::CompactMegaLightsVolumeTraces(
 	const FViewInfo& View,
 	FRDGBuilder& GraphBuilder,
 	const FIntVector VolumeSampleBufferSize,
-	FRDGTextureRef VolumeLightSamples,
+	FRDGTextureRef VolumeLightSampleRays,
 	const FMegaLightsParameters& MegaLightsParameters,
 	const FMegaLightsVolumeParameters& MegaLightsVolumeParameters)
 {
@@ -1170,7 +1337,7 @@ MegaLights::FCompactedTraceParameters MegaLights::CompactMegaLightsVolumeTraces(
 		PassParameters->RWCompactedTraceTexelAllocator = GraphBuilder.CreateUAV(CompactedTraceTexelAllocator, PF_R32_UINT);
 		PassParameters->MegaLightsParameters = MegaLightsParameters;
 		PassParameters->MegaLightsVolumeParameters = MegaLightsVolumeParameters;
-		PassParameters->VolumeLightSamples = VolumeLightSamples;
+		PassParameters->VolumeLightSampleRays = VolumeLightSampleRays;
 
 		const bool bWaveOps = MegaLights::UseWaveOps(View.GetShaderPlatform())
 			&& GRHIMinimumWaveSize <= 32
@@ -1214,6 +1381,47 @@ MegaLights::FCompactedTraceParameters MegaLights::CompactMegaLightsVolumeTraces(
 	return Parameters;
 }
 
+void MegaLights::MarkVSMPages(
+	const FViewInfo& View,
+	int32 ViewIndex,
+	FRDGBuilder& GraphBuilder,
+	const FVirtualShadowMapArray& VirtualShadowMapArray,
+	const FIntPoint SampleBufferSize,
+	FRDGTextureRef LightSamples,
+	FRDGTextureRef LightSampleRays,
+	const FMegaLightsParameters& MegaLightsParameters,
+	EMegaLightsInput InputType)
+{
+	// TODO: This pass doesn't remove any traces so we should perhaps convert the compaction to a lazy dirty bit
+	FCompactedTraceParameters CompactedTraceParameters = MegaLights::CompactMegaLightsTraces(
+		View,
+		GraphBuilder,
+		SampleBufferSize,
+		LightSampleRays,
+		MegaLightsParameters,
+		InputType,
+		/*bCompactForScreenSpaceTraces*/ false);
+
+	FVirtualShadowMapMarkLightSamplesCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FVirtualShadowMapMarkLightSamplesCS::FParameters>();
+	PassParameters->CompactedTraceParameters = CompactedTraceParameters;
+	PassParameters->MegaLightsParameters = MegaLightsParameters;
+	PassParameters->RWLightSamples = GraphBuilder.CreateUAV(LightSamples);
+	PassParameters->RWLightSampleRays = GraphBuilder.CreateUAV(LightSampleRays);
+	PassParameters->VirtualShadowMapMarkingParameters = VirtualShadowMapArray.GetMarkingParameters(GraphBuilder, ViewIndex);
+
+	FVirtualShadowMapMarkLightSamplesCS::FPermutationDomain PermutationVector;
+	//PermutationVector.Set<FVirtualShadowMapMarkLightSamplesCS::FDebugMode>(bDebug);
+	auto ComputeShader = View.ShaderMap->GetShader<FVirtualShadowMapMarkLightSamplesCS>(PermutationVector);
+
+	FComputeShaderUtils::AddPass(
+		GraphBuilder,
+		RDG_EVENT_NAME("VirtualShadowMapMarkLightSamples"),
+		ComputeShader,
+		PassParameters,
+		CompactedTraceParameters.IndirectArgs,
+		(int32)MegaLights::ECompactedTraceIndirectArgs::NumTracesDiv64);
+}
+
 /**
  * Ray trace light samples using a variety of tracing methods depending on the feature configuration.
  */
@@ -1223,19 +1431,22 @@ void MegaLights::RayTraceLightSamples(
 	FRDGBuilder& GraphBuilder,
 	const FSceneTextures& SceneTextures,
 	const FVirtualShadowMapArray* VirtualShadowMapArray,
+	const TArrayView<FRDGTextureRef> NaniteShadingMasks,
 	const FIntPoint SampleBufferSize,
 	FRDGTextureRef LightSamples,
 	FRDGTextureRef LightSampleRays,
 	FIntVector VolumeSampleBufferSize,
 	FRDGTextureRef VolumeLightSamples,
+	FRDGTextureRef VolumeLightSampleRays,
 	FIntVector TranslucencyVolumeSampleBufferSize,
 	TArrayView<FRDGTextureRef> TranslucencyVolumeLightSamples,
+	TArrayView<FRDGTextureRef> TranslucencyVolumeLightSampleRays,
 	const FMegaLightsParameters& MegaLightsParameters,
 	const FMegaLightsVolumeParameters& MegaLightsVolumeParameters,
 	const FMegaLightsVolumeParameters& MegaLightsTranslucencyVolumeParameters,
-	EMegaLightsInput InputType)
+	EMegaLightsInput InputType,
+	bool bDebug)
 {
-	const bool bDebug = MegaLights::GetDebugMode(InputType) != 0;
 	const bool bVolumeDebug = MegaLightsVolume::GetDebugMode() != 0;
 	const bool bTranslucencyVolumeDebug = MegaLightsTranslucencyVolume::GetDebugMode() != 0;
 	const bool bTraceStats = CVarMegaLightsDebugTraceStats.GetValueOnRenderThread();
@@ -1255,6 +1466,7 @@ void MegaLights::RayTraceLightSamples(
 			SampleBufferSize,
 			LightSampleRays,
 			MegaLightsParameters,
+			InputType,
 			/*bCompactForScreenSpaceTraces*/ false);
 
 		TraceStats.VSM = CompactedTraceParameters.IndirectArgs;
@@ -1287,24 +1499,36 @@ void MegaLights::RayTraceLightSamples(
 			SampleBufferSize,
 			LightSampleRays,
 			MegaLightsParameters,
+			InputType,
 			/*bCompactForScreenSpaceTraces*/ true);
 
 		TraceStats.Screen = CompactedTraceParameters.IndirectArgs;
+
+		const float RelativeDepthThickness = CVarMegaLightsScreenTraceRelativeDepthThreshold.GetValueOnRenderThread() * View.ViewMatrices.GetPerProjectionDepthThicknessScale();
+		const float RelativeDepthThicknessNoFallback = CVarMegaLightsScreenTracesRelativeDepthThicknessWhenNoFallback.GetValueOnRenderThread() * View.ViewMatrices.GetPerProjectionDepthThicknessScale();
+
+		const bool bNaniteComposite = NaniteShadingMasks.IsValidIndex(ViewIndex);
 
 		FScreenSpaceRayTraceLightSamplesCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FScreenSpaceRayTraceLightSamplesCS::FParameters>();
 		PassParameters->CompactedTraceParameters = CompactedTraceParameters;
 		PassParameters->MegaLightsParameters = MegaLightsParameters;
 		PassParameters->RWLightSamples = GraphBuilder.CreateUAV(LightSamples);
 		PassParameters->RWLightSampleRays = GraphBuilder.CreateUAV(LightSampleRays);
+		PassParameters->HairScreenTraceBias = CVarMegaLightsHairScreenTracesBias.GetValueOnRenderThread();
 		PassParameters->MaxHierarchicalScreenTraceIterations = CVarMegaLightsScreenTracesMaxIterations.GetValueOnRenderThread();
 		PassParameters->MaxTraceDistance = CVarMegaLightsScreenTracesMaxDistance.GetValueOnRenderThread();
-		PassParameters->RelativeDepthThickness = CVarMegaLightsScreenTraceRelativeDepthThreshold.GetValueOnRenderThread() * View.ViewMatrices.GetPerProjectionDepthThicknessScale();
-		PassParameters->HistoryDepthTestRelativeThickness = 0.0f;
+		PassParameters->RelativeDepthThickness = RelativeDepthThickness;
+		PassParameters->RelativeDepthThicknessNoFallback = RelativeDepthThicknessNoFallback;
 		PassParameters->MinimumTracingThreadOccupancy = CVarMegaLightsScreenTracesMinimumOccupancy.GetValueOnRenderThread();
+		PassParameters->NaniteShadingMask = bNaniteComposite ? NaniteShadingMasks[ViewIndex] : nullptr;
+
+		const bool bUseRayTracingRepresentationBit = MegaLights::UseHardwareRayTracing(ViewFamily) == IsRayTracingEnabled() && !FMath::IsNearlyEqual(RelativeDepthThickness, RelativeDepthThicknessNoFallback, 0.00001f);
 
 		FScreenSpaceRayTraceLightSamplesCS::FPermutationDomain PermutationVector;
-		PermutationVector.Set<FScreenSpaceRayTraceLightSamplesCS::FDebugMode>(bDebug);
 		PermutationVector.Set<FScreenSpaceRayTraceLightSamplesCS::FLightingChannels>(MegaLights::IsUsingLightingChannels() && View.bUsesLightingChannels);
+		PermutationVector.Set<FScreenSpaceRayTraceLightSamplesCS::FUseRayTracingRepresentationBit>(bUseRayTracingRepresentationBit);
+		PermutationVector.Set<FScreenSpaceRayTraceLightSamplesCS::FNaniteCompositeDim>(PassParameters->NaniteShadingMask != nullptr);
+		PermutationVector.Set<FScreenSpaceRayTraceLightSamplesCS::FDebugMode>(bDebug);
 		auto ComputeShader = View.ShaderMap->GetShader<FScreenSpaceRayTraceLightSamplesCS>(PermutationVector);
 
 		FComputeShaderUtils::AddPass(
@@ -1336,6 +1560,7 @@ void MegaLights::RayTraceLightSamples(
 			SampleBufferSize,
 			LightSampleRays,
 			MegaLightsParameters,
+			InputType,
 			/*bCompactForScreenSpaceTraces*/ false);
 
 		TraceStats.World = CompactedTraceParameters.IndirectArgs;
@@ -1347,7 +1572,7 @@ void MegaLights::RayTraceLightSamples(
 				View,
 				GraphBuilder,
 				VolumeSampleBufferSize,
-				VolumeLightSamples,
+				VolumeLightSampleRays,
 				MegaLightsParameters,
 				MegaLightsVolumeParameters);
 		}
@@ -1364,7 +1589,7 @@ void MegaLights::RayTraceLightSamples(
 				View,
 				GraphBuilder,
 				TranslucencyVolumeSampleBufferSize,
-				TranslucencyVolumeLightSamples[0],
+				TranslucencyVolumeLightSampleRays[0],
 				MegaLightsParameters,
 				CascadeMegaLightsParameters);
 
@@ -1373,7 +1598,7 @@ void MegaLights::RayTraceLightSamples(
 				View,
 				GraphBuilder,
 				TranslucencyVolumeSampleBufferSize,
-				TranslucencyVolumeLightSamples[1],
+				TranslucencyVolumeLightSampleRays[1],
 				MegaLightsParameters,
 				CascadeMegaLightsParameters);
 
@@ -1386,6 +1611,8 @@ void MegaLights::RayTraceLightSamples(
 #if RHI_RAYTRACING
 			const EMaterialMode MaterialMode = MegaLights::GetMaterialMode();
 			const bool bUseFarField = MegaLights::UseFarField(*View.Family); // #ml_todo: check if far field has any instances
+
+			const bool bDistantScreenTraces = MegaLights::UseDistantScreenTraces(View, bUseFarField);
 
 			{
 				FHardwareRayTraceLightSamples::FParameters* PassParameters = GraphBuilder.AllocParameters<FHardwareRayTraceLightSamples::FParameters>();
@@ -1404,8 +1631,9 @@ void MegaLights::RayTraceLightSamples(
 				PermutationVector.Set<FHardwareRayTraceLightSamples::FSupportContinuation>(MaterialMode == EMaterialMode::RetraceAHS);
 				PermutationVector.Set<FHardwareRayTraceLightSamples::FLightingChannels>(MegaLights::IsUsingLightingChannels(RayTracingScene));
 				PermutationVector.Set<FHardwareRayTraceLightSamples::FEnableFarFieldTracing>(bUseFarField);
-				PermutationVector.Set<FHardwareRayTraceLightSamples::FAvoidSelfIntersectionsMode>(MegaLights::GetAvoidSelfIntersectionsMode());
+				PermutationVector.Set<FHardwareRayTraceLightSamples::FForceTwoSided>(MegaLights::ShouldForceTwoSided());
 				PermutationVector.Set<FHardwareRayTraceLightSamples::FHairVoxelTraces>(bHairVoxelTraces);
+				PermutationVector.Set<FHardwareRayTraceLightSamples::FDistantScreenTraces>(bDistantScreenTraces);
 				PermutationVector.Set<FHardwareRayTraceLightSamples::FDebugMode>(bDebug);
 				PermutationVector = FHardwareRayTraceLightSamples::RemapPermutation(PermutationVector);
 
@@ -1544,6 +1772,7 @@ void MegaLights::RayTraceLightSamples(
 					SampleBufferSize,
 					LightSampleRays,
 					MegaLightsParameters,
+					InputType,
 					/*bCompactForScreenSpaceTraces*/ false);
 
 				TraceStats.WorldMaterialRetrace = RetraceCompactedTraceParameters.IndirectArgs;
@@ -1563,8 +1792,9 @@ void MegaLights::RayTraceLightSamples(
 				PermutationVector.Set<FHardwareRayTraceLightSamples::FEvaluateMaterials>(true);
 				PermutationVector.Set<FHardwareRayTraceLightSamples::FSupportContinuation>(false);
 				PermutationVector.Set<FHardwareRayTraceLightSamples::FEnableFarFieldTracing>(bUseFarField);
-				PermutationVector.Set<FHardwareRayTraceLightSamples::FAvoidSelfIntersectionsMode>(LumenHardwareRayTracing::EAvoidSelfIntersectionsMode::Disabled);
+				PermutationVector.Set<FHardwareRayTraceLightSamples::FForceTwoSided>(MegaLights::ShouldForceTwoSided());
 				PermutationVector.Set<FHardwareRayTraceLightSamples::FHairVoxelTraces>(bHairVoxelTraces);
+				PermutationVector.Set<FHardwareRayTraceLightSamples::FDistantScreenTraces>(false);
 				PermutationVector.Set<FHardwareRayTraceLightSamples::FDebugMode>(bDebug);
 				PermutationVector = FHardwareRayTraceLightSamples::RemapPermutation(PermutationVector);
 

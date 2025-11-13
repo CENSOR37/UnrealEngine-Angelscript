@@ -9,6 +9,7 @@
 #include "CurveEditorHelpers.h"
 #include "CurveEditorScreenSpace.h"
 #include "CurveEditorSelection.h"
+#include "CurveEditorSettings.h"
 #include "CurveModel.h"
 #include "Curves/RichCurve.h"
 #include "HAL/PlatformCrt.h"
@@ -33,6 +34,7 @@ namespace CurveEditorDragOperation
 	{}
 
 	void FTangentSolver::Process(
+		FCurveEditor* CurveEditor,
 		const FPointerEvent& MouseEvent, 
 		const FCurveEditorScreenSpace& CurveSpace, 
 		const FVector2D& PixelDelta)
@@ -45,6 +47,7 @@ namespace CurveEditorDragOperation
 			const float ArriveTangent = InitialKeyAttributes.GetArriveTangent();
 
 			const FSolverParams SolverParams(
+				CurveEditor,
 				MouseEvent,
 				CurveSpace,
 				PixelDelta,
@@ -69,6 +72,7 @@ namespace CurveEditorDragOperation
 			const float LeaveTangent = InitialKeyAttributes.GetLeaveTangent();
 
 			const FSolverParams SolverParams(
+				CurveEditor,
 				MouseEvent,
 				CurveSpace,
 				PixelDelta,
@@ -89,13 +93,15 @@ namespace CurveEditorDragOperation
 	}
 
 	FTangentSolver::FSolverParams::FSolverParams(
+		FCurveEditor* InCurveEditor,
 		const FPointerEvent& InMouseEvent,
 		const FCurveEditorScreenSpace& InCurveSpace,
 		const FVector2D& InPixelDelta,
 		const float InDisplayRatio,
 		const bool bInArriveTangent,
 		const float InInitialTangent)
-		: MouseEvent(InMouseEvent)
+		: CurveEditor(InCurveEditor)
+		, MouseEvent(InMouseEvent)
 		, CurveSpace(InCurveSpace)
 		, PixelDelta(InPixelDelta)
 		, DisplayRatio(InDisplayRatio)
@@ -106,7 +112,7 @@ namespace CurveEditorDragOperation
 	void FTangentSolver::SolveTangentConstantWeight(const FSolverParams& Params)
 	{
 		if (Params.MouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton) ||
-			Params.MouseEvent.IsMouseButtonDown(EKeys::MiddleMouseButton))
+			Params.CurveEditor->GetSettings()->AllowMouseEdit(Params.MouseEvent))
 		{				
 			const float PixelLength = Params.bArriveTangent ? -60.0f : 60.f;
 			const float Slope = Params.InitialTangent * -Params.DisplayRatio;
@@ -143,7 +149,7 @@ namespace CurveEditorDragOperation
 		FVector2D NewTangentOffset;
 
 		if (Params.MouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton) ||
-			Params.MouseEvent.IsMouseButtonDown(EKeys::MiddleMouseButton))
+			Params.CurveEditor->GetSettings()->AllowMouseEdit(Params.MouseEvent))
 		{
 			const FVector2D PreviousTangentOffset = LastTangentOffset.IsSet() ? LastTangentOffset.GetValue() : InitialTangentOffset;
 			const FVector2D PointAtOffset = InitialTangentOffset + Params.PixelDelta;
@@ -223,10 +229,9 @@ void FCurveEditorDragOperation_Tangent::OnInitialize(FCurveEditor* InCurveEditor
 
 void FCurveEditorDragOperation_Tangent::OnBeginDrag(FVector2D InitialPosition, FVector2D CurrentPosition, const FPointerEvent& MouseEvent)
 {
-	int32 NumKeys = CurveEditor->GetSelection().Count();
-
-	FText Description = FText::Format(NSLOCTEXT("CurveEditor", "DragTangentsFormat", "Drag {0}|plural(one=Tangent, other=Tangents)"), NumKeys);
-	Transaction = MakeUnique<FScopedTransaction>(Description);
+	using namespace UE::CurveEditor;
+	
+	ScopedKeyChange.Emplace(FCurvesSnapshotBuilder(CurveEditor->AsShared(), ECurveChangeFlags::KeyAttributes).TrackSelectedCurves());
 	CurveEditor->SuppressBoundTransformUpdates(true);
 
 	KeysByCurve.Reset();
@@ -237,8 +242,6 @@ void FCurveEditorDragOperation_Tangent::OnBeginDrag(FVector2D InitialPosition, F
 
 		if (ensureAlways(Curve))
 		{
-			Curve->Modify();
-
 			TArrayView<const FKeyHandle> Handles = Pair.Value.AsArray();
 
 			FKeyData& KeyData = KeysByCurve.Emplace_GetRef(CurveID);
@@ -288,7 +291,7 @@ void FCurveEditorDragOperation_Tangent::OnDrag(FVector2D InitialPosition, FVecto
 
 		for (CurveEditorDragOperation::FTangentSolver& Solver : KeyData.TangentSolvers)
 		{
-			Solver.Process(MouseEvent, CurveSpace, PixelDelta);
+			Solver.Process(CurveEditor, MouseEvent, CurveSpace, PixelDelta);
 
 			NewKeyAttributesScratch.Add(Solver.GetKeyAttributes());
 		}
@@ -314,6 +317,9 @@ void FCurveEditorDragOperation_Tangent::OnCancelDrag()
 	}
 
 	CurveEditor->SuppressBoundTransformUpdates(false);
+	
+	ScopedKeyChange->Cancel();
+	ScopedKeyChange.Reset();
 }
 
 void FCurveEditorDragOperation_Tangent::OnEndDrag(FVector2D InitialPosition, FVector2D CurrentPosition, const FPointerEvent& MouseEvent)
@@ -333,4 +339,5 @@ void FCurveEditorDragOperation_Tangent::OnEndDrag(FVector2D InitialPosition, FVe
 	}
 	
 	CurveEditor->SuppressBoundTransformUpdates(false);
+	ScopedKeyChange.Reset();
 }

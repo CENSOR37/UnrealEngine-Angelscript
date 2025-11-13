@@ -57,6 +57,20 @@ TOptional<CUTF8String> CSourceFileSnippet::GetText() const
     return uLang::EResult::Error;
 }
 
+TOptional<SIndexedSourceText> CSourceFileSnippet::GetIndexedSourceText()
+{
+    if (TOptional<CUTF8String> SourceText = GetText())
+    {
+        return SIndexedSourceText
+        {
+            ._SourceText = Move(*SourceText),
+            ._LineIndexCache = _LineIndexCache,
+        };
+    }
+
+    return EResult::Error;
+}
+
 //====================================================================================
 // CSourceFileModule implementation
 //====================================================================================
@@ -635,7 +649,8 @@ CSourceFileProject::CSourceFileProject(
     const CUTF8String& Name,
     const TSRef<IFileSystem>& FileSystem,
     const TArray<SPackageDesc>& Packages,
-    const TSRef<CDiagnostics>& Diagnostics)
+    const TSRef<CDiagnostics>& Diagnostics,
+    const bool bValkyrieSource)
     : CSourceProject(Name)
     , _FileSystem(FileSystem)
 {
@@ -650,7 +665,10 @@ CSourceFileProject::CSourceFileProject(
         {
             TSRef<CSourceFilePackage> NewPackage = TSRef<CSourceFilePackage>::New(Package, _FileSystem, Diagnostics);
             const bool bIsReadOnly = false;
-            _Packages.Add({ NewPackage, bIsReadOnly });
+            _Packages.Add({ 
+                ._Package=NewPackage, 
+                ._bReadonly=bIsReadOnly, 
+                ._bValkyrieSource=bValkyrieSource });
         }
     }
 }

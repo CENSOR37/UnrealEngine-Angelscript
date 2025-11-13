@@ -4,6 +4,8 @@
 #include "Dataflow/DataflowObject.h"
 #include "Dataflow/DataflowObjectInterface.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DataflowInstance)
+
 namespace UE::Dataflow::InstanceUtils
 {
 	static const FName DataflowAssetPropertyName("DataflowAsset");
@@ -497,8 +499,9 @@ FDataflowInstance::~FDataflowInstance()
 	if (Owner)
 	{
 		FDataflowAssetDelegates::OnVariablesChanged.RemoveAll(Owner.Get());
-		FCoreUObjectDelegates::OnObjectPropertyChanged.Remove(OnOwnerPropertyChangedHandle);
 	}
+	// make sure we remove this outside of the Owner check in case of the Owner changed value since construction
+	FCoreUObjectDelegates::OnObjectPropertyChanged.Remove(OnOwnerPropertyChangedHandle);
 #endif
 }
 

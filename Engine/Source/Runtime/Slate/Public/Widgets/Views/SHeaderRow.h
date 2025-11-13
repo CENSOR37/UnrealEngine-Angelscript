@@ -90,6 +90,12 @@ DECLARE_DELEGATE_OneParam( FOnWidthChanged, float );
 /**	Callback to fetch the max row width for a specified column id */
 DECLARE_DELEGATE_RetVal_TwoParams(FVector2D, FOnGetMaxRowSizeForColumn, const FName&, EOrientation);
 
+template <>
+struct TWidgetTypeTraits<class SHeaderRow>
+{
+	static constexpr bool SupportsInvalidation() { return true; }
+};
+
 /**
  * The header that appears above lists and trees when they are showing multiple columns.
  */
@@ -110,6 +116,7 @@ public:
 			, _FixedWidth()
 			, _ManualWidth()
 			, _OnWidthChanged()
+			, _MinSize( 0.0f )
 			, _HeaderContent()
 			, _HAlignHeader( HAlign_Fill )
 			, _VAlignHeader( VAlign_Fill )
@@ -121,6 +128,7 @@ public:
 			, _InitialSortMode( EColumnSortMode::Ascending )
 			, _SortMode( EColumnSortMode::None )
 			, _IsSorting( false )
+			, _CanManuallySort(true)
 			, _OnSort()
 			, _OverflowPolicy( ETextOverflowPolicy::Clip)
 			{}
@@ -138,6 +146,9 @@ public:
 			/** Set the Column Size Mode to Fill Sized. */
 			SLATE_ARGUMENT(TOptional< float >, FillSized)
 			SLATE_EVENT( FOnWidthChanged, OnWidthChanged )
+
+			/** Set the minimum column size when resizing. */
+			SLATE_ARGUMENT(float, MinSize)
 
 			SLATE_DEFAULT_SLOT( FArguments, HeaderContent )
 			SLATE_ARGUMENT( EHorizontalAlignment, HAlignHeader )
@@ -158,9 +169,11 @@ public:
 			SLATE_ATTRIBUTE( EColumnSortMode::Type, SortMode )
 			SLATE_ATTRIBUTE( EColumnSortPriority::Type, SortPriority )
 			SLATE_ATTRIBUTE( bool, IsSorting )
+			SLATE_ATTRIBUTE( bool, CanManuallySort)
 			SLATE_EVENT( FOnSortModeChanged, OnSort )
 
 			SLATE_ATTRIBUTE(bool, ShouldGenerateWidget)
+			SLATE_ATTRIBUTE(bool, ShouldGenerateEmptyWidgetForSpacing)
 			SLATE_ARGUMENT(ETextOverflowPolicy, OverflowPolicy)
 		SLATE_END_ARGS()
 
@@ -172,6 +185,7 @@ public:
 			, Width( 1.0f )
 			, DefaultWidth( 1.0f )
 			, OnWidthChanged( InArgs._OnWidthChanged)
+			, MinSize( InArgs._MinSize )
 			, SizeRule( EColumnSizeMode::Fill )
 			, HeaderContent( InArgs._HeaderContent )
 			, HeaderMenuContent( InArgs._MenuContent )
@@ -188,8 +202,10 @@ public:
 			, SortMode( InArgs._SortMode )
 			, SortPriority( InArgs._SortPriority )
 			, IsSorting( InArgs._IsSorting)
+			, CanManuallySort(InArgs._CanManuallySort)
 			, OnSortModeChanged( InArgs._OnSort )
 			, ShouldGenerateWidget(InArgs._ShouldGenerateWidget)
+			, ShouldGenerateEmptyWidgetForSpacing(InArgs._ShouldGenerateEmptyWidgetForSpacing)
 			, bIsVisible(true)
 			{
 			if ( InArgs._FixedWidth.IsSet() )
@@ -255,6 +271,9 @@ public:
 
 		FOnWidthChanged OnWidthChanged;
 
+		/** The minimum column size when resizing. */
+		float MinSize;
+
 		EColumnSizeMode::Type SizeRule;
 
 		TAlwaysValidWidget HeaderContent;	
@@ -277,9 +296,11 @@ public:
 		TAttribute< EColumnSortMode::Type > SortMode;
 		TAttribute< EColumnSortPriority::Type > SortPriority;
 		TAttribute< bool > IsSorting;
+		TAttribute< bool > CanManuallySort;
 		FOnSortModeChanged OnSortModeChanged;
 
 		TAttribute<bool> ShouldGenerateWidget;
+		TAttribute<bool> ShouldGenerateEmptyWidgetForSpacing;
 		bool bIsVisible;
 	};
 
@@ -359,6 +380,9 @@ public:
 
 	/** @return is the header widget should be generated */
 	SLATE_API bool ShouldGeneratedColumn( const FName& InColumnId ) const;
+
+	/** @return if we should generate this column even if empty, some users want to skip this to allow for large headers */
+	SLATE_API bool ShouldGenerateEmptyColumnForSpacing( const FName& InColumnId ) const;
 
 	/** @return is the header widget with the column id is generated */
 	SLATE_API bool IsColumnGenerated( const FName& InColumnId ) const;

@@ -10,8 +10,6 @@
 	"DocsURL": "",
 	"MarketplaceURL": "",
 	"CanContainContent": true,
-	"IsBetaVersion": true,
-	"IsExperimentalVersion": false,
 	"Installed": false,
 	"Modules": [
 		{
@@ -31,6 +29,10 @@
 		}
 	],
 	"Plugins": [
+		{
+			"Name": "GeometryMask",
+			"Enabled": true
+		},
 		{
 			"Name": "GeometryScripting",
 			"Enabled": true

@@ -769,6 +769,27 @@ TOnlineAsyncOpHandle<FAuthLogout> FAuthEOSGS::Logout(FAuthLogout::Params&& Param
 			return MakeFulfilledPromise<void>().GetFuture();
 		}
 	})
+	// Step 4: Logout of Connect.
+	.Then([this](TOnlineAsyncOp<FAuthLogout>& InAsyncOp)
+	{
+		const TSharedRef<FAccountInfoEOS>& AccountInfoEOS = GetOpDataChecked<TSharedRef<FAccountInfoEOS>>(InAsyncOp, AccountInfoKeyName);
+
+		if (AccountInfoEOS->ProductUserId)
+		{
+			TPromise<void> Promise;
+			TFuture<void> Future = Promise.GetFuture();
+			LogoutConnectImpl(FAuthLogoutConnectImpl::Params{ AccountInfoEOS->ProductUserId })
+			.Next([Promise = MoveTemp(Promise)](TDefaultErrorResult<FAuthLogoutConnectImpl>&&) mutable -> void
+			{
+				Promise.EmplaceValue();
+			});
+			return Future;
+		}
+		else
+		{
+			return MakeFulfilledPromise<void>().GetFuture();
+		}
+	})
 	.Then([this](TOnlineAsyncOp<FAuthLogout>& InAsyncOp)
 	{
 		const TSharedRef<FAccountInfoEOS>& AccountInfoEOS = GetOpDataChecked<TSharedRef<FAccountInfoEOS>>(InAsyncOp, AccountInfoKeyName);
@@ -837,48 +858,6 @@ TOnlineAsyncOpHandle<FAuthEndVerifiedAuthSession> FAuthEOSGS::EndVerifiedAuthSes
 	TOnlineAsyncOpRef<FAuthEndVerifiedAuthSession> Operation = GetOp<FAuthEndVerifiedAuthSession>(MoveTemp(Params));
 	Operation->SetError(Errors::NotImplemented());
 	return Operation->GetHandle();
-}
-
-TFuture<FAccountId> FAuthEOSGS::ResolveAccountId(const FAccountId& LocalAccountId, const EOS_ProductUserId ProductUserId)
-{
-	return MakeFulfilledPromise<FAccountId>(CreateAccountId(ProductUserId)).GetFuture();
-}
-
-TFuture<TArray<FAccountId>> FAuthEOSGS::ResolveAccountIds(const FAccountId& LocalAccountId, const TArray<EOS_ProductUserId>& InProductUserIds)
-{
-	TArray<FAccountId> AccountIds;
-	AccountIds.Reserve(InProductUserIds.Num());
-	for (const EOS_ProductUserId ProductUserId : InProductUserIds)
-	{
-		AccountIds.Emplace(CreateAccountId(ProductUserId));
-	}
-	return MakeFulfilledPromise<TArray<FAccountId>>(MoveTemp(AccountIds)).GetFuture();
-}
-
-TFunction<TFuture<FAccountId>(FOnlineAsyncOp& InAsyncOp, const EOS_ProductUserId& ProductUserId)> FAuthEOSGS::ResolveProductIdFn()
-{
-	return [this](FOnlineAsyncOp& InAsyncOp, const EOS_ProductUserId& ProductUserId)
-	{
-		const FAccountId* LocalAccountIdPtr = InAsyncOp.Data.Get<FAccountId>(TEXT("LocalAccountId"));
-		if (!ensure(LocalAccountIdPtr))
-		{
-			return MakeFulfilledPromise<FAccountId>().GetFuture();
-		}
-		return ResolveAccountId(*LocalAccountIdPtr, ProductUserId);
-	};
-}
-
-TFunction<TFuture<TArray<FAccountId>>(FOnlineAsyncOp& InAsyncOp, const TArray<EOS_ProductUserId>& ProductUserIds)> FAuthEOSGS::ResolveProductIdsFn()
-{
-	return [this](FOnlineAsyncOp& InAsyncOp, const TArray<EOS_ProductUserId>& ProductUserIds)
-	{
-		const FAccountId* LocalAccountIdPtr = InAsyncOp.Data.Get<FAccountId>(TEXT("LocalAccountId"));
-		if (!ensure(LocalAccountIdPtr))
-		{
-			return MakeFulfilledPromise<TArray<FAccountId>>().GetFuture();
-		}
-		return ResolveAccountIds(*LocalAccountIdPtr, ProductUserIds);
-	};
 }
 
 TFuture<TDefaultErrorResult<FAuthLoginEASImpl>> FAuthEOSGS::LoginEASImpl(const FAuthLoginEASImpl::Params& LoginParams)
@@ -1136,6 +1115,34 @@ TFuture<TDefaultErrorResult<FAuthLoginConnectImpl>> FAuthEOSGS::LoginConnectImpl
 			Promise.SetValue(TDefaultErrorResult<FAuthLoginConnectImpl>(Errors::FromEOSResult(Data->ResultCode)));
 		}
 	});
+
+	return Future;
+}
+
+ONLINESERVICESEOSGS_API TFuture<TDefaultErrorResult<FAuthLogoutConnectImpl>> FAuthEOSGS::LogoutConnectImpl(const FAuthLogoutConnectImpl::Params& LogoutParams)
+{
+	TPromise<TDefaultErrorResult<FAuthLogoutConnectImpl>> Promise;
+	TFuture<TDefaultErrorResult<FAuthLogoutConnectImpl>> Future = Promise.GetFuture();
+
+	EOS_Connect_LogoutOptions LogoutOptions = {};
+	LogoutOptions.ApiVersion = 1; 
+	LogoutOptions.LocalUserId = LogoutParams.ProductUserId;
+	UE_EOS_CHECK_API_MISMATCH(EOS_CONNECT_LOGOUT_API_LATEST, 1);
+
+	EOS_Async(EOS_Connect_Logout, ConnectHandle, LogoutOptions,
+		[Promise = MoveTemp(Promise)](const EOS_Connect_LogoutCallbackInfo* Data) mutable -> void
+		{
+			if (Data->ResultCode == EOS_EResult::EOS_Success)
+			{
+				UE_LOG(LogOnlineServices, Verbose, TEXT("[FAuthEOSGS::LogoutConnectImpl] EOS_Connect_Logout Result: [%s]"), *LexToString(Data->ResultCode));
+				Promise.SetValue(TDefaultErrorResult<FAuthLogoutConnectImpl>(FAuthLogoutConnectImpl::Result{}));
+			}
+			else
+			{
+				UE_LOG(LogOnlineServices, Warning, TEXT("[FAuthEOSGS::LogoutConnectImpl] EOS_Connect_Logout Result: [%s]"), *LexToString(Data->ResultCode));
+				Promise.SetValue(TDefaultErrorResult<FAuthLogoutConnectImpl>(Errors::FromEOSResult(Data->ResultCode)));
+			}
+		});
 
 	return Future;
 }
@@ -1503,9 +1510,12 @@ void FAuthEOSGS::InitializeConnectLoginRecoveryTimer(const TSharedRef<FAccountIn
 	}
 
 	AccountInfoEOS->RestoreLoginTimer = FTSBackgroundableTicker::GetCoreTicker().AddTicker(
-		FTickerDelegate::CreateLambda([this, EpicAccountId = AccountInfoEOS->EpicAccountId](float) -> bool
+		FTickerDelegate::CreateLambda([this, WeakThis = AsWeak(), EpicAccountId = AccountInfoEOS->EpicAccountId](float) -> bool
 		{
-			ConnectLoginRecoveryImplOp(FAuthConnectLoginRecoveryImpl::Params{ EpicAccountId });
+			if (WeakThis.IsValid())
+			{
+				ConnectLoginRecoveryImplOp(FAuthConnectLoginRecoveryImpl::Params { EpicAccountId });
+			}
 
 			// One-shot timer.
 			return false;

@@ -3,10 +3,10 @@
 #pragma once
 
 #include "Containers/ContainersFwd.h"
-#include "Elements/Common/TypedElementCommonTypes.h"
-#include "Elements/Common/TypedElementHandles.h"
-#include "Elements/Common/TypedElementMapKey.h"
-#include "Elements/Common/TypedElementQueryTypes.h"
+#include "DataStorage/CommonTypes.h"
+#include "DataStorage/Handles.h"
+#include "DataStorage/MapKey.h"
+#include "DataStorage/Queries/Types.h"
 #include "UObject/Class.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 #include "Templates/Function.h"
@@ -104,8 +104,60 @@ namespace UE::Editor::DataStorage
 		template<TDynamicColumnTemplate TemplateType>
 		const UScriptStruct* FindDynamicColumnType(const FName& Identifier) const;
 
+		// Sets the Target's Parent if the query has a configured Hierarchy
+		virtual void SetParentRow(
+			RowHandle Target,
+			RowHandle Parent) = 0;
+
+		/**
+		 * Establishes a parent relationship between the Target row and a Parent that is not registered in TEDS yet.
+		 * Every frame, TEDS will attempt to resolve the missing relation by looking up the parent using TEDS Mapping.
+		 * An optional MaxFrameCount can be specified, which will be decremented every frame until the potential relationship is discarded
+		 */
+		virtual void SetUnresolvedParent(
+			RowHandle Target,
+			FMapKey ParentId,
+			FName MappingDomain) = 0;
+
+		// Gets the Target's Parent if the query has a configured Hierarchy
+		virtual RowHandle GetParentRow(
+			RowHandle Target) const = 0;
+
 		/** Returns the amount of time now and the last update in seconds. */
 		virtual float GetDeltaTimeSeconds() const = 0;
+
+		/**
+		 * Creates a command that will run at the termination of an execution context.
+		 * Intended to be used for cases where the query callback requires doing some work that needs to be serialized
+		 * with respect to other callback invocations.
+		 * Note that commands will be executed in order with respect to the thread that pushed them and will be executed
+		 * on the query exection thread serially.
+		 *
+		 * Usage:
+		 *  Define a command struct with a mutable operator() overload
+		 *  struct FMyCommand
+		 *  {
+		 *      void operator()() { DoSomethingWithSideEffects(MyActor) };
+		 *      TWeakObjectPtr<AActor> MyActor;
+		 *  };
+		 *
+		 *  Context.PushCommand(FMyCommand{ .MyActor = Actor });
+		 */
+		template<typename T>
+		void PushCommand(T CommandContext);
+		
+		virtual void PushCommand(void (*CommandFunction)(void* /*CommandData*/), void* InCommandData) = 0;
+	protected:
+		struct FEmplaceObjectParams
+		{
+			size_t ObjectSize;
+			size_t Alignment;
+			void (*Construct)(void*, void*);
+			void(*Destroy)(void*);
+			void* SourceObject;
+		};
+		// Required as the interface doesn't have direct access to any temporary handling of memory in the backend.
+		virtual void* EmplaceObjectInScratch(const FEmplaceObjectParams& Params) = 0;
 	};
 
 	struct ICommonQueryWithEnvironmentContext : public ICommonQueryContext
@@ -278,39 +330,6 @@ namespace UE::Editor::DataStorage
 		 * tick group.
 		 */
 		virtual void RemoveColumns(TConstArrayView<RowHandle> Rows, TConstArrayView<const UScriptStruct*> ColumnTypes) = 0;
-		
-		/**
-		 * Creates a command that will run immediately after all processors have completed.
-		 * Intended to be used for cases where the query callback calls into something that cannot run while
-		 * the TEDS processors are running.
-		 * Note that commands will be executed in order with respect to the thread that pushed them and will be executed
-		 * on the game thread.
-		 *
-		 * Usage:
-		 *  Define a command struct with a mutable operator() overload
-		 *  struct FMyCommand
-		 *  {
-		 *      void operator()() { DoSomethingWithSideEffects(MyActor) };
-		 *      TWeakObjectPtr<AActor> MyActor;
-		 *  };
-		 *
-		 *  Context.PushCommand(FMyCommand{ .MyActor = Actor });
-		 */
-		template<typename T>
-		void PushCommand(T CommandContext);
-		
-		virtual void PushCommand(void (*CommandFunction)(void* /*CommandData*/), void* InCommandData) = 0;
-	protected:
-		struct FEmplaceObjectParams
-		{
-			size_t ObjectSize;
-			size_t Alignment;
-			void (*Construct)(void*, void*);
-			void(*Destroy)(void*);
-			void* SourceObject;
-		};
-		// Required as the interface doesn't not have direct access to any temporary handling of memory in the backend.
-		virtual void* EmplaceObjectInScratch(const FEmplaceObjectParams& Params) = 0;
 	};
 
 	enum class EDirectQueryExecutionFlags : uint32
@@ -323,10 +342,29 @@ namespace UE::Editor::DataStorage
 		 * distributed among threads, but comes at additional scheduling cost. Add this flag if the processing time per chunk varies.
 		 */
 		AutoBalanceParallelChunkProcessing = 1 << 1,
-		IgnoreActivationCount = 1 << 2, //< If set, a direct call will not check activatable queries if they're set.
+		IgnoreActiveState = 1 << 2, //< If set, a direct call will not check activatable queries if they're set.
 		AllowBoundQueries = 1 << 3, //< Stops checking if queries are bound when set, otherwise bound queries will assert.
+
+		IgnoreActivationCount UE_DEPRECATED("5.7", "Activation counts are no longer supported.") = IgnoreActiveState,
 	};
 	ENUM_CLASS_FLAGS(EDirectQueryExecutionFlags);
+
+	// For now this is an exact mirror of EDirectQueryExecutionFlags (except deprecated flags) in order to separate the old and the new 
+	// query callbacks/context. Please keep both in sync until the old query callbacks/context has been fully deprecated.
+	enum class ERunQueryFlags : uint32
+	{
+		Default = 0, //< No settings, use the default behavior.
+		ParallelizeChunks = 1 << 0, //< If set, each chunk is processed on a separate thread.
+		/*
+		 * Requires ParallelizeChunks to be set.
+		 * If set together with ParallelizeChunks, each chunk will be scheduled individually. This allows work to be better
+		 * distributed among threads, but comes at additional scheduling cost. Add this flag if the processing time per chunk varies.
+		 */
+		AutoBalanceParallelChunkProcessing = 1 << 1,
+		IgnoreActiveState = 1 << 2, //< If set, a direct call will not check activatable queries if they're set.
+		AllowBoundQueries = 1 << 3, //< Stops checking if queries are bound when set, otherwise bound queries will assert.
+	};
+	ENUM_CLASS_FLAGS(ERunQueryFlags);
 
 	/**
 	 * Interface to be provided to query callbacks that are directly called through RunQuery from outside a query callback.
@@ -356,6 +394,7 @@ namespace UE::Editor::DataStorage
 		virtual const UObject* GetDependency(const UClass* DependencyClass) = 0;
 		/** Returns a mutable instance of the requested dependency or a nullptr if not found. */
 		virtual UObject* GetMutableDependency(const UClass* DependencyClass) = 0;
+		
 		/**
 		 * Returns a list of dependencies or nullptrs if a dependency wasn't found. Mutable versions are return and it's up to the
 		 * caller to not change immutable dependencies.
@@ -363,8 +402,8 @@ namespace UE::Editor::DataStorage
 		virtual void GetDependencies(TArrayView<UObject*> RetrievedAddresses, TConstArrayView<TWeakObjectPtr<const UClass>> DependencyTypes,
 			TConstArrayView<EQueryAccessType> AccessTypes) = 0;
 
-		/** Retrieves the row for a mapped object. Returns an invalid row handle if the key wasn't found. */
-		virtual RowHandle LookupMappedRow(const FMapKeyView& Index) const = 0;
+		/** Retrieves the row for a mapped object in the provided domain. Returns an invalid row handle if the key wasn't found. */
+		virtual RowHandle LookupMappedRow(const FName& Domain, const FMapKeyView& Index) const = 0;
 
 		/**
 		 * Runs a previously created query. This version takes an arbitrary query, but is limited to running queries that do not directly
@@ -390,8 +429,12 @@ namespace UE::Editor::DataStorage
 		 */
 		virtual FQueryResult RunSubquery(int32 SubqueryIndex, RowHandle Row, SubqueryCallbackRef Callback) = 0;
 
-		UE_DEPRECATED(5.6, "Use 'LookUpMappedRow' instead and use the new FMapKey(View) instead of the explicit 'GenerateIndexHash'-functions.")
+		/*UE_DEPRECATED(5.6, "Use 'LookUpMappedRow' instead and use the new FMapKey(View) instead of the explicit 'GenerateIndexHash'-functions.")
 		inline RowHandle FindIndexedRow(IndexHash Index) const;
+		UE_DEPRECATED(5.7, "Use the version of this 'LookupMappedRow' that uses a domain.")
+		inline RowHandle LookupMappedRow(const FMapKeyView& Index) const;*/
+
+		
 	};
 } // namespace UE::Editor::DataStorage
 
@@ -543,7 +586,7 @@ namespace UE::Editor::DataStorage
 	template<typename ColumnType>
 	ColumnType& ICommonQueryWithEnvironmentContext::AddColumn(RowHandle Row, ColumnType&& Column)
 	{
-		UScriptStruct* TypeInfo = ColumnType::StaticStruct();
+		const UScriptStruct* TypeInfo = ColumnType::StaticStruct();
 
 		if constexpr (std::is_move_constructible_v<ColumnType>)
 		{
@@ -565,7 +608,7 @@ namespace UE::Editor::DataStorage
 	template <typename ColumnTypeTemplate>
 	ColumnTypeTemplate* ICommonQueryWithEnvironmentContext::AddColumn(RowHandle Row, const FName& Identifier)
 	{
-		UScriptStruct* TemplateType = ColumnTypeTemplate::StaticStruct();
+		const UScriptStruct* TemplateType = ColumnTypeTemplate::StaticStruct();
 		const FDynamicColumnDescription Description
 		{
 			.TemplateType = TemplateType,
@@ -590,7 +633,7 @@ namespace UE::Editor::DataStorage
 	template <typename ColumnTypeTemplate>
 	ColumnTypeTemplate& ICommonQueryWithEnvironmentContext::AddColumn(RowHandle Row, const FName& Identifier, ColumnTypeTemplate&& Column)
 	{
-		UScriptStruct* TemplateType = ColumnTypeTemplate::StaticStruct();
+		const UScriptStruct* TemplateType = ColumnTypeTemplate::StaticStruct();
 		const FDynamicColumnDescription Description
 		{
 			.TemplateType = TemplateType,
@@ -639,7 +682,7 @@ namespace UE::Editor::DataStorage
 	}
 
 	template <typename T>
-	void ICommonQueryWithEnvironmentContext::PushCommand(T CommandContext)
+	void ICommonQueryContext::PushCommand(T CommandContext)
 	{
 		if constexpr(std::is_empty_v<T>)
 		{
@@ -694,9 +737,14 @@ namespace UE::Editor::DataStorage
 	// IQueryContext
 	//
 
-	RowHandle IQueryContext::FindIndexedRow(IndexHash Index) const
+	/*RowHandle IQueryContext::FindIndexedRow(IndexHash Index) const
 	{
-		return LookupMappedRow(FMapKeyView(Index));
+		return LookupMappedRow(NAME_None, FMapKeyView(Index));
 	}
+
+	RowHandle IQueryContext::LookupMappedRow(const FMapKeyView& Index) const
+	{
+		return LookupMappedRow(NAME_None, FMapKeyView(Index));
+	}*/
 
 } // namespace UE::Editor::DataStorage

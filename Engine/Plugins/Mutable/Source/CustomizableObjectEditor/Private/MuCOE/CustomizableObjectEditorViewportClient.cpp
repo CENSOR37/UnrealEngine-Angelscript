@@ -36,6 +36,7 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierTransformInMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeProjectorConstant.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeProjectorParameter.h"
+#include "MuCOE/Nodes/CONodeModifierTransformWithBone.h"
 #include "MuCOE/UnrealEditorPortabilityHelpers.h"
 #include "Preferences/PersonaOptions.h"
 #include "SceneView.h"
@@ -83,8 +84,7 @@ FCustomizableObjectEditorViewportClient::FCustomizableObjectEditorViewportClient
 
 	bSetOrbitalOnPerspectiveMode = bCameraLock;
 
-	const int32 CameraSpeed = 3;
-	SetCameraSpeedSetting(CameraSpeed);
+	SetCameraSpeedSettings(FEditorViewportCameraSpeedSettings(1.0f));
 
 	bShowBones = false;
 	
@@ -134,7 +134,7 @@ FCustomizableObjectEditorViewportClient::FCustomizableObjectEditorViewportClient
 		PluginConfig->GetString(TEXT("EditorDefaults"), TEXT("ClipMorphMaterialName"), ClipMorphMaterialName);
 		if (!ClipMorphMaterialName.IsEmpty())
 		{
-			ClipMorphMaterial = TStrongObjectPtr<UMaterial>(MutablePrivate::LoadObject<UMaterial>(nullptr, *ClipMorphMaterialName));
+			ClipMorphMaterial = TStrongObjectPtr<UMaterial>(UE::Mutable::Private::LoadObject<UMaterial>(nullptr, *ClipMorphMaterialName));
 			ensure(ClipMorphMaterial);
 		}
 
@@ -143,7 +143,7 @@ FCustomizableObjectEditorViewportClient::FCustomizableObjectEditorViewportClient
 		PluginConfig->GetString(TEXT("EditorDefaults"), TEXT("ClipMeshMaterialName"), ClipMeshMaterialName);
 		if (!ClipMeshMaterialName.IsEmpty())
 		{
-			ClipMeshMaterial = TStrongObjectPtr<UMaterial>(MutablePrivate::LoadObject<UMaterial>(nullptr, *ClipMeshMaterialName));
+			ClipMeshMaterial = TStrongObjectPtr<UMaterial>(UE::Mutable::Private::LoadObject<UMaterial>(nullptr, *ClipMeshMaterialName));
 			ensure(ClipMeshMaterial);
 		}
 	}
@@ -413,7 +413,7 @@ void FCustomizableObjectEditorViewportClient::Draw(const FSceneView* View, FPrim
 
 void FCustomizableObjectEditorViewportClient::Draw(FViewport* InViewport, FCanvas* Canvas)
 {
-	// Defensive check to avoid unreal crashing inside render if the mesh is degenereated
+	// Defensive check to avoid unreal crashing inside render if the mesh is degenerated
 	for (const TPair<FName, TWeakObjectPtr<UDebugSkelMeshComponent>>& Key : SkeletalMeshComponents)
 	{
 		UDebugSkelMeshComponent* Component = Key.Value.Get();
@@ -643,6 +643,10 @@ void FCustomizableObjectEditorViewportClient::ShowGizmoClipMesh(UCustomizableObj
 	{
 		TransformExternallyChangedDelegateHandle = NodeModifierTransformInMesh->TransformChangedDelegate.AddSP(this, &FCustomizableObjectEditorViewportClient::UpdateGizmoClipMeshTransform);
 	}
+	else if (UCONodeModifierTransformWithBone* NodeModifierTransformWithBone = Cast<UCONodeModifierTransformWithBone>(ClipMeshNode.Get()))
+	{
+		TransformExternallyChangedDelegateHandle = NodeModifierTransformWithBone->TransformChangedDelegate.AddSP(this, &FCustomizableObjectEditorViewportClient::UpdateGizmoClipMeshTransform);
+	}
 	else
 	{
 		unimplemented();
@@ -704,6 +708,10 @@ void FCustomizableObjectEditorViewportClient::HideGizmoClipMesh()
 			else if (UCustomizableObjectNodeModifierTransformInMesh* NodeModifierTransformInMesh = Cast<UCustomizableObjectNodeModifierTransformInMesh>(ClipMeshNode.Get()))
 			{
 				NodeModifierTransformInMesh->TransformChangedDelegate.Remove(TransformExternallyChangedDelegateHandle);
+			}
+			else if (UCONodeModifierTransformWithBone* NodeModifierTransformWithBone = Cast<UCONodeModifierTransformWithBone>(ClipMeshNode.Get()))
+			{
+				NodeModifierTransformWithBone->TransformChangedDelegate.Remove(TransformExternallyChangedDelegateHandle);
 			}
 			else
 			{
@@ -1598,6 +1606,8 @@ protected:
 
 void FCustomizableObjectEditorViewportClient::BakeInstance()
 {
+	// TODO: UE-314349 Try merging both code paths that end up calling the "CustomizableObjectInstanceBakingUtils" file to remove COI and CO defensive code
+	
 	// Early exit if no instance is set in the editor 
 	UCustomizableObjectInstance* Instance = CustomizableObjectEditorPtr.Pin()->GetPreviewInstance();
 	if (!Instance)
@@ -1606,63 +1616,88 @@ void FCustomizableObjectEditorViewportClient::BakeInstance()
 		return;
 	}
 	
-	BakeTempInstance = TStrongObjectPtr<UCustomizableObjectInstance>(Instance->Clone());
+	// Call the instance CO compilation async method
+	TObjectPtr<UCustomizableObject> InstanceToBakeCO = Instance->GetCustomizableObject();
+	if (!InstanceToBakeCO)
+	{
+		UE_LOG(LogMutable, Error, TEXT("The Customizable Object instance provided for the baking does not have a Customizable Object set."));
+		return;
+	}
 
-	// Call the instance update async method
-	FInstanceUpdateNativeDelegate UpdateDelegate;
-	UpdateDelegate.AddRaw(this, &FCustomizableObjectEditorViewportClient::OnInstanceForBakingUpdate);
-	ScheduleInstanceUpdateForBaking(*BakeTempInstance, UpdateDelegate);
+	// Store a clone of the initial COI so it is kept alive during the runtime of the bake
+	BakeTempInstance = TStrongObjectPtr<UCustomizableObjectInstance>(Instance->Clone());
+	
+	// Request the async compilation of the CO so we can later perform the update safely
+	if (ensure(BakeTempInstance))
+	{
+		FCompileNativeDelegate OnCompilationCallbackNative;
+		OnCompilationCallbackNative.BindRaw(this, &FCustomizableObjectEditorViewportClient::OnCOForBakingCompilationEnd);
+		ScheduleCOCompilationForBaking(*BakeTempInstance, OnCompilationCallbackNative );
+	}
+}
+
+
+void FCustomizableObjectEditorViewportClient::OnCOForBakingCompilationEnd(const FCompileCallbackParams& InCompileCallbackParams)
+{
+	if (InCompileCallbackParams.bRequestFailed || InCompileCallbackParams.bErrors)
+	{
+		UE_LOG(LogMutable, Warning ,TEXT("The Customizable Object failed the compilation. Skipping instance baking"));
+		return;
+	}
+	
+	if (ensure(BakeTempInstance))
+	{
+		// Call the instance update async method
+    	FInstanceUpdateNativeDelegate UpdateDelegate;
+    	UpdateDelegate.AddRaw(this, &FCustomizableObjectEditorViewportClient::OnInstanceForBakingUpdate);
+    	ScheduleInstanceUpdateForBaking(*BakeTempInstance, UpdateDelegate);
+	}
 }
 
 
 void FCustomizableObjectEditorViewportClient::OnInstanceForBakingUpdate(const FUpdateContext& Result)
 {
-	// Early exit if no instance was provided
-	if (!BakeTempInstance)
-	{
-		UE_LOG(LogMutable, Error, TEXT("No Mutable Customizable Object instance was provided for the baking."));
-		return;
-	}
-
 	// Early exit if update result is not success
-	if ( !UCustomizableObjectSystem::IsUpdateResultValid(Result.UpdateResult) )
+	if (!UCustomizableObjectSystem::IsUpdateResultValid(Result.UpdateResult))
 	{
 		UE_LOG(LogMutable, Warning ,TEXT("Instance finished update with an error state : %s. Skipping instance baking"), *UEnum::GetValueAsString(Result.UpdateResult));
 		BakeTempInstance = nullptr;
 		return;
 	}
 	
-	const UCustomizableObject* CO = BakeTempInstance->GetCustomizableObject();
-
-	if (!CO)
-	{
-		UE_LOG(LogMutable, Error, TEXT("The Customizable Object instance provided for the baking does not have a Customizable Object."));
-		return;
-	}
-	
 	// Let the user set some configurations at the editor level
-	const FText DefaultFileName = FText::Format(LOCTEXT("DefaultFileNameForBakeInstance", "{0}"), FText::AsCultureInvariant(CO->GetName()));
-	
-	TSharedRef<SMutableSelectFolderDlg> FolderDlg =
-		SNew(SMutableSelectFolderDlg)
-		.DefaultAssetPath(FText())
-		.DefaultFileName(DefaultFileName);
-	
-	if (FolderDlg->ShowModal() != EAppReturnType::Cancel)
+	if (ensure(BakeTempInstance))
 	{
-		TArray<TPair<EPackageSaveResolutionType,UPackage*>> SavedPackages;
-		BakeCustomizableObjectInstance(
-			*BakeTempInstance,
-			FolderDlg->GetFileName(),
-			FolderDlg->GetAssetPath(),
-			FolderDlg->GetExportAllResources(),
-			FolderDlg->GetGenerateConstantMaterialInstances(),
-			false,
-			false,
-			SavedPackages);
-	}
+		const UCustomizableObject* CO = BakeTempInstance->GetCustomizableObject();
+		check(CO)
+		const FText DefaultFileName = FText::Format(LOCTEXT("DefaultFileNameForBakeInstance", "{0}"), CO ? FText::AsCultureInvariant(CO->GetName()) : FText::GetEmpty());
 	
-	BakeTempInstance = nullptr;
+		TSharedRef<SMutableSelectFolderDlg> FolderDlg =
+			SNew(SMutableSelectFolderDlg)
+			.DefaultAssetPath(FText())
+			.DefaultFileName(DefaultFileName);
+	
+		if (FolderDlg->ShowModal() != EAppReturnType::Cancel)
+		{
+			FBakingConfiguration Configuration;
+			Configuration.OutputFilesBaseName = FolderDlg->GetFileName();
+			Configuration.OutputPath = FolderDlg->GetAssetPath();
+			Configuration.bExportAllResourcesOnBake = FolderDlg->GetExportAllResources();
+			Configuration.bGenerateConstantMaterialInstancesOnBake = FolderDlg->GetGenerateConstantMaterialInstances();
+
+			// TODO: UE-266716 Add a way to setup the prefixes from the editor dialog
+		
+			TMap<UPackage*, EPackageSaveResolutionType> SavedPackages;
+			BakeCustomizableObjectInstance(
+				*BakeTempInstance,
+				Configuration,
+				false,
+				SavedPackages);
+		}
+	
+		BakeTempInstance = nullptr;
+	}
+
 }
 
 

@@ -11,7 +11,9 @@
 #include "MuCOE/GraphTraversal.h"
 #include "MuCO/CustomizableObjectCustomVersion.h"
 #include "MuR/MutableTrace.h"
-#include "MaterialTypes.h"
+#include "Materials/MaterialParameters.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeModifierEditMeshSectionBase)
 
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
 

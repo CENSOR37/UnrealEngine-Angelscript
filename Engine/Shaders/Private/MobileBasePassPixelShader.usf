@@ -37,27 +37,24 @@
 #define PreIntegratedGFSampler	MobileBasePass.PreIntegratedGFSampler
 #endif
 
-#define APPLY_AO 0
-
-#if (MATERIALBLENDING_MASKED || MATERIALBLENDING_SOLID) 
-	#if ENABLE_AMBIENT_OCCLUSION && !MATERIAL_SHADINGMODEL_UNLIT
-		#undef APPLY_AO
-		#define APPLY_AO 1
-	#endif
-#endif
-
-#if APPLY_AO
-#define AmbientOcclusionTexture			MobileBasePass.AmbientOcclusionTexture
-#define AmbientOcclusionSampler			MobileBasePass.AmbientOcclusionSampler
-#define AmbientOcclusionStaticFraction	MobileBasePass.AmbientOcclusionStaticFraction
-#endif
+#define APPLY_AO (ENABLE_AMBIENT_OCCLUSION && (MATERIALBLENDING_MASKED || MATERIALBLENDING_SOLID) && !MATERIAL_SHADINGMODEL_UNLIT)
 
 #if MATERIAL_SHADINGMODEL_SINGLELAYERWATER
 	#ifdef SINGLE_LAYER_WATER_SHADING_QUALITY
 	#undef SINGLE_LAYER_WATER_SHADING_QUALITY
 	#endif
-	// Value must match SINGLE_LAYER_WATER_SHADING_QUALITY_MOBILE_WITH_DEPTH_BUFFER in SingleLayerWaterCommon.ush!
-	#define SINGLE_LAYER_WATER_SHADING_QUALITY 2
+
+	#if MOBILE_SUPPORTS_SM5_MATERIAL_NODES
+		// Value must match SINGLE_LAYER_WATER_SHADING_QUALITY_FULL in SingleLayerWaterCommon.ush!
+		#define SINGLE_LAYER_WATER_SHADING_QUALITY 0
+		// SINGLE_LAYER_WATER_SHADING_QUALITY_FULL normally uses a refraction mask texture which we don't have on mobile
+		#define SINGLE_LAYER_WATER_USE_REFRACTION_MASK 0
+		// The SceneColorCopyTexture uses an encoding. SLW needs to know about this to undo it.		
+		#define SINGLE_LAYER_WATER_ENCODED_SCENE_COLOR 1
+	#else
+		// Value must match SINGLE_LAYER_WATER_SHADING_QUALITY_MOBILE_WITH_DEPTH_BUFFER in SingleLayerWaterCommon.ush!
+		#define SINGLE_LAYER_WATER_SHADING_QUALITY 2
+	#endif
 #endif
 
 // Enable Substrate. This define & include need to be defined before certains includes (i.e., DBufferDecalShared which uses them internally)
@@ -85,11 +82,10 @@
 #define FORCE_VERTEX_NORMAL (MOBILE_QL_DISABLE_MATERIAL_NORMAL)
 #define SUPPORT_SPOTLIGHTS_SHADOW (MATERIALBLENDING_SOLID || MATERIALBLENDING_MASKED) && PROJECT_MOBILE_ENABLE_MOVABLE_SPOTLIGHT_SHADOWS
 // Sky does not write to depth and must not overwrite GBuffer
-#define MOBILE_USE_GBUFFER (MOBILE_DEFERRED_SHADING && ((MATERIALBLENDING_SOLID || MATERIALBLENDING_MASKED) && !MATERIAL_SHADINGMODEL_SINGLELAYERWATER && !MATERIAL_IS_SKY))
+#define MOBILE_USE_GBUFFER (MOBILE_DEFERRED_SHADING && ((MATERIALBLENDING_SOLID || MATERIALBLENDING_MASKED) && (!MATERIAL_SHADINGMODEL_SINGLELAYERWATER || MOBILE_SUPPORTS_SM5_MATERIAL_NODES) && !MATERIAL_IS_SKY))
 
 #if MATERIAL_SHADINGMODEL_THIN_TRANSLUCENT || SUBSTRATE_BLENDING_TRANSLUCENT_COLOREDTRANSMITTANCE
 	#define MOBILE_TRANSLUCENT_COLOR_TRANSMITTANCE 1
-	
 #else
 	#define MOBILE_TRANSLUCENT_COLOR_TRANSMITTANCE 0
 	#undef MOBILE_TRANSLUCENT_COLOR_TRANSMITTANCE_DUAL_SRC_BLENDING
@@ -98,6 +94,12 @@
 	#define MOBILE_TRANSLUCENT_COLOR_TRANSMITTANCE_DUAL_SRC_BLENDING 0
 	#define MOBILE_TRANSLUCENT_COLOR_TRANSMITTANCE_PROGRAMMABLE_BLENDING 0
 	#define MOBILE_TRANSLUCENT_COLOR_TRANSMITTANCE_SINGLE_SRC_BLENDING 0
+#endif
+
+
+#if MOBILE_DEFERRED_SHADING && (MATERIALBLENDING_TRANSLUCENT || MATERIALBLENDING_ADDITIVE || MATERIALBLENDING_MODULATE || MATERIAL_SHADINGMODEL_SINGLELAYERWATER)
+	#define SceneColorCopyTexture	MobileBasePass.SceneColorCopyTexture
+	#define SceneColorCopySampler	MobileBasePass.SceneColorCopySampler
 #endif
 
 // SceneDepthAux always enabled for IOS, on other platforms only enabled when in forward and MobileHDR=true
@@ -139,7 +141,7 @@
 #include "/Engine/Private/Substrate/SubstrateMobileForwardLighting.ush"
 #endif
 
-#if MATERIAL_SUBSTRATE_OPAQUE_PRECOMPUTED_LIGHTING || SUBSTRATE_MATERIAL_EXPORT_EXECUTED || SUBTRATE_GBUFFER_FORMAT==0
+#if MATERIAL_SUBSTRATE_OPAQUE_PRECOMPUTED_LIGHTING || SUBSTRATE_MATERIAL_EXPORT_EXECUTED || SUBSTRATE_GBUFFER_FORMAT==0
 #include "/Engine/Private/Substrate/SubstrateExport.ush"
 #endif
 
@@ -392,17 +394,23 @@ void Main(
 	GetMaterialCoverageAndClipping(MaterialParameters, PixelMaterialInputs);
 #endif
 
+	float2 BufferUV = SvPositionToBufferUV(SvPosition);
+	half4 ScreenSpaceShadowMaskSample = SampleScreenSpaceShadowMask(BufferUV, EyeIndex);
+
 	half MaterialAO = GetMaterialAmbientOcclusion(PixelMaterialInputs);
 #if APPLY_AO
 	{
-		half4 GatheredAmbientOcclusion = Texture2DSample(AmbientOcclusionTexture, AmbientOcclusionSampler, SvPositionToBufferUV(SvPosition));
-		MaterialAO *= lerp(1.0, GatheredAmbientOcclusion.r, AmbientOcclusionStaticFraction);
+		half GatheredAmbientOcclusion = ScreenSpaceShadowMaskSample.a;
+		#if ALLOW_STATIC_LIGHTING
+			GatheredAmbientOcclusion = lerp(1.0, GatheredAmbientOcclusion, MobileBasePass.AmbientOcclusionStaticFraction);
+		#endif
+		MaterialAO *= GatheredAmbientOcclusion;
 	}
 #endif
 
 	half Opacity = GetMaterialOpacity(PixelMaterialInputs);
 	
-#if !SUBSTRATE_ENABLED
+#if !TEMPLATE_USES_SUBSTRATE
 	// Store the results in local variables and reuse instead of calling the functions multiple times.
 	half3 BaseColor = max(GetMaterialBaseColorRaw(PixelMaterialInputs), 0.0); // UE-226780 Instead of using GetMaterialBaseColor which does saturate, use max() to avoid driver issue on Adreno V@05xx
 	half Metallic = GetMaterialMetallic(PixelMaterialInputs);
@@ -440,10 +448,10 @@ void Main(
 		SubsurfaceProfile = SubsurfaceData.a;
 	}
 	#endif
-#endif // !SUBSTRATE_ENABLED
+#endif // !TEMPLATE_USES_SUBSTRATE
 
 
-#if SUBSTRATE_ENABLED
+#if TEMPLATE_USES_SUBSTRATE
 	// Initialise a Substrate header with normal in registers
 	FSubstrateData SubstrateData = PixelMaterialInputs.GetFrontSubstrateData();
 	FSubstratePixelHeader SubstratePixelHeader = MaterialParameters.GetFrontSubstrateHeader();
@@ -454,7 +462,7 @@ void Main(
 #endif 
 #endif
 
-#if SUBSTRATE_ENABLED && SUBSTRATE_INLINE_SINGLELAYERWATER
+#if TEMPLATE_USES_SUBSTRATE && SUBSTRATE_INLINE_SINGLELAYERWATER
 	SubstratePixelHeader.SetMaterialMode(HEADER_MATERIALMODE_SLWATER);
 
 	// Override GBuffer data with Substrate SLW water BSDF to run forward shadfing code.
@@ -485,9 +493,7 @@ void Main(
 		BRANCH
 		if (ValidDBufferTargetMask)
 		{
-			float2 BufferUV = SvPositionToBufferUV(SvPosition);
-
-		#if SUBSTRATE_ENABLED 
+		#if TEMPLATE_USES_SUBSTRATE
 			#if SUBSTRATE_INLINE_SHADING && !SUBSTRATE_OPTIMIZED_UNLIT
 			const FSubstrateDBuffer SubstrateBufferData = SubstrateGetDBufferData(BufferUV, ValidDBufferTargetMask, EyeIndex);
 			ApplyDBufferData(SubstrateBufferData, SubstratePixelHeader, SubstrateData);
@@ -495,7 +501,7 @@ void Main(
 		#else
 			FDBufferData DBufferData = GetDBufferData(BufferUV, ValidDBufferTargetMask, EyeIndex);
 			ApplyDBufferData(DBufferData, MaterialParameters.WorldNormal, SubsurfaceColor, Roughness, BaseColor, Metallic, Specular);
-		#endif // SUBSTRATE_ENABLED
+		#endif // TEMPLATE_USES_SUBSTRATE
 			
 			MaterialParameters.ReflectionVector = ReflectionAboutCustomWorldNormal(MaterialParameters, MaterialParameters.WorldNormal, false);
 		}
@@ -504,7 +510,7 @@ void Main(
 #endif
 
 
-#if !SUBSTRATE_ENABLED || SUBSTRATE_INLINE_SINGLELAYERWATER
+#if !TEMPLATE_USES_SUBSTRATE || SUBSTRATE_INLINE_SINGLELAYERWATER
 	const half BaseMaterialCoverageOverWater = Opacity;
 	const half WaterVisibility = 1.0 - BaseMaterialCoverageOverWater;
 	// Fade out diffuse as this will be handled by the single scattering lighting. when over the water surface.
@@ -597,7 +603,7 @@ void Main(
 	const FShadingOcclusion ShadingOcclusion = ApplyBentNormal(MaterialParameters.CameraVector, InputBentNormal, GetWorldBentNormalZero(MaterialParameters), GBuffer.Roughness, GBuffer.GBufferAO);
 	GBuffer.GBufferAO = AOMultiBounce(Luminance(GBuffer.SpecularColor), ShadingOcclusion.SpecOcclusion).g;
 
-#endif // !SUBSTRATE_ENABLED || SUBSTRATE_INLINE_SINGLELAYERWATER
+#endif // !TEMPLATE_USES_SUBSTRATE || SUBSTRATE_INLINE_SINGLELAYERWATER
 
 	VTPageTableResult LightmapVTPageTableResult = (VTPageTableResult)0.0f;
 #if LIGHTMAP_VT_ENABLED
@@ -612,10 +618,10 @@ void Main(
 #if LIGHTMAP_VT_ENABLED
 	// This must occur after CalcMaterialParameters(), which is required to initialize the VT feedback mechanism
 	// Lightmap request is always the first VT sample in the shader
-	StoreVirtualTextureFeedback(MaterialParameters.VirtualTextureFeedback, 0, LightmapVTPageTableResult.PackedRequest, LightmapVTPageTableResult.PendingMips);
+	StoreVirtualTextureFeedback(MaterialParameters.VirtualTextureFeedback, LightmapVTPageTableResult.PackedRequest, LightmapVTPageTableResult.PendingMips);
 #endif
 
-#if SUBSTRATE_ENABLED && !SUBSTRATE_INLINE_SINGLELAYERWATER
+#if TEMPLATE_USES_SUBSTRATE && !SUBSTRATE_INLINE_SINGLELAYERWATER
 	
 	float3 Color = 0;
 	float3 DualBlendSurfaceLuminancePostCoverage = 0.0f;
@@ -677,8 +683,6 @@ void Main(
 
 	FLightAccumulator DirectLighting = (FLightAccumulator)0;
 	half3 CameraVector = -MaterialParameters.CameraVector;
-	float2 ScreenUV = ScreenPositionToBufferUV(MaterialParameters.ScreenPosition);
-
 
 #if MATERIAL_SUBSTRATE_OPAQUE_PRECOMPUTED_LIGHTING
 
@@ -710,15 +714,17 @@ void Main(
 		FSubstrateTopLayerData TopLayerData = (FSubstrateTopLayerData)0;
 		FSubstrateOpaqueRoughRefractionData OpaqueRoughRefractionData = (FSubstrateOpaqueRoughRefractionData)0;
 		FSubstrateIntegrationSettings Settings = InitSubstrateIntegrationSettings(FULLY_ROUGH, SubstrateStruct.bRoughDiffuse, SubstrateStruct.PeelLayersAboveDepth, SubstrateStruct.bRoughnessTracking);
-	#if SUBSTRATE_ADVANCED_DEBUG_ENABLED
+	#if SUBSTRATE_ADVANCED_DEBUG_ENABLED && SUBSTRATE_MATERIALCONTAINER_IS_VIEWRESOURCE
 		Settings.SliceStoringDebugSubstrateTreeData = all(uint2(float2(View.CursorPosition) * View.ViewResolutionFraction) == PixelPos) ? SubstrateStruct.SliceStoringDebugSubstrateTreeDataWithoutMRT : Settings.SliceStoringDebugSubstrateTreeData;
 	#endif
 
 		const float3 SurfaceWorldNormal = MaterialParameters.TangentToWorld[2].xyz;
+		const float3 V = MaterialParameters.CameraVector;
 		FExportResult Export = SubstrateMaterialExportOut(
 			Settings,
 			SubstratePixelHeader,
 			SubstrateData,
+			V,
 			SurfaceWorldNormal,
 			MaterialParameters.WorldPosition_CamRelative,
 		#if SHADING_PATH_MOBILE && MATERIAL_SUBSURFACE_PROFILE_USE_CURVATURE
@@ -750,7 +756,7 @@ void Main(
 			Export.Roughness,
 			Export.Anisotropy,
 			Export.SubsurfaceColor,
-			Export.SubsurfaceProfileID,
+			Export.SubsurfaceProfileIDFloat,
 			0.0f,					// Dither
 			Export.ShadingModelID
 		);
@@ -881,7 +887,7 @@ void Main(
 
 		FLightAccumulator DirectLighting = (FLightAccumulator)0;
 		LightAccumulator_AddSplit(DirectLighting, DiffuseColor, 0.0f, DiffuseColor, 1.0f, false);
-
+		GBuffer.PerObjectGBufferData = GetPrimitive_PerObjectGBufferData(MaterialParameters.PrimitiveId);
 		GBuffer.IndirectIrradiance = IndirectIrradiance * Export.IndirectIrradianceScale;
 		MobileEncodeGBuffer(GBuffer, OutGBufferA, OutGBufferB, OutGBufferC, OutGBufferD);
 
@@ -916,7 +922,7 @@ void Main(
 			VolumetricLightmapBrickTextureUVs,
 			MaterialParameters,
 			SceneDepth,
-			ScreenUV,
+			BufferUV,
 			SubstratePixelHeader,
 			SubstrateData,
 			DualBlendSurfaceTransmittancePreCoverage,
@@ -1007,7 +1013,7 @@ void Main(
 	#endif // SUBSTRATE_TRANSLUCENT_MATERIAL
 	}
 
-#else // SUBSTRATE_ENABLED
+#else // TEMPLATE_USES_SUBSTRATE
 
 	half IndirectIrradiance = 0;
 	half3 DiffuseIndirectLighting = 0;
@@ -1068,17 +1074,19 @@ void Main(
 
 #if MOBILE_USE_GBUFFER
 	GBuffer.IndirectIrradiance = IndirectIrradiance;
+	GBuffer.PerObjectGBufferData = GetPrimitive_PerObjectGBufferData(MaterialParameters.PrimitiveId);
 	MobileEncodeGBuffer(GBuffer, OutGBufferA, OutGBufferB, OutGBufferC, OutGBufferD);
-#else
+#endif
+
+#if !MOBILE_USE_GBUFFER || MATERIAL_SHADINGMODEL_SINGLELAYERWATER // With SM5 material support, SLW writes to the gbuffer but also still needs to evaluate this forward shading branch.
 
 	half3 CameraVector = -MaterialParameters.CameraVector;
 
-	half4 DynamicShadowFactors = 1.0f;
+	half4 DynamicShadowFactors = half4(ScreenSpaceShadowMaskSample.rgb, 1.0);
 	float DirectionalLightShadow = 1.0f;
-
 	// Directional light
 #if !MATERIAL_SHADINGMODEL_UNLIT
-	AccumulateDirectionalLighting(GBuffer, MaterialParameters.WorldPosition_CamRelative, CameraVector, MaterialParameters.ScreenPosition, SvPosition, DynamicShadowFactors, DirectionalLightShadow, DirectLighting, EyeIndex);
+	AccumulateDirectionalLighting(GBuffer, MaterialParameters.WorldPosition_CamRelative, CameraVector, MaterialParameters.ScreenPosition, DynamicShadowFactors, 0, DirectionalLightShadow, DirectLighting);
 #endif
 
 	float2 LocalPosition = SvPosition.xy - ResolvedView.ViewRectMin.xy;
@@ -1164,7 +1172,7 @@ void Main(
 
 		half4 LocalLightDynamicShadowFactors = 1.0f;
 
-		#if USE_SHADOWMASKTEXTURE
+		#if ENABLE_SHADOWMASKTEXTURE
 			LocalLightDynamicShadowFactors = DynamicShadowFactors;
 		#endif
 		
@@ -1186,34 +1194,50 @@ void Main(
 		WaterDiffuseIndirectIlluminance = lerp(WaterDiffuseIndirectIlluminance, PI, View.UnlitViewmodeMask);
 #endif
 
+#if MOBILE_SUPPORTS_SM5_MATERIAL_NODES
+		const float4 SLWBufferBilinearUVMinMax = View.BufferSizeAndInvSize.zwzw * (ResolvedView.ViewRectMinAndSize.xyxy + float4(0.55f, 0.55f, ResolvedView.ViewRectMinAndSize.zw - 0.55f));
+#endif
+
 		half3 N = GBuffer.WorldNormal;
 		half3 V = MaterialParameters.CameraVector;
 		half NoV = saturate(abs(dot(N, V)) + 1e-5);
 		const float3 EnvBrdf = GetEnvBRDF(GBuffer.SpecularColor, GBuffer.Roughness, NoV);
 
-		const float4 NullDistortionParams = 1.0f;
 		WaterVolumeLightingOutput WaterLighting = EvaluateWaterVolumeLighting(
 			MaterialParameters, PixelMaterialInputs, ResolvedView,
-			DirectionalLightShadow, GBuffer.Specular, NullDistortionParams,
+			DirectionalLightShadow, 
+#if MOBILE_SUPPORTS_SM5_MATERIAL_NODES
+			MobileBasePass.SceneDepthCopyTexture, MobileBasePass.SceneDepthCopySampler,
+			ResolvedView.BufferSizeAndInvSize.xy,
+			ResolvedView.BufferSizeAndInvSize.zw,
+			SceneColorCopyTexture, SceneColorCopySampler,
+			SLWBufferBilinearUVMinMax.xy,
+			SLWBufferBilinearUVMinMax.zw,
+#endif
+			GBuffer.Specular, MobileBasePass.DistortionParams,
 			SunIlluminance, WaterDiffuseIndirectIlluminance, EnvBrdf,
 			CameraIsUnderWater, WaterVisibility, EyeIndex,
 			bSeparateMainDirLightLuminance, SeparatedWaterMainDirLightLuminance);
 
 		// Accumulate luminance and occlude the background according to transmittance to view and mean transmittance to lights.
 		LightAccumulator_AddSplit(DirectLighting, WaterLighting.Luminance, 0.0f, WaterLighting.Luminance, 1.0f, false);
+#if MOBILE_SUPPORTS_SM5_MATERIAL_NODES
+		Opacity = 1.0f;
+#else
 		Opacity = 1.0 - ((1.0 - Opacity) * dot(WaterLighting.WaterToSceneToLightTransmittance, float3(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)));
+#endif
 #if MOBILE_EMULATION
 		DiffuseColorForIndirect += WaterLighting.Luminance;
 #endif
 	}
 #endif // MATERIAL_SHADINGMODEL_SINGLELAYERWATER
 
-#endif// DEFERRED_SHADING_PATH
+#endif // !MOBILE_USE_GBUFFER || MATERIAL_SHADINGMODEL_SINGLELAYERWATER
 
-#endif // SUBSTRATE_ENABLED
+#endif // TEMPLATE_USES_SUBSTRATE
 
 
-#if !SUBSTRATE_ENABLED || SUBSTRATE_INLINE_SINGLELAYERWATER
+#if !SUBSTRATE_ENABLED || TEMPLATE_USES_LEGACYGBUFFERDATA || SUBSTRATE_INLINE_SINGLELAYERWATER
 
 #if !MATERIAL_SHADINGMODEL_UNLIT
 	half3 Color = DirectLighting.TotalLight;
@@ -1240,10 +1264,11 @@ void Main(
 
 	Color += Emissive;
 
-#if MATERIAL_SHADINGMODEL_THIN_TRANSLUCENT && !SUBSTRATE_ENABLED
+#if MOBILE_TRANSLUCENT_COLOR_TRANSMITTANCE
 	half3 DualBlendSurfaceLuminancePostCoverage = 0.0f;
 	half3 DualBlendSurfaceTransmittancePreCoverage = 1.0f;
 	half DualBlendSurfaceCoverage = 1.0f;
+#if MATERIAL_SHADINGMODEL_THIN_TRANSLUCENT && (!SUBSTRATE_ENABLED || TEMPLATE_USES_LEGACYGBUFFERDATA)
 	{
 		AccumulateThinTranslucentModel(
 			DualBlendSurfaceLuminancePostCoverage,
@@ -1259,7 +1284,8 @@ void Main(
 		Color = 0;
 		Opacity = 1.0f;
 	}
-#endif // MATERIAL_SHADINGMODEL_THIN_TRANSLUCENT
+#endif
+#endif // MOBILE_TRANSLUCENT_COLOR_TRANSMITTANCE
 	
 	// MATERIAL_SHADINGMODEL_THIN_TRANSLUCENT must come first because it also has MATERIALBLENDING_TRANSLUCENT defined
 	#if MOBILE_TRANSLUCENT_COLOR_TRANSMITTANCE
@@ -1302,7 +1328,7 @@ void Main(
 			OutColor.a = uint((Mask + 0.25f) * 4.0f) / 4.0f;
 		#endif
 	#endif
-#endif // SUBSTRATE_ENABLED
+#endif
 
 #if HAS_SCENE_DEPTH_AUX_OUTPUT
 	OutSceneDepthAux = SvPosition.z;

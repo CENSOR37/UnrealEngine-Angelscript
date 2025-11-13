@@ -2,7 +2,6 @@
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "VerseVM/VVMStrongCellRegistry.h"
-#include "Async/ExternalMutex.h"
 #include "Async/UniqueLock.h"
 #include "VerseVM/Inline/VVMCellInline.h"
 #include "VerseVM/VVMWriteBarrier.h"
@@ -16,9 +15,20 @@ FStrongCellRegistry::~FStrongCellRegistry()
 	V_DIE_UNLESS(Registry.IsEmpty());
 }
 
-void FStrongCellRegistry::Visit(Verse::FMarkStackVisitor& Visitor)
+void FStrongCellRegistry::Visit(FMarkStackVisitor& Visitor)
 {
-	UE::TScopeLock Lock(Mutex);
+	VisitImpl(Visitor);
+}
+
+void FStrongCellRegistry::Visit(FAbstractVisitor& Visitor)
+{
+	VisitImpl(Visitor);
+}
+
+template <class VisitorType>
+void FStrongCellRegistry::VisitImpl(VisitorType& Visitor)
+{
+	UE::TUniqueLock Lock(Mutex);
 	for (auto It = Registry.CreateIterator(); It; ++It)
 	{
 		Visitor.VisitNonNull(It->Key, TEXT("Cell"));

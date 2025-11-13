@@ -33,10 +33,8 @@
 
 #include "Stats/StatsTrace.h"
 #include "UObject/EnumProperty.h"
-#if UE_WITH_IRIS
 #include "Iris/IrisConfig.h"
 #include "Net/Iris/ReplicationSystem/ReplicationSystemUtil.h"
-#endif // UE_WITH_IRIS
 
 DECLARE_CYCLE_STAT(TEXT("RepLayout InitFromObjectClass"), STAT_RepLayout_InitFromObjectClass, STATGROUP_Game);
 DECLARE_CYCLE_STAT(TEXT("RepLayout DeltaSerializeFastArray"), STAT_RepLayout_DeltaSerializeFastArray, STATGROUP_Game);
@@ -2854,7 +2852,7 @@ void FRepLayout::SendProperties_r(
 		}
 
 		// Use shared serialization if was found
-		if (SharedPropInfo)
+		if (SharedPropInfo && SharedInfo)
 		{
 			check(SharedInfo->SerializedProperties.IsValid());
 
@@ -4071,6 +4069,7 @@ bool FRepLayout::ReceiveProperties_BackwardsCompatible_r(
 			FRepShadowDataBuffer LocalShadowData = ShadowData;
 
 			bool bShadowDataCopied = false;
+			TArray<FProperty*>* RepNotifies = (ShadowData && RepState) ? &RepState->RepNotifies : nullptr;
 
 			FGuidReferencesMap* NewGuidReferencesArray = PrepReceivedArray(
 				ArrayNum,
@@ -4083,7 +4082,7 @@ bool FRepLayout::ReceiveProperties_BackwardsCompatible_r(
 				CmdIndex,
 				&LocalShadowData,
 				&LocalData,
-				ShadowData ? &RepState->RepNotifies : nullptr,
+				RepNotifies,
 				bShadowDataCopied,
 				TempReader.PackageMap);
 
@@ -4160,13 +4159,14 @@ bool FRepLayout::ReceiveProperties_BackwardsCompatible_r(
 		{
 			const int32 ElementOffset = (Data.Data - OldData.Data);
 
+			TArray<FProperty*>* RepNotifies = (ShadowData && RepState) ? &RepState->RepNotifies : nullptr;
 			if (ReceivePropertyHelper(
 				TempReader,
 				GuidReferencesMap,
 				ElementOffset,
 				ShadowData,
 				Data,
-				ShadowData ? &RepState->RepNotifies : nullptr,
+				RepNotifies,
 				false /*bShadowDataCopied*/,
 				Parents,
 				Cmds,
@@ -4433,7 +4433,7 @@ void FRepLayout::UpdateUnmappedObjects_r(
 			Cmd.Property->NetSerializeItem(Reader, Connection->PackageMap, Data + AbsOffset);
 
 			// Check to see if this property changed
-			if (bUpdateShadowState)
+			if (bUpdateShadowState && RepState)
 			{
 				// I have a sneaking suspicion that this is broken.
 				// AbsOffset could be Cmd.Offset, but we also may be recursing into an Array, and that
@@ -4671,7 +4671,7 @@ void FRepLayout::CallRepNotifies(FReceivingRepState* RepState, UObject* Object) 
 		return;
 	}
 
-	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(RepNotifies);
+	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(Generic_RepNotifies);
 
 	FRepShadowDataBuffer ShadowData(RepState->StaticBuffer.GetData());
 	FRepObjectDataBuffer ObjectData(Object);

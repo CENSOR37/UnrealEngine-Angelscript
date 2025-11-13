@@ -129,6 +129,7 @@ void FDeferredShadingSceneRenderer::SetupLumenHardwareRayTracingUniformBuffer(FV
 
 uint32 CalculateLumenHardwareRayTracingUserData(const FRayTracingShaderBindingData& RTShaderBinding, const FRayTracingMeshCommand& MeshCommand)
 {
+	// TODO: Not safe to dereference RayTracingGeometry on RenderThread 
 	const bool bDynamicGeometry = RTShaderBinding.RayTracingGeometry->GetInitializer().bAllowUpdate;
 	return (MeshCommand.MaterialShaderIndex & LUMEN_MATERIAL_SHADER_INDEX_MASK)
 		| (((bDynamicGeometry != 0) & 0x01) << 27)
@@ -139,7 +140,7 @@ uint32 CalculateLumenHardwareRayTracingUserData(const FRayTracingShaderBindingDa
 }
 
 // TODO: This should be moved into FRayTracingScene and used as a base for other effects. There is not need for it to be Lumen specific.
-void FDeferredShadingSceneRenderer::SetupLumenHardwareRayTracingHitGroupBuffer(FRDGBuilder& GraphBuilder, FViewInfo& View)
+FRDGBufferRef FDeferredShadingSceneRenderer::SetupLumenHardwareRayTracingHitGroupBuffer(FRDGBuilder& GraphBuilder, TConstArrayView<FRayTracingShaderBindingData> VisibleRayTracingShaderBindings)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FDeferredShadingSceneRenderer::BuildLumenHardwareRayTracingHitGroupData);
 
@@ -148,7 +149,7 @@ void FDeferredShadingSceneRenderer::SetupLumenHardwareRayTracingHitGroupBuffer(F
 	FRDGUploadData<Lumen::FHitGroupRootConstants> HitGroupData(GraphBuilder, NumTotalSegments);
 
 	// if buffer is persistent then dirty bindings could be used to perform partial update
-	const uint32 NumTotalShaderBindings = View.VisibleRayTracingShaderBindings.Num();
+	const uint32 NumTotalShaderBindings = VisibleRayTracingShaderBindings.Num();
 
 	if(NumTotalShaderBindings > 0)
 	{
@@ -162,17 +163,17 @@ void FDeferredShadingSceneRenderer::SetupLumenHardwareRayTracingHitGroupBuffer(F
 		for (uint32 TaskIndex = 0; TaskIndex < NumTasks; ++TaskIndex)
 		{
 			const uint32 FirstTaskBindingIndex = TaskIndex * NumBindingsPerTask;
-			const FRayTracingShaderBindingData* RTShaderBindings = View.VisibleRayTracingShaderBindings.GetData() + FirstTaskBindingIndex;
+			const FRayTracingShaderBindingData* RTShaderBindings = VisibleRayTracingShaderBindings.GetData() + FirstTaskBindingIndex;
 			const uint32 NumBindings = FMath::Min(NumBindingsPerTask, NumTotalShaderBindings - FirstTaskBindingIndex);
 
-			GraphBuilder.AddSetupTask([RTShaderBindings, NumBindings, HitGroupData]()
+			GraphBuilder.AddSetupTask([RTShaderBindings, NumBindings, HitGroupData, &RayTracingMeshCommands = Scene->CachedRayTracingMeshCommands]()
 				{
 					TRACE_CPUPROFILER_EVENT_SCOPE(BuildLumenHardwareRayTracingHitGroupDataTask);
 
 					for (uint32 BindingIndex = 0; BindingIndex < NumBindings; ++BindingIndex)
 					{
 						const FRayTracingShaderBindingData& RTShaderBinding = RTShaderBindings[BindingIndex];
-						const FRayTracingMeshCommand& MeshCommand = *RTShaderBinding.RayTracingMeshCommand;
+						const FRayTracingMeshCommand& MeshCommand = RTShaderBinding.GetRayTracingMeshCommand(RayTracingMeshCommands);
 
 						// Only store hit group data for single shader slot for lightwight SBT
 						// NOTE: InstanceContributionToHitGroupIndex stored in instance data is also divided by RAY_TRACING_NUM_SHADER_SLOTS in the shader
@@ -183,7 +184,7 @@ void FDeferredShadingSceneRenderer::SetupLumenHardwareRayTracingHitGroupBuffer(F
 		}
 	}
 	
-	View.LumenHardwareRayTracingHitDataBuffer = CreateStructuredBuffer(GraphBuilder, TEXT("LumenHardwareRayTracingHitDataBuffer"), HitGroupData);
+	return CreateStructuredBuffer(GraphBuilder, TEXT("LumenHardwareRayTracingHitDataBuffer"), HitGroupData);
 }
 
 void FDeferredShadingSceneRenderer::CreateLumenHardwareRayTracingMaterialPipeline(
@@ -256,7 +257,7 @@ void FDeferredShadingSceneRenderer::CreateLumenHardwareRayTracingMaterialPipelin
 		});
 }
 
-void FDeferredShadingSceneRenderer::SetupLumenHardwareRayTracingHitGroupBindings(FRDGBuilder& GraphBuilder, FViewInfo& View)
+void FDeferredShadingSceneRenderer::SetupLumenHardwareRayTracingHitGroupBindings(FRDGBuilder& GraphBuilder, FViewInfo& View, TConstArrayView<FRayTracingShaderBindingData> RayTracingShaderBindings)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FDeferredShadingSceneRenderer::SetupLumenHardwareRayTracingHitGroupBindings);
 
@@ -338,10 +339,10 @@ void FDeferredShadingSceneRenderer::SetupLumenHardwareRayTracingHitGroupBindings
 		}
 	}
 
-	AddRayTracingLocalShaderBindingWriterTasks(GraphBuilder, View.DirtyPersistentRayTracingShaderBindings, View.LumenRayTracingData.MaterialBindings, 
-	                                           [ShaderBindings, ShaderBindingsNaniteRT](const FRayTracingShaderBindingData& RTShaderBindingData, FRayTracingLocalShaderBindingWriter* BindingWriter)
+	AddRayTracingLocalShaderBindingWriterTasks(GraphBuilder, RayTracingShaderBindings, View.LumenRayTracingData.MaterialBindings, 
+	                                           [ShaderBindings, ShaderBindingsNaniteRT, &RayTracingMeshCommands = Scene->CachedRayTracingMeshCommands](const FRayTracingShaderBindingData& RTShaderBindingData, FRayTracingLocalShaderBindingWriter* BindingWriter)
 	{
-		const FRayTracingMeshCommand& MeshCommand = *RTShaderBindingData.RayTracingMeshCommand;
+		const FRayTracingMeshCommand& MeshCommand = RTShaderBindingData.GetRayTracingMeshCommand(RayTracingMeshCommands);
 
 		for (uint32 SlotIndex = 0; SlotIndex < LumenHardwareRayTracing::NumHitGroups; ++SlotIndex)
 		{

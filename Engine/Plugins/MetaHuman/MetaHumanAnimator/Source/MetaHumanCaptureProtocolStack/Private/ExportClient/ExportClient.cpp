@@ -6,7 +6,6 @@
 
 #include "Utility/Definitions.h"
 
-
 FExportTaskStopToken::FExportTaskStopToken()
 	: bCanceled(false)
 {
@@ -31,6 +30,8 @@ FExportClient::FExportClient(FString InServerIp, const uint16 InExportPort)
 {
 	Thread.Reset(FRunnableThread::Create(&ExportWorker, TEXT("Queue Runner"), 128 * 1024, TPri_Normal, FPlatformAffinity::GetPoolThreadMask()));
 }
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 
 FExportClient::~FExportClient()
 {
@@ -113,7 +114,6 @@ TProtocolResult<void> FExportClient::Start()
 	if (!Communication->IsRunning())
 	{
 		CPS_CHECK_VOID_RESULT(Communication->Init());
-
 		CPS_CHECK_VOID_RESULT(Communication->Start(ServerIp, ServerPort));
 	}
 
@@ -296,3 +296,4 @@ TProtocolResult<void> FExportClient::ReceiveResponses(TMap<uint32, TPair<FString
 
 	return ResultOk;
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

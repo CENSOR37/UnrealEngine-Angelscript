@@ -15,23 +15,33 @@
 
 #if WITH_EDITOR
 #include "AudioDeviceManager.h"
+#include "Cache/AudioInsightsCacheManager.h"
+#include "Cache/IAudioCachedMessage.h"
 #include "ProfilingDebugging/TraceAuxiliary.h"
 #endif // WITH_EDITOR
 
 namespace UE::Audio::Insights
 {
-	class AUDIOINSIGHTS_API FTraceProviderBase : public TraceServices::IProvider, public TraceServices::IEditableProvider
+	enum class ECacheAndProcess;
+
+	class FTraceProviderBase : public TraceServices::IProvider, public TraceServices::IEditableProvider
 	{
 	public:
 		FTraceProviderBase() = delete;
-		explicit FTraceProviderBase(FName InName);
+		AUDIOINSIGHTS_API explicit FTraceProviderBase(FName InName);
 
-		virtual ~FTraceProviderBase();
+		AUDIOINSIGHTS_API virtual ~FTraceProviderBase();
 
 		virtual Trace::IAnalyzer* ConstructAnalyzer(TraceServices::IAnalysisSession& InSession) = 0;
-		FName GetName() const;
+		AUDIOINSIGHTS_API FName GetName() const;
 
 		virtual void Reset()
+		{
+			LastUpdateId = 0;
+			LastMessageId = 0;
+		}
+
+		virtual void OnTraceChannelsEnabled()
 		{
 			LastUpdateId = 0;
 			LastMessageId = 0;
@@ -70,21 +80,32 @@ namespace UE::Audio::Insights
 
 #if !WITH_EDITOR
 		virtual void InitSessionCachedMessages(TraceServices::IAnalysisSession& InSession) {}
-		virtual void OnTimingViewTimeMarkerChanged(double TimeMarker) { ++LastMessageId; };
 #endif // !WITH_EDITOR
 
+		virtual void OnTimingViewTimeMarkerChanged(double TimeMarker) { ++LastMessageId; };
+		virtual void OnTimeControlMethodReset() { };
+
+		AUDIOINSIGHTS_API ECacheAndProcess GetMessageCacheAndProcessingStatus() const;
+		AUDIOINSIGHTS_API void ResetMessageProcessType();
+
 	protected:
-		class AUDIOINSIGHTS_API FTraceAnalyzerBase : public Trace::IAnalyzer
+		class FTraceAnalyzerBase : public Trace::IAnalyzer
 		{
 		public:
-			FTraceAnalyzerBase(TSharedRef<FTraceProviderBase> InProvider);
+			AUDIOINSIGHTS_API FTraceAnalyzerBase(TSharedRef<FTraceProviderBase> InProvider);
 			virtual ~FTraceAnalyzerBase() = default;
 
-			virtual void OnAnalysisBegin(const FOnAnalysisContext& Context) override;
+			AUDIOINSIGHTS_API virtual void OnAnalysisBegin(const FOnAnalysisContext& Context) override;
 
 		protected:
-			virtual bool OnEventSuccess(uint16 RouteId, EStyle Style, const FOnEventContext& Context);
-			virtual bool OnEventFailure(uint16 RouteId, EStyle Style, const FOnEventContext& Context);
+			AUDIOINSIGHTS_API virtual bool OnEventSuccess(uint16 RouteId, EStyle Style, const FOnEventContext& Context);
+			AUDIOINSIGHTS_API virtual bool OnEventFailure(uint16 RouteId, EStyle Style, const FOnEventContext& Context);
+
+			// Override in derived to handle incoming trace messages
+			AUDIOINSIGHTS_API virtual bool OnHandleEvent(uint16 RouteId, EStyle Style, const FOnEventContext& Context) = 0;
+
+			AUDIOINSIGHTS_API bool ShouldIgnoreNewEvents() const;
+			AUDIOINSIGHTS_API virtual bool ShouldProcessNewEvents() const;
 
 			template <typename TProviderType>
 			TProviderType& GetProvider()
@@ -92,14 +113,56 @@ namespace UE::Audio::Insights
 				return *StaticCastSharedRef<TProviderType>(Provider);
 			}
 
+			template <typename TProviderType>
+			const TProviderType& GetProvider() const
+			{
+				return *StaticCastSharedRef<TProviderType>(Provider);
+			}
+
+#if WITH_EDITOR
+			template <TIsCacheableMessage T>
+			void CacheMessage(const FOnEventContext& Context, TAnalyzerMessageQueue<T>& OutMessageQueue)
+			{
+				FAudioInsightsCacheManager& CacheManager = IAudioInsightsModule::GetChecked().GetCacheManager();
+
+				TSharedPtr<T> Message = MakeShared<T>(Context);
+				CacheManager.AddMessageToCache(Message);
+
+				if (ShouldProcessNewEvents())
+				{
+					T MessageCopy = *Message;
+					OutMessageQueue.Enqueue(MoveTemp(MessageCopy));
+				}
+			}
+#endif // WITH_EDITOR
+
 		private:
+			AUDIOINSIGHTS_API virtual bool OnEvent(uint16 RouteId, EStyle Style, const FOnEventContext& Context) override;
+
+			bool HandleChannelAnnounceEvent(uint16 RouteId, EStyle Style, const FOnEventContext& Context);
+			bool HandleChannelToggleEvent(uint16 RouteId, EStyle Style, const FOnEventContext& Context);
+
 			TSharedRef<FTraceProviderBase> Provider;
+
+			enum : uint16
+			{
+				RouteID_ChannelAnnounce = TNumericLimits<uint16>::Max() - 1u,
+				RouteID_ChannelToggle = TNumericLimits<uint16>::Max()
+			};
+
+			TOptional<uint32> AudioChannelID;
+			TOptional<uint32> AudioMixerChannelID;
+
+			bool bAudioChannelIsEnabled = false;
+			bool bAudioMixerChannelIsEnabled = false;
 		};
 
 		uint64 GetLastMessageId() const
 		{
 			return LastMessageId;
 		}
+
+		AUDIOINSIGHTS_API virtual bool IsMessageProcessingPaused() const;
 
 		uint64 LastUpdateId = 0;
 		bool bForceUpdate = false;
@@ -126,7 +189,7 @@ namespace UE::Audio::Insights
 		{
 			TickerHandle = FTSTicker::GetCoreTicker().AddTicker(*InName.ToString(), 0.0f, [this](float DeltaTime)
 			{
-				if (LastUpdateId != GetLastMessageId())
+				if (LastUpdateId != GetLastMessageId() && !IsMessageProcessingPaused())
 				{
 					ProcessMessages();
 				}
@@ -152,7 +215,7 @@ namespace UE::Audio::Insights
 			UnregisterDelegates();
 #endif // WITH_EDITOR
 
-			FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
+			FTSTicker::RemoveTicker(TickerHandle);
 		}
 
 		const TMap<::Audio::FDeviceId, FDeviceData>& GetDeviceDataMap() const
@@ -166,11 +229,22 @@ namespace UE::Audio::Insights
 			const IAudioInsightsModule& AudioInsightsModule = IAudioInsightsModule::GetEditorChecked();
 			const ::Audio::FDeviceId AudioDeviceId = AudioInsightsModule.GetDeviceId();
 #else
-			const IAudioInsightsModule& AudioInsightsModule = IAudioInsightsModule::GetChecked();
-			const ::Audio::FDeviceId AudioDeviceId = AudioInsightsModule.GetDeviceId();
+			const ::Audio::FDeviceId AudioDeviceId = GetAudioDeviceIdFromDeviceDataMap();
 #endif // WITH_EDITOR
 
 			return DeviceDataMap.Find(AudioDeviceId);
+		}
+
+		virtual void ClearActiveAudioDeviceEntries()
+		{
+#if WITH_EDITOR
+			const IAudioInsightsModule& AudioInsightsModule = IAudioInsightsModule::GetEditorChecked();
+			const ::Audio::FDeviceId AudioDeviceId = AudioInsightsModule.GetDeviceId();
+#else
+			const ::Audio::FDeviceId AudioDeviceId = GetAudioDeviceIdFromDeviceDataMap();
+#endif // WITH_EDITOR
+
+			DeviceDataMap.Remove(AudioDeviceId);
 		}
 
 	protected:
@@ -182,6 +256,12 @@ namespace UE::Audio::Insights
 		{
 			DeviceDataMap.Empty();
 			FTraceProviderBase::Reset();
+		}
+
+		virtual void OnTraceChannelsEnabled() override
+		{
+			DeviceDataMap.Empty();
+			FTraceProviderBase::OnTraceChannelsEnabled();
 		}
 
 		template <typename TMsgType>
@@ -229,8 +309,7 @@ namespace UE::Audio::Insights
 			const IAudioInsightsModule& AudioInsightsModule = IAudioInsightsModule::GetEditorChecked();
 			const ::Audio::FDeviceId AudioDeviceId = AudioInsightsModule.GetDeviceId();
 #else
-			const IAudioInsightsModule& AudioInsightsModule = IAudioInsightsModule::GetChecked();
-			const ::Audio::FDeviceId AudioDeviceId = AudioInsightsModule.GetDeviceId();
+			const ::Audio::FDeviceId AudioDeviceId = GetAudioDeviceIdFromDeviceDataMap();
 #endif // WITH_EDITOR
 
 			return DeviceDataMap.Find(AudioDeviceId);
@@ -261,18 +340,37 @@ namespace UE::Audio::Insights
 			InEntryMutator(Entry);
 		}
 
+#if !WITH_EDITOR
+	const uint32 GetAudioDeviceIdFromDeviceDataMap() const
+	{
+		// In Audio Insights for Unreal Insights we don't have access to the Audio Device Manager, 
+		// we need to extract the AudioDeviceId from the already recorded trace info stored in DeviceDataMap
+		uint32 AudioDeviceId = 1; // 1 is the default audio device id
+
+		for (const auto& [DeviceId, DeviceData] : DeviceDataMap)
+		{
+			if (DeviceId > AudioDeviceId)
+			{
+				AudioDeviceId = DeviceId;
+			}
+		}
+
+		return AudioDeviceId;
+	}
+#endif // !WITH_EDITOR
+
 	private:
 #if WITH_EDITOR
 		void RegisterDelegates()
 		{
 			FTraceAuxiliary::OnTraceStarted.AddRaw(this, &TDeviceDataMapTraceProvider::OnTraceStarted);			
 			FTraceAuxiliary::OnTraceStopped.AddRaw(this, &TDeviceDataMapTraceProvider::OnTraceStopped);
-			FAudioDeviceManagerDelegates::OnAudioDeviceDestroyed.AddRaw(this, &TDeviceDataMapTraceProvider::OnAudioDeviceDestroyed);
+			FAudioDeviceManagerDelegates::OnAudioDeviceCreated.AddRaw(this, &TDeviceDataMapTraceProvider::OnAudioDeviceCreated);
 		}
 
 		void UnregisterDelegates()
 		{
-			FAudioDeviceManagerDelegates::OnAudioDeviceDestroyed.RemoveAll(this);
+			FAudioDeviceManagerDelegates::OnAudioDeviceCreated.RemoveAll(this);
 			FTraceAuxiliary::OnTraceStopped.RemoveAll(this);
 			FTraceAuxiliary::OnTraceStarted.RemoveAll(this);
 		}
@@ -285,14 +383,25 @@ namespace UE::Audio::Insights
 		void OnTraceStopped(FTraceAuxiliary::EConnectionType InTraceType, const FString& InTraceDestination)
 		{
 			bIsTraceActive = false;
-			Reset();
 		}
 
-		void OnAudioDeviceDestroyed(::Audio::FDeviceId InDeviceId)
+		void OnAudioDeviceCreated(::Audio::FDeviceId InDeviceId)
 		{
-			DeviceDataMap.Remove(InDeviceId);
+			// Check if old audio device data needs to be removed from DeviceDataMap
+			if (const FAudioDeviceManager* DeviceManager = FAudioDeviceManager::Get())
+			{
+				for (auto It = DeviceDataMap.CreateIterator(); It; ++It)
+				{
+					if (!DeviceManager->IsValidAudioDevice(It.Key()))
+					{
+						It.RemoveCurrent();
+					}
+				}
+			}
 		}
+#endif // WITH_EDITOR
 
+#if WITH_EDITOR
 		bool bIsTraceActive = false;
 #endif // WITH_EDITOR
 

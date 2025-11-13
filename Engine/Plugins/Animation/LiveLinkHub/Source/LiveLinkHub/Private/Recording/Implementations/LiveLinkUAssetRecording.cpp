@@ -5,7 +5,6 @@
 #include "Engine/Engine.h"
 #include "Features/IModularFeatures.h"
 #include "HAL/IConsoleManager.h"
-#include "LiveLinkHubClient.h"
 #include "LiveLinkHubLog.h"
 #include "LiveLinkHubModule.h"
 #include "LiveLinkUAssetRecordingPlayer.h"
@@ -14,10 +13,11 @@
 #include "Modules/ModuleManager.h"
 #include "Recording/LiveLinkHubPlaybackController.h"
 #include "Recording/LiveLinkRecordingRangeHelpers.h"
-#include "Serialization/BufferArchive.h"
 #include "Serialization/LargeMemoryReader.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "UObject/Package.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(LiveLinkUAssetRecording)
 
 #define LIVELINKHUB_FRAME_DEBUG 0
 
@@ -67,9 +67,48 @@ void ULiveLinkUAssetRecording::PostRename(UObject* OldOuter, const FName OldName
 	EjectAndUnload();
 }
 
+FQualifiedFrameTime ULiveLinkUAssetRecording::GetLastFrameTime() const
+{
+	const FFrameRate Rate = GetGlobalFrameRate();
+	const FFrameTime FrameTime = Rate.AsFrameTime(GetLastTimestamp());
+	const FQualifiedFrameTime QFrameTime(FrameTime, Rate);
+	return QFrameTime;
+}
+
 FFrameRate ULiveLinkUAssetRecording::GetGlobalFrameRate() const
 {
-	return CalculateFrameRate(GetMaxFrames(), GetLastTimestamp());
+	return RecordingLastTimestampFramerate.IsValid() ? RecordingLastTimestampFramerate : FFrameRate(60, 1);
+}
+
+void ULiveLinkUAssetRecording::LoadEntireRecording()
+{
+	auto LoadEntireRecordingLambda = [this]()
+	{
+		const int32 SavedMaxFrames = GetMaxFrames();
+		if (SavedMaxFrames <= 0)
+		{
+			UE_LOG(LogLiveLinkHub, Warning, TEXT("Could not load the recording because the max frame size is 0."));
+			return;
+		}
+		// Start from a clean state.
+		UnloadRecordingData();
+
+		bIsPerformingFullLoad = true;
+
+		LoadRecordingData(0, SavedMaxFrames);	
+	};
+	
+	if (!bPerformedInitialLoad)
+	{
+		GetOnRecordingInitialLoad().BindLambda(LoadEntireRecordingLambda);
+
+		// Loads max frames.
+		LoadRecordingData(0, 1);
+	}
+	else
+	{
+		LoadEntireRecordingLambda();
+	}
 }
 
 void ULiveLinkUAssetRecording::SaveRecordingData()
@@ -79,7 +118,7 @@ void ULiveLinkUAssetRecording::SaveRecordingData()
 	TArray64<uint8> Memory;
 	FMemoryWriter64 Archive(Memory);
 	
-	int32 RecordingVersionToSave = RecordingVersion;
+	int32 RecordingVersionToSave = CurrentRecordingVersion;
 	Archive << RecordingVersionToSave;
 
 	// How much static data to expect.
@@ -164,6 +203,12 @@ void ULiveLinkUAssetRecording::LoadRecordingData(int32 InInitialFrame, int32 InN
 	}
 }
 
+void ULiveLinkUAssetRecording::LoadEntireRecordingForUpgrade()
+{
+	bIsUpgrading = true;
+	LoadEntireRecording();
+}
+
 void ULiveLinkUAssetRecording::UnloadRecordingData()
 {
 	// We need to prevent unloading if a package is being saved, but if this is called in a case where there is no outer,
@@ -175,6 +220,8 @@ void ULiveLinkUAssetRecording::UnloadRecordingData()
 		UE_LOG(LogLiveLinkHub, Warning, TEXT("Attempted to unload %s while the package was still being saved"), *GetName());
 		return;
 	}
+
+	bIsPerformingFullLoad = false;
 	
 	bCancelStream = true;
 	UnpauseStream();
@@ -244,20 +291,19 @@ bool ULiveLinkUAssetRecording::WaitForBufferedFrames(int32 InMinFrame, int32 InM
 			FPlatformProcess::Sleep(0.002);
 		}
 
-		const int32 MaxFrames = GetMaxFrames();
-		if (MaxFrames <= 0)
+		const int32 EndFrame = FMath::Clamp(GetLastFrameTime().Time.RoundToFrame().Value, 0, RecordingMaxFrames - 1);
+		if (EndFrame <= 0)
 		{
 			return true;
 		}
 		
 		// Clamp the frame range to the max possible range. If the selection range extends the actual frame range
 		// then there would be nothing to load.
-		const int32 EndFrame = MaxFrames - 1;
 		InMinFrame = FMath::Clamp(InMinFrame, 0, EndFrame);
 		InMaxFrame = FMath::Clamp(InMaxFrame, 0, EndFrame);
 
 		const int32 InTotalFrames = InMaxFrame - InMinFrame + 1;
-		const TRange<int32> InRange(InMinFrame, InMaxFrame);
+		const TRange<int32> InRange = UE::LiveLinkHub::RangeHelpers::Private::MakeInclusiveRange(InMinFrame, InMaxFrame);
 
 		while (true)
 		{
@@ -278,7 +324,7 @@ bool ULiveLinkUAssetRecording::WaitForBufferedFrames(int32 InMinFrame, int32 InM
 	return true;
 }
 
-UE::LiveLinkHub::RangeHelpers::Private::TRangeArray<int32> ULiveLinkUAssetRecording::GetBufferedFrameRanges() const
+UE::LiveLinkHub::RangeHelpers::Private::TRangeArray<int32> ULiveLinkUAssetRecording::GetBufferedFrameRanges(bool bIncludeInactive) const
 {
 	DECLARE_SCOPE_CYCLE_COUNTER(TEXT("ULiveLinkUAssetRecording::GetBufferedFrameRanges"), STAT_ULiveLinkUAssetRecording_GetBufferedFrameRanges, STATGROUP_LiveLinkHub);
 	
@@ -288,19 +334,80 @@ UE::LiveLinkHub::RangeHelpers::Private::TRangeArray<int32> ULiveLinkUAssetRecord
 	}
 
 	FScopeLock Lock(&BufferedFrameMutex);
-	return BufferedFrameRanges;
+	UE::LiveLinkHub::RangeHelpers::Private::TRangeArray<int32> Result = BufferedFrameRanges;
+	if (bIncludeInactive)
+	{
+		Result.Append(InactiveBufferedFrameRanges);
+	}
+	return Result;
 }
 
 bool ULiveLinkUAssetRecording::IsFrameRangeBuffered(const TRange<int32>& InRange) const
 {
-	const UE::LiveLinkHub::RangeHelpers::Private::TRangeArray<int32> Ranges = GetBufferedFrameRanges();
+	DECLARE_SCOPE_CYCLE_COUNTER(TEXT("ULiveLinkUAssetRecording::IsFrameRangeBuffered"), STAT_ULiveLinkUAssetRecording_IsFrameRangeBuffered, STATGROUP_LiveLinkHub);
+    	
+	TRangeSet<int32> Union;
+	
+	const UE::LiveLinkHub::RangeHelpers::Private::TRangeArray<int32> Ranges = GetBufferedFrameRanges(/*bIncludeInactive*/ false);
 	for (const TRange<int32>& Range : Ranges)
 	{
-		if (Range.Contains(InRange))
+		if (!Range.IsEmpty())
 		{
-			return true;
+			Union.Add(Range);
 		}
 	}
+
+	// Quick verification the buffered range contains our desired range. 
+	if (Union.Contains(InRange))
+	{
+		// -------------------------------------------------------------------------------------------------------------------------------------
+		// The buffered range is only exact across all tracks the initial time frames are loaded, since the range is only updated once a given
+		// frame is buffered for all tracks. Once we move the scrubber position, it's no longer completely accurate, as one track might have some
+		// frames unloaded, and another track might have moved frames to a cache. This depends on buffer size, track frame rate, etc.
+
+		// We can run into issues when one track has frames loaded for the range size, but another track no longer does. Without additional checks
+		// this method won't correctly report if the range is really buffered, causing the wrong frame to be displayed for certain tracks.
+
+		// Rather than check if every frame in the range is truly loaded across all tracks, we can just check if the target frame is. This
+		// method is only used to wait for loaded frames and gets updated when the scrubber position changes, so this single check should
+		// always ensure the frame we are displaying across all tracks is correct while being reasonably efficient.
+		// -------------------------------------------------------------------------------------------------------------------------------------
+		
+		// Check the target frame we're landing on is actually ready. The lower bound value is the exact
+		// frame we are scrubbing to, so it must be ready on all tracks.
+		const FQualifiedFrameTime TargetFrame(FFrameTime(InRange.GetLowerBoundValue()), GetGlobalFrameRate());
+		const double TargetFrameTime = TargetFrame.AsSeconds();
+		const int32 FrameIdx = TargetFrame.Time.GetFrame().Value;
+		
+		using namespace UE::LiveLinkHub::FrameData::Private;
+
+		// Iterate each frame data and verify the target frame is loaded and ready.
+		for (const TPair<FLiveLinkSubjectKey, FLiveLinkRecordingBaseDataContainer>& Pair : RecordingData.FrameData)
+		{
+			// Quickly check the frame idx to see if it is loaded for the track. O(1)
+			if (!Pair.Value.IsFrameLoaded(FrameIdx))
+			{
+				// If the frame is not loaded, but we've passed the buffer check above, then there is at least one other track
+				// that has this frame loaded. What might be happening is this particular track has different frame dispersion.
+
+				// O(1)
+				const FFrameMetaData& MetaData = FrameFileData.FindChecked(Pair.Key);
+
+				// Find the closest frame to the target frame: O(log n)
+				// This frame is either approximately close, or it could be farther in the past or future depending on the track's frames.
+				// Either way, this frame is required and will be loaded next if it isn't already.
+				const int32 LocalTargetFrameHint = TargetFrame.ConvertTo(MetaData.LocalFrameRate).FrameNumber.Value;
+				const int32 ClosestFrameIdx = MetaData.FindFrameFromTimestamp(TargetFrameTime, LocalTargetFrameHint);
+				if (!Pair.Value.IsFrameLoaded(ClosestFrameIdx))
+				{
+					return false;
+				}
+			}
+		}
+	
+		return true;
+	}
+	
 	return false;
 }
 
@@ -345,6 +452,7 @@ void ULiveLinkUAssetRecording::InitializeNewRecordingData(FLiveLinkUAssetRecordi
 {
 	RecordingData = MoveTemp(InRecordingData);
 	LengthInSeconds = InRecordingLengthSeconds;
+	SavedRecordingVersion = CurrentRecordingVersion;
 	FrameRate = FApp::GetTimecodeFrameRate();
 	RecordingPreset->BuildFromClient();
 
@@ -387,9 +495,17 @@ void ULiveLinkUAssetRecording::InitializeNewRecordingData(FLiveLinkUAssetRecordi
 FFrameRate ULiveLinkUAssetRecording::CalculateFrameRate(const int32 InMaxFrames, const double InTime)
 {
 	const double FramesPerSecond = InTime > 0.0 ? InMaxFrames / InTime : 0.0;
-	const int64 FramesPerSecondInt = FMath::RoundToInt(FramesPerSecond);
 
-	return FFrameRate(static_cast<uint32>(FramesPerSecondInt), 1);
+	const double IntegralPart = FMath::FloorToDouble(FramesPerSecond);
+	const double FractionalPart = FramesPerSecond - IntegralPart;
+
+	constexpr uint32 Precision = 100000;
+	const uint32 Divisor = FMath::GreatestCommonDivisor(FMath::RoundToDouble(FractionalPart * Precision), Precision);
+
+	const uint32 Denominator = Precision / Divisor;
+	const uint32 Numerator = IntegralPart * Denominator + FMath::RoundToDouble(FractionalPart * Precision) / Divisor;
+
+	return FFrameRate(Numerator, Denominator);
 }
 
 void ULiveLinkUAssetRecording::SaveFrameData(FArchive* InFileWriter, const FLiveLinkSubjectKey& InSubjectKey, FLiveLinkRecordingBaseDataContainer& InBaseDataContainer)
@@ -434,6 +550,9 @@ void ULiveLinkUAssetRecording::SaveFrameData(FArchive* InFileWriter, const FLive
 	
 	SerializedFrameSizes.Reset();
 
+	// Store all timestamps in a block.
+	*InFileWriter << InBaseDataContainer.Timestamps;
+	
 	// Write the frame header size.
 	{
 		const uint64 CurrentPosition = InFileWriter->Tell();
@@ -456,10 +575,6 @@ void ULiveLinkUAssetRecording::SaveFrameData(FArchive* InFileWriter, const FLive
 			
 		// Write the frame index for streaming frames when loading.
 		*InFileWriter << FrameIdx;
-
-		// Write the frame's timestamp.
-		double Timestamp = InBaseDataContainer.Timestamps[FrameIdx];
-		*InFileWriter << Timestamp;
 			
 		// Write the entire frame data.
 		FObjectAndNameAsStringProxyArchive StructAr(*InFileWriter, false);
@@ -509,23 +624,32 @@ void ULiveLinkUAssetRecording::LoadRecordingAsync(int32 InStartFrame, int32 InCu
 	const int32 MaxPossibleFrame = RecordingMaxFrames - 1;
 	InStartFrame = FMath::Clamp(InStartFrame, 0, MaxPossibleFrame);
 	InCurrentFrame = FMath::Clamp(InCurrentFrame, 0, MaxPossibleFrame);
-	const int32 EndFrame = InStartFrame + InNumFramesToLoad - 1;
+	const int32 EndFrame = InStartFrame + InNumFramesToLoad;
 
 	UE_LOG(LogLiveLinkHub, Verbose, TEXT("Loading recording StartFrame: %d, CurrentFrame: %d, EndFrame: %d "), InStartFrame, InCurrentFrame, EndFrame);
 	
 	ON_SCOPE_EXIT
 	{
+		const bool bHasPerformedInitialLoad = bPerformedInitialLoad;
 		// Always set to true. Some blocking operations wait for this, and in the case of a non-fatal error
 		// we want to display error logs and don't want the program to freeze.
 		bPerformedInitialLoad = !bCancelStream;
+
+		if (!bHasPerformedInitialLoad && bPerformedInitialLoad)
+		{
+			FSimpleDelegateGraphTask::CreateAndDispatchWhenReady(
+				FSimpleDelegateGraphTask::FDelegate::CreateLambda([WeakRecording = MakeWeakObjectPtr(this)] ()
+					{
+						if (WeakRecording.IsValid())
+						{
+							WeakRecording->GetOnRecordingInitialLoad().ExecuteIfBound();
+						}
+					}),
+			TStatId(),
+			nullptr,
+			ENamedThreads::GameThread);
+		}
 	};
-	
-	if (IsFrameRangeBuffered(RangeHelpers::Private::MakeInclusiveRange(InStartFrame, FMath::Min(EndFrame, MaxPossibleFrame > 0 ? MaxPossibleFrame : EndFrame))))
-	{
-		// All frames are already buffered.
-		UE_LOG(LogLiveLinkHub, Verbose, TEXT("Frame range already buffered"));
-		return;
-	}
 	
 	// Perform initial load and record entry frame file offsets.
 	const bool bInitialLoad = FrameFileData.Num() == 0;
@@ -537,9 +661,9 @@ void ULiveLinkUAssetRecording::LoadRecordingAsync(int32 InStartFrame, int32 InCu
 		AnimationData.ReadBulkDataPrimitive(LoadedRecordingVersion);
 
 		// If we modify the RecordingVersion we can perform import logic here.
-		if (LoadedRecordingVersion != RecordingVersion)
+		if (LoadedRecordingVersion != CurrentRecordingVersion)
 		{
-			UE_LOG(LogLiveLinkHub, Log, TEXT("Converting version %d to %d"), LoadedRecordingVersion, RecordingVersion);
+			UE_LOG(LogLiveLinkHub, Log, TEXT("Converting version %d to %d"), LoadedRecordingVersion, CurrentRecordingVersion);
 		}
 			
 		RecordingVersionBeingLoaded = LoadedRecordingVersion;
@@ -585,6 +709,13 @@ void ULiveLinkUAssetRecording::LoadRecordingAsync(int32 InStartFrame, int32 InCu
 			const int64 EndBlockPosition = KeyPosition.GetFrameFilePosition(KeyPosition.MaxFrames - 1) + KeyPosition.GetFrameDiskSize(KeyPosition.MaxFrames - 1);
 			AnimationData.SetBulkDataOffset(EndBlockPosition);
 			FrameFileData.Add(*KeyPosition.FrameDataSubjectKey, MoveTemp(KeyPosition));
+		}
+
+		if (bIsPerformingFullLoad)
+		{
+			// Normally set at the end of scope, but if doing a full load, we won't hit that until after everything is loaded,
+			// and we may have observers who want to know the status.
+			bPerformedInitialLoad = true;
 		}
 	}
 	
@@ -706,7 +837,7 @@ bool ULiveLinkUAssetRecording::LoadInitialFrameData(UE::LiveLinkHub::FrameData::
 			OutFrameData.FrameDiskSizes = MoveTemp(SerializedFrameSizes);
 			OutFrameData.RecordingStartFrameFilePosition = AnimationData.GetBulkDataOffset();
 
-			OutFrameData.LoadedStruct = FindObject<UScriptStruct>(nullptr, *StructTypeName, true);
+			OutFrameData.LoadedStruct = FindObject<UScriptStruct>(nullptr, *StructTypeName, EFindObjectFlags::ExactClass);
 			if (!OutFrameData.LoadedStruct.IsValid())
 			{
 				UE_LOG(LogLiveLinkHub, Error, TEXT("Script struct type '%s' not found."), *StructTypeName);
@@ -739,26 +870,57 @@ bool ULiveLinkUAssetRecording::LoadInitialFrameData(UE::LiveLinkHub::FrameData::
 				MaxFrameDiskSize = MaxValue;
 			}
 		}
+
+		const bool bUsesOldTimestamps = RecordingVersionBeingLoaded < UE::LiveLinkHub::Private::RecordingVersions::BulkTimestamps;
+		// Find the last timestamp, this is so we can calculate the correct framerate for this track.
+		if (bUsesOldTimestamps)
+		{
+			OutFrameData.Timestamps.Reserve(OutFrameData.MaxFrames);
+		
+			for (int32 Idx = 0; Idx < OutFrameData.MaxFrames; ++Idx)
+			{
+				double Timestamp = 0.0;
+				if (!LoadTimestampFromDisk(Idx, OutFrameData, Timestamp))
+				{
+					return false;
+				}
+
+				OutFrameData.Timestamps.Add(Timestamp);
+			}
+		}
+		else
+		{
+			Reader->GetMemoryReader() << OutFrameData.Timestamps;
+		}
 	}
 
-	// Find the last timestamp, this is so we can calculate the correct framerate for this track.
-	{
-		const int32 LastFrame = OutFrameData.MaxFrames - 1;
-		double Timestamp;
-		if (!LoadTimestampFromDisk(LastFrame, OutFrameData, Timestamp))
-		{
-			return false;
-		}
-		OutFrameData.LastTimestamp = Timestamp;
-
-		if (Timestamp > RecordingLastTimestamp)
-		{
-			RecordingLastTimestamp = Timestamp;
-		}
-	}
+	OutFrameData.LastTimestamp = OutFrameData.Timestamps.Num () > 0 ? OutFrameData.Timestamps.Last() : 0.0;
 
 	// Calculate frame rate.
 	OutFrameData.LocalFrameRate = CalculateFrameRate(OutFrameData.MaxFrames, OutFrameData.LastTimestamp);
+
+	if (OutFrameData.LastTimestamp > RecordingLastTimestamp)
+	{
+		RecordingLastTimestamp = OutFrameData.LastTimestamp;
+		RecordingLastTimestampFramerate = OutFrameData.LocalFrameRate;
+
+#if LIVELINKHUB_FRAME_DEBUG
+		// Test consistency -- We need to be able to reliably convert to our global rate, which
+		// is determined entirely by the track with the furthest timestamp. This ensures we are always able to
+		// convert to the end frame, and that the end frame equals the original recorded value. Helps to make
+		// sure a recording will always know when its last frame is. This helps both with looping and preventing
+		// freezes waiting for frames to buffer that don't exist.
+		{
+			const FFrameTime FrameTime = RecordingLastTimestampFramerate.AsFrameTime(RecordingLastTimestamp);
+			const FQualifiedFrameTime QFrameTime(FrameTime, RecordingLastTimestampFramerate);
+
+			const int32 CalculatedMaxFrames = QFrameTime.Time.RoundToFrame().Value;
+			const double CalculatedTimestamp = QFrameTime.AsSeconds();
+			ensureAlways(CalculatedMaxFrames == OutFrameData.MaxFrames);
+			ensureAlways(FMath::IsNearlyEqual(CalculatedTimestamp, OutFrameData.LastTimestamp, 0.0001));
+		}
+#endif
+	}
 	
 	return true;
 }
@@ -771,16 +933,47 @@ void ULiveLinkUAssetRecording::LoadFrameData(UE::LiveLinkHub::FrameData::Private
 	using namespace UE::LiveLinkHub;
 	
 	FrameData::Private::FFrameBufferIterationData& IterationData = InFrameData.BufferIterationData;
-
+	
+	const FFrameRate RecordingFrameRate = GetGlobalFrameRate();
+	const FQualifiedFrameTime StartFrameTime(FFrameTime(RequestedStartFrame), RecordingFrameRate);
+	const FQualifiedFrameTime StartInitialFrameTime(FFrameTime(RequestedInitialFrame), RecordingFrameRate);
+	
+	double RequestedStartTimestamp = StartFrameTime.AsSeconds();
+	double RequestedInitialTimestamp = StartInitialFrameTime.AsSeconds();
+	if (FMath::IsNaN(RequestedStartTimestamp))
+	{
+		RequestedStartTimestamp = 0.0;
+	}
+	if (FMath::IsNaN(RequestedInitialTimestamp))
+	{
+		RequestedInitialTimestamp = 0.0;
+	}
+	
 	// First, localize the frame times to this frame data.
 	if (InFrameData.LocalFrameRate.IsValid())
 	{
-		const FFrameRate RecordingFrameRate = GetGlobalFrameRate();
-		const FQualifiedFrameTime StartFrameTime(FFrameTime(RequestedStartFrame), RecordingFrameRate);
-		const FQualifiedFrameTime StartInitialFrameTime(FFrameTime(RequestedInitialFrame), RecordingFrameRate);
+		RequestedStartFrame = StartFrameTime.ConvertTo(InFrameData.LocalFrameRate).RoundToFrame().Value;
+		RequestedInitialFrame = StartInitialFrameTime.ConvertTo(InFrameData.LocalFrameRate).RoundToFrame().Value;
+	}
 
-		RequestedStartFrame = StartFrameTime.ConvertTo(InFrameData.LocalFrameRate).FrameNumber.Value;
-		RequestedInitialFrame = StartInitialFrameTime.ConvertTo(InFrameData.LocalFrameRate).FrameNumber.Value;
+	// Localizing the frame rates may not be enough if the track had inconsistent frames or frame rate. Next, we
+	// need to properly identify the exact local frame to use most closely matching the requested timestamp.
+	// This should produce the same index unless the track had an inconsistent storage and frame rate.
+	// E.g., times 0-1:00 had data, 1:00-1:30 had no data, and 1:30 to 2:00 had data again.
+	int32 InitialFrameLocalOffset = 0;
+	int32 StartFrameLocalOffset = 0;
+	{
+		const int32 GlobalRequestedStartFrame = RequestedStartFrame;
+		const int32 GlobalRequestedInitialFrame = RequestedInitialFrame;
+	
+		RequestedStartFrame = InFrameData.FindFrameFromTimestamp(RequestedStartTimestamp, RequestedStartFrame);
+		RequestedInitialFrame = InFrameData.FindFrameFromTimestamp(RequestedInitialTimestamp, RequestedInitialFrame);
+
+		// Store any offset from the calculated localized frame to the actual localized frame.
+		// This is needed to report the global buffered frames correctly. As a whole, the recording cares whether the
+		// requested frames should be considered loaded, not the local frames of each track.
+		StartFrameLocalOffset = GlobalRequestedStartFrame - RequestedStartFrame;
+		InitialFrameLocalOffset = GlobalRequestedInitialFrame - RequestedInitialFrame;
 	}
 	
 	int32 MaxFrames = InFrameData.MaxFrames;
@@ -788,8 +981,13 @@ void ULiveLinkUAssetRecording::LoadFrameData(UE::LiveLinkHub::FrameData::Private
 	{
 		if (RequestedFramesToLoad > 0)
 		{
-			// Don't go past requested frames or max frames.
-			MaxFrames = FMath::Min(MaxFrames, RequestedStartFrame + RequestedFramesToLoad);
+			// Don't go past requested frames or max frames. We add back in StartFrameLocalOffset because the start and initial
+			// frames have been localized to the track, but the total frames we need may go to the end of the track, and we need to honor
+			// the original request.
+			MaxFrames = FMath::Min(MaxFrames, RequestedStartFrame + RequestedFramesToLoad + StartFrameLocalOffset + 1);
+			// Ensure we're always at least streaming in the initial frame. This is usually the case, but depending on the track's
+			// frames and how the RequestedFramesToLoad was divided, it may cut off the initial frame if it's the last frame of the track.
+			MaxFrames = FMath::Max(MaxFrames, RequestedInitialFrame + 1);
 		}
 
 		const int32 LastFrame = MaxFrames - 1;
@@ -857,7 +1055,7 @@ void ULiveLinkUAssetRecording::LoadFrameData(UE::LiveLinkHub::FrameData::Private
 			}
 
 			LoadedRange = InDataContainer.GetBufferedFrames();
-			if (!LoadedRange.Contains(InitialFrameToStream))
+			if (!LoadedRange.Contains(RequestedInitialFrame))
 			{
 				// In this case we aren't immediately loading frames, but will get to them eventually.
 				TRange<int32> Intersection = TRange<int32>::Intersection(RangeToLoad, LoadedRange);
@@ -1097,7 +1295,7 @@ void ULiveLinkUAssetRecording::LoadFrameData(UE::LiveLinkHub::FrameData::Private
 			{
 				// Frame needs to be deserialized, and potentially loaded from disk.
 				
-				double Timestamp;
+				double Timestamp = 0.0;
 				TSharedPtr<FInstancedStruct> DataInstancedStruct;
 				TSharedPtr<FLiveLinkHubBulkData::FScopedBulkDataMemoryReader> MemoryToUse;
 				// Check if we have preloaded the raw data into memory.
@@ -1145,6 +1343,8 @@ void ULiveLinkUAssetRecording::LoadFrameData(UE::LiveLinkHub::FrameData::Private
 		IterationData.LastLoadedLeftFrame = LastLoadedLeftFrame;
 		IterationData.LastLoadedRightFrame = LastLoadedRightFrame;
 
+		InDataContainer.LocalFrameOffset = InitialFrameLocalOffset;
+		
 		// Determine the iteration status, which will impact the overall async load loop.
 		if (RightFrameIdx >= MaxFrames && LeftFrameIdx <= RequestedStartFrame)
 		{
@@ -1157,8 +1357,10 @@ void ULiveLinkUAssetRecording::LoadFrameData(UE::LiveLinkHub::FrameData::Private
 	}
 }
 
-bool ULiveLinkUAssetRecording::LoadFrameFromDisk(const int32 InFrame, const UE::LiveLinkHub::FrameData::Private::FFrameMetaData& InFrameData,
-	TSharedPtr<FInstancedStruct>& OutFrame, double& OutTimestamp, const TSharedPtr<FLiveLinkHubBulkData::FScopedBulkDataMemoryReader>& InMemory)
+bool ULiveLinkUAssetRecording::LoadFrameFromDisk(const int32 InFrame,
+	const UE::LiveLinkHub::FrameData::Private::FFrameMetaData& InFrameData,
+	TSharedPtr<FInstancedStruct>& OutFrame, double& OutTimestamp,
+	const TSharedPtr<FLiveLinkHubBulkData::FScopedBulkDataMemoryReader>& InMemory)
 {
 	DECLARE_SCOPE_CYCLE_COUNTER(TEXT("ULiveLinkUAssetRecording::LoadFrameFromDisk"), STAT_ULiveLinkUAssetRecording_LoadFrameFromDisk, STATGROUP_LiveLinkHub);
 	OutTimestamp = 0.0;
@@ -1187,8 +1389,16 @@ bool ULiveLinkUAssetRecording::LoadFrameFromDisk(const int32 InFrame, const UE::
 		return false;
 	}
 			
-	double Timestamp = 0;
-	Reader->GetMemoryReader() << Timestamp;
+	double Timestamp = 0.0;
+	if (RecordingVersionBeingLoaded < UE::LiveLinkHub::Private::RecordingVersions::BulkTimestamps)
+	{
+		Reader->GetMemoryReader() << Timestamp;
+	}
+	else
+	{
+		check(InFrameData.Timestamps.IsValidIndex(InFrame));
+		Timestamp = InFrameData.Timestamps[InFrame];
+	}
 
 	// Instantiate the animation frame.
 	UScriptStruct* LoadedStruct = InFrameData.LoadedStruct.Get();
@@ -1213,6 +1423,8 @@ bool ULiveLinkUAssetRecording::LoadFrameFromDisk(const int32 InFrame, const UE::
 
 bool ULiveLinkUAssetRecording::LoadTimestampFromDisk(const int32 InFrame, const UE::LiveLinkHub::FrameData::Private::FFrameMetaData& InFrameData, double& OutTimestamp)
 {
+	check(RecordingVersionBeingLoaded < UE::LiveLinkHub::Private::RecordingVersions::BulkTimestamps);
+	
 	const int64 FramePosition = InFrameData.GetFrameFilePosition(InFrame);
 	AnimationData.SetBulkDataOffset(FramePosition);
 			
@@ -1323,6 +1535,7 @@ void ULiveLinkUAssetRecording::MoveRangeToCache(const TRange<int32>& InRange, FL
 			HistoryContainer.Timestamps.Append(&InDataContainer.Timestamps[StartIndex], CountToRemove);
 			HistoryContainer.RecordedData.Append(&InDataContainer.RecordedData[StartIndex], CountToRemove);
 			HistoryContainer.RecordedDataStartFrame = InDataContainer.RecordedDataStartFrame + StartIndex;
+			HistoryContainer.LocalFrameOffset = InDataContainer.LocalFrameOffset;
 
 			InFrameData.BufferedCache.FrameData.Add(MoveTemp(HistoryContainer));
 
@@ -1359,19 +1572,33 @@ void ULiveLinkUAssetRecording::UpdateBufferedFrames()
 	// Find all buffered ranges and convert them to the global frame rate. We don't want to report the local frames that are buffered, but
 	// the ranges as viewed by the recording/scrubber.
 	BufferedFrameRanges.Reset();
+	InactiveBufferedFrameRanges.Reset();
+
+	const FQualifiedFrameTime LastFrameTime = GetLastFrameTime();
+	const int32 LastFrameValue = LastFrameTime.Time.RoundToFrame().Value;
+	
 	for (TTuple<FLiveLinkSubjectKey, FrameData::Private::FFrameMetaData>& FrameDataKeyVal : FrameFileData)
 	{
 		FrameData::Private::FFrameMetaData& FrameData = FrameDataKeyVal.Value;
-		RangeHelpers::Private::TRangeArray<int32> CacheBufferRanges = FrameData.BufferedCache.GetCacheBufferRanges();
+		RangeHelpers::Private::TRangeArray<int32> CacheBufferRanges = FrameData.BufferedCache.GetCacheBufferRanges(/*bIncludeOffset*/ true);
 		for (TRange<int32>& Range : CacheBufferRanges)
 		{
-			Range = RangeHelpers::Private::ConvertRangeFrameRate(Range, FrameData.LocalFrameRate, GlobalFrameRate);
+			Range = RangeHelpers::Private::ConvertRangeFrameRate(Range,FrameData.LocalFrameRate, GlobalFrameRate);
+			if (Range.GetUpperBoundValue() > LastFrameValue)
+			{
+				Range.SetUpperBoundValue(LastFrameValue);
+			}
 		}
 		
-		TRange<int32> ActiveBufferFrames = RecordingData.FrameData.FindChecked(*FrameData.FrameDataSubjectKey.Get()).GetBufferedFrames();
+		TRange<int32> ActiveBufferFrames = RecordingData.FrameData.FindChecked(*FrameData.FrameDataSubjectKey.Get()).GetBufferedFrames(/*bIncludeOffset*/ true);
 		ActiveBufferFrames = RangeHelpers::Private::ConvertRangeFrameRate(ActiveBufferFrames, FrameData.LocalFrameRate, GlobalFrameRate);
+
+		if (ActiveBufferFrames.GetUpperBoundValue() > LastFrameValue)
+		{
+			ActiveBufferFrames.SetUpperBoundValue(LastFrameValue);
+		}
 		
-		BufferedFrameRanges.Append(MoveTemp(CacheBufferRanges));
+		InactiveBufferedFrameRanges.Append(MoveTemp(CacheBufferRanges));
 		BufferedFrameRanges.Add(MoveTemp(ActiveBufferFrames));
 	}
 }
@@ -1432,6 +1659,25 @@ void ULiveLinkUAssetRecording::FLiveLinkStreamAsyncTask::DoWork()
 			LastInitialFrame = LiveLinkRecording->InitialFrameToStream;
 			LiveLinkRecording->LoadRecordingAsync(LiveLinkRecording->EarliestFrameToStream,
 				LiveLinkRecording->InitialFrameToStream, LiveLinkRecording->TotalFramesToStream);
+
+			if (LiveLinkRecording->bIsPerformingFullLoad)
+			{
+				// Execute on game thread since we're firing a delegate.
+				FSimpleDelegateGraphTask::CreateAndDispatchWhenReady(
+					FSimpleDelegateGraphTask::FDelegate::CreateLambda([WeakRecording = MakeWeakObjectPtr(LiveLinkRecording)] ()
+						{
+							if (WeakRecording.IsValid())
+							{
+								WeakRecording->bIsFullyLoaded = true;
+								WeakRecording->bIsPerformingFullLoad = false;
+								WeakRecording->bIsUpgrading = false;
+								WeakRecording->GetOnRecordingFullyLoaded().ExecuteIfBound();
+							}
+						}),
+				TStatId(),
+				nullptr,
+				ENamedThreads::GameThread);
+			}
 		}
 		else
 		{

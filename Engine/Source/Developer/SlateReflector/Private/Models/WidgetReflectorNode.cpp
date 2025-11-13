@@ -140,6 +140,16 @@ bool FLiveWidgetReflectorNode::GetWidgetVisibilityInherited() const
 	return FWidgetReflectorNodeUtils::GetWidgetVisibilityInherited(Widget.Pin());
 }
 
+bool FLiveWidgetReflectorNode::GetWidgetSupportsInvalidation() const
+{
+	return FWidgetReflectorNodeUtils::GetWidgetSupportsInvalidation(Widget.Pin());
+}
+
+bool FLiveWidgetReflectorNode::GetSupportsInvalidationRecursive() const
+{
+	return FWidgetReflectorNodeUtils::GetWidgetSupportsInvalidationRecursive(Widget.Pin());
+}
+
 FText FLiveWidgetReflectorNode::GetWidgetClippingText() const
 {
 	return FWidgetReflectorNodeUtils::GetWidgetClippingText(Widget.Pin());
@@ -270,6 +280,8 @@ FSnapshotWidgetReflectorNode::FSnapshotWidgetReflectorNode(const FArrangedWidget
 	, CachedWidgetVisibilityText(FWidgetReflectorNodeUtils::GetWidgetVisibilityText(InArrangedWidget.Widget))
 	, bCachedWidgetVisible(FWidgetReflectorNodeUtils::GetWidgetVisibility(InArrangedWidget.Widget))
 	, bCachedWidgetVisibleInherited(FWidgetReflectorNodeUtils::GetWidgetVisibilityInherited(InArrangedWidget.Widget))
+	, bCachedSupportsInvalidation(FWidgetReflectorNodeUtils::GetWidgetSupportsInvalidation(InArrangedWidget.Widget))
+	, bCachedSupportsInvalidationRecursive(FWidgetReflectorNodeUtils::GetWidgetSupportsInvalidationRecursive(InArrangedWidget.Widget))
 	, bCachedWidgetFocusable(FWidgetReflectorNodeUtils::GetWidgetFocusable(InArrangedWidget.Widget))
 	, bCachedWidgetNeedsTick(FWidgetReflectorNodeUtils::GetWidgetNeedsTick(InArrangedWidget.Widget))
 	, bCachedWidgetIsVolatile(FWidgetReflectorNodeUtils::GetWidgetIsVolatile(InArrangedWidget.Widget))
@@ -330,6 +342,16 @@ bool FSnapshotWidgetReflectorNode::GetWidgetVisible() const
 bool FSnapshotWidgetReflectorNode::GetWidgetVisibilityInherited() const
 {
 	return bCachedWidgetVisibleInherited;
+}
+
+bool FSnapshotWidgetReflectorNode::GetWidgetSupportsInvalidation() const
+{
+	return bCachedSupportsInvalidation;
+}
+
+bool FSnapshotWidgetReflectorNode::GetSupportsInvalidationRecursive() const
+{
+	return bCachedSupportsInvalidationRecursive;
 }
 
 FText FSnapshotWidgetReflectorNode::GetWidgetClippingText() const
@@ -525,6 +547,8 @@ TSharedRef<FJsonValue> FSnapshotWidgetReflectorNode::ToJson(const TSharedRef<FSn
 	RootJsonObject->SetStringField(TEXT("WidgetVisibilityText"), RootSnapshotNode->CachedWidgetVisibilityText.ToString());
 	RootJsonObject->SetBoolField(TEXT("WidgetVisible"), RootSnapshotNode->bCachedWidgetVisible);
 	RootJsonObject->SetBoolField(TEXT("WidgetVisibleInherited"), RootSnapshotNode->bCachedWidgetVisibleInherited);
+	RootJsonObject->SetBoolField(TEXT("SupportsInvalidation"), RootSnapshotNode->bCachedSupportsInvalidation);
+	RootJsonObject->SetBoolField(TEXT("SupportsInvalidationRecursive"), RootSnapshotNode->bCachedSupportsInvalidationRecursive);
 	RootJsonObject->SetBoolField(TEXT("WidgetFocusable"), RootSnapshotNode->bCachedWidgetFocusable);
 	RootJsonObject->SetBoolField(TEXT("WidgetNeedsTick"), RootSnapshotNode->bCachedWidgetNeedsTick);
 	RootJsonObject->SetBoolField(TEXT("WidgetIsVolatile"), RootSnapshotNode->bCachedWidgetIsVolatile);
@@ -699,6 +723,8 @@ TSharedRef<FSnapshotWidgetReflectorNode> FSnapshotWidgetReflectorNode::FromJson(
 	RootSnapshotNode->CachedWidgetVisibilityText = FText::FromString(RootJsonObject->GetStringField(TEXT("WidgetVisibilityText")));
 	RootSnapshotNode->bCachedWidgetVisible = RootJsonObject->GetBoolField(TEXT("WidgetVisible"));
 	RootSnapshotNode->bCachedWidgetVisibleInherited = RootJsonObject->GetBoolField(TEXT("WidgetVisibleInherited"));
+	RootSnapshotNode->bCachedSupportsInvalidation = RootJsonObject->GetBoolField(TEXT("SupportsInvalidation"));
+	RootSnapshotNode->bCachedSupportsInvalidationRecursive = RootJsonObject->GetBoolField(TEXT("SupportsInvalidationRecursive"));
 	RootSnapshotNode->bCachedWidgetFocusable = RootJsonObject->GetBoolField(TEXT("WidgetFocusable"));
 	RootSnapshotNode->bCachedWidgetNeedsTick = RootJsonObject->GetBoolField(TEXT("WidgetNeedsTick"));
 	RootSnapshotNode->bCachedWidgetIsVolatile = RootJsonObject->GetBoolField(TEXT("WidgetIsVolatile"));
@@ -952,6 +978,24 @@ bool FWidgetReflectorNodeUtils::GetWidgetVisibility(const TSharedPtr<const SWidg
 bool FWidgetReflectorNodeUtils::GetWidgetVisibilityInherited(const TSharedPtr<const SWidget>& InWidget)
 {
 	return InWidget.IsValid() ? InWidget->GetProxyHandle().GetWidgetVisibility(InWidget.Get()).IsVisible() : false;
+}
+
+bool FWidgetReflectorNodeUtils::GetWidgetSupportsInvalidation(const TSharedPtr<const SWidget>& InWidget)
+{
+#if UE_SLATE_WITH_DYNAMIC_INVALIDATION
+	return InWidget.IsValid() ? InWidget->SupportsInvalidation() : false;
+#else
+	return false;
+#endif
+}
+
+bool FWidgetReflectorNodeUtils::GetWidgetSupportsInvalidationRecursive(const TSharedPtr<const SWidget>& InWidget)
+{
+#if UE_SLATE_WITH_DYNAMIC_INVALIDATION
+	return InWidget.IsValid() ? InWidget->SupportsInvalidationRecursive() : false;
+#else
+	return false;
+#endif
 }
 
 bool FWidgetReflectorNodeUtils::GetWidgetFocusable(const TSharedPtr<const SWidget>& InWidget)

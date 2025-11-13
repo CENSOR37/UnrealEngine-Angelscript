@@ -39,6 +39,7 @@
 #include "MetaHumanCollectionPipeline.h"
 #include "MetaHumanWardrobeItem.h"
 #include "MetaHumanWardrobeItemFactory.h"
+#include "Verification/MetaHumanCharacterValidation.h"
 #include "Modules/ModuleManager.h"
 #include "ObjectTools.h"
 #include "PropertyEditorModule.h"
@@ -64,9 +65,63 @@ extern UNREALED_API UEditorEngine* GEditor;
 
 #define LOCTEXT_NAMESPACE "SMetaHumanCharacterEditorWardrobeToolView"
 
+namespace UE::MetaHuman::Private
+{
+	static const FName WardrobeToolViewNameID = FName(TEXT("WardrobeToolView"));
+}
+
+SLATE_IMPLEMENT_WIDGET(SMetaHumanCharacterEditorWardrobeToolView)
+void SMetaHumanCharacterEditorWardrobeToolView::PrivateRegisterAttributes(FSlateAttributeInitializer& InAttributeInitializer)
+{
+}
+
 void SMetaHumanCharacterEditorWardrobeToolView::Construct(const FArguments& InArgs, UMetaHumanCharacterEditorWardrobeTool* InTool)
 {
 	SMetaHumanCharacterEditorToolView::Construct(SMetaHumanCharacterEditorToolView::FArguments(), InTool);
+}
+
+FMetaHumanCharacterAssetViewsPanelStatus SMetaHumanCharacterEditorWardrobeToolView::GetAssetViewsPanelStatus() const
+{
+	FMetaHumanCharacterAssetViewsPanelStatus Status;
+	if (AssetViewsPanel.IsValid())
+	{
+		Status = AssetViewsPanel->GetAssetViewsPanelStatus();
+	}
+
+	Status.ToolViewName = GetToolViewNameID();
+	return Status;
+}
+
+void SMetaHumanCharacterEditorWardrobeToolView::SetAssetViewsPanelStatus(const FMetaHumanCharacterAssetViewsPanelStatus& Status)
+{
+	if (AssetViewsPanel.IsValid() && Status.ToolViewName == GetToolViewNameID())
+	{
+		AssetViewsPanel->UpdateAssetViewsPanelStatus(Status);
+	}
+}
+
+TArray<FMetaHumanCharacterAssetViewStatus> SMetaHumanCharacterEditorWardrobeToolView::GetAssetViewsStatusArray() const
+{
+	TArray<FMetaHumanCharacterAssetViewStatus> StatusArray;
+	if (AssetViewsPanel.IsValid())
+	{
+		StatusArray = AssetViewsPanel->GetAssetViewsStatusArray();
+	}
+
+	return StatusArray;
+}
+
+void SMetaHumanCharacterEditorWardrobeToolView::SetAssetViewsStatus(const TArray<FMetaHumanCharacterAssetViewStatus>& StatusArray)
+{
+	if (AssetViewsPanel.IsValid() && !StatusArray.IsEmpty())
+	{
+		AssetViewsPanel->UpdateAssetViewsStatus(StatusArray);
+	}
+}
+
+const FName& SMetaHumanCharacterEditorWardrobeToolView::GetToolViewNameID() const
+{
+	return UE::MetaHuman::Private::WardrobeToolViewNameID;
 }
 
 UInteractiveToolPropertySet* SMetaHumanCharacterEditorWardrobeToolView::GetToolProperties() const
@@ -115,6 +170,22 @@ void SMetaHumanCharacterEditorWardrobeToolView::NotifyPostChange(const FProperty
 	OnPostEditChangeProperty(PropertyThatChanged, bIsInteractive);
 }
 
+void SMetaHumanCharacterEditorWardrobeToolView::PostUndo(bool bSuccess)
+{
+	if(bSuccess)
+	{
+		BuildCollection();
+	}
+}
+
+void SMetaHumanCharacterEditorWardrobeToolView::PostRedo(bool bSuccess)
+{
+	if (bSuccess)
+	{
+		BuildCollection();
+	}
+}
+
 TSharedRef<SWidget> SMetaHumanCharacterEditorWardrobeToolView::CreateWardrobeToolViewAssetViewsPanelSection()
 {
 	UMetaHumanCharacterEditorWardrobeTool* WardrobeTool = Cast<UMetaHumanCharacterEditorWardrobeTool>(Tool);
@@ -146,7 +217,8 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorWardrobeToolView::CreateWardrobeToo
 			.AllowDragging(false)
 			.AllowSlots(true)
 			.AllowMultiSelection(true)
-			.AllowSlotMultiSelection(true)
+			.AllowSlotMultiSelection(false)
+			.IsItemAvailable(this, &SMetaHumanCharacterEditorWardrobeToolView::IsItemValid)
 			.IsItemCompatible(this, &SMetaHumanCharacterEditorWardrobeToolView::IsItemCompatible)
 			.IsItemChecked(this, &SMetaHumanCharacterEditorWardrobeToolView::IsItemChecked)
 			.IsItemActive(this, &SMetaHumanCharacterEditorWardrobeToolView::IsItemActive)
@@ -225,8 +297,8 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorWardrobeToolView::CreateWardrobeToo
 void SMetaHumanCharacterEditorWardrobeToolView::CreateWardrobeItemsForCompatibleAssets(const FMetaHumanCharacterAssetsSection& Section)
 {
 	UMetaHumanCharacterEditorWardrobeToolProperties* WardrobeToolProperties = Cast<UMetaHumanCharacterEditorWardrobeToolProperties>(GetToolProperties());
-	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection : nullptr;
-	if (!IsValid(Collection))
+	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection.Get() : nullptr;
+	if (!Collection || !IsValid(Collection))
 	{
 		return;
 	}
@@ -358,13 +430,20 @@ TArray<FMetaHumanCharacterAssetViewItem> SMetaHumanCharacterEditorWardrobeToolVi
 	}
 
 	UMetaHumanCharacterEditorWardrobeToolProperties* WardrobeToolProperties = Cast<UMetaHumanCharacterEditorWardrobeToolProperties>(GetToolProperties());
-	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection : nullptr;
+	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection.Get() : nullptr;
 	if (!Collection)
 	{
 		return Items;
 	}
 
 	const TArray<FMetaHumanCharacterPaletteItem>& PaletteItems = Collection->GetItems();
+
+	UMetaHumanCharacterValidationContext::FBeginReportParams ReportParams;
+	ReportParams.ObjectToValidate = WardrobeToolProperties->Character;
+	ReportParams.bSilent = true;
+
+	UMetaHumanCharacterValidationContext::FScopedReport ScopedValidationReport{ ReportParams };
+	Collection->GetMutablePipeline()->GetMutableEditorPipeline()->SetValidationContext(ScopedValidationReport.Context.Get());
 
 	for (TSoftObjectPtr<UMetaHumanWardrobeItem> Item : IndividualAssets->Items)
 	{
@@ -391,8 +470,9 @@ TArray<FMetaHumanCharacterAssetViewItem> SMetaHumanCharacterEditorWardrobeToolVi
 			PaletteItemKey = FoundItem->GetItemKey();
 		}
 
-		const FMetaHumanCharacterAssetViewItem AssetItem(AssetData, SlotName, PaletteItemKey, nullptr);
-		Items.Add(AssetItem);
+		const bool bIsItemValid = Collection->GetEditorPipeline()->IsWardrobeItemCompatibleWithSlot(SlotName, Item.Get());
+		
+		Items.Emplace(FMetaHumanCharacterAssetViewItem(AssetData, SlotName, PaletteItemKey, nullptr, bIsItemValid));
 	}
 
 	// Sort assets by name
@@ -482,12 +562,17 @@ TArray<FMetaHumanCharacterAssetsSection> SMetaHumanCharacterEditorWardrobeToolVi
 		});
 }
 
+bool SMetaHumanCharacterEditorWardrobeToolView::IsItemValid(TSharedPtr<FMetaHumanCharacterAssetViewItem> Item) const
+{
+	return Item.IsValid() && Item->bIsValid;
+}
+
 bool SMetaHumanCharacterEditorWardrobeToolView::IsItemCompatible(TSharedPtr<FMetaHumanCharacterAssetViewItem> Item, const FMetaHumanCharacterAssetsSection& Section) const
 {
 	UMetaHumanCharacterEditorWardrobeToolProperties* WardrobeToolProperties = Cast<UMetaHumanCharacterEditorWardrobeToolProperties>(GetToolProperties());
-	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection : nullptr;
+	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection.Get() : nullptr;
 	const UObject* AssetObject = Item.IsValid() ? Item->AssetData.GetAsset() : nullptr;
-	if (!IsValid(Collection) || !IsValid(AssetObject))
+	if (!Collection || !IsValid(Collection) || !IsValid(AssetObject))
 	{
 		return false;
 	}
@@ -523,7 +608,7 @@ bool SMetaHumanCharacterEditorWardrobeToolView::IsItemChecked(TSharedPtr<FMetaHu
 bool SMetaHumanCharacterEditorWardrobeToolView::IsItemActive(TSharedPtr<FMetaHumanCharacterAssetViewItem> Item) const
 {
 	UMetaHumanCharacterEditorWardrobeToolProperties* WardrobeToolProperties = Cast<UMetaHumanCharacterEditorWardrobeToolProperties>(GetToolProperties());
-	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection : nullptr;
+	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection.Get() : nullptr;
 	if (!Collection || !Item.IsValid())
 	{
 		return false;
@@ -677,7 +762,7 @@ void SMetaHumanCharacterEditorWardrobeToolView::OnProcessDroppedFolders(const TA
 {
 	UMetaHumanCharacterEditorSettings* MetaHumanEditorSettings = GetMutableDefault<UMetaHumanCharacterEditorSettings>();
 	UMetaHumanCharacterEditorWardrobeToolProperties* WardrobeToolProperties = Cast<UMetaHumanCharacterEditorWardrobeToolProperties>(GetToolProperties());
-	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection : nullptr;
+	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection.Get() : nullptr;
 	if (!Collection || !MetaHumanEditorSettings || Items.IsEmpty())
 	{
 		return;
@@ -740,8 +825,8 @@ TArray<FMetaHumanCharacterAssetViewItem> SMetaHumanCharacterEditorWardrobeToolVi
 {
 	TArray<FMetaHumanCharacterAssetViewItem> Items;
 	UMetaHumanCharacterEditorWardrobeToolProperties* WardrobeToolProperties = Cast<UMetaHumanCharacterEditorWardrobeToolProperties>(GetToolProperties());
-	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection : nullptr;
-	if (!IsValid(Collection))
+	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection.Get() : nullptr;
+	if (!Collection || !IsValid(Collection))
 	{
 		return Items;
 	}
@@ -807,6 +892,13 @@ TArray<FMetaHumanCharacterAssetViewItem> SMetaHumanCharacterEditorWardrobeToolVi
 			return AssetA.AssetName.Compare(AssetB.AssetName) < 0;
 		});
 
+
+	UMetaHumanCharacterValidationContext::FBeginReportParams ReportParams;
+	ReportParams.ObjectToValidate = WardrobeToolProperties->Character;
+
+	UMetaHumanCharacterValidationContext::FScopedReport ScopedValidationReport{ ReportParams };
+	Collection->GetMutablePipeline()->GetMutableEditorPipeline()->SetValidationContext(ScopedValidationReport.Context.Get());
+
 	for (const FAssetData& Asset : FoundAssets)
 	{
 		FMetaHumanPaletteItemKey PaletteItemKey;
@@ -826,7 +918,20 @@ TArray<FMetaHumanCharacterAssetViewItem> SMetaHumanCharacterEditorWardrobeToolVi
 			PaletteItemKey = FoundItem->GetItemKey();
 		}
 
-		Items.Add(FMetaHumanCharacterAssetViewItem(Asset, InSection.SlotName, PaletteItemKey, nullptr));
+		bool bIsItemValid = true;
+
+		if (Asset.IsInstanceOf<UMetaHumanWardrobeItem>() && Asset.IsAssetLoaded())
+		{
+			UMetaHumanWardrobeItem* WardrobeItem = Cast<UMetaHumanWardrobeItem>(Asset.FastGetAsset());
+
+			if (WardrobeItem->PrincipalAsset.IsValid() || FoundItem)
+			{
+				// If item found in collection or the asset is loaded, validate it
+				bIsItemValid = Collection->GetEditorPipeline()->IsWardrobeItemCompatibleWithSlot(SlotName, WardrobeItem);
+			}
+		}
+
+		Items.Add(FMetaHumanCharacterAssetViewItem(Asset, InSection.SlotName, PaletteItemKey, nullptr, bIsItemValid));
 	}
 
 	return Items;
@@ -889,7 +994,7 @@ void SMetaHumanCharacterEditorWardrobeToolView::OnWardrobePathsFolderDeleted(con
 {
 	UMetaHumanCharacterEditorSettings* MetaHumanEditorSettings = GetMutableDefault<UMetaHumanCharacterEditorSettings>();
 	UMetaHumanCharacterEditorWardrobeToolProperties* WardrobeToolProperties = Cast<UMetaHumanCharacterEditorWardrobeToolProperties>(GetToolProperties());
-	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection : nullptr;
+	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection.Get() : nullptr;
 	if (!Collection || !MetaHumanEditorSettings)
 	{
 		return;
@@ -933,7 +1038,7 @@ bool SMetaHumanCharacterEditorWardrobeToolView::CanDeleteWardrobePathsFolder(TSh
 {
 	UMetaHumanCharacterEditorSettings* MetaHumanEditorSettings = GetMutableDefault<UMetaHumanCharacterEditorSettings>();
 	UMetaHumanCharacterEditorWardrobeToolProperties* WardrobeToolProperties = Cast<UMetaHumanCharacterEditorWardrobeToolProperties>(GetToolProperties());
-	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection : nullptr;
+	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection.Get() : nullptr;
 	if (!Collection || !MetaHumanEditorSettings)
 	{
 		return false;
@@ -999,7 +1104,7 @@ bool SMetaHumanCharacterEditorWardrobeToolView::ApplyWearRequest(const TArray<TS
 		return false;
 	}
 
-	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection : nullptr;
+	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection.Get() : nullptr;
 
 	if (!Collection)
 	{
@@ -1013,138 +1118,59 @@ bool SMetaHumanCharacterEditorWardrobeToolView::ApplyWearRequest(const TArray<TS
 		return false;
 	}
 
-	UMetaHumanCharacter* Character = WardrobeToolProperties->Character;
-	
+	TNotNull<UMetaHumanCharacterInstance*> Instance = Collection->GetMutableDefaultInstance();
+
 	// Items to process sorted by slot
 	TMap<FName, TArray<TSharedRef<FMetaHumanCharacterAssetViewItem>>> ItemsPerSlot;
 
-	bool bHasIncompatibleItems = false;
-
 	for (const TSharedPtr<FMetaHumanCharacterAssetViewItem>& Item : Items)
 	{
-		const UMetaHumanWardrobeItem* WardrobeItem = Cast<UMetaHumanWardrobeItem>(Item->AssetData.GetAsset());
+		UMetaHumanWardrobeItem* WardrobeItem = Cast<UMetaHumanWardrobeItem>(Item->AssetData.GetAsset());
 
-		// Check if we can use this slot
-		if (!WardrobeItem
-			|| !Collection->GetEditorPipeline()->IsWardrobeItemCompatibleWithSlot(Item->SlotName, WardrobeItem))
+		if (!IsValid(WardrobeItem))
 		{
 			continue;
-		}		
-
-		UObject* WardrobeItemAsset = WardrobeItem->PrincipalAsset.LoadSynchronous();
-
-		auto CreateBaseErrorMessageLog = [WardrobeItem, WardrobeItemAsset, Character]
-		{
-			const FText CantApplyText = LOCTEXT("CantApplyWardrobeItem", "Can't apply wardrobe item ");
-
-			return FMessageLog(UE::MetaHuman::MessageLogName)
-				.Error()
-				->AddToken(FUObjectToken::Create(Character))
-				->AddText(CantApplyText)
-				->AddToken(FUObjectToken::Create(WardrobeItem))
-				->AddToken(FUObjectToken::Create(WardrobeItemAsset));
-		};
-
-		if (USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(WardrobeItemAsset))
-		{
-			USkeleton* Skeleton = SkeletalMesh->GetSkeleton();
-
-			if (Skeleton == nullptr)
-			{
-				CreateBaseErrorMessageLog()
-					->AddText(LOCTEXT("InvalidSkeleton", " has invalid skeleton"));
-
-				bHasIncompatibleItems = true;
-
-				continue;
-			}
-
-			const bool bIsBodyCompatible = UMetaHumanAssetManager::IsMetaHumanBodyCompatibleSkeleton(Skeleton);
-
-			if (!bIsBodyCompatible)
-			{
-				CreateBaseErrorMessageLog()
-					->AddText(LOCTEXT("IncompatibleSkeleton1", "The skeleton"))
-					->AddToken(FUObjectToken::Create(Skeleton))
-					->AddText(LOCTEXT("IncompatibleSkelton2", "is not compatible with the MetaHuman Body Skeleton"));
-
-				bHasIncompatibleItems = true;
-
-				continue;
-			}
 		}
-		else if (UGroomBindingAsset* GroomBinding = Cast<UGroomBindingAsset>(WardrobeItemAsset))
+
+		UMetaHumanCharacterValidationContext::FBeginReportParams ReportParams;
+		ReportParams.ObjectToValidate = WardrobeItem;
+
+		UMetaHumanCharacterValidationContext::FScopedReport ScopedValidationReport{ ReportParams };
+		Collection->GetMutablePipeline()->GetMutableEditorPipeline()->SetValidationContext(ScopedValidationReport.Context.Get());
+
+		const bool bIsWardrobeItemItemCompatible = Collection->GetEditorPipeline()->IsWardrobeItemCompatibleWithSlot(Item->SlotName, WardrobeItem);
+
+		// Check if we can use this slot
+		if (!bIsWardrobeItemItemCompatible)
 		{
-			UGroomAsset* GroomAsset = GroomBinding->GetGroom();
+			Item->bIsValid = false;
 
-			if (GroomAsset == nullptr)
+			// Skip item if item is invalid but user requested to wear
+			if (WearRequest == EWearRequest::Wear)
 			{
-				CreateBaseErrorMessageLog()
-					->AddText(LOCTEXT("InvalidGroomAsset", "has invalid groom asset"));
-
-				bHasIncompatibleItems = true;
-
 				continue;
 			}
 
-			USkeletalMesh* SourceGroomMesh = GroomBinding->GetSourceSkeletalMesh();
-			USkeletalMesh* TargetGroomMesh = GroomBinding->GetTargetSkeletalMesh();
-
-			if (SourceGroomMesh == nullptr)
+			// Allow removing the item from the selection even if its invalid
+			if (WearRequest == EWearRequest::Toggle)
 			{
-				CreateBaseErrorMessageLog()
-					->AddText(LOCTEXT("InvalidSourceMesh", "has invalid source mesh"));
+				const FMetaHumanPipelineSlotSelection SlotSelection{ Item->SlotName, Item->PaletteItemKey };
+				const bool bIsItemSelected = Instance->ContainsSlotSelection(SlotSelection);
 
-				bHasIncompatibleItems = true;
-
-				continue;
-			}
-
-			if (TargetGroomMesh == nullptr)
-			{
-				CreateBaseErrorMessageLog()
-					->AddText(LOCTEXT("InvalidTargetMesh", "has invalid target mesh"));
-
-				bHasIncompatibleItems = true;
-
-				continue;
-			}
-
-			const FBoxSphereBounds& SourceMeshBounds = SourceGroomMesh->GetBounds();
-			const FBoxSphereBounds GroomBounds{ GroomAsset->GetHairDescriptionGroups().Bounds };
-
-			if (!SourceMeshBounds.SphereRadius || !FBoxSphereBounds::BoxesIntersect(SourceMeshBounds, GroomBounds))
-			{
-				CreateBaseErrorMessageLog()
-					->AddToken(FUObjectToken::Create(GroomAsset))
-					->AddText(LOCTEXT("DoesntOverlap1", "does not overlap spatially with "))
-					->AddToken(FUObjectToken::Create(SourceGroomMesh))
-					->AddText(LOCTEXT("DoestOverlap2", "so it cannot be used as a source mesh"));
-
-				bHasIncompatibleItems = true;
-
-				continue;
-			}
-
-			const FTriangleArray& SourceTriangles = SourceGroomMesh->GetMeshDescription(0)->Triangles();
-			if (SourceTriangles.Num() != 64094)
-			{
-				CreateBaseErrorMessageLog()
-					->AddToken(FUObjectToken::Create(SourceGroomMesh))
-					->AddText(LOCTEXT("InvalidTopology", "Does not match the standard MetaHuman Topology"));
-
-				bHasIncompatibleItems = true;
-
-				continue;
+				if (!bIsItemSelected)
+				{
+					continue;
+				}
+				else
+				{
+					// The request is to toggle and the item is being removed from the selection
+					// Cancel the report to prevent to many messages in the message log
+					ScopedValidationReport.Cancel();
+				}
 			}
 		}
 
 		ItemsPerSlot.FindOrAdd(Item->SlotName).Add(Item.ToSharedRef());
-	}
-
-	if (bHasIncompatibleItems)
-	{
-		FMessageLog(UE::MetaHuman::MessageLogName).Open();
 	}
 
 	if (ItemsPerSlot.IsEmpty())
@@ -1167,11 +1193,13 @@ bool SMetaHumanCharacterEditorWardrobeToolView::ApplyWearRequest(const TArray<TS
 		}
 	};
 
-	TNotNull<UMetaHumanCharacterInstance*> Instance = Collection->GetMutableDefaultInstance();
 	bool bCollectionUpdated = false;
+	
+	const FScopedTransaction WearRequestTransaction(LOCTEXT("ApplyWearRequest", "Apply Wardrobe Wear"));
+	Instance->Modify();
 
 #define RECORD_WARDROBE_ITEM_WORN_EVENT()\
-	UE::MetaHuman::Analytics::RecordWardrobeItemWornEvent(SlotName, Item->AssetData.GetAsset()->GetFName())
+	UE::MetaHuman::Analytics::RecordWardrobeItemWornEvent(WardrobeToolProperties->Character, SlotName, Item->AssetData.GetAsset()->GetFName())
 
 	for (const TPair<FName, TArray<TSharedRef<FMetaHumanCharacterAssetViewItem>>>& Kvp : ItemsPerSlot)
 	{
@@ -1304,7 +1332,7 @@ bool SMetaHumanCharacterEditorWardrobeToolView::ApplyWearRequest(const TArray<TS
 void SMetaHumanCharacterEditorWardrobeToolView::BuildCollection()
 {
 	UMetaHumanCharacterEditorWardrobeToolProperties* WardrobeToolProperties = Cast<UMetaHumanCharacterEditorWardrobeToolProperties>(GetToolProperties());
-	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection : nullptr;
+	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection.Get() : nullptr;
 
 	if (!Collection)
 	{
@@ -1343,7 +1371,7 @@ void SMetaHumanCharacterEditorWardrobeToolView::BuildCollection()
 void SMetaHumanCharacterEditorWardrobeToolView::PrepareAsset(TSharedPtr<FMetaHumanCharacterAssetViewItem> Item)
 {
 	UMetaHumanCharacterEditorWardrobeToolProperties* WardrobeToolProperties = Cast<UMetaHumanCharacterEditorWardrobeToolProperties>(GetToolProperties());
-	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection : nullptr;
+	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection.Get() : nullptr;
 	if (!Collection || !Item.IsValid())
 	{
 		return;
@@ -1379,13 +1407,13 @@ void SMetaHumanCharacterEditorWardrobeToolView::PrepareAsset(TSharedPtr<FMetaHum
 		UE_LOGFMT(LogMetaHumanCharacterEditor, Error, "Failed to prepare asset {WardrobeItem}", GetFullNameSafe(WardrobeItem));
 	}
 
-	UE::MetaHuman::Analytics::RecordWardrobeItemPreparedEvent(Item->SlotName, Item->AssetData.GetAsset()->GetFName());
+	UE::MetaHuman::Analytics::RecordWardrobeItemPreparedEvent(WardrobeToolProperties->Character, Item->SlotName, Item->AssetData.GetAsset()->GetFName());
 }
 
 void SMetaHumanCharacterEditorWardrobeToolView::UnprepareAsset(TSharedPtr<FMetaHumanCharacterAssetViewItem> Item)
 {
 	UMetaHumanCharacterEditorWardrobeToolProperties* WardrobeToolProperties = Cast<UMetaHumanCharacterEditorWardrobeToolProperties>(GetToolProperties());
-	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection : nullptr;
+	UMetaHumanCollection* Collection = WardrobeToolProperties ? WardrobeToolProperties->Collection.Get() : nullptr;
 	if (!Collection || !Item.IsValid() || Item->PaletteItemKey.IsNull() )
 	{
 		return;

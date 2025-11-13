@@ -59,6 +59,7 @@
 #include "Rendering/NaniteResourcesHelper.h"
 #include "MeshComponentHelper.h"
 #include "StaticMeshComponentHelper.h"
+#include "MaterialCache/MaterialCacheVirtualTexture.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(StaticMeshComponent)
 
@@ -449,7 +450,7 @@ void UStaticMeshComponent::Serialize(FArchive& Ar)
 #if WITH_EDITORONLY_DATA
 				// If we are choosing to strip from cook because of platform support then serialize nullptr.
 				const bool bCookMeshPaintTexture = MeshPaintVirtualTexture::IsSupported(Ar.CookingTarget());
-				UObject* SavedMeshPaintTexture = bCookMeshPaintTexture ? MeshPaintTexture : nullptr;
+				UObject* SavedMeshPaintTexture = bCookMeshPaintTexture ? MeshPaintTexture.Get() : nullptr;
 #else
 				// Use MeshPaintTextureCooked.
 				UObject* SavedMeshPaintTexture = MeshPaintTextureCooked;
@@ -830,12 +831,12 @@ void UStaticMeshComponent::OnRegister()
 	//Remap the override materials if the import version is different
 	//We do the remap here because if the UStaticMeshComponent is already load when
 	//a static mesh get re-imported the postload will not be call.
-	if (GetStaticMesh() && StaticMeshImportVersion != GetStaticMesh()->ImportVersion)
+	if (GetStaticMesh() && StaticMeshImportVersion != GetStaticMesh()->GetImportVersion())
 	{
 		if (OverrideMaterials.Num())
 		{
-			uint32 MaterialMapKey = ( (uint32)((StaticMeshImportVersion & 0xffff) << 16) | (uint32)(GetStaticMesh()->ImportVersion & 0xffff));
-			for (const FMaterialRemapIndex &MaterialRemapIndex : GetStaticMesh()->MaterialRemapIndexPerImportVersion)
+			uint32 MaterialMapKey = ( (uint32)((StaticMeshImportVersion & 0xffff) << 16) | (uint32)(GetStaticMesh()->GetImportVersion() & 0xffff));
+			for (const FMaterialRemapIndex &MaterialRemapIndex : GetStaticMesh()->GetMaterialRemapIndexPerImportVersion())
 			{
 				if (MaterialRemapIndex.ImportVersionKey == MaterialMapKey)
 				{
@@ -860,7 +861,7 @@ void UStaticMeshComponent::OnRegister()
 				}
 			}
 		}
-		StaticMeshImportVersion = GetStaticMesh()->ImportVersion;
+		StaticMeshImportVersion = GetStaticMesh()->GetImportVersion();
 	}
 #endif //WITH_EDITORONLY_DATA
 
@@ -893,6 +894,7 @@ void UStaticMeshComponent::OnUnregister()
 #endif
 
 	Super::OnUnregister();
+	ReleaseMaterialCacheTextures();
 	bPrecachedPSOs = false;
 }
 
@@ -1986,6 +1988,13 @@ void UStaticMeshComponent::PostEditChangeProperty(FPropertyChangedEvent& Propert
 			// If the materials changed, then the component needs a texture streaming rebuild.
 			StreamingTextureData.Empty();
 		}
+
+		// Recreate on material cache changes
+		if (PropertyThatChanged->GetFName() == GET_MEMBER_NAME_CHECKED(UStaticMeshComponent, MaterialCacheTileCount))
+		{
+			ReleaseMaterialCacheTextures();
+			UpdateMaterialCacheTextures();
+		}
 	}
 
 	FBodyInstanceEditorHelpers::EnsureConsistentMobilitySimulationSettingsOnPostEditChange(this, PropertyChangedEvent);
@@ -2050,14 +2059,79 @@ bool UStaticMeshComponent::IsCachedCookedPlatformDataLoaded(const ITargetPlatfor
 
 #endif // WITH_EDITOR
 
+void UStaticMeshComponent::ReleaseMaterialCacheTextures()
+{
+	// Unregister all textures against the scene
+	for (TObjectPtr VirtualTexture : MaterialCacheTextures)
+	{
+		VirtualTexture->Unregister();
+	}
+
+	MaterialCacheTextures.Empty();
+}
+
+void UStaticMeshComponent::UpdateMaterialCacheTextures()
+{
+	for (int32 i = 0; i < GetNumMaterials(); i++)
+	{
+		UMaterialInterface* Material = GetMaterial(i);
+		if (!Material)
+		{
+			continue;
+		}
+
+		const FMaterialCachedExpressionData& ExpressionData = Material->GetCachedExpressionData();
+
+		// Create a texture per used tag
+		for (TObjectPtr Tag : ExpressionData.MaterialCacheTags)
+		{
+			UMaterialCacheVirtualTextureTag* TagHandle = Tag.Get();
+			
+			// May already have the tag
+			if (GetMaterialCacheVirtualTexture(TagHandle ? TagHandle->Guid : FGuid()))
+			{
+				continue;
+			}
+			
+			UMaterialCacheVirtualTexture* VirtualTexture = NewObject<UMaterialCacheVirtualTexture>(this);
+			VirtualTexture->OwningComponent = this;
+			VirtualTexture->Tag = Tag;
+			VirtualTexture->TileCount = MaterialCacheTileCount;
+			VirtualTexture->UpdateResourceWithParams(UTexture::EUpdateResourceFlags::None);
+			MaterialCacheTextures.Add(VirtualTexture);
+		}
+	}
+}
+
+UMaterialCacheVirtualTexture* UStaticMeshComponent::GetMaterialCacheVirtualTexture(FGuid TagGuid) const
+{
+	// Linear search
+	for (TObjectPtr MaterialCacheVirtualTexture : MaterialCacheTextures)
+	{
+		UMaterialCacheVirtualTextureTag* TagHandle = MaterialCacheVirtualTexture->Tag.Get();
+		if ((TagHandle ? TagHandle->Guid : FGuid()) == TagGuid)
+		{
+			return MaterialCacheVirtualTexture;
+		}
+	}
+
+	return nullptr;
+}
+
 bool UStaticMeshComponent::SupportsDefaultCollision()
 {
 	return GetStaticMesh() && GetBodySetup() == GetStaticMesh()->GetBodySetup();
 }
 
+// Deprecated in 5.7
 bool UStaticMeshComponent::SupportsDitheredLODTransitions(ERHIFeatureLevel::Type FeatureLevel)
 {
-	if (!AllowDitheredLODTransition(FeatureLevel))
+	return SupportsDitheredLODTransitions(GetFeatureLevelShaderPlatform(FeatureLevel));
+}
+
+bool UStaticMeshComponent::SupportsDitheredLODTransitions(EShaderPlatform ShaderPlatform)
+{
+	if (!AllowDitheredLODTransition(ShaderPlatform))
 	{
 		return false;
 	}
@@ -2338,7 +2412,7 @@ bool UStaticMeshComponent::SetStaticMesh(UStaticMesh* NewMesh)
 #if WITH_EDITORONLY_DATA
 	if (GetStaticMesh())
 	{
-		StaticMeshImportVersion = GetStaticMesh()->ImportVersion;
+		StaticMeshImportVersion = GetStaticMesh()->GetImportVersion();
 	}
 #endif
 
@@ -2364,11 +2438,6 @@ bool UStaticMeshComponent::HasValidNaniteData() const
 	return Nanite::FNaniteResourcesHelper::HasValidNaniteData(*this);
 }
 
-bool FStaticMeshSceneProxyDesc::HasValidNaniteData() const
-{
-	return Nanite::FNaniteResourcesHelper::HasValidNaniteData(*this);
-}
-
 bool UStaticMeshComponent::UseNaniteOverrideMaterials(bool bDoingMaterialAudit) const
 {
 	return Nanite::FNaniteResourcesHelper::UseNaniteOverrideMaterials(*this, bDoingMaterialAudit);
@@ -2377,11 +2446,6 @@ bool UStaticMeshComponent::UseNaniteOverrideMaterials(bool bDoingMaterialAudit) 
 bool UStaticMeshComponent::UseNaniteOverrideMaterials() const
 {
 	return UseNaniteOverrideMaterials(false);
-}
-
-bool FStaticMeshSceneProxyDesc::UseNaniteOverrideMaterials(bool bDoingMaterialAudit) const
-{
-	return Nanite::FNaniteResourcesHelper::UseNaniteOverrideMaterials(*this, bDoingMaterialAudit);	
 }
 
 void UStaticMeshComponent::SetForcedLodModel(int32 NewForcedLodModel)
@@ -2837,21 +2901,6 @@ void UStaticMeshComponent::GetUsedMaterials(TArray<UMaterialInterface*>& OutMate
 	FStaticMeshComponentHelper::GetUsedMaterials(*this, OutMaterials, bGetDebugMaterials);
 }
 
-void FStaticMeshSceneProxyDesc::GetUsedMaterials(TArray<UMaterialInterface*>& OutMaterials, bool bGetDebugMaterials) const
-{
-	FStaticMeshComponentHelper::GetUsedMaterials(*this, OutMaterials, bGetDebugMaterials);
-}
-
-FMaterialRelevance FStaticMeshSceneProxyDesc::GetMaterialRelevance(ERHIFeatureLevel::Type InFeatureLevel) const
-{
-	if (bUseProvidedMaterialRelevance)
-	{
-		return MaterialRelevance;
-	}
-
-	return FMeshComponentHelper::GetMaterialRelevance(*this, InFeatureLevel);
-}
-
 #if WITH_EDITOR
 bool UStaticMeshComponent::GetMaterialPropertyPath(int32 ElementIndex, UObject*& OutOwner, FString& OutPropertyPath, FProperty*& OutProperty)
 {
@@ -2993,22 +3042,24 @@ void UStaticMeshComponent::ComputeHLODHash(FHLODHashBuilder& HashBuilder) const
 {
 	Super::ComputeHLODHash(HashBuilder);
 
-	FHLODHashScope HashScope(HashBuilder, TEXT("UStaticMeshComponent"));
-
-	HashBuilder << ForcedLodModel << FHLODHashContext(GET_MEMBER_NAME_CHECKED(UStaticMeshComponent, ForcedLodModel));
+	if (ForcedLodModel > 0)
+	{
+		HashBuilder.HashField(ForcedLodModel, GET_MEMBER_NAME_CHECKED(UStaticMeshComponent, ForcedLodModel));
+	}
 	
 	int32 Width, Height;
 	if (GetLightMapResolution(Width, Height))
 	{
-		HashBuilder << Width << Height << FHLODHashContext(TEXT("LightMapResolution"));
+		HashBuilder.HashField(FIntVector2(Width, Height), TEXT("LightMapResolution"));
 	}
 	
 	for (const FStaticMeshComponentLODInfo& LODInfo : LODData)
 	{
 		if (LODInfo.OverrideVertexColors)
 		{
-			HashBuilder.Serialize((uint8*)LODInfo.OverrideVertexColors->GetVertexData(), LODInfo.OverrideVertexColors->GetNumVertices() * LODInfo.OverrideVertexColors->GetStride());
-			HashBuilder << FHLODHashContext(TEXT("OverrideVertexColors"));
+			FArchiveCrc32 Ar;
+			Ar.Serialize((uint8*)LODInfo.OverrideVertexColors->GetVertexData(), LODInfo.OverrideVertexColors->GetNumVertices() * LODInfo.OverrideVertexColors->GetStride());
+			HashBuilder.HashField(Ar.GetCrc(), TEXT("OverrideVertexColors"));
 		}
 	}
 	

@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Enumeration;
@@ -729,6 +730,16 @@ namespace EpicGames.UHT.Utils
 		public bool WarningsAsErrors { get; set; } = false;
 
 		/// <summary>
+		/// What format of code to generate for compiled-in UObject instances such as UClass instances
+		/// </summary>
+		public UhtCompiledInObjectFormat CompiledInObjectFormat => Manifest?.TargetSettings.CompiledInObjectFormat ?? UhtCompiledInObjectFormat.Default;
+
+		/// <summary>
+		/// Access to target-wide settings for code generation etc.
+		/// </summary>
+		public UHTTargetSettings? TargetSettings => Manifest?.TargetSettings;
+
+		/// <summary>
 		/// If true, include relative file paths in the log file
 		/// </summary>
 		public bool RelativePathInLog { get; set; } = false;
@@ -833,6 +844,21 @@ namespace EpicGames.UHT.Utils
 		}
 
 		/// <summary>
+		/// After headers are parsed, returns the UPackage class.
+		/// </summary>
+		public UhtClass UPackage
+		{
+			get
+			{
+				if (_upackage == null)
+				{
+					throw new UhtIceException("UPackage was not defined.");
+				}
+				return _upackage;
+			}
+		}
+
+		/// <summary>
 		/// After headers are parsed, returns the UClass class.
 		/// </summary>
 		public UhtClass UClass
@@ -846,6 +872,142 @@ namespace EpicGames.UHT.Utils
 				return _uclass;
 			}
 		}
+
+		/// <summary>
+		/// After headers are parsed, returns the UClass class.
+		/// </summary>
+		public UhtClass UVerseClass
+		{
+			get
+			{
+				if (_uverseclass == null)
+				{
+					throw new UhtIceException("UVerseClass was not defined.");
+				}
+				return _uverseclass;
+			}
+		}
+
+		/// <summary>
+		/// After headers are parsed, returns the UScriptStruct class.
+		/// </summary>
+		public UhtClass UScriptStruct
+		{
+			get
+			{
+				if (_uscriptstruct == null)
+				{
+					throw new UhtIceException("UScriptStruct was not defined.");
+				}
+				return _uscriptstruct;
+			}
+		}
+
+		/// <summary>
+		/// After headers are parsed, returns the UScriptStruct class.
+		/// </summary>
+		public UhtClass UVerseStruct
+		{
+			get
+			{
+				if (_uversestruct == null)
+				{
+					throw new UhtIceException("UVerseStruct was not defined.");
+				}
+				return _uversestruct;
+			}
+		}
+
+		/// <summary>
+		/// After headers are parsed, returns the UFunction class.
+		/// </summary>
+		public UhtClass UFunction
+		{
+			get
+			{
+				if (_ufunction == null)
+				{
+					throw new UhtIceException("UFunction was not defined.");
+				}
+				return _ufunction;
+			}
+		}
+
+		/// <summary>
+		/// After headers are parsed, returns the UFunction class.
+		/// </summary>
+		public UhtClass UVerseFunction
+		{
+			get
+			{
+				if (_uversefunction == null)
+				{
+					throw new UhtIceException("UVerseFunction was not defined.");
+				}
+				return _uversefunction;
+			}
+		}
+
+		/// <summary>
+		/// After headers are parsed, returns the UDelegateFunction class.
+		/// </summary>
+		public UhtClass UDelegateFunction
+		{
+			get
+			{
+				if (_udelegatefunction == null)
+				{
+					throw new UhtIceException("UDelegateFunction was not defined.");
+				}
+				return _udelegatefunction;
+			}
+		}
+
+		/// <summary>
+		/// After headers are parsed, returns the USparseDelegateFunction class.
+		/// </summary>
+		public UhtClass USparseDelegateFunction
+		{
+			get
+			{
+				if (_usparsedelegatefunction == null)
+				{
+					throw new UhtIceException("USparseDelegateFunction was not defined.");
+				}
+				return _usparsedelegatefunction;
+			}
+		}
+
+		/// <summary>
+		/// After headers are parsed, returns the UEnum class.
+		/// </summary>
+		public UhtClass UEnum
+		{
+			get
+			{
+				if (_uenum == null)
+				{
+					throw new UhtIceException("UEnum was not defined.");
+				}
+				return _uenum;
+			}
+		}
+
+		/// <summary>
+		/// After headers are parsed, returns the UEnum class.
+		/// </summary>
+		public UhtClass UVerseEnum
+		{
+			get
+			{
+				if (_uverseenum == null)
+				{
+					throw new UhtIceException("UVerseEnum was not defined.");
+				}
+				return _uverseenum;
+			}
+		}
+
 
 		/// <summary>
 		/// After headers are parsed, returns the UInterface class.
@@ -907,17 +1069,37 @@ namespace EpicGames.UHT.Utils
 		/// </summary>
 		public UhtEnum? EVerseNativeCallResult { get; set; } = null;
 
-		private readonly List<UhtModule> _modules = new();
-		private readonly List<UhtHeaderFile> _headerFiles = new();
-		private readonly List<UhtHeaderFile> _sortedHeaderFiles = new();
+		/// <summary>
+		/// NoExportTypes.h header in CoreUObject module.
+		/// </summary>
+		public UhtHeaderFile? NoExportTypesHeader { get; private set; } = null;
+
+		/// <summary>
+		/// Number of new/modified files written to disk
+		/// </summary>
+		public int TotalFilesWritten { get; internal set; }
+
+		private readonly List<UhtModule> _modules = [];
+		private readonly List<UhtHeaderFile> _headerFiles = [];
+		private readonly List<UhtHeaderFile> _sortedHeaderFiles = [];
 		private readonly Dictionary<string, UhtHeaderFile> _headerFileDictionary = new(StringComparer.OrdinalIgnoreCase);
 		private readonly Lazy<EngineVersion> _engineVersion;
 		private long _errorCount = 0;
 		private long _warningCount = 0;
-		private readonly List<UhtMessage> _messages = new();
+		private readonly List<UhtMessage> _messages = [];
 		private Task? _messageTask = null;
 		private UhtClass? _uobject = null;
+		private UhtClass? _upackage = null;
 		private UhtClass? _uclass = null;
+		private UhtClass? _uverseclass = null;
+		private UhtClass? _uscriptstruct = null;
+		private UhtClass? _uversestruct = null;
+		private UhtClass? _ufunction = null;
+		private UhtClass? _uversefunction = null;
+		private UhtClass? _udelegatefunction = null;
+		private UhtClass? _usparsedelegatefunction = null;
+		private UhtClass? _uenum = null;
+		private UhtClass? _uverseenum = null;
 		private UhtClass? _uinterface = null;
 		private UhtClass? _iinterface = null;
 		private readonly TypeCounter _typeCounter = new();
@@ -929,9 +1111,10 @@ namespace EpicGames.UHT.Utils
 		private bool _symbolTablePopulated = false;
 		private Task? _referenceDeleteTask = null;
 		private readonly Dictionary<string, bool> _exporterStates = new(StringComparer.OrdinalIgnoreCase);
-		private readonly Dictionary<string, EnumAndValue> _fullEnumValueLookup = new();
-		private readonly Dictionary<string, UhtEnum> _shortEnumValueLookup = new();
+		private readonly Dictionary<string, EnumAndValue> _fullEnumValueLookup = [];
+		private readonly Dictionary<string, UhtEnum> _shortEnumValueLookup = [];
 		private JsonDocument? _projectJson = null;
+		private readonly ConcurrentDictionary<string, UhtNamespace> _namespaces = [];
 
 		/// <summary>
 		/// The number of errors
@@ -1123,6 +1306,19 @@ namespace EpicGames.UHT.Utils
 		}
 
 		/// <summary>
+		/// Returns whether UHT should generate a certain type of code for compiled-in object instances
+		/// </summary>
+		/// <param name="format">Format to test for</param>
+		/// <returns>Whether the given format is active - multiple formats may be active in certain development modes</returns>
+		public bool IsUsingCompiledInObjectFormat(UhtCompiledInObjectFormat format) => (CompiledInObjectFormat & format) != UhtCompiledInObjectFormat.None;
+
+		/// <summary>
+		/// Returns whether UHT is emitting code for multiple compiled-in object formats, and therefore such
+		/// code should be surrounded by preprocessor checks
+		/// </summary>
+		public bool IsUsingMultipleCompiledInObjectFormats => Int32.PopCount((int)CompiledInObjectFormat) > 1;
+
+		/// <summary>
 		/// Run UHT on the given manifest.  Use the bHasError property to see if process was successful.
 		/// </summary>
 		/// <param name="manifestFilePath">Path to the manifest file</param>
@@ -1202,15 +1398,15 @@ namespace EpicGames.UHT.Utils
 
 			if (arguments != null)
 			{
-				foreach (UhtExporter Exporter in ExporterTable)
+				foreach (UhtExporter exporter in ExporterTable)
 				{
-					if (arguments.HasOption($"-{Exporter.Name}"))
+					if (arguments.HasOption($"-{exporter.Name}"))
 					{
-						SetExporterStatus(Exporter.Name, true);
+						SetExporterStatus(exporter.Name, true);
 					}
-					else if (arguments.HasOption($"-no{Exporter.Name}"))
+					else if (arguments.HasOption($"-no{exporter.Name}"))
 					{
-						SetExporterStatus(Exporter.Name, false);
+						SetExporterStatus(exporter.Name, false);
 					}
 				}
 			}
@@ -1321,17 +1517,6 @@ namespace EpicGames.UHT.Utils
 				return fragment;
 			}
 			throw new UhtException($"File not found '{filePath}'");
-		}
-
-		/// <summary>
-		/// Read the given source file
-		/// </summary>
-		/// <param name="filePath">Full or relative file path</param>
-		/// <returns>Buffer containing the read data or null if not found.  The returned buffer must be returned to the cache via a call to UhtBuffer.Return</returns>
-		[Obsolete("Use the ReadSource method with the UhtPoolBuffer<char> output parameter")]
-		public UhtBuffer? ReadSourceToBuffer(string filePath)
-		{
-			return FileManager!.ReadOutput(filePath);
 		}
 
 		/// <summary>
@@ -1451,25 +1636,21 @@ namespace EpicGames.UHT.Utils
 		{
 			ValidateFindOptions(options);
 
-			if (identifiers.Next != null && identifiers.Next.Next != null)
+			// UHT uses a grossly primitive method of resolving namespaces.  We just look at the last two tokens and assume the type will match
+			UhtTokenList lookupIdentifiers = identifiers;
+			while (lookupIdentifiers.Next != null && lookupIdentifiers.Next.Next != null)
 			{
-				if (messageSite != null)
-				{
-					//messageSite.LogError(lineNumber, "UnrealHeaderTool only supports C++ identifiers of two or less identifiers");
-					string fullIdentifier = identifiers.Join("::");
-					FindTypeError(messageSite, lineNumber, options, fullIdentifier);
-					return null;
-				}
+				lookupIdentifiers = lookupIdentifiers.Next;
 			}
 
 			UhtType? type;
-			if (identifiers.Next != null)
+			if (lookupIdentifiers.Next != null)
 			{
-				type = FindTypeTwoNamesInternal(startingType, options, identifiers.Token.Value.ToString(), identifiers.Next.Token.Value.ToString());
+				type = FindTypeTwoNamesInternal(startingType, options, lookupIdentifiers.Token.Value.ToString(), lookupIdentifiers.Next.Token.Value.ToString());
 			}
 			else
 			{
-				type = FindTypeInternal(startingType, options, identifiers.Token.Value.ToString());
+				type = FindTypeInternal(startingType, options, lookupIdentifiers.Token.Value.ToString());
 			}
 
 			if (type == null && messageSite != null)
@@ -1497,30 +1678,20 @@ namespace EpicGames.UHT.Utils
 			{
 				throw new UhtIceException("Empty identifier array");
 			}
-			if (identifiers.Length > 2)
-			{
-				if (messageSite != null)
-				{
-					//messageSite.LogError(lineNumber, "UnrealHeaderTool only supports C++ identifiers of two or less identifiers");
-					string fullIdentifier = String.Join("::", identifiers);
-					FindTypeError(messageSite, lineNumber, options, fullIdentifier);
-					return null;
-				}
-			}
 
 			UhtType? type;
-			if (identifiers.Length == 0)
+			if (identifiers.Length > 1)
 			{
-				type = FindTypeTwoNamesInternal(startingType, options, identifiers[0].Value.ToString(), identifiers[1].Value.ToString());
+				type = FindTypeTwoNamesInternal(startingType, options, identifiers[^2].Value.ToString(), identifiers[^1].Value.ToString());
 			}
 			else
 			{
-				type = FindTypeInternal(startingType, options, identifiers[0].Value.ToString());
+				type = FindTypeInternal(startingType, options, identifiers[^1].Value.ToString());
 			}
 
 			if (type == null && messageSite != null)
 			{
-				string fullIdentifier = String.Join("::", identifiers);
+				string fullIdentifier = String.Join("::", identifiers.Select(x => x.Value));
 				FindTypeError(messageSite, lineNumber, options, fullIdentifier);
 			}
 			return type;
@@ -1549,7 +1720,7 @@ namespace EpicGames.UHT.Utils
 					UhtType? type = FindTypeInternal(startingType, subOptions, firstName);
 					if (type == null)
 					{
-						return null;
+						return FindTypeInternal(startingType, options, secondName);
 					}
 					if (type is UhtEnum)
 					{
@@ -1568,8 +1739,8 @@ namespace EpicGames.UHT.Utils
 					}
 				}
 
-				// We can't match anything at this point
-				return null;
+				// Just try to match the second name normally
+				return FindTypeInternal(startingType, options, secondName);
 			}
 
 			// Perform the lookup for just a single name
@@ -1691,6 +1862,62 @@ namespace EpicGames.UHT.Utils
 				return headerFile;
 			}
 			return null;
+		}
+
+		/// <summary>
+		/// Get the given namespace
+		/// </summary>
+		/// <param name="namespaceElements">Elements of the namespace</param>
+		/// <param name="headerNamespaceLookupCache">Header file local version of the namespace cache (to avoid locking)</param>
+		/// <returns></returns>
+		/// <exception cref="UhtIceException"></exception>
+		public UhtNamespace GetNamespace(List<UhtNamespaceElement> namespaceElements, Dictionary<string, UhtNamespace> headerNamespaceLookupCache)
+		{
+			if (namespaceElements.Count == 0)
+			{
+				throw new UhtIceException("Namespace stack must have at least one element");
+			}
+
+			int index = namespaceElements.Count - 1;
+			if (namespaceElements[index].Namespace != null)
+			{
+				return namespaceElements[index].Namespace!;
+			}
+
+			int firstUnresolved = namespaceElements.FindIndex(x => x.Namespace == null);
+			StringBuilder builder = new();
+			builder.Append(namespaceElements[firstUnresolved - 1].Namespace!.FullSourceName);
+			foreach (UhtNamespaceElement namespaceElement in namespaceElements[firstUnresolved..])
+			{
+				builder.Append(namespaceElement.Name);
+				builder.Append("::");
+			}
+
+			string fullName = builder.ToString();
+			if (headerNamespaceLookupCache.TryGetValue(fullName, out UhtNamespace? namespaceObj))
+			{
+				return namespaceObj;
+			}
+
+			return GetNamespace(namespaceElements, index, builder.ToString(), headerNamespaceLookupCache);
+		}
+
+		private UhtNamespace GetNamespace(List<UhtNamespaceElement> namespaceElements, int index, string fullName, Dictionary<string, UhtNamespace> headerNamespaceLookupCache)
+		{
+			if (!_namespaces.TryGetValue(fullName, out UhtNamespace? namespaceObj))
+			{
+				if (namespaceElements[index - 1].Namespace == null)
+				{
+					GetNamespace(namespaceElements, index - 1, fullName.Substring(0, fullName.Length - 2 - namespaceElements[index].Name.Length), headerNamespaceLookupCache);
+				}
+				namespaceObj = _namespaces.GetOrAdd(fullName, (x) =>
+				{
+					return new(namespaceElements[index - 1].Namespace, namespaceElements[index].Name.ToString(), fullName, false);
+				});
+			}
+			headerNamespaceLookupCache.TryAdd(fullName, namespaceObj);
+			namespaceElements[index] = new(namespaceElements[index].Name, namespaceObj);
+			return namespaceObj;
 		}
 
 		#region IUHTMessageSource implementation
@@ -1902,6 +2129,7 @@ namespace EpicGames.UHT.Utils
 		/// <param name="message">Text of the message</param>
 		private void GetMessageParts(UhtMessage msg, out string filePath, out int lineNumber, out string fragmentPath, out string severity, out string message)
 		{
+			filePath = "";
 			fragmentPath = "";
 			lineNumber = msg.LineNumber;
 			if (msg.FilePath != null)
@@ -1935,7 +2163,8 @@ namespace EpicGames.UHT.Utils
 					}
 				}
 			}
-			else
+
+			if (String.IsNullOrEmpty(filePath))
 			{
 				filePath = "UnknownSource";
 			}
@@ -2115,6 +2344,7 @@ namespace EpicGames.UHT.Utils
 				// Locate the NoExportTypes.h file and add it to every other header file
 				if (_headerFileDictionary.TryGetValue("NoExportTypes.h", out UhtHeaderFile? noExportTypes))
 				{
+					NoExportTypesHeader = noExportTypes;
 					foreach (UhtHeaderFile headerFile in _headerFiles)
 					{
 						if (headerFile != noExportTypes)
@@ -2134,10 +2364,12 @@ namespace EpicGames.UHT.Utils
 			}
 
 			Log.Logger.LogTrace("Step - Parse Headers");
+			UhtNamespace globalNamespace = new UhtNamespace(null, "", "", true);
+			_namespaces.TryAdd("", globalNamespace);
 			ForEachHeader(headerFile =>
 			{
 				headerFile.Read();
-				UhtHeaderFileParser.Parse(headerFile);
+				UhtHeaderFileParser.Parse(headerFile, globalNamespace);
 			}, true);
 		}
 
@@ -2153,7 +2385,17 @@ namespace EpicGames.UHT.Utils
 				PopulateSymbolTable();
 
 				_uobject = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "UObject");
+				_upackage = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "UPackage");
 				_uclass = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "UClass");
+				_uverseclass = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "UVerseClass");
+				_uscriptstruct = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "UScriptStruct");
+				_uversestruct = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "UVerseStruct");
+				_ufunction = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "UFunction");
+				_uversefunction = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "UVerseFunction");
+				_udelegatefunction = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "UDelegateFunction");
+				_usparsedelegatefunction = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "USparseDelegateFunction");
+				_uenum = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "UEnum");
+				_uverseenum = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "UVerseEnum");
 				_uinterface = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "UInterface");
 				_iinterface = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "IInterface");
 				EVerseNativeCallResult = (UhtEnum?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Enum, "EVerseNativeCallResult");
@@ -2637,7 +2879,6 @@ namespace EpicGames.UHT.Utils
 		private void StepExport()
 		{
 			HashSet<string> externalDependencies = new();
-			long totalWrittenFiles = 0;
 			Try(null, () =>
 			{
 				Logger.LogDebug("Step - Exports");
@@ -2677,7 +2918,7 @@ namespace EpicGames.UHT.Utils
 						{
 							if (output.Saved)
 							{
-								totalWrittenFiles++;
+								TotalFilesWritten++;
 							}
 						}
 						foreach (string dep in factory.ExternalDependencies)
@@ -2701,8 +2942,6 @@ namespace EpicGames.UHT.Utils
 					}
 				}
 			});
-
-			Logger.LogInformation("Total of {NumFiles} written", totalWrittenFiles);
 		}
 		#endregion
 

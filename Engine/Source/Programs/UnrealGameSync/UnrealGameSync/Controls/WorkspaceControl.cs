@@ -283,6 +283,11 @@ namespace UnrealGameSync
 		{
 			InitializeComponent();
 
+			FilterContextMenu_Type_UEFN.Enabled = openProjectInfo.ProjectInfo.IsUEFNProject;
+			FilterContextMenu_Type_UEFN.Visible = openProjectInfo.ProjectInfo.IsUEFNProject;
+
+			s_syncActionsInactiveToolTip.ShowAlways = true;
+
 			// Winforms doesn't seem to DPI scale the left gutter for toolstrip menus correctly, but setting a custom image forces it to work correctly. (?)
 			OptionsContextMenu_ApplicationSettings.Image = s_hackToolStripMenuGutter;
 
@@ -338,9 +343,17 @@ namespace UnrealGameSync
 
 				if (cloudHost != null && cloudNamespace != null && ProjectInfo.StreamName != null)
 				{
-					UpdateImportSnapshotDropdown(cloudHost, cloudNamespace, ProjectInfo.StreamName, ProjectInfo.LocalFileName.GetFileNameWithoutAnyExtensions());
-					_settings.SnapshotHost = cloudHost;
-					_settings.SnapshotNamespace = cloudNamespace;
+					try
+					{
+						UpdateImportSnapshotDropdown(cloudHost, cloudNamespace, ProjectInfo.StreamName, ProjectInfo.LocalFileName.GetFileNameWithoutAnyExtensions());
+						_settings.SnapshotHost = cloudHost;
+						_settings.SnapshotNamespace = cloudNamespace;
+					}
+					catch (Exception e)
+					{
+						OptionsContextMenu_ImportSnapshots.Enabled = false;
+						_logger.LogError(e, "Error determining available platforms for snapshot import from host {Host} and namespace {Namespace}", cloudHost, cloudNamespace);
+					}
 				}
 				else
 				{
@@ -373,9 +386,12 @@ namespace UnrealGameSync
 
 			// Set the project logo on the status panel and notification window
 			_notificationWindow = new NotificationWindow(Properties.Resources.DefaultNotificationLogo);
-			if (ProjectInfo.LocalFileName.HasExtension(".uproject"))
+			if (ProjectInfo.LocalFileName.HasExtension(".uproject") || ProjectInfo.LocalFileName.HasExtension(".uefnproject"))
 			{
-				FileReference logoFileName = FileReference.Combine(ProjectInfo.LocalFileName.Directory, "Build", "UnrealGameSync.png");
+				DirectoryReference baseDirectory = ProjectInfo.LocalFileName.HasExtension(".uefnproject") ?
+					ProjectInfo.LocalFileName.Directory.ParentDirectory! : ProjectInfo.LocalFileName.Directory;
+
+				FileReference logoFileName = FileReference.Combine(baseDirectory, "Build", "UnrealGameSync.png");
 				if (FileReference.Exists(logoFileName))
 				{
 					try
@@ -413,7 +429,14 @@ namespace UnrealGameSync
 
 			FileReference projectLogBaseName = FileReference.Combine(_workspaceDataFolder, "sync.log");
 
-			_perforceMonitor = new PerforceMonitor(perforceClientSettings, openProjectInfo.ProjectInfo, openProjectInfo.LatestProjectConfigFile, openProjectInfo.ProjectInfo.CacheFolder, openProjectInfo.LocalConfigFiles, _serviceProvider);
+			_perforceMonitor = new PerforceMonitor(
+				perforceClientSettings,
+				openProjectInfo.ProjectInfo,
+				_workspace,
+				openProjectInfo.LatestProjectConfigFile,
+				openProjectInfo.ProjectInfo.CacheFolder,
+				openProjectInfo.LocalConfigFiles,
+				_serviceProvider);
 
 			_perforceMonitor.OnUpdate += UpdateBuildListCallback;
 			_perforceMonitor.OnUpdateMetadata += UpdateBuildMetadataCallback;
@@ -985,21 +1008,24 @@ namespace UnrealGameSync
 			
 			if (!syncOnly)
 			{
-				if (_settings.GenerateProjectAfterSync)
+				if (ProjectInfo.IsUEFNProject == false)
 				{
-					options |= WorkspaceUpdateOptions.GenerateProjectFiles;
-				}
-				if (_settings.BuildAfterSync)
-				{
-					options |= WorkspaceUpdateOptions.Build;
-				}
-				if ((_settings.BuildAfterSync || ShouldSyncPrecompiledEditor) && _settings.RunAfterSync)
-				{
-					options |= WorkspaceUpdateOptions.RunAfterSync;
-				}
-				if (_settings.OpenSolutionAfterSync)
-				{
-					options |= WorkspaceUpdateOptions.OpenSolutionAfterSync;
+					if (_settings.GenerateProjectAfterSync)
+					{
+						options |= WorkspaceUpdateOptions.GenerateProjectFiles;
+					}
+					if (_settings.BuildAfterSync)
+					{
+						options |= WorkspaceUpdateOptions.Build;
+					}
+					if ((_settings.BuildAfterSync || ShouldSyncPrecompiledEditor) && _settings.RunAfterSync)
+					{
+						options |= WorkspaceUpdateOptions.RunAfterSync;
+					}
+					if (_settings.OpenSolutionAfterSync)
+					{
+						options |= WorkspaceUpdateOptions.OpenSolutionAfterSync;
+					}
 				}
 			}
 			StartWorkspaceUpdate(changeNumber, options, callback, skipKnownChangeLists);
@@ -1032,7 +1058,7 @@ namespace UnrealGameSync
 			string[] combinedSyncFilter = UserSettings.GetCombinedSyncFilter(GetSyncCategories(), _workspaceSettings.Preset, GetPresets(), _settings.Global.Filter, _workspaceSettings.Filter, _perforceMonitor.LatestPerforceConfigSection());
 
 			WorkspaceUpdateContext context = new WorkspaceUpdateContext(changeNumber, options, GetEditorBuildConfig(), combinedSyncFilter, _projectSettings.BuildSteps, null);
-			if (options.HasFlag(WorkspaceUpdateOptions.SyncArchives))
+			if (options.HasFlag(WorkspaceUpdateOptions.SyncArchives) && !ProjectInfo.IsUEFNProject)
 			{
 				IReadOnlyList<IArchiveChannel> archives = GetArchiveChannels();
 				foreach (IArchiveChannel archive in archives)
@@ -1639,6 +1665,10 @@ namespace UnrealGameSync
 					return false;
 				}
 				if (_projectSettings.FilterType == FilterType.Content && !details.ContainsContent)
+				{
+					return false;
+				}
+				if (_projectSettings.FilterType == FilterType.UEFN && !details.ContainsUEFN)
 				{
 					return false;
 				}
@@ -2302,6 +2332,12 @@ namespace UnrealGameSync
 			if (_perforceMonitor == null)
 			{
 				return false;
+			}
+
+			// We do not support pcb's when a UEFN project is selected, so we can sync any changelist
+			if (ProjectInfo.IsUEFNProject)
+			{
+				return true;
 			}
 
 			List<IArchiveChannel> selectedArchives = GetSelectedArchiveChannels(GetArchiveChannels());
@@ -3132,6 +3168,11 @@ namespace UnrealGameSync
 				{
 					Color badgeColor = ProgramApplicationContext.GetTheme().ContentBadgeColor;
 					badges.Add(new BadgeInfo("Content", "ChangeType", badgeColor));
+				}
+				if (ProjectInfo.IsUEFNProject && details.ContainsUEFN)
+				{
+					Color badgeColor = ProgramApplicationContext.GetTheme().UEFNBadgeColor;
+					badges.Add(new BadgeInfo("UEFN", "ChangeType", badgeColor));
 				}
 			}
 			if (badges.Count == 0)
@@ -5049,39 +5090,48 @@ namespace UnrealGameSync
 
 			OptionsContextMenu_SyncPrecompiledBinaries.DropDownItems.Clear();
 
-			IReadOnlyList<IArchiveChannel> channels = GetArchiveChannels();
-			if (channels == null || channels.Count == 0)
+			if (ProjectInfo.IsUEFNProject)
 			{
 				OptionsContextMenu_SyncPrecompiledBinaries.Enabled = false;
-				OptionsContextMenu_SyncPrecompiledBinaries.ToolTipText = String.Format("Precompiled binaries are not available for {0}", SelectedProjectIdentifier);
+				OptionsContextMenu_SyncPrecompiledBinaries.ToolTipText = "Precompiled binaries are not available for UEFN projects";
 				OptionsContextMenu_SyncPrecompiledBinaries.Checked = false;
 			}
 			else
 			{
-				List<IArchiveChannel> selectedArchives = GetSelectedArchiveChannels(channels);
-
-				OptionsContextMenu_SyncPrecompiledBinaries.Enabled = true;
-				OptionsContextMenu_SyncPrecompiledBinaries.ToolTipText = null;
-				OptionsContextMenu_SyncPrecompiledBinaries.Checked = selectedArchives.Count > 0;
-
-				if (channels.Count > 1 || channels[0].Type != IArchiveChannel.EditorArchiveType)
+				IReadOnlyList<IArchiveChannel> channels = GetArchiveChannels();
+				if (channels == null || channels.Count == 0)
 				{
-					ToolStripMenuItem disableItem = new ToolStripMenuItem("Disable (compile locally)");
-					disableItem.Checked = (selectedArchives.Count == 0);
-					disableItem.Click += (sender, args) => ClearSelectedArchives();
-					OptionsContextMenu_SyncPrecompiledBinaries.DropDownItems.Add(disableItem);
+					OptionsContextMenu_SyncPrecompiledBinaries.Enabled = false;
+					OptionsContextMenu_SyncPrecompiledBinaries.ToolTipText = String.Format("Precompiled binaries are not available for {0}", SelectedProjectIdentifier);
+					OptionsContextMenu_SyncPrecompiledBinaries.Checked = false;
+				}
+				else
+				{
+					List<IArchiveChannel> selectedArchives = GetSelectedArchiveChannels(channels);
 
-					ToolStripSeparator separator = new ToolStripSeparator();
-					OptionsContextMenu_SyncPrecompiledBinaries.DropDownItems.Add(separator);
+					OptionsContextMenu_SyncPrecompiledBinaries.Enabled = true;
+					OptionsContextMenu_SyncPrecompiledBinaries.ToolTipText = null;
+					OptionsContextMenu_SyncPrecompiledBinaries.Checked = selectedArchives.Count > 0;
 
-					foreach (IArchiveChannel channel in channels)
+					if (channels.Count > 1 || channels[0].Type != IArchiveChannel.EditorArchiveType)
 					{
-						ToolStripMenuItem item = new ToolStripMenuItem(channel.Name);
-						item.Enabled = channel.HasAny();
-						item.ToolTipText = channel.ToolTip;
-						item.Checked = selectedArchives.Contains(channel);
-						item.Click += (sender, args) => SetSelectedArchive(channel, !item.Checked);
-						OptionsContextMenu_SyncPrecompiledBinaries.DropDownItems.Add(item);
+						ToolStripMenuItem disableItem = new ToolStripMenuItem("Disable (compile locally)");
+						disableItem.Checked = (selectedArchives.Count == 0);
+						disableItem.Click += (sender, args) => ClearSelectedArchives();
+						OptionsContextMenu_SyncPrecompiledBinaries.DropDownItems.Add(disableItem);
+
+						ToolStripSeparator separator = new ToolStripSeparator();
+						OptionsContextMenu_SyncPrecompiledBinaries.DropDownItems.Add(separator);
+
+						foreach (IArchiveChannel channel in channels)
+						{
+							ToolStripMenuItem item = new ToolStripMenuItem(channel.Name);
+							item.Enabled = channel.HasAny();
+							item.ToolTipText = channel.ToolTip;
+							item.Checked = selectedArchives.Contains(channel);
+							item.Click += (sender, args) => SetSelectedArchive(channel, !item.Checked);
+							OptionsContextMenu_SyncPrecompiledBinaries.DropDownItems.Add(item);
+						}
 					}
 				}
 			}
@@ -5115,26 +5165,35 @@ namespace UnrealGameSync
 
 		private void GenerateAfterSyncCheckBox_CheckedChanged(object sender, EventArgs e)
 		{
-			_settings.GenerateProjectAfterSync = GenerateAfterSyncCheckBox.Checked;
-			_settings.Save(_logger);
+			if (ProjectInfo.IsUEFNProject == false)
+			{
+				_settings.GenerateProjectAfterSync = GenerateAfterSyncCheckBox.Checked;
+				_settings.Save(_logger);
 
-			UpdateSyncActionCheckboxes();
+				UpdateSyncActionCheckboxes();
+			}
 		}
 
 		private void BuildAfterSyncCheckBox_CheckedChanged(object sender, EventArgs e)
 		{
-			_settings.BuildAfterSync = BuildAfterSyncCheckBox.Checked;
-			_settings.Save(_logger);
+			if (ProjectInfo.IsUEFNProject == false)
+			{
+				_settings.BuildAfterSync = BuildAfterSyncCheckBox.Checked;
+				_settings.Save(_logger);
 
-			UpdateSyncActionCheckboxes();
+				UpdateSyncActionCheckboxes();
+			}
 		}
 
 		private void RunAfterSyncCheckBox_CheckedChanged(object sender, EventArgs e)
 		{
-			_settings.RunAfterSync = RunAfterSyncCheckBox.Checked;
-			_settings.Save(_logger);
+			if (ProjectInfo.IsUEFNProject == false)
+			{
+				_settings.RunAfterSync = RunAfterSyncCheckBox.Checked;
+				_settings.Save(_logger);
 
-			UpdateSyncActionCheckboxes();
+				UpdateSyncActionCheckboxes();
+			}
 		}
 
 		private void BuildListToolTip_Draw(object sender, DrawToolTipEventArgs e)
@@ -5146,11 +5205,17 @@ namespace UnrealGameSync
 
 		private void OpenSolutionAfterSyncCheckBox_CheckedChanged(object sender, EventArgs e)
 		{
-			_settings.OpenSolutionAfterSync = OpenSolutionAfterSyncCheckBox.Checked;
-			_settings.Save(_logger);
+			if (ProjectInfo.IsUEFNProject == false)
+			{
+				_settings.OpenSolutionAfterSync = OpenSolutionAfterSyncCheckBox.Checked;
+				_settings.Save(_logger);
 
-			UpdateSyncActionCheckboxes();
+				UpdateSyncActionCheckboxes();
+			}
 		}
+
+		private static readonly ToolTip s_syncActionsInactiveToolTip = new ToolTip();
+		private const string _syncActionsInactiveToolTipText = "After sync actions disabled for UEFN projects";
 
 		private void UpdateSyncActionCheckboxes()
 		{
@@ -5168,6 +5233,27 @@ namespace UnrealGameSync
 				BuildAfterSyncCheckBox.ReadOnly = true;
 				RunAfterSyncCheckBox.ReadOnly = true;
 				OpenSolutionAfterSyncCheckBox.ReadOnly = true;
+			}
+			else if (ProjectInfo.IsUEFNProject)
+			{
+				// Make the checkboxes inactive
+				AfterSyncingLabel.ForeColor = theme.DimmedText;
+				GenerateAfterSyncCheckBox.ReadOnly = true;
+				BuildAfterSyncCheckBox.ReadOnly = true;
+				RunAfterSyncCheckBox.ReadOnly = true;
+				OpenSolutionAfterSyncCheckBox.ReadOnly = true;
+
+				// Uncheck all options to avoid confusing users
+				GenerateAfterSyncCheckBox.Checked = false;
+				BuildAfterSyncCheckBox.Checked = false;
+				RunAfterSyncCheckBox.Checked = false;
+				OpenSolutionAfterSyncCheckBox.Checked = false;
+
+				s_syncActionsInactiveToolTip.SetToolTip(AfterSyncingLabel, _syncActionsInactiveToolTipText);
+				s_syncActionsInactiveToolTip.SetToolTip(GenerateAfterSyncCheckBox, _syncActionsInactiveToolTipText);
+				s_syncActionsInactiveToolTip.SetToolTip(BuildAfterSyncCheckBox, _syncActionsInactiveToolTipText);
+				s_syncActionsInactiveToolTip.SetToolTip(RunAfterSyncCheckBox, _syncActionsInactiveToolTipText);
+				s_syncActionsInactiveToolTip.SetToolTip(OpenSolutionAfterSyncCheckBox, _syncActionsInactiveToolTipText);
 			}
 			else
 			{
@@ -5947,7 +6033,13 @@ namespace UnrealGameSync
 				}
 				else
 				{
-					WorkspaceUpdateOptions options = WorkspaceUpdateOptions.Sync | WorkspaceUpdateOptions.SyncArchives | WorkspaceUpdateOptions.GenerateProjectFiles | WorkspaceUpdateOptions.Build | WorkspaceUpdateOptions.ScheduledBuild;
+					WorkspaceUpdateOptions options = WorkspaceUpdateOptions.Sync | WorkspaceUpdateOptions.ScheduledBuild;
+
+					if ( ProjectInfo.IsUEFNProject == false )
+					{
+						options |= WorkspaceUpdateOptions.SyncArchives | WorkspaceUpdateOptions.GenerateProjectFiles | WorkspaceUpdateOptions.Build;
+					}
+
 					if (_settings.Global.AutoResolveConflicts)
 					{
 						options |= WorkspaceUpdateOptions.AutoResolveChanges;
@@ -6125,7 +6217,9 @@ namespace UnrealGameSync
 			}
 
 			string[] combinedSyncFilter = UserSettings.GetCombinedSyncFilter(GetSyncCategories(), _workspaceSettings.Preset, GetPresets(), _settings.Global.Filter, _workspaceSettings.Filter, _perforceMonitor.LatestPerforceConfigSection());
-			List<string> syncPaths = WorkspaceUpdate.GetSyncPaths(_workspace.Project, _workspaceSettings.Filter.AllProjects ?? _settings.Global.Filter.AllProjects ?? false, combinedSyncFilter);
+
+			WorkspaceUpdateOptions options = WorkspaceUpdateContext.GetOptionsFromConfig(_settings.Global, _workspaceSettings);
+			List<string> syncPaths = WorkspaceUpdate.GetSyncPaths(_workspace.Project, options, combinedSyncFilter);
 
 			bool performedClean = CleanWorkspaceWindow.DoClean(ParentForm!, _perforceSettings, BranchDirectoryName, _workspace.Project.ClientRootPath, syncPaths, extraSafeToDeleteFolders.Split('\n'), extraSafeToDeleteExtensions.Split('\n'), _serviceProvider.GetRequiredService<ILogger<CleanWorkspaceWindow>>());
 
@@ -6405,7 +6499,7 @@ namespace UnrealGameSync
 			}
 		}
 
-		private bool ShouldSyncPrecompiledEditor => _settings.Archives.Any(x => x.Enabled && x.Type == IArchiveChannel.EditorArchiveType) && GetArchiveChannels().Any(x => x.Type == "Editor");
+		private bool ShouldSyncPrecompiledEditor => !ProjectInfo.IsUEFNProject && _settings.Archives.Any(x => x.Enabled && x.Type == IArchiveChannel.EditorArchiveType) && GetArchiveChannels().Any(x => x.Type == "Editor");
 
 		public BuildConfig GetEditorBuildConfig()
 		{
@@ -7020,6 +7114,7 @@ namespace UnrealGameSync
 			FilterContextMenu_Type_ShowAll.Checked = _projectSettings.FilterType == FilterType.None;
 			FilterContextMenu_Type_Code.Checked = _projectSettings.FilterType == FilterType.Code;
 			FilterContextMenu_Type_Content.Checked = _projectSettings.FilterType == FilterType.Content;
+			FilterContextMenu_Type_UEFN.Checked = _projectSettings.FilterType == FilterType.UEFN;
 
 			FilterContextMenu_Badges.DropDownItems.Clear();
 			FilterContextMenu_Badges.Checked = _projectSettings.FilterBadges.Count > 0;
@@ -7218,6 +7313,14 @@ namespace UnrealGameSync
 			UpdateBuildListFilter();
 		}
 
+		private void FilterContextMenu_Type_UEFN_Click(object sender, EventArgs e)
+		{
+			_projectSettings.FilterType = FilterType.UEFN;
+			_projectSettings.Save(_logger);
+
+			UpdateBuildListFilter();
+		}
+
 		private void UpdateBuildListFilter()
 		{
 			UpdateBuildList();
@@ -7260,8 +7363,23 @@ namespace UnrealGameSync
 				return null;
 			}
 
+			using FileStream fs = new FileStream(newConfigFile.FullName, FileMode.Open,FileAccess.Read, FileShare.Read);
+			List<string> lines = new List<string>();
+
+			using (StreamReader reader = new StreamReader(fs))
+			{
+				while (!reader.EndOfStream)
+				{
+					string? line = reader.ReadLine();
+					if (!String.IsNullOrWhiteSpace(line))
+					{
+						lines.Add(line);
+					}
+				}
+			}
+
 			ConfigFile config = new ConfigFile();
-			config.Load(newConfigFile);
+			config.Parse(lines.ToArray());
 
 			ConfigSection? section = config.FindSection("/Script/EditorStyle.EditorStyleSettings");
 			if (section == null)
@@ -7300,8 +7418,23 @@ namespace UnrealGameSync
 				return null;
 			}
 
+			using FileStream fs = new FileStream(fileName.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
+			List<string> lines = new List<string>();
+
+			using (StreamReader reader = new StreamReader(fs))
+			{
+				while (!reader.EndOfStream)
+				{
+					string? line = reader.ReadLine();
+					if (!String.IsNullOrWhiteSpace(line))
+					{
+						lines.Add(line);
+					}
+				}
+			}
+
 			ConfigFile config = new ConfigFile();
-			config.Load(fileName);
+			config.Parse(lines.ToArray());
 
 			ConfigSection? section = config.FindSection("/Script/EditorStyle.EditorStyleSettings");
 			if (section == null)

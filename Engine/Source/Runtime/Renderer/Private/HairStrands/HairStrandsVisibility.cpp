@@ -46,6 +46,9 @@ static FAutoConsoleVariableRef CVarHairVisibilityCompute_MeanSamplePerPixel(TEXT
 static int32 GHairClearVisibilityBuffer = 0;
 static FAutoConsoleVariableRef CVarHairClearVisibilityBuffer(TEXT("r.HairStrands.Visibility.Clear"), GHairClearVisibilityBuffer, TEXT("Clear hair strands visibility buffer"));
 
+static int32 GHairResolutionScaleAware = 1;
+static FAutoConsoleVariableRef CVarHairResolutionScaleAware(TEXT("r.HairStrands.Visibility.ResolutionScaleAware"), GHairResolutionScaleAware, TEXT("Scale hair strands based on resolution scale"));
+
 static TAutoConsoleVariable<int32> CVarHairVelocityMagnitudeScale(
 	TEXT("r.HairStrands.VelocityMagnitudeScale"),
 	100,  // Tuned by eye, based on heavy motion (strong head shack)
@@ -211,6 +214,12 @@ static uint32 GetMaxSamplePerPixel(EShaderPlatform InPlatform)
 		}
 		case HairVisibilityRenderMode_MSAA_Visibility:
 		{
+			// Mac platfoms don't properly support R32_UINT format for for MSAA render target. To alleviate this, force sample count to 1.
+			#if PLATFORM_MAC
+			{
+				return 1;
+			}
+			#else
 			if (GHairVisibilityMSAA_MaxSamplePerPixel <= 1)
 			{
 				return 1;
@@ -227,6 +236,7 @@ static uint32 GetMaxSamplePerPixel(EShaderPlatform InPlatform)
 			{
 				return 8;
 			}
+			#endif
 		}
 		case HairVisibilityRenderMode_PPLL:
 		{
@@ -301,8 +311,10 @@ void SetUpViewHairRenderInfo(const FViewInfo& ViewInfo, bool bEnableMSAA, FVecto
 	// In the case we render coverage, we need to override some view uniform shader parameters to account for the change in MSAA sample count.
 	const uint32 HairVisibilitySampleCount = bEnableMSAA ? GetMaxSamplePerPixel(ViewInfo.GetShaderPlatform()) : 1;	// The coverage pass does not use MSAA
 	const float RasterizationScaleOverride = 0.0f;	// no override
-	FMinHairRadiusAtDepth1 MinHairRadius = ComputeMinStrandRadiusAtDepth1(
-		FIntPoint(ViewInfo.UnconstrainedViewRect.Width(), ViewInfo.UnconstrainedViewRect.Height()), ViewInfo.FOV, HairVisibilitySampleCount, RasterizationScaleOverride, ViewInfo.ViewMatrices.GetOrthoDimensions().X);
+
+	const FIntRect EffectiveViewRect = GHairResolutionScaleAware > 0 ? ViewInfo.ViewRect : ViewInfo.UnconstrainedViewRect;
+	const FMinHairRadiusAtDepth1 MinHairRadius = ComputeMinStrandRadiusAtDepth1(
+		FIntPoint(EffectiveViewRect.Width(), EffectiveViewRect.Height()), ViewInfo.FOV, HairVisibilitySampleCount, RasterizationScaleOverride, ViewInfo.ViewMatrices.GetOrthoDimensions().X);
 
 	OutHairRenderInfo = PackHairRenderInfo(MinHairRadius.Primary, MinHairRadius.Stable, MinHairRadius.Velocity, VelocityMagnitudeScale);
 	OutHairRenderInfoBits = PackHairRenderInfoBits(!ViewInfo.IsPerspectiveProjection(), false);
@@ -4667,7 +4679,7 @@ void RenderHairStrandsVisibilityBuffer(
 	FRDGTextureRef SceneMaterial0 = nullptr;
 	FRDGTextureRef SceneMaterial1 = nullptr;
 	FRDGTextureRef SceneMaterial2 = nullptr;
-	if (Substrate::IsSubstrateEnabled())
+	if (Substrate::IsSubstrateEnabled() && !Substrate::IsSubstrateBlendableGBufferEnabled(View.GetShaderPlatform()))
 	{
 		SceneMaterial0 = View.SubstrateViewData.SceneData->MaterialTextureArray;
 		SceneMaterial1 = View.SubstrateViewData.SceneData->TopLayerTexture;

@@ -266,8 +266,8 @@ void FMovieGraphDeferredPanoramicPass::Setup(TWeakObjectPtr<UMovieGraphDefaultRe
 
 	RenderDataIdentifier.RootBranchName = InLayer.BranchName;
 	RenderDataIdentifier.LayerName = InLayer.LayerName;
-	RenderDataIdentifier.RendererName = InRenderPassNode->GetRendererName();
-	RenderDataIdentifier.SubResourceName = TEXT("beauty");
+	RenderDataIdentifier.RendererName = InLayer.RenderPassNode->GetRendererName();
+	RenderDataIdentifier.SubResourceName = InLayer.RenderPassNode->GetRendererSubName();
 	RenderDataIdentifier.CameraName = InLayer.CameraName;
 	LayerData = InLayer;
 
@@ -682,7 +682,9 @@ void FMovieGraphDeferredPanoramicPass::Render(const FMovieGraphTraversalContext&
 					SampleState.OverscanFraction = 0.f;
 					SampleState.CropRectangle = FIntRect(0, 0, DesiredOutputResolution.X, DesiredOutputResolution.Y); // ToDo: Output resolution will be forced to a 2:1 ratio but this currently respects what the user put in.
 					SampleState.bAllowOCIO = ParentNodeThisFrame->GetAllowOCIO();
+					SampleState.bForceLosslessCompression = ParentNodeThisFrame->GetForceLosslessCompression();
 					SampleState.bAllowsCompositing = ParentNodeThisFrame->GetAllowsCompositing();
+					SampleState.bIsBeautyPass = true;
 					SampleState.SceneCaptureSource = SceneCaptureSource;
 					SampleState.CompositingSortOrder = 10;
 					SampleState.RenderLayerIndex = LayerData.LayerIndex;

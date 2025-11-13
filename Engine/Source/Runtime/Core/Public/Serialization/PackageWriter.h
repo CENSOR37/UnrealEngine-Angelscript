@@ -2,15 +2,16 @@
 
 #pragma once
 
-// HEADER_UNIT_UNSUPPORTED - Contains code with dll export not allowed COREUOBJECT_API
-
 #include "Async/Future.h"
+#include "Containers/Set.h"
 #include "Containers/StringView.h"
 #include "IO/IoDispatcher.h"
 #include "IO/IoHash.h"
+#include "Memory/CompositeBuffer.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/DateTime.h"
 #include "Misc/EnumClassFlags.h"
+#include "Misc/Optional.h"
 #include "Misc/SecureHash.h"
 #include "Serialization/CompactBinary.h"
 #include "Templates/RefCounting.h"
@@ -204,10 +205,10 @@ public:
 	virtual void WritePackageTrailer(const FPackageTrailerInfo& Info, const FIoBuffer& Data) = 0;
 
 	/** Create the FLargeMemoryWriter to which the Header and Exports are written during the save. */
-	COREUOBJECT_API virtual TUniquePtr<FLargeMemoryWriter> CreateLinkerArchive(FName PackageName, UObject* Asset, uint16 MultiOutputIndex);
+	virtual TUniquePtr<FLargeMemoryWriter> CreateLinkerArchive(FName PackageName, UObject* Asset, uint16 MultiOutputIndex) = 0;
 
 	/** Returns an archive to be used when serializing exports. */
-	COREUOBJECT_API virtual TUniquePtr<FLargeMemoryWriter> CreateLinkerExportsArchive(FName PackageName, UObject* Asset, uint16 MultiOutputIndex);
+	virtual TUniquePtr<FLargeMemoryWriter> CreateLinkerExportsArchive(FName PackageName, UObject* Asset, uint16 MultiOutputIndex) = 0;
 
 	/**
 	 * Overridden by PackageWriters that handle bDeterminismDebug=true. A system will call this function to register
@@ -250,11 +251,79 @@ struct FPackageHashes : FThreadSafeRefCountedObject
 	TFuture<int> CompletionFuture;
 };
 
+namespace UE::PackageWriter::Private
+{
+
+/**
+ * Information passed from SavePackage into a PackageWriter during cooking for the calls to
+ * BeginCacheForCookedPlatformData on the UObjects in the package.
+ * This type is a cooker implementation detail and might be changed without deprecation in a future version.
+ */
+struct FBeginCacheForCookedPlatformDataInfo
+{
+	FName PackageName;
+	const ITargetPlatform* TargetPlatform;
+	TConstArrayView<UObject*> SaveableObjects;
+	uint32 SaveFlags;
+};
+
+/**
+ * The data needed to asynchronously write that was passed to a PackageWriter (.uasset, .uexp, .ubulk, any optional
+ * and any additional), without reference back to other data on the Writer.
+ * This type is a cooker implementation detail and might be changed without deprecation in a future version.
+ */
+struct FWriteFileData
+{
+	FString Filename;
+	FCompositeBuffer Buffer;
+	TArray<FFileRegion> Regions;
+	bool bIsSidecar = false;
+	/**
+	 * True if file should be hashed and its hash accumulated into the total cookhash for the package writing the
+	 * file.
+	 */
+	bool bContributeToHash = true;
+	/**
+	 * True only if the file is known to have a filename specific to the package saving the file, so that two
+	 * packages cannot both try to write the same file. If it is true we can write the file directly on CookWorkers
+	 * during MPCook without the possibility of two CookWorkers writing the file at the same time.
+	 */
+	bool bPackageSpecificFilename = false;
+	FIoChunkId ChunkId = FIoChunkId::InvalidChunkId;
+};
+
+/**
+ * Backpointer interface to the Cooker for functions that are implemented in Cooker code for PackageWriters used
+ * by the cooker rather than CookedPackageWriter code, but that are triggered from CookedPackageWriter code.
+ * This type is a cooker implementation detail and might be changed without deprecation in a future version.
+ */
+class ICookerInterface
+{
+public:
+	virtual EPackageWriterResult CookerBeginCacheForCookedPlatformData(FBeginCacheForCookedPlatformDataInfo& Info) = 0;
+	virtual void RegisterDeterminismHelper(ICookedPackageWriter* PackageWriter, UObject* SourceObject,
+		const TRefCountPtr<UE::Cook::IDeterminismHelper>& DeterminismHelper) = 0;
+	virtual bool IsDeterminismDebug() const = 0;
+	virtual void WriteFileOnCookDirector(const FWriteFileData& FileData, FMD5& AccumulatedHash,
+		const TRefCountPtr<FPackageHashes>& PackageHashes, IPackageWriter::EWriteOptions WriteOptions) = 0;
+
+protected:
+	~ICookerInterface() = default;
+};
+
+} // namespace UE::PackageWriter::Private
+
 /** Interface for cooking that writes cooked packages to storage usable by the runtime game. */
 class ICookedPackageWriter : public IPackageWriter
 {
 public:
 	virtual ~ICookedPackageWriter() = default;
+
+	/**
+	 * Called by the Cooker for PackageWriters it is using. If provided, the interface must be used to handle the
+	 * virtual functions of the same name on the ICookedPackageWriter.
+	 */
+	virtual void SetCooker(UE::PackageWriter::Private::ICookerInterface* CookerInterface) = 0;
 
 	enum class EPackageHeaderFormat
 	{
@@ -305,6 +374,13 @@ public:
 		return this;
 	}
 
+	struct FReferencedPluginsInfo
+	{
+		TSet<FString> ReferencedPlugins;
+		bool bReferencesGame = false;
+		bool bReferencesEngine = false;
+	};
+
 	struct FCookInfo
 	{
 		enum ECookMode
@@ -313,6 +389,7 @@ public:
 			CookOnTheFlyMode
 		};
 
+		TOptional<FReferencedPluginsInfo> ReferencedPlugins;
 		ECookMode CookMode = CookByTheBookMode;
 		bool bFullBuild = true;
 		UE_DEPRECATED(5.6, "Use bLegacyIterativeSharedBuild")
@@ -358,6 +435,16 @@ public:
 		TUniqueFunction<void(FName PackageName, FUtf8StringView AttachmentKey, FCbObject&& Attachment)>&& Callback) = 0;
 
 	/**
+	 * Read Oplog attachments for the given PackageNames in the BaseGame oplog for the current DLC cook. Returns empty objects
+	 * if current cook is not a DLC cook or the basegame oplog is unavailable.
+	 * Callback is called for every cross product pair of PackageNames X AttachmentKeys. The Attachment object
+	 * passed to the callback is empty if not found.
+	 */
+	virtual void GetBaseGameOplogAttachments(TArrayView<FName> PackageNames,
+		TArrayView<FUtf8StringView> AttachmentKeys,
+		TUniqueFunction<void(FName PackageName, FUtf8StringView AttachmentKey, FCbObject&& Attachment)>&& Callback) = 0;
+
+	/**
 	 * Report commit status for the given package. If cooking incrementally, this reports the status
 	 * from a previous cook if it has not yet been committed in the current cook.
 	 */
@@ -373,14 +460,25 @@ public:
 	 */
 	virtual void RemoveCookedPackages() = 0;
 
-	UE_DEPRECATED(5.4, "No longer called; override UpdatePackageModificationStatus instead")
-	virtual void MarkPackagesUpToDate(TArrayView<const FName> UpToDatePackages) {}
+	struct FUpdatePackageModifiedStatusContext
+	{
+		FName PackageName;
+		bool bIncrementallyUnmodified = false;
+		bool bPreviouslyCooked = false;
+		bool bInOutShouldIncrementallySkip = false;
+	};
 	/**
 	 * During incremental cooking, signal the cooked package has been checked for changes,
 	 * and decide whether it should be incrementally skipped.
 	 */
+	virtual void UpdatePackageModifiedStatus(FUpdatePackageModifiedStatusContext& Context)
+	{
+	}
+	UE_DEPRECATED(5.4, "No longer called; override UpdatePackageModifiedStatus instead")
 	virtual void UpdatePackageModificationStatus(FName PackageName, bool bIncrementallyUnmodified,
-		bool& bInOutShouldIncrementallySkip) = 0;
+		bool& bInOutShouldIncrementallySkip)
+	{
+	}
 
 	struct FDeleteByFree
 	{
@@ -411,17 +509,13 @@ public:
 		unimplemented();
 	}
 
-	struct FBeginCacheForCookedPlatformDataInfo
-	{
-		FName PackageName;
-		const ITargetPlatform* TargetPlatform;
-		TConstArrayView<UObject*> SaveableObjects;
-		uint32 SaveFlags;
-	};
+	using FBeginCacheForCookedPlatformDataInfo = UE::PackageWriter::Private::FBeginCacheForCookedPlatformDataInfo;
 	// Helper callback type for Writers that need to send the message on to UCookOnTheFlyServer
-	using FBeginCacheCallback = TUniqueFunction<EPackageWriterResult(FBeginCacheForCookedPlatformDataInfo& Info)>;
-	using FRegisterDeterminismHelperCallback = TUniqueFunction<void(UObject* SourceObject,
-		const TRefCountPtr<UE::Cook::IDeterminismHelper>& DeterminismHelper)>;
+	UE_DEPRECATED(5.7, "Use ICookedPackageWriterCookerInterface.BeginCacheForCookedPlatformData instead.")
+	typedef TUniqueFunction<EPackageWriterResult(FBeginCacheForCookedPlatformDataInfo& Info)> FBeginCacheCallback;
+	UE_DEPRECATED(5.7, "Use ICookedPackageWriterCookerInterface.RegisterDeterminismHelper instead.")
+	typedef TUniqueFunction<void(UObject* SourceObject,
+		const TRefCountPtr<UE::Cook::IDeterminismHelper>& DeterminismHelper)> FRegisterDeterminismHelperCallback;
 
 	virtual EPackageWriterResult BeginCacheForCookedPlatformData(FBeginCacheForCookedPlatformDataInfo& Info)
 	{

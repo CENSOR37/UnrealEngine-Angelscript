@@ -52,7 +52,7 @@ DEFINE_STAT(STAT_RigidBodyNodeInitTime_SetupSimulation);
 CSV_DECLARE_CATEGORY_MODULE_EXTERN(ENGINE_API, Animation);
 
 #if UE_BUILD_SHIPPING || UE_BUILD_TEST
-DECLARE_LOG_CATEGORY_EXTERN(LogRBAN, Log, Warning);
+DECLARE_LOG_CATEGORY_EXTERN(LogRBAN, Warning, Warning);
 #else
 DECLARE_LOG_CATEGORY_EXTERN(LogRBAN, Log, All);
 #endif
@@ -858,60 +858,62 @@ void FAnimNode_RigidBody::EvaluateSkeletalControl_AnyThread(FComponentSpacePoseC
 			if (BodyAnimData[BodyIndex].bIsSimulated)
 			{
 				FTransform BodyTM = Bodies[BodyIndex]->GetWorldTransform();
-
-				// if we clamp translation, we only do this when all linear translation are locked
-				// 
-				// @todo(ccaulfield): this shouldn't be required with Chaos - projection should be handling it...
-				if (bClampLinearTranslationLimitToRefPose
-					&&BodyAnimData[BodyIndex].LinearXMotion == ELinearConstraintMotion::LCM_Locked
-					&& BodyAnimData[BodyIndex].LinearYMotion == ELinearConstraintMotion::LCM_Locked
-					&& BodyAnimData[BodyIndex].LinearZMotion == ELinearConstraintMotion::LCM_Locked)
+				if (ensure(!BodyTM.ContainsNaN()))
 				{
-					// grab local space of length from ref pose 
-					// we have linear limit value - see if that works
-					// calculate current local space from parent
-					// find parent transform
-					const int32 ParentBodyIndex = OutputData.ParentBodyIndex;
-					FTransform ParentTransform = FTransform::Identity;
-					if (ParentBodyIndex != INDEX_NONE)
+					// if we clamp translation, we only do this when all linear translation are locked
+					// 
+					// @todo(ccaulfield): this shouldn't be required with Chaos - projection should be handling it...
+					if (bClampLinearTranslationLimitToRefPose
+						&&BodyAnimData[BodyIndex].LinearXMotion == ELinearConstraintMotion::LCM_Locked
+						&& BodyAnimData[BodyIndex].LinearYMotion == ELinearConstraintMotion::LCM_Locked
+						&& BodyAnimData[BodyIndex].LinearZMotion == ELinearConstraintMotion::LCM_Locked)
 					{
-						ParentTransform = Bodies[ParentBodyIndex]->GetWorldTransform();
-					}
-
-					// get local transform
-					FTransform LocalTransform = BodyTM.GetRelativeTransform(ParentTransform);
-					const float CurrentLength = static_cast<float>(LocalTransform.GetTranslation().Size());
-
-					// this is inconsistent with constraint. The actual linear limit is set by constraint
-					if (!FMath::IsNearlyEqual(CurrentLength, BodyAnimData[BodyIndex].RefPoseLength, KINDA_SMALL_NUMBER))
-					{
-						float RefPoseLength = BodyAnimData[BodyIndex].RefPoseLength;
-						if (CurrentLength > RefPoseLength)
+						// grab local space of length from ref pose 
+						// we have linear limit value - see if that works
+						// calculate current local space from parent
+						// find parent transform
+						const int32 ParentBodyIndex = OutputData.ParentBodyIndex;
+						FTransform ParentTransform = FTransform::Identity;
+						if (ParentBodyIndex != INDEX_NONE)
 						{
-							float Scale = (CurrentLength > KINDA_SMALL_NUMBER) ? RefPoseLength / CurrentLength : 0.f;
-							// we don't use 1.f here because 1.f can create pops based on float issue. 
-							// so we only activate clamping when less than 90%
-							if (Scale < 0.9f)
+							ParentTransform = Bodies[ParentBodyIndex]->GetWorldTransform();
+						}
+
+						// get local transform
+						FTransform LocalTransform = BodyTM.GetRelativeTransform(ParentTransform);
+						const float CurrentLength = static_cast<float>(LocalTransform.GetTranslation().Size());
+
+						// this is inconsistent with constraint. The actual linear limit is set by constraint
+						if (!FMath::IsNearlyEqual(CurrentLength, BodyAnimData[BodyIndex].RefPoseLength, KINDA_SMALL_NUMBER))
+						{
+							float RefPoseLength = BodyAnimData[BodyIndex].RefPoseLength;
+							if (CurrentLength > RefPoseLength)
 							{
-								LocalTransform.ScaleTranslation(Scale);
-								BodyTM = LocalTransform * ParentTransform;
-								Bodies[BodyIndex]->SetWorldTransform(BodyTM);
+								float Scale = (CurrentLength > KINDA_SMALL_NUMBER) ? RefPoseLength / CurrentLength : 0.f;
+								// we don't use 1.f here because 1.f can create pops based on float issue. 
+								// so we only activate clamping when less than 90%
+								if (Scale < 0.9f)
+								{
+									LocalTransform.ScaleTranslation(Scale);
+									BodyTM = LocalTransform * ParentTransform;
+									Bodies[BodyIndex]->SetWorldTransform(BodyTM);
+								}
 							}
 						}
 					}
-				}
 
-				FTransform ComponentSpaceTM;
+					FTransform ComponentSpaceTM;
 
-				switch(SimulationSpace)
-				{
-					case ESimulationSpace::ComponentSpace: ComponentSpaceTM = BodyTM; break;
-					case ESimulationSpace::WorldSpace: ComponentSpaceTM = BodyTM.GetRelativeTransform(SimulationWorldSpaceTM); break;
-					case ESimulationSpace::BaseBoneSpace: ComponentSpaceTM = BodyTM * BaseBoneTM; break;
-					default: ensureMsgf(false, TEXT("Unsupported Simulation Space")); ComponentSpaceTM = BodyTM;
-				}
+					switch(SimulationSpace)
+					{
+						case ESimulationSpace::ComponentSpace: ComponentSpaceTM = BodyTM; break;
+						case ESimulationSpace::WorldSpace: ComponentSpaceTM = BodyTM.GetRelativeTransform(SimulationWorldSpaceTM); break;
+						case ESimulationSpace::BaseBoneSpace: ComponentSpaceTM = BodyTM * BaseBoneTM; break;
+						default: ensureMsgf(false, TEXT("Unsupported Simulation Space")); ComponentSpaceTM = BodyTM;
+					}
 					
-				OutBoneTransforms.Add(FBoneTransform(OutputData.CompactPoseBoneIndex, ComponentSpaceTM));
+					OutBoneTransforms.Add(FBoneTransform(OutputData.CompactPoseBoneIndex, ComponentSpaceTM));
+				}
 			}
 		}
 
@@ -1139,7 +1141,7 @@ void FAnimNode_RigidBody::InitPhysics(const UAnimInstance* InAnimInstance)
 			{
 				UBodySetup* BodySetup = UsePhysicsAsset->SkeletalBodySetups[BodyInstance->InstanceBodyIndex];
 
-				bool bSimulated = (BodySetup->PhysicsType == EPhysicsType::PhysType_Simulated);
+				bool bSimulated = (BodySetup->PhysicsType == EPhysicsType::PhysType_Simulated) || (bUseDefaultAsSimulated && BodySetup->PhysicsType == EPhysicsType::PhysType_Default);
 				ImmediatePhysics::EActorType ActorType = bSimulated ?  ImmediatePhysics::EActorType::DynamicActor : ImmediatePhysics::EActorType::KinematicActor;
 				ImmediatePhysics::FActorHandle* NewBodyHandle = PhysicsSimulation->CreateActor(ImmediatePhysics::MakeActorSetup(ActorType, BodyInstance, BodyInstance->GetUnrealWorldTransform()));
 				if (NewBodyHandle)
@@ -1625,7 +1627,7 @@ void FAnimNode_RigidBody::CollectClothColliderObjects(const USkeletalMeshCompone
 			if (SourceComponent && PhysicsAsset)
 			{
 				TArray<FBodyInstance*> BodyInstances;
-				SourceComponent->InstantiatePhysicsAssetBodies(*PhysicsAsset, BodyInstances);
+				SourceComponent->InstantiatePhysicsAssetBodiesRefPose(*PhysicsAsset, BodyInstances);
 
 				for (uint32 BodyInstanceIndex = 0, BodyInstanceMax = BodyInstances.Num(); BodyInstanceIndex < BodyInstanceMax; ++BodyInstanceIndex)
 				{
@@ -1778,15 +1780,16 @@ void FAnimNode_RigidBody::UpdateWorldObjects(const FTransform& SpaceTransform)
 
 	if (SimulationSpace != ESimulationSpace::WorldSpace)
 	{
-		for (const auto& WorldEntry : ComponentsInSim)
+		for (TPair<const UPrimitiveComponent*, FWorldObject>& WorldEntry : ComponentsInSim)
 		{ 
 			const UPrimitiveComponent* OverlapComp = WorldEntry.Key;
 			if (OverlapComp != nullptr)
 			{
-				ImmediatePhysics::FActorHandle* ActorHandle = WorldEntry.Value.ActorHandle;
+				FWorldObject& WorldObject = WorldEntry.Value;
+				ImmediatePhysics::FActorHandle* ActorHandle = WorldObject.ActorHandle;
 
 				// Calculate the sim-space transform of this object
-				const FTransform CompWorldTransform = OverlapComp->BodyInstance.GetUnrealWorldTransform();
+				const FTransform CompWorldTransform = OverlapComp->GetComponentTransform();
 				FTransform CompSpaceTransform;
 				CompSpaceTransform.SetTranslation(SpaceTransform.InverseTransformPosition(CompWorldTransform.GetLocation()));
 				CompSpaceTransform.SetRotation(SpaceTransform.InverseTransformRotation(CompWorldTransform.GetRotation()));
@@ -1794,6 +1797,14 @@ void FAnimNode_RigidBody::UpdateWorldObjects(const FTransform& SpaceTransform)
 
 				// Update the sim's copy of the world object
 				ActorHandle->SetKinematicTarget(CompSpaceTransform);
+
+				// We need to update the particle's transform in the right space for the first time. 
+				// When actor is created in CollectWorldObjects the space transform is still unknown.
+				if (WorldObject.bNew)
+				{
+					WorldObject.bNew = false;
+					ActorHandle->InitWorldTransform(CompSpaceTransform);
+				}
 			}
 		}
 	}

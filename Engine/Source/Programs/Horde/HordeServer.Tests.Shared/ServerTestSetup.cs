@@ -44,6 +44,7 @@ namespace HordeServer.Tests
 		public OpenTelemetry.Trace.Tracer Tracer => ServiceProvider.GetRequiredService<OpenTelemetry.Trace.Tracer>();
 		public Meter Meter => ServiceProvider.GetRequiredService<Meter>();
 		public ConfigService ConfigService => ServiceProvider.GetRequiredService<ConfigService>();
+		public ILogger<ConfigService> ConfigServiceLogger => ServiceProvider.GetRequiredService<ILogger<ConfigService>>();
 		public IOptionsMonitor<GlobalConfig> GlobalConfig => ServiceProvider.GetRequiredService<IOptionsMonitor<GlobalConfig>>();
 		public IOptionsSnapshot<GlobalConfig> GlobalConfigSnapshot => ServiceProvider.GetRequiredService<IOptionsSnapshot<GlobalConfig>>();
 
@@ -74,15 +75,19 @@ namespace HordeServer.Tests
 
 		protected async Task SetConfigAsync(GlobalConfig globalConfig)
 		{
-			await globalConfig.PostLoadAsync(ServerSettings, _pluginCollection.LoadedPlugins, DefaultAclModifiers);
+			await ConfigService.WaitForInitialConfigAsync();
+			globalConfig.PostLoad(ServerSettings, _pluginCollection.LoadedPlugins, DefaultAclModifiers, ConfigServiceLogger);
+			await ConfigService.ResolveConfigSecretsAsync(globalConfig, CancellationToken.None);
 			ConfigService.OverrideConfig(globalConfig);
 		}
 
 		protected async Task UpdateConfigAsync(Action<GlobalConfig> action)
 		{
+			await ConfigService.WaitForInitialConfigAsync();
 			GlobalConfig globalConfig = GlobalConfig.CurrentValue;
 			action(globalConfig);
-			await globalConfig.PostLoadAsync(ServerSettings, _pluginCollection.LoadedPlugins, DefaultAclModifiers);
+			globalConfig.PostLoad(ServerSettings, _pluginCollection.LoadedPlugins, DefaultAclModifiers, ConfigServiceLogger);
+			await ConfigService.ResolveConfigSecretsAsync(globalConfig, CancellationToken.None);
 			ConfigService.OverrideConfig(globalConfig);
 		}
 

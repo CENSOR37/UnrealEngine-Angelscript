@@ -42,24 +42,16 @@ namespace UE::MetaHuman
 		return MID;
 	}
 
-	/**
-	 * Copy of UMetaHumanUtils::ShiftFoundationColor from MetaHumanTool
-	 */
-	static FLinearColor ShiftFoundationColor(const FLinearColor& InColor, int32 InColorIndex, int32 InShowColumns, int32 InShowRows, float InSaturationShift, float InValueShift)
+	static UTexture2D* GetEmptyMask(bool bInVTMask)
 	{
-		float ValueIncrement = 2.0f - (float) (InColorIndex % InShowColumns);
-		float SaturationIncrement = 1.0f - FMath::Floor((float) InColorIndex / (float) InShowColumns);
-
-		FLinearColor HSVcolor = InColor.LinearRGBToHSV();
-		HSVcolor.G += InSaturationShift * SaturationIncrement;
-		HSVcolor.B *= 1.0f + InValueShift * ValueIncrement;
-
-		return HSVcolor.HSVToLinearRGB().GetClamped();
-	}
-
-	static UTexture2D* GetEmptyMask()
-	{
-		return LoadObject<UTexture2D>(nullptr, TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Lookdev_UHM/Common/Textures/Placeholders/T_Flat_Black_M.T_Flat_Black_M'"));
+		if (bInVTMask)
+		{
+			return LoadObject<UTexture2D>(nullptr, TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Lookdev_UHM/Common/Textures/Placeholders/T_Flat_Black_M_VT.T_Flat_Black_M_VT'"));
+		}
+		else
+		{
+			return LoadObject<UTexture2D>(nullptr, TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Lookdev_UHM/Common/Textures/Placeholders/T_Flat_Black_M.T_Flat_Black_M'"));
+		}
 	}
 
 	static UMaterialInterface* GetEmptyMaterial()
@@ -97,9 +89,9 @@ FName FMetaHumanCharacterSkinMaterials::GetSkinMaterialSlotName(EMetaHumanCharac
 	return SlotToName[static_cast<int32>(InSlot)];
 }
 
-FName FMetaHumanCharacterSkinMaterials::GetFaceTextureParameterName(EFaceTextureType InTextureType)
+FName FMetaHumanCharacterSkinMaterials::GetFaceTextureParameterName(EFaceTextureType InTextureType, bool bInWithVTSuport)
 {
-	static const TMap<EFaceTextureType, FName> TextureParamNameMap =
+	static const TSortedMap<EFaceTextureType, FName> TextureParamNameMap =
 	{
 		{ EFaceTextureType::Basecolor, TEXT("Basecolor") },
 		{ EFaceTextureType::Basecolor_Animated_CM1, TEXT("Basecolor Animated Delta cm1") },
@@ -112,12 +104,26 @@ FName FMetaHumanCharacterSkinMaterials::GetFaceTextureParameterName(EFaceTexture
 		{ EFaceTextureType::Cavity, TEXT("Cavity") },
 	};
 
-	return TextureParamNameMap[InTextureType];
+	FName ParamName = TextureParamNameMap[InTextureType];
+
+	const bool bSupportsVT = InTextureType == EFaceTextureType::Basecolor ||
+							 InTextureType == EFaceTextureType::Normal;
+
+	// EFaceTextureType::Cavity should also be added to the list of supported textures but due
+	// to MH-16284 it has been removed.
+	// TODO: Add EFaceTextureType::Cavity back to the list
+
+	if (bInWithVTSuport && bSupportsVT)
+	{
+		ParamName = FName{ ParamName.ToString() + TEXT(" VT") };
+	}
+
+	return ParamName;
 }
 
-FName FMetaHumanCharacterSkinMaterials::GetBodyTextureParameterName(EBodyTextureType InTextureType)
+FName FMetaHumanCharacterSkinMaterials::GetBodyTextureParameterName(EBodyTextureType InTextureType, bool bInWithVTSupport)
 {
-	static const TMap<EBodyTextureType, FName> TextureParamNameMap =
+	static const TSortedMap<EBodyTextureType, FName> TextureParamNameMap =
 	{
 		{ EBodyTextureType::Body_Basecolor, TEXT("Basecolor") },
 		{ EBodyTextureType::Body_Normal, TEXT("Normal") },
@@ -131,7 +137,20 @@ FName FMetaHumanCharacterSkinMaterials::GetBodyTextureParameterName(EBodyTexture
 		{ EBodyTextureType::Chest_Underwear_Basecolor, TEXT("Underwear_Chest_BaseColor") },
 		{ EBodyTextureType::Chest_Underwear_Normal, TEXT("Underwear_Chest_Normal") },
 	};
-	return TextureParamNameMap[InTextureType];
+
+	FName ParamName = TextureParamNameMap[InTextureType];
+
+	const bool bSupportsVT = InTextureType == EBodyTextureType::Body_Basecolor ||
+							 InTextureType == EBodyTextureType::Body_Normal ||
+							 InTextureType == EBodyTextureType::Body_Cavity ||
+							 InTextureType == EBodyTextureType::Chest_Cavity;
+
+	if (bSupportsVT && bInWithVTSupport)
+	{
+		ParamName = FName{ ParamName.ToString() + TEXT(" VT") };
+	}
+
+	return ParamName;
 }
 
 void FMetaHumanCharacterSkinMaterials::SetHeadMaterialsOnMesh(const FMetaHumanCharacterFaceMaterialSet& InMaterialSet, TNotNull<class USkeletalMesh*> InMesh)
@@ -223,6 +242,18 @@ void FMetaHumanCharacterSkinMaterials::ApplyRoughnessMultiplyToMaterials(const F
 	);
 
 	InBodyMaterial->SetScalarParameterValue(RoughnessUIMultiplyParamName, InSkinSettings.Skin.Roughness);
+}
+
+FLinearColor FMetaHumanCharacterSkinMaterials::ShiftFoundationColor(const FLinearColor& InColor, int32 InColorIndex, int32 InShowColumns, int32 InShowRows, float InSaturationShift, float InValueShift)
+{
+	const float ValueIncrement = 2.0f - (float)(InColorIndex % InShowColumns);
+	const float SaturationIncrement = 1.0f - FMath::Floor((float)InColorIndex / (float)InShowColumns);
+
+	FLinearColor HSVcolor = InColor.LinearRGBToHSV();
+	HSVcolor.G += InSaturationShift * SaturationIncrement;
+	HSVcolor.B *= 1.0f + InValueShift * ValueIncrement;
+
+	return HSVcolor.HSVToLinearRGB().GetClamped();
 }
 
 void FMetaHumanCharacterSkinMaterials::ApplyTextureOverrideParameterToMaterials(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, TNotNull<UMaterialInstanceDynamic*> InBodyMaterial, const FMetaHumanCharacterSkinSettings& InSkinSettings)
@@ -417,36 +448,66 @@ void FMetaHumanCharacterSkinMaterials::ApplyFrecklesToMaterial(const FMetaHumanC
 	}
 }
 
-void FMetaHumanCharacterSkinMaterials::ApplyFoundationMakeupToMaterial(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, const FMetaHumanCharacterFoundationMakeupProperties& InFoundationMakeupProperties)
+void FMetaHumanCharacterSkinMaterials::ApplyFoundationMakeupToMaterial(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, const FMetaHumanCharacterFoundationMakeupProperties& InFoundationMakeupProperties, bool bInWithVTSupport)
 {
-	UTexture* FoundationMask = UE::MetaHuman::GetEmptyMask();
+	UTexture* FoundationMask = UE::MetaHuman::GetEmptyMask(bInWithVTSupport);
 
 	if (InFoundationMakeupProperties.bApplyFoundation)
 	{
-		FoundationMask = LoadObject<UTexture>(nullptr, TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Textures/ArtistDelights/Foundation/T_FoundationConcealer_001.T_FoundationConcealer_001'"));
+		if (bInWithVTSupport)
+		{
+			FoundationMask = LoadObject<UTexture>(nullptr, TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Textures/ArtistDelights/Foundation/T_FoundationConcealer_001_VT.T_FoundationConcealer_001_VT'"));
+		}
+		else
+		{
+			FoundationMask = LoadObject<UTexture>(nullptr, TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Textures/ArtistDelights/Foundation/T_FoundationConcealer_001.T_FoundationConcealer_001'"));
+		}
+		
 	}
 
+	// Compute the concealer color by doing shifting the value of the final foundation color
+	const FLinearColor ConcealerColor = ShiftFoundationColor(InFoundationMakeupProperties.Color, 0, 1, 1, 0.0f, 0.17f);
+
 	InFaceMaterialSet.ForEachSkinMaterial<UMaterialInstanceDynamic>(
-		[FoundationMask, &InFoundationMakeupProperties](EMetaHumanCharacterSkinMaterialSlot, UMaterialInstanceDynamic* Material)
+		[FoundationMask, &InFoundationMakeupProperties, &ConcealerColor](EMetaHumanCharacterSkinMaterialSlot, UMaterialInstanceDynamic* Material)
 		{
-			Material->SetTextureParameterValue(TEXT("Makeup FoundationConcealer Mask"), FoundationMask);
+			if (IsValid(FoundationMask) && FoundationMask->VirtualTextureStreaming)
+			{
+				Material->SetTextureParameterValue(TEXT("Makeup FoundationConcealer Mask VT"), FoundationMask);
+			}
+			else
+			{
+				Material->SetTextureParameterValue(TEXT("Makeup FoundationConcealer Mask"), FoundationMask);
+			}
+
+			
 			Material->SetVectorParameterValue(TEXT("Makeup Foundation Color"), InFoundationMakeupProperties.Color);
 			Material->SetScalarParameterValue(TEXT("Makeup Foundation Roughness"), InFoundationMakeupProperties.Roughness);
 			Material->SetScalarParameterValue(TEXT("Makeup Foundation Opacity"), InFoundationMakeupProperties.Intensity);
-			Material->SetVectorParameterValue(TEXT("Makeup Concealer Color"), UE::MetaHuman::ShiftFoundationColor(InFoundationMakeupProperties.Color, 0, 1, 1, 1.0f, 1.0f));
+			Material->SetVectorParameterValue(TEXT("Makeup Concealer Color"), ConcealerColor);
 			Material->SetScalarParameterValue(TEXT("Makeup Concealer Opacity"), InFoundationMakeupProperties.Concealer);
 		}
 	);
 }
 
-void FMetaHumanCharacterSkinMaterials::ApplyEyeMakeupToMaterial(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, const FMetaHumanCharacterEyeMakeupProperties& InEyeMakeupProperties)
+void FMetaHumanCharacterSkinMaterials::ApplyEyeMakeupToMaterial(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, const FMetaHumanCharacterEyeMakeupProperties& InEyeMakeupProperties, bool bInWithVTSupport)
 {
-	UTexture* EyeMaskTexture = UE::MetaHuman::GetEmptyMask();
+	UTexture* EyeMaskTexture = UE::MetaHuman::GetEmptyMask(bInWithVTSupport);
 
 	if (InEyeMakeupProperties.Type != EMetaHumanCharacterEyeMakeupType::None)
 	{
 		const FString EyeMaskTypeName = StaticEnum<EMetaHumanCharacterEyeMakeupType>()->GetAuthoredNameStringByValue(static_cast<int64>(InEyeMakeupProperties.Type));
-		const FString EyeMaskTextureName = FString::Format(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Textures/ArtistDelights/EyeMakeup/T_EyeMakeup_{0}.T_EyeMakeup_{0}'"), { EyeMaskTypeName });
+
+		FString EyeMaskTextureName;
+
+		if (bInWithVTSupport)
+		{
+			EyeMaskTextureName = FString::Format(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Textures/ArtistDelights/EyeMakeup/T_EyeMakeup_{0}_VT.T_EyeMakeup_{0}_VT'"), { EyeMaskTypeName });
+		}
+		else
+		{
+			EyeMaskTextureName = FString::Format(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Textures/ArtistDelights/EyeMakeup/T_EyeMakeup_{0}.T_EyeMakeup_{0}'"), { EyeMaskTypeName });
+		}
 
 		EyeMaskTexture = LoadObject<UTexture>(nullptr, *EyeMaskTextureName);
 		check(EyeMaskTexture);
@@ -455,7 +516,15 @@ void FMetaHumanCharacterSkinMaterials::ApplyEyeMakeupToMaterial(const FMetaHuman
 	InFaceMaterialSet.ForEachSkinMaterial<UMaterialInstanceDynamic>(
 		[EyeMaskTexture, &InEyeMakeupProperties](EMetaHumanCharacterSkinMaterialSlot, UMaterialInstanceDynamic* Material)
 		{
-			Material->SetTextureParameterValue(TEXT("Makeup EyeMask"), EyeMaskTexture);
+			if (IsValid(EyeMaskTexture) && EyeMaskTexture->VirtualTextureStreaming)
+			{
+				Material->SetTextureParameterValue(TEXT("Makeup EyeMask VT"), EyeMaskTexture);				
+			}
+			else
+			{
+				Material->SetTextureParameterValue(TEXT("Makeup EyeMask"), EyeMaskTexture);
+			}
+			
 			Material->SetVectorParameterValue(TEXT("Makeup Eye Primary Color"), InEyeMakeupProperties.PrimaryColor);
 			Material->SetVectorParameterValue(TEXT("Makeup Eye Secondary Color"), InEyeMakeupProperties.SecondaryColor);
 			Material->SetScalarParameterValue(TEXT("Makeup Eye Primary Roughness"), InEyeMakeupProperties.Roughness);
@@ -468,14 +537,24 @@ void FMetaHumanCharacterSkinMaterials::ApplyEyeMakeupToMaterial(const FMetaHuman
 	);
 }
 
-void FMetaHumanCharacterSkinMaterials::ApplyBlushMakeupToMaterial(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, const FMetaHumanCharacterBlushMakeupProperties& InBlushMakeupProperties)
+void FMetaHumanCharacterSkinMaterials::ApplyBlushMakeupToMaterial(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, const FMetaHumanCharacterBlushMakeupProperties& InBlushMakeupProperties, bool bInWithVTSupport)
 {
-	UTexture* BlushMaskTexture = UE::MetaHuman::GetEmptyMask();
+	UTexture* BlushMaskTexture = UE::MetaHuman::GetEmptyMask(bInWithVTSupport);
 
 	if (InBlushMakeupProperties.Type != EMetaHumanCharacterBlushMakeupType::None)
 	{
 		const FString BlushMaskTypeName = StaticEnum<EMetaHumanCharacterBlushMakeupType>()->GetAuthoredNameStringByValue(static_cast<int64>(InBlushMakeupProperties.Type));
-		const FString BlushMaskTexureName = FString::Format(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Textures/ArtistDelights/BlushMakeup/T_BlushMakeup_{0}.T_BlushMakeup_{0}'"), { BlushMaskTypeName });
+
+		FString BlushMaskTexureName;
+
+		if (bInWithVTSupport)
+		{
+			BlushMaskTexureName = FString::Format(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Textures/ArtistDelights/BlushMakeup/T_BlushMakeup_{0}_VT.T_BlushMakeup_{0}_VT'"), { BlushMaskTypeName });
+		}
+		else
+		{
+			BlushMaskTexureName = FString::Format(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Textures/ArtistDelights/BlushMakeup/T_BlushMakeup_{0}.T_BlushMakeup_{0}'"), { BlushMaskTypeName });
+		}
 
 		BlushMaskTexture = LoadObject<UTexture>(nullptr, *BlushMaskTexureName);
 		check(BlushMaskTexture);
@@ -484,7 +563,14 @@ void FMetaHumanCharacterSkinMaterials::ApplyBlushMakeupToMaterial(const FMetaHum
 	InFaceMaterialSet.ForEachSkinMaterial<UMaterialInstanceDynamic>(
 		[BlushMaskTexture, &InBlushMakeupProperties](EMetaHumanCharacterSkinMaterialSlot, UMaterialInstanceDynamic* Material)
 		{
-			Material->SetTextureParameterValue(TEXT("Makeup Blusher Mask"), BlushMaskTexture);
+			if (BlushMaskTexture->VirtualTextureStreaming)
+			{
+				Material->SetTextureParameterValue(TEXT("Makeup Blusher Mask VT"), BlushMaskTexture);
+			}
+			else
+			{
+				Material->SetTextureParameterValue(TEXT("Makeup Blusher Mask"), BlushMaskTexture);
+			}
 			Material->SetVectorParameterValue(TEXT("Makeup Blusher Color"), InBlushMakeupProperties.Color);
 			Material->SetScalarParameterValue(TEXT("Makeup Blusher Opacity"), InBlushMakeupProperties.Intensity);
 			Material->SetScalarParameterValue(TEXT("Makeup Blusher Roughness"), InBlushMakeupProperties.Roughness);
@@ -492,14 +578,24 @@ void FMetaHumanCharacterSkinMaterials::ApplyBlushMakeupToMaterial(const FMetaHum
 	);
 }
 
-void FMetaHumanCharacterSkinMaterials::ApplyLipsMakeupToMaterial(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, const FMetaHumanCharacterLipsMakeupProperties& InLipsMakeupProperties)
+void FMetaHumanCharacterSkinMaterials::ApplyLipsMakeupToMaterial(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, const FMetaHumanCharacterLipsMakeupProperties& InLipsMakeupProperties, bool bInWithVTSupport)
 {
-	UTexture* LipsMaskTexture = UE::MetaHuman::GetEmptyMask();
+	UTexture* LipsMaskTexture = UE::MetaHuman::GetEmptyMask(bInWithVTSupport);
 
 	if (InLipsMakeupProperties.Type != EMetaHumanCharacterLipsMakeupType::None)
 	{
 		const FString LipsMaskTypeName = StaticEnum<EMetaHumanCharacterLipsMakeupType>()->GetAuthoredNameStringByValue(static_cast<int64>(InLipsMakeupProperties.Type));
-		const FString LipsMaskTextureName = FString::Format(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Textures/ArtistDelights/LipsMakeup/T_LipsMakeup_{0}.T_LipsMakeup_{0}'"), { LipsMaskTypeName } );
+
+		FString LipsMaskTextureName;
+
+		if (bInWithVTSupport)
+		{
+			LipsMaskTextureName = FString::Format(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Textures/ArtistDelights/LipsMakeup/T_LipsMakeup_{0}_VT.T_LipsMakeup_{0}_VT'"), { LipsMaskTypeName });
+		}
+		else
+		{
+			LipsMaskTextureName = FString::Format(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Textures/ArtistDelights/LipsMakeup/T_LipsMakeup_{0}.T_LipsMakeup_{0}'"), { LipsMaskTypeName });
+		}
 
 		LipsMaskTexture = LoadObject<UTexture>(nullptr, *LipsMaskTextureName);
 		check(LipsMaskTexture);
@@ -508,7 +604,15 @@ void FMetaHumanCharacterSkinMaterials::ApplyLipsMakeupToMaterial(const FMetaHuma
 	InFaceMaterialSet.ForEachSkinMaterial<UMaterialInstanceDynamic>(
 		[LipsMaskTexture, InLipsMakeupProperties](EMetaHumanCharacterSkinMaterialSlot, UMaterialInstanceDynamic* Material)
 		{
-			Material->SetTextureParameterValue(TEXT("Makeup Lipstick Mask"), LipsMaskTexture);
+			if (LipsMaskTexture->VirtualTextureStreaming)
+			{
+				Material->SetTextureParameterValue(TEXT("Makeup Lipstick Mask VT"), LipsMaskTexture);
+			}
+			else
+			{
+				Material->SetTextureParameterValue(TEXT("Makeup Lipstick Mask"), LipsMaskTexture);
+			}
+			
 			Material->SetVectorParameterValue(TEXT("Makeup Lipstick Color"), InLipsMakeupProperties.Color);
 			Material->SetScalarParameterValue(TEXT("Makeup Lipstick Opacity"), InLipsMakeupProperties.Opacity);
 			Material->SetScalarParameterValue(TEXT("Makeup Lipstick Roughness"), InLipsMakeupProperties.Roughness);
@@ -527,7 +631,8 @@ void FMetaHumanCharacterSkinMaterials::ApplySynthesizedTexturesToFaceMaterial(co
 		InFaceMaterialSet.ForEachSkinMaterial<UMaterialInstanceDynamic>(
 			[TextureType, Texture](EMetaHumanCharacterSkinMaterialSlot, UMaterialInstanceDynamic* Material)
 			{
-				const FName ParameterName = GetFaceTextureParameterName(TextureType);
+				const bool bWithVTSupport = Texture->IsCurrentlyVirtualTextured();
+				const FName ParameterName = GetFaceTextureParameterName(TextureType, bWithVTSupport);
 				Material->SetTextureParameterValue(ParameterName, Texture);
 			}
 		);
@@ -701,7 +806,9 @@ void FMetaHumanCharacterSkinMaterials::ApplyTeethPropertiesToMaterial(const FMet
 
 UTexture2D* FMetaHumanCharacterSkinMaterials::GetEyelashesMask(const FMetaHumanCharacterEyelashesProperties& InEyelashesProperties)
 {
-	UTexture2D* EyelashesMask = UE::MetaHuman::GetEmptyMask();
+	// The eyelashes material doesn't support virtual textures
+	const bool bVTMask = false;
+	UTexture2D* EyelashesMask = UE::MetaHuman::GetEmptyMask(bVTMask);
 	
 	switch (InEyelashesProperties.Type)
 	{
@@ -737,7 +844,7 @@ UTexture2D* FMetaHumanCharacterSkinMaterials::GetEyelashesMask(const FMetaHumanC
 	return EyelashesMask;
 }
 
-FMetaHumanCharacterFaceMaterialSet FMetaHumanCharacterSkinMaterials::GetHeadPreviewMaterialInstance(EMetaHumanCharacterSkinPreviewMaterial InPreviewMaterialType)
+FMetaHumanCharacterFaceMaterialSet FMetaHumanCharacterSkinMaterials::GetHeadPreviewMaterialInstance(EMetaHumanCharacterSkinPreviewMaterial InPreviewMaterialType, bool bInWithVTSupport)
 {
 	UMaterialInterface* BaseHeadMaterialLOD0 = nullptr;
 	UMaterialInterface* BaseHeadMaterialLOD1 = nullptr;
@@ -775,12 +882,26 @@ FMetaHumanCharacterFaceMaterialSet FMetaHumanCharacterSkinMaterials::GetHeadPrev
 
 		case EMetaHumanCharacterSkinPreviewMaterial::Editable:
 		case EMetaHumanCharacterSkinPreviewMaterial::Clay:
-			BaseHeadMaterialLOD0 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Head_UI_LOD0.MI_Skin_Head_UI_LOD0'"));
-			BaseHeadMaterialLOD1 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Head_UI_LOD1.MI_Skin_Head_UI_LOD1'"));
-			BaseHeadMaterialLOD2 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Head_UI_LOD2.MI_Skin_Head_UI_LOD2'"));
-			BaseHeadMaterialLOD3 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Head_UI_LOD3.MI_Skin_Head_UI_LOD3'"));
-			BaseHeadMaterialLOD4 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Head_UI_LOD4.MI_Skin_Head_UI_LOD4'"));
-			BaseHeadMaterialLOD57 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Head_UI_LOD57.MI_Skin_Head_UI_LOD57'"));
+		{
+			if (bInWithVTSupport)
+			{
+				BaseHeadMaterialLOD0 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Head_UI_LOD0_VT.MI_Skin_Head_UI_LOD0_VT'"));
+				BaseHeadMaterialLOD1 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Head_UI_LOD1_VT.MI_Skin_Head_UI_LOD1_VT'"));
+				BaseHeadMaterialLOD2 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Head_UI_LOD2_VT.MI_Skin_Head_UI_LOD2_VT'"));
+				BaseHeadMaterialLOD3 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Head_UI_LOD3_VT.MI_Skin_Head_UI_LOD3_VT'"));
+				BaseHeadMaterialLOD4 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Head_UI_LOD4_VT.MI_Skin_Head_UI_LOD4_VT'"));
+				BaseHeadMaterialLOD57 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Head_UI_LOD57_VT.MI_Skin_Head_UI_LOD57_VT'"));
+			}
+			else
+			{
+				BaseHeadMaterialLOD0 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Head_UI_LOD0.MI_Skin_Head_UI_LOD0'"));
+				BaseHeadMaterialLOD1 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Head_UI_LOD1.MI_Skin_Head_UI_LOD1'"));
+				BaseHeadMaterialLOD2 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Head_UI_LOD2.MI_Skin_Head_UI_LOD2'"));
+				BaseHeadMaterialLOD3 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Head_UI_LOD3.MI_Skin_Head_UI_LOD3'"));
+				BaseHeadMaterialLOD4 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Head_UI_LOD4.MI_Skin_Head_UI_LOD4'"));
+				BaseHeadMaterialLOD57 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Head_UI_LOD57.MI_Skin_Head_UI_LOD57'"));
+			}
+
 			BaseLeftEyeMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Eye_Left_MHC.MI_Eye_Left_MHC'"));
 			BaseRightEyeMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Eye_Right_MHC.MI_Eye_Right_MHC'"));
 			BaseLacrimalFluidMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Lookdev_UHM/Eye/Materials/MI_eye_lacrimal_fluid_unified.MI_eye_lacrimal_fluid_unified'"));
@@ -788,8 +909,9 @@ FMetaHumanCharacterFaceMaterialSet FMetaHumanCharacterSkinMaterials::GetHeadPrev
 			BaseTeethMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Teeth_MHC_UI.MI_Teeth_MHC_UI'"));
 			BaseEyelashesMaterialLOD0 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Eyelashes_LowerLODs.MI_Eyelashes_LowerLODs'"));
 			BaseEyelashesMaterialHiLODs = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Eyelashes_HigherLODs.MI_Eyelashes_HigherLODs'"));
-			break;
 
+			break;
+		}
 		default:
 			break;
 	};
@@ -829,7 +951,7 @@ FMetaHumanCharacterFaceMaterialSet FMetaHumanCharacterSkinMaterials::GetHeadPrev
 	};
 }
 
-UMaterialInstanceDynamic* FMetaHumanCharacterSkinMaterials::GetBodyPreviewMaterialInstance(EMetaHumanCharacterSkinPreviewMaterial InPreviewMaterialType)
+UMaterialInstanceDynamic* FMetaHumanCharacterSkinMaterials::GetBodyPreviewMaterialInstance(EMetaHumanCharacterSkinPreviewMaterial InPreviewMaterialType, bool bInWithVTSupport)
 {
 	UMaterialInterface* BaseBodyMaterial = nullptr;
 
@@ -841,9 +963,17 @@ UMaterialInstanceDynamic* FMetaHumanCharacterSkinMaterials::GetBodyPreviewMateri
 
 		case EMetaHumanCharacterSkinPreviewMaterial::Editable:
 		case EMetaHumanCharacterSkinPreviewMaterial::Clay:
-			BaseBodyMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Body_MHC.MI_Skin_Body_MHC'"));
+		{
+			if (bInWithVTSupport)
+			{
+				BaseBodyMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Body_MHC_VT.MI_Skin_Body_MHC_VT'"));
+			}
+			else
+			{
+				BaseBodyMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Script/Engine.MaterialInstanceConstant'/" UE_PLUGIN_NAME "/Materials/MI_Skin_Body_MHC.MI_Skin_Body_MHC'"));
+			}
 			break;
-
+		}
 		default:
 			break;
 	};

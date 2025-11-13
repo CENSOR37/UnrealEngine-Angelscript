@@ -28,12 +28,16 @@ TEST_CASE("OpenAPI.StartAbortAndStartAgain")
 			ValueB = 10;
 			AutoRTFM::ForTheRuntime::RollbackTransaction();
 
+			REQUIRE(AutoRTFM::EContextStatus::AbortedByRequest == AutoRTFM::ForTheRuntime::GetContextStatus());
 			AutoRTFM::ForTheRuntime::ClearTransactionStatus();
 
 			AutoRTFM::ForTheRuntime::StartTransaction();
 			AutoRTFM::RecordOpenWrite(&ValueC);
 			ValueC = 30;
 			AutoRTFM::ForTheRuntime::RollbackTransaction();
+
+			REQUIRE(AutoRTFM::EContextStatus::AbortedByRequest == AutoRTFM::ForTheRuntime::GetContextStatus());
+			AutoRTFM::ForTheRuntime::ClearTransactionStatus();
 		});
 	});
 
@@ -41,8 +45,7 @@ TEST_CASE("OpenAPI.StartAbortAndStartAgain")
 	REQUIRE(ValueB == 20);
 	REQUIRE(ValueC == 0);
 
-	REQUIRE_THAT(WarningContext.GetWarnings(),
-		Catch::Matchers::VectorContains(FString(AutoRTFMTestUtils::kMemoryModifiedWarning)));
+	REQUIRE(WarningContext.HasWarning(AutoRTFMTestUtils::kMemoryModifiedInOpenWarning));
 }
 
 TEST_CASE("OpenAPI.CommitScopedFromOpen_Illegal", "[.]")
@@ -89,7 +92,7 @@ TEST_CASE("OpenAPI.WriteDataInTheOpen")
 	REQUIRE(Value == 1);
 }
 
-TEST_CASE("OpenAPI.RollbackTransaction")
+TEST_CASE("OpenAPI.RollbackTransaction.Lambda")
 {
 	auto TransactResult = AutoRTFM::Transact([&]()
 	{
@@ -98,6 +101,78 @@ TEST_CASE("OpenAPI.RollbackTransaction")
 			AutoRTFM::ForTheRuntime::RollbackTransaction();
 		});
 		FAIL("AutoRTFM::Open failed to throw after an abort");
+	});
+	REQUIRE(TransactResult == AutoRTFM::ETransactionResult::AbortedByRequest);
+}
+
+TEST_CASE("OpenAPI.RollbackTransaction.AUTORTFM_OPEN")
+{
+	struct S
+	{
+		AUTORTFM_OPEN static void RollbackTransaction()
+		{
+			AutoRTFM::ForTheRuntime::RollbackTransaction();
+		}
+	};
+
+	auto TransactResult = AutoRTFM::Transact([&]()
+	{
+		S::RollbackTransaction();
+		FAIL("AUTORTFM_OPEN failed to throw after an abort");
+	});
+	REQUIRE(TransactResult == AutoRTFM::ETransactionResult::AbortedByRequest);
+}
+
+TEST_CASE("OpenAPI.RollbackTransaction.AUTORTFM_OPEN_NO_VALIDATION")
+{
+	struct S
+	{
+		AUTORTFM_OPEN_NO_VALIDATION static void RollbackTransaction()
+		{
+			AutoRTFM::ForTheRuntime::RollbackTransaction();
+		}
+	};
+
+	auto TransactResult = AutoRTFM::Transact([&]()
+	{
+		S::RollbackTransaction();
+		FAIL("AUTORTFM_OPEN_NO_VALIDATION failed to throw after an abort");
+	});
+	REQUIRE(TransactResult == AutoRTFM::ETransactionResult::AbortedByRequest);
+}
+
+TEST_CASE("OpenAPI.RollbackTransaction.UE_AUTORTFM_ALWAYS_OPEN")
+{
+	struct S
+	{
+		UE_AUTORTFM_ALWAYS_OPEN static void RollbackTransaction()
+		{
+			AutoRTFM::ForTheRuntime::RollbackTransaction();
+		}
+	};
+
+	auto TransactResult = AutoRTFM::Transact([&]()
+	{
+		S::RollbackTransaction();
+		FAIL("UE_AUTORTFM_ALWAYS_OPEN failed to throw after an abort");
+	});
+	REQUIRE(TransactResult == AutoRTFM::ETransactionResult::AbortedByRequest);
+}
+
+TEST_CASE("OpenAPI.RollbackTransaction.UE_AUTORTFM_ALWAYS_OPEN_NO_MEMORY_VALIDATION")
+{
+	struct S
+	{
+		UE_AUTORTFM_ALWAYS_OPEN_NO_MEMORY_VALIDATION static void RollbackTransaction()
+		{
+			AutoRTFM::ForTheRuntime::RollbackTransaction();
+		}
+	};
+
+	auto TransactResult = AutoRTFM::Transact([&]()
+	{
+		S::RollbackTransaction();
+		FAIL("UE_AUTORTFM_ALWAYS_OPEN_NO_MEMORY_VALIDATION failed to throw after an abort");
 	});
 	REQUIRE(TransactResult == AutoRTFM::ETransactionResult::AbortedByRequest);
 }
@@ -731,8 +806,7 @@ TEST_CASE("OpenAPI.Footgun1")
 	REQUIRE(ValueA == 10);
 	REQUIRE(ValueB == 0);
 
-	REQUIRE_THAT(WarningContext.GetWarnings(),
-		Catch::Matchers::VectorContains(FString(AutoRTFMTestUtils::kMemoryModifiedWarning)));
+	REQUIRE(WarningContext.HasWarning(AutoRTFMTestUtils::kMemoryModifiedInOpenWarning));
 }
 
 TEST_CASE("OpenAPI.Footgun2")
@@ -769,8 +843,7 @@ TEST_CASE("OpenAPI.Footgun2")
 	REQUIRE(ValueB == 0);
 	REQUIRE(ValueC == 10);
 
-	REQUIRE_THAT(WarningContext.GetWarnings(),
-		Catch::Matchers::VectorContains(FString(AutoRTFMTestUtils::kMemoryModifiedWarning)));
+	REQUIRE(WarningContext.HasWarning(AutoRTFMTestUtils::kMemoryModifiedInOpenWarning));
 }
 
 #if 0
@@ -905,10 +978,12 @@ TEST_CASE("OpenAPI.TransOpenTransCloseAbortAbort")
 
 TEST_CASE("OpenAPI.DeferredStartTransactionOverflow")
 {
-    AUTORTFM_SCOPED_DISABLE_MEMORY_VALIDATION(); // Avoid stack overflow in hashing.
+	AUTORTFM_SCOPED_DISABLE_MEMORY_VALIDATION(); // Avoid stack overflow in hashing.
 
 	AutoRTFM::TransactThenOpen([&]
 	{
+		AutoRTFM::UnreachableIfClosed("#jira SOL-8290");
+		
 		uint64 NestingCount = static_cast<uint64>(std::numeric_limits<uint16>::max()) + 42;
 		for (uint64 I = 0; I < NestingCount; ++I)
 		{

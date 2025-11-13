@@ -19,6 +19,8 @@
 #include "String/ParseTokens.h"
 #include "ProfilingDebugging/DiagnosticTable.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DumpMaterialInfo)
+
 DEFINE_LOG_CATEGORY_STATIC(LogDumpMaterialInfo, Log, All);
 
 namespace MaterialInfo
@@ -258,6 +260,7 @@ TArray<MaterialInfo::FPropertySet> GetMaterialInfoProperties()
 		FPropertySet::FromAccessor<bool, &FMaterialResource::IsUsedWithVirtualHeightfieldMesh>(TEXT("IsUsedWithVirtualHeightfieldMesh")),
 		FPropertySet::FromAccessor<bool, &FMaterialResource::IsUsedWithNeuralNetworks>(TEXT("IsUsedWithNeuralNetworks")),
 		FPropertySet::FromAccessor<bool, &FMaterialResource::IsUsedWithNanite>(TEXT("IsUsedWithNanite")),
+		FPropertySet::FromAccessor<bool, &FMaterialResource::IsUsedWithVoxels>(TEXT("IsUsedWithVoxels")),
 		FPropertySet::FromAccessor<bool, &FMaterialResource::IsUsedWithVolumetricCloud>(TEXT("IsUsedWithVolumetricCloud")),
 		FPropertySet::FromAccessor<bool, &FMaterialResource::IsUsedWithHeterogeneousVolumes>(TEXT("IsUsedWithHeterogeneousVolumes")),
 		FPropertySet::FromAccessor<bool, &FMaterialResource::IsFullyRough>(TEXT("IsFullyRough")),
@@ -273,7 +276,6 @@ TArray<MaterialInfo::FPropertySet> GetMaterialInfoProperties()
 		FPropertySet::FromAccessor<bool, &FMaterialResource::UseLmDirectionality>(TEXT("UseLmDirectionality")),
 		FPropertySet::FromEnumAccessor<EBlendMode, &FMaterialResource::GetBlendMode>(TEXT("GetBlendMode")),
 		FPropertySet::FromEnumAccessor<ERefractionMode, &FMaterialResource::GetRefractionMode>(TEXT("GetRefractionMode")),
-		FPropertySet::FromAccessor<bool, &FMaterialResource::GetRootNodeOverridesDefaultRefraction>(TEXT("GetRootNodeOverridesDefaultRefraction")),
 		FPropertySet::FromAccessor<uint32, &FMaterialResource::GetMaterialDecalResponse>(TEXT("GetMaterialDecalResponse")),
 		FPropertySet::FromAccessor<bool, &FMaterialResource::HasBaseColorConnected>(TEXT("HasBaseColorConnected")),
 		FPropertySet::FromAccessor<bool, &FMaterialResource::HasNormalConnected>(TEXT("HasNormalConnected")),
@@ -345,7 +347,7 @@ TArray<MaterialInfo::FPropertySet> GetMaterialInfoProperties()
 				TEXT("ShadingModelMask"),
 				TEXT("SubstrateUintPerPixel"),
 				TEXT("SubstrateClosureCountMask"),
-				TEXT("bUsesComplexSpecialRenderPath"),
+				TEXT("SubstrateTileTypeMask"),
 				TEXT("bOpaque"),
 				TEXT("bMasked"),
 				TEXT("bDistortion"),
@@ -378,7 +380,7 @@ TArray<MaterialInfo::FPropertySet> GetMaterialInfoProperties()
 				Output.Write(Input.MaterialRelevance.ShadingModelMask);
 				Output.Write(Input.MaterialRelevance.SubstrateUintPerPixel);
 				Output.Write(Input.MaterialRelevance.SubstrateClosureCountMask);
-				Output.Write(Input.MaterialRelevance.bUsesComplexSpecialRenderPath);
+				Output.Write(Input.MaterialRelevance.SubstrateTileTypeMask);
 				Output.Write(Input.MaterialRelevance.bOpaque);
 				Output.Write(Input.MaterialRelevance.bMasked);
 				Output.Write(Input.MaterialRelevance.bDistortion);
@@ -723,7 +725,7 @@ static void DumpMaterials(
 		{
 			TArray<FMaterialResource*> ResourcesToCache;
 
-			FMaterialResource* CurrentResource = FindOrCreateMaterialResource(ResourcesToCache, Material, nullptr, FeatureLevel, MaterialQualityLevel);
+			FMaterialResource* CurrentResource = FindOrCreateMaterialResource(ResourcesToCache, Material, nullptr, ShaderPlatform, MaterialQualityLevel);
 			check(CurrentResource);
 
 			TMap<FName, TArray<FMaterialStatsUtils::FRepresentativeShaderInfo>> ShaderTypeNamesAndDescriptions;
@@ -749,17 +751,17 @@ static void DumpMaterials(
 			}
 
 			// Prepare the resource for compilation, but don't compile the completed shader map.
-			const bool bSuccess = CurrentResource->CacheShaders(ShaderPlatform, EMaterialShaderPrecompileMode::None);
+			const bool bSuccess = CurrentResource->CacheShaders(EMaterialShaderPrecompileMode::None);
 
 			if (bSuccess)
 			{
 				// Compile just the types we want.
-				CurrentResource->CacheGivenTypes(ShaderPlatform, VFTypes, PipelineTypes, ShaderTypes);
+				CurrentResource->CacheGivenTypes(VFTypes, PipelineTypes, ShaderTypes);
 			}
 
 			if (!CurrentResource->IsGameThreadShaderMapComplete()) { UE_LOG(LogDumpMaterialInfo, Warning, TEXT("Missing shader map data")); }
 
-			FMaterialRelevance MaterialRelevance = CurrentResource->GetMaterialInterface()->GetRelevance(FeatureLevel);
+			FMaterialRelevance MaterialRelevance = CurrentResource->GetMaterialInterface()->GetRelevance(ShaderPlatform);
 
 			// CSV line
 			{

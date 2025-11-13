@@ -23,7 +23,7 @@ class UMovieSceneControlRigParameterTrack;
 class UMovieSceneControlRigParameterSection;
 struct FMovieSceneFloatChannel;
 class IPropertyHandle;
-
+namespace UE::Sequencer { class FOutlinerSelection; }
 
 USTRUCT(BlueprintType)
 struct FMergeAnimLayerSettings
@@ -127,6 +127,8 @@ struct FAnimLayerItem
 
 	//find section that matches based upon incoming section (same type and property)
 	FAnimLayerSectionItem* FindMatchingSectionItem(UMovieSceneSection* InMovieSceneSection);
+
+	void SetSectionsActive(bool bIsActive);
 };
 
 UENUM()
@@ -226,6 +228,7 @@ public:
 //for friend access to State variables directly
 class UAnimLayers;
 struct FAnimLayerSourceUIEntry;
+struct FAnimLayersScopedSelection;
 
 UCLASS(BlueprintType, MinimalAPI)
 class UAnimLayer : public UObject
@@ -278,7 +281,7 @@ public:
 	bool RemoveSelectedInSequencer();
 
 	bool RemoveAnimLayerItem(UObject* InObject);
-	void SetSelectedInList(bool bInValue); 
+	void SetSelectedInList(const FAnimLayersScopedSelection& ScopedSelection, bool bInValue);
 	bool GetSelectedInList() const { return bIsSelectedInList; }
 	ECheckBoxState GetSelected(TSet<UObject*>& OutSelectedObjects, TMap<UControlRig*, TArray<FName>>& OutSelectedControls) const;
 
@@ -326,6 +329,9 @@ public:
 	UPROPERTY(BlueprintReadWrite, Category = Layers)
 	TArray<TObjectPtr<UAnimLayer>> AnimLayers;
 
+	UPROPERTY()
+	bool bOpenUIOnOpen = true;
+
 	int32 GetAnimLayerIndex(UAnimLayer* InAnimLayer) const;
 	bool DeleteAnimLayer(ISequencer* InSequencer, int32 Index);
 	int32 DuplicateAnimLayer(ISequencer* InSequencer, int32 Index);
@@ -342,21 +348,29 @@ public:
 	TArray<UMovieSceneSection*> GetSelectedLayerSections() const;
 
 	//Get
-	static UAnimLayers* GetAnimLayers(ISequencer* InSequencer);
-	static UAnimLayers* GetAnimLayers(ULevelSequence* InLevelSequence);
+	static UAnimLayers* GetAnimLayers(ISequencer* InSequencer, bool bAddIfDoesNotExist = false);
+	static UAnimLayers* GetAnimLayers(ULevelSequence* InLevelSequence, bool bAddIfDoesNotExist = false);
 	static bool HasAnimLayers(ISequencer* InSequencer);
 
 	static 	TSharedPtr<ISequencer> GetSequencerFromAsset();
+
 public:
 	DECLARE_EVENT_OneParam(UAnimLayers, FAnimLayerListChanged, UAnimLayers*);
 
 	FAnimLayerListChanged& AnimLayerListChanged() { return OnAnimLayerListChanged; };
+
+	/** Returns a delegate broadcast when anim outliner changed selection, both for anim layers self as well as for sequencer. */
+	FSimpleMulticastDelegate& GetOnSelectionChanged() { return OnSelectionChanged; }
 
 private:
 	void AnimLayerListChangedBroadcast();
 	FAnimLayerListChanged OnAnimLayerListChanged;
 	void AddBaseLayer();
 	bool SetKeyValueOrPassthrough(ISequencer* InSequencer, int32 Index, bool bJustValue);
+
+	/** A delegate broadcast when the selected layer sections changed */
+	FSimpleMulticastDelegate OnSelectionChanged;
+
 public:
 	void SetUpBaseLayerSections();
 
@@ -365,6 +379,24 @@ public:
 
 };
 
+/** A scope in which selection can occur in anim layers. Raises OnSelectionChanged when destructed. */
+struct FAnimLayersScopedSelection
+{
+	FAnimLayersScopedSelection(UAnimLayers & AnimLayers)
+		: WeakAnimLayers(&AnimLayers)
+	{
+	}
 
+	~FAnimLayersScopedSelection()
+	{
+		if (WeakAnimLayers.IsValid())
+		{
+			WeakAnimLayers->GetOnSelectionChanged().Broadcast();
+		}
+	}
+
+private:
+	TWeakObjectPtr<UAnimLayers> WeakAnimLayers;
+};
 
 

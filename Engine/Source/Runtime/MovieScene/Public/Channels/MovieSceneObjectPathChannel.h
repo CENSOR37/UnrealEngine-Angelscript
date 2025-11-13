@@ -29,6 +29,11 @@ struct FMovieSceneObjectPathChannelKeyValue
 	 */
 	MOVIESCENE_API FMovieSceneObjectPathChannelKeyValue& operator=(UObject* NewObject);
 
+	friend bool operator==(const FMovieSceneObjectPathChannelKeyValue& A, const FMovieSceneObjectPathChannelKeyValue& B)
+	{
+		return A.SoftPtr == B.SoftPtr;
+	}
+
 public:
 
 	/**
@@ -48,6 +53,11 @@ public:
 	 * Attempt to find this object either by returning the internally kept raw pointer, or by resolving (but not loading) the soft object path
 	 */
 	MOVIESCENE_API UObject* Get() const;
+
+	UObject* GetValue() const
+	{
+		return Get();
+	}
 
 private:
 
@@ -78,12 +88,12 @@ struct FMovieSceneObjectPathChannel : public FMovieSceneChannel
 		: PropertyClass(nullptr)
 	{}
 
-	FORCEINLINE void SetPropertyClass(UClass* InPropertyClass)
+	inline void SetPropertyClass(UClass* InPropertyClass)
 	{
 		PropertyClass = InPropertyClass;
 	}
 
-	FORCEINLINE UClass* GetPropertyClass() const
+	inline UClass* GetPropertyClass() const
 	{
 		return PropertyClass;
 	}
@@ -93,7 +103,7 @@ struct FMovieSceneObjectPathChannel : public FMovieSceneChannel
 	 *
 	 * @return An object that is able to manipulate this channel's data
 	 */
-	FORCEINLINE TMovieSceneChannelData<FMovieSceneObjectPathChannelKeyValue> GetData()
+	inline TMovieSceneChannelData<FMovieSceneObjectPathChannelKeyValue> GetData()
 	{
 		return TMovieSceneChannelData<FMovieSceneObjectPathChannelKeyValue>(&Times, &Values, this, &KeyHandles);
 	}
@@ -103,7 +113,7 @@ struct FMovieSceneObjectPathChannel : public FMovieSceneChannel
 	 *
 	 * @return An object that is able to interrogate this channel's data
 	 */
-	FORCEINLINE TMovieSceneChannelData<const FMovieSceneObjectPathChannelKeyValue> GetData() const
+	inline TMovieSceneChannelData<const FMovieSceneObjectPathChannelKeyValue> GetData() const
 	{
 		return TMovieSceneChannelData<const FMovieSceneObjectPathChannelKeyValue>(&Times, &Values);
 	}
@@ -143,22 +153,18 @@ public:
 	 *
 	 * @param InDefaultValue The desired default value
 	 */
-	FORCEINLINE void SetDefault(UObject* InDefaultValue)
+	inline void SetDefault(UObject* InDefaultValue)
 	{
 		DefaultValue = InDefaultValue;
 	}
-
-	FORCEINLINE void SetDefault(FMovieSceneObjectPathChannelKeyValue InDefaultValue)
-	{
-		DefaultValue = InDefaultValue;
-	}
+	MOVIESCENE_API void SetDefault(const FMovieSceneObjectPathChannelKeyValue& InDefaultValue);
 
 	/**
 	 * Get this channel's default value that will be used when no keys are present
 	 *
 	 * @return (Optional) The channel's default value
 	 */
-	FORCEINLINE const FMovieSceneObjectPathChannelKeyValue& GetDefault() const
+	inline const FMovieSceneObjectPathChannelKeyValue& GetDefault() const
 	{
 		return DefaultValue;
 	}
@@ -166,7 +172,7 @@ public:
 	/**
 	 * Remove this channel's default value causing the channel to have no effect where no keys are present
 	 */
-	FORCEINLINE void RemoveDefault()
+	inline void RemoveDefault()
 	{
 		DefaultValue = nullptr;
 	}
@@ -190,6 +196,22 @@ private:
 	FMovieSceneKeyHandleMap KeyHandles;
 };
 
+inline bool GetChannelDefault(const FMovieSceneObjectPathChannel* Channel, FMovieSceneObjectPathChannelKeyValue& OutDefaultValue)
+{
+	OutDefaultValue = Channel->GetDefault();
+	return true;
+}
+inline bool EvaluateChannel(const FMovieSceneObjectPathChannel* InChannel, FFrameTime InTime, FMovieSceneObjectPathChannelKeyValue& OutValue)
+{
+	UObject* Object = nullptr;
+	if (InChannel->Evaluate(InTime, Object))
+	{
+		OutValue = Object;
+		return true;
+	}
+	return false;
+}
+
 template<>
 struct TMovieSceneChannelTraits<FMovieSceneObjectPathChannel> : TMovieSceneChannelTraitsBase<FMovieSceneObjectPathChannel>
 {
@@ -200,11 +222,3 @@ struct TMovieSceneChannelTraits<FMovieSceneObjectPathChannel> : TMovieSceneChann
 
 #endif
 };
-
-inline bool EvaluateChannel(const FMovieSceneObjectPathChannel* InChannel, FFrameTime InTime, FMovieSceneObjectPathChannelKeyValue& OutValue)
-{
-	UObject* Value = nullptr;
-	bool bSuccess = InChannel->Evaluate(InTime, Value);
-	OutValue = FMovieSceneObjectPathChannelKeyValue(Value);
-	return bSuccess;
-}

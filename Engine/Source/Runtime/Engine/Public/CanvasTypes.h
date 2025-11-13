@@ -240,12 +240,6 @@ public:
 
 	ENGINE_API static FCanvas* Create(FRDGBuilder& GraphBuilder, FRDGTextureRef InRenderTarget, FHitProxyConsumer* InHitProxyConsumer, const FGameTime& Time, ERHIFeatureLevel::Type InFeatureLevel, float InDPIScale = 1.0f);
 
-	UE_DEPRECATED(5.0, "Pass down a FGameTime instead.")
-	FORCEINLINE_DEBUGGABLE static FCanvas* Create(FRDGBuilder& GraphBuilder, FRDGTextureRef InRenderTarget, FHitProxyConsumer* InHitProxyConsumer, float InRealTime, float InWorldTime, float InWorldDeltaTime, ERHIFeatureLevel::Type InFeatureLevel, float InDPIScale = 1.0f)
-	{
-		return Create(GraphBuilder, InRenderTarget, InHitProxyConsumer, FGameTime::CreateDilated(InRealTime, InWorldDeltaTime, InWorldTime, InWorldDeltaTime), InFeatureLevel, InDPIScale);
-	}
-
 	/**
 	* Constructor.
 	*/
@@ -256,11 +250,6 @@ public:
 	*/
 	ENGINE_API FCanvas(FRenderTarget* InRenderTarget, FHitProxyConsumer* InHitProxyConsumer, const FGameTime& Time, ERHIFeatureLevel::Type InFeatureLevel, float InDPIScale = 1.0f);
 	
-	UE_DEPRECATED(5.0, "Pass down a FGameTime instead.")
-	FORCEINLINE_DEBUGGABLE FCanvas(FRenderTarget* InRenderTarget, FHitProxyConsumer* InHitProxyConsumer, float InRealTime, float InWorldTime, float InWorldDeltaTime, ERHIFeatureLevel::Type InFeatureLevel, float InDPIScale = 1.0f)
-		: FCanvas(InRenderTarget, InHitProxyConsumer, FGameTime::CreateDilated(InRealTime, InWorldDeltaTime, InWorldTime, InWorldDeltaTime), InFeatureLevel, InDPIScale)
-	{ }
-
 	/**
 	* Destructor.
 	*/
@@ -414,7 +403,7 @@ public:
 	/**
 	* Get the current render target for the canvas
 	*/
-	FORCEINLINE FRenderTarget* GetRenderTarget() const
+	inline FRenderTarget* GetRenderTarget() const
 	{
 		return RenderTarget;
 	}
@@ -552,16 +541,16 @@ public:
 		{
 			MatrixCRC = FCrc::MemCrc_DEPRECATED(&Matrix, sizeof(FMatrix));
 		}
-		FORCEINLINE void SetMatrix(const FMatrix& InMatrix)
+		inline void SetMatrix(const FMatrix& InMatrix)
 		{
 			Matrix = InMatrix;
 			MatrixCRC = FCrc::MemCrc_DEPRECATED(&Matrix, sizeof(FMatrix));
 		}
-		FORCEINLINE const FMatrix& GetMatrix() const
+		inline const FMatrix& GetMatrix() const
 		{
 			return Matrix;
 		}
-		FORCEINLINE uint32 GetMatrixCRC() const
+		inline uint32 GetMatrixCRC() const
 		{
 			return MatrixCRC;
 		}
@@ -571,40 +560,47 @@ public:
 	};
 
 	/** returns the transform stack */
-	FORCEINLINE const TArray<FTransformEntry>& GetTransformStack() const
+	inline const TArray<FTransformEntry>& GetTransformStack() const
 	{
 		return TransformStack;
 	}
-	FORCEINLINE const FIntRect& GetViewRect() const
+	inline const FIntRect& GetViewRect() const
 	{
 		return ViewRect;
 	}
 
-	FORCEINLINE void SetScaledToRenderTarget(bool bScale = true)
+	inline void SetScaledToRenderTarget(bool bScale = true)
 	{
 		bScaledToRenderTarget = bScale;
 	}
-	FORCEINLINE bool IsScaledToRenderTarget() const { return bScaledToRenderTarget; }
+	inline bool IsScaledToRenderTarget() const { return bScaledToRenderTarget; }
 
-	FORCEINLINE void SetStereoRendering(bool bStereo = true)
+	inline void SetStereoRendering(bool bStereo = true)
 	{
 		bStereoRendering = bStereo;
 	}
-	FORCEINLINE bool IsStereoRendering() const { return bStereoRendering; }
+	inline bool IsStereoRendering() const { return bStereoRendering; }
 
-	FORCEINLINE void SetUseInternalTexture(const bool bInUseInternalTexture)
+	inline void SetUseInternalTexture(const bool bInUseInternalTexture)
 	{
 		bUseInternalTexture = bInUseInternalTexture;
 	}
 
-	FORCEINLINE bool IsUsingInternalTexture() const { return bUseInternalTexture; }
+	inline bool IsUsingInternalTexture() const { return bUseInternalTexture; }
 
-	FORCEINLINE void SetParentCanvasSize(FIntPoint InParentSize)
+	inline void SetWriteDestinationAlpha(const bool bInForceWriteAlpha)
+	{
+		bWriteDestinationAlpha = bInForceWriteAlpha;
+	}
+
+	inline bool IsWriteDestinationAlphaSet() const { return bWriteDestinationAlpha; }
+
+	inline void SetParentCanvasSize(FIntPoint InParentSize)
 	{
 		ParentSize = InParentSize;
 	}
 
-	FORCEINLINE FIntPoint GetParentCanvasSize() const { return ParentSize; }
+	inline FIntPoint GetParentCanvasSize() const { return ParentSize; }
 
 	float GetDPIScale() const { return  bStereoRendering ? 1.0f : DPIScale; }
 public:
@@ -646,6 +642,9 @@ private:
 	/** true, if Canvas is being rendered in its own texture */
 	bool bUseInternalTexture;
 
+	/** true, if the destination alpha channel must be written */
+	bool bWriteDestinationAlpha;
+
 	FIntPoint ParentSize;
 
 	ECanvasDrawMode DrawMode;
@@ -666,15 +665,6 @@ public:
 	{
 		return Time;
 	}
-
-	UE_DEPRECATED(5.0, "Use FCanvas::GetTime()")
-	float GetCurrentRealTime() const { return FloatCastChecked<float>(GetTime().GetRealTimeSeconds(), UE_DOUBLE_SMALL_NUMBER); }
-
-	UE_DEPRECATED(5.0, "Use FCanvas::GetTime()")
-	float GetCurrentWorldTime() const { return FloatCastChecked<float>(GetTime().GetWorldTimeSeconds(), UE_DOUBLE_SMALL_NUMBER); }
-
-	UE_DEPRECATED(5.0, "Use FCanvas::GetTime()")
-	float GetCurrentDeltaWorldTime() const { return GetTime().GetDeltaWorldTimeSeconds(); }
 	
 	/** 
 	 * Draw a CanvasItem

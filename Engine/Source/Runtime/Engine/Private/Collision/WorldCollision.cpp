@@ -506,11 +506,6 @@ bool UWorld::ComponentSweepMultiByChannel(TArray<struct FHitResult>& OutHits, cl
 	SCOPE_CYCLE_COUNTER(STAT_Collision_GeomSweepMultiple);
 	bool bHaveBlockingHit = false;
 
-	const FTransform ComponentToStart{ Rot, Start };
-	const FTransform ComponentToEnd{ Rot, End };
-
-	const FTransform WorldToComponent = PrimComp->GetComponentToWorld().Inverse();
-
 	TArray<FHitResult> TempHits;
 	for (Chaos::FPhysicsObjectHandle Object : PhysicsObjects)
 	{
@@ -525,8 +520,8 @@ bool UWorld::ComponentSweepMultiByChannel(TArray<struct FHitResult>& OutHits, cl
 		TArray<Chaos::FShapeInstanceProxy*> Shapes = Interface->GetAllThreadShapes({ &Object, 1 });
 		for (Chaos::FShapeInstanceProxy* Shape : Shapes)
 		{
-			FCollisionFilterData ShapeFilter = ChaosInterface::GetQueryFilterData(*Shape);
-			uint32 ShapeActorID = ShapeFilter.Word0; // Unique Actor ID is saved in word 0
+			const Chaos::Filter::FInstanceData InstanceData = ChaosInterface::GetFilterInstanceData(*Shape);
+			uint32 ShapeActorID = InstanceData.GetActorId();
 			ActorsToExclude.Add(ShapeActorID);
 		}
 

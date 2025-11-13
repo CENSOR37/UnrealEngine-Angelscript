@@ -3,6 +3,7 @@
 #include "MuCOE/CustomizableObjectEditor.h"
 
 #include "CustomizableObjectCompiler.h"
+#include "CustomizableObjectCompileRunnable.h"
 #include "CustomizableObjectEditorModule.h"
 #include "CustomizableObjectEditorPerformanceAnalyzer.h"
 #include "AssetRegistry/ARFilter.h"
@@ -43,12 +44,15 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeStaticMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTable.h"
+#include "MuCOE/Nodes/CONodeModifierTransformWithBone.h"
 #include "MuCOE/SCustomizableObjectEditorAdvancedPreviewSettings.h"
 #include "MuCOE/SCustomizableObjectEditorTagExplorer.h"
 #include "MuCOE/SCustomizableObjectEditorTextureAnalyzer.h"
 #include "MuCOE/SCustomizableObjectEditorViewport.h"
 #include "PropertyEditorModule.h"
 #include "ScopedTransaction.h"
+#include "SMutableCodeViewer.h"
+#include "SMutableGraphViewer.h"
 #include "MuCO/CustomizableObjectInstancePrivate.h"
 #include "MuCO/CustomizableObjectPrivate.h"
 #include "UObject/EnumProperty.h"
@@ -57,10 +61,13 @@
 #include "Widgets/Input/STextComboBox.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Notifications/SNotificationList.h"
-#include "SMutableObjectViewer.h"
+#include "MuCO/BoneNames.h"
 #include "MuCO/CustomizableObjectCustomVersion.h"
+#include "MuCO/UnrealMutableImageProvider.h"
 #include "MuCOE/CompileRequest.h"
 #include "MuCOE/CustomizableObjectInstanceFactory.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectEditor)
 
 class FAdvancedPreviewScene;
 class FWorkspaceItem;
@@ -471,11 +478,23 @@ void FCustomizableObjectEditor::BindCommands()
 
 	// Debug and options
 	ToolkitCommands->MapAction(
-		Commands.Debug,
-		FExecuteAction::CreateSP(this, &FCustomizableObjectEditor::DebugObject),
+		Commands.GraphViewer,
+		FExecuteAction::CreateSP(this, &FCustomizableObjectEditor::GraphViewer),
 		FCanExecuteAction(),
 		FIsActionChecked());
 
+	ToolkitCommands->MapAction(
+		Commands.CodeViewer,
+		FExecuteAction::CreateSP(this, &FCustomizableObjectEditor::CodeViewer),
+		FCanExecuteAction(),
+		FIsActionChecked());
+
+	ToolkitCommands->MapAction(
+		Commands.UpdateCookDataDistributionId,
+		FExecuteAction::CreateSP(this, &FCustomizableObjectEditor::UpdateCookDataDistributionId),
+		FCanExecuteAction(),
+		FIsActionChecked());
+	
 	// References
 	ToolkitCommands->MapAction(
 		Commands.CompileGatherReferences,
@@ -812,7 +831,7 @@ void FCustomizableObjectEditor::ShowGizmoClipMorph(UCustomizableObjectNodeModifi
 }
 
 
-void FCustomizableObjectEditor::HideGizmoClipMorph()
+void FCustomizableObjectEditor::HideGizmoClipMorph(bool bClearGraphSelectionSet /**= true*/)
 {
 	if (GizmoType != EGizmoType::ClipMorph)
 	{
@@ -823,16 +842,19 @@ void FCustomizableObjectEditor::HideGizmoClipMorph()
 
 	Viewport->HideGizmoClipMorph();
 
-	const FGraphPanelSelectionSet SelectedNodes = GraphEditor->GetSelectedNodes();
-	for (FGraphPanelSelectionSet::TConstIterator NodeIt( SelectedNodes ); NodeIt; ++NodeIt)
+	if (bClearGraphSelectionSet)
 	{
-		const UObject* Node = *NodeIt;
-		if (Node->IsA<UCustomizableObjectNodeModifierClipMorph>())
+		const FGraphPanelSelectionSet SelectedNodes = GraphEditor->GetSelectedNodes();
+		for (FGraphPanelSelectionSet::TConstIterator NodeIt( SelectedNodes ); NodeIt; ++NodeIt)
 		{
-			GraphEditor->ClearSelectionSet();
-			break;
-		}
-	}	
+			const UObject* Node = *NodeIt;
+			if (Node->IsA<UCustomizableObjectNodeModifierClipMorph>())
+			{
+				GraphEditor->ClearSelectionSet();
+				break;
+			}
+		}	
+	}
 }
 
 
@@ -847,18 +869,16 @@ void FCustomizableObjectEditor::ShowGizmoClipMesh(UCustomizableObjectNode& Node,
 	{
 		if (const UEdGraphNode* ConnectedNode = ConnectedPin->GetOwningNode())
 		{
-			int32 DummyIndex = 0;
-
 			if (const UCustomizableObjectNodeStaticMesh* StaticMeshNode = Cast<UCustomizableObjectNodeStaticMesh>(ConnectedNode))
 			{
-				ClipMesh = MutablePrivate::LoadObject(StaticMeshNode->GetMesh());
-				StaticMeshNode->GetPinSection(*ConnectedPin, LODIndex, SectionIndex, DummyIndex);
+				ClipMesh = UE::Mutable::Private::LoadObject(StaticMeshNode->GetMesh());
+				StaticMeshNode->GetPinSection(*ConnectedPin, LODIndex, SectionIndex);
 				MaterialSlotIndex = SectionIndex;
 			}
 			else if (const UCustomizableObjectNodeSkeletalMesh* SkeletalMeshNode = Cast<UCustomizableObjectNodeSkeletalMesh>(ConnectedNode))
 			{
-				ClipMesh = MutablePrivate::LoadObject(SkeletalMeshNode->GetMesh());
-				SkeletalMeshNode->GetPinSection(*ConnectedPin, LODIndex, SectionIndex, DummyIndex);
+				ClipMesh = UE::Mutable::Private::LoadObject(SkeletalMeshNode->GetMesh());
+				SkeletalMeshNode->GetPinSection(*ConnectedPin, LODIndex, SectionIndex);
 				MaterialSlotIndex = SkeletalMeshNode->GetSkeletalMaterialIndexFor(*ConnectedPin);
 			}
 			else if (const UCustomizableObjectNodeTable* TableNode = Cast<UCustomizableObjectNodeTable>(ConnectedNode))
@@ -907,7 +927,8 @@ void FCustomizableObjectEditor::HideGizmoClipMesh()
 	{
 		const UObject* Node = *NodeIt;
 		if (Node->IsA<UCustomizableObjectNodeModifierClipWithMesh>() ||
-			Node->IsA<UCustomizableObjectNodeModifierTransformInMesh>())
+			Node->IsA<UCustomizableObjectNodeModifierTransformInMesh>() ||
+			Node->IsA<UCONodeModifierTransformWithBone>())
 		{
 			GraphEditor->ClearSelectionSet();
 			break;
@@ -1113,6 +1134,8 @@ TSharedRef<SWidget> FCustomizableObjectEditor::GenerateCompileOptionsMenuContent
 
 	MenuBuilder.BeginSection("Packaging", LOCTEXT("MutableCompilePackagingHeading", "Packaging"));
 	{
+		MenuBuilder.AddMenuEntry(FCustomizableObjectEditorCommands::Get().UpdateCookDataDistributionId);
+
 		// Unfortunately SNumericDropDown doesn't work with integers at the time of writing.
 		TArray<SNumericDropDown<float>::FNamedValue> EmbeddedOptions;
 		EmbeddedOptions.Add(SNumericDropDown<float>::FNamedValue(0, FText::FromString(TEXT("0")), FText::FromString(TEXT("Disabled"))));
@@ -1170,7 +1193,45 @@ TSharedRef<SWidget> FCustomizableObjectEditor::GenerateCompileOptionsMenuContent
 	// Debugging options
 	MenuBuilder.BeginSection("Debugger", LOCTEXT("MutableDebugger", "Debugger"));
 	{
-		MenuBuilder.AddMenuEntry(FCustomizableObjectEditorCommands::Get().Debug);
+		// Platform
+		TargetPlatformNames.Empty();
+		
+		if (ITargetPlatformManagerModule* TargetPlatformManager = GetTargetPlatformManager())
+		{
+			const ITargetPlatform* CurrentPlatform = TargetPlatformManager->GetRunningTargetPlatform();
+			for (const ITargetPlatform* Platform : TargetPlatformManager->GetTargetPlatforms())
+			{
+				const TSharedPtr<FString> ThisPlatform = MakeShareable(new FString(Platform->PlatformName()));
+				TargetPlatformNames.Add(ThisPlatform);
+
+				if (Platform == CurrentPlatform)
+				{
+					DebugTargetPlatformName = ThisPlatform;
+				}
+			}
+		}
+		
+		TSharedRef<STextComboBox> DebugPlatformCombo = SNew(STextComboBox)
+			.OptionsSource(&TargetPlatformNames)
+			.InitiallySelectedItem(DebugTargetPlatformName)
+			.OnSelectionChanged(this, &FCustomizableObjectEditor::OnChangeDebugPlatform);
+
+		MenuBuilder.AddWidget(DebugPlatformCombo, LOCTEXT("MutableDebugPlatform", "Target Platform")); 
+
+		MenuBuilder.AddMenuEntry(
+				LOCTEXT("ForceLargeLODBias", "Force a large texture LODBias."),
+				LOCTEXT("ForceLargeLODBiasTooltip", "This is useful to test compilation of special cook modes."),
+				FSlateIcon(),
+				FUIAction(
+					FExecuteAction::CreateLambda([this]() { bDebugForceLargeLODBias = !bDebugForceLargeLODBias; }),
+					FCanExecuteAction(),
+					FIsActionChecked::CreateLambda([this]() { return bDebugForceLargeLODBias; })),
+				NAME_None,
+				EUserInterfaceActionType::ToggleButton
+			);
+		
+		MenuBuilder.AddMenuEntry(FCustomizableObjectEditorCommands::Get().GraphViewer);
+		MenuBuilder.AddMenuEntry(FCustomizableObjectEditorCommands::Get().CodeViewer);
 	}
 	MenuBuilder.EndSection();
 
@@ -1308,16 +1369,149 @@ void FCustomizableObjectEditor::CompileObject(bool bOnlySelectedParameters, bool
 }
 
 
-void FCustomizableObjectEditor::DebugObject() const
+const ITargetPlatform* GetTargetPlatform(const TSharedPtr<FString>& TargetPlatformName)
 {
+	ITargetPlatformManagerModule* TargetPlatformManager = GetTargetPlatformManager();
+	if (!TargetPlatformManager)
+	{
+		return nullptr;
+	}
+
+	for (const ITargetPlatform* Platform : TargetPlatformManager->GetTargetPlatforms())
+	{
+		if (*TargetPlatformName.Get() == Platform->PlatformName())
+		{
+			return Platform;
+		}
+	}
+
+	return nullptr;
+}
+
+
+UE::Mutable::Private::Ptr<UE::Mutable::Private::Node> FCustomizableObjectEditor::DebuggerCompile(TSharedPtr<UE::Mutable::Private::FModel>& Model,
+	TArray<TSoftObjectPtr<const UTexture>>& RuntimeTextures,
+	TArray<FMutableSourceTextureData>& CompilerTextures,
+	TArray<TSoftObjectPtr<const UStreamableRenderAsset>>& RuntimeMeshes,
+	TArray<FMutableSourceMeshData>& CompilerMeshes) const
+{
+	FCompilationOptions CompileOptions = CustomizableObject->GetPrivate()->GetCompileOptions();
+	CompileOptions.TargetPlatform = GetTargetPlatform(DebugTargetPlatformName);
+	CompileOptions.bForceLargeLODBias = bDebugForceLargeLODBias;
+	
+	if (CompileOptions.bForceLargeLODBias)
+	{
+		// Debug compile with many different biases
+		constexpr int32 MaxBias = 15;
+		for (int32 Bias = 0; Bias < MaxBias; ++Bias)
+		{
+			CompileOptions.DebugBias = Bias;
+
+			TSharedRef<FCustomizableObjectCompiler> Compiler = MakeShared<FCustomizableObjectCompiler>();
+			RuntimeTextures.Empty();
+			CompilerTextures.Empty();
+			RuntimeMeshes.Empty();
+			CompilerMeshes.Empty();
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::Node> RootNode = Compiler->Export(CustomizableObject, CompileOptions, RuntimeTextures, CompilerTextures, RuntimeMeshes, CompilerMeshes);
+			if (!RootNode)
+			{
+				// TODO: Show errors
+				ensure(false);
+				return nullptr;
+			}
+
+			// Do the compilation to Mutable Code synchronously.
+			TSharedPtr<FCustomizableObjectCompileRunnable> CompileTask = MakeShareable(new FCustomizableObjectCompileRunnable(RootNode, Compiler));
+			CompileTask->Options = CompileOptions;
+			CompileTask->ReferencedTextures = CompilerTextures;
+			CompileTask->ReferencedMeshes = CompilerMeshes;
+			CompileTask->Init();
+			CompileTask->Run();
+		}
+	}
+
+	// Convert from Unreal graph to Mutable graph.
+	TSharedRef<FCustomizableObjectCompiler> Compiler = MakeShared<FCustomizableObjectCompiler>();
+	RuntimeTextures.Empty();
+	CompilerTextures.Empty();
+	RuntimeMeshes.Empty();
+	CompilerMeshes.Empty();
+	UE::Mutable::Private::Ptr<UE::Mutable::Private::Node> RootNode = Compiler->Export(CustomizableObject, CompileOptions, RuntimeTextures, CompilerTextures, RuntimeMeshes, CompilerMeshes);
+	if (!RootNode)
+	{
+		// TODO: Show errors
+		ensure(false);
+		return nullptr;
+	}
+
+	// Do the compilation to Mutable Code synchronously.
+	TSharedPtr<FCustomizableObjectCompileRunnable> CompileTask = MakeShareable(new FCustomizableObjectCompileRunnable(RootNode, Compiler));
+	CompileTask->Options = CompileOptions;
+	CompileTask->ReferencedTextures = CompilerTextures;
+	CompileTask->ReferencedMeshes = CompilerMeshes;
+	CompileTask->Init();
+	CompileTask->Run();
+
+	Model = CompileTask->Model;
+	
+	return RootNode;
+}
+
+
+void FCustomizableObjectEditor::GraphViewer() const
+{
+	TSharedPtr<UE::Mutable::Private::FModel> Model;
+	TArray<TSoftObjectPtr<const UTexture>> RuntimeTextures;
+	TArray<FMutableSourceTextureData> CompilerTextures;
+	TArray<TSoftObjectPtr<const UStreamableRenderAsset>> RuntimeMeshes;
+	TArray<FMutableSourceMeshData> CompilerMeshes;
+
+	UE::Mutable::Private::Ptr<UE::Mutable::Private::Node> RootNode = DebuggerCompile(Model, RuntimeTextures, CompilerTextures, RuntimeMeshes, CompilerMeshes);
+	
 	const TSharedPtr<SDockTab> NewMutableObjectTab = SNew(SDockTab)
-	.Label(FText::FromString(TEXT("Debugger")))
+	.Label(LOCTEXT("GraphViewer", "Graph Viewer"))
 	[
-		SNew(SMutableObjectViewer, CustomizableObject)
+		SNew(SMutableGraphViewer, RootNode)
+		.ReferencedRuntimeTextures(RuntimeTextures)
+		.ReferencedCompileTextures(CompilerTextures)
+		.ReferencedRuntimeMeshes(RuntimeMeshes)
+		.ReferencedCompileMeshes(CompilerMeshes)
 	];
 	
 	// Spawn the debugger tab alongside the Graph Tab 
 	TabManager->InsertNewDocumentTab(GraphTabId, FTabManager::ESearchPreference::PreferLiveTab, NewMutableObjectTab.ToSharedRef());
+}
+
+
+void FCustomizableObjectEditor::CodeViewer() const
+{
+	TSharedPtr<UE::Mutable::Private::FModel> Model;
+	TArray<TSoftObjectPtr<const UTexture>> RuntimeTextures;
+	TArray<FMutableSourceTextureData> CompilerTextures;
+	TArray<TSoftObjectPtr<const UStreamableRenderAsset>> RuntimeMeshes;
+	TArray<FMutableSourceMeshData> CompilerMeshes;
+
+	UE::Mutable::Private::Ptr<UE::Mutable::Private::Node> RootNode = DebuggerCompile(Model, RuntimeTextures, CompilerTextures, RuntimeMeshes, CompilerMeshes);
+	
+	const TSharedRef<FBoneNames> BoneNames = MakeShared<FBoneNames>(*CustomizableObject->GetPrivate()->GetModelResources());
+	TSharedPtr<FUnrealMutableResourceProvider> ExternalResourceProvider = MakeShared<FUnrealMutableResourceProvider>(BoneNames);
+	
+	const TSharedPtr<SDockTab> NewMutableObjectTab = SNew(SDockTab)
+	.Label(LOCTEXT("CodeViewer", "Code Viewer"))
+	[
+		SNew(SMutableCodeViewer, *CustomizableObject, *PreviewInstance, Model)
+		.ExternalResourceProvider(ExternalResourceProvider)
+	];
+	
+	// Spawn the debugger tab alongside the Graph Tab 
+	TabManager->InsertNewDocumentTab(GraphTabId, FTabManager::ESearchPreference::PreferLiveTab, NewMutableObjectTab.ToSharedRef());
+}
+
+
+void FCustomizableObjectEditor::UpdateCookDataDistributionId()
+{
+	CustomizableObject->GetPrivate()->UpdateDataDistributionId();
+	CustomizableObject->Modify();
 }
 
 
@@ -1758,13 +1952,19 @@ void FCustomizableObjectEditor::OnCustomizableObjectStatusChanged(FCustomizableO
 		else if (CurrentState == FCustomizableObjectStatusTypes::EState::NoModel)
 		{
 			TSharedRef<FCompilationRequest> CompileRequest = MakeShared<FCompilationRequest>(*CustomizableObject);
-			CompileRequest->bSkipIfOutOfDate = true;
+			CompileRequest->bSkipIfNotOutOfDate = true;
 			CompileRequest->bSilentCompilation = false;
 			CompileRequest->SetDerivedDataCachePolicy(GetDerivedDataCachePolicyForEditor());
 
 			ICustomizableObjectEditorModulePrivate::GetChecked().EnqueueCompileRequest(CompileRequest);
 		}
 	}
+}
+
+
+void FCustomizableObjectEditor::OnChangeDebugPlatform(TSharedPtr<FString> NewSelection, ESelectInfo::Type SelectInfo)
+{
+	DebugTargetPlatformName = NewSelection;
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Misc/TransactionallySafeRWLock.h"
 #include "Templates/SubclassOf.h"
 #include "MovementMode.h"
 #include "InstantMovementEffect.h"
@@ -43,8 +44,8 @@ public:
 	UE_API void ClearQueuedMode();
 
 	UE_API void OnSimulationTick(USceneComponent* UpdatedComponent, UPrimitiveComponent* UpdatedPrimitive, UMoverBlackboard* SimBlackboard, const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, FMoverTickEndData& OutputState);
- 	UE_API void OnSimulationPreRollback(const FMoverSyncState* InvalidSyncState, const FMoverSyncState* SyncState, const FMoverAuxStateContext* InvalidAuxState, const FMoverAuxStateContext* AuxState);
-	UE_API void OnSimulationRollback(const FMoverSyncState* SyncState, const FMoverAuxStateContext* AuxState);
+ 	UE_API void OnSimulationPreRollback(const FMoverSyncState* InvalidSyncState, const FMoverSyncState* SyncState, const FMoverAuxStateContext* InvalidAuxState, const FMoverAuxStateContext* AuxState, const FMoverTimeStep& NewBaseTimeStep);
+	UE_API void OnSimulationRollback(const FMoverSyncState* SyncState, const FMoverAuxStateContext* AuxState, const FMoverTimeStep& NewBaseTimeStep);
 
 	FName GetCurrentModeName() const { return CurrentModeName; }
 
@@ -54,16 +55,25 @@ public:
 
 	UE_API void QueueLayeredMove(TSharedPtr<FLayeredMoveBase> Move);
 	
- 	UE_API void QueueInstantMovementEffect(TSharedPtr<FInstantMovementEffect> Effect);
+	UE_API void QueueActiveLayeredMove(const TSharedPtr<FLayeredMoveInstance>& LayeredMove);
 
-	UE_API FMovementModifierHandle QueueMovementModifier(TSharedPtr<FMovementModifierBase> Modifier);
+ 	UE_API FMovementModifierHandle QueueMovementModifier(TSharedPtr<FMovementModifierBase> Modifier);
 
  	UE_API void CancelModifierFromHandle(FMovementModifierHandle ModifierHandle);
 
  	UE_API const FMovementModifierBase* FindQueuedModifier(FMovementModifierHandle ModifierHandle) const;
  	UE_API const FMovementModifierBase* FindQueuedModifierByType(const UScriptStruct* ModifierType) const;
- 	
+
+	UE_API void CancelFeaturesWithTag(FGameplayTag TagToCancel, bool bRequireExactMatch=false);
+
+	// This function is meant to be used only in async mode on the physics thread, not on the game thread
+	void QueueInstantMovementEffect_Internal(const FScheduledInstantMovementEffect& ScheduledInstantMovementEffect);
 protected:
+	UE_API void QueueInstantMovementEffect(const FScheduledInstantMovementEffect& ScheduledInstantMovementEffect);
+	UE_API void QueueInstantMovementEffects(const TArray<FScheduledInstantMovementEffect>& ScheduledInstantMovementEffects);
+
+	void ProcessEvents(const TArray<TSharedPtr<FMoverSimulationEventData>>& InEvents);
+	UE_API virtual void ProcessSimulationEvent(const FMoverSimulationEventData& EventData);
 
 	UE_API virtual void PostInitProperties() override;
 
@@ -77,11 +87,17 @@ protected:
 	FName DefaultModeName = NAME_None;
 	FName CurrentModeName = NAME_None;
 
+	// Represents the current sim time that's passed, and the next frame number that's next to be simulated.
+	FMoverTimeStep CurrentBaseTimeStep;
+
 	/** Moves that are queued to be added to the simulation at the start of the next sim subtick. Access covered by lock. */
 	TArray<TSharedPtr<FLayeredMoveBase>> QueuedLayeredMoves;
 
+	/** Moves that are queued to be added to the simulation at the start of the next sim subtick. Access covered by lock. */
+ 	TArray<TSharedPtr<FLayeredMoveInstance>> QueuedLayeredMoveInstances;
+ 	
  	/** Effects that are queued to be applied to the simulation at the start of the next sim subtick or at the end of this tick.  Access covered by lock. */
- 	TArray<TSharedPtr<FInstantMovementEffect>> QueuedInstantEffects;
+ 	TArray<FScheduledInstantMovementEffect> QueuedInstantEffects;
 
  	/** Modifiers that are queued to be added to the simulation at the start of the next sim subtick. Access covered by lock. */
  	TArray<TSharedPtr<FMovementModifierBase>> QueuedMovementModifiers;
@@ -89,23 +105,31 @@ protected:
  	/** Modifiers that are to be canceled at the start of the next sim subtick.  Access covered by lock. */
  	TArray<FMovementModifierHandle> ModifiersToCancel;
  	
+	/** Tags that are used to cancel any matching movement features (modifiers, layered moves, etc). Access covered by lock. */
+	TArray<TPair<FGameplayTag, bool>> TagCancellationRequests;
+
 	// Internal-use-only tick data structs, for efficiency since they typically have the same contents from frame to frame
 	FMoverTickStartData WorkingSubstepStartData;
 	FSimulationTickParams WorkingSimTickParams;
 
 private:
 	// Locks for thread safety on queueing mechanisms
-	mutable FRWLock LayeredMoveQueueLock;
-	mutable FRWLock InstantEffectsQueueLock;
-	mutable FRWLock ModifiersQueueLock;
-	mutable FRWLock ModifierCancelQueueLock;
+	mutable FTransactionallySafeRWLock LayeredMoveQueueLock;
+	mutable FTransactionallySafeRWLock InstantEffectsQueueLock;
+	mutable FTransactionallySafeRWLock ModifiersQueueLock;
+	mutable FTransactionallySafeRWLock ModifierCancelQueueLock;
+	mutable FTransactionallySafeRWLock TagCancellationRequestsLock;
 
 	UE_API void ConstructDefaultModes();
 	UE_API void AdvanceToNextMode();
 	UE_API void FlushQueuedMovesToGroup(FLayeredMoveGroup& Group);
+	// Flushes queued ActiveLayeredMoves to FLayeredMoveInstanceGroup for this frame
+ 	UE_API void ActivateQueuedMoves(FLayeredMoveInstanceGroup& Group);
  	UE_API void FlushQueuedModifiersToGroup(FMovementModifierGroup& ModifierGroup);
  	UE_API void FlushModifierCancellationsToGroup(FMovementModifierGroup& ActiveModifierGroup);
+	UE_API void FlushTagCancellationsToSyncState(FMoverSyncState& SyncState);
  	UE_API void RollbackModifiers(const FMoverSyncState* InvalidSyncState, const FMoverSyncState* SyncState, const FMoverAuxStateContext* InvalidAuxState, const FMoverAuxStateContext* AuxState);
+	UE_API bool HasAnyInstantEffectsQueued() const;
  	UE_API bool ApplyInstantEffects(FApplyMovementEffectParams& ApplyEffectParams, FMoverSyncState& OutputState);
 	UE_API AActor* GetOwnerActor() const;
 };

@@ -15,12 +15,11 @@
 #include "AdaptiveStreamingPlayerResourceRequest.h"
 #include "IElectraPlayerDataCache.h"
 
-class IOptionPointerValueContainer;
-
 namespace Electra
 {
-class IMediaRenderer;
-class IVideoDecoderResourceDelegate;
+class FOutputHandlerVideo;
+class FOutputHandlerAudio;
+
 
 /**
  *
@@ -30,8 +29,9 @@ class IAdaptiveStreamingPlayer : public TMediaNoncopyable<IAdaptiveStreamingPlay
 public:
 	struct FCreateParam
 	{
-		TSharedPtr<IMediaRenderer, ESPMode::ThreadSafe> VideoRenderer;
-		TSharedPtr<IMediaRenderer, ESPMode::ThreadSafe> AudioRenderer;
+		TSharedPtr<FOutputHandlerVideo, ESPMode::ThreadSafe> VideoOutputHandler;
+		TSharedPtr<FOutputHandlerAudio, ESPMode::ThreadSafe> AudioOutputHandler;
+
 		FGuid ExternalPlayerGUID;
 		enum class EWorkerThreads
 		{
@@ -50,8 +50,6 @@ public:
 	// until player destruction.
 	//
 	virtual void SetStaticResourceProviderCallback(const TSharedPtr<IAdaptiveStreamingPlayerResourceProvider, ESPMode::ThreadSafe>& InStaticResourceProvider) = 0;
-	virtual void SetVideoDecoderResourceDelegate(const TSharedPtr<IVideoDecoderResourceDelegate, ESPMode::ThreadSafe>& ResourceDelegate) = 0;
-	virtual void SetPlayerDataCache(const TSharedPtr<IElectraPlayerDataCache, ESPMode::ThreadSafe>& InPlayerDataCache) = 0;
 
 
 	//-------------------------------------------------------------------------
@@ -116,9 +114,6 @@ public:
 	//-------------------------------------------------------------------------
 	// Manifest loading functions
 	//
-	//! Issues loading of a binary blob of arbitrary data.
-	virtual void LoadBlob(TSharedPtr<FHTTPResourceRequest, ESPMode::ThreadSafe> InBlobLoadRequest) = 0;
-
 	//! Issue a load and parse of the manifest/main playlist file. Make initial stream selection choice by calling SetInitialStreamAttributes() beforehand.
 	virtual void LoadManifest(const FString& ManifestURL) = 0;
 
@@ -310,6 +305,14 @@ public:
 
 	//! Returns attributes of the currently selected track.
 	virtual void GetSelectedTrackAttributes(FStreamSelectionAttributes& OutAttributes, EStreamType StreamType) const = 0;
+
+	struct FEventReplayState
+	{
+		FTimeValue ProposedJoinTime;
+		bool bIsReplayEvent = false;
+	};
+	//! Returns if the media is set to be a replay (configured via URL fragment parameters)
+	virtual void GetReplayEventState(FEventReplayState& OutReplayEventState) const = 0;
 
 
 	//-------------------------------------------------------------------------

@@ -6,11 +6,6 @@ import { Status } from './status';
 
 const logger = new ContextualLogger('preview')
 
-// let branchSpecsRootPath = ''
-export function init(_root: string) {
-	// branchSpecsRootPath = root
-}
-
 export async function getPreview(cl: number, singleBot?: string) {
 
 	let p4 = PerforceContext.getServerContext(logger)
@@ -64,9 +59,7 @@ export async function getPreview(cl: number, singleBot?: string) {
 			continue
 		}
 
-		for (const branch of graph.branches) {
-			status.addBranch(branch)
-		}
+		await Promise.all(graph.branches.map(branch => status.addBranch(branch)))
 	}
 
 	if (errors.length > 0) {

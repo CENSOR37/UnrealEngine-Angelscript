@@ -29,6 +29,14 @@ struct FControlRigSettingsPerPinBool
 	TMap<FString, bool> Values;
 };
 
+UENUM()
+enum class EMultiRigTreeDisplayMode
+{
+	All, // show all rigs
+	SelectedRigs, // show only rigs with selected controls
+	SelectedModules // show only modules with selected controls (for modular rigs)
+};
+
 /**
  * Default ControlRig settings.
  */
@@ -94,7 +102,14 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, config, Category = NodeGraph)
 	TMap<FString, FControlRigSettingsPerPinBool> RigUnitPinExpansion;
-	
+
+	/**
+	 * Whether or not to use a flash light effect around the mouse pointer
+	 * in the dependency viewer to brighten up faded out nodes
+	 */
+	UPROPERTY(EditAnywhere, config, Category = NodeGraph)
+	bool bEnableFlashlightInDependencyViewer;
+
 	/**
 	 * The border color of the viewport when entering "Construction Event" mode
 	 */
@@ -112,6 +127,12 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, config, Category = Viewport)
 	FLinearColor BackwardsAndForwardsBorderColor;
+
+	/**
+	 * Show or hide the schematic view icons in the modular rig viewport
+	 */
+	UPROPERTY(EditAnywhere, config, Category = Viewport)
+	bool bShowSchematicViewInModularRig;
 
 	/**
 	 * Option to toggle displaying the stacked hierarchy items.
@@ -144,6 +165,12 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, config, Category = Outliner)
 	bool bFlattenModules;
+
+	/**
+	 *  Outliner reflection mode for multi rigs 
+	 */
+	UPROPERTY(EditAnywhere, config, Category = Outliner)
+	EMultiRigTreeDisplayMode OutlinerMultiRigDisplayMode;
 
 	/**
 	 * Defines how the element names will be displayed in treeviews, anim outliner etc

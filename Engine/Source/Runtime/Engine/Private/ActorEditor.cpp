@@ -43,8 +43,8 @@
 #include "Algo/RemoveIf.h"
 #include "Misc/DataValidation.h"
 #include "DeletedObjectPlaceholder.h"
+#include "DataStorage/Features.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
 #include "Elements/Interfaces/TypedElementDataStorageCompatibilityInterface.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 
@@ -151,9 +151,11 @@ bool AActor::CanEditChange(const FProperty* PropertyThatWillChange) const
 
 void AActor::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
+	static const FName Name_ActorLabel = GET_MEMBER_NAME_CHECKED(AActor, ActorLabel);
 	static const FName Name_RelativeLocation = USceneComponent::GetRelativeLocationPropertyName();
 	static const FName Name_RelativeRotation = USceneComponent::GetRelativeRotationPropertyName();
 	static const FName Name_RelativeScale3D = USceneComponent::GetRelativeScale3DPropertyName();
+	static const FName Name_MigratingAsset = GET_MEMBER_NAME_CHECKED(AActor, bMigratingAsset);	
 
 	FProperty* MemberPropertyThatChanged = PropertyChangedEvent.MemberProperty;
 	const FName MemberPropertyName = MemberPropertyThatChanged != NULL ? MemberPropertyThatChanged->GetFName() : NAME_None;
@@ -167,7 +169,9 @@ void AActor::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 
 	// During SIE, allow components to reregistered and reconstructed in PostEditChangeProperty.
 	// This is essential as construction is deferred during spawning / duplication when in SIE.
-	if ((GEditor && GEditor->bIsSimulatingInEditor && GetWorld() != nullptr) || ReregisterComponentsWhenModified())
+	const bool bReregisterComponents = (MemberPropertyName != Name_ActorLabel) && (((GEditor && GEditor->bIsSimulatingInEditor && GetWorld() != nullptr) || ReregisterComponentsWhenModified()));
+
+	if (bReregisterComponents)
 	{
 		// In the Undo case we have an annotation storing information about constructed components and we do not want
 		// to improperly apply out of date changes so we need to skip registration of all blueprint created components
@@ -244,6 +248,18 @@ void AActor::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 	if (bTransformationChanged)
 	{
 		GEngine->BroadcastOnActorMoved( this );
+	}
+
+	if (MemberPropertyName == Name_MigratingAsset)
+	{
+		if (bMigratingAsset)
+		{
+			SetFlags(RF_MigratingAsset);
+		}
+		else
+		{
+			ClearFlags(RF_MigratingAsset);
+		}
 	}
 
 	FEditorSupportDelegates::UpdateUI.Broadcast();
@@ -1847,11 +1863,18 @@ void AActor::FixupDataLayers(bool bRevertChangesOnLockedDataLayer /*= false*/)
 	}
 	
 	// Cleanup Data Layer assets we can't reference (Private DLs)
-	DataLayerAssets.SetNum(Algo::RemoveIf(DataLayerAssets, [this, &InvalidDataLayerAssets](const TSoftObjectPtr<UDataLayerAsset>& AssetPath)
+	DataLayerAssets.SetNum(Algo::RemoveIf(DataLayerAssets, [this, &InvalidDataLayerAssets](const TSoftObjectPtr<UDataLayerAsset>& DataLayerAsset)
 	{
-		return InvalidDataLayerAssets.Contains(AssetPath) || !UDataLayerAsset::CanBeReferencedByActor(AssetPath, this);
+		return InvalidDataLayerAssets.Contains(DataLayerAsset) ||
+			!UDataLayerAsset::CanBeReferencedByActor(DataLayerAsset, this) ||
+			// Make sure there are no EDLs in DataLayerAssets
+			(DataLayerAsset.IsValid() && DataLayerAsset->IsA<UExternalDataLayerAsset>());
 	}));
 
+	// Remove duplicates
+	TSet<TSoftObjectPtr<UDataLayerAsset>> UniqueDataLayerAssets(DataLayerAssets);
+	DataLayerAssets = UniqueDataLayerAssets.Array();
+	
 	// Use Actor's DataLayerManager since the fixup is relative to this level
 	UDataLayerManager* DataLayerManager = UDataLayerManager::GetDataLayerManager(this);
 	if (!DataLayerManager || !DataLayerManager->CanResolveDataLayers())
@@ -1955,11 +1978,11 @@ static bool HasComponentForceActorNoDataLayers(const AActor* InActor)
 bool AActor::SupportsDataLayerType(TSubclassOf<UDataLayerInstance> InDataLayerType) const
 {
 	ULevel* Level = GetLevel();
-	const bool bIsLevelNotPartitioned = Level ? !Level->bIsPartitioned : false;
+	const bool bIsLevelIsPartitioned = Level ? Level->bIsPartitioned || Level->IsWorldPartitionRuntimeCell() : true;
 	const bool bHasComponentForceActorNoDataLayers = HasComponentForceActorNoDataLayers(this);
 	const bool bActorTypeSupportsDataLayerType = InDataLayerType->IsChildOf<UExternalDataLayerInstance>() ? ActorTypeSupportsExternalDataLayer() : ActorTypeSupportsDataLayer();
 	
-	return (!bIsLevelNotPartitioned &&
+	return (bIsLevelIsPartitioned &&
 		!bHasComponentForceActorNoDataLayers &&
 		bActorTypeSupportsDataLayerType &&
 		IsPackageExternal() &&

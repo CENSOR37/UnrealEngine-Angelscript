@@ -17,6 +17,8 @@ namespace Gauntlet
 		private Dictionary<string, object> Params;
 		private HashSet<string> NonOptionParams;
 
+		public static readonly Regex CommandlineOptionRegex = new Regex(@"-(?<option>-?[\w\d.:!\[\]\/\\?-]+)(=(?<value>(""(?:(?:\\""|[^""])+)"")|(?:\S+)))?", RegexOptions.Compiled);
+
 		// Give external people read-only access
 		public IReadOnlyDictionary<string, object> Arguments {  get { return Params;  } }
 
@@ -54,7 +56,7 @@ namespace Gauntlet
 		public void AddRawCommandline(string InRawCommandline, bool bOverrideExistingValues = true)
 		{
 			// turn Name(p1,etc) into a collection of Name|(p1,etc) groups
-			MatchCollection Matches = Regex.Matches(InRawCommandline, "-(?<option>\\-?[\\w\\d.:!\\[\\]\\/\\\\\\-]+)(=(?<value>(\"([^\"]*)\")|(\\S+)))?");
+			MatchCollection Matches = CommandlineOptionRegex.Matches(InRawCommandline);
 
 			foreach (Match M in Matches)
 			{
@@ -371,6 +373,11 @@ namespace Gauntlet
 	}
 
 	/// <summary>
+	/// Delegate for role device pre-configuration
+	/// </summary>
+	public delegate void PreConfigureDeviceHandler(ITargetDevice Device, UnrealSessionRole Role);
+
+	/// <summary>
 	/// Delegate for role device configuration
 	/// </summary>
 	public delegate void ConfigureDeviceHandler(ITargetDevice Device);
@@ -492,7 +499,12 @@ namespace Gauntlet
 		public string MapOverride { get; set; }
 
 		/// <summary>
-		/// Role device configuration
+		/// Allows for individual roles to configure their associated Target device before build installation
+		/// </summary>
+		public PreConfigureDeviceHandler PreConfigureDevice;
+
+		/// <summary>
+		/// Allows for individual roles to configure their associated Target device after build installation and AppInstall creation
 		/// </summary>
 		public ConfigureDeviceHandler ConfigureDevice;
 
@@ -717,6 +729,12 @@ namespace Gauntlet
 		public bool FailOnEnsures { get; set; }
 
 		/// <summary>
+		/// Whether ensures should be ignored from report
+		/// </summary>
+		[AutoParam(false)]
+		public bool IgnoreEnsures { get; set; }
+
+		/// <summary>
 		/// Whether warnings are shown in the summary
 		/// </summary>
 		[AutoParam(false)]
@@ -761,6 +779,12 @@ namespace Gauntlet
 		/// </summary>
 		[AutoParam]
 		public string VerboseLogCategories { get; set; }
+
+		/// <summary>
+		/// Apply a tag filter, restricting tests to run
+		/// </summary>
+		[AutoParam]
+		public string TagFilter { get; set; }
 
 		// Member variables 
 

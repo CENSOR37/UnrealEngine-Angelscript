@@ -309,6 +309,440 @@ static void CheckLongSectionNames(const TCHAR* Section, const FConfigFile* File)
 }
 #endif // UE_BUILD_SHIPPING
 
+
+
+
+/**
+ * Check if an ini file exists, allowing a delegate to determine if it will handle loading it
+ */
+bool DoesConfigFileExistWrapper(const TCHAR* IniFile, const TSet<FString>* IniCacheSet, const TSet<FString>* PrimaryConfigFileCache, const TSet<FString>* SecondaryConfigFileCache)
+{
+	// will any delegates return contents via TSPreLoadConfigFileDelegate()?
+	int32 ResponderCount = 0;
+	FCoreDelegates::TSCountPreLoadConfigFileRespondersDelegate().Broadcast(IniFile, ResponderCount);
+
+	if (ResponderCount > 0)
+	{
+		return true;
+	}
+
+	FString IniFileString = IniFile;
+	if (OverrideFileFromCommandline(IniFileString))
+	{
+		return true;
+	}
+
+	// check staged cache (likely for plugin configs)
+	if (PrimaryConfigFileCache != nullptr || SecondaryConfigFileCache != nullptr)
+	{
+		return (PrimaryConfigFileCache && PrimaryConfigFileCache->Contains(IniFileString)) ||
+			(SecondaryConfigFileCache && SecondaryConfigFileCache->Contains(IniFileString));
+	}
+
+	// So far, testing on cooked consoles, cooked desktop, and the Editor
+	// works fine.
+	// However, there was an issue where INIs wouldn't be found during cooking,
+	// which would pass by silently. Realistically, in most cases this would never
+	// have caused an issue, but using FPlatformProperties::RequiresCookedData
+	// to prevent using the cache in that case ensures full consistency.
+	if (IniCacheSet && FPlatformProperties::RequiresCookedData())
+	{
+		const bool bFileExistsCached = IniCacheSet->Contains(IniFileString);
+
+		// This code can be uncommented if we expect there are INIs that are not being
+		// found in the cache.
+		/**
+		const bool bFileExistsCachedTest = IFileManager::Get().FileSize(IniFile) >= 0;
+		ensureMsgf(
+			bFileExistsCached == bFileExistsCachedTest,
+			TEXT("DoesConfigFileExistWrapper: InCache = %d, InFileSystem = %d, Name = %s, Configs = \n%s"),
+			!!bFileExistsCached,
+			!!bFileExistsCachedTest,
+			IniFile,
+			*FString::Join(*IniCacheSet, TEXT("\n"))
+		);
+		*/
+
+		return bFileExistsCached;
+	}
+
+	// otherwise just look for the normal file to exist
+	UE_LOG(LogConfig, VeryVerbose, TEXT("Looking for a config file without a staged cache for %s"), IniFile);
+	const bool bFileExistsCached = IFileManager::Get().FileExists(IniFile);
+	return bFileExistsCached;
+}
+
+/**
+ * Load ini file, but allowing a delegate to handle the loading instead of the standard file load
+ */
+static bool LoadConfigFileWrapper(const TCHAR* IniFile, FString& Contents, bool bIsOverride = false)
+{
+	// We read the Base.ini and PluginBase.ini files many many times, so cache them
+	static FString BaseIniContents;
+	static FString PluginBaseIniContents;
+
+	const TCHAR* LastSlash = FCString::Strrchr(IniFile, '/');
+	if (LastSlash == nullptr)
+	{
+		LastSlash = FCString::Strrchr(IniFile, '\\');
+	}
+
+	bool bIsBaseIni = LastSlash != nullptr && FCString::Stricmp(LastSlash + 1, TEXT("Base.ini")) == 0;
+	if (bIsBaseIni && BaseIniContents.Len() > 0)
+	{
+		Contents = BaseIniContents;
+		return true;
+	}
+
+	bool bIsPluginBaseIni = LastSlash != nullptr && FCString::Stricmp(LastSlash + 1, TEXT("PluginBase.ini")) == 0;
+	if (bIsPluginBaseIni && PluginBaseIniContents.Len() > 0)
+	{
+		Contents = PluginBaseIniContents;
+		return true;
+	}
+
+	// let other systems load the file instead of the standard load below
+	FCoreDelegates::TSPreLoadConfigFileDelegate().Broadcast(IniFile, Contents);
+
+	// if this loaded any text, we are done, and we won't override the contents with standard ini file data
+	if (Contents.Len())
+	{
+		return true;
+	}
+
+#if ALLOW_INI_OVERRIDE_FROM_COMMANDLINE
+	if (bIsOverride)
+	{
+		// Make sure we bypass the pak layer because if our override is likely under root the pak layer will
+		// just resolve it even if it's an absolute path.
+
+		return FFileHelper::LoadFileToString(Contents, &IPlatformFile::GetPlatformPhysical(), IniFile);
+	}
+#endif
+
+	// note: we don't check if FileOperations are disabled because downloadable content calls this directly (which
+	// needs file ops), and the other caller of this is already checking for disabled file ops
+	// and don't read from the file, if the delegate got anything loaded
+	bool bResult = FFileHelper::LoadFileToString(Contents, IniFile);
+	if (bResult)
+	{
+		if (bIsBaseIni)
+		{
+			BaseIniContents = Contents;
+		}
+		else if (bIsPluginBaseIni)
+		{
+			PluginBaseIniContents = Contents;
+		}
+	}
+	return bResult;
+}
+
+/**
+ * Save an ini file, with delegates also saving the file (its safe to allow both to happen, even tho loading doesn't behave this way)
+ */
+static bool SaveConfigFileWrapper(const TCHAR* IniFile, const FString& Contents)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(SaveConfigFileWrapper);
+
+	// let anyone that needs to save it, do so (counting how many did)
+	int32 SavedCount = 0;
+	FCoreDelegates::TSPreSaveConfigFileDelegate().Broadcast(IniFile, Contents, SavedCount);
+
+	// save it even if a delegate did as well
+	bool bLocalWriteSucceeded = false;
+
+	if (FConfigFile::WriteTempFileThenMove())
+	{
+		const FString BaseFilename = FPaths::GetBaseFilename(IniFile);
+		const FString TempFilename = FPaths::CreateTempFilename(*FPaths::ProjectSavedDir(), *BaseFilename.Left(32));
+		bLocalWriteSucceeded = FFileHelper::SaveStringToFile(Contents, *TempFilename, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+		if (bLocalWriteSucceeded)
+		{
+			if (!IFileManager::Get().Move(IniFile, *TempFilename))
+			{
+				IFileManager::Get().Delete(*TempFilename);
+				bLocalWriteSucceeded = false;
+			}
+		}
+	}
+	else
+	{
+		bLocalWriteSucceeded = FFileHelper::SaveStringToFile(Contents, IniFile, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+	}
+
+	// success is based on a delegate or file write working (or both)
+	return SavedCount > 0 || bLocalWriteSucceeded;
+}
+
+static bool DeleteConfigFileWrapper(const TCHAR* IniFile)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(DeleteConfigFileWrapper);
+
+	bool bDeleted = false;
+	FCoreDelegates::TSPreDeleteConfigFileDelegate().Broadcast(IniFile, bDeleted);
+
+	bDeleted |= IFileManager::Get().Delete(IniFile);
+	return bDeleted;
+}
+
+
+
+/**
+ * Functionality to assist with updating a config file with one property value change.
+ */
+class FSinglePropertyConfigHelper
+{
+public:
+	/**
+	 * We need certain information for the helper to be useful.
+	 *
+	 * @Param InIniFilename - The disk location of the file we wish to edit.
+	 * @Param InSectionName - The section the property belongs to.
+	 * @Param InPropertyName - The name of the property that has been edited.
+	 * @Param InPropertyValue - The new value of the property that has been edited, or unset to remove the property.
+	 */
+	FSinglePropertyConfigHelper(const FString& InIniFilename, const FString& InSectionName, const FString& InPropertyName, const TOptional<FString>& InPropertyValue)
+		: IniFilename(InIniFilename)
+		, SectionName(InSectionName)
+		, PropertyName(InPropertyName)
+		, PropertyValue(InPropertyValue)
+	{
+		// Split the file into the necessary parts.
+		PopulateFileContentHelper();
+	}
+
+	/**
+	 * Setup this helper for writing a property to a static layer section (see ModifyAndWriteLayer)
+	 *
+	 * @Param InIniFilename - The disk location of the file we wish to edit.
+	 * @Param InSectionName - The section the property belongs to.
+	 * @Param InPropertyName - The name of the property that has been edited.
+	 * @Param InLayerSection - The section of a static layer that contains the value(s) to write out (needed to write arrays correctly)
+	 */
+	FSinglePropertyConfigHelper(const FString& InIniFilename, const FString& InSectionName, const FString& InPropertyName, FConfigCommandStreamSection* InLayerSection)
+		: IniFilename(InIniFilename)
+		, SectionName(InSectionName)
+		, PropertyName(InPropertyName)
+		, bUpdateLayer(true)
+		, LayerSection(InLayerSection)
+	{
+		// Split the file into the necessary parts.
+		PopulateFileContentHelper();
+	}
+
+	/**
+	 * Perform the action of updating the config file with the new property value.
+	 */
+	bool UpdateConfigFile()
+	{
+		UpdatePropertyInSection();
+		// Rebuild the file with the updated section.
+
+		FString NewFile = IniFileMakeup.BeforeSection + IniFileMakeup.Section + IniFileMakeup.AfterSection;
+		if (!NewFile.EndsWith(TEXT(LINE_TERMINATOR_ANSI LINE_TERMINATOR_ANSI)))
+		{
+			NewFile.AppendChars(LINE_TERMINATOR, TCString<TCHAR>::Strlen(LINE_TERMINATOR));
+		}
+		return SaveConfigFileWrapper(*IniFilename, NewFile);
+	}
+
+
+private:
+
+	/**
+	 * Clear any trailing whitespace from the end of the output.
+	 */
+	void ClearTrailingWhitespace(FString& InStr)
+	{
+		const FString Endl(LINE_TERMINATOR);
+		while (InStr.EndsWith(LINE_TERMINATOR, ESearchCase::CaseSensitive))
+		{
+			InStr.LeftChopInline(Endl.Len(), EAllowShrinking::No);
+		}
+	}
+
+	/**
+	 * Update the section with the new value for the property.
+	 */
+	void UpdatePropertyInSection()
+	{
+		FString UpdatedSection;
+		if (IniFileMakeup.Section.IsEmpty())
+		{
+			if (PropertyValue.IsSet() || bUpdateLayer)
+			{
+				const FString DecoratedSectionName = FString::Printf(TEXT("[%s]"), *SectionName);
+
+				ClearTrailingWhitespace(IniFileMakeup.BeforeSection);
+				UpdatedSection += LINE_TERMINATOR;
+				UpdatedSection += LINE_TERMINATOR;
+				UpdatedSection += DecoratedSectionName;
+				AppendPropertyLine(UpdatedSection);
+			}
+		}
+		else
+		{
+			FString SectionLine;
+			const TCHAR* Ptr = *IniFileMakeup.Section;
+			bool bUpdatedPropertyOnPass = false;
+			while (Ptr != nullptr && FParse::Line(&Ptr, SectionLine, true))
+			{
+				FString KeyAndEqual = PropertyName + TEXT("=");
+				if (SectionLine.Len() > 0)
+				{
+					if (SectionLine.StartsWith(KeyAndEqual) ||
+					(bUpdateLayer && CommandLookup.Contains(SectionLine[0]) && SectionLine.Mid(1).StartsWith(KeyAndEqual)))
+					{
+						if (!bUpdatedPropertyOnPass)
+						{
+							if (PropertyValue.IsSet() || bUpdateLayer)
+							{
+								AppendPropertyLine(UpdatedSection);
+							}
+						}
+						bUpdatedPropertyOnPass = true;
+					}
+					else
+					{
+						UpdatedSection += SectionLine;
+						UpdatedSection += LINE_TERMINATOR;
+					}
+				}
+				else
+				{
+					UpdatedSection += LINE_TERMINATOR;
+				}
+			}
+
+			// If the property wasnt found in the text of the existing section content,
+			// append it to the end of the section.
+			if (!bUpdatedPropertyOnPass && (bUpdateLayer || PropertyValue.IsSet()))
+			{
+				AppendPropertyLine(UpdatedSection);
+			}
+		}
+
+		UpdatedSection += LINE_TERMINATOR;
+		IniFileMakeup.Section = UpdatedSection;
+
+	}
+
+	/**
+	 * Split the file up into parts:
+	 * -> Before the section we wish to edit, which will remain unaltered,
+	 * ->-> The section we wish to edit, we only seek to edit the single property,
+	 * ->->-> After the section we wish to edit, which will remain unaltered.
+	 */
+	void PopulateFileContentHelper()
+	{
+		FString UnprocessedFileContents;
+		if (LoadConfigFileWrapper(*IniFilename, UnprocessedFileContents))
+		{
+			// Find the section in the file text.
+			const FString DecoratedSectionName = FString::Printf(TEXT("[%s]"), *SectionName);
+
+			const int32 DecoratedSectionNameStartIndex = UnprocessedFileContents.Find(DecoratedSectionName);
+			if (DecoratedSectionNameStartIndex != INDEX_NONE)
+			{
+				// If we found the section, cache off the file text before the section.
+				IniFileMakeup.BeforeSection = UnprocessedFileContents.Left(DecoratedSectionNameStartIndex);
+				UnprocessedFileContents.RemoveAt(0, IniFileMakeup.BeforeSection.Len());
+
+				// For the rest of the file, split it into the section we are editing and the rest of the file after.
+				const TCHAR* Ptr = UnprocessedFileContents.Len() > 0 ? *UnprocessedFileContents : nullptr;
+				FString NextUnprocessedLine;
+				bool bReachedNextSection = false;
+				while (Ptr != nullptr && FParse::Line(&Ptr, NextUnprocessedLine, true))
+				{
+					bReachedNextSection |= (NextUnprocessedLine.StartsWith(TEXT("[")) && NextUnprocessedLine != DecoratedSectionName);
+					if (bReachedNextSection)
+					{
+						IniFileMakeup.AfterSection += NextUnprocessedLine;
+						IniFileMakeup.AfterSection += LINE_TERMINATOR;
+					}
+					else
+					{
+						IniFileMakeup.Section += NextUnprocessedLine;
+						IniFileMakeup.Section += LINE_TERMINATOR;
+					}
+				}
+			}
+			else
+			{
+				IniFileMakeup.BeforeSection = UnprocessedFileContents;
+			}
+		}
+	}
+
+	/**
+	 * Append the property entry to the section
+	 */
+	void AppendPropertyLine(FString& PreText)
+	{
+		check(PropertyValue.IsSet() || bUpdateLayer);
+
+		// Make sure we dont leave much whitespace, and append the property name/value entry
+		ClearTrailingWhitespace(PreText);
+		PreText += LINE_TERMINATOR;
+
+		if (bUpdateLayer)
+		{
+			// get every value matching the key, as an array will have multiple, or we could have a -Foo=1, +Foo=2
+			TArray<FConfigValue*> Values;
+			LayerSection->MultiFindPointer(*PropertyName, Values, true);
+			for (const FConfigValue* Value : Values)
+			{
+				// export each one with a command/value
+				if (Value->ValueType != FConfigValue::EValueType::Set)
+				{
+					const TCHAR* Cmd = CommandLookup.FindKey(Value->ValueType);
+					PreText.AppendChar(*Cmd);
+				}
+				FConfigFile::AppendExportedPropertyLine(PreText, PropertyName, Value->GetSavedValueForWriting());
+			}
+		}
+		else
+		{
+			PreText += FConfigFile::GenerateExportedPropertyLine(PropertyName, PropertyValue.GetValue());
+		}
+	}
+
+
+private:
+	// The disk location of the ini file we seek to edit
+	FString IniFilename;
+
+	// The section in the config file
+	FString SectionName;
+
+	// The name of the property that has been changed
+	FString PropertyName;
+
+	// Setting when updating value(s) in a layer FConfigCommandStream
+	bool bUpdateLayer = false;
+	FConfigCommandStreamSection* LayerSection;
+
+	// The new value, in string format, of the property that has been changed
+	// This will be unset if the property has been removed from the config
+	TOptional<FString> PropertyValue;
+
+	// Helper struct that holds the makeup of the ini file.
+	struct IniFileContent
+	{
+		// The section we wish to edit
+		FString Section;
+
+		// The file contents before the section we are editing
+		FString BeforeSection;
+
+		// The file contents after the section we are editing
+		FString AfterSection;
+	} IniFileMakeup; // Instance of the helper to maintain file structure.
+};
+
+
+
 /*-----------------------------------------------------------------------------
 	FConfigSection
 -----------------------------------------------------------------------------*/
@@ -488,6 +922,104 @@ bool FConfigSection::HandleArrayOfKeyedStructsCommand(FName Key, FString&& Value
 	return bHandledWithKey;
 }
 
+bool FConfigSection::GetString(const TCHAR* Key, FString& Value) const
+{
+	if (const FConfigValue* ConfigValue = Find(FName(Key)))
+	{
+		Value = ConfigValue->GetValue();
+		return true;
+	}
+
+	return false;
+}
+
+bool FConfigSection::GetText(const TCHAR* Section, const TCHAR* Key, FText& Value) const
+{
+	if (const FConfigValue* ConfigValue = Find(FName(Key)))
+	{
+		return FTextStringHelper::ReadFromBuffer(*ConfigValue->GetValue(), Value, Section) != nullptr;
+	}
+
+	return false;
+}
+
+bool FConfigSection::GetInt(const TCHAR* Key, int32& Value) const
+{
+	FString Text;
+	if (GetString(Key, Text))
+	{
+		Value = FCString::Atoi(*Text);
+		return true;
+	}
+	return false;
+}
+
+bool FConfigSection::GetUInt(const TCHAR* Key, uint32& Value) const
+{
+	FString Text;
+	if (GetString(Key, Text))
+	{
+		Value = static_cast<uint32>(FCString::Atoi(*Text));
+		return true;
+	}
+	return false;
+}
+
+bool FConfigSection::GetFloat(const TCHAR* Key, float& Value) const
+{
+	FString Text;
+	if (GetString(Key, Text))
+	{
+		Value = FCString::Atof(*Text);
+		return true;
+	}
+	return false;
+}
+
+bool FConfigSection::GetDouble(const TCHAR* Key, double& Value) const
+{
+	FString Text;
+	if (GetString(Key, Text))
+	{
+		Value = FCString::Atof(*Text);
+		return true;
+	}
+	return false;
+}
+
+bool FConfigSection::GetInt64(const TCHAR* Key, int64& Value) const
+{
+	FString Text;
+	if (GetString(Key, Text))
+	{
+		Value = FCString::Atoi64(*Text);
+		return true;
+	}
+	return false;
+}
+
+bool FConfigSection::GetBool(const TCHAR* Key, bool& Value) const
+{
+	FString Text;
+	if (GetString(Key, Text))
+	{
+		Value = FCString::ToBool(*Text);
+		return true;
+	}
+	return false;
+}
+
+int32 FConfigSection::GetArray(const TCHAR* Key, TArray<FString>& Value) const
+{
+	const FName KeyName(Key);
+	Value.Empty();
+
+	MultiFind(KeyName, Value, true);
+
+	// if we have values, or we were initialized to empty
+	return Value.Num() || EmptyInitializedKeys.Contains(KeyName);
+}
+
 // Look through the file's per object config ArrayOfStruct keys and see if this section matches
 template<typename SectionType>
 void FixupArrayOfStructKeysForSection(SectionType* Section, const FString& SectionName, const TMap<FString, TMap<FName, FString> >& PerObjectConfigKeys)
@@ -504,180 +1036,6 @@ void FixupArrayOfStructKeysForSection(SectionType* Section, const FString& Secti
 	}
 }
 
-
-/**
- * Check if an ini file exists, allowing a delegate to determine if it will handle loading it
- */
-/*static*/ bool DoesConfigFileExistWrapper(const TCHAR* IniFile, const TSet<FString>* IniCacheSet, const TSet<FString>* PrimaryConfigFileCache, const TSet<FString>* SecondaryConfigFileCache)
-{
-	// will any delegates return contents via TSPreLoadConfigFileDelegate()?
-	int32 ResponderCount = 0;
-	FCoreDelegates::TSCountPreLoadConfigFileRespondersDelegate().Broadcast(IniFile, ResponderCount);
-
-	if (ResponderCount > 0)
-	{
-		return true;
-	}
-
-	FString IniFileString = IniFile;
-	if (OverrideFileFromCommandline(IniFileString))
-	{
-		return true;
-	}
-
-	// check staged cache (likely for plugin configs)
-	if (PrimaryConfigFileCache != nullptr || SecondaryConfigFileCache != nullptr)
-	{
-		return (PrimaryConfigFileCache && PrimaryConfigFileCache->Contains(IniFileString)) ||
-			(SecondaryConfigFileCache && SecondaryConfigFileCache->Contains(IniFileString));
-	}
-
-	// So far, testing on cooked consoles, cooked desktop, and the Editor
-	// works fine.
-	// However, there was an issue where INIs wouldn't be found during cooking,
-	// which would pass by silently. Realistically, in most cases this would never
-	// have caused an issue, but using FPlatformProperties::RequiresCookedData
-	// to prevent using the cache in that case ensures full consistency.
-	if (IniCacheSet && FPlatformProperties::RequiresCookedData())
-	{ 
-		const bool bFileExistsCached = IniCacheSet->Contains(IniFileString);
-
-		// This code can be uncommented if we expect there are INIs that are not being
-		// found in the cache.
-		/**
-		const bool bFileExistsCachedTest = IFileManager::Get().FileSize(IniFile) >= 0;
-		ensureMsgf(
-			bFileExistsCached == bFileExistsCachedTest,
-			TEXT("DoesConfigFileExistWrapper: InCache = %d, InFileSystem = %d, Name = %s, Configs = \n%s"),
-			!!bFileExistsCached,
-			!!bFileExistsCachedTest,
-			IniFile,
-			*FString::Join(*IniCacheSet, TEXT("\n"))
-		);
-		*/
-		
-		return bFileExistsCached;
-	}
-
-	// otherwise just look for the normal file to exist
-	UE_LOG(LogConfig, VeryVerbose, TEXT("Looking for a config file without a staged cache for %s"), IniFile);
-	const bool bFileExistsCached = IFileManager::Get().FileExists(IniFile);
-	return bFileExistsCached;
-}
-
-/**
- * Load ini file, but allowing a delegate to handle the loading instead of the standard file load
- */
-static bool LoadConfigFileWrapper(const TCHAR* IniFile, FString& Contents, bool bIsOverride = false)
-{
-	// We read the Base.ini and PluginBase.ini files many many times, so cache them
-	static FString BaseIniContents;
-	static FString PluginBaseIniContents;
-
-	const TCHAR* LastSlash = FCString::Strrchr(IniFile, '/');
-	if (LastSlash == nullptr)
-	{
-		LastSlash = FCString::Strrchr(IniFile, '\\');
-	}
-
-	bool bIsBaseIni = LastSlash != nullptr && FCString::Stricmp(LastSlash + 1, TEXT("Base.ini")) == 0;
-	if (bIsBaseIni && BaseIniContents.Len() > 0)
-	{
-		Contents = BaseIniContents;
-		return true;
-	}
-
-	bool bIsPluginBaseIni = LastSlash != nullptr && FCString::Stricmp(LastSlash + 1, TEXT("PluginBase.ini")) == 0;
-	if (bIsPluginBaseIni && PluginBaseIniContents.Len() > 0)
-	{
-		Contents = PluginBaseIniContents;
-		return true;
-	}
-
-	// let other systems load the file instead of the standard load below
-	FCoreDelegates::TSPreLoadConfigFileDelegate().Broadcast(IniFile, Contents);
-
-	// if this loaded any text, we are done, and we won't override the contents with standard ini file data
-	if (Contents.Len())
-	{
-		return true;
-	}
-
-#if ALLOW_INI_OVERRIDE_FROM_COMMANDLINE
-	if (bIsOverride)
-	{
-		// Make sure we bypass the pak layer because if our override is likely under root the pak layer will
-		// just resolve it even if it's an absolute path.
-
-		return FFileHelper::LoadFileToString(Contents, &IPlatformFile::GetPlatformPhysical(), IniFile);
-	}
-#endif
-
-	// note: we don't check if FileOperations are disabled because downloadable content calls this directly (which
-	// needs file ops), and the other caller of this is already checking for disabled file ops
-	// and don't read from the file, if the delegate got anything loaded
-	bool bResult = FFileHelper::LoadFileToString(Contents, IniFile);
-	if (bResult)
-	{
-		if (bIsBaseIni)
-		{
-			BaseIniContents = Contents;
-		}
-		else if (bIsPluginBaseIni)
-		{
-			PluginBaseIniContents = Contents;
-		}
-	}
-	return bResult;
-}
-
-/**
- * Save an ini file, with delegates also saving the file (its safe to allow both to happen, even tho loading doesn't behave this way)
- */
-static bool SaveConfigFileWrapper(const TCHAR* IniFile, const FString& Contents)
-{
-	TRACE_CPUPROFILER_EVENT_SCOPE(SaveConfigFileWrapper);
-
-	// let anyone that needs to save it, do so (counting how many did)
-	int32 SavedCount = 0;
-	FCoreDelegates::TSPreSaveConfigFileDelegate().Broadcast(IniFile, Contents, SavedCount);
-
-	// save it even if a delegate did as well
-	bool bLocalWriteSucceeded = false;
-
-	if (FConfigFile::WriteTempFileThenMove())
-	{
-		const FString BaseFilename = FPaths::GetBaseFilename(IniFile);
-		const FString TempFilename = FPaths::CreateTempFilename(*FPaths::ProjectSavedDir(), *BaseFilename.Left(32));
-		bLocalWriteSucceeded = FFileHelper::SaveStringToFile(Contents, *TempFilename, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
-		if (bLocalWriteSucceeded)
-		{
-			if (!IFileManager::Get().Move(IniFile, *TempFilename))
-			{
-				IFileManager::Get().Delete(*TempFilename);
-				bLocalWriteSucceeded = false;
-			}
-		}
-	}
-	else
-	{
-		bLocalWriteSucceeded = FFileHelper::SaveStringToFile(Contents, IniFile, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
-	}
-
-	// success is based on a delegate or file write working (or both)
-	return SavedCount > 0 || bLocalWriteSucceeded;
-}
-
-static bool DeleteConfigFileWrapper(const TCHAR* IniFile)
-{
-	TRACE_CPUPROFILER_EVENT_SCOPE(DeleteConfigFileWrapper);
-
-	bool bDeleted = false;
-	FCoreDelegates::TSPreDeleteConfigFileDelegate().Broadcast(IniFile, bDeleted);
-
-	bDeleted |= IFileManager::Get().Delete(IniFile);
-	return bDeleted;
-}
 
 static FConfigCommandStream CalculateDiff(const FConfigFile& First, const FConfigFile& Second, const FString& SingleSection=FString(), const FString& SingleProperty=FString())
 {
@@ -1113,11 +1471,6 @@ bool FConfigFile::operator!=( const FConfigFile& Other ) const
 	return ! (FConfigFile::operator==(Other));
 }
 
-FConfigSection* FConfigFile::FindOrAddSection(const FString& SectionName)
-{
-	return FindOrAddSectionInternal(SectionName);
-}
-
 FConfigSection* FConfigFile::FindOrAddSectionInternal(const FString& SectionName)
 {
 	FConfigSection* Section = FindInternal(SectionName);
@@ -1413,13 +1766,11 @@ void FConfigFile::ProcessCommand(FConfigSection* Section, FStringView SectionNam
 			break;
 		case FConfigValue::EValueType::Remove:
 			// Remove if present.
-			Section->RemoveSingle(Key, Value);
-			Section->CompactStable();
+			Section->RemoveSingleStable(Key, Value);
 			break;
 		case FConfigValue::EValueType::Clear:
 			// Remove if present.
-			Section->Remove(Key);
-			Section->CompactStable();
+			Section->RemoveStable(Key);
 			
 			// clear any empty initialization, which will reset it to using code defaults if nothing else adds anything else
 			Section->EmptyInitializedKeys.Remove(Key);
@@ -1429,8 +1780,7 @@ void FConfigFile::ProcessCommand(FConfigSection* Section, FStringView SectionNam
 			Section->EmptyInitializedKeys.Add(Key);
 			
 			// also clear any existing entries
-			Section->Remove(Key);
-			Section->CompactStable();
+			Section->RemoveStable(Key);
 			break;
 		case FConfigValue::EValueType::ArrayOfStructKey:
 			// track a key to show uniqueness for arrays of structs
@@ -1469,6 +1819,8 @@ static void ConditionalInitializeLoadType(FConfigCommandStream* File, UE::Config
 template<typename FileType>
 void FillFileFromBuffer(FileType* File, FStringView Buffer, bool bHandleSymbolCommands, const FString& FileHint)
 {
+	LLM_SCOPE(ELLMTag::ConfigSystem);
+
 	static const FName ConfigFileClassName = TEXT("ConfigFile");
 	const FName FileName = FName(*FileHint);
 	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(FileName, ELLMTagSet::Assets);
@@ -2218,7 +2570,7 @@ bool FConfigFile::IsADefaultIniWrite(const FString& Filename, int32& OutIniCombi
 		FString IniName = FPaths::GetCleanFilename(Filename);
 		for (const auto& HierarchyFileIt : Branch->Hierarchy)
 		{
-			if (FPaths::GetCleanFilename(HierarchyFileIt.Value) == IniName)
+			if (FPaths::GetCleanFilenameUtf8(HierarchyFileIt.Value) == IniName)
 			{
 				OutIniCombineThreshold = HierarchyFileIt.Key;
 				break;
@@ -2545,101 +2897,11 @@ void FConfigFile::Dump(FOutputDevice& Ar)
 	}
 }
 
-bool FConfigFile::GetString( const TCHAR* Section, const TCHAR* Key, FString& Value ) const
-{
-	const FConfigSection* Sec = FindSection( Section );
-	if( Sec == nullptr )
-	{
-		return false;
-	}
-	const FConfigValue* PairString = Sec->Find( Key );
-	if( PairString == nullptr )
-	{
-		return false;
-	}
-	Value = PairString->GetValue();
-	return true;
-}
-
-bool FConfigFile::GetText( const TCHAR* Section, const TCHAR* Key, FText& Value ) const
-{
-	const FConfigSection* Sec = FindSection( Section );
-	if( Sec == nullptr )
-	{
-		return false;
-	}
-	const FConfigValue* PairString = Sec->Find( Key );
-	if( PairString == nullptr )
-	{
-		return false;
-	}
-	return FTextStringHelper::ReadFromBuffer( *PairString->GetValue(), Value, Section ) != nullptr;
-}
-
-bool FConfigFile::GetInt(const TCHAR* Section, const TCHAR* Key, int32& Value) const
-{
-	FString Text;
-	if (GetString(Section, Key, Text))
-	{
-		Value = FCString::Atoi(*Text);
-		return true;
-	}
-	return false;
-}
-
-bool FConfigFile::GetFloat(const TCHAR* Section, const TCHAR* Key, float& Value) const
-{
-	FString Text;
-	if (GetString(Section, Key, Text))
-	{
-		Value = FCString::Atof(*Text);
-		return true;
-	}
-	return false;
-}
-
-bool FConfigFile::GetDouble(const TCHAR* Section, const TCHAR* Key, double& Value) const
-{
-	FString Text;
-	if (GetString(Section, Key, Text))
-	{
-		Value = FCString::Atod(*Text);
-		return true;
-	}
-	return false;
-}
-
-bool FConfigFile::GetInt64( const TCHAR* Section, const TCHAR* Key, int64& Value ) const
-{
-	FString Text; 
-	if( GetString( Section, Key, Text ) )
-	{
-		Value = FCString::Atoi64(*Text);
-		return true;
-	}
-	return false;
-}
-bool FConfigFile::GetBool(const TCHAR* Section, const TCHAR* Key, bool& Value ) const
-{
-	FString Text;
-	if ( GetString(Section, Key, Text ))
-	{
-		Value = FCString::ToBool(*Text);
-		return 1;
-	}
-	return 0;
-}
-
 int32 FConfigFile::GetArray(const TCHAR* Section, const TCHAR* Key, TArray<FString>& Value) const
 {
-	Value.Empty();
-	const FConfigSection* Sec = FindSection(Section);
-	FName KeyName(Key);
-	if (Sec != nullptr)
+	if (const FConfigSection* ConfigSection = FindSection(Section))
 	{
-		Sec->MultiFind(KeyName, Value, true);
-		// if we have values, or we were initialized to empty
-		return Value.Num() || Sec->EmptyInitializedKeys.Contains(KeyName);
+		return ConfigSection->GetArray(Key, Value);
 	}
 #if !UE_BUILD_SHIPPING
 	CheckLongSectionNames(Section, this);
@@ -2749,6 +3011,23 @@ void FConfigFile::SetArray(const TCHAR* SectionName, const TCHAR* Key, const TAr
 			Sec->Add(Key, FConfigValue(Value[i], FConfigValue::EValueType::ArrayAdd));
 		}
 	}
+}
+
+bool FConfigFile::SetInSection(const TCHAR* SectionName, FName Key, const FString& Value)
+{
+	FConfigSection* Section = FindOrAddSectionInternal(SectionName);
+	Section->Remove(Key);
+	Section->Add(Key, FConfigValue(Section, Key, Value));
+	Dirty = true;
+
+	if (ChangeTracker != nullptr)
+	{
+		FConfigCommandStreamSection* Sec = ChangeTracker->FindOrAddSectionInternal(SectionName);
+		Sec->Remove(Key);
+		Sec->Add(Key, FConfigValue(Value, FConfigValue::EValueType::Set));
+	}
+
+	return true;
 }
 
 bool FConfigFile::AddToSection(const TCHAR* SectionName, FName Key, const FString& Value)
@@ -2932,7 +3211,7 @@ static TArray<FString> GetSourceProperties(const FConfigFileHierarchy& SourceIni
 		HighestFileIndex = NextEntry > HighestFileIndex ? NextEntry : HighestFileIndex;
 	}
 
-	const FString& LastFileInHierarchy = SourceIniHierarchy.FindChecked(HighestFileIndex);
+	const FString LastFileInHierarchy = FString(SourceIniHierarchy.FindChecked(HighestFileIndex));
 	FConfigFile& DefaultConfigFile = Hierarchy.Add(LastFileInHierarchy, FConfigFile());
 
 	for (const auto& HierarchyFileIt : SourceIniHierarchy)
@@ -2942,7 +3221,7 @@ static TArray<FString> GetSourceProperties(const FConfigFileHierarchy& SourceIni
 		// we would be diffing against the same config we've just written to.
 		if (HierarchyFileIt.Key < IniCombineThreshold)
 		{
-			DefaultConfigFile.Combine(HierarchyFileIt.Value);
+			DefaultConfigFile.Combine(FString(HierarchyFileIt.Value));
 		}
 	}
 
@@ -2950,7 +3229,7 @@ static TArray<FString> GetSourceProperties(const FConfigFileHierarchy& SourceIni
 	// Note.	This compensates for an issue where strings in the hierarchy have a slightly different format
 	//			to how the config system wishes to serialize them.
 	TArray<FString> SourceArrayProperties;
-	Hierarchy.GetArray(*SectionName, *PropertyName, SourceArrayProperties, *LastFileInHierarchy);
+	Hierarchy.GetArray(*SectionName, *PropertyName, SourceArrayProperties, LastFileInHierarchy);
 
 	return SourceArrayProperties;
 }
@@ -3149,6 +3428,12 @@ bool FConfigBranch::AddDynamicLayersToHierarchy(const TArray<FString>& Filenames
 
 bool FConfigBranch::AddDynamicLayersToHierarchy(const TArray<FDynamicLayerInfo>& Layers, FConfigModificationTracker* ModificationTracker, TSet<FString>* GlobalConfigFileCache, TSet<FString>* PluginConfigFileCache, bool bForceFullDynamicLayerUpdate)
 {
+	LLM_SCOPE(ELLMTag::ConfigSystem);
+	if (bIsSafeUnloaded)
+	{
+		SafeReload();
+	}
+
 	static bool bDumpIniLoadInfo = FParse::Param(FCommandLine::Get(), TEXT("dumpiniloads"));
 
 	bool bFoundAFile = false;
@@ -3257,8 +3542,12 @@ bool FConfigBranch::AddDynamicLayersToHierarchy(const TArray<FDynamicLayerInfo>&
 	
 	if (AddedLayers.Num() > 0 || bForceFullDynamicLayerUpdate)
 	{
+		checkf(CommandLineOverrides.Num() == 0 || ReplayMethod != EBranchReplayMethod::NoReplay,
+			TEXT("The branch (%s) with commandline overrides must not have ReplayMethod of NoReplay!"), *IniName.ToString());
+
 		// if all were added at the end (or there's no replay), we can just apply them without rewinding
-		if (!bInsertedBeforeEnd && !bForceFullDynamicLayerUpdate)
+		// since commandline needs to trump the layers, we can't use this optimization if there are overrides
+		if (!bInsertedBeforeEnd && !bForceFullDynamicLayerUpdate && CommandLineOverrides.Num() == 0)
 		{
 			for (FConfigCommandStream* NewLayer : AddedLayers)
 			{
@@ -3276,6 +3565,7 @@ bool FConfigBranch::AddDynamicLayersToHierarchy(const TArray<FDynamicLayerInfo>&
 			{
 				FinalCombinedLayers.ApplyFile(*Node);
 			}
+			FinalCombinedLayers.ApplyFile(&CommandLineOverrides);
 			bool bOldSaveAllSections = InMemoryFile.bCanSaveAllSections;
 			InMemoryFile = FinalCombinedLayers;
 			InMemoryFile.bCanSaveAllSections = bOldSaveAllSections;
@@ -3293,6 +3583,12 @@ bool FConfigBranch::AddDynamicLayersToHierarchy(const TArray<FDynamicLayerInfo>&
 
 bool FConfigBranch::AddDynamicLayerStringToHierarchy(const FString& Filename, const FString& Contents, FName Tag, DynamicLayerPriority Priority, FConfigModificationTracker* ModificationTracker)
 {
+	LLM_SCOPE(ELLMTag::ConfigSystem);
+	if (bIsSafeUnloaded)
+	{
+		SafeReload();
+	}
+
 	bool bInsertedAtEnd = false;
 
 	// calculate a patch so we don't lose in-memory changes
@@ -3359,7 +3655,9 @@ bool FConfigBranch::AddDynamicLayerStringToHierarchy(const FString& Filename, co
 		}
 	}
 
-	if (!bInsertedAtEnd)
+	// if we inserted at the end, and there are no commandline options that need to stomp on layers,
+	// then there's a chance of optimization
+	if (!bInsertedAtEnd || CommandLineOverrides.Num() > 0)
 	{
 		// rebuild
 		FinalCombinedLayers = CombinedStaticLayers;
@@ -3367,6 +3665,7 @@ bool FConfigBranch::AddDynamicLayerStringToHierarchy(const FString& Filename, co
 		{
 			FinalCombinedLayers.ApplyFile(*Node);
 		}
+		FinalCombinedLayers.ApplyFile(&CommandLineOverrides);
 		bool bOldSaveAllSections = InMemoryFile.bCanSaveAllSections;
 		InMemoryFile = FinalCombinedLayers;
 		InMemoryFile.bCanSaveAllSections = bOldSaveAllSections;
@@ -3394,6 +3693,13 @@ bool FConfigBranch::RemoveDynamicLayerFromHierarchy(const FString& Filename, FCo
 
 bool FConfigBranch::RemoveDynamicLayersFromHierarchy(const TArray<FString>& Filenames, FConfigModificationTracker* ModificationTracker)
 {
+	LLM_SCOPE(ELLMTag::ConfigSystem);
+
+	if (bIsSafeUnloaded)
+	{
+		SafeReload();
+	}
+
 	if (ReplayMethod == EBranchReplayMethod::NoReplay)
 	{
 		UE_LOG(LogConfig, Warning, TEXT("Attempted to remove dynamic layer(s) from branch %s, but it is using NoReplay mode, so this cannot work. Skipping."), *IniName.ToString());
@@ -3431,6 +3737,7 @@ bool FConfigBranch::RemoveDynamicLayersFromHierarchy(const TArray<FString>& File
 	{
 		FinalCombinedLayers.ApplyFile(*Node);
 	}
+	FinalCombinedLayers.ApplyFile(&CommandLineOverrides);
 	bool bOldSaveAllSections = InMemoryFile.bCanSaveAllSections;
 	InMemoryFile = FinalCombinedLayers;
 	InMemoryFile.bCanSaveAllSections = bOldSaveAllSections;
@@ -3489,6 +3796,8 @@ void FConfigBranch::SafeUnload()
 
 void FConfigBranch::SafeReload()
 {
+	LLM_SCOPE(ELLMTag::ConfigSystem);
+
 	double StartTime = FPlatformTime::Seconds();
 
 	// read static layers back in from disk
@@ -3527,6 +3836,73 @@ void FConfigBranch::SafeReload()
 
 	UE_LOG(LogConfig, Log, TEXT("Branch '%s' had been unloaded. Reloading on-demand took %.2fms"), *IniName.ToString(), (FPlatformTime::Seconds() - StartTime) * 1000.0f);
 }
+
+void FConfigBranch::ReapplyLayers()
+{
+	// calculate a patch so we don't lose in-memory changes
+	FConfigCommandStream Patch = CalculateDiff(FinalCombinedLayers, InMemoryFile);
+
+	CombinedStaticLayers.Cleanup();
+	FinalCombinedLayers.Cleanup();
+	InMemoryFile.Cleanup();
+
+	for (TPair<FString, FConfigCommandStream>& Pair : StaticLayers)
+	{
+		CombinedStaticLayers.ApplyFile(&Pair.Value);
+	}
+
+	FinalCombinedLayers = CombinedStaticLayers;
+	for (DynamicLayerList::TIterator Node(DynamicLayers.GetHead()); Node; ++Node)
+	{
+		FinalCombinedLayers.ApplyFile(*Node);
+	}
+
+	FinalCombinedLayers.ApplyFile(&CommandLineOverrides);
+	InMemoryFile = FinalCombinedLayers;
+	InMemoryFile.ApplyFile(&Patch);
+}
+
+bool FConfigBranch::MergeStaticLayersUpTo(const FString& LayerSubstring, FConfigFile& OutFile) const
+{
+	for (const TPair<FString, FConfigCommandStream>& Pair : StaticLayers)
+	{
+		if (Pair.Key.Contains(LayerSubstring))
+		{
+			return true;
+		}
+		OutFile.ApplyFile(&Pair.Value);
+	}
+
+	return false;
+}
+
+bool FConfigBranch::MergeStaticLayersUpToAndIncluding(const FString& LayerSubstring, FConfigFile& OutFile) const
+{
+	for (const TPair<FString, FConfigCommandStream>& Pair : StaticLayers)
+	{
+		OutFile.ApplyFile(&Pair.Value);
+		if (Pair.Key.Contains(LayerSubstring))
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+const FConfigCommandStream* FConfigBranch::GetStaticLayer(const FString& LayerSubstring) const
+{
+	for (const TPair<FString, FConfigCommandStream>& Pair : StaticLayers)
+	{
+		if (Pair.Key.Contains(LayerSubstring))
+		{
+			return &Pair.Value;
+		}
+	}
+
+	return nullptr;
+}
+
 
 
 bool FConfigBranch::RemoveSection(const TCHAR* Section)
@@ -3687,9 +4063,11 @@ void FConfigCacheIni::Tick(float DeltaSeconds)
 	{
 		OtherFileToCheckForUnload = 0;
 	}
-	BranchesToCheck[1] = OtherFiles.FindRef(OtherFileNames[OtherFileToCheckForUnload++]);
-
-	checkf(OtherFileNames.Num() == OtherFiles.Num(), TEXT("OtherFiles and OtherFileNames are out of sync! %d other files, %d other file names!"), OtherFileNames.Num(), OtherFiles.Num());
+	{
+		UE::TScopeLock Lock(OtherFilesLock);
+		BranchesToCheck[1] = OtherFiles.FindRef(OtherFileNames[OtherFileToCheckForUnload++]);
+		checkf(OtherFileNames.Num() == OtherFiles.Num(), TEXT("OtherFiles and OtherFileNames are out of sync! %d other files, %d other file names!"), OtherFileNames.Num(), OtherFiles.Num());
+	}
 	
 	// now check for unused files
 	double Now = FPlatformTime::Seconds();
@@ -3737,6 +4115,7 @@ FConfigBranch* FConfigCacheIni::FindBranchWithNoReload(FName BaseIniName, const 
 	}
 	if (Branch == nullptr)
 	{
+		UE::TScopeLock Lock(OtherFilesLock);
 		Branch = OtherFiles.FindRef(Filename);
 		if (Branch == nullptr)
 		{
@@ -3792,6 +4171,8 @@ FConfigBranch& FConfigCacheIni::AddNewBranch(const FString& Filename)
 		FileAccess->OverrideFilenameToLoad = FName(FStringView(Filename));
 	}
 #endif
+	
+	UE::TScopeLock Lock(OtherFilesLock);
 	if (OtherFiles.Find(Filename) == nullptr)
 	{
 		OtherFileNames.Add(Filename);
@@ -3804,6 +4185,8 @@ FConfigBranch& FConfigCacheIni::AddNewBranch(const FString& Filename)
 
 int32 FConfigCacheIni::Remove(const FString& Filename)
 {
+	UE::TScopeLock Lock(OtherFilesLock);
+
 	OtherFileNames.Remove(Filename);
 	delete OtherFiles.FindRef(Filename);
 	return OtherFiles.Remove(Filename);
@@ -3819,6 +4202,7 @@ FConfigFile* FConfigCacheIni::FindConfigFile( const FString& Filename )
 	}
 	else
 	{
+		UE::TScopeLock Lock(OtherFilesLock);
 		Result = OtherFiles.FindRef(Filename);
 	}
 
@@ -3898,6 +4282,7 @@ FConfigFile* FConfigCacheIni::FindConfigFileWithBaseName(FName BaseName)
 	FConfigBranch* Result = KnownFiles.GetBranch(BaseName);
 	if (Result == nullptr)
 	{
+		UE::TScopeLock Lock(OtherFilesLock);
 		for (TPair<FString,FConfigBranch*>& CurrentFilePair : OtherFiles)
 		{
 			if (CurrentFilePair.Value->IniName == BaseName)
@@ -3938,6 +4323,9 @@ FConfigFile& FConfigCacheIni::Add(const FString& Filename, const FConfigFile& Fi
 		FileAccess->OverrideFilenameToLoad = FName(FStringView(Filename));
 	}
 #endif
+
+	UE::TScopeLock Lock(OtherFilesLock);
+
 	if (OtherFiles.Find(Filename) == nullptr)
 	{
 		OtherFileNames.Add(Filename);
@@ -3955,11 +4343,14 @@ bool FConfigCacheIni::ContainsConfigFile(const FConfigFile* ConfigFile) const
 	// since the point at which the caller received the ConfigFile pointer
 	// they are testing. It is the caller's responsibility to not try to hold
 	// on to the ConfigFile pointer during writes to this ConfigCacheIni
-	for (const TPair<FString, FConfigBranch*>& CurrentFilePair : OtherFiles)
 	{
-		if (ConfigFile == &CurrentFilePair.Value->InMemoryFile)
+		UE::TScopeLock Lock(OtherFilesLock);
+		for (const TPair<FString, FConfigBranch*>& CurrentFilePair : OtherFiles)
 		{
-			return true;
+			if (ConfigFile == &CurrentFilePair.Value->InMemoryFile)
+			{
+				return true;
+			}
 		}
 	}
 	// Check the known inis
@@ -3976,8 +4367,12 @@ bool FConfigCacheIni::ContainsConfigFile(const FConfigFile* ConfigFile) const
 
 
 TArray<FString> FConfigCacheIni::GetFilenames()
-{
-	TArray<FString> Result = OtherFileNames;
+{	
+	TArray<FString> Result;
+	{
+		UE::TScopeLock Lock(OtherFilesLock);
+		Result = OtherFileNames;
+	}
 
 	for (const FConfigBranch& Branch : KnownFiles.Branches)
 	{
@@ -4009,6 +4404,7 @@ void FConfigCacheIni::Flush(bool bRemoveFromCache, const FString& Filename )
 			}
 			else
 			{
+				UE::TScopeLock Lock(OtherFilesLock);
 				// flush all files
 				for (TPair<FString, FConfigBranch*>& Pair : OtherFiles)
 				{
@@ -4037,6 +4433,7 @@ void FConfigCacheIni::Flush(bool bRemoveFromCache, const FString& Filename )
 		}
 		else
 		{
+			UE::TScopeLock Lock(OtherFilesLock);
 			for (TPair<FString, FConfigBranch*>& It : OtherFiles)
 			{
 				delete It.Value;
@@ -4333,20 +4730,6 @@ bool FConfigCacheIni::GetSection( const TCHAR* Section, TArray<FString>& Result,
 	return true;
 }
 
-FConfigSection* FConfigCacheIni::GetSectionPrivate( const TCHAR* Section, const bool Force, const bool Const, const FString& Filename )
-{
-	FConfigSection* Sec = const_cast<FConfigSection*>(GetSection(Section, Force, Filename));
-	
-	// handle the non-const case
-	if ((!Const || Force) && Sec != nullptr)
-	{
-		FConfigFile* File = Find(Filename);
-		File->Dirty = true;
-	}
-
-	return Sec;
-}
-
 const FConfigSection* FConfigCacheIni::GetSection( const TCHAR* Section, const bool Force, const FString& Filename )
 {
 	FRemoteConfig::Get()->FinishRead(*Filename); // Ensure the remote file has been loaded and processed
@@ -4631,9 +5014,9 @@ static void DumpBranch(FOutputDevice& Ar, const FConfigBranch& Branch)
 	Ar.Logf(TEXT("Branch Name: %s"), *Branch.IniName.ToString());
 	Ar.Logf(TEXT("Branch Filename: %s"), *Branch.IniPath);
 	Ar.Logf(TEXT("Branch Static Hierarchy:"));
-	for (const TPair<int32, FString>& Pair: Branch.Hierarchy)
+	for (const TPair<int32, FUtf8String>& Pair: Branch.Hierarchy)
 	{
-		Ar.Logf(TEXT("  %s"), *Pair.Value);
+		Ar.Logf(TEXT("  %s"), *FString(Pair.Value));
 	}
 	if (Branch.DynamicLayers.GetHead())
 	{
@@ -4680,6 +5063,8 @@ void FConfigCacheIni::Dump(FOutputDevice& Ar, const TCHAR* BaseIniName)
 			DumpBranch(Ar, Branch);
 		}
 	}
+
+	UE::TScopeLock Lock(OtherFilesLock);
 
 	// sort the non-known files for easier diffing
 	TArray<FString> Keys;
@@ -5069,6 +5454,129 @@ void FConfigCacheIni::SetRotator
 }
 
 
+
+static FConfigCommandStream* FindStaticLayer(FConfigCacheIni* ConfigSystem, const FString& BranchFilename, const FString& LayerKeySubstring, FString& OutFilename, FConfigBranch*& OutBranch)
+{
+	OutBranch = ConfigSystem->FindBranch(*BranchFilename, BranchFilename);
+	if (OutBranch)
+	{
+		for (TPair<FString, FConfigCommandStream>& Pair : OutBranch->StaticLayers)
+		{
+			if (Pair.Key.Contains(LayerKeySubstring))
+			{
+				OutFilename = Pair.Key;
+				return &Pair.Value;
+			}
+		}
+
+		TUtf8StringBuilder<256> LayerKeySubstringUtf8(InPlace, LayerKeySubstring);
+
+		// we didn't find an existing layer, so look to see if we have a matching entry in the hierarchy and insert an empty layer for it
+		for (TPair<int32, FUtf8String>& IniFile : OutBranch->Hierarchy)
+		{
+			if (IniFile.Value.Contains(LayerKeySubstringUtf8))
+			{
+				int KeyToInsert = IniFile.Key;
+				FString FilenameToInsert = FString(IniFile.Value);
+				bool bInserted = false;
+
+				// now for the painful process of finding where to insert it into the static layers - and since we need it ordered
+				// we have to make an entire new map
+				TMap<FString, FConfigCommandStream> NewLayers;
+				FConfigCommandStream* NewLayer = nullptr;
+				for (TPair<FString, FConfigCommandStream>& Pair : OutBranch->StaticLayers)
+				{
+					// find the entry in the hierarchy that matches this layer filename
+					if (const int32* LayerKey = OutBranch->Hierarchy.FindKey(FUtf8String(Pair.Key)))
+					{
+						if (!bInserted && *LayerKey > KeyToInsert)
+						{
+							NewLayer = &NewLayers.Add(FilenameToInsert, FConfigCommandStream());
+							bInserted = true;
+						}
+						NewLayers.Add(Pair.Key, Pair.Value);
+					}
+				}
+
+				if (bInserted)
+				{
+					OutBranch->StaticLayers = NewLayers;
+					OutFilename = MoveTemp(FilenameToInsert);
+					return NewLayer;
+				}
+			}
+		}
+	}
+	return nullptr;
+}
+
+/**
+ * A wrapper function that finds a layer by name substring and section, calls a passed-in lambda to actually modify the section, writes
+ * changes to disk, then recalculates the in-memory config values
+ */
+static bool ModifyAndWriteLayer(FConfigCacheIni* ConfigSystem, const FString& SectionName, FName Key, const FString& BranchName, const FString& LayerSubstring,
+	bool bWriteFile, TFunction<void(const FConfigBranch*, FConfigCommandStreamSection*)> Modify)
+{
+	// if reapplying ends being slow, we will need to make this an option
+	const bool bReapplyLayers = true;
+
+	FString FilenameToWrite;
+	FConfigBranch* Branch;
+	if (FConfigCommandStream* Layer = FindStaticLayer(ConfigSystem, BranchName, LayerSubstring, FilenameToWrite, Branch))
+	{
+		FConfigCommandStreamSection* Sec = Layer->FindOrAddSectionInternal(SectionName);
+		Modify(Branch, Sec);
+
+		if (bWriteFile)
+		{
+			FSinglePropertyConfigHelper Writer(FilenameToWrite, SectionName, Key.ToString(), Sec);
+			Writer.UpdateConfigFile();
+		}
+
+		if (bReapplyLayers)
+		{
+			Branch->ReapplyLayers();
+		}
+
+		return true;
+	}
+
+	return false;
+}
+
+
+bool FConfigCacheIni::SetInSection(const TCHAR* Section, FName Key, const FString& Value, const FString& Filename)
+{
+	if (FConfigFile* File = Find(*Filename))
+	{
+		return File->SetInSection(Section, Key, Value);
+	}
+	return false;
+}
+
+bool FConfigCacheIni::SetInSectionOfStaticLayer(const TCHAR* Section, FName Key, const FString& Value, const FString& BranchName, const FString& LayerSubstring, bool bWriteFile)
+{
+	return ModifyAndWriteLayer(this, Section, Key, BranchName, LayerSubstring, bWriteFile, 
+		[Value, Key](const FConfigBranch* Branch, FConfigCommandStreamSection* Sec)
+		{
+			// look for an existing value to replace (to maintain order)
+			TArray<FConfigValue*> ExistingValues;
+			Sec->MultiFindPointer(Key, ExistingValues);
+			if (ExistingValues.Num() == 1)
+			{
+				*ExistingValues[0] = FConfigValue(Value, FConfigValue::EValueType::Set);
+			}
+			// otherwise remove any that are there, and add to the end (we don't try to maintain
+			// order in the rare case there is an array and we are replacing with a single)
+			else
+			{
+				Sec->Remove(Key);
+				Sec->Add(Key, FConfigValue(Value, FConfigValue::EValueType::Set));
+			}
+		});
+}
+
+
 bool FConfigCacheIni::AddToSection(const TCHAR* Section, FName Key, const FString& Value, const FString& Filename)
 {
 	if (FConfigFile* File = Find(*Filename))
@@ -5076,6 +5584,15 @@ bool FConfigCacheIni::AddToSection(const TCHAR* Section, FName Key, const FStrin
 		return File->AddToSection(Section, Key, Value);
 	}
 	return false;
+}
+
+bool FConfigCacheIni::AddToSectionOfStaticLayer(const TCHAR* Section, FName Key, const FString& Value, const FString& BranchName, const FString& LayerSubstring, bool bWriteFile)
+{
+	return ModifyAndWriteLayer(this, Section, Key, BranchName, LayerSubstring, bWriteFile,
+		[Value, Key](const FConfigBranch* Branch, FConfigCommandStreamSection* Sec)
+		{
+			Sec->Add(Key, FConfigValue(Value, FConfigValue::EValueType::ArrayAdd));
+		});
 }
 
 bool FConfigCacheIni::AddUniqueToSection(const TCHAR* Section, FName Key, const FString& Value, const FString& Filename)
@@ -5087,6 +5604,15 @@ bool FConfigCacheIni::AddUniqueToSection(const TCHAR* Section, FName Key, const 
 	return false;
 }
 
+bool FConfigCacheIni::AddUniqueToSectionOfStaticLayer(const TCHAR* Section, FName Key, const FString& Value, const FString& BranchName, const FString& LayerSubstring, bool bWriteFile)
+{
+	return ModifyAndWriteLayer(this, Section, Key, BranchName, LayerSubstring, bWriteFile,
+		[Value, Key](const FConfigBranch* Branch, FConfigCommandStreamSection* Sec)
+		{
+			Sec->Add(Key, FConfigValue(Value, FConfigValue::EValueType::ArrayAddUnique));
+		});
+}
+
 bool FConfigCacheIni::RemoveKeyFromSection(const TCHAR* Section, FName Key, const FString& Filename)
 {
 	if (FConfigFile* File = Find(*Filename))
@@ -5094,6 +5620,16 @@ bool FConfigCacheIni::RemoveKeyFromSection(const TCHAR* Section, FName Key, cons
 		return File->RemoveKeyFromSection(Section, Key);
 	}
 	return false;
+}
+
+bool FConfigCacheIni::RemoveKeyFromSectionOfStaticLayer(const TCHAR* Section, FName Key, const FString& BranchName, const FString& LayerSubstring, bool bWriteFile)
+{
+	return ModifyAndWriteLayer(this, Section, Key, BranchName, LayerSubstring, bWriteFile,
+		[Key](const FConfigBranch* Branch, FConfigCommandStreamSection* Sec)
+		{
+			Sec->Remove(Key);
+			Sec->Add(Key, FConfigValue(TEXT("__Clear__"), FConfigValue::EValueType::Clear));
+		});
 }
 
 bool FConfigCacheIni::RemoveFromSection(const TCHAR* Section, FName Key, const FString& Value, const FString& Filename)
@@ -5105,6 +5641,16 @@ bool FConfigCacheIni::RemoveFromSection(const TCHAR* Section, FName Key, const F
 	return false;
 }
 
+bool FConfigCacheIni::RemoveFromSectionOfStaticLayer(const TCHAR* Section, FName Key, const FString& Value, const FString& BranchName, const FString& LayerSubstring, bool bWriteFile)
+{
+	return ModifyAndWriteLayer(this, Section, Key, BranchName, LayerSubstring, bWriteFile,
+		[Key, Value](const FConfigBranch* Branch, FConfigCommandStreamSection* Sec)
+		{
+			Sec->Remove(Key);
+			Sec->Add(Key, FConfigValue(Value, FConfigValue::EValueType::Remove));
+		});
+}
+
 bool FConfigCacheIni::ResetKeyInSection(const TCHAR* Section, FName Key, const FString& Filename)
 {
 	if (FConfigFile* File = Find(*Filename))
@@ -5113,6 +5659,76 @@ bool FConfigCacheIni::ResetKeyInSection(const TCHAR* Section, FName Key, const F
 	}
 	return false;
 }
+
+bool FConfigCacheIni::ResetKeyInSectionOfStaticLayer(const TCHAR* Section, FName Key, const FString& BranchName, const FString& LayerSubstring, bool bWriteFile)
+{
+	return ModifyAndWriteLayer(this, Section, Key, BranchName, LayerSubstring, bWriteFile,
+		[Key](const FConfigBranch* Branch, FConfigCommandStreamSection* Sec)
+		{
+			Sec->Remove(Key);
+		});
+}
+
+bool FConfigCacheIni::SetArrayInSectionOfStaticLayer(const TCHAR* Section, FName Key, const TArray<FString>& Values, bool bClearArray, const FString& BranchName, const FString& LayerSubstring, bool bWriteFile)
+{
+	return ModifyAndWriteLayer(this, Section, Key, BranchName, LayerSubstring, bWriteFile,
+		[Section, Key, Values, bClearArray, LayerSubstring](const FConfigBranch* Branch, FConfigCommandStreamSection* Sec)
+		{
+			// we always start this section over 
+			Sec->Remove(Key);
+			if (bClearArray)
+			{
+				Sec->Add(Key, FConfigValue(TEXT("___Clear___"), FConfigValue::EValueType::Clear));
+				for (const FString& Value : Values)
+				{
+					Sec->Add(Key, FConfigValue(Value, FConfigValue::EValueType::ArrayAddUnique));
+				}
+			}
+			else
+			{
+				// look one layer down, so we can minimize the operations needed to get tot he passed in array
+				FConfigFile ValuesBeforeLayer;
+				Branch->MergeStaticLayersUpTo(LayerSubstring, ValuesBeforeLayer);
+				TArray<const FConfigValue*> ParentValues;
+				if (const FConfigSection* ParentSection = ValuesBeforeLayer.FindSection(Section))
+				{
+					ParentSection->MultiFindPointer(Key, ParentValues, true);
+				}
+
+				TArray<FString> ValuesToAdd;
+				for (const FString& Value : Values)
+				{
+					bool bFound = false;
+					for (const FConfigValue* ParentValue : ParentValues)
+					{
+						if (ParentValue->GetValueForWriting() == Value)
+						{
+							ParentValues.Remove(ParentValue);
+							bFound = true;
+							break;
+						}
+					}
+					if (!bFound)
+					{
+						ValuesToAdd.Add(Value);
+					}
+				}
+
+				// any remaining existing value needs to be removed
+				// @todo: this needs testing with expanion variables - we probably had unexpanded values coming in, in which case we never want to expand - hard to say
+				for (const FConfigValue* ParentValue : ParentValues)
+				{
+					Sec->Add(Key, FConfigValue(ParentValue->GetSavedValueForWriting(), FConfigValue::EValueType::Remove));
+				}
+				for (const FString& Value : ValuesToAdd)
+				{
+					Sec->Add(Key, FConfigValue(Value, FConfigValue::EValueType::ArrayAddUnique));
+				}
+			}
+		});
+}
+
+
 
 /**
  * Archive for counting config file memory usage.
@@ -5268,6 +5884,7 @@ struct FConfigMemoryData
  */
 void FConfigCacheIni::ShowMemoryUsage( FOutputDevice& Ar )
 {
+	UE::TScopeLock Lock(OtherFilesLock);
 	FConfigMemoryData ConfigCacheMemoryData;
 
 	for (TPair<FString, FConfigBranch*>& Pair : OtherFiles)
@@ -5330,6 +5947,8 @@ void FConfigCacheIni::ShowMemoryUsage( FOutputDevice& Ar )
 
 SIZE_T FConfigCacheIni::GetMaxMemoryUsage()
 {
+	UE::TScopeLock Lock(OtherFilesLock);
+
 	// record the memory used by the FConfigCacheIni's TMap
 	FArchiveCountConfigMem MemAr;
 	OtherFiles.CountBytes(MemAr);
@@ -6204,208 +6823,6 @@ void FConfigFile::UpdateSections(const TCHAR* DiskFilename, const TCHAR* IniRoot
 }
 
 
-/**
- * Functionality to assist with updating a config file with one property value change.
- */
-class FSinglePropertyConfigHelper
-{
-public:
-	
-
-	/**
-	 * We need certain information for the helper to be useful.
-	 *
-	 * @Param InIniFilename - The disk location of the file we wish to edit.
-	 * @Param InSectionName - The section the property belongs to.
-	 * @Param InPropertyName - The name of the property that has been edited.
-	 * @Param InPropertyValue - The new value of the property that has been edited, or unset to remove the property.
-	 */
-	FSinglePropertyConfigHelper(const FString& InIniFilename, const FString& InSectionName, const FString& InPropertyName, const TOptional<FString>& InPropertyValue)
-		: IniFilename(InIniFilename)
-		, SectionName(InSectionName)
-		, PropertyName(InPropertyName)
-		, PropertyValue(InPropertyValue)
-	{
-		// Split the file into the necessary parts.
-		PopulateFileContentHelper();
-	}
-
-	/**
-	 * Perform the action of updating the config file with the new property value.
-	 */
-	bool UpdateConfigFile()
-	{
-		UpdatePropertyInSection();
-		// Rebuild the file with the updated section.
-
-		FString NewFile = IniFileMakeup.BeforeSection + IniFileMakeup.Section + IniFileMakeup.AfterSection;
-		if (!NewFile.EndsWith(TEXT(LINE_TERMINATOR_ANSI LINE_TERMINATOR_ANSI)))
-		{
-			NewFile.AppendChars(LINE_TERMINATOR, TCString<TCHAR>::Strlen(LINE_TERMINATOR));
-		}
-		return SaveConfigFileWrapper(*IniFilename, NewFile);
-	}
-
-
-private:
-
-	/**
-	 * Clear any trailing whitespace from the end of the output.
-	 */
-	void ClearTrailingWhitespace(FString& InStr)
-	{
-		const FString Endl(LINE_TERMINATOR);
-		while (InStr.EndsWith(LINE_TERMINATOR, ESearchCase::CaseSensitive))
-		{
-			InStr.LeftChopInline(Endl.Len(), EAllowShrinking::No);
-		}
-	}
-	
-	/**
-	 * Update the section with the new value for the property.
-	 */
-	void UpdatePropertyInSection()
-	{
-		FString UpdatedSection;
-		if (IniFileMakeup.Section.IsEmpty())
-		{
-			if (PropertyValue.IsSet())
-			{
-				const FString DecoratedSectionName = FString::Printf(TEXT("[%s]"), *SectionName);
-
-				ClearTrailingWhitespace(IniFileMakeup.BeforeSection);
-				UpdatedSection += LINE_TERMINATOR;
-				UpdatedSection += LINE_TERMINATOR;
-				UpdatedSection += DecoratedSectionName;
-				AppendPropertyLine(UpdatedSection);
-			}
-		}
-		else
-		{
-			FString SectionLine;
-			const TCHAR* Ptr = *IniFileMakeup.Section;
-			bool bUpdatedPropertyOnPass = false;
-			while (Ptr != nullptr && FParse::Line(&Ptr, SectionLine, true))
-			{
-				if (SectionLine.StartsWith(FString::Printf(TEXT("%s="), *PropertyName)))
-				{
-					if (PropertyValue.IsSet())
-					{
-						UpdatedSection += FConfigFile::GenerateExportedPropertyLine(PropertyName, PropertyValue.GetValue());
-					}
-					bUpdatedPropertyOnPass = true;
-				}
-				else
-				{
-					UpdatedSection += SectionLine;
-					UpdatedSection += LINE_TERMINATOR;
-				}
-			}
-
-			// If the property wasnt found in the text of the existing section content,
-			// append it to the end of the section.
-			if (!bUpdatedPropertyOnPass && PropertyValue.IsSet())
-			{
-				AppendPropertyLine(UpdatedSection);
-			}
-			else
-			{
-				UpdatedSection += LINE_TERMINATOR;
-			}
-		}
-
-		IniFileMakeup.Section = UpdatedSection;
-	}
-	
-	/**
-	 * Split the file up into parts:
-	 * -> Before the section we wish to edit, which will remain unaltered,
-	 * ->-> The section we wish to edit, we only seek to edit the single property,
-	 * ->->-> After the section we wish to edit, which will remain unaltered.
-	 */
-	void PopulateFileContentHelper()
-	{
-		FString UnprocessedFileContents;
-		if (LoadConfigFileWrapper(*IniFilename, UnprocessedFileContents))
-		{
-			// Find the section in the file text.
-			const FString DecoratedSectionName = FString::Printf(TEXT("[%s]"), *SectionName);
-
-			const int32 DecoratedSectionNameStartIndex = UnprocessedFileContents.Find(DecoratedSectionName);
-			if (DecoratedSectionNameStartIndex != INDEX_NONE)
-			{
-				// If we found the section, cache off the file text before the section.
-				IniFileMakeup.BeforeSection = UnprocessedFileContents.Left(DecoratedSectionNameStartIndex);
-				UnprocessedFileContents.RemoveAt(0, IniFileMakeup.BeforeSection.Len());
-
-				// For the rest of the file, split it into the section we are editing and the rest of the file after.
-				const TCHAR* Ptr = UnprocessedFileContents.Len() > 0 ? *UnprocessedFileContents : nullptr;
-				FString NextUnprocessedLine;
-				bool bReachedNextSection = false;
-				while (Ptr != nullptr && FParse::Line(&Ptr, NextUnprocessedLine, true))
-				{
-					bReachedNextSection |= (NextUnprocessedLine.StartsWith(TEXT("[")) && NextUnprocessedLine != DecoratedSectionName);
-					if (bReachedNextSection)
-					{
-						IniFileMakeup.AfterSection += NextUnprocessedLine;
-						IniFileMakeup.AfterSection += LINE_TERMINATOR;
-					}
-					else
-					{
-						IniFileMakeup.Section += NextUnprocessedLine;
-						IniFileMakeup.Section += LINE_TERMINATOR;
-					}
-				}
-			}
-			else
-			{
-				IniFileMakeup.BeforeSection = UnprocessedFileContents;
-			}
-		}
-	}
-	
-	/**
-	 * Append the property entry to the section
-	 */
-	void AppendPropertyLine(FString& PreText)
-	{
-		check(PropertyValue.IsSet());
-		
-		// Make sure we dont leave much whitespace, and append the property name/value entry
-		ClearTrailingWhitespace(PreText);
-		PreText += LINE_TERMINATOR;
-		PreText += FConfigFile::GenerateExportedPropertyLine(PropertyName, PropertyValue.GetValue());
-		PreText += LINE_TERMINATOR;
-	}
-
-
-private:
-	// The disk location of the ini file we seek to edit
-	FString IniFilename;
-
-	// The section in the config file
-	FString SectionName;
-
-	// The name of the property that has been changed
-	FString PropertyName;
-
-	// The new value, in string format, of the property that has been changed
-	// This will be unset if the property has been removed from the config
-	TOptional<FString> PropertyValue;
-
-	// Helper struct that holds the makeup of the ini file.
-	struct IniFileContent
-	{
-		// The section we wish to edit
-		FString Section;
-
-		// The file contents before the section we are editing
-		FString BeforeSection;
-
-		// The file contents after the section we are editing
-		FString AfterSection;
-	} IniFileMakeup; // Instance of the helper to maintain file structure.
-};
 
 
 bool FConfigFile::UpdateSinglePropertyInSection(const TCHAR* DiskFilename, const TCHAR* PropertyName, const TCHAR* SectionName)
@@ -6475,6 +6892,7 @@ void FConfigCacheIni::RemoveMultipleTagsFromAllBranches(const TArray<FName>& Tag
 
 void FConfigCacheIni::AddPluginsToBranches(const TArray<FName>& PluginNames, FConfigModificationTracker* ModificationTracker)
 {
+	LLM_SCOPE(ELLMTag::ConfigSystem);
 	// @todo make sure we are still pending
 	
 	TMap<FConfigBranch*, TArray<FDynamicLayerInfo>> AllDynamicLayers;
@@ -6733,32 +7151,28 @@ FConfigCacheIni* FConfigCacheIni::ForPlatform(FName PlatformName)
 	FConfigCacheIni* PlatformConfig = nullptr;
 	TArray<FName> PendingModificationPlugins;
 
+	// protect against other threads clearing the array, or two threads trying to read in a missing platform at the same time
+	FScopeLock Lock(&ConfigForPlatformLock);
+
+	PlatformConfig = ConfigForPlatform.FindRef(PlatformName);
+
+	// read any missing platform configs now, on demand (this will happen when WITH_EDITOR is 0)
+	if (PlatformConfig == nullptr)
 	{
-		// protect against other threads clearing the array, or two threads trying to read in a missing platform at the same time
-		FScopeLock Lock(&ConfigForPlatformLock);
+		double Start = FPlatformTime::Seconds();
 
-		PlatformConfig = ConfigForPlatform.FindRef(PlatformName);
+		PlatformConfig = ConfigForPlatform.Add(PlatformName, new FConfigCacheIni(EConfigCacheType::Temporary, PlatformName, true /* bInGloballyRegistered */));
+		FConfigContext Context = FConfigContext::ReadIntoConfigSystem(PlatformConfig, PlatformName.ToString());
+		InitializeKnownConfigFiles(Context);
 
-		// read any missing platform configs now, on demand (this will happen when WITH_EDITOR is 0)
-		if (PlatformConfig == nullptr)
-		{
-			double Start = FPlatformTime::Seconds();
-
-			PlatformConfig = ConfigForPlatform.Add(PlatformName, new FConfigCacheIni(EConfigCacheType::Temporary, PlatformName, true /* bInGloballyRegistered */));
-			FConfigContext Context = FConfigContext::ReadIntoConfigSystem(PlatformConfig, PlatformName.ToString());
-			InitializeKnownConfigFiles(Context);
-
-			UE_LOG(LogConfig, Display, TEXT("Read in platform %s ini files took %.2f seconds"), *PlatformName.ToString(), FPlatformTime::Seconds() - Start);
-		}
-
-		PendingModificationPlugins = MoveTemp(PlatformConfig->PendingModificationPlugins);
-		PlatformConfig->PendingModificationPlugins.Empty();
+		UE_LOG(LogConfig, Display, TEXT("Read in platform %s ini files took %.2f seconds"), *PlatformName.ToString(), FPlatformTime::Seconds() - Start);
 	}
 
-	{
-		// delayed plugin injection
-		PlatformConfig->AddPluginsToBranches(PendingModificationPlugins, nullptr);
-	}
+	PendingModificationPlugins = MoveTemp(PlatformConfig->PendingModificationPlugins);
+	PlatformConfig->PendingModificationPlugins.Empty();
+
+	// delayed plugin injection
+	PlatformConfig->AddPluginsToBranches(PendingModificationPlugins, nullptr);
 
 	return PlatformConfig;
 
@@ -7220,6 +7634,164 @@ class FIniExec : public FSelfRegisteringExec
 #endif
 			}
 			delete CSV;
+		}
+
+		if (FParse::Command(&Cmd, TEXT("Lint")))
+		{
+			FString BranchName;
+
+			if (!FParse::Token(Cmd, BranchName, true))
+			{
+				Ar.Logf(TEXT("Usage: config lint <branch> [platform] [-SameAsPrevious] [-MissingBase] [-ArrayDuplicate]\nIf no - options are specified, all issues will be shown"));
+			}
+			else
+			{
+				FString PlatformNameString;
+				FName PlatformName = FPlatformProperties::IniPlatformName();
+				if (FParse::Token(Cmd, PlatformNameString, true))
+				{
+					if (!PlatformNameString.StartsWith("-"))
+					{
+						PlatformName = *PlatformNameString;
+					}
+				}
+				bool bShowSameAsPrevious = FParse::Param(Cmd, TEXT("-SameAsPrevious"));
+				bool bShowMissingDefault = FParse::Param(Cmd, TEXT("-MissingBase"));
+				bool bShowArrayDuplicates = FParse::Param(Cmd, TEXT("-ArrayDuplicate"));
+				// if none specified, do all
+				if (!bShowSameAsPrevious && !bShowMissingDefault && !bShowArrayDuplicates)
+				{
+					bShowSameAsPrevious = bShowMissingDefault = bShowArrayDuplicates = true;
+				}
+
+
+				FConfigCacheIni ConfigSystem(EConfigCacheType::Temporary, PlatformName);
+				FConfigContext Context = FConfigContext::ReadIntoConfigSystem(&ConfigSystem, PlatformNameString);
+				Context.Load(*BranchName);
+
+				FConfigBranch* Branch = ConfigSystem.FindBranch(*BranchName, BranchName);
+				if (!Branch)
+				{
+					Ar.Logf(TEXT("Unknown branch %s"), *BranchName);
+					return true;
+				}
+
+				auto LogHeaders = [&Ar]( bool& bShownFileHeader, bool& bShownSectionHeader, const FString& Filename, const FString& SectionName)
+					{
+						bool bIsFirstSection = false;
+						if (!bShownFileHeader)
+						{
+							Ar.Logf(TEXT("-------------------------------------------------------------"));
+							Ar.Logf(TEXT("%s:"), *Filename);
+							bShownFileHeader = true;
+							bIsFirstSection = true;
+						}
+						if (!bShownSectionHeader)
+						{
+							if (!bIsFirstSection)
+							{
+								Ar.Logf(TEXT("  "));
+							}
+							Ar.Logf(TEXT("  [%s]"), *SectionName);
+							bShownSectionHeader = true;
+						}
+					};
+
+				FConfigFile BaseLayer;
+				FConfigFile PreviousLayer;
+				// now walk the hierarchy, diffing things
+				bool bTrueBaseFound = false;
+				bool bBranchBaseFound = false;
+				for (const TPair<int32, FUtf8String>& Pair : Branch->Hierarchy)
+				{
+					const FString Value = FString(Pair.Value);
+
+					if (!bTrueBaseFound)
+					{
+						// prime the layers with the first, mainly empty layer
+						Branch->MergeStaticLayersUpToAndIncluding(Value, PreviousLayer);
+						bTrueBaseFound = true;
+						continue;
+					}
+
+					FConfigFile CurrentCombinedLayer;
+					Branch->MergeStaticLayersUpToAndIncluding(Value, CurrentCombinedLayer);
+					if (!bBranchBaseFound)
+					{
+						BaseLayer = CurrentCombinedLayer;
+						PreviousLayer = CurrentCombinedLayer;
+
+						// don't do much here, no need to lint against the true base
+						bBranchBaseFound = true;
+						continue;
+					}
+
+					
+					const FConfigCommandStream* CurrentLayer = Branch->GetStaticLayer(Value);
+					if (CurrentLayer == nullptr)
+					{
+						// most layers won't exist
+						continue;
+					}
+
+					bool bShownFileHeader = false;
+					// now walk over everthing, and make sure they don't match previous layer, and that they were in the base layer to be initialized correctly
+					for (const TPair<FString, FConfigCommandStreamSection>& SectionPair : *CurrentLayer)
+					{
+						bool bShownSectionHeader = false;
+						TMap<FString, uint8> AddRemoveValues;
+						const FConfigSection* PreviousSection = PreviousLayer.FindSection(SectionPair.Key);
+
+						for (const TPair<FName, FConfigValue>& ValuePair : SectionPair.Value)
+						{
+							if (ValuePair.Value.ValueType == FConfigValue::EValueType::Set)
+							{
+								const FConfigValue* PreviousValue = PreviousSection ? PreviousSection->Find(ValuePair.Key) : nullptr;
+								if (PreviousValue == nullptr)
+								{
+									if (bShowMissingDefault)
+									{
+										LogHeaders(bShownFileHeader, bShownSectionHeader, Value, SectionPair.Key);
+										Ar.Logf(TEXT("  %s -- No Default in Base"), *ValuePair.Key.ToString());
+									}
+								}
+								else if (PreviousValue->GetSavedValueForWriting() == ValuePair.Value.GetSavedValueForWriting())
+								{
+									if (bShowSameAsPrevious)
+									{
+										LogHeaders(bShownFileHeader, bShownSectionHeader, Value, SectionPair.Key);
+										Ar.Logf(TEXT("  %s -- Identical To Previous"), *ValuePair.Key.ToString());
+									}
+								}
+							}
+							else if (ValuePair.Value.ValueType == FConfigValue::EValueType::ArrayAddUnique)
+							{
+								uint8& Flags = AddRemoveValues.FindOrAdd(ValuePair.Value.GetSavedValueForWriting());
+								Flags |= 1;
+							}
+							else if (ValuePair.Value.ValueType == FConfigValue::EValueType::Remove)
+							{
+								uint8& Flags = AddRemoveValues.FindOrAdd(ValuePair.Value.GetSavedValueForWriting());
+								Flags |= 2;
+							}
+						}
+
+						if (bShowArrayDuplicates)
+						{
+							for (const TPair<FString, uint8>& AddRemovePair : AddRemoveValues)
+							{
+								if (AddRemovePair.Value == 3)
+								{
+									LogHeaders(bShownFileHeader, bShownSectionHeader, Value, SectionPair.Key);
+									Ar.Logf(TEXT("  %s -- Has Add and Remove"), *AddRemovePair.Key);
+								}
+							}
+						}
+					};
+
+					PreviousLayer = CurrentCombinedLayer;
+				}
+			}
 		}
 
 		return true;

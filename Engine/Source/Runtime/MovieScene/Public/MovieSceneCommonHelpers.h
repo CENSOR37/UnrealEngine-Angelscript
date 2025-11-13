@@ -10,6 +10,8 @@
 #include "Misc/FrameNumber.h"
 #include "UObject/WeakFieldPtr.h"
 
+#include "TrackInstancePropertyBindings.h"  // For backwards compatibility
+
 class AActor;
 class UCameraComponent;
 class UMovieScene;
@@ -22,6 +24,8 @@ template <class TClass> class TSubclassOf;
 class UMovieSceneCustomBinding;
 struct FRichCurve;
 enum class EMovieSceneKeyInterpolation : uint8;
+struct FMovieSceneChannel;
+struct FMovieSceneChannelMetaData;
 struct FMovieSceneSequenceID;
 class UMovieSceneCondition;
 class UMovieSceneTrack;
@@ -51,6 +55,11 @@ public:
 		class USceneComponent* Component;
 		bool bPackageWasDirty;
 	};
+
+	/** Get displayable names */
+	static MOVIESCENE_API FText GetDisplayPathName(const UMovieSceneTrack* Track);
+	static MOVIESCENE_API FText GetDisplayPathName(const UMovieSceneSection* Section);
+	static MOVIESCENE_API FText GetDisplayPathName(const UMovieSceneSection* Section, const FMovieSceneChannel* Channel, const FMovieSceneChannelMetaData& ChannelMetaData);
 
 	/** 
 	 * @return Whether the section is keyable (active, on a track that is not muted, etc 
@@ -242,8 +251,11 @@ public:
 	
 
 	/*
-	* Returns the single bound object currently bound to the given objectid and binding index (optional).
+	* Returns the objects currently bound to the given objectid and binding index (optional).
 	*/
+	static MOVIESCENE_API TArray<UObject*> GetBoundObjects(const FMovieSceneSequenceID& SequenceID, const FGuid& ObjectId, TSharedRef<const UE::MovieScene::FSharedPlaybackState> SharedPlaybackState, int32 BindingIndex = 0);
+
+	UE_DEPRECATED(5.7, "This method has been deprecated. Please use GetBoundObjects which returns an array of bound objects.")
 	static MOVIESCENE_API UObject* GetSingleBoundObject(UMovieSceneSequence* Sequence, const FGuid& ObjectId, TSharedRef<const UE::MovieScene::FSharedPlaybackState> SharedPlaybackState, int32 BindingIndex = 0);
 
 	/*
@@ -291,358 +303,4 @@ public:
 	/* Helper function for evaluating a condition in a movie scene, taking advantage of any cacheing that may apply. */
 	static MOVIESCENE_API bool EvaluateSequenceCondition(const FGuid& BindingID, const FMovieSceneSequenceID& SequenceID, const UMovieSceneCondition* Condition, UObject* ConditionOwnerObject, TSharedRef<const UE::MovieScene::FSharedPlaybackState> SharedPlaybackState);
 };
-
-/**
- * Manages bindings to keyed properties for a track instance. 
- * Calls UFunctions to set the value on runtime objects
- */
-class FTrackInstancePropertyBindings
-{
-public:
-
-	MOVIESCENE_API FTrackInstancePropertyBindings(FName InPropertyName, const FString& InPropertyPath);
-
-	/**
-	 * Calls the setter function for a specific runtime object or if the setter function does not exist, the property is set directly
-	 *
-	 * @param InRuntimeObject The runtime object whose function to call
-	 * @param PropertyValue The new value to assign to the property
-	 */
-	template <typename ValueType>
-	void CallFunction(UObject& InRuntimeObject, typename TCallTraits<ValueType>::ParamType PropertyValue)
-	{
-		FResolvedPropertyAndFunction PropAndFunction = FindOrAdd(InRuntimeObject);
-
-		FProperty* Property = PropAndFunction.ResolvedProperty.GetValidProperty();
-		if (Property && Property->HasSetter())
-		{
-			Property->CallSetter(&InRuntimeObject, &PropertyValue);
-		}
-		else if (UFunction* SetterFunction = PropAndFunction.SetterFunction.Get())
-		{
-			InvokeSetterFunction(&InRuntimeObject, SetterFunction, PropertyValue);
-		}
-		else if (ValueType* Val = PropAndFunction.GetPropertyAddress<ValueType>())
-		{
-			*Val = MoveTempIfPossible(PropertyValue);
-		}
-
-		if (UFunction* NotifyFunction = PropAndFunction.NotifyFunction.Get())
-		{
-			InRuntimeObject.ProcessEvent(NotifyFunction, nullptr);
-		}
-	}
-
-	/**
-	 * Calls the setter function for a specific runtime object or if the setter function does not exist, the property is set directly
-	 *
-	 * @param InRuntimeObject The runtime object whose function to call
-	 * @param PropertyValue The new value to assign to the property
-	 */
-	MOVIESCENE_API void CallFunctionForEnum( UObject& InRuntimeObject, int64 PropertyValue );
-
-	/**
-	 * Rebuilds the property and function mappings for a single runtime object, and adds them to the cache
-	 *
-	 * @param InRuntimeObject	The object to cache mappings for
-	 */
-	MOVIESCENE_API void CacheBinding(const UObject& InRuntimeObject);
-
-	/**
-	 * Gets the FProperty that is bound to the track instance.
-	 *
-	 * @param Object	The Object that owns the property
-	 * @return			The property on the object if it exists
-	 */
-	MOVIESCENE_API FProperty* GetProperty(const UObject& Object);
-
-	/**
-	 * Returns whether this binding is valid for the given object.
-	 *
-	 * @param Object	The Object that owns the property
-	 * @return          Whether the property binding is valid
-	 */
-	MOVIESCENE_API bool HasValidBinding(const UObject& Object);
-
-	/**
-	 * Gets the structure type of the bound property if it is a property of that type.
-	 *
-	 * @param Object	The Object that owns the property
-	 * @return          The structure type
-	 */
-	MOVIESCENE_API const UStruct* GetPropertyStruct(const UObject& Object);
-
-	/**
-	 * Gets the current value of a property on an object
-	 *
-	 * @param Object	The object to get the property from
-	 * @return ValueType	The current value
-	 */
-	template <typename ValueType>
-	ValueType GetCurrentValue(const UObject& Object)
-	{
-		ValueType Value{};
-
-		FResolvedPropertyAndFunction PropAndFunction = FindOrAdd(Object);
-		TryGetPropertyValue<ValueType>(PropAndFunction.ResolvedProperty, Value);
-
-		return Value;
-	}
-
-	/**
-	 * Optionally gets the current value of a property on an object
-	 *
-	 * @param Object	The object to get the property from
-	 * @return (Optional) The current value of the property on the object
-	 */
-	template <typename ValueType>
-	TOptional<ValueType> GetOptionalValue(const UObject& Object)
-	{
-		ValueType Value{};
-
-		FResolvedPropertyAndFunction PropAndFunction = FindOrAdd(Object);
-		if (TryGetPropertyValue<ValueType>(PropAndFunction.ResolvedProperty, Value))
-		{
-			return Value;
-		}
-
-		return TOptional<ValueType>();
-	}
-
-	/**
-	 * Static function for accessing a property value on an object without caching its address
-	 *
-	 * @param Object			The object to get the property from
-	 * @param InPropertyPath	The path to the property to retrieve
-	 * @return (Optional) The current value of the property on the object
-	 */
-	template <typename ValueType>
-	static TOptional<ValueType> StaticValue(const UObject* Object, const FString& InPropertyPath)
-	{
-		checkf(Object, TEXT("No object specified"));
-
-		FTrackInstancePropertyBindings Temp(NAME_None, InPropertyPath);
-		FResolvedProperty ResolvedProperty = ResolveProperty(Temp, *Object);
-
-		ValueType Value;
-		if (TryGetPropertyValue<ValueType>(ResolvedProperty, Value))
-		{
-			return Value;
-		}
-
-		return TOptional<ValueType>();
-	}
-
-	/**
-	 * Gets the current value of a property on an object
-	 *
-	 * @param Object	The object to get the property from
-	 * @return ValueType	The current value
-	 */
-	MOVIESCENE_API int64 GetCurrentValueForEnum(const UObject& Object);
-
-	/**
-	 * Sets the current value of a property on an object
-	 *
-	 * @param Object	The object to set the property on
-	 * @param InValue   The value to set
-	 */
-	template <typename ValueType>
-	void SetCurrentValue(UObject& Object, typename TCallTraits<ValueType>::ParamType InValue)
-	{
-		FResolvedPropertyAndFunction PropAndFunction = FindOrAdd(Object);
-
-		if (ValueType* Val = PropAndFunction.GetPropertyAddress<ValueType>())
-		{
-			*Val = InValue;
-
-			if (UFunction* NotifyFunction = PropAndFunction.NotifyFunction.Get())
-			{
-				Object.ProcessEvent(NotifyFunction, nullptr);
-			}
-		}
-	}
-
-	/** @return the property path that this binding was initialized from */
-	const FString& GetPropertyPath() const
-	{
-		return PropertyPath;
-	}
-
-	/** @return the property name that this binding was initialized from */
-	const FName& GetPropertyName() const
-	{
-		return PropertyName;
-	}
-
-	static MOVIESCENE_API FProperty* FindProperty(const UObject* Object, const FString& InPropertyPath);
-
-private:
-
-	/**
-	 * Wrapper for UObject::ProcessEvent that attempts to pass the new property value directly to the function as a parameter,
-	 * but handles cases where multiple parameters or a return value exists. The setter parameter must be the first in the list,
-	 * any other parameters will be default constructed.
-	 */
-	template<typename T>
-	static void InvokeSetterFunction(UObject* InRuntimeObject, UFunction* Setter, T&& InPropertyValue);
-
-	struct FResolvedProperty
-	{
-		TWeakFieldPtr<FProperty> Property;
-
-		void* ContainerAddress;
-
-		int32 ArrayIndex = INDEX_NONE;
-
-		FProperty* GetValidProperty() const
-		{
-			FProperty* PropertyPtr = Property.Get();
-			if (PropertyPtr && ContainerAddress && !PropertyPtr->HasAnyFlags(RF_BeginDestroyed | RF_FinishDestroyed))
-			{
-				return PropertyPtr;
-			}
-			return nullptr;
-		}
-
-		template<typename ValueType>
-		ValueType* GetPropertyAddress() const
-		{
-			if (FProperty* PropertyPtr = GetValidProperty())
-			{
-				if (ArrayIndex == INDEX_NONE)
-				{
-					return PropertyPtr->ContainerPtrToValuePtr<ValueType>(ContainerAddress);
-				}
-				else if (FArrayProperty* ArrayProp = CastFieldChecked<FArrayProperty>(PropertyPtr))
-				{
-					FScriptArrayHelper ArrayHelper(ArrayProp, ArrayProp->ContainerPtrToValuePtr<void>(ContainerAddress));
-					check(ArrayHelper.IsValidIndex(ArrayIndex));
-					return (ValueType*)ArrayHelper.GetRawPtr(ArrayIndex);
-				}
-			}
-			return nullptr;
-		}
-
-		FResolvedProperty()
-			: Property(nullptr)
-			, ContainerAddress(nullptr)
-		{}
-	};
-
-	struct FResolvedPropertyAndFunction
-	{
-		FResolvedProperty ResolvedProperty;
-		TWeakObjectPtr<UFunction> SetterFunction;
-		TWeakObjectPtr<UFunction> NotifyFunction;
-
-		template<typename ValueType>
-		ValueType* GetPropertyAddress() const
-		{
-			return ResolvedProperty.GetPropertyAddress<ValueType>();
-		}
-
-		FResolvedPropertyAndFunction()
-			: ResolvedProperty()
-			, SetterFunction( nullptr )
-			, NotifyFunction( nullptr )
-		{}
-	};
-
-	template <typename ValueType>
-	static bool TryGetPropertyValue(const FResolvedProperty& ResolvedProperty, ValueType& OutValue)
-	{
-		if (const ValueType* Value = ResolvedProperty.GetPropertyAddress<ValueType>())
-		{
-			OutValue = *Value;
-			return true;
-		}
-		return false;
-	}
-
-	static MOVIESCENE_API FResolvedProperty ResolvePropertyRecursive(FTrackInstancePropertyBindings& Bindings, void* BasePointer, UStruct* InStruct, TArray<FString>& InPropertyNames, uint32 Index);
-	static MOVIESCENE_API FResolvedProperty ResolveProperty(FTrackInstancePropertyBindings& Bindings, const UObject& Object);
-
-	static MOVIESCENE_API void FindProperty(FTrackInstancePropertyBindings& Bindings, void* BasePointer, UStruct* InStruct, const FString& InPropertyName, FResolvedProperty& OutResolvedProperty);
-	static MOVIESCENE_API FResolvedProperty FindPropertyAndArrayIndex(FTrackInstancePropertyBindings& Bindings, void* BasePointer, UStruct* InStruct, const FString& PropertyName);
-
-	/** Find or add the FResolvedPropertyAndFunction for the specified object */
-	MOVIESCENE_API FResolvedPropertyAndFunction FindOrAdd(const UObject& InObject);
-
-private:
-
-	/** Mapping of objects to bound functions that will be called to update data on the track */
-	TMap< FObjectKey, FResolvedPropertyAndFunction > RuntimeObjectToFunctionMap;
-
-	/** Path to the property we are bound to */
-	FString PropertyPath;
-
-	/** Name of the function to call to set values */
-	FName FunctionName;
-
-	/** Name of a function to call when a value has been set */
-	FName NotifyFunctionName;
-
-	/** Actual name of the property we are bound to */
-	FName PropertyName;
-};
-
-/** Explicit specializations for bools */
-template<> MOVIESCENE_API void FTrackInstancePropertyBindings::CallFunction<bool>(UObject& InRuntimeObject, TCallTraits<bool>::ParamType PropertyValue);
-template<> MOVIESCENE_API bool FTrackInstancePropertyBindings::TryGetPropertyValue<bool>(const FResolvedProperty& ResolvedProperty, bool& OutValue);
-template<> MOVIESCENE_API void FTrackInstancePropertyBindings::SetCurrentValue<bool>(UObject& Object, TCallTraits<bool>::ParamType InValue);
-
-/** Explicit specializations for object pointers */
-template<> MOVIESCENE_API void FTrackInstancePropertyBindings::CallFunction<UObject*>(UObject& InRuntimeObject, UObject* PropertyValue);
-template<> MOVIESCENE_API bool FTrackInstancePropertyBindings::TryGetPropertyValue<UObject*>(const FResolvedProperty& ResolvedProperty, UObject*& OutValue);
-template<> MOVIESCENE_API void FTrackInstancePropertyBindings::SetCurrentValue<UObject*>(UObject& Object, UObject* InValue);
-
-template<typename T>
-void FTrackInstancePropertyBindings::InvokeSetterFunction(UObject* InRuntimeObject, UFunction* Setter, T&& InPropertyValue)
-{
-	// CacheBinding already guarantees that the function has >= 1 parameters
-	const int32 ParmsSize = Setter->ParmsSize;
-
-	// This should all be const really, but ProcessEvent only takes a non-const void*
-	void* InputParameter = const_cast<typename TDecay<T>::Type*>(&InPropertyValue);
-
-	// By default we try and use the existing stack value
-	uint8* Params = reinterpret_cast<uint8*>(InputParameter);
-
-	check(InRuntimeObject && Setter);
-	if (Setter->ReturnValueOffset != MAX_uint16 || Setter->NumParms > 0)
-	{
-		// Function has a return value or multiple parameters, we need to initialize memory for the entire parameter pack
-		// We use alloca here (as in UObject::ProcessEvent) to avoid a heap allocation. Alloca memory survives the current function's stack frame.
-		Params = reinterpret_cast<uint8*>(FMemory_Alloca(ParmsSize));
-
-		bool bFirstProperty = true;
-		for (FProperty* Property = Setter->PropertyLink; Property; Property = Property->PropertyLinkNext)
-		{
-			// Initialize the parameter pack with any param properties that reside in the container
-			if (Property->IsInContainer(ParmsSize))
-			{
-				Property->InitializeValue_InContainer(Params);
-
-				// The first encountered property is assumed to be the input value so initialize this with the user-specified value from InPropertyValue
-				if (Property->HasAnyPropertyFlags(CPF_Parm) && !Property->HasAnyPropertyFlags(CPF_ReturnParm) && bFirstProperty)
-				{
-					const bool bIsValid = ensureMsgf(sizeof(T) == Property->GetElementSize(), TEXT("Property type does not match for Sequencer setter function %s::%s (%" SIZE_T_FMT "bytes != %ibytes"), *InRuntimeObject->GetName(), *Setter->GetName(), sizeof(T), Property->GetElementSize());
-					if (bIsValid)
-					{
-						Property->CopyCompleteValue(Property->ContainerPtrToValuePtr<void>(Params), &InPropertyValue);
-					}
-					else
-					{
-						return;
-					}
-				}
-				bFirstProperty = false;
-			}
-		}
-	}
-
-	// Now we have the parameters set up correctly, call the function
-	InRuntimeObject->ProcessEvent(Setter, Params);
-}
 

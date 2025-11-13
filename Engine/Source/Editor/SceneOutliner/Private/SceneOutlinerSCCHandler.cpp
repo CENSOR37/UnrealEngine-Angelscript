@@ -382,7 +382,10 @@ void FSceneOutlinerSCCHandler::ExecuteSCCRefresh()
 	TArray<FString> PackageNames;
 	GetSelectedPackageNames(PackageNames);
 
-	ISourceControlModule::Get().GetProvider().Execute(ISourceControlOperation::Create<FUpdateStatus>(), SourceControlHelpers::PackageFilenames(PackageNames), EConcurrency::Asynchronous);
+	TSharedPtr<FUpdateStatus, ESPMode::ThreadSafe> Operation = ISourceControlOperation::Create<FUpdateStatus>();
+	Operation->SetForceUpdate(true);
+
+	ISourceControlModule::Get().GetProvider().Execute(Operation.ToSharedRef(), SourceControlHelpers::PackageFilenames(PackageNames), EConcurrency::Asynchronous);
 }
 
 void FSceneOutlinerSCCHandler::ExecuteSCCCheckOut()
@@ -449,6 +452,10 @@ void FSceneOutlinerSCCHandler::ExecuteSCCRevert()
 	if (PackagesToRevert.Num() > 0)
 	{
 		FBookmarkScoped BookmarkScoped;
+		FScopedSlowTask SlowTaskScoped(1.f, NSLOCTEXT("SourceControl", "RevertAll", "Reverting change(s)..."));
+		SlowTaskScoped.MakeDialog();
+		SlowTaskScoped.EnterProgressFrame(1.f);
+
 		SourceControlHelpers::RevertAndReloadPackages(PackagesToRevert, /*bRevertAll=*/false, /*bReloadWorld=*/true);
 	}
 }

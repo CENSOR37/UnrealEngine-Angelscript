@@ -148,7 +148,7 @@ protected:
 	// Sort by FName - Note: this is not stable across serialization
 	struct FElementSortPredicate
 	{
-		FORCEINLINE bool operator()(const ElementType& InElement0, const ElementType& InElement1) const
+		inline bool operator()(const ElementType& InElement0, const ElementType& InElement1) const
 		{
 			return InElement0.Name.FastLess(InElement1.Name);
 		}
@@ -695,6 +695,77 @@ struct FNamedValueArrayUtils
 				// Element exists only in bulk, skip
 				++ElementIndex1;
 			}
+		}
+	}
+
+	/**
+	 * Calls predicate on all elements of the first named value array that are not present in the second named value array: Result = (A - B).
+	 * ValuePredicateType is a function of signature: (const ElementType0& InElement0) -> void
+	 **/
+	template<typename AllocatorType0, typename ElementType0, typename AllocatorType1, typename ElementType1, typename ValuePredicateType>
+	static void Subtraction(const TNamedValueArray<AllocatorType0, ElementType0>& InNamedValues0, const TNamedValueArray<AllocatorType1, ElementType1>& InNamedValues1, ValuePredicateType InValuePredicate)
+	{
+		CURVE_PROFILE_CYCLE_COUNTER(FNamedValueArrayUtils_Subtraction);
+
+		// Check arrays are not overlapping
+		checkSlow((void*)&InNamedValues0 != (void*)&InNamedValues1);
+
+		// Sort both inputs if required
+		InNamedValues0.SortElementsIfRequired();
+		InNamedValues1.SortElementsIfRequired();
+
+		const int32 NumElements0 = InNamedValues0.Num();
+		const int32 NumElements1 = InNamedValues1.Num();
+
+		// Perform dual-iteration on the two sorted arrays
+		int32 ElementIndex0 = 0;
+		int32 ElementIndex1 = 0;
+
+		while (true)
+		{
+			if (ElementIndex0 == NumElements0 && ElementIndex1 < NumElements1)
+			{
+				// Reached end of the first array, we can just early out
+				break;
+			}
+			else if (ElementIndex1 == NumElements1 && ElementIndex0 < NumElements0)
+			{
+				// Reached end of the second array, we can just early out
+				break;
+			}
+			else if (ElementIndex0 == NumElements0 && ElementIndex1 == NumElements1)
+			{
+				// All elements exhausted, exit
+				break;
+			}
+
+			const ElementType0* RESTRICT Element0 = &InNamedValues0.Elements[ElementIndex0];
+			const ElementType1* RESTRICT Element1 = &InNamedValues1.Elements[ElementIndex1];
+
+			if (Element0->Name == Element1->Name)
+			{
+				// Element exists in both arrays
+				++ElementIndex0;
+				++ElementIndex1;
+			}
+			else if (Element0->Name.FastLess(Element1->Name))
+			{
+				// Element exists only in first array
+				InValuePredicate(*Element0);
+				++ElementIndex0;
+			}
+			else
+			{
+				// Element exists only in second array
+				++ElementIndex1;
+			}
+		}
+
+		// Drain any remaining elements from our first array
+		while (ElementIndex0 < NumElements0)
+		{
+			InValuePredicate(InNamedValues0.Elements[ElementIndex0]);
+			++ElementIndex0;
 		}
 	}
 

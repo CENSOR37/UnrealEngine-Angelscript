@@ -157,6 +157,28 @@ static TAutoConsoleVariable<int32> CVarRayTracingInstancesEvaluateWPO(
 	TEXT(" -1 - on only for meshes with evaluate WPO enabled")
 );
 
+FAutoConsoleVariableSink CVarRayTracingInstancesEvaluateWPOSink(FConsoleCommandDelegate::CreateLambda([]()
+	{
+		static int32 CachedValue = CVarRayTracingInstancesEvaluateWPO.GetValueOnGameThread();
+
+		int32 Value = CVarRayTracingInstancesEvaluateWPO.GetValueOnGameThread();
+
+		if (CachedValue != Value)
+		{
+			CachedValue = Value;
+
+			// NV-JIRA UE-668: Do this as a task on the game thread to break up a possible
+			// reentry call to USkeletalMeshComponent::PostAnimEvaluation if BP toggles this CVar
+			FFunctionGraphTask::CreateAndDispatchWhenReady([]()
+				{
+					// Easiest way to update all static scene proxies is to recreate them
+					FlushRenderingCommands();
+					FGlobalComponentReregisterContext ReregisterContext;
+
+				}, TStatId(), nullptr, ENamedThreads::GameThread);
+		}
+	}));
+
 static TAutoConsoleVariable<float> CVarRayTracingInstancesSimulationClusterRadius(
 	TEXT("r.RayTracing.Geometry.InstancedStaticMeshes.SimulationClusterRadius"),
 	500.0f, // 5 m
@@ -191,6 +213,11 @@ FAutoConsoleVariableRef CVarISMConservativeBoundsThreshold(
 	TEXT("r.InstancedStaticMeshes.ConservativeBounds.Threshold"),
 	GConservativeBoundsThreshold,
 	TEXT("Number of instances in an ISM before we start using conservative bounds. Set to -1 to disable conservative bounds."));
+
+static TAutoConsoleVariable<int32> CVarISMInvalidateCachedNavigationBoundsOnPartialNavigationUpdates(
+	TEXT("r.InstancedStaticMeshes.InvalidateCachedNavigationBoundsOnPartialNavigationUpdates"),
+	1,
+	TEXT("Invalidate cached navigation bounds when doing a partial navigation update"));
 
 class FISMExecHelper : public FSelfRegisteringExec
 {
@@ -278,7 +305,7 @@ class FISMExecHelper : public FSelfRegisteringExec
 				}
 
 				UStaticMesh* Mesh = ISMComponent->GetStaticMesh();
-				FPrimitiveMaterialPropertyDescriptor MatDesc = ISMComponent->GetUsedMaterialPropertyDesc(FeatureLevel);
+				FPrimitiveMaterialPropertyDescriptor MatDesc = ISMComponent->GetUsedMaterialPropertyDesc(GetFeatureLevelShaderPlatform_Checked(FeatureLevel));
 				FInstanceDataFlags Flags = ISMComponent->MakeInstanceDataFlags(MatDesc.bAnyMaterialHasPerInstanceRandom, MatDesc.bAnyMaterialHasPerInstanceCustomData);
 
 				Ar.Logf(TEXT("%s, %d, %d, %d, %d, %d, %d, %d, %d, %d"),
@@ -921,6 +948,11 @@ FInstancedStaticMeshRenderData::FInstancedStaticMeshRenderData(const FInstancedS
 	, LODModels(InDesc->GetStaticMesh()->GetRenderData()->LODResources)
 	, FeatureLevel(InFeatureLevel)
 {
+	if (IsRayTracingAllowed() && InDesc->GetStaticMesh()->bSupportRayTracing && InDesc->GetStaticMesh()->GetRenderData()->RayTracingProxy)
+	{
+		RayTracingProxyLODs = &InDesc->GetStaticMesh()->GetRenderData()->RayTracingProxy->LODs;
+	}
+
 	// Allocate the vertex factories for each LOD
 	InitVertexFactories();
 	RegisterSpeedTreeWind(InDesc);
@@ -940,6 +972,11 @@ void FInstancedStaticMeshRenderData::ReleaseResources(FSceneInterface* Scene, co
 	for (int32 LODIndex = 0; LODIndex < VertexFactories.Num(); LODIndex++)
 	{
 		VertexFactories[LODIndex].ReleaseResource();
+	}
+
+	for (int32 LODIndex = 0; LODIndex < RayTracingProxyVertexFactories.Num(); LODIndex++)
+	{
+		RayTracingProxyVertexFactories[LODIndex].ReleaseResource();
 	}
 }
 
@@ -1006,6 +1043,19 @@ void FInstancedStaticMeshRenderData::BindBuffersToVertexFactories(FRHICommandLis
 		VertexFactory.SetData(RHICmdList, Data, InstanceBuffer ? &InstanceData : nullptr);
 		VertexFactory.InitResource(RHICmdList);
 	}
+
+	for (int32 LODIndex = 0; LODIndex < RayTracingProxyVertexFactories.Num(); LODIndex++)
+	{
+		const FStaticMeshRayTracingProxyLOD* RenderData = &(*RayTracingProxyLODs)[LODIndex];
+
+		FInstancedStaticMeshDataType InstanceData;
+		FInstancedStaticMeshVertexFactory::FDataType Data;
+		// Assign to the vertex factory for this LOD.
+		FInstancedStaticMeshVertexFactory& VertexFactory = RayTracingProxyVertexFactories[LODIndex];
+		FInstancedStaticMeshVertexFactory::InitInstancedStaticMeshVertexFactoryComponents(*RenderData->VertexBuffers, /*ColorVertexBuffer*/ nullptr, InstanceBuffer, &VertexFactory, LightMapCoordinateIndex, bRHISupportsManualVertexFetch, Data, InstanceData);
+		VertexFactory.SetData(RHICmdList, Data, InstanceBuffer ? &InstanceData : nullptr);
+		VertexFactory.InitResource(RHICmdList);
+	}
 }
 
 void FInstancedStaticMeshRenderData::InitVertexFactories()
@@ -1014,6 +1064,14 @@ void FInstancedStaticMeshRenderData::InitVertexFactories()
 	for (int32 LODIndex = 0; LODIndex < LODModels.Num(); LODIndex++)
 	{
 		VertexFactories.Add(new FInstancedStaticMeshVertexFactory(FeatureLevel));
+	}
+
+	if (RayTracingProxyLODs)
+	{
+		for (int32 LODIndex = 0; LODIndex < RayTracingProxyLODs->Num(); LODIndex++)
+		{
+			RayTracingProxyVertexFactories.Add(new FInstancedStaticMeshVertexFactory(FeatureLevel));
+		}
 	}
 }
 
@@ -1227,6 +1285,7 @@ FInstancedStaticMeshVFLooseUniformShaderParametersRef FInstancedStaticMeshSceneP
 		// InstancedLODRange is only set for HierarchicalInstancedStaticMeshes
 		if (InstancingUserData && InstancedLODRange)
 		{
+			check(View);
 			int32 FirstLOD = InstancingUserData->MinLOD;
 
 			int32 DebugMin = FMath::Min(CVarMinLOD.GetValueOnRenderThread(), InstancingUserData->MeshRenderData->LODResources.Num() - 1);
@@ -1449,19 +1508,43 @@ void FInstancedStaticMeshSceneProxy::SetupProxy(const FInstancedStaticMeshSceneP
 			{
 				Section.Material = UMaterial::GetDefaultMaterial(MD_Surface);
 			}
-			bAnySegmentUsesWorldPositionOffset |= Section.Material->IsUsingWorldPositionOffset_Concurrent(GMaxRHIFeatureLevel);
+			bAnySegmentUsesWorldPositionOffset |= Section.Material->IsUsingWorldPositionOffset_Concurrent(GMaxRHIShaderPlatform);
 		}
 	}
-	
-	// TODO: when using WPO, the base class (FStaticMeshSceneProxy) currently creates DynamicRayTracingGeometries which is not actually used
-	// because FInstancedStaticMeshSceneProxy creates it's own ray tracing geometries for each simulated instance... 
+
+#if RHI_RAYTRACING
+	if (bSupportRayTracing)
+	{
+		const bool bWantsRayTracingWPO = bEvaluateWorldPositionOffset && bAnySegmentUsesWorldPositionOffset && InProxyDesc.bEvaluateWorldPositionOffsetInRayTracing;
+
+		if (bWantsRayTracingWPO)
+		{
+			// Need to use these temporary variables since compiler doesn't accept 'bitfield bool' as bool&
+			bool bHasRayTracingRepresentationTmp;
+			bool bDynamicRayTracingGeometryTmp;
+			GetRayTracingWPOConfig(bHasRayTracingRepresentationTmp, bDynamicRayTracingGeometryTmp);
+
+			bHasRayTracingRepresentation = bHasRayTracingRepresentationTmp;
+			bDynamicRayTracingGeometry = bDynamicRayTracingGeometryTmp;
+		}
+		else
+		{
+			bHasRayTracingRepresentation = true;
+		}
+	}
+
+	// By default, the base class (FStaticMeshSceneProxy) creates DynamicRayTracingGeometries which is not actually used
+	// because FInstancedStaticMeshSceneProxy creates it's own ray tracing geometries for each simulated instance.
+	// disable bCreateDynamicRayTracingGeometries to avoid that
+	bCreateDynamicRayTracingGeometries = false;
+#endif // RHI_RAYTRACING
 
 	if (OverlayMaterial != nullptr)
 	{
 		if (!OverlayMaterial->CheckMaterialUsage_Concurrent(MATUSAGE_InstancedStaticMeshes))
 		{
 			OverlayMaterial = UMaterial::GetDefaultMaterial(MD_Surface);
-			UE_LOG(LogStaticMesh, Error, TEXT("Overlay material with missing usage flag was applied to instanced static mesh %s"),	*InProxyDesc.GetStaticMesh()->GetPathName());
+			UE_LOG(LogStaticMesh, Error, TEXT("Overlay material with missing usage flag was applied to instanced static mesh %s"), *InProxyDesc.GetStaticMesh()->GetPathName());
 		}
 	}
 
@@ -1514,6 +1597,11 @@ bool FInstancedStaticMeshSceneProxy::CanSetupInstancedMeshBatch(int32 LODIndex) 
 	return LODLooseUniformBuffers.Contains(LODIndex) && LODIndex < InstancedRenderData.VertexFactories.Num();
 }
 
+bool FInstancedStaticMeshSceneProxy::CanSetupRayTracingInstancedMeshBatch(int32 LODIndex) const
+{
+	return LODIndex < InstancedRenderData.RayTracingProxyVertexFactories.Num();
+}
+
 void FInstancedStaticMeshSceneProxy::CreateRenderThreadResources(FRHICommandListBase& RHICmdList)
 {
 	check(InstanceDataSceneProxy);
@@ -1526,6 +1614,10 @@ void FInstancedStaticMeshSceneProxy::CreateRenderThreadResources(FRHICommandList
 		FInstancedStaticMeshVFLooseUniformShaderParametersRef LooseUniformBuffer = CreateLooseUniformBuffer(nullptr, &UserData_AllInstances, 0, i, EUniformBufferUsage::UniformBuffer_MultiFrame);
 		LODLooseUniformBuffers.Add(i, LooseUniformBuffer);
 	}
+	
+	// currently we setup loose uniform buffer for ray tracing based on InstancedLODIndex = 0
+	// since currently non of the uniforms depend on the LOD index when InstancedLODRange = 0
+	RayTracingLooseUniformBuffer = CreateLooseUniformBuffer(nullptr, &UserData_AllInstances, /*InstancedLODRange*/ 0, /*InstancedLODIndex*/ 0, EUniformBufferUsage::UniformBuffer_MultiFrame);
 }
 
 void FInstancedStaticMeshSceneProxy::DestroyRenderThreadResources()
@@ -1534,13 +1626,7 @@ void FInstancedStaticMeshSceneProxy::DestroyRenderThreadResources()
 	FStaticMeshSceneProxy::DestroyRenderThreadResources();
 
 #if RHI_RAYTRACING
-	for (auto &DynamicRayTracingItem : RayTracingDynamicData)
-	{
-		DynamicRayTracingItem.DynamicGeometry.ReleaseResource();
-		DynamicRayTracingItem.DynamicGeometryVertexBuffer.Release();
-	}
-
-	RayTracingDynamicData.Empty();
+	ReleaseRayTracingDynamicInstances();
 #endif
 }
 
@@ -1573,6 +1659,36 @@ void FInstancedStaticMeshSceneProxy::SetupInstancedMeshBatch(int32 LODIndex, int
 		// TODO: This should use depth sorting of instances instead, once that is implemented for GPU Scene instances
 		const ERHIFeatureLevel::Type FeatureLevel = GetScene().GetFeatureLevel();
 		
+		// NOTE: For now, this feature is not supported for mobile platforms
+		if (FeatureLevel > ERHIFeatureLevel::ES3_1)
+		{
+			const FMaterial& Material = OutMeshBatch.MaterialRenderProxy->GetIncompleteMaterialWithFallback(FeatureLevel);
+			BatchElement0.bPreserveInstanceOrder = IsTranslucentBlendMode(Material);
+		}
+	}
+	BatchElement0.bFetchInstanceCountFromScene = CVarISMFetchInstanceCountFromScene.GetValueOnRenderThread() != 0;
+	BatchElement0.NumInstances = GetInstanceDataHeader().NumInstances;
+}
+
+void FInstancedStaticMeshSceneProxy::SetupRayTracingInstancedMeshBatch(int32 LODIndex, int32 BatchIndex, FMeshBatch& OutMeshBatch) const
+{
+	OutMeshBatch.VertexFactory = &InstancedRenderData.RayTracingProxyVertexFactories[LODIndex];
+
+	FMeshBatchElement& BatchElement0 = OutMeshBatch.Elements[0];
+	BatchElement0.UserData = (void*)&UserData_AllInstances;
+	BatchElement0.bUserDataIsColorVertexBuffer = false;
+	BatchElement0.InstancedLODIndex = LODIndex;
+	BatchElement0.UserIndex = 0;
+	BatchElement0.PrimitiveUniformBuffer = GetUniformBuffer();
+	BatchElement0.LooseParametersUniformBuffer = RayTracingLooseUniformBuffer;
+	BatchElement0.bForceInstanceCulling = true; // force ISM through Generic path even for a single instance cases
+
+	if (OutMeshBatch.MaterialRenderProxy)
+	{
+		// If the material on the mesh batch is translucent, then preserve the instance draw order to prevent flickering
+		// TODO: This should use depth sorting of instances instead, once that is implemented for GPU Scene instances
+		const ERHIFeatureLevel::Type FeatureLevel = GetScene().GetFeatureLevel();
+
 		// NOTE: For now, this feature is not supported for mobile platforms
 		if (FeatureLevel > ERHIFeatureLevel::ES3_1)
 		{
@@ -1621,6 +1737,16 @@ bool FInstancedStaticMeshSceneProxy::GetWireframeMeshElement(int32 LODIndex, int
 	if (CanSetupInstancedMeshBatch(LODIndex) && FStaticMeshSceneProxy::GetWireframeMeshElement(LODIndex, BatchIndex, WireframeRenderProxy, InDepthPriorityGroup, bAllowPreCulledIndices, OutMeshBatch))
 	{
 		SetupInstancedMeshBatch(LODIndex, BatchIndex, OutMeshBatch);
+		return true;
+	}
+	return false;
+}
+
+bool FInstancedStaticMeshSceneProxy::GetRayTracingMeshElement(int32 LODIndex, int32 BatchIndex, int32 SectionIndex, uint8 InDepthPriorityGroup, FMeshBatch& OutMeshBatch) const
+{
+	if (CanSetupRayTracingInstancedMeshBatch(LODIndex) && FStaticMeshSceneProxy::GetRayTracingMeshElement(LODIndex, BatchIndex, SectionIndex, InDepthPriorityGroup, OutMeshBatch))
+	{
+		SetupRayTracingInstancedMeshBatch(LODIndex, BatchIndex, OutMeshBatch);
 		return true;
 	}
 	return false;
@@ -1677,9 +1803,38 @@ FInstanceDataUpdateTaskInfo *FInstancedStaticMeshSceneProxy::GetInstanceDataUpda
 	return InstanceDataSceneProxy->GetUpdateTaskInfo();
 }
 
+void FInstancedStaticMeshSceneProxy::SetEvaluateWorldPositionOffsetInRayTracing(FRHICommandListBase& RHICmdList, bool bEvaluate)
+{
+#if RHI_RAYTRACING
+	if (!bSupportRayTracing)
+	{
+		return;
+	}
+
+	bool bPrevDynamicRayTracingGeometry = bDynamicRayTracingGeometry;
+
+	FStaticMeshSceneProxy::SetEvaluateWorldPositionOffsetInRayTracing(RHICmdList, bEvaluate);
+
+	if (bPrevDynamicRayTracingGeometry && !bDynamicRayTracingGeometry)
+	{
+		ReleaseRayTracingDynamicInstances();
+	}
+
+	GetScene().UpdateCachedRayTracingState(this);
+#endif // RHI_RAYTRACING
+}
+
 #if RHI_RAYTRACING
 void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector)
 {
+	// Workaround: SetEvaluateWorldPositionOffsetInRayTracing(...) calls UpdateCachedRayTracingState(...)
+	// however the update only happens after gathering relevant ray tracing primitives
+	// so ERayTracingPrimitiveFlags::Dynamic is set for one frame after the WPO evaluation is disabled.
+	if (!bDynamicRayTracingInstances && !bDynamicRayTracingGeometry)
+	{
+		return;
+	}
+
 	if (!CVarRayTracingRenderInstances.GetValueOnRenderThread())
 	{
 		// TODO: Exclude proxy during ray tracing primitive gather instead of doing this early out here.
@@ -1693,12 +1848,18 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 	}
 #endif
 
+	const FInstanceSceneDataBuffers* InstanceSceneDataBuffers = GetInstanceSceneDataBuffers();
+
+	checkf(!InstanceSceneDataBuffers->IsInstanceDataGPUOnly(), TEXT("FInstancedStaticMeshSceneProxy does not support dynamic ray tracing geometry when IsInstanceDataGPUOnly()."));
+
 	const uint32 InstanceCount = GetInstanceDataHeader().NumInstances;
 
 	if (InstanceCount == 0u)
 	{
 		return;
 	}
+
+	check(InstanceSceneDataBuffers && InstanceSceneDataBuffers->GetNumInstances() == InstanceCount);
 
 	// TODO: Should only do this if any instance uses static geometry
 	Collector.AddReferencedGeometryGroup(RenderData->RayTracingGeometryGroupHandle);
@@ -1736,19 +1897,58 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 		return;
 	}
 
+	TConstArrayView<const FSceneView*> Views = Collector.GetViews();
+	const uint32 VisibilityMap = Collector.GetVisibilityMap();
+
+	// RT geometry will be generated based on first active view and then reused for all other views
+	// TODO: Expose a way for developers to control whether to reuse RT geometry or create one per-view
+	const int32 FirstActiveViewIndex = FMath::CountTrailingZeros(VisibilityMap);
+	checkf(Views.IsValidIndex(FirstActiveViewIndex), TEXT("There should be at least one active view when calling GetDynamicRayTracingInstances(...)."));
+
 	struct FVisibleInstance
 	{
 		uint32 InstanceIndex = 0;
 		float DistanceToView = 0;
 	};
 
-	//setup a 'template' for the instance first, so we aren't duplicating work
-	//#dxr_todo: when multiple LODs are used, template needs to be an array of templates, probably best initialized on-demand via a lambda
-	FRayTracingInstance RayTracingInstanceTemplate;
-	RayTracingInstanceTemplate.Geometry = RayTracingGeometry;
+	TArray<FMeshBatch> RayTracingMeshBatches;
 
-	FRayTracingInstance RayTracingWPOInstanceTemplate;  //template for evaluating the WPO instances into the world
-	FRayTracingInstance RayTracingWPODynamicTemplate;   //template for simulating the WPO instances
+	{
+		int32 SectionCount = (*InstancedRenderData.RayTracingProxyLODs)[LODIndex].Sections->Num();
+
+		for (int32 SectionIdx = 0; SectionIdx < SectionCount; ++SectionIdx)
+		{
+			FMeshBatch MeshBatch;
+
+			bool bResult;
+			if (RenderData->RayTracingProxy->bUsingRenderingLODs)
+			{
+				// when using rendering LODs we can reuse the main GetMeshElement(...)
+				bResult = GetMeshElement(LODIndex, 0, SectionIdx, 0, false, false, MeshBatch);
+			}
+			else
+			{
+				// otherwise initialize MeshBatch using ray tracing proxy VB/IB/Section data
+				bResult = GetRayTracingMeshElement(LODIndex, 0, SectionIdx, 0, MeshBatch);
+			}
+
+			if (bResult)
+			{
+				if (RenderData->RayTracingProxy->bUsingRenderingLODs)
+				{
+					check(MeshBatch.VertexFactory == &InstancedRenderData.VertexFactories[LODIndex]);
+				}
+				else
+				{
+					check(MeshBatch.VertexFactory == &InstancedRenderData.RayTracingProxyVertexFactories[LODIndex]);
+				}
+
+				MeshBatch.ReverseCulling = bReverseCulling;
+
+				RayTracingMeshBatches.Add(MeshBatch);
+			}
+		}
+	}
 
 	// Which index holds the reference to the particular simulated instance
 	TArray<uint32> ActiveInstances;
@@ -1760,52 +1960,13 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 	const uint32 RequestedSimulatedInstances = CVarRayTracingSimulatedInstanceCount.GetValueOnRenderThread();
 	const uint32 SimulatedInstances = FMath::Min(RequestedSimulatedInstances == -1 ? InstanceCount : FMath::Clamp(RequestedSimulatedInstances, 1u, InstanceCount), MaxSimulatedInstances);
 
-	const int32 WPOEvalMode = CVarRayTracingInstancesEvaluateWPO.GetValueOnRenderThread();
-	const bool bWantsWPOEvaluation = WPOEvalMode < 0 ? bDynamicRayTracingGeometry : WPOEvalMode != 0;
-	const bool bHasWorldPositionOffset = bWantsWPOEvaluation && bAnySegmentUsesWorldPositionOffset;
-
-	if (bHasWorldPositionOffset)
+	if (bDynamicRayTracingGeometry)
 	{
-		int32 SectionCount = InstancedRenderData.LODModels[LODIndex].Sections.Num();
-
-		for (int32 SectionIdx = 0; SectionIdx < SectionCount; ++SectionIdx)
-		{
-			//#dxr_todo: so far we use the parent static mesh path to get material data
-			{
-				FMeshBatch MeshBatch;
-
-				if (!GetMeshElement(LODIndex, 0, SectionIdx, 0, false, false, MeshBatch))
-				{
-					MeshBatch.MaterialRenderProxy = UMaterial::GetDefaultMaterial(MD_Surface)->GetRenderProxy();
-					MeshBatch.VertexFactory = &RenderData->LODVertexFactories[LODIndex].VertexFactory;
-					MeshBatch.SegmentIndex = SectionIdx;
-					MeshBatch.MeshIdInPrimitive = SectionIdx;
-				};
-				MeshBatch.ReverseCulling = bReverseCulling;
-				RayTracingWPOInstanceTemplate.Materials.Add(MeshBatch);
-			}
-
-			{
-				FMeshBatch DynamicMeshBatch;
-
-				if (!GetMeshElement(LODIndex, 0, SectionIdx, 0, false, false, DynamicMeshBatch)) // todo: RayTracingLOD vertex factory
-				{
-					DynamicMeshBatch.MaterialRenderProxy = UMaterial::GetDefaultMaterial(MD_Surface)->GetRenderProxy();
-					DynamicMeshBatch.SegmentIndex = SectionIdx;
-					DynamicMeshBatch.MeshIdInPrimitive = SectionIdx;
-				}
-				DynamicMeshBatch.ReverseCulling = bReverseCulling;
-				DynamicMeshBatch.VertexFactory = &InstancedRenderData.VertexFactories[LODIndex];
-
-				RayTracingWPODynamicTemplate.Materials.Add(DynamicMeshBatch);
-			}
-		}
-
 		SetupRayTracingDynamicInstances(Collector.GetRHICommandList(), SimulatedInstances, LODIndex);
 
 		ActiveInstances.AddZeroed(SimulatedInstances);
 
-		for (auto &Instance : ActiveInstances)
+		for (auto& Instance : ActiveInstances)
 		{
 			Instance = INDEX_NONE;
 		}
@@ -1818,25 +1979,28 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 	const FBox CurrentBounds = StaticMeshBounds.GetBox();
 
 	constexpr float LocalToWorldScale = 1.0f;
-	FVector ViewPosition = Collector.GetReferenceView()->ViewLocation;
 
-	const FInstanceSceneDataBuffers* InstanceSceneDataBuffers = GetInstanceSceneDataBuffers();
-
-	if (InstanceSceneDataBuffers->IsInstanceDataGPUOnly())
+	TArray<FVector, TInlineAllocator<2, SceneRenderingAllocator>> ViewPositions;
+	ViewPositions.Reserve(Views.Num());
+	
+	for (const FSceneView* View : Views)
 	{
-		// TODO: Update FInstancedStaticMeshSceneProxy to make it compatible with GPU Scene when not using WPO materials, and support fallback to static geometry
-		// when IsInstanceDataGPUOnly() instead of simply being hidden from ray tracing.
-		return;
+		ViewPositions.Add(View->ViewLocation);
 	}
 
-	check(InstanceSceneDataBuffers && InstanceSceneDataBuffers->GetNumInstances() == InstanceCount);
-
-	auto GetDistanceToInstance = [&ViewPosition, InstanceSceneDataBuffers](int32 InstanceIndex, float& OutInstanceRadius, float& OutDistanceToInstanceCenter, float& OutDistanceToInstanceStart)
+	auto GetDistanceToInstance = [&ViewPositions, InstanceSceneDataBuffers](int32 InstanceIndex, float& OutInstanceRadius, float& OutDistanceToInstanceCenter, float& OutDistanceToInstanceStart)
 	{
 		const FBoxSphereBounds& InstanceWorldBounds = InstanceSceneDataBuffers->GetInstanceWorldBounds(InstanceIndex);
-		FVector VToInstanceCenter = ViewPosition - InstanceWorldBounds.Origin;
 
-		OutDistanceToInstanceCenter = float(VToInstanceCenter.Size());
+		OutDistanceToInstanceCenter = std::numeric_limits<float>::infinity();
+
+		for (const FVector& ViewPosition : ViewPositions)
+		{
+			const FVector VToInstanceCenter = ViewPosition - InstanceWorldBounds.Origin;
+
+			OutDistanceToInstanceCenter = FMath::Min(OutDistanceToInstanceCenter, float(VToInstanceCenter.Size()));
+		}
+
 		OutInstanceRadius = float(InstanceWorldBounds.SphereRadius);
 		OutDistanceToInstanceStart = FMath::Abs(OutDistanceToInstanceCenter - OutInstanceRadius);
 	};
@@ -1914,7 +2078,7 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 	}
 
 	// Bucket which visible instances to simulate based on camera distance
-	if (bHasWorldPositionOffset && VisibleInstances.Num() > 0)
+	if (bDynamicRayTracingGeometry && VisibleInstances.Num() > 0)
 	{
 		float SimulationClusterRadius = CVarRayTracingInstancesSimulationClusterRadius.GetValueOnRenderThread();
 
@@ -1922,8 +2086,6 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 		{
 			if (SimulatedInstances < (uint32)VisibleInstances.Num())
 			{
-				const FMatrix& InvProjMatrix = Collector.GetReferenceView()->ViewMatrices.GetInvProjectionMatrix();
-
 				// In no culling case, we are missing distance to view, so fill it in now
 				if (CVarRayTracingRenderInstancesCulling.GetValueOnRenderThread() == 0)
 				{
@@ -1959,9 +2121,12 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 		}
 	}
 
+	FRayTracingInstance StaticRayTracingInstance;
+	StaticRayTracingInstance.Geometry = RayTracingGeometry;
+	StaticRayTracingInstance.Materials = RayTracingMeshBatches;
 	//preallocate the worst-case to prevent an explosion of reallocs
 	//#dxr_todo: possibly track used instances and reserve based on previous behavior
-	RayTracingInstanceTemplate.PrimitiveInstanceIndices.Reserve(InstanceCount);
+	StaticRayTracingInstance.PrimitiveInstanceIndices.Reserve(InstanceCount);
 
 	// Add all visible instances
 	for (FVisibleInstance VisibleInstance : VisibleInstances)
@@ -1971,33 +2136,36 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 		FMatrix InstanceToWorld = InstanceSceneDataBuffers->GetInstanceToWorld(InstanceIndex);
 		const uint32 DynamicInstanceIdx = InstanceIndex % SimulatedInstances;
 
-		if (bHasWorldPositionOffset && InstancedRenderData.VertexFactories[LODIndex].GetType()->SupportsRayTracingDynamicGeometry())
+		if (bDynamicRayTracingGeometry && InstancedRenderData.RayTracingProxyVertexFactories[LODIndex].GetType()->SupportsRayTracingDynamicGeometry())
 		{
 			FRayTracingInstance* DynamicInstance = nullptr;
 
 			if (ActiveInstances[DynamicInstanceIdx] == INDEX_NONE)
 			{
 				// first case of this dynamic instance, setup the material and add it
-				const FStaticMeshLODResources& LODModel = RenderData->LODResources[LODIndex];
+				const FStaticMeshRayTracingProxyLOD& RayTracingLOD = RenderData->RayTracingProxy->LODs[LODIndex];
+				const uint32 NumVertices = RayTracingLOD.VertexBuffers->PositionVertexBuffer.GetNumVertices();
 
-				FRayTracingDynamicData& DynamicData = RayTracingDynamicData[DynamicInstanceIdx];
+				FRayTracingDynamicInstanceData& DynamicData = RayTracingDynamicInstanceData[DynamicInstanceIdx];
 
 				ActiveInstances[DynamicInstanceIdx] = RayTracingInstances.Num();
-				FRayTracingInstance& RayTracingInstance = RayTracingInstances.Add_GetRef(RayTracingWPOInstanceTemplate);
-				RayTracingInstance.Geometry = &DynamicData.DynamicGeometry;
+				FRayTracingInstance& RayTracingInstance = RayTracingInstances.AddDefaulted_GetRef();
+				RayTracingInstance.Geometry = &DynamicData.Geometry;
+				RayTracingInstance.Materials = RayTracingMeshBatches;
 				RayTracingInstance.PrimitiveInstanceIndices.Reserve(InstanceCount);
 
 				DynamicInstance = &RayTracingInstance;
 
 				Collector.AddRayTracingGeometryUpdate(
+					FirstActiveViewIndex,
 					FRayTracingDynamicGeometryUpdateParams
 					{
-						RayTracingWPODynamicTemplate.Materials,
+						RayTracingInstance.Materials,
 						false,
-						(uint32)LODModel.GetNumVertices(),
-						uint32((SIZE_T)LODModel.GetNumVertices() * sizeof(FVector3f)),
-						DynamicData.DynamicGeometry.Initializer.TotalPrimitiveCount,
-						&DynamicData.DynamicGeometry,
+						NumVertices,
+						uint32((SIZE_T)NumVertices * sizeof(FVector3f)),
+						DynamicData.Geometry.Initializer.TotalPrimitiveCount,
+						&DynamicData.Geometry,
 						nullptr,
 						true,
 						InstanceIndex,
@@ -2015,46 +2183,41 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 		}
 		else
 		{
-			RayTracingInstanceTemplate.PrimitiveInstanceIndices.Add(InstanceIndex);
+			StaticRayTracingInstance.PrimitiveInstanceIndices.Add(InstanceIndex);
 		}
 	}
 
-	if (RayTracingInstanceTemplate.PrimitiveInstanceIndices.Num() > 0)
+	if (StaticRayTracingInstance.PrimitiveInstanceIndices.Num() > 0)
 	{
-		int32 SectionCount = InstancedRenderData.LODModels[LODIndex].Sections.Num();
-
-		for (int32 SectionIdx = 0; SectionIdx < SectionCount; ++SectionIdx)
+		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
 		{
-			//#dxr_todo: so far we use the parent static mesh path to get material data
-			FMeshBatch MeshBatch;
-
-			bool bResult = GetMeshElement(LODIndex, 0, SectionIdx, 0, false, false, MeshBatch);
-			if (!bResult)
+			if ((VisibilityMap & (1 << ViewIndex)) == 0)
 			{
-				// Hidden material
-				MeshBatch.MaterialRenderProxy = UMaterial::GetDefaultMaterial(MD_Surface)->GetRenderProxy();
-				MeshBatch.VertexFactory = &RenderData->LODVertexFactories[LODIndex].VertexFactory;
-				MeshBatch.SegmentIndex = SectionIdx;
-				MeshBatch.MeshIdInPrimitive = SectionIdx;
+				continue;
 			}
-			MeshBatch.ReverseCulling = bReverseCulling;
 
-			RayTracingInstanceTemplate.Materials.Add(MeshBatch);
+			Collector.AddRayTracingInstance(ViewIndex, StaticRayTracingInstance);
 		}
-
-		Collector.AddRayTracingInstance(RayTracingInstanceTemplate);
 	}
 
-	for (FRayTracingInstance& Instance : RayTracingInstances)
+	for (const FRayTracingInstance& Instance : RayTracingInstances)
 	{
-		Collector.AddRayTracingInstance(MoveTemp(Instance));
+		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
+		{
+			if ((VisibilityMap & (1 << ViewIndex)) == 0)
+			{
+				continue;
+			}
+
+			Collector.AddRayTracingInstance(ViewIndex, Instance);
+		}
 	}
 }
 
 
 void FInstancedStaticMeshSceneProxy::SetupRayTracingDynamicInstances(FRHICommandListBase& RHICmdList, int32 NumDynamicInstances, int32 LODIndex)
 {
-	if (NumDynamicInstances == RayTracingDynamicData.Num() && LODIndex == CachedRayTracingLODIndex)
+	if (NumDynamicInstances == RayTracingDynamicInstanceData.Num() && LODIndex == CachedRayTracingLODIndex)
 	{
 		return;
 	}
@@ -2068,15 +2231,14 @@ void FInstancedStaticMeshSceneProxy::SetupRayTracingDynamicInstances(FRHICommand
 
 	// release entries
 
-	for (int32 Item = 0; Item < RayTracingDynamicData.Num(); Item++)
+	for (FRayTracingDynamicInstanceData& DynamicData : RayTracingDynamicInstanceData)
 	{
-		auto& DynamicRayTracingItem = RayTracingDynamicData[Item];
-		DynamicRayTracingItem.DynamicGeometry.ReleaseResource();
-		DynamicRayTracingItem.DynamicGeometryVertexBuffer.Release();
+		DynamicData.Geometry.ReleaseResource();
+		DynamicData.VertexBuffer.Release();
 	}
 
 	// clear and resize
-	RayTracingDynamicData.Empty(NumDynamicInstances);
+	RayTracingDynamicInstanceData.Empty(NumDynamicInstances);
 
 	// create new geometries
 
@@ -2084,7 +2246,7 @@ void FInstancedStaticMeshSceneProxy::SetupRayTracingDynamicInstances(FRHICommand
 
 	for (int32 Item = 0; Item < NumDynamicInstances; Item++)
 	{
-		FRayTracingDynamicData& DynamicData = RayTracingDynamicData.AddDefaulted_GetRef();
+		FRayTracingDynamicInstanceData& DynamicData = RayTracingDynamicInstanceData.AddDefaulted_GetRef();
 
 		FRayTracingGeometryInitializer Initializer = RayTracingLOD.RayTracingGeometry->Initializer;
 		for (FRayTracingGeometrySegment& Segment : Initializer.Segments)
@@ -2094,12 +2256,43 @@ void FInstancedStaticMeshSceneProxy::SetupRayTracingDynamicInstances(FRHICommand
 		Initializer.bAllowUpdate = true;
 		Initializer.bFastBuild = true;
 
-		DynamicData.DynamicGeometry.SetInitializer(MoveTemp(Initializer));
-		DynamicData.DynamicGeometry.InitResource(RHICmdList);
+		DynamicData.Geometry.SetInitializer(MoveTemp(Initializer));
+		DynamicData.Geometry.InitResource(RHICmdList);
 	}
 }
 
-#endif
+void FInstancedStaticMeshSceneProxy::ReleaseRayTracingDynamicInstances()
+{
+	for (auto& DynamicRayTracingItem : RayTracingDynamicInstanceData)
+	{
+		DynamicRayTracingItem.Geometry.ReleaseResource();
+		DynamicRayTracingItem.VertexBuffer.Release();
+	}
+
+	RayTracingDynamicInstanceData.Empty();
+}
+
+void FInstancedStaticMeshSceneProxy::GetRayTracingWPOConfig(bool& bOutHasRayTracingRepresentation, bool& bOutDynamicRayTracingGeometry) const
+{
+	FStaticMeshSceneProxy::GetRayTracingWPOConfig(bOutHasRayTracingRepresentation, bOutDynamicRayTracingGeometry);
+
+	const int32 WPOEvalMode = CVarRayTracingInstancesEvaluateWPO.GetValueOnAnyThread();
+
+	bOutDynamicRayTracingGeometry = WPOEvalMode < 0 ? bOutDynamicRayTracingGeometry : WPOEvalMode != 0;
+	bOutDynamicRayTracingGeometry &= bAnySegmentUsesWorldPositionOffset;
+
+	const FInstanceSceneDataBuffers* InstanceSceneDataBuffers = GetInstanceSceneDataBuffers();
+
+	if (InstanceSceneDataBuffers->IsInstanceDataGPUOnly())
+	{
+		UE_LOG(LogStaticMesh, Warning, TEXT("Dynamic ray tracing geometry not currently supported for GPU instanced static meshes (%s). Falling back to static ray tracing geometry."), *StaticMesh->GetPathName());
+
+		// TODO: Update FInstancedStaticMeshSceneProxy to make it compatible with GPU Scene when using WPO materials.
+		bOutDynamicRayTracingGeometry = false;
+	}
+}
+
+#endif // RHI_RAYTRACING
 
 void FInstancedStaticMeshSceneProxy::SetInstanceCullDistance_RenderThread(float StartCullDistance, float EndCullDistance)
 {
@@ -2117,6 +2310,15 @@ void FInstancedStaticMeshSceneProxy::SetInstanceCullDistance_RenderThread(float 
 		FInstancedStaticMeshVFLooseUniformShaderParametersRef LooseUniformBuffer = CreateLooseUniformBuffer(nullptr, &UserData_AllInstances, 0, i, EUniformBufferUsage::UniformBuffer_MultiFrame);
 		LODLooseUniformBuffers.Add(i, LooseUniformBuffer);
 	}
+
+	// currently we setup loose uniform buffer for ray tracing based on InstancedLODIndex = 0
+	// since currently non of the uniforms depend on the LOD index when InstancedLODRange = 0
+	RayTracingLooseUniformBuffer = CreateLooseUniformBuffer(nullptr, &UserData_AllInstances, /*InstancedLODRange*/ 0, /*InstancedLODIndex*/ 0, EUniformBufferUsage::UniformBuffer_MultiFrame);
+}
+
+void FInstancedStaticMeshSceneProxy::GetPreSkinnedLocalBounds(FBoxSphereBounds& OutBounds) const
+{
+	OutBounds = StaticMeshBounds;
 }
 
 /*-----------------------------------------------------------------------------
@@ -2253,7 +2455,7 @@ void UInstancedStaticMeshComponent::ApplyComponentInstanceData(FInstancedStaticM
 
 		for (int32 InstanceIndex = 0; InstanceIndex < PerInstanceSMData.Num(); ++InstanceIndex)
 		{
-			if (PerInstanceSMData[InstanceIndex].Transform != InstancedMeshData->PerInstanceSMData[InstanceIndex].Transform)
+			if (!PerInstanceSMData[InstanceIndex].Transform.Equals(InstancedMeshData->PerInstanceSMData[InstanceIndex].Transform))
 			{
 				bMatch = false;
 				break;
@@ -2301,23 +2503,10 @@ void UInstancedStaticMeshComponent::ComputeHLODHash(FHLODHashBuilder& HashBuilde
 {
 	Super::ComputeHLODHash(HashBuilder);
 
-	FHLODHashScope HashScope(HashBuilder, TEXT("UInstancedStaticMeshComponent"));
-
-	for (const FInstancedStaticMeshInstanceData& InstanceData : PerInstanceSMData)
-	{
-		HashBuilder << FTransform(InstanceData.Transform);
-	}
-	HashBuilder << FHLODHashContext(GET_MEMBER_NAME_CHECKED(UInstancedStaticMeshComponent, PerInstanceSMData));
-
-	HashBuilder << PerInstanceSMCustomData << FHLODHashContext(GET_MEMBER_NAME_CHECKED(UInstancedStaticMeshComponent, PerInstanceSMCustomData));
-	HashBuilder << InstancingRandomSeed << FHLODHashContext(GET_MEMBER_NAME_CHECKED(UInstancedStaticMeshComponent, InstancingRandomSeed));
-		
-	for (const FInstancedStaticMeshRandomSeed& ISMCRandomSeed : AdditionalRandomSeeds)
-	{
-		HashBuilder << ISMCRandomSeed.StartInstanceIndex;
-		HashBuilder << ISMCRandomSeed.RandomSeed;
-	}
-	HashBuilder << FHLODHashContext(GET_MEMBER_NAME_CHECKED(UInstancedStaticMeshComponent, AdditionalRandomSeeds));
+	HashBuilder.HashField(PerInstanceSMData, GET_MEMBER_NAME_CHECKED(UInstancedStaticMeshComponent, PerInstanceSMData));
+	HashBuilder.HashField(PerInstanceSMCustomData, GET_MEMBER_NAME_CHECKED(UInstancedStaticMeshComponent, PerInstanceSMCustomData));
+	HashBuilder.HashField(InstancingRandomSeed, GET_MEMBER_NAME_CHECKED(UInstancedStaticMeshComponent, InstancingRandomSeed));
+	HashBuilder.HashField(AdditionalRandomSeeds, GET_MEMBER_NAME_CHECKED(UInstancedStaticMeshComponent, AdditionalRandomSeeds));
 }
 #endif
 
@@ -2336,7 +2525,7 @@ void UInstancedStaticMeshComponent::SendRenderInstanceData_Concurrent()
 		{
 			// Make sure the instance data proxy is up to date:
 			FInstanceUpdateComponentDesc ComponentData;
-			BuildComponentInstanceData(SceneProxy->GetScene().GetFeatureLevel(), ComponentData);
+			BuildComponentInstanceData(SceneProxy->GetScene().GetShaderPlatform(), ComponentData);
 			if (PrimitiveInstanceDataManager.FlushChanges(MoveTemp(ComponentData), false))
 			{
 				UpdateBounds();
@@ -2413,7 +2602,7 @@ FPrimitiveSceneProxy* UInstancedStaticMeshComponent::CreateSceneProxy()
 	if (PrimitiveSceneProxy != nullptr)
 	{
 		FInstanceUpdateComponentDesc ComponentData;
-		BuildComponentInstanceData(PrimitiveSceneProxy->GetScene().GetFeatureLevel(), ComponentData);
+		BuildComponentInstanceData(PrimitiveSceneProxy->GetScene().GetShaderPlatform(), ComponentData);
 		PrimitiveInstanceDataManager.FlushChanges(MoveTemp(ComponentData), true);
 	}
 	return PrimitiveSceneProxy;
@@ -2584,12 +2773,18 @@ void UInstancedStaticMeshComponent::BuildInstanceDataDeltaChangeSetCommon(FISMIn
 	ChangeSet.SetCustomData(MakeArrayView(PerInstanceSMCustomData), NumCustomDataFloats);
 }
 
+// Deprecated 5.7
 void UInstancedStaticMeshComponent::BuildComponentInstanceData(ERHIFeatureLevel::Type FeatureLevel, FInstanceUpdateComponentDesc& OutData)
+{
+	BuildComponentInstanceData(GetFeatureLevelShaderPlatform_Checked(FeatureLevel), OutData);
+}
+
+void UInstancedStaticMeshComponent::BuildComponentInstanceData(EShaderPlatform InShaderPlatform, FInstanceUpdateComponentDesc& OutData)
 {
 	LLM_SCOPE(ELLMTag::InstancedMesh);
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_UInstancedStaticMeshComponent_BuildRenderData);
 
-	OutData.PrimitiveMaterialDesc = GetUsedMaterialPropertyDesc(FeatureLevel);
+	OutData.PrimitiveMaterialDesc = GetUsedMaterialPropertyDesc(InShaderPlatform);
 	OutData.Flags = MakeInstanceDataFlags(OutData.PrimitiveMaterialDesc.bAnyMaterialHasPerInstanceRandom, OutData.PrimitiveMaterialDesc.bAnyMaterialHasPerInstanceCustomData);
 	OutData.ComponentMobility = Mobility;
 	OutData.PrimitiveLocalToWorld = GetRenderMatrix();
@@ -2631,25 +2826,33 @@ void UInstancedStaticMeshComponent::BuildComponentInstanceData(ERHIFeatureLevel:
 	};
 }
 
-void UInstancedStaticMeshComponent::InitInstanceBody(int32 InstanceIdx, FBodyInstance* InstanceBodyInstance)
+void UInstancedStaticMeshComponent::InitInstanceBody(int32 InstanceIdx, FBodyInstance* InstanceBodyInstance, FBodyInstance* ReferenceBodyInstance, bool bRuntimeBodyInstance, UBodySetup* BodySetup)
 {
 	if (!GetStaticMesh())
 	{
-		UE_LOG(LogStaticMesh, Warning, TEXT("Unabled to create a body instance for %s in Actor %s. No StaticMesh set."), *GetName(), GetOwner() ? *GetOwner()->GetName() : TEXT("?"));
+		UE_LOG(LogStaticMesh, Warning, TEXT("Unable to create a body instance for %s in Actor %s. No StaticMesh set."), *GetName(), GetOwner() ? *GetOwner()->GetName() : TEXT("?"));
 		return;
 	}
 
 	check(InstanceIdx < PerInstanceSMData.Num());
 	check(InstanceIdx < InstanceBodies.Num());
 	check(InstanceBodyInstance);
-
-	UBodySetup* BodySetup = GetBodySetup();
+	check(ReferenceBodyInstance);
 	check(BodySetup);
 
 	// Get transform of the instance
 	FTransform InstanceTransform = FTransform(PerInstanceSMData[InstanceIdx].Transform) * GetComponentTransform();
+
+	if(bRuntimeBodyInstance)
+	{
+		InstanceBodyInstance->CopyRuntimeBodyInstancePropertiesFrom(ReferenceBodyInstance);
+	}
+	else
+	{
+		InstanceBodyInstance->CopyBodyInstancePropertiesFrom(ReferenceBodyInstance);
+	}
+
 	
-	InstanceBodyInstance->CopyBodyInstancePropertiesFrom(&BodyInstance);
 	InstanceBodyInstance->InstanceBodyIndex = InstanceIdx; // Set body index 
 
 	// make sure we never enable bSimulatePhysics for ISMComps
@@ -2658,6 +2861,11 @@ void UInstancedStaticMeshComponent::InitInstanceBody(int32 InstanceIdx, FBodyIns
 	// Create physics body instance.
 	InstanceBodyInstance->bAutoWeld = false;	//We don't support this for instanced meshes.
 	InstanceBodyInstance->InitBody(BodySetup, InstanceTransform, this, GetWorld()->GetPhysicsScene(), nullptr);
+}
+
+void UInstancedStaticMeshComponent::InitInstanceBody(int32 InstanceIdx, FBodyInstance* InstanceBodyInstance)
+{
+	InitInstanceBody(InstanceIdx, InstanceBodyInstance, &BodyInstance, false, GetBodySetup());
 }
 
 void UInstancedStaticMeshComponent::CreateAllInstanceBodies()
@@ -3286,7 +3494,7 @@ void UInstancedStaticMeshComponent::SerializeRenderData(FArchive& Ar)
 		if (GetStaticMesh() != nullptr)
 		{
 			UpdateComponentToWorld();
-			BuildComponentInstanceData(GMaxRHIFeatureLevel, ComponentData);
+			BuildComponentInstanceData(GMaxRHIShaderPlatform, ComponentData);
 		}
 		PrimitiveInstanceDataManager.WriteCookedRenderData(Ar, MoveTemp(ComponentData), MakeStridedView(PerInstanceSMData, &FInstancedStaticMeshInstanceData::Transform));
 #endif
@@ -3324,6 +3532,12 @@ void UInstancedStaticMeshComponent::PreSave(FObjectPreSaveContext ObjectSaveCont
 	else
 	{
 		InvalidateCachedBounds();
+	}
+
+	if (!IsTemplate())
+	{
+		const bool bUseRandomSeedValue = !ObjectSaveContext.IsCooking();
+		InitializeInstancingRandomSeed(bUseRandomSeedValue);
 	}
 }
 
@@ -3448,7 +3662,7 @@ int32 UInstancedStaticMeshComponent::AddInstanceInternal(int32 InstanceIndex, FI
 	PerInstanceSMCustomData.AddZeroed(NumCustomDataFloats);
 	if (bHasPreviousTransforms)
 	{
-		// Copy in the current transform - it is somewhat redundant should probably add tracking instead to ensure it gets set, or pass in a struct that can initalize the whole instance 
+		// Copy in the current transform - it is somewhat redundant should probably add tracking instead to ensure it gets set, or pass in a struct that can initialize the whole instance 
 		// (same with custom data where we store a mob of zeroes)
 		PerInstancePrevTransform.Add(NewInstanceData->Transform);
 	}
@@ -3463,6 +3677,9 @@ int32 UInstancedStaticMeshComponent::AddInstanceInternal(int32 InstanceIndex, FI
 	// Update navigation relevancy
 	bNavigationRelevant = IsNavigationRelevant();
 
+	// Indicates if the cached bounds were updated, it's expected to occur in PartialNavigationUpdate().
+	bNavigationCachedBoundsUpdated = false;
+	
 	// Perform navigation update if the component is relevant to navigation and registered.
 	// Otherwise this will be handled in OnRegister (e.g. Editor manipulations).
 	if (bNavigationRelevant && IsRegistered())
@@ -3490,7 +3707,15 @@ int32 UInstancedStaticMeshComponent::AddInstanceInternal(int32 InstanceIndex, FI
 		FInstancedStaticMeshDelegates::OnInstanceIndexUpdated.Broadcast(this, MakeArrayView(&IndexUpdate, 1));
 	}
 
+	const FBoundsCacheElement NavigationCacheElement = CachedBounds[(int32)EBoundsCacheType::Navigation];
 	InvalidateCachedBounds();
+
+	// Restore Navigation CachedBounds (the invalidation is not needed if it was updated).
+	if (bNavigationCachedBoundsUpdated)
+	{
+		CachedBounds[(int32)EBoundsCacheType::Navigation] = NavigationCacheElement;
+	}
+	
 	return InstanceIndex;
 }
 
@@ -4091,6 +4316,27 @@ void UInstancedStaticMeshComponent::UpdateComponentTransform(EUpdateTransformFla
 	PrimitiveInstanceDataManager.PrimitiveTransformChanged();
 
 	PreviousComponentTransform = GetComponentTransform();
+}
+
+void UInstancedStaticMeshComponent::RecreateInstanceBody(int32 InstanceBodyIndex)
+{
+	if (InstanceBodies.IsValidIndex(InstanceBodyIndex))
+	{
+		FBodyInstance* Body = InstanceBodies[InstanceBodyIndex];
+		if (Body)
+		{
+			const FTransform InstanceTM = FTransform(PerInstanceSMData[InstanceBodyIndex].Transform) * GetComponentTransform();
+
+			FBodyInstance* Instance = new FBodyInstance;
+
+			InitInstanceBody(InstanceBodyIndex, Instance, Body, true, Body->GetBodySetup());
+
+			InstanceBodies[InstanceBodyIndex] = Instance;
+
+			Body->TermBody();
+			delete Body;
+		}
+	}
 }
 
 void UInstancedStaticMeshComponent::UpdateInstanceBodyTransform(int32 InstanceIndex, const FTransform& WorldSpaceInstanceTransform, bool bTeleport)
@@ -5093,7 +5339,6 @@ FInstanceDataFlags UInstancedStaticMeshComponent::MakeInstanceDataFlags(bool bAn
 	return Flags;
 }
 
-
 void UInstancedStaticMeshComponent::PostLoad()
 {
 	Super::PostLoad();
@@ -5169,7 +5414,7 @@ void UInstancedStaticMeshComponent::OnPostLoadPerInstanceData()
 	if (AActor* Owner = GetOwner())
 	{
 		ULevel* OwnerLevel = Owner->GetLevel();
-		UWorld* OwnerWorld = OwnerLevel ? OwnerLevel->OwningWorld : nullptr;
+		UWorld* OwnerWorld = OwnerLevel ? OwnerLevel->OwningWorld.Get() : nullptr;
 		ULevel* ActiveLightingScenario = OwnerWorld ? OwnerWorld->GetActiveLightingScenario() : nullptr;
 
 		if (ActiveLightingScenario && ActiveLightingScenario != OwnerLevel)
@@ -5227,8 +5472,15 @@ void UInstancedStaticMeshComponent::PartialNavigationUpdates(const TConstArrayVi
 	const FBox InstanceBounds = GetInstanceNavigationBounds();
 	if (InstanceBounds.IsValid)
 	{
+		if (CVarISMInvalidateCachedNavigationBoundsOnPartialNavigationUpdates.GetValueOnAnyThread() != 0)
+		{
+			// Make sure to invalidate cached navigation bounds that might have been computed from a different number of instances.
+			CachedBounds[static_cast<int32>(EBoundsCacheType::Navigation)].Invalidate();
+		}
+
 		// Update cached navigation bounds
 		CalcAndCacheNavigationBounds();
+		bNavigationCachedBoundsUpdated = true;
 
 		// Dirty areas around the modified instances
 		TArray<FBox> DirtyAreas;
@@ -5395,7 +5647,6 @@ void UInstancedStaticMeshComponent::GetNavigationData(FNavigationRelevantData& D
 
 FBox UInstancedStaticMeshComponent::GetNavigationBounds() const
 {
-	const UWorld* const World = GetWorld();
 	// Navigation bounds must be calculated before being requested
 	constexpr bool bCheckValid = true;
 	return CachedBounds[(int)EBoundsCacheType::Navigation].GetValue(bCheckValid).GetBox();
@@ -5586,7 +5837,7 @@ void UInstancedStaticMeshComponent::BeginCacheForCookedPlatformData( const ITarg
 			// in the static mesh have displacement.  This isn't completely trivial, as the static mesh currently protects access to the material
 			// references, also forcing completion of in-flight compilation when accessed.  You'd need some way to bypass that protection, perhaps
 			// caching the relevant information (whether displacement may be present) on load.
-			BuildComponentInstanceData(GMaxRHIFeatureLevel, ComponentData);
+			BuildComponentInstanceData(GMaxRHIShaderPlatform, ComponentData);
 		}
 	}
 
@@ -5733,33 +5984,43 @@ bool UInstancedStaticMeshComponent::DuplicateSMInstances(TArrayView<const FSMIns
 	return true;
 }
 
-void UInstancedStaticMeshComponent::InitializeInstancingRandomSeed()
+void UInstancedStaticMeshComponent::InitializeInstancingRandomSeed(const bool bAllowRandomSeedValue)
 {
+	auto GenerateSeedFromObjectPath = [this]() -> int32
+	{
+		TStringBuilder<256> ResultBuilder;
+		GetPathName(nullptr, ResultBuilder);
+		int32 RandomSeed = (int32)CityHash32((const char*)ResultBuilder.GetData(), ResultBuilder.Len() * sizeof(decltype(ResultBuilder)::ElementType));
+		if (RandomSeed == 0)
+		{
+			// If the resulting hash is still zero (unlikely, but possible), we fall back to a fixed default value.
+			RandomSeed = 42;
+		}
+
+		return RandomSeed;
+	};
+
 	// If we don't have a random seed for this instanced static mesh component yet, then go ahead and
 	// generate one now.  This will be saved with the static mesh component and used for future generation
 	// of random numbers for this component's instances. (Used by the PerInstanceRandom material expression)
-	if (IsRunningCookCommandlet())
+	if (bAllowRandomSeedValue)
 	{
-		// During cook, we must generate a deterministic value. Subsequent save of the asset in editor can save
-		// a new unique value that persists.
-		if (InstancingRandomSeed == 0)
-		{
-			TStringBuilder<256> ResultBuilder;
-			GetPathName(nullptr, ResultBuilder);
-			InstancingRandomSeed = (int32)CityHash32((const char*)ResultBuilder.GetData(), ResultBuilder.Len()*sizeof(decltype(ResultBuilder)::ElementType));
-			if (InstancingRandomSeed == 0)
-			{
-				InstancingRandomSeed = 42;
-			}
-		}
-	}
-	else
-	{
-		while (InstancingRandomSeed == 0)
+		// This code path is assumed to be used when saving.
+		// Make sure to generate a truly random seed which is not based on the object path.
+		int32 SeedFromPath = GenerateSeedFromObjectPath();
+		while (InstancingRandomSeed == 0 || InstancingRandomSeed == SeedFromPath)
 		{
 			InstancingRandomSeed = FMath::Rand();
 		}
 	}
+	else
+	{
+		// To maintain determinism, the seed is generated from the component's path name.
+		if (InstancingRandomSeed == 0)
+		{
+			InstancingRandomSeed = GenerateSeedFromObjectPath();
+		}
+	}	
 }
 
 void FInstancedStaticMeshVertexFactoryShaderParameters::GetElementShaderBindings(

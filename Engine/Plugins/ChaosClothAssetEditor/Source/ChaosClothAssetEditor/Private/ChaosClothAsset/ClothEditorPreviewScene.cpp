@@ -21,6 +21,8 @@
 #include "UObject/PackageReload.h"
 #include "EditorReimportHandler.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ClothEditorPreviewScene)
+
 #define LOCTEXT_NAMESPACE "UChaosClothEditorPreviewScene"
 
 namespace UE::Chaos::ClothAsset::Private
@@ -365,12 +367,7 @@ void FChaosClothPreviewScene::SetClothAsset(UChaosClothAsset* Asset)
 	check(SceneActor);
 	check(ClothComponent);
 
-	if (Cast<UChaosClothAsset>(ClothComponent->GetAsset()) == Asset)
-	{
-		// Update the config properties on the component from the asset.
-		ClothComponent->UpdateConfigProperties();
-	}
-	else
+	if (Cast<UChaosClothAsset>(ClothComponent->GetAsset()) != Asset)
 	{
 		ClothComponent->SetAsset(Asset);
 	}

@@ -11,13 +11,14 @@
   "CanContainContent": false,
   "IsBetaVersion": false,
   "Installed": false,
-  "SupportedTargetPlatforms": [ "Win64" ],
+  "SupportedTargetPlatforms": [ "Win64", "Mac" ],
   "Modules": [
     {
       "Name": "AppleProResDecoderElectra",
       "Type": "Runtime",
       "LoadingPhase": "PostEngineInit",
       "PlatformAllowList": [ "Win64", "Mac" ],
+      "PlatformArchitectureDenyList": [ "Win64:arm64" ],
       "TargetDenyList": [ "Server" ]
     }
   ],

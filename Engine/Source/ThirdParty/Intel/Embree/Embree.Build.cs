@@ -20,14 +20,14 @@ public class Embree : ModuleRules
 
 		string LibPostfix = bDebug ? "_d" : "";
 
-		// Embree is not supported on Windows ARM64 with MSVC
-		if (Target.IsInPlatformGroup(UnrealPlatformGroup.Windows) && Target.Architecture.bIsX64)
+		if (Target.IsInPlatformGroup(UnrealPlatformGroup.Windows))
 		{
 			string PlatformDirectory = Path.Combine(
 				DeploymentDirectory,
 				"VS" + Target.WindowsPlatform.GetVisualStudioCompilerVersionName(),
 				Target.Architecture.WindowsLibDir);
 
+			string ArchDirectory = (Target.Architecture == UnrealArch.Arm64) ? "arm64" : "";
 			string BinDirectory = Path.Combine(PlatformDirectory, "bin");
 			string LibDirectory = Path.Combine(PlatformDirectory, "lib");
 
@@ -40,7 +40,7 @@ public class Embree : ModuleRules
 				Path.Combine(LibDirectory, EmbreeLibName));
 
 			RuntimeDependencies.Add(
-				Path.Combine("$(TargetOutputDir)", EmbreeDllName),
+				Path.Combine("$(TargetOutputDir)", ArchDirectory, EmbreeDllName),
 				Path.Combine(BinDirectory, EmbreeDllName));
 
 			PublicDelayLoadDLLs.Add(EmbreeDllName);

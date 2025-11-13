@@ -137,6 +137,15 @@ static FAutoConsoleVariableRef CVarRemoveDuplicates(
 	)
 );
 
+static bool GInstancingAwareTranslation = true;
+static FAutoConsoleVariableRef CVarInstancingAwareTranslation(
+	TEXT("USD.InstancingAwareTranslation"),
+	GInstancingAwareTranslation,
+	TEXT(
+		"Enabling this lets the USDImporter skip some extra steps during translation when it encounters multiple instance prims of the same (static) Mesh prototype prim."
+	)
+);
+
 namespace USDConversionUtilsImpl
 {
 	/** Show some warnings if the UVSet primvars show some unsupported/problematic behavior */
@@ -1451,6 +1460,30 @@ bool UsdUtils::GetAnimatedBoundsTimeSamples(
 	return bHasAnimatedBounds;
 }
 
+TArray<UE::FUsdAttribute> UsdUtils::GetAnimatedAttributes(const pxr::UsdPrim& Prim)
+{
+	if (!Prim || !Prim.IsActive())
+	{
+		return {};
+	}
+
+	TUsdStore<std::vector<pxr::UsdAttribute>> UsdAttributes = Prim.GetAttributes();
+
+	TArray<UE::FUsdAttribute> Attributes;
+	Attributes.Reserve(UsdAttributes->size());
+
+	for (const pxr::UsdAttribute& UsdAttribute : *UsdAttributes)
+	{
+		TUsdStore<std::vector<double>> TimeSamples;
+		if (UsdAttribute.GetTimeSamples(&TimeSamples.Get()) && TimeSamples->size() > 0)
+		{
+			Attributes.Add(UE::FUsdAttribute{UsdAttribute});
+		}
+	}
+
+	return Attributes;
+}
+
 bool UsdUtils::HasAuthoredKind(const pxr::UsdPrim& Prim)
 {
 	FScopedUsdAllocs Allocs;
@@ -2297,7 +2330,7 @@ UUsdAssetImportData* UsdUtils::GetAssetImportData(UObject* Asset)
 #if WITH_EDITORONLY_DATA
 	if (UStaticMesh* Mesh = Cast<UStaticMesh>(Asset))
 	{
-		ImportData = Cast<UUsdAssetImportData>(Mesh->AssetImportData);
+		ImportData = Cast<UUsdAssetImportData>(Mesh->GetAssetImportData());
 	}
 	else if (USkeleton* Skeleton = Cast<USkeleton>(Asset))
 	{
@@ -2372,7 +2405,7 @@ void UsdUtils::SetAssetImportData(UObject* Asset, UAssetImportData* ImportData)
 #if WITH_EDITOR
 	if (UStaticMesh* Mesh = Cast<UStaticMesh>(Asset))
 	{
-		Mesh->AssetImportData = ImportData;
+		Mesh->SetAssetImportData(ImportData);
 	}
 	else if (USkeletalMesh* SkMesh = Cast<USkeletalMesh>(Asset))
 	{
@@ -3503,7 +3536,7 @@ TArray<UE::FSdfPath> UsdUtils::PastePrims(const UE::FUsdPrim& ParentPrim)
 		return Result;
 	}
 
-	pxr::UsdStageRefPtr ClipboardStage = pxr::UsdStageRefPtr{UnrealUSDWrapper::GetClipboardStage()};
+	pxr::UsdStageRefPtr ClipboardStage = pxr::UsdStageRefPtr{UnrealUSDWrapper::GetClipboardStage(/* bCreateIfNeeded = */ false)};
 	if (!ClipboardStage)
 	{
 		return Result;
@@ -3579,7 +3612,7 @@ TArray<UE::FSdfPath> UsdUtils::PastePrims(const UE::FUsdPrim& ParentPrim)
 bool UsdUtils::CanPastePrims()
 {
 #if USE_USD_SDK
-	pxr::UsdStageRefPtr ClipboardStage = pxr::UsdStageRefPtr{UnrealUSDWrapper::GetClipboardStage()};
+	pxr::UsdStageRefPtr ClipboardStage = pxr::UsdStageRefPtr{UnrealUSDWrapper::GetClipboardStage(/* bCreateIfNeeded = */ false)};
 	if (!ClipboardStage)
 	{
 		return false;
@@ -3600,7 +3633,7 @@ bool UsdUtils::CanPastePrims()
 void UsdUtils::ClearPrimClipboard()
 {
 #if USE_USD_SDK
-	pxr::UsdStageRefPtr ClipboardStage = pxr::UsdStageRefPtr{UnrealUSDWrapper::GetClipboardStage()};
+	pxr::UsdStageRefPtr ClipboardStage = pxr::UsdStageRefPtr{UnrealUSDWrapper::GetClipboardStage(/* bCreateIfNeeded = */ false)};
 	if (!ClipboardStage)
 	{
 		return;
@@ -4216,6 +4249,37 @@ void UsdUtils::ReadStageMetaData(UE::FUsdStage Stage, TMap<FString, FString>& Ou
 		}
 	}
 #endif
+}
+
+bool UsdUtils::IsInstancingAwareTranslationEnabled()
+{
+#if USE_USD_SDK
+	return GInstancingAwareTranslation;
+#else
+	return true;
+#endif
+}
+
+UE::FUsdPrim UsdUtils::GetPrototypePrim(const UE::FUsdPrim& Prim)
+{
+	if (!IsInstancingAwareTranslationEnabled())
+	{
+		return Prim;
+	}
+	if (Prim.IsInstance())
+	{
+		return Prim.GetPrototype();
+	}
+	else if (Prim.IsInstanceProxy())
+	{
+		return Prim.GetPrimInPrototype();
+	}
+	return Prim;
+}
+
+UE::FSdfPath UsdUtils::GetPrototypePrimPath(const UE::FUsdPrim& Prim)
+{
+	return GetPrototypePrim(Prim).GetPrimPath();
 }
 
 #if USE_USD_SDK

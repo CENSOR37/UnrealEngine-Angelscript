@@ -7,6 +7,16 @@ struct FCurvePointHandle;
 struct FGeometry;
 struct FPointerEvent;
 
+void ICurveEditorDragOperation::MouseButtonDown(FVector2D InitialPosition, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	OnMouseButtonDown(InitialPosition, MyGeometry, MouseEvent);
+}
+
+void ICurveEditorDragOperation::MouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	OnMouseButtonUp(MyGeometry, MouseEvent);
+}
+
 void ICurveEditorDragOperation::BeginDrag(FVector2D InitialPosition, FVector2D CurrentPosition, const FPointerEvent& MouseEvent)
 {
 	OnBeginDrag(InitialPosition, CurrentPosition, MouseEvent);

@@ -18,6 +18,7 @@ namespace uba
 
 
 #define UBA_ALLPLATFORM_TESTS \
+		UBA_TEST(TestEncodings) \
 		UBA_TEST(TestTime) \
 		UBA_TEST(TestEvents) \
 		UBA_TEST(TestPaths) \
@@ -36,6 +37,7 @@ namespace uba
 		UBA_TEST(TestStorage) \
 		UBA_TEST(TestRemoteStorageStore) \
 		UBA_TEST(TestRemoteStorageFetch) \
+		UBA_TEST(TestRemoteStorageStore2) \
 		UBA_TEST(TestDetouredTestApp) \
 		UBA_TEST(TestRemoteDetouredTestApp) \
 		UBA_TEST(TestCompactPathTable) \
@@ -52,6 +54,7 @@ namespace uba
 		UBA_TEST(TestFileMappingBuffer) \
 		UBA_TEST(TestRemoteDirectoryTable) \
 		UBA_TEST(TestThreads) \
+		UBA_TEST(TestImageDigestStream) \
 		UBA_TEST_EXTRA \
 
 #define UBA_POSIX_TESTS \
@@ -75,6 +78,10 @@ namespace uba
 		UBA_TEST(TestStdOutViaCmd) \
 		UBA_TEST(TestVolumeCache) \
 		UBA_TEST(TestDependencyCrawler) \
+		UBA_TEST(TestVirtualFile) \
+		UBA_TEST(TestRemoteVirtualFile) \
+		UBA_TEST(TestRemoteProcessSpecialCase1) \
+		UBA_TEST(TestSessionSpecialCopy) \
 
 
 #define UBA_LINUX_TESTS \
@@ -85,7 +92,9 @@ namespace uba
 
 
 #define UBA_MAC_TESTS \
-		UBA_POSIX_TESTS
+		UBA_POSIX_TESTS \
+		UBA_TEST(TestXcodeSelect) \
+		UBA_TEST(TestRemoteXcodeSelect) \
 
 
 
@@ -119,6 +128,7 @@ namespace uba
 	#define UBA_TEST(x) \
 		if (!filter || Contains(TC(#x), filter)) \
 		{ \
+			DeleteAllFiles(logger, testRootDir.data, false); \
 			logger.Info(TC("Running %s..."), TC(#x)); \
 			if (!x(testLogger, testRootDir)) \
 				return logger.Error(TC("  %s failed"), TC(#x)); \
@@ -142,8 +152,8 @@ namespace uba
 		testRootDir.EnsureEndsWithSlash().Append(L"UbaTest");
 		#else
 		testRootDir.count = GetFullPathNameW("~/UbaTest", testRootDir.capacity, testRootDir.data, nullptr);
+		//testRootDir.Append("/mnt/e/temp/ttt/UbaTest");
 		#endif
-		DeleteAllFiles(logger, testRootDir.data, false);
 		CreateDirectoryW(testRootDir.data);
 		testRootDir.EnsureEndsWithSlash();
 
@@ -158,7 +168,6 @@ namespace uba
 		UBA_TESTS
 
 		logger.Info(TC("Tests finished successfully!"));
-		Sleep(2000);
 
 		return true;
 	}

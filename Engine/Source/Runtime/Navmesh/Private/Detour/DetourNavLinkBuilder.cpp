@@ -21,69 +21,6 @@ namespace UE::Detour::NavLink::Private
 			a[j+1] = value;
 		}
 	}
-
-	static dtReal getClosestPtPtSeg(const dtReal* pt, const dtReal* sp, const dtReal* sq)
-	{
-		dtReal dir[3], diff[3];
-		dtVsub(dir, sq, sp);
-		dtVsub(diff, pt, sp);
-		dtReal t = dtVdot(dir,diff);
-		if (t <= 0.0)
-			return 0.0;
-	
-		const dtReal d = dtVdot(dir,dir);
-		if (t >= d)
-			return 1.0;
-
-		return t/d;
-	}
-
-	static bool isectSegAABB(const dtReal* sp, const dtReal* sq,
-					  const float* amin, const float* amax,
-					  float& tmin, float& tmax)
-	{
-		static constexpr float EPS = 1e-6f;
-	
-		dtReal d[3];
-		dtVsub(d, sq, sp);
-		tmin = 0;  // set to -FLT_MAX to get first hit on the line
-		tmax = FLT_MAX;		// set to max distance ray can travel (for segment)
-	
-		// For all three slabs
-		for (int i = 0; i < 3; i++)
-		{
-			if (dtAbs(d[i]) < EPS)
-			{
-				// Ray is parallel to slab. No hit if origin not within slab
-				if (sp[i] < amin[i] || sp[i] > amax[i])
-					return false;
-			}
-			else
-			{
-				// Compute intersection t value of ray with near and far plane of slab
-				const float ood = 1.0f / d[i];
-				float t1 = (amin[i] - sp[i]) * ood;
-				float t2 = (amax[i] - sp[i]) * ood;
-
-				// Make t1 be intersection with near plane, t2 with far plane
-				if (t1 > t2)
-					dtSwap(t1, t2);
-
-				// Compute the intersection of slab intersections intervals
-				if (t1 > tmin)
-					tmin = t1;
-
-				if (t2 < tmax) 
-					tmax = t2;
-
-				// Exit with no collision as soon as slab intersection becomes empty
-				if (tmin > tmax)
-					return false;
-			}
-		}
-	
-		return true;
-	}
 	
 	static float getHeight(const float x, const float* pts, const int npts)
 	{
@@ -117,21 +54,6 @@ namespace UE::Detour::NavLink::Private
 		dst[0] = ax[0]*pt[0] + ay[0]*pt[1];
 		dst[1] = ax[1]*pt[0] + ay[1]*pt[1];
 		dst[2] = ax[2]*pt[0] + ay[2]*pt[1];
-	}
-
-	static float getDistanceThreshold(const dtLinkBuilderConfig& config, const dtNavLinkAction action)
-	{
-		switch(action)
-		{
-		case DT_LINK_ACTION_JUMP_DOWN:
-			return config.jumpDownConfig.filterDistanceThreshold;
-		case DT_LINK_ACTION_JUMP_OVER:
-			return config.jumpOverConfig.filterDistanceThreshold;
-		default:
-			const bool dtval = false;
-			dtAssert(dtval);
-			return 100.f;
-		}
 	}
 }
 
@@ -287,7 +209,14 @@ void dtNavLinkBuilder::addEdgeLinks(const dtLinkBuilderConfig& builderConfig, co
 		{
 			if (!valid)
 			{
-				const dtReal freeWidth = ((i-start)-1)*distanceBetweenSamples;
+				dtReal freeWidth = ((i-start)-1)*distanceBetweenSamples;
+
+				// Trajectories just before the start or after the end of the edge are expected to be unrestricted.
+				if (start == 0 || i == (nsamples-1))
+				{
+					freeWidth += builderConfig.agentRadius;
+				}
+
 				if (freeWidth >= builderConfig.agentRadius)
 				{
 					const float u0 = (float)start/(float)(nsamples-1);
@@ -309,7 +238,7 @@ void dtNavLinkBuilder::addEdgeLinks(const dtLinkBuilderConfig& builderConfig, co
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 					link.debugSourceEdge = (short)edgeIndex;
 #endif
-					link.action = es->action;
+					link.configIndex = es->configIndex;
 					link.flags = VALID;
 					link.nspine = es->trajectory.nspine;
 
@@ -387,6 +316,15 @@ void dtNavLinkBuilder::filterOverlappingLinks(const float edgeDistanceThreshold)
 			
 			if (d0 < thresholdSquared && d1 < thresholdSquared && d2 < thresholdSquared && d3 < thresholdSquared)
 			{
+				// If the links are similar but use different areas, they need to be kept.
+				const dtNavLinkBuilderJumpConfig& liConfig = m_linkBuilderConfig.jumpConfigs[li.configIndex];
+				const dtNavLinkBuilderJumpConfig& ljConfig = m_linkBuilderConfig.jumpConfigs[lj.configIndex];
+				if (liConfig.upDirArea != ljConfig.upDirArea ||
+					liConfig.downDirArea != ljConfig.downDirArea)
+				{
+					continue;
+				}
+				
 				// Remove one of the link, keeping the wider one
 				if (dtVdistSqr(spi,sqi) > dtVdistSqr(spj,sqj))
 				{
@@ -402,12 +340,12 @@ void dtNavLinkBuilder::filterOverlappingLinks(const float edgeDistanceThreshold)
 	}
 }
 
-void dtNavLinkBuilder::buildForAllEdges(rcContext& ctx, const dtLinkBuilderConfig& builderConfig, dtNavLinkAction action)
+void dtNavLinkBuilder::buildForAllEdges(rcContext& ctx, const dtLinkBuilderConfig& builderConfig, const dtNavLinkBuilderJumpConfig& jumpConfig)
 {
 	for (int i = 0; i < m_edges.Num(); ++i)
 	{
 		EdgeSampler sampler;
-		const bool success = sampleEdge(builderConfig, action, m_edges[i].sp, m_edges[i].sq, &sampler);
+		const bool success = sampleEdge(jumpConfig, m_edges[i].sp, m_edges[i].sq, &sampler);
 		if (success)
 		{
 			addEdgeLinks(builderConfig, &sampler, i);
@@ -416,11 +354,10 @@ void dtNavLinkBuilder::buildForAllEdges(rcContext& ctx, const dtLinkBuilderConfi
 
 	ctx.log(RC_LOG_PROGRESS, "   %i links added.", m_links.Num());
 
-	const float distanceThreshold = UE::Detour::NavLink::Private::getDistanceThreshold(builderConfig, action);
-	filterOverlappingLinks(distanceThreshold);
+	filterOverlappingLinks(jumpConfig.filterDistanceThreshold);
 }
 
-void dtNavLinkBuilder::debugBuildEdge(const dtLinkBuilderConfig& builderConfig, dtNavLinkAction action, int edgeIndex, EdgeSampler& sampler)
+void dtNavLinkBuilder::debugBuildEdge(const dtLinkBuilderConfig& builderConfig, int edgeIndex, EdgeSampler& sampler, const dtNavLinkBuilderJumpConfig& jumpConfig)
 {
 	if (edgeIndex >= m_edges.Num())
 	{
@@ -429,14 +366,13 @@ void dtNavLinkBuilder::debugBuildEdge(const dtLinkBuilderConfig& builderConfig, 
 	
 	m_debugSelectedEdge = edgeIndex;
 
-	const bool success = sampleEdge(builderConfig, action, m_edges[edgeIndex].sp, m_edges[edgeIndex].sq, &sampler);
+	const bool success = sampleEdge(jumpConfig, m_edges[edgeIndex].sp, m_edges[edgeIndex].sq, &sampler);
 	if (success)
 	{
 		addEdgeLinks(builderConfig, &sampler, edgeIndex);
 	}
 
-	const float distanceThreshold = UE::Detour::NavLink::Private::getDistanceThreshold(builderConfig, action);
-	filterOverlappingLinks(distanceThreshold);
+	filterOverlappingLinks(jumpConfig.filterDistanceThreshold);
 }
 
 bool dtNavLinkBuilder::getCompactHeightfieldHeight(const dtReal* pt, const dtReal hrange, dtReal* height) const
@@ -526,7 +462,7 @@ bool dtNavLinkBuilder::checkHeightfieldCollision(const dtReal x, const dtReal ym
 	return false;
 }
 
-// Returns true if none of the samples ymin, ymax collide with the heghtfield.
+// Returns true if none of the samples ymin, ymax collide with the heightfield.
 bool dtNavLinkBuilder::isTrajectoryClear(const dtReal* pa, const dtReal* pb, const Trajectory2D* trajectory, const dtReal* trajectoryDir) const
 {
 	dtReal start[3];
@@ -604,7 +540,7 @@ void dtNavLinkBuilder::updateTrajectorySamples(EdgeSampler* es) const
 		if ((ssmp.flags & HAS_GROUND) == 0 || (esmp.flags & HAS_GROUND) == 0)
 			continue;
 
-		// When we sample ground segments, in sampleEdges, we have add least 2 samples.
+		// When we sampled ground segments, in sampleEdges, we added least 2 samples.
 		check(nsamples >= 2);																
 		const dtReal u = (dtReal)i/(dtReal)(nsamples-1);
 		dtReal spt[3], ept[3];
@@ -731,183 +667,10 @@ void dtNavLinkBuilder::initTrajectorySamples(const float groundRange, Trajectory
 	}
 }
 
-int dtNavLinkBuilder::findPotentialJumpOverEdges(const dtReal* sp, const dtReal* sq,
-												  const float depthRange, const float heightRange,
-												  dtReal* outSegs, const int maxOutSegs) const
+void dtNavLinkBuilder::initJumpRig(EdgeSampler* es, const dtReal* sp, const dtReal* sq, const dtNavLinkBuilderJumpConfig& config) const
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(dtNavLinkBuilder::findPotentialJumpOverEdges);
+	es->configIndex = config.ConfigIndex;
 	
-	using namespace UE::Detour::NavLink::Private;
-	
-	// Find potential edges to join to.
-	const float widthRange = sqrtf(dtVdistSqr(sp,sq));
-	const float amin[3] = { 0, -heightRange*0.5f, 0 };
-	const float amax[3] = { widthRange, heightRange*0.5f, depthRange};
-	
-	const dtReal thr = cosf((180.0 - 45.0)/180.0*RC_PI);
-	
-	dtReal ax[3], ay[3], az[3];
-	dtVsub(ax, sq, sp);
-	dtVnormalize(ax);
-	dtVset(az, ax[2], 0, -ax[0]);
-	dtVnormalize(az);
-	dtVset(ay, 0, 1, 0);
-	
-	static constexpr int MAX_SEGS = 64;
-	PotentialSeg segs[MAX_SEGS];
-	int nsegs = 0;
-	
-	for (int i = 0; i < m_edges.Num(); ++i)
-	{
-		dtReal p[3], lsp[3], lsq[3];
-		dtVsub(p, m_edges[i].sp, sp);
-		lsp[0] = ax[0]*p[0] + ay[0]*p[1] + az[0]*p[2];
-		lsp[1] = ax[1]*p[0] + ay[1]*p[1] + az[1]*p[2];
-		lsp[2] = ax[2]*p[0] + ay[2]*p[1] + az[2]*p[2];
-		
-		dtVsub(p, m_edges[i].sq, sp);
-		lsq[0] = ax[0]*p[0] + ay[0]*p[1] + az[0]*p[2];
-		lsq[1] = ax[1]*p[0] + ay[1]*p[1] + az[1]*p[2];
-		lsq[2] = ax[2]*p[0] + ay[2]*p[1] + az[2]*p[2];
-		
-		float tmin, tmax;
-		if (isectSegAABB(lsp, lsq, amin, amax, tmin, tmax))
-		{
-			if (tmin > 1.0f)
-				continue;
-			if (tmax < 0.0f)
-				continue;
-			
-			dtReal edir[3];
-			dtVsub(edir, m_edges[i].sq, m_edges[i].sp);
-			edir[1] = 0;
-			dtVnormalize(edir);
-			
-			if (dtVdot(ax, edir) > thr)
-				continue;
-			
-			if (nsegs < MAX_SEGS)
-			{
-				segs[nsegs].umin = dtClamp(tmin, 0.0f, 1.0f);
-				segs[nsegs].umax = dtClamp(tmax, 0.0f, 1.0f);
-				segs[nsegs].dmin = dtMin(lsp[2], lsq[2]);
-				segs[nsegs].dmax = dtMax(lsp[2], lsq[2]);
-				segs[nsegs].idx = i;
-				segs[nsegs].mark = 0;
-				nsegs++;
-			}
-		}
-	}
-	
-	const float eps = m_chf->cs;
-	unsigned char mark = 1;
-	for (int i = 0; i < nsegs; ++i)
-	{
-		if (segs[i].mark != 0)
-			continue;
-
-		segs[i].mark = mark;
-		
-		for (int j = i+1; j < nsegs; ++j)
-		{
-			if (overlapRange(segs[i].dmin-eps, segs[i].dmax+eps,
-						 	 segs[j].dmin-eps, segs[j].dmax+eps))
-			{
-				segs[j].mark = mark;
-			}
-		}
-		
-		mark++;
-	}
-
-
-	int nout = 0;
-	
-	for (int i = 1; i < mark; ++i)
-	{
-		// Find destination mid point.
-		constexpr float toUU = 100.f;
-		float umin = 10.0f * toUU;
-		float umax = -10.0f * toUU;
-		dtReal ptmin[3], ptmax[3];
-		
-		for (int j = 0; j < nsegs; ++j)
-		{
-			PotentialSeg* seg = &segs[j];
-			if (seg->mark != (unsigned char)i)
-				continue;
-			
-			dtReal pa[3], pb[3];
-			dtVlerp(pa, m_edges[seg->idx].sp, m_edges[seg->idx].sq, seg->umin);
-			dtVlerp(pb, m_edges[seg->idx].sp, m_edges[seg->idx].sq, seg->umax);
-			
-			const float ua = getClosestPtPtSeg(pa, sp, sq);
-			const float ub = getClosestPtPtSeg(pb, sp, sq);
-			
-			if (ua < umin)
-			{
-				dtVcopy(ptmin, pa);
-				umin = ua;
-			}
-			if (ua > umax)
-			{
-				dtVcopy(ptmax, pa);
-				umax = ua;
-			}
-			
-			if (ub < umin)
-			{
-				dtVcopy(ptmin, pb);
-				umin = ub;
-			}
-			if (ub > umax)
-			{
-				dtVcopy(ptmax, pb);
-				umax = ub;
-			}
-		}
-		
-		if (umin > umax)
-			continue;
-		
-		dtReal end[3];
-		dtVlerp(end, ptmin, ptmax, 0.5f);
-		
-		dtReal start[3];
-		dtVlerp(start, sp, sq, (umin+umax)*0.5f);
-		
-		dtReal orig[3];
-		dtVlerp(orig, start, end, 0.5f);
-		
-		dtReal dir[3], norm[3];
-		dtVsub(dir, end, start);
-		dir[1] = 0;
-		dtVnormalize(dir);
-		dtVset(norm, dir[2], 0, -dir[0]);
-		
-		dtReal ssp[3], ssq[3];
-		
-		const dtReal width = widthRange * (umax-umin);
-		dtVmad(ssp, orig, norm, width*0.5f);
-		dtVmad(ssq, orig, norm, -width*0.5f);
-		
-		if (nout < maxOutSegs)
-		{
-			dtVcopy(&outSegs[nout*6+0], ssp);
-			dtVcopy(&outSegs[nout*6+3], ssq);
-			nout++;
-		}
-	}
-		
-	return nout;
-}
-	
-
-void dtNavLinkBuilder::initJumpDownRig(EdgeSampler* es, const dtReal* sp, const dtReal* sq,
-									   const dtNavLinkBuilderJumpDownConfig& config) const
-{
-	es->action = DT_LINK_ACTION_JUMP_DOWN;
-
 	// Set axes
 	dtVsub(es->ax, sq, sp);
 	dtVnormalize(es->ax);
@@ -957,82 +720,14 @@ void dtNavLinkBuilder::initJumpDownRig(EdgeSampler* es, const dtReal* sp, const 
 	es->groundRange = config.jumpEndsHeightTolerance;
 }
 
-void dtNavLinkBuilder::initJumpOverRig(EdgeSampler* es, const dtReal* sp, const dtReal* sq,
-										const float jumpStartDist, const float jumpEndDist,
-										const float jumpHeight, const float groundRange)
-{
-	es->action = DT_LINK_ACTION_JUMP_OVER;
-
-	// Set edge
-	dtVcopy(es->rigp, sp);
-	dtVcopy(es->rigq, sq);
-
-	// Set axes	
-	dtVsub(es->ax, sq, sp);
-	dtVnormalize(es->ax);
-	dtVset(es->az, es->ax[2], 0, -es->ax[0]);
-	dtVnormalize(es->az);
-	dtVset(es->ay, 0, 1, 0);
-	
-	// Build action sampling spine.
-	es->trajectory.nspine = MAX_SPINE;
-	for (int i = 0; i < MAX_SPINE; ++i)
-	{
-		float* pt = &es->trajectory.spine[i*2];
-		const float u = (float)i/(float)(MAX_SPINE-1);
-		pt[0] = jumpStartDist + u * (jumpEndDist - jumpStartDist);
-		pt[1] = (1-dtSqr(u*2-1)) * jumpHeight;
-	}
-	
-	es->groundRange = groundRange;
-}
-
-bool dtNavLinkBuilder::sampleEdge(const dtLinkBuilderConfig& builderConfig, dtNavLinkAction desiredAction, const dtReal* sp, const dtReal* sq, dtNavLinkBuilder::EdgeSampler* es) const
+bool dtNavLinkBuilder::sampleEdge(const dtNavLinkBuilderJumpConfig& jumpConfig, const dtReal* sp, const dtReal* sq, dtNavLinkBuilder::EdgeSampler* es) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(dtNavLinkBuilder::sampleEdge);
 	
 	using namespace UE::Detour::NavLink::Private;
 
-	float samplingSeparationFactor = 1.f;
-	
-	if (desiredAction == DT_LINK_ACTION_JUMP_DOWN)
-	{
-		const dtNavLinkBuilderJumpDownConfig& config = builderConfig.jumpDownConfig;
-		samplingSeparationFactor = config.samplingSeparationFactor;
-		initJumpDownRig(es, sp, sq, config);
-	}
-	else if (desiredAction == DT_LINK_ACTION_JUMP_OVER)
-	{
-		const dtNavLinkBuilderJumpOverConfig& config = builderConfig.jumpOverConfig;
-		const float jumpDist = config.jumpGapWidth;
-		const float heightRange = config.jumpGapHeightTolerance;
-		static constexpr int NSEGS = 8;
-		dtReal segs[NSEGS*6];
-		int nsegs = findPotentialJumpOverEdges(sp, sq, jumpDist, heightRange, segs, NSEGS);
-
-		int ibest = -1;
-		float dbest = 0;
-		for (int i = 0; i < nsegs; ++i)
-		{
-			const dtReal* seg = &segs[i*6];
-			const float d = dtVdistSqr(seg,seg+3);
-			if (d > dbest)
-			{
-				dbest = d;
-				ibest = i;
-			}
-		}
-		if (ibest == -1)
-		{
-			return false;
-		}
-
-		const float jumpStartDist = config.jumpDistanceFromGapCenter; 
-		const float jumpHeight = config.jumpHeight;
-		const float groundRange = config.jumpEndsHeightTolerance;
-		samplingSeparationFactor = config.samplingSeparationFactor;
-		initJumpOverRig(es, &segs[ibest*6+0], &segs[ibest*6+3], -jumpStartDist, jumpStartDist, jumpHeight, groundRange);
-	}
+	const float samplingSeparationFactor = jumpConfig.samplingSeparationFactor;
+	initJumpRig(es, sp, sq, jumpConfig);
 
 	initTrajectorySamples(es->groundRange, &es->trajectory);
 	

@@ -39,6 +39,17 @@ public:
 	 **/
 	COREUOBJECT_API FFieldPathProperty(FFieldVariant InOwner, const UECodeGen_Private::FFieldPathPropertyParams& Prop);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	consteval FFieldPathProperty(
+		UE::CodeGen::ConstInit::FPropertyParams InBaseParams,
+		FFieldClass* InPropertyClass
+	)
+		: Super(InBaseParams)
+		, PropertyClass(InPropertyClass)
+	{
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	COREUOBJECT_API explicit FFieldPathProperty(UField* InField);
 #endif // WITH_EDITORONLY_DATA
@@ -51,8 +62,9 @@ public:
 	// End of UHT interface
 
 	// FProperty interface
-	COREUOBJECT_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults) override;
+	COREUOBJECT_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults) override;
 	COREUOBJECT_API virtual bool Identical( const void* A, const void* B, uint32 PortFlags ) const override;
+	COREUOBJECT_API virtual uint32 GetValueTypeHashInternal(const void* Src) const override;
 	COREUOBJECT_API virtual void SerializeItem(FStructuredArchive::FSlot Slot, void* Value, void const* Defaults) const override;
 	COREUOBJECT_API virtual void ExportText_Internal( FString& ValueStr, const void* PropertyValueOrContainer, EPropertyPointerType PropertyPointerType, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope ) const override;
 	COREUOBJECT_API virtual const TCHAR* ImportText_Internal(const TCHAR* Buffer, void* ContainerOrPropertyPtr, EPropertyPointerType PropertyPointerType, UObject* OwnerObject, int32 PortFlags, FOutputDevice* ErrorText) const override;

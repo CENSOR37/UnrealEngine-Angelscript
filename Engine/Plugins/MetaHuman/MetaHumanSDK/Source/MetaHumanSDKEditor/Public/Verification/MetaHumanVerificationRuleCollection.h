@@ -5,13 +5,15 @@
 
 #include "MetaHumanVerificationRuleCollection.generated.h"
 
+#define UE_API METAHUMANSDKEDITOR_API
+
 class UMetaHumanAssetReport;
 
 /**
  * Options for the Verification process
  */
-USTRUCT(Blueprintable)
-struct FMetaHumansVerificationOptions
+USTRUCT(BlueprintType)
+struct FMetaHumanVerificationOptions
 {
 	GENERATED_BODY()
 
@@ -20,13 +22,18 @@ struct FMetaHumansVerificationOptions
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = " MetaHuman SDK | Verification ")
 	bool bTreatWarningsAsErrors = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = " MetaHuman SDK | Verification ")
+	bool bVerifyPackagingRules = true;
 };
+
+using FMetaHumansVerificationOptions UE_DEPRECATED(5.7, "Use FMetaHumanVerificationOptions instead.") = FMetaHumanVerificationOptions;
 
 /**
  * A Rule which can be part of a MetaHuman verification test suite
  */
-UCLASS(Abstract, Blueprintable)
-class METAHUMANSDKEDITOR_API UMetaHumanVerificationRuleBase : public UObject
+UCLASS(MinimalAPI, Abstract, Blueprintable)
+class UMetaHumanVerificationRuleBase : public UObject
 {
 	GENERATED_BODY()
 
@@ -39,24 +46,24 @@ public:
 	 * @param Options Verification option flags to use when generating the report
 	 */
 	UFUNCTION(BlueprintNativeEvent, Category = " MetaHuman SDK | Verification ")
-	void Verify(const UObject* ToVerify, UMetaHumanAssetReport* Report, const FMetaHumansVerificationOptions& Options);
+	UE_API void Verify(const UObject* ToVerify, UMetaHumanAssetReport* Report, const FMetaHumanVerificationOptions& Options);
 
-	virtual void Verify_Implementation(const UObject* ToVerify, UMetaHumanAssetReport* Report, const FMetaHumansVerificationOptions& Options) const PURE_VIRTUAL(UMetaHumanVerificationRuleBase::Verify_Implementation,);
+	virtual void Verify_Implementation(const UObject* ToVerify, UMetaHumanAssetReport* Report, const FMetaHumanVerificationOptions& Options) const PURE_VIRTUAL(UMetaHumanVerificationRuleBase::Verify_Implementation,);
 };
 
 /**
  * A collection of Rules which make up a verification test for a class of MetaHuman asset compatibility, for example
  * groom compatibility, clothing compatibility, animation compatibility etc.
  */
-UCLASS(BlueprintType)
-class METAHUMANSDKEDITOR_API UMetaHumanVerificationRuleCollection : public UObject
+UCLASS(MinimalAPI, BlueprintType)
+class UMetaHumanVerificationRuleCollection : public UObject
 {
 	GENERATED_BODY()
 
 public:
 	/** Adds a rule to this collection */
 	UFUNCTION(BlueprintCallable, Category = " MetaHuman SDK | Verification ")
-	void AddVerificationRule(UMetaHumanVerificationRuleBase* Rule);
+	UE_API void AddVerificationRule(UMetaHumanVerificationRuleBase* Rule);
 
 	/**
 	 * Runs all registered rules against the Target. Compiles the results in OutReport.
@@ -66,9 +73,11 @@ public:
 	 * @param Options The options struct which may contain relevant options for the verification rule
 	 */
 	UFUNCTION(BlueprintCallable, BlueprintPure = false, Category = " MetaHuman SDK | Verification ")
-	UMetaHumanAssetReport* ApplyAllRules(const UObject* Target, UMetaHumanAssetReport* Report, const FMetaHumansVerificationOptions& Options) const;
+	UE_API UMetaHumanAssetReport* ApplyAllRules(const UObject* Target, UMetaHumanAssetReport* Report, const FMetaHumanVerificationOptions& Options) const;
 
 private:
 	UPROPERTY()
 	TArray<TObjectPtr<UMetaHumanVerificationRuleBase>> Rules;
 };
+
+#undef UE_API

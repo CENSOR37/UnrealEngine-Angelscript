@@ -491,9 +491,10 @@ void FAnimNode_RigidBodyWithControl::DestroyControlsAndBodyModifiers()
 // TODO This isn't ideal as it only dumps out the "original" values, not including the updates
 void FAnimNode_RigidBodyWithControl::LogControlsModifiersAndSets()
 {
+#if !UE_BUILD_TEST && !UE_BUILD_SHIPPING
 	SCOPE_CYCLE_COUNTER(STAT_RigidBodyNodeWithControl_LogControlsModifiersAndSets);
 
-#define RBWC_LOG_LEVEL Display
+#define RBWC_LOG_LEVEL Verbose
 
 	UE_LOG(LogPhysicsControl, RBWC_LOG_LEVEL, TEXT("Controls:"));
 	for (TMap<FName, FRigidBodyControlRecord>::ElementType& NameRecordPair : ControlRecords)
@@ -548,6 +549,8 @@ void FAnimNode_RigidBodyWithControl::LogControlsModifiersAndSets()
 		}
 	}
 #undef RBWC_LOG_LEVEL
+
+#endif // !UE_BUILD_TEST && !UE_BUILD_SHIPPING
 }
 
 //======================================================================================================================
@@ -936,9 +939,24 @@ void FAnimNode_RigidBodyWithControl::ApplyKinematicTargets()
 				if (ActorHandle->GetIsKinematic() && BodyIndex != INDEX_NONE)
 				{
 					UE::PhysicsControl::FPosQuat TM(Target.TargetOrientation, Target.TargetPosition);
-					if (Target.bUseSkeletalAnimation && ensure(PoseData.IsValidIndex(BodyIndex)))
+					if (ensure(PoseData.IsValidIndex(BodyIndex)))
 					{
-						TM = PoseData.GetTM(BodyIndex) * TM;
+						switch (ModifierRecord->ModifierData.KinematicTargetSpace)
+						{
+						case EPhysicsControlKinematicTargetSpace::OffsetInBoneSpace:
+						{
+							TM = PoseData.GetTM(BodyIndex) * TM;
+							break;
+						}
+						default:
+							// Danny TODO Note that this implementation only supports the target
+							// being an offset in bone space. We need to add support for the other
+							// spaces too. If we reach here, the offset will be applied in
+							// simulation space, which is not even one of the options.
+							UE_LOG(LogPhysicsControl, Warning,
+								TEXT("RigidBodyWithControl only supports kinematic target offsets in bone space"));
+							break;
+						}
 					}
 					ActorHandle->SetKinematicTarget(TM.ToTransform());
 				}

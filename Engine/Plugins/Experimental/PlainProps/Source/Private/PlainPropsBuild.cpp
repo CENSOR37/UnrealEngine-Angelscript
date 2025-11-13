@@ -31,7 +31,7 @@ uint8* FScratchAllocator::AllocateInNewPage(SIZE_T Size, uint32 Alignment)
 	return Out;
 }
 
-FScratchAllocator::~FScratchAllocator()
+void FScratchAllocator::Reset()
 {
 	for (FPage* It = LastPage; It; )
 	{
@@ -39,6 +39,10 @@ FScratchAllocator::~FScratchAllocator()
 		FMemory::Free(It);
 		It = Prev;
 	}
+
+	Cursor = nullptr;
+	PageEnd = nullptr;
+	LastPage = nullptr;
 }
 
 FMemberType& FMemberSchema::EditInnermostType(FScratchAllocator& Scratch)
@@ -66,7 +70,7 @@ FBuiltRange* FBuiltRange::Create(FScratchAllocator& Scratch, uint64 NumItems, SI
 
 //////////////////////////////////////////////////////////////////////////
 
-FMemberSchema MakeNestedRangeSchema(FScratchAllocator& Scratch, ERangeSizeType SizeType, FMemberSchema InnerRangeSchema)
+FMemberSchema MakeNestedRangeSchema(FScratchAllocator& Scratch, ESizeType SizeType, FMemberSchema InnerRangeSchema)
 {
 	check(InnerRangeSchema.NumInnerRanges > 0);
 	uint16 NumInnerRanges = IntCastChecked<uint16>(1 + InnerRangeSchema.NumInnerRanges);
@@ -161,7 +165,7 @@ FBuiltStruct* FMemberBuilder::BuildAndReset(FScratchAllocator& Scratch, const FS
 			FBuiltMember& Member = *It;
 			for (; OrderIdx < Order.Num() && Order[OrderIdx] != Member.Name; ++OrderIdx)
 			{}	
-			checkf(OrderIdx < Order.Num(), TEXT("Member '%s' in '%s' %s"), *Debug.Print(Member.Name), *Debug.Print(Declared.Type),
+			checkf(OrderIdx < Order.Num(), TEXT("Member '%s' in '%s' %s"), *Debug.Print(Member.Name), *Debug.Print(Declared.Id),
 					Order.Contains(Member.Name) ? TEXT("appeared in non-declared order") : TEXT("is undeclared"));
 			++OrderIdx;
 		}
@@ -191,7 +195,7 @@ FBuiltStruct* FDenseMemberBuilder::BuildHomo(const FStructDeclaration& Declarati
 	FBuiltStruct* Out = reinterpret_cast<FBuiltStruct*>(Scratch.Allocate(NumBytes, alignof(FBuiltStruct)));
 	Out->NumMembers = static_cast<uint16>(Num);
 
-	const FMemberId* Names = Declaration.MemberOrder; 
+	const FMemberId* Names = Declaration.MemberNames; 
 	for (uint32 Idx = 0; Idx < Num; ++Idx)
 	{
 		new (Out->Members + Idx) FBuiltMember(Names[Idx], Schema, Values[Idx]);
@@ -271,7 +275,7 @@ FNestedRangeBuilder::~FNestedRangeBuilder()
 	checkf(Ranges.IsEmpty(), TEXT("Half-built range, forgot to call BuildAndReset() before destruction?"));
 }
 
-FTypedRange FNestedRangeBuilder::BuildAndReset(FScratchAllocator& Scratch, ERangeSizeType SizeType)
+FTypedRange FNestedRangeBuilder::BuildAndReset(FScratchAllocator& Scratch, ESizeType SizeType)
 {
 	FBuiltRange* Out = nullptr;
 	if (int64 Num = Ranges.Num())

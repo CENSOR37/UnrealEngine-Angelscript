@@ -2,8 +2,8 @@
 
 #pragma once
 
-#include "Elements/Common/TypedElementCommonTypes.h"
-#include "Elements/Common/TypedElementHandles.h"
+#include "DataStorage/Handles.h"
+#include "DataStorage/CommonTypes.h"
 
 #include "TypedElementTestColumns.generated.h"
 
@@ -53,8 +53,6 @@ USTRUCT(meta = (DisplayName = "ColumnDynamic", EditorDataStorage_DynamicColumnTe
 struct FTestColumnDynamic final : public FEditorDataStorageColumn
 {
 	GENERATED_BODY()
-
-	struct EditorDataStorage_DynamicColumnTemplate {};
 };
 
 USTRUCT(meta = (DisplayName = "ColumnInt"))

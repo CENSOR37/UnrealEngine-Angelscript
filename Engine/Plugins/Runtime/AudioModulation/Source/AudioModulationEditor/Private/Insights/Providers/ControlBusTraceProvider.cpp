@@ -1,10 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #include "Insights/Providers/ControlBusTraceProvider.h"
 
+#include "AudioInsightsUtils.h"
 #include "Trace/Analyzer.h"
 #include "TraceServices/Model/AnalysisSession.h"
-#include "TraceServices/ModuleService.h"
-
 
 namespace AudioModulationEditor
 {
@@ -15,6 +14,8 @@ namespace AudioModulationEditor
 
 	bool FControlBusTraceProvider::ProcessMessages()
 	{
+		using namespace UE::Audio::Insights;
+
 		auto BumpEntryFunc = [this](const FControlBusMessageBase& Msg)
 		{
 			TSharedPtr<FControlBusDashboardEntry>* ToReturn = nullptr;
@@ -38,6 +39,7 @@ namespace AudioModulationEditor
 			FControlBusDashboardEntry& EntryRef = *OutEntry->Get();
 			EntryRef.Name = *Msg.BusName;
 			EntryRef.ControlBusId = Msg.ControlBusId;
+			EntryRef.DisplayName = AudioInsightsUtils::ResolveObjectDisplayName(EntryRef.Name);
 			EntryRef.ParamName = Msg.ParamName;
 		});
 
@@ -46,6 +48,7 @@ namespace AudioModulationEditor
 		{
 			FControlBusDashboardEntry& EntryRef = *OutEntry->Get();
 			EntryRef.Name = *Msg.BusName;
+			EntryRef.DisplayName = AudioInsightsUtils::ResolveObjectDisplayName(EntryRef.Name);
 			EntryRef.ParamName = Msg.ParamName;
 			EntryRef.Value = Msg.Value;
 		});
@@ -88,7 +91,7 @@ namespace AudioModulationEditor
 				Builder.RouteEvent(RouteId_Update, "Audio", "ControlBusUpdate");
 			}
 
-			virtual bool OnEvent(uint16 RouteId, UE::Trace::IAnalyzer::EStyle Style, const UE::Trace::IAnalyzer::FOnEventContext& Context) override
+			virtual bool OnHandleEvent(uint16 RouteId, UE::Trace::IAnalyzer::EStyle Style, const UE::Trace::IAnalyzer::FOnEventContext& Context) override
 			{
 				LLM_SCOPE_BYNAME(TEXT("Insights/FControlBusTraceAnalyzer"));
 

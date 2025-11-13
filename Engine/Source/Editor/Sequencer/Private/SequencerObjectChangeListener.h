@@ -29,6 +29,7 @@ public:
 	virtual FOnAnimatablePropertyChanged& GetOnAnimatablePropertyChanged(const FProperty* Property) override;
 	virtual FOnPropagateObjectChanges& GetOnPropagateObjectChanges() override;
 	virtual FOnObjectPropertyChanged& GetOnAnyPropertyChanged(UObject& Object) override;
+	virtual void AddFindPropertyChangedHandler(FFindAnimatablePropertyChangedHandler&& Handler) override;
 	virtual void ReportObjectDestroyed(UObject& Object) override;
 	UE_DEPRECATED(5.4, "CanKeyProperty taking in only FCanKeyPropertyParams is deprecated. Please use the alternative CanKeyProperty that takes in FCanKeyPropertyParams and an out FPropertyPath.")
 	virtual bool CanKeyProperty(FCanKeyPropertyParams KeyPropertyParams) const override;
@@ -75,7 +76,7 @@ private:
 	bool IsObjectValidForListening( UObject* Object ) const;
 
 	/** @return A valid delegate if property a setter could be found for a property on a class */
-	const FOnAnimatablePropertyChanged* FindPropertySetter(const UStruct& PropertyStructure, FAnimatedPropertyKey PropertyKey, const FProperty& Property) const;
+	TOptional<FOnAnimatablePropertyChanged> FindPropertySetter(const UStruct& PropertyStructure, FAnimatedPropertyKey PropertyKey, const FProperty& Property) const;
 
 	/** 
 	 * Internal implementation of CanKeyProperty that allows us to also retrieve a delegate that can be used to broadcast keyable properties.
@@ -89,6 +90,10 @@ private:
 	bool CanKeyProperty_Internal(FCanKeyPropertyParams KeyPropertyParams, FOnAnimatablePropertyChanged& InOutDelegate, const FProperty*& InOutProperty, FPropertyPath& InOutPropertyPath) const;
 
 private:
+
+	/** Array of delegates that are called before any other method to attempt to retrieve a property changed handler */
+	TArray<FFindAnimatablePropertyChangedHandler> FindPropertyChangedHandlers;
+
 	/** Mapping of object to a listener used to check for property changes */
 	TMap< TWeakObjectPtr<UObject>, TSharedPtr<class IPropertyChangeListener> > ActivePropertyChangeListeners;
 

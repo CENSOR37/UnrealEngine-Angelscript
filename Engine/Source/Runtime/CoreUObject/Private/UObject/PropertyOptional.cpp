@@ -7,6 +7,7 @@
 #include "String/LexFromString.h"
 #include "UObject/GarbageCollectionSchema.h"
 #include "UObject/LinkerLoad.h"
+#include "UObject/ObjectInstancingGraph.h"
 #include "UObject/PropertyHelper.h"
 #include "UObject/PropertyTypeName.h"
 
@@ -472,9 +473,9 @@ void FOptionalProperty::InstanceSubobjects(void* Data, void const* DefaultData, 
 {
 	if (Data
 		&& IsSet(Data)
-		&& (ValueProperty->ContainsInstancedObjectProperty() || (InstanceGraph && InstanceGraph->CanUseDynamicInstancing())))
+		&& (ValueProperty->ContainsInstancedObjectProperty() || InOwner->GetClass()->ShouldUseDynamicSubobjectInstancing()))
 	{
-		ValueProperty->InstanceSubobjects(Data, DefaultData, InOwner, InstanceGraph);
+		ValueProperty->InstanceSubobjects(Data, DefaultData ? GetValuePointerForReadIfSet(DefaultData) : nullptr, InOwner, InstanceGraph);
 	}
 }
 
@@ -483,7 +484,7 @@ int32 FOptionalProperty::GetMinAlignment() const
 	return ValueProperty->GetMinAlignment();
 }
 
-EConvertFromTypeResult FOptionalProperty::ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* ContainerData, UStruct* DefaultsStruct, const uint8* DefaultsContainer)
+EConvertFromTypeResult FOptionalProperty::ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* ContainerData, const UStruct* DefaultsStruct, const uint8* DefaultsContainer)
 {
 	if (Slot.GetArchiveState().UEVer() >= EUnrealEngineObjectUE5Version::PROPERTY_TAG_COMPLETE_TYPE_NAME)
 	{
@@ -693,7 +694,7 @@ bool FOptionalProperty::CanSerializeFromTypeName(UE::FPropertyTypeName Type) con
 EPropertyVisitorControlFlow FOptionalProperty::Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& /*Context*/)> InFunc) const
 {
 	// Indicate in the path that this property contains inner properties
-	Context.Path.Top().bContainsInnerProperties = true;
+	Context.Path.Top().bContainsInnerProperties = IsSet(Context.Data.PropertyData);
 
 	EPropertyVisitorControlFlow RetVal = Super::Visit(Context, InFunc);
 

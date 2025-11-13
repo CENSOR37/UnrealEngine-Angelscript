@@ -16,7 +16,7 @@ class UCurveTable;
 struct FGameplayAbilityActorInfo;
 struct FAggregator;
 
-/** Place in an AttributeSet to create an attribute that can be accesed using FGameplayAttribute. It is strongly encouraged to use this instead of raw float attributes */
+/** Place in an AttributeSet to create an attribute that can be accessed using FGameplayAttribute. It is strongly encouraged to use this instead of raw float attributes */
 USTRUCT(BlueprintType)
 struct FGameplayAttributeData
 {
@@ -106,6 +106,9 @@ struct FGameplayAttribute
 	/** Returns true if this is one of the special attributes defined on the AbilitySystemComponent itself */
 	UE_API bool IsSystemAttribute() const;
 
+	/** Returns whether a property is able to represent a Gameplay Attribute. Does not check whether the property is owned by an attribute set. **/
+	static UE_API bool IsSupportedProperty(const FProperty* Prop);
+
 	/** Returns true if the variable associated with Property is of type FGameplayAttributeData or one of its subclasses */
 	static UE_API bool IsGameplayAttributeDataProperty(const FProperty* Property);
 
@@ -193,13 +196,13 @@ public:
 
 	/**
 	 *	Called just before modifying the value of an attribute. AttributeSet can make additional modifications here. Return true to continue, or false to throw out the modification.
-	 *	Note this is only called during an 'execute'. E.g., a modification to the 'base value' of an attribute. It is not called during an application of a GameplayEffect, such as a 5 ssecond +10 movement speed buff.
+	 *	Note this is only called during an 'execute'. E.g., a modification to the 'base value' of an attribute. It is not called during an application of a GameplayEffect, such as a 5 second +10 movement speed buff.
 	 */	
 	virtual bool PreGameplayEffectExecute(struct FGameplayEffectModCallbackData &Data) { return true; }
 	
 	/**
 	 *	Called just after a GameplayEffect is executed to modify the base value of an attribute. No more changes can be made.
-	 *	Note this is only called during an 'execute'. E.g., a modification to the 'base value' of an attribute. It is not called during an application of a GameplayEffect, such as a 5 ssecond +10 movement speed buff.
+	 *	Note this is only called during an 'execute'. E.g., a modification to the 'base value' of an attribute. It is not called during an application of a GameplayEffect, such as a 5 second +10 movement speed buff.
 	 */
 	virtual void PostGameplayEffectExecute(const struct FGameplayEffectModCallbackData &Data) { }
 
@@ -255,10 +258,8 @@ public:
 	UE_API virtual void PreNetReceive() override;
 	UE_API virtual void PostNetReceive() override;
 
-#if UE_WITH_IRIS
 	/** Register all replication fragments */
 	UE_API virtual void RegisterReplicationFragments(UE::Net::FFragmentRegistrationContext& Context, UE::Net::EFragmentRegistrationFlags RegistrationFlags) override;
-#endif // UE_WITH_IRIS
 protected:
 	/** Is this attribute set safe to ID over the network by name?  */
 	uint32 bNetAddressable : 1;
@@ -356,10 +357,8 @@ struct FAttributeSetInitterDiscreteLevels : public FAttributeSetInitter
 	UE_API virtual void ApplyAttributeDefault(UAbilitySystemComponent* AbilitySystemComponent, FGameplayAttribute& InAttribute, FName GroupName, int32 Level) const override;
 
 	UE_API virtual TArray<float> GetAttributeSetValues(UClass* AttributeSetClass, FProperty* AttributeProperty, FName GroupName) const override;
+
 private:
-
-	bool IsSupportedProperty(FProperty* Property) const;
-
 	struct FAttributeDefaultValueList
 	{
 		void AddPair(FProperty* InProperty, float InValue)
@@ -409,7 +408,7 @@ private:
 
 /**
  * This defines a set of helper functions for accessing and initializing attributes, to avoid having to manually write these functions.
- * It would creates the following functions, for attribute Health
+ * It would create the following functions, for attribute Health
  *
  *	static FGameplayAttribute UMyHealthSet::GetHealthAttribute();
  *	FORCEINLINE float UMyHealthSet::GetHealth() const;
@@ -435,13 +434,13 @@ private:
 	}
 
 #define GAMEPLAYATTRIBUTE_VALUE_GETTER(PropertyName) \
-	FORCEINLINE float Get##PropertyName() const \
+	inline float Get##PropertyName() const \
 	{ \
 		return PropertyName.GetCurrentValue(); \
 	}
 
 #define GAMEPLAYATTRIBUTE_VALUE_SETTER(PropertyName) \
-	FORCEINLINE void Set##PropertyName(float NewVal) \
+	inline void Set##PropertyName(float NewVal) \
 	{ \
 		UAbilitySystemComponent* AbilityComp = GetOwningAbilitySystemComponent(); \
 		if (ensure(AbilityComp)) \
@@ -451,7 +450,7 @@ private:
 	}
 
 #define GAMEPLAYATTRIBUTE_VALUE_INITTER(PropertyName) \
-	FORCEINLINE void Init##PropertyName(float NewVal) \
+	inline void Init##PropertyName(float NewVal) \
 	{ \
 		PropertyName.SetBaseValue(NewVal); \
 		PropertyName.SetCurrentValue(NewVal); \

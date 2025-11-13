@@ -179,6 +179,8 @@ bool IsTSRLensDistortionEnabled(EShaderPlatform ShaderPlatform);
 /** Returns whether a given view need to measure the scene for moire anti-flickering. */
 bool NeedTSRAntiFlickeringPass(const FViewInfo& View);
 
+bool NeedTSRThinGeometryDetectionPass(const FViewInfo& View);
+
 /** Returns whether TSR internal visualization is enabled on the view. */
 bool IsVisualizeTSREnabled(const FViewInfo& View);
 
@@ -249,6 +251,7 @@ struct FTSRPassConfig
 	float ShadingRejectionFlickeringFrameRateCap = 60;
 	float ShadingRejectionFlickeringPeriod = 2.0f;
 	float ShadingRejectionFlickeringMaxParallaxVelocity = 10.0f;
+	float ShadingRejectionExposureOffsetFactor = 0.0f;
 
 	bool  ThinGeometryDetectionEnable = false;
 	float ThinGeometryErrorMultiplier = 200.0f;

@@ -7,6 +7,8 @@
 #include "Variants/MovieSceneTimeWarpGetter.h"
 #include "Decorations/IMovieSceneDecoration.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MovieSceneTimeWarpTrack)
+
 
 UMovieSceneTimeWarpTrack::UMovieSceneTimeWarpTrack(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -37,9 +39,18 @@ void UMovieSceneTimeWarpTrack::OnAddedToMovieSceneImpl(UMovieScene* InMovieScene
 
 void UMovieSceneTimeWarpTrack::OnRemovedFromMovieSceneImpl()
 {
-	if (UMovieSceneTimeWarpDecoration* TimeWarp = GetTypedOuter<UMovieScene>()->FindDecoration<UMovieSceneTimeWarpDecoration>())
+	UMovieScene* MovieScene = GetTypedOuter<UMovieScene>();
+	if (MovieScene)
 	{
-		TimeWarp->RemoveTimeWarpSource(this);
+		if (UMovieSceneTimeWarpDecoration* TimeWarp = MovieScene->FindDecoration<UMovieSceneTimeWarpDecoration>())
+		{
+			TimeWarp->RemoveTimeWarpSource(this);
+
+			if (!TimeWarp->HasAnySources())
+			{
+				MovieScene->RemoveDecoration<UMovieSceneTimeWarpDecoration>();
+			}
+		}
 	}
 }
 
@@ -69,6 +80,11 @@ int32 UMovieSceneTimeWarpTrack::GetTimeWarpSortOrder() const
 
 FMovieSceneNestedSequenceTransform UMovieSceneTimeWarpTrack::GenerateTransform() const
 {
+	if (IsEvalDisabled())
+	{
+		return FMovieSceneNestedSequenceTransform();
+	}
+
 	for (UMovieSceneSection* Section : GetAllSections())
 	{
 		UMovieSceneTimeWarpSection* TimeWarpSection = Cast<UMovieSceneTimeWarpSection>(Section);

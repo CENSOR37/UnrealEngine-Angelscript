@@ -23,7 +23,14 @@
 #include "Misc/MessageDialog.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Text/STextBlock.h"
+#include "Runtime/GeometryFramework/Public/UDynamicMesh.h"
+#include "DynamicMesh/DynamicBoneAttribute.h"
+#include "DynamicMesh/DynamicVertexSkinWeightsAttribute.h"
+#include "ScopedTransaction.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SkeletonModifier)
+
+#define LOCTEXT_NAMESPACE "SkeletonModifier"
 
 namespace USkeletonModifierLocals
 {
@@ -162,6 +169,62 @@ namespace USkeletonModifierLocals
 		const FReferenceSkeleton& ReferenceSkeleton;
 	};
 
+	/**
+	* FSkeletonOnlyBones: helps track bones that are in the USkeleton ref skeleton but not in those of the skeletal mesh.
+	* This is important because the bone tree must not be recreated in this situation, but rather merged.
+	*/
+	
+	struct FSkeletonOnlyBones
+	{
+		FSkeletonOnlyBones(const USkeleton* InSkeleton)
+			: Skeleton(InSkeleton)
+		{
+			const FReferenceSkeleton& RefSkeleton = Skeleton->GetReferenceSkeleton();
+ 
+			SkeletonOnlyBones.Reserve(RefSkeleton.GetRawBoneNum());
+			for (const FMeshBoneInfo& BoneInfo: RefSkeleton.GetRawRefBoneInfo())
+			{
+				SkeletonOnlyBones.Add(BoneInfo.Name);
+			}
+ 
+			for (const FVirtualBone& VB : InSkeleton->GetVirtualBones())
+			{
+				SkeletonOnlyBones.Remove(VB.SourceBoneName);
+				SkeletonOnlyBones.Remove(VB.TargetBoneName);
+			}
+		}
+		
+		void Remove(const FReferenceSkeleton& InRefSkeleton)
+		{
+			for (const FMeshBoneInfo& BoneInfo: InRefSkeleton.GetRawRefBoneInfo())
+			{
+				SkeletonOnlyBones.Remove(BoneInfo.Name);
+			}
+ 
+			const FReferenceSkeleton& RefSkeleton = Skeleton->GetReferenceSkeleton();
+			for (int32 BoneIndex = RefSkeleton.GetRawBoneNum() - 1; BoneIndex >= 0; --BoneIndex)
+			{
+				const FName BoneName = RefSkeleton.GetBoneName(BoneIndex);
+				if (!SkeletonOnlyBones.Contains(BoneName))
+				{
+					const int32 ParentIndex = RefSkeleton.GetParentIndex(BoneIndex);
+					if (ParentIndex != INDEX_NONE)
+					{
+						SkeletonOnlyBones.Remove(RefSkeleton.GetBoneName(ParentIndex));
+					}
+				}
+			}
+		}
+ 
+		int32 NumBones() const
+		{
+			return SkeletonOnlyBones.Num();
+		}
+		
+	private:
+		const USkeleton* Skeleton;
+		TArray<FName> SkeletonOnlyBones;
+	};
 }
 
 FTransform FMirrorOptions::MirrorTransform(const FTransform& InTransform) const
@@ -290,6 +353,25 @@ void USkeletonModifier::ExternalUpdate(const FReferenceSkeleton& InRefSkeleton, 
 	BoneIndexTracker = InIndexTracker;
 }
 
+void USkeletonModifier::ExternalUpdate(const FReferenceSkeleton& InRefSkeleton)
+{
+	if (!ReferenceSkeleton)
+	{
+		return;
+	}
+	
+	*ReferenceSkeleton = InRefSkeleton;
+	
+	TransformComposer.Reset(new FTransformComposer(*ReferenceSkeleton));
+
+	int32 NumBones = InRefSkeleton.GetRawBoneNum();
+	BoneIndexTracker.Reset(NumBones);
+	for (int32 Index = 0; Index < NumBones; Index++)
+	{
+		BoneIndexTracker.Add(Index);
+	}
+}
+
 bool USkeletonModifier::SetSkeletalMesh(USkeletalMesh* InSkeletalMesh)
 {
 	SkeletalMesh = nullptr;
@@ -354,6 +436,164 @@ bool USkeletonModifier::SetSkeletalMesh(USkeletalMesh* InSkeletalMesh)
 #endif
 }
 
+bool USkeletonModifier::SetDynamicMesh(UDynamicMesh* InDynamicMesh)
+{
+#if WITH_EDITORONLY_DATA
+	
+	if (!InDynamicMesh)
+	{
+		return false;
+	}
+	
+	WeakDynamicMesh = InDynamicMesh;
+
+	ReferenceSkeleton.Reset();
+	TransformComposer.Reset();
+	BoneIndexTracker.Reset();
+
+	// store reference skeleton to edit
+	ReferenceSkeleton = MakeUnique<FReferenceSkeleton>();
+	{
+		const FDynamicMesh3& Mesh = InDynamicMesh->GetMeshRef();
+		
+		const int32 NumBones = Mesh.Attributes()->GetNumBones();
+		FReferenceSkeletonModifier RefSkeletonModifier(*ReferenceSkeleton, nullptr);
+
+		using namespace UE::Geometry;
+		const FDynamicMeshBoneNameAttribute* BoneNameAttrib = Mesh.Attributes()->GetBoneNames();
+		const FDynamicMeshBoneParentIndexAttribute* BoneParentIndexAttrib = Mesh.Attributes()->GetBoneParentIndices();
+		const FDynamicMeshBonePoseAttribute* BonePoses = Mesh.Attributes()->GetBonePoses();
+
+		for (int32 BoneIndex = 0; BoneIndex < NumBones; ++BoneIndex)
+		{
+			const int32 ParentBoneIndex = BoneParentIndexAttrib->GetValue(BoneIndex);
+			FName BoneName = BoneNameAttrib->GetValue(BoneIndex);
+			FMeshBoneInfo BoneInfo(BoneName, BoneName.ToString(), ParentBoneIndex);
+
+			FTransform Transform = BonePoses->GetValue(BoneIndex);
+			RefSkeletonModifier.Add(BoneInfo, Transform);
+		}	
+	}
+	
+
+	TransformComposer.Reset(new FTransformComposer(*ReferenceSkeleton));
+
+	// store initial bones indices to track for changes
+	const int32 NumBones = ReferenceSkeleton->GetRawBoneNum();
+	BoneIndexTracker.Reserve(NumBones);
+	for (int32 Index = 0; Index < NumBones; Index++)
+	{
+		BoneIndexTracker.Add(Index);
+	}
+	return true;
+	
+#else
+	ensureMsgf(false, TEXT("Skeleton Modifier is an editor only feature."));
+	return false;
+#endif
+
+}
+
+bool USkeletonModifier::CommitSkeletonToDynamicMesh()
+{
+	if (!WeakDynamicMesh.IsValid())
+	{
+		return false;
+	}
+	
+	UDynamicMesh* DynamicMesh = WeakDynamicMesh.Get();
+	
+	TSharedPtr<FDynamicMesh3> OldMeshShared = MakeShared<FDynamicMesh3>();
+	DynamicMesh->ProcessMesh([&](const FDynamicMesh3& ReadMesh) { *OldMeshShared = ReadMesh; });
+
+	EnsureSingleRoot();
+	
+	DynamicMesh->EditMesh([&](FDynamicMesh3& Mesh)
+	{
+		const int32 NumBones = ReferenceSkeleton->GetNum();
+		
+		using namespace UE::Geometry;
+		Mesh.Attributes()->EnableBones(NumBones);
+		
+		FDynamicMeshBoneNameAttribute* BoneNameAttrib = Mesh.Attributes()->GetBoneNames();
+		FDynamicMeshBoneParentIndexAttribute* BoneParentIndexAttrib = Mesh.Attributes()->GetBoneParentIndices();
+		FDynamicMeshBonePoseAttribute* BonePoses = Mesh.Attributes()->GetBonePoses();
+
+		for (int32 BoneIndex = 0; BoneIndex < NumBones; ++BoneIndex)
+		{
+			FName BoneName = ReferenceSkeleton->GetBoneName(BoneIndex);
+			int32 ParentIndex = ReferenceSkeleton->GetParentIndex(BoneIndex);
+			const FTransform& RefBonePose = ReferenceSkeleton->GetRefBonePose()[BoneIndex];
+
+			BoneNameAttrib->SetValue(BoneIndex, BoneName);
+			BoneParentIndexAttrib->SetValue(BoneIndex, ParentIndex);
+			BonePoses->SetValue(BoneIndex, RefBonePose);
+		}	
+	});
+
+	// Update skin weights
+	DynamicMesh->EditMesh([&](FDynamicMesh3& Mesh)
+	{
+		using namespace UE::Geometry;
+		using namespace UE::AnimationCore;
+		
+		FBoneWeightsSettings BoneSettings; BoneSettings.SetNormalizeType(EBoneWeightNormalizeType::None);
+		
+		TArray<FName> SkinWeightProfiles;
+		Mesh.Attributes()->GetSkinWeightsAttributes().GenerateKeyArray(SkinWeightProfiles);
+
+		for (const FName SkinWeightProfile: SkinWeightProfiles)
+		{
+			FDynamicMeshVertexSkinWeightsAttribute* SkinWeights = Mesh.Attributes()->GetSkinWeightsAttribute(SkinWeightProfile);
+
+			for (int32 VertexID : Mesh.VertexIndicesItr())
+			{
+				FBoneWeights BoneWeights;
+				SkinWeights->GetValue(VertexID, BoneWeights);
+				
+				if (const int32 NumBoneWeights = BoneWeights.Num())
+				{
+					TArray<FBoneWeight> NewWeights;
+					for (int32 Idx = 0; Idx < NumBoneWeights; ++Idx)
+					{
+						const FBoneWeight& OldBoneWeight = BoneWeights[Idx];
+						const int32 BoneIndex = OldBoneWeight.GetBoneIndex();
+
+						int32 NewBoneIndex = 0;
+						if (ensure(BoneIndexTracker.IsValidIndex(BoneIndex)))
+						{
+							NewBoneIndex = BoneIndexTracker[BoneIndex];							
+						}
+						else
+						{
+							UE_LOG(LogAnimation, Warning, TEXT("Skeleton Modifier - Commit: Invalid bone index provided (%d); falling back to 0 as bone index."), BoneIndex);
+						}
+
+						if (NewBoneIndex != INDEX_NONE)
+						{
+							NewWeights.Add(FBoneWeight(NewBoneIndex, OldBoneWeight.GetRawWeight()));
+						}
+					}
+					SkinWeights->SetValue(VertexID, FBoneWeights::Create(NewWeights, BoneSettings));
+				}
+			}
+		}	
+	});
+
+	
+	TSharedPtr<FDynamicMesh3> NewMeshShared = MakeShared<FDynamicMesh3>();
+	DynamicMesh->ProcessMesh([&](const FDynamicMesh3& ReadMesh) { *NewMeshShared = ReadMesh; });
+	
+	TUniquePtr<FMeshReplacementChange> ReplaceChange = MakeUnique<FMeshReplacementChange>(OldMeshShared, NewMeshShared);
+
+	FScopedTransaction Transaction(LOCTEXT("SkeletonModifierCommitDynamicMesh", "Update Skeleton"));
+	check(GUndo != nullptr);
+	DynamicMesh->Modify();
+	GUndo->StoreUndo(DynamicMesh, MoveTemp(ReplaceChange));
+	
+	return true;
+}
+
 bool USkeletonModifier::IsReferenceSkeletonValid(const bool bLog) const
 {
 	if (!ReferenceSkeleton.IsValid())
@@ -369,30 +609,7 @@ bool USkeletonModifier::IsReferenceSkeletonValid(const bool bLog) const
 
 ESkeletalMeshModificationType USkeletonModifier::PreCommitSkeletalMesh()
 {
-	// before commiting, we have to reparent non-root bones with no parent as the animation pipeline
-	// doesn't support multi-roots
-	const TArray<FMeshBoneInfo>& BoneInfos = ReferenceSkeleton->GetRawRefBoneInfo();
-	if (!BoneInfos.IsEmpty())
-	{
-		TArray<FName> BonesToParent;
-		for (int32 Index = 1; Index < BoneInfos.Num(); Index++)
-		{
-			const FMeshBoneInfo& BoneInfo = BoneInfos[Index];
-			if (BoneInfo.ParentIndex == INDEX_NONE)
-			{
-				BonesToParent.Add(BoneInfo.Name);
-			}
-		}
-		
-		if (!BonesToParent.IsEmpty())
-		{
-			for (const FName& BoneName: BonesToParent)
-			{
-				UE_LOG(LogAnimation, Warning, TEXT("Skeleton Modifier: %s will be parented to the root bone before commiting."), *BoneName.ToString());
-			}
-			ParentBones(BonesToParent, {BoneInfos[0].Name});
-		}
-	}
+	EnsureSingleRoot();
 
 	// check topological change from this modifier
 	auto HasBoneIndexesChanged = [this]()
@@ -625,6 +842,17 @@ bool USkeletonModifier::CommitSkeletonToSkeletalMesh()
 			NewSkeleton->SetPreviewMesh(SkeletalMesh.Get());
 		}
 	}
+
+	const bool bHasSkeletonOnlyBones = [Modifications, SkeletonModifications, SkeletalMeshPtr = SkeletalMesh.Get()]()
+	{
+		if (SkeletonModifications == ESkeletonModificationType::SimpleMerge && Modifications == ESkeletalMeshModificationType::BonesAdded)
+		{
+			USkeletonModifierLocals::FSkeletonOnlyBones SkeletonOnlyBones(SkeletalMeshPtr->GetSkeleton());
+			SkeletonOnlyBones.Remove(SkeletalMeshPtr->GetRefSkeleton());
+			return SkeletonOnlyBones.NumBones() > 0;
+		}
+		return false;
+	}();
 	
 	const TArray<FMeshBoneInfo>& BoneInfos = ReferenceSkeleton->GetRawRefBoneInfo();
 	
@@ -674,13 +902,15 @@ bool USkeletonModifier::CommitSkeletonToSkeletalMesh()
 	{
 		NotifyFromSkeletonChanges();
 		
-		auto UpdateSkeleton = [this, &SkeletonModifications, &RetargetingModes]()
+		auto UpdateSkeleton = [this, &SkeletonModifications, &RetargetingModes, bHasSkeletonOnlyBones]()
 		{
 			USkeleton* Skeleton = SkeletalMesh->GetSkeleton();
 			if (SkeletonModifications == ESkeletonModificationType::SimpleMerge)
 			{
-				constexpr bool bSkeletalMeshReferencesOnly = false;
-				if (!HasAnyOtherReferences(bSkeletalMeshReferencesOnly))
+				constexpr bool bSkeletalMeshReferencesOnly = true;
+				// merge the skeleton if there are several references or if the USkeleton's ref skeleton has bones that did not exist in the
+				// non-modified ref skeleton.
+				if (HasAnyOtherReferences(bSkeletalMeshReferencesOnly) || bHasSkeletonOnlyBones)
 				{
 					return Skeleton->MergeAllBonesToBoneTree(SkeletalMesh.Get());
 				}
@@ -848,6 +1078,34 @@ void USkeletonModifier::PostCommitSkeleton(const ESkeletonModificationType InSke
 				FText::Format(NSLOCTEXT("SkeletonModifier", "SkeletonModifier_RemergingBones", "Failed to merge SkeletalMesh '{0}'."), FText::FromString(ExtraSkeletalMesh->GetName())));
 		}
 	}
+}
+
+void USkeletonModifier::EnsureSingleRoot()
+{
+	// before commiting, we have to reparent non-root bones with no parent as the animation pipeline
+	// doesn't support multi-roots
+	const TArray<FMeshBoneInfo>& BoneInfos = ReferenceSkeleton->GetRawRefBoneInfo();
+	if (!BoneInfos.IsEmpty())
+	{
+		TArray<FName> BonesToParent;
+		for (int32 Index = 1; Index < BoneInfos.Num(); Index++)
+		{
+			const FMeshBoneInfo& BoneInfo = BoneInfos[Index];
+			if (BoneInfo.ParentIndex == INDEX_NONE)
+			{
+				BonesToParent.Add(BoneInfo.Name);
+			}
+		}
+		
+		if (!BonesToParent.IsEmpty())
+		{
+			for (const FName& BoneName: BonesToParent)
+			{
+				UE_LOG(LogAnimation, Warning, TEXT("Skeleton Modifier: %s will be parented to the root bone before commiting."), *BoneName.ToString());
+			}
+			ParentBones(BonesToParent, {BoneInfos[0].Name});
+		}
+	}	
 }
 
 bool USkeletonModifier::HasAnyOtherReferences(const bool bSkeletalMeshOnly) const
@@ -2099,3 +2357,4 @@ const FTransform& USkeletonModifier::GetTransform(const int32 InBoneIndex, const
 }
 
 
+#undef LOCTEXT_NAMESPACE

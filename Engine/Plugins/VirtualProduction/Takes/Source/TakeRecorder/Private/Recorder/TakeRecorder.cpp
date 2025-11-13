@@ -680,8 +680,10 @@ bool UTakeRecorder::SetupDestinationAsset(const FTakeRecorderParameters& InParam
 	}
 
 	// The SequenceAsset is either LevelSequenceBase or the currently focused sequence
-	SequenceAsset = Cast<ULevelSequence>(WeakSequencer.Pin()->GetFocusedMovieSceneSequence());
-
+	SequenceAsset = WeakSequencer.IsValid() ? Cast<ULevelSequence>(WeakSequencer.Pin()->GetFocusedMovieSceneSequence())
+		: LevelSequenceBase;
+	check(SequenceAsset);
+	
 	// Copy the sources into the level sequence for future reference (and potentially mutation throughout recording)
 	SequenceAsset->CopyMetaData(Sources);
 
@@ -786,7 +788,48 @@ void UTakeRecorder::Tick(float DeltaTime)
 
 FQualifiedFrameTime UTakeRecorder::GetRecordTime() const
 {
-	return TakesUtils::GetRecordTime(WeakSequencer.Pin(), SequenceAsset, TimecodeAtStart, Parameters.Project.bStartAtCurrentTimecode);
+	float TimeDilation = 1.f;
+	if (!WeakSequencer.IsValid())
+	{
+		const UWorld* RecordingWorld = GetWorld();
+		check(RecordingWorld);
+		if (const AWorldSettings* WorldSettings = RecordingWorld->GetWorldSettings())
+		{
+			// If we're not using Sequencer we have to apply time dilation ourselves as this normally happens in Sequencer.cpp
+			// when the TimeController is ticked.
+			TimeDilation = WorldSettings->CinematicTimeDilation;
+		}
+	}
+	
+	return TakesUtils::GetRecordTime(WeakSequencer.Pin(), SequenceAsset, TimecodeAtStart,
+		Parameters.Project.bStartAtCurrentTimecode, TimeDilation);
+}
+
+namespace UE::TakeRecorder
+{
+static bool operator<(const FTimecode& InLeft, const FTimecode& InRight)
+{
+	return InLeft.Hours < InRight.Hours
+		|| (InLeft.Hours <= InRight.Hours && InLeft.Minutes < InRight.Minutes)
+		|| (InLeft.Hours <= InRight.Hours && InLeft.Minutes <= InRight.Minutes && InLeft.Seconds < InRight.Seconds)
+		|| (InLeft.Hours <= InRight.Hours && InLeft.Minutes <= InRight.Minutes && InLeft.Seconds <= InRight.Seconds
+			&& InLeft.Frames < InRight.Frames)
+		|| (InLeft.Hours <= InRight.Hours && InLeft.Minutes <= InRight.Minutes && InLeft.Seconds <= InRight.Seconds
+			&& InLeft.Frames <= InRight.Frames && InLeft.Subframe < InRight.Subframe);
+}
+
+static void ShowRolloverNotification()
+{
+	if (FSlateApplication::IsInitialized())
+	{
+		FNotificationInfo Info(LOCTEXT("RolloverMessage.Title", "Timecode rolled over."));
+		Info.SubText = LOCTEXT("RolloverMessage.Subtext", "Recording was stopped because timecode rolled over.");
+		Info.bFireAndForget = true;
+		Info.ExpireDuration = 4.f;
+		
+		FSlateNotificationManager::Get().AddNotification(Info);
+	}
+}
 }
 
 void UTakeRecorder::InternalTick(float DeltaTime)
@@ -794,11 +837,22 @@ void UTakeRecorder::InternalTick(float DeltaTime)
 	SCOPED_TAKERECORDER_TRACE(UTakeRecorder_InternalTick);
 	using namespace UE::MovieScene;
 
+	using namespace UE::TakeRecorder;
+	// We assume timecode providers do not change after recording is started.
+	// If no timecode provider is set, then FApp::GetTimecode() == TimecodeAtStart == FTimecode(0,0,0,0).
+	if (Parameters.User.bStopOnRollover && FApp::GetTimecode() < TimecodeAtStart)
+	{
+		ShowRolloverNotification();
+		Stop();
+		return;
+	}
+
 	FScopedSignedObjectModifyDefer FlushOnTick(true);
 
 	TSharedPtr<ISequencer> Sequencer = WeakSequencer.Pin();
+
 	FQualifiedFrameTime RecordTime = GetRecordTime();
-		
+	
 	UTakeRecorderSources* Sources = SequenceAsset->FindOrAddMetaData<UTakeRecorderSources>();
 	if (!Parameters.bDisableRecordingAndSave)
 	{
@@ -1024,6 +1078,7 @@ void UTakeRecorder::Start()
 
 		// Record immediately so that there's a key on the first frame of recording
 		Sources->TickRecording(SequenceAsset, RecordTime, 0.1f);
+		OnTickRecordingEvent.Broadcast(this, RecordTime);
 	}
 
 	if (!ShouldShowNotifications())
@@ -1091,7 +1146,7 @@ void UTakeRecorder::StopInternal(const bool bCancelled)
 		Sequencer->SetPlaybackStatus(EMovieScenePlayerStatus::Stopped);
 	}
 
-	UMovieScene* MovieScene = SequenceAsset->GetMovieScene();
+	UMovieScene* MovieScene = SequenceAsset ? SequenceAsset->GetMovieScene() : nullptr;
 	if (MovieScene)
 	{
 		MovieScene->SetClockSource(CachedClockSource);
@@ -1247,6 +1302,9 @@ void UTakeRecorder::StopInternal(const bool bCancelled)
 			UTakeRecorderBlueprintLibrary::OnTakeRecorderCancelled();
 		}
 	}
+
+	// Tear down the Sequencer instance before we delete the SequenceAsset.
+	Sequencer.Reset();
 
 	// Delete the asset after OnTakeRecorderFinished and OnTakeRecorderCancelled because the ScopedSequencerPanel 
 	// will still have the current sequence before it is returned to the Pending Take.

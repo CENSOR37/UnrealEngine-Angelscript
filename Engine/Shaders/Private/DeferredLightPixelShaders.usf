@@ -3,7 +3,9 @@
 /*=============================================================================
 	DeferredLightPixelShaders.usf:
 =============================================================================*/
-  
+
+#pragma message("UESHADERMETADATA_VERSION 1543FD56-DAD0-4ACF-ADFE-7B1543694F24")
+
 #if USE_HAIR_LIGHTING == 1
   #define SUPPORT_CONTACT_SHADOWS 0
 #else
@@ -26,6 +28,14 @@
   #endif
 #endif
 
+#if SUBSTRATE_GBUFFER_FORMAT==0
+#define SUBSTRATE_LOAD_FROM_MATERIALCONTAINER 0	// Load from a specified BSDF, not from MaterialBuffer.
+#define SUBSTRATE_INLINE_SHADING 1				// Inline shading for normal setup if needed.
+#define SUBSTRATE_SSS_MATERIAL_OVERRIDE 1		// Need for SSS dither.
+#include "Substrate/SubstrateRead.ush"
+#else 
+#define SUBSTRATE_LOAD_FROM_MATERIALCONTAINER 1
+#endif
 
 //#include "HeterogeneousVolumes/HeterogeneousVolumesVoxelGridTypes.ush"
 #include "HairStrands/HairStrandsVisibilityCommonStruct.ush" 
@@ -60,13 +70,6 @@
 #if USE_VIRTUAL_SHADOW_MAP_MASK
 #include "VirtualShadowMaps/VirtualShadowMapMaskBitsCommon.ush"
 #endif
-
-#if USE_ADAPTIVE_VOLUMETRIC_SHADOW_MAP
-#include "HeterogeneousVolumes/HeterogeneousVolumesAdaptiveVolumetricShadowMapSampling.ush"
-
-//#include "HeterogeneousVolumes/HeterogeneousVolumesVoxelGridUtils2.ush"
-//#include "HeterogeneousVolumes/HeterogeneousVolumesRayMarchingUtils.ush"
-#endif // USE_ADAPTIVE_VOLUMETRIC_SHADOW_MAP
 
 // Remap light shape permutation into light type
 #if LIGHT_SOURCE_SHAPE == 0
@@ -262,15 +265,24 @@ void DeferredLightPixelMain(
 	InputParams.ScreenVector	= ScreenVector;
 #endif
 
-#if SUBTRATE_GBUFFER_FORMAT==1
+#if SUBSTRATE_ENABLED==1
 
+	#if SUBSTRATE_LOAD_FROM_MATERIALCONTAINER
 	FSubstrateAddressing SubstrateAddressing = GetSubstratePixelDataByteOffset(PixelPos, uint2(View.BufferSizeAndInvSize.xy), Substrate.MaxBytesPerPixel);
 	FSubstratePixelHeader SubstratePixelHeader = UnpackSubstrateHeaderIn(Substrate.MaterialTextureArray, SubstrateAddressing, Substrate.TopLayerTexture);
+	const bool bMaterialIsLit = SubstratePixelHeader.ClosureCount > 0;	// This test is also enough to exclude sky pixels
+	#else
+	const bool bForceUnlitOrDefaultLit = SUBSTRATE_FASTPATH;
+	FScreenSpaceData ScreenSpaceData = GetScreenSpaceData(InputParams.ScreenUV, true, bForceUnlitOrDefaultLit);
+	const FGBufferData GBuffer = ScreenSpaceData.GBuffer;
+	const bool bMaterialIsLit = GBuffer.ShadingModelID != SHADINGMODELID_UNLIT;
+	#endif
 
 	float EstimatedCost = 0.3; // running the PixelShader at all has a cost
 
 	BRANCH
-	if (SubstratePixelHeader.ClosureCount > 0	// This test is also enough to exclude sky pixels
+	if (
+		bMaterialIsLit
 #if USE_LIGHTING_CHANNELS
 		&& (GetLightingChannelMask(InputParams.ScreenUV) & DeferredLightUniforms.LightingChannelMask)
 #endif
@@ -296,14 +308,20 @@ void DeferredLightPixelMain(
 			FSubstrateShadowTermInputParameters SubstrateShadowTermInputParameters	= GetInitialisedSubstrateShadowTermInputParameters();
 			SubstrateShadowTermInputParameters.bEvaluateShadowTerm					= true;
 			SubstrateShadowTermInputParameters.SceneDepth							= SceneDepth;
+		#if SUBSTRATE_LOAD_FROM_MATERIALCONTAINER
 			SubstrateShadowTermInputParameters.PrecomputedShadowFactors				= SubstrateReadPrecomputedShadowFactors(SubstratePixelHeader, PixelPos, SceneTexturesStruct.GBufferETexture);
+		#else
+			SubstrateShadowTermInputParameters.PrecomputedShadowFactors				= GBuffer.PrecomputedShadowFactors;
+		#endif
 			SubstrateShadowTermInputParameters.TranslatedWorldPosition				= DerivedParams.TranslatedWorldPosition;
 			SubstrateShadowTermInputParameters.LightAttenuation						= GetLightAttenuationFromShadow(InputParams, SceneDepth, DerivedParams.TranslatedWorldPosition);
-#if USE_ADAPTIVE_VOLUMETRIC_SHADOW_MAP
-			//SubstrateShadowTermInputParameters.LightAttenuation *= Luminance(ComputeTransmittance(DerivedParams.TranslatedWorldPosition, LightData.TranslatedWorldPosition, 256));
-			SubstrateShadowTermInputParameters.LightAttenuation *= AVSM_SampleTransmittance(DerivedParams.TranslatedWorldPosition, LightData.TranslatedWorldPosition);
-#endif // USE_ADAPTIVE_VOLUMETRIC_SHADOW_MAP
 			SubstrateShadowTermInputParameters.Dither								= InterleavedGradientNoise(InputParams.PixelPos, View.StateFrameIndexMod8);
+			
+		#if SUBSTRATE_LOAD_FROM_MATERIALCONTAINER==0
+
+			FSubstrateGBufferBSDF GBufferBSDF = SubstrateReadGBufferBSDF(ScreenSpaceData);
+
+		#endif
 
 			FSubstrateDeferredLighting SubstrateLighting = SubstrateDeferredLighting(
 				LightData,
@@ -312,9 +330,16 @@ void DeferredLightPixelMain(
 				ToLight,
 				LightMask,
 				SubstrateShadowTermInputParameters,
+			#if SUBSTRATE_LOAD_FROM_MATERIALCONTAINER
 				Substrate.MaterialTextureArray,
 				SubstrateAddressing,
-				SubstratePixelHeader);
+				SubstratePixelHeader
+			#else
+				GBufferBSDF.BSDF,
+				GBufferBSDF.BSDFTangentBasis,
+				GBufferBSDF.BSDFAO
+			#endif
+			);
 
 			EstimatedCost += SubstrateLighting.EstimatedCost;
 
@@ -327,14 +352,18 @@ void DeferredLightPixelMain(
 	}
 
 #if VISUALIZE_LIGHT_CULLING == 1
-	OutColor = ConvertEstimatedCostToColor(EstimatedCost);
+	// Convert estimated cost into a color code.
+	// Legacy stored the color code into both diffuse and specular term, and added. 
+	// Doing the same to match the legacy output.
+	const float4 CostWithColorCode = ConvertEstimatedCostToColor(EstimatedCost);
+	OutColor = CostWithColorCode + CostWithColorCode;
 	#if SUBSTRATE_OPAQUE_ROUGH_REFRACTION_ENABLED
 	OutOpaqueRoughRefractionSceneColor = 0.0f;
 	OutSubSurfaceSceneColor = 0.0f;
 	#endif
 #endif
 
-#else // SUBTRATE_GBUFFER_FORMAT==1
+#else // SUBSTRATE_ENABLED==1
 
 	FScreenSpaceData ScreenSpaceData = GetScreenSpaceData(InputParams.ScreenUV);
 	// Only light pixels marked as using deferred shading
@@ -362,30 +391,12 @@ void DeferredLightPixelMain(
 		float SurfaceShadow = 1.0f;
 		
 		float4 LightAttenuation = GetLightAttenuationFromShadow(InputParams, SceneDepth, DerivedParams.TranslatedWorldPosition);
-#if USE_ADAPTIVE_VOLUMETRIC_SHADOW_MAP
-		float3 WorldPosition = DFFastSubtractDemote(DerivedParams.TranslatedWorldPosition, PrimaryView.PreViewTranslation);
-		float3 WorldToLight = LightData.Direction * 10000;
-		if (LightData.bSpotLight || LightData.bRectLight)
-		{
-			float3 WorldLightPosition = DFFastSubtractDemote(LightData.TranslatedWorldPosition, PrimaryView.PreViewTranslation);
-			WorldToLight = WorldLightPosition - WorldPosition;
-		}
-
-		if (!AVSM.bIsEmpty)
-		{
-			LightAttenuation *= AVSM_SampleTransmittance(DerivedParams.TranslatedWorldPosition, LightData.TranslatedWorldPosition);
-		}
-		else
-		{
-			//LightAttenuation *= Luminance(ComputeTransmittance(WorldPosition, WorldToLight, 512));
-		}
-#endif // USE_ADAPTIVE_VOLUMETRIC_SHADOW_MAP
 		float4 Radiance = GetDynamicLighting(DerivedParams.TranslatedWorldPosition, DerivedParams.CameraVector, ScreenSpaceData.GBuffer, ScreenSpaceData.AmbientOcclusion, LightData, LightAttenuation, Dither, uint2(InputParams.PixelPos), SurfaceShadow);
 
 		OutColor += Radiance;
 	}
 
-#endif // SUBTRATE_GBUFFER_FORMAT==1
+#endif // SUBSTRATE_ENABLED==1
 
 	// RGB:SceneColor Specular and Diffuse
 	// A:Non Specular SceneColor Luminance

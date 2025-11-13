@@ -3,6 +3,7 @@
 #include "EdGraphSchema_Niagara.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "Editor/AssetReferenceFilter.h"
 #include "EdGraphNode_Comment.h"
 #include "GraphEditorSettings.h"
 #include "INiagaraEditorTypeUtilities.h"
@@ -40,6 +41,8 @@
 #include "ObjectEditorUtils.h"
 #include "ScopedTransaction.h"
 #include "ToolMenus.h"
+#include "ViewModels/NiagaraScriptViewModel.h"
+#include "ViewModels/TNiagaraViewModelManager.h"
 #include "Settings/EditorStyleSettings.h"
 #include "Framework/Commands/UIAction.h"
 #include "HAL/PlatformApplicationMisc.h"
@@ -534,6 +537,7 @@ TArray<TSharedPtr<FNiagaraAction_NewNode>> UEdGraphSchema_Niagara::GetGraphActio
 
 		TSharedPtr<FNiagaraAction_NewNode> Action = AddNewNodeMenuAction(NewActions, FunctionCallNode, DisplayName, Categories, FavoritesActionData, TooltipDesc, Keywords, SourceData);
 		Action->bIsInLibrary = bIsInLibrary;
+		Action->PreviewMoviePath = FNiagaraEditorUtilities::Preview::GetPreviewMovieObjectPath(ScriptAsset);
 
 		return Action;
 	};
@@ -1351,14 +1355,16 @@ void UEdGraphSchema_Niagara::DroppedAssetsOnGraph(const TArray<FAssetData>& Asse
 	uint32 Offset = 0;
 	TArray<UEnum*> Enums;
 
+	const TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = MakeAssetReferenceFilter(Graph);
 	for (const FAssetData& Data : Assets)
 	{
 		UObject* Asset = Data.GetAsset();
-		UEnum* Enum = Cast<UEnum>(Asset);
-
-		if (Enum)
+		if (UEnum* Enum = Cast<UEnum>(Asset))
 		{
-			Enums.Add(Enum);
+			if (!AssetReferenceFilter.IsValid() || AssetReferenceFilter->PassesFilter(Data))
+			{
+				Enums.Add(Enum);
+			}
 		}
 	}
 
@@ -1383,16 +1389,31 @@ void UEdGraphSchema_Niagara::DroppedAssetsOnGraph(const TArray<FAssetData>& Asse
 	}
 }
 
-void UEdGraphSchema_Niagara::GetAssetsGraphHoverMessage(const TArray<FAssetData>&Assets, const UEdGraph * HoverGraph, FString & OutTooltipText, bool& OutOkIcon) const
+void UEdGraphSchema_Niagara::GetAssetsGraphHoverMessage(const TArray<FAssetData>&Assets, const UEdGraph* HoverGraph, FString& OutTooltipText, bool& OutOkIcon) const
 {
+	OutTooltipText.Reset();
 	OutOkIcon = false;
 
+	const TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = MakeAssetReferenceFilter(HoverGraph);
 	for (const FAssetData& AssetData : Assets)
 	{
 		UEnum* Enum = Cast<UEnum>(AssetData.GetAsset());
 		if (Enum)
 		{
-			OutTooltipText = TEXT("Create a static switch using the selected enum");
+			if (AssetReferenceFilter)
+			{
+				FText FailureReason;
+				if (!AssetReferenceFilter->PassesFilter(AssetData, &FailureReason))
+				{
+					if (OutTooltipText.IsEmpty())
+					{
+						OutTooltipText = FailureReason.ToString();
+					}
+					continue;
+				}
+			}
+
+			OutTooltipText = LOCTEXT("CreateStaticMeshSwitch", "Create a static switch using the selected enum").ToString();
 			OutOkIcon = true;
 			break;
 		}
@@ -1566,7 +1587,9 @@ FLinearColor UEdGraphSchema_Niagara::GetPinTypeColor(const FEdGraphPinType& PinT
 	}
 	if (PinType.PinCategory == PinCategoryClass || PinType.PinCategory == PinCategoryStaticClass)
 	{
-		return Settings->ObjectPinTypeColor;
+		UClass* PinClass = Cast<UClass>(PinType.PinSubCategoryObject.Get());
+		// Note: we use the interface color for UObjects as most Niagara work involves DIs not UObjects and we didn't want to confuse users
+		return PinClass && PinClass->IsChildOf(UNiagaraDataInterface::StaticClass()) ? Settings->ObjectPinTypeColor : Settings->InterfacePinTypeColor;
 	}
 	return Settings->WildcardPinTypeColor;
 }
@@ -1599,9 +1622,14 @@ FLinearColor UEdGraphSchema_Niagara::GetTypeColor(const FNiagaraTypeDefinition& 
 	{
 		return Settings->ExecutionPinTypeColor;
 	}
-	else if (Type.IsUObject() || Type.IsDataInterface())
+	else if (Type.IsDataInterface())
 	{
 		return Settings->ObjectPinTypeColor;
+	}
+	else if (Type.IsUObject())
+	{
+		// Note: we use the interface color for UObjects as most Niagara work involves DIs not UObjects and we didn't want to confuse users
+		return Settings->InterfacePinTypeColor;
 	}
 	else if (Type.IsEnum())
 	{
@@ -2469,6 +2497,28 @@ void UEdGraphSchema_Niagara::GetContextMenuActions(UToolMenu* Menu, UGraphNodeCo
 	}
 
 	Super::GetContextMenuActions(Menu, Context);
+}
+
+TSharedPtr<IAssetReferenceFilter> UEdGraphSchema_Niagara::MakeAssetReferenceFilter(const UEdGraph* Graph)
+{
+	if (Graph)
+	{
+		if (UNiagaraScript* Script = Graph->GetTypedOuter<UNiagaraScript>())
+		{
+			TArray<TSharedPtr<FNiagaraScriptViewModel>> ViewModels;
+			TNiagaraViewModelManager<UNiagaraScript, FNiagaraScriptViewModel>::GetAllViewModelsForObject(Script, ViewModels);
+			if (ViewModels.Num() == 1)
+			{
+				return ViewModels[0]->MakeAssetReferenceFilter();
+			}
+			else
+			{
+				ensureMsgf(false, TEXT("Missing or duplicate script view models detected.  Can not make IAssetReferenceFilter."));
+			}
+		}
+	}
+
+	return {};
 }
 
 FNiagaraConnectionDrawingPolicy::FNiagaraConnectionDrawingPolicy(int32 InBackLayerID, int32 InFrontLayerID, float InZoomFactor, const FSlateRect& InClippingRect, FSlateWindowElementList& InDrawElements, UEdGraph* InGraph)

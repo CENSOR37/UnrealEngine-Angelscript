@@ -1,8 +1,10 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "PoseSearchDebuggerView.h"
-#include "Modules/ModuleManager.h"
+#include "Animation/TrajectoryTypes.h"
 #include "Editor.h"
+#include "IGameplayProvider.h"
+#include "Modules/ModuleManager.h"
 #include "PoseSearch/PoseSearchDatabase.h"
 #include "PoseSearch/PoseSearchDerivedData.h"
 #include "PoseSearch/PoseSearchSchema.h"
@@ -14,7 +16,6 @@
 #include "PoseSearchDebuggerViewModel.h"
 #include "PoseSearchEditor.h"
 #include "PropertyEditorModule.h"
-#include "Animation/TrajectoryTypes.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "Trace/PoseSearchTraceProvider.h"
 #include "Widgets/Input/SButton.h"
@@ -28,6 +29,67 @@
 
 namespace UE::PoseSearch
 {
+
+FText GenerateSearchName(const FTraceMotionMatchingStateMessage& MotionMatchingState, const IGameplayProvider* GameplayProvider)
+{
+	TStringBuilder<256> StringBuilder;
+	if (GameplayProvider)
+	{
+		bool bAddDatabasesSeparator = false;
+		for (const FTraceMotionMatchingStateDatabaseEntry& DbEntry : MotionMatchingState.DatabaseEntries)
+		{
+			if (bAddDatabasesSeparator)
+			{
+				StringBuilder.Append(" - ");
+			}
+
+			const FObjectInfo& DatabaseObjectInfo = GameplayProvider->GetObjectInfo(DbEntry.DatabaseId);
+			StringBuilder.Append(DatabaseObjectInfo.Name);
+			bAddDatabasesSeparator = true;
+		}
+
+		if (MotionMatchingState.Roles.Num() > 1)
+		{
+			if (MotionMatchingState.Roles.Num() != MotionMatchingState.SkeletalMeshComponentIds.Num())
+			{
+				StringBuilder.Append("Error!");
+			}
+			else
+			{
+				StringBuilder.Append(" [");
+
+				bool bAddRolesSeparator = false;
+
+				for (int32 RoleIndex = 0; RoleIndex < MotionMatchingState.Roles.Num(); ++RoleIndex)
+				{
+					if (bAddRolesSeparator)
+					{
+						StringBuilder.Append(" - ");
+					}
+
+					StringBuilder.Append(MotionMatchingState.Roles[RoleIndex].ToString());
+
+					StringBuilder.Append(": ");
+
+					const FObjectInfo& SkeletalMeshComponentObjectInfo = GameplayProvider->GetObjectInfo(MotionMatchingState.SkeletalMeshComponentIds[RoleIndex]);
+					const FObjectInfo& SkeletalMeshComponentOuterObjectInfo = GameplayProvider->GetObjectInfo(SkeletalMeshComponentObjectInfo.GetOuterId());
+
+					StringBuilder.Append(SkeletalMeshComponentOuterObjectInfo.Name);
+
+					bAddRolesSeparator = true;
+				}
+
+				StringBuilder.Append("]");
+			}
+		}
+	}
+	else
+	{
+		StringBuilder.Append("Error!");
+	}
+
+	return FText::FromString(StringBuilder.ToString());
+}
 
 class SDebuggerMessageBox : public SCompoundWidget
 {
@@ -227,9 +289,9 @@ void SDebuggerView::Tick(const FGeometry& AllottedGeometry, const double InCurre
 	if (const FTraceMotionMatchingStateMessage* State = Model->GetMotionMatchingState())
 	{
 		FRoleToIndex RoleToIndex;
-		TArray<FChooserEvaluationContext> AnimContextsData;
-		TArray<FChooserEvaluationContext*> AnimContexts;
-		TArray<const IPoseHistory*> PoseHistories;
+		TArray<FChooserEvaluationContext, TInlineAllocator<PreallocatedRolesNum>> AnimContextsData;
+		TArray<FChooserEvaluationContext*, TInlineAllocator<PreallocatedRolesNum>> AnimContexts;
+		TArray<const IPoseHistory*, TInlineAllocator<PreallocatedRolesNum>> PoseHistories;
 		UWorld* World = nullptr;
 
 		const int32 NumRoles = State->Roles.Num();
@@ -293,77 +355,65 @@ void SDebuggerView::Tick(const FGeometry& AllottedGeometry, const double InCurre
 			}
 		}
 #endif
-
-		// Draw query vector
-		if (Model->GetDrawQuery())
-		{
-			if (const UPoseSearchDatabase* CurrentDatabase = Model->GetCurrentDatabase())
-			{
-				for (const FTraceMotionMatchingStateDatabaseEntry& DbEntry : State->DatabaseEntries)
-				{
-					const UPoseSearchDatabase* Database = FTraceMotionMatchingStateMessage::GetObjectFromId<UPoseSearchDatabase>(DbEntry.DatabaseId);
-					if (Database && Database == CurrentDatabase &&
-						EAsyncBuildIndexResult::Success == FAsyncPoseSearchDatabasesManagement::RequestAsyncBuildIndex(CurrentDatabase, ERequestAsyncBuildFlag::ContinueRequest) &&
-						DbEntry.QueryVector.Num() == Database->Schema->SchemaCardinality)
-					{
-						FDebugDrawParams DrawParams(AnimContexts, PoseHistories, RoleToIndex, CurrentDatabase);
-						DrawParams.DrawFeatureVector(DbEntry.QueryVector);
-						break;
-					}
-				}
-			}
-		}
+		
+		FAsyncPoseSearchDatabasesManagementCache DatabasesManagementCache;
 
 		// Draw selected poses
-		const TSharedPtr<SListView<TSharedRef<FDebuggerDatabaseRowData>>>& DatabaseRows = DatabaseView->GetDatabaseRows();
-		TArray<TSharedRef<FDebuggerDatabaseRowData>> SelectedRows = DatabaseRows->GetSelectedItems();
-
-		// Draw any selected database vectors
-		constexpr int32 MaxRowsToDraw = 250;
-
-		const int32 NumRowsToDraw = FMath::Min(MaxRowsToDraw, SelectedRows.Num());
-		for (int32 RowIdx = 0; RowIdx < NumRowsToDraw; ++RowIdx)
-		{
-			const TSharedRef<FDebuggerDatabaseRowData>& Row = SelectedRows[RowIdx];
-			const UPoseSearchDatabase* RowDatabase = Row->SharedData->SourceDatabase.Get();
-			if (EAsyncBuildIndexResult::Success == FAsyncPoseSearchDatabasesManagement::RequestAsyncBuildIndex(RowDatabase, ERequestAsyncBuildFlag::ContinueRequest))
+		int32 NumOfRemainingRowsToDraw = 250;
+		TSet<const UPoseSearchDatabase*, DefaultKeyFuncs<const UPoseSearchDatabase*>, TInlineSetAllocator<8>> SelectedRowsDatabases;
+		TMap<const UPoseSearchDatabase*, FDebugDrawParams, TInlineSetAllocator<8>> CachedDebugDrawParams;
+		
+		auto DrawFeatureVectors = [&DatabasesManagementCache, &SelectedRowsDatabases, &CachedDebugDrawParams, &AnimContexts, &PoseHistories, &RoleToIndex, &NumOfRemainingRowsToDraw](TArray<TSharedRef<FDebuggerDatabaseRowData>> Rows)
 			{
-				FDebugDrawParams DrawParams(AnimContexts, PoseHistories, RoleToIndex, RowDatabase);
-				DrawParams.DrawFeatureVector(Row->PoseIdx);
-			}
-		}
+				for (const TSharedRef<FDebuggerDatabaseRowData>& Row : Rows)
+				{
+					if (NumOfRemainingRowsToDraw == 0)
+					{
+						break;
+					}
 
-		// Draw active pose
-		TArray<TSharedRef<FDebuggerDatabaseRowData>> ActiveRows = DatabaseView->GetActiveRow()->GetSelectedItems();
+					const UPoseSearchDatabase* RowDatabase = Row->SharedData->SourceDatabase.Get();
+					if (EAsyncBuildIndexResult::Success == DatabasesManagementCache(RowDatabase))
+					{
+						SelectedRowsDatabases.Add(RowDatabase);
+						FDebugDrawParams* DrawParams = CachedDebugDrawParams.Find(RowDatabase);
+						if (!DrawParams)
+						{
+							DrawParams = &CachedDebugDrawParams.Add(RowDatabase);
+							DrawParams->Init(AnimContexts, PoseHistories, RoleToIndex, RowDatabase);
+						}
 
-		// Active row should only have 0 or 1
-		check(ActiveRows.Num() < 2);
+						DrawParams->DrawFeatureVector(Row->PoseIdx);
+						--NumOfRemainingRowsToDraw;
+					}
+				}
+			};
 
-		if (!ActiveRows.IsEmpty())
+		// @todo: avoid returning arrays by copy here
+		DrawFeatureVectors(DatabaseView->GetActiveRow()->GetSelectedItems());
+		DrawFeatureVectors(DatabaseView->GetContinuingPoseRow()->GetSelectedItems());
+		DrawFeatureVectors(DatabaseView->GetDatabaseRows()->GetSelectedItems());
+
+		// Draw queries: either the one for the selected row databases or ALL of them
+		if (Model->GetDrawQuery())
 		{
-			const UPoseSearchDatabase* Database = ActiveRows[0]->SharedData->SourceDatabase.Get();
-			if (EAsyncBuildIndexResult::Success == FAsyncPoseSearchDatabasesManagement::RequestAsyncBuildIndex(Database, ERequestAsyncBuildFlag::ContinueRequest))
+			for (const FTraceMotionMatchingStateDatabaseEntry& DbEntry : State->DatabaseEntries)
 			{
-				// Use the motion-matching state's pose idx, as the active row may be update-throttled at this point
-				FDebugDrawParams DrawParams(AnimContexts, PoseHistories, RoleToIndex, Database);
-				DrawParams.DrawFeatureVector(ActiveRows[0]->PoseIdx);
-			}
-		}
+				const UPoseSearchDatabase* Database = ResolveDatabaseFromId(DbEntry.DatabaseId);
+				if (Database &&
+					(SelectedRowsDatabases.IsEmpty() || SelectedRowsDatabases.Contains(Database)) &&
+					EAsyncBuildIndexResult::Success == DatabasesManagementCache(Database) &&
+					DbEntry.QueryVector.Num() == Database->Schema->SchemaCardinality)
+				{
+					FDebugDrawParams* DrawParams = CachedDebugDrawParams.Find(Database);
+					if (!DrawParams)
+					{
+						DrawParams = &CachedDebugDrawParams.Add(Database);
+						DrawParams->Init(AnimContexts, PoseHistories, RoleToIndex, Database);
+					}
 
-
-		// Draw continuing pose
-		TArray<TSharedRef<FDebuggerDatabaseRowData>> ContinuingRows = DatabaseView->GetContinuingPoseRow()->GetSelectedItems();
-
-		// ContinuingPose row should only have 0 or 1
-		check(ContinuingRows.Num() < 2);
-
-		if (!ContinuingRows.IsEmpty())
-		{
-			const UPoseSearchDatabase* Database = ContinuingRows[0]->SharedData->SourceDatabase.Get();
-			if (EAsyncBuildIndexResult::Success == FAsyncPoseSearchDatabasesManagement::RequestAsyncBuildIndex(Database, ERequestAsyncBuildFlag::ContinueRequest))
-			{
-				FDebugDrawParams DrawParams(AnimContexts, PoseHistories, RoleToIndex, Database);
-				DrawParams.DrawFeatureVector(ContinuingRows[0]->PoseIdx);
+					DrawParams->DrawFeatureVector(DbEntry.QueryVector);
+				}
 			}
 		}
 	}
@@ -431,23 +481,32 @@ bool SDebuggerView::UpdateNodeSelection()
 
 	// Create selection view with buttons for each node, displaying the database name
 	SelectionView->ClearChildren();
-	for (const FTraceMotionMatchingStateMessage& MotionMatchingState : MotionMatchingStates)
-	{
-		Model->OnUpdateSearchSelection(MotionMatchingState.GetSearchId());
-		SelectionView->AddSlot()
-		.HAlign(HAlign_Fill)
-		.VAlign(VAlign_Center)
-		.Padding(10.0f)
-		[
-			SNew(SButton)
-			.Text(MotionMatchingState.GenerateSearchName())
-			.HAlign(HAlign_Center)
-			.VAlign(VAlign_Center)
-			.ContentPadding(10.0f)
-			.OnClicked(this, &SDebuggerView::OnUpdateSearchSelection, MotionMatchingState.GetSearchId())
-		];
-	}
 
+	if (!MotionMatchingStates.IsEmpty())
+	{
+		IRewindDebugger* RewindDebugger = IRewindDebugger::Instance();
+		const TraceServices::IAnalysisSession* AnalysisSession = RewindDebugger->GetAnalysisSession();
+		check(AnalysisSession);
+		const IGameplayProvider* GameplayProvider = AnalysisSession->ReadProvider<IGameplayProvider>("GameplayProvider");
+		TraceServices::FAnalysisSessionReadScope SessionReadScope(*AnalysisSession);
+
+		for (const FTraceMotionMatchingStateMessage& MotionMatchingState : MotionMatchingStates)
+		{
+			Model->OnUpdateSearchSelection(MotionMatchingState.GetSearchId());
+			SelectionView->AddSlot()
+				.HAlign(HAlign_Fill)
+				.VAlign(VAlign_Center)
+				.Padding(10.0f)
+				[
+					SNew(SButton)
+						.Text(GenerateSearchName(MotionMatchingState, GameplayProvider))
+						.HAlign(HAlign_Center)
+						.VAlign(VAlign_Center)
+						.ContentPadding(10.0f)
+						.OnClicked(this, &SDebuggerView::OnUpdateSearchSelection, MotionMatchingState.GetSearchId())
+				];
+		}
+	}
 	return false;
 }
 

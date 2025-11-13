@@ -9,6 +9,7 @@
 #include <TextureResource.h>
 #include <SceneManagement.h>
 #include <PostProcess/DrawRectangle.h>
+#include <EngineModule.h>
 
 #include <DataDrivenShaderPlatformInfo.h>
 #include <MaterialShader.h>
@@ -21,7 +22,9 @@
 
 #include "Device/Device.h"
 
-class TEXTUREGRAPHENGINE_API FTextureGraphMaterialShaderVS : public FMaterialShader
+#define UE_API TEXTUREGRAPHENGINE_API
+
+class FTextureGraphMaterialShaderVS : public FMaterialShader
 {
 public:
 	DECLARE_SHADER_TYPE(FTextureGraphMaterialShaderVS, Material)
@@ -54,7 +57,7 @@ public:
 	}
 };
 
-class TEXTUREGRAPHENGINE_API FTextureGraphMaterialShaderPS : public FMaterialShader
+class FTextureGraphMaterialShaderPS : public FMaterialShader
 {
 public:
 	DECLARE_SHADER_TYPE(FTextureGraphMaterialShaderPS, Material)
@@ -66,7 +69,7 @@ public:
 
 	SHADER_USE_PARAMETER_STRUCT_WITH_LEGACY_BASE(FTextureGraphMaterialShaderPS, FMaterialShader);
 
-	static FName PSCONTROL_ARG;
+	static UE_API FName PSCONTROL_ARG;
 
 	static bool ShouldCompilePermutation(const FMaterialShaderPermutationParameters& Parameters)
 	{
@@ -101,8 +104,14 @@ public:
 	{
 	}
 
-	FSceneView* CreateSceneView(UTextureRenderTarget2D* RenderTarget, const FIntPoint& TargetSizeXY);
+	FSceneView* CreateSceneView(FSceneViewFamilyContext& ViewFamily, UTextureRenderTarget2D* RenderTarget, const FIntPoint& TargetSizeXY, int32 RenderIndex);
 
+	bool HasVirtualTextureFeedback(FMaterial const& RenderMaterial, EShaderPlatform ShaderPlatform) const;
+	int32 GetDefaultVirtualTextureWarmupFrames() const;
+	void VirtualTextureFeedbackBegin(FRDGBuilder& GraphBuilder, FIntPoint TargetSize, ERHIFeatureLevel::Type FeatureLevel) const;
+	void VirtualTextureFeedbackEnd(FRDGBuilder& GraphBuilder) const;
+	void VirtualTextureFeedbackSync(FRHICommandListImmediate& RHICmdList, ERHIFeatureLevel::Type FeatureLevel) const;
+	void EndFrame(FRHICommandListImmediate& RHICmdList);
 
 	static bool ValidateMaterialShaderMap(UMaterial* InMaterial, FShaderType* InPixelShaderType);
 };
@@ -112,6 +121,11 @@ class FxMaterial_DrawMaterial : public FxMaterial_DrawMaterialBase
 {
 public:
 
+	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_STRUCT_INCLUDE(VSH_Type::FParameters, VS)
+		SHADER_PARAMETER_STRUCT_INCLUDE(FSH_Type::FParameters, PS)
+		RENDER_TARGET_BINDING_SLOTS()
+	END_SHADER_PARAMETER_STRUCT()
 
 
 	// type name for the permutation domain
@@ -126,6 +140,10 @@ protected:
 	typename VSH_Type::FParameters	VSHParams;			/// Params for the vertex shader
 	typename FSH_Type::FParameters	FSHParams;			/// Params for the fragment shader
 
+public:
+	// If Material uses VT, we need to run several frames to make sure the VT is fully loaded.
+	// 0 indicate to use the actual default value specified from the CVar <TG.VirtualTexture.NumWarmupFrames>
+	int32							VirtualTextureNumWarmupFrames = 0;
 
 public:
 
@@ -134,17 +152,31 @@ public:
 	{
 	}
 
-	FxMaterial_DrawMaterial(UMaterialInterface* InMaterial, const VSHPermutationDomain& InVSHPermutationDomain, const FSHPermutationDomain& InFSHPermutationDomain)
+	FxMaterial_DrawMaterial(UMaterialInterface* InMaterial, const VSHPermutationDomain& InVSHPermutationDomain, const FSHPermutationDomain& InFSHPermutationDomain, int32 InVirtualTextureNumWarmupFrames)
 		: 	FxMaterial_DrawMaterialBase(),
 		Material(InMaterial),
 		VSHPermDomain(InVSHPermutationDomain),
-		FSHPermDomain(InFSHPermutationDomain)
+		FSHPermDomain(InFSHPermutationDomain),
+		VirtualTextureNumWarmupFrames(InVirtualTextureNumWarmupFrames)
 	{
 	}
 
 	virtual std::shared_ptr<FxMaterial> Clone() override
 	{
-		return std::static_pointer_cast<FxMaterial>(std::make_shared<FxMaterial_DrawMaterial<VSH_Type, FSH_Type>>(Material, VSHPermDomain, FSHPermDomain));
+		return std::static_pointer_cast<FxMaterial>(std::make_shared<FxMaterial_DrawMaterial<VSH_Type, FSH_Type>>(Material, VSHPermDomain, FSHPermDomain, VirtualTextureNumWarmupFrames));
+	}
+	
+	int32 GetVirtualTextureWarmupFrames() const
+	{
+		// If the instance value is invalid, then fallback to the default
+		if (VirtualTextureNumWarmupFrames < 1)
+		{
+			return GetDefaultVirtualTextureWarmupFrames();
+		}
+		else
+		{
+			return VirtualTextureNumWarmupFrames;
+		}
 	}
 
 	virtual FxMetadataSet GetMetadata() const override
@@ -162,55 +194,81 @@ public:
 
 	void MyBlit(FRHICommandListImmediate& RHI, UTextureRenderTarget2D* RenderTarget, FRHITexture* Target, const RenderMesh* MeshObj, int32 TargetId, FGraphicsPipelineStateInitializer* InPSO = nullptr)
 	{
+		const ERHIFeatureLevel::Type FeatureLevel = GMaxRHIFeatureLevel;
+
 		BindTexturesForBlitting();
-
-		// Make a Scene view for this pass
-		FSceneView* SceneView = CreateSceneView(RenderTarget, Target->GetSizeXY());
-
-		//const typename FSH_Type::FParameters* params = reinterpret_cast<typename FSH_Type::FParameters*>(params_);
-		QUICK_SCOPE_CYCLE_COUNTER(STAT_ShaderPlugin_PixelShader); // Used to gather CPU profiling data for the UE4 session frontend
-		SCOPED_DRAW_EVENT(RHI, ShaderPlugin_Pixel); // Used to profile GPU activity and add metadata to be consumed by for example RenderDoc
-
 
 		// Pixel shader combined with Material
 		const FMaterialRenderProxy* MaterialProxy = Material->GetRenderProxy();
-		MaterialProxy->UpdateUniformExpressionCacheIfNeeded(SceneView->GetFeatureLevel());
+		MaterialProxy->UpdateUniformExpressionCacheIfNeeded(FeatureLevel);
 		FMaterialRenderProxy::UpdateDeferredCachedUniformExpressions();
 
-		const FMaterial& RenderMaterial = MaterialProxy->GetMaterialWithFallback(SceneView->GetFeatureLevel(), MaterialProxy);
+		const FMaterial& RenderMaterial = MaterialProxy->GetMaterialWithFallback(FeatureLevel, MaterialProxy);
 		const FMaterialShaderMap* const MaterialShaderMap = RenderMaterial.GetRenderingThreadShaderMap();
 
 		TShaderRef<VSH_Type> VertexShader = MaterialShaderMap->GetShader<VSH_Type>();
-		FRHIVertexShader* RHIVertexShader = VertexShader.GetVertexShader();
 		TShaderRef<FSH_Type> PixelShader = MaterialShaderMap->GetShader<FSH_Type>();
-		FRHIPixelShader* RHIPixelShader = PixelShader.GetPixelShader();
 
-		// Target render target needs to transition to RTV for rendering
-		RHI.Transition(FRHITransitionInfo(Target, ERHIAccess::Unknown, ERHIAccess::RTV));
+		const bool bUseVirtualTexturing = HasVirtualTextureFeedback(RenderMaterial, GMaxRHIShaderPlatform);
+		const int32 RenderCount = bUseVirtualTexturing ? GetVirtualTextureWarmupFrames() : 1;
 
-		FRHIRenderPassInfo passInfo(Target, ERenderTargetActions::Clear_Store);
-		RHI.BeginRenderPass(passInfo, TEXT("FxMaterial_UMaterial"));
+		QUICK_SCOPE_CYCLE_COUNTER(STAT_ShaderPlugin_PixelShader); // Used to gather CPU profiling data for the session frontend
+		SCOPED_DRAW_EVENT(RHI, ShaderPlugin_Pixel); // Used to profile GPU activity and add metadata to be consumed by for example RenderDoc
 
-	
-		// Set the graphic pipeline state.
-		FGraphicsPipelineStateInitializer PSO;
-		
-		InitPSO_Default(PSO, RHIVertexShader, RHIPixelShader);
+		for (int32 RenderIndex = 0; RenderIndex < RenderCount; ++RenderIndex)
+		{
+			FRDGBuilder GraphBuilder(RHI);
+			FRDGTextureRef TargetRDG = GraphBuilder.RegisterExternalTexture(CreateRenderTarget(Target, TEXT("FxMaterial_Target")));
 
-		RHI.ApplyCachedRenderTargets(PSO);
+			// Call VirtualTextureFeedbackBegin() before CreateSceneView() so that we have feedback buffer ready for creation of scene uniform buffer.
+			if (bUseVirtualTexturing)
+			{
+				VirtualTextureFeedbackBegin(GraphBuilder, Target->GetSizeXY(), FeatureLevel);
+			}
 
-		SetGraphicsPipelineState(RHI, PSO, 0);
+			FSceneViewFamilyContext SceneViewFamilyContext(
+				FSceneViewFamily::ConstructionValues(RenderTarget->GetRenderTargetResource(), nullptr, ESFIM_Game)
+				.SetTime(FGameTime())
+				.SetRealtimeUpdate(true));
+			FSceneView* SceneView = CreateSceneView(SceneViewFamilyContext, RenderTarget, Target->GetSizeXY(), RenderIndex);
 
-		SetShaderParametersMixedVS(RHI, VertexShader, VSHParams, *SceneView);
-		SetShaderParametersMixedPS(RHI, PixelShader, FSHParams, *SceneView, MaterialProxy, RenderMaterial);
+			auto* PassParameters = GraphBuilder.AllocParameters<FParameters>();
+			PassParameters->VS = VSHParams;
+			PassParameters->PS = FSHParams;
+			PassParameters->RenderTargets[0] = FRenderTargetBinding(TargetRDG, ERenderTargetLoadAction::EClear);
 
-		RHI.SetStreamSource(0, GQuadBuffer.VertexBufferRHI, 0);
-		RHI.DrawPrimitive(0, 2, 1);
+			GraphBuilder.AddPass(
+				RDG_EVENT_NAME("FxMaterial (TargetId: %d, RenderIndex: %d)", TargetId, RenderIndex),
+				PassParameters,
+				ERDGPassFlags::Raster,
+				[&](FRHICommandList& RHICmdList)
+			{
+				FGraphicsPipelineStateInitializer PSO;
+				InitPSO_Default(PSO, VertexShader.GetVertexShader(), PixelShader.GetPixelShader());
+				RHICmdList.ApplyCachedRenderTargets(PSO);
+				SetGraphicsPipelineState(RHICmdList, PSO, 0);
 
-		RHI.EndRenderPass();
+				SetShaderParametersMixedVS(RHICmdList, VertexShader, PassParameters->VS, *SceneView);
+				SetShaderParametersMixedPS(RHICmdList, PixelShader, PassParameters->PS, *SceneView, MaterialProxy, RenderMaterial);
 
-		// Target render target has been rendered, transition to the default SRV state for read
-		RHI.Transition(FRHITransitionInfo(Target, ERHIAccess::RTV, ERHIAccess::SRVMask));
+				RHICmdList.SetStreamSource(0, GQuadBuffer.VertexBufferRHI, 0);
+				RHICmdList.DrawPrimitive(0, 2, 1);
+			});
+
+			if (bUseVirtualTexturing)
+			{
+				VirtualTextureFeedbackEnd(GraphBuilder);
+			}
+
+			GraphBuilder.Execute();
+
+			if (bUseVirtualTexturing)
+			{
+				VirtualTextureFeedbackSync(RHI, FeatureLevel);
+			}
+
+			EndFrame(RHI);
+		}
 	}
 
 	static bool ValidateMaterial(UMaterialInterface* InMaterial)
@@ -227,3 +285,4 @@ typedef FxMaterial_DrawMaterial< FTextureGraphMaterialShaderVS, FTextureGraphMat
 typedef std::shared_ptr<FxMaterial_QuadDrawMaterial>	FxMaterialQuadDrawMaterialPtr;
 
 
+#undef UE_API

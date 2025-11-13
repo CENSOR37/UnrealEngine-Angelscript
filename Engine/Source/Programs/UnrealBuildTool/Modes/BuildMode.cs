@@ -727,18 +727,20 @@ namespace UnrealBuildTool
 					MergedActionsToExecute = LiveCodingActionsToExecute;
 				}
 
-				// Make sure we're not modifying any engine files
-				if ((Options & BuildOptions.NoEngineChanges) != 0)
+				// Make sure we're not modifying any existing engine files while allowing new engine files to be created
+				if (Options.HasFlag(BuildOptions.NoEngineChanges))
 				{
-					List<FileItem> EngineChanges = MergedActionsToExecute.SelectMany(x => x.ProducedItems).Where(x => x.Location.IsUnderDirectory(Unreal.EngineDirectory)).Distinct().OrderBy(x => x.FullName).ToList();
-					if (EngineChanges.Count > 0)
+					IEnumerable<FileItem> EngineChanges = MergedActionsToExecute.SelectMany(x => x.ProducedItems).Where(x => x.Location.IsUnderDirectory(Unreal.EngineDirectory) && x.Exists).Distinct().Order();
+					if (EngineChanges.Any())
 					{
-						StringBuilder Result = new StringBuilder("Building would modify the following engine files:\n");
+						StringBuilder Result = new("Building would modify the following existing engine files:");
+						Result.AppendLine();
 						foreach (FileItem EngineChange in EngineChanges)
 						{
-							Result.AppendFormat("\n{0}", EngineChange.FullName);
+							Result.AppendLine(EngineChange.FullName);
 						}
-						Result.Append("\n\nPlease rebuild from an IDE instead.");
+						Result.AppendLine();
+						Result.AppendLine("Please build from an IDE instead.");
 						Logger.LogError("{Result}", Result.ToString());
 						throw new CompilationResultException(CompilationResult.FailedDueToEngineChange);
 					}
@@ -902,9 +904,16 @@ namespace UnrealBuildTool
 				SpecificFileActions.TryAdd(SpecificFileAction.RootDirectory, SpecificFileAction);
 			}
 
+			SourceFileMetadataCache MetadataCache = SourceFileMetadataCache.CreateHierarchy(null, Logger);
+
 			// Now traverse all specific files and make sure we find or create actions for them.
 			foreach (FileItem SourceFile in FileList.Select(x => FileItem.GetItemByFileReference(x)).Where(x => x.Exists))
 			{
+				if (SourceFile.HasExtension(".h") && MetadataCache.GetHeaderUnitType(SourceFile) != HeaderUnitType.Valid)
+				{
+					continue;
+				}
+
 				ISpecificFileAction? SpecificFileAction = null;
 
 				// Traverse upwards from file directory to try to find a SpecificFileAction.
@@ -930,12 +939,25 @@ namespace UnrealBuildTool
 					}
 				}
 
-				// There is no special action for this file.. let's look for an action that has this exact file as input and use that (for example ispc files)
-				LinkedAction? Action = Actions.Find(x => x.PrerequisiteItems.Contains(SourceFile));
+				// There is no special action for this file.. let's look for any actions that has this exact file as input and use that (for example ispc files)
+				IEnumerable<LinkedAction> prereqActions = Actions.Where(x => x.PrerequisiteItems.Contains(SourceFile));
 
-				if (Action != null)
+				if (prereqActions.Any())
 				{
-					ProducedItems.AddRange(Action.ProducedItems);
+					// Hack to get PVS working with -SingleFile
+					LinkedAction? pvsFinalizeAction = Actions.FirstOrDefault(x => x.CommandDescription == "Process PVS-Studio Results");
+					if (pvsFinalizeAction != null)
+					{
+						prereqActions = prereqActions.Except([pvsFinalizeAction]);
+						IExternalAction? newPvsFinalizeAction = PVSToolChain.SingleFileFinalizeOutput(pvsFinalizeAction, prereqActions);
+						if (newPvsFinalizeAction != null)
+						{
+							Actions.Add(new LinkedAction(newPvsFinalizeAction, Target));
+							ProducedItems.AddRange(newPvsFinalizeAction.ProducedItems);
+						}
+					}
+
+					ProducedItems.AddRange(prereqActions.SelectMany(x => x.ProducedItems));
 				}
 				else if (!BuildConfiguration.bIgnoreInvalidFiles)
 				{
@@ -983,7 +1005,12 @@ namespace UnrealBuildTool
 				CacheDir = ProjectFile.Directory;
 			}
 
-			IEnumerable<FileItem> CodeFiles = Actions.SelectMany(x => x.PrerequisiteItems).Distinct().Where(x => IsCode(x.Location) && !x.Name.StartsWith(Unity.ModulePrefix));
+			// Ignore generated files
+			IEnumerable<FileItem> CodeFiles = 
+				Actions
+				.SelectMany(x => x.PrerequisiteItems)
+				.Distinct()
+				.Where(x => IsCode(x.Location) && !x.Name.StartsWith(Unity.ModulePrefix) && !x.HasExtension(".gen.cpp"));
 
 			FileReference IncludeCache = FileReference.Combine(CacheDir, "Intermediate", "HeaderLookup.dat");
 			CppIncludeLookup IncludeLookup = new CppIncludeLookup(IncludeCache);
@@ -998,15 +1025,10 @@ namespace UnrealBuildTool
 			// Found files can be a lot (Commandline.h gives 130.000+ files). And we only want to build the ones that are in existing actions
 			IEnumerable<FileReference> NewFiles = FoundFiles.Intersect(UsedFiles).Distinct();
 
-			int genFileCount = NewFiles.Where(x => x.GetFileName().EndsWith(".gen.cpp", StringComparison.OrdinalIgnoreCase)).Count();
-			Logger.LogInformation("Found {NewFilesCount} source files", NewFiles.Count() - genFileCount);
-			if (genFileCount > 0)
-			{
-				Logger.LogInformation("Found {NewFilesCount} generated source files", genFileCount);
-			}
+			Logger.LogInformation("Found {NewFilesCount} source files", NewFiles.Count());
 			foreach (FileReference NewFile in NewFiles.Order())
 			{
-				Logger.LogDebug("  {NewFile}", NewFile);
+				Logger.LogTrace("  {NewFile}", NewFile);
 			}
 
 			return NewFiles.Concat(SpecificFilesToCompile).Distinct().Order().ToList();
@@ -1176,7 +1198,7 @@ namespace UnrealBuildTool
 				// If the target needs UHT to be run, we'll go ahead and do that now
 				if (Makefile.UObjectModules.Count > 0)
 				{
-					await ExternalExecution.ExecuteHeaderToolIfNecessaryAsync(BuildConfiguration, TargetDescriptor.ProjectFile, Makefile, TargetDescriptor.Name, WorkingSet, Logger);
+					await ExternalExecution.ExecuteHeaderToolIfNecessaryAsync(BuildConfiguration, TargetDescriptor.ProjectFile, Makefile, TargetDescriptor.Name, Logger);
 				}
 
 #if __VPROJECT_AVAILABLE__

@@ -11,19 +11,16 @@
 #include "Compute/PCGPinPropertiesGPU.h"
 #include "Compute/DataInterfaces/PCGComputeDataInterface.h"
 #include "Compute/DataInterfaces/PCGCustomKernelDataInterface.h"
-#include "Compute/DataInterfaces/PCGDataCollectionDataInterface.h"
-#include "Compute/DataInterfaces/PCGDataCollectionUploadDataInterface.h"
 #include "Compute/DataInterfaces/PCGDataLabelResolverDataInterface.h"
 #include "Compute/DataInterfaces/PCGDebugDataInterface.h"
-#include "Compute/DataInterfaces/PCGLandscapeDataInterface.h"
-#include "Compute/DataInterfaces/PCGStaticMeshDataInterface.h"
-#include "Compute/DataInterfaces/PCGTextureDataInterface.h"
-#include "Compute/DataInterfaces/PCGVirtualTextureDataInterface.h"
 #include "Compute/Elements/PCGComputeGraphElement.h"
+#include "Compute/Packing/PCGDataCollectionPacking.h"
 #include "Elements/PCGStaticMeshSpawnerKernel.h"
 #include "Graph/PCGGPUGraphCompilationContext.h"
 #include "Graph/PCGGraphCompiler.h"
+#include "Graph/PCGGraphExecutor.h"
 
+#include "ComputeFramework/ComputeFramework.h"
 #include "ComputeFramework/ComputeKernel.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/App.h"
@@ -129,24 +126,52 @@ void FPCGGraphCompilerGPU::CollectGPUNodeSubsets(
 				}
 			};
 
-			// GPU task. Split at output if the kernel requests it.
+			// GPU task. Split at edges if the kernel requests it.
 			if (InGPUCompatibleTaskIds.Contains(InTaskId))
 			{
 				UPCGComputeKernel* const* FoundKernel = InTaskIdToKernel.Find(InTaskId);
-				if (FoundKernel && (*FoundKernel)->SplitGraphAtOutput())
-				{
-					if (const TArray<FPCGTaskId>* Successors = InTaskSuccessors.Find(InTaskId))
-					{
-						for (FPCGTaskId SuccessorTaskId : *Successors)
-						{
-							if (InGPUCompatibleTaskIds.Contains(SuccessorTaskId))
-							{
-								const uint32 SuccessorIsland = ConnectedGPUNodeIslandIDs[SuccessorTaskId];
+				UPCGComputeKernel* ProducerKernel = FoundKernel ? *FoundKernel : nullptr;
 
-								if (ConnectedGPUNodeIslandIDs[InTaskId] == SuccessorIsland)
+				if (ProducerKernel)
+				{
+					for (const FPCGGraphTaskInput& TaskInput : InCompiledTasks[InTaskId].Inputs)
+					{
+						if (!TaskInput.DownstreamPin.IsSet())
+						{
+							continue;
+						}
+
+						if (ProducerKernel->SplitGraphAtInput(TaskInput.DownstreamPin->Label))
+						{
+							// Don't need to split if the upstream task is already on a different GPU island.
+							if (InGPUCompatibleTaskIds.Contains(TaskInput.TaskId))
+							{
+								const uint32 UpstreamIslandId = ConnectedGPUNodeIslandIDs[TaskInput.TaskId];
+
+								if (ConnectedGPUNodeIslandIDs[InTaskId] == UpstreamIslandId)
 								{
 									// Propagate a new island ID to all downstream GPU tasks within the island.
-									PropagateIslandIDDownstream(SuccessorTaskId, SuccessorIsland, NextIslandId++, PropagateIslandIDDownstream);
+									PropagateIslandIDDownstream(InTaskId, ConnectedGPUNodeIslandIDs[InTaskId], NextIslandId++, PropagateIslandIDDownstream);
+								}
+							}
+						}
+					}
+
+					if (ProducerKernel->SplitGraphAtOutput())
+					{
+						if (const TArray<FPCGTaskId>* Successors = InTaskSuccessors.Find(InTaskId))
+						{
+							for (FPCGTaskId SuccessorTaskId : *Successors)
+							{
+								if (InGPUCompatibleTaskIds.Contains(SuccessorTaskId))
+								{
+									const uint32 SuccessorIsland = ConnectedGPUNodeIslandIDs[SuccessorTaskId];
+
+									if (ConnectedGPUNodeIslandIDs[InTaskId] == SuccessorIsland)
+									{
+										// Propagate a new island ID to all downstream GPU tasks within the island.
+										PropagateIslandIDDownstream(SuccessorTaskId, SuccessorIsland, NextIslandId++, PropagateIslandIDDownstream);
+									}
 								}
 							}
 						}
@@ -278,12 +303,31 @@ void FPCGGraphCompilerGPU::ExpandGPUNodeKernelsToTasks(
 		NodeKernelEdges.Reset();
 		Settings->CreateKernels(InOutContext, GetTransientPackage(), NodeKernels, NodeKernelEdges);
 
+#ifdef PCG_GPU_KERNEL_PROFILING
+		if (NodeKernels.IsValidIndex(Settings->ProfileKernelIndex))
+		{
+			NodeKernels[Settings->ProfileKernelIndex]->EnableRepeatDispatch();
+		}
+#endif // PCG_GPU_KERNEL_PROFILING
+
 		ensureMsgf(NodeKernels.Remove(nullptr) == 0, TEXT("Settings '%s' returned one or more null kernels."), *Settings->GetName());
 
 		if (NodeKernels.IsEmpty())
 		{
 			ensureMsgf(false, TEXT("PCG GPU compiler: Settings '%s' did not emit any kernels, check implementation of UPCGSettings::CreateKernels()."), *Settings->GetName());
 			continue;
+		}
+
+		// Wire up overridden parameters for any kernels that require them.
+		for (UPCGComputeKernel* NodeKernel : NodeKernels)
+		{
+			for (const FPCGKernelOverridableParam& OverridableParam : NodeKernel->GetCachedOverridableParams())
+			{
+				if (OverridableParam.bIsPropertyOverriddenByPin)
+				{
+					NodeKernelEdges.Emplace(FPCGPinReference(OverridableParam.Label), FPCGPinReference(NodeKernel, OverridableParam.Label));
+				}
+			}
 		}
 
 		if (NodeKernelEdges.IsEmpty())
@@ -356,7 +400,12 @@ void FPCGGraphCompilerGPU::ExpandGPUNodeKernelsToTasks(
 
 			// Get kernel inputs in preparation for wiring.
 			KernelInputs.Reset();
-			Kernel->GetInputPins(KernelInputs);
+			Kernel->GetInputPinsAndOverridablePins(KernelInputs);
+
+			if (Settings->bTriggerRenderCapture)
+			{
+				Kernel->KernelFlags |= (int32)EComputeKernelFlags::TriggerRenderCapture;
+			}
 
 			// Wire inputs
 			for (const FPCGPinProperties& KernelInputProps : KernelInputs)
@@ -385,7 +434,7 @@ void FPCGGraphCompilerGPU::ExpandGPUNodeKernelsToTasks(
 
 					// Look for output pin of upstream kernel in order to set the input upstream pin properties.
 					UpstreamKernelOutputs.Reset();
-					Kernel->GetOutputPins(UpstreamKernelOutputs);
+					UpstreamKernel->GetOutputPins(UpstreamKernelOutputs);
 
 					const FPCGPinPropertiesGPU* UpstreamOutput = UpstreamKernelOutputs.FindByPredicate([Edge](const FPCGPinPropertiesGPU& InUpstreamOutput)
 					{
@@ -408,10 +457,26 @@ void FPCGGraphCompilerGPU::ExpandGPUNodeKernelsToTasks(
 						return TaskInput.DownstreamPin && TaskInput.DownstreamPin->Label == NodePinLabel;
 					});
 
-					if (ensure(OriginalTaskInput))
+					if (OriginalTaskInput)
 					{
 						// Match - add a new input wire to the new task.
 						FPCGGraphTaskInput& NewTaskInput = NewKernelTask.Inputs.Add_GetRef(*OriginalTaskInput);
+
+						// Resolve dynamic pin type here to simplify later logic.
+						// todo_pcg: Possibly the graph compiler should resolve dynamic pins during compilation. In a quick test this broke dynamic culling logic
+						// due to mismatching pin properties.
+						if (NewTaskInput.UpstreamPin)
+						{
+							const UPCGSettings* ProducerSettings = InOutCompiledTasks[NewTaskInput.TaskId].Node ? InOutCompiledTasks[NewTaskInput.TaskId].Node->GetSettings() : nullptr;
+							const UPCGPin* ProducerPin = InOutCompiledTasks[NewTaskInput.TaskId].Node
+								? InOutCompiledTasks[NewTaskInput.TaskId].Node->GetOutputPin(NewTaskInput.UpstreamPin->Label)
+								: nullptr;
+
+							if (ProducerSettings && ProducerPin)
+							{
+								NewTaskInput.UpstreamPin->AllowedTypes = ProducerSettings->GetCurrentPinTypesID(ProducerPin);
+							}
+						}
 
 						// Update the pin properties with those specified by the kernel.
 						NewTaskInput.DownstreamPin = KernelInputProps;
@@ -821,7 +886,7 @@ void FPCGGraphCompilerGPU::BuildComputeGraphTask(
 		TRACE_CPUPROFILER_EVENT_SCOPE(UpdateResources);
 
 		// Compile shader resources and create render proxies.
-		ComputeGraph->UpdateResources();
+		ComputeGraph->UpdateResources(/*bSync=*/!ComputeFramework::IsDeferredCompilation());
 	}
 }
 
@@ -845,7 +910,7 @@ void FPCGGraphCompilerGPU::BuildComputeGraphStaticData(
 			{
 				if (InOutComputeGraph->StaticAttributeTable.AddAttribute(Key) == INDEX_NONE)
 				{
-					UE_LOG(LogPCG, Error, TEXT("FPCGGraphCompilerGPU: Static attribute table exceeded maximum size (%d), use the 'Dump Data Descriptions' setting on the GPU node(s) to list attributes that are present."), PCGComputeConstants::MAX_NUM_CUSTOM_ATTRS);
+					UE_LOG(LogPCG, Error, TEXT("FPCGGraphCompilerGPU: Static attribute table exceeded maximum size (%d), use the 'Dump Data Descriptions' setting on the GPU node(s) to list attributes that are present."), PCGDataCollectionPackingConstants::MAX_NUM_CUSTOM_ATTRS);
 					break;
 				}
 			}
@@ -855,7 +920,7 @@ void FPCGGraphCompilerGPU::BuildComputeGraphStaticData(
 		}
 	}
 
-	ensure(InOutComputeGraph->StaticAttributeTable.Num() <= PCGComputeConstants::MAX_NUM_CUSTOM_ATTRS);
+	ensure(InOutComputeGraph->StaticAttributeTable.Num() <= PCGDataCollectionPackingConstants::MAX_NUM_CUSTOM_ATTRS);
 }
 
 void FPCGGraphCompilerGPU::CreateDataInterfaces(
@@ -883,95 +948,53 @@ void FPCGGraphCompilerGPU::CreateDataInterfaces(
 		{
 			ProducerKernel = *FoundKernel;
 		}
+		
+		const UPCGSettings* ProducerSettings = nullptr;
 
-		const bool bUpstreamIsGPUTask = InCollapsedTasks.Contains(InProducerTaskId);
-
-		EPCGDataType PinType = InOutputPinProperties.AllowedTypes;
-
-		// Dynamically typed pins could have a different type
-		const UPCGSettings* ProducerSettings = InCompiledTasks[InProducerTaskId].Node ? InCompiledTasks[InProducerTaskId].Node->GetSettings() : nullptr;
-		const UPCGPin* ProducerPin = InCompiledTasks[InProducerTaskId].Node ? InCompiledTasks[InProducerTaskId].Node->GetOutputPin(InOutputPinProperties.Label) : nullptr;
-		if (ProducerSettings && ProducerPin)
+		if (InCompiledTasks[InProducerTaskId].Node)
 		{
-			PinType = ProducerSettings->GetCurrentPinTypes(ProducerPin);
+			ProducerSettings = InCompiledTasks[InProducerTaskId].Node->GetSettings();
 		}
+		else if (InCompiledTasks[InProducerTaskId].Element && InCompiledTasks[InProducerTaskId].Element->IsGridLinkage())
+		{
+			// Special case - edges that cross grids without an explicit grid size node have a special grid linkage element. In this case
+			// look up the producer settings from the link. This enables the data upload indicator to be displayed on the producer.
+			const PCGGraphExecutor::FPCGGridLinkageElement& LinkElement = static_cast<const PCGGraphExecutor::FPCGGridLinkageElement&>(*InCompiledTasks[InProducerTaskId].Element);
+			const UPCGPin* UpstreamPin = LinkElement.GetUpstreamPin();
+			const UPCGNode* Node = UpstreamPin ? UpstreamPin->Node.Get() : nullptr;
+			ProducerSettings = Node ? Node->GetSettings() : nullptr;
+		}
+
+		FPCGPinProperties PinProperties = InOutputPinProperties;
+
+		PCGComputeHelpers::FCreateDataInterfaceParams Params;
+		Params.Context = &InOutContext;
+		Params.PinProperties = &PinProperties;
+		Params.ProducerKernel = ProducerKernel;
+		Params.ObjectOuter = InOutComputeGraph;
+		Params.bProducedByCPU = !InCollapsedTasks.Contains(InProducerTaskId);
+		Params.bRequiresExport = bRequiresExport;
+		Params.NodeForDebug = InCompiledTasks[InProducerTaskId].Node;
 
 		UPCGComputeDataInterface* DataInterface = nullptr;
 
-		switch (PinType)
+		if (ProducerKernel)
 		{
-		case EPCGDataType::Point:
-		case EPCGDataType::Param:
-		{
-			UPCGDataCollectionDataInterface* DataInterfacePCGData = nullptr;
-
-			if (bUpstreamIsGPUTask)
-			{
-				// Provides data for GPU -> GPU and GPU -> CPU edges.
-				DataInterfacePCGData = InOutContext.NewObject_AnyThread<UPCGDataCollectionDataInterface>(InOutComputeGraph);
-			}
-			else
-			{
-				// Provides data for CPU -> GPU edge.
-				DataInterfacePCGData = InOutContext.NewObject_AnyThread<UPCGDataCollectionUploadDataInterface>(InOutComputeGraph);
-			}
-
-			check(DataInterfacePCGData);
-			DataInterfacePCGData->SetRequiresExport(bRequiresExport);
-
-			if (ProducerPin)
-			{
-				DataInterfacePCGData->SetElementCountMultiplier(ProducerKernel ? ProducerKernel->GetElementCountMultiplier(ProducerPin->Properties.Label) : 1);
-				DataInterfacePCGData->SetExposeElementCounters(ProducerKernel && ProducerKernel->DoesOutputPinRequireElementCounters(ProducerPin->Properties.Label));
-				DataInterfacePCGData->SetRequiresZeroInitialization(ProducerKernel && ProducerKernel->DoesOutputPinRequireZeroInitialization(ProducerPin->Properties.Label));
-			}
-
-			DataInterface = DataInterfacePCGData;
-			break;
+			// Allow kernel to decide which DI should be created.
+			DataInterface = ProducerKernel->CreateOutputPinDataInterface(Params);
 		}
-		case EPCGDataType::VirtualTexture:
+		else
 		{
-			DataInterface = InOutContext.NewObject_AnyThread<UPCGVirtualTextureDataInterface>(InOutComputeGraph);
-			break;
-		}
-		case EPCGDataType::BaseTexture:
-		case EPCGDataType::Texture:
-		case EPCGDataType::RenderTarget:
-		{
-			UPCGTextureDataInterface* TextureDataInterface = InOutContext.NewObject_AnyThread<UPCGTextureDataInterface>(InOutComputeGraph);
-			TextureDataInterface->SetRequiresExport(bRequiresExport);
-			TextureDataInterface->SetInitializeFromDataCollection(!bUpstreamIsGPUTask);
-
-			DataInterface = TextureDataInterface;
-
-			break;
-		}
-		case EPCGDataType::Landscape:
-		{
-			DataInterface = InOutContext.NewObject_AnyThread<UPCGLandscapeDataInterface>(InOutComputeGraph);
-			break;
-		}
-		case EPCGDataType::StaticMeshResource:
-		{
-			DataInterface = InOutContext.NewObject_AnyThread<UPCGStaticMeshDataInterface>(InOutComputeGraph);
-			break;
-		}
-		default:
-		{
-			UE_LOG(LogPCG, Error, TEXT("Unsupported connected upstream pin '%s' on node '%s' with type %s. Consider adding a conversion to a supported type such as Point."),
-				*InOutputPinProperties.Label.ToString(),
-				InCompiledTasks[InProducerTaskId].Node ? *InCompiledTasks[InProducerTaskId].Node->GetNodeTitle(EPCGNodeTitleType::ListView).ToString() : TEXT("MISSING"),
-				StaticEnum<EPCGDataType>() ? *StaticEnum<EPCGDataType>()->GetNameStringByValue(static_cast<int64>(PinType)) : TEXT("MISSING")
-			);
-			break;
-		}
+			// Use default logic for DI creation.
+			DataInterface = PCGComputeHelpers::CreateOutputPinDataInterface(Params);
 		}
 
 		if (DataInterface)
 		{
-			DataInterface->ProducerKernel = ProducerKernel;
+			DataInterface->SetProducerKernel(ProducerKernel);
 			DataInterface->SetProducerSettings(ProducerSettings);
-			DataInterface->SetOutputPin(InOutputPinProperties.Label);
+			DataInterface->SetOutputPin(PinProperties.Label);
+			DataInterface->SetProducedByCPU(Params.bProducedByCPU);
 		}
 
 		return DataInterface;
@@ -980,63 +1003,80 @@ void FPCGGraphCompilerGPU::CreateDataInterfaces(
 	// Create DIs for output pins (either output pins within this compute graph or outside).
 	for (FPCGTaskId TaskId : InCollapsedTasks)
 	{
+		TArray<FPCGPinProperties> OutputPinsProperties;
+
 		// Create DIs for all output pins regardless of outbound connections, because the kernels currently need their outputs to be bound to valid resources.
-		if (const UPCGSettings* Settings = InCompiledTasks[TaskId].Node ? InCompiledTasks[TaskId].Node->GetSettings() : nullptr)
+
+		if (UPCGComputeKernel* const* Kernel = InTaskIdToKernel.Find(TaskId))
 		{
-			// Create all the output data interfaces.
-			for (const FPCGPinProperties& OutputPinProperties : Settings->AllOutputPinProperties())
+			// Get output pins from kernel.
+			TArray<FPCGPinPropertiesGPU> OutputPins;
+			(*Kernel)->GetOutputPins(OutputPins);
+
+			for (const FPCGPinPropertiesGPU& Pin : OutputPins)
 			{
-				if (OutputPinProperties.Label == NAME_None)
-				{
-					continue;
-				}
+				OutputPinsProperties.Add(Pin);
+			}
+		}
+		else if (const UPCGSettings* Settings = InCompiledTasks[TaskId].Node ? InCompiledTasks[TaskId].Node->GetSettings() : nullptr)
+		{
+			// Get output pins from settings.
+			OutputPinsProperties = Settings->AllOutputPinProperties();
+		}
 
-				if (InOutPinToDataInterface.Contains({ TaskId, OutputPinProperties.Label }))
-				{
-					ensure(false);
-					continue;
-				}
+		// Create all the output data interfaces.
+		for (const FPCGPinProperties& OutputPinProperties : OutputPinsProperties) 
+		{
+			if (OutputPinProperties.Label == NAME_None)
+			{
+				continue;
+			}
 
-				// Request buffer export from compute graph if any downstream task is outside of this compute graph.
-				bool bRequiresExport = false;
+			if (InOutPinToDataInterface.Contains({ TaskId, OutputPinProperties.Label }))
+			{
+				ensure(false);
+				continue;
+			}
+
+			// Request buffer export from compute graph if any downstream task is outside of this compute graph.
+			bool bRequiresExport = false;
+			if (const TArray<FPCGTaskId>* Successors = InTaskSuccessors.Find(TaskId))
+			{
+				for (FPCGTaskId Successor : *Successors)
+				{
+					for (const FPCGGraphTaskInput& Input : InCompiledTasks[Successor].Inputs)
+					{
+						if (Input.TaskId == TaskId && Input.UpstreamPin && !InCollapsedTasks.Contains(Successor))
+						{
+							bRequiresExport = true;
+							break;
+						}
+					}
+				}
+			}
+
+			if (UPCGComputeDataInterface* OutputDI = CreateOutputDataInterface(TaskId, bRequiresExport, OutputPinProperties))
+			{
+				// Get the compute graph virtual pin corresponding to this pin, if one was created.
+				const FName* VirtualPinLabel = InOriginalToVirtualPin.Find({ TaskId, OutputPinProperties.Label, /*bIsInputPin*/false });
+				OutputDI->SetOutputPin(OutputPinProperties.Label, VirtualPinLabel);
+
+				InOutComputeGraph->DataInterfaces.Add(OutputDI);
+
+				InOutPinToDataInterface.Add({ TaskId, OutputPinProperties.Label }, OutputDI);
+
+				// Iterate over downstream connections and register each downstream pin.
 				if (const TArray<FPCGTaskId>* Successors = InTaskSuccessors.Find(TaskId))
 				{
 					for (FPCGTaskId Successor : *Successors)
 					{
 						for (const FPCGGraphTaskInput& Input : InCompiledTasks[Successor].Inputs)
 						{
-							if (Input.TaskId == TaskId && Input.UpstreamPin && !InCollapsedTasks.Contains(Successor))
+							if (Input.TaskId == TaskId && Input.UpstreamPin && Input.DownstreamPin)
 							{
-								bRequiresExport = true;
-								break;
-							}
-						}
-					}
-				}
-
-				if (UPCGComputeDataInterface* OutputDI = CreateOutputDataInterface(TaskId, bRequiresExport, OutputPinProperties))
-				{
-					// Get the compute graph virtual pin corresponding to this pin, if one was created.
-					const FName* VirtualPinLabel = InOriginalToVirtualPin.Find({ TaskId, OutputPinProperties.Label, /*bIsInputPin*/false });
-					OutputDI->SetOutputPin(OutputPinProperties.Label, VirtualPinLabel);
-
-					InOutComputeGraph->DataInterfaces.Add(OutputDI);
-
-					InOutPinToDataInterface.Add({ TaskId, OutputPinProperties.Label }, OutputDI);
-
-					// Iterate over downstream connections and register each downstream pin.
-					if (const TArray<FPCGTaskId>* Successors = InTaskSuccessors.Find(TaskId))
-					{
-						for (FPCGTaskId Successor : *Successors)
-						{
-							for (const FPCGGraphTaskInput& Input : InCompiledTasks[Successor].Inputs)
-							{
-								if (Input.TaskId == TaskId && Input.UpstreamPin && Input.DownstreamPin)
-								{
-									// Get the compute graph virtual pin corresponding to this pin, if one was created.
-									const FName* VirtualInputPinLabel = InOriginalToVirtualPin.Find({ TaskId, Input.DownstreamPin->Label, /*bIsInputPin=*/true });
-									OutputDI->AddDownstreamInputPin(Input.DownstreamPin->Label, VirtualInputPinLabel);
-								}
+								// Get the compute graph virtual pin corresponding to this pin, if one was created.
+								const FName* VirtualInputPinLabel = InOriginalToVirtualPin.Find({ TaskId, Input.DownstreamPin->Label, /*bIsInputPin=*/true });
+								OutputDI->AddDownstreamInputPin(Input.DownstreamPin->Label, VirtualInputPinLabel);
 							}
 						}
 					}
@@ -1212,8 +1252,6 @@ void FPCGGraphCompilerGPU::CompileComputeGraph(
 					if (!DataLabels.IsEmpty())
 					{
 						FPCGPinDataLabels& PinDataLabels = InOutComputeGraph->StaticDataLabelsTable.FindOrAdd(Kernel->GetKernelIndex());
-						ensure(!PinDataLabels.PinToDataLabels.Contains(PinProps.Label));
-
 						FPCGDataLabels& Labels = PinDataLabels.PinToDataLabels.Add(PinProps.Label);
 						Labels.Labels = MoveTemp(DataLabels);
 					}
@@ -1237,16 +1275,12 @@ void FPCGGraphCompilerGPU::CompileComputeGraph(
 			FName PinLabel = NAME_None;
 		};
 
-		const int NumInputPins = Settings->InputPinProperties().Num();
-		const int NumOutputPins = Settings->OutputPinProperties().Num();
-
 		TArray<FDataInterfaceInfo> InputDataInterfaces;
 		TArray<FDataInterfaceInfo> OutputDataInterfaces;
-		InputDataInterfaces.Reserve(NumInputPins);
-		OutputDataInterfaces.Reserve(NumOutputPins);
+		InputDataInterfaces.Reserve(8);
+		OutputDataInterfaces.Reserve(8);
 
-		TMap</*OriginalPinLabel*/FName, /*VirtualPinLabel*/FName> OriginalToVirtualInputPin;
-		OriginalToVirtualInputPin.Reserve(NumInputPins);
+		TMap</*OriginalPinLabel*/FName, /*VirtualPinLabel*/FName, TInlineSetAllocator<8>> OriginalToVirtualInputPin;
 
 		auto CreateDataResolverDataInterface = [&InOutContext, Kernel = KernelWithBindings.Kernel, InOutComputeGraph](TArray<FDataInterfaceInfo>& InOutDataInterfaces, FName PinLabel, bool bIsInput)
 		{
@@ -1304,6 +1338,7 @@ void FPCGGraphCompilerGPU::CompileComputeGraph(
 			if (const FName* VirtualPin = InOriginalToVirtualPin.Find(FNodePin(TaskId, Input.DownstreamPin->Label, /*IsInput*/true)))
 			{
 				OriginalToVirtualInputPin.Add(Input.DownstreamPin->Label, *VirtualPin);
+				InOutComputeGraph->VirtualInputPinToType.FindOrAdd(*VirtualPin) = Input.DownstreamPin->AllowedTypes;
 			}
 
 			CreateDataResolverDataInterface(InputDataInterfaces, Input.DownstreamPin->Label, /*bIsInput=*/true);
@@ -1348,7 +1383,7 @@ void FPCGGraphCompilerGPU::CompileComputeGraph(
 			InputDataInterfaces.Emplace(KernelDIIndex, /*Prefix=*/NAME_None, /*PinLabel=*/NAME_None);
 		}
 
-		// Additional DIs created by settings.
+		// Additional DIs created by kernels.
 		{
 			TArray<TObjectPtr<UComputeDataInterface>> AdditionalInputDIs, AdditionalOutputDIs;
 			KernelWithBindings.Kernel->CreateAdditionalInputDataInterfaces(InOutContext, InOutComputeGraph, AdditionalInputDIs);
@@ -1395,6 +1430,8 @@ void FPCGGraphCompilerGPU::CompileComputeGraph(
 		{
 			UPCGDebugDataInterface* DebugDI = InOutContext.NewObject_AnyThread<UPCGDebugDataInterface>(InOutComputeGraph);
 			DebugDI->SetDebugBufferSize(Settings->DebugBufferSize);
+			DebugDI->SetProducerSettings(Settings);
+			DebugDI->SetProducerKernel(KernelWithBindings.Kernel);
 
 			const int32 DebugDIIndex = InOutComputeGraph->DataInterfaces.Num();
 			InOutComputeGraph->DataInterfaces.Add(DebugDI);
@@ -1404,6 +1441,7 @@ void FPCGGraphCompilerGPU::CompileComputeGraph(
 		}
 
 		InOutComputeGraph->bLogDataDescriptions |= Settings->bDumpDataDescriptions;
+		InOutComputeGraph->bBreakDebugger |= Settings->bBreakDebugger;
 
 		// Now that all data interfaces added, create the (trivial) binding mapping. All map to primary binding, index 0.
 		InOutComputeGraph->DataInterfaceToBinding.SetNumZeroed(InOutComputeGraph->DataInterfaces.Num());
@@ -1464,13 +1502,42 @@ void FPCGGraphCompilerGPU::CompileComputeGraph(
 			KernelSource->GroupSize = FIntVector(PCGComputeConstants::THREAD_GROUP_SIZE, 1, 1);
 
 			// All kernels require ComputeShaderUtils.ush, so inject that before anything else.
-			FString Source = TEXT("#include \"/Engine/Private/ComputeShaderUtils.ush\"\n\n") + KernelWithBindings.Kernel->GetCookedSource(InOutContext);
+			FString Source = TEXT("#include \"/Engine/Private/ComputeShaderUtils.ush\"\n\n");
+
+			// Generate parameter override functions.
+			for (const FPCGSettingsOverridableParam& OverridableParam : Settings->OverridableParams())
+			{
+				if (OverridableParam.bSupportsGPU)
+				{
+					// @todo_pcg: Broaden type support.
+					if (!OverridableParam.bRequiresGPUReadback && Settings->IsPropertyOverriddenByPin(OverridableParam.PropertiesNames))
+					{
+						Source += FString::Format(TEXT(
+							"uint {0}_GetOverridableValue()\n"
+							"{\n"
+							"	return {0}_GetFirstAttributeAsUint();\n"
+							"}\n"
+							"\n"), { OverridableParam.Label.ToString() });
+					}
+					else
+					{
+						Source += FString::Format(TEXT(
+							"uint {0}_GetOverridableValue()\n"
+							"{\n"
+							"	return Get{0}Internal();\n"
+							"}\n"
+							"\n"), { OverridableParam.Label.ToString() });
+					}
+				}
+			}
+ 
+			Source += KernelWithBindings.Kernel->GetCookedSource(InOutContext);
 			KernelSource->SetSource(MoveTemp(Source));
 			KernelWithBindings.Kernel->GatherAdditionalSources(KernelSource->AdditionalSources);
 
 			if (Settings->bDumpCookedHLSL)
 			{
-				UE_LOG(LogPCG, Log, TEXT("Cooked HLSL:\n%s\n"), *KernelSource->GetSource());
+				UE_LOG(LogPCG, Log, TEXT("Cooked HLSL (%s - %s):\n%s\n"), *Settings->GetName(), *KernelWithBindings.Kernel->GetName(), *KernelSource->GetSource());
 			}
 
 #if PCG_KERNEL_LOGGING_ENABLED
@@ -1578,9 +1645,9 @@ void FPCGGraphCompilerGPU::CompileComputeGraph(
 						}
 
 						UPCGComputeDataInterface* PCGDataInterface = Cast<UPCGComputeDataInterface>(DataInterface);
-						if (PCGDataInterface && PCGDataInterface->GraphBindingIndex == INDEX_NONE)
+						if (PCGDataInterface && PCGDataInterface->GetGraphBindingIndex() == INDEX_NONE)
 						{
-							PCGDataInterface->GraphBindingIndex = GraphBindingIndex;
+							PCGDataInterface->SetGraphBindingIndex(GraphBindingIndex);
 						}
 					}
 				}

@@ -13,6 +13,11 @@
 #include "ActorTransformer.h"
 #include "Engine/Selection.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ViewportInteractor)
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+
 #define LOCTEXT_NAMESPACE "ViewportInteractor"
 
 namespace VI
@@ -199,8 +204,13 @@ bool UViewportInteractor::HandleInputKey( FEditorViewportClient& ViewportClient,
 							}
 
 							bool bCanBeSelected = true;
-							if ( IViewportInteractableInterface* ActorInteractable = Cast<IViewportInteractableInterface>( Actor ) )
+							// This is a "manual" interface Cast<> to avoid emitting a spurious deprecation warning.
+							// This code will all be deleted in UE 5.9.
+							if (Actor->GetClass()->ImplementsInterface(UViewportInteractableInterface::StaticClass()))
 							{
+								IViewportInteractableInterface* ActorInteractable =
+									(IViewportInteractableInterface*)Actor->GetInterfaceAddress(UViewportInteractableInterface::StaticClass());
+
 								bCanBeSelected = ActorInteractable->CanBeSelected();
 								if (!bCanBeSelected)
 								{
@@ -915,3 +925,6 @@ bool UViewportInteractor::CanCarry() const
 }
 
 #undef LOCTEXT_NAMESPACE
+
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

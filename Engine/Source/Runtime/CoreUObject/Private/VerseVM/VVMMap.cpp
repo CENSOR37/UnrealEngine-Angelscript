@@ -1,17 +1,21 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
+
 #include "VerseVM/VVMMap.h"
-#include "Async/ExternalMutex.h"
-#include "Async/UniqueLock.h"
 #include "Templates/TypeHash.h"
 #include "VerseVM/Inline/VVMEqualInline.h"
 #include "VerseVM/Inline/VVMMapInline.h"
 #include "VerseVM/Inline/VVMMarkStackVisitorInline.h"
 #include "VerseVM/Inline/VVMValueInline.h"
-#include "VerseVM/Inline/VVMVarInline.h"
+#include "VerseVM/Inline/VVMWriteBarrierInline.h"
 #include "VerseVM/VVMDebuggerVisitor.h"
+#include "VerseVM/VVMEngineEnvironment.h"
+#include "VerseVM/VVMJson.h"
+#include "VerseVM/VVMLog.h"
 #include "VerseVM/VVMOpResult.h"
+#include "VerseVM/VVMRef.h"
+#include "VerseVM/VVMRuntimeError.h"
 #include "VerseVM/VVMStructuredArchiveVisitor.h"
 #include "VerseVM/VVMTransaction.h"
 #include "VerseVM/VVMValuePrinting.h"
@@ -25,8 +29,7 @@ DEFINE_DERIVED_VCPPCLASSINFO(VMapBase);
 template <typename TVisitor>
 void VMapBase::VisitReferencesImpl(TVisitor& Visitor)
 {
-	UE::FExternalMutex ExternalMutex(Mutex);
-	UE::TUniqueLock Lock(ExternalMutex);
+	FCellUniqueLock Lock(Mutex);
 
 	Visitor.VisitAux(Data.Get().GetPtr(), TEXT("Data")); // Visit the buffer we allocated for the array as Aux memory
 	Visitor.VisitAux(SequenceData.Get().GetPtr(), TEXT("SequenceData"));
@@ -85,12 +88,11 @@ void VMapBase::VisitMembersImpl(FAllocationContext Context, FDebuggerVisitor& Vi
 	});
 }
 
-void VMapBase::AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth)
+void VMapBase::AppendToStringImpl(FAllocationContext Context, FUtf8StringBuilderBase& Builder, EValueStringFormat Format, TSet<const void*>& VisitedObjects, uint32 RecursionDepth)
 {
-	const bool bJSON = Format == EValueStringFormat::JSON;
 	if (!IsCellFormat(Format))
 	{
-		Builder << (bJSON ? UTF8TEXT("{") : UTF8TEXT("map{"));
+		Builder << UTF8TEXT("map{");
 	}
 
 	FUtf8StringView Separator = UTF8TEXT("");
@@ -99,15 +101,42 @@ void VMapBase::AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationCo
 		Builder << Separator;
 		Separator = UTF8TEXT(", ");
 
-		Pair.Key.AppendToString(Builder, Context, Format, RecursionDepth + 1);
-		Builder << (bJSON ? UTF8TEXT(": ") : UTF8TEXT(" => "));
-		Pair.Value.AppendToString(Builder, Context, Format, RecursionDepth + 1);
+		Pair.Key.AppendToString(Context, Builder, Format, VisitedObjects, RecursionDepth + 1);
+		Builder << UTF8TEXT(" => ");
+		Pair.Value.AppendToString(Context, Builder, Format, VisitedObjects, RecursionDepth + 1);
 	}
 
 	if (!IsCellFormat(Format))
 	{
 		Builder << UTF8TEXT("}");
 	}
+}
+
+TSharedPtr<FJsonValue> VMapBase::ToJSONImpl(FRunningContext Context, EValueJSONFormat Format, TMap<const void*, EVisitState>& VisitedObjects, const VerseVMToJsonCallback& Callback, uint32 RecursionDepth, FJsonObject* Defs)
+{
+	TArray<TSharedPtr<FJsonValue>> Array;
+	Array.Reserve(Num());
+	FString KeyString = Format == EValueJSONFormat::Persistence ? Persistence::KeyKey : TEXT("Key");
+	FString ValueString = Format == EValueJSONFormat::Persistence ? Persistence::ValueKey : TEXT("Value");
+	for (auto&& [Key, Value] : *this)
+	{
+		TSharedPtr<FJsonValue> JsonKey = Key.ToJSON(Context, Format, VisitedObjects, Callback, RecursionDepth, Defs);
+		if (!JsonKey)
+		{
+			return nullptr;
+		}
+		TSharedPtr<FJsonValue> JsonValue = Value.ToJSON(Context, Format, VisitedObjects, Callback, RecursionDepth, Defs);
+		if (!JsonValue)
+		{
+			return nullptr;
+		}
+		TSharedRef<FJsonObject> Entry = MakeShared<FJsonObject>();
+		// Wrap in an object to match legacy representation.
+		Entry->SetField(KeyString, Wrap(::MoveTemp(JsonKey), Format));
+		Entry->SetField(ValueString, Wrap(::MoveTemp(JsonValue), Format));
+		Array.Add(MakeShared<FJsonValueObject>(::MoveTemp(Entry)));
+	}
+	return MakeShared<FJsonValueArray>(::MoveTemp(Array));
 }
 
 void VMapBase::SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor)
@@ -264,8 +293,7 @@ TPair<uint32, bool> VMapBase::AddWithoutLocking(FAllocationContext Context, uint
 				// GC is guaranteed to visit valid VValues even if we race with it. It
 				// might see uninitialized, the new value, or the old value -- all which
 				// are valid VValues.
-				UE::FExternalMutex ExternalMutex(Mutex);
-				UE::TUniqueLock Lock(ExternalMutex);
+				FCellUniqueLock Lock(Mutex);
 
 				if (bAddedNewEntry)
 				{
@@ -289,46 +317,145 @@ TPair<uint32, bool> VMapBase::AddWithoutLocking(FAllocationContext Context, uint
 	return {Slot, bReplacedExistingEntry};
 }
 
-template <typename MapType, typename TranslationFunc>
-VValue VMapBase::FreezeMeltImpl(FAllocationContext Context, TranslationFunc&& Func)
+template <typename FunctionType>
+void VMapBase::ForEachImpl(FunctionType F)
 {
-	VMapBase& MapCopy = VMapBase::New<MapType>(Context, Num());
-
 	PairType* PairTable = GetPairTable();
 	SequenceType* SequenceTable = GetSequenceTable();
-	for (uint32 I = 0; I < NumElements; ++I)
+	for (uint32 I = 0, Last = NumElements; I != Last; ++I)
 	{
-		PairType* Pair = PairTable + SequenceTable[I];
-		VValue Key = Pair->Key.Get();
-		VValue Val = Func(Context, Pair->Value.Get());
-		if (Val.IsPlaceholder())
-		{
-			return Val;
-		}
-		MapCopy.AddWithoutLocking(Context, GetTypeHash(Key), Key, Val);
+		F(PairTable[SequenceTable[I]]);
 	}
-	return MapCopy;
+}
+
+template <typename FunctionType>
+void VMapBase::ForEach(FunctionType F)
+{
+	ForEachImpl([&](PairType& Pair) {
+		F(Pair.Key.Get(), Pair.Value.Get());
+	});
+}
+
+template <typename MapType, typename FunctionType>
+MapType& VMapBase::TraverseImpl(FAllocationContext Context, FunctionType F)
+{
+	MapType& Result = VMapBase::New<MapType>(Context, Num());
+	ForEachImpl([&](PairType& Pair) {
+		VValue Key = Pair.Key.Get();
+		Result.AddWithoutLocking(Context, GetTypeHash(Key), Key, F(Pair));
+	});
+	return Result;
+}
+
+template <typename MapType, typename FunctionType>
+MapType& VMapBase::Traverse(FAllocationContext Context, FunctionType F)
+{
+	return TraverseImpl<MapType>(Context, [&](PairType& Pair) {
+		return F(Pair.Key.Get(), Pair.Value.Get());
+	});
 }
 
 VValue VMapBase::MeltImpl(FAllocationContext Context)
 {
-	return FreezeMeltImpl<VMutableMap>(
-		Context,
-		[](FAllocationContext Context, VValue Value) {
-			return VValue::Melt(Context, Value);
-		});
+	return Traverse<VMutableMap>(Context, [&](VValue Key, VValue Value) {
+		return VValue::Melt(Context, Value.Follow());
+	});
 }
 
-FOpResult VMutableMap::FreezeImpl(FAllocationContext Context)
+FOpResult VMutableMap::FreezeImpl(FAllocationContext Context, VTask* Task, FOp* AwaitPC)
 {
-	VValue MapCopy = FreezeMeltImpl<VMap>(
-		Context,
-		[](FAllocationContext Context, VValue Value) {
-			FOpResult Result = VValue::Freeze(Context, Value);
-			V_DIE_UNLESS(Result.IsReturn()); // Map values should always be valid.
-			return Result.Value;
-		});
-	V_RETURN(MapCopy);
+	VValue Result = TraverseImpl<VMap>(Context, [&](PairType& Pair) {
+		VValue Key = Pair.Key.Get();
+		VValue Value = Pair.Value.Get();
+		VValue UnwrappedValue = UnwrapTransparentRef(
+			Context,
+			Value,
+			Task,
+			AwaitPC,
+			[&](VValue Value) { Pair.Value.Set(Context, Value); });
+		FOpResult FrozenValue = VValue::Freeze(Context, UnwrappedValue, Task, AwaitPC);
+		V_DIE_UNLESS(FrozenValue.IsReturn());
+		return FrozenValue.Value;
+	});
+	V_RETURN(Result);
+}
+
+VPersistentMap& VPersistentMap::New(FAllocationContext Context)
+{
+	std::byte* Cell = Context.Allocate(FHeap::DestructorSpace, sizeof(VPersistentMap));
+	return *(new (Cell) VPersistentMap(Context));
+}
+
+VPersistentMap& VPersistentMap::New(FAllocationContext Context, FString Path, VValue ValueType)
+{
+	VPersistentMap& Ret = New(Context);
+	Ret.Path = Path;
+	Ret.ValueType.Set(Context, ValueType);
+	Ret.RegisterWithSaveService();
+	return Ret;
+}
+
+void VPersistentMap::SerializeLayout(FAllocationContext Context, VPersistentMap*& This, FStructuredArchiveVisitor& Visitor)
+{
+	if (Visitor.IsLoading())
+	{
+		This = &VPersistentMap::New(Context);
+	}
+}
+
+void VPersistentMap::SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor)
+{
+	VMapBase::SerializeImpl(Context, Visitor);
+	Visitor.Visit(ValueType, TEXT("ValueType"));
+
+	if (Visitor.IsLoading())
+	{
+		FUtf8String ScratchValue;
+		Visitor.Visit(ScratchValue, TEXT("Path"));
+		Path = FString(ScratchValue);
+
+		RegisterWithSaveService();
+	}
+	else
+	{
+		FUtf8String ScratchValue = FUtf8String(Path);
+		Visitor.Visit(ScratchValue, TEXT("Path"));
+	}
+}
+
+void VPersistentMap::NotifyKeyUpdate(FAllocationContext Context, VValue Key, VValue Value)
+{
+	const AutoRTFM::EContextStatus Status = AutoRTFM::Close([&] {
+		if (UpdatedPairs.IsEmpty())
+		{
+			AutoRTFM::OnCommit([this] {
+				TArray<FUpdatedPersistentPairVM> Pairs;
+				Pairs.Reserve(UpdatedPairs.Num());
+				for (auto It : UpdatedPairs)
+				{
+					Pairs.Add(FUpdatedPersistentPairVM(Path, It.Key, It.Value));
+				}
+				VerseVM::GetEngineEnvironment()->GetPersistence()->UpdatePersistentPairs(
+					Pairs.GetData(), Pairs.GetData() + Pairs.Num());
+				// This doesn't need to be in an abort handler because the adds will be automatically rolled back on abort.
+				UpdatedPairs.Empty();
+			});
+		}
+		UpdatedPairs.Add(Key, Value);
+	});
+	check(AutoRTFM::EContextStatus::OnTrack == Status);
+}
+
+template <typename TVisitor>
+void VPersistentMap::VisitReferencesImpl(TVisitor& Visitor)
+{
+	Visitor.Visit(ValueType, TEXT("ValueType"));
+	V_DIE_UNLESS_MSG(UpdatedPairs.IsEmpty(), "GC run before updated pairs were cleared - was it not cleared in the transaction?");
+}
+
+void VPersistentMap::RegisterWithSaveService()
+{
+	VerseVM::GetEngineEnvironment()->GetPersistence()->AddPersistentMap(Path, *this);
 }
 
 DEFINE_DERIVED_VCPPCLASSINFO(VMap);
@@ -338,6 +465,9 @@ TGlobalTrivialEmergentTypePtr<&VMap::StaticCppClassInfo> VMap::GlobalTrivialEmer
 DEFINE_DERIVED_VCPPCLASSINFO(VMutableMap);
 DEFINE_TRIVIAL_VISIT_REFERENCES(VMutableMap);
 TGlobalTrivialEmergentTypePtr<&VMutableMap::StaticCppClassInfo> VMutableMap::GlobalTrivialEmergentType;
+
+DEFINE_DERIVED_VCPPCLASSINFO(VPersistentMap);
+TGlobalTrivialEmergentTypePtr<&VPersistentMap::StaticCppClassInfo> VPersistentMap::GlobalTrivialEmergentType;
 
 } // namespace Verse
 #endif // WITH_VERSE_VM || defined(__INTELLISENSE__)

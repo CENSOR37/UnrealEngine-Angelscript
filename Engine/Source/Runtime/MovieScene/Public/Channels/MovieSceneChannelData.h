@@ -17,6 +17,7 @@
 #include "UObject/Class.h"
 #include "UObject/ObjectMacros.h"
 #include "IMovieSceneRetimingInterface.h"
+#include "Algo/RemoveIf.h"
 
 #include "MovieSceneChannelData.generated.h"
 
@@ -109,7 +110,7 @@ struct FMovieSceneChannelData
 	/**
 	 * Read-only access to this channel's key times.
 	 */
-	FORCEINLINE TArrayView<const FFrameNumber> GetTimes() const
+	inline TArrayView<const FFrameNumber> GetTimes() const
 	{
 		return *Times;
 	}
@@ -118,7 +119,7 @@ struct FMovieSceneChannelData
 	 * Mutable access to this channel's key times.
 	 * @note: *Warning*: any usage *must* keep times sorted. Any reordering of times will not be reflected in the values array.
 	 */
-	FORCEINLINE TArrayView<FFrameNumber> GetTimes()
+	inline TArrayView<FFrameNumber> GetTimes()
 	{
 		return *Times;
 	}
@@ -227,6 +228,13 @@ protected:
 	 */
 	MOVIESCENE_API int32 AddKeyInternal(FFrameNumber InTime);
 
+	/**
+	 * Replaces the key handle at the given Index with NewHandle. Fails if the handle is already in use.
+	 *
+	 * @param KeyIndices	The index of the key to replace
+	 * @param NewHandles	The key handle instance that should be at the given index.
+	 */
+	MOVIESCENE_API void ReplaceKeyHandlesInternal(TConstArrayView<int32> KeyIndices, TConstArrayView<FKeyHandle> NewHandles);
 
 protected:
 
@@ -294,7 +302,7 @@ struct TMovieSceneChannelData : FMovieSceneChannelData
 	/**
 	 * Read-only access to this channel's values
 	 */
-	FORCEINLINE TArrayView<const ValueType> GetValues() const
+	inline TArrayView<const ValueType> GetValues() const
 	{
 		return *Values;
 	}
@@ -302,7 +310,7 @@ struct TMovieSceneChannelData : FMovieSceneChannelData
 	/**
 	 * Mutable access to this channel's values
 	 */
-	FORCEINLINE TArrayView<ValueType> GetValues()
+	inline TArrayView<ValueType> GetValues()
 	{
 		return *Values;
 	}
@@ -338,6 +346,12 @@ struct TMovieSceneChannelData : FMovieSceneChannelData
 
 	int32 MoveKey(int32 KeyIndex, FFrameNumber NewTime, bool bRemoveDuplicateKeys = false)
 	{
+		return MoveKey(KeyIndex, NewTime, bRemoveDuplicateKeys, [](const FKeyHandle& KeyHandle){ return true; });
+	}
+
+	template<typename TCanRemove> requires std::is_invocable_r_v<bool, TCanRemove, const FKeyHandle&>
+	int32 MoveKey(int32 KeyIndex, FFrameNumber NewTime, bool bRemoveDuplicateKeys, TCanRemove&& CanRemove)
+	{
 		if (bRemoveDuplicateKeys)
 		{
 			FKeyHandle KeyHandle = GetHandle(KeyIndex);
@@ -346,6 +360,7 @@ struct TMovieSceneChannelData : FMovieSceneChannelData
 			TArray<FFrameNumber> DummyTimes;
 			GetKeys(TRange<FFrameNumber>(NewTime, NewTime), &DummyTimes, &KeysToRemove);
 			KeysToRemove.Remove(KeyHandle);
+			KeysToRemove.SetNum(Algo::RemoveIf(KeysToRemove, CanRemove));
 
 			if (KeysToRemove.Num() > 0)
 			{
@@ -460,6 +475,27 @@ struct TMovieSceneChannelData : FMovieSceneChannelData
 				}
 			}
 		}
+	}
+
+	/**
+	 * Replaces the key handle at the given Index with NewHandle. Fails if the handle is already in use.
+	 *
+	 * @param KeyIndex	The index of the key to replace
+	 * @param NewHandle	The key handle instance that should be at the given index.
+	 */
+	void ReplaceKeyHandle(int32 KeyIndex, FKeyHandle NewHandle)
+	{
+		ReplaceKeyHandles(TConstArrayView<int32>(&KeyIndex, 1), TConstArrayView<FKeyHandle>(&NewHandle, 1));
+	}
+	/**
+	 * Replaces the key handles at the given KeyIndices with NewHandles. Handles already in use are skipped.
+	 *
+	 * @param KeyIndices	The indidces of the keys to replace
+	 * @param NewHandles	The key handle instances that should be at the given indices.
+	 */
+	void ReplaceKeyHandles(TConstArrayView<int32> KeyIndices, TConstArrayView<FKeyHandle> NewHandles)
+	{
+		ReplaceKeyHandlesInternal(KeyIndices, NewHandles);
 	}
 
 	/**
@@ -722,7 +758,7 @@ struct TMovieSceneChannelData<const ValueType>
 	/**
 	 * Read-only access to this channel's key times.
 	 */
-	FORCEINLINE TArrayView<const FFrameNumber> GetTimes() const
+	inline TArrayView<const FFrameNumber> GetTimes() const
 	{
 		return *Times;
 	}
@@ -730,7 +766,7 @@ struct TMovieSceneChannelData<const ValueType>
 	/**
 	 * Read-only access to this channel's values
 	 */
-	FORCEINLINE TArrayView<const ValueType> GetValues() const
+	inline TArrayView<const ValueType> GetValues() const
 	{
 		return *Values;
 	}

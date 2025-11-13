@@ -32,6 +32,7 @@ private:
 	}
 	void AddSourceBlock(int32 OriginalLineNum, int32 StrippedLineNum, FString&& OriginalPath);
 	void AddStrippedLine(int32 StrippedLineNum, int32 Offset);
+	void Shrink();
 
 	struct FRemapData
 	{
@@ -225,9 +226,9 @@ public:
 		return MakeArrayView(Errors);
 	}
 
-	double GetElapsedTime() const
+	double GetPreprocessTime() const
 	{
-		return ElapsedTime;
+		return PreprocessTime;
 	}
 
 	TArray<FShaderDiagnosticData>& EditDiagnosticDatas()
@@ -284,7 +285,7 @@ private:
 	TArray<FString> PragmaDirectives;
 	FShaderDiagnosticRemapper Remapper;
 
-	double ElapsedTime = 0.0;
+	double PreprocessTime = 0.0;
 	bool bSucceeded = false;
 	bool bIsSecondary = false;
 

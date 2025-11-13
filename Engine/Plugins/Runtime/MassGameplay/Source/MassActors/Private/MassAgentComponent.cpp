@@ -16,6 +16,8 @@
 #include "MassMovementFragments.h"
 #include "GameFramework/CharacterMovementComponent.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MassAgentComponent)
+
 #define MASSAGENT_CHECK( condition, Format, ... ) \
 	UE_CVLOG(!(condition), GetOwner(), LogMass, Error, Format, ##__VA_ARGS__); \
 	checkf( condition, Format, ##__VA_ARGS__ );
@@ -137,9 +139,15 @@ void UMassAgentComponent::RegisterWithAgentSubsystem()
 
 void UMassAgentComponent::UnregisterWithAgentSubsystem()
 {
+	UWorld* World = GetWorld();
+	if (World && World->bIsTearingDown)
+	{
+		// no need to Unregister during world teardown
+		return;
+	}
 	if (State != EAgentComponentState::None)
 	{
-		if (UMassAgentSubsystem* AgentSubsystem = UWorld::GetSubsystem<UMassAgentSubsystem>(GetWorld()))
+		if (UMassAgentSubsystem* AgentSubsystem = UWorld::GetSubsystem<UMassAgentSubsystem>(World))
 		{
 			UE_VLOG(GetOwner(), LogMass, Verbose, TEXT("%s"), ANSI_TO_TCHAR(__FUNCTION__));
 			AgentSubsystem->ShutdownAgentComponent(*this);
@@ -236,6 +244,17 @@ void UMassAgentComponent::SetEntityHandleInternal(const FMassEntityHandle NewHan
 				}
 			}
 		}
+		else if (IsPuppet() == false)
+		{
+			// Since this component is owned by an actor not owned by Mass (i.e. it's not a "puppet")
+			// we need to manually notify UMassActorSubsystem about this entity-handle-to-actor mapping
+			if (FMassActorFragment* ActorInfo = EntitySubsystem->GetEntityManager().GetFragmentDataPtr<FMassActorFragment>(AgentHandle))
+			{
+				checkf(!ActorInfo->IsValid(), TEXT("Expecting ActorInfo fragment to be null"));
+				ActorInfo->SetAndUpdateHandleMap(AgentHandle, GetOwner(), !IsNetSimulating()/*bIsOwnedByMass*/);
+			}
+			// @todo consider adding the fragment with an appropriate initialization, if the fragment's missing
+		}
 	}
 }
 
@@ -296,17 +315,15 @@ void UMassAgentComponent::ClearEntityHandleInternal()
 			AgentSubsystem->NotifyMassAgentComponentEntityDetaching(*this);
 		}
 
-		if (IsNetSimulating())
+		if (const UMassEntitySubsystem* EntitySubsystem = World->GetSubsystem<UMassEntitySubsystem>())
 		{
 			// Sync up with mass
-			if (const UMassEntitySubsystem* EntitySubsystem = World->GetSubsystem<UMassEntitySubsystem>())
+			FMassActorFragment* ActorInfo = EntitySubsystem->GetEntityManager().GetFragmentDataPtr<FMassActorFragment>(AgentHandle);
+			if (ActorInfo && (IsNetSimulating() == true || IsPuppet() == false))
 			{
-				const FMassEntityView EntityView(EntitySubsystem->GetEntityManager(), AgentHandle);
-				if (FMassActorFragment* ActorInfo = EntityView.GetFragmentDataPtr<FMassActorFragment>())
-				{
-					checkf(!ActorInfo->IsValid() || ActorInfo->Get() == GetOwner(), TEXT("Expecting actor pointer to be the Component\'s owner"));
-					ActorInfo->ResetAndUpdateHandleMap(World->GetSubsystem<UMassActorSubsystem>());
-				}
+				checkf(!ActorInfo->IsValid() || ActorInfo->Get() == GetOwner(), TEXT("[%s] Expecting actor pointer to be the Component\'s owner")
+					, IsNetSimulating() ? TEXT("NetSimulating") : TEXT("Non-Puppet"));
+				ActorInfo->ResetAndUpdateHandleMap(World->GetSubsystem<UMassActorSubsystem>());
 			}
 		}
 	}
@@ -353,6 +370,11 @@ void UMassAgentComponent::SwitchToState(EAgentComponentState NewState)
 void UMassAgentComponent::DebugCheckStateConsistency()
 {
 #if DO_CHECK
+	if (GetWorld() && GetWorld()->bIsTearingDown)
+	{
+		// Inconsistency is expected during teardown
+		return;
+	}
 	switch (State)
 	{
 		case EAgentComponentState::None:

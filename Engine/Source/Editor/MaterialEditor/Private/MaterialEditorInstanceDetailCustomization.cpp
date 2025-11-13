@@ -10,24 +10,12 @@
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Styling/AppStyle.h"
+#include "MaterialCachedData.h"
 #include "Materials/MaterialInterface.h"
-#include "MaterialEditor/DEditorFontParameterValue.h"
-#include "MaterialEditor/DEditorMaterialLayersParameterValue.h"
-#include "MaterialEditor/DEditorRuntimeVirtualTextureParameterValue.h"
-#include "MaterialEditor/DEditorSparseVolumeTextureParameterValue.h"
-#include "MaterialEditor/DEditorScalarParameterValue.h"
-#include "MaterialEditor/DEditorStaticComponentMaskParameterValue.h"
-#include "MaterialEditor/DEditorStaticSwitchParameterValue.h"
-#include "MaterialEditor/DEditorTextureParameterValue.h"
-#include "MaterialEditor/DEditorVectorParameterValue.h"
+#include "MaterialEditor/DEditorParameterCollectionParameterValue.h"
 #include "MaterialEditor/MaterialEditorInstanceConstant.h"
-#include "SMaterialSubstrateTree.h"
-#include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstance.h"
-#include "Materials/MaterialExpressionParameter.h"
-#include "Materials/MaterialExpressionTextureSampleParameter.h"
-#include "Materials/MaterialExpressionFontSampleParameter.h"
-#include "Materials/MaterialExpressionMaterialAttributeLayers.h"
+#include "Materials/MaterialParameterCollection.h"
 #include "MaterialShared.h"
 #include "EditorSupportDelegates.h"
 #include "DetailWidgetRow.h"
@@ -45,6 +33,7 @@
 #include "Factories/MaterialInstanceConstantFactoryNew.h"
 #include "Modules/ModuleManager.h"
 #include "AssetToolsModule.h"
+#include "AssetRegistry/IAssetRegistry.h"
 #include "Materials/MaterialFunctionInterface.h"
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialFunctionInstance.h"
@@ -68,24 +57,6 @@ FMaterialInstanceParameterDetails::FMaterialInstanceParameterDetails(UMaterialEd
 	, MaterialLayersFunctionsInstance(InMaterialLayersFunctionsInstance) 
 	, ShowHiddenDelegate(InShowHiddenDelegate)
 {
-}
-
-TOptional<float> FMaterialInstanceParameterDetails::OnGetValue(TSharedRef<IPropertyHandle> PropertyHandle)
-{
-	float Value = 0.0f;
-	if (PropertyHandle->GetValue(Value) == FPropertyAccess::Success)
-	{
-		return TOptional<float>(Value);
-	}
-
-	// Value couldn't be accessed. Return an unset value
-	return TOptional<float>();
-}
-
-void FMaterialInstanceParameterDetails::OnValueCommitted(float NewValue, ETextCommit::Type CommitType, TSharedRef<IPropertyHandle> PropertyHandle)
-{	
-	// Try setting as float, if that fails then set as int
-	ensure(PropertyHandle->SetValue(NewValue) == FPropertyAccess::Success);
 }
 
 FString FMaterialInstanceParameterDetails::GetFunctionParentPath() const
@@ -173,6 +144,7 @@ void FMaterialInstanceParameterDetails::CustomizeDetails(IDetailLayoutBuilder& D
 	else
 	{
 		CreateGroupsWidget(ParameterGroupsProperty, GroupsCategory);
+		CreateParameterCollectionOverrideCategory(ParameterGroupsProperty, DetailLayout);
 
 		// Create default category for class properties
 		const FName DefaultCategoryName = NAME_None;
@@ -255,38 +227,28 @@ void FMaterialInstanceParameterDetails::CustomizeDetails(IDetailLayoutBuilder& D
 			TSharedRef<IPropertyHandle> ParentPropertyHandle = DetailLayout.GetProperty("Parent");
 			IDetailPropertyRow& ParentPropertyRow = DefaultCategory.AddProperty(ParentPropertyHandle);
 
-			ParentPropertyHandle->MarkResetToDefaultCustomized();
-	
-			TSharedPtr<SWidget> NameWidget;
-			TSharedPtr<SWidget> ValueWidget;
-			FDetailWidgetRow Row;
+			TSharedRef<SObjectPropertyEntryBox> ParentValueWidget = SNew(SObjectPropertyEntryBox)
+				.PropertyHandle(ParentPropertyHandle)
+				.AllowedClass(UMaterialInterface::StaticClass())
+				.ThumbnailPool(DetailLayout.GetThumbnailPool())
+				.AllowClear(true)
+				.OnShouldSetAsset(this, &FMaterialInstanceParameterDetails::OnShouldSetAsset);
 
-			ParentPropertyRow.GetDefaultWidgets(NameWidget, ValueWidget, Row);
-	
-			ParentPropertyHandle->ClearResetToDefaultCustomized();
+			float ParentValueMinDesiredWidth, ParentValueMaxDesiredWidth;
+			ParentValueWidget->GetDesiredWidth(ParentValueMinDesiredWidth, ParentValueMaxDesiredWidth);
 
 			const bool bShowChildren = true;
 			ParentPropertyRow.CustomWidget(bShowChildren)
 				.NameContent()
-				.MinDesiredWidth(Row.NameWidget.MinWidth)
-				.MaxDesiredWidth(Row.NameWidget.MaxWidth)
 				[
-					NameWidget.ToSharedRef()
+					ParentPropertyHandle->CreatePropertyNameWidget()
 				]
 				.ValueContent()
-				.MinDesiredWidth(Row.ValueWidget.MinWidth)
-				.MaxDesiredWidth(Row.ValueWidget.MaxWidth)
+				.MinDesiredWidth(ParentValueMinDesiredWidth)
+				.MaxDesiredWidth(ParentValueMaxDesiredWidth)
 				[
-					SNew(SObjectPropertyEntryBox)
-					.PropertyHandle(ParentPropertyHandle)
-					.AllowedClass(UMaterialInterface::StaticClass())
-					.ThumbnailPool(DetailLayout.GetThumbnailPool())
-					.AllowClear(true)
-					.OnShouldSetAsset(this, &FMaterialInstanceParameterDetails::OnShouldSetAsset)
+					ParentValueWidget
 				];
-
-			ValueWidget.Reset();
-
 
 			// Add/hide other properties
 			DetailLayout.HideProperty("LightmassSettings");
@@ -360,6 +322,19 @@ void FMaterialInstanceParameterDetails::CustomizeDetails(IDetailLayoutBuilder& D
 				// Append the nanite material override.
 				MaterialPropertyOverrideGroup.AddPropertyRow(DetailLayout.GetProperty("NaniteOverrideMaterial"));
 			}
+
+			{
+				// Refresh UI when enumeration objects change.
+				IDetailPropertyRow& PropertyRow = DefaultCategory.AddProperty("EnumerationObjects");
+				TSharedPtr<IPropertyHandle> PropertyHandle = PropertyRow.GetPropertyHandle();
+				if (PropertyHandle->IsValidHandle())
+				{
+					// Needs to happen on property (add to array) and child (array entries).
+					auto ForceRefresh = FSimpleDelegate::CreateLambda([&DetailLayout]() { DetailLayout.ForceRefreshDetails(); });
+					PropertyHandle->SetOnPropertyValueChanged(ForceRefresh);
+					PropertyHandle->SetOnChildPropertyValueChanged(ForceRefresh);
+				}
+			}
 		}
 
 		// Add the preview mesh property directly from the material instance 
@@ -391,7 +366,7 @@ void FMaterialInstanceParameterDetails::CreateGroupsWidget(TSharedRef<IPropertyH
 			for (int32 ParamIdx = 0; ParamIdx < ParameterGroup.Parameters.Num() && !bCreateGroup; ++ParamIdx)
 			{
 				UDEditorParameterValue* Parameter = ParameterGroup.Parameters[ParamIdx];
-				const bool bIsVisible = MaterialEditorInstance->VisibleExpressions.Contains(Parameter->ParameterInfo) && !FMaterialPropertyHelpers::UsesCustomPrimitiveData(Parameter);
+				const bool bIsVisible = MaterialEditorInstance->VisibleExpressions.Contains(Parameter->ParameterInfo) && FMaterialPropertyHelpers::ShouldCreatePropertyRowForParameter(Parameter);
 				bCreateGroup = bIsVisible && (!MaterialEditorInstance->bShowOnlyOverrides || FMaterialPropertyHelpers::IsOverriddenExpression(Parameter));
 			}
 		
@@ -488,6 +463,93 @@ void FMaterialInstanceParameterDetails::CreateGroupsWidget(TSharedRef<IPropertyH
 	}
 }
 
+void FMaterialInstanceParameterDetails::CreateParameterCollectionOverrideCategory(TSharedRef<IPropertyHandle> ParameterGroupsProperty, IDetailLayoutBuilder& DetailLayout)
+{
+	if (!MaterialEditorInstance || !MaterialEditorInstance->SourceInstance)
+	{
+		return;
+	}
+
+	struct FParameterEntry
+	{
+		UDEditorParameterCollectionParameterValue* ParameterValue;
+		TSharedPtr<IPropertyHandle> ParameterValueProperty;
+	};
+
+	TMap<UMaterialParameterCollection*, TArray<FParameterEntry>> ParameterCollectionSharedOverrideMap;
+
+	for (int32 GroupIdx = 0; GroupIdx < MaterialEditorInstance->ParameterGroups.Num(); ++GroupIdx)
+	{
+		TSharedPtr<IPropertyHandle> ParameterGroupProperty = ParameterGroupsProperty->GetChildHandle(GroupIdx)->GetChildHandle("Parameters");
+
+		FEditorParameterGroup& ParameterGroup = MaterialEditorInstance->ParameterGroups[GroupIdx];
+		for (int32 ParamIdx = 0; ParamIdx < ParameterGroup.Parameters.Num(); ++ParamIdx)
+		{
+			UDEditorParameterValue* Parameter = ParameterGroup.Parameters[ParamIdx];
+			if (UDEditorParameterCollectionParameterValue* ParameterCollectionParam = Cast<UDEditorParameterCollectionParameterValue>(Parameter))
+			{
+				// Map each parameter collection to its referencing parameters.
+				for (const FMaterialParameterCollectionInfo& CollectionInfo : MaterialEditorInstance->SourceInstance->GetCachedExpressionData().ParameterCollectionInfos)
+				{
+					FMaterialParameterMetadata Result;
+					if (ParameterCollectionParam->GetValue(Result) && ensure(Result.Value.Type == EMaterialParameterType::ParameterCollection) &&
+						Result.Value.ParameterCollection && Result.Value.ParameterCollection->IsInstanceOf(CollectionInfo.StateId))
+					{
+						TSharedPtr<IPropertyHandle> ParameterValueProperty = ParameterGroupProperty->GetChildHandle(ParamIdx)->GetChildHandle("ParameterValue");
+
+						TArray<FParameterEntry>& ParameterIndices = ParameterCollectionSharedOverrideMap.FindOrAdd(CollectionInfo.ParameterCollection);
+						ParameterIndices.Add({ ParameterCollectionParam, ParameterValueProperty });
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	if (ParameterCollectionSharedOverrideMap.Num() == 0)
+	{
+		return;
+	}
+
+	// Make a new category for MPC overrides
+	FName ParamCollectionOverridesName = TEXT("ParameterCollectionOverrides");
+	IDetailCategoryBuilder& DetailGroup = DetailLayout.EditCategory(ParamCollectionOverridesName, LOCTEXT("MICParamCollectionOverridesGroupTitle", "Parameter Collection Overrides"));
+
+	FMaterialParameterPropertyRowOverrides RowOverrides;
+	RowOverrides.ShowHiddenDelegate = ShowHiddenDelegate;
+
+	for (auto& Entry : ParameterCollectionSharedOverrideMap)
+	{
+		UMaterialParameterCollection* ParameterCollection = Entry.Key;
+		const TArray<FParameterEntry>& ParameterEntries = Entry.Value;
+		int32 NumParameterEntries = ParameterEntries.Num();
+		if (NumParameterEntries > 0)
+		{
+			const FParameterEntry& FirstParameterEntry = ParameterEntries[0];
+
+			if (FirstParameterEntry.ParameterValueProperty)
+			{
+				// Gather the relevant property handles of the collection's referencing parameters.
+				TArray<TSharedRef<IPropertyHandle>> ValuePropertyHandles{ FirstParameterEntry.ParameterValueProperty.ToSharedRef() };
+				for (int32 ParameterIndex = 1; ParameterIndex < NumParameterEntries; ++ParameterIndex)
+				{
+					const FParameterEntry& ParameterEntry = ParameterEntries[ParameterIndex];
+					if (ParameterEntry.ParameterValueProperty)
+					{
+						ValuePropertyHandles.Add(ParameterEntry.ParameterValueProperty.ToSharedRef());
+					}
+				}
+
+				// Create a parameter value widget for the first parameter.
+				IDetailPropertyRow& PropertyRow = DetailGroup.AddProperty(FirstParameterEntry.ParameterValueProperty.ToSharedRef());
+
+				FMaterialPropertyHelpers::ConfigurePropertyRowForParameter(PropertyRow, FirstParameterEntry.ParameterValue, FirstParameterEntry.ParameterValueProperty, MaterialEditorInstance, RowOverrides);
+				FMaterialPropertyHelpers::SetPropertyRowParameterCollectionParameterWidget(PropertyRow, FirstParameterEntry.ParameterValue, FirstParameterEntry.ParameterValueProperty, ParameterCollection, MoveTemp(ValuePropertyHandles));
+			}
+		}
+	}
+}
+
 void FMaterialInstanceParameterDetails::EnableGroupParameters(FEditorParameterGroup& ParameterGroup, bool ShouldEnable)
 {
 	// loop through each parameter in the group and toggle to enable/disable them all
@@ -502,555 +564,33 @@ void FMaterialInstanceParameterDetails::CreateSingleGroupWidget(FEditorParameter
 {
 	TSharedPtr<IPropertyHandle> ParametersArrayProperty = ParameterGroupProperty->GetChildHandle("Parameters");
 
+	FMaterialParameterPropertyRowOverrides RowOverrides;
+	RowOverrides.ShowHiddenDelegate = ShowHiddenDelegate;
+
 	// Create a custom widget for each parameter in the group
 	for (int32 ParamIdx = 0; ParamIdx < ParameterGroup.Parameters.Num(); ++ParamIdx)
 	{
 		TSharedPtr<IPropertyHandle> ParameterProperty = ParametersArrayProperty->GetChildHandle(ParamIdx);
+		TSharedPtr<IPropertyHandle> ParameterValueProperty = ParameterProperty.IsValid() ? ParameterProperty->GetChildHandle("ParameterValue") : nullptr;
+
 		UDEditorParameterValue* Parameter = ParameterGroup.Parameters[ParamIdx];
-		if (ParameterProperty.IsValid() &&
+		if (ParameterProperty.IsValid() && ParameterValueProperty.IsValid() && ParameterValueProperty->IsValidHandle() &&
 			(GroupIndex == INDEX_NONE || Parameter->ParameterInfo.Index == GroupIndex))
 		{
-			UDEditorFontParameterValue* FontParam = Cast<UDEditorFontParameterValue>(Parameter);
-			UDEditorMaterialLayersParameterValue* LayersParam = Cast<UDEditorMaterialLayersParameterValue>(Parameter);
-			UDEditorScalarParameterValue* ScalarParam = Cast<UDEditorScalarParameterValue>(Parameter);
-			UDEditorStaticComponentMaskParameterValue* CompMaskParam = Cast<UDEditorStaticComponentMaskParameterValue>(Parameter);
-			UDEditorStaticSwitchParameterValue* SwitchParam = Cast<UDEditorStaticSwitchParameterValue>(Parameter);
-			UDEditorTextureParameterValue* TextureParam = Cast<UDEditorTextureParameterValue>(Parameter);
-			UDEditorRuntimeVirtualTextureParameterValue* RuntimeVirtualTextureParam = Cast<UDEditorRuntimeVirtualTextureParameterValue>(Parameter);
-			UDEditorSparseVolumeTextureParameterValue* SparseVolumeTextureParam = Cast<UDEditorSparseVolumeTextureParameterValue>(Parameter);
-			UDEditorVectorParameterValue* VectorParam = Cast<UDEditorVectorParameterValue>(Parameter);
-
-			// Don't display custom primitive data parameters in the details panel.
-			// This data is pulled from the primitive and can't be changed on the material.
-			if ((VectorParam && VectorParam->bUseCustomPrimitiveData) ||
-				(ScalarParam && ScalarParam->bUseCustomPrimitiveData))
-			{
-				continue;
-			}
-
 			if (Parameter->ParameterInfo.Association == EMaterialParameterAssociation::GlobalParameter || bForceShowParam)
 			{
-				if (VectorParam && VectorParam->bIsUsedAsChannelMask)
+				if (!FMaterialPropertyHelpers::ShouldCreatePropertyRowForParameter(Parameter))
 				{
-					CreateVectorChannelMaskParameterValueWidget(Parameter, ParameterProperty, DetailGroup);
+					continue;
 				}
-				if (ScalarParam && ScalarParam->AtlasData.bIsUsedAsAtlasPosition)
-				{
-					CreateScalarAtlasPositionParameterValueWidget(Parameter, ParameterProperty, DetailGroup);
-				}
-				if (TextureParam && 
-					( !TextureParam->ChannelNames.R.IsEmpty()
-					|| !TextureParam->ChannelNames.G.IsEmpty()
-					|| !TextureParam->ChannelNames.B.IsEmpty()
-					|| !TextureParam->ChannelNames.A.IsEmpty()))
-				{
-					CreateLabeledTextureParameterValueWidget(Parameter, ParameterProperty, DetailGroup);
-				}
-				else if (LayersParam)
-				{
-				}
-				else if (CompMaskParam)
-				{
-					CreateMaskParameterValueWidget(Parameter, ParameterProperty, DetailGroup);
-				}
-				else
-				{
-					if (ScalarParam && ScalarParam->SliderMax > ScalarParam->SliderMin)
-					{
-						TSharedPtr<IPropertyHandle> ParameterValueProperty = ParameterProperty->GetChildHandle("ParameterValue");
-						ParameterValueProperty->SetInstanceMetaData("UIMin", FString::Printf(TEXT("%f"), ScalarParam->SliderMin));
-						ParameterValueProperty->SetInstanceMetaData("UIMax", FString::Printf(TEXT("%f"), ScalarParam->SliderMax));
-					}
 
-					if (VectorParam)
-					{
-						static const FName Red("R");
-						static const FName Green("G");
-						static const FName Blue("B");
-						static const FName Alpha("A");
-						if (!VectorParam->ChannelNames.R.IsEmpty())
-						{
-							ParameterProperty->GetChildHandle(Red)->SetPropertyDisplayName(VectorParam->ChannelNames.R);
-						}
-						if (!VectorParam->ChannelNames.G.IsEmpty())
-						{
-							ParameterProperty->GetChildHandle(Green)->SetPropertyDisplayName(VectorParam->ChannelNames.G);
-						}
-						if (!VectorParam->ChannelNames.B.IsEmpty())
-						{
-							ParameterProperty->GetChildHandle(Blue)->SetPropertyDisplayName(VectorParam->ChannelNames.B);
-						}
-						if (!VectorParam->ChannelNames.A.IsEmpty())
-						{
-							ParameterProperty->GetChildHandle(Alpha)->SetPropertyDisplayName(VectorParam->ChannelNames.A);
-						}
-					}
+				IDetailPropertyRow& PropertyRow = DetailGroup.AddPropertyRow(ParameterValueProperty.ToSharedRef());
 
-					CreateParameterValueWidget(Parameter, ParameterProperty, DetailGroup);
-				}
+				FMaterialPropertyHelpers::ConfigurePropertyRowForParameter(PropertyRow, Parameter, ParameterValueProperty, MaterialEditorInstance, RowOverrides);
+				FMaterialPropertyHelpers::SetPropertyRowParameterWidget(PropertyRow, Parameter, ParameterValueProperty, MaterialEditorInstance);
 			}
 		}
 	}
-}
-
-void FMaterialInstanceParameterDetails::CreateParameterValueWidget(UDEditorParameterValue* Parameter, TSharedPtr<IPropertyHandle> ParameterProperty, IDetailGroup& DetailGroup)
-{
-	TSharedPtr<IPropertyHandle> ParameterValueProperty = ParameterProperty->GetChildHandle("ParameterValue");
-
-	if (ParameterValueProperty->IsValidHandle())
-	{
-		TAttribute<bool> IsParamEnabled = TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateStatic(&FMaterialPropertyHelpers::IsOverriddenExpression, Parameter));
-
-		IDetailPropertyRow& PropertyRow = DetailGroup.AddPropertyRow(ParameterValueProperty.ToSharedRef());
-
-		TAttribute<bool> IsResetVisible = TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateStatic(&FMaterialPropertyHelpers::ShouldShowResetToDefault, Parameter, MaterialEditorInstance));
-		FSimpleDelegate ResetHandler = FSimpleDelegate::CreateStatic(&FMaterialPropertyHelpers::ResetToDefault, Parameter, MaterialEditorInstance);
-		FResetToDefaultOverride ResetOverride = FResetToDefaultOverride::Create(IsResetVisible, ResetHandler);
-
-		PropertyRow
-			.DisplayName(FText::FromName(Parameter->ParameterInfo.Name))
-			.ToolTip(FMaterialPropertyHelpers::GetParameterTooltip(Parameter, MaterialEditorInstance))
-			.EditCondition(IsParamEnabled, FOnBooleanValueChanged::CreateStatic(&FMaterialPropertyHelpers::OnOverrideParameter, Parameter, MaterialEditorInstance))
-			.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateStatic(&FMaterialPropertyHelpers::ShouldShowExpression, Parameter, MaterialEditorInstance, ShowHiddenDelegate)))
-			.OverrideResetToDefault(ResetOverride);
-
-		// Textures need a special widget that filters based on VT or not
-		UDEditorTextureParameterValue* TextureParam = Cast<UDEditorTextureParameterValue>(Parameter);
-		if (TextureParam != nullptr)
-		{
-			UMaterial *Material = MaterialEditorInstance->SourceInstance->GetMaterial();
-			if (Material != nullptr)
-			{
-				UMaterialExpressionTextureSampleParameter* Expression = Material->FindExpressionByGUID<UMaterialExpressionTextureSampleParameter>(TextureParam->ExpressionId);
-				if (Expression != nullptr)
-				{
-					TWeakObjectPtr<UMaterialExpressionTextureSampleParameter> SamplerExpression = Expression;
-
-					PropertyRow.CustomWidget()
-					.NameContent()
-					[
-						ParameterValueProperty->CreatePropertyNameWidget()
-					]
-					.ValueContent()
-					.MaxDesiredWidth(TOptional<float>())
-					[
-						SNew(SObjectPropertyEntryBox)
-						.PropertyHandle(ParameterValueProperty)
-						.AllowedClass(UTexture::StaticClass())
-						.ThumbnailPool(PropertyUtilities.Pin()->GetThumbnailPool())
-						.OnShouldFilterAsset_Lambda([SamplerExpression](const FAssetData& AssetData)
-						{
-							if (SamplerExpression.Get())
-							{
-								bool VirtualTextured = false;
-								AssetData.GetTagValue<bool>("VirtualTextureStreaming", VirtualTextured);
-
-								bool ExpressionIsVirtualTextured = IsVirtualSamplerType(SamplerExpression->SamplerType);
-
-								return VirtualTextured != ExpressionIsVirtualTextured;
-							}
-							else
-							{
-								return false;
-							}
-						})
-					];
-				}
-			}
-		}
-	}
-}
-
-void FMaterialInstanceParameterDetails::CreateMaskParameterValueWidget(UDEditorParameterValue* Parameter, TSharedPtr<IPropertyHandle> ParameterProperty, IDetailGroup& DetailGroup )
-{
-	TSharedPtr<IPropertyHandle> ParameterValueProperty = ParameterProperty->GetChildHandle("ParameterValue");
-	TSharedPtr<IPropertyHandle> RMaskProperty = ParameterValueProperty->GetChildHandle("R");
-	TSharedPtr<IPropertyHandle> GMaskProperty = ParameterValueProperty->GetChildHandle("G");
-	TSharedPtr<IPropertyHandle> BMaskProperty = ParameterValueProperty->GetChildHandle("B");
-	TSharedPtr<IPropertyHandle> AMaskProperty = ParameterValueProperty->GetChildHandle("A");
-
-	if (ParameterValueProperty->IsValidHandle())
-	{
-		TAttribute<bool> IsParamEnabled = TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateStatic(&FMaterialPropertyHelpers::IsOverriddenExpression, Parameter));
-
-		IDetailPropertyRow& PropertyRow = DetailGroup.AddPropertyRow(ParameterValueProperty.ToSharedRef());
-		PropertyRow.EditCondition(IsParamEnabled, FOnBooleanValueChanged::CreateStatic(&FMaterialPropertyHelpers::OnOverrideParameter, Parameter, MaterialEditorInstance));
-		// Handle reset to default manually
-		PropertyRow.OverrideResetToDefault(FResetToDefaultOverride::Create(FSimpleDelegate::CreateStatic(&FMaterialPropertyHelpers::ResetToDefault, Parameter, MaterialEditorInstance)));
-		PropertyRow.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateStatic(&FMaterialPropertyHelpers::ShouldShowExpression, Parameter, MaterialEditorInstance, ShowHiddenDelegate)));
-
-		const FText ParameterName = FText::FromName(Parameter->ParameterInfo.Name);
-
-		FDetailWidgetRow& CustomWidget = PropertyRow.CustomWidget();
-		CustomWidget
-			.FilterString(ParameterName)
-			.NameContent()
-			[
-				SNew(STextBlock)
-				.Text(ParameterName)
-				.ToolTipText(FMaterialPropertyHelpers::GetParameterTooltip(Parameter, MaterialEditorInstance))
-				.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
-			]
-		.ValueContent()
-			.MaxDesiredWidth(200.0f)
-			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot()
-			.FillWidth(1.0f)
-			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot()
-			.HAlign(HAlign_Left)
-			.AutoWidth()
-			[
-				RMaskProperty->CreatePropertyNameWidget()
-			]
-		+ SHorizontalBox::Slot()
-			.HAlign(HAlign_Left)
-			.AutoWidth()
-			[
-				RMaskProperty->CreatePropertyValueWidget()
-			]
-		+ SHorizontalBox::Slot()
-			.HAlign(HAlign_Left)
-			.Padding(FMargin(10.0f, 0.0f, 0.0f, 0.0f))
-			.AutoWidth()
-			[
-				GMaskProperty->CreatePropertyNameWidget()
-			]
-		+ SHorizontalBox::Slot()
-			.HAlign(HAlign_Left)
-			.AutoWidth()
-			[
-				GMaskProperty->CreatePropertyValueWidget()
-			]
-		+ SHorizontalBox::Slot()
-			.HAlign(HAlign_Left)
-			.Padding(FMargin(10.0f, 0.0f, 0.0f, 0.0f))
-			.AutoWidth()
-			[
-				BMaskProperty->CreatePropertyNameWidget()
-			]
-		+ SHorizontalBox::Slot()
-			.HAlign(HAlign_Left)
-			.AutoWidth()
-			[
-				BMaskProperty->CreatePropertyValueWidget()
-			]
-		+ SHorizontalBox::Slot()
-			.HAlign(HAlign_Left)
-			.Padding(FMargin(10.0f, 0.0f, 0.0f, 0.0f))
-			.AutoWidth()
-			[
-				AMaskProperty->CreatePropertyNameWidget()
-			]
-		+ SHorizontalBox::Slot()
-			.HAlign(HAlign_Left)
-			.AutoWidth()
-			[
-				AMaskProperty->CreatePropertyValueWidget()
-			]
-			]
-			];
-	}
-}
-
-void FMaterialInstanceParameterDetails::CreateVectorChannelMaskParameterValueWidget(UDEditorParameterValue* Parameter, TSharedPtr<IPropertyHandle> ParameterProperty, IDetailGroup& DetailGroup)
-{
-	TSharedPtr<IPropertyHandle> ParameterValueProperty = ParameterProperty->GetChildHandle("ParameterValue");
-
-	if (ParameterValueProperty->IsValidHandle())
-	{
-		TAttribute<bool> IsParamEnabled = TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateStatic(&FMaterialPropertyHelpers::IsOverriddenExpression, Parameter));
-
-		IDetailPropertyRow& PropertyRow = DetailGroup.AddPropertyRow(ParameterValueProperty.ToSharedRef());
-		PropertyRow.EditCondition(IsParamEnabled, FOnBooleanValueChanged::CreateStatic(&FMaterialPropertyHelpers::OnOverrideParameter, Parameter, MaterialEditorInstance));
-		// Handle reset to default manually
-		PropertyRow.OverrideResetToDefault(FResetToDefaultOverride::Create(FSimpleDelegate::CreateStatic(&FMaterialPropertyHelpers::ResetToDefault, Parameter, MaterialEditorInstance)));
-		PropertyRow.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateStatic(&FMaterialPropertyHelpers::ShouldShowExpression, Parameter, MaterialEditorInstance, ShowHiddenDelegate)));
-
-		const FText ParameterName = FText::FromName(Parameter->ParameterInfo.Name);
-
-		// Combo box hooks for converting between our "enum" and colors
-		FOnGetPropertyComboBoxStrings GetMaskStrings = FOnGetPropertyComboBoxStrings::CreateStatic(&FMaterialPropertyHelpers::GetVectorChannelMaskComboBoxStrings);
-		FOnGetPropertyComboBoxValue GetMaskValue = FOnGetPropertyComboBoxValue::CreateStatic(&FMaterialPropertyHelpers::GetVectorChannelMaskValue, Parameter);
-		FOnPropertyComboBoxValueSelected SetMaskValue = FOnPropertyComboBoxValueSelected::CreateStatic(&FMaterialPropertyHelpers::SetVectorChannelMaskValue, ParameterValueProperty, Parameter, (UObject*)MaterialEditorInstance);
-
-		// Widget replaces color picker with combo box
-		FDetailWidgetRow& CustomWidget = PropertyRow.CustomWidget();
-		CustomWidget
-		.FilterString(ParameterName)
-		.NameContent()
-		[
-			SNew(STextBlock)
-			.Text(ParameterName)
-			.ToolTipText(FMaterialPropertyHelpers::GetParameterTooltip(Parameter, MaterialEditorInstance))
-			.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
-		]
-		.ValueContent()
-		.MaxDesiredWidth(200.0f)
-		[
-			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot()
-			.FillWidth(1.0f)
-			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot()
-				.HAlign(HAlign_Left)
-				.AutoWidth()
-				[
-					PropertyCustomizationHelpers::MakePropertyComboBox(ParameterValueProperty, GetMaskStrings, GetMaskValue, SetMaskValue)
-				]
-			]
-		];
-	}
-}
-
-void FMaterialInstanceParameterDetails::CreateScalarAtlasPositionParameterValueWidget(class UDEditorParameterValue* Parameter, TSharedPtr<IPropertyHandle> ParameterProperty, IDetailGroup& DetailGroup)
-{
-	TSharedPtr<IPropertyHandle> ParameterValueProperty = ParameterProperty->GetChildHandle("ParameterValue");
-
-	if (ParameterValueProperty->IsValidHandle())
-	{
-		TAttribute<bool> IsParamEnabled = TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateStatic(&FMaterialPropertyHelpers::IsOverriddenExpression, Parameter));
-
-		IDetailPropertyRow& PropertyRow = DetailGroup.AddPropertyRow(ParameterValueProperty.ToSharedRef());
-		PropertyRow.EditCondition(IsParamEnabled, FOnBooleanValueChanged::CreateStatic(&FMaterialPropertyHelpers::OnOverrideParameter, Parameter, MaterialEditorInstance));
-		// Handle reset to default manually
-		PropertyRow.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateStatic(&FMaterialPropertyHelpers::ShouldShowExpression, Parameter, MaterialEditorInstance, ShowHiddenDelegate)));
-
-		const FText ParameterName = FText::FromName(Parameter->ParameterInfo.Name);
-		UDEditorScalarParameterValue* AtlasParameter = Cast<UDEditorScalarParameterValue>(Parameter);
-
-		TAttribute<bool> IsResetVisible = TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateStatic(&FMaterialPropertyHelpers::ShouldShowResetToDefault, Parameter, MaterialEditorInstance));
-		FSimpleDelegate ResetHandler = FSimpleDelegate::CreateStatic(&FMaterialPropertyHelpers::ResetCurveToDefault, Parameter, MaterialEditorInstance);
-		FResetToDefaultOverride ResetOverride = FResetToDefaultOverride::Create(IsResetVisible, ResetHandler);
-
-		PropertyRow.OverrideResetToDefault(ResetOverride);
-
-		FDetailWidgetRow& CustomWidget = PropertyRow.CustomWidget();
-		CustomWidget
-			.FilterString(ParameterName)
-			.NameContent()
-			[
-				SNew(STextBlock)
-				.Text(ParameterName)
-				.ToolTipText(FMaterialPropertyHelpers::GetParameterTooltip(Parameter, MaterialEditorInstance))
-				.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
-			]
-			.ValueContent()
-			.HAlign(HAlign_Fill)
-			.MaxDesiredWidth(400.0f)
-			[
-				SNew(SObjectPropertyEntryBox)
-				.ObjectPath(this, &FMaterialInstanceParameterDetails::GetCurvePath, AtlasParameter)
-				.AllowedClass(UCurveLinearColor::StaticClass())
-				.NewAssetFactories(TArray<UFactory*>())
-				.DisplayThumbnail(true)
-				.ThumbnailPool(PropertyUtilities.Pin()->GetThumbnailPool())
-				.OnShouldFilterAsset(FOnShouldFilterAsset::CreateStatic(&FMaterialPropertyHelpers::OnShouldFilterCurveAsset, AtlasParameter->AtlasData.Atlas))
-				.OnShouldSetAsset(FOnShouldSetAsset::CreateStatic(&FMaterialPropertyHelpers::OnShouldSetCurveAsset, AtlasParameter->AtlasData.Atlas))
-				.OnObjectChanged(FOnSetObject::CreateStatic(&FMaterialPropertyHelpers::SetPositionFromCurveAsset, AtlasParameter->AtlasData.Atlas, AtlasParameter, ParameterProperty, (UObject*)MaterialEditorInstance))
-				.DisplayCompactSize(true)
-			];
-	}
-}
-
-void FMaterialInstanceParameterDetails::CreateLabeledTextureParameterValueWidget(class UDEditorParameterValue* Parameter, TSharedPtr<IPropertyHandle> ParameterProperty, IDetailGroup& DetailGroup)
-{
-	TSharedPtr<IPropertyHandle> ParameterValueProperty = ParameterProperty->GetChildHandle("ParameterValue");
-
-	if (ParameterValueProperty->IsValidHandle())
-	{
-		UDEditorTextureParameterValue* TextureParam = Cast<UDEditorTextureParameterValue>(Parameter);
-		if (TextureParam)
-		{
-			UMaterial *Material = MaterialEditorInstance->SourceInstance->GetMaterial();
-			if (Material != nullptr)
-			{
-				UMaterialExpressionTextureSampleParameter* Expression = Material->FindExpressionByGUID<UMaterialExpressionTextureSampleParameter>(TextureParam->ExpressionId);
-				if (Expression != nullptr)
-				{
-					TWeakObjectPtr<UMaterialExpressionTextureSampleParameter> SamplerExpression = Expression;
-					TAttribute<bool> IsParamEnabled = TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateStatic(&FMaterialPropertyHelpers::IsOverriddenExpression, Parameter));
-
-					IDetailPropertyRow& PropertyRow = DetailGroup.AddPropertyRow(ParameterValueProperty.ToSharedRef());
-
-					TAttribute<bool> IsResetVisible = TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateStatic(&FMaterialPropertyHelpers::ShouldShowResetToDefault, Parameter, MaterialEditorInstance));
-					FSimpleDelegate ResetHandler = FSimpleDelegate::CreateStatic(&FMaterialPropertyHelpers::ResetToDefault, Parameter, MaterialEditorInstance);
-					FResetToDefaultOverride ResetOverride = FResetToDefaultOverride::Create(IsResetVisible, ResetHandler);
-
-					PropertyRow
-						.DisplayName(FText::FromName(Parameter->ParameterInfo.Name))
-						.EditCondition(IsParamEnabled, FOnBooleanValueChanged::CreateStatic(&FMaterialPropertyHelpers::OnOverrideParameter, Parameter, MaterialEditorInstance))
-						.ToolTip(FMaterialPropertyHelpers::GetParameterTooltip(Parameter, MaterialEditorInstance))
-						.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateStatic(&FMaterialPropertyHelpers::ShouldShowExpression, Parameter, MaterialEditorInstance, ShowHiddenDelegate)));
-
-
-					TSharedPtr<SWidget> NameWidget;
-					TSharedPtr<SWidget> ValueWidget;
-					FDetailWidgetRow Row;
-					PropertyRow.GetDefaultWidgets(NameWidget, ValueWidget, Row);
-
-					FDetailWidgetRow &DetailWidgetRow = PropertyRow.CustomWidget();
-					TSharedPtr<SVerticalBox> NameVerticalBox;
-					DetailWidgetRow.NameContent()
-						[
-							SAssignNew(NameVerticalBox, SVerticalBox)
-							+ SVerticalBox::Slot()
-						.AutoHeight()
-						[
-							SNew(STextBlock)
-							.Text(FText::FromName(Parameter->ParameterInfo.Name))
-						.ToolTipText(FMaterialPropertyHelpers::GetParameterTooltip(Parameter, MaterialEditorInstance))
-						.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
-						]
-						];
-					DetailWidgetRow.ValueContent()
-						.MinDesiredWidth(Row.ValueWidget.MinWidth)
-						.MaxDesiredWidth(Row.ValueWidget.MaxWidth)
-						[
-							SNew(SObjectPropertyEntryBox)
-							.PropertyHandle(ParameterValueProperty)
-							.AllowedClass(UTexture::StaticClass())
-							.ThumbnailPool(PropertyUtilities.Pin()->GetThumbnailPool())
-							.OnShouldFilterAsset_Lambda([SamplerExpression](const FAssetData& AssetData)
-							{
-								if (SamplerExpression.Get())
-								{
-									bool VirtualTextured = false;
-									AssetData.GetTagValue<bool>("VirtualTextureStreaming", VirtualTextured);
-
-									bool ExpressionIsVirtualTextured = IsVirtualSamplerType(SamplerExpression->SamplerType);
-
-									return VirtualTextured != ExpressionIsVirtualTextured;
-								}
-								else
-								{
-									return false;
-								}
-							})
-						];
-
-					DetailWidgetRow.OverrideResetToDefault(ResetOverride);
-
-					static const FName Red("R");
-					static const FName Green("G");
-					static const FName Blue("B");
-					static const FName Alpha("A");
-
-					if (!TextureParam->ChannelNames.R.IsEmpty())
-					{
-						NameVerticalBox->AddSlot()
-							[
-								SNew(SHorizontalBox)
-								+ SHorizontalBox::Slot()
-								.AutoWidth()
-								.Padding(20.0, 2.0, 4.0, 2.0)
-								[
-									SNew(STextBlock)
-									.Text(FText::FromName(Red))
-									.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.BoldFont")))
-								]
-								+ SHorizontalBox::Slot()
-								.HAlign(HAlign_Left)
-								.Padding(4.0, 2.0)
-								[
-									SNew(STextBlock)
-									.Text(TextureParam->ChannelNames.R)
-									.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
-								]
-							];
-					}
-					if (!TextureParam->ChannelNames.G.IsEmpty())
-					{
-						NameVerticalBox->AddSlot()
-							[
-								SNew(SHorizontalBox)
-								+ SHorizontalBox::Slot()
-							.Padding(20.0, 2.0, 4.0, 2.0)
-							.AutoWidth()
-							[
-								SNew(STextBlock)
-								.Text(FText::FromName(Green))
-							.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.BoldFont")))
-							]
-						+ SHorizontalBox::Slot()
-							.HAlign(HAlign_Left)
-							.Padding(4.0, 2.0)
-							[
-								SNew(STextBlock)
-								.Text(TextureParam->ChannelNames.G)
-							.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
-							]
-							];
-					}
-					if (!TextureParam->ChannelNames.B.IsEmpty())
-					{
-						NameVerticalBox->AddSlot()
-							[
-								SNew(SHorizontalBox)
-								+ SHorizontalBox::Slot()
-							.Padding(20.0, 2.0, 4.0, 2.0)
-							.AutoWidth()
-							[
-								SNew(STextBlock)
-								.Text(FText::FromName(Blue))
-							.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.BoldFont")))
-							]
-						+ SHorizontalBox::Slot()
-							.HAlign(HAlign_Left)
-							.Padding(4.0, 2.0)
-							[
-								SNew(STextBlock)
-								.Text(TextureParam->ChannelNames.B)
-							.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
-							]
-							];
-					}
-					if (!TextureParam->ChannelNames.A.IsEmpty())
-					{
-						NameVerticalBox->AddSlot()
-							[
-								SNew(SHorizontalBox)
-								+ SHorizontalBox::Slot()
-							.Padding(20.0, 2.0, 4.0, 2.0)
-							.AutoWidth()
-							[
-								SNew(STextBlock)
-								.Text(FText::FromName(Alpha))
-							.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.BoldFont")))
-							]
-						+ SHorizontalBox::Slot()
-							.HAlign(HAlign_Left)
-							.Padding(4.0, 2.0)
-							[
-								SNew(STextBlock)
-								.Text(TextureParam->ChannelNames.A)
-							.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
-							]
-							];
-					}
-				}
-			}
-		}
-	}
-}
-
-FString FMaterialInstanceParameterDetails::GetCurvePath(UDEditorScalarParameterValue* Parameter) const
-{
-	FString Path = Parameter->AtlasData.Curve->GetPathName();
-	return Path;
-}
-
-bool FMaterialInstanceParameterDetails::IsVisibleExpression(UDEditorParameterValue* Parameter)
-{
-	return MaterialEditorInstance->VisibleExpressions.Contains(Parameter->ParameterInfo);
-}
-
-EVisibility FMaterialInstanceParameterDetails::ShouldShowExpression(UDEditorParameterValue* Parameter) const
-{
-	return FMaterialPropertyHelpers::ShouldShowExpression(Parameter, MaterialEditorInstance, ShowHiddenDelegate);
 }
 
 bool FMaterialInstanceParameterDetails::OnShouldSetAsset(const FAssetData& AssetData) const
@@ -1128,7 +668,7 @@ EVisibility FMaterialInstanceParameterDetails::ShouldShowSubsurfaceProfile() con
 
 EVisibility FMaterialInstanceParameterDetails::ShouldShowSpecularProfile() const
 {
-	const bool bHasProfiles = Substrate::IsSubstrateEnabled() && MaterialEditorInstance->Parent && MaterialEditorInstance->Parent->SpecularProfiles.Num() > 0;
+	const bool bHasProfiles = Substrate::IsSubstrateEnabled() && (MaterialEditorInstance->SourceInstance->NumSpecularProfile_Internal() > 0 || MaterialEditorInstance->SourceInstance->GetSpecularProfileOverride_Internal() != nullptr);
 	return bHasProfiles ? EVisibility::Visible : EVisibility::Collapsed;
 }
 
@@ -1465,6 +1005,9 @@ void FMaterialInstanceParameterDetails::CreateBasePropertyOverrideWidgets(IDetai
 	TObjectPtr<UMaterialInterface> ParentMat = MaterialEditorInstance->Parent;
 	const FText ParameterDisabledToolTipString = FText::FromString(TEXT("This material instance parent restricts the creation of new shader permutations. Overriding this parameter would result in the generation of additional shader permutations."));
 	const bool bStaticParametersOverrideDisabled = MaterialEditorInstance->SourceInstance->bDisallowStaticParameterPermutations;
+
+	// Override blend mode appearance based on Substrate being enabled or not.
+	GetBlendModeEnum();
 
 	auto CreateBaseOverrideRow = [&] (
 		const char* PropertyName,

@@ -30,6 +30,8 @@
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "Subsystems/ImportSubsystem.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SkeletalMeshEditorSubsystem)
+
 #define LOCTEXT_NAMESPACE "SkeletalMeshEditorSubsystem"
 
 DEFINE_LOG_CATEGORY(LogSkeletalMeshEditorSubsystem);
@@ -932,7 +934,7 @@ void USkeletalMeshEditorSubsystem::SetLodBuildSettings(USkeletalMesh* SkeletalMe
 	}
 }
 
-UPhysicsAsset* USkeletalMeshEditorSubsystem::CreatePhysicsAsset(USkeletalMesh* SkeletalMesh)
+UPhysicsAsset* USkeletalMeshEditorSubsystem::CreatePhysicsAsset(USkeletalMesh* SkeletalMesh, bool bSetToMesh /*= true*/, int32 LodIndex /*= 0*/)
 {
 	if (!SkeletalMesh)
 	{
@@ -969,9 +971,9 @@ UPhysicsAsset* USkeletalMeshEditorSubsystem::CreatePhysicsAsset(USkeletalMesh* S
 		NewPhysicsAsset->MarkPackageDirty();
 
 		FPhysAssetCreateParams NewBodyData;
+		NewBodyData.LodIndex = LodIndex;
 		FText CreationErrorMessage;
-
-		bool bSuccess = FPhysicsAssetUtils::CreateFromSkeletalMesh(NewPhysicsAsset, SkeletalMesh, NewBodyData, CreationErrorMessage);
+		bool bSuccess = FPhysicsAssetUtils::CreateFromSkeletalMesh(NewPhysicsAsset, SkeletalMesh, NewBodyData, CreationErrorMessage, bSetToMesh);
 		if (!bSuccess)
 		{
 			UE_LOG(LogSkeletalMeshEditorSubsystem, Error, TEXT("CreatePhysicsAsset failed: Couldn't create PhysicsAsset for the SkeletalMesh."));
@@ -1171,6 +1173,21 @@ void USkeletalMeshEditorSubsystem::SetMorphTargetsToGeneratedByEngineForAllSkele
 			ProgressText = FText::Format(LOCTEXT("SetMorphTargetsToGeneratedByEngineForAllSkeletalMesh_SlowTask_modified", "Iterating {0} skeletalmeshes... modified count {1}"), FText::AsNumber(AssetCount), FText::AsNumber(ModifiedSkeletalMeshCount));
 		}
 		Progress.EnterProgressFrame(1, ProgressText);
+	}
+}
+
+void USkeletalMeshEditorSubsystem::GetMorphTargetsGeneratedByEngine(USkeletalMesh* TargetMesh, TArray<FName>& OutNames)
+{
+	constexpr int32 LodIndex = 0;
+	if (FSkeletalMeshLODInfo* LodInfo = TargetMesh->GetLODInfo(LodIndex))
+	{
+		for (const TPair<FString, FMorphTargetImportedSourceFileInfo>& Info : LodInfo->ImportedMorphTargetSourceFilename)
+		{
+			if (Info.Value.IsGeneratedByEngine())
+			{
+				OutNames.Add(*(Info.Key));
+			}
+		}
 	}
 }
 

@@ -1,5 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using EpicGames.Core;
+using Ionic.Zip;
+using Ionic.Zlib;
+using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -7,10 +11,6 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
-using EpicGames.Core;
-using Ionic.Zip;
-using Ionic.Zlib;
-using Microsoft.Extensions.Logging;
 using UnrealBuildBase;
 
 namespace UnrealBuildTool
@@ -135,6 +135,11 @@ namespace UnrealBuildTool
 			return OutputFile.ChangeExtension(DebugExtension);
 		}
 
+		public override ReadOnlyAppleTargetRules GetAppleTargetRules(ReadOnlyTargetRules InTarget)
+		{
+			return InTarget.IOSPlatform;
+		}
+
 		/// <inheritdoc/>
 		protected override void GetCompileArguments_WarningsAndErrors(CppCompileEnvironment CompileEnvironment, List<string> Arguments)
 		{
@@ -144,18 +149,6 @@ namespace UnrealBuildTool
 			if (Settings.SDKVersionFloat >= 10.3)
 			{
 				Arguments.Add("-Wno-nonportable-include-path");
-			}
-		}
-
-		/// <inheritdoc/>
-		protected override void GetCompileArguments_Optimizations(CppCompileEnvironment CompileEnvironment, List<string> Arguments)
-		{
-			base.GetCompileArguments_Optimizations(CompileEnvironment, Arguments);
-
-			// use LTO if desired (like VCToolchain does)
-			if (CompileEnvironment.bAllowLTCG)
-			{
-				Arguments.Add("-flto");
 			}
 		}
 
@@ -171,27 +164,16 @@ namespace UnrealBuildTool
 		/// <inheritdoc/>
 		protected override void GetCompilerArguments_Sanitizers(CppCompileEnvironment CompileEnvironment, List<string> Arguments)
 		{
-			// TODO: Reconcile with base
-			//base.GetCompilerArguments_Sanitizers(CompileEnvironment, Arguments);
+			base.GetCompilerArguments_Sanitizers(CompileEnvironment, Arguments);
 
 			if (Options.HasFlag(ClangToolChainOptions.EnableAddressSanitizer))
 			{
-				Arguments.Add("-fsanitize=address -fno-omit-frame-pointer");
+				Arguments.Add("-fno-omit-frame-pointer");
 			}
 
 			if (Options.HasFlag(ClangToolChainOptions.EnableUndefinedBehaviorSanitizer))
 			{
-				Arguments.Add("-fsanitize=undefined -fno-sanitize=bounds,enum,return,float-divide-by-zero");
-			}
-
-			if (Options.HasFlag(ClangToolChainOptions.EnableThreadSanitizer))
-			{
-				Arguments.Add("-fsanitize=thread");
-			}
-
-			if (Options.HasFlag(ClangToolChainOptions.EnableMemorySanitizer))
-			{
-				Arguments.Add("-fsanitize=memory");
+				Arguments.Add("-fno-sanitize=bounds,enum,return,float-divide-by-zero");
 			}
 		}
 
@@ -209,7 +191,7 @@ namespace UnrealBuildTool
 				Arguments.Add("-fno-unwind-tables");
 				Arguments.Add("-fno-asynchronous-unwind-tables");
 
-				if (!CompileEnvironment.bPGOProfile)
+				if (!CompileEnvironment.bPGOProfile && !bMergeModules)
 				{
 					Arguments.Add("-fno-use-cxa-atexit");
 				}
@@ -299,6 +281,26 @@ namespace UnrealBuildTool
 			}
 		}
 
+		protected override void GetLinkArguments_Sanitizers(LinkEnvironment linkEnvironment, List<string> arguments)
+		{
+			base.GetLinkArguments_Sanitizers(linkEnvironment, arguments);
+
+			if (Options.HasFlag(ClangToolChainOptions.EnableAddressSanitizer))
+			{
+				arguments.Add("-rpath \"@executable_path/Frameworks\"");
+			}
+
+			if (Options.HasFlag(ClangToolChainOptions.EnableUndefinedBehaviorSanitizer))
+			{
+				arguments.Add("-rpath \"@executable_path/libclang_rt.ubsan_ios_dynamic.dylib\"");
+			}
+
+			if (Options.HasFlag(ClangToolChainOptions.EnableThreadSanitizer))
+			{
+				arguments.Add("-rpath \"@executable_path/libclang_rt.tsan_ios_dynamic.dylib\"");
+			}
+		}
+
 		protected override void GetLinkArguments_Global(LinkEnvironment LinkEnvironment, List<string> Arguments)
 		{
 			base.GetLinkArguments_Global(LinkEnvironment, Arguments);
@@ -311,6 +313,29 @@ namespace UnrealBuildTool
 			string PlatformName = LinkEnvironment.Architecture == UnrealArch.IOSSimulator ? Settings.SimulatorPlatformDirName : Settings.PlatformDirName;
 			Arguments.Add($"-L{ApplePlatformSDK.GetToolchainDirectory()}/../lib/swift/{PlatformName}");
 
+			if (!LinkEnvironment.bIsBuildingLibrary && !LinkEnvironment.bIsBuildingDLL)
+			{
+				// We explicitly export our operators new/delete in binaries, so
+				// dynamic linker can correctly redirect those from libc++ and
+				// any other dynamic library we load.
+				
+				// _operator new(unsigned long)
+				Arguments.Add("-Wl,-exported_symbol,__Znwm");
+				// _operator new(unsigned long, std::nothrow_t const&)
+				Arguments.Add("-Wl,-exported_symbol,__ZnwmRKSt9nothrow_t");
+				// _operator delete(void*)
+				Arguments.Add("-Wl,-exported_symbol,__ZdlPv");
+				// _operator delete(void*, std::nothrow_t const&)
+				Arguments.Add("-Wl,-exported_symbol,__ZdlPvRKSt9nothrow_t");
+				// _operator new[](unsigned long)
+				Arguments.Add("-Wl,-exported_symbol,__Znam");
+				// _operator new[](unsigned long, std::nothrow_t const&)
+				Arguments.Add("-Wl,-exported_symbol,__ZnamRKSt9nothrow_t");
+				// _operator delete[](void*)
+				Arguments.Add("-Wl,-exported_symbol,__ZdaPv");
+				// _operator delete[](void*, std::nothrow_t const&)		
+				Arguments.Add("-Wl,-exported_symbol,__ZdaPvRKSt9nothrow_t");
+			}
 
 			Arguments.Add("-dead_strip");
 			Arguments.Add($"-target {Settings.GetTargetTuple(LinkEnvironment.Architecture, Target!.Platform, Target!.Type)}");
@@ -320,30 +345,6 @@ namespace UnrealBuildTool
 			// Arguments.Add("-v");
 
 			//Arguments.Add("-Wl,-O3");
-
-			// use LTO if desired (like VCToolchain does)
-			if (LinkEnvironment.bAllowLTCG)
-			{
-				Arguments.Add("-flto");
-			}
-
-			if (Options.HasFlag(ClangToolChainOptions.EnableAddressSanitizer))
-			{
-				Arguments.Add("-rpath \"@executable_path/Frameworks\"");
-				Arguments.Add("-fsanitize=address");
-			}
-
-			if (Options.HasFlag(ClangToolChainOptions.EnableUndefinedBehaviorSanitizer))
-			{
-				Arguments.Add("-rpath \"@executable_path/libclang_rt.ubsan_ios_dynamic.dylib\"");
-				Arguments.Add("-fsanitize=undefined");
-			}
-
-			if (Options.HasFlag(ClangToolChainOptions.EnableThreadSanitizer))
-			{
-				Arguments.Add("-rpath \"@executable_path/libclang_rt.tsan_ios_dynamic.dylib\"");
-				Arguments.Add("-fsanitize=thread");
-			}
 
 			// need to tell where to load Framework dylibs
 			Arguments.Add("-rpath @executable_path/Frameworks");
@@ -381,11 +382,6 @@ namespace UnrealBuildTool
 			{
 				Arguments.Add("-weak_framework " + Framework);
 			}
-		}
-
-		void GetArchiveArguments_Global(LinkEnvironment LinkEnvironment, List<string> Arguments)
-		{
-			Arguments.Add("-static");
 		}
 
 		public override FileItem LinkFiles(LinkEnvironment LinkEnvironment, bool bBuildImportLibraryOnly, IActionGraphBuilder Graph)
@@ -550,6 +546,7 @@ namespace UnrealBuildTool
 				// This is not a shipping build so no need to delete the output file since symbols will not have been stripped from it.
 				LinkAction.CommandArguments = String.Format("-c \"\\\"{0}\\\" {1}\"", LinkerPath, LinkCommandArguments);
 			}
+
 			return OutputFile;
 		}
 
@@ -1076,27 +1073,6 @@ namespace UnrealBuildTool
 				return OutputFiles;
 			}
 
-			// strip the debug info from the executable if needed. creates a dummy output file for the action graph to track that it's out of date.
-			if (Target.IOSPlatform.bStripSymbols || (Target.Configuration == UnrealTargetConfiguration.Shipping))
-			{
-				FileItem StripCompleteFile = FileItem.GetItemByFileReference(FileReference.Combine(BinaryLinkEnvironment.IntermediateDirectory!, Executable.Location.GetFileName() + ".stripped"));
-
-				// If building a framework we can only strip local symbols, need to leave global in place
-				string StripArguments = BinaryLinkEnvironment.bIsBuildingDLL ? "-x" : "";
-
-				Action StripAction = Graph.CreateAction(ActionType.CreateAppBundle);
-				StripAction.WorkingDirectory = GetMacDevSrcRoot();
-				StripAction.CommandPath = BuildHostPlatform.Current.Shell;
-				StripAction.CommandArguments = String.Format("-c \"\\\"{0}/strip\\\" {1} \\\"{2}\\\" && touch \\\"{3}\\\"\"", Settings.ToolchainDir, StripArguments, Executable.Location, StripCompleteFile);
-				StripAction.PrerequisiteItems.Add(Executable);
-				StripAction.PrerequisiteItems.UnionWith(OutputFiles);
-				StripAction.ProducedItems.Add(StripCompleteFile);
-				StripAction.StatusDescription = String.Format("Stripping symbols from {0}", Executable.AbsolutePath);
-				StripAction.bCanExecuteRemotely = false;
-
-				OutputFiles.Add(StripCompleteFile);
-			}
-
 			if (!AppleExports.UseModernXcode(Target.ProjectFile) && !BinaryLinkEnvironment.bIsBuildingDLL)
 			{
 				// generate the asset catalog
@@ -1472,7 +1448,7 @@ namespace UnrealBuildTool
 					// Copy the mobile provision into the system store
 					if (Target.ImportProvision != null)
 					{
-						Writer.WriteLine("cp -f {0} ~/Library/MobileDevice/Provisioning\\ Profiles/", Utils.EscapeShellArgument(Target.ImportProvision));
+						Writer.WriteLine("cp -f {0} {1}", Utils.EscapeShellArgument(Target.ImportProvision), Utils.EscapeShellArgument(AppleExports.GetProvisionDirectory().FullName));
 					}
 
 					// Get the signing certificate to use

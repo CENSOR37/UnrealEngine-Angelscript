@@ -21,6 +21,8 @@
 #include "NiagaraSystemGpuComputeProxy.h"
 #include "NiagaraSystemInstanceController.h"
 #include "NiagaraWorldManager.h"
+#include "Stateless/NiagaraStatelessEmitter.h"
+#include "Stateless/NiagaraStatelessEmitterData.h"
 
 #include "Components/LineBatchComponent.h"
 #include "Debug/DebugDrawService.h"
@@ -178,13 +180,16 @@ namespace NiagaraDebugLocal
 			{
 				if ( Args.Num() == 0 )
 				{
-					Settings.bOverviewEnabled = !Settings.bOverviewEnabled;
+					const bool bIsEnabled = Settings.bHudEnabled && Settings.bOverviewEnabled;
+					Settings.bHudEnabled = true;
+					Settings.bOverviewEnabled = !bIsEnabled;
 					Settings.OverviewMode = ENiagaraDebugHUDOverviewMode::Overview;
 				}
 				else
 				{
 					const int32 Mode = FCString::Atoi(*Args[0]);
 
+					Settings.bHudEnabled = true;
 					Settings.bOverviewEnabled = Mode > 0;
 					Settings.OverviewMode = FMath::Clamp(ENiagaraDebugHUDOverviewMode(Mode - 1), ENiagaraDebugHUDOverviewMode::Overview, ENiagaraDebugHUDOverviewMode::GpuComputePerformance);
 				}
@@ -506,13 +511,14 @@ namespace NiagaraDebugLocal
 
 			if (Settings.bShowParticleVariables && Settings.ParticlesVariables.Num() > 0)
 			{
-				const TArray<TSharedRef<const FNiagaraEmitterCompiledData>>& AllEmittersCompiledData = NiagaraSystem->GetEmitterCompiledData();
+				const TConstArrayView<FNiagaraEmitterHandle> EmitterHandles = NiagaraSystem->GetEmitterHandles();
+				const TArray<TSharedRef<const FNiagaraEmitterCompiledData>>& AllStatefulEmittersCompiledData = NiagaraSystem->GetEmitterCompiledData();
 
-				CachedVariables->ParticleVariables.AddDefaulted(AllEmittersCompiledData.Num());
-				CachedVariables->ParticlePositionAccessors.AddDefaulted(AllEmittersCompiledData.Num());
-				for (int32 iEmitter = 0; iEmitter < AllEmittersCompiledData.Num(); ++iEmitter)
+				CachedVariables->ParticleVariables.AddDefaulted(EmitterHandles.Num());
+				CachedVariables->ParticlePositionAccessors.AddDefaulted(EmitterHandles.Num());
+				for (int32 iEmitter=0; iEmitter < EmitterHandles.Num(); ++iEmitter)
 				{
-					const FNiagaraEmitterHandle& EmitterHandle = NiagaraSystem->GetEmitterHandle(iEmitter);
+					const FNiagaraEmitterHandle& EmitterHandle = EmitterHandles[iEmitter];
 					if (!EmitterHandle.IsValid() || !EmitterHandle.GetIsEnabled())
 					{
 						continue;
@@ -523,18 +529,33 @@ namespace NiagaraDebugLocal
 						continue;
 					}
 
-					const FNiagaraDataSetCompiledData& EmitterCompiledData = AllEmittersCompiledData[iEmitter]->DataSetCompiledData;
+					const FNiagaraDataSetCompiledData* EmitterCompiledData = nullptr;
+					if (EmitterHandle.GetEmitterMode() == ENiagaraEmitterMode::Stateless)
+					{
+						UNiagaraStatelessEmitter* StatelessEmitter = EmitterHandle.GetStatelessEmitter();
+						FNiagaraStatelessEmitterDataPtr EmitterData = StatelessEmitter ? StatelessEmitter->GetEmitterData() : nullptr;
+						EmitterCompiledData = EmitterData ? EmitterData->ParticleDataSetCompiledData.Get() : nullptr;
+					}
+					else
+					{
+						EmitterCompiledData = AllStatefulEmittersCompiledData.IsValidIndex(iEmitter) ? &AllStatefulEmittersCompiledData[iEmitter]->DataSetCompiledData : nullptr;
+					}
+
+					if (EmitterCompiledData == nullptr)
+					{
+						continue;
+					}
 
 					FindVariablesByWildcard(
-						EmitterCompiledData.Variables,
+						EmitterCompiledData->Variables,
 						Settings.ParticlesVariables,
-						[&](const FNiagaraVariable& Variable) { CachedVariables->ParticleVariables[iEmitter].AddDefaulted_GetRef().Init(EmitterCompiledData, Variable.GetName()); }
+						[&](const FNiagaraVariable& Variable) { CachedVariables->ParticleVariables[iEmitter].AddDefaulted_GetRef().Init(*EmitterCompiledData, Variable.GetName()); }
 					);
 
 					if (CachedVariables->ParticleVariables[iEmitter].Num() > 0)
 					{
 						static const FName PositionName(TEXT("Position"));
-						CachedVariables->ParticlePositionAccessors[iEmitter].Init(EmitterCompiledData, PositionName);
+						CachedVariables->ParticlePositionAccessors[iEmitter].Init(*EmitterCompiledData, PositionName);
 					}
 				}
 			}
@@ -1295,6 +1316,22 @@ void FNiagaraDebugHud::GatherSystemInfo()
 			SystemDebugInfo.FramesSinceVisible++;
 		}
 	}
+
+	GlobalScalabiltiyKillCounts.Reset();
+
+	if (FNiagaraWorldManager* WorldMan = FNiagaraWorldManager::Get(World))
+	{
+		const TMap<TWeakObjectPtr<UNiagaraSystem>, FNiagaraSystemScalabilityKillCounts>& SystemKillCounts = WorldMan->GetSystemScalabilityKillCounts();
+		for (auto& KillCountEntry : SystemKillCounts)
+		{
+			if (UNiagaraSystem* System = KillCountEntry.Key.Get())
+			{
+				GlobalScalabiltiyKillCounts.Add(KillCountEntry.Value);
+				FSystemDebugInfo& SystemDebugInfo = PerSystemDebugInfo.FindOrAdd(System->GetFName());
+				SystemDebugInfo.ScalabilityKillCounts = KillCountEntry.Value;
+			}
+		}
+	}
 }
 
 const FNiagaraDataSet* FNiagaraDebugHud::GetParticleDataSet(FNiagaraSystemInstance* SystemInstance, FNiagaraEmitterInstance* EmitterInstance, int32 iEmitter)
@@ -1302,14 +1339,13 @@ const FNiagaraDataSet* FNiagaraDebugHud::GetParticleDataSet(FNiagaraSystemInstan
 	using namespace NiagaraDebugLocal;
 
 	// For GPU context we need to readback and cache the data
-	if (EmitterInstance->GetGPUContext())
+	if (EmitterInstance->GetSimTarget() == ENiagaraSimTarget::GPUComputeSim)
 	{
 		if (!Settings.bEnableGpuParticleReadback)
 		{
 			return nullptr;
 		}
 
-		FNiagaraComputeExecutionContext* GPUExecContext = EmitterInstance->GetGPUContext();
 		FGpuEmitterCache* GpuCachedData = GpuEmitterData.Find(SystemInstance->GetId());
 		if ( GpuCachedData == nullptr )
 		{
@@ -1797,6 +1833,7 @@ void FNiagaraDebugHud::DrawOverview(class FNiagaraWorldManager* WorldManager, FC
 		}
 		else if (Settings.OverviewMode == ENiagaraDebugHUDOverviewMode::Scalability)
 		{
+			FString ScalabilitySleepVsKilledFmt(TEXT("%d | %d"));
 			OverviewColumns.Emplace(TEXT("TotalActive:"), FString::FromInt(GlobalTotalActive), TEXT("# Active"), ColumnOffset, Font, TEXT("0000"),
 				[&DetailColor, &DetailHighlightColor, &fAdvanceHeight](FCanvas* Canvas, UFont* Font, float X, float Y, FOverviewColumn& Col, const FSystemDebugInfo& SystemInfo)
 				{
@@ -1817,54 +1854,59 @@ void FNiagaraDebugHud::DrawOverview(class FNiagaraWorldManager* WorldManager, FC
 					Canvas->DrawShadowedString(X, Y, *FString::FromInt(SystemInfo.TotalScalability), Font, RowColor);
 				});
 
-			OverviewColumns.Emplace(TEXT("TotalCulled:"), FString::FromInt(GlobalTotalCulled), TEXT("# Culled"), ColumnOffset, Font, TEXT("000"),
+			OverviewColumns.Emplace(TEXT("TotalCulled:"), FString::Printf(TEXT("%d | %d"), GlobalTotalCulled, GlobalScalabiltiyKillCounts.Total), TEXT("# Culled (Asleep | Killed)"), ColumnOffset, Font, TEXT("000"),
 				[&DetailColor, &DetailHighlightColor, &fAdvanceHeight](FCanvas* Canvas, UFont* Font, float X, float Y, FOverviewColumn& Col, const FSystemDebugInfo& SystemInfo)
 				{
 					FLinearColor RowBGColor = SystemInfo.UniqueColor;
 					RowBGColor.A = Settings.SystemColorTableOpacity;
 					Canvas->DrawTile(X, Y, Col.MaxWidth, fAdvanceHeight, 0, 0, 0, 0, RowBGColor);
 					const FLinearColor RowColor = SystemInfo.bShowInWorld ? DetailHighlightColor : DetailColor;
-					Canvas->DrawShadowedString(X, Y, *FString::FromInt(SystemInfo.TotalCulled), Font, RowColor);
+					FString ValueStr = FString::Printf(TEXT("%d | %d"), SystemInfo.TotalCulled, SystemInfo.ScalabilityKillCounts.Total);
+					Canvas->DrawShadowedString(X, Y, *ValueStr, Font, RowColor);
 				});
 
-			OverviewColumns.Emplace(TEXT("Distance:"), FString::FromInt(GlobalTotalCulledByDistance), TEXT("# Distance"), ColumnOffset, Font, TEXT("000"),
+			OverviewColumns.Emplace(TEXT("Distance:"), FString::Printf(TEXT("%d | %d"), GlobalTotalCulledByDistance, GlobalScalabiltiyKillCounts.Distance), TEXT("# Distance (Asleep | Killed)"), ColumnOffset, Font, TEXT("000"),
 				[&DetailColor, &DetailHighlightColor, &fAdvanceHeight](FCanvas* Canvas, UFont* Font, float X, float Y, FOverviewColumn& Col, const FSystemDebugInfo& SystemInfo)
 				{
 					FLinearColor RowBGColor = SystemInfo.UniqueColor;
 					RowBGColor.A = Settings.SystemColorTableOpacity;
 					Canvas->DrawTile(X, Y, Col.MaxWidth, fAdvanceHeight, 0, 0, 0, 0, RowBGColor);
 					const FLinearColor RowColor = SystemInfo.bShowInWorld ? DetailHighlightColor : DetailColor;
-					Canvas->DrawShadowedString(X, Y, *FString::FromInt(SystemInfo.TotalCulledByDistance), Font, RowColor);
+					FString ValueStr = FString::Printf(TEXT("%d | %d"), SystemInfo.TotalCulledByDistance, SystemInfo.ScalabilityKillCounts.Distance);
+					Canvas->DrawShadowedString(X, Y, *ValueStr, Font, RowColor);
 				});
 
-			OverviewColumns.Emplace(TEXT("Visibility:"), FString::FromInt(GlobalTotalCulledByVisibility), TEXT("# Visibility"), ColumnOffset, Font, TEXT("000"),
+			OverviewColumns.Emplace(TEXT("Visibility:"), FString::Printf(TEXT("%d | %d"), GlobalTotalCulledByVisibility, GlobalScalabiltiyKillCounts.Visibility), TEXT("# Visibility (Asleep | Killed)"), ColumnOffset, Font, TEXT("000"),
 				[&DetailColor, &DetailHighlightColor, &fAdvanceHeight](FCanvas* Canvas, UFont* Font, float X, float Y, FOverviewColumn& Col, const FSystemDebugInfo& SystemInfo)
 				{
 					FLinearColor RowBGColor = SystemInfo.UniqueColor;
 					RowBGColor.A = Settings.SystemColorTableOpacity;
 					Canvas->DrawTile(X, Y, Col.MaxWidth, fAdvanceHeight, 0, 0, 0, 0, RowBGColor);
 					const FLinearColor RowColor = SystemInfo.bShowInWorld ? DetailHighlightColor : DetailColor;
-					Canvas->DrawShadowedString(X, Y, *FString::FromInt(SystemInfo.TotalCulledByVisibility), Font, RowColor);
+					FString ValueStr = FString::Printf(TEXT("%d | %d"), SystemInfo.TotalCulledByVisibility, SystemInfo.ScalabilityKillCounts.Visibility);
+					Canvas->DrawShadowedString(X, Y, *ValueStr, Font, RowColor);
 				});
 
-			OverviewColumns.Emplace(TEXT("InstanceCount:"), FString::FromInt(GlobalTotalCulledByInstanceCount), TEXT("# Inst Count"), ColumnOffset, Font, TEXT("000"),
+			OverviewColumns.Emplace(TEXT("InstanceCount:"), FString::Printf(TEXT("%d | %d"), GlobalTotalCulledByInstanceCount, GlobalScalabiltiyKillCounts.InstanceCounts), TEXT("# Inst Count (Asleep | Killed)"), ColumnOffset, Font, TEXT("000"),
 				[&DetailColor, &DetailHighlightColor, &fAdvanceHeight](FCanvas* Canvas, UFont* Font, float X, float Y, FOverviewColumn& Col, const FSystemDebugInfo& SystemInfo)
 				{
 					FLinearColor RowBGColor = SystemInfo.UniqueColor;
 					RowBGColor.A = Settings.SystemColorTableOpacity;
 					Canvas->DrawTile(X, Y, Col.MaxWidth, fAdvanceHeight, 0, 0, 0, 0, RowBGColor);
 					const FLinearColor RowColor = SystemInfo.bShowInWorld ? DetailHighlightColor : DetailColor;
-					Canvas->DrawShadowedString(X, Y, *FString::FromInt(SystemInfo.TotalCulledByInstanceCount), Font, RowColor);
+					FString ValueStr = FString::Printf(TEXT("%d | %d"), SystemInfo.TotalCulledByInstanceCount, SystemInfo.ScalabilityKillCounts.InstanceCounts);
+					Canvas->DrawShadowedString(X, Y, *ValueStr, Font, RowColor);
 				});
 
-			OverviewColumns.Emplace(TEXT("Budget:"), FString::FromInt(GlobalTotalCulledByBudget), TEXT("# Budget"), ColumnOffset, Font, TEXT("000"),
+			OverviewColumns.Emplace(TEXT("Budget:"), FString::Printf(TEXT("%d | %d"), GlobalTotalCulledByBudget, GlobalScalabiltiyKillCounts.GlobalBudget), TEXT("# Budget (Asleep | Killed)"), ColumnOffset, Font, TEXT("000"),
 				[&DetailColor, &DetailHighlightColor, &fAdvanceHeight](FCanvas* Canvas, UFont* Font, float X, float Y, FOverviewColumn& Col, const FSystemDebugInfo& SystemInfo)
 				{
 					FLinearColor RowBGColor = SystemInfo.UniqueColor;
 					RowBGColor.A = Settings.SystemColorTableOpacity;
 					Canvas->DrawTile(X, Y, Col.MaxWidth, fAdvanceHeight, 0, 0, 0, 0, RowBGColor);
 					const FLinearColor RowColor = SystemInfo.bShowInWorld ? DetailHighlightColor : DetailColor;
-					Canvas->DrawShadowedString(X, Y, *FString::FromInt(SystemInfo.TotalCulledByBudget), Font, RowColor);
+					FString ValueStr = FString::Printf(TEXT("%d | %d"), SystemInfo.TotalCulledByBudget, SystemInfo.ScalabilityKillCounts.GlobalBudget);
+					Canvas->DrawShadowedString(X, Y, *ValueStr, Font, RowColor);
 				});
 
 			OverviewColumns.Emplace(TEXT("Player FX:"), FString::FromInt(GlobalTotalPlayerSystems), TEXT("# Player"), ColumnOffset, Font, TEXT("000"),
@@ -2056,13 +2098,13 @@ void FNiagaraDebugHud::DrawOverview(class FNiagaraWorldManager* WorldManager, FC
 			DrawCanvas->DrawShadowedString(TextLocation.X, TextLocation.Y, TEXT("Niagara DebugHud"), Font, HeadingColor);
 			TextLocation.Y += fAdvanceHeight;
 
-			const UEnum* EnumPtr = FindObjectChecked<UEnum>(nullptr, TEXT("/Script/Niagara.ENiagaraDebugHUDOverviewMode"), true);
+			const UEnum* EnumPtr = FindObjectChecked<UEnum>(nullptr, TEXT("/Script/Niagara.ENiagaraDebugHUDOverviewMode"), EFindObjectFlags::ExactClass);
 			TStringBuilder<128> ModelStringBuilder;
 			ModelStringBuilder.Append(EnumPtr->GetDisplayNameTextByValue((int32)Settings.OverviewMode).ToString());
 			if(Settings.OverviewMode == ENiagaraDebugHUDOverviewMode::PerformanceGraph)
 			{
-				const UEnum* PerfGraphModeEnumPtr = FindObjectChecked<UEnum>(nullptr, TEXT("/Script/Niagara.ENiagaraDebugHUDPerfGraphMode"), true);
-				const UEnum* PerfGraphSampleModeEnumPtr = FindObjectChecked<UEnum>(nullptr, TEXT("/Script/Niagara.ENiagaraDebugHUDPerfSampleMode"), true);
+				const UEnum* PerfGraphModeEnumPtr = FindObjectChecked<UEnum>(nullptr, TEXT("/Script/Niagara.ENiagaraDebugHUDPerfGraphMode"), EFindObjectFlags::ExactClass);
+				const UEnum* PerfGraphSampleModeEnumPtr = FindObjectChecked<UEnum>(nullptr, TEXT("/Script/Niagara.ENiagaraDebugHUDPerfSampleMode"), EFindObjectFlags::ExactClass);
 				
 				ModelStringBuilder.Append(TEXT(" - "));
 				ModelStringBuilder.Append(PerfGraphModeEnumPtr->GetDisplayNameTextByValue((int32)Settings.PerfGraphMode).ToString());
@@ -3102,7 +3144,7 @@ void FNiagaraDebugHud::DrawComponents(FNiagaraWorldManager* WorldManager, UCanva
 						if (Settings.SystemEmitterVerbosity == ENiagaraDebugHudVerbosity::Verbose)
 						{
 							const FString EmitterName = EmitterInstance->GetEmitterHandle().GetUniqueInstanceName();
-							if ( EmitterInstance->GetGPUContext() )
+							if ( EmitterInstance->GetSimTarget() == ENiagaraSimTarget::GPUComputeSim )
 							{
 								StringBuilder.Appendf(TEXT("Emitter(GPU) %s - State %s - Particles %d\n"), *EmitterName, *ExecutionStateEnum->GetNameStringByIndex((int32)EmitterInstance->GetExecutionState()), EmitterInstance->GetNumParticles());
 							}

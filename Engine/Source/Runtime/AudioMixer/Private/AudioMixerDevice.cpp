@@ -14,6 +14,7 @@
 #include "AudioMixerSourceVoice.h"
 #include "AudioPluginUtilities.h"
 #include "AudioMixerEffectsManager.h"
+#include "AudioRenderScheduler.h"
 #include "DSP/Noise.h"
 #include "DSP/SinOsc.h"
 #include "Sound/AudioSettings.h"
@@ -38,6 +39,8 @@
 #include "AudioEditorModule.h"
 #include "AudioEditorSettings.h"
 #endif // WITH_EDITOR
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AudioMixerDevice)
 
 #ifndef CASE_ENUM_TO_TEXT
 #define CASE_ENUM_TO_TEXT(X) case X: return TEXT(#X);
@@ -122,6 +125,19 @@ FAutoConsoleVariableRef CVarMuteAudio(
 	TEXT("Mutes the audio output in the final output without effecting audio engine behavior.\n")
 	TEXT("1: Mutes the final submix. 0: Does not mute the final submix."),
 	ECVF_Cheat);
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+
+UE_TRACE_EVENT_BEGIN(Audio, SubmixAlivePing)
+	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
+	UE_TRACE_EVENT_FIELD(uint32, SubmixId)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, Name)
+	UE_TRACE_EVENT_FIELD(int32, NumChannels)
+	UE_TRACE_EVENT_FIELD(bool, IsMainSubmix)
+UE_TRACE_EVENT_END()
+
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 // Link to "Audio" profiling category
 CSV_DECLARE_CATEGORY_MODULE_EXTERN(AUDIOMIXERCORE_API, Audio);
@@ -330,6 +346,7 @@ namespace Audio
 		bAudioMixerModuleLoaded = true;
 
 		SourceManager = MakeUnique<FMixerSourceManager>(this);
+		RenderScheduler = MakeUnique<FAudioRenderScheduler>(this);
 
 		// Register AudioLink Factory. 	
 		TArray<FName> Factories = IAudioLinkFactory::GetAllRegisteredFactoryNames();
@@ -339,11 +356,19 @@ namespace Audio
 			check(Factories.Num()==1);
 			AudioLinkFactory=IAudioLinkFactory::FindFactory(Factories[0]);
 		}
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		FTraceAuxiliary::OnTraceStarted.AddRaw(this, &FMixerDevice::OnTraceStarted);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 	}
 
 	FMixerDevice::~FMixerDevice()
 	{
 		AUDIO_MIXER_CHECK_GAME_THREAD(this);
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		FTraceAuxiliary::OnTraceStarted.RemoveAll(this);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 		// Shutdown all pending clock events, as they may have references to 
 		// the FMixerSourceManager that is about to be destroyed
@@ -353,7 +378,175 @@ namespace Audio
 		{
 			delete AudioMixerPlatform;
 		}
+
+		// The rendering thread has been stopped now, so it is safe to run any cleanup code that
+		//  would normally be run only on the rendering thread.
+		ResetAudioRenderingThreadId();
 	}
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	void FMixerDevice::OnTraceStarted(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination)
+	{
+		SendSubmixesAlivePing();
+	}
+
+	void FMixerDevice::SendSubmixesAlivePing()
+	{
+		const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioChannel);
+		if (bChannelEnabled)
+		{
+			auto TraceSubmixLoadedMessage = [this](const FMixerSubmixPtr& InSubmix)
+			{
+				UE_TRACE_LOG(Audio, SubmixAlivePing, AudioChannel)
+					<< SubmixAlivePing.DeviceId(DeviceID)
+					<< SubmixAlivePing.SubmixId(GetTypeHash(InSubmix->GetPathName()))
+					<< SubmixAlivePing.Timestamp(FPlatformTime::Cycles64())
+					<< SubmixAlivePing.Name(*InSubmix->GetPathName())
+					<< SubmixAlivePing.NumChannels(InSubmix->NumChannels)
+					<< SubmixAlivePing.IsMainSubmix(InSubmix == GetMainSubmix());
+			};
+
+			Submixes.Iterate([this, &TraceSubmixLoadedMessage](const FSubmixMap::FPair& SubmixPair)
+			{
+				const FMixerSubmixPtr& Submix = SubmixPair.Value;
+				if (Submix.IsValid())
+				{
+					TraceSubmixLoadedMessage(Submix);
+				}
+			});
+
+			for (const FMixerSubmixPtr& RequiredSubmix : RequiredSubmixInstances)
+			{
+				if (RequiredSubmix.IsValid())
+				{
+					TraceSubmixLoadedMessage(RequiredSubmix);
+				}
+			}
+		}
+	}
+
+	void FMixerDevice::UpdateSubmixesAlivePingTime()
+	{
+		SubmixesAlivePingTimeSec += AudioClockDelta;
+
+		if (SubmixesAlivePingTimeSec > SubmixesAlivePingWaitTimeSec)
+		{
+			SendSubmixesAlivePing();
+			SubmixesAlivePingTimeSec = 0.0;
+		}
+	}
+
+	void FMixerDevice::RegisterSubmixEnvelopeFollowerCVars()
+	{
+		// StartSubmixEnvelopeFollowerCVar
+		StartSubmixEnvelopeFollowerCVar = IConsoleManager::Get().RegisterConsoleVariable(
+			*FString::Printf(TEXT("au.StartSubmixEnvelopeFollower_AD%d"), DeviceID),
+			FString(),
+			TEXT("Starts a submix envelope follower (args= submix name)\n"),
+			ECVF_Default
+		);
+
+		if (StartSubmixEnvelopeFollowerCVar)
+		{
+			StartSubmixEnvelopeFollowerCVar->SetOnChangedCallback(FConsoleVariableDelegate::CreateRaw(this, &FMixerDevice::OnStartSubmixEnvelopeFollowerCVarChanged));
+		}
+
+		// StopSubmixEnvelopeFollowerCVar
+		StopSubmixEnvelopeFollowerCVar = IConsoleManager::Get().RegisterConsoleVariable(
+			*FString::Printf(TEXT("au.StopSubmixEnvelopeFollower_AD%d"), DeviceID),
+			FString(),
+			TEXT("Stops a submix envelope follower (args= submix name)\n"),
+			ECVF_Default
+		);
+
+		if (StopSubmixEnvelopeFollowerCVar)
+		{
+			StopSubmixEnvelopeFollowerCVar->SetOnChangedCallback(FConsoleVariableDelegate::CreateRaw(this, &FMixerDevice::OnStopSubmixEnvelopeFollowerCVarChanged));
+		}
+	}
+
+	void FMixerDevice::UnregisterSubmixEnvelopeFollowerCVars()
+	{
+		IConsoleManager::Get().UnregisterConsoleObject(StartSubmixEnvelopeFollowerCVar);
+		IConsoleManager::Get().UnregisterConsoleObject(StopSubmixEnvelopeFollowerCVar);
+	}
+
+	void FMixerDevice::OnStartSubmixEnvelopeFollowerCVarChanged(IConsoleVariable* InStartSubmixEnvelopeFollowerCVar)
+	{
+		ensure(IsInGameThread());
+
+		if (InStartSubmixEnvelopeFollowerCVar)
+		{
+			FAudioThread::RunCommandOnAudioThread([this, SubmixName = InStartSubmixEnvelopeFollowerCVar->GetString()]()
+			{
+				StartSubmixEnvelopeFollowerFromCVar(SubmixName);
+			});
+		}
+	}
+
+	void FMixerDevice::OnStopSubmixEnvelopeFollowerCVarChanged(IConsoleVariable* InStopSubmixEnvelopeFollowerCVar)
+	{
+		ensure(IsInGameThread());
+
+		if (InStopSubmixEnvelopeFollowerCVar)
+		{
+			FAudioThread::RunCommandOnAudioThread([this, SubmixName = InStopSubmixEnvelopeFollowerCVar->GetString()]()
+			{
+				StopSubmixEnvelopeFollowerFromCVar(SubmixName);
+			});
+		}
+	}
+
+	void FMixerDevice::StartSubmixEnvelopeFollowerFromCVar(const FString& InSubmixName)
+	{
+		ensure(IsInAudioThread());
+
+		// Attack/Release default times used in USoundSubmix constructor
+		constexpr int32 AttackTime  = 10;
+		constexpr int32 ReleaseTime = 500;
+
+		Submixes.Iterate([this, &InSubmixName, AttackTime, ReleaseTime](const FSubmixMap::FPair& SubmixPair)
+		{
+			const FMixerSubmixPtr& Submix = SubmixPair.Value;
+
+			if (Submix.IsValid() && Submix->GetName() == InSubmixName)
+			{
+				Submix->StartEnvelopeFollowing(AttackTime, ReleaseTime);
+			}
+		});
+
+		for (const FMixerSubmixPtr& RequiredSubmix : RequiredSubmixInstances)
+		{
+			if (RequiredSubmix.IsValid() && RequiredSubmix->GetName() == InSubmixName)
+			{
+				RequiredSubmix->StartEnvelopeFollowing(AttackTime, ReleaseTime);
+			}
+		}
+	}
+
+	void FMixerDevice::StopSubmixEnvelopeFollowerFromCVar(const FString& InSubmixName)
+	{
+		ensure(IsInAudioThread());
+
+		Submixes.Iterate([this, &InSubmixName](const FSubmixMap::FPair& SubmixPair)
+		{
+			const FMixerSubmixPtr& Submix = SubmixPair.Value;
+
+			if (Submix.IsValid() && Submix->GetName() == InSubmixName)
+			{
+				Submix->StopEnvelopeFollowing();
+			}
+		});
+
+		for (const FMixerSubmixPtr& RequiredSubmix : RequiredSubmixInstances)
+		{
+			if (RequiredSubmix.IsValid() && RequiredSubmix->GetName() == InSubmixName)
+			{
+				RequiredSubmix->StopEnvelopeFollowing();
+			}
+		}
+	}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 	void FMixerDevice::AddReferencedObjects(FReferenceCollector& Collector)
 	{
@@ -614,13 +807,13 @@ namespace Audio
 				FSourceManagerInitParams SourceManagerInitParams;
 				SourceManagerInitParams.NumSources = GetMaxSources();
 
-				// TODO: Migrate this to project settings properly
-				SourceManagerInitParams.NumSourceWorkers = 4;
-
-
 				AudioClock = 0.0;
 				AudioClockDelta = (double)OpenStreamParams.NumFrames / OpenStreamParams.SampleRate;
 				AudioClockTimingData.UpdateTime = 0.0;
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+				SubmixesAlivePingTimeSec = 0.0;
+#endif //UE_AUDIO_PROFILERTRACE_ENABLED
 
 				PluginInitializationParams.NumSources = SourceManagerInitParams.NumSources;
 				PluginInitializationParams.SampleRate = SampleRate;
@@ -655,6 +848,10 @@ namespace Audio
 
 				// Need to set these up before we start the audio stream.
 				InitSoundSubmixes();
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+				RegisterSubmixEnvelopeFollowerCVars();
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 				AudioMixerPlatform->PostInitializeHardware();
 
@@ -707,6 +904,10 @@ namespace Audio
 
 		if (IsInitialized())
 		{
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+			UnregisterSubmixEnvelopeFollowerCVars();
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 			for (TObjectIterator<USoundSubmix> It; It; ++It)
 			{
 				UnregisterSoundSubmix(*It, true);
@@ -886,17 +1087,6 @@ namespace Audio
 		// Every platform has compressed audio. 
 		return true;
 	}
-
-	bool FMixerDevice::SupportsRealtimeDecompression() const
-	{
-		// Every platform supports realtime decompression.
-		return true;
-	}
-
-	bool FMixerDevice::DisablePCMAudioCaching() const
-	{
-		return AudioMixerPlatform->DisablePCMAudioCaching();
-	}
 	
 	bool FMixerDevice::ValidateAPICall(const TCHAR* Function, uint32 ErrorCode)
 	{
@@ -1046,6 +1236,10 @@ namespace Audio
 
 		// Update the audio clock
 		UpdateAudioClock();
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		UpdateSubmixesAlivePingTime();
+#endif //UE_AUDIO_PROFILERTRACE_ENABLED
 
 		// notify interested parties
 		NotifyAudioDevicePostRender(RenderInfo);

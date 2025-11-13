@@ -186,6 +186,7 @@ int32 FRigVMCompilerWorkData::FindOrAddPropertyPath(const FRigVMOperand& InOpera
 {
 	if(InSegmentPath.IsEmpty())
 	{
+		checkNoEntry();
 		return INDEX_NONE;
 	}
 
@@ -198,7 +199,9 @@ int32 FRigVMCompilerWorkData::FindOrAddPropertyPath(const FRigVMOperand& InOpera
 			return Index;
 		}
 	}
-	return Descriptions.Add(FRigVMPropertyPathDescription(InOperand.GetRegisterIndex(), InHeadCPPType, InSegmentPath));
+	const int32 Index = Descriptions.Add(FRigVMPropertyPathDescription(InOperand.GetRegisterIndex(), InHeadCPPType, InSegmentPath));
+	check(Descriptions.Last().IsValid());
+	return Index;
 }
 
 const FProperty* FRigVMCompilerWorkData::GetPropertyForOperand(const FRigVMOperand& InOperand) const
@@ -1547,6 +1550,12 @@ bool URigVMCompiler::Compile(const FRigVMCompileSettings& InSettings, TArray<URi
 		OutFunctionCompilationData->OperandToDebugRegisters = WorkData.VM->OperandToDebugRegisters;
 	}
 
+	// Localize all of the registry information
+	if(CurrentCompilationFunction == nullptr)
+	{
+		WorkData.VM->CreateLocalizedRegistryIfRequired();
+	}
+
 	// make sure all functions are known and resolved now.
 	WorkData.VM->ResolveFunctionsIfRequired();
 	
@@ -1612,7 +1621,7 @@ bool URigVMCompiler::CompileFunction(const FRigVMCompileSettings& InSettings, co
 	// Update the compilation data of this library, and the hashes of the compilation data of its dependencies used for this compilation
 	if (IRigVMClientHost* ClientHost = InLibraryNode->GetImplementingOuter<IRigVMClientHost>())
 	{
-		if (IRigVMGraphFunctionHost* FunctionHost = ClientHost->GetRigVMGraphFunctionHost())
+		if (TScriptInterface<IRigVMGraphFunctionHost> FunctionHost = ClientHost->GetRigVMGraphFunctionHost())
 		{
 			if (FRigVMGraphFunctionStore* Store = FunctionHost->GetRigVMGraphFunctionStore())
 			{
@@ -2118,6 +2127,7 @@ bool URigVMCompiler::TraverseCallExtern(const FRigVMCallExternExprAST* InExpr, F
 		}
 	}
 
+	const FRigVMCallExternExprAST* CallExternExpr = InExpr->To<FRigVMCallExternExprAST>();
 	int32 CallExternInstructionIndex = INDEX_NONE;
 	const FRigVMCallstack Callstack = InExpr->GetProxy().GetCallstack();
 
@@ -2127,6 +2137,8 @@ bool URigVMCompiler::TraverseCallExtern(const FRigVMCallExternExprAST* InExpr, F
 		{
 			return false;
 		}
+
+		SetupPropertyPathsForFoldedCopies(InExpr, WorkData);
 
 		if(WorkData.Settings.ASTSettings.bSetupTraits)
 		{
@@ -2184,6 +2196,7 @@ bool URigVMCompiler::TraverseCallExtern(const FRigVMCallExternExprAST* InExpr, F
 	else
 	{
 		TArray<FRigVMOperand> Operands;
+		TArray<const FRigVMVarExprAST*> VarExpressionsPerOperand;
 
 		// iterate over the child expressions in the order of the arguments on the function
 		const FRigVMFunction* Function = nullptr;
@@ -2208,23 +2221,28 @@ bool URigVMCompiler::TraverseCallExtern(const FRigVMCallExternExprAST* InExpr, F
 				&WorkData,
 				Argument,
 				&Operands,
+				&VarExpressionsPerOperand,
 				&BlockToRunOperand,
 				&CountOperand,
 				&IndexOperand
 			](const FRigVMExprAST* InExpr)
 			{
+				const FRigVMVarExprAST* SourceVarExpr = nullptr;
 				if (InExpr->GetType() == FRigVMExprAST::EType::CachedValue)
 				{
-					Operands.Add(WorkData.ExprToOperand.FindChecked(GetSourceVarExpr(InExpr->To<FRigVMCachedValueExprAST>()->GetVarExpr())));
+					SourceVarExpr = GetSourceVarExpr(InExpr->To<FRigVMCachedValueExprAST>()->GetVarExpr());
 				}
 				else if (InExpr->IsA(FRigVMExprAST::EType::Var))
 				{
-					Operands.Add(WorkData.ExprToOperand.FindChecked(GetSourceVarExpr(InExpr->To<FRigVMVarExprAST>())));
+					SourceVarExpr = GetSourceVarExpr(InExpr->To<FRigVMVarExprAST>());
 				}
 				else
 				{
 					return;
 				}
+
+				Operands.Add(WorkData.ExprToOperand.FindChecked(SourceVarExpr));
+				VarExpressionsPerOperand.Add(SourceVarExpr);
 
 				if(Argument.Name == FRigVMStruct::ControlFlowBlockToRunName)
 				{
@@ -2259,6 +2277,37 @@ bool URigVMCompiler::TraverseCallExtern(const FRigVMCallExternExprAST* InExpr, F
 			const FRigVMExprAST* ChildExpr = InExpr->FindExprWithPinName(Argument.Name);
 			check(ChildExpr);
 			ProcessArgument(ChildExpr);
+		}
+
+		// for call externs we can only apply the segment path after all operands are known
+		for (const TPair<int32, FString>& Pair : CallExternExpr->SegmentPathForChild)
+		{
+			FRigVMRegistryReadLock LockedRegistry;
+			
+			const FString& SegmentPath = Pair.Value;
+			check(!SegmentPath.IsEmpty());
+
+			int32 bNumUpdatedOperands = 0;
+			const FName& PinName = CallExternExpr->GetPinNameForChildIndex(Pair.Key);
+			for (int32 OperandIndex = 0; OperandIndex < Operands.Num(); OperandIndex++)
+			{
+				const FName& ArgumentName = Function->GetArgumentNameForOperandIndex(OperandIndex, Operands.Num(), LockedRegistry);
+				if (ArgumentName != PinName)
+				{
+					continue;
+				}
+				
+				const FRigVMVarExprAST* SourceVarExpr = VarExpressionsPerOperand[OperandIndex];
+				check(SourceVarExpr);
+
+				const FString HeadCPPType = SourceVarExpr->GetPin()->GetCPPType();
+				const int32 RegisterOffsetIndex = WorkData.FindOrAddPropertyPath(Operands[OperandIndex], HeadCPPType, SegmentPath);
+				check(RegisterOffsetIndex != INDEX_NONE);
+				Operands[OperandIndex].RegisterOffset = static_cast<uint16>(RegisterOffsetIndex);
+				bNumUpdatedOperands++;
+			}
+
+			check(bNumUpdatedOperands == 1);
 		}
 
 		// make sure to skip the output blocks while we are traversing this call extern
@@ -2380,11 +2429,65 @@ bool URigVMCompiler::TraverseCallExtern(const FRigVMCallExternExprAST* InExpr, F
 			bSetupTraits = true;
 		}
 
+		/*
+		// sanity check the operand types
+		check(Function->Arguments.Num() == Operands.Num() || Function->Factory != nullptr);
+		if (Function->Arguments.Num() == Operands.Num() && Function->Factory == nullptr)
+		{
+			for (int32 ArgumentIndex = 0; ArgumentIndex < Function->Arguments.Num(); ArgumentIndex++)
+			{
+				const FRigVMFunctionArgument& Argument = Function->Arguments[ArgumentIndex];
+				FString ExpectedType = Argument.Type;
+				if (ExpectedType.Contains(TEXT("TSubclassOf<")))
+				{
+					continue;
+				}
+
+				if (ExpectedType.Contains(TEXT("TEnumAsByte<")))
+				{
+					ExpectedType.ReplaceInline(TEXT("TEnumAsByte<"), TEXT(""));
+					ExpectedType.RemoveFromEnd(TEXT(">"));
+				}
+
+				const FRigVMOperand& Operand = Operands[ArgumentIndex];
+				const FProperty* Property = WorkData.GetPropertyForOperand(Operand);
+				check(Property != nullptr);
+
+				FString CPPType = RigVMTypeUtils::GetCPPTypeFromProperty(Property);
+
+				// the argument may have an element type of an array, while the operand is a sliced array.
+				if (ExpectedType != CPPType)
+				{
+					const FString SlicedArrayCPPType = RigVMTypeUtils::ArrayTypeFromBaseType(ExpectedType);
+					if (SlicedArrayCPPType == CPPType)
+					{
+						// make sure to check that the pin is internal
+						const FRigVMVarExprAST* SourceVarExpr = InExpr->FindVarWithPinName(Argument.Name);
+						if (SourceVarExpr->GetType() == FRigVMExprAST::EType::CachedValue)
+						{
+							SourceVarExpr = GetSourceVarExpr(SourceVarExpr->To<FRigVMCachedValueExprAST>()->GetVarExpr());
+						}
+						else if (SourceVarExpr->IsA(FRigVMExprAST::EType::Var))
+						{
+							SourceVarExpr = GetSourceVarExpr(SourceVarExpr->To<FRigVMVarExprAST>());
+						}
+						check(SourceVarExpr);
+						check(SourceVarExpr->GetPinDirection() == ERigVMPinDirection::Hidden);
+						ExpectedType = SlicedArrayCPPType;;
+					}
+				}
+				
+				check (ExpectedType == CPPType);
+			}
+		}
+		*/
+		
 		// setup the instruction
 		const int32 FunctionIndex = WorkData.VM->AddRigVMFunction(Function->GetName());
 		check(FunctionIndex != INDEX_NONE);
-		WorkData.VM->GetByteCode().AddExecuteOp(FunctionIndex, Operands, StartPredicateIndex, PredicateCount);
+		const int32 CallExternByteIndex = WorkData.VM->GetByteCode().AddExecuteOp(FunctionIndex, Operands, StartPredicateIndex, PredicateCount);
 		CallExternInstructionIndex = WorkData.VM->GetByteCode().GetNumInstructions() - 1;
+		const FRigVMInstruction CallExternInstruction(ERigVMOpCode::Execute, CallExternInstructionIndex, CallExternByteIndex);
 
 		// setup the branch infos for this call extern instruction
 		if(const TArray<FRigVMBranchInfo>* BranchInfosPtr = WorkData.BranchInfos.Find(Node))
@@ -2453,7 +2556,7 @@ bool URigVMCompiler::TraverseCallExtern(const FRigVMCallExternExprAST* InExpr, F
 		}
 
 		WorkData.VM->GetByteCode().SetOperandsForInstruction(
-			CallExternInstructionIndex,
+			CallExternInstruction,
 			FRigVMOperandArray(InputsOperands.GetData(), InputsOperands.Num()),
 			FRigVMOperandArray(OutputOperands.GetData(), OutputOperands.Num()));
 
@@ -2805,6 +2908,8 @@ bool URigVMCompiler::TraverseInlineFunction(const FRigVMInlineFunctionExprAST* I
 					FString::Printf(TEXT("(%s)"), *FString::Join(IndexStrings, TEXT(",")));
 			}
 		}
+
+		SetupPropertyPathsForFoldedCopies(InExpr, WorkData);
 	}
 	else
 	{
@@ -2814,28 +2919,39 @@ bool URigVMCompiler::TraverseInlineFunction(const FRigVMInlineFunctionExprAST* I
 		for(const URigVMPin* Pin : FunctionReferenceNode->GetPins())
 		{
 			const FRigVMExprAST* ChildExpr = InExpr->FindExprWithPinName(Pin->GetFName());
-			checkf(ChildExpr, TEXT("Found unexpected opaque argument for %s while inlining function %s in package %s"), *InExpr->Name.ToString(), *FunctionReferenceNode->GetPathName(), *GetPackage()->GetPathName());			
+			checkf(ChildExpr, TEXT("Found unexpected opaque argument for %s while inlining function %s in package %s"), *InExpr->Name.ToString(), *FunctionReferenceNode->GetPathName(), *GetPackage()->GetPathName());
+
+			const FRigVMVarExprAST* SourceVarExpr = nullptr;
 			if (ChildExpr->GetType() == FRigVMExprAST::EType::CachedValue)
 			{
-				const FRigVMVarExprAST* SourceVarExpr = GetSourceVarExpr(ChildExpr->To<FRigVMCachedValueExprAST>()->GetVarExpr());
-				if(!SourceVarExpr->IsExecuteContext())
-				{
-					InterfaceOperands.Add(WorkData.ExprToOperand.FindChecked(SourceVarExpr));
-					OperandsPinNames.Add(GetPinNameWithDirectionPrefix(Pin));
-				}
+				SourceVarExpr = GetSourceVarExpr(ChildExpr->To<FRigVMCachedValueExprAST>()->GetVarExpr());
 			}
 			else if (ChildExpr->IsA(FRigVMExprAST::EType::Var))
 			{
-				const FRigVMVarExprAST* SourceVarExpr = GetSourceVarExpr(ChildExpr->To<FRigVMVarExprAST>());
-				if(!SourceVarExpr->IsExecuteContext())
-				{
-					InterfaceOperands.Add(WorkData.ExprToOperand.FindChecked(SourceVarExpr));
-					OperandsPinNames.Add(GetPinNameWithDirectionPrefix(Pin));
-				}
+				SourceVarExpr = GetSourceVarExpr(ChildExpr->To<FRigVMVarExprAST>());
 			}
 			else
 			{
 				break;
+			}
+			check (SourceVarExpr);
+			
+			if(SourceVarExpr->IsExecuteContext())
+			{
+				continue;
+			}
+
+			InterfaceOperands.Add(WorkData.ExprToOperand.FindChecked(SourceVarExpr));
+			OperandsPinNames.Add(GetPinNameWithDirectionPrefix(Pin));
+
+			if ( const FString* SegmentPath = InExpr->SegmentPathForChild.Find(Pin->GetPinIndex()))
+			{
+				check(!SegmentPath->IsEmpty());
+				
+				const FString HeadCPPType = SourceVarExpr->GetPin()->GetCPPType();
+				const int32 RegisterOffsetIndex = WorkData.FindOrAddPropertyPath(InterfaceOperands.Last(), HeadCPPType, *SegmentPath);
+				check(RegisterOffsetIndex != INDEX_NONE);
+				InterfaceOperands.Last().RegisterOffset = static_cast<uint16>(RegisterOffsetIndex);
 			}
 		}
 
@@ -2876,14 +2992,23 @@ bool URigVMCompiler::TraverseInlineFunction(const FRigVMInlineFunctionExprAST* I
 			{
 				return false;
 			}
+
+			const int32 FunctionInstructionIndex = i - InstructionIndexStart;
+			
 			const FRigVMInstruction& Instruction = Instructions[i];
 			const FRigVMOperandArray OperandArray = ByteCode.GetOperandsForOp(Instruction);
+			const FRigVMOperandArray FunctionOperandArray = FunctionByteCode.GetOperandsForOp(FunctionInstructions[FunctionInstructionIndex]);
+			check(FunctionOperandArray.Num() == OperandArray.Num());
+			
 			int32 OperandsIndex = ByteCode.GetFirstOperandByteIndex(Instruction);
 			for (int32 j=0; j<OperandArray.Num(); ++j)
 			{
-				FRigVMOperand* Operand = (FRigVMOperand*)(ByteCode.ByteCode.GetData() + OperandsIndex + j*sizeof(FRigVMOperand));
-				FRigVMOperand FunctionOperand = *Operand;
-				ERigVMMemoryType OriginalMemoryType = Operand->GetMemoryType();
+				FRigVMOperand* Operand = const_cast<FRigVMOperand*>(&OperandArray[j]);
+
+				const FRigVMOperand OriginalOperand = *Operand;
+				check(OriginalOperand == FunctionOperandArray[j]);
+				
+				FRigVMOperand InterfaceOperand;
 
 				// Remap the variable: find the operand index of the outer variable
 				if (Operand->GetMemoryType() == ERigVMMemoryType::External)
@@ -2896,7 +3021,14 @@ bool URigVMCompiler::TraverseInlineFunction(const FRigVMInlineFunctionExprAST* I
 					}
 					else
 					{
-						ensureMsgf(!FunctionReferenceNode->RequiresVariableRemapping(), TEXT("Could not find variable %s in function reference %s variable map, in package %s\n"), *InnerVariableName.ToString(), *FunctionReferenceNode->GetNodePath(), *GetPackage()->GetPathName());
+						FRigVMGraphFunctionIdentifier LibraryPointer = FunctionReferenceNode->GetFunctionIdentifier();
+						const FString& LibraryPackagePath = LibraryPointer.GetNodeSoftPath().GetLongPackageName();
+						ensureMsgf(!FunctionReferenceNode->RequiresVariableRemapping(),
+							TEXT("Could not find variable %s in function reference %s variable map, in package %s\n. Library package is %s\n"),
+							*InnerVariableName.ToString(),
+							*FunctionReferenceNode->GetNodePath(),
+							*GetPackage()->GetPathName(),
+							*LibraryPackagePath);
 					}
 					const FRigVMOperand& OuterOperand = WorkData.PinPathToOperand->FindChecked(FString::Printf(TEXT("Variable::%s"), *OuterVariableName.ToString()));
 					Operand->RegisterIndex = OuterOperand.RegisterIndex;
@@ -2904,9 +3036,9 @@ bool URigVMCompiler::TraverseInlineFunction(const FRigVMInlineFunctionExprAST* I
 				// If Operand is an interface pin: replace the index and memory type
 				else if (const int32 FunctionInterfaceParameterIndex = GetOperandFunctionInterfaceParameterIndex(OperandsPinNames, FunctionCompilationData, *Operand); FunctionInterfaceParameterIndex != INDEX_NONE)
 				{
-					const FRigVMOperand& InterfaceOperand = InterfaceOperands[FunctionInterfaceParameterIndex];
-					Operand->MemoryType = InterfaceOperand.GetMemoryType();
-					Operand->RegisterIndex = static_cast<uint16>(InterfaceOperand.GetRegisterIndex());
+					InterfaceOperand = InterfaceOperands[FunctionInterfaceParameterIndex];
+					Operand->MemoryType = InterfaceOperand.MemoryType;
+					Operand->RegisterIndex = InterfaceOperand.RegisterIndex;
 				}
 				else
 				{
@@ -2919,41 +3051,64 @@ bool URigVMCompiler::TraverseInlineFunction(const FRigVMInlineFunctionExprAST* I
 				}
 
 				// For all operands, check to see if we need to add a property path
-				if (Operand->GetRegisterOffset() != INDEX_NONE)
+				if (Operand->GetRegisterOffset() != INDEX_NONE || InterfaceOperand.GetRegisterOffset() != INDEX_NONE)
 				{
-					FRigVMFunctionCompilationPropertyPath Description;
-					switch (OriginalMemoryType)
+					if (InterfaceOperand.GetRegisterOffset() != INDEX_NONE && Operand->GetRegisterOffset() == INDEX_NONE)
 					{
-						case ERigVMMemoryType::Work:
+						Operand->RegisterOffset = IntCastChecked<uint16>(InterfaceOperand.GetRegisterOffset());
+					}
+					else
+					{
+						FRigVMFunctionCompilationPropertyPath DescriptionFromFunction;
+						switch (OriginalOperand.MemoryType)
 						{
-							Description = FunctionCompilationData->WorkPropertyPathDescriptions[Operand->GetRegisterOffset()];
-							break;
+							case ERigVMMemoryType::Work:
+							{
+								DescriptionFromFunction = FunctionCompilationData->WorkPropertyPathDescriptions[Operand->GetRegisterOffset()];
+								break;
+							}
+							case ERigVMMemoryType::Literal:
+							{
+								DescriptionFromFunction = FunctionCompilationData->LiteralPropertyPathDescriptions[Operand->GetRegisterOffset()];
+								break;
+							}
+							case ERigVMMemoryType::External:
+							{
+								DescriptionFromFunction = FunctionCompilationData->ExternalPropertyPathDescriptions[Operand->GetRegisterOffset()];
+								break;
+							}
+							case ERigVMMemoryType::Debug:
+							{
+								DescriptionFromFunction = FunctionCompilationData->DebugPropertyPathDescriptions[Operand->GetRegisterOffset()];
+								break;
+							}
+							default:
+							{
+								checkNoEntry();
+							}
 						}
-						case ERigVMMemoryType::Literal:
+
+						if (InterfaceOperand.GetRegisterOffset() == INDEX_NONE)
 						{
-							Description = FunctionCompilationData->LiteralPropertyPathDescriptions[Operand->GetRegisterOffset()];
-							break;
+							Operand->RegisterOffset = IntCastChecked<uint16>(WorkData.FindOrAddPropertyPath(*Operand, DescriptionFromFunction.HeadCPPType, DescriptionFromFunction.SegmentPath));
 						}
-						case ERigVMMemoryType::External:
+						else
 						{
-							Description = FunctionCompilationData->ExternalPropertyPathDescriptions[Operand->GetRegisterOffset()];
-							break;
-						}
-						case ERigVMMemoryType::Debug:
-						{
-							Description = FunctionCompilationData->DebugPropertyPathDescriptions[Operand->GetRegisterOffset()];
-							break;
+							// in this case both the external operand and the operand within the function have a register offset.
+							// they need to be combined.
+							const FRigVMPropertyPathDescription& Description = WorkData.PropertyPathDescriptions.FindOrAdd(InterfaceOperand.GetMemoryType())[InterfaceOperand.GetRegisterOffset()];
+							const FString CombinedSegmentPath = URigVMPin::JoinPinPath(Description.SegmentPath, DescriptionFromFunction.SegmentPath);
+							Operand->RegisterOffset = IntCastChecked<uint16>(WorkData.FindOrAddPropertyPath(*Operand, Description.HeadCPPType, CombinedSegmentPath));
 						}
 					}
-					Operand->RegisterOffset = IntCastChecked<uint16>(WorkData.FindOrAddPropertyPath(*Operand, Description.HeadCPPType, Description.SegmentPath));
 				}
 
 				// Store correspondence between Function operand and New operands
-				check(!FunctionOperandToNewOperand.Contains(FunctionOperand) || FunctionOperandToNewOperand.FindChecked(FunctionOperand) == *Operand);
-				FunctionOperandToNewOperand.Add(FunctionOperand, *Operand);
+				check(!FunctionOperandToNewOperand.Contains(OriginalOperand) || FunctionOperandToNewOperand.FindChecked(OriginalOperand) == *Operand);
+				FunctionOperandToNewOperand.Add(OriginalOperand, *Operand);
 
 				// Also find the function debug operands and store correspondence to new debug operands
-				if (const TArray<FRigVMOperand>* FunctionDebugRegisters = FunctionCompilationData->OperandToDebugRegisters.Find(FunctionOperand))
+				if (const TArray<FRigVMOperand>* FunctionDebugRegisters = FunctionCompilationData->OperandToDebugRegisters.Find(OriginalOperand))
 				{
 					for (const FRigVMOperand& FunctionDebugRegister : *FunctionDebugRegisters)
 					{
@@ -2986,19 +3141,37 @@ bool URigVMCompiler::TraverseInlineFunction(const FRigVMInlineFunctionExprAST* I
 
 			if (WorkData.Settings.SetupNodeInstructionIndex)
 			{
-				if (const TArray<TWeakObjectPtr<UObject>>* Callstack = FunctionByteCode.GetCallstackForInstruction(i-InstructionIndexStart))
+				if (const TArray<TWeakObjectPtr<UObject>>* Callstack = FunctionByteCode.GetCallstackForInstruction(FunctionInstructionIndex))
 				{
 					if (Callstack->Num() > 1)
 					{
 						FRigVMCallstack InstructionCallstack = FuncRefCallstack;
 						InstructionCallstack.Stack.Append(&(*Callstack)[1], Callstack->Num()-1);
-						WorkData.VM->GetByteCode().SetSubject(i, InstructionCallstack.GetCallPath(), InstructionCallstack.GetStack());
+						ByteCode.SetSubject(i, InstructionCallstack.GetCallPath(), InstructionCallstack.GetStack());
 					}
 				}
 
 				// also store the instruction for the subject so that profiling can determine the cost of functions.
-				WorkData.VM->GetByteCode().AddInstructionForSubject(FunctionReferenceNode, i);
+				ByteCode.AddInstructionForSubject(FunctionReferenceNode, i);
 			}
+
+			// remap the input and output operands per instruction
+			TArray<FRigVMOperand> InputOperands, OutputOperands;
+			if (FunctionByteCode.InputOperandsPerInstruction.IsValidIndex(FunctionInstructionIndex))
+			{
+				for (const FRigVMOperand& Operand : FunctionByteCode.InputOperandsPerInstruction[FunctionInstructionIndex])
+				{
+					InputOperands.Add(FunctionOperandToNewOperand.FindChecked(Operand));
+				}
+			}
+			if (FunctionByteCode.OutputOperandsPerInstruction.IsValidIndex(FunctionInstructionIndex))
+			{
+				for (const FRigVMOperand& Operand : FunctionByteCode.OutputOperandsPerInstruction[FunctionInstructionIndex])
+				{
+					OutputOperands.Add(FunctionOperandToNewOperand.FindChecked(Operand));
+				}
+			}
+			ByteCode.SetOperandsForInstruction(Instruction, InputOperands, OutputOperands);
 		}
 
 		// Add all pin paths to operand from the function
@@ -3049,40 +3222,6 @@ bool URigVMCompiler::TraverseInlineFunction(const FRigVMInlineFunctionExprAST* I
 				WorkData.VM->OperandToDebugRegisters.Add(*NewOperand, NewValues);
 			}
 		}
-		
-
-#if WITH_EDITORONLY_DATA
-		TArray<FRigVMOperand> InputsOperands, OutputOperands;
-
-		int32 ArgumentIndex = 0;
-		for(const URigVMPin* InputPin : Node->GetPins())
-		{
-			if(InputPin->IsExecuteContext())
-			{
-				continue;
-			}
-
-			const FRigVMOperand& Operand = InterfaceOperands[ArgumentIndex++];
-
-			if(InputPin->GetDirection() == ERigVMPinDirection::Output || InputPin->GetDirection() == ERigVMPinDirection::IO)
-			{
-				OutputOperands.Add(Operand);
-			}
-
-			if(InputPin->GetDirection() != ERigVMPinDirection::Input && InputPin->GetDirection() != ERigVMPinDirection::IO)
-			{
-				continue;
-			}
-
-			InputsOperands.Add(Operand);
-		}
-
-		WorkData.VM->GetByteCode().SetOperandsForInstruction(
-			InstructionIndexStart,
-			FRigVMOperandArray(InputsOperands.GetData(), InputsOperands.Num()),
-			FRigVMOperandArray(OutputOperands.GetData(), OutputOperands.Num()));
-
-#endif
 	}
 
 	return true;
@@ -4361,6 +4500,32 @@ bool URigVMCompiler::ValidateNode(const FRigVMCompileSettings& InSettings, URigV
 		return true;
 	}
 	return false;
+}
+
+void URigVMCompiler::SetupPropertyPathsForFoldedCopies(const FRigVMNodeExprAST* InExpr, FRigVMCompilerWorkData& WorkData)
+{
+	// setup additional property paths needed for call externs accessing sub pin data directly
+	for(const TPair<int32, FString>& SegmentPathPair : InExpr->SegmentPathForChild)
+	{
+		const FRigVMExprAST* ChildExpr = InExpr->ChildAt(SegmentPathPair.Key);
+		check(ChildExpr);
+
+		if(ChildExpr->IsA(FRigVMExprAST::EType::CachedValue))
+		{
+			ChildExpr = ChildExpr->To<FRigVMCachedValueExprAST>()->GetVarExpr();
+		}
+
+		if(!ChildExpr->IsA(FRigVMExprAST::EType::Var))
+		{
+			continue;
+		}
+
+		const FRigVMVarExprAST* SourceVarExpr = GetSourceVarExpr(ChildExpr);
+		const FRigVMOperand RootOperand = WorkData.ExprToOperand.FindChecked(SourceVarExpr);
+		const FString HeadCPPType = SourceVarExpr->GetPin()->GetRootPin()->GetCPPType();
+
+		WorkData.FindOrAddPropertyPath(RootOperand, HeadCPPType, SegmentPathPair.Value);
+	}
 }
 
 void URigVMCompiler::ReportInfo(const FRigVMCompileSettings& InSettings, const FString& InMessage)

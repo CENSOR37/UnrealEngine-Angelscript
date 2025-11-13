@@ -115,6 +115,9 @@ public:
 
     // CTypeBase interface.
     UE_API virtual SmallDefinitionArray FindInstanceMember(const CSymbol& Name, EMemberOrigin Origin, const SQualifier& Qualifier, const CAstPackage* ContextPackage = nullptr, VisitStampType VisitStamp = CScope::GenerateNewVisitStamp()) const override;
+    virtual bool IsPersistable() const override { return false; }
+    virtual bool IsExplicitlyCastable() const override { return false; }
+    virtual bool IsExplicitlyConcrete() const override { return false; }
     virtual bool CanBeCustomAccessorDataType() const override { return false; };
 
     // CNominalType interface.
@@ -152,6 +155,8 @@ public:
     const CModule* GetModule() const { return &_Module; }
     CModule* GetModule() { return &_Module; }
     bool IsExplicitDefinition() const { return _bExplicitDefinition; }
+    void SetAvailableVersion(TOptional<uint64_t> InAvailableVersion) { _AvailableVersion = InAvailableVersion; }
+    const TOptional<uint64_t>& GetAvailableVersion() const { return _AvailableVersion; }
 
     // CScope interface
     virtual CSymbol GetScopeName() const override { return _Module.GetName(); }
@@ -164,6 +169,7 @@ public:
 private:
     CModule& _Module; // The module this part belongs to
     bool _bExplicitDefinition; // True for definition via module macro, false for definition via directory or VersePath component
+    TOptional<uint64_t> _AvailableVersion; // Used to ensure that all multi-part module parts have the same version. That is currently a requirement.
 };
 
 /**
@@ -235,6 +241,8 @@ public:
     // @available symbols
     CSymbol _MinUploadedAtFNVersion;
 
+    CSymbol _VersePath;
+
 private:
     CUTF8StringView _OperatorOpNamePrefix;
     CUTF8StringView _PrefixOpNamePrefix;
@@ -259,6 +267,8 @@ public:
 
     UE_API virtual SmallDefinitionArray FindDefinitions(const CSymbol& Name, EMemberOrigin, const SQualifier& Qualifier, const CAstPackage* ContextPackage, VisitStampType) const override;
 };
+
+using SSymbolDefinitionArray = TArrayG<const CDefinition*, TInlineElementAllocator<1>>;
 
 /**
  * Stores whole parsed semantic hierarchy/infrastructure
@@ -292,7 +302,7 @@ public:
     CChar32Type         _char32Type        {*this};
     CPathType           _pathType          {*this};
     CRangeType          _rangeType         {*this};
-    CTupleType _EmptyTupleType{ *this, {}, 0 };
+    CTupleType          _EmptyTupleType    {*this, {}, 0};
 
     // Non-globalTypes that have an alias
     const CTypeType* _typeType{nullptr};
@@ -317,6 +327,9 @@ public:
     UE_API const CFunction* GetTaskFunction() const;
     UE_API const CClass* GetTaskClass() const;
     UE_API const CTypeBase* InstantiateTaskType(const CTypeBase* TypeArgument);
+
+    // Leaderboard class
+    UE_API const CClassDefinition* GetLeaderboardClassDefinition() const;
 
     // Attribute classes
     CClass* _attributeClass{nullptr};
@@ -359,6 +372,7 @@ public:
     CClass* _persistableClass{nullptr};  // <persistable> - `struct` may be stored in a module-scoped `var` with `persistent` key
     CClass* _moduleScopedVarWeakMapKeyClass{nullptr}; // <module_scoped_var_weak_map_key> - allow use as module-scoped `var` `weak_map` key
     CClass* _rtfmAlwaysOpen{nullptr};    // @rtfm_always_open - this native function can always run in the open
+    CClass* _vmNoEffectToken{nullptr};   // @vm_no_effect_token - this native function can run without a concrete effect token
     CClass* _getterClass{nullptr};
     CClass* _setterClass{nullptr};
     CClass* _predictsClass{nullptr};     // <predicts> - data definition that should be accessible from <predicts> contexts
@@ -409,13 +423,19 @@ public:
         mutable TOptional<DefinitionType*> _CachedValue;
     };
 
-    TCachedIntrinsicDefinition<CClassDefinition> _editable{*this,"/Verse.org/Simulation/editable"};
-    TCachedIntrinsicDefinition<CClassDefinition> _editable_non_concrete{*this,"/Verse.org/Simulation/editable_non_concrete"};
+    TCachedIntrinsicDefinition<CClassDefinition> _editable{ *this,"/Verse.org/Simulation/editable" };
+    TCachedIntrinsicDefinition<CClassDefinition> _editable_non_concrete{ *this,"/Verse.org/Simulation/editable_non_concrete" };
 
-    TCachedIntrinsicDefinition<CClassDefinition> _import_as_attribute{*this,"/Verse.org/Native/import_as_attribute"};
-    TCachedIntrinsicDefinition<CFunction> _import_as{*this,"/Verse.org/Native/import_as"};
+    TCachedIntrinsicDefinition<CClassDefinition> _import_as_attribute{ *this,"/Verse.org/Native/import_as_attribute" };
+    TCachedIntrinsicDefinition<CFunction> _import_as{ *this,"/Verse.org/Native/import_as" };
 
-    TCachedIntrinsicDefinition<CClassDefinition> _doc_attribute{*this,"/Verse.org/Native/doc_attribute"};
+    TCachedIntrinsicDefinition<CClassDefinition> _doc_attribute{ *this,"/Verse.org/Native/doc_attribute" };
+
+    TCachedIntrinsicDefinition<CClassDefinition> _message_class{ *this,"/Verse.org/Verse/message" };
+
+    TCachedIntrinsicDefinition<CClassDefinition> _agent_class{ *this, "/Verse.org/Simulation/agent" };
+
+    TCachedIntrinsicDefinition<CClassDefinition> _replicated{ *this, "/Verse.org/Temporary/EpicGamesRestricted/Network/replicated_attribute" };
 
     // Intrinsic functions.
     CFunction* _ComparableEqualOp{nullptr};
@@ -463,14 +483,20 @@ public:
     CFunction* _ArrayAddAssignOp{nullptr};
     CFunction* _ArrayLength{nullptr};
     CFunction* _ArrayCallOp{nullptr};
-    CFunction* _ArrayRefCallOp{nullptr};
+    CFunction* _ArrayRefCallOp0{nullptr};
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+    CFunction* _ArrayRefCallOp1{nullptr};
+#endif
 
     CFunction* _MapRefCallOp{nullptr};
     CFunction* _MapLength{nullptr};
     CFunction* _MapConcatenateMaps{nullptr};
 
     CFunction* _WeakMapCallOp{nullptr};
-    CFunction* _WeakMapRefCallOp{nullptr};
+    CFunction* _WeakMapRefCallOp0{nullptr};
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+    CFunction* _WeakMapRefCallOp1{nullptr};
+#endif
     CFunction* _WeakMapOp{nullptr};
 
     CFunction* _LogicQueryOp{nullptr};
@@ -531,20 +557,30 @@ public:
     UE_API CSnippet* FindSnippet(const CUTF8StringView& NameStr) const;
 
     UE_API CArrayType& GetOrCreateArrayType(const CTypeBase* ElementType);
+    
     UE_API CGeneratorType& GetOrCreateGeneratorType(const CTypeBase* ElementType);
+    
     UE_API CMapType& GetOrCreateMapType(const CTypeBase* KeyType, const CTypeBase* ValueType);
     UE_API CMapType& GetOrCreateWeakMapType(const CTypeBase& KeyType, const CTypeBase& ValueType);
     UE_API CMapType& GetOrCreateMapType(const CTypeBase& KeyType, const CTypeBase& ValueType, bool bWeak);
+    
     UE_API CPointerType& GetOrCreatePointerType(const CTypeBase* NegativeValueType, const CTypeBase* PositiveValueType);
+    
     UE_API CReferenceType& GetOrCreateReferenceType(const CTypeBase* NegativeValueType, const CTypeBase* PositiveValueType);
+    
     UE_API COptionType& GetOrCreateOptionType(const CTypeBase* ValueType);
-    UE_API CTypeType& GetOrCreateTypeType(const CTypeBase* NegativeType, const CTypeBase* PositiveType, const ERequiresCastable RequiresCastable = ERequiresCastable::Positive);
+    
+    UE_API CTypeType& GetOrCreateTypeType(const CTypeBase* NegativeType, const CTypeBase* PositiveType);
     UE_API CTypeType& GetOrCreateSubtypeType(const CTypeBase* PositiveType);
-    UE_API CTypeType& GetOrCreateCastableSubtypeType(const CTypeBase* PositiveType);
+
+    CCastableType& GetOrCreateCastableType(const CTypeBase& SuperType);
+    CConcreteType& GetOrCreateConcreteType(const CTypeBase& SuperType);
+
     UE_API CTupleType& GetOrCreateTupleType(CTupleType::ElementArray&& Elements);
     UE_API CTupleType& GetOrCreateTupleType(
         CTupleType::ElementArray&& Elements,
         int32_t FirstNamedIndex);
+    
     UE_API CNamedType& GetOrCreateNamedType(
         CSymbol Name,
         const CTypeBase* ValueType,
@@ -561,9 +597,7 @@ public:
 
     UE_API CFlowType& CreateFlowType(ETypePolarity);
     UE_API CFlowType& CreateFlowType(ETypePolarity, const CTypeBase*);
-
     CFlowType& CreateNegativeFlowType() { return CreateFlowType(ETypePolarity::Negative, &_anyType); }
-
     CFlowType& CreatePositiveFlowType() { return CreateFlowType(ETypePolarity::Positive, &_falseType); }
 
     UE_API CInstantiatedClass& CreateInstantiatedClass(const CClass&, ETypePolarity, TArray<STypeVariableSubstitution>);
@@ -624,6 +658,8 @@ public:
 
     UE_API TOptional<TArray<const CClass*>> ConvertEffectSetToEffectClasses(const SEffectSet& EffectSet, const SEffectSet& DefaultEffectSet) const;
 
+    UE_API const SSymbolDefinitionArray* GetDefinitionsBySymbol(CSymbol Symbol) const;
+
 #if WITH_VERSE_BPVM
     UE_API const CTupleType* GetProfileLocusType();
     UE_API const CTupleType* GetProfileDataType();
@@ -632,6 +668,7 @@ public:
 private:
     friend class CScope;
     friend class CLogicalScope;
+    friend class CDefinition;
 
     // Snippets
     TURefSet<CSnippet, CSymbol> _Snippets;
@@ -656,6 +693,12 @@ private:
 
     // Type types
     TURefSet<CTypeType, CTypeType::Key> _TypeTypes;
+
+    // Castable types
+    TURefSet<CCastableType, CCastableType::Key> _CastableTypes;
+
+    // Concrete types
+    TURefSet<CConcreteType, CConcreteType::Key> _ConcreteTypes;
 
     // Named argument types
     TURefSet<CNamedType, CNamedType::Key> _NamedTypes;
@@ -685,6 +728,9 @@ private:
     // A cached reference to the task(t) function.
     mutable CFunction* _taskFunction{nullptr};
 
+    // A cached reference to the leaderboard class.
+    mutable CClassDefinition* _leaderboardClassDefinition{ nullptr };
+
     int32_t _NumFunctions{0};
 
     // We choose between these effects tables based on the UploadedAtFNVersion. If we end up versioning this
@@ -703,6 +749,8 @@ private:
     UE_API const TMap<const CClass*, SEffectDescriptor>& GetEffectDescriptorTableForVersion(uint32_t UploadedAtFNVersion) const;
 
     mutable TMap<SCachedEffectSetToEffectClassesKey, TArray<const CClass*>> _CachedEffectSetToEffectClasses;
+
+    TMap<CSymbol, SSymbolDefinitionArray> _SymbolMap;
 
 #if WITH_VERSE_BPVM
     // Caches of some profiling data structures

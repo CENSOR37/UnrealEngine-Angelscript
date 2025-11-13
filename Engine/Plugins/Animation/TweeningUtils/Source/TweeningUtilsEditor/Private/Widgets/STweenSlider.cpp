@@ -12,6 +12,14 @@
 
 namespace UE::TweeningUtilsEditor
 {
+class FScopedDisableThrottle : public FNoncopyable
+{
+public:
+
+	FScopedDisableThrottle() { FSlateThrottleManager::Get().DisableThrottle(true); }
+	~FScopedDisableThrottle(){ FSlateThrottleManager::Get().DisableThrottle(false); }
+};
+	
 struct FSliderWidgetData
 {
 	/** Contains all values required for drawing the slider. */
@@ -32,10 +40,15 @@ struct FSliderWidgetData
 
 		/** Used to determine whether the slider value changes this tick. */
 		float LastSliderPosition = 0.5f;
+
+		/** Set when a drag is detected. Makes sure that dragging the slider updates the viewport in realtime if the slide is in a menu. */
+		TOptional<FScopedDisableThrottle> ScopedPreventThrottle;
 		
 		explicit FDelayedDragData(const FVector2D& InInitialPosition, const FKey& InEffectiveKey)
 			: DelayedDrag(InInitialPosition, InEffectiveKey)
 		{}
+
+		void EnterResponsiveMode() { ScopedPreventThrottle.Emplace(); }
 	};
 	/** Data valid while the mouse button is down. */
 	TOptional<FDelayedDragData> DragData;
@@ -64,12 +77,19 @@ static float AsymmetricToSymmetric(float InValue) { return InValue * 2.0 - 1.0; 
 /** Converts [-1,1] to [0,1] */
 static float SymmetricToAsymmetric(float InValue) { return (InValue + 1) / 2.0; }
 	
-static float GetSliderPosition(const FTweenWidgetArgs& InWidgetArgs, float InFallback)
+static float ReconcileSliderPositionOverride(const FTweenWidgetArgs& InWidgetArgs, float InFallback, FTweenSliderDrawArgs& InArgs)
 {
 	const bool bHasOverride = InWidgetArgs.OverrideSliderPositionAttr.IsBound() || InWidgetArgs.OverrideSliderPositionAttr.IsSet();
-	const TOptional<float> OverrideValue = bHasOverride
-		? InWidgetArgs.OverrideSliderPositionAttr.Get() : TOptional<float>();
-	return OverrideValue ? SymmetricToAsymmetric(*OverrideValue) : InFallback;
+	const TOptional<float> OverrideValue = bHasOverride ? InWidgetArgs.OverrideSliderPositionAttr.Get() : TOptional<float>();
+	if (OverrideValue.IsSet())
+	{
+		// While overriding the slider value, something external is driving it... we want to draw its indicators as if it was being driven by mouse.
+		InArgs.bDrawButtonPressed = true;
+		InArgs.bIsDragging = true;
+		InArgs.HoverState.bIsSliderHovered = true;
+		return SymmetricToAsymmetric(*OverrideValue);
+	}
+	return InFallback;
 }
 
 	
@@ -146,7 +166,7 @@ FReply STweenSlider::OnMouseButtonDown(const FGeometry& InGeometry, const FPoint
 		Pimpl->DragData->DelayedDrag.ForceDragStart();
 		UpdateLastMousePositionOnSlider(InGeometry, InMouseEvent.GetScreenSpacePosition());
 		Pimpl->TargetSliderPosition = Pimpl->LastMousePositionOnSliderBar;
-		OnSliderDragStartedDelegate.ExecuteIfBound();
+		OnStartDragOp();
 	}
 	
 	return FReply::Handled().CaptureMouse(SharedThis(this)).PreventThrottling();
@@ -168,7 +188,7 @@ FReply STweenSlider::OnMouseButtonUp(const FGeometry& InGeometry, const FPointer
 	if (Pimpl->DragData)
 	{
 		Pimpl->DragData.Reset();
-		OnSliderDragStoppedDelegate.ExecuteIfBound();
+		OnSliderDragStoppedDelegate.ExecuteIfBound();;
 		
 		Pimpl->AnimatedCurrentSliderPosition = 0.5f;
 		Pimpl->TargetSliderPosition = 0.5f;
@@ -198,7 +218,7 @@ FReply STweenSlider::OnMouseMove(const FGeometry& InGeometry, const FPointerEven
 		const bool bHasStarted = Pimpl->DragData->DelayedDrag.AttemptDragStart(InMouseEvent);
 		if (bHasStarted)
 		{
-			OnSliderDragStartedDelegate.ExecuteIfBound();
+			OnStartDragOp();
 		}
 
 		if (IsDragging())
@@ -209,7 +229,8 @@ FReply STweenSlider::OnMouseMove(const FGeometry& InGeometry, const FPointerEven
 		return FReply::Handled()
 			.CaptureMouse(SharedThis(this))
 			// Locking the mouse gives the user instant feedback about having reached the end of the slider range.
-			.LockMouseToWidget(SharedThis(this));
+			.LockMouseToWidget(SharedThis(this))
+			.PreventThrottling();
 	}
 
 	// Hover state needs to updated for OnPaint (don't update it in OnPaint because Slate shifts InGeometry in OnPaint, which messes up hovering computations)
@@ -279,21 +300,21 @@ int32 STweenSlider::OnPaint(
 	) const
 {
 	const bool bIsMouseButtonDown = IsMouseDown();
-	const bool bIsDragging = IsDragging();
 	FTweenWidgetArgs& WidgetArgs = Pimpl->WidgetArgs;
 	FTweenSliderHoverState& HoverState = Pimpl->HoverState;
 	
 	TArray<float> NormalizedPositions;
 	FTweenSliderDrawArgs DrawArgs;
 	
-	DrawArgs.bDrawButtonPressed = bIsDragging
+	DrawArgs.bIsDragging = IsDragging();
+	DrawArgs.bDrawButtonPressed = DrawArgs.bIsDragging
 		|| (bIsMouseButtonDown && HoverState.bIsSliderHovered)
 		|| (bIsMouseButtonDown && HoverState.HoveredPointIndex);
-	DrawArgs.bIsDragging = bIsDragging;
 	DrawArgs.HoverState = HoverState;
 	
 	const float SliderPosition = DrawArgs.bDrawButtonPressed
-		? Pimpl->AnimatedCurrentSliderPosition : GetSliderPosition(WidgetArgs, Pimpl->AnimatedCurrentSliderPosition);
+		? Pimpl->AnimatedCurrentSliderPosition : ReconcileSliderPositionOverride(WidgetArgs, Pimpl->AnimatedCurrentSliderPosition, DrawArgs);
+	
 	GetBarGeometry(InAllottedGeometry, WidgetArgs, DrawArgs.BarArea);
 	GetSliderButtonGeometry(
 		SliderPosition, InAllottedGeometry, WidgetArgs, DrawArgs.SliderArea, DrawArgs.IconArea
@@ -302,10 +323,10 @@ int32 STweenSlider::OnPaint(
 		InAllottedGeometry, WidgetArgs, HoverState, bIsMouseButtonDown, DrawArgs.Points, DrawArgs.PointTypes, NormalizedPositions
 		);
 	
-	if (bIsDragging)
+	if (DrawArgs.bIsDragging)
 	{
-		GetPassedPointStates(NormalizedPositions, Pimpl->AnimatedCurrentSliderPosition, DrawArgs.PassedPoints);
-		GetDragValueIndicationGeometry(InAllottedGeometry, WidgetArgs, Pimpl->AnimatedCurrentSliderPosition, DrawArgs.DragValueIndication);
+		GetPassedPointStates(NormalizedPositions, SliderPosition, DrawArgs.PassedPoints);
+		GetDragValueIndicationGeometry(InAllottedGeometry, WidgetArgs, SliderPosition, DrawArgs.DragValueIndication);
 	}
 	
 	return DrawTweenSlider(DrawArgs, WidgetArgs, OutDrawElements, InLayerId, InWidgetStyle);
@@ -335,6 +356,12 @@ bool STweenSlider::IsDragging() const
 	return Pimpl->DragData && Pimpl->DragData->DelayedDrag.IsDragging(); 
 }
 
+void STweenSlider::OnStartDragOp() const
+{
+	Pimpl->DragData->EnterResponsiveMode();
+	OnSliderDragStartedDelegate.ExecuteIfBound();
+}
+
 void STweenSlider::HandlePickValueOfCurrentlyHoveredPoint(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) const
 {
 	FTweenWidgetArgs& WidgetArgs = Pimpl->WidgetArgs;
@@ -349,9 +376,9 @@ void STweenSlider::HandlePickValueOfCurrentlyHoveredPoint(const FGeometry& InGeo
 	const int32 HoverIndex = HoverState.HoveredPointIndex.Get(INDEX_NONE);
 	if (PointValues.IsValidIndex(HoverIndex))
 	{
-		OnPointValuePickedDelegate.ExecuteIfBound(
-			AsymmetricToSymmetric(PointValues[HoverIndex])
-			);
+		// TODO UE-282985: If this widget is in a menu, then Slate will throttle and prevent the viewport from updating.
+		// Simply disable throttling for 1 frame does not work.
+		OnPointValuePickedDelegate.ExecuteIfBound(AsymmetricToSymmetric(PointValues[HoverIndex]));
 	}
 }
 

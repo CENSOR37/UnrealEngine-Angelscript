@@ -12,8 +12,8 @@
 #define CHECK_JNI_RESULT(Id) \
 if (Id == 0) \
 { \
-	if (bIsOptional) { JEnv->ExceptionClear(); } \
-	else { JEnv->ExceptionDescribe(); checkf(Id != 0, TEXT("Failed to find " #Id)); } \
+	if (!bIsOptional) { JEnv->ExceptionDescribe(); checkf(Id != 0, TEXT("Failed to find " #Id)); } \
+	JEnv->ExceptionClear(); \
 }
 #endif
 
@@ -49,7 +49,7 @@ void FJavaAndroidMediaPlayer::AddMediaDataSourcePtr(int64 Identifier, TSharedPtr
 	AllMediaDataSources.Add(Identifier, MediaDataSource);
 }
 
-JNI_METHOD int32 Java_com_epicgames_unreal_MediaPlayer14_nativeReadAt(JNIEnv* jenv, jobject thiz, jlong Identifier, jlong Position, jobject Buffer, jint Offset, jint Count)
+jint JNICALL UE::Jni::FMediaPlayer14::nativeReadAt(JNIEnv* jenv, jobject thiz, jlong Identifier, jlong Position, Nio::FByteBuffer* Buffer, jint Offset, jint Count)
 {
 	//FPlatformMisc::LowLevelOutputDebugStringf(TEXT("MediaPlayer14_ReadAt(%llu, %llu, , %d, %d)"), Identifier, Position, Offset, Count);
 
@@ -126,8 +126,8 @@ static FAutoConsoleVariableRef CVarAndroidEnableMediaPlayerBRIR(
 	TEXT("Determines how the Android Media Player handles video frame data. True for using ImageReader/HardwareBuffer. False for copying data through the CPU memory. (Default: true)"),
 	ECVF_Default);
 
-FJavaAndroidMediaPlayer::FJavaAndroidMediaPlayer(bool swizzlePixels, bool vulkanRenderer, bool needTrackInfo)
-	: FJavaClassObject(GetClassName(), "(ZZZ)V", swizzlePixels, vulkanRenderer, needTrackInfo)
+FJavaAndroidMediaPlayer::FJavaAndroidMediaPlayer(bool swizzlePixels, bool vulkanRenderer, bool needTrackInfo, bool forceBitmapRenderLegacy)
+	: TClassObject{swizzlePixels, vulkanRenderer, needTrackInfo}
 	, GetDurationMethod(GetClassMethod("getDuration", "()I"))
 	, ResetMethod(GetClassMethod("reset", "()V"))
 	, GetCurrentPositionMethod(GetClassMethod("getCurrentPosition", "()I"))
@@ -177,7 +177,7 @@ FJavaAndroidMediaPlayer::FJavaAndroidMediaPlayer(bool swizzlePixels, bool vulkan
 		SelectTrackMethod = GetClassMethod("selectTrack", "(I)V");
 	}
 
-	BRSelection = BitmapRendererSelection::Unknown;
+	BRSelection = forceBitmapRenderLegacy ? BitmapRendererSelection::Legacy : BitmapRendererSelection::Unknown;
 	UsingVulkanRenderer = vulkanRenderer && FAndroidMisc::ShouldUseVulkan();
 
 	JNIEnv* JEnv = FAndroidApplication::GetJavaEnv();
@@ -382,19 +382,11 @@ void FJavaAndroidMediaPlayer::SetAudioVolume(float Volume)
 	CallMethod<void>(SetAudioVolumeMethod, Volume);
 }
 
-bool ForceAndroidBitmapRendererLegacy = false;
-
 /** This function has to be called before calling any GetVideoLastXXXXXXX() functions */
 void FJavaAndroidMediaPlayer::SelectBitmapRenderer()
 {
 	if (BRSelection == BitmapRendererSelection::Unknown)
 	{
-		if (ForceAndroidBitmapRendererLegacy)
-		{
-			BRSelection = BitmapRendererSelection::Legacy;
-			ForceAndroidBitmapRendererLegacy = false;
-		}
-		else
 		if (UsingVulkanRenderer)
 		{
 			if (AndroidEnableMediaPlayerBRIR && FAndroidMisc::IsExternalMemoryAndroidHardwareBufferExtensionLoaded())

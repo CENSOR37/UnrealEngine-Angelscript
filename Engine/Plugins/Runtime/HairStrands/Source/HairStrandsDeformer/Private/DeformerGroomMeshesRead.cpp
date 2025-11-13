@@ -13,6 +13,8 @@
 #include "SystemTextures.h"
 #include "SkeletalRenderPublic.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DeformerGroomMeshesRead)
+
 FString UOptimusGroomMeshesReadDataInterface::GetDisplayName() const
 {
 	return TEXT("Groom Meshes");
@@ -27,6 +29,7 @@ TArray<FOptimusCDIPinDefinition> UOptimusGroomMeshesReadDataInterface::GetPinDef
 	// Bones buffers
 	Defs.Add({ "NumMeshesBones",   "ReadNumBones", false, "NumMeshesBones" });
 	Defs.Add({ "BoneTransformMatrix", "ReadBoneTransformMatrix", MeshesBones,   "ReadNumBones", true, "BoneTransformMatrix"  });
+	Defs.Add({ "BindTransformMatrix", "ReadBindTransformMatrix", MeshesBones,   "ReadNumBones", true, "BindTransformMatrix" });
 
 	return Defs;
 }
@@ -49,11 +52,16 @@ void UOptimusGroomMeshesReadDataInterface::GetSupportedInputs(TArray<FShaderFunc
 		.SetName(TEXT("ReadBoneTransformMatrix"))
 		.AddReturnType(EShaderFundamentalType::Float, 3, 4)
 		.AddParam(EShaderFundamentalType::Uint);
+
+	OutFunctions.AddDefaulted_GetRef()
+		.SetName(TEXT("ReadBindTransformMatrix"))
+		.AddReturnType(EShaderFundamentalType::Float, 3, 4)
+		.AddParam(EShaderFundamentalType::Uint);
 }
 
 BEGIN_SHADER_PARAMETER_STRUCT(FOptimusGroomMeshesReadParameters, )
 	SHADER_PARAMETER(uint32, NumBones)
-	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<float4>, BoneTransformMatrices)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, BoneTransformMatrices)
 END_SHADER_PARAMETER_STRUCT()
 
 void UOptimusGroomMeshesReadDataInterface::GetShaderParameters(TCHAR const* UID, FShaderParametersMetadataBuilder& InOutBuilder, FShaderParametersMetadataAllocations& InOutAllocations) const
@@ -99,7 +107,7 @@ FComputeDataProviderRenderProxy* UOptimusGroomMeshesReadDataProvider::GetRenderP
 
 FOptimusGroomMeshesReadDataProviderProxy::FOptimusGroomMeshesReadDataProviderProxy(UMeshComponent* MeshComponent)
 {
-	UE::Groom::Private::GatherGroupSkelmeshes(MeshComponent, SkeletalMeshObjects, SkeletalMeshTransforms, BonesRefToLocals, GroupInstances);
+	UE::Groom::Private::GatherGroupSkelmeshes(MeshComponent, SkeletalMeshObjects, SkeletalMeshTransforms, BonesRefToLocals, BindTransforms, GroupInstances);
 }
 
 bool FOptimusGroomMeshesReadDataProviderProxy::IsValid(FValidationData const& InValidationData) const
@@ -116,12 +124,11 @@ bool FOptimusGroomMeshesReadDataProviderProxy::IsValid(FValidationData const& In
 	return true;
 }
 
-static void CreateInternalBuffers(const FSkeletalMeshObject* SkeletalMeshObject, const FMatrix44f& SkeletalMeshTransform, const TArray<FMatrix44f>& BoneRefToLocals,
+static void CreateInternalBuffers(const FSkeletalMeshObject* SkeletalMeshObject, const FMatrix44f& SkeletalMeshTransform, const TArray<FMatrix44f>& BoneRefToLocals, const TArray<FMatrix44f>& BindTransforms,
 	const FHairGroupInstance* GroupInstance, FRDGBuilder& GraphBuilder, TArray<FRDGBufferSRVRef>& AttributeResources)
 {
 	if(SkeletalMeshObject && GroupInstance)
 	{
-		//const TArray<FMatrix44f>& BoneRefToLocals = SkeletalMeshObject->GetReferenceToLocalMatrices();
 		const FString BufferName("Hair.Deformer.Strands.BoneTransformMatrices");
 		if(FHairStrandsDeformedResource* DeformedResource = GroupInstance->Strands.DeformedResource)
 		{
@@ -137,7 +144,7 @@ static void CreateInternalBuffers(const FSkeletalMeshObject* SkeletalMeshObject,
 			else
 			{
 				TransientBuffer = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(
-					sizeof(FVector4f), BoneRefToLocals.Num() * 3 ), *BufferName);
+					sizeof(FVector4f), BoneRefToLocals.Num() * 3 * 2), *BufferName);
 				ExternalBuffer = &DeformedResource->ExternalBuffers.Add(BufferName);
 				
 				ExternalBuffer->Buffer = GraphBuilder.ConvertToExternalBuffer(TransientBuffer);
@@ -147,8 +154,9 @@ static void CreateInternalBuffers(const FSkeletalMeshObject* SkeletalMeshObject,
 				const int32 NumBones = BoneRefToLocals.Num();
 	
 				TArray<FVector4f> BoneVectors;
-				BoneVectors.Init(FVector4f::Zero(), NumBones * 3);
+				BoneVectors.Init(FVector4f::Zero(), NumBones * 3 * 2);
 
+				// Bone transforms
 				int32 VectorIndex = 0;
 				for(int32 BoneIndex = 0; BoneIndex < NumBones; ++BoneIndex)
 				{
@@ -157,6 +165,16 @@ static void CreateInternalBuffers(const FSkeletalMeshObject* SkeletalMeshObject,
 					 
 					VectorIndex += 3;
 				}
+
+				// Bind transforms
+				for (int32 BoneIndex = 0; BoneIndex < NumBones; ++BoneIndex)
+				{
+					const FMatrix44f LocalMatrix = BindTransforms[BoneIndex] * SkeletalMeshTransform;
+					LocalMatrix.To3x4MatrixTranspose(static_cast<float*>(&BoneVectors[VectorIndex].X));
+
+					VectorIndex += 3;
+				}
+
 				GraphBuilder.QueueBufferUpload(TransientBuffer, BoneVectors.GetData(),
 					sizeof(FVector4f) * BoneVectors.Num(), ERDGInitialDataFlags::None);
 			}
@@ -174,7 +192,7 @@ void FOptimusGroomMeshesReadDataProviderProxy::AllocateResources(FRDGBuilder& Gr
 	int32 SkelIndex = 0;
 	for (const FSkeletalMeshObject* SkeletalMeshObject : SkeletalMeshObjects)
 	{
-		CreateInternalBuffers(SkeletalMeshObject, SkeletalMeshTransforms[SkelIndex], BonesRefToLocals[SkelIndex], GroupInstances[SkelIndex], GraphBuilder, BoneMatricesResources);
+		CreateInternalBuffers(SkeletalMeshObject, SkeletalMeshTransforms[SkelIndex], BonesRefToLocals[SkelIndex], BindTransforms[SkelIndex], GroupInstances[SkelIndex], GraphBuilder, BoneMatricesResources);
 		++SkelIndex;
 	}
 }

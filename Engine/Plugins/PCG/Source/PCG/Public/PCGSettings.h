@@ -6,6 +6,7 @@
 #include "PCGDebug.h"
 #include "PCGElement.h"
 #include "PCGPin.h"
+#include "Data/Registry/PCGDataType.h"
 #include "Elements/PCGActorSelector.h"
 #include "Utils/PCGPreconfiguration.h"
 #include "Tests/Determinism/PCGDeterminismSettings.h"
@@ -22,6 +23,7 @@ class UPCGComputeKernel;
 class UPCGGraph;
 class UPCGNode;
 class UPCGSettings;
+class UPropertyBag;
 struct FPCGGPUCompilationContext;
 struct FPCGKernelEdge;
 struct FPCGPinProperties;
@@ -111,6 +113,21 @@ struct FPCGSettingsOverridableParam
 	UPROPERTY()
 	bool bHasNameClash = false;
 
+	/** Whether this overridable param is supported on the GPU. */
+	UPROPERTY()
+	bool bSupportsGPU = false;
+
+	/** Whether this overridable param requires a readback to CPU when overridden on the GPU. Necessary for params which can drive CPU logic during
+	 * ComputeGraph dispatch, for example any params that affect thread counts, buffer sizes, data descriptions, etc.
+	 */
+	UPROPERTY()
+	bool bRequiresGPUReadback = false;
+
+#if WITH_EDITORONLY_DATA
+	UPROPERTY()
+	EPCGMetadataTypes UnderlyingType = EPCGMetadataTypes::Unknown;
+#endif // WITH_EDITORONLY_DATA
+
 	bool HasAliases() const { return !MapOfAliases.IsEmpty(); }
 
 	// Transient
@@ -129,14 +146,30 @@ struct FPCGSettingsOverridableParam
 #endif // WITH_EDITOR
 };
 
+USTRUCT()
+struct FPCGDataTypeInfoSettings : public FPCGDataTypeInfo
+{
+	GENERATED_BODY()
+
+	PCG_DECLARE_LEGACY_TYPE_INFO(EPCGDataType::Settings);
+
+#if WITH_EDITOR
+	virtual bool Hidden() const override { return true; }
+#endif // WITH_EDITOR
+};
+
 UCLASS(MinimalAPI, Abstract)
 class UPCGSettingsInterface : public UPCGData
 {
 	GENERATED_BODY()
 
 public:
-	UE_API virtual UPCGSettings* GetSettings() PURE_VIRTUAL(UPCGSettingsInterface::GetSettings, return nullptr;);
-	UE_API virtual const UPCGSettings* GetSettings() const PURE_VIRTUAL(UPCGSettingsInterface::GetSettings, return nullptr;);
+	// ~Begin UPCGData interface
+	PCG_ASSIGN_DEFAULT_TYPE_INFO(FPCGDataTypeInfoSettings)
+	// ~End UPCGData interface
+	
+	virtual UPCGSettings* GetSettings() PURE_VIRTUAL(UPCGSettingsInterface::GetSettings, return nullptr;);
+	virtual const UPCGSettings* GetSettings() const PURE_VIRTUAL(UPCGSettingsInterface::GetSettings, return nullptr;);
 
 	UE_API bool IsInstance() const;
 	/** Dedicated method to change enable state because some nodes have more complex behavior on enable/disable (such as subgraphs) */
@@ -162,10 +195,10 @@ public:
 	bool bDebug = false;
 
 #if WITH_EDITORONLY_DATA
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Debug, meta = (ShowOnlyInnerProperties))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Debug, meta = (ShowOnlyInnerProperties, PCGNoHash))
 	FPCGDebugVisualizationSettings DebugSettings;
 
-	/** If a debugger is attached, triggers a breakpoint inside IPCGElement::Execute(). Editor only. Transient. */
+	/** If a debugger is attached, a breakpoint will be triggered in the execution code to enable debugging. Only applies when inspecting a debug object. Transient and Editor-only. */
 	UPROPERTY(Transient, DuplicateTransient, EditAnywhere, BlueprintReadWrite, Category = Debug, AdvancedDisplay, meta = (DisplayName = "Break In Debugger", EditCondition = bDisplayDebuggingProperties, EditConditionHides, HideEditConditionToggle))
 	bool bBreakDebugger = false;
 
@@ -183,13 +216,12 @@ class UPCGSettings : public UPCGSettingsInterface
 {
 	GENERATED_BODY()
 
-	friend class FPCGSettingsObjectCrc;
+	friend class FPCGSettingsHashPolicy;
 	friend class UPCGSettingsInterface;
 	friend struct FPCGContext;
 
 public:
 	// ~Begin UPCGData interface
-	virtual EPCGDataType GetDataType() const override { return EPCGDataType::Settings; }
 	UE_API virtual void AddToCrc(FArchiveCrc32& Ar, bool bFullDataCrc) const override;
 	// ~End UPCGData interface
 
@@ -226,8 +258,15 @@ public:
 	/** Whether this node can deactivate its output pins during execution, which can dynamically cull downstream nodes. */
 	virtual bool OutputPinsCanBeDeactivated() const { return false; }
 
-	/** Bitwise union of the allowed types of each incident edge on pin. Returns None if no common bits, or no edges. */
+	UE_DEPRECATED(5.7, "Use GetTypeUnionIDOfIncidentEdges version")
 	UE_API EPCGDataType GetTypeUnionOfIncidentEdges(const FName& PinLabel) const;
+
+	/** Bitwise union of the allowed types of each incident edge on pin. Returns None if no common bits, or no edges. */
+	UFUNCTION(BlueprintCallable, Category="Settings|DynamicPins")
+	UE_API FPCGDataTypeIdentifier GetTypeUnionIDOfIncidentEdges(const FName& PinLabel) const;
+
+	/** Bitwise union of the allowed types of each incident edge on pin. Returns None if no common bits, or no edges. */
+	UE_API FPCGDataTypeIdentifier GetTypeUnionIDOfAllIncidentEdges(TConstArrayView<FName> PinLabels) const;
 
 	// Internal functions, should not be used by any user.
 	// Return a different subset for input/output pin properties, in case of a default object.
@@ -312,6 +351,9 @@ public:
 	/** Returns whether the execution dependency pin can be configured to be used for culling. */
 	UFUNCTION()
 	bool CanUseExecutionDependencyPinForCulling() const;
+
+	/** Overridable function for child classes to have a node title sanitization when the title of a node changes. Return true if the name has changed. */
+	virtual bool SanitizeNodeTitle(FName& InOutName) const { return false; }
 #endif // WITH_EDITOR
 
 	/** Derived classes can implement this to expose additional information or context, such as an asset in use by the node. */
@@ -340,7 +382,7 @@ public:
 	virtual bool IsInputPinRequiredByExecution(const UPCGPin* InPin) const { return InPin && InPin->Properties.IsRequiredPin(); }
 
 	/** Returns true if InPin is in use by node (assuming node enabled). Can be used to communicate when a pin is not in use to user. */
-	virtual bool IsPinUsedByNodeExecution(const UPCGPin* InPin) const { return true; }
+	UE_API virtual bool IsPinUsedByNodeExecution(const UPCGPin* InPin) const;
 
 	/** True if we know prior to execution that the given pin will be active (not on inactive branch). */
 	virtual bool IsPinStaticallyActive(const FName& OutputPinLabel) const { return true; }
@@ -356,10 +398,13 @@ public:
 	/** By default, the first non-Advanced pin that supports pass-through will be selected. */
 	UE_API virtual bool DoesPinSupportPassThrough(UPCGPin* InPin) const;
 
+	UE_DEPRECATED(5.7, "Use GetCurrentPinTypesID version")
+	UE_API virtual EPCGDataType GetCurrentPinTypes(const UPCGPin* InPin) const;
+	
 	/** Returns the current pin types, which can either be the static types from the pin properties, or a dynamic type based on connected edges.
 	* By default we set output pin types to the union of the default input pin incident edge types, if it is dynamic and the default input exists.
 	*/
-	UE_API virtual EPCGDataType GetCurrentPinTypes(const UPCGPin* InPin) const;
+	UE_API virtual FPCGDataTypeIdentifier GetCurrentPinTypesID(const UPCGPin* InPin) const;
 
 	/** Convert this owning node into the corresponding target. Returns true upon success. */
 	virtual bool ConvertNode(const FPCGPreconfiguredInfo& ConversionInfo) { return false; }
@@ -378,16 +423,16 @@ public:
 	UPROPERTY()
 	EPCGSettingsExecutionMode ExecutionMode_DEPRECATED = EPCGSettingsExecutionMode::Enabled;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Debug, AdvancedDisplay, meta = (DisplayName="Determinism", NoResetToDefault))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Debug, AdvancedDisplay, meta = (DisplayName="Determinism", NoResetToDefault, PCGNoHash))
 	FPCGDeterminismSettings DeterminismSettings;
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (PCGNoHash))
 	bool bExposeToLibrary = true;
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (PCGNoHash))
 	FText Category;
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (PCGNoHash))
 	FText Description;
 #endif
 
@@ -404,10 +449,16 @@ public:
 protected:
 	// BP version since EPCGDataType is uint32 and BP only supports uint8 enums.
 	/** Bitwise union of the allowed types of each incident edge on pin. Returns None type if no common bits, or no edges. Use the BP function helpers to extract the types from the result. */
+	UE_DEPRECATED(5.7, "Use GetTypeUnionIDOfIncidentEdges")
 	UFUNCTION(BlueprintCallable, Category = "Settings|DynamicPins", DisplayName = "Get Type Union Of Incident Edges")
-	int32 BP_GetTypeUnionOfIncidentEdges(const FName& PinLabel) const { return static_cast<int32>(GetTypeUnionOfIncidentEdges(PinLabel)); }
+	int32 BP_GetTypeUnionOfIncidentEdges(const FName& PinLabel) const
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return static_cast<int32>(GetTypeUnionOfIncidentEdges(PinLabel));
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
 
-	UE_API virtual FPCGElementPtr CreateElement() const PURE_VIRTUAL(UPCGSettings::CreateElement, return nullptr;);
+	virtual FPCGElementPtr CreateElement() const PURE_VIRTUAL(UPCGSettings::CreateElement, return nullptr;);
 
 	/** An additional custom version number that external system users can use to track versions. This version will be serialized into the asset and will be provided by UserDataVersion after load. */
 	virtual FGuid GetUserCustomVersionGuid() { return FGuid(); }
@@ -475,6 +526,9 @@ public:
 	/** Check if we need to hook the output of the pre-task to this. One use is to compute overrides in the subgraph element and pass the overrides as data, to all nodes that needs it. */
 	virtual bool RequiresDataFromPreTask() const { return false; }
 
+	/** Creates an empty property bag instance from this settings. Values will be default initialized, not set from the settings instance. */
+	FInstancedPropertyBag CreateEmptyPropertyBagInstance() const;
+
 protected:
 	/** Iterate over OverridableParams to automatically add param pins to the list. */
 	UE_API void FillOverridableParamsPins(TArray<FPCGPinProperties>& OutPins) const;
@@ -491,6 +545,10 @@ protected:
 	*/
 	UE_API void InitializeCachedOverridableParams(bool bReset = false);
 
+	// @todo_pcg: This could potentially be done once per class rather than once per class instance.
+	/** Called on load to cache the overridden settings property bag. */
+	void InitializeOverriddenSettingsPropertyBag();
+
 	/**
 	* There is a weird issue where the BP class is not set correctly in some Server cases.
 	* We can try to recover if the PropertyClass is null.
@@ -498,8 +556,12 @@ protected:
 	UE_API virtual void FixingOverridableParamPropertyClass(FPCGSettingsOverridableParam& Param) const;
 
 	/** Needs to be serialized since property metadata (used to populate this array) is not available at runtime. */
-	UPROPERTY()
+	UPROPERTY(meta = (PCGNoHash))
 	TArray<FPCGSettingsOverridableParam> CachedOverridableParams;
+
+	/** Property bag used to create instances of overridden parameter structs for execution. */
+	UPROPERTY(Transient)
+	TObjectPtr<const UPropertyBag> OverriddenSettingsPropertyBag = nullptr;
 
 	// We need to make sure that if we have hard references that are overridable, and they are overriden by paths
 	// on objects that are not yet loaded, that we are loading it on the main thread.
@@ -511,20 +573,14 @@ public:
 	// GPU section
 public:
 
-	/** [EXPERIMENTAL] Whether this node should be executed on the GPU.
-	* Note: This API function is subject to change without deprecation.
-	*/
+	/** Whether this node should be executed on the GPU. */
 	virtual bool ShouldExecuteOnGPU() const { return bExecuteOnGPU; }
 
 #if WITH_EDITOR
-	/** [EXPERIMENTAL] Create the GPU kernels and kernel edges that should execute for this node.
-	* Note: This API function is subject to change without deprecation.
-	*/
+	/** Create the GPU kernels and kernel edges that should execute for this node. */
 	virtual void CreateKernels(FPCGGPUCompilationContext& InOutContext, UObject* InObjectOuter, TArray<UPCGComputeKernel*>& OutKernels, TArray<FPCGKernelEdge>& OutEdges) const {};
 
-	/** [EXPERIMENTAL] Whether to display GPU execution option in node settings UI. 
-	* Note: This API function is subject to change without deprecation.
-	*/
+	/** Whether to display GPU execution option in node settings UI. */
 	UFUNCTION()
 	virtual bool DisplayExecuteOnGPUSetting() const { return false; }
 #endif
@@ -539,26 +595,36 @@ private:
 	UE_API void AddExecutionDependencyPin(TArray<FPCGPinProperties>& OutPins) const;
 
 protected:
-	/** [EXPERIMENTAL] Note: This variable is subject to change without deprecation. */
-	UPROPERTY(EditAnywhere, Category = "GPU", meta = (Tooltip = "Whether this node should be executed on the GPU.", EditCondition = "DisplayExecuteOnGPUSetting()", EditConditionHides, HideEditConditionToggle))
+	/** Whether this node should be executed on the GPU. */
+	UPROPERTY(EditAnywhere, Category = "GPU", meta = (EditCondition = "DisplayExecuteOnGPUSetting()", EditConditionHides, HideEditConditionToggle))
 	bool bExecuteOnGPU = false;
 
 public:
-	/** [EXPERIMENTAL] Note: This variable is subject to change without deprecation. */
-	UPROPERTY(EditAnywhere, Category = "GPU", AdvancedDisplay, meta = (Tooltip = "Dump the cooked HLSL into the log after it is generated.", EditCondition = "bExecuteOnGPU", EditConditionHides))
+	/** Dump the cooked HLSL into the log after it is generated. */
+	UPROPERTY(EditAnywhere, Category = "GPU", AdvancedDisplay, meta = (EditCondition = "bExecuteOnGPU", EditConditionHides))
 	bool bDumpCookedHLSL = false;
 
-	/** [EXPERIMENTAL] Note: This variable is subject to change without deprecation. */
-	UPROPERTY(EditAnywhere, Category = "GPU", AdvancedDisplay, meta = (Tooltip = "Dump the data descriptions of input/output pins to the log.", EditCondition = "bExecuteOnGPU", EditConditionHides))
+	/** Dump the data descriptions of input/output pins to the log. */
+	UPROPERTY(EditAnywhere, Category = "GPU", AdvancedDisplay, meta = (EditCondition = "bExecuteOnGPU", EditConditionHides))
 	bool bDumpDataDescriptions = false;
 
-	/** [EXPERIMENTAL] Note: This variable is subject to change without deprecation. */
-	UPROPERTY(EditAnywhere, Category = "GPU", AdvancedDisplay, meta = (Tooltip = "Enable use of 'WriteDebugValue(uint Index, float Value)' function in your kernel. Allows you to write float values to a buffer for logging on the CPU.", EditCondition = "bExecuteOnGPU", EditConditionHides))
+	/** Enable use of 'WriteDebugValue(uint Index, float Value)' function in your kernel. Allows you to write float values to a buffer for logging on the CPU. */
+	UPROPERTY(EditAnywhere, Category = "GPU", AdvancedDisplay, meta = (EditCondition = "bExecuteOnGPU", EditConditionHides))
 	bool bPrintShaderDebugValues = false;
 
-	/** [EXPERIMENTAL] Note: This variable is subject to change without deprecation. */
-	UPROPERTY(EditAnywhere, Category = "GPU", AdvancedDisplay, meta = (Tooltip = "Size (in number of floats) of the shader debug print buffer.", EditCondition="bExecuteOnGPU && bPrintShaderDebugValues", EditConditionHides))
+	/** Size (in number of floats) of the shader debug print buffer. */
+	UPROPERTY(EditAnywhere, Category = "GPU", AdvancedDisplay, meta = (EditCondition="bExecuteOnGPU && bPrintShaderDebugValues", EditConditionHides))
 	int DebugBufferSize = 16;
+
+#if WITH_EDITORONLY_DATA
+	/** Will trigger a render capture when this node executes and a debug object is selected in the graph editor. Transient and Editor-only. Render captures must be enabled (e.g. -AttachRenderDoc or -AttachPIX). */
+	UPROPERTY(EditAnywhere, Transient, Category = "GPU", AdvancedDisplay, meta = (EditCondition = "bExecuteOnGPU", EditConditionHides))
+	bool bTriggerRenderCapture = false;
+
+	/** Index of kernel emitted by this node to repeatedly dispatch every frame to enable profiling. Set to -1 to disable profiling. PCG_GPU_KERNEL_PROFILING must be defined in PCG.Build.cs. */
+	UPROPERTY(EditAnywhere, Transient, Category = "GPU", AdvancedDisplay, meta = (EditCondition = "bExecuteOnGPU", EditConditionHides))
+	int ProfileKernelIndex = INDEX_NONE;
+#endif
 
 private:
 	/** Calculate Crc for these settings and save it. */

@@ -32,14 +32,44 @@ DECLARE_STRUCTTYPEBITSET_EXPORTED(MASSENTITY_API, FMassSharedFragmentBitSet, FMa
 DECLARE_STRUCTTYPEBITSET_EXPORTED(MASSENTITY_API, FMassConstSharedFragmentBitSet, FMassConstSharedFragment);
 DECLARE_CLASSTYPEBITSET_EXPORTED(MASSENTITY_API, FMassExternalSubsystemBitSet, USubsystem);
 
+struct FMassArchetypeData;
+struct FMassEntityQuery;
+
 namespace UE::Mass
 {
 	template<typename T>
 	static constexpr bool TAlwaysFalse = false;
+
+	/**
+	 * FExecutionLimiter is used to limit the execution of a query to a set entity count.
+	 */
+	struct FExecutionLimiter
+	{
+		friend struct ::FMassArchetypeData;
+		friend struct ::FMassEntityQuery;
+
+		explicit FExecutionLimiter(int32 InEntityLimit)
+			: EntityLimit(InEntityLimit)
+			, ChunkIndex(INDEX_NONE)
+			, ArchetypeIndex(INDEX_NONE)
+			, MaxChunkIndex(INDEX_NONE)
+			, EntityCountRemaining(0)
+		{
+		}
+		
+		int32 EntityLimit;
+
+	private:
+		int32 ChunkIndex;
+		int32 ArchetypeIndex;
+		int32 MaxChunkIndex;
+		int32 EntityCountRemaining;
+	};
 }
 
 /** The type summarily describing a composition of an entity or an archetype. It contains information on both the
  *  fragments and tags */
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 struct FMassArchetypeCompositionDescriptor
 {
 	FMassArchetypeCompositionDescriptor() = default;
@@ -202,10 +232,37 @@ struct FMassArchetypeCompositionDescriptor
 	template<typename T>
 	void Add();
 
+	const FMassFragmentBitSet& GetFragments() const;
+	const FMassTagBitSet& GetTags() const;
+	const FMassChunkFragmentBitSet& GetChunkFragments() const;
+	const FMassSharedFragmentBitSet& GetSharedFragments() const;
+	const FMassConstSharedFragmentBitSet& GetConstSharedFragments() const;
+
+	FMassFragmentBitSet& GetFragments();
+	FMassTagBitSet& GetTags();
+	FMassChunkFragmentBitSet& GetChunkFragments();
+	FMassSharedFragmentBitSet& GetSharedFragments();
+	FMassConstSharedFragmentBitSet& GetConstSharedFragments();
+
+	void SetFragments(const FMassFragmentBitSet& InBitSet);
+	void SetTags(const FMassTagBitSet& InBitSet);
+	void SetChunkFragments(const FMassChunkFragmentBitSet& InBitSet);
+	void SetSharedFragments(const FMassSharedFragmentBitSet& InBitSet);
+	void SetConstSharedFragments(const FMassConstSharedFragmentBitSet& InBitSet);
+
+	UE_DEPRECATED(5.7, "Direct access to FMassArchetypeCompositionDescriptor's bitsets is deprecated. Use any of the newly added getters instead.")
 	FMassFragmentBitSet Fragments;
+
+	UE_DEPRECATED(5.7, "Direct access to FMassArchetypeCompositionDescriptor's bitsets is deprecated. Use any of the newly added getters instead.")
 	FMassTagBitSet Tags;
+
+	UE_DEPRECATED(5.7, "Direct access to FMassArchetypeCompositionDescriptor's bitsets is deprecated. Use any of the newly added getters instead.")
 	FMassChunkFragmentBitSet ChunkFragments;
+
+	UE_DEPRECATED(5.7, "Direct access to FMassArchetypeCompositionDescriptor's bitsets is deprecated. Use any of the newly added getters instead.")
 	FMassSharedFragmentBitSet SharedFragments;
+
+	UE_DEPRECATED(5.7, "Direct access to FMassArchetypeCompositionDescriptor's bitsets is deprecated. Use any of the newly added getters instead.")
 	FMassConstSharedFragmentBitSet ConstSharedFragments;
 
 	UE_DEPRECATED(5.5, "This FMassArchetypeCompositionDescriptor constructor is deprecated. Please explicitly provide FConstSharedFragmentBitSet.")
@@ -229,6 +286,7 @@ struct FMassArchetypeCompositionDescriptor
 		ensureMsgf(false, TEXT("This constructor is defunct. Please update your implementation based on deprecation warning."));
 	}
 };
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 /** 
  * Wrapper for const and non-const shared fragment containers that tracks which struct types it holds (via a FMassSharedFragmentBitSet).
@@ -243,28 +301,28 @@ struct FMassArchetypeSharedFragmentValues
 	FMassArchetypeSharedFragmentValues& operator=(const FMassArchetypeSharedFragmentValues& OtherFragmentValues) = default;
 	FMassArchetypeSharedFragmentValues& operator=(FMassArchetypeSharedFragmentValues&& OtherFragmentValues) = default;
 
-	FORCEINLINE bool HasExactFragmentTypesMatch(const FMassSharedFragmentBitSet& InSharedFragmentBitSet, const FMassConstSharedFragmentBitSet& InConstSharedFragmentBitSet) const
+	inline bool HasExactFragmentTypesMatch(const FMassSharedFragmentBitSet& InSharedFragmentBitSet, const FMassConstSharedFragmentBitSet& InConstSharedFragmentBitSet) const
 	{
 		return HasExactSharedFragmentTypesMatch(InSharedFragmentBitSet)
 			&& HasExactConstSharedFragmentTypesMatch(InConstSharedFragmentBitSet);
 	}
 
-	FORCEINLINE bool HasExactSharedFragmentTypesMatch(const FMassSharedFragmentBitSet& InSharedFragmentBitSet) const
+	inline bool HasExactSharedFragmentTypesMatch(const FMassSharedFragmentBitSet& InSharedFragmentBitSet) const
 	{
 		return SharedFragmentBitSet.IsEquivalent(InSharedFragmentBitSet);
 	}
 
-	FORCEINLINE bool HasAllRequiredSharedFragmentTypes(const FMassSharedFragmentBitSet& InSharedFragmentBitSet) const
+	inline bool HasAllRequiredSharedFragmentTypes(const FMassSharedFragmentBitSet& InSharedFragmentBitSet) const
 	{
 		return SharedFragmentBitSet.HasAll(InSharedFragmentBitSet);
 	}
 
-	FORCEINLINE bool HasExactConstSharedFragmentTypesMatch(const FMassConstSharedFragmentBitSet& InConstSharedFragmentBitSet) const
+	inline bool HasExactConstSharedFragmentTypesMatch(const FMassConstSharedFragmentBitSet& InConstSharedFragmentBitSet) const
 	{
 		return ConstSharedFragmentBitSet.IsEquivalent(InConstSharedFragmentBitSet);
 	}
 
-	FORCEINLINE bool HasAllRequiredConstSharedFragmentTypes(const FMassConstSharedFragmentBitSet& InConstSharedFragmentBitSet) const
+	inline bool HasAllRequiredConstSharedFragmentTypes(const FMassConstSharedFragmentBitSet& InConstSharedFragmentBitSet) const
 	{
 		return ConstSharedFragmentBitSet.HasAll(InConstSharedFragmentBitSet);
 	}
@@ -274,11 +332,11 @@ struct FMassArchetypeSharedFragmentValues
 	 */
 	bool DoesMatchComposition(const FMassArchetypeCompositionDescriptor& InDescriptor) const 
 	{
-		return HasExactSharedFragmentTypesMatch(InDescriptor.SharedFragments)
-			&& HasExactConstSharedFragmentTypesMatch(InDescriptor.ConstSharedFragments);
+		return HasExactSharedFragmentTypesMatch(InDescriptor.GetSharedFragments())
+			&& HasExactConstSharedFragmentTypesMatch(InDescriptor.GetConstSharedFragments());
 	}
 
-	FORCEINLINE bool IsEquivalent(const FMassArchetypeSharedFragmentValues& OtherSharedFragmentValues) const
+	inline bool IsEquivalent(const FMassArchetypeSharedFragmentValues& OtherSharedFragmentValues) const
 	{
 		return GetTypeHash(*this) == GetTypeHash(OtherSharedFragmentValues);
 	}
@@ -291,7 +349,7 @@ struct FMassArchetypeSharedFragmentValues
 	 */
 	MASSENTITY_API bool HasSameValues(const FMassArchetypeSharedFragmentValues& Other) const;
 
-	FORCEINLINE bool ContainsType(const UScriptStruct* FragmentType) const
+	inline bool ContainsType(const UScriptStruct* FragmentType) const
 	{
 		if (UE::Mass::IsA<FMassSharedFragment>(FragmentType))
 		{
@@ -307,7 +365,7 @@ struct FMassArchetypeSharedFragmentValues
 	}
 
 	template<typename T>
-	FORCEINLINE bool ContainsType() const
+	inline bool ContainsType() const
 	{
 		if constexpr (UE::Mass::CConstSharedFragment<T>)
 		{
@@ -403,20 +461,20 @@ struct FMassArchetypeSharedFragmentValues
 	 */
 	int32 Remove(const FMassArchetypeCompositionDescriptor& InDescriptor)
 	{
-		return Remove(InDescriptor.SharedFragments) + Remove(InDescriptor.ConstSharedFragments);
+		return Remove(InDescriptor.GetSharedFragments()) + Remove(InDescriptor.GetConstSharedFragments());
 	}
 
-	FORCEINLINE const TArray<FConstSharedStruct>& GetConstSharedFragments() const
+	inline const TArray<FConstSharedStruct>& GetConstSharedFragments() const
 	{
 		return ConstSharedFragments;
 	}
 
-	FORCEINLINE TArray<FSharedStruct>& GetMutableSharedFragments()
+	inline TArray<FSharedStruct>& GetMutableSharedFragments()
 	{
 		return SharedFragments;
 	}
 	
-	FORCEINLINE const TArray<FSharedStruct>& GetSharedFragments() const
+	inline const TArray<FSharedStruct>& GetSharedFragments() const
 	{
 		return SharedFragments;
 	}
@@ -449,14 +507,14 @@ struct FMassArchetypeSharedFragmentValues
 		return ConstSharedFragmentBitSet;
 	}
 
-	FORCEINLINE void DirtyHashCache()
+	inline void DirtyHashCache()
 	{
 		HashCache = UINT32_MAX;
 		// we consider a single shared fragment as being "sorted"
 		bSorted = (SharedFragments.Num() + ConstSharedFragments.Num() <= 1) ;
 	}
 
-	FORCEINLINE void CacheHash() const
+	inline void CacheHash() const
 	{
 		if (HashCache == UINT32_MAX)
 		{
@@ -464,7 +522,7 @@ struct FMassArchetypeSharedFragmentValues
 		}
 	}
 
-	friend FORCEINLINE uint32 GetTypeHash(const FMassArchetypeSharedFragmentValues& SharedFragmentValues)
+	friend inline uint32 GetTypeHash(const FMassArchetypeSharedFragmentValues& SharedFragmentValues)
 	{
 		SharedFragmentValues.CacheHash();
 		return SharedFragmentValues.HashCache;
@@ -507,24 +565,48 @@ public:
 	// DEPRECATED
 	//-----------------------------------------------------------------------------
 	UE_DEPRECATED(5.5, "HasExactFragmentTypesMatch is deprecated. Use HasExactSharedFragmentTypesMatch or the two-parameter version of HasExactFragmentTypesMatch.")
-	FORCEINLINE bool HasExactFragmentTypesMatch(const FMassSharedFragmentBitSet& InSharedFragmentBitSet) const
+	inline bool HasExactFragmentTypesMatch(const FMassSharedFragmentBitSet& InSharedFragmentBitSet) const
 	{
 		return HasExactSharedFragmentTypesMatch(InSharedFragmentBitSet);
 	}
 };
 
+/**
+ * The enum is used to categorize any operation an entity can be a subject to.
+ */
 UENUM()
 enum class EMassObservedOperation : uint8
 {
-	Add,
-	Remove,
-	// @todo Keeping this here as an indication of design intent. For now, we handle entity destruction like removal, but 
-	// there might be computationally expensive cases where we might want to avoid for soon-to-be-dead entities. 
-	// Destroy,
+	AddElement,	// when an element (a fragment, tag...) is added to an existing entity
+	RemoveElement,	// when an element (a fragment, tag...) is removed from an existing entity
+	DestroyEntity,	// when an entity is destroyed, which is a special case of RemoveElement, because the entity gets all of its elements removed
+	CreateEntity,	// when an entity is created, which is a special case of AddElement, because the entity gets all of its elements added
+
 	// @todo another planned supported operation type
 	// Touch,
-	MAX
+	// -- new operations above this line -- //
+
+	MAX,
+
+	// the following values are deprecated. Use one of the values above 
+	Add UMETA(Deprecated, DisplayName="DEPRECATED_Add"),
+	Remove UMETA(Deprecated, DisplayName="DEPRECATED_Remove")
 };
+
+enum class EMassObservedOperationFlags : uint8
+{
+	None = 0,
+	AddElement = 1 << static_cast<uint8>(EMassObservedOperation::AddElement),
+	RemoveElement = 1 << static_cast<uint8>(EMassObservedOperation::RemoveElement),
+	CreateEntity = 1 << static_cast<uint8>(EMassObservedOperation::CreateEntity),
+	DestroyEntity = 1 << static_cast<uint8>(EMassObservedOperation::DestroyEntity),
+	
+	Add = AddElement | CreateEntity,
+	Remove = RemoveElement | DestroyEntity,
+	All = Add | Remove,
+};
+ENUM_CLASS_FLAGS(EMassObservedOperationFlags);
+MASSENTITY_API FString LexToString(const EMassObservedOperationFlags Value);
 
 enum class EMassExecutionContextType : uint8
 {
@@ -554,7 +636,7 @@ struct FMassGenericPayloadView
 		Content = TArrayView<FStructArrayView>();
 	}
 
-	FORCEINLINE void Swap(const int32 A, const int32 B)
+	inline void Swap(const int32 A, const int32 B)
 	{
 		for (FStructArrayView& View : Content)
 		{
@@ -749,6 +831,7 @@ struct FMassArchetypeCreationParams
 //-----------------------------------------------------------------------------
 // INLINES
 //-----------------------------------------------------------------------------
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 template<typename T>
 auto& FMassArchetypeCompositionDescriptor::GetContainer() const
 {
@@ -820,6 +903,82 @@ void FMassArchetypeCompositionDescriptor::Add()
 	using FElementType = UE::Mass::TElementType<T>;
 	GetContainer<FElementType>().template Add<T>();
 }
+
+inline const FMassFragmentBitSet& FMassArchetypeCompositionDescriptor::GetFragments() const 
+{ 
+	return Fragments; 
+}
+
+inline const FMassTagBitSet& FMassArchetypeCompositionDescriptor::GetTags() const 
+{ 
+	return Tags; 
+}
+
+inline const FMassChunkFragmentBitSet& FMassArchetypeCompositionDescriptor::GetChunkFragments() const 
+{ 
+	return ChunkFragments; 
+}
+
+inline const FMassSharedFragmentBitSet& FMassArchetypeCompositionDescriptor::GetSharedFragments() const 
+{ 
+	return SharedFragments; 
+}
+
+inline const FMassConstSharedFragmentBitSet& FMassArchetypeCompositionDescriptor::GetConstSharedFragments() const 
+{ 
+	return ConstSharedFragments; 
+}
+
+inline FMassFragmentBitSet& FMassArchetypeCompositionDescriptor::GetFragments() 
+{ 
+	return Fragments; 
+}
+
+inline FMassTagBitSet& FMassArchetypeCompositionDescriptor::GetTags() 
+{ 
+	return Tags; 
+}
+
+inline FMassChunkFragmentBitSet& FMassArchetypeCompositionDescriptor::GetChunkFragments() 
+{ 
+	return ChunkFragments; 
+}
+
+inline FMassSharedFragmentBitSet& FMassArchetypeCompositionDescriptor::GetSharedFragments() 
+{ 
+	return SharedFragments; 
+}
+
+inline FMassConstSharedFragmentBitSet& FMassArchetypeCompositionDescriptor::GetConstSharedFragments() 
+{ 
+	return ConstSharedFragments; 
+}
+
+inline void FMassArchetypeCompositionDescriptor::SetFragments(const FMassFragmentBitSet& InBitSet)
+{ 
+	Fragments = InBitSet; 
+}
+
+inline void FMassArchetypeCompositionDescriptor::SetTags(const FMassTagBitSet& InBitSet)
+{ 
+	Tags = InBitSet; 
+}
+
+inline void FMassArchetypeCompositionDescriptor::SetChunkFragments(const FMassChunkFragmentBitSet& InBitSet)
+{ 
+	ChunkFragments = InBitSet; 
+}
+
+inline void FMassArchetypeCompositionDescriptor::SetSharedFragments(const FMassSharedFragmentBitSet& InBitSet)
+{ 
+	SharedFragments = InBitSet; 
+}
+
+inline void FMassArchetypeCompositionDescriptor::SetConstSharedFragments(const FMassConstSharedFragmentBitSet& InBitSet)
+{ 
+	ConstSharedFragments = InBitSet; 
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 inline SIZE_T FMassArchetypeSharedFragmentValues::GetAllocatedSize() const
 {

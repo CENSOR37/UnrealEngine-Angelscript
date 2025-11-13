@@ -8,6 +8,8 @@
 #include "VirtualTexturing.h"
 
 class FAllocatedVirtualTexture;
+class FRDGBuilder;
+class FRDGExternalAccessQueue;
 class FRHICommandListImmediate;
 class FVirtualTextureSystem;
 class FRHICommandListBase;
@@ -30,11 +32,13 @@ public:
 	/** Get a packed allocation key based on a virtual texture feedback request. The virtual texture system collects these opaque keys before queuing them for processing. */
 	uint32 GetPackedAllocationRequest(uint32 vAddress, uint32 vLevelPlusOne, uint32 Frame) const;
 	/** Queue a batch of allocation requests. These will be used to reallocate any virtual textures during the next call to UpdateAllocations(). */
-	void QueuePackedAllocationRequests(uint32 const* InRequests, uint32 InNumRequests, uint32 InFrame);
-	/** Queue a batch of allocation requests. This static function relays the global requests to the individual object queues. */
-	static void QueuePackedAllocationRequests(FVirtualTextureSystem* InSystem, uint32 const* InRequests, uint32 InNumRequests, uint32 InFrame);
+	void QueuePackedAllocationRequests(TConstArrayView<uint32> InRequests, uint32 InFrame);
+	/** Queue a batch of allocation requests. This static function relays the global requests to the individual object queues. Internally it sorts the requests. */
+	static void QueuePackedAllocationRequests(FVirtualTextureSystem* InSystem, TConstArrayView<uint32> InRequests, uint32 InFrame);
 	/** Update any allocations based on recent requests. */
 	void UpdateAllocations(FVirtualTextureSystem* InSystem, FRHICommandListImmediate& RHICmdList, uint32 InFrame);
+	/** Apply any page table updates. */
+	void ApplyPageTableUpdates(FVirtualTextureSystem* InSystem, FRDGBuilder& GraphBuilder, FRDGExternalAccessQueue& ExternalAccessQueue);
 
 	//~ Begin IAdaptiveVirtualTexture Interface.
 	virtual IAllocatedVirtualTexture* GetAllocatedVirtualTexture() override;
@@ -48,8 +52,18 @@ public:
 		FIntRect RemappedTextureRegion;
 		uint32 RemappedMaxLevel;
 	};
-	/** Get internal producers that touch the texture region. */
-	void GetProducers(FIntRect const& InTextureRegion, uint32 InMaxLevel, TArray<FProducerInfo>& OutProducerInfos);
+	/** Get internal producers that touch the texture texel region. */
+	void GetProducers(FIntRect const& InTextureRegion, uint32 InMaxLevel, TArray<FProducerInfo>& OutProducerInfos) const;
+
+	/** Information needed by GetAllocatedVirtualTextures() for the internally allocated virtual textures. */
+	struct FAllocatedInfo
+	{
+		IAllocatedVirtualTexture* AllocatedVirtualTexture;
+		FBox2D RemappedUV;
+		uint32 RemappedLevel;
+	};
+	/** Get internal allocated virtual textures that touch the texture UV region. */
+	void GetAllocatedVirtualTextures(FBox2D const& InUVRegion, uint32 InLevel, TArray<FAllocatedInfo>& OutInfos, TArray<uint32>& OutAllocationRequests);
 
 protected:
 	//~ Begin IAdaptiveVirtualTexture Interface.

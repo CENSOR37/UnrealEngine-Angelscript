@@ -360,6 +360,11 @@ namespace EpicGames.Horde.Jobs
 		public string? ParentJobStepId { get; set; }
 
 		/// <summary>
+		/// Run the job as the scheduler for debugging purposes, requires debugging ACL permission
+		/// </summary>
+		public bool? RunAsScheduler { get; set; }
+
+		/// <summary>
 		/// Private constructor for serialization
 		/// </summary>
 		public CreateJobRequest(StreamId streamId, TemplateId templateId)
@@ -423,6 +428,22 @@ namespace EpicGames.Horde.Jobs
 		/// New list of arguments for the job. Only -Target= arguments can be modified after the job has started.
 		/// </summary>
 		public List<string>? Arguments { get; set; }
+	}
+
+	/// <summary>
+	/// Job metadata put request
+	/// </summary>
+	public class PutJobMetadataRequest
+	{
+		/// <summary>
+		/// Meta data to append to the job
+		/// </summary>
+		public List<string>? JobMetaData { get; set; }
+
+		/// <summary>
+		/// Step meta data to append, JobStepId => list of meta data strings
+		/// </summary>
+		public Dictionary<string, List<string>>? StepMetaData { get; set; }
 	}
 
 	/// <summary>
@@ -690,6 +711,11 @@ namespace EpicGames.Horde.Jobs
 		public List<string>? Targets { get; set; }
 
 		/// <summary>
+		/// List of metadata for this job
+		/// </summary>
+		public List<string>? Metadata { get; set; }
+
+		/// <summary>
 		/// The last update time for this job
 		/// </summary>
 		public DateTimeOffset UpdateTime { get; set; }
@@ -948,6 +974,11 @@ namespace EpicGames.Horde.Jobs
 		/// Annotations for this node
 		/// </summary>
 		public IReadOnlyDictionary<string, string>? Annotations { get; set; }
+
+		/// <summary>
+		/// List of metadata for this step
+		/// </summary>
+		public List<string>? Metadata { get; set; }
 
 		/// <summary>
 		/// Current state of the job step. This is updated automatically when runs complete.
@@ -1513,6 +1544,16 @@ namespace EpicGames.Horde.Jobs
 		/// The issues which affected this step
 		/// </summary>
 		public List<int>? IssueIds { get; set; }
+
+		/// <summary>
+		/// The step meta data for this step
+		/// </summary>
+		public List<string>? Metadata { get; set; }
+
+		/// <summary>
+		/// Time at which the job started
+		/// </summary>
+		public DateTimeOffset JobStartTime { get; set; }
 
 		/// <summary>
 		/// Time at which the step started.

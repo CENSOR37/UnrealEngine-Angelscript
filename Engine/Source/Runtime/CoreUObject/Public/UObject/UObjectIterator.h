@@ -32,7 +32,7 @@ public:
 	 * Iterator dereference
 	 * @return	the object pointer pointed at by the iterator
 	 */
-	FORCEINLINE FUObjectItem* operator*() const
+	UE_FORCEINLINE_HINT FUObjectItem* operator*() const
 	{
 		// casting UObjectBase to UObject for clients
 		return GetObject();
@@ -41,7 +41,7 @@ public:
 	 * Iterator dereference
 	 * @return	the object pointer pointed at by the iterator
 	 */
-	FORCEINLINE FUObjectItem* operator->() const
+	UE_FORCEINLINE_HINT FUObjectItem* operator->() const
 	{
 		return GetObject();
 	}
@@ -58,7 +58,11 @@ enum class EObjectIteratorThreadSafetyOptions : uint8
 
 inline EInternalObjectFlags GetObjectIteratorDefaultInternalExclusionFlags(EInternalObjectFlags InternalExclusionFlags)
 {
-	return InternalExclusionFlags | EInternalObjectFlags::Unreachable | EInternalObjectFlags::AutoRTFMConstructionAborted | EInternalObjectFlags::PendingConstruction | EInternalObjectFlags::Remote | UE::GetAsyncLoadingInternalFlagsExclusion();
+	return InternalExclusionFlags | EInternalObjectFlags::Unreachable | EInternalObjectFlags::AutoRTFMConstructionAborted | EInternalObjectFlags::PendingConstruction | UE::GetAsyncLoadingInternalFlagsExclusion()
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		| EInternalObjectFlags::Remote
+#endif
+		;
 }
 
 /**
@@ -73,7 +77,7 @@ class TObjectIteratorBase : public FUObjectArray::TIterator
 protected:
 
 	/** Wrapper around FUObjectArray::TIterator::Advance that locks the FUObjectArray mutex before advancing if necessary */
-	FORCEINLINE bool AdvanceIterator()
+	inline bool AdvanceIterator()
 	{
 		bool bResult = false;
 		if (IteratorThreadSafety != EObjectIteratorThreadSafetyOptions::ThreadSafeAdvance)
@@ -187,7 +191,7 @@ public:
 	 * Iterator dereference
 	 * @return	the object pointer pointed at by the iterator
 	 */
-	FORCEINLINE UObject* operator*() const
+	inline UObject* operator*() const
 	{
 		// casting UObjectBase to UObject for clients
 		FUObjectItem* ObjectItem = GetObject();
@@ -197,7 +201,7 @@ public:
 	 * Iterator dereference
 	 * @return	the object pointer pointed at by the iterator
 	 */
-	FORCEINLINE UObject* operator->() const
+	inline UObject* operator->() const
 	{
 		FUObjectItem* ObjectItem = GetObject();
 		return (UObject*)(ObjectItem ? ObjectItem->GetObject() : nullptr);
@@ -278,18 +282,18 @@ public:
 	/**
 	 * Iterator advance
 	 */
-	FORCEINLINE void operator++()
+	UE_FORCEINLINE_HINT void operator++()
 	{
 		Advance();
 	}
 
 	/** Conversion to "bool" returning true if the iterator is valid. */
-	FORCEINLINE explicit operator bool() const
+	UE_FORCEINLINE_HINT explicit operator bool() const
 	{ 
 		return ObjectArray.IsValidIndex(Index); 
 	}
 	/** Conversion to "bool" returning true if the iterator is valid. */
-	FORCEINLINE bool operator !() const 
+	UE_FORCEINLINE_HINT bool operator !() const 
 	{
 		return !(bool)*this;
 	}
@@ -299,7 +303,7 @@ public:
 	 * @return	the object pointer pointed at by the iterator
 	 */
 	FUNCTION_NON_NULL_RETURN_START
-		FORCEINLINE T* operator* () const
+		UE_FORCEINLINE_HINT T* operator* () const
 	FUNCTION_NON_NULL_RETURN_END
 	{
 		return (T*)GetObject();
@@ -309,14 +313,14 @@ public:
 	 * @return	the object pointer pointed at by the iterator
 	 */
 	FUNCTION_NON_NULL_RETURN_START
-		FORCEINLINE T* operator-> () const
+		UE_FORCEINLINE_HINT T* operator-> () const
 	FUNCTION_NON_NULL_RETURN_END
 	{
 		return (T*)GetObject();
 	}
 
-	FORCEINLINE bool operator==(const TObjectIterator& Rhs) const { return Index == Rhs.Index; }
-	FORCEINLINE bool operator!=(const TObjectIterator& Rhs) const { return Index != Rhs.Index; }
+	UE_FORCEINLINE_HINT bool operator==(const TObjectIterator& Rhs) const { return Index == Rhs.Index; }
+	UE_FORCEINLINE_HINT bool operator!=(const TObjectIterator& Rhs) const { return Index != Rhs.Index; }
 
 protected:
 	/**
@@ -324,7 +328,7 @@ protected:
 	 *
 	 * @return	the UObject at the iterator
 	 */
-	FORCEINLINE UObject* GetObject() const 
+	UE_FORCEINLINE_HINT UObject* GetObject() const 
 	{ 
 		return ObjectArray[Index];
 	}
@@ -333,7 +337,7 @@ protected:
 	 * Iterator advance with ordinary name for clarity in subclasses
 	 * @return	true if the iterator points to a valid object, false if iteration is complete
 	 */
-	FORCEINLINE bool Advance()
+	inline bool Advance()
 	{
 		//@todo UE check this for LHS on Index on consoles
 		while(++Index < ObjectArray.Num())

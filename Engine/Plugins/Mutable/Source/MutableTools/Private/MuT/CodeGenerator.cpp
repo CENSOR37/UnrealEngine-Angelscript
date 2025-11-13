@@ -2,7 +2,6 @@
 
 #include "MuT/CodeGenerator.h"
 
-#include "ASTOpMeshTransformWithBoundingMesh.h"
 #include "Containers/Array.h"
 #include "Logging/LogCategory.h"
 #include "Logging/LogMacros.h"
@@ -16,7 +15,7 @@
 #include "MuR/Platform.h"
 #include "MuT/ASTOpAddLOD.h"
 #include "MuT/ASTOpAddExtensionData.h"
-#include "MuT/ASTOpAddOverlayMaterial.h"
+#include "MuT/ASTOpAddMaterial.h"
 #include "MuT/ASTOpConditional.h"
 #include "MuT/ASTOpConstantBool.h"
 #include "MuT/ASTOpConstantResource.h"
@@ -45,6 +44,8 @@
 #include "MuT/ASTOpMeshApplyLayout.h"
 #include "MuT/ASTOpMeshMerge.h"
 #include "MuT/ASTOpMeshMaskDiff.h"
+#include "MuT/ASTOpMeshTransformWithBoundingMesh.h"
+#include "MuT/ASTOpMeshTransformWithBone.h"
 #include "MuT/ASTOpParameter.h"
 #include "MuT/ASTOpLayoutRemoveBlocks.h"
 #include "MuT/ASTOpLayoutFromMesh.h"
@@ -80,6 +81,7 @@
 #include "MuT/NodeModifierMeshClipWithMesh.h"
 #include "MuT/NodeModifierMeshClipWithUVMask.h"
 #include "MuT/NodeModifierMeshTransformInMesh.h"
+#include "MuT/NodeModifierMeshTransformWithBone.h"
 #include "MuT/NodeModifierSurfaceEdit.h"
 #include "MuT/NodeObject.h"
 #include "MuT/NodeObjectNew.h"
@@ -96,7 +98,7 @@
 #include "Trace/Detail/Channel.h"
 
 
-namespace mu
+namespace UE::Mutable::Private
 {
 
 	CodeGenerator::CodeGenerator(CompilerOptions::Private* Options, TFunction<void()>& InWaitCallback)
@@ -416,28 +418,7 @@ namespace mu
 			return *CachedLayout;
 		}
 
-		TSharedPtr<FLayout> GeneratedLayout = MakeShared<FLayout>();
-		GeneratedLayout->Size = SourceLayout->Size;
-		GeneratedLayout->MaxSize = SourceLayout->MaxSize;
-		GeneratedLayout->Strategy = SourceLayout->Strategy;
-		GeneratedLayout->ReductionMethod = SourceLayout->ReductionMethod;
-
-		const int32 BlockCount = SourceLayout->Blocks.Num();
-		GeneratedLayout->Blocks.SetNum(BlockCount);
-		for (int32 BlockIndex = 0; BlockIndex < BlockCount; ++BlockIndex)
-		{
-			const FSourceLayoutBlock& From = SourceLayout->Blocks[BlockIndex];
-			FLayoutBlock& To = GeneratedLayout->Blocks[BlockIndex];
-			To.Min = From.Min;
-			To.Size = From.Size;
-			To.Priority = From.Priority;
-			To.bReduceBothAxes = From.bReduceBothAxes;
-			To.bReduceByTwo = From.bReduceByTwo;
-
-			// Assign unique ids to each layout block
-			uint64 Id = uint64(MeshIDPrefix) << 32 | uint64(BlockIndex);
-			To.Id = Id;
-		}
+		TSharedPtr<FLayout> GeneratedLayout = SourceLayout->BuildRuntimeLayout(MeshIDPrefix);
 
 		check(GeneratedLayout->Blocks.IsEmpty() || GeneratedLayout->Blocks[0].Id != FLayoutBlock::InvalidBlockId);
 		GenerateLayoutConstantState.GeneratedLayouts.Add({ SourceLayout,MeshIDPrefix }, GeneratedLayout);
@@ -630,15 +611,17 @@ namespace mu
 
 				Ptr<ASTOp> LastInstOp = LODsOp;
 
-				if (Ptr<NodeScalar> pScalarNode = InNode->OverlayMaterial)
+				if (Ptr<NodeMaterial> MaterialNode = InNode->OverlayMaterial)
 				{
-					Ptr<ASTOpAddOverlayMaterial> AddOverlayMaterialOp = new ASTOpAddOverlayMaterial();
+					Ptr<ASTOpAddMaterial> AddOverlayMaterialOp = new ASTOpAddMaterial();
+					AddOverlayMaterialOp->Type = EOpType::IN_ADDOVERLAYMATERIAL;
 					AddOverlayMaterialOp->Instance = LastInstOp;
 
-					// Scalar
-					FScalarGenerationResult ScalarResult;
-					GenerateScalar(ScalarResult, Options, pScalarNode);
-					AddOverlayMaterialOp->OverlayMaterialId = ScalarResult.op;
+					// Material
+					FMaterialGenerationOptions MaterialOptions;
+					FMaterialGenerationResult MaterialResult;
+					GenerateMaterial(MaterialOptions, MaterialResult, MaterialNode);
+					AddOverlayMaterialOp->Material = MaterialResult.op;
 
 					LastInstOp = AddOverlayMaterialOp;
 				}
@@ -885,7 +868,7 @@ namespace mu
 				FInt32Point BlockSize = BlockRectInPixels.Size();
 				if (!PatchMask)
 				{
-					PatchMask = MakeShared<FImage>(BlockSize[0], BlockSize[1], 1, mu::EImageFormat::L_UByte, mu::EInitializationType::Black);
+					PatchMask = MakeShared<FImage>(BlockSize[0], BlockSize[1], 1, UE::Mutable::Private::EImageFormat::L_UByte, UE::Mutable::Private::EInitializationType::Black);
 				}
 
 				uint8* Pixels = PatchMask->GetMipData(0);
@@ -980,36 +963,25 @@ namespace mu
 
 		// The options depenend on the shared surface being generated, so we need to add the previous lod dependency
 		FMeshOptionsTask MeshOptionsTask = LocalPipe.Launch(TEXT("MutableSurfaceMeshOptions"),
-			[MeshDynamicOptions, SharedSurfaceId=SurfaceNode->SharedSurfaceId, this]() mutable
-			{
-				// This assumes that the lods are processed in order. It checks it this way because some platforms may have empty lods at the top.
-				bool bIsBaseForSharedSurface = SharedSurfaceId != INDEX_NONE;
-				if (bIsBaseForSharedSurface)
+			[MeshDynamicOptions, BaseSurfaceGuid = SurfaceNode->SurfaceGuid, this]() mutable
+			{	
+				// This assumes that the lods are processed in order.
+
+				UE::TUniqueLock Lock(BaseMeshOptions.Mutex);
+
+				check(BaseSurfaceGuid.IsValid());
+				const FMeshGenerationResult* BaseMeshResult = BaseMeshOptions.Map.Find(BaseSurfaceGuid);
+
+				// If this is true, we will reuse the surface properties from a higher LOD, so we can skip the generation of material properties and images.
+				if (BaseMeshResult)
 				{
-					UE::TUniqueLock Lock(SharedMeshOptions.Mutex);
-					bIsBaseForSharedSurface = !SharedMeshOptions.Map.Contains(SharedSurfaceId);
-				}
-
-				// If this is true, we will reuse the surface properties from a higher LOD, se we can skip the generation of material properties and images.
-				const bool bShareSurface = SharedSurfaceId != INDEX_NONE && !bIsBaseForSharedSurface;
-
-				const FMeshGenerationResult* SharedMeshResults = nullptr;
-				if (bShareSurface)
-				{
-					UE::TUniqueLock Lock(SharedMeshOptions.Mutex);
-
-					// Do we have the surface we need to share it with?
-					SharedMeshResults = SharedMeshOptions.Map.Find(SharedSurfaceId);
-					check(SharedMeshResults);
-
 					// Override the layouts with the ones from the surface we share
-					MeshDynamicOptions.OverrideLayouts = SharedMeshResults->GeneratedLayouts;
+					MeshDynamicOptions.OverrideLayouts = BaseMeshResult->GeneratedLayouts;
 				}
 
-				// Ensure UV islands remain within their main layout block on lower LODs to avoid unexpected reordering 
-				// of the layout blocks when reusing a surface between LODs. Used to fix small displacements on vertices
+				// Ensure UV islands remain within their main layout block to fix small displacements on vertices
 				// that may cause them to fall on a different block.
-				MeshDynamicOptions.bClampUVIslands = bShareSurface;
+				MeshDynamicOptions.bClampUVIslands = true; // bShareSurface;
 
 				return MeshDynamicOptions;
 			},
@@ -1021,7 +993,7 @@ namespace mu
 		// Apply the modifier for the post-normal operations stage.
 		MeshTask = ApplyMeshModifiers(Modifiers,
 			MeshStaticOptions, MeshOptionsTask,
-			MeshTask, SurfaceNode->SharedSurfaceId, SurfaceNode->GetMessageContext(), nullptr);
+			MeshTask, SurfaceNode->SurfaceGuid, SurfaceNode->GetMessageContext(), nullptr);
 
 		FSurfaceTask SurfaceTask = LocalPipe.Launch(TEXT("MutableSurface"),
 			[
@@ -1042,10 +1014,27 @@ namespace mu
 				TArray<FGeneratedLayout> SurfaceReferenceLayouts;
 				TArray<Ptr<ASTOp>> SurfaceLayoutOps;
 
+				{	// This assumes that the lods are processed in order.
+
+					UE::TUniqueLock Lock(BaseMeshOptions.Mutex);
+
+					// Store the base mesh layouts to reuse them in higher LODs.
+					check(SurfaceNode->SurfaceGuid.IsValid());
+					if (!BaseMeshOptions.Map.Contains(SurfaceNode->SurfaceGuid))
+					{
+						FMeshGenerationResult BaseMeshResults;
+						BaseMeshResults.GeneratedLayouts = MeshResults.GeneratedLayouts;
+						BaseMeshOptions.Map.Add(SurfaceNode->SurfaceGuid, MoveTemp(BaseMeshResults));
+					}
+				}
+
+				FGuid SharedSurfaceGuid = SurfaceNode->SurfaceGuid;
+
 				int32 MaxLayoutNum = MeshResults.GeneratedLayouts.Num();
 				for (const FMeshGenerationResult::FExtraLayouts& ExtraLayoutData : MeshResults.ExtraMeshLayouts)
 				{
 					MaxLayoutNum = FMath::Max(MaxLayoutNum, ExtraLayoutData.GeneratedLayouts.Num());
+					SharedSurfaceGuid = FGuid::Combine(SharedSurfaceGuid, ExtraLayoutData.EditGuid);
 				}
 
 				SurfaceReferenceLayouts.SetNum(MaxLayoutNum);
@@ -1056,28 +1045,18 @@ namespace mu
 
 				// Scope for access control to shared data
 				bool bIsBaseForSharedSurface = false;
-				bool bShareSurface = false;
-				TArray<Ptr<ASTOp>> SharedResultLayoutOps;
+				const FSharedSurfaceResultOptions::FSharedSurfaceResult* SharedSurfaceResults = nullptr;
+
 				{
-					UE::TUniqueLock Lock(SharedMeshOptions.Mutex);
+					UE::TUniqueLock Lock(SharedSurfaceOptions.Mutex);
 
-					bIsBaseForSharedSurface = SurfaceNode->SharedSurfaceId!=INDEX_NONE 
-						&& 
-						!SharedMeshOptions.Map.Contains(SurfaceNode->SharedSurfaceId);
+					FSharedSurfaceResultOptions::FSharedSurfaceResultKey SharedResultKey;
+					SharedResultKey.BaseSurfaceGuid = SurfaceNode->SurfaceGuid;
+					SharedResultKey.CombinedGuid = SharedSurfaceGuid;
 
-					// If this is true, we will reuse the surface properties from a higher LOD, se we can skip the generation of material properties and images.
-					bShareSurface = SurfaceNode->SharedSurfaceId != INDEX_NONE && !bIsBaseForSharedSurface;
-
-					const FMeshGenerationResult* SharedMeshResults = nullptr;
-					if (bShareSurface)
-					{
-						// Do we have the surface we need to share it with?
-						SharedMeshResults = SharedMeshOptions.Map.Find(SurfaceNode->SharedSurfaceId);
-						check(SharedMeshResults);
-
-						SharedResultLayoutOps = SharedMeshResults->LayoutOps;
-
-					}
+					// Do we have the surface we need to share it with?
+					SharedSurfaceResults = SharedSurfaceOptions.Map.Find(SharedResultKey);
+					bIsBaseForSharedSurface = SharedSurfaceResults == nullptr;
 
 					// Add layouts form the base mesh.	
 					for (int32 LayoutIndex = 0; LayoutIndex < MeshResults.GeneratedLayouts.Num(); ++LayoutIndex)
@@ -1089,15 +1068,15 @@ namespace mu
 
 						SurfaceReferenceLayouts[LayoutIndex] = MeshResults.GeneratedLayouts[LayoutIndex];
 
-						bool bSharedHasThisLayout = SharedMeshResults
+						bool bSharedHasThisLayout = SharedSurfaceResults
 							&&
-							SharedMeshResults->LayoutOps.IsValidIndex(LayoutIndex)
+							SharedSurfaceResults->LayoutOps.IsValidIndex(LayoutIndex)
 							&&
-							SharedMeshResults->LayoutOps[LayoutIndex];
+							SharedSurfaceResults->LayoutOps[LayoutIndex];
 
 						if (bSharedHasThisLayout)
 						{
-							SurfaceLayoutOps[LayoutIndex] = SharedMeshResults->LayoutOps[LayoutIndex];
+							SurfaceLayoutOps[LayoutIndex] = SharedSurfaceResults->LayoutOps[LayoutIndex];
 						}
 						else
 						{
@@ -1141,12 +1120,12 @@ namespace mu
 							LayoutFromExtension[LayoutIndex] = bLayoutSetByThisExtension;
 						}
 
-						if (bShareSurface)
+						if (SharedSurfaceResults)
 						{
 							if (!SurfaceLayoutOps[LayoutIndex] && bLayoutSetByThisExtension)
 							{
-								check(SharedResultLayoutOps.IsValidIndex(LayoutIndex));
-								SurfaceLayoutOps[LayoutIndex] = SharedResultLayoutOps[LayoutIndex];
+								check(SharedSurfaceResults->LayoutOps.IsValidIndex(LayoutIndex));
+								SurfaceLayoutOps[LayoutIndex] = SharedSurfaceResults->LayoutOps[LayoutIndex];
 							}
 						}
 						else
@@ -1192,13 +1171,13 @@ namespace mu
 						continue;
 					}
 
-					if (SurfaceReferenceLayouts[LayoutIndex].Layout->GetLayoutPackingStrategy() == mu::EPackStrategy::Overlay)
+					if (SurfaceReferenceLayouts[LayoutIndex].Layout->GetLayoutPackingStrategy() == UE::Mutable::Private::EPackStrategy::Overlay)
 					{
 						continue;
 					}
 
 					// Add layout packing instructions
-					if (!bShareSurface)
+					if (!SharedSurfaceResults)
 					{
 						// Make sure we removed unnecessary blocks
 						Ptr<ASTOpLayoutFromMesh> ExtractOp = new ASTOpLayoutFromMesh();
@@ -1242,7 +1221,7 @@ namespace mu
 
 				// Create the expression for each texture, if we are not reusing the surface from another LOD.
 				//------------------------------------------------------------------------
-				if (!bShareSurface)
+				if (!SharedSurfaceResults)
 				{
 					for (int32 ImageIndex = 0; ImageIndex < SurfaceNode->Images.Num(); ++ImageIndex)
 					{
@@ -1670,18 +1649,61 @@ namespace mu
 							LastSurfOp = op;
 						}
 					}
+
+					// Create the expression for the Material
+					//------------------------------------------------------------------------
+					if (SurfaceNode->Material)
+					{
+						Ptr<ASTOpAddMaterial> Op = new ASTOpAddMaterial();
+						Op->Type = EOpType::IN_ADDMATERIAL;
+						Op->Instance = LastSurfOp;
+
+						FMaterialGenerationOptions MaterialOptions;
+						FMaterialGenerationResult MaterialResult;
+						GenerateMaterial(MaterialOptions, MaterialResult, SurfaceNode->Material);
+						Op->Material = MaterialResult.op;
+						LastSurfOp = Op;
+					}
 				}
 
 				FSurfaceGenerationResult SurfaceResult;
 				SurfaceResult.SurfaceOp = LastSurfOp;
+				SurfaceResult.SharedSurfaceGuid = SharedSurfaceGuid;
 
 				// If we are going to share this surface properties, remember it.
 				if (bIsBaseForSharedSurface)
 				{
-					UE::TUniqueLock Lock(SharedMeshOptions.Mutex);
+					{
+						FSharedSurfaceResultOptions::FSharedSurfaceResult SharedResult;
+						SharedResult.LayoutOps = MeshResults.LayoutOps;
 
-					check(!SharedMeshOptions.Map.Contains(SurfaceNode->SharedSurfaceId));
-					SharedMeshOptions.Map.Add(SurfaceNode->SharedSurfaceId, MeshResults);
+						UE::TUniqueLock Lock(SharedSurfaceOptions.Mutex);
+
+						FSharedSurfaceResultOptions::FSharedSurfaceResultKey SharedResultKey;
+						SharedResultKey.BaseSurfaceGuid = SurfaceNode->SurfaceGuid;
+						SharedResultKey.CombinedGuid = SharedSurfaceGuid;
+						
+						check(!SharedSurfaceOptions.Map.Contains(SharedResultKey));
+						SharedSurfaceOptions.Map.Add(SharedResultKey, SharedResult);
+					}
+
+					{
+						UE::TUniqueLock Lock(ExtraLayoutsOptions.Mutex);
+
+						FExtraLayoutsResultOptions::FExtraLayoutsKey ExtraMeshLayoutKey;
+						ExtraMeshLayoutKey.BaseSurfaceGuid = SurfaceNode->SurfaceGuid;
+						
+						for (const FMeshGenerationResult::FExtraLayouts& ExtraMeshLayout : MeshResults.ExtraMeshLayouts)
+						{
+							ExtraMeshLayoutKey.EditGuid = ExtraMeshLayout.EditGuid;
+
+							// This assumes that the lods are processed in order. It checks it this way because some platforms may have empty lods at the top.
+							if (!ExtraLayoutsOptions.Map.Contains(ExtraMeshLayoutKey))
+							{
+								ExtraLayoutsOptions.Map.Add(ExtraMeshLayoutKey, ExtraMeshLayout);
+							}
+						}
+					}
 				}
 
 				return SurfaceResult;
@@ -1777,7 +1799,7 @@ namespace mu
 					SurfaceOp->value = SurfaceGenerationResult.SurfaceOp;
 					SurfaceOp->id = surfaceID;
 					SurfaceOp->ExternalId = SurfaceData.Node->ExternalId;
-					SurfaceOp->SharedSurfaceId = SurfaceData.Node->SharedSurfaceId;
+					SurfaceOp->SharedSurfaceId = GetTypeHash(SurfaceGenerationResult.SharedSurfaceGuid);
 
 					Ptr<ASTOp> SurfaceConditionOp = SurfaceData.FinalCondition;
 
@@ -2153,9 +2175,9 @@ namespace mu
 		const FMeshGenerationStaticOptions& StaticOptions, 
 		FMeshOptionsTask Options,
 		FMeshTask BaseTask,
-		int32 SharedSurfaceId,
+		FGuid BaseSurfaceGuid,
 		const void* ErrorContext,
-		const NodeMeshConstant* OriginalMeshNode)
+		const NodeMesh* OriginalMeshNode)
 	{
 		FMeshTask LastMeshTask = BaseTask;
 		FMeshTask PreModifiersTask = BaseTask;
@@ -2188,31 +2210,28 @@ namespace mu
 					MergedMeshStaticOptions.ModifiersToIgnore.Add(Modifier);
 
 					FMeshOptionsTask MergedMeshOptionsTask = UE::Tasks::Launch(TEXT("MutableMergedMeshOptions"),
-						[Options, SharedSurfaceId, EditIndex, MergedMeshStaticOptions, this]() mutable
-						{
+						[Options, BaseSurfaceGuid, EditGuid = Edit->ModifierGuid, MergedMeshStaticOptions, this]() mutable
+						{	
+							// This assumes that the lods are processed in order.
+
 							FMeshGenerationDynamicOptions Result = Options.GetResult();
 							Result.bEnsureAllVerticesHaveLayoutBlock = false;
 
-							UE::TUniqueLock Lock(SharedMeshOptions.Mutex);
+							UE::TUniqueLock Lock(ExtraLayoutsOptions.Mutex);
+							
+							check(BaseSurfaceGuid.IsValid() && EditGuid.IsValid());
+							FExtraLayoutsResultOptions::FExtraLayoutsKey ExtraLayoutKey;
+							ExtraLayoutKey.BaseSurfaceGuid = BaseSurfaceGuid;
+							ExtraLayoutKey.EditGuid = EditGuid;
 
-							// This assumes that the lods are processed in order. It checks it this way because some platforms may have empty lods at the top.
-							const bool bIsBaseForSharedSurface = SharedSurfaceId != INDEX_NONE && !SharedMeshOptions.Map.Contains(SharedSurfaceId);
-
-							// If this is true, we will reuse the surface properties from a higher LOD, se we can skip the generation of material properties and images.
-							const bool bShareSurface = SharedSurfaceId != INDEX_NONE && !bIsBaseForSharedSurface;
-
-							const FMeshGenerationResult* SharedMeshResults = nullptr;
-							if (bShareSurface)
+							// Reuse layouts from previous LODs if possible.
+							if (const FMeshGenerationResult::FExtraLayouts* ExtraLayouts = ExtraLayoutsOptions.Map.Find(ExtraLayoutKey))
 							{
-								// Do we have the surface we need to share it with?
-								SharedMeshResults = SharedMeshOptions.Map.Find(SharedSurfaceId);
-								check(SharedMeshResults);
-
-								if (SharedMeshResults)
-								{
-									check(SharedMeshResults->ExtraMeshLayouts.IsValidIndex(EditIndex));
-									Result.OverrideLayouts = SharedMeshResults->ExtraMeshLayouts[EditIndex].GeneratedLayouts;
-								}
+								Result.OverrideLayouts = ExtraLayouts->GeneratedLayouts;
+							}
+							else
+							{
+								Result.OverrideLayouts.Empty();
 							}
 
 							return Result;
@@ -2232,7 +2251,7 @@ namespace mu
 							{
 								if (BaseMeshResult.GeneratedLayouts.Num() != AddResults.GeneratedLayouts.Num())
 								{
-									// When extending a mesh section the added mesh sectio will use the layout strategy of the base one
+									// When extending a mesh section the added mesh section will use the layout strategy of the base one
 									FString Msg = FString::Printf(TEXT("Extended mesh section layout count is differenta than the mesh being extended."));
 									ErrorLog->Add(Msg, ELMT_INFO, Edit->GetMessageContext(), ErrorContext);
 								}
@@ -2286,10 +2305,10 @@ namespace mu
 					constexpr bool bModifiersForBeforeOperations = false;
 					GetModifiersFor(StaticOptions.ComponentId, ModifierOptions.ActiveTags, bModifiersForBeforeOperations, ChildModifiers);
 
-					FMeshTask AddWithModifiersTask = ApplyMeshModifiers(ChildModifiers, ModifierOptions, Options, AddTask, SharedSurfaceId, ErrorContext, nullptr);
+					FMeshTask AddWithModifiersTask = ApplyMeshModifiers(ChildModifiers, ModifierOptions, Options, AddTask, BaseSurfaceGuid, ErrorContext, nullptr);
 
 					LastMeshTask = UE::Tasks::Launch(TEXT("MutableMeshMergeModifier"),
-						[AddBaseTask, AddWithModifiersTask, LastMeshTask, Modifier, EditIndex]() mutable
+						[AddBaseTask, AddWithModifiersTask, LastMeshTask, Modifier, EditIndex, EditGuid = Edit->ModifierGuid]() mutable
 						{
 							FMeshGenerationResult AddResults = AddBaseTask.GetResult();
 							FMeshGenerationResult AddFinalResults = AddWithModifiersTask.GetResult();
@@ -2299,6 +2318,7 @@ namespace mu
 							Data.GeneratedLayouts = AddResults.GeneratedLayouts;
 							Data.Condition = Modifier.FinalCondition;
 							Data.MeshFragment = AddFinalResults.MeshOp;
+							Data.EditGuid = EditGuid;
 							if (LastMeshResults.ExtraMeshLayouts.Num() <= EditIndex)
 							{
 								LastMeshResults.ExtraMeshLayouts.SetNum(EditIndex+1);
@@ -2421,9 +2441,11 @@ namespace mu
 
 				// Request morphed skeletal mesh
 				TSharedPtr< TSharedPtr<FMesh> > ResolveMorphedMesh = MakeShared<TSharedPtr<FMesh>>();
+
 				UE::Tasks::FTask TargetMeshTask;
+				if (OriginalMeshNode->GetType() == NodeMeshConstant::GetStaticType())
 				{
-					FMesh* OriginalMesh = OriginalMeshNode->Value.Get();
+					FMesh* OriginalMesh = static_cast<const NodeMeshConstant*>(OriginalMeshNode)->Value.Get();
 					check(OriginalMesh->IsReference());
 					uint32 OriginalMeshID = OriginalMesh->GetReferencedMesh();
 
@@ -2434,6 +2456,13 @@ namespace mu
 						ResolveMorphedMesh, 
 						bRunImmediatlyIfPossible );
 				}
+				else
+				{
+					check(OriginalMeshNode->GetType() == NodeMeshParameter::GetStaticType())
+					TargetMeshTask = UE::Tasks::MakeCompletedTask<void>();
+				}
+
+				check(TargetMeshTask.IsValid())
 
 				// Factor
 				Ptr<ASTOp> FactorOp;
@@ -2453,59 +2482,77 @@ namespace mu
 					FactorOp = ChildResult.op;
 				}
 
-				Ptr<const NodeMeshConstant> OriginalMeshCopy = OriginalMeshNode;
+				Ptr<const NodeMesh> OriginalMeshCopy = OriginalMeshNode;
 				LastMeshTask = UE::Tasks::Launch(TEXT("MutableMeshMorphModifier"),
 					[TargetMeshTask, LastMeshTask, PreModifiersTask, Edit, Modifier, ResolveMorphedMesh, FactorOp, CompilerOptions=CompilerOptions, OriginalMeshCopy]() mutable
 					{
 						FMeshGenerationResult LastMeshResults = LastMeshTask.GetResult();
 						FMeshGenerationResult BaseResults = PreModifiersTask.GetResult();
 
-						TSharedPtr<FMesh> TargetMesh = *ResolveMorphedMesh;
-						if (!TargetMesh)
 						{
-							return LastMeshResults;
-						}
+							Ptr<ASTOpMeshMorph> MorphOp; 
+							if (OriginalMeshCopy->GetType() == NodeMeshConstant::GetStaticType())
+							{
+								// Target mesh
+								TSharedPtr<FMesh> TargetMesh = *ResolveMorphedMesh;
+								if (!TargetMesh)
+								{
+									return LastMeshResults;
+								}
 
-						// Target mesh
-						Ptr<ASTOpConstantResource> TargetMeshOp = new ASTOpConstantResource;
-						TargetMeshOp->Type = EOpType::ME_CONSTANT;
-						TargetMeshOp->SetValue(TargetMesh->Clone(), CompilerOptions->OptimisationOptions.DiskCacheContext);
-						TargetMeshOp->SourceDataDescriptor = OriginalMeshCopy->SourceDataDescriptor;
+								// Morph generation through mesh diff
+								Ptr<ASTOpConstantResource> TargetMeshOp = new ASTOpConstantResource;
+								TargetMeshOp->Type = EOpType::ME_CONSTANT;
+								TargetMeshOp->SetValue(TargetMesh->Clone(), CompilerOptions->OptimisationOptions.DiskCacheContext);
+								TargetMeshOp->SourceDataDescriptor = static_cast<const NodeMeshConstant*>(OriginalMeshCopy.get())->SourceDataDescriptor;
+				
+								Ptr<ASTOpMeshDifference> DiffOp;
+								{
+									DiffOp = new ASTOpMeshDifference();
+									DiffOp->Base = BaseResults.BaseMeshOp;
+									DiffOp->Target = TargetMeshOp;
 
-						// Morph generation through mesh diff
-						Ptr<ASTOpMeshDifference> DiffOp;
-						{
-							DiffOp = new ASTOpMeshDifference();
-							DiffOp->Base = BaseResults.BaseMeshOp;
-							DiffOp->Target = TargetMeshOp;
+									// Morphing tex coords here is not supported:
+									// Generating the homogoneous UVs is difficult since we don't have the base
+									// layout yet.                       
+									DiffOp->bIgnoreTextureCoords = true;
+								}
+								
+								MorphOp = new ASTOpMeshMorph();
+								// Morph operation
+								{
+									MorphOp->Base = LastMeshResults.MeshOp;
+									MorphOp->Target = DiffOp;
+									MorphOp->Factor = FactorOp;
+									//MorphOp->Name = FName(*Edit->MeshMorph);
+								}
+							}
+							else
+							{
+								check(OriginalMeshCopy->GetType() == NodeMeshParameter::GetStaticType());
 
-							// Morphing tex coords here is not supported:
-							// Generating the homogoneous UVs is difficult since we don't have the base
-							// layout yet.                       
-							DiffOp->bIgnoreTextureCoords = true;
-						}
+								MorphOp = new ASTOpMeshMorph();
+								
+								MorphOp->Base = LastMeshResults.MeshOp;
+								MorphOp->Target = nullptr;
+								MorphOp->Factor = FactorOp;
+								MorphOp->Name = FName(*Edit->MeshMorph);
+							}
 
-						// Morph operation
-						Ptr<ASTOpMeshMorph> MorphOp = new ASTOpMeshMorph();
-						{
-							MorphOp->Base = LastMeshResults.MeshOp;
-							MorphOp->Target = DiffOp;
-							MorphOp->Factor = FactorOp;
-						}
-
-						// Condition to apply the morph
-						if (Modifier.FinalCondition)
-						{
-							Ptr<ASTOpConditional> ConditionalOp = new ASTOpConditional();
-							ConditionalOp->type = EOpType::ME_CONDITIONAL;
-							ConditionalOp->no = LastMeshResults.MeshOp;
-							ConditionalOp->yes = MorphOp;
-							ConditionalOp->condition = Modifier.FinalCondition;
-							LastMeshResults.MeshOp = ConditionalOp;
-						}
-						else
-						{
-							LastMeshResults.MeshOp = MorphOp;
+							// Condition to apply the morph
+							if (Modifier.FinalCondition)
+							{
+								Ptr<ASTOpConditional> ConditionalOp = new ASTOpConditional();
+								ConditionalOp->type = EOpType::ME_CONDITIONAL;
+								ConditionalOp->no = LastMeshResults.MeshOp;
+								ConditionalOp->yes = MorphOp;
+								ConditionalOp->condition = Modifier.FinalCondition;
+								LastMeshResults.MeshOp = ConditionalOp;
+							}
+							else
+							{
+								LastMeshResults.MeshOp = MorphOp;
+							}
 						}
 
 						return LastMeshResults;
@@ -2525,7 +2572,7 @@ namespace mu
 				continue;
 			}
 
-			if (Modifier.Node->GetType()== NodeModifierMeshClipWithMesh::GetStaticType())
+			if (Modifier.Node->GetType() == NodeModifierMeshClipWithMesh::GetStaticType())
 			{
 				const NodeModifierMeshClipWithMesh* TypedClipNode = static_cast<const NodeModifierMeshClipWithMesh*>(Modifier.Node);
 
@@ -2585,9 +2632,11 @@ namespace mu
 				check(OriginalMeshNode);
 
 				TSharedPtr< TSharedPtr<FMesh> > ResolveOriginalMesh = MakeShared<TSharedPtr<FMesh>>();
+
 				UE::Tasks::FTask TargetMeshTask;
+				if (OriginalMeshNode->GetType() == NodeMeshConstant::GetStaticType())
 				{
-					FMesh* OriginalMesh = OriginalMeshNode->Value.Get();
+					FMesh* OriginalMesh = static_cast<const NodeMeshConstant*>(OriginalMeshNode)->Value.Get();
 					check(OriginalMesh->IsReference());
 					uint32 OriginalMeshID = OriginalMesh->GetReferencedMesh();
 
@@ -2599,6 +2648,13 @@ namespace mu
 						ResolveOriginalMesh,
 						bRunImmediatlyIfPossible);
 				}
+				else
+				{
+					check(OriginalMeshNode->GetType() == NodeMeshParameter::GetStaticType())
+					TargetMeshTask = UE::Tasks::MakeCompletedTask<void>();
+				}
+
+				check(TargetMeshTask.IsValid())
 
 				const NodeModifierMeshClipWithUVMask* TypedClipNode = static_cast<const NodeModifierMeshClipWithUVMask*>(Modifier.Node);
 
@@ -2615,7 +2671,7 @@ namespace mu
 					GenerateImage(ClipOptions, ClipMaskResult, TypedClipNode->ClipMask);
 
 					// It could be IF_L_UBIT, but since this should be optimized out at compile time, leave the most cpu efficient.
-					MaskImage = GenerateImageFormat(ClipMaskResult.op, mu::EImageFormat::L_UByte);
+					MaskImage = GenerateImageFormat(ClipMaskResult.op, UE::Mutable::Private::EImageFormat::L_UByte);
 				}
 				else if (TypedClipNode->ClipLayout)
 				{
@@ -2623,63 +2679,72 @@ namespace mu
 					Layout = GenerateLayout(TypedClipNode->ClipLayout, 0);
 				}
 
-				Ptr<const NodeMeshConstant> OriginalMeshCopy = OriginalMeshNode;
+				Ptr<const NodeMesh> OriginalMeshCopy = OriginalMeshNode;
 				LastMeshTask = UE::Tasks::Launch(TEXT("MutableModifier"),
 					[Layout, MaskImage, ResolveOriginalMesh, LastMeshTask, PreModifiersTask, Modifier, TypedClipNode, CompilerOptions = CompilerOptions, ErrorLog = ErrorLog, ErrorContext, OriginalMeshCopy]() mutable
 					{
-						TSharedPtr<FMesh> TargetMesh = *ResolveOriginalMesh;
-						if (!TargetMesh)
-						{
-							return FMeshGenerationResult();
-						}
 						FMeshGenerationResult LastMeshResults = LastMeshTask.GetResult();
 						FMeshGenerationResult BaseResults = PreModifiersTask.GetResult();
-
-						Ptr<ASTOpConstantResource> UVMeshOp = new ASTOpConstantResource;
-						UVMeshOp->Type = EOpType::ME_CONSTANT;
-						UVMeshOp->SetValue(TargetMesh->Clone(), CompilerOptions->OptimisationOptions.DiskCacheContext);
-						UVMeshOp->SourceDataDescriptor = OriginalMeshCopy->SourceDataDescriptor;
-
-						Ptr<ASTOpMeshMaskClipUVMask> MeshMaskAt = new ASTOpMeshMaskClipUVMask();
-						MeshMaskAt->Source = BaseResults.BaseMeshOp;
-						MeshMaskAt->UVSource = UVMeshOp;
-						MeshMaskAt->LayoutIndex = TypedClipNode->LayoutIndex;
-
-						if (TypedClipNode->ClipMask)
+						
+						if (OriginalMeshCopy->GetType() == NodeMeshConstant::GetStaticType())
 						{
-							MeshMaskAt->MaskImage = MaskImage;
-							if (!MeshMaskAt->MaskImage)
+							TSharedPtr<FMesh> TargetMesh = *ResolveOriginalMesh;
+							if (!TargetMesh)
 							{
-								ErrorLog->Add("Clip UV mask has not been generated", ELMT_ERROR, ErrorContext);
+								return FMeshGenerationResult();
+							}
+
+							Ptr<ASTOpConstantResource> UVMeshOp = new ASTOpConstantResource;
+							UVMeshOp->Type = EOpType::ME_CONSTANT;
+							UVMeshOp->SetValue(TargetMesh->Clone(), CompilerOptions->OptimisationOptions.DiskCacheContext);
+							UVMeshOp->SourceDataDescriptor = static_cast<const NodeMeshConstant*>(OriginalMeshCopy.get())->SourceDataDescriptor;
+
+							Ptr<ASTOpMeshMaskClipUVMask> MeshMaskAt = new ASTOpMeshMaskClipUVMask();
+							MeshMaskAt->Source = BaseResults.BaseMeshOp;
+							MeshMaskAt->UVSource = UVMeshOp;
+							MeshMaskAt->LayoutIndex = TypedClipNode->LayoutIndex;
+
+							if (TypedClipNode->ClipMask)
+							{
+								MeshMaskAt->MaskImage = MaskImage;
+								if (!MeshMaskAt->MaskImage)
+								{
+									ErrorLog->Add("Clip UV mask has not been generated", ELMT_ERROR, ErrorContext);
+									return LastMeshResults;
+								}
+							}
+
+							else if (TypedClipNode->ClipLayout)
+							{
+								Ptr<ASTOpConstantResource> LayoutOp = new ASTOpConstantResource();
+								LayoutOp->Type = EOpType::LA_CONSTANT;
+								LayoutOp->SetValue(Layout, CompilerOptions->OptimisationOptions.DiskCacheContext);
+								MeshMaskAt->MaskLayout = LayoutOp;
+							}
+
+							else
+							{
+								// No mask or layout specified to clip. Don't clip anything.
 								return LastMeshResults;
 							}
-						}
 
-						else if (TypedClipNode->ClipLayout)
-						{
-							Ptr<ASTOpConstantResource> LayoutOp = new ASTOpConstantResource();
-							LayoutOp->Type = EOpType::LA_CONSTANT;
-							LayoutOp->SetValue(Layout, CompilerOptions->OptimisationOptions.DiskCacheContext);
-							MeshMaskAt->MaskLayout = LayoutOp;
-						}
+							if (MeshMaskAt)
+							{
+								Ptr<ASTOpMeshRemoveMask> RemoveOp = new ASTOpMeshRemoveMask();
+								RemoveOp->source = LastMeshResults.MeshOp;
+								RemoveOp->FaceCullStrategy = TypedClipNode->FaceCullStrategy;
+								RemoveOp->AddRemove(Modifier.FinalCondition, MeshMaskAt);
 
-						else
-						{
-							// No mask or layout specified to clip. Don't clip anything.
+								LastMeshResults.MeshOp = RemoveOp;
+							}
+
 							return LastMeshResults;
 						}
-
-						if (MeshMaskAt)
+						else
 						{
-							Ptr<ASTOpMeshRemoveMask> RemoveOp = new ASTOpMeshRemoveMask();
-							RemoveOp->source = LastMeshResults.MeshOp;
-							RemoveOp->FaceCullStrategy = TypedClipNode->FaceCullStrategy;
-							RemoveOp->AddRemove(Modifier.FinalCondition, MeshMaskAt);
-
-							LastMeshResults.MeshOp = RemoveOp;
+							ErrorLog->Add("NodeModifierMeshClipWithUVMask is not supported with mesh parameters, ignoring operation.", ELMT_WARNING, ErrorContext);
+							return LastMeshResults;
 						}
-
-						return LastMeshResults;
 					},
 					UE::Tasks::Prerequisites(TargetMeshTask, LastMeshTask)
 				);
@@ -2712,7 +2777,7 @@ namespace mu
 						// Morph to an ellipse
 						{
 							FShape MorphShape;
-							MorphShape.type = (uint8_t)FShape::Type::Ellipse;
+							MorphShape.type = (uint8)FShape::Type::Ellipse;
 							MorphShape.position = TypedNode->Parameters.Origin;
 							MorphShape.up = TypedNode->Parameters.Normal;
 							// TODO: Move rotation to ellipse rotation reference base instead of passing it directly
@@ -2862,7 +2927,7 @@ namespace mu
 					BoundingMeshDynamicOptions.bLayouts = false;
 					FMeshTask BoundingMeshTask = GenerateMesh(ClipStaticOptions, UE::Tasks::MakeCompletedTask<FMeshGenerationDynamicOptions>(BoundingMeshDynamicOptions), TypedTransformNode->BoundingMesh);
 
-					LastMeshTask = UE::Tasks::Launch(TEXT("MutableMeshMergeModifier"),
+					LastMeshTask = UE::Tasks::Launch(TEXT("MutableMeshTransformWithBoundingMeshModifier"),
 						[BoundingMeshTask, LastMeshTask, Modifier, MatrixOp, ErrorLog = ErrorLog, ErrorContext]() mutable
 						{
 							FMeshGenerationResult BoundingResults = BoundingMeshTask.GetResult();
@@ -2900,6 +2965,52 @@ namespace mu
 							return LastMeshResults;
 						},
 						UE::Tasks::Prerequisites(BoundingMeshTask, LastMeshTask)
+					);
+				}
+			}
+			else if (Modifier.Node->GetType() == NodeModifierMeshTransformWithBone::GetStaticType())
+			{
+				const NodeModifierMeshTransformWithBone* TypedTransformNode = static_cast<const NodeModifierMeshTransformWithBone*>(Modifier.Node);
+
+				// If a matrix node is not connected, the op won't do anything, so let's not create it at all.
+				if (TypedTransformNode->MatrixNode)
+				{
+					// Transform matrix.
+					Ptr<ASTOp> MatrixOp;
+					FMatrixGenerationResult ChildResult;
+					GenerateMatrix(ChildResult, StaticOptions, TypedTransformNode->MatrixNode);
+					MatrixOp = ChildResult.op;
+
+
+					LastMeshTask = UE::Tasks::Launch(TEXT("MutableMeshTransformWithBoneModifier"),
+						[LastMeshTask, Modifier, MatrixOp, BoneName = TypedTransformNode->BoneName, ThresholdFactor = TypedTransformNode->ThresholdFactor, ErrorLog = ErrorLog, ErrorContext]() mutable
+						{
+							FMeshGenerationResult LastMeshResults = LastMeshTask.GetResult();
+
+							Ptr<ASTOpMeshTransformWithBone> TransformOp = new ASTOpMeshTransformWithBone();
+							TransformOp->SourceMesh = LastMeshResults.MeshOp;
+							TransformOp->Matrix = MatrixOp;
+							TransformOp->BoneName = BoneName;
+							TransformOp->ThresholdFactor = ThresholdFactor;
+
+							// Condition to apply the transform op
+							if (Modifier.FinalCondition)
+							{
+								Ptr<ASTOpConditional> ConditionalOp = new ASTOpConditional();
+								ConditionalOp->type = EOpType::ME_CONDITIONAL;
+								ConditionalOp->no = LastMeshResults.MeshOp;
+								ConditionalOp->yes = TransformOp;
+								ConditionalOp->condition = Modifier.FinalCondition;
+								LastMeshResults.MeshOp = ConditionalOp;
+							}
+							else
+							{
+								LastMeshResults.MeshOp = TransformOp;
+							}
+
+							return LastMeshResults;
+						},
+						UE::Tasks::Prerequisites(LastMeshTask)
 					);
 				}
 			}
@@ -3042,7 +3153,7 @@ namespace mu
 
 				if (!BaseMeshResults.ExtraMeshLayouts.IsValidIndex(ThisEditIndex))
 				{
-					ErrorLog->Add(TEXT("Trying to extend a layout that doesn't exist."), ELMT_WARNING, Edit->GetMessageContext(), ModifiedNodeErrorContext);
+					ErrorLog->Add(TEXT("Trying to extend a layout that doesn't exist."), ELMT_INFO, Edit->GetMessageContext(), ModifiedNodeErrorContext);
 					continue;
 				}
 
@@ -3050,7 +3161,7 @@ namespace mu
 
 				if (LayoutIndex >= ExtraLayouts.Num() || !ExtraLayouts[LayoutIndex].Layout)
 				{
-					ErrorLog->Add(TEXT("Trying to extend a layout that doesn't exist."), ELMT_WARNING, Edit->GetMessageContext(), ModifiedNodeErrorContext);
+					ErrorLog->Add(TEXT("Trying to extend a layout that doesn't exist."), ELMT_INFO, Edit->GetMessageContext(), ModifiedNodeErrorContext);
 					continue;
 				}
 

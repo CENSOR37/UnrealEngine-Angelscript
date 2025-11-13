@@ -4,6 +4,7 @@
 #include "UbaConfig.h"
 #include "UbaCrypto.h"
 #include "UbaBinaryReaderWriter.h"
+#include "UbaEnvironment.h"
 #include "UbaNetworkBackendTcp.h"
 #include "UbaNetworkMessage.h"
 #include <stdlib.h>
@@ -17,7 +18,8 @@ namespace uba
 		if (!tablePtr)
 			return;
 		const ConfigTable& table = *tablePtr;
-		table.GetValueAsU32(desiredConnectionCount, TC("DesiredConnectionCount"));
+		table.GetValueAsU32(recvBufferSize, TC("RecvBufferSize"));
+		table.GetValueAsU32(sendBufferSize, TC("SendBufferSize"));
 	}
 
 	struct NetworkClient::Connection
@@ -52,7 +54,9 @@ namespace uba
 			m_logger.Detail(TC("Adjusted msg size to %u to stay inside limits"), fixedSendSize);
 		m_sendSize = fixedSendSize;
 		m_receiveTimeoutSeconds = info.receiveTimeoutSeconds;
-		m_desiredConnectionCount = info.desiredConnectionCount;
+		m_useMessagePriority = info.useMessagePriority;
+		m_recvBufferSize = info.recvBufferSize;
+		m_sendBufferSize = info.sendBufferSize;
 
 		m_connectionsIt = m_connections.end();
 
@@ -95,9 +99,16 @@ namespace uba
 
 			~RecvContext()
 			{
+				Wait();
+			}
+
+			bool Wait()
+			{
 				if (error)
 					backend.Shutdown(backendConnection);
-				exitScopeEvent.IsSet(~0u);
+				else
+					backend.SetRecvTimeout(backendConnection, client.m_receiveTimeoutSeconds*1000, nullptr, nullptr);
+				return exitScopeEvent.IsSet(~0u) && error == 0;
 			}
 
 			NetworkClient& client;
@@ -108,7 +119,15 @@ namespace uba
 			Atomic<u8> error;
 		};
 
-		backend.SetRecvTimeout(backendConnection, m_receiveTimeoutSeconds*1000, nullptr, nullptr);
+		backend.SetRecvTimeout(backendConnection, 10*1000, nullptr, nullptr); // 10 seconds timeout during adding connection. RecvContext set it to right time in ctor
+
+		if (IsWindows && !IsRunningWine())
+		{
+			if (m_recvBufferSize)
+				backend.SetRecvBufferSize(backendConnection, m_recvBufferSize);
+			if (m_sendBufferSize)
+				backend.SetSendBufferSize(backendConnection, m_sendBufferSize);
+		}
 
 		RecvContext rc(*this, backend, backendConnection);
 
@@ -137,7 +156,7 @@ namespace uba
 				Guid cryptoIV;
 				
 				CryptoKey key = client.m_cryptoKey;
-				if (key !=InvalidCryptoKey)
+				if (key != InvalidCryptoKey)
 					cryptoIV = *(Guid*)(headerData+17);
 
 				if (serverUid == Guid())
@@ -239,7 +258,7 @@ namespace uba
 		m_isConnected.Set();
 		lock.Leave();
 
-		return true;
+		return rc.Wait();
 	}
 
 	constexpr u32 SendHeaderSize = 6;
@@ -263,6 +282,14 @@ namespace uba
 		connection->connected = 1;
 		connection->backend = &backend;
 		connection->cryptoIV = cryptoIV;
+
+		#if 0 // Haven't really seen any difference by setting priority on socket. Will need more testing
+		if (m_useMessagePriority && m_connections.size() > 3)
+		{
+			auto& firstConnection = m_connections.front();
+			firstConnection.backend->SetPriority(firstConnection.backendConnection);
+		}
+		#endif
 
 		SCOPED_FUTEX(m_connectionsItLock, l); // Take this lock to make sure callbacks are set before connection is used
 		m_connectionsIt = --m_connections.end();
@@ -352,8 +379,20 @@ namespace uba
 	{
 		auto& msg = *(NetworkMessage*)bodyContext;
 		if (recvError)
-			msg.m_error = 2;
+		{
+			// It could be that message already had done called and went out of scope when we get this since there can be tcp buffer with multiple messages in it
+			auto& connection = *(Connection*)context;
+			auto& client = connection.owner;
+			bool found = false;
+			SCOPED_WRITE_LOCK(client.m_activeMessagesLock, lock);
+			for (auto m : client.m_activeMessages)
+				found = m == &msg;
+			lock.Leave();
+			if (!found)
+				return client.m_isDisconnecting ? false : client.m_logger.Error(TC("NetworkClient got receive response body for message that does not exist"));
 
+			msg.m_error = 2;
+		}
 		#if UBA_TRACK_NETWORK_TIMES
 		if (msg.m_connection)
 			msg.m_connection->lastBodyRecvTime = GetTime();
@@ -376,15 +415,38 @@ namespace uba
 			});
 
 		{
-			SCOPED_READ_LOCK(m_connectionsLock, lock);
+			SCOPED_WRITE_LOCK(m_connectionsLock, connectionsLock);
 			if (m_isDisconnecting)
+			{
+				// We can't return straight away here if m_connections is not empty since it might actively disconnect on another thread
+				while (!m_connections.empty())
+				{
+					connectionsLock.Leave();
+					Sleep(10);
+					connectionsLock.Enter();
+				}
 				return;
+			}
+
 			m_isDisconnecting = true;
 			for (auto& c : m_connections)
-			{
-				OnDisconnected(c, 0);
-				c.disconnectedEvent.IsSet(~0u);
-			}
+				if (c.connected)
+					c.backend->Shutdown(c.backendConnection);
+		}
+
+		for (auto& c : m_connections)
+			c.disconnectedEvent.IsSet(~0u);
+
+		if (m_connectionCount != 0)
+		{
+			// I think this could happen if m_isDisconnecting is set while a connection is in progress.
+			// it might early out in ConnectedCallback which will prevent connection->connected from being set to 1
+			// which means that NetworkClient::OnDisconnected will not enter the code that decrement m_connectionCount
+			m_logger.Info(TC("Should be zero connections here. %llu still active (was Disconnect called while a connect was being made?)"), m_connectionCount.load());
+
+			SCOPED_READ_LOCK(m_onDisconnectedFunctionsLock, lock);
+			for (auto& f : m_onDisconnectedFunctions)
+				f();
 		}
 
 		{
@@ -610,18 +672,48 @@ namespace uba
 		}
 
 		// Skip connections that has disconnected
-		Connection* connectionPtr = &*m_connectionsIt;
-		Connection* connectionPtrStart = connectionPtr;
-		while (true)
+		Connection* connectionPtr = nullptr;
+		
+		if (m_useMessagePriority)
 		{
-			++m_connectionsIt;
-			if (m_connectionsIt == m_connections.end())
-				m_connectionsIt = m_connections.begin();
-			if (connectionPtr->connected)
-				break;
+			Connection* firstConnectionPtr = &m_connections.front();
+			if (message.m_priority == HasPriority && firstConnectionPtr->connected)
+			{
+				connectionPtr = firstConnectionPtr;
+			}
+			else
+			{
+				connectionPtr = &*m_connectionsIt;
+				u32 loopCount = u32(m_connections.size()) - 1;
+				while (loopCount--)
+				{
+					++m_connectionsIt;
+					if (m_connectionsIt == m_connections.end())
+					{
+						m_connectionsIt = m_connections.begin();
+						++m_connectionsIt;
+					}
+					if (connectionPtr->connected)
+						break;
+					connectionPtr = &*m_connectionsIt;
+				}
+			}
+		}
+		else
+		{
 			connectionPtr = &*m_connectionsIt;
-			if (connectionPtr == connectionPtrStart)
-				break;
+			Connection* connectionPtrStart = connectionPtr;
+			while (true)
+			{
+				++m_connectionsIt;
+				if (m_connectionsIt == m_connections.end())
+					m_connectionsIt = m_connections.begin();
+				if (connectionPtr->connected)
+					break;
+				connectionPtr = &*m_connectionsIt;
+				if (connectionPtr == connectionPtrStart)
+					break;
+			}
 		}
 
 		connectionItLock.Leave();
@@ -632,6 +724,7 @@ namespace uba
 		message.m_response = response;
 		message.m_responseCapacity = responseCapacity;
 		message.m_connection = &connection;
+		message.m_cryptoIV = connection.cryptoIV;
 
 		BinaryWriter& writer = *message.m_sendWriter;
 
@@ -741,6 +834,17 @@ namespace uba
 			}
 		}
 
+		// Theory for long timeouts waiting for gotResponse..
+		// There could have been a disconnect that happened just before the message above was added to m_activeMessages (thus calling Done on all active messages)
+		// But still backend Send succeeded on same socket... this would mean that gotResponse is never set and we get the timeout
+		// We need to explicitly check here so we are still connected and if not, call OnDisconnected
+		if (!connection.connected)
+		{
+			message.m_error = 9;
+			OnDisconnected(connection, 10);
+			return false;
+		}
+
 		if (async)
 			return true;
 
@@ -777,9 +881,9 @@ namespace uba
 		return m_prefix.c_str();
 	}
 
-	NetworkMessage::NetworkMessage(NetworkClient& client, u8 serviceId, u8 messageType, BinaryWriter& sendWriter)
+	NetworkMessage::NetworkMessage(NetworkClient& client, u8 serviceId, u8 messageType, BinaryWriter& sendWriter, MessagePriority priority)
 	{
-		Init(client, serviceId, messageType, sendWriter);
+		Init(client, serviceId, messageType, sendWriter, priority);
 	}
 
 	NetworkMessage::~NetworkMessage()
@@ -787,10 +891,11 @@ namespace uba
 		UBA_ASSERT(!m_id);
 	}
 
-	void NetworkMessage::Init(NetworkClient& client, u8 serviceId, u8 messageType, BinaryWriter& sendWriter)
+	void NetworkMessage::Init(NetworkClient& client, u8 serviceId, u8 messageType, BinaryWriter& sendWriter, MessagePriority priority)
 	{
 		m_client = &client;
 		m_sendWriter = &sendWriter;
+		m_priority = priority;
 
 		// Header (SendHeaderSize):
 		// 1 byte    - 2 bits for serviceid, 6 bits for messagetype
@@ -839,10 +944,8 @@ namespace uba
 		if (m_client->m_cryptoKey)
 		{
 			UBA_ASSERT(!response.GetPosition());
-			UBA_ASSERT(m_connection);
 			TimerScope ts(m_client->m_decryptTimer);
-			Guid iv = m_connection->cryptoIV;
-			if (!Crypto::Decrypt(m_client->m_logger, m_client->m_cryptoKey, (u8*)m_response, m_responseSize, iv))
+			if (!Crypto::Decrypt(m_client->m_logger, m_client->m_cryptoKey, (u8*)m_response, m_responseSize, m_cryptoIV))
 			{
 				m_error = 10;
 				return false;

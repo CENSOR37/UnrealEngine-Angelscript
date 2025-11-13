@@ -4,11 +4,11 @@
 #include "Animation/AnimInstanceProxy.h"
 #include "Animation/AnimNodeBase.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "PoseSearch/PoseSearchCustomVersion.h"
 #include "PoseSearch/PoseSearchDatabase.h"
 #include "Serialization/MemoryWriter.h"
 #include "Trace/Trace.inl"
 #include "TraceFilter.h"
-#include "PoseSearch/PoseSearchCustomVersion.h"
 
 UE_TRACE_CHANNEL_DEFINE(PoseSearchChannel);
 
@@ -30,7 +30,6 @@ UE_TRACE_EVENT_END()
 namespace UE::PoseSearch
 {
 
-// @todo: These should be deprecated. No need to expose them.
 const FName FTraceLogger::Name("PoseSearch");
 const FName FTraceMotionMatchingStateMessage::Name("MotionMatchingState3");
 
@@ -45,7 +44,7 @@ FArchive& operator<<(FArchive& Ar, FTraceMessage& State)
 FArchive& operator<<(FArchive& Ar, FTraceMotionMatchingStatePoseEntry& Entry)
 {
 	Ar << Entry.DbPoseIdx;
-	FPoseSearchCost::StaticStruct()->SerializeItem(Ar, &Entry.Cost, nullptr);
+	Ar << Entry.Cost;
 	Ar << Entry.PoseCandidateFlags;
 	return Ar;
 }
@@ -80,8 +79,10 @@ FArchive& operator<<(FArchive& Ar, FTraceMotionMatchingStateMessage& State)
 	Ar << State.Roles;
 	Ar << State.DatabaseEntries;
 	Ar << State.PoseHistories;	
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	Ar << State.CurrentDbEntryIdx;
 	Ar << State.CurrentPoseEntryIdx;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	// InterruptMode has been introduced with AddedInterruptModeToDebugger version
 	if (Ar.CustomVer(FPoseSearchCustomVersion::GUID) >= FPoseSearchCustomVersion::AddedInterruptModeToDebugger)
@@ -109,25 +110,24 @@ void FTraceMotionMatchingStateMessage::Output()
 
 const UPoseSearchDatabase* FTraceMotionMatchingStateMessage::GetCurrentDatabase() const
 {
-	const UPoseSearchDatabase* Database = nullptr;
-	if (DatabaseEntries.IsValidIndex(CurrentDbEntryIdx))
-	{
-		Database = GetObjectFromId<UPoseSearchDatabase>(DatabaseEntries[CurrentDbEntryIdx].DatabaseId);
-	}
-	return Database;
+	unimplemented();
+	return nullptr;
 }
 
 int32 FTraceMotionMatchingStateMessage::GetCurrentDatabasePoseIndex() const
 {
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	if (const FTraceMotionMatchingStatePoseEntry* PoseEntry = GetCurrentPoseEntry())
 	{
 		return PoseEntry->DbPoseIdx;
 	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	return INDEX_NONE;
 }
 
 const FTraceMotionMatchingStatePoseEntry* FTraceMotionMatchingStateMessage::GetCurrentPoseEntry() const
 {
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	if (DatabaseEntries.IsValidIndex(CurrentDbEntryIdx))
 	{
 		const FTraceMotionMatchingStateDatabaseEntry& DbEntry = DatabaseEntries[CurrentDbEntryIdx];
@@ -136,11 +136,13 @@ const FTraceMotionMatchingStatePoseEntry* FTraceMotionMatchingStateMessage::GetC
 			return &DbEntry.PoseEntries[CurrentPoseEntryIdx];
 		}
 	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	return nullptr;
 }
 
 FText FTraceMotionMatchingStateMessage::GenerateSearchName() const
 {
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	TStringBuilder<256> StringBuilder;
 	bool bAddDatabasesSeparator = false;
 	for (const FTraceMotionMatchingStateDatabaseEntry& DbEntry : DatabaseEntries)
@@ -207,6 +209,7 @@ FText FTraceMotionMatchingStateMessage::GenerateSearchName() const
 			StringBuilder.Append("]");
 		}
 	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	return FText::FromString(StringBuilder.ToString());
 }

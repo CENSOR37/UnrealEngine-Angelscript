@@ -74,13 +74,13 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Skin", meta = (ShowOnlyInnerProperties))
 	FMetaHumanCharacterSkinProperties Skin;
 
-	UPROPERTY(EditAnywhere, Category = "Skin");
+	UPROPERTY(EditAnywhere, DisplayName = "Use Texture Index Filters", Category = "Skin");
 	bool bIsSkinFilterEnabled;
 
 	UPROPERTY(EditAnywhere, Category = "Skin");
 	TArray<int32> SkinFilterValues;
 
-	UPROPERTY(EditAnywhere, Category = "Skin");
+	UPROPERTY(EditAnywhere, DisplayName = "Face Filter Index", Category = "Skin");
 	int32 SkinFilterIndex;
 
 	UPROPERTY(EditAnywhere, Category = "FaceEvaluation", meta = (ShowOnlyInnerProperties))
@@ -91,6 +91,10 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "Accents", meta = (ShowOnlyInnerProperties))
 	FMetaHumanCharacterAccentRegions Accents;
+
+	// The desired resolutions to use when requesting to download texture sources
+	UPROPERTY(EditAnywhere, Category = "Textures Sources", AdvancedDisplay)
+	FMetaHumanCharacterTextureSourceResolutions DesiredTextureSourcesResolutions;
 
 	UPROPERTY(EditAnywhere, Category = "Texture Overrides")
 	bool bEnableTextureOverrides = false;

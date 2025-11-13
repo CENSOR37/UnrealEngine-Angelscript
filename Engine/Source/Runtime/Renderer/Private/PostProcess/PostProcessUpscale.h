@@ -7,6 +7,7 @@
 
 enum class EUpscaleMethod : uint8
 {
+	None,
 	Nearest,
 	Bilinear,
 	Directional,
@@ -14,6 +15,7 @@ enum class EUpscaleMethod : uint8
 	Lanczos,
 	Gaussian,
 	SmoothStep,
+	Area,
 	MAX
 };
 

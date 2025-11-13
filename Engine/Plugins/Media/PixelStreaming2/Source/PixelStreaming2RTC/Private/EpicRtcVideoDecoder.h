@@ -9,7 +9,6 @@
 #include "Video/Decoders/Configs/VideoDecoderConfigVP9.h"
 #include "Video/Resources/VideoResourceCPU.h"
 #include "Video/Resources/VideoResourceRHI.h"
-#include "Video/VideoDecoder.h"
 
 #include "epic_rtc/core/video/video_decoder.h"
 #include "epic_rtc_helper/memory/ref_count_impl_helper.h"
@@ -29,6 +28,7 @@ namespace UE::PixelStreaming2
 		[[nodiscard]] virtual EpicRtcStringView GetName() const override;
 		virtual EpicRtcVideoDecoderConfig		GetConfig() const override;
 		virtual EpicRtcMediaResult				SetConfig(const EpicRtcVideoDecoderConfig& VideoDecoderConfig) override;
+		virtual EpicRtcVideoDecoderInfo			GetInfo() override;
 		virtual EpicRtcMediaResult				Decode(const EpicRtcEncodedVideoFrame& Frame) override;
 		virtual void							RegisterCallback(EpicRtcVideoDecoderCallbackInterface* Callback) override;
 		virtual void							Reset() override;

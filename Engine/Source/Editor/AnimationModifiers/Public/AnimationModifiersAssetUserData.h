@@ -12,13 +12,15 @@
 
 #include "AnimationModifiersAssetUserData.generated.h"
 
+#define UE_API ANIMATIONMODIFIERS_API
+
 class FArchive;
 class UObject;
 template <typename T> struct TObjectPtr;
 
 /** Asset user data which can be added to a USkeleton or UAnimSequence to keep track of Animation Modifiers */
-UCLASS()
-class ANIMATIONMODIFIERS_API UAnimationModifiersAssetUserData : public UAssetUserData
+UCLASS(MinimalAPI)
+class UAnimationModifiersAssetUserData : public UAssetUserData
 {
 	GENERATED_BODY()
 
@@ -28,28 +30,28 @@ class ANIMATIONMODIFIERS_API UAnimationModifiersAssetUserData : public UAssetUse
 	friend class FAnimationModifiersModule;
 	friend class UAnimationModifier;
 public:
-	UAnimationModifiersAssetUserData(const FObjectInitializer& ObjectInitializer);
-	const TArray<UAnimationModifier*>& GetAnimationModifierInstances() const;
+	UE_API UAnimationModifiersAssetUserData(const FObjectInitializer& ObjectInitializer);
+	UE_API const TArray<UAnimationModifier*>& GetAnimationModifierInstances() const;
 	
 	UFUNCTION(BlueprintCallable, Category=Animation, meta = (ScriptMethod))
-	static bool AddAnimationModifierOfClass(UAnimSequenceBase* AnimationSequenceBase, TSubclassOf<UAnimationModifier> InModifierClass);
+	static UE_API bool AddAnimationModifierOfClass(UAnimSequenceBase* AnimationSequenceBase, TSubclassOf<UAnimationModifier> InModifierClass);
 protected:	 
 	/** Begin UAssetUserData overrides */
-	virtual void PostLoad() override;
-	virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;	
-	virtual void Serialize(FArchive& Ar) override;
+	UE_API virtual void PostLoad() override;
+	UE_API virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;	
+	UE_API virtual void Serialize(FArchive& Ar) override;
 #if WITH_EDITOR
-	virtual void PostEditChangeOwner(const FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeOwner(const FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif // WITH_EDITOR
 	/** End UAssetUserData overrides */
 
-	void AddAnimationModifier(UAnimationModifier* Instance);
-	void RemoveAnimationModifierInstance(UAnimationModifier* Instance);
-	void ChangeAnimationModifierIndex(UAnimationModifier* Instance, int32 Direction);
+	UE_API void AddAnimationModifier(UAnimationModifier* Instance);
+	UE_API void RemoveAnimationModifierInstance(UAnimationModifier* Instance);
+	UE_API void ChangeAnimationModifierIndex(UAnimationModifier* Instance, int32 Direction);
 private:
-	void RemoveInvalidModifiers();
+	UE_API void RemoveInvalidModifiers();
 protected:
-	UPROPERTY()
+	UPROPERTY(BlueprintReadOnly, Category="Animation Modifiers")
 	TArray<TObjectPtr<UAnimationModifier>> AnimationModifierInstances;
 
 	// Animation modifiers APPLIED on the owning animation sequence
@@ -73,6 +75,8 @@ protected:
 	// The "UAnimationModifier::PreviouslyAppliedModifier_DEPRECATED" data will be migrated here
 	// To support proper revert for them
 	// For more compatibility handling, check UAnimationModifier::PostLoad() and GetAppliedModifier() 
-	UPROPERTY()
+	UPROPERTY(BlueprintReadOnly, Category="Animation Modifiers")
 	TMap<FSoftObjectPath, TObjectPtr<UAnimationModifier>> AppliedModifiers;
 };
+
+#undef UE_API

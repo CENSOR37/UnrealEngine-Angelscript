@@ -6,6 +6,8 @@
 #include "MuCOE/CustomizableObjectEditor_Deprecated.h"
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeMaterialVariation)
+
 
 void UCustomizableObjectNodeMaterialVariation::BackwardsCompatibleFixup(int32 CustomizableObjectCustomVersion)
 {
@@ -26,7 +28,7 @@ void UCustomizableObjectNodeMaterialVariation::BackwardsCompatibleFixup(int32 Cu
 
 FName UCustomizableObjectNodeMaterialVariation::GetCategory() const
 {
-	return UEdGraphSchema_CustomizableObject::PC_Material;
+	return UEdGraphSchema_CustomizableObject::PC_MeshSection;
 }
 
 

@@ -12,7 +12,7 @@
 
 void URCController::UpdateEntityIds(const TMap<FGuid, FGuid>& InEntityIdMap)
 {
-	for (URCBehaviour* Behaviour : Behaviours)
+	for (URCBehaviour* Behaviour : Behaviors)
 	{
 		if (Behaviour)
 		{
@@ -40,9 +40,10 @@ URCBehaviour* URCController::AddBehaviour(TSubclassOf<URCBehaviourNode> InBehavi
 		return nullptr;
 	}
 
+	// This is the only time this is called - when the behavior is first created and added.
 	NewBehaviour->Initialize();
 	
-	Behaviours.Add(NewBehaviour);
+	Behaviors.Add(NewBehaviour);
 
 	return NewBehaviour;
 }
@@ -80,14 +81,14 @@ URCBehaviour* URCController::CreateBehaviourWithoutCheck(TSubclassOf<URCBehaviou
 
 int32 URCController::RemoveBehaviour(URCBehaviour* InBehaviour)
 {
-	return Behaviours.Remove(InBehaviour);
+	return Behaviors.Remove(InBehaviour);
 }
 
 int32 URCController::RemoveBehaviour(const FGuid InBehaviourId)
 {
 	int32 RemovedCount = 0;
 
-	for (TSet<TObjectPtr<URCBehaviour>>::TIterator BehaviourIt(Behaviours); BehaviourIt; ++BehaviourIt)
+	for (TArray<TObjectPtr<URCBehaviour>>::TIterator BehaviourIt(Behaviors); BehaviourIt; ++BehaviourIt)
 	{
 		const URCBehaviour* Behaviour = *BehaviourIt;
 		if (Behaviour && Behaviour->Id == InBehaviourId)
@@ -100,14 +101,19 @@ int32 URCController::RemoveBehaviour(const FGuid InBehaviourId)
 	return RemovedCount;
 }
 
+bool URCController::HasBehavior(const URCBehaviour* InBehavior) const
+{
+	return InBehavior && Behaviors.Contains(InBehavior);
+}
+
 void URCController::EmptyBehaviours()
 {
-	Behaviours.Empty();
+	Behaviors.Empty();
 }
 
 void URCController::ExecuteBehaviours(const bool bIsPreChange/* = false*/)
 {
-	for (URCBehaviour* Behaviour : Behaviours)
+	for (URCBehaviour* Behaviour : Behaviors)
 	{
 		if (!Behaviour || !Behaviour->bIsEnabled)
 		{
@@ -141,9 +147,90 @@ URCBehaviour* URCController::DuplicateBehaviour(URCController* InController, URC
 
 	NewBehaviour->ControllerWeakPtr = InController;
 
-	InController->Behaviours.Add(NewBehaviour);
+	InController->Behaviors.Add(NewBehaviour);
 
 	return NewBehaviour;
+}
+
+bool URCController::ReorderBehaviorItems(URCBehaviour* InDroppedOnBehavior, bool bInBelowItem, TArray<URCBehaviour*> InDroppedBehaviors)
+{
+	if (!Behaviors.Contains(InDroppedOnBehavior) || InDroppedBehaviors.IsEmpty())
+	{
+		return false;
+	}
+
+	TArray<URCBehaviour*> NewBehaviors;
+
+	auto AddDroppedItems = [this, &InDroppedBehaviors, &NewBehaviors]
+		{
+			for (URCBehaviour* Behavior : InDroppedBehaviors)
+			{
+				if (Behavior)
+				{
+					if (Behaviors.Contains(Behavior))
+					{
+						NewBehaviors.Add(Behavior);
+					}
+				}
+			}
+		};
+
+	for (URCBehaviour* Behavior : Behaviors)
+	{
+		if (Behavior == InDroppedOnBehavior && !bInBelowItem)
+		{
+			AddDroppedItems();
+		}
+
+		if (!InDroppedBehaviors.Contains(Behavior))
+		{
+			NewBehaviors.Add(Behavior);
+		}
+
+		if (Behavior == InDroppedOnBehavior && bInBelowItem)
+		{
+			AddDroppedItems();
+		}
+	}
+
+	Behaviors = NewBehaviors;
+
+	OnBehaviourListModified.Broadcast();
+
+	return true;
+}
+
+void URCController::UpdateEntityUsage(const URemoteControlPreset* InPreset, TMap<FGuid, TSet<UObject*>>& InEntityToBehavior) const
+{
+	URemoteControlPreset* Preset = PresetWeakPtr.Get();
+
+	if (!Preset || Preset != InPreset || !Preset->HasController(this))
+	{
+		return;
+	}
+
+	for (URCBehaviour* Behaviour : Behaviors)
+	{
+		if (Behaviour)
+		{
+			Behaviour->UpdateEntityUsage(this, InEntityToBehavior);
+		}
+	}
+}
+
+void URCController::PostLoad()
+{
+	Super::PostLoad();
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+	if (!Behaviours.IsEmpty())
+	{
+		Behaviors = Behaviours.Array();
+		Behaviours.Empty();
+	}
+
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 #undef LOCTEXT_NAMESPACE /* RCController */ 

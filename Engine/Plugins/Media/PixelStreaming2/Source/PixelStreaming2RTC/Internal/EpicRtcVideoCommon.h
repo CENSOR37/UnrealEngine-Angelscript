@@ -3,12 +3,9 @@
 #pragma once
 
 #include "Containers/Utf8String.h"
-#include "Video/DependencyDescriptor.h"
 #include "Video/GenericFrameInfo.h"
 #include "Video/VideoEncoder.h"
 
-#include "epic_rtc/containers/epic_rtc_array.h"
-#include "epic_rtc/containers/epic_rtc_string_view.h"
 #include "epic_rtc/core/video/video_buffer.h"
 #include "epic_rtc/core/video/video_codec_info.h"
 #include "epic_rtc_helper/memory/ref_count_impl_helper.h"
@@ -20,7 +17,7 @@ FORCEINLINE bool operator==(const EpicRtcVideoResolution& Lhs, const EpicRtcVide
 
 namespace UE::PixelStreaming2
 {
-	class PIXELSTREAMING2RTC_API FEpicRtcString : public EpicRtcStringInterface
+	class FEpicRtcString : public EpicRtcStringInterface
 	{
 	public:
 		FEpicRtcString() = default;
@@ -48,7 +45,7 @@ namespace UE::PixelStreaming2
 		// End EpicRtcRefCountInterface
 	};
 
-	class PIXELSTREAMING2RTC_API FEpicRtcEncodedVideoBuffer : public EpicRtcEncodedVideoBufferInterface
+	class FEpicRtcEncodedVideoBuffer : public EpicRtcEncodedVideoBufferInterface
 	{
 	public:
 		FEpicRtcEncodedVideoBuffer() = default;
@@ -70,7 +67,7 @@ namespace UE::PixelStreaming2
 		// End EpicRtcRefCountInterface
 	};
 
-	class PIXELSTREAMING2RTC_API FEpicRtcParameterPairArray : public EpicRtcParameterPairArrayInterface
+	class FEpicRtcParameterPairArray : public EpicRtcParameterPairArrayInterface
 	{
 	public:
 		FEpicRtcParameterPairArray() = default;
@@ -115,7 +112,7 @@ namespace UE::PixelStreaming2
 		// End EpicRtcRefCountInterface
 	};
 
-	class PIXELSTREAMING2RTC_API FEpicRtcParameterPair : public EpicRtcParameterPairInterface
+	class FEpicRtcParameterPair : public EpicRtcParameterPairInterface
 	{
 	public:
 		FEpicRtcParameterPair(EpicRtcStringInterface* Key, EpicRtcStringInterface* Value)
@@ -144,7 +141,7 @@ namespace UE::PixelStreaming2
 		// End EpicRtcRefCountInterface
 	};
 
-	class PIXELSTREAMING2RTC_API FEpicRtcVideoParameterPairArray : public EpicRtcVideoParameterPairArrayInterface
+	class FEpicRtcVideoParameterPairArray : public EpicRtcVideoParameterPairArrayInterface
 	{
 	public:
 		FEpicRtcVideoParameterPairArray() = default;
@@ -232,7 +229,7 @@ namespace UE::PixelStreaming2
 		// End EpicRtcRefCountInterface
 	};
 
-	class PIXELSTREAMING2RTC_API FEpicRtcScalabilityModeArray : public EpicRtcVideoScalabilityModeArrayInterface
+	class FEpicRtcScalabilityModeArray : public EpicRtcVideoScalabilityModeArrayInterface
 	{
 	public:
 		FEpicRtcScalabilityModeArray() = default;
@@ -285,12 +282,11 @@ namespace UE::PixelStreaming2
 		// End EpicRtcRefCountInterface
 	};
 
-	class PIXELSTREAMING2RTC_API FEpicRtcVideoCodecInfo : public EpicRtcVideoCodecInfoInterface
+	class FEpicRtcVideoCodecInfo : public EpicRtcVideoCodecInfoInterface
 	{
 	public:
-		FEpicRtcVideoCodecInfo(EpicRtcVideoCodec Codec, bool bIsHardwareAccelerated = false, EpicRtcVideoParameterPairArrayInterface* Parameters = new FEpicRtcVideoParameterPairArray(), EpicRtcVideoScalabilityModeArrayInterface* ScalabilityModes = new FEpicRtcScalabilityModeArray())
+		FEpicRtcVideoCodecInfo(EpicRtcVideoCodec Codec, EpicRtcVideoParameterPairArrayInterface* Parameters = new FEpicRtcVideoParameterPairArray(), EpicRtcVideoScalabilityModeArrayInterface* ScalabilityModes = new FEpicRtcScalabilityModeArray())
 			: Codec(Codec)
-			, bIsHardwareAccelerated(bIsHardwareAccelerated)
 			, Parameters(Parameters)
 			, ScalabilityModes(ScalabilityModes)
 		{
@@ -313,14 +309,8 @@ namespace UE::PixelStreaming2
 			return ScalabilityModes;
 		}
 
-		EpicRtcBool IsHardwareAccelerated() override
-		{
-			return bIsHardwareAccelerated;
-		}
-
 	private:
 		EpicRtcVideoCodec										Codec;
-		bool													bIsHardwareAccelerated;
 		TRefCountPtr<EpicRtcVideoParameterPairArrayInterface>	Parameters;
 		TRefCountPtr<EpicRtcVideoScalabilityModeArrayInterface> ScalabilityModes;
 
@@ -330,7 +320,7 @@ namespace UE::PixelStreaming2
 		// End EpicRtcRefCountInterface
 	};
 
-	class PIXELSTREAMING2RTC_API FVideoCodecInfoArray : public EpicRtcVideoCodecInfoArrayInterface
+	class FVideoCodecInfoArray : public EpicRtcVideoCodecInfoArrayInterface
 	{
 	public:
 		FVideoCodecInfoArray() = default;
@@ -406,7 +396,7 @@ namespace UE::PixelStreaming2
 		// End EpicRtcRefCountInterface
 	};
 
-	class PIXELSTREAMING2RTC_API FEpicRtcVideoResolutionBitrateLimitsArray : public EpicRtcVideoResolutionBitrateLimitsArrayInterface
+	class FEpicRtcVideoResolutionBitrateLimitsArray : public EpicRtcVideoResolutionBitrateLimitsArrayInterface
 	{
 	public:
 		FEpicRtcVideoResolutionBitrateLimitsArray() = default;
@@ -446,7 +436,7 @@ namespace UE::PixelStreaming2
 		// End EpicRtcRefCountInterface
 	};
 
-	class PIXELSTREAMING2RTC_API FEpicRtcPixelFormatArray : public EpicRtcPixelFormatArrayInterface
+	class FEpicRtcPixelFormatArray : public EpicRtcPixelFormatArrayInterface
 	{
 	public:
 		FEpicRtcPixelFormatArray() = default;
@@ -486,7 +476,7 @@ namespace UE::PixelStreaming2
 		// End EpicRtcRefCountInterface
 	};
 
-	class PIXELSTREAMING2RTC_API FEpicRtcVideoFrameTypeArray : public EpicRtcVideoFrameTypeArrayInterface
+	class FEpicRtcVideoFrameTypeArray : public EpicRtcVideoFrameTypeArrayInterface
 	{
 	public:
 		FEpicRtcVideoFrameTypeArray() = default;
@@ -521,7 +511,7 @@ namespace UE::PixelStreaming2
 		// End EpicRtcRefCountInterface
 	};
 
-	class PIXELSTREAMING2RTC_API FEpicRtcInt32Array : public EpicRtcInt32ArrayInterface
+	class FEpicRtcInt32Array : public EpicRtcInt32ArrayInterface
 	{
 	public:
 		FEpicRtcInt32Array() = default;
@@ -566,7 +556,7 @@ namespace UE::PixelStreaming2
 		// End EpicRtcRefCountInterface
 	};
 
-	class PIXELSTREAMING2RTC_API FEpicRtcBoolArray : public EpicRtcBoolArrayInterface
+	class FEpicRtcBoolArray : public EpicRtcBoolArrayInterface
 	{
 	public:
 		FEpicRtcBoolArray() = default;
@@ -623,7 +613,7 @@ namespace UE::PixelStreaming2
 		// End EpicRtcRefCountInterface
 	};
 
-	class PIXELSTREAMING2RTC_API FEpicRtcDecodeTargetIndicationArray : public EpicRtcDecodeTargetIndicationArrayInterface
+	class FEpicRtcDecodeTargetIndicationArray : public EpicRtcDecodeTargetIndicationArrayInterface
 	{
 	public:
 		FEpicRtcDecodeTargetIndicationArray() = default;
@@ -690,7 +680,7 @@ namespace UE::PixelStreaming2
 		// End EpicRtcRefCountInterface
 	};
 
-	class PIXELSTREAMING2RTC_API FEpicRtcCodecBufferUsageArray : public EpicRtcCodecBufferUsageArrayInterface
+	class FEpicRtcCodecBufferUsageArray : public EpicRtcCodecBufferUsageArrayInterface
 	{
 	public:
 		FEpicRtcCodecBufferUsageArray() = default;
@@ -745,7 +735,7 @@ namespace UE::PixelStreaming2
 		// End EpicRtcRefCountInterface
 	};
 
-	class PIXELSTREAMING2RTC_API FEpicRtcVideoResolutionArray : public EpicRtcVideoResolutionArrayInterface
+	class FEpicRtcVideoResolutionArray : public EpicRtcVideoResolutionArrayInterface
 	{
 	public:
 		FEpicRtcVideoResolutionArray() = default;
@@ -799,7 +789,7 @@ namespace UE::PixelStreaming2
 		// End EpicRtcRefCountInterface
 	};
 
-	class PIXELSTREAMING2RTC_API FEpicRtcGenericFrameInfoArray : public EpicRtcGenericFrameInfoArrayInterface
+	class FEpicRtcGenericFrameInfoArray : public EpicRtcGenericFrameInfoArrayInterface
 	{
 	public:
 		FEpicRtcGenericFrameInfoArray() = default;
@@ -875,7 +865,7 @@ namespace UE::PixelStreaming2
 		// End EpicRtcRefCountInterface
 	};
 
-	class PIXELSTREAMING2RTC_API FEpicRtcGenericFrameInfo : public EpicRtcGenericFrameInfoInterface
+	class FEpicRtcGenericFrameInfo : public EpicRtcGenericFrameInfoInterface
 	{
 	public:
 		FEpicRtcGenericFrameInfo(const FGenericFrameInfo& GenericFrameInfo)
@@ -917,7 +907,7 @@ namespace UE::PixelStreaming2
 		// End EpicRtcRefCountInterface
 	};
 
-	class PIXELSTREAMING2RTC_API FEpicRtcFrameDependencyStructure : public EpicRtcFrameDependencyStructure
+	class FEpicRtcFrameDependencyStructure : public EpicRtcFrameDependencyStructure
 	{
 	public:
 		FEpicRtcFrameDependencyStructure(const FFrameDependencyStructure& FrameDependencyStructure)

@@ -26,8 +26,12 @@ namespace uba
 		u32 sendSize = SendDefaultSize;
 		u32 receiveTimeoutSeconds = DefaultNetworkReceiveTimeoutSeconds;
 		u32 workerCount = ~0u; // ~0u means logical processor count will be used
-		u32 desiredConnectionCount = 1; // Desired connection count to server when connected
+		bool useMessagePriority = false;
 		const u8* cryptoKey128 = nullptr;
+
+		u32 recvBufferSize = 0;
+		u32 sendBufferSize = 0;
+
 		void Apply(Config& config, const tchar* tableName = TC("NetworkClient"));
 	};
 
@@ -70,7 +74,6 @@ namespace uba
 		u32 GetConnectionCount() { return m_connectionCount; }
 		u64 GetTotalSentBytes() { return m_sendBytes; }
 		u64 GetTotalRecvBytes() { return m_recvBytes; }
-		u32 GetDesiredConnectionCount() { return m_desiredConnectionCount; } 
 
 		NetworkBackend* GetFirstConnectionBackend();
 
@@ -91,8 +94,9 @@ namespace uba
 		TString m_prefix;
 		LoggerWithWriter m_logger;
 		u32 m_sendSize;
+		u32 m_recvBufferSize;
+		u32 m_sendBufferSize;
 		u32 m_receiveTimeoutSeconds;
-		u32 m_desiredConnectionCount;
 		Atomic<u64> m_sendBytes;
 		Atomic<u64> m_recvBytes;
 		Atomic<u32> m_recvCount;
@@ -105,6 +109,8 @@ namespace uba
 		Event m_isConnected;
 		Event m_isOrWasConnected;
 		Atomic<u32> m_connectionCount;
+		bool m_useMessagePriority;
+
 		Futex m_onConnectedFunctionsLock;
 		Vector<OnConnectedFunction> m_onConnectedFunctions;
 		ReaderWriterLock m_onDisconnectedFunctionsLock;

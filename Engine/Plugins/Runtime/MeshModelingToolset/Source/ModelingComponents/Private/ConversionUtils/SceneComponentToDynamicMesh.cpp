@@ -66,7 +66,7 @@ bool CanConvertSceneComponentToDynamicMesh(USceneComponent* Component)
 	else if (const UStaticMeshComponent* StaticMeshComponent = Cast<UStaticMeshComponent>(Component))
 	{
 #if WITH_EDITOR
-		const UStaticMesh* StaticMesh = (!StaticMeshComponent->IsUnreachable() && StaticMeshComponent->IsValidLowLevel()) ? StaticMeshComponent->GetStaticMesh() : nullptr;
+		const UStaticMesh* StaticMesh = (!StaticMeshComponent->IsUnreachable() && StaticMeshComponent->IsValidLowLevel()) ? StaticMeshComponent->GetStaticMesh().Get() : nullptr;
 		return StaticMesh && !StaticMesh->GetOutermost()->bIsCookedForEditor;
 #else
 		return true;
@@ -275,6 +275,7 @@ namespace Private::ConversionHelper
 
 		FMeshDescriptionToDynamicMesh Converter;
 		Converter.bVIDsFromNonManifoldMeshDescriptionAttr = AssetOptions.bIncludeNonManifoldSrcInfo;
+		Converter.bUseCompactedPolygonGroupIDValues = true;
 		if (!AssetOptions.bUseSectionMaterialIndices)
 		{
 			Converter.SetPolygonGroupToMaterialIndexMap(PolygonGroupToMaterialMap);

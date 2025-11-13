@@ -217,6 +217,8 @@ public:
 		const FGPUScene& GPUScene,
 		FInstanceCullingManager& InstanceCullingManager);
 
+	static void SetDeferredContextCullingParams(const FInstanceCullingDeferredContext& DeferredContext, FInstanceCullingDrawParams& Parameters);
+
 	/**
 	 * Helper function to add a pass to zero the instance count in the indirect args.
 	 */
@@ -332,7 +334,7 @@ public:
 
 	TArray<FMeshDrawCommandInfo, SceneRenderingAllocator> MeshDrawCommandInfos;
 	TArray<FRHIDrawIndexedIndirectParameters, SceneRenderingAllocator> IndirectArgs;
-	TArray<uint32, SceneRenderingAllocator> DrawCommandDescs;
+	TArray<FUintVector2, SceneRenderingAllocator> DrawCommandDescs;
 	TArray<FPayloadData, SceneRenderingAllocator> PayloadData;
 	TArray<uint32, SceneRenderingAllocator> InstanceIdOffsets;
 

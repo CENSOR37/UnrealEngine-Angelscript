@@ -1,8 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "ActorSpawner.h"
+#include "Importers/ActorSpawner.h"
 
-#include "MaterialTypes.h"
+#include "Materials/MaterialParameters.h"
 #include "StaticMeshResources.h"
 
 #include "Animation/AnimBlueprint.h"
@@ -21,6 +21,8 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInstanceConstant.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ActorSpawner)
 
 UFabPlaceholderSpawner::UFabPlaceholderSpawner(const FObjectInitializer& Initializer)
 	: Super(Initializer)

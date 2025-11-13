@@ -31,7 +31,6 @@ namespace UE::Editor::DataStorage::QueryStack
 			{
 				bRebuild = true;
 				ParentInfo.Revision = ParentRevision;
-				break;
 			}
 		}
 
@@ -47,9 +46,9 @@ namespace UE::Editor::DataStorage::QueryStack
 		return Rows.GetRows();
 	}
 
-	FRowHandleArray* FRowMergeNode::GetMutableRows()
+	FRowHandleArray& FRowMergeNode::GetMutableRows()
 	{
-		return &Rows;
+		return Rows;
 	}
 
 	void FRowMergeNode::Merge()

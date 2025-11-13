@@ -3,6 +3,9 @@
 #pragma once
 
 #include "Templates/UniquePtr.h"
+#include "Templates/SharedPointer.h"
+
+#define UE_API PIXELSTREAMING2_API
 
 namespace UE::PixelStreaming2
 {
@@ -10,9 +13,10 @@ namespace UE::PixelStreaming2
 	using TUniqueTaskPtr = TUniquePtr<T, struct FPixelStreamingTaskDeleter>;
 
 	/**
-	 * Base class for a tickable task. Inheriting from this class ensures that your task can be ticked by the PixelStreaming thread
+	 * Base class for a tickable task. Inheriting from this class ensures that your task can be ticked by the PixelStreaming thread.
+	 * Note it is important to destroy the task when it is no longer in use to save the tick thread.
 	 */
-	class PIXELSTREAMING2_API FPixelStreamingTickableTask
+	class FPixelStreamingTickableTask : public TSharedFromThis<FPixelStreamingTickableTask>
 	{
 	public:
 		/**
@@ -21,7 +25,7 @@ namespace UE::PixelStreaming2
 		 * the PixelStreaming thread.
 		 */
 		template <typename T, typename... Args>
-		static TUniqueTaskPtr<T> Create(Args&&...);
+		static TSharedPtr<T> Create(Args&&... InArgs);
 
 	public:
 		virtual ~FPixelStreamingTickableTask() = default;
@@ -34,8 +38,8 @@ namespace UE::PixelStreaming2
 		FPixelStreamingTickableTask() = default;
 
 	private:
-		void Register();
-		void Unregister();
+		UE_API void Register();
+		UE_API void Unregister();
 
 		// Allow FPixelStreamingTaskDeleter to access the Unregiser method
 		friend FPixelStreamingTaskDeleter;
@@ -45,7 +49,7 @@ namespace UE::PixelStreaming2
 	 * TUniquePtr custom deleter that handle automatic unregistering of the task.
 	 * This ensure that the task won't try to be ticked mid-deletion
 	 */
-	struct PIXELSTREAMING2_API FPixelStreamingTaskDeleter
+	struct FPixelStreamingTaskDeleter
 	{
 		template <typename T>
 		void operator()(T* Ptr) const
@@ -57,14 +61,16 @@ namespace UE::PixelStreaming2
 	};
 
 	template <typename T, typename... Args>
-	TUniqueTaskPtr<T> FPixelStreamingTickableTask::Create(Args&&... InArgs)
+	TSharedPtr<T> FPixelStreamingTickableTask::Create(Args&&... InArgs)
 	{
 		static_assert(std::is_base_of_v<FPixelStreamingTickableTask, T>);
 
-		TUniqueTaskPtr<T> Task(new T(Forward<Args>(InArgs)...), FPixelStreamingTaskDeleter());
+		TSharedPtr<T> Task(new T(Forward<Args>(InArgs)...), FPixelStreamingTaskDeleter());
 		Task->Register();
 
 		return Task;
 	}
 
 } // namespace UE::PixelStreaming2
+
+#undef UE_API

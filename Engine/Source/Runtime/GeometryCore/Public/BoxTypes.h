@@ -173,7 +173,18 @@ struct TInterval1
 		{
 			return 1;
 		}
-		else if (Min == Max)
+		else
+		{
+			return GetUnclampedT(Value);
+		}
+	}
+
+	/**
+	 * Convert Value into T Value.
+	 */
+	RealType GetUnclampedT(RealType Value) const
+	{
+		if (Min == Max)
 		{
 			return 0.5;
 		}
@@ -613,6 +624,12 @@ struct TAxisAlignedBox3
 		Min.Y -= Radius;
 		Min.Z -= Radius;
 	}
+
+	void Expand(const TVector<RealType>& ExpandByVec)
+	{
+		Max += ExpandByVec;
+		Min -= ExpandByVec;
+	}
 };
 
 template <typename RealType>
@@ -853,6 +870,12 @@ struct TAxisAlignedBox2
 		Max.Y += Radius;
 		Min.X -= Radius;
 		Min.Y -= Radius;
+	}
+	
+	void Expand(const TVector2<RealType>& ExpandByVec)
+	{
+		Max += ExpandByVec;
+		Min -= ExpandByVec;
 	}
 };
 

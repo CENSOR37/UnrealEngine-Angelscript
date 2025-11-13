@@ -10,14 +10,13 @@
 #include "HTTP/HTTPResponseCache.h"
 #include "Player/PlayerSessionServices.h"
 #include "SynchronizedClock.h"
+#include "PlayerClock.h"
 
 #include "Demuxer/ParserISO14496-12.h"
 #include "Decoder/SubtitleDecoder.h"
 #include "Decoder/AudioDecoder.h"
 #include "Decoder/VideoDecoder.h"
-
 #include "Player/AdaptiveStreamingPlayerResourceRequest.h"
-#include "Player/ExternalDataReader.h"
 #include "Player/PlayerStreamReader.h"
 #include "Player/PlaylistReader.h"
 #include "Player/PlayerStreamFilter.h"
@@ -25,6 +24,8 @@
 #include "Player/AdaptiveStreamingPlayerABR.h"
 #include "Player/AdaptivePlayerOptionKeynames.h"
 #include "Player/ContentSteeringHandler.h"
+#include "Player/CMCDHandler.h"
+#include "OutputHandler.h"
 
 #include "Templates/UniqueObj.h"
 
@@ -64,29 +65,6 @@
 namespace Electra
 {
 class FAdaptiveStreamingPlayer;
-
-
-class IAdaptiveStreamingWrappedRenderer : public IMediaRenderer
-{
-public:
-	struct FEnqueuedSampleInfo
-	{
-		FTimeValue PTS;
-		FTimeValue Duration;
-	};
-
-	virtual ~IAdaptiveStreamingWrappedRenderer() = default;
-	virtual FTimeValue GetEnqueuedSampleDuration() = 0;
-	virtual int32 GetNumEnqueuedSamples(TArray<FEnqueuedSampleInfo>* OutOptionalSampleInfos) = 0;
-
-	virtual void AlwaysEmitSamplesWhenPaused(bool bEmitAlways) = 0;
-	virtual void SetPlaybackRate(double InCurrentPlaybackRate, double InIntendedPlaybackRate, bool bInCurrentlyPaused) = 0;
-	virtual void EnableHoldbackOfFirstRenderableVideoFrame(bool bEnableHoldback) = 0;
-
-	virtual FTimeRange GetSupportedRenderRateScale() = 0;
-	virtual void SetPlayRateScale(double InNewScale) = 0;
-	virtual double GetPlayRateScale() = 0;
-};
 
 
 class FMediaRenderClock : public IMediaRenderClock
@@ -269,6 +247,7 @@ struct FPlaybackState
 	bool									bPlayrangeHasChanged;
 	bool									bLoopStateHasChanged;
 	bool									bShouldPlayOnLiveEdge;
+	TUniquePtr<IAdaptiveStreamingPlayer::FLoopParam>	PendingLoopParams;
 	TArray<FTrackMetadata>					VideoTracks;
 	TArray<FTrackMetadata>					AudioTracks;
 	TArray<FTrackMetadata>					SubtitleTracks;
@@ -482,6 +461,12 @@ struct FPlaybackState
 	{
 		FScopeLock lock(&Lock);
 		OutLoopState = LoopState;
+		// If there is a pending loop change request we return the requested state
+		// until we have handled the request.
+		if (PendingLoopParams.IsValid())
+		{
+			OutLoopState.bIsEnabled = PendingLoopParams->bEnableLooping;
+		}
 	}
 	void SetLoopStateEnable(bool bEnable)
 	{
@@ -586,6 +571,16 @@ struct FPlaybackState
 	}
 
 
+	void RequestLooping(const IAdaptiveStreamingPlayer::FLoopParam& InLoopParams)
+	{
+		FScopeLock lock(&Lock);
+		PendingLoopParams.Reset(new IAdaptiveStreamingPlayer::FLoopParam(InLoopParams));
+	}
+	TUniquePtr<IAdaptiveStreamingPlayer::FLoopParam> GetPendingLoopRequest()
+	{
+		FScopeLock lock(&Lock);
+		return MoveTemp(PendingLoopParams);
+	}
 	void SetLoopStateHasChanged(bool bWasChanged)
 	{
 		FScopeLock lock(&Lock);
@@ -1072,7 +1067,7 @@ class FAdaptiveStreamingPlayer : public IAdaptiveStreamingPlayer
 							   , public IAccessUnitMemoryProvider
 							   , public IPlayerStreamFilter
 							   , public TSharedFromThis<FAdaptiveStreamingPlayer, ESPMode::ThreadSafe>
-							   , public IAdaptiveStreamSelector::IPlayerLiveControl
+							   , public IPlayerABRLiveControl
 {
 public:
 	class TDeleter
@@ -1092,8 +1087,6 @@ public:
 	virtual ~FAdaptiveStreamingPlayer();
 
 	void SetStaticResourceProviderCallback(const TSharedPtr<IAdaptiveStreamingPlayerResourceProvider, ESPMode::ThreadSafe>& InStaticResourceProvider) override;
-	void SetVideoDecoderResourceDelegate(const TSharedPtr<IVideoDecoderResourceDelegate, ESPMode::ThreadSafe>& ResourceDelegate) override;
-	void SetPlayerDataCache(const TSharedPtr<IElectraPlayerDataCache, ESPMode::ThreadSafe>& InPlayerDataCache) override;
 
 	void AddMetricsReceiver(IAdaptiveStreamingPlayerMetrics* InMetricsReceiver) override;
 	void RemoveMetricsReceiver(IAdaptiveStreamingPlayerMetrics* InMetricsReceiver) override;
@@ -1128,7 +1121,6 @@ public:
 
 	void SetInitialStreamAttributes(EStreamType StreamType, FStreamSelectionAttributes InitialSelection) override;
 	void EnableFrameAccurateSeeking(bool bEnabled) override;
-	void LoadBlob(TSharedPtr<FHTTPResourceRequest, ESPMode::ThreadSafe> InBlobLoadRequest) override;
 	void LoadManifest(const FString& manifestURL) override;
 
 	void SeekTo(const FSeekParam& NewPosition) override;
@@ -1159,6 +1151,7 @@ public:
 	void GetTrackMetadata(TArray<FTrackMetadata>& OutTrackMetadata, EStreamType StreamType) const override;
 	//void GetSelectedTrackMetadata(TOptional<FTrackMetadata>& OutSelectedTrackMetadata, EStreamType StreamType) const override;
 	void GetSelectedTrackAttributes(FStreamSelectionAttributes& OutAttributes, EStreamType StreamType) const override;
+	void GetReplayEventState(FEventReplayState& OutReplayEventState) const override;
 
 	void SetBitrateCeiling(int32 highestSelectableBitrate) override;
 	void SetMaxResolution(int32 MaxWidth, int32 MaxHeight) override;
@@ -1184,15 +1177,17 @@ private:
 	ISynchronizedUTCTime* GetSynchronizedUTCTime() override;
 	TSharedPtr<IAdaptiveStreamingPlayerResourceProvider, ESPMode::ThreadSafe> GetStaticResourceProvider() override;
 	TSharedPtrTS<IElectraHttpManager> GetHTTPManager() override;
-	TSharedPtrTS<IExternalDataReader> GetExternalDataReader() override;
 	TSharedPtrTS<IAdaptiveStreamSelector> GetStreamSelector() override;
+	IPlayerABRLiveControl* GetPlayerARBControl() override;
 	IPlayerStreamFilter* GetStreamFilter() override;
 	const FCodecSelectionPriorities& GetCodecSelectionPriorities(EStreamType ForStream) override;
 	TSharedPtrTS<IPlaylistReader> GetManifestReader() override;
 	TSharedPtrTS<FContentSteeringHandler> GetContentSteeringHandler() override;
+	TSharedPtrTS<FCMCDHandler> GetCMCDHandler() override;
 	TSharedPtrTS<IPlayerEntityCache> GetEntityCache() override;
 	TSharedPtrTS<IHTTPResponseCache> GetHTTPResponseCache() override;
 	IAdaptiveStreamingPlayerAEMSHandler* GetAEMSEventHandler() override;
+	FParamDictTS& GetMediaInfoDictionary() override;
 	FParamDictTS& GetMutableOptions() override;
 	bool HaveOptionValue(const FName& InOption) override;
 	const FVariantValue GetOptionValue(const FName& InOption) override;
@@ -1205,7 +1200,7 @@ private:
 	bool CanDecodeSubtitle(const FString& MimeType, const FString& Codec) const override;
 
 
-	// Methods from IAdaptiveStreamSelector::IPlayerLiveControl
+	// Methods from IPlayerABRLiveControl
 	FTimeValue ABRGetPlayPosition() const override;
 	FTimeRange ABRGetTimeline() const override;
 	FTimeValue ABRGetWallclockTime() const override;
@@ -1215,11 +1210,11 @@ private:
 	FTimeValue ABRGetDesiredLiveEdgeLatency() const override;
 	FTimeValue ABRGetLatency() const override;
 	FTimeValue ABRGetPlaySpeed() const override;
-	void ABRGetStreamBufferStats(IAdaptiveStreamSelector::IPlayerLiveControl::FABRBufferStats& OutBufferStats, EStreamType ForStream) override;
+	void ABRGetStreamBufferStats(IPlayerABRLiveControl::FABRBufferStats& OutBufferStats, EStreamType ForStream) override;
 	FTimeRange ABRGetSupportedRenderRateScale() override;
 	void ABRSetRenderRateScale(double InRenderRateScale) override;
 	double ABRGetRenderRateScale() const override;
-	void ABRTriggerClockSync(IAdaptiveStreamSelector::IPlayerLiveControl::EClockSyncType InClockSyncType) override;
+	void ABRTriggerClockSync(IPlayerABRLiveControl::EClockSyncType InClockSyncType) override;
 	void ABRTriggerPlaylistRefresh() override;
 
 
@@ -1308,38 +1303,36 @@ private:
 		TrackswitchUnderrun
 	};
 
-	struct FVideoRenderer
+	struct FVideoOutput
 	{
 		void Close()
 		{
-			Renderer.Reset();
+			OutputHandler.Reset();
 		}
 		void Flush(bool bHoldCurrentFrame)
 		{
-			if (Renderer.IsValid())
+			if (OutputHandler.IsValid())
 			{
-				FParamDict NoOptions;
-				Renderer->Flush(NoOptions);
+				OutputHandler->Flush();
 			}
 		}
-		TSharedPtr<IAdaptiveStreamingWrappedRenderer, ESPMode::ThreadSafe>	Renderer;
+		TSharedPtr<FOutputHandlerVideo, ESPMode::ThreadSafe> OutputHandler;
 	};
 
-	struct FAudioRenderer
+	struct FAudioOutput
 	{
 		void Close()
 		{
-			Renderer.Reset();
+			OutputHandler.Reset();
 		}
 		void Flush()
 		{
-			if (Renderer.IsValid())
+			if (OutputHandler.IsValid())
 			{
-				FParamDict options;
-				Renderer->Flush(options);
+				OutputHandler->Flush();
 			}
 		}
-		TSharedPtr<IAdaptiveStreamingWrappedRenderer, ESPMode::ThreadSafe>	Renderer;
+		TSharedPtr<FOutputHandlerAudio, ESPMode::ThreadSafe> OutputHandler;
 	};
 
 	struct FVideoDecoder : public IAccessUnitBufferListener, public IDecoderOutputBufferListener
@@ -1558,10 +1551,8 @@ private:
 				Initialize,
 				ChangeOptions,
 				LoadManifest,
-				LoadBlob,
 				Pause,
 				Resume,
-				Loop,
 				Close,
 				ChangeBitrate,
 				LimitResolution,
@@ -1687,14 +1678,6 @@ private:
 			Msg.Data.Emplace<FMessage::FLoadManifest>(MoveTemp(lm));
 			TriggerSharedWorkerThread(MoveTemp(Msg));
 		}
-		void SendLoadBlobMessage(const TSharedPtr<FHTTPResourceRequest, ESPMode::ThreadSafe>& InBlobLoadRequest)
-		{
-			FMessage::FLoadBlob lb { InBlobLoadRequest };
-			FMessage Msg;
-			Msg.Type = FMessage::EType::LoadBlob;
-			Msg.Data.Emplace<FMessage::FLoadBlob>(MoveTemp(lb));
-			TriggerSharedWorkerThread(MoveTemp(Msg));
-		}
 		void SendPauseMessage()
 		{
 			FMessage Msg;
@@ -1705,14 +1688,6 @@ private:
 		{
 			FMessage Msg;
 			Msg.Type = FMessage::EType::Resume;
-			TriggerSharedWorkerThread(MoveTemp(Msg));
-		}
-		void SendLoopMessage(const FLoopParam& InLoopParams)
-		{
-			FMessage::FLoop loop { InLoopParams };
-			FMessage Msg;
-			Msg.Type = FMessage::EType::Loop;
-			Msg.Data.Emplace<FMessage::FLoop>(MoveTemp(loop));
 			TriggerSharedWorkerThread(MoveTemp(Msg));
 		}
 		void SendCloseMessage(FMediaEvent* InEventSignal)
@@ -2246,7 +2221,7 @@ private:
 	void InternalRebuffer();
 	void InternalStop(bool bHoldCurrentFrame);
 	void InternalClose();
-	void InternalSetLoop(const FLoopParam& LoopParam);
+	void InternalHandlePendingLoopRequest();
 	void InternalSetPlaybackEnded();
 	void InternalDeselectStream(EStreamType StreamType);
 
@@ -2256,7 +2231,6 @@ private:
 
 	void UpdateDataAvailabilityState(Metrics::FDataAvailabilityChange& DataAvailabilityState, Metrics::FDataAvailabilityChange::EAvailability NewAvailability);
 
-	TSharedPtr<IAdaptiveStreamingWrappedRenderer, ESPMode::ThreadSafe> CreateWrappedRenderer(TSharedPtr<IMediaRenderer, ESPMode::ThreadSafe> RendererToWrap, EStreamType InType);
 	void StartRendering();
 	void StopRendering();
 
@@ -2266,14 +2240,13 @@ private:
 	FGuid																ExternalPlayerGUID;
 
 	TWeakPtr<IAdaptiveStreamingPlayerResourceProvider, ESPMode::ThreadSafe> StaticResourceProvider;
-	TWeakPtr<IVideoDecoderResourceDelegate, ESPMode::ThreadSafe>		VideoDecoderResourceDelegate;
-	TSharedPtr<IElectraPlayerDataCache, ESPMode::ThreadSafe>			ExternalCache;
 
 	TSharedPtrTS<FAdaptiveStreamingPlayerEventHandler>					EventDispatcher;
 	TSharedPtrTS<FAdaptiveStreamingPlayerWorkerThread>					SharedWorkerThread;
 	FWorkerThreadMessages												WorkerThread;
 	IAdaptiveStreamingPlayer::FCreateParam::EWorkerThreads				UseSharedWorkerThreads;
 
+	FParamDictTS														MediaInfoDictionary;
 	FParamDictTS														PlayerOptions;
 	FPlaybackState														PlaybackState;
 	ISynchronizedUTCTime*												SynchronizedUTCTime;
@@ -2284,7 +2257,6 @@ private:
 	TSharedPtrTS<IElectraHttpManager>									HttpManager;
 	TSharedPtrTS<IPlayerEntityCache>									EntityCache;
 	TSharedPtrTS<IHTTPResponseCache>									HttpResponseCache;
-	TSharedPtrTS<IExternalDataReader>									ExternalDataReader;
 
 	TSharedPtrTS<FDRMManager>											DrmManager;
 
@@ -2296,6 +2268,8 @@ private:
 	TSharedPtrTS<IPlaylistReader>										ManifestReader;
 	TSharedPtrTS<FHTTPResourceRequest>									ManifestMimeTypeRequest;
 	FAdaptiveStreamingPlayerPlaylistPropertyHandler						PlaylistPropertyHandler;
+	Playlist::FReplayEventParams										EventReplayParams;
+
 
 	IStreamReader*														StreamReaderHandler;
 	bool																bStreamingHasStarted;
@@ -2346,6 +2320,7 @@ private:
 	bool																bIsClosing;
 
 	TSharedPtrTS<FContentSteeringHandler>								ContentSteeringHandler;
+	TSharedPtrTS<FCMCDHandler>											CMCDHandler;
 
 	TSharedPtrTS<IAdaptiveStreamSelector>								StreamSelector;
 	int32																BitrateCeiling;
@@ -2383,8 +2358,8 @@ private:
 	uint32																CurrentPlaybackSequenceID[4]; // 0=video, 1=audio, 2=subtitiles, 3=UNSUPPORTED
 	FTimeRange															CurrentSegmentDownloadTimeRange[4];
 
-	FVideoRenderer														VideoRender;
-	FAudioRenderer														AudioRender;
+	FVideoOutput														VideoOutput;
+	FAudioOutput														AudioOutput;
 	FVideoDecoder														VideoDecoder;
 	FAudioDecoder														AudioDecoder;
 	FSubtitleDecoder													SubtitleDecoder;

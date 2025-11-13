@@ -18,7 +18,9 @@
 #include "Misc/App.h"
 #include "ReferenceSkeleton.h"
 #include "RenderUtils.h"
+#include "SceneInterface.h"
 #include "SkeletalRenderPublic.h"
+#include "SkinningSceneExtensionProxy.h"
 #include "UObject/FrameworkObjectVersion.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
@@ -45,6 +47,12 @@
 CSV_DECLARE_CATEGORY_MODULE_EXTERN(ENGINE_API, Animation);
 
 DEFINE_LOG_CATEGORY(LogAnimBank);
+
+static TAutoConsoleVariable<int32> CVarMemoryForAnimBankAssetCompile(
+	TEXT("Memory.MemoryForAnimBankAssetCompile"),
+	512,
+	TEXT("Memory in MiB set aside for a AnimBank asset compile job\n"),
+	ECVF_Default);
 
 #if WITH_EDITOR
 
@@ -282,7 +290,7 @@ bool FAnimBankBuildAsyncCacheTask::ShouldWaitForCompilation() const
 			}
 
 			// If the sequence is still waiting for a post load call, let it build its stuff first to avoid blocking the Game Thread
-			if (BankSequence.Sequence->HasAnyFlags(RF_NeedPostLoad) || BankSequence.Sequence->IsCompiling())
+			if (BankSequence.Sequence->HasAnyFlags(RF_NeedPostLoad) || BankSequence.Sequence->IsCompiling() || !BankSequence.Sequence->CanBeCompressed())
 			{
 				return true;
 			}
@@ -366,11 +374,22 @@ void FAnimBankBuildAsyncCacheTask::BeginCache(const FIoHash& InKeyHash)
 
 	if (UAnimBank* Bank = WeakAnimBank.Get())
 	{
+		for (FAnimBankSequence& BankSequence : Bank->Sequences)
+		{
+			UAnimSequence* Sequence = BankSequence.Sequence;
+			if (!IsValid(Sequence))
+			{
+				continue;
+			}
+
+			Sequence->BeginCacheDerivedData(TargetPlatform);
+		}
+
 		// Queue this launch through the thread pool so that we benefit from fair scheduling and memory throttling
 		FQueuedThreadPool* ThreadPool = FAnimBankCompilingManager::Get().GetThreadPool();
 		EQueuedWorkPriority BasePriority = FAnimBankCompilingManager::Get().GetBasePriority(Bank);
 
-		int64 RequiredMemory = -1; // @todo RequiredMemory - possibly follow FAnimationSequenceAsyncCacheTask::GetRequiredMemoryEstimate()
+		int64 RequiredMemory = 1024 * 1024 * CVarMemoryForAnimBankAssetCompile.GetValueOnAnyThread();
 
 		check(BuildTask == nullptr);
 		BuildTask = MakeUnique<FAnimBankAsyncBuildTask>(this, InKeyHash);
@@ -526,7 +545,7 @@ bool FAnimBankBuildAsyncCacheTask::BuildData(const UE::FSharedString& Name, cons
 		UAnimSequence::FScopedCompressedAnimSequence CompressedAnimSequence = Sequence->GetCompressedData(TargetPlatform);
 		const FCompressedAnimSequence& PlatformCompressedData = CompressedAnimSequence.Get();
 		// We should always have compressed data at this point
-		if (PlatformCompressedData.IsBoneDataValid(Sequence))
+		if (!PlatformCompressedData.IsValid(Sequence) || PlatformCompressedData.BoneCompressionCodec == nullptr)
 		{
 			UE_LOG(LogAnimBank, Error, TEXT("Animation bank referenced sequence is missing compressed data!"));
 			return false;
@@ -782,6 +801,26 @@ bool UAnimBank::NeedsLoadForTargetPlatform(const ITargetPlatform* TargetPlatform
 	return DoesTargetPlatformSupportNanite(TargetPlatform);
 }
 
+void UAnimBank::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize)
+{
+	Super::GetResourceSizeEx(CumulativeResourceSize);
+
+	CumulativeResourceSize.AddDedicatedSystemMemoryBytes(Data.Mapping.MeshGlobalRefPose.GetAllocatedSize());
+	CumulativeResourceSize.AddDedicatedSystemMemoryBytes(Data.Mapping.AnimGlobalRefPose.GetAllocatedSize());
+	CumulativeResourceSize.AddDedicatedSystemMemoryBytes(Data.Mapping.MeshToAnimIndexMap.GetAllocatedSize());
+	CumulativeResourceSize.AddDedicatedSystemMemoryBytes(Data.Mapping.RetargetingTable.GetAllocatedSize());
+	CumulativeResourceSize.AddDedicatedSystemMemoryBytes(Data.Mapping.PositionKeys.GetAllocatedSize());
+	CumulativeResourceSize.AddDedicatedSystemMemoryBytes(Data.Mapping.RotationKeys.GetAllocatedSize());
+
+	for (const FAnimBankEntry& Entry : Data.Entries)
+	{
+		CumulativeResourceSize.AddDedicatedSystemMemoryBytes(sizeof(Entry));
+		CumulativeResourceSize.AddDedicatedSystemMemoryBytes(Entry.PositionKeys.GetAllocatedSize());
+		CumulativeResourceSize.AddDedicatedSystemMemoryBytes(Entry.RotationKeys.GetAllocatedSize());
+		CumulativeResourceSize.AddDedicatedSystemMemoryBytes(Entry.ScalingKeys.GetAllocatedSize());
+	}
+}
+
 void UAnimBank::InitResources()
 {
 	if (!FApp::CanEverRender())
@@ -1018,7 +1057,7 @@ FIoHash UAnimBank::CreateDerivedDataKeyHash(const ITargetPlatform* TargetPlatfor
 	}
 
 	FMemoryHasherBlake3 Writer;
-	FGuid AnimBankVersionGuid(0x51842261, 0xDBAF4D8C, 0xB13ABA3C, 0x50EC8691);
+	FGuid AnimBankVersionGuid(0x51842261, 0xDBAF4D8C, 0xB13ABA3C, 0x40EC7666);
 	Writer << AnimBankVersionGuid;
 
 	if (IsValid(Asset))
@@ -1096,17 +1135,6 @@ FIoHash UAnimBank::BeginCacheDerivedData(const ITargetPlatform* TargetPlatform)
 		TargetData = DataByPlatformKeyHash.Emplace(KeyHash, MakeUnique<FAnimBankData>()).Get();
 	}
 
-	for (FAnimBankSequence& BankSequence : Sequences)
-	{
-		UAnimSequence* Sequence = BankSequence.Sequence;
-		if (!IsValid(Sequence))
-		{
-			continue;
-		}
-
-		Sequence->BeginCacheDerivedData(TargetPlatform);
-	}
-
 	CacheTasksByKeyHash.Emplace(KeyHash, MakePimpl<FAnimBankBuildAsyncCacheTask>(KeyHash, TargetData, *this, TargetPlatform));
 
 	// The compiling manager provides throttling, notification manager, etc... for the asset being built.
@@ -1173,6 +1201,207 @@ void UAnimBank::NotifyOnGPUDataChanged()
 }
 
 #endif
+
+bool UAnimBankData::IsEnabled() const
+{
+	for (const FAnimBankItem& BankItem : AnimBankItems)
+	{
+		if (BankItem.BankAsset == nullptr)
+		{
+			return false;
+		}
+
+	#if WITH_EDITORONLY_DATA
+		if (BankItem.BankAsset->Asset == nullptr)
+		{
+			return false;
+		}
+
+		if (BankItem.SequenceIndex >= BankItem.BankAsset->Sequences.Num())
+		{
+			return false;
+		}
+	#endif
+	}
+
+	return bEnabled;
+}
+
+const FGuid& UAnimBankData::GetTransformProviderID() const
+{
+	static FGuid AnimBankGPUProviderId(ANIM_BANK_GPU_TRANSFORM_PROVIDER_GUID);
+	static FGuid AnimBankCPUProviderId(ANIM_BANK_CPU_TRANSFORM_PROVIDER_GUID);
+
+	static const auto AnimBankGPUVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("r.AnimBank.GPU"));
+	if (AnimBankGPUVar && AnimBankGPUVar->GetValueOnAnyThread() == 1)
+	{
+		return AnimBankGPUProviderId;
+	}
+	else
+	{
+		return AnimBankCPUProviderId;
+	}
+}
+
+bool UAnimBankData::UsesSkeletonBatching() const
+{
+	return false;
+}
+
+const uint32 UAnimBankData::GetUniqueAnimationCount() const
+{
+	return AnimBankItems.Num();
+}
+
+bool UAnimBankData::HasAnimationBounds() const
+{
+	return true;
+}
+
+bool UAnimBankData::GetAnimationBounds(uint32 AnimationIndex, FRenderBounds& OutBounds) const
+{
+	if (AnimationIndex < uint32(AnimBankItems.Num()))
+	{
+		const FAnimBankItem& BankItem = AnimBankItems[AnimationIndex];
+		if (BankItem.BankAsset != nullptr)
+		{
+			const FAnimBankData& BankData = BankItem.BankAsset->GetData();
+			if (BankItem.SequenceIndex < BankData.Entries.Num())
+			{
+				OutBounds = BankData.Entries[BankItem.SequenceIndex].SampledBounds;
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
+uint32 UAnimBankData::GetSkinningDataOffset(int32 InstanceIndex, const FTransform& ComponentTransform, const FSkinnedMeshInstanceData& InstanceData) const
+{
+	const uint32 AnimationIndex = InstanceData.AnimationIndex;
+	if (ensure(AnimationIndex < uint32(AnimBankItems.Num())))
+	{
+		return AnimationIndex * 2u;
+	}
+	
+	return 0u;
+}
+
+FTransformProviderRenderProxy* UAnimBankData::CreateRenderThreadResources(FSkinningSceneExtensionProxy* SceneProxy, FSceneInterface& Scene, FRHICommandListBase& RHICmdList)
+{
+	FAnimBankDataRenderProxy* ProviderProxy = new FAnimBankDataRenderProxy(this, SceneProxy, Scene);
+	ProviderProxy->CreateRenderThreadResources(RHICmdList);
+	return ProviderProxy;
+}
+
+void UAnimBankData::DestroyRenderThreadResources(FTransformProviderRenderProxy* ProviderProxy)
+{
+	ProviderProxy->DestroyRenderThreadResources();
+	delete ProviderProxy;
+}
+
+bool UAnimBankData::IsCompiling() const
+{
+	for (const FAnimBankItem& BankItem : AnimBankItems)
+	{
+		if (BankItem.BankAsset && BankItem.BankAsset->IsCompiling())
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+#if WITH_EDITOR
+
+void UAnimBankData::BeginCacheForCookedPlatformData(const ITargetPlatform* TargetPlatform)
+{
+	for (FAnimBankItem& BankItem : AnimBankItems)
+	{
+		if (BankItem.BankAsset)
+		{
+			BankItem.BankAsset->BeginCacheForCookedPlatformData(TargetPlatform);
+		}
+	}
+}
+
+bool UAnimBankData::IsCachedCookedPlatformDataLoaded(const ITargetPlatform* TargetPlatform)
+{
+	return !IsCompiling();
+}
+
+#endif
+
+FAnimBankDataRenderProxy::FAnimBankDataRenderProxy(UAnimBankData* BankData, FSkinningSceneExtensionProxy* InSceneProxy, FSceneInterface& InScene)
+: SceneProxy(InSceneProxy)
+, Scene(InScene)
+{
+	UniqueAnimationCount = SceneProxy->GetUniqueAnimationCount();
+	SkinnedAsset = SceneProxy->GetSkinnedAsset();
+	AnimBankItems = BankData->AnimBankItems;
+	check(SkinnedAsset != nullptr);
+}
+
+FAnimBankDataRenderProxy::~FAnimBankDataRenderProxy()
+{
+}
+
+void FAnimBankDataRenderProxy::CreateRenderThreadResources(FRHICommandListBase& RHICmdList)
+{
+	TArray<FAnimBankDesc> Descs;
+	Descs.Reserve(AnimBankItems.Num());
+
+	for (const FAnimBankItem& Item : AnimBankItems)
+	{
+		if (Item.BankAsset == nullptr || SkinnedAsset == nullptr)
+		{
+			Descs.Emplace(FAnimBankDesc());
+			continue;
+		}
+
+		const FAnimBankData& BankData = Item.BankAsset->GetData();
+
+		if (Item.SequenceIndex >= BankData.Entries.Num())
+		{
+			Descs.Emplace(FAnimBankDesc());
+			continue;
+		}
+
+		const FAnimBankEntry& BankEntry = BankData.Entries[Item.SequenceIndex];
+
+		FAnimBankDesc& Desc = Descs.Emplace_GetRef();
+
+		Desc.BankAsset = MakeWeakObjectPtr(Item.BankAsset);
+		Desc.SequenceIndex = Item.SequenceIndex;
+		Desc.Asset = MakeWeakObjectPtr(SkinnedAsset);
+		Desc.Position = BankEntry.Position;
+		Desc.PlayRate = BankEntry.PlayRate;
+		Desc.bLooping = BankEntry.IsLooping() ? 1 : 0;
+		Desc.bAutoStart = BankEntry.IsAutoStart() ? 1 : 0;
+	}
+
+	AnimBankHandles = Scene.RegisterAnimBank(Descs);
+	AnimBankIds.Reset(AnimBankHandles.Num());
+	for (const FAnimBankRecordHandle& Handle : AnimBankHandles)
+	{
+		AnimBankIds.Emplace((uint64)Handle.Id);
+	}
+}
+
+void FAnimBankDataRenderProxy::DestroyRenderThreadResources()
+{
+	Scene.UnregisterAnimBank(AnimBankHandles);
+	AnimBankHandles.Reset();
+	AnimBankIds.Reset();
+}
+
+const TConstArrayView<uint64> FAnimBankDataRenderProxy::GetProviderData(bool& bOutValid) const
+{
+	bOutValid = (AnimBankIds.Num() == UniqueAnimationCount);
+	return AnimBankIds;
+}
 
 void FAnimBankSequence::ValidatePosition()
 {
@@ -1278,7 +1507,7 @@ void BuildSkinnedAssetMapping(const USkinnedAsset& Asset, FSkinnedAssetMapping& 
 	const int32 NumAnimBones = AnimRefSkeleton.GetRawBoneNum();
 
 	// Get Number of RawBones (no virtual)
-	Mapping.BoneCount = AnimRefSkeleton.GetRawBoneNum();
+	Mapping.BoneCount = NumMeshBones;
 
 	// Get the skeleton reference pose in local space;
 	const TArray<FTransform>& MeshLocalRefPose = MeshRefSkeleton.GetRawRefBonePose();
@@ -1513,7 +1742,7 @@ FSkinnedMeshComponentDescriptor::FSkinnedMeshComponentDescriptor(const FSoftSkin
 	: FSkinnedMeshComponentDescriptorBase(InDescriptor)
 {
 	SkinnedAsset = InDescriptor.SkinnedAsset.LoadSynchronous();
-	Algo::Transform(InDescriptor.BankItems, BankItems, [](const FSoftAnimBankItem& BankItem) { return FAnimBankItem(BankItem); });
+	TransformProvider = InDescriptor.TransformProvider.LoadSynchronous();
 	// AB-TODO: Algo::Transform(InDescriptor.OverrideMaterials, OverrideMaterials, [](TSoftObjectPtr<UMaterialInterface> Material) { return Material.LoadSynchronous(); });
 	// AB-TODO: OverlayMaterial = InDescriptor.OverlayMaterial.LoadSynchronous();
 	// AB-TODO: Algo::Transform(InDescriptor.RuntimeVirtualTextures, RuntimeVirtualTextures, [](TSoftObjectPtr<URuntimeVirtualTexture> RVT) { return RVT.LoadSynchronous(); });
@@ -1532,7 +1761,7 @@ void FSkinnedMeshComponentDescriptor::InitFrom(const UInstancedSkinnedMeshCompon
 	Super::InitFrom(Template, bInitBodyInstance);
 
 	SkinnedAsset = Template->GetSkinnedAsset();
-	BankItems = Template->GetAnimBankItems();
+	TransformProvider = Template->GetTransformProvider();
 }
 
 uint32 FSkinnedMeshComponentDescriptor::ComputeHash() const
@@ -1551,7 +1780,7 @@ void FSkinnedMeshComponentDescriptor::InitComponent(UInstancedSkinnedMeshCompone
 {
 	Super::InitComponent(Component);
 	Component->SetSkinnedAsset(SkinnedAsset);
-	Component->SetAnimBankItems(BankItems);
+	Component->SetTransformProvider(TransformProvider);
 }
 
 void FSkinnedMeshComponentDescriptor::PostLoadFixup(UObject* Loader)
@@ -1569,7 +1798,7 @@ bool FSkinnedMeshComponentDescriptor::operator==(const FSkinnedMeshComponentDesc
 	return
 		(Hash == 0 || Other.Hash == 0 || Hash == Other.Hash) && // Check hash first, other checks are in case of Hash collision
 		SkinnedAsset == Other.SkinnedAsset &&
-		BankItems == Other.BankItems &&
+		TransformProvider == Other.TransformProvider &&
 		Super::operator==(Other);
 }
 
@@ -1588,7 +1817,7 @@ FSoftSkinnedMeshComponentDescriptor::FSoftSkinnedMeshComponentDescriptor(const F
 	: FSkinnedMeshComponentDescriptorBase(InDescriptor)
 {
 	SkinnedAsset = InDescriptor.SkinnedAsset;
-	Algo::Transform(InDescriptor.BankItems, BankItems, [](const FAnimBankItem& BankItem) { return FSoftAnimBankItem(BankItem); });
+	TransformProvider = InDescriptor.TransformProvider;
 	// AB-TODO: Algo::Transform(InDescriptor.OverrideMaterials, OverrideMaterials, [](TObjectPtr<UMaterialInterface> Material) { return Material; });
 	// AB-TODO: OverlayMaterial = InDescriptor.OverlayMaterial;
 	// AB-TODO: Algo::Transform(InDescriptor.RuntimeVirtualTextures, RuntimeVirtualTextures, [](TObjectPtr<URuntimeVirtualTexture> RVT) { return RVT; });
@@ -1606,7 +1835,7 @@ void FSoftSkinnedMeshComponentDescriptor::InitFrom(const UInstancedSkinnedMeshCo
 {
 	Super::InitFrom(Template, bInitBodyInstance);
 	SkinnedAsset = Template->GetSkinnedAsset();
-	BankItems = Template->GetAnimBankItems();
+	TransformProvider = Template->GetTransformProvider();
 }
 
 uint32 FSoftSkinnedMeshComponentDescriptor::ComputeHash() const
@@ -1625,12 +1854,7 @@ void FSoftSkinnedMeshComponentDescriptor::InitComponent(UInstancedSkinnedMeshCom
 	Super::InitComponent(Component);
 
 	Component->SetSkinnedAsset(SkinnedAsset.LoadSynchronous());
-	TArray<FAnimBankItem> AnimBankItems;
-	for (const FSoftAnimBankItem& BankItem : BankItems)
-	{
-		AnimBankItems.Emplace(BankItem);
-	}
-	Component->SetAnimBankItems(AnimBankItems);
+	Component->SetTransformProvider(TransformProvider.LoadSynchronous());
 }
 
 void FSoftSkinnedMeshComponentDescriptor::PostLoadFixup(UObject* Loader)
@@ -1648,7 +1872,7 @@ bool FSoftSkinnedMeshComponentDescriptor::operator==(const FSoftSkinnedMeshCompo
 	return
 		(Hash == 0 || Other.Hash == 0 || Hash == Other.Hash) && // Check hash first, other checks are in case of Hash collision
 		SkinnedAsset == Other.SkinnedAsset &&
-		BankItems == Other.BankItems &&
+		TransformProvider == Other.TransformProvider &&
 		Super::operator==(Other);
 }
 

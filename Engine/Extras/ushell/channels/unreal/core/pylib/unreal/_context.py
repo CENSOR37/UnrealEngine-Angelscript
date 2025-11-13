@@ -381,13 +381,15 @@ class _Engine(_UfsNode):
         }
 
         build_version_path = self._dir / "Build/Build.version"
-        if build_version_path.is_file():
-            with build_version_path.open() as x:
-                try:
-                    import json
-                    ret.update(json.load(x))
-                except:
-                    pass
+        if not build_version_path.is_file():
+            return ret
+
+        with build_version_path.open() as x:
+            try:
+                import json
+                ret.update(json.load(x))
+            except:
+                pass
 
         return ret
 
@@ -537,7 +539,7 @@ class _PlatformProvider(object):
                 continue
 
             for item in extras_dir.glob("platform_*.py"):
-                provisions[item.stem[9:]] = item
+                provisions[item.stem[9:].lower()] = item
 
         return provisions
 
@@ -571,8 +573,9 @@ class Context(object):
         primary_dir:Path = Path(primary_dir).resolve()
 
         if sys.platform == "darwin":
-            # On Mac, we want to use the case-correct path, and the fcntl.F_GETPATH operation is the most direct way to get that
-            # Note that if we encounter an exception, the path will be left in its original form
+            # On Mac, we want to use the case-correct path, and the fcntl.F_GETPATH
+            # operation is the most direct way to get that. Note that if we encounter
+            # an exception, the path will be left in its original form
             try:
                 import fcntl
                 with os.fdopen(os.open(primary_dir, os.O_RDONLY)) as primary_dir_object:
@@ -593,6 +596,8 @@ class Context(object):
             while not iter_dir.samefile(iter_dir.anchor):
                 if uproj_path := next(iter_dir.glob("*.uproject*"), None):
                     return self._initialize(uproj_path)
+                if (iter_dir / "Config").is_dir():
+                    return self._initialize_noproject(iter_dir)
                 iter_dir = iter_dir.parent
             raise EnvironmentError(f"Unable to establish an Unreal context from directory '{primary_dir}'")
 

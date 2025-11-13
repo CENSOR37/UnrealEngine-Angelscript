@@ -92,7 +92,9 @@
 #include "Widgets/Text/SMultiLineEditableText.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Views/STableRow.h"
-#include "RigVMBlueprint.h"
+#include "RigVMBlueprintLegacy.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(RigVMFindInBlueprints)
 
 class ITableRow;
 class SWidget;

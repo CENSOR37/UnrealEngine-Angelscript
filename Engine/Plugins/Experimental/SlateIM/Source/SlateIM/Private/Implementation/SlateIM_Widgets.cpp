@@ -59,6 +59,7 @@ namespace SlateIM
 		{
 			TextBlock =
 				SNew(STextBlock)
+				.AutoWrapText(true)
 				.Text(FText::FromStringView(InText))
 				.ColorAndOpacity(Color);
 
@@ -172,6 +173,12 @@ namespace SlateIM
 	void Image(const FName ImageStyleName, const FSlateColor& ColorAndOpacity, FVector2D DesiredSize)
 	{
 		Image(FAppStyle::Get().GetBrush(ImageStyleName), ColorAndOpacity, DesiredSize);
+	}
+
+	void Image(const FSlateColor& ColorAndOpacity, FVector2D DesiredSize)
+	{
+		static FSlateBrush DefaultBrush;
+		Image(&DefaultBrush, ColorAndOpacity, DesiredSize);
 	}
 
 #if WITH_ENGINE
@@ -589,6 +596,7 @@ namespace SlateIM
 			ComboWidget =
 				SNew(STextComboBox)
 				.OptionsSource(&WidgetIMData->Data)
+				.InitiallySelectedItem(WidgetIMData->Data.IsValidIndex(InOutSelectedItemIndex) ? WidgetIMData->Data[InOutSelectedItemIndex] : nullptr)
 				.OnSelectionChanged_Lambda([ActivationData = Scope.GetOrCreateActivationMetadata().ToWeakPtr()](TSharedPtr<FString> NewVal, ESelectInfo::Type SelectType)
 				{
 					FSlateIMManager::Get().ActivateWidget(ActivationData.Pin());

@@ -13,7 +13,7 @@
 #include "GenericPlatform/GenericApplication.h"
 #include "Layout/Children.h"
 #include "Math/NumericLimits.h"
-#include "Modification/Utils/ScopedSelectionTransaction.h"
+#include "Modification/Utils/ScopedSelectionChange.h"
 #include "Styling/AppStyle.h"
 #include "Templates/UnrealTemplate.h"
 #include "Tree/CurveEditorTree.h"
@@ -61,7 +61,7 @@ FReply SCurveEditorTreeSelect::SelectAll()
 	const bool bIsShiftDown = FSlateApplication::Get().GetModifierKeys().IsShiftDown();
 	const bool bIsControlDown = FSlateApplication::Get().GetModifierKeys().IsControlDown();
 
-	const UE::CurveEditor::FScopedSelectionTransaction Transaction(CurveEditor, LOCTEXT("Tree.SelectAll", "Select all"));
+	const UE::CurveEditor::FScopedSelectionChange Transaction(CurveEditor, LOCTEXT("Tree.SelectAll", "Select all"));
 	if (!bIsShiftDown && !bIsControlDown)
 	{
 		CurveEditor->GetSelection().Clear();
@@ -72,9 +72,7 @@ FReply SCurveEditorTreeSelect::SelectAll()
 		FCurveModel* CurveModel = CurveEditor.Get()->FindCurve(CurveID);
 		if (CurveModel)
 		{
-			TArray<FKeyHandle> KeyHandles;
-			KeyHandles.Reserve(CurveModel->GetNumKeys());
-			CurveModel->GetKeys(TNumericLimits<double>::Lowest(), TNumericLimits<double>::Max(), TNumericLimits<double>::Lowest(), TNumericLimits<double>::Max(), KeyHandles);
+			const TArray<FKeyHandle> KeyHandles = CurveModel->GetAllKeys();
 		
 			if (bIsControlDown)
 			{

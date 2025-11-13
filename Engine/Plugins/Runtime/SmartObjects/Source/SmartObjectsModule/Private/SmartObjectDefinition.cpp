@@ -582,6 +582,67 @@ void USmartObjectDefinition::PostInitProperties()
 #endif	
 }
 
+void USmartObjectDefinition::Serialize(FArchive& Ar)
+{
+#if WITH_EDITORONLY_DATA
+	// Some types might can be excluded from target cooked data (e.g. ClassesExcludedOnDedicatedClient in .ini files).
+	// We remove bindings associated to those types.
+	FSmartObjectBindingCollection CollectionToRestore;
+	if (Ar.IsSaving()
+		&& Ar.IsCooking()
+		&& (Ar.CookingTarget()->IsClientOnly()
+			|| Ar.CookingTarget()->IsServerOnly()))
+	{
+		const bool bClientOnly = Ar.CookingTarget()->IsClientOnly();
+		const bool bServerOnly = Ar.CookingTarget()->IsServerOnly();
+		TArray<const UClass*> FilteredClasses;
+		BindingCollection.RemoveBindings(
+			[&Collection = BindingCollection, &CollectionToRestore, &FilteredClasses, bClientOnly, bServerOnly](const FPropertyBindingBinding& Binding)
+			{
+				for (const FPropertyBindingPathSegment& Segment : Binding.GetTargetPath().GetSegments())
+				{
+					if (const UClass* Class = Cast<const UClass>(Segment.GetInstanceStruct()))
+					{
+						if (FilteredClasses.Contains(Class))
+						{
+							return true;
+						}
+
+						const UObject* CDO = GetDefault<UObject>(const_cast<UClass*>(Class));
+						if ((bClientOnly && !CDO->NeedsLoadForClient())
+							|| (bServerOnly && !CDO->NeedsLoadForServer()))
+						{
+							if (CollectionToRestore.GetNumBindings() == 0)
+							{
+								CollectionToRestore = Collection;
+							}
+							FilteredClasses.Add(Class);
+							return true;
+						}
+					}
+				}
+
+				return false;
+			});
+
+		if (CollectionToRestore.GetNumBindings())
+		{
+			UpdatePropertyBindings();
+		}
+	}
+	ON_SCOPE_EXIT
+	{
+		if (CollectionToRestore.GetNumBindings())
+		{
+			BindingCollection = MoveTemp(CollectionToRestore);
+			UpdatePropertyBindings();
+		}
+	};
+#endif // WITH_EDITORONLY_DATA
+
+	Super::Serialize(Ar);
+}
+
 void USmartObjectDefinition::PostLoad()
 {
 	Super::PostLoad();
@@ -993,7 +1054,7 @@ void USmartObjectDefinition::UpdatePropertyBindings()
 			return;
 		}
 
-		auto ResolveFunc = [&BindingCollection = BindingCollection, LogOwner = this, SourceDataView, TargetDataView, SourceDesc, TargetDesc, &SourceIndirections, &TargetIndirections, &Error]
+		auto ResolveFunc = [&BindingCollection = BindingCollection, LogOwner = this, SourceDataView, TargetDataView, SourceDesc, TargetDesc, &SourceIndirections, &TargetIndirections, &Error, &Binding]
 		(FSmartObjectDefinitionPropertyBinding& BindingToResolve)
 		{
 			if (!BindingToResolve.GetTargetPath().ResolveIndirectionsWithValue(TargetDataView, TargetIndirections, &Error))
@@ -1005,7 +1066,7 @@ void USmartObjectDefinition::UpdatePropertyBindings()
 			FPropertyBindingCopyInfo DummyCopy;
 			FPropertyBindingPathIndirection LastSourceIndirection = !SourceIndirections.IsEmpty() ? SourceIndirections.Last() : FPropertyBindingPathIndirection(SourceDataView.GetStruct());
 			FPropertyBindingPathIndirection LastTargetIndirection = !TargetIndirections.IsEmpty() ? TargetIndirections.Last() : FPropertyBindingPathIndirection(TargetDataView.GetStruct());
-			if (!BindingCollection.ResolveCopyType(LastSourceIndirection, LastTargetIndirection, DummyCopy))
+			if (!BindingCollection.ResolveBindingCopyInfo(Binding, LastSourceIndirection, LastTargetIndirection, DummyCopy))
 			{
 				UE_VLOG_UELOG(LogOwner, LogSmartObject, Error, TEXT("ResolveCopyType %s failed to copy properties between %s and %s: types are incompatible.")
 					, *GetFullNameSafe(LogOwner)

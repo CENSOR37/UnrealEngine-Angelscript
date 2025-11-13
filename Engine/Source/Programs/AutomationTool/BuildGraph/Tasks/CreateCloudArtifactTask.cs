@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
 using EpicGames.Core;
@@ -16,6 +17,7 @@ using EpicGames.Horde.Streams;
 using EpicGames.Serialization;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using UnrealBuildBase;
 using UnrealBuildTool;
 
 #nullable enable
@@ -34,10 +36,16 @@ namespace AutomationTool.Tasks
 		public string Name { get; set; } = null!;
 
 		/// <summary>
-		/// Optional override of the name of the artifact as presented in Horde, defaults to name if not set
+		/// An optional override of the id of the artifact as presented in Horde, defaults to name if not set
 		/// </summary>
 		[TaskParameter(Optional = true)]
-		public string HordeArtifactName { get; set; } = null!;
+		public string HordeArtifactID { get; set; } = null!;
+
+		/// <summary>
+		/// An identifier to set for a group of builds that are compatible
+		/// </summary>
+		[TaskParameter]
+		public string BuildGroup { get; set; } = null!;
 
 		/// <summary>
 		/// The artifact type. Determines the permissions and expiration policy for the artifact.
@@ -156,13 +164,18 @@ namespace AutomationTool.Tasks
 		/// Verbose logging output, can be useful to find out more information when an issue has occured.
 		/// </summary>
 		[TaskParameter(Optional = true)]
-		public bool Verbose { get; set; } = true;
+		public bool Verbose { get; set; } = false;
 
 		/// <summary>
 		/// Increase the number of worker threads used by zen, may cause machine to be less responsive but will generally improve upload times
 		/// </summary>
 		[TaskParameter(Optional = true)]
 		public bool BoostWorkers { get; set; } = false;
+
+		/// <summary>
+		/// Enable to create an Unreal Insights trace of the upload process
+		/// </summary>
+		public bool EnableTracing { get; set; } = true;
 	}
 
 	/// <summary>
@@ -188,9 +201,15 @@ namespace AutomationTool.Tasks
 		/// <param name="tagNameToFileSet">Mapping from tag names to the set of files they include.</param>
 		public override async Task ExecuteAsync(JobContext job, HashSet<FileReference> buildProducts, Dictionary<string, HashSet<FileReference>> tagNameToFileSet)
 		{
-			string name = SanitizeBucketValue(_parameters.Name);
+			if (String.IsNullOrEmpty(_parameters.Name) && String.IsNullOrEmpty(_parameters.HordeArtifactID))
+			{
+				throw new AutomationException("No name set in either Name or HordeArtifactID");
+			}
+
+			string name = String.IsNullOrEmpty(_parameters.Name) ? _parameters.HordeArtifactID : _parameters.Name;
 			ArtifactType type = new ArtifactType(_parameters.Type);
-			ArtifactName hordeArtifactName = String.IsNullOrEmpty(_parameters.HordeArtifactName) ? new ArtifactName(name) : new ArtifactName(_parameters.HordeArtifactName);
+			string sanitizedHordeArtifactParam = SanitizeBucketValue(String.IsNullOrEmpty(_parameters.HordeArtifactID) ? name : _parameters.HordeArtifactID);
+			ArtifactName hordeArtifactID = new ArtifactName(sanitizedHordeArtifactParam);
 			List<string> metadataParam = (_parameters.Metadata ?? String.Empty).Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
 
 			Dictionary<string, object> metadata = new Dictionary<string, object>();
@@ -265,6 +284,11 @@ namespace AutomationTool.Tasks
 			if (!String.IsNullOrEmpty(hordeUrl) && !String.IsNullOrEmpty(jobId) && !String.IsNullOrEmpty(stepId))
 			{
 				metadata.Add("buildurl", $"{hordeUrl}job/{jobId}?step={stepId}");
+			}
+
+			if (!String.IsNullOrEmpty(_parameters.BuildGroup))
+			{
+				metadata.Add("buildgroup", _parameters.BuildGroup);
 			}
 
 			string httpVersion = _parameters.HttpVersion;
@@ -440,26 +464,33 @@ namespace AutomationTool.Tasks
 			DirectoryReference baseDir = ResolveDirectory(_parameters.BaseDir);
 			List<FileReference> files = BgTaskImpl.ResolveFilespec(baseDir, _parameters.Files, tagNameToFileSet).ToList();
 
-			bool validFiles = files.Count != 0;
-			if (files.Count != 0)
+			FileReference manifestFile = FileReference.Combine(baseDir, "zen-manifest.txt");
 			{
-				foreach (FileReference file in files)
+				await using StreamWriter streamWriter = new StreamWriter(manifestFile.FullName);
+				bool validFiles = files.Count != 0;
+				if (files.Count != 0)
 				{
-					if (!file.IsUnderDirectory(baseDir))
+					foreach (FileReference file in files)
 					{
-						Logger.LogError("Artifact file {File} is not under {BaseDir}", file, baseDir);
-						validFiles = false;
+						if (!file.IsUnderDirectory(baseDir))
+						{
+							Logger.LogError("Artifact file {File} is not under {BaseDir}", file, baseDir);
+							validFiles = false;
+						}
+
+						// always use / as path separation in the manifest no matter the host platform
+						await streamWriter.WriteLineAsync(file.MakeRelativeTo(baseDir).Replace('\\', '/'));
 					}
 				}
-			}
-			else
-			{
-				Logger.LogWarning("No files found under {BaseDir}", baseDir);
-			}
+				else
+				{
+					Logger.LogWarning("No files found under {BaseDir}", baseDir);
+				}
 
-			if (!validFiles)
-			{
-				throw new AutomationException($"Unable to create artifact {name} with given file list.");
+				if (!validFiles)
+				{
+					throw new AutomationException($"Unable to create artifact {name} with given file list.");
+				}
 			}
 
 			string bucketId = $"{project}.{type}.{streamId}.{platform}";
@@ -469,31 +500,81 @@ namespace AutomationTool.Tasks
 			metadata.Add("totalSize", totalSize);
 			string createdAtString = DateTime.UtcNow.ToString("O");
 			metadata.Add("createdAt", createdAtString);
-			
-			CbObjectId buildId = CbObjectId.NewObjectId();
-			CbObjectId partId = CbObjectId.NewObjectId();
 
+			Uri? buildUri = null;
 			// set part name to default by default - should be exposed as a option to allow for uploading separate parts
 			string partName = "default";
 
-			BuildUploader.UploadBuild(host, baseDir, ns, bucketId, buildId, partName, partId, metadata, accessToken, new BuildUploader.BuildInfo
+			const int MaxAttempts = 3;
+			for (int countOfRetries = 0; countOfRetries < MaxAttempts; countOfRetries++)
 			{
-				Name = name.ToString(),
-				ProjectName = project,
-				Branch = streamId,
-				BaselineBranch = baselineBranch,
-				Platform = platform
-			}, allowMultipart: _parameters.AllowMultipart, assumeHttp2: String.Equals(httpVersion, "http2-only", StringComparison.OrdinalIgnoreCase), forceClean: _parameters.Force, verify: _parameters.Verify, verbose: _parameters.Verbose, boostWorkers: _parameters.BoostWorkers);
+				// generate new build and part ids for each attempt so that we do not continue to append to a broken build in case of a retry
+				CbObjectId buildId = CbObjectId.NewObjectId();
+				CbObjectId partId = CbObjectId.NewObjectId();
 
-			Uri buildUri = new Uri($"{descriptorHost}/api/v2/builds/{ns}/{bucketId}/{buildId}");
+				FileReference? traceFile = null;
+				if (_parameters.EnableTracing)
+				{
+					// this is automatically uploaded as it's in the Saved folder
+					traceFile = FileReference.Combine(Unreal.RootDirectory, $"Engine/Programs/AutomationTool/Saved/Logs/build-upload-{buildId}-{partId}.utrace");
+				}
 
-			try
-			{
-				await RegisterHordeArtifactAsync(buildUri, hordeArtifactName, type, streamIdTyped, commitId, metadata);
+				try
+				{
+					BuildUploader.UploadBuild(host, baseDir, ns, bucketId, buildId, partName, partId, manifestFile, metadata, accessToken, new BuildUploader.BuildInfo
+					{
+						Name = name.ToString(),
+						ProjectName = project,
+						Branch = streamId,
+						BaselineBranch = baselineBranch,
+						Platform = platform
+					}, allowMultipart: _parameters.AllowMultipart, assumeHttp2: String.Equals(httpVersion, "http2-only", StringComparison.OrdinalIgnoreCase), forceClean: _parameters.Force, verify: _parameters.Verify, verbose: _parameters.Verbose, boostWorkers: _parameters.BoostWorkers, traceFile: traceFile);
+
+					buildUri = new Uri($"{descriptorHost}/api/v2/builds/{ns}/{bucketId}/{buildId}");
+
+					// command successful
+					break;
+				}	
+				catch (CommandUtils.CommandFailedException e)
+				{
+					// increasingly long time to wait before retrying
+					int[] waitDurationSeconds = [60, 300, 900];
+					int waitDuration = waitDurationSeconds[countOfRetries];
+					int exitCode = (int)e.ErrorCode;
+					if (exitCode is 502 or 504)
+					{
+						// zen returns http status code as exit codes if it had an issue
+						Logger.LogInformation("Http Status code {ExitCode} returned from zen. Waiting {WaitDuration}s before trying.", exitCode, waitDuration);
+						if (countOfRetries+1 == MaxAttempts)
+						{
+							// give up
+							Logger.LogError("Zen returned http status code {ExitCode} after {RetryAttempts} retries. Giving up.", exitCode, countOfRetries);
+							throw;
+						}
+						else
+						{
+							Thread.Sleep(TimeSpan.FromSeconds(waitDuration));
+							continue; // retry
+						}
+					}
+					else
+					{
+						Logger.LogWarning("Unknown exit code from zen when command failed: {ExitCode} . Not retrying.", exitCode);
+						throw;
+					}
+				}
 			}
-			catch (Exception ex)
+
+			if (buildUri != null)
 			{
-				Logger.LogWarning(ex, "Exception registering Horde artifact: {Message}", ex.Message);
+				try
+				{
+					await RegisterHordeArtifactAsync(buildUri, hordeArtifactID, type, streamIdTyped, commitId, metadata);
+				}
+				catch (Exception ex)
+				{
+					Logger.LogWarning(ex, "Exception registering Horde artifact: {Message}", ex.Message);
+				}
 			}
 		}
 
@@ -594,9 +675,9 @@ namespace AutomationTool.Tasks
 			public string BaselineBranch { get; set; }
 		}
 		public static void UploadBuild(string host, DirectoryReference baseDir, string namespaceId, string bucketId, CbObjectId buildId,
-			string partName, CbObjectId partId, Dictionary<string, object> metadata, string accessToken, BuildInfo info,
+			string partName, CbObjectId partId, FileReference manifestFile, Dictionary<string, object> metadata, string accessToken, BuildInfo info,
 			bool allowMultipart = false, bool assumeHttp2 = false, bool forceClean = false, bool verify = false, bool verbose = false,
-			bool boostWorkers = false)
+			bool boostWorkers = false, FileReference? traceFile = null)
 		{
 			string metadataJsonPath = Path.Combine(Path.GetTempPath(), Path.GetTempFileName());
 			try
@@ -638,8 +719,10 @@ namespace AutomationTool.Tasks
 				string verifyOption = verify ? "--verify" : "";
 				string verboseOption = verbose ? "--verbose" : "";
 				string boostWorkersOption = boostWorkers ? "--boost-workers" : "";
+				// trace file option needs to be passed before other arguments including the verbs
+				string traceOption = traceFile != null ? $"--tracefile={traceFile.FullName} " : "";
 				// pass the access token via environment variable to avoid showing it on the cli
-				string cmdline = $"builds upload --url {host} --namespace {namespaceId} --bucket {bucketId} --build-id {buildId} --build-part-name \"{partName}\" --build-part-id {partId} --metadata-path \"{metadataJsonPath}\" --access-token-env UE-CloudDataCacheAccessToken --create-build --plain-progress --allow-multipart={allowMultipart} {http2Options} {boostWorkersOption} --clean={forceClean} {verifyOption} {verboseOption} \"{baseDir}\"";
+				string cmdline = $"{traceOption}builds upload --url {host} --namespace {namespaceId} --bucket {bucketId} --build-id {buildId} --build-part-name \"{partName}\" --build-part-id {partId} --metadata-path \"{metadataJsonPath}\" --manifest-path \"{manifestFile}\" --access-token-env UE-CloudDataCacheAccessToken --create-build --plain-progress --allow-multipart={allowMultipart} {http2Options} {boostWorkersOption} --clean={forceClean} {verifyOption} {verboseOption} \"{baseDir}\"";
 				Log.Logger.LogInformation("Using metadata '{Metadata}'", metadataString);
 				CommandUtils.RunAndLog(CommandUtils.CmdEnv, zenExe.FullName,cmdline , Options: CommandUtils.ERunOptions.Default, EnvVars: new Dictionary<string, string> {{"UE-CloudDataCacheAccessToken", accessToken}});
 			}

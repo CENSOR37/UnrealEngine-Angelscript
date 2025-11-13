@@ -4,21 +4,27 @@
 
 #include "Dataflow/DataflowNode.h"
 #include "Dataflow/DataflowEdNode.h"
+#include "Dataflow/DataflowEngineUtil.h"
 #include "Dataflow/DataflowObject.h"
+#include "Dataflow/DataflowObjectInterface.h"
 #include "Dataflow/DataflowSubGraph.h"
+#include "Dataflow/DataflowTypePolicy.h"
 #include "Dataflow/DataflowNodeFactory.h"
 #include "GraphEditAction.h"
 #include "UObject/UObjectGlobals.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DataflowSubGraphNodes)
+
 namespace UE::Dataflow::SubGraphNodes::Private
 {
-	class FContextSubGraph: public FContext
+	class FContextSubGraph: public FEngineContext
 	{
 	public:
-		DATAFLOW_CONTEXT_INTERNAL(FContext, FContextSubGraph);
+		DATAFLOW_CONTEXT_INTERNAL(FEngineContext, FContextSubGraph);
 
-		FContextSubGraph(FContext& InParentContext, const ISubGraphContextCallback& InSubGraphCallback)
-			: ParentContext(InParentContext)
+		FContextSubGraph(FContext& InParentContext, UObject* DataflowAsset, const ISubGraphContextCallback& InSubGraphCallback)
+			: FEngineContext(DataflowAsset)
+			, ParentContext(InParentContext)
 			, SubGraphCallback(InSubGraphCallback)
 		{
 			// make sure to match the threaded mode
@@ -124,6 +130,13 @@ namespace UE::Dataflow::SubGraphNodes::Private
 		void SetCurrentArrayIndex(int32 Index) { CurrentArrayIndex = Index; }
 		int32 GetCurrentArrayIndex() const { return CurrentArrayIndex; }
 
+		void TransferPerfData()
+		{
+#if DATAFLOW_EDITOR_EVALUATION
+			ParentContext.AddExternalPerfData(GetPerfData());
+#endif
+		}
+
 		virtual UObject* AddAsset(const FString& AssetPath, const UClass* AssetClass) override
 		{
 			return ParentContext.AddAsset(AssetPath, AssetClass);
@@ -144,104 +157,6 @@ namespace UE::Dataflow::SubGraphNodes::Private
 		FContext& ParentContext;
 		const UE::Dataflow::ISubGraphContextCallback& SubGraphCallback;
 	};
-
-	FPropertyBagPropertyDesc GetPropertyBagPropertyDescFromDataflowConnection(const FDataflowConnection& Connection)
-	{
-		const FProperty* ConnectionProperty = Connection.GetProperty();
-		check(ConnectionProperty);
-
-		// AnyType require special treatment to make sure we give a concrete type
-		if (Connection.IsAnyType())
-		{
-			EPropertyBagPropertyType PropertyType = EPropertyBagPropertyType::Count;
-
-			if (Connection.IsType<bool>())
-			{
-				PropertyType = EPropertyBagPropertyType::Bool;
-			}
-			else if (Connection.IsType<int32>())
-			{
-				PropertyType = EPropertyBagPropertyType::Int32;
-			}
-			else if (Connection.IsType<int64>())
-			{
-				PropertyType = EPropertyBagPropertyType::Int64;
-			}
-			else if (Connection.IsType<uint32>())
-			{
-				PropertyType = EPropertyBagPropertyType::UInt32;
-			}
-			else if (Connection.IsType<uint64>())
-			{
-				PropertyType = EPropertyBagPropertyType::UInt64;
-			}
-			else if (Connection.IsType<float>())
-			{
-				PropertyType = EPropertyBagPropertyType::Float;
-			}
-			else if (Connection.IsType<double>())
-			{
-				PropertyType = EPropertyBagPropertyType::Double;
-			}
-			else if (Connection.IsType<FName>())
-			{
-				PropertyType = EPropertyBagPropertyType::Name;
-			}
-			else if (Connection.IsType<FString>())
-			{
-				PropertyType = EPropertyBagPropertyType::String;
-			}
-			else if (Connection.IsType<FText>())
-			{
-				PropertyType = EPropertyBagPropertyType::Text;
-			}
-			else
-			{
-				const FString TypeStr(Connection.GetType().ToString());
-				if (TypeStr.StartsWith("U"))
-				{
-					// Nothing for now and use thefallback - may need fixing if we find there's an issue with that code path 
-				}
-				else if (TypeStr.StartsWith("F"))
-				{
-					const FString ShortTypeName = TypeStr.RightChop(1);
-					if (const UScriptStruct* ScriptStruct = FindFirstObjectSafe<UScriptStruct>(*ShortTypeName))
-					{
-						return FPropertyBagPropertyDesc(Connection.GetName(), EPropertyBagPropertyType::Struct, ScriptStruct);
-					}
-				}
-			}
-
-			if (PropertyType != EPropertyBagPropertyType::Count)
-			{
-				return FPropertyBagPropertyDesc(Connection.GetName(), PropertyType);
-			}
-			else
-			{
-				// Fallback let's use the AnyType default (Value) type
-				if (ConnectionProperty->GetClass()->IsChildOf(FStructProperty::StaticClass()))
-				{
-					if (const FStructProperty* StructProperty = CastField<FStructProperty>(ConnectionProperty))
-					{
-						if (const bool bInheritsFromAnyType = StructProperty->Struct->IsChildOf<FDataflowAnyType>())
-						{
-							for (TFieldIterator<FProperty> FieldIt(StructProperty->Struct); FieldIt; ++FieldIt)
-							{
-								FProperty* Prop = *FieldIt;
-								if (Prop->GetFName() == "Value")
-								{
-									return FPropertyBagPropertyDesc(Connection.GetName(), Prop);
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-		// default simply set property desc from the property
-		return FPropertyBagPropertyDesc(Connection.GetName(), Connection.GetProperty());
-	}
-
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -301,9 +216,11 @@ bool FDataflowSubGraphInputNode::SupportsDropConnectionOnNode(FName TypeName, UE
 const FDataflowConnection* FDataflowSubGraphInputNode::OnDropConnectionOnNode(const FDataflowConnection& DroppedConnection)
 {
 	using namespace  UE::Dataflow::SubGraphNodes;
+	using namespace UE::Dataflow::Type;
 	if (SupportsDropConnectionOnNode(DroppedConnection.GetType(), DroppedConnection.GetDirection()))
 	{
-		const FPropertyBagPropertyDesc Desc = Private::GetPropertyBagPropertyDescFromDataflowConnection(DroppedConnection);
+		FPropertyBagPropertyDesc Desc = GetPropertyBagPropertyDescFromDataflowConnection(DroppedConnection);
+		Desc.Name = MakeUniqueNameForPropertyBag(Desc.Name, PropertyBag);
 		PropertyBag.AddProperties({ Desc });
 		DynamicConnections.Refresh();
 		return FindOutput(Desc.Name);
@@ -314,11 +231,13 @@ const FDataflowConnection* FDataflowSubGraphInputNode::OnDropConnectionOnNode(co
 void FDataflowSubGraphInputNode::AddConnectionsTo(TArrayView<FDataflowConnection*> Connections)
 {
 	using namespace  UE::Dataflow::SubGraphNodes;
+	using namespace UE::Dataflow::Type;
 	for (const FDataflowConnection* Connection : Connections)
 	{
 		if (Connection && SupportsDropConnectionOnNode(Connection->GetType(), Connection->GetDirection()))
 		{
-			const FPropertyBagPropertyDesc Desc = Private::GetPropertyBagPropertyDescFromDataflowConnection(*Connection);
+			FPropertyBagPropertyDesc Desc = GetPropertyBagPropertyDescFromDataflowConnection(*Connection);
+			Desc.Name = MakeUniqueNameForPropertyBag(Desc.Name, PropertyBag);
 			PropertyBag.AddProperties({ Desc });
 		}
 	}
@@ -362,9 +281,11 @@ bool FDataflowSubGraphOutputNode::SupportsDropConnectionOnNode(FName TypeName, U
 const FDataflowConnection* FDataflowSubGraphOutputNode::OnDropConnectionOnNode(const FDataflowConnection& DroppedConnection)
 {
 	using namespace  UE::Dataflow::SubGraphNodes;
+	using namespace UE::Dataflow::Type;
 	if (SupportsDropConnectionOnNode(DroppedConnection.GetType(), DroppedConnection.GetDirection()))
 	{
-		const FPropertyBagPropertyDesc Desc = Private::GetPropertyBagPropertyDescFromDataflowConnection(DroppedConnection);
+		FPropertyBagPropertyDesc Desc = GetPropertyBagPropertyDescFromDataflowConnection(DroppedConnection);
+		Desc.Name = MakeUniqueNameForPropertyBag(Desc.Name, PropertyBag);
 		PropertyBag.AddProperties({ Desc });
 		DynamicConnections.Refresh();
 		return FindInput(Desc.Name);
@@ -375,11 +296,13 @@ const FDataflowConnection* FDataflowSubGraphOutputNode::OnDropConnectionOnNode(c
 void FDataflowSubGraphOutputNode::AddConnectionsTo(TArrayView<FDataflowConnection*> Connections)
 {
 	using namespace  UE::Dataflow::SubGraphNodes;
+	using namespace UE::Dataflow::Type;
 	for (const FDataflowConnection* Connection : Connections)
 	{
 		if (Connection && SupportsDropConnectionOnNode(Connection->GetType(), Connection->GetDirection()))
 		{
-			const FPropertyBagPropertyDesc Desc = Private::GetPropertyBagPropertyDescFromDataflowConnection(*Connection);
+			FPropertyBagPropertyDesc Desc = GetPropertyBagPropertyDescFromDataflowConnection(*Connection);
+			Desc.Name = MakeUniqueNameForPropertyBag(Desc.Name, PropertyBag);
 			PropertyBag.AddProperties({ Desc });
 		}
 	}
@@ -468,10 +391,24 @@ void FDataflowCallSubGraphNode::SetSubGraphGuid(const FGuid& InSubGraphGuid)
 
 		SubGraphGuid = InSubGraphGuid;
 
-		RegisterHandlers(DataflowAsset->FindSubGraphByGuid(SubGraphGuid));
+		UDataflowSubGraph* NewSubGraph = DataflowAsset->FindSubGraphByGuid(SubGraphGuid);
+		RegisterHandlers(NewSubGraph);
+		SubGraphName = NewSubGraph? NewSubGraph->GetFName(): NAME_None;
 
 		SyncInputsPropertyBagWithSubGraph();
 		SyncOutputsPropertyBagWithSubGraph();
+	}
+}
+
+void FDataflowCallSubGraphNode::RefreshSubGraphName()
+{
+	SubGraphName = NAME_None;
+	if (TStrongObjectPtr<UDataflow> DataflowAsset = DataflowAssetWeakPtr.Pin())
+	{
+		if (UDataflowSubGraph* NewSubGraph = DataflowAsset->FindSubGraphByGuid(SubGraphGuid))
+		{
+			SubGraphName = NewSubGraph->GetFName();
+		}
 	}
 }
 
@@ -654,8 +591,14 @@ void FDataflowCallSubGraphNode::Evaluate(UE::Dataflow::FContext& Context, const 
 			{
 				if (const FDataflowSubGraphOutputNode* SubGraphOutputNode = SubGraphToCall->GetOutputNode())
 				{
+					UObject* ContextOwner = nullptr;
+					if (const UE::Dataflow::FEngineContext* EngineContext = Context.AsType<UE::Dataflow::FEngineContext>())
+					{
+						ContextOwner = EngineContext->Owner;
+					}
+
 					// pulling the outputs and when the graph evaluate the remote left end of its graph OnInputValueRequested will be called
-					UE::Dataflow::SubGraphNodes::Private::FContextSubGraph SubGraphContext(Context, *this);
+					UE::Dataflow::SubGraphNodes::Private::FContextSubGraph SubGraphContext(Context, ContextOwner, *this);
 					int32 NumIterations = 1;
 					if (SubGraphToCall->IsForEachSubGraph())
 					{
@@ -706,6 +649,7 @@ void FDataflowCallSubGraphNode::Evaluate(UE::Dataflow::FContext& Context, const 
 							}
 							SubGraphContext.ClearAllData();
 						}
+						SubGraphContext.TransferPerfData();
 					}
 					else
 					{

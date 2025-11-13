@@ -6,11 +6,9 @@
 
 #include "Engine/SkeletalMesh.h"
 
-#include "Animation/MeshDeformerGeometry.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "Engine/Blueprint.h"
 #include "Engine/SkeletalMeshSampling.h"
-#include "EngineStats.h"
 #include "Engine/SkinnedAsset.h"
 #include "Engine/SkinnedAssetAsyncCompileUtils.h"
 #include "Engine/SkinnedAssetCommon.h"
@@ -25,11 +23,8 @@
 #include "Math/ScaleRotationTranslationMatrix.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/FrameworkObjectVersion.h"
-#include "PhysicsEngine/SphereElem.h"
 #include "UObject/NiagaraObjectVersion.h"
-#include "PhysicsEngine/SphylElem.h"
 #include "UObject/ObjectSaveContext.h"
-#include "PrimitiveViewRelevance.h"
 #include "UObject/Package.h"
 #include "RenderUtils.h"
 #include "AssetCompilingManager.h"
@@ -38,12 +33,9 @@
 #include "EngineUtils.h"
 #include "EditorSupportDelegates.h"
 #include "SkeletalMeshLegacyCustomVersions.h"
-#include "SkeletalMeshSceneProxy.h"
 #include "SkeletalRenderPublic.h"
-#include "PrimitiveDrawingUtils.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "PhysicsEngine/PhysicsAsset.h"
-#include "PhysicsEngine/SkeletalBodySetup.h"
 #include "Engine/AssetUserData.h"
 #include "Animation/NodeMappingContainer.h"
 #include "Rendering/SkeletalMeshRenderData.h"
@@ -55,9 +47,26 @@
 #include "Algo/MaxElement.h"
 #include "UObject/FortniteMainBranchObjectVersion.h"
 #include "UObject/ReleaseObjectVersion.h"
-#include "GPUSkinCacheVisualizationData.h"
+#include "UObject/ICookInfo.h"
 #include "GPUSkinCache.h"
-#include "MeshPaintVisualize.h"
+#include "UObject/DevObjectVersion.h"
+#include "UnrealEngine.h"
+#include "EditorFramework/AssetImportData.h"
+#include "Engine/SkeletalMeshSocket.h"
+#include "ClothingAssetBase.h"
+#include "Async/Async.h"
+#include "Misc/UObjectToken.h"
+#include "Misc/RuntimeErrors.h"
+#include "PlatformInfo.h"
+#include "Animation/SkinWeightProfileManager.h"
+#include "BoneWeights.h"
+#include "SkeletalMeshAttributes.h"
+#include "Algo/AnyOf.h"
+#include "Logging/StructuredLog.h"
+#include "Rendering/SkeletalMeshHalfEdgeBufferAccessor.h"
+#include "Animation/MeshDeformerCollection.h"
+#include "Animation/MeshDeformer.h"
+#include "Streaming/UVChannelDensity.h"
 
 #if WITH_EDITOR
 #include "AssetRegistry/IAssetRegistry.h"
@@ -74,39 +83,15 @@
 #include "DerivedDataCacheKey.h"
 #include "Engine/RendererSettings.h"
 #include "Misc/DataValidation.h"
+#include "Hash/xxhash.h"
+#include "ScopedTransaction.h"
 #else
 #include "Interfaces/ITargetPlatform.h"
 #endif // #if WITH_EDITOR
 
-#include "UObject/DevObjectVersion.h"
-#include "UnrealEngine.h"
-
-#include "EditorFramework/AssetImportData.h"
-#include "Engine/SkeletalMeshSocket.h"
-#include "Components/BrushComponent.h"
-
-#include "ClothingAssetBase.h"
-#include "Async/Async.h"
-#include "Misc/UObjectToken.h"
-
-#if WITH_EDITOR
-#include "ScopedTransaction.h"
-#endif
-#include "SkeletalDebugRendering.h"
-#include "Misc/RuntimeErrors.h"
-#include "PlatformInfo.h"
-
 #if RHI_RAYTRACING
 #include "RayTracingInstance.h"
 #endif
-#include "Animation/SkinWeightProfileManager.h"
-#include "BoneWeights.h"
-#include "SkeletalMeshAttributes.h"
-#include "Algo/AnyOf.h"
-#include "Logging/StructuredLog.h"
-#include "Rendering/SkeletalMeshHalfEdgeBufferAccessor.h"
-#include "Animation/MeshDeformerCollection.h"
-#include "Animation/MeshDeformer.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(SkeletalMesh)
 
@@ -130,6 +115,12 @@ static TAutoConsoleVariable<int32> CVarRayTracingSkeletalMeshLODBias(
 	TEXT("Final LOD level to use in ray tracing is the sum of this global bias and the bias set on each skeletal mesh asset."),
 	ECVF_RenderThreadSafe);
 
+static TAutoConsoleVariable<int32> CVarMemoryForSkeletalMeshAssetCompile(
+	TEXT("Memory.MemoryForSkeletalMeshAssetCompile"),
+	1024 * 4, // 4GiB
+	TEXT("Memory in MiB set aside for a SkeletalMeshAsset compile job\n"),
+	ECVF_Default);
+
 const TCHAR* GSkeletalMeshMinLodQualityLevelCVarName = TEXT("r.SkeletalMesh.MinLodQualityLevel");
 const TCHAR* GSkeletalMeshMinLodQualityLevelScalabilitySection = TEXT("ViewDistanceQuality");
 int32 GSkeletalMeshMinLodQualityLevel = -1;
@@ -147,6 +138,9 @@ const FString USkeletalMesh::MorphNamesTagDelimiter(TEXT(";"));
 const FName USkeletalMesh::MaterialParamNamesTag("MaterialParamNames");
 const FString USkeletalMesh::MaterialParamNamesTagDelimiter(TEXT(";"));
 #endif
+
+// re-use this method from static meshes
+bool ShouldUseSourceMeshForUVDensity(const FMeshNaniteSettings& NaniteSettings);
 
 /*-----------------------------------------------------------------------------
 FGPUSkinVertexBase
@@ -466,6 +460,12 @@ void USkeletalMesh::SetSkeletalMeshRenderData(TUniquePtr<FSkeletalMeshRenderData
 	WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::SkeletalMeshRenderData);
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	SkeletalMeshRenderData = MoveTemp(InSkeletalMeshRenderData);
+	
+	if (FSkeletalMeshRenderData* RenderData = SkeletalMeshRenderData.Get())
+	{
+		RenderData->OwnerName = GetFName();
+	}
+	
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
@@ -544,6 +544,14 @@ void USkeletalMesh::SetNegativeBoundsExtension(const FVector& InExtension)
 void USkeletalMesh::CalculateExtendedBounds()
 {
 	FBoxSphereBounds CalculatedBounds = GetImportedBounds();
+	if (HasValidNaniteData())
+	{
+		// Use bounds from Nanite build, as they might differ from mesh description bounds, especially for assemblies
+		const FBoxSphereBounds3f& NaniteBounds = GetResourceForRendering()->NaniteResourcesPtr->MeshBounds;
+		CalculatedBounds.Origin			= FVector(NaniteBounds.Origin);
+		CalculatedBounds.BoxExtent		= FVector(NaniteBounds.BoxExtent);
+		CalculatedBounds.SphereRadius	= NaniteBounds.SphereRadius;
+	}
 
 	// Convert to Min and Max
 	FVector Min = CalculatedBounds.Origin - CalculatedBounds.BoxExtent;
@@ -677,6 +685,141 @@ void USkeletalMesh::SetMaterials(const TArray<FSkeletalMaterial>& InMaterials)
 bool USkeletalMesh::IsNaniteEnabled() const
 {
 	return NaniteSettings.bEnabled;
+}
+
+bool USkeletalMesh::IsNaniteAssembly() const
+{
+	return NaniteSettings.NaniteAssemblyData.IsValid();
+}
+
+void USkeletalMesh::RecacheNaniteAssemblyReferences(bool bWaitForAsyncCompile)
+{
+	if (AssemblyReferenceCache.Num() > 0)
+	{
+		ClearCachedNaniteAssemblyReferences();
+	}
+
+	if (!IsNaniteAssembly())
+	{
+		return;
+	}
+
+	check(IsInGameThread());
+
+	// Load referenced skeletal meshes for the Nanite assembly build
+	// TODO: Nanite-Assemblies - Handle assemblies of assemblies
+	// TODO: Nanite-Assemblies - Detect and error on cyclic dependencies
+
+	AssemblyReferenceCache.Reserve(NaniteSettings.NaniteAssemblyData.Parts.Num());
+	for (const FNaniteAssemblyPart& PartData : NaniteSettings.NaniteAssemblyData.Parts)
+	{
+		FCookLoadScope Scope(ECookLoadType::EditorOnly);
+		USkeletalMesh* Ref = (USkeletalMesh*)StaticLoadAsset(USkeletalMesh::StaticClass(), PartData.MeshObjectPath.GetAssetPath());
+		if (Ref == nullptr)
+		{
+			UE_LOG(
+				LogSkeletalMesh, Warning,
+				TEXT("Failed to load skeletal mesh %s when precaching Nanite Assembly references for %s."),
+				*PartData.MeshObjectPath.GetAssetPathString(), *GetPathName()
+			);
+		}
+		AssemblyReferenceCache.Add(Ref);
+	}
+
+	for (TObjectPtr<USkeletalMesh>& Ref : AssemblyReferenceCache)
+	{
+		if (Ref)
+		{
+			if (bWaitForAsyncCompile)
+			{
+				Ref->WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::All);
+			}
+		
+		#if WITH_EDITOR
+			Ref->OnPostMeshCached().AddUObject(this, &USkeletalMesh::OnNaniteAssemblyReferenceCached);
+		#endif
+		}
+	}
+}
+
+bool USkeletalMesh::HasCachedNaniteAssemblyReferences() const
+{
+	return !IsNaniteAssembly() || AssemblyReferenceCache.Num() == NaniteSettings.NaniteAssemblyData.Parts.Num();
+}
+
+void USkeletalMesh::ClearCachedNaniteAssemblyReferences()
+{
+	check(IsInGameThread());
+#if WITH_EDITOR
+	for (USkeletalMesh* Ref : AssemblyReferenceCache)
+	{
+		if (Ref != nullptr)
+		{
+			Ref->OnPostMeshCached().RemoveAll(this);
+		}
+	}
+#endif
+	AssemblyReferenceCache.Empty();
+}
+
+const TArray<TObjectPtr<USkeletalMesh>>& USkeletalMesh::GetCachedNaniteAssemblyReferences() const
+{
+	return AssemblyReferenceCache;
+}
+
+#endif // WITH_EDITORONLY_DATA
+
+#if WITH_EDITOR
+
+bool USkeletalMesh::HasCompileDependencies() const
+{
+	return IsNaniteAssembly();
+}
+
+bool USkeletalMesh::HasAnyDependenciesCompiling() const
+{
+	for (USkeletalMesh* Dependency : AssemblyReferenceCache)
+	{
+		if (Dependency && Dependency->IsCompiling())
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+TArray<USkinnedAsset*> USkeletalMesh::GetSkinnedAssetDependencies() const
+{
+	TArray<USkinnedAsset*> Deps;
+	Deps.Reserve(AssemblyReferenceCache.Num());
+	for (USkeletalMesh* SkeletalMesh : GetCachedNaniteAssemblyReferences())
+	{
+		if (SkeletalMesh)
+		{
+			Deps.Add(SkeletalMesh);
+		}
+	}
+	return Deps;
+}
+
+void USkeletalMesh::OnNaniteAssemblyReferenceCached(USkeletalMesh* Reference)
+{
+	if (!IsCompiling())
+	{
+		// Check to see if we need to rebuild and recache render data for the running platform
+		FString CurrentDDCKey = BuildDerivedDataKey(GetTargetPlatformManagerRef().GetRunningTargetPlatform());
+		FSkeletalMeshRenderData* PlatformRenderData = GetSkeletalMeshRenderData();
+		while (PlatformRenderData && PlatformRenderData->DerivedDataKey != CurrentDDCKey)
+		{
+			PlatformRenderData = PlatformRenderData->NextCachedRenderData.Get();
+		}
+
+		if (PlatformRenderData == nullptr)
+		{
+			Build();
+		}
+	}
 }
 
 #endif
@@ -984,7 +1127,7 @@ void USkeletalMesh::InitResources()
 
 		// TODO : Update RenderData->CurrentFirstLODIdx based on whether IStreamingManager::Get().IsRenderAssetStreamingEnabled(EStreamableRenderAssetType::SkeletalMesh).
 
-		SkelMeshRenderData->InitResources(GetHasVertexColors(), MutableView(GetMorphTargets()), this);
+		SkelMeshRenderData->InitResources(GetHasVertexColors(), this);
 		CachedSRRState.bHasPendingInitHint = true;
 
 		// For now in the editor force all LODs to stream to make sure tools have all LODs available
@@ -1201,9 +1344,9 @@ void RefreshSkelMeshOnPhysicsAssetChange(const USkeletalMesh* InSkeletalMesh)
 		for (FThreadSafeObjectIterator Iter(USkeletalMeshComponent::StaticClass()); Iter; ++Iter)
 		{
 			USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(*Iter);
-			// if PhysicsAssetOverride is NULL, it uses SkeletalMesh Physics Asset, so I'll need to update here
+			// if PhysicsAssetOverride is null, it uses SkeletalMesh Physics Asset, so I'll need to update here
 			if  (SkeletalMeshComponent->GetSkeletalMeshAsset() == InSkeletalMesh &&
-				 SkeletalMeshComponent->PhysicsAssetOverride == NULL)
+				 SkeletalMeshComponent->PhysicsAssetOverride == nullptr)
 			{
 				// it needs to recreate IF it already has been created
 				if (SkeletalMeshComponent->IsPhysicsStateCreated())
@@ -1246,12 +1389,11 @@ void USkeletalMesh::PostEditChangeProperty(FPropertyChangedEvent& PropertyChange
 		//Ignore those call when we have an active delay stack
 		return;
 	}
-	//Block any re-entrant call by incrementing PostEditChangeStackCounter. It will be decrement when we will go out of scope.
-	const bool bCallPostEditChange = false;
-	const bool bReRegisterComponents = false;
+	
+	//Block any re-entrant call by incrementing PostEditChangeStackCounter. It will be decremented when we exit scope.
+	constexpr bool bCallPostEditChange = false;
+	constexpr bool bReRegisterComponents = false;
 	FScopedSkeletalMeshPostEditChange BlockRecursiveCallScope(this, bCallPostEditChange, bReRegisterComponents);
-
-	bool bFullPrecisionUVsReallyChanged = false;
 
 	FProperty* PropertyThatChanged = PropertyChangedEvent.Property;
 	
@@ -1347,10 +1489,6 @@ void USkeletalMesh::PostEditChangeProperty(FPropertyChangedEvent& PropertyChange
 			{
 				GetSamplingInfoInternal().BuildRegions(this);
 			}
-			else if (PropertyChangedEvent.MemberProperty->GetFName() == GetLODInfoMemberName())
-			{
-				GetSamplingInfoInternal().BuildWholeMesh(this);
-			}
 			else if (PropertyChangedEvent.MemberProperty->GetFName() == GET_MEMBER_NAME_CHECKED(FSkeletalMeshLODInfo, bSupportUniformlyDistributedSampling))
 			{
 				GetSamplingInfoInternal().BuildWholeMesh(this);
@@ -1376,7 +1514,9 @@ void USkeletalMesh::PostEditChangeProperty(FPropertyChangedEvent& PropertyChange
 			Datum->PostEditChangeOwner(PropertyChangedEvent);
 		}
 	}
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	for (UAssetUserData* Datum : AssetUserDataEditorOnly)
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		if (Datum != nullptr)
 		{
@@ -1626,6 +1766,8 @@ void USkeletalMesh::BeginDestroy()
 	// Before trying to touch GetSkeleton which might cause a wait on the async task,
 	// tell the async task we don't need it anymore so it gets cancelled if possible.
 	TryCancelAsyncTasks();
+
+	ClearCachedNaniteAssemblyReferences();
 #endif
 
 	// remove the cache of link up
@@ -1673,6 +1815,13 @@ void CachePlatform(USkeletalMesh* Mesh, const ITargetPlatform* TargetPlatform, F
 {
 	//Cache the platform, dcc should be valid so it will be fast
 	check(TargetPlatform);
+
+	if (!Mesh->HasCachedNaniteAssemblyReferences() &&
+		ensureMsgf(IsInGameThread(), TEXT("Nanite Assembly references were not pre-cached on the game thread. Build will likely fail")))
+	{
+		Mesh->RecacheNaniteAssemblyReferences();
+	}
+
 	FSkinnedAssetBuildContext Context;
 	Context.bIsSerializeSaving = bIsSerializeSaving;
 	PlatformRenderData->Cache(TargetPlatform, Mesh, &Context);
@@ -1763,19 +1912,22 @@ void USkeletalMesh::Serialize( FArchive& Ar )
 	TRACE_CPUPROFILER_EVENT_SCOPE(USkeletalMesh::Serialize);
 
 #if WITH_EDITOR
-	if (IsCompiling())
+	// Skip serialization during compilation if told to do so.
+	if (IsCompiling() && Ar.ShouldSkipCompilingAssets())
 	{
-		// Skip serialization during compilation if told to do so.
-		if (Ar.ShouldSkipCompilingAssets())
-		{
-			return;
-		}
+		return;
+	}
 
+	// Don't try to finish compilation while still in the loader as we can't possibly have our mesh being compiled if it has not been loaded yet.
+	if (!IsInAsyncLoadingThread() && !IsInParallelLoadingThread())
+	{
 		// Since UPROPERTY are accessed directly by offset during serialization instead of using accessors, 
 		// the protection put in place to automatically finish compilation if a locked property is accessed will not work. 
 		// We have no choice but to force finish the compilation here to avoid potential race conditions between 
 		// async compilation and the serialization.
-		FSkinnedAssetCompilingManager::Get().FinishCompilation({ this });
+		FSkinnedAssetCompilingManager::FFinishCompilationOptions FinishCompilationOptions;
+		FinishCompilationOptions.bIncludeDependentAssets = Ar.IsLoading(); // Wait for dependent assets if we're about to be editing ourselves
+		FSkinnedAssetCompilingManager::Get().FinishCompilation({ this }, FinishCompilationOptions);
 	}
 
 	if (Ar.IsSaving() && !Ar.IsCooking())
@@ -1860,7 +2012,7 @@ void USkeletalMesh::Serialize( FArchive& Ar )
 					else
 					{
 						//Fall back in case we use an archive that the cooking target has not been set (i.e. Duplicate archive)
-						check(RunningPlatform != NULL);
+						check(RunningPlatform != nullptr);
 						LocalSkeletalMeshRenderData = &::GetPlatformSkeletalMeshRenderData(this, RunningPlatform, bIsSerializeSaving);
 					}
 #endif
@@ -1951,11 +2103,13 @@ void USkeletalMesh::Serialize( FArchive& Ar )
 	{
 		if(Ar.CustomVer(FSkeletalMeshCustomVersion::GUID) < FSkeletalMeshCustomVersion::NewClothingSystemAdded)
 		{
-		// Serialize non-UPROPERTY ApexClothingAsset data.
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			// Serialize non-UPROPERTY ApexClothingAsset data.
 			for(int32 Idx = 0; Idx < ClothingAssets_DEPRECATED.Num(); Idx++)
-		{
+			{
 				Ar << ClothingAssets_DEPRECATED[Idx];
 			}
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 
 		if (Ar.UEVer() < VER_UE4_REFERENCE_SKELETON_REFACTOR)
@@ -2138,8 +2292,19 @@ void USkeletalMesh::Build()
 		EQueuedWorkPriority BasePriority = FSkinnedAssetCompilingManager::Get().GetBasePriority(this);
 		check(AsyncTask == nullptr);
 		AsyncTask = MakeUnique<FSkinnedAssetAsyncBuildTask>(this, MoveTemp(Context));
-		AsyncTask->StartBackgroundTask(SkeletalMeshThreadPool, BasePriority, EQueuedWorkFlags::DoNotRunInsideBusyWait);
-		FSkinnedAssetCompilingManager::Get().AddSkinnedAssets({ this });
+		if (!HasAnyDependenciesCompiling())
+		{
+			AsyncTask->StartBackgroundTask(SkeletalMeshThreadPool, BasePriority, EQueuedWorkFlags::DoNotRunInsideBusyWait);
+		}
+
+		if (IsNaniteAssembly())
+		{
+			FSkinnedAssetCompilingManager::Get().AddSkinnedAssetsWithDependencies({ this });
+		}
+		else
+		{
+			FSkinnedAssetCompilingManager::Get().AddSkinnedAssets({ this });
+		}
 	}
 	else
 	{
@@ -2157,6 +2322,11 @@ void USkeletalMesh::BeginBuildInternal(FSkinnedAssetBuildContext& Context)
 
 	// Release the static mesh's resources.
 	ReleaseResources();
+
+	if (!HasCachedNaniteAssemblyReferences())
+	{
+		RecacheNaniteAssemblyReferences(false);
+	}
 
 	//Make sure InlineReduction structure are created
 	const int32 MaxLodIndex = GetLODNum() - 1;
@@ -2217,7 +2387,7 @@ void USkeletalMesh::FinishBuildInternal(FSkinnedAssetBuildContext& Context)
 	// as they will never be released when this object is deleted
 	if (FApp::CanEverRender())
 	{
-		// Reinitialize the static mesh's resources.
+		// Reinitialize the skeletal mesh's resources.
 		InitResources();
 	}
 
@@ -2244,9 +2414,23 @@ FEvent* USkeletalMesh::LockPropertiesUntil()
 	FQueuedThreadPool* SkeletalMeshThreadPool = FSkinnedAssetCompilingManager::Get().GetThreadPool();
 	EQueuedWorkPriority BasePriority = FSkinnedAssetCompilingManager::Get().GetBasePriority(this);
 	check(AsyncTask == nullptr);
+
+	int64 RequiredMemory = 1024 * 1024 * CVarMemoryForSkeletalMeshAssetCompile.GetValueOnAnyThread();
+
 	AsyncTask = MakeUnique<FSkinnedAssetAsyncBuildTask>(this, MoveTemp(Context));
-	AsyncTask->StartBackgroundTask(SkeletalMeshThreadPool, BasePriority, EQueuedWorkFlags::DoNotRunInsideBusyWait);
-	FSkinnedAssetCompilingManager::Get().AddSkinnedAssets({ this });
+	if (!HasAnyDependenciesCompiling())
+	{
+		AsyncTask->StartBackgroundTask(SkeletalMeshThreadPool, BasePriority, EQueuedWorkFlags::DoNotRunInsideBusyWait, RequiredMemory, TEXT("SkeletalMeshAsset"));
+	}
+
+	if (IsNaniteAssembly())
+	{
+		FSkinnedAssetCompilingManager::Get().AddSkinnedAssetsWithDependencies({ this });
+	}
+	else
+	{
+		FSkinnedAssetCompilingManager::Get().AddSkinnedAssets({ this });
+	}
 	return Event;
 }
 
@@ -2341,7 +2525,7 @@ void USkeletalMesh::CalculateRequiredBones(FSkeletalMeshLODModel& LODModel, cons
 	{
 		// Make sure it's not in BonesToRemove
 		// @Todo change this to one TArray
-		if (!BonesToRemove || BonesToRemove->Find(i) == NULL)
+		if (!BonesToRemove || BonesToRemove->Find(i) == nullptr)
 		{
 			LODModel.RequiredBones.Add(i);
 		}
@@ -2447,6 +2631,8 @@ void USkeletalMesh::RemoveLegacyClothingSections()
 	}
 }
 
+#endif
+
 ///////////////////////////////////////////////////////////////////////
 //// Source Model API
 
@@ -2458,17 +2644,49 @@ int32 USkeletalMesh::GetNumSourceModels() const
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
-void USkeletalMesh::SetNumSourceModels(const int32 InNumSourceModels)
+bool USkeletalMesh::IsSourceModelValid(const int32 InLODIndex) const
 {
 	WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::SourceModels);
-	SetNumSourceModelsInternal(InNumSourceModels);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	return SourceModels.IsValidIndex(InLODIndex);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
-void USkeletalMesh::SetNumSourceModelsInternal(const int32 InNumSourceModels)
+
+FSkeletalMeshSourceModel& USkeletalMesh::AddSourceModel(const bool bAutoGenerated)
 {
+	WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::SourceModels|ESkeletalMeshAsyncProperties::ImportedModel);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+	const int32 LODIndex = SourceModels.Num(); 
+	FSkeletalMeshSourceModel& Model = SourceModels.AddDefaulted_GetRef();
+	Model.Initialize(this);
+
+	const USkeletalMeshLODSettings* DefaultSetting = GetDefaultLODSetting();
+
+	// Set the LOD settings from the default LOD settings and populate with that.
+	DefaultSetting->SetLODSettingsToMesh(this, LODIndex);
+	
+	// If the new LOD is requested to be auto-generated, then set the reduction settings to use the same settings
+	// but decimate 2x as much.
+	if (LODIndex > 0 && bAutoGenerated)
+	{
+		CopyAutogeneratedLODInfoFromPreviousLOD(LODIndex);
+	}
+	
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	return Model;
+}
+
+
+void USkeletalMesh::SetNumSourceModels(const int32 InNumSourceModels)
+{
+	WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::SourceModels|ESkeletalMeshAsyncProperties::ImportedModel);
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	const int32 OldNumSourceModels = SourceModels.Num();
 
+#if WITH_EDITOR
 	// If we're lowering the LOD count, clear out any mesh data stored immediately rather
 	// than wait for GC to do the work.
 	if (OldNumSourceModels > InNumSourceModels)
@@ -2477,9 +2695,15 @@ void USkeletalMesh::SetNumSourceModelsInternal(const int32 InNumSourceModels)
 		{
 			FSkeletalMeshSourceModel& SourceModel = SourceModels[Index];
 			SourceModel.ClearAllMeshData();
+
+			if (ImportedModel->InlineReductionCacheDatas.IsValidIndex(Index))
+			{
+				ImportedModel->InlineReductionCacheDatas.RemoveAt(Index);
+			}
 		}
 	}
-
+#endif
+	
 	SourceModels.SetNum(InNumSourceModels);
 
 	for (int32 Index = OldNumSourceModels; Index < InNumSourceModels; Index++)
@@ -2489,22 +2713,22 @@ void USkeletalMesh::SetNumSourceModelsInternal(const int32 InNumSourceModels)
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
+
 void USkeletalMesh::RemoveSourceModel(const int32 InLODIndex)
 {
-	WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::SourceModels);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	RemoveSourceModelInternal(InLODIndex);	
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-}
-
-void USkeletalMesh::RemoveSourceModelInternal(const int32 InLODIndex)
-{
+	WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::SourceModels|ESkeletalMeshAsyncProperties::ImportedModel);
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	if (ensure(SourceModels.IsValidIndex(InLODIndex)))
 	{
+#if WITH_EDITOR
 		FSkeletalMeshSourceModel& SourceModel = SourceModels[InLODIndex];
-
+		
 		SourceModel.ClearAllMeshData();
+		if (ImportedModel->InlineReductionCacheDatas.IsValidIndex(InLODIndex))
+		{
+			ImportedModel->InlineReductionCacheDatas.RemoveAt(InLODIndex);
+		}
+#endif
 		SourceModels.RemoveAt(InLODIndex);
 	}
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
@@ -2548,6 +2772,8 @@ FSkeletalMeshSourceModel& USkeletalMesh::GetSourceModel(const int32 InLODIndex)
 
 ///////////////////////////////////////////////////////////////////////
 //// Mesh Description API
+
+#if WITH_EDITOR
 
 FMeshDescription* USkeletalMesh::GetMeshDescription(const int32 InLODIndex) const
 {
@@ -2657,7 +2883,7 @@ bool USkeletalMesh::CommitMeshDescription(
 				{
 					UMorphTarget* MorphTarget = nullptr;
 					// See if object already exists.
-					UObject* Obj = StaticFindObjectFastInternal(nullptr, this, MorphTargetName, true);
+					UObject* Obj = StaticFindObjectFastInternal(nullptr, this, MorphTargetName, EFindObjectFlags::ExactClass);
 					if (Obj)
 					{
 						MorphTarget = Cast<UMorphTarget>(Obj);
@@ -3783,12 +4009,21 @@ void USkeletalMesh::BeginPostLoadInternal(FSkinnedAssetPostLoadContext& Context)
 		}
 
 		ValidateAllLodMaterialIndexes();
+
+		RecacheNaniteAssemblyReferences(false);
 	}
 
 #endif // #if WITH_EDITOR
 }
 
 #if WITH_EDITORONLY_DATA
+void USkeletalMesh::AppendToClassSchema(FAppendToClassSchemaContext& Context)
+{
+	Super::AppendToClassSchema(Context);
+	const FString& DerivedDataVersion = GetSkeletalMeshDerivedDataVersion();
+	Context.Update(*DerivedDataVersion, DerivedDataVersion.Len() * sizeof(**DerivedDataVersion));
+}
+
 void USkeletalMesh::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
 {
 	Super::DeclareConstructClasses(OutConstructClasses, SpecificSubclass);
@@ -3812,6 +4047,23 @@ void USkeletalMesh::ExecutePostLoadInternal(FSkinnedAssetPostLoadContext& Contex
 	// This scope allows us to use any locked properties without causing stalls
 	FSkinnedAssetAsyncBuildScope AsyncBuildScope(this);
 
+	// If loading older skeletal meshes, copy over the old LOD info into the source models, since source models are now the ground truth for LOD info.
+	if (!LODInfo_DEPRECATED.IsEmpty())
+	{
+		// Ensure we have source model storage that matches the number of LODs defined on this mesh since we're not doing any translation from
+		// old models. 
+		SetNumSourceModels(LODInfo_DEPRECATED.Num());
+
+		for (int32 LODIndex = 0; LODIndex < LODInfo_DEPRECATED.Num(); LODIndex++)
+		{
+			FSkeletalMeshLODInfo& TargetLODInfo = GetSourceModel(LODIndex);
+			TargetLODInfo = LODInfo_DEPRECATED[LODIndex];
+		}
+		
+		// Clean out the old LOD info to ensure no-one mistakenly does anything with it.
+		LODInfo_DEPRECATED.Empty();
+	}
+
 	if (!GetOutermost()->bIsCookedForEditor)
 	{
 		RemoveLegacyClothingSections();
@@ -3819,8 +4071,6 @@ void USkeletalMesh::ExecutePostLoadInternal(FSkinnedAssetPostLoadContext& Contex
 		UpdateGenerateUpToData();
 
 		PostLoadValidateUserSectionData();
-
-		PostLoadVerifyAndFixBadTangent();
 
 		// Fixup missing material slot names and import slot names, so that mesh editing 
 		// preserves material assignments.
@@ -3832,17 +4082,13 @@ void USkeletalMesh::ExecutePostLoadInternal(FSkinnedAssetPostLoadContext& Contex
 
 		PostLoadRecoverConvertLODModelsToMeshDescription();		
 
+		PostLoadVerifyAndFixBadTangent();
+		
 		if (GetResourceForRendering() == nullptr)
 		{
 			CacheDerivedData(&Context);
 			Context.bHasCachedDerivedData = true;
 		}
-	}
-	else
-	{
-		// Ensure we have source model storage that matches the number of LODs defined on this mesh since we're not doing any translation from
-		// old models. 
-		SetNumSourceModels(GetLODNum());
 	}
 
 	// check the MinLOD values are all within range
@@ -3992,18 +4238,6 @@ void USkeletalMesh::FinishPostLoadInternal(FSkinnedAssetPostLoadContext& Context
 	{
 		// Convert screen area to screen size
 		ConvertLegacyLODScreenSize();
-	}
-
-	// If inverse masses have never been cached, invalidate data so it will be recalculated
-	if (GetLinkerCustomVersion(FSkeletalMeshCustomVersion::GUID) < FSkeletalMeshCustomVersion::CachedClothInverseMasses)
-	{
-		for (UClothingAssetBase* ClothingAsset : GetMeshClothingAssets())
-		{
-			if (ClothingAsset) 
-			{
-				ClothingAsset->InvalidateAllCachedData();
-			}
-		}
 	}
 #endif
 
@@ -4955,7 +5189,7 @@ FMatrix USkeletalMesh::GetComposedRefPoseMatrix( FName InBoneName ) const
 		{
 			USkeletalMeshSocket const* Socket = FindSocket(InBoneName);
 
-			if(Socket != NULL)
+			if(Socket != nullptr)
 			{
 				BoneIndex = GetRefSkeleton().FindBoneIndex(Socket->BoneName);
 
@@ -5164,7 +5398,7 @@ bool USkeletalMesh::IsSocketOnMesh(const FName& InSocketName) const
 	{
 		USkeletalMeshSocket* Socket = Sockets[SocketIdx];
 
-		if(Socket != NULL && Socket->SocketName == InSocketName)
+		if(Socket != nullptr && Socket->SocketName == InSocketName)
 		{
 			return true;
 		}
@@ -5296,6 +5530,11 @@ void USkeletalMesh::CacheDerivedData(FSkinnedAssetCompilationContext* ContextPtr
 
 	GetSkeletalMeshRenderData()->Cache(RunningPlatform, this, ContextPtr);
 
+	if (IsNaniteAssembly())
+	{
+		CalculateExtendedBounds(); // Recaching the render data may mean our bounds have changed
+	}
+
 	InternalSkeletalMeshHelper::RestoreLodMaterialMapBackup(this, BackupSectionsPerLOD);
 }
 
@@ -5345,13 +5584,122 @@ void USkeletalMesh::ClearAllCachedCookedPlatformData()
 		// We need to keep the ddc editor data LODModel for rendering; it can be different (The number of sections, the number of vertices, the number of morphtargets) because of chunking, build or reduction setting that are or will be per platform.
 		//Normally this call should be able to read values out of ddc rather than rebuilding, because the ddc for the running platform was cached when we loaded the asset.
 		ITargetPlatform* RunningPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
-		check(RunningPlatform != NULL);
+		check(RunningPlatform != nullptr);
 		const FString RunningPlatformDerivedDataKey = BuildDerivedDataKey(RunningPlatform);
 		FSkeletalMeshRenderData RunningPlatformSkeletalMeshRenderData;
 		constexpr bool bIsSerializeSaving = false;
 		CachePlatform(this, RunningPlatform, &RunningPlatformSkeletalMeshRenderData, bIsSerializeSaving);
 	}
 }
+
+#if WITH_EDITORONLY_DATA
+
+void USkeletalMesh::UpdateMaterialUVChannelData(FMeshUVChannelInfo& UVChannelData, int32 MaterialIndex)
+{
+#if WITH_EDITOR
+	// Override the parent implementation to use source data for Nanite meshes with voxels enabled. This is necessary at the moment
+	// because triangles generated from voxel data have a UV area of zero, and we need a good approximation from the source triangles
+	// for derivatives in voxels
+	if (ShouldUseSourceMeshForUVDensity(NaniteSettings))
+	{		
+		TStaticArray<float, MAX_TEXCOORDS> WeightedUVDensities = {0.0f, 0.0f, 0.0f, 0.0f};
+		TStaticArray<float, MAX_TEXCOORDS> Weights = {0.0f, 0.0f, 0.0f, 0.0f};
+		
+		bool bComputedFromSourceData = false;
+		if (FMeshDescription* MeshDescription = GetSourceModel(0).GetMeshDescription())
+		{
+			const TArray<FSkeletalMaterial>& MeshMaterials = GetMaterials();
+			if (MeshMaterials.IsValidIndex(MaterialIndex))
+			{
+				const FName MaterialSlotName = MeshMaterials[MaterialIndex].ImportedMaterialSlotName;
+				FUVDensityAccumulatorSourceMesh Accumulator(*MeshDescription);
+				bComputedFromSourceData |= Accumulator.AccumulateDensitiesForMaterial(MaterialSlotName, WeightedUVDensities, Weights);
+			}
+		}
+
+		if (IsNaniteAssembly())
+		{
+			check(HasCachedNaniteAssemblyReferences());
+			const TArray<FNaniteAssemblyPart>& AssemblyParts = NaniteSettings.NaniteAssemblyData.Parts;
+			for (int32 PartIndex = 0; PartIndex < AssemblyParts.Num(); ++PartIndex)
+			{
+				USkeletalMesh* PartMesh = AssemblyReferenceCache[PartIndex];
+				if (PartMesh == nullptr)
+				{
+					continue;
+				}
+
+				FMeshDescription* MeshDescription = PartMesh->GetMeshDescription(0);
+				if (MeshDescription == nullptr)
+				{
+					continue;
+				}
+
+				const TArray<FSkeletalMaterial>& PartMaterials = PartMesh->GetMaterials();
+				const TArray<int32>& MaterialRemap = AssemblyParts[PartIndex].MaterialRemap;
+				TArray<int32, TInlineAllocator<4>> PartMaterialIndices;
+				if (MaterialRemap.Num() > 0)
+				{
+					for (int32 i = 0, N = FMath::Min(PartMaterials.Num(), MaterialRemap.Num()); i < N; ++i)
+					{
+						if (MaterialRemap[i] == MaterialIndex)
+						{
+							PartMaterialIndices.Add(i);
+						}
+					}
+				}
+				else if (PartMaterials.IsValidIndex(MaterialIndex))
+				{
+					PartMaterialIndices.Add(MaterialIndex);
+				}
+
+				if (PartMaterialIndices.Num() == 0)
+				{
+					continue;
+				}
+
+				TArray<float> InstanceScales;
+				for (const FNaniteAssemblyNode& Node : NaniteSettings.NaniteAssemblyData.Nodes)
+				{
+					if (Node.PartIndex == PartIndex)
+					{
+						InstanceScales.Add(Node.Transform.GetScale3D().GetMax());
+					}
+				}
+				
+				if (InstanceScales.Num() == 0)
+				{
+					continue;
+				}
+
+				FUVDensityAccumulatorSourceMesh Accumulator(*MeshDescription, MoveTemp(InstanceScales));
+				for (int32 MaterialIndexInPart : PartMaterialIndices)
+				{
+					const FName MaterialSlotName = PartMaterials[MaterialIndexInPart].ImportedMaterialSlotName;
+					bComputedFromSourceData |= Accumulator.AccumulateDensitiesForMaterial(MaterialSlotName, WeightedUVDensities, Weights);
+				}
+			}
+		}
+
+		if (bComputedFromSourceData)
+		{
+			UVChannelData.bInitialized = true;
+			UVChannelData.bOverrideDensities = false;
+			for (int32 CoordinateIndex = 0; CoordinateIndex < TEXSTREAM_MAX_NUM_UVCHANNELS; ++CoordinateIndex)
+			{
+				UVChannelData.LocalUVDensities[CoordinateIndex] = (Weights[CoordinateIndex] > UE_KINDA_SMALL_NUMBER) ? (WeightedUVDensities[CoordinateIndex] / Weights[CoordinateIndex]) : 0;
+			}
+
+			return; // don't call the parent implementation
+		}
+	}
+#endif // WITH_EDITOR
+
+	// Fall back on parent implementation building UV channel data from LOD models
+	Super::UpdateMaterialUVChannelData(UVChannelData, MaterialIndex);
+}
+
+#endif // WITH_EDITORONLY_DATA
 
 //Serialize the LODInfo and append the result to the KeySuffix to build the LODInfo part of the DDC KEY
 //Note: this serializer is only used to build the mesh DDC key, no versioning is required
@@ -5436,11 +5784,42 @@ FString USkeletalMesh::BuildDerivedDataKey(const ITargetPlatform* TargetPlatform
 		FMemoryWriter Ar(TempBytes, /*bIsPersistent=*/ true);
 		SerializeNaniteSettingsForDDC(Ar, NaniteSettings, false /* Is force enabled */);
 
+		if (IsNaniteAssembly() && NaniteAssembliesSupported())
+		{
+			// include a hash of the references' DDC keys to invalidate the assembly when its references change
+			check(HasCachedNaniteAssemblyReferences());
+
+			TMemoryHasher<FXxHash64Builder, FXxHash64> HashAr;
+			HashAr.SetIsPersistent(true);
+		
+			for (USkeletalMesh* Reference : AssemblyReferenceCache)
+			{
+				if (Reference != nullptr)
+				{
+					FString RefKey = Reference->BuildDerivedDataKey(TargetPlatform);
+					HashAr << RefKey;
+				}
+				else
+				{
+					static FString MissingKey = TEXT("!!!MISSING!!!");
+					HashAr << MissingKey;
+				}
+			}
+			
+			uint64 AssemblyDataHash = HashAr.Finalize().Hash;
+			Ar << AssemblyDataHash;
+		}
+
 		const uint8* SettingsAsBytes = TempBytes.GetData();
 		KeySuffix.Reserve(KeySuffix.Len() + TempBytes.Num() + 1);
 		for (int32 ByteIndex = 0; ByteIndex < TempBytes.Num(); ++ByteIndex)
 		{
 			ByteToHex(SettingsAsBytes[ByteIndex], KeySuffix);
+		}
+
+		if (ShouldUseSourceMeshForUVDensity(NaniteSettings))
+		{
+			KeySuffix += TEXT("_SMUVD_");
 		}
 
 		// Nanite skeletal mesh version
@@ -5677,7 +6056,7 @@ bool USkeletalMesh::GetPhysicsTriMeshData(FTriMeshCollisionData* CollisionData, 
 
 void USkeletalMesh::AddAssetUserData( UAssetUserData* InUserData)
 {
-	if (InUserData != NULL)
+	if (InUserData != nullptr)
 	{
 		RemoveUserDataOfClass(InUserData->GetClass());
 		AssetUserData.Add(InUserData);
@@ -5690,12 +6069,12 @@ UAssetUserData* USkeletalMesh::GetAssetUserDataOfClass(TSubclassOf<UAssetUserDat
 	for (int32 DataIdx = 0; DataIdx < ArrayPtr->Num(); DataIdx++)
 	{
 		UAssetUserData* Datum = (*ArrayPtr)[DataIdx];
-		if (Datum != NULL && Datum->IsA(InUserDataClass))
+		if (Datum != nullptr && Datum->IsA(InUserDataClass))
 		{
 			return Datum;
 		}
 	}
-	return NULL;
+	return nullptr;
 }
 
 void USkeletalMesh::RemoveUserDataOfClass(TSubclassOf<UAssetUserData> InUserDataClass)
@@ -5703,22 +6082,24 @@ void USkeletalMesh::RemoveUserDataOfClass(TSubclassOf<UAssetUserData> InUserData
 	for (int32 DataIdx = 0; DataIdx < AssetUserData.Num(); DataIdx++)
 	{
 		UAssetUserData* Datum = AssetUserData[DataIdx];
-		if (Datum != NULL && Datum->IsA(InUserDataClass))
+		if (Datum != nullptr && Datum->IsA(InUserDataClass))
 		{
 			AssetUserData.RemoveAt(DataIdx);
 			return;
 		}
 	}
 #if WITH_EDITOR
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	for (int32 DataIdx = 0; DataIdx < AssetUserDataEditorOnly.Num(); DataIdx++)
 	{
 		UAssetUserData* Datum = AssetUserDataEditorOnly[DataIdx];
-		if (Datum != NULL && Datum->IsA(InUserDataClass))
+		if (Datum != nullptr && Datum->IsA(InUserDataClass))
 		{
 			AssetUserDataEditorOnly.RemoveAt(DataIdx);
 			return;
 		}
 	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #endif
 }
 
@@ -5734,7 +6115,9 @@ const TArray<UAssetUserData*>* USkeletalMesh::GetAssetUserDataArray() const
 		static thread_local TArray<TObjectPtr<UAssetUserData>> CachedAssetUserData;
 		CachedAssetUserData.Reset();
 		CachedAssetUserData.Append(AssetUserData);
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		CachedAssetUserData.Append(AssetUserDataEditorOnly);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return &ToRawPtrTArrayUnsafe(CachedAssetUserData);
 	}
 #else
@@ -5868,18 +6251,61 @@ class UNodeMappingContainer* USkeletalMesh::GetNodeMappingContainer(class UBluep
 
 FSkeletalMeshLODInfo* USkeletalMesh::GetLODInfo(int32 Index)
 {
-	WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::LODInfo);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return LODInfo.IsValidIndex(Index) ? &LODInfo[Index] : nullptr;  
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	if (IsSourceModelValid(Index))
+	{
+		return &GetSourceModel(Index);
+	}
+	return nullptr;
 }
 	
 const FSkeletalMeshLODInfo* USkeletalMesh::GetLODInfo(int32 Index) const
 {
-	WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::LODInfo, ESkinnedAssetAsyncPropertyLockType::ReadOnly);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return LODInfo.IsValidIndex(Index) ? &LODInfo[Index] : nullptr;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	if (IsSourceModelValid(Index))
+	{
+		return &GetSourceModel(Index);
+	}
+	return nullptr;
+}
+
+
+void USkeletalMesh::CopyAutogeneratedLODInfoFromPreviousLOD(
+	const int32 InLODIndex
+	)
+{
+	// The first LOD cannot be auto-generated.
+	if (InLODIndex == 0 || !ensure(IsValidLODIndex(InLODIndex)))
+	{
+		return;
+	}
+
+	FSkeletalMeshLODInfo& LODInfo = *GetLODInfo(InLODIndex);
+	
+	// 
+	const int32 PreviousLODIndex = InLODIndex - 1;
+	const FSkeletalMeshLODInfo& PreviousLODInfo = *GetLODInfo(PreviousLODIndex);
+	LODInfo.ScreenSize.Default = PreviousLODInfo.ScreenSize.Default * 0.5f;
+	LODInfo.LODHysteresis = PreviousLODInfo.LODHysteresis;
+	LODInfo.BakePose = PreviousLODInfo.BakePose;
+	LODInfo.BakePoseOverride = PreviousLODInfo.BakePoseOverride;
+	LODInfo.BonesToRemove = PreviousLODInfo.BonesToRemove;
+	LODInfo.BonesToPrioritize = PreviousLODInfo.BonesToPrioritize;
+	LODInfo.SectionsToPrioritize = PreviousLODInfo.SectionsToPrioritize;
+	// now find reduction setting
+	for (int32 SubLODIndex = PreviousLODIndex; SubLODIndex >= 0; --SubLODIndex)
+	{
+		const FSkeletalMeshLODInfo& SubLODInfo = *GetLODInfo(SubLODIndex);
+		if (SubLODInfo.bHasBeenSimplified)
+		{
+			// copy from previous index of LOD info reduction setting
+			// this may not match with previous copy - as we're only looking for simplified version
+			LODInfo.ReductionSettings = SubLODInfo.ReductionSettings;
+			// and make it 50 % of that
+			LODInfo.ReductionSettings.NumOfTrianglesPercentage = FMath::Clamp(LODInfo.ReductionSettings.NumOfTrianglesPercentage * 0.5f, 0.f, 1.f);
+			// increase maxdeviation, 1.5 is random number
+			LODInfo.ReductionSettings.MaxDeviationPercentage = FMath::Clamp(LODInfo.ReductionSettings.MaxDeviationPercentage * 1.5f, 0.f, 1.f);
+			break;
+		}
+	}
 }
 
 #if WITH_EDITOR
@@ -5923,20 +6349,14 @@ const USkeletalMeshLODSettings* USkeletalMesh::GetDefaultLODSetting() const
 
 bool USkeletalMesh::IsValidLODIndex(int32 Index) const
 {
-	WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::LODInfo, ESkinnedAssetAsyncPropertyLockType::ReadOnly);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return LODInfo.IsValidIndex(Index);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	return IsSourceModelValid(Index);
 }
 /* 
 	* Returns total number of LOD. USkinnedAsset interface.
 	*/
 int32 USkeletalMesh::GetLODNum() const
 {
-	WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::LODInfo, ESkinnedAssetAsyncPropertyLockType::ReadOnly);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return LODInfo.Num();
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	return GetNumSourceModels();
 }
 
 int32 USkeletalMesh::GetNumNaniteVertices() const
@@ -6028,94 +6448,57 @@ void USkeletalMesh::ReleaseSkinWeightProfileResources()
 	}
 }
 
+TArray<FString> USkeletalMesh::K2_GetAllSkinWeightProfileNames() const
+{
+	TArray<FString> Names;
+	for (const FSkinWeightProfileInfo& SkinWeightProfile : GetSkinWeightProfiles())
+	{
+		Names.Add(SkinWeightProfile.Name.ToString());
+	}
+	return Names;
+}
+
 FSkeletalMeshLODInfo& USkeletalMesh::AddLODInfo()
 {
-	const int32 NewIndex = AddLODInfo({});
-
-	const USkeletalMeshLODSettings* DefaultSetting = GetDefaultLODSetting();
-	// if failed to get setting, that means, we don't have proper setting 
-	// in that case, use last index setting
-	FSkeletalMeshLODInfo& NewLODInfo = *GetLODInfo(NewIndex);
-	if (!DefaultSetting->SetLODSettingsToMesh(this, NewIndex))
-	{
-		if (NewIndex > 0)
-		{
-			// copy previous copy
-			const int32 LastIndex = NewIndex - 1;
-			const FSkeletalMeshLODInfo& LastLODInfo = *GetLODInfo(LastIndex);
-			NewLODInfo.ScreenSize.Default = LastLODInfo.ScreenSize.Default * 0.5f;
-			NewLODInfo.LODHysteresis = LastLODInfo.LODHysteresis;
-			NewLODInfo.BakePose = LastLODInfo.BakePose;
-			NewLODInfo.BakePoseOverride = LastLODInfo.BakePoseOverride;
-			NewLODInfo.BonesToRemove = LastLODInfo.BonesToRemove;
-			NewLODInfo.BonesToPrioritize = LastLODInfo.BonesToPrioritize;
-			NewLODInfo.SectionsToPrioritize = LastLODInfo.SectionsToPrioritize;
-			// now find reduction setting
-			for (int32 SubLOD = LastIndex; SubLOD >= 0; --SubLOD)
-			{
-				const FSkeletalMeshLODInfo& SubLODInfo = *GetLODInfo(SubLOD);
-				if (SubLODInfo.bHasBeenSimplified)
-				{
-					// copy from previous index of LOD info reduction setting
-					// this may not match with previous copy - as we're only looking for simplified version
-					NewLODInfo.ReductionSettings = SubLODInfo.ReductionSettings;
-					// and make it 50 % of that
-					NewLODInfo.ReductionSettings.NumOfTrianglesPercentage = FMath::Clamp(NewLODInfo.ReductionSettings.NumOfTrianglesPercentage * 0.5f, 0.f, 1.f);
-					// increase maxdeviation, 1.5 is random number
-					NewLODInfo.ReductionSettings.MaxDeviationPercentage = FMath::Clamp(NewLODInfo.ReductionSettings.MaxDeviationPercentage * 1.5f, 0.f, 1.f);
-					break;
-				}
-			}
-
-		}
-		// if this is the first LOD, then just use default setting of the struct
-	}
-
-	return NewLODInfo;
+	const bool bAutogenerated = GetNumSourceModels() != 0;
+	return AddSourceModel(bAutogenerated);
 }
 
 int32 USkeletalMesh::AddLODInfo(const FSkeletalMeshLODInfo& NewLODInfo) 
 {
-	WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::LODInfo|ESkeletalMeshAsyncProperties::SourceModels);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	int32 NewIndex = LODInfo.Add(NewLODInfo);
-#if WITH_EDITOR
-	SetNumSourceModelsInternal(LODInfo.Num());
-#endif
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	
+	constexpr bool bAutogenerated = false; 
+	const int32 NewIndex = GetNumSourceModels();
+	FSkeletalMeshSourceModel& Model = AddSourceModel(bAutogenerated);
+	static_cast<FSkeletalMeshLODInfo&>(Model) = NewLODInfo;
 	return NewIndex;
 }
 
 void USkeletalMesh::RemoveLODInfo(int32 Index)
 {
-	WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::LODInfo|ESkeletalMeshAsyncProperties::SourceModels|ESkeletalMeshAsyncProperties::ImportedModel);
-	
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	if (LODInfo.IsValidIndex(Index))
-	{
-#if WITH_EDITOR
-		RemoveSourceModelInternal(Index);
-		
-		if (ImportedModel->InlineReductionCacheDatas.IsValidIndex(Index))
-		{
-			ImportedModel->InlineReductionCacheDatas.RemoveAt(Index);
-		}
-#endif // WITH_EDITOR
-		LODInfo.RemoveAt(Index);
-	}
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	RemoveSourceModel(Index);
 }
 
 void USkeletalMesh::ResetLODInfo()
 {
-	WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::LODInfo|ESkeletalMeshAsyncProperties::SourceModels);
+	SetNumSourceModels(0);
+}
+
+TArray<FSkeletalMeshLODInfo>& USkeletalMesh::GetLODInfoArray()
+{
+	thread_local TArray<FSkeletalMeshLODInfo> LODInfoArray;
+
+	LODInfoArray.SetNumUninitialized(GetNumSourceModels());
+	for (const FSkeletalMeshSourceModel& SourceModel: GetAllSourceModels())
+	{
+		LODInfoArray.Add(SourceModel);
+	}
+	return LODInfoArray;
+}
+
+const TArray<FSkeletalMeshLODInfo>& USkeletalMesh::GetLODInfoArray() const
+{
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	
-	LODInfo.Reset();
-#if WITH_EDITOR
-	SetNumSourceModelsInternal(0);
-#endif
+	return const_cast<USkeletalMesh*>(this)->GetLODInfoArray();
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
@@ -6633,7 +7016,7 @@ bool USkeletalMeshSocket::AttachActor(AActor* Actor, class USkeletalMeshComponen
 	#if WITH_EDITOR
 				if (GIsEditor)
 				{
-					Actor->PreEditChange(NULL);
+					Actor->PreEditChange(nullptr);
 					Actor->PostEditChange();
 				}
 	#endif // WITH_EDITOR

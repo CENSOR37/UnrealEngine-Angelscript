@@ -17,6 +17,20 @@
 #include "RenderingThread.h"
 #include "MoviePipelineQueue.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MovieGraphWidgetRendererBaseNode)
+
+FString UMovieGraphWidgetRendererBaseNode::GetFileNameFormatOverride() const
+{
+	// By default, there's no override
+	return FString();
+}
+
+FString UMovieGraphWidgetRendererBaseNode::GetLayerNameOverride() const
+{
+	// By default, there's no override
+	return FString();
+}
+
 void UMovieGraphWidgetRendererBaseNode::SetupImpl(const FMovieGraphRenderPassSetupData& InSetupData)
 {
 	for (const FMovieGraphRenderPassLayerData& LayerData : InSetupData.Layers)
@@ -77,7 +91,7 @@ void UMovieGraphWidgetRendererBaseNode::FMovieGraphWidgetPass::Setup(TWeakObject
 
 	RenderDataIdentifier.RootBranchName = LayerData.BranchName;
 	RenderDataIdentifier.LayerName = LayerData.LayerName;
-	RenderDataIdentifier.RendererName = CastChecked<UMovieGraphWidgetRendererBaseNode>(InLayer.RenderPassNode)->GetRendererName();
+	RenderDataIdentifier.RendererName = InLayer.RenderPassNode->GetRendererName();
 
 	// NOTE: Subclasses should specify the SubResourceName
 
@@ -106,7 +120,6 @@ void UMovieGraphWidgetRendererBaseNode::FMovieGraphWidgetPass::Render(const FMov
 {
 	const UMovieGraphPipeline* Pipeline = Renderer->GetOwningGraph();
 	UMovieGraphWidgetRendererBaseNode* ParentNodeThisFrame = GetParentNode(InTimeData.EvaluatedConfig);
-
 
 	if(Pipeline->GetActiveShotList()[Pipeline->GetCurrentShotIndex()]->ShotInfo.State != EMovieRenderShotState::Rendering)
 	{
@@ -140,6 +153,7 @@ void UMovieGraphWidgetRendererBaseNode::FMovieGraphWidgetPass::Render(const FMov
 	RenderTargetInitParams.Size = OutputResolution;
 	RenderTargetInitParams.TargetGamma = UTextureRenderTarget::GetDefaultDisplayGamma();
 	RenderTargetInitParams.PixelFormat = PF_B8G8R8A8;
+	RenderTargetInitParams.bIncludeInPreviewWindow = false;
 	UTextureRenderTarget2D* RenderTarget = Renderer->GetOrCreateViewRenderTarget(RenderTargetInitParams, RenderDataIdentifier);
 
 	if (InFrameTraversalContext.Time.bIsFirstTemporalSampleForFrame)
@@ -162,14 +176,37 @@ void UMovieGraphWidgetRendererBaseNode::FMovieGraphWidgetPass::Render(const FMov
 		VirtualWindow->SetContent(WidgetToRender.ToSharedRef());
 
 		// Draw the widget to the render target.  This leaves the texture in SRV state so no transition is needed.
+		// Note: If this draw call is updated, be sure to also update the one below.
 		NodeCDO->WidgetRenderer->DrawWindow(RenderTarget, VirtualWindow->GetHittestGrid(), VirtualWindow.ToSharedRef(),
 			1.f, OutputResolution, InTimeData.FrameDeltaTime);
 
+		// If this is the first frame being rendered, then re-render. This will ensure that all layout computations are correct (for example, large
+		// text blocks may not have their layouts computed by the time the first render above occurs, especially if the text is driven by the
+		// UMG blueprint).
+		if (InFrameTraversalContext.Time.ShotOutputFrameNumber == 0)
+		{
+			NodeCDO->WidgetRenderer->DrawWindow(RenderTarget, VirtualWindow->GetHittestGrid(), VirtualWindow.ToSharedRef(),
+				1.f, OutputResolution, InTimeData.FrameDeltaTime);
+		}
+
 		ENQUEUE_RENDER_COMMAND(WidgetRenderTargetResolveCommand)(
-			[InTimeData, InFrameTraversalContext, RenderTargetInitParams, RenderDataIdentifier = this->RenderDataIdentifier,
-			bComposite = ParentNodeThisFrame->bCompositeOntoFinalImage, CompositingSortOrder = GetCompositingSortOrder(),
-			BackbufferRenderTarget, OutputMerger, OverscannedResolution, CropRect, OutputResolution,
-			RenderLayerIndex = this->LayerData.LayerIndex](FRHICommandListImmediate& RHICmdList)
+			[
+				InTimeData,
+				InFrameTraversalContext,
+				RenderTargetInitParams,
+				RenderDataIdentifier = this->RenderDataIdentifier,
+				bComposite = ParentNodeThisFrame->bCompositeOntoFinalImage,
+				CompositingSortOrder = GetCompositingSortOrder(),
+				BackbufferRenderTarget,
+				OutputMerger,
+				OverscannedResolution,
+				CropRect,
+				OutputResolution,
+				RenderLayerIndex = this->LayerData.LayerIndex,
+				OutputTypeRestrictions = ParentNodeThisFrame->GetOutputTypeRestrictions(),
+				FileNameFormatOverride = ParentNodeThisFrame->GetFileNameFormatOverride(),
+				LayerNameFormatOverride = ParentNodeThisFrame->GetLayerNameOverride()
+			](FRHICommandListImmediate& RHICmdList)
 			{
 				const FIntRect SourceRect = FIntRect(0, 0, BackbufferRenderTarget->GetSizeXY().X, BackbufferRenderTarget->GetSizeXY().Y);
 
@@ -202,6 +239,9 @@ void UMovieGraphWidgetRendererBaseNode::FMovieGraphWidgetPass::Render(const FMov
 				SampleStatePayload->bCompositeOnOtherRenders = bComposite;
 				SampleStatePayload->CompositingSortOrder = CompositingSortOrder;
 				SampleStatePayload->RenderLayerIndex = RenderLayerIndex;
+				SampleStatePayload->OutputTypeRestrictions = OutputTypeRestrictions;
+				SampleStatePayload->FilenameFormatOverride = FileNameFormatOverride;
+				SampleStatePayload->LayerNameOverride = LayerNameFormatOverride;
 
 				TUniquePtr<FImagePixelData> PixelData =
 					MakeUnique<TImagePixelData<FColor>>(OutputResolution, TArray64<FColor>(MoveTemp(RawPixels)), SampleStatePayload);

@@ -13,6 +13,11 @@
 
 void UGizmoElementLineStrip::Render(IToolsContextRenderAPI* RenderAPI, const FRenderTraversalState& RenderState)
 {
+	if (!ensure(RenderAPI))
+	{
+		return;
+	}
+	
 	FRenderTraversalState CurrentRenderState(RenderState);
 	const bool bVisibleViewDependent = UpdateRenderState(RenderAPI, Base, CurrentRenderState);
 
@@ -21,12 +26,17 @@ void UGizmoElementLineStrip::Render(IToolsContextRenderAPI* RenderAPI, const FRe
 		FPrimitiveDrawInterface* PDI = RenderAPI->GetPrimitiveDrawInterface();
 		ComputeProjectedVertices(RenderState.LocalToWorldTransform, true);
 
-		check(RenderAPI);
 		const FSceneView* View = RenderAPI->GetSceneView();
-		check(View);
+		if (!ensure(View))
+		{
+			return;
+		}
 
 		const float CurrentLineThickness = GetCurrentLineThickness(View->IsPerspectiveProjection(), View->FOV);
-		const FColor LineColor = CurrentRenderState.GetCurrentLineColor().ToFColor(false);
+		const FColor LineColor = CurrentRenderState.GetCurrentLineColor().ToFColor(true);
+
+		// Boost depth bias for lines to avoid z-fighting with the fill (of this or other elements)
+		const float LineDepthBias = 1.0f + CurrentLineThickness;
 		
 		if(bDrawLineStrip)
 		{
@@ -34,7 +44,7 @@ void UGizmoElementLineStrip::Render(IToolsContextRenderAPI* RenderAPI, const FRe
 			{
 				const FVector& A = ProjectedVertices[Index];
 				const FVector& B = ProjectedVertices[Index+1];
-				PDI->DrawLine(A, B, LineColor, SDPG_Foreground, CurrentLineThickness, 0.0, bScreenSpaceLine);
+				PDI->DrawLine(A, B, LineColor, SDPG_Foreground, CurrentLineThickness, LineDepthBias, bScreenSpaceLine);
 			}
 		}
 		else
@@ -43,13 +53,13 @@ void UGizmoElementLineStrip::Render(IToolsContextRenderAPI* RenderAPI, const FRe
 			{
 				const FVector& A = ProjectedVertices[Index];
 				const FVector& B = ProjectedVertices[Index+1];
-				PDI->DrawLine(A, B, LineColor, SDPG_Foreground, CurrentLineThickness, 0.0, bScreenSpaceLine);
+				PDI->DrawLine(A, B, LineColor, SDPG_Foreground, CurrentLineThickness, LineDepthBias, bScreenSpaceLine);
 			}
 		}
 	}
 }
 
-FInputRayHit UGizmoElementLineStrip::LineTrace(const UGizmoViewContext* ViewContext, const FLineTraceTraversalState& LineTraceState, const FVector& RayOrigin, const FVector& RayDirection)
+FInputRayHit UGizmoElementLineStrip::LineTrace(const UGizmoViewContext* ViewContext, const FLineTraceTraversalState& LineTraceState, const FVector& RayOrigin, const FVector& RayDirection, FLineTraceOutput& OutLineTraceOutput)
 {
 	FLineTraceTraversalState CurrentLineTraceState(LineTraceState);
 	const bool bHittableViewDependent = UpdateLineTraceState(ViewContext, Base, CurrentLineTraceState);
@@ -84,10 +94,7 @@ FInputRayHit UGizmoElementLineStrip::LineTrace(const UGizmoViewContext* ViewCont
 				const FVector& B = ProjectedVertices[Index+1];
 				if(Intersect(A, B, PixelHitThresholdAdjust, HitDepth))
 				{
-					FInputRayHit RayHit(static_cast<float>(HitDepth));
-					RayHit.SetHitObject(this);
-					RayHit.HitIdentifier = PartIdentifier;
-					return RayHit;
+					return MakeRayHit(HitDepth, OutLineTraceOutput);
 				}
 			}
 		}
@@ -99,14 +106,12 @@ FInputRayHit UGizmoElementLineStrip::LineTrace(const UGizmoViewContext* ViewCont
 				const FVector& B = ProjectedVertices[Index+1];
 				if(Intersect(A, B, PixelHitThresholdAdjust, HitDepth))
 				{
-					FInputRayHit RayHit(static_cast<float>(HitDepth));
-					RayHit.SetHitObject(this);
-					RayHit.HitIdentifier = PartIdentifier;
-					return RayHit;
+					return MakeRayHit(HitDepth, OutLineTraceOutput);
 				}
 			}
 		}
 	}
+
 	return FInputRayHit();
 }
 

@@ -6,6 +6,8 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "String/ParseTokens.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ChooserFindProperties)
+
 #define LOCTEXT_NAMESPACE "ChooserFindProperties"
 
 FString UChooserFindProperties::GetFindResultStringFromAssetData(const FAssetData& InAssetData) const
@@ -84,10 +86,7 @@ bool UChooserFindProperties::ShouldFilterOutAsset(const FAssetData& InAssetData,
 			}
 		}, UE::String::EParseTokensOptions::SkipEmpty);
 
-		if(bFoundMatch)
-		{
-			return false;
-		}
+		return !bFoundMatch;
 	}
 	
 	bOutIsOldAsset = true;

@@ -84,6 +84,14 @@ static TAutoConsoleVariable<float> CVarHDRUILuminance(
 	TEXT("Base Luminance in nits for UI elements when compositing into HDR framebuffer. Gets multiplied by r.HDR.UI.Level"),
 	ECVF_RenderThreadSafe);
 
+static TAutoConsoleVariable<int> CVarHDRUICompositeEOTF(
+	TEXT("r.HDR.UI.CompositeEOTF"),
+	0,
+	TEXT("EOTF used when compositing the UI layer:\n")
+	TEXT("0: BT.1886 to approximate the viewing environment specified by Rec. 2100 (default)\n")
+	TEXT("1: sRGB"),
+	ECVF_RenderThreadSafe);
+
 static TAutoConsoleVariable<int32> CVarUICompositeMode(
 	TEXT("r.HDR.UI.CompositeMode"),
 	1,
@@ -173,20 +181,12 @@ struct FSlateViewportInfo : public FRenderResource
 	}
 };
 
-struct FSlatePostProcessUpdateRequest
-{
-	TSharedPtr<FSlateRHIPostBufferProcessorProxy> PostProcessorProxy;
-	FTextureResource* RenderTargetTextureResource = nullptr;
-	ESlatePostRT RenderTarget = ESlatePostRT::None;
-};
-
 struct FSlateDrawWindowPassInputs
 {
 	FSlateRHIRenderer* Renderer = nullptr;
 	FSlateWindowElementList* WindowElementList = nullptr;
 	SWindow* Window = nullptr;
 	FSlateViewportInfo* ViewportInfo = nullptr;
-	TConstArrayView<FSlatePostProcessUpdateRequest> PostProcessUpdateRequests;
 	FIntPoint CursorPosition = FIntPoint::ZeroValue;
 	FIntRect SceneViewRect;
 	float ViewportScaleUI = 0.0f;
@@ -469,7 +469,7 @@ EPixelFormat FSlateRHIRenderer::GetViewportPixelFormat(const SWindow& Window, bo
 	}
 
 	// Use a known default format in VR / Mobile / Transparent Window SDR configurations.
-	if (bIsStandaloneStereoOnlyDevice || GMaxRHIFeatureLevel == ERHIFeatureLevel::ES3_1
+	if (bIsStandaloneStereoOnlyDevice
 #if ALPHA_BLENDED_WINDOWS
 		|| Window.GetTransparencySupport() == EWindowTransparency::PerPixel
 #endif
@@ -582,6 +582,7 @@ BEGIN_SHADER_PARAMETER_STRUCT(FCompositeShaderCommonParameters, )
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>, UIWriteMaskTexture)
 	SHADER_PARAMETER(float, UILevel)
 	SHADER_PARAMETER(float, UILuminance)
+	SHADER_PARAMETER(int32, UICompositeEOTF)
 	SHADER_PARAMETER(float, ColorVisionDeficiencyType)
 	SHADER_PARAMETER(float, ColorVisionDeficiencySeverity)
 	SHADER_PARAMETER(float, bCorrectDeficiency)
@@ -701,48 +702,6 @@ FSlateDrawWindowPassOutputs FSlateRHIRenderer::DrawWindow_RenderThread(FRDGBuild
 		FRDGTexture* ElementsTexture = OutputTexture;
 		const FIntPoint OutputExtent = OutputTexture->Desc.Extent;
 
-		TArray<FRDGTexture*, FRDGArrayAllocator> PostProcessTextures;
-		PostProcessTextures.Reserve(Inputs.PostProcessUpdateRequests.Num());
-
-		for (const FSlatePostProcessUpdateRequest& Request : Inputs.PostProcessUpdateRequests)
-		{
-			FRDGTexture* Texture = RegisterExternalTexture(GraphBuilder, Request.RenderTargetTextureResource->GetTexture2DRHI(), TEXT("PostProcessRT"));
-			PostProcessTextures.Emplace(Texture);
-			GraphBuilder.UseInternalAccessMode(Texture);
-		}
-
-		// The post process input texture will be the separate viewport texture if it exists, or the swap chain.
-		FScreenPassTexture PostProcessInputTexture(RegisterExternalTexture(GraphBuilder, ViewportTextureRHI ? ViewportTextureRHI : SwapChainTextureRHI, TEXT("ViewportTexture")));
-
-		for (int32 PostProcessIndex = 0; PostProcessIndex < Inputs.PostProcessUpdateRequests.Num(); ++PostProcessIndex)
-		{
-			const FSlatePostProcessUpdateRequest& Request = Inputs.PostProcessUpdateRequests[PostProcessIndex];
-			const FScreenPassTexture PostProcessOutputTexture(PostProcessTextures[PostProcessIndex]);
-
-			if (ViewportTextureRHI)
-			{
-				PostProcessInputTexture.ViewRect = FIntRect(FIntPoint::ZeroValue, ViewportTextureRHI->GetSizeXY());
-			}
-			else
-			{
-				PostProcessInputTexture.ViewRect = Inputs.SceneViewRect;
-			}
-
-			if (Request.PostProcessorProxy)
-			{
-				Request.PostProcessorProxy->PostProcess_Renderthread(GraphBuilder, PostProcessInputTexture, PostProcessOutputTexture);
-			}
-			else
-			{
-				AddDrawTexturePass(GraphBuilder, FScreenPassViewInfo(), PostProcessInputTexture, PostProcessOutputTexture);
-			}
-		}
-
-		for (FRDGTexture* Texture : PostProcessTextures)
-		{
-			GraphBuilder.UseExternalAccessMode(Texture, ERHIAccess::SRVMask);
-		}
-
 		const bool bCompositeUIWithSceneHDR = ViewportInfo.bDisplayFormatIsHDR && CompositeUIWithSceneHDR();
 
 		bool bClearElementsTexture = Inputs.bClear || GSlateWireframe;
@@ -850,6 +809,7 @@ FSlateDrawWindowPassOutputs FSlateRHIRenderer::DrawWindow_RenderThread(FRDGBuild
 			CommonParameters.UISampler = TStaticSamplerState<SF_Point>::GetRHI();
 			CommonParameters.UILevel = CVarUILevel.GetValueOnRenderThread();
 			CommonParameters.UILuminance = CVarHDRUILuminance.GetValueOnRenderThread();
+			CommonParameters.UICompositeEOTF = CVarHDRUICompositeEOTF.GetValueOnRenderThread();
 			CommonParameters.ColorVisionDeficiencySeverity = (float)GSlateColorDeficiencySeverity;
 			CommonParameters.ColorVisionDeficiencyType = (float)GSlateColorDeficiencyType;
 			CommonParameters.bSimulateCorrectionWithDeficiency = GSlateShowColorDeficiencyCorrectionWithDeficiency ? 1.0f : 0.0f;
@@ -905,6 +865,10 @@ FSlateDrawWindowPassOutputs FSlateRHIRenderer::DrawWindow_RenderThread(FRDGBuild
 			FRDGTexture* SwapChainTexture = RegisterExternalTexture(GraphBuilder, SwapChainTextureRHI, TEXT("StereoSpectatorSwapChainTexture"));
 			GraphBuilder.SetTextureAccessFinal(SwapChainTexture, ERHIAccess::Present);
 			GEngine->StereoRenderingDevice->RenderTexture_RenderThread(GraphBuilder, SwapChainTexture, OutputTexture, WindowElementList.GetWindowSize());
+		}
+		else
+		{
+			GraphBuilder.SetTextureAccessFinal(OutputTexture, ERHIAccess::Present);
 		}
 
 		if (bRequiresVirtualTextureFeedback)
@@ -966,8 +930,6 @@ void FSlateRHIRenderer::PresentWindow_RenderThread(FRHICommandListImmediate& RHI
 
 	FRHITexture* OptionalSDRBuffer = nullptr;
 
-	RHICmdList.BeginDrawingViewport(DrawPassOutputs.ViewportRHI, FTextureRHIRef());
-
 	if (GRHIGlobals.NeedsExtraTransitions)
 	{
 		RHICmdList.Transition(FRHITransitionInfo(DrawPassOutputs.OutputTextureRHI, ERHIAccess::Unknown, ERHIAccess::Present));
@@ -981,16 +943,6 @@ void FSlateRHIRenderer::PresentWindow_RenderThread(FRHICommandListImmediate& RHI
 	}
 
 	RHICmdList.EndDrawingViewport(DrawPassOutputs.ViewportRHI, true, DrawPassInputs.bLockToVsync);
-	
-	if (GRHIGlobals.NeedsExtraTransitions)
-	{
-		RHICmdList.Transition(FRHITransitionInfo(DrawPassOutputs.OutputTextureRHI, ERHIAccess::Present, ERHIAccess::SRVMask));
-
-		if (OptionalSDRBuffer)
-		{
-			RHICmdList.Transition(FRHITransitionInfo(OptionalSDRBuffer, ERHIAccess::Present, ERHIAccess::SRVMask));
-		}
-	}
 
 	RHICmdList.EnqueueLambda([CurrentFrameCounter = GFrameCounterRenderThread](FRHICommandListImmediate& InRHICmdList)
 	{
@@ -1108,7 +1060,6 @@ struct FSlateDrawWindowsCommand : public TConcurrentLinearObject<FSlateDrawWindo
 	bool IsEmpty() { return Windows.IsEmpty() && DeferredUpdates.IsEmpty(); }
 
 	TArray<FSlateDrawWindowPassInputs, FConcurrentLinearArrayAllocator> Windows;
-	TArray<FSlatePostProcessUpdateRequest, FConcurrentLinearArrayAllocator> PostProcessUpdates;
 	TArray<FRenderThreadUpdateContext, FConcurrentLinearArrayAllocator> DeferredUpdates;
 };
 
@@ -1208,7 +1159,6 @@ void FSlateRHIRenderer::DrawWindows_Private(FSlateDrawBuffer& WindowDrawBuffer)
 		float ViewportScaleUI;
 		ESlatePostRT PostProcessUsedBits;
 		ESlatePostRT PostProcessCustumDrawBits;
-		ESlatePostRT PostProcessSkipUpdateBits;
 		FIntPoint CursorPosition;
 		bool bLockToVsync;
 	};
@@ -1290,7 +1240,6 @@ void FSlateRHIRenderer::DrawWindows_Private(FSlateDrawBuffer& WindowDrawBuffer)
 				const bool bWindowCanRenderPostProcess       = bAppCanRender && ViewportExtent != FIntPoint::ZeroValue;
 				const ESlatePostRT PostProcessUsedBits       = bWindowCanRenderPostProcess ? ElementBatcher->GetUsedSlatePostBuffers() : ESlatePostRT::None;
 				const ESlatePostRT PostProcessCustomDrawBits = bWindowCanRenderPostProcess ? ElementBatcher->GetResourceUpdatingPostBuffers() : ESlatePostRT::None;
-				const ESlatePostRT PostProcessSkipUpdateBits = bWindowCanRenderPostProcess ? ElementBatcher->GetSkipDefaultUpdatePostBuffers() : ESlatePostRT::None;
 				const bool bLockToVsync                      = IsVSyncRequired(*ElementBatcher);
 
 				ElementBatcher->ResetBatches();
@@ -1307,7 +1256,6 @@ void FSlateRHIRenderer::DrawWindows_Private(FSlateDrawBuffer& WindowDrawBuffer)
 					, .ViewportScaleUI           = ViewportScaleUI
 					, .PostProcessUsedBits       = PostProcessUsedBits
 					, .PostProcessCustumDrawBits = PostProcessCustomDrawBits
-					, .PostProcessSkipUpdateBits = PostProcessSkipUpdateBits
 					, .CursorPosition            = FIntPoint(ViewportCursorPosition.X, ViewportCursorPosition.Y)
 					, .bLockToVsync              = bLockToVsync
 				});
@@ -1329,10 +1277,17 @@ void FSlateRHIRenderer::DrawWindows_Private(FSlateDrawBuffer& WindowDrawBuffer)
 			{
 				if (UTextureRenderTarget2D* RenderTarget = RendererSettings->LoadGetPostBufferRT(Bit))
 				{
-					if (RenderTarget->SizeX != AppViewportExtentMax.X || RenderTarget->SizeY != AppViewportExtentMax.Y || RenderTarget->GetFormat() != AppViewportSceneFormat)
+					const int32 PostBufferDownscale = RendererSettings->GetSlatePostBufferDownscaleFactor(Bit);
+					FIntPoint TargetSize = AppViewportExtentMax;
+					if (PostBufferDownscale > 1)
+					{
+						TargetSize = GetDownscaledExtent(TargetSize, PostBufferDownscale);
+					}
+
+					if (RenderTarget->SizeX != TargetSize.X || RenderTarget->SizeY != TargetSize.Y || RenderTarget->GetFormat() != AppViewportSceneFormat)
 					{
 						TRACE_CPUPROFILER_EVENT_SCOPE(AllocatePostProcessTexture);
-						RenderTarget->InitCustomFormat(AppViewportExtentMax.X, AppViewportExtentMax.Y, AppViewportSceneFormat, true);
+						RenderTarget->InitCustomFormat(TargetSize.X, TargetSize.Y, AppViewportSceneFormat, true);
 					}
 					PostProcessRenderTargets.LastUsedFrameCounter[(int32)Bit] = GFrameCounter;
 				}
@@ -1359,45 +1314,11 @@ void FSlateRHIRenderer::DrawWindows_Private(FSlateDrawBuffer& WindowDrawBuffer)
 	TUniquePtr<FSlateDrawWindowsCommand> DrawWindowsCommand = MakeUnique<FSlateDrawWindowsCommand>();
 	DrawWindowsCommand->Windows.Reserve(WindowsToRender.Num());
 	DrawWindowsCommand->DeferredUpdates = MoveTemp(DeferredUpdateContexts);
-	DrawWindowsCommand->PostProcessUpdates.Reserve(WindowsToRender.Num() * FMath::CountBits((int32)PostProcessAnyUsedBits));
 
 	bool bScreenshotProcessed = false;
 
 	for (const FWindowToRender& WindowToRender : WindowsToRender)
 	{
-		const int32 PostProcessUpdatesOffset = DrawWindowsCommand->PostProcessUpdates.Num();
-
-		if (bAppCanRenderPostProcess)
-		{
-			// Process bits that were NOT marked to skip the update.
-			for (ESlatePostRT Bit : MakeFlagsRange(ESlatePostRT::All & WindowToRender.PostProcessUsedBits & ~WindowToRender.PostProcessSkipUpdateBits))
-			{
-				UTextureRenderTarget2D* RenderTarget = RendererSettings->TryGetPostBufferRT(Bit);
-				check(RenderTarget);
-
-				FSlatePostProcessUpdateRequest Request;
-				Request.RenderTarget = Bit;
-				Request.RenderTargetTextureResource = RenderTarget->GetResource();
-
-				if (USlateRHIPostBufferProcessor* PostProcessor = USlateFXSubsystem::GetPostProcessor(Bit))
-				{
-					Request.PostProcessorProxy = PostProcessor->GetRenderThreadProxy();
-				}
-
-				checkf(DrawWindowsCommand->PostProcessUpdates.Num() != DrawWindowsCommand->PostProcessUpdates.Max(), TEXT("This container is about to resize which will result in a dangling memory access"));
-				DrawWindowsCommand->PostProcessUpdates.Add(Request);
-			}
-		}
-
-		TConstArrayView<FSlatePostProcessUpdateRequest> PostProcessUpdatesForWindow;
-
-		const int32 PostProcessUpdateRequestsCount = DrawWindowsCommand->PostProcessUpdates.Num() - PostProcessUpdatesOffset;
-
-		if (PostProcessUpdateRequestsCount != 0)
-		{
-			PostProcessUpdatesForWindow = MakeArrayView(&DrawWindowsCommand->PostProcessUpdates[PostProcessUpdatesOffset], PostProcessUpdateRequestsCount);
-		}
-
 		bScreenshotProcessed |= ScreenshotState.ViewportToCapture == WindowToRender.ViewportInfo;
 
 		if (bAppCanRender)
@@ -1408,7 +1329,6 @@ void FSlateRHIRenderer::DrawWindows_Private(FSlateDrawBuffer& WindowDrawBuffer)
 				, .WindowElementList         = WindowToRender.WindowElementList
 				, .Window                    = WindowToRender.Window
 				, .ViewportInfo              = WindowToRender.ViewportInfo
-				, .PostProcessUpdateRequests = PostProcessUpdatesForWindow
 				, .CursorPosition            = WindowToRender.CursorPosition
 				, .SceneViewRect             = WindowToRender.ViewportRect
 				, .ViewportScaleUI           = WindowToRender.ViewportScaleUI
@@ -1696,30 +1616,33 @@ EPixelFormat FSlateRHIRenderer::GetSlateRecommendedColorFormat()
 	return bIsStandaloneStereoOnlyDevice ? PF_R8G8B8A8 : PF_B8G8R8A8;
 }
 
-void FSlateRHIRenderer::DestroyCachedFastPathRenderingData(FSlateCachedFastPathRenderingData* CachedRenderingData)
+void FSlateRHIRenderer::DestroyCachedFastPathRenderingData(FSlateCachedFastPathRenderingData* CachedFastPathRenderingData)
 {
-	check(CachedRenderingData);
-	PendingDeletes.CachedRenderingData.Emplace(CachedRenderingData);
+	check(CachedFastPathRenderingData);
+	FScopeLock ScopeLock(GetResourceCriticalSection());
+	PendingDeletes.CachedFastPathRenderingData.Emplace(CachedFastPathRenderingData);
 }
 
 void FSlateRHIRenderer::DestroyCachedFastPathElementData(FSlateCachedElementData* CachedElementData)
 {
 	check(CachedElementData);
+	FScopeLock ScopeLock(GetResourceCriticalSection());
 	PendingDeletes.CachedElementData.Emplace(CachedElementData);
 }
 
 void FSlateRHIRenderer::FlushPendingDeletes()
 {
+	FScopeLock ScopeLock(GetResourceCriticalSection());
 	if (!PendingDeletes.IsEmpty())
 	{
-		ENQUEUE_RENDER_COMMAND(SlateDeferredDelete)([PendingDeletes = MoveTemp(PendingDeletes)](FRHICommandListBase&)
+		ENQUEUE_RENDER_COMMAND(SlateDeferredDelete)([InPendingDeletes = MoveTemp(PendingDeletes)](FRHICommandListBase&)
 		{
-			for (FSlateCachedFastPathRenderingData* Data : PendingDeletes.CachedRenderingData)
+			for (FSlateCachedFastPathRenderingData* Data : InPendingDeletes.CachedFastPathRenderingData)
 			{
 				delete Data;
 			}
 
-			for (FSlateCachedElementData* Data : PendingDeletes.CachedElementData)
+			for (FSlateCachedElementData* Data : InPendingDeletes.CachedElementData)
 			{
 				delete Data;
 			}

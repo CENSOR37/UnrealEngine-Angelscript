@@ -443,8 +443,10 @@ template <uint32 FlagWidth>
 void RemoveDependency(FDependsNode* InDependency,
 	TArray<FDependsNode*>& Dependencies,
 	TBitArray<>* FlagBits,
-	bool IsSorted)
+	bool IsSorted,
+	bool bAllowShrinking)
 {
+	const EAllowShrinking ShrinkPolicy = bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No;
 	check(FlagWidth == 0 || FlagBits != nullptr);
 	if (IsSorted)
 	{
@@ -454,7 +456,7 @@ void RemoveDependency(FDependsNode* InDependency,
 			return;
 		}
 
-		Dependencies.RemoveAt(ListIndex);
+		Dependencies.RemoveAt(ListIndex, ShrinkPolicy);
 		if (FlagWidth != 0)
 		{
 			constexpr uint32 FlagSetWidth = TPropertyCombinationSet<FlagWidth>::StorageBitCount;
@@ -472,7 +474,7 @@ void RemoveDependency(FDependsNode* InDependency,
 			}
 			else
 			{
-				Dependencies.RemoveAtSwap(ListIndex);
+				Dependencies.RemoveAtSwap(ListIndex, ShrinkPolicy);
 				if (FlagWidth != 0)
 				{
 					constexpr uint32 FlagSetWidth = TPropertyCombinationSet<FlagWidth>::StorageBitCount;
@@ -487,23 +489,44 @@ void FDependsNode::RemoveDependency(FDependsNode* InDependency, UE::AssetRegistr
 {
 	if (!!(Category & UE::AssetRegistry::EDependencyCategory::Package))
 	{
-		::RemoveDependency<PackageFlagWidth>(InDependency, PackageDependencies, &PackageFlags, PackageIsSorted);
+		::RemoveDependency<PackageFlagWidth>(InDependency, PackageDependencies, &PackageFlags, PackageIsSorted, bAllowShrinking);
 	}
 
 	if (!!(Category & UE::AssetRegistry::EDependencyCategory::SearchableName))
 	{
-		::RemoveDependency<SearchableNameFlagWidth>(InDependency, NameDependencies, nullptr, SearchableNameIsSorted);
+		::RemoveDependency<SearchableNameFlagWidth>(InDependency, NameDependencies, nullptr, SearchableNameIsSorted, bAllowShrinking);
 	}
 
 	if (!!(Category & UE::AssetRegistry::EDependencyCategory::Manage))
 	{
-		::RemoveDependency<ManageFlagWidth>(InDependency, ManageDependencies, &ManageFlags, ManageIsSorted);
+		::RemoveDependency<ManageFlagWidth>(InDependency, ManageDependencies, &ManageFlags, ManageIsSorted, bAllowShrinking);
 	}
 }
 
 void FDependsNode::RemoveReferencer(FDependsNode* InReferencer)
 {
-	::RemoveDependency<0>(InReferencer, Referencers, nullptr, ReferencersIsSorted);
+	::RemoveDependency<0>(InReferencer, Referencers, nullptr, ReferencersIsSorted, bAllowShrinking);
+}
+
+void FDependsNode::RemoveReferencers(const TSet<FDependsNode*>& InReferencers)
+{
+	for (FDependsNodeList::TIterator It = Referencers.CreateIterator(); It; ++It)
+	{
+		if (InReferencers.Contains(*It))
+		{
+			It.RemoveCurrentSwap();
+		}
+	}
+
+	if (ReferencersIsSorted)
+	{
+		Algo::Sort(Referencers);
+	}
+
+	if (bAllowShrinking)
+	{
+		Referencers.Shrink();
+	}
 }
 
 void FDependsNode::RefreshReferencers()
@@ -529,27 +552,44 @@ void FDependsNode::ClearDependencies(UE::AssetRegistry::EDependencyCategory Cate
 	using namespace UE::AssetRegistry;
 	if (!!(Category & EDependencyCategory::Package))
 	{
-		PackageDependencies.Empty();
-		PackageFlags.Empty();
+		if (bAllowShrinking)
+		{
+			PackageDependencies.Empty();
+			PackageFlags.Empty();
+		}
+		else
+		{
+			PackageDependencies.Empty(PackageDependencies.Max());
+			PackageFlags.Reset();
+		}
 	}
 	if (!!(Category & EDependencyCategory::SearchableName))
 	{
-		NameDependencies.Empty();
+		NameDependencies.Empty(bAllowShrinking ? 0 : NameDependencies.Max());
 	}
 	if (!!(Category & EDependencyCategory::Manage))
 	{
-		ManageDependencies.Empty();
-		ManageFlags.Empty();
+		if (bAllowShrinking)
+		{
+			ManageDependencies.Empty();
+			ManageFlags.Empty();
+		}
+		else
+		{
+			ManageDependencies.Empty(ManageDependencies.Max());
+			ManageFlags.Reset();
+		}
 	}
 }
 
 void FDependsNode::ClearReferencers()
 {
-	Referencers.Empty();
+	Referencers.Empty(bAllowShrinking ? 0 : Referencers.Max());
 }
 
 void FDependsNode::RemoveManageReferencesToNode()
 {
+	const EAllowShrinking ShrinkPolicy = bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No;
 	UE::AssetRegistry::EDependencyCategory InCategory = UE::AssetRegistry::EDependencyCategory::Manage;
 
 	// Iterate referencers array, possibly removing 
@@ -560,11 +600,11 @@ void FDependsNode::RemoveManageReferencesToNode()
 		{
 			if (ReferencersIsSorted)
 			{
-				Referencers.RemoveAt(i);
+				Referencers.RemoveAt(i, ShrinkPolicy);
 			}
 			else
 			{
-				Referencers.RemoveAtSwap(i);
+				Referencers.RemoveAtSwap(i, ShrinkPolicy);
 			}
 		}
 	}
@@ -574,7 +614,8 @@ template <uint32 FlagWidth>
 void RemoveAll(const TUniqueFunction<bool(const FDependsNode*)>& ShouldRemove,
 	TArray<FDependsNode*>& Dependencies,
 	TBitArray<>* FlagBits,
-	bool IsSorted)
+	bool IsSorted,
+	EAllowShrinking ShrinkPolicy)
 {
 	check(FlagWidth == 0 || FlagBits != nullptr);
 	if (IsSorted)
@@ -623,7 +664,7 @@ void RemoveAll(const TUniqueFunction<bool(const FDependsNode*)>& ShouldRemove,
 				bKeep = !bKeep;
 			} while (ReadIndex < OriginalNum);
 
-			Dependencies.SetNum(WriteIndex);
+			Dependencies.SetNum(WriteIndex, ShrinkPolicy);
 			FlagBits->SetNumUninitialized(WriteIndex * FlagSetWidth);
 		}
 	}
@@ -631,7 +672,7 @@ void RemoveAll(const TUniqueFunction<bool(const FDependsNode*)>& ShouldRemove,
 	{
 		if (FlagWidth == 0)
 		{
-			Dependencies.RemoveAllSwap(ShouldRemove);
+			Dependencies.RemoveAllSwap(ShouldRemove, ShrinkPolicy);
 		}
 		else
 		{
@@ -640,7 +681,7 @@ void RemoveAll(const TUniqueFunction<bool(const FDependsNode*)>& ShouldRemove,
 			{
 				if (ShouldRemove(Dependencies[ListIndex]))
 				{
-					Dependencies.RemoveAtSwap(ListIndex);
+					Dependencies.RemoveAtSwap(ListIndex, ShrinkPolicy);
 					FlagBits->RemoveAtSwap(ListIndex * FlagSetWidth, FlagSetWidth);
 				}
 				else
@@ -654,10 +695,11 @@ void RemoveAll(const TUniqueFunction<bool(const FDependsNode*)>& ShouldRemove,
 
 void FDependsNode::RemoveLinks(const TUniqueFunction<bool(const FDependsNode*)>& ShouldRemove)
 {
-	::RemoveAll<PackageFlagWidth>(ShouldRemove, PackageDependencies, &PackageFlags, PackageIsSorted);
-	::RemoveAll<SearchableNameFlagWidth>(ShouldRemove, NameDependencies, nullptr, SearchableNameIsSorted);
-	::RemoveAll<ManageFlagWidth>(ShouldRemove, ManageDependencies, &ManageFlags, ManageIsSorted);
-	::RemoveAll<0>(ShouldRemove, Referencers, nullptr, ReferencersIsSorted);
+	const EAllowShrinking ShrinkPolicy = bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No;
+	::RemoveAll<PackageFlagWidth>(ShouldRemove, PackageDependencies, &PackageFlags, PackageIsSorted, ShrinkPolicy);
+	::RemoveAll<SearchableNameFlagWidth>(ShouldRemove, NameDependencies, nullptr, SearchableNameIsSorted, ShrinkPolicy);
+	::RemoveAll<ManageFlagWidth>(ShouldRemove, ManageDependencies, &ManageFlags, ManageIsSorted, ShrinkPolicy);
+	::RemoveAll<0>(ShouldRemove, Referencers, nullptr, ReferencersIsSorted, ShrinkPolicy);
 }
 
 
@@ -842,94 +884,278 @@ void FDependsNode::SerializeSave(FArchive& Ar,
 	WriteDependencies(Referencers, nullptr, 0, true);
 }
 
+template <bool bLatestVersion>
+void FDependsNode::SerializeLoad_PackageDependencies(FArchive& Ar,
+	const TUniqueFunction<FDependsNode* (int32)>& GetNodeFromSerializeIndex,
+	FLoadScratch& Scratch, FAssetRegistryVersion::Type Version)
+{
+	// This code is duplicated-with-modifications in SerializeLoad_PackageDependencies,
+	// and SerializeLoad_ManageDependencies, because sharing code makes it more difficult to read.
+	TArray<FDependsNode*>& OutDependencies = this->PackageDependencies;
+	TBitArray<>& OutFlagBits = this->PackageFlags;
+	int FlagSetWidth = PackageFlagSetWidth;
+
+	TArray<int32>& InDependencies = Scratch.InDependencies;
+	TArray<uint32>& InFlagBits = Scratch.InFlagBits;
+	TArray<FDependsNode*>& PointerDependencies = Scratch.PointerDependencies;
+	TArray<int32>& SortIndexes = Scratch.SortIndexes;
+	int32 NumFlagBits = 0;
+
+	InDependencies.Reset();
+	Ar << InDependencies;
+	int32 NumDependencies = InDependencies.Num();
+
+	// We don't use BitArray::operator<< because we want to avoid the reallocation that operator<< does on load
+	// and we want to avoid saving BitArray.Num when it can be derived from NumDependencies.
+	NumFlagBits = FlagSetWidth * NumDependencies;
+	const int32 NumFlagWords = FBitSet::CalculateNumWords(NumFlagBits);
+	InFlagBits.SetNumUninitialized(NumFlagWords);
+	Ar.Serialize(InFlagBits.GetData(), NumFlagWords * sizeof(uint32));
+
+	PointerDependencies.Reset(NumDependencies);
+	for (int32 SerializeIndex : InDependencies)
+	{
+		FDependsNode* DependsNode = GetNodeFromSerializeIndex(SerializeIndex);
+		if (!DependsNode)
+		{
+			Ar.SetError();
+			return;
+		}
+		PointerDependencies.Add(DependsNode);
+	}
+
+	SortIndexes.Reset(NumDependencies);
+	for (int Index = 0; Index < NumDependencies; ++Index)
+	{
+		SortIndexes.Add(Index);
+	}
+
+	Algo::Sort(SortIndexes, [&PointerDependencies](int32 A, int32 B)
+		{
+			return PointerDependencies[A] < PointerDependencies[B];
+		});
+
+	OutDependencies.Empty(NumDependencies);
+	for (int32 SortIndex : SortIndexes)
+	{
+		OutDependencies.Add(PointerDependencies[SortIndex]);
+	}
+
+	OutFlagBits.SetNumUninitialized(NumFlagBits);
+	uint32* InFlagBitsData = InFlagBits.GetData();
+	for (int32 WriteIndex = 0; WriteIndex < NumDependencies; ++WriteIndex)
+	{
+		int32 ReadIndex = SortIndexes[WriteIndex];
+		OutFlagBits.SetRangeFromRange(WriteIndex * FlagSetWidth, FlagSetWidth,
+			InFlagBitsData, ReadIndex * FlagSetWidth);
+	}
+}
+
+template <bool bLatestVersion>
+void FDependsNode::SerializeLoad_NameDependencies(FArchive& Ar,
+	const TUniqueFunction<FDependsNode* (int32)>& GetNodeFromSerializeIndex,
+	FLoadScratch& Scratch, FAssetRegistryVersion::Type Version)
+{
+	// This code is duplicated-with-modifications in SerializeLoad_NameDependencies
+	// and SerializeLoad_Referencers, because sharing code makes it more difficult to read.
+	TArray<FDependsNode*>& OutDependencies = this->NameDependencies;
+
+	TArray<int32>& InDependencies = Scratch.InDependencies;
+	InDependencies.Reset();
+	Ar << InDependencies;
+	int32 NumDependencies = InDependencies.Num();
+
+	OutDependencies.Reset(NumDependencies);
+	for (int32 SerializeIndex : InDependencies)
+	{
+		FDependsNode* DependsNode = GetNodeFromSerializeIndex(SerializeIndex);
+		if (!DependsNode)
+		{
+			Ar.SetError();
+			return;
+		}
+		OutDependencies.Add(DependsNode);
+	}
+
+	Algo::Sort(OutDependencies, [](FDependsNode* A, FDependsNode* B)
+		{
+			return A < B;
+		});
+}
+
+template <bool bLatestVersion>
+void FDependsNode::SerializeLoad_ManageDependencies(FArchive& Ar,
+	const TUniqueFunction<FDependsNode* (int32)>& GetNodeFromSerializeIndex,
+	FLoadScratch& Scratch, FAssetRegistryVersion::Type Version)
+{
+	using namespace UE::AssetRegistry;
+
+	// This code is duplicated-with-modifications in SerializeLoad_PackageDependencies,
+	// and SerializeLoad_ManageDependencies, because sharing code makes it more difficult to read.
+	TArray<FDependsNode*>& OutDependencies = this->ManageDependencies;
+	TBitArray<>& OutFlagBits = this->ManageFlags;
+	int OutFlagSetWidth = ManageFlagSetWidth;
+	int InFlagSetWidth;
+	if (bLatestVersion || Version >= FAssetRegistryVersion::ManageDependenciesCookRule)
+	{
+		InFlagSetWidth = OutFlagSetWidth;
+	}
+	else
+	{
+		// Dependencies before ManageDependenciesCookRule were a single bit.
+		InFlagSetWidth = 1;
+	}
+
+	TArray<int32>& InDependencies = Scratch.InDependencies;
+	TArray<uint32>& InFlagBits = Scratch.InFlagBits;
+	TArray<FDependsNode*>& PointerDependencies = Scratch.PointerDependencies;
+	TArray<int32>& SortIndexes = Scratch.SortIndexes;
+	int32 InNumFlagBits = 0;
+
+	InDependencies.Reset();
+	Ar << InDependencies;
+	int32 NumDependencies = InDependencies.Num();
+
+	// We don't use BitArray::operator<< because we want to avoid the reallocation that operator<< does on load
+	// and we want to avoid saving BitArray.Num when it can be derived from NumDependencies.
+	InNumFlagBits = InFlagSetWidth * NumDependencies;
+	const int32 InNumFlagWords = FBitSet::CalculateNumWords(InNumFlagBits);
+	InFlagBits.SetNumUninitialized(InNumFlagWords);
+	Ar.Serialize(InFlagBits.GetData(), InNumFlagWords * sizeof(uint32));
+
+	PointerDependencies.Reset(NumDependencies);
+	for (int32 SerializeIndex : InDependencies)
+	{
+		FDependsNode* DependsNode = GetNodeFromSerializeIndex(SerializeIndex);
+		if (!DependsNode)
+		{
+			Ar.SetError();
+			return;
+		}
+		PointerDependencies.Add(DependsNode);
+	}
+
+	SortIndexes.Reset(NumDependencies);
+	for (int Index = 0; Index < NumDependencies; ++Index)
+	{
+		SortIndexes.Add(Index);
+	}
+
+	Algo::Sort(SortIndexes, [&PointerDependencies](int32 A, int32 B)
+		{
+			return PointerDependencies[A] < PointerDependencies[B];
+		});
+
+	OutDependencies.Empty(NumDependencies);
+	for (int32 SortIndex : SortIndexes)
+	{
+		OutDependencies.Add(PointerDependencies[SortIndex]);
+	}
+
+	if (bLatestVersion || Version >= FAssetRegistryVersion::ManageDependenciesCookRule)
+	{
+		OutFlagBits.SetNumUninitialized(InNumFlagBits);
+		uint32* InFlagBitsData = InFlagBits.GetData();
+		for (int32 WriteIndex = 0; WriteIndex < NumDependencies; ++WriteIndex)
+		{
+			int32 ReadIndex = SortIndexes[WriteIndex];
+			OutFlagBits.SetRangeFromRange(WriteIndex * OutFlagSetWidth, OutFlagSetWidth,
+				InFlagBitsData, ReadIndex * OutFlagSetWidth);
+		}
+	}
+	else
+	{
+		// Manage dependency sets before ManageDependenciesCookRule were lists of exactly 1 property value, with a
+		// bit specifying EDependencyProperty::Direct or EDependencyProperty::None. They were all implicitly
+		// EDependencyProperty::CookRule. We stored each as a single bit rather than storing them as a
+		// TPropertyCombinationSet.
+		// So to store the upgraded version as a TPropertyCombinationSet, upgrade the original bit into a single
+		// EDependencyProperty, and add that single property value to the output TPropertyCombinationSet.
+		TBitArray<> InFlagBitsAsBitArray;
+		InFlagBitsAsBitArray.SetNumUninitialized(InNumFlagBits);
+		InFlagBitsAsBitArray.SetRangeFromRange(0, InNumFlagBits, InFlagBits.GetData(), 0);
+
+		int32 OutNumFlagBits = OutFlagSetWidth * NumDependencies;
+		OutFlagBits.SetNumUninitialized(OutNumFlagBits);
+		for (int32 WriteIndex = 0; WriteIndex < NumDependencies; ++WriteIndex)
+		{
+			int32 ReadIndex = SortIndexes[WriteIndex];
+			bool bInputIsDirect = InFlagBitsAsBitArray[ReadIndex*InFlagSetWidth];
+			EDependencyProperty UpgradedInputProperty =
+				(bInputIsDirect ? EDependencyProperty::Direct : EDependencyProperty::None)
+				| EDependencyProperty::CookRule;
+			FManageFlagSet UpgradedInputFlagSet;
+			UpgradedInputFlagSet.Add(ManagePropertiesToByte(UpgradedInputProperty));
+			
+			// Write the bits of the upgraded TPropertyCombinationSet into the properly sorted location in OutFlagBits.
+			UpgradedInputFlagSet.Save(OutFlagBits, WriteIndex * OutFlagSetWidth);
+		}
+	}
+}
+
+template <bool bLatestVersion>
+void FDependsNode::SerializeLoad_Referencers(FArchive& Ar,
+	const TUniqueFunction<FDependsNode* (int32)>& GetNodeFromSerializeIndex,
+	FLoadScratch& Scratch, FAssetRegistryVersion::Type Version)
+{
+	// This code is duplicated-with-modifications in SerializeLoad_NameDependencies
+	// and SerializeLoad_Referencers, because sharing code makes it more difficult to read.
+	TArray<FDependsNode*>& OutDependencies = this->Referencers;
+
+	TArray<int32>& InDependencies = Scratch.InDependencies;
+	InDependencies.Reset();
+	Ar << InDependencies;
+	int32 NumDependencies = InDependencies.Num();
+
+	OutDependencies.Reset(NumDependencies);
+	for (int32 SerializeIndex : InDependencies)
+	{
+		FDependsNode* DependsNode = GetNodeFromSerializeIndex(SerializeIndex);
+		if (!DependsNode)
+		{
+			Ar.SetError();
+			return;
+		}
+		OutDependencies.Add(DependsNode);
+	}
+
+	Algo::Sort(OutDependencies, [](FDependsNode* A, FDependsNode* B)
+		{
+			return A < B;
+		});
+}
+
+template <bool bLatestVersion>
 void FDependsNode::SerializeLoad(FArchive& Ar,
 	const TUniqueFunction<FDependsNode* (int32)>& GetNodeFromSerializeIndex,
-	FLoadScratch& Scratch)
+	FLoadScratch& Scratch, FAssetRegistryVersion::Type Version)
 {
+	using namespace UE::AssetRegistry;
+
 	Ar << Identifier;
 	SetIdentifier(Identifier);
 
-	auto ReadDependencies = [&Ar, &GetNodeFromSerializeIndex, &Scratch](TArray<FDependsNode*>& OutDependencies,
-		TBitArray<>* OutFlagBits,
-		int FlagSetWidth)
-	{
-		TArray<int32>& InDependencies = Scratch.InDependencies;
-		TArray<uint32>& InFlagBits = Scratch.InFlagBits;
-		TArray<FDependsNode*>& PointerDependencies = Scratch.PointerDependencies;
-		TArray<int32>& SortIndexes = Scratch.SortIndexes;
-		int32 NumFlagBits = 0;
+	SerializeLoad_PackageDependencies<bLatestVersion>(Ar, GetNodeFromSerializeIndex, Scratch, Version);
+	SerializeLoad_NameDependencies<bLatestVersion>(Ar, GetNodeFromSerializeIndex, Scratch, Version);
+	SerializeLoad_ManageDependencies<bLatestVersion>(Ar, GetNodeFromSerializeIndex, Scratch, Version);
+	SerializeLoad_Referencers<bLatestVersion>(Ar, GetNodeFromSerializeIndex, Scratch, Version);
 
-		InDependencies.Reset();
-		Ar << InDependencies;
-		int32 NumDependencies = InDependencies.Num();
-		if (OutFlagBits)
-		{
-			// We don't use BitArray::operator<< because we want to avoid the reallocation that operator<< does on load
-			// and we want to avoid saving BitArray.Num when it can be derived from NumDependencies.
-			NumFlagBits = FlagSetWidth * NumDependencies;
-			const int32 NumFlagWords = FBitSet::CalculateNumWords(NumFlagBits);
-			InFlagBits.SetNumUninitialized(NumFlagWords);
-			Ar.Serialize(InFlagBits.GetData(), NumFlagWords * sizeof(uint32));
-		}
-		
-		PointerDependencies.Reset(NumDependencies);
-		for (int32 SerializeIndex : InDependencies)
-		{
-			FDependsNode* DependsNode = GetNodeFromSerializeIndex(SerializeIndex);
-			if (!DependsNode)
-			{
-				Ar.SetError();
-				return;
-			}
-			PointerDependencies.Add(DependsNode);
-		}
-
-		SortIndexes.Reset(NumDependencies);
-		for (int Index = 0; Index < NumDependencies; ++Index)
-		{
-			SortIndexes.Add(Index);
-		}
-
-		Algo::Sort(SortIndexes, [&PointerDependencies](int32 A, int32 B)
-			{
-				return PointerDependencies[A] < PointerDependencies[B];
-			});
-
-		OutDependencies.Empty(NumDependencies);
-		for (int32 SortIndex : SortIndexes)
-		{
-			OutDependencies.Add(PointerDependencies[SortIndex]);
-		}
-		if (OutFlagBits)
-		{
-			OutFlagBits->SetNumUninitialized(NumFlagBits);
-			uint32* InFlagBitsData = InFlagBits.GetData();
-			for (int32 WriteIndex = 0; WriteIndex < NumDependencies; ++WriteIndex)
-			{
-				int32 ReadIndex = SortIndexes[WriteIndex];
-				OutFlagBits->SetRangeFromRange(WriteIndex * FlagSetWidth, FlagSetWidth,
-					InFlagBitsData, ReadIndex * FlagSetWidth);
-			}
-		}
-	};
-
-	ReadDependencies(PackageDependencies, &PackageFlags, PackageFlagSetWidth);
-	ReadDependencies(NameDependencies, nullptr, 0);
-	ReadDependencies(ManageDependencies, &ManageFlags, ManageFlagSetWidth);
-	ReadDependencies(Referencers, nullptr, 0);
-
-	SetIsDependenciesInitialized(true);
+	SetIsScriptDependenciesInitialized(IsScriptPath());
 }
 
-void FDependsNode::SerializeLoad_BeforeFlags(FArchive& Ar,
+// We need Explicit instantiations of the template function because they are only called from other translation units.
+template void FDependsNode::SerializeLoad<true>(FArchive& Ar,
+	const TUniqueFunction<FDependsNode* (int32)>& GetNodeFromSerializeIndex,
+	FLoadScratch& Scratch, FAssetRegistryVersion::Type Version);
+template void FDependsNode::SerializeLoad<false>(FArchive& Ar,
+	const TUniqueFunction<FDependsNode* (int32)>& GetNodeFromSerializeIndex,
+	FLoadScratch& Scratch, FAssetRegistryVersion::Type Version);
+
+void FDependsNode::LegacySerializeLoad_BeforeFlags(FArchive& Ar,
 	FAssetRegistryVersion::Type Version,
 	FDependsNode* PreallocatedDependsNodeDataBuffer,
 	int32 NumDependsNodes,
-	bool bSerializeDependencies,
-	uint32 HardBits,
-	uint32 SoftBits,
-	uint32 HardManageBits,
-	uint32 SoftManageBits)
+	bool bSerializeDependencies)
 {
 	Ar << Identifier;
 	SetIdentifier(Identifier);
@@ -996,48 +1222,71 @@ void FDependsNode::SerializeLoad_BeforeFlags(FArchive& Ar,
 	};
 
 	// Read the bits for each type, but don't write anything if serializing that type isn't allowed
-	SerializeNodeArray(NumHard, PackageDependencies, &PackageFlags, PackageFlagSetWidth, HardBits, true, true);
-	SerializeNodeArray(NumSoft, PackageDependencies, &PackageFlags, PackageFlagSetWidth, SoftBits, false, true);
-	SerializeNodeArray(NumName, NameDependencies, nullptr, 0, 0, true, bSerializeDependencies);
-	SerializeNodeArray(NumSoftManage, ManageDependencies, &ManageFlags, ManageFlagSetWidth, SoftManageBits,
-		true, bSerializeDependencies);
-	SerializeNodeArray(NumHardManage, ManageDependencies, &ManageFlags, ManageFlagSetWidth, HardManageBits,
-		true, bSerializeDependencies);
-	SerializeNodeArray(NumReferencers, Referencers, nullptr, 0, 0, true, true);
-
-	SetIsDependenciesInitialized(true);
-}
-
-void FDependsNode::GetPropertySetBits_BeforeFlags(uint32& HardBits,
-	uint32& SoftBits,
-	uint32& HardManageBits,
-	uint32& SoftManageBits)
-{
+	if (NumHard > 0)
 	{
+		// All legacy PackageDependencies were Game and Build. Hard had the same meaning as EDependencyProperty::Hard.
+		uint32 HardBits = 0;
 		FDependsNode::FPackageFlagSet FlagSet;
 		FlagSet.Add(PackagePropertiesToByte(
 			UE::AssetRegistry::EDependencyProperty::Hard
 			| UE::AssetRegistry::EDependencyProperty::Game | UE::AssetRegistry::EDependencyProperty::Build));
 		FlagSet.Save(&HardBits);
+		SerializeNodeArray(NumHard, PackageDependencies, &PackageFlags, PackageFlagSetWidth, HardBits, true, true);
 	}
+	if (NumSoft > 0)
 	{
+		// All legacy PackageDependencies were Game and Build. Soft had the same meaning as !EDependencyProperty::Hard.
+		uint32 SoftBits = 0;
 		FDependsNode::FPackageFlagSet FlagSet;
 		FlagSet.Add(PackagePropertiesToByte(
 			UE::AssetRegistry::EDependencyProperty::Game | UE::AssetRegistry::EDependencyProperty::Build));
 		FlagSet.Save(&SoftBits);
+		SerializeNodeArray(NumSoft, PackageDependencies, &PackageFlags, PackageFlagSetWidth, SoftBits, false, true);
 	}
-	HardManageBits = 0x1;
-	SoftManageBits = 0x0;
+	if (NumName > 0)
+	{
+		SerializeNodeArray(NumName, NameDependencies, nullptr, 0, 0, true, bSerializeDependencies);
+	}
+	if (NumSoftManage > 0)
+	{
+		// All legacy ManageDependencies were CookRule. Soft meant Indirect.
+		uint32 SoftManageBits = 0;
+		FDependsNode::FManageFlagSet FlagSet;
+		FlagSet.Add(ManagePropertiesToByte(
+			UE::AssetRegistry::EDependencyProperty::CookRule));
+		FlagSet.Save(&SoftManageBits);
+		SerializeNodeArray(NumSoftManage, ManageDependencies, &ManageFlags, ManageFlagSetWidth, SoftManageBits,
+			true, bSerializeDependencies);
+	}
+	if (NumHardManage > 0)
+	{
+		// All legacy ManageDependencies were CookRule. Hard meant Direct.
+		uint32 HardManageBits = 0;
+		FDependsNode::FManageFlagSet FlagSet;
+		FlagSet.Add(ManagePropertiesToByte(
+			UE::AssetRegistry::EDependencyProperty::Direct
+			| UE::AssetRegistry::EDependencyProperty::CookRule));
+		FlagSet.Save(&HardManageBits);
+		SerializeNodeArray(NumHardManage, ManageDependencies, &ManageFlags, ManageFlagSetWidth, HardManageBits,
+			true, bSerializeDependencies);
+	}
+	if (NumReferencers > 0)
+	{
+		SerializeNodeArray(NumReferencers, Referencers, nullptr, 0, 0, true, true);
+	}
+
+	SetIsScriptDependenciesInitialized(IsScriptPath());
 }
 
 template <uint32 FlagWidth>
-void SortDependencyList(TArray<FDependsNode*>& Dependencies, TBitArray<>* Flags)
+void SortDependencyList(TArray<FDependsNode*>& Dependencies, TBitArray<>* Flags, EAllowShrinking ShrinkPolicy)
 {
 	const int32 Num = Dependencies.Num();
 	if (Num == 0)
 	{
 		return;
 	}
+
 	FDependsNode** const DependencyData = Dependencies.GetData();
 
 	if (FlagWidth == 0)
@@ -1064,7 +1313,7 @@ void SortDependencyList(TArray<FDependsNode*>& Dependencies, TBitArray<>* Flags)
 					DependencyData[WriteIndex++] = DependencyData[ReadIndex];
 				}
 			}
-			Dependencies.SetNum(WriteIndex);
+			Dependencies.SetNum(WriteIndex, ShrinkPolicy);
 		}
 	}
 	else
@@ -1146,11 +1395,12 @@ bool FDependsNode::IsDependencyListSorted(UE::AssetRegistry::EDependencyCategory
 void FDependsNode::SetIsDependencyListSorted(UE::AssetRegistry::EDependencyCategory Category, bool bValue)
 {
 	using namespace UE::AssetRegistry;
+	const EAllowShrinking ShrinkPolicy = bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No;
 	if (!!(Category & EDependencyCategory::Package))
 	{
 		if (bValue && PackageIsSorted == 0)
 		{
-			SortDependencyList<PackageFlagWidth>(PackageDependencies, &PackageFlags);
+			SortDependencyList<PackageFlagWidth>(PackageDependencies, &PackageFlags, ShrinkPolicy);
 		}
 		PackageIsSorted = bValue ? 1 : 0;
 	}
@@ -1158,7 +1408,7 @@ void FDependsNode::SetIsDependencyListSorted(UE::AssetRegistry::EDependencyCateg
 	{
 		if (bValue && SearchableNameIsSorted == 0)
 		{
-			SortDependencyList<SearchableNameFlagWidth>(NameDependencies, nullptr);
+			SortDependencyList<SearchableNameFlagWidth>(NameDependencies, nullptr, ShrinkPolicy);
 		}
 		SearchableNameIsSorted = bValue ? 1 : 0;
 	}
@@ -1166,7 +1416,7 @@ void FDependsNode::SetIsDependencyListSorted(UE::AssetRegistry::EDependencyCateg
 	{
 		if (bValue && ManageIsSorted == 0)
 		{
-			SortDependencyList<ManageFlagWidth>(ManageDependencies, &ManageFlags);
+			SortDependencyList<ManageFlagWidth>(ManageDependencies, &ManageFlags, ShrinkPolicy);
 		}
 		ManageIsSorted = bValue ? 1 : 0;
 	}
@@ -1181,17 +1431,18 @@ void FDependsNode::SetIsReferencersSorted(bool bValue)
 {
 	if (bValue && ReferencersIsSorted == 0)
 	{
-		SortDependencyList<0>(Referencers, nullptr);
+		const EAllowShrinking ShrinkPolicy = bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No;
+		SortDependencyList<0>(Referencers, nullptr, ShrinkPolicy);
 	}
 	ReferencersIsSorted = bValue ? 1 : 0;
 }
 
-bool FDependsNode::IsDependenciesInitialized() const
+bool FDependsNode::IsScriptDependenciesInitialized() const
 {
 	return DependenciesInitialized;
 }
 
-void FDependsNode::SetIsDependenciesInitialized(bool bValue)
+void FDependsNode::SetIsScriptDependenciesInitialized(bool bValue)
 {
 	DependenciesInitialized = bValue ? 1 : 0;
 }

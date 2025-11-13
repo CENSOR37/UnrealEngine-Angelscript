@@ -6,6 +6,7 @@
 #include "Logging/LogMacros.h"
 #include "Templates/SharedPointer.h"
 #include "Internationalization/Text.h"
+#include "Internationalization/TextChar.h"
 #include "Internationalization/TextChronoFormatter.h"
 #include "Internationalization/TextTransformer.h"
 #include "Internationalization/Internationalization.h"
@@ -95,12 +96,69 @@ FString FTextTransformer::ToUpper(const FString& InStr)
 	return ICUUtilities::ConvertString(ICUUtilities::ConvertString(InStr).toUpper());
 }
 
-bool FText::IsWhitespace(const TCHAR Char)
+bool FTextChar::IsAlpha(const UTF32CHAR Codepoint)
 {
-	// TCHAR should either be UTF-16 or UTF-32, so we should be fine to cast it to a UChar32 for the whitespace
-	// check, since whitespace is never a pair of UTF-16 characters
-	const UChar32 ICUChar = static_cast<UChar32>(Char);
-	return u_isWhitespace(ICUChar) != 0;
+	return u_isalpha(Codepoint) != 0;
+}
+
+bool FTextChar::IsGraph(const UTF32CHAR Codepoint)
+{
+	return u_isgraph(Codepoint) != 0;
+}
+
+bool FTextChar::IsPrint(const UTF32CHAR Codepoint)
+{
+	return u_isprint(Codepoint) != 0;
+}
+
+bool FTextChar::IsPunct(const UTF32CHAR Codepoint)
+{
+	return u_ispunct(Codepoint) != 0;
+}
+
+bool FTextChar::IsAlnum(const UTF32CHAR Codepoint)
+{
+	return u_isalnum(Codepoint) != 0;
+}
+
+bool FTextChar::IsDigit(const UTF32CHAR Codepoint)
+{
+	return u_isdigit(Codepoint) != 0;
+}
+
+bool FTextChar::IsHexDigit(const UTF32CHAR Codepoint)
+{
+	return u_isxdigit(Codepoint) != 0;
+}
+
+bool FTextChar::IsControl(const UTF32CHAR Codepoint)
+{
+	return u_iscntrl(Codepoint) != 0;
+}
+
+bool FTextChar::IsWhitespace(const UTF32CHAR Codepoint)
+{
+	return u_isWhitespace(Codepoint) != 0;
+}
+
+bool FTextChar::IsUpper(const UTF32CHAR Codepoint)
+{
+	return u_isupper(Codepoint) != 0;
+}
+
+bool FTextChar::IsLower(const UTF32CHAR Codepoint)
+{
+	return u_islower(Codepoint) != 0;
+}
+
+UTF32CHAR FTextChar::ToLower(const UTF32CHAR Codepoint)
+{
+	return u_tolower(Codepoint);
+}
+
+UTF32CHAR FTextChar::ToUpper(const UTF32CHAR Codepoint)
+{
+	return u_toupper(Codepoint);
 }
 
 int32 FTextComparison::CompareTo( const FString& A, const FString& B, const ETextComparisonLevel::Type ComparisonLevel )
@@ -179,14 +237,6 @@ FText::FSortPredicate::FSortPredicate(const ETextComparisonLevel::Type Compariso
 bool FText::FSortPredicate::operator()(const FText& A, const FText& B) const
 {
 	return Implementation->Compare(A, B);
-}
-
-bool FUnicodeChar::CodepointToString(const uint32 InCodepoint, FString& OutString)
-{
-	icu::UnicodeString CodepointString;
-	CodepointString.setTo((UChar32)InCodepoint);
-	ICUUtilities::ConvertString(CodepointString, OutString);
-	return true;
 }
 
 namespace TextBiDi

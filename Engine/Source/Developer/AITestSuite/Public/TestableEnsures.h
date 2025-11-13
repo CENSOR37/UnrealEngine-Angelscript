@@ -16,12 +16,18 @@ namespace UE::AITestSuite
 }
 
 #define AITEST_SCOPED_CHECK(PartialTextToExpect, NumOccurrences) \
-	GetTestRunner().AddExpectedError(PartialTextToExpect, EAutomationExpectedErrorFlags::Contains, NumOccurrences); \
+	GetTestRunner().AddExpectedErrorPlain(PartialTextToExpect, EAutomationExpectedErrorFlags::Contains, NumOccurrences); \
 	ON_SCOPE_EXIT \
 	{ \
 		--UE::AITestSuite::TestsInProgress; \
+		FAutomationTestExecutionInfo ExecutionInfo; \
+		GetTestRunner().GetExecutionInfo(ExecutionInfo); \
+		if (ExecutionInfo.GetWarningTotal() + ExecutionInfo.GetWarningTotal() > 0) \
+		{ \
+			UE::AITestSuite::ConditionallyBreakOnTestFail(); \
+		} \
 	}; \
-	++UE::AITestSuite::TestsInProgress \
+	++UE::AITestSuite::TestsInProgress
 
 #define testableEnsureMsgf(InExpression, InFormat, ... ) \
 	(LIKELY(!!(InExpression)) || ([&]() \

@@ -1127,7 +1127,7 @@ bool FSceneRenderState::SetupRayTracingScene(FRDGBuilder& GraphBuilder, FSceneUn
 						TArray<FMeshBatch> MeshBatches = Landscape.GetMeshBatchesForGBufferRendering(0);
 						ensure(MeshBatches.Num() == 1);
 
-						uint32 SegmentCount = MeshBatches.Num();
+						const uint32 SegmentCount = Landscape.SectionRayTracingStates[SubSectionIdx]->Geometry.Initializer.Segments.Num();
 						FRayTracingSBTAllocation* SBTAllocation = RayTracingSBT.AllocateDynamicRange(ERayTracingShaderBindingLayerMask::Base, SegmentCount);
 						RayTracingNumSegments += SegmentCount;
 
@@ -1147,12 +1147,12 @@ bool FSceneRenderState::SetupRayTracingScene(FRDGBuilder& GraphBuilder, FSceneUn
 						MeshBatches[0].Elements[0].MinVertexIndex = 0;
 						MeshBatches[0].Elements[0].MaxVertexIndex = 0;
 
-						for (int32 SegmentIndex = 0; SegmentIndex < MeshBatches.Num(); SegmentIndex++)
+						for (const FMeshBatch& MeshBatch : MeshBatches)
 						{
-							FDynamicRayTracingMeshCommandContext CommandContext(DynamicRayTracingMeshCommandStorage, DynamicRTShaderBindings, RayTracingInstance.GeometryRHI, SegmentIndex, SBTAllocation);
+							FDynamicRayTracingMeshCommandContext CommandContext(DynamicRayTracingMeshCommandStorage, DynamicRTShaderBindings, RayTracingInstance.GeometryRHI, MeshBatch.SegmentIndex, SBTAllocation);
 							FLightmapRayTracingMeshProcessor RayTracingMeshProcessor(&CommandContext);
 
-							RayTracingMeshProcessor.AddMeshBatch(MeshBatches[SegmentIndex], 1, nullptr);
+							RayTracingMeshProcessor.AddMeshBatch(MeshBatch, 1, nullptr);
 						}
 
 						FRayTracingMaskAndStatus RayTracingMaskAndStatus;
@@ -1211,6 +1211,13 @@ bool FSceneRenderState::SetupRayTracingScene(FRDGBuilder& GraphBuilder, FSceneUn
 
 			FRWBufferStructured InstanceBuffer;
 			InstanceBuffer.Initialize(RHICmdList, TEXT("LightmassRayTracingInstanceBuffer"), GRHIRayTracingInstanceDescriptorSize, SceneInitializer.MaxNumInstances);
+			
+			FRWBufferStructured HitGroupContributionsBuffer;
+			
+			if(GRHIGlobals.RayTracing.RequiresSeparateHitGroupContributionsBuffer)
+			{
+				HitGroupContributionsBuffer.Initialize(RHICmdList, TEXT("LightmassRayTracingHitGroupBuffer"), 4, SceneInitializer.MaxNumInstances);
+			}
 
 			RayTracingInstanceBufferBuilder.FillRayTracingInstanceUploadBuffer(RHICmdList);
 			RayTracingInstanceBufferBuilder.FillAccelerationStructureAddressesBuffer(RHICmdList);
@@ -1220,6 +1227,7 @@ bool FSceneRenderState::SetupRayTracingScene(FRDGBuilder& GraphBuilder, FSceneUn
 				nullptr,
 				nullptr,
 				InstanceBuffer.UAV,
+				GRHIGlobals.RayTracing.RequiresSeparateHitGroupContributionsBuffer ? HitGroupContributionsBuffer.UAV : nullptr,
 				SceneInitializer.MaxNumInstances,
 				/*bCompactOutput*/ false,
 				nullptr,
@@ -1235,6 +1243,13 @@ bool FSceneRenderState::SetupRayTracingScene(FRDGBuilder& GraphBuilder, FSceneUn
 				BuildParams.ScratchBufferOffset = 0;
 				BuildParams.InstanceBuffer = InstanceBuffer.Buffer;
 				BuildParams.InstanceBufferOffset = 0;
+				
+				if(GRHIGlobals.RayTracing.RequiresSeparateHitGroupContributionsBuffer)
+				{
+					BuildParams.HitGroupContributionsBuffer = HitGroupContributionsBuffer.Buffer;
+					BuildParams.HitGroupContributionsBufferOffset = 0;
+				}
+				
 				BuildParams.ReferencedGeometries = RayTracingInstanceBufferBuilder.GetReferencedGeometries();
 				BuildParams.NumInstances = RayTracingInstanceBufferBuilder.GetMaxNumInstances();
 

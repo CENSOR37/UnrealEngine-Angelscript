@@ -573,8 +573,15 @@ bool LocalizationCommandletTasks::ReportLoadedAudioAssets(const TArray<ULocaliza
 					continue;
 				}
 
+				// Need to check for both UE and Verse style identifiers, as both may be in use
 				DialogueWavePathsToTest.Add(RootAssetPath / TEXT("L10N") / Culture);
 				SoundWavePathsToTest.Add(RootAssetPath / TEXT("L10N") / Culture / Target->Settings.ImportDialogueSettings.ImportedDialogueFolder);
+				if (const FString VerseIdentifier = FCulture::CultureNameToVerseIdentifier(Culture);
+					VerseIdentifier != Culture)
+				{
+					DialogueWavePathsToTest.Add(RootAssetPath / TEXT("L10N") / VerseIdentifier);
+					SoundWavePathsToTest.Add(RootAssetPath / TEXT("L10N") / VerseIdentifier / Target->Settings.ImportDialogueSettings.ImportedDialogueFolder);
+				}
 			}
 		}
 

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Async/TransactionallySafeMutex.h"
 #include "Misc/ScopeLock.h"
 #include "Util/GridIndexing3.h"
 
@@ -32,8 +33,8 @@ class TPointHashGrid3
 {
 private:
 	TMultiMap<FVector3i, PointDataType> Hash;
-	FCriticalSection CriticalSection;
-	TScaleGridIndexer3<RealType> Indexer;
+	FTransactionallySafeMutex Mutex;
+	TWrapAroundGridIndexer3<RealType> Indexer;
 	PointDataType InvalidValue;
 
 public:
@@ -81,7 +82,7 @@ public:
 	{
 		FVector3i idx = Indexer.ToGrid(Position);
 		{
-			FScopeLock Lock(&CriticalSection);
+			UE::TScopeLock Lock(Mutex);
 			Hash.Add(idx, Value);
 		}
 	}
@@ -108,7 +109,7 @@ public:
 	{
 		FVector3i idx = Indexer.ToGrid(Position);
 		{
-			FScopeLock Lock(&CriticalSection);
+			UE::TScopeLock Lock(Mutex);
 			return Hash.RemoveSingle(idx, Value) > 0;
 		}
 	}
@@ -136,7 +137,7 @@ public:
 	{
 		FVector3i Idx = Indexer.ToGrid(Position);
 		{
-			FScopeLock Lock(&CriticalSection);
+			UE::TScopeLock Lock(Mutex);
 			return !Hash.Contains(Idx);
 		}
 	}
@@ -171,12 +172,12 @@ public:
 		}
 		bool bWasAtOldPos;
 		{
-			FScopeLock Lock(&CriticalSection);
+			UE::TScopeLock Lock(Mutex);
 			bWasAtOldPos = Hash.RemoveSingle(old_idx, Value) > 0;
 		}
 		check(bWasAtOldPos);
 		{
-			FScopeLock Lock(&CriticalSection);
+			UE::TScopeLock Lock(Mutex);
 			Hash.Add(new_idx, Value);
 		}
 		return;
@@ -410,27 +411,17 @@ private:
 			SearchRadius = FMath::Sqrt(MinDistSq);
 		}
 
-		FVector3i min_idx = Indexer.ToGrid(QueryPoint - SearchRadius * TVector<RealType>::One());
-		FVector3i max_idx = Indexer.ToGrid(QueryPoint + SearchRadius * TVector<RealType>::One());
-
-		for (int zi = min_idx.Z; zi <= max_idx.Z; zi++)
+		Indexer.IterateAcrossBounds(
+			QueryPoint - SearchRadius * TVector<RealType>::One(),
+			QueryPoint + SearchRadius * TVector<RealType>::One(), [&CenterIdx, &SearchCell](const FVector3i& Idx)
 		{
-			for (int yi = min_idx.Y; yi <= max_idx.Y; yi++)
+			if (Idx == CenterIdx)
 			{
-				for (int xi = min_idx.X; xi <= max_idx.X; xi++)
-				{
-					FVector3i Idx(xi, yi, zi);
-					if (Idx != CenterIdx)
-					{
-						bool bFound = SearchCell(Idx);
-						if (bEarlyOut && bFound)
-						{
-							return TPair<PointDataType, RealType>(Nearest, MinDistSq);
-						}
-					}
-				}
+				return true; // continue
 			}
-		}
+			bool bFound = SearchCell(Idx);
+			return !(bEarlyOut && bFound);
+		});
 
 		if (Nearest == GetInvalidValue())
 		{

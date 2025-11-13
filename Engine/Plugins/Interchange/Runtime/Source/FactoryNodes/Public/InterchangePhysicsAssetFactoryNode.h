@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Nodes/InterchangeBaseNodeContainer.h"
 #include "Nodes/InterchangeFactoryBaseNode.h"
+#include "Templates/SubclassOf.h"
 
 #if WITH_ENGINE
 #include "Animation/Skeleton.h"
@@ -146,7 +147,7 @@ private:
 	
 protected:
 #if WITH_ENGINE
-	TSubclassOf<UPhysicsAsset> AssetClass = nullptr;
+	TSubclassOf<UPhysicsAsset> AssetClass;
 #endif
 	bool bIsNodeClassInitialized = false;
 };

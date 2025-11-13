@@ -150,7 +150,7 @@ namespace UE::RivermaxMedia
 			TArray<char> SDP;
 			// TODO: Similar to Output stream creation, input streams should be created from the supplied SDP.
 			//UE::RivermaxMediaUtils::Private::StreamOptionsToSDPDescription(Options, SDP);
-			InputStream = Module->CreateInputStream(UE::RivermaxCore::ERivermaxStreamType::VIDEO_2110_20_STREAM, SDP);
+			InputStream = Module->CreateInputStream(UE::RivermaxCore::ERivermaxStreamType::ST2110_20, SDP);
 		}
 
 		// If we are not following the stream resolution, make it the video track format and then reset to go through a format change once
@@ -655,8 +655,7 @@ namespace UE::RivermaxMedia
 			}
 
 			const FIntPoint ProcessedOutputDimension = { (int32)SourceBufferDesc.NumberOfElements, 1 };
-			const FIntVector GroupCountUnclamped = FComputeShaderUtils::GetGroupCount(SourceBufferDesc.NumberOfElements, 64);
-			const FIntVector GroupCount = GroupCountUnclamped.ComponentMin(GRHIGlobals.MaxDispatchThreadGroupsPerDimension);
+			const FIntVector GroupCount = UE::RivermaxMediaUtils::Private::GetComputeShaderGroupCount(SourceBufferDesc.NumberOfElements);
 			FGlobalShaderMap* GlobalShaderMap = GetGlobalShaderMap(GMaxRHIFeatureLevel);
 
 			//Configure shader and add conversion pass based on desired pixel format

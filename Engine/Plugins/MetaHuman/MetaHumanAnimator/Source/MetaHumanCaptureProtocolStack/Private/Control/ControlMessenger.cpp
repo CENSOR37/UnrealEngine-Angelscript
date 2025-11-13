@@ -39,6 +39,7 @@ bool FKeepAliveCounter::HasReached(uint16 InBound)
 	return false;
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 const TCHAR* FControlMessenger::HandshakeSessionId = TEXT("handshake");
 FControlMessenger::FControlMessenger()
     : SessionId(HandshakeSessionId)
@@ -68,9 +69,7 @@ TProtocolResult<void> FControlMessenger::Start(const FString& InServerIp, const 
 	if (!Communication.IsRunning())
 	{
 		CPS_CHECK_VOID_RESULT(Communication.Init());
-
 		Communication.SetReceiveHandler(FControlCommunication::FOnPacketReceived::CreateRaw(this, &FControlMessenger::MessageHandler));
-
 		CPS_CHECK_VOID_RESULT(Communication.Start(InServerIp, InServerPort));
 	}
 
@@ -79,8 +78,8 @@ TProtocolResult<void> FControlMessenger::Start(const FString& InServerIp, const 
 
 TProtocolResult<void> FControlMessenger::Stop()
 {
-	if (Communication.IsRunning()) {
-
+	if (Communication.IsRunning())
+	{
 		CPS_CHECK_VOID_RESULT(Communication.Stop());
 
 		if (KeepAliveTimer.IsValid())
@@ -105,7 +104,6 @@ TProtocolResult<void> FControlMessenger::StartSession()
     if (SessionId != Response.GetResult().GetSessionId())
     {
         SessionId = Response.GetResult().GetSessionId();
-
         if (KeepAliveTimer.IsValid())
         {
             StopKeepAliveTimer();
@@ -160,7 +158,6 @@ void FControlMessenger::KeepAlive()
 void FControlMessenger::MessageHandler(FControlPacket InPacket)
 {
     TProtocolResult<FControlMessage> DeserializeResult = FControlMessage::Deserialize(InPacket);
-
     if (DeserializeResult.IsError())
     {
         FCaptureProtocolError DeserializeError = DeserializeResult.ClaimError();
@@ -211,7 +208,6 @@ void FControlMessenger::MessageHandler(FControlPacket InPacket)
             }
 
             TSharedPtr<FControlUpdate> Update = UpdateCreateResult.ClaimResult();
-
             TProtocolResult<void> ParseResult = Update->Parse(Message.GetBody());
             if (ParseResult.IsError())
             {
@@ -261,3 +257,5 @@ void FControlMessenger::OnAsyncRequestProcess(FAsyncRequestDelegate InAsyncDeleg
 {
 	InAsyncDelegate.ExecuteIfBound();
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+

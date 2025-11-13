@@ -30,6 +30,7 @@ static void PrepareMeshMaterialShaderCompileJob(EShaderPlatform Platform,
 	ShaderEnvironment.TargetPlatform = MaterialEnvironment->TargetPlatform;
 	NewJob->bIsDefaultMaterial = Material->IsDefaultMaterial();
 	NewJob->bIsGlobalShader = false;
+	NewJob->bBypassCache = Material->IsPreview() || !Material->IsPersistent();
 
 	if (IsShaderDevelopmentModeEnabled())
 	{
@@ -42,7 +43,7 @@ static void PrepareMeshMaterialShaderCompileJob(EShaderPlatform Platform,
 	check(VertexFactoryType);
 	VertexFactoryType->ModifyCompilationEnvironment(FVertexFactoryShaderPermutationParameters(Platform, MaterialParameters, VertexFactoryType, ShaderType, PermutationFlags), ShaderEnvironment);
 
-	Material->SetupExtraCompilationSettings(Platform, NewJob->Input.ExtraSettings);
+	Material->SetupExtraCompilationSettings(NewJob->Input.ExtraSettings);
 
 	//update material shader stats
 	UpdateMaterialShaderCompilingStats(Material);

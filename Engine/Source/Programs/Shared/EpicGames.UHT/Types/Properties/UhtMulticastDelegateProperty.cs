@@ -3,6 +3,7 @@
 using System.Text;
 using System.Text.Json.Serialization;
 using EpicGames.Core;
+using EpicGames.UHT.Exporters.CodeGen;
 using EpicGames.UHT.Tables;
 using EpicGames.UHT.Tokenizer;
 using EpicGames.UHT.Utils;
@@ -67,9 +68,10 @@ namespace EpicGames.UHT.Types
 		}
 
 		/// <inheritdoc/>
-		public override void CollectReferencesInternal(IUhtReferenceCollector collector, bool templateProperty)
+		public override void CollectReferencesInternal(IUhtReferenceCollector collector, bool addForwardDeclarations, bool isTemplateProperty)
 		{
-			collector.AddCrossModuleReference(Function, true);
+			base.CollectReferencesInternal(collector, addForwardDeclarations, isTemplateProperty);
+			collector.AddCrossModuleReference(Function, UhtSingletonType.Registered);
 		}
 
 		/// <inheritdoc/>

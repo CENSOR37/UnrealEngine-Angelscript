@@ -15,16 +15,13 @@ class FVulkanDevice;
 class FVulkanUniformBuffer;
 class FVulkanViewport;
 class FVulkanPayload;
+class FVulkanSemaphore;
 class FVulkanTexture;
 class IHeadMountedDisplayVulkanExtensions;
 class FVulkanThread;
 struct FRHITransientHeapAllocation;
 struct FVulkanPlatformCommandList;
 
-namespace VulkanRHI
-{
-	class FSemaphore;
-};
 
 struct FOptionalVulkanInstanceExtensions
 {
@@ -179,12 +176,13 @@ public:
 	};
 
 	FCreateTextureResult BeginCreateTextureInternal(const FRHITextureCreateDesc& CreateDesc, const FRHITransientHeapAllocation* InTransientHeapAllocation);
-	FVulkanTexture* FinalizeCreateTextureInternal(FRHICommandListBase& RHICmdList, FCreateTextureResult CreateResult, TConstArrayView<uint8> InitialData);
+	FVulkanTexture* FinalizeCreateTextureInternal(FRHICommandListBase& RHICmdList, FCreateTextureResult CreateResult);
 
-	FVulkanTexture* CreateTextureInternal(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc, TConstArrayView<uint8> InitialData);
+	FVulkanTexture* CreateTextureInternal(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc);
 	FVulkanTexture* CreateTextureInternal(const FRHITextureCreateDesc& CreateDesc, const FRHITransientHeapAllocation& InTransientHeapAllocation);
 
-	virtual FTextureRHIRef RHICreateTexture(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc) final override;
+	[[nodiscard]] virtual FRHITextureInitializer RHICreateTextureInitializer(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc);
+
 	virtual FTextureRHIRef RHIAsyncCreateTexture2D(uint32 SizeX, uint32 SizeY, uint8 Format, uint32 NumMips, ETextureCreateFlags Flags, ERHIAccess InResourceState, void** InitialMipData, uint32 NumInitialMips, const TCHAR* DebugName, FGraphEventRef& OutCompletionEvent) final override;
 	virtual uint32 RHIComputeMemorySize(FRHITexture* TextureRHI) final override;
 	virtual FTextureRHIRef RHIAsyncReallocateTexture2D(FRHITexture* Texture2D, int32 NewMipCount, int32 NewSizeX, int32 NewSizeY, FThreadSafeCounter* RequestStatus) final override;
@@ -201,7 +199,6 @@ public:
 		InternalUpdateTexture3D(RHICmdList, Texture, MipIndex, UpdateRegion, SourceRowPitch, SourceDepthPitch, SourceData);
 	}
 	virtual void RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHITexture* Texture, const TCHAR* Name) final override;
-	virtual void RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHIUnorderedAccessView* UnorderedAccessViewRHI, const TCHAR* Name) final override;
 	virtual void RHIReadSurfaceData(FRHITexture* Texture, FIntRect Rect, TArray<FColor>& OutData, FReadSurfaceDataFlags InFlags) final override;
 	virtual void RHIReadSurfaceData(FRHITexture* Texture, FIntRect Rect, TArray<FLinearColor>& OutData, FReadSurfaceDataFlags InFlags) final override;
 	virtual void RHIMapStagingSurface(FRHITexture* Texture, FRHIGPUFence* Fence, void*& OutData, int32& OutWidth, int32& OutHeight, uint32 GPUIndex = 0) final override;
@@ -217,7 +214,7 @@ public:
 	virtual FTextureRHIRef RHIGetViewportBackBuffer(FRHIViewport* Viewport) final override;
 	virtual void RHIAliasTextureResources(FTextureRHIRef& DestTexture, FTextureRHIRef& SrcTexture) final override;
 	virtual FTextureRHIRef RHICreateAliasedTexture(FTextureRHIRef& SourceTexture) final override;
-	virtual void RHIAdvanceFrameForGetViewportBackBuffer(FRHIViewport* Viewport) final override;
+	virtual void RHIAdvanceFrameForGetViewportBackBuffer(FRHIViewport* Viewport, bool bPresent) final override;
 	virtual void RHIFlushResources() final override;
 	virtual FViewportRHIRef RHICreateViewport(void* WindowHandle, uint32 SizeX, uint32 SizeY, bool bIsFullscreen, EPixelFormat PreferredPixelFormat) final override;
 	virtual void RHIResizeViewport(FRHIViewport* Viewport, uint32 SizeX, uint32 SizeY, bool bIsFullscreen) final override;
@@ -263,7 +260,8 @@ public:
 	virtual FUnorderedAccessViewRHIRef RHICreateUnorderedAccessView(class FRHICommandListBase& RHICmdList, FRHIViewableResource* Resource, FRHIViewDesc const& ViewDesc) final override;
 
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-	virtual FRHIResourceCollectionRef RHICreateResourceCollection(FRHICommandListBase& RHICmdList, TConstArrayView<FRHIResourceCollectionMember> InMembers) final;
+	virtual FRHIResourceCollectionRef RHICreateResourceCollection(FRHICommandListBase& RHICmdList, TConstArrayView<FRHIResourceCollectionMember> InMembers) final override;
+	virtual void RHIUpdateResourceCollection(FRHICommandListBase& RHICmdList, FRHIResourceCollection* InResourceCollection, uint32 InStartIndex, TConstArrayView<FRHIResourceCollectionMember> InMemberUpdates) final override;
 #endif
 
 	virtual FRayTracingAccelerationStructureSize RHICalcRayTracingSceneSize(const FRayTracingSceneInitializer& Initializer) final override;
@@ -330,9 +328,12 @@ public:
 
 	static void SavePipelineCache();
 
+	void ProcessInterruptQueueUntil(FVulkanSyncPointRef SyncPoint);
 	void ProcessInterruptQueueUntil(FGraphEvent* GraphEvent);
 	void EnqueueEndOfPipeTask(TUniqueFunction<void()> TaskFunc, TUniqueFunction<void(FVulkanPayload&)> ModifyPayloadCallback = {});
 	void CompletePayload(FVulkanPayload* Payload);
+
+	TOptional<uint64> ExternalGPUTime;
 
 	// Returns true if the calling thread is the interrupt thread
 	// (or acting as the interrupt thread when USE_INTERRUPT_THREAD is zero).
@@ -340,7 +341,19 @@ public:
 
 	// Called when the GPU has crashed. This function will not return.
 	void ProcessInterruptQueueOnGPUCrash();
-	void TerminateOnGPUCrash();
+	void TerminateOnGPUCrash(const TCHAR* Message);
+
+	bool HasInterruptThread() const
+	{
+		return (InterruptThread != nullptr);
+	}
+
+	bool HasSubmissionThread() const
+	{
+		return (SubmissionThread != nullptr);
+	}
+
+	void KickSubmissionThread(bool bForce = false);
 
 protected:
 	void InitializeSubmissionPipe();
@@ -348,7 +361,6 @@ protected:
 	bool ProcessSubmissionQueue();
 	bool ProcessInterruptQueue();
 	bool WaitAndProcessInterruptQueue();
-	void KickSubmissionThread();
 	void KickInterruptThread();
 
 #if RHI_NEW_GPU_PROFILER
@@ -366,7 +378,7 @@ protected:
 	FVulkanThread* SubmissionThread = nullptr;
 	FCriticalSection InterruptCS;
 	FVulkanThread* InterruptThread = nullptr;
-	VulkanRHI::FSemaphore* CPUTimelineSemaphore = nullptr;  // used to wake up interrupt thread from CPU
+	FVulkanSemaphore* CPUTimelineSemaphore = nullptr;  // used to wake up interrupt thread from CPU
 	std::atomic<uint64> CPUTimelineSemaphoreValue = 1;
 	TQueue<FVulkanPlatformCommandList*, EQueueMode::Mpsc> PendingPayloadsForSubmission;
 	TMap<VkSemaphore, FBinarySemaphoreSignalInfo> SignaledSemaphores;
@@ -385,9 +397,6 @@ protected:
 
 	/** A list of all viewport RHIs that have been created. */
 	TArray<FVulkanViewport*> Viewports;
-
-	/** The viewport which is currently being drawn. */
-	TRefCountPtr<FVulkanViewport> DrawingViewport;
 
 	void CreateInstance();
 	void SelectDevice();

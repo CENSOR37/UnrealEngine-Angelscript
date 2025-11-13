@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "Async/TransactionallySafeMutex.h"
 #include "BoxTypes.h"
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
@@ -120,6 +121,10 @@ public:
 	using FPokeTriangleInfo = DynamicMeshInfo::FPokeTriangleInfo;
 	using FVertexSplitInfo  = DynamicMeshInfo::FVertexSplitInfo;
 
+	// Inline-allocator array types optionally used for mesh queries, to reduce heap allocations
+	using FLocalIntArray = TArray<int32, TInlineAllocator<8>>;
+	using FLocalBoolArray = TArray<bool, TInlineAllocator<8>>;
+
 	struct FEdge
 	{
 		FIndex2i Vert;
@@ -193,15 +198,78 @@ protected:
 	/** Extended Attributes for the Mesh (UV layers, Hard Normals, additional Polygroup Layers, etc) */
 	TUniquePtr<FDynamicMeshAttributeSet> AttributeSet{};
 
-	/** 
-	 * Enable/Disable updating of ShapeChangeStamp. This can be problematic in multi-threaded contexts so it is disabled by default. 
-	 * In fact, it is not suggested that these be used at all (see commment for SetShapeChangeStampEnabled).
-	 */
+protected:
+	UE_DEPRECATED(5.7, "bEnableShapeChangeStamp is no longer used. Use SetShapeChangeStampEnabled and HasShapeChangeStampEnabled instead.") 
 	bool bEnableShapeChangeStamp = false;
-	/** If bEnableShapeChangeStamp=true, The shape change stamp is incremented any time a function that modifies the mesh shape or topology is called */
-	std::atomic<uint32> ShapeChangeStamp = 1;
-	/** The topology change stamp is incremented any time a function that modifies the mesh topology is called */
-	std::atomic<uint32> TopologyChangeStamp = 1;
+	
+	UE_DEPRECATED(5.7, "ShapeChangeStamp is no longer used. Use GetShapeChangeStamp or UpdateChangeStamps instead.") 
+	std::atomic<uint32> ShapeChangeStamp = 0;
+	UE_DEPRECATED(5.7, "TopologyChangeStamp is no longer used. Use GetTopologyChangeStamp or UpdateChangeStamps instead.") 
+	std::atomic<uint32> TopologyChangeStamp = 0;
+
+private:
+	struct FChangeStamp
+	{
+		explicit FChangeStamp(bool bInIsEnabled)
+			: bIsEnabled(bInIsEnabled)
+		{
+		}
+
+		UE_NONCOPYABLE(FChangeStamp);
+
+		/** Enable/disable this change stamp. */
+		bool bIsEnabled = false;
+
+		/** Guards `Value`. */
+		mutable FTransactionallySafeMutex Mutex;
+
+		/** The change stamp is incremented when modifications occur, if `bIsEnabled` is set. It's guarded by `Mutex`. */
+		uint32 Value = 1;
+
+		/** Updates the change stamp in an thread-safe, transactionally-safe way. Does nothing if `bIsEnabled` is not set. */
+		void IncrementIfEnabled()
+		{
+			if (bIsEnabled)
+			{
+				Mutex.Lock();
+				++Value;
+				Mutex.Unlock();
+			}
+		}
+
+		/** Overwrites the change stamp in an thread-safe, transactionally-safe way. Does nothing if `bIsEnabled` is not set. */
+		void Set(uint32 NewValue)
+		{
+			if (bIsEnabled)
+			{
+				Mutex.Lock();
+				Value = NewValue;
+				Mutex.Unlock();
+			}
+		}
+
+		/** Returns the current change value in a thread-safe, transactionally-safe way. Returns 1 if `bIsEnabled` is not set. */
+		uint32 GetValue() const
+		{
+			uint32 Result = 1; 
+
+			if (bIsEnabled)
+			{
+				Mutex.Lock();
+				Result = Value;
+				Mutex.Unlock();
+			}
+
+			return Result;
+		}
+	};
+
+	// Shape change tracking can be problematic in multi-threaded contexts so they're disabled by default. 
+	// In fact, it is not suggested that these be used at all. (See comment for SetShapeChangeStampEnabled.)
+	FChangeStamp ChangeStampShape{/*bIsEnabled=*/ false};
+
+	// Topological change tracking is enabled by default.
+	FChangeStamp ChangeStampTopology{/*bIsEnabled=*/ true};
 
 public:
 	/** Default constructor */
@@ -416,48 +484,65 @@ public:
 	 */
 	void SetShapeChangeStampEnabled(bool bEnabled)
 	{
-		bEnableShapeChangeStamp = bEnabled;
+		ChangeStampShape.bIsEnabled = bEnabled;
 	}
 
-	/** @return true if Shape ChangeStamp is enabled (disabled by default) */
+	/** Enable/disable incrementing of the TopologyChangeStamp. */
+	void SetTopologyChangeStampEnabled(bool bEnabled)
+	{
+		ChangeStampTopology.bIsEnabled = bEnabled;
+	}
+
+	/** @return true if shape ChangeStamp is enabled (disabled by default) */
 	bool HasShapeChangeStampEnabled() const
 	{
-		return bEnableShapeChangeStamp;
+		return ChangeStampShape.bIsEnabled;
+	}
+
+	/** @return true if topology ChangeStamp is enabled (disabled by default) */
+	bool HasTopologyChangeStampEnabled() const
+	{
+		return ChangeStampTopology.bIsEnabled;
 	}
 
 	/** Increment the specified ChangeStamps, if they are enabled. Thread-safe. */
 	void UpdateChangeStamps(bool bShapeChange, bool bTopologyChange)
 	{
-		if (bEnableShapeChangeStamp && (bShapeChange || bTopologyChange))
+		if (bShapeChange || bTopologyChange)
 		{
-			ShapeChangeStamp++;		// atomic increment
+			ChangeStampShape.IncrementIfEnabled();
 		}
 		if (bTopologyChange)
 		{
-			TopologyChangeStamp++;	// atomic increment
+			ChangeStampTopology.IncrementIfEnabled();
 		}
 	}
 
-	/** ShapeChangeStamp is incremented any time a mesh vertex position is changed or the mesh topology is modified, if bEnableShapeChangeStamp=true */
+	/** 
+	 * Returns the current ShapeChangeStamp. This is incremented any time a mesh vertex position is changed _or_ the mesh topology is modified. 
+	 * Change stamps are disabled by default.
+	 */
 	inline uint32 GetShapeChangeStamp() const
 	{
-		ensureMsgf(bEnableShapeChangeStamp, TEXT("ShapeChange Tracking is not enabled on this mesh. Use SetShapeChangeStampEnabled() to enable, or use GetChangeStamp() to avoid this ensure."));
-		return ShapeChangeStamp;
+		ensureMsgf(ChangeStampShape.bIsEnabled, TEXT("Shape change tracking is not enabled on this mesh. Use SetShapeChangeStampEnabled() to enable."));
+		return ChangeStampShape.GetValue();
 	}
 
-	/** TopologyChangeStamp is incremented when the mesh topology is modified */
+	/** 
+	 * Returns the current TopologyChangeStamp. This is incremented when the mesh topology is modified. 
+	 * Change stamps are disabled by default. 
+	 */
 	inline uint32 GetTopologyChangeStamp() const
 	{
-		return TopologyChangeStamp;
+		ensureMsgf(ChangeStampTopology.bIsEnabled, TEXT("Topology change tracking is not enabled on this mesh. Use SetTopologyChangeStampEnabled() to enable."));
+		return ChangeStampTopology.GetValue();
 	}
 
-	/** ChangeStamp is a combination of the Shape and Topology ChangeStamps */
+	/** ChangeStamp is a combination of the Shape and Topology ChangeStamps. If neither flag is enabled, this value will never change. */
 	inline uint64 GetChangeStamp() const
 	{
-		return ShapeChangeStamp + TopologyChangeStamp;
+		return ChangeStampShape.GetValue() + ChangeStampTopology.GetValue();
 	}
-
-
 
 	//
 	// Mesh Element Iterators
@@ -564,6 +649,9 @@ public:
 
 	/** Call ApplyFunc for each one-ring triangle of a vertex. Currently this is significantly more efficient than VtxTrianglesItr() in many use cases. */
 	GEOMETRYCORE_API void EnumerateVertexTriangles(int32 VertexID, TFunctionRef<void(int32)> ApplyFunc) const;
+
+	/** @return a single triangle connected to the given vertex, or INDEX_NONE if the vertex has no triangles */
+	GEOMETRYCORE_API int32 GetSingleVertexTriangle(int32 VID) const;
 
 	/** Call ApplyFunc for each triangle connected to an Edge (1 or 2 triangles) */
 	GEOMETRYCORE_API void EnumerateEdgeTriangles(int32 EdgeID, TFunctionRef<void(int32)> ApplyFunc) const;
@@ -1013,8 +1101,10 @@ public:
 	 * @param vID Vertex ID
 	 * @param EdgeListOut boundary edge IDs are appended to this list
 	 * @return count of number of elements of e that were filled
+	 * Note: ArrayType must by TArray<int> or FLocalIntArray
 	 */
-	GEOMETRYCORE_API int GetAllVtxBoundaryEdges(int VertexID, TArray<int>& EdgeListOut) const;
+	template<typename ArrayType = FLocalIntArray>
+	GEOMETRYCORE_API int GetAllVtxBoundaryEdges(int VertexID, ArrayType& EdgeListOut) const;
 
 	/**
 	 * return # of triangles attached to vID, or -1 if invalid vertex
@@ -1023,8 +1113,11 @@ public:
 
 	/**
 	 * Get triangle one-ring at vertex.
+	 * Note: ArrayType must by TArray<int> or FLocalIntArray
 	 */
-	GEOMETRYCORE_API EMeshResult GetVtxTriangles(int VertexID, TArray<int>& TrianglesOut) const;
+	template<typename ArrayType = FLocalIntArray>
+	GEOMETRYCORE_API EMeshResult GetVtxTriangles(int VertexID, ArrayType& TrianglesOut) const;
+	
 
 	/**
 	 * @return Triangle ID for a single triangle connected to VertexID, or InvalidID if VertexID does not exist or has no attached triangles
@@ -1037,9 +1130,11 @@ public:
 	* @param TrianglesOut All triangles connected to the vertex, in contiguous order; if there are multiple contiguous groups they are packed one after another
 	* @param ContiguousGroupLengths Lengths of contiguous groups packed into TrianglesOut (if not a bowtie, this will just be a length-one array w/ {TrianglesOut.Num()})
 	* @param GroupIsLoop Indicates whether each contiguous group is a loop (first triangle connected to last) or not
+	* Note: ArrayTypes must by TArray<int>/<bool> or FLocalIntArray/FLocalBoolArry
 	*/
-	GEOMETRYCORE_API EMeshResult GetVtxContiguousTriangles(int VertexID, TArray<int>& TrianglesOut, TArray<int>& ContiguousGroupLengths,
-	                                      TArray<bool>& GroupIsLoop) const;
+	template<typename IntArrayType = FLocalIntArray, typename BoolArrayType = FLocalBoolArray>
+	GEOMETRYCORE_API EMeshResult GetVtxContiguousTriangles(int VertexID, IntArrayType& TrianglesOut, IntArrayType& ContiguousGroupLengths,
+	                                      BoolArrayType& GroupIsLoop) const;
 
 	/** Returns true if the two triangles connected to edge have different group IDs */
 	GEOMETRYCORE_API bool IsGroupBoundaryEdge(int EdgeID) const;
@@ -1053,8 +1148,9 @@ public:
 	/** Returns up to 4 group IDs at vertex. Returns false if > 4 encountered */
 	GEOMETRYCORE_API bool GetVertexGroups(int VertexID, FIndex4i& GroupsOut) const;
 
-	/** Returns all group IDs at vertex */
-	GEOMETRYCORE_API bool GetAllVertexGroups(int VertexID, TArray<int>& GroupsOut) const;
+	/** Returns all group IDs at vertex. ArrayType must by TArray<int> or FLocalIntArray */
+	template<typename ArrayType = FLocalIntArray>
+	GEOMETRYCORE_API bool GetAllVertexGroups(int VertexID, ArrayType& GroupsOut) const;
 
 	/** returns true if vID is a "bowtie" vertex, ie multiple disjoint triangle sets in one-ring */
 	GEOMETRYCORE_API bool IsBowtieVertex(int VertexID) const;
@@ -1231,8 +1327,9 @@ public:
 
 	/**
 	 * Remove unused vertices. Note: Does not compact the remaining vertices.
+	 * @return number of removed vertices
 	 */
-	GEOMETRYCORE_API void RemoveUnusedVertices();
+	GEOMETRYCORE_API int32 RemoveUnusedVertices();
 
 	/**
 	 * @return true if any vertices are unused (not in any triangles)
@@ -1298,6 +1395,10 @@ public:
 	/**
 	 * Flip/Rotate an edge of the mesh. This does not change the number of edges, vertices, or triangles.
 	 * Boundary edges of the mesh cannot be flipped.
+	 * 
+	 * On success, the edges of the new triangles are ordered such that the shared edge is on index 0. i.e.,
+	 * GetTriEdge(FlipInfo.Triangles[0], 0) == GetTriEdge(FlipInfo.Triangles[1], 0)
+	 * 
 	 * @param EdgeAB index of edge to be flipped
 	 * @param FlipInfo returned information about new and modified mesh elements
 	 * @return Ok on success, or enum value indicates why operation cannot be applied. Mesh remains unmodified on error.
@@ -1498,7 +1599,7 @@ public:
 	 * Returns a debug string that contains mesh statistics and other information
 	 */
 	GEOMETRYCORE_API virtual FString MeshInfoString() const;
-
+	
 	GEOMETRYCORE_API SIZE_T GetByteCount() const;
 
 	/**
@@ -1517,7 +1618,11 @@ public:
 		// Ignore gaps and padding in the data layout, i.e. the exact index is irrelevant as long as valid entries are equal in value and in the same order.
 		bool bIgnoreDataLayout = false;
 
-		float Epsilon = TMathUtil<float>::Epsilon;
+		// comparisons check for smaller or equal than this value. used on on 32-bit floating point checks
+		float EpsilonFloat { TMathUtil<float>::Epsilon };
+
+		// comparisons check for smaller or equal than this value. used for 64-bit comparisons, such as on points.
+		double EpsilonDouble { static_cast<double>(TMathUtil<float>::Epsilon) };
 	};
 
 	struct FMeshDifferenceInfo
@@ -1680,7 +1785,8 @@ protected:
 		VertexEdgeLists.AllocateAt(VertexID);
 	}
 
-	void GetVertexEdgesList(int VertexID, TArray<int>& EdgesOut) const
+	template<typename ArrayType = FLocalIntArray>
+	void GetVertexEdgesList(int VertexID, ArrayType& EdgesOut) const
 	{
 		for (int eid : VertexEdgeLists.Values(VertexID))
 		{
@@ -1794,12 +1900,13 @@ protected:
 	void SerializeInternal(FArchive& Ar, void* Ptr);
 
 	/* We keep this version of CanCollapseEdge internal because the CollapseInfo struct may only be partially filled out by the function */
-	virtual EMeshResult CanCollapseEdgeInternal(int vKeep, int vRemove, double collapse_t, FEdgeCollapseInfo* OutCollapseInfo) const;
+	GEOMETRYCORE_API virtual EMeshResult CanCollapseEdgeInternal(int vKeep, int vRemove, double collapse_t, FEdgeCollapseInfo* OutCollapseInfo) const;
 private:
-	virtual EMeshResult CanCollapseEdgeInternal(int vKeep, int vRemove, double collapse_t,
+	GEOMETRYCORE_API virtual EMeshResult CanCollapseEdgeInternal(int vKeep, int vRemove, double collapse_t,
 		const FCollapseEdgeOptions& Options, FEdgeCollapseInfo* OutCollapseInfo) const;
 
 	friend class FDynamicMeshAttributeSet;
+	friend class FDynamicMeshBulkEdit;
 };
 
 

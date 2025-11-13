@@ -5,6 +5,7 @@
 #include "Sections/MovieSceneSkeletalAnimationSection.h"
 #include "Channels/MovieSceneChannelProxy.h"
 #include "EntitySystem/BuiltInComponentTypes.h"
+#include "MovieSceneTracksComponentTypes.h"
 #include "AnimMixerComponentTypes.h"
 #include "Misc/AxisDisplayInfo.h"
 #include "Systems/MovieSceneRootMotionSystem.h"
@@ -180,6 +181,15 @@ void UMovieSceneAnimationBaseTransformDecoration::ExtendEntityImpl(UMovieSceneEn
 	);
 }
 
+void UMovieSceneAnimationSectionDecoration::ExtendEntityImpl(UMovieSceneEntitySystemLinker* EntityLinker, const FEntityImportParams& Params, FImportedEntity* OutImportedEntity)
+{
+	using namespace UE::MovieScene;
+
+	OutImportedEntity->AddBuilder(
+		FEntityBuilder()
+		.AddTag(FMovieSceneTracksComponentTypes::Get()->Tags.AnimMixerPoseProducer)
+	);
+}
 
 UMovieSceneAnimationMixerTrack::UMovieSceneAnimationMixerTrack(const FObjectInitializer& ObjInit)
 	: Super(ObjInit)
@@ -195,8 +205,8 @@ UMovieSceneAnimationMixerTrack::UMovieSceneAnimationMixerTrack(const FObjectInit
 
 bool UMovieSceneAnimationMixerTrack::SupportsType(TSubclassOf<UMovieSceneSection> SectionClass) const
 {
-	SectionClass.Get()->ImplementsInterface(IMovieSceneAnimationSectionInterface::UClassType::StaticClass());
-	return true;
+	return SectionClass.Get()->ImplementsInterface(IMovieSceneAnimationSectionInterface::UClassType::StaticClass())
+		|| SectionClass.Get() == UMovieSceneSkeletalAnimationSection::StaticClass();
 }
 
 bool UMovieSceneAnimationMixerTrack::FixRowIndices()
@@ -258,6 +268,11 @@ void UMovieSceneAnimationMixerTrack::OnSectionAddedImpl(UMovieSceneSection* Sect
 
 		UMovieSceneAnimationBaseTransformDecoration* BaseTransform = NewObject<UMovieSceneAnimationBaseTransformDecoration>(AnimSection, UMovieSceneAnimationBaseTransformDecoration::StaticClass(), NAME_None, RF_Transactional);
 		AnimSection->AddDecoration(BaseTransform);
+	}
+
+	if (IMovieSceneAnimationSectionInterface* AnimationSectionInterface = Cast<IMovieSceneAnimationSectionInterface>(Section))
+	{
+		Section->SetColorTint(AnimationSectionInterface->GetMixerSectionTint());
 	}
 }
 

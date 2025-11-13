@@ -77,6 +77,8 @@
 #include "WorkspaceMenuStructure.h"
 #include "WorkspaceMenuStructureModule.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ContentBrowserSingleton)
+
 class UObject;
 struct FContentBrowserItem;
 
@@ -469,7 +471,7 @@ TSharedPtr<SContentBrowser> FContentBrowserSingleton::FindContentBrowserToSync(b
 
 	if ( !ContentBrowserToSync.IsValid() )
 	{
-		FText NotificationText = FText::FromString(TEXT("Unable to browse to the requested asset. All Content Browsers are locked."));
+		FText NotificationText = LOCTEXT("ContentBrowserLocked", "Unable to browse to the requested asset. All Content Browsers are locked.");
 		FNotificationInfo Notification(NotificationText);
 		Notification.ExpireDuration = 3.0f;
 		FSlateNotificationManager::Get().AddNotification(Notification);
@@ -1220,9 +1222,17 @@ void FContentBrowserSingleton::UnregisterIsFolderShowPrivateContentToggleableDel
 	IsFolderShowPrivateContentToggleableDelegate = FIsFolderShowPrivateContentToggleableDelegate();
 }
 
-FDelegateHandle FContentBrowserSingleton::RegisterOnFavoritesChangedHandler(FSimpleDelegate InOnFavoritesChanged)
+FDelegateHandle FContentBrowserSingleton::RegisterOnFavoritesChangedHandler(FOnFavoritesChanged::FDelegate InOnFavoritesChanged)
 {
 	return OnFavoritesChanged.Add(InOnFavoritesChanged);
+}
+
+FDelegateHandle FContentBrowserSingleton::RegisterOnFavoritesChangedHandler(FSimpleDelegate InOnFavoritesChanged)
+{
+	return OnFavoritesChanged.AddLambda([InOnFavoritesChanged](const FContentBrowserItemPath&, bool)
+	{
+		InOnFavoritesChanged.ExecuteIfBound();
+	});
 }
 
 void FContentBrowserSingleton::UnregisterOnFavoritesChangedDelegate(FDelegateHandle Handle)
@@ -1230,9 +1240,9 @@ void FContentBrowserSingleton::UnregisterOnFavoritesChangedDelegate(FDelegateHan
 	OnFavoritesChanged.Remove(Handle);
 }
 
-void FContentBrowserSingleton::BroadcastFavoritesChanged() const
+void FContentBrowserSingleton::BroadcastFavoritesChanged(const FContentBrowserItemPath& ChangedItem, bool bAdded) const
 {
-	OnFavoritesChanged.Broadcast();
+	OnFavoritesChanged.Broadcast(ChangedItem, bAdded);
 }
 
 void FContentBrowserSingleton::PopulateConfigValues()
@@ -1465,6 +1475,14 @@ void FContentBrowserSingleton::ToggleFolderFavorite(const TArray<FString>& Folde
 	if (PrimaryContentBrowser.IsValid())
 	{
 		PrimaryContentBrowser.Pin()->ToggleFolderFavorite(FolderPaths);
+	}
+}
+
+void FContentBrowserSingleton::ForEachFavoriteFolder(TFunctionRef<void(const FContentBrowserItemPath&)> InDelegate)
+{
+	for (const FString& Path : FavoriteFolderPaths)
+	{
+		InDelegate(FContentBrowserItemPath(Path, EContentBrowserPathType::Internal));
 	}
 }
 

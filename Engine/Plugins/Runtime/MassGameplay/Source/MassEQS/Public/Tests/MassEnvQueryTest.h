@@ -16,7 +16,7 @@ public:
 	 * This will send this Test Request to MassEQSSubsystem the first time it is called,
 	 * and Try to complete Testing with the Result from MassEQSSubsystem on subsequent calls.
 	 */
-	virtual void RunTest(FEnvQueryInstance& QueryInstance) const final;
+	MASSEQS_API virtual void RunTest(FEnvQueryInstance& QueryInstance) const final;
 	virtual FORCEINLINE bool IsCurrentlyRunningAsync() const final { return MassEQSRequestHandler.IsPendingResults(); }
 
 	// Begin IMassEQSRequestInterface

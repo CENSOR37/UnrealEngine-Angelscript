@@ -8,6 +8,8 @@
 #include "Scalability.h"
 #include "MoviePipelineGameOverrideSetting.generated.h"
 
+#define UE_API MOVIERENDERPIPELINECORE_API
+
 UENUM(BlueprintType)
 enum class EMoviePipelineTextureStreamingMethod : uint8
 {
@@ -19,8 +21,8 @@ enum class EMoviePipelineTextureStreamingMethod : uint8
 	FullyLoad UMETA(DisplayName = "Fully Load Used Textures")
 };
 
-UCLASS(BlueprintType)
-class MOVIERENDERPIPELINECORE_API UMoviePipelineGameOverrideSetting : public UMoviePipelineSetting
+UCLASS(MinimalAPI, BlueprintType)
+class UMoviePipelineGameOverrideSetting : public UMoviePipelineSetting
 {
 	GENERATED_BODY()
 public:
@@ -39,6 +41,10 @@ public:
 		, bOverrideViewDistanceScale(true)
 		, ViewDistanceScale(50)
 		, bFlushGrassStreaming(true)
+		, bOverrideGrassCullDistanceScale(true)
+		, GrassCullDistanceScale(50.0f)
+		, bOverrideGrassDensityScale(false)
+		, GrassDensityScale(1.0f)
 		, bFlushStreamingManagers(true)
 		, bOverrideVirtualTextureFeedbackFactor(true)
 		, VirtualTextureFeedbackFactor(1)
@@ -52,18 +58,18 @@ public:
 #endif
 	virtual bool IsValidOnShots() const override { return false; }
 	virtual bool IsValidOnPrimary() const override { return true; }
-	virtual void BuildNewProcessCommandLineArgsImpl(TArray<FString>& InOutUnrealURLParams, TArray<FString>& InOutCommandLineArgs, TArray<FString>& InOutDeviceProfileCvars, TArray<FString>& InOutExecCmds) const override;
-	virtual void SetupForPipelineImpl(UMoviePipeline* InPipeline) override;
-	virtual void TeardownForPipelineImpl(UMoviePipeline* InPipeline) override;
+	UE_API virtual void BuildNewProcessCommandLineArgsImpl(TArray<FString>& InOutUnrealURLParams, TArray<FString>& InOutCommandLineArgs, TArray<FString>& InOutDeviceProfileCvars, TArray<FString>& InOutExecCmds) const override;
+	UE_API virtual void SetupForPipelineImpl(UMoviePipeline* InPipeline) override;
+	UE_API virtual void TeardownForPipelineImpl(UMoviePipeline* InPipeline) override;
 	// Used to ensure we set the default values even if the user forgets to add it.
 	virtual bool IgnoreTransientFilters() const override { return true; }
 
 	//~ Begin UObject interface
-	virtual void PostLoad() override;
+	UE_API virtual void PostLoad() override;
 	//~ End UObject interface
 
 protected:
-	void ApplyCVarSettings(const bool bOverrideValues);
+	UE_API void ApplyCVarSettings(const bool bOverrideValues);
 
 public:
 	/** Optional Game Mode to override the map's default game mode with. This can be useful if the game's normal mode displays UI elements or loading screens that you don't want captured. */
@@ -104,16 +110,32 @@ public:
 	float ShadowRadiusThreshold;
 
 	/** Should we override the View Distance Scale? Can be used in situations where MaxDrawDistance has been set before for in-game performance. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering", meta = (InlineEditConditionToggle))
 	bool bOverrideViewDistanceScale;
 
 	/** Controls the view distance scale. A primitive's MaxDrawDistance is scaled by this value. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering", meta = (EditCondition = bOverrideViewDistanceScale))
 	int32 ViewDistanceScale;
 	
-	/** Flushing grass streaming (combined with override view distance scale) prevents visible pop-in/culling of grace instances. */
+	/** Flushing grass streaming (combined with override view distance scale) prevents visible pop-in/culling of grass instances. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering")
 	bool bFlushGrassStreaming;
+
+	/** Should we override the Landscape Grass Cull Distance Scale? Can be used in situations where grass.CullDistanceScale has been set before for in-game performance. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering", meta = (InlineEditConditionToggle))
+	bool bOverrideGrassCullDistanceScale;
+
+	/** Controls the grass cull distance scale. See grass.CullDistanceScale */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering", meta = (EditCondition = bOverrideGrassCullDistanceScale))
+	float GrassCullDistanceScale;
+
+	/** Should we override the Landscape Grass Density Scale? Can be used in situations where grass.densityScale has been set before for in-game performance. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering", meta = (InlineEditConditionToggle))
+	bool bOverrideGrassDensityScale;
+
+	/** Controls the grass density scale. See grass.densityScale */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering", meta = (EditCondition = bOverrideGrassDensityScale))
+	float GrassDensityScale;
 
 	/** Experimental. If true flush the streaming managers (Texture Streaming) each frame. Allows Texture Streaming to not have visible pop-in in final frames. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering")
@@ -143,6 +165,8 @@ private:
 	int32 PreviousShadowQuality;
 	float PreviousShadowRadiusThreshold;
 	float PreviousViewDistanceScale;
+	float PreviousGrassCullDistanceScale;
+	float PreviousGrassDensityScale;
 	int32 PreviousGPUTimeout;
 	int32 PreviousAnimationUROEnabled;
 	int32 PreviousFoliageDitheredLOD;
@@ -162,5 +186,8 @@ private:
 	int32 PreviousChaosClothUseTimeStepSmoothing;
 	int32 PreviousSkipWaterInfoTextureRenderWhenWorldRenderingDisabled;
 	int32 PreviousNaniteVSMInvalidateOnLODDelta;
+	int32 PreviousAllowSlateThrottling;
 	bool PreviousAlphaOutput;
 };
+
+#undef UE_API

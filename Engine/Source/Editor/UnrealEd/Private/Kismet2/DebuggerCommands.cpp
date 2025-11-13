@@ -29,6 +29,7 @@
 #include "Interfaces/TargetDeviceId.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
+#include "Interfaces/ITurnkeySupportModule.h"
 #include "ITargetDeviceProxy.h"
 #include "ITargetDeviceServicesModule.h"
 #include "ISettingsModule.h"
@@ -80,7 +81,6 @@
 #include "ISettingsEditorModule.h"
 #include "Async/Async.h"
 #include "Misc/FileHelper.h"
-#include "Interfaces/ITurnkeySupportModule.h"
 #include "Settings/ProjectPackagingSettings.h"
 
 
@@ -203,7 +203,6 @@ public:
 	static bool IsStoppedAtBreakpoint_InEngineMode();
 
 	static bool CanShowNonPlayWorldOnlyActions();
-	static bool CanShowVulkanNonPlayWorldOnlyActions();
 	static bool CanShowVROnlyActions();
 
 	static int32 GetNumberOfClients();
@@ -281,6 +280,8 @@ static void LeaveDebuggingMode()
 //////////////////////////////////////////////////////////////////////////
 // FPlayWorldCommands
 
+UE_DEFINE_TCOMMANDS(FPlayWorldCommands)
+
 TSharedPtr<FUICommandList> FPlayWorldCommands::GlobalPlayWorldActions(new FUICommandList());
 
 TWeakPtr<SGlobalPlayWorldActions> FPlayWorldCommands::ActiveGlobalPlayWorldActionsWidget;
@@ -351,7 +352,6 @@ void FPlayWorldCommands::RegisterCommands()
 	UI_COMMAND(PlayInEditorFloating, "New Editor Window (PIE)", "Play this level in a new window", EUserInterfaceActionType::Check, FInputChord());
 	UI_COMMAND(PlayInVR, "VR Preview", "Play this level in VR", EUserInterfaceActionType::Check, FInputChord());
 	UI_COMMAND(PlayInMobilePreview, "Standalone Game Mobile", "Play this level as a mobile device preview in Mobile mode (runs in its own process)", EUserInterfaceActionType::Check, FInputChord());
-	UI_COMMAND(PlayInVulkanPreview, "Standalone Game Vulkan Mobile", "Play this level using mobile Vulkan rendering (runs in its own process)", EUserInterfaceActionType::Check, FInputChord());
 	UI_COMMAND(PlayInNewProcess, "Standalone Game", "Play this level in a new window that runs in its own process", EUserInterfaceActionType::Check, FInputChord());
 	UI_COMMAND(PlayInCameraLocation, "Current Camera Location", "Spawn the player at the current camera location", EUserInterfaceActionType::RadioButton, FInputChord());
 	UI_COMMAND(PlayInDefaultPlayerStart, "Default Player Start", "Spawn the player at the map's default player start", EUserInterfaceActionType::RadioButton, FInputChord());
@@ -474,13 +474,6 @@ void FPlayWorldCommands::BindGlobalPlayWorldCommands()
 		FCanExecuteAction::CreateStatic(&FInternalPlayWorldCommandCallbacks::PlayInNewProcess_CanExecute),
 		FIsActionChecked::CreateStatic(&FInternalPlayWorldCommandCallbacks::PlayInModeIsChecked, PlayMode_InMobilePreview),
 		FIsActionButtonVisible::CreateStatic(&FInternalPlayWorldCommandCallbacks::CanShowNonPlayWorldOnlyActions)
-	);
-
-	ActionList.MapAction(Commands.PlayInVulkanPreview,
-		FExecuteAction::CreateStatic(&FInternalPlayWorldCommandCallbacks::PlayInNewProcess_Clicked, PlayMode_InVulkanPreview),
-		FCanExecuteAction::CreateStatic(&FInternalPlayWorldCommandCallbacks::PlayInNewProcess_CanExecute),
-		FIsActionChecked::CreateStatic(&FInternalPlayWorldCommandCallbacks::PlayInModeIsChecked, PlayMode_InVulkanPreview),
-		FIsActionButtonVisible::CreateStatic(&FInternalPlayWorldCommandCallbacks::CanShowVulkanNonPlayWorldOnlyActions)
 	);
 
 	ActionList.MapAction(Commands.PlayInNewProcess,
@@ -637,7 +630,7 @@ void FPlayWorldCommands::AddPIEPreviewDeviceActions(const FPlayWorldCommands &Co
 	}
 }
 
-void FPlayWorldCommands::BuildToolbar(FToolMenuSection& InSection, bool bIncludeLaunchButtonAndOptions)
+void FPlayWorldCommands::BuildToolbar(FToolMenuSection& InSection)
 {
 	FToolMenuEntry PlayMenuEntry =
 		FToolMenuEntry::InitToolBarButton(
@@ -754,8 +747,6 @@ void FPlayWorldCommands::BuildToolbar(FToolMenuSection& InSection, bool bInclude
 	InSection.AddEntry(PIEComboEntry);
 
 	// Single-stepping only buttons
-
-	InSection.AddSeparator(NAME_None).StyleNameOverride = FName("Toolbar.BackplateRight");
 	
 	FToolMenuEntry ShowCurrentStatementEntry = FToolMenuEntry::InitToolBarButton(FPlayWorldCommands::Get().ShowCurrentStatement, TAttribute<FText>(), TAttribute<FText>(), TAttribute<FSlateIcon>(), FName(TEXT("ShowCurrentStatement")));
 	ShowCurrentStatementEntry.StyleNameOverride = FName("Toolbar.BackplateLeft");
@@ -781,13 +772,6 @@ void FPlayWorldCommands::BuildToolbar(FToolMenuSection& InSection, bool bInclude
 	InSection.AddEntry(StepIntoEntry);	
 	InSection.AddEntry(StepOverEntry);	
 	InSection.AddEntry(StepOutEntry);
-
-#if UE_WITH_TURNKEY_SUPPORT
-	if (bIncludeLaunchButtonAndOptions)
-	{
-		ITurnkeySupportModule::Get().MakeTurnkeyMenu(InSection);
-	}
-#endif
 }
 
 static void MakePreviewDeviceMenu(FMenuBuilder& MenuBuilder)
@@ -881,10 +865,6 @@ TSharedRef< SWidget > FPlayWorldCommands::GeneratePlayMenuContent(TSharedRef<FUI
 					PlayModeCommand = FPlayWorldCommands::Get().PlayInMobilePreview;
 					break;
 
-				case PlayMode_InVulkanPreview:
-					PlayModeCommand = FPlayWorldCommands::Get().PlayInVulkanPreview;
-					break;
-
 				case PlayMode_InNewProcess:
 					PlayModeCommand = FPlayWorldCommands::Get().PlayInNewProcess;
 					break;
@@ -924,7 +904,6 @@ TSharedRef< SWidget > FPlayWorldCommands::GeneratePlayMenuContent(TSharedRef<FUI
 			}
 
 			FLocal::AddPlayModeMenuEntry(Section, PlayMode_InMobilePreview);
-			FLocal::AddPlayModeMenuEntry(Section, PlayMode_InVulkanPreview);
 			FLocal::AddPlayModeMenuEntry(Section, PlayMode_InNewProcess);
 
 			Section.AddSeparator("SimulateSeparator");
@@ -935,7 +914,7 @@ TSharedRef< SWidget > FPlayWorldCommands::GeneratePlayMenuContent(TSharedRef<FUI
 					"Simulate",
 					FPlayWorldCommands::Get().Simulate->GetLabel(),
 					FPlayWorldCommands::Get().Simulate->GetDescription(),
-					FPlayWorldCommands::Get().Simulate->GetIcon(),
+					FSlateIcon(FAppStyle::GetAppStyleSetName(), "PlayWorld.PlaySimulate"),
 					FExecuteAction::CreateLambda(
 						[]()
 						{
@@ -947,11 +926,6 @@ TSharedRef< SWidget > FPlayWorldCommands::GeneratePlayMenuContent(TSharedRef<FUI
 				);
 			}
 		}
-
-#if UE_WITH_TURNKEY_SUPPORT
-		// quick launch on devices
-		ITurnkeySupportModule::Get().MakeQuickLaunchItems(Menu, FOnQuickLaunchSelected::CreateStatic(&RememberQuickLaunch));
-#endif
 
 		// tip section
 		{
@@ -1344,10 +1318,6 @@ const TSharedRef < FUICommandInfo > GetLastPlaySessionCommand()
 		break;
 	}
 
-	case PlayMode_InVulkanPreview:
-		Command = Commands.PlayInVulkanPreview.ToSharedRef();
-		break;
-
 	case PlayMode_InNewProcess:
 		Command = Commands.PlayInNewProcess.ToSharedRef();
 		break;
@@ -1405,10 +1375,6 @@ void RecordLastExecutedPlayMode()
 
 		case PlayMode_InTargetedMobilePreview:
 			PlayModeString = TEXT("InTargetedMobilePreview");
-			break;
-
-		case PlayMode_InVulkanPreview:
-			PlayModeString = TEXT("InVulkanPreview");
 			break;
 
 		case PlayMode_InNewProcess:
@@ -1717,8 +1683,9 @@ void FInternalPlayWorldCommandCallbacks::PlayInNewProcessPreviewDevice_Clicked(F
 
 void FInternalPlayWorldCommandCallbacks::PlayInNewProcess_Clicked(EPlayModeType PlayModeType)
 {
-	check(PlayModeType == PlayMode_InNewProcess || PlayModeType == PlayMode_InMobilePreview
-		|| PlayModeType == PlayMode_InTargetedMobilePreview || PlayModeType == PlayMode_InVulkanPreview);
+	check(PlayModeType == PlayMode_InNewProcess 
+		|| PlayModeType == PlayMode_InMobilePreview
+		|| PlayModeType == PlayMode_InTargetedMobilePreview);
 
 	if (IsStoppedAtBreakpoint_InEngineMode() || DebuggerCommands::IsVREditorActive())
 	{
@@ -1753,10 +1720,6 @@ void FInternalPlayWorldCommandCallbacks::PlayInNewProcess_Clicked(EPlayModeType 
 			}
 
 			SessionParams.SessionPreviewTypeOverride = EPlaySessionPreviewType::MobilePreview;
-		}
-		else if (PlayModeType == PlayMode_InVulkanPreview)
-		{
-			SessionParams.SessionPreviewTypeOverride = EPlaySessionPreviewType::VulkanPreview;
 		}
 
 		SessionParams.SessionDestination = EPlaySessionDestinationType::NewProcess;
@@ -1986,11 +1949,6 @@ void FInternalPlayWorldCommandCallbacks::TogglePlayPause_Clicked()
 bool FInternalPlayWorldCommandCallbacks::CanShowNonPlayWorldOnlyActions()
 {
 	return !HasPlayWorld() && DebuggerCommands::AllowPlayWorldFeature();
-}
-
-bool FInternalPlayWorldCommandCallbacks::CanShowVulkanNonPlayWorldOnlyActions()
-{
-	return !HasPlayWorld() && GetDefault<UEditorExperimentalSettings>()->bAllowVulkanPreview && FModuleManager::Get().ModuleExists(TEXT("VulkanRHI")) && DebuggerCommands::AllowPlayWorldFeature();
 }
 
 bool FInternalPlayWorldCommandCallbacks::CanShowVROnlyActions()

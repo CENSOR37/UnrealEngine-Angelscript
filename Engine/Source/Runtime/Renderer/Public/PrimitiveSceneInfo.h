@@ -278,13 +278,6 @@ public:
 	 */
 	FPrimitiveComponentId PrimitiveComponentId;
 
-	/**
-	 * Number assigned to this component when it was registered with the world.
-	 * This will only ever be updated if the object is re-registered.
-	 */
-	UE_DEPRECATED(5.5, "RegistrationSerialNumber is no longer used")
-	int32 RegistrationSerialNumber = -1;
-
 	/** 
 	 * The root attachment component id for use with lighting, if valid.
 	 * If the root id is not valid, this is a parent primitive.
@@ -385,11 +378,8 @@ public:
 	static void AllocateGPUSceneInstances(FScene* Scene, const TArrayView<FPrimitiveSceneInfo*>& SceneInfos);
 	void FreeGPUSceneInstances();
 
-	UE_DEPRECATED(5.3, "ReallocateGPUSceneInstances has been deprecated.")
-	static void ReallocateGPUSceneInstances(FScene* Scene, const TArrayView<FPrimitiveSceneInfo*>& SceneInfos);
-
 	/** return true if we need to call LazyUpdateForRendering */
-	FORCEINLINE bool NeedsIndirectLightingCacheBufferUpdate()
+	inline bool NeedsIndirectLightingCacheBufferUpdate()
 	{
 		return bIndirectLightingCacheBufferDirty;
 	}
@@ -458,15 +448,15 @@ public:
 	 * This index is only valid until a primitive is added to or removed from
 	 * the scene!
 	 */
-	FORCEINLINE int32 GetIndex() const { return PackedIndex; }
+	inline int32 GetIndex() const { return PackedIndex; }
 	/** 
 	 * Retrieves the address of the primitives index into in the scene's primitives array.
 	 * This address is only for reference purposes
 	 */
-	FORCEINLINE const int32* GetIndexAddress() const { return &PackedIndex; }
+	inline const int32* GetIndexAddress() const { return &PackedIndex; }
 
 	/** Simple comparison against the invalid values used before/after scene add/remove. */
-	FORCEINLINE bool IsIndexValid() const { return PackedIndex != INDEX_NONE && PackedIndex != MAX_int32; }
+	inline bool IsIndexValid() const { return PackedIndex != INDEX_NONE && PackedIndex != MAX_int32; }
 
 	/**
 	 * Persistent index of the primitive in the range [0, FScene::GetMaxPersistentPrimitiveIndex() ). Where the max is never higher than the high watermark of the primitives in the scene.
@@ -478,7 +468,7 @@ public:
 	 * In the future, the index will likely be refactored to persist for the lifetime of the component (to facilitate tracking data past proxy re-creates).
 	 * Note: It is not currently used to index any of the current FScene primitive arrays (use PackedIndex), though this is intended to change.
 	 */
-	FORCEINLINE FPersistentPrimitiveIndex GetPersistentIndex() const { return PersistentIndex; }
+	inline FPersistentPrimitiveIndex GetPersistentIndex() const { return PersistentIndex; }
 
 	/**
 	 * Shifts primitive position and all relevant data by an arbitrary delta.
@@ -487,7 +477,7 @@ public:
 	 */
 	void ApplyWorldOffset(FRHICommandListBase& RHICmdList, FVector InOffset);
 
-	FORCEINLINE void MarkIndirectLightingCacheBufferDirty()
+	inline void MarkIndirectLightingCacheBufferDirty()
 	{
 		if (!bIndirectLightingCacheBufferDirty)
 		{
@@ -541,9 +531,6 @@ public:
 	RENDERER_API FRayTracingGeometry* GetStaticRayTracingGeometry(int8 LODIndex) const;
 	RENDERER_API FRayTracingGeometry* GetValidStaticRayTracingGeometry(int8& InOutLODIndex) const;
 
-	UE_DEPRECATED(5.4, "GetStaticRayTracingGeometryInstance has been deprecated. Use GetStaticRayTracingGeometry / GetValidStaticRayTracingGeometry instead.")
-	RENDERER_API FRHIRayTracingGeometry* GetStaticRayTracingGeometryInstance(int LodLevel) const;
-
 	int GetStaticRayTracingGeometryNum() const { return StaticRayTracingGeometries.Num(); }
 
 	const FRayTracingGeometry* GetCachedRayTracingGeometry() const { return CachedRayTracingGeometry; }
@@ -553,36 +540,16 @@ public:
 	FString GetFullnameForDebuggingOnly() const;
 	/** Return primitive Owner actor name (for debugging only). */
 	FString GetOwnerActorNameOrLabelForDebuggingOnly() const;
-	FORCEINLINE bool ShouldCacheShadowAsStatic() const
+	UE_DEPRECATED(5.7, "Unused")
+	inline bool ShouldCacheShadowAsStatic() const
 	{
-		return bCacheShadowAsStatic;
+		return false;
 	}
 
 	inline FMeshDrawCommandPrimitiveIdInfo GetMDCIdInfo() const { return FMeshDrawCommandPrimitiveIdInfo(PackedIndex, PersistentIndex, InstanceSceneDataOffset);}
 
 	UPrimitiveComponent* GetComponentForDebugOnly() const;
 	IPrimitiveComponent* GetComponentInterfaceForDebugOnly() const;
-
-	UE_DEPRECATED(5.3, "NeedsUpdateStaticMeshes has been deprecated.")
-	bool NeedsUpdateStaticMeshes() { return false; }
-
-	UE_DEPRECATED(5.3, "NeedsUniformBufferUpdate has been deprecated.")
-	bool NeedsUniformBufferUpdate() const { return false; }
-	
-	UE_DEPRECATED(5.3, "UpdateUniformBuffer has been deprecated.")
-	void UpdateUniformBuffer(FRHICommandListImmediate& RHICmdList) {}
-	
-	UE_DEPRECATED(5.3, "ConditionalUpdateUniformBuffer has been deprecated.")
-	void ConditionalUpdateUniformBuffer(FRHICommandListImmediate& RHICmdList) {}
-	
-	UE_DEPRECATED(5.3, "BeginDeferredUpdateStaticMeshes has been deprecated. Use RequestStaticMeshUpdate instead.")
-	void BeginDeferredUpdateStaticMeshes() { RequestStaticMeshUpdate(); }
-	
-	UE_DEPRECATED(5.3, "BeginDeferredUpdateStaticMeshesWithoutVisibilityCheck has been deprecated. Use RequestStaticMeshUpdate instead.")
-	void BeginDeferredUpdateStaticMeshesWithoutVisibilityCheck() { RequestStaticMeshUpdate(); }
-	
-	UE_DEPRECATED(5.3, "SetNeedsUniformBufferUpdate is deprecated. Use RequestUniformBufferUpdate instead.")
-	void SetNeedsUniformBufferUpdate(bool bInNeedsUniformBufferUpdate) { RequestUniformBufferUpdate(); }
 
 	bool HasInstanceDataBuffers() const { return InstanceSceneDataBuffersInternal != nullptr; }
 	
@@ -646,9 +613,6 @@ private:
 	/** True if the primitive registered with velocity data and needs to remove itself when being removed from the scene. */
 	bool bRegisteredWithVelocityData : 1;
 
-	/** True if the primitive should be treated as static for the purpose of caching shadows */
-	bool bCacheShadowAsStatic : 1;
-
 	/** True if the Nanite raster bins were registered with custom depth enabled */
 	bool bNaniteRasterBinsRenderCustomDepth : 1;
 
@@ -678,30 +642,41 @@ public:
 	bool bWritesRuntimeVirtualTexture : 1;
 
 #if RHI_RAYTRACING
-	bool bDrawInGame : 1;
-	bool bRayTracingFarField : 1;
-	bool bCastHiddenShadow : 1;
-	bool bAffectIndirectLightingWhileHidden : 1;
-	bool bIsVisibleInSceneCaptures : 1;
-	bool bIsVisibleInSceneCapturesOnly : 1;
-	bool bIsRayTracingRelevant : 1;
-	bool bIsRayTracingStaticRelevant : 1;
-	bool bIsVisibleInRayTracing : 1;
-	bool bUsesLightingChannels : 1;
-	bool bCachedRaytracingDataDirty : 1;
+	bool bIsRelevantToPathTracing : 1;
+	bool bIsCachedRayTracingInstanceValid : 1;
+	UE_DEPRECATED(5.7, "Use DynamicRayTracingInstanceCachedData or GetRayTracingLODData(...) instead.")
 	bool bCachedRayTracingInstanceMaskAndFlagsDirty : 1;
+	UE_DEPRECATED(5.7, "Use DynamicRayTracingInstanceCachedData or GetRayTracingLODData(...) instead.")
 	bool bCachedRayTracingInstanceAnySegmentsDecal : 1;
+	UE_DEPRECATED(5.7, "Use DynamicRayTracingInstanceCachedData or GetRayTracingLODData(...) instead.")
 	bool bCachedRayTracingInstanceAllSegmentsDecal : 1;
+	UE_DEPRECATED(5.7, "Use DynamicRayTracingInstanceCachedData or GetRayTracingLODData(...) instead.")
 	bool bCachedRayTracingInstanceAllSegmentsTranslucent : 1;
-	Nanite::CoarseMeshStreamingHandle CoarseMeshStreamingHandle;
-	RayTracing::FGeometryGroupHandle RayTracingGeometryGroupHandle;
+
+	struct FDynamicRayTracingInstanceCachedData
+	{
+		uint8 Mask = 0;
+		uint8 bForceOpaque : 1 = false;
+		uint8 bDoubleSided : 1 = false;
+		uint8 bReverseCulling : 1 = false;
+		uint8 bAnySegmentsDecal : 1 = false;
+		uint8 bAllSegmentsDecal : 1 = false;
+		uint8 bAllSegmentsTranslucent : 1 = false;
+	};
+	bool bDynamicRayTracingInstanceCachedDataDirty : 1 = true;
+	FDynamicRayTracingInstanceCachedData DynamicRayTracingInstanceCachedData;
 
 	struct FRayTracingLODData
 	{
-		FRayTracingCachedMeshCommandFlags CachedMeshCommandFlags;
-		TArray<int32, TInlineAllocator<2>> CachedMeshCommandIndices;
 		FRayTracingSBTAllocation* SBTAllocation = nullptr;
-		int32 SBTAllocationSegmentCount = -1; // cache SBTAllocation->GetSegmentCount() to avoid cache misses in GatherRelevantStaticPrimitives(...)
+		FRayTracingCachedMeshCommandFlags CachedMeshCommandFlags;
+		TArray<FRayTracingShaderBindingData> CachedShaderBindingDataBase;
+		TArray<FRayTracingShaderBindingData> CachedShaderBindingDataDecal;
+		int32 BaseCachedMeshCommandIndex = INDEX_NONE;
+		int32 NumCachedMeshCommands = 0;
+		int32 SBTAllocationUniqueId = -1;
+		int32 InstanceContributionToHitGroupIndexBase = INDEX_NONE;
+		int32 InstanceContributionToHitGroupIndexDecal = INDEX_NONE;
 	};
 
 	uint32 GetRayTracingLODDataNum() const
@@ -714,9 +689,20 @@ public:
 		return RayTracingLODData[Index];
 	}
 
-	const FRayTracingGeometryInstance& GetCachedRayTracingInstance() const
+	UE_DEPRECATED(5.7, "Cached Ray Tracing Instances are stored directly in FRayTracingScene. Use GetBaseRayTracingInstanceIndex()/GetDecalRayTracingInstanceIndex() instead.")
+	const FRayTracingGeometryInstance GetCachedRayTracingInstance() const
 	{
-		return CachedRayTracingInstance;
+		return {};
+	}
+
+	const uint32 GetMainRayTracingInstanceIndex() const
+	{
+		return RayTracingInstanceIndexMain;
+	}
+
+	const uint32 GetDecalRayTracingInstanceIndex() const
+	{
+		return RayTracingInstanceIndexDecal;
 	}
 
 	void SetRayTracingLODData(TArray<FRayTracingLODData> LODData)
@@ -724,19 +710,30 @@ public:
 		RayTracingLODData = MoveTemp(LODData);
 	}
 
-	void SetCachedRayTracingInstanceGeometryRHI(FRHIRayTracingGeometry* Geometry);
-	void UpdateCachedRayTracingInstanceMaskAndFlags(FRayTracingMaskAndFlags& InstanceMaskAndFlags);
+	void SetCachedRayTracingInstanceGeometryRHI(FRHIRayTracingGeometry* GeometryRHI, uint32 SegmentCount);
+
+	UE_DEPRECATED(5.7, "Please provide SegmentCount.")
+	void SetCachedRayTracingInstanceGeometryRHI(FRHIRayTracingGeometry* GeometryRHI)
+	{
+		SetCachedRayTracingInstanceGeometryRHI(GeometryRHI, GeometryRHI->GetInitializer().Segments.Num());
+	}
+
+	UE_DEPRECATED(5.7, "No longer necessary.")
+	void UpdateCachedRayTracingInstanceMaskAndFlags(FRayTracingMaskAndFlags& InstanceMaskAndFlags) {}
 
 private:
+
+	// Allocate the RayTracing SBT ranges for all the setup LODs
+	void AllocateRayTracingSBT(const FRHIRayTracingGeometry* CachedRayTracingInstanceGeometryRHI, uint32 CachedRayTracingInstanceSegmentCount);
+
+	void CacheRayTracingShaderBindingData(const FRHIRayTracingGeometry* CachedRayTracingInstanceGeometryRHI);
+	void CacheRayTracingInstance(FRayTracingGeometryInstance Instance);
 
 	// for cached static instances (hot path), we only cache data for one LOD, so inline allocator avoids cache misses.
 	TArray<FRayTracingLODData, TInlineAllocator<1>> RayTracingLODData;
 
-	// Allocate the RayTracing SBT ranges for all the setup LODs
-	void AllocateRayTracingSBT();
-
-	// TODO: this should be placed in FRayTracingScene and we have a pointer/handle here. It's here for now for PoC
-	FRayTracingGeometryInstance CachedRayTracingInstance;
+	uint32 RayTracingInstanceIndexMain = UINT32_MAX;
+	uint32 RayTracingInstanceIndexDecal = UINT32_MAX;
 #endif // RHI_RAYTRACING
 
 private:
@@ -798,12 +795,7 @@ private:
 	/** Removes cached ray tracing representations for all meshes. */
 	void RemoveCachedRayTracingPrimitives();
 
-	/** Updates cached world bounds in CachedRayTracingInstance */
-	UE_DEPRECATED(5.4, "UpdateCachedRayTracingInstanceWorldBounds has been deprecated.")
-	void UpdateCachedRayTracingInstanceWorldBounds(const FMatrix& NewPrimitiveLocalToWorld) {};
-
-	/** Updates cached ray tracing instances. Utility closely mirrors CacheRayTracingPrimitives(..) */
-	static void UpdateCachedRayTracingInstance(FPrimitiveSceneInfo* SceneInfo, const FRayTracingInstance& RayTracingInstance, const ERayTracingPrimitiveFlags Flags);
+	static void SetupCachedRayTracingInstance(FPrimitiveSceneInfo* SceneInfo, const FRayTracingInstance& RayTracingInstance, FRayTracingGeometryInstance& OutCachedRayTracingInstance, uint32& OutSegmentCount);
 #endif
 
 public:
@@ -822,23 +814,23 @@ struct FPrimitiveOctreeSemantics
 
 	typedef FDefaultAllocator ElementAllocator;
 
-	FORCEINLINE static const FCompactBoxSphereBounds& GetBoundingBox(const FPrimitiveSceneInfoCompact& PrimitiveSceneInfoCompact)
+	inline static const FCompactBoxSphereBounds& GetBoundingBox(const FPrimitiveSceneInfoCompact& PrimitiveSceneInfoCompact)
 	{
 		return PrimitiveSceneInfoCompact.Bounds;
 	}
 
-	FORCEINLINE static bool AreElementsEqual(const FPrimitiveSceneInfoCompact& A,const FPrimitiveSceneInfoCompact& B)
+	inline static bool AreElementsEqual(const FPrimitiveSceneInfoCompact& A,const FPrimitiveSceneInfoCompact& B)
 	{
 		return A.PrimitiveSceneInfo == B.PrimitiveSceneInfo;
 	}
 
-	FORCEINLINE static void SetElementId(const FPrimitiveSceneInfoCompact& Element,FOctreeElementId2 Id)
+	inline static void SetElementId(const FPrimitiveSceneInfoCompact& Element,FOctreeElementId2 Id)
 	{
 		Element.PrimitiveSceneInfo->OctreeId = Id;
 		SetOctreeNodeIndex(Element, Id);
 	}
 
-	FORCEINLINE static void ApplyOffset(FPrimitiveSceneInfoCompact& Element, FVector Offset)
+	inline static void ApplyOffset(FPrimitiveSceneInfoCompact& Element, FVector Offset)
 	{
 		Element.Bounds.Origin+= Offset;
 	}

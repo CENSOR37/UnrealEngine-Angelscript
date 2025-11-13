@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Retargeter/RetargetOps/PelvisMotionOp.h"
 
@@ -9,6 +9,10 @@
 #include "PrimitiveDrawInterface.h"
 #include "PrimitiveDrawingUtils.h"
 #endif
+
+#include "Retargeter/RetargetOps/RetargetPoseOp.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PelvisMotionOp)
 
 #define LOCTEXT_NAMESPACE "PelvisMotionOp"
 
@@ -46,6 +50,27 @@ USkeleton* FIKRetargetPelvisMotionOpSettings::GetSkeleton(const FName InProperty
 	return nullptr;
 }
 #endif
+
+void FIKRetargetPelvisMotionOpSettings::PostLoad(const FIKRigObjectVersion::Type InVersion)
+{
+	FIKRetargetOpSettingsBase::PostLoad(InVersion);
+
+	if (InVersion < FIKRigObjectVersion::AddedDebugDrawTogglePerOp)
+	{
+		bDebugDraw = bEnableDebugDraw_DEPRECATED;
+	}
+
+	if (InVersion < FIKRigObjectVersion::AddedLocalGlobalOffsetsToPelvisOp)
+	{
+		TranslationOffsetGlobal = TranslationOffset_DEPRECATED;
+		RotationOffsetLocal = RotationOffset_DEPRECATED;
+	}
+}
+
+bool FIKRetargetPelvisMotionOpSettings::Serialize(FArchive& Ar)
+{
+	return SerializeOpWithVersion(Ar, *this);
+}
 
 bool FIKRetargetPelvisMotionOp::Initialize(
 	const FIKRetargetProcessor& Processor,
@@ -95,18 +120,17 @@ void FIKRetargetPelvisMotionOp::Run(
 	const TArray<FTransform>& InSourceGlobalPose,
 	TArray<FTransform>& OutTargetGlobalPose)
 {
-	FTransform NewPelvisGlobalTransform;
-	
 	EncodePose(InSourceGlobalPose);
-	DecodePose(NewPelvisGlobalTransform);
+
+	FTransform PelvisGlobal;
+	DecodePose(PelvisGlobal);
 	
 	// update global transforms below root
 	FTargetSkeleton& TargetSkeleton = Processor.GetTargetSkeleton();
-	TargetSkeleton.SetGlobalTransformAndUpdateChildren(Target.BoneIndex, NewPelvisGlobalTransform, TargetSkeleton.OutputGlobalPose);
+	TargetSkeleton.SetGlobalTransformAndUpdateChildren(Target.BoneIndex, PelvisGlobal, TargetSkeleton.OutputGlobalPose);
 
 #if WITH_EDITOR
-	FScopeLock ScopeLock(&DebugDataMutex);
-	DebugPelvisTransform = OutTargetGlobalPose[Target.BoneIndex];
+	CurrentPelvisTransform = PelvisGlobal;
 #endif
 }
 
@@ -122,6 +146,20 @@ void FIKRetargetPelvisMotionOp::OnAddedToStack(const UIKRetargeter* InRetargetAs
 	{
 		Settings.TargetPelvisBone.BoneName = TargetIKRig->GetPelvis();
 	}
+}
+
+void FIKRetargetPelvisMotionOp::OnAssignIKRig(
+	const ERetargetSourceOrTarget SourceOrTarget,
+	const UIKRigDefinition* InIKRig,
+	const FIKRetargetOpBase* InParentOp)
+{
+	if (!InIKRig)
+	{
+		return;
+	}
+	
+	FName& PelvisNameSetting = SourceOrTarget == ERetargetSourceOrTarget::Source ? Settings.SourcePelvisBone.BoneName : Settings.TargetPelvisBone.BoneName;
+	PelvisNameSetting = InIKRig->GetPelvis();
 }
 
 bool FIKRetargetPelvisMotionOp::InitializeSource(
@@ -143,7 +181,8 @@ bool FIKRetargetPelvisMotionOp::InitializeSource(
 	// record initial root data
 	const FTransform InitialTransform = SourceSkeleton.RetargetPoses.GetGlobalRetargetPose()[Source.BoneIndex]; 
 	float InitialHeight = static_cast<float>(InitialTransform.GetTranslation().Z);
-	Source.InitialRotation = InitialTransform.GetRotation();
+	Source.InitialPosition = Source.CurrentPosition = InitialTransform.GetLocation();
+	Source.InitialRotation = Source.CurrentRotation = InitialTransform.GetRotation();
 
 	// ensure root height is not at origin, this happens if user sets root to ACTUAL skeleton root and not pelvis
 	if (InitialHeight < UE_KINDA_SMALL_NUMBER)
@@ -236,6 +275,11 @@ FVector FIKRetargetPelvisMotionOp::GetPelvisTranslationOffset() const
 	return Target.PelvisTranslationDelta;
 }
 
+int32 FIKRetargetPelvisMotionOp::GetPelvisBoneIndex(ERetargetSourceOrTarget SourceOrTarget) const
+{
+	return SourceOrTarget == ERetargetSourceOrTarget::Source ? Source.BoneIndex : Target.BoneIndex;
+}
+
 void FIKRetargetPelvisMotionOp::Reset()
 {
 	Source = FPelvisSource();
@@ -252,33 +296,8 @@ void FIKRetargetPelvisMotionOp::EncodePose(const TArray<FTransform>& SourceGloba
 
 void FIKRetargetPelvisMotionOp::DecodePose(FTransform& OutPelvisGlobalPose)
 {
-	// retarget position
-	FVector Position;
-	{
-		// generate basic pelvis position by scaling the normalized position by root height
-		const FVector RetargetedPosition = Source.CurrentPositionNormalized * Target.InitialHeight;
-		
-		// blend the pelvis position towards the source pelvis position
-		const FVector PerAxisAlpha = Settings.BlendToSourceTranslation * Settings.BlendToSourceTranslationWeights;
-		Position = FMath::Lerp(RetargetedPosition, Source.CurrentPosition, PerAxisAlpha);
-
-		// apply vertical / horizontal scaling of motion
-		FVector ScaledRetargetedPosition = Position;
-		ScaledRetargetedPosition.Z *= Settings.ScaleVertical;
-		const FVector HorizontalOffset = (ScaledRetargetedPosition - Target.InitialPosition) * FVector(Settings.ScaleHorizontal, Settings.ScaleHorizontal, 1.0f);
-		Position = Target.InitialPosition + HorizontalOffset;
-		
-		// apply a static offset
-		Position += Settings.TranslationOffset;
-
-		// blend with alpha
-		Position = FMath::Lerp(Target.InitialPosition, Position, Settings.TranslationAlpha);
-
-		// record the delta created by all the modifications made to the root translation
-		Target.PelvisTranslationDelta = Position - RetargetedPosition;
-	}
-
 	// retarget rotation
+	// NOTE: rotation must be done before translation to get proper orientation for local position offsets
 	FQuat Rotation;
 	{
 		// calc offset between initial source/target root rotations
@@ -286,8 +305,10 @@ void FIKRetargetPelvisMotionOp::DecodePose(FTransform& OutPelvisGlobalPose)
 		// add retarget pose delta to the current source rotation
 		const FQuat RetargetedRotation = RotationDelta * Target.InitialRotation;
 
-		// add static rotation offset
-		Rotation = RetargetedRotation * Settings.RotationOffset.Quaternion();
+		// apply static LOCAL rotation offset
+		Rotation = RetargetedRotation * Settings.RotationOffsetLocal.Quaternion();
+		// apply static GLOBAL rotation offset
+		Rotation = Settings.RotationOffsetGlobal.Quaternion() * Rotation;
 
 		// blend with alpha
 		Rotation = FQuat::FastLerp(Target.InitialRotation, Rotation, Settings.RotationAlpha);
@@ -295,6 +316,58 @@ void FIKRetargetPelvisMotionOp::DecodePose(FTransform& OutPelvisGlobalPose)
 
 		// record the delta created by all the modifications made to the root rotation
 		Target.PelvisRotationDelta = RetargetedRotation * Target.InitialRotation.Inverse();
+	}
+	
+	// retarget position
+	FVector Position;
+	{
+		// generate basic pelvis position by scaling the normalized position by root height
+		FVector RetargetedPosition = Source.CurrentPositionNormalized * Target.InitialHeight;
+		Position = RetargetedPosition;
+
+		// apply crotch-to-floor constraint
+		if (!FMath::IsNearlyZero(Settings.FloorConstraintWeight))
+		{
+			if (Source.CurrentPosition.Z <= Source.InitialPosition.Z)
+			{
+				const float SourceInitialCrotchHeight = Source.InitialPosition.Z - Settings.SourceCrotchOffset;
+				const float SourceCurrentCrotchHeight = Source.CurrentPosition.Z - Settings.SourceCrotchOffset;
+				const float SourceCrotchHeightPercent = SourceCurrentCrotchHeight * (1.0f / FMath::Max(1.0f, SourceInitialCrotchHeight));
+				const float TargetInitialCrotchHeight = Target.InitialPosition.Z - Settings.TargetCrotchOffset;
+				const float TargetCurrentCrotchHeight = TargetInitialCrotchHeight * SourceCrotchHeightPercent;
+				const float ConstrainedHeight = TargetCurrentCrotchHeight + Settings.TargetCrotchOffset; 
+				RetargetedPosition.Z = Position.Z = FMath::Lerp(Position.Z, ConstrainedHeight, Settings.FloorConstraintWeight);
+			}
+			else
+			{
+				const float InitialSourceTargetDelta = Target.InitialPosition.Z - Source.InitialPosition.Z;
+				const float ConstrainedHeight = Source.CurrentPosition.Z + InitialSourceTargetDelta;
+				RetargetedPosition.Z = Position.Z = FMath::Lerp(Position.Z, ConstrainedHeight, Settings.FloorConstraintWeight);
+			}
+			
+		}
+		
+		// blend the pelvis position towards the source pelvis position
+		const FVector PerAxisAlpha = Settings.BlendToSourceTranslation * Settings.BlendToSourceTranslationWeights;
+		Position = FMath::Lerp(Position, Source.CurrentPosition, PerAxisAlpha);
+
+		// apply vertical / horizontal scaling of motion
+		FVector ScaledRetargetedPosition = Position;
+		ScaledRetargetedPosition.Z *= Settings.ScaleVertical;
+		const FVector HorizontalOffset = (ScaledRetargetedPosition - Target.InitialPosition) * FVector(Settings.ScaleHorizontal, Settings.ScaleHorizontal, 1.0f);
+		Position = Target.InitialPosition + HorizontalOffset;
+		
+		// apply a static GLOBAL offset
+		Position += Settings.TranslationOffsetGlobal;
+
+		// apply a static LOCAL offset
+		Position += Rotation.RotateVector(Settings.TranslationOffsetLocal);
+
+		// blend with alpha
+		Position = FMath::Lerp(Target.InitialPosition, Position, Settings.TranslationAlpha);
+
+		// record the delta created by all the modifications made to the root translation
+		Target.PelvisTranslationDelta = Position - RetargetedPosition;
 	}
 
 	// apply to target
@@ -318,32 +391,50 @@ FCriticalSection FIKRetargetPelvisMotionOp::DebugDataMutex;
 
 void FIKRetargetPelvisMotionOp::DebugDraw(
 	FPrimitiveDrawInterface* InPDI,
+	const FTransform& InSourceTransform,
 	const FTransform& InComponentTransform,
 	const double InComponentScale,
 	const FIKRetargetDebugDrawState& InEditorState) const
 {
-	if (!Settings.bEnableDebugDraw)
-	{
-		return;
-	}
-
 	FScopeLock ScopeLock(&DebugDataMutex);
 	
-	const FTransform PelvisTransform = DebugPelvisTransform * InComponentTransform;
-	const FVector PelvisCircleLocation = PelvisTransform.GetLocation() * FVector(1,1,0);
+	const FTransform SourcePelvis = FTransform(Source.CurrentRotation, Source.CurrentPosition) * InSourceTransform;
+	const FTransform TargetPelvis = CurrentPelvisTransform * InComponentTransform;
+	const FVector TargetFloor = TargetPelvis.GetLocation() * FVector(1,1,0);
+	const FVector TargetCrotch = TargetPelvis.GetLocation() + FVector(0,0, -Settings.TargetCrotchOffset);
+	const FVector SourceFloor = SourcePelvis.GetLocation() * FVector(1,1,0);
+	const FVector SourceCrotch = SourcePelvis.GetLocation() + FVector(0,0, -Settings.SourceCrotchOffset);
 	const FLinearColor CircleColor = InEditorState.bIsRootSelected ? InEditorState.MainColor : InEditorState.MainColor * InEditorState.NonSelected;
+	const float Thickness = static_cast<float>(Settings.DebugDrawThickness * InComponentScale);
+	const float Size = static_cast<float>(Settings.DebugDrawSize * InComponentScale);
 
 	InPDI->SetHitProxy(new HIKRetargetEditorRootProxy());
-	DrawCircle(
+
+	// floor coordinate system
+	DrawCoordinateSystem(
 		InPDI,
-		PelvisCircleLocation,
-		FVector(1, 0, 0),
-		FVector(0, 1, 0),
-		CircleColor,
-		Settings.DebugDrawSize * InComponentTransform.GetScale3D().GetMax(),
-		30,
+		TargetFloor,
+		TargetPelvis.GetRotation().Rotator(),
+		Size * 2.0f,
 		SDPG_World,
-		static_cast<float>(Settings.DebugDrawThickness * InComponentScale));
+		Thickness * 0.25f);
+	
+	// draw pelvis locations
+	InPDI->DrawPoint(SourcePelvis.GetLocation(), FLinearColor::Black, Size, SDPG_Foreground);
+	InPDI->DrawPoint(TargetPelvis.GetLocation(), FLinearColor::Black, Size, SDPG_Foreground);
+
+	// draw crotch locations
+	InPDI->DrawPoint(SourceCrotch, FLinearColor::Green, Size, SDPG_Foreground);
+	InPDI->DrawPoint(TargetCrotch, FLinearColor::Green, Size, SDPG_Foreground);
+
+	// draw pelvis-to-crotch lines
+	DrawDashedLine(InPDI,SourcePelvis.GetLocation(),SourceCrotch, FLinearColor::Black, 1.0f,SDPG_Foreground);
+	DrawDashedLine(InPDI,TargetPelvis.GetLocation(),TargetCrotch, FLinearColor::Black, 1.0f,SDPG_Foreground);
+	
+	// draw crotch-to-floor lines
+	DrawDashedLine(InPDI,SourceCrotch,SourceFloor, CircleColor, 1.0f,SDPG_Foreground);
+	DrawDashedLine(InPDI,TargetCrotch,TargetFloor, CircleColor, 1.0f,SDPG_Foreground);
+	
 	InPDI->SetHitProxy(nullptr);
 }
 #endif

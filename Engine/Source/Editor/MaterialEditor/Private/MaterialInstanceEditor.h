@@ -120,6 +120,7 @@ public:
 	virtual void NotifyExternalMaterialChange() override;
 
 	// IMaterial Editor Interface
+	virtual TSharedPtr<IAssetReferenceFilter> MakeAssetReferenceFilter() const override;
 	virtual void GenerateInheritanceMenu(class UToolMenu* Menu) override;
 
 	void RefreshPreviewViewport();
@@ -213,7 +214,7 @@ private:
 	/** Refreshes the preview asset */
 	void RefreshPreviewAsset();
 
-	void RefreshOnScreenMessages();
+	void RefreshOnScreenTextureWarnings();
 
 	//~ Begin FEditorUndoClient Interface
 	virtual void PostUndo( bool bSuccess ) override;

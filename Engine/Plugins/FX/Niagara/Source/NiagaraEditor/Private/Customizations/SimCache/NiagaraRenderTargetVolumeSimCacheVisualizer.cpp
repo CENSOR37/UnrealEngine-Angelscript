@@ -30,6 +30,8 @@
 #include "IAssetTools.h"
 #include "SEnumCombo.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraRenderTargetVolumeSimCacheVisualizer)
+
 #define LOCTEXT_NAMESPACE "NiagaraVolumeTextureViewport"
 
 class SNiagaraVolumeTextureViewport : public SEditorViewport, public ICommonEditorViewportToolbarInfoProvider
@@ -61,7 +63,6 @@ public:
 protected:
 	/** SEditorViewport interface */
 	virtual TSharedRef<FEditorViewportClient> MakeEditorViewportClient() override;
-	virtual TSharedPtr<SWidget> MakeViewportToolbar() override;
 	virtual EVisibility OnGetViewportContentVisibility() const override;
 	virtual void BindCommands() override;
 
@@ -399,7 +400,7 @@ TSharedRef<FEditorViewportClient> SNiagaraVolumeTextureViewport::MakeEditorViewp
 	ViewportClient->SetViewLocation( FVector::ZeroVector );
 	ViewportClient->SetViewRotation( FRotator(0.0f, 90.0f, 0.0f) );
 	ViewportClient->SetViewLocationForOrbiting( FVector::ZeroVector, 750.0f );
-	ViewportClient->SetCameraSpeedSetting(2);
+	ViewportClient->SetCameraSpeedSettings(FEditorViewportCameraSpeedSettings(0.33f));
 	ViewportClient->bSetListenerPosition = false;
 	ViewportClient->SetShowGrid();
 	ViewportClient->ExposureSettings.bFixed = true;
@@ -409,11 +410,6 @@ TSharedRef<FEditorViewportClient> SNiagaraVolumeTextureViewport::MakeEditorViewp
 	ViewportClient->VisibilityDelegate.BindSP( this, &SNiagaraVolumeTextureViewport::IsVisible );
 
 	return ViewportClient.ToSharedRef();
-}
-
-TSharedPtr<SWidget> SNiagaraVolumeTextureViewport::MakeViewportToolbar()
-{
-	return SNew(SBox);
 }
 
 EVisibility SNiagaraVolumeTextureViewport::OnGetViewportContentVisibility() const

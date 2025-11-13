@@ -23,20 +23,26 @@ bool UGameFeaturesSubsystemSettings::IsValidGameFeaturePlugin(const FString& Plu
 	{
 		FBuiltInGameFeaturePluginsFolders()
 		{
+			const FPaths::EGetExtensionDirsFlags ExtensionFlags =
+				FPaths::EGetExtensionDirsFlags::WithBase |
+				FPaths::EGetExtensionDirsFlags::WithRestricted;
+
 			// Get all the existing game feature paths
-			BuiltInGameFeaturePluginsFolders.Append(
-				FPaths::GetExtensionDirs(FPaths::ProjectDir(), FPaths::Combine(TEXT("Plugins"), TEXT("GameFeatures")))
-			);
+			TArray<FString> RelativePaths = FPaths::GetExtensionDirs(
+				FPaths::ProjectDir(), FPaths::Combine(TEXT("Plugins"), TEXT("GameFeatures")), ExtensionFlags);
 
 			// The base directory may not exist yet, add it if empty
-			if (BuiltInGameFeaturePluginsFolders.IsEmpty())
+			if (RelativePaths.IsEmpty())
 			{
-				BuiltInGameFeaturePluginsFolders.Add(FPaths::Combine(FPaths::ProjectDir(), TEXT("Plugins"), TEXT("GameFeatures")));
+				RelativePaths.Add(FPaths::Combine(FPaths::ProjectDir(), TEXT("Plugins"), TEXT("GameFeatures")));
 			}
 
-			for (FString& BuiltInFolder : BuiltInGameFeaturePluginsFolders)
+			BuiltInGameFeaturePluginsFolders.Reserve(2 * RelativePaths.Num());
+			for (FString& BuiltInFolder : RelativePaths)
 			{
-				BuiltInFolder = FPaths::ConvertRelativePathToFull(BuiltInFolder + TEXT("/"));
+				BuiltInFolder /= TEXT(""); // Add trailing slash if needed
+				BuiltInGameFeaturePluginsFolders.Add(FPaths::ConvertRelativePathToFull(BuiltInFolder));
+				BuiltInGameFeaturePluginsFolders.Add(MoveTemp(BuiltInFolder));
 			}
 		}
 

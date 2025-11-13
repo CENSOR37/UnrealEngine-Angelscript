@@ -2,6 +2,8 @@
 
 #include "AdaptiveVirtualTexture.h"
 
+#include "RenderGraphBuilder.h"
+#include "RenderGraphUtils.h"
 #include "VT/AllocatedVirtualTexture.h"
 #include "VT/VirtualTexturePhysicalSpace.h"
 #include "VT/VirtualTextureScalability.h"
@@ -82,7 +84,7 @@ public:
 	}
 
 	virtual FVTRequestPageResult RequestPageData(
-		FRHICommandList& RHICmdList,
+		FRHICommandListBase& RHICmdList,
 		const FVirtualTextureProducerHandle& ProducerHandle,
 		uint8 LayerMask,
 		uint8 vLevel,
@@ -99,7 +101,7 @@ public:
 	}
 
 	virtual IVirtualTextureFinalizer* ProducePageData(
-		FRHICommandList& RHICmdList,
+		FRHICommandListBase& RHICmdList,
 		ERHIFeatureLevel::Type FeatureLevel,
 		EVTProducePageFlags Flags,
 		const FVirtualTextureProducerHandle& ProducerHandle,
@@ -188,6 +190,9 @@ IAllocatedVirtualTexture* FAdaptiveVirtualTexture::AllocateVirtualTexture(
 		NewProducerDesc.BlockWidthInTiles = InWidthInTiles;
 		NewProducerDesc.BlockHeightInTiles = InHeightInTiles;
 		NewProducerDesc.MaxLevel = FMath::CeilLogTwo(FMath::Max(InWidthInTiles, InHeightInTiles));
+		
+		// Specialize the producer hash by position in the adaptive grid.
+		NewProducerDesc.FullNameHash = HashCombine(Producer->GetDescription().FullNameHash, GetTypeHash(InAddressOffset));
 
 		IVirtualTexture* VirtualTextureProducer = Producer->GetVirtualTexture();
 		IVirtualTexture* NewVirtualTextureProducer = new FVirtualTextureAddressRedirect(VirtualTextureProducer, InAddressOffset, InLevelOffset);
@@ -306,7 +311,7 @@ int32 FAdaptiveVirtualTexture::GetSpaceID() const
 	return AllocatedVirtualTextureLowMips->GetSpaceID();
 }
 
-void FAdaptiveVirtualTexture::GetProducers(FIntRect const& InTextureRegion, uint32 InMaxLevel, TArray<FProducerInfo>& OutProducerInfos)
+void FAdaptiveVirtualTexture::GetProducers(FIntRect const& InTextureRegion, uint32 InMaxLevel, TArray<FProducerInfo>& OutProducerInfos) const
 {
 	const uint32 NumProducers = AllocatedVirtualTextureLowMips->GetNumUniqueProducers();
 
@@ -361,6 +366,57 @@ void FAdaptiveVirtualTexture::GetProducers(FIntRect const& InTextureRegion, uint
 						OutProducerInfos.Emplace(FProducerInfo{ Allocation.AllocatedVT->GetUniqueProducerHandle(ProducerIndex), RemappedTextureRegion, RemappedMaxLevel });
 					}
 				}
+			}
+		}
+	}
+}
+
+void FAdaptiveVirtualTexture::GetAllocatedVirtualTextures(FBox2D const& InUVRegion, uint32 InLevel, TArray<FAllocatedInfo>& OutInfos, TArray<uint32>& OutAllocationRequests)
+{
+	// The persistent allocated virtual texture.
+	const int32 RemappedLevel = (int32)AllocatedVirtualTextureLowMips->GetMaxLevel() - (int32)MaxLevel + (int32)InLevel;
+	const int32 ClampedRemappedLevel = FMath::Max(RemappedLevel, 0);
+	OutInfos.Add(FAllocatedInfo{ AllocatedVirtualTextureLowMips, InUVRegion, (uint32)ClampedRemappedLevel });
+
+	// If the mip level is outside of the persistent allocated virtual texture then find the transient allocated virtual textures.
+	if (RemappedLevel < 0)
+	{
+		const int32 MinGridX = FMath::FloorToInt(FMath::Max(InUVRegion.Min.X, 0.0) * GridSize.X);
+		const int32 MaxGridX = FMath::CeilToInt(FMath::Min(InUVRegion.Max.X, 1.0) * GridSize.X);
+		const int32 MinGridY = FMath::FloorToInt(FMath::Max(InUVRegion.Min.Y, 0.0) * GridSize.Y);
+		const int32 MaxGridY = FMath::CeilToInt(FMath::Min(InUVRegion.Max.Y, 1.0) * GridSize.Y);
+
+		for (int32 Y = MinGridY; Y < MaxGridY; Y++)
+		{
+			for (int32 X = MinGridX; X < MaxGridX; X++)
+			{
+				const uint32 GridIndex = X + Y * GridSize.X;
+				const uint32 AllocationIndex = GetAllocationIndex(GridIndex);
+				if (AllocationIndex != INDEX_NONE)
+				{
+					FAllocatedVirtualTexture* AllocatedVT = AllocationSlots[AllocationIndex].AllocatedVT;
+					const int32 LocalRemappedLevel = RemappedLevel + (int32)AllocatedVT->GetMaxLevel();
+
+					if (LocalRemappedLevel >= 0)
+					{
+						FVector2D LocalUV0 = InUVRegion.Min * FVector2D(GridSize.X, GridSize.Y) - FVector2D(X, Y);
+						FVector2D LocalUV1 = InUVRegion.Max * FVector2D(GridSize.X, GridSize.Y) - FVector2D(X, Y);
+						const FBox2D RemappedUVRegion = FBox2D(LocalUV0, LocalUV1).Overlap(FBox2D(FVector2D::Zero(), FVector2D::One()));
+
+						OutInfos.Add(FAllocatedInfo{ AllocatedVT, RemappedUVRegion, (uint32)LocalRemappedLevel });
+
+						continue;
+					}
+				}
+
+				// The grid location doesn't cover the requested mip level so we create an allocation request.
+				FPackedAdaptiveAllocationRequest Request;
+				Request.bIsValid = 1;
+				Request.bIsAllocated = AllocationIndex == INDEX_NONE ? 0 : 1;
+				Request.bIsRequest = 1;
+				Request.AllocationOrGridIndex = AllocationIndex == INDEX_NONE ? GridIndex : AllocationIndex;
+				Request.Space = GetSpaceID();
+				OutAllocationRequests.Add(Request.PackedValue);
 			}
 		}
 	}
@@ -460,46 +516,48 @@ uint32 FAdaptiveVirtualTexture::GetPackedAllocationRequest(uint32 vAddress, uint
 	return Request.PackedValue;
 }
 
-void FAdaptiveVirtualTexture::QueuePackedAllocationRequests(FVirtualTextureSystem* InSystem, uint32 const* InRequests, uint32 InNumRequests, uint32 InFrame)
+void FAdaptiveVirtualTexture::QueuePackedAllocationRequests(FVirtualTextureSystem* InSystem, TConstArrayView<uint32> InRequests, uint32 InFrame)
 {
-	if (InNumRequests > 0)
+	if (InRequests.Num() > 0)
 	{
-		// Sort for batching by SpaceID.
-		// We also sort here to help can skip duplicate requests. It might be better to remove duplicates before this call (when gathering requests) so that the sort here is cheaper.
-		TArray<uint32> SortRequests;
-		SortRequests.Insert(InRequests, InNumRequests, 0);
-		SortRequests.Sort();
+		// Sort in place for batching by SpaceID.
+		// We also sort here to help can skip duplicate requests. 
+		// It would be better either sort before this call, or to remove duplicates before this call (when gathering requests) so that the sort is cheaper.
+		TArray<uint32> SortedRequests;
+		SortedRequests = InRequests;
+		Algo::Sort(SortedRequests);
+		TConstArrayView<uint32> SortedRequestsView(SortedRequests);
 
-		uint32 StartRequestIndex = 0;
+		int32 StartRequestIndex = 0;
 		FPackedAdaptiveAllocationRequest StartRequest;
-		StartRequest.PackedValue = SortRequests[0];
+		StartRequest.PackedValue = SortedRequestsView[0];
 
-		for (uint32 RequestIndex = 0; RequestIndex < InNumRequests; ++RequestIndex)
+		for (int32 RequestIndex = 0; RequestIndex < SortedRequestsView.Num(); ++RequestIndex)
 		{
 			FPackedAdaptiveAllocationRequest Request;
-			Request.PackedValue = SortRequests[RequestIndex];
+			Request.PackedValue = SortedRequestsView[RequestIndex];
 
 			if (Request.Space != StartRequest.Space)
 			{
 				FAdaptiveVirtualTexture* AdaptiveVT = InSystem->GetAdaptiveVirtualTexture(StartRequest.Space);
-				AdaptiveVT->QueuePackedAllocationRequests(SortRequests.GetData() + StartRequestIndex, RequestIndex - StartRequestIndex, InFrame);
+				AdaptiveVT->QueuePackedAllocationRequests(SortedRequestsView.Slice(StartRequestIndex, RequestIndex - StartRequestIndex), InFrame);
 
 				StartRequestIndex = RequestIndex;
 				StartRequest = Request;
 			}
 		}
 
-		if (StartRequestIndex < InNumRequests)
+		if (StartRequestIndex < SortedRequestsView.Num())
 		{
 			FAdaptiveVirtualTexture* AdaptiveVT = InSystem->GetAdaptiveVirtualTexture(StartRequest.Space);
-			AdaptiveVT->QueuePackedAllocationRequests(SortRequests.GetData() + StartRequestIndex, InNumRequests - StartRequestIndex, InFrame);
+			AdaptiveVT->QueuePackedAllocationRequests(SortedRequestsView.Right(SortedRequestsView.Num() - StartRequestIndex), InFrame);
 		}
 	}
 }
 
-void FAdaptiveVirtualTexture::QueuePackedAllocationRequests(uint32 const* InRequests, uint32 InNumRequests, uint32 InFrame)
+void FAdaptiveVirtualTexture::QueuePackedAllocationRequests(TConstArrayView<uint32> InRequests, uint32 InFrame)
 {
-	for (uint32 RequestIndex = 0; RequestIndex < InNumRequests; ++RequestIndex)
+	for (int32 RequestIndex = 0; RequestIndex < InRequests.Num(); ++RequestIndex)
 	{
 		// Skip duplicates.
 		if (RequestIndex == 0 || InRequests[RequestIndex] != InRequests[RequestIndex - 1])
@@ -765,27 +823,8 @@ void FAdaptiveVirtualTexture::UpdateAllocations(FVirtualTextureSystem* InSystem,
 		}
 	}
 
-	// Update indirection texture
-	if (TextureUpdates.Num())
-	{
-		SCOPED_GPU_MASK(RHICmdList, FRHIGPUMask::All());
-
-		FVirtualTextureSpace* Space = InSystem->GetSpace(GetSpaceID());
-		FRHITexture* Texture = Space->GetPageTableIndirectionTexture()->GetReferencedTexture();
-
-		//todo[vt]: If we have more than 1 or 2 updates per frame then add a shader to batch updates.
-		RHICmdList.Transition({ FRHITransitionInfo(Texture, ERHIAccess::SRVMask, ERHIAccess::UAVCompute) }, ERHIPipeline::All, ERHIPipeline::Graphics);
-		for (FIndirectionTextureUpdate& TextureUpdate : TextureUpdates)
-		{
-			const FUpdateTextureRegion2D Region(TextureUpdate.X, TextureUpdate.Y, 0, 0, 1, 1);
-			RHIUpdateTexture2D((FRHITexture*)Texture, 0, Region, 4, (uint8*)&TextureUpdate.Value);
-		}
-		RHICmdList.Transition({ FRHITransitionInfo(Texture, ERHIAccess::UAVCompute, ERHIAccess::SRVMask) }, ERHIPipeline::Graphics, ERHIPipeline::All);
-	}
-
 	// Clear requests
 	RequestsToMap.Reset();
-	TextureUpdates.Reset();
 
 	// Release any producers
 	for (int32 ProducerIndex = ProducersToRelease.Num() - 1; ProducerIndex >= 0; ProducerIndex--)
@@ -794,5 +833,47 @@ void FAdaptiveVirtualTexture::UpdateAllocations(FVirtualTextureSystem* InSystem,
 		{
 			ProducersToRelease.RemoveAt(ProducerIndex, 1, EAllowShrinking::No);
 		}
+	}
+}
+
+/** RDG parameters for update pass. */
+BEGIN_SHADER_PARAMETER_STRUCT(FUpdateAdaptiveIndirectionTextureParameters, )
+	RDG_TEXTURE_ACCESS(IndirectionTexture, ERHIAccess::CopyDest)
+END_SHADER_PARAMETER_STRUCT()
+
+void FAdaptiveVirtualTexture::ApplyPageTableUpdates(FVirtualTextureSystem* InSystem, FRDGBuilder& GraphBuilder, FRDGExternalAccessQueue& ExternalAccessQueue)
+{
+	if (TextureUpdates.Num())
+	{
+		FVirtualTextureSpace* Space = InSystem->GetSpace(GetSpaceID());
+		TRefCountPtr<IPooledRenderTarget> RenderTarget = Space->GetPageTableIndirectionRenderTarget();
+
+		FRDGTextureRef Texture = GraphBuilder.RegisterExternalTexture(RenderTarget, ERDGTextureFlags::ForceImmediateFirstBarrier);
+
+		FUpdateAdaptiveIndirectionTextureParameters* Parameters = GraphBuilder.AllocParameters<FUpdateAdaptiveIndirectionTextureParameters>();
+		Parameters->IndirectionTexture = Texture;
+
+		GraphBuilder.AddPass(
+			RDG_EVENT_NAME("UpdateAdaptiveIndirectionTexture"),
+			Parameters,
+			ERDGPassFlags::Copy | ERDGPassFlags::NeverCull,
+			[Texture, MovedTextureUpdates = MoveTemp(TextureUpdates)](FRDGAsyncTask, FRHICommandList& RHICmdList)
+		{
+			SCOPED_GPU_MASK(RHICmdList, FRHIGPUMask::All());
+
+			// The texture is already in the correct state from RDG, so disable the automatic RHI transitions.
+			FRHICommandListScopedAllowExtraTransitions ScopedExtraTransitions(RHICmdList, false);
+
+			//todo[vt]: If we have more than 1 or 2 updates per frame then add a shader to batch updates.
+			for (FIndirectionTextureUpdate const& TextureUpdate : MovedTextureUpdates)
+			{
+				const FUpdateTextureRegion2D Region(TextureUpdate.X, TextureUpdate.Y, 0, 0, 1, 1);
+				RHICmdList.UpdateTexture2D(Texture->GetRHI(), 0, Region, 4, (uint8*)&TextureUpdate.Value);
+			}
+		});
+		
+		TextureUpdates.Reset();
+
+		ExternalAccessQueue.Add(Texture, ERHIAccess::SRVMask, ERHIPipeline::All);
 	}
 }

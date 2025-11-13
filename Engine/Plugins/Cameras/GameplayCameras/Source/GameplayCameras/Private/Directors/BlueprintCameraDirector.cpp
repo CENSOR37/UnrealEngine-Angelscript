@@ -30,11 +30,15 @@ class FBlueprintCameraDirectorEvaluator : public FCameraDirectorEvaluator
 {
 	UE_DECLARE_CAMERA_DIRECTOR_EVALUATOR(GAMEPLAYCAMERAS_API, FBlueprintCameraDirectorEvaluator)
 
+public:
+	
+	~FBlueprintCameraDirectorEvaluator();
+
 protected:
 
 	virtual void OnInitialize(const FCameraDirectorInitializeParams& Params) override;
-	virtual void OnActivate(const FCameraDirectorActivateParams& Params) override;
-	virtual void OnDeactivate(const FCameraDirectorDeactivateParams& Params) override;
+	virtual void OnActivate(const FCameraDirectorActivateParams& Params, FCameraDirectorEvaluationResult& OutResult) override;
+	virtual void OnDeactivate(const FCameraDirectorDeactivateParams& Params, FCameraDirectorEvaluationResult& OutResult) override;
 	virtual void OnRun(const FCameraDirectorEvaluationParams& Params, FCameraDirectorEvaluationResult& OutResult) override;
 	virtual void OnAddChildEvaluationContext(const FChildContextManulationParams& Params, FChildContextManulationResult& Result) override;
 	virtual void OnRemoveChildEvaluationContext(const FChildContextManulationParams& Params, FChildContextManulationResult& Result) override;
@@ -48,6 +52,14 @@ private:
 };
 
 UE_DEFINE_CAMERA_DIRECTOR_EVALUATOR(FBlueprintCameraDirectorEvaluator)
+
+FBlueprintCameraDirectorEvaluator::~FBlueprintCameraDirectorEvaluator()
+{
+	if (EvaluatorBlueprint)
+	{
+		EvaluatorBlueprint->NativeAbandonCameraDirector();
+	}
+}
 
 void FBlueprintCameraDirectorEvaluator::OnInitialize(const FCameraDirectorInitializeParams& Params)
 {
@@ -67,7 +79,7 @@ void FBlueprintCameraDirectorEvaluator::OnInitialize(const FCameraDirectorInitia
 	{
 		UObject* Outer = Params.OwnerContext->GetOwner();
 		EvaluatorBlueprint = NewObject<UBlueprintCameraDirectorEvaluator>(Outer, Blueprint->CameraDirectorEvaluatorClass);
-		EvaluatorBlueprint->NativeInitializeCameraDirector(Params);
+		EvaluatorBlueprint->NativeInitializeCameraDirector(this, Params);
 	}
 	else
 	{
@@ -75,13 +87,16 @@ void FBlueprintCameraDirectorEvaluator::OnInitialize(const FCameraDirectorInitia
 	}
 }
 
-void FBlueprintCameraDirectorEvaluator::OnActivate(const FCameraDirectorActivateParams& Params)
+void FBlueprintCameraDirectorEvaluator::OnActivate(const FCameraDirectorActivateParams& Params, FCameraDirectorEvaluationResult& OutResult)
 {
 	OwningEvaluator = Params.Evaluator;
 
 	if (EvaluatorBlueprint)
 	{
 		EvaluatorBlueprint->NativeActivateCameraDirector(Params);
+
+		const FCameraDirectorEvaluationResult& BlueprintResult = EvaluatorBlueprint->GetEvaluationResult();
+		OutResult = BlueprintResult;
 	}
 	else
 	{
@@ -89,7 +104,7 @@ void FBlueprintCameraDirectorEvaluator::OnActivate(const FCameraDirectorActivate
 	}
 }
 
-void FBlueprintCameraDirectorEvaluator::OnDeactivate(const FCameraDirectorDeactivateParams& Params)
+void FBlueprintCameraDirectorEvaluator::OnDeactivate(const FCameraDirectorDeactivateParams& Params, FCameraDirectorEvaluationResult& OutResult)
 {
 	// We need to check a few more things here in case we're being deactivated while the owner object is getting GC'ed.
 	UObject* ContextOwner = GetEvaluationContext()->GetOwner();
@@ -97,6 +112,9 @@ void FBlueprintCameraDirectorEvaluator::OnDeactivate(const FCameraDirectorDeacti
 	if (bIsValid)
 	{
 		EvaluatorBlueprint->NativeDeactivateCameraDirector(Params);
+
+		const FCameraDirectorEvaluationResult& BlueprintResult = EvaluatorBlueprint->GetEvaluationResult();
+		OutResult = BlueprintResult;
 	}
 
 	OwningEvaluator = nullptr;
@@ -252,6 +270,23 @@ void UBlueprintCameraDirectorEvaluator::ActivateCameraRigViaProxy(UCameraRigProx
 	EvaluationResult.Requests.Add(Request);
 }
 
+UCameraRigAsset* UBlueprintCameraDirectorEvaluator::ResolveCameraRigProxy(const UCameraRigProxyAsset* CameraRigProxy) const
+{
+	if (ensure(OwningDirectorEvaluator))
+	{
+		const UBlueprintCameraDirector* BlueprintCameraDirector = OwningDirectorEvaluator->GetCameraDirectorAs<UBlueprintCameraDirector>();
+		if (ensure(BlueprintCameraDirector))
+		{
+			const FCameraRigProxyRedirectTable& ProxyTable = BlueprintCameraDirector->CameraRigProxyRedirectTable;
+
+			FCameraRigProxyResolveParams ResolveParams;
+			ResolveParams.CameraRigProxy = CameraRigProxy;
+			return ProxyTable.ResolveProxy(ResolveParams);
+		}
+	}
+	return nullptr;
+}
+
 AActor* UBlueprintCameraDirectorEvaluator::FindEvaluationContextOwnerActor(TSubclassOf<AActor> ActorClass) const
 {
 	if (EvaluationContext)
@@ -336,11 +371,18 @@ UWorld* UBlueprintCameraDirectorEvaluator::GetWorld() const
 	return nullptr;
 }
 
-void UBlueprintCameraDirectorEvaluator::NativeInitializeCameraDirector(const UE::Cameras::FCameraDirectorInitializeParams& Params)
+void UBlueprintCameraDirectorEvaluator::NativeInitializeCameraDirector(UE::Cameras::FCameraDirectorEvaluator* InOwningDirectorEvaluator, const UE::Cameras::FCameraDirectorInitializeParams& Params)
 {
 	using namespace UE::Cameras;
 
+	ensure(OwningDirectorEvaluator == nullptr && InOwningDirectorEvaluator != nullptr);
+	OwningDirectorEvaluator = InOwningDirectorEvaluator;
 	EvaluationContext = Params.OwnerContext;
+}
+
+void UBlueprintCameraDirectorEvaluator::NativeAbandonCameraDirector()
+{
+	OwningDirectorEvaluator = nullptr;
 }
 
 void UBlueprintCameraDirectorEvaluator::NativeActivateCameraDirector(const UE::Cameras::FCameraDirectorActivateParams& Params)

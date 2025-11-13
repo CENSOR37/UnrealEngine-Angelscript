@@ -29,6 +29,8 @@
 #include "Interfaces/IPv4/IPv4Endpoint.h"
 #include "Misc/EmbeddedCommunication.h"
 #include "Misc/CoreDelegates.h"
+#include "Misc/FeedbackContext.h"
+#include "IOS/IOSPlatformCrashContext.h"
 
 #if PLATFORM_VISIONOS && UE_USE_SWIFT_UI_MAIN
 #include "../Apple/SwiftMainBridge.h"
@@ -317,9 +319,6 @@ void FAppEntry::PreInit(IOSAppDelegate* AppDelegate, UIApplication* Application)
 
 	[AppDelegate.Window setRootViewController:IOSController];
 
-	// windows owns it now
-//	[IOSController release];
-
 #if !PLATFORM_TVOS
 	// reset badge count on launch
 	// Deprecated iOS17 - suppress warning if deployment target	> iOS17
@@ -428,6 +427,14 @@ void FAppEntry::PlatformInit()
 	FDisplayMetrics::RebuildDisplayMetrics(DisplayMetrics);
 	FSystemResolution::RequestResolutionChange(DisplayMetrics.PrimaryDisplayWidth, DisplayMetrics.PrimaryDisplayHeight, EWindowMode::Fullscreen);
 	IConsoleManager::Get().CallAllConsoleVariableSinks();
+
+	dispatch_async(dispatch_get_main_queue(), ^{
+		AppDelegate.bPlatformInit = true;
+#if !PLATFORM_TVOS && !PLATFORM_VISIONOS
+		// Update rotation state now the game thread and taskgraph are ready
+		[AppDelegate didRotate:nil];
+#endif
+	});
 }
 
 extern TcpConsoleListener *ConsoleListener;
@@ -602,6 +609,30 @@ int32	FAppEntry::gLaunchLocalNotificationFireDate;
 
 FString GSavedCommandLine;
 
+void EngineCrashHandler(const FGenericCrashContext& GenericContext)
+{
+	const FIOSCrashContext& Context = static_cast<const FIOSCrashContext&>(GenericContext);
+	Context.ReportCrash();
+	
+	if (GLog)
+	{
+		GLog->Panic();
+	}
+	
+	if (GWarn)
+	{
+		GWarn->Flush();
+	}
+	
+	if (GError)
+	{
+		GError->Flush();
+		GError->HandleError();
+	}
+	
+	return Context.GenerateCrashInfo();
+}
+
 #if !BUILD_EMBEDDED_APP && !UE_USE_SWIFT_UI_MAIN
 int main(int argc, char *argv[])
 {
@@ -627,7 +658,13 @@ int main(int argc, char *argv[])
         FPlatformMisc::LowLevelOutputDebugString(TEXT("Debugger attached.\n"));
     }
 #endif
-    
+	
+#if !UE_ENABLE_IOS_CRASHDUMP
+	if (FParse::Param(FCommandLine::Get(), TEXT("EnableIOSCrashDump")))
+#endif
+	{
+		FPlatformMisc::SetCrashHandler(EngineCrashHandler);
+	}
     
 	@autoreleasepool {
 	    return UIApplicationMain(argc, argv, nil, NSStringFromClass([IOSAppDelegate class]));

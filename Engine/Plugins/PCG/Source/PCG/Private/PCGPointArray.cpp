@@ -2,6 +2,10 @@
 
 #include "PCGPointArray.h"
 
+#include "PCGModule.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGPointArray)
+
 FPCGPointArray::FPCGPointArray()
 {
 	FPCGPoint DefaultPoint;
@@ -29,6 +33,28 @@ void FPCGPointArray::SetNumPoints(int32 InNumPoints, bool bInitializeValues)
 	Steepness.SetNum(NumPoints, /*bAllocate=*/false, bInitializedValues);
 	Seed.SetNum(NumPoints, /*bAllocate=*/false, bInitializedValues);
 	MetadataEntry.SetNum(NumPoints, /*bAllocate=*/false, bInitializedValues);
+}
+
+void FPCGPointArray::RemoveAt(int32 Index)
+{
+	if(Index >= 0 && Index < NumPoints)
+	{
+		NumPoints -= 1;
+
+		Transform.RemoveAt(Index);
+		Density.RemoveAt(Index);
+		BoundsMin.RemoveAt(Index);
+		BoundsMax.RemoveAt(Index);
+		Color.RemoveAt(Index);
+		Steepness.RemoveAt(Index);
+		Seed.RemoveAt(Index);
+		MetadataEntry.RemoveAt(Index);
+
+		if(NumPoints == 1)
+		{
+			bInitializedValues = false;
+		}
+	}
 }
 
 void FPCGPointArray::Allocate(EPCGPointNativeProperties InProperties)
@@ -139,6 +165,8 @@ TArray<FTransform> FPCGPointArray::GetTransformCopy() const
 
 bool FPCGPointArray::Serialize(FArchive& Ar)
 {
+	LLM_SCOPE_BYTAG(PCG);
+
 	Ar << NumPoints;
 	Transform.Serialize(Ar);
 	Density.Serialize(Ar);

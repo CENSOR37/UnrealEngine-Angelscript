@@ -118,6 +118,7 @@ struct FWaveTransformUObjectConfiguration
 struct FWaveformTransformationInfo
 {
 	TArray<FSoundWaveCuePoint> AllCuePoints; // Cue Points and Loop Regions
+	TArray<FSoundWaveCuePoint> AllCuePointsRelativeToStartTime; // Cue Points and Loop Regions offset by start time
 };
 #endif //WITH_EDITORONLY_DATA
 
@@ -154,9 +155,23 @@ public:
 #if WITH_EDITOR
 	virtual void OverwriteSoundWaveData(USoundWave& InOutSoundWave) {};
 	virtual void GetTransformationInfo(FWaveformTransformationInfo& InOutTransformationInfo) const {};
+
+	AUDIOEXTENSIONS_API virtual void PostEditUndo() override;
+	AUDIOEXTENSIONS_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+
+	void NotifyPropertyChange(FProperty* Property);
 #endif //WITH_EDITOR
 
 	virtual bool IsEditorOnly() const override { return true; }
+
+
+	// Execute when the soundwave needs a recook to apply new transformation changes, bool flag if it should mark the file dirty
+	DECLARE_DELEGATE_OneParam(FOnTransformationChanged, bool);
+	FOnTransformationChanged OnTransformationChanged;
+
+	// Execute when only the rendering needs to be updated, but can wait for a recook
+	DECLARE_DELEGATE(FOnTransformationRenderChanged);
+	FOnTransformationRenderChanged OnTransformationRenderChanged;
 };
 
 // Object that holds an ordered list of transformations to perform on a sound wave

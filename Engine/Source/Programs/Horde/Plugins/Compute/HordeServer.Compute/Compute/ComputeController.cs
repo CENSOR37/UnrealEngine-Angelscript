@@ -109,7 +109,7 @@ namespace HordeServer.Compute
 				return Forbid(ComputeAclAction.AddComputeTasks, clusterId);
 			}
 
-			AllocateResourceParams arp = new(clusterId, (ComputeProtocol)request.Protocol, request.Requirements)
+			AllocateResourceParams arp = new(clusterId, User, (ComputeProtocol)request.Protocol, request.Requirements)
 			{
 				RequestId = request.RequestId,
 				RequesterIp = HttpContext.Connection.RemoteIpAddress,
@@ -120,6 +120,7 @@ namespace HordeServer.Compute
 				UsePublicIp = request.Connection?.PreferPublicIp,
 				Encryption = ComputeService.ConvertEncryptionToProto(request.Connection?.Encryption),
 				InactivityTimeoutMs = request.Connection?.InactivityTimeoutMs,
+				UseUbaCache = request.UseUbaCache,
 				UserId = User.GetUserId(),
 			};
 
@@ -145,29 +146,49 @@ namespace HordeServer.Compute
 				responsePorts[name] = new ConnectionMetadataPort(crp.Port, crp.AgentPort);
 			}
 
-			AssignComputeResponse response = new AssignComputeResponse();
-			response.Ip = computeResource.Ip.ToString();
-			response.Port = computeResource.Ports[ConnectionMetadataPort.ComputeId].Port;
-			response.ConnectionMode = computeResource.ConnectionMode;
-			response.ConnectionAddress = computeResource.ConnectionAddress;
-			response.Ports = responsePorts;
-			response.Encryption = ComputeService.ConvertEncryptionFromProto(computeResource.Task.Encryption);
-			response.Nonce = StringUtils.FormatHexString(computeResource.Task.Nonce.Span);
-			response.Key = StringUtils.FormatHexString(computeResource.Task.Key.Span);
-			response.Certificate = StringUtils.FormatHexString(computeResource.Task.Certificate.Span);
-			response.ClusterId = clusterId;
-			response.AgentId = computeResource.AgentId;
-			response.AgentVersion = computeResource.AgentVersion;
-			response.LeaseId = computeResource.LeaseId;
-			response.Properties = computeResource.Properties;
-			response.Protocol = computeResource.Task.Protocol;
-
+			AssignComputeResponse response = new()
+			{
+				Ip = computeResource.Ip.ToString(), Port = computeResource.Ports[ConnectionMetadataPort.ComputeId].Port, ConnectionMode = computeResource.ConnectionMode,
+				ConnectionAddress = computeResource.ConnectionAddress,
+				Ports = responsePorts,
+				Encryption = ComputeService.ConvertEncryptionFromProto(computeResource.Task.Encryption),
+				Nonce = StringUtils.FormatHexString(computeResource.Task.Nonce.Span),
+				Key = StringUtils.FormatHexString(computeResource.Task.Key.Span),
+				Certificate = StringUtils.FormatHexString(computeResource.Task.Certificate.Span),
+				Uba = computeResource.Uba == null ? null : new UbaConfig(computeResource.Uba.CacheEndpoint, computeResource.Uba.CacheSessionKey, computeResource.Uba.WriteAccess),
+				ClusterId = clusterId,
+				AgentId = computeResource.AgentId,
+				AgentVersion = computeResource.AgentVersion,
+				LeaseId = computeResource.LeaseId,
+				Properties = computeResource.Properties,
+				Protocol = computeResource.Task.Protocol
+			};
+			
 			foreach (KeyValuePair<string, int> pair in computeResource.Task.Resources)
 			{
 				response.AssignedResources.Add(pair.Key, pair.Value);
 			}
 
 			return response;
+		}
+
+		/// <summary>
+		/// Request a UBA cache server session
+		/// </summary>
+		/// <param name="clusterId">ID of the compute cluster</param>
+		/// <param name="cancellationToken">Cancellation token for the operation</param>
+		[HttpPost]
+		[Authorize]
+		[Route("/api/v2/compute/{clusterId}/uba-cache")]
+		public async Task<ActionResult<UbaConfig>> AllocateUbaCacheServerAsync(ClusterId clusterId, CancellationToken cancellationToken)
+		{
+			if (!_computeConfig.Value.TryGetComputeCluster(clusterId, out ComputeClusterConfig? clusterConfig))
+			{
+				return NotFound(clusterId);
+			}
+			
+			UbaComputeResource ucr = await _computeService.AllocateUbaCacheServerAsync(User, clusterConfig, 120, cancellationToken);
+			return new UbaConfig(ucr.CacheEndpoint, ucr.CacheSessionKey, ucr.WriteAccess);
 		}
 
 		/// <summary>

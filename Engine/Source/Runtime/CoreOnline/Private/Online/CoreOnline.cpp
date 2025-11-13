@@ -2,8 +2,13 @@
 
 #include "Online/CoreOnline.h"
 
+#include "CoreGlobals.h"
+#include "Misc/CommandLine.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Misc/LazySingleton.h"
 #include "Online/CoreOnlinePrivate.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CoreOnline)
 
 #define UE_ONLINE_ONLINESERVICES_MAX_LENGTH 16
 
@@ -234,6 +239,18 @@ void LexFromString(EOnlineServices& OutValue, const TCHAR* InStr)
 	}
 }
 
+bool TEMP_ShouldUseEpicModularPlugins()
+{
+	if (FParse::Param(FCommandLine::Get(), TEXT("EnableEOSSplitPlugins")))
+	{
+		return true;
+	}
+
+	bool bShouldUseEpicModularPlugins = false;
+	GConfig->GetBool(TEXT("CoreOnline"), TEXT("bShouldUseEpicModularPlugins"), bShouldUseEpicModularPlugins, GEngineIni);
+	return bShouldUseEpicModularPlugins;
+}
+
 FOnlineIdRegistryRegistry& FOnlineIdRegistryRegistry::Get()
 {
 	return TLazySingleton<FOnlineIdRegistryRegistry>::Get();
@@ -324,6 +341,17 @@ FAccountId FOnlineIdRegistryRegistry::ToAccountId(EOnlineServices Services, cons
 	{
 		AccountId = ForeignAccountIdRegistry->FromReplicationData(Services, RepData);
 	}
+	return AccountId;
+}
+
+FAccountId FOnlineIdRegistryRegistry::ToAccountId(EOnlineServices Services, const FString& StringData) const
+{
+	FAccountId AccountId;
+	if (IOnlineAccountIdRegistry* Registry = GetAccountIdRegistry(Services))
+	{
+		AccountId = Registry->FromStringData(StringData);
+	}
+
 	return AccountId;
 }
 

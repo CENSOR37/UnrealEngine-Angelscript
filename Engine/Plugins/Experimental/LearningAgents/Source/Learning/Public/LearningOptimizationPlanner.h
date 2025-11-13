@@ -5,6 +5,8 @@
 #include "LearningArray.h"
 #include "LearningLog.h"
 
+#define UE_API LEARNING_API
+
 namespace UE::Learning
 {
 	struct IOptimizer;
@@ -13,9 +15,9 @@ namespace UE::Learning
 	/**
 	* Basic buffer containing some additional data used during optimization planning
 	*/
-	struct LEARNING_API FOptimizationPlannerBuffer
+	struct FOptimizationPlannerBuffer
 	{
-		void Resize(
+		UE_API void Resize(
 			const int32 SampleNum,
 			const int32 StepNum,
 			const int32 ActionVectorDimensionNum);
@@ -37,7 +39,7 @@ namespace UE::Learning
 		* @param ActionVectors					Action Vectors of shape (StepNum, InstanceNum, ActionVectorDimNum)
 		* @param Instances						Set of instances to run action vectors for
 		*/
-		LEARNING_API void RunPlan(
+		UE_API void RunPlan(
 			TLearningArrayView<2, float> ActionVectorBuffer,
 			const TFunctionRef<void(const FIndexSet Instances)> ResetFunction,
 			const TFunctionRef<void(const FIndexSet Instances)> ActionFunction,
@@ -64,7 +66,7 @@ namespace UE::Learning
 		* @param ActionVectorsLock				Optional lock to use when updating InOutActionVectors
 		* @param bActionVectorsUpdatedFlag		Optional signal to set when updating InOutActionVectors
 		*/
-		LEARNING_API void Plan(
+		UE_API void Plan(
 			TLearningArrayView<2, float> InOutActionVectors,
 			FOptimizationPlannerBuffer& OptimizationPlannerBuffer,
 			IOptimizer& Optimizer,
@@ -108,7 +110,7 @@ namespace UE::Learning
 		* @param ActionVectorsLock				Optional lock to use when updating InOutActionVectors
 		* @param bActionVectorsUpdatedFlag		Optional signal to set when updating InOutActionVectors
 		*/
-		LEARNING_API void PlanWindowed(
+		UE_API void PlanWindowed(
 			TLearningArrayView<2, float> InOutActionVectors,
 			FOptimizationPlannerBuffer& OptimizationPlannerBuffer,
 			IOptimizer& Optimizer,
@@ -132,3 +134,5 @@ namespace UE::Learning
 
 	}
 }
+
+#undef UE_API

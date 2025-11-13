@@ -3,13 +3,15 @@
 #include "TedsTableViewerUtils.h"
 
 #include "GameFramework/Actor.h"
+#include "DataStorage/Debug/Log.h"
 #include "Elements/Columns/TypedElementCompatibilityColumns.h"
 #include "Elements/Columns/TypedElementIconOverrideColumns.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
 #include "Elements/Columns/TypedElementTypeInfoColumns.h"
-#include "Elements/Common/TypedElementDataStorageLog.h"
 #include "Elements/Interfaces/TypedElementDataStorageUiInterface.h"
 #include "Styling/SlateIconFinder.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(TedsTableViewerUtils)
 
 namespace UE::Editor::DataStorage::TableViewerUtils
 {

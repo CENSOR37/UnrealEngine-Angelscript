@@ -12,13 +12,15 @@
 
 class FUICommandList;
 
+UE_DECLARE_TCOMMANDS(class FEditorViewportCommands, UNREALED_API)
+
 /**
  * Class containing commands for editor viewport actions common to all viewports
  */
-class UNREALED_API FEditorViewportCommands : public TCommands<FEditorViewportCommands>
+class FEditorViewportCommands : public TCommands<FEditorViewportCommands>
 {
 public:
-	FEditorViewportCommands();
+	UNREALED_API FEditorViewportCommands();
 	
 	/** Viewport pane configurations */
 	TSharedPtr< FUICommandInfo > ViewportConfig_OnePane;
@@ -156,6 +158,14 @@ public:
 	TSharedPtr< FUICommandInfo > CollisionPawn;
 	TSharedPtr< FUICommandInfo > CollisionVisibility;
 
+	/** Geometry Inspection Modes */
+	TSharedPtr< FUICommandInfo > GeometryInspectionClayMode;
+	TSharedPtr< FUICommandInfo > GeometryInspectionZebraHorizontalMode;
+	TSharedPtr< FUICommandInfo > GeometryInspectionZebraVerticalMode;
+	TSharedPtr< FUICommandInfo > GeometryInspectionFrontBackFaceMode;
+	TSharedPtr< FUICommandInfo > GeometryInspectionRandomColorMode;
+	TSharedPtr< FUICommandInfo > GeometryInspectionShowWireframe;
+
 	/** Toggles realtime rendering in the viewport */
 	TSharedPtr< FUICommandInfo > ToggleRealTime;
 
@@ -224,8 +234,12 @@ public:
 
 	TSharedPtr< FUICommandInfo > FocusAllViewportsToSelection;
 	TSharedPtr< FUICommandInfo > FocusViewportToSelection;
+	TSharedPtr< FUICommandInfo > FocusAndClipViewportToSelection;
 	TSharedPtr< FUICommandInfo > FocusOutlinerToSelection;
 	TSharedPtr< FUICommandInfo > FocusOutlinerToContextFolder;
+	
+	TSharedPtr<FUICommandInfo> UseOrthographicClippingPlanes;
+	TSharedPtr<FUICommandInfo> DismissOrthographicClippingPlanes;
 
 	/** Toggle automatic exposure */
 	TSharedPtr< FUICommandInfo > ToggleAutoExposure;
@@ -267,7 +281,7 @@ public:
 
 public:
 	/** Registers our commands with the binding system */
-	virtual void RegisterCommands() override;
+	UNREALED_API virtual void RegisterCommands() override;
 };
 
 /**

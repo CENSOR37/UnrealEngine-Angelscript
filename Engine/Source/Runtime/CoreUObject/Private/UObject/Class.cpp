@@ -18,12 +18,14 @@
 #include "UObject/CoreNet.h"
 #include "Modules/ModuleManager.h"
 #include "UObject/AssetRegistryTagsContext.h"
+#include "UObject/StrProperty.h"
 #include "UObject/UObjectAllocator.h"
 #include "UObject/UObjectHash.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/Package.h"
 #include "UObject/MetaData.h"
 #include "Templates/Casts.h"
+#include "Templates/MemoryOps.h"
 #include "UObject/DebugSerializationFlags.h"
 #include "UObject/PropertyTag.h"
 #include "UObject/UnrealType.h"
@@ -46,6 +48,7 @@
 #include "UObject/CoreRedirects.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/RemoteObjectTransfer.h"
+#include "UObject/TestUninitializedScriptStructMembersTest.h"
 #include "Internationalization/PolyglotTextData.h"
 #include "Serialization/ArchiveScriptReferenceCollector.h"
 #include "Serialization/ArchiveUObjectFromStructuredArchive.h"
@@ -75,16 +78,17 @@
 #include "UObject/OverriddenPropertySet.h"
 #include "Misc/UObjectTestUtils.h"
 #include "UObject/UObjectConstructInternal.h"
+#include "UObject/RegisterCompiledInObjects.h"
 
-// This flag enables some expensive class tree validation that is meant to catch mutations of 
-// the class tree outside of SetSuperStruct. It has been disabled because loading blueprints 
+// This flag enables some expensive class tree validation that is meant to catch mutations of
+// the class tree outside of SetSuperStruct. It has been disabled because loading blueprints
 // does a lot of mutation of the class tree, and the validation checks impact iteration time.
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(Class)
 #define DO_CLASS_TREE_VALIDATION 0
 
 DEFINE_LOG_CATEGORY(LogScriptSerialization);
 DEFINE_LOG_CATEGORY(LogClass);
-
-UE_IMPLEMENT_STRUCT("/Script/CoreUObject", TestUninitializedScriptStructMembersTest);
 
 LLM_DEFINE_TAG(UObject_UClass);
 
@@ -116,6 +120,7 @@ FThreadSafeBool& InternalSafeGetTokenStreamDirtyFlag()
 	return TokenStreamDirty;
 }
 
+#if !UE_WITH_CONSTINIT_UOBJECT
 /**
  * Shared function called from the various InitializePrivateStaticClass functions generated my the IMPLEMENT_CLASS macro.
  */
@@ -165,6 +170,7 @@ COREUOBJECT_API void InitializePrivateStaticClass(
 		PackageName,
 		Name);
 }
+#endif // !UE_WITH_CONSTINIT_UOBJECT
 
 void FNativeFunctionRegistrar::RegisterFunction(class UClass* Class, const ANSICHAR* InName, FNativeFuncPtr InPointer)
 {
@@ -176,6 +182,15 @@ void FNativeFunctionRegistrar::RegisterFunction(class UClass* Class, const WIDEC
 	Class->AddNativeFunction(InName, InPointer);
 }
 
+#if !UE_WITH_CONSTINIT_UOBJECT
+void FNativeFunctionRegistrar::RegisterFunctions(class UClass* Class, TConstArrayView<UE::CodeGen::FClassNativeFunction> InFunctions)
+{
+	for (const UE::CodeGen::FClassNativeFunction& Function : InFunctions)
+	{
+		Class->AddNativeFunction(UTF8_TO_TCHAR(Function.NameUTF8), Function.Pointer);
+	}
+
+}
 void FNativeFunctionRegistrar::RegisterFunctions(class UClass* Class, const FNameNativePtrPair* InArray, int32 NumFunctions)
 {
 	for (; NumFunctions; ++InArray, --NumFunctions)
@@ -190,6 +205,7 @@ void FNativeFunctionRegistrar::RegisterFunctions(class UClass* Class, const FNam
 // END HAZE FIX
 	}
 }
+#endif // !UE_WITH_CONSTINIT_UOBJECT
 
 /*-----------------------------------------------------------------------------
 	UField implementation.
@@ -334,7 +350,7 @@ FText UField::GetToolTipText(bool bShortTooltip) const
 	static const FName NAME_ShortTooltip(TEXT("ShortTooltip"));
 	FText LocalizedToolTip;
 	FString NativeToolTip;
-	
+
 	if (bShortTooltip)
 	{
 		NativeToolTip = GetMetaData(NAME_ShortTooltip);
@@ -381,7 +397,7 @@ void UField::FormatNativeToolTip(FString& ToolTipString, bool bRemoveExtraSectio
 	int32 EmptyLineCount = 0;
 	int32 LastContentIndex = INDEX_NONE;
 	const int32 ToolTipLength = ToolTipString.Len();
-		
+
 	// Start looking for empty lines and whitespace to strip
 	for (int32 StrIndex = 0; StrIndex < ToolTipLength; StrIndex++)
 	{
@@ -437,7 +453,7 @@ void UField::FormatNativeToolTip(FString& ToolTipString, bool bRemoveExtraSectio
 
 /**
  * Determines if the property has any metadata associated with the key
- * 
+ *
  * @param Key The key to lookup in the metadata
  * @return true if there is a (possibly blank) value associated with this key
  */
@@ -463,7 +479,7 @@ const FString* UField::FindMetaData(const FName& Key) const
 
 /**
  * Find the metadata value associated with the key
- * 
+ *
  * @param Key The key to lookup in the metadata
  * @return The value associated with the key
 */
@@ -475,7 +491,7 @@ const FString& UField::GetMetaData(const TCHAR* Key) const
 	FMetaData& MetaData = Package->GetMetaData();
 
 	const FString& MetaDataString = MetaData.GetValue(this, Key);
-		
+
 	return MetaDataString;
 }
 
@@ -528,7 +544,7 @@ FText UField::GetMetaDataText(const FName& MetaDataKey, const FTextKey Localizat
 	{
 		DefaultMetaData = FName::NameToDisplayString(GetName(), false);
 	}
-	
+
 	FText LocalizedMetaData;
 	if (!DefaultMetaData.IsEmpty())
 	{
@@ -539,7 +555,7 @@ FText UField::GetMetaDataText(const FName& MetaDataKey, const FTextKey Localizat
 
 /**
  * Sets the metadata value associated with the key
- * 
+ *
  * @param Key The key to lookup in the metadata
  * @return The value associated with the key
  */
@@ -610,12 +626,6 @@ void UField::SetAssociatedFField(FField* InField)
 	check(false); // unsupported for this type
 }
 #endif // WITH_EDITORONLY_DATA
-
-IMPLEMENT_CORE_INTRINSIC_CLASS(UField, UObject,
-	{
-		UE::GC::DeclareIntrinsicMembers(Class, { UE_GC_MEMBER(UField, Next) });
-	}
-);
 
 
 
@@ -718,6 +728,7 @@ UStruct::UStruct(const FObjectInitializer& ObjectInitializer, UStruct* InSuperSt
 #endif // WITH_EDITORONLY_DATA
 }
 
+#if !UE_WITH_CONSTINIT_UOBJECT
 /**
  * Force any base classes to be registered first, then call BaseRegister
  */
@@ -729,6 +740,7 @@ void UStruct::RegisterDependencies()
 		SuperStruct->RegisterDependencies();
 	}
 }
+#endif // !UE_WITH_CONSTINIT_UOBJECT
 
 void UStruct::AddCppProperty(FProperty* Property)
 {
@@ -928,7 +940,7 @@ void UStruct::Link(FArchive& Ar, bool bRelinkExistingProperties)
 					ensureMsgf(Property->GetOwner<UObject>() == this, TEXT("Linking '%s'. Property '%s' has outer '%s'"),
 						*GetFullName(), *Property->GetName(), *Property->GetOwnerVariant().GetFullName());
 
-					// Linking a property can cause a recompilation of the struct. 
+					// Linking a property can cause a recompilation of the struct.
 					// When the property was changed, the struct should be relinked again, to be sure, the PropertiesSize is actual.
 					const bool bPropertyIsTransient = Property->HasAllFlags(RF_Transient);
 					const FName PropertyName = Property->GetFName();
@@ -1040,7 +1052,7 @@ void UStruct::Link(FArchive& Ar, bool bRelinkExistingProperties)
 			check(PropertiesSize == sizeof(FColor));
 #if !PLATFORM_LITTLE_ENDIAN
 			// Object.h declares FColor as BGRA which doesn't match up with what we'd like to use on
-			// Xenon to match up directly with the D3D representation of D3DCOLOR. We manually fiddle 
+			// Xenon to match up directly with the D3D representation of D3DCOLOR. We manually fiddle
 			// with the property offsets to get everything to line up.
 			// In any case, on big-endian systems we want to byte-swap this.
 			//@todo cooking: this should be moved into the data cooking step.
@@ -1076,29 +1088,46 @@ void UStruct::Link(FArchive& Ar, bool bRelinkExistingProperties)
 	{
 		FProperty* Property = *It;
 
-		// Ref link contains any properties which contain object references including types with user-defined serializers which don't explicitly specify whether they 
+		// Determine which lists we add the property to.
+		//
+		// The relationship between a property and the owning class is more complex that might first
+		// appear.
+		//
+		// For UHT generated types, UFunction are owned by a UClass.  UScriptStructs are not
+		// owned by a class and will default to needing a LinkDestructor. For blueprint types,
+		// UScriptStructs can be owned and will get link flags from the owning UClass.
+		EStructPropertyLinkFlags PropertyLinkFlags = EStructPropertyLinkFlags::LinkDestructor;
+		{
+			if (UClass* OwnerClass = Property->GetOwnerClass())
+			{
+				PropertyLinkFlags = OwnerClass->GetPropertyLinkFlags(this, Property);
+			}
+			if (Property->ContainsFinishDestroy(EncounteredStructProps))
+			{
+				PropertyLinkFlags |= EStructPropertyLinkFlags::LinkDestructor;
+			}
+			else if (Property->HasAnyPropertyFlags(CPF_IsPlainOldData | CPF_NoDestructor))
+			{
+				PropertyLinkFlags &= ~EStructPropertyLinkFlags::LinkDestructor;
+			}
+		}
+
+		// Ref link contains any properties which contain object references including types with user-defined serializers which don't explicitly specify whether they
 		// contain object references
 		if (Property->ContainsObjectReference(EncounteredStructProps, EPropertyObjectReferenceType::Any))
 		{
 			RefLinkBuilder.AppendNoTerminate(*Property);
 		}
 
-		const UClass* OwnerClass = Property->GetOwnerClass();
-// AS FIX(LV): Treat angelscript properties the same as C++ properties for destruction purposes
-		bool bOwnedByNativeClass = OwnerClass && (OwnerClass->HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic) || OwnerClass->bIsScriptClass);
-// END AS FIX
-		bool bShouldHandleFinishDestroy = Property->ContainsFinishDestroy(EncounteredStructProps);
-
-		if ((!Property->HasAnyPropertyFlags(CPF_IsPlainOldData | CPF_NoDestructor)
-			&& !bOwnedByNativeClass) // these would be covered by the native destructor
-			|| bShouldHandleFinishDestroy)
+		// These properties will be destructed via the property implementation.  Things in a struct that need a destructor will still be in here,
+		// even though in many cases they will also be destroyed by a native destructor on the whole struct
+		if (EnumHasAnyFlags(PropertyLinkFlags, EStructPropertyLinkFlags::LinkDestructor))
 		{
-			// things in a struct that need a destructor will still be in here, even though in many cases they will also be destroyed by a native destructor on the whole struct
 			DestructorLinkBuilder.AppendNoTerminate(*Property);
 		}
 
 		// Link references to properties that require their values to be initialized and/or copied from CDO post-construction. Note that this includes all non-native-class-owned properties.
-		if (OwnerClass && (!bOwnedByNativeClass || (Property->HasAnyPropertyFlags(CPF_Config) && !OwnerClass->HasAnyClassFlags(CLASS_PerObjectConfig))))
+		if (EnumHasAnyFlags(PropertyLinkFlags, EStructPropertyLinkFlags::LinkPostConstruct))
 		{
 			PostConstructLinkBuilder.AppendNoTerminate(*Property);
 		}
@@ -1242,12 +1271,12 @@ void UStruct::SerializeBin( FStructuredArchive::FSlot Slot, void* Data ) const
 	FArchive& UnderlyingArchive = Slot.GetUnderlyingArchive();
 
 	FStructuredArchive::FStream PropertyStream = Slot.EnterStream();
-	
+
 	// RefLink contains Strong, Weak and Soft object references including FSoftObjectPath
 	// If objects wish to serialize other properties they should not set ArIsObjectReferenceCollector
 	if (UnderlyingArchive.IsObjectReferenceCollector())
 	{
-		// The FProperty instance might start in the middle of a cache line	
+		// The FProperty instance might start in the middle of a cache line
 		static constexpr uint32 ExtraPrefetchBytes = PLATFORM_CACHE_LINE_SIZE - /* min alignment */ 16;
 		// Prefetch vtable, PropertyFlags and NextRef. NextRef comes last.
 		static constexpr uint32 PropertyPrefetchBytes = offsetof(FProperty, NextRef) + ExtraPrefetchBytes;
@@ -1325,7 +1354,7 @@ void UStruct::SerializeBinEx( FStructuredArchive::FSlot Slot, void* Data, void c
 #endif
 }
 
-void UStruct::LoadTaggedPropertiesFromText(FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, uint8* Defaults, const UObject* BreakRecursionIfFullyLoad) const
+void UStruct::LoadTaggedPropertiesFromText(FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults, const UObject* BreakRecursionIfFullyLoad) const
 {
 	FArchive& UnderlyingArchive = Slot.GetUnderlyingArchive();
 	FUObjectSerializeContext* SerializeContext = FUObjectThreadContext::Get().GetSerializeContext();
@@ -1358,7 +1387,7 @@ void UStruct::LoadTaggedPropertiesFromText(FStructuredArchive::FSlot Slot, uint8
 		// Resolve any redirects if necessary
 		if (bUseRedirects && !UnderlyingArchive.HasAnyPortFlags(PPF_DuplicateForPIE | PPF_Duplicate))
 		{
-			for (UStruct* CheckStruct = GetOwnerStruct(); CheckStruct; CheckStruct = CheckStruct->GetSuperStruct())
+			for (UStruct* CheckStruct : GetOwnerStruct()->GetSuperStructIterator())
 			{
 				FName NewTagName = FProperty::FindRedirectedPropertyName(CheckStruct, PropertyName);
 				if (!NewTagName.IsNone())
@@ -1379,8 +1408,8 @@ void UStruct::LoadTaggedPropertiesFromText(FStructuredArchive::FSlot Slot, uint8
 
 		if (Property && Property->ShouldSerializeValue(UnderlyingArchive))
 		{
-			// Static arrays of tagged properties are special cases where the slot is always an array with no tag data attached. We currently have no TryEnterArray we can't 
-			// react based on what is in the file (yet) so we'll just have to assume that nobody converts a property from an array to a single value and go with whatever 
+			// Static arrays of tagged properties are special cases where the slot is always an array with no tag data attached. We currently have no TryEnterArray we can't
+			// react based on what is in the file (yet) so we'll just have to assume that nobody converts a property from an array to a single value and go with whatever
 			// the code property tells us.
 			TOptional<FStructuredArchiveArray> SlotArray;
 			int32 NumItems = Property->ArrayDim;
@@ -1453,7 +1482,7 @@ void UStruct::LoadTaggedPropertiesFromText(FStructuredArchive::FSlot Slot, uint8
 					else
 					{
 						uint8* DestAddress = Property->ContainerPtrToValuePtr<uint8>(Data, Tag.ArrayIndex);
-						uint8* DefaultsFromParent = Property->ContainerPtrToValuePtrForDefaults<uint8>(DefaultsStruct, Defaults, Tag.ArrayIndex);
+						const uint8* DefaultsFromParent = Property->ContainerPtrToValuePtrForDefaults<uint8>(DefaultsStruct, Defaults, Tag.ArrayIndex);
 
 						// This property is ok.
 						Tag.SerializeTaggedProperty(ItemSlot.GetValue(), Property, DestAddress, DefaultsFromParent);
@@ -1489,7 +1518,7 @@ void UStruct::LoadTaggedPropertiesFromText(FStructuredArchive::FSlot Slot, uint8
 	}
 }
 
-void UStruct::SerializeTaggedProperties(FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, uint8* Defaults, const UObject* BreakRecursionIfFullyLoad) const
+void UStruct::SerializeTaggedProperties(FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults, const UObject* BreakRecursionIfFullyLoad) const
 {
 #if WITH_EDITORONLY_DATA
 	FUObjectSerializeContext* SerializeContext = FUObjectThreadContext::Get().GetSerializeContext();
@@ -1549,8 +1578,15 @@ enum class EClassSerializationControlExtension : uint8
 };
 ENUM_CLASS_FLAGS(EClassSerializationControlExtension);
 
+namespace UE::OS
+{
+	static bool GUseForCooking = false;
+	static FAutoConsoleVariableRef CVarOSUseForCooking(TEXT("OS.UseForCooking"), GUseForCooking, TEXT("Use overridable serialization for cooking else fall back on delta serialization"));
+} // UE::OS
+
 struct FSerializationControlExtensionContext
 {
+	FArchive& UnderlyingArchive;
 	uint8* Data = nullptr;
 	bool bEnableOverridableSerialization = false;
 	FOverriddenPropertySet* OverriddenProperties = nullptr;
@@ -1558,15 +1594,22 @@ struct FSerializationControlExtensionContext
 	EClassSerializationControlExtension InitializeSerializationControlExtensions()
 	{
 		EClassSerializationControlExtension SerializationExtension = EClassSerializationControlExtension::NoExtension;
-	
-		// Overridable serialization information initialization
-		if (FOverriddenPropertySet* ObjectOverriddenProperties = FOverridableManager::Get().GetOverriddenProperties((UObject*)Data))
+
+		// Let's not enable OS(Overridable Serialization) when cooking and fall back on DS(Delta Serialization).
+		// That way the result will be similar if the server is using TPS(Tag Property Serialization) and the client is using UPS(Unversion Property Serialization)
+		// This fixes the problem CDO divergences in network layer with the server having -0.0 with OS and the client having 0.0 using delta serialization
+		// as mathematically (-0.0 == 0.0) but is memcmp(&-0.0, &0.0) is false
+		if (UE::OS::GUseForCooking || !UnderlyingArchive.IsCooking())
 		{
-			SerializationExtension |= EClassSerializationControlExtension::OverridableSerializationInformation;
-			bEnableOverridableSerialization = true;
-			OverriddenProperties = ObjectOverriddenProperties;
+			// Overridable serialization information initialization
+			if (FOverriddenPropertySet* ObjectOverriddenProperties = FOverridableManager::Get().GetOverriddenProperties((UObject*)Data))
+			{
+				SerializationExtension |= EClassSerializationControlExtension::OverridableSerializationInformation;
+				bEnableOverridableSerialization = true;
+				OverriddenProperties = ObjectOverriddenProperties;
+			}
 		}
-	
+
 		return SerializationExtension;
 	}
 };
@@ -1576,7 +1619,7 @@ bool UStruct::HasAllStructStateFlags(EStructStateFlags TestStructStateFlags) con
 	return EnumHasAllFlags(static_cast<EStructStateFlags>(StructStateFlags.load(std::memory_order_acquire)), TestStructStateFlags);
 }
 
-void UStruct::SerializeVersionedTaggedProperties(FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, uint8* Defaults, const UObject* BreakRecursionIfFullyLoad) const
+void UStruct::SerializeVersionedTaggedProperties(FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults, const UObject* BreakRecursionIfFullyLoad) const
 {
 	using namespace UE;
 	checkf(Data, TEXT("Expecting a non null data ptr"));
@@ -1587,7 +1630,7 @@ void UStruct::SerializeVersionedTaggedProperties(FStructuredArchive::FSlot Slot,
 
 	// Setup serialization control data extensions, this is serialized only on root i.e. UObject and not structs!
 	const bool bIsUClass = IsA<UClass>();
-	FSerializationControlExtensionContext ControlContext{ Data };
+	FSerializationControlExtensionContext ControlContext{ UnderlyingArchive, Data };
 	if (bIsUClass && UnderlyingArchive.UEVer() >= EUnrealEngineObjectUE5Version::PROPERTY_TAG_EXTENSION_AND_OVERRIDABLE_SERIALIZATION)
 	{
 		EClassSerializationControlExtension SerializationControl = EClassSerializationControlExtension::NoExtension;
@@ -1611,19 +1654,7 @@ void UStruct::SerializeVersionedTaggedProperties(FStructuredArchive::FSlot Slot,
 				// Overridden values are saved independently in transaction, so do no need to restore them here.
 				if (!UnderlyingArchive.IsTransacting())
 				{
-					ControlContext.OverriddenProperties = nullptr;
-					if (UnderlyingArchive.ArMergeOverrides)
-					{
-						ControlContext.OverriddenProperties = FOverridableManager::Get().GetOverriddenProperties((UObject*)Data);
-					}
-					if (!ControlContext.OverriddenProperties)
-					{
-						ControlContext.OverriddenProperties = FOverridableManager::Get().RestoreOverrideOperation((UObject*)Data, Operation, /*bNeedsSubobjectTemplateInstantiation*/true);
-					}
-					else
-					{
-						ControlContext.OverriddenProperties->bNeedsSubobjectTemplateInstantiation = true;
-					}
+					ControlContext.OverriddenProperties = FOverridableManager::Get().RestoreOverrideOperation((UObject*)Data, Operation, /*bNeedsSubobjectTemplateInstantiation*/true, UnderlyingArchive.ArMergeOverrides);
 				}
 			}
 		}
@@ -1653,15 +1684,15 @@ void UStruct::SerializeVersionedTaggedProperties(FStructuredArchive::FSlot Slot,
 			// Load tagged properties.
 			FStructuredArchive::FStream PropertiesStream = Slot.EnterStream();
 
-			// This code assumes that properties are loaded in the same order they are saved in. This removes a n^2 search 
-			// and makes it an O(n) when properties are saved in the same order as they are loaded (default case). In the 
+			// This code assumes that properties are loaded in the same order they are saved in. This removes a n^2 search
+			// and makes it an O(n) when properties are saved in the same order as they are loaded (default case). In the
 			// case that a property was reordered the code falls back to a slower search.
 			FProperty*	Property = PropertyLink;
 			bool		bAdvanceProperty	= false;
 			int32		RemainingArrayDim	= Property ? Property->ArrayDim : 0;
 
 			// Load all stored properties, potentially skipping unknown ones.
-			while (true)
+			while (!UnderlyingArchive.IsCriticalError())
 			{
 				FStructuredArchive::FRecord PropertyRecord = PropertiesStream.EnterElement().EnterRecord();
 
@@ -1702,7 +1733,7 @@ void UStruct::SerializeVersionedTaggedProperties(FStructuredArchive::FSlot Slot,
 					// No need to check redirects on platforms where everything is cooked. Always check for save games
 					if (bUseRedirects && !UnderlyingArchive.HasAnyPortFlags(PPF_DuplicateForPIE | PPF_Duplicate))
 					{
-						for (UStruct* CheckStruct = GetOwnerStruct(); CheckStruct; CheckStruct = CheckStruct->GetSuperStruct())
+						for (UStruct* CheckStruct : GetOwnerStruct()->GetSuperStructIterator())
 						{
 							FName NewTagName = FProperty::FindRedirectedPropertyName(CheckStruct, Tag.Name);
 							if (!NewTagName.IsNone())
@@ -1805,9 +1836,8 @@ void UStruct::SerializeVersionedTaggedProperties(FStructuredArchive::FSlot Slot,
 					}
 					else
 	#endif // WITH_EDITOR
-					// editoronly properties should be skipped if we are NOT the editor, or we are 
-					// the editor but are cooking for console (editoronly implies notforconsole)
-					if ((Property->PropertyFlags & CPF_EditorOnly) && ((!FPlatformProperties::HasEditorOnlyData() && !GForceLoadEditorOnly) || UnderlyingArchive.IsLoadingFromCookedPackage()))
+					// editoronly properties should be skipped if we don't have editor only data to read into
+					if ((Property->PropertyFlags & CPF_EditorOnly) && !FPlatformProperties::HasEditorOnlyData() && !GForceLoadEditorOnly)
 					{
 					}
 					// check for valid array index
@@ -1856,7 +1886,7 @@ void UStruct::SerializeVersionedTaggedProperties(FStructuredArchive::FSlot Slot,
 								else
 								{
 									uint8* DestAddress = Property->ContainerPtrToValuePtr<uint8>(Data, Tag.ArrayIndex);
-									uint8* DefaultsFromParent = Property->ContainerPtrToValuePtrForDefaults<uint8>(DefaultsStruct, Defaults, Tag.ArrayIndex);
+									const uint8* DefaultsFromParent = Property->ContainerPtrToValuePtrForDefaults<uint8>(DefaultsStruct, Defaults, Tag.ArrayIndex);
 
 									// This property is ok.
 									Tag.SerializeTaggedProperty(ValueSlot, Property, DestAddress, DefaultsFromParent);
@@ -1925,7 +1955,7 @@ void UStruct::SerializeVersionedTaggedProperties(FStructuredArchive::FSlot Slot,
 								{
 									if (FOverriddenPropertySet* OverriddenProperties = FOverridableSerializationLogic::GetOverriddenProperties())
 									{
-										OverriddenProperties->RestoreOverriddenPropertyOperation(Tag.OverrideOperation, UnderlyingArchive.GetSerializedPropertyChain(), TempProperty);
+										OverriddenProperties->ConditionallyRestoreOverriddenPropertyOperation(Tag.OverrideOperation, UnderlyingArchive.GetSerializedPropertyChain(), TempProperty);
 									}
 								}
 							}
@@ -1949,7 +1979,7 @@ void UStruct::SerializeVersionedTaggedProperties(FStructuredArchive::FSlot Slot,
 					{
 						if (FOverriddenPropertySet* OverriddenProperties = FOverridableSerializationLogic::GetOverriddenProperties())
 						{
-							OverriddenProperties->RestoreOverriddenPropertyOperation(Tag.OverrideOperation, UnderlyingArchive.GetSerializedPropertyChain(), Property);
+							OverriddenProperties->ConditionallyRestoreOverriddenPropertyOperation(Tag.OverrideOperation, UnderlyingArchive.GetSerializedPropertyChain(), Property);
 						}
 					}
 
@@ -1988,7 +2018,7 @@ void UStruct::SerializeVersionedTaggedProperties(FStructuredArchive::FSlot Slot,
 				TEXT("Custom property lists only work with binary serialization, not tagged property serialization. "
 					 "Attempted for struct '%s' and archive '%s'. "), *GetFName().ToString(), *UnderlyingArchive.GetArchiveName());
 
-		UScriptStruct* DefaultsScriptStruct = dynamic_cast<UScriptStruct*>(DefaultsStruct);
+		const UScriptStruct* DefaultsScriptStruct = dynamic_cast<const UScriptStruct*>(DefaultsStruct);
 
 		/** If true, it means that we want to serialize all properties of this struct if any properties differ from defaults */
 		bool bUseAtomicSerialization = false;
@@ -2020,8 +2050,8 @@ void UStruct::SerializeVersionedTaggedProperties(FStructuredArchive::FSlot Slot,
 
 				for (int32 Idx = LoopMin; Idx < LoopMax; Idx++)
 				{
-					uint8* DataPtr      = Property->ContainerPtrToValuePtr           <uint8>(Data, Idx);
-					uint8* DefaultValue = Property->ContainerPtrToValuePtrForDefaults<uint8>(DefaultsStruct, Defaults, Idx);
+					uint8* DataPtr = Property->ContainerPtrToValuePtr<uint8>(Data, Idx);
+					const uint8* DefaultValue = Property->ContainerPtrToValuePtrForDefaults<uint8>(DefaultsStruct, Defaults, Idx);
 					const bool bSerializeValue = (StaticArrayContainer.IsSet() || CustomPropertyNode || !bDoDeltaSerialization ||
 						(FOverridableSerializationLogic::IsEnabled() && FOverridableSerializationLogic::GetOverriddenPropertyOperation(UnderlyingArchive, Property, DataPtr, DefaultValue) != EOverriddenPropertyOperation::None) ||
 						(!FOverridableSerializationLogic::IsEnabled() && !Property->Identical(DataPtr, DefaultValue, UnderlyingArchive.GetPortFlags())));
@@ -2034,7 +2064,7 @@ void UStruct::SerializeVersionedTaggedProperties(FStructuredArchive::FSlot Slot,
 					{
 						if (bUseAtomicSerialization)
 						{
-							DefaultValue = NULL;
+							DefaultValue = nullptr;
 						}
 #if WITH_EDITOR
 						static const FName NAME_PropertySerialize = FName(TEXT("PropertySerialize"));
@@ -2156,13 +2186,15 @@ UStruct::~UStruct()
 	// so properties can only be deleted in the destructor
 	DestroyPropertyLinkedList(ChildProperties);
 	DeleteUnresolvedScriptProperties();
+
+	DestructItem(&Script);
 }
 
 IMPLEMENT_FSTRUCTUREDARCHIVE_SERIALIZER(UStruct);
 
 #if WITH_EDITORONLY_DATA
 void UStruct::ConvertUFieldsToFFields()
-{	
+{
 	TArray<FField*> NewChildProperties;
 	UField* OldField = Children;
 	UField* PreviousUnconvertedField = nullptr;
@@ -2196,12 +2228,12 @@ void UStruct::ConvertUFieldsToFFields()
 			OldField->Rename(*MakeUniqueObjectName(GetTransientPackage(), OldField->GetClass()).ToString(), GetTransientPackage(), REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
 			OldField->RemoveFromRoot();
 		}
-		else 
+		else
 		{
 			// Update the previous unconverted field
 			if (PreviousUnconvertedField)
 			{
-				PreviousUnconvertedField->Next = OldField;				
+				PreviousUnconvertedField->Next = OldField;
 			}
 			else
 			{
@@ -2302,7 +2334,7 @@ void UStruct::Serialize(FArchive& Ar)
 	UStruct* SuperStructBefore = GetSuperStruct();
 #endif
 
-	Ar << SuperStruct.GetAccessTrackedObjectPtr();
+	Ar << SuperStruct;
 
 #if USTRUCT_FAST_ISCHILDOF_IMPL == USTRUCT_ISCHILDOF_STRUCTARRAY
 	if (Ar.IsLoading())
@@ -2392,7 +2424,7 @@ void UStruct::Serialize(FArchive& Ar)
 #endif // USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 
 		// NOTE: if bAllowDeferredScriptSerialization is set to true, then this
-		//       could temporarily skip script serialization (as it could 
+		//       could temporarily skip script serialization (as it could
 		//       introduce unwanted dependency loads at this time)
 		ScriptLoadHelper.LoadStructWithScript(this, Ar, bAllowDeferredScriptSerialization);
 
@@ -2534,7 +2566,7 @@ void UStruct::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collect
 	if( GIsEditor )
 	{
 		// Required by the unified GC when running in the editor
-		Collector.AddReferencedObject( This->SuperStruct.GetAccessTrackedObjectPtr(), This );
+		Collector.AddReferencedObject( This->SuperStruct, This );
 		Collector.AddReferencedObject( This->Children, This );
 		Collector.AddReferencedObjects(This->ScriptAndPropertyObjectReferences, This);
 	}
@@ -2575,23 +2607,20 @@ FString UStruct::GetAuthoredNameForField(const FField* Field) const
 bool UStruct::GetBoolMetaDataHierarchical(const FName& Key) const
 {
 	bool bResult = false;
-	const UStruct* TestStruct = this;
-	while( TestStruct )
+	for(const UStruct* TestStruct : GetSuperStructIterator())
 	{
 		if( TestStruct->HasMetaData(Key) )
 		{
 			bResult = TestStruct->GetBoolMetaData(Key);
 			break;
 		}
-
-		TestStruct = TestStruct->SuperStruct;
 	}
 	return bResult;
 }
 
 bool UStruct::GetStringMetaDataHierarchical(const FName& Key, FString* OutValue) const
 {
-	for (const UStruct* TestStruct = this; TestStruct != nullptr; TestStruct = TestStruct->GetSuperStruct())
+	for (const UStruct* TestStruct : GetSuperStructIterator())
 	{
 		if (const FString* FoundMetaData = TestStruct->FindMetaData(Key))
 		{
@@ -2609,7 +2638,7 @@ bool UStruct::GetStringMetaDataHierarchical(const FName& Key, FString* OutValue)
 
 const UStruct* UStruct::HasMetaDataHierarchical(const FName& Key) const
 {
-	for (const UStruct* TestStruct = this; TestStruct != nullptr; TestStruct = TestStruct->GetSuperStruct())
+	for (const UStruct* TestStruct : GetSuperStructIterator())
 	{
 		if (TestStruct->HasMetaData(Key))
 		{
@@ -2659,12 +2688,12 @@ void UStruct::TrackDefaultInitializedProperties(void* DefaultData) const
 
 #if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 	/**
-	 * If we're loading, then the value of the script's UObject* expression 
-	 * could be pointing at a ULinkerPlaceholderClass (used by the linker to 
+	 * If we're loading, then the value of the script's UObject* expression
+	 * could be pointing at a ULinkerPlaceholderClass (used by the linker to
 	 * fight cyclic dependency issues on load). So here, if that's the case, we
-	 * have the placeholder track this ref (so it'll replace it once the real 
+	 * have the placeholder track this ref (so it'll replace it once the real
 	 * class is loaded).
-	 * 
+	 *
 	 * @param  ScriptPtr    Reference to the point in the bytecode buffer, where a UObject* has been stored (for us to check).
 	 */
 	static void HandlePlaceholderScriptRef(void* ScriptPtr)
@@ -2714,31 +2743,31 @@ FTopLevelAssetPath UStruct::GetStructPathName() const
 	return FTopLevelAssetPath(GetOuter()->GetFName(), GetFName());
 }
 
-void UStruct::InstanceSubobjectTemplates( TNotNull<void*> Data, void const* DefaultData, UStruct* DefaultStruct, TNotNull<UObject*> Owner, FObjectInstancingGraph* InstanceGraph )
+void UStruct::InstanceSubobjectTemplates(TNotNull<void*> Data, const void* DefaultData, const UStruct* DefaultStruct, TNotNull<UObject*> Owner, FObjectInstancingGraph* InstanceGraph)
 {
 	// Dynamic instancing allows the instance graph to infer when to instance subobjects instead of requiring the
 	// explicit 'CPF_InstancedReference' flag. This also means the code below intentionally visits all properties
 	// in the reflink chain as a result, unless they are otherwise explicitly excluded through the instance graph.
-	const bool bUsesDynamicInstancing = InstanceGraph && InstanceGraph->CanUseDynamicInstancing();
-	for ( FProperty* Property = RefLink; Property != NULL; Property = Property->NextRef )
+	const bool bUsesDynamicInstancing = Owner->GetClass()->ShouldUseDynamicSubobjectInstancing();
+	for (FProperty* Property = RefLink; Property != nullptr; Property = Property->NextRef)
 	{
-		if ((bUsesDynamicInstancing || Property->ContainsInstancedObjectProperty() || Property->HasAnyPropertyFlags(CPF_AllowSelfReference)) &&
-			(!InstanceGraph || !InstanceGraph->IsPropertyInSubobjectExclusionList(Property)))
+		const bool bPropertySupportsInstancing =
+			bUsesDynamicInstancing ||
+			Property->ContainsInstancedObjectProperty() ||
+			Property->HasAnyPropertyFlags(CPF_AllowSelfReference)
+		;
+
+		const bool bPropertyInExclusionList =
+			InstanceGraph &&
+			InstanceGraph->IsPropertyInSubobjectExclusionList(Property)
+		;
+
+		if (bPropertySupportsInstancing && !bPropertyInExclusionList)
 		{
-			Property->InstanceSubobjects( Property->ContainerPtrToValuePtr<uint8>(Data), (uint8*)Property->ContainerPtrToValuePtrForDefaults<uint8>(DefaultStruct, DefaultData), Owner, InstanceGraph );
+			Property->InstanceSubobjects(Property->ContainerPtrToValuePtr<uint8>(Data), Property->ContainerPtrToValuePtrForDefaults<uint8>(DefaultStruct, DefaultData), Owner, InstanceGraph);
 		}
 	}
 }
-
-IMPLEMENT_CORE_INTRINSIC_CLASS(UStruct, UField,
-	{
-		Class->CppClassStaticFunctions = UOBJECT_CPPCLASS_STATICFUNCTIONS_FORCLASS(UStruct);
-
-		// Note: None of the *Link members need to be emitted, as they only contain properties
-		// that are in the Children chain or SuperStruct->Children chains.
-		UE::GC::DeclareIntrinsicMembers(Class, { UE_GC_MEMBER(UStruct, SuperStruct), UE_GC_MEMBER(UStruct, Children), UE_GC_MEMBER(UStruct, ScriptAndPropertyObjectReferences) });
-	}
-);
 
 void UStruct::TagSubobjects(EObjectFlags NewFlags)
 {
@@ -2761,19 +2790,14 @@ void UStruct::TagSubobjects(EObjectFlags NewFlags)
 #if USTRUCT_FAST_ISCHILDOF_COMPARE_WITH_OUTERWALK || USTRUCT_FAST_ISCHILDOF_IMPL == USTRUCT_ISCHILDOF_OUTERWALK
 bool UStruct::IsChildOf( const UStruct* SomeBase ) const
 {
-	// If you're looking at this check it is due to calling IsChildOf with a this nullptr. *MAKE* sure you do not call this function
-	// with a this nullptr. It is undefined behavior, and some compilers, clang13 have started to optimize out this == nullptr checks.
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	check(IsThisNotNull(this, "UStruct::IsChildOf"));
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
 	if (SomeBase == nullptr)
 	{
 		return false;
 	}
 
 	bool bOldResult = false;
-	for ( const UStruct* TempStruct=this; TempStruct; TempStruct=TempStruct->GetSuperStruct() )
+	// Avoid access tracking when traversing supers to reduce costs in cooking
+	for (const UStruct* TempStruct : GetSuperStructIterator())
 	{
 		if ( TempStruct == SomeBase )
 		{
@@ -2913,7 +2937,7 @@ struct ENGINE_API FTestStruct
 template<>
 struct TStructOpsTypeTraits<FTestStruct> : public TStructOpsTypeTraitsBase2<FTestStruct>
 {
-	enum 
+	enum
 	{
 		WithZeroConstructor = true,
 		WithSerializer = true,
@@ -2931,7 +2955,7 @@ struct TStructOpsTypeTraits<FTestStruct> : public TStructOpsTypeTraitsBase2<FTes
 #endif
 
 
-/** Used to hold virtual methods to construct, destruct, etc native structs in a generic and dynamic fashion 
+/** Used to hold virtual methods to construct, destruct, etc native structs in a generic and dynamic fashion
  * singleton-style to avoid issues with static constructor order
 **/
 static TMap<FTopLevelAssetPath,UScriptStruct::ICppStructOps*>& GetDeferredCppStructOps()
@@ -2956,7 +2980,7 @@ bool FindConstructorUninitialized(UStruct* BaseClass,uint8* Data,uint8* Defaults
 	bool bAnyProblem = false;
 	static TSet<FString> PrintedWarnings;
 	for(FProperty* P=BaseClass->PropertyLink; P; P=P->PropertyLinkNext )
-	{		
+	{
 		int32 Size = P->GetSize();
 		bool bProblem = false;
 		check(Size);
@@ -3007,7 +3031,7 @@ bool FindConstructorUninitialized(UStruct* BaseClass,uint8* Data,uint8* Defaults
 			{
 //				UE_LOG(LogClass, Warning,TEXT("Mismatch %d %d"),(int32)*(Data + P->Offset), (int32)*(Defaults + P->Offset));
 				bProblem = true;
-			}	
+			}
 		}
 		if (bProblem)
 		{
@@ -3068,8 +3092,8 @@ UScriptStruct::UScriptStruct(const FObjectInitializer& ObjectInitializer)
 {
 }
 
-/** Stash a CppStructOps for future use 
-	* @param Target Name of the struct 
+/** Stash a CppStructOps for future use
+	* @param Target Name of the struct
 	* @param InCppStructOps Cpp ops for this struct
 **/
 void UScriptStruct::DeferCppStructOps(FTopLevelAssetPath Target, ICppStructOps* InCppStructOps)
@@ -3078,6 +3102,15 @@ void UScriptStruct::DeferCppStructOps(FTopLevelAssetPath Target, ICppStructOps* 
 
 	if (UScriptStruct::ICppStructOps* ExistingOps = DeferredStructOps.FindRef(Target))
 	{
+#if UE_MERGED_MODULES
+
+		// When using merged modules, we'll manually unload deferred struct ops at module teardown.
+		// Whenever we get to this, it means the using code is doing multiple initialization, which we'll prevent here.
+		delete InCppStructOps;
+		return;
+
+#else
+
 		IReload* Reload = GetActiveReloadInterface();
 		if (Reload == nullptr)
 		{
@@ -3090,8 +3123,48 @@ void UScriptStruct::DeferCppStructOps(FTopLevelAssetPath Target, ICppStructOps* 
 			return;
 		}
 		// in reload, we will just leak these...they may be in use.
+
+#endif // UE_MERGED_MODULES
 	}
 	DeferredStructOps.Add(Target, InCppStructOps);
+}
+
+/**
+ * On module unload, remove the entry from the stash
+ * @param Target Name of the struct
+ */
+void UScriptStruct::RemoveDeferredCppStructOps(FTopLevelAssetPath Target)
+{
+	TMap<FTopLevelAssetPath, UScriptStruct::ICppStructOps*>& DeferredStructOps = GetDeferredCppStructOps();
+
+	UScriptStruct::ICppStructOps* ExistingOps = nullptr;
+	if (DeferredStructOps.RemoveAndCopyValue(Target, ExistingOps))
+	{
+		delete ExistingOps;
+	}
+}
+
+/**
+ * On module unload, remove all entries in a package from the stash
+ * The package name should be the full package name, such as "/Script/Engine"
+ * @param PackageName Name of the package
+ */
+void UScriptStruct::RemoveAllDeferredCppStructOps(FName PackageName)
+{
+	UE_LOG(LogClass, Verbose, TEXT("RemoveAllDeferredCppStructOps: %s"), *PackageName.ToString());
+
+	TMap<FTopLevelAssetPath, UScriptStruct::ICppStructOps*>& DeferredStructOps = GetDeferredCppStructOps();
+
+	for (auto DeferredStructOpsIt = DeferredStructOps.CreateIterator(); DeferredStructOpsIt; ++DeferredStructOpsIt)
+	{
+		if (DeferredStructOpsIt->Key.GetPackageName() == PackageName)
+		{
+			UScriptStruct::ICppStructOps* ExistingOps = DeferredStructOpsIt->Value;
+			check(ExistingOps);
+			delete ExistingOps;
+			DeferredStructOpsIt.RemoveCurrent();
+		}
+	}
 }
 
 FTopLevelAssetPath UScriptStruct::GetFlattenedStructPathName() const
@@ -3107,7 +3180,7 @@ void UScriptStruct::PrepareCppStructOps()
 		return;
 	}
 	if (!CppStructOps)
-	{	
+	{
 		// RobM: the use of GetFlattenedStructPathName() is a bit of a hack to make AnimBPs work as they create nested structs.
 		// Theoretically we could just wrap the line below in if (StructFlags&STRUCT_Native) but the native flag is set after
 		// CppStructOps struct is actually found (see below).
@@ -3125,7 +3198,7 @@ void UScriptStruct::PrepareCppStructOps()
 			return;
 		}
 		StructFlags = EStructFlags(StructFlags | STRUCT_Native);
-		
+
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 		// test that the constructor is initializing everything
 		if (!CppStructOps->HasZeroConstructor() && !IsReloadActive()) // when reloading, we get bogus warnings
@@ -3330,6 +3403,9 @@ void UScriptStruct::SerializeItem(FStructuredArchive::FSlot Slot, void* Value, v
 	bool bItemSerialized = false;
 	if (bUseNativeSerialization)
 	{
+		// Native serialization is not compatible with custom property lists.
+		FGuardValue_Bitfield(Slot.GetUnderlyingArchive().ArUseCustomPropertyList, false);
+
 		UScriptStruct::ICppStructOps* TheCppStructOps = GetCppStructOps();
 		check(TheCppStructOps); // else should not have STRUCT_SerializeNative
 
@@ -3362,7 +3438,7 @@ void UScriptStruct::SerializeItem(FStructuredArchive::FSlot Slot, void* Value, v
 					Slot.EnterRecord();
 				}
 			}
-		}		
+		}
 	}
 
 	if (!bItemSerialized)
@@ -3518,6 +3594,8 @@ void UScriptStruct::ExportText(FString& ValueStr, const void* Value, const void*
 
 	const bool bT3DOverrideEnabled = FOverridableSerializationLogic::HasCapabilities(FOverridableSerializationLogic::ECapabilities::T3DSerialization);
 
+	FString InnerValue;
+	InnerValue.Reserve(512);
 	for (TFieldIterator<FProperty> It(this); It; ++It)
 	{
 		if (It->ShouldPort(PortFlags))
@@ -3527,7 +3605,6 @@ void UScriptStruct::ExportText(FString& ValueStr, const void* Value, const void*
 				const bool bStaticArray = It->ArrayDim > 1;
 				FOverridableTextPortPropertyPathScope ScopePath(*It, bStaticArray ? Index : INDEX_NONE, bStaticArray ? EPropertyVisitorInfoType::StaticArrayIndex : EPropertyVisitorInfoType::None);
 
-				FString InnerValue;
 				if (It->ExportText_InContainer(Index, InnerValue, Value, Defaults, OwnerObject, PPF_Delimited | PortFlags, ExportRootScope))
 				{
 					Count++;
@@ -3544,9 +3621,14 @@ void UScriptStruct::ExportText(FString& ValueStr, const void* Value, const void*
 						ValueStr += TEXT(",\n");
 					}
 
-					const FString PropertyName = (PortFlags & (PPF_ExternalEditor | PPF_BlueprintDebugView)) != 0 ? It->GetAuthoredName() : It->GetName();
+					// Add property name
+					ValueStr += (PortFlags & (PPF_ExternalEditor | PPF_BlueprintDebugView)) != 0 ? It->GetAuthoredName() : It->GetName();
 
-					FString OverridableOperation;
+					if (bStaticArray)
+					{
+						ValueStr += FString::Printf(TEXT("[%i]"), Index);
+					}
+
 					if (bT3DOverrideEnabled)
 					{
 						if(const FOverriddenPropertySet* OverriddenProperties = FOverridableSerializationLogic::GetOverriddenProperties())
@@ -3554,25 +3636,19 @@ void UScriptStruct::ExportText(FString& ValueStr, const void* Value, const void*
 							const FPropertyVisitorPath* Path = FOverridableSerializationLogic::GetOverriddenPortTextPropertyPath();
 							checkf(Path, TEXT("Expecting a path"));
 							FArchiveSerializedPropertyChain Chain = Path->ToSerializedPropertyChain();
-						
+
 							const EOverriddenPropertyOperation Operation = OverriddenProperties->GetOverriddenPropertyOperation(&Chain, /*Property*/nullptr);
 							if (Operation != EOverriddenPropertyOperation::None)
 							{
-								OverridableOperation = FString::Printf(TEXT("<%s>"), *GetOverriddenOperationString(Operation));
+								ValueStr += FString::Printf(TEXT("<%s>"), *GetOverriddenOperationString(Operation));
 							}
 						}
 					}
 
-					if (!bStaticArray)
-					{
-						ValueStr += FString::Printf(TEXT("%s%s="), *PropertyName, *OverridableOperation);
-					}
-					else
-					{
-						ValueStr += FString::Printf(TEXT("%s[%i]%s="), *PropertyName, Index, *OverridableOperation);
-					}
+					ValueStr += TCHAR('=');;
 					ValueStr += InnerValue;
 				}
+				InnerValue.Reset();
 			}
 		}
 	}
@@ -3696,14 +3772,14 @@ void UScriptStruct::CopyScriptStruct(void* InDest, void const* InSrc, int32 Arra
 
 uint32 UScriptStruct::GetStructTypeHash(const void* Src) const
 {
-	// Calling GetStructTypeHash on struct types that doesn't provide a native 
+	// Calling GetStructTypeHash on struct types that doesn't provide a native
 	// GetTypeHash implementation is an error that neither the C++ compiler nor the BP
-	// compiler permit. Still, old reflection data could be loaded that invalidly uses 
-	// unhashable types. 
+	// compiler permit. Still, old reflection data could be loaded that invalidly uses
+	// unhashable types.
 
-	// If any the ensure or check in this function fires the fix is to implement GetTypeHash 
+	// If any the ensure or check in this function fires the fix is to implement GetTypeHash
 	// or erase the data. USetProperties and UMapProperties that are loaded from disk
-	// will clear themselves when they detect this error (see FSetProperty and 
+	// will clear themselves when they detect this error (see FSetProperty and
 	// FMapProperty::ConvertFromType).
 
 	UScriptStruct::ICppStructOps* TheCppStructOps = GetCppStructOps();
@@ -3730,7 +3806,7 @@ void UScriptStruct::InitializeStruct(void* InDest, int32 ArrayDim) const
 			{
 				void* PropertyDest = Dest + ArrayIndex * Stride;
 				checkf(IsAligned(PropertyDest, TheCppStructOps->GetAlignment()),
-					TEXT("Destination address for property does not match requirement of %d byte alignment for %s"), 
+					TEXT("Destination address for property does not match requirement of %d byte alignment for %s"),
 					TheCppStructOps->GetAlignment(),
 					*GetPathNameSafe(this));
 				TheCppStructOps->Construct(PropertyDest);
@@ -3776,7 +3852,7 @@ bool UScriptStruct::FindInnerPropertyInstance(FName PropertyName, const void* Da
             return TheCppStructOps->FindInnerPropertyInstance(PropertyName, Data, OutProp, OutData);
         }
 	}
-	
+
 	return false;
 }
 
@@ -4252,9 +4328,9 @@ int32 FStructUtils::AttemptToFindUninitializedScriptStructMembers()
 
 	int32 UninitializedScriptStructMemberCount = 0;
 	int32 UninitializedObjectPropertyCount = 0;
-	UScriptStruct* TestUninitializedScriptStructMembersTestStruct = TBaseStructure<FTestUninitializedScriptStructMembersTest>::Get();
+	UScriptStruct* TestUninitializedScriptStructMembersTestStruct = StaticStruct<FTestUninitializedScriptStructMembersTest>();
 	check(TestUninitializedScriptStructMembersTestStruct != nullptr);
-	
+
 	{
 		const void* BadPointer = (void*)0xFEFEFEFEFEFEFEFEull;
 
@@ -4262,13 +4338,13 @@ int32 FStructUtils::AttemptToFindUninitializedScriptStructMembers()
 		FScriptStructTestWrapper WrapperFE(TestUninitializedScriptStructMembersTestStruct, 0xFE);
 		const FObjectProperty* UninitializedProperty = CastFieldChecked<const FObjectProperty>(TestUninitializedScriptStructMembersTestStruct->FindPropertyByName(TEXT("UninitializedObjectReference")));
 		const FObjectProperty* InitializedProperty = CastFieldChecked<const FObjectProperty>(TestUninitializedScriptStructMembersTestStruct->FindPropertyByName(TEXT("InitializedObjectReference")));
-		
+
 		//using reinterpret_cast to avoid any methods of TObjectPtr being invoked
 		const TObjectPtr<UObject>* UninitializedPropValue = UninitializedProperty->GetPropertyValuePtr_InContainer(WrapperFE.GetData());
 		const void* const* RawValue = reinterpret_cast<const void* const*>(UninitializedPropValue);
 		if (*RawValue != BadPointer)
 		{
-			UE_LOG(LogClass, Error, TEXT("ObjectProperty %s%s::%s seems to be initialized properly but it shouldn't be. Verify that AttemptToFindUninitializedScriptStructMembers() is working properly"), 
+			UE_LOG(LogClass, Error, TEXT("ObjectProperty %s%s::%s seems to be initialized properly but it shouldn't be. Verify that AttemptToFindUninitializedScriptStructMembers() is working properly"),
 				TestUninitializedScriptStructMembersTestStruct->GetPrefixCPP(), *TestUninitializedScriptStructMembersTestStruct->GetName(), *UninitializedProperty->GetNameCPP());
 		}
 		const TObjectPtr<UObject>* InitializedPropValue = InitializedProperty->GetPropertyValuePtr_InContainer(WrapperFE.GetData());
@@ -4303,11 +4379,11 @@ int32 FStructUtils::AttemptToFindUninitializedScriptStructMembers()
 		UninitializedPropertiesNoInit.Reset();
 		UninitializedPropertiesZeroed.Reset();
 
-		// Test the struct by constructing it with 'new FMyStruct();' syntax first. The compiler should zero all members in this case if the 
+		// Test the struct by constructing it with 'new FMyStruct();' syntax first. The compiler should zero all members in this case if the
 		// struct doesn't have a custom default constructor defined
 		FindUninitializedScriptStructMembers(ScriptStruct, EScriptStructTestCtorSyntax::CompilerZeroed, UninitializedPropertiesZeroed);
 		// Test the struct by constructing it with 'new FStruct;' syntax in which case the compiler doesn't zero the properties automatically
-		FindUninitializedScriptStructMembers(ScriptStruct, EScriptStructTestCtorSyntax::NoInit, UninitializedPropertiesNoInit);			
+		FindUninitializedScriptStructMembers(ScriptStruct, EScriptStructTestCtorSyntax::NoInit, UninitializedPropertiesNoInit);
 
 		if (UninitializedPropertiesNoInit.Num() == 0 && UninitializedPropertiesZeroed.Num() == 0)
 		{
@@ -4341,7 +4417,10 @@ int32 FStructUtils::AttemptToFindUninitializedScriptStructMembers()
 
 		for (const FProperty* Property : UninitializedPropertiesZeroed)
 		{
-			LogUninitializedProperty(Property, TEXT("is not initialized properly even though its struct probably has a custom default constructor"));
+			LogUninitializedProperty(
+				Property,
+				TEXT("is not initialized properly even though its struct probably has a custom default constructor. "
+					"Non deterministic fields should use UPROPERTY(Meta = (IgnoreForMemberInitializationTest)) to avoid errors from this test"));
 		}
 
 		for (const FProperty* Property : UninitializedPropertiesNoInit)
@@ -4388,9 +4467,36 @@ bool FAutomationTestAttemptToFindUninitializedScriptStructMembers::RunTest(const
 	}
 }
 
+#if WITH_TESTS
+#include "Tests/TestHarnessAdapter.h"
+#if WITH_LOW_LEVEL_TESTS
+#include "TestCommon/Expectations.h"
+#endif
+
+TEST_CASE_NAMED(FTestUninitializedStructMemberTest, "System::CoreUObject::ScriptStruct::UninitializedMemberTest", "[CoreUObject]")
+{
+	const void* BadPointer = (void*)0xFEFEFEFEFEFEFEFEull;
+	UScriptStruct* TestUninitializedScriptStructMembersTestStruct = StaticStruct<FTestUninitializedScriptStructMembersTest>();
+
+	// First test if the tests aren't broken
+	FScriptStructTestWrapper WrapperFE(TestUninitializedScriptStructMembersTestStruct, 0xFE);
+	const FObjectProperty* UninitializedProperty = CastFieldChecked<const FObjectProperty>(TestUninitializedScriptStructMembersTestStruct->FindPropertyByName(TEXT("UninitializedObjectReference")));
+	const FObjectProperty* InitializedProperty = CastFieldChecked<const FObjectProperty>(TestUninitializedScriptStructMembersTestStruct->FindPropertyByName(TEXT("InitializedObjectReference")));
+
+	//using reinterpret_cast to avoid any methods of TObjectPtr being invoked
+	const TObjectPtr<UObject>* UninitializedPropValue = UninitializedProperty->GetPropertyValuePtr_InContainer(WrapperFE.GetData());
+	const void* const* RawValue = reinterpret_cast<const void* const*>(UninitializedPropValue);
+	CHECK_MESSAGE("FTestUninitializedScriptStructMembersTest::UninitializedObjectReference should be BadPointer value", *RawValue == BadPointer);
+
+	const TObjectPtr<UObject>* InitializedPropValue = InitializedProperty->GetPropertyValuePtr_InContainer(WrapperFE.GetData());
+	RawValue = reinterpret_cast<const void* const*>(InitializedPropValue);
+	CHECK_MESSAGE("FTestUninitializedScriptStructMembersTest::InitializedObjectReference should be null", *RawValue == nullptr);
+}
+#endif
+
 #if WITH_METADATA
-/** 
-* Checks if MetaData value contains short type name 
+/**
+* Checks if MetaData value contains short type name
 * @param MetaDataKey MetaData key name
 * @param MetaDataValue Value stored under MetaData key
 * @param OutParsedMetaDataValue If short type name is stored in MetaData value this parameter will contain the short type name
@@ -4618,31 +4724,31 @@ static bool FindUndeclaredObjectReferencesInStructSerializers(FAutomationTestBas
 			// Not persistent, loading, saving, etc
 			ArIsObjectReferenceCollector = true;
 		}
-		
+
 		EPropertyObjectReferenceType References = EPropertyObjectReferenceType::None;
 
-		virtual FArchive& operator<<(FLazyObjectPtr& Value) override 
+		virtual FArchive& operator<<(FLazyObjectPtr& Value) override
 		{
 			References |= EPropertyObjectReferenceType::Weak;
 			return *this;
 		}
-		virtual FArchive& operator<<(FObjectPtr& Value) override 
-		{ 
+		virtual FArchive& operator<<(FObjectPtr& Value) override
+		{
 			References |= EPropertyObjectReferenceType::Strong;
 			return *this;
 		}
-		virtual FArchive& operator<<(FSoftObjectPtr& Value) override 
+		virtual FArchive& operator<<(FSoftObjectPtr& Value) override
 		{
 			References |= EPropertyObjectReferenceType::Weak | EPropertyObjectReferenceType::Soft;
 			return *this;
 		}
-		virtual FArchive& operator<<(FSoftObjectPath& Value) override 
+		virtual FArchive& operator<<(FSoftObjectPath& Value) override
 		{
 			References |= EPropertyObjectReferenceType::Soft;
 			return *this;
 		}
-		virtual FArchive& operator<<(FWeakObjectPtr& Value) override 
-		{ 
+		virtual FArchive& operator<<(FWeakObjectPtr& Value) override
+		{
 			References |= EPropertyObjectReferenceType::Weak;
 			return *this;
 		}
@@ -4676,12 +4782,12 @@ static bool FindUndeclaredObjectReferencesInStructSerializers(FAutomationTestBas
 				));
 			bFoundProblems = true;
 		};
-		EPropertyObjectReferenceType DeclaredReferences = Struct->GetCppStructOps()->GetCapabilities().HasSerializerObjectReferences;			
+		EPropertyObjectReferenceType DeclaredReferences = Struct->GetCppStructOps()->GetCapabilities().HasSerializerObjectReferences;
 		EPropertyObjectReferenceType PropertyReferences = EPropertyObjectReferenceType::None;
 		for (EPropertyObjectReferenceType Type : { EPropertyObjectReferenceType::Strong, EPropertyObjectReferenceType::Weak, EPropertyObjectReferenceType::Soft })
 		{
 			FProperty* Property = Struct->PropertyLink;
-			TArray<const FStructProperty*> EncounteredStructProps; 
+			TArray<const FStructProperty*> EncounteredStructProps;
 			while (Property && !EnumHasAllFlags(PropertyReferences, Type))
 			{
 				if (Property->ContainsObjectReference(EncounteredStructProps, Type))
@@ -4693,10 +4799,10 @@ static bool FindUndeclaredObjectReferencesInStructSerializers(FAutomationTestBas
 		}
 
 		FStructOnScope TempStruct(Struct);
-		
+
 		FTestArchive Ar;
 		Struct->SerializeItem(Ar, TempStruct.GetStructMemory(), nullptr);
-		
+
 		if(!bExactCheck && !EnumHasAllFlags(DeclaredReferences, EPropertyObjectReferenceType::Conservative))
 		{
 			for (EPropertyObjectReferenceType Type : { EPropertyObjectReferenceType::Strong, EPropertyObjectReferenceType::Weak, EPropertyObjectReferenceType::Soft })
@@ -4719,12 +4825,12 @@ static bool FindUndeclaredObjectReferencesInStructSerializers(FAutomationTestBas
 					{
 						SerializedTypes = LexToString(TypedFlag);
 					}
-					else 
+					else
 					{
 						SerializedTypes.Appendf(TEXT(" | %s"),LexToString(TypedFlag));
 					}
 				}
-			}	
+			}
 			if (SerializedTypes.IsEmpty())
 			{
 				SerializedTypes = LexToString(EPropertyObjectReferenceType::None);
@@ -4773,10 +4879,6 @@ bool FTestUndeclaredScriptStructObjectReferencesTest::Serialize(FArchive& Ar)
 	return true;
 }
 
-IMPLEMENT_CORE_INTRINSIC_CLASS(UScriptStruct, UStruct,
-	{
-	}
-);
 
 /*-----------------------------------------------------------------------------
 	UClass implementation.
@@ -4840,7 +4942,7 @@ void UClass::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collecto
 	{
 		Collector.AddStableReference( &Pair.Value );
 	}
-	
+
 	Collector.AddStableReference( &This->ClassWithin );
 
 #if WITH_EDITORONLY_DATA
@@ -4868,7 +4970,7 @@ void UClass::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collecto
 	{
 		Collector.AddPropertyReferencesWithStructARO(This->SparseClassDataStruct, This->SparseClassData, This);
 	}
-	
+
 	Super::AddReferencedObjects( This, Collector );
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
@@ -4922,7 +5024,7 @@ public:
 		NativeFunctionLookupTable(Save->NativeFunctionLookupTable)
 	{
 	}
-	/** Called once the new object has been reinitialized 
+	/** Called once the new object has been reinitialized
 	**/
 	virtual void Restore() const
 	{
@@ -4962,6 +5064,9 @@ UObject* UClass::CreateDefaultObject()
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	if ( ClassDefaultObject == NULL )
 	{
+#if UE_WITH_CONSTINIT_UOBJECT
+		checkfSlow(!HasAnyFlags(RF_NeedInitialization), TEXT("Class %s trying to create its default object when it still needs initialization"), *GetPathName());
+#endif // UE_WITH_CONSTINIT_UOBJECT
 		ensureMsgf(!bLayoutChanging, TEXT("Class named %s creating its CDO while changing its layout"), *GetName());
 
 		UClass* ParentClass = GetSuperClass();
@@ -4972,7 +5077,7 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			ParentDefaultObject = ParentClass->GetDefaultObject(); // Force the default object to be constructed if it isn't already
 			check(GConfig);
 			if (GEventDrivenLoaderEnabled && EVENT_DRIVEN_ASYNC_LOAD_ACTIVE_AT_RUNTIME)
-			{ 
+			{
 				check(ParentDefaultObject && !ParentDefaultObject->HasAnyFlags(RF_NeedLoad));
 			}
 		}
@@ -4991,27 +5096,34 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 						while (FieldIt && (FieldIt->GetOuter() == this))
 						{
 							// If we've had cyclic dependencies between classes here, we might need to preload to ensure that we load the rest of the property chain
-							if (FieldIt->HasAnyFlags(RF_NeedLoad))
-							{
-								ClassLinker->Preload(FieldIt);
-							}
+							FieldIt->ConditionalPreload();
 							FieldIt = FieldIt->Next;
 						}
 					}
-					
+
 					StaticLink(true);
 				}
 			}
 
-			// in the case of cyclic dependencies, the above Preload() calls could end up 
-			// invoking this method themselves... that means that once we're done with  
-			// all the Preload() calls we have to make sure ClassDefaultObject is still 
+			// in the case of cyclic dependencies, the above Preload() calls could end up
+			// invoking this method themselves... that means that once we're done with
+			// all the Preload() calls we have to make sure ClassDefaultObject is still
 			// NULL (so we don't invalidate one that has already been setup)
 			if (ClassDefaultObject == NULL)
 			{
 				// RF_ArchetypeObject flag is often redundant to RF_ClassDefaultObject, but we need to tag
 				// the CDO as RF_ArchetypeObject in order to propagate that flag to any default sub objects.
-				ClassDefaultObject = StaticAllocateObject(this, GetOuter(), NAME_None, EObjectFlags(RF_Public|RF_ClassDefaultObject|RF_ArchetypeObject));
+				UObject* NewClassDefaultObject = StaticAllocateObject(this, GetOuter(), NAME_None, EObjectFlags(RF_Public | RF_ClassDefaultObject | RF_ArchetypeObject));
+				// Make sure all memory writes that happened during static allocate objects are visible
+				// to a thread that would try to access it once stored in ClassDefaultObject.
+				// This is particularly important for asset registry that can try to read RF_NeedInitialization
+				// do determine if the class is ready.
+				std::atomic_thread_fence(std::memory_order_release);
+				// TSAN doesn't recognize fence yet, so use annotations.
+				// Any pointer would do as the fence is global, but needs to be paired with TSAN_AFTER
+				// on the same pointer before consuming any object properties.
+				TSAN_BEFORE(NewClassDefaultObject);
+				ClassDefaultObject = NewClassDefaultObject;
 				check(ClassDefaultObject);
 				// Register the offsets of any sparse delegates this class introduces with the sparse delegate storage
 				for (TFieldIterator<FMulticastSparseDelegateProperty> SparseDelegateIt(this, EFieldIteratorFlags::ExcludeSuper, EFieldIteratorFlags::ExcludeDeprecated); SparseDelegateIt; ++SparseDelegateIt)
@@ -5031,11 +5143,7 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 				(*ClassConstructor)(FObjectInitializer(ClassDefaultObject, ParentDefaultObject, InitOptions));
 				if (GetOutermost()->HasAnyPackageFlags(PKG_CompiledIn) && !GetOutermost()->HasAnyPackageFlags(PKG_RuntimeGenerated))
 				{
-					TCHAR PackageName[FName::StringBufferSize];
-					TCHAR CDOName[FName::StringBufferSize];
-					GetOutermost()->GetFName().ToString(PackageName);
-					GetDefaultObjectName().ToString(CDOName);
-					NotifyRegistrationEvent(PackageName, CDOName, ENotifyRegistrationType::NRT_ClassCDO, ENotifyRegistrationPhase::NRP_Finished, nullptr, false, ClassDefaultObject);
+					NotifyRegistrationEvent(GetOutermost()->GetFName(), GetDefaultObjectName(), ENotifyRegistrationType::NRT_ClassCDO, ENotifyRegistrationPhase::NRP_Finished, nullptr, false, ClassDefaultObject);
 				}
 				ClassDefaultObject->PostCDOContruct();
 			}
@@ -5209,7 +5317,7 @@ const TCHAR* UClass::GetPrefixCPP() const
 		else
 		{
 			return TEXT("U");
-		}		
+		}
 	}
 }
 
@@ -5366,6 +5474,24 @@ void UClass::Link(FArchive& Ar, bool bRelinkExistingProperties)
 	Super::Link(Ar, bRelinkExistingProperties);
 }
 
+EStructPropertyLinkFlags UClass::GetPropertyLinkFlags(UStruct* ContainerStruct, FProperty* Property) const
+{
+	// If we aren't a native type or we have a VM script, then we will need destructor and post construct
+	if (!ContainerStruct->Script.IsEmpty() || !HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic))
+	{
+		return EStructPropertyLinkFlags::LinkDestructor | EStructPropertyLinkFlags::LinkPostConstruct;
+	}
+
+	// For native types, config properties also need post construct
+	if (Property->HasAnyPropertyFlags(CPF_Config) && !HasAnyClassFlags(CLASS_PerObjectConfig))
+	{
+		return EStructPropertyLinkFlags::LinkPostConstruct;
+	}
+
+	// All other properties of native types assumes constructor/destructor will handle everything
+	return EStructPropertyLinkFlags::None;
+}
+
 #if VALIDATE_CLASS_REPS
 namespace UE::Net::Private
 {
@@ -5483,7 +5609,7 @@ void UClass::SetUpRuntimeReplicationData()
 	{
 		return;
 	}
-	
+
 	NetFields.Empty();
 
 	if (UClass* SuperClass = GetSuperClass())
@@ -5515,7 +5641,7 @@ void UClass::SetUpRuntimeReplicationData()
 	{
 		if (UFunction * Func = Cast<UFunction>(*It))
 		{
-			// When loading reflection data (e.g. from blueprints), we may have references to placeholder functions, or reflection data 
+			// When loading reflection data (e.g. from blueprints), we may have references to placeholder functions, or reflection data
 			// in children may be out of date. In that case we cannot enforce this check, but that is ok because reflection data will
 			// be regenerated by compile on load anyway:
 			const bool bCanCheck = (!GIsEditor && !IsRunningCommandlet()) || !Func->HasAnyFlags(RF_WasLoaded);
@@ -5560,7 +5686,7 @@ void UClass::SetUpRuntimeReplicationData()
 	check(ClassReps.Num() <= 65535);
 
 	NetFields.Shrink();
-		
+
 	Algo::SortBy(NetFields, &UField::GetFName, FNameLexicalLess());
 
 	ClassFlags |= CLASS_ReplicationDataIsSetUp;
@@ -5637,8 +5763,8 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
-void UClass::PostLoadDefaultObject(UObject* Object) 
-{ 
+void UClass::PostLoadDefaultObject(UObject* Object)
+{
 	Object->PostLoad();
 #if UE_WITH_REMOTE_OBJECT_HANDLE
 	// Construct the immutable version of the CDO immediately after the CDO has been loaded
@@ -5673,30 +5799,7 @@ FTopLevelAssetPath UClass::GetReinstancedClassPathName() const
 }
 #endif
 
-bool UClass::ShouldUseDynamicSubobjectInstancing() const
-{
-	// If any parent class supports dynamic instancing, this class also inherits that trait.
-	const UClass* CurrentClass = this;
-	while (CurrentClass)
-	{
-		if (CurrentClass->SupportsDynamicInstancedReference())
-		{
-			return true;
-		}
-
-		CurrentClass = CurrentClass->GetSuperClass();
-	}
-
-	return false;
-}
-
 #if USTRUCT_FAST_ISCHILDOF_IMPL == USTRUCT_ISCHILDOF_STRUCTARRAY
-
-	FStructBaseChain::FStructBaseChain()
-		: StructBaseChainArray(nullptr)
-		, NumStructBasesInChainMinusOne(-1)
-	{
-	}
 
 	FStructBaseChain::~FStructBaseChain()
 	{
@@ -5708,15 +5811,15 @@ bool UClass::ShouldUseDynamicSubobjectInstancing() const
 		delete [] StructBaseChainArray;
 
 		int32 Depth = 0;
-		for (UStruct* Ptr = static_cast<UStruct*>(this); Ptr; Ptr = Ptr->GetSuperStruct())
+		for (UStruct* Ptr : static_cast<UStruct*>(this)->GetSuperStructIterator())
 		{
 			++Depth;
 		}
 
-		FStructBaseChain** Bases = new FStructBaseChain*[Depth];
+		const FStructBaseChain** Bases = new const FStructBaseChain*[Depth];
 		{
-			FStructBaseChain** Base = Bases + Depth;
-			for (UStruct* Ptr = static_cast<UStruct*>(this); Ptr; Ptr = Ptr->GetSuperStruct())
+			const FStructBaseChain** Base = Bases + Depth;
+			for (UStruct* Ptr : static_cast<UStruct*>(this)->GetSuperStructIterator())
 			{
 				*--Base = Ptr;
 			}
@@ -5932,7 +6035,7 @@ void UClass::Serialize( FArchive& Ar )
 		Ar << (uint32&)ClassFlags;
 		ClassFlags &= ~(CLASS_ShouldNeverBeLoaded | CLASS_TokenStreamAssembled | CLASS_ReplicationDataIsSetUp);
 	}
-	else 
+	else
 	{
 		Ar << (uint32&)ClassFlags;
 	}
@@ -6014,7 +6117,7 @@ void UClass::Serialize( FArchive& Ar )
 		{
 			Ar.Seek(InterfacesStart);
 		}
-		
+
 		// Load serialized interface classes
 		TArray<FImplementedInterface> SerializedInterfaces;
 		Ar << SerializedInterfaces;
@@ -6066,26 +6169,26 @@ void UClass::Serialize( FArchive& Ar )
 	{
 		check((Ar.GetPortFlags() & PPF_Duplicate) || (GetStructureSize() >= sizeof(UObject)));
 		check(!GetSuperClass() || !GetSuperClass()->HasAnyFlags(RF_NeedLoad));
-		
-		// record the current CDO, as it stands, so we can compare against it 
+
+		// record the current CDO, as it stands, so we can compare against it
 		// after we've serialized in the new CDO (to detect if, as a side-effect
 		// of the serialization, a different CDO was generated)
 		UObject* const OldCDO = ClassDefaultObject;
 
 		// serialize in the CDO, but first store it here (in a temporary var) so
-		// we can check to see if it should be the authoritative CDO (a newer 
+		// we can check to see if it should be the authoritative CDO (a newer
 		// CDO could be generated as a side-effect of this serialization)
 		//
-		// @TODO: for USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING, do we need to 
+		// @TODO: for USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING, do we need to
 		//        defer this serialization (should we just save off the tagged
 		//        serialization data for later use)?
 		UObject* PerspectiveNewCDO = NULL;
 		Ar << PerspectiveNewCDO;
 
 		// Blueprint class regeneration could cause the class's CDO to be set.
-		// The CDO (<<) serialization call (above) probably will invoke class 
-		// regeneration, and as a side-effect the CDO could already be set by 
-		// the time it returns. So we only want to set the CDO here (to what was 
+		// The CDO (<<) serialization call (above) probably will invoke class
+		// regeneration, and as a side-effect the CDO could already be set by
+		// the time it returns. So we only want to set the CDO here (to what was
 		// serialized in) if it hasn't already changed (else, the serialized
 		// version could be stale). See: TTP #343166
 		if (ClassDefaultObject == OldCDO)
@@ -6093,8 +6196,8 @@ void UClass::Serialize( FArchive& Ar )
 			ClassDefaultObject = PerspectiveNewCDO;
 		}
 		// if we reach this point, then the CDO was regenerated as a side-effect
-		// of the serialization... let's log if the regenerated CDO (what's 
-		// already been set) is not the same as what was returned from the 
+		// of the serialization... let's log if the regenerated CDO (what's
+		// already been set) is not the same as what was returned from the
 		// serialization (could mean the CDO was regenerated multiple times?)
 		else if (PerspectiveNewCDO != ClassDefaultObject)
 		{
@@ -6147,7 +6250,7 @@ void UClass::Serialize( FArchive& Ar )
 			if (GEventDrivenLoaderEnabled || Ar.IsLoadingFromCookedPackage())
 			{
 				ClassDefaultObject = GetDefaultObject();
-				// we do this later anyway, once we find it and set it in the export table. 
+				// we do this later anyway, once we find it and set it in the export table.
 				// ClassDefaultObject->SetFlags(RF_NeedLoad | RF_NeedPostLoad | RF_NeedPostLoadSubobjects);
 			}
 			else if( !Ar.HasAnyPortFlags(PPF_DuplicateForPIE|PPF_Duplicate) )
@@ -6252,7 +6355,7 @@ void UClass::SerializeSparseClassData(FStructuredArchive::FSlot Slot)
 	{
 		UnderlyingArchive.Preload(SparseClassDataStruct);
 	}
-	
+
 	// make sure we always have sparse class a sparse class data struct to read from/write to
 	GetOrCreateSparseClassData();
 
@@ -6283,10 +6386,10 @@ FArchive& operator<<(FArchive& Ar, FImplementedInterface& A)
 	return Ar;
 }
 
-const void* UClass::GetArchetypeForSparseClassData() const
+const void* UClass::GetArchetypeForSparseClassData(EGetSparseClassDataMethod GetMethod) const
 {
 	UClass* SuperClass = GetSuperClass();
-	return SuperClass ? SuperClass->GetSparseClassData(EGetSparseClassDataMethod::ArchetypeIfNull) : nullptr;
+	return SuperClass ? SuperClass->GetSparseClassData(GetMethod) : nullptr;
 }
 
 UScriptStruct* UClass::GetSparseClassDataArchetypeStruct() const
@@ -6369,8 +6472,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		PropertyWrappers.Empty();
 	}
 
-	// When compiling properties can't be immediately destroyed because we need 
-	// to fix up references to these properties. The caller of PurgeClass is 
+	// When compiling properties can't be immediately destroyed because we need
+	// to fix up references to these properties. The caller of PurgeClass is
 	// expected to call DestroyPropertiesPendingDestruction
 	FField* LastField = ChildProperties;
 	if (LastField)
@@ -6573,7 +6676,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	SetCppTypeInfoStatic(&DefaultCppClassTypeInfoStatic);
 }
 
-UClass::~UClass() = default;
+UClass::~UClass()
+{
+	DestructItem(&Interfaces);
+	DestructItem(&NativeFunctionLookupTable);
+}
 
 void* UClass::CreateSparseClassData()
 {
@@ -6592,9 +6699,9 @@ void* UClass::CreateSparseClassData()
 
 		if (SparseArchetypeData)
 		{
-			// our saved SparseClassDataStruct typically will be a child of 
+			// our saved SparseClassDataStruct typically will be a child of
 			// its parent's SCD, but sometimes (e.g. because a parent introduced
-			// a new SCDStruct) it won't be, and will actually be a child of 
+			// a new SCDStruct) it won't be, and will actually be a child of
 			// *our* SCDStruct:
 			if (SparseClassDataStruct->IsChildOf(SparseClassDataArchetypeStruct))
 			{
@@ -6604,7 +6711,7 @@ void* UClass::CreateSparseClassData()
 			{
 				SparseClassDataStruct->CopyScriptStruct(SparseClassData, SparseArchetypeData);
 			}
-			else 
+			else
 			{
 				UE_LOG(LogClass, Warning, TEXT("SparseClassData %s for class %s archetype is of unrelated type %s"),
 					*SparseClassDataStruct->GetPathName(),
@@ -6644,14 +6751,22 @@ const void* UClass::GetSparseClassData(const EGetSparseClassDataMethod GetMethod
 	case EGetSparseClassDataMethod::ArchetypeIfNull:
 		// Use the archetype data only when it's the expected type, otherwise the result may be cast to an incorrect type by the caller
 		return SparseClassDataStruct == GetSparseClassDataArchetypeStruct()
-			? GetArchetypeForSparseClassData()
+			? GetArchetypeForSparseClassData(GetMethod)
 			: CreateSparseClassData();
 
-	default:
-		break;
-	}
+	case EGetSparseClassDataMethod::DeferIfNull:
+		// Use the archetype data only when it's the expected type, otherwise the result may be cast to an incorrect type by the caller
+		return SparseClassDataStruct == GetSparseClassDataArchetypeStruct()
+			? GetArchetypeForSparseClassData(GetMethod)
+			: nullptr;
 
-	return nullptr;
+	case EGetSparseClassDataMethod::ReturnIfNull:
+		return nullptr;
+
+	default:
+		checkNoEntry();
+		return nullptr;
+	}
 }
 
 UScriptStruct* UClass::GetSparseClassDataStruct() const
@@ -6661,7 +6776,7 @@ UScriptStruct* UClass::GetSparseClassDataStruct() const
 }
 
 void UClass::SetSparseClassDataStruct(UScriptStruct* InSparseClassDataStruct)
-{ 
+{
 	if (SparseClassDataStruct != InSparseClassDataStruct)
 	{
 		// Passing nullptr as InSparseClassDataStruct is a valid way to clear sparse class data
@@ -6680,7 +6795,7 @@ void UClass::SetSparseClassDataStruct(UScriptStruct* InSparseClassDataStruct)
 				UScriptStruct* SubClassSparseClassDataStruct = SubClass->GetSparseClassDataStruct();
 				if (SubClassSparseClassDataStruct && SubClassSparseClassDataStruct->GetSuperStruct() == SparseClassDataStruct)
 				{
-					// As we are potentialy completely changing the struct layout, we need to cleanup any data we have 
+					// As we are potentialy completely changing the struct layout, we need to cleanup any data we have
 					// before the superstruct link gets set
 					SubClass->CleanupSparseClassData();
 					SubClassSparseClassDataStruct->SetSuperStruct(InSparseClassDataStruct);
@@ -6695,7 +6810,7 @@ void UClass::SetSparseClassDataStruct(UScriptStruct* InSparseClassDataStruct)
 }
 
 void UClass::ClearSparseClassDataStruct(bool bInRecomplingOnLoad)
-{ 
+{
 	if (SparseClassDataStruct != nullptr)
 	{
 		CleanupSparseClassData();
@@ -6736,7 +6851,7 @@ bool UClass::HotReloadPrivateStaticClass(
 	ClassVTableHelperCtorCaller = InClassVTableHelperCtorCaller;
 	CppClassStaticFunctions = InCppClassStaticFunctions; // Not MoveTemp; it is used again below
 	/* No recursive ::StaticClass calls allowed. Setup extras. */
-	/* @todo safe? 
+	/* @todo safe?
 	if (TClass_Super_StaticClass != this)
 	{
 		SetSuperStruct(TClass_Super_StaticClass);
@@ -6900,6 +7015,7 @@ void UClass::AddNativeFunction(const WIDECHAR* InName, FNativeFuncPtr InPointer)
 	NativeFunctionLookupTable.Emplace(InFName, InPointer);
 }
 
+#if !UE_WITH_CONSTINIT_UOBJECT
 void UClass::CreateLinkAndAddChildFunctionsToMap(const FClassFunctionLinkInfo* Functions, uint32 NumFunctions)
 {
 	for (; NumFunctions; --NumFunctions, ++Functions)
@@ -6910,9 +7026,10 @@ void UClass::CreateLinkAndAddChildFunctionsToMap(const FClassFunctionLinkInfo* F
 		Func->Next = Children;
 		Children = Func;
 
-		AddFunctionToFunctionMap(Func, FName(UTF8_TO_TCHAR(FuncNameUTF8)));
+		AddFunctionToFunctionMap(Func, FName((const UTF8CHAR*)FuncNameUTF8));
 	}
 }
+#endif // !UE_WITH_CONSTINIT_UOBJECT
 
 void UClass::ClearFunctionMapsCaches()
 {
@@ -7021,8 +7138,8 @@ void UClass::AssembleReferenceTokenStreams()
 		{
 			// Force the default object to be created (except when we're in the middle of exit purge -
 			// this may happen if we exited PreInit early because of error).
-			// 
-			// Keep from handling script generated classes here, as those systems handle CDO 
+			//
+			// Keep from handling script generated classes here, as those systems handle CDO
 			// instantiation themselves.
 			if (!GExitPurge && !Class->HasAnyFlags(RF_BeingRegenerated))
 			{
@@ -7067,6 +7184,13 @@ const FString UClass::GetConfigName() const
 	}
 	else
 	{
+		// if the branch was already loaded, we have the IniPath right there
+		FConfigBranch* Branch = GConfig->FindBranch(*ClassConfigName.ToString(), FString());
+		if (Branch != nullptr)
+		{
+			return Branch->IniPath;
+		}
+
 		// generate the class ini name, and make sure it's up to date
 		FString ConfigGameName;
 		FConfigContext::ReadIntoGConfig().Load(*ClassConfigName.ToString(), ConfigGameName);
@@ -7074,7 +7198,7 @@ const FString UClass::GetConfigName() const
 	}
 }
 
-UField* UClass::TryFindTypeSlow(UClass* TypeClass, const FString& InPathNameOrShortName, EFindFirstObjectOptions InOptions)
+UField* UClass::TryFindTypeSlow(UClass* TypeClass, FStringView InPathNameOrShortName, EFindFirstObjectOptions InOptions)
 {
 	checkf(TypeClass && TypeClass->IsChildOf(UField::StaticClass()), TEXT("TryFindType requires a valid TypeClass parameter which is a subclass of UField. \"%s\" provided."), *GetFullNameSafe(TypeClass));
 
@@ -7084,13 +7208,13 @@ UField* UClass::TryFindTypeSlow(UClass* TypeClass, const FString& InPathNameOrSh
 	{
 		if (!FPackageName::IsShortPackageName(InPathNameOrShortName))
 		{
-			FoundType = (UField*)StaticFindObject(TypeClass, nullptr, *InPathNameOrShortName, !!(InOptions & EFindFirstObjectOptions::ExactClass));
+			FoundType = (UField*)StaticFindObject(TypeClass, nullptr, InPathNameOrShortName, !!(InOptions & EFindFirstObjectOptions::ExactClass) ? EFindObjectFlags::ExactClass : EFindObjectFlags::None);
 		}
 		else
 		{
 			// RobM: I can't decide if this should be an ensure. Maybe in the future?
 			TStringBuilder<1024> Callstack;
-			ANSICHAR Buffer[1024];			
+			ANSICHAR Buffer[1024];
 			uint64 StackFrames[10];
 			uint32 NumStackFrames = FPlatformStackWalk::CaptureStackBackTrace(StackFrames, UE_ARRAY_COUNT(StackFrames));
 			const uint32 IgnoreStackCount = 1; // Ignore the call to CaptureStackBackTrace itself
@@ -7113,16 +7237,16 @@ UField* UClass::TryFindTypeSlow(UClass* TypeClass, const FString& InPathNameOrSh
 				Callstack.Append(TrimmedBuffer);
 				Callstack.Append(TEXT("\r\n"));
 			}
-			
-			FoundType = (UField*)StaticFindFirstObject(TypeClass, *InPathNameOrShortName, InOptions | EFindFirstObjectOptions::EnsureIfAmbiguous | EFindFirstObjectOptions::NativeFirst, ELogVerbosity::Error, TEXT("TryFindType"));
 
-			UE_LOG(LogClass, Warning, TEXT("Short type name \"%s\" provided for TryFindType. Please convert it to a path name (suggested: \"%s\"). Callstack:\r\n\r\n%s"), *InPathNameOrShortName, *GetPathNameSafe(FoundType), Callstack.ToString());
+			FoundType = (UField*)StaticFindFirstObject(TypeClass, InPathNameOrShortName, InOptions | EFindFirstObjectOptions::EnsureIfAmbiguous | EFindFirstObjectOptions::NativeFirst, ELogVerbosity::Error, TEXT("TryFindType"));
+
+			UE_LOG(LogClass, Warning, TEXT("Short type name \"%.*s\" provided for TryFindType. Please convert it to a path name (suggested: \"%s\"). Callstack:\r\n\r\n%s"), InPathNameOrShortName.Len(), InPathNameOrShortName.GetData(), *GetPathNameSafe(FoundType), Callstack.ToString());
 		}
 	}
 	return FoundType;
 }
 
-UField* UClass::TryFindTypeSlowSafe(UClass* TypeClass, const FString& InPathNameOrShortName, EFindFirstObjectOptions InOptions)
+UField* UClass::TryFindTypeSlowSafe(UClass* TypeClass, FStringView InPathNameOrShortName, EFindFirstObjectOptions InOptions)
 {
 	if (!UE::IsSavingPackage(nullptr) && !IsGarbageCollectingAndLockingUObjectHashTables())
 	{
@@ -7131,7 +7255,7 @@ UField* UClass::TryFindTypeSlowSafe(UClass* TypeClass, const FString& InPathName
 	return nullptr;
 }
 
-FTopLevelAssetPath UClass::TryConvertShortTypeNameToPathName(UClass* TypeClass, const FString& InShortTypeName, ELogVerbosity::Type AmbiguousMessageVerbosity /*= ELogVerbosity::NoLogging*/, const TCHAR* AmbiguousClassMessage /*= nullptr*/)
+FTopLevelAssetPath UClass::TryConvertShortTypeNameToPathName(UClass* TypeClass, FStringView InShortTypeName, ELogVerbosity::Type AmbiguousMessageVerbosity /*= ELogVerbosity::NoLogging*/, const TCHAR* AmbiguousClassMessage /*= nullptr*/)
 {
 	checkf(TypeClass && TypeClass->IsChildOf(UField::StaticClass()), TEXT("TryConvertShortTypeNameToPathName requires a valid TypeClass parameter which is a subclass of UField. \"%s\" provided."), *GetFullNameSafe(TypeClass));
 
@@ -7151,7 +7275,7 @@ FTopLevelAssetPath UClass::TryConvertShortTypeNameToPathName(UClass* TypeClass, 
 		{
 			Options |= EFindFirstObjectOptions::EnsureIfAmbiguous;
 		}
-		UField* FoundType = (UField*)StaticFindFirstObject(TypeClass, *InShortTypeName, Options, AmbiguousMessageVerbosity, AmbiguousClassMessage);
+		UField* FoundType = (UField*)StaticFindFirstObject(TypeClass, InShortTypeName, Options, AmbiguousMessageVerbosity, AmbiguousClassMessage);
 		if (FoundType)
 		{
 			// UField does not define a GetFieldPathName so do what GetStructPathName does (this is the only place that needs it)
@@ -7344,24 +7468,7 @@ bool UClass::CanCreateInstanceDataObject() const
 }
 #endif
 
-#if WITH_EDITORONLY_DATA
-#define UCLASS_EDITOR_GC_MEMBERS UE_GC_MEMBER(UClass, ClassGeneratedBy)
-#else
-#define UCLASS_EDITOR_GC_MEMBERS
-#endif
-
-IMPLEMENT_CORE_INTRINSIC_CLASS(UClass, UStruct,
-	{
-		Class->CppClassStaticFunctions = UOBJECT_CPPCLASS_STATICFUNCTIONS_FORCLASS(UClass);
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		UE::GC::DeclareIntrinsicMembers(Class, {	UE_GC_MEMBER(UClass, ClassDefaultObject),
-													UE_GC_MEMBER(UClass, ClassWithin), 
-													UE_GC_MEMBER(UClass, NetFields),
-													UCLASS_EDITOR_GC_MEMBERS} );
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-);
-
+#if !UE_WITH_CONSTINIT_UOBJECT
 void GetPrivateStaticClassBody(
 	const TCHAR* PackageName,
 	const TCHAR* Name,
@@ -7396,6 +7503,7 @@ void GetPrivateStaticClassBody(
 		InWithinClassFn,
 		[](UClass*) {});
 }
+#endif // !UE_WITH_CONSTINIT_UOBJECT
 
 /*-----------------------------------------------------------------------------
 	UFunction.
@@ -7535,8 +7643,8 @@ void UFunction::PostLoad()
 	{
 		OwningClass->ClassFlags &= ~CLASS_ReplicationDataIsSetUp;
 	}
-	
-	// fix deprecated state. 
+
+	// fix deprecated state.
 	if (HasAllFunctionFlags(FUNC_Const | FUNC_Static))
 	{
 		// static functions can't be marked const
@@ -7560,7 +7668,11 @@ void UFunction::Bind()
 {
 	UClass* OwnerClass = GetOwnerClass();
 
-	// if this isn't a native function, or this function belongs to a native interface class (which has no C++ version), 
+#if UE_WITH_CONSTINIT_UOBJECT
+	decltype(Func) OldFunc = Func;
+#endif // UE_WITH_CONSTINIT_UOBJECT
+
+	// if this isn't a native function, or this function belongs to a native interface class (which has no C++ version),
 	// use ProcessInternal (call into script VM only) as the function pointer for this function
 	if (!HasAnyFunctionFlags(FUNC_Native))
 	{
@@ -7583,6 +7695,12 @@ void UFunction::Bind()
 		}
 #endif
 	}
+#if UE_WITH_CONSTINIT_UOBJECT
+	if (HasAnyInternalFlags(EInternalObjectFlags::Native))
+	{
+		check(Func == OldFunc);
+	}
+#endif // UE_WITH_CONSTINIT_UOBJECT
 }
 
 void UFunction::Link(FArchive& Ar, bool bRelinkExistingProperties)
@@ -7642,8 +7760,8 @@ bool FStructUtils::TheSameLayout(const UStruct* StructA, const UStruct* StructB,
 	}
 
 	bool bResult = false;
-	if (StructA 
-		&& StructB 
+	if (StructA
+		&& StructB
 		&& (StructA->GetPropertiesSize() == StructB->GetPropertiesSize())
 		&& (StructA->GetMinAlignment() == StructB->GetMinAlignment()))
 	{
@@ -7660,7 +7778,7 @@ bool FStructUtils::TheSameLayout(const UStruct* StructA, const UStruct* StructB,
 
 		if(bResult)
 		{
-			// If structs are actually classes, their 'layout' is affected by their sparse class data too 
+			// If structs are actually classes, their 'layout' is affected by their sparse class data too
 			const UClass* ClassA = Cast<UClass>(StructA);
 			const UClass* ClassB = Cast<UClass>(StructB);
 			if(ClassA && ClassB)
@@ -7745,7 +7863,7 @@ static UScriptStruct* StaticGetBaseStructureInternal(FName Name)
 {
 	static UPackage* CoreUObjectPkg = FindObjectChecked<UPackage>(nullptr, TEXT("/Script/CoreUObject"));
 
-	UScriptStruct* Result = (UScriptStruct*)StaticFindObjectFastInternal(UScriptStruct::StaticClass(), CoreUObjectPkg, Name, false, RF_NoFlags, EInternalObjectFlags::None);
+	UScriptStruct* Result = (UScriptStruct*)StaticFindObjectFastInternal(UScriptStruct::StaticClass(), CoreUObjectPkg, Name, EFindObjectFlags::None, RF_NoFlags, EInternalObjectFlags::None);
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	if (!Result)
@@ -7948,30 +8066,6 @@ UScriptStruct* TBaseStructure<FInt32Interval>::Get()
 	return ScriptStruct;
 }
 
-UScriptStruct* TBaseStructure<FSoftObjectPath>::Get()
-{
-	static UScriptStruct* ScriptStruct = StaticGetBaseStructureInternal(TEXT("SoftObjectPath"));
-	return ScriptStruct;
-}
-
-UScriptStruct* TBaseStructure<FSoftClassPath>::Get()
-{
-	static UScriptStruct* ScriptStruct = StaticGetBaseStructureInternal(TEXT("SoftClassPath"));
-	return ScriptStruct;
-}
-
-UScriptStruct* TBaseStructure<FPrimaryAssetType>::Get()
-{
-	static UScriptStruct* ScriptStruct = StaticGetBaseStructureInternal(TEXT("PrimaryAssetType"));
-	return ScriptStruct;
-}
-
-UScriptStruct* TBaseStructure<FPrimaryAssetId>::Get()
-{
-	static UScriptStruct* ScriptStruct = StaticGetBaseStructureInternal(TEXT("PrimaryAssetId"));
-	return ScriptStruct;
-}
-
 UScriptStruct* TBaseStructure<FPolyglotTextData>::Get()
 {
 	static UScriptStruct* ScriptStruct = StaticGetBaseStructureInternal(TEXT("PolyglotTextData"));
@@ -8002,39 +8096,22 @@ UScriptStruct* TBaseStructure<FFrameRate>::Get()
 	return ScriptStruct;
 }
 
-UScriptStruct* TBaseStructure<FAssetBundleData>::Get()
-{
-	static UScriptStruct* ScriptStruct = StaticGetBaseStructureInternal(TEXT("AssetBundleData"));
-	return ScriptStruct;
-}
-
-UScriptStruct* TBaseStructure<FTestUninitializedScriptStructMembersTest>::Get()
-{
-	static UScriptStruct* ScriptStruct = StaticGetBaseStructureInternal(TEXT("TestUninitializedScriptStructMembersTest"));
-	return ScriptStruct;
-}
-
-UScriptStruct* TBaseStructure<FTestUndeclaredScriptStructObjectReferencesTest>::Get()
-{
-	static UScriptStruct* ScriptStruct = StaticGetBaseStructureInternal(TEXT("TestUndeclaredScriptStructObjectReferencesTest"));
-	return ScriptStruct;
-}
-
-UScriptStruct* TBaseStructure<FTopLevelAssetPath>::Get()
-{
-	static UScriptStruct* ScriptStruct = StaticGetBaseStructureInternal(TEXT("TopLevelAssetPath"));
-	return ScriptStruct;
-}
-
 UScriptStruct* TBaseStructure<FRemoteObjectId>::Get()
 {
 	static UScriptStruct* ScriptStruct = StaticGetBaseStructureInternal(TEXT("RemoteObjectId"));
 	return ScriptStruct;
 }
+UE_IMPLEMENT_STRUCT("/Script/CoreUObject", RemoteObjectId);
 
 UScriptStruct* TBaseStructure<FRemoteObjectTables>::Get()
 {
 	static UScriptStruct* ScriptStruct = StaticGetBaseStructureInternal(TEXT("RemoteObjectTables"));
+	return ScriptStruct;
+}
+
+UScriptStruct* TBaseStructure<FRemoteObjectPathName>::Get()
+{
+	static UScriptStruct* ScriptStruct = StaticGetBaseStructureInternal(TEXT("RemoteObjectPathName"));
 	return ScriptStruct;
 }
 
@@ -8061,6 +8138,7 @@ UScriptStruct* TBaseStructure<FRemoteServerId>::Get()
 	static UScriptStruct* ScriptStruct = StaticGetBaseStructureInternal(TEXT("RemoteServerId"));
 	return ScriptStruct;
 }
+UE_IMPLEMENT_STRUCT("/Script/CoreUObject", RemoteServerId);
 
 UScriptStruct* TBaseStructure<FRemoteObjectReference>::Get()
 {
@@ -8097,13 +8175,8 @@ UE_DEFINE_CORE_VARIANT_TYPE(Matrix44,	Matrix);
 UE_DEFINE_CORE_VARIANT_TYPE(Box2,		Box2D);
 UE_DEFINE_CORE_VARIANT_TYPE(Ray3,		Ray);
 UE_DEFINE_CORE_VARIANT_TYPE(Sphere3,	Sphere);
-	
-#undef UE_DEFINE_CORE_VARIANT_TYPE
 
-IMPLEMENT_CORE_INTRINSIC_CLASS(UFunction, UStruct,
-	{
-	}
-);
+#undef UE_DEFINE_CORE_VARIANT_TYPE
 
 UDelegateFunction::UDelegateFunction(const FObjectInitializer& ObjectInitializer, UFunction* InSuperFunction, EFunctionFlags InFunctionFlags, SIZE_T ParamsSize)
 	: UFunction(ObjectInitializer, InSuperFunction, InFunctionFlags, ParamsSize)
@@ -8116,11 +8189,6 @@ UDelegateFunction::UDelegateFunction(UFunction* InSuperFunction, EFunctionFlags 
 {
 
 }
-
-IMPLEMENT_CORE_INTRINSIC_CLASS(UDelegateFunction, UFunction,
-	{
-	}
-);
 
 USparseDelegateFunction::USparseDelegateFunction(const FObjectInitializer& ObjectInitializer, UFunction* InSuperFunction, EFunctionFlags InFunctionFlags, SIZE_T ParamsSize)
 	: UDelegateFunction(ObjectInitializer, InSuperFunction, InFunctionFlags, ParamsSize)
@@ -8141,11 +8209,6 @@ void USparseDelegateFunction::Serialize(FArchive& Ar)
 	Ar << OwningClassName;
 	Ar << DelegateName;
 }
-
-IMPLEMENT_CORE_INTRINSIC_CLASS(USparseDelegateFunction, UDelegateFunction,
-	{
-	}
-);
 
 #if defined(_MSC_VER) && _MSC_VER == 1900
 	#ifdef PRAGMA_ENABLE_SHADOW_VARIABLE_WARNINGS

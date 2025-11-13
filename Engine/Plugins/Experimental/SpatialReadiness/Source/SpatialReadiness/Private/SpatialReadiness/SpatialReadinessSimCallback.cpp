@@ -21,6 +21,7 @@
 #include "DrawDebugHelpers.h"
 #include "Chaos/ChaosDebugDraw.h"
 #include "Chaos/DebugDrawQueue.h"
+#include "SpatialReadinessLog.h"
 #include "SpatialReadinessDebug.h"
 
 using namespace Chaos;
@@ -112,7 +113,7 @@ int32 FSpatialReadinessSimCallback::AddUnreadyVolume_GT(const FBox& Bounds, cons
 	ParticleHandle.ShapesArray()[0]->SetIsProbe(true);
 	ParticleHandle.ShapesArray()[0]->SetQueryData(QueryFilterData);
 #if CHAOS_DEBUG_NAME
-	ParticleHandle.SetDebugName(MakeShared<FString>(TEXT("Unready Volume")));
+	ParticleHandle.SetDebugName(MakeShared<FString>(FString::Printf(TEXT("UnreadyVolume: %s"), *Description)));
 #endif
 
 	// Add the new particle to the scene
@@ -127,15 +128,29 @@ int32 FSpatialReadinessSimCallback::AddUnreadyVolume_GT(const FBox& Bounds, cons
 	// back to volume index - we'll already have direct access to the index.
 	const int32 ParticleIndex = ParticleHandle.UniqueIdx().Idx;
 	const int32 VolumeIndex = ParticleIndex;
-	ensureMsgf(UnreadyVolumeData_GT.TryAdd(VolumeIndex,
+	const bool bAdded = UnreadyVolumeData_GT.TryAdd(VolumeIndex,
 		FUnreadyVolumeData_GT(
 			ParticleProxy,
-			Description
-		)), TEXT("Failed to add volume data to map - VolumeIndex already exists!"));
+			Bounds,
+			Description));
+	ensureMsgf(bAdded, TEXT("Failed to add volume data to map - VolumeIndex already exists!"));
 
 	// Queue up the particle proxy for processing on PT
 	SimInput.UnreadyVolumesToAdd.Add(ParticleProxy);
 	SimInput.UnreadyVolumesToRemove.Remove(ParticleProxy);
+
+	// Log the event
+	UE_LOG(LogSpatialReadiness, Log, TEXT("Unready volume created.with index [%d]: %s"), VolumeIndex, *Description);
+
+#if !UE_BUILD_SHIPPING
+	{
+		// Draw a box in CVD representing the unready volume
+		SCOPE_CYCLE_COUNTER(STAT_SpatialReadiness_Physics_ChaosVisualDebugger)
+		const FName Tag = *FString::Printf(TEXT("Created: %s"), *Description);
+		const FLinearColor Color = FLinearColor::Green;
+		CVD_TRACE_DEBUG_DRAW_BOX(FBox(Bounds.Min, Bounds.Max), Tag, Color.ToFColorSRGB(), FChaosVisualDebuggerTrace::GetSolverID(*GetSolver()));
+	}
+#endif
 
 	return VolumeIndex;
 }
@@ -150,15 +165,35 @@ void FSpatialReadinessSimCallback::RemoveUnreadyVolume_GT(int32 UnreadyVolumeInd
 		return;
 	}
 
+#if !UE_BUILD_SHIPPING
+	{
+		SCOPE_CYCLE_COUNTER(STAT_SpatialReadiness_Physics_ChaosVisualDebugger)
+#if WITH_SPATIAL_READINESS_DESCRIPTIONS
+		const FName Tag = *FString::Printf(TEXT("Destroyed: %s"), *VolumeData->Description);
+#else
+		const FName Tag = TEXT("Destroyed: Unready Volume");
+#endif
+		const FLinearColor Color = FLinearColor::Red;
+		CVD_TRACE_DEBUG_DRAW_BOX(VolumeData->Bounds, Tag, Color.ToFColorSRGB(), FChaosVisualDebuggerTrace::GetSolverID(*GetSolver()));
+	}
+#endif
+
 	// Get the proxy associated with this index
 	FSingleParticlePhysicsProxy* ParticleProxy = VolumeData->Proxy;
 	if (!ensureMsgf(ParticleProxy, TEXT("Particle proxy associated with unready volume index was null")))
 	{
 		return;
 	}
-	
-	// Free the index in our GT tracker
-	UnreadyVolumeData_GT.Remove(UnreadyVolumeIndex);
+
+	if (ensureMsgf(UnreadyVolumeData_GT.Find(UnreadyVolumeIndex), TEXT("No volume data associated with unready volume index")))
+	{
+		// Free the index in our GT tracker
+		UnreadyVolumeData_GT.Remove(UnreadyVolumeIndex);
+	}
+	else
+	{
+		UE_LOG(LogSpatialReadiness, Warning, TEXT("Attempted to remove unready volume with index %d, but it wasn't found!"), UnreadyVolumeIndex);
+	}
 
 	// Tell the PT to remove it's tracking of this proxy as well
 	FSpatialReadinessSimCallbackInput* SimInput = GetProducerInputData_External();
@@ -170,6 +205,9 @@ void FSpatialReadinessSimCallback::RemoveUnreadyVolume_GT(int32 UnreadyVolumeInd
 
 	// Delete the particle
 	FChaosEngineInterface::ReleaseActor(ParticleProxy, &PhysicsScene);
+
+	// Log the event
+	UE_LOG(LogSpatialReadiness, Log, TEXT("Unready volume removed with index [%d]"), UnreadyVolumeIndex);
 }
 
 bool FSpatialReadinessSimCallback::QueryReadiness_GT(const FBox& Bounds, TArray<int32>& OutVolumeIndices, bool bAllUnreadyVolumes) const
@@ -185,7 +223,7 @@ bool FSpatialReadinessSimCallback::QueryReadiness_GT(const FBox& Bounds, TArray<
 	QueryParams.bTraceComplex = false;
 	FCollisionObjectQueryParams ObjectParams(static_cast<uint8>(Channel));
 	FCollisionResponseContainer ResponseContainer;
-	FCollisionFilterData CollisionFilterData = CreateQueryFilterData(ChannelBit, bComplex, ResponseContainer, QueryParams, ObjectParams, bMulti);
+	FCollisionFilterData CollisionFilterData = Chaos::Filter::FQueryFilterBuilder::GetLegacyQueryFilter(CreateChaosQueryFilterData(ChannelBit, bComplex, ResponseContainer, QueryParams, ObjectParams, bMulti));
 	FOverlapAllQueryCallback QueryCallback;
 	EQueryFlags QueryFlags = EQueryFlags::PreFilter;// | EQueryFlags::SkipNarrowPhase;
 	ChaosInterface::FQueryFilterData QueryFilterData = ChaosInterface::MakeQueryFilterData(CollisionFilterData, QueryFlags, QueryParams);
@@ -252,6 +290,11 @@ void FSpatialReadinessSimCallback::ForEachVolumeData_GT(const TFunction<void(con
 	{
 		Func(UnreadyVolumeData_GT.At(Index));
 	}
+}
+
+int32 FSpatialReadinessSimCallback::GetNumUnreadyVolumes_GT() const
+{
+	return UnreadyVolumeData_GT.Num();
 }
 
 bool FSpatialReadinessSimCallback::QueryReadiness_PT(const FAABB3& Bounds, TArray<const FSingleParticlePhysicsProxy*>& OutVolumeProxies)
@@ -345,12 +388,13 @@ void FSpatialReadinessSimCallback::FreezeParticles_PT()
 		return;
 	}
 
-	for (FPBDRigidParticleHandle* RigidParticle : UnreadyRigidParticles_PT)
+	ForEachUnreadyRigidParticle_PT([&](Chaos::FPBDRigidParticleHandle* RigidParticle)
 	{
 		const EObjectStateType ObjectState = RigidParticle->ObjectState();
 		if (ObjectState == EObjectStateType::Static)
 		{
-			return;
+			// This object is already static, so continue on to the next one
+			return true;
 		}
 
 		// Get the geometry particle
@@ -361,7 +405,30 @@ void FSpatialReadinessSimCallback::FreezeParticles_PT()
 
 		// Set the object state to static
 		Evolution->SetParticleObjectState(RigidParticle, EObjectStateType::Static);
-	}
+
+#if ENABLE_DRAW_DEBUG
+		if (CVarSpatialReadinessDebugDraw.GetValueOnAnyThread())
+		{
+			// Draw debug box around the frozen object
+			SCOPE_CYCLE_COUNTER(STAT_SpatialReadiness_Physics_DebugDraw)
+			const FAABB3 Bounds = RigidParticle->WorldSpaceInflatedBounds();
+			Chaos::FDebugDrawQueue::GetInstance().DrawDebugBox(Bounds.Center(), Bounds.Extents() * .5f, FQuat::Identity, FColor::Yellow, false, -1.f, -1, 0.f);
+		}
+#endif
+
+#if !UE_BUILD_SHIPPING
+		{
+			// Draw a box in CVD representing the frozen object
+			SCOPE_CYCLE_COUNTER(STAT_SpatialReadiness_Physics_ChaosVisualDebugger)
+			const FName Tag = *RigidParticle->GetDebugName();
+			const FAABB3 Bounds = RigidParticle->WorldSpaceInflatedBounds();
+			CVD_TRACE_DEBUG_DRAW_BOX(FBox(Bounds.Min(), Bounds.Max()), Tag, FColor::Yellow, FChaosVisualDebuggerTrace::GetSolverID(*GetSolver()));
+		}
+#endif
+
+		// Continue on to the next one
+		return true;
+	});
 }
 
 void FSpatialReadinessSimCallback::UnFreezeParticles_PT()
@@ -416,6 +483,12 @@ void FSpatialReadinessSimCallback::OnParticlesRegistered_Internal(TArray<FSingle
 {
 	SCOPE_CYCLE_COUNTER(STAT_SpatialReadiness_Physics_ParticlesRegistered)
 
+	// Empty the list of newly registered particles which are unready,
+	// so that we don't double count them
+	//Registered_UnreadyRigidParticles_PT.Reset();
+	Swap(NewRegistered_UnreadyRigidParticles_PT, OldRegistered_UnreadyRigidParticles_PT);
+	NewRegistered_UnreadyRigidParticles_PT.Reset();
+
 	// For each newly added particle, query against unready volumes to see if
 	// it should be frozen.
 	for (FSingleParticlePhysicsProxy* ParticleProxy : RegisteredProxies)
@@ -439,7 +512,7 @@ void FSpatialReadinessSimCallback::OnParticlesRegistered_Internal(TArray<FSingle
 		{
 			// If this volume hit an unready volume, query readiness returns false
 			// and we must mark the particle as frozen
-			UnreadyRigidParticles_PT.Add(RigidParticle);
+			NewRegistered_UnreadyRigidParticles_PT.Add(RigidParticle);
 		}
 	}
 }
@@ -449,7 +522,7 @@ void FSpatialReadinessSimCallback::OnMidPhaseModification_Internal(FMidPhaseModi
 	SCOPE_CYCLE_COUNTER(STAT_SpatialReadiness_Physics_MidPhase)
 
 	// Clear the list of unready particles
-	UnreadyRigidParticles_PT.Reset();
+	MidPhase_UnreadyRigidParticles_PT.Reset();
 
 	// Go through every unready volume
 	for (FSingleParticlePhysicsProxy* UnreadyProxy : UnreadyVolumeParticles_PT)
@@ -468,14 +541,28 @@ void FSpatialReadinessSimCallback::OnMidPhaseModification_Internal(FMidPhaseModi
 #if ENABLE_DRAW_DEBUG
 		if (CVarSpatialReadinessDebugDraw.GetValueOnAnyThread())
 		{
+			SCOPE_CYCLE_COUNTER(STAT_SpatialReadiness_Physics_DebugDraw)
 			const FAABB3 Bounds = UnreadyVolume->WorldSpaceInflatedBounds();
 			Chaos::FDebugDrawQueue::GetInstance().DrawDebugBox(Bounds.Center(), Bounds.Extents() * .5f, FQuat::Identity, FColor::Red, false, -1.f, -1, 0.f);
+		}
+#endif
+
+#if !UE_BUILD_SHIPPING
+		{
+			SCOPE_CYCLE_COUNTER(STAT_SpatialReadiness_Physics_ChaosVisualDebugger)
+			// Draw a box in CVD representing the unready volume
+			const FName Tag = *UnreadyVolume->GetDebugName();
+			const FLinearColor Color = FLinearColor(1.f, .25f, .5f);
+			const FAABB3 Bounds = UnreadyVolume->WorldSpaceInflatedBounds();
+			CVD_TRACE_DEBUG_DRAW_BOX(FBox(Bounds.Min(), Bounds.Max()), Tag, Color.ToFColorSRGB(), FChaosVisualDebuggerTrace::GetSolverID(*GetSolver()));
 		}
 #endif
 
 		// Go through every mid-phase which involves this volume
 		for (FMidPhaseModifier& MidPhase : Accessor.GetMidPhases(UnreadyVolume))
 		{
+			SCOPE_CYCLE_COUNTER(STAT_SpatialReadiness_Physics_MidPhase_AccessorLoop)
+
 			// Get the particle that is not the unready volume
 			FGeometryParticleHandle* GeometryParticle = MidPhase.GetOtherParticle(UnreadyVolume);
 			if (GeometryParticle == nullptr)
@@ -492,13 +579,14 @@ void FSpatialReadinessSimCallback::OnMidPhaseModification_Internal(FMidPhaseModi
 #if ENABLE_DRAW_DEBUG
 			if (CVarSpatialReadinessDebugDraw.GetValueOnAnyThread())
 			{
+				SCOPE_CYCLE_COUNTER(STAT_SpatialReadiness_Physics_DebugDraw)
 				const FAABB3 Bounds = RigidParticle->WorldSpaceInflatedBounds();
 				Chaos::FDebugDrawQueue::GetInstance().DrawDebugBox(Bounds.Center(), Bounds.Extents() * .5f, FQuat::Identity, FColor::Yellow, false, -1.f, -1, 0.f);
 			}
 #endif
 
 			// Add the particle to the list of particles to freeze
-			UnreadyRigidParticles_PT.Add(RigidParticle);
+			MidPhase_UnreadyRigidParticles_PT.Add(RigidParticle);
 
 			// Disable the midphase
 			MidPhase.Disable();
@@ -516,6 +604,16 @@ void FSpatialReadinessSimCallback::OnPostIntegrate_Internal()
 	UnFreezeParticles_PT();
 }
 
+void FSpatialReadinessSimCallback::OnPreSolve_Internal()
+{
+	FreezeParticles_PT();
+}
+
+void FSpatialReadinessSimCallback::OnPostSolve_Internal()
+{
+	UnFreezeParticles_PT();
+}
+
 uint32 FSpatialReadinessSimCallback::FHashMapTraits::GetElementID(const FUnreadyVolumeData_GT& Element)
 {
 	if (FSingleParticlePhysicsProxy* Proxy = Element.Proxy)
@@ -523,5 +621,40 @@ uint32 FSpatialReadinessSimCallback::FHashMapTraits::GetElementID(const FUnready
 		return Proxy->GetGameThreadAPI().UniqueIdx().Idx;
 	}
 	return INDEX_NONE;
+}
+
+void FSpatialReadinessSimCallback::ForEachUnreadyRigidParticle_PT(const TFunction<bool(Chaos::FPBDRigidParticleHandle*)>& Lambda) const
+{
+	for (Chaos::FPBDRigidParticleHandle* Particle : NewRegistered_UnreadyRigidParticles_PT)
+	{
+		if (Lambda(Particle) == false)
+		{
+			return;
+		}
+	}
+
+	for (Chaos::FPBDRigidParticleHandle* Particle : OldRegistered_UnreadyRigidParticles_PT)
+	{
+		if (Lambda(Particle) == false)
+		{
+			return;
+		}
+	}
+
+	for (Chaos::FPBDRigidParticleHandle* Particle : MidPhase_UnreadyRigidParticles_PT)
+	{
+		if (Lambda(Particle) == false)
+		{
+			return;
+		}
+	}
+}
+
+int32 FSpatialReadinessSimCallback::GetNumUnreadyRigidParticles_PT() const
+{
+	return
+		NewRegistered_UnreadyRigidParticles_PT.Num() +
+		OldRegistered_UnreadyRigidParticles_PT.Num() +
+		MidPhase_UnreadyRigidParticles_PT.Num();
 }
 

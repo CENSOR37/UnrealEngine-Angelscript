@@ -20,11 +20,16 @@
 
 #include "ViewportDragOperation.generated.h"
 
+#define UE_API VIEWPORTINTERACTION_API
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+
 /**
  * Base class for interactable drag calculations
  */
-UCLASS()
-class VIEWPORTINTERACTION_API UViewportDragOperation : public UObject
+UCLASS(MinimalAPI)
+class UE_DEPRECATED(5.7, "The ViewportInteraction module is being deprecated alongside VR Editor mode.") UViewportDragOperation : public UObject
 {
 	GENERATED_BODY()
 
@@ -54,30 +59,30 @@ public:
 /**
  * Container component for UViewportDragOperation that can be used by objects in the world that are draggable and implement the ViewportInteractableInterface
  */
-UCLASS()
-class VIEWPORTINTERACTION_API UViewportDragOperationComponent : public UActorComponent
+UCLASS(MinimalAPI)
+class UE_DEPRECATED(5.7, "The ViewportInteraction module is being deprecated alongside VR Editor mode.") UViewportDragOperationComponent : public UActorComponent
 {
 	GENERATED_BODY()
 
 public:
 	
 	/** Default constructor. */
-	UViewportDragOperationComponent();
+	UE_API UViewportDragOperationComponent();
 
 	/** Get the actual dragging operation */
-	UViewportDragOperation* GetDragOperation();
+	UE_API UViewportDragOperation* GetDragOperation();
 
 	/** Sets the drag operation class that will be used next time starting dragging */
-	void SetDragOperationClass( const TSubclassOf<UViewportDragOperation> InDragOperation );
+	UE_API void SetDragOperationClass( const TSubclassOf<UViewportDragOperation> InDragOperation );
 
 	/** Starts new dragging operation */
-	void StartDragOperation();
+	UE_API void StartDragOperation();
 
 	/* Destroys the dragoperation */
-	void ClearDragOperation();
+	UE_API void ClearDragOperation();
 
 	/** If this operation is currently active. */
-	bool IsDragging() const;
+	UE_API bool IsDragging() const;
 
 private:
 
@@ -94,7 +99,7 @@ private:
  * Data structure that holds all arguments that can be used while dragging a transformable.
  */
 USTRUCT()
-struct VIEWPORTINTERACTION_API FDraggingTransformableData
+struct UE_DEPRECATED(5.7, "The ViewportInteraction module is being deprecated alongside VR Editor mode.") FDraggingTransformableData
 {
 	GENERATED_BODY()
 
@@ -154,3 +159,8 @@ struct VIEWPORTINTERACTION_API FDraggingTransformableData
 	bool bOutScaled;
 	bool bAllowSnap;
 };
+
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+#undef UE_API

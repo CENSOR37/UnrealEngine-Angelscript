@@ -1,6 +1,8 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
+
+#include "WorkspaceViewportSceneDescription.h"
 
 #include "WorkspaceSchema.generated.h"
 
@@ -13,8 +15,8 @@ namespace UE::Workspace
 }
 
 // Workspace schema to configure workspace assets to specific use cases
-UCLASS(Abstract)
-class WORKSPACEEDITOR_API UWorkspaceSchema : public UObject
+UCLASS(MinimalAPI, Abstract)
+class UWorkspaceSchema : public UObject
 {
 	GENERATED_BODY()
 
@@ -30,4 +32,10 @@ public:
 
 	// Called after loading workspace state. InWorkspaceState is an instanced struct that holds user-defined persistent workspace state. Struct is not guaranteed to be valid.
 	virtual void OnLoadWorkspaceState(TSharedRef<UE::Workspace::IWorkspaceEditor> InWorkspaceEditor, const FInstancedStruct& InWorkspaceState) const {}
+
+	// Whether workspaces using this schema can spawn viewport tabs.
+	virtual bool SupportsViewport() const { return false; };
+
+	// Create a new object containing the required data to construct a scene for this type of workspace
+	virtual TObjectPtr<UWorkspaceViewportSceneDescription> CreateSceneDescription() const { return NewObject<UWorkspaceViewportSceneDescription>(); }
 };

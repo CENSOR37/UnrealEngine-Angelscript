@@ -112,6 +112,7 @@ void IPCGSpatialDataVisualization::ExecuteDebugDisplayHelper(
 	}
 
 	const FConstPCGPointValueRanges ValueRanges(PointData);
+	bool bFoundNonNormalizedInstances = false;
 
 	for (int i = 0; i < NumDesiredInstances; ++i)
 	{
@@ -135,6 +136,18 @@ void IPCGSpatialDataVisualization::ExecuteDebugDisplayHelper(
 		{
 			InstanceTransform.SetScale3D(FVector(PointScale));
 		}
+
+		// If any instances have non-normalized rotations, normalize them to avoid crashing, but emit a warning.
+		if (!InstanceTransform.IsRotationNormalized())
+		{
+			InstanceTransform.NormalizeRotation();
+			bFoundNonNormalizedInstances = true;
+		}
+	}
+
+	if (bFoundNonNormalizedInstances)
+	{
+		PCGE_LOG_C(Warning, GraphAndLog, Context, LOCTEXT("UnnormalizedRotation", "PCGSpatialDataVisualization: Encountered one or more transforms with unnormalized rotation. Rotations will be normalized for visualization."));
 	}
 
 	FPCGISMComponentBuilderParams Params[2];
@@ -275,15 +288,17 @@ FPCGTableVisualizerInfo IPCGSpatialDataVisualization::GetTableVisualizerInfoWith
 	AddColumnInfo(Info, PointData, FPCGAttributePropertySelector::CreateExtraPropertySelector(EPCGExtraProperties::Index));
 	Info.SortingColumn = Info.ColumnInfos.Last().Id;
 
-	AddPropertyEnumColumnInfo<FVector>(Info, PointData, EPCGPointProperties::Position);
-	AddPropertyEnumColumnInfo<FRotator>(Info, PointData, EPCGPointProperties::Rotation);
-	AddPropertyEnumColumnInfo<FVector>(Info, PointData, EPCGPointProperties::Scale);
-	AddPropertyEnumColumnInfo<FVector>(Info, PointData, EPCGPointProperties::BoundsMin);
-	AddPropertyEnumColumnInfo<FVector>(Info, PointData, EPCGPointProperties::BoundsMax);
-	AddPropertyEnumColumnInfo<FLinearColor>(Info, PointData, EPCGPointProperties::Color);
-	AddPropertyEnumColumnInfo<float>(Info, PointData, EPCGPointProperties::Density);
-	AddPropertyEnumColumnInfo<float>(Info, PointData, EPCGPointProperties::Steepness);
-	AddPropertyEnumColumnInfo<int32>(Info, PointData, EPCGPointProperties::Seed);
+	const EPCGPointNativeProperties AllocatedProperties = PointData->GetAllocatedProperties();
+
+	AddPropertyEnumColumnInfo<FVector>(Info, PointData, EPCGPointProperties::Position, { .bIsConstantValueCompressed = !(AllocatedProperties & EPCGPointNativeProperties::Transform) });
+	AddPropertyEnumColumnInfo<FRotator>(Info, PointData, EPCGPointProperties::Rotation, { .bIsConstantValueCompressed = !(AllocatedProperties & EPCGPointNativeProperties::Transform) });
+	AddPropertyEnumColumnInfo<FVector>(Info, PointData, EPCGPointProperties::Scale, { .bIsConstantValueCompressed = !(AllocatedProperties & EPCGPointNativeProperties::Transform) });
+	AddPropertyEnumColumnInfo<FVector>(Info, PointData, EPCGPointProperties::BoundsMin, { .bIsConstantValueCompressed = !(AllocatedProperties & EPCGPointNativeProperties::BoundsMin) });
+	AddPropertyEnumColumnInfo<FVector>(Info, PointData, EPCGPointProperties::BoundsMax, { .bIsConstantValueCompressed = !(AllocatedProperties & EPCGPointNativeProperties::BoundsMax) });
+	AddPropertyEnumColumnInfo<FLinearColor>(Info, PointData, EPCGPointProperties::Color, { .bIsConstantValueCompressed = !(AllocatedProperties & EPCGPointNativeProperties::Color) });
+	AddPropertyEnumColumnInfo<float>(Info, PointData, EPCGPointProperties::Density, { .bIsConstantValueCompressed = !(AllocatedProperties & EPCGPointNativeProperties::Density) });
+	AddPropertyEnumColumnInfo<float>(Info, PointData, EPCGPointProperties::Steepness, { .bIsConstantValueCompressed = !(AllocatedProperties & EPCGPointNativeProperties::Steepness) });
+	AddPropertyEnumColumnInfo<int32>(Info, PointData, EPCGPointProperties::Seed, { .bIsConstantValueCompressed = !(AllocatedProperties & EPCGPointNativeProperties::Seed) });
 
 	if (FPCGEditorCommon::CVarShowAdvancedAttributesFields.GetValueOnAnyThread())
 	{
@@ -295,6 +310,8 @@ FPCGTableVisualizerInfo IPCGSpatialDataVisualization::GetTableVisualizerInfoWith
 			MetadataEntrySelector.SetPropertyName(*StaticEnum<EPCGPointNativeProperties>()->GetNameStringByValue((int64)EPCGPointNativeProperties::MetadataEntry));
 			return TSharedPtr<const IPCGAttributeAccessor>(PCGAttributeAccessorHelpers::CreateConstAccessor(PointData, MetadataEntrySelector).Release());
 		};
+
+		Overrides.bIsConstantValueCompressed = !(AllocatedProperties & EPCGPointNativeProperties::MetadataEntry);
 		
 		AddTypedColumnInfo<int64>(Info, PointData, FPCGAttributePropertySelector{}, Overrides);
 
@@ -405,7 +422,7 @@ TArray<FPCGMetadataDomainID> IPCGSpatialDataVisualization::GetAllSupportedDomain
 	return GetDefault<UPCGBasePointData>()->GetAllSupportedMetadataDomainIDs();
 }
 
-FPCGSetupSceneFunc IPCGSpatialDataVisualization::GetViewportSetupFunc(const UPCGData* Data) const
+FPCGSetupSceneFunc IPCGSpatialDataVisualization::GetViewportSetupFunc(const UPCGSettingsInterface* SettingsInterface, const UPCGData* Data) const
 {
 	return [this, WeakData=TWeakObjectPtr<const UPCGData>(Data)](FPCGSceneSetupParams& InOutParams)
 	{
@@ -453,15 +470,7 @@ FPCGSetupSceneFunc IPCGSpatialDataVisualization::GetViewportSetupFunc(const UPCG
 
 		if (bInitializedBounds)
 		{
-			const FBoxSphereBounds Bounds = FBoxSphereBounds(FBox(BoundsMin, BoundsMax));
-			InOutParams.Scene->SetFloorOffset(-Bounds.Origin.Z + Bounds.BoxExtent.Z);
-
-			InOutParams.EditorViewportClient->SetViewLocation(Bounds.Origin);
-
-			if (Bounds.SphereRadius > 0.0f)
-			{
-				InOutParams.EditorViewportClient->SetViewLocationForOrbiting(Bounds.Origin, Bounds.SphereRadius * 2.0f);
-			}
+			InOutParams.FocusBounds = FBoxSphereBounds(FBox(BoundsMin, BoundsMax));
 		}
 	};
 }

@@ -35,6 +35,9 @@ namespace PCGAttributeAccessorHelpers
 	/** Returns true if the property chain exists,  and the last property is supported by PCG types and has a conversion to a Metadata type. */
 	PCG_API bool IsPropertyAccessorChainSupported(const TArray<FName>& InPropertyNames, const UStruct* InStruct);
 
+	/** Returns the metadata type associated with this property. */
+	PCG_API EPCGMetadataTypes GetMetadataTypeForProperty(const FProperty* InProperty);
+
 	/** Create an accessor for the given property. Property needs to be supported by PCG (cf. IsPropertyAccessorSupported). */
 	PCG_API TUniquePtr<IPCGAttributeAccessor> CreatePropertyAccessor(const FProperty* InProperty);
 	
@@ -118,6 +121,40 @@ namespace PCGAttributeAccessorHelpers
 	PCG_API TUniquePtr<IPCGAttributeAccessorKeys> CreateKeys(UPCGData* InData, const FPCGAttributePropertySelector& InSelector);
 
 	/** 
+	 * Utility function to extract all the values through the accessor for all the keys.
+	 *
+	 * @param InAccessor  Attribute accessor from which to extract the values.
+	 * @param InKeys      Attribute accessor keys for the values.
+	 * @param OutArray    Output array where the values will be written.
+	 * @param GetFlags    Flags for the get accessor. By default, is broadcast and constructible.
+	 * @return true if it succeeded.
+	 */
+	template <typename T, typename AllocatorType>
+	bool ExtractAllValues(const IPCGAttributeAccessor* InAccessor, const IPCGAttributeAccessorKeys* InKeys, TArray<T, AllocatorType>& OutArray, EPCGAttributeAccessorFlags GetFlags = EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible)
+	{
+		if (!InAccessor || !InKeys)
+		{
+			return false;
+		}
+
+		if (InKeys->GetNum() < 1)
+		{
+			return true;
+		}
+
+		if constexpr (std::is_trivially_copyable_v<T>)
+		{
+			OutArray.SetNumUninitialized(InKeys->GetNum());
+		}
+		else
+		{
+			OutArray.SetNum(InKeys->GetNum());
+		}
+
+		return InAccessor->GetRange<T>(OutArray, 0, *InKeys, GetFlags);
+	}
+
+	/** 
 	 * Utility function to create the accessor and keys and extract all the values for all the keys. Also, automatically resolve the selector for @Last.
 	 *
 	 * @param InData      Input data to extract the value from. Will also be used to resolve @Last on the selector.
@@ -135,6 +172,7 @@ namespace PCGAttributeAccessorHelpers
 		const FPCGAttributePropertyInputSelector Selector = InSelector.CopyAndFixLast(InData);
 
 		TUniquePtr<const IPCGAttributeAccessor> Accessor = CreateConstAccessor(InData, Selector, bQuiet);
+		TUniquePtr<const IPCGAttributeAccessorKeys> Keys = CreateConstKeys(InData, Selector);
 		if (!Accessor.IsValid())
 		{
 			if (!bQuiet)
@@ -144,34 +182,46 @@ namespace PCGAttributeAccessorHelpers
 			return false;
 		}
 
-		TUniquePtr<const IPCGAttributeAccessorKeys> Keys = CreateConstKeys(InData, Selector);
 		if (!Keys.IsValid())
 		{
 			PCGLog::Metadata::LogFailToCreateAccessorError(Selector, Context);
 			return false;
 		}
 
-		if (Keys->GetNum() < 1)
+		const bool bResult = ExtractAllValues<T, AllocatorType>(Accessor.Get(), Keys.Get(), OutArray, GetFlags);
+
+		if (!bResult && !bQuiet)
 		{
-			return true;
-		}
-			
-		if constexpr (std::is_trivially_copyable_v<T>)
-		{
-			OutArray.SetNumUninitialized(Keys->GetNum());
-		}
-		else
-		{
-			OutArray.SetNum(Keys->GetNum());
+			PCGLog::Metadata::LogFailToGetAttributeError(Selector, Context);
 		}
 
-		if (!Accessor->GetRange<T>(OutArray, 0, *Keys, GetFlags))
+		return bResult;
+	}
+
+	template <typename T>
+	bool ExtractParamValue(const UPCGData* InData, const FPCGAttributePropertyInputSelector& InSelector, T& OutValue, FPCGContext* Context = nullptr, EPCGAttributeAccessorFlags GetFlags = EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible, bool bQuiet = false)
+	{
+		const FPCGAttributePropertyInputSelector Selector = InSelector.CopyAndFixLast(InData);
+
+		TUniquePtr<const IPCGAttributeAccessor> Accessor = CreateConstAccessor(InData, Selector, bQuiet);
+		if (!Accessor.IsValid())
 		{
-			PCGLog::Metadata::LogFailToGetAttributeError<T>(Selector, Accessor.Get(), Context);
+			if (!bQuiet)
+			{
+				PCGLog::Metadata::LogFailToCreateAccessorError(Selector, Context);
+			}
 			return false;
 		}
 
-		return true;
+		FPCGAttributeAccessorKeysEntries FirstEntry(PCGFirstEntryKey);
+		bool bResult = Accessor->Get<T>(OutValue, FirstEntry, GetFlags);
+
+		if (!bResult && !bQuiet)
+		{
+			PCGLog::Metadata::LogFailToGetAttributeError(Selector, Context);
+		}
+
+		return bResult;
 	}
 	
 	/** 
@@ -347,5 +397,13 @@ namespace PCGAttributeAccessorHelpers
 		}
 
 		InArray = MoveTemp(SortedArray);
+	}
+
+	template <typename T>
+	bool GetOverrideParamValue(const IPCGAttributeAccessor& InAccessor, T& OutValue)
+	{
+		// Override were using the first entry (0) by default.
+		FPCGAttributeAccessorKeysEntries FirstEntry(PCGFirstEntryKey);
+		return InAccessor.Get<T>(OutValue, FirstEntry, EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible);
 	}
 }

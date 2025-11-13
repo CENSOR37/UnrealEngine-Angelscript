@@ -2,8 +2,11 @@
 
 #include "Data/PCGDataPtrWrapper.h"
 #include "PCGData.h"
+#include "PCGModule.h"
 
 #include "Containers/Ticker.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGDataPtrWrapper)
 
 FPCGDataPtrWrapper::~FPCGDataPtrWrapper()
 {
@@ -95,6 +98,8 @@ void FPCGDataPtrWrapper::DecRefCount(const TWeakObjectPtr<const UPCGData>& InWea
 	{
 		ExecuteOnGameThread(UE_SOURCE_LOCATION, [InWeakData]()
 		{
+			LLM_SCOPE_BYTAG(PCG);
+
 			if (const UPCGData* InData = InWeakData.Get())
 			{
 				InData->DecCollectionRefCount();
@@ -110,6 +115,8 @@ void FPCGDataPtrWrapper::DecRefCount()
 
 bool FPCGDataPtrWrapper::Serialize(FArchive& Ar)
 {
+	LLM_SCOPE_BYTAG(PCG);
+
 	TWeakObjectPtr<const UPCGData> WeakDataBeforeSerialization = WeakData;
 	Ar << Data;
 

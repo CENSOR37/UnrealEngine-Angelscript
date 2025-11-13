@@ -7,7 +7,6 @@
 #include "Core/CameraNodeEvaluator.h"
 #include "Core/CameraRigAsset.h"
 #include "Core/CameraRigAssetReference.h"
-#include "Helpers/CameraObjectReferenceParameterOverrideEvaluator.h"
 #include "Helpers/CameraObjectInterfaceParameterOverrideHelper.h"
 #include "Logging/TokenizedMessage.h"
 
@@ -74,17 +73,13 @@ void FCameraRigCameraNodeEvaluator::OnRun(const FCameraNodeEvaluationParams& Par
 void FCameraRigCameraNodeEvaluator::ApplyParameterOverrides(FCameraVariableTable& OutVariableTable, bool bDrivenOnly)
 {
 	const UCameraRigCameraNode* PrefabNode = GetCameraNodeAs<UCameraRigCameraNode>();
-
-	FCameraObjectReferenceParameterOverrideEvaluator OverrideEvaluator(PrefabNode->CameraRigReference);
-	OverrideEvaluator.ApplyParameterOverrides(OutVariableTable, bDrivenOnly);
+	PrefabNode->CameraRigReference.ApplyParameterOverrides(OutVariableTable, bDrivenOnly);
 }
 
 void FCameraRigCameraNodeEvaluator::ApplyParameterOverrides(FCameraVariableTable& OutVariableTable, FCameraContextDataTable& OutContextDataTable, bool bDrivenOnly)
 {
 	const UCameraRigCameraNode* PrefabNode = GetCameraNodeAs<UCameraRigCameraNode>();
-
-	FCameraObjectReferenceParameterOverrideEvaluator OverrideEvaluator(PrefabNode->CameraRigReference);
-	OverrideEvaluator.ApplyParameterOverrides(OutVariableTable, OutContextDataTable, bDrivenOnly);
+	PrefabNode->CameraRigReference.ApplyParameterOverrides(OutVariableTable, OutContextDataTable, bDrivenOnly);
 }
 
 }  // namespace UE::Cameras
@@ -170,7 +165,19 @@ void UCameraRigCameraNode::PostEditChangeProperty(struct FPropertyChangedEvent& 
 	}
 }
 
-#endif
+EObjectTreeGraphObjectSupportFlags UCameraRigCameraNode::GetSupportFlags(FName InGraphName) const
+{
+	return (Super::GetSupportFlags(InGraphName) | EObjectTreeGraphObjectSupportFlags::CustomTitle);
+}
+
+void UCameraRigCameraNode::GetGraphNodeName(FName InGraphName, FText& OutName) const
+{
+	const UCameraRigAsset* CameraRig = CameraRigReference.GetCameraRig();
+	const FText CameraRigName = CameraRig ? FText::FromString(CameraRig->GetName()) : LOCTEXT("None", "None");
+	OutName = FText::Format(LOCTEXT("GraphNodeNameFormat", "Camera Rig ({0})"), CameraRigName);
+}
+
+#endif  // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE
 

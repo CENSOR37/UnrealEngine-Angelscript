@@ -2,24 +2,30 @@
 
 #include "TypedElementDatabase.h"
 
+#include "DataStorage/Features.h"
+#include "DataStorage/Debug/Log.h"
 #include "Editor.h"
 #include "EditorDataStorageSettings.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
 #include "Elements/Interfaces/TypedElementDataStorageFactory.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Engine/World.h"
 #include "GlobalLock.h"
+#include "Math/UnrealMathUtility.h"
 #include "MassEntityEditorSubsystem.h"
 #include "MassEntityTypes.h"
 #include "MassProcessor.h"
 #include "MassSubsystemAccess.h"
 #include "Processors/TypedElementProcessorAdaptors.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "Queries/TypedElementQueryContext_DirectSingleApi.h"
 #include "Stats/Stats.h"
 #include "TickTaskManagerInterface.h"
 #include "TypedElementDatabaseEnvironment.h"
+#include "TypedElementDataStorageProfilingMacros.h"
 #include "TypedElementUtils.h"
 #include "UObject/UObjectIterator.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(TypedElementDatabase)
 
 const FName UEditorDataStorage::TickGroupName_Default(TEXT("Default"));
 const FName UEditorDataStorage::TickGroupName_PreUpdate(TEXT("PreUpdate"));
@@ -69,6 +75,19 @@ FAutoConsoleCommandWithOutputDevice PrintSupportedColumnsConsoleCommand(
 			}
 			Output.Log(TEXT("End of Typed Elements Data Storage supported column list."));
 		}));
+
+static TAutoConsoleVariable<int32> CooperativeTasks_TargetFrameRate(TEXT("TEDS.Features.CooperativeTasks.TargetFrameRate"), 60,
+	TEXT("TEDS runs additional cooperative background tasks with the time that is left at the end of a frame. Adjust this value to set "
+		"how much TEDS considers as available time. Clamped between 16 and 120 fps."));
+
+static TAutoConsoleVariable<float> CooperativeTasks_MinTimePerFrameMs(TEXT("TEDS.Features.CooperativeTasks.MinTimePerFrameMs"), 2.0f,
+	TEXT("The minimal amount of time in milliseconds that TEDS will spend guaranteed on cooperative tasks."));
+
+static TAutoConsoleVariable<float> CooperativeTasks_MinTimePerTaskMs(TEXT("TEDS.Features.CooperativeTasks.MinTimePerTaskMs"), 1.0f,
+	TEXT("The minimal amount of time in milliseconds that needs to remain for TEDS to consider running another cooperative task."));
+
+static TAutoConsoleVariable<float> CooperativeTasks_ReportThresholdMs(TEXT("TEDS.Features.CooperativeTasks.ReportThresholdMs"), 1.0f,
+	TEXT("The maximum amount of time in milliseconds that cooperative tasks are allowed to go over their allotted time before they're reported."));
 
 namespace UE::Editor::DataStorage::Private
 {
@@ -167,6 +186,10 @@ void UEditorDataStorage::Initialize()
 	}
 }
 
+void UEditorDataStorage::PostInitialize()
+{
+}
+
 void UEditorDataStorage::SetFactories(TConstArrayView<UClass*> FactoryClasses)
 {
 	Factories.Reserve(FactoryClasses.Num());
@@ -235,6 +258,11 @@ const UEditorDataStorageFactory* UEditorDataStorage::FindFactory(const UClass* F
 	return nullptr;
 }
 
+UEditorDataStorageFactory* UEditorDataStorage::FindFactory(const UClass* FactoryType)
+{
+	return const_cast<UEditorDataStorageFactory*>(static_cast<const UEditorDataStorage*>(this)->FindFactory(FactoryType));
+}
+
 void UEditorDataStorage::Deinitialize()
 {
 	checkf(Factories.IsEmpty(), TEXT("ResetFactories should have been called before deinitialized"));
@@ -258,6 +286,8 @@ void UEditorDataStorage::OnPostMassTick(float DeltaTime)
 	
 	Environment->NextUpdateCycle();
 	OnUpdateCompletedDelegate.Broadcast();
+
+	TickCooperativeTasks();
 }
 
 TSharedPtr<FMassEntityManager> UEditorDataStorage::GetActiveMutableEditorEntityManager()
@@ -367,7 +397,6 @@ UE::Editor::DataStorage::RowHandle UEditorDataStorage::AddRow(UE::Editor::DataSt
 {
 	using namespace UE::Editor::DataStorage;
 
-	OnCreated.CheckCallable();
 	if (ActiveEditorEntityManager)
 	{
 		const int32 TableHandleAsIndex = Private::ConvertTableHandleToIndex(Table);
@@ -409,7 +438,6 @@ bool UEditorDataStorage::AddRow(UE::Editor::DataStorage::RowHandle ReservedRow, 
 {
 	using namespace UE::Editor::DataStorage;
 
-	OnCreated.CheckCallable();
 	if (ActiveEditorEntityManager)
 	{
 		const int32 TableHandleAsIndex = Private::ConvertTableHandleToIndex(Table);
@@ -429,7 +457,6 @@ bool UEditorDataStorage::BatchAddRow(
 {
 	using namespace UE::Editor::DataStorage;
 
-	OnCreated.CheckCallable();
 	if (ActiveEditorEntityManager)
 	{
 		const int32 TableHandleAsIndex = Private::ConvertTableHandleToIndex(Table);
@@ -456,7 +483,6 @@ bool UEditorDataStorage::BatchAddRow(UE::Editor::DataStorage::TableHandle Table,
 	using namespace UE::Editor;
 	using namespace UE::Editor::DataStorage;
 
-	OnCreated.CheckCallable();
 	if (ActiveEditorEntityManager)
 	{
 		const int32 TableHandleAsIndex = Private::ConvertTableHandleToIndex(Table);
@@ -564,6 +590,40 @@ bool UEditorDataStorage::IsRowAvailableUnsafe(UE::Editor::DataStorage::RowHandle
 bool UEditorDataStorage::IsRowAssignedUnsafe(UE::Editor::DataStorage::RowHandle Row) const
 {
 	return UE::Editor::DataStorage::Legacy::FCommandBuffer::Execute_IsRowAssigned(*ActiveEditorEntityManager, Row);
+}
+
+void UEditorDataStorage::FilterRowsBy(UE::Editor::DataStorage::FRowHandleArray& Result,  UE::Editor::DataStorage::FRowHandleArrayView Input, 
+	EFilterOptions Options, UE::Editor::DataStorage::Queries::TQueryFunction<bool>& Filter)
+{
+	using namespace UE::Editor::DataStorage;
+	using namespace UE::Editor::DataStorage::Queries;
+
+	if (ActiveEditorEntityManager)
+	{
+		struct FQueryResult : TResult<bool>
+		{
+			bool bResult = true;
+			virtual void Add(bool ResultValue) override
+			{
+				bResult = ResultValue;
+			}
+		};
+
+		QueryContext_DirectSingleApi Context(*this);
+		Context.CheckCompatiblity(Filter);
+
+		bool bAcceptedResult = Options == EFilterOptions::Inclusive ? true : false;
+		for (RowHandle Row : Input)
+		{
+			Context.GetContextImplementation().SetCurrentRow(Row);
+			FQueryResult QueryResult;
+			Filter.Call<EFunctionCallConfig::VerifyColumns>(QueryResult, Context, Context.GetContextImplementation());
+			if (QueryResult.bResult == bAcceptedResult)
+			{
+				Result.Add(Row);
+			}
+		}
+	}
 }
 
 void UEditorDataStorage::AddColumn(UE::Editor::DataStorage::RowHandle Row, const UScriptStruct* ColumnType)
@@ -853,11 +913,11 @@ bool UEditorDataStorage::HasColumns(UE::Editor::DataStorage::RowHandle Row, TCon
 			{
 				if (UE::Mass::IsA<FMassFragment>(*ColumnType))
 				{
-					bHasAllColumns = Composition.Fragments.Contains(**ColumnType);
+					bHasAllColumns = Composition.GetFragments().Contains(**ColumnType);
 				}
 				else if (UE::Mass::IsA<FMassTag>(*ColumnType))
 				{
-					bHasAllColumns = Composition.Tags.Contains(**ColumnType);
+					bHasAllColumns = Composition.GetTags().Contains(**ColumnType);
 				}
 				else
 				{
@@ -899,12 +959,12 @@ bool UEditorDataStorage::HasColumns(UE::Editor::DataStorage::RowHandle Row, TCon
 				{
 					if (UE::Mass::IsA<FMassFragment>(ColumnType->Get()))
 					{
-						bHasAllColumns = Composition.Fragments.Contains(**ColumnType);
+						bHasAllColumns = Composition.GetFragments().Contains(**ColumnType);
 						continue;
 					}
 					else if (UE::Mass::IsA<FMassTag>(ColumnType->Get()))
 					{
-						bHasAllColumns = Composition.Tags.Contains(**ColumnType);
+						bHasAllColumns = Composition.GetTags().Contains(**ColumnType);
 						continue;
 					}
 				}
@@ -944,8 +1004,8 @@ void UEditorDataStorage::ListColumns(UE::Editor::DataStorage::RowHandle Row, UE:
 					}
 					return true;
 				};
-			Composition.Fragments.ExportTypes(CallbackWrapper);
-			Composition.Tags.ExportTypes(CallbackWrapper);
+			Composition.GetFragments().ExportTypes(CallbackWrapper);
+			Composition.GetTags().ExportTypes(CallbackWrapper);
 		}
 		else
 		{
@@ -964,7 +1024,7 @@ void UEditorDataStorage::ListColumns(UE::Editor::DataStorage::RowHandle Row, UE:
 			FMassArchetypeHandle Archetype = ActiveEditorEntityManager->GetArchetypeForEntity(Entity);
 			const FMassArchetypeCompositionDescriptor& Composition = ActiveEditorEntityManager->GetArchetypeComposition(Archetype);
 
-			Composition.Fragments.ExportTypes(
+			Composition.GetFragments().ExportTypes(
 				[this, &Callback, Entity](const UScriptStruct* ColumnType)
 				{
 					if (ColumnType)
@@ -973,7 +1033,7 @@ void UEditorDataStorage::ListColumns(UE::Editor::DataStorage::RowHandle Row, UE:
 					}
 					return true;
 				});
-			Composition.Tags.ExportTypes(
+			Composition.GetTags().ExportTypes(
 				[&Callback](const UScriptStruct* ColumnType)
 				{
 					if (ColumnType)
@@ -1022,6 +1082,112 @@ const UScriptStruct* UEditorDataStorage::GenerateDynamicColumn(const UE::Editor:
 void UEditorDataStorage::ForEachDynamicColumn(const UScriptStruct& Template, TFunctionRef<void(const UScriptStruct& Type)> Callback) const
 {
 	return Environment->ForEachDynamicColumn(Template, Callback);
+}
+
+UE::Editor::DataStorage::FHierarchyHandle UEditorDataStorage::RegisterHierarchy(
+	const UE::Editor::DataStorage::FHierarchyRegistrationParams& Params)
+{
+	return Environment->GetHierarchyRegistrar().RegisterHierarchy(this, Params);
+}
+
+UE::Editor::DataStorage::FHierarchyHandle UEditorDataStorage::FindHierarchyByName(const FName& Name) const
+{
+	return Environment->GetHierarchyRegistrar().FindHierarchyByName(Name);
+}
+
+bool UEditorDataStorage::IsValidHierachyHandle(UE::Editor::DataStorage::FHierarchyHandle Handle) const
+{
+	return Environment->GetHierarchyRegistrar().GetAccessInterface(Handle) != nullptr;
+}
+
+const UScriptStruct* UEditorDataStorage::GetChildTagType(UE::Editor::DataStorage::FHierarchyHandle InHierarchyHandle) const
+{
+	if (const UE::Editor::DataStorage::FTedsHierarchyAccessInterface* AccessInterface = Environment->GetHierarchyRegistrar().GetAccessInterface(InHierarchyHandle))
+	{
+		return AccessInterface->GetChildTagType();
+	}
+	return nullptr;
+}
+
+const UScriptStruct* UEditorDataStorage::GetParentTagType(UE::Editor::DataStorage::FHierarchyHandle InHierarchyHandle) const
+{
+	if (const UE::Editor::DataStorage::FTedsHierarchyAccessInterface* AccessInterface = Environment->GetHierarchyRegistrar().GetAccessInterface(InHierarchyHandle))
+	{
+		return AccessInterface->GetParentTagType();
+	}
+	return nullptr;
+}
+
+const UScriptStruct* UEditorDataStorage::GetHierarchyDataColumnType(UE::Editor::DataStorage::FHierarchyHandle InHierarchyHandle) const
+{
+	if (const UE::Editor::DataStorage::FTedsHierarchyAccessInterface* AccessInterface = Environment->GetHierarchyRegistrar().GetAccessInterface(InHierarchyHandle))
+	{
+		return AccessInterface->GetHierarchyDataColumnType();
+	}
+	return nullptr;
+}
+
+void UEditorDataStorage::ListHierarchyNames(TFunctionRef<void(const FName& HierarchyName)> Callback) const
+{
+	Environment->GetHierarchyRegistrar().ListHierarchyNames(Callback);
+}
+
+void UEditorDataStorage::SetParentRow(UE::Editor::DataStorage::FHierarchyHandle InHierarchyHandle, UE::Editor::DataStorage::RowHandle Target,
+	UE::Editor::DataStorage::RowHandle Parent)
+{
+	if (const UE::Editor::DataStorage::FTedsHierarchyAccessInterface* AccessInterface = Environment->GetHierarchyRegistrar().GetAccessInterface(InHierarchyHandle))
+	{
+		AccessInterface->SetParentRow(this, Target, Parent);
+	}
+}
+
+void UEditorDataStorage::SetUnresolvedParent(UE::Editor::DataStorage::FHierarchyHandle InHierarchyHandle, UE::Editor::DataStorage::RowHandle Target,
+	UE::Editor::DataStorage::FMapKey ParentId, FName MappingDomain)
+{
+	if (const UE::Editor::DataStorage::FTedsHierarchyAccessInterface* AccessInterface = Environment->GetHierarchyRegistrar().GetAccessInterface(InHierarchyHandle))
+	{
+		AccessInterface->SetUnresolvedParent(this, Target, ParentId, MappingDomain);
+	}
+}
+
+UE::Editor::DataStorage::RowHandle UEditorDataStorage::GetParentRow(UE::Editor::DataStorage::FHierarchyHandle InHierarchyHandle,
+	UE::Editor::DataStorage::RowHandle Target) const
+{
+	if (const UE::Editor::DataStorage::FTedsHierarchyAccessInterface* AccessInterface = Environment->GetHierarchyRegistrar().GetAccessInterface(InHierarchyHandle))
+	{
+		return AccessInterface->GetParentRow(this, Target);
+	}
+	return UE::Editor::DataStorage::InvalidRowHandle;
+}
+
+TFunction<UE::Editor::DataStorage::RowHandle(const void*, const UScriptStruct*)> UEditorDataStorage::CreateParentExtractionFunction(
+	UE::Editor::DataStorage::FHierarchyHandle InHierarchyHandle) const
+{
+	if (const UE::Editor::DataStorage::FTedsHierarchyAccessInterface* AccessInterface = Environment->GetHierarchyRegistrar().GetAccessInterface(InHierarchyHandle))
+	{
+		return AccessInterface->CreateParentExtractionFunction();
+	}
+	return [](const void*, const UScriptStruct*) { return UE::Editor::DataStorage::InvalidRowHandle; };
+}
+
+bool UEditorDataStorage::HasChildren(UE::Editor::DataStorage::FHierarchyHandle InHierarchyHandle, UE::Editor::DataStorage::RowHandle Row) const
+{
+	if (const UE::Editor::DataStorage::FTedsHierarchyAccessInterface* AccessInterface = Environment->GetHierarchyRegistrar().GetAccessInterface(InHierarchyHandle))
+	{
+		return AccessInterface->HasChildren(*this, Row);
+	}
+	return false;
+}
+
+void UEditorDataStorage::WalkDepthFirst(
+	UE::Editor::DataStorage::FHierarchyHandle InHierarchyHandle,
+	UE::Editor::DataStorage::RowHandle Row,
+	TFunction<void(const ICoreProvider& Context, UE::Editor::DataStorage::RowHandle Owner, UE::Editor::DataStorage::RowHandle Target)> VisitFn) const
+{
+	if (const UE::Editor::DataStorage::FTedsHierarchyAccessInterface* AccessInterface = Environment->GetHierarchyRegistrar().GetAccessInterface(InHierarchyHandle))
+	{
+		return AccessInterface->WalkDepthFirst(*this, Row, MoveTemp(VisitFn));
+	}
 }
 
 void UEditorDataStorage::RegisterTickGroup(
@@ -1137,6 +1303,26 @@ UE::Editor::DataStorage::FQueryResult UEditorDataStorage::RunQuery(
 	}
 }
 
+UE::Editor::DataStorage::FQueryResult UEditorDataStorage::RunQuery(
+	UE::Editor::DataStorage::QueryHandle Query,
+	UE::Editor::DataStorage::ERunQueryFlags Flags,
+	const UE::Editor::DataStorage::Queries::TQueryFunction<void>& Callback)
+{
+	using namespace UE::Editor::DataStorage;
+
+	TRACE_CPUPROFILER_EVENT_SCOPE(TEDS.RunQuery);
+
+	if (ActiveEditorEntityManager)
+	{
+		return Environment->GetQueryStore().RunQuery(*ActiveEditorEntityManager, *Environment, 
+			FExtendedQueryStore::Handle(Query), Flags, Callback);
+	}
+	else
+	{
+		return FQueryResult();
+	}
+}
+
 void UEditorDataStorage::ActivateQueries(FName ActivationName)
 {
 	if (ActiveEditorEntityManager)
@@ -1145,29 +1331,33 @@ void UEditorDataStorage::ActivateQueries(FName ActivationName)
 	}
 }
 
-UE::Editor::DataStorage::RowHandle UEditorDataStorage::LookupMappedRow(const UE::Editor::DataStorage::FMapKeyView& Key) const
+UE::Editor::DataStorage::RowHandle UEditorDataStorage::LookupMappedRow(
+	const FName& Domain, const UE::Editor::DataStorage::FMapKeyView& Key) const
 {
-	return Environment->GetMappingTable().Lookup(UE::Editor::DataStorage::EGlobalLockScope::Public, Key);
+	return Environment->GetMappingTable().Lookup(UE::Editor::DataStorage::EGlobalLockScope::Public, Domain, Key);
 }
 
-void UEditorDataStorage::MapRow(UE::Editor::DataStorage::FMapKey Key, UE::Editor::DataStorage::RowHandle Row)
+void UEditorDataStorage::MapRow(const FName& Domain, UE::Editor::DataStorage::FMapKey Key, UE::Editor::DataStorage::RowHandle Row)
 {
-	Environment->GetMappingTable().Map(UE::Editor::DataStorage::EGlobalLockScope::Public, MoveTemp(Key), Row);
+	Environment->GetMappingTable().Map(UE::Editor::DataStorage::EGlobalLockScope::Public, Domain, MoveTemp(Key), Row);
 }
 
-void UEditorDataStorage::BatchMapRows(TArrayView<TPair<UE::Editor::DataStorage::FMapKey, UE::Editor::DataStorage::RowHandle>> MapRowPairs)
+void UEditorDataStorage::BatchMapRows(
+	const FName& Domain, TArrayView<TPair<UE::Editor::DataStorage::FMapKey, UE::Editor::DataStorage::RowHandle>> MapRowPairs)
 {
-	Environment->GetMappingTable().BatchMap(UE::Editor::DataStorage::EGlobalLockScope::Public, MapRowPairs);
+	Environment->GetMappingTable().BatchMap(UE::Editor::DataStorage::EGlobalLockScope::Public, Domain, MapRowPairs);
 }
 
-void UEditorDataStorage::RemapRow(const UE::Editor::DataStorage::FMapKeyView& OriginalKey, UE::Editor::DataStorage::FMapKey NewKey)
+void UEditorDataStorage::RemapRow(
+	const FName& Domain, const UE::Editor::DataStorage::FMapKeyView& OriginalKey, UE::Editor::DataStorage::FMapKey NewKey)
 {
-	Environment->GetMappingTable().Remap(UE::Editor::DataStorage::EGlobalLockScope::Public, OriginalKey, MoveTemp(NewKey));
+	Environment->GetMappingTable().Remap(UE::Editor::DataStorage::EGlobalLockScope::Public, Domain, OriginalKey, MoveTemp(NewKey));
 }
 
-void UEditorDataStorage::RemoveRowMapping(const UE::Editor::DataStorage::FMapKeyView& Key)
+void UEditorDataStorage::RemoveRowMapping(
+	const FName& Domain, const UE::Editor::DataStorage::FMapKeyView& Key)
 {
-	Environment->GetMappingTable().Remove(UE::Editor::DataStorage::EGlobalLockScope::Public, Key);
+	Environment->GetMappingTable().Remove(UE::Editor::DataStorage::EGlobalLockScope::Public, Domain, Key);
 }
 
 UE::Editor::DataStorage::FTypedElementOnDataStorageUpdate& UEditorDataStorage::OnUpdate()
@@ -1178,6 +1368,151 @@ UE::Editor::DataStorage::FTypedElementOnDataStorageUpdate& UEditorDataStorage::O
 UE::Editor::DataStorage::FTypedElementOnDataStorageUpdate& UEditorDataStorage::OnUpdateCompleted()
 {
 	return OnUpdateCompletedDelegate;
+}
+
+void UEditorDataStorage::RegisterCooperativeUpdate(const FName& TaskName, ECooperativeTaskPriority Priority, FOnCooperativeUpdate Callback)
+{
+	checkf(!bRunningCooperativeUpdate, TEXT("Cooperative tasks can't be added to TEDS during the cooperative task update."));
+
+	uint8 OrderValue;
+	// This distribution means that if there's one high, one medium and one low task the high task would be called twice as often as the
+	// medium task and four times as often the low priority task. These numbers are skewed if there's a different number of task per
+	// priority, but no matter how many tasks there are, on average high will be more frequent than medium and medium more frequently
+	// called than low.
+	// As an example, if there's 2 high, 5 medium and 3 low tasks than a 1000 iterations will be distributed as:
+	//		2 High:   total 247 calls, avg. 123.5 calls
+	//		5 Medium: total 529 calls, avg. 105.8 calls
+	//		3 Low :	  total 224 calls, avg.  74.7 calls
+	// So while there are 529 medium tasks executed compared to only 247 high tasks, because there are 5 medium and only 2 high task, the
+	// high task occur with higher frequency than medium tasks.
+	switch (Priority)
+	{
+	case ECooperativeTaskPriority::High:
+		// Don't go below 1 because that practically means it's always set to 0. If Medium is set to 2 it means they'll effectively have 
+		// the same priority because they'll both constantly be ping-pong-ing around 0 and 1.
+		OrderValue = 2;
+		break;
+	case ECooperativeTaskPriority::Medium:
+		OrderValue = 4;
+		break;
+	case ECooperativeTaskPriority::Low:
+		[[fallthrough]];
+	default:
+		OrderValue = 8;
+		break;
+	}
+
+	// Just add to the back of the queue as the task will eventually bubble up and 
+	// land in its correct position.
+	CooperativeTasks.Add(FCooperativeTask
+		{
+			.Callback = MoveTemp(Callback),
+			.Name = TaskName,
+			.OrderResetValue = OrderValue,
+			.Order = OrderValue
+		});
+}
+
+void UEditorDataStorage::UnregisterCooperativeUpdate(const FName& TaskName)
+{
+	checkf(!bRunningCooperativeUpdate, TEXT("Cooperative tasks can't be removed from TEDS during the cooperative task update."));
+
+	if (uint32 Index = CooperativeTasks.IndexOfByPredicate([&TaskName](const FCooperativeTask& Task) { return Task.Name == TaskName; });
+		Index != INDEX_NONE)
+	{
+		// Maintain order as the order needed to make sure tasks are ordered in the correct order.
+		CooperativeTasks.RemoveAt(Index);
+	}
+}
+
+void UEditorDataStorage::TickCooperativeTasks()
+{
+	// The minimum amount of time of time that will be spend each tick on cooperative tasks. A cap is set on the minimum
+	// time spend processing tasks each frame to avoid situations where the editor goes over frame budget for prolonged
+	// periods, causing the tasks to not be run. This can be detrimental if any of the tasks are needed to speed up
+	// the editor like garbage collection tasks.
+	const FTimespan MinTimePerTick = FTimespan::FromMilliseconds(CooperativeTasks_MinTimePerFrameMs.GetValueOnGameThread());
+	// Minimum amount of time that needs to be left in order for a task to run. This is to prevent there being a few
+	// nanoseconds left that are used by a task that takes several milliseconds. Without continuous analysis this
+	// value is a guess
+	const FTimespan MinTimePerTask = FTimespan::FromMilliseconds(CooperativeTasks_MinTimePerTaskMs.GetValueOnGameThread());
+	// The expected duration per frame.
+	int64 TargetFrameRate = FMath::Clamp(CooperativeTasks_TargetFrameRate.GetValueOnGameThread(), 16, 120);
+	const FTimespan TargetFrameDuration = FTimespan::FromMilliseconds(1000.0 / static_cast<double>(TargetFrameRate));
+	// The amount of time a task has to go over the alloted time before it's reported.
+	const FTimespan OverBudgetReportThreshold = FTimespan::FromMilliseconds(CooperativeTasks_ReportThresholdMs.GetValueOnGameThread());
+
+	if (!CooperativeTasks.IsEmpty())
+	{
+		TEDS_EVENT_SCOPE("Tick time sliced tasks");
+
+		bRunningCooperativeUpdate = true;
+
+		// Update the priorities. This causes all tasks to eventually float to the top so even low priority tasks
+		// get to run on occasion.
+		for (FCooperativeTask& Task : CooperativeTasks)
+		{
+			Task.Order = Task.Order > 0 ? Task.Order - 1 : Task.Order;
+			Task.bHasRun = false;
+		}
+
+		FTimespan LastFrameDuration(FTimespan::FromSeconds(FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - CooperativeTickStartTime)));
+		FTimespan RemainingTime = LastFrameDuration < (TargetFrameDuration - MinTimePerTick)
+			? TargetFrameDuration - LastFrameDuration
+			: MinTimePerTick;
+		
+		int32 CurrentTaskIndex = 0;
+		while (RemainingTime > MinTimePerTask && CurrentTaskIndex < CooperativeTasks.Num())
+		{
+			FCooperativeTask& CurrentTask = CooperativeTasks[CurrentTaskIndex];
+			// Make sure that tasks aren't run multiple times per frame and eat up cycles from lower priority tasks
+			if (!CurrentTask.bHasRun)
+			{
+				uint64 TaskStartTime = FPlatformTime::Cycles64();
+
+				TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(
+					*FString::Printf(TEXT("[TEDS] Tick time sliced tasks: '%s'"), *CurrentTask.Name.ToString()));
+
+				// Run the task.
+				CurrentTask.Callback(RemainingTime);
+				CurrentTask.Order = CurrentTask.OrderResetValue;
+				CurrentTask.bHasRun = true;
+
+				// Find the new slot to put the processed task in by bubbling it up the queue.
+				for (int32 Index = CurrentTaskIndex + 1; Index < CooperativeTasks.Num(); Index++)
+				{
+					if (CooperativeTasks[Index - 1].Order >= CooperativeTasks[Index].Order)
+					{
+						Swap(CooperativeTasks[Index - 1], CooperativeTasks[Index]);
+					}
+					else
+					{
+						break;
+					}
+				}
+				
+				FTimespan TaskDuration(FTimespan::FromSeconds(FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - TaskStartTime)));
+				if (TaskDuration > RemainingTime + OverBudgetReportThreshold)
+				{
+					// Report this as verbose and not a warning because it's expected that when the frame behaves erratic during loading or
+					// under heavy load this can trigger for even well behaving tasks. It's also possible that the OS takes control away from
+					// the editor for a while to give other programs a chance to run which can also cause spikes. This becomes useful if there's
+					// a pattern of frequent runs going over budget.
+					UE_LOG(LogEditorDataStorage, Verbose, TEXT("Time sliced task: '%s' took %.2fms, but was alloted %.2fms"),
+						*CurrentTask.Name.ToString(), TaskDuration.GetTotalMilliseconds(), RemainingTime.GetTotalMilliseconds());
+				}
+				RemainingTime -= TaskDuration;
+			}
+			else
+			{
+				CurrentTaskIndex++;
+			}
+		}
+
+		bRunningCooperativeUpdate = false;
+
+		CooperativeTickStartTime = FPlatformTime::Cycles64();
+	}
 }
 
 bool UEditorDataStorage::IsAvailable() const
@@ -1259,7 +1594,10 @@ void UEditorDataStorage::Reset()
 	}
 	Tables.Reset();
 	TableNameLookup.Reset();
+
+	checkf(Environment.IsUnique(), TEXT("UEditorDataStorage should hold the last reference to the Environment and be the one to delete it."));
 	Environment.Reset();
+
 	ActiveEditorPhaseManager.Reset();
 	ActiveEditorEntityManager.Reset();
 }

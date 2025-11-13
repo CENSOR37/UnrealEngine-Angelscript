@@ -10,6 +10,7 @@
 #include "PSOPrecacheMaterial.h"
 #include "PSOPrecacheValidation.h"
 #include "Rendering/RayTracingGeometryManager.h"
+#include "UnrealEngine.h"
 
 #if RHI_RAYTRACING
 
@@ -246,6 +247,7 @@ FRayTracingDynamicGeometryUpdateManager::~FRayTracingDynamicGeometryUpdateManage
 void FRayTracingDynamicGeometryUpdateManager::Clear()
 {
 	DispatchCommandsPerView = {};
+	InstancedViewUniformBuffers = {};
 
 	// Clear working arrays - keep max size allocated
 	BuildParams.Empty(BuildParams.Max());
@@ -260,6 +262,7 @@ void FRayTracingDynamicGeometryUpdateManager::Clear()
 int64 FRayTracingDynamicGeometryUpdateManager::BeginUpdate()
 {
 	check(DispatchCommandsPerView.IsEmpty());
+	check(InstancedViewUniformBuffers.IsEmpty());
 	check(BuildParams.IsEmpty());
 	check(Segments.IsEmpty());
 	check(ReferencedUniformBuffers.IsEmpty());
@@ -323,6 +326,7 @@ void FRayTracingDynamicGeometryUpdateManager::AddDynamicGeometryToUpdate(
 	FRayTracingDynamicGeometryBuildParams GeometryBuildParams;
 	GeometryBuildParams.ViewUniformBuffer = View->ViewUniformBuffer;
 	GeometryBuildParams.DispatchCommands.Reserve(UpdateParams.MeshBatches.Num());
+	InstancedViewUniformBuffers.FindOrAdd(View->ViewUniformBuffer, View->GetInstancedViewUniformBuffer());
 
 	// Only update when we have mesh batches
 	if (!UpdateParams.MeshBatches.IsEmpty())
@@ -384,10 +388,19 @@ void FRayTracingDynamicGeometryUpdateManager::AddDynamicGeometryToUpdate(
 			Segment.VertexBufferOffset = VertexBufferOffset;
 		}
 	}
+#if DO_CHECK
+	else
+	{
+		for (FRayTracingGeometrySegment& Segment : Geometry.Initializer.Segments)
+		{
+			checkf(Segment.VertexBuffer != nullptr, TEXT("Dynamic ray tracing geometry '%s' has a segment without a valid VertexBuffer."), *Geometry.Initializer.DebugName.ToString());
+		}
+	}
+#endif
 
 	if (!bRefit)
 	{
-		checkf(Geometry.RawData.IsEmpty() && Geometry.Initializer.OfflineData == nullptr, TEXT("Dynamic geometry is not expected to have offline acceleration structure data"));
+		checkf(Geometry.RawData.IsEmpty() && Geometry.Initializer.OfflineData == nullptr, TEXT("Dynamic ray tracing geometry '%s' is not expected to have offline acceleration structure data."), *Geometry.Initializer.DebugName.ToString());
 		Geometry.CreateRayTracingGeometry(RHICmdList, ERTAccelerationStructureBuildPriority::Skip);
 	}
 
@@ -598,6 +611,12 @@ void FRayTracingDynamicGeometryUpdateManager::AddDispatchCommands(
 					}
 				#endif
 
+#if WANTS_DRAW_MESH_EVENTS
+					DispatchCmd.Geometry = UpdateParams.Geometry;
+					DispatchCmd.MinVertexIndex = MinVertexIndex;
+					DispatchCmd.bApplyWorldPositionOffset = UpdateParams.bApplyWorldPositionOffset;
+#endif
+
 					GeometryBuildParams.DispatchCommands.Add(DispatchCmd);
 
 					break;
@@ -805,7 +824,7 @@ void FRayTracingDynamicGeometryUpdateManager::AddDynamicGeometryUpdatePass(FRDGB
 
 		FRayTracingDynamicGeometryUpdatePassParams* PassParams = GraphBuilder.AllocParameters<FRayTracingDynamicGeometryUpdatePassParams>();
 		PassParams->View.View = TUniformBufferRef<FViewUniformShaderParameters>(ViewDispatchCommands.Key);
-		PassParams->View.InstancedView = TUniformBufferRef<FInstancedViewUniformShaderParameters>(nullptr); // TODO: Is this necessary?
+		PassParams->View.InstancedView = TUniformBufferRef<FInstancedViewUniformShaderParameters>(InstancedViewUniformBuffers[ViewDispatchCommands.Key]);
 		PassParams->Scene = SceneUB;
 
 		// DynamicGeometryScratchBuffer is not directly used in this pass but set so RDG orders passes correctly
@@ -945,6 +964,16 @@ void FRayTracingDynamicGeometryUpdateManager::DispatchUpdates(FRHICommandList& R
 					// Reset binding state
 					ShaderBindingState = FShaderBindingState();
 				}
+
+#if WANTS_DRAW_MESH_EVENTS				
+				SCOPED_CONDITIONAL_DRAW_EVENTF(RHICmdList, RayTracingDynamicGeometryDispatch, GShowMaterialDrawEvents != 0, 
+					TEXT("%s - NumVertices:%d MinVertexIndex:%d WPO:%d")
+					, Cmd.Geometry->Initializer.DebugName
+					, Cmd.NumCPUVertices
+					, Cmd.MinVertexIndex
+					, (Cmd.bApplyWorldPositionOffset ? 1 : 0)
+				);
+#endif
 
 				FRHIBatchedShaderParameters& BatchedParameters = RHICmdList.GetScratchShaderParameters();
 

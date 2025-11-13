@@ -51,6 +51,7 @@ static FAutoConsoleVariableRef CVarPSOPrecacheD3D12DriverCacheAware(
 	ECVF_ReadOnly);
 
 FD3D12DynamicRHI* FD3D12DynamicRHI::SingleD3DRHI = nullptr;
+bool FD3D12DynamicRHI::bFormatAliasedTexturesMustBeCreatedUsingCommonLayout = false;
 
 FD3D12WorkaroundFlags GD3D12WorkaroundFlags;
 
@@ -99,9 +100,6 @@ FD3D12DynamicRHI::FD3D12DynamicRHI(const TArray<TSharedPtr<FD3D12Adapter>>& Chos
 	GPoolSizeVRAMPercentage = 0;
 	GTexturePoolSize = 0;
 	GConfig->GetInt(TEXT("TextureStreaming"), TEXT("PoolSizeVRAMPercentage"), GPoolSizeVRAMPercentage, GEngineIni);
-
-	GRHITransitionPrivateData_SizeInBytes = sizeof(FD3D12TransitionData);
-	GRHITransitionPrivateData_AlignInBytes = alignof(FD3D12TransitionData);
 
 	// Initialize the platform pixel format map.
 	GPixelFormats[PF_Unknown		].PlatformFormat = DXGI_FORMAT_UNKNOWN;
@@ -254,8 +252,6 @@ FD3D12DynamicRHI::FD3D12DynamicRHI(const TArray<TSharedPtr<FD3D12Adapter>>& Chos
 	GRHIGlobals.SupportsVertexShaderUAVs = true;
 
 	GRHIGlobals.NeedsExtraTransitions = true;
-	GRHIGlobals.NeedsTransientDiscardStateTracking = true;
-	GRHIGlobals.NeedsTransientDiscardOnGraphicsWorkaround = true;
 }
 
 void FD3D12DynamicRHI::PostInit()
@@ -411,7 +407,7 @@ void FD3D12DynamicRHI::EnqueueEndOfPipeTask(TUniqueFunction<void()> TaskFunc, TU
 	{
 		FD3D12Payload* Payload = new FD3D12Payload(Queue);
 
-		FD3D12SyncPointRef SyncPoint = FD3D12SyncPoint::Create(ED3D12SyncPointType::GPUAndCPU);
+		FD3D12SyncPointRef SyncPoint = FD3D12SyncPoint::Create(ED3D12SyncPointType::GPUAndCPU, GetD3DCommandQueueTypeName(Queue.QueueType) );
 		Payload->SyncPointsToSignal.Emplace(SyncPoint);
 		Prereqs.Add(SyncPoint->GetGraphEvent());
 
@@ -751,14 +747,12 @@ void FD3D12DynamicRHI::RHIFinishExternalComputeWork(FRHICommandListBase& Executi
 	check(InCommandList == Context.GraphicsCommandList().GetNoRefCount());
 
 	Context.StateCache.ForceSetComputeRootSignature();
-	Context.StateCache.GetDescriptorCache()->SetDescriptorHeaps(true);
+	Context.StateCache.GetDescriptorCache()->SetDescriptorHeaps(ED3D12SetDescriptorHeapsFlags::ForceChanged);
 }
 
 void FD3D12DynamicRHI::RHITransitionResource(FRHICommandList& RHICmdList, FRHITexture* InTexture, D3D12_RESOURCE_STATES InState, uint32 InSubResource)
 {
-	FString StateString = ConvertToResourceStateString(InState);
-
-	UE_LOG(LogD3D12RHI, Error, TEXT("RHITransitionResource cannot transition from Unknown state to %s state on Texture %s subresource %d. Use RHICmdList.Transition() instead."), *StateString, *InTexture->GetName().GetPlainNameString(), InSubResource);
+	UE_LOG(LogD3D12RHI, Error, TEXT("RHITransitionResource is no longer functional. Please use RHICmdList.Transition() instead."));
 }
 
 void FD3D12DynamicRHI::RHISignalManualFence(FRHICommandList& RHICmdList, ID3D12Fence* Fence, uint64 Value)
@@ -939,6 +933,10 @@ void FD3D12DynamicRHI::HandleGpuTimeout(FD3D12Payload* Payload, double SecondsSi
 		, GetD3DCommandQueueTypeName(Payload->Queue.QueueType)
 		, SecondsSinceSubmission
 	);
+
+#if WITH_RHI_BREADCRUMBS
+	DumpActiveBreadcrumbs(FRHIBreadcrumbState::EVerbosity::Warning);
+#endif
 }
 
 void FD3D12DynamicRHI::SetupD3D12Debug()

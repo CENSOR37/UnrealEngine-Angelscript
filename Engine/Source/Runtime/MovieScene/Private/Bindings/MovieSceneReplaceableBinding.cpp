@@ -14,6 +14,8 @@
 #include "Styling/AppStyle.h"
 #include "Internationalization/Internationalization.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MovieSceneReplaceableBinding)
+
 #define LOCTEXT_NAMESPACE "FPossessableModel"
 
 namespace UE::MovieScene::ReplaceableBinding
@@ -110,10 +112,13 @@ FMovieSceneBindingResolveResult UMovieSceneReplaceableBindingBase::ResolveBindin
 			if (World->WorldType == EWorldType::Editor && PreviewSpawnable)
 			{
 				FMovieSceneBindingResolveResult Result = PreviewSpawnable->ResolveBinding(ResolveParams, BindingIndex, SharedPlaybackState);
-				if (AActor* Actor = Cast<AActor>(Result.Object.Get()))
+				for (TObjectPtr<UObject> Object : Result.Objects)
 				{
-					// In addition to the spawnable tag (which the spawnable will have added), we add a replaceable tag
-					Actor->Tags.AddUnique(UE::MovieScene::ReplaceableBinding::SequencerPreviewActorTag);
+					if (AActor* Actor = Cast<AActor>(Object.Get()))
+					{
+						// In addition to the spawnable tag (which the spawnable will have added), we add a replaceable tag
+						Actor->Tags.AddUnique(UE::MovieScene::ReplaceableBinding::SequencerPreviewActorTag);
+					}
 				}
 				return Result;
 			}
@@ -167,6 +172,24 @@ UMovieSceneCustomBinding* UMovieSceneReplaceableBindingBase::CreateNewCustomBind
 #endif
 	NewCustomBinding->InitReplaceableBinding(SourceObject, OwnerMovieScene);
 	return NewCustomBinding;
+}
+
+void UMovieSceneReplaceableBindingBase::PostDuplicate(EDuplicateMode::Type DuplicateMode)
+{
+	Super::PostDuplicate(DuplicateMode);
+
+#if WITH_EDITOR
+	if (PreviewSpawnable != nullptr)
+	{
+		// Only duplicate the inner PreviewSpawnable if this binding has been bound into a different valid UMovieScene.
+		if (UMovieScene* OwnerMovieScene = GetTypedOuter<UMovieScene>(); 
+			OwnerMovieScene != nullptr && PreviewSpawnable->GetTypedOuter<UMovieScene>() != OwnerMovieScene)
+		{
+			// Duplicate the inner spawnable into the new owning movie scene
+			PreviewSpawnable = Cast<UMovieSceneSpawnableBindingBase>(StaticDuplicateObject(PreviewSpawnable, OwnerMovieScene));
+		}
+	}
+#endif // WITH_EDITOR
 }
 
 #undef LOCTEXT_NAMESPACE

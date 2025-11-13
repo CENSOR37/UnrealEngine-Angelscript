@@ -6,6 +6,7 @@
 #include "NavigationSystem.h"
 #include "AI/NavigationSystemBase.h"
 #include "AI/Navigation/NavigationDataInterface.h"
+#include "AI/Navigation/PathFollowingAgentInterface.h"
 #include "Components/ShapeComponent.h"
 #include "DefaultMovementSet/NavMoverComponent.h"
 #include "DefaultMovementSet/Settings/CommonLegacyMovementSettings.h"
@@ -13,6 +14,8 @@
 #include "MoveLibrary/GroundMovementUtils.h"
 #include "MoveLibrary/ModularMovement.h"
 #include "MoveLibrary/MovementUtils.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NavWalkingMode)
 
 
 UNavWalkingMode::UNavWalkingMode()
@@ -27,6 +30,8 @@ UNavWalkingMode::UNavWalkingMode()
 	, NavDataInterface(nullptr)
 	, bProjectNavMeshOnBothWorldChannels(true)
 {
+	SharedSettingsClasses.Add(UCommonLegacyMovementSettings::StaticClass());
+	
 	GameplayTags.AddTag(Mover_IsOnGround);
 	GameplayTags.AddTag(Mover_IsNavWalking);
 }
@@ -109,7 +114,7 @@ void UNavWalkingMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 
 	if (TurnGenerator)
 	{
-		OutProposedMove.AngularVelocity = ITurnGeneratorInterface::Execute_GetTurn(TurnGenerator, IntendedOrientation_WorldSpace, StartState, *StartingSyncState, TimeStep, OutProposedMove, SimBlackboard);
+		OutProposedMove.AngularVelocityDegrees = ITurnGeneratorInterface::Execute_GetTurn(TurnGenerator, IntendedOrientation_WorldSpace, StartState, *StartingSyncState, TimeStep, OutProposedMove, SimBlackboard);
 	}
 }
 
@@ -150,16 +155,8 @@ void UNavWalkingMode::SimulationTick_Implementation(const FSimulationTickParams&
 	OutputSyncState.MoveDirectionIntent = (ProposedMove.bHasDirIntent ? ProposedMove.DirectionIntent : FVector::ZeroVector);
 
 	const FRotator StartingOrient = StartingSyncState->GetOrientation_WorldSpace();
-	FRotator TargetOrient = StartingOrient;
-
-	bool bIsOrientationChanging = false;
-
-	// Apply orientation changes (if any)
-	if (!UMovementUtils::IsAngularVelocityZero(ProposedMove.AngularVelocity))
-	{ 
-		TargetOrient += (ProposedMove.AngularVelocity * DeltaSeconds);
-		bIsOrientationChanging = true;
-	}
+	const FRotator TargetOrient = UMovementUtils::ApplyAngularVelocityToRotator(StartingOrient, ProposedMove.AngularVelocityDegrees, DeltaSeconds);
+	const bool bIsOrientationChanging = !StartingOrient.Equals(TargetOrient);
 	
 	FQuat TargetOrientQuat = TargetOrient.Quaternion();
 	if (CommonLegacySettings->bShouldRemainVertical)
@@ -230,23 +227,33 @@ void UNavWalkingMode::SimulationTick_Implementation(const FSimulationTickParams&
 		}
 		
 		// Find the point on the NavMesh
-		bool bHasNavigationData = false;
+		bool bFoundPointOnNavMesh = false;
 
 		if (NavDataInterface.IsValid())
 		{
-			if (bSlideAlongNavMeshEdge && CachedNavLocation.HasNodeRef())
+			const IPathFollowingAgentInterface* PathFollowingAgent = NavMoverComponent->GetPathFollowingAgent();
+			const bool bIsOnNavLink = PathFollowingAgent && PathFollowingAgent->IsFollowingNavLink();
+			
+			if (bSlideAlongNavMeshEdge && !bIsOnNavLink)
 			{
+				FNavLocation StartingNavFloorLocation;
 				bool bHasValidCachedNavLocation = NavDataInterface->IsNodeRefValid(CachedNavLocation.NodeRef);
+
+				// If we don't have a valid CachedNavLocation lets try finding the NavFloor where we're currently at and use that otherwise we can just use our CachedNavLocation
 				if (!bHasValidCachedNavLocation)
 				{
-					bHasValidCachedNavLocation = FindNavFloor(AdjustedDest, OUT CachedNavLocation, NavDataInterface.Get());
+					bHasValidCachedNavLocation = FindNavFloor(StartingLocation, OUT StartingNavFloorLocation, NavDataInterface.Get());
+				}
+				else
+				{
+					StartingNavFloorLocation = CachedNavLocation;
 				}
 
 				if (bHasValidCachedNavLocation)
 				{
-					bHasNavigationData = NavDataInterface->FindMoveAlongSurface(CachedNavLocation, AdjustedDest, OUT DestNavLocation);
+					bFoundPointOnNavMesh = NavDataInterface->FindMoveAlongSurface(StartingNavFloorLocation, AdjustedDest, OUT DestNavLocation);
 
-					if (bHasNavigationData)
+					if (bFoundPointOnNavMesh)
 					{
 						AdjustedDest = UMovementUtils::ProjectToGravityFloor(DestNavLocation.Location, UpDirection) + UMovementUtils::GetGravityVerticalComponent(AdjustedDest, UpDirection);
 					}
@@ -254,12 +261,12 @@ void UNavWalkingMode::SimulationTick_Implementation(const FSimulationTickParams&
 			}
 			else
 			{
-				bHasNavigationData = FindNavFloor(AdjustedDest, DestNavLocation, NavDataInterface.Get());
+				bFoundPointOnNavMesh = FindNavFloor(AdjustedDest, DestNavLocation, NavDataInterface.Get());
 			}
 		}
 
 
-		if (!bHasNavigationData)
+		if (!bFoundPointOnNavMesh)
 		{
 			// Can't find nav mesh at this location, so we need to do something else
 			switch (BehaviorOffNavMesh)
@@ -289,7 +296,7 @@ void UNavWalkingMode::SimulationTick_Implementation(const FSimulationTickParams&
 					break;
 			}
 
-			CaptureFinalState(UpdatedComponent, MoveRecord, OutputSyncState);
+			CaptureFinalState(UpdatedComponent, MoveRecord, ProposedMove.AngularVelocityDegrees, OutputSyncState);
 			return;
 		}
 
@@ -331,7 +338,7 @@ void UNavWalkingMode::SimulationTick_Implementation(const FSimulationTickParams&
 		MoveRecord.SetDeltaSeconds(0.0f);
 	}
 
-	CaptureFinalState(UpdatedComponent, MoveRecord, OutputSyncState);
+	CaptureFinalState(UpdatedComponent, MoveRecord, ProposedMove.AngularVelocityDegrees, OutputSyncState);
 }
 
 bool UNavWalkingMode::FindNavFloor(const FVector& TestLocation, FNavLocation& OutNavFloorLocation, const INavigationDataInterface* NavData) const
@@ -634,7 +641,7 @@ void UNavWalkingMode::OnUnregistered()
 	Super::OnUnregistered();
 }
 
-void UNavWalkingMode::CaptureFinalState(USceneComponent* UpdatedComponent, const FMovementRecord& Record, FMoverDefaultSyncState& OutputSyncState) const
+void UNavWalkingMode::CaptureFinalState(USceneComponent* UpdatedComponent, const FMovementRecord& Record, const FVector& AngularVelocityDegrees, FMoverDefaultSyncState& OutputSyncState) const
 {
 	UMoverBlackboard* SimBlackboard = GetMoverComponent()->GetSimBlackboard_Mutable();
 
@@ -643,6 +650,7 @@ void UNavWalkingMode::CaptureFinalState(USceneComponent* UpdatedComponent, const
 	OutputSyncState.SetTransforms_WorldSpace(UpdatedComponent->GetComponentLocation(),
 		UpdatedComponent->GetComponentRotation(),
 		Record.GetRelevantVelocity(),
+		AngularVelocityDegrees,
 		nullptr);	// no movement base
 
 	UpdatedComponent->ComponentVelocity = OutputSyncState.GetVelocity_WorldSpace();

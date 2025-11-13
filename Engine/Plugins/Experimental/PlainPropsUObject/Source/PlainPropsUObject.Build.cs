@@ -15,7 +15,7 @@ public class PlainPropsUObject : ModuleRules
 				"Core",
 				"CoreUObject",
 				"CorePreciseFP",
-				"Engine",
+				"JsonUtilities", 	// for FJsonObjectConverter::UStructToJsonObjectString
 				"PlainProps"
 		});
 	}

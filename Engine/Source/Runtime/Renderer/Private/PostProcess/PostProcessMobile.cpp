@@ -224,6 +224,7 @@ public:
 		SHADER_PARAMETER_SAMPLER(SamplerState, SceneColorSampler)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SunShaftAndDofTexture)
 		SHADER_PARAMETER_SAMPLER(SamplerState, SunShaftAndDofSampler)
+		SHADER_PARAMETER(FVector4f, BufferViewRect)
 		RENDER_TARGET_BINDING_SLOTS()
 	END_SHADER_PARAMETER_STRUCT()
 
@@ -338,7 +339,7 @@ FMobileBloomSetupOutputs AddMobileBloomSetupPass(FRDGBuilder& GraphBuilder, cons
 		PSShaderParameters->RenderTargets[i] = DestRenderTargets[i].GetRenderTargetBinding();
 	}
 	//if the scenecolor isn't multiview but the app is, need to render as a single-view multiview due to shaders
-	PSShaderParameters->RenderTargets.MultiViewCount = (View.bIsMobileMultiViewEnabled) ? 2 : (UE::StereoRenderUtils::FStereoShaderAspects(View.GetShaderPlatform()).IsMobileMultiViewEnabled() ? 1 : 0);
+	PSShaderParameters->RenderTargets.MultiViewCount = (View.bIsMobileMultiViewEnabled) ? 2 : View.Aspects.IsMobileMultiViewEnabled() ? 1 : 0;
 	
 	PSShaderParameters->EyeAdaptation = EyeAdaptationParameters;
 	PSShaderParameters->BloomThreshold = View.FinalPostProcessSettings.BloomThreshold;
@@ -349,6 +350,12 @@ FMobileBloomSetupOutputs AddMobileBloomSetupPass(FRDGBuilder& GraphBuilder, cons
 
 	PSShaderParameters->SunShaftAndDofTexture = Inputs.SunShaftAndDof.Texture;
 	PSShaderParameters->SunShaftAndDofSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
+
+	PSShaderParameters->BufferViewRect = FVector4f(
+		(Inputs.SceneColor.ViewRect.Min.X + 0.5f) / BufferSize.X,
+		(Inputs.SceneColor.ViewRect.Min.Y + 0.5f) / BufferSize.Y,
+		(Inputs.SceneColor.ViewRect.Max.X - 0.5f) / BufferSize.X,
+		(Inputs.SceneColor.ViewRect.Max.Y - 0.5f) / BufferSize.Y);
 
 	const FScreenPassTextureViewport InputViewport(Inputs.SceneColor);
 	const FScreenPassTextureViewport OutputViewport(DestRenderTargets[0]);
@@ -483,7 +490,7 @@ FScreenPassTexture AddMobileBloomDownPass(FRDGBuilder& GraphBuilder, const FView
 
 	FMobileBloomDownPS::FParameters* PSShaderParameters = GraphBuilder.AllocParameters<FMobileBloomDownPS::FParameters>();
 	PSShaderParameters->RenderTargets[0] = BloomDownOutput.GetRenderTargetBinding();
-	PSShaderParameters->RenderTargets.MultiViewCount = (View.bIsMobileMultiViewEnabled) ? 2 : (UE::StereoRenderUtils::FStereoShaderAspects(View.GetShaderPlatform()).IsMobileMultiViewEnabled() ? 1 : 0);
+	PSShaderParameters->RenderTargets.MultiViewCount = (View.bIsMobileMultiViewEnabled) ? 2 : (View.Aspects.IsMobileMultiViewEnabled() ? 1 : 0);
 	PSShaderParameters->View = View.GetShaderParameters();
 
 	PSShaderParameters->BloomDownSourceTexture = Inputs.BloomDownSource.Texture;
@@ -611,7 +618,7 @@ FScreenPassTexture AddMobileBloomUpPass(FRDGBuilder& GraphBuilder, const FViewIn
 
 	FMobileBloomUpPS::FParameters* PSShaderParameters = GraphBuilder.AllocParameters<FMobileBloomUpPS::FParameters>();
 	PSShaderParameters->RenderTargets[0] = BloomUpOutput.GetRenderTargetBinding();
-	PSShaderParameters->RenderTargets.MultiViewCount = (View.bIsMobileMultiViewEnabled) ? 2 : (UE::StereoRenderUtils::FStereoShaderAspects(View.GetShaderPlatform()).IsMobileMultiViewEnabled() ? 1 : 0);
+	PSShaderParameters->RenderTargets.MultiViewCount = (View.bIsMobileMultiViewEnabled) ? 2 : (View.Aspects.IsMobileMultiViewEnabled() ? 1 : 0);
 	PSShaderParameters->View = View.GetShaderParameters();
 
 	PSShaderParameters->BloomUpSourceATexture = Inputs.BloomUpSourceA.Texture;
@@ -1160,7 +1167,8 @@ FScreenPassTexture AddMobileSunMergePass(FRDGBuilder& GraphBuilder, const FViewI
 	SunColorVignetteIntensityParam.Z = MobileLightShaft.ColorApply.B;
 	SunColorVignetteIntensityParam.W = Settings.VignetteIntensity;
 
-	FLinearColor BloomColor = Settings.Bloom1Tint * Settings.BloomIntensity * 0.5;
+	const float BloomGaussianIntensity = Settings.BloomIntensity * Settings.BloomGaussianIntensity;
+	FLinearColor BloomColor = Settings.Bloom1Tint * BloomGaussianIntensity * 0.5;
 
 	FRHITexture* BloomDirtMaskTexture = GBlackTexture->TextureRHI;
 
@@ -1171,7 +1179,7 @@ FScreenPassTexture AddMobileSunMergePass(FRDGBuilder& GraphBuilder, const FViewI
 
 	FMobileSunMergePS::FParameters* PSShaderParameters = GraphBuilder.AllocParameters<FMobileSunMergePS::FParameters>();
 	PSShaderParameters->RenderTargets[0] = SunMergeOutput.GetRenderTargetBinding();
-	PSShaderParameters->RenderTargets.MultiViewCount = (View.bIsMobileMultiViewEnabled) ? 2 : (UE::StereoRenderUtils::FStereoShaderAspects(View.GetShaderPlatform()).IsMobileMultiViewEnabled() ? 1 : 0);
+	PSShaderParameters->RenderTargets.MultiViewCount = (View.bIsMobileMultiViewEnabled) ? 2 : (View.Aspects.IsMobileMultiViewEnabled() ? 1 : 0);
 	PSShaderParameters->View = View.GetShaderParameters();
 	PSShaderParameters->BloomDirtMaskTint = Settings.BloomDirtMaskTint * Settings.BloomDirtMaskIntensity;
 	PSShaderParameters->SunColorVignetteIntensity = SunColorVignetteIntensityParam;

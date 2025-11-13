@@ -175,6 +175,8 @@ public:
 	/** If Pawn is possessed by a player, returns its Player State.  Needed for network play as controllers are not replicated to clients. */
 	APlayerState* GetPlayerState() const { return PlayerState; }
 
+	TObjectPtr<APlayerState> GetPlayerStateObjPtr() const { return PlayerState; }
+
 	/** Templated convenience version of GetPlayerState. */
 	template<class T>
 	T* GetPlayerState() const { return Cast<T>(PlayerState); }
@@ -211,7 +213,7 @@ public:
 	ENGINE_API virtual void PawnStartFire(uint8 FireModeNum = 0);
 
 	/** Replicated pitch value so we can see where remote clients are looking. */
-	FORCEINLINE uint16 GetRemoteViewPitch() const { return RemoteViewPitch16; }
+	inline uint16 GetRemoteViewPitch() const { return RemoteViewPitch16; }
 
 	/**
 	 * Set Pawn ViewPitch, so we can see where remote clients are looking.
@@ -219,10 +221,6 @@ public:
 	 * @param	NewRemoteViewPitch	Pitch component to replicate to remote (non owned) clients.
 	 */
 	ENGINE_API void SetRemoteViewPitch(double NewRemoteViewPitch);
-
-	/** Return Physics Volume for this Pawn */
-	UE_DEPRECATED(5.0, "GetPawnPhysicsVolume is deprecated. Please use GetPhysicsVolume instead.")
-	ENGINE_API virtual APhysicsVolume* GetPawnPhysicsVolume() const; 
 
 	/** Return Physics Volume for this Pawn */
 	ENGINE_API virtual APhysicsVolume* GetPhysicsVolume() const override;
@@ -567,7 +565,7 @@ protected:
 
 	/** If set, then this InputComponent class will be used instead of the Input Settings' DefaultInputComponentClass */
 	UPROPERTY(EditDefaultsOnly, Category = "Pawn|Input")
-	TSubclassOf<UInputComponent> OverrideInputComponentClass = nullptr;
+	TSubclassOf<UInputComponent> OverrideInputComponentClass;
 
 public:
 	/** Internal function meant for use only within Pawn or by a PawnMovementComponent. Adds movement input if not ignored, or if forced. */
@@ -594,7 +592,7 @@ public:
 //////////////////////////////////////////////////////////////////////////
 // Pawn inlines
 
-FORCEINLINE AController* APawn::GetController() const
+inline AController* APawn::GetController() const
 {
 	return Controller;
 }

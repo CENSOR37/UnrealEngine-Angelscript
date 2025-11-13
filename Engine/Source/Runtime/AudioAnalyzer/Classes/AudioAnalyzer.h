@@ -46,7 +46,7 @@ public:
 	// Does the task work
 	void DoWork();
 
-	FORCEINLINE TStatId GetStatId() const { RETURN_QUICK_DECLARE_CYCLE_STAT(AudioAnalyzeTask, STATGROUP_ThreadPoolAsyncTasks); }
+	inline TStatId GetStatId() const { RETURN_QUICK_DECLARE_CYCLE_STAT(AudioAnalyzeTask, STATGROUP_ThreadPoolAsyncTasks); }
 
 	// Get the results from the task
 	TUniquePtr<Audio::IAnalyzerResult> GetResults() { return MoveTemp(Results); }
@@ -140,7 +140,7 @@ protected:
 	}
 
 	/* Subclasses must override this method in order to inform this object which AnalyzerFactory to use for analysis */
-	AUDIOANALYZER_API virtual FName GetAnalyzerFactoryName() const PURE_VIRTUAL(UAudioAnalyzer::GetAnalyzerFactoryName, return FName(););
+	virtual FName GetAnalyzerFactoryName() const PURE_VIRTUAL(UAudioAnalyzer::GetAnalyzerFactoryName, return FName(););
 
 	/** How many frames of audio to wait before analyzing the audio. */
 	int32 NumFramesPerBufferToAnalyze = 1024;

@@ -3,6 +3,7 @@
 #include "Utils/DMMaterialStageFunctionLibrary.h"
 
 #include "Components/DMMaterialStage.h"
+#include "Components/DMMaterialStageBlend.h"
 #include "Components/DMMaterialStageThroughput.h"
 #include "Components/DMMaterialSubStage.h"
 #include "Components/DMRenderTargetRenderer.h"
@@ -12,41 +13,23 @@
 #include "Components/MaterialValues/DMMaterialValueRenderTarget.h"
 #include "Components/MaterialValues/DMMaterialValueTexture.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DMMaterialStageFunctionLibrary)
+
 UDMMaterialStageInputValue* UDMMaterialStageFunctionLibrary::FindDefaultStageOpacityInputValue(UDMMaterialStage* InStage)
 {
-	if (!IsValid(InStage))
+	if (!InStage)
 	{
 		return nullptr;
 	}
 
-	int32 OpacityInputIndex = -1;
+	UDMMaterialStageBlend* Blend = Cast<UDMMaterialStageBlend>(InStage->GetSource());
 
-	if (UDMMaterialStageThroughput* const ThroughputSource = Cast<UDMMaterialStageThroughput>(InStage->GetSource()))
+	if (!Blend)
 	{
-		const TArray<FDMMaterialStageConnector>& Connectors = ThroughputSource->GetInputConnectors();
-		for (const FDMMaterialStageConnector& Connector : Connectors)
-		{
-			if (Connector.Name.ToString() == TEXT("Opacity"))
-			{
-				OpacityInputIndex = Connector.Index;
-			}
-		}
+		return nullptr;
 	}
 
-	const TArray<UDMMaterialStageInput*>& StageInputs = InStage->GetInputs();
-	const TArray<FDMMaterialStageConnection>& InputConnectionMap = InStage->GetInputConnectionMap();
-
-	if (InputConnectionMap.IsValidIndex(OpacityInputIndex) && !InputConnectionMap[OpacityInputIndex].Channels.IsEmpty())
-	{
-		if (InputConnectionMap[OpacityInputIndex].Channels[0].SourceIndex >= FDMMaterialStageConnectorChannel::FIRST_STAGE_INPUT)
-		{
-			const int32 StageInputIndex = InputConnectionMap[OpacityInputIndex].Channels[0].SourceIndex - FDMMaterialStageConnectorChannel::FIRST_STAGE_INPUT;
-
-			return Cast<UDMMaterialStageInputValue>(StageInputs[StageInputIndex]);
-		}
-	}
-
-	return nullptr;
+	return Blend->GetOpacityValue(InStage);
 }
 
 void UDMMaterialStageFunctionLibrary::SetStageInputToRenderer(UDMMaterialStage* InStage, TSubclassOf<UDMRenderTargetRenderer> InRendererClass, int32 InInputIndex)

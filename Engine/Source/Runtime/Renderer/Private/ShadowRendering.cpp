@@ -177,6 +177,13 @@ static FAutoConsoleVariableRef CVarGShadowStencilCulling(
 	ECVF_RenderThreadSafe
 );
 
+// Workaround for UE-300339
+static TAutoConsoleVariable<int32> CVarShadowStencilCullingArtifactWorkaround(
+	TEXT("r.Shadow.StencilCullingArtifactWorkaround"),
+	1,
+	TEXT("Workaround for a seemingly platform specific artifact (tile shaped artifacts) when both Substrate and r.Shadow.StencilCulling are enabled. The workaround forces a dummy pixel shader with late-Z in the stencil masking pass, which seems to fix the bug."),
+	ECVF_RenderThreadSafe);
+
 static TAutoConsoleVariable<int32> CVarFilterMethod(
 	TEXT("r.Shadow.FilterMethod"),
 	0,
@@ -199,8 +206,6 @@ static TAutoConsoleVariable<float> CVarShadowMaxSlopeScaleDepthBias(
 	ECVF_RenderThreadSafe);
 
 DECLARE_GPU_DRAWCALL_STAT_NAMED(DistanceFieldShadows, TEXT("DistanceField Shadows"));
-
-FForwardScreenSpaceShadowMaskTextureMobileOutputs GScreenSpaceShadowMaskTextureMobileOutputs;
 
 const FVector4f GDummyWholeSceneDirectionalShadowStencilVertexBufferData[] =
 {
@@ -658,7 +663,7 @@ static void BindShadowProjectionShaders(int32 Quality, FRHICommandList& RHICmdLi
 	check(GraphicsPSOInit.BoundShaderState.PixelShaderRHI);
 }
 
-bool FProjectedShadowInfo::HasShadowStencilCulling(FStaticShaderPlatform ShaderPlatform)
+bool FProjectedShadowInfo::SupportsShadowStencilCulling(FStaticShaderPlatform ShaderPlatform)
 {
 	if (IsMobilePlatform(ShaderPlatform) && IsMobileDeferredShadingEnabled(ShaderPlatform))
 	{
@@ -666,6 +671,30 @@ bool FProjectedShadowInfo::HasShadowStencilCulling(FStaticShaderPlatform ShaderP
 		return false;
 	}
 	return GShadowStencilCulling != 0;
+}
+
+bool FProjectedShadowInfo::UseShadowStencilCulling(const FViewInfo& View) const
+{
+	if (!SupportsShadowStencilCulling(View.GetShaderPlatform()))
+	{
+		return false;
+	}
+
+	ensureMsgf(DependentView == nullptr || DependentView == &View, TEXT("Shadow projection rendered to unexpected view. Need to check assumptions in UseShadowStencilCulling(...)"));
+
+	if (MegaLights::IsEnabled(*View.Family))
+	{
+		FString LightNameWithLevel;
+		FSceneRenderer::GetLightNameForDrawEvent(GetLightSceneInfo().Proxy, LightNameWithLevel);
+
+		GEngine->AddOnScreenDebugMessage(uint64(GetLightSceneInfo().Proxy), 1.f, FColor::Yellow,
+			*FString::Printf(TEXT("r.Shadow.StencilCulling is not compatible with MegaLights. Modify '%s' to use MegaLights, enable VSM or disable r.Shadow.StencilCulling."),
+				*LightNameWithLevel));
+
+		return false;
+	}
+
+	return true;
 }
 
 FRHIBlendState* FProjectedShadowInfo::GetBlendStateForProjection(
@@ -912,6 +941,16 @@ class FWholeSceneDirectionalShadowStencilVS : public FGlobalShader
 };
 IMPLEMENT_GLOBAL_SHADER(FWholeSceneDirectionalShadowStencilVS, "/Engine/Private/ShadowProjectionVertexShader.usf", "WholeSceneDirectionalShadowStencilVS", SF_Vertex);
 
+class FLateZDummyPS : public FGlobalShader
+{
+	DECLARE_GLOBAL_SHADER(FLateZDummyPS);
+	SHADER_USE_PARAMETER_STRUCT(FLateZDummyPS, FGlobalShader)
+
+	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+	END_SHADER_PARAMETER_STRUCT()
+};
+IMPLEMENT_GLOBAL_SHADER(FLateZDummyPS, "/Engine/Private/LateZDummyPS.usf", "MainPS", SF_Pixel);
+
 void FProjectedShadowInfo::SetupProjectionStencilMask(
 	FRHICommandList& RHICmdList, 
 	const FViewInfo* View, 
@@ -1071,9 +1110,19 @@ void FProjectedShadowInfo::SetupProjectionStencilMask(
 
 		// Find the projection shaders.
 		TShaderMapRef<FShadowVolumeBoundProjectionVS> VertexShader(View->ShaderMap);
+		TShaderRef<FLateZDummyPS> PixelShader;
 
 		GraphicsPSOInit.BoundShaderState.VertexDeclarationRHI = GetVertexDeclarationFVector4();
 		GraphicsPSOInit.BoundShaderState.VertexShaderRHI = VertexShader.GetVertexShader();
+		if (CVarShadowStencilCullingArtifactWorkaround.GetValueOnRenderThread() != 0 && IsRHIDeviceNVIDIA())
+		{
+			PixelShader = View->ShaderMap->GetShader<FLateZDummyPS>();
+			GraphicsPSOInit.BoundShaderState.PixelShaderRHI = PixelShader.GetPixelShader();
+		}
+		else
+		{
+			GraphicsPSOInit.BoundShaderState.PixelShaderRHI = nullptr;
+		}
 		GraphicsPSOInit.PrimitiveType = PT_TriangleList;
 
 		SetGraphicsPipelineState(RHICmdList, GraphicsPSOInit, 0);
@@ -1236,12 +1285,15 @@ void FProjectedShadowInfo::RenderProjection(
 #endif
 
 	// Interpret null render targets as skipping the render pass; this is currently used by mobile.
-	const ERDGPassFlags PassFlags = CommonPassParameters.RenderTargets[0].GetTexture() == nullptr ? ERDGPassFlags::SkipRenderPass : ERDGPassFlags::None;
+	FRDGTextureRef OutputTexture0 = CommonPassParameters.RenderTargets[0].GetTexture();
+	const ERDGPassFlags PassFlags = OutputTexture0 == nullptr ? ERDGPassFlags::SkipRenderPass : ERDGPassFlags::None;
 
 	auto* PassParameters = GraphBuilder.AllocParameters<FShadowProjectionPassParameters>();
 	*PassParameters = CommonPassParameters;
 	PassParameters->View = View->GetShaderParameters();
 	PassParameters->RenderTargets.MultiViewCount = (View->bIsMobileMultiViewEnabled) ? 2 : (View->Aspects.IsMobileMultiViewEnabled() ? 1 : 0);
+	// LoadAction from CommonPassParameters have to be adjusted depending on whether this is a first write to a target
+	PassParameters->RenderTargets[0].SetLoadAction(GetLoadActionIfProduced(OutputTexture0, ERenderTargetLoadAction::EClear));
 
 	if (RenderTargets.DepthTarget)
 	{
@@ -1308,18 +1360,18 @@ void FProjectedShadowInfo::RenderProjectionInternal(
 	TArray<FVector4f, TInlineAllocator<8>> FrustumVertices;
 	SetupFrustumForProjection(View, FrustumVertices, bCameraInsideShadowFrustum, OutFrustmPlanes);
 
-	const bool bSubPixelSupport = HairStrandsUniformBuffer != nullptr;// HairStrands::HasViewHairStrandsData(*View);
-	const bool bStencilTestEnabled = !bSubPixelSupport && HasShadowStencilCulling(View->GetShaderPlatform());
 	const bool bDepthBoundsTestEnabled = IsWholeSceneDirectionalShadow() && GSupportsDepthBoundsTest && CVarCSMDepthBoundsTest.GetValueOnRenderThread() != 0;// && !bSubPixelSupport;
+	const bool bSubPixelSupport = !bDepthBoundsTestEnabled && HairStrandsUniformBuffer != nullptr;// HairStrands::HasViewHairStrandsData(*View);
+	const bool bStencilTestEnabled = !bDepthBoundsTestEnabled && !bSubPixelSupport && UseShadowStencilCulling(*View);
 	const uint32 StencilRef = bSubPixelSupport && !IsWholeSceneDirectionalShadow() && !bCameraInsideShadowFrustum ? 1u : 0u;
 
-	if (!bDepthBoundsTestEnabled && bStencilTestEnabled)
+	if (bStencilTestEnabled)
 	{
 		SetupProjectionStencilMask(RHICmdList, View, ViewIndex, SceneRender, FrustumVertices, bMobileModulatedProjections, bCameraInsideShadowFrustum, InstanceCullingDrawParams);
 	}
 
 	// Mark stencil so that only hair pixel within volume bound will be affected by the pre-shadow mask
-	if (bSubPixelSupport && !bDepthBoundsTestEnabled)
+	if (bSubPixelSupport)
 	{
 		DrawClearQuad(RHICmdList, false, FLinearColor::Transparent, false, 0, true, 0);
 		if (!IsWholeSceneDirectionalShadow())
@@ -1339,19 +1391,7 @@ void FProjectedShadowInfo::RenderProjectionInternal(
 	}
 	else if (bStencilTestEnabled)
 	{
-		// By pass depth/stencil test for rendering pre-shadow during sub-pixel shadow, as the hair geometry is not re-rendered
-		const bool bBypass = bSubPixelSupport && bPreShadow;
-		if (bBypass)
-		{
-			GraphicsPSOInit.DepthStencilState =
-				TStaticDepthStencilState<
-				false, CF_Always,
-				false, CF_Always, SO_Zero, SO_Zero, SO_Zero,
-				false, CF_Always, SO_Zero, SO_Zero, SO_Zero,
-				0xff, 0xff
-				>::GetRHI();
-		}
-		else if (GStencilOptimization)
+		if (GStencilOptimization)
 		{
 			// No depth test or writes, zero the stencil
 			// Note: this will disable hi-stencil on many GPUs, but still seems 
@@ -1378,7 +1418,7 @@ void FProjectedShadowInfo::RenderProjectionInternal(
 	}
 	else
 	{
-		if (bSubPixelSupport && !bDepthBoundsTestEnabled)
+		if (bSubPixelSupport)
 		{
 			GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CF_DepthFartherOrEqual, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep, 0xFF, 0xFF>::GetRHI();
 		}
@@ -1433,7 +1473,8 @@ void FProjectedShadowInfo::RenderProjectionInternal(
 		}
 	}
 
-	uint32 NumberOfInstances = View->GetStereoPassInstanceFactor();
+	const bool bIsInstancedStereoBypassed = View->bIsInstancedStereoEnabled && !View->bIsMobileMultiViewEnabled && IStereoRendering::IsStereoEyeView(*View);
+	const uint32 NumberOfInstances = bIsInstancedStereoBypassed ? 1 : View->GetStereoPassInstanceFactor();
 	if (IsWholeSceneDirectionalShadow())
 	{
 		RHICmdList.SetStreamSource(0, GClearVertexBuffer.VertexBufferRHI, 0);
@@ -1446,7 +1487,7 @@ void FProjectedShadowInfo::RenderProjectionInternal(
 		RHICmdList.DrawIndexedPrimitive(GCubeIndexBuffer.IndexBufferRHI, 0, 0, 8, 0, 12, NumberOfInstances);
 	}
 
-	if (!bDepthBoundsTestEnabled && bStencilTestEnabled)
+	if (bStencilTestEnabled)
 	{
 		// Clear the stencil buffer to 0.
 		if (!GStencilOptimization)
@@ -1519,11 +1560,14 @@ void FProjectedShadowInfo::RenderOnePassPointLightProjection(
 	const bool bCameraInsideLightGeometry = ((FVector)View.ViewMatrices.GetViewOrigin() - LightBounds.Center).SizeSquared() < FMath::Square(LightBounds.W * 1.05f + View.NearClippingDistance * 2.0f);
 
 	// Interpret null render targets as skipping the render pass; this is currently used by mobile.
-	const ERDGPassFlags PassFlags = CommonPassParameters.RenderTargets[0].GetTexture() == nullptr ? ERDGPassFlags::SkipRenderPass : ERDGPassFlags::None;
+	FRDGTextureRef OutputTexture0 = CommonPassParameters.RenderTargets[0].GetTexture();
+	const ERDGPassFlags PassFlags = OutputTexture0 == nullptr ? ERDGPassFlags::SkipRenderPass : ERDGPassFlags::None;
 
 	auto* PassParameters = GraphBuilder.AllocParameters<FShadowProjectionPassParameters>();
 	*PassParameters = CommonPassParameters;
 	PassParameters->View = View.GetShaderParameters();
+	// LoadAction from CommonPassParameters have to be adjusted depending on whether this is a first write to a target
+	PassParameters->RenderTargets[0].SetLoadAction(GetLoadActionIfProduced(OutputTexture0, ERenderTargetLoadAction::EClear));
 
 	if (RenderTargets.DepthTarget)
 	{
@@ -2003,8 +2047,8 @@ bool FSceneRenderer::CheckForProjectedShadows( const FLightSceneInfo* LightScene
 
 	// If light has ray-traced occlusion enabled, then it will project some shadows. No need 
 	// for doing a lookup through shadow maps data
-	const FLightOcclusionType LightOcclusionType = GetLightOcclusionType(*LightSceneInfo->Proxy, ViewFamily);
-	if (LightOcclusionType == FLightOcclusionType::Raytraced)
+	const ELightOcclusionType LightOcclusionType = GetLightOcclusionType(*LightSceneInfo->Proxy, ViewFamily);
+	if (LightOcclusionType == ELightOcclusionType::Raytraced)
 		return true;
 
 	// Find the projected shadows cast by this light.
@@ -2083,7 +2127,7 @@ void FSceneRenderer::RenderShadowProjections(
 		{
 			DepthStencilTexture = SceneTextures.Depth.Target;
 		}
-		CommonPassParameters.RenderTargets[0] = FRenderTargetBinding(OutputTexture, ERenderTargetLoadAction::ELoad);
+		CommonPassParameters.RenderTargets[0] = FRenderTargetBinding(OutputTexture, GetLoadActionIfProduced(OutputTexture, ERenderTargetLoadAction::EClear));
 		CommonPassParameters.RenderTargets.DepthStencil =
 			bSubPixelShadow ?
 			FDepthStencilBinding(View.HairStrandsViewData.VisibilityData.HairOnlyDepthTexture, ERenderTargetLoadAction::ELoad, ERenderTargetLoadAction::ELoad, ExclusiveDepthStencil) :
@@ -2415,33 +2459,46 @@ void FMobileSceneRenderer::RenderModulatedShadowProjections(FRHICommandList& RHI
 	}
 }
 
-void InitMobileShadowProjectionOutputs(FRHICommandListImmediate& RHICmdList, const FIntPoint& Extent, const bool bRequireMultiView)
+void FMobileSceneRenderer::RenderMobileScreenSpaceShadows(FRDGBuilder& GraphBuilder, FIntPoint Extent, FRDGTextureRef ScreenShadowMaskTexture)
 {
-	const FIntPoint& BufferSize = Extent;
-
-	if (!GScreenSpaceShadowMaskTextureMobileOutputs.IsValid() || GScreenSpaceShadowMaskTextureMobileOutputs.ScreenSpaceShadowMaskTextureMobile->GetDesc().Extent != BufferSize)
+	static auto* ContactShadowsCVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.ContactShadows"));
+	if (ScreenShadowMaskTexture == nullptr
+		|| IsOpenGLPlatform(ShaderPlatform) // FIXME: GL does not support writing to rg32f images
+		|| (ContactShadowsCVar && ContactShadowsCVar->GetValueOnRenderThread() == 0))
 	{
-		GScreenSpaceShadowMaskTextureMobileOutputs.ScreenSpaceShadowMaskTextureMobile.SafeRelease();
-		FPooledRenderTargetDesc Desc = bRequireMultiView ? FPooledRenderTargetDesc::Create2DArrayDesc(BufferSize, PF_B8G8R8A8, FClearValueBinding::White, TexCreate_None, TexCreate_RenderTargetable | TexCreate_ShaderResource, false, 2, 1, false)
-			: FPooledRenderTargetDesc::Create2DDesc(BufferSize, PF_B8G8R8A8, FClearValueBinding::White, TexCreate_None, TexCreate_RenderTargetable | TexCreate_ShaderResource, false, 1, false);
+		return;
+	}
+		
+	RDG_RHI_EVENT_SCOPE(GraphBuilder, RenderMobileScreenSpaceShadows);
 
-		GRenderTargetPool.FindFreeElement(RHICmdList, Desc, GScreenSpaceShadowMaskTextureMobileOutputs.ScreenSpaceShadowMaskTextureMobile, TEXT("ForwardScreenSpaceShadowMaskTextureTexture"));
+	const FMinimalSceneTextures& SceneTextures = GetActiveSceneTextures();
+	for (auto LightIt = Scene->Lights.CreateConstIterator(); LightIt; ++LightIt)
+	{
+		const FLightSceneInfoCompact& LightSceneInfoCompact = *LightIt;
+		const FLightSceneInfo* LightSceneInfo = LightSceneInfoCompact.LightSceneInfo;
+
+		const FVisibleLightInfo& VisibleLightInfo = VisibleLightInfos[LightSceneInfo->Id];
+		const FLightSceneProxy* LightSceneProxy = LightSceneInfo->Proxy;
+
+		const bool bProjectingForForwardShading = true;
+
+		if (LightSceneProxy->GetLightType() == LightType_Directional &&
+			LightSceneInfo->GetDynamicShadowMapChannel() != -1)
+		{
+			// Dynamic shadows are projected into channels of the light attenuation texture based on their assigned DynamicShadowMapChannel
+			// Only render screen space shadows if light is assigned to a valid DynamicShadowMapChannel
+			RenderScreenSpaceShadows(GraphBuilder, SceneTextures, Views, LightSceneInfo, bProjectingForForwardShading, ScreenShadowMaskTexture);
+		}
 	}
 }
 
-void FMobileSceneRenderer::RenderMobileShadowProjections(
-	FRDGBuilder& GraphBuilder)
+FRDGTextureRef FMobileSceneRenderer::RenderMobileShadowProjections(FRDGBuilder& GraphBuilder, FIntPoint Extent, bool bIsMobileMultiView)
 {
 	RDG_RHI_EVENT_SCOPE(GraphBuilder, RenderMobileShadowProjections);
-
-	FRDGTextureRef ScreenShadowMaskTexture = GraphBuilder.RegisterExternalTexture(GScreenSpaceShadowMaskTextureMobileOutputs.ScreenSpaceShadowMaskTextureMobile, TEXT("ScreenSpaceShadowMaskTextureMobile"));
-	FRDGTextureClearInfo TextureClearInfo;
-	if (GRHISupportsBindingTexArrayPerSlice)
-	{
-		TextureClearInfo.NumSlices = ScreenShadowMaskTexture->Desc.ArraySize;
-	}
-	AddClearRenderTargetPass(GraphBuilder, ScreenShadowMaskTexture, TextureClearInfo);
-
+	
+	FRDGTextureDesc TargetDesc = FRDGTextureDesc::CreateRenderTargetTextureDesc(Extent, PF_B8G8R8A8, FClearValueBinding::White, TexCreate_RenderTargetable | TexCreate_ShaderResource, bIsMobileMultiView);
+	FRDGTextureRef ScreenShadowMaskTexture = GraphBuilder.CreateTexture(TargetDesc, TEXT("ScreenSpaceShadowMaskTextureMobile"));
+	
 	const FMinimalSceneTextures& SceneTextures = GetActiveSceneTextures();
 	for (auto LightIt = Scene->Lights.CreateConstIterator(); LightIt; ++LightIt)
 	{
@@ -2463,19 +2520,9 @@ void FMobileSceneRenderer::RenderMobileShadowProjections(
 				bProjectingForForwardShading);
 		}
 		RenderCapsuleDirectShadows(GraphBuilder, *LightSceneInfo, ScreenShadowMaskTexture, VisibleLightInfo.CapsuleShadowsToProject, bProjectingForForwardShading);
-
-		if (LightSceneProxy->GetLightType() == LightType_Directional && LightSceneInfo->GetDynamicShadowMapChannel() != -1)
-		{
-			// Dynamic shadows are projected into channels of the light attenuation texture based on their assigned DynamicShadowMapChannel
-			// Only render screen space shadows if light is assigned to a valid DynamicShadowMapChannel
-			RenderScreenSpaceShadows(GraphBuilder, SceneTextures, Views, LightSceneInfo, bProjectingForForwardShading, ScreenShadowMaskTexture);
-		}
 	}
-}
 
-void ReleaseMobileShadowProjectionOutputs()
-{
-	GScreenSpaceShadowMaskTextureMobileOutputs.Release();
+	return ScreenShadowMaskTexture;
 }
 
 IMPLEMENT_GLOBAL_SHADER_PARAMETER_STRUCT(FTranslucentSelfShadowUniformParameters, "TranslucentSelfShadow");

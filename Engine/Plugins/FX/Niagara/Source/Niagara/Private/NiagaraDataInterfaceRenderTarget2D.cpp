@@ -50,6 +50,7 @@ namespace NDIRenderTarget2DLocal
 	static const FName SampleValueFunctionName("SampleRenderTargetValue");
 	static const FName SetSizeFunctionName("SetRenderTargetSize");
 	static const FName GetSizeFunctionName("GetRenderTargetSize");
+	static const FName ReleaseResourcesFunctionName("ReleaseResources");
 	static const FName GetNumMipLevelsName("GetNumMipLevels");
 	static const FName SetFormatFunctionName("SetRenderTargetFormat");
 	static const FName LinearToIndexName("LinearToIndex");
@@ -69,6 +70,7 @@ struct FNDIRenderTarget2DFunctionVersion
 		InitialVersion = 0,
 		AddedOptionalExecute = 1,
 		AddedMipLevel = 2,
+		AddedOptionalExecuteToSetSize = 3,
 
 		VersionPlusOne,
 		LatestVersion = VersionPlusOne - 1
@@ -148,7 +150,17 @@ void UNiagaraDataInterfaceRenderTarget2D::GetFunctionsInternal(TArray<FNiagaraFu
 		Sig.Name = SetSizeFunctionName;
 		Sig.Inputs.Emplace(FNiagaraTypeDefinition::GetIntDef(), TEXT("Width"));
 		Sig.Inputs.Emplace(FNiagaraTypeDefinition::GetIntDef(), TEXT("Height"));
+		Sig.Inputs.Add_GetRef(FNiagaraVariable(FNiagaraTypeDefinition::GetBoolDef(), TEXT("Execute"))).SetValue(true);
 		Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetBoolDef(), TEXT("Success"));
+		Sig.ModuleUsageBitmask = EmitterSystemOnlyBitmask;
+		Sig.bRequiresExecPin = true;
+		Sig.bSupportsGPU = false;
+	}
+
+	{
+		FNiagaraFunctionSignature& Sig = OutFunctions.Add_GetRef(DefaultSig);
+		Sig.Name = ReleaseResourcesFunctionName;
+		Sig.Inputs.Add_GetRef(FNiagaraVariable(FNiagaraTypeDefinition::GetBoolDef(), TEXT("Execute"))).SetValue(true);
 		Sig.ModuleUsageBitmask = EmitterSystemOnlyBitmask;
 		Sig.bRequiresExecPin = true;
 		Sig.bSupportsGPU = false;
@@ -260,6 +272,16 @@ bool UNiagaraDataInterfaceRenderTarget2D::UpgradeFunctionCall(FNiagaraFunctionSi
 		}
 	}
 
+	if (FunctionSignature.FunctionVersion < FNDIRenderTarget2DFunctionVersion::AddedOptionalExecuteToSetSize)
+	{
+		if (FunctionSignature.Name == SetSizeFunctionName)
+		{
+			check(FunctionSignature.Inputs.Num() == 3);
+			FunctionSignature.Inputs.Add_GetRef(FNiagaraVariable(FNiagaraTypeDefinition::GetBoolDef(), TEXT("Execute"))).SetValue(true);			
+			bWasChanged = true;
+		}
+	}
+
 	// Set latest version
 	FunctionSignature.FunctionVersion = FNDIRenderTarget2DFunctionVersion::LatestVersion;
 
@@ -279,6 +301,10 @@ void UNiagaraDataInterfaceRenderTarget2D::GetVMExternalFunction(const FVMExterna
 	else if (BindingInfo.Name == SetSizeFunctionName)
 	{
 		OutFunc = FVMExternalFunction::CreateUObject(this, &UNiagaraDataInterfaceRenderTarget2D::VMSetSize);
+	}
+	else if (BindingInfo.Name == ReleaseResourcesFunctionName)
+	{
+		OutFunc = FVMExternalFunction::CreateUObject(this, &UNiagaraDataInterfaceRenderTarget2D::VMReleaseResources);
 	}
 	else if (BindingInfo.Name == GetNumMipLevelsName)
 	{
@@ -731,18 +757,39 @@ void UNiagaraDataInterfaceRenderTarget2D::VMSetSize(FVectorVMExternalFunctionCon
 	VectorVM::FUserPtrHandler<FRenderTarget2DRWInstanceData_GameThread> InstData(Context);
 	FNDIInputParam<int> InSizeX(Context);
 	FNDIInputParam<int> InSizeY(Context);
+	VectorVM::FExternalFuncInputHandler<FNiagaraBool> InExecute(Context);
 	FNDIOutputParam<FNiagaraBool> OutSuccess(Context);
 
 	for (int32 InstanceIdx = 0; InstanceIdx < Context.GetNumInstances(); ++InstanceIdx)
 	{
 		const int SizeX = InSizeX.GetAndAdvance();
 		const int SizeY = InSizeY.GetAndAdvance();
-		const bool bSuccess = (InstData.Get() != nullptr && Context.GetNumInstances() == 1 && SizeX >= 0 && SizeY >= 0);
+		bool bExecute = InExecute.GetAndAdvance();
+		const bool bSuccess = (InstData.Get() != nullptr && Context.GetNumInstances() == 1 && SizeX >= 0 && SizeY >= 0) && bExecute;
 		OutSuccess.SetAndAdvance(bSuccess);
 		if (bSuccess)
 		{
+			InstData->bReleaseResources = false;
 			InstData->Size.X = FMath::Clamp<int>(int(float(SizeX) * NiagaraDataInterfaceRenderTargetCommon::GResolutionMultiplier), 1, GMaxTextureDimensions);
 			InstData->Size.Y = FMath::Clamp<int>(int(float(SizeY) * NiagaraDataInterfaceRenderTargetCommon::GResolutionMultiplier), 1, GMaxTextureDimensions);
+		}
+	}
+}
+
+void UNiagaraDataInterfaceRenderTarget2D::VMReleaseResources(FVectorVMExternalFunctionContext& Context)
+{
+	// This should only be called from a system or emitter script due to a need for only setting up initially.
+	VectorVM::FUserPtrHandler<FRenderTarget2DRWInstanceData_GameThread> InstData(Context);
+	VectorVM::FExternalFuncInputHandler<FNiagaraBool> InExecute(Context);
+
+	for (int32 InstanceIdx = 0; InstanceIdx < Context.GetNumInstances(); ++InstanceIdx)
+	{
+		const bool bExecute = InExecute.GetAndAdvance();
+		if (bExecute)
+		{
+			InstData->bReleaseResources = true;
+			InstData->Size.X = 1;
+			InstData->Size.Y = 1;
 		}
 	}
 }
@@ -810,39 +857,41 @@ bool UNiagaraDataInterfaceRenderTarget2D::PerInstanceTick(void* PerInstanceData,
 	using namespace NDIRenderTarget2DLocal;
 
 	FRenderTarget2DRWInstanceData_GameThread* InstanceData = static_cast<FRenderTarget2DRWInstanceData_GameThread*>(PerInstanceData);
-
-	// Pull from user parameter
-	UTextureRenderTarget2D* UserTargetTexture = InstanceData->RTUserParamBinding.GetValue<UTextureRenderTarget2D>();
-	if (UserTargetTexture && (InstanceData->TargetTexture != UserTargetTexture))
+	if (InstanceData->bReleaseResources == false)
 	{
-		NiagaraDataInterfaceRenderTargetCommon::ReleaseRenderTarget(SystemInstance, InstanceData);
-		InstanceData->TargetTexture = UserTargetTexture;
-	}
-
-	// Do we inherit the texture parameters from the user supplied texture?
-	if (bInheritUserParameterSettings)
-	{
-		if (UserTargetTexture)
+		// Pull from user parameter
+		UTextureRenderTarget2D* UserTargetTexture = InstanceData->RTUserParamBinding.GetValue<UTextureRenderTarget2D>();
+		if (UserTargetTexture && (InstanceData->TargetTexture != UserTargetTexture))
 		{
-			InstanceData->Size.X = UserTargetTexture->SizeX;
-			InstanceData->Size.Y = UserTargetTexture->SizeY;
-			if (UserTargetTexture->bAutoGenerateMips)
+			NiagaraDataInterfaceRenderTargetCommon::ReleaseRenderTarget(SystemInstance, InstanceData);
+			InstanceData->TargetTexture = UserTargetTexture;
+		}
+
+		// Do we inherit the texture parameters from the user supplied texture?
+		if (bInheritUserParameterSettings)
+		{
+			if (UserTargetTexture)
 			{
-				// We have to take a guess at user intention
-				InstanceData->MipMapGeneration = MipMapGeneration == ENiagaraMipMapGeneration::Disabled ? ENiagaraMipMapGeneration::PostStage : MipMapGeneration;
-				InstanceData->MipMapGenerationType = MipMapGenerationType;
+				InstanceData->Size.X = UserTargetTexture->SizeX;
+				InstanceData->Size.Y = UserTargetTexture->SizeY;
+				if (UserTargetTexture->bAutoGenerateMips)
+				{
+					// We have to take a guess at user intention
+					InstanceData->MipMapGeneration = MipMapGeneration == ENiagaraMipMapGeneration::Disabled ? ENiagaraMipMapGeneration::PostStage : MipMapGeneration;
+					InstanceData->MipMapGenerationType = MipMapGenerationType;
+				}
+				else
+				{
+					InstanceData->MipMapGeneration = ENiagaraMipMapGeneration::Disabled;
+					InstanceData->MipMapGenerationType = ENiagaraMipMapGenerationType::Unfiltered;
+				}
+				InstanceData->Format = InstanceData->TargetTexture->RenderTargetFormat;
+				InstanceData->Filter = InstanceData->TargetTexture->Filter;
 			}
 			else
 			{
-				InstanceData->MipMapGeneration = ENiagaraMipMapGeneration::Disabled;
-				InstanceData->MipMapGenerationType = ENiagaraMipMapGenerationType::Unfiltered;
+				UE_LOG(LogNiagara, Error, TEXT("RenderTarget UserParam is required but invalid."));
 			}
-			InstanceData->Format = InstanceData->TargetTexture->RenderTargetFormat;
-			InstanceData->Filter = InstanceData->TargetTexture->Filter;
-		}
-		else
-		{
-			UE_LOG(LogNiagara, Error, TEXT("RenderTarget UserParam is required but invalid."));
 		}
 	}
 
@@ -862,46 +911,56 @@ bool UNiagaraDataInterfaceRenderTarget2D::PerInstanceTickPostSimulate(void* PerI
 	//-TEMP: Until we prune data interface on cook this will avoid consuming memory
 	const bool bValidGpuDataInterface = NiagaraDataInterfaceRenderTargetCommon::GIgnoreCookedOut == 0 || IsUsedWithGPUScript();
 
-	if (::IsValid(InstanceData->TargetTexture) == false)
+	if (InstanceData->bReleaseResources)
 	{
-		InstanceData->TargetTexture = nullptr;
-	}
-
-	// Do we need to create a new texture?
-	if (bValidGpuDataInterface && !bInheritUserParameterSettings && (InstanceData->TargetTexture == nullptr))
-	{
-		if (NiagaraDataInterfaceRenderTargetCommon::CreateRenderTarget<UTextureRenderTarget2D>(SystemInstance, InstanceData) == false)
+		if (InstanceData->TargetTexture)
 		{
-			return false;
+			NiagaraDataInterfaceRenderTargetCommon::ReleaseRenderTarget(SystemInstance, InstanceData);
 		}
-		check(InstanceData->TargetTexture);
-		InstanceData->TargetTexture->bCanCreateUAV = true;
-		InstanceData->TargetTexture->bAutoGenerateMips = InstanceData->MipMapGeneration != ENiagaraMipMapGeneration::Disabled;
-		InstanceData->TargetTexture->RenderTargetFormat = InstanceData->Format;
-		InstanceData->TargetTexture->ClearColor = FLinearColor(0.0, 0, 0, 0);
-		InstanceData->TargetTexture->Filter = InstanceData->Filter;
-		InstanceData->TargetTexture->InitAutoFormat(InstanceData->Size.X, InstanceData->Size.Y);
-		InstanceData->TargetTexture->UpdateResourceImmediate(true);
 	}
-
-	// Do we need to update the existing texture?
-	if (InstanceData->TargetTexture)
+	else
 	{
-		const bool bAutoGenerateMips = InstanceData->MipMapGeneration != ENiagaraMipMapGeneration::Disabled;
-		if ((InstanceData->TargetTexture->SizeX != InstanceData->Size.X) || (InstanceData->TargetTexture->SizeY != InstanceData->Size.Y) ||
-			(InstanceData->TargetTexture->RenderTargetFormat != InstanceData->Format) ||
-			(InstanceData->TargetTexture->Filter != InstanceData->Filter) ||
-			!InstanceData->TargetTexture->bCanCreateUAV ||
-			(InstanceData->TargetTexture->bAutoGenerateMips != bAutoGenerateMips) ||
-			!InstanceData->TargetTexture->GetResource())
+		if (::IsValid(InstanceData->TargetTexture) == false)
 		{
-			// resize RT to match what we need for the output
+			InstanceData->TargetTexture = nullptr;
+		}
+
+		// Do we need to create a new texture?
+		if (bValidGpuDataInterface && !bInheritUserParameterSettings && (InstanceData->TargetTexture == nullptr))
+		{
+			if (NiagaraDataInterfaceRenderTargetCommon::CreateRenderTarget<UTextureRenderTarget2D>(SystemInstance, InstanceData) == false)
+			{
+				return false;
+			}
+			check(InstanceData->TargetTexture);
 			InstanceData->TargetTexture->bCanCreateUAV = true;
-			InstanceData->TargetTexture->bAutoGenerateMips = bAutoGenerateMips;
+			InstanceData->TargetTexture->bAutoGenerateMips = InstanceData->MipMapGeneration != ENiagaraMipMapGeneration::Disabled;
 			InstanceData->TargetTexture->RenderTargetFormat = InstanceData->Format;
+			InstanceData->TargetTexture->ClearColor = FLinearColor(0.0, 0, 0, 0);
 			InstanceData->TargetTexture->Filter = InstanceData->Filter;
 			InstanceData->TargetTexture->InitAutoFormat(InstanceData->Size.X, InstanceData->Size.Y);
 			InstanceData->TargetTexture->UpdateResourceImmediate(true);
+		}
+
+		// Do we need to update the existing texture?
+		if (InstanceData->TargetTexture)
+		{
+			const bool bAutoGenerateMips = InstanceData->MipMapGeneration != ENiagaraMipMapGeneration::Disabled;
+			if ((InstanceData->TargetTexture->SizeX != InstanceData->Size.X) || (InstanceData->TargetTexture->SizeY != InstanceData->Size.Y) ||
+				(InstanceData->TargetTexture->RenderTargetFormat != InstanceData->Format) ||
+				(InstanceData->TargetTexture->Filter != InstanceData->Filter) ||
+				!InstanceData->TargetTexture->bCanCreateUAV ||
+				(InstanceData->TargetTexture->bAutoGenerateMips != bAutoGenerateMips) ||
+				!InstanceData->TargetTexture->GetResource())
+			{
+				// resize RT to match what we need for the output
+				InstanceData->TargetTexture->bCanCreateUAV = true;
+				InstanceData->TargetTexture->bAutoGenerateMips = bAutoGenerateMips;
+				InstanceData->TargetTexture->RenderTargetFormat = InstanceData->Format;
+				InstanceData->TargetTexture->Filter = InstanceData->Filter;
+				InstanceData->TargetTexture->InitAutoFormat(InstanceData->Size.X, InstanceData->Size.Y);
+				InstanceData->TargetTexture->UpdateResourceImmediate(true);
+			}
 		}
 	}
 
@@ -911,7 +970,7 @@ bool UNiagaraDataInterfaceRenderTarget2D::PerInstanceTickPostSimulate(void* PerI
 	{
 		FNiagaraDataInterfaceProxyRenderTarget2DProxy* RT_Proxy = GetProxyAs<FNiagaraDataInterfaceProxyRenderTarget2DProxy>();
 		FTextureRenderTargetResource* RT_TargetTexture = InstanceData->TargetTexture ? InstanceData->TargetTexture->GameThread_GetRenderTargetResource() : nullptr;
-		ensureMsgf(RT_TargetTexture != nullptr, TEXT("NiagaraDataInterfaceRenderTarget2D - null RT for system (%s)"), *GetNameSafe(SystemInstance->GetSystem()));
+		ensureMsgf(InstanceData->bReleaseResources || RT_TargetTexture != nullptr, TEXT("NiagaraDataInterfaceRenderTarget2D - null RT for system (%s)"), *GetNameSafe(SystemInstance->GetSystem()));
 		ENQUEUE_RENDER_COMMAND(NDIRenderTarget2DUpdate)
 		(
 			[RT_Proxy, RT_InstanceID=SystemInstance->GetId(), RT_InstanceData=*InstanceData, RT_TargetTexture](FRHICommandListImmediate& RHICmdList)

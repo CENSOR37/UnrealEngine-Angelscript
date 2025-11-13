@@ -58,23 +58,18 @@ FProjectionShadingInfo GetProjectionShadingInfo(uint2 PixelPos)
 	FProjectionShadingInfo Out;
 	Out.bDisableBackFaceCulling = false;
 
-#if SUBTRATE_GBUFFER_FORMAT==1
+#if SUBSTRATE_GBUFFER_FORMAT==1
 	FSubstrateAddressing SubstrateAddressing = GetSubstratePixelDataByteOffset(PixelPos, uint2(View.BufferSizeAndInvSize.xy), Substrate.MaxBytesPerPixel);
 	FSubstratePixelHeader SubstratePixelHeader = UnpackSubstrateHeaderIn(Substrate.MaterialTextureArray, SubstrateAddressing, Substrate.TopLayerTexture);
 	const FSubstrateTopLayerData TopLayerData = SubstrateUnpackTopLayerData(Substrate.TopLayerTexture.Load(uint3(PixelPos, 0)));
 
-	const FSubstrateSubsurfaceHeader SSSHeader = SubstrateLoadSubsurfaceHeader(Substrate.MaterialTextureArray, Substrate.FirstSliceStoringSubstrateSSSData, PixelPos);
-	const bool bIsValid = SubstrateSubSurfaceHeaderGetIsValid(SSSHeader);
-	const bool bIsProfile = SubstrateSubSurfaceHeaderGetIsProfile(SSSHeader);
-
-	const uint SSSType = SSSHEADER_TYPE(SSSHeader);
 	const bool bHasSSS = SubstratePixelHeader.HasSubsurface();
 	const uint BSDFType = SubstratePixelHeader.SubstrateGetBSDFType();
 
 	Out.bIsValid = SubstratePixelHeader.IsSubstrateMaterial();
 	Out.bIsHair = BSDFType == SUBSTRATE_BSDF_TYPE_HAIR;
 	Out.WorldNormal = TopLayerData.WorldNormal;
-	Out.bIsSubsurface = SSSType != SSS_TYPE_NONE; // legacy IsSubsurfaceModel is true for subsurface profile, eyes, etc.
+	Out.bIsSubsurface = bHasSSS; // legacy IsSubsurfaceModel is true for subsurface profile, eyes, etc.
 
 	// VSM traces using the top layer normal when NoL>0 only. So if normals for slabs below do not match, light leaking will occur.
 	// For instance: a flat translucent top layer above a normal mapped bottom layer.
@@ -285,7 +280,8 @@ FVirtualShadowMapSampleResult ProjectLight(
 				VirtualShadowMapId,
 				TranslatedWorldPosition,
 				SMRTRayOffset,
-				WorldNormal);
+				WorldNormal,
+				SceneDepth);
 		}
 #if FIRST_PERSON_SHADOW
 		// If there is an extra FP shadow map, it represents the shadow cast from the 3rd person mesh of the player onto the world only, thus it should only be sampled if
@@ -315,7 +311,8 @@ FVirtualShadowMapSampleResult ProjectLight(
 					FirstPersonVirtualShadowMapId,
 					TranslatedWorldPosition,
 					SMRTRayOffset,
-					WorldNormal);
+					WorldNormal,
+					SceneDepth);
 			}
 			if (FPResult.bValid)
 			{
@@ -383,7 +380,7 @@ FVirtualShadowMapSampleResult ProjectLight(
 		{
 			float AccShadowFactor = 0;
 			// TODO: Maybe do this min() in the uniform buffer parameter itself?
-			uint HairRayCount = min(VirtualShadowMap.SMRTHairRayCount, uint(GetSMRTRayCount()));
+			uint HairRayCount = max(1u, min(VirtualShadowMap.SMRTHairRayCount, uint(GetSMRTRayCount())));
 			uint RayIndex = 0; 
 			for (; RayIndex < HairRayCount; RayIndex++ )
 			{
@@ -653,14 +650,19 @@ void OutputVisualize(
 
 			if (bValidPageAddress)
 			{
-				bool bDirty = (pPageMeta.Flags & VSM_EXTENDED_FLAG_DIRTY) != 0U;
+				// TODO: Rethink some of these modes...
+				bool bStaticDirty = (pPageMeta.Flags & VSM_EXTENDED_FLAG_STATIC_DIRTY) != 0U;
+				bool bDynamicDirty = (pPageMeta.Flags & VSM_EXTENDED_FLAG_DYNAMIC_DIRTY) != 0U;
 
-				if (bDirty)
+				if (bStaticDirty)
 				{
 					DirtyColor.x = 1.0f;
-
-					PageColor = lerp(PageColor, DirtyColor, 0.8f);
 				}
+				if (bDynamicDirty)
+				{
+					DirtyColor.y = 1.0f;
+				}
+				PageColor = lerp(PageColor, DirtyColor, 0.8f);
 			}
 			Output = float4(PageColor, 1.0);
 
@@ -702,7 +704,8 @@ void OutputVisualize(
 		}
 		else if ( VisualizeModeId == VIRTUAL_SHADOW_MAP_VISUALIZE_MERGED_PAGE)
 		{
-			bool bMerged = ((pPageMeta.Flags & VSM_EXTENDED_FLAG_DIRTY) != 0U) && (pPageMeta.Flags & VSM_EXTENDED_FLAG_VIEW_UNCACHED) == 0U;
+			// TODO: Maybe rethink this mode a bit
+			bool bMerged = ((pPageMeta.Flags & VSM_EXTENDED_FLAG_STATIC_DIRTY) != 0U);
 			if (bOneLightVisible)
 			{
 				float3 Color = float3(0, 1, 0);
@@ -809,30 +812,34 @@ void VirtualShadowMapProjection(
 	const FProjectionShadingInfo ShadingInfo = GetProjectionShadingInfo(PixelPos);
 
 	FSubsurfaceOpacityMFP SubsurfaceOpacityMFP = GetInitialisedSubsurfaceOpacityMFP();
-	if (!bIsHairInput)
+	if (!bIsHairInput && ShadingInfo.bIsSubsurface)
 	{
 		SubsurfaceOpacityMFP = GetSubsurfaceOpacityFromGbuffer(PixelPos);
 	}
 
 #if ONE_PASS_PROJECTION
 	const FCulledLightsGridHeader LightGridHeader = VirtualShadowMapGetLightsGridHeader(LocalPixelPos, SceneDepth);	
-	// We can only handle so many lights in our output encoding right now, so no purpose in computing more
-	uint LightCount = min(GetPackedShadowMaskMaxLightCount(), LightGridHeader.NumLights);
-	bool bLightCountOverflow = GetPackedShadowMaskMaxLightCount() < LightGridHeader.NumLights;
-	StatsBufferInterlockedEnableFlags(VSM_STAT_OVERFLOW_FLAGS, VSM_STAT_OVERFLOW_FLAG_OPP_MAX_LIGHTS, bLightCountOverflow, true);
+	// Allow one extra loop iteration to detect potential overflow
+	const uint LoopCount = min(GetPackedShadowMaskMaxLightCount() + 1, LightGridHeader.NumLights);
 
 	uint4 ShadowMask = InitializePackedShadowMask();
-
 	LOOP
-	for (uint Index = 0; Index < LightCount; ++Index)
+	for (uint Index = 0; Index < LoopCount; ++Index)
 	{
 		const FLocalLightData LightData = VirtualShadowMapGetLocalLightData(LightGridHeader, Index);
-		int VirtualShadowMapId = LightData.Internal.VirtualShadowMapId;
-
-		if (VirtualShadowMapId != INDEX_NONE)
+		
+		// Megalights are sorted to the end (See LightSceneInfo.h SortyKey) so if we hit one we're done
+		if (UnpackIsHandledByMegaLights(LightData))
 		{
-			FLightShaderParameters Light = ConvertFromLocal( LightData );
+			break;
+		}
 
+		if (Index < GetPackedShadowMaskMaxLightCount())
+		{
+			// VSM pruned light grid, so this should always be valid
+			int VirtualShadowMapId = LightData.Internal.VirtualShadowMapId;
+
+			FLightShaderParameters Light = ConvertFromLocal(LightData);
 			FVirtualShadowMapSampleResult Result = ProjectLight(
 				VirtualShadowMapId,
 				Light,
@@ -850,6 +857,11 @@ void VirtualShadowMapProjection(
 #if VISUALIZE_OUTPUT
 			OutputVisualize( VirtualShadowMapId, PixelPos - View.ViewRectMin.xy, TranslatedWorldPosition, Result );
 #endif // VISUALIZE_OUTPUT
+		}
+		else
+		{
+			// Record overflow
+			StatsBufferInterlockedEnableFlags(VSM_STAT_OVERFLOW_FLAGS, VSM_STAT_OVERFLOW_FLAG_OPP_MAX_LIGHTS, true, true);
 		}
 	}
 

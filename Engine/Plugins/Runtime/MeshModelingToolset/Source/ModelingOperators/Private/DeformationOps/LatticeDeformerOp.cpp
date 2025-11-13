@@ -31,11 +31,11 @@ void FLatticeDeformerOp::CalculateResult(FProgressCancel* Progress)
 	
 	if (bUsingSubmesh)
 	{
-		check(Submesh->GetSubmesh().VertexCount() == DeformedPositions.Num())
+		check(Submesh->GetSubmesh().MaxVertexID() == DeformedPositions.Num())
 	}
 	else
 	{
-		check(ResultMesh->VertexCount() == DeformedPositions.Num());
+		check(ResultMesh->MaxVertexID() == DeformedPositions.Num());
 	}
 
 	if (Progress && Progress->Cancelled())
@@ -66,7 +66,10 @@ void FLatticeDeformerOp::CalculateResult(FProgressCancel* Progress)
 		// if deforming entire mesh, all the mesh's new positions will be in DeformedPositions
 		for (const int VID : ResultMesh->VertexIndicesItr())
 		{
-			ResultMesh->SetVertex(VID, DeformedPositions[VID]);
+			if (Lattice->VertexHasValidEmbedding(VID))
+			{
+				ResultMesh->SetVertex(VID, DeformedPositions[VID]);
+			}
 		}
 	}
 

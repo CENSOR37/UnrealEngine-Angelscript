@@ -51,7 +51,7 @@ void FChaosClothAssetSkeletalMeshImportNode_v2::Evaluate(UE::Dataflow::FContext&
 	{
 		const TSharedRef<FManagedArrayCollection> ClothCollection = MakeShared<FManagedArrayCollection>();
 		FCollectionClothFacade ClothFacade(ClothCollection);
-		ClothFacade.DefineSchema();
+		ClothFacade.DefineSchema(EClothCollectionExtendedSchemas::Import);
 
 		if (const USkeletalMesh* const InSkeletalMesh = GetValue(Context, &SkeletalMesh))
 		{
@@ -98,69 +98,96 @@ void FChaosClothAssetSkeletalMeshImportNode_v2::Evaluate(UE::Dataflow::FContext&
 				if (bImportRenderMesh)
 				{
 					const TArray<FSkeletalMaterial>& Materials = InSkeletalMesh->GetMaterials();
-					check(Section < Materials.Num());
-					const FString RenderMaterialPathName = Materials[Section].MaterialInterface ? Materials[Section].MaterialInterface->GetPathName() : "";
+
+					const FSkeletalMeshLODInfo* const SkeletalMeshLODInfo = InSkeletalMesh->GetLODInfo(LODIndex);
+					const int32 MaterialIndex =
+						SkeletalMeshLODInfo &&
+						SkeletalMeshLODInfo->LODMaterialMap.IsValidIndex(Section) &&
+						SkeletalMeshLODInfo->LODMaterialMap[Section] != INDEX_NONE ?
+							SkeletalMeshLODInfo->LODMaterialMap[Section] :
+							LODModel.Sections[Section].MaterialIndex;
+
+					const FString RenderMaterialPathName = Materials.IsValidIndex(MaterialIndex) && Materials[MaterialIndex].MaterialInterface ?
+						 Materials[MaterialIndex].MaterialInterface->GetPathName() : "";
+
 					FClothDataflowTools::AddRenderPatternFromSkeletalMeshSection(ClothCollection, LODModel, Section, RenderMaterialPathName);
 				}
 			}
 
-			if (bImportSimMorphTargets)
+			if (bImportSimMesh)
 			{
-				// Use Sim2DToSKMIndex to get a map from SKMIndex to Sim3D index
-				const TMap<int32, int32> SKMToSim3DLookup = Private::GenerateSKMToSim3DLookup(ClothFacade, Sim2DToSKMIndex);
-
-				const TArray<TObjectPtr<UMorphTarget>>& MorphTargets = InSkeletalMesh->GetMorphTargets();
-				for (const UMorphTarget* const MorphTarget : MorphTargets)
+				// Set SimImportVertexID
+				TArrayView<int32> SimImportVertexID = ClothFacade.GetSimImportVertexID();
+				for (int32 Vertex2DIndex = 0; Vertex2DIndex < SimImportVertexID.Num(); ++Vertex2DIndex)
 				{
-					if (MorphTarget && MorphTarget->HasDataForLOD(LODIndex))
+					if (LODModel.MeshToImportVertexMap.IsValidIndex(Sim2DToSKMIndex[Vertex2DIndex]))
 					{
-						const FMorphTargetLODModel& MorphTargetLODModel = MorphTarget->GetMorphLODModels()[LODIndex];
-						
-						TArray<int32> MissingIndices;
-						TArray<FVector3f> PositionDelta;
-						TArray<FVector3f> NormalZDelta;
-						TArray<int32> SimIndex;
-						PositionDelta.Reserve(MorphTargetLODModel.NumVertices);
-						NormalZDelta.Reserve(MorphTargetLODModel.NumVertices);
-						SimIndex.Reserve(MorphTargetLODModel.NumVertices);
-						for (const FMorphTargetDelta& Delta : MorphTargetLODModel.Vertices)
+						SimImportVertexID[Vertex2DIndex] = LODModel.MeshToImportVertexMap[Sim2DToSKMIndex[Vertex2DIndex]];
+					}
+					else
+					{
+						SimImportVertexID[Vertex2DIndex] = INDEX_NONE;
+					}
+				}
+
+				if (bImportSimMorphTargets)
+				{
+					// Use Sim2DToSKMIndex to get a map from SKMIndex to Sim3D index
+					const TMap<int32, int32> SKMToSim3DLookup = Private::GenerateSKMToSim3DLookup(ClothFacade, Sim2DToSKMIndex);
+
+					const TArray<TObjectPtr<UMorphTarget>>& MorphTargets = InSkeletalMesh->GetMorphTargets();
+					for (const UMorphTarget* const MorphTarget : MorphTargets)
+					{
+						if (MorphTarget && MorphTarget->HasDataForLOD(LODIndex))
 						{
-							if (const int32* const SimIndex3D = SKMToSim3DLookup.Find(Delta.SourceIdx))
+							const FMorphTargetLODModel& MorphTargetLODModel = MorphTarget->GetMorphLODModels()[LODIndex];
+
+							TArray<int32> MissingIndices;
+							TArray<FVector3f> PositionDelta;
+							TArray<FVector3f> NormalZDelta;
+							TArray<int32> SimIndex;
+							PositionDelta.Reserve(MorphTargetLODModel.NumVertices);
+							NormalZDelta.Reserve(MorphTargetLODModel.NumVertices);
+							SimIndex.Reserve(MorphTargetLODModel.NumVertices);
+							for (const FMorphTargetDelta& Delta : MorphTargetLODModel.Vertices)
 							{
-								PositionDelta.Add(Delta.PositionDelta);
-								NormalZDelta.Add(Delta.TangentZDelta);
-								SimIndex.Add(*SimIndex3D);
+								if (const int32* const SimIndex3D = SKMToSim3DLookup.Find(Delta.SourceIdx))
+								{
+									PositionDelta.Add(Delta.PositionDelta);
+									NormalZDelta.Add(Delta.TangentZDelta);
+									SimIndex.Add(*SimIndex3D);
+								}
+								else
+								{
+									MissingIndices.Add(Delta.SourceIdx);
+								}
+							}
+
+							const int32 NumTargetVertices = PositionDelta.Num();
+							check(NormalZDelta.Num() == NumTargetVertices);
+							check(SimIndex.Num() == NumTargetVertices);
+							if (NumTargetVertices > 0)
+							{
+								FCollectionClothSimMorphTargetFacade MorphTargetFacade = ClothFacade.AddGetSimMorphTarget();
+								MorphTargetFacade.Initialize(MorphTarget->GetName(), PositionDelta, NormalZDelta, SimIndex);
+								if (!MissingIndices.IsEmpty())
+								{
+									FString MissingIndicesString;
+									for (int32 Index = 0; Index < MissingIndices.Num(); ++Index)
+									{
+										MissingIndicesString += FString::FromInt(MissingIndices[Index]);
+										if (Index != MissingIndices.Num() - 1)
+										{
+											MissingIndicesString += ", ";
+										}
+									}
+									Context.Warning(FString::Printf(TEXT("Failed to find corresponding sim vertex index for the following indices for morph target '%s': %s"), *MorphTarget->GetName(), *MissingIndicesString), this, Out);
+								}
 							}
 							else
 							{
-								MissingIndices.Add(Delta.SourceIdx);
+								Context.Warning(FString::Printf(TEXT("Failed to import morph target '%s': no valid vertices found"), *MorphTarget->GetName()), this, Out);
 							}
-						}
-
-						const int32 NumTargetVertices = PositionDelta.Num();
-						check(NormalZDelta.Num() == NumTargetVertices);
-						check(SimIndex.Num() == NumTargetVertices);
-						if (NumTargetVertices > 0)
-						{
-							FCollectionClothSimMorphTargetFacade MorphTargetFacade = ClothFacade.AddGetSimMorphTarget();
-							MorphTargetFacade.Initialize(MorphTarget->GetName(), PositionDelta, NormalZDelta, SimIndex);
-							if (!MissingIndices.IsEmpty())
-							{
-								FString MissingIndicesString;
-								for (int32 Index = 0; Index < MissingIndices.Num(); ++Index)
-								{
-									MissingIndicesString += FString::FromInt(MissingIndices[Index]);
-									if (Index != MissingIndices.Num() - 1)
-									{
-										MissingIndicesString += ", ";
-									}
-								}
-								Context.Warning(FString::Printf(TEXT("Failed to find corresponding sim vertex index for the following indices for morph target '%s': %s"), *MorphTarget->GetName(), *MissingIndicesString), this, Out);
-							}
-						}
-						else
-						{
-							Context.Warning(FString::Printf(TEXT("Failed to import morph target '%s': no valid vertices found"), *MorphTarget->GetName()), this, Out);
 						}
 					}
 				}
@@ -170,10 +197,10 @@ void FChaosClothAssetSkeletalMeshImportNode_v2::Evaluate(UE::Dataflow::FContext&
 
 			if (const UPhysicsAsset* PhysicsAsset = bSetPhysicsAsset ? InSkeletalMesh->GetPhysicsAsset() : nullptr)
 			{
-				ClothFacade.SetPhysicsAssetPathName(PhysicsAsset->GetPathName());
+				ClothFacade.SetPhysicsAssetSoftObjectPathName(PhysicsAsset->GetPathName());
 			}
 
-			ClothFacade.SetSkeletalMeshPathName(InSkeletalMesh->GetPathName());
+			ClothFacade.SetSkeletalMeshSoftObjectPathName(InSkeletalMesh->GetPathName());
 		}
 		SetValue(Context, MoveTemp(*ClothCollection), &Collection);
 	}
@@ -249,7 +276,7 @@ void FChaosClothAssetSkeletalMeshImportNode::Evaluate(UE::Dataflow::FContext& Co
 
 			if (const UPhysicsAsset* PhysicsAsset = bSetPhysicsAsset ? InSkeletalMesh->GetPhysicsAsset() : nullptr)
 			{
-				ClothFacade.SetPhysicsAssetPathName(PhysicsAsset->GetPathName());
+				ClothFacade.SetPhysicsAssetSoftObjectPathName(PhysicsAsset->GetPathName());
 			}
 
 			// In order to retain existing behavior, flip the sim normals.
@@ -257,7 +284,7 @@ void FChaosClothAssetSkeletalMeshImportNode::Evaluate(UE::Dataflow::FContext& Co
 			constexpr bool bReverseFalse = false;
 			FClothGeometryTools::ReverseMesh(ClothCollection, bReverseSimMeshNormals, bReverseFalse, bReverseFalse, bReverseFalse, TArray<int32>(), TArray<int32>());
 
-			ClothFacade.SetSkeletalMeshPathName(InSkeletalMesh->GetPathName());
+			ClothFacade.SetSkeletalMeshSoftObjectPathName(InSkeletalMesh->GetPathName());
 		}
 		SetValue(Context, MoveTemp(*ClothCollection), &Collection);
 	}

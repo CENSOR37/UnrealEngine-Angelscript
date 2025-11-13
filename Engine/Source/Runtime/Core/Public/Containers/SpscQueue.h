@@ -26,6 +26,7 @@ public:
 		FNode* Node = ::new(AllocatorType::Malloc(sizeof(FNode), alignof(FNode))) FNode;
 		Tail.store(Node, std::memory_order_relaxed);
 		Head = First = TailCopy = Node;
+		NumElems = 0;
 	}
 
 	~TSpscQueue()
@@ -61,6 +62,8 @@ public:
 
 		Head->Next.store(Node, std::memory_order_release);
 		Head = Node;
+
+		NumElems++;
 	}
 
 	// returns empty TOptional if queue is empty
@@ -78,6 +81,11 @@ public:
 		DestructItem(TailNextValue);
 
 		Tail.store(LocalTailNext, std::memory_order_release);
+
+		if (Value.IsSet())
+		{
+			NumElems--;
+		}
 		return Value;
 	}
 
@@ -95,9 +103,12 @@ public:
 
 	[[nodiscard]] bool IsEmpty() const
 	{
-		FNode* LocalTail = Tail.load(std::memory_order_relaxed);
-		FNode* LocalTailNext = LocalTail->Next.load(std::memory_order_acquire);
-		return LocalTailNext == nullptr;
+		return !NumElems;
+	}
+
+	[[nodiscard]] int32 Num() const
+	{
+		return NumElems;
 	}
 
 	// as there can be only one consumer, a consumer can safely "peek" the tail of the queue.
@@ -122,6 +133,51 @@ private:
 		std::atomic<FNode*> Next{ nullptr };
 		TTypeCompatibleBytes<ElementType> Value;
 	};
+
+public:
+	//
+	// Allows the single consumer to iterate the contents of the queue without popping from it.
+	// 
+	// The single producer may continue to insert items in the queue while the consumer is iterating.
+	// These new items may or may not be seen by the consumer, since the consumer might have finished
+	// iterating before reaching those new elements.
+	//
+	struct FIterator
+	{
+		TSpscQueue::FNode* Current;
+
+		FIterator(const TSpscQueue& Queue)
+			: Current(Queue.Tail.load(std::memory_order_relaxed))
+		{
+			++(*this);
+		}
+
+		FIterator& operator++ ()
+		{
+			Current = Current->Next.load(std::memory_order_acquire);
+			return *this;
+		}
+
+		bool operator== (std::nullptr_t) const
+		{
+			return Current == nullptr;
+		}
+
+		const ElementType& operator* () const
+		{
+			return Current->Value.GetUnchecked();
+		}
+	};
+
+	FIterator begin() const
+	{
+		return FIterator(*this);
+	}
+
+	std::nullptr_t end() const
+	{
+		return nullptr;
+	}
 
 private:
 	FNode* AllocNode()
@@ -154,18 +210,14 @@ private:
 private:
 	// consumer part 
 	// accessed mainly by consumer, infrequently by producer 
-#ifndef PLATFORM_MAC // some projects are still built on macOS before v.10.14 that doesn't have aligned new/delete operators
-	/*alignas(PLATFORM_CACHE_LINE_SIZE) */std::atomic<FNode*> Tail; // tail of the queue 
-#else
 	std::atomic<FNode*> Tail; // tail of the queue
-#endif
+
 	// producer part 
 	// accessed only by producer 
-#ifndef PLATFORM_MAC
-	/*alignas(PLATFORM_CACHE_LINE_SIZE) */FNode* Head; // head of the queue 
-#else
 	FNode* Head; // head of the queue
-#endif
+
 	FNode* First; // last unused node (tail of node cache) 
 	FNode* TailCopy; // helper (points somewhere between First and Tail)
+
+	std::atomic<int32> NumElems;
 };

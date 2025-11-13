@@ -90,10 +90,13 @@ protected:
 	void RenderFrustumPreviewForViewport(IDisplayClusterViewport* InViewport);
 
 	/** Getting the cluster node ID for preview. */
-	FString GetClusterNodeId(bool& bOutNextLoop) const;
+	FString GetClusterNodeId() const;
 
 	/** Render preview frustums. */
 	void RenderPreviewFrustums();
+
+	/** Render ViewFamily with viewport.	*/
+	bool RenderViewportPreview(FViewport* InViewport, FCanvas* InSceneCanvas);
 
 public:
 	// Configuration of the current cluster node
@@ -114,7 +117,4 @@ private:
 
 	// This render frame created for a cluster node
 	TUniquePtr<FDisplayClusterRenderFrame> PreviewRenderFrame;
-
-	// View families for each viewport for the current cluster node.
-	TArray<TSharedRef<FSceneViewFamilyContext>> ViewportsViewFamily;
 };

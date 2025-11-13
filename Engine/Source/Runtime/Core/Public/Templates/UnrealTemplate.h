@@ -19,37 +19,9 @@
 	Standard templates.
 -----------------------------------------------------------------------------*/
 
-/**
- * Chooses between the two parameters based on whether the first is nullptr or not.
- * @return If the first parameter provided is non-nullptr, it is returned; otherwise the second parameter is returned.
- */
-template<typename ReferencedType>
-UE_DEPRECATED(5.4, "IfAThenAElseB has been deprecated - use regular C++ constructs instead")
-FORCEINLINE ReferencedType* IfAThenAElseB(ReferencedType* A,ReferencedType* B)
-{
-	return A ? A : B;
-}
-
-/** branchless pointer selection based on predicate
-* return PTRINT(Predicate) ? A : B;
-**/
-template<typename PredicateType,typename ReferencedType>
-UE_DEPRECATED(5.4, "IfPThenAElseB has been deprecated - use regular C++ constructs instead")
-FORCEINLINE ReferencedType* IfPThenAElseB(PredicateType Predicate,ReferencedType* A,ReferencedType* B)
-{
-	return Predicate ? A : B;
-}
-
-/** A logical exclusive or function. */
-UE_DEPRECATED(5.4, "XOR has been deprecated - use regular C++ constructs instead")
-inline bool XOR(bool A, bool B)
-{
-	return A != B;
-}
-
 /** This is used to provide type specific behavior for a copy which cannot change the value of B. */
 template<typename T>
-FORCEINLINE void Move(T& A,typename TMoveSupportTraits<T>::Copy B)
+inline void Move(T& A,typename TMoveSupportTraits<T>::Copy B)
 {
 	// Destruct the previous value of A.
 	A.~T();
@@ -60,13 +32,46 @@ FORCEINLINE void Move(T& A,typename TMoveSupportTraits<T>::Copy B)
 
 /** This is used to provide type specific behavior for a move which may change the value of B. */
 template<typename T>
-FORCEINLINE void Move(T& A,typename TMoveSupportTraits<T>::Move B)
+inline void Move(T& A,typename TMoveSupportTraits<T>::Move B)
 {
 	// Destruct the previous value of A.
 	A.~T();
 
 	// Use placement new and a copy constructor so types with const members will work.
 	::new((void*)&A) T(MoveTemp(B));
+}
+
+namespace UE::Core::Private
+{
+	template <typename T>
+	[[nodiscard]] constexpr auto GetDataImpl(T&& Container) -> decltype(Container.GetData())
+	{
+		return Container.GetData();
+	}
+
+	template <
+		typename T
+		UE_REQUIRES(std::is_pointer_v<decltype(+std::declval<T>())>)
+	>
+	[[nodiscard]] constexpr auto GetDataImpl(T&& Container)
+	{
+		return +Container;
+	}
+
+	template <typename T>
+	[[nodiscard]] constexpr auto GetNumImpl(const T& Container) -> decltype(Container.Num())
+	{
+		return Container.Num();
+	}
+
+	template <
+		typename T
+		UE_REQUIRES(std::is_pointer_v<decltype(+std::declval<T>())>)
+	>
+	[[nodiscard]] constexpr auto GetNumImpl(const T& Container) -> SIZE_T
+	{
+		return sizeof(Container) / sizeof(*Container);
+	}
 }
 
 /**
@@ -76,15 +81,10 @@ template <
 	typename T
 	UE_REQUIRES(TIsContiguousContainer<T>::Value)
 >
-constexpr auto GetData(T&& Container) -> decltype(Container.GetData())
+[[nodiscard]] constexpr auto GetData(T&& Container) -> decltype(UE::Core::Private::GetDataImpl((T&&)Container))
 {
-	return Container.GetData();
+	return UE::Core::Private::GetDataImpl((T&&)Container);
 }
-
-template <typename T, SIZE_T N> constexpr T* GetData(      T (& Container)[N]) { return Container; }
-template <typename T, SIZE_T N> constexpr T* GetData(      T (&&Container)[N]) { return Container; }
-template <typename T, SIZE_T N> constexpr const T* GetData(const T (& Container)[N]) { return Container; }
-template <typename T, SIZE_T N> constexpr const T* GetData(const T (&&Container)[N]) { return Container; }
 
 template <typename T>
 constexpr const T* GetData(std::initializer_list<T> List)
@@ -99,15 +99,10 @@ template <
 	typename T
 	UE_REQUIRES(TIsContiguousContainer<T>::Value)
 >
-constexpr auto GetNum(T&& Container) -> decltype(Container.Num())
+[[nodiscard]] constexpr auto GetNum(const T& Container) -> decltype(UE::Core::Private::GetNumImpl(Container))
 {
-	return Container.Num();
+	return UE::Core::Private::GetNumImpl(Container);
 }
-
-template <typename T, SIZE_T N> constexpr SIZE_T GetNum(      T (& Container)[N]) { return N; }
-template <typename T, SIZE_T N> constexpr SIZE_T GetNum(      T (&&Container)[N]) { return N; }
-template <typename T, SIZE_T N> constexpr SIZE_T GetNum(const T (& Container)[N]) { return N; }
-template <typename T, SIZE_T N> constexpr SIZE_T GetNum(const T (&&Container)[N]) { return N; }
 
 /**
  * Gets the number of items in an initializer list.
@@ -125,7 +120,7 @@ constexpr int32 GetNum(std::initializer_list<T> List)
  * Returns a non-const reference type as const.
  */
 template <typename T>
-constexpr FORCEINLINE const T& AsConst(T& Ref)
+constexpr UE_FORCEINLINE_HINT const T& AsConst(T& Ref)
 {
 	return Ref;
 }
@@ -141,7 +136,7 @@ void AsConst(const T&& Ref) = delete;
  * This overload is only required until the pointer overloads are removed.
  */
 template <typename T, SIZE_T N>
-constexpr FORCEINLINE const T (&AsConst(T (&Array)[N]))[N]
+constexpr UE_FORCEINLINE_HINT const T (&AsConst(T (&Array)[N]))[N]
 {
 	return Array;
 }
@@ -355,23 +350,11 @@ struct TGuardValue : private FNoncopyable
 	}
 
 	/**
-	 * Overloaded dereference operator.
 	 * Provides read-only access to the original value of the data being tracked by this struct
 	 *
 	 * @return	a const reference to the original data value
 	 */
-	UE_DEPRECATED(5.5, "Use GetOriginalValue() instead.")
-	FORCEINLINE const AssignedType& operator*() const
-	{
-		return OriginalValue;
-	}
-
-	/**
-	 * Provides read-only access to the original value of the data being tracked by this struct
-	 *
-	 * @return	a const reference to the original data value
-	 */
-	FORCEINLINE const AssignedType& GetOriginalValue() const
+	UE_FORCEINLINE_HINT const AssignedType& GetOriginalValue() const
 	{
 		return OriginalValue;
 	}
@@ -409,23 +392,11 @@ struct TOptionalGuardValue : private FNoncopyable
 	}
 
 	/**
-	 * Overloaded dereference operator.
 	 * Provides read-only access to the original value of the data being tracked by this struct
 	 *
 	 * @return	a const reference to the original data value
 	 */
-	UE_DEPRECATED(5.5, "Use GetOriginalValue() instead.")
-	FORCEINLINE const AssignedType& operator*() const
-	{
-		return OriginalValue;
-	}
-
-	/**
-	 * Provides read-only access to the original value of the data being tracked by this struct
-	 *
-	 * @return	a const reference to the original data value
-	 */
-	FORCEINLINE const AssignedType& GetOriginalValue() const
+	UE_FORCEINLINE_HINT const AssignedType& GetOriginalValue() const
 	{
 		return OriginalValue;
 	}
@@ -512,7 +483,7 @@ struct TKeyValuePair
 	{
 		return Key < Other.Key;
 	}
-	FORCEINLINE bool operator()( const TKeyValuePair& A, const TKeyValuePair& B ) const
+	UE_FORCEINLINE_HINT bool operator()( const TKeyValuePair& A, const TKeyValuePair& B ) const
 	{
 		return A.Key < B.Key;
 	}
@@ -546,7 +517,7 @@ template <typename T> struct TRemovePointer<T*> { typedef T Type; };
  * const object, because we would prefer to be informed when MoveTemp will have no effect.
  */
 template <typename T>
-UE_INTRINSIC_CAST UE_NODEBUG FORCEINLINE constexpr std::remove_reference_t<T>&& MoveTemp(T&& Obj) noexcept
+UE_INTRINSIC_CAST UE_REWRITE constexpr std::remove_reference_t<T>&& MoveTemp(T&& Obj) noexcept
 {
 	using CastType = std::remove_reference_t<T>;
 
@@ -564,7 +535,7 @@ UE_INTRINSIC_CAST UE_NODEBUG FORCEINLINE constexpr std::remove_reference_t<T>&& 
  * where you can but not stop compilation.
  */
 template <typename T>
-UE_INTRINSIC_CAST UE_NODEBUG FORCEINLINE constexpr std::remove_reference_t<T>&& MoveTempIfPossible(T&& Obj) noexcept
+UE_INTRINSIC_CAST UE_REWRITE constexpr std::remove_reference_t<T>&& MoveTempIfPossible(T&& Obj) noexcept
 {
 	using CastType = std::remove_reference_t<T>;
 	return (CastType&&)Obj;
@@ -580,13 +551,13 @@ UE_INTRINSIC_CAST UE_NODEBUG FORCEINLINE constexpr std::remove_reference_t<T>&& 
  * argument is not known in advance.
  */
 template <typename T>
-FORCEINLINE T CopyTemp(T& Val)
+UE_REWRITE T CopyTemp(T& Val)
 {
 	return const_cast<const T&>(Val);
 }
 
 template <typename T>
-FORCEINLINE T CopyTemp(const T& Val)
+UE_REWRITE T CopyTemp(const T& Val)
 {
 	return Val;
 }
@@ -600,7 +571,7 @@ FORCEINLINE T CopyTemp(const T& Val)
  * create a PR value without stopping compilation.
  */
 template <typename T>
-FORCEINLINE constexpr std::decay_t<T> CopyTempIfNecessary(T&& Val)
+UE_REWRITE constexpr std::decay_t<T> CopyTempIfNecessary(T&& Val)
 {
 	return (T&&)Val;
 }
@@ -610,13 +581,13 @@ FORCEINLINE constexpr std::decay_t<T> CopyTempIfNecessary(T&& Val)
  * This is UE's equivalent of std::forward.
  */
 template <typename T>
-UE_INTRINSIC_CAST UE_NODEBUG FORCEINLINE constexpr T&& Forward(std::remove_reference_t<T>& Obj) noexcept
+UE_INTRINSIC_CAST UE_REWRITE constexpr T&& Forward(std::remove_reference_t<T>& Obj) noexcept
 {
 	return (T&&)Obj;
 }
 
 template <typename T>
-UE_INTRINSIC_CAST UE_NODEBUG FORCEINLINE constexpr T&& Forward(std::remove_reference_t<T>&& Obj) noexcept
+UE_INTRINSIC_CAST UE_REWRITE constexpr T&& Forward(std::remove_reference_t<T>&& Obj) noexcept
 {
 	return (T&&)Obj;
 }
@@ -653,7 +624,7 @@ constexpr inline void Swap(T& A, T& B)
 }
 
 template <typename T>
-constexpr void Exchange(T& A, T& B)
+UE_REWRITE constexpr void Exchange(T& A, T& B)
 {
 	Swap(A, B);
 }
@@ -664,7 +635,7 @@ constexpr void Exchange(T& A, T& B)
  * code to be generated.
  */
 template <typename T, typename ArgType>
-FORCEINLINE T StaticCast(ArgType&& Arg)
+UE_REWRITE T StaticCast(ArgType&& Arg)
 {
 	return static_cast<T>(Arg);
 }
@@ -686,7 +657,7 @@ template <
 	typename T
 	UE_REQUIRES(std::is_same_v<T, uint32>)
 >
-FORCEINLINE T ReverseBits( T Bits )
+inline T ReverseBits( T Bits )
 {
 	Bits = ( Bits << 16) | ( Bits >> 16);
 	Bits = ( (Bits & 0x00ff00ff) << 8 ) | ( (Bits & 0xff00ff00) >> 8 );
@@ -700,31 +671,31 @@ FORCEINLINE T ReverseBits( T Bits )
  * Generates a bitmask with a given number of bits set.
  */
 template <typename T>
-FORCEINLINE T BitMask( uint32 Count );
+UE_FORCEINLINE_HINT T BitMask( uint32 Count );
 
 template <>
-FORCEINLINE uint64 BitMask<uint64>( uint32 Count )
+inline uint64 BitMask<uint64>( uint32 Count )
 {
 	checkSlow(Count <= 64);
 	return (uint64(Count < 64) << Count) - 1;
 }
 
 template <>
-FORCEINLINE uint32 BitMask<uint32>( uint32 Count )
+inline uint32 BitMask<uint32>( uint32 Count )
 {
 	checkSlow(Count <= 32);
 	return uint32(uint64(1) << Count) - 1;
 }
 
 template <>
-FORCEINLINE uint16 BitMask<uint16>( uint32 Count )
+inline uint16 BitMask<uint16>( uint32 Count )
 {
 	checkSlow(Count <= 16);
 	return uint16((uint32(1) << Count) - 1);
 }
 
 template <>
-FORCEINLINE uint8 BitMask<uint8>( uint32 Count )
+inline uint8 BitMask<uint8>( uint32 Count )
 {
 	checkSlow(Count <= 8);
 	return uint8((uint32(1) << Count) - 1);
@@ -769,7 +740,7 @@ T&& DeclVal();
  * @return The object converted to the specified type.
  */
 template <typename T>
-FORCEINLINE T ImplicitConv(typename TIdentity<T>::Type Obj)
+UE_REWRITE constexpr T ImplicitConv(typename TIdentity<T>::Type Obj)
 {
 	return Obj;
 }
@@ -783,7 +754,7 @@ template <
 	typename Base
 	UE_REQUIRES(std::is_convertible_v<std::remove_reference_t<T>*, const volatile Base*>)
 >
-UE_INTRINSIC_CAST UE_NODEBUG FORCEINLINE decltype(auto) ForwardAsBase(std::remove_reference_t<T>& Obj)
+UE_INTRINSIC_CAST UE_REWRITE decltype(auto) ForwardAsBase(std::remove_reference_t<T>& Obj)
 {
 	return (TCopyQualifiersAndRefsFromTo_T<T&&, Base>)Obj;
 }
@@ -793,7 +764,7 @@ template <
 	typename Base
 	UE_REQUIRES(std::is_convertible_v<std::remove_reference_t<T>*, const volatile Base*>)
 >
-UE_INTRINSIC_CAST UE_NODEBUG FORCEINLINE decltype(auto) ForwardAsBase(std::remove_reference_t<T>&& Obj)
+UE_INTRINSIC_CAST UE_REWRITE decltype(auto) ForwardAsBase(std::remove_reference_t<T>&& Obj)
 {
 	return (TCopyQualifiersAndRefsFromTo_T<T&&, Base>)Obj;
 }

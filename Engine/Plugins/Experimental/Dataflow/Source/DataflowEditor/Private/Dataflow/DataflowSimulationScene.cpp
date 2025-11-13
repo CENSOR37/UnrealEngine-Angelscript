@@ -25,11 +25,34 @@
 #include "GeometryCache.h"
 #include "Dataflow/DataflowElement.h"
 
+#include "Framework/Notifications/NotificationManager.h"
+#include "Widgets/Notifications/SNotificationList.h"
+
+
 #if WITH_EDITOR
 #include "Misc/FileHelper.h"
 #endif
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DataflowSimulationScene)
 #define LOCTEXT_NAMESPACE "FDataflowSimulationScene"
 
+namespace DataflowSimulationScene::Private
+{
+	void ShowErrorToastMessage(const FText& Text, const FText& SubText, const float Duration)
+	{
+		FNotificationInfo ToastInfo(Text);
+		ToastInfo.ExpireDuration = Duration;
+		ToastInfo.bFireAndForget = true;
+		ToastInfo.SubText = SubText;
+		ToastInfo.bUseLargeFont = true;
+
+		TSharedPtr<SNotificationItem> Notification = FSlateNotificationManager::Get().AddNotification(ToastInfo);
+		if (Notification.IsValid())
+		{
+			Notification->SetCompletionState(SNotificationItem::ECompletionState::CS_Fail);
+		}
+	}
+}
 //
 // Simulation Scene
 //
@@ -55,7 +78,8 @@ FDataflowSimulationScene::FDataflowSimulationScene(FPreviewScene::ConstructionVa
 		if(const UDataflow* DataflowAsset = GetEditorContent()->GetDataflowAsset())
 		{
 			SceneDescription->CacheParams = DataflowAsset->PreviewCacheParams;
-			SceneDescription->CacheAsset = Cast<UChaosCacheCollection>(DataflowAsset->PreviewCacheAsset.LoadSynchronous());
+			SceneDescription->CacheAsset = DataflowAsset->PreviewCacheAsset ? Cast<UChaosCacheCollection>(DataflowAsset->PreviewCacheAsset.LoadSynchronous()) :
+					LoadObject<UChaosCacheCollection>(nullptr, TEXT("/Dataflow/CC_DefaultChaosCache.CC_DefaultChaosCache"));
 			SceneDescription->BlueprintClass = DataflowAsset->PreviewBlueprintClass;
 			SceneDescription->BlueprintTransform = DataflowAsset->PreviewBlueprintTransform; 
 			SceneDescription->GeometryCacheAsset = Cast<UGeometryCache>(DataflowAsset->PreviewGeometryCacheAsset.LoadSynchronous());
@@ -74,6 +98,24 @@ FDataflowSimulationScene::FDataflowSimulationScene(FPreviewScene::ConstructionVa
 #endif
 
 	CreateSimulationScene();
+
+	// apply settings
+	if (const UDataflowSimulationSettings* Settings = InEditor->FindEditorSettings<UDataflowSimulationSettings>())
+	{
+		SetSimulationEnabled(Settings->bIsSimulationPlayingByDefault);
+
+		SceneDescription->CacheParams.bEnableAsyncCaching = Settings->bIsAsyncCachingSupported;
+		if (Settings->bIsAsyncCachingSupported)
+		{
+			SceneDescription->CacheParams.bAsyncCaching = Settings->bIsAsyncCachingEnabledByDefault;
+		}
+		else
+		{
+			SceneDescription->CacheParams.bAsyncCaching = false;
+		}
+
+		SceneDescription->bIsGeometryCacheOutputSupported = Settings->bIsGeometryCacheOutputSupported;
+	}
 }
 
 void FDataflowSimulationScene::OnObjectsReinstanced(const TMap<UObject*, UObject*>& ObjectsMap)
@@ -144,9 +186,14 @@ void FDataflowSimulationScene::ResetSimulationScene()
 	UnbindSceneSelection();
 }
 
+void  FDataflowSimulationScene::SetSimulationLocked(const bool bSimulationLocked, const bool bIsPlaying) 
+{ 
+	bIsSimulationLocked = bSimulationLocked;
+}
+
 void FDataflowSimulationScene::PauseSimulationScene() const
 {
-	if(SceneDescription && (SceneDescription->CacheAsset == nullptr))
+	if(!bIsSimulationLocked)
 	{
 		GetWorld()->GetSubsystem<UDataflowSimulationManager>()->SetSimulationEnabled(false);
 		UE::Dataflow::PauseSkeletonAnimation(PreviewActor);
@@ -155,7 +202,7 @@ void FDataflowSimulationScene::PauseSimulationScene() const
 
 void FDataflowSimulationScene::StartSimulationScene() const
 {
-	if(SceneDescription && (SceneDescription->CacheAsset == nullptr))
+	if(!bIsSimulationLocked)
 	{
 		GetWorld()->GetSubsystem<UDataflowSimulationManager>()->SetSimulationEnabled(true);
 		UE::Dataflow::StartSkeletonAnimation(PreviewActor);
@@ -164,7 +211,7 @@ void FDataflowSimulationScene::StartSimulationScene() const
 
 void FDataflowSimulationScene::StepSimulationScene() const
 {
-	if(SceneDescription && (SceneDescription->CacheAsset == nullptr))
+	if(!bIsSimulationLocked)
 	{
 		GetWorld()->GetSubsystem<UDataflowSimulationManager>()->SetSimulationEnabled(true);
 		GetWorld()->GetSubsystem<UDataflowSimulationManager>()->SetSimulationStepping(true);
@@ -172,27 +219,49 @@ void FDataflowSimulationScene::StepSimulationScene() const
 	}
 }
 
+bool FDataflowSimulationScene::HasCachingEnabled() const
+{
+	return (SceneDescription && (SceneDescription->CacheAsset != nullptr));
+}
+
 bool FDataflowSimulationScene::IsSimulationEnabled() const
 {
-	if(SceneDescription && (SceneDescription->CacheAsset == nullptr))
+	if(!bIsSimulationLocked)
 	{
 		return GetWorld()->GetSubsystem<UDataflowSimulationManager>()->GetSimulationEnabled();
 	}
 	return false;
 }
 
-void FDataflowSimulationScene::RebuildSimulationScene(const bool bIsSimulationEnabled)
+void FDataflowSimulationScene::SetSimulationEnabled(bool bEnable) const
 {
-	if(SceneDescription && (SceneDescription->CacheAsset == nullptr))
+	GetWorld()->GetSubsystem<UDataflowSimulationManager>()->SetSimulationEnabled(bEnable);
+}
+
+void FDataflowSimulationScene::RebuildSimulationScene()
+{
+	// Unregister components, cache manager, selection...
+	ResetSimulationScene();
+
+	// Register components, cache manager, selection...
+	CreateSimulationScene();
+
+	// Reset the simulation dirty flag
+	if(const TObjectPtr<UDataflowBaseContent>& EditorContent = GetEditorContent())
 	{
-		// Unregister components, cache manager, selection...
-		ResetSimulationScene();
+		EditorContent->SetSimulationDirty(false);
+	}
 
-		// Register components, cache manager, selection...
-		CreateSimulationScene();
+	// Set the locked simulation flag to false
+	bIsSimulationLocked = !IsSimulationEnabled();
 
-		// Override the simulation enabled flag
-		GetWorld()->GetSubsystem<UDataflowSimulationManager>()->SetSimulationEnabled(bIsSimulationEnabled);
+	// Update simulation visualizations
+	for (const TPair<FName, TUniquePtr<UE::Dataflow::IDataflowSimulationVisualization>>& Visualization : UE::Dataflow::FDataflowSimulationVisualizationRegistry::GetInstance().GetVisualizations())
+	{
+		if (Visualization.Value.IsValid())
+		{
+			Visualization.Value->SimulationSceneUpdated(this);
+		}
 	}
 }
 
@@ -215,7 +284,7 @@ void FDataflowSimulationScene::CreateSimulationScene()
 {
 	const int32 PreviewLOD = GetPreviewLOD();
 
-	if(SimulationGenerator && SceneDescription && SceneDescription->BlueprintClass && GetWorld())
+	if(SimulationGenerator && SceneDescription && GetWorld())
 	{
 		SimulationGenerator->SetCacheParams(SceneDescription->CacheParams);
 		SimulationGenerator->SetCacheAsset(SceneDescription->CacheAsset);
@@ -243,7 +312,11 @@ void FDataflowSimulationScene::CreateSimulationScene()
 		}
 		AddSceneObject(RootSceneActor, false);
 		
-		GetWorld()->GetSubsystem<UDataflowSimulationManager>()->SetSimulationEnabled(false);
+		// Enable the simulation by default
+		GetWorld()->GetSubsystem<UDataflowSimulationManager>()->SetSimulationEnabled(!IsSimulationLocked());
+
+		// Pause the animation 
+		UE::Dataflow::PauseSkeletonAnimation(PreviewActor);
 	}
 
 	bPreviewSceneDirty = true;
@@ -256,20 +329,24 @@ void FDataflowSimulationScene::CreateSimulationScene()
 
 void FDataflowSimulationScene::RecordSimulationCache()
 {
-	if(SceneDescription->CacheParams.bAsyncCaching)
+	if(AChaosCacheManager* CacheManager = Cast<AChaosCacheManager>(RootSceneActor))
 	{
-		if(SimulationGenerator.IsValid())
+		if(SceneDescription->CacheParams.bAsyncCaching)
 		{
-			SimulationGenerator->RequestGeneratorAction(UE::Dataflow::EDataflowGeneratorActions::StartGenerate);
+			if(SimulationGenerator.IsValid())
+			{
+				SimulationGenerator->RequestGeneratorAction(UE::Dataflow::EDataflowGeneratorActions::StartGenerate);
+				bIsSimulationLocked = true;
+			}
 		}
-	}
-	else
-	{
-		bIsRecordingCache = true;
-        SimulationTime = TimeRange[0] - DeltaTime;
-		if(AChaosCacheManager* CacheManager = Cast<AChaosCacheManager>(RootSceneActor))
+		else
 		{
+			bIsRecordingCache = true;
+			bIsSimulationLocked = false;
+		
+			SimulationTime = TimeRange[0] - DeltaTime;
 			GetWorld()->GetSubsystem<UDataflowSimulationManager>()->SetSimulationEnabled(true);
+			
 			CacheManager->CacheMode = ECacheMode::Record;
 			CacheManager->SetObservedComponentProperties(CacheManager->CacheMode);
 			CacheManager->BeginEvaluate();
@@ -277,30 +354,31 @@ void FDataflowSimulationScene::RecordSimulationCache()
 	}
 }
 
-void FDataflowSimulationScene::UpdateSimulationCache(float& ElapsedTime)
+void FDataflowSimulationScene::UpdateSimulationCache()
 {
-	if(RootSceneActor)
+	if(AChaosCacheManager* CacheManager = Cast<AChaosCacheManager>(RootSceneActor))
 	{
-		AChaosCacheManager* CacheManager = Cast<AChaosCacheManager>(RootSceneActor);
 		if(!bIsRecordingCache)
 		{
-			// Update the cached simulation at some point in time
-			const float ScrollBarTime = SimulationTime - TimeRange[0];
-			if (ScrollBarTime != CacheManager->StartTime)
+			if(bIsSimulationLocked)
 			{
-				CacheManager->SetStartTime(ScrollBarTime);
+				// Update the cached simulation at some point in time
+				const float ScrollBarTime = SimulationTime - TimeRange[0];
+				if (ScrollBarTime != CacheManager->StartTime)
+				{
+					CacheManager->SetStartTime(ScrollBarTime);
+				}
 			}
 		}
 		else
 		{
-			ElapsedTime = DeltaTime;
 			SimulationTime += DeltaTime;
-
 			if(SimulationTime >= TimeRange[1]+UE_SMALL_NUMBER)
 			{
 				bIsRecordingCache = false;
+				bIsSimulationLocked = true;
+				
 				CacheManager->EndEvaluate();
-
 				GetWorld()->GetSubsystem<UDataflowSimulationManager>()->SetSimulationEnabled(false);
 						
 				CacheManager->CacheMode = ECacheMode::None;
@@ -308,6 +386,15 @@ void FDataflowSimulationScene::UpdateSimulationCache(float& ElapsedTime)
 				CacheManager->BeginEvaluate();
 			}
 		}
+	}
+}
+
+void FDataflowSimulationScene::SetTimeRange(const FVector2f& NewTimeRange)
+{
+	TimeRange = NewTimeRange;
+	if (SceneDescription)
+	{
+		SceneDescription->CacheParams.TimeRange = NewTimeRange;
 	}
 }
 
@@ -341,7 +428,7 @@ FBox FDataflowSimulationScene::GetBoundingBox() const
 		USelection* const SelectedComponents = DataflowModeManager->GetSelectedComponents();
 
 		TArray<TWeakObjectPtr<UObject>> SelectedObjects;
-		const int32 NumSelected = SelectedComponents->GetSelectedObjects(SelectedObjects);
+		const int32 NumSelected = SelectedComponents? SelectedComponents->GetSelectedObjects(SelectedObjects): 0;
 
 		if (NumSelected > 0)
 		{
@@ -382,44 +469,31 @@ FBox FDataflowSimulationScene::GetBoundingBox() const
 
 void FDataflowSimulationScene::TickDataflowScene(const float DeltaSeconds)
 {
-	float ElapsedTime = DeltaSeconds;
 	if(const TObjectPtr<UDataflowBaseContent>& EditorContent = GetEditorContent())
 	{
 		if (const TObjectPtr<UDataflow> DataflowGraph = EditorContent->GetDataflowAsset())
 		{
-			if (UE::Dataflow::ShouldResetWorld(DataflowGraph, GetWorld(), LastTimeStamp) || EditorContent->IsSimulationDirty())
+			if(!bIsSimulationLocked && (UE::Dataflow::ShouldResetWorld(DataflowGraph, GetWorld(), LastTimeStamp) || EditorContent->IsSimulationDirty()))
 			{
-				// Unregister components, cache manager, selection...
-				ResetSimulationScene();
-
-				// Register components, cache manager, selection...
-				CreateSimulationScene();
-
-				// Reset the dirty flag
-				EditorContent->SetSimulationDirty(false);
-
-				// Update simulation visualizations
-				for (const TPair<FName, TUniquePtr<UE::Dataflow::IDataflowSimulationVisualization>>& Visualization : UE::Dataflow::FDataflowSimulationVisualizationRegistry::GetInstance().GetVisualizations())
-				{
-					if (Visualization.Value.IsValid())
-					{
-						Visualization.Value->SimulationSceneUpdated(this);
-					}
-				}
+				EditorContent->OnContentDataChanged.Broadcast(PreviewActor);
 			}
 		}
 
-		// Load the cache at some point in time
-		if(SceneDescription->CacheAsset)
+		// Update the simulation cache at the simulation time
+		UpdateSimulationCache();
+		
+		// Update all the skelmesh animations at the simulation time
+		UE::Dataflow::UpdateSkeletonAnimation(PreviewActor, SimulationTime);
+
+		// Compute the modified elapsed time after updating the simulation cache (loading/recording) if necessary
+		const float ElapsedTime = bIsRecordingCache ? DeltaTime  : DeltaSeconds;
+
+		// Advance the world ticking if necessary
+		if (ElapsedTime > 0.0f)
 		{
-			// Update the simulation cache (loading/recording)
-			UpdateSimulationCache(ElapsedTime);
-			
-			// Update all the skelmesh animations at the simulation time
-			UE::Dataflow::UpdateSkeletonAnimation(PreviewActor, SimulationTime);
+			GetWorld()->Tick(ELevelTick::LEVELTICK_All, ElapsedTime);
 		}
 	}
-	GetWorld()->Tick(ELevelTick::LEVELTICK_All, ElapsedTime);
 }
 
 void FDataflowSimulationScene::AddReferencedObjects(FReferenceCollector& Collector)
@@ -427,6 +501,7 @@ void FDataflowSimulationScene::AddReferencedObjects(FReferenceCollector& Collect
 	FDataflowPreviewSceneBase::AddReferencedObjects(Collector);
 
 	Collector.AddReferencedObject(SceneDescription);
+	Collector.AddReferencedObject(PreviewActor);
 }
 
 void FDataflowSimulationScene::SceneDescriptionPropertyChanged(const FName& PropertyName)
@@ -485,6 +560,16 @@ void FDataflowSimulationScene::SceneDescriptionPropertyChanged(const FName& Prop
 
 void UDataflowSimulationSceneDescription::GenerateGeometryCache()
 {
+	if (!bIsGeometryCacheOutputSupported)
+	{
+		const FText Title = LOCTEXT("DataflowEditor_GenerateGeometryCache_Title", "Dataflow Editor");
+		const FText Message = LOCTEXT("DataflowEditor_GenerateGeometryCache_Message", "Writing to a geometry cache is not supported for this type of asset");
+		constexpr float MessageDuration = 5.f;
+		DataflowSimulationScene::Private::ShowErrorToastMessage(Title, Message, MessageDuration);
+
+		return;
+	}
+
 	SimulationScene->ResetSimulationScene();
 	SimulationScene->CreateSimulationScene();
 	const int32 NumFrames = SimulationScene->GetNumFrames();
@@ -606,6 +691,16 @@ namespace UE::Dataflow::Private
 
 void UDataflowSimulationSceneDescription::NewGeometryCache()
 {
+	if (!bIsGeometryCacheOutputSupported)
+	{
+		const FText Title = LOCTEXT("DataflowEditor_NewGeometryCache_Title", "Dataflow Editor");
+		const FText Message = LOCTEXT("DataflowEditor_NewGeometryCache_Message", "Writing to a geometry cache is not supported for this type of asset");
+		constexpr float MessageDuration = 5.f;
+		DataflowSimulationScene::Private::ShowErrorToastMessage(Title, Message, MessageDuration);
+
+		return;
+	}
+
 	const UObject* const NamingAsset = CacheAsset? CacheAsset.Get() : nullptr;
 	GeometryCacheAsset = UE::Dataflow::Private::NewGeometryCacheDialog(NamingAsset);
 }

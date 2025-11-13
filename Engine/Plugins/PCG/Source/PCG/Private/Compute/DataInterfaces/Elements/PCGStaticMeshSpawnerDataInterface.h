@@ -5,15 +5,13 @@
 #include "Compute/DataInterfaces/PCGComputeDataInterface.h"
 #include "ComputeFramework/ComputeDataProvider.h"
 
-#include "Components/PCGProceduralISMComponent.h"
+#include "Components/PCGProceduralISMComponentDescriptor.h"
 
 #include "PCGStaticMeshSpawnerDataInterface.generated.h"
 
 class FPCGStaticMeshSpawnerDataInterfaceParameters;
-class UPCGStaticMeshSpawnerSettings;
-class UPCGSettings;
-class UPCGStaticMeshSpawnerKernel;
 struct FPCGContext;
+struct FStreamableHandle;
 
 /** Data Interface to marshal Static Mesh Spawner settings to the GPU. */
 UCLASS(ClassGroup = (Procedural))
@@ -48,7 +46,7 @@ public:
 
 	void CreatePrimitiveDescriptors(FPCGContext* InContext, UPCGDataBinding* InBinding);
 
-	/** Setup Procedural ISMCs. Returns true if at least one component was set up. */
+	/** Setup primitives. Returns true if at least one component was set up. */
 	virtual bool SetupPrimitives(FPCGContext* InContext, UPCGDataBinding* InBinding);
 
 public:
@@ -91,12 +89,13 @@ public:
 
 	bool bStaticMeshesLoaded = false;
 
-	int32 NumPrimitivesProcessed = 0;
-
 	bool bPrimitivesSetUp = false;
 
 	/** Number of primitives created during primitive setup. */
 	int32 NumPrimitivesSetup = 0;
+
+	/** Keeps loaded objects alive. */
+	TSharedPtr<FStreamableHandle> LoadHandle;
 };
 
 class FPCGStaticMeshSpawnerDataProviderProxy : public FComputeDataProviderRenderProxy

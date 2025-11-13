@@ -192,6 +192,8 @@ protected:
 	FGeometryCollectionMeshDescription MeshDescription;
 	FMaterialRelevance MaterialRelevance;
 
+	FBoxSphereBounds PreSkinnedBounds;
+
 	FGeometryCollectionVertexFactory VertexFactory;
 	const bool bUseShaderBoneTransform;
 	const bool bSupportsTripleBufferVertexUpload;
@@ -241,8 +243,6 @@ class FGeometryCollectionSceneProxy final : public FPrimitiveSceneProxy, private
 	TSharedPtr<FGeometryCollection, ESPMode::ThreadSafe> GeometryCollection;
 
 	FCollisionResponseContainer CollisionResponse;
-
-	FBoxSphereBounds PreSkinnedBounds;
 
 	bool bRenderResourcesCreated = false;
 
@@ -319,6 +319,7 @@ public:
 	// FPrimitiveSceneProxy interface.
 	virtual void CreateRenderThreadResources(FRHICommandListBase& RHICmdList) override;
 	virtual void DestroyRenderThreadResources() override;
+	virtual void GetPreSkinnedLocalBounds(FBoxSphereBounds& OutBounds) const override;
 	virtual SIZE_T GetTypeHash() const override;
 	virtual FPrimitiveViewRelevance	GetViewRelevance(const FSceneView* View) const override;
 	virtual void GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector) const override;
@@ -331,9 +332,8 @@ public:
 	uint32 GetAllocatedSize() const;
 
 	// FSceneProxyBase interface.
-	virtual void GetNaniteResourceInfo(uint32& ResourceID, uint32& HierarchyOffset, uint32& AssemblyTransformOffset, uint32& ImposterIndex) const override;
-
 	virtual Nanite::FResourceMeshInfo GetResourceMeshInfo() const override;
+	virtual Nanite::FResourcePrimitiveInfo GetResourcePrimitiveInfo() const override;
 
 	/** Called on render thread to setup dynamic geometry for rendering */
 	void SetDynamicData_RenderThread(FRHICommandListBase& RHICmdList, FGeometryCollectionDynamicData* NewDynamicData, const FMatrix &PrimitiveLocalToWorld);
@@ -376,9 +376,6 @@ protected:
 		uint32 HierarchyOffset;
 	};
 	TArray<FGeometryNaniteData> GeometryNaniteData;
-
-	uint32 NaniteResourceID = INDEX_NONE;
-	uint32 NaniteHierarchyOffset = INDEX_NONE;
 
 	uint32 bCastShadow : 1;
 	uint32 bReverseCulling : 1;

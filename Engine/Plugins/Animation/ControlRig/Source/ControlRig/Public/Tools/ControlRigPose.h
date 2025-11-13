@@ -147,14 +147,21 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Pose")
 	UE_API void ReplaceControlName(const FName& CurrentName, const FName& NewName);
 
+	UE_DEPRECATED(5.7, "Function is no longer needed.")
+	UFUNCTION(BlueprintCallable, Category = "Pose")
+	void SetUpMirrorMatchTable(UControlRig* InControlRig){};
+
+
 	UFUNCTION(BlueprintPure, Category = "Pose")
-	UE_API bool DoesMirrorMatch(UControlRig* ControlRig, const FName& ControlName) const;
+	UE_API bool DoesMirrorMatch(UControlRig* ControlRig, const FName& ControlName);
 
 	UE_API void BlendWithInitialPoses(FControlRigControlPose& InitialPose, UControlRig* ControlRig, bool bDoKey, bool bdoMirror, float BlendValue, bool bDoAdditive = false);
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Pose")
 	FControlRigControlPose Pose;
 
+private:
+	FControlRigPoseMirrorTable MirrorMatchTable;
 };
 
 #undef UE_API

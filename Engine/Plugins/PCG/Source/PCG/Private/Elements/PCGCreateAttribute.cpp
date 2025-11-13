@@ -54,19 +54,6 @@ namespace PCGCreateAttribute
 	}
 }
 
-EPCGDataType UPCGAddAttributeSettings::GetCurrentPinTypes(const UPCGPin* InPin) const
-{
-	check(InPin);
-	if (!InPin->IsOutputPin())
-	{
-		return Super::GetCurrentPinTypes(InPin);
-	}
-
-	// Output pin narrows to union of inputs on first pin
-	const EPCGDataType PrimaryInputType = GetTypeUnionOfIncidentEdges(PCGPinConstants::DefaultInputLabel);
-	return (PrimaryInputType != EPCGDataType::None) ? PrimaryInputType : EPCGDataType::Param; // No input (None) means param.
-}
-
 #if WITH_EDITOR
 bool UPCGAddAttributeSettings::IsPinUsedByNodeExecution(const UPCGPin* InPin) const
 {
@@ -282,7 +269,9 @@ TArray<FPCGPinProperties> UPCGCreateAttributeSetSettings::InputPinProperties() c
 TArray<FPCGPinProperties> UPCGCreateAttributeSetSettings::OutputPinProperties() const
 {
 	TArray<FPCGPinProperties> PinProperties;
-	PinProperties.Emplace(PCGPinConstants::DefaultOutputLabel, EPCGDataType::Param);
+	FPCGPinProperties& Pin = PinProperties.Emplace_GetRef(PCGPinConstants::DefaultOutputLabel, EPCGDataType::Param);
+
+	Pin.AllowedTypes.CustomSubtype = static_cast<int32>(AttributeTypes.Type);
 
 	return PinProperties;
 }
@@ -352,16 +341,28 @@ bool UPCGCreateAttributeSetSettings::ConvertNode(const FPCGPreconfiguredInfo& Co
 				check(UserParametersStruct->IsPropertyNameValid(PropertyName));
 
 				FPropertyBagPropertyDesc PropertyDesc = PCGPropertyHelpers::CreatePropertyBagDescWithMetadataType(PropertyName, AttributeTypes.Type);
-				Graph->AddUserParameters({PropertyDesc});
-				const FPropertyBagPropertyDesc* Desc = UserParametersStruct->FindPropertyDescByName(PropertyName);
-				check(Desc);
 
-				// Update the generated node with the new user parameter
-				UPCGUserParameterGetSettings* Settings = CastChecked<UPCGUserParameterGetSettings>(NodeConverter.GetGeneratedSettings());
-				Settings->PropertyName = Desc->Name;
-				Settings->PropertyGuid = Desc->ID;
+				const EPropertyBagAlterationResult Result = Graph->AddUserParameters({PropertyDesc});
+				if (Result != EPropertyBagAlterationResult::Success)
+				{
+					PCGGraphParameter::Helpers::LogGraphParamNamingErrors(PropertyName, Result);
+					return false;
+				}
 
-				AttributeTypes.Dispatcher([PropertyName, Graph]<typename T>(T&& Value) { Graph->SetGraphParameter(PropertyName, std::forward<T>(Value)); });
+				if (const FPropertyBagPropertyDesc* Desc = UserParametersStruct->FindPropertyDescByName(PropertyName))
+				{
+					// Update the generated node with the new user parameter
+					UPCGUserParameterGetSettings* Settings = CastChecked<UPCGUserParameterGetSettings>(NodeConverter.GetGeneratedSettings());
+					Settings->PropertyName = Desc->Name;
+					Settings->PropertyGuid = Desc->ID;
+					AttributeTypes.Dispatcher([PropertyName, Graph]<typename T>(T&& Value) { Graph->SetGraphParameter(PropertyName, std::forward<T>(Value)); });
+				}
+				else
+				{
+					// This should never trigger, but keep it a soft assert just in case.
+					UE_LOG(LogPCG, Error, TEXT("Could not create a unique graph parameter with name '%s'."), *PropertyName.ToString());
+					return ensure(false);
+				}
 			}
 
 			NodeConverter.ApplyStructural();

@@ -14,6 +14,14 @@ class UMaterialFunctionInterface;
 class UMaterialExpressionMaterialFunctionCall;
 struct FMaterialParameterInfo;
 
+/**
+* These defines are for tracking the required number of inputs / outputs for blends rather than the values being
+* hard coded throughout the layer functions and expressions code
+*/
+constexpr int8 AcceptableNumLayerMAInputs = 1;
+constexpr int8 AcceptableNumBlendMAInputs = 2;
+constexpr int8 AcceptableNumLayerBlendMAOutputs = 1;
+
 UCLASS(hidecategories=Object, MinimalAPI)
 class UMaterialExpressionMaterialAttributeLayers : public UMaterialExpression
 {
@@ -88,12 +96,13 @@ class UMaterialExpressionMaterialAttributeLayers : public UMaterialExpression
 	//~ Begin UObject Interface
 
 #if WITH_EDITOR
-	ENGINE_API void RebuildLayerGraph(bool bReportErrors);
+	ENGINE_API virtual void RebuildLayerGraph(bool bReportErrors);
 	ENGINE_API void OverrideLayerGraph(const FMaterialLayersFunctions* OverrideLayers);
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR
-	bool ValidateLayerConfiguration(FMaterialCompiler* Compiler, bool bReportErrors);
+	static void LogError(FMaterialCompiler* Compiler, const TCHAR* Format, ...);
+	virtual bool ValidateLayerConfiguration(FMaterialCompiler* Compiler, bool bReportErrors);
 #endif // WITH_EDITOR
 
 #if WITH_EDITORONLY_DATA
@@ -112,12 +121,11 @@ class UMaterialExpressionMaterialAttributeLayers : public UMaterialExpression
 	virtual bool IsInputConnectionRequired(int32 InputIndex) const override {return false;}
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
 	virtual bool IsResultMaterialAttributes(int32 OutputIndex) override {return true;}
-	virtual bool IsResultSubstrateMaterial(int32 OutputIndex) override;
-	virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(class FMaterialCompiler* Compiler, class UMaterialExpression* Parent, int32 OutputIndex) override;
+	virtual bool IsResultSubstrateMaterial(int32 OutputIndex) override {return false;}
 #endif
 	//~ End UMaterialExpression Interface
 
-private:
+protected:
 	/** Internal pointer to parameter-driven layer graph */
 	const FMaterialLayersFunctions* ParamLayers = nullptr;
 };

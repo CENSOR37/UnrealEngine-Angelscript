@@ -13,6 +13,7 @@
 #include "Providers/NavigationToolProvider.h"
 #include "SequenceNavigatorLog.h"
 #include "SequencerSettings.h"
+#include "SequencerToolMenuContext.h"
 
 namespace UE::SequenceNavigator
 {
@@ -421,13 +422,29 @@ void FNavigationToolExtender::AddSequencerToolBarExtension(const FNavigationTool
 
 	FToolMenuSection& NavigationToolSection = ToolMenu->FindOrAddSection(TEXT("NavigationTool"));
 
-	FToolMenuEntry ToggleTabVisibleEntry = FToolMenuEntry::InitToolBarButton(
-		FNavigationToolCommands::Get().ToggleToolTabVisible,
-		TAttribute<FText>(), TAttribute<FText>(),
-		FSlateIcon(FNavigationToolStyle::Get().GetStyleSetName(), TEXT("Icon.ToolBar")));
-	ToggleTabVisibleEntry.SetCommandList(InToolInstance.Instance->GetBaseCommandList());
-	ToggleTabVisibleEntry.StyleNameOverride = TEXT("SequencerToolbar");
-	NavigationToolSection.AddEntry(ToggleTabVisibleEntry);
+	NavigationToolSection.AddDynamicEntry(TEXT("NavigationTool")
+		, FNewToolMenuSectionDelegate::CreateLambda([ToolId, ToolInstance = InToolInstance](FToolMenuSection& InSection)
+		{
+			USequencerToolMenuContext* const ContextObject = InSection.FindContext<USequencerToolMenuContext>();
+			if (!ContextObject)
+			{
+				return;
+			}
+
+			const TSharedPtr<ISequencer> Sequencer = ContextObject->WeakSequencer.Pin();
+			if (Sequencer.IsValid() && !AnyProviderSupportsSequencer(ToolId, *Sequencer.Get()))
+			{
+				return;
+			}
+
+			FToolMenuEntry ToggleTabVisibleEntry = FToolMenuEntry::InitToolBarButton(
+				FNavigationToolCommands::Get().ToggleToolTabVisible,
+				TAttribute<FText>(), TAttribute<FText>(),
+				FSlateIcon(FNavigationToolStyle::Get().GetStyleSetName(), TEXT("Icon.ToolBar")));
+			ToggleTabVisibleEntry.SetCommandList(ToolInstance.Instance->GetBaseCommandList());
+			ToggleTabVisibleEntry.StyleNameOverride = TEXT("SequencerToolbar");
+			InSection.AddEntry(ToggleTabVisibleEntry);
+		}));
 }
 
 void FNavigationToolExtender::RemoveSequencerToolBarExtension(const FNavigationToolInstance& InToolInstance)
@@ -473,7 +490,7 @@ bool FNavigationToolExtender::AnyProviderSupportsSequencer(const FName InToolId,
 	return bSupportsSequencer;
 }
 
-FSlateIcon FNavigationToolExtender::FindOverrideIcon(TSharedPtr<const FNavigationToolItem> InItem)
+FSlateIcon FNavigationToolExtender::FindOverrideIcon(const FNavigationToolViewModelPtr& InItem)
 {
 	if (const TSharedPtr<INavigationToolIconCustomization> CustomizationToUse = Get().GetCustomizationForItem(InItem))
 	{
@@ -482,10 +499,10 @@ FSlateIcon FNavigationToolExtender::FindOverrideIcon(TSharedPtr<const FNavigatio
 	return FSlateIcon();
 }
 
-void FNavigationToolExtender::RegisterOverridenIcon_Internal(const FNavigationToolItemTypeId& InItemTypeId, const TSharedRef<INavigationToolIconCustomization>& InIconCustomization)
+void FNavigationToolExtender::RegisterOverridenIcon_Internal(const Sequencer::FViewModelTypeID& InItemTypeId, const TSharedRef<INavigationToolIconCustomization>& InIconCustomization)
 {
 	FIconCustomizationKey Key;
-	Key.ItemTypeId = InItemTypeId;
+	Key.ItemTypeId = InItemTypeId.GetTypeID();
 	Key.CustomizationSpecializationIdentifier = InIconCustomization->GetToolItemIdentifier();
 
 	if (!IconRegistry.Contains(Key))
@@ -494,16 +511,17 @@ void FNavigationToolExtender::RegisterOverridenIcon_Internal(const FNavigationTo
 	}
 }
 
-void FNavigationToolExtender::UnregisterOverriddenIcon_Internal(const FNavigationToolItemTypeId& InItemTypeId, const FName& InSpecializationIdentifier)
+void FNavigationToolExtender::UnregisterOverriddenIcon_Internal(const Sequencer::FViewModelTypeID& InItemTypeId, const FName& InSpecializationIdentifier)
 {
 	FIconCustomizationKey Key;
-	Key.ItemTypeId = InItemTypeId;
+	Key.ItemTypeId = InItemTypeId.GetTypeID();
 	Key.CustomizationSpecializationIdentifier = InSpecializationIdentifier;
 
 	IconRegistry.Remove(Key);
 }
 
-TSharedPtr<INavigationToolIconCustomization> FNavigationToolExtender::GetCustomizationForItem(const TSharedPtr<const FNavigationToolItem>& InItem) const
+TSharedPtr<INavigationToolIconCustomization> FNavigationToolExtender::GetCustomizationForItem(
+	const FNavigationToolViewModelPtr& InItem) const
 {
 	if (!InItem.IsValid())
 	{
@@ -513,7 +531,7 @@ TSharedPtr<INavigationToolIconCustomization> FNavigationToolExtender::GetCustomi
 	// There is always going to be just one icon customization that supports the item since it checks specifically for the SupportCustomization
 	for (const TPair<FIconCustomizationKey, TSharedPtr<INavigationToolIconCustomization>>& IconCustomization : IconRegistry)
 	{
-		if (IconCustomization.Key.ItemTypeId == InItem->GetTypeId()
+		if (IconCustomization.Key.ItemTypeId == InItem.AsModel()->GetTypeTable().GetTypeID()
 			&& IconCustomization.Value->HasOverrideIcon(InItem))
 		{
 			return IconCustomization.Value;

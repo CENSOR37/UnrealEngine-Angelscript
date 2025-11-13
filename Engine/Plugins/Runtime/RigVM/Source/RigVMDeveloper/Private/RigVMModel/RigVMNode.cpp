@@ -12,6 +12,8 @@
 #include "RigVMUserWorkflowRegistry.h"
 #include "Logging/LogScopedVerbosityOverride.h"
 #include "Algo/Count.h"
+#include "Styling/AppStyle.h"
+#include "Textures/SlateIcon.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RigVMNode)
 
@@ -24,8 +26,9 @@ URigVMNode::URigVMNode()
 , Position(FVector2D::ZeroVector)
 , Size(FVector2D::ZeroVector)
 , NodeColor(FLinearColor::White)
-, bHasBreakpoint(false)
-, bHaltedAtThisNode(false)
+, NodeColorType(ERigVMNodeColorType::FromMetadata)
+, bHasEarlyExitMarker(false)
+, bIsExcludedByEarlyExit(false)
 , NodeVersion(0)
 #if WITH_EDITOR
 , ProfilingHash(0)
@@ -528,6 +531,10 @@ URigVMPin* URigVMNode::FindPin(const FString& InPinPath) const
 
 	for (URigVMPin* Pin : GetPins())
 	{
+		if (Pin == nullptr)
+		{
+			continue;
+		}
 		if (Pin->NameEquals(Left, true))
 		{
 			if (Right.IsEmpty())
@@ -542,6 +549,10 @@ URigVMPin* URigVMNode::FindPin(const FString& InPinPath) const
 	{
 		for (URigVMPin* Pin : OrphanedPins)
 		{
+			if (Pin == nullptr)
+			{
+				continue;
+			}
 			if (Pin->GetName() == InPinPath)
 			{
 				return Pin;
@@ -659,6 +670,16 @@ const FString& URigVMNode::GetNodeTitleRaw() const
 	return NodeTitle;
 }
 
+FString URigVMNode::GetNodeSubTitle() const
+{
+	return FString();
+}
+
+bool URigVMNode::SupportsRenaming() const
+{
+	return false;
+}
+
 FVector2D URigVMNode::GetPosition() const
 {
 	return Position;
@@ -672,6 +693,12 @@ FVector2D URigVMNode::GetSize() const
 FLinearColor URigVMNode::GetNodeColor() const
 {
 	return NodeColor;
+}
+
+FSlateIcon URigVMNode::GetNodeIcon() const
+{
+	static FSlateIcon FunctionIcon(FAppStyle::GetAppStyleSetName(), "Kismet.AllClasses.FunctionIcon");
+	return FunctionIcon;
 }
 
 FText URigVMNode::GetToolTipText() const
@@ -715,10 +742,18 @@ void URigVMNode::IncrementVersion()
 
 bool URigVMNode::IsSelected() const
 {
-	URigVMGraph* Graph = GetGraph();
-	if (Graph)
+	if (const URigVMGraph* Graph = GetGraph())
 	{
 		return Graph->IsNodeSelected(GetFName());
+	}
+	return false;
+}
+
+bool URigVMNode::IsHighlighted() const
+{
+	if (const URigVMGraph* Graph = GetGraph())
+	{
+		return Graph->IsNodeHighlighted(GetFName());
 	}
 	return false;
 }
@@ -1053,6 +1088,25 @@ FName URigVMNode::GetDisplayNameForStructMember(const URigVMPin* InPin)
 					if(!DisplayNameText.IsEmpty())
 					{
 						return *DisplayNameText.ToString();
+					}
+				}
+				else
+				{
+					// Possible the pin was programmatically generated from the trait's shared struct
+					TSharedPtr<FStructOnScope> TraitScope = InPin->GetTraitInstance();
+					if(TraitScope.IsValid())
+					{
+						const FRigVMTrait* VMTrait = (FRigVMTrait*)TraitScope->GetStructMemory();
+						Struct = VMTrait->GetTraitSharedDataStruct();
+						Property = Struct != nullptr ? Struct->FindPropertyByName(InPin->GetFName()) : nullptr;
+						if(Property)
+						{
+							const FText DisplayNameText = Property->GetDisplayNameText();
+							if(!DisplayNameText.IsEmpty())
+							{
+								return *DisplayNameText.ToString();
+							}
+						}
 					}
 				}
 			}
@@ -1390,6 +1444,38 @@ TArray<FRigVMUserWorkflow> URigVMNode::GetSupportedWorkflows(ERigVMUserWorkflowT
 		Struct = UnitNode->GetScriptStruct();
 	}
 	return URigVMUserWorkflowRegistry::Get()->GetWorkflows(InType, Struct, InSubject);
+}
+
+bool URigVMNode::HasEarlyExitMarker() const
+{
+	return bHasEarlyExitMarker;
+}
+
+void URigVMNode::SetHasEarlyExitMarker(const bool bValue)
+{
+	if (bHasEarlyExitMarker == bValue)
+	{
+		return;
+	}
+	bHasEarlyExitMarker = bValue;
+
+	URigVMGraph* Graph = GetGraph();
+	if (Graph == nullptr)
+	{
+		return;
+	}
+
+	Graph->Notify(ERigVMGraphNotifType::NodeEarlyExitChanged, this);
+}
+
+bool URigVMNode::IsExcludedByEarlyExit() const
+{
+	return bIsExcludedByEarlyExit;
+}
+
+void URigVMNode::SetIsExcludedByEarlyExit(bool bIsExcluded)
+{
+	bIsExcludedByEarlyExit = bIsExcluded;
 }
 
 bool URigVMNode::IsAggregate() const

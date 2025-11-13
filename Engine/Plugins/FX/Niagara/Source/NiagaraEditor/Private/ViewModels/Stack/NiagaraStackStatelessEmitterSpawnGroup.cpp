@@ -12,11 +12,14 @@
 #include "Stateless/NiagaraStatelessEmitter.h"
 #include "Stateless/NiagaraStatelessModule.h"
 #include "Styling/AppStyle.h"
+#include "ViewModels/NiagaraParameterPanelViewModel.h"
 #include "ViewModels/NiagaraSystemSelectionViewModel.h"
 #include "ViewModels/NiagaraSystemViewModel.h"
 #include "ViewModels/Stack/NiagaraStackItemPropertyHeaderValueShared.h"
 #include "ViewModels/Stack/NiagaraStackObject.h"
 #include "NiagaraClipboard.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraStackStatelessEmitterSpawnGroup)
 
 #define LOCTEXT_NAMESPACE "NiagaraEmitterStatelessSpawnGroup"
 
@@ -109,6 +112,7 @@ public:
 	virtual TOptional<FNiagaraFavoritesActionData> GetFavoritesData() const override { return TOptional<FNiagaraFavoritesActionData>(); }
 	virtual bool IsInLibrary() const override { return true; }
 	virtual FNiagaraActionSourceData GetSourceData() const override { return FNiagaraActionSourceData(); }
+	virtual TOptional<FSoftObjectPath> GetPreviewMoviePath() const override { return {}; }
 
 private:
 	ENiagaraStatelessSpawnInfoType SpawnInfoType;
@@ -379,6 +383,32 @@ void UNiagaraStackStatelessEmitterSpawnItem::GetHeaderValueHandlers(TArray<TShar
 	}
 }
 
+const UNiagaraStackEntry::FCollectedUsageData& UNiagaraStackStatelessEmitterSpawnItem::GetCollectedUsageData() const
+{
+	if (CachedCollectedUsageData.IsSet() == false)
+	{
+		CachedCollectedUsageData = FCollectedUsageData();
+
+		INiagaraParameterPanelViewModel* ParamVM = GetSystemViewModel()->GetParameterPanelViewModel();
+		FNiagaraStatelessSpawnInfo* SpawnInfo = GetSpawnInfo();
+		if (SpawnInfo && ParamVM)
+		{
+			FNiagaraDistributionBase::ForEachParameterBinding(
+				FNiagaraStatelessSpawnInfo::StaticStruct(),
+				SpawnInfo,
+				[this, &ParamVM](const FNiagaraVariableBase& Variable)
+				{
+					if (ParamVM->IsVariableSelected(Variable))
+					{
+						CachedCollectedUsageData.GetValue().bHasReferencedParameterRead = true;
+					}
+				}
+			);
+		}
+	}
+
+	return CachedCollectedUsageData.GetValue();
+}
 void UNiagaraStackStatelessEmitterSpawnItem::RefreshChildrenInternal(const TArray<UNiagaraStackEntry*>& CurrentChildren, TArray<UNiagaraStackEntry*>& NewChildren, TArray<FStackIssue>& NewIssues)
 {
 	Super::RefreshChildrenInternal(CurrentChildren, NewChildren, NewIssues);

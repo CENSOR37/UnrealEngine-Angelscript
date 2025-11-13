@@ -16,7 +16,7 @@
 #include "K2Node_VariableGet.h"
 #include "RigVMBlueprintUtils.h"
 #include "ControlRigModularRigCommands.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "Graph/ControlRigGraph.h"
 #include "Graph/ControlRigGraphNode.h"
 #include "Graph/ControlRigGraphSchema.h"
@@ -72,17 +72,17 @@ const FName SModularRigModel::ContextMenuName = TEXT("ControlRigEditor.ModularRi
 SModularRigModel::~SModularRigModel()
 {
 	IControlRigBaseEditor* Editor = ControlRigEditor.IsValid() ? ControlRigEditor.Pin().Get() : nullptr;
-	OnEditorClose(Editor, ControlRigBlueprint.Get());
+	OnEditorClose(Editor, ControlRigBlueprint.GetObject());
 }
 
 void SModularRigModel::Construct(const FArguments& InArgs, TSharedRef<IControlRigBaseEditor> InControlRigEditor)
 {
 	ControlRigEditor = InControlRigEditor;
 
-	ControlRigBlueprint = ControlRigEditor.Pin()->GetControlRigBlueprint();
+	ControlRigBlueprint = ControlRigEditor.Pin()->GetControlRigAssetInterface();
 
-	ControlRigBlueprint->OnRefreshEditor().AddRaw(this, &SModularRigModel::HandleRefreshEditorFromBlueprint);
-	ControlRigBlueprint->OnSetObjectBeingDebugged().AddRaw(this, &SModularRigModel::HandleSetObjectBeingDebugged);
+	ControlRigBlueprint->GetRigVMAssetInterface()->OnRefreshEditor().AddRaw(this, &SModularRigModel::HandleRefreshEditorFromBlueprint);
+	ControlRigBlueprint->GetRigVMAssetInterface()->OnSetObjectBeingDebugged().AddRaw(this, &SModularRigModel::HandleSetObjectBeingDebugged);
 	ControlRigBlueprint->OnModularRigPreCompiled().AddRaw(this, &SModularRigModel::HandlePreCompileModularRigs);
 	ControlRigBlueprint->OnModularRigCompiled().AddRaw(this, &SModularRigModel::HandlePostCompileModularRigs);
 
@@ -244,7 +244,7 @@ void SModularRigModel::Construct(const FArguments& InArgs, TSharedRef<IControlRi
 	}
 }
 
-void SModularRigModel::OnEditorClose(IControlRigBaseEditor* InEditor, UControlRigBlueprint* InBlueprint)
+void SModularRigModel::OnEditorClose(IControlRigBaseEditor* InEditor, FControlRigAssetInterfacePtr InBlueprint)
 {
 	if (InEditor)
 	{
@@ -256,8 +256,8 @@ void SModularRigModel::OnEditorClose(IControlRigBaseEditor* InEditor, UControlRi
 
 	if (InBlueprint)
 	{
-		InBlueprint->OnRefreshEditor().RemoveAll(this);
-		InBlueprint->OnSetObjectBeingDebugged().RemoveAll(this);
+		InBlueprint->GetRigVMAssetInterface()->OnRefreshEditor().RemoveAll(this);
+		InBlueprint->GetRigVMAssetInterface()->OnSetObjectBeingDebugged().RemoveAll(this);
 		InBlueprint->OnModularRigPreCompiled().RemoveAll(this);
 		InBlueprint->OnModularRigCompiled().RemoveAll(this);
 		if(UModularRigController* ModularRigController = InBlueprint->GetModularRigController())
@@ -407,11 +407,11 @@ TArray<FString> SModularRigModel::GetSelectedKeys() const
 }
 
 
-void SModularRigModel::HandlePreCompileModularRigs(URigVMBlueprint* InBlueprint)
+void SModularRigModel::HandlePreCompileModularRigs(FRigVMAssetInterfacePtr InBlueprint)
 {
 }
 
-void SModularRigModel::HandlePostCompileModularRigs(URigVMBlueprint* InBlueprint)
+void SModularRigModel::HandlePostCompileModularRigs(FRigVMAssetInterfacePtr InBlueprint)
 {
 	if(!bKeepCurrentEditedConnectors)
 	{
@@ -431,7 +431,7 @@ void SModularRigModel::HandlePostCompileModularRigs(URigVMBlueprint* InBlueprint
 	}
 }
 
-void SModularRigModel::HandleRefreshEditorFromBlueprint(URigVMBlueprint* InBlueprint)
+void SModularRigModel::HandleRefreshEditorFromBlueprint(FRigVMAssetInterfacePtr InBlueprint)
 {
 	RefreshTreeView();
 }
@@ -891,7 +891,7 @@ void SModularRigModel::HandleDeleteModules(const TArray<FName>& InModuleNames)
 	}
 }
 
-void SModularRigModel::HandleReparentModules(const TArray<FName>& InModuleNames, const FName& InParentModuleName)
+void SModularRigModel::HandleReparentModules(const TArray<FName>& InModuleNames, const FName& InParentModuleName, int32 NewModuleIndex)
 {
 	if (ControlRigBlueprint.IsValid())
 	{
@@ -903,6 +903,10 @@ void SModularRigModel::HandleReparentModules(const TArray<FName>& InModuleNames,
 		for (const FName& ModuleName : InModuleNames)
 		{
 			Controller->ReparentModule(ModuleName, InParentModuleName);
+			if(NewModuleIndex != INDEX_NONE)
+			{
+				Controller->ReorderModule(ModuleName, NewModuleIndex);
+			}
 		}
 	}
 }
@@ -1091,7 +1095,7 @@ bool SModularRigModel::CanSwapModules() const
 				continue;
 			}
 			TSoftClassPtr<UControlRig> ModuleClass;
-			if (const FRigModuleReference* Module = ControlRigBlueprint->ModularRigModel.FindModule(SelectedItem->ModuleName))
+			if (const FRigModuleReference* Module = ControlRigBlueprint->GetModularRigModel().FindModule(SelectedItem->ModuleName))
 			{
 				if (Module->Class.IsValid())
 				{
@@ -1136,6 +1140,12 @@ void SModularRigModel::HandleSwapClassForModules()
 			}
 			return FName(NAME_None);
 		});
+
+		if (SelectedModuleNames.IsEmpty())
+		{
+			return;
+		}
+		
 		HandleSwapClassForModules(SelectedModuleNames);
 	}
 }
@@ -1145,13 +1155,13 @@ void SModularRigModel::HandleSwapClassForModules(const TArray<FName>& InModuleNa
 	TArray<FSoftObjectPath> ModulePaths;
 	Algo::Transform(InModuleNames, ModulePaths, [this](const FName& InModuleName)
 	{
-		FSoftObjectPath ModulePath(ControlRigBlueprint->GetPathName());
+		FSoftObjectPath ModulePath(ControlRigBlueprint.GetObject()->GetPathName());
 		ModulePath.SetSubPathString(InModuleName.ToString());
 		return ModulePath;
 	});
 
 	TSoftClassPtr<UControlRig> SourceClass = nullptr;
-	if (FRigModuleReference* Module = ControlRigBlueprint->ModularRigModel.FindModule(InModuleNames[0]))
+	if (FRigModuleReference* Module = ControlRigBlueprint->GetModularRigModel().FindModule(InModuleNames[0]))
 	{
 		SourceClass = Module->Class;
 	}
@@ -1161,7 +1171,11 @@ void SModularRigModel::HandleSwapClassForModules(const TArray<FName>& InModuleNa
 		return;
 	}
 
-	const FAssetData SourceAsset = UE::RigVM::Editor::Tools::FindAssetFromAnyPath(SourceClass.GetLongPackageName(), true);
+	FAssetData SourceAsset;
+	if (UPackage* Package = SourceClass->GetPackage())
+	{
+		SourceAsset = FAssetData(Package);
+	}
 	
 	SRigVMSwapAssetReferencesWidget::FArguments WidgetArgs;
 	FRigVMAssetDataFilter FilterModules = FRigVMAssetDataFilter::CreateLambda([](const FAssetData& AssetData)
@@ -1183,6 +1197,10 @@ void SModularRigModel::HandleSwapClassForModules(const TArray<FName>& InModuleNa
 			if (const UControlRigBlueprint* ModuleBlueprint = Cast<UControlRigBlueprint>(NewModuleAsset.GetAsset()))
 			{
 				NewModuleClass = ModuleBlueprint->GetRigVMBlueprintGeneratedClass();
+			}
+			else if (UControlRigBlueprintGeneratedClass* GeneratedClass = Cast<UControlRigBlueprintGeneratedClass>(NewModuleAsset.GetAsset()))
+			{
+				NewModuleClass = GeneratedClass;
 			}
 			if (NewModuleClass)
 			{
@@ -1395,6 +1413,7 @@ void SModularRigModel::OnModularRigModified(EModularRigNotification InNotif, con
 		case EModularRigNotification::ModuleRenamed:
 		case EModularRigNotification::ModuleRemoved:
 		case EModularRigNotification::ModuleReparented:
+		case EModularRigNotification::ModuleReordered:
 		case EModularRigNotification::ConnectionChanged:
 		case EModularRigNotification::ModuleConfigValueChanged:
 		case EModularRigNotification::ModuleShortNameChanged:
@@ -1563,10 +1582,32 @@ TOptional<EItemDropZone> SModularRigModel::OnCanAcceptDrop(const FDragDropEvent&
 {
 	const TOptional<EItemDropZone> InvalidDropZone;
 	TOptional<EItemDropZone> ReturnDropZone = DropZone;
+	int32 NewModuleIndex = INDEX_NONE;
 
-	if(DropZone == EItemDropZone::BelowItem && !TargetItem.IsValid())
+	if(DropZone == EItemDropZone::BelowItem || DropZone == EItemDropZone::AboveItem)
 	{
 		DropZone = EItemDropZone::OntoItem;
+		
+		if(TargetItem.IsValid())
+		{
+			TSharedPtr<FModularRigTreeElement> ChildTargetItem;
+			Swap(TargetItem, ChildTargetItem);
+			
+			if(ControlRigBlueprint.IsValid())
+			{
+				FModularRigModel& Model = ControlRigBlueprint.Get()->GetModularRigModel();
+				if(const FRigModuleReference* ChildModule = Model.FindModule(ChildTargetItem->ModuleName))
+				{
+					if(const FRigModuleReference* ParentModule = ChildModule->GetParentModule())
+					{
+						if(const TSharedPtr<FModularRigTreeElement> ParentItem = TreeView->FindElement(ParentModule->Name.ToString()))
+						{
+							TargetItem = ParentItem;
+						}
+					}
+				}
+			}
+		}
 	}
 	
 	if(DropZone != EItemDropZone::OntoItem)
@@ -1617,6 +1658,50 @@ TOptional<EItemDropZone> SModularRigModel::OnCanAcceptDrop(const FDragDropEvent&
 
 FReply SModularRigModel::OnAcceptDrop(const FDragDropEvent& DragDropEvent, EItemDropZone DropZone, TSharedPtr<FModularRigTreeElement> TargetItem)
 {
+	int32 NewModuleIndex = INDEX_NONE;
+	
+	if(DropZone == EItemDropZone::BelowItem || DropZone == EItemDropZone::AboveItem)
+	{
+		if(TargetItem.IsValid())
+		{
+			TSharedPtr<FModularRigTreeElement> ChildTargetItem;
+			Swap(TargetItem, ChildTargetItem);
+			
+			if(ControlRigBlueprint.IsValid())
+			{
+				FModularRigModel& Model = ControlRigBlueprint.Get()->GetModularRigModel();
+				if(const FRigModuleReference* ChildModule = Model.FindModule(ChildTargetItem->ModuleName))
+				{
+					TArray<FRigModuleReference*> Children;
+					if(const FRigModuleReference* ParentModule = ChildModule->GetParentModule())
+					{
+						Children = ParentModule->CachedChildren;
+						
+						if(const TSharedPtr<FModularRigTreeElement> ParentItem = TreeView->FindElement(ParentModule->Name.ToString()))
+						{
+							TargetItem = ParentItem;
+						}
+					}
+					else
+					{
+						Children = Model.RootModules;
+					}
+
+					for(int32 ChildIndex = 0; ChildIndex < Children.Num(); ChildIndex++)
+					{
+						if(Children[ChildIndex] == ChildModule)
+						{
+							NewModuleIndex = ChildIndex;
+							break;
+						}
+					}
+				}
+			}
+		}
+
+		DropZone = EItemDropZone::OntoItem;
+	}
+
 	FName ParentModuleName = NAME_None;
 	if (TargetItem.IsValid())
 	{
@@ -1642,24 +1727,26 @@ FReply SModularRigModel::OnAcceptDrop(const FDragDropEvent& DragDropEvent, EItem
 				continue;
 			}
 
-			UClass* AssetClass = AssetData.GetClass();
-			if (!AssetClass->IsChildOf(UControlRigBlueprint::StaticClass()))
-			{
-				continue;
-			}
-
 			if(UControlRigBlueprint* AssetBlueprint = Cast<UControlRigBlueprint>(AssetData.GetAsset()))
 			{
 				HandleNewItem(AssetBlueprint->GetControlRigClass(), ParentModuleName);
 			}
+			else if (UControlRigBlueprintGeneratedClass* GeneratedClass = Cast<UControlRigBlueprintGeneratedClass>(AssetData.GetAsset()))
+			{
+				HandleNewItem(GeneratedClass, ParentModuleName);
+			}
+			else
+			{
+				continue;
+			}
 		}
 
-		FReply::Handled();
+		return FReply::Handled();
 	}
 	else if(ModuleDragDropOperation)
 	{
 		const TArray<FName> ModuleNames = ModuleDragDropOperation->GetModules();
-		HandleReparentModules(ModuleNames, ParentModuleName);
+		HandleReparentModules(ModuleNames, ParentModuleName, NewModuleIndex);
 	}
 	
 	return FReply::Unhandled();

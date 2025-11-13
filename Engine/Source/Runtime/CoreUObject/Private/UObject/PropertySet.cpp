@@ -3,6 +3,7 @@
 #include "UObject/UnrealType.h"
 
 #include "Misc/ScopeExit.h"
+#include "UObject/ObjectInstancingGraph.h"
 #include "UObject/PropertyHelper.h"
 #include "UObject/UnrealTypePrivate.h"
 #include "UObject/UObjectThreadContext.h"
@@ -808,7 +809,7 @@ void FSetProperty::InstanceSubobjects(void* Data, void const* DefaultData, TNotN
 		return;
 	}
 
-	const bool bUsesDynamicInstancing = InstanceGraph && InstanceGraph->CanUseDynamicInstancing();
+	const bool bUsesDynamicInstancing = InOwner->GetClass()->ShouldUseDynamicSubobjectInstancing();
 	const bool bInstancedElement = ElementProp->ContainsInstancedObjectProperty() || bUsesDynamicInstancing;
 
 	if (!bInstancedElement)
@@ -838,6 +839,10 @@ void FSetProperty::InstanceSubobjects(void* Data, void const* DefaultData, TNotN
 			ElementProp->InstanceSubobjects(ElementPtr, nullptr, InOwner, InstanceGraph);
 		}
 	}
+
+
+	// Instancing keys will likely have invalidated the hash, so rehash
+	SetHelper.Rehash();
 }
 
 bool FSetProperty::SameType(const FProperty* Other) const
@@ -846,7 +851,7 @@ bool FSetProperty::SameType(const FProperty* Other) const
 	return Super::SameType(Other) && ElementProp && ElementProp->SameType(SetProp->ElementProp);
 }
 
-EConvertFromTypeResult FSetProperty::ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults)
+EConvertFromTypeResult FSetProperty::ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults)
 {
 	// Ar related calls in this function must be mirrored in FSetProperty::SerializeItem
 	FArchive& UnderlyingArchive = Slot.GetUnderlyingArchive();
@@ -1119,22 +1124,21 @@ bool FSetProperty::CanSerializeFromTypeName(UE::FPropertyTypeName Type) const
 
 EPropertyVisitorControlFlow FSetProperty::Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& /*Conmtext*/)> InFunc) const
 {
+	FScriptSetHelper SetHelper(this, Context.Data.PropertyData);
+
 	// Indicate in the path that this property contains inner properties
-	Context.Path.Top().bContainsInnerProperties = true;
+	Context.Path.Top().bContainsInnerProperties = SetHelper.Num() > 0;
 
 	EPropertyVisitorControlFlow RetVal = Super::Visit(Context, InFunc);
 
 	if (RetVal == EPropertyVisitorControlFlow::StepInto)
 	{
 		checkf(ElementProp, TEXT("Expecting a valid inner property type"));
-		FScriptSetHelper SetHelper(this, Context.Data.PropertyData);
 
-		FPropertyVisitorScope Scope(Context.Path, FPropertyVisitorInfo(ElementProp));
 		for (FScriptSetHelper::FIterator It(SetHelper); It; ++It)
 		{
 			// visit element
-			Context.Path.Top().SetIndex(It.GetLogicalIndex(), EPropertyVisitorInfoType::ContainerIndex);
-
+			FPropertyVisitorScope Scope(Context.Path, FPropertyVisitorInfo(ElementProp, It.GetLogicalIndex(), EPropertyVisitorInfoType::ContainerIndex));
 			FPropertyVisitorContext SubContext = Context.VisitPropertyData(SetHelper.GetElementPtr(It));
 
 			RetVal = ElementProp->Visit(SubContext, InFunc);

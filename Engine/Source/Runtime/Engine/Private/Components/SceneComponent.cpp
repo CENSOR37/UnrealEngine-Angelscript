@@ -21,6 +21,7 @@
 #include "TransformStateStream.h"
 #include "TransformStateStreamImpl.h"
 #include "UnrealEngine.h"
+#include "Logging/StructuredLog.h"
 #include "Logging/MessageLog.h"
 #include "Net/UnrealNetwork.h"
 #include "ComponentUtils.h"
@@ -43,6 +44,8 @@
 #if UE_WITH_REMOTE_OBJECT_HANDLE
 #include "UObject/UObjectMigrationContext.h"
 #endif
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SceneComponent)
 
 #define LOCTEXT_NAMESPACE "SceneComponent"
 
@@ -114,6 +117,10 @@ USceneComponent::USceneComponent(const FObjectInitializer& ObjectInitializer /*=
 	SetVisibleFlag(true);
 	bAutoActivate = false;
 	SetShouldBeAttached(AttachParent != nullptr);
+
+#if WITH_EDITORONLY_DATA
+	bHiddenEdTemporary = false;
+#endif // WITH_EDITORONLY_DATA
 }
 
 #if WITH_EDITORONLY_DATA
@@ -465,7 +472,7 @@ static void UpdateAttachedIsEditorOnly(USceneComponent* ComponentThatChanged)
 	}
 }
 
-static bool SceneComponentNeedsLoadForTarget(USceneComponent const* SceneComponentObject, const ITargetPlatform* TargetPlatform)
+static bool SceneComponentNeedsLoadForTarget(USceneComponent const* SceneComponentObject, const ITargetPlatform* TargetPlatform, USceneComponent const* ParentThatWillBeCulled = nullptr)
 {
 	if(UDeviceProfile* DeviceProfile = UDeviceProfileManager::Get().FindProfile(TargetPlatform->IniPlatformName()))
 	{
@@ -479,26 +486,37 @@ static bool SceneComponentNeedsLoadForTarget(USceneComponent const* SceneCompone
 				// Check component's detail mode.
 				// If e.g. the component's detail mode is High and the platform detail is Medium,
 				// then we should cull it.
-				if((int32)SceneComponentObject->DetailMode > CVarDetailMode)
+				const bool bKeep = (int32)SceneComponentObject->DetailMode <= CVarDetailMode;
+				UE_CLOGFMT(bKeep && ParentThatWillBeCulled, LogSceneComponent, Display, 
+					"SceneComponent {ChildComponent} will not be culled because its detail mode {DetailMode} is less than the maximum detail mode for the target platform {PlatformMaxDetailMode}, "
+					"but its parent {ParentComponent} will be culled. Make sure that attached components have a detail mode equal or lower to their parent.", 
+					FSoftObjectPath(SceneComponentObject), SceneComponentObject->DetailMode, CVarDetailMode, FSoftObjectPath(ParentThatWillBeCulled));
+				if (!bKeep)
 				{
 					return false;
-				}
+				}					
 			}
 		}
 	}
 
-	return TargetPlatform->AllowsEditorObjects() || !SceneComponentObject->IsEditorOnly();
+	const bool bKeep = TargetPlatform->AllowsEditorObjects() || !SceneComponentObject->IsEditorOnly();
+	UE_CLOGFMT(bKeep && ParentThatWillBeCulled, LogSceneComponent, Display, 
+		"SceneComponent {ChildComponent} will not be culled because it is not marked editor-only, but its parent {ParentComponent} will be culled."
+		"Make sure that all attached children of editor-only components are also editor-only.", 
+		FSoftObjectPath(SceneComponentObject), FSoftObjectPath(ParentThatWillBeCulled));
+	return bKeep;
 }
 
-static bool CheckDescendantsAreAlsoCulledForTarget(USceneComponent const* SceneComponentObject, const ITargetPlatform* TargetPlatform)
+// Returns number of child components not culled
+static int32 CheckDescendantsAreAlsoCulledForTarget(USceneComponent const* SceneComponentObject, const ITargetPlatform* TargetPlatform)
 {
 	if (!ensure(SceneComponentObject != nullptr))
 	{
 		return 0;
 	}
 
-	TArray<USceneComponent*> AttachedChildren = SceneComponentObject->GetAttachChildren();
-
+	const TArray<USceneComponent*>& AttachedChildren = SceneComponentObject->GetAttachChildren();
+	int32 NumNotCulled = 0;
 	for (USceneComponent* ChildSceneComponent : AttachedChildren)
 	{
 		if (!ChildSceneComponent)
@@ -506,33 +524,34 @@ static bool CheckDescendantsAreAlsoCulledForTarget(USceneComponent const* SceneC
 			continue;
 		}
 
-		UE_LOG(LogSceneComponent, Display, TEXT("Checking attached component %s for culling"), *GetPathNameSafe(ChildSceneComponent));
-		if (SceneComponentNeedsLoadForTarget(ChildSceneComponent, TargetPlatform))
+		UE_LOGFMT(LogSceneComponent, Verbose, "Checking attached component {ChildComponent} for culling", FSoftObjectPath(ChildSceneComponent));
+		if (SceneComponentNeedsLoadForTarget(ChildSceneComponent, TargetPlatform, /* ParentThatWillBeCulled */ SceneComponentObject))
 		{
-			UE_LOG(LogSceneComponent, Display, TEXT("Scene component %s will not be culled"), *GetPathNameSafe(ChildSceneComponent));
-			return false;
+			UE_LOGFMT(LogSceneComponent, Verbose, "Scene component {ChildComponent} will not be culled", FSoftObjectPath(ChildSceneComponent));
+			NumNotCulled++;
 		}
 		else
 		{
-			UE_LOG(LogSceneComponent, Display, TEXT("Scene component %s will be culled"), *GetPathNameSafe(ChildSceneComponent));
+			UE_LOGFMT(LogSceneComponent, Verbose, "Scene component {ChildComponent} will be culled", FSoftObjectPath(ChildSceneComponent));
 		}
 	}
 
-	return true;
+	return NumNotCulled;
 }
 
 bool USceneComponent::NeedsLoadForTargetPlatform(const ITargetPlatform* TargetPlatform) const
 {
 	if(!SceneComponentNeedsLoadForTarget(this, TargetPlatform))
 	{
-		UE_LOG(LogSceneComponent, Display, TEXT("Scene component %s will be culled for target, checking children"), *GetPathName());
+		UE_LOGFMT(LogSceneComponent, Log, "Scene component {ParentComponent} will be culled for target, checking children", FSoftObjectPath(this));
 		// Also check whether any of our children are culled.
-		bool bDescendantsCulled = CheckDescendantsAreAlsoCulledForTarget(this, TargetPlatform);
+		int32 DescendantsNotCulled = CheckDescendantsAreAlsoCulledForTarget(this, TargetPlatform);
 
 		// Child not culled, so warn
-		if(!bDescendantsCulled)
+		if(DescendantsNotCulled != 0)
 		{
-			UE_LOG(LogSceneComponent, Warning, TEXT("Component %s not removed from client data because descendants were not also not removed."), *GetPathName());
+			UE_LOGFMT(LogSceneComponent, Warning, "Component {ParentComponent} not removed from client data because {NumNotCulled} descendants could not be removed. See prior warnings for details.",
+				FSoftObjectPath(this), DescendantsNotCulled);
 			return true;
 		}
 
@@ -2221,13 +2240,13 @@ void USceneComponent::SetupAttachment(class USceneComponent* InParent, FName InS
 {
 	if (InParent != AttachParent || InSocketName != AttachSocketName)
 	{
-		if (ensureMsgf(!bRegistered, TEXT("SetupAttachment should only be used to initialize AttachParent and AttachSocketName for a future AttachToComponent. Once a component is registered you must use AttachToComponent. Owner [%s], InParent [%s], InSocketName [%s]"), *GetPathNameSafe(GetOwner()), *GetNameSafe(InParent), *InSocketName.ToString()))
+		if (ensureMsgf(!bRegistered, TEXT("SetupAttachment should only be used to initialize AttachParent and AttachSocketName for a future AttachToComponent. Once a component is registered you must use AttachToComponent. Component [%s] Owner [%s], InParent [%s], InSocketName [%s]"), *GetFullName(), *GetPathNameSafe(GetOwner()), *GetNameSafe(InParent), *InSocketName.ToString()))
 		{
-			if (ensureMsgf(InParent != this, TEXT("Cannot attach a component to itself.")))
+			if (ensureMsgf(InParent != this, TEXT("Cannot attach component %s to itself."), *GetFullName()))
 			{
-				if (ensureMsgf(InParent == nullptr || !InParent->IsAttachedTo(this), TEXT("Setting up attachment would create a cycle.")))
+				if (ensureMsgf(InParent == nullptr || !InParent->IsAttachedTo(this), TEXT("Attaching %s to %s would create a cycle."), *GetFullName(), *InParent->GetFullName()))
 				{
-					if (ensureMsgf(AttachParent == nullptr || !AttachParent->AttachChildren.Contains(this), TEXT("SetupAttachment cannot be used once a component has already had AttachTo used to connect it to a parent.")))
+					if (ensureMsgf(AttachParent == nullptr || !AttachParent->AttachChildren.Contains(this), TEXT("SetupAttachment cannot be used once a component has already had AttachTo used to connect it to a parent. %s is already attached to %s"), *GetFullName(), *AttachParent->GetFullName()))
 					{
 						SetAttachParent(InParent);
 						SetAttachSocketName(InSocketName);
@@ -3480,7 +3499,7 @@ bool USceneComponent::ShouldRender() const
 	
 	const bool bShowInEditor = 
 #if WITH_EDITOR
-		GIsEditor ? (!Owner || !Owner->IsHiddenEd()) : false;
+		GIsEditor ? !bHiddenEdTemporary && (!Owner || !Owner->IsHiddenEd()) : false;
 #else
 		false;
 #endif
@@ -3507,7 +3526,7 @@ bool USceneComponent::CanEverRender() const
 
 	const bool bShowInEditor =
 #if WITH_EDITOR
-		GIsEditor ? (!Owner || !Owner->IsHiddenEd()) : false;
+		GIsEditor ? !bHiddenEdTemporary && (!Owner || !Owner->IsHiddenEd()) : false;
 #else
 		false;
 #endif
@@ -3651,6 +3670,19 @@ void USceneComponent::SetHiddenInGame(const bool bNewHiddenGame, const USceneCom
 		}
 	}
 }
+
+
+#if WITH_EDITOR
+void USceneComponent::SetIsTemporarilyHiddenInEditor(const bool bInIsHidden)
+{
+	if (bHiddenEdTemporary != bInIsHidden)
+	{
+		bHiddenEdTemporary = bInIsHidden;
+		MarkRenderStateDirty();
+	}
+}
+#endif // WITH_EDITOR
+
 
 void USceneComponent::ApplyWorldOffset(const FVector& InOffset, bool bWorldShift)
 {
@@ -3956,6 +3988,12 @@ void USceneComponent::Serialize(FArchive& Ar)
 	{
 		Ar << ComponentToWorld;
 		Ar << Bounds;
+		if (Ar.IsLoading())
+		{
+			// Freshen rotation cache (which would not have been serialized/copied), with our current transform
+			RelativeRotationCache.RotatorToQuat(RelativeRotation);
+			WorldRotationCache.QuatToRotator(ComponentToWorld.GetRotation());
+		}
 
 		AttachChildren.Append(RestoreChildren);
 		if (Ar.IsLoading() && !SceneComponentCVars::bAllowRemoteAttachedChildren)

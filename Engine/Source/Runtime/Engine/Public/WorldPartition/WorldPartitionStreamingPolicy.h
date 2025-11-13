@@ -181,6 +181,8 @@ private:
 		const bool bIsServerStreamingEnabled;
 		const bool bIsServerStreamingOutEnabled;
 		const bool bIsBlockingCausedByBadStreamingPerformance;
+		const bool bIsPlaybackEnabled;
+		const bool bMatchStarted;
 		const bool bShouldMergeStreamingSourceInfo;
 		const int32 PolicyUpdateStreamingStateEpoch;
 		const EWorldPartitionDataLayersLogicOperator DataLayersLogicOperator;
@@ -189,6 +191,7 @@ private:
 		const TSet<FName>& ServerDisallowedStreamingOutDataLayers;
 		TSet<const UWorldPartitionRuntimeCell*>& FrameActivateCells;
 		TSet<const UWorldPartitionRuntimeCell*>& FrameLoadCells;
+		TSet<const UWorldPartitionRuntimeCell*>& FrameAnalysePerformanceCells;
 
 		const FWorldDataLayersEffectiveStates& GetWorldDataLayersEffectiveStates() const { return WorldDataLayersEffectiveStatesCopy.Get(WorldDataLayersEffectiveStatesRef); }
 	private:
@@ -254,6 +257,7 @@ private:
 	// Used internally by UpdateStreamingStateInternal (avoids re-allocations)
 	mutable TSet<const UWorldPartitionRuntimeCell*> FrameActivateCells;
 	mutable TSet<const UWorldPartitionRuntimeCell*> FrameLoadCells;
+	mutable TSet<const UWorldPartitionRuntimeCell*> FrameAnalysePerformanceCells;
 
 	// CVars to control update optimization
 	static bool IsUpdateOptimEnabled;

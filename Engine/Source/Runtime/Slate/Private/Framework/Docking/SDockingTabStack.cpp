@@ -282,18 +282,22 @@ void SDockingTabStack::OpenTab(const TSharedRef<SDockTab>& InTab, int32 InsertLo
 	const FTabId TabId = InTab->GetLayoutIdentifier();
 
 	// the insert index is not the same as the tab index in the array for new tabs so find the tab again to check the tab state.
-	const FTabManager::FTab& TabInfo = *Tabs.FindByPredicate([TabId](const FTabManager::FTab& TestTab) {return TestTab.TabId == TabId; });
+	const FTabManager::FTab* TabInfo = Tabs.FindByPredicate([TabId](const FTabManager::FTab& TestTab) {return TestTab.TabId == TabId; });
+	if (!TabInfo)
+	{
+		return;
+	}
 
-	if (TabInfo.TabState == ETabState::SidebarTab)
+	if (TabInfo->TabState == ETabState::SidebarTab)
 	{
 		FSidebarTabLists SidebarLists;
-		if (TabInfo.SidebarLocation == ESidebarLocation::Left)
+		if (TabInfo->SidebarLocation == ESidebarLocation::Left)
 		{
 			SidebarLists.LeftSidebarTabs.Add(InTab);
 		}
 		else
 		{
-			ensure(TabInfo.SidebarLocation == ESidebarLocation::Right);
+			ensure(TabInfo->SidebarLocation == ESidebarLocation::Right);
 			SidebarLists.RightSidebarTabs.Add(InTab);
 		}
 
@@ -370,6 +374,26 @@ void SDockingTabStack::SetTabPinnedInSidebar(const TSharedRef<SDockTab>& InTab, 
 	if (Tab)
 	{
 		Tab->bPinnedInSidebar = bPinnedInSidebar;
+	}
+}
+
+bool SDockingTabStack::IsTabLocked(const TSharedRef<const SDockTab>& InTab) const
+{
+	const FTabManager::FTab* Tab = Tabs.FindByPredicate(FTabMatcher(InTab->GetLayoutIdentifier()));
+	if (Tab)
+	{
+		return Tab->bIsLockedInPlace.Get(false);
+	}
+
+	return false;
+}
+
+void SDockingTabStack::SetTabLocked(const TSharedRef<const SDockTab>& InTab, TOptional<bool> bInLocked)
+{
+	FTabManager::FTab* Tab = Tabs.FindByPredicate(FTabMatcher(InTab->GetLayoutIdentifier()));
+	if (Tab)
+	{
+		Tab->bIsLockedInPlace = bInLocked;
 	}
 }
 
@@ -677,7 +701,6 @@ TSharedRef<SWidget> SDockingTabStack::MakeContextMenu()
 					)
 				);
 			}
-
 		}
 		MenuBuilder.EndSection();
 
@@ -1187,7 +1210,7 @@ bool SDockingTabStack::IsTabAllowedInSidebar(TSharedPtr<SDockTab> Tab) const
 	{
 		if (TSharedPtr<FTabManager> TabManager = Tab->GetTabManagerPtr())
 		{
-			return Tab->GetVisualTabRole() != ETabRole::MajorTab && TabManager->IsTabAllowedInSidebar(Tab->GetLayoutIdentifier());
+			return !Tab->IsTabLocked() && Tab->GetVisualTabRole() != ETabRole::MajorTab && TabManager->IsTabAllowedInSidebar(Tab->GetLayoutIdentifier());
 		}
 	}
 	return false;

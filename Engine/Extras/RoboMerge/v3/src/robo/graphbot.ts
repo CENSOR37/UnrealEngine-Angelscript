@@ -13,15 +13,15 @@ import { BranchGraph } from './branchgraph';
 import { PersistentConflict } from './conflict-interfaces';
 import { BotEventHandler, BotEventTriggers } from './events';
 import { NodeBot } from './nodebot';
-import { bindBotNotifications, BotNotifications, NOTIFICATIONS_PERSISTENCE_KEY } from './notifications';
-import { postMessageToChannel, postToRobomergeAlerts, SlackMessages } from './notifications';
+import { bindBotNotifications, BotNotifications, postMessageToChannel, postToRobomergeAlerts, SlackMessages } from './notifications';
+import { PersistedSlackMessages } from './persistedmessages';
 import { roboAnalytics } from './roboanalytics';
 import { BlockageNodeOpUrls, OperationUrlHelper } from './roboserver';
 import { Settings } from './settings';
 import { Status } from './status';
 import { GraphBotState } from "./status-types"
 import { TickJournal } from './tick-journal';
-import { GraphAPI } from '../new/graph';
+import { GraphAPI } from './graph';
 import * as p4util from '../common/p4util';
 
 // probably get the gist after 2000 characters
@@ -66,7 +66,9 @@ export class GraphBot implements BotEventHandler {
 
 		const result = await BranchDefs.parseAndValidate(graphBot.botLogger, fileText)
 		if (!result.branchGraphDef) {
-			throw new Error(result.validationErrors.length === 0 ? 'Failed to parse' : result.validationErrors.join('\n'))
+			const parseError = result.validationErrors.length === 0 ? 'Failed to parse' : result.validationErrors.join('\n')
+			await postToRobomergeAlerts(`@here Failed to create bot ${botname.toUpperCase}. Halting service startup.\n${parseError}`)
+			throw new Error(parseError)
 		}
 
 		graphBot.branchGraph.config = result.config
@@ -83,16 +85,14 @@ export class GraphBot implements BotEventHandler {
 			error = exc.toString();
 		}
 
-		if (!result.branchGraphDef) {
-			error = result.validationErrors.length === 0 ? 'Failed to parse' : result.validationErrors.join('\n');
-		}
-
 		// start empty bot on error - can be fixed up by branch definition check-in
 		if (error) {
-			graphBot.botLogger.error(`Problem starting up bot ${botname}: ${error}`);
+			const msg = `Problem starting up bot ${botname.toUpperCase}: ${error}`
+			graphBot.botLogger.error(msg);
+			await postToRobomergeAlerts(`@here ${msg}`)
 		}
 
-		graphBot._settings = new Settings(botname, graphBot.branchGraph, graphBot.botLogger, graphBot.p4)
+		graphBot._settings = await Settings.CreateAsync(botname, graphBot.botLogger, graphBot.p4)
 
 		graphBot.externalUrl = externalUrl
 
@@ -129,7 +129,7 @@ export class GraphBot implements BotEventHandler {
 			}
 		}
 
-		this.slackMessages = bindBotNotifications(this.eventTriggers, slackChannelOverrides, this.settings.getContext(NOTIFICATIONS_PERSISTENCE_KEY), blockageUrlGenerator, this.externalUrl, this.botLogger)
+		this.slackMessages = bindBotNotifications(this.eventTriggers, slackChannelOverrides, PersistedSlackMessages.get(this.settings, this.botLogger), blockageUrlGenerator, this.externalUrl, this.botLogger)
 		bindBadgeHandler(this.eventTriggers, this.branchGraph, this.externalUrl, this.botLogger)
 
 		let hasConflicts = false

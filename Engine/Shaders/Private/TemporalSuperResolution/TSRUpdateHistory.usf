@@ -1283,15 +1283,18 @@ void MainCS(
 
 		tsr_half2 PrevHistoryToneWeight = HdrWeightY(Luma4(BlendedPrevHighFrequencyColor));
 		tsr_half2 FilteredInputToneWeight = HdrWeight4(FilteredInputColor);
-			
-		tsr_half2 BlendPrevHistory = PrevWeight * PrevHistoryToneWeight;
-		tsr_half2 BlendFilteredInput = CurrentWeight * FilteredInputToneWeight;
 
-		tsr_half2 CommonWeight = SafeRcp(BlendPrevHistory + BlendFilteredInput);
+		// NOTE: weight calculation is intentionally done at full float precision to 
+		// avoid quantization errors in cases of extreme difference.
+			
+		float2 BlendPrevHistory = PrevWeight * PrevHistoryToneWeight;
+		float2 BlendFilteredInput = CurrentWeight * FilteredInputToneWeight;
+
+		float2 CommonWeight = SafeRcp(BlendPrevHistory + BlendFilteredInput);
 
 		FinalHighFrequencyColor = (
-			dpv_scale(BlendedPrevHighFrequencyColor, CommonWeight * BlendPrevHistory) +
-			dpv_scale(FilteredInputColor, CommonWeight * BlendFilteredInput));
+			dpv_scale(BlendedPrevHighFrequencyColor, tsr_half2(CommonWeight * BlendPrevHistory)) +
+			dpv_scale(FilteredInputColor, tsr_half2(CommonWeight * BlendFilteredInput)));
 				
 		// Quantize validity for the 8bit encoding to avoid numerical shift between color and validity.
 		FinalHistoryValidity = ceil(tsr_half(255.0) * OutputValidity) * rcp(tsr_half(255.0));
@@ -1330,8 +1333,8 @@ void MainCS(
 		// loss due to pixel format encoding.
 		#if CONFIG_ENABLE_STOCASTIC_QUANTIZATION
 		{
-			uint2 Random = Rand3DPCG16(int3(dpv_lo(LocalHistoryPixelPos), View.StateFrameIndexMod8)).xy;
-			tsr_half E = tsr_half(Hammersley16(0, 1, Random).x);
+			uint Random = Rand3DPCG16(int3(dpv_lo(LocalHistoryPixelPos), View.StateFrameIndexMod8)).x;
+			tsr_half E = tsr_half(Rand16ToFloat(Random));
 			
 			FinalHighFrequencyColor = QuantizeForFloatRenderTarget(FinalHighFrequencyColor, E, HistoryQuantizationError);
 		}

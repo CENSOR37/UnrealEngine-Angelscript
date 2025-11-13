@@ -11,9 +11,7 @@ namespace NiagaraStateless
 	BEGIN_SHADER_PARAMETER_STRUCT(FInitializeParticleModule_ShaderParameters, NIAGARASHADER_API)
 		SHADER_PARAMETER(uint32,									InitializeParticle_ModuleFlags)
 		SHADER_PARAMETER(FNiagaraStatelessBuiltDistributionType,	InitializeParticle_InitialPosition)
-
-		SHADER_PARAMETER(FLinearColor,	InitializeParticle_ColorScale)				// Unset / Direct Set / Random Range(Link RGBA / Link RGB|Link A / Random Channels) / Random Hue|Saturation|Value
-		SHADER_PARAMETER(FLinearColor,	InitializeParticle_ColorBias)
+		SHADER_PARAMETER(FNiagaraStatelessBuiltDistributionType,	InitializeParticle_InitialColor)
 
 		SHADER_PARAMETER(FVector2f, InitializeParticle_SpriteSizeScale)			// Unset / Uniform / Random Uniform / Non-Uniform / Random Non-Uniform
 		SHADER_PARAMETER(FVector2f, InitializeParticle_SpriteSizeBias)
@@ -37,12 +35,16 @@ namespace NiagaraStateless
 		
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FRotateAroundPointModule_ShaderParameters, NIAGARASHADER_API)
-		SHADER_PARAMETER(float,	RotateAroundPoint_RateScale)
-		SHADER_PARAMETER(float,	RotateAroundPoint_RateBias)
-		SHADER_PARAMETER(float,	RotateAroundPoint_RadiusScale)
-		SHADER_PARAMETER(float,	RotateAroundPoint_RadiusBias)
-		SHADER_PARAMETER(float,	RotateAroundPoint_InitialPhaseScale)
-		SHADER_PARAMETER(float,	RotateAroundPoint_InitialPhaseBias)
+		SHADER_PARAMETER(float,		RotateAroundPoint_RateScale)
+		SHADER_PARAMETER(float,		RotateAroundPoint_RateBias)
+		SHADER_PARAMETER(float,		RotateAroundPoint_RadiusScale)
+		SHADER_PARAMETER(float,		RotateAroundPoint_RadiusBias)
+		SHADER_PARAMETER(float,		RotateAroundPoint_InitialPhaseScale)
+		SHADER_PARAMETER(float,		RotateAroundPoint_InitialPhaseBias)
+		SHADER_PARAMETER(FVector3f,	RotateAroundPoint_CenterScale)
+		SHADER_PARAMETER(FVector3f,	RotateAroundPoint_CenterBias)
+		SHADER_PARAMETER(FVector3f, RotateAroundPoint_RotationAxisScale)
+		SHADER_PARAMETER(FVector3f, RotateAroundPoint_RotationAxisBias)
 	END_SHADER_PARAMETER_STRUCT()
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FDynamicMaterialParametersModule_ShaderParameters, NIAGARASHADER_API)
@@ -80,10 +82,10 @@ namespace NiagaraStateless
 	END_SHADER_PARAMETER_STRUCT()
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FScaleMeshSizeBySpeedModule_ShaderParameters, NIAGARASHADER_API)
-		SHADER_PARAMETER(FVector3f,		ScaleMeshSizeBySpeed_ScaleFactorBias)
-		SHADER_PARAMETER(FVector3f,		ScaleMeshSizeBySpeed_ScaleFactorScale)
-		SHADER_PARAMETER(FUintVector2,	ScaleMeshSizeBySpeed_ScaleDistribution)
-		SHADER_PARAMETER(float,			ScaleMeshSizeBySpeed_VelocityNorm)
+		SHADER_PARAMETER(FVector3f,									ScaleMeshSizeBySpeed_ScaleFactorBias)
+		SHADER_PARAMETER(FVector3f,									ScaleMeshSizeBySpeed_ScaleFactorScale)
+		SHADER_PARAMETER(FNiagaraStatelessBuiltDistributionType,	ScaleMeshSizeBySpeed_ScaleDistribution)
+		SHADER_PARAMETER(float,										ScaleMeshSizeBySpeed_VelocityNorm)
 	END_SHADER_PARAMETER_STRUCT()
 		
 	BEGIN_SHADER_PARAMETER_STRUCT(FMeshIndexModule_ShaderParameters, NIAGARASHADER_API)
@@ -110,10 +112,10 @@ namespace NiagaraStateless
 	END_SHADER_PARAMETER_STRUCT()
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FScaleSpriteSizeBySpeedModule_ShaderParameters, NIAGARASHADER_API)
-		SHADER_PARAMETER(FVector2f,		ScaleSpriteSizeBySpeed_ScaleFactorBias)
-		SHADER_PARAMETER(FVector2f,		ScaleSpriteSizeBySpeed_ScaleFactorScale)
-		SHADER_PARAMETER(FUintVector2,	ScaleSpriteSizeBySpeed_ScaleDistribution)
-		SHADER_PARAMETER(float,			ScaleSpriteSizeBySpeed_VelocityNorm)
+		SHADER_PARAMETER(FVector2f,									ScaleSpriteSizeBySpeed_ScaleFactorBias)
+		SHADER_PARAMETER(FVector2f,									ScaleSpriteSizeBySpeed_ScaleFactorScale)
+		SHADER_PARAMETER(FNiagaraStatelessBuiltDistributionType,	ScaleSpriteSizeBySpeed_ScaleDistribution)
+		SHADER_PARAMETER(float,										ScaleSpriteSizeBySpeed_VelocityNorm)
 	END_SHADER_PARAMETER_STRUCT()
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FSpriteFacingAndAlignmentModule_ShaderParameters, NIAGARASHADER_API)
@@ -143,6 +145,7 @@ namespace NiagaraStateless
 		SHADER_PARAMETER(FUintVector4,	ShapeLocation_Mode)
 		SHADER_PARAMETER(FVector4f,		ShapeLocation_Parameters0)
 		SHADER_PARAMETER(FVector4f,		ShapeLocation_Parameters1)
+		SHADER_PARAMETER(FVector4f,		ShapeLocation_Parameters2)
 	END_SHADER_PARAMETER_STRUCT()
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FSolveVelocitiesAndForcesModule_ShaderParameters, NIAGARASHADER_API)

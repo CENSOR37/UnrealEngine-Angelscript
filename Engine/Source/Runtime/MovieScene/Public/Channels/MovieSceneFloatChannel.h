@@ -129,6 +129,15 @@ struct FMovieSceneFloatChannel : public FMovieSceneChannel
 
 	MOVIESCENE_API virtual ~FMovieSceneFloatChannel();
 
+	/**
+	 * Compute the value extents of this curve within the specified limits
+	 * 
+	 * @param StartTime     The start of the range within which to compute extents
+	 * @param EndTime       The end of the range within which to compute extents
+	 * @return The extents of this channel
+	 */
+	MOVIESCENE_API UE::MovieScene::Interpolation::FInterpolationExtents ComputeExtents(FFrameTime StartTime, FFrameTime EndTime) const;
+	
 	MOVIESCENE_API UE::MovieScene::FPiecewiseCurve AsPiecewiseCurve(bool bWithPreAndPostInfinityExtrap = true) const;
 
 	/**
@@ -136,7 +145,7 @@ struct FMovieSceneFloatChannel : public FMovieSceneChannel
 	 *
 	 * @return An object that is able to manipulate this channel's data
 	 */
-	FORCEINLINE TMovieSceneChannelData<FMovieSceneFloatValue> GetData()
+	inline TMovieSceneChannelData<FMovieSceneFloatValue> GetData()
 	{
 		return TMovieSceneChannelData<FMovieSceneFloatValue>(&Times, &Values, this, &KeyHandles);
 	}
@@ -146,7 +155,7 @@ struct FMovieSceneFloatChannel : public FMovieSceneChannel
 	 *
 	 * @return An object that is able to interrogate this channel's data
 	 */
-	FORCEINLINE TMovieSceneChannelData<const FMovieSceneFloatValue> GetData() const
+	inline TMovieSceneChannelData<const FMovieSceneFloatValue> GetData() const
 	{
 		return TMovieSceneChannelData<const FMovieSceneFloatValue>(&Times, &Values);
 	}
@@ -154,7 +163,7 @@ struct FMovieSceneFloatChannel : public FMovieSceneChannel
 	/**
 	 * Const access to this channel's times
 	 */
-	FORCEINLINE TArrayView<const FFrameNumber> GetTimes() const
+	inline TArrayView<const FFrameNumber> GetTimes() const
 	{
 		return Times;
 	}
@@ -162,7 +171,7 @@ struct FMovieSceneFloatChannel : public FMovieSceneChannel
 	/**
 	 * Const access to this channel's values
 	 */
-	FORCEINLINE TArrayView<const FMovieSceneFloatValue> GetValues() const
+	inline TArrayView<const FMovieSceneFloatValue> GetValues() const
 	{
 		return Values;
 	}
@@ -216,7 +225,7 @@ public:
 	/**
 	 * Check whether this channel has any data
 	 */
-	FORCEINLINE bool HasAnyData() const
+	inline bool HasAnyData() const
 	{
 		return Times.Num() != 0 || bHasDefaultValue == true;
 	}
@@ -226,7 +235,7 @@ public:
 	 *
 	 * @param InDefaultValue The desired default value
 	 */
-	FORCEINLINE void SetDefault(float InDefaultValue)
+	inline void SetDefault(float InDefaultValue)
 	{
 		bHasDefaultValue = true;
 		DefaultValue = InDefaultValue;
@@ -237,7 +246,7 @@ public:
 	 *
 	 * @return (Optional) The channel's default value
 	 */
-	FORCEINLINE TOptional<float> GetDefault() const
+	inline TOptional<float> GetDefault() const
 	{
 		return bHasDefaultValue ? TOptional<float>(DefaultValue) : TOptional<float>();
 	}
@@ -245,7 +254,7 @@ public:
 	/**
 	 * Remove this channel's default value causing the channel to have no effect where no keys are present
 	 */
-	FORCEINLINE void RemoveDefault()
+	inline void RemoveDefault()
 	{
 		bHasDefaultValue = false;
 	}
@@ -396,4 +405,6 @@ MOVIESCENE_API void Dilate(FMovieSceneFloatChannel* InChannel, FFrameNumber Orig
 MOVIESCENE_API bool ValueExistsAtTime(const FMovieSceneFloatChannel* InChannel, FFrameNumber InFrameNumber, float InValue);
 MOVIESCENE_API bool ValueExistsAtTime(const FMovieSceneFloatChannel* InChannel, FFrameNumber InFrameNumber, const FMovieSceneFloatValue& InValue);
 MOVIESCENE_API void AssignValue(FMovieSceneFloatChannel* InChannel, FKeyHandle InKeyHandle, float InValue);
-
+MOVIESCENE_API void InvertValue(float& InOutValue);
+MOVIESCENE_API void ReciprocalValue(float& InOutValue);
+MOVIESCENE_API void TransformValue(float& InOutValue, const FMovieSceneChannelTraitsTransform<float>& Transform);

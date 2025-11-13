@@ -11,7 +11,6 @@
 #include "Chaos/Character/CharacterGroundConstraintContainer.h"
 #include "Chaos/Collision/ParticlePairMidPhase.h"
 #include "Chaos/ParticleHandle.h"
-#include "ChaosVisualDebugger/ChaosVDSerializedNameTable.h"
 #include "DataWrappers/ChaosVDCollisionDataWrappers.h"
 #include "DataWrappers/ChaosVDParticleDataWrapper.h"
 #include "Math/UnitConversion.h"
@@ -27,15 +26,16 @@ namespace Chaos::VisualDebugger::Utils
 	FBox GetGeometricGTParticleBounds(const FGeometryParticle* GeometryParticle)
 	{
 		using namespace Chaos;
-		const FShapesArray& Shapes = GeometryParticle->ShapesArray();
 
 		FBox Bounds(ForceInitToZero);
-
-		for (const TUniquePtr<FPerShapeData>& Shape : Shapes)
+		if (GeometryParticle)
 		{
-			Bounds += FBox(Shape->GetWorldSpaceShapeBounds().Min(), Shape->GetWorldSpaceShapeBounds().Max());
+			const FShapesArray& Shapes = GeometryParticle->ShapesArray();
+			for (const TUniquePtr<FPerShapeData>& Shape : Shapes)
+			{
+				Bounds += FBox(Shape->GetWorldSpaceShapeBounds().Min(), Shape->GetWorldSpaceShapeBounds().Max());
+			}
 		}
-
 		return Bounds;
 	}
 
@@ -96,13 +96,6 @@ FChaosVDParticleDataWrapper FChaosVDDataWrapperUtils::BuildParticleDataWrapperFr
 	WrappedParticleData.ParticleIndex = ParticleHandlePtr->UniqueIdx().Idx;
 	WrappedParticleData.Type =  static_cast<EChaosVDParticleType>(ParticleHandlePtr->Type);
 
-#if CHAOS_DEBUG_NAME
-	// Passing it as a Ptr because from here until it is serialized right after this function ends this string does not change
-	// Passing it as a sharedptr has an additional 20% cost as it has to increment the reference counter, which adds up
-	// TODO: We should switch to FName to take advantage of the new CVD Serializable name table so they can be de-duplicated, but to do so we need to change how we create our debug names to not be unique strings
-	WrappedParticleData.DebugNamePtr = ParticleHandlePtr->DebugName().IsValid() ? ParticleHandlePtr->DebugName().Get() : nullptr;
-#endif
-
 	if (const Chaos::TKinematicGeometryParticleHandleImp<Chaos::FReal, 3, true>* KinematicParticle = ParticleHandlePtr->CastToKinematicParticle())
 	{
 		WrappedParticleData.ParticleVelocities.CopyFrom(*KinematicParticle);
@@ -142,13 +135,6 @@ FChaosVDParticleDataWrapper FChaosVDDataWrapperUtils::BuildParticleDataWrapperFr
 
 	WrappedParticleData.ParticleIndex = GTParticle->UniqueIdx().Idx;
 	WrappedParticleData.Type =  static_cast<EChaosVDParticleType>(GTParticle->ObjectType());
-	
-#if CHAOS_DEBUG_NAME
-	// Passing it as a Ptr because from here until it is serialized right after this function ends this string does not change
-	// Passing it as a sharedptr has an additional 20% cost as it has to increment the reference counter, which adds up
-	// TODO: We should switch to FName to take advantage of the new CVD Serializable name table so they can be de-duplicated, but to do so we need to change how we create our debug names to not be unique strings
-	WrappedParticleData.DebugNamePtr = GTParticle->DebugName().Get();
-#endif
 
 	WrappedParticleData.ParticlePositionRotation.CopyFrom<Chaos::FGeometryParticle, FChaosVDParticlePositionRotation::EAccessorType::XR>(*GTParticle);
 
@@ -679,15 +665,20 @@ void FChaosVDDataWrapperUtils::CopyShapeDataToWrapper(const Chaos::FShapeInstanc
 	OutCopyTo.bSimCollision = CollisionData.bSimCollision;
 	OutCopyTo.CollisionTraceType = static_cast<EChaosVDCollisionTraceFlag>(CollisionData.CollisionTraceType);
 
-	OutCopyTo.SimData.Word0 = CollisionData.SimData.Word0;
-	OutCopyTo.SimData.Word1 = CollisionData.SimData.Word1;
-	OutCopyTo.SimData.Word2 = CollisionData.SimData.Word2;
-	OutCopyTo.SimData.Word3 = CollisionData.SimData.Word3;
-	
-	OutCopyTo.QueryData.Word0 = CollisionData.QueryData.Word0;
-	OutCopyTo.QueryData.Word1 = CollisionData.QueryData.Word1;
-	OutCopyTo.QueryData.Word2 = CollisionData.QueryData.Word2;
-	OutCopyTo.QueryData.Word3 = CollisionData.QueryData.Word3;
+	// TODO @ JoshD: Update
+	const Chaos::Filter::FCombinedShapeFilterData CombinedShapeFilter = CollisionData.GetCombinedShapeFilterData();
+	FCollisionFilterData QueryData, SimData;
+	Chaos::Filter::FShapeFilterBuilder::GetLegacyShapeFilter(CombinedShapeFilter, QueryData, SimData);
+
+	OutCopyTo.SimData.Word0 = SimData.Word0;
+	OutCopyTo.SimData.Word1 = SimData.Word1;
+	OutCopyTo.SimData.Word2 = SimData.Word2;
+	OutCopyTo.SimData.Word3 = SimData.Word3;
+
+	OutCopyTo.QueryData.Word0 = QueryData.Word0;
+	OutCopyTo.QueryData.Word1 = QueryData.Word1;
+	OutCopyTo.QueryData.Word2 = QueryData.Word2;
+	OutCopyTo.QueryData.Word3 = QueryData.Word3;
 }
 
 void FChaosVDDataWrapperUtils::BuildDataWrapperFromAABBStructure(const Chaos::ISpatialAccelerationCollection<Chaos::FAccelerationStructureHandle, Chaos::FReal, 3>* SceneAccelerationStructures, int32 OwnerSolverID, TArray<FChaosVDAABBTreeDataWrapper>& OutAABBTrees)

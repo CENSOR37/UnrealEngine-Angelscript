@@ -9,17 +9,18 @@
 class FVulkanTransientHeap final
 	: public FRHITransientHeap
 	, public FRefCountBase
-	, public VulkanRHI::FDeviceChild
 {
 public:
-	FVulkanTransientHeap(const FInitializer& Initializer, FVulkanDevice* InDevice);
+	FVulkanTransientHeap(const FInitializer& Initializer, FVulkanDevice& InDevice);
 	~FVulkanTransientHeap();
 
 	VkDeviceMemory GetMemoryHandle();
 	static VulkanRHI::FVulkanAllocation GetVulkanAllocation(const FRHITransientHeapAllocation& TransientInitializer);
 
 private:
-	VkBuffer VulkanBuffer;
+	FVulkanDevice& Device;
+	VkBuffer VulkanBuffer = VK_NULL_HANDLE;
+	uint32 HandleID = 0;
 	VkMemoryRequirements MemoryRequirements;
 	VulkanRHI::FVulkanAllocation InternalAllocation;
 };
@@ -27,21 +28,21 @@ private:
 
 class FVulkanTransientHeapCache final
 	: public FRHITransientHeapCache
-	, public VulkanRHI::FDeviceChild
 {
 public:
-	static FVulkanTransientHeapCache* Create(FVulkanDevice* InDevice);
+	static FVulkanTransientHeapCache* Create(FVulkanDevice& InDevice);
 
 	FRHITransientHeap* CreateHeap(const FRHITransientHeap::FInitializer& Initializer) override;
 
+	FVulkanDevice& Device;
+
 private:
-	FVulkanTransientHeapCache(const FInitializer& Initializer, FVulkanDevice* InDevice);
+	FVulkanTransientHeapCache(const FInitializer& Initializer, FVulkanDevice& InDevice);
 };
 
 
 class FVulkanTransientResourceAllocator final
 	: public FRHITransientResourceHeapAllocator
-	, public VulkanRHI::FDeviceChild
 {
 public:
 	FVulkanTransientResourceAllocator(FVulkanTransientHeapCache& InHeapCache);
@@ -58,4 +59,6 @@ public:
 	}
 	FRHITransientTexture* CreateTexture(const FRHITextureCreateInfo& InCreateInfo, const TCHAR* InDebugName, const FRHITransientAllocationFences& Fences) override;
 	FRHITransientBuffer* CreateBuffer(const FRHIBufferCreateInfo& InCreateInfo, const TCHAR* InDebugName, const FRHITransientAllocationFences& Fences) override;
+
+	FVulkanDevice& Device;
 };

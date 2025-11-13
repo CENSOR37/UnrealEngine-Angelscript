@@ -5,6 +5,8 @@
 #include "StateTree.h"
 #include "StateTreeNodeBase.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(StateTreeTraceTypes)
+
 #if WITH_STATETREE_TRACE_DEBUGGER
 
 namespace UE::StateTreeTrace
@@ -123,7 +125,7 @@ FString FStateTreeTracePropertyEvent::GetTypeString(const UStateTree& StateTree)
 //----------------------------------------------------------------------//
 FString FStateTreeTraceTransitionEvent::ToFullString(const UStateTree& StateTree) const
 {
-	return FString::Printf(TEXT("%s %s"), *GetTypeString(StateTree), *GetValueString(StateTree));
+	return FString::Printf(TEXT("%s '%s': %s"), *UEnum::GetDisplayValueAsText(EventType).ToString(), *GetTypeString(StateTree), *GetValueString(StateTree));
 }
 
 FString FStateTreeTraceTransitionEvent::GetValueString(const UStateTree& StateTree) const
@@ -256,7 +258,26 @@ FString FStateTreeTraceStateEvent::GetValueString(const UStateTree& StateTree) c
 	const FStateTreeStateHandle StateHandle(Index.Get());
 	if (const FCompactStateTreeState* CompactState = StateTree.GetStateFromHandle(StateHandle))
 	{
-		return UE::StateTreeTrace::GetStateName(StateTree, CompactState);
+		TArray<FString, TInlineAllocator<FStateTreeActiveStates::MaxStates>> StateHierarchy;
+		StateHierarchy.Push(UE::StateTreeTrace::GetStateName(StateTree, CompactState));
+
+		// Climb hierarchy
+		for (FStateTreeStateHandle ParentHandle = CompactState->Parent; ParentHandle.IsValid(); ParentHandle = CompactState->Parent)
+		{
+			if (CompactState = StateTree.GetStateFromHandle(ParentHandle); CompactState != nullptr)
+			{
+				StateHierarchy.Push(UE::StateTreeTrace::GetStateName(StateTree, CompactState));
+			}
+			else
+			{
+				break;
+			}
+		}
+
+		// Reverse to output from the root
+		Algo::Reverse(StateHierarchy);
+
+		return FString::Join(StateHierarchy, TEXT("."));
 	}
 
 	return FString::Printf(TEXT("Invalid State Index %s for '%s'"), *StateHandle.Describe(), *StateTree.GetFullName());

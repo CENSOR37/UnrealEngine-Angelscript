@@ -420,7 +420,7 @@ FORTNITE_MAIN_VERSION(AnimNextCombineGraphContexts, 135)
 // Combine parameter blocks and graphs
 FORTNITE_MAIN_VERSION(AnimNextCombineParameterBlocksAndGraphs, 136)
 
-// Move workspaces to a seperate plugin
+// Move workspaces to a separate plugin
 FORTNITE_MAIN_VERSION(AnimNextMoveWorkspaces, 137)
 
 // Level Instance Property overrides
@@ -633,6 +633,60 @@ FORTNITE_MAIN_VERSION(ThreadContextDataInChaosVisualDebuggerDebugDrawData, 206)
 
 // Changed default grid mode in surface sampler to a version that's more intuitive and less error-prone
 FORTNITE_MAIN_VERSION(PCGChangedSurfaceSamplerDefaultGridCreationMode, 207)
+
+// Media plate overlay composite technique replacement with holdout composite
+FORTNITE_MAIN_VERSION(MediaPlateOverlayTechniqueRemoval, 208)
+
+// Added particle flag to allow/disallow partial island sleeping in the island the particle is in
+FORTNITE_MAIN_VERSION(PerParticleFlagToAllowPartialIslandSleepInConnectedIsland, 209)
+
+// Material Function Blend Deserialize Top/Bottom input nodes with clearer enum marker.
+FORTNITE_MAIN_VERSION(MaterialFunctionBlendTopBottomInputEnum, 210)
+
+// Cooked CPU-side morph target points are now stored internally in the same compressed format as the GPU morph data. 
+FORTNITE_MAIN_VERSION(MorphTargetCookedCPUDataCompressed, 211)
+
+// AnimNext variables converted to references
+FORTNITE_MAIN_VERSION(AnimNextVariableReferences, 212)
+
+// The default distortion rendering mode used by the Lens Component is now the Lens Distortion Scene View Extension
+FORTNITE_MAIN_VERSION(LensComponentDefaultToDistortionSVE, 213)
+
+// Animation default blend option changed from Linear to HermiteCubic (aka SmoothStep, ease in / ease out)
+FORTNITE_MAIN_VERSION(ChangeDefaultAlphaBlendType, 214)
+
+// Moved Position/Velocity/Projection Iteration Counts from FChaosVDFRigidParticleControlFlags to FChaosVDParticleDynamicMisc
+FORTNITE_MAIN_VERSION(PerParticleIterationCountMovedToDynamicMisc, 215)
+
+// Added missing custom serialization for some properties in the ParticleDynamicMisc structure used by the Chaos Visual Debugger
+FORTNITE_MAIN_VERSION(AddedMissingSerializationForPropertiesInDynamicMisc, 216)
+
+// Change default value for deprecated bEnableWorldPartitionGenerationSources
+FORTNITE_MAIN_VERSION(PCGDeprecateWorldPartitionGenerationSources, 217)
+
+// Refactored the composite (plugin) actor scene capture management.
+FORTNITE_MAIN_VERSION(CompositeActorSceneCaptureRefactor, 218)
+
+// Moved HLOD Layer properties to an editor only optional object
+FORTNITE_MAIN_VERSION(HLODLayerEditorOnlyObject, 219)
+
+// Deduplicated particle debug names serialization in the Chaos Visual Debugger
+FORTNITE_MAIN_VERSION(DeduplicatedDebugNameSerializationInCVD, 220)
+
+// Add BloomGaussianIntensity and BloomConvolutionIntensity
+FORTNITE_MAIN_VERSION(SpecializeBloomIntensity, 221)
+
+// Add support for world partition actor component descriptors
+FORTNITE_MAIN_VERSION(WorldPartitionActorComponentDesc, 222)
+
+// Migrate Non-Edit layer landscapes to use the edit layer (ULandscapeEditLayer) system
+FORTNITE_MAIN_VERSION(MigrateLandscapeNonEditLayerToEditLayer, 223)
+
+// FDynamicMeshAttributeSet has Morph Targets.
+FORTNITE_MAIN_VERSION(DynamicMeshAttributesMorphTargets, 224)
+
+// Introduce landscape advanced weight blending 
+FORTNITE_MAIN_VERSION(LandscapeAdvancedWeightBlending, 225)
 
 // -----<new versions can be added above this line>-------------------------------------------------
 #undef FORTNITE_MAIN_VERSION

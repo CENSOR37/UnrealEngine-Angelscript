@@ -65,6 +65,9 @@ DEFINE_LOG_CATEGORY(LogPixelStreaming);
 
 IPixelStreamingModule* UE::PixelStreaming::FPixelStreamingModule::PixelStreamingModule = nullptr;
 
+const FPixelStreamingPlayerId INVALID_PLAYER_ID = ToPlayerId(FString(TEXT("Invalid Player Id")));
+const FPixelStreamingPlayerId SFU_PLAYER_ID = FString(TEXT("1"));
+
 namespace UE::PixelStreaming
 {
 	/**
@@ -75,7 +78,7 @@ namespace UE::PixelStreaming
 #if UE_SERVER
 		// Hack to no-op the rest of the module so Blueprints can still work
 		return;
-#endif
+#else
 
 		// Initialise all settings from command line args etc
 		Settings::InitialiseSettings();
@@ -154,6 +157,7 @@ namespace UE::PixelStreaming
 		// Call FStats::Get() to initialize the singleton
 		FStats::Get();
 		bStartupCompleted = true;
+#endif // UE_SERVER
 	}
 
 	void FPixelStreamingModule::ShutdownModule()

@@ -22,6 +22,7 @@ struct FRigVMMemoryStorageStruct : public FInstancedPropertyBag
 
 	UE_API bool Serialize(FArchive& Ar);
 	UE_API void AddStructReferencedObjects(FReferenceCollector& Collector);
+	UE_API void GetUserDefinedDependencies(TArray<const UObject*>& OutDependencies) const;
 
 	friend FArchive& operator<<(FArchive& Ar, FRigVMMemoryStorageStruct& P)
 	{
@@ -125,11 +126,18 @@ struct FRigVMMemoryStorageStruct : public FInstancedPropertyBag
 
 	// Returns the memory for a property given its index
 	template<typename T>
-	T* GetData(int32 InPropertyIndex)
+	T* GetData(int32 InPropertyIndex) 
 	{
 		const TArray<const FProperty*>& Properties = GetProperties();
 		check(Properties.IsValidIndex(InPropertyIndex));
 		return Properties[InPropertyIndex]->ContainerPtrToValuePtr<T>(GetMutableValue().GetMemory());
+	}
+	template<typename T>
+	const T* GetData(int32 InPropertyIndex) const
+	{
+		const TArray<const FProperty*>& Properties = GetProperties();
+		check(Properties.IsValidIndex(InPropertyIndex));
+		return Properties[InPropertyIndex]->ContainerPtrToValuePtr<T>(GetValue().GetMemory());
 	}
 
 	// Returns the memory for a property given its name (or nullptr)
@@ -147,6 +155,16 @@ struct FRigVMMemoryStorageStruct : public FInstancedPropertyBag
 	// Returns the mutable memory for a given property (or nullptr if does not belong to this storage)
 	template<typename T>
 	T* GetData(const FProperty* Property)
+	{
+		if (const int32 PropertyIndex = GetPropertyIndex(Property); PropertyIndex != INDEX_NONE)
+		{
+			return GetData<T>(PropertyIndex);
+		}
+
+		return nullptr;
+	}
+	template<typename T>
+	const T* GetData(const FProperty* Property) const
 	{
 		if (const int32 PropertyIndex = GetPropertyIndex(Property); PropertyIndex != INDEX_NONE)
 		{
@@ -374,6 +392,9 @@ struct FRigVMMemoryStorageStruct : public FInstancedPropertyBag
 		return GetPropertyBagStruct();
 	}
 
+	// Helper function to generate a property bag desc from a FRigVMPropertyDescription
+	static UE_API FPropertyBagPropertyDesc GeneratePropertyBagDescriptor(const FRigVMPropertyDescription& RigVMDescriptor);
+
 protected:
 	ERigVMMemoryType MemoryType = ERigVMMemoryType::Invalid;
 
@@ -396,7 +417,6 @@ protected:
 
 	UE_API void SetDefaultValues(const TArray<FRigVMPropertyDescription>& InPropertyDescriptions);
 
-	static UE_API FPropertyBagPropertyDesc GeneratePropertyBagDescriptor(const FRigVMPropertyDescription& RigVMDescriptor);
 	static UE_API bool GetPropertyTypeDataFromVMDescriptor(const FRigVMPropertyDescription& RigVMDescriptor, EPropertyBagPropertyType& OutBagPropertyType, FPropertyBagContainerTypes& OutBagContainerTypes);
 };
 

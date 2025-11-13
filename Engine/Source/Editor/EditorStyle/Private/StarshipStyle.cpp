@@ -12,6 +12,7 @@
 #if (WITH_EDITOR || (IS_PROGRAM && PLATFORM_DESKTOP))
 	#include "PlatformInfo.h"
 #endif
+#include "Styling/DepthBarStyle.h"
 #include "Styling/ToolBarStyle.h"
 #include "Styling/SegmentedControlStyle.h"
 #include "Styling/StyleColors.h"
@@ -216,6 +217,7 @@ void FStarshipEditorStyle::FStyle::Initialize()
 	SetupWorldPartitionStyles();
 	SetupSequencerStyles();
 	SetupViewportStyles();
+	SetupDepthBarStyles();
 	SetupMenuBarStyles();
 	SetupGeneralIcons();
 	SetupWindowStyles();
@@ -245,6 +247,7 @@ void FStarshipEditorStyle::FStyle::Initialize()
 	SetupSourceControlStyles();
 	SetupAutomationStyles();
 	SetupUMGEditorStyles();
+	SetupHomeScreenStyles();
 	SetupMyBlueprintStyles();
 	SetupStatusBarStyle();
 	SetupColorPickerStyle();
@@ -419,6 +422,7 @@ void FStarshipEditorStyle::FStyle::SetupGeneralStyles()
 		Set("Icons.SaveChanged", new IMAGE_BRUSH_SVG( "Starship/Common/SaveChanged", Icon16x16 ) );
 
 		Set("Icons.DirtyBadge", new IMAGE_BRUSH_SVG("Starship/Common/DirtyBadge", Icon12x12));
+		Set("Icons.SaveableBadge", new IMAGE_BRUSH_SVG("Starship/Common/FileBadge", Icon16x16, FLinearColor(0.3f, 0.3f, 0.3f, 0.3f)));
 		Set("Icons.MakeStaticMesh", new IMAGE_BRUSH_SVG("Starship/Common/MakeStaticMesh", Icon16x16));
 		Set("Icons.Documentation", new IMAGE_BRUSH_SVG("Starship/Common/Documentation", Icon16x16));
 		Set("Icons.Support", new IMAGE_BRUSH_SVG("Starship/Common/Support", Icon16x16));
@@ -505,6 +509,12 @@ void FStarshipEditorStyle::FStyle::SetupGeneralStyles()
 	}
 
 	Set("UnrealDefaultThumbnail", new IMAGE_BRUSH("Starship/Common/Unreal_DefaultThumbnail", FVector2f(256.f, 256.f)));
+
+	FSlateImageBrush* RoundedDefaultThumbnail = new IMAGE_BRUSH("Starship/Common/Unreal_DefaultThumbnail", FVector2f(256.f, 256.f));
+	RoundedDefaultThumbnail->OutlineSettings.CornerRadii = FVector4(4, 4, 0, 0);
+	RoundedDefaultThumbnail->OutlineSettings.RoundingType = ESlateBrushRoundingType::FixedRadius;
+	RoundedDefaultThumbnail->DrawAs = ESlateBrushDrawType::RoundedBox;
+	Set("UnrealDefaultThumbnailRounded", RoundedDefaultThumbnail);
 
 	Set( "WarningStripe", new IMAGE_BRUSH( "Common/WarningStripe", FVector2f(20.f,6.f), FLinearColor::White, ESlateBrushTileType::Horizontal ) );
 	
@@ -973,6 +983,11 @@ void FStarshipEditorStyle::FStyle::SetupGeneralStyles()
 		Set("AutomationTools.TestAutomation", new IMAGE_BRUSH_SVG("Starship/Common/TestAutomation", Icon16x16));
 	}
 
+	// Translation Picker Menu
+	{
+		Set("TranslationPicker.MenuIcon", new CORE_IMAGE_BRUSH_SVG("Starship/Common/TranslationPicker", Icon16x16));
+	}
+
 	// Session Browser tab
 	{
 		Set("SessionBrowser.Terminate.Font", FTextBlockStyle(NormalText)
@@ -1097,17 +1112,31 @@ void FStarshipEditorStyle::FStyle::SetupGeneralStyles()
 
 	// Zen
 	{
-		Set("Zen.Icons.Server", new CORE_IMAGE_BRUSH_SVG("Starship/Common/Server", Icon16x16));
-		Set("Zen.Icons.Server.Start", new CORE_IMAGE_BRUSH_SVG("Starship/Common/Play", Icon16x16));
-		Set("Zen.Icons.Server.Stop", new CORE_IMAGE_BRUSH_SVG("Starship/Common/Stop", Icon16x16));
-		Set("Zen.Icons.Server.Restart", new CORE_IMAGE_BRUSH_SVG("Starship/Common/Update", Icon16x16));
-		Set("Zen.Icons.LaunchDashboard", new CORE_IMAGE_BRUSH_SVG("Starship/Common/Monitor", Icon16x16));
-		Set("Zen.Icons.ImportSnapshot", new CORE_IMAGE_BRUSH_SVG("Starship/Common/Import", Icon16x16));
-		Set("Zen.Icons.Store", new CORE_IMAGE_BRUSH_SVG("Starship/Common/Cylinder", Icon16x16));
-		Set("Zen.Icons.WebBrowser", new IMAGE_BRUSH_SVG("Starship/Common/WebBrowser", Icon12x12));
-		Set("Zen.Icons.FolderExplore", new IMAGE_BRUSH_SVG("Starship/ContentBrowser/show-in-explorer", Icon12x12));
-		Set("Zen.Icons.Clipboard", new IMAGE_BRUSH_SVG("Starship/Common/Clipboard", Icon16x16));	
+		Set("Zen.Server", new CORE_IMAGE_BRUSH_SVG("Starship/Common/Server", Icon16x16));
+		Set("Zen.Server.Start", new CORE_IMAGE_BRUSH_SVG("Starship/Common/Play", Icon16x16));
+		Set("Zen.Server.Stop", new CORE_IMAGE_BRUSH_SVG("Starship/Common/Stop", Icon16x16));
+		Set("Zen.Server.Restart", new CORE_IMAGE_BRUSH_SVG("Starship/Common/Update", Icon16x16));
+		Set("Zen.Store", new CORE_IMAGE_BRUSH_SVG("Starship/Common/Cylinder", Icon16x16));
+		Set("Zen.WebBrowser", new IMAGE_BRUSH_SVG("Starship/Common/WebBrowser", Icon12x12));
+		Set("Zen.FolderExplore", new IMAGE_BRUSH_SVG("Starship/ContentBrowser/show-in-explorer", Icon12x12));
+		Set("Zen.Clipboard", new IMAGE_BRUSH_SVG("Starship/Common/Clipboard", Icon16x16));	
+		Set("Zen.Dashboard.Icon", new IMAGE_BRUSH_SVG("Starship/Zen/Zen_16", Icon16x16));
+		Set("Zen.Dashboard.Application", new IMAGE_BRUSH_SVG("Starship/Zen/Zen_24", Icon24x24));
 
+		Set("Zen.Status.UnavailableBG", new IMAGE_BRUSH_SVG("Starship/Zen/ZenStatusWithBadge_16", Icon16x16));
+		Set("Zen.Status.Unavailable", new IMAGE_BRUSH_SVG("Starship/Zen/ZenStatusBadge", Icon16x16));
+
+		Set("Zen.Status.IdleBG", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_RemoteCache_IdleBG", Icon16x16));
+		Set("Zen.Status.Idle", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_RemoteCache_Idle", Icon16x16, EStyleColor::Success));
+
+		Set("Zen.Status.BusyBG", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_RemoteCache_UpDownBG", Icon16x16));
+		Set("Zen.Status.Busy", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_RemoteCache_UpDown", Icon16x16, FLinearColor(0.3f, 0.3f, 0.3f, 1.0f)));
+
+		Set("Zen.Status.Uploading", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_Upload", Icon16x16, FLinearColor::Green));
+		Set("Zen.Status.Downloading", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_Download", Icon16x16, FLinearColor(0.0f, 1.0f, 1.0f, 1.0f)));
+		
+		Set("Zen.Status.WarningBG", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_RemoteCache_WarningBG", Icon16x16));
+		Set("Zen.Status.Warning", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_RemoteCache_Warning", Icon16x16, EStyleColor::Warning));
 	}
 
 	// Derived Data
@@ -1115,9 +1144,7 @@ void FStarshipEditorStyle::FStyle::SetupGeneralStyles()
 		Set("DerivedData.Cache.Settings", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_Cache_Settings", Icon16x16));
 		Set("DerivedData.Cache.Statistics", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_Cache_Statistics", Icon16x16));
 		Set("DerivedData.ResourceUsage", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_Resource_Usage", Icon16x16));
-		Set("DerivedData.RemoteCache.Uploading", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_Upload", Icon16x16, EStyleColor::AccentGreen));
-		Set("DerivedData.RemoteCache.Downloading", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_Download", Icon16x16, EStyleColor::AccentBlue));
-
+		
 		Set("DerivedData.RemoteCache.Uploading", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_Upload", Icon16x16, FLinearColor::Green));
 		Set("DerivedData.RemoteCache.Downloading", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_Download", Icon16x16, FLinearColor(0.0f, 1.0f, 1.0f, 1.0f)));
 
@@ -1134,14 +1161,17 @@ void FStarshipEditorStyle::FStyle::SetupGeneralStyles()
 		Set("DerivedData.RemoteCache.Unavailable", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_RemoteCache_Unavailable", Icon16x16));
 	}
 
-	// Editor Performance Data
+	// Editor Diagnostics
 	{
-		Set("EditorPerformance.Settings", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_Cache_Settings", Icon16x16));
-		Set("EditorPerformance.Notification.Warning", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_RemoteCache_Warning", Icon16x16, EStyleColor::Warning));
-		Set("EditorPerformance.Notification.Good", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_RemoteCache_Idle", Icon16x16, EStyleColor::Success));
-		Set("EditorPerformance.Report.Panel", new IMAGE_BRUSH_SVG("Starship/DerivedData/DD_Cache_Statistics", Icon16x16));
+		Set("EditorPerformance.Report.Panel", new IMAGE_BRUSH_SVG("Starship/Common/Diagnostics_16", Icon16x16));
 		Set("EditorPerformance.Report.Warning", new CORE_IMAGE_BRUSH_SVG("Starship/Common/alert-triangle", Icon16x16, EStyleColor::Warning));
-		Set("EditorPerformance.Stall", new IMAGE_BRUSH_SVG("Starship/Common/Stall", Icon16x16));
+
+		Set("EditorDiagnostics.StatusBar.Icon", new IMAGE_BRUSH_SVG("Starship/Common/Diagnostics_16", Icon16x16));
+		Set("EditorDiagnostics.StatusBar.BadgeBG", new IMAGE_BRUSH_SVG("Starship/Common/DiagnosticsBadgeBG_16", Icon16x16));
+		Set("EditorDiagnostics.StatusBar.WarningBadge", new CORE_IMAGE_BRUSH_SVG("Starship/Common/alert-triangle-badge", Icon16x16, EStyleColor::Warning));
+
+		Set("EditorDiagnostics.SetShowActivityMonitor", new IMAGE_BRUSH_SVG("Starship/Common/Scalability_16", Icon20x20));
+		Set("EditorDiagnostics.SetShowStalls", new IMAGE_BRUSH_SVG("Starship/Common/Stall", Icon20x20));
 	}
 
 	// Scene Outliner
@@ -1321,24 +1351,25 @@ void FStarshipEditorStyle::FStyle::SetupGeneralStyles()
 
 	// Main frame
 	{
-		Set( "MainFrame.AutoSaveImage", 	       new IMAGE_BRUSH_SVG( "Starship/Common/SaveCurrent", Icon16x16 ) );
-		Set( "MainFrame.SaveAll",                  new IMAGE_BRUSH_SVG( "Starship/Common/SaveAll", Icon16x16 ) );
-		Set( "MainFrame.ChoosePackagesToSave",     new IMAGE_BRUSH_SVG( "Starship/Common/SaveChoose", Icon16x16 ) );
-		Set( "MainFrame.NewProject",               new IMAGE_BRUSH_SVG( "Starship/Common/ProjectNew", Icon16x16 ) );
-		Set( "MainFrame.OpenProject",              new IMAGE_BRUSH_SVG( "Starship/Common/ProjectOpen", Icon16x16 ) );
-		Set( "MainFrame.AddCodeToProject",         new IMAGE_BRUSH_SVG( "Starship/Common/ProjectC++", Icon16x16 ) );
-		Set( "MainFrame.Exit",                     new IMAGE_BRUSH_SVG( "Starship/Common/Exit", Icon16x16 ) );
-		Set( "MainFrame.CookContent",              new IMAGE_BRUSH_SVG( "Starship/Common/CookContent", Icon16x16 ) );
-		Set( "MainFrame.OpenVisualStudio",         new IMAGE_BRUSH_SVG( "Starship/Common/VisualStudio", Icon16x16 ) );
-		Set( "MainFrame.RefreshVisualStudio",      new IMAGE_BRUSH_SVG( "Starship/Common/RefreshVisualStudio", Icon16x16 ) );
-		Set( "MainFrame.OpenSourceCodeEditor",     new IMAGE_BRUSH_SVG( "Starship/Common/SourceCodeEditor", Icon16x16));
-		Set( "MainFrame.RefreshSourceCodeEditor",  new IMAGE_BRUSH_SVG( "Starship/Common/RefreshSourceCodeEditor", Icon16x16));
-		Set( "MainFrame.PackageProject",           new IMAGE_BRUSH_SVG( "Starship/Common/ProjectPackage", Icon16x16 ) );
-		Set( "MainFrame.RecentProjects",           new IMAGE_BRUSH_SVG( "Starship/Common/ProjectsRecent", Icon16x16 ) );
-		Set( "MainFrame.RecentLevels",             new IMAGE_BRUSH_SVG( "Starship/Common/LevelRecent", Icon16x16 ) );
-		Set( "MainFrame.FavoriteLevels",           new IMAGE_BRUSH_SVG( "Starship/Common/LevelFavorite", Icon16x16 ) );
-		Set( "MainFrame.ZipUpProject", 		       new IMAGE_BRUSH_SVG( "Starship/Common/ZipProject", Icon16x16 ) );
-
+		Set( "MainFrame.AutoSaveImage", 	         new IMAGE_BRUSH_SVG( "Starship/Common/SaveCurrent", Icon16x16 ) );
+		Set( "MainFrame.SaveAll",                    new IMAGE_BRUSH_SVG( "Starship/Common/SaveAll", Icon16x16 ) );
+		Set( "MainFrame.ChoosePackagesToSave",       new IMAGE_BRUSH_SVG( "Starship/Common/SaveChoose", Icon16x16 ) );
+		Set( "MainFrame.NewProject",                 new IMAGE_BRUSH_SVG( "Starship/Common/ProjectNew", Icon16x16 ) );
+		Set( "MainFrame.OpenProject",                new IMAGE_BRUSH_SVG( "Starship/Common/ProjectOpen", Icon16x16 ) );
+		Set( "MainFrame.AddCodeToProject",           new IMAGE_BRUSH_SVG( "Starship/Common/ProjectC++", Icon16x16 ) );
+		Set( "MainFrame.Exit",                       new IMAGE_BRUSH_SVG( "Starship/Common/Exit", Icon16x16 ) );
+		Set( "MainFrame.CookContent",                new IMAGE_BRUSH_SVG( "Starship/Common/CookContent", Icon16x16 ) );
+		Set( "MainFrame.OpenVisualStudio",           new IMAGE_BRUSH_SVG( "Starship/Common/VisualStudio", Icon16x16 ) );
+		Set( "MainFrame.RefreshVisualStudio",        new IMAGE_BRUSH_SVG( "Starship/Common/RefreshVisualStudio", Icon16x16 ) );
+		Set( "MainFrame.OpenSourceCodeEditor",       new IMAGE_BRUSH_SVG( "Starship/Common/SourceCodeEditor", Icon16x16));
+		Set( "MainFrame.RefreshSourceCodeEditor",    new IMAGE_BRUSH_SVG( "Starship/Common/RefreshSourceCodeEditor", Icon16x16));
+		Set( "MainFrame.Project",                    new IMAGE_BRUSH_SVG( "Starship/Common/Project", Icon16x16 ) );
+		Set( "MainFrame.PackageProject",             new IMAGE_BRUSH_SVG( "Starship/Common/ProjectPackage", Icon16x16 ) );
+		Set( "MainFrame.RecentProjects",             new IMAGE_BRUSH_SVG( "Starship/Common/ProjectsRecent", Icon16x16 ) );
+		Set( "MainFrame.RecentLevels",               new IMAGE_BRUSH_SVG( "Starship/Common/LevelRecent", Icon16x16 ) );
+		Set( "MainFrame.FavoriteLevels",             new IMAGE_BRUSH_SVG( "Starship/Common/LevelFavorite", Icon16x16 ) );
+		Set( "MainFrame.ZipUpProject", 		         new IMAGE_BRUSH_SVG( "Starship/Common/ZipProject", Icon16x16 ) );
+		Set("MainFrame.OpenCurrentProjectDirectory", new IMAGE_BRUSH_SVG( "Starship/Common/BrowseContent", Icon16x16));
 
 		Set( "MainFrame.ChooseFilesToSave",       new IMAGE_BRUSH_SVG( "Starship/Common/SaveChoose", Icon16x16 ) );
 		Set( "MainFrame.ConnectToSourceControl",  new CORE_IMAGE_BRUSH_SVG("Starship/SourceControl/Status/RevisionControl", Icon16x16) );
@@ -2405,10 +2436,10 @@ void FStarshipEditorStyle::FStyle::SetupSequencerStyles()
 
 		Set("Sequencer.AddKey.Details", new IMAGE_BRUSH("Sequencer/AddKey_Details", FVector2f(11.f, 11.f)));
 
-		Set("Sequencer.KeyedStatus.NotKeyed", new IMAGE_BRUSH_SVG("Sequencer/DetailsKeyUnkeyed", FVector2f(11.f, 11.f)));
-		Set("Sequencer.KeyedStatus.Keyed", new IMAGE_BRUSH_SVG("Sequencer/DetailsKeyKeyed", FVector2f(11.f, 11.f)));
-		Set("Sequencer.KeyedStatus.Animated", new IMAGE_BRUSH_SVG("Sequencer/DetailsKeyAnimated", FVector2f(11.f, 11.f)));
-		Set("Sequencer.KeyedStatus.PartialKey", new IMAGE_BRUSH_SVG("Sequencer/DetailsKeyPartialKey", FVector2f(11.f, 11.f)));
+		Set("Sequencer.KeyedStatus.NotKeyed", new IMAGE_BRUSH_SVG("Sequencer/DetailsKeyUnkeyed", FVector2f(11.f, 11.f), FLinearColor::FromSRGBColor(FColor(192, 192, 192, 127))));
+		Set("Sequencer.KeyedStatus.Keyed", new IMAGE_BRUSH_SVG("Sequencer/DetailsKeyKeyed", FVector2f(11.f, 11.f), FLinearColor::FromSRGBColor(FColor(254, 133, 57))));
+		Set("Sequencer.KeyedStatus.Animated", new IMAGE_BRUSH_SVG("Sequencer/DetailsKeyAnimated", FVector2f(11.f, 11.f), FLinearColor::FromSRGBColor(FColor(254, 133, 57))));
+		Set("Sequencer.KeyedStatus.PartialKey", new IMAGE_BRUSH_SVG("Sequencer/DetailsKeyPartialKey", FVector2f(11.f, 11.f), FLinearColor::FromSRGBColor(FColor(254, 133, 57))));
 
 		const FSplitterStyle OutlinerSplitterStyle = FSplitterStyle()
 		.SetHandleNormalBrush(FSlateNoResource())
@@ -2571,14 +2602,15 @@ void FStarshipEditorStyle::FStyle::SetupViewportStyles()
 			FStarshipCoreStyle::GetCoreStyle().GetWidgetStyle<FToolBarStyle>("SlimToolBar");
 
 		FCheckBoxStyle ToggleButtonStyle = FCheckBoxStyle(SlimToolBarStyle.ToggleButton)
-			.SetCheckedImage(TransparentBrush)
+			.SetCheckedImage(BackgroundBrush)
+			.SetUncheckedImage(BackgroundBrush)
 			.SetCheckedHoveredImage(HoveredButtonBrush)
 			.SetCheckedPressedImage(PressedButtonBrush)
 			.SetUncheckedPressedImage(PressedButtonBrush)
 			.SetCheckedForegroundColor(FStyleColors::AccentBlue)
 			.SetCheckedHoveredForegroundColor(FStyleColors::AccentBlue)
 			.SetCheckedPressedForegroundColor(FStyleColors::AccentBlue)
-			.SetPadding(FMargin(4.0f));
+			.SetPadding(FMargin(6.0f, 4.0f));
 		
 		FCheckBoxStyle ToggleButtonStyleStart = FCheckBoxStyle(ToggleButtonStyle)
 			.SetCheckedImage(BackgroundBrushStart)
@@ -2687,31 +2719,19 @@ void FStarshipEditorStyle::FStyle::SetupViewportStyles()
 			FButtonStyle ButtonStyleRaisedMiddle = ConvertButtonToRaised(ButtonStyleMiddle);
 			FButtonStyle ButtonStyleRaisedEnd = ConvertButtonToRaised(ButtonStyleEnd);
 			
-			FCheckBoxStyle ToggleButtonStyleRaised = FCheckBoxStyle(ToggleButtonStyle)
-				.SetUncheckedHoveredImage(HoveredButtonBrush)
-				.SetCheckedPressedImage(BackgroundBrush)
-				.SetUncheckedPressedImage(BackgroundBrush);
+			const auto ConvertToggleButtonToRaised = [&TransparentBrush](const FCheckBoxStyle& ButtonStyle)
+			{
+				return FCheckBoxStyle(ButtonStyle)
+					.SetPadding(4.0f)
+					.SetForegroundColor(FStyleColors::Foreground)
+					.SetUncheckedImage(TransparentBrush)
+					.SetCheckedImage(TransparentBrush);
+			};
 			
-			FCheckBoxStyle ToggleButtonStyleRaisedStart = FCheckBoxStyle(ToggleButtonStyleStart)
-				.SetUncheckedImage(TransparentBrush)
-				.SetCheckedImage(TransparentBrush)
-				.SetUncheckedHoveredImage(HoveredButtonBrushStart)
-				.SetCheckedPressedImage(BackgroundBrushStart)
-				.SetUncheckedPressedImage(BackgroundBrushStart);
-				
-			FCheckBoxStyle ToggleButtonStyleRaisedMiddle = FCheckBoxStyle(ToggleButtonStyleMiddle)
-				.SetUncheckedImage(TransparentBrush)
-				.SetCheckedImage(TransparentBrush)
-				.SetUncheckedHoveredImage(HoveredButtonBrushMiddle)
-				.SetCheckedPressedImage(BackgroundBrushMiddle)
-				.SetUncheckedPressedImage(BackgroundBrushMiddle);
-				
-			FCheckBoxStyle ToggleButtonStyleRaisedEnd = FCheckBoxStyle(ToggleButtonStyleEnd)
-				.SetUncheckedImage(TransparentBrush)
-				.SetCheckedImage(TransparentBrush)
-				.SetUncheckedHoveredImage(HoveredButtonBrushEnd)
-				.SetCheckedPressedImage(BackgroundBrushEnd)
-				.SetUncheckedPressedImage(BackgroundBrushEnd);
+			FCheckBoxStyle ToggleButtonStyleRaised = ConvertToggleButtonToRaised(ToggleButtonStyle);
+			FCheckBoxStyle ToggleButtonStyleRaisedStart = ConvertToggleButtonToRaised(ToggleButtonStyleStart);
+			FCheckBoxStyle ToggleButtonStyleRaisedMiddle = ConvertToggleButtonToRaised(ToggleButtonStyleMiddle);
+			FCheckBoxStyle ToggleButtonStyleRaisedEnd = ConvertToggleButtonToRaised(ToggleButtonStyleEnd);
 
 			FComboButtonStyle ComboStyleRaised = FComboButtonStyle(ViewportToolbarStyle.ComboButtonStyle)
 				.SetDownArrowPadding(FMargin(2.0f, 0, 0, 0));
@@ -2936,19 +2956,25 @@ void FStarshipEditorStyle::FStyle::SetupViewportStyles()
 		FButtonStyle ViewportMenuButtonLeft = FButtonStyle(ViewportMenuButton)
 			.SetNormal(		BOX_BRUSH("Starship/EditorViewport/ToolBarLeftGroup", 12.f/25.f, FStyleColors::Dropdown))
 			.SetHovered(	BOX_BRUSH("Starship/EditorViewport/ToolBarLeftGroup", 12.f/25.f, FStyleColors::Hover))
-			.SetPressed(	BOX_BRUSH("Starship/EditorViewport/ToolBarLeftGroup", 12.f/25.f, FStyleColors::Recessed));
+			.SetPressed(	BOX_BRUSH("Starship/EditorViewport/ToolBarLeftGroup", 12.f/25.f, FStyleColors::Recessed))
+			.SetNormalPadding(ViewportMarginLeft)
+			.SetPressedPadding(ViewportMarginLeft);
 		Set("EditorViewportToolBar.Button.Start", ViewportMenuButtonLeft);
 
 		FButtonStyle ViewportMenuButtonMiddle = FButtonStyle(ViewportMenuButton)
         	.SetNormal(		BOX_BRUSH("Starship/EditorViewport/ToolBarMiddleGroup", 12.f/25.f, FStyleColors::Dropdown))
         	.SetHovered(	BOX_BRUSH("Starship/EditorViewport/ToolBarMiddleGroup", 12.f/25.f, FStyleColors::Hover))
-        	.SetPressed(	BOX_BRUSH("Starship/EditorViewport/ToolBarMiddleGroup", 12.f/25.f, FStyleColors::Recessed));
+        	.SetPressed(	BOX_BRUSH("Starship/EditorViewport/ToolBarMiddleGroup", 12.f/25.f, FStyleColors::Recessed))
+        	.SetNormalPadding(ViewportMarginCenter)
+        	.SetPressedPadding(ViewportMarginCenter);
 		Set("EditorViewportToolBar.Button.Middle", ViewportMenuButtonMiddle);
 
 		FButtonStyle ViewportMenuButtonRight = FButtonStyle(ViewportMenuButton)
 			.SetNormal(		BOX_BRUSH("Starship/EditorViewport/ToolBarRightGroup", 12.f/25.f, FStyleColors::Dropdown))
 			.SetHovered(	BOX_BRUSH("Starship/EditorViewport/ToolBarRightGroup", 12.f/25.f, FStyleColors::Hover))
-			.SetPressed(	BOX_BRUSH("Starship/EditorViewport/ToolBarRightGroup", 12.f/25.f, FStyleColors::Recessed));
+			.SetPressed(	BOX_BRUSH("Starship/EditorViewport/ToolBarRightGroup", 12.f/25.f, FStyleColors::Recessed))
+			.SetNormalPadding(ViewportMarginRight)
+			.SetPressedPadding(ViewportMarginRight);
 		Set("EditorViewportToolBar.Button.End", ViewportMenuButtonRight);
 
 		Set("EditorViewportToolBar.StartToolbarImage", new BOX_BRUSH("Starship/EditorViewport/ToolBarLeftGroup", 12.f/25.f, FStyleColors::Dropdown));
@@ -3230,6 +3256,44 @@ void FStarshipEditorStyle::FStyle::SetupViewportStyles()
 		Set("VRViewportActorPreview.Attached", new IMAGE_BRUSH("Common/ScreenAttach_VR", Icon64x64));
 		Set("VRViewportActorPreview.Detached", new IMAGE_BRUSH("Common/ScreenDetach_VR", Icon64x64));
 	}
+}
+
+void FStarshipEditorStyle::FStyle::SetupDepthBarStyles()
+{
+	FDepthBarStyle DepthBarStyle = FDepthBarStyle()
+		.SetBackgroundBrush(FSlateRoundedBoxBrush(FStyleColors::Panel, 4.0f))
+		.SetTrack(FSlateRoundedBoxBrush(FStyleColors::Input, 1.0f))
+		.SetSliceNormal(FSlateColorBrush(FStyleColors::Dropdown))
+		.SetSliceHovered(FSlateColorBrush(FStyleColors::Hover))
+		.SetSliceTopBrush(FSlateRoundedBoxBrush(FStyleColors::DropdownOutline, FVector4(2.0f, 2.0f, 0.0f, 0.0f)))
+		.SetSliceTopHovered(FSlateRoundedBoxBrush(FStyleColors::Hover2, FVector4(2.0f, 2.0f, 0.0f, 0.0f)))
+		.SetSliceBottom(FSlateRoundedBoxBrush(FStyleColors::DropdownOutline, FVector4(0.0f, 0.0f, 2.0f, 2.0f)))
+		.SetSliceBottomHovered(FSlateRoundedBoxBrush(FStyleColors::Hover2, FVector4(0.0f, 0.0f, 2.0f, 2.0f)))
+		.SetFarPlaneButtonBrush(IMAGE_BRUSH_SVG("Starship/MainToolbar/landscape", Icon16x16))
+		.SetNearPlaneButtonBrush(IMAGE_BRUSH_SVG("Starship/AssetIcons/Camera_16", Icon16x16))
+		.SetFarPlaneButtonPadding(FMargin(4.0f, 4.0f, 4.0f, 8.0f))
+		.SetNearPlaneButtonPadding(FMargin(4.0f, 8.0f, 4.0f, 0.0f))
+	;
+	Set("EditorViewport.DepthBar", DepthBarStyle);
+		
+	FToolBarStyle DepthBarToolbarStyle = GetWidgetStyle<FToolBarStyle>("ViewportToolbar.Raised");
+	DepthBarToolbarStyle
+		.SetBackgroundPadding(FMargin(0.0f))
+		.SetButtonPadding(FMargin(2.0f, 4.0f))
+		.SetComboButtonPadding(FMargin(2.0f, 4.0f))
+		.SetSeparatorPadding(FMargin(2.0f, 4.0f))
+		.SetShowLabels(false)
+	;
+		
+	DepthBarToolbarStyle.ComboButtonStyle
+		.SetDownArrowImage(FSlateNoResource())
+		.SetDownArrowPadding(FMargin(0.0f))
+	;
+		
+	Set("EditorViewport.DepthBar.Toolbar", DepthBarToolbarStyle);
+		
+	Set("EditorViewport.DepthBar.Background", new FSlateRoundedBoxBrush(FStyleColors::Panel, 8.0f, COLOR("555555FF"), 1.0f));
+	Set("EditorViewport.DepthBar.SelectionHighlight", new FSlateColorBrush(FSlateColor(COLOR("EBA20AFF"))));
 }
 
 void FStarshipEditorStyle::FStyle::SetupMenuBarStyles()
@@ -3968,9 +4032,29 @@ void FStarshipEditorStyle::FStyle::SetupGraphEditorStyles()
 				Set( "Graph.StateNode.Icon", new IMAGE_BRUSH_SVG( "Starship/AnimationBlueprintEditor/AnimationState", Icon16x16 ) );
 				Set( "Graph.ConduitNode.Icon", new IMAGE_BRUSH_SVG( "Starship/AnimationBlueprintEditor/AnimationConduit", Icon16x16 ) );
 				Set( "Graph.AliasNode.Icon", new IMAGE_BRUSH_SVG( "Starship/AnimationBlueprintEditor/AnimationAlias", Icon16x16 ) );
+				Set( "Graph.EntryNode.Icon", new IMAGE_BRUSH_SVG( "Starship/Common/Event", Icon16x16 ) );
 
 				Set( "Graph.StateNode.Pin.BackgroundHovered", new BOX_BRUSH( "/Persona/StateMachineEditor/StateNode_Pin_HoverCue", FMargin(12.0f/64.0f,12.0f/64.0f,12.0f/64.0f,12.0f/64.0f)));
 				Set( "Graph.StateNode.Pin.Background", new FSlateNoResource() );
+
+				// Anim state node specific brushes
+				Set( "Graph.AnimStateNode.Body", new FSlateRoundedBoxBrush(FLinearColor(0.8f, 0.8f, 0.8f, 1.0f), 7.0f));
+				Set( "Graph.AnimStateNode.ColorSpill", new FSlateRoundedBoxBrush(FLinearColor(0.2f, 0.2f, 0.2f, 1.0f), 7.0f));
+				Set( "Graph.AnimStateNode.Selection", new FSlateRoundedBoxBrush(FLinearColor(0.0f, 0.0f, 0.0f, 0.0f), 7.0f, FStyleColors::AccentOrange, 3.0f));
+				Set( "Graph.AnimAliasNode.Body", new FSlateRoundedBoxBrush(FLinearColor(0.8f, 0.8f, 0.8f, 1.0f)));
+				Set( "Graph.AnimAliasNode.ColorSpill", new FSlateRoundedBoxBrush(FLinearColor(0.2f, 0.2f, 0.2f, 1.0f)));
+				Set( "Graph.AnimAliasNode.Selection", new FSlateRoundedBoxBrush(FLinearColor(0.0f, 0.0f, 0.0f, 0.0f), FStyleColors::AccentOrange, 3.0f));
+				Set( "Graph.AnimAliasNode.Shadow", new BOX_BRUSH( "/Persona/StateMachineEditor/AliasNode_shadow", FMargin(26.0f/64.0f) ));
+				Set( "Graph.AnimConduitNode.Body", new FSlateRoundedBoxBrush(FLinearColor(0.8f, 0.8f, 0.8f, 1.0f), 2.0f));
+				Set( "Graph.AnimConduitNode.ColorSpill", new FSlateRoundedBoxBrush(FLinearColor(0.2f, 0.2f, 0.2f, 1.0f), 2.0f));
+				Set( "Graph.AnimConduitNode.Selection", new FSlateRoundedBoxBrush(FLinearColor(0.0f, 0.0f, 0.0f, 0.0f), 2.0f, FStyleColors::AccentOrange, 3.0f));
+				
+				Set( "Graph.AnimStateNode.Pin.BackgroundHovered", new FSlateRoundedBoxBrush(FLinearColor(0.8f, 0.8f, 0.8f, 0.5f), 7.0f));
+				Set( "Graph.AnimAliasNode.Pin.BackgroundHovered", new FSlateRoundedBoxBrush(FLinearColor(0.8f, 0.8f, 0.8f, 0.5f)));
+				Set( "Graph.AnimConduitNode.Pin.BackgroundHovered", new FSlateRoundedBoxBrush(FLinearColor(0.8f, 0.8f, 0.8f, 0.5f), 2.0f));
+				Set( "Graph.AnimStateNode.Pin.Background", new FSlateNoResource() );
+
+				Set( "Graph.AnimStateNode.ConnectionArrow", new IMAGE_BRUSH_SVG( "/Persona/StateMachineEditor/ArrowHead", Icon16x16 ) );
 			}
 
 			{
@@ -3997,13 +4081,41 @@ void FStarshipEditorStyle::FStyle::SetupGraphEditorStyles()
 					.SetEditableTextBoxStyle(GraphStateNodeTitleEditableText)
 					);
 			}
+			
+			{	
+				FTextBlockStyle AnimGraphStateNodeTitle = FTextBlockStyle(NormalText)
+					.SetFont( DEFAULT_FONT( "Bold", 12 ) )
+					.SetColorAndOpacity( FLinearColor(230.0f/255.0f,230.0f/255.0f,230.0f/255.0f) );
+				Set( "Graph.AnimStateNode.NodeTitle", AnimGraphStateNodeTitle );
 
-			// Transition node
+				FEditableTextBoxStyle AnimGraphStateNodeTitleEditableText = FEditableTextBoxStyle()
+					.SetTextStyle(AnimGraphStateNodeTitle)
+					.SetBackgroundImageNormal(FSlateRoundedBoxBrush(FStyleColors::Input, CoreStyleConstants::InputFocusRadius, FStyleColors::InputOutline, CoreStyleConstants::InputFocusThickness))
+					.SetBackgroundImageHovered(FSlateRoundedBoxBrush(FStyleColors::Input, CoreStyleConstants::InputFocusRadius, FStyleColors::Hover, CoreStyleConstants::InputFocusThickness))
+					.SetBackgroundImageFocused(FSlateRoundedBoxBrush(FStyleColors::Input, CoreStyleConstants::InputFocusRadius, FStyleColors::Primary, CoreStyleConstants::InputFocusThickness))
+					.SetBackgroundImageReadOnly(FSlateRoundedBoxBrush(FStyleColors::Header, CoreStyleConstants::InputFocusRadius, FStyleColors::InputOutline, CoreStyleConstants::InputFocusThickness))
+					.SetFocusedForegroundColor(FStyleColors::White)
+					.SetScrollBarStyle( ScrollBar );
+				Set( "Graph.AnimStateNode.NodeTitleEditableText", AnimGraphStateNodeTitle );
+
+				Set( "Graph.AnimStateNode.NodeTitleInlineEditableText", FInlineEditableTextBlockStyle()
+					.SetTextStyle(AnimGraphStateNodeTitle)
+					.SetEditableTextBoxStyle(AnimGraphStateNodeTitleEditableText)
+					);
+			}
+
+			// Transition nodes
 			{
 				FMargin TestMargin(16.f/64.f, 16.f/28.f, 16.f/64.f, 4.f/28.f);
 				Set( "Graph.TransitionNode.ColorSpill", new BOX_BRUSH( "/Persona/StateMachineEditor/Trans_Node_ColorSpill", TestMargin ) );
 				Set( "Graph.TransitionNode.Icon", new IMAGE_BRUSH( "/Persona/StateMachineEditor/Trans_Node_Icon", FVector2f(25.f,25.f) ) );
 				Set( "Graph.TransitionNode.Icon_Inertialization", new IMAGE_BRUSH( "/Persona/StateMachineEditor/Trans_Node_Icon_Inertialization", FVector2f(25.f,25.f) ) );
+
+				Set( "Graph.AnimTransitionNode.ColorSpill", new FSlateRoundedBoxBrush(FLinearColor(0.8f, 0.8f, 0.8f, 1.0f)));
+				Set( "Graph.AnimTransitionNode.Selection", new FSlateRoundedBoxBrush(FLinearColor(0.0f, 0.0f, 0.0f, 0.0f), FStyleColors::AccentOrange, 3.0f));
+				Set( "Graph.AnimTransitionNode.Icon", new CORE_IMAGE_BRUSH_SVG("Starship/Common/arrow-right", FVector2f(25.f, 25.f)));
+				Set( "Graph.AnimTransitionNode.Icon_Inertialization", new CORE_IMAGE_BRUSH_SVG("Starship/Common/arrow-right", FVector2f(25.f, 25.f)));
+				Set( "Graph.AnimTransitionNode.Shadow", new BOX_BRUSH( "/Persona/StateMachineEditor/TransitionNode_shadow", FMargin(26.0f/64.0f) ) );
 			}
 
 			// Transition rule tooltip name 
@@ -4540,6 +4652,7 @@ void FStarshipEditorStyle::FStyle::SetupGraphEditorStyles()
 		
 		Set( "GraphEditor.ToggleHideUnrelatedNodes", new IMAGE_BRUSH_SVG( "Starship/GraphEditors/HideUnrelated", Icon20x20 ) );
 		Set( "GraphEditor.Bookmark", new IMAGE_BRUSH_SVG("Starship/Common/Bookmarks", Icon16x16) );
+		Set( "GraphEditor.Bookmark.Outline", new IMAGE_BRUSH_SVG("Starship/Common/BookmarksOutline", Icon16x16));
 
 		// Graph editor widgets
 		{
@@ -4816,6 +4929,8 @@ void FStarshipEditorStyle::FStyle::SetupLevelEditorStyle()
 
 		Set( "EditorViewport.QuadOverdrawMode", new IMAGE_BRUSH_SVG("Starship/Common/OptimizationViewmodes", Icon16x16 ) );
 
+		Set( "EditorViewport.GeometryInspection", new IMAGE_BRUSH_SVG( "Starship/Common/GeometryInspection_16", Icon16x16 ) );
+
 		Set( "EditorViewport.ShaderComplexityWithQuadOverdrawMode", new IMAGE_BRUSH( "Icons/icon_ViewMode_Shadercomplexity_16px", Icon16x16 ) );
 		Set( "EditorViewport.TexStreamAccPrimitiveDistanceMode", new IMAGE_BRUSH( "Icons/icon_ViewMode_TextureStreamingAccuracy_16px", Icon16x16 ) );
 		Set( "EditorViewport.TexStreamAccMeshUVDensityMode", new IMAGE_BRUSH("Icons/icon_ViewMode_TextureStreamingAccuracy_16px", Icon16x16));
@@ -4854,10 +4969,15 @@ void FStarshipEditorStyle::FStyle::SetupLevelEditorStyle()
 		Set( "EditorViewport.Bottom",      new IMAGE_BRUSH_SVG("Starship/Common/ViewBottom", Icon16x16 ) );
 		Set( "EditorViewport.Right",       new IMAGE_BRUSH_SVG("Starship/Common/ViewRight", Icon16x16 ) );
 		Set( "EditorViewport.Back",        new IMAGE_BRUSH_SVG("Starship/Common/ViewBack", Icon16x16 ) );
+		
+		Set( "EditorViewport.UseOrthographicClippingPlanes", new IMAGE_BRUSH_SVG("Starship/Common/MediaPlanes", Icon16x16) );
+		Set( "EditorViewport.OrthographicClippingSettings", new IMAGE_BRUSH_SVG("Starship/Common/tool-properties", Icon16x16) );
+		Set( "EditorViewport.DismissOrthographicClippingPlanes", new IMAGE_BRUSH_SVG("Starship/Common/cross-16", Icon16x16) );
 
 		Set("EditorViewport.ToggleStats", new IMAGE_BRUSH_SVG("Starship/Common/Statistics", Icon16x16));
 		Set("EditorViewport.ToggleFPS", new IMAGE_BRUSH_SVG("Starship/Common/FPS", Icon16x16));
 		Set("EditorViewport.ToggleViewportToolbar", new IMAGE_BRUSH_SVG("Starship/Common/Toolbar", Icon16x16));
+		Set("EditorViewport.ToggleDistanceBasedCameraSpeed", new IMAGE_BRUSH_SVG("Starship/Common/CameraSpeed_16", Icon16x16));
 
 		Set("EditorViewport.SubMenu.Stats", new IMAGE_BRUSH_SVG("Starship/Common/Statistics", Icon16x16));
 		Set("EditorViewport.SubMenu.Bookmarks", new IMAGE_BRUSH_SVG("Starship/Common/Bookmarks", Icon16x16));
@@ -5482,6 +5602,8 @@ void FStarshipEditorStyle::FStyle::SetupPersonaStyle()
 		Set( "AnimViewportMenu.AnimSetDrawUVs", new IMAGE_BRUSH( TEXT("Icons/icon_StaticMeshEd_UVOverlay_40x"), Icon40x40 ) );
 		Set( "AnimViewportMenu.AnimSetDrawUVs.Small", new IMAGE_BRUSH( TEXT("Icons/icon_StaticMeshEd_UVOverlay_40x"), Icon20x20 ) );
 
+		Set( "AnimViewportMenu.SkinWeightProfiles", new IMAGE_BRUSH_SVG( TEXT("Starship/Persona/SkinWeightProfiles"), Icon16x16 ) );
+
 		Set("AnimViewportMenu.PlayBackSpeed", new IMAGE_BRUSH_SVG("Starship/Common/play", Icon16x16));
 		Set("AnimViewportMenu.TurnTableSpeed", new IMAGE_BRUSH("Persona/Viewport/icon_turn_table_16x", Icon16x16));
 		Set("AnimViewportMenu.SceneSetup", new IMAGE_BRUSH("Icons/icon_tab_SceneOutliner_16x", Icon16x16));
@@ -6064,7 +6186,6 @@ void FStarshipEditorStyle::FStyle::SetupPersonaStyle()
 		Set( "PlayWorld.PlayInEditorFloating", new IMAGE_BRUSH_SVG("Starship/MainToolbar/PlayNewEditorWindow", Icon20x20));
 		Set( "PlayWorld.PlayInVR", new IMAGE_BRUSH_SVG("Starship/MainToolbar/PlayVRPreview", Icon20x20));
 		Set( "PlayWorld.PlayInMobilePreview", new IMAGE_BRUSH_SVG("Starship/MainToolbar/PlayMobilePreview", Icon20x20));
-		Set( "PlayWorld.PlayInVulkanPreview", new IMAGE_BRUSH_SVG("Starship/MainToolbar/PlayMobilePreview", Icon20x20));
 		Set( "PlayWorld.PlayInNewProcess", new IMAGE_BRUSH_SVG("Starship/MainToolbar/PlayStandaloneGame", Icon20x20));
 
 		Set( "PlayWorld.RepeatLastLaunch", new IMAGE_BRUSH_SVG( "Starship/MainToolbar/launch", Icon20x20 ) );
@@ -6604,6 +6725,7 @@ void FStarshipEditorStyle::FStyle::SetupClassIconsAndThumbnails()
 			{TEXT("FoliageType_Actor")},
 			{TEXT("Font")},
 			{TEXT("ForceFeedback")},
+			{TEXT("FusionPatch")},
 			{TEXT("GameModeBase")},
 			{TEXT("GameStateBase")},
 			{TEXT("GeometryCollection")},
@@ -6612,6 +6734,7 @@ void FStarshipEditorStyle::FStyle::SetupClassIconsAndThumbnails()
 			{TEXT("HLODLayer")},
 			{TEXT("HUD")},
 			{TEXT("ImagePlate")},
+			{TEXT("ImpulseResponse")},
 			{TEXT("InstancedStaticMeshComponent")},
 			{TEXT("Interface")},
 			{TEXT("KillZVolume")},
@@ -6945,18 +7068,20 @@ void FStarshipEditorStyle::FStyle::SetupContentBrowserStyle()
 		Set( "ContentBrowser.AssetViewCopyObjectPath", new IMAGE_BRUSH_SVG("../../Slate/Starship/Common/Copy", Icon16x16) );
 		Set( "ContentBrowser.AssetViewCopyPackageName", new IMAGE_BRUSH_SVG("../../Slate/Starship/Common/Copy", Icon16x16) );
 
-		Set( "MediaAsset.AssetActions.Play.Small", new IMAGE_BRUSH( "Icons/icon_SCueEd_PlayCue_16x", Icon16x16 ) );
-		Set( "MediaAsset.AssetActions.Stop.Small", new IMAGE_BRUSH( "Icons/icon_SCueEd_Stop_16x", Icon16x16 ) );
-		Set( "MediaAsset.AssetActions.Pause.Small", new IMAGE_BRUSH( "Icons/icon_SCueEd_Pause_16x", Icon16x16 ) );
-		Set( "MediaAsset.AssetActions.Solo.Small", new IMAGE_BRUSH( "Icons/icon_SCueEd_Solo_16x", Icon16x16));
-		Set( "MediaAsset.AssetActions.Mute.Small", new IMAGE_BRUSH( "Icons/icon_SCueEd_Mute_16x", Icon16x16));
+		Set( "MediaAsset.AssetActions.Play.Small", new IMAGE_BRUSH_SVG("Starship/Audio/PlayControlsPlay_16", Icon16x16));
+		Set( "MediaAsset.AssetActions.Stop.Small", new IMAGE_BRUSH_SVG("Starship/Audio/PlayControlsStop_16", Icon16x16));
+		Set( "MediaAsset.AssetActions.Pause.Small", new IMAGE_BRUSH("Icons/icon_SCueEd_Pause_16x", Icon16x16));
+		Set( "MediaAsset.AssetActions.Solo.Small", new IMAGE_BRUSH_SVG("Starship/Audio/Solo_16", Icon16x16));
+		Set( "MediaAsset.AssetActions.Mute.Small", new IMAGE_BRUSH_SVG("Starship/Audio/Mute_16", Icon16x16));
+		Set( "MediaAsset.AssetActions.SoundConsolidation.Small", new IMAGE_BRUSH_SVG("Starship/Audio/SoundConsolidateAttenuation_16", Icon16x16));
 
-		Set("MediaAsset.AssetActions.Play.Large", new IMAGE_BRUSH("Icons/icon_SCueEd_PlayCue_40x", Icon40x40));
-		Set("MediaAsset.AssetActions.Stop.Large", new IMAGE_BRUSH("Icons/icon_SCueEd_Stop_40x", Icon40x40));
+		Set("MediaAsset.AssetActions.Play.Large", new IMAGE_BRUSH_SVG("Starship/Audio/PlayControlsPlay_16", Icon40x40));
+		Set("MediaAsset.AssetActions.Stop.Large", new IMAGE_BRUSH_SVG("Starship/Audio/PlayControlsStop_16", Icon40x40));
 		Set("MediaAsset.AssetActions.Pause.Large", new IMAGE_BRUSH("Icons/icon_SCueEd_Pause_40x", Icon40x40));
-		Set("MediaAsset.AssetActions.Solo.Large", new IMAGE_BRUSH("Icons/icon_SCueEd_Solo_40x", Icon40x40));
-		Set("MediaAsset.AssetActions.Mute.Large", new IMAGE_BRUSH("Icons/icon_SCueEd_Mute_40x", Icon40x40));
-				
+		Set("MediaAsset.AssetActions.Solo.Large", new IMAGE_BRUSH_SVG("Starship/Audio/Solo_16", Icon40x40));
+		Set("MediaAsset.AssetActions.Mute.Large", new IMAGE_BRUSH_SVG("Starship/Audio/Mute_16", Icon40x40));
+		Set( "MediaAsset.AssetActions.SoundConsolidation.Large", new IMAGE_BRUSH_SVG("Starship/Audio/SoundConsolidateAttenuation_16", Icon40x40));
+
 		// Misc
 		/** Should be moved, shared */ Set( "ContentBrowser.ThumbnailShadow", new BOX_BRUSH( "ContentBrowser/ThumbnailShadow" , FMargin( 4.0f / 64.0f ) ) );
 
@@ -7079,14 +7204,6 @@ void FStarshipEditorStyle::FStyle::SetupLandscapeEditorStyle()
 #if WITH_EDITOR
 	// Landscape Editor
 	{
-		// Modes
-		Set("LandscapeEditor.ManageMode", new IMAGE_BRUSH("Icons/icon_Landscape_Mode_Manage_40x", Icon40x40));
-		Set("LandscapeEditor.SculptMode", new IMAGE_BRUSH("Icons/icon_Landscape_Mode_Sculpt_40x", Icon40x40));
-		Set("LandscapeEditor.PaintMode",  new IMAGE_BRUSH("Icons/icon_Landscape_Mode_Paint_40x",  Icon40x40));
-		Set("LandscapeEditor.ManageMode.Small", new IMAGE_BRUSH("Icons/icon_Landscape_Mode_Manage_20x", Icon20x20));
-		Set("LandscapeEditor.SculptMode.Small", new IMAGE_BRUSH("Icons/icon_Landscape_Mode_Sculpt_20x", Icon20x20));
-		Set("LandscapeEditor.PaintMode.Small",  new IMAGE_BRUSH("Icons/icon_Landscape_Mode_Paint_20x",  Icon20x20));
-
 		{
 			// Tools
 			Set("LandscapeEditor.NewLandscape",					new IMAGE_BRUSH("Icons/Landscape/Landscape_NewLandscape_x40",		Icon20x20));
@@ -7114,10 +7231,8 @@ void FStarshipEditorStyle::FStyle::SetupLandscapeEditorStyle()
 			Set("LandscapeEditor.HydroErosionTool.Small", 		new IMAGE_BRUSH("Icons/Landscape/Landscape_HydroErosion_x40",      Icon20x20));
 			Set("LandscapeEditor.NoiseTool",        			new IMAGE_BRUSH("Icons/Landscape/Landscape_Noise_x40",             Icon20x20));
 			Set("LandscapeEditor.NoiseTool.Small",        		new IMAGE_BRUSH("Icons/Landscape/Landscape_Noise_x40",             Icon20x20));
-			Set("LandscapeEditor.RetopologizeTool", 			new IMAGE_BRUSH("Icons/Landscape/Landscape_Retopologize_x40",      Icon20x20));
-			Set("LandscapeEditor.RetopologizeTool.Small", 		new IMAGE_BRUSH("Icons/Landscape/Landscape_Retopologize_x40",      Icon20x20));
-			Set("LandscapeEditor.VisibilityTool",   			new IMAGE_BRUSH_SVG("Icons/icon_Landscape_Target_Visibility_16x",  Icon20x20));
-			Set("LandscapeEditor.VisibilityTool.Small",   		new IMAGE_BRUSH_SVG("Icons/icon_Landscape_Target_Visibility_16x",  Icon20x20));
+			Set("LandscapeEditor.VisibilityTool",   			new IMAGE_BRUSH_SVG("Icons/Landscape/Landscape_VisibilityTool_x40",  Icon20x20));
+			Set("LandscapeEditor.VisibilityTool.Small",   		new IMAGE_BRUSH_SVG("Icons/Landscape/Landscape_VisibilityTool_x40",  Icon20x20));
 			Set("LandscapeEditor.BlueprintBrushTool", 			new IMAGE_BRUSH("Icons/Landscape/Landscape_BlueprintTool_x40",     Icon20x20));
 			Set("LandscapeEditor.BlueprintBrushTool.Small", 	new IMAGE_BRUSH("Icons/Landscape/Landscape_BlueprintTool_x40",     Icon20x20));
 
@@ -7162,13 +7277,7 @@ void FStarshipEditorStyle::FStyle::SetupLandscapeEditorStyle()
 			Set("LandscapeEditor.CircleBrush_Spherical.Small",	new IMAGE_BRUSH("Icons/Landscape/Landscape_FalloffSpherical_x40",  Icon20x20));
 			Set("LandscapeEditor.CircleBrush_Tip",      		new IMAGE_BRUSH("Icons/Landscape/Landscape_FalloffTip_x40",        Icon20x20));
 			Set("LandscapeEditor.CircleBrush_Tip.Small",      	new IMAGE_BRUSH("Icons/Landscape/Landscape_FalloffTip_x40",        Icon20x20));
-
 		}
-
-		Set("LandscapeEditor.Brushes.Alpha.UseRChannel", new IMAGE_BRUSH("Icons/icon_Landscape_Brush_Alpha_UseRChannel_20x", Icon20x20));
-		Set("LandscapeEditor.Brushes.Alpha.UseGChannel", new IMAGE_BRUSH("Icons/icon_Landscape_Brush_Alpha_UseGChannel_20x", Icon20x20));
-		Set("LandscapeEditor.Brushes.Alpha.UseBChannel", new IMAGE_BRUSH("Icons/icon_Landscape_Brush_Alpha_UseBChannel_20x", Icon20x20));
-		Set("LandscapeEditor.Brushes.Alpha.UseAChannel", new IMAGE_BRUSH("Icons/icon_Landscape_Brush_Alpha_UseAChannel_20x", Icon20x20));
 
 		Set("LandscapeEditor.Brush.AffectsHeightmap", new IMAGE_BRUSH("Icons/icon_Landscape_Affects_Heightmap_16x", Icon16x16));
 		Set("LandscapeEditor.Brush.AffectsHeightmap.Disabled", new IMAGE_BRUSH("Icons/icon_Landscape_Affects_Heightmap_Disabled_16x", Icon16x16));
@@ -7182,7 +7291,6 @@ void FStarshipEditorStyle::FStyle::SetupLandscapeEditorStyle()
 		Set("LandscapeEditor.Brush.AffectsWeight.Enabled", new IMAGE_BRUSH("Icons/icon_Landscape_Affects_Weight_Enabled_16x", Icon16x16));
 		Set("LandscapeEditor.Brush.AffectsWeight.Disabled", new IMAGE_BRUSH("Icons/icon_Landscape_Affects_Weight_Disabled_16x", Icon16x16));
 		
-		Set("LandscapeEditor.Brush.AffectsVisibilityLayer", new IMAGE_BRUSH("Icons/icon_Landscape_Affects_VisibilityLayer_16x", Icon16x16));
 		Set("LandscapeEditor.Brush.AffectsVisibilityLayer.Enabled", new IMAGE_BRUSH("Icons/icon_Landscape_Affects_VisibilityLayer_Enabled_16x", Icon16x16));
 		Set("LandscapeEditor.Brush.AffectsVisibilityLayer.Disabled", new IMAGE_BRUSH("Icons/icon_Landscape_Affects_VisibilityLayer_Disabled_16x", Icon16x16));
 
@@ -7194,34 +7302,27 @@ void FStarshipEditorStyle::FStyle::SetupLandscapeEditorStyle()
 		Set("LandscapeEditor.TargetList.RowSelected",          new BOX_BRUSH("Common/RoundedSelection_16x", 4.0f / 16.0f, FStyleColors::Select));
 		Set("LandscapeEditor.TargetList.RowSelectedHovered",   new BOX_BRUSH("Common/RoundedSelection_16x", 4.0f / 16.0f, FStyleColors::PrimaryHover));
 
-		Set("LandscapeEditor.Target_Heightmap",  new IMAGE_BRUSH_SVG("Icons/icon_Landscape_Target_Heightmap_64x",  Icon48x48));
-		Set("LandscapeEditor.Target_Weightmap",	 new IMAGE_BRUSH_SVG("Icons/icon_Landscape_Target_Weightmap_64x",  Icon48x48));
-		Set("LandscapeEditor.Target_Visibility", new IMAGE_BRUSH_SVG("Icons/icon_Landscape_Target_Visibility_64x", Icon48x48));
-		Set("LandscapeEditor.Target_Unknown",    new IMAGE_BRUSH_SVG("Icons/icon_Landscape_Target_Unknown_64x",    Icon48x48));
+		Set("LandscapeEditor.Target_Heightmap",  new IMAGE_BRUSH_SVG("Icons/Landscape/Landscape_Target_Heightmap_64x",  Icon48x48));
+		Set("LandscapeEditor.Target_Weightmap",	 new IMAGE_BRUSH_SVG("Icons/Landscape/Landscape_Target_Weightmap_64x",  Icon48x48));
+		Set("LandscapeEditor.Target_Visibility", new IMAGE_BRUSH_SVG("Icons/Landscape/Landscape_Target_Visibility_64x", Icon48x48));
+		Set("LandscapeEditor.Target_Unknown",    new IMAGE_BRUSH_SVG("Icons/Landscape/Landscape_Target_Unknown_64x",    Icon48x48));
 
-		Set("LandscapeEditor.Target_Create",     new IMAGE_BRUSH("Icons/icon_Landscape_Target_Create_12x", Icon12x12));
-		Set("LandscapeEditor.Target_MakePublic", new IMAGE_BRUSH("Icons/assign_right_12x",                 Icon12x12));
-		Set("LandscapeEditor.Target_Delete",     new IMAGE_BRUSH("Icons/Cross_12x",                        Icon12x12));
+		Set("LandscapeEditor.Target_Create",     new IMAGE_BRUSH("Icons/PlusSymbol_12x", Icon12x12));
+		Set("LandscapeEditor.Target_Delete",     new IMAGE_BRUSH("Icons/Cross_12x", Icon12x12));
 
-		Set("LandscapeEditor.Target_DisplayOrder.Default", new IMAGE_BRUSH("Icons/icon_landscape_sort_base", Icon16x16));
-		Set("LandscapeEditor.Target_DisplayOrder.Alphabetical", new IMAGE_BRUSH("Icons/icon_landscape_sort_alphabetical", Icon16x16));
-		Set("LandscapeEditor.Target_DisplayOrder.Custom", new IMAGE_BRUSH("Icons/icon_landscape_sort_custom", Icon16x16));
+		Set("LandscapeEditor.Target_DisplayOrder.Default.Ascending", new IMAGE_BRUSH_SVG("Icons/Landscape/Landscape_Target_DisplayOrder_Default_Ascending_16x", Icon16x16));
+		Set("LandscapeEditor.Target_DisplayOrder.Default.Descending", new IMAGE_BRUSH_SVG("Icons/Landscape/Landscape_Target_DisplayOrder_Default_Descending_16x", Icon16x16));
+		Set("LandscapeEditor.Target_DisplayOrder.Alphabetical.Ascending", new IMAGE_BRUSH_SVG("Icons/Landscape/Landscape_Target_DisplayOrder_Alphabetical_Ascending_16x", Icon16x16));
+		Set("LandscapeEditor.Target_DisplayOrder.Alphabetical.Descending", new IMAGE_BRUSH_SVG("Icons/Landscape/Landscape_Target_DisplayOrder_Alphabetical_Descending_16x", Icon16x16));
+		Set("LandscapeEditor.Target_DisplayOrder.ByBlendMethod.Ascending", new IMAGE_BRUSH_SVG("Icons/Landscape/Landscape_Target_DisplayOrder_ByBlendMethod_Ascending_16x", Icon16x16));
+		Set("LandscapeEditor.Target_DisplayOrder.ByBlendMethod.Descending", new IMAGE_BRUSH_SVG("Icons/Landscape/Landscape_Target_DisplayOrder_ByBlendMethod_Descending_16x", Icon16x16));
+		Set("LandscapeEditor.Target_DisplayOrder.Custom", new IMAGE_BRUSH_SVG("Icons/Landscape/Landscape_Target_DisplayOrder_Custom_16x", Icon16x16));
 
 		Set("LandscapeEditor.TargetList.DropZone.Above", new BOX_BRUSH("Common/VerticalBoxDropZoneIndicator_Above", FMargin(10.0f / 16.0f, 10.0f / 16.0f, 0, 0), SelectionColor_Subdued));
 		Set("LandscapeEditor.TargetList.DropZone.Below", new BOX_BRUSH("Common/VerticalBoxDropZoneIndicator_Below", FMargin(10.0f / 16.0f, 0, 0, 10.0f / 16.0f), SelectionColor_Subdued));
 
-		Set("LandscapeEditor.Layer.Sync", new IMAGE_BRUSH_SVG("Icons/icon_Landscape_Layers_From_Material_16x", Icon16x16));
-		Set("LandscapeEditor.Layer.AutoFill", new IMAGE_BRUSH_SVG("Icons/icon_Landscape_Layers_AutoFill_16x", Icon16x16));
-
-		Set("LandscapeEditor.SpinBox", FSpinBoxStyle(GetWidgetStyle<FSpinBoxStyle>("SpinBox"))
-			.SetTextPadding(FMargin(0.f))
-			.SetBackgroundBrush(FSlateNoResource())
-			.SetHoveredBackgroundBrush(FSlateNoResource())
-			.SetInactiveFillBrush(FSlateNoResource())
-			.SetActiveFillBrush(FSlateNoResource())
-			.SetForegroundColor(FSlateColor::UseForeground())
-			.SetArrowsImage(FSlateNoResource())
-		);
+		Set("LandscapeEditor.Layer.Sync", new IMAGE_BRUSH_SVG("Icons/Landscape/Landscape_Layers_From_Material_16x", Icon16x16));
+		Set("LandscapeEditor.Layer.AutoFill", new IMAGE_BRUSH_SVG("Icons/Landscape/Landscape_Layers_AutoFill_16x", Icon16x16));
 }
 
 #endif
@@ -7254,8 +7355,9 @@ void FStarshipEditorStyle::FStyle::SetupToolkitStyles()
 
 		Set("ProjectBrowser.TableRow", ProjectBrowserTableRowStyle);
 
-		Set("ProjectBrowser.MajorCategoryViewBorder", new FSlateRoundedBoxBrush(FStyleColors::Recessed, 4.0f));
-
+		Set("ProjectBrowser.MajorCategory.ViewBorder", new FSlateRoundedBoxBrush(FStyleColors::Recessed, 4.0f));
+		Set("ProjectBrowser.MajorCategory.Size", FVector2D(304, 104));
+		Set("ProjectBrowser.MajorCategory.FallBackThumbnail", new IMAGE_BRUSH("Starship/Projects/CustomTemplate_2x", GetVector("ProjectBrowser.MajorCategory.Size")));
 
 		Set("ProjectBrowser.TileViewTooltip.ToolTipBorder", new FSlateColorBrush(FLinearColor::Black));
 		Set("ProjectBrowser.TileViewTooltip.NonContentBorder", new BOX_BRUSH("/Docking/TabContentArea", FMargin(4 / 16.0f)));
@@ -7702,9 +7804,12 @@ void FStarshipEditorStyle::FStyle::SetupToolkitStyles()
 			CurveEditorToolbar.SetComboLabelMinWidth(LongestTweenName);
 			Set("CurveEditorTweenToolbar", CurveEditorToolbar);
 			
+			FLinearColor ViewportOverlayColor = FStyleColors::Input.GetSpecifiedColor();
+			ViewportOverlayColor.A = 0.75f;
+			Set("ControlRig.OverlayBrush", new FSlateRoundedBoxBrush(ViewportOverlayColor, 8.0f, FStyleColors::Dropdown, 0.0f));
 			CurveEditorToolbar.SetComboLabelMinWidth(LongestTweenName);
 			CurveEditorToolbar.SetAllowWrapButton(false);
-			CurveEditorToolbar.SetBackground(*GetBrush("EditorViewport.OverlayBrush"));
+			CurveEditorToolbar.SetBackground(*GetBrush("ControlRig.OverlayBrush"));
 			Set("ControlRigTweenToolbar", CurveEditorToolbar);
 		}
 
@@ -8402,6 +8507,116 @@ void FStarshipEditorStyle::FStyle::SetupUMGEditorStyles()
 	Set("UMGEditor.ResizeResolutionFont", DEFAULT_FONT("Bold", 10));
 	Set("UMGEditor.CategoryIcon", new IMAGE_BRUSH("Icons/hiererchy_16x", Icon16x16));
 	Set("UMGEditor.AnimTabIcon", new IMAGE_BRUSH_SVG("Starship/MainToolbar/cinematics", Icon16x16));
+}
+
+void FStarshipEditorStyle::FStyle::SetupHomeScreenStyles()
+{
+	Set("HomeScreen.UnrealLogo", new IMAGE_BRUSH_SVG("Starship/HomeScreen/UnrealLogo", FVector2D(99.f, 120.f)));
+	Set("HomeScreen.Home", new IMAGE_BRUSH_SVG("Starship/HomeScreen/Home", Icon20x20));
+	Set("HomeScreen.News", new IMAGE_BRUSH_SVG("Starship/HomeScreen/News", Icon20x20));
+	Set("HomeScreen.Rocket", new IMAGE_BRUSH_SVG("Starship/HomeScreen/Rocket", Icon20x20));
+	Set("HomeScreen.Archive", new IMAGE_BRUSH_SVG("Starship/HomeScreen/Archive", Icon20x20));
+	Set("HomeScreen.Forum", new IMAGE_BRUSH_SVG("Starship/HomeScreen/Forum", Icon20x20));
+	Set("HomeScreen.Documentation", new IMAGE_BRUSH_SVG("Starship/HomeScreen/Documentation", Icon20x20));
+	Set("HomeScreen.Tutorial", new IMAGE_BRUSH_SVG("Starship/HomeScreen/Tutorial", Icon20x20));
+	Set("HomeScreen.Roadmap", new IMAGE_BRUSH_SVG("Starship/HomeScreen/Roadmap", Icon20x20));
+	Set("HomeScreen.ReleaseNotes", new IMAGE_BRUSH_SVG("Starship/HomeScreen/ReleaseNotes", Icon20x20));
+	Set("HomeScreen.PlusCircle", new IMAGE_BRUSH_SVG("Starship/HomeScreen/PlusCircleEmpty", Icon16x16));
+	Set("HomeScreen.FolderOpen", new IMAGE_BRUSH_SVG("Starship/HomeScreen/FolderOpen", Icon16x16));
+
+	Set("SocialMedia.Facebook", new IMAGE_BRUSH_SVG("Starship/HomeScreen/Facebook", Icon20x20));
+	Set("SocialMedia.Twitter", new IMAGE_BRUSH_SVG("Starship/HomeScreen/Twitter", Icon20x20));
+	Set("SocialMedia.YouTube", new IMAGE_BRUSH_SVG("Starship/HomeScreen/YouTube", Icon20x20));
+	Set("SocialMedia.Twitch", new IMAGE_BRUSH_SVG("Starship/HomeScreen/Twitch", Icon20x20));
+	Set("SocialMedia.Instagram", new IMAGE_BRUSH_SVG("Starship/HomeScreen/Instagram", Icon20x20));
+
+	Set("HomeScreen.RecentProjects.Background", new FSlateRoundedBoxBrush(COLOR("#FFFFFF0D"), 16.f, FStyleColors::White25, 1.f));
+
+	Set("HomeScreen.NoInternet.Border", new FSlateRoundedBoxBrush(COLOR("#FFFFFF0D"), 8.f, COLOR("#FFFFFF59"), 1.f));
+	Set("HomeScreen.NoInternet.Icon", new IMAGE_BRUSH_SVG("Starship/HomeScreen/NoInternet", FVector2D(24.f, 24.f)));
+
+	FSlateFontInfo NewAndCreateProjectButtonFont = DEFAULT_FONT("Regular", 11);
+    Set("HomeScreen.Font.NewAndCreateButton", NewAndCreateProjectButtonFont);
+
+	FSlateFontInfo DefaultFontSize = DEFAULT_FONT("Regular", 12);
+	Set("HomeScreen.Font.DefaultSize", DefaultFontSize);
+
+	FSlateFontInfo DefaultBoldFontSize = DEFAULT_FONT("Bold", 12);
+	Set("HomeScreen.Font.DefaultBoldSize", DefaultBoldFontSize);
+
+	FSlateFontInfo RecentProjectFont = DEFAULT_FONT("Bold", 20);
+	Set("HomeScreen.Font.RecentProject", RecentProjectFont);
+
+	FComboButtonStyle LoadOnStartupStyle = FAppStyle::Get().GetWidgetStyle<FComboButtonStyle>("ComboButton");
+	LoadOnStartupStyle.ButtonStyle = FButtonStyle()
+		.SetNormal(FSlateRoundedBoxBrush(COLOR("#FFFFFF0D"), 6.f, COLOR("#FFFFFF59"), 1.f))
+		.SetHovered(FSlateRoundedBoxBrush(COLOR("#FFFFFF0D"), 6.f, COLOR("#FFFFFF59"), 1.f))
+		.SetPressed(FSlateRoundedBoxBrush(COLOR("#FFFFFF0D"), 6.f, COLOR("#FFFFFF59"), 1.f))
+		.SetHoveredForeground(FStyleColors::White)
+		.SetNormalPadding(FMargin(12.0f, 4.0f))
+		.SetPressedPadding(FMargin(12.0f, 4.0f));
+
+	LoadOnStartupStyle.SetMenuBorderBrush(FSlateRoundedBoxBrush(FStyleColors::Panel, 0.f, FStyleColors::White25, 1.f));
+	LoadOnStartupStyle.SetMenuBorderPadding(0.f);
+
+	Set("HomeScreen.ComboButton.HoveredEntry", new FSlateRoundedBoxBrush(FStyleColors::Input, 0.f));
+	Set("HomeScreen.ComboButton", LoadOnStartupStyle);
+
+	FButtonStyle LoadOnStartupMenuButtonStyle = FAppStyle::Get().GetWidgetStyle<FButtonStyle>("NoBorder");
+	LoadOnStartupMenuButtonStyle.SetHovered(FSlateRoundedBoxBrush(FStyleColors::Hover, 4.0f));
+	Set("HomeScreen.ComboButton.MenuButton", LoadOnStartupMenuButtonStyle);
+
+	FButtonStyle CreateNewProjectButton = FButtonStyle()
+		.SetNormal(FSlateRoundedBoxBrush(FStyleColors::AccentBlue, 4.f))
+		.SetHovered(FSlateRoundedBoxBrush(FStyleColors::AccentBlue, 4.f))
+		.SetPressed(FSlateRoundedBoxBrush(FStyleColors::AccentBlue, 4.f))
+		.SetHoveredForeground(FStyleColors::Black)
+		.SetNormalForeground(FStyleColors::Black)
+		.SetPressedForeground(FStyleColors::Black)
+		.SetNormalPadding(FMargin(0.f, 4.0f))
+		.SetPressedPadding(FMargin(0.f, 4.0f));
+	Set("HomeScreen.CreateNewProjectButton", CreateNewProjectButton);
+
+	FButtonStyle MyFolderButton = FButtonStyle()
+		.SetNormal(FSlateRoundedBoxBrush(FStyleColors::DropdownOutline, 4.0f))
+		.SetHovered(FSlateRoundedBoxBrush(FStyleColors::Hover, 4.0f))
+		.SetPressed(FSlateRoundedBoxBrush(FStyleColors::DropdownOutline, 4.0f))
+		.SetHoveredForeground(FStyleColors::White)
+		.SetNormalForeground(FStyleColors::White)
+		.SetPressedForeground(FStyleColors::White)
+		.SetNormalPadding(FMargin(0.f, 4.0f))
+		.SetPressedPadding(FMargin(0.f, 4.0f));
+	Set("HomeScreen.MyFolderButton", MyFolderButton);
+
+	FButtonStyle SeeAllProjectsButton = FButtonStyle()
+		.SetNormal(FSlateRoundedBoxBrush(FStyleColors::Transparent, 4.0f, COLOR("FFFFFF59"), 1.f))
+		.SetHovered(FSlateRoundedBoxBrush(COLOR("FFFFFF0D"), 4.0f, COLOR("FFFFFF59"), 1.f))
+		.SetPressed(FSlateRoundedBoxBrush(COLOR("FFFFFF1A"), 4.0f, COLOR("FFFFFF59"), 1.f))
+		.SetHoveredForeground(FStyleColors::White)
+		.SetNormalForeground(FStyleColors::White)
+		.SetPressedForeground(FStyleColors::White)
+		.SetNormalPadding(FMargin(0.f, 4.0f))
+		.SetPressedPadding(FMargin(0.f, 4.0f));
+	Set("HomeScreen.SeeAllProjectsButton", SeeAllProjectsButton);
+
+	FButtonStyle ReconnectButton = FButtonStyle()
+		.SetNormal(FSlateRoundedBoxBrush(FStyleColors::DropdownOutline, 4.0f))
+		.SetHovered(FSlateRoundedBoxBrush(FStyleColors::Hover, 4.0f))
+		.SetPressed(FSlateRoundedBoxBrush(FStyleColors::DropdownOutline, 4.0f))
+		.SetHoveredForeground(FStyleColors::White)
+		.SetNormalForeground(FStyleColors::White)
+		.SetPressedForeground(FStyleColors::White)
+		.SetNormalPadding(FMargin(0.f, 4.0f))
+		.SetPressedPadding(FMargin(0.f, 4.0f));
+	Set("HomeScreen.ReconnectButton", ReconnectButton);
+
+	FCheckBoxStyle MainMenuSectionCheckBox = FAppStyle::GetWidgetStyle<FCheckBoxStyle>("ToggleButtonCheckbox");
+	MainMenuSectionCheckBox
+		.SetUncheckedHoveredImage(FSlateNoResource())
+		.SetUncheckedPressedImage(FSlateRoundedBoxBrush(FStyleColors::DropdownOutline, 4.0f))
+		.SetCheckedImage(FSlateRoundedBoxBrush(FStyleColors::DropdownOutline, 4.0f))
+		.SetCheckedHoveredImage(FSlateRoundedBoxBrush(FStyleColors::Hover, 4.0f));
+	Set("HomeScreen.MainMenuSectionButton", MainMenuSectionCheckBox);
 }
 
 void FStarshipEditorStyle::FStyle::SetupTranslationEditorStyles()

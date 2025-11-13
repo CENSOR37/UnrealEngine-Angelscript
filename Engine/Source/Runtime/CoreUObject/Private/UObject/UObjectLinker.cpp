@@ -101,7 +101,7 @@ void CleanupLinkerAnnotations()
 }
 
 
-void UObject::SetLinker( FLinkerLoad* LinkerLoad, int32 LinkerIndex, bool bShouldDetachExisting )
+void UObject::SetLinker( FLinkerLoad* LinkerLoad, int32 LinkerIndex, bool bShouldDetachExisting, bool bSilenceLogs)
 {
 	FLinkerIndexPair Existing = LinkerAnnotation.GetAnnotation(this);
 	Existing.CheckInvariants();
@@ -118,7 +118,7 @@ void UObject::SetLinker( FLinkerLoad* LinkerLoad, int32 LinkerIndex, bool bShoul
 		if (HasAnyFlags(RF_NeedLoad | RF_NeedPostLoad))
 		{
 			// AS FIX (LV): Make this a warning since it's recoverable
-			UE_LOG(LogUObjectLinker, Warning,
+			UE_CLOG(!bSilenceLogs, LogUObjectLinker, Warning,
 				TEXT("Detaching from existing linker %s while object %s needs loading (%s). Setting linker to %s. See log for more information."),
 				*Existing.Linker->GetArchiveName(),
 				*GetFullName(),

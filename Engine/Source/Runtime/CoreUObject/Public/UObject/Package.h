@@ -41,6 +41,8 @@
 #include "Cooker/BuildResultDependenciesMap.h"
 #endif
 
+#include "Package.generated.h"
+
 class Error;
 class FArchive;
 class FLinkerLoad;
@@ -209,9 +211,11 @@ enum class EAssetAccessSpecifier : uint8
 * A package.
 */
 PRAGMA_DISABLE_DEPRECATION_WARNINGS // Required for auto-generated functions referencing PackageFlags
+UCLASS(MinimalAPI, Config=Engine)
 class UPackage : public UObject
 {
-	DECLARE_CASTED_CLASS_INTRINSIC_NO_CTOR_NO_VTABLE_CTOR(UPackage, UObject, 0, TEXT("/Script/CoreUObject"), CASTCLASS_UPackage, COREUOBJECT_API)
+	GENERATED_BODY()
+
 	/** DO NOT USE. This constructor is for internal usage only for hot-reload purposes. */
 	UPackage(FVTableHelper& Helper)
 		: Super(Helper)
@@ -227,6 +231,35 @@ public:
 	{
 	}
 
+	~UPackage() = default;
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval UPackage(UE::CodeGen::ConstInit::FPackageParams InParams)
+		: UObject(InParams.Object)
+		, bDirty(false)
+#if WITH_EDITORONLY_DATA
+		, bIsDynamicPIEPackagePending(false)
+#endif
+		, bHasBeenFullyLoaded(false)
+		, bCanBeImported(false)
+#if WITH_EDITORONLY_DATA
+		, PersistentGuid(FGuid(InParams.BodiesHash, InParams.DeclarationsHash, 0, 0))
+		, ChunkIDs(ConstEval)
+#endif
+		, PackageFlagsPrivate(InParams.Flags)
+		, PackageId()
+		, LoadedPath()
+#if WITH_METADATA
+		, MetaData(ConstEval)
+#endif
+#if WITH_EDITORONLY_DATA
+		, PIEInstanceID(INDEX_NONE)
+#endif
+	{
+
+	}
+#endif
+
 	/** delegate type for package dirty state events.  ( Params: UPackage* ModifiedPackage ) */
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnPackageDirtyStateChanged, class UPackage*);
 	/** delegate type for package saved events ( Params: const FString& PackageFileName, UObject* Outer ) */
@@ -240,6 +273,13 @@ public:
 	/** delegate type for when a package is about to be saved */
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FPreSavePackageWithContext, class UPackage*, FObjectPreSaveContext);
 
+#if WITH_METADATA
+	/** A delegate that is called when old metadata is supposed to move to new metadata, such as when renaming an asset.
+	 *  Since metadata is not handled by the UPROPERTY-system, data transfer has to be done manually.
+	 *  By default, data is thrown out.  */
+	DECLARE_MULTICAST_DELEGATE_FourParams(FOnMetaDataTransferRequestedDelegate, const FMetaData& OldMetaData, FMetaData& NewMetaData, const UPackage* OldPackage, UPackage* NewPackage);
+#endif
+	
 	UE_DEPRECATED(5.0, "Use PreSavePackageWithContextEvent instead.")
 	COREUOBJECT_API static FPreSavePackage PreSavePackageEvent;
 	/** Delegate to notify subscribers when a package is about to be saved. */
@@ -261,6 +301,9 @@ public:
 	*/
 	COREUOBJECT_API static FOnPackageMarkedDirty PackageMarkedDirtyEvent;
 
+#if WITH_METADATA
+	COREUOBJECT_API static FOnMetaDataTransferRequestedDelegate OnMetaDataTransferRequestedDelegate;
+#endif
 private:
 	/** Used by the editor to determine if a package has been changed. */
 	uint8	bDirty:1;
@@ -289,13 +332,9 @@ public:
 	bool bIsCookedForEditor{ false };
 
 private:
-	/** True if this package is only referenced by editor-only properties 
-	*   Note: This flag is manipulated on different threads, do not mix with other bitfields above as they might get corrupted.
-	*/
-	std::atomic<bool> bLoadedByEditorPropertiesOnly{ false };
-
 	/** This flag is manipulated on different threads, do not mix with other bitfields above as they might get corrupted. */
 	std::atomic<bool> bHasBeenEndLoaded{ false };
+
 public:
 	/** This flag becomes true for loaded packages after serialization and postload and before returning from LoadPackage or calling load completion delegate.
 	  *  For newly created packages in editor, it becomes true once the package is saved. 
@@ -322,7 +361,7 @@ private:
 #endif // WITH_EDITORONLY_DATA
 
 	/** Package Flags */
-	uint32 PackageFlagsPrivate;
+	std::atomic<uint32> PackageFlagsPrivate;
 	
 	/** Globally unique id */
 	FPackageId PackageId;
@@ -337,7 +376,7 @@ private:
 	 * Time in seconds it took to fully load this package.
 	 * 0 if package is either in process of being loaded or has never been fully loaded.
 	 */
-	float LoadTime;
+	float LoadTime = 0.0f;
 #endif
 
 	struct FAdditionalInfo
@@ -754,29 +793,115 @@ public:
 	*
 	* @param	NewFlags		New value for package flags
 	*/
-	FORCEINLINE void SetPackageFlagsTo( uint32 NewFlags )
+	inline void SetPackageFlagsTo( uint32 NewFlags )
 	{
-		PackageFlagsPrivate = NewFlags;
+		uint32 OldFlags = GetPackageFlags();
+
+		// Fast path without atomics if already set
+		if (NewFlags == OldFlags)
+		{
+			return;
+		}
+
+		if (AutoRTFM::IsClosed())
+		{
+			UE_AUTORTFM_OPEN
+			{
+				OldFlags = PackageFlagsPrivate.exchange(NewFlags, std::memory_order_relaxed);
+			};
+
+			// If we abort we undo setting the flags we just set.
+			AutoRTFM::OnAbort([this, OldFlags]
+				{
+					PackageFlagsPrivate.store(OldFlags, std::memory_order_relaxed);
+				});
+		}
+		else
+		{
+			PackageFlagsPrivate.store(NewFlags, std::memory_order_relaxed);
+		}
 	}
 
 	/**
 	* Set the specified flags to true. Does not affect any other flags.
 	*
-	* @param	NewFlags		Package flags to enable
+	* @param	FlagsToSet		Package flags to enable
 	*/
-	FORCEINLINE void SetPackageFlags( uint32 NewFlags )
+	inline void SetPackageFlags( uint32 FlagsToSet )
 	{
-		SetPackageFlagsTo(PackageFlagsPrivate | NewFlags);
+		uint32 OldFlags = GetPackageFlags();
+		uint32 NewFlags = OldFlags | FlagsToSet;
+
+		// Fast path without atomics if already set
+		if (NewFlags == OldFlags)
+		{
+			return;
+		}
+
+		if (AutoRTFM::IsClosed())
+		{
+			UE_AUTORTFM_OPEN
+			{
+				OldFlags = PackageFlagsPrivate.fetch_or(FlagsToSet, std::memory_order_relaxed);
+			};
+
+			// If we abort we undo setting the flags we just set.
+			AutoRTFM::OnAbort([this, OldFlags, FlagsToSet]
+				{
+					uint32 MaskFlags = OldFlags;
+
+					// Now just extract out the old flags that mattered (the ones we were setting).
+					MaskFlags &= FlagsToSet;
+					// And unmask the flags we didn't mention.
+					MaskFlags |= ~FlagsToSet;
+
+					PackageFlagsPrivate.fetch_and(MaskFlags, std::memory_order_relaxed);
+				});
+		}
+		else
+		{
+			PackageFlagsPrivate.fetch_or(FlagsToSet, std::memory_order_relaxed);
+		}
 	}
 
 	/**
 	* Set the specified flags to false. Does not affect any other flags.
 	*
-	* @param	NewFlags		Package flags to disable
+	* @param	FlagsToClear		Package flags to disable
 	*/
-	FORCEINLINE void ClearPackageFlags( uint32 NewFlags )
+	inline void ClearPackageFlags( uint32 FlagsToClear )
 	{
-		SetPackageFlagsTo(PackageFlagsPrivate & ~NewFlags);
+		uint32 OldFlags = GetPackageFlags();
+		uint32 NewFlags = OldFlags & ~FlagsToClear;
+
+		// Fast path without atomics if already cleared
+		if (NewFlags == OldFlags)
+		{
+			return;
+		}
+
+		if (AutoRTFM::IsClosed())
+		{
+			UE_AUTORTFM_OPEN 
+			{
+				OldFlags = PackageFlagsPrivate.fetch_and(~FlagsToClear, std::memory_order_relaxed);
+			};
+
+			// If we abort we undo clearing the flags we just unset.
+			AutoRTFM::OnAbort([this, OldFlags, FlagsToClear]
+			{
+				int32 MaskFlags = OldFlags;
+
+				// Now just extract out the old flags that mattered (the ones we were setting).
+				MaskFlags &= FlagsToClear;
+
+				PackageFlagsPrivate.fetch_or(MaskFlags, std::memory_order_relaxed);
+			});
+		}
+		else
+		{
+			PackageFlagsPrivate.fetch_and(~FlagsToClear, std::memory_order_relaxed);
+		}
 	}
 
 	/**
@@ -787,9 +912,9 @@ public:
 	* @return	true if the passed in flag is set, false otherwise
 	*			(including no flag passed in, unless the FlagsToCheck is CLASS_AllFlags)
 	*/
-	FORCEINLINE bool HasAnyPackageFlags( uint32 FlagsToCheck ) const
+	UE_FORCEINLINE_HINT bool HasAnyPackageFlags( uint32 FlagsToCheck ) const
 	{
-		return (PackageFlagsPrivate & FlagsToCheck) != 0;
+		return (GetPackageFlags() & FlagsToCheck) != 0;
 	}
 
 	/**
@@ -798,9 +923,9 @@ public:
 	* @param FlagsToCheck	Package flags to check for
 	* @return true if all of the passed in flags are set (including no flags passed in), false otherwise
 	*/
-	FORCEINLINE bool HasAllPackagesFlags( uint32 FlagsToCheck ) const
+	UE_FORCEINLINE_HINT bool HasAllPackagesFlags( uint32 FlagsToCheck ) const
 	{
-		return ((PackageFlagsPrivate & FlagsToCheck) == FlagsToCheck);
+		return ((GetPackageFlags() & FlagsToCheck) == FlagsToCheck);
 	}
 
 	/**
@@ -808,15 +933,22 @@ public:
 	*
 	* @return	The package flags.
 	*/
-	FORCEINLINE uint32 GetPackageFlags() const
+	inline uint32 GetPackageFlags() const
 	{
-		return PackageFlagsPrivate;
+		uint32 Result = 0;
+
+		UE_AUTORTFM_OPEN
+		{
+			Result = PackageFlagsPrivate.load(std::memory_order_relaxed);
+		};
+
+		return Result;
 	}
 
 	/**
 	* @return true if the package is marked as ExternallyReferenceable by all plugins and mount points
 	*/
-	FORCEINLINE bool IsExternallyReferenceable() const
+	UE_FORCEINLINE_HINT bool IsExternallyReferenceable() const
 	{
 		return GetAssetAccessSpecifier() == EAssetAccessSpecifier::Public;
 	}
@@ -826,19 +958,19 @@ public:
 	* 
 	* @param bValue Sets the package to be ExternallyReferenceable if true
 	*/
-	FORCEINLINE void SetIsExternallyReferenceable(bool bValue)
+	UE_FORCEINLINE_HINT void SetIsExternallyReferenceable(bool bValue)
 	{
 		SetAssetAccessSpecifier(bValue ? EAssetAccessSpecifier::Public : EAssetAccessSpecifier::Private);
 	}
 
 	/** Gets how package can be referenced from other plugins and mount points */
-	FORCEINLINE EAssetAccessSpecifier GetAssetAccessSpecifier() const
+	inline EAssetAccessSpecifier GetAssetAccessSpecifier() const
 	{
-		if (PackageFlagsPrivate & PKG_NotExternallyReferenceable)
+		if (HasAnyPackageFlags(PKG_NotExternallyReferenceable))
 		{
 			return EAssetAccessSpecifier::Private;
 		}
-		else if (PackageFlagsPrivate & PKG_AccessSpecifierEpicInternal)
+		else if (HasAnyPackageFlags(PKG_AccessSpecifierEpicInternal))
 		{
 			return EAssetAccessSpecifier::EpicInternal;
 		}
@@ -852,7 +984,7 @@ public:
 	* @param InAccessSpecifier	How package can be referenced
 	* @return true if changed
 	*/
-	FORCEINLINE bool SetAssetAccessSpecifier(const EAssetAccessSpecifier InAccessSpecifier)
+	inline bool SetAssetAccessSpecifier(const EAssetAccessSpecifier InAccessSpecifier)
 	{
 		if (GetAssetAccessSpecifier() == InAccessSpecifier)
 		{
@@ -905,12 +1037,12 @@ public:
 	}
 
 	/** returns our persistent Guid */
-	FORCEINLINE FGuid GetPersistentGuid() const
+	UE_FORCEINLINE_HINT FGuid GetPersistentGuid() const
 	{
 		return PersistentGuid;
 	}
 	/** sets a specific persistent Guid */
-	FORCEINLINE void SetPersistentGuid(FGuid NewPersistentGuid)
+	UE_FORCEINLINE_HINT void SetPersistentGuid(FGuid NewPersistentGuid)
 	{
 		PersistentGuid = NewPersistentGuid;
 	}
@@ -954,7 +1086,7 @@ public:
 	}
 
 	/** returns our FileSize */
-	FORCEINLINE int64 GetFileSize() const
+	UE_FORCEINLINE_HINT int64 GetFileSize() const
 	{
 		return AdditionalInfo.IsValid() ? AdditionalInfo->FileSize : 0;
 	}
@@ -971,7 +1103,7 @@ public:
 	}
 
 	/** sets our ChunkIDs */
-	FORCEINLINE void SetChunkIDs(const TArray<int32>& InChunkIDs)
+	UE_FORCEINLINE_HINT void SetChunkIDs(const TArray<int32>& InChunkIDs)
 	{
 #if WITH_EDITORONLY_DATA
 		ChunkIDs = InChunkIDs;
@@ -979,19 +1111,19 @@ public:
 	}
 
 	/** returns the unique package id */
-	FORCEINLINE FPackageId GetPackageId() const
+	UE_FORCEINLINE_HINT FPackageId GetPackageId() const
 	{
 		return PackageId;
 	}
 
 	/** sets the unique package id */
-	FORCEINLINE void SetPackageId(FPackageId InPackageId)
+	UE_FORCEINLINE_HINT void SetPackageId(FPackageId InPackageId)
 	{
 		PackageId = InPackageId;
 	}
 
 	/** returns the unique package id to load */
-	FORCEINLINE FPackageId GetPackageIdToLoad() const
+	UE_FORCEINLINE_HINT FPackageId GetPackageIdToLoad() const
 	{
 		return FPackageId::FromName(LoadedPath.GetPackageFName());
 	}

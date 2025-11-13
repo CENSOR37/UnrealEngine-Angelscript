@@ -6,6 +6,7 @@
 #include "Async/UniqueLock.h"
 #include "Algo/MaxElement.h"
 #include "AnalyticsEventAttribute.h"
+#include "Experimental/UnifiedError/CoreErrorTypes.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
 #include "IO/IoStatus.h"
@@ -22,12 +23,13 @@ LLM_DEFINE_TAG(Ias);
 #if IAS_WITH_STATISTICS
 
 #define UE_ENABLE_ANALYTICS_RECORDING 0
-#define UE_ENABLE_ONSCREEN_STATISTICS !UE_BUILD_SHIPPING
 
 namespace UE::IoStore
 {
 
-float GIasStatisticsLogInterval = 30.f;
+extern int32 GIaxHttpVersion;
+
+float GIasStatisticsLogInterval = 60.f;
 static FAutoConsoleVariableRef CVar_StatisticsLogInterval(
 	TEXT("ias.StatisticsLogInterval"),
 	GIasStatisticsLogInterval,
@@ -51,6 +53,12 @@ static FAutoConsoleVariableRef CVar_ReportIadAnalyticsEnabled(
 	GIadReportAnalyticsEnabled,
 	TEXT("Enables reporting analytics for individual asset downloads."));
 
+float GIaxImmediateAnalyticsChance = 1.0f;
+static FAutoConsoleVariableRef CVar_ImmediateAnalyticsChance(
+	TEXT("iax.ImmediateAnalyticsChance"),
+	GIaxImmediateAnalyticsChance,
+	TEXT("Chance of sending and immediate analytics event."));
+
 #if UE_ENABLE_ONSCREEN_STATISTICS
 
 bool GIasDisplayOnScreenStatistics = false;
@@ -60,6 +68,61 @@ static FAutoConsoleVariableRef CVar_DisplayOnScreenStatistics(
 	TEXT("Enables display of Ias on screen statistics"));
 
 #endif // UE_ENABLE_ONSCREEN_STATISTICS
+
+extern int32 GIasHttpRateLimitKiBPerSecond;
+extern int32 GIasHttpConcurrentRequests;
+
+////////////////////////////////////////////////////////////////////////////////
+static FOnDemandImmediateAnalyticHandler OnDemandImmediateAnalyticEventHandler;
+static FMutex OnDemandImmediateAnalyticEventHandlerMutex;
+void OnDemandSetImmediateAnalyticHandler(FOnDemandImmediateAnalyticHandler&& EventHandler)
+{
+	TUniqueLock Lock(OnDemandImmediateAnalyticEventHandlerMutex);
+	OnDemandImmediateAnalyticEventHandler = MoveTemp(EventHandler);
+}
+
+static void SendImmediateAnalytic(FOnDemandImmediateAnalytic&& Event)
+{
+	// FSafeHandler avoids racing with OnDemandSetImmediateAnalyticHandler.
+	// The handler should be set once before any event is sent.
+	struct FSafeHandler
+	{
+		FSafeHandler()
+		{
+			TUniqueLock Lock(OnDemandImmediateAnalyticEventHandlerMutex);
+			EventHandler = MoveTemp(OnDemandImmediateAnalyticEventHandler.EventHandler);
+		}
+
+		TUniqueFunction<void(FOnDemandImmediateAnalytic)> EventHandler;
+	};
+
+	if (GIaxImmediateAnalyticsChance > 0.0f && FMath::FRand() <= GIaxImmediateAnalyticsChance)
+	{
+		static FSafeHandler SafeHandler;
+		if (SafeHandler.EventHandler)
+		{
+			SafeHandler.EventHandler(MoveTemp(Event));
+		}
+	}
+}
+
+FOnDemandImmediateAnalytic MakeAnalyticsEventFromResult(const TCHAR* EventName, const FResult& Result)
+{
+	FString ErrorCode = TEXT("Success");
+	FString ErrorJson = TEXT("{\"Root\":{\"ErrorCodeString\":\"Success\", \"ModuleIdString\":\"UnifiedError\"}}");
+
+	if (Result.HasError())
+	{
+		ErrorCode = FString(Result.GetError().GetModuleIdAndErrorCodeString());
+		ErrorJson = Result.GetError().SerializeToJsonForAnalytics();
+	}
+
+	return FOnDemandImmediateAnalytic
+	{
+		.EventName		= EventName,
+		.AnalyticsArray	= MakeAnalyticsEventAttributeArray(TEXT("ErrorCode"), ErrorCode, TEXT("ErrorJson"), FJsonFragment(MoveTemp(ErrorJson)))
+	};
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 static int32 BytesToApproxMB(uint64 Bytes) { return int32(Bytes >> 20); }
@@ -248,6 +311,7 @@ private:
 
 #if COUNTERSTRACE_ENABLED
 	using FCounterInt		= FCountersTrace::FCounterInt;
+	using FCounterFloat		= FCountersTrace::FCounterFloat;
 	using FCounterAtomicInt = FCountersTrace::FCounterAtomicInt;
 #else
 	template <typename Type>
@@ -261,13 +325,25 @@ private:
 		int64 Get() const { return V;}
 		Type V = 0;
 	};
+	template <typename Type>
+	struct TCounterFloat
+	{
+		TCounterFloat(...) {}
+		void Set(Type i) { V = i; }
+		void Add(Type d) { V += d; }
+		void Increment() { V += 1; }
+		void Decrement() { V -= 1; }
+		Type Get() const { return V;}
+		Type V = 0;
+	};
 	using FCounterInt		= TCounterInt<int64>;
+	using FCounterFloat		= TCounterFloat<double>;
 	using FCounterAtomicInt = TCounterInt<std::atomic<int64>>;
 #endif
 
 #define UE_IAX_COUNTER(Name, Type) Type G##Name[(uint8)EHttpRequestType::NUM_SOURCES] = {{TEXT(UE_STRINGIZE(Ias/Name)), TraceCounterDisplayHint_None}, {TEXT(UE_STRINGIZE(Iad/Name)), TraceCounterDisplayHint_None}};
 #define UE_IAX_MEMORY_COUNTER(Name, Type) Type G##Name[(uint8)EHttpRequestType::NUM_SOURCES] = {{TEXT(UE_STRINGIZE(Ias/Name)), TraceCounterDisplayHint_None}, {TEXT(UE_STRINGIZE(Iad/Name)), TraceCounterDisplayHint_Memory}};
-	
+
 // iorequest stats
 FCounterInt				GIoRequestCount(TEXT("Ias/IoRequestCount"), TraceCounterDisplayHint_None);
 FCounterAtomicInt		GIoRequestReadCount(TEXT("Ias/IoRequestReadCount"), TraceCounterDisplayHint_None);
@@ -275,6 +351,7 @@ FCounterAtomicInt		GIoRequestReadBytes(TEXT("Ias/IoRequestReadBytes"), TraceCoun
 FCounterInt				GIoRequestCancelCount(TEXT("Ias/IoRequestCancelCount"), TraceCounterDisplayHint_None);
 FCounterAtomicInt		GIoRequestErrorCount(TEXT("Ias/IoRequestErrorCount"), TraceCounterDisplayHint_None);
 // cache stats
+static uint32			GCacheBootMs = 0;
 FCounterAtomicInt		GCacheErrorCount(TEXT("Ias/CacheErrorCount"), TraceCounterDisplayHint_None);
 FCounterAtomicInt		GCacheDecodeErrorCount(TEXT("Ias/CacheDecodeErrorCount"), TraceCounterDisplayHint_None);
 FCounterAtomicInt		GCacheGetCount(TEXT("Ias/CacheGetCount"), TraceCounterDisplayHint_None);
@@ -283,12 +360,14 @@ FCounterAtomicInt		GCachePutExistingCount(TEXT("Ias/CachePutExistingCount"), Tra
 FCounterAtomicInt		GCachePutRejectCount(TEXT("Ias/CachePutRejectCount"), TraceCounterDisplayHint_None);
 FCounterAtomicInt		GCacheCachedBytes(TEXT("Ias/CacheCachedBytes"), TraceCounterDisplayHint_Memory);
 FCounterAtomicInt		GCacheWrittenBytes(TEXT("Ias/CacheWrittenBytes"), TraceCounterDisplayHint_Memory);
+FCounterFloat			GCacheSuspendedSeconds(TEXT("Ias/CacheSuspendedSeconds"), TraceCounterDisplayHint_None);
 int64					GCacheMaxBytes = 0;
 FCounterAtomicInt		GCachePendingBytes(TEXT("Ias/CachePendingBytes"), TraceCounterDisplayHint_Memory);
 FCounterAtomicInt		GCacheReadBytes(TEXT("Ias/CacheReadBytes"), TraceCounterDisplayHint_Memory);
 FCounterAtomicInt		GCacheRejectBytes(TEXT("Ias/CachePutRejectBytes"), TraceCounterDisplayHint_Memory);
 
 // http stats
+int64					GAppResumeCount = 0;
 bool					GHttpDistributedEndpointResolved = false;
 FCounterInt				GHttpConnectCount(TEXT("Ias/HttpConnectCount"), TraceCounterDisplayHint_None);
 FCounterInt				GHttpDisconnectCount(TEXT("Ias/HttpDisconnectCount"), TraceCounterDisplayHint_None);
@@ -301,10 +380,12 @@ UE_IAX_COUNTER(HttpPendingCount, FCounterAtomicInt);
 UE_IAX_COUNTER(HttpInflightCount, FCounterInt);
 UE_IAX_MEMORY_COUNTER(HttpDownloadedBytes, FCounterInt);
 UE_IAX_COUNTER(HttpDurationMs, FCounterInt);
-UE_IAX_COUNTER(HttpBandwidthMbps, FCounterInt);
+UE_IAX_COUNTER(HttpBandwidthMbps, FCounterFloat);
 double GHttpDurationMsAvg[(uint8)EHttpRequestType::NUM_SOURCES] = { 0.0 };
 int32 GHttpDurationMsMax[(uint8)EHttpRequestType::NUM_SOURCES] = { 0 };
 int64 GHttpDurationMsSum[(uint8)EHttpRequestType::NUM_SOURCES] = { 0 };
+std::atomic<uint32> GHttpNumPausedRequests[(uint8)EHttpRequestType::NUM_SOURCES] = {};
+std::atomic<uint32> GHttpNumConcurrentRequests = 0;
 
 struct FHttpRecentHistoryStatistics
 {
@@ -335,9 +416,9 @@ struct FHttpRecentHistoryStatistics
 		Index = (Index + 1) % HistoryCount;
 	}
 
-	int64 GetBandwidthMbps() const
+	double GetBandwidthMbps() const
 	{
-		return (TotalBytes * 8) / (TotalDuration + 1) / 1000;
+		return double(TotalBytes * 8) / double(TotalDuration + 1) / 1000.0;
 	}
 
 	double GetAverage() const
@@ -353,6 +434,8 @@ struct FHttpRecentHistoryStatistics
 
 FHttpRecentHistoryStatistics GHttpHistory[(uint8)EHttpRequestType::NUM_SOURCES];
 
+// Debug flag indicating which HTTP backend is running
+static bool				GHttpIoDispatcherEnabled = false;
 // Experimental Http Stats
 static uint32			GHttpCdnCacheHit = 0;
 static uint32			GHttpCdnCacheMiss = 0;
@@ -394,7 +477,7 @@ UE_IAX_CSV_DEFINE_STAT(HttpCancelCount);
 UE_IAX_CSV_DEFINE_STAT(HttpErrorCount);
 UE_IAX_CSV_DEFINE_STAT(HttpPendingCount);
 UE_IAX_CSV_DEFINE_STAT(HttpDownloadedMB);
-UE_IAX_CSV_DEFINE_STAT(HttpBandwidthMpbs);
+UE_IAX_CSV_DEFINE_STAT(HttpBandwidthMbps);
 UE_IAX_CSV_DEFINE_STAT(HttpDurationMsAvg);
 UE_IAX_CSV_DEFINE_STAT(HttpDurationMsMax);
 
@@ -478,8 +561,6 @@ static FInstallCacheAnalytics InstallCacheAnalytics;
 
 ////////////////////////////////////////////////////////////////////////////////
 static FOnDemandIoBackendStats* GStatistics = nullptr;
-static FDelegateHandle GStatisticsEndFrameDelegateHandle;
-static FDelegateHandle GStatisticsOnScreenDelegateHandle;
 
 FOnDemandIoBackendStats::FOnDemandIoBackendStats(FBackendStatus& InStatus)
 	: BackendStatus(InStatus)
@@ -488,210 +569,44 @@ FOnDemandIoBackendStats::FOnDemandIoBackendStats(FBackendStatus& InStatus)
 
 	check(GStatistics == nullptr);
 	GStatistics = this;
-	GStatisticsEndFrameDelegateHandle = FCoreDelegates::OnEndFrame.AddLambda([this]()
+
+	OnApplicationResumeHandle = FCoreDelegates::ApplicationHasEnteredForegroundDelegate.AddRaw(this, &FOnDemandIoBackendStats::OnApplicationResume);
+
+	EndFrameDelegateHandle = FCoreDelegates::OnEndFrame.AddLambda([this]()
 	{
-		// cache stat totals
-		int32 CGetCount = int32(GCacheGetCount.Get());
-		int32 CErrorCount = int32(GCacheErrorCount.Get());
-		int32 CPutCount = int32(GCachePutCount.Get());
-		int32 CPutExistingCount = int32(GCachePutExistingCount.Get());
-		int32 CPutRejectCount = int32(GCachePutRejectCount.Get());
-		float CCachedKiB = (float)GCacheCachedBytes.Get() * OneOver1024;
-		float CWrittenKiB = (float)GCacheWrittenBytes.Get() * OneOver1024;
-		float CReadKiB = (float)GCacheReadBytes.Get() * OneOver1024;
-		float CRejectedKiB = (float)GCacheRejectBytes.Get() * OneOver1024;
-		CSV_CUSTOM_STAT_DEFINED(CacheGetCount, CGetCount, ECsvCustomStatOp::Set);
-		CSV_CUSTOM_STAT_DEFINED(CacheErrorCount, CErrorCount, ECsvCustomStatOp::Set);
-		CSV_CUSTOM_STAT_DEFINED(CachePutCount, CPutCount, ECsvCustomStatOp::Set);
-		CSV_CUSTOM_STAT_DEFINED(CachePutExistingCount, CPutExistingCount, ECsvCustomStatOp::Set);
-		CSV_CUSTOM_STAT_DEFINED(CachePutRejectCount, CPutRejectCount, ECsvCustomStatOp::Set);
-		CSV_CUSTOM_STAT_DEFINED(CacheCachedMB, CCachedKiB * OneOver1024, ECsvCustomStatOp::Set);
-		CSV_CUSTOM_STAT_DEFINED(CacheWrittenMB, CWrittenKiB * OneOver1024, ECsvCustomStatOp::Set);
-		CSV_CUSTOM_STAT_DEFINED(CacheReadMB, CReadKiB * OneOver1024, ECsvCustomStatOp::Set);
-		CSV_CUSTOM_STAT_DEFINED(CacheRejectedMB, CRejectedKiB * OneOver1024, ECsvCustomStatOp::Set);
-		
-		// http stat totals
-		auto HttpCsv = [](EHttpRequestType Type)
-			{
-				UE_IAX_CSV_CUSTOM_STAT_DEFINED(Type, HttpGetCount, (int32)GHttpGetCount[(uint8)Type].Get(), ECsvCustomStatOp::Set);
-				UE_IAX_CSV_CUSTOM_STAT_DEFINED(Type, HttpCancelCount, (int32)GHttpCancelCount[(uint8)Type].Get(), ECsvCustomStatOp::Set);
-				UE_IAX_CSV_CUSTOM_STAT_DEFINED(Type, HttpErrorCount, (int32)GHttpErrorCount[(uint8)Type].Get(), ECsvCustomStatOp::Set);
-				UE_IAX_CSV_CUSTOM_STAT_DEFINED(Type, HttpPendingCount, (int32)GHttpPendingCount[(uint8)Type].Get(), ECsvCustomStatOp::Set);
-				UE_IAX_CSV_CUSTOM_STAT_DEFINED(Type, HttpDownloadedMB, (float)GHttpDownloadedBytes[(uint8)Type].Get() * OneOver1024 * OneOver1024, ECsvCustomStatOp::Set);
-				UE_IAX_CSV_CUSTOM_STAT_DEFINED(Type, HttpBandwidthMpbs, (int32)GHttpBandwidthMbps[(uint8)Type].Get(), ECsvCustomStatOp::Set);
-				UE_IAX_CSV_CUSTOM_STAT_DEFINED(Type, HttpDurationMsAvg, (int32)GHttpDurationMsAvg[(uint8)Type], ECsvCustomStatOp::Set);
-				UE_IAX_CSV_CUSTOM_STAT_DEFINED(Type, HttpDurationMsMax, GHttpDurationMsMax[(uint8)Type], ECsvCustomStatOp::Set);
-			};
-
-		HttpCsv(EHttpRequestType::Streaming);
-		HttpCsv(EHttpRequestType::Installed);
-
-		if (GIasStatisticsLogInterval > 0.f)
-		{
-			static double LastLogTime = 0.0;
-			if (double Time = FPlatformTime::Seconds(); Time - LastLogTime > (double)GIasStatisticsLogInterval)
-			{
-				if (BackendStatus.IsCacheEnabled())
-				{
-					UE_LOG(LogIas, Log, TEXT("CacheStats: CachedKiB=%d, WrittenKiB=%d, ReadKiB=%d, RejectedKiB=%d, Get=%d, Error=%d, Put=%d, PutReject=%d, PutExisting=%d"),
-						(int32)CCachedKiB, (int32)CWrittenKiB, (int32)CReadKiB, (int32)CRejectedKiB, CGetCount, CErrorCount, CPutCount, CPutRejectCount, CPutExistingCount);
-				}
-				else
-				{
-					UE_LOG(LogIas, Log, TEXT("CacheStats: Disabled"));
-				}
-
-				auto HttpLog = [](const TCHAR* Title, EHttpRequestType Type)
-				{
-						UE_LOG(LogIas, Log, TEXT("%s - HttpStats: DownloadedKiB=%d, Get=%d, Retry=%d, Cancel=%d, Error=%d, CurPending=%d, CurDurationMsAvg=%d, CurDurationMsMax=%d"),
-							Title, 
-							(int32)((float)GHttpDownloadedBytes[(uint8)Type].Get() * OneOver1024),
-							(int32)GHttpGetCount[(uint8)Type].Get(),
-							(int32)GHttpRetryCount[(uint8)Type].Get(),
-							(int32)GHttpCancelCount[(uint8)Type].Get(),
-							(int32)GHttpErrorCount[(uint8)Type].Get(),
-							(int32)GHttpPendingCount[(uint8)Type].Get(),
-							(int32)GHttpDurationMsAvg[(uint8)Type],
-							GHttpDurationMsMax[(uint8)Type]);
-				};
-
-				HttpLog(TEXT("IAS"), EHttpRequestType::Streaming);
-				HttpLog(TEXT("IAD"), EHttpRequestType::Installed);
-
-#if COUNTERSTRACE_ENABLED
-				{
-					TUniqueLock Lock(InstallerTraceCounters);
-					UE_LOG(LogIoStoreOnDemand, Log, TEXT("IadStats: InstallCount=%llu, Downloaded=%d KiB, AvgInstallDuration=%dms, AvgCacheHitRatio=%d%%"),
-						InstallerTraceCounters.InstallCount.Get(),
-						(int32(InstallerTraceCounters.DownloadedBytes.Get()) / 1024),
-						int32(InstallerTraceCounters.AvgInstallDurationMs.Get()),
-						int32(InstallerTraceCounters.CacheHitRatio.GetMean() * 100.0));
-				}
-#endif // COUNTERSTRACE_ENABLED
-				LastLogTime = Time;
-			}
-		}
+		UpdateCSVValues();
+		PrintPeriodicLogging();
 	});
 
 #if UE_ENABLE_ONSCREEN_STATISTICS
-	GStatisticsOnScreenDelegateHandle = FCoreDelegates::OnGetOnScreenMessages.AddLambda(
-		[this] (FCoreDelegates::FSeverityMessageMap& Out)
+	OnScreenDelegateHandle = FCoreDelegates::OnGetOnScreenMessages.AddLambda(
+		[this] (FCoreDelegates::FSeverityMessageMap& OutMessages)
 		{
 			if (!GIasDisplayOnScreenStatistics)
 			{
 				return;
 			}
 
-			{
-				TStringBuilder<256> BackendStatusText;
-				BackendStatusText << TEXT("IAS Backend Status: ");
-				BackendStatus.ToString(BackendStatusText);
-
-				Out.Add(FCoreDelegates::EOnScreenMessageSeverity::Info, FText::FromStringView(BackendStatusText.ToView()));
-			}
-
-			FHostGroupManager::Get().ForEachHostGroup([&Out](const FIASHostGroup& HostGroup)
-			{
-				FCoreDelegates::EOnScreenMessageSeverity Verbosity = FCoreDelegates::EOnScreenMessageSeverity::Info;
-				TStringBuilder<256> Text;
-				Text << TEXT("IAS HostGroup [") << HostGroup.GetName() << TEXT("] ");
-
-				if (HostGroup.IsConnected())
-				{
-					Text << HostGroup.GetPrimaryHostUrl();
-					Text << TEXT(" (") << HostGroup.GetPrimaryHostIndex() << TEXT("/") << HostGroup.GetHostUrls().Num() << TEXT(")");
-				}
-				else if (HostGroup.IsResolved())
-				{
-					Text << TEXT("Resolving...");
-				}
-				else
-				{
-					Text << TEXT("Disconnected");
-					Verbosity = FCoreDelegates::EOnScreenMessageSeverity::Error;
-				}
-
-				Out.Add(Verbosity, FText::FromStringView(Text.ToView()));
-			});
-
-			{
-				TStringBuilder<256> CachingText;
-				CachingText << TEXT("IAS Cache Stats: ");
-				if (BackendStatus.IsCacheEnabled())
-				{
-					CachingText << TEXT("Cached: ") << FText::AsMemory(GCacheCachedBytes.Get()).ToString();
-					CachingText << TEXT(" | Rejected: ") << FText::AsMemory(GCacheRejectBytes.Get()).ToString();
-					CachingText << TEXT(" | Read: ") << FText::AsMemory(GCacheReadBytes.Get()).ToString();
-					CachingText << TEXT(" (") << GCacheGetCount.Get() << TEXT(")");
-				}
-				else
-				{
-					CachingText << TEXTVIEW("Caching Disabled");
-				}
-
-				Out.Add(FCoreDelegates::EOnScreenMessageSeverity::Info, FText::FromStringView(CachingText.ToView()));
-			}
-
-			{
-				auto HttpStats = [&Out](const TCHAR* Title, EHttpRequestType Type)
-				{
-					TStringBuilder<256> Builder;
-					Builder.Appendf(
-						TEXT("%s Backend Stats: Downloaded: %s (%d) Avg %d ms | Retries: %d | Pending: %d"),
-						Title,
-						*FText::AsMemory(GHttpDownloadedBytes[(uint8)Type].Get()).ToString(),
-						GHttpGetCount[(uint8)Type].Get(),
-						(int32)GHttpDurationMsAvg[(uint8)Type],
-						GHttpRetryCount[(uint8)Type].Get(),
-						GHttpPendingCount[(uint8)Type].Get()
-					);
-
-					Out.Add(FCoreDelegates::EOnScreenMessageSeverity::Info, FText::FromStringView(Builder.ToView()));
-				};
-
-				HttpStats(TEXT("IAS"), EHttpRequestType::Streaming);
-				HttpStats(TEXT("IAD"), EHttpRequestType::Installed);
-			}
-
-			{
-				TStringBuilder<256> Builder;
-				Builder << TEXT("IAS CDN: Hit/Miss/NoHdr: ");
-
-				Builder << GHttpCdnCacheHit;
-				Builder << TEXT("/") << GHttpCdnCacheMiss;
-				Builder << TEXT("/") << GHttpCdnCacheUnknown;
-
-				if (uint32 Total = GHttpCdnCacheHit + GHttpCdnCacheMiss + GHttpCdnCacheUnknown; Total)
-				{
-					auto AsPercent = [Total] (uint32 Value) { return (Value * 100 + (Total >> 1)) / Total; };
-					Builder << TEXT(" - ") << AsPercent(GHttpCdnCacheHit);
-					Builder << TEXT("%/") << AsPercent(GHttpCdnCacheMiss);
-					Builder << TEXT("%/") << AsPercent(GHttpCdnCacheUnknown);
-					Builder << TEXT("%");
-				}
-
-				Out.Add(FCoreDelegates::EOnScreenMessageSeverity::Info, FText::FromStringView(Builder.ToView()));
-			}
-
-			if (GHttpDecodeErrorCount[(uint8)EHttpRequestType::Streaming].Get() > 0 || GCacheDecodeErrorCount.Get() > 0 || GHttpErrorCount[(uint8)EHttpRequestType::Streaming].Get() > 0)
-			{
-				TStringBuilder<256> Builder;
-				Builder.Appendf(TEXT("IAS Errors: Cache Decode: %d | Http Decode: %d | Http: %d"),
-					GCacheDecodeErrorCount.Get(),
-					GHttpDecodeErrorCount[(uint8)EHttpRequestType::Streaming].Get(),
-					GHttpErrorCount[(uint8)EHttpRequestType::Streaming].Get()
-				);
-
-				Out.Add(FCoreDelegates::EOnScreenMessageSeverity::Error, FText::FromStringView(Builder.ToView()));
-			}
+			PrintOnScreenStatistics(OutMessages);
 		});
+
+	ResetStatisticsCommand = FConsoleCommandPtr(IConsoleManager::Get().RegisterConsoleCommand(
+		TEXT("iax.ResetOnScreenStatistics"),
+		TEXT("Resets the values shown by 'DisplayOnScreenStatistics'"),
+		FConsoleCommandDelegate::CreateLambda([this]() -> void
+			{
+				ResetOnScreenStatistics();
+			}),
+		ECVF_Default));
 #endif // UE_ENABLE_ONSCREEN_STATISTICS
 }
 
 FOnDemandIoBackendStats::~FOnDemandIoBackendStats()
 {
-	FCoreDelegates::OnEndFrame.Remove(GStatisticsEndFrameDelegateHandle);
-	FCoreDelegates::OnGetOnScreenMessages.Remove(GStatisticsOnScreenDelegateHandle);
+	FCoreDelegates::ApplicationHasEnteredForegroundDelegate.Remove(OnApplicationResumeHandle);
+	FCoreDelegates::OnEndFrame.Remove(EndFrameDelegateHandle);
+	FCoreDelegates::OnGetOnScreenMessages.Remove(OnScreenDelegateHandle);
+
 	GStatistics = nullptr;
 }
 
@@ -700,6 +615,302 @@ FOnDemandIoBackendStats* FOnDemandIoBackendStats::Get()
 	return GStatistics;
 }
 
+#if IAS_WITH_STATISTICS
+
+void FOnDemandIoBackendStats::UpdateCSVValues()
+{
+	static constexpr float OneOver1024 = 1.0f / 1024.0f;
+
+	// cache stat totals
+	int32 CGetCount = int32(GCacheGetCount.Get());
+	int32 CErrorCount = int32(GCacheErrorCount.Get());
+	int32 CPutCount = int32(GCachePutCount.Get());
+	int32 CPutExistingCount = int32(GCachePutExistingCount.Get());
+	int32 CPutRejectCount = int32(GCachePutRejectCount.Get());
+	float CCachedKiB = (float)GCacheCachedBytes.Get() * OneOver1024;
+	float CWrittenKiB = (float)GCacheWrittenBytes.Get() * OneOver1024;
+	float CReadKiB = (float)GCacheReadBytes.Get() * OneOver1024;
+	float CRejectedKiB = (float)GCacheRejectBytes.Get() * OneOver1024;
+	CSV_CUSTOM_STAT_DEFINED(CacheGetCount, CGetCount, ECsvCustomStatOp::Set);
+	CSV_CUSTOM_STAT_DEFINED(CacheErrorCount, CErrorCount, ECsvCustomStatOp::Set);
+	CSV_CUSTOM_STAT_DEFINED(CachePutCount, CPutCount, ECsvCustomStatOp::Set);
+	CSV_CUSTOM_STAT_DEFINED(CachePutExistingCount, CPutExistingCount, ECsvCustomStatOp::Set);
+	CSV_CUSTOM_STAT_DEFINED(CachePutRejectCount, CPutRejectCount, ECsvCustomStatOp::Set);
+	CSV_CUSTOM_STAT_DEFINED(CacheCachedMB, CCachedKiB * OneOver1024, ECsvCustomStatOp::Set);
+	CSV_CUSTOM_STAT_DEFINED(CacheWrittenMB, CWrittenKiB * OneOver1024, ECsvCustomStatOp::Set);
+	CSV_CUSTOM_STAT_DEFINED(CacheReadMB, CReadKiB * OneOver1024, ECsvCustomStatOp::Set);
+	CSV_CUSTOM_STAT_DEFINED(CacheRejectedMB, CRejectedKiB * OneOver1024, ECsvCustomStatOp::Set);
+
+	// http stat totals
+	auto HttpCsv = [](EHttpRequestType Type)
+		{
+			UE_IAX_CSV_CUSTOM_STAT_DEFINED(Type, HttpGetCount, (int32)GHttpGetCount[(uint8)Type].Get(), ECsvCustomStatOp::Set);
+			UE_IAX_CSV_CUSTOM_STAT_DEFINED(Type, HttpCancelCount, (int32)GHttpCancelCount[(uint8)Type].Get(), ECsvCustomStatOp::Set);
+			UE_IAX_CSV_CUSTOM_STAT_DEFINED(Type, HttpErrorCount, (int32)GHttpErrorCount[(uint8)Type].Get(), ECsvCustomStatOp::Set);
+			UE_IAX_CSV_CUSTOM_STAT_DEFINED(Type, HttpPendingCount, (int32)GHttpPendingCount[(uint8)Type].Get(), ECsvCustomStatOp::Set);
+			UE_IAX_CSV_CUSTOM_STAT_DEFINED(Type, HttpDownloadedMB, (float)GHttpDownloadedBytes[(uint8)Type].Get() * OneOver1024 * OneOver1024, ECsvCustomStatOp::Set);
+			UE_IAX_CSV_CUSTOM_STAT_DEFINED(Type, HttpBandwidthMbps, GHttpBandwidthMbps[(uint8)Type].Get(), ECsvCustomStatOp::Set);
+			UE_IAX_CSV_CUSTOM_STAT_DEFINED(Type, HttpDurationMsAvg, (int32)GHttpDurationMsAvg[(uint8)Type], ECsvCustomStatOp::Set);
+			UE_IAX_CSV_CUSTOM_STAT_DEFINED(Type, HttpDurationMsMax, GHttpDurationMsMax[(uint8)Type], ECsvCustomStatOp::Set);
+		};
+
+	HttpCsv(EHttpRequestType::Streaming);
+	HttpCsv(EHttpRequestType::Installed);
+}
+
+void FOnDemandIoBackendStats::PrintPeriodicLogging()
+{
+	if (GIasStatisticsLogInterval <= 0.f)
+	{
+		return;
+	}
+
+	static double LastLogTime = 0.0;
+	if (double Time = FPlatformTime::Seconds(); Time - LastLogTime > (double)GIasStatisticsLogInterval)
+	{
+		static constexpr float OneOver1024 = 1.0f / 1024.0f;
+
+		int32 CGetCount = int32(GCacheGetCount.Get());
+		int32 CErrorCount = int32(GCacheErrorCount.Get());
+		int32 CPutCount = int32(GCachePutCount.Get());
+		int32 CPutExistingCount = int32(GCachePutExistingCount.Get());
+		int32 CPutRejectCount = int32(GCachePutRejectCount.Get());
+
+		float CCachedKiB = (float)GCacheCachedBytes.Get() * OneOver1024;
+		float CWrittenKiB = (float)GCacheWrittenBytes.Get() * OneOver1024;
+		float CReadKiB = (float)GCacheReadBytes.Get() * OneOver1024;
+		float CRejectedKiB = (float)GCacheRejectBytes.Get() * OneOver1024;
+
+		if (BackendStatus.IsCacheEnabled())
+		{
+			UE_LOG(LogIas, Log, TEXT("CacheStats: CachedKiB=%d, WrittenKiB=%d, ReadKiB=%d, RejectedKiB=%d, Get=%d, Error=%d, Put=%d, PutReject=%d, PutExisting=%d"),
+				(int32)CCachedKiB, (int32)CWrittenKiB, (int32)CReadKiB, (int32)CRejectedKiB, CGetCount, CErrorCount, CPutCount, CPutRejectCount, CPutExistingCount);
+		}
+		else
+		{
+			UE_LOG(LogIas, Log, TEXT("CacheStats: Disabled"));
+		}
+
+		auto HttpLog = [](const TCHAR* Title, EHttpRequestType Type)
+			{
+				UE_LOG(LogIas, Log, TEXT("%s - HttpStats: DownloadedKiB=%d, Get=%d, Retry=%d, Cancel=%d, Error=%d, CurPending=%d, CurDurationMsAvg=%d, CurDurationMsMax=%d"),
+					Title,
+					(int32)((float)GHttpDownloadedBytes[(uint8)Type].Get() * OneOver1024),
+					(int32)GHttpGetCount[(uint8)Type].Get(),
+					(int32)GHttpRetryCount[(uint8)Type].Get(),
+					(int32)GHttpCancelCount[(uint8)Type].Get(),
+					(int32)GHttpErrorCount[(uint8)Type].Get(),
+					(int32)GHttpPendingCount[(uint8)Type].Get(),
+					(int32)GHttpDurationMsAvg[(uint8)Type],
+					GHttpDurationMsMax[(uint8)Type]);
+			};
+
+		HttpLog(TEXT("IAS"), EHttpRequestType::Streaming);
+		HttpLog(TEXT("IAD"), EHttpRequestType::Installed);
+
+#if COUNTERSTRACE_ENABLED
+		{
+			TUniqueLock Lock(InstallerTraceCounters);
+			UE_LOG(LogIoStoreOnDemand, Log, TEXT("IadStats: InstallCount=%llu, Downloaded=%d KiB, AvgInstallDuration=%dms, AvgCacheHitRatio=%d%%"),
+				InstallerTraceCounters.InstallCount.Get(),
+				(int32(InstallerTraceCounters.DownloadedBytes.Get()) / 1024),
+				int32(InstallerTraceCounters.AvgInstallDurationMs.Get()),
+				int32(InstallerTraceCounters.CacheHitRatio.GetMean() * 100.0));
+		}
+#endif // COUNTERSTRACE_ENABLED
+
+		LastLogTime = Time;
+	}
+}
+
+void FOnDemandIoBackendStats::ResetOnScreenStatistics()
+{
+#if UE_ENABLE_ONSCREEN_STATISTICS
+
+#define UE_IAX_RESET_COUNTER(Counter) {for(auto& Value:Counter){Value.Set(0);}}	
+#define UE_IAX_RESET_VALUE(Counter) {for(auto& Value:Counter){Value = 0;}}
+
+	UE_IAX_RESET_COUNTER(GHttpDownloadedBytes);
+	UE_IAX_RESET_COUNTER(GHttpGetCount);
+	UE_IAX_RESET_VALUE(GHttpDurationMsAvg);
+	UE_IAX_RESET_COUNTER(GHttpRetryCount);
+
+	GHttpCdnCacheHit = 0;
+	GHttpCdnCacheMiss = 0;
+	GHttpCdnCacheUnknown = 0;
+
+	GCacheRejectBytes.Set(0);
+	GCacheReadBytes.Set(0);
+	GCacheGetCount.Set(0);
+
+	GCacheDecodeErrorCount.Set(0);
+
+	UE_IAX_RESET_COUNTER(GHttpDecodeErrorCount);
+	UE_IAX_RESET_COUNTER(GHttpErrorCount);
+
+	bValuesValidForAnalytics = false;
+
+#undef UE_IAX_RESET_COUNTER
+
+#endif // UE_ENABLE_ONSCREEN_STATISTICS
+}
+
+void FOnDemandIoBackendStats::PrintOnScreenStatistics(FCoreDelegates::FSeverityMessageMap& OutMessages)
+{
+#if UE_ENABLE_ONSCREEN_STATISTICS
+
+	// Print the backend status
+	{
+		TStringBuilder<256> BackendStatusText;
+		BackendStatusText << TEXT("IAS Backend Status: ");
+		BackendStatus.ToString(BackendStatusText);
+		BackendStatusText.Appendf(TEXT(" | HTTP I/O dispatcher: %s"), GHttpIoDispatcherEnabled ? TEXT("Enabled") : TEXT("Disabled"));
+
+		OutMessages.Add(FCoreDelegates::EOnScreenMessageSeverity::Info, FText::FromStringView(BackendStatusText.ToView()));
+	}
+
+	// Print HostGroup info
+	FHostGroupManager::Get().ForEachHostGroup([&OutMessages](const FIASHostGroup& HostGroup)
+		{
+			FCoreDelegates::EOnScreenMessageSeverity Verbosity = FCoreDelegates::EOnScreenMessageSeverity::Info;
+			TStringBuilder<256> Text;
+			Text << TEXT("HostGroup [") << HostGroup.GetName() << TEXT("] ");
+
+			if (HostGroup.IsConnected())
+			{
+				Text << HostGroup.GetPrimaryHostUrl();
+				Text << TEXT(" (") << HostGroup.GetPrimaryHostIndex() << TEXT("/") << HostGroup.GetHostUrls().Num() << TEXT(")");
+			}
+			else if (HostGroup.IsResolved())
+			{
+				Text << TEXT("Resolving...");
+			}
+			else
+			{
+				Text << TEXT("Disconnected");
+				Verbosity = FCoreDelegates::EOnScreenMessageSeverity::Error;
+			}
+
+			OutMessages.Add(Verbosity, FText::FromStringView(Text.ToView()));
+		});
+
+	// Print Http Stats
+	{
+		auto HttpStats = [&OutMessages](const TCHAR* Title, EHttpRequestType Type)
+			{
+				TStringBuilder<256> Builder;
+				Builder.Appendf(
+					TEXT("%s Http: Downloaded: %s (%d) Avg %d ms | Retries: %d | Pending: %d"),
+					Title,
+					*FText::AsMemory(GHttpDownloadedBytes[(uint8)Type].Get()).ToString(),
+					GHttpGetCount[(uint8)Type].Get(),
+					(int32)GHttpDurationMsAvg[(uint8)Type],
+					GHttpRetryCount[(uint8)Type].Get(),
+					GHttpPendingCount[(uint8)Type].Get()
+				);
+
+				uint32 NumPaused = GHttpNumPausedRequests[(uint8)Type];
+				if (NumPaused > 0)
+				{
+					Builder.Appendf(TEXT(" | Paused: %d"), NumPaused);
+				}
+
+				OutMessages.Add(FCoreDelegates::EOnScreenMessageSeverity::Info, FText::FromStringView(Builder.ToView()));
+			};
+
+		{
+			TStringBuilder<256> Builder;
+			Builder << TEXT("IAX Http:");
+			Builder << TEXT(" v") << GIaxHttpVersion;
+			if (GIasHttpRateLimitKiBPerSecond > 0)
+			{
+				Builder << TEXT(" DataRate Cap: ") << GIasHttpRateLimitKiBPerSecond << TEXT("KiB/s");
+			}
+			else
+			{
+				Builder << TEXT(" DataRate Cap: None");
+			}
+
+			const int32 NumConcurrentRequests = GHttpNumConcurrentRequests;
+			Builder << TEXT(" ConcurrentRequests: ") << NumConcurrentRequests << TEXT("/") << GIasHttpConcurrentRequests;
+			if (NumConcurrentRequests >= GIasHttpConcurrentRequests)
+			{
+				Builder << TEXT("(saturated)");
+			}
+
+			OutMessages.Add(FCoreDelegates::EOnScreenMessageSeverity::Info, FText::FromStringView(Builder.ToView()));
+		}
+
+		HttpStats(TEXT("IAS"), EHttpRequestType::Streaming);
+		HttpStats(TEXT("IAD"), EHttpRequestType::Installed);
+	}
+
+	// Print IAX CDN Cache rates
+#if UE_TRACK_CDN_HIT_STATUS
+	{
+		TStringBuilder<256> Builder;
+		Builder << TEXT("IAX CDN: Hit/Miss/NoHdr: ");
+
+		Builder << GHttpCdnCacheHit;
+		Builder << TEXT("/") << GHttpCdnCacheMiss;
+		Builder << TEXT("/") << GHttpCdnCacheUnknown;
+
+		if (uint32 Total = GHttpCdnCacheHit + GHttpCdnCacheMiss + GHttpCdnCacheUnknown; Total)
+		{
+			auto AsPercent = [Total](uint32 Value) { return (Value * 100 + (Total >> 1)) / Total; };
+			Builder << TEXT(" - ") << AsPercent(GHttpCdnCacheHit);
+			Builder << TEXT("%/") << AsPercent(GHttpCdnCacheMiss);
+			Builder << TEXT("%/") << AsPercent(GHttpCdnCacheUnknown);
+			Builder << TEXT("%");
+		}
+
+		OutMessages.Add(FCoreDelegates::EOnScreenMessageSeverity::Info, FText::FromStringView(Builder.ToView()));
+	}
+#endif //#if UE_TRACK_CDN_HIT_STATUS
+
+	// Print IAS Cache
+	{
+		TStringBuilder<256> CachingText;
+		CachingText << TEXT("IAS Cache Stats: ");
+		if (BackendStatus.IsCacheEnabled())
+		{
+			CachingText << TEXT("Cached: ") << FText::AsMemory(GCacheCachedBytes.Get()).ToString();
+			CachingText << TEXT(" | Rejected: ") << FText::AsMemory(GCacheRejectBytes.Get()).ToString();
+			CachingText << TEXT(" | Read: ") << FText::AsMemory(GCacheReadBytes.Get()).ToString();
+			CachingText << TEXT(" (") << GCacheGetCount.Get() << TEXT(")");
+			CachingText << TEXT(" (Boot: ") << GCacheBootMs << TEXT("ms)");
+			const double SuspendedSeconds = GCacheSuspendedSeconds.Get();
+			if (SuspendedSeconds > 0.0)
+			{
+				CachingText << FString::Printf(TEXT(" (Suspended: %.2lfs)"), SuspendedSeconds);
+			}
+		}
+		else
+		{
+			CachingText << TEXTVIEW("Caching Disabled");
+		}
+
+		OutMessages.Add(FCoreDelegates::EOnScreenMessageSeverity::Info, FText::FromStringView(CachingText.ToView()));
+	}
+
+	// Print IAS errors
+	if (GHttpDecodeErrorCount[(uint8)EHttpRequestType::Streaming].Get() > 0 || GCacheDecodeErrorCount.Get() > 0 || GHttpErrorCount[(uint8)EHttpRequestType::Streaming].Get() > 0)
+	{
+		TStringBuilder<256> Builder;
+		Builder.Appendf(TEXT("IAS Errors: Cache Decode: %d | Http Decode: %d | Http: %d"),
+			GCacheDecodeErrorCount.Get(),
+			GHttpDecodeErrorCount[(uint8)EHttpRequestType::Streaming].Get(),
+			GHttpErrorCount[(uint8)EHttpRequestType::Streaming].Get()
+		);
+
+		OutMessages.Add(FCoreDelegates::EOnScreenMessageSeverity::Error, FText::FromStringView(Builder.ToView()));
+	}
+
+#endif // UE_ENABLE_ONSCREEN_STATISTICS
+}
+
+#endif // IAS_WITH_STATISTICS
+
 void FOnDemandIoBackendStats::ReportGeneralAnalytics(TArray<FAnalyticsEventAttribute>& OutAnalyticsArray) const
 {
 	// Note that this analytics section is not optional, if we are reporting analytics then we report this section
@@ -707,16 +918,17 @@ void FOnDemandIoBackendStats::ReportGeneralAnalytics(TArray<FAnalyticsEventAttri
 	// not since with the current system we are unable to specify our own analytics payload.
 
 	AppendAnalyticsEventAttributeArray(OutAnalyticsArray
+		, TEXT("IasAppResumeCount"), GAppResumeCount
 		, TEXT("IasHttpDistributedEndpointResolved"), GHttpDistributedEndpointResolved
 		, TEXT("IasHttpHasEverConnected"), GHttpConnectCount.Get() > 0 // Report if the system has ever actually managed to make a connection
 	);
+
+	GAppResumeCount = 0;
 }
 
 void FOnDemandIoBackendStats::ReportEndPointAnalytics(TArray<FAnalyticsEventAttribute>& OutAnalyticsArray) const
 {
-
-
-	if (GIasReportHttpAnalyticsEnabled)
+	if (GIasReportHttpAnalyticsEnabled && bValuesValidForAnalytics)
 	{
 		auto ReportHttpStats = [&OutAnalyticsArray](const TCHAR* Prefix, EHttpRequestType Type)
 		{
@@ -748,6 +960,7 @@ void FOnDemandIoBackendStats::ReportEndPointAnalytics(TArray<FAnalyticsEventAttr
 
 		ReportHttpStats(TEXT("Ias"), EHttpRequestType::Streaming);
 		ReportHttpStats(TEXT("Iad"), EHttpRequestType::Installed);
+		AppendAnalyticsEventAttributeArray(OutAnalyticsArray, TEXT("HttpIoDispatcherEnabled"), GHttpIoDispatcherEnabled);
 	}
 
 	if (GIasReportCacheAnalyticsEnabled)
@@ -874,9 +1087,9 @@ private:
 	/** This wrapper class allows us to treat raw integer types and FCounter types  as the same thing */
 	//template<typename CounterType, CounterType& Counter, int32 INDEX = -1>
 	template<typename CounterType, const CounterType& Counter, int32 INDEX = -1>
-	struct FTrackedValue
+	struct TTrackedValue
 	{
-		FTrackedValue()
+		TTrackedValue()
 		{
 			Value = GetCurrentValue();
 		}
@@ -900,23 +1113,16 @@ private:
 		}
 
 	private:
-
-		template <
-			typename U = CounterType
-			UE_REQUIRES(!std::is_integral_v<U>)
-		>
 		int64 GetCurrentValue() const
 		{
-			return Counter.Get();
-		}
-
-		template <
-			typename U = CounterType
-			UE_REQUIRES(std::is_integral_v<U>)
-		>
-		int64 GetCurrentValue() const
-		{
-			return Counter;
+			if constexpr (std::is_integral_v<CounterType>)
+			{
+				return Counter;
+			}
+			else
+			{
+				return Counter.Get();
+			}
 		}
 
 		int64 Value;
@@ -926,26 +1132,26 @@ private:
 	/** Http Stats */
 	struct FHttpStats
 	{
-		FTrackedValue<FCounterInt, GHttpErrorCount[0]>				ErrorCount;
-		FTrackedValue<FCounterAtomicInt, GHttpDecodeErrorCount[0]>	DecodeErrorCount;
-		FTrackedValue<FCounterInt, GHttpRetryCount[0]>				RetryCount;
-		FTrackedValue<FCounterInt, GHttpGetCount[0]>				GetCount;
-		FTrackedValue<FCounterInt, GHttpDownloadedBytes[0]>			DownloadedBytes;
-		FTrackedValue<int64, GHttpDurationMsSum[0]>					TotalDuration;
+		TTrackedValue<FCounterInt, GHttpErrorCount[0]>				ErrorCount;
+		TTrackedValue<FCounterAtomicInt, GHttpDecodeErrorCount[0]>	DecodeErrorCount;
+		TTrackedValue<FCounterInt, GHttpRetryCount[0]>				RetryCount;
+		TTrackedValue<FCounterInt, GHttpGetCount[0]>				GetCount;
+		TTrackedValue<FCounterInt, GHttpDownloadedBytes[0]>			DownloadedBytes;
+		TTrackedValue<int64, GHttpDurationMsSum[0]>					TotalDuration;
 		
 	} Http;
 
 	/** Cache Stats */
 	struct FCacheStats
 	{
-		FTrackedValue<FCounterAtomicInt, GCacheErrorCount>			ErrorCount;
-		FTrackedValue<FCounterAtomicInt, GCacheDecodeErrorCount>	DecodeErrorCount;
-		FTrackedValue<FCounterAtomicInt, GCacheGetCount>			GetCount;
-		FTrackedValue<FCounterAtomicInt, GCachePutCount>			PutCount;
+		TTrackedValue<FCounterAtomicInt, GCacheErrorCount>			ErrorCount;
+		TTrackedValue<FCounterAtomicInt, GCacheDecodeErrorCount>	DecodeErrorCount;
+		TTrackedValue<FCounterAtomicInt, GCacheGetCount>			GetCount;
+		TTrackedValue<FCounterAtomicInt, GCachePutCount>			PutCount;
 
-		FTrackedValue<FCounterAtomicInt, GCacheWrittenBytes>		WrittenBytes;
-		FTrackedValue<FCounterAtomicInt, GCacheReadBytes>			ReadBytes;
-		FTrackedValue<FCounterAtomicInt, GCacheRejectBytes>			RejectBytes;
+		TTrackedValue<FCounterAtomicInt, GCacheWrittenBytes>		WrittenBytes;
+		TTrackedValue<FCounterAtomicInt, GCacheReadBytes>			ReadBytes;
+		TTrackedValue<FCounterAtomicInt, GCacheRejectBytes>			RejectBytes;
 	} Cache;
 
 	const FBackendStatus& BackendStatus;
@@ -962,6 +1168,12 @@ TUniquePtr<IAnalyticsRecording> FOnDemandIoBackendStats::StartAnalyticsRecording
 #else
 	return nullptr;
 #endif // UE_ENABLE_ANALYTICS_RECORDING
+}
+
+void FOnDemandIoBackendStats::GetIasCacheStats(uint64& OutUsed, uint64& OutMaxSize) const
+{
+	OutUsed = GCacheCachedBytes.Get();
+	OutMaxSize = GCacheMaxBytes;
 }
 
 void FOnDemandIoBackendStats::OnIoRequestEnqueue()
@@ -989,6 +1201,11 @@ void FOnDemandIoBackendStats::OnIoRequestError()
 {
 	GIoRequestErrorCount.Increment();
 	CSV_CUSTOM_STAT_DEFINED(FrameIoRequestErrorCount, int32(GIoRequestErrorCount.Get()), ECsvCustomStatOp::Set);
+}
+
+void FOnDemandIoBackendStats::OnCacheBootMs(uint64 TimeMs)
+{
+	GCacheBootMs = uint32(TimeMs);
 }
 
 void FOnDemandIoBackendStats::OnCacheError()
@@ -1041,6 +1258,11 @@ void FOnDemandIoBackendStats::OnCacheWriteBytes(uint64 WriteSize)
 void FOnDemandIoBackendStats::OnCacheSetMaxBytes(uint64 TotalSize)
 {
 	GCacheMaxBytes = TotalSize;
+}
+
+void FOnDemandIoBackendStats::OnCacheSuspended(double Seconds)
+{
+	GCacheSuspendedSeconds.Set(Seconds);
 }
 
 void FOnDemandIoBackendStats::OnHttpDistributedEndpointResolved()
@@ -1118,6 +1340,41 @@ void FOnDemandIoBackendStats::OnHttpCdnCacheReply(EHttpRequestType Type, int32 R
 	}
 }
 
+void FOnDemandIoBackendStats::OnHttpOnRemovedPending(EHttpRequestType Type)
+{
+	GHttpPendingCount[(uint8)Type].Decrement();
+}
+
+void FOnDemandIoBackendStats::OnHttpPaused(EHttpRequestType Type)
+{
+	++GHttpNumPausedRequests[(uint8)Type];
+}
+
+void FOnDemandIoBackendStats::OnHttpUnpaused(EHttpRequestType Type)
+{
+	--GHttpNumPausedRequests[(uint8)Type];
+}
+
+void FOnDemandIoBackendStats::OnHttpRequestStarted()
+{
+	++GHttpNumConcurrentRequests;
+}
+
+void FOnDemandIoBackendStats::OnHttpRequestCompleted()
+{
+	--GHttpNumConcurrentRequests;
+}
+
+void FOnDemandIoBackendStats::OnApplicationResume()
+{
+	++GAppResumeCount;
+}
+
+void FOnDemandIoBackendStats::SetHttpIoDispatcherEnabled(bool bEnabled)
+{
+	GHttpIoDispatcherEnabled = bEnabled;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 void FOnDemandContentInstallerStats::OnRequestEnqueued()
 {
@@ -1128,14 +1385,21 @@ void FOnDemandContentInstallerStats::OnRequestEnqueued()
 }
 
 void FOnDemandContentInstallerStats::OnRequestCompleted(
+		const FResult& Result,
 		uint64 RequestedChunkCount,
 		uint64 RequestedBytes,
 		uint64 DownloadedChunkCount,
 		uint64 DownloadedBytes,
 		double CacheHitRatio,
-		uint64 DurationCycles,
-		EIoErrorCode ErrorCode) 
+		uint64 DurationCycles) 
 {
+#if COUNTERSTRACE_ENABLED
+	{
+		TUniqueLock Lock(InstallerTraceCounters);
+		InstallerTraceCounters.InflightInstallCount.Decrement();
+	}
+#endif // COUNTERSTRACE_ENABLED
+
 	if (RequestedChunkCount == 0)
 	{
 		return;
@@ -1145,7 +1409,6 @@ void FOnDemandContentInstallerStats::OnRequestCompleted(
 	{
 		TUniqueLock Lock(InstallerTraceCounters);
 		InstallerTraceCounters.InstallCount.Increment();
-		InstallerTraceCounters.InflightInstallCount.Decrement();
 		InstallerTraceCounters.DownloadedBytes.Add(DownloadedBytes);
 		InstallerTraceCounters.InstallDurationMs.Increment(FPlatformTime::ToMilliseconds64(DurationCycles));
 		InstallerTraceCounters.CacheHitRatio.Increment(CacheHitRatio);
@@ -1156,7 +1419,7 @@ void FOnDemandContentInstallerStats::OnRequestCompleted(
 
 	{
 		TUniqueLock Lock(InstallerAnalytics);
-		if (ErrorCode != EIoErrorCode::Ok && ErrorCode != EIoErrorCode::Cancelled)
+		if (Result.HasError() && !UE::UnifiedError::IsCancellationError(Result.GetError()))
 		{
 			InstallerAnalytics.InstallErrorCount++;
 		}
@@ -1192,13 +1455,16 @@ void FOnDemandContentInstallerStats::ReportAnalytics(TArray<FAnalyticsEventAttri
 	const FDateTime OldestBlockAccess(CurrentInstallCacheAnalytics.OldestBlockAccess);
 	const FTimespan OldestBlockAge = (Now >= OldestBlockAccess) ? (Now - OldestBlockAccess) : FTimespan::MaxValue();
 
+	const double AvgInstallDurationMs = CurrentInstallerAnalytics.InstallCount > 0 ? (double)CurrentInstallerAnalytics.TotalInstallDurationMs / (double)CurrentInstallerAnalytics.InstallCount : 0.0;
+	const double AvgCacheHitRatio = CurrentInstallerAnalytics.InstallCount > 0 ? (double)CurrentInstallerAnalytics.TotalCacheHitRatio / (double)CurrentInstallerAnalytics.InstallCount : 0.0;
+
 	AppendAnalyticsEventAttributeArray(OutAnalyticsArray
 		, TEXT("IadTotalInstallCount"), CurrentInstallerAnalytics.InstallCount
 		, TEXT("IadTotalInstallErrorCount"), CurrentInstallerAnalytics.InstallErrorCount 
 		, TEXT("IadTotalDownloadedBytes"), CurrentInstallerAnalytics.DownloadedBytes 
 		, TEXT("IadTotalInstallDurationMs"), CurrentInstallerAnalytics.TotalInstallDurationMs 
-		, TEXT("IadAvgInstallDurationMs"), (double(CurrentInstallerAnalytics.TotalInstallDurationMs) / double(CurrentInstallerAnalytics.InstallCount))
-		, TEXT("IadAvgCacheHitRatio"), (CurrentInstallerAnalytics.TotalCacheHitRatio / double(CurrentInstallerAnalytics.InstallCount))
+		, TEXT("IadAvgInstallDurationMs"), AvgInstallDurationMs
+		, TEXT("IadAvgCacheHitRatio"), AvgCacheHitRatio
 		, TEXT("IadInstallCacheStartupErrorCode"), CurrentInstallCacheAnalytics.StartupErrorCode
 		, TEXT("IadInstallCacheVerificationRemovedBlockCount"), CurrentInstallCacheAnalytics.VerificationRemovedBlockCount 
 		, TEXT("IadInstallCacheFlushCount"), CurrentInstallCacheAnalytics.FlushCount 
@@ -1222,24 +1488,24 @@ void FOnDemandContentInstallerStats::ReportAnalytics(TArray<FAnalyticsEventAttri
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void FOnDemandInstallCacheStats::OnStartupError(EIoErrorCode ErrorCode)
+void FOnDemandInstallCacheStats::OnStartupError(const FResult& Result)
 {
-	if (ErrorCode != EIoErrorCode::Ok)
+	if (Result.HasError())
 	{
-		UE::TUniqueLock Lock(InstallCacheAnalytics);
-		InstallCacheAnalytics.StartupErrorCode = static_cast<uint32>(ErrorCode);
+		FOnDemandImmediateAnalytic Event = MakeAnalyticsEventFromResult(TEXT("IadStartupError"), Result);
+		SendImmediateAnalytic(MoveTemp(Event));
 	}
 }
 
-void FOnDemandInstallCacheStats::OnFlush(EIoErrorCode ErrorCode, int64 ByteCount)
+void FOnDemandInstallCacheStats::OnFlush(const FResult& Result, int64 ByteCount)
 {
-	if (ErrorCode == EIoErrorCode::Cancelled)
+	if (Result.HasError() && UE::UnifiedError::IsCancellationError(Result.GetError()))
 	{
 		return;
 	}
 
 	UE::TUniqueLock Lock(InstallCacheAnalytics);
-	if (ErrorCode != EIoErrorCode::Ok)
+	if (Result.HasError())
 	{
 		InstallCacheAnalytics.FlushErrorCount++;
 	}
@@ -1247,15 +1513,15 @@ void FOnDemandInstallCacheStats::OnFlush(EIoErrorCode ErrorCode, int64 ByteCount
 	InstallCacheAnalytics.FlushedBytes += ByteCount;
 }
 
-void FOnDemandInstallCacheStats::OnJournalCommit(EIoErrorCode ErrorCode, int64 ByteCount)
+void FOnDemandInstallCacheStats::OnJournalCommit(const FResult& Result, int64 ByteCount)
 {
-	if (ErrorCode == EIoErrorCode::Cancelled)
+	if (Result.HasError() && UE::UnifiedError::IsCancellationError(Result.GetError()))
 	{
 		return;
 	}
 
 	UE::TUniqueLock Lock(InstallCacheAnalytics);
-	if (ErrorCode != EIoErrorCode::Ok)
+	if (Result.HasError())
 	{
 		InstallCacheAnalytics.JournalCommitErrorCount++;
 	}
@@ -1269,40 +1535,77 @@ void FOnDemandInstallCacheStats::OnCasVerificationError(int32 RemoveChunks)
 }
 
 void FOnDemandInstallCacheStats::OnPurge(
-	EIoErrorCode ErrorCode,
+	const FResult& Result,
 	uint64 MaxCacheSize,
 	uint64 NewCacheSize,
 	uint64 BytesToPurge,
 	uint64 PurgedBytes)
 {
-	if (ErrorCode == EIoErrorCode::Cancelled)
+	if (Result.HasError() && UE::UnifiedError::IsCancellationError(Result.GetError()))
 	{
 		return;
 	}
 
-	UE::TUniqueLock Lock(InstallCacheAnalytics);
-	if (ErrorCode != EIoErrorCode::Ok)
 	{
-		InstallCacheAnalytics.PurgeErrorCount++;
+		UE::TUniqueLock Lock(InstallCacheAnalytics);
+		if (Result.HasError())
+		{
+			InstallCacheAnalytics.PurgeErrorCount++;
+		}
+		InstallCacheAnalytics.PurgeCount++;
+		InstallCacheAnalytics.PurgedBytes += PurgedBytes;
 	}
-	InstallCacheAnalytics.PurgeCount++;
-	InstallCacheAnalytics.PurgedBytes += PurgedBytes;
+
+	FOnDemandImmediateAnalytic Event = MakeAnalyticsEventFromResult(TEXT("IadCachePurge"), Result);
+	AppendAnalyticsEventAttributeArray(Event.AnalyticsArray, TEXT("PurgedBytes"), PurgedBytes);
+	SendImmediateAnalytic(MoveTemp(Event));
 }
 
-void FOnDemandInstallCacheStats::OnDefrag(EIoErrorCode ErrorCode, uint64 FragmentedBytes)
+void FOnDemandInstallCacheStats::OnDefrag(const FResult& Result, uint64 FragmentedBytes)
 {
-	if (ErrorCode == EIoErrorCode::Cancelled)
+	if (Result.HasError() && UE::UnifiedError::IsCancellationError(Result.GetError()))
 	{
 		return;
 	}
 
-	UE::TUniqueLock Lock(InstallCacheAnalytics);
-	if (ErrorCode != EIoErrorCode::Ok)
 	{
-		InstallCacheAnalytics.DefragErrorCount++;
+		UE::TUniqueLock Lock(InstallCacheAnalytics);
+		if (Result.HasError())
+		{
+			InstallCacheAnalytics.DefragErrorCount++;
+		}
+		InstallCacheAnalytics.DefragCount++;
+		InstallCacheAnalytics.FragmentedBytes += FragmentedBytes;
 	}
-	InstallCacheAnalytics.DefragCount++;
-	InstallCacheAnalytics.FragmentedBytes += FragmentedBytes;
+
+	FOnDemandImmediateAnalytic Event = MakeAnalyticsEventFromResult(TEXT("IadCacheDefrag"), Result);
+	AppendAnalyticsEventAttributeArray(Event.AnalyticsArray, TEXT("FragmentedBytes"), FragmentedBytes);
+	SendImmediateAnalytic(MoveTemp(Event));
+}
+
+void FOnDemandInstallCacheStats::OnBlockDeleted(int64 LastAccessTicks, bool bFromDefrag)
+{
+	const FDateTime Now = FDateTime::UtcNow();
+	const FDateTime BlockAccess(LastAccessTicks);
+
+	// Theoretically all of the following checks shouldn't be necessary, as they should be 
+	// impossible. Emperical data is not fun :(
+	FTimespan BlockAge = FTimespan::MaxValue();
+	if (ensure(BlockAccess.GetTicks() >= 0) &&
+		ensure(Now.GetTicks() >= 0) &&
+		ensure(Now >= BlockAccess))
+	{
+		BlockAge = Now - BlockAccess;
+	}
+
+	SendImmediateAnalytic(FOnDemandImmediateAnalytic
+	{
+		TEXT("IadCacheBlockDeleted"),
+		MakeAnalyticsEventAttributeArray(
+			TEXT("BlockAgeMinutes"), BlockAge.GetTotalMinutes(),
+			TEXT("FromDefrag"), bFromDefrag
+		)
+	});
 }
 
 void FOnDemandInstallCacheStats::OnCacheUsage(

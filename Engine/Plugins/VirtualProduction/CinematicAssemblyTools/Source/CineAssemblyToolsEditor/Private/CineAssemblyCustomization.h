@@ -4,10 +4,12 @@
 
 #include "IDetailCustomization.h"
 
+#include "LeadingZeroNumericTypeInterface.h"
 #include "Styling/SlateTypes.h"
 #include "UObject/TemplateString.h"
 
 class UCineAssembly;
+struct FAssemblyMetadataDesc;
 
 /**
  * Detail customization for UCineAssembly
@@ -27,6 +29,12 @@ private:
 	void CustomizeDefaultCategory(IDetailLayoutBuilder& DetailBuilder);
 	void CustomizeMetadataCategory(IDetailLayoutBuilder& DetailBuilder);
 	void CustomizeSubsequenceCategory(IDetailLayoutBuilder& DetailBuilder);
+
+	/** 
+	* Given a FAssemblyMetadataDesc, makes a STemplateStringEditableTextBox for a string value that has bEvaluateTokens set to true,
+	* and a SMultiLineEditableTextBox for a string value that has bEvaluateTokens set to false.
+	*/
+	TSharedRef<SWidget> MakeStringValueWidget(const FAssemblyMetadataDesc& MetadataDesc);
 
 	/**
 	 * Evaluates all of the customization's template strings with the naming tokens subsystem.
@@ -70,4 +78,7 @@ private:
 
 	/** The last time the naming tokens were updated */
 	FDateTime LastTokenUpdateTime;
+
+	/** Type interface for a numeric entry box that supports leading zeroes */
+	TSharedPtr<FLeadingZeroNumericTypeInterface> LeadingZeroTypeInterface;
 };

@@ -45,6 +45,7 @@ void FInterchangeOpenUSDImportModule::StartupModule()
 			TranslatorPipelines.Pipelines.Add(FSoftObjectPath(TEXT("/InterchangeOpenUSD/Pipelines/DefaultUSDAssetsPipeline.DefaultUSDAssetsPipeline")));
 			TranslatorPipelines.Pipelines.Add(FSoftObjectPath(TEXT("/InterchangeOpenUSD/Pipelines/DefaultUSDPipelineAssetImport.DefaultUSDPipelineAssetImport")));
 			TranslatorPipelines.Pipelines.Add(FSoftObjectPath(TEXT("/Interchange/Pipelines/DefaultMaterialXPipeline.DefaultMaterialXPipeline")));
+			TranslatorPipelines.Pipelines.Add(FSoftObjectPath(TEXT("/Interchange/Pipelines/DefaultAudioPipeline.DefaultAudioPipeline")));
 
 			FInterchangePipelineStack& PipelineStack = AssetImportSettings.PipelineStacks[TEXT("Assets")];
 			PipelineStack.PerTranslatorPipelines.Add(TranslatorPipelines);
@@ -55,7 +56,7 @@ void FInterchangeOpenUSDImportModule::StartupModule()
 			FInterchangeTranslatorPipelines TranslatorPipelines;
 			TranslatorPipelines.Translator = TranslatorClassPath;
 			TranslatorPipelines.Pipelines.Add(FSoftObjectPath(TEXT("/InterchangeOpenUSD/Pipelines/DefaultUSDSceneAssetsPipeline.DefaultUSDSceneAssetsPipeline")));
-			TranslatorPipelines.Pipelines.Add(FSoftObjectPath(TEXT("/Interchange/Pipelines/DefaultSceneLevelPipeline.DefaultSceneLevelPipeline")));
+			TranslatorPipelines.Pipelines.Add(FSoftObjectPath(TEXT("/InterchangeOpenUSD/Pipelines/DefaultUSDSceneLevelPipeline.DefaultUSDSceneLevelPipeline")));
 			TranslatorPipelines.Pipelines.Add(FSoftObjectPath(TEXT("/InterchangeOpenUSD/Pipelines/DefaultUSDPipeline.DefaultUSDPipeline")));
 			TranslatorPipelines.Pipelines.Add(FSoftObjectPath(TEXT("/Interchange/Pipelines/DefaultMaterialXPipeline.DefaultMaterialXPipeline")));
 
@@ -71,6 +72,7 @@ void FInterchangeOpenUSDImportModule::StartupModule()
 				EInterchangeTranslatorAssetType::Materials,
 				EInterchangeTranslatorAssetType::Meshes,
 				EInterchangeTranslatorAssetType::Animations,
+				EInterchangeTranslatorAssetType::Grooms,
 			};
 
 			for (EInterchangeTranslatorAssetType AssetType : AssetTypes)

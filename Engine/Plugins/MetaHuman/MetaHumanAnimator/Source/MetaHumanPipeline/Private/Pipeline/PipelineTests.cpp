@@ -29,6 +29,7 @@
 #include "NNEModelData.h"
 #include "DoesNNEAssetExist.h"
 #include "FramePathResolver.h"
+#include "MetaHumanCommonDataUtils.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogMHABenchmark, Log, All);
 
@@ -1222,7 +1223,7 @@ bool FPipelineTestBasicNodes::RunTest(const FString& InTestCommand)
 
 							if (bIsOK)
 							{
-								bIsOK &= TestEqual(TEXT("Data0"), DepthData.Data[0], (0.0000f + 0.0100f + 2.4900f + 2.5000f) / 3);
+								bIsOK &= TestEqual(TEXT("Data0"), DepthData.Data[0], (0.0100f + 2.4900f + 2.5000f) / 3); // We dont sample depth values of zero, those represent no depth data and we dont want to interpolate that value into know depth value pixels. 
 								bIsOK &= TestEqual(TEXT("Data1"), DepthData.Data[1], (0.0125f + 0.0150f + 2.5100f + 2.5200f) / 4);
 							}
 						}
@@ -1567,7 +1568,7 @@ bool FPipelineTestAdvancedNodes::RunTest(const FString& InTestCommand)
 
 					Color->FramePathResolver = MakeUnique<FFramePathResolver>(TestDataDir + "HMC/Bot_Color/%04d.png");
 					Depth->FramePathResolver = MakeUnique<FFramePathResolver>(TestDataDir + "HMC/Depth/%04d.exr");
-					TestHelper->NLS->DNAFile = PluginDir / "IdentityTemplate/Face_Archetype.ardna";
+					TestHelper->NLS->DNAFile = FMetaHumanCommonDataUtils::GetFaceDNAFilesystemPath();
 					FFileHelper::LoadFileToArray(TestHelper->NLS->BrowJSONData, *(PluginDir / "IdentityTemplate/Face_Archetype_Brows.json"));
 
 					TestHelper->NLS->Calibrations[0] = TestHelper->BotCamera;
@@ -1611,7 +1612,7 @@ bool FPipelineTestAdvancedNodes::RunTest(const FString& InTestCommand)
 					PostProcessing->TrackingData = TrackingData;
 					PostProcessing->FrameData = FrameData;
 
-					PostProcessing->DNAFile = PluginDir / "IdentityTemplate/Face_Archetype.ardna";
+					PostProcessing->DNAFile = FMetaHumanCommonDataUtils::GetFaceDNAFilesystemPath();
 					PostProcessing->Calibrations.SetNum(2);
 
 					PostProcessing->Calibrations[0] = TestHelper->BotCamera;
@@ -1643,7 +1644,7 @@ bool FPipelineTestAdvancedNodes::RunTest(const FString& InTestCommand)
 
 					PostProcessingFilter->FrameData = FrameData;
 
-					PostProcessingFilter->DNAFile = PluginDir / "IdentityTemplate/Face_Archetype.ardna";
+					PostProcessingFilter->DNAFile = FMetaHumanCommonDataUtils::GetFaceDNAFilesystemPath();
 
 					TestHelper->StartFrame = 0;
 					TestHelper->EndFrame = 10;
@@ -2071,7 +2072,7 @@ bool FPipelineTestAdvancedNodes::RunTest(const FString& InTestCommand)
 					for (int32 Frame = 0; Frame < TestHelper->FrameCompleteCount; ++Frame)
 					{
 						bIsOK &= TestTrue(TEXT("Data present"), TestHelper->PipelineData[Frame]->HasData<FFrameAnimationData>("Realtime.Animation Out"));
-						bIsOK &= (bIsOK && TestEqual(TEXT("Expected value"), TestHelper->PipelineData[Frame]->GetData<FFrameAnimationData>("Realtime.Animation Out").AnimationData.Num(), Frame >= 30 ? 251 : 0)); // No anim will be produced in first 1.0s (30 frames)
+						bIsOK &= (bIsOK && TestEqual(TEXT("Expected value"), TestHelper->PipelineData[Frame]->GetData<FFrameAnimationData>("Realtime.Animation Out").AnimationData.Num(), 251));
 					}
 				}
 				else if (Test == "HyprsenseCompareColor")

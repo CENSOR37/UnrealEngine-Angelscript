@@ -2,31 +2,13 @@
 
 #include "BootstrapPackagedGame.h"
 
+#include "Windows/WindowsRedistributableValidation.h"
+
 #define IDI_EXEC_FILE 201
 #define IDI_EXEC_ARGS 202
 #define IDI_EXEC_FILE_ARM64 203
 #define IDI_EXEC_FILE_ARM64EC 204
-
-struct VersionInfo
-{
-	DWORD Major = 0;
-	DWORD Minor = 0;
-	DWORD Bld = 0;
-	DWORD Rbld = 0;
-};
-
-// This minimum should match the version installed by
-// Engine/Extras/Redist/en-us/vc_redist.x64.exe
-static const VersionInfo MinRedistVersion = { 14, 42, 34438, 0 };
-
-bool IsVersionValid(const VersionInfo& Version, const VersionInfo& MinVersion)
-{
-	if (Version.Major > MinVersion.Major) return true;
-	if (Version.Major == MinVersion.Major && Version.Minor > MinVersion.Minor) return true;
-	if (Version.Major == MinVersion.Major && Version.Minor == MinVersion.Minor && Version.Bld > MinVersion.Bld) return true;
-	if (Version.Major == MinVersion.Major && Version.Minor == MinVersion.Minor && Version.Bld == MinVersion.Bld && Version.Rbld >= MinVersion.Rbld) return true;
-	return false;
-}
+#define IDI_EXEC_FILE_OVERRIDE 205
 
 WCHAR* ReadResourceString(HMODULE ModuleHandle, LPCWSTR Name)
 {
@@ -434,6 +416,23 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, 
 	delete[] TempExecDirectory;
 	PathRemoveFileSpec(ExecDirectory);
 
+	// Check for an exec file override.  The previously used exec file is used only to
+	// locate the binary folder for dependency checks, if an override is present.
+	WCHAR* ExecFileOverride = ReadResourceString(hInstance, MAKEINTRESOURCE(IDI_EXEC_FILE_OVERRIDE));
+	if (ExecFileOverride != NULL)
+	{
+		if (wcslen(ExecFileOverride) > 0)
+		{
+			// If an override is present, use it instead of the one from the resource
+			delete[] ExecFile;
+			ExecFile = ExecFileOverride;
+		}
+		else
+		{
+			delete[] ExecFileOverride;
+		}
+	}
+
 	// Create a full command line for the program to run
 	WCHAR* BaseArgs = ReadResourceString(hInstance, MAKEINTRESOURCE(IDI_EXEC_ARGS));
 	size_t ChildCmdLineLength = wcslen(BaseDirectory) + wcslen(ExecFile) + wcslen(BaseArgs) + wcslen(CmdLine) + 20;
@@ -452,12 +451,6 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, 
 
 	// Spawn the target executable
 	ExitCode = SpawnTarget(ChildCmdLine);
-	if(ExitCode != 0)
-	{
-		delete[] ChildCmdLine;
-		return ExitCode;
-	}
-
 	delete[] ChildCmdLine;
 	return ExitCode;
 }

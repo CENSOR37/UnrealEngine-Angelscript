@@ -42,19 +42,33 @@ namespace Audio
 			return false;
 		}
 
-		TComPtr<IAudioClient3> TempAudioClient;
-		HRESULT Result = MMDevice->Activate(__uuidof(IAudioClient3), CLSCTX_INPROC_SERVER, nullptr, IID_PPV_ARGS_Helper(&TempAudioClient));
+		TComPtr<IAudioClient2> TempAudioClient;
+		HRESULT Result = MMDevice->Activate(__uuidof(IAudioClient2), CLSCTX_INPROC_SERVER, nullptr, IID_PPV_ARGS_Helper(&TempAudioClient));
 		if (FAILED(Result))
 		{
 			UE_LOG(LogAudioMixerWasapi, Error, TEXT("OpenAudioStream failed IMMDevice::Activate %s"), *AudioClientErrorToFString(Result));
 			return false;
+		}
+
+		AudioClientProperties ClientProperties = {};
+		ClientProperties.cbSize = sizeof(AudioClientProperties);
+		ClientProperties.bIsOffload = false;
+		ClientProperties.eCategory = AudioCategory_GameEffects;
+		ClientProperties.Options = AUDCLNT_STREAMOPTIONS_RAW;
+
+		// Set the stream type to RAW in order to avoid system audio enhancements
+		Result = TempAudioClient->SetClientProperties(&ClientProperties);
+		if (FAILED(Result))
+		{
+			// Not all clients support raw mode. Log warning and continue.
+			UE_LOG(LogAudioMixerWasapi, Warning, TEXT("InitializeHardware failed SetClientProperties %s"), *AudioClientErrorToFString(Result));
 		}
 		
 		WAVEFORMATEX* MixFormat = nullptr;
 		Result = TempAudioClient->GetMixFormat(&MixFormat);
 		if (FAILED(Result) || !MixFormat)
 		{
-			UE_LOG(LogAudioMixerWasapi, Error, TEXT("OpenAudioStream failed IAudioClient3::GetMixFormat MixFormat: 0x%llx Result: %s"), (uint64)MixFormat, *AudioClientErrorToFString(Result));
+			UE_LOG(LogAudioMixerWasapi, Error, TEXT("OpenAudioStream failed IAudioClient::GetMixFormat MixFormat: 0x%llx Result: %s"), (uint64)MixFormat, *AudioClientErrorToFString(Result));
 			return false;
 		}
 
@@ -74,7 +88,7 @@ namespace Audio
 		Result = TempAudioClient->GetDevicePeriod(&DevicePeriodRefTime, nullptr);
 		if (FAILED(Result))
 		{
-			UE_LOG(LogAudioMixerWasapi, Error, TEXT("OpenAudioStream failed IAudioClient3::GetDevicePeriod %s"), *AudioClientErrorToFString(Result));
+			UE_LOG(LogAudioMixerWasapi, Error, TEXT("OpenAudioStream failed IAudioClient::GetDevicePeriod %s"), *AudioClientErrorToFString(Result));
 			return false;
 		}
 
@@ -85,15 +99,35 @@ namespace Audio
 			return false;
 		}
 
-		// Verify that our assumption about the minimum/default buffer size is correct
-		check(DefaultDevicePeriod == GetMinimumBufferSize(InParams.SampleRate));
-		
 		// Determine buffer size to use. 
-		uint32 BufferFramesToRequest = FMath::Max<uint32>(InParams.NumFrames, DefaultDevicePeriod);
+		bool bRoundUpFramesToRequest = false;
+		uint32 BufferFramesToRequest = InParams.NumFrames;
+
+		if (BufferFramesToRequest < DefaultDevicePeriod)
+		{
+			if (DefaultDevicePeriod % BufferFramesToRequest == 0)
+			{
+				// For example, DefaultDevicePeriod = 480, BufferFramesToRequest = 240
+				// no need to round up, just use the default device period
+				BufferFramesToRequest = DefaultDevicePeriod;
+			}
+			else
+			{
+				// For example, DefaultDevicePeriod = 512, BufferFramesToRequest = 240
+				// non-integral buffer size requested, round up to ensure there are always enough frames buffered
+				bRoundUpFramesToRequest = true;
+			}
+		}
+		else if (BufferFramesToRequest > DefaultDevicePeriod && (BufferFramesToRequest % DefaultDevicePeriod != 0))
+		{
+			// For example, DefaultDevicePeriod = 480, BufferFramesToRequest = 1024
+			// non-integral buffer size requested, round up to ensure there are always enough frames buffered
+			bRoundUpFramesToRequest = true;
+		}
 		
 		// If the engine buffer size is not an integral multiple of the device period then we must
 		// account for buffer phasing by padding the requested buffer size.
-		if (BufferFramesToRequest % DefaultDevicePeriod != 0)
+		if (bRoundUpFramesToRequest)
 		{
 			// Round up to nearest multiple of the device period
 			uint32 Multiple = FMath::CeilToInt32(static_cast<float>(BufferFramesToRequest + DefaultDevicePeriod - 1) / DefaultDevicePeriod);
@@ -101,6 +135,8 @@ namespace Audio
 		}
 		REFERENCE_TIME DesiredBufferDuration = FWasapiAudioUtils::FramesToRefTime(BufferFramesToRequest, InParams.SampleRate);
 		
+		UE_LOG(LogAudioMixerWasapi, Log, TEXT("FAudioMixerWasapiRenderStream::InitializeHardware DefaultDevicePeriod: %d requesting buffer size: %d"), DefaultDevicePeriod, BufferFramesToRequest);
+
 		// For shared mode, this is required to be zero
 		constexpr REFERENCE_TIME Periodicity = 0;
 
@@ -122,31 +158,43 @@ namespace Audio
 		Result = TempAudioClient->Initialize(AUDCLNT_SHAREMODE_SHARED, Flags, DesiredBufferDuration, Periodicity, StreamFormat.GetWaveFormat(), nullptr);
 		if (FAILED(Result))
 		{
-			UE_LOG(LogAudioMixerWasapi, Error, TEXT("OpenAudioStream failed IAudioClient3::Initialize %s"), *AudioClientErrorToFString(Result));
+			UE_LOG(LogAudioMixerWasapi, Error, TEXT("OpenAudioStream failed IAudioClient::Initialize %s"), *AudioClientErrorToFString(Result));
 			return false;
 		}
 
 		Result = TempAudioClient->GetBufferSize(&NumFramesPerDeviceBuffer);
 		if (FAILED(Result))
 		{
-			UE_LOG(LogAudioMixerWasapi, Error, TEXT("OpenAudioStream failed IAudioClient3::GetBufferSize %s"), *AudioClientErrorToFString(Result));
+			UE_LOG(LogAudioMixerWasapi, Error, TEXT("OpenAudioStream failed IAudioClient::GetBufferSize %s"), *AudioClientErrorToFString(Result));
 			return false;
 		}
 
+		// HardwareDeviceInfo is somewhat of a misnomer, HardwareDeviceInfo.NumChannels is the number of channels
+		// that the AudioMixer is requesting. StreamFormat is fetched from the hardware and represents the 
+		// actual number of output channels on the hardware device.
+		const int32 AudioMixerNumChannels = InParams.HardwareDeviceInfo.NumChannels;
+		const int32 RenderStreamHardwareChannels = StreamFormat.GetNumChannels();
+		UE_LOG(LogAudioMixerWasapi, Display, TEXT("FAudioMixerWasapiRenderStream::InitializeHardware audio mixer requested num channels: %d, Wasapi render stream hardware supports num channels: %d"), AudioMixerNumChannels, RenderStreamHardwareChannels);
+
+		if (AudioMixerNumChannels != RenderStreamHardwareChannels)
+		{
+			InitializeDownmixBuffers(AudioMixerNumChannels, InParams.NumFrames, StreamFormat);
+		}
+		
 		AudioClient = MoveTemp(TempAudioClient);
 		AudioFormat = StreamFormat;
 		RenderStreamParams = InParams;
 
-		bIsInitialized = true;
+		bIsInitialized.store(true, std::memory_order_release);
 
-		UE_LOG(LogAudioMixerWasapi, Verbose, TEXT("FAudioMixerWasapiRenderStream::InitializeHardware succeeded with sample rate: %d, buffer period: %d"), InParams.SampleRate, InParams.NumFrames);
+		UE_LOG(LogAudioMixerWasapi, Display, TEXT("FAudioMixerWasapiRenderStream::InitializeHardware succeeded with sample rate: %d, buffer period: %d"), InParams.SampleRate, InParams.NumFrames);
 
 		return true;
 	}
 
 	bool FAudioMixerWasapiRenderStream::TeardownHardware()
 	{
-		if (!bIsInitialized)
+		if (!bIsInitialized.load(std::memory_order_acquire))
 		{
 			UE_LOG(LogAudioMixerWasapi, Warning, TEXT("FAudioMixerWasapiRenderStream::TeardownHardware failed...not initialized. "));
 			return false;
@@ -155,7 +203,7 @@ namespace Audio
 		RenderClient.Reset();
 		AudioClient.Reset();
 
-		bIsInitialized = false;
+		bIsInitialized.store(false, std::memory_order_release);
 
 		UE_LOG(LogAudioMixerWasapi, Verbose, TEXT("FAudioMixerWasapiRenderStream::TeardownHardware succeeded"));
 
@@ -164,7 +212,42 @@ namespace Audio
 
 	bool FAudioMixerWasapiRenderStream::IsInitialized() const
 	{
-		return bIsInitialized;
+		return bIsInitialized.load(std::memory_order_acquire);
+	}
+
+	void FAudioMixerWasapiRenderStream::InitializeDownmixBuffers(const int32 InNumInputChannels, const int32 InNumFrames, const FWasapiAudioFormat& InAudioOutputFormat)
+	{
+		UE_LOG(LogAudioMixerWasapi, Display, TEXT("FAudioMixerWasapiRenderStream: Initializing mono downmix buffer"));
+
+		// The downmixing code assumes float audio buffers
+		check(InAudioOutputFormat.GetEncoding() == EWasapiAudioEncoding::FLOATING_POINT_32);
+
+		int32 StreamFormatNumChannels = InAudioOutputFormat.GetNumChannels();
+
+		DownmixScratchBuffer.Reset();
+		DownmixScratchBuffer.AddUninitialized(InNumFrames * StreamFormatNumChannels);
+
+		MixdownGainsMap.Reset();
+
+		// There is a special case where the audio mixer is initialized to 2 channels but the OS is configured to use 
+		// a headphone spatializer.In this case, the callback requests 8 channels of audio despite originally telling 
+		// us that we're 2 channels. So we need to upmix our audio mixer's render to 8 channels.
+		if (InNumInputChannels == 2 && StreamFormatNumChannels == 8)
+		{
+			MixdownGainsMap = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 
+								0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+		}
+		else
+		{
+			// otherwise, just make this a true mono signal
+			const float DownmixGain = 1.0f / StreamFormatNumChannels;
+
+			// Gain values used when downmixing from input channel count to mono
+			for (int32 Index = 0; Index < InNumInputChannels * StreamFormatNumChannels; ++Index)
+			{
+				MixdownGainsMap.Add(DownmixGain);
+			}
+		}
 	}
 
 	int32 FAudioMixerWasapiRenderStream::GetNumFrames(const int32 InNumRequestedFrames) const
@@ -174,25 +257,32 @@ namespace Audio
 
 	bool FAudioMixerWasapiRenderStream::OpenAudioStream(const FWasapiRenderStreamParams& InParams, HANDLE InEventHandle)
 	{
+		EAudioOutputStreamState::Type CurrStreamState = StreamState.load(std::memory_order_acquire);
+		if (CurrStreamState != EAudioOutputStreamState::Closed)
+		{
+			UE_LOG(LogAudioMixerWasapi, Warning, TEXT("FAudioMixerWasapiRenderStream::OpenAudioStream stream not in closed sate. CurrStreamState: %d"), CurrStreamState);
+			return false;
+		}
+		
 		if (InParams.HardwareDeviceInfo.DeviceId != RenderStreamParams.HardwareDeviceInfo.DeviceId)
 		{
 			if (!InitializeHardware(InParams))
 			{
-				UE_LOG(LogAudioMixerWasapi, Error, TEXT("OpenAudioStream failed InitAudioClient"));
+				UE_LOG(LogAudioMixerWasapi, Warning, TEXT("OpenAudioStream failed InitAudioClient"));
 				return false;
 			}
 		}
 
 		if (InEventHandle == nullptr)
 		{
-			UE_LOG(LogAudioMixerWasapi, Error, TEXT("OpenAudioStream null EventHandle"));
+			UE_LOG(LogAudioMixerWasapi, Warning, TEXT("OpenAudioStream null EventHandle"));
 			return false;
 		}
 
 		HRESULT Result = AudioClient->SetEventHandle(InEventHandle);
 		if (FAILED(Result))
 		{
-			UE_LOG(LogAudioMixerWasapi, Error, TEXT("OpenAudioStream failed IAudioClient3::SetEventHandle %s"), *AudioClientErrorToFString(Result));
+			UE_LOG(LogAudioMixerWasapi, Warning, TEXT("OpenAudioStream failed IAudioClient::SetEventHandle %s"), *AudioClientErrorToFString(Result));
 			return false;
 		}
 
@@ -200,13 +290,21 @@ namespace Audio
 		Result = AudioClient->GetService(__uuidof(IAudioRenderClient), IID_PPV_ARGS_Helper(&TempRenderClient));
 		if (FAILED(Result))
 		{
-			UE_LOG(LogAudioMixerWasapi, Error, TEXT("OpenAudioStream failed IAudioClient3::GetService IAudioRenderClient %s"), *AudioClientErrorToFString(Result));
+			UE_LOG(LogAudioMixerWasapi, Warning, TEXT("OpenAudioStream failed IAudioClient::GetService IAudioRenderClient %s"), *AudioClientErrorToFString(Result));
 			return false;
 		}
 
 		RenderClient = MoveTemp(TempRenderClient);
-		bIsInitialized = true;
 
+		// It's the caller's responsibility to maintain thread safety. This class uses compare_exchange() calls to detect any state errors and 
+		// bubble them up the chain.
+		const EAudioOutputStreamState::Type OriginalState = CurrStreamState;
+		if (!ensure(StreamState.compare_exchange_strong(CurrStreamState, EAudioOutputStreamState::Open, std::memory_order_release, std::memory_order_relaxed)))
+		{
+			UE_LOG(LogAudioMixerWasapi, Warning, TEXT("FAudioMixerWasapiRenderStream::OpenAudioStream StreamState modified during open. OriginalState: %d CurrStreamState: %d"), OriginalState, CurrStreamState);
+			return false;
+		}
+		
 		UE_LOG(LogAudioMixerWasapi, Verbose, TEXT("FAudioMixerWasapiRenderStream::OpenAudioStream succeeded with SampeRate: %d, NumFrames: %d"), InParams.SampleRate, InParams.NumFrames);
 
 		return true;
@@ -214,61 +312,81 @@ namespace Audio
 
 	bool FAudioMixerWasapiRenderStream::CloseAudioStream()
 	{
-		if (!bIsInitialized || StreamState == EAudioOutputStreamState::Closed)
+		EAudioOutputStreamState::Type CurrStreamState = StreamState.load(std::memory_order_acquire);
+		if (!bIsInitialized.load(std::memory_order_acquire) || CurrStreamState == EAudioOutputStreamState::Closed)
 		{
-			UE_LOG(LogAudioMixerWasapi, Verbose, TEXT("FAudioMixerWasapiRenderStream::CloseAudioStream stream appears to be already closed"));
-
+			UE_LOG(LogAudioMixerWasapi, Warning, TEXT("FAudioMixerWasapiRenderStream::CloseAudioStream stream in unexpected state. bIsInitialized: %d CurrStreamState: %d"),
+				bIsInitialized.load(std::memory_order_relaxed), CurrStreamState);
 			return false;
 		}
 
-		if (StreamState == EAudioOutputStreamState::Running)
+		if (CurrStreamState == EAudioOutputStreamState::Running)
 		{
-			UE_LOG(LogAudioMixerWasapi, Verbose, TEXT("FAudioMixerWasapiRenderStream::CloseAudioStream stream appears to be running. StopAudioStream() must be called prior to closing."));
-
+			UE_LOG(LogAudioMixerWasapi, Warning, TEXT("FAudioMixerWasapiRenderStream::CloseAudioStream stream appears to be running. StopAudioStream() must be called prior to closing."));
 			return false;
 		}
 
-		StreamState = EAudioOutputStreamState::Closed;
+		const EAudioOutputStreamState::Type OriginalState = CurrStreamState;
+		if (!ensure(StreamState.compare_exchange_strong(CurrStreamState, EAudioOutputStreamState::Closed, std::memory_order_release, std::memory_order_relaxed)))
+		{
+			UE_LOG(LogAudioMixerWasapi, Warning, TEXT("FAudioMixerWasapiRenderStream::CloseAudioStream StreamState modified during close. OriginalState: %d CurrStreamState: %d"), OriginalState, CurrStreamState);
+			return false;
+		}
 
 		return true;
 	}
 
 	bool FAudioMixerWasapiRenderStream::StartAudioStream()
 	{
-		if (bIsInitialized)
+		EAudioOutputStreamState::Type CurrStreamState = StreamState.load(std::memory_order_acquire);
+		if (CurrStreamState != EAudioOutputStreamState::Open)
 		{
-			StreamState = EAudioOutputStreamState::Running;
-
-			if (!AudioClient.IsValid())
-			{
-				UE_LOG(LogAudioMixerWasapi, Error, TEXT("StartAudioStream failed invalid audio client"));
-				return false;
-			}
-
-			AudioClient->Start();
+			UE_LOG(LogAudioMixerWasapi, Warning, TEXT("FAudioMixerWasapiRenderStream::StartAudioStream stream not in open state. bIsInitialized: %d, CurrStreamState: %d"),
+				bIsInitialized.load(std::memory_order_relaxed), CurrStreamState);
+			return false;
 		}
 
+		if (!AudioClient.IsValid())
+		{
+			UE_LOG(LogAudioMixerWasapi, Warning, TEXT("StartAudioStream failed invalid audio client"));
+			return false;
+		}
+
+		AudioClient->Start();
 		UE_LOG(LogAudioMixerWasapi, Verbose, TEXT("FAudioMixerWasapiRenderStream::StartAudioStream stream started"));
+
+		const EAudioOutputStreamState::Type OriginalState = CurrStreamState;
+		if (!ensure(StreamState.compare_exchange_strong(CurrStreamState, EAudioOutputStreamState::Running, std::memory_order_release, std::memory_order_relaxed)))
+		{
+			UE_LOG(LogAudioMixerWasapi, Warning, TEXT("FAudioMixerWasapiRenderStream::StartAudioStream StreamState modified during start. OriginalState: %d CurrStreamState: %d"), OriginalState, CurrStreamState);
+			return false;
+		}
 
 		return true;
 	}
 
 	bool FAudioMixerWasapiRenderStream::StopAudioStream()
 	{
-		if (!bIsInitialized)
+		if (!bIsInitialized.load(std::memory_order_acquire))
 		{
-			UE_LOG(LogAudioMixerWasapi, Error, TEXT("FAudioMixerWasapiRenderStream::StopAudioStream() not initialized"));
+			UE_LOG(LogAudioMixerWasapi, Warning, TEXT("FAudioMixerWasapiRenderStream::StopAudioStream() not initialized"));
 			return false;
 		}
 
-		if (StreamState != EAudioOutputStreamState::Stopped && StreamState != EAudioOutputStreamState::Closed)
+		EAudioOutputStreamState::Type CurrStreamState = StreamState.load(std::memory_order_acquire);
+		if (CurrStreamState != EAudioOutputStreamState::Stopped && CurrStreamState != EAudioOutputStreamState::Closed)
 		{
 			if (AudioClient.IsValid())
 			{
 				AudioClient->Stop();
 			}
-
-			StreamState = EAudioOutputStreamState::Stopped;
+			
+			const EAudioOutputStreamState::Type OriginalState = CurrStreamState;
+			if (!ensure(StreamState.compare_exchange_strong(CurrStreamState, EAudioOutputStreamState::Stopped, std::memory_order_release, std::memory_order_relaxed)))
+			{
+				UE_LOG(LogAudioMixerWasapi, Warning, TEXT("FAudioMixerWasapiRenderStream::StopAudioStream StreamState modified during stop. OriginalState: %d CurrStreamState: %d"), OriginalState, CurrStreamState);
+				return false;
+			}
 		}
 
 		if (CallbackBufferErrors > 0)

@@ -37,6 +37,7 @@
 #include "Rigs/RigHierarchy.h"
 #include "Transform/TransformConstraint.h"
 #include "Transform/TransformableHandle.h"
+#include "Transform/TransformableHandleUtils.h"
 #include "Constraints/ControlRigTransformableHandle.h"
 
 #if WITH_EDITOR
@@ -147,10 +148,9 @@ UTickableConstraint* CreateConstraintIfNeeded(UWorld* InWorld, UTickableConstrai
 	// it's possible that we have it but it's not in the manager, due to manager not being saved with it (due to spawning or undo/redo).
 	if (InWorld)
 	{
-		const FConstraintsManagerController& Controller = FConstraintsManagerController::Get(InWorld);
-		if (Controller.GetConstraint(Constraint->ConstraintID) == nullptr)
+		if (!FConstraintsManagerController::Get(InWorld).GetConstraint(Constraint->ConstraintID))
 		{
-			Controller.AddConstraint(Constraint);
+			FConstraintsManagerController::Get(InWorld).AddConstraint(Constraint);
 			//need to reconstruct channels here.. note this is now lazy and so will recreate it next time view requests it
 			//but only do it if the control rig has a valid world it may not for example in PIE
 			if (InSection->GetControlRig() && InSection->GetControlRig()->GetWorld())
@@ -1154,15 +1154,25 @@ struct FEvaluateBaseControlRigs
 			ConstraintAndActiveChannel.ActiveChannel.Evaluate(RoundTime, Value);
 			CreateConstraintIfNeeded(BoundObject->GetWorld(), ConstraintAndActiveChannel.GetConstraint().Get(), InOutBaseEvalData.Section);
 
-			if (ConstraintAndActiveChannel.GetConstraint())
+			if (TObjectPtr<UTickableConstraint> Constraint = ConstraintAndActiveChannel.GetConstraint())
 			{
 				//For Control Rig we may need to explicitly set the control rig
-				if (UTickableTransformConstraint* TransformConstraint = Cast<UTickableTransformConstraint>(ConstraintAndActiveChannel.GetConstraint()))
+				UTickableTransformConstraint* TransformConstraint = Cast<UTickableTransformConstraint>(Constraint);
+				if (TransformConstraint)
 				{
 					TransformConstraint->InitConstraint(BoundObject->GetWorld());
 				}
-				ConstraintAndActiveChannel.GetConstraint()->ResolveBoundObjects(SequenceID, SharedPlaybackState, ControlRig);
-				ConstraintAndActiveChannel.GetConstraint()->SetActive(Value);
+				Constraint->ResolveBoundObjects(SequenceID, SharedPlaybackState, ControlRig);
+				Constraint->SetActive(Value);
+
+				if (TransformConstraint && Value && TransformableHandleUtils::SkipTicking())
+				{
+					if (UTransformableComponentHandle* ParentHandle = Cast<UTransformableComponentHandle>(TransformConstraint->ParentTRSHandle))
+					{
+						constexpr bool bRecursive = true;
+						TransformableHandleUtils::MarkComponentForEvaluation(Cast<USkeletalMeshComponent>(ParentHandle->GetTarget()), bRecursive);
+					}
+				}
 			}
 		}
 
@@ -1274,7 +1284,7 @@ struct FGatherControlRigParameterValues
 
 	void ForEachAllocation(FEntityAllocationIteratorItem Item, const FAccumulatedControlEntryIndex* EntryIndices,
 		const FName* ParameterNames,
-		const FMovieSceneControlRigSpaceBaseKey* OptSpaceResults, const bool* OptBoolResults, const uint8* OptByteResults, const int32* OptIntegerResults,
+		const FMovieSceneControlRigSpaceBaseKey* OptSpaceResults, const bool* OptBoolResults, const uint8* OptByteResults, const int64* OptIntegerResults,
 		const double* OptDoubleResults0, const double* OptDoubleResults1, const double* OptDoubleResults2,
 		const double* OptDoubleResults3, const double* OptDoubleResults4, const double* OptDoubleResults5,
 		const double* OptDoubleResults6, const double* OptDoubleResults7, const double* OptDoubleResults8
@@ -1314,7 +1324,7 @@ struct FGatherControlRigParameterValues
 			check(OptIntegerResults);
 			for (int32 Index = 0; Index < Num; ++Index)
 			{
-				AccumulatedValues->Store(EntryIndices[Index], OptIntegerResults[Index]);
+				AccumulatedValues->Store(EntryIndices[Index], static_cast<int32>(OptIntegerResults[Index]));
 			}
 		}
 		else if (AllocationType.Contains(TracksComponents->Parameters.Scalar.PropertyTag))
@@ -2012,19 +2022,7 @@ void UMovieSceneControlRigParameterEvaluatorSystem::InitializeBaseRigComponent(
 					}
 				});
 								
-				auto UnregisteredLambda = USkeletalMeshComponent::FOnSkeletalMeshUnregisteredDelegate::CreateLambda([WeakSkeletalMeshComponentPtr](const USkeletalMeshComponent* InMeshComponent)
-				{
-					const TStrongObjectPtr<USkeletalMeshComponent> PinnedSkeletalMeshComponent = WeakSkeletalMeshComponentPtr.Pin();
-					if (PinnedSkeletalMeshComponent && InMeshComponent == PinnedSkeletalMeshComponent.Get())
-					{
-						FAnimCustomInstanceHelper::UnbindFromSkeletalMeshComponent<UControlRigLayerInstance>(PinnedSkeletalMeshComponent.Get());
-					}
-				});
-
-				FDelegateHandle SkeletalMeshUnregisteredHandle = SkeletalMeshComponent->RegisterOnSkeletalMeshUnregistered(UnregisteredLambda);
-
 				PreCompileHandles.Add(PreCompileHandle);
-				MeshUnregisteredHandles.Add({SkeletalMeshUnregisteredHandle, SkeletalMeshComponent});
 			}
 		}
 	}
@@ -2040,14 +2038,6 @@ UMovieSceneControlRigParameterEvaluatorSystem::~UMovieSceneControlRigParameterEv
 		for (FDelegateHandle& Handle : PreCompileHandles)
 		{
 			GEditor->OnBlueprintPreCompile().Remove(Handle);
-		}
-
-		for (TTuple<FDelegateHandle, TWeakObjectPtr<USkeletalMeshComponent>>& HandlePair : MeshUnregisteredHandles)
-		{
-			if (TStrongObjectPtr<USkeletalMeshComponent> SkeletalMeshComponent = HandlePair.Value.Pin())
-			{
-				SkeletalMeshComponent->UnregisterOnSkeletalMeshUnregistered(HandlePair.Key);
-			}
 		}
 	}
 }

@@ -3,6 +3,8 @@
 #pragma once
 
 #include "Animation/InterchangeAnimationPayloadInterface.h"
+#include "Audio/InterchangeAudioPayloadInterface.h"
+#include "Groom/InterchangeGroomPayloadInterface.h"
 #include "InterchangeTranslatorBase.h"
 #include "Mesh/InterchangeMeshPayloadInterface.h"
 #include "Texture/InterchangeBlockedTexturePayloadInterface.h"
@@ -54,19 +56,37 @@ public:
 	UPROPERTY(EditAnywhere, Category = "USD Translator", meta = (EditCondition = bOverrideStageOptions))
 	FUsdStageOptions StageOptions;
 
-	/** Whether to convert USD prim attributes into translated node custom attributes, if they pass the regex filter */
+	/**
+	 * Whether to convert USD prim attributes into translated node user attributes, ultimately ending up imported as asset and actor metadata.
+	 *
+	 * Note that AttributeRegexFilter may be needed in order to select only the desired metadata, as otherwise regular attributes like 
+	 * 'points' and 'faceVertexCounts' will also get translated into Interchange metadata, which could be expensive.
+	 */
 	UPROPERTY(EditAnywhere, Category = "USD Translator")
 	bool bTranslatePrimAttributes;
 
-	/** Regex filter to select which USD prim attributes should be converted into translated node custom attributes */
+	/** Regex to match against USD prim attribute names to decide whether to convert them into translated node user attributes */
 	UPROPERTY(EditAnywhere, Category = "USD Translator", meta = (EditCondition = bTranslatePrimAttributes))
 	FString AttributeRegexFilter;
+
+	/** Whether to convert USD prim metadata into translated node user attributes, if they pass the regex filter. See MetadataRegexFilter. */
+	UPROPERTY(EditAnywhere, Category = "USD Translator")
+	bool bTranslatePrimMetadata;
+
+	/**
+	 * Regex to match against the full USD prim metadata key to decide whether to convert them into translated node user attributes.
+	 *
+	 * Note that nested dictionaries are flattened using the ":" character as separator. So a myMetadata key inside the customData
+	 * dictionary will end up with the full key 'customData:myMetadata', and could be selected by a regex filter 'customData:my',
+	 * or just 'custom', or 'my', etc.
+	 */
+	UPROPERTY(EditAnywhere, Category = "USD Translator", meta = (EditCondition = bTranslatePrimMetadata))
+	FString MetadataRegexFilter;
 
 public:
 	UInterchangeUsdTranslatorSettings();
 };
 
-/* For now, USD Interchange (FBX parity) translator supports textures, materials and static meshes */
 UCLASS(BlueprintType)
 class UInterchangeUSDTranslator
 	: public UInterchangeTranslatorBase
@@ -75,6 +95,8 @@ class UInterchangeUSDTranslator
 	, public IInterchangeBlockedTexturePayloadInterface
 	, public IInterchangeAnimationPayloadInterface
 	, public IInterchangeVolumePayloadInterface
+	, public IInterchangeGroomPayloadInterface
+	, public IInterchangeAudioPayloadInterface
 {
 	GENERATED_BODY()
 
@@ -86,7 +108,6 @@ public:
 	virtual EInterchangeTranslatorAssetType GetSupportedAssetTypes() const override;
 	virtual TArray<FString> GetSupportedFormats() const override;
 	virtual bool Translate(UInterchangeBaseNodeContainer& BaseNodeContainer) const override;
-	virtual void ReleaseSource() override;
 	virtual void ImportFinish() override;
 	virtual UInterchangeTranslatorSettings* GetSettings() const override;
 	virtual void SetSettings(const UInterchangeTranslatorSettings* InterchangeTranslatorSettings) override;
@@ -126,6 +147,8 @@ public:
 	) const override;
 
 	virtual TOptional<UE::Interchange::FVolumePayloadData> GetVolumePayloadData(const UE::Interchange::FVolumePayloadKey& PayloadKey) const override;
+
+	virtual TOptional<UE::Interchange::FGroomPayloadData> GetGroomPayloadData(const FInterchangeGroomPayloadKey& PayloadKey) const override;
 	/** End Interchange payload interfaces */
 
 private:

@@ -41,19 +41,19 @@ if (GetAttribute<AttributeType>(Macro_Custom##AttributeName##Key.Key, ValueData)
 }																					\
 return bResult;
 
-#define IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(AttributeName, PropertyName)	\
+#define IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(AttributeName, AttributeType, PropertyName)	\
 if (UStaticMesh* StaticMesh = Cast<UStaticMesh>(Asset))								\
 {																					\
 	if (StaticMesh->GetNumSourceModels() > 0)										\
 	{																				\
-		return SetAttribute(Macro_Custom##AttributeName##Key.Key, StaticMesh->GetSourceModel(0).BuildSettings.PropertyName);	\
+		return SetAttribute<AttributeType>(Macro_Custom##AttributeName##Key.Key, StaticMesh->GetSourceModel(0).BuildSettings.PropertyName);	\
 	}																				\
 }																					\
 else if (USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(Asset))					\
 {																					\
 	if (FSkeletalMeshLODInfo* LodInfo = SkeletalMesh->GetLODInfo(0))				\
 	{																				\
-		return SetAttribute(Macro_Custom##AttributeName##Key.Key, LodInfo->BuildSettings.PropertyName);	\
+		return SetAttribute<AttributeType>(Macro_Custom##AttributeName##Key.Key, LodInfo->BuildSettings.PropertyName);	\
 	}																				\
 }																					\
 return false;
@@ -63,7 +63,7 @@ return false;
 #define IMPLEMENT_MESH_BUILD_VALUE_TO_ASSET(AttributeName, AttributeType, PropertyName)	\
 return false;
 
-#define IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(AttributeName, PropertyName)	\
+#define IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(AttributeName, AttributeType, PropertyName)	\
 return false;
 #endif // else WITH_EDITOR
 
@@ -85,6 +85,12 @@ namespace UE::Interchange
 		return SlotMaterialDependency_BaseKey;
 	}
 
+	const FAttributeKey& FMeshFactoryNodeStaticData::GetAssemblyPartDependencyBaseKey()
+	{
+		static FAttributeKey SlotMaterialDependency_BaseKey(TEXT("__AssemblyPartDependency__"));
+		return SlotMaterialDependency_BaseKey;
+	}
+
 } // namespace UE::Interchange
 
 
@@ -92,6 +98,7 @@ UInterchangeMeshFactoryNode::UInterchangeMeshFactoryNode()
 {
 	LodDependencies.Initialize(Attributes, UE::Interchange::FMeshFactoryNodeStaticData::GetLodDependenciesBaseKey().ToString());
 	SlotMaterialDependencies.Initialize(Attributes.ToSharedRef(), UE::Interchange::FMeshFactoryNodeStaticData::GetSlotMaterialDependencyBaseKey().ToString());
+	AssemblyPartDependencies.Initialize(Attributes.ToSharedRef(), UE::Interchange::FMeshFactoryNodeStaticData::GetAssemblyPartDependencyBaseKey().ToString());
 }
 
 #if WITH_EDITOR
@@ -144,6 +151,21 @@ FString UInterchangeMeshFactoryNode::GetKeyDisplayName(const UE::Interchange::FA
 		}
 		return KeyDisplayName;
 	}
+	else if (NodeAttributeKey == UE::Interchange::FMeshFactoryNodeStaticData::GetAssemblyPartDependencyBaseKey())
+	{
+		KeyDisplayName = TEXT("Nanite Assembly Part Dependencies Count");
+	}
+	else if (NodeAttributeKeyString.StartsWith(UE::Interchange::FMeshFactoryNodeStaticData::GetAssemblyPartDependencyBaseKey().ToString()))
+	{
+		KeyDisplayName = TEXT("Nanite Assembly Part Dependencies Index ");
+		const FString IndexKey = UE::Interchange::TArrayAttributeHelper<FString>::IndexKey();
+		int32 IndexPosition = NodeAttributeKeyString.Find(IndexKey) + IndexKey.Len();
+		if (IndexPosition < NodeAttributeKeyString.Len())
+		{
+			KeyDisplayName += NodeAttributeKeyString.RightChop(IndexPosition);
+		}
+		return KeyDisplayName;
+	}
 	return Super::GetKeyDisplayName(NodeAttributeKey);
 }
 
@@ -156,6 +178,10 @@ FString UInterchangeMeshFactoryNode::GetAttributeCategory(const UE::Interchange:
 	else if (NodeAttributeKey.ToString().StartsWith(UE::Interchange::FMeshFactoryNodeStaticData::GetSlotMaterialDependencyBaseKey().ToString()))
 	{
 		return TEXT("Materials Dependencies");
+	}
+	else if (NodeAttributeKey.ToString().StartsWith(UE::Interchange::FMeshFactoryNodeStaticData::GetAssemblyPartDependencyBaseKey().ToString()))
+	{
+		return TEXT("Nanite Assembly Part Dependencies");
 	}
 	else
 	{
@@ -302,6 +328,38 @@ bool UInterchangeMeshFactoryNode::ResetSlotMaterialDependencies()
 	return true;
 }
 
+int32 UInterchangeMeshFactoryNode::GetAssemblyPartDependenciesCount() const
+{
+	return AssemblyPartDependencies.GetCount();
+}
+
+void UInterchangeMeshFactoryNode::GetAssemblyPartDependencies(TMap<FString, FString>& OutAssemblyPartDependencies) const
+{
+	OutAssemblyPartDependencies = AssemblyPartDependencies.ToMap();
+}
+
+bool UInterchangeMeshFactoryNode::SetAssemblyPartDependencyUid(const FString& MeshUid, const FString& AssemblyPartDependencyUid)
+{
+	return AssemblyPartDependencies.SetKeyValue(MeshUid, AssemblyPartDependencyUid);
+}
+
+bool UInterchangeMeshFactoryNode::RemoveAssemblyPartDependencyUid(const FString& MeshUid)
+{
+	if (AssemblyPartDependencies.RemoveKey(MeshUid))
+	{
+		AssemblyPartDependencies.RebuildCache();
+		return true;
+	}
+	return false;
+}
+
+bool UInterchangeMeshFactoryNode::ResetAssemblyDependencies()
+{
+	AssemblyPartDependencies.Empty();
+	AssemblyPartDependencies.RebuildCache();
+	return true;
+}
+
 bool UInterchangeMeshFactoryNode::GetCustomLODGroup(FName& AttributeValue) const
 {
 	IMPLEMENT_NODE_ATTRIBUTE_GETTER(LODGroup, FName)
@@ -330,7 +388,7 @@ bool UInterchangeMeshFactoryNode::ApplyCustomRecomputeNormalsToAsset(UObject* As
 
 bool UInterchangeMeshFactoryNode::FillCustomRecomputeNormalsFromAsset(UObject* Asset)
 {
-	IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(RecomputeNormals, bRecomputeNormals);
+	IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(RecomputeNormals, bool, bRecomputeNormals);
 }
 
 bool UInterchangeMeshFactoryNode::GetCustomRecomputeTangents(bool& AttributeValue) const
@@ -350,7 +408,7 @@ bool UInterchangeMeshFactoryNode::ApplyCustomRecomputeTangentsToAsset(UObject* A
 
 bool UInterchangeMeshFactoryNode::FillCustomRecomputeTangentsFromAsset(UObject* Asset)
 {
-	IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(RecomputeTangents, bRecomputeTangents);
+	IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(RecomputeTangents, bool, bRecomputeTangents);
 }
 
 bool UInterchangeMeshFactoryNode::GetCustomUseMikkTSpace(bool& AttributeValue) const
@@ -370,7 +428,7 @@ bool UInterchangeMeshFactoryNode::ApplyCustomUseMikkTSpaceToAsset(UObject* Asset
 
 bool UInterchangeMeshFactoryNode::FillCustomUseMikkTSpaceFromAsset(UObject* Asset)
 {
-	IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(UseMikkTSpace, bUseMikkTSpace);
+	IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(UseMikkTSpace, bool, bUseMikkTSpace);
 }
 
 bool UInterchangeMeshFactoryNode::GetCustomComputeWeightedNormals(bool& AttributeValue) const
@@ -390,7 +448,7 @@ bool UInterchangeMeshFactoryNode::ApplyCustomComputeWeightedNormalsToAsset(UObje
 
 bool UInterchangeMeshFactoryNode::FillCustomComputeWeightedNormalsFromAsset(UObject* Asset)
 {
-	IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(ComputeWeightedNormals, bComputeWeightedNormals);
+	IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(ComputeWeightedNormals, bool, bComputeWeightedNormals);
 }
 
 bool UInterchangeMeshFactoryNode::GetCustomUseHighPrecisionTangentBasis(bool& AttributeValue) const
@@ -410,7 +468,7 @@ bool UInterchangeMeshFactoryNode::ApplyCustomUseHighPrecisionTangentBasisToAsset
 
 bool UInterchangeMeshFactoryNode::FillCustomUseHighPrecisionTangentBasisFromAsset(UObject* Asset)
 {
-	IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(UseHighPrecisionTangentBasis, bUseHighPrecisionTangentBasis);
+	IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(UseHighPrecisionTangentBasis, bool, bUseHighPrecisionTangentBasis);
 }
 
 bool UInterchangeMeshFactoryNode::GetCustomUseFullPrecisionUVs(bool& AttributeValue) const
@@ -430,7 +488,7 @@ bool UInterchangeMeshFactoryNode::ApplyCustomUseFullPrecisionUVsToAsset(UObject*
 
 bool UInterchangeMeshFactoryNode::FillCustomUseFullPrecisionUVsFromAsset(UObject* Asset)
 {
-	IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(UseFullPrecisionUVs, bUseFullPrecisionUVs);
+	IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(UseFullPrecisionUVs, bool, bUseFullPrecisionUVs);
 }
 
 bool UInterchangeMeshFactoryNode::GetCustomUseBackwardsCompatibleF16TruncUVs(bool& AttributeValue) const
@@ -449,7 +507,7 @@ bool UInterchangeMeshFactoryNode::ApplyCustomUseBackwardsCompatibleF16TruncUVsTo
 }
 bool UInterchangeMeshFactoryNode::FillCustomUseBackwardsCompatibleF16TruncUVsFromAsset(UObject* Asset)
 {
-	IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(UseBackwardsCompatibleF16TruncUVs, bUseBackwardsCompatibleF16TruncUVs);
+	IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(UseBackwardsCompatibleF16TruncUVs, bool, bUseBackwardsCompatibleF16TruncUVs);
 }
 
 bool UInterchangeMeshFactoryNode::GetCustomRemoveDegenerates(bool& AttributeValue) const
@@ -469,7 +527,7 @@ bool UInterchangeMeshFactoryNode::ApplyCustomRemoveDegeneratesToAsset(UObject* A
 
 bool UInterchangeMeshFactoryNode::FillCustomRemoveDegeneratesFromAsset(UObject* Asset)
 {
-	IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(RemoveDegenerates, bRemoveDegenerates);
+	IMPLEMENT_MESH_BUILD_ASSET_TO_VALUE(RemoveDegenerates, bool, bRemoveDegenerates);
 }
 
 void UInterchangeMeshFactoryNode::CopyWithObject(const UInterchangeFactoryBaseNode* SourceNode, UObject* Object)
@@ -478,6 +536,11 @@ void UInterchangeMeshFactoryNode::CopyWithObject(const UInterchangeFactoryBaseNo
 
 	if (const UInterchangeMeshFactoryNode* MeshFactoryNode = Cast<UInterchangeMeshFactoryNode>(SourceNode))
 	{
+#if WITH_ENGINE
+		// Make sure the class is properly set when we compile with engine, this will set the bIsNodeClassInitialized to true.
+		SetNodeClassFromClassAttribute();
+#endif
+
 		UClass* Class = GetObjectClass();
 		COPY_NODE_DELEGATES_WITH_CUSTOM_DELEGATE(MeshFactoryNode, UInterchangeMeshFactoryNode, RecomputeNormals, bool, Class)
 		COPY_NODE_DELEGATES_WITH_CUSTOM_DELEGATE(MeshFactoryNode, UInterchangeMeshFactoryNode, RecomputeTangents, bool, Class)

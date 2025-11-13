@@ -551,6 +551,16 @@ public:
 		TRACE_COUNTER_SUBTRACT(IoStoreCompressionMemoryUsed, CompressionBufferSize);
 	}
 
+	void ReportError()
+	{
+		ErrorCount.IncrementExchange();
+	}
+
+	uint32 GetErrors() const
+	{
+		return ErrorCount.Load(EMemoryOrder::Relaxed);
+	}
+
 private:
 	UE::DerivedData::FCacheKey MakeDDCKey(FIoStoreWriteQueueEntry* Entry) const;
 
@@ -587,6 +597,7 @@ private:
 	TAtomic<uint64> CompressionDDCMissCount{ 0 };
 	TAtomic<uint64> CompressionDDCPutErrorCount{ 0 };
 	TAtomic<uint64> ScheduledCompressionMemory{ 0 };
+	TAtomic<int32> ErrorCount{ 0 };
 	FCriticalSection AvailableCompressionBuffersCritical;
 	TArray<FIoBuffer*> AvailableCompressionBuffers;
 	uint64 MaxCompressionBufferMemory = 0;
@@ -625,6 +636,11 @@ void FIoStoreWriterContext::Flush()
 FIoStoreWriterContext::FProgress FIoStoreWriterContext::GetProgress() const
 {
 	return Impl->GetProgress();
+}
+
+uint32 FIoStoreWriterContext::GetErrors() const
+{
+	return Impl->GetErrors();
 }
 
 class FIoStoreTocBuilder
@@ -781,6 +797,16 @@ public:
 
 		TocFilePath = ContainerPathAndBaseFileName + TEXT(".utoc");
 		
+		FString PakChunkName = FPaths::GetBaseFilename(ContainerPathAndBaseFileName);
+
+		const uint64* MaxPartitionSizeOverrideValue = WriterContext->WriterSettings.MaxPartitionSizeOverride.Find(PakChunkName);
+		MaxPartitionSize =  MaxPartitionSizeOverrideValue ? *MaxPartitionSizeOverrideValue : WriterContext->WriterSettings.MaxPartitionSize;
+
+		if (MaxPartitionSize > 0)
+		{
+			UE_LOG(LogIoStore, Display, TEXT("FIoStoreWriter: using a max partition size of %llu bytes for %s"), MaxPartitionSize, *PakChunkName);
+		}
+
 		IPlatformFile& Ipf = IPlatformFile::GetPlatformPhysical();
 		Ipf.CreateDirectoryTree(*FPaths::GetPath(TocFilePath));
 
@@ -901,6 +927,17 @@ public:
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(HashChunk);
 			const FIoBuffer* SourceBuffer = Entry->Request->GetSourceBuffer();
+			if (!SourceBuffer)
+			{
+				UE_LOG(LogIoStore, Error, TEXT("HashChunk: Failed to load Chunk %s from %s for file %s."),
+					*LexToString(Entry->ChunkId), Entry->Request->DebugNameOfRepository(), *Entry->Options.FileName);
+				Entry->ChunkHash.Reset();
+				Entry->bUseDDCForCompression = false;
+				WriterContext->HashedChunksCount.IncrementExchange();
+				WriterContext->ReportError();
+				return;
+			}
+
 			FIoHash ChunkHash = FIoHash::HashBuffer(SourceBuffer->Data(), SourceBuffer->DataSize());
 
 			if (!Entry->ChunkHash.IsZero() && Entry->ChunkHash != ChunkHash)
@@ -975,6 +1012,11 @@ public:
 			virtual uint64 GetSourceBufferSizeEstimate() override
 			{
 				return SourceBuffer.DataSize();
+			}
+
+			virtual const TCHAR* DebugNameOfRepository() const override
+			{
+				return TEXT("FIoStoreWriter::Append");
 			}
 
 			FIoBuffer SourceBuffer;
@@ -1284,8 +1326,8 @@ public:
 				ContainerSettings.IsEncrypted() ? ContainerSettings.EncryptionKey : FAES::FAESKey());
 		}
 
-		TIoStatusOr<uint64> TocSize = FIoStoreTocResource::Write(*TocFilePath, TocResource, static_cast<uint32>(WriterSettings.CompressionBlockSize), WriterSettings.MaxPartitionSize, ContainerSettings);
-		check(TocSize.IsOk());
+		TIoStatusOr<uint64> TocSize = FIoStoreTocResource::Write(*TocFilePath, TocResource, static_cast<uint32>(WriterSettings.CompressionBlockSize), MaxPartitionSize, ContainerSettings);
+		checkf(TocSize.IsOk(), TEXT("FIoStoreTocResource::Write failed with error %s"), *TocSize.Status().ToString());
 		
 		Result.ContainerId = ContainerSettings.ContainerId;
 		Result.ContainerName = FPaths::GetBaseFilename(TocFilePath);
@@ -1735,6 +1777,18 @@ private:
 		}
 
 		const FIoBuffer* SourceBuffer = Entry->Request->GetSourceBuffer();
+		if (!SourceBuffer)
+		{
+			UE_LOG(LogIoStore, Error, TEXT("CompressChunk: Failed to load Chunk %s from %s for file %s. Runtime will receive 0 bytes when loading the file."),
+				*LexToString(Entry->ChunkId), Entry->Request->DebugNameOfRepository(), *Entry->Options.FileName);
+			WriterContext->ReportError();
+			Entry->bStoreCompressedDataInDDC = false;
+			Entry->UncompressedSize.Emplace(0);
+			Entry->NumChunkBlocks = 0;
+			Entry->FinishCompressionBarrier.Trigger();
+			return;
+		}
+
 		Entry->UncompressedSize.Emplace(SourceBuffer->DataSize());
 		Entry->NumChunkBlocks = CalculateNumChunkBlocks(Entry->UncompressedSize.GetValue());
 
@@ -1905,7 +1959,7 @@ private:
 		const FIoStoreWriterSettings& WriterSettings = WriterContext->WriterSettings;
 		bHasMemoryMappedEntry |= Entry->Options.bIsMemoryMapped;
 		const uint64 ChunkAlignment = Entry->Options.bIsMemoryMapped ? WriterSettings.MemoryMappingAlignment : 0;
-		const uint64 PartitionSizeLimit = WriterSettings.MaxPartitionSize > 0 ? WriterSettings.MaxPartitionSize : MAX_uint64;
+		const uint64 PartitionSizeLimit = MaxPartitionSize > 0 ? MaxPartitionSize : MAX_uint64;
 		checkf(Entry->DiskSize <= PartitionSizeLimit, TEXT("Chunk is too large, increase max partition size!"));
 		for (;;)
 		{
@@ -1968,7 +2022,7 @@ private:
 		for (const FChunkBlock& ChunkBlock : Entry->ChunkBlocks)
 		{
 			FIoStoreTocCompressedBlockEntry& BlockEntry = TocBuilder.AddCompressionBlockEntry();
-			BlockEntry.SetOffset(TargetPartition->Index * WriterSettings.MaxPartitionSize + TargetPartition->Offset + OffsetInChunk);
+			BlockEntry.SetOffset(TargetPartition->Index * MaxPartitionSize + TargetPartition->Offset + OffsetInChunk);
 			OffsetInChunk += ChunkBlock.DiskSize;
 			BlockEntry.SetCompressedSize(uint32(ChunkBlock.CompressedSize));
 			BlockEntry.SetUncompressedSize(uint32(ChunkBlock.UncompressedSize));
@@ -2059,6 +2113,7 @@ private:
 	uint64						TotalPaddingSize = 0;
 	uint64						UncompressedContainerSize = 0; // this is the size the container would be if it were uncompressed.
 	uint64						CompressedContainerSize = 0; // this is the size of the container with the given compression (which may be none).
+	uint64 						MaxPartitionSize = 0;
 	int32						CurrentPartitionIndex = 0;
 	bool						bHasMemoryMappedEntry = false;
 	bool						bHasFlushed = false;

@@ -31,11 +31,15 @@ namespace AJA
 		*****************************************************************************/
 		struct IOChannelUninitialize_DeviceCommand : DeviceCommand
 		{
-			IOChannelUninitialize_DeviceCommand(const std::shared_ptr<DeviceConnection>& InConnection, const std::weak_ptr<ChannelThreadBase>& InChannel);
+			IOChannelUninitialize_DeviceCommand(const std::shared_ptr<DeviceConnection>& InConnection, const std::weak_ptr<ChannelThreadBase>& InChannel, TPromise<void> InCompletionPromise = {});
 			
 			virtual void Execute(DeviceConnection::CommandList& InCommandList) override;
 
 			std::shared_ptr<ChannelThreadBase> ChannelThread;
+
+		private:
+			/** Completion promise fired when the uninitialized command is done. */
+			TPromise<void> CompletionPromise;
 		};
 
 		/* ChannelThreadBase OutputChannelThread
@@ -127,7 +131,10 @@ namespace AJA
 
 			void Thread_OnInitializationCompleted(bool bSucceed);
 
+			// Encode timecode onto a video buffer.
 			void BurnTimecode(const AJA::FTimecode& InTimecode, uint8_t* InVideoBuffer);
+			// Burn two timecodes on the frame (Used for interlace debugging to identify the timecode of the two frames that make up an output frame.)
+			void BurnTimecode(const AJA::FTimecode& InTimecode, const AJA::FTimecode& InTimecode2, uint8_t* InVideoBuffer);
 
 		private:
 			static void StaticThread(AJAThread* pThread, void* pContext);

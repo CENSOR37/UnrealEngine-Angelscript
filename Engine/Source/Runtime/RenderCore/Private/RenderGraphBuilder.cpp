@@ -610,8 +610,9 @@ FRDGBuilder::FRDGBuilder(FRHICommandListImmediate& InRHICmdList, FRDGEventName I
 #if RDG_ENABLE_PARALLEL_TASKS
 	ParallelSetup.TaskPriorityBias = GRDGParallelSetupTaskPriorityBias;
 #endif
+	AsyncSetupQueue.bEnabled = ParallelSetup.bEnabled && GRDGAsyncSetupQueue != 0;
 
-	bParallelCompileEnabled  = ::IsParallelSetupEnabled(ShaderPlatform) && EnumHasAnyFlags(InFlags, ERDGBuilderFlags::ParallelCompile);
+	bParallelCompileEnabled  = GRDGParallelCompile && ::IsParallelSetupEnabled(ShaderPlatform) && EnumHasAnyFlags(InFlags, ERDGBuilderFlags::ParallelCompile);
 
 	if (TransientResourceAllocator)
 	{
@@ -971,14 +972,14 @@ void FRDGBuilder::FlushAccessModeQueue()
 	ERHIPipeline ParameterPipelines = ERHIPipeline::None;
 
 	TArray<FRDGPass::FExternalAccessOp, FRDGArrayAllocator> Ops;
-	Ops.Reserve(ParallelSetup.bEnabled ? AccessModeQueue.Num() : 0);
+	Ops.Reserve(AsyncSetupQueue.bEnabled ? AccessModeQueue.Num() : 0);
 
 	for (FRDGViewableResource* Resource : AccessModeQueue)
 	{
 		const auto& AccessModeState = Resource->AccessModeState;
 		Resource->AccessModeState.bQueued = false;
 
-		if (ParallelSetup.bEnabled)
+		if (AsyncSetupQueue.bEnabled)
 		{
 			Ops.Emplace(Resource, AccessModeState.Mode);
 		}
@@ -1330,7 +1331,7 @@ void FRDGBuilder::Compile()
 	{
 		SCOPED_NAMED_EVENT(PassDependencies, FColor::Emerald);
 
-		if (!ParallelSetup.bEnabled)
+		if (!AsyncSetupQueue.bEnabled)
 		{
 			for (FRDGPassHandle PassHandle = ProloguePassHandle + 1; PassHandle < EpiloguePassHandle; ++PassHandle)
 			{
@@ -1338,7 +1339,7 @@ void FRDGBuilder::Compile()
 			}
 		}
 	}
-	else if (!ParallelSetup.bEnabled)
+	else if (!AsyncSetupQueue.bEnabled)
 	{
 		for (FRDGPassHandle PassHandle = ProloguePassHandle + 1; PassHandle < EpiloguePassHandle; ++PassHandle)
 		{
@@ -1665,13 +1666,15 @@ void FRDGBuilder::Compile()
 
 void FRDGBuilder::LaunchAsyncSetupQueueTask()
 {
-	if (!AsyncSetupQueue.Pipe.HasWork())
+	check(!bCompiling);
+
+	if (AsyncSetupQueue.LastTask.IsCompleted())
 	{
-		AsyncSetupQueue.Pipe.Launch(UE_SOURCE_LOCATION, [this]() mutable
+		AsyncSetupQueue.LastTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [this]() mutable
 		{
 			ProcessAsyncSetupQueue();
 
-		}, UE::Tasks::ETaskPriority::High);
+		}, AsyncSetupQueue.LastTask, UE::Tasks::ETaskPriority::High);
 	}
 }
 
@@ -1718,7 +1721,7 @@ void FRDGBuilder::ProcessAsyncSetupQueue()
 
 void FRDGBuilder::FlushSetupQueue()
 {
-	if (ParallelSetup.bEnabled)
+	if (AsyncSetupQueue.bEnabled)
 	{
 		LaunchAsyncSetupQueueTask();
 	}
@@ -1757,7 +1760,19 @@ void FRDGBuilder::Execute()
 #if WITH_RHI_BREADCRUMBS
 	check(LocalCurrentBreadcrumb == FRHIBreadcrumbNode::Sentinel);
 	LocalCurrentBreadcrumb = RHICmdList.GetCurrentBreadcrumbRef();
-#endif
+
+#if WITH_ADDITIONAL_CRASH_CONTEXTS
+	FScopedAdditionalCrashContextProvider CrashContext([&RHICmdList = RHICmdList](FCrashContextExtendedWriter& Writer)
+	{
+		if (FRHIBreadcrumbNode* CurrentBreadcrumb = RHICmdList.GetCurrentBreadcrumbRef())
+		{
+			CurrentBreadcrumb->WriteCrashData(Writer, TEXT("RDGExecute_RenderThread"));
+		}
+	});
+#endif // WITH_ADDITIONAL_CRASH_CONTEXTS
+
+#endif // WITH_RHI_BREADCRUMBS
+
 
 	GRDGTransientResourceAllocator.ReleasePendingDeallocations();
 
@@ -1777,11 +1792,14 @@ void FRDGBuilder::Execute()
 
 	FCollectResourceContext CollectResourceContext;
 
+	bCompiling = true;
+
 	if (!IsImmediateMode())
 	{
 		BeginFlushResourcesRHI();
 		WaitForParallelSetupTasks(ERDGSetupTaskWaitPoint::Compile);
-		AsyncSetupQueue.Pipe.WaitUntilEmpty();
+		AsyncSetupQueue.LastTask.Wait();
+		AsyncSetupQueue.LastTask = {};
 		ProcessAsyncSetupQueue();
 
 		const int32 ParallelCompileResourceThreshold = 32;
@@ -1864,11 +1882,11 @@ void FRDGBuilder::Execute()
 
 		UE::Tasks::FTaskEvent AllocateUploadBuffersTask{ UE_SOURCE_LOCATION };
 
-		UE::Tasks::FTask SubmitBufferUploadsTask = AddCommandListSetupTask([this, AllocateUploadBuffersTask] (FRHICommandListBase& RHICmdListTask) mutable
+		UE::Tasks::FTask SubmitBufferUploadsTask = AddCommandListSetupTask([this, AllocateUploadBuffersTask] (FRHICommandList& RHICmdListTask) mutable
 		{
 			SubmitBufferUploads(RHICmdListTask, &AllocateUploadBuffersTask);
 
-		}, BufferNumElementsCallbacksTask, TaskPriority, bParallelCompileEnabled && !UploadedBuffers.IsEmpty());
+		}, BufferNumElementsCallbacksTask, TaskPriority, !UploadedBuffers.IsEmpty());
 
 		Compile();
 
@@ -2009,6 +2027,8 @@ void FRDGBuilder::Execute()
 
 	IF_RDG_ENABLE_DEBUG(GRDGAllowRHIAccess = ParallelExecute.IsEnabled());
 	IF_RDG_ENABLE_TRACE(Trace.OutputGraphBegin());
+
+	bCompiling = false;
 
 	ERHIPipeline OriginalPipeline = RHICmdList.GetPipeline();
 	if (!IsImmediateMode())
@@ -2423,7 +2443,7 @@ void FRDGBuilder::SetupPassResources(FRDGPass* Pass)
 			bRenderPassOnlyWrites &= EnumHasAnyFlags(AccessFlags, ERDGTextureAccessFlags::RenderTarget);
 
 			// When running in parallel this is set via MarkResourcesAsProduced. We also can't touch this as its a bitfield and not atomic.
-			if (!ParallelSetup.bEnabled)
+			if (!AsyncSetupQueue.bEnabled)
 			{
 				Texture->bProduced = true;
 			}
@@ -2473,7 +2493,7 @@ void FRDGBuilder::SetupPassResources(FRDGPass* Pass)
 			bRenderPassOnlyWrites = false;
 
 			// When running in parallel this is set via MarkResourcesAsProduced. We also can't touch this as its a bitfield and not atomic.
-			if (!ParallelSetup.bEnabled)
+			if (!AsyncSetupQueue.bEnabled)
 			{
 				Buffer->bProduced = true;
 			}
@@ -2490,7 +2510,7 @@ void FRDGBuilder::SetupPassResources(FRDGPass* Pass)
 		Pass->UniformBuffers.Emplace(UniformBuffer.GetUniformBuffer()->Handle);
 	});
 
-	if (ParallelSetup.bEnabled)
+	if (AsyncSetupQueue.bEnabled)
 	{
 		SetupPassDependencies(Pass);
 
@@ -2610,7 +2630,7 @@ FRDGPass* FRDGBuilder::SetupParameterPass(FRDGPass* Pass)
 
 	SetupPassInternals(Pass);
 
-	if (ParallelSetup.bEnabled)
+	if (AsyncSetupQueue.bEnabled)
 	{
 		MarkResourcesAsProduced(Pass);
 		AsyncSetupQueue.Push(FAsyncSetupOp::SetupPassResources(Pass));
@@ -2658,9 +2678,11 @@ void FRDGBuilder::CompilePassOps(FRDGPass* Pass)
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
-void FRDGBuilder::SubmitBufferUploads(FRHICommandListBase& RHICmdListUpload, UE::Tasks::FTaskEvent* AllocateUploadBuffersTask)
+void FRDGBuilder::SubmitBufferUploads(FRHICommandList& RHICmdListUpload, UE::Tasks::FTaskEvent* AllocateUploadBuffersTask)
 {
 	SCOPED_NAMED_EVENT_TEXT("FRDGBuilder::SubmitBufferUploads", FColor::Magenta);
+	RHI_BREADCRUMB_EVENT(RHICmdListUpload, "FRDGBuilder::SubmitBufferUploads");
+
 	FRHICommandListScopedFence ScopedFence(RHICmdListUpload);
 
 	{
@@ -2995,6 +3017,17 @@ void FRDGBuilder::SetupParallelExecute(TStaticArray<void*, MAX_NUM_GPUS> const& 
 
 			PushPreScopes(*RHICmdListPass, ParallelPasses[0]);
 			{
+			#if WITH_RHI_BREADCRUMBS && WITH_ADDITIONAL_CRASH_CONTEXTS
+				FScopedAdditionalCrashContextProvider CrashContext([RHICmdListPass](FCrashContextExtendedWriter& Writer)
+				{
+					if (FRHIBreadcrumbNode* CurrentBreadcrumb = RHICmdListPass->GetCurrentBreadcrumbRef())
+					{
+						FString ThreadIDStr = FString::Printf(TEXT("RDGTask_%d"), FPlatformTLS::GetCurrentThreadId());
+						CurrentBreadcrumb->WriteCrashData(Writer, *ThreadIDStr);
+					}
+				});
+			#endif
+
 				for (FRDGPass* Pass : ParallelPasses)
 				{
 					ExecutePass(*RHICmdListPass, Pass);
@@ -3160,7 +3193,7 @@ void FRDGBuilder::AllocateTransientResources(TConstArrayView<FCollectResourceOp>
 	}
 	
 	SCOPED_NAMED_EVENT_TEXT("FRDGBuilder::AllocateTransientResources", FColor::Magenta);
-	TransientResourceAllocator->SetCreateMode(ParallelSetup.bEnabled ? ERHITransientResourceCreateMode::Task : ERHITransientResourceCreateMode::Inline);
+	TransientResourceAllocator->SetCreateMode(bParallelCompileEnabled ? ERHITransientResourceCreateMode::Task : ERHITransientResourceCreateMode::Inline);
 
 	TArray<TPair<FRDGViewableResource*, FRHITransientResource*>, FRDGArrayAllocator> AllocatedResources;
 	AllocatedResources.Reserve(Ops.Num() / 2);
@@ -3909,7 +3942,7 @@ void FRDGBuilder::CreatePassBarriers()
 	{
 		CreateTransition(TaskContext, TransitionCreateQueue[Index]);
 
-	}, ParallelSetup.bEnabled ? EParallelForFlags::None : EParallelForFlags::ForceSingleThread);
+	}, bParallelCompileEnabled ? EParallelForFlags::None : EParallelForFlags::ForceSingleThread);
 
 	TransitionCreateQueue.Reset();
 }
@@ -4032,8 +4065,13 @@ void FRDGBuilder::AddLastTextureTransition(FRDGTexture* Texture)
 
 	if (Texture->AccessModeState.ActiveMode == FRDGViewableResource::EAccessMode::External)
 	{
+		// Find the first subresource that is valid. There must be at least one.
+		int32  FirstValidIndex = 0;
+		for (; FirstValidIndex < Texture->State.Num() && !Texture->State[FirstValidIndex]; ++FirstValidIndex) {}
+		check( FirstValidIndex < Texture->State.Num() &&  Texture->State[FirstValidIndex]);
+
 		// Assign the final state that was enqueued by the external access pass, which may include merged states.
-		EpilogueResourceAccesses.Emplace(Texture->GetRHI(), Texture->State[0]->Access, Texture->State[0]->GetPipelines());
+		EpilogueResourceAccesses.Emplace(Texture->GetRHI(), Texture->State[FirstValidIndex]->Access, Texture->State[FirstValidIndex]->GetPipelines());
 		return;
 	}
 

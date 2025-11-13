@@ -978,6 +978,51 @@ void UContentBrowserFileDataSource::EnumerateItemsAtPath(const FName InPath, con
 	}
 }
 
+void UContentBrowserFileDataSource::EnumerateItemsAtUserProvidedPath(const FStringView InPath, const EContentBrowserItemTypeFilter InItemTypeFilter, TFunctionRef<bool(FContentBrowserItemData&&)> InCallback)
+{
+	TStringBuilder<256> PathBuilder;
+	PathBuilder.Append(InPath);
+	FPathViews::NormalizeDirectoryName(PathBuilder);
+
+	const FStringView Path(PathBuilder);
+	// Find the RegisteredFileMounts the Path is under.
+	for (const TPair<FName, FFileMount>& RegisteredFileMount : RegisteredFileMounts)
+	{
+		if (Path.StartsWith(RegisteredFileMount.Value.DiskPath) &&
+			(Path.Len() == RegisteredFileMount.Value.DiskPath.Len() || Path[RegisteredFileMount.Value.DiskPath.Len()] == TEXT('/')))
+		{
+			TStringBuilder<256> InternalPathBuilder;
+			RegisteredFileMount.Key.AppendString(InternalPathBuilder);
+			InternalPathBuilder.Append(FStringView(Path).RightChop(RegisteredFileMount.Value.DiskPath.Len()));
+
+			FName InternalPath(InternalPathBuilder, FNAME_Find);
+			if (!InternalPath.IsNone())
+			{
+				if (const FDiscoveredItem* DiscoveredItem = DiscoveredItems.Find(InternalPath))
+				{
+					switch (DiscoveredItem->Type)
+					{
+					case FDiscoveredItem::EType::Directory:
+						if (EnumHasAnyFlags(InItemTypeFilter, EContentBrowserItemTypeFilter::IncludeFolders))
+						{
+							InCallback(CreateFolderItem(InternalPath, DiscoveredItem->DiskPath));
+						}
+						break;
+					case FDiscoveredItem::EType::File:
+						if (EnumHasAnyFlags(InItemTypeFilter, EContentBrowserItemTypeFilter::IncludeFiles))
+						{
+							InCallback(CreateFileItem(InternalPath, DiscoveredItem->DiskPath));
+						}
+						break;
+					}
+
+					return;
+				}
+			}
+		}
+	}
+}
+
 bool UContentBrowserFileDataSource::CanCreateFolder(const FName InPath, FText* OutErrorMsg)
 {
 	FName InternalPath;
@@ -1379,14 +1424,14 @@ bool UContentBrowserFileDataSource::CanRenameItem(const FContentBrowserItemData&
 	// We cannot rename the file mounts themselves
 	if (IsRootFileMount(InternalPath))
 	{
-		ContentBrowserFileData::SetOptionalErrorMessage(OutErrorMsg, FText::Format(LOCTEXT("Error_FolderIsFileRoot", "Folder '{0}' is a root file path and cannot be renamed"), FText::FromName(InItem.GetVirtualPath())));
+		ContentBrowserFileData::SetOptionalErrorMessage(OutErrorMsg, FText::Format(LOCTEXT("Error_FolderIsFileRoot", "Folder '{0}' is a root file path and cannot be renamed"), FText::FromName(InternalPath)));
 		return false;
 	}
 
 	// We cannot rename things outside of our file mounts
 	if (!IsKnownFileMount(InternalPath))
 	{
-		ContentBrowserFileData::SetOptionalErrorMessage(OutErrorMsg, FText::Format(LOCTEXT("Error_FolderIsNotFilePath", "Folder '{0}' is not a known file path"), FText::FromName(InItem.GetVirtualPath())));
+		ContentBrowserFileData::SetOptionalErrorMessage(OutErrorMsg, FText::Format(LOCTEXT("Error_FolderIsNotFilePath", "Folder '{0}' is not a known file path"), FText::FromName(InternalPath)));
 		return false;
 	}
 

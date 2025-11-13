@@ -1,7 +1,10 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "RigVMModel/RigVMClient.h"
+
+#include "RigVMAsset.h"
 #include "Misc/TransactionObjectEvent.h"
+#include "Misc/ScopedSlowTask.h"
 #include "Exporters/Exporter.h"
 #include "UObject/ObjectSaveContext.h"
 #include "RigVMModel/RigVMControllerActions.h"
@@ -31,6 +34,7 @@ void FRigVMClient::SetDefaultSchemaClass(TSubclassOf<URigVMSchema> InSchemaClass
 
 	DefaultSchemaClass = InSchemaClass;
 
+	UE::TScopeLock Lock(ControllersLock);
 	for(TPair<FSoftObjectPath, TObjectPtr<URigVMController>>& ObjectControllerPair : Controllers)
 	{
 		ObjectControllerPair.Value->SetSchemaClass(InSchemaClass);
@@ -56,20 +60,21 @@ void FRigVMClient::SetControllerClass(TSubclassOf<URigVMController> InController
 
 void FRigVMClient::SetOuterClientHost(UObject* InOuterClientHost, const FName& InOuterClientHostPropertyName)
 {
-	OuterClientHost = InOuterClientHost;
-	OuterClientPropertyName = InOuterClientHostPropertyName;
-
-	check(OuterClientHost->Implements<URigVMClientHost>());
-	check(GetOuterClientProperty() != nullptr);
+	{
+		UE::TScopeLock Lock(OuterClientHostLock);
+	
+		OuterClientHost = InOuterClientHost;
+		OuterClientPropertyName = InOuterClientHostPropertyName;
+	
+		check(OuterClientHost->Implements<URigVMClientHost>());
+		check(GetOuterClientProperty() != nullptr);
+	}
 
 	// create the null graph / default controller.
 	// we need this to react to notifs without a valid graph
-	// such as interaction brackets
+	// such as interaction brackets.
 	static const URigVMGraph* NullGraph = nullptr;
-	if(!Controllers.Contains(NullGraph))
-	{
-		CreateController(NullGraph);
-	}
+	GetOrCreateController(NullGraph);
 }
 
 void FRigVMClient::SetFromDeprecatedData(URigVMGraph* InDefaultGraph, URigVMFunctionLibrary* InFunctionLibrary)
@@ -107,20 +112,62 @@ void FRigVMClient::SetExternalModelHost(IRigVMClientExternalModelHost* InExterna
 	ExternalModelHost = InExternalModelHost;
 }
 
+FRigVMClient& FRigVMClient::operator=(const FRigVMClient& InOther)
+{
+	OnGetFocusedGraphDelegate = InOther.OnGetFocusedGraphDelegate;
+	DefaultSchemaClass = InOther.DefaultSchemaClass;
+	ControllerClass = InOther.ControllerClass;
+	Models = InOther.Models;
+	FunctionLibrary = InOther.FunctionLibrary;
+
+	{
+		UE::TScopeLock Lock(ControllersLock);
+		Controllers = InOther.Controllers;
+	}
+	ActionStack = InOther.ActionStack;
+
+	UndoRedoIndex = 0;
+	UndoStack.Reset();
+	RedoStack.Reset();
+
+	bSuspendNotifications = InOther.bSuspendNotifications;
+	bIgnoreModelNotifications = InOther.bIgnoreModelNotifications;
+	bDefaultModelCanBeRemoved = InOther.bDefaultModelCanBeRemoved;
+	bSuspendModelNotificationsForOthers = InOther.bSuspendModelNotificationsForOthers;
+
+	{
+		UE::TScopeLock Lock(OuterClientHostLock);
+		OuterClientHost = InOther.OuterClientHost;
+		OuterClientPropertyName = InOther.OuterClientPropertyName;
+	}
+	ExternalModelHost = InOther.ExternalModelHost;
+
+#if WITH_EDITOR
+	PostGraphModifiedDelegate = InOther.PostGraphModifiedDelegate;
+#endif // WITH_EDITOR
+	
+	return *this;
+}
+
 void FRigVMClient::Reset()
 {
 	for(URigVMGraph* Model : GetModels())
 	{
 		DestroyObject(Model);
 	}
-	for(auto Pair : Controllers)
+
 	{
-		DestroyObject(Pair.Value);
+		UE::TScopeLock Lock(ControllersLock);
+		for(auto Pair : Controllers)
+		{
+			DestroyObject(Pair.Value);
+		}
+		Controllers.Reset();
 	}
+	
 	DestroyObject(FunctionLibrary);
 
 	Models.Reset();
-	Controllers.Reset();
 	FunctionLibrary = nullptr;
 
 	ResetActionStack();
@@ -430,10 +477,15 @@ URigVMController* FRigVMClient::GetController(const URigVMGraph* InModel) const
 	if(InModel)
 	{
 		const FSoftObjectPath Key(InModel);
-		if(const TObjectPtr<URigVMController>* Controller = Controllers.Find(Key))
+		UE::TScopeLock Lock(ControllersLock);
+
+		if(const TObjectPtr<URigVMController>* ExistingController = Controllers.Find(Key))
 		{
-			checkf(Controller->Get()->GetGraph() == InModel, TEXT("Controller %s contains unexpected graph."), *Controller->GetPathName());
-			return Controller->Get();
+			if  (!URigVMHost::IsGarbageOrDestroyed(ExistingController->Get()))
+			{
+				checkf(ExistingController->Get()->GetGraph() == InModel, TEXT("Controller %s contains unexpected graph."), *ExistingController->GetPathName());
+				return ExistingController->Get();
+			}
 		}
 	}
 	return nullptr;
@@ -473,13 +525,16 @@ URigVMController* FRigVMClient::GetOrCreateController(const URigVMGraph* InModel
 	{
 		if(URigVMController* Controller = GetController(InModel))
 		{
-			// We associate controllers to graphs via soft path, so they can match newly created graphs
-			// If this happens make sure the graph is correctly bound to the controller
-			if (!InModel->ModifiedEvent.IsBound())
+			if (IsValid(Controller))
 			{
-				const_cast<URigVMGraph*>(InModel)->OnModified().AddUObject(Controller, &URigVMController::HandleModifiedEvent);
+				// We associate controllers to graphs via soft path, so they can match newly created graphs
+				// If this happens make sure the graph is correctly bound to the controller
+				if (!InModel->ModifiedEvent.IsBound())
+				{
+					const_cast<URigVMGraph*>(InModel)->OnModified().AddUObject(Controller, &URigVMController::HandleModifiedEvent);
+				}
+				return Controller;
 			}
-			return Controller;
 		}
 		return CreateController(InModel);
 	}
@@ -522,10 +577,23 @@ URigVMController* FRigVMClient::GetControllerByName(const FString InGraphName) c
 
 bool FRigVMClient::RemoveController(const URigVMGraph* InModel)
 {
+	UE::TScopeLock Lock(ControllersLock);
+
+	if(InModel == nullptr)
+	{
+		InModel = GetDefaultModel();
+	}
+	
 	const FSoftObjectPath Key(InModel);
-	URigVMController* Controller = GetController(InModel);
+	
+	URigVMController* Controller = nullptr;
+	if(const TObjectPtr<URigVMController>* ExistingController = Controllers.Find(Key))
+	{
+		Controller = ExistingController->Get();
+	}
+
 	const bool bSuccess = Controllers.Remove(Key) > 0;
-	if(Controller)
+	if(Controller && !URigVMHost::IsGarbageOrDestroyed(Controller))
 	{
 		Controller->SetActionStack(nullptr);
 		Controller->Rename(nullptr, GetTransientPackage(), REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
@@ -696,7 +764,7 @@ static void SetGetFunctionHostObjectPathDelegate(FRigVMClient* RigVMClient, URig
 					{
 						if (IRigVMClientHost* ClientHost = Cast<IRigVMClientHost>(WeakClientHost.Get()))
 						{
-							return Cast<UObject>(ClientHost->GetRigVMGraphFunctionHost());
+							return ClientHost->GetRigVMGraphFunctionHost().GetObject();
 						}
 					}
 					return nullptr;
@@ -901,14 +969,19 @@ FName FRigVMClient::RenameModel(const FString& InNodePathOrName, const FName& In
 		}
 #endif
 
-		TObjectPtr<URigVMController>* Controller = Controllers.Find(Model);
 		const FString OldNodePath = Model->GetNodePath();
 		const FName SafeNewName = GetUniqueName(InNewName);
-		Model->Rename(*SafeNewName.ToString(), nullptr, REN_DontCreateRedirectors);
-		const FString NewNodePath = Model->GetNodePath();
-		if (Controller)
+		FString NewNodePath;
+
 		{
-			Controllers.Add(Model, *Controller);
+			UE::TScopeLock Lock(ControllersLock);
+			TObjectPtr<URigVMController>* Controller = Controllers.Find(Model);
+			Model->Rename(*SafeNewName.ToString(), nullptr, REN_DontCreateRedirectors);
+			NewNodePath = Model->GetNodePath();
+			if (Controller)
+			{
+				Controllers.Add(Model, *Controller);
+			}
 		}
 
 		if(bSetupUndoRedo)
@@ -1008,6 +1081,8 @@ void FRigVMClient::PostTransacted(const FTransactionObjectEvent& TransactionEven
 
 void FRigVMClient::OnCollapseNodeRenamed(const URigVMCollapseNode* InCollapseNode)
 {
+	UE::TScopeLock Lock(ControllersLock);
+
 	TMap<FSoftObjectPath, TObjectPtr<URigVMController>> OldControllers = Controllers;
 	for(const TPair<FSoftObjectPath, TObjectPtr<URigVMController>>& Pair : OldControllers)
 	{
@@ -1033,6 +1108,8 @@ void FRigVMClient::OnCollapseNodeRenamed(const URigVMCollapseNode* InCollapseNod
 
 void FRigVMClient::OnCollapseNodeRemoved(const URigVMCollapseNode* InCollapseNode)
 {
+	UE::TScopeLock Lock(ControllersLock);
+	
 	TMap<FSoftObjectPath, TObjectPtr<URigVMController>> OldControllers = Controllers;
 	for(const TPair<FSoftObjectPath, TObjectPtr<URigVMController>>& Pair : OldControllers)
 	{
@@ -1083,6 +1160,7 @@ URigVMPin* FRigVMClient::FindPin(const FString& InPinPath) const
 
 UObject* FRigVMClient::GetOuter() const
 {
+	UE::TScopeLock Lock(OuterClientHostLock);
 	UObject* Outer = OuterClientHost.Get();
 	check(Outer);
 	return Outer;
@@ -1106,25 +1184,46 @@ void FRigVMClient::NotifyOuterOfPropertyChange(EPropertyChangeType::Type ChangeT
 
 URigVMController* FRigVMClient::CreateController(const URigVMGraph* InModel)
 {
-	const FString ModelName = InModel ? InModel->GetName() : TEXT("__NullGraph");
-	const FName SafeControllerName = GetUniqueName(*FString::Printf(TEXT("%s_Controller"), *ModelName));
-	URigVMController* Controller = NewObject<URigVMController>(GetOuter(), ControllerClass, SafeControllerName);
-	Controllers.Add(InModel, Controller);
-	if(InModel && InModel->GetSchemaClass() != nullptr)
+	const FSoftObjectPath Key(InModel);
+	URigVMController* Controller = nullptr;
+
 	{
-		Controller->SetSchemaClass(InModel->GetSchemaClass());
-	}
-	else
-	{
-		check(DefaultSchemaClass);
-		Controller->SetSchemaClass(DefaultSchemaClass);
+		UE::TScopeLock Lock(ControllersLock);
+
+		// check one more time if this controller already exists. given we are now deploying locks
+		// this is important to avoid double registration of controllers.
+		if(const TObjectPtr<URigVMController>* ExistingController = Controllers.Find(Key))
+		{
+			if  (!URigVMHost::IsGarbageOrDestroyed(ExistingController->Get()))
+			{
+				checkf(ExistingController->Get()->GetGraph() == InModel, TEXT("Controller %s contains unexpected graph."), *ExistingController->GetPathName());
+				return ExistingController->Get();
+			}
+		}
+
+		const FString ModelName = InModel ? InModel->GetName() : TEXT("__NullGraph");
+		const FName SafeControllerName = GetUniqueName(*FString::Printf(TEXT("%s_Controller"), *ModelName));
+		Controller = NewObject<URigVMController>(GetOuter(), ControllerClass, SafeControllerName);
+		Controllers.FindOrAdd(Key, nullptr) = Controller;
+		if(InModel && InModel->GetSchemaClass() != nullptr)
+		{
+			Controller->SetSchemaClass(InModel->GetSchemaClass());
+		}
+		else
+		{
+			check(DefaultSchemaClass);
+			Controller->SetSchemaClass(DefaultSchemaClass);
+		}
+
+		Controller->SetActionStack(GetOrCreateActionStack());
+		if(InModel)
+		{
+			Controller->SetGraph((URigVMGraph*)InModel);
+		}
 	}
 
-	Controller->SetActionStack(GetOrCreateActionStack());
-	if(InModel)
-	{
-		Controller->SetGraph((URigVMGraph*)InModel);
-	}
+	check(Controller);
+	
 	Controller->OnModified().AddLambda([this](ERigVMGraphNotifType InNotifType, URigVMGraph* InGraph, UObject* InSubject)
 	{
 		HandleGraphModifiedEvent(InNotifType, InGraph, InSubject);
@@ -1315,6 +1414,14 @@ void FRigVMClient::PatchFunctionReferencesOnLoad()
 				{
 					FunctionReferenceNode->ReferencedFunctionHeader.LibraryPointer.SetLibraryNodePath(FunctionReferenceNode->ReferencedFunctionHeader.LibraryPointer.LibraryNode_DEPRECATED.ToString());
 				}
+
+				for (URigVMPin* Pin : FunctionReferenceNode->GetPins())
+				{
+					if (Pin->IsArray())
+					{
+						Pin->bIsDynamicArray = true;
+					}
+				}
 			}
 
 			if (URigVMCollapseNode* CollapseNode = Cast<URigVMCollapseNode>(Node))
@@ -1339,6 +1446,35 @@ void FRigVMClient::PatchFunctionsOnLoad(IRigVMGraphFunctionHost* FunctionHost, T
 
 			for (URigVMLibraryNode* LibraryNode : FunctionLibrary->GetFunctions())
 			{
+				// Fix array pins to be marked as dynamic array
+				for (URigVMPin* Pin : LibraryNode->GetPins())
+				{
+					if (Pin->IsArray())
+					{
+						Pin->bIsDynamicArray = true;
+					}
+				}
+				if (URigVMFunctionEntryNode* EntryNode = LibraryNode->GetEntryNode())
+				{
+					for (URigVMPin* Pin : EntryNode->GetPins())
+					{
+						if (Pin->IsArray())
+						{
+							Pin->bIsDynamicArray = true;
+						}
+					}
+				}
+				if (URigVMFunctionReturnNode* ReturnNode = LibraryNode->GetReturnNode())
+				{
+					for (URigVMPin* Pin : ReturnNode->GetPins())
+					{
+						if (Pin->IsArray())
+						{
+							Pin->bIsDynamicArray = true;
+						}
+					}
+				}
+
 				bool bIsPublic = FunctionLibrary->IsFunctionPublic(LibraryNode->GetFName());
 				if (!bIsPublic)
 				{
@@ -1422,7 +1558,7 @@ void FRigVMClient::PreSave(FObjectPreSaveContext ObjectSaveContext)
 	{
 		if (IRigVMClientHost* ClientHost = Cast<IRigVMClientHost>(GetOuter()))
 		{
-			if (IRigVMGraphFunctionHost* FunctionHost = ClientHost->GetRigVMGraphFunctionHost())
+			if (TScriptInterface<IRigVMGraphFunctionHost> FunctionHost = ClientHost->GetRigVMGraphFunctionHost())
 			{
 				if (FRigVMGraphFunctionStore* Store = FunctionHost->GetRigVMGraphFunctionStore())
 				{
@@ -1453,7 +1589,7 @@ void FRigVMClient::HandleGraphModifiedEvent(ERigVMGraphNotifType InNotifType, UR
 #if WITH_EDITOR
 
 	IRigVMClientHost* ClientHost = Cast<IRigVMClientHost>(GetOuter());
-	IRigVMGraphFunctionHost* FunctionHost = nullptr;
+	TScriptInterface<IRigVMGraphFunctionHost> FunctionHost = nullptr;
 	FRigVMGraphFunctionStore* FunctionStore = nullptr;
 	if (ClientHost)
 	{
@@ -1477,7 +1613,7 @@ void FRigVMClient::HandleGraphModifiedEvent(ERigVMGraphNotifType InNotifType, UR
 					{
 						if (FunctionStore && FunctionHost)
 						{
-							FunctionStore->AddFunction(CollapseNode->GetFunctionHeader(FunctionHost), false);
+							FunctionStore->AddFunction(CollapseNode->GetFunctionHeader(FunctionHost.GetInterface()), false);
 						}
 					}
 				}
@@ -1504,7 +1640,7 @@ void FRigVMClient::HandleGraphModifiedEvent(ERigVMGraphNotifType InNotifType, UR
 					{
 						if (FunctionStore && FunctionHost)
 						{
-							FunctionStore->RemoveFunction(FRigVMGraphFunctionIdentifier (Cast<UObject>(FunctionHost), CollapseNode->GetPathName()));
+							FunctionStore->RemoveFunction(FRigVMGraphFunctionIdentifier (FunctionHost.GetObject(), CollapseNode->GetPathName()));
 						}
 					}
 				}
@@ -1520,6 +1656,18 @@ void FRigVMClient::HandleGraphModifiedEvent(ERigVMGraphNotifType InNotifType, UR
 				}
 			}
 			break;	
+		}
+		case ERigVMGraphNotifType::LocalVariableAdded:
+		case ERigVMGraphNotifType::LocalVariableRemoved:
+		case ERigVMGraphNotifType::LocalVariableDefaultValueChanged:
+		case ERigVMGraphNotifType::LocalVariableRenamed:
+		case ERigVMGraphNotifType::LocalVariableTypeChanged:
+		{
+			if(URigVMLibraryNode* LibraryNode = Cast<URigVMLibraryNode>(InSubject))
+			{
+				DirtyGraphFunctionCompilationData(LibraryNode);
+			}
+			break;
 		}
 		case ERigVMGraphNotifType::VariableAdded: // A variable has been added (Subject == URigVMVariableNode)
 		case ERigVMGraphNotifType::VariableRemoved: // A variable has been removed (Subject == URigVMVariableNode)
@@ -1687,7 +1835,8 @@ void FRigVMClient::HandleGraphModifiedEvent(ERigVMGraphNotifType InNotifType, UR
 			break;
 		}
 	}
-	
+
+	PostGraphModifiedDelegate.Broadcast(InNotifType, InGraph, InSubject);
 #endif
 }
 
@@ -1695,7 +1844,7 @@ FRigVMGraphFunctionStore* FRigVMClient::FindFunctionStore(const URigVMLibraryNod
 {
 	if (IRigVMClientHost* ClientHost = InLibraryNode->GetImplementingOuter<IRigVMClientHost>())
 	{
-		if (IRigVMGraphFunctionHost* FunctionHost = ClientHost->GetRigVMGraphFunctionHost())
+		if (TScriptInterface<IRigVMGraphFunctionHost> FunctionHost = ClientHost->GetRigVMGraphFunctionHost())
 		{
 			return FunctionHost->GetRigVMGraphFunctionStore();
 		}
@@ -1748,11 +1897,11 @@ bool FRigVMClient::UpdateGraphFunctionData(const URigVMLibraryNode* InLibraryNod
 {
 	if (IRigVMClientHost* ClientHost = InLibraryNode->GetImplementingOuter<IRigVMClientHost>())
 	{
-		if (IRigVMGraphFunctionHost* FunctionHost = ClientHost->GetRigVMGraphFunctionHost())
+		if (TScriptInterface<IRigVMGraphFunctionHost> FunctionHost = ClientHost->GetRigVMGraphFunctionHost())
 		{
 			if (FRigVMGraphFunctionStore* Store = FindFunctionStore(InLibraryNode))
 			{
-				if (FRigVMGraphFunctionData* Data = Store->UpdateFunctionInterface(InLibraryNode->GetFunctionHeader(FunctionHost)))
+				if (FRigVMGraphFunctionData* Data = Store->UpdateFunctionInterface(InLibraryNode->GetFunctionHeader(FunctionHost.GetInterface())))
 				{
 					UpdateFunctionReferences(Data->Header, false, false);
 					return true;
@@ -1844,3 +1993,101 @@ bool FRigVMClient::IsFunctionPublic(URigVMLibraryNode* InLibraryNode)
 	}
 	return false;
 }
+
+#if WITH_EDITOR
+
+bool FRigVMClient::UpgradeAllOccurencesOfNodes(const TArray<URigVMNode*>& InNodesToUpgrade, UObject* InOuter, bool bSetupUndoRedo)
+{
+	TArray<UScriptStruct*> ScriptStructsToFind;
+	for(const URigVMNode* NodeToUpgrade : InNodesToUpgrade)
+	{
+		if(!NodeToUpgrade || !IsValid(NodeToUpgrade))
+		{
+			return false;
+		}
+		
+		if(!NodeToUpgrade->CanBeUpgraded())
+		{
+			continue;
+		}
+		
+		if(const URigVMUnitNode* UnitNode = Cast<URigVMUnitNode>(NodeToUpgrade))
+		{
+			ScriptStructsToFind.AddUnique(UnitNode->GetScriptStruct());
+		}
+		else if(const URigVMDispatchNode* DispatchNode = Cast<URigVMDispatchNode>(NodeToUpgrade))
+		{
+			if(const FRigVMDispatchFactory* Factory = DispatchNode->GetFactory())
+			{
+				ScriptStructsToFind.AddUnique(Factory->GetScriptStruct());
+			}
+		}
+	}
+
+	if(ScriptStructsToFind.IsEmpty())
+	{
+		return false;
+	}
+
+	TArray<URigVMGraph*> AllGraphs = GetAllModelsLeavesFirst(true);
+	TArray<TArray<URigVMNode*>> NodesPerGraph;
+	NodesPerGraph.AddDefaulted(AllGraphs.Num());
+
+	for(int32 GraphIndex = 0; GraphIndex < AllGraphs.Num(); GraphIndex++)
+	{
+		const URigVMGraph* Graph = AllGraphs[GraphIndex];
+		
+		for(URigVMNode* Node : Graph->GetNodes())
+		{
+			if(const URigVMUnitNode* UnitNode = Cast<URigVMUnitNode>(Node))
+			{
+				if(ScriptStructsToFind.Contains(UnitNode->GetScriptStruct()))
+				{
+					NodesPerGraph[GraphIndex].Add(Node);
+				}
+			}
+			else if(const URigVMDispatchNode* DispatchNode = Cast<URigVMDispatchNode>(Node))
+			{
+				if(const FRigVMDispatchFactory* Factory = DispatchNode->GetFactory())
+				{
+					if(ScriptStructsToFind.Contains(Factory->GetScriptStruct()))
+					{
+						NodesPerGraph[GraphIndex].Add(Node);
+					}
+				}
+			}
+		}
+	}
+
+	TSharedPtr<FScopedTransaction> Transaction;
+	if(bSetupUndoRedo)
+	{
+		Transaction = MakeShared<FScopedTransaction>(NSLOCTEXT("RigVMClient", "UpgradeAllOccurencesOfNodes", "Upgrade Nodes"));
+		InOuter->Modify();
+	}
+	
+	FScopedSlowTask UpgradeNodesSlowTask((float)NodesPerGraph.Num(), NSLOCTEXT("RigVMClient", "UpgradeAllOccurencesOfNodes", "Upgrade Nodes"));
+	UpgradeNodesSlowTask.MakeDialog(true);
+
+	bool bResult = true;
+	for(int32 GraphIndex = 0; GraphIndex < AllGraphs.Num(); GraphIndex++)
+	{
+		UpgradeNodesSlowTask.EnterProgressFrame(1.0f, FText::FromString(FString::Printf(TEXT("Processing nodes of graph '%s'"), *AllGraphs[GraphIndex]->GetGraphName())));
+		UpgradeNodesSlowTask.ForceRefresh();
+		
+		if(NodesPerGraph[GraphIndex].IsEmpty())
+		{
+			continue;
+		}
+		URigVMController* Controller = GetOrCreateController((AllGraphs[GraphIndex]));
+		const TArray<URigVMNode*> UpgradedNodes = Controller->UpgradeNodes(NodesPerGraph[GraphIndex], true, bSetupUndoRedo);
+		if(UpgradedNodes.Num() != NodesPerGraph[GraphIndex].Num())
+		{
+			bResult = false;
+		}
+	}
+
+	return bResult;
+}
+
+#endif

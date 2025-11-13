@@ -144,6 +144,24 @@ struct FReadOnlyCVARCache
 		#endif
 	}
 
+	static inline bool MobileAllowDitheredLODTransition(EShaderPlatform Platform)
+	{
+		#if WITH_EDITOR
+			return MobileAllowDitheredLODTransitionValueIniValue(Platform);
+		#else
+			return bMobileAllowDitheredLODTransitionValue;
+		#endif
+	}
+
+	static inline bool MobileAllowFramebufferFetch(EShaderPlatform Platform)
+	{
+		#if WITH_EDITOR
+			return MobileAllowFramebufferFetchIniValue(Platform);
+		#else
+			return bMobileAllowFramebufferFetchValue;
+		#endif
+	}
+
 private:
 	RENDERCORE_API static bool bInitialized;
 
@@ -165,6 +183,8 @@ private:
 	RENDERCORE_API static int32 MobileForwardDecalLightingValue;
 	RENDERCORE_API static bool bMobileDeferredShadingValue;
 	RENDERCORE_API static bool bMobileEnableMovableSpotlightsShadowValue;
+	RENDERCORE_API static bool bMobileAllowDitheredLODTransitionValue;
+	RENDERCORE_API static bool bMobileAllowFramebufferFetchValue;
 
 private:
 	RENDERCORE_API static int32 MobileEarlyZPassIniValue(EShaderPlatform Platform);
@@ -172,5 +192,7 @@ private:
 	RENDERCORE_API static bool MobileForwardParticleLightsIniValue(EShaderPlatform Platform);
 	RENDERCORE_API static bool MobileDeferredShadingIniValue(EShaderPlatform Platform);
 	RENDERCORE_API static bool MobileEnableMovableSpotlightsShadowIniValue(EShaderPlatform Platform);
+	RENDERCORE_API static bool MobileAllowDitheredLODTransitionValueIniValue(EShaderPlatform Platform);
+	RENDERCORE_API static bool MobileAllowFramebufferFetchIniValue(EShaderPlatform Platform);
 };
 

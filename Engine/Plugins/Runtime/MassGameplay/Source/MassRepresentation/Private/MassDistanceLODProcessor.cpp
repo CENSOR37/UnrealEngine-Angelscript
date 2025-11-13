@@ -6,7 +6,10 @@
 #include "MassCommonFragments.h"
 #include "MassLODFragments.h"
 #include "MassLODTypes.h"
+#include "MassEntityQuery.h"
 #include "MassRepresentationFragments.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MassDistanceLODProcessor)
 
 UMassDistanceLODProcessor::UMassDistanceLODProcessor()
 {

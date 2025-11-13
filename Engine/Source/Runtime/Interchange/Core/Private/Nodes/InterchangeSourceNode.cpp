@@ -205,13 +205,43 @@ bool UInterchangeSourceNode::SetCustomUseAssetTypeSubPathSuffix(const bool& Attr
 	IMPLEMENT_NODE_ATTRIBUTE_SETTER_NODELEGATE(UseAssetTypeSubPathSuffix, bool);
 }
 
-INTERCHANGECORE_API bool UInterchangeSourceNode::GetCustomReimportStrategyFlags(uint8& AttributeValue) const
+bool UInterchangeSourceNode::GetCustomReimportStrategyFlags(uint8& AttributeValue) const
 {
 	IMPLEMENT_NODE_ATTRIBUTE_GETTER(ReimportStrategyFlags, uint8);
 }
 
-INTERCHANGECORE_API bool UInterchangeSourceNode::SetCustomReimportStrategyFlags(uint8 AttributeValue)
+bool UInterchangeSourceNode::SetCustomReimportStrategyFlags(uint8 AttributeValue)
 {
 	IMPLEMENT_NODE_ATTRIBUTE_SETTER_NODELEGATE(ReimportStrategyFlags, uint8)
+}
+
+bool UInterchangeSourceNode::GetCustomSkeletalMeshFrontAxis(uint8& AttributeValue) const
+{
+	IMPLEMENT_NODE_ATTRIBUTE_GETTER(SkeletalMeshFrontAxis, uint8);
+}
+
+bool UInterchangeSourceNode::SetCustomSkeletalMeshFrontAxis(uint8 AttributeValue)
+{
+	IMPLEMENT_NODE_ATTRIBUTE_SETTER_NODELEGATE(SkeletalMeshFrontAxis, uint8);
+}
+
+bool UInterchangeSourceNode::GetCustomNaniteTriangleThreshold(int64& AttributeValue) const
+{
+	IMPLEMENT_NODE_ATTRIBUTE_GETTER(NaniteTriangleThreshold, int64);
+}
+
+bool UInterchangeSourceNode::SetCustomNaniteTriangleThreshold(const int64& AttributeValue)
+{
+	IMPLEMENT_NODE_ATTRIBUTE_SETTER_NODELEGATE(NaniteTriangleThreshold, int64)
+}
+
+bool UInterchangeSourceNode::GetCustomAllowSceneRootAsJoint(bool& AttributeValue) const
+{
+	IMPLEMENT_NODE_ATTRIBUTE_GETTER(AllowSceneRootAsJoint, bool);
+}
+
+bool UInterchangeSourceNode::SetCustomAllowSceneRootAsJoint(const bool& AttributeValue)
+{
+	IMPLEMENT_NODE_ATTRIBUTE_SETTER_NODELEGATE(AllowSceneRootAsJoint, bool)
 }
 

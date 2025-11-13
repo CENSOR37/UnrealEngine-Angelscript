@@ -13,6 +13,8 @@
 #include "MuCO/CustomizableSkeletalMeshActorPrivate.h"
 #include "MuCO/LoadUtils.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectInstanceFactory)
+
 #define LOCTEXT_NAMESPACE "CustomizableObjectInstanceFactory"
 
 
@@ -80,7 +82,7 @@ bool UCustomizableObjectInstanceFactory::CanCreateActorFrom(const FAssetData& As
 
     if (AssetData.GetClass()->IsChildOf(UCustomizableObjectInstance::StaticClass()))
     {
-        if (UCustomizableObjectInstance* CustomizableObjectInstance = Cast<UCustomizableObjectInstance>(MutablePrivate::LoadObject(AssetData)))
+        if (UCustomizableObjectInstance* CustomizableObjectInstance = Cast<UCustomizableObjectInstance>(UE::Mutable::Private::LoadObject(AssetData)))
         {
 			TArray<FName> ComponentNames = CustomizableObjectInstance->GetComponentNames();
 

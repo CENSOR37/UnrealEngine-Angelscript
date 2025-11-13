@@ -1092,15 +1092,14 @@ struct FVectorKernelFastMatrixToQuaternion
 					if (Mat.M[2][2] > Mat.M[i][i])
 						i = 2;
 
-					static const int32 nxt[3] = { 1, 2, 0 };
-					const int32 j = nxt[i];
-					const int32 k = nxt[j];
+					const int32 j = (i + 1) % 3;
+					const int32 k = (j + 1) % 3;
 
 					float s = Mat.M[i][i] - Mat.M[j][j] - Mat.M[k][k] + 1.0f;
 
 					float InvS = FMath::InvSqrt(s);
 
-					float qt[4];
+					float qt[4] = {};
 					qt[i] = 0.5f * (1.f / InvS);
 
 					s = 0.5f * InvS;

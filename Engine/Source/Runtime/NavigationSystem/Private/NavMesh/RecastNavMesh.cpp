@@ -461,6 +461,7 @@ FRecastNavMeshTileGenerationDebug::FRecastNavMeshTileGenerationDebug()
 	bUseMaxTileCoordinate = false;
 	LinkGenerationDebugFlags = 0;
 	LinkGenerationSelectedEdge = -1;
+	LinkGenerationSelectedConfig = -1;
 }
 
 #if WITH_RECAST
@@ -496,10 +497,13 @@ ARecastNavMesh::ARecastNavMesh(const FObjectInitializer& ObjectInitializer)
 	, bAllowNavLinkAsPathEnd(false)
 #if WITH_EDITORONLY_DATA
 	, bAllowWorldPartitionedNavMesh(false)
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	, NavLinkJumpDownConfig()
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #endif // WITH_EDITORONLY_DATA
 	, TileSetUpdateInterval(1.0f)
 	, NavMeshVersion(NAVMESHVER_LATEST)	
-	, RecastNavMeshImpl(NULL)
+	, RecastNavMeshImpl(nullptr)
 {
 	HeuristicScale = 0.999f;
 	LedgeSlopeFilterMode = ENavigationLedgeSlopeFilterMode::Recast;
@@ -516,6 +520,7 @@ ARecastNavMesh::ARecastNavMesh(const FObjectInitializer& ObjectInitializer)
 	BatchQueryCounter = 0;
 #endif // RECAST_ASYNC_REBUILDING
 
+	NavLinkJumpConfigs.AddDefaulted();
 
 	if (HasAnyFlags(RF_ClassDefaultObject) == false)
 	{
@@ -617,7 +622,7 @@ void ARecastNavMesh::CleanUp()
 
 void ARecastNavMesh::PostLoad()
 {
-	UE_LOG(LogNavigation, Verbose, TEXT("%s %s"), ANSI_TO_TCHAR(__FUNCTION__), *GetFullNameSafe(this));
+	UE_LOG(LogNavigation, Verbose, TEXT("%hs %s"), __FUNCTION__, *GetFullNameSafe(this));
 	
 	Super::PostLoad();
 	
@@ -661,6 +666,27 @@ void ARecastNavMesh::PostLoad()
 		{
 			SetAgentMaxStepHeight((ENavigationDataResolution)i, AgentMaxStepHeight);
 		}
+	}
+
+	// If needed, initialize NavLinkJumpConfigs from the deprecated version.
+	if (NavMeshVersion < NAVMESHVER_NAVLINK_JUMP_CONFIGS && NavLinkJumpConfigs.Num() > 0)
+	{
+		FNavLinkGenerationJumpConfig& NavLinkConfig = NavLinkJumpConfigs.Top();
+		NavLinkConfig.bEnabled = NavLinkJumpDownConfig.bEnabled;
+		NavLinkConfig.JumpLength = NavLinkJumpDownConfig.JumpLength;
+		NavLinkConfig.JumpDistanceFromEdge = NavLinkJumpDownConfig.JumpDistanceFromEdge;
+		NavLinkConfig.JumpMaxDepth = NavLinkJumpDownConfig.JumpMaxDepth;
+		NavLinkConfig.JumpHeight = NavLinkJumpDownConfig.JumpHeight;
+		NavLinkConfig.JumpEndsHeightTolerance = NavLinkJumpDownConfig.JumpEndsHeightTolerance;
+		NavLinkConfig.SamplingSeparationFactor = NavLinkJumpDownConfig.SamplingSeparationFactor;
+		NavLinkConfig.FilterDistanceThreshold = NavLinkJumpDownConfig.FilterDistanceThreshold;
+		NavLinkConfig.LinkBuilderFlags = NavLinkJumpDownConfig.LinkBuilderFlags;
+		NavLinkConfig.AreaClass_DEPRECATED = NavLinkJumpDownConfig.AreaClass_DEPRECATED;
+		NavLinkConfig.DownDirectionAreaClass = NavLinkJumpDownConfig.DownDirectionAreaClass;
+		NavLinkConfig.UpDirectionAreaClass = NavLinkJumpDownConfig.UpDirectionAreaClass;
+		NavLinkConfig.LinkProxyClass = NavLinkJumpDownConfig.LinkProxyClass;
+		NavLinkConfig.LinkProxyId = NavLinkJumpDownConfig.LinkProxyId;
+		// LinkProxy and bLinkProxyRegistered are Transient.
 	}
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #endif // WITH_EDITORONLY_DATA
@@ -712,17 +738,20 @@ void ARecastNavMesh::CheckToDiscardSubLevelNavData(const UNavigationSystemBase& 
 
 void ARecastNavMesh::RegisterGeneratedLinksProxy()
 {
-	if (!NavLinkJumpDownConfig.bLinkProxyRegistered && NavLinkJumpDownConfig.LinkProxy)
+	for (FNavLinkGenerationJumpConfig& NavLinkJumpConfig : NavLinkJumpConfigs)
 	{
-		if (UWorld* World = GetWorld())
+		if (!NavLinkJumpConfig.bLinkProxyRegistered && NavLinkJumpConfig.LinkProxy)
 		{
-			UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
-			if (NavSys)
+			if (UWorld* World = GetWorld())
 			{
-				UE_LOG(LogNavLink, Log, TEXT("RegisterLinkProxy id: %llu ptr: 0x%p"), NavLinkJumpDownConfig.LinkProxyId.GetId(), NavLinkJumpDownConfig.LinkProxy.Get());
+				UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+				if (NavSys)
+				{
+					UE_LOG(LogNavLink, Log, TEXT("RegisterLinkProxy id: %llu ptr: 0x%p"), NavLinkJumpConfig.LinkProxyId.GetId(), NavLinkJumpConfig.LinkProxy.Get());
 
-				NavSys->RegisterCustomLink(*NavLinkJumpDownConfig.LinkProxy);
-				NavLinkJumpDownConfig.bLinkProxyRegistered = true;
+					NavSys->RegisterCustomLink(*NavLinkJumpConfig.LinkProxy);
+					NavLinkJumpConfig.bLinkProxyRegistered = true;
+				}
 			}
 		}
 	}
@@ -730,24 +759,30 @@ void ARecastNavMesh::RegisterGeneratedLinksProxy()
 
 void ARecastNavMesh::UnregisterGeneratedLinksProxy()
 {
-	if (NavLinkJumpDownConfig.bLinkProxyRegistered && NavLinkJumpDownConfig.LinkProxy)
+	for (FNavLinkGenerationJumpConfig& NavLinkJumpConfig : NavLinkJumpConfigs)
 	{
-		if (UWorld* World = GetWorld())
+		if (NavLinkJumpConfig.bLinkProxyRegistered && NavLinkJumpConfig.LinkProxy)
 		{
-			UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
-			if (NavSys)
+			if (UWorld* World = GetWorld())
 			{
-				UE_LOG(LogNavLink, Log, TEXT("UnregisterLinkProxy id: %llu ptr: 0x%p"), NavLinkJumpDownConfig.LinkProxyId.GetId(), NavLinkJumpDownConfig.LinkProxy.Get());
+				UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+				if (NavSys)
+				{
+					UE_LOG(LogNavLink, Log, TEXT("UnregisterLinkProxy id: %llu ptr: 0x%p"), NavLinkJumpConfig.LinkProxyId.GetId(), NavLinkJumpConfig.LinkProxy.Get());
 
-				NavSys->UnregisterCustomLink(*NavLinkJumpDownConfig.LinkProxy);
-				NavLinkJumpDownConfig.bLinkProxyRegistered = false;
+					NavSys->UnregisterCustomLink(*NavLinkJumpConfig.LinkProxy);
+					NavLinkJumpConfig.bLinkProxyRegistered = false;
+				}
 			}
 		}
 	}
 }
 
+// Deprecated
 void ARecastNavMesh::CreateAndRegisterJumpDownLinksProxy(const FNavLinkId LinkProxyId /*= FNavLinkId::GenerateUniqueId()*/)
 {
+#if WITH_EDITORONLY_DATA
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS	
 	if (!ensureMsgf(NavLinkJumpDownConfig.LinkProxy == nullptr, TEXT("LinkProxy is expected to have been cleanup before creating a new one. A new proxy was not created.")))
 	{
 		return;
@@ -763,6 +798,28 @@ void ARecastNavMesh::CreateAndRegisterJumpDownLinksProxy(const FNavLinkId LinkPr
 
 		RegisterGeneratedLinksProxy();
 	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+#endif // WITH_EDITORONLY_DATA	
+}
+
+void ARecastNavMesh::CreateAndRegisterJumpLinksProxy(FNavLinkGenerationJumpConfig& InOutNavLinkJumpConfig, 
+	const FNavLinkId LinkProxyId /*= FNavLinkId::GenerateUniqueId()*/)
+{
+	if (!ensureMsgf(InOutNavLinkJumpConfig.LinkProxy == nullptr, TEXT("LinkProxy is expected to have been cleanup before creating a new one. A new proxy was not created.")))
+	{
+		return;
+	}
+
+	UBaseGeneratedNavLinksProxy* LinkProxy = NewObject<UBaseGeneratedNavLinksProxy>(this, InOutNavLinkJumpConfig.LinkProxyClass);
+	if (LinkProxy)
+	{
+		InOutNavLinkJumpConfig.LinkProxyId = LinkProxyId;
+		LinkProxy->UpdateLinkId(InOutNavLinkJumpConfig.LinkProxyId);
+		LinkProxy->SetOwner(this);
+		InOutNavLinkJumpConfig.LinkProxy = LinkProxy;
+
+		RegisterGeneratedLinksProxy();
+	}
 }
 
 void ARecastNavMesh::PostRegisterAllComponents()
@@ -775,11 +832,14 @@ void ARecastNavMesh::PostRegisterAllComponents()
 	}
 
 	// Create and register link proxy if enabled.
-	if (bGenerateNavLinks && NavLinkJumpDownConfig.bEnabled && NavLinkJumpDownConfig.LinkProxyClass.Get() != nullptr)
+	for (FNavLinkGenerationJumpConfig& NavLinkJumpConfig : NavLinkJumpConfigs)
 	{
-		// If it's the first time, LinkProxyId will have the default invalid value so we need to generate an Id.
-		const FNavLinkId Id = NavLinkJumpDownConfig.LinkProxyId.IsValid() ? NavLinkJumpDownConfig.LinkProxyId :  FNavLinkId::GenerateUniqueId(); 
-		CreateAndRegisterJumpDownLinksProxy(Id);
+		if (bGenerateNavLinks && NavLinkJumpConfig.bEnabled && NavLinkJumpConfig.LinkProxyClass.Get() != nullptr)
+		{
+			// If it's the first time, LinkProxyId will have the default invalid value so we need to generate an Id.
+			const FNavLinkId Id = NavLinkJumpConfig.LinkProxyId.IsValid() ? NavLinkJumpConfig.LinkProxyId :  FNavLinkId::GenerateUniqueId(); 
+			CreateAndRegisterJumpLinksProxy(NavLinkJumpConfig, Id);
+		}
 	}
 }
 
@@ -788,7 +848,11 @@ void ARecastNavMesh::PostUnregisterAllComponents()
 	Super::PostUnregisterAllComponents();
 
 	UnregisterGeneratedLinksProxy();
-	NavLinkJumpDownConfig.LinkProxy = nullptr;
+
+	for (FNavLinkGenerationJumpConfig& NavLinkJumpConfig : NavLinkJumpConfigs)
+	{
+		NavLinkJumpConfig.LinkProxy = nullptr;
+	}
 }
 
 void ARecastNavMesh::PostInitProperties()
@@ -1048,28 +1112,6 @@ void ARecastNavMesh::SortAreasForGenerator(TArray<FRecastAreaNavModifierElement>
 	Modifiers.Sort(FNavAreaSortPredicate());
 }
 
-#if WITH_EDITORONLY_DATA
-// Deprecated
-const TArray<FIntPoint>& ARecastNavMesh::GetActiveTiles() const
-{
-	const FRecastNavMeshGenerator* MyGenerator = static_cast<const FRecastNavMeshGenerator*>(GetGenerator());
-	check(MyGenerator);
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return MyGenerator->ActiveTiles;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-}
-
-// Deprecated
-TArray<FIntPoint>& ARecastNavMesh::GetActiveTiles()
-{
-	FRecastNavMeshGenerator* MyGenerator = static_cast<FRecastNavMeshGenerator*>(GetGenerator());
-	check(MyGenerator);
-PRAGMA_DISABLE_DEPRECATION_WARNINGS	
-	return MyGenerator->ActiveTiles;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-}
-#endif // WITH_EDITORONLY_DATA
-
 const TSet<FIntPoint>& ARecastNavMesh::GetActiveTileSet() const
 {
 	const FRecastNavMeshGenerator* MyGenerator = static_cast<const FRecastNavMeshGenerator*>(GetGenerator());
@@ -1270,7 +1312,6 @@ void ARecastNavMesh::FillConfig(FNavDataConfig& Dest)
 void ARecastNavMesh::BeginBatchQuery() const
 {
 #if RECAST_ASYNC_REBUILDING
-	// lock critical section when no other batch queries are active
 	if (BatchQueryCounter <= 0)
 	{
 		BatchQueryCounter = 0;
@@ -3612,7 +3653,7 @@ void ARecastNavMesh::PostEditChangeChainProperty(FPropertyChangedChainEvent& Pro
 		
 		if (CategoryName == NAME_Generation)
 		{
-			static const FName NAME_NavLinkJumpDownConfig = GET_MEMBER_NAME_CHECKED(ARecastNavMesh, NavLinkJumpDownConfig);
+			static const FName NAME_NavLinkJumpConfigs = GET_MEMBER_NAME_CHECKED(ARecastNavMesh, NavLinkJumpConfigs);
 			
 			const FName PropName = PropertyChangedChainEvent.Property->GetFName();
 			bool bRebuild = false;
@@ -3649,7 +3690,7 @@ void ARecastNavMesh::PostEditChangeChainProperty(FPropertyChangedChainEvent& Pro
 			{
 				bRebuild = true;
 			}
-			else if (MemberProperty && (MemberProperty->GetFName() == NAME_NavLinkJumpDownConfig))
+			else if (MemberProperty && (MemberProperty->GetFName() == NAME_NavLinkJumpConfigs))
 			{
 				bRebuild = true;
 			}
@@ -3809,13 +3850,17 @@ void ARecastNavMesh::PostLoadPreRebuild()
 {
 	// If any, unregister previous generated links proxy.
 	UnregisterGeneratedLinksProxy();
-	NavLinkJumpDownConfig.LinkProxy = nullptr;
 
-	// Register new one if needed.
-	if (NavLinkJumpDownConfig.bEnabled && NavLinkJumpDownConfig.LinkProxyClass.Get() != nullptr)
+	for (FNavLinkGenerationJumpConfig& NavLinkJumpConfig : NavLinkJumpConfigs)
 	{
-		// Since this is on rebuild, create a new proxy id.
-		CreateAndRegisterJumpDownLinksProxy();
+		NavLinkJumpConfig.LinkProxy = nullptr;
+
+		// Register new one if needed.
+		if (NavLinkJumpConfig.bEnabled && NavLinkJumpConfig.LinkProxyClass.Get() != nullptr)
+		{
+			// Since this is on rebuild, create a new proxy id.
+			CreateAndRegisterJumpLinksProxy(NavLinkJumpConfig);
+		}
 	}
 }
 

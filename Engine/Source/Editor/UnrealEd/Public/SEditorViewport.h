@@ -10,14 +10,18 @@
 #include "Widgets/SViewport.h"
 #include "UnrealWidgetFwd.h"
 #include "EditorViewportClient.h"
+#include "Viewports/SDepthBar.h"
 
 class FActiveTimerHandle;
 class FSceneViewport;
 class FUICommandList;
 class IPreviewProfileController;
 class SViewport;
+class UModeManagerInteractiveToolsContext;
+class UViewportInteractionsBehaviorSource;
 struct FSlateBrush;
 struct FToolMenuContext;
+class SDepthBar;
 
 class SEditorViewport
 	: public SCompoundWidget
@@ -123,26 +127,32 @@ public:
 	void MarkLegacyToolbarChildAsAutomaticallyUpgradable(const TSharedRef<SWidget>& ExpectedChild);
 
 ///////////////////////////////////////////////////////////////////////////////
-// begin feature level control functions block
+// begin shader platform control functions block
 ///////////////////////////////////////////////////////////////////////////////
 private:
-	/** Called to get the feature level preview text */
+	/** Called to get the shader platform preview text */
+	UE_DEPRECATED(5.7, "GetCurrentFeatureLevelPreviewText is deprecated, please use GetCurrentShaderPlatformPreviewText")
 	UNREALED_API FText GetCurrentFeatureLevelPreviewText(bool bDrawOnlyLabel) const;
+	UNREALED_API FText GetCurrentShaderPlatformPreviewText(bool bDrawOnlyLabel) const;
 
 	/** Helper function that, for some FeatureLevel argument, will retrieve the required shader platform */
 	UNREALED_API EShaderPlatform GetShaderPlatformHelper(const ERHIFeatureLevel::Type InFeatureLevel) const;
 
 protected:
-	/** @return The visibility of the current feature level preview text display */
+	/** @return The visibility of the current shader platform preview text display */
+	UE_DEPRECATED(5.7, "GetCurrentFeatureLevelPreviewTextVisibility is deprecated, please use GetCurrentShaderPlatformPreviewTextVisibility")
 	UNREALED_API EVisibility GetCurrentFeatureLevelPreviewTextVisibility() const;
+	UNREALED_API EVisibility GetCurrentShaderPlatformPreviewTextVisibility() const;
 
 	/** @return true if realtime can be toggled (it cannot be toggled directly if there is an override in place) */
 	UNREALED_API bool CanToggleRealtime() const;
 
-	/** call this function to build a 'text' widget that can display the present feature level */
+	/** call this function to build a 'text' widget that can display the current Shader Platform */
+	UE_DEPRECATED(5.7, "BuildFeatureLevelWidget is deprecated, please use BuildShaderPlatformWidget")
 	UNREALED_API TSharedRef<SWidget> BuildFeatureLevelWidget() const;
+	UNREALED_API TSharedRef<SWidget> BuildShaderPlatformWidget() const;
 ///////////////////////////////////////////////////////////////////////////////
-// end feature level control functions block
+// end shader platform control functions block
 ///////////////////////////////////////////////////////////////////////////////
 
 	/** Called by the fixed EV100 slider to get the fixed EV100 value */
@@ -164,12 +174,13 @@ protected:
 	virtual TSharedPtr<SWidget> BuildViewportToolbar() { return TSharedPtr<SWidget>(nullptr); }
 
 	// Implement this to add a viewport toolbar to the inside top of the viewport
-	virtual TSharedPtr<SWidget> MakeViewportToolbar() { return TSharedPtr<SWidget>(nullptr); }
+	UE_DEPRECATED(5.7, "Please use BuildViewportToolbar() to create a toolbar that lives above the viewport instead. Alternatively, insert the toolbar in PopulateViewportOverlays()")
+	virtual TSharedPtr<SWidget> MakeViewportToolbar() final { return TSharedPtr<SWidget>(nullptr); }
 
 	// Implement this to add an arbitrary set of toolbars or other overlays to the inside of the viewport
 	virtual void PopulateViewportOverlays(TSharedRef<SOverlay> Overlay) { }
 
-	UNREALED_API virtual TSharedPtr<IPreviewProfileController> CreatePreviewProfileController() { return nullptr; }
+	virtual TSharedPtr<IPreviewProfileController> CreatePreviewProfileController() { return nullptr; }
 
 	UNREALED_API virtual void BindCommands();
 	UNREALED_API virtual void BindShowCommands( FUICommandList& OutCommandList );
@@ -265,6 +276,23 @@ protected:
 	UNREALED_API virtual UWorld* GetWorld() const;
 
 	/**
+	 * Override this function to add the desired viewport interactions for this editor.
+	 * Requires virtual function GetModeManagerInteractiveToolsContext to return a valid UModeManagerInteractiveToolsContext
+	 */
+	virtual void OnRegisterViewportInteractions(UViewportInteractionsBehaviorSource* InBehaviorSource)
+	{
+	}
+
+	/**
+	 * Override to return the Mode Manager Interactive Tools Context for your specific SEditorViewport. Required by
+	 * OnRegisterViewportInteractions in order to obtain a valid UViewportInteractionsBehaviorSource
+	 */
+	virtual UModeManagerInteractiveToolsContext* GetModeManagerInteractiveToolsContext()
+	{
+		return nullptr;
+	}
+
+	/**
 	 * Called when surface snapping has been enabled/disabled
 	 */
 	static UNREALED_API void OnToggleSurfaceSnap();
@@ -312,6 +340,12 @@ protected:
 	/** The client responsible for setting up the scene */
 	TSharedPtr<FEditorViewportClient> Client;
 	
+	PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+	/** The depth bar used by this viewport */
+	UE_EXPERIMENTAL(5.7, "Experimental interface to the Depth bar controls")
+	TSharedPtr<SDepthBar> DepthBar;
+	PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
+	
 	/** Commandlist used in the viewport (Maps commands to viewport specific actions) */
 	TSharedPtr<FUICommandList> CommandList;
 
@@ -329,12 +363,73 @@ private:
 
 	/** Gets the visibility of the active viewport border */
 	UNREALED_API EVisibility GetActiveBorderVisibility() const;
+
+	/**
+	 * Will register ITF viewport interactions, if OnRegisterViewportInteractions is overridden in your SEditorViewport
+	 */
+	void RegisterViewportInteractions();
+	
+	/** Called when the user wants to focus the viewport to the current selection and clip the near plane to the bounds of that selection */
+	void OnFocusAndClipViewportToSelection();
+
+	/**
+	 * Creates the viewport depth bar and any containing widgets
+	 */
+	TSharedPtr<SWidget> BuildViewportDepthBar();
+	
+	/**
+	 * Called when enabling or disabling the depth bar.
+	 */
+	void OnToggleUseDepthBar();
+
+	/**
+	 * @return True if the depth bar can be enabled. 
+	 */
+	bool CanUseDepthBar() const;
+
+	/**
+	 * @return True if the depth bar is active 
+	 */
+	bool IsDepthBarActive() const;
+	
+	/** @return The visibility of the viewport depth bar. */
+	EVisibility OnGetDepthBarVisibility() const;
+
+	PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS	
+	/** @return The current mode of the depth bar. */
+	SDepthBar::EMode GetDepthBarMode() const;
+
+	/** @return The current depth space of the depth bar. */
+	TOptional<SDepthBar::FDepthSpace> GetDepthBarSpace() const;
+	PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
+	
+	/** @return The current near plane for the depth bar. */
+	TOptional<double> GetDepthBarNearPlane() const;
+	
+	/** @return The current near plane for the depth bar. */
+	TOptional<double> GetDepthBarFarPlane() const;
+	
+	/** Called to change the depth bar near plane. */
+	void OnDepthBarNearPlaneChanged(const TOptional<double>& InNearPlane);
+	
+	/** Called to change the depth bar far plane. */
+	void OnDepthBarFarPlaneChanged(const TOptional<double>& InFarPlane);
+	
+	/** Reset the depth bar back to the default state. */
+	void DismissDepthBar();
+
 private:
 	/** The handle to the active timer */
 	TWeakPtr<FActiveTimerHandle> ActiveTimerHandle;
 
 	/** Whether the viewport needs to update, even without input or realtime (e.g. inertial camera movement) */
 	bool bInvalidated;
+	
+	/** Whether the depth bar should be displayed, if possible */
+	bool bShowDepthBar = false;
+	
+	/** Whether there is enough space to display the depth bar */
+	bool bHasSpaceForDepthBar = false;
 	
 	/** For automatic legacy toolbar upgrades. Registers the child widget to expect in order to allow an automatic upgrade. */
 	TWeakPtr<SWidget> AutoUpgradeWidgetChild = nullptr;

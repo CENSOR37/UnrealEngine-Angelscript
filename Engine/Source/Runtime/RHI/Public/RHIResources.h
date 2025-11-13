@@ -70,14 +70,14 @@ private:
 	static RHI_API void GatherResourcesToDelete(TArray<FRHIResource*>& OutResources, bool bIncludeExtendedLifetimeResources);
 
 public:
-	FORCEINLINE_DEBUGGABLE uint32 AddRef() const
+	inline uint32 AddRef() const
 	{
 		int32 NewValue = AtomicFlags.AddRef(std::memory_order_acquire);
 		checkSlow(NewValue > 0); 
 		return uint32(NewValue);
 	}
 
-	FORCEINLINE_DEBUGGABLE uint32 Release() const
+	inline uint32 Release() const
 	{
 		int32 NewValue = AtomicFlags.Release(std::memory_order_release);
 		check(NewValue >= 0);
@@ -90,15 +90,12 @@ public:
 		return uint32(NewValue);
 	}
 
-	FORCEINLINE_DEBUGGABLE uint32 GetRefCount() const
+	inline uint32 GetRefCount() const
 	{
 		int32 CurrentValue = AtomicFlags.GetNumRefs(std::memory_order_relaxed);
 		checkSlow(CurrentValue >= 0); 
 		return uint32(CurrentValue);
 	}
-
-	UE_DEPRECATED(5.5, "Don't call Bypass() on an FRHIResource. Use the Bypass() function on an FRHICommandList instance, or the FRHICommmandListExecutor.")
-	RHI_API static bool Bypass();
 
 	bool IsValid() const
 	{
@@ -113,7 +110,7 @@ public:
 
 	inline ERHIResourceType GetType() const { return ResourceType; }
 
-	FORCEINLINE FName GetOwnerName() const
+	inline FName GetOwnerName() const
 	{
 #if RHI_ENABLE_RESOURCE_INFO
 		return OwnerName;
@@ -122,7 +119,7 @@ public:
 #endif
 	}
 
-	FORCEINLINE void SetOwnerName(FName InOwnerName)
+	inline void SetOwnerName(FName InOwnerName)
 	{
 #if RHI_ENABLE_RESOURCE_INFO
 		OwnerName = InOwnerName;
@@ -382,56 +379,25 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		check(InDebugName);
 	}
 
-	// for CreateTexture calls
-	FRHIResourceCreateInfo(const TCHAR* InDebugName, FResourceBulkDataInterface* InBulkData)
-		: FRHIResourceCreateInfo(InDebugName)
-	{
-		BulkData = InBulkData;
-	}
-
 	// for CreateBuffer calls
 	FRHIResourceCreateInfo(const TCHAR* InDebugName, FResourceArrayUploadInterface* InResourceArray)
 		: FRHIResourceCreateInfo(InDebugName)
 	{
 		ResourceArray = InResourceArray;
 	}
-
-	FRHIResourceCreateInfo(const TCHAR* InDebugName, const FClearValueBinding& InClearValueBinding)
-		: FRHIResourceCreateInfo(InDebugName)
-	{
-		ClearValueBinding = InClearValueBinding;
-	}
-
-	FRHIResourceCreateInfo(uint32 InExtData)
-		: FRHIResourceCreateInfo(TEXT(""))
-	{
-		ExtData = InExtData;
-	}
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	FName GetTraceClassName() const									{ const static FLazyName FRHIBufferName(TEXT("FRHIBuffer")); return (ClassName == NAME_None) ? FRHIBufferName : ClassName; }
 
-	// for CreateTexture calls
-	UE_DEPRECATED(5.5, "Please use FRHITextureCreateDesc for creating Textures with Bulk Data")
-	FResourceBulkDataInterface* BulkData = nullptr;
-
 	// for CreateBuffer calls
 	UE_DEPRECATED(5.6, "Please use FRHIBufferCreateDesc for creating buffers with Resource Arrays")
 	FResourceArrayUploadInterface* ResourceArray = nullptr;
-
-	// for binding clear colors to render targets.
-	UE_DEPRECATED(5.5, "Please use FRHITextureCreateDesc for creating Textures with a Clear Value Binding")
-	FClearValueBinding ClearValueBinding = FClearValueBinding(FLinearColor::Transparent);
 
 	// set of GPUs on which to create the resource
 	FRHIGPUMask GPUMask = FRHIGPUMask::All();
 
 	// whether to create an RHI object with no underlying resource
 	bool bWithoutNativeResource = false;
-
-	// optional data that would have come from an offline cooker or whatever - general purpose
-	UE_DEPRECATED(5.5, "Please use FRHITextureCreateDesc for creating Textures with Ext Data")
-	uint32 ExtData = 0;
 
 	const TCHAR* DebugName;
 
@@ -898,6 +864,8 @@ public:
 		FString ShaderName;
 		TArray<FName> UniformBufferNames;
 	} Debug;
+	
+	bool HasShaderName() const { return !Debug.ShaderName.IsEmpty(); } 
 
 	const TCHAR* GetShaderName() const
 	{
@@ -920,6 +888,7 @@ public:
 
 #else
 
+	bool HasShaderName() const { return false; }
 	const TCHAR* GetShaderName() const { return TEXT("<unknown>"); }
 	FString GetUniformBufferName(uint32 Index) const { return TEXT("<unknown>"); }
 
@@ -1120,7 +1089,7 @@ public:
 	virtual void MarkUsed() { bUsed = true; }
 	bool IsUsed() { return bUsed; }
 
-	FORCEINLINE FRHIComputeShader* GetComputeShader() const
+	inline FRHIComputeShader* GetComputeShader() const
 	{
 		return ComputeShader;
 	}
@@ -1155,13 +1124,6 @@ public:
 //
 // Buffers
 //
-
-// Whether to assert in cases where the layout is released before uniform buffers created with that layout
-#define VALIDATE_UNIFORM_BUFFER_LAYOUT_LIFETIME 0
-
-// Whether to assert when a uniform buffer is being deleted while still referenced by a mesh draw command
-// Enabling this requires -norhithread to work correctly since FRHIResource lifetime is managed by both the RT and RHIThread
-#define VALIDATE_UNIFORM_BUFFER_LIFETIME 0
 
 struct FRHIUniformBufferResource
 {
@@ -1278,26 +1240,6 @@ public:
 	, LayoutConstantBufferSize(InLayout->ConstantBufferSize)
 	{}
 
-	FORCEINLINE_DEBUGGABLE uint32 Release() const
-	{
-		const FRHIUniformBufferLayout* LocalLayout = Layout;
-
-#if VALIDATE_UNIFORM_BUFFER_LIFETIME
-		int32 LocalNumMeshCommandReferencesForDebugging = NumMeshCommandReferencesForDebugging;
-#endif
-
-		uint32 NewRefCount = FRHIResource::Release();
-
-		if (NewRefCount == 0)
-		{
-#if VALIDATE_UNIFORM_BUFFER_LIFETIME
-			check(LocalNumMeshCommandReferencesForDebugging == 0 || IsEngineExitRequested());
-#endif
-		}
-
-		return NewRefCount;
-	}
-
 	/** @return The number of bytes in the uniform buffer. */
 	uint32 GetSize() const
 	{
@@ -1306,10 +1248,6 @@ public:
 	}
 	const FRHIUniformBufferLayout& GetLayout() const { return *Layout; }
 	const FRHIUniformBufferLayout* GetLayoutPtr() const { return Layout; }
-
-#if VALIDATE_UNIFORM_BUFFER_LIFETIME
-	mutable std::atomic<int32> NumMeshCommandReferencesForDebugging = 0;
-#endif
 
 	const TArray<TRefCountPtr<FRHIResource>>& GetResourceTable() const { return ResourceTable; }
 
@@ -1341,10 +1279,17 @@ public:
 #endif
 
 protected:
-	FRHIViewableResource(ERHIResourceType InResourceType, ERHIAccess InAccess)
+	FRHIViewableResource(ERHIResourceType InResourceType, ERHIAccess InAccess, const TCHAR* InName, FName InOwnerName)
 		: FRHIResource(InResourceType)
 		, TrackedAccess(InAccess)
 	{
+#if RHI_ENABLE_RESOURCE_INFO
+		if (InName)
+		{
+			Name = FName(InName);
+		}
+		SetOwnerName(InOwnerName);
+#endif
 	}
 
 	virtual void SetTrackedAccessFromContext(FRHITrackedAccess InTrackedAccess)
@@ -1583,8 +1528,8 @@ struct FRHIBufferCreateDesc : public FRHIBufferDesc
 	FRHIBufferCreateDesc& SetInitialState(ERHIAccess InInitialState)       { InitialState = InInitialState; return *this; }
 	FRHIBufferCreateDesc& DetermineInitialState()                          { if (InitialState == ERHIAccess::Unknown) InitialState = RHIGetDefaultResourceState(Usage, false); return *this; }
 	FRHIBufferCreateDesc& SetInitAction(ERHIBufferInitAction InInitAction) { InitAction = InInitAction;     return *this; }
-	FRHIBufferCreateDesc& SetClassName(const FName& InClassName)           { ClassName = InClassName;       return *this; }
-	FRHIBufferCreateDesc& SetOwnerName(const FName& InOwnerName)           { OwnerName = InOwnerName;       return *this; }
+	FRHIBufferCreateDesc& SetClassName(FName InClassName)                  { ClassName = InClassName;       return *this; }
+	FRHIBufferCreateDesc& SetOwnerName(FName InOwnerName)                  { OwnerName = InOwnerName;       return *this; }
 
 	FRHIBufferCreateDesc& SetInitActionNone()
 	{
@@ -1634,22 +1579,13 @@ class FRHIBuffer : public FRHIViewableResource
 	, public RHIValidation::FBufferResource
 #endif
 {
+protected:
+	FRHIBuffer() = delete;
+
+	/** Initialization constructor. Should only be called by platform RHI implementations. */
+	RHI_API FRHIBuffer(const FRHIBufferCreateDesc& CreateDesc);
+
 public:
-	/** Initialization constructor. */
-	FRHIBuffer(const FRHIBufferCreateDesc& InCreateDesc)
-		: FRHIViewableResource(RRT_Buffer, InCreateDesc.InitialState)
-		, Desc(InCreateDesc)
-	{
-#if RHI_ENABLE_RESOURCE_INFO
-		if (InCreateDesc.DebugName)
-		{
-			Name = InCreateDesc.DebugName;
-		}
-
-		SetOwnerName(InCreateDesc.OwnerName);
-#endif
-	}
-
 	const FRHIBufferDesc& GetDesc() const
 	{
 		return Desc;
@@ -1673,7 +1609,7 @@ public:
 		return Desc.Usage;
 	}
 
-	void SetName(const FName& InName)
+	void SetName(FName InName)
 	{
 		Name = InName;
 	}
@@ -1801,6 +1737,10 @@ struct FRHITextureDesc
 		Hash = HashCombine(Hash, GetTypeHash(Desc.ClearValue));
 		Hash = HashCombine(Hash, GetTypeHash(Desc.ExtData   ));
 		Hash = HashCombine(Hash, GetTypeHash(Desc.GPUMask.GetNative()));
+		Hash = HashCombine(Hash, GetTypeHash(Desc.AliasableFormats));
+		// Add BlockBytes to the hash computation to handle cases where PixelFormat changes at runtime (e.g., PF_SceneDepth).
+		// This ensures the hash correctly reflects changes in block size, preventing potential mismatches or incorrect caching when the pixel format varies dynamically.
+		Hash = HashCombine(Hash, GetTypeHash(GPixelFormats[Desc.Format].BlockBytes));
 		return Hash;
 	}
 
@@ -1818,7 +1758,8 @@ struct FRHITextureDesc
 			&& FastVRAMPercentage == Other.FastVRAMPercentage
 			&& ClearValue == Other.ClearValue
 			&& ExtData    == Other.ExtData
-			&& GPUMask    == Other.GPUMask;
+			&& GPUMask    == Other.GPUMask
+			&& AliasableFormats	== Other.AliasableFormats;
 	}
 
 	bool operator != (const FRHITextureDesc& Other) const
@@ -1841,6 +1782,7 @@ struct FRHITextureDesc
 		ExtData				= Other.ExtData;
 		FastVRAMPercentage	= Other.FastVRAMPercentage;
 		GPUMask				= Other.GPUMask;
+		AliasableFormats	= Other.AliasableFormats;
 
 		return *this;
 	}
@@ -1888,6 +1830,8 @@ struct FRHITextureDesc
 		// Remove UAV flag for textures that don't need it (some formats are incompatible).
 		Flags |= TexCreate_RenderTargetable;
 		Flags &= ~(TexCreate_UAV | TexCreate_ResolveTargetable | TexCreate_DepthStencilResolveTarget | TexCreate_Memoryless);
+
+		AliasableFormats.Empty();
 	}
 
 	/** Returns whether this descriptor conforms to requirements. */
@@ -1935,6 +1879,9 @@ struct FRHITextureDesc
 	/** Resource memory percentage which should be allocated onto fast VRAM (hint-only). (encoding into 8bits, 0..255 -> 0%..100%) */
 	uint8 FastVRAMPercentage = 0xFF;
 
+	/** Array of pixel formats that this texture can alias to */
+	TArray<EPixelFormat, TInlineAllocator<1>> AliasableFormats;
+
 	/** Check the validity. */
 	static bool CheckValidity(const FRHITextureDesc& Desc, const TCHAR* Name)
 	{
@@ -1974,6 +1921,18 @@ private:
 using FRHITextureCreateInfo = FRHITextureDesc;
 
 extern RHI_API ERHIAccess RHIGetDefaultResourceState(ETextureCreateFlags InUsage, bool bInHasInitialData);
+
+enum class ERHITextureInitAction
+{
+	// Default for the RHI, data can be "undefined" after creation.
+	Default,
+
+	// Upload data from a provided FResourceBulkDataInterface. This data will be discarded after it's used.
+	BulkData,
+
+	// Caller will use FRHITextureInitializer to set the initial texture contents.
+	Initializer,
+};
 
 struct FRHITextureCreateDesc : public FRHITextureDesc
 {
@@ -2085,10 +2044,14 @@ struct FRHITextureCreateDesc : public FRHITextureDesc
 		, FResourceBulkDataInterface* InBulkData     = nullptr
 		)
 		: FRHITextureDesc(InDesc)
-		, InitialState   (InInitialState)
-		, DebugName      (InDebugName)
-		, BulkData       (InBulkData)
-	{}
+		, DebugName(InDebugName)
+		, InitialState(InInitialState)
+	{
+		if (InBulkData)
+		{
+			SetInitActionBulkData(InBulkData);
+		}
+	}
 
 	void CheckValidity() const
 	{
@@ -2111,27 +2074,76 @@ struct FRHITextureCreateDesc : public FRHITextureDesc
 	FRHITextureCreateDesc& SetDimension(ETextureDimension InDimension)         { Dimension = InDimension;                  return *this; }
 	FRHITextureCreateDesc& SetFormat(EPixelFormat InFormat)                    { Format = InFormat;                        return *this; }
 	FRHITextureCreateDesc& SetUAVFormat(EPixelFormat InUAVFormat)              { UAVFormat = InUAVFormat;                  return *this; }
-	FRHITextureCreateDesc& SetInitialState(ERHIAccess InInitialState)          { InitialState = InInitialState;            return *this; }
 	FRHITextureCreateDesc& SetDebugName(const TCHAR* InDebugName)              { DebugName = InDebugName;                  return *this; }
+	FRHITextureCreateDesc& SetInitialState(ERHIAccess InInitialState)          { InitialState = InInitialState;            return *this; }
+	FRHITextureCreateDesc& SetInitAction(ERHITextureInitAction InInitAction)   { InitAction = InInitAction;                return *this; }
 	FRHITextureCreateDesc& SetGPUMask(FRHIGPUMask InGPUMask)                   { GPUMask = InGPUMask;                      return *this; }
-	FRHITextureCreateDesc& SetBulkData(FResourceBulkDataInterface* InBulkData) { BulkData = InBulkData;                    return *this; }
-	FRHITextureCreateDesc& DetermineInititialState()                           { if (InitialState == ERHIAccess::Unknown) InitialState = RHIGetDefaultResourceState(Flags, BulkData != nullptr); return *this; }
-	FRHITextureCreateDesc& SetFastVRAMPercentage(float In)                     { FastVRAMPercentage = uint8(FMath::Clamp(In, 0.f, 1.0f) * 0xFF); return *this; }
-	FRHITextureCreateDesc& SetClassName(const FName& InClassName)			   { ClassName = InClassName;				   return *this; }
-	FRHITextureCreateDesc& SetOwnerName(const FName& InOwnerName)			   { OwnerName = InOwnerName;                  return *this; }
-	FName GetTraceClassName() const											   { const static FLazyName FRHITextureName(TEXT("FRHITexture")); return (ClassName == NAME_None) ? FRHITextureName : ClassName; }
+	FRHITextureCreateDesc& SetClassName(FName InClassName)			           { ClassName = InClassName;				   return *this; }
+	FRHITextureCreateDesc& SetOwnerName(FName InOwnerName)                     { OwnerName = InOwnerName;                  return *this; }
+	FRHITextureCreateDesc& AddAliasbleFormat(EPixelFormat InFormat)            { AliasableFormats.Add(InFormat);           return *this; }
 
-	/* The RHI access state that the resource will be created in. */
-	ERHIAccess InitialState = ERHIAccess::Unknown;
+	FRHITextureCreateDesc& SetFastVRAMPercentage(float InFastVRAMPercentage)
+	{
+		FastVRAMPercentage = uint8(FMath::Clamp(InFastVRAMPercentage, 0.f, 1.0f) * 0xFF);
+		return *this;
+	}
+
+	FRHITextureCreateDesc& DetermineInititialState()
+	{
+		if (InitialState == ERHIAccess::Unknown)
+		{
+			InitialState = RHIGetDefaultResourceState(Flags, BulkData != nullptr);
+		}
+		return *this;
+	}
+
+	FRHITextureCreateDesc& SetInitActionNone()
+	{
+		return SetInitAction(ERHITextureInitAction::Default);
+	}
+	FRHITextureCreateDesc& SetInitActionInitializer()
+	{
+		return SetInitAction(ERHITextureInitAction::Initializer);
+	}
+	FRHITextureCreateDesc& SetInitActionBulkData(FResourceBulkDataInterface* InBulkData)
+	{
+		BulkData = InBulkData;
+		return SetInitAction(ERHITextureInitAction::BulkData);
+	}
+
+	UE_DEPRECATED(5.6, "SetBulkData has been renamed to SetInitActionBulkData")
+	FRHITextureCreateDesc& SetBulkData(FResourceBulkDataInterface* InBulkData)
+	{
+		if (InBulkData)
+		{
+			SetInitActionBulkData(InBulkData);
+		}
+		return *this;
+	}
+
+	FName GetTraceClassName() const
+	{
+		const static FLazyName FRHITextureName(TEXT("FRHITexture"));
+		return (ClassName == NAME_None) ? FRHITextureName : ClassName;
+	}
 
 	/* A friendly name for the resource. */
 	const TCHAR* DebugName = nullptr;
 
+	/* The RHI access state that the resource will be created in. */
+	ERHIAccess InitialState = ERHIAccess::Unknown;
+
+	/* Tells how to initialize (or not) the texture's data. */
+	ERHITextureInitAction InitAction = ERHITextureInitAction::Default;
+
 	/* Optional initial data to fill the resource with. */
 	FResourceBulkDataInterface* BulkData = nullptr;
 
-	FName ClassName = NAME_None;	// The owner class of FRHITexture used for Insight asset metadata tracing
-	FName OwnerName = NAME_None;	// The owner name used for Insight asset metadata tracing
+	/* The owner class of FRHITexture used for Insight asset metadata tracing */
+	FName ClassName = NAME_None;
+
+	/* The owner name used for Insight asset metadata tracing */
+	FName OwnerName = NAME_None;
 };
 
 class FRHITexture : public FRHIViewableResource
@@ -2140,8 +2152,13 @@ class FRHITexture : public FRHIViewableResource
 #endif
 {
 protected:
+	FRHITexture() = delete;
+
 	/** Initialization constructor. Should only be called by platform RHI implementations. */
-	RHI_API FRHITexture(const FRHITextureCreateDesc& InDesc);
+	RHI_API FRHITexture(const FRHITextureCreateDesc& CreateDesc);
+
+	/** Constructor for texture references */
+	RHI_API FRHITexture(ERHIResourceType InResourceType);
 
 public:
 	/**
@@ -2280,7 +2297,7 @@ public:
 	/// 
 
 	/** sets the last time this texture was cached in a resource table. */
-	FORCEINLINE_DEBUGGABLE void SetLastRenderTime(float InLastRenderTime)
+	inline void SetLastRenderTime(float InLastRenderTime)
 	{
 		LastRenderTime.SetLastRenderTime(InLastRenderTime);
 	}
@@ -2345,14 +2362,7 @@ public:
 #endif
 
 private:
-
 	friend class FRHITextureReference;
-	/** Constructor for texture references */
-	FRHITexture(ERHIResourceType InResourceType)
-		: FRHIViewableResource(InResourceType, ERHIAccess::Unknown)
-	{
-		check(InResourceType == RRT_TextureReference);
-	}
 
 	FRHITextureDesc TextureDesc;
 
@@ -2363,6 +2373,7 @@ private:
 // Misc
 //
 
+#if (RHI_NEW_GPU_PROFILER == 0)
 class FRHITimestampCalibrationQuery : public FRHIResource
 {
 public:
@@ -2370,6 +2381,7 @@ public:
 	uint64 GPUMicroseconds[MAX_NUM_GPUS] = {};
 	uint64 CPUMicroseconds[MAX_NUM_GPUS] = {};
 };
+#endif
 
 class FRHIGPUFence : public FRHIResource
 {
@@ -2420,7 +2432,7 @@ public:
 	 */
 	virtual void Wait(FRHICommandListImmediate& RHICmdList, FRHIGPUMask GPUMask) const = 0;
 
-	const FName& GetFName() const { return FenceName; }
+	FName GetFName() const { return FenceName; }
 
 	FThreadSafeCounter NumPendingWriteCommands;
 
@@ -3298,6 +3310,30 @@ public:
 	}
 };
 
+inline ERHIDescriptorType RHIDescriptorTypeFromViewType(FRHIViewDesc::EViewType ViewType)
+{
+	switch (ViewType)
+	{
+	default:
+	case FRHIViewDesc::EViewType::BufferSRV:
+		return ERHIDescriptorType::BufferSRV;
+
+	case FRHIViewDesc::EViewType::BufferUAV:
+		return ERHIDescriptorType::BufferUAV;
+
+	case FRHIViewDesc::EViewType::TextureSRV:
+		return ERHIDescriptorType::TextureSRV;
+
+	case FRHIViewDesc::EViewType::TextureUAV:
+		return ERHIDescriptorType::TextureUAV;
+	}
+}
+
+inline ERHIDescriptorType RHIDescriptorTypeFromViewDesc(const FRHIViewDesc& InViewDesc)
+{
+	return RHIDescriptorTypeFromViewType(InViewDesc.Common.ViewType);
+}
+
 //
 // Ray tracing resources
 //
@@ -3319,15 +3355,6 @@ class FRHIRayTracingGeometry;
 */
 struct FRayTracingGeometryInstance
 {
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	FRayTracingGeometryInstance() = default;
-	FRayTracingGeometryInstance(const FRayTracingGeometryInstance&) = default;
-	FRayTracingGeometryInstance& operator=(const FRayTracingGeometryInstance&) = default;
-	FRayTracingGeometryInstance(FRayTracingGeometryInstance&&) = default;
-	FRayTracingGeometryInstance& operator=(FRayTracingGeometryInstance&&) = default;
-	~FRayTracingGeometryInstance() = default;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
 	FRHIRayTracingGeometry* GeometryRHI = nullptr;
 
 	int32 InstanceContributionToHitGroupIndex = INDEX_NONE;
@@ -3341,10 +3368,6 @@ struct FRayTracingGeometryInstance
 	int32 BaseInstanceSceneDataOffset = -1;
 	TArrayView<const uint32> InstanceSceneDataOffsets;
 
-	// Optional buffer that stores GPU transforms. Used instead of CPU-side transform data.
-	UE_DEPRECATED(5.5, "GPUTransformsSRV has been deprecated. GPU Scene should be used instead.")
-	FShaderResourceViewRHIRef GPUTransformsSRV = nullptr;
-
 	// Conservative number of instances. Some of the actual instances may be made inactive if GPU transforms are used.
 	// Must be less or equal to number of entries in Transforms view if CPU transform data is used.
 	uint32 NumTransforms = 0;
@@ -3357,16 +3380,15 @@ struct FRayTracingGeometryInstance
 	TArrayView<const uint32> UserData;
 
 	// Whether local bounds scale and center translation should be applied to the instance transform.
-	bool bApplyLocalBoundsTransform = false;
+	bool bApplyLocalBoundsTransform : 1 = false;
 	// Whether to increment UserData for each instance of this geometry (only applied when using DefaultUserData)
-	bool bIncrementUserDataPerInstance = false;
+	bool bIncrementUserDataPerInstance : 1 = false;
+
+	bool bUsesLightingChannels : 1 = false;
 
 	// Mask that will be tested against one provided to TraceRay() in shader code.
 	// If binary AND of instance mask with ray mask is zero, then the instance is considered not intersected / invisible.
 	uint8 Mask = 0xFF;
-
-	UE_DEPRECATED(5.5, "Specify layer when adding instances to FRayTracingScene instead.")
-	uint8 LayerIndex = 0;
 
 	// Flags to control triangle back face culling, whether to allow any-hit shaders, etc.
 	ERayTracingInstanceFlags Flags = ERayTracingInstanceFlags::None;
@@ -3507,7 +3529,7 @@ public:
 };
 
 #if DO_CHECK
-FORCEINLINE bool operator==(const FRayTracingGeometryInitializer& LHS, const FRayTracingGeometryInitializer& RHS)
+inline bool operator==(const FRayTracingGeometryInitializer& LHS, const FRayTracingGeometryInitializer& RHS)
 {
 	// Can't compare LHS == RHS directly due to some members not having equality operators
 
@@ -3645,39 +3667,11 @@ struct FRayTracingShaderBindingTableInitializer
 
 struct FRayTracingSceneInitializer
 {
-	// Unique list of geometries referenced by all instances in this scene.
-	// Any referenced geometry is kept alive while the scene is alive.
-	UE_DEPRECATED(5.5, "ReferencedGeometries should be provided in FRayTracingSceneBuildParams.")
-	TArray<TRefCountPtr<FRHIRayTracingGeometry>> ReferencedGeometries;
-
-	UE_DEPRECATED(5.5, "No longer necessary.")
-	TArray<FRHIRayTracingGeometry*> PerInstanceGeometries;
-
-	// Exclusive prefix sum of `Instance.NumTransforms` for all instances in this scene. Used to emulate SV_InstanceID in hit shaders.
-	UE_DEPRECATED(5.5, "Providing BaseInstancePrefixSum is no longer necessary.")
-	TArray<uint32> BaseInstancePrefixSum;
-	// Exclusive prefix sum of instance geometry segments is used to calculate SBT record address from instance and segment indices.
-	UE_DEPRECATED(5.5, "Providing SegmentPrefixSum is no longer necessary.")
-	TArray<uint32> SegmentPrefixSum;
-
-	// Total flattened number of ray tracing geometry instances (a single FRayTracingGeometryInstance may represent many) per layer.
-	UE_DEPRECATED(5.5, "FRHIRayTracingScene layers are deprecated. Use MaxNumInstances and create one FRHIRayTracingScene per layer instead.")
-	TArray<uint32> NumNativeInstancesPerLayer;
-
 	// Maximum number of instances in this scene. Actual number of instances is specified in FRayTracingSceneBuildParams.
 	uint32 MaxNumInstances = 0;
 
 	UE_DEPRECATED(5.6, "Use FRayTracingShaderBindingTableInitializer instead.")
 	uint32 NumTotalSegments = 0;
-
-	UE_DEPRECATED(5.5, "Use FRayTracingShaderBindingTableInitializer instead.")
-	uint32 ShaderSlotsPerGeometrySegment = 1;
-
-	UE_DEPRECATED(5.5, "Use FRayTracingShaderBindingTableInitializer instead.")
-	uint32 NumCallableShaderSlots = 0;
-
-	UE_DEPRECATED(5.5, "Use FRayTracingShaderBindingTableInitializer instead.")
-	uint32 NumMissShaderSlots = 1;
 
 	// Defines whether data in this scene should persist between frames.
 	// Currently only single-frame lifetime is supported.
@@ -3694,8 +3688,6 @@ struct FRayTracingSceneInitializer
 	FRayTracingSceneInitializer& operator=(FRayTracingSceneInitializer&&) = default;
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 };
-
-using FRayTracingSceneInitializer2 UE_DEPRECATED(5.5, "Use FRayTracingSceneInitializer instead") = FRayTracingSceneInitializer;
 
 struct FRayTracingAccelerationStructureSize
 {
@@ -3763,22 +3755,104 @@ class FRHIRayTracingScene
 {
 public:
 	virtual const FRayTracingSceneInitializer& GetInitializer() const = 0;
+};
 
-	UE_DEPRECATED(5.5, "Use GetOrCreateInlineBufferSRV on the FRHIShaderBindingTable instead of the Scene")
-	virtual FRHIShaderResourceView* GetOrCreateMetadataBufferSRV(FRHICommandListImmediate& RHICmdList)
+struct FRayTracingClusterOperationSize
+{
+	uint64 ResultMaxSizeInBytes = 0;
+	uint64 ScratchSizeInBytes = 0;
+};
+
+enum class ERayTracingClusterOperationType : uint8
+{
+	MOVE,						// Moves CLAS, CLAS Templates, or Clustered BLAS
+	CLAS_BUILD,					// Builds CLAS from clusters of triangles
+	CLAS_BUILD_TEMPLATES,		// Builds CLAS templates from clusters of triangles
+	CLAS_INSTANTIATE_TEMPLATES,	// Instantiates CLAS templates
+	BLAS_BUILD					// Builds Clustered BLAS from CLAS
+};
+
+enum class ERayTracingClusterOperationMoveType : uint8
+{
+	BOTTOM_LEVEL,				// Moved objects are Clustered BLAS
+	CLUSTER_LEVEL,				// Moved objects are CLAS
+	TEMPLATE					// Moved objects are CLAS Templates
+};
+
+enum class ERayTracingClusterOperationMode : uint8
+{
+	IMPLICIT_DESTINATIONS,		// Provide total buffer space, driver places results within, returns VAs and actual sizes
+	EXPLICIT_DESTINATIONS,		// Provide individual target VAs, driver places them there, returns actual sizes
+	GET_SIZES					// Get minimum size per element
+};
+
+enum class ERayTracingClusterOperationFlags : uint8
+{
+	NONE = 0x0,
+	FAST_TRACE = 0x1,
+	FAST_BUILD = 0x2,
+	NO_OVERLAP = 0x4,
+	ALLOW_OMM = 0x8
+};
+ENUM_CLASS_FLAGS(ERayTracingClusterOperationFlags);
+
+struct FRayTracingClusterOperationMoveInitializer
+{
+	ERayTracingClusterOperationMoveType Type;
+	uint32 MaxBytes = 0;
+};
+
+struct FRayTracingClusterOperationCLASInitializer
+{
+	// Format of the CLAS vertices
+	EVertexElementType VertexFormat = VET_Float3;
+
+	// Index of the last geometry in a single CLAS
+	uint32 MaxGeometryIndex = 0;
+
+	// Maximum number of unique geometries in a single CLAS
+	uint32 MaxUniqueGeometryCount = 1;
+
+	// Maximum number of triangles in a single CLAS
+	uint32 MaxTriangleCount = 0;
+
+	// Maximum number of vertices in a single CLAS
+	uint32 MaxVertexCount = 0;
+
+	// Maximum number of triangles across all CLAS (of the current cluster operation)
+	uint32 MaxTotalTriangleCount = 0;
+
+	// Maximum number of vertices across all CLAS (of the current cluster operation)
+	uint32 MaxTotalVertexCount = 0;
+
+	// Minimum number of bits to be truncated in vertex positions across all CLAS (in the current cluster operation)
+	uint32 MinPositionTruncateBitCount = 0;
+};
+
+struct FRayTracingClusterOperationBLASInitializer
+{
+	// Maximum number of CLAS referenced by a single BLAS
+	uint32 MaxCLASPerBLASCount = 0;
+
+	// Maximum number of CLAS references across all BLAS (in the current cluster operation)
+	uint32 MaxTotalCLASCount = 0;
+};
+
+struct FRayTracingClusterOperationInitializer
+{
+	// Maximum number of acceleration structures (or templates) to build/instantiate/move
+	uint32 MaxResultCount = 0;
+
+	ERayTracingClusterOperationType Type;
+	ERayTracingClusterOperationMode Mode;
+	ERayTracingClusterOperationFlags Flags;
+
+	union
 	{
-		return nullptr;
-	}
-
-	UE_DEPRECATED(5.5, "FRHIRayTracingScene layers are deprecated. Create one FRHIRayTracingScene per layer instead.")
-	virtual uint32 GetLayerBufferOffset(uint32 LayerIndex) const
-	{
-		checkf(LayerIndex == 0, TEXT("FRHIRayTracingScene layers are deprecated. Create one FRHIRayTracingScene per layer instead."));
-		return 0;
-	}
-
-	UE_DEPRECATED(5.5, "Create standalone FRHIShaderBindingTable instead.")
-	virtual FRHIShaderBindingTable* FindOrCreateShaderBindingTable(const FRHIRayTracingPipelineState* Pipeline) = 0;
+		FRayTracingClusterOperationMoveInitializer Move;
+		FRayTracingClusterOperationCLASInitializer CLAS;
+		FRayTracingClusterOperationBLASInitializer BLAS;
+	} Operation;
 };
 
 class FRHIShaderBindingTable
@@ -4236,6 +4310,7 @@ public:
 	virtual bool NeedsAdvanceBackbuffer() { return false; };
 
 	// Called from RHI thread when the engine begins drawing to the viewport.
+	UE_DEPRECATED(5.7, "FRHICustomPresent::BeginDrawing is deprecated and never called.")
 	virtual void BeginDrawing() {};
 
 	// Called from RHI thread to perform custom present.
@@ -4244,15 +4319,7 @@ public:
 	// @return	true if native Present should be also be performed; false otherwise. If it returns
 	// true, then InOutSyncInterval could be modified to switch between VSync/NoVSync for the normal 
 	// Present.  Must match value previously returned by NeedsNativePresent for this frame.
-	virtual bool Present(IRHICommandContext& RHICmdContext, int32& InOutSyncInterval)
-	{
-	 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	 	return Present(InOutSyncInterval); 
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	 };
-
-	UE_DEPRECATED(5.5, "Please replace with Present(IRHICommandContext& RHICmdContext, int32& InOutSyncInterval).")
-	virtual bool Present(int32& InOutSyncInterval) { check(false); return true; };
+	virtual bool Present(IRHICommandContext& RHICmdContext, int32& InOutSyncInterval) { check(false); return true; };
 
 	// Called from RHI thread after native Present has been called
 	virtual void PostPresent() {};
@@ -4918,9 +4985,6 @@ public:
 	uint32 MaxAttributeSizeInBytes = 8; // sizeof FRayTracingIntersectionAttributes declared in RayTracingCommon.ush
 	uint32 MaxPayloadSizeInBytes = 24; // sizeof FDefaultPayload declared in RayTracingCommon.ush
 
-	UE_DEPRECATED(5.5, "Set bAllowHitGroupIndexing in FRayTracingShaderBindingTableInitializer.")
-	bool bAllowHitGroupIndexing = true;
-
 	// NOTE: GetTypeHash(const FRayTracingPipelineStateInitializer& Initializer) should also be updated when changing this function
 	bool operator==(const FRayTracingPipelineStateSignature& rhs) const
 	{
@@ -4929,10 +4993,7 @@ public:
 			&& RayGenHash == rhs.RayGenHash
 			&& MissHash == rhs.MissHash
 			&& HitGroupHash == rhs.HitGroupHash
-			&& CallableHash == rhs.CallableHash
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			&& bAllowHitGroupIndexing == rhs.bAllowHitGroupIndexing;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+			&& CallableHash == rhs.CallableHash;
 	}
 
 	friend uint32 GetTypeHash(const FRayTracingPipelineStateSignature& Initializer)
@@ -4942,25 +5003,13 @@ public:
 			GetTypeHash(Initializer.GetRayGenHash()) ^
 			GetTypeHash(Initializer.GetRayMissHash()) ^
 			GetTypeHash(Initializer.GetHitGroupHash()) ^
-			GetTypeHash(Initializer.GetCallableHash()) ^
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			GetTypeHash(Initializer.bAllowHitGroupIndexing);
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+			GetTypeHash(Initializer.GetCallableHash());
 	}
 
 	uint64 GetHitGroupHash() const { return HitGroupHash; }
 	uint64 GetRayGenHash()   const { return RayGenHash; }
 	uint64 GetRayMissHash()  const { return MissHash; }
 	uint64 GetCallableHash() const { return CallableHash; }
-
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	FRayTracingPipelineStateSignature() = default;
-	FRayTracingPipelineStateSignature(const FRayTracingPipelineStateSignature&) = default;
-	FRayTracingPipelineStateSignature& operator=(const FRayTracingPipelineStateSignature&) = default;
-	FRayTracingPipelineStateSignature(FRayTracingPipelineStateSignature&&) = default;
-	FRayTracingPipelineStateSignature& operator=(FRayTracingPipelineStateSignature&&) = default;
-	~FRayTracingPipelineStateSignature() = default;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 protected:
 
@@ -5561,7 +5610,7 @@ struct FRHITextureSRVCreateInfo
     /** Specify a dimension to use which overrides the default  */
     TOptional<ETextureDimension> DimensionOverride;
 
-	FORCEINLINE bool operator==(const FRHITextureSRVCreateInfo& Other)const
+	inline bool operator==(const FRHITextureSRVCreateInfo& Other)const
 	{
 		return (
 			Format == Other.Format &&
@@ -5574,7 +5623,7 @@ struct FRHITextureSRVCreateInfo
             DimensionOverride == Other.DimensionOverride);
 	}
 
-	FORCEINLINE bool operator!=(const FRHITextureSRVCreateInfo& Other)const
+	inline bool operator!=(const FRHITextureSRVCreateInfo& Other)const
 	{
 		return !(*this == Other);
 	}
@@ -5614,14 +5663,14 @@ public:
 		: MetaData(InMetaData)
 	{}
 
-	FORCEINLINE bool operator==(const FRHITextureUAVCreateInfo& Other)const
+	inline bool operator==(const FRHITextureUAVCreateInfo& Other)const
 	{
 		return Format == Other.Format && MipLevel == Other.MipLevel && MetaData == Other.MetaData &&
                 FirstArraySlice == Other.FirstArraySlice && NumArraySlices == Other.NumArraySlices &&
                 DimensionOverride == Other.DimensionOverride;
 	}
 
-	FORCEINLINE bool operator!=(const FRHITextureUAVCreateInfo& Other)const
+	inline bool operator!=(const FRHITextureUAVCreateInfo& Other)const
 	{
 		return !(*this == Other);
 	}
@@ -5665,7 +5714,7 @@ struct FRHIBufferSRVCreateInfo
 		, RayTracingScene(InRayTracingScene)
 	{}
 
-	FORCEINLINE bool operator==(const FRHIBufferSRVCreateInfo& Other)const
+	inline bool operator==(const FRHIBufferSRVCreateInfo& Other)const
 	{
 		return Format == Other.Format
 			&& StartOffsetBytes == Other.StartOffsetBytes
@@ -5673,7 +5722,7 @@ struct FRHIBufferSRVCreateInfo
 			&& RayTracingScene == Other.RayTracingScene;
 	}
 
-	FORCEINLINE bool operator!=(const FRHIBufferSRVCreateInfo& Other)const
+	inline bool operator!=(const FRHIBufferSRVCreateInfo& Other)const
 	{
 		return !(*this == Other);
 	}
@@ -5709,12 +5758,12 @@ struct FRHIBufferUAVCreateInfo
 		: Format(InFormat)
 	{}
 
-	FORCEINLINE bool operator==(const FRHIBufferUAVCreateInfo& Other)const
+	inline bool operator==(const FRHIBufferUAVCreateInfo& Other)const
 	{
 		return Format == Other.Format && bSupportsAtomicCounter == Other.bSupportsAtomicCounter && bSupportsAppendBuffer == Other.bSupportsAppendBuffer;
 	}
 
-	FORCEINLINE bool operator!=(const FRHIBufferUAVCreateInfo& Other)const
+	inline bool operator!=(const FRHIBufferUAVCreateInfo& Other)const
 	{
 		return !(*this == Other);
 	}
@@ -5768,7 +5817,7 @@ public:
 #else
 	void SetDebugName(FRHICommandListBase& RHICmdList, const TCHAR* DebugName) {}
 #endif
-	FORCEINLINE int32 NumItems() const
+	inline int32 NumItems() const
 	{
 		return UAVs.Num() + SRVs.Num();
 	}

@@ -178,8 +178,6 @@ bool Lumen::UseHardwareRayTracing(const FSceneViewFamily& ViewFamily)
 	return IsRayTracingEnabled(ViewFamily.GetShaderPlatform())
 		&& (LumenHardwareRayTracing::IsInlineSupported() || LumenHardwareRayTracing::IsRayGenSupported())
 		&& CVarLumenUseHardwareRayTracing.GetValueOnAnyThread() != 0
-		// HWRT does not support multiple views yet due to TLAS, but stereo views can be allowed as they reuse TLAS for View[0]
-		&& (ViewFamily.Views.Num() == 1 || (ViewFamily.Views.Num() == 2 && IStereoRendering::IsStereoEyeView(*ViewFamily.Views[0])))
 		&& ViewFamily.Views[0]->IsRayTracingAllowedForView();
 #else
 	return false;
@@ -199,7 +197,7 @@ bool LumenHardwareRayTracing::IsRayGenSupported()
 
 LumenHardwareRayTracing::EAvoidSelfIntersectionsMode LumenHardwareRayTracing::GetAvoidSelfIntersectionsMode()
 {
-	int32 Mode = CVarLumenRadiosityHardwareRayTracingAvoidSelfIntersections.GetValueOnRenderThread();
+	int32 Mode = CVarLumenRadiosityHardwareRayTracingAvoidSelfIntersections.GetValueOnAnyThread();
 
 	if (Mode == 3)
 	{
@@ -213,7 +211,7 @@ LumenHardwareRayTracing::EAvoidSelfIntersectionsMode LumenHardwareRayTracing::Ge
 
 bool LumenHardwareRayTracing::UseSurfaceCacheAlphaMasking()
 {
-	return CVarLumenHardwareRayTracingSurfaceCacheAlphaMasking.GetValueOnRenderThread() != 0;
+	return CVarLumenHardwareRayTracingSurfaceCacheAlphaMasking.GetValueOnAnyThread() != 0;
 }
 
 bool Lumen::IsUsingRayTracingLightingGrid(const FSceneViewFamily& ViewFamily, const FViewInfo& View, EDiffuseIndirectMethod DiffuseIndirectMethod)
@@ -338,7 +336,7 @@ bool Lumen::UseHardwareInlineRayTracing(const FSceneViewFamily& ViewFamily)
 bool LumenHardwareRayTracing::UseShaderExecutionReordering()
 {
 	// If current hardware suports it and user asked for it to be enabled
-	return GRHIGlobals.SupportsShaderExecutionReordering && CVarLumenHardwareRayTracingShaderExecutionReordering.GetValueOnRenderThread();
+	return GRHIGlobals.SupportsShaderExecutionReordering && CVarLumenHardwareRayTracingShaderExecutionReordering.GetValueOnAnyThread();
 }
 
 float LumenHardwareRayTracing::GetFarFieldBias()
@@ -451,10 +449,8 @@ void SetLumenHardwareRayTracingSharedParameters(
 	SharedParameters->ForwardLightStruct = View.ForwardLightingResources.ForwardLightUniformBuffer;
 
 	// Inline
-	// TODO: Do we still need to use View.GetPrimaryView()? And if so should it also be done when initializing RayTracingSceneMetadata?
-	checkf(View.VisibleRayTracingShaderBindingsFinalizeTask.IsCompleted(), TEXT("VisibleRayTracingShaderBindingsFinalizeTask must be completed before accessing Lumen HWRT data."));
-	SharedParameters->HitGroupData = View.GetPrimaryView()->LumenHardwareRayTracingHitDataBuffer ? GraphBuilder.CreateSRV(View.GetPrimaryView()->LumenHardwareRayTracingHitDataBuffer) : nullptr;
-	SharedParameters->LumenHardwareRayTracingUniformBuffer = View.GetPrimaryView()->LumenHardwareRayTracingUniformBuffer;
+	SharedParameters->HitGroupData = View.LumenHardwareRayTracingHitDataBuffer ? GraphBuilder.CreateSRV(View.LumenHardwareRayTracingHitDataBuffer) : nullptr;
+	SharedParameters->LumenHardwareRayTracingUniformBuffer = View.LumenHardwareRayTracingUniformBuffer;
 	SharedParameters->RayTracingSceneMetadata = View.InlineRayTracingBindingDataBuffer ? GraphBuilder.CreateSRV(View.InlineRayTracingBindingDataBuffer) : nullptr;
 	SharedParameters->RWInstanceHitCountBuffer = View.GetRayTracingInstanceHitCountUAV(GraphBuilder);
 	SharedParameters->NaniteRayTracing = Nanite::GRayTracingManager.GetUniformBuffer();

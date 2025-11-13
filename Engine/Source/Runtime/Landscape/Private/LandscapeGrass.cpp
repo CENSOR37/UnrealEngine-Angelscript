@@ -197,7 +197,10 @@ static FAutoConsoleVariableRef CVarUpdateAllOnRebuild(
 static TAutoConsoleVariable<int32> CVarRayTracingLandscapeGrass(
 	TEXT("r.RayTracing.Geometry.LandscapeGrass"),
 	0,
-	TEXT("Include landscapes grass in ray tracing effects (default = 1)"));
+	TEXT("Defines if landscape grass meshes are added to the ray tracing scene.\n")
+	TEXT(" 0: raytracing cached MDCs for landscape grass mesh are not created (default).\n")
+	TEXT(" 1: raytracing cached MDCs for landscape grass mesh are created and instances are added to the RayTracing scene (default).\n")
+	TEXT(" 2: landscape grass meshes are runtime culled from the RayTracing scene, but keeps the cached state for fast toggling."));
 
 const TCHAR* GGrassQualityLevelCVarName = TEXT("r.grass.DensityQualityLevel");
 const TCHAR* GGrassQualityLevelScalabilitySection = TEXT("ViewDistanceQuality");
@@ -914,7 +917,7 @@ bool ULandscapeComponent::CanRenderGrassMap() const
 	}
 
 	UMaterialInstance* MaterialInstance = GetMaterialInstanceCount(false) > 0 ? GetMaterialInstance(0) : nullptr;
-	FMaterialResource* MaterialResource = MaterialInstance != nullptr ? MaterialInstance->GetMaterialResource(ComponentWorld->GetFeatureLevel()) : nullptr;
+	FMaterialResource* MaterialResource = MaterialInstance != nullptr ? MaterialInstance->GetMaterialResource(GetFeatureLevelShaderPlatform_Checked(ComponentWorld->GetFeatureLevel())) : nullptr;
 
 	// Check we can render the material
 	if (MaterialResource == nullptr)
@@ -961,7 +964,7 @@ TArray<uint16> ULandscapeComponent::RenderWPOHeightmap(int32 LOD)
 	{
 		if (!CanRenderGrassMap())
 		{
-			GetMaterialInstance(0)->GetMaterialResource(GetWorld()->GetFeatureLevel())->FinishCompilation();
+			GetMaterialInstance(0)->GetMaterialResource(GetFeatureLevelShaderPlatform_Checked(GetWorld()->GetFeatureLevel()))->FinishCompilation();
 
 			if (!CanRenderGrassMap())
 			{
@@ -1026,11 +1029,6 @@ void ALandscapeProxy::UpdateGrassTypeSummary()
 	double ProxyMaxGrassCullDistance = 0.0;
 	for (ULandscapeComponent* Component : LandscapeComponents)
 	{
-		if (Component == nullptr)
-		{
-			continue;
-		}
-
 		double ComponentMaxGrassCullDistance;
 		int32 ComponentGrassVarietyCount = 0;
 		if (Component->GrassTypeSummary.bInvalid)
@@ -1255,6 +1253,7 @@ FGrassVariety::FGrassVariety()
 	, ScaleZ(1.0f, 1.0f)
 	, RandomRotation(true)
 	, AlignToSurface(true)
+	, bAlignToTriangleNormals(true)
 	, bUseLandscapeLightmap(false)
 	, bReceivesDecals(true)
 	, bAffectDistanceFieldLighting(false)
@@ -1738,7 +1737,7 @@ struct FGrassBuilderBase
 
 		DrawScale = Landscape->GetRootComponent()->GetRelativeScale3D();
 		DrawLoc = Landscape->GetActorLocation();
-		LandscapeSectionOffset = Landscape->LandscapeSectionOffset;
+		LandscapeSectionOffset = Landscape->GetSectionBase();
 
 		SectionBase = Component->GetSectionBase();
 		ComponentSizeQuads = Component->ComponentSizeQuads;
@@ -1825,6 +1824,7 @@ struct FAsyncGrassBuilder : public FGrassBuilderBase
 	bool bRandomRotation;
 	bool bRandomScale;
 	bool bAlignToSurface;
+	bool bAlignToTriangleNormals;
 	float PlacementJitter;
 	FRandomStream RandomStream;
 	FMatrix XForm;
@@ -1864,6 +1864,7 @@ struct FAsyncGrassBuilder : public FGrassBuilderBase
 		, bRandomRotation(GrassVariety.RandomRotation)
 		, bRandomScale(false)
 		, bAlignToSurface(GrassVariety.AlignToSurface)
+		, bAlignToTriangleNormals(GrassVariety.bAlignToTriangleNormals)
 		, PlacementJitter(GrassVariety.PlacementJitter)
 		, RandomStream(GrassInstancedStaticMeshComponent->InstancingRandomSeed)
 		, XForm(LandscapeToWorld * GrassInstancedStaticMeshComponent->GetComponentTransform().ToMatrixWithScale().Inverse())
@@ -2068,6 +2069,18 @@ struct FAsyncGrassBuilder : public FGrassBuilderBase
 		const FVector DefaultScale = GetDefaultScale();
 		float Div = 1.0f / float(SqrtMaxInstances);
 		TArray<FMatrix> InstanceTransforms;
+
+		auto ApplyNormalAlignmentTransform = [](const FVector& Normal, FMatrix& InOutXForm)
+			{
+				// Note: NewZ should never be perpendicular to Z axis, as it is constructed from a heightmap.
+				// Therefore it should never have a zero cross product with (0,-1,0)
+				const FVector NewZ = Normal * FMath::Sign(Normal.Z);
+				const FVector NewX = (FVector(0, -1, 0) ^ NewZ).GetSafeNormal();
+				const FVector NewY = NewZ ^ NewX;
+				const FMatrix Align = FMatrix(NewX, NewY, NewZ, FVector::ZeroVector);
+				InOutXForm = InOutXForm * Align;
+			};
+
 		if (HaltonBaseIndex)
 		{
 			if (Extent.X < 0)
@@ -2099,20 +2112,12 @@ struct FAsyncGrassBuilder : public FGrassBuilderBase
 				{
 					const FVector Scale = bRandomScale ? GetRandomScale(Weight) : DefaultScale;
 					const float Rot = bRandomRotation ? RandomStream.GetFraction() * 360.0f : 0.0f;
-					const FMatrix BaseXForm = FScaleRotationTranslationMatrix(Scale, FRotator(0.0f, Rot, 0.0f), FVector::ZeroVector);
-					FMatrix OutXForm;
+					FMatrix OutXForm = FScaleRotationTranslationMatrix(Scale, FRotator(0.0f, Rot, 0.0f), FVector::ZeroVector);
 					if (bAlignToSurface && !ComputedNormal.IsNearlyZero())
 					{
-						const FVector NewZ = ComputedNormal * FMath::Sign(ComputedNormal.Z);
-						const FVector NewX = (FVector(0, -1, 0) ^ NewZ).GetSafeNormal();
-						const FVector NewY = NewZ ^ NewX;
-						const FMatrix Align = FMatrix(NewX, NewY, NewZ, FVector::ZeroVector);
-						OutXForm = (BaseXForm * Align).ConcatTranslation(LocationWithHeight) * XForm;
+						ApplyNormalAlignmentTransform(ComputedNormal, OutXForm);
 					}
-					else
-					{
-						OutXForm = BaseXForm.ConcatTranslation(LocationWithHeight) * XForm;
-					}
+					OutXForm = OutXForm.ConcatTranslation(LocationWithHeight) * XForm;
 					InstanceTransforms.Add(OutXForm);
 				}
 			}
@@ -2123,6 +2128,8 @@ struct FAsyncGrassBuilder : public FGrassBuilderBase
 				for (int32 InstanceIndex = 0; InstanceIndex < InstanceTransforms.Num(); InstanceIndex++)
 				{
 					const FMatrix& OutXForm = InstanceTransforms[InstanceIndex];
+
+					// NOTE: the random fraction parameter is not used, but we keep it to avoid changing the deterministic random behavior
 					SetInstance(InstanceIndex, OutXForm, RandomStream.GetFraction());
 				}
 			}
@@ -2137,6 +2144,7 @@ struct FAsyncGrassBuilder : public FGrassBuilderBase
 			struct FInstanceLocal
 			{
 				FVector Pos;
+				FVector Normal;
 				bool bKeep;
 				float Weight;
 			};
@@ -2159,7 +2167,7 @@ struct FAsyncGrassBuilder : public FGrassBuilderBase
 
 						FInstanceLocal& Instance = Instances[InstanceIndex];
 						float Weight = 0.f;
-						SampleLandscapeAtLocationLocal(Location, Instance.Pos, Weight);
+						SampleLandscapeAtLocationLocal(Location, Instance.Pos, Weight, (bAlignToSurface && bAlignToTriangleNormals) ? &Instance.Normal : nullptr);
 						Instance.bKeep = (Weight > AllowedDensityRange.Min) && (Weight <= AllowedDensityRange.Max) 
 							&& (Weight >= RandomStream.GetFraction()) 
 							&& !IsExcluded(Instance.Pos);
@@ -2172,6 +2180,8 @@ struct FAsyncGrassBuilder : public FGrassBuilderBase
 					}
 				}
 			}
+			
+			// A second pass is necessary because we need derivatives to calculate the smooth grid-based normal
 			if (NumKept)
 			{
 				InstanceTransforms.AddUninitialized(NumKept);
@@ -2189,35 +2199,36 @@ struct FAsyncGrassBuilder : public FGrassBuilderBase
 							{
 								const FVector Scale = bRandomScale ? GetRandomScale(Instance.Weight) : DefaultScale;
 								const float Rot = bRandomRotation ? RandomStream.GetFraction() * 360.0f : 0.0f;
-								const FMatrix BaseXForm = FScaleRotationTranslationMatrix(Scale, FRotator(0.0f, Rot, 0.0f), FVector::ZeroVector);
-								FMatrix OutXForm;
+								FMatrix OutXForm = FScaleRotationTranslationMatrix(Scale, FRotator(0.0f, Rot, 0.0f), FVector::ZeroVector);
 								if (bAlignToSurface)
 								{
-									FVector PosX1 = xStart ? Instances[InstanceIndex - SqrtMaxInstances].Pos : Instance.Pos;
-									FVector PosX2 = (xStart + 1 < SqrtMaxInstances) ? Instances[InstanceIndex + SqrtMaxInstances].Pos : Instance.Pos;
-									FVector PosY1 = yStart ? Instances[InstanceIndex - 1].Pos : Instance.Pos;
-									FVector PosY2 = (yStart + 1 < SqrtMaxInstances) ? Instances[InstanceIndex + 1].Pos : Instance.Pos;
-
-									if (PosX1 != PosX2 && PosY1 != PosY2)
+									if (bAlignToTriangleNormals)
 									{
-										FVector NewZ = ((PosX1 - PosX2) ^ (PosY1 - PosY2)).GetSafeNormal();
-										NewZ *= FMath::Sign(NewZ.Z);
-
-										const FVector NewX = (FVector(0, -1, 0) ^ NewZ).GetSafeNormal();
-										const FVector NewY = NewZ ^ NewX;
-
-										FMatrix Align = FMatrix(NewX, NewY, NewZ, FVector::ZeroVector);
-										OutXForm = (BaseXForm * Align).ConcatTranslation(Instance.Pos) * XForm;
+										ApplyNormalAlignmentTransform(Instance.Normal, OutXForm);
 									}
 									else
 									{
-										OutXForm = BaseXForm.ConcatTranslation(Instance.Pos) * XForm;
+										// NOTE: This calculation of smooth normals uses jittered grid points to compute the derivatives.
+										// The jitter is generally ok, though may ocasionally result in a small delta that is sensitive to error.
+										// However, the grid may be at any resolution, so the derivative will be estimated from taking steps at that resolution.
+										// which may result in normals that don't match the local terrain well, especially for low resolution grids that take large steps.
+										FVector PosX1 = xStart ? Instances[InstanceIndex - SqrtMaxInstances].Pos : Instance.Pos;
+										FVector PosX2 = (xStart + 1 < SqrtMaxInstances) ? Instances[InstanceIndex + SqrtMaxInstances].Pos : Instance.Pos;
+										FVector PosY1 = yStart ? Instances[InstanceIndex - 1].Pos : Instance.Pos;
+										FVector PosY2 = (yStart + 1 < SqrtMaxInstances) ? Instances[InstanceIndex + 1].Pos : Instance.Pos;
+
+										// this only fails if your grid is 1x1, or if the jittered offsets of neighboring grids randomly intersected
+										// in either case, we can't align, so leave the grass transform alone
+										if (PosX1 != PosX2 && PosY1 != PosY2)
+										{
+											FVector Normal = ((PosX1 - PosX2) ^ (PosY1 - PosY2)).GetSafeNormal();
+											ApplyNormalAlignmentTransform(Normal, OutXForm);
+										}
 									}
 								}
-								else
-								{
-									OutXForm = BaseXForm.ConcatTranslation(Instance.Pos) * XForm;
-								}
+
+								// apply translation and outer transform
+								OutXForm = OutXForm.ConcatTranslation(Instance.Pos) * XForm;
 								InstanceTransforms[OutInstanceIndex] = OutXForm;
 								SetInstance(OutInstanceIndex++, OutXForm, RandomStream.GetFraction());
 							}
@@ -2320,19 +2331,19 @@ struct FAsyncGrassBuilder : public FGrassBuilderBase
 		// Compute normal
 		if (OutNormal)
 		{
-			const FVector P11((float)X1, (float)Y1, SampleHeight11);
-			const FVector P22((float)X2, (float)Y2, SampleHeight22);
+			const FVector P11 = FVector((float)X1, (float)Y1, SampleHeight11) * DrawScale;
+			const FVector P22 = FVector((float)X2, (float)Y2, SampleHeight22) * DrawScale;
 			
 			// Choose triangle and compute normal
 			if (LerpX > LerpY)
 			{
-				const FVector P21((float)X2, (float)Y1, SampleHeight21);
-				*OutNormal = (P11 != P21 && P22 != P21) ? FVector(((P22 - P21) ^ (P11 - P21)).GetSafeNormal()) : FVector::ZeroVector;
+				const FVector P21 = FVector((float)X2, (float)Y1, SampleHeight21) * DrawScale;
+				*OutNormal = (P11 != P21 && P22 != P21) ? FVector(((P22 - P21) ^ (P11 - P21)).GetSafeNormal()) : FVector::UpVector;
 			}
 			else 
 			{
-				const FVector P12((float)X1, (float)Y2, SampleHeight12);
-				*OutNormal = (P11 != P12 && P22 != P12) ? FVector(((P11 - P12) ^ (P22 - P12)).GetSafeNormal()) : FVector::ZeroVector;
+				const FVector P12 = FVector((float)X1, (float)Y2, SampleHeight12) * DrawScale;
+				*OutNormal = (P11 != P12 && P22 != P12) ? FVector(((P11 - P12) ^ (P22 - P12)).GetSafeNormal()) : FVector::UpVector;
 			}
 		}
 	}

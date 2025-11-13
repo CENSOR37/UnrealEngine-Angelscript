@@ -279,6 +279,11 @@
 #include "Engine/TimecodeProvider.h"
 #include "TargetReceipt.h"
 
+#include "AudioEditorSettings.h"
+#include "Settings/HomeScreenCommon.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(EditorEngine)
+
 DEFINE_LOG_CATEGORY_STATIC(LogEditor, Log, All);
 
 #define LOCTEXT_NAMESPACE "UnrealEd.Editor"
@@ -467,9 +472,21 @@ void FPreviewPlatformInfo::InternalSetFriendlyName()
 {
 	if (PreviewShaderPlatformFriendlyName.IsEmpty())
 	{
-		EShaderPlatform PreviewShaderPlatform = GetShaderPlatform();
-		EShaderPlatform MaxRHIFeatureLevelPlatform = GetFeatureLevelShaderPlatform(GMaxRHIFeatureLevel);
-		PreviewShaderPlatformFriendlyName = FDataDrivenShaderPlatformInfo::GetFriendlyName(bPreviewFeatureLevelActive ? PreviewShaderPlatform : MaxRHIFeatureLevelPlatform);
+		PreviewShaderPlatformFriendlyName = FDataDrivenShaderPlatformInfo::GetFriendlyName(GetShaderPlatform(), DeviceProfileName);
+	}
+}
+
+void FAssetReferenceFilterContext::AddReferencingAsset(const UObject* InReferencingAsset, FAssetData::ECreationFlags InCreationFlags, EAssetReferenceFilterProperties InProperties)
+{
+	if (InReferencingAsset != nullptr)
+	{
+		FAssetData ReferencingObjectData(InReferencingAsset, InCreationFlags);
+
+		ReferencingAssetInfo.Emplace(ReferencingObjectData, InProperties);
+
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		ReferencingAssets.Add(InReferencingAsset);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 }
 
@@ -485,15 +502,23 @@ void FAssetReferenceFilterContext::AddReferencingAsset(const FAssetData& InRefer
 	}
 }
 
+void FAssetReferenceFilterContext::AddReferencingAssets(TConstArrayView<UObject*> InReferencingAssets, FAssetData::ECreationFlags InCreationFlags, EAssetReferenceFilterProperties InProperties)
+{
+	for (const UObject* ReferencingAsset : InReferencingAssets)
+	{
+		AddReferencingAsset(ReferencingAsset, InCreationFlags, InProperties);
+	}
+}
+
 void FAssetReferenceFilterContext::AddReferencingAssets(const TArray<FAssetData>& InReferencingAssets, EAssetReferenceFilterProperties InProperties)
 {
 	for (const FAssetData& ReferencingAsset : InReferencingAssets)
 	{
-		AddReferencingAsset(ReferencingAsset);
+		AddReferencingAsset(ReferencingAsset, InProperties);
 	}
 }
 
-void FAssetReferenceFilterContext::AddReferencingAssetsFromPropertyHandle(const TSharedPtr<IPropertyHandle>& PropertyHandle)
+void FAssetReferenceFilterContext::AddReferencingAssetsFromPropertyHandle(const TSharedPtr<IPropertyHandle>& PropertyHandle, FAssetData::ECreationFlags InCreationFlags)
 {
 	if (!PropertyHandle.IsValid())
 	{
@@ -523,15 +548,7 @@ void FAssetReferenceFilterContext::AddReferencingAssetsFromPropertyHandle(const 
 
 	for (UObject* ReferencingObject : ReferencingObjects)
 	{
-		if (ReferencingObject)
-		{
-			FAssetData ReferencingObjectData(ReferencingObject);
-			ReferencingAssetInfo.Emplace(ReferencingObjectData, ReferencerProperties);
-			
-			PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			ReferencingAssets.Add(ReferencingObjectData);
-			PRAGMA_ENABLE_DEPRECATION_WARNINGS
-		}
+		AddReferencingAsset(ReferencingObject, InCreationFlags, ReferencerProperties);
 	}
 }
 
@@ -1257,6 +1274,7 @@ void UEditorEngine::Init(IEngineLoop* InEngineLoop)
 	FCoreUObjectDelegates::OnAssetLoaded.AddUObject(this, &UEditorEngine::OnAssetLoaded);
 	FWorldDelegates::LevelAddedToWorld.AddUObject(this, &UEditorEngine::OnLevelAddedToWorld);
 	FWorldDelegates::LevelRemovedFromWorld.AddUObject(this, &UEditorEngine::OnLevelRemovedFromWorld);
+	FWorldDelegates::OnSeamlessTravelTransition.AddUObject(this, &UEditorEngine::OnSeamlessTravelTransition);
 
 	IAssetRegistry::GetChecked().OnInMemoryAssetCreated().AddUObject(this, &UEditorEngine::OnAssetCreated);
 
@@ -1310,7 +1328,7 @@ void UEditorEngine::Init(IEngineLoop* InEngineLoop)
 	GEditor = this;
 	InitEditor(InEngineLoop);
 
-	LoadEditorFeatureLevel();
+	LoadEditorShaderPlatformPreview();
 
 
 	// Init transactioning.
@@ -1480,7 +1498,6 @@ void UEditorEngine::LoadDefaultEditorModules()
 			TEXT("AutomationWindow"),
 			TEXT("AutomationController"),
 			TEXT("DeviceManager"),
-			TEXT("ProfilerClient"),
 			TEXT("SessionFrontend"),
 			TEXT("LegacyProjectLauncher"),
 			TEXT("SettingsEditor"),
@@ -1518,7 +1535,9 @@ void UEditorEngine::LoadDefaultEditorModules()
 			TEXT("StructUtilsTestSuite"),
 			TEXT("MassEntityEditor"),
 			TEXT("SVGDistanceField"),
-			TEXT("DataHierarchyEditor")
+			TEXT("DataHierarchyEditor"),
+			TEXT("ToolWidgets"),
+			TEXT("UserAssetTagsEditor")
 		};
 
 	FScopedSlowTask ModuleSlowTask((float)UE_ARRAY_COUNT(ModuleNames));
@@ -1625,6 +1644,7 @@ void UEditorEngine::FinishDestroy()
 		FCoreUObjectDelegates::OnAssetLoaded.RemoveAll(this);
 		FWorldDelegates::LevelAddedToWorld.RemoveAll(this);
 		FWorldDelegates::LevelRemovedFromWorld.RemoveAll(this);
+		FWorldDelegates::OnSeamlessTravelTransition.RemoveAll(this);
 		GetMutableDefault<UEditorStyleSettings>()->OnSettingChanged().RemoveAll(this);
 
 		FAssetRegistryModule* AssetRegistryModule = FModuleManager::GetModulePtr<FAssetRegistryModule>("AssetRegistry");
@@ -2856,35 +2876,83 @@ UAudioComponent* UEditorEngine::GetPreviewAudioComponent()
 	return PreviewAudioComponent;
 }
 
-UAudioComponent* UEditorEngine::ResetPreviewAudioComponent( USoundBase* Sound, USoundNode* SoundNode )
+UAudioComponent* UEditorEngine::ResetPreviewAudioComponent(USoundBase* Sound, USoundNode* SoundNode)
 {
-	if (FAudioDevice* AudioDevice = GetMainAudioDeviceRaw())
+	if (PreviewSoundCue)
 	{
-		if (PreviewAudioComponent)
-		{
-			PreviewAudioComponent->Stop();
-		}
-		else
-		{
-			PreviewSoundCue = NewObject<USoundCue>();
-			// Set world to NULL as it will most likely become invalid in the next PIE/Simulate session and the
-			// component will be left with invalid pointer.
-			PreviewAudioComponent = FAudioDevice::CreateComponent(PreviewSoundCue);
-		}
+		PreviewSoundCue->FirstNode = nullptr;
+		PreviewSoundCue = nullptr;
+	}
 
-		check(PreviewAudioComponent);
-		// Mark as a preview component so the distance calculations can be ignored
-		PreviewAudioComponent->bPreviewComponent = true;
+	// The audio engine may be disabled
+	if (!UseSound())
+	{
+		return nullptr;
+	}
 
-		if (Sound)
+	// 1. Initialize & overwrite new component for previewing
+	if (PreviewAudioComponent)
+	{
+		PreviewAudioComponent->Stop();
+	}
+
+	if (Sound)
+	{
+		PreviewAudioComponent = FAudioDevice::CreateComponent(Sound);
+	}
+	else if (SoundNode)
+	{
+		PreviewSoundCue = NewObject<USoundCue>();
+		PreviewAudioComponent = FAudioDevice::CreateComponent(PreviewSoundCue);
+	}
+	else
+	{
+		PreviewAudioComponent = NewObject<UAudioComponent>();
+	}
+
+	check(PreviewAudioComponent);
+
+	// Mark as a preview component so the distance calculations is ignored
+	PreviewAudioComponent->bPreviewComponent = true;
+	PreviewAudioComponent->bIsPreviewSound = true;
+	PreviewAudioComponent->bAutoDestroy = false;
+	PreviewAudioComponent->bIsUISound = true;
+	PreviewAudioComponent->bAllowSpatialization = false;
+	PreviewAudioComponent->bReverb = false;
+	PreviewAudioComponent->bCenterChannelOnly = false;
+
+	PreviewAudioComponent->AudioDeviceID = INDEX_NONE;
+	if (FAudioDeviceManager* DeviceManager = GEngine->GetAudioDeviceManager())
+	{
+		if (FAudioDeviceHandle ActiveDevice = DeviceManager->GetActiveAudioDevice(); ActiveDevice.IsValid())
 		{
-			PreviewAudioComponent->Sound = Sound;
+			PreviewAudioComponent->AudioDeviceID = ActiveDevice->DeviceID;
 		}
-		else if (SoundNode)
+	}
+
+	if (Sound)
+	{
+		PreviewAudioComponent->Sound = Sound;
+	}
+	else if (SoundNode)
+	{
+		check(PreviewSoundCue);
+		PreviewSoundCue->FirstNode = SoundNode;
+		PreviewAudioComponent->Sound = PreviewSoundCue;
+		PreviewSoundCue->CacheAggregateValues();
+	}
+
+	// 2. Determine whether or not to apply submix behavior
+	{
+		const UAudioEditorSettings* AudioEditorSettings = GetDefault<UAudioEditorSettings>();
+		check(AudioEditorSettings);
+		PreviewAudioComponent->bIsDryPreviewPlayback = !AudioEditorSettings->bUseSubmixesForPreviewSound;
+		if (const USoundBase* PreviewSound = PreviewAudioComponent->Sound)
 		{
-			PreviewSoundCue->FirstNode = SoundNode;
-			PreviewAudioComponent->Sound = PreviewSoundCue;
-			PreviewSoundCue->CacheAggregateValues();
+			if (PreviewSound->EditorData.OverrideUseSubmixesOnPreview != EUseSubmixOnPreviewMode::UseEditorPreference)
+			{
+				PreviewAudioComponent->bIsDryPreviewPlayback = PreviewSound->EditorData.OverrideUseSubmixesOnPreview == EUseSubmixOnPreviewMode::PlayPreviewsWithoutSubmixes;
+			}
 		}
 	}
 
@@ -2895,14 +2963,7 @@ UAudioComponent* UEditorEngine::PlayPreviewSound(USoundBase* Sound,  USoundNode*
 {
 	if(UAudioComponent* AudioComponent = ResetPreviewAudioComponent(Sound, SoundNode))
 	{
-		AudioComponent->bAutoDestroy = false;
-		AudioComponent->bIsUISound = true;
-		AudioComponent->bAllowSpatialization = false;
-		AudioComponent->bReverb = false;
-		AudioComponent->bCenterChannelOnly = false;
-		AudioComponent->bIsPreviewSound = true;
 		AudioComponent->Play();
-
 		return AudioComponent;
 	}
 
@@ -2946,21 +3007,24 @@ bool UEditorEngine::CanPlayEditorSound() const
 
 void UEditorEngine::ClearPreviewComponents()
 {
-	if( PreviewAudioComponent )
+	if (PreviewAudioComponent)
 	{
 		PreviewAudioComponent->Stop();
 
-		// Just null out so they get GC'd
-		PreviewSoundCue->FirstNode = NULL;
-		PreviewSoundCue = NULL;
-		PreviewAudioComponent->Sound = NULL;
-		PreviewAudioComponent = NULL;
+		if (PreviewSoundCue)
+		{
+			PreviewSoundCue->FirstNode = nullptr;
+			PreviewSoundCue = nullptr;
+		}
+
+		PreviewAudioComponent->Sound = nullptr;
+		PreviewAudioComponent = nullptr;
 	}
 
 	if (PreviewMeshComp)
 	{
 		PreviewMeshComp->UnregisterComponent();
-		PreviewMeshComp = NULL;
+		PreviewMeshComp = nullptr;
 	}
 }
 
@@ -3939,7 +4003,7 @@ UBrushBuilder* UEditorEngine::FindBrushBuilder( UClass* BrushBuilderClass )
 	TArray< UBrushBuilder* > FoundBuilders;
 	UBrushBuilder* Builder = NULL;
 	// Search for the existing brush builder
-	if( ContainsObjectOfClass<UBrushBuilder>( BrushBuilders, BrushBuilderClass, true, &FoundBuilders ) )
+	if( ContainsObjectOfClass<UBrushBuilder>( BrushBuilders, BrushBuilderClass, EFindObjectFlags::ExactClass, &FoundBuilders ) )
 	{
 		// Should not be more than one of the same type
 		check( FoundBuilders.Num() == 1 );
@@ -4228,8 +4292,12 @@ void UEditorEngine::RunDeferredMarkForAddFiles(bool)
 
 				Info.bFireAndForget = true;
 				Info.bUseSuccessFailIcons = true;
-				Info.Hyperlink = FSimpleDelegate::CreateLambda([]() { ISourceControlWindowsModule::Get().ShowChangelistsTab(); });
-				Info.HyperlinkText = LOCTEXT("ViewChangesHyperlink", "View Changes");
+
+				if (SourceControlProvider.UsesChangelists() || SourceControlProvider.UsesUncontrolledChangelists())
+				{
+					Info.Hyperlink = FSimpleDelegate::CreateLambda([]() { ISourceControlWindowsModule::Get().ShowChangelistsTab(); });
+					Info.HyperlinkText = LOCTEXT("ViewChangesHyperlink", "View Changes");
+				}
 
 				Info.ButtonDetails.Emplace(
 					LOCTEXT("Dismiss", "Dismiss"),
@@ -4556,7 +4624,7 @@ void UEditorEngine::OnPreSaveWorld(UWorld* World, FObjectPreSaveContext ObjectSa
 	// Update cull distance volumes (and associated primitives).
 	World->UpdateCullDistanceVolumes();
 
-	const bool bAutosave = (ObjectSaveContext.GetSaveFlags() & SAVE_FromAutosave) != 0;
+	const bool bAutosave = ObjectSaveContext.IsFromAutoSave();
 	if (bAutosave)
 	{
 		// Temporarily flag packages saved under a PIE filename as PKG_PlayInEditor for serialization so loading
@@ -4634,7 +4702,7 @@ void UEditorEngine::OnPostSaveWorld(UWorld* World, FObjectPostSaveContext Object
 	if ( !IsRunningCommandlet() )
 	{
 		UPackage* WorldPackage = World->GetOutermost();
-		const bool bAutosave = (ObjectSaveContext.GetSaveFlags() & SAVE_FromAutosave) != 0;
+		const bool bAutosave = ObjectSaveContext.IsFromAutoSave();
 		if ( bAutosave )
 		{
 			// Restore original value of PKG_PlayInEditor if we changed it during PIE saving
@@ -5480,6 +5548,15 @@ void UEditorEngine::OnLevelRemovedFromWorld(ULevel* InLevel, UWorld* InWorld)
 	}
 }
 
+void UEditorEngine::OnSeamlessTravelTransition(UWorld* InWorld)
+{
+	if (InWorld->IsPlayInEditor())
+	{
+		EndTransaction();
+		SelectNone(true, true, false);
+	}
+}
+
 void UEditorEngine::UpdateRecentlyLoadedProjectFiles()
 {
 	if (FPaths::IsProjectFilePathSet())
@@ -5513,12 +5590,19 @@ void UEditorEngine::UpdateRecentlyLoadedProjectFiles()
 
 		GetMutableDefault<UEditorSettings>()->PostEditChange();
 		
-		FProjectEditorRecord::QueueUpdate(
-		[AbsoluteProjectPath](FProjectEditorRecord& InEditorRecords)
+		if (GIsEditor && !IsRunningCommandlet())
 		{
-			const TSharedPtr<FJsonObject>& Projects = InEditorRecords.FindOrAddProperty(FProjectEditorRecord::ProjectsProperty);
-			Projects->SetObjectField(AbsoluteProjectPath, FProjectEditorRecord::MakeDefaultProperties());
-		});
+			FProjectEditorRecord::QueueUpdate(
+			[AbsoluteProjectPath](FProjectEditorRecord& InEditorRecords)
+			{
+				const TSharedPtr<FJsonObject> Projects = InEditorRecords.FindOrAddProperty(FProjectEditorRecord::ProjectsProperty);
+
+				if(Projects.IsValid())
+				{
+					Projects->SetObjectField(AbsoluteProjectPath, FProjectEditorRecord::MakeDefaultProperties());
+				}
+			});
+		}
 	}
 }
 
@@ -5551,7 +5635,22 @@ void UEditorEngine::UpdateAutoLoadProject()
 		bShouldLoadRecentProjects = false;
 	}
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	GetMutableDefault<UEditorSettings>()->bLoadTheMostRecentlyLoadedProjectAtStartup = bShouldLoadRecentProjects;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	// Sync up the new LoadAtStartup setting with the old one
+	if (UClass* SettingsClass = FindObject<UClass>(nullptr, TEXT("/Script/MainFrame.HomeScreenSettings")))
+	{
+		UObject* DefaultObj = SettingsClass->GetDefaultObject();
+		FProperty* Prop = SettingsClass->FindPropertyByName("LoadAtStartup");
+		if (Prop && DefaultObj && Prop->IsA<FEnumProperty>())
+		{
+			FEnumProperty* AutoLoadProperty = CastFieldChecked<FEnumProperty>(Prop);
+			EAutoLoadProject Value = bShouldLoadRecentProjects ? EAutoLoadProject::LastProject : EAutoLoadProject::HomeScreen;
+			AutoLoadProperty->SetValue_InContainer(DefaultObj, &Value);
+		}
+	}
 
 #if PLATFORM_MAC
 	if ( !GIsBuildMachine )
@@ -6368,7 +6467,7 @@ void UEditorEngine::OnEffectivePreviewShaderPlatformChange()
 	}
 }
 
-static void SaveFeatureLevelAsDisabled(FPreviewPlatformInfo& PreviewPlatform)
+static void SaveShaderPlatformAsDisabled(FPreviewPlatformInfo& PreviewPlatform)
 {
 	auto* Settings = GetMutableDefault<UEditorPerProjectUserSettings>();
 
@@ -6413,7 +6512,7 @@ void UEditorEngine::SetPreviewPlatform(const FPreviewPlatformInfo& NewPreviewPla
 	PreviewPlatform = NewPreviewPlatform;
 
 	// Initially set preview as disabled in case it fails
-	SaveFeatureLevelAsDisabled(PreviewPlatform);
+	SaveShaderPlatformAsDisabled(PreviewPlatform);
 
 	// If we changed the preview platform, we need to update the material quality settings
 	if (bChangedPreviewShaderPlatform)
@@ -6505,7 +6604,7 @@ void UEditorEngine::SetPreviewPlatform(const FPreviewPlatformInfo& NewPreviewPla
 
 	if (bSaveSettings)
 	{
-		SaveEditorFeatureLevel();
+		SaveEditorShaderPlatformPreview();
 	}
 }
 
@@ -6564,7 +6663,7 @@ void UEditorEngine::ToggleFeatureLevelPreview()
 
 	GEditor->RedrawAllViewports();
 	
-	SaveEditorFeatureLevel();
+	SaveEditorShaderPlatformPreview();
 }
 
 bool UEditorEngine::IsFeatureLevelPreviewEnabled() const
@@ -6579,13 +6678,26 @@ bool UEditorEngine::IsFeatureLevelPreviewActive() const
 
 EShaderPlatform UEditorEngine::GetActiveShaderPlatform() const
 {
-	EShaderPlatform ActiveShaderPlatform = GShaderPlatformForFeatureLevel[GMaxRHIFeatureLevel];
 	if (PreviewPlatform.bPreviewFeatureLevelActive)
 	{
-		ActiveShaderPlatform = GShaderPlatformForFeatureLevel[PreviewPlatform.PreviewFeatureLevel];
+		return GShaderPlatformForFeatureLevel[PreviewPlatform.PreviewFeatureLevel];
 	}
+	else
+	{
+		return GMaxRHIShaderPlatform;
+	}
+}
 
-	return ActiveShaderPlatform;
+FText UEditorEngine::GetActiveShaderPlatformFriendlyName() const
+{
+	if (PreviewPlatform.bPreviewFeatureLevelActive)
+	{
+		return PreviewPlatform.GetFriendlyName();
+	}
+	else
+	{
+		return FDataDrivenShaderPlatformInfo::GetFriendlyName(GMaxRHIShaderPlatform);
+	}
 }
 
 ERHIFeatureLevel::Type UEditorEngine::GetActiveFeatureLevelPreviewType() const
@@ -6593,7 +6705,13 @@ ERHIFeatureLevel::Type UEditorEngine::GetActiveFeatureLevelPreviewType() const
 	return PreviewPlatform.bPreviewFeatureLevelActive ? PreviewPlatform.PreviewFeatureLevel : GMaxRHIFeatureLevel;
 }
 
+// Deprecated in 5.7
 void UEditorEngine::LoadEditorFeatureLevel()
+{
+	LoadEditorShaderPlatformPreview();
+}
+
+void UEditorEngine::LoadEditorShaderPlatformPreview()
 {
 	auto* Settings = GetMutableDefault<UEditorPerProjectUserSettings>();
 
@@ -6618,11 +6736,22 @@ void UEditorEngine::LoadEditorFeatureLevel()
 		{
 			PreviewShaderPlatformName = *(LexToString(GShaderPlatformForFeatureLevel[Settings->PreviewFeatureLevel]));
 		}
-		SetPreviewPlatform(FPreviewPlatformInfo((ERHIFeatureLevel::Type)Settings->PreviewFeatureLevel, ShaderPlatformToPreview, Settings->PreviewPlatformName, Settings->PreviewShaderFormatName, Settings->PreviewDeviceProfileName, Settings->bPreviewFeatureLevelActive, PreviewShaderPlatformName), false);
+		SetPreviewPlatform(FPreviewPlatformInfo(
+			(ERHIFeatureLevel::Type)Settings->PreviewFeatureLevel, 
+			ShaderPlatformToPreview, 
+			Settings->PreviewPlatformName, 
+			Settings->PreviewShaderFormatName, 
+			Settings->PreviewDeviceProfileName, 
+			Settings->bPreviewFeatureLevelActive, 
+			PreviewShaderPlatformName, 
+			FText(),
+			Settings->PreviewConstrainedAspectRatio,
+			Settings->PreviewSafeZones),
+			false);
 	}
 }
 
-void UEditorEngine::SaveEditorFeatureLevel()
+void UEditorEngine::SaveEditorShaderPlatformPreview()
 {
 	auto* Settings = GetMutableDefault<UEditorPerProjectUserSettings>();
 	Settings->PreviewFeatureLevel = (int32)PreviewPlatform.PreviewFeatureLevel;
@@ -6632,6 +6761,8 @@ void UEditorEngine::SaveEditorFeatureLevel()
 	Settings->bPreviewFeatureLevelWasDefault = (PreviewPlatform.PreviewFeatureLevel == GMaxRHIFeatureLevel);
 	Settings->PreviewDeviceProfileName = PreviewPlatform.DeviceProfileName;
 	Settings->PreviewShaderPlatformName = PreviewPlatform.PreviewShaderPlatformName;
+	Settings->PreviewConstrainedAspectRatio = PreviewPlatform.GetConstrainedAspectRatio();
+	Settings->PreviewSafeZones = PreviewPlatform.GetSafeZones();
 	Settings->PostEditChange();
 }
 

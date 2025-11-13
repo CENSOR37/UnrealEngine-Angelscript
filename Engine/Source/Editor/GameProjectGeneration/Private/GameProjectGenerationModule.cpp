@@ -18,6 +18,7 @@
 #include "Misc/Paths.h"
 #include "Misc/ScopedSlowTask.h"
 #include "SNewClassDialog.h"
+#include "SProjectBrowser.h"
 #include "SProjectDialog.h"
 #include "Styling/SlateBrush.h"
 #include "TemplateCategory.h"
@@ -65,6 +66,11 @@ TSharedRef<class SWidget> FGameProjectGenerationModule::CreateGameProjectDialog(
 TSharedRef<class SWidget> FGameProjectGenerationModule::CreateNewClassDialog(const UClass* InClass)
 {
 	return SNew(SNewClassDialog).Class(InClass);
+}
+
+TSharedRef<SWidget> FGameProjectGenerationModule::CreateProjectBrowser(bool bInShowHeaderBar, bool bInAllowScrolling)
+{
+	return SNew(SProjectBrowser).ShowHeaderBar(bInShowHeaderBar).AllowScrolling(bInAllowScrolling);
 }
 
 void FGameProjectGenerationModule::OpenAddCodeToProjectDialog(const FAddToProjectConfig& Config)
@@ -154,6 +160,16 @@ void FGameProjectGenerationModule::ClearSupportedTargetPlatforms()
 	GameProjectUtils::ClearSupportedTargetPlatforms();
 }
 
+bool FGameProjectGenerationModule::CreateProject(const FProjectInformation& InProjectInfo, FText& OutFailReason, FText& OutFailLog, TArray<FString>* OutCreatedFiles)
+{
+	return GameProjectUtils::CreateProject(InProjectInfo, OutFailReason, OutFailLog, OutCreatedFiles);
+}
+
+bool FGameProjectGenerationModule::OpenProject(const FString& InProjectFile, FText& OutFailReason)
+{
+	return GameProjectUtils::OpenProject(InProjectFile, OutFailReason);
+}
+
 void FGameProjectGenerationModule::LoadTemplateCategories()
 {
 	// Now discover and all data driven templates
@@ -166,7 +182,7 @@ void FGameProjectGenerationModule::LoadTemplateCategories()
 	TemplateRootFolders.Add(FPaths::EnterpriseDir() / TEXT("Templates"));
 
 	// allow plugins to define templates
-	TArray<TSharedRef<IPlugin>> Plugins = IPluginManager::Get().GetEnabledPlugins();
+	TArray<TSharedRef<IPlugin>> Plugins = IPluginManager::Get().GetDiscoveredPlugins();
 	for (const TSharedRef<IPlugin>& Plugin : Plugins)
 	{
 		FString PluginDirectory = Plugin->GetBaseDir();
@@ -205,8 +221,8 @@ void FGameProjectGenerationModule::LoadTemplateCategories()
 				TemplateCategory->Description = FLocalizedTemplateString::GetLocalizedText(Category.LocalizedDescriptions);
 				
 				const FName BrushName(*Category.Icon);
-				
-				FSlateDynamicImageBrush* Brush = new FSlateDynamicImageBrush(BrushName, FVector2D(300, 100));
+
+				TSharedPtr<FSlateDynamicImageBrush> Brush = MakeShared<FSlateDynamicImageBrush>(BrushName, FAppStyle::Get().GetVector("ProjectBrowser.MajorCategory.Size"));
 				Brush->OutlineSettings.CornerRadii = FVector4(4, 4, 4, 4);
 				Brush->OutlineSettings.RoundingType = ESlateBrushRoundingType::FixedRadius;
 				Brush->DrawAs = ESlateBrushDrawType::RoundedBox;

@@ -79,7 +79,7 @@ public:
 	virtual ~UTickableConstraint() {}
 
 	/** Returns the actual function that the tick function needs to evaluate. */
-	CONSTRAINTS_API virtual FConstraintTickFunction::ConstraintFunction GetFunction() const PURE_VIRTUAL(GetFunction, return {};);
+	virtual FConstraintTickFunction::ConstraintFunction GetFunction() const PURE_VIRTUAL(GetFunction, return {};);
 
 	/** Evaluates the constraint in a context where it's mot done thru the ConstraintTick's tick function. */
 	CONSTRAINTS_API virtual void Evaluate(bool bTickHandlesAlso = false) const;
@@ -92,22 +92,22 @@ public:
 	/** Get whether or not it's fully active, it's set to active and all pieces are set up,e.g. objects really exist that are being constrainted*/
 	CONSTRAINTS_API virtual bool IsFullyActive() const;
 	/** If true it contains objects bound to an external system, like sequencer so we don't do certain things, like remove constraints when they don't resolve*/
-	CONSTRAINTS_API virtual bool HasBoundObjects() const PURE_VIRTUAL(HasBoundObjects, return false;);
+	virtual bool HasBoundObjects() const PURE_VIRTUAL(HasBoundObjects, return false;);
 	/** Resolve the bound objects so that any object it references are resovled and correctly set up*/
-	CONSTRAINTS_API virtual void ResolveBoundObjects(FMovieSceneSequenceID LocalSequenceID, TSharedRef<UE::MovieScene::FSharedPlaybackState> SharedPlaybackState, UObject* SubObject = nullptr)  PURE_VIRTUAL(ResolveBoundObjects);
+	virtual void ResolveBoundObjects(FMovieSceneSequenceID LocalSequenceID, TSharedRef<UE::MovieScene::FSharedPlaybackState> SharedPlaybackState, UObject* SubObject = nullptr)  PURE_VIRTUAL(ResolveBoundObjects);
 
 	/** @todo document */
-	CONSTRAINTS_API virtual uint32 GetTargetHash() const PURE_VIRTUAL(GetTargetHash, return 0;);
+	virtual uint32 GetTargetHash() const PURE_VIRTUAL(GetTargetHash, return 0;);
 	/** Whether or not this object references this object. If it HasBoundObjects you should ResolveBoundObjects if you expect this to be up to date */
-	CONSTRAINTS_API virtual bool ReferencesObject(TWeakObjectPtr<UObject> InObject) const PURE_VIRTUAL(ReferencesObject, return false;);
+	virtual bool ReferencesObject(TWeakObjectPtr<UObject> InObject) const PURE_VIRTUAL(ReferencesObject, return false;);
 	/** Create duplicate with new Outer*/
 	CONSTRAINTS_API virtual UTickableConstraint* Duplicate(UObject* NewOuter) const;
 	/** Initialize and register the constraint with that world*/
-	CONSTRAINTS_API virtual void InitConstraint(UWorld * InWorld)  PURE_VIRTUAL(UTickableConstraint::InitConstraint);
+	virtual void InitConstraint(UWorld * InWorld)  PURE_VIRTUAL(UTickableConstraint::InitConstraint);
 	/** Teardown and unregister the constraint with that world*/
-	CONSTRAINTS_API virtual void TeardownConstraint(UWorld* InWorld)  PURE_VIRTUAL(UTickableConstraint::DeInitConstraint);
+	virtual void TeardownConstraint(UWorld* InWorld)  PURE_VIRTUAL(UTickableConstraint::DeInitConstraint);
 	/** */
-	CONSTRAINTS_API virtual void AddedToWorld(UWorld* InWorld) PURE_VIRTUAL(UTickableConstraint::AddedToWorld);
+	virtual void AddedToWorld(UWorld* InWorld) PURE_VIRTUAL(UTickableConstraint::AddedToWorld);
 	
 	/** Get Tick function in that world*/
 	CONSTRAINTS_API FConstraintTickFunction& GetTickFunction(UWorld* InWorld);
@@ -302,28 +302,25 @@ public:
 		const FName& InNameToTickAfter) const;
 
 	CONSTRAINTS_API void SetConstraintsDependencies(
-		const struct FGuid& InGuidToTickBefore,
-		const struct FGuid& InGuidToTickAfter) const;
+		const FGuid& InGuidToTickBefore,
+		const FGuid& InGuidToTickAfter) const;
 
 	/** Go through each constraint in order and evaluate and tick them*/
 	CONSTRAINTS_API void EvaluateAllConstraints() const;
 
 	/** when PIEing/Simulating it's possible that the constraint isn't in the active manager but still lives*/
+	UE_DEPRECATED(5.7, "Function is no longer needed.")
 	CONSTRAINTS_API bool DoesExistInAnyWorld(UTickableConstraint* InConstraint);
 
-	/** If static contraint created, we call this, which stores it to the manager/actor*/
+	UE_DEPRECATED(5.7, "Function is no longer needed.")
 	CONSTRAINTS_API void StaticConstraintCreated(UWorld* InWorld, UTickableConstraint* InConstraint);
+
+	/** If a static constraint is created, we call this, which stores it to the manager/actor*/
+	CONSTRAINTS_API void StaticConstraintCreated(UTickableConstraint* InConstraint);
 
 private:
 	/** Get the index of the given constraint's name. */
 	int32 GetConstraintIndex(const FName& InConstraintName) const;
-
-	/** Delegeate that's fired when a scene component is constrained, this is needed to make sure things like gizmo's get updated after the constraint tick happens*/
-	DECLARE_MULTICAST_DELEGATE_OneParam(FOnSceneComponentConstrained, USceneComponent* /*InSceneComponent*/);
-	FOnSceneComponentConstrained SceneComponentConstrained;
-
-	/** Delegate to trigger changes in the constraints manager. */
-	FConstraintsManagerNotifyDelegate NotifyDelegate;
 	
 	/** Find the existing Constraints Manager in World or create a new one. */
 	CONSTRAINTS_API UConstraintsManager* GetManager();
@@ -339,13 +336,14 @@ private:
 
 public:
 	/** Delegate that's fired when a scene component is constrained, this is needed to make sure things like gizmo's get updated after the constraint tick happens*/
-	FOnSceneComponentConstrained& OnSceneComponentConstrained() { return SceneComponentConstrained; }
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnSceneComponentConstrained, USceneComponent* /*InSceneComponent*/);
+	CONSTRAINTS_API static FOnSceneComponentConstrained& OnSceneComponentConstrained();
 
 	/** Delegate to trigger changes in the constraints manager. */
-	FConstraintsManagerNotifyDelegate& GetNotifyDelegate() { return NotifyDelegate; }
+	CONSTRAINTS_API static FConstraintsManagerNotifyDelegate& GetNotifyDelegate();
 
 	/** Notify from changes in the constraints manager. */
-	CONSTRAINTS_API void Notify(EConstraintsManagerNotifyType InNotifyType, UObject* InObject) const;
+	CONSTRAINTS_API static void Notify(EConstraintsManagerNotifyType InNotifyType, UObject* InObject);
 
 	/** Evaluation graph API. */
 	CONSTRAINTS_API void MarkConstraintForEvaluation(UTickableConstraint* InConstraint) const;

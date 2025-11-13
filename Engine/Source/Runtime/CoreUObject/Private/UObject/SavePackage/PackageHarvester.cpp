@@ -6,6 +6,7 @@
 #include "Cooker/CookDependency.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Misc/PackageAccessTracking.h"
+#include "Serialization/ArchiveSerializedPropertyChain.h"
 #include "UObject/OverridableManager.h"
 #include "UObject/PropertyPortFlags.h"
 #include "UObject/SavePackage/SaveContext.h"
@@ -15,6 +16,11 @@
 #include "UObject/UObjectSerializeContext.h"
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "VerseVM/VVMPackage.h"
+#endif
+
+#if WITH_EDITORONLY_DATA
+#include "UObject/Class.h"
+#include "UObject/InstanceDataObjectUtils.h"
 #endif
 
 EObjectMark GenerateMarksForObject(const UObject* InObject, FSaveContext& SaveContext)
@@ -233,6 +239,7 @@ FPackageHarvester::FExportScope::FExportScope(FPackageHarvester& InHarvester, co
 	: Harvester(InHarvester)
 	, PreviousExportHarvestingRealms(InHarvester.CurrentExportHarvestingRealms)
 	, bPreviousFilterEditorOnly(InHarvester.IsFilterEditorOnly())
+	, bPreviousSavingOptionalObject(InHarvester.IsSavingOptionalObject())
 {
 	check(!Harvester.HasAnyExportHarvestingRealms());
 	Harvester.CurrentExportDependencies = { InToProcess.Export, InToProcess.CellExport };
@@ -248,6 +255,16 @@ FPackageHarvester::FExportScope::FExportScope(FPackageHarvester& InHarvester, co
 		{
 			Harvester.SetFilterEditorOnly(false);
 		}
+
+		// when serializing for the harvester, and it's in the optional realm, mark the archive
+		// so serialize functions have the context
+		Harvester.SetSavingOptionalObject(true);
+
+		// We cannot serialize for the optional realm at the same time as we serialize for other realms because native
+		// serialize functions can change their behavior based on Ar.IsSavingOptionalObject, and the non-optional package 
+		// could pull in extra imports or FNames that client builds don't want. Currently we guarantee that the
+		// optional realm is serialized alone in FPackageHarvester::TryHarvestExport.
+		checkf(Harvester.CurrentExportHarvestingRealms.Num() == 1, TEXT("Expecting only 1 realm when it's optional - if this trips, we will have to manage marking 'AllowedInOptional' object/fname properties to not bloat things"));
 	}
 }
 
@@ -256,6 +273,7 @@ FPackageHarvester::FExportScope::~FExportScope()
 	Harvester.AppendCurrentExportDependencies();
 	Harvester.CurrentExportHarvestingRealms = PreviousExportHarvestingRealms;
 	Harvester.SetFilterEditorOnly(bPreviousFilterEditorOnly);
+	Harvester.SetSavingOptionalObject(bPreviousSavingOptionalObject);
 }
 
 FPackageHarvester::FIgnoreDependenciesScope::FIgnoreDependenciesScope(FPackageHarvester& InHarvester)
@@ -601,6 +619,14 @@ void FPackageHarvester::ProcessExport(const FExportWithContext& InProcessContext
 		*this << Template;
 	}
 
+	// Generate ObjectStatus workaround for `ClassGeneratedBy` property if set as a validation workaround for export archive that don't set `ArIgnoreClassGeneratedByRef`
+	if (UClass* ClassExport = Cast<UClass>(Export))
+	{
+#if WITH_EDITORONLY_DATA
+		SaveContext.GetCachedObjectStatus(ClassExport->ClassGeneratedBy);
+#endif
+	}
+
 	// Serialize the object or CDO
 	if (Export->HasAnyFlags(RF_ClassDefaultObject))
 	{
@@ -739,7 +765,7 @@ void FPackageHarvester::TryHarvestExportInternal(UObject* InObject, UE::SavePack
 		return;
 	}
 
-	HarvestExport(InObject);
+	HarvestExport(InObject, ObjectStatus);
 
 	// @todo: Remove this code once we know that the SubObjectsShadowSerialization works with SceneGraph and it is tested correctly.
 	// Objects that has overridable serialization enabled, needs to separately export their subobject independently of the property serializing it.
@@ -832,7 +858,7 @@ void FPackageHarvester::TryHarvestImport(TObjectPtr<UObject> InObject, UE::SaveP
 		return;
 	}
 
-	HarvestImport(InObject);
+	HarvestImport(InObject, ObjectStatus);
 	ProcessImport(InObject, ObjectStatus);
 }
 
@@ -925,6 +951,13 @@ void FPackageHarvester::ProcessImport(TObjectPtr<UObject> InObjPtr,
 		HarvestPackageHeaderName(ObjClass->GetFName());
 		HarvestPackageHeaderName(ObjClass->GetOuter()->GetFName());
 	}
+
+#if WITH_EDITORONLY_DATA
+	if (!SaveContext.IsCooking())
+	{
+		HarvestImportTypeHierarchyNames(InObject);
+	}
+#endif
 }
 
 FString FPackageHarvester::GetArchiveName() const
@@ -1037,7 +1070,7 @@ FArchive& FPackageHarvester::operator<<(Verse::VCell*& Cell)
 
 		Verse::FRunningContext Context = Verse::FRunningContextPromise{};
 		Verse::VPackage* VersePackage = Context.PackageForCell(Cell);
-		if (!Cell->GetCppClassInfo()->SerializeIdentity || VersePackage->GetUPackage() == SaveContext.GetPackage())
+		if (!Cell->GetCppClassInfo()->SerializeIdentity || VersePackage == nullptr || VersePackage->GetUPackage() == SaveContext.GetPackage())
 		{
 			HarvestCellExport(Cell);
 		}
@@ -1123,7 +1156,7 @@ FArchive& FPackageHarvester::operator<<(FSoftObjectPath& Value)
 
 		// Don't track as a soft reference to a package if this is a NeverCollect SoftObjectPath
 		ThreadContext.GetSerializationOptions(ReferencingPackageName, ReferencingPropertyName, CollectType, SerializeType, this);
-		if (CollectType != ESoftObjectPathCollectType::NeverCollect && CollectType != ESoftObjectPathCollectType::NonPackage)
+		if (UE::SoftObjectPath::IsCollectable(CollectType))
 		{
 #if WITH_EDITORONLY_DATA
 			// Don't track as a used-in-game soft reference to a package if this is an EditorOnly SoftObjectPath
@@ -1287,31 +1320,60 @@ void FPackageHarvester::HarvestSearchableName(TObjectPtr<UObject> TypeObject, FN
 		});
 }
 
-void FPackageHarvester::HarvestExport(UObject* InObject)
+void FPackageHarvester::HarvestExport(UObject* InObject, UE::SavePackageUtilities::FObjectStatus& ObjectStatus)
 {
 	bool bFromOptionalRef = CurrentExportDependencies.CurrentExport &&
 		CurrentExportDependencies.CurrentExport->GetClass()->HasAnyClassFlags(CLASS_Optional);
 	FTaggedExport TaggedExport(InObject, !DoesObjectNeedLoadForEditorGame(InObject), bFromOptionalRef);
 
-	ForEachExportHarvestingRealm([this, &TaggedExport, InObject](ESaveRealm HarvestingRealm)
+	ForEachExportHarvestingRealm([this, &TaggedExport, InObject, &ObjectStatus](ESaveRealm HarvestingRealm)
 		{
 			FHarvestedRealm& RealmData = SaveContext.GetHarvestedRealm(HarvestingRealm);
 			RealmData.AddExport(TaggedExport);
 			RealmData.GetNamesReferencedFromPackageHeader().Add(InObject->GetFName().GetDisplayIndex());
+			SetInstigatorFromProcessingStack(ObjectStatus, HarvestingRealm);
 		});
 	ExportsToProcess.Enqueue({ InObject, nullptr, CurrentExportHarvestingRealms });
 }
 
-void FPackageHarvester::HarvestImport(TObjectPtr<UObject> InObject)
+void FPackageHarvester::HarvestImport(TObjectPtr<UObject> InObject, UE::SavePackageUtilities::FObjectStatus& ObjectStatus)
 {
-	ForEachExportHarvestingRealm([this, InObject](ESaveRealm HarvestingRealm)
+	ForEachExportHarvestingRealm([this, InObject, &ObjectStatus](ESaveRealm HarvestingRealm)
 		{
 			SaveContext.GetHarvestedRealm(HarvestingRealm).AddImport(InObject);
 			if (CurrentExportDependencies.ProcessImportDepth == 0)
 			{
 				SaveContext.GetHarvestedRealm(HarvestingRealm).AddDirectImport(InObject);
 			}
+			SetInstigatorFromProcessingStack(ObjectStatus, HarvestingRealm);
 		});
+}
+
+void FPackageHarvester::SetInstigatorFromProcessingStack(UE::SavePackageUtilities::FObjectStatus& ObjectStatus,
+	ESaveRealm HarvestingRealm)
+{
+	using namespace UE::SavePackageUtilities;
+
+	FRealmInstigator& Instigator = ObjectStatus.RealmInstigator[(uint32)HarvestingRealm];
+	if (Instigator.Object)
+	{
+		return;
+	}
+
+	Instigator.Property = nullptr;
+	if (CurrentExportDependencies.CurrentExport)
+	{
+		Instigator.Object = CurrentExportDependencies.CurrentExport;
+		const FArchiveSerializedPropertyChain* PropertyChain = GetSerializedPropertyChain();
+		if (PropertyChain && PropertyChain->GetNumProperties() > 0)
+		{
+			Instigator.Property = PropertyChain->GetPropertyFromRoot(0);
+		}
+	}
+	else
+	{
+		Instigator.Object = SaveContext.GetPackage();
+	}
 }
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
@@ -1334,6 +1396,45 @@ void FPackageHarvester::HarvestCellImport(Verse::VCell* InCell)
 		{
 			SaveContext.GetHarvestedRealm(HarvestingRealm).AddCellImport(InCell);
 		});
+}
+#endif
+
+#if WITH_EDITORONLY_DATA
+// Harvests the names of an import Struct object's super type hierarchy (used in: FImportTypeHierarchy).
+void FPackageHarvester::HarvestImportTypeHierarchyNames(const UObject* Import)
+{
+	const UStruct* Struct = Cast<UStruct>(Import);
+	if (Struct)
+	{
+		// Only harvest names for types that can be used to create placeholders with.
+		// See comment in SavePackage2.cpp.
+		if (UE::CanCreatePropertyBagPlaceholderForType(Struct->GetClass(), Struct))
+		{
+			const UStruct* SuperStruct = Struct->GetSuperStruct();
+
+			while (SuperStruct && (SuperStruct != UObject::StaticClass()))
+			{
+				const UClass* SuperStructClass = SuperStruct->GetClass();
+				const UPackage* SuperStructPackage = SuperStruct->GetPackage();
+
+				FName TypeName = SuperStruct->GetFName();
+				FName PackageName = SuperStructPackage ? SuperStructPackage->GetFName() : NAME_None;
+
+				// This is the Class of the Struct, possible values are "Class", "VerseClass", "BlueprintGeneratedClass", "UserDefinedStruct", etc.
+				// We need to know the class of the Struct so we can create a placeholder type for it, when it is not available anymore (e.g., the type
+				// was removed).
+				FName ClassName = SuperStructClass ? SuperStructClass->GetFName() : NAME_None;
+				FName ClassPackageName = (SuperStructClass && SuperStructClass->GetPackage()) ? SuperStructClass->GetPackage()->GetFName() : NAME_None;
+
+				HarvestPackageHeaderName(TypeName);
+				HarvestPackageHeaderName(PackageName);
+				HarvestPackageHeaderName(ClassName);
+				HarvestPackageHeaderName(ClassPackageName);
+
+				SuperStruct = SuperStruct->GetSuperStruct();
+			}
+		}
+	}
 }
 #endif
 

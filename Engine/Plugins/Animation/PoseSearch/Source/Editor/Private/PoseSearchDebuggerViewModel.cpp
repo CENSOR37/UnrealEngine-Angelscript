@@ -43,15 +43,6 @@ const FTraceMotionMatchingStateMessage* FDebuggerViewModel::GetMotionMatchingSta
 	return nullptr;
 }
 
-const UPoseSearchDatabase* FDebuggerViewModel::GetCurrentDatabase() const
-{
-	if (const FTraceMotionMatchingStateMessage* State = GetMotionMatchingState())
-	{
-		return State->GetCurrentDatabase();
-	}
-	return nullptr;
-}
-
 int32 FDebuggerViewModel::GetNodesNum() const
 {
 	return MotionMatchingStates.Num();

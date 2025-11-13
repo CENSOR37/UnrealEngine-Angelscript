@@ -10,6 +10,8 @@
 #include "SceneInterface.h"
 #include "StaticMeshResources.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(BasicPointSetComponent)
+
 
 struct FBasicPointSetMeshBatchData
 {
@@ -27,7 +29,7 @@ public:
 	template <typename BasicPointSetComponent>
 	FBasicPointSetSceneProxy(BasicPointSetComponent* Component)
 		: FPrimitiveSceneProxy(Component),
-		MaterialRelevance(Component->GetMaterialRelevance(GetScene().GetFeatureLevel())),
+		MaterialRelevance(Component->GetMaterialRelevance(GetScene().GetShaderPlatform())),
 		VertexFactory(GetScene().GetFeatureLevel(), "FPointSetSceneProxy")
 	{
 		const int32 NumPointVertices = Component->NumElements() * 4;

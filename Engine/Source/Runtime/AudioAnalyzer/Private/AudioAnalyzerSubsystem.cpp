@@ -16,7 +16,7 @@ UAudioAnalyzerSubsystem::~UAudioAnalyzerSubsystem()
 {
 	if (TickerHandle.IsValid())
 	{
-		FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
+		FTSTicker::RemoveTicker(TickerHandle);
 		TickerHandle.Reset();
 	}
 	AudioAnalyzers.Reset();
@@ -38,11 +38,14 @@ bool UAudioAnalyzerSubsystem::Tick(float DeltaTime)
 	// Loop through all analyzers and if they're ready to analyze, do it
 	for (UAudioAnalyzer* Analyzer : AudioAnalyzers)
 	{
-		if (Analyzer->IsReadyForAnalysis())
+		if (Analyzer)
 		{
-			if (Analyzer->DoAnalysis())
+			if (Analyzer->IsReadyForAnalysis())
 			{
-				Analyzer->BroadcastResults();
+				if (Analyzer->DoAnalysis())
+				{
+					Analyzer->BroadcastResults();
+				}
 			}
 		}
 	}
@@ -80,7 +83,7 @@ void UAudioAnalyzerSubsystem::UnregisterAudioAnalyzer(UAudioAnalyzer* InAnalyzer
 	AudioAnalyzers.Remove(InAnalyzer);
 	if (AudioAnalyzers.IsEmpty() && TickerHandle.IsValid())
 	{
-		FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
+		FTSTicker::RemoveTicker(TickerHandle);
 		TickerHandle.Reset();
 	}
 }

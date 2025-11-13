@@ -4,12 +4,16 @@
 
 #if SUPPORT_INPUT_DEVICE_DEBUGGING
 
-#include "Framework/Application/SlateApplication.h"
-#include "GameFramework/InputDeviceProperties.h"
-#include "GameFramework/HUD.h"
-#include "Engine/Engine.h"
-#include "Engine/Canvas.h"
 #include "DrawDebugHelpers.h"
+#include "Engine/Canvas.h"
+#include "Engine/Engine.h"
+#include "Framework/Application/SlateApplication.h"
+#include "GameFramework/HUD.h"
+#include "GameFramework/InputDeviceProperties.h"
+
+#if WITH_EDITOR
+#include "Settings/LevelEditorPlaySettings.h"
+#endif
 
 FInputDeviceDebugTools::FInputDeviceDebugTools()
 {
@@ -17,6 +21,30 @@ FInputDeviceDebugTools::FInputDeviceDebugTools()
 	AHUD::OnShowDebugInfo.AddStatic(&FInputDeviceDebugTools::OnShowDebugInfo);
 #endif
 	AddConsoleCommands();
+
+#if WITH_EDITOR
+	if (ULevelEditorPlaySettings* Settings = GetMutableDefault<ULevelEditorPlaySettings>())
+	{
+		Settings->SimulatedDeviceMappingPolicyPostEditChange.AddLambda([]()
+		{
+			const ULevelEditorPlaySettings* EditorSettings = GetDefault<ULevelEditorPlaySettings>();
+			// Notify the device mapper that we have changed and have it re-map input devices
+			if (!EditorSettings->IsSimulateDeviceMappingPolicy())
+			{
+				// change it back to whatever the default project setting is
+				if (const UInputPlatformSettings* Settings = UInputPlatformSettings::Get())
+				{
+					IPlatformInputDeviceMapper::Get().HandleInputDevicePolicyChanged(Settings->DeviceMappingPolicy);
+				}
+			}
+			// If the policy is not invalid, then have the device mapper change to whatever it is now set to
+			else
+			{
+				IPlatformInputDeviceMapper::Get().HandleInputDevicePolicyChanged(EditorSettings->GetSimulatedDeviceMappingPolicy());
+			}
+		});
+	}
+#endif	// WITH_EDITOR
 }
 
 FInputDeviceDebugTools::~FInputDeviceDebugTools()
@@ -30,6 +58,13 @@ void FInputDeviceDebugTools::AddConsoleCommands()
 		TEXT("Input.ListAllHardwareDevices"),
 		TEXT("Log all the platform's currently available FHardwareDeviceIdentifier"),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateRaw(this, &FInputDeviceDebugTools::ListAllKnownHardwareDeviceIdentifier),
+		ECVF_Cheat
+	));
+
+	ConsoleCommands.Add(IConsoleManager::Get().RegisterConsoleCommand(
+		TEXT("Input.LogAllConnectedDevices"),
+		TEXT("Log all the platform's currently connected devices from the device mapper"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateRaw(this, &FInputDeviceDebugTools::LogAllConnectedDevices),
 		ECVF_Cheat
 	));
 }
@@ -251,6 +286,64 @@ void FInputDeviceDebugTools::ListAllKnownHardwareDeviceIdentifier(const TArray<F
 			UE_LOG(LogInputDeviceProperties, Log, TEXT("%s::%s"), *Device.InputClassName.ToString(), *Device.HardwareDeviceIdentifier.ToString());
 		}
 	}
+}
+
+void FInputDeviceDebugTools::LogAllConnectedDevices(const TArray<FString>& Args, UWorld* World)
+{
+	const UInputDeviceSubsystem* System = UInputDeviceSubsystem::Get();
+
+	if (!System)
+	{
+		UE_LOG(LogInput, Error, TEXT("[%hs] 'Input.LogAllConnectedDevices' command failed! Unable to find a valid UInputDeviceSubsystem!"), __func__);
+		return;
+	}
+
+	IPlatformInputDeviceMapper& DeviceMapper = IPlatformInputDeviceMapper::Get();
+
+	TArray<FPlatformUserId> AllUsers;
+	DeviceMapper.GetAllActiveUsers(OUT AllUsers);
+
+	// Info relevant to all platform users
+	const int32 NumUsers = DeviceMapper.GetAllActiveUsers(AllUsers);
+
+	FString LogMessage = FString::Printf(TEXT("Total number of active users: %d\n"), NumUsers);
+	
+	{
+		const EInputDeviceMappingPolicy MappingPolicy = IPlatformInputDeviceMapper::Get().GetCurrentDeviceMappingPolicy();
+		
+		auto PolicyToString = [](const EInputDeviceMappingPolicy Policy)-> FString
+		{
+			switch (Policy)
+			{
+			case EInputDeviceMappingPolicy::Invalid: return TEXT("Invalid");
+			case EInputDeviceMappingPolicy::UseManagedPlatformLogin: return TEXT("UseManagedPlatformLogin");
+			case EInputDeviceMappingPolicy::PrimaryUserSharesKeyboardAndFirstGamepad: return TEXT("PrimaryUserSharesKeyboardAndFirstGamepad");
+			case EInputDeviceMappingPolicy::CreateUniquePlatformUserForEachDevice: return TEXT("CreateUniquePlatformUserForEachDevice");
+			case EInputDeviceMappingPolicy::MapAllDevicesToPrimaryUser: return TEXT("MapAllDevicesToPrimaryUser");
+			}
+
+			return TEXT("Unknown EInputDeviceMappingPolicy");
+		};
+		
+		LogMessage.Append(FString::Printf(TEXT("Input Device Mapping Policy: %s\n"), *PolicyToString(MappingPolicy)));
+	}
+
+	for (const FPlatformUserId UserId : AllUsers)
+	{
+		TArray<FInputDeviceId> AllDevices;
+		const int32 NumDevices = DeviceMapper.GetAllInputDevicesForUser(UserId, OUT AllDevices);
+
+		LogMessage.Append(FString::Printf(TEXT("Platform User: %d\t\t %d devices\n"), UserId.GetInternalId(), AllDevices.Num()));
+
+		for (const FInputDeviceId DeviceId : AllDevices)
+		{
+			const FHardwareDeviceIdentifier DeviceData = System->GetInputDeviceHardwareIdentifier(DeviceId);
+
+			LogMessage.Append(FString::Printf(TEXT("\tInput Device Id: %d    Hardware Info: %s\n"), DeviceId.GetId(), *DeviceData.ToString()));
+		}
+	}
+
+	UE_LOG(LogInput, Log, TEXT("[%hs] Logging all connected input devices from 'Input.LogAllConnectedDevices' command... \n%s"), __func__, *LogMessage);
 }
 
 #endif	// SUPPORT_INPUT_DEVICE_DEBUGGING

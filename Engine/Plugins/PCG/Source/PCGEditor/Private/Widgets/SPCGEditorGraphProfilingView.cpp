@@ -7,6 +7,7 @@
 
 #include "PCGEditor.h"
 #include "PCGEditorGraph.h"
+#include "Managers/PCGEditorInspectionDataManager.h"
 #include "Nodes/PCGEditorGraphNode.h"
 
 #include "HAL/PlatformApplicationMisc.h"
@@ -217,7 +218,7 @@ SPCGEditorGraphProfilingView::~SPCGEditorGraphProfilingView()
 {
 	if (PCGEditorPtr.IsValid())
 	{
-		PCGEditorPtr.Pin()->OnInspectedStackChangedDelegate.RemoveAll(this);
+		PCGEditorPtr.Pin()->GetInspectionDataManager().OnInspectedStackChangedDelegate.RemoveAll(this);
 	}
 }
 
@@ -229,7 +230,7 @@ void SPCGEditorGraphProfilingView::Construct(const FArguments& InArgs, TSharedPt
 	if (PCGEditor)
 	{
 		PCGEditorGraph = PCGEditor->GetPCGEditorGraph();
-		PCGEditor->OnInspectedStackChangedDelegate.AddSP(this, &SPCGEditorGraphProfilingView::OnDebugStackChanged);
+		PCGEditor->GetInspectionDataManager().OnInspectedStackChangedDelegate.AddSP(this, &SPCGEditorGraphProfilingView::OnDebugStackChanged);
 	}
 
 	SortingColumn = PCGEditorGraphProfilingView::NAME_TotalTime;
@@ -801,7 +802,7 @@ void SPCGEditorGraphProfilingView::OnDebugStackChanged(const FPCGStack& InPCGSta
 
 IPCGGraphExecutionSource* SPCGEditorGraphProfilingView::GetExecutionSource() const
 {
-	return PCGEditorPtr.IsValid() ? PCGEditorPtr.Pin()->GetPCGComponentBeingInspected() : nullptr;
+	return PCGEditorPtr.IsValid() ? PCGEditorPtr.Pin()->GetPCGSourceBeingInspected() : nullptr;
 }
 
 TSharedRef<ITableRow> SPCGEditorGraphProfilingView::OnGenerateRow(PCGProfilingListViewItemPtr Item, const TSharedRef<STableViewBase>& OwnerTable) const

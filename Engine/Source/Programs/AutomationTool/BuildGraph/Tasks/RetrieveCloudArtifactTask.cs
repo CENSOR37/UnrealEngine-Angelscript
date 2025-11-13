@@ -17,6 +17,7 @@ using EpicGames.Horde.Commits;
 using EpicGames.Horde.Streams;
 using EpicGames.Serialization;
 using Microsoft.Extensions.Logging;
+using UnrealBuildBase;
 using UnrealBuildTool;
 
 #nullable enable
@@ -41,10 +42,10 @@ namespace AutomationTool.Tasks
 		public string? Commit { get; set; }
 
 		/// <summary>
-		/// Maximum commit for the artifact
+		/// Requires that the current synced commit is the same as the artifacts commit
 		/// </summary>
 		[TaskParameter(Optional = true)]
-		public string? MaxCommit { get; set; }
+		public bool? RequireMatchingCommit { get; set; }
 
 		/// <summary>
 		/// Name of the artifact
@@ -123,6 +124,11 @@ namespace AutomationTool.Tasks
 		/// </summary>
 		[TaskParameter(Optional = true)]
 		public bool BoostWorkers { get; set; } = false;
+
+		/// <summary>
+		/// Enable to create an Unreal Insights trace of the download process
+		/// </summary>
+		public bool EnableTracing { get; set; } = true;
 	}
 
 	/// <summary>
@@ -148,11 +154,6 @@ namespace AutomationTool.Tasks
 		/// <param name="tagNameToFileSet">Mapping from tag names to the set of files they include.</param>
 		public override async Task ExecuteAsync(JobContext job, HashSet<FileReference> buildProducts, Dictionary<string, HashSet<FileReference>> tagNameToFileSet)
 		{
-			if (!String.IsNullOrEmpty(_parameters.Commit) && !String.IsNullOrEmpty(_parameters.MaxCommit))
-			{
-				throw new AutomationException("Cannot specify both Commit and MaxCommit parameters for retrieving an artifact.");
-			}
-
 			string project = _parameters.Project.GetFileNameWithoutExtension();
 			FileReference? projectPath = _parameters.Project;
 			if (!File.Exists(_parameters.Project.FullName))
@@ -268,29 +269,28 @@ namespace AutomationTool.Tasks
 			}
 
 			// Get the current commit id
-			CommitId? minCommitId = null;
-			CommitId? maxCommitId = null;
-			if (!String.IsNullOrEmpty(_parameters.MaxCommit))
+			CommitId? requiredCommitId = null;
+			if (_parameters.RequireMatchingCommit.GetValueOrDefault(true))
 			{
-				maxCommitId = new CommitId(_parameters.MaxCommit);
-			}
-			else if (!String.IsNullOrEmpty(_parameters.Commit))
-			{
-				minCommitId = maxCommitId = new CommitId(_parameters.Commit);
-			}
-			else
-			{
-				try
+				// the commit needs to match, check the commit option or fallback to P4 in case it has not been specified
+				if (!String.IsNullOrEmpty(_parameters.Commit))
 				{
-					int change = CommandUtils.P4Env.Changelist;
-					if (change > 0)
-					{
-						minCommitId = maxCommitId = CommitId.FromPerforceChange(CommandUtils.P4Env.Changelist);
-					}
+					requiredCommitId = new CommitId(_parameters.Commit);
 				}
-				catch (AutomationException)
+				else
 				{
-					// not an error to run without p4
+					try
+					{
+						int change = CommandUtils.P4Env.Changelist;
+						if (change > 0)
+						{
+							requiredCommitId = CommitId.FromPerforceChange(CommandUtils.P4Env.Changelist);
+						}
+					}
+					catch (AutomationException)
+					{
+						// not an error to run without p4
+					}
 				}
 			}
 
@@ -311,27 +311,11 @@ namespace AutomationTool.Tasks
 			queryWriter.WriteString("$eq", CreateCloudArtifactTask.SanitizeBucketValue(streamId.ToString()));
 			queryWriter.EndObject();
 
-			if (maxCommitId != null)
+			if (requiredCommitId != null)
 			{
-				if (minCommitId == maxCommitId)
-				{
-					queryWriter.BeginObject("commit");
-					queryWriter.WriteString("$eq", maxCommitId.ToString());
-					queryWriter.EndObject();
-				}
-				else if (minCommitId != null)
-				{
-					queryWriter.BeginObject("commit");
-					queryWriter.WriteString("$lte", maxCommitId.ToString());
-					queryWriter.WriteString("$gte", minCommitId.ToString());
-					queryWriter.EndObject();
-				}
-				else
-				{
-					queryWriter.BeginObject("commit");
-					queryWriter.WriteString("$lte", maxCommitId.ToString());
-					queryWriter.EndObject();
-				}
+				queryWriter.BeginObject("commit");
+				queryWriter.WriteString("$eq", requiredCommitId.ToString());
+				queryWriter.EndObject();
 			}
 
 			if (name != null)
@@ -383,7 +367,14 @@ namespace AutomationTool.Tasks
 			CbObjectId artifact = artifactIds.First();
 			Logger.LogInformation("Found artifact {ArtifactId}", artifact);
 
-			BuildDownload.DownloadBuild(host, outputDir, ns, bucketId, artifact.ToString(), accessToken, allowMultipart: _parameters.AllowMultipart, assumeHttp2: String.Equals(httpVersion, "http2-only", StringComparison.OrdinalIgnoreCase), boostWorkers: _parameters.BoostWorkers);
+			FileReference? traceFile = null;
+			if (_parameters.EnableTracing)
+			{
+				// this is automatically uploaded as it's in the Saved folder
+				traceFile = FileReference.Combine(Unreal.RootDirectory, $"Engine/Programs/AutomationTool/Saved/Logs/build-download-{artifact}.utrace");
+			}
+
+			BuildDownload.DownloadBuild(host, outputDir, ns, bucketId, artifact.ToString(), accessToken, allowMultipart: _parameters.AllowMultipart, assumeHttp2: String.Equals(httpVersion, "http2-only", StringComparison.OrdinalIgnoreCase), boostWorkers: _parameters.BoostWorkers, traceFile: traceFile);
 		}
 
 		static HttpClient BuildHttpClient(string host, string ns, string bucketId, string accessToken)
@@ -457,15 +448,17 @@ namespace AutomationTool.Tasks
 
 	static class BuildDownload
 	{
-		public static void DownloadBuild(string host, DirectoryReference targetDir, string namespaceId, string bucketId, string buildId, string accessToken, bool allowMultipart = false, bool assumeHttp2 = false, bool boostWorkers = false)
+		public static void DownloadBuild(string host, DirectoryReference targetDir, string namespaceId, string bucketId, string buildId, string accessToken, bool allowMultipart = false, bool assumeHttp2 = false, bool boostWorkers = false, FileReference? traceFile = null)
 		{
 			FileInfo zenExe = new FileInfo("Engine/Binaries/Win64/zen.exe");
 
 			string http2Options = assumeHttp2 ? "--assume-http2" : "";
 			string boostWorkersOption = boostWorkers ? "--boost-workers" : "";
+			// trace file option needs to be passed before other arguments including the verbs
+			string traceOption = traceFile != null ? $"--tracefile={traceFile.FullName} " : "";
 			// pass the access token via environment variable to avoid showing it on the cli
 			string cmdline =
-				$"builds download --url {host} --namespace {namespaceId} --bucket {bucketId} --access-token-env UE-CloudDataCacheAccessToken --plain-progress --allow-multipart={allowMultipart} {http2Options} {boostWorkersOption} \"{targetDir}\" {buildId}";
+				$"{traceOption}builds download --url {host} --namespace {namespaceId} --bucket {bucketId} --access-token-env UE-CloudDataCacheAccessToken --plain-progress --allow-multipart={allowMultipart} {http2Options} {boostWorkersOption} \"{targetDir}\" {buildId}";
 			CommandUtils.RunAndLog(CommandUtils.CmdEnv, zenExe.FullName, cmdline, Options: CommandUtils.ERunOptions.Default,
 				EnvVars: new Dictionary<string, string> { { "UE-CloudDataCacheAccessToken", accessToken } });
 		}

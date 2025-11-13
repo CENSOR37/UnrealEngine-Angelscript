@@ -9,7 +9,7 @@ struct FJsonNull
 {
 };
 
-FORCEINLINE const TCHAR* LexToString(FJsonNull)
+inline const TCHAR* LexToString(FJsonNull)
 {
 	return TEXT("null");
 }
@@ -23,14 +23,14 @@ struct FJsonFragment
 	FString FragmentString;
 };
 
-FORCEINLINE const TCHAR* LexToString(const FJsonFragment& Fragment)
+inline const TCHAR* LexToString(const FJsonFragment& Fragment)
 {
 	if (Fragment.FragmentString.IsEmpty())
 		return LexToString(FJsonNull{});
 	return *Fragment.FragmentString;
 }
 
-FORCEINLINE FString LexToString(FJsonFragment&& Fragment)
+inline FString LexToString(FJsonFragment&& Fragment)
 {
 	if (Fragment.FragmentString.IsEmpty())
 		return LexToString(FJsonNull{});
@@ -245,38 +245,40 @@ inline void FAnalyticsEventAttribute::SwitchToJsonFragment()
 
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-
 /** Helper functions for MakeAnalyticsEventAttributeArray. */
 namespace ImplMakeAnalyticsEventAttributeArray
 {
-	/** Recursion terminator. Empty list. */
-	template <typename Allocator>
-	FORCEINLINE void MakeArray(TArray<FAnalyticsEventAttribute, Allocator>& Attrs)
-	{
-	}
-
-	/** Recursion terminator. Convert the key/value pair to analytics strings. */
+	// AddElement actually adds an element to the attributes array and is flagged no-inline so the array insert/value conversion
+	// code is generated once per type combination.
 	template <typename Allocator, typename KeyType, typename ValueType>
-	FORCEINLINE void MakeArray(TArray<FAnalyticsEventAttribute, Allocator>& Attrs, KeyType&& Key, ValueType&& Value)
+	FORCENOINLINE void AddElement(TArray<FAnalyticsEventAttribute, Allocator>& Attrs, const KeyType& Key, const ValueType& Value)
 	{
-		Attrs.Emplace(Forward<KeyType>(Key), Forward<ValueType>(Value));
+		static_assert(std::is_convertible_v<KeyType, FString>, "Keys must be convertible to `FString`!");
+		Attrs.Emplace(FString{Key}, Value);
 	}
 
-	/** recursively add the arguments to the array. */
-	template <typename Allocator, typename KeyType, typename ValueType, typename...ArgTypes>
-	FORCEINLINE void MakeArray(TArray<FAnalyticsEventAttribute, Allocator>& Attrs, KeyType&& Key, ValueType&& Value, ArgTypes&&...Args)
+	template <typename Allocator>
+    FORCEINLINE void MakeArray(TArray<FAnalyticsEventAttribute, Allocator>& Attrs)
+    {
+    }
+
+	// MakeArray is just a helper whose only purpose is to generate a sequence of AddElement calls and is meant to be always inlined.
+    template <typename Allocator, typename KeyType, typename ValueType, typename... RemainingArgTypes>
+    FORCEINLINE void MakeArray(TArray<FAnalyticsEventAttribute, Allocator>& Attrs, KeyType&& Key, ValueType&& Value, RemainingArgTypes&& ...RemainingArgs)
 	{
-		// pop off the top two args and recursively apply the rest.
-		Attrs.Emplace(Forward<KeyType>(Key), Forward<ValueType>(Value));
-		MakeArray(Attrs, Forward<ArgTypes>(Args)...);
+		static_assert(sizeof...(RemainingArgs) % 2 == 0, "Must pass an even number of arguments.");
+
+		// Decay here to decay string literals into const char*/const TCHAR* (losing the information about their length)
+		// to limit the number of unique instantiations of AddElement.
+		AddElement<Allocator, std::decay_t<KeyType>, std::decay_t<ValueType>>(Attrs, Forward<KeyType>(Key), Forward<ValueType>(Value));
+		MakeArray(Attrs, Forward<RemainingArgTypes>(RemainingArgs)...);
 	}
 }
 
 /** Helper to create an array of attributes using a single expression. Reserves the necessary space in advance. There must be an even number of arguments, one for each key/value pair. */
 template <typename Allocator = FDefaultAllocator, typename...ArgTypes>
-FORCEINLINE TArray<FAnalyticsEventAttribute, Allocator> MakeAnalyticsEventAttributeArray(ArgTypes&&...Args)
+inline TArray<FAnalyticsEventAttribute, Allocator> MakeAnalyticsEventAttributeArray(ArgTypes&&...Args)
 {
-	static_assert(sizeof...(Args) % 2 == 0, "Must pass an even number of arguments.");
 	TArray<FAnalyticsEventAttribute, Allocator> Attrs;
 	Attrs.Empty(sizeof...(Args) / 2);
 	ImplMakeAnalyticsEventAttributeArray::MakeArray(Attrs, Forward<ArgTypes>(Args)...);
@@ -285,9 +287,8 @@ FORCEINLINE TArray<FAnalyticsEventAttribute, Allocator> MakeAnalyticsEventAttrib
 
 /** Helper to append to an array of attributes using a single expression. Reserves the necessary space in advance. There must be an even number of arguments, one for each key/value pair. */
 template <typename Allocator = FDefaultAllocator, typename...ArgTypes>
-FORCEINLINE TArray<FAnalyticsEventAttribute, Allocator>& AppendAnalyticsEventAttributeArray(TArray<FAnalyticsEventAttribute, Allocator>& Attrs, ArgTypes&&...Args)
+inline TArray<FAnalyticsEventAttribute, Allocator>& AppendAnalyticsEventAttributeArray(TArray<FAnalyticsEventAttribute, Allocator>& Attrs, ArgTypes&&...Args)
 {
-	static_assert(sizeof...(Args) % 2 == 0, "Must pass an even number of arguments.");
 	Attrs.Reserve(Attrs.Num() + (sizeof...(Args) / 2));
 	ImplMakeAnalyticsEventAttributeArray::MakeArray(Attrs, Forward<ArgTypes>(Args)...);
 	return Attrs;

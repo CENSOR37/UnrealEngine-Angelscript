@@ -116,7 +116,7 @@ FORCEINLINE MTL::StoreAction GetConditionalMetalRTStoreAction(FMetalDevice& Devi
 	}	
 }
 
-FMetalStateCache::FMetalStateCache(FMetalDevice& MetalDevice, bool const bInImmediate)
+FMetalStateCache::FMetalStateCache(FMetalDevice& MetalDevice)
 : Device(MetalDevice)
 , DepthStore(MTL::StoreActionUnknown)
 , StencilStore(MTL::StoreActionUnknown)
@@ -136,7 +136,6 @@ FMetalStateCache::FMetalStateCache(FMetalDevice& MetalDevice, bool const bInImme
 , bIsRenderTargetActive(false)
 , bHasValidRenderTarget(false)
 , bHasValidColorTarget(false)
-, bImmediate(bInImmediate)
 {
 	FMemory::Memzero(Viewport);
 	FMemory::Memzero(Scissor);
@@ -176,6 +175,13 @@ FMetalStateCache::~FMetalStateCache()
 {
 	RenderPassDesc = nullptr;
 	
+	InternalResetStageBindings();
+	
+	VisibilityResults = nullptr;
+}
+
+void FMetalStateCache::InternalResetStageBindings()
+{
 	for (uint32 i = 0; i < MaxVertexElementCount; i++)
 	{
 		VertexBuffers[i].Buffer = nullptr;
@@ -186,37 +192,43 @@ FMetalStateCache::~FMetalStateCache()
 		VertexBuffers[i].Length = 0;
 		VertexBuffers[i].Offset = 0;
 	}
+	
 	for (uint32 Frequency = 0; Frequency < EMetalShaderStages::Num; Frequency++)
 	{
-		ShaderSamplers[Frequency].Bound = 0;
+		FMetalBufferBindings& StageBufferBindings = ShaderBuffers[Frequency];
+		FMetalSamplerBindings& StageSamplerBindings = ShaderSamplers[Frequency];
+		FMetalTextureBindings& StageTextureBindings = ShaderTextures[Frequency];
+		
+		StageBufferBindings.Bound = 0;
+		
 		for (uint32 i = 0; i < ML_MaxSamplers; i++)
 		{
-			ShaderSamplers[Frequency].Samplers[i] = nullptr;
+			StageSamplerBindings.Samplers[i] = nullptr;
 		}
 		for (uint32 i = 0; i < ML_MaxBuffers; i++)
 		{
-			BoundUniformBuffers[Frequency][i] = nullptr;
-			ShaderBuffers[Frequency].Buffers[i].Buffer = nullptr;
+			FMetalBufferBinding& CurrentBufferBinding = StageBufferBindings.Buffers[i];
+			
+			CurrentBufferBinding.Buffer = nullptr;
 #if METAL_RHI_RAYTRACING
-			ShaderBuffers[Frequency].Buffers[i].AccelerationStructure = nullptr;
+			CurrentBufferBinding.AccelerationStructure = nullptr;
 #endif
-			ShaderBuffers[Frequency].Buffers[i].Bytes = nullptr;
-			ShaderBuffers[Frequency].Buffers[i].Length = 0;
-			ShaderBuffers[Frequency].Buffers[i].ElementRowPitch = 0;
-			ShaderBuffers[Frequency].Buffers[i].Offset = 0;
-			ShaderBuffers[Frequency].Buffers[i].Usage = MTL::ResourceUsage(0);
-			ShaderBuffers[Frequency].Formats[i] = PF_Unknown;
+			CurrentBufferBinding.Bytes = nullptr;
+			CurrentBufferBinding.Length = 0;
+			CurrentBufferBinding.ElementRowPitch = 0;
+			CurrentBufferBinding.Offset = 0;
+			CurrentBufferBinding.Usage = MTL::ResourceUsage(0);
+			StageBufferBindings.Formats[i] = PF_Unknown;
 		}
 		ShaderBuffers[Frequency].Bound = 0;
+		
 		for (uint32 i = 0; i < ML_MaxTextures; i++)
 		{
-			ShaderTextures[Frequency].Textures[i] = nullptr;
-			ShaderTextures[Frequency].Usage[i] = MTL::ResourceUsage(0);
+			StageTextureBindings.Textures[i] = nullptr;
+			StageTextureBindings.Usage[i] = MTL::ResourceUsage(0);
 		}
-		ShaderTextures[Frequency].Bound = 0;
+		StageTextureBindings.Bound = 0;
 	}
-	
-	VisibilityResults = nullptr;
 }
 
 void FMetalStateCache::Reset()
@@ -233,54 +245,6 @@ void FMetalStateCache::Reset()
 	bIsRenderTargetActive = false;
 	bHasValidRenderTarget = false;
 	bHasValidColorTarget = false;
-	
-	FMemory::Memzero(DirtyUniformBuffers);
-	FMemory::Memzero(BoundUniformBuffers);
-	ActiveUniformBuffers.Empty();
-	
-	for (uint32 i = 0; i < MaxVertexElementCount; i++)
-	{
-		VertexBuffers[i].Buffer = nullptr;
-		VertexBuffers[i].Bytes = nullptr;
-#if METAL_RHI_RAYTRACING
-		VertexBuffers[i].AccelerationStructure = nullptr;
-#endif
-		VertexBuffers[i].Length = 0;
-		VertexBuffers[i].Offset = 0;
-	}
-	for (uint32 Frequency = 0; Frequency < EMetalShaderStages::Num; Frequency++)
-	{
-		ShaderSamplers[Frequency].Bound = 0;
-		for (uint32 i = 0; i < ML_MaxSamplers; i++)
-		{
-			ShaderSamplers[Frequency].Samplers[i] = nullptr;
-		}
-		for (uint32 i = 0; i < ML_MaxBuffers; i++)
-		{
-			ShaderBuffers[Frequency].Buffers[i].Buffer = nullptr;
-#if METAL_RHI_RAYTRACING
-			ShaderBuffers[Frequency].Buffers[i].AccelerationStructure = nullptr;
-#endif
-			ShaderBuffers[Frequency].Buffers[i].Bytes = nullptr;
-			ShaderBuffers[Frequency].Buffers[i].Length = 0;
-			ShaderBuffers[Frequency].Buffers[i].ElementRowPitch = 0;
-			ShaderBuffers[Frequency].Buffers[i].Offset = 0;
-			ShaderBuffers[Frequency].Formats[i] = PF_Unknown;
-		}
-		ShaderBuffers[Frequency].Bound = 0;
-		for (uint32 i = 0; i < ML_MaxTextures; i++)
-		{
-			ShaderTextures[Frequency].Textures[i] = nullptr;
-			ShaderTextures[Frequency].Usage[i] = MTL::ResourceUsage(0);
-		}
-		ShaderTextures[Frequency].Bound = 0;
-		
-#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-		HeapsUsedByStage[Frequency].Reset();
-		ROResourcesByStage[Frequency].Reset();
-		RWResourcesByStage[Frequency].Reset();
-#endif
-	}
 	
 	VisibilityResults = nullptr;
 	VisibilityMode = MTL::VisibilityResultModeDisabled;
@@ -316,6 +280,14 @@ void FMetalStateCache::Reset()
 	RasterBits = EMetalRenderFlagMask;
 	PipelineBits = EMetalPipelineFlagMask;
 	
+	FMemory::Memzero(DirtyUniformBuffers);
+	FMemory::Memzero(BoundUniformBuffers);
+	ActiveUniformBuffers.Empty();
+	
+	InternalResetStageBindings();
+	
+	SetRenderTargetsActive(false);
+	
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
 	if(GIsMetalInitialized)
 	{
@@ -341,6 +313,32 @@ void FMetalStateCache::Reset()
 		}
 	}
 #endif
+	
+	ResetBindings();
+}
+
+void FMetalStateCache::ResetBindings()
+{
+	if(GIsMetalInitialized)
+	{
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+		FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
+		
+		if(BindlessDescriptorManager->IsSupported())
+		{
+			DirtyUniformBuffers[EMetalShaderStages::Vertex] = 0xffffffff;
+			DirtyUniformBuffers[EMetalShaderStages::Pixel] = 0xffffffff;
+	#if PLATFORM_SUPPORTS_GEOMETRY_SHADERS
+			DirtyUniformBuffers[EMetalShaderStages::Geometry] = 0xffffffff;
+	#endif
+	#if PLATFORM_SUPPORTS_MESH_SHADERS
+			DirtyUniformBuffers[EMetalShaderStages::Mesh] = 0xffffffff;
+			DirtyUniformBuffers[EMetalShaderStages::Amplification] = 0xffffffff;
+	#endif
+		}
+#endif
+	}
+	SetRenderTargetsActive(false);
 }
 
 static bool MTLScissorRectEqual(MTL::ScissorRect const& Left, MTL::ScissorRect const& Right)
@@ -623,9 +621,18 @@ bool FMetalStateCache::SetRenderPassInfo(FRHIRenderPassInfo const& InRenderTarge
 					NewColorStore[RenderTargetIndex] = GetMetalRTStoreAction(Device, ERenderTargetStoreAction::EMultisampleResolve);
 					MTL::StoreAction FinalStoreAction = !bMemoryless && GRHIDeviceId > 2 ? MTL::StoreActionUnknown : NewColorStore[RenderTargetIndex];
 					FinalStoreAction = ConditionalOverrideStoreAction(FinalStoreAction, false, !!Surface.MSAATexture);
+					
+					MTL::Texture* resolveTexture = Surface.MSAAResolveTexture ? Surface.MSAAResolveTexture.get() : Surface.Texture.get();
+#if PLATFORM_IOS
+					if (Surface.MSAATexture->pixelFormat() == MTL::PixelFormatR32Float)
+					{
+						FinalStoreAction = MTL::StoreActionDontCare;
+						resolveTexture = nullptr;
+					}
+#endif
 					ColorAttachment->setStoreAction(FinalStoreAction);
 					
-					ColorAttachment->setResolveTexture(Surface.MSAAResolveTexture ? Surface.MSAAResolveTexture.get() : Surface.Texture.get());
+					ColorAttachment->setResolveTexture(resolveTexture);
 					SampleCount = Surface.MSAATexture->sampleCount();
 				}
 				else
@@ -656,8 +663,7 @@ bool FMetalStateCache::SetRenderPassInfo(FRHIRenderPassInfo const& InRenderTarge
 					ColorAttachment->setSlice(ArraySliceIndex);
 				}
 				
-				ColorAttachment->setLoadAction((Surface.Written || !bImmediate) ? GetMetalRTLoadAction(HighLevelLoadAction) : MTL::LoadActionClear);
-				FPlatformAtomics::InterlockedExchange(&Surface.Written, 1);
+				ColorAttachment->setLoadAction(GetMetalRTLoadAction(HighLevelLoadAction));
 				
 				bNeedsClear |= (ColorAttachment->loadAction() == MTL::LoadActionClear);
 				
@@ -768,42 +774,9 @@ bool FMetalStateCache::SetRenderPassInfo(FRHIRenderPassInfo const& InRenderTarge
 				}
             }
 
-			switch (DepthStencilPixelFormat)
+			if(DepthStencilPixelFormat == PF_X24_G8 || DepthStencilPixelFormat == PF_DepthStencil)
 			{
-				case PF_X24_G8:
-				case PF_DepthStencil:
-				case PF_D24:
-				{
-                    MTL::PixelFormat DepthStencilFormat = Surface.Texture ? (MTL::PixelFormat)Surface.Texture->pixelFormat() : MTL::PixelFormatInvalid;
-					
-					switch(DepthStencilFormat)
-					{
-						case MTL::PixelFormatDepth32Float:
-							StencilTexture =  nullptr;
-							break;
-						case MTL::PixelFormatStencil8:
-							StencilTexture = DepthTexture;
-							break;
-						case MTL::PixelFormatDepth32Float_Stencil8:
-							StencilTexture = DepthTexture;
-							break;
-#if PLATFORM_MAC
-						case MTL::PixelFormatDepth24Unorm_Stencil8:
-							StencilTexture = DepthTexture;
-							break;
-#endif
-						default:
-							break;
-					}
-					
-					break;
-				}
-				case PF_ShadowDepth:
-				{
-					break;
-				}
-				default:
-					break;
+				StencilTexture = DepthTexture;
 			}
 			
 			float DepthClearValue = 0.0f;
@@ -904,9 +877,9 @@ bool FMetalStateCache::SetRenderPassInfo(FRHIRenderPassInfo const& InRenderTarge
 			
             //if we're dealing with a samplecount mismatch we just bail on stencil entirely as stencil
             //doesn't have an autoresolve target to use.
-			
-			bool const bCombinedDepthStencilUsingDepth = (StencilTexture && StencilTexture->pixelFormat() != MTL::PixelFormatStencil8 && RenderPassInfo.DepthStencilRenderTarget.ExclusiveDepthStencil.IsUsingDepth());
+			bool const bCombinedDepthStencilUsingDepth =  RenderPassInfo.DepthStencilRenderTarget.ExclusiveDepthStencil.IsUsingDepth();
 			bool const bUsingStencil = RenderPassInfo.DepthStencilRenderTarget.ExclusiveDepthStencil.IsUsingStencil() || (bCombinedDepthStencilUsingDepth);
+			
 			if (StencilTexture && bUsingStencil)
 			{
                 MTL::RenderPassStencilAttachmentDescriptor* StencilAttachment = MTL::RenderPassStencilAttachmentDescriptor::alloc()->init();
@@ -1427,73 +1400,73 @@ void FMetalStateCache::SetShaderBuffer(
 	check(Frequency < EMetalShaderStages::Num);
 	check(Index < ML_MaxBuffers);
 	
-	if (ShaderBuffers[Frequency].Buffers[Index].Buffer != Buffer ||
-		ShaderBuffers[Frequency].Buffers[Index].Bytes != Bytes ||
-		ShaderBuffers[Frequency].Buffers[Index].Offset != Offset ||
-		ShaderBuffers[Frequency].Buffers[Index].Length != Length ||
-		ShaderBuffers[Frequency].Buffers[Index].ElementRowPitch != ElementRowPitch ||
-		!(ShaderBuffers[Frequency].Buffers[Index].Usage & Usage) ||
-		ShaderBuffers[Frequency].Formats[Index] != Format)
+	FMetalBufferBindings& StageBufferBindings = ShaderBuffers[Frequency]; 
+	FMetalBufferBinding& CurrentBufferBinding = StageBufferBindings.Buffers[Index];
+	
+	if (CurrentBufferBinding.Buffer != Buffer ||
+		CurrentBufferBinding.Bytes != Bytes ||
+		CurrentBufferBinding.Offset != Offset ||
+		CurrentBufferBinding.Length != Length ||
+		CurrentBufferBinding.ElementRowPitch != ElementRowPitch ||
+		CurrentBufferBinding.Usage != Usage ||
+		StageBufferBindings.Formats[Index] != Format)
 	{
-		ShaderBuffers[Frequency].Buffers[Index].Buffer = Buffer;
-		ShaderBuffers[Frequency].Buffers[Index].Bytes = Bytes;
+		CurrentBufferBinding.Buffer = Buffer;
+		CurrentBufferBinding.Bytes = Bytes;
 #if METAL_RHI_RAYTRACING
-		ShaderBuffers[Frequency].Buffers[Index].AccelerationStructure = nullptr;
+		CurrentBufferBinding.AccelerationStructure = nullptr;
 #endif
-		ShaderBuffers[Frequency].Buffers[Index].ReferencedResources = ReferencedResources;
-		ShaderBuffers[Frequency].Buffers[Index].Offset = Offset;
-		ShaderBuffers[Frequency].Buffers[Index].Length = Length;
-		ShaderBuffers[Frequency].Buffers[Index].ElementRowPitch = ElementRowPitch;
-		ShaderBuffers[Frequency].Buffers[Index].Usage = Usage;
+		CurrentBufferBinding.ReferencedResources = ReferencedResources;
+		CurrentBufferBinding.Offset = Offset;
+		CurrentBufferBinding.Length = Length;
+		CurrentBufferBinding.ElementRowPitch = ElementRowPitch;
+		CurrentBufferBinding.Usage = Usage;
 		
-		ShaderBuffers[Frequency].Formats[Index] = Format;
+		StageBufferBindings.Formats[Index] = Format;
 		
 		if (Buffer || Bytes)
 		{
-			ShaderBuffers[Frequency].Bound |= (1 << Index);
+			StageBufferBindings.Bound |= (1 << Index);
 		}
 		else
 		{
-			ShaderBuffers[Frequency].Bound &= ~(1 << Index);
+			StageBufferBindings.Bound &= ~(1 << Index);
 		}
 	}
 }
 
 #if METAL_RHI_RAYTRACING
-void FMetalStateCache::SetShaderBuffer(EMetalShaderStages const Frequency, MTL::AccelerationStructure* AccelerationStructure, NS::UInteger const Index, TArray<TTuple<MTL::Resource*, MTL::ResourceUsage>> ReferencedResources)
+void FMetalStateCache::SetShaderBuffer(EMetalShaderStages const Frequency, FMetalAccelerationStructure* AccelerationStructure, NS::UInteger const Index, TArray<TTuple<MTL::Resource*, MTL::ResourceUsage>> ReferencedResources)
 {
 	check(Frequency < EMetalShaderStages::Num);
 	check(Index < ML_MaxBuffers);
 
-	if (ShaderBuffers[Frequency].Buffers[Index].AccelerationStructure.GetPtr() != AccelerationStructure.GetPtr())
+	FMetalBufferBindings& StageBufferBindings = ShaderBuffers[Frequency]; 
+	FMetalBufferBinding& CurrentBufferBinding = StageBufferBindings.Buffers[Index];
+	
+	if (CurrentBufferBinding.AccelerationStructure != AccelerationStructure)
 	{
-		ShaderBuffers[Frequency].Buffers[Index].AccelerationStructure = AccelerationStructure;
-		ShaderBuffers[Frequency].Buffers[Index].Buffer = nullptr;
-		ShaderBuffers[Frequency].Buffers[Index].Bytes = nullptr;
-		ShaderBuffers[Frequency].Buffers[Index].ReferencedResources = ReferencedResources;
-		ShaderBuffers[Frequency].Buffers[Index].Offset = 0;
-		ShaderBuffers[Frequency].Buffers[Index].Length = 0;
-		ShaderBuffers[Frequency].Buffers[Index].Usage = MTL::ResourceUsage(0);
+		CurrentBufferBinding.AccelerationStructure = AccelerationStructure;
+		CurrentBufferBinding.Buffer = nullptr;
+		CurrentBufferBinding.Bytes = nullptr;
+		CurrentBufferBinding.ReferencedResources = ReferencedResources;
+		CurrentBufferBinding.Offset = 0;
+		CurrentBufferBinding.Length = 0;
+		CurrentBufferBinding.Usage = MTL::ResourceUsage(0);
 
-		ShaderBuffers[Frequency].Formats[Index] = PF_Unknown;
+		StageBufferBindings.Formats[Index] = PF_Unknown;
 
 		if (AccelerationStructure)
 		{
-			ShaderBuffers[Frequency].Bound |= (1 << Index);
+			StageBufferBindings.Bound |= (1 << Index);
 		}
 		else
 		{
-			ShaderBuffers[Frequency].Bound &= ~(1 << Index);
+			StageBufferBindings.Bound &= ~(1 << Index);
 		}
 	}
 }
 #endif // METAL_RHI_RAYTRACING
-
-static bool CanMakeTextureResidentViaHeaps(const MTL::Texture* Texture)
-{
-    return !(Texture->usage() & MTL::TextureUsageRenderTarget)
-        && !(Texture->usage() & MTL::TextureUsageShaderWrite);
-}
 
 #if METAL_USE_METAL_SHADER_CONVERTER
 
@@ -1527,8 +1500,10 @@ void FMetalStateCache::IRMakeSRVResident(EMetalShaderStages const Frequency, FMe
     switch (SRV->GetMetalType())
     {
         case FMetalResourceViewBase::EMetalType::Null:
-            checkf(false, TEXT("Attempt to bind a null SRV."));
-            break;
+		{
+			checkf(false, TEXT("Attempt to bind a null SRV."));
+			break;
+		}
             
         case FMetalResourceViewBase::EMetalType::TextureView:
         {
@@ -1537,26 +1512,22 @@ void FMetalStateCache::IRMakeSRVResident(EMetalShaderStages const Frequency, FMe
 			
 			break;
         }
-            
-            
         case FMetalResourceViewBase::EMetalType::BufferView:
         {
             auto const& View = SRV->GetBufferView();
 			CacheOrSkipResourceResidencyUpdate(View.Buffer->GetMTLBuffer(), Frequency, true);
 			
 			break;
-        }
-            
-            
-#if 0
+        }            
+#if METAL_RHI_RAYTRACING
         case FMetalResourceViewBase::EMetalType::AccelerationStructure:
         {
-            MTL::AccelerationStructure* AccelerationStructure = SRV->GetAccelerationStructure();
-            AddUsedResource(AccelerationStructure, MTL::ResourceUsageRead, SRV->ReferencedResources);
+            FMetalAccelerationStructure* AccelerationStructure = SRV->GetAccelerationStructure();
+			CacheOrSkipResourceResidencyUpdate(AccelerationStructure->GetIndirectArgumentBuffer()->GetMTLBuffer(), Frequency, true);
+			CacheOrSkipResourceResidencyUpdate(AccelerationStructure->GetAccelerationStructure().get(), Frequency, true);
 			
 			break;
         }
-		
 #endif
     };
 }
@@ -1619,12 +1590,6 @@ void FMetalStateCache::IRMakeUAVResident(EMetalShaderStages const Frequency, FMe
             checkNoEntry();
             break;
     }
-	
-	if (UAV->IsTexture())
-	{
-		// @TODO: this needs refactoring.
-		FPlatformAtomics::InterlockedExchange(&ResourceCast(UAV->GetTexture())->Written, 1);
-	}
 }
 
 void FMetalStateCache::IRMakeTextureResident(EMetalShaderStages const Frequency, MTL::Texture* Texture)
@@ -1637,61 +1602,12 @@ void FMetalStateCache::IRMakeTextureResident(EMetalShaderStages const Frequency,
 	}
 	else if (Texture->parentTexture())
 	{
-		CacheOrSkipResourceResidencyUpdate(Texture->parentTexture(), Frequency, true, CanMakeTextureResidentViaHeaps(Texture->parentTexture()));
+		CacheOrSkipResourceResidencyUpdate(Texture->parentTexture(), Frequency, true, true);
 	}
 	
 	{
-		CacheOrSkipResourceResidencyUpdate(Texture, Frequency, true, CanMakeTextureResidentViaHeaps(Texture));
+		CacheOrSkipResourceResidencyUpdate(Texture, Frequency, true, true);
 	}
-}
-
-void FMetalStateCache::IRForwardBindlessParameters(EMetalShaderStages const Frequency, TConstArrayView<FRHIShaderParameterResource> InBindlessParameters)
-{
-    FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
-
-    // Collect resources we need to map for this frame.
-    for (FRHIShaderParameterResource const& Parameter : InBindlessParameters)
-    {
-		if(Parameter.Type == FRHIShaderParameterResource::EType::UniformBuffer)
-		{
-			continue;
-		}
-		
-        const FRHIDescriptorHandle Handle = UE::RHICore::GetBindlessParameterHandle(Parameter);
-        if (Handle.IsValid())
-        {
-            if (Parameter.Type != FRHIShaderParameterResource::EType::Sampler)
-            {
-                switch (Parameter.Type)
-                {
-                    case FRHIShaderParameterResource::EType::Texture:
-                    {
-                        FRHITexture* Texture = static_cast<FRHITexture*>(Parameter.Resource);
-                        IRMakeTextureResident(Frequency, GetMetalSurfaceFromRHITexture(Texture)->Texture.get());
-                        break;
-                    }
-
-                    case FRHIShaderParameterResource::EType::ResourceView:
-                    {
-                        FMetalShaderResourceView* SRV = static_cast<FMetalShaderResourceView*>(Parameter.Resource);
-                        IRMakeSRVResident(Frequency, SRV);
-                        break;
-                    }
-
-                    case FRHIShaderParameterResource::EType::UnorderedAccessView:
-                    {
-                        FMetalUnorderedAccessView* UAV = static_cast<FMetalUnorderedAccessView*>(Parameter.Resource);
-                        IRMakeUAVResident(Frequency, UAV);
-                        break;
-                    }
-
-                    default:
-                        checkNoEntry();
-                        break;
-                }
-            }
-        }
-    }
 }
 
 void FMetalStateCache::IRBindPackedUniforms(EMetalShaderStages const Frequency, int32 Index, uint8 const* Bytes, const uint32 Size, FMetalBufferPtr& Buffer)
@@ -1789,28 +1705,30 @@ void FMetalStateCache::SetShaderResourceView(EMetalShaderStages ShaderStage, uin
 	{
 		switch (SRV->GetMetalType())
 		{
-		case FMetalResourceViewBase::EMetalType::Null:
-			checkf(false, TEXT("Attempt to bind a null SRV."));
-			break;
-
-		case FMetalResourceViewBase::EMetalType::TextureView:
-            {
-                SetShaderTexture(ShaderStage, SRV->GetTextureView().get(), BindIndex, MTL::ResourceUsage(MTL::ResourceUsageRead | MTL::ResourceUsageSample));
-            }
-			break;
-
-		case FMetalResourceViewBase::EMetalType::BufferView:
+			case FMetalResourceViewBase::EMetalType::Null:
+			{
+				checkf(false, TEXT("Attempt to bind a null SRV."));
+				break;
+			}
+			case FMetalResourceViewBase::EMetalType::TextureView:
+			{
+				SetShaderTexture(ShaderStage, SRV->GetTextureView().get(), BindIndex, MTL::ResourceUsage(MTL::ResourceUsageRead | MTL::ResourceUsageSample));
+				break;
+			}
+			case FMetalResourceViewBase::EMetalType::BufferView:
 			{
 				auto const& View = SRV->GetBufferView();
 				SetShaderBuffer(ShaderStage, View.Buffer, nullptr, View.Offset, View.Size, BindIndex, MTL::ResourceUsageRead);
+				break;
 			}
-			break;
-
-#if METAL_RHI_RAYTRACING
-		case FMetalResourceViewBase::EMetalType::AccelerationStructure:
-			SetShaderBuffer(ShaderStage, Buffer->GetAccelerationStructure(), BindIndex, SRV->ReferencedResources);
-			break;
-#endif
+			
+	#if METAL_RHI_RAYTRACING
+			case FMetalResourceViewBase::EMetalType::AccelerationStructure:
+			{
+				SetShaderBuffer(ShaderStage, SRV->GetAccelerationStructure(), BindIndex, SRV->ReferencedResources);
+				break;
+			}
+	#endif
 		}
 	}
 }
@@ -1824,46 +1742,40 @@ void FMetalStateCache::SetShaderUnorderedAccessView(EMetalShaderStages ShaderSta
 
 		switch (UAV->GetMetalType())
 		{
-		case FMetalResourceViewBase::EMetalType::Null:
-			checkf(false, TEXT("Attempt to bind a null UAV."));
-			break;
+			case FMetalResourceViewBase::EMetalType::Null:
+				checkf(false, TEXT("Attempt to bind a null UAV."));
+				break;
 
-		case FMetalResourceViewBase::EMetalType::TextureView:
-            {
-                SetShaderTexture(ShaderStage, UAV->GetTextureView().get(), BindIndex, Usage);
-            }
-			break;
-
-		case FMetalResourceViewBase::EMetalType::BufferView:
+			case FMetalResourceViewBase::EMetalType::TextureView:
+			{
+				SetShaderTexture(ShaderStage, UAV->GetTextureView().get(), BindIndex, Usage);
+				break;
+			}
+			case FMetalResourceViewBase::EMetalType::BufferView:
 			{
 				auto const& View = UAV->GetBufferView();
 				SetShaderBuffer(ShaderStage, View.Buffer, nullptr, View.Offset, View.Size, BindIndex, Usage);
+				break;
 			}
-			break;
-                
-        case FMetalResourceViewBase::EMetalType::TextureBufferBacked:
-            {
-                auto const& View = UAV->GetTextureBufferBacked();
-                uint32 BytesPerRow = View.Texture->bufferBytesPerRow();
-                uint32 ElementsPerRow = BytesPerRow / GPixelFormats[View.Format].BlockBytes;
-                
-                SetShaderBuffer(ShaderStage, View.Buffer, nullptr, View.Offset, View.Size,
-                                BindIndex, Usage, static_cast<EPixelFormat>(View.Format), ElementsPerRow);
-                SetShaderTexture(ShaderStage, View.Texture.get(), BindIndex, Usage);
-            }
-            break;
-
-#if METAL_RHI_RAYTRACING
-		case FMetalResourceViewBase::EMetalType::AccelerationStructure:
-			checkNoEntry(); // not implemented
-			break;
-#endif
-		}
-
-		if (UAV->IsTexture())
-		{
-			// @todo this needs refactoring.
-			FPlatformAtomics::InterlockedExchange(&ResourceCast(UAV->GetTexture())->Written, 1);
+			case FMetalResourceViewBase::EMetalType::TextureBufferBacked:
+			{
+				auto const& View = UAV->GetTextureBufferBacked();
+				uint32 BytesPerRow = View.Texture->bufferBytesPerRow();
+				uint32 ElementsPerRow = BytesPerRow / GPixelFormats[View.Format].BlockBytes;
+				
+				SetShaderBuffer(ShaderStage, View.Buffer, nullptr, View.Offset, View.Size,
+								BindIndex, Usage, static_cast<EPixelFormat>(View.Format), ElementsPerRow);
+				SetShaderTexture(ShaderStage, View.Texture.get(), BindIndex, Usage);
+				break;
+			}
+				
+	#if METAL_RHI_RAYTRACING
+			case FMetalResourceViewBase::EMetalType::AccelerationStructure:
+			{
+				checkNoEntry(); // not implemented
+				break;
+			}
+	#endif
 		}
 	}
 }
@@ -1875,90 +1787,83 @@ void FMetalStateCache::SetResourcesFromTables(ShaderType Shader, CrossCompiler::
 	
 	EMetalShaderStages Frequency = TranslateShaderStage(ShaderStage);
 
-	if (!Device.SupportsFeature(EMetalFeaturesIABs))
+	struct FUniformResourceBinder
 	{
-		struct FUniformResourceBinder
+		FMetalStateCache& StateCache;
+		EMetalShaderStages Frequency;
+
+		void SetUAV(FRHIUnorderedAccessView* UAV, uint8 Index)
 		{
-			FMetalStateCache& StateCache;
-			EMetalShaderStages Frequency;
-
-			void SetUAV(FRHIUnorderedAccessView* UAV, uint8 Index)
-			{
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-				if(IsMetalBindlessEnabled())
-				{
-					StateCache.IRMakeUAVResident(Frequency, static_cast<FMetalUnorderedAccessView*>(UAV));
-				}
-				else
-#endif
-				{
-					StateCache.SetShaderUnorderedAccessView(Frequency, Index, static_cast<FMetalUnorderedAccessView*>(UAV));
-				}
-			}
-
-			void SetSRV(FRHIShaderResourceView* SRV, uint8 Index)
+			if(IsMetalBindlessEnabled())
 			{
+				StateCache.IRMakeUAVResident(Frequency, static_cast<FMetalUnorderedAccessView*>(UAV));
+			}
+			else
+#endif
+			{
+				StateCache.SetShaderUnorderedAccessView(Frequency, Index, static_cast<FMetalUnorderedAccessView*>(UAV));
+			}
+		}
+
+		void SetSRV(FRHIShaderResourceView* SRV, uint8 Index)
+		{
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-				if(IsMetalBindlessEnabled())
-				{
-					StateCache.IRMakeSRVResident(Frequency, static_cast<FMetalShaderResourceView*>(SRV));
-				}
-				else
-#endif
-				{
-					StateCache.SetShaderResourceView(Frequency, Index, static_cast<FMetalShaderResourceView*>(SRV));
-				}
-			}
-
-			void SetTexture(FRHITexture* Texture, uint8 Index)
+			if(IsMetalBindlessEnabled())
 			{
+				StateCache.IRMakeSRVResident(Frequency, static_cast<FMetalShaderResourceView*>(SRV));
+			}
+			else
+#endif
+			{
+				StateCache.SetShaderResourceView(Frequency, Index, static_cast<FMetalShaderResourceView*>(SRV));
+			}
+		}
+
+		void SetTexture(FRHITexture* Texture, uint8 Index)
+		{
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-				if(IsMetalBindlessEnabled())
-				{
-					StateCache.IRMakeTextureResident(Frequency, GetMetalSurfaceFromRHITexture(Texture)->Texture.get());
-				}
-				else
-#endif
-				{
-					
-					StateCache.SetShaderTexture(Frequency,
-												GetMetalSurfaceFromRHITexture(Texture)->Texture.get(),
-												Index,
-												MTL::ResourceUsage(MTL::ResourceUsageRead | MTL::ResourceUsageSample));
-				}
-			}
-
-			void SetSampler(FRHISamplerState* Sampler, uint8 Index)
+			if(IsMetalBindlessEnabled())
 			{
-				if(!IsMetalBindlessEnabled())
-				{
-					StateCache.SetShaderSamplerState(Frequency, static_cast<FMetalSamplerState*>(Sampler), Index);
-				}
+				StateCache.IRMakeTextureResident(Frequency, GetMetalSurfaceFromRHITexture(Texture)->Texture.get());
 			}
+			else
+#endif
+			{
+				
+				StateCache.SetShaderTexture(Frequency,
+											GetMetalSurfaceFromRHITexture(Texture)->Texture.get(),
+											Index,
+											MTL::ResourceUsage(MTL::ResourceUsageRead | MTL::ResourceUsageSample));
+			}
+		}
+
+		void SetSampler(FRHISamplerState* Sampler, uint8 Index)
+		{
+			if(!IsMetalBindlessEnabled())
+			{
+				StateCache.SetShaderSamplerState(Frequency, static_cast<FMetalSamplerState*>(Sampler), Index);
+			}
+		}
 
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-			void SetResourceCollection(FRHIResourceCollection* ResourceCollection, uint32 Index)
-			{
-				FMetalResourceCollection* MetalResourceCollection = ResourceCast(ResourceCollection);
-				SetSRV(MetalResourceCollection->GetShaderResourceView(), Index);
-			}
+		void SetResourceCollection(FRHIResourceCollection* ResourceCollection, uint32 Index)
+		{
+			FMetalResourceCollection* MetalResourceCollection = ResourceCast(ResourceCollection);
+			SetSRV(MetalResourceCollection->GetShaderResourceView(), Index);
+		}
 #endif
-		};
+	};
 
-		UE::RHI::Private::SetUniformBufferResourcesFromTables(
-			  FUniformResourceBinder { *this, Frequency }
-			, *Shader
-			, DirtyUniformBuffers[Frequency]
-			, BoundUniformBuffers[Frequency]
+	UE::RHI::Private::SetUniformBufferResourcesFromTables(
+		  FUniformResourceBinder { *this, Frequency }
+		, *Shader
+		, DirtyUniformBuffers[Frequency]
+		, BoundUniformBuffers[Frequency]
 #if ENABLE_RHI_VALIDATION
-			, nullptr /*Tracker*/ // @todo: the current structure of the Metal RHI prevents easily passing the RHI validation layer tracker here
+		, nullptr /*Tracker*/ // @todo: the current structure of the Metal RHI prevents easily passing the RHI validation layer tracker here
 #endif
-		);
-	}
-	else
-	{
-		DirtyUniformBuffers[Frequency] = 0;
-	}
+	);
 }
 
 #if METAL_USE_METAL_SHADER_CONVERTER
@@ -2023,7 +1928,7 @@ void FMetalStateCache::IRBindResourcesToEncoder(ShaderType Shader, FMetalCommand
 	}
 	else
 	{
-		OverriddenDescriptorHeap->BindHeap(Encoder, FunctionType, kIRStandardHeapBindPoint);
+		OverriddenDescriptorHeap->BindToEncoder(Encoder, FunctionType, kIRStandardHeapBindPoint);
 	}
 
     // Bind CBV Table
@@ -2181,7 +2086,7 @@ void FMetalStateCache::StartRenderPass(const FRHIRenderPassInfo& InInfo, FMetalQ
 		
 		if (LoadAction == ERenderTargetLoadAction::EClear)
 		{
-			StoreAction == ERenderTargetStoreAction::EStore;
+			StoreAction = ERenderTargetStoreAction::EStore;
 		}
 		else
 		{
@@ -2360,7 +2265,7 @@ void FMetalStateCache::EnsureTextureAndType(EMetalShaderStages Stage, uint32 Ind
 }
 
 /** Validates the pipeline/binding state */
-bool FMetalStateCache::ValidateFunctionBindings(FMetalShaderPipeline* Pipeline, EMetalShaderFrequency Frequency)
+bool FMetalStateCache::ValidateFunctionBindings(FMetalShaderPipeline* Pipeline, EMetalShaderFrequency Frequency, uint8 SideTableIndex)
 {
     bool bOK = true;
     
@@ -2484,7 +2389,7 @@ bool FMetalStateCache::ValidateFunctionBindings(FMetalShaderPipeline* Pipeline, 
                     case MTL::ArgumentTypeBuffer:
                     {
                         checkf(Arg->index() < ML_MaxBuffers, TEXT("Metal buffer index exceeded!"));
-                        if (NSStringToFString(Arg->name()) != TEXT("BufferSizes") && NSStringToFString(Arg->name()) != TEXT("spvBufferSizeConstants"))
+                        if (NSStringToFString(Arg->name()) != TEXT("BufferSizes") && Arg->index() != SideTableIndex)
                         {
                             if (ShaderBuffers[Frequency].Buffers[Arg->index()].Buffer == nullptr && ShaderBuffers[Frequency].Buffers[Arg->index()].Bytes == nullptr)
                             {
@@ -2538,16 +2443,17 @@ void FMetalStateCache::Validate()
 {
 #if METAL_DEBUG_OPTIONS
     FMetalShaderPipeline* Pipeline = GetPipelineState();
-    bool bOK = ValidateFunctionBindings(Pipeline, EMetalShaderVertex);
+	
+    bool bOK = ValidateFunctionBindings(Pipeline, EMetalShaderVertex, GraphicsPSO->VertexShader->SideTableBinding);
     if (!bOK)
     {
         UE_LOG(LogMetal, Error, TEXT("Metal Validation failures for vertex shader:\n%s"), Pipeline->VertexSource ? *NSStringToFString(Pipeline->VertexSource) : TEXT("nullptr"));
     }
     
-    bOK = ValidateFunctionBindings(GetPipelineState(), EMetalShaderFragment);
+    bOK = ValidateFunctionBindings(GetPipelineState(), EMetalShaderFragment, GraphicsPSO->PixelShader ? GraphicsPSO->PixelShader->SideTableBinding : -1);
     if (!bOK)
     {
-        UE_LOG(LogMetal, Error, TEXT("Metal Validation failures for fragment shader:\n%s"), Pipeline->FragmentSource ? *NSStringToFString(Pipeline->VertexSource) : TEXT("nullptr"));
+        UE_LOG(LogMetal, Error, TEXT("Metal Validation failures for fragment shader:\n%s"), Pipeline->FragmentSource ? *NSStringToFString(Pipeline->FragmentSource) : TEXT("nullptr"));
     }
 #endif
 }
@@ -2792,7 +2698,7 @@ void FMetalStateCache::CommitResourceTable(EMetalShaderStages const Frequency, M
 #if METAL_RHI_RAYTRACING
 			else if (Binding.AccelerationStructure)
 			{
-				CommandEncoder.SetShaderAccelerationStructure(Type, Binding.AccelerationStructure, Index);
+				CommandEncoder.SetShaderAccelerationStructure(Type, Binding.AccelerationStructure->GetAccelerationStructure(), Index);
 			}
 #endif // METAL_RHI_RAYTRACING
 		}
@@ -2849,49 +2755,6 @@ void FMetalStateCache::CommitResourceTable(EMetalShaderStages const Frequency, M
 		if (Index < ML_MaxSamplers && SamplerBindings.Samplers[Index])
 		{
 			CommandEncoder.SetShaderSamplerState(Type, SamplerBindings.Samplers[Index], Index);
-		}
-	}
-}
-
-void FMetalStateCache::DiscardRenderTargets(bool Depth, bool Stencil, uint32 ColorBitMask)
-{
-	if (Depth)
-	{
-		switch (DepthStore)
-		{
-			case MTL::StoreActionUnknown:
-			case MTL::StoreActionStore:
-				DepthStore = MTL::StoreActionDontCare;
-				break;
-			case MTL::StoreActionStoreAndMultisampleResolve:
-				DepthStore = MTL::StoreActionMultisampleResolve;
-				break;
-			default:
-				break;
-		}
-	}
-
-	if (Stencil)
-	{
-		StencilStore = MTL::StoreActionDontCare;
-	}
-
-	for (uint32 Index = 0; Index < MaxSimultaneousRenderTargets; ++Index)
-	{
-		if ((ColorBitMask & (1u << Index)) != 0)
-		{
-			switch (ColorStore[Index])
-			{
-				case MTL::StoreActionUnknown:
-				case MTL::StoreActionStore:
-					ColorStore[Index] = MTL::StoreActionDontCare;
-					break;
-				case MTL::StoreActionStoreAndMultisampleResolve:
-					ColorStore[Index] = MTL::StoreActionMultisampleResolve;
-					break;
-				default:
-					break;
-			}
 		}
 	}
 }

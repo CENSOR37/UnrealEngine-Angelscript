@@ -34,7 +34,7 @@ CORE_API DECLARE_LOG_CATEGORY_EXTERN(LogLockFreeList, Log, All);
 	CORE_API void DoTestCriticalStall();
 	extern CORE_API int32 GTestCriticalStalls;
 
-	FORCEINLINE void TestCriticalStall()
+	inline void TestCriticalStall()
 	{
 		if (GTestCriticalStalls)
 		{
@@ -42,7 +42,7 @@ CORE_API DECLARE_LOG_CATEGORY_EXTERN(LogLockFreeList, Log, All);
 		}
 	}
 #else
-	FORCEINLINE void TestCriticalStall()
+	UE_FORCEINLINE_HINT void TestCriticalStall()
 	{
 	}
 #endif
@@ -73,7 +73,7 @@ public:
 		}
 	}
 
-	FORCEINLINE uint32 Alloc(uint32 Count = 1)
+	inline uint32 Alloc(uint32 Count = 1)
 	{
 		uint32 FirstItem = NextIndex.Add(Count);
 		if (FirstItem + Count > MaxTotalItems)
@@ -86,7 +86,7 @@ public:
 		}
 		return FirstItem;
 	}
-	[[nodiscard]] FORCEINLINE T* GetItem(uint32 Index)
+	[[nodiscard]] inline T* GetItem(uint32 Index)
 	{
 		if (!Index)
 		{
@@ -143,33 +143,33 @@ struct FIndexedPointer
 		static_assert(((MAX_LOCK_FREE_LINKS - 1) & MAX_LOCK_FREE_LINKS) == 0, "MAX_LOCK_FREE_LINKS must be a power of two");
 		Ptrs.store(0, std::memory_order_relaxed);
 	}
-	FORCEINLINE void SetAll(uint32 Ptr, uint64 CounterAndState)
+	inline void SetAll(uint32 Ptr, uint64 CounterAndState)
 	{
 		checkLockFreePointerList(Ptr < MAX_LOCK_FREE_LINKS && CounterAndState < (uint64(1) << (64 - MAX_LOCK_FREE_LINKS_AS_BITS)));
 		Ptrs.store(uint64(Ptr) | (CounterAndState << MAX_LOCK_FREE_LINKS_AS_BITS), std::memory_order_relaxed);
 	}
 
-	[[nodiscard]] FORCEINLINE uint32 GetPtr() const
+	[[nodiscard]] UE_FORCEINLINE_HINT uint32 GetPtr() const
 	{
 		return uint32(Ptrs.load(std::memory_order_relaxed) & (MAX_LOCK_FREE_LINKS - 1));
 	}
 
-	FORCEINLINE void SetPtr(uint32 To)
+	UE_FORCEINLINE_HINT void SetPtr(uint32 To)
 	{
 		SetAll(To, GetCounterAndState());
 	}
 
-	[[nodiscard]] FORCEINLINE uint64 GetCounterAndState() const
+	[[nodiscard]] UE_FORCEINLINE_HINT uint64 GetCounterAndState() const
 	{
 		return (Ptrs.load(std::memory_order_relaxed) >> MAX_LOCK_FREE_LINKS_AS_BITS);
 	}
 
-	FORCEINLINE void SetCounterAndState(uint64 To)
+	UE_FORCEINLINE_HINT void SetCounterAndState(uint64 To)
 	{
 		SetAll(GetPtr(), To);
 	}
 
-	FORCEINLINE void AdvanceCounterAndState(const FIndexedPointer &From, uint64 TABAInc)
+	inline void AdvanceCounterAndState(const FIndexedPointer &From, uint64 TABAInc)
 	{
 		SetCounterAndState(From.GetCounterAndState() + TABAInc);
 		if (UNLIKELY(GetCounterAndState() < From.GetCounterAndState()))
@@ -180,37 +180,37 @@ struct FIndexedPointer
 	}
 
 	template<uint64 TABAInc>
-	[[nodiscard]] FORCEINLINE uint64 GetState() const
+	[[nodiscard]] UE_FORCEINLINE_HINT uint64 GetState() const
 	{
 		return GetCounterAndState() & (TABAInc - 1);
 	}
 
 	template<uint64 TABAInc>
-	FORCEINLINE void SetState(uint64 Value)
+	inline void SetState(uint64 Value)
 	{
 		checkLockFreePointerList(Value < TABAInc);
 		SetCounterAndState((GetCounterAndState() & ~(TABAInc - 1)) | Value);
 	}
 
-	FORCEINLINE void AtomicRead(const FIndexedPointer& Other)
+	inline void AtomicRead(const FIndexedPointer& Other)
 	{
 		checkLockFreePointerList(IsAligned(&Ptrs, 8) && IsAligned(&Other.Ptrs, 8));
 		Ptrs.store(Other.Ptrs.load(std::memory_order_acquire), std::memory_order_relaxed);
 		TestCriticalStall();
 	}
 
-	FORCEINLINE bool InterlockedCompareExchange(const FIndexedPointer& Exchange, const FIndexedPointer& Comparand)
+	inline bool InterlockedCompareExchange(const FIndexedPointer& Exchange, const FIndexedPointer& Comparand)
 	{
 		TestCriticalStall();
 		uint64 Expected = Comparand.Ptrs.load(std::memory_order_relaxed);
 		return Ptrs.compare_exchange_strong(Expected, Exchange.Ptrs.load(std::memory_order_relaxed), std::memory_order_acq_rel, std::memory_order_relaxed);
 	}
 
-	[[nodiscard]] FORCEINLINE bool operator==(const FIndexedPointer& Other) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator==(const FIndexedPointer& Other) const
 	{
 		return Ptrs.load(std::memory_order_relaxed) == Other.Ptrs.load(std::memory_order_relaxed);
 	}
-	[[nodiscard]] FORCEINLINE bool operator!=(const FIndexedPointer& Other) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator!=(const FIndexedPointer& Other) const
 	{
 		return Ptrs.load(std::memory_order_relaxed) != Other.Ptrs.load(std::memory_order_relaxed);
 	}
@@ -239,15 +239,15 @@ struct FLockFreeLinkPolicy
 	typedef uint32 TLinkPtr;
 	typedef TLockFreeAllocOnceIndexedAllocator<FIndexedLockFreeLink, MAX_LOCK_FREE_LINKS, 16384> TAllocator;
 
-	[[nodiscard]] static FORCEINLINE FIndexedLockFreeLink* DerefLink(uint32 Ptr)
+	[[nodiscard]] static UE_FORCEINLINE_HINT FIndexedLockFreeLink* DerefLink(uint32 Ptr)
 	{
 		return LinkAllocator.GetItem(Ptr);
 	}
-	[[nodiscard]] static FORCEINLINE FIndexedLockFreeLink* IndexToLink(uint32 Index)
+	[[nodiscard]] static UE_FORCEINLINE_HINT FIndexedLockFreeLink* IndexToLink(uint32 Index)
 	{
 		return LinkAllocator.GetItem(Index);
 	}
-	[[nodiscard]] static FORCEINLINE uint32 IndexToPtr(uint32 Index)
+	[[nodiscard]] static UE_FORCEINLINE_HINT uint32 IndexToPtr(uint32 Index)
 	{
 		return Index;
 	}
@@ -267,7 +267,7 @@ class FLockFreePointerListLIFORoot
 	typedef FLockFreeLinkPolicy::TLinkPtr TLinkPtr;
 
 public:
-	[[nodiscard]] FORCEINLINE FLockFreePointerListLIFORoot()
+	[[nodiscard]] inline FLockFreePointerListLIFORoot()
 	{
 		// We want to make sure we have quite a lot of extra counter values to avoid the ABA problem. This could probably be relaxed, but eventually it will be dangerous. 
 		// The question is "how many queue operations can a thread starve for".
@@ -394,12 +394,12 @@ public:
 		return Item;
 	}
 
-	[[nodiscard]] FORCEINLINE bool IsEmpty() const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool IsEmpty() const
 	{
 		return !Head.GetPtr();
 	}
 
-	[[nodiscard]] FORCEINLINE uint64 GetState() const
+	[[nodiscard]] inline uint64 GetState() const
 	{
 		TDoublePtr LocalHead;
 		LocalHead.AtomicRead(Head);
@@ -524,12 +524,12 @@ public:
 		}
 	}
 
-	[[nodiscard]] FORCEINLINE bool IsEmpty() const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool IsEmpty() const
 	{
 		return RootList.IsEmpty();
 	}
 
-	[[nodiscard]] FORCEINLINE uint64 GetState() const
+	[[nodiscard]] UE_FORCEINLINE_HINT uint64 GetState() const
 	{
 		return RootList.GetState();
 	}
@@ -549,7 +549,7 @@ class FLockFreePointerFIFOBase
 	typedef FLockFreeLinkPolicy::TLinkPtr TLinkPtr;
 public:
 
-	[[nodiscard]] FORCEINLINE FLockFreePointerFIFOBase()
+	[[nodiscard]] inline FLockFreePointerFIFOBase()
 	{
 		// We want to make sure we have quite a lot of extra counter values to avoid the ABA problem. This could probably be relaxed, but eventually it will be dangerous. 
 		// The question is "how many queue operations can a thread starve for".
@@ -669,7 +669,7 @@ public:
 	}
 
 
-	[[nodiscard]] FORCEINLINE bool IsEmpty() const
+	[[nodiscard]] inline bool IsEmpty() const
 	{
 		TDoublePtr LocalHead;
 		LocalHead.AtomicRead(Head);
@@ -887,7 +887,7 @@ public:
 	*	CAUTION: This methods safety depends on external assumptions. For example, if another thread could add to the list at any time, the return value is no better than a best guess.
 	*	As typically used, the list is not being access concurrently when this is called.
 	*/
-	[[nodiscard]] FORCEINLINE bool IsEmpty() const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool IsEmpty() const
 	{
 		return FLockFreePointerListLIFOBase<T, TPaddingForCacheContention>::IsEmpty();
 	}
@@ -947,7 +947,7 @@ public:
 	*	CAUTION: This methods safety depends on external assumptions. For example, if another thread could add to the list at any time, the return value is no better than a best guess.
 	*	As typically used, the list is not being access concurrently when this is called.
 	*/
-	[[nodiscard]] FORCEINLINE bool IsEmpty() const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool IsEmpty() const
 	{
 		return FLockFreePointerFIFOBase<T, TPaddingForCacheContention>::IsEmpty();
 	}

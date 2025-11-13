@@ -4,6 +4,7 @@
 #include "StateTreeModuleImpl.h"
 
 #include "StateTreeTypes.h"
+#include "CrashReporter/StateTreeCrashReporterHandler.h"
 
 #if WITH_STATETREE_TRACE
 #include "Debugger/StateTreeTrace.h"
@@ -18,7 +19,6 @@
 #include "Debugger/StateTreeDebuggerTypes.h"
 #include "Debugger/StateTreeTraceModule.h"
 #include "Features/IModularFeatures.h"
-#include "Misc/CoreDelegates.h"
 #include "Trace/StoreClient.h"
 #include "TraceServices/AnalysisService.h"
 #include "TraceServices/ITraceServicesModule.h"
@@ -28,17 +28,28 @@
 #include "StateTreeInstanceData.h"
 #endif // WITH_EDITORONLY_DATA
 
-#if WITH_EDITOR
-#include "StructUtilsDelegates.h"
+#if WITH_STATETREE_DEBUG
+#include "UObject/UObjectGlobals.h"
 #endif
 
 #define LOCTEXT_NAMESPACE "StateTree"
 
-#if WITH_EDITOR
-FStateTreeModule::FOnObjectsReinstanced FStateTreeModule::OnObjectsReinstanced;
-FStateTreeModule::FOnPIEEvent FStateTreeModule::OnPreBeginPIE;
-FStateTreeModule::FOnUserDefinedStructReinstanced FStateTreeModule::OnUserDefinedStructReinstanced;
+#if WITH_STATETREE_DEBUG
+FTSSimpleMulticastDelegate FStateTreeModule::OnPreRuntimeValidationInstanceData;
+FTSSimpleMulticastDelegate FStateTreeModule::OnPostRuntimeValidationInstanceData;
 #endif
+
+#if WITH_STATETREE_DEBUG
+namespace UE::StateTree::Debug::Private
+{
+	bool bRuntimeValidationInstanceDataGC = false;
+	static FAutoConsoleVariableRef CVarRuntimeValidationInstanceDataGC(
+		TEXT("StateTree.RuntimeValidation.InstanceDataGC"),
+		bRuntimeValidationInstanceDataGC,
+		TEXT("Test after each GC if nodes were properly GCed.")
+	);
+} // namespace UE::StateTree::Debug::Private
+#endif //WITH_STATETREE_DEBUG
 
 #if WITH_STATETREE_TRACE_DEBUGGER
 UE::Trace::FStoreClient* FStateTreeModule::GetStoreClient()
@@ -74,6 +85,10 @@ FStateTreeModule::FStateTreeModule()
 
 void FStateTreeModule::StartupModule()
 {
+#if UE_WITH_STATETREE_CRASHREPORTER
+	UE::StateTree::FCrashReporterHandler::Register();
+#endif
+
 #if WITH_STATETREE_TRACE_DEBUGGER
 	ITraceServicesModule& TraceServicesModule = FModuleManager::LoadModuleChecked<ITraceServicesModule>("TraceServices");
 	TraceAnalysisService = TraceServicesModule.GetAnalysisService();
@@ -102,34 +117,33 @@ void FStateTreeModule::StartupModule()
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
-	// Register thread safe delegates, which allows the StateTree objects to safely register to these delegates e.g. in PostInitProperties() which may be called from another thread.
-	OnObjectsReinstancedHandle = FCoreUObjectDelegates::OnObjectsReinstanced.AddRaw(this, &FStateTreeModule::HandleObjectsReinstanced);
-	OnUserDefinedStructReinstancedHandle = UE::StructUtils::Delegates::OnUserDefinedStructReinstanced.AddRaw(this, &FStateTreeModule::HandleUserDefinedStructReinstanced);
-	OnPreBeginPIEHandle = FEditorDelegates::PreBeginPIE.AddRaw(this, &FStateTreeModule::HandlePreBeginPIE);
-
-	 UE::PropertyBinding::PropertyBindingIndex16ConversionFuncList.Add([](const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, TNotNull<FPropertyBindingIndex16*> Index)
-	 {
-		static FName FStateTreeIndex16TypeName = FStateTreeIndex16::StaticStruct()->GetFName();
-		const FName StructFName = Tag.GetType().GetParameter(0).GetName();
-		if (FStateTreeIndex16TypeName == StructFName)
+	UE::PropertyBinding::PropertyBindingIndex16ConversionFuncList.Add([](const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, TNotNull<FPropertyBindingIndex16*> Index)
 		{
-			FStateTreeIndex16 StateTreeIndex16;
-			FStateTreeIndex16::StaticStruct()->SerializeItem(Slot, &StateTreeIndex16, /*Defaults*/nullptr);
-			*Index = StateTreeIndex16;
-			return true;
-		}
-		return false;
-	 });
+			static FName FStateTreeIndex16TypeName = FStateTreeIndex16::StaticStruct()->GetFName();
+			const FName StructFName = Tag.GetType().GetParameter(0).GetName();
+			if (FStateTreeIndex16TypeName == StructFName)
+			{
+				FStateTreeIndex16 StateTreeIndex16;
+				FStateTreeIndex16::StaticStruct()->SerializeItem(Slot, &StateTreeIndex16, /*Defaults*/nullptr);
+				*Index = StateTreeIndex16;
+				return true;
+			}
+			return false;
+		});
 #endif //WITH_EDITOR
+
+#if WITH_STATETREE_DEBUG
+	PreGCHandle = FCoreUObjectDelegates::GetPreGarbageCollectDelegate().AddRaw(this, &FStateTreeModule::HandlePreGC);
+	PostGCHandle = FCoreUObjectDelegates::GetPostPurgeGarbageDelegate().AddRaw(this, &FStateTreeModule::HandlePostGC);
+#endif
 }
 
 void FStateTreeModule::ShutdownModule()
 {
-#if WITH_EDITOR
-	FCoreUObjectDelegates::OnObjectsReinstanced.Remove(OnObjectsReinstancedHandle);
-	UE::StructUtils::Delegates::OnUserDefinedStructReinstanced.Remove(OnUserDefinedStructReinstancedHandle);
-	FEditorDelegates::PreBeginPIE.Remove(OnPreBeginPIEHandle);
-#endif //WITH_EDITOR
+#if WITH_STATETREE_DEBUG
+	FCoreUObjectDelegates::GetPreGarbageCollectDelegate().Remove(PreGCHandle);
+	FCoreUObjectDelegates::GetPostPurgeGarbageDelegate().Remove(PostGCHandle);
+#endif
 
 #if WITH_STATETREE_TRACE
 	StopTraces();
@@ -145,6 +159,11 @@ void FStateTreeModule::ShutdownModule()
 
 	IModularFeatures::Get().UnregisterModularFeature(TraceServices::ModuleFeatureName, &StateTreeTraceModule);
 #endif // WITH_STATETREE_TRACE_DEBUGGER
+
+#if UE_WITH_STATETREE_CRASHREPORTER
+	UE::StateTree::FCrashReporterHandler::Unregister();
+#endif
+
 }
 
 bool FStateTreeModule::StartTraces(int32& OutTraceId)
@@ -152,7 +171,7 @@ bool FStateTreeModule::StartTraces(int32& OutTraceId)
 	OutTraceId = INDEX_NONE;
 
 #if WITH_STATETREE_TRACE
-	if (IsRunningCommandlet() || bIsTracing)
+	if (IsRunningCommandlet() || IsTracing())
 	{
 		return false;
 	}
@@ -164,21 +183,21 @@ bool FStateTreeModule::StartTraces(int32& OutTraceId)
 	if (const UE::Trace::FStoreClient* Client = GetStoreClient())
 	{
 		const UE::Trace::FStoreClient::FSessionInfo* SessionInfo = Client->GetSessionInfoByGuid(TraceGuid);
-		// Note that 0 is returned instead of INDEX_NONE to match default invalid value for GetTraceId 
-		OutTraceId = SessionInfo != nullptr ? SessionInfo->GetTraceId(): 0;
+		// Note that 0 is returned instead of INDEX_NONE to match default invalid value for GetTraceId
+		OutTraceId = SessionInfo != nullptr ? SessionInfo->GetTraceId() : 0;
 	}
-#endif // WITH_STATETREE_TRACE_DEBUGGER 
+#endif // WITH_STATETREE_TRACE_DEBUGGER
 
 	// If trace is already connected let's keep track of enabled channels to restore them when we stop recording
 	if (bAlreadyConnected)
 	{
 		UE::Trace::EnumerateChannels([](const ANSICHAR* Name, const bool bIsEnabled, void* Channels)
 		{
-			TArray<FString>* EnabledChannels = static_cast<TArray<FString>*>(Channels); 
+			TArray<FString>* EnabledChannels = static_cast<TArray<FString>*>(Channels);
 			if (bIsEnabled)
 			{
 				EnabledChannels->Emplace(ANSI_TO_TCHAR(Name));
-			}		
+			}
 		}, &ChannelsToRestore);
 	}
 	else
@@ -206,7 +225,6 @@ bool FStateTreeModule::StartTraces(int32& OutTraceId)
 		bAreTracesStarted = FTraceAuxiliary::Start(FTraceAuxiliary::EConnectionType::Network, TEXT("localhost"), TEXT(""), &Options, LogStateTree);
 	}
 
-	bIsTracing = true;
 	if (UE::StateTree::Delegates::OnTracingStateChanged.IsBound())
 	{
 		UE_LOG(LogStateTree, Log, TEXT("StateTree traces enabled"));
@@ -221,17 +239,24 @@ bool FStateTreeModule::StartTraces(int32& OutTraceId)
 
 bool FStateTreeModule::IsTracing() const
 {
-#if WITH_STATETREE_TRACE
-	return bIsTracing;
+#if UE_TRACE_ENABLED
+	// We are not relying on a dedicated flag since tracing can be started from many sources (e.g., RewindDebugger)
+	if (!UE::Trace::IsTracing())
+	{
+		return false;
+	}
+
+	const UE::Trace::FChannel* Channel = UE::Trace::FindChannel(TEXT("StateTreeDebugChannel"));
+	return Channel != nullptr && Channel->IsEnabled();
 #else
 	return false;
-#endif // WITH_STATETREE_TRACE
+#endif // UE_TRACE_ENABLED
 }
 
 void FStateTreeModule::StopTraces()
 {
 #if WITH_STATETREE_TRACE
-	if (bIsTracing == false)
+	if (IsTracing() == false)
 	{
 		return;
 	}
@@ -260,8 +285,6 @@ void FStateTreeModule::StopTraces()
 		FTraceAuxiliary::Stop();
 	}
 
-	bIsTracing = false;
-
 	if (UE::StateTree::Delegates::OnTracingStateChanged.IsBound())
 	{
 		UE_LOG(LogStateTree, Log, TEXT("StateTree traces stopped"));
@@ -270,20 +293,21 @@ void FStateTreeModule::StopTraces()
 #endif // WITH_STATETREE_TRACE
 }
 
-#if WITH_EDITOR
-void FStateTreeModule::HandleObjectsReinstanced(const FReplacementObjectMap& ObjectMap)
+#if WITH_STATETREE_DEBUG
+void FStateTreeModule::HandlePreGC()
 {
-	OnObjectsReinstanced.Broadcast(ObjectMap);
+	if (UE::StateTree::Debug::Private::bRuntimeValidationInstanceDataGC)
+	{
+		OnPreRuntimeValidationInstanceData.Broadcast();
+	}
 }
 
-void FStateTreeModule::HandlePreBeginPIE(const bool bIsSimulating)
+void FStateTreeModule::HandlePostGC()
 {
-	OnPreBeginPIE.Broadcast(bIsSimulating);
-}
-
-void FStateTreeModule::HandleUserDefinedStructReinstanced(const UUserDefinedStruct& UserDefinedStruct)
-{
-	OnUserDefinedStructReinstanced.Broadcast(UserDefinedStruct);
+	if (UE::StateTree::Debug::Private::bRuntimeValidationInstanceDataGC)
+	{
+		OnPostRuntimeValidationInstanceData.Broadcast();
+	}
 }
 #endif
 

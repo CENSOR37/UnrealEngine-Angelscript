@@ -556,7 +556,7 @@ void FD3D12PipelineStateCache::Init(FString& GraphicsCacheFileName, FString& Com
 				VERIFYD3D12RESULT(pDevice1->CreatePipelineLibrary(nullptr, 0, IID_PPV_ARGS(PipelineLibrary.GetInitReference())));
 			}
 
-			SetName(PipelineLibrary, L"Pipeline Library");
+			SetD3D12ObjectName(PipelineLibrary, L"Pipeline Library");
 		}
 	}
 }
@@ -597,7 +597,11 @@ static void DumpShaderAsm(FString& String, const D3D12_SHADER_BYTECODE& Shader)
 		if (D3DDisasmFunc == nullptr)
 		{
 			static HMODULE CompilerDLL = NULL;	// not nullptr as the return value of LoadLibrary remains defined as NULL
+#if PLATFORM_CPU_ARM_FAMILY && !PLATFORM_WINDOWS_ARM64EC
+			static const TCHAR* CompilerPath = TEXT("Binaries/ThirdParty/Windows/DirectX/arm64/d3dcompiler_47.dll");
+#else
 			static const TCHAR* CompilerPath = TEXT("Binaries/ThirdParty/Windows/DirectX/x64/d3dcompiler_47.dll");
+#endif
 			if (CompilerDLL == NULL)
 			{
 				CompilerDLL = LoadLibrary(*(FPaths::EngineDir() / CompilerPath));

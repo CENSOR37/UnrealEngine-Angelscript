@@ -54,6 +54,169 @@ static_assert(ESlateTransformComponent::Scale == 2);
 
 static const FText RigVMGraphDetailCustomizationMultipleValues = LOCTEXT("MultipleValues", "Multiple Values");
 
+FRigVMFunctionArgumentReorderDragDropOp::FRigVMFunctionArgumentReorderDragDropOp(const TWeakObjectPtr<URigVMPin>& InPinPtr)
+: PinPtr(InPinPtr)
+{
+}
+
+void FRigVMFunctionArgumentReorderDragDropOp::Init()
+{
+	SetValidTarget(false);
+	SetupDefaults();
+	Construct();
+}
+
+void FRigVMFunctionArgumentReorderDragDropOp::SetValidTarget(bool IsValidTarget)
+{
+	if (IsValidTarget)
+	{
+		CurrentHoverText = LOCTEXT("PlaceArgumentHere", "Place Argument Here");
+		CurrentIconBrush = FAppStyle::GetBrush("Graph.ConnectorFeedback.OK");
+	}
+	else
+	{
+		CurrentHoverText = LOCTEXT("CannotPlaceArgumentHere", "Cannot Place Argument Here");
+		CurrentIconBrush = FAppStyle::GetBrush("Graph.ConnectorFeedback.Error");
+	}
+}
+
+const URigVMPin* FRigVMFunctionArgumentReorderDragDropOp::GetPin() const
+{
+	if (PinPtr.IsValid())
+	{
+		return PinPtr.Get();
+	}
+	return nullptr;
+}
+
+TSharedPtr<FDragDropOperation> FRigVMFunctionArgumentReorderDragDropHandler::CreateDragDropOperation() const
+{
+	TSharedPtr<FRigVMFunctionArgumentReorderDragDropOp> DragOp = MakeShared<FRigVMFunctionArgumentReorderDragDropOp>(PinPtr);
+	DragOp->Init();
+	return DragOp;
+}
+
+bool FRigVMFunctionArgumentReorderDragDropHandler::AcceptDrop(const FDragDropEvent& DragDropEvent, EItemDropZone DropZone) const
+{
+	if (!WeakRigVMClientHost.IsValid())
+	{
+		return false;
+	}
+
+	IRigVMClientHost* RigVMClientHost = WeakRigVMClientHost.Get();
+	if (!RigVMClientHost)
+	{
+		return false;
+	}
+
+	FRigVMClient* Client = RigVMClientHost->GetRigVMClient();
+	if (!Client)
+	{
+		return false;
+	}
+
+	const TSharedPtr<FRigVMFunctionArgumentReorderDragDropOp> DragOp = DragDropEvent.GetOperationAs<FRigVMFunctionArgumentReorderDragDropOp>();
+	check(DragOp.IsValid());
+	
+	const URigVMPin* DraggedPin = DragOp->GetPin();
+	const URigVMPin* ThisPin = GetPin();
+	check(DraggedPin && ThisPin && DraggedPin != ThisPin);
+	check(DraggedPin->GetDirection() == ThisPin->GetDirection());
+
+	URigVMLibraryNode* LibraryNode = Cast<URigVMLibraryNode>(ThisPin->GetNode());
+	if (!LibraryNode)
+	{
+		return false;
+	}
+
+	URigVMGraph* ContainedGraph = LibraryNode->GetContainedGraph();
+	if (!ContainedGraph)
+	{
+		return false;
+	}
+
+	URigVMController* Controller = Client->GetOrCreateController(ContainedGraph);
+	if (!Controller)
+	{
+		return false;
+	}
+
+	int32 NewPinIndex = ThisPin->GetPinIndex();
+	if (DropZone == EItemDropZone::BelowItem)
+	{
+		if (NewPinIndex < DraggedPin->GetPinIndex())
+		{
+			NewPinIndex++;
+		}
+	}
+	else if (DropZone == EItemDropZone::AboveItem)
+	{
+		if (NewPinIndex > DraggedPin->GetPinIndex())
+		{
+			NewPinIndex--;
+		}
+	}
+
+	Controller->SetExposedPinIndex(DraggedPin->GetFName(), NewPinIndex);
+	return true;
+}
+
+TOptional<EItemDropZone> FRigVMFunctionArgumentReorderDragDropHandler::CanAcceptDrop(const FDragDropEvent& DragDropEvent,
+	EItemDropZone DropZone) const
+{
+	const TSharedPtr<FRigVMFunctionArgumentReorderDragDropOp> DragOp = DragDropEvent.GetOperationAs<FRigVMFunctionArgumentReorderDragDropOp>();
+	if (!DragOp.IsValid())
+	{
+		return TOptional<EItemDropZone>();
+	}
+
+	DragOp->SetValidTarget(false);
+	
+	const URigVMPin* DraggedPin = DragOp->GetPin();
+	const URigVMPin* ThisPin = GetPin();
+	if(DraggedPin == nullptr || ThisPin == nullptr || DraggedPin == ThisPin)
+	{
+		return TOptional<EItemDropZone>();
+	}
+
+	if (DraggedPin->GetDirection() != ThisPin->GetDirection())
+	{
+		return TOptional<EItemDropZone>();
+	}
+
+	if (DropZone == EItemDropZone::OntoItem)
+	{
+		DropZone = EItemDropZone::BelowItem;
+	}
+
+	if (DropZone == EItemDropZone::BelowItem)
+	{
+		if (DraggedPin->GetPinIndex() == ThisPin->GetPinIndex() + 1)
+		{
+			return TOptional<EItemDropZone>();
+		}
+	}
+	else if (DropZone == EItemDropZone::AboveItem)
+	{
+		if (DraggedPin->GetPinIndex() == ThisPin->GetPinIndex() - 1)
+		{
+			return TOptional<EItemDropZone>();
+		}
+	}
+
+	DragOp->SetValidTarget(true);
+	return DropZone;
+}
+
+const URigVMPin* FRigVMFunctionArgumentReorderDragDropHandler::GetPin() const
+{
+	if (PinPtr.IsValid())
+	{
+		return PinPtr.Get();
+	}
+	return nullptr;
+}
+
 FRigVMFunctionArgumentGroupLayout::FRigVMFunctionArgumentGroupLayout(
 	const TWeakObjectPtr<URigVMGraph>& InGraph,
 	const TWeakInterfacePtr<IRigVMClientHost>& InRigVMClientHost,
@@ -236,13 +399,18 @@ void FRigVMFunctionArgumentLayout::GenerateHeaderRowContent(FDetailWidgetRow& No
 	{
 		CustomPinTypeFilters.Add(MakeShared<FRigVMFunctionArgumentPinTypeSelectorFilter>(RigVMEditorPtr, GraphPtr));
 	}
+
+	TAttribute<int32> ArgumentIndex = TAttribute<int32>::CreateSP(this, &FRigVMFunctionArgumentLayout::OnGetArgumentIndex); 
 	
 	NodeRow
 		.NameContent()
+		.HAlign(HAlign_Fill)
 		[
 			SNew(SHorizontalBox)
+			
 			+ SHorizontalBox::Slot()
 			.FillWidth(1)
+			.HAlign(HAlign_Fill)
 			.VAlign(VAlign_Center)
 			[
 				SAssignNew(ArgumentNameWidget, SEditableTextBox)
@@ -292,45 +460,15 @@ void FRigVMFunctionArgumentLayout::GenerateHeaderRowContent(FDetailWidgetRow& No
 				.Font(IDetailLayoutBuilder::GetDetailFont())
 			]
 			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			[
-				SNew(SButton)
-				.ButtonStyle(FAppStyle::Get(), TEXT("SimpleButton"))
-				.ContentPadding(0.f)
-				.IsEnabled_Raw(this, &FRigVMFunctionArgumentLayout::CanArgumentBeMoved, true)
-				.OnClicked(this, &FRigVMFunctionArgumentLayout::OnArgMoveUp)
-				.ToolTipText(LOCTEXT("FunctionArgDetailsArgMoveUpTooltip", "Move this parameter up in the list."))
-				[
-					SNew(SImage)
-					.Image(FAppStyle::GetBrush("Icons.ChevronUp"))
-				.ColorAndOpacity(FSlateColor::UseForeground())
-				]
-			]
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.Padding(2, 0)
-			[
-				SNew(SButton)
-				.ButtonStyle(FAppStyle::Get(), TEXT("SimpleButton"))
-				.ContentPadding(0.f)
-				.IsEnabled_Raw(this, &FRigVMFunctionArgumentLayout::CanArgumentBeMoved, false)
-				.OnClicked(this, &FRigVMFunctionArgumentLayout::OnArgMoveDown)
-				.ToolTipText(LOCTEXT("FunctionArgDetailsArgMoveDownTooltip", "Move this parameter down in the list."))
-				[
-					SNew(SImage)
-					.Image(FAppStyle::GetBrush("Icons.ChevronDown"))
-					.ColorAndOpacity(FSlateColor::UseForeground())
-				]
-			]
-			+ SHorizontalBox::Slot()
 			.HAlign(HAlign_Right)
 			.VAlign(VAlign_Center)
 			.Padding(10, 0, 0, 0)
 			.AutoWidth()
 			[
-				PropertyCustomizationHelpers::MakeClearButton(FSimpleDelegate::CreateSP(this, &FRigVMFunctionArgumentLayout::OnRemoveClicked), LOCTEXT("FunctionArgDetailsClearTooltip", "Remove this parameter."), !IsPinEditingReadOnly())
+				PropertyCustomizationHelpers::MakeDeleteButton(FSimpleDelegate::CreateSP(this, &FRigVMFunctionArgumentLayout::OnRemoveClicked), LOCTEXT("FunctionArgDetailsClearTooltip", "Remove this parameter."), !IsPinEditingReadOnly())
 			]
-		];
+		]
+		.DragDropHandler(MakeShared<FRigVMFunctionArgumentReorderDragDropHandler>(PinPtr, GraphPtr, WeakRigVMClientHost));
 }
 
 void FRigVMFunctionArgumentLayout::GenerateChildContent(IDetailChildrenBuilder& ChildrenBuilder)
@@ -354,90 +492,16 @@ void FRigVMFunctionArgumentLayout::OnRemoveClicked()
 	}
 }
 
-FReply FRigVMFunctionArgumentLayout::OnArgMoveUp()
+int32 FRigVMFunctionArgumentLayout::OnGetArgumentIndex() const
 {
-	if (PinPtr.IsValid() && WeakRigVMClientHost.IsValid())
+	if (PinPtr.IsValid())
 	{
-		URigVMPin* Pin = PinPtr.Get();
-		IRigVMClientHost* RigVMClientHost = WeakRigVMClientHost.Get();
-		if (URigVMLibraryNode* LibraryNode = Cast<URigVMLibraryNode>(Pin->GetNode()))
+		if(const URigVMPin* Pin = PinPtr.Get())
 		{
-			if (URigVMController* Controller = RigVMClientHost->GetController(LibraryNode->GetContainedGraph()))
-			{
-				bool bIsInput = Pin->GetDirection() == ERigVMPinDirection::Input || Pin->GetDirection() == ERigVMPinDirection::IO;
-				
-				int32 NewPinIndex = Pin->GetPinIndex() - 1;
-				while (NewPinIndex != INDEX_NONE)
-				{
-					URigVMPin* OtherPin = LibraryNode->GetPins()[NewPinIndex];
-					if (bIsInput)
-					{
-						if (OtherPin->GetDirection() == ERigVMPinDirection::Input || OtherPin->GetDirection() == ERigVMPinDirection::IO)
-						{
-							break;
-						}
-					}	
-					else
-					{
-						if (OtherPin->GetDirection() == ERigVMPinDirection::Output || OtherPin->GetDirection() == ERigVMPinDirection::IO)
-						{
-							break;
-						}
-					}
-					--NewPinIndex;
-				}
-				if (NewPinIndex != INDEX_NONE)
-				{
-					Controller->SetExposedPinIndex(Pin->GetFName(), NewPinIndex, true, true);
-				}
-				return FReply::Handled();
-			}
+			return Pin->GetPinIndex();
 		}
 	}
-	return FReply::Unhandled();
-}
-
-FReply FRigVMFunctionArgumentLayout::OnArgMoveDown()
-{
-	if (PinPtr.IsValid() && WeakRigVMClientHost.IsValid())
-	{
-		URigVMPin* Pin = PinPtr.Get();
-		IRigVMClientHost* RigVMClientHost = WeakRigVMClientHost.Get();
-		if (URigVMLibraryNode* LibraryNode = Cast<URigVMLibraryNode>(Pin->GetNode()))
-		{
-			if (URigVMController* Controller = RigVMClientHost->GetController(LibraryNode->GetContainedGraph()))
-			{
-				bool bIsInput = Pin->GetDirection() == ERigVMPinDirection::Input || Pin->GetDirection() == ERigVMPinDirection::IO;
-				
-				int32 NewPinIndex = Pin->GetPinIndex() + 1;
-				while (NewPinIndex < LibraryNode->GetPins().Num())
-				{
-					URigVMPin* OtherPin = LibraryNode->GetPins()[NewPinIndex];
-					if (bIsInput)
-					{
-						if (OtherPin->GetDirection() == ERigVMPinDirection::Input || OtherPin->GetDirection() == ERigVMPinDirection::IO)
-						{
-							break;
-						}
-					}	
-					else
-					{
-						if (OtherPin->GetDirection() == ERigVMPinDirection::Output || OtherPin->GetDirection() == ERigVMPinDirection::IO)
-						{
-							break;
-						}
-					}
-					++NewPinIndex;
-				}
-				if (NewPinIndex < LibraryNode->GetPins().Num())
-				{
-					Controller->SetExposedPinIndex(Pin->GetFName(), NewPinIndex, true, true);
-				}
-				return FReply::Handled();
-			}
-		}
-	}
-	return FReply::Unhandled();
+	return INDEX_NONE;
 }
 
 bool FRigVMFunctionArgumentLayout::ShouldPinBeReadOnly(bool bIsEditingPinType/* = false*/) const
@@ -466,63 +530,6 @@ bool FRigVMFunctionArgumentLayout::IsPinEditingReadOnly(bool bIsEditingPinType/*
 	return false;
 }
 
-bool FRigVMFunctionArgumentLayout::CanArgumentBeMoved(bool bMoveUp) const
-{
-	if(IsPinEditingReadOnly())
-	{
-		return false;
-	}
-	if (PinPtr.IsValid())
-	{
-		URigVMPin* Pin = PinPtr.Get();
-		if(Pin->IsExecuteContext())
-		{
-			return false;
-		}
-
-		if(URigVMNode* Node = Pin->GetNode())
-		{
-			auto IsInput = [](URigVMPin* InPin) -> bool
-			{
-				return InPin->GetDirection() == ERigVMPinDirection::Input ||
-					InPin->GetDirection() == ERigVMPinDirection::Visible;
-			};
-
-			const bool bLookForInput = IsInput(Pin);
-
-			if(bMoveUp)
-			{
-				// if this is the first pin of its type
-				for(int32 Index = 0; Index < Node->GetPins().Num(); Index++)
-				{
-					URigVMPin* OtherPin = Node->GetPins()[Index];
-					if(OtherPin->IsExecuteContext())
-					{
-						continue;
-					}
-					if(IsInput(OtherPin) == bLookForInput)
-					{
-						return OtherPin != Pin;
-					}
-				}
-			}
-			else if(!bMoveUp)
-			{
-				// if this is the last pin of its type
-				for(int32 Index = Node->GetPins().Num() - 1; Index >= 0; Index--)
-				{
-					URigVMPin* OtherPin = Node->GetPins()[Index];
-					if(IsInput(OtherPin) == bLookForInput)
-					{
-						return OtherPin != Pin;
-					}
-				}
-			}
-		}
-	}
-	return true;
-}
-
 FText FRigVMFunctionArgumentLayout::OnGetArgNameText() const
 {
 	if (PinPtr.IsValid())
@@ -539,7 +546,7 @@ FText FRigVMFunctionArgumentLayout::OnGetArgToolTipText() const
 
 void FRigVMFunctionArgumentLayout::OnArgNameTextCommitted(const FText& NewText, ETextCommit::Type InTextCommit)
 {
-	if (InTextCommit == ETextCommit::OnEnter)
+	if (InTextCommit == ETextCommit::OnEnter || InTextCommit == ETextCommit::OnUserMovedFocus)
 	{
 		if (!NewText.IsEmpty() && PinPtr.IsValid() && WeakRigVMClientHost.IsValid() && !ShouldPinBeReadOnly())
 		{
@@ -744,16 +751,16 @@ TSharedRef<IDetailCustomization> FRigVMGraphDetailCustomization::MakeInstance(TS
 	const TArray<UObject*>* Objects = (InEditor.IsValid() ? InEditor->GetObjectsCurrentlyBeingEdited() : nullptr);
 	if (Objects && Objects->Num() == 1)
 	{
-		if (URigVMBlueprint* RigVMBlueprint = Cast<URigVMBlueprint>((*Objects)[0]))
+		if (FRigVMAssetInterfacePtr RigVMBlueprint = (*Objects)[0])
 		{
-			if(RigVMBlueprint->GetClass() == InExpectedBlueprintClass)
+			if(RigVMBlueprint.GetObject()->GetClass() == InExpectedBlueprintClass)
 			{
 				return MakeShareable(new FRigVMGraphDetailCustomization(InEditor, RigVMBlueprint));
 			}
 		}
 	}
 
-	return MakeShareable(new FRigVMGraphDetailCustomization((TSharedPtr<IRigVMEditor>)nullptr, nullptr));
+	return MakeShareable(new FRigVMGraphDetailCustomization((TSharedPtr<IRigVMEditor>)nullptr, FRigVMAssetInterfacePtr(nullptr)));
 }
 
 #if WITH_RIGVMLEGACYEDITOR
@@ -762,19 +769,20 @@ TSharedPtr<IDetailCustomization> FRigVMGraphDetailCustomization::MakeLegacyInsta
 	const TArray<UObject*>* Objects = (InBlueprintEditor.IsValid() ? InBlueprintEditor->GetObjectsCurrentlyBeingEdited() : nullptr);
 	if (Objects && Objects->Num() == 1)
 	{
-		if (URigVMBlueprint* RigVMBlueprint = Cast<URigVMBlueprint>((*Objects)[0]))
+		if ((*Objects)[0]->Implements<URigVMAssetInterface>())
 		{
-			if(RigVMBlueprint->GetClass() == InExpectedBlueprintClass)
+			FRigVMAssetInterfacePtr RigVMBlueprint = (*Objects)[0];
+			if(RigVMBlueprint->GetObject()->GetClass() == InExpectedBlueprintClass)
 			{
 				return MakeShareable(new FRigVMGraphDetailCustomization(InBlueprintEditor, RigVMBlueprint));
 			}
 		}
 	}
 
-	return MakeShareable(new FRigVMGraphDetailCustomization((TSharedPtr<IRigVMEditor>)nullptr, nullptr));
+	return MakeShareable(new FRigVMGraphDetailCustomization((TSharedPtr<IRigVMEditor>)nullptr, FRigVMAssetInterfacePtr(nullptr)));
 }
 
-FRigVMGraphDetailCustomization::FRigVMGraphDetailCustomization(TSharedPtr<IBlueprintEditor> RigVMigEditor, URigVMBlueprint* RigVMBlueprint)
+FRigVMGraphDetailCustomization::FRigVMGraphDetailCustomization(TSharedPtr<IBlueprintEditor> RigVMigEditor, FRigVMAssetInterfacePtr RigVMBlueprint)
 	: RigVMBlueprintPtr(RigVMBlueprint)
 	, RigVMGraphDetailCustomizationImpl(MakeShared<FRigVMGraphDetailCustomizationImpl>())
 {
@@ -782,7 +790,7 @@ FRigVMGraphDetailCustomization::FRigVMGraphDetailCustomization(TSharedPtr<IBluep
 }
 #endif
 
-FRigVMGraphDetailCustomization::FRigVMGraphDetailCustomization(TSharedPtr<IRigVMEditor> RigVMigEditor, URigVMBlueprint* RigVMBlueprint)
+FRigVMGraphDetailCustomization::FRigVMGraphDetailCustomization(TSharedPtr<IRigVMEditor> RigVMigEditor, FRigVMAssetInterfacePtr RigVMBlueprint)
 	: RigVMEditorPtr(RigVMigEditor)
 	, RigVMBlueprintPtr(RigVMBlueprint)
 	, RigVMGraphDetailCustomizationImpl(MakeShared<FRigVMGraphDetailCustomizationImpl>())
@@ -797,7 +805,7 @@ void FRigVMGraphDetailCustomization::CustomizeDetails(IDetailLayoutBuilder& Deta
 	GraphPtr = CastChecked<URigVMEdGraph>(Objects[0].Get());
 	URigVMEdGraph* Graph = GraphPtr.Get();
 
-	URigVMBlueprint* Blueprint = RigVMBlueprintPtr.Get();
+	FRigVMAssetInterfacePtr Blueprint = RigVMBlueprintPtr.GetObject();
 	URigVMGraph* Model = nullptr;
 	URigVMController* Controller = nullptr;
 
@@ -817,8 +825,7 @@ void FRigVMGraphDetailCustomization::CustomizeDetails(IDetailLayoutBuilder& Deta
 		];
 		return;
 	}
-
-	RigVMGraphDetailCustomizationImpl->CustomizeDetails(DetailLayout, Model, Controller, Blueprint, RigVMEditorPtr);
+	RigVMGraphDetailCustomizationImpl->CustomizeDetails(DetailLayout, Model, Controller, TScriptInterface<IRigVMClientHost>(Blueprint->GetObject()).GetInterface(), RigVMEditorPtr);
 }
 
 void FRigVMGraphDetailCustomizationImpl::CustomizeDetails(IDetailLayoutBuilder& DetailLayout,
@@ -1455,7 +1462,7 @@ bool FRigVMGraphDetailCustomizationImpl::IsValidFunction() const
 		{
 			if (const URigVMLibraryNode* LibraryNode = Cast<URigVMLibraryNode>(Model->GetOuter()))
 			{
-				return LibraryNode->GetFunctionHeader(RigVMClientHost->GetRigVMGraphFunctionHost()).IsValid();
+				return LibraryNode->GetFunctionHeader(RigVMClientHost->GetRigVMGraphFunctionHost().GetInterface()).IsValid();
 			}
 		}
 	}
@@ -1470,7 +1477,7 @@ FRigVMVariant FRigVMGraphDetailCustomizationImpl::GetVariant() const
 		{
 			if (const URigVMLibraryNode* LibraryNode = Cast<URigVMLibraryNode>(Model->GetOuter()))
 			{
-				return LibraryNode->GetFunctionHeader(RigVMClientHost->GetRigVMGraphFunctionHost()).Variant;
+				return LibraryNode->GetFunctionHeader(RigVMClientHost->GetRigVMGraphFunctionHost().GetInterface()).Variant;
 			}
 		}
 	}
@@ -1500,7 +1507,7 @@ TArray<FRigVMVariantRef> FRigVMGraphDetailCustomizationImpl::GetVariantRefs() co
 		{
 			if (const URigVMLibraryNode* LibraryNode = Cast<URigVMLibraryNode>(Model->GetOuter()))
 			{
-				const FRigVMGraphFunctionHeader Header = LibraryNode->GetFunctionHeader(RigVMClientHost->GetRigVMGraphFunctionHost());
+				const FRigVMGraphFunctionHeader Header = LibraryNode->GetFunctionHeader(RigVMClientHost->GetRigVMGraphFunctionHost().GetInterface());
 				return Header.LibraryPointer.GetVariants(false);
 			}
 		}
@@ -1983,7 +1990,7 @@ void FRigVMWrappedNodeDetailCustomization::CustomizeDetails(IDetailLayoutBuilder
 		URigVMDetailsViewWrapperObject* WrapperObject = CastChecked<URigVMDetailsViewWrapperObject>(DetailObject.Get());
 		if(BlueprintBeingCustomized == nullptr)
 		{
-			BlueprintBeingCustomized = WrapperObject->GetTypedOuter<URigVMBlueprint>();
+			BlueprintBeingCustomized = IRigVMAssetInterface::GetInterfaceOuter(WrapperObject);
 		}
 
 		ObjectsBeingCustomized.Add(WrapperObject);
@@ -2534,7 +2541,7 @@ void FRigVMWrappedNodeDetailCustomization::CustomizeDetails(IDetailLayoutBuilder
 				[
 				SNew(SRigVMGraphVariableBinding)
 					.ModelPins(ModelPins)
-					.Blueprint(BlueprintBeingCustomized)
+					.Asset(BlueprintBeingCustomized)
 				];
 				continue;
 			}
@@ -2801,7 +2808,7 @@ void FRigVMWrappedNodeDetailCustomization::CustomizeLiveValues(IDetailLayoutBuil
 		return;
 	}
 
-	TSharedPtr<FRigVMParserAST> AST = FirstNode->GetGraph()->GetRuntimeAST(BlueprintBeingCustomized->VMCompileSettings.ASTSettings, false);
+	TSharedPtr<FRigVMParserAST> AST = FirstNode->GetGraph()->GetRuntimeAST(BlueprintBeingCustomized->GetVMCompileSettings().ASTSettings, false);
 	if(!AST.IsValid())
 	{
 		return;
@@ -3031,7 +3038,7 @@ void FRigVMGraphEnumDetailCustomization::CustomizeHeader(TSharedRef<IPropertyHan
 
 		if(BlueprintBeingCustomized == nullptr)
 		{
-			BlueprintBeingCustomized = Object->GetTypedOuter<URigVMBlueprint>();
+			BlueprintBeingCustomized = IRigVMAssetInterface::GetInterfaceOuter(Object);
 		}
 
 		if(GraphBeingCustomized == nullptr)
@@ -3127,7 +3134,7 @@ void FRigVMGraphEnumDetailCustomization::HandleControlEnumChanged(TSharedPtr<FSt
 			if (CurrentEnum)
 			{
 				const UEnum* PreviousEnum = *CurrentEnum;
-				*CurrentEnum = FindObject<UEnum>(nullptr, **InEnumPath.Get(), false);
+				*CurrentEnum = FindObject<UEnum>(nullptr, **InEnumPath.Get(), EFindObjectFlags::None);
 
 				if (PreviousEnum != *CurrentEnum)
 				{
@@ -3510,7 +3517,7 @@ void FRigVMGraphMathTypeDetailCustomization::ConfigureTransformWidgetArgs(TShare
 		}
 		
 		URigVMController* Controller = nullptr;
-		if (TStrongObjectPtr<URigVMBlueprint> Blueprint = BlueprintBeingCustomized.Pin(); GraphBeingCustomized.IsValid())
+		if (TStrongObjectPtr<UObject> Blueprint = BlueprintBeingCustomized.GetWeakObjectPtr().Pin(); GraphBeingCustomized.IsValid())
 		{
 			Controller = BlueprintBeingCustomized->GetController(GraphBeingCustomized.Get());
 			if(bIsCommit)
@@ -3564,7 +3571,7 @@ void FRigVMGraphMathTypeDetailCustomization::ConfigureTransformWidgetArgs(TShare
 		}
 		
 		URigVMController* Controller = nullptr;
-		if (TStrongObjectPtr<URigVMBlueprint> Blueprint = BlueprintBeingCustomized.Pin(); GraphBeingCustomized.IsValid())
+		if (TStrongObjectPtr<UObject> Blueprint = BlueprintBeingCustomized.GetWeakObjectPtr().Pin(); GraphBeingCustomized.IsValid())
 		{
 			Controller = BlueprintBeingCustomized->GetController(GraphBeingCustomized.Get());
 			if(Controller)
@@ -3681,7 +3688,7 @@ void FRigVMGraphMathTypeDetailCustomization::ConfigureTransformWidgetArgs(TShare
 		}
 
 		URigVMController* Controller = nullptr;
-		if (TStrongObjectPtr<URigVMBlueprint> Blueprint = BlueprintBeingCustomized.Pin(); GraphBeingCustomized.IsValid())
+		if (TStrongObjectPtr<UObject> Blueprint = BlueprintBeingCustomized.GetWeakObjectPtr().Pin(); GraphBeingCustomized.IsValid())
 		{
 			Controller = BlueprintBeingCustomized->GetController(GraphBeingCustomized.Get());
 			Controller->OpenUndoBracket(FString::Printf(TEXT("Set %s"), *InPropertyHandle->GetProperty()->GetName()));
@@ -3798,7 +3805,7 @@ void FRigVMGraphMathTypeDetailCustomization::CustomizeHeader(TSharedRef<IPropert
 	{
 		if(BlueprintBeingCustomized == nullptr)
 		{
-			BlueprintBeingCustomized = Object->GetTypedOuter<URigVMBlueprint>();
+			BlueprintBeingCustomized = IRigVMAssetInterface::GetInterfaceOuter(Object);
 		}
 
 		if(GraphBeingCustomized == nullptr)
@@ -3856,7 +3863,7 @@ void FRigVMGraphMathTypeDetailCustomization::CustomizeChildren(TSharedRef<IPrope
 	{
 		if(BlueprintBeingCustomized == nullptr)
 		{
-			BlueprintBeingCustomized = Object->GetTypedOuter<URigVMBlueprint>();
+			BlueprintBeingCustomized = IRigVMAssetInterface::GetInterfaceOuter(Object);
 		}
 
 		if(GraphBeingCustomized == nullptr)

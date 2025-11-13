@@ -68,9 +68,12 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 UStateTreeState::UStateTreeState(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
-	, ID(FGuid::NewGuid())
 {
-	Parameters.ID = FGuid::NewGuid();
+	if(!IsTemplate())
+	{
+		ID = FGuid::NewGuid();
+		Parameters.ID = FGuid::NewGuid();
+	}
 }
 
 UStateTreeState::~UStateTreeState()
@@ -154,15 +157,18 @@ void UStateTreeState::PostEditChangeChainProperty(FPropertyChangedChainEvent& Pr
 	
 	if (ChangePropertyPath.IsPathExact(StateTypePath))
 	{
-		// Reset Selection Behavior back to Try Enter State for group and linked types
-		if (Type == EStateTreeStateType::Group || Type == EStateTreeStateType::Linked || Type == EStateTreeStateType::LinkedAsset)
+		if (Type == EStateTreeStateType::Group)
 		{
-			SelectionBehavior = EStateTreeStateSelectionBehavior::TryEnterState;
+			// Group should not have tasks.
+			Tasks.Reset();
 		}
 
-		// Remove any tasks when they are not used.
-		if (Type == EStateTreeStateType::Group || Type == EStateTreeStateType::Linked || Type == EStateTreeStateType::LinkedAsset)
+		const bool bHasPredefinedSelectionBehavior = Type == EStateTreeStateType::Linked || Type == EStateTreeStateType::LinkedAsset;
+		if (bHasPredefinedSelectionBehavior)
 		{
+			// Reset Selection Behavior back to Try Enter State for group and linked types
+			SelectionBehavior = EStateTreeStateSelectionBehavior::TryEnterState;
+			// Remove any tasks when they are not used.
 			Tasks.Reset();
 		}
 
@@ -266,8 +272,14 @@ void UStateTreeState::PostLoad()
 	}
 
 #if WITH_EDITORONLY_DATA
-	const int32 CurrentVersion = GetLinkerCustomVersion(FStateTreeCustomVersion::GUID);
-	if (CurrentVersion < FStateTreeCustomVersion::AddedTransitionIds)
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	const int32 CurrentStateTreeCustomVersion = GetLinkerCustomVersion(FStateTreeCustomVersion::GUID);
+	constexpr int32 AddedTransitionIdsVersion = FStateTreeCustomVersion::AddedTransitionIds;
+	constexpr int32 OverridableStateParametersVersion = FStateTreeCustomVersion::OverridableStateParameters;
+	constexpr int32 AddedCheckingParentsPrerequisitesVersion = FStateTreeCustomVersion::AddedCheckingParentsPrerequisites;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	if (CurrentStateTreeCustomVersion < AddedTransitionIdsVersion)
 	{
 		// Make guids for transitions. These need to be deterministic when upgrading because of cooking.
 		for (int32 Index = 0; Index < Transitions.Num(); Index++)
@@ -277,7 +289,7 @@ void UStateTreeState::PostLoad()
 		}
 	}
 
-	if (CurrentVersion < FStateTreeCustomVersion::OverridableStateParameters)
+	if (CurrentStateTreeCustomVersion < OverridableStateParametersVersion)
 	{
 		// In earlier versions, all parameters were overwritten.
 		if (const UPropertyBag* Bag = Parameters.Parameters.GetPropertyBagStruct())
@@ -289,7 +301,7 @@ void UStateTreeState::PostLoad()
 		}
 	}
 
-	if (CurrentVersion < FStateTreeCustomVersion::AddedCheckingParentsPrerequisites)
+	if (CurrentStateTreeCustomVersion < AddedCheckingParentsPrerequisitesVersion)
 	{
 		bCheckPrerequisitesWhenActivatingChildDirectly = false;
 	}

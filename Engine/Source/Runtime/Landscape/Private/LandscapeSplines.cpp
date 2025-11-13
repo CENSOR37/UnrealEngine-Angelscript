@@ -76,7 +76,7 @@ static FAutoConsoleVariableRef CVarLandscapeSplineToSplineComponentMaxIterations
 #if WITH_EDITOR
 static FAutoConsoleVariable CVarLandscapeSplineEnableFixedSpriteIcons(
 	TEXT("landscape.Splines.EnableFixedSpriteIcons"),
-	true,
+	false,
 	TEXT("Enables fixed scaling and Z-offset for spline icons. If disabled, configure dynamic scale and offset in project settings."));
 #endif // WITH_EDITOR 
 
@@ -120,7 +120,7 @@ struct FLandscapeFixSplines
 							}
 						});
 
-						if (Pair.Value->LandscapeActor.IsValid() && Pair.Value->LandscapeActor->HasLayersContent())
+						if (Pair.Value->LandscapeActor.IsValid() && !Pair.Value->LandscapeActor->IsTemplate())
 						{
 							Pair.Value->LandscapeActor->RequestSplineLayerUpdate();
 						}
@@ -945,7 +945,7 @@ bool ULandscapeSplinesComponent::IsUsingLayerInfo(const ULandscapeLayerInfoObjec
 {
 	for (ULandscapeSplineControlPoint* ControlPoint : ControlPoints)
 	{
-		if (ControlPoint->LayerName == LayerInfo->LayerName)
+		if (ControlPoint->LayerName == LayerInfo->GetLayerName())
 		{
 			return true;
 		}
@@ -953,7 +953,7 @@ bool ULandscapeSplinesComponent::IsUsingLayerInfo(const ULandscapeLayerInfoObjec
 
 	for (ULandscapeSplineSegment* Segment : Segments)
 	{
-		if (Segment->LayerName == LayerInfo->LayerName)
+		if (Segment->LayerName == LayerInfo->GetLayerName())
 		{
 			return true;
 		}
@@ -1181,7 +1181,11 @@ void ULandscapeSplinesComponent::RequestSplineLayerUpdate()
 	if (IsValidChecked(this))
 	{
 		ILandscapeSplineInterface* SplineOwner = GetSplineOwner();
-		SplineOwner->GetLandscapeInfo()->RequestSplineLayerUpdate();
+		//  This can get called on a deleted spline, when redoing a deletion.
+		if (SplineOwner)
+		{
+			SplineOwner->GetLandscapeInfo()->RequestSplineLayerUpdate();
+		}
 	}
 }
 
@@ -1959,7 +1963,8 @@ FLandscapeSplineSegmentConnection& FLandscapeSplineConnection::GetFarConnection(
 #if WITH_EDITOR
 bool ULandscapeSplineControlPoint::SupportsForeignSplineMesh() const
 {
-	return bPlaceSplineMeshesInStreamingLevels && GetOuterULandscapeSplinesComponent()->GetSplineOwner()->SupportsForeignSplineMesh();
+	ULandscapeSplinesComponent* SplineComponent = GetOuterSafe();
+	return bPlaceSplineMeshesInStreamingLevels && SplineComponent && SplineComponent->GetSplineOwner()->SupportsForeignSplineMesh();
 }
 
 FName ULandscapeSplineControlPoint::GetBestConnectionTo(FVector Destination) const
@@ -2037,7 +2042,11 @@ void ULandscapeSplineControlPoint::SetSplineSelected(bool bInSelected)
 		return;
 	}
 	bSelected = bInSelected;
-	GetOuterULandscapeSplinesComponent()->MarkRenderStateDirty();
+	ULandscapeSplinesComponent* SplineComponent = GetOuterSafe();
+	if (SplineComponent)
+	{
+		SplineComponent->MarkRenderStateDirty();
+	}
 
 	UpdateSplineMeshSelectionState();
 }
@@ -2175,18 +2184,21 @@ TMap<ULandscapeSplinesComponent*, UControlPointMeshComponent*> ULandscapeSplineC
 {
 	TMap<ULandscapeSplinesComponent*, UControlPointMeshComponent*> ForeignMeshComponentsMap;
 
-	ULandscapeSplinesComponent* OuterSplines = GetOuterULandscapeSplinesComponent();
-	TArray<ULandscapeSplinesComponent*> SplineComponents = OuterSplines->GetAllStreamingSplinesComponents();
-
-	for (ULandscapeSplinesComponent* SplineComponent : SplineComponents)
+	ULandscapeSplinesComponent* OuterSplines = GetOuterSafe();
+	if (OuterSplines)
 	{
-		if (SplineComponent != OuterSplines)
+		TArray<ULandscapeSplinesComponent*> SplineComponents = OuterSplines->GetAllStreamingSplinesComponents();
+
+		for (ULandscapeSplinesComponent* SplineComponent : SplineComponents)
 		{
-			auto* ForeignMeshComponent = SplineComponent->GetForeignMeshComponent(this);
-			if (ForeignMeshComponent)
+			if (SplineComponent != OuterSplines)
 			{
-				ForeignMeshComponent->Modify(false);
-				ForeignMeshComponentsMap.Add(SplineComponent, ForeignMeshComponent);
+				auto* ForeignMeshComponent = SplineComponent->GetForeignMeshComponent(this);
+				if (ForeignMeshComponent)
+				{
+					ForeignMeshComponent->Modify(false);
+					ForeignMeshComponentsMap.Add(SplineComponent, ForeignMeshComponent);
+				}
 			}
 		}
 	}
@@ -2198,7 +2210,7 @@ void ULandscapeSplineControlPoint::UpdateSplinePoints(bool bUpdateCollision, boo
 {
 	Modify();
 
-	ULandscapeSplinesComponent* OuterSplines = GetOuterULandscapeSplinesComponent();
+	ULandscapeSplinesComponent* OuterSplines = GetOuterChecked();
 
 	auto ForeignMeshComponentsMap = GetForeignMeshComponents();
 
@@ -2565,10 +2577,15 @@ void ULandscapeSplineControlPoint::DeleteSplinePoints()
 {
 	Modify();
 
-	ULandscapeSplinesComponent* OuterSplines = CastChecked<ULandscapeSplinesComponent>(GetOuter());
+	ULandscapeSplinesComponent* OuterSplines = GetOuterChecked();
 
 	Points.Reset();
 	Bounds = FBox(ForceInit);
+
+	// Make this control point transient to prevent duplicate from picking the disconnected, but un-garbage-collected
+	// instance and exporting it.  Otherwise the non-standard code in PostEditImport will re-attach the point to the
+	// component and it will re-appear as part of the copy.
+	Rename(nullptr, GetTransientPackage());
 
 	OuterSplines->MarkRenderStateDirty();
 
@@ -2612,9 +2629,12 @@ void ULandscapeSplineControlPoint::PostEditUndo()
 	// Update mesh components to make sure the selection state stays in sync
 	UpdateSplineMeshSelectionState();
 
-	ULandscapeSplinesComponent* SplineComponent = GetOuterULandscapeSplinesComponent();
-	SplineComponent->MarkRenderStateDirty();
-	SplineComponent->RequestSplineLayerUpdate();
+	ULandscapeSplinesComponent* SplineComponent = GetOuterSafe();
+	if (SplineComponent)
+	{
+		SplineComponent->MarkRenderStateDirty();
+		SplineComponent->RequestSplineLayerUpdate();
+	}
 }
 
 void ULandscapeSplineControlPoint::PostDuplicate(bool bDuplicateForPIE)
@@ -2624,7 +2644,7 @@ void ULandscapeSplineControlPoint::PostDuplicate(bool bDuplicateForPIE)
 		// if we get duplicated but our local mesh doesn't, then clear our reference to the mesh - it's not ours
 		if (LocalMeshComponent != nullptr)
 		{
-			ULandscapeSplinesComponent* OuterSplines = CastChecked<ULandscapeSplinesComponent>(GetOuter());
+			ULandscapeSplinesComponent* OuterSplines = GetOuterChecked();
 			if (LocalMeshComponent->GetOuter() != OuterSplines->GetOwner())
 			{
 				LocalMeshComponent = nullptr;
@@ -2673,7 +2693,7 @@ void ULandscapeSplineControlPoint::PostEditChangeProperty(FPropertyChangedEvent&
 
 	if (PropertyChangedEvent.ChangeType == EPropertyChangeType::ValueSet)
 	{
-		GetOuterULandscapeSplinesComponent()->RequestSplineLayerUpdate();
+		GetOuterChecked()->RequestSplineLayerUpdate();
 	}
 }
 #endif // WITH_EDITOR
@@ -2904,7 +2924,7 @@ void ULandscapeSplineSegment::PostLoad()
 void ULandscapeSplineSegment::UpdateMeshCollisionProfile(USplineMeshComponent* MeshComponent)
 {
 #if WITH_EDITORONLY_DATA
-	ULandscapeSplinesComponent* OuterSplines = CastChecked<ULandscapeSplinesComponent>(GetOuter());
+	ULandscapeSplinesComponent* OuterSplines = GetOuterChecked();
 	const bool bUsingEditorMesh = OuterSplines->IsUsingEditorMesh(MeshComponent);
 
 	const FName DesiredCollisionProfileName = SplinesAlwaysUseBlockAll ? UCollisionProfile::BlockAll_ProfileName : GetCollisionProfileName();
@@ -2932,7 +2952,11 @@ void ULandscapeSplineSegment::SetSplineSelected(bool bInSelected)
 	}
 
 	bSelected = bInSelected;
-	GetOuterULandscapeSplinesComponent()->MarkRenderStateDirty();
+	ULandscapeSplinesComponent* SplineComponent = GetOuterSafe();
+	if (SplineComponent)
+	{
+		SplineComponent->MarkRenderStateDirty();
+	}
 
 	UpdateSplineMeshSelectionState();
 }
@@ -2986,21 +3010,24 @@ TMap<ULandscapeSplinesComponent*, TArray<USplineMeshComponent*>> ULandscapeSplin
 {
 	TMap<ULandscapeSplinesComponent*, TArray<USplineMeshComponent*>> ForeignMeshComponentsMap;
 
-	ULandscapeSplinesComponent* OuterSplines = GetOuterULandscapeSplinesComponent();
-	TArray<ULandscapeSplinesComponent*> SplineComponents = OuterSplines->GetAllStreamingSplinesComponents();
-
-	for (ULandscapeSplinesComponent* SplineComponent : SplineComponents)
+	ULandscapeSplinesComponent* OuterSplines = GetOuterSafe();
+	if (OuterSplines)
 	{
-		if (SplineComponent != OuterSplines)
+		TArray<ULandscapeSplinesComponent*> SplineComponents = OuterSplines->GetAllStreamingSplinesComponents();
+
+		for (ULandscapeSplinesComponent* SplineComponent : SplineComponents)
 		{
-			auto ForeignMeshComponents = SplineComponent->GetForeignMeshComponents(this);
-			if (ForeignMeshComponents.Num() > 0)
+			if (SplineComponent != OuterSplines)
 			{
-				for (auto* ForeignMeshComponent : ForeignMeshComponents)
+				auto ForeignMeshComponents = SplineComponent->GetForeignMeshComponents(this);
+				if (ForeignMeshComponents.Num() > 0)
 				{
-					ForeignMeshComponent->Modify(false);
+					for (auto* ForeignMeshComponent : ForeignMeshComponents)
+					{
+						ForeignMeshComponent->Modify(false);
+					}
+					ForeignMeshComponentsMap.Add(SplineComponent, MoveTemp(ForeignMeshComponents));
 				}
-				ForeignMeshComponentsMap.Add(SplineComponent, MoveTemp(ForeignMeshComponents));
 			}
 		}
 	}
@@ -3015,14 +3042,15 @@ TArray<USplineMeshComponent*> ULandscapeSplineSegment::GetLocalMeshComponents() 
 
 bool ULandscapeSplineSegment::SupportsForeignSplineMesh() const
 {
-	return bPlaceSplineMeshesInStreamingLevels&& GetOuterULandscapeSplinesComponent()->GetSplineOwner()->SupportsForeignSplineMesh();
+	ULandscapeSplinesComponent* SplineComponent = GetOuterSafe();
+	return bPlaceSplineMeshesInStreamingLevels && SplineComponent && SplineComponent->GetSplineOwner()->SupportsForeignSplineMesh();
 }
 
 void ULandscapeSplineSegment::UpdateSplinePoints(bool bUpdateCollision, bool bUpdateMeshLevel)
 {
 	Modify();
 
-	ULandscapeSplinesComponent* OuterSplines = GetOuterULandscapeSplinesComponent();
+	ULandscapeSplinesComponent* OuterSplines = GetOuterChecked();
 
 	SplineInfo.Points.Empty(2);
 	Points.Reset();
@@ -3546,8 +3574,11 @@ void ULandscapeSplineSegment::UpdateSplineMeshSelectionState()
 {
 	for (auto& LocalMeshComponent : LocalMeshComponents)
 	{
-		LocalMeshComponent->bSelected = bSelected;
-		LocalMeshComponent->PushSelectionToProxy();
+		if (LocalMeshComponent)
+		{
+			LocalMeshComponent->bSelected = bSelected;
+			LocalMeshComponent->PushSelectionToProxy();
+		}
 	}
 
 	auto ForeignMeshComponentsMap = GetForeignMeshComponents();
@@ -3564,7 +3595,7 @@ void ULandscapeSplineSegment::UpdateSplineMeshSelectionState()
 
 void ULandscapeSplineSegment::UpdateSplineEditorMesh()
 {
-	ULandscapeSplinesComponent* OuterSplines = CastChecked<ULandscapeSplinesComponent>(GetOuter());
+	ULandscapeSplinesComponent* OuterSplines = GetOuterChecked();
 
 	for (auto& LocalMeshComponent : LocalMeshComponents)
 	{
@@ -3591,11 +3622,16 @@ void ULandscapeSplineSegment::DeleteSplinePoints()
 {
 	Modify();
 
-	ULandscapeSplinesComponent* OuterSplines = GetOuterULandscapeSplinesComponent();
+	ULandscapeSplinesComponent* OuterSplines = GetOuterChecked();
 
 	SplineInfo.Reset();
 	Points.Reset();
 	Bounds = FBox(ForceInit);
+
+	// Make this segment transient to prevent duplicate from picking the disconnected, but un-garbage-collected
+	// instance and exporting it.  Otherwise the non-standard code in PostEditImport will re-attach the segment to the
+	// component and it will re-appear as part of the copy.
+	Rename(nullptr, GetTransientPackage());
 
 	OuterSplines->MarkRenderStateDirty();
 
@@ -3650,6 +3686,16 @@ void ULandscapeSplineSegment::FindNearest( const FVector& InLocation, float& t, 
 	OutTangent = SplineInfo.EvalDerivative(t, FVector::ZeroVector);
 }
 
+FFloatInterval ULandscapeSplineSegment::GetKeyInterval() const
+{
+	return SplineInfo.GetKeyInterval();
+}
+
+FVector ULandscapeSplineSegment::Evaluate(const float Key, const FVector& Default) const
+{
+	return SplineInfo.Eval(Key, Default);
+}
+
 #if WITH_EDITOR
 void ULandscapeSplineSegment::PostEditUndo()
 {
@@ -3660,9 +3706,12 @@ void ULandscapeSplineSegment::PostEditUndo()
 	// Update mesh components to make sure the selection state stays in sync
 	UpdateSplineMeshSelectionState();
 
-	ULandscapeSplinesComponent* SplineComponent = GetOuterULandscapeSplinesComponent();
-	SplineComponent->MarkRenderStateDirty();
-	SplineComponent->RequestSplineLayerUpdate();
+	ULandscapeSplinesComponent* SplineComponent = GetOuterSafe();
+	if (SplineComponent)
+	{
+		SplineComponent->MarkRenderStateDirty();
+		SplineComponent->RequestSplineLayerUpdate();
+	}
 }
 
 void ULandscapeSplineSegment::PostDuplicate(bool bDuplicateForPIE)
@@ -3672,7 +3721,7 @@ void ULandscapeSplineSegment::PostDuplicate(bool bDuplicateForPIE)
 		// if we get duplicated but our local meshes don't, then clear our reference to the meshes - they're not ours
 		if (LocalMeshComponents.Num() > 0)
 		{
-			ULandscapeSplinesComponent* OuterSplines = CastChecked<ULandscapeSplinesComponent>(GetOuter());
+			ULandscapeSplinesComponent* OuterSplines = GetOuterChecked();
 
 			// we assume all meshes are duplicated or none are, to avoid testing every one
 			if (LocalMeshComponents[0]->GetOuter() != OuterSplines->GetOwner())
@@ -3731,8 +3780,30 @@ void ULandscapeSplineSegment::PostEditChangeProperty(FPropertyChangedEvent& Prop
 
 	if (PropertyChangedEvent.ChangeType == EPropertyChangeType::ValueSet)
 	{
-		GetOuterULandscapeSplinesComponent()->RequestSplineLayerUpdate();
+		GetOuterChecked()->RequestSplineLayerUpdate();
 	}
+}
+
+ULandscapeSplinesComponent* ULandscapeSplineSegment::GetOuterSafe() const
+{
+	return !HasAnyFlags(RF_ClassDefaultObject) ? Cast<ULandscapeSplinesComponent>(GetOuter()) : nullptr;
+}
+
+ULandscapeSplinesComponent* ULandscapeSplineSegment::GetOuterChecked() const
+{
+	check(!HasAnyFlags(RF_ClassDefaultObject));
+	return CastChecked<ULandscapeSplinesComponent>(GetOuter());
+}
+
+ULandscapeSplinesComponent* ULandscapeSplineControlPoint::GetOuterSafe() const
+{
+	return !HasAnyFlags(RF_ClassDefaultObject) ? Cast<ULandscapeSplinesComponent>(GetOuter()) : nullptr;
+}
+
+ULandscapeSplinesComponent* ULandscapeSplineControlPoint::GetOuterChecked() const
+{
+	check(!HasAnyFlags(RF_ClassDefaultObject));
+	return CastChecked<ULandscapeSplinesComponent>(GetOuter());
 }
 
 void ALandscapeProxy::CreateSplineComponent()
@@ -3773,6 +3844,7 @@ void ULandscapeInfo::MoveControlPoint(ULandscapeSplineControlPoint* InControlPoi
 	check(InControlPoint->GetOuterULandscapeSplinesComponent() == FromSplineComponent);
 
 	ToSplineComponent->Modify();
+	InControlPoint->Modify();
 
 	const FTransform FromComponentTransform = FromSplineComponent->GetComponentTransform();	// (From-->World)
 	const FTransform ToComponentTransform = ToSplineComponent->GetComponentTransform();		// (To-->World)
@@ -3844,6 +3916,7 @@ void ULandscapeInfo::MoveSegment(ULandscapeSplineSegment* InSegment, TScriptInte
 	check(InSegment->GetOuterULandscapeSplinesComponent() == FromSplineComponent);
 
 	ToSplineComponent->Modify();
+	InSegment->Modify();
 		
 	// Delete all Mesh Components associated with the Segment. (Will get recreated in UpdateSplinePoints)
 	for (auto& MeshComponent : InSegment->LocalMeshComponents)
@@ -3908,7 +3981,7 @@ void ULandscapeInfo::MoveSpline(ULandscapeSplineControlPoint* InControlPoint, TS
 {
 	bool bUpdateBounds = false;
 
-	ULandscapeSplinesComponent* FromSplineComponent = InControlPoint->GetOuterULandscapeSplinesComponent();
+	ULandscapeSplinesComponent* FromSplineComponent = InControlPoint->GetOuterChecked();
 	TScriptInterface<ILandscapeSplineInterface> From(FromSplineComponent->GetOwner());
 	if (From == InNewOwner)
 	{

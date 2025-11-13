@@ -9,6 +9,7 @@
 #include "TrackEditors/TimeWarpTrackEditor.h"
 #include "Channels/MovieSceneTimeWarpChannel.h"
 #include "SequencerTimeDomainOverride.h"
+#include "SequencerToolMenuContext.h"
 #include "SSequencer.h"
 #include "Fonts/SlateFontInfo.h"
 #include "Rendering/DrawElements.h"
@@ -658,40 +659,49 @@ int32 FSequencerTimeSliderController::OnPaintTimeSlider( bool bMirrorLabels, con
 		LayerId = DrawMarkedFrames(AllottedGeometry, RangeToScreen, OutDrawElements, LayerId, DrawEffects, InWidgetStyle, true);
 
 		{
-			// Draw the current time next to the scrub handle
-			FString FrameString;
-			FLinearColor TextColor = Args.TickColor;
-			if (TimeSliderArgs.ScrubPositionText.IsSet())
-			{
-				FrameString = TimeSliderArgs.ScrubPositionText.Get();
-			}
-			else
-			{
-				FrameString = Sequencer->GetNumericTypeInterface()->ToString(ScrubPosition.Time.GetFrame().Value);
-			}
+			// Draw the scrub position string and the local frame string as ScrubPosition : LocalFrame where the ScrubPosition might be time in a parent sequence space
+			TArray<FMovieSceneSequenceID> ParentChain = TimeSliderArgs.ScrubPositionParentChain.Get();
+			const bool bValidScrubPosition = TimeSliderArgs.ScrubPositionParent.Get() != MovieSceneSequenceID::Invalid && ParentChain.Contains(TimeSliderArgs.ScrubPositionParent.Get()) && TimeSliderArgs.ScrubPositionParent.Get() != Sequencer->GetFocusedTemplateID();
+			const FString ScrubPositionString = bValidScrubPosition ? FString::Format(TEXT("{0} : "), { TimeSliderArgs.ScrubPositionText.Get() }) : FString();
+			const FString LocalFrameString = Sequencer->GetNumericTypeInterface()->ToString(ScrubPosition.Time.GetFrame().Value);
+			const FString FullString = !ScrubPositionString.IsEmpty() ? FString::Join(TArray<FString>() = { ScrubPositionString, LocalFrameString }, TEXT(" ")) : LocalFrameString;
 
-			if (TimeSliderArgs.ScrubPositionParent.Get() != MovieSceneSequenceID::Invalid)
-			{
-				TextColor = FLinearColor::Yellow;
-			}
-
-			FVector2D TextSize = FontMeasureService->Measure(FrameString, SmallLayoutFont);
+			const FVector2D ScrubPositionTextSize = FontMeasureService->Measure(ScrubPositionString, SmallLayoutFont);
+			const FVector2D LocalFrameTextSize = FontMeasureService->Measure(LocalFrameString, SmallLayoutFont);
+			const FVector2D FullTextSize = FontMeasureService->Measure(FullString, SmallLayoutFont);
 
 			// Flip the text position if getting near the end of the view range
-			static const float TextOffsetPx  = 2.f;
-			bool  bDrawLeft    = (AllottedGeometry.Size.X - HandleEnd) < (TextSize.X + 14.f) - TextOffsetPx;
-			float TextPosition = bDrawLeft ? HandleStart - TextSize.X - TextOffsetPx : HandleEnd + TextOffsetPx;
+			static const float TextOffsetPx = 2.f;
+			const bool bDrawLeft = (AllottedGeometry.Size.X - HandleEnd) < (FullTextSize.X + 14.f) - TextOffsetPx;
 
-			FVector2D TextOffset( TextPosition, Args.bMirrorLabels ? Args.AllottedGeometry.Size.Y - TextSize.Y : 0.f );
+			float TextPosition = bDrawLeft ? HandleStart - FullTextSize.X - TextOffsetPx : HandleEnd + TextOffsetPx;
+			FVector2D TextOffset = FVector2D(TextPosition, Args.bMirrorLabels ? Args.AllottedGeometry.Size.Y - FullTextSize.Y : 0.f);
+			if (!ScrubPositionString.IsEmpty())
+			{
+				FLinearColor TextColor = FLinearColor::Yellow; // customizable
+
+				FSlateDrawElement::MakeText(
+					OutDrawElements,
+					Args.StartLayer + 1,
+					Args.AllottedGeometry.ToPaintGeometry(FullTextSize, FSlateLayoutTransform(TextOffset)),
+					ScrubPositionString,
+					SmallLayoutFont,
+					Args.DrawEffects,
+					TextColor
+				);
+
+				TextPosition = TextPosition + ScrubPositionTextSize.X;
+				TextOffset = FVector2D(TextPosition, Args.bMirrorLabels ? Args.AllottedGeometry.Size.Y - FullTextSize.Y : 0.f);
+			}
 
 			FSlateDrawElement::MakeText(
 				OutDrawElements,
 				Args.StartLayer+1, 
-				Args.AllottedGeometry.ToPaintGeometry( TextSize, FSlateLayoutTransform(TextOffset) ), 
-				FrameString, 
+				Args.AllottedGeometry.ToPaintGeometry(LocalFrameTextSize, FSlateLayoutTransform(TextOffset) ),
+				LocalFrameString, 
 				SmallLayoutFont,
 				Args.DrawEffects,
-				TextColor 
+				Args.TickColor
 			);
 		}
 		
@@ -811,13 +821,16 @@ int32 FSequencerTimeSliderController::DrawPlaybackRange(const FGeometry& Allotte
 	const float PlaybackRangeL = RangeToScreen.InputToLocalX(PlaybackRange.GetLowerBoundValue() / TickResolution);
 	const float PlaybackRangeR = RangeToScreen.InputToLocalX(PlaybackRange.GetUpperBoundValue() / TickResolution) - 1;
 
+	const FLinearColor PlaybackRangeStartColor = Sequencer->GetSequencerSettings()->GetPlaybackRangeStartColor();
+	const FLinearColor PlaybackRangeEndColor = Sequencer->GetSequencerSettings()->GetPlaybackRangeEndColor();
+
 	FSlateDrawElement::MakeBox(
 		OutDrawElements,
 		LayerId+1,
 		AllottedGeometry.ToPaintGeometry(FVector2f(Args.BrushWidth, AllottedGeometry.Size.Y), FSlateLayoutTransform(FVector2f(PlaybackRangeL, 0.f))),
 		Args.StartBrush,
 		ESlateDrawEffect::None,
-		FColor(32, 128, 32, OpacityBlend)	// 120, 75, 50 (HSV)
+		PlaybackRangeStartColor.CopyWithNewOpacity(OpacityBlend)
 	);
 
 	FSlateDrawElement::MakeBox(
@@ -826,7 +839,7 @@ int32 FSequencerTimeSliderController::DrawPlaybackRange(const FGeometry& Allotte
 		AllottedGeometry.ToPaintGeometry(FVector2f(Args.BrushWidth, AllottedGeometry.Size.Y), FSlateLayoutTransform(FVector2f(PlaybackRangeR - Args.BrushWidth, 0.f))),
 		Args.EndBrush,
 		ESlateDrawEffect::None,
-		FColor(128, 32, 32, OpacityBlend)	// 0, 75, 50 (HSV)
+		PlaybackRangeEndColor.CopyWithNewOpacity(OpacityBlend)
 	);
 
 	// Black tint for excluded regions
@@ -877,6 +890,9 @@ int32 FSequencerTimeSliderController::DrawSubSequenceRange(const FGeometry& Allo
 	static const FSlateBrush* LineBrushL(FAppStyle::GetBrush("Sequencer.Timeline.PlayRange_L"));
 	static const FSlateBrush* LineBrushR(FAppStyle::GetBrush("Sequencer.Timeline.PlayRange_R"));
 
+	const FLinearColor PlaybackRangeStartColor = Sequencer->GetSequencerSettings()->GetPlaybackRangeStartColor();
+	const FLinearColor PlaybackRangeEndColor = Sequencer->GetSequencerSettings()->GetPlaybackRangeEndColor();
+
 	FColor GreenTint(32, 128, 32);	// 120, 75, 50 (HSV)
 	FSlateDrawElement::MakeBox(
 		OutDrawElements,
@@ -884,17 +900,17 @@ int32 FSequencerTimeSliderController::DrawSubSequenceRange(const FGeometry& Allo
 		AllottedGeometry.ToPaintGeometry(FVector2f(Args.BrushWidth, AllottedGeometry.Size.Y), FSlateLayoutTransform(FVector2f(SubSequenceRangeL, 0.f))),
 		LineBrushL,
 		ESlateDrawEffect::None,
-		GreenTint
+		PlaybackRangeStartColor
 	);
 
-	FColor RedTint(128, 32, 32);	// 0, 75, 50 (HSV)
+	FColor RedTint(192, 48, 48);	// 0, 75, 75 (HSV)
 	FSlateDrawElement::MakeBox(
 		OutDrawElements,
 		LayerId+1,
 		AllottedGeometry.ToPaintGeometry(FVector2f(Args.BrushWidth, AllottedGeometry.Size.Y), FSlateLayoutTransform(FVector2f(SubSequenceRangeR - Args.BrushWidth, 0.f))),
 		LineBrushR,
 		ESlateDrawEffect::None,
-		RedTint
+		PlaybackRangeEndColor
 	);
 
 	// Black tint for excluded regions
@@ -923,7 +939,7 @@ int32 FSequencerTimeSliderController::DrawSubSequenceRange(const FGeometry& Allo
 		AllottedGeometry.ToPaintGeometry(FVector2f(16.f, AllottedGeometry.Size.Y), FSlateLayoutTransform(FVector2f(SubSequenceRangeL - 16.f, 0.f))),
 		FAppStyle::GetBrush("Sequencer.Timeline.SubSequenceRangeHashL"),
 		ESlateDrawEffect::None,
-		GreenTint
+		PlaybackRangeStartColor
 	);
 
 	FSlateDrawElement::MakeBox(
@@ -932,7 +948,7 @@ int32 FSequencerTimeSliderController::DrawSubSequenceRange(const FGeometry& Allo
 		AllottedGeometry.ToPaintGeometry(FVector2f(16.f, AllottedGeometry.Size.Y), FSlateLayoutTransform(FVector2f(SubSequenceRangeR, 0.f))),
 		FAppStyle::GetBrush("Sequencer.Timeline.SubSequenceRangeHashR"),
 		ESlateDrawEffect::None,
-		RedTint
+		PlaybackRangeEndColor
 	);
 
 	return LayerId + 1;
@@ -1753,6 +1769,14 @@ int32 FSequencerTimeSliderController::OnPaintViewArea( const FGeometry& Allotted
 	return LayerId;
 }
 
+void FSequencerTimeSliderController::SetStoppedPosition(FFrameTime InTime)
+{
+	if (TSharedPtr<ISequencer> SequencerPtr = WeakSequencer.Pin())
+	{
+		SequencerPtr->SetLocalTimeDirectly(InTime);
+	}
+}
+
 void FSequencerTimeSliderController::SetPlaybackStatus(ETimeSliderPlaybackStatus InStatus)
 {
 	using namespace UE::Sequencer;
@@ -1839,261 +1863,395 @@ ETimeSliderPlaybackStatus FSequencerTimeSliderController::GetPlaybackStatus() co
 TSharedRef<SWidget> FSequencerTimeSliderController::OpenSetPlaybackRangeMenu(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
 	using namespace UE::Sequencer;
-
-	TSharedPtr<FSequencer> Sequencer = WeakSequencer.Pin();
-	const bool bReadOnly = Sequencer && Sequencer->IsReadOnly();
 	
-	FScrubRangeToScreen RangeToScreen = FScrubRangeToScreen(GetViewRange(), MyGeometry.Size);
-	const float MousePixel = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition()).X;
-	FFrameNumber FrameNumber = ComputeFrameTimeFromMouse(MyGeometry, MouseEvent.GetScreenSpacePosition(), RangeToScreen).FrameNumber;
-
-	const bool bShouldCloseWindowAfterMenuSelection = true;
-	FMenuBuilder MenuBuilder(bShouldCloseWindowAfterMenuSelection, nullptr);
-
-	FText CurrentTimeText;
-	CurrentTimeText = FText::FromString(Sequencer->GetNumericTypeInterface()->ToString(FrameNumber.Value));
-	
-	TRange<FFrameNumber> PlaybackRange = TimeSliderArgs.PlaybackRange.Get();
-	TOptional<TRange<FFrameNumber>> SubSequenceRange = TimeSliderArgs.SubSequenceRange.Get();
-
-	MenuBuilder.BeginSection("SequencerPlaybackRangeMenu", FText::Format(LOCTEXT("PlaybackRangeTextFormat", "Playback Range ({0}):"), CurrentTimeText));
+	class SMarkedFramePropertyWidget : public SCompoundWidget, public FNotifyHook
 	{
-		MenuBuilder.AddMenuEntry(
-			LOCTEXT("SetPlaybackStart", "Set Start Time"),
-			FText(),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateLambda([this, FrameNumber]{ SetPlaybackRangeStart(FrameNumber); }),
-				FCanExecuteAction::CreateLambda([this, FrameNumber, PlaybackRange]{ return !TimeSliderArgs.IsPlaybackRangeLocked.Get() && FrameNumber < UE::MovieScene::DiscreteExclusiveUpper(PlaybackRange); })
-			)
-		);
+	public:
+		UMovieScene* MovieSceneToModify;
+		TSharedPtr<IStructureDetailsView> DetailsView;
+		TWeakPtr<FSequencer> WeakSequencer;
 
-		MenuBuilder.AddMenuEntry(
-			LOCTEXT("SetPlaybackEnd", "Set End Time"),
-			FText(),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateLambda([this, FrameNumber]{ SetPlaybackRangeEnd(FrameNumber); }),
-				FCanExecuteAction::CreateLambda([this, FrameNumber, PlaybackRange]{ return !TimeSliderArgs.IsPlaybackRangeLocked.Get() && FrameNumber >= UE::MovieScene::DiscreteInclusiveLower(PlaybackRange); })
-			)
-		);
+		SLATE_BEGIN_ARGS(SMarkedFramePropertyWidget){}
+		SLATE_END_ARGS()
 
-		MenuBuilder.AddMenuEntry(
-			LOCTEXT("ConformToSubsequenceRange", "Conform to Range"),
-			LOCTEXT("ConformToSubsequenceRangeTooltip", "Conform the start and end time to the extents of the subsequence range"),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateLambda([this, SubSequenceRange] { SetPlaybackRangeStart(SubSequenceRange.GetValue().GetLowerBoundValue()); SetPlaybackRangeEnd(SubSequenceRange.GetValue().GetUpperBoundValue()); }),
-				FCanExecuteAction::CreateLambda([this, SubSequenceRange] { return !TimeSliderArgs.IsPlaybackRangeLocked.Get() && SubSequenceRange.IsSet(); })
-			)
-		);
-
-		MenuBuilder.AddMenuEntry(
-			LOCTEXT("ToggleLocked", "Locked"),
-			LOCTEXT("ToggleLockedTooltip", "Lock/Unlock the playback range"),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateLambda([this] { TimeSliderArgs.OnTogglePlaybackRangeLocked.ExecuteIfBound(); }),
-				FCanExecuteAction::CreateLambda([bReadOnly]{ return !bReadOnly; }),
-				FIsActionChecked::CreateLambda([this] { return TimeSliderArgs.IsPlaybackRangeLocked.Get(); })
-			),
-			NAME_None,
-			EUserInterfaceActionType::ToggleButton
-		);
-	}
-	MenuBuilder.EndSection(); // SequencerPlaybackRangeMenu
-
-	TRange<FFrameNumber> SelectionRange = TimeSliderArgs.SelectionRange.Get();
-	MenuBuilder.BeginSection("SequencerSelectionRangeMenu", FText::Format(LOCTEXT("SelectionRangeTextFormat", "Selection Range ({0}):"), CurrentTimeText));
-	{
-		MenuBuilder.AddMenuEntry(
-			LOCTEXT("SetSelectionStart", "Set Selection Start"),
-			FText(),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateLambda([this, FrameNumber]{ SetSelectionRangeStart(FrameNumber); }),
-				FCanExecuteAction::CreateLambda([=]{ return SelectionRange.IsEmpty() || FrameNumber < UE::MovieScene::DiscreteExclusiveUpper(SelectionRange); })
-			)
-		);
-
-		MenuBuilder.AddMenuEntry(
-			LOCTEXT("SetSelectionEnd", "Set Selection End"),
-			FText(),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateLambda([this, FrameNumber]{ SetSelectionRangeEnd(FrameNumber); }),
-				FCanExecuteAction::CreateLambda([=]{ return SelectionRange.IsEmpty() || FrameNumber >= UE::MovieScene::DiscreteInclusiveLower(SelectionRange); })
-			)
-		);
-
-		MenuBuilder.AddMenuEntry(
-			LOCTEXT("ClearSelectionRange", "Clear Selection Range"),
-			FText(),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateLambda([this]{ TimeSliderArgs.OnSelectionRangeChanged.ExecuteIfBound(TRange<FFrameNumber>::Empty()); }),
-				FCanExecuteAction::CreateLambda([=]{ return !SelectionRange.IsEmpty(); })
-			)
-		);
-	}
-	MenuBuilder.EndSection(); // SequencerPlaybackRangeMenu
-
-	UMovieSceneCompiledDataManager* CompiledDataManager = Sequencer->GetEvaluationTemplate().GetCompiledDataManager();
-	const FMovieSceneSequenceHierarchy* Hierarchy = CompiledDataManager->FindHierarchy(Sequencer->GetEvaluationTemplate().GetCompiledDataID());
-
-	if (TimeSliderArgs.ScrubPositionParentChain.IsSet() && Hierarchy)
-	{
-		MenuBuilder.BeginSection("SequencerParentChainMenu");
+		void Construct(const FArguments& InArgs, UMovieScene* InMovieScene, int32 InMarkedFrameIndex, TWeakPtr<FSequencer> InWeakSequencer)
 		{
-			TArray<FMovieSceneSequenceID> ParentChain = TimeSliderArgs.ScrubPositionParentChain.Get();
-			for (FMovieSceneSequenceID ParentID : ParentChain)
+			MovieSceneToModify = InMovieScene;
+			WeakSequencer = InWeakSequencer;
+
+			FPropertyEditorModule& PropertyEditorModule = FModuleManager::GetModuleChecked<FPropertyEditorModule>("PropertyEditor");
+			FDetailsViewArgs DetailsViewArgs;
+			DetailsViewArgs.bAllowSearch = false;
+			DetailsViewArgs.bShowScrollBar = false;
+			DetailsViewArgs.NameAreaSettings = FDetailsViewArgs::HideNameArea;
+			DetailsViewArgs.NotifyHook = this;
+
+			FStructureDetailsViewArgs StructureDetailsViewArgs;
+			StructureDetailsViewArgs.bShowObjects = true;
+			StructureDetailsViewArgs.bShowAssets = true;
+			StructureDetailsViewArgs.bShowClasses = true;
+			StructureDetailsViewArgs.bShowInterfaces = true;
+
+			TSharedPtr<FStructOnScope> StructOnScope = MakeShared<FStructOnScope>(FMovieSceneMarkedFrame::StaticStruct(), (uint8 *)&InMovieScene->GetMarkedFrames()[InMarkedFrameIndex]);
+
+			DetailsView = PropertyEditorModule.CreateStructureDetailView(DetailsViewArgs, StructureDetailsViewArgs, nullptr);
+			DetailsView->GetDetailsView()->RegisterInstancedCustomPropertyTypeLayout("FrameNumber", 
+				FOnGetPropertyTypeCustomizationInstance::CreateSP(WeakSequencer.Pin().ToSharedRef(), &FSequencer::MakeFrameNumberDetailsCustomization));
+			DetailsView->SetStructureData(StructOnScope);
+
+			ChildSlot
+			[
+				DetailsView->GetWidget().ToSharedRef()
+			];
+		}
+
+		virtual void NotifyPreChange( FProperty* PropertyAboutToChange ) override
+		{
+			MovieSceneToModify->Modify();
+		}
+
+		virtual void NotifyPreChange( class FEditPropertyChain* PropertyAboutToChange ) override
+		{
+			MovieSceneToModify->Modify();
+		}
+	};
+
+	static const FName MenuName("Sequencer.TimelineMenu");
+	if (!UToolMenus::Get()->IsMenuRegistered(MenuName))
+	{
+		UToolMenu* TimelineMenu = UToolMenus::Get()->RegisterMenu(MenuName, NAME_None, EMultiBoxType::Menu);
+		TimelineMenu->bSearchable = false;
+		TimelineMenu->bShouldCloseWindowAfterMenuSelection = true;
+		
+		TimelineMenu->AddDynamicSection(NAME_None, FNewToolMenuDelegate::CreateLambda([](UToolMenu* const InMenu)
+		{
+			USequencerTimeSliderControllerMenuContext* Context = InMenu->FindContext<USequencerTimeSliderControllerMenuContext>();
+			if (!Context)
 			{
-				FText ParentText = Sequencer->GetRootMovieSceneSequence()->GetDisplayName();
+				return;
+			}
+			
+			TSharedPtr<FSequencerTimeSliderController> TimeSliderController = Context->WeakTimeSliderController.Pin();
+            if (!TimeSliderController.IsValid())
+            {
+            	return;
+            }
 
-				for (const TTuple<FMovieSceneSequenceID, FMovieSceneSubSequenceData>& Pair : Hierarchy->AllSubSequenceData())
-				{
-					if (Pair.Key == ParentID && Pair.Value.GetSequence())
-					{
-						ParentText = Pair.Value.GetSequence()->GetDisplayName();
-						break;
-					}
-				}
+            TSharedPtr<FSequencer> Sequencer = TimeSliderController->WeakSequencer.Pin();
+            if (!Sequencer.IsValid())
+            {
+            	return;
+            }
 
-				MenuBuilder.AddMenuEntry(
-					ParentText,
-					FText::Format(LOCTEXT("DisplayTimeSpace", "Display time in the space of {0}"), ParentText),
+			const bool bReadOnly = Sequencer->IsReadOnly();
+			const FGeometry& MyGeometry = Context->Geometry;
+			const FPointerEvent& MouseEvent = Context->PointerEvent;
+			const FFrameNumber& FrameNumber = Context->FrameNumber;
+				
+			FScrubRangeToScreen RangeToScreen = FScrubRangeToScreen(TimeSliderController->GetViewRange(), MyGeometry.Size);
+			const float MousePixel = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition()).X;
+			
+			FText CurrentTimeText = FText::FromString(Sequencer->GetNumericTypeInterface()->ToString(FrameNumber.Value));
+			// SequencerPlaybackRangeMenu
+			{
+				FToolMenuSection& Section = InMenu->AddSection("SequencerPlaybackRangeMenu", FText::Format(LOCTEXT("PlaybackRangeTextFormat", "Playback Range ({0}):"), CurrentTimeText));
+			
+				TRange<FFrameNumber> PlaybackRange = TimeSliderController->TimeSliderArgs.PlaybackRange.Get();
+				TOptional<TRange<FFrameNumber>> SubSequenceRange = TimeSliderController->TimeSliderArgs.SubSequenceRange.Get();
+
+				Section.AddMenuEntry(
+					"SetPlaybackStart",
+					LOCTEXT("SetPlaybackStart", "Set Start Time"),
+					FText(),
 					FSlateIcon(),
 					FUIAction(
-						FExecuteAction::CreateLambda([this, ParentID] { TimeSliderArgs.OnScrubPositionParentChanged.ExecuteIfBound(ParentID); }),
-						FCanExecuteAction(),
-						FIsActionChecked::CreateLambda([this, ParentID] { return TimeSliderArgs.ScrubPositionParent.Get() == MovieSceneSequenceID::Invalid ? ParentID == TimeSliderArgs.ScrubPositionParentChain.Get().Last() : TimeSliderArgs.ScrubPositionParent.Get() == ParentID; })
-					),
-					NAME_None,
-					EUserInterfaceActionType::RadioButton
+						FExecuteAction::CreateLambda([TimeSliderController, FrameNumber]
+						{
+							TimeSliderController->SetPlaybackRangeStart(FrameNumber);
+						}),
+						FCanExecuteAction::CreateLambda([TimeSliderController, FrameNumber, PlaybackRange]
+						{
+							return !TimeSliderController->TimeSliderArgs.IsPlaybackRangeLocked.Get() && FrameNumber < UE::MovieScene::DiscreteExclusiveUpper(PlaybackRange);
+						})
+					)
+				);
+						
+				Section.AddMenuEntry(
+					"SetPlaybackEnd",
+					LOCTEXT("SetPlaybackEnd", "Set End Time"),
+					FText(),
+					FSlateIcon(),
+					FUIAction(
+						FExecuteAction::CreateLambda([TimeSliderController, FrameNumber]
+						{
+							TimeSliderController->SetPlaybackRangeEnd(FrameNumber);
+						}),
+						FCanExecuteAction::CreateLambda([TimeSliderController, FrameNumber, PlaybackRange]
+						{
+							return !TimeSliderController->TimeSliderArgs.IsPlaybackRangeLocked.Get() && FrameNumber >= UE::MovieScene::DiscreteInclusiveLower(PlaybackRange);
+						})
+					)
+				);
+
+				Section.AddMenuEntry(
+					"ConformToSubsequenceRange",
+					LOCTEXT("ConformToSubsequenceRange", "Conform to Range"),
+					LOCTEXT("ConformToSubsequenceRangeTooltip", "Conform the start and end time to the extents of the subsequence range"),
+					FSlateIcon(),
+					FUIAction(
+						FExecuteAction::CreateLambda([TimeSliderController, SubSequenceRange]
+						{
+							TimeSliderController->SetPlaybackRangeStart(SubSequenceRange.GetValue().GetLowerBoundValue());
+							TimeSliderController->SetPlaybackRangeEnd(SubSequenceRange.GetValue().GetUpperBoundValue());
+						}),
+						FCanExecuteAction::CreateLambda([TimeSliderController, SubSequenceRange]
+						{
+							return !TimeSliderController->TimeSliderArgs.IsPlaybackRangeLocked.Get() && SubSequenceRange.IsSet();
+						})
+					)
+				);
+
+				Section.AddMenuEntry(
+					"ToggleLocked",
+						LOCTEXT("ToggleLocked", "Locked"),
+						LOCTEXT("ToggleLockedTooltip", "Lock/Unlock the playback range"),
+						FSlateIcon(),
+						FUIAction(
+							FExecuteAction::CreateLambda([TimeSliderController]
+							{
+								TimeSliderController->TimeSliderArgs.OnTogglePlaybackRangeLocked.ExecuteIfBound();
+							}),
+							FCanExecuteAction::CreateLambda([bReadOnly]{ return !bReadOnly; }),
+							FIsActionChecked::CreateLambda([TimeSliderController]
+							{
+								return TimeSliderController->TimeSliderArgs.IsPlaybackRangeLocked.Get();
+							})
+						),
+						EUserInterfaceActionType::ToggleButton
+					);
+			}
+
+			// SequencerSelectionRangeMenu
+			{
+				TRange<FFrameNumber> SelectionRange = TimeSliderController->TimeSliderArgs.SelectionRange.Get();
+				FToolMenuSection& Section = InMenu->AddSection("SequencerSelectionRangeMenu", FText::Format(LOCTEXT("SelectionRangeTextFormat", "Selection Range ({0}):"), CurrentTimeText));
+
+				Section.AddMenuEntry(
+					"SetSelectionStart",
+					LOCTEXT("SetSelectionStart", "Set Selection Start"),
+					FText(),
+					FSlateIcon(),
+					FUIAction(
+						FExecuteAction::CreateLambda([TimeSliderController, FrameNumber]
+						{
+							TimeSliderController->SetSelectionRangeStart(FrameNumber);
+						}),
+						FCanExecuteAction::CreateLambda([SelectionRange, FrameNumber]
+						{
+							return SelectionRange.IsEmpty() || FrameNumber < UE::MovieScene::DiscreteExclusiveUpper(SelectionRange);
+						})
+					)
+				);
+
+				Section.AddMenuEntry(
+					"SetSelectionEnd",
+					LOCTEXT("SetSelectionEnd", "Set Selection End"),
+					FText(),
+					FSlateIcon(),
+					FUIAction(
+						FExecuteAction::CreateLambda([TimeSliderController, FrameNumber]
+						{
+							TimeSliderController->SetSelectionRangeEnd(FrameNumber);
+						}),
+						FCanExecuteAction::CreateLambda([SelectionRange, FrameNumber]
+						{
+							return SelectionRange.IsEmpty() || FrameNumber >= UE::MovieScene::DiscreteInclusiveLower(SelectionRange);
+						})
+					)
+				);
+
+				Section.AddMenuEntry(
+					"ClearSelectionRange",
+					LOCTEXT("ClearSelectionRange", "Clear Selection Range"),
+					FText(),
+					FSlateIcon(),
+					FUIAction(
+						FExecuteAction::CreateLambda([TimeSliderController]
+						{
+							TimeSliderController->TimeSliderArgs.OnSelectionRangeChanged.ExecuteIfBound(TRange<FFrameNumber>::Empty());
+						}),
+						FCanExecuteAction::CreateLambda([SelectionRange]
+						{
+							return !SelectionRange.IsEmpty();
+						})
+					)
 				);
 			}
-		}
-		MenuBuilder.EndSection(); // Sequencer Parent Chain
-	}
 
-	MenuBuilder.BeginSection("SequencerMarkMenu", FText::Format(LOCTEXT("MarkTextFormat", "Mark ({0}):"), CurrentTimeText));
-	{
-		UMovieScene* MovieScene = Sequencer->GetFocusedMovieSceneSequence()->GetMovieScene();
-		bool bHasMarks = MovieScene->GetMarkedFrames().Num() > 0;
-
-		int32 MarkedIndex = INDEX_NONE;
-		const bool bTestLabelBox = true;
-		HitTestMark(MyGeometry, RangeToScreen, MousePixel, bTestLabelBox, &MarkedIndex);
-
-		FSequencerSelection& SequencerSelection = Sequencer->GetSelection();
-		SequencerSelection.Empty();
-
-		if (MarkedIndex != INDEX_NONE)
-		{
-			SequencerSelection.MarkedFrames.Empty();
-			SequencerSelection.MarkedFrames.Select(MarkedIndex);
-
-			class SMarkedFramePropertyWidget : public SCompoundWidget, public FNotifyHook
+			// SequencerParentChainMenu
 			{
-			public:
-				UMovieScene* MovieSceneToModify;
-				TSharedPtr<IStructureDetailsView> DetailsView;
-				TWeakPtr<FSequencer> WeakSequencer;
+				UMovieSceneCompiledDataManager* CompiledDataManager = Sequencer->GetEvaluationTemplate().GetCompiledDataManager();
+				const FMovieSceneSequenceHierarchy* Hierarchy = CompiledDataManager->FindHierarchy(Sequencer->GetEvaluationTemplate().GetCompiledDataID());
 
-				SLATE_BEGIN_ARGS(SMarkedFramePropertyWidget){}
-				SLATE_END_ARGS()
-
-				void Construct(const FArguments& InArgs, UMovieScene* InMovieScene, int32 InMarkedFrameIndex, TWeakPtr<FSequencer> InWeakSequencer)
+				if (Hierarchy)
 				{
-					MovieSceneToModify = InMovieScene;
-					WeakSequencer = InWeakSequencer;
+					FToolMenuSection& Section = InMenu->AddSection("SequencerParentChainMenu", LOCTEXT("TimeSpace", "Time Space"));
 
-					FPropertyEditorModule& PropertyEditorModule = FModuleManager::GetModuleChecked<FPropertyEditorModule>("PropertyEditor");
-					FDetailsViewArgs DetailsViewArgs;
-					DetailsViewArgs.bAllowSearch = false;
-					DetailsViewArgs.bShowScrollBar = false;
-					DetailsViewArgs.NameAreaSettings = FDetailsViewArgs::HideNameArea;
-					DetailsViewArgs.NotifyHook = this;
+					TArray<FMovieSceneSequenceID> ParentChain = TimeSliderController->TimeSliderArgs.ScrubPositionParentChain.Get();
+					for (FMovieSceneSequenceID ParentID : ParentChain)
+					{
+						FText ParentText = Sequencer->GetRootMovieSceneSequence()->GetDisplayName();
 
-					FStructureDetailsViewArgs StructureDetailsViewArgs;
-					StructureDetailsViewArgs.bShowObjects = true;
-					StructureDetailsViewArgs.bShowAssets = true;
-					StructureDetailsViewArgs.bShowClasses = true;
-					StructureDetailsViewArgs.bShowInterfaces = true;
+						for (const TTuple<FMovieSceneSequenceID, FMovieSceneSubSequenceData>& Pair : Hierarchy->AllSubSequenceData())
+						{
+							if (Pair.Key == ParentID && Pair.Value.GetSequence())
+							{
+								ParentText = Pair.Value.GetSequence()->GetDisplayName();
+								break;
+							}
+						}
 
-					TSharedPtr<FStructOnScope> StructOnScope = MakeShared<FStructOnScope>(FMovieSceneMarkedFrame::StaticStruct(), (uint8 *)&InMovieScene->GetMarkedFrames()[InMarkedFrameIndex]);
+						Section.AddMenuEntry(
+							FName(*ParentText.ToString()),
+							ParentText,
+							FText::Format(LOCTEXT("DisplayTimeSpace", "Display time in the space of {0}"), ParentText),
+							FSlateIcon(),
+							FUIAction(
+								FExecuteAction::CreateLambda([TimeSliderController, ParentID]
+								{
+									TimeSliderController->TimeSliderArgs.OnScrubPositionParentChanged.ExecuteIfBound(ParentID);
+								}),
+								FCanExecuteAction(),
+								FIsActionChecked::CreateLambda([TimeSliderController, ParentID]
+								{
+									return TimeSliderController->TimeSliderArgs.ScrubPositionParent.Get() == MovieSceneSequenceID::Invalid
+									? ParentID == TimeSliderController->TimeSliderArgs.ScrubPositionParentChain.Get().Last()
+									: TimeSliderController->TimeSliderArgs.ScrubPositionParent.Get() == ParentID;
+								})
+							),
+							EUserInterfaceActionType::RadioButton
+						);
+					}
+				}
+			}
 
-					DetailsView = PropertyEditorModule.CreateStructureDetailView(DetailsViewArgs, StructureDetailsViewArgs, nullptr);
-					DetailsView->GetDetailsView()->RegisterInstancedCustomPropertyTypeLayout("FrameNumber", 
-						FOnGetPropertyTypeCustomizationInstance::CreateSP(WeakSequencer.Pin().ToSharedRef(), &FSequencer::MakeFrameNumberDetailsCustomization));
-					DetailsView->SetStructureData(StructOnScope);
+			// SequencerMarkMenu
+			{
+				FToolMenuSection& Section = InMenu->AddSection("SequencerMarkMenu", FText::Format(LOCTEXT("MarkTextFormat", "Mark ({0}):"), CurrentTimeText));
 
-					ChildSlot
-					[
-						DetailsView->GetWidget().ToSharedRef()
-					];
+				UMovieScene* MovieScene = Sequencer->GetFocusedMovieSceneSequence()->GetMovieScene();
+				bool bHasMarks = MovieScene->GetMarkedFrames().Num() > 0;
+
+				int32 MarkedIndex = INDEX_NONE;
+				const bool bTestLabelBox = true;
+				TimeSliderController->HitTestMark(MyGeometry, RangeToScreen, MousePixel, bTestLabelBox, &MarkedIndex);
+
+				FSequencerSelection& SequencerSelection = Sequencer->GetSelection();
+
+				if (MarkedIndex != INDEX_NONE)
+				{
+					const bool bIsSelected = SequencerSelection.MarkedFrames.IsSelected(MarkedIndex);
+					if (!bIsSelected)
+					{
+						SequencerSelection.MarkedFrames.Empty();
+						SequencerSelection.MarkedFrames.Select(MarkedIndex);
+					}
+
+					TWeakPtr<FSequencer> WeakSequencer = Sequencer.ToWeakPtr();
+
+					Section.AddSubMenu(TEXT("MarkProperties"), LOCTEXT("MarkPropertiesLabel", "Properties"), FText::GetEmpty(),
+						FNewToolMenuDelegate::CreateLambda([TimeSliderController, MovieScene, MarkedIndex, WeakSequencer](UToolMenu* InSubMenu)
+						{
+							const bool bLockedMarkedFrames = TimeSliderController->TimeSliderArgs.AreMarkedFramesLocked.Get();
+							TSharedRef<SMarkedFramePropertyWidget> Widget = SNew(SMarkedFramePropertyWidget, MovieScene, MarkedIndex, WeakSequencer);
+							Widget->SetEnabled(!bLockedMarkedFrames);
+							InSubMenu->AddMenuEntry("MarkPropertiesSection", FToolMenuEntry::InitWidget(NAME_None, Widget, FText::GetEmpty(), false));
+						})
+					);
 				}
 
-				virtual void NotifyPreChange( FProperty* PropertyAboutToChange ) override
-				{
-					MovieSceneToModify->Modify();
-				}
+				Section.AddMenuEntry( 
+					"AddMark",
+					LOCTEXT("AddMark", "Add Mark"),
+					FText(),
+					FSlateIcon(),
+					FUIAction(
+						FExecuteAction::CreateLambda( [TimeSliderController, FrameNumber]
+						{
+							TimeSliderController->AddMarkAtFrame(FrameNumber);
+						}),
+						FCanExecuteAction::CreateLambda([TimeSliderController, MarkedIndex]
+						{
+							return !TimeSliderController->TimeSliderArgs.AreMarkedFramesLocked.Get() && MarkedIndex == INDEX_NONE;
+						}))
+				);
 
-				virtual void NotifyPreChange( class FEditPropertyChain* PropertyAboutToChange ) override
-				{
-					MovieSceneToModify->Modify();
-				}
-			};
+				Section.AddMenuEntry(
+					"DeleteMark",
+					LOCTEXT("DeleteMark", "Delete Mark"),
+					FText(),
+					FSlateIcon(),
+					FUIAction(
+						FExecuteAction::CreateLambda([TimeSliderController, MarkedIndex]
+						{
+							TimeSliderController->DeleteMarkAtIndex(MarkedIndex);
+						}),
+						FCanExecuteAction::CreateLambda([TimeSliderController, MarkedIndex]
+						{
+							return !TimeSliderController->TimeSliderArgs.AreMarkedFramesLocked.Get() && MarkedIndex != INDEX_NONE;
+						}))
+				);
 
-			const bool bLockedMarkedFrames = TimeSliderArgs.AreMarkedFramesLocked.Get();
+				Section.AddMenuEntry(
+					"DeleteAllMarks",
+					LOCTEXT("DeleteAllMarks", "Delete All Marks"),
+					FText(),
+					FSlateIcon(),
+					FUIAction(
+						FExecuteAction::CreateLambda([TimeSliderController]
+						{
+							TimeSliderController->DeleteAllMarks();
+						}),
+						FCanExecuteAction::CreateLambda([TimeSliderController, bHasMarks]
+						{
+							return !TimeSliderController->TimeSliderArgs.AreMarkedFramesLocked.Get() && bHasMarks;
+						}))
+					);
 
-			TSharedRef<SMarkedFramePropertyWidget> Widget = SNew(SMarkedFramePropertyWidget, MovieScene, MarkedIndex, WeakSequencer);
-			Widget->SetEnabled(!bLockedMarkedFrames);
-			MenuBuilder.AddWidget(Widget, FText::GetEmpty(), false);
-		}
-
-		MenuBuilder.AddMenuEntry( 
-			LOCTEXT("AddMark", "Add Mark"),
-			FText(),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateLambda( [this, FrameNumber]{ AddMarkAtFrame(FrameNumber); }),
-				FCanExecuteAction::CreateLambda([this, MarkedIndex]{ return !TimeSliderArgs.AreMarkedFramesLocked.Get() && MarkedIndex == INDEX_NONE; }))
-		);
-
-		MenuBuilder.AddMenuEntry( 
-			LOCTEXT("DeleteMark", "Delete Mark"),
-			FText(),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateLambda([this, MarkedIndex]{ DeleteMarkAtIndex(MarkedIndex); }),
-				FCanExecuteAction::CreateLambda([this, MarkedIndex]{ return !TimeSliderArgs.AreMarkedFramesLocked.Get() && MarkedIndex != INDEX_NONE; }))
-		);
-
-		MenuBuilder.AddMenuEntry( 
-			LOCTEXT("DeleteAllMarks", "Delete All Marks"),
-			FText(),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateLambda([this]{ DeleteAllMarks(); }),
-				FCanExecuteAction::CreateLambda([this, bHasMarks]{ return !TimeSliderArgs.AreMarkedFramesLocked.Get() && bHasMarks; }))
-			);
-
-		MenuBuilder.AddMenuEntry(
-			LOCTEXT("ToggleLockedMarks", "Locked"),
-			LOCTEXT("ToggleLockedMarksTooltip", "Lock/Unlock all marked frames"),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateLambda([this]{ TimeSliderArgs.OnToggleMarkedFramesLocked.ExecuteIfBound(); }),
-				FCanExecuteAction::CreateLambda([=]{ return !bReadOnly; }),
-				FIsActionChecked::CreateLambda([this]{ return TimeSliderArgs.AreMarkedFramesLocked.Get(); })),
-			NAME_None,
-			EUserInterfaceActionType::ToggleButton
-			);
+				Section.AddMenuEntry(
+					"ToggleLockedMarks",
+					LOCTEXT("ToggleLockedMarks", "Locked"),
+					LOCTEXT("ToggleLockedMarksTooltip", "Lock/Unlock all marked frames"),
+					FSlateIcon(),
+					FUIAction(
+						FExecuteAction::CreateLambda([TimeSliderController]
+						{
+							TimeSliderController->TimeSliderArgs.OnToggleMarkedFramesLocked.ExecuteIfBound();
+						}),
+						FCanExecuteAction::CreateLambda([bReadOnly]{ return !bReadOnly; }),
+						FIsActionChecked::CreateLambda([TimeSliderController]
+						{
+							return TimeSliderController->TimeSliderArgs.AreMarkedFramesLocked.Get();
+						})),
+					EUserInterfaceActionType::ToggleButton
+					);
+			}
+		}));
 	}
-	MenuBuilder.EndSection(); // SequencerMarkMenu
+	
+	USequencerTimeSliderControllerMenuContext* TimeSliderContext = NewObject<USequencerTimeSliderControllerMenuContext>();
+	TimeSliderContext->WeakTimeSliderController = AsWeak();
+	TimeSliderContext->Geometry = MyGeometry;
+	TimeSliderContext->PointerEvent = MouseEvent;
+	TimeSliderContext->FrameNumber = ComputeFrameTimeFromMouse(MyGeometry, MouseEvent.GetScreenSpacePosition(), FScrubRangeToScreen(GetViewRange(), MyGeometry.Size)).FrameNumber;
 
-	return MenuBuilder.MakeWidget();
+	USequencerToolMenuContext* SequencerContext = NewObject<USequencerToolMenuContext>();
+	SequencerContext->WeakSequencer = WeakSequencer;
+
+	FToolMenuContext MenuContext;
+	MenuContext.AddObject(TimeSliderContext);
+	MenuContext.AddObject(SequencerContext);
+	return UToolMenus::Get()->GenerateWidget(MenuName, MenuContext);
 }
 
 void FSequencerTimeSliderController::ClampViewRange(double& NewRangeMin, double& NewRangeMax)

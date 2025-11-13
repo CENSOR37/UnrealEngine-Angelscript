@@ -14,6 +14,7 @@
 #include "GameFramework/ActorPrimitiveColorHandler.h"
 #include "GameFramework/WorldSettings.h"
 #include "GroomVisualizationData.h"
+#include "ISettingsModule.h"
 #include "Layers/LayersSubsystem.h"
 #include "LevelEditor.h"
 #include "LevelEditorActions.h"
@@ -35,6 +36,7 @@
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SToolTip.h"
 #include "WorldPartition/IWorldPartitionEditorModule.h"
+#include "VirtualShadowMapVisualizationData.h"
 
 #define LOCTEXT_NAMESPACE "LevelEditorViewportToolbar"
 
@@ -315,8 +317,8 @@ FToolMenuEntry CreateEjectActorPilotEntry()
 		FNewToolMenuSectionDelegate::CreateLambda(
 			[](FToolMenuSection& InnerSection) -> void
 			{
-				ULevelViewportContext* const LevelViewportContext = InnerSection.FindContext<ULevelViewportContext>();
-				if (!LevelViewportContext)
+				TSharedPtr<::SLevelViewport> LevelViewport = ULevelViewportContext::GetLevelViewport(InnerSection);
+				if (!LevelViewport)
 				{
 					return;
 				}
@@ -324,7 +326,7 @@ FToolMenuEntry CreateEjectActorPilotEntry()
 				FToolUIAction EjectActorPilotAction;
 
 				EjectActorPilotAction.ExecuteAction = FToolMenuExecuteAction::CreateLambda(
-					[LevelViewportWeak = LevelViewportContext->LevelViewport](const FToolMenuContext& Context) -> void
+					[LevelViewportWeak = LevelViewport.ToWeakPtr()](const FToolMenuContext& Context) -> void
 					{
 						if (TSharedPtr<::SLevelViewport> LevelViewport = LevelViewportWeak.Pin())
 						{
@@ -334,7 +336,7 @@ FToolMenuEntry CreateEjectActorPilotEntry()
 				);
 
 				EjectActorPilotAction.CanExecuteAction = FToolMenuCanExecuteAction::CreateLambda(
-					[LevelViewportWeak = LevelViewportContext->LevelViewport](const FToolMenuContext& Context)
+					[LevelViewportWeak = LevelViewport.ToWeakPtr()](const FToolMenuContext& Context)
 					{
 						if (TSharedPtr<::SLevelViewport> EditorViewport = LevelViewportWeak.Pin())
 						{
@@ -363,14 +365,11 @@ FToolMenuEntry CreateEjectActorPilotEntry()
 				);
 
 				const TAttribute<bool> bShownInTopLevel = TAttribute<bool>::CreateLambda(
-					[ViewportContextWeak = TWeakObjectPtr<ULevelViewportContext>(LevelViewportContext)]() -> bool
+					[LevelViewportWeak = LevelViewport.ToWeakPtr()]() -> bool
 					{
-						if (TStrongObjectPtr<ULevelViewportContext> LevelViewportContext = ViewportContextWeak.Pin())
+						if (TSharedPtr<::SLevelViewport> LevelViewport = LevelViewportWeak.Pin())
 						{
-							if (const TSharedPtr<::SLevelViewport> LevelViewport = LevelViewportContext->LevelViewport.Pin())
-							{
-								return LevelViewport->GetLevelViewportClient().IsAnyActorLocked();
-							}
+							return LevelViewport->IsAnyActorLocked();
 						}
 
 						return true;
@@ -613,29 +612,48 @@ FToolMenuEntry CreateCameraMovementSubmenu(const TWeakPtr<::SLevelViewport>& Lev
 		LOCTEXT("CameraMovementSubmenu", "Camera Movement"),
 		LOCTEXT("CameraMovementSubmenu_ToolTip", "Camera movement options"),
 		FNewToolMenuDelegate::CreateLambda(
-			[](UToolMenu* InMenu)
+			[LevelViewportWeak](UToolMenu* InMenu)
 			{
 				{
-					FToolMenuSection& CameraMovementSection =
-						InMenu->FindOrAddSection("CameraMovement", LOCTEXT("CameraMovementLabel", "Camera Movement"));
-
-					CameraMovementSection.AddEntry(UE::UnrealEd::CreateCameraSpeedMenu());
-
-					// Frame Selection
+					// Camera Movement
 					{
-						FToolMenuEntry& FrameEntry = CameraMovementSection.AddMenuEntry(FEditorViewportCommands::Get().FocusViewportToSelection);
-						FrameEntry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.FrameActor");
+						FToolMenuSection& CameraMovementSection =
+							InMenu->FindOrAddSection("CameraMovement", LOCTEXT("CameraMovementLabel", "Camera Movement"));
+
+						// This entry is created as perspective view only
+						CameraMovementSection.AddEntry(UE::UnrealEd::CreateCameraSpeedMenu());
+
+						// Frame Selection (both perspective and orthographic)
+						{
+							FToolMenuEntry& FrameEntry =
+								CameraMovementSection.AddMenuEntry(FEditorViewportCommands::Get().FocusViewportToSelection);
+							FrameEntry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.FrameActor");
+							
+							FToolMenuEntry& FrameAndClip = CameraMovementSection.AddMenuEntry(FEditorViewportCommands::Get().FocusAndClipViewportToSelection);
+							FrameAndClip.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.FrameActor");
+						}
+
+						// The following entries are perspective view only
+						{
+							FToolMenuSection& PerspectiveOnlySection =
+								InMenu->FindOrAddSection("CameraMovement_Perspective");
+
+							PerspectiveOnlySection.AddMenuEntry(FLevelEditorCommands::Get().SnapCameraToObject);
+							PerspectiveOnlySection.AddMenuEntry(FLevelEditorCommands::Get().SnapObjectToCamera);
+							PerspectiveOnlySection.AddMenuEntry(FLevelEditorCommands::Get().OrbitCameraAroundSelection);
+
+							PerspectiveOnlySection.Visibility = GetIsPerspectiveAttribute(LevelViewportWeak);
+						}
 					}
 
-					CameraMovementSection.AddMenuEntry(FLevelEditorCommands::Get().SnapCameraToObject);
-					CameraMovementSection.AddMenuEntry(FLevelEditorCommands::Get().SnapObjectToCamera);
-					CameraMovementSection.AddMenuEntry(FLevelEditorCommands::Get().OrbitCameraAroundSelection);
+					// Orthographic
+					{
+						FToolMenuSection& OrthoSection =
+							InMenu->FindOrAddSection("Orthographic", LOCTEXT("OrthographicSectionLabel", "Orthographic"));
 
-					FToolMenuSection& OrthoSection =
-						InMenu->FindOrAddSection("Orthographic", LOCTEXT("OrthographicSectionLabel", "Orthographic"));
-
-					OrthoSection.AddMenuEntry(FLevelEditorCommands::Get().LinkOrthographicViewports);
-					OrthoSection.AddMenuEntry(FLevelEditorCommands::Get().OrthoZoomToCursor);
+						OrthoSection.AddMenuEntry(FLevelEditorCommands::Get().LinkOrthographicViewports);
+						OrthoSection.AddMenuEntry(FLevelEditorCommands::Get().OrthoZoomToCursor);
+					}
 				}
 			}
 		),
@@ -643,9 +661,28 @@ FToolMenuEntry CreateCameraMovementSubmenu(const TWeakPtr<::SLevelViewport>& Lev
 		FSlateIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "ClassIcon.CameraComponent"))
 	);
 
-	Entry.Visibility = GetIsPerspectiveAttribute(LevelViewportWeak);
-
 	return Entry;
+}
+
+void ExtendCameraSpeedSubmenu(FName InCameraSpeedSubmenuName)
+{
+	UToolMenu* Menu = UToolMenus::Get()->ExtendMenu(InCameraSpeedSubmenuName);
+	
+	FToolMenuSection& SettingsSection = Menu->AddSection("Settings");
+	SettingsSection.AddMenuEntry(
+		"OpenPreferences",
+		LOCTEXT("OpenCameraSpeedPreferencesLabel", "Show Camera Speed Preferences..."),
+		LOCTEXT("OpenCameraSpeedPreferencesTooltip", "Opens the Editor Preferences page for camera speed."),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorPreferences.TabIcon"),
+		FExecuteAction::CreateLambda([]
+		{
+			ISettingsModule* SettingsModule = FModuleManager::GetModulePtr<ISettingsModule>("Settings");
+			if (SettingsModule)
+			{
+				SettingsModule->ShowViewer("Editor", "LevelEditor", "Viewport");
+			}
+		})
+	);
 }
 
 FToolMenuEntry CreatePreviewSelectedCamerasCheckBoxSubmenu()
@@ -658,6 +695,8 @@ FToolMenuEntry CreatePreviewSelectedCamerasCheckBoxSubmenu()
 
 			constexpr float PreviewSizeMin = 1.0f;
 			constexpr float PreviewSizeMax = 10.0f;
+			
+			TSharedPtr<::SLevelViewport> LevelViewport = ULevelViewportContext::GetLevelViewport(Submenu);
 
 			FToolMenuEntry PreviewSizeEntry = UnrealEd::CreateNumericEntry(
 				"PreviewSize",
@@ -665,7 +704,7 @@ FToolMenuEntry CreatePreviewSelectedCamerasCheckBoxSubmenu()
 				LOCTEXT("PreviewSizeTooltip", "Affects the size of 'picture in picture' previews if they are enabled"),
 				FCanExecuteAction(),
 				UnrealEd::FNumericEntryExecuteActionDelegate::CreateLambda(
-					[Context = Submenu->Context](float InValue)
+					[LevelViewportWeak = LevelViewport.ToWeakPtr()](float InValue)
 					{
 						if (ULevelEditorViewportSettings* const ViewportSettings =
 								GetMutableDefault<ULevelEditorViewportSettings>())
@@ -675,12 +714,6 @@ FToolMenuEntry CreatePreviewSelectedCamerasCheckBoxSubmenu()
 							// If preview is not on, we assume the user wants to turn it on as they are editing preview size, so let's toggle it
 							if (!FLevelEditorActionCallbacks::IsPreviewSelectedCamerasChecked())
 							{
-								TWeakPtr<::SLevelViewport> LevelViewportWeak;
-								if (ULevelViewportContext* const LevelViewportContext =
-										Context.FindContext<ULevelViewportContext>())
-								{
-									LevelViewportWeak = LevelViewportContext->LevelViewport;
-								}
 								FLevelEditorActionCallbacks::TogglePreviewSelectedCameras(LevelViewportWeak);
 							}
 						}
@@ -717,13 +750,7 @@ FToolMenuEntry CreatePreviewSelectedCamerasCheckBoxSubmenu()
 		FToolUIAction(
 			FToolMenuExecuteAction::CreateLambda([](const FToolMenuContext& InContext)
 			{
-				TWeakPtr<::SLevelViewport> LevelViewportWeak;
-				if (ULevelViewportContext* const LevelViewportContext = InContext.FindContext<ULevelViewportContext>())
-				{
-					LevelViewportWeak = LevelViewportContext->LevelViewport;
-				}
-
-				FLevelEditorActionCallbacks::TogglePreviewSelectedCameras(LevelViewportWeak);
+				FLevelEditorActionCallbacks::TogglePreviewSelectedCameras(ULevelViewportContext::GetLevelViewport(InContext));
 			}),
 			FToolMenuGetActionCheckState::CreateLambda([](const FToolMenuContext& InContext)
 			{
@@ -888,19 +915,13 @@ TSharedPtr<FExtender> GetViewModesLegacyExtenders()
 
 void PopulateViewModesMenu(UToolMenu* InMenu)
 {
-	FToolMenuInsert InsertPosition("ViewMode", EToolMenuInsertType::After);
-
-	ULevelViewportContext* const LevelViewportContext = InMenu->FindContext<ULevelViewportContext>();
-	if (!LevelViewportContext)
-	{
-		return;
-	}
-
-	const TSharedPtr<::SLevelViewport> LevelViewport = LevelViewportContext->LevelViewport.Pin();
+	const TSharedPtr<::SLevelViewport> LevelViewport = ULevelViewportContext::GetLevelViewport(InMenu);
 	if (!LevelViewport)
 	{
 		return;
 	}
+	
+	const FToolMenuInsert InsertPosition("ViewMode", EToolMenuInsertType::After);
 
 	{
 		FToolMenuSection& Section = InMenu->AddSection(
@@ -1039,7 +1060,7 @@ void PopulateViewModesMenu(UToolMenu* InMenu)
 						const TSharedPtr<::SLevelViewport> Viewport = WeakViewport.Pin();
 						check(Viewport.IsValid());
 						FLevelEditorViewportClient& ViewportClient = Viewport->GetLevelViewportClient();
-						return ViewportClient.IsViewModeEnabled(VMI_VisualizeVirtualShadowMap);
+						return GetVirtualShadowMapVisualizationData().IsVSMViewMode(ViewportClient.GetViewMode());
 					}
 				)
 			),
@@ -1315,13 +1336,7 @@ FToolMenuEntry CreateShowFoliageSubmenu()
 		FNewToolMenuDelegate::CreateLambda(
 			[](UToolMenu* Submenu)
 			{
-				ULevelViewportContext* const LevelViewportContext = Submenu->FindContext<ULevelViewportContext>();
-				if (!LevelViewportContext)
-				{
-					return;
-				}
-
-				TSharedPtr<::SLevelViewport> Viewport = LevelViewportContext->LevelViewport.Pin();
+				TSharedPtr<::SLevelViewport> Viewport = ULevelViewportContext::GetLevelViewport(Submenu);
 				if (!Viewport)
 				{
 					return;
@@ -1402,13 +1417,7 @@ FToolMenuEntry CreateShowHLODsSubmenu()
 		FNewToolMenuSectionDelegate::CreateLambda(
 			[](FToolMenuSection& InDynamicSection) -> void
 			{
-				ULevelViewportContext* const LevelViewportContext = InDynamicSection.FindContext<ULevelViewportContext>();
-				if (!LevelViewportContext)
-				{
-					return;
-				}
-
-				TSharedPtr<::SLevelViewport> Viewport = LevelViewportContext->LevelViewport.Pin();
+				TSharedPtr<::SLevelViewport> Viewport = ULevelViewportContext::GetLevelViewport(InDynamicSection);
 				if (!Viewport)
 				{
 					return;
@@ -1433,14 +1442,7 @@ FToolMenuEntry CreateShowHLODsSubmenu()
 					FNewToolMenuDelegate::CreateLambda(
 						[](UToolMenu* Submenu)
 						{
-							ULevelViewportContext* const LevelViewportContext =
-								Submenu->FindContext<ULevelViewportContext>();
-							if (!LevelViewportContext)
-							{
-								return;
-							}
-
-							TSharedPtr<::SLevelViewport> Viewport = LevelViewportContext->LevelViewport.Pin();
+							TSharedPtr<::SLevelViewport> Viewport = ULevelViewportContext::GetLevelViewport(Submenu);
 							if (!Viewport)
 							{
 								return;
@@ -1702,13 +1704,7 @@ FToolMenuEntry CreateShowLayersSubmenu()
 		FNewToolMenuSectionDelegate::CreateLambda(
 			[](FToolMenuSection& InDynamicSection) -> void
 			{
-				ULevelViewportContext* const LevelViewportContext = InDynamicSection.FindContext<ULevelViewportContext>();
-				if (!LevelViewportContext)
-				{
-					return;
-				}
-
-				TSharedPtr<::SLevelViewport> Viewport = LevelViewportContext->LevelViewport.Pin();
+				TSharedPtr<::SLevelViewport> Viewport = ULevelViewportContext::GetLevelViewport(InDynamicSection);
 				if (!Viewport)
 				{
 					return;
@@ -1801,17 +1797,10 @@ FToolMenuEntry CreateShowStatsSubmenu(bool bInAddToggleStatsCheckbox, TAttribute
 		FNewToolMenuSectionDelegate::CreateLambda(
 			[bInAddToggleStatsCheckbox, InLabelOverride](FToolMenuSection& InDynamicSection)
 			{
-				TWeakPtr<::SLevelViewport> WeakLevelViewport;
-				if (ULevelViewportContext* const LevelViewportContext =
-						InDynamicSection.FindContext<ULevelViewportContext>())
-				{
-					WeakLevelViewport = LevelViewportContext->LevelViewport;
-				}
-
 				FToolUIActionChoice CommandAction;
 				if (bInAddToggleStatsCheckbox)
 				{
-					if (TSharedPtr<::SLevelViewport> Viewport = WeakLevelViewport.Pin())
+					if (TSharedPtr<::SLevelViewport> Viewport = ULevelViewportContext::GetLevelViewport(InDynamicSection))
 					{
 						CommandAction =
 							FToolUIActionChoice(FEditorViewportCommands::Get().ToggleStats, *Viewport->GetCommandList());
@@ -2260,13 +2249,7 @@ FToolMenuEntry CreatePIEPerformanceAndScalabilitySubmenu()
 
 void GenerateViewportLayoutsMenu(UToolMenu* InMenu)
 {
-	ULevelViewportContext* const LevelViewportContext = InMenu->FindContext<ULevelViewportContext>();
-	if (!LevelViewportContext)
-	{
-		return;
-	}
-
-	const TSharedPtr<::SLevelViewport> LevelViewport = LevelViewportContext->LevelViewport.Pin();
+	const TSharedPtr<::SLevelViewport> LevelViewport = ULevelViewportContext::GetLevelViewport(InMenu);
 	if (!LevelViewport)
 	{
 		return;
@@ -2654,13 +2637,7 @@ FToolMenuEntry CreateViewportSizingSubmenu()
 		FNewToolMenuDelegate::CreateLambda(
 			[](UToolMenu* Submenu) -> void
 			{
-				ULevelViewportContext* const LevelViewportContext = Submenu->FindContext<ULevelViewportContext>();
-				if (!LevelViewportContext)
-				{
-					return;
-				}
-
-				if (const TSharedPtr<::SLevelViewport> LevelViewport = LevelViewportContext->LevelViewport.Pin())
+				if (const TSharedPtr<::SLevelViewport> LevelViewport = ULevelViewportContext::GetLevelViewport(Submenu))
 				{
 					GenerateViewportLayoutsMenu(Submenu);
 				}
@@ -2766,20 +2743,14 @@ void CreateCameraSpawnMenu(UToolMenu* InMenu)
 
 void CreateBookmarksMenu(UToolMenu* InMenu)
 {
-	ULevelViewportContext* const LevelViewportContext = InMenu->FindContext<ULevelViewportContext>();
-	if (!LevelViewportContext)
-	{
-		return;
-	}
-
-	const TSharedPtr<::SLevelViewport> LevelViewportPinned = LevelViewportContext->LevelViewport.Pin();
-	if (!LevelViewportPinned)
+	const TSharedPtr<::SLevelViewport> LevelViewport = ULevelViewportContext::GetLevelViewport(InMenu);
+	if (!LevelViewport)
 	{
 		return;
 	}
 
 	// Add a menu entry for each bookmark
-	const FLevelEditorViewportClient& ViewportClient = LevelViewportPinned->GetLevelViewportClient();
+	const FLevelEditorViewportClient& ViewportClient = LevelViewport->GetLevelViewportClient();
 
 	FToolMenuSection& ManageBookmarksSection =
 		InMenu->FindOrAddSection("ManageBookmarks", LOCTEXT("ManageBookmarkSectionName", "Manage Bookmarks"));
@@ -2832,7 +2803,7 @@ void CreateBookmarksMenu(UToolMenu* InMenu)
 					LOCTEXT("ManageBookmarksSubMenu", "Manage Bookmarks"),
 					LOCTEXT("ManageBookmarksSubMenu_ToolTip", "Bookmarks related actions"),
 					FNewToolMenuDelegate::CreateLambda(
-						[bFoundBookmarks, LevelViewportWeak = LevelViewportContext->LevelViewport](UToolMenu* InMenu)
+						[bFoundBookmarks, LevelViewportWeak = LevelViewport.ToWeakPtr()](UToolMenu* InMenu)
 						{
 							if (!bFoundBookmarks)
 							{
@@ -2946,13 +2917,7 @@ FToolMenuEntry CreateFarViewPlaneMenu(TWeakPtr<::SLevelViewport> InLevelViewport
 
 void AddCameraActorSelectSection(UToolMenu* InMenu)
 {
-	ULevelViewportContext* const LevelViewportContext = InMenu->FindContext<ULevelViewportContext>();
-	if (!LevelViewportContext)
-	{
-		return;
-	}
-
-	TSharedPtr<::SLevelViewport> LevelViewport = LevelViewportContext->LevelViewport.Pin();
+	TSharedPtr<::SLevelViewport> LevelViewport = ULevelViewportContext::GetLevelViewport(InMenu);
 	if (!LevelViewport)
 	{
 		return;
@@ -2989,7 +2954,7 @@ void AddCameraActorSelectSection(UToolMenu* InMenu)
 			CameraActorsHeading,
 			LOCTEXT("LookThroughPlacedCameras_ToolTip", "Look through and pilot placed cameras"),
 			FNewToolMenuDelegate::CreateLambda(
-				[LookThroughActors, LevelViewportWeak = LevelViewportContext->LevelViewport](UToolMenu* InMenu)
+				[LookThroughActors, LevelViewportWeak = LevelViewport.ToWeakPtr()](UToolMenu* InMenu)
 				{
 					if (TSharedPtr<::SLevelViewport> LevelViewport = LevelViewportWeak.Pin())
 					{
@@ -3027,8 +2992,7 @@ void ExtendCameraSubmenu(FName InCameraOptionsSubmenuName)
 		FNewToolMenuDelegate::CreateLambda(
 			[](UToolMenu* InDynamicMenu)
 			{
-				ULevelViewportContext* LevelViewportContext = InDynamicMenu->FindContext<ULevelViewportContext>();
-				TWeakPtr<::SLevelViewport> LevelViewportWeak = LevelViewportContext->LevelViewport;
+				TWeakPtr<::SLevelViewport> LevelViewportWeak = ULevelViewportContext::GetLevelViewport(InDynamicMenu);
 
 				// Camera Selection elements
 				{
@@ -3112,6 +3076,8 @@ void ExtendCameraSubmenu(FName InCameraOptionsSubmenuName)
 			}
 		)
 	);
+	
+	Private::ExtendCameraSpeedSubmenu(UToolMenus::JoinMenuPaths(InCameraOptionsSubmenuName, "CameraMovement.CameraSpeed"));
 }
 
 void ExtendTransformSubmenu(FName InTransformSubmenuName)

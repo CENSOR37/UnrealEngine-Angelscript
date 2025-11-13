@@ -55,7 +55,7 @@ namespace
 		}
 
 		virtual FVTRequestPageResult RequestPageData(
-			FRHICommandList& RHICmdList,
+			FRHICommandListBase& RHICmdList,
 			const FVirtualTextureProducerHandle& ProducerHandle,
 			uint8 LayerMask,
 			uint8 vLevel,
@@ -67,7 +67,7 @@ namespace
 		}
 
 		virtual IVirtualTextureFinalizer* ProducePageData(
-			FRHICommandList& RHICmdList,
+			FRHICommandListBase& RHICmdList,
 			ERHIFeatureLevel::Type FeatureLevel,
 			EVTProducePageFlags Flags,
 			const FVirtualTextureProducerHandle& ProducerHandle,
@@ -316,7 +316,7 @@ int32 URuntimeVirtualTexture::GetPageTableSize() const
 void URuntimeVirtualTexture::GetProducerDescription(FVTProducerDescription& OutDesc, FInitSettings const& InitSettings, FTransform const& VolumeToWorld) const
 {
 	OutDesc.Name = GetFName();
-	OutDesc.FullNameHash = GetTypeHash(GetName());
+	OutDesc.FullNameHash = GetTypeHash(GetName().ToLower());
 	OutDesc.Dimensions = 2;
 	OutDesc.DepthInTiles = 1;
 	OutDesc.WidthInBlocks = 1;
@@ -355,6 +355,10 @@ void URuntimeVirtualTexture::GetProducerDescription(FVTProducerDescription& OutD
 	OutDesc.MaxLevel = FMath::Max((int32)FMath::CeilLogTwo(FMath::Max(OutDesc.BlockWidthInTiles, OutDesc.BlockHeightInTiles)) - GetRemoveLowMips(), 0);
 
 	OutDesc.bContinuousUpdate = bContinuousUpdate;
+	
+	// Disable splitting physical pools to give 16bit page tables when r.VT.PageTableMode=2.
+	// This is only useful for virtual texture spaces with many small allocated page tables, and that isn't typically the case for RVT.
+	OutDesc.bRequiresSinglePhysicalPool = true;
 
 	OutDesc.NumTextureLayers = GetLayerCount();
 	OutDesc.NumPhysicalGroups = bSinglePhysicalSpace ? 1 : GetLayerCount();
@@ -603,8 +607,11 @@ EVTProducerPriority URuntimeVirtualTexture::GetDefaultPriority() const
 	return EVTProducerPriority::Normal;
 }
 
-void URuntimeVirtualTexture::Initialize(IVirtualTexture* InProducer, FVTProducerDescription const& InProducerDesc, FTransform const& InVolumeToWorld, FBox const& InWorldBounds)
+void URuntimeVirtualTexture::Initialize(IVirtualTexture* InProducer, FVTProducerDescription const& InProducerDesc, FTransform const& InVolumeToWorld, FBox const& InWorldBounds, FOnReInitDelegate InDelegate)
 {
+	OnReInitDelegate.ExecuteIfBound();
+	OnReInitDelegate = InDelegate;
+
 	WorldToUVTransformParameters[0] = InVolumeToWorld.GetTranslation();
 	WorldToUVTransformParameters[1] = InVolumeToWorld.GetUnitAxis(EAxis::X) * 1.f / InVolumeToWorld.GetScale3D().X;
 	WorldToUVTransformParameters[2] = InVolumeToWorld.GetUnitAxis(EAxis::Y) * 1.f / InVolumeToWorld.GetScale3D().Y;
@@ -615,8 +622,15 @@ void URuntimeVirtualTexture::Initialize(IVirtualTexture* InProducer, FVTProducer
 	InitResource(InProducer, InProducerDesc);
 }
 
+void URuntimeVirtualTexture::Initialize(IVirtualTexture* InProducer, FVTProducerDescription const& InProducerDesc, FTransform const& InVolumeToWorld, FBox const& InWorldBounds)
+{
+	Initialize(InProducer, InProducerDesc, InVolumeToWorld, InWorldBounds, {});
+}
+
 void URuntimeVirtualTexture::Release()
 {
+	OnReInitDelegate = {};
+
 	InitNullResource();
 }
 

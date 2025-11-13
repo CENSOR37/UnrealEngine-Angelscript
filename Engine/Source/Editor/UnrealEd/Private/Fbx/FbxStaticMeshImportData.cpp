@@ -3,6 +3,8 @@
 #include "Factories/FbxStaticMeshImportData.h"
 #include "Engine/StaticMesh.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(FbxStaticMeshImportData)
+
 UFbxStaticMeshImportData::UFbxStaticMeshImportData(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -23,18 +25,18 @@ UFbxStaticMeshImportData* UFbxStaticMeshImportData::GetImportDataForStaticMesh(U
 {
 	check(StaticMesh);
 	
-	UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(StaticMesh->AssetImportData);
+	UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(StaticMesh->GetAssetImportData());
 	if ( !ImportData )
 	{
 		ImportData = NewObject<UFbxStaticMeshImportData>(StaticMesh, NAME_None, RF_NoFlags, TemplateForCreation);
 
 		// Try to preserve the source file path if possible
-		if ( StaticMesh->AssetImportData != NULL )
+		if ( StaticMesh->GetAssetImportData() != NULL )
 		{
-			ImportData->SourceData = StaticMesh->AssetImportData->SourceData;
+			ImportData->SourceData = StaticMesh->GetAssetImportData()->SourceData;
 		}
 
-		StaticMesh->AssetImportData = ImportData;
+		StaticMesh->SetAssetImportData(ImportData);
 	}
 
 	return ImportData;

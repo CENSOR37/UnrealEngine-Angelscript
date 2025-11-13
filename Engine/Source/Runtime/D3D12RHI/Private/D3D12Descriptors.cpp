@@ -192,7 +192,7 @@ FD3D12DescriptorHeap::~FD3D12DescriptorHeap()
 
 FD3D12DescriptorManager::FD3D12DescriptorManager(FD3D12Device* Device, FD3D12DescriptorHeap* InHeap, TConstArrayView<TStatId> InStats)
 	: FD3D12DeviceChild(Device)
-	, FRHIHeapDescriptorAllocator(InHeap->GetType(), InHeap->GetNumDescriptors(), InStats)
+	, FRHIHeapDescriptorAllocator(InHeap->GetDescriptorTypeMask(), InHeap->GetNumDescriptors(), InStats)
 	, Heap(InHeap)
 {
 }
@@ -484,7 +484,7 @@ static FD3D12DescriptorHeap* CreateDescriptorHeap(FD3D12Device* Device, const TC
 	TRefCountPtr<ID3D12DescriptorHeap> Heap;
 	VERIFYD3D12RESULT(Device->GetDevice()->CreateDescriptorHeap(&Desc, IID_PPV_ARGS(Heap.GetInitReference())));
 
-	SetName(Heap, DebugName);
+	SetD3D12ObjectName(Heap, DebugName);
 
 	return new FD3D12DescriptorHeap(Device, MoveTemp(Heap), NumDescriptors, HeapType, Flags, bIsGlobal);
 }
@@ -565,12 +565,11 @@ FD3D12DescriptorHeap* FD3D12DescriptorHeapManager::AllocateHeap(const TCHAR* InD
 {
 	for (FD3D12DescriptorManager& GlobalHeap : GlobalHeaps)
 	{
-		if (GlobalHeap.HandlesAllocationWithFlags(InHeapType, InHeapFlags))
+		if (GlobalHeap.HandlesHeapAllocationsWithFlags(InHeapType, InHeapFlags))
 		{
-			uint32 Offset = 0;
-			if (GlobalHeap.Allocate(InNumDescriptors, Offset))
+			if (TOptional<FRHIDescriptorAllocation> Allocation = GlobalHeap.Allocate(InNumDescriptors))
 			{
-				return new FD3D12DescriptorHeap(GlobalHeap.GetHeap(), Offset, InNumDescriptors);
+				return new FD3D12DescriptorHeap(GlobalHeap.GetHeap(), Allocation->StartIndex, Allocation->Count);
 			}
 
 			// TODO: handle running out of space
@@ -610,7 +609,7 @@ void FD3D12DescriptorHeapManager::ImmediateFreeHeap(FD3D12DescriptorHeap* InHeap
 		{
 			if (GlobalHeap.IsHeapAChild(InHeap))
 			{
-				GlobalHeap.Free(InHeap->GetOffset(), InHeap->GetNumDescriptors());
+				GlobalHeap.Free(FRHIDescriptorAllocation(InHeap->GetOffset(), InHeap->GetNumDescriptors()));
 				InHeap->Release();
 				return;
 			}

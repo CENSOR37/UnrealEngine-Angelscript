@@ -9,6 +9,7 @@
 #include "CoreMinimal.h"
 #include "RHI.h"
 #include "VulkanRHIPrivate.h"
+#include "VulkanRenderTargetLayout.h"
 #include "VulkanResources.h"
 #include "VulkanPendingState.h"
 
@@ -75,10 +76,16 @@ template <>
 inline void FVulkanAttachmentReference<VkAttachmentReference2>::SetDepthStencilAttachment(const VkAttachmentReference& AttachmentReferenceIn, 
 	const VkAttachmentReferenceStencilLayout* StencilReference, VkImageAspectFlags AspectMask, bool bSupportsParallelRendering)
 {
+	if (FVulkanPlatform::RequiresMergedDepthStencilLayout())
+	{
+		bSupportsParallelRendering = false;
+	}
+	const bool bHasStencilReference = StencilReference && (StencilReference->stencilLayout != VK_IMAGE_LAYOUT_UNDEFINED);
+
 	sType = VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2;
-	pNext = (bSupportsParallelRendering && StencilReference && StencilReference->stencilLayout != VK_IMAGE_LAYOUT_UNDEFINED) ? StencilReference : nullptr;
+	pNext = (bSupportsParallelRendering && bHasStencilReference) ? StencilReference : nullptr;
 	attachment = AttachmentReferenceIn.attachment;
-	layout = bSupportsParallelRendering ? AttachmentReferenceIn.layout : VulkanRHI::GetMergedDepthStencilLayout(AttachmentReferenceIn.layout, StencilReference->stencilLayout);
+	layout = (bSupportsParallelRendering || !bHasStencilReference) ? AttachmentReferenceIn.layout : VulkanRHI::GetMergedDepthStencilLayout(AttachmentReferenceIn.layout, StencilReference->stencilLayout);
 	aspectMask = AspectMask;
 }
 
@@ -318,6 +325,10 @@ struct FVulkanAttachmentDescription<VkAttachmentDescription2>
 
 	FVulkanAttachmentDescription(const VkAttachmentDescription& InDesc, const VkAttachmentDescriptionStencilLayout* InStencilDesc, bool bSupportsParallelRendering)
 	{
+		if (FVulkanPlatform::RequiresMergedDepthStencilLayout())
+		{
+			bSupportsParallelRendering = false;
+		}
 		const bool bHasStencilLayout = bSupportsParallelRendering && VulkanRHI::VulkanFormatHasStencil(InDesc.format) && (InStencilDesc != nullptr);
 
 		sType = VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2;
@@ -329,8 +340,8 @@ struct FVulkanAttachmentDescription<VkAttachmentDescription2>
 		storeOp = InDesc.storeOp;
 		stencilLoadOp = InDesc.stencilLoadOp;
 		stencilStoreOp = InDesc.stencilStoreOp;
-		initialLayout = bSupportsParallelRendering ? InDesc.initialLayout : VulkanRHI::GetMergedDepthStencilLayout(InDesc.initialLayout, InStencilDesc->stencilInitialLayout);
-		finalLayout = bSupportsParallelRendering ? InDesc.finalLayout : VulkanRHI::GetMergedDepthStencilLayout(InDesc.finalLayout, InStencilDesc->stencilFinalLayout);
+		initialLayout = (bSupportsParallelRendering || (InStencilDesc == nullptr)) ? InDesc.initialLayout : VulkanRHI::GetMergedDepthStencilLayout(InDesc.initialLayout, InStencilDesc->stencilInitialLayout);
+		finalLayout = (bSupportsParallelRendering || (InStencilDesc == nullptr)) ? InDesc.finalLayout : VulkanRHI::GetMergedDepthStencilLayout(InDesc.finalLayout, InStencilDesc->stencilFinalLayout);
 	}
 };
 
@@ -355,7 +366,7 @@ struct FVulkanRenderPassCreateInfo<VkRenderPassCreateInfo>
 	VkRenderPass Create(FVulkanDevice& Device)
 	{
 		VkRenderPass Handle = VK_NULL_HANDLE;
-		VERIFYVULKANRESULT_EXPANDED(VulkanRHI::vkCreateRenderPass(Device.GetInstanceHandle(), this, VULKAN_CPU_ALLOCATOR, &Handle));
+		VERIFYVULKANRESULT_EXPANDED(VulkanRHI::vkCreateRenderPass(Device.GetHandle(), this, VULKAN_CPU_ALLOCATOR, &Handle));
 		return Handle;
 	}
 };
@@ -396,7 +407,7 @@ struct FVulkanRenderPassCreateInfo<VkRenderPassCreateInfo2>
 	VkRenderPass Create(FVulkanDevice& Device)
 	{
 		VkRenderPass Handle = VK_NULL_HANDLE;
-		VERIFYVULKANRESULT_EXPANDED(VulkanRHI::vkCreateRenderPass2KHR(Device.GetInstanceHandle(), this, VULKAN_CPU_ALLOCATOR, &Handle));
+		VERIFYVULKANRESULT_EXPANDED(VulkanRHI::vkCreateRenderPass2KHR(Device.GetHandle(), this, VULKAN_CPU_ALLOCATOR, &Handle));
 		return Handle;
 	}
 };
@@ -436,6 +447,38 @@ struct FVulkanDepthStencilResolveSubpassDesc
 	{
 		pDepthStencilResolveAttachment = AttachmentReference;
 	}
+};
+
+class FVulkanRenderPass
+{
+public:
+	inline const FVulkanRenderTargetLayout& GetLayout() const
+	{
+		return Layout;
+	}
+
+	inline VkRenderPass GetHandle() const
+	{
+		return RenderPass;
+	}
+
+	inline uint32 GetNumUsedClearValues() const
+	{
+		return NumUsedClearValues;
+	}
+
+private:
+	friend class FVulkanRenderPassManager;
+	friend class FVulkanPipelineStateCacheManager;
+
+	FVulkanRenderPass(FVulkanDevice& Device, const FVulkanRenderTargetLayout& RTLayout);
+	~FVulkanRenderPass();
+
+private:
+	FVulkanRenderTargetLayout	Layout;
+	VkRenderPass				RenderPass;
+	uint32						NumUsedClearValues;
+	FVulkanDevice& Device;
 };
 
 extern int32 GVulkanInputAttachmentShaderRead;
@@ -865,7 +908,7 @@ public:
 	FVulkanRenderPassManager(FVulkanDevice& InDevice) : Device(InDevice) {}
 	~FVulkanRenderPassManager();
 
-	FVulkanFramebuffer* GetOrCreateFramebuffer(const FRHISetRenderTargetsInfo& RenderTargetsInfo, const FVulkanRenderTargetLayout& RTLayout, FVulkanRenderPass* RenderPass);
+	FVulkanFramebuffer* GetOrCreateFramebuffer(const FRHISetRenderTargetsInfo& RenderTargetsInfo, const FVulkanRenderTargetLayout& RTLayout, FVulkanRenderPass& RenderPass);
 	FVulkanRenderPass* GetOrCreateRenderPass(const FVulkanRenderTargetLayout& RTLayout)
 	{
 		const uint32 RenderPassHash = RTLayout.GetRenderPassFullHash();

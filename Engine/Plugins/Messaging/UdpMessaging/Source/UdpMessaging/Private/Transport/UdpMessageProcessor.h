@@ -3,7 +3,9 @@
 #pragma once
 
 #include "Containers/MpscQueue.h"
+#include "Containers/RingBuffer.h"
 
+#include "HAL/Platform.h"
 #include "ModuleDescriptor.h"
 
 #include "HAL/Runnable.h"
@@ -18,11 +20,12 @@
 
 #include "UdpMessageSegmenter.h"
 #include "UdpMessagingPrivate.h"
-#include "Transport/UdpCircularQueue.h"
+
 
 class IMessageContext;
 namespace FUdpMessageSegment { struct FDataChunk; }
 namespace FUdpMessageSegment { struct FHeader; }
+namespace UE::UdpMessaging { class FSocketSender; }
 
 class FArrayReader;
 class FEvent;
@@ -32,28 +35,11 @@ class FUdpMessageBeacon;
 class FUdpMessageSegmenter;
 class FUdpReassembledMessage;
 class FUdpSerializedMessage;
-class FUdpSocketSender;
 class IMessageAttachment;
 enum class EUdpMessageFormat : uint8;
+enum class EUdpMessageSegments : uint8;
 using FUdpReassembledMessageSharedPtr = TSharedPtr<FUdpReassembledMessage, ESPMode::ThreadSafe>;
 
-/**
- * Running statistics as known by the UdpMessageProcessor. This will be per endpoint.
- */
-struct FUdpMessageTransportStatistics
-{
-	uint64 BytesSent    = 0;
-	uint64 SegmentsLost = 0;
-	uint64 AcksReceived = 0;
-	uint64 SegmentsSent = 0;
-	uint64 SegmentsReceived = 0;
-
-	int32 SegmentsInFlight = 0;
-	uint32 WindowSize = 0;
-
-	FTimespan AverageRTT{0};
-	FIPv4Endpoint IpAddress;
-};
 
 /** Holds the current statistics for a given message segmenter. */
 struct FUdpSegmenterStats
@@ -94,6 +80,8 @@ struct FSentSegmentInfo
 	bool bRequiresRequeue = false;
 	bool bSendSocketError = false;
 	bool bFullySent = false;
+	bool bIsTraced = false;
+	bool bIsReady = false;
 
 	/** Converts FSentSegmentInfo into a FSentData struct. */
 	FSentData AsSentData(int32 InMessageId, uint32 SegmentNumber, const FDateTime& CurrentTime)
@@ -113,6 +101,8 @@ struct FSentSegmentInfo
 	}
 };
 
+using FSentSegmentInfoArray = TArray<FSentSegmentInfo, TInlineAllocator<64>>;
+
 namespace UE::Private::MessageProcessor
 {
 /**
@@ -126,6 +116,16 @@ FOnOutboundTransferDataUpdated &OnSegmenterUpdated();
 FOnInboundTransferDataUpdated &OnReassemblerUpdated();
 
 }
+
+/**
+ * Heap allocator to avoid range checks for performance reasons.
+ */
+class FUdpMessagingRangeChecklessHeapAllocator : public FHeapAllocator
+{
+public:
+	/** Don't want to lose performance on range checks in performance-critical code. */
+	enum { RequireRangeCheck = false };
+};
 
 /**
  * Implements a message processor for UDP messages.
@@ -155,8 +155,13 @@ class FUdpMessageProcessor
 		/** Holds the collection of message segmenters. */
 		TMap<int32, TSharedPtr<FUdpMessageSegmenter>> Segmenters;
 
-		/** Holds of queue of MessageIds to send. They are processed in round-robin fashion. */
-		TUdpCircularQueue<int32> WorkQueue;
+		using FWorkQueue = TRingBuffer<int32, FUdpMessagingRangeChecklessHeapAllocator>;
+
+		/** Holds of queue of MessageIds to send for reliable messages. They are processed in round-robin fashion. */
+		FWorkQueue ReliableWorkQueue;
+
+		/** Holds of queue of MessageIds to send for unreliable messages. They are processed in round-robin fashion. */
+		FWorkQueue UnreliableWorkQueue;
 
 		/* Holds the list of messages that are still pending acknowledgement or overflow if overcommitted on work queue. */
 		TArray<int32> OverflowForPendingAck;
@@ -176,41 +181,17 @@ class FUdpMessageProcessor
 		/** Average time from when the packet was sent to ack received. */
 		FTimespan AvgRoundTripTime = FTimespan::FromMilliseconds(20);
 
-		/** Maximum number of segments we can have in flight. Start with a small value and let it grow based on performance. */
-		uint64 WindowSize = 64;
+		/** Maximum number of segments we can have in flight. Start with a middle of the road value and adjust based on network performance. */
+		uint64 WindowSize = 1024;
+
+		/** Maximum window size that can be set. */
+		uint64 MaxWindowSize = 2048;
 
 		/** Various transport statistics for this endpoint */
 		FMessageTransportStatistics Statistics;
 
 		/** Default constructor. */
 		FNodeInfo();
-
-		/**
-		 * Check the work queue buffer and note a warning if we are overcommitted.
-		 */
-		bool CanCommitToWorkQueue(const FDateTime& InCurrentTime)
-		{
-			const bool bWorkQueueFull = WorkQueue.IsFull();
-			if (bWorkQueueFull)
-			{
-				const double ReportingIntervalInSeconds = 1;
-				double Seconds = (InCurrentTime - LastWorkQueueFullMessage).GetTotalSeconds();
-				if (Seconds > ReportingIntervalInSeconds)
-				{
-					SecondsInFullQueueState += Seconds;
-					UE_LOG(LogUdpMessaging, Warning,
-						   TEXT("Work queue for node %s is full. Send queue has been congested for %.3f seconds."),
-						   *Endpoint.ToString(), SecondsInFullQueueState);
-					LastWorkQueueFullMessage = InCurrentTime;
-				}
-			}
-			else
-			{
-				LastWorkQueueFullMessage = InCurrentTime;
-				SecondsInFullQueueState = 0;
-			}
-			return !bWorkQueueFull;
-		}
 
 		/**
 		 * Remap a MessageId and SegmentId pair into a 64 bit number using Szudzik pairing calculation.
@@ -296,7 +277,7 @@ class FUdpMessageProcessor
 		void ComputeWindowSize(uint32 NumAcks, uint32 SegmentLoss)
 		{
 			const uint64 MinimumWindowSize = 64;
-			const uint64 MaximumWindowSize = 2048;
+			const uint64 MaximumWindowSize = MaxWindowSize;
 			if (SegmentLoss == 0)
 			{
 				// If we did not get any packet loss increase our window size.
@@ -427,6 +408,11 @@ class FUdpMessageProcessor
 			return InflightSegments.Num() < WindowSize;
 		}
 
+		int64 SendCapacity() const
+		{
+			return static_cast<int64>(WindowSize) - static_cast<int64>(InflightSegments.Num());
+		}
+		
 		/** Resets the endpoint info. */
 		void ResetIfRestarted(const FGuid& NewNodeId)
 		{
@@ -631,6 +617,22 @@ public:
 		return ErrorDelegate;
 	}
 
+	void SetEnableMessageDelegates(bool bShouldEnable)
+	{
+		bEnableMessageDelegates = bShouldEnable;
+	}
+
+	/**
+	 * Inbound segment delegate inspector
+	 *
+	 * @return The delegate.
+	 */
+	DECLARE_TS_MULTICAST_DELEGATE_FourParams(FOnInboundSegment, const FInboundSegment&, const FGuid&, EUdpMessageSegments, bool)
+	FOnInboundSegment& OnInboundSegmentReceived_UdpMessageProcessorThread()
+	{
+		return InboundSegmentDelegate;
+	}
+	
 	/** 
 	 * Returns a delegate that is executed when a socket fails to communicate
 	 * upon sending to a target endpoint.
@@ -799,12 +801,12 @@ protected:
 	void ProcessUnknownSegment(FInboundSegment& Segment, FNodeInfo& NodeInfo, uint8 SegmentType);
 
 	/**
-	 * Deliver a reassembled message
+	 * Try to deliver the message to the transport layer.
 	 *
 	 * @param ReassembledMessage The message to deliver.
 	 * @param NodeInfo Details of the node that sent the message.
 	 */
-	void DeliverMessage(const TSharedPtr<FUdpReassembledMessage, ESPMode::ThreadSafe>& ReassembledMessage, FNodeInfo& NodeInfo);
+	void TryDeliverMessage(const TSharedPtr<FUdpReassembledMessage, ESPMode::ThreadSafe>& ReassembledMessage, FNodeInfo& NodeInfo);
 
 	/**
 	 * Lookup the reassembled message type and try to determine the source struct type.
@@ -841,14 +843,69 @@ protected:
 	/** Updates nodes per protocol version map */
 	void UpdateNodesPerVersion();
 
+
 protected:
 
 	//~ FSingleThreadRunnable interface
 
 	virtual void Tick() override;
 
-private:
+	/* A shallow copy of NodeInfo for use by the logger. */
+	struct FShallowNodeInfo
+	{
+		/** Holds the node's IP endpoint. */
+		FIPv4Endpoint Endpoint;
 
+		/** Holds the time at which the last Hello was received. */
+		FDateTime LastSegmentReceivedTime;
+
+		/** Holds the endpoint's node identifier. */
+		FGuid NodeId;
+
+		/** Holds the protocol version this node is communicating with */
+		uint8 ProtocolVersion;
+	};
+
+	/** Return a shallow copy of the known nodes as seen by the processor. This is used and accessible by debugging logging utils. */
+	TArray<FShallowNodeInfo> GetKnownNodesAsSnapshot()
+	{
+		TArray<FShallowNodeInfo> Result;
+		for (auto& KnownNodePair : KnownNodes)
+		{
+			FNodeInfo& NodeInfo = KnownNodePair.Value;
+			Result.Add(
+				{
+					NodeInfo.Endpoint,
+					NodeInfo.LastSegmentReceivedTime,
+					NodeInfo.NodeId,
+					NodeInfo.ProtocolVersion
+			});
+		}
+		return Result;
+	}
+
+private:
+	friend struct FUdpMessageProcessorLogger;
+	friend struct FUdpMessageLoggingImpl;
+
+	/**
+	 * Drain a given send queue to the drain limit specified on the parameter listed. Also drain the overflow bucket if requested. Overflow
+	 * may occasionally fill from pending acks or work queue overflowing.  
+	 */
+	TOptional<FSentSegmentInfoArray> DrainQueue(FNodeInfo& NodeInfo, FNodeInfo::FWorkQueue& WorkQueue, int64 DrainCount, const bool bDrainOverflow);
+
+	/**
+	 * Refill the given queue with new work based on the processed messages. They will be put back in the queue to be processed later
+	 * in the next round to ensure fairness in the sending of data.
+	 */
+	int32 RequeueWork(FNodeInfo& NodeInfo, FNodeInfo::FWorkQueue& WorkQueue, const FSentSegmentInfoArray& ProcessedMessages);
+
+	/**
+	 * Process a given queue.  This calls into DrainQueue and RequeueWork repeatedly until we reach the drain limit which is the minimum
+	 * value of of send capacity.  For example, if DrainLimit is 0 then we work until the send capacity is 0. 
+	 */
+	bool ProcessQueue(FNodeInfo& NodeInfo, FNodeInfo::FWorkQueue& WorkQueue, int64 DrainLimit, int32& BytesSent, bool bShouldDrainOverflowQueue = false);
+		
 	/** Send our list of known nodes to the known nodes. */
 	void SendKnownNodesToKnownNodes();
 
@@ -862,13 +919,13 @@ private:
 	void OnPluginLoadingPhaseComplete(ELoadingPhase::Type LoadingPhase, bool bPhaseSuccessful);
 
 	/** Handles a communication error to a particular endpoint.*/
-	void HandleSocketError(const FNodeInfo& NodeInfo) const;
+	void HandleSocketError(const TCHAR* ErrorReference, const FNodeInfo& NodeInfo) const;
 
 	/** Checks all known nodes to see if any segmenters have NeedSending set to true. */
 	bool MoreToSend();
 
-	/** Consume an Outbound Message for processing. A result of true will be returned if it was added for processing. */
-	bool ConsumeOneOutboundMessage(const FOutboundMessage& OutboundMessage);
+	/** Consume an Outbound Message for processing. */
+	void ConsumeOneOutboundMessage(const FOutboundMessage& OutboundMessage);
 
 	/** Holds the queue of outbound messages. */
 	TMpscQueue<FInboundSegment> InboundSegments;
@@ -919,7 +976,7 @@ private:
 	FSocket* Socket;
 
 	/** Holds the socket sender.*/
-	TUniquePtr<FUdpSocketSender> SocketSender;
+	TUniquePtr<UE::UdpMessaging::FSocketSender> SocketSender;
 
 	/** Enable sharing of our known nodes. */
 	bool bShareKnownNodes = false;
@@ -954,11 +1011,14 @@ private:
 	/** Holds a delegate to be invoked when checking the validity of a given endpoint address. */
 	FCanAcceptEndpoint CanAcceptEndpointDelegate;
 
+	/** Holds a delegate to allow logger to inspect inbound segments. */
+	FOnInboundSegment InboundSegmentDelegate;
+
+	/** Enable / disable inbound segment delegates. */
+	std::atomic<bool> bEnableMessageDelegates = false;
+
 	/** The configured message format (from UUdpMessagingSettings). */
 	EUdpMessageFormat MessageFormat;
-
-	/** If our round-robin work queues couldn't accept the last outbound message then store a deferred message for next round. */
-	TOptional<FOutboundMessage> DeferredOutboundMessage;
 
 	/** Stores a cache of discovered UScriptStruct types found during message processing. */
 	TMap<FString, TWeakObjectPtr<UScriptStruct>> CachedTypeInfoMap;

@@ -42,6 +42,11 @@ enum ETabActivationCause : uint8
 
 class FMenuBuilder;
 
+namespace UE::Slate::Private
+{
+	class STabPanelDrawer;
+}
+
 /**
  * A tab widget that also holds on to some content that should be shown when this tab is selected.
  * Intended to be used in conjunction with SDockingTabStack.
@@ -50,6 +55,8 @@ class SDockTab : public SBorder
 {
 	friend class FTabManager;
 	friend class STabSidebar;
+	friend UE::Slate::Private::STabPanelDrawer;
+
 public:
 
 	/** Invoked when a tab is closing */
@@ -194,6 +201,9 @@ public:
 	/** Sets the tab's tab well parent, or resets it if nothing is passed in */
 	SLATE_API void SetParent(TSharedPtr<SDockingTabWell> Parent = TSharedPtr<SDockingTabWell>());
 
+	/** Set the tab parent when the tab live outside of a tab well (PanelDrawer for example) */
+	void SetParentDockingArea(TSharedPtr<SDockingArea> Parent);
+
 	/** Gets the tab's tab well parent, or nothing, if it has none */
 	SLATE_API TSharedPtr<SDockingTabWell> GetParent() const;
 
@@ -222,7 +232,7 @@ public:
 	SLATE_API void SetTabLabelSuffix(const TAttribute<FText>& InTabLabelSuffix);
 
 	/** Set the Label overflow policy */
-	SLATE_API void SetTabLabelOverflowPolicy(ETextOverflowPolicy InOverflowPolicy) const;
+	SLATE_API void SetTabLabelOverflowPolicy(TOptional<ETextOverflowPolicy> InOverflowPolicy) const;
 
 	/** The tooltip text that appears on the tab. */
 	SLATE_API void SetTabToolTipWidget(TSharedPtr<SToolTip> InTabToolTipWidget);
@@ -242,8 +252,14 @@ public:
 	/** @return true if the tab can be closed right now. Example: Callback could ask user via dialog. */
 	SLATE_API bool CanCloseTab() const;
 
+	/** @return true if the tab can be closed right now. Example: Callback could ask user via dialog. */
+	SLATE_API bool CanCloseTab(bool bIgnoreLockedTabs) const;
+
 	/** Requests that the tab be closed.  Tabs may prevent closing depending on their state */	
 	SLATE_API bool RequestCloseTab();
+
+	/** @return True if this tab is currently locked */
+	SLATE_API bool IsTabLocked() const;
 
 	/** A chance for the tab's content to save any internal layout info */
 	SLATE_API void PersistVisualState();
@@ -342,6 +358,9 @@ public:
 
 	SLATE_API void SetParentDockTabStackTabWellHidden(bool bIsTabWellHidden);
 
+	/** Get if the TabName should be hidden and not take up space for this Tab */
+	SLATE_API bool IsTabNameHidden() const;
+
 protected:
 	/** Provide a default tab icon. */
 	SLATE_API void ProvideDefaultIcon(const FSlateBrush* InDefaultIcon);
@@ -392,6 +411,9 @@ protected:
 	SLATE_API FMargin GetTabIconBorderPadding() const;
 
 private:
+	/** Set whether the TabName should be hidden and not take up space for this Tab */
+	SLATE_API void SetIsTabNameHidden(bool bInIsTabNameHidden);
+
 	/** Activates the tab in its tab well */
 	SLATE_API EActiveTimerReturnType TriggerActivateTab( double InCurrentTime, float InDeltaTime );
 
@@ -409,9 +431,15 @@ private:
 	/* Closes tab if permissions filter no longer allows this tab to be open. */
 	SLATE_API void CheckTabAllowed();
 
+	/** Do the removal of the tab but doesn't emit tab close events */
+	void RemoveTabFromParent_Internal();
+
 	/** The handle to the active tab activation tick */
 	TWeakPtr<FActiveTimerHandle> DragDropTimerHandle;
 	TWeakPtr<FActiveTimerHandle> UpdateStyleTimerHandle;
+
+	/** If true the TabName will be hidden and not take up space for this tab */
+	bool bIsTabNameHidden = false;
 protected:
 
 	/** The tab manager that created this tab. */
@@ -432,8 +460,11 @@ protected:
 	/** Determines whether the close button for the tab is shown. */
 	bool bCanEverClose;
 
-	/** The tab's parent tab well. Null if it is a floating tab. */
+	/** The tab's parent tab well. Null if it is a floating tab or hosted by a DrawerPanel. */
 	TWeakPtr<SDockingTabWell> ParentPtr;
+
+	/** The tab's parent docking area (Might be null) */
+	TWeakPtr<SDockingArea> ParentDockingAreaPtr;
 
 	/** The label on the tab */
 	TAttribute<FText> TabLabel;

@@ -76,6 +76,7 @@ extern ENGINE_API const FName NetGUIDOutRate;
 extern ENGINE_API const FName NetNumClients;
 extern ENGINE_API const FName NumClients;
 extern ENGINE_API const FName NumConnections;
+extern ENGINE_API const FName NumAllConnections;
 extern ENGINE_API const FName NumConsideredActors;
 extern ENGINE_API const FName NumInitiallyDormantActors;
 extern ENGINE_API const FName PrioritizedActors;
@@ -101,5 +102,12 @@ extern ENGINE_API const FName PingBucketInt6;
 extern ENGINE_API const FName PingBucketInt7;
 extern ENGINE_API const FName OutgoingReliableMessageQueueMaxSize;
 extern ENGINE_API const FName IncomingReliableMessageQueueMaxSize;
-
+extern ENGINE_API const FName RawPing;
+extern ENGINE_API const FName RawPingClientMin;
+extern ENGINE_API const FName RawPingClientMax;
+extern ENGINE_API const FName RawPingClientAvg;
+extern ENGINE_API const FName NumPlayerControllersForReplication;
+extern ENGINE_API const FName NumNoPawnPlayerControllersForReplication;
+extern ENGINE_API const FName NumPawnsForReplication;
+extern ENGINE_API const FName NumReplicationViewers;
 }

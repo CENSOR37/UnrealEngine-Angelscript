@@ -4,19 +4,12 @@
 #include "UObject/Package.h"
 
 //------------------------------------------------------------------------------
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(LinkerPlaceholderClass)
 ULinkerPlaceholderClass::ULinkerPlaceholderClass(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
 }
-
-//------------------------------------------------------------------------------
-IMPLEMENT_CORE_INTRINSIC_CLASS(ULinkerPlaceholderClass, UClass, 
-	{
-	// @TODO: use the Class->Emit...() functions here to aid garbage 
-	//        collection, so it has information on what class variables 
-	//        hold onto UObject references
-	}
-);
 
 //------------------------------------------------------------------------------
 void ULinkerPlaceholderClass::BeginDestroy()

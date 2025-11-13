@@ -13,13 +13,19 @@
 #include "Elements/Columns/TypedElementPackageColumns.h"
 #include "Elements/Columns/TypedElementTypeInfoColumns.h"
 #include "Elements/Columns/TypedElementVisibilityColumns.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
+#include "Columns/TedsActorComponentCompatibilityColumns.h"
+#include "Columns/TedsActorMobilityColumns.h"
+#include "TedsAlertColumns.h"
+#include "DataStorage/Features.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
+#include "Elements/Framework/TypedElementQueryContext.h"
 #include "Modules/ModuleManager.h"
 #include "Compatibility/SceneOutlinerTedsBridge.h"
 #include "Compatibility/SceneOutlinerRowHandleColumn.h"
-#include "TedsAlertColumns.h"
 #include "Widgets/Docking/SDockTab.h"
+
+#include "Engine/DirectionalLight.h"
+#include "Engine/StaticMeshActor.h"
 
 #define LOCTEXT_NAMESPACE "TedsOutlinerModule"
 
@@ -65,11 +71,11 @@ FTedsOutlinerModule::FTedsOutlinerModule()
 {
 }
 
-TSharedRef<ISceneOutliner> FTedsOutlinerModule::CreateTedsOutliner(const FSceneOutlinerInitializationOptions& InInitOptions, const FTedsOutlinerParams& InInitTedsOptions, DataStorage::QueryHandle ColumnQuery) const
+TSharedRef<ISceneOutliner> FTedsOutlinerModule::CreateTedsOutliner(const FSceneOutlinerInitializationOptions& InInitOptions, const FTedsOutlinerParams& InInitTedsOptions) const
 {
 	using namespace UE::Editor::DataStorage;
 	ensureMsgf(AreEditorDataStorageFeaturesEnabled(), TEXT("Unable to initialize the Teds-Outliner before TEDS itself is initialized."));
-
+	
 	FSceneOutlinerInitializationOptions InitOptions(InInitOptions);
 	FTedsOutlinerParams InitTedsOptions(InInitTedsOptions);
 
@@ -92,11 +98,8 @@ TSharedRef<ISceneOutliner> FTedsOutlinerModule::CreateTedsOutliner(const FSceneO
 	}
 	
 	InitOptions.ColumnMap.Add(FSceneOutlinerBuiltInColumnTypes::Label(), FSceneOutlinerColumnInfo(ESceneOutlinerColumnVisibility::Visible, 10));
-
 	
 	TSharedRef<ISceneOutliner> TedsOutlinerShared = SNew(SSceneOutliner, InitOptions);
-	
-	FSceneOutlinerTedsQueryBinder::GetInstance().AssignQuery(ColumnQuery, TedsOutlinerShared, InInitTedsOptions.CellWidgetPurpose, InInitTedsOptions.HeaderWidgetPurpose);
 	
 	return TedsOutlinerShared;
 }
@@ -115,27 +118,38 @@ void FTedsOutlinerModule::ShutdownModule()
 	IModuleInterface::ShutdownModule();
 }
 
-DataStorage::QueryHandle FTedsOutlinerModule::GetLevelEditorTedsOutlinerColumnQuery()
+UE::Editor::DataStorage::FQueryDescription FTedsOutlinerModule::GetLevelEditorTedsOutlinerColumnQueryDescription()
 {
 	using namespace UE::Editor::DataStorage;
 	using namespace UE::Editor::DataStorage::Columns;
-	ICoreProvider* Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
+	Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 		
 	using namespace DataStorage::Queries;
 
-	static DataStorage::QueryHandle ColumnQuery = Storage->RegisterQuery(
+	static FQueryDescription ColumnQuery = 
 		Select()
-			.ReadOnly<FTypedElementClassTypeInfoColumn, FAlertColumn, FChildAlertColumn, FVisibleInEditorColumn>()
-		.Compile());
+			.ReadOnly<FTypedElementClassTypeInfoColumn,
+					  FAlertColumn, 
+					  FChildAlertColumn,
+					  FUObjectIdNameColumn,
+					  FTedsActorMobilityColumn,
+					  FLevelColumn,
+					  FVisibleInEditorColumn>()
+		.Compile();
 
 	// Query to also include revision control info
-	static DataStorage::QueryHandle RevisionControlQuery = Storage->RegisterQuery(
+	static FQueryDescription RevisionControlQuery = 
 		Select()
-			.ReadOnly<FTypedElementClassTypeInfoColumn, FTypedElementPackageReference, FAlertColumn, FVisibleInEditorColumn>()
-		.Compile());
+			.ReadOnly<FTypedElementClassTypeInfoColumn,  
+					  FTypedElementPackageReference, 
+					  FAlertColumn, 
+					  FUObjectIdNameColumn,
+					  FTedsActorMobilityColumn,
+					  FLevelColumn,
+					  FVisibleInEditorColumn>()
+		.Compile();
 
 	return Private::bUseNewRevisionControlWidgets ? RevisionControlQuery : ColumnQuery;
-	
 }
 
 TSharedRef<SWidget> FTedsOutlinerModule::CreateLevelEditorTedsOutliner()
@@ -163,20 +177,44 @@ TSharedRef<SWidget> FTedsOutlinerModule::CreateLevelEditorTedsOutliner()
 
 	FTedsOutlinerParams Params(nullptr);
 	Params.QueryDescription = OutlinerQueryDescription;
-	Params.bUseDefaultTedsFilters = true;
+	Params.ColumnQueryDescription = GetLevelEditorTedsOutlinerColumnQueryDescription();
 
-	// Example Query to filter for actors
-	DataStorage::FQueryDescription ActorFilterQuery =
-		Select()
-		.Where()
-			.All<FTypedElementActorTag>()
-		.Compile();
-	Params.FilterQueries.Emplace("Actors", ActorFilterQuery);
+	Params.ClassFilters.Add(AActor::StaticClass());
+	Params.ClassFilters.Add(AStaticMeshActor::StaticClass());
+	Params.ClassFilters.Add(ADirectionalLight::StaticClass());
+	
+	// Example ways to create filters using query descriptions and functions
+	// Note QueryDescriptions should always be used over QueryFunctions when possible as they are more performant
+	Params.Filters.Emplace(
+		"ActorComponents", 
+		LOCTEXT("ActorFilterDisplayName", "Actor Components"), 
+		LOCTEXT("ActorFilterToolTip", "Filters for actor components"), 
+		"ClassIcon.Actor", 
+		nullptr,
+		Storage->RegisterQuery(
+			Select()
+			.Where()
+				.All<FActorComponentTypeTag>()
+			.Compile()));
+
+	// TODO: Make it possible to set EFunctionCallConfig::VerifyColumns in BuildQueryFunction as we will usually want to exclude rows that 
+	// don't have the columns we want to filter (MobilityColumn=Static will only filter on columns that have the Mobility Column and
+	// return true for rows that don't have that column), perhaps add it to EFilterOptions?
+	Params.Filters.Emplace(
+		"Static",
+		LOCTEXT("StaticFilterDisplayName", "Static"), 
+		LOCTEXT("StaticFilterToolTip", "Filter for Static Actors"),
+		FName(), 
+		nullptr,
+		[](TQueryContext<SingleRowInfo> Context, const FTedsActorMobilityColumn& MobilityColumn)
+		{
+			return MobilityColumn.Mobility == EComponentMobility::Static;
+		});
 		
 	// Empty selection set name is currently the level editor
 	Params.SelectionSetOverride = FName();
 	
-	TSharedRef<ISceneOutliner> TEDSOutlinerShared = CreateTedsOutliner(InitOptions, Params, GetLevelEditorTedsOutlinerColumnQuery());
+	TSharedRef<ISceneOutliner> TEDSOutlinerShared = CreateTedsOutliner(InitOptions, Params);
 	
 	return TEDSOutlinerShared;
 }

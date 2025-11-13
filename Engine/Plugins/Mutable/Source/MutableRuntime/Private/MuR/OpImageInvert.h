@@ -4,12 +4,12 @@
 
 #include "MuR/ImagePrivate.h"
 #include "MuR/Platform.h"
+#include "MuR/ParallelExecutionUtils.h"
 
 #include "Math/VectorRegister.h"
 
-namespace mu
+namespace UE::Mutable::Private
 {
-
 	/** Invert the colour (RGB or L) components of an image. Leave alpha untouched. */
 	template<bool bUseVectorImpl = false>
 	inline void ImageInvert(FImage* AImage)
@@ -27,7 +27,10 @@ namespace mu
 		const int32 BytesPerElem = GetImageFormatData(AImage->GetFormat()).BytesPerBlock;
 		const int32 NumBatches = AImage->DataStorage.GetNumBatches(NumBatchElems, BytesPerElem);
 
-		auto ProcessBatch = [AImage, NumBatchElems, BytesPerElem](int32 BatchId)
+		ParallelExecutionUtils::InvokeBatchParallelFor(NumBatches,
+		[
+			AImage, NumBatchElems, BytesPerElem
+		](int32 BatchId)
 		{
 			TArrayView<uint8> AView = AImage->DataStorage.GetBatch(BatchId, NumBatchElems, BytesPerElem);
 			const int32 NumBytes = AView.Num();
@@ -107,15 +110,6 @@ namespace mu
 			default:
 				check(false);
 			}
-		};
-
-		if (NumBatches == 1)
-		{
-			ProcessBatch(0);
-		}
-		else if (NumBatches > 1)
-		{
-			ParallelFor(NumBatches, ProcessBatch);
-		}
+		});
 	}
 }

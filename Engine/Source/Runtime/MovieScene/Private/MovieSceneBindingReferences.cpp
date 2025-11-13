@@ -174,18 +174,29 @@ UObject* FMovieSceneBindingReferences::ResolveBindingFromLocator(int32 Index, co
 	return UE::MovieScene::FindBoundObjectProxy(ResolvedObject);
 }
 
-UObject* FMovieSceneBindingReferences::ResolveBindingInternal(const FMovieSceneBindingResolveParams& BindingResolveParams, const UE::UniversalObjectLocator::FResolveParams& LocatorResolveParams, int32 BindingIndex, int32 InternalIndex, TSharedPtr<const UE::MovieScene::FSharedPlaybackState> SharedPlaybackState) const
+void FMovieSceneBindingReferences::ResolveBindingInternal(const FMovieSceneBindingResolveParams& BindingResolveParams, const UE::UniversalObjectLocator::FResolveParams& LocatorResolveParams, int32 BindingIndex, int32 InternalIndex, TSharedPtr<const UE::MovieScene::FSharedPlaybackState> SharedPlaybackState, TArray<UObject*, TInlineAllocator<1>>& OutObjects) const
 {
 	// If a custom binding is present and we have valid shared playback state, resolve the custom binding
 	if (SortedReferences[InternalIndex].CustomBinding && SharedPlaybackState.IsValid())
 	{
-		UObject* ResolvedObject = SortedReferences[InternalIndex].CustomBinding->ResolveBinding(BindingResolveParams, BindingIndex, SharedPlaybackState.ToSharedRef()).Object;
-		return UE::MovieScene::FindBoundObjectProxy(ResolvedObject);
+		TArray<UObject*> ResolvedObjects;
+
+		FMovieSceneBindingResolveResult Result = SortedReferences[InternalIndex].CustomBinding->ResolveBinding(BindingResolveParams, BindingIndex, SharedPlaybackState.ToSharedRef());
+		for (TObjectPtr<UObject> ResolvedObject : Result.Objects)
+		{
+			if (ResolvedObject.Get())
+			{
+				OutObjects.Add(UE::MovieScene::FindBoundObjectProxy(ResolvedObject.Get()));
+			}
+		}
 	}
 	else
 	{
 		// Otherwise, attempt to resolve via the locator
-		return ResolveBindingFromLocator(InternalIndex, LocatorResolveParams);
+		if (UObject* ResolvedObject = ResolveBindingFromLocator(InternalIndex, LocatorResolveParams))
+		{
+			OutObjects.Add(ResolvedObject);
+		}
 	}
 }
 
@@ -220,20 +231,26 @@ void FMovieSceneBindingReferences::ResolveBinding(const FMovieSceneBindingResolv
 
 	for (int32 Index = StartIndex; Index < Num && SortedReferences[Index].ID == BindingResolveParams.ObjectBindingID; ++Index)
 	{
-		UObject* ResolvedObject = ResolveBindingInternal(BindingResolveParams, LocatorResolveParams, Index - StartIndex, Index, SharedPlaybackState);
-		if (ResolvedObject)
-		{
-			OutObjects.Add(ResolvedObject);
-		}
+		ResolveBindingInternal(BindingResolveParams, LocatorResolveParams, Index - StartIndex, Index, SharedPlaybackState, OutObjects);
+	}
+}
+
+void FMovieSceneBindingReferences::ResolveSingleBinding(const FMovieSceneBindingResolveParams& BindingResolveParams, int32 BindingIndex, const UE::UniversalObjectLocator::FResolveParams& LocatorResolveParams, TSharedPtr<const UE::MovieScene::FSharedPlaybackState> SharedPlaybackState, TArray<UObject*, TInlineAllocator<1>>& OutObjects) const
+{
+	const int32 Index = Algo::LowerBoundBy(SortedReferences, BindingResolveParams.ObjectBindingID, &FMovieSceneBindingReference::ID) + BindingIndex;
+	if (SortedReferences.IsValidIndex(Index) && SortedReferences[Index].ID == BindingResolveParams.ObjectBindingID)
+	{
+		ResolveBindingInternal(BindingResolveParams, LocatorResolveParams, BindingIndex, Index, SharedPlaybackState, OutObjects);
 	}
 }
 
 UObject* FMovieSceneBindingReferences::ResolveSingleBinding(const FMovieSceneBindingResolveParams& BindingResolveParams, int32 BindingIndex, const UE::UniversalObjectLocator::FResolveParams& LocatorResolveParams, TSharedPtr<const UE::MovieScene::FSharedPlaybackState> SharedPlaybackState) const
 {
-	const int32 Index = Algo::LowerBoundBy(SortedReferences, BindingResolveParams.ObjectBindingID, &FMovieSceneBindingReference::ID) + BindingIndex;
-	if (SortedReferences.IsValidIndex(Index) && SortedReferences[Index].ID == BindingResolveParams.ObjectBindingID)
+	TArray<UObject*, TInlineAllocator<1>> ResolvedObjects;
+	ResolveSingleBinding(BindingResolveParams, BindingIndex, LocatorResolveParams, SharedPlaybackState, ResolvedObjects);
+	if (ResolvedObjects.Num() > 0)
 	{
-		return ResolveBindingInternal(BindingResolveParams, LocatorResolveParams, BindingIndex, Index, SharedPlaybackState);
+		return ResolvedObjects[0];
 	}
 	return nullptr;
 }

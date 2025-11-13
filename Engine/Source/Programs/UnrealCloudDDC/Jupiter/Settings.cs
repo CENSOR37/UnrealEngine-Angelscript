@@ -194,7 +194,10 @@ namespace Jupiter
 	{
 		[Required] public string ConnectionString { get; set; } = "";
 
-		[Required] public string BucketName { get; set; } = "";
+		[System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2227:Collection properties should be read only", Justification = "Modified by settings")]
+		public Dictionary<string, Dictionary<string, string>> SiteBucketsPerStoragePool { get; set; } = new Dictionary<string, Dictionary<string, string>>();
+
+		public string BucketName { get; set; } = "";
 
 		public bool ForceAWSPathStyle { get; set; }
 		public bool AssumeHttpForRedirectUri { get; set; } = false;
@@ -234,6 +237,12 @@ namespace Jupiter
 		/// Larger value means more RAM used but less load on the filesystem.
 		/// </summary>
 		public int MultiPartMaxMemoryBufferSize { get; set; } = int.MaxValue;
+
+		/// <summary>
+		/// Set this to disable payload signing and checksum generation	 during S3 uploads, saves cpu load when uploading large objects at some consistency risk and a requirement to use https connections see
+		/// https://docs.aws.amazon.com/sdkfornet/v3/apidocs/items/S3/TTransferUtilityUploadRequest.html
+		/// </summary>
+		public bool? DisablePayloadChecksums { get; set; } = null;
 	}
 
 	public class GCSettings
@@ -295,6 +304,10 @@ namespace Jupiter
 		public bool RunBlobStoreConsistencyCheckOnRootStore { get; set; } = false;
 		public bool CheckRefStoreLastAccessTimeConsistency { get; set; } = false;
 		public bool CheckRefStoreRegionalConsistency { get; set; } = false;
+		public bool CheckRefStorePartialObjects { get; set; } = false;
 		public string[] RegionalConsistencyCheckNamespaces { get; set; } = Array.Empty<string>();
+		public bool EnableBlobReferenceChecks { get; set; } = false;
+		public bool EnableBuildStoreConsistencyCheck { get; set; } = false;
+		public bool AllowDeletesInBuildStore { get; set; } = false;
 	}
 }

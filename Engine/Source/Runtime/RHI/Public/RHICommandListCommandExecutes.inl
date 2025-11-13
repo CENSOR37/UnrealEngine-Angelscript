@@ -18,7 +18,6 @@ class IRHIComputeContext;
 struct FComputedBSS;
 struct FComputedUniformBuffer;
 struct FMemory;
-struct FRHICommandBeginDrawingViewport;
 struct FRHICommandBeginRenderQuery;
 struct FRHICommandBuildLocalBoundShaderState;
 struct FRHICommandBuildLocalGraphicsPipelineState;
@@ -48,7 +47,6 @@ struct FRHICommandTransitionTextures;
 struct FRHICommandTransitionTexturesPipeline;
 struct FRHICommandTransitionTexturesDepth;
 struct FRHICommandTransitionTexturesArray;
-struct FRHICommandClearRayTracingBindings;
 struct FRHICommandClearBindings;
 struct FRHICommandRayTraceDispatch;
 struct FRHICommandSetBindings;
@@ -480,11 +478,13 @@ void FRHICommandEndRenderQuery::Execute(FRHICommandListBase& CmdList)
 	INTERNAL_DECORATOR(RHIEndRenderQuery)(RenderQuery);
 }
 
+#if (RHI_NEW_GPU_PROFILER == 0)
 void FRHICommandCalibrateTimers::Execute(FRHICommandListBase& CmdList)
 {
 	RHISTAT(CalibrateTimers);
 	INTERNAL_DECORATOR(RHICalibrateTimers)(CalibrationQuery);
 }
+#endif
 
 void FRHICommandPostExternalCommandsReset::Execute(FRHICommandListBase& CmdList)
 {
@@ -508,18 +508,6 @@ void FRHICommandBuildSceneAccelerationStructures::Execute(FRHICommandListBase& C
 	INTERNAL_DECORATOR_COMPUTE(RHIBuildAccelerationStructures)(Params);
 }
 
-void FRHICommandCommitRayTracingBindings::Execute(FRHICommandListBase& CmdList)
-{
-	RHISTAT(CommitRayTracingBindings);
-	INTERNAL_DECORATOR(RHICommitRayTracingBindings)(Scene);
-}
-
-void FRHICommandClearRayTracingBindings::Execute(FRHICommandListBase& CmdList)
-{
-	RHISTAT(ClearRayTracingBindings);
-	INTERNAL_DECORATOR(RHIClearRayTracingBindings)(Scene);
-}
-
 void FRHICommandCommitShaderBindingTable::Execute(FRHICommandListBase& CmdList)
 {
 	RHISTAT(CommitShaderBindingTable);
@@ -538,19 +526,18 @@ void FRHICommandBuildAccelerationStructures::Execute(FRHICommandListBase& CmdLis
 	INTERNAL_DECORATOR_COMPUTE(RHIBuildAccelerationStructures)(Params, ScratchBufferRange);
 }
 
+void FRHICommandExecuteMultiIndirectClusterOperation::Execute(FRHICommandListBase& CmdList)
+{
+	RHISTAT(ExecuteMultiIndirectClusterOperation);
+	INTERNAL_DECORATOR_COMPUTE(RHIExecuteMultiIndirectClusterOperation)(Params);
+}
+
 void FRHICommandRayTraceDispatch::Execute(FRHICommandListBase& CmdList)
 {
 	RHISTAT(RayTraceDispatch);
 	extern RHI_API FRHIRayTracingPipelineState* GetRHIRayTracingPipelineState(FRayTracingPipelineState*);
 	
 	FRHIRayTracingPipelineState* RayTracingPipelineState = GetRHIRayTracingPipelineState(Pipeline);
-
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	if (SBT == nullptr)
-	{
-		SBT = Scene->FindOrCreateShaderBindingTable(RayTracingPipelineState);
-	}
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	if (ArgumentBuffer)
 	{
@@ -569,30 +556,11 @@ void FRHICommandSetBindingsOnShaderBindingTable::Execute(FRHICommandListBase& Cm
 	
 	FRHIRayTracingPipelineState* RayTracingPipelineState = GetRHIRayTracingPipelineState(Pipeline);
 
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	if (SBT == nullptr)
-	{
-		SBT = Scene->FindOrCreateShaderBindingTable(RayTracingPipelineState);
-	}
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-		
 	INTERNAL_DECORATOR(RHISetBindingsOnShaderBindingTable)(SBT, RayTracingPipelineState, NumBindings, Bindings, BindingType);
-}
-
-void FRHICommandBeginDrawingViewport::Execute(FRHICommandListBase& CmdList)
-{
-	RHISTAT(BeginDrawingViewport);
-	INTERNAL_DECORATOR(RHIBeginDrawingViewport)(Viewport, RenderTargetRHI);
 }
 
 void FRHICommandEndDrawingViewport::Execute(FRHICommandListBase& CmdList)
 {
 	RHISTAT(EndDrawingViewport);
 	INTERNAL_DECORATOR(RHIEndDrawingViewport)(Viewport, bPresent, bLockToVsync);
-}
-
-void FRHICommandDiscardRenderTargets::Execute(FRHICommandListBase& CmdList)
-{
-	RHISTAT(RHIDiscardRenderTargets);
-	INTERNAL_DECORATOR(RHIDiscardRenderTargets)(Depth, Stencil, ColorBitMask);
 }

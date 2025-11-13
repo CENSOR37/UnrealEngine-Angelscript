@@ -42,8 +42,10 @@ static bool AreObjectsEqual(const UObject* ObjectA, const UObject* ObjectB)
 static bool AreNodesEqual(const FStateTreeEditorNode& NodeA, const FStateTreeEditorNode& NodeB)
 {
 	return AreObjectsEqual(NodeA.InstanceObject.Get(), NodeB.InstanceObject.Get())
+		&& AreObjectsEqual(NodeA.ExecutionRuntimeDataObject.Get(), NodeB.ExecutionRuntimeDataObject.Get())
 		&& NodeA.Node.Identical(&NodeB.Node, PPF_DeepComparison | PPF_ForDiff)
 		&& NodeA.Instance.Identical(&NodeB.Instance, PPF_DeepComparison | PPF_ForDiff)
+		&& NodeA.ExecutionRuntimeData.Identical(&NodeB.ExecutionRuntimeData, PPF_DeepComparison | PPF_ForDiff)
 		&& NodeA.ExpressionIndent == NodeB.ExpressionIndent
 		&& NodeA.ExpressionOperand == NodeB.ExpressionOperand;
 }
@@ -174,7 +176,7 @@ static bool AreTransitionsEqual(const UStateTreeState* StateA, const UStateTreeS
 			return TransitionA == TransitionB;
 		}
 		// Not checking transitions on IDs
-		const bool bEqual = FStateTreeTransition::StaticStruct()->CompareScriptStruct(TransitionB, TransitionB, 0);
+		const bool bEqual = FStateTreeTransition::StaticStruct()->CompareScriptStruct(TransitionA, TransitionB, 0);
 		if (!bEqual)
 		{
 			return false;

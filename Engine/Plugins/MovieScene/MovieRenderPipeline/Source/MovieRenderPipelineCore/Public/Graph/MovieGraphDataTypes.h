@@ -15,9 +15,12 @@
 
 #include "MovieGraphDataTypes.generated.h"
 
+#define UE_API MOVIERENDERPIPELINECORE_API
+
 // Forward Declares
-class UMovieGraphPipeline;
 class UMovieGraphEvaluatedConfig;
+class UMovieGraphFileOutputNode;
+class UMovieGraphPipeline;
 class UMovieGraphTimeStepBase;
 class UMovieGraphRendererBase;
 class UMovieGraphTimeRangeBuilderBase;
@@ -57,11 +60,11 @@ struct FMovieGraphImagePreviewData
 };
 
 USTRUCT(BlueprintType)
-struct MOVIERENDERPIPELINECORE_API FMovieGraphInitConfig
+struct FMovieGraphInitConfig
 {
 	GENERATED_BODY()
 	
-	FMovieGraphInitConfig();
+	UE_API FMovieGraphInitConfig();
 	
 	/**
 	* Which class should the UMovieGraphPipeline use to look for render layers and
@@ -94,8 +97,8 @@ struct MOVIERENDERPIPELINECORE_API FMovieGraphInitConfig
 	bool bRenderViewport;
 };
 
-UCLASS(BlueprintType, Abstract)
-class MOVIERENDERPIPELINECORE_API UMovieGraphTimeStepBase : public UObject
+UCLASS(MinimalAPI, BlueprintType, Abstract)
+class UMovieGraphTimeStepBase : public UObject
 {
 	GENERATED_BODY()
 public:
@@ -121,16 +124,16 @@ public:
 	*/
 	virtual bool IsExpansionForTSRequired(const TObjectPtr<UMovieGraphEvaluatedConfig>& InConfig) const { return false; }
 
-	UMovieGraphPipeline* GetOwningGraph() const;
+	UE_API UMovieGraphPipeline* GetOwningGraph() const;
 };
 
 
-UCLASS()
-class MOVIERENDERPIPELINECORE_API UMovieGraphEngineTimeStep : public UEngineCustomTimeStep
+UCLASS(MinimalAPI)
+class UMovieGraphEngineTimeStep : public UEngineCustomTimeStep
 {
 	GENERATED_BODY()
 public:
-	UMovieGraphEngineTimeStep();
+	UE_API UMovieGraphEngineTimeStep();
 
 	struct FTimeStepCache
 	{
@@ -171,12 +174,12 @@ public:
 	};
 
 public:
-	void SetCachedFrameTiming(const FTimeStepCache& InTimeCache);
+	UE_API void SetCachedFrameTiming(const FTimeStepCache& InTimeCache);
 
 	// UEngineCustomTimeStep Interface
-	virtual bool Initialize(UEngine* InEngine) override;
-	virtual void Shutdown(UEngine* InEngine) override;
-	virtual bool UpdateTimeStep(UEngine* InEngine) override;
+	UE_API virtual bool Initialize(UEngine* InEngine) override;
+	UE_API virtual void Shutdown(UEngine* InEngine) override;
+	UE_API virtual bool UpdateTimeStep(UEngine* InEngine) override;
 	virtual ECustomTimeStepSynchronizationState GetSynchronizationState() const override { return ECustomTimeStepSynchronizationState::Synchronized; }
 	// ~UEngineCustomTimeStep Interface
 
@@ -209,8 +212,8 @@ namespace UE::MovieGraph
 	};
 }
 
-UCLASS(BlueprintType, Abstract)
-class MOVIERENDERPIPELINECORE_API UMovieGraphRendererBase : public UObject
+UCLASS(MinimalAPI, BlueprintType, Abstract)
+class UMovieGraphRendererBase : public UObject
 {
 	GENERATED_BODY()
 public:
@@ -231,7 +234,7 @@ public:
 	/** InCameraIndex can be -1 (for primary camera when not using multi-layer rendering) or 0...n for sidecar cameras. */
 	virtual UE::MovieGraph::FMinimalCameraInfo GetMinimalCameraInfo(const int32 InCameraIndex) const { return UE::MovieGraph::FMinimalCameraInfo(); }
 
-	UMovieGraphPipeline* GetOwningGraph() const;
+	UE_API UMovieGraphPipeline* GetOwningGraph() const;
 };
 
 /**
@@ -242,8 +245,8 @@ public:
 * figures out how to move around within that time step, before calling some functions
 * to synchronize your external data source to actually match the evaluated time.
 */
-UCLASS(BlueprintType, Abstract)
-class MOVIERENDERPIPELINECORE_API UMovieGraphDataSourceBase : public UObject
+UCLASS(MinimalAPI, BlueprintType, Abstract)
+class UMovieGraphDataSourceBase : public UObject
 {
 	GENERATED_BODY()
 public:
@@ -284,12 +287,12 @@ public:
 		const int32 InRightDeltaFrames, const bool bInPrepass) {}
 	virtual TArray<UE::MovieGraph::FMinimalCameraInfo> GetCameraInformation(UMoviePipelineExecutorShot* InShot, bool bIncludeSidecar) const { return TArray<UE::MovieGraph::FMinimalCameraInfo>(); }
 
-	UMovieGraphPipeline* GetOwningGraph() const;
+	UE_API UMovieGraphPipeline* GetOwningGraph() const;
 };
 
 /** Base class for generating audio while the pipeline is running. */
-UCLASS(BlueprintType, Abstract)
-class MOVIERENDERPIPELINECORE_API UMovieGraphAudioRendererBase : public UObject
+UCLASS(MinimalAPI, BlueprintType, Abstract)
+class UMovieGraphAudioRendererBase : public UObject
 {
 	GENERATED_BODY()
 
@@ -310,10 +313,10 @@ public:
 	virtual void TeardownAudioRendering() const {}
 
 	/** Gets the pipeline that owns this audio output instance. */
-	UMovieGraphPipeline* GetOwningGraph() const;
+	UE_API UMovieGraphPipeline* GetOwningGraph() const;
 
 	/** Gets the current state of the audio renderer. This is the main data source that audio-related nodes can reference. */
-	const MoviePipeline::FAudioState& GetAudioState() const;
+	UE_API const MoviePipeline::FAudioState& GetAudioState() const;
 
 protected:
 	MoviePipeline::FAudioState AudioState;
@@ -332,7 +335,11 @@ struct FMovieGraphRenderPassLayerData
 
 	// The number of cameras that are being rendered.
 	uint32 NumCameras = 1;
-	
+
+	/**
+	 * The render pass node that's associated with this layer data. WARNING: this node will ONLY be valid during initial pass setup! Post-setup, if
+	 * a non-CDO node is needed, it needs to be fetched from the evaluated config.
+	 */
 	TWeakObjectPtr<class UMovieGraphRenderPassNode> RenderPassNode;
 };
 // ToDo: Both of these can probably go into the Default Renderer implementation.
@@ -400,10 +407,12 @@ namespace UE::MovieGraph
 			, bFetchFromAccumulator(false)
 			, bCompositeOnOtherRenders(false)
 			, bAllowsCompositing(true)
+			, bIsBeautyPass(false)
 			, OverscanFraction(0.f)
 			, CompositingSortOrder(0)
 			, RenderLayerIndex(0)
 			, bAllowOCIO(true)
+			, bForceLosslessCompression(false)
 		{}
 
 		virtual TSharedRef<FMovieGraphSampleState> Copy() const
@@ -438,6 +447,9 @@ namespace UE::MovieGraph
 		*/
 		FString Debug_OverrideFilename;
 
+		/** Specifies the filename format that this sample should use when being written to disk. Not used for debug like Debug_OverrideFilename. */
+		FString FilenameFormatOverride;
+
 		/** Set this to true for every sample if an accumulator is required (ie: has temporal/spatial sub-samples, or high res tiling). */
 		bool bRequiresAccumulator;
 
@@ -449,6 +461,9 @@ namespace UE::MovieGraph
 
 		/** Set this to false if this pass should not allow other passes to be composited onto it. */
 		bool bAllowsCompositing;
+
+		/** Whether this sample represents a sample in the main beauty pass. */
+		bool bIsBeautyPass;
 
 		/** When using high-res tiling, how many pixels does each tile overlap the adjacent tiles (on each side)? This should be zero if not using tiling. */
 		FIntPoint OverlappedPad;
@@ -481,6 +496,9 @@ namespace UE::MovieGraph
 		/** Allow OpenColorIO transform to be used on this render. */
 		bool bAllowOCIO;
 
+		/** Whether this sample must use lossless compression when written to a format that supports it. */
+		bool bForceLosslessCompression;
+
 		/** Render scene capture source used for tracking the output color space (without OpenColorIO). */
 		ESceneCaptureSource SceneCaptureSource;
 
@@ -496,6 +514,12 @@ namespace UE::MovieGraph
 		 * exact layer name may be needed.
 		 */
 		FString LayerNameOverride;
+
+		/**
+		 * Specifies the output node class(es) that can output this sample. If this array is empty, this sample will be processed by all
+		 * output nodes (which is typical).
+		 */
+		TArray<FSoftClassPath> OutputTypeRestrictions;
 	};
 
 	/**
@@ -543,6 +567,12 @@ namespace UE::MovieGraph
 		/** Additional metadata to be added to the output (if supported by the output container). */
 		TMap<FString, FString> FileMetadata;
 
+		/**
+		 * Specifies which payloads will be written from a specific output node instance.
+		 * NOTE: This is only updated immediately prior to filename disambiguation and should not be used outside of that.
+		 */
+		TMap<const UMovieGraphFileOutputNode*, TArray<UE::MovieGraph::FMovieGraphSampleState*>> NodeInstanceToPayloads;
+
 		/** Get filename token validation info from the (expected) render passes. */
 		MOVIERENDERPIPELINECORE_API FMovieGraphRenderDataValidationInfo GetValidationInfo(const FMovieGraphRenderDataIdentifier& InRenderID, bool bInDiscardCompositedRenders = true) const;
 	};
@@ -577,3 +607,5 @@ namespace UE::MovieGraph
 		virtual TQueue<FMovieGraphOutputMergerFrame>& GetFinishedFrames() = 0;
 	};
 }
+
+#undef UE_API

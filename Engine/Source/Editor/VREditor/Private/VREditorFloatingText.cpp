@@ -15,6 +15,10 @@
 #include "GameFramework/WorldSettings.h"
 #include "Components/TextRenderComponent.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(VREditorFloatingText)
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
 
 AFloatingText::AFloatingText()
 {
@@ -219,3 +223,6 @@ void AFloatingText::Update( const FVector OrientateToward )
 	TextComponent->SetWorldRotation( ( TowardRotation * FVector::ForwardVector ).ToOrientationQuat() );
 
 }
+
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

@@ -836,6 +836,8 @@ void FBlueprintEditorUtils::RefreshGraphNodes(const UEdGraph* Graph)
 
 void FBlueprintEditorUtils::PreloadMembers(UObject* InObject)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(FBlueprintEditorUtils::PreloadMembers);
+
 	// Collect a list of all things this element owns
 	TArray<UObject*> BPMemberReferences;
 	FReferenceFinder ComponentCollector(BPMemberReferences, InObject, false, true, true, true);
@@ -845,15 +847,8 @@ void FBlueprintEditorUtils::PreloadMembers(UObject* InObject)
 	for( TArray<UObject*>::TIterator it(BPMemberReferences); it; ++it )
 	{
 		UObject* CurrentObject = *it;
-		if( CurrentObject->HasAnyFlags(RF_NeedLoad) )
-		{
-			FLinkerLoad* Linker = CurrentObject->GetLinker();
-			if (Linker)
-			{
-				Linker->Preload(CurrentObject);
-			}
-			PreloadMembers(CurrentObject);
-		}
+		CurrentObject->ConditionalPreload();
+		PreloadMembers(CurrentObject);
 	}
 }
 
@@ -1045,12 +1040,13 @@ struct FRegenerationHelper
 	static void PreloadAndLinkIfNecessary(UStruct* Struct)
 	{
 		bool bChanged = false;
-		if (Struct->HasAnyFlags(RF_NeedLoad))
+		if (Struct->HasAnyFlags(RF_NeedLoad) || Struct->HasAnyInternalFlags(EInternalObjectFlags::AsyncLoadingPhase1))
 		{
 			if (FLinkerLoad* Linker = Struct->GetLinker())
 			{
+				UE::TUniqueLock LinkerLock(Linker->Mutex);
+				bChanged = Struct->HasAnyFlags(RF_NeedLoad);
 				Linker->Preload(Struct);
-				bChanged = true;
 			}
 		}
 
@@ -1115,13 +1111,8 @@ struct FRegenerationHelper
 		{
 			if (!BP->bHasBeenRegenerated)
 			{
-				if (BP->HasAnyFlags(RF_NeedLoad))
-				{
-					if (FLinkerLoad* Linker = BP->GetLinker())
-					{
-						Linker->Preload(BP);
-					}
-				}
+				BP->ConditionalPreload();
+
 				// at the point of blueprint regeneration (on load), we are guaranteed that blueprint dependencies (like this macro) have
 				// fully formed classes (meaning the blueprint class and all its direct dependencies have been loaded)... however, we do not 
 				// get the guarantee that all of that blueprint's graph dependencies are loaded (hence, why we have to force load 
@@ -1174,20 +1165,12 @@ struct FRegenerationHelper
 		{
 			if (UObject* TypeObject = NewVar.VarType.PinSubCategoryObject.Get())
 			{
-				FLinkerLoad* Linker = TypeObject->GetLinker();
-				if (Linker && TypeObject->HasAnyFlags(RF_NeedLoad))
-				{
-					Linker->Preload(TypeObject);
-				}
+				TypeObject->ConditionalPreload();
 			}
 
 			if (UClass* TypeClass = NewVar.VarType.PinSubCategoryMemberReference.GetMemberParentClass())
 			{
-				FLinkerLoad* Linker = TypeClass->GetLinker();
-				if (Linker && TypeClass->HasAnyFlags(RF_NeedLoad))
-				{
-					Linker->Preload(TypeClass);
-				}
+				TypeClass->ConditionalPreload();
 			}
 		}
 
@@ -3546,18 +3529,23 @@ FString FBlueprintEditorUtils::GetBlueprintTypeDescription(const UBlueprint* Blu
 bool FBlueprintEditorUtils::IsVariableCreatedByBlueprint(UBlueprint* InBlueprint, FProperty* InVariableProperty)
 {
 	bool bIsVariableCreatedByBlueprint = false;
-	if (UBlueprintGeneratedClass* GeneratedClass = Cast<UBlueprintGeneratedClass>(InVariableProperty->GetOwnerClass()))
+
+	if (InBlueprint != nullptr && InVariableProperty != nullptr)
 	{
-		UBlueprint* OwnerBlueprint = Cast<UBlueprint>(GeneratedClass->ClassGeneratedBy);
-		bIsVariableCreatedByBlueprint = (OwnerBlueprint == InBlueprint && FBlueprintEditorUtils::FindNewVariableIndex(InBlueprint, InVariableProperty->GetFName()) != INDEX_NONE);
+		if (UBlueprintGeneratedClass* GeneratedClass = Cast<UBlueprintGeneratedClass>(InVariableProperty->GetOwnerClass()))
+		{
+			UBlueprint* OwnerBlueprint = Cast<UBlueprint>(GeneratedClass->ClassGeneratedBy);
+			bIsVariableCreatedByBlueprint = (OwnerBlueprint == InBlueprint && FBlueprintEditorUtils::FindNewVariableIndex(InBlueprint, InVariableProperty->GetFName()) != INDEX_NONE);
+		}
 	}
+
 	return bIsVariableCreatedByBlueprint;
 }
 
 // Find the index of a variable first declared in this blueprint. Returns INDEX_NONE if not found.
 int32 FBlueprintEditorUtils::FindNewVariableIndex(const UBlueprint* Blueprint, const FName& InName) 
 {
-	if(InName != NAME_None)
+	if(InName != NAME_None && Blueprint != nullptr)
 	{
 		for(int32 i=0; i<Blueprint->NewVariables.Num(); i++)
 		{
@@ -4532,26 +4520,9 @@ void FBlueprintEditorUtils::GetHiddenPinsForFunction(UEdGraph const* Graph, UFun
 				const UEdGraphSchema_K2* K2Schema = GetDefault<UEdGraphSchema_K2>();
 				if(!K2Schema->IsStaticFunctionGraph(Graph))
 				{
-					bool bHasIntrinsicWorldContext = false;
-
-					UBlueprint const* CallingContext = FindBlueprintForGraph(Graph);
-					if (CallingContext && CallingContext->ParentClass)
-					{
-						UClass* NativeOwner = CallingContext->ParentClass;
-						while(NativeOwner && !NativeOwner->IsNative())
-						{
-							NativeOwner = NativeOwner->GetSuperClass();
-						}
-
-						if(NativeOwner)
-						{
-							bHasIntrinsicWorldContext = NativeOwner->GetDefaultObject()->ImplementsGetWorld();
-						}
-					}
-
 					// if the blueprint has world context that we can lookup with "self", 
 					// then we can hide this pin (and default it to self)
-					if (bHasIntrinsicWorldContext)
+					if (!ShouldShowWorldContextPin(FindBlueprintForGraph(Graph)))
 					{
 						HiddenPins.Add(*It.Value());
 					}
@@ -4616,7 +4587,7 @@ void FBlueprintEditorUtils::ValidateEditorOnlyNodes(const UK2Node* Node, FCompil
 		const bool bIsEditorOnlyPackage = NodeCDOPackage->HasAllPackagesFlags(PKG_EditorOnly);
 		const bool bIsUncookedOrDev = NodeCDOPackage->HasAnyPackageFlags(PKG_UncookedOnly | PKG_Developer);		
 
-		const UClass* BlueprintClass = BP ? BP->ParentClass : nullptr;
+		const UClass* BlueprintClass = BP ? *BP->ParentClass : nullptr;
 		const bool bIsEditorOnlyBlueprintBaseClass = BlueprintClass ? IsEditorOnlyObject(BlueprintClass) : false;
 
 		// Check whether the blueprint itself, or its class is marked as editor-only
@@ -5128,6 +5099,25 @@ bool FBlueprintEditorUtils::VerifyUserWantsVariableTypeChanged(const FName& InVa
 	return RetCode == FSuppressableWarningDialog::Confirm || RetCode == FSuppressableWarningDialog::Suppressed;
 }
 
+bool FBlueprintEditorUtils::VerifyUserWantsToSearch(FText Reason, const FString& SearchString)
+{
+	const UBlueprintEditorSettings* LocalSettings = GetDefault<UBlueprintEditorSettings>();
+	// if the user has requested search operations on variable type changes then trigger the 
+	// search operation
+	 if(LocalSettings->bSearchForReferencesWhenVariableTypeChanged)
+	 {
+		return true;
+	 }
+
+	// else just log the search string so the user can search themself if they care to:
+	FText LocalizedMessage = FText::Format( 
+		LOCTEXT( "SearchSkipped", "{0} - search skipped as requested by editor settings, consider searching \"{1}\""),
+		Reason, FText::FromString(SearchString));
+	UE_LOG(LogBlueprint, Warning, TEXT("%s"), *LocalizedMessage.ToString());
+	
+	return false;
+}
+
 bool FBlueprintEditorUtils::VerifyUserWantsRepNotifyVariableNameChanged(const FName& InVarName, const FName& InFuncName)
 {
 	FFormatNamedArguments Args;
@@ -5216,7 +5206,8 @@ void FBlueprintEditorUtils::ChangeMemberVariableType(UBlueprint* Blueprint, cons
 					bBreakingVariableConnections = true;
 				}
 
-				const FScopedTransaction Transaction( LOCTEXT("ChangeVariableType", "Change Variable Type") );
+				FText OperationIdentifier = LOCTEXT("ChangeVariableType", "Change Variable Type");
+				const FScopedTransaction Transaction( OperationIdentifier );
 				Blueprint->Modify();
 
 				/** Only change the variable type if type selection is valid, some unloaded Blueprints will turn out to be bad */
@@ -5328,13 +5319,18 @@ void FBlueprintEditorUtils::ChangeMemberVariableType(UBlueprint* Blueprint, cons
 									break;
 								}
 							}
-
+							
 							if (FirstVariableNode)
 							{
-								constexpr bool bSetFindWithinBlueprint = false;
-								constexpr bool bSelectFirstResult = false;
 								constexpr EGetFindReferenceSearchStringFlags Flags = EGetFindReferenceSearchStringFlags::UseSearchSyntax;
-								BlueprintEditor->SummonSearchUI(bSetFindWithinBlueprint, FirstVariableNode->GetFindReferenceSearchString(Flags), bSelectFirstResult);
+								const FString SearchString = FirstVariableNode->GetFindReferenceSearchString(Flags);
+								// At scale indexing is slow, allow the user to disable it:
+								if(VerifyUserWantsToSearch(OperationIdentifier, SearchString))
+								{
+									constexpr bool bSetFindWithinBlueprint = false;
+									constexpr bool bSelectFirstResult = false;
+									BlueprintEditor->SummonSearchUI(bSetFindWithinBlueprint, SearchString, bSelectFirstResult);
+								}
 							}
 						}
 					}
@@ -5546,7 +5542,7 @@ UFunction* FFunctionFromNodeHelper::FunctionFromNode(const UK2Node* Node)
 {
 	UFunction* Function = nullptr;
 	UBlueprint* Blueprint = Node ? Node->GetBlueprint() : nullptr;
-	const UClass* SearchScope = Blueprint ? Blueprint->SkeletonGeneratedClass : nullptr;
+	const UClass* SearchScope = Blueprint ? *Blueprint->SkeletonGeneratedClass : nullptr;
 	if (SearchScope)
 	{
 		if (const UK2Node_FunctionResult* ResultNode = Cast<UK2Node_FunctionResult>(Node))
@@ -5786,7 +5782,8 @@ void FBlueprintEditorUtils::ChangeLocalVariableType(UBlueprint* InBlueprint, con
 					}
 				}
 
-				const FScopedTransaction Transaction( LOCTEXT("ChangeLocalVariableType", "Change Local Variable Type") );
+				FText OperationIdentifier = LOCTEXT("ChangeLocalVariableType", "Change Local Variable Type");
+				const FScopedTransaction Transaction( OperationIdentifier );
 				InBlueprint->Modify();
 				FunctionEntry->Modify();
 
@@ -5843,12 +5840,18 @@ void FBlueprintEditorUtils::ChangeLocalVariableType(UBlueprint* InBlueprint, con
 						}
 					}
 
+					// At scale indexing is slow, allow the user to disable it:
 					if (FirstVariableNode)
 					{
-						constexpr bool bSetFindWithinBlueprint = true;
-						constexpr bool bSelectFirstResult = false;
 						constexpr EGetFindReferenceSearchStringFlags Flags = EGetFindReferenceSearchStringFlags::UseSearchSyntax;
-						BlueprintEditor->SummonSearchUI(bSetFindWithinBlueprint, VariableNodes[0]->GetFindReferenceSearchString(Flags), bSelectFirstResult);
+						const FString SearchString = VariableNodes[0]->GetFindReferenceSearchString(Flags);
+						// At scale indexing is slow, allow the user to disable it:
+						if(VerifyUserWantsToSearch(OperationIdentifier, SearchString))
+						{
+							constexpr bool bSetFindWithinBlueprint = true;
+							constexpr bool bSelectFirstResult = false;
+							BlueprintEditor->SummonSearchUI(bSetFindWithinBlueprint, SearchString, bSelectFirstResult);
+						}
 					}
 				}
 			}
@@ -7285,7 +7288,7 @@ static void ConformInterfaceByName(UBlueprint* Blueprint, FBPInterfaceDescriptio
 				continue;
 			}
 
-			UFunction* InterfaceFunction = EventNode->EventReference.ResolveMember<UFunction>(CurrentInterfaceDesc.Interface);
+			UFunction* InterfaceFunction = EventNode->EventReference.ResolveMember<UFunction>(FBlueprintEditorUtils::GetMostUpToDateClass(CurrentInterfaceDesc.Interface));
 			// if the function is still ok as an event, no need to try and fix it up
 			if (UEdGraphSchema_K2::FunctionCanBePlacedAsEvent(InterfaceFunction))
 			{
@@ -8113,7 +8116,7 @@ bool FBlueprintEditorUtils::RenameTimeline(UBlueprint* Blueprint, const FName Ol
 
 			Blueprint->Timelines.Remove(Template);
 			
-			UObject* ExistingObject = StaticFindObject(nullptr, Template->GetOuter(), *NewTemplateName, true);
+			UObject* ExistingObject = StaticFindObject(nullptr, Template->GetOuter(), *NewTemplateName, EFindObjectFlags::ExactClass);
 			if (ExistingObject != Template && ExistingObject != nullptr)
 			{
 				ExistingObject->Rename(*MakeUniqueObjectName(ExistingObject->GetOuter(), ExistingObject->GetClass(), ExistingObject->GetFName()).ToString());
@@ -10214,6 +10217,25 @@ bool FBlueprintEditorUtils::ImplementsGetWorld(const UBlueprint* BP)
 		return NativeParent->GetDefaultObject()->ImplementsGetWorld();
 	}
 	return false;
+}
+
+bool FBlueprintEditorUtils::ShouldShowWorldContextPin(const UBlueprint* BP)
+{
+	const UClass* ParentClass = BP ? *BP->ParentClass : nullptr;
+
+	if (ParentClass && ParentClass->HasMetaDataHierarchical(FBlueprintMetadata::MD_ShowWorldContextPin) != nullptr)
+	{
+		// Always show even if not needed
+		return true;
+	}
+
+	if (BP && BP->BlueprintType == BPTYPE_FunctionLibrary)
+	{
+		// NOTE: This was the old behavior, setting it to false would hide the pin which could break existing blueprints
+		return true;
+	}
+
+	return !ImplementsGetWorld(BP);
 }
 
 struct FComponentInstancingDataUtils

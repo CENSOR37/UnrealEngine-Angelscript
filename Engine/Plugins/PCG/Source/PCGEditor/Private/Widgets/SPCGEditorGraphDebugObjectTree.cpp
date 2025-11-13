@@ -3,6 +3,7 @@
 #include "SPCGEditorGraphDebugObjectTree.h"
 
 #include "PCGComponent.h"
+#include "PCGDefaultExecutionSource.h"
 #include "PCGGraph.h"
 #include "PCGSubsystem.h"
 #include "Editor/IPCGEditorModule.h"
@@ -127,7 +128,7 @@ namespace PCGEditorGraphDebugObjectTree
 
 		if (IPCGEditorModule* PCGEditorModule = IPCGEditorModule::Get())
 		{
-			OutIconTooltipText = PCGEditorModule->GetNodeVisualLogs().GetSummaryText(Logs, nullptr);
+			OutIconTooltipText = PCGEditorModule->GetNodeVisualLogs().GetSummaryTextWithSources(Logs, nullptr);
 		}
 		
 		OutIconVisibility = OutIconTooltipText.IsEmpty() ? EVisibility::Hidden : EVisibility::Visible;
@@ -249,11 +250,18 @@ const FSlateBrush* FPCGEditorGraphDebugObjectItem_Actor::GetIcon() const
 	return FSlateIconFinder::FindIconBrushForClass(Object ? Object->GetClass() : AActor::StaticClass());
 }
 
-FString FPCGEditorGraphDebugObjectItem_PCGComponent::GetLabel(bool bForSorting) const
+FString FPCGEditorGraphDebugObjectItem_PCGSource::GetLabel(bool bForSorting) const
 {
-	if (PCGComponent.IsValid() && PCGGraph.IsValid())
+	if (LabelOverride.IsSet())
 	{
-		return PCGEditorGraphDebugObjectTree::GetStringFromName(PCGComponent->GetFName(), bForSorting) + FString(TEXT(" - ")) + PCGEditorGraphDebugObjectTree::GetStringFromName(PCGGraph->GetFName(), bForSorting);
+		return LabelOverride.GetValue();
+	}
+
+	//@todo_pcg: Should be part of the interface?
+	const UObject* Source = PCGSource.GetObject();
+	if (Source && PCGGraph.IsValid())
+	{
+		return PCGEditorGraphDebugObjectTree::GetStringFromName(Source->GetFName(), bForSorting) + FString(TEXT(" - ")) + PCGEditorGraphDebugObjectTree::GetStringFromName(PCGGraph->GetFName(), bForSorting);
 	}
 
 	return FString();
@@ -563,13 +571,18 @@ void SPCGEditorGraphDebugObjectTree::Tick(const FGeometry& AllottedGeometry, con
 {
 	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
 
+	OnTick(InCurrentTime);
+}
+
+void SPCGEditorGraphDebugObjectTree::OnTick(double InCurrentTime, bool bForceRefresh)
+{
 	bool bRefreshDone = false;
-	if (bNeedsRefresh && InCurrentTime >= NextRefreshTime)
+	if (bNeedsRefresh && (bForceRefresh || InCurrentTime >= NextRefreshTime))
 	{
 		// Updating the tree while the inspected component is generating can be bad as the selection can
 		// be lost. Don't change the tree if we're inspecting something that is generating.
-		const UPCGComponent* InspectedComponent = SelectedStack.GetRootComponent();
-		if(InspectedComponent == nullptr || !InspectedComponent->IsGenerating())
+		const IPCGGraphExecutionSource* InspectedSource = SelectedStack.GetRootSource();
+		if(InspectedSource == nullptr || !InspectedSource->GetExecutionState().IsGenerating())
 		{
 			bNeedsRefresh = false;
 			RefreshTree();
@@ -611,9 +624,15 @@ void SPCGEditorGraphDebugObjectTree::Tick(const FGeometry& AllottedGeometry, con
 	}
 }
 
-void SPCGEditorGraphDebugObjectTree::RequestRefresh()
+void SPCGEditorGraphDebugObjectTree::RequestRefresh(bool bForce)
 {
 	bNeedsRefresh = true;
+
+	if (!IsOpen() && bForce)
+	{
+		// Force a refresh with a current time equal to next refresh time
+		OnTick(NextRefreshTime, /*bForceRefresh=*/true);
+	}
 }
 
 void SPCGEditorGraphDebugObjectTree::SetNodeBeingInspected(const UPCGNode* InPCGNode)
@@ -625,12 +644,12 @@ void SPCGEditorGraphDebugObjectTree::SetNodeBeingInspected(const UPCGNode* InPCG
 		bShouldSelectStackOnNextRefresh = true;
 	}
 
-	RequestRefresh();
+	RequestRefresh(/*bForce=*/true);
 }
 
 FReply SPCGEditorGraphDebugObjectTree::FocusOnDebugObject_OnClicked() const
 {
-	if (UPCGComponent* PCGComponent = PCGEditor.Pin()->GetPCGComponentBeingInspected())
+	if (UPCGComponent* PCGComponent = Cast<UPCGComponent>(PCGEditor.Pin()->GetPCGSourceBeingInspected()))
 	{
 		AActor* Actor = PCGComponent->GetOwner();
 		if (Actor && GEditor && GUnrealEd && GEditor->CanSelectActor(Actor, /*bInSelected=*/true))
@@ -647,7 +666,7 @@ FReply SPCGEditorGraphDebugObjectTree::FocusOnDebugObject_OnClicked() const
 
 bool SPCGEditorGraphDebugObjectTree::IsFocusOnDebugObjectButtonEnabled() const
 {
-	return PCGEditor.IsValid() && (PCGEditor.Pin()->GetPCGComponentBeingInspected() != nullptr);
+	return PCGEditor.IsValid() && (Cast<UPCGComponent>(PCGEditor.Pin()->GetPCGSourceBeingInspected()) != nullptr);
 }
 
 void SPCGEditorGraphDebugObjectTree::SetDebugObjectFromSelection_OnClicked()
@@ -783,6 +802,11 @@ bool SPCGEditorGraphDebugObjectTree::GetFirstStackFromSelection(const UPCGNode* 
 	return false;
 }
 
+bool SPCGEditorGraphDebugObjectTree::IsOpen() const
+{
+	return PCGEditor.IsValid() && PCGEditor.Pin()->IsPanelCurrentlyForeground(EPCGEditorPanel::DebugObjectTree);
+}
+
 FPCGEditorGraphDebugObjectItemPtr SPCGEditorGraphDebugObjectTree::GetFirstDebugObjectFromSelection() const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(SPCGEditorGraphDebugObjectTree::GetFirstDebugObjectFromSelection);
@@ -856,7 +880,7 @@ void SPCGEditorGraphDebugObjectTree::UpdateIsSetDebugObjectFromSelectionEnabled(
 }
 
 void SPCGEditorGraphDebugObjectTree::AddStacksToTree(const TArray<FPCGStackSharedPtr>& Stacks,
-	TMap<AActor*, TSharedPtr<FPCGEditorGraphDebugObjectItem_Actor>>& InOutActorItems,
+	TMap<UObject*, FPCGEditorGraphDebugObjectItemPtr>& InOutOwnerItems,
 	TMap<const FPCGStack, FPCGEditorGraphDebugObjectItemPtr>& InOutStackToItem)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(SPCGEditorGraphDebugObjectTree::AddStacksToTree);
@@ -868,12 +892,12 @@ void SPCGEditorGraphDebugObjectTree::AddStacksToTree(const TArray<FPCGStackShare
 
 	for (const FPCGStackSharedPtr& Stack : Stacks)
 	{
-		AddStackToTree(*Stack, GraphBeingEdited, InOutActorItems, InOutStackToItem);
+		AddStackToTree(*Stack, GraphBeingEdited, InOutOwnerItems, InOutStackToItem);
 	}
 }
 
 void SPCGEditorGraphDebugObjectTree::AddStacksToTree(const TArray<FPCGStack>& Stacks,
-	TMap<AActor*, TSharedPtr<FPCGEditorGraphDebugObjectItem_Actor>>& InOutActorItems,
+	TMap<UObject*, FPCGEditorGraphDebugObjectItemPtr>& InOutOwnerItems,
 	TMap<const FPCGStack, FPCGEditorGraphDebugObjectItemPtr>& InOutStackToItem)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(SPCGEditorGraphDebugObjectTree::AddStacksToTree);
@@ -885,13 +909,13 @@ void SPCGEditorGraphDebugObjectTree::AddStacksToTree(const TArray<FPCGStack>& St
 
 	for (const FPCGStack& Stack : Stacks)
 	{
-		AddStackToTree(Stack, GraphBeingEdited, InOutActorItems, InOutStackToItem);
+		AddStackToTree(Stack, GraphBeingEdited, InOutOwnerItems, InOutStackToItem);
 	}
 }
 
 void SPCGEditorGraphDebugObjectTree::AddStackToTree(const FPCGStack& Stack,
 	const UPCGGraph* GraphBeingEdited,
-	TMap<AActor*, TSharedPtr<FPCGEditorGraphDebugObjectItem_Actor>>& InOutActorItems,
+	TMap<UObject*, FPCGEditorGraphDebugObjectItemPtr>& InOutOwnerItems,
 	TMap<const FPCGStack, FPCGEditorGraphDebugObjectItemPtr>& InOutStackToItem)
 {
 	check(GraphBeingEdited);
@@ -905,8 +929,9 @@ void SPCGEditorGraphDebugObjectTree::AddStackToTree(const FPCGStack& Stack,
 			return;
 		}
 
-		UPCGComponent* PCGComponent = const_cast<UPCGComponent*>(Stack.GetRootComponent());
-		if (!PCGComponent)
+		IPCGGraphExecutionSource* PCGSource = const_cast<IPCGGraphExecutionSource*>(Stack.GetRootSource());
+		
+		if (!PCGSource)
 		{
 			return;
 		}
@@ -914,7 +939,7 @@ void SPCGEditorGraphDebugObjectTree::AddStackToTree(const FPCGStack& Stack,
 		// Prevent duplicate entries from the editor world while in PIE.
 		if (PCGHelpers::IsRuntimeOrPIE())
 		{
-			if (UWorld* World = PCGComponent->GetWorld())
+			if (UWorld* World = PCGSource->GetExecutionState().GetWorld())
 			{
 				if (!World->IsGameWorld())
 				{
@@ -939,26 +964,29 @@ void SPCGEditorGraphDebugObjectTree::AddStackToTree(const FPCGStack& Stack,
 
 			// Display grayed out if no inspection data has been stored for this node, and node does not run on GPU,
 			// because we don't opportunistically store inspection data for GPU nodes.
-			bDisplayGrayedOut = !bGPUNode && !PCGComponent->HasNodeProducedData(PCGNodeBeingInspected.Get(), Stack);
+			bDisplayGrayedOut = !bGPUNode && !PCGSource->GetExecutionState().GetInspection().HasNodeProducedData(PCGNodeBeingInspected.Get(), Stack);
 		}
 
-		AActor* Actor = PCGComponent->GetOwner();
-		if (!Actor)
+		// @todo_pcg: GetOwner might need to be part of the execution source interface.
+		UPCGComponent* PCGComponent = Cast<UPCGComponent>(PCGSource);
+		FPCGEditorGraphDebugObjectItemPtr OwnerItem;
+		if (AActor* Actor = PCGComponent ? PCGComponent->GetOwner() : nullptr)
+		{
+			// Add actor item if not already added.
+			if (TSharedPtr<FPCGEditorGraphDebugObjectItem>* FoundActorItem = InOutOwnerItems.Find(Actor))
+			{
+				OwnerItem = *FoundActorItem;
+				OwnerItem->UpdateGrayedOut(bDisplayGrayedOut);
+			}
+			else
+			{
+				OwnerItem = InOutOwnerItems.Emplace(Actor, MakeShared<FPCGEditorGraphDebugObjectItem_Actor>(Actor, bDisplayGrayedOut));
+				AllGraphItems.Add(OwnerItem);
+			}
+		}
+		else if (PCGComponent)
 		{
 			return;
-		}
-
-		// Add actor item if not already added.
-		FPCGEditorGraphDebugObjectItemPtr ActorItem;
-		if (TSharedPtr<FPCGEditorGraphDebugObjectItem_Actor>* FoundActorItem = InOutActorItems.Find(Actor))
-		{
-			ActorItem = *FoundActorItem;
-			ActorItem->UpdateGrayedOut(bDisplayGrayedOut);
-		}
-		else
-		{
-			ActorItem = InOutActorItems.Emplace(Actor, MakeShared<FPCGEditorGraphDebugObjectItem_Actor>(Actor, bDisplayGrayedOut));
-			AllGraphItems.Add(ActorItem);
 		}
 
 		const TArray<FPCGStackFrame>& StackFrames = Stack.GetStackFrames();
@@ -1074,13 +1102,28 @@ void SPCGEditorGraphDebugObjectTree::AddStackToTree(const FPCGStack& Stack,
 					}
 					else
 					{
+						TSharedPtr<FPCGEditorGraphDebugObjectItem_PCGSource> Item = MakeShared<FPCGEditorGraphDebugObjectItem_PCGSource>(PCGSource, StackGraph, GraphStack, bIsDebuggable, bDisplayGrayedOut);
+						if (UObject* DefaultExecutionSource = PCGEditor.Pin()->GetDefaultExecutionSource(); PCGSource == Cast<IPCGGraphExecutionSource>(DefaultExecutionSource))
+						{
+							Item->SetLabel(TEXT("Standalone Graph"));
+						}
+
 						FPCGEditorGraphDebugObjectItemPtr TopGraphItem = InOutStackToItem.Emplace(
 							GraphStack,
-							MakeShared<FPCGEditorGraphDebugObjectItem_PCGComponent>(PCGComponent, StackGraph, GraphStack, bIsDebuggable, bDisplayGrayedOut));
+							MoveTemp(Item));
 
 						AllGraphItems.Add(TopGraphItem);
 
-						ActorItem->AddChild(TopGraphItem.ToSharedRef());
+						if (OwnerItem)
+						{
+							OwnerItem->AddChild(TopGraphItem.ToSharedRef());
+						}
+						else
+						{
+							// If we don't have a component but an execution source, this becomes our owner item.
+							InOutOwnerItems.Emplace(Cast<UObject>(PCGSource), TopGraphItem);
+							OwnerItem = TopGraphItem;
+						}
 					}
 				}
 				// Previous stack was node, therefore static subgraph.
@@ -1142,43 +1185,62 @@ void SPCGEditorGraphDebugObjectTree::RefreshTree()
 		return;
 	}
 
-	UPCGSubsystem* Subsystem = PCGEditor.Pin()->GetSubsystem();
+	IPCGBaseSubsystem* Subsystem = PCGEditor.Pin()->GetSubsystem();
 	if (!Subsystem)
 	{
 		return;
 	}
 
-	TArray<UObject*> PCGComponents;
-	GetObjectsOfClass(UPCGComponent::StaticClass(), PCGComponents, /*bIncludeDerivedClasses=*/ true);
 
-	if (!PCGComponents.IsEmpty())
+	// @todo_pcg: Support other executions sources? GetObjectsOfClass(UPCGGraphExecutionSource::StaticClass()) doesn't work.
+	TArray<UObject*> PCGSources;
+	GetObjectsOfClass(UPCGComponent::StaticClass(), PCGSources, /*bIncludeDerivedClasses=*/ true);
+
+	if (UObject* DefaultExecutionSource = PCGEditor.Pin()->GetDefaultExecutionSource())
 	{
-		TMap<AActor*, TSharedPtr<FPCGEditorGraphDebugObjectItem_Actor>> ActorItems;
+		PCGSources.Add(DefaultExecutionSource);
+	}
+
+	if (!PCGSources.IsEmpty())
+	{
+		TMap<UObject*, TSharedPtr<FPCGEditorGraphDebugObjectItem>> OwnerItems;
 		TMap<const FPCGStack, FPCGEditorGraphDebugObjectItemPtr> StackToItem;
 
 		using FGraphContextMapKey = TTuple<UPCGGraph*, uint32 /*GenerationGridSize*/, bool /*IsPartitioned*/>;
 		using FGraphContextMapValue = TTuple<FPCGStackContext, bool /*bContainsGraph*/>;
 		TMap<FGraphContextMapKey, FGraphContextMapValue> GraphToContexts;
 
-		for (UObject* PCGComponentObject : PCGComponents)
+		for (UObject* PCGSourceObject : PCGSources)
 		{
-			if (!IsValid(PCGComponentObject))
+			if (!IsValid(PCGSourceObject))
 			{
 				continue;
 			}
 
-			UPCGComponent* PCGComponent = Cast<UPCGComponent>(PCGComponentObject);
-			if (!PCGComponent || !PCGComponent->IsRegistered() || !PCGComponent->GetGraph())
+			IPCGGraphExecutionSource* PCGSource = Cast<IPCGGraphExecutionSource>(PCGSourceObject);
+			UPCGComponent* PCGComponent = Cast<UPCGComponent>(PCGSource);
+			
+			if (!PCGSource || (PCGComponent && !PCGComponent->IsRegistered()) || !PCGSource->GetExecutionState().GetGraph())
 			{
 				continue;
 			}
+
+			const UWorld* ExecutionStateWorld = PCGSource->GetExecutionState().GetWorld();
+			// Ignore Inactive and Preview worlds
+			if (ExecutionStateWorld && (ExecutionStateWorld->WorldType == EWorldType::Inactive || ExecutionStateWorld->WorldType == EWorldType::EditorPreview))
+			{
+				continue;
+			}
+
+			const bool bIsPartitioned = PCGComponent && PCGComponent->IsPartitioned();
+			const uint32 GridSize = (bIsPartitioned || !PCGComponent) ? PCGHiGenGrid::UnboundedGridSize() : PCGComponent->GetGenerationGridSize();
 
 			// Process static stacks that can be read from the compiled graph.
 			{
 				//TRACE_CPUPROFILER_EVENT_SCOPE(SPCGEditorGraphDebugObjectTree::RefreshTree::StaticStacks);
 				// Considering it's likely for multiple components to have the same graph, we'll do a per-graph check first prior to building the component + graph stack.
-				UPCGGraph* ComponentGraph = PCGComponent->GetGraph();
-				FGraphContextMapKey MapKey(ComponentGraph, PCGComponent->IsPartitioned() ? PCGHiGenGrid::UnboundedGridSize() : PCGComponent->GetGenerationGridSize(), PCGComponent->IsPartitioned());
+				UPCGGraph* ComponentGraph = PCGSource->GetExecutionState().GetGraph();
+				FGraphContextMapKey MapKey(ComponentGraph, GridSize, bIsPartitioned);
 				FGraphContextMapValue* MapValue = GraphToContexts.Find(MapKey);
 
 				if (!MapValue)
@@ -1196,10 +1258,10 @@ void SPCGEditorGraphDebugObjectTree::RefreshTree()
 				check(MapValue);
 				if (MapValue->Get<1>())
 				{
-					FPCGStack ComponentStack;
-					ComponentStack.PushFrame(PCGComponent);
-					FPCGStackContext ComponentContext(MapValue->Get<0>(), ComponentStack);
-					AddStacksToTree(ComponentContext.GetStacks(), ActorItems, StackToItem);
+					FPCGStack SourceStack;
+					SourceStack.PushFrame(PCGSourceObject);
+					FPCGStackContext SourceContext(MapValue->Get<0>(), SourceStack);
+					AddStacksToTree(SourceContext.GetStacks(), OwnerItems, StackToItem);
 				}
 			}
 		}
@@ -1211,12 +1273,12 @@ void SPCGEditorGraphDebugObjectTree::RefreshTree()
 			TRACE_CPUPROFILER_EVENT_SCOPE(SPCGEditorGraphDebugObjectTree::RefreshTree::DynamicStacks);
 			TArray<FPCGStackSharedPtr> GraphStacks = PCGEditorModule->GetExecutedStacksPtrs(nullptr, PCGGraph, /*bOnlyWithSubgraphAsCurrentFrame=*/!bShowDownstream);
 			// TODO: do per component filtering?
-			AddStacksToTree(GraphStacks, ActorItems, StackToItem);
+			AddStacksToTree(GraphStacks, OwnerItems, StackToItem);
 		}
 
-		for (TPair<AActor*, TSharedPtr<FPCGEditorGraphDebugObjectItem_Actor>>& ActorItem : ActorItems)
+		for (TPair<UObject*, TSharedPtr<FPCGEditorGraphDebugObjectItem>>& OwnerItem : OwnerItems)
 		{
-			RootItems.Add(MoveTemp(ActorItem.Value));
+			RootItems.Add(MoveTemp(OwnerItem.Value));
 		}
 	}
 
@@ -1279,18 +1341,20 @@ void SPCGEditorGraphDebugObjectTree::RestoreTreeState()
 
 			if (ItemStack && SelectedGraph.Get() == ItemStack->GetRootGraph())
 			{
-				const UPCGComponent* RootComponent = ItemStack->GetRootComponent();
+				const IPCGGraphExecutionSource* RootSource = ItemStack->GetRootSource();
+				const UPCGComponent* RootComponent = Cast<UPCGComponent>(RootSource);
 				const AActor* RootOwner = RootComponent ? RootComponent->GetOwner() : nullptr;
 				const APCGPartitionActor* RootPartitionActor = Cast<APCGPartitionActor>(RootOwner);
 
 				if (RootComponent && RootPartitionActor)
 				{
+					const UPCGComponent* SelectedOriginalComponent = Cast<UPCGComponent>(SelectedOriginalSource.Get());
 					// For local components, we can fuzzy match as long as the GridSize, GridCoord, OriginalComponent, and ExecutionDomain are the same.
 					// This is equivalent to saying they are on the same partition actor and come from the same original component.
 					bFuzzyMatch = SelectedGridSize == RootComponent->GetGenerationGridSize()
 						&& SelectedGridCoord == RootPartitionActor->GetGridCoord()
-						&& SelectedOriginalComponent.Get() == RootPartitionActor->GetOriginalComponent(RootComponent)
-						&& (SelectedOriginalComponent.IsValid() && SelectedOriginalComponent->IsManagedByRuntimeGenSystem() == RootComponent->IsManagedByRuntimeGenSystem());
+						&& SelectedOriginalComponent == RootPartitionActor->GetOriginalComponent(RootComponent)
+						&& (IsValid(SelectedOriginalComponent) && SelectedOriginalComponent->IsManagedByRuntimeGenSystem() == RootComponent->IsManagedByRuntimeGenSystem());
 				}
 				else
 				{
@@ -1403,26 +1467,28 @@ void SPCGEditorGraphDebugObjectTree::OnSelectionChanged(FPCGEditorGraphDebugObje
 	SelectedOwner = nullptr;
 	SelectedGridSize = PCGHiGenGrid::UnboundedGridSize();
 	SelectedGridCoord = FIntVector::ZeroValue;
-	SelectedOriginalComponent = nullptr;
+	SelectedOriginalSource.Reset();
 
 	if (const FPCGStack* Stack = InItem ? InItem->GetPCGStack() : nullptr)
 	{
 		SelectedStack = *Stack;
 		SelectedGraph = SelectedStack.GetRootGraph();
 
-		if (const UPCGComponent* RootComponent = SelectedStack.GetRootComponent())
+		if (const IPCGGraphExecutionSource* RootSource = SelectedStack.GetRootSource())
 		{
-			SelectedOwner = RootComponent->GetOwner();
+			const UPCGComponent* RootComponent = Cast<UPCGComponent>(RootSource);
+			SelectedOwner = RootComponent ? RootComponent->GetOwner() : nullptr;
 
 			if (const APCGPartitionActor* PartitionActor = Cast<APCGPartitionActor>(SelectedOwner.Get()))
 			{
+				check(RootComponent);
 				SelectedGridSize = RootComponent->GetGenerationGridSize();
 				SelectedGridCoord = PartitionActor->GetGridCoord();
-				SelectedOriginalComponent = PartitionActor->GetOriginalComponent(RootComponent);
+				SelectedOriginalSource = PartitionActor->GetOriginalComponent(RootComponent);
 			}
 			else
 			{
-				SelectedOriginalComponent = const_cast<UPCGComponent*>(RootComponent);
+				SelectedOriginalSource = RootSource;
 			}
 		}
 	}

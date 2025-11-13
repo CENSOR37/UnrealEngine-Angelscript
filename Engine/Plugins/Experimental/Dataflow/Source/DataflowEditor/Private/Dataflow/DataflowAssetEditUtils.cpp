@@ -13,8 +13,10 @@
 #include "Dataflow/DataflowSubGraphNodes.h"
 #include "Dataflow/DataflowVariableNodes.h"
 #include "Editor.h"
+#include "Editor/EditorEngine.h"
 #include "PropertyBagDetails.h"
 #include "ScopedTransaction.h"
+#include "Misc/StringOutputDevice.h"
 #include "Settings/EditorStyleSettings.h"
 
 #define LOCTEXT_NAMESPACE "DataflowAssetEditUtils"
@@ -243,7 +245,7 @@ namespace UE::Dataflow
 		static FName GenerateUniqueVariableName(const UDataflow& DataflowAsset, FName BaseName)
 		{
 			int32 Counter = 1;
-			FName UniqueName{ BaseName };
+			FName UniqueName = FInstancedPropertyBag::SanitizePropertyName(BaseName);
 			const FString BasenameStr{ BaseName.ToString() };
 			while (true)
 			{
@@ -284,6 +286,7 @@ namespace UE::Dataflow
 								const FName UniqueName = GenerateUniqueObjectName(&DataflowAsset, NewSubGraphName);
 								DataflowEdNode->Rename(*UniqueName.ToString(), &EdGraph);
 								CallNode->SetName(UniqueName);
+								CallNode->RefreshSubGraphName();
 							}
 						}
 					}
@@ -372,6 +375,21 @@ namespace UE::Dataflow
 	bool FEditAssetUtils::IsUniqueDataflowSubObjectName(UDataflow* DataflowAsset, FName SubObjectName)
 	{
 		return ::IsUniqueObjectName(SubObjectName, DataflowAsset);
+	}
+
+	TSharedPtr<IAssetReferenceFilter> FEditAssetUtils::MakeAssetReferenceFilter(const UEdGraph* Graph)
+	{
+		if (const UDataflow* Dataflow = UDataflow::GetDataflowAssetFromEdGraph(Graph))
+		{
+			if (GEditor)
+			{
+				FAssetReferenceFilterContext AssetReferenceFilterContext;
+				AssetReferenceFilterContext.AddReferencingAsset(Dataflow);
+				return GEditor->MakeAssetReferenceFilter(AssetReferenceFilterContext);
+			}
+		}
+
+		return {};
 	}
 
 	//////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -844,6 +862,30 @@ namespace UE::Dataflow
 			{
 				UniqueVariableName = GenerateUniqueVariableName(DataflowAsset, BaseName);
 				DataflowAsset.Variables.AddProperty(UniqueVariableName, EPropertyBagPropertyType::Int32);
+				FDataflowAssetDelegates::OnVariablesChanged.Broadcast(&DataflowAsset, UniqueVariableName);
+				return EChangeResult::Changed;
+			};
+
+		ChangeDataflowAssetWithTransaction(DataflowAsset, TransactionName, AddNewVariableInternal, GET_MEMBER_NAME_CHECKED(UDataflow, Variables));
+
+		return UniqueVariableName;
+	}
+
+	FName FEditAssetUtils::AddNewVariable(UDataflow* DataflowAsset, FName BaseName, const FPropertyBagPropertyDesc& TemplateDesc)
+	{
+		using namespace EditAssetUtils::Private;
+
+		const FText TransactionName{ LOCTEXT("AddNewDataflowVariable", "Add New Dataflow Variable") };
+
+		FName UniqueVariableName;
+
+		auto AddNewVariableInternal =
+			[&BaseName, &UniqueVariableName, &TemplateDesc](UDataflow& DataflowAsset) -> EChangeResult
+			{
+				UniqueVariableName = GenerateUniqueVariableName(DataflowAsset, BaseName);
+				FPropertyBagPropertyDesc Desc{ TemplateDesc };
+				Desc.Name = UniqueVariableName;
+				DataflowAsset.Variables.AddProperties({ Desc });
 				FDataflowAssetDelegates::OnVariablesChanged.Broadcast(&DataflowAsset, UniqueVariableName);
 				return EChangeResult::Changed;
 			};

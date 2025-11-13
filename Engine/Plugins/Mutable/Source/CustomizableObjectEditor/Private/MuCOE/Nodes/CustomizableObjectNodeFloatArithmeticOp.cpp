@@ -4,6 +4,8 @@
 
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeFloatArithmeticOp)
+
 class UCustomizableObjectNodeRemapPins;
 struct FPropertyChangedEvent;
 
@@ -44,7 +46,7 @@ FText UCustomizableObjectNodeFloatArithmeticOp::GetNodeTitle(ENodeTitleType::Typ
 		return LOCTEXT("Float_Arithmetic_Operation", "Float Arithmetic Operation");
 	}
 
-	const UEnum* EnumPtr = FindObject<UEnum>(nullptr, TEXT("/Script/CustomizableObjectEditor.EFloatArithmeticOperation"), true);
+	const UEnum* EnumPtr = FindObject<UEnum>(nullptr, TEXT("/Script/CustomizableObjectEditor.EFloatArithmeticOperation"), EFindObjectFlags::ExactClass);
 
 	if (!EnumPtr)
 	{
@@ -58,8 +60,7 @@ FText UCustomizableObjectNodeFloatArithmeticOp::GetNodeTitle(ENodeTitleType::Typ
 
 FLinearColor UCustomizableObjectNodeFloatArithmeticOp::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Float);
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(UEdGraphSchema_CustomizableObject::PC_Float);
 }
 
 

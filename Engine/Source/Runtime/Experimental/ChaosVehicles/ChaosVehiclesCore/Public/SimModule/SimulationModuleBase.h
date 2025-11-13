@@ -73,6 +73,18 @@ namespace Chaos
 		bool bKeepVehicleAwake = false;
 	};
 
+	struct FCreatedModules
+	{
+		FCreatedModules(const FName& InSimType, int InGuid, int InTreeIndex)
+			: SimType(InSimType), Guid(InGuid), TreeIndex(InTreeIndex)
+		{
+		}
+
+		const FName& SimType;
+		int Guid = INDEX_NONE;
+		int TreeIndex = INDEX_NONE;
+	};
+
 	struct FSimModuleAnimationData
 	{
 		FSimModuleAnimationData() 
@@ -275,7 +287,7 @@ namespace Chaos
 	
 
 #define DEFINE_CHAOSSIMTYPENAME(cls) \
-	 static FName _CHAOSTYPENAMERETRIVAL_() { return FName(#cls); }
+	 static FName _CHAOSTYPENAMERETRIVAL_() { static FName Name(#cls); return Name; }
 	
 	//FName TSimulationModuleTypeName<class cls>::SimModuleTypeName = FName(#cls); 
 
@@ -309,7 +321,7 @@ namespace Chaos
 		{}
 		virtual ~ISimulationModuleBase() {}
 
-		const int GetGuid() { return Guid; }
+		int GetGuid() const { return Guid; }
 		void SetGuid(int GuidIn) { Guid = GuidIn; }
 		/**
 		* Get the friendly name for this module, primarily for logging & debugging module tree
@@ -564,6 +576,7 @@ namespace Chaos
 
 		bool bEnabled = true;
 		FSimModuleAnimationData AnimationData;
+		int ModuleGuid = -1;
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 		virtual FString ToString() { return FString(); }

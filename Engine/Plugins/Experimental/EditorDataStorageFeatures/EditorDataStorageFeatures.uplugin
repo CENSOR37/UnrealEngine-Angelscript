@@ -16,6 +16,10 @@
 	"Installed": false,
 	"Modules": [
 		{
+			"Name": "TedsActorCompatibility",
+			"Type": "Editor"
+		},
+		{
 			"Name": "TedsAlerts",
 			"Type": "Editor"
 		},
@@ -53,6 +57,23 @@
 		},
 		{
 			"Name": "TedsTableViewer",
+			"Type": "Editor"
+		},
+		{
+			"Name": "TedsEverythingPicker",
+			"Type": "Editor"
+		},
+		{
+			"Name": "TedsTypeInfo",
+			"Type": "Editor"
+		},
+		{
+			"Name": "TedsTypedElementBridge",
+			"Type": "Editor"
+		}
+		,
+		{
+			"Name": "TedsEditorCompatibility",
 			"Type": "Editor"
 		}
 	],

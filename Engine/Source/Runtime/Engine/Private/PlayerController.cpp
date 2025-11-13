@@ -69,14 +69,14 @@
 #include "PBDRigidsSolver.h"
 #include "PhysicsEngine/PhysicsSettings.h"
 
-#if UE_WITH_IRIS
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
 #include "Net/Iris/ReplicationSystem/EngineReplicationBridge.h"
 #include "Net/Iris/ReplicationSystem/ReplicationSystemUtil.h"
-#endif // UE_WITH_IRIS
 
 #if UE_WITH_REMOTE_OBJECT_HANDLE
+#include "AutoRTFM.h"
 #include "UObject/UObjectMigrationContext.h"
+#include "UObject/RemoteExecutor.h"
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PlayerController)
@@ -113,6 +113,13 @@ namespace UE::Gameplay::CVars
 	static FAutoConsoleVariableRef CVarIsPlayerControllerPushBased(
 		TEXT("PlayerController.IsPushBased"), bIsPlayerControllerPushBased,
 		TEXT("If true, APlayerController's replicated properties will use push-based networking, and will therefore need to be marked dirty when changed."),
+		ECVF_Default);
+
+	bool bSortInputStackByPriority = true;
+	static FAutoConsoleVariableRef CVarSortInputStackByPriority(
+		TEXT("PlayerController.Input.SortInputStackByPriority"), 
+		bSortInputStackByPriority,
+		TEXT("If true, APlayerController's input component stack will be sorted by priority after being built. False will maintain 'legacy' ordering."),
 		ECVF_Default);
 
 	extern bool bAlwaysNotifyClientOnControllerChange;
@@ -299,12 +306,13 @@ bool APlayerController::IsLocalController() const
 		checkSlow(!bIsLocalPlayerController);
 		return false;
 	}
-	
+
 	// Fast path if we have this bool set.
 	if (bIsLocalPlayerController)
 	{
 		return true;
 	}
+
 
 	ENetMode NetMode = GetNetMode();
 	if (NetMode == NM_DedicatedServer)
@@ -313,6 +321,22 @@ bool APlayerController::IsLocalController() const
 		checkSlow(!bIsLocalPlayerController);
 		return false;
 	}
+
+		
+	// If the NetDriver is already gone (e.g., seamless travel back to standalone/PIE teardown),
+	// classify "local" by presence of a ULocalPlayer on this machine. Remote clients' PCs on a listen
+	// server do NOT have a ULocalPlayer, but true clients and the listen host do.
+	if (GetNetDriver() == nullptr)
+	{
+		const bool bHasLocalPlayer = Cast<ULocalPlayer>(Player) != nullptr;
+		if (bHasLocalPlayer)
+		{
+			bIsLocalPlayerController = true;
+			return true;
+		}
+		return false;
+	}
+
 
 	if (NetMode == NM_Client || NetMode == NM_Standalone)
 	{
@@ -323,7 +347,6 @@ bool APlayerController::IsLocalController() const
 
 	return bIsLocalPlayerController;
 }
-
 
 void APlayerController::FailedToSpawnPawn()
 {
@@ -514,7 +537,25 @@ FString APlayerController::ConsoleCommand(const FString& Cmd, bool bWriteToLog)
 {
 	if (Player != nullptr)
 	{
-		return Player->ConsoleCommand(Cmd, bWriteToLog);
+		FString Result;
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		if (!AutoRTFM::IsClosed())
+		{
+			UE_AUTORTFM_OPEN
+			{
+				static FName TransactionalWorkName(TEXT("APlyerController::ConsoleComand"));
+				UE::RemoteExecutor::ExecuteTransactional(TransactionalWorkName, [this, &Result, Cmd, bWriteToLog]()
+				{
+					Result = Player->ConsoleCommand(Cmd, bWriteToLog); 
+				});
+			};
+		}
+		else
+#endif
+		{
+			Result = Player->ConsoleCommand(Cmd, bWriteToLog);
+		}
+		return Result;		
 	}
 
 	return TEXT("");
@@ -1373,6 +1414,11 @@ void APlayerController::OnActorChannelOpen(FInBunch& InBunch, UNetConnection* Co
 	{
 		InBunch << ClientHandshakeId;
 	}
+
+	if (InBunch.EngineNetVer() >= FEngineNetworkCustomVersion::CloseChildConnection)
+	{
+		InBunch << LocalPlayerConnectionIdentifier;
+	}
 	
 	if (Connection->Driver != NULL && Connection == Connection->Driver->ServerConnection)
 	{
@@ -1387,21 +1433,19 @@ void APlayerController::OnActorChannelOpen(FInBunch& InBunch, UNetConnection* Co
 		}
 		else
 		{
-			ensure(NetPlayerIndex > 0);
-			
-			int32 ChildIndex = int32(NetPlayerIndex) - 1;
-
-			// NetPlayerIndex represents an index UNetConnection::Children on both the client
-			// and server. This loop will support cases where two player controllers are processed
-			// by the client out of order (e.g. NetPlayerIndex=2 before NetPlayerIndex=1).
-			for (int32 Index = Connection->Children.Num(); Index < (ChildIndex + 1); Index++)
+			// Only create a new child connection if there isn't alreayd one associated with a NetPlayerIndex.
+			UChildConnection* ChildConnection = Connection->GetChildConnectionWithNetPlayerIndex(NetPlayerIndex);
+			if (!ChildConnection)
 			{
-				Connection->Driver->CreateChild(Connection);
+				ChildConnection = Connection->CreateChildWithNetPlayerIndex(NetPlayerIndex);
 			}
 
-			if (ensure(Connection->Children.IsValidIndex(ChildIndex)))
+			if (ensure(ChildConnection))
 			{
-				Connection->Children[ChildIndex]->HandleClientPlayer(this, Connection);
+				UE_LOG(LogNet, Log, TEXT("[%s:%s] Binding player controller %s to child connection %s"), 
+					   *GetNameSafe(Connection->GetDriver()), *GetNameSafe(Connection), *GetName(), *GetNameSafe(ChildConnection));
+
+				ChildConnection->HandleClientPlayer(this, Connection);
 			}
 		}
 	}
@@ -1417,6 +1461,7 @@ void APlayerController::OnSerializeNewActor(FOutBunch& OutBunch)
 	// serialize PlayerIndex as part of the initial bunch for PlayerControllers so they can be matched to the correct client-side viewport
 	OutBunch << NetPlayerIndex;
 	OutBunch << ClientHandshakeId;
+	OutBunch << LocalPlayerConnectionIdentifier;
 }
 
 void APlayerController::OnNetCleanup(UNetConnection* Connection)
@@ -2664,7 +2709,11 @@ void APlayerController::BuildInputStack(TArray<UInputComponent*>& InputStack)
 			for (UActorComponent* ActorComponent : ControlledPawn->GetComponents())
 			{
 				UInputComponent* PawnInputComponent = Cast<UInputComponent>(ActorComponent);
-				if (PawnInputComponent && PawnInputComponent != ControlledPawn->InputComponent)
+
+				// Do not add this input component it is already contained on the "CurrentInputStack". Input components which are on the CurrentInputStack
+				// already, will have been specifically added via the PushInputComponent function already. Adding them again here would result in them being
+				// processed twice
+				if (PawnInputComponent && PawnInputComponent != ControlledPawn->InputComponent && !CurrentInputStack.Contains(PawnInputComponent))
 				{
 					InputStack.Push(PawnInputComponent);
 				}
@@ -2702,6 +2751,17 @@ void APlayerController::BuildInputStack(TArray<UInputComponent*>& InputStack)
 		{
 			CurrentInputStack.RemoveAt(Idx--);
 		}
+	}
+
+	// We need to sort the input stack in order to respect the priority of each input component.
+	// This way, all input components and their priorities will have their order respected. Not just those
+	// manually added via "PushInputComponent"
+	if (UE::Gameplay::CVars::bSortInputStackByPriority)
+	{
+		Algo::StableSort(InputStack, [](const UInputComponent* A, const UInputComponent* B)
+			{
+				return A->Priority < B->Priority;
+			});	
 	}
 }
 
@@ -4909,7 +4969,6 @@ void APlayerController::ReceivedSpectatorClass(TSubclassOf<ASpectatorPawn> Spect
 
 void APlayerController::SetPawn(APawn* InPawn)
 {
-#if UE_WITH_IRIS
 	if (GetLocalRole() == ROLE_Authority && UE::Net::FReplicationSystemUtil::GetNetHandle(this).IsValid())
 	{
 		if (const UReplicationSystem* ReplicationSystem = UE::Net::FReplicationSystemUtil::GetReplicationSystem(this))
@@ -4928,7 +4987,6 @@ void APlayerController::SetPawn(APawn* InPawn)
 			}
 		}
 	}
-#endif
 
 	if (InPawn == NULL)
 	{
@@ -4979,11 +5037,10 @@ void APlayerController::PostMigrate(const FUObjectMigrationContext& MigrationCon
 		{
 			if (UNetConnection* ParentConnection = ChildConnection->GetParentConnection())
 			{
-				int32 ConnectionNetPlayerIndex = ParentConnection->Children.Find(ChildConnection);
-				if (ensure(ConnectionNetPlayerIndex != INDEX_NONE))
-				{
-					return ConnectionNetPlayerIndex + 1;
-				}
+				int32 NetPlayerIndex = 0;
+				const bool bFoundNetPlayerIndex = ParentConnection->GetNetPlayerIndex(ChildConnection, &NetPlayerIndex);
+				ensure(bFoundNetPlayerIndex);
+				return NetPlayerIndex;
 			}
 		}
 
@@ -5015,8 +5072,8 @@ void APlayerController::PostMigrate(const FUObjectMigrationContext& MigrationCon
 	{
 		EObjectMigrationRecvType MigrationRecvType = MigrationContext.GetObjectMigrationRecvType(this);
 
-		UE_LOG(LogPlayerController, Log, TEXT("[%s] APlayerController::PostMigrate [%s]: %s bHasOwnership=%d MigrationSide=Receive RecvType=%s"), 
-			   *UE::RemoteObject::GetGlobalServerId().ToString(), *FRemoteObjectId(this).ToString(), *GetName(), bHasOwnership, ToString(MigrationRecvType));
+		UE_LOG(LogPlayerController, Verbose, TEXT("[%s] APlayerController::PostMigrate [%s]: %s bHasOwnership=%d MigrationSide=Receive RecvType=%s PlayerId=%s"), 
+			   *FRemoteServerId::GetLocalServerId().ToString(), *FRemoteObjectId(this).ToString(), *GetName(), bHasOwnership, ToString(MigrationRecvType), *CachedConnectionPlayerId.ToDebugString());
 
 		ensure(NetConnection == nullptr);
 
@@ -5030,8 +5087,24 @@ void APlayerController::PostMigrate(const FUObjectMigrationContext& MigrationCon
 			{
 				ensure(NetConnection->PlayerController);
 				ensure(NetConnection->PlayerController->IsA(ANoPawnPlayerController::StaticClass()));
+				
+				// The ANoPawnPlayerController actor has a low NetUpdateFrequency, so ForceNetUpdate() must be called because
+				// it's going to be detached from a connection.
+				NetConnection->PlayerController->ForceNetUpdate();
+				
+				// Detach the previous player controller from the network connection so that any attempts to send an RPC
+				// on that controller to the client will not succeed.
+				NetConnection->PlayerController->NetConnection = nullptr;
+				
 				const int32 PrevNetPlayerIndex = NetConnection->PlayerController->NetPlayerIndex;
 				const int32 PrevHandshakeTransactionId = NetConnection->PlayerController->GetClientHandshakeId();
+
+				// Destroy the previous player controller used by the connection.
+				UE_LOG(LogPlayerController, Verbose, TEXT("[%s] APLayerController::PostMigrate [%s]: Destroying previous controller %s"), 
+					   *FRemoteServerId::GetLocalServerId().ToString(), *FRemoteObjectId(this).ToString(), *GetNameSafe(NetConnection->PlayerController));
+				GetWorld()->RemoveController(NetConnection->PlayerController);
+				GetWorld()->DestroyActor(NetConnection->PlayerController, true);
+				
 				NetConnection->PlayerController = this;
 				NetConnection->OwningActor = this;
 				Player = NetConnection;
@@ -5040,15 +5113,14 @@ void APlayerController::PostMigrate(const FUObjectMigrationContext& MigrationCon
 				ensure(PrevNetPlayerIndex == NetPlayerIndex);
 				ensure(PrevHandshakeTransactionId == GetClientHandshakeId());
 
-				UE_LOG(LogPlayerController, Log, TEXT("[%s] APlayerController::PostMigrate [%s]: Binding %s to connection %s"), 
-					   *UE::RemoteObject::GetGlobalServerId().ToString(), *FRemoteObjectId(this).ToString(), 
+				UE_LOG(LogPlayerController, Verbose, TEXT("[%s] APlayerController::PostMigrate [%s]: Binding %s to connection %s"), 
+					   *FRemoteServerId::GetLocalServerId().ToString(), *FRemoteObjectId(this).ToString(), 
 					   *GetName(), *NetConnection->GetName());
 			}
 		}
 
 		if (bRegisterWithWorld)
 		{
-			bSendClientRestartRPC = true;
 			GetWorld()->AddController(this);
 		}
 	}
@@ -5056,8 +5128,8 @@ void APlayerController::PostMigrate(const FUObjectMigrationContext& MigrationCon
 	{
 		EObjectMigrationSendType MigrationSendType = MigrationContext.GetObjectMigrationSendType(this);
 
-		UE_LOG(LogPlayerController, Log, TEXT("[%s] APlayerController::PostMigrate [%s]: %s bHasOwnership=%d MigrationSide=Send SendType=%s"), 
-			   *UE::RemoteObject::GetGlobalServerId().ToString(), *FRemoteObjectId(this).ToString(), *GetName(), bHasOwnership, ToString(MigrationSendType));
+		UE_LOG(LogPlayerController, Verbose, TEXT("[%s] APlayerController::PostMigrate [%s]: %s bHasOwnership=%d MigrationSide=Send SendType=%s PlayerId=%s"), 
+			   *FRemoteServerId::GetLocalServerId().ToString(), *FRemoteObjectId(this).ToString(), *GetName(), bHasOwnership, ToString(MigrationSendType), *CachedConnectionPlayerId.ToDebugString());
 
 		const bool bDetachControllerFromConnection = true;
 		const bool bDeregisterFromWorld = (MigrationSendType == EObjectMigrationSendType::ReassignOwnership);
@@ -5074,52 +5146,28 @@ void APlayerController::PostMigrate(const FUObjectMigrationContext& MigrationCon
 				PrevNetConnection->PlayerController = nullptr;
 				PrevNetConnection->OwningActor = nullptr;
 
-				// Look for a instance of ANoPawnPlayerController with the matching player id to attach to the connection.
-				for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
-				{
-					const TWeakObjectPtr<APlayerController>& Ptr = *It;
-					if (!Ptr.IsRemote())
-					{
-						APlayerController* OtherPlayerController = It->Get();
-						if (OtherPlayerController->IsA(ANoPawnPlayerController::StaticClass()) &&
-							OtherPlayerController->CachedConnectionPlayerId == CachedConnectionPlayerId)
-						{
-							PrevNetConnection->PlayerController = OtherPlayerController;
-							PrevNetConnection->OwningActor = OtherPlayerController;
-						}
-					}
-				}
+				// Create a new instance of ANoPawnPlayerController for the connection to use while the original instance of APlayerController is migrated
+				// on another server. This controller will be destroyed when it's replaced by APlayerController when it returns to the server.
+				FActorSpawnParameters SpawnInfo;
+				SpawnInfo.ObjectFlags |= RF_Transient;
+				SpawnInfo.bDeferConstruction = true;
+				PrevNetConnection->PlayerController = GetWorld()->SpawnActor<APlayerController>(ANoPawnPlayerController::StaticClass(), FVector(), FRotator(), SpawnInfo);
+				PrevNetConnection->PlayerController->SetRole(ROLE_Authority);
+				PrevNetConnection->PlayerController->SetReplicates(true);
+				PrevNetConnection->PlayerController->SetAutonomousProxy(true);
+				PrevNetConnection->PlayerController->FinishSpawning(FTransform());
+				PrevNetConnection->PlayerController->CachedConnectionPlayerId = CachedConnectionPlayerId;
+				PrevNetConnection->PlayerController->NetPlayerIndex = NetPlayerIndex;
+				PrevNetConnection->PlayerController->SetClientHandshakeId(PrevNetConnection->GetClientHandshakeId());
+				PrevNetConnection->PlayerController->NetConnection = PrevNetConnection;
 
-				if (PrevNetConnection->PlayerController == nullptr)
-				{
-					FActorSpawnParameters SpawnInfo;
-					SpawnInfo.ObjectFlags |= RF_Transient;
-					SpawnInfo.bDeferConstruction = true;
-
-					PrevNetConnection->PlayerController = GetWorld()->SpawnActor<APlayerController>(ANoPawnPlayerController::StaticClass(), FVector(), FRotator(), SpawnInfo);
-					PrevNetConnection->PlayerController->SetRole(ROLE_Authority);
-					PrevNetConnection->PlayerController->SetReplicates(true);
-					PrevNetConnection->PlayerController->SetAutonomousProxy(true);
-					PrevNetConnection->PlayerController->FinishSpawning(FTransform());
-					PrevNetConnection->PlayerController->CachedConnectionPlayerId = CachedConnectionPlayerId;
-					PrevNetConnection->PlayerController->NetPlayerIndex = NetPlayerIndex;
-					PrevNetConnection->PlayerController->SetClientHandshakeId(PrevNetConnection->GetClientHandshakeId());
-					PrevNetConnection->PlayerController->NetConnection = PrevNetConnection;
-
-					PrevNetConnection->OwningActor = PrevNetConnection->PlayerController;
+				PrevNetConnection->OwningActor = PrevNetConnection->PlayerController;
 					
-					UE_LOG(LogPlayerController, Log, TEXT("[%s] APlayerController::PostMigrate [%s]: Replacing %s with new player controller %s on connection %s"), 
-						   *UE::RemoteObject::GetGlobalServerId().ToString(), *FRemoteObjectId(this).ToString(), 
-						   *GetName(), *PrevNetConnection->PlayerController->GetName(), *PrevNetConnection->GetName());
+				UE_LOG(LogPlayerController, Verbose, TEXT("[%s] APlayerController::PostMigrate [%s]: Replacing %s with new player controller %s on connection %s"), 
+					*FRemoteServerId::GetLocalServerId().ToString(), *FRemoteObjectId(this).ToString(), 
+					*GetName(), *PrevNetConnection->PlayerController->GetName(), *PrevNetConnection->GetName());
 
-					GetWorld()->AddController(PrevNetConnection->PlayerController);
-				}
-				else
-				{
-					UE_LOG(LogPlayerController, Log, TEXT("[%s] APlayerController::PostMigrate [%s]: Replacing %s with existing player controller %s on connection %s"),
-						   *UE::RemoteObject::GetGlobalServerId().ToString(), *FRemoteObjectId(this).ToString(), 
-						   *GetName(), *PrevNetConnection->PlayerController->GetName(), *PrevNetConnection->GetName());
-				}
+				GetWorld()->AddController(PrevNetConnection->PlayerController);
 
 				ensure(PrevNetConnection->PlayerController);
 				ensure(PrevNetConnection->OwningActor);
@@ -5128,8 +5176,8 @@ void APlayerController::PostMigrate(const FUObjectMigrationContext& MigrationCon
 
 		if (bDeregisterFromWorld)
 		{
-			UE_LOG(LogPlayerController, Log, TEXT("[%s] APlayerController::PostMigrate [%s]: Removing %s from the world"), 
-				   *UE::RemoteObject::GetGlobalServerId().ToString(), *FRemoteObjectId(this).ToString(), *GetName());
+			UE_LOG(LogPlayerController, Verbose, TEXT("[%s] APlayerController::PostMigrate [%s]: Removing %s from the world"), 
+				   *FRemoteServerId::GetLocalServerId().ToString(), *FRemoteObjectId(this).ToString(), *GetName());
 
 			GetWorld()->RemoveController(this);
 		}
@@ -5163,29 +5211,6 @@ void APlayerController::Serialize(FArchive& Ar)
 	Super::Serialize(Ar);
 #endif
 }
-
-#if UE_WITH_REMOTE_OBJECT_HANDLE
-void APlayerController::Tick(float DeltaTime)
-{
-	Super::Tick(DeltaTime);
-
-	if (bSendClientRestartRPC)
-	{
-		if (!GetPawn().IsRemote())
-		{
-			UE_LOG(LogPlayerController, Log, TEXT("[%s] APlayerController::Tick [%s]: Repossessing pawn %s after migration."), 
-				   *UE::RemoteObject::GetGlobalServerId().ToString(),
-				   *FRemoteObjectId(this).ToString(),
-				   *GetPawn()->GetName());
-
-			GetPawn()->OnDestroyed.Clear();
-			Possess(GetPawn());
-			
-			bSendClientRestartRPC = false;
-		}
-	}
-}
-#endif
 
 void APlayerController::SetTargetViewRotation(const FRotator& InRotation)
 {
@@ -5237,10 +5262,8 @@ void APlayerController::SetPlayer( UPlayer* InPlayer )
 		{
 			NetConnection->OwningActor = this;
 
-#if UE_WITH_IRIS
 			UpdateOwningNetConnection();
 			UE::Net::FReplicationSystemUtil::UpdateSubObjectGroupMemberships(this);
-#endif // UE_WITH_IRIS
 		}
 	}
 
@@ -5412,7 +5435,7 @@ void APlayerController::TickActor( float DeltaSeconds, ELevelTick TickType, FAct
 							if (ServerData->ServerTimeStamp > ServerData->ServerTimeLastForcedUpdate)
 							{
 								// An update came in that was not a forced update (ie a real move), since ServerTimeStamp advanced outside this code.
-								UE_LOG(LogNetPlayerMovement, Log, TEXT("Movement detected, resetting forced update state (ServerTimeStamp %.6f > ServerTimeLastForcedUpdate %.6f)"), ServerData->ServerTimeStamp, ServerData->ServerTimeLastForcedUpdate);
+								UE_LOG(LogNetPlayerMovement, Log, TEXT("Movement detected, resetting forced update state (ServerTimeStamp %.6f > ServerTimeLastForcedUpdate %.6f) Pawn: %s"), ServerData->ServerTimeStamp, ServerData->ServerTimeLastForcedUpdate, *GetNameSafe(GetPawn()));
 								ServerData->ResetForcedUpdateState();
 							}
 							else
@@ -5423,7 +5446,7 @@ void APlayerController::TickActor( float DeltaSeconds, ELevelTick TickType, FAct
 								if (PawnTimeSinceForcingUpdates > PawnTimeForcedUpdateMaxDuration)
 								{
 									// Waiting for ServerTimeStamp to advance from a client move.
-									UE_LOG(LogNetPlayerMovement, Log, TEXT("Setting bForcedUpdateDurationExceeded=true (PawnTimeSinceForcingUpdates %.6f > PawnTimeForcedUpdateMaxDuration %.6f) (bLastRequestNeedsForcedUpdates:%d)"), PawnTimeSinceForcingUpdates, PawnTimeForcedUpdateMaxDuration, (int32)ServerData->bLastRequestNeedsForcedUpdates);
+									UE_LOG(LogNetPlayerMovement, Log, TEXT("Setting bForcedUpdateDurationExceeded=true (PawnTimeSinceForcingUpdates %.6f > PawnTimeForcedUpdateMaxDuration %.6f) (bLastRequestNeedsForcedUpdates:%d) Pawn: %s"), PawnTimeSinceForcingUpdates, PawnTimeForcedUpdateMaxDuration, (int32)ServerData->bLastRequestNeedsForcedUpdates, *GetNameSafe(GetPawn()));
 									ServerData->bForcedUpdateDurationExceeded = true;
 								}
 							}
@@ -6451,26 +6474,21 @@ void APlayerController::IncludeInNetConditionGroup(FName NetGroup)
 	checkf(!NetGroup.IsNone(), TEXT("Invalid netcondition group: NONE"));
 	NetConditionGroups.AddUnique(NetGroup);
 
-#if UE_WITH_IRIS
 	UE::Net::FReplicationSystemUtil::UpdateSubObjectGroupMemberships(this);
-#endif
 }
 
 void APlayerController::RemoveFromNetConditionGroup(FName NetGroup)
 {
 	NetConditionGroups.RemoveSingleSwap(NetGroup);
-#if UE_WITH_IRIS
 	UE::Net::FReplicationSystemUtil::RemoveSubObjectGroupMembership(this, NetGroup);
-#endif
 }
 
 
-#if UE_WITH_IRIS
-void APlayerController::BeginReplication()
+void APlayerController::OnReplicationStartedForIris(const FOnReplicationStartedParams& Params)
 {
 	using namespace UE::Net;
 
-	Super::BeginReplication();
+	Super::OnReplicationStartedForIris(Params);
 
 	// Bump prio of playercontroller in order to make sure it replicates really early
 	static constexpr float PlayerControllerStaticPriority = 100.f;
@@ -6479,7 +6497,6 @@ void APlayerController::BeginReplication()
 	// Enable groups once owner is set!!
 	FReplicationSystemUtil::UpdateSubObjectGroupMemberships(this);
 }
-#endif // UE_WITH_IRIS
 
 void APlayerController::ExecuteAsyncPhysicsCommand(const FAsyncPhysicsTimestamp& AsyncPhysicsTimestamp, UObject* OwningObject, const TFunction<void()>& Command, const bool bEnableResim)
 {
@@ -6493,32 +6510,20 @@ void APlayerController::ExecuteAsyncPhysicsCommand(const FAsyncPhysicsTimestamp&
 	}
 }
 
-FAsyncPhysicsTimestamp APlayerController::GetPhysicsTimestamp(float DeltaSeconds)
+FAsyncPhysicsTimestamp APlayerController::GetPhysicsTimestamp()
 {
 	using namespace Chaos;
 
 	FAsyncPhysicsTimestamp Timestamp;
 
-	if(UWorld* World = GetWorld())
+	if (UWorld* World = GetWorld())
 	{
 		if (FPhysScene* PhysScene = World->GetPhysicsScene())
 		{
-			if (FPBDRigidsSolver* Solver = static_cast<FPBDRigidsSolver*>(PhysScene->GetSolver()))
+			if (FPhysicsSolverBase* Solver = static_cast<FPhysicsSolverBase*>(PhysScene->GetSolver()))
 			{
-				const FReal DeltaTime = Solver->GetAsyncDeltaTime();
-				const int32 PendingSteps = (DeltaTime > 0.0) ? DeltaSeconds / DeltaTime : 0;
-
-				int32 LocalPhysicsStep = Solver->GetCurrentFrame();
-				
-				LocalPhysicsStep += PendingSteps;	//Add any pending steps user wants to wait on
-				Timestamp.ServerFrame = LocalPhysicsStep;
-				Timestamp.LocalFrame = LocalPhysicsStep;
-
-				if (IsLocalController())
-				{
-					//If local controller we update server frame based on our estimate
-					Timestamp.ServerFrame = LocalPhysicsStep + NetworkPhysicsTickOffset;
-				}
+				Timestamp.LocalFrame = Solver->GetMarshallingManager().GetInternalStep_External();
+				Timestamp.ServerFrame = Timestamp.LocalFrame + NetworkPhysicsTickOffset; // On the server NetworkPhysicsTickOffset is always 0 so it's safe to always add on both client and server to convert LocalFrame to ServerFrame
 			}
 		}
 	}
@@ -6645,6 +6650,67 @@ void APlayerController::ClientAckTimeDilation_Implementation(float TimeDilation,
 	{
 		World->GetPhysicsScene()->SetNetworkDeltaTimeScale(TimeDilation);
 	}
+}
+
+void APlayerController::SetLocalPlayerConnectionIdentifier(int32 Identifier)
+{
+	LocalPlayerConnectionIdentifier = Identifier;
+}
+
+int32 APlayerController::GetLocalPlayerConnectionIdentifier() const
+{
+	return LocalPlayerConnectionIdentifier;
+}
+
+ANoPawnPlayerController::ANoPawnPlayerController(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+	bReplicates = true;
+	SetRole(ROLE_Authority);
+
+	PrimaryActorTick.bCanEverTick = false;
+
+	// This controller's updates don't need to be replicated to the client very frequently because
+	// it's only intended to be used by the server for replication, relevancy and establishing the
+	// initial connection on the client.
+	//
+	// This low update frequency means that ForceNetUpdate() must be called when any explicit changes
+	// are made to the controller, including being attached or detached from a UNetConnection.
+	SetNetUpdateFrequency(0.1f);
+}
+
+void ANoPawnPlayerController::PostInitializeComponents()
+{
+	// Don't call APlayerController::PostInitializeComponents() because it will spawn an instance of APlayerState
+	// which doesn't make sense in ANoPawnPlayerController because it doesn't have an associated pawn.
+
+	AController::PostInitializeComponents();
+}
+
+AActor* ANoPawnPlayerController::GetViewTarget() const
+{
+	return const_cast<ANoPawnPlayerController*>(this);
+}
+
+class UNetConnection* ANoPawnPlayerController::GetNetConnection() const
+{
+	return NetConnection;
+}
+
+void ANoPawnPlayerController::ServerSetViewTargetPosition_Implementation(FVector ViewTargetPos)
+{
+	AActor* Actor = Cast<AActor>(this);
+	Actor->SetActorLocation(ViewTargetPos);
+}
+
+void ANoPawnPlayerController::ServerEnableReplicationToConnection_Implementation(bool bEnable)
+{
+	UE_LOG(LogNet, Log, TEXT("%s replication for connections using %s (previously %s)."),
+		   bEnable ? TEXT("Enabled") : TEXT("Disabled"),
+		   *GetName(),
+		   bEnableReplicationToConnection ? TEXT("enabled") : TEXT("disabled"));
+
+	bEnableReplicationToConnection = bEnable;
 }
 
 #undef LOCTEXT_NAMESPACE

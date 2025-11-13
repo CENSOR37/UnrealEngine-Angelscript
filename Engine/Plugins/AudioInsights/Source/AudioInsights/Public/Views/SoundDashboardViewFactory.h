@@ -1,9 +1,15 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #pragma once
 
+#include "Delegates/Delegate.h"
+#include "Settings/SoundDashboardSettings.h"
+#include "Settings/VisibleColumnsSettingsMenu.h"
+#include "Views/SoundPlotsWidgetView.h"
 #include "Views/TreeDashboardViewFactory.h"
 
 #include "Filters/GenericFilter.h"
+
+#define UE_API AUDIOINSIGHTS_API
 
 class FUICommandList;
 
@@ -20,8 +26,6 @@ namespace UE::Audio::Insights
 		SoundWave = 1 << 3,
 		SoundCueTemplate = 1 << 4,
 		Pinned = 1 << 5
-		// @TODO UE-250399: Hide category pending to implement
-		//, Hidden = 1 << 6
 	};
 
 	ENUM_CLASS_FLAGS(ESoundDashboardFilterFlags);
@@ -68,23 +72,25 @@ namespace UE::Audio::Insights
 	*	- Contains a weak handle to the original entry (OriginalDataEntry) which is updated from the trace provider
 	*	- Copies updated params to PinnedSectionEntry for display
 	*/
-	class AUDIOINSIGHTS_API FPinnedSoundEntryWrapper
+	class FPinnedSoundEntryWrapper
 	{
 	public:
 		FPinnedSoundEntryWrapper() = delete;
-		FPinnedSoundEntryWrapper(const TSharedPtr<IDashboardDataTreeViewEntry>& OriginalEntry);
+		UE_API FPinnedSoundEntryWrapper(const TSharedPtr<IDashboardDataTreeViewEntry>& OriginalEntry);
 
 		TSharedPtr<IDashboardDataTreeViewEntry> GetPinnedSectionEntry() const { return PinnedSectionEntry; }
 		TSharedPtr<IDashboardDataTreeViewEntry> GetOriginalDataEntry() const { return OriginalDataEntry.IsValid() ? OriginalDataEntry.Pin() : nullptr; }
 
-		TSharedPtr<FPinnedSoundEntryWrapper> AddChildEntry(const TSharedPtr<IDashboardDataTreeViewEntry> Child);
+		UE_API TSharedPtr<FPinnedSoundEntryWrapper> AddChildEntry(const TSharedPtr<IDashboardDataTreeViewEntry> Child);
 
-		void UpdateParams();
+		UE_API void UpdateParams();
 
-		void CleanUp();
-		void MarkToDelete();
+		UE_API void CleanUp();
+		UE_API void MarkToDelete();
 
-		bool EntryIsValid() const;
+		UE_API bool EntryIsValid() const;
+
+		UE_API TSharedPtr<IDashboardDataTreeViewEntry> FindOriginalEntryInChildren(const TSharedPtr<IDashboardDataTreeViewEntry>& RootPinnedEntry);
 
 		TArray<TSharedPtr<FPinnedSoundEntryWrapper>> PinnedWrapperChildren;
 
@@ -93,81 +99,134 @@ namespace UE::Audio::Insights
 		TWeakPtr<IDashboardDataTreeViewEntry> OriginalDataEntry;
 	};
 
-	class AUDIOINSIGHTS_API FSoundDashboardViewFactory : public FTraceTreeDashboardViewFactory
+	class FSoundDashboardViewFactory : public FTraceTreeDashboardViewFactory
 	{
 	public:
-		FSoundDashboardViewFactory();
-		virtual ~FSoundDashboardViewFactory();
+		UE_API FSoundDashboardViewFactory();
+		UE_API virtual ~FSoundDashboardViewFactory();
 
-		virtual FName GetName() const override;
-		virtual FText GetDisplayName() const override;
-		virtual FSlateIcon GetIcon() const override;
-		virtual EDefaultDashboardTabStack GetDefaultTabStack() const override;
-		virtual TSharedRef<SWidget> MakeWidget(TSharedRef<SDockTab> OwnerTab, const FSpawnTabArgs& SpawnTabArgs) override;
-		virtual void ProcessEntries(FTraceTreeDashboardViewFactory::EProcessReason Reason) override;
+		UE_API virtual FName GetName() const override;
+		UE_API virtual FText GetDisplayName() const override;
+		UE_API virtual FSlateIcon GetIcon() const override;
+		UE_API virtual EDefaultDashboardTabStack GetDefaultTabStack() const override;
+		UE_API virtual TSharedRef<SWidget> MakeWidget(TSharedRef<SDockTab> OwnerTab, const FSpawnTabArgs& SpawnTabArgs) override;
+		UE_API virtual void ProcessEntries(FTraceTreeDashboardViewFactory::EProcessReason Reason) override;
+
+		UE_API TMap<FName, FSoundPlotsWidgetView::FPlotColumnInfo> GetPlotColumnInfo();
+
+		DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnProcessPlotData, const TArray<TSharedPtr<IDashboardDataTreeViewEntry>>& /*DataViewEntries*/, const TArray<TSharedPtr<IDashboardDataTreeViewEntry>>& /*SelectedEntries*/, const bool /*bForceUpdate*/);
+		FOnProcessPlotData OnProcessPlotData;
+
+		DECLARE_MULTICAST_DELEGATE_OneParam(FOnUpdatePlotVisibility, const TArray<TSharedPtr<IDashboardDataTreeViewEntry>>& /*DataViewEntries*/);
+		FOnUpdatePlotVisibility OnUpdatePlotVisibility;
+
+		DECLARE_MULTICAST_DELEGATE_OneParam(FOnUpdatePlotSelection, const TArray<TSharedPtr<IDashboardDataTreeViewEntry>>& /*SelectedEntries*/);
+		FOnUpdatePlotSelection OnUpdatePlotSelection;
 
 	private:
-		void BindCommands();
+		UE_API void BindCommands();
 
-		virtual TSharedPtr<SWidget> GetFilterBarWidget() override;
-		virtual TSharedPtr<SWidget> GetFilterBarButtonWidget() override;
+		UE_API virtual TSharedPtr<SWidget> GetFilterBarWidget() override;
+		UE_API virtual TSharedPtr<SWidget> GetFilterBarButtonWidget() override;
 
-		bool IsRootItem(const TSharedRef<IDashboardDataTreeViewEntry>& InEntry) const;
-		bool EntryCanHaveChildren(const TSharedRef<IDashboardDataTreeViewEntry>& InEntry) const;
-		bool IsDescendant(const TSharedPtr<IDashboardDataTreeViewEntry>& InEntry, const TSharedPtr<IDashboardDataTreeViewEntry>& InChildCandidate) const;
+		UE_API bool IsRootItem(const TSharedRef<IDashboardDataTreeViewEntry>& InEntry) const;
 
-		TSharedRef<SWidget> GenerateWidgetForRootColumn(const TSharedRef<FTraceTreeDashboardViewFactory::SRowWidget>& InRowWidget, const TSharedRef<IDashboardDataTreeViewEntry>& InRowData, const FName& InColumn, const FText& InValueText);
-		virtual TSharedRef<SWidget> GenerateWidgetForColumn(const TSharedRef<FTraceTreeDashboardViewFactory::SRowWidget>& InRowWidget, const TSharedRef<IDashboardDataTreeViewEntry>& InRowData, const FName& InColumn) override;
+		UE_API TSharedRef<SWidget> GenerateWidgetForRootColumn(const TSharedRef<FTraceTreeDashboardViewFactory::SRowWidget>& InRowWidget, const TSharedRef<IDashboardDataTreeViewEntry>& InRowData, const FName& InColumn, const FText& InValueText);
+		UE_API virtual TSharedRef<SWidget> GenerateWidgetForColumn(const TSharedRef<FTraceTreeDashboardViewFactory::SRowWidget>& InRowWidget, const TSharedRef<IDashboardDataTreeViewEntry>& InRowData, const FName& InColumn) override;
 		
-		virtual TSharedRef<ITableRow> OnGenerateRow(TSharedPtr<IDashboardDataTreeViewEntry> Item, const TSharedRef<STableViewBase>& OwnerTable) override;
+		UE_API virtual TSharedRef<ITableRow> OnGenerateRow(TSharedPtr<IDashboardDataTreeViewEntry> Item, const TSharedRef<STableViewBase>& OwnerTable) override;
 
-		virtual TSharedPtr<SWidget> OnConstructContextMenu() override;
-		virtual FReply OnDataRowKeyInput(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent) const override;
+		UE_API virtual TSharedPtr<SWidget> OnConstructContextMenu() override;
+		UE_API virtual void OnSelectionChanged(TSharedPtr<IDashboardDataTreeViewEntry> SelectedItem, ESelectInfo::Type SelectInfo) override;
+		UE_API virtual FReply OnDataRowKeyInput(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent) const override;
 
-		virtual const TMap<FName, FTraceTreeDashboardViewFactory::FHeaderRowColumnData>& GetHeaderRowColumns() const override;
-		virtual const TMap<FName, FTraceTreeDashboardViewFactory::FColumnData>& GetColumns() const override;
+		UE_API virtual const TMap<FName, FTraceTreeDashboardViewFactory::FHeaderRowColumnData>& GetHeaderRowColumns() const override;
+		UE_API virtual void OnHiddenColumnsListChanged() override;
+		UE_API virtual const TMap<FName, FTraceTreeDashboardViewFactory::FColumnData>& GetColumns() const override;
 
-		virtual void SortTable() override;
+		UE_API virtual void SortTable() override;
+		UE_API virtual bool IsColumnSortable(const FName& ColumnId) const override;
 		virtual TArray<TSharedPtr<IDashboardDataTreeViewEntry>>& GetTreeItemsSource() override { return FullTree; }
-		virtual bool ResetTreeData() override;
+		UE_API virtual bool ResetTreeData() override;
 
-		void RecursiveSort(TArray<TSharedPtr<IDashboardDataTreeViewEntry>>& OutTree, TFunctionRef<bool(const FSoundDashboardEntry&, const FSoundDashboardEntry&)> Predicate);
-		void SortByPredicate(TFunctionRef<bool(const FSoundDashboardEntry&, const FSoundDashboardEntry&)> Predicate);
+		virtual int32 GetDisplayedTreeDepth() const override { return static_cast<int32>(TreeViewingMode); }
+		UE_API virtual bool ShouldAutoExpand(const TSharedPtr<IDashboardDataTreeViewEntry>& Item) const override;
 
-		TSharedRef<SWidget> MakeShowRecentlyStoppedSoundsWidget();
+		UE_API void ChangeTreeViewingMode(const ESoundDashboardTreeViewingOptions SelectedMode, const bool bUpdateEditorSettings = true);
+		UE_API void BuildViewOptionsMenuContent(FMenuBuilder& MenuBuilder);
+
+		UE_API void ChangeAutoExpandMode(const ESoundDashboardAutoExpandOptions SelectedMode, const bool bUpdateEditorSettings = true);
+		UE_API void RefreshExpansionChecks(const TSharedPtr<IDashboardDataTreeViewEntry>& Entry);
+		UE_API void BuildAutoExpandMenuContent(FMenuBuilder& MenuBuilder);
+		UE_API void BuildVisibleColumnsMenuContent(FMenuBuilder& MenuBuilder);
+
+		UE_API void FilterText();
+		UE_API void RecursiveSort(TArray<TSharedPtr<IDashboardDataTreeViewEntry>>& OutTree, TFunctionRef<bool(const FSoundDashboardEntry&, const FSoundDashboardEntry&)> Predicate);
+		UE_API void SortByPredicate(TFunctionRef<bool(const FSoundDashboardEntry&, const FSoundDashboardEntry&)> Predicate);
+
+		UE_API TSharedRef<SWidget> OnGetSettingsMenuContent();
+		UE_API TSharedRef<SWidget> MakeSettingsButtonWidget();
+
+		void UpdateMaxStoppedSoundTimeout();
 
 #if WITH_EDITOR
-		TSharedRef<SWidget> MakeMuteSoloWidget();
+		void OnReadEditorSettings(const FSoundDashboardSettings& Settings);
+		void OnWriteEditorSettings(FSoundDashboardSettings& Settings);
 
-		TSharedRef<SWidget> CreateMuteSoloButton(const TSharedRef<IDashboardDataTreeViewEntry>& InRowData,
+		UE_API TSharedRef<SWidget> MakeMuteSoloWidget();
+
+		UE_API TSharedRef<SWidget> CreateMuteSoloButton(const TSharedRef<FTraceTreeDashboardViewFactory::SRowWidget>& InRowWidget, 
+			const TSharedRef<IDashboardDataTreeViewEntry>& InRowData,
 			const FName& InColumn,
 			TFunction<void(const TArray<TSharedPtr<IDashboardDataTreeViewEntry>>& /*InEntries*/)> MuteSoloToggleFunc,
 			TFunctionRef<bool(const IDashboardDataTreeViewEntry& /*InEntry*/, const bool /*bInCheckChildren*/)> IsMuteSoloFunc);
 
-		void ToggleMuteSoloEntries(const TArray<TSharedPtr<IDashboardDataTreeViewEntry>>& InEntries, const EMuteSoloMode InMuteSoloMode);
+		UE_API void ToggleMuteSoloEntries(const TArray<TSharedPtr<IDashboardDataTreeViewEntry>>& InEntries, const EMuteSoloMode InMuteSoloMode);
+		UE_API void MuteSoloFilteredEntries();
 
-		TArray<TObjectPtr<UObject>> GetSelectedEditableAssets() const;
+		UE_API TArray<TObjectPtr<UObject>> GetSelectedEditableAssets() const;
 #endif // WITH_EDITOR
 
-		bool SelectedItemsIncludesAnAsset() const;
-		void PinSound();
-		void UnpinSound();
-		bool SelectionIncludesUnpinnedItem() const;
+		void OnTimingViewTimeMarkerChanged(double InTimeMarker);
 
-		void PinSelectedItems(const TSharedPtr<IDashboardDataTreeViewEntry>& Entry, const TArray<TSharedPtr<IDashboardDataTreeViewEntry>>& SelectedItems);
-		void UnpinSelectedItems(const TSharedPtr<FPinnedSoundEntryWrapper>& PinnedWrapperEntry, const TArray<TSharedPtr<IDashboardDataTreeViewEntry>>& SelectedItems, const bool bSelectionContainsAssets);
 
-		void MarkBranchAsPinned(const TSharedPtr<IDashboardDataTreeViewEntry> Entry, const bool bIsPinned);
-		void InitPinnedItemEntries();
-		void CreatePinnedEntry(TSharedPtr<IDashboardDataTreeViewEntry> Entry);
-		void UpdatePinnedSection();
+		UE_API TSharedRef<SWidget> MakeShowPlotWidget();
+
+		UE_API TSharedRef<SWidget> CreateShowPlotColumnButton(const TSharedRef<FTraceTreeDashboardViewFactory::SRowWidget>& InRowWidget,
+			const TSharedRef<IDashboardDataTreeViewEntry>& InRowData,
+			const FName& InColumn,
+			TFunction<void(const TArray<TSharedPtr<IDashboardDataTreeViewEntry>>& /*InEntries*/, const bool /*bActivatePlot*/)> ShowPlotToggleFunc,
+			TFunctionRef<bool(const IDashboardDataTreeViewEntry& /*InEntry*/)> IsPlotActiveFunc);
+
+		UE_API void ToggleShowPlotEntries(const TArray<TSharedPtr<IDashboardDataTreeViewEntry>>& InEntries, const bool bShowPlot, const bool bIgnoreCategories = false);
+		UE_API void SetShowPlotRecursive(const TSharedPtr<IDashboardDataTreeViewEntry>& Entry, const bool bShowPlot);
+		UE_API void SetShowPlot(const TSharedPtr<IDashboardDataTreeViewEntry>& Entry, const bool bShowPlot);
+		void CleanUpParentPlotEnabledStates(const TSet<uint32>& ActiveSoundsToggledOff);
+
+		void ProcessPlotData();
+
+		UE_API bool SelectedItemsIncludesAnAsset() const;
+		UE_API bool SelectionIncludesUnpinnedItem() const;
+		UE_API void ClearSelection();
+
+		UE_API void PinSound();
+		UE_API void UnpinSound();
+
+		UE_API void PinSelectedItems(const TSharedPtr<IDashboardDataTreeViewEntry>& Entry, const TArray<TSharedPtr<IDashboardDataTreeViewEntry>>& SelectedItems);
+		UE_API void UnpinSelectedItems(const TSharedPtr<FPinnedSoundEntryWrapper>& PinnedWrapperEntry, const TArray<TSharedPtr<IDashboardDataTreeViewEntry>>& SelectedItems, const bool bSelectionContainsAssets);
+
+		UE_API void RecreatePinnedEntries(const TSharedPtr<IDashboardDataTreeViewEntry>& Entry);
+
+		UE_API void MarkBranchAsPinned(const TSharedPtr<IDashboardDataTreeViewEntry> Entry, const bool bIsPinned);
+		UE_API void InitPinnedItemEntries();
+		UE_API void CreatePinnedEntry(TSharedPtr<IDashboardDataTreeViewEntry> Entry);
+		UE_API void UpdatePinnedSection();
+		UE_API void RebuildPinnedSection();
 
 #if WITH_EDITOR
-		void BrowseSoundAsset() const;
-		void OpenSoundAsset() const;
-#endif
-		// @TODO UE-250399: Hide category pending to implement
-		//void HideSound();
+		UE_API void BrowseSoundAsset() const;
+		UE_API void OpenSoundAsset() const;
+#endif // !WITH_EDITOR
 
 		static constexpr ESoundDashboardFilterFlags AllFilterFlags = 
 			ESoundDashboardFilterFlags::MetaSound        |
@@ -176,8 +235,6 @@ namespace UE::Audio::Insights
 			ESoundDashboardFilterFlags::SoundWave        |
 			ESoundDashboardFilterFlags::SoundCueTemplate |
 			ESoundDashboardFilterFlags::Pinned;
-			// @TODO UE-250399: Hide category pending to implement
-			//| ESoundDashboardFilterFlags::Hidden;
 
 		TSharedPtr<FPinnedSoundEntryWrapper> PinnedItemEntries;
 		TArray<TSharedPtr<IDashboardDataTreeViewEntry>> FullTree;
@@ -186,8 +243,23 @@ namespace UE::Audio::Insights
 		TSharedPtr<SWidget> SoundsFilterBar;
 		TSharedPtr<SWidget> SoundsFilterBarButton;
 
+		ESoundDashboardTreeViewingOptions TreeViewingMode = ESoundDashboardTreeViewingOptions::FullTree;
+		ESoundDashboardAutoExpandOptions AutoExpandMode = ESoundDashboardAutoExpandOptions::Categories;
 		ESoundDashboardFilterFlags SelectedFilterFlags = AllFilterFlags;
+
+		float RecentlyStoppedSoundTimeout = 3.0f;
+
 		bool bIsPinnedCategoryFilterEnabled = true;
 		bool bShowRecentlyStoppedSounds = false;
+		bool bTreeViewModeChanged = false;
+		bool bDisplayAmpPeakInDb = true;
+		bool bIsMuteFilteredMode = false;
+		bool bIsSoloFilteredMode = false;
+
+		TSharedPtr<FVisibleColumnsSettingsMenu<FSoundDashboardVisibleColumns>> VisibleColumnsSettingsMenu;
+		TOptional<FSoundDashboardVisibleColumns> InitVisibleColumnSettings;
+		FSoundPlotsDashboardPlotRanges DefaultPlotRanges;
 	};
 } // namespace UE::Audio::Insights
+
+#undef UE_API

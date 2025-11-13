@@ -4,10 +4,14 @@
 
 #include "Async/Mutex.h"
 #include "Containers/Set.h"
+#include "Experimental/UnifiedError/CoreErrorTypes.h"
 #include "IO/IoStoreOnDemand.h"
+#include "IO/OnDemandError.h"
 #include "IO/PackageId.h"
 #include "IO/IoStoreOnDemandInternals.h"
 #include "IO/IoAllocators.h"
+#include "IO/IoContainers.h"
+#include "IO/HttpIoDispatcher.h"
 #include "Misc/TVariant.h"
 #include "OnDemandIoStore.h"
 #include "Tasks/Pipe.h"
@@ -48,6 +52,7 @@ void ResolveChunksToInstall(
 	const TSet<FSharedOnDemandContainer>& Containers,
 	const TSet<FPackageId>& PackageIds,
 	bool bIncludeSoftReferences,
+	bool bIncludeOptionalBulkData,
 	TArray<FResolvedContainerChunks>& OutResolvedContainerChunks,
 	TSet<FPackageId>& OutMissing);
 
@@ -56,11 +61,15 @@ void ResolveChunksToInstall(
 ////////////////////////////////////////////////////////////////////////////////
 class FOnDemandContentInstaller
 {
-	struct FChunkHttpRequestHandle
+	struct FRequest;
+
+	struct FChunkHttpRequestHandle : public TIntrusiveListElement<FChunkHttpRequestHandle>
 	{
-		void*	Handle = nullptr;
-		int32	ContainerIndex = INDEX_NONE;
-		int32	EntryIndex = INDEX_NONE;
+		FChunkHttpRequestHandle*	Next = nullptr;
+		FRequest*					OwnerRequest = nullptr;
+
+		int32						ContainerIndex = INDEX_NONE;
+		int32						EntryIndex = INDEX_NONE;
 	};
 
 	struct FRequest
@@ -82,10 +91,9 @@ class FOnDemandContentInstaller
 			TArray<Private::FResolvedContainerChunks>	ResolvedChunks;
 			TArray<FChunkHttpRequestHandle>				HttpRequestHandles;
 			FOnDemandInstallProgress					Progress;
-			uint64										ResolvedChunkCount = 0;
 			uint64										DownloadedChunkCount = 0;
 			uint64										LastProgressCycles = 0;
-			std::atomic_bool							bHttpRequestsIssued{false};
+			bool										bHttpRequestsIssued = false;
 			std::atomic_bool							bNotifyingProgressOnGameThread{false};
 		};
 
@@ -117,7 +125,15 @@ class FOnDemandContentInstaller
 			FOnDemandVerifyCacheCompleted	OnCompleted;
 		};
 
-		using FRequestVariant = TVariant<FEmptyVariantState, FInstall, FPurge, FDefrag, FVerify>;
+		struct FFlushLastAccess
+		{
+			FFlushLastAccess(FOnDemandFlushLastAccessCompleted&& InOnCompleted)
+				: OnCompleted(MoveTemp(InOnCompleted)) { }
+
+			FOnDemandFlushLastAccessCompleted	OnCompleted;
+		};
+
+		using FRequestVariant = TVariant<FEmptyVariantState, FInstall, FPurge, FDefrag, FVerify, FFlushLastAccess>;
 
 		FRequest(FOnDemandInstallArgs&& Args, FOnDemandInstallCompleted&& OnCompleted, FOnDemandInstallProgressed&& OnProgress)
 		{
@@ -139,24 +155,53 @@ class FOnDemandContentInstaller
 			Variant.Emplace<FVerify>(MoveTemp(OnCompleted));
 		}
 
-		bool			IsInstall() const	{ return Variant.IsType<FInstall>(); }
-		bool			IsPurge() const		{ return Variant.IsType<FPurge>(); }
-		bool			IsDefrag() const	{ return Variant.IsType<FDefrag>(); }
-		bool			IsVerify() const	{ return Variant.IsType<FVerify>(); }
+		FRequest(FOnDemandFlushLastAccessCompleted&& OnCompleted)
+		{
+			Variant.Emplace<FFlushLastAccess>(MoveTemp(OnCompleted));
+		}
 
-		FInstall&		AsInstall()			{ return Variant.Get<FInstall>(); }
-		FPurge&			AsPurge()			{ return Variant.Get<FPurge>(); }
-		FDefrag&		AsDefrag()			{ return Variant.Get<FDefrag>(); }
-		FVerify&		AsVerify()			{ return Variant.Get<FVerify>(); }
+		bool				IsCancelled() const			{ return bCancelled; }
+		bool				TryCancel()
+		{ 
+			bool bPrev = bCancelled;
+			bCancelled = true;
+			return bPrev == false;
+		}
+		bool				IsOk() const				{ return !IsCancelled() && !Result.HasError(); }
+		FString				GetErrorString() const		{ return IsOk() ? TEXT("Ok") : IsCancelled() ? TEXT("Cancelled") : LexToString(Result.GetError()); }
+
+		bool				IsInstall() const			{ return Variant.IsType<FInstall>(); }
+		bool				IsPurge() const				{ return Variant.IsType<FPurge>(); }
+		bool				IsDefrag() const			{ return Variant.IsType<FDefrag>(); }
+		bool				IsVerify() const			{ return Variant.IsType<FVerify>(); }
+		bool				IsFlushLastAccess() const	{ return Variant.IsType<FFlushLastAccess>(); }
+
+		FInstall&			AsInstall()			{ return Variant.Get<FInstall>(); }
+		FPurge&				AsPurge()			{ return Variant.Get<FPurge>(); }
+		FDefrag&			AsDefrag()			{ return Variant.Get<FDefrag>(); }
+		FVerify&			AsVerify()			{ return Variant.Get<FVerify>(); }
+		FFlushLastAccess&	AsFlushLastAccess()	{ return Variant.Get<FFlushLastAccess>(); }
+
+		TOptional<UE::UnifiedError::FError> ConsumeError();
 
 		static uint32	NextSeqNo;
 
 		uint32						SeqNo = NextSeqNo++;
 		int32						Priority = 0;
 		uint64						StartTimeCycles = FPlatformTime::Cycles64();
-		FString						ErrorReason;
-		std::atomic<EIoErrorCode>	ErrorCode{EIoErrorCode::Unknown};
+		FResult						Result = MakeValue();
+		bool						bCancelled = false;
 		FRequestVariant				Variant;
+	};
+
+	struct FChunkDownloadRequest
+	{
+		TVariant<void*, FIoHttpRequest> HttpHandle;
+		TIntrusiveList<FChunkHttpRequestHandle> ChunkRequestHttpHandles;
+
+		// Should only be used to compare two requests for the same iochunk, otherwise RequestId is not unique
+		uint32				RequestId = 0;
+		bool				bChunkCanceled = false;
 	};
 
 	static bool RequestSortPredicate(const FRequest& LHS, const FRequest& RHS)
@@ -177,7 +222,7 @@ class FOnDemandContentInstaller
 	using FRequestAllocator	= TSingleThreadedSlabAllocator<FRequest, 32>;
 
 public:
-									FOnDemandContentInstaller(FOnDemandIoStore& IoStore, FOnDemandHttpThread& HttpClient);
+									FOnDemandContentInstaller(FOnDemandIoStore& IoStore, FOnDemandHttpThread* HttpClient);
 									~FOnDemandContentInstaller();
 
 	FSharedInternalInstallRequest	EnqueueInstallRequest(
@@ -187,39 +232,51 @@ public:
 	void							EnqueuePurgeRequest(FOnDemandPurgeArgs&& Args, FOnDemandPurgeCompleted&& OnCompleted);
 	void							EnqueueDefragRequest(FOnDemandDefragArgs&& Args, FOnDemandDefragCompleted&& OnCompleted);
 	void							EnqueueVerifyRequest(FOnDemandVerifyCacheCompleted&& OnCompleted);
+	void							EnqueueFlushLastAccessRequest(FOnDemandFlushLastAccessCompleted&& OnCompleted);
 	void							CancelInstallRequest(FSharedInternalInstallRequest InstallRequest);
 	void							UpdateInstallRequestPriority(FSharedInternalInstallRequest InstallRequest, int32 NewPriority);
 	void							ReportAnalytics(TArray<FAnalyticsEventAttribute>& OutAnalyticsArray) const;
 
 private:
+	bool							CanExecuteRequest(FRequest& Request) const;
 	void							TryExecuteNextRequest();
 	void							ExecuteRequest(FRequest& Request);
+	void							PinCachedChunks(FRequest::FInstall& InstallRequest, TFunctionRef<void(int32, int32, bool)> OnChunkFound) const;
 	void							ProcessInstallRequest(FRequest& Request);
-	void							ExecuteInstallRequest(FRequest& Request, bool bRemoveAlreadyCachedChunks);
+	void							ExecuteInstallRequest(FRequest& Request);
 	void							ExecutePurgeRequest(FRequest& Request);
 	void							ExecuteDefragRequest(FRequest& Request);
 	void							ExecuteVerifyRequest(FRequest& Request);
+	void							ExectuteFlushLastAccessRequest(FRequest& Request);
 	void							ProcessDownloadedChunk(
-										FRequest& Request,
-										FChunkHttpRequestHandle& HttpRequest,
-										uint32 HttpStatusCode,
-										FString&& ErrorReason,
+										const FIoHash& ChunkHash, 
+										uint32 RequestId, 
+										EIoErrorCode InErrorCode, 
+										uint32 HttpStatusCode, 
 										FIoBuffer&& Chunk);
+	void							OnProcessDownloadedChunkNotifyRequest(const FChunkHttpRequestHandle& HttpRequest, const FResult& ChunkDownloadResult, bool bChunkCancelled);
+	void							TryCancelHttpRequestsForInstallRequest(FRequest::FInstall& InstallRequest, int32& OutNumCancelled);
 	void							NotifyInstallProgress(FRequest& Request);
+	void							DestroyRequest(FRequest& Request);
 	void							CompleteInstallRequest(FRequest& Request);
 	void							CompletePurgeRequest(FRequest& Request);
 	void							CompleteDefragRequest(FRequest& Request);
 	void							CompleteVerifyRequest(FRequest& Request);
+	void							CompleteFlushLastAccessRequest(FRequest& Request);
 	void							Shutdown();
 
 	FOnDemandIoStore&				IoStore;
-	FOnDemandHttpThread&			HttpClient;
+	FOnDemandHttpThread*			HttpClient;
 	UE::Tasks::FPipe				InstallerPipe;
 
 	FMutex							Mutex;
 	FRequestAllocator				RequestAllocator;
 	TArray<FRequest*>				RequestQueue;
-	FRequest*						CurrentRequest = nullptr;
+	TArray<FRequest*>				RunningRequests;
+	// This needs to be a multimap to support cancelation. At any time, there may be multiple
+	// requests for the same iochunk but only one of them should be active with the remainder
+	// waiting on final callbacks after being cancelled. See FChunkDownloadRequest.
+	TMultiMap<FIoHash, FChunkDownloadRequest> PendingChunkDownloads;
 	std::atomic_bool				bShuttingDown{false};
 };
 

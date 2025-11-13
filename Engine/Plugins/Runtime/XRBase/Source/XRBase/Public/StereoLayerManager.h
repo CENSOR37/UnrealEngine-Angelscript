@@ -15,6 +15,7 @@
 #include "Templates/Function.h"
 #include "Templates/RefCounting.h"
 #include "Templates/TypeHash.h"
+#include "UObject/GCObject.h"
 
 /**
 	Partial implementation of the Layer management code for the IStereoLayers interface.
@@ -375,7 +376,7 @@ public:
 };
 
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
-class XRBASE_API FSimpleLayerManager : public TStereoLayerManager<IStereoLayers::FLayerDesc>, public FGCObject
+class FSimpleLayerManager : public TStereoLayerManager<IStereoLayers::FLayerDesc>, public FGCObject
 {
 protected:
 	virtual void MarkTextureForUpdate(uint32 LayerId) override

@@ -7,29 +7,23 @@
 #pragma once
 
 #include "Apple/ApplePlatformProcess.h"
+#include "PosixOS/PosixOSPlatformProcess.h"
 #include <sys/sysctl.h>
 
 /** Wrapper around Unix pid_t. Should not be copyable as changes in the process state won't be properly propagated to all copies. */
 struct FProcState
 {
-	/** Default constructor. */
-	FORCEINLINE FProcState()
-		:	ProcessId(0)
-		,	bIsRunning(false)
-		,	bHasBeenWaitedFor(false)
-		,	ReturnCode(-1)
-		,	bFireAndForget(false)
-	{
-	}
+	FProcState(const FProcState&) = delete;
+	FProcState& operator=(const FProcState&) = delete;
 
 	/** Initialization constructor. */
-	explicit FProcState(pid_t InProcessId, bool bInFireAndForget);
+	explicit FProcState(pid_t InProcessId);
 
 	/** Destructor. */
 	~FProcState();
 
 	/** Getter for process id */
-	FORCEINLINE pid_t GetProcessId() const
+	UE_FORCEINLINE_HINT pid_t GetProcessId() const
 	{
 		return ProcessId;
 	}
@@ -58,42 +52,17 @@ struct FProcState
 
 protected:  // the below is not a public API!
 
-	// FProcState should not be copyable since it breeds problems (e.g. one copy could have wait()ed, but another would not know it)
-
-	/** Copy constructor - should not be publicly accessible */
-	FORCEINLINE FProcState(const FProcState& Other)
-		:	ProcessId(Other.ProcessId)
-		,	bIsRunning(Other.bIsRunning)  // assume it is
-		,	bHasBeenWaitedFor(Other.bHasBeenWaitedFor)
-		,	ReturnCode(Other.ReturnCode)
-		,	bFireAndForget(Other.bFireAndForget)
-	{
-		checkf(false, TEXT("FProcState should not be copied"));
-	}
-
-	/** Assignment operator - should not be publicly accessible */
-	FORCEINLINE FProcState& operator=(const FProcState& Other)
-	{
-		checkf(false, TEXT("FProcState should not be copied"));
-		return *this;
-	}
-
-	// -------------------------
-
 	/** Process id */
 	pid_t	ProcessId;
 
 	/** Whether the process has finished or not (cached) */
-	bool	bIsRunning;
+	bool	bIsRunning = true;
 
 	/** Whether the process's return code has been collected */
-	bool	bHasBeenWaitedFor;
+	bool	bHasBeenWaitedFor = false;
 
 	/** Return code of the process (if negative, means that process did not finish gracefully but was killed/crashed*/
-	int32	ReturnCode;
-
-	/** Whether this child is fire-and-forget */
-	bool	bFireAndForget;
+	int32	ReturnCode = -1;
 };
 
 /** FProcHandle can be copied (and thus passed by value). */
@@ -109,7 +78,7 @@ struct FProcHandle
 	  */
 	pid_t				OpenedPid;
 
-	FProcHandle()
+	constexpr FProcHandle()
 	:	ProcInfo(nullptr), OpenedPid(-1)
 	{
 	}
@@ -125,26 +94,26 @@ struct FProcHandle
 	}
 
 	/** Accessors. */
-	FORCEINLINE pid_t Get() const
+	UE_FORCEINLINE_HINT pid_t Get() const
 	{
 		return ProcInfo ? ProcInfo->GetProcessId() : OpenedPid;
 	}
 
 	/** Resets the handle to invalid */
-	FORCEINLINE void Reset()
+	inline void Reset()
 	{
 		ProcInfo = nullptr;
 		OpenedPid = -1;
 	}
 
 	/** Checks the validity of handle */
-	FORCEINLINE bool IsValid() const
+	UE_FORCEINLINE_HINT bool IsValid() const
 	{
 		return ProcInfo != nullptr || OpenedPid != -1;
 	}
 
 	// the below is not part of FProcHandle API and is specific to Unix implementation
-	FORCEINLINE FProcState* GetProcessInfo() const
+	UE_FORCEINLINE_HINT FProcState* GetProcessInfo() const
 	{
 		return ProcInfo;
 	}
@@ -238,8 +207,9 @@ struct CORE_API FMacPlatformProcess : public FApplePlatformProcess
 	static bool CanLaunchURL(const TCHAR* URL);
 	static void LaunchURL(const TCHAR* URL, const TCHAR* Parms, FString* Error);
 	static FString GetGameBundleId();
-	static FProcHandle CreateProc( const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild = nullptr );
-	static FProcHandle CreateProc( const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild, void* PipeStdErrChild );
+	static FProcHandle CreateProc(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild = nullptr);
+	static FProcHandle CreateProc(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild, void* PipeStdErrChild);
+	static TTuple<FProcHandle, UE::HAL::EProcessId> CreateProc(const UE::HAL::FProcessStartInfo& StartInfo);
 	static FProcHandle OpenProcess(uint32 ProcessID);
 	static bool IsProcRunning( FProcHandle & ProcessHandle );
 	static void WaitForProc( FProcHandle & ProcessHandle );
@@ -261,6 +231,21 @@ struct CORE_API FMacPlatformProcess : public FApplePlatformProcess
 	static bool WritePipe(void* WritePipe, const uint8* Data, const int32 DataLength, int32* OutDataLength = nullptr);
 	static bool ExecProcess(const TCHAR* URL, const TCHAR* Params, int32* OutReturnCode, FString* OutStdOut, FString* OutStdErr, const TCHAR* OptionalWorkingDirectory = NULL, bool bShouldEndWithParentProcess = false);
 	static void SetThreadAffinityMask(uint64 AffinityMask);
+	
+	/** Mixin some PosixOS functions */
+	static inline bool IsFirstInstance()
+	{
+		return FPosixOSPlatformProcess::IsFirstInstance();
+	}
+	static void CeaseBeingFirstInstance()
+	{
+		FPosixOSPlatformProcess::CeaseBeingFirstInstance();
+	}
+	static TSharedPtr<IProcessSentinel> CreateProcessSentinelObject()
+	{
+		return FPosixOSPlatformProcess::CreateProcessSentinelObject();
+	}
+	
 
 	// Mac specific
 	static const TCHAR* UserPreferencesDir();
@@ -268,7 +253,7 @@ struct CORE_API FMacPlatformProcess : public FApplePlatformProcess
 
 private:
 
-	static FProcHandle CreateProcInternal(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeStdOutChild, void* PipeStdErrChild, void *PipeStdInChild);
+	static FProcHandle CreateProcInternal(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeStdOutChild, void* PipeStdInChild, void* PipeStdErrChild, bool bInheritHandles);
 };
 
 typedef FMacPlatformProcess FPlatformProcess;

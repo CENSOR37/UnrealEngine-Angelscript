@@ -10,6 +10,7 @@
 #include "LevelInstance/LevelInstanceInterface.h"
 #include "LevelInstance/LevelInstanceSubsystem.h"
 #include "Misc/FileHelper.h"
+#include "Misc/StringOutputDevice.h"
 #include "StaticMeshResources.h"
 #include "Subsystems/UnrealEditorSubsystem.h"
 #include "UObject/UObjectIterator.h"
@@ -27,6 +28,8 @@
 #include "WorldPartition/DataLayer/DataLayerManager.h"
 
 #include "PropertyPermissionList.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(HLODEditorSubsystem)
 
 static TAutoConsoleVariable<bool> CVarHLODInEditorEnabled(
 	TEXT("wp.Editor.HLOD.AllowShowingHLODsInEditor"),

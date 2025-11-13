@@ -266,14 +266,37 @@ namespace Metasound::Engine
 				}
 				const bool bIsDeterministic = SerializationRequiresDeterminism(bIsCooking);
 				FDocumentIDGenerator::FScopeDeterminism DeterminismScope(bIsDeterministic);
-				InMetaSound.UpdateAndRegisterForSerialization(PlatformName);
+
+
+				FMetaSoundAssetCookOptions CookOptions;
+				if (const UMetaSoundSettings* Settings = GetDefault<UMetaSoundSettings>(); ensure(Settings))
+				{
+					CookOptions.bStripUnusedPages = true;
+					CookOptions.PagesToTarget = Settings->GetCookedTargetPageIDs(PlatformName);
+					CookOptions.PageOrder = Settings->GetCookedPageOrder(PlatformName);
+				}
+				
+				InMetaSound.UpdateAndRegisterForSerialization(CookOptions);
 			}
  			else if (FApp::CanEverRenderAudio())
 			{
 				if (UMetasoundEditorGraphBase* MetaSoundGraph = Cast<UMetasoundEditorGraphBase>(InMetaSound.GetGraph()))
 				{
 					// Uses graph flavor of register with frontend to update editor systems/asset editors in case editor is enabled.
-					MetaSoundGraph->RegisterGraphWithFrontend();
+					// Ignore if live auditioning to avoid stopping playback when saving in background.
+					{
+						FMetaSoundAssetRegistrationOptions RegOptions
+						{
+#if WITH_EDITOR
+							.bForceViewSynchronization = false,
+							.bIgnoreIfLiveAuditioning = true,
+#endif // WITH_EDITOR
+							.PageOrder = UMetaSoundSettings::GetPageOrder()
+						};
+
+						MetaSoundGraph->RegisterGraphWithFrontend(&RegOptions);
+					}
+
 					InMetaSound.GetModifyContext().SetForceRefreshViews();
 				}
 			}
@@ -293,7 +316,7 @@ namespace Metasound::Engine
 
 			bool bVersionedAsset = false;
 
-			if (InArchive.IsLoading())
+			if (InArchive.IsLoading() && !InArchive.IsTransacting())
 			{
 				const bool bIsTransacting = InArchive.IsTransacting();
 				TStrongObjectPtr<UMetaSoundBuilderBase> Builder;

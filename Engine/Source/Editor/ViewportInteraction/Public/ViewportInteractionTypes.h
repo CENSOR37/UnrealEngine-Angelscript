@@ -7,11 +7,16 @@
 #include "Engine/EngineBaseTypes.h"
 #include "ViewportInteractionTypes.generated.h"
 
+#define UE_API VIEWPORTINTERACTION_API
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+
 /**
  * Represents a generic action
 */
 USTRUCT( BlueprintType )
-struct VIEWPORTINTERACTION_API FViewportActionKeyInput
+struct UE_DEPRECATED(5.7, "The ViewportInteraction module is being deprecated alongside VR Editor mode.") FViewportActionKeyInput
 {
 	GENERATED_BODY()
 	
@@ -73,7 +78,7 @@ struct VIEWPORTINTERACTION_API FViewportActionKeyInput
 
 /** Methods of dragging objects around in VR */
 UENUM()
-enum class EViewportInteractionDraggingMode : uint8
+enum class UE_DEPRECATED(5.7, "The ViewportInteraction module is being deprecated alongside VR Editor mode.") EViewportInteractionDraggingMode : uint8
 {
 	/** Not dragging right now with this hand */
 	Nothing,
@@ -101,7 +106,7 @@ enum class EViewportInteractionDraggingMode : uint8
 };
 
 /* Directions that a transform handle can face along any given axis */
-enum class ETransformGizmoHandleDirection
+enum class UE_DEPRECATED(5.7, "The ViewportInteraction module is being deprecated alongside VR Editor mode.") ETransformGizmoHandleDirection
 {
 	Negative,
 	Center,
@@ -111,7 +116,7 @@ enum class ETransformGizmoHandleDirection
 
 /** Placement of a handle in pivot space */
 USTRUCT()
-struct VIEWPORTINTERACTION_API FTransformGizmoHandlePlacement
+struct UE_DEPRECATED(5.7, "The ViewportInteraction module is being deprecated alongside VR Editor mode.") FTransformGizmoHandlePlacement
 {
 	GENERATED_BODY()
 
@@ -124,13 +129,18 @@ struct VIEWPORTINTERACTION_API FTransformGizmoHandlePlacement
 	the index (0-2) of the axis where the handle would be facing, or INDEX_NONE for corners or edges.
 	The center axis index is valid for edges, and defines the axis perpendicular to that edge direction,
 	or INDEX_NONE if it's not an edge */
-	void GetCenterHandleCountAndFacingAxisIndex( int32& OutCenterHandleCount, int32& OutFacingAxisIndex, int32& OutCenterAxisIndex ) const;
+	UE_API void GetCenterHandleCountAndFacingAxisIndex( int32& OutCenterHandleCount, int32& OutFacingAxisIndex, int32& OutCenterAxisIndex ) const;
 };
 
 
-enum class ELockedWorldDragMode
+enum class UE_DEPRECATED(5.7, "The ViewportInteraction module is being deprecated alongside VR Editor mode.") ELockedWorldDragMode
 {
 	Unlocked,
 	OnlyRotating,
 	OnlyScaling,
 };
+
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+#undef UE_API

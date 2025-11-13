@@ -8,6 +8,7 @@
 #include "ISourceControlProvider.h"
 #include "ISourceControlModule.h"
 #include "SourceControlHelpers.h"
+#include "SourceControlWindows.h"
 #include "SSourceControlCommon.h"
 #include "SSourceControlChangelistRows.h"
 #include "Modules/ModuleManager.h"
@@ -32,6 +33,8 @@
 #include "Bookmarks/BookmarkScoped.h"
 #include "HAL/IConsoleManager.h"
 #include "Algo/AllOf.h"
+#include "ToolMenu.h"
+#include "ToolMenus.h"
 
 #if SOURCE_CONTROL_WITH_SLATE
 
@@ -242,6 +245,15 @@ void SSourceControlSubmitWidget::Construct(const FArguments& InArgs)
 		.FillWidth(7.0f)
 	);
 
+	HeaderRowWidget->AddColumn(
+		SHeaderRow::Column(SourceControlFileViewColumn::Type::Id())
+		.DefaultLabel(SourceControlFileViewColumn::Type::GetDisplayText())
+		.DefaultTooltip(SourceControlFileViewColumn::Type::GetToolTipText())
+		.SortMode(this, &SSourceControlSubmitWidget::GetColumnSortMode, SourceControlFileViewColumn::Type::Id())
+		.OnSort(this, &SSourceControlSubmitWidget::OnColumnSortModeChanged)
+		.FillWidth(1.0f)
+	);
+
 	TSharedPtr<SVerticalBox> Contents;
 
 	ChildSlot
@@ -259,11 +271,11 @@ void SSourceControlSubmitWidget::Construct(const FArguments& InArgs)
 	.Padding(5)
 	[
 		SNew(STextBlock)
-		.Text(NSLOCTEXT("SourceControl.SubmitPanel", "ChangeListDesc", "Changelist Description"))
+		.Text(NSLOCTEXT("SourceControl.SubmitPanel", "ChangeListDesc", "Description"))
 	];
 
 	Contents->AddSlot()
-	.FillHeight(.5f)
+	.FillHeight(1.f)
 	.Padding(FMargin(5, 0, 5, 5))
 	[
 		SNew(SBox)
@@ -298,14 +310,52 @@ void SSourceControlSubmitWidget::Construct(const FArguments& InArgs)
 		.AutoHeight()
 		.Padding(FMargin(5, 5, 5, 0))
 		[
-			SNew( SBorder)
-			.Visibility(this, &SSourceControlSubmitWidget::IsWarningPanelVisible)
-			.Padding(5)
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
 			[
-				SNew( SErrorText )
-				.ErrorText(ChangeListDescriptionTextCtrl->GetText().IsEmpty() ? 
-					NSLOCTEXT("SourceControl.SubmitPanel", "ChangeListDescWarning", "Changelist description is required to submit") :
-					NSLOCTEXT("SourceControl.SubmitPanel", "Error", "Error!")) // Other errors exist and a better mechanism should be built in to display the right error. 
+				SNew(SBorder)
+				.Visibility_Lambda(
+					[this]()
+					{
+						if (IsWarningPanelVisible() == EVisibility::Visible)
+						{
+							return ChangeListDescriptionTextCtrl->GetText().IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed;
+						}
+						else
+						{
+							return EVisibility::Collapsed;
+						}
+					}
+				)
+				.Padding(5)
+				[
+					SNew(SErrorText)
+					.ErrorText(NSLOCTEXT("SourceControl.SubmitPanel", "ChangeListDescWarning", "Description is required to submit"))
+				]
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(SBorder)
+				.Visibility_Lambda(
+					[this]()
+					{
+						if (IsWarningPanelVisible() == EVisibility::Visible)
+						{
+							return !ChangeListDescriptionTextCtrl->GetText().IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed;
+						}
+						else
+						{
+							return EVisibility::Collapsed;
+						}
+					}
+				)
+				.Padding(5)
+				[
+					SNew(SErrorText)
+					.ErrorText(NSLOCTEXT("SourceControl.SubmitPanel", "ChangeListErrorWarning", "Errors need to be fixed to submit")) // Other errors exist and a better mechanism should be built in to display the right error. 
+				]
 			]
 		];
 	}
@@ -335,6 +385,7 @@ void SSourceControlSubmitWidget::Construct(const FArguments& InArgs)
 					.Image(FAppStyle::GetBrush(ChangelistSuccessIconName))
 				]
 				+SHorizontalBox::Slot()
+				.VAlign(VAlign_Center)
 				[
 					SNew(SMultiLineEditableTextBox)
 					.Text(FText::FromString(ChangelistResultText))
@@ -489,39 +540,70 @@ void SSourceControlSubmitWidget::Construct(const FArguments& InArgs)
 /** Corvus: Called to create a context menu when right-clicking on an item */
 TSharedPtr<SWidget> SSourceControlSubmitWidget::OnCreateContextMenu()
 {
-	FMenuBuilder MenuBuilder(true, NULL);
+	static const FName MenuName = "SourceControl.SubmitContextMenu";
 
-	MenuBuilder.BeginSection("Source Control", NSLOCTEXT("SourceControl.SubmitWindow.Menu", "SourceControlSectionHeader", "Revision Control"));
+	// Register menu
+	UToolMenus* ToolMenus = UToolMenus::Get();
+	if (!ToolMenus->IsMenuRegistered(MenuName))
 	{
-		if (SSourceControlSubmitWidget::CanDiffAgainstDepot())
-		{
-			MenuBuilder.AddMenuEntry(
-				NSLOCTEXT("SourceControl.SubmitWindow.Menu", "DiffAgainstDepot", "Diff Against Depot"),
-				NSLOCTEXT("SourceControl.SubmitWindow.Menu", "DiffAgainstDepotTooltip", "Look at differences between your version of the asset and that in revision control."),
-				FSlateIcon(FAppStyle::GetAppStyleSetName(), "SourceControl.Actions.Diff"),
-				FUIAction(
-					FExecuteAction::CreateSP(this, &SSourceControlSubmitWidget::OnDiffAgainstDepot),
-					FCanExecuteAction::CreateSP(this, &SSourceControlSubmitWidget::CanDiffAgainstDepot)
-				)
-			);
-		}
+		UToolMenu* RegisteredMenu = ToolMenus->RegisterMenu(MenuName);
+		// Add section so it can be used as insert position for menu extensions
+		RegisteredMenu->AddSection("Source Control");
+	}
 
-		if (AllowRevert())
+	// Create context
+	USourceControlSubmitWidgetContext* SourceControlSubmitWidgetContext = NewObject<USourceControlSubmitWidgetContext>();
+	SourceControlSubmitWidgetContext->SubmitWidget = SharedThis(this);
+
+	const auto& SelectedItems = ListView->GetSelectedItems();
+	for (const FChangelistTreeItemPtr& SelectedItem : SelectedItems)
+	{
+		const FFileTreeItem* FileItem = GetFileItem(SelectedItem);
+		if (FileItem != nullptr)
 		{
-			MenuBuilder.AddMenuEntry(
-				NSLOCTEXT("SourceControl.SubmitWindow.Menu", "Revert", "Revert"),
-				NSLOCTEXT("SourceControl.SubmitWindow.Menu", "RevertTooltip", "Revert the selected assets to their original state from revision control."),
-				FSlateIcon(FAppStyle::GetAppStyleSetName(), "SourceControl.Actions.Revert"),
-				FUIAction(
-					FExecuteAction::CreateSP(this, &SSourceControlSubmitWidget::OnRevert),
-					FCanExecuteAction::CreateSP(this, &SSourceControlSubmitWidget::CanRevert)
-				)
-			);
+			USourceControlSubmitWidgetContext::SelectedItem ItemInfo;
+			ItemInfo.FileName = FileItem->GetFileName().ToString();
+
+			SourceControlSubmitWidgetContext->GetSelectedItems().Add(ItemInfo);
 		}
 	}
-	MenuBuilder.EndSection();
 
-	return MenuBuilder.MakeWidget();
+	FToolMenuContext Context;
+	Context.AddObject(SourceControlSubmitWidgetContext);
+
+	// Generate menu
+	UToolMenu* Menu = ToolMenus->GenerateMenu(MenuName, Context);
+
+	FToolMenuSection& Section = *Menu->FindSection("Source Control");
+	if (SSourceControlSubmitWidget::CanDiffAgainstDepot())
+	{
+		Section.AddMenuEntry(
+			NAME_None,
+			NSLOCTEXT("SourceControl.SubmitWindow.Menu", "DiffAgainstDepot", "Diff Against Depot"),
+			NSLOCTEXT("SourceControl.SubmitWindow.Menu", "DiffAgainstDepotTooltip", "Look at differences between your version of the asset and that in revision control."),
+			FSlateIcon(FAppStyle::GetAppStyleSetName(), "SourceControl.Actions.Diff"),
+			FUIAction(
+				FExecuteAction::CreateSP(this, &SSourceControlSubmitWidget::OnDiffAgainstDepot),
+				FCanExecuteAction::CreateSP(this, &SSourceControlSubmitWidget::CanDiffAgainstDepot)
+			)
+		);
+	}
+
+	if (AllowRevert())
+	{
+		Section.AddMenuEntry(
+			NAME_None,
+			NSLOCTEXT("SourceControl.SubmitWindow.Menu", "Revert", "Revert"),
+			NSLOCTEXT("SourceControl.SubmitWindow.Menu", "RevertTooltip", "Revert the selected assets to their original state from revision control."),
+			FSlateIcon(FAppStyle::GetAppStyleSetName(), "SourceControl.Actions.Revert"),
+			FUIAction(
+				FExecuteAction::CreateSP(this, &SSourceControlSubmitWidget::OnRevert),
+				FCanExecuteAction::CreateSP(this, &SSourceControlSubmitWidget::CanRevert)
+			)
+		);
+	}
+
+	return ToolMenus->GenerateWidget(Menu);
 }
 
 bool SSourceControlSubmitWidget::CanDiffAgainstDepot() const
@@ -636,6 +718,10 @@ void SSourceControlSubmitWidget::OnRevert()
 
 	{
 		FBookmarkScoped BookmarkScoped;
+		FScopedSlowTask SlowTaskScoped(1.f, NSLOCTEXT("SourceControl", "RevertAll", "Reverting change(s)..."));
+		SlowTaskScoped.MakeDialog();
+		SlowTaskScoped.EnterProgressFrame(1.f);
+
 		bool bAnyReverted = false;
 		if (PackagesToRevert.Num() > 0)
 		{
@@ -676,7 +762,11 @@ FReply SSourceControlSubmitWidget::OnKeyDown( const FGeometry& MyGeometry, const
 
 void SSourceControlSubmitWidget::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
 {
+	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+
 	ISourceControlModule::Get().Tick();
+
+	FTSTicker::GetCoreTicker().Tick(InDeltaTime);
 }
 
 ECheckBoxState SSourceControlSubmitWidget::GetToggleSelectedState() const
@@ -813,8 +903,7 @@ TSharedRef<ITableRow> SSourceControlSubmitWidget::OnGenerateRowForList(FChangeli
 {
 	return SNew(SFileTableRow, OwnerTable)
 		.TreeItemToVisualize(SubmitItem)
-		.PathFlags((bShowingContentVersePath ? SourceControlFileViewColumn::EPathFlags::ShowingVersePath : SourceControlFileViewColumn::EPathFlags::Default) |
-			SourceControlFileViewColumn::EPathFlags::ShowingPackageName);
+		.PathFlags(bShowingContentVersePath ? SourceControlFileViewColumn::EPathFlags::ShowingVersePath : SourceControlFileViewColumn::EPathFlags::Default);
 }
 
 
@@ -857,8 +946,7 @@ void SSourceControlSubmitWidget::RequestSort()
 void SSourceControlSubmitWidget::SortTree()
 {
 	TFunction<bool(const IFileViewTreeItem&, const IFileViewTreeItem&)> SortPredicate = SourceControlFileViewColumn::GetSortPredicate(
-		SortMode, SortByColumn, (bShowingContentVersePath ? SourceControlFileViewColumn::EPathFlags::ShowingVersePath : SourceControlFileViewColumn::EPathFlags::Default) |
-		SourceControlFileViewColumn::EPathFlags::ShowingPackageName);
+		SortMode, SortByColumn, bShowingContentVersePath ? SourceControlFileViewColumn::EPathFlags::ShowingVersePath : SourceControlFileViewColumn::EPathFlags::Default);
 	if (SortPredicate)
 	{
 		Algo::SortBy(

@@ -343,17 +343,27 @@ public class AndroidPlatform : Platform
 		if (OperatingSystem.IsLinux())
 		{
 			string UserHome = Environment.GetEnvironmentVariable("HOME");
-			string AndroidSdkPath = Path.Combine(UserHome, "Android", "sdk");
+			string AndroidSdkPath = Path.Combine(UserHome, "Android", "Sdk");
 
 			return AndroidSdkPath;
 		}
 		else if (OperatingSystem.IsMacOS())
 		{
-			string BashProfilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Personal), ".bash_profile");
+			string UserProfileDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+			string BashProfilePath = Path.Combine(UserProfileDir, ".zshrc");
 			if (!File.Exists(BashProfilePath))
 			{
-				// Try .bashrc if didn't fine .bash_profile
-				BashProfilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Personal), ".bashrc");
+				// Fallbacks
+				BashProfilePath = Path.Combine(UserProfileDir, ".bashrc");
+				if (!File.Exists(BashProfilePath))
+				{
+					BashProfilePath = Path.Combine(UserProfileDir, ".bash_profile");
+					Logger.LogWarning(".zshrc is missing. Falling back to .bash_profile.");
+				}
+				else
+				{
+					Logger.LogWarning(".zshrc is missing. Falling back to .bashrc.");
+				}
 			}
 			if (File.Exists(BashProfilePath))
 			{
@@ -909,6 +919,16 @@ public class AndroidPlatform : Platform
 		UnrealTargetPlatform TargetPlatform = SC != null ? SC.StageTargetPlatform.PlatformType : Params.ClientTargetPlatforms[0].Type;
 		UnrealTargetConfiguration TargetConfiguration = SC != null ? SC.StageTargetConfigurations[0] : Params.ClientConfigsToBuild[0];
 		bIsShipping = TargetConfiguration == UnrealTargetConfiguration.Shipping;
+
+		if (Params.ProjectTargets.Any(Target => Target.Rules.IsTestTarget))
+		{
+			bEnablePlugin = true;
+			AFSToken = "";
+			bIncludeInShipping = false;
+			bAllowExternalStartInShipping = false;
+
+			return true;
+		}
 
 		ConfigHierarchy Ini = ConfigCache.ReadHierarchy(ConfigHierarchyType.Engine, DirectoryReference.FromFile(RawProjectPath), TargetPlatform);
 		if (!Ini.GetBool("/Script/AndroidFileServerEditor.AndroidFileServerRuntimeSettings", "bEnablePlugin", out bEnablePlugin))
@@ -2327,7 +2347,8 @@ public class AndroidPlatform : Platform
 
 	private static IProcessResult RunAFSCommand(string SerialNumber, string Args, string Input = null, ERunOptions Options = ERunOptions.Default, bool bShouldLogCommand = false)
 	{
-		string AFSExecutable = AndroidExports.GetAFSExecutable(UnrealTargetPlatform.Win64, EpicGames.Core.Log.Logger);
+		string AFSExecutable = AndroidExports.GetAFSExecutable(BuildHostPlatform.Current.Platform, EpicGames.Core.Log.Logger);
+
 		AFSExecutable = Path.Combine(Unreal.EngineDirectory.FullName, "Binaries", "DotNET", "Android", "UnrealAndroidFileTool", AFSExecutable);
 		if (Options.HasFlag(ERunOptions.AllowSpew) || Options.HasFlag(ERunOptions.SpewIsVerbose))
 		{
@@ -2339,7 +2360,7 @@ public class AndroidPlatform : Platform
 
 	private string RunAndLogAFSCommand(ProjectParams Params, string SerialNumber, string Args, out int SuccessCode)
 	{
-		string AFSExecutable = AndroidExports.GetAFSExecutable(UnrealTargetPlatform.Win64, EpicGames.Core.Log.Logger);
+		string AFSExecutable = AndroidExports.GetAFSExecutable(BuildHostPlatform.Current.Platform, EpicGames.Core.Log.Logger);
 		AFSExecutable = Path.Combine(Unreal.EngineDirectory.FullName, "Binaries", "DotNET", "Android", "UnrealAndroidFileTool", AFSExecutable);
 		LastSpewFilename = "";
 		return RunAndLog(CmdEnv, AFSExecutable, GetAFSCommandLine(SerialNumber, Args), out SuccessCode, SpewFilterCallback: new ProcessResult.SpewFilterCallbackType(ADBSpewFilter));
@@ -2561,17 +2582,18 @@ public class AndroidPlatform : Platform
 		}
 	}
 
-	private bool GetDontBundleLibrariesInAPK(ProjectParams Params, DeploymentContext SC, bool bVerbose = false)
+	private bool WasBuiltWithDontBundleLibrariesInAPK(string FinalSOName)
 	{
-		return AndroidExports.GetDontBundleLibrariesInAPK(Params.RawProjectPath, null, SC.StageTargets[0].Receipt.Configuration, SC.Archive, false,
-			true, bVerbose ? Logger : null);
+		// The existence of the Push_..._so.bat file signifies a DontBundleLibrariesInAPK build
+		return File.Exists(Path.Combine(Path.GetDirectoryName(FinalSOName)!, "Push_" + Path.GetFileNameWithoutExtension(FinalSOName) + "_so.bat"));
 	}
 
 	private void DeployAndroidFileServer(ProjectParams Params, DeploymentContext SC, string AFSToken)
 	{
 		ConfigHierarchy Ini = ConfigCache.ReadHierarchy(ConfigHierarchyType.Engine, DirectoryReference.FromFile(Params.RawProjectPath), UnrealTargetPlatform.Android);
 		Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bEnableMaliPerfCounters", out bool bDisablePerfHarden);
-		bool bDontBundleLibrariesInAPK = GetDontBundleLibrariesInAPK(Params, SC, true);
+		IAndroidDeploy Deploy = AndroidExports.CreateDeploymentHandler(Params.RawProjectPath, Params.ForcePackageData);
+		bool bDontBundleLibrariesInAPK = Deploy.GetDontBundleLibrariesInAPK(SC.StageTargets[0].Receipt.Configuration, SC.Archive, true);
 
 		bool bUseCompression;
 		bool bLogFiles;
@@ -2590,8 +2612,7 @@ public class AndroidPlatform : Platform
 			string FinalSOName = GetSOName(Params, SC.StageExecutables[0], DeviceArchitecture);
 
 			// make sure APK is up to date (this is fast if so)
-			var Deploy = AndroidExports.CreateDeploymentHandler(Params.RawProjectPath, Params.ForcePackageData);
-			if (!Params.Prebuilt)
+			if (!Params.Prebuilt && (Params.Build || !Deploy.bFastIterate))
 			{
 				string CookFlavor = SC.FinalCookPlatform.IndexOf("_") > 0 ? SC.FinalCookPlatform.Substring(SC.FinalCookPlatform.IndexOf("_")) : "";
 				string SOName = GetSONameWithoutArchitecture(Params, SC.StageExecutables[0]);
@@ -2651,7 +2672,7 @@ public class AndroidPlatform : Platform
 			bool bNeedAPKInstall = true;
 			bool bFreshInstall = false;
 			bool bFastDeploy = false;
-			if (Params.IterativeDeploy)
+			if (Params.IterativeDeploy && !Deploy.bFromMSBuild)
 			{
 				// Check for apk installed with this package name on the device
 				String InstalledResult = adb.Shell(DeviceName, "pm list packages " + PackageName);
@@ -2699,44 +2720,17 @@ public class AndroidPlatform : Platform
 			// install new APK if needed
 			if (bNeedAPKInstall)
 			{
-				// try reinstall the apk to preserve data
-				int SuccessCode = 0;
-				string InstallCommandline = "install -r " + (bFastDeploy ? "--fastdeploy \"" : "\"") + ApkName + "\"";
-				string InstallOutput = RunAndLogAdbCommand(Params, DeviceName, InstallCommandline, out SuccessCode);
-				int FailureIndex = InstallOutput.IndexOf("Failure");
-				// adb install doesn't always return an error code on failure, and instead prints "Failure", followed by an error code.
-				if (SuccessCode != 0 || FailureIndex != -1)
+				if (!Deploy.bFromMSBuild)
 				{
-					string ErrorMessage = string.Format("Installation of apk '{0}' failed", ApkName);
-					if (FailureIndex != -1)
-					{
-						string FailureString = InstallOutput.Substring(FailureIndex + 7).Trim();
-						if (FailureString != "")
-						{
-							ErrorMessage += ": " + FailureString;
-						}
-					}
-					if (ErrorMessage.Contains("OLDER_SDK"))
-					{
-						Logger.LogError("minSdkVersion is higher than Android version installed on device, possibly due to NDK API Level");
-						throw new AutomationException(ExitCode.Error_AppInstallFailed, ErrorMessage);
-					}
-
-					// try uninstalling an old app with the same identifier.
-					// NOTE: uninstall -k will preserve data/cache.. consider using instead?
-					bFreshInstall = true;
-					SuccessCode = 0;
-					adb.Shell(DeviceName, "pm uninstall " + PackageName);
-
-					// install the apk
-					InstallCommandline = "install \"" + ApkName + "\"";
-					InstallOutput = RunAndLogAdbCommand(Params, DeviceName, InstallCommandline, out SuccessCode);
-					FailureIndex = InstallOutput.IndexOf("Failure");
-
+					// try reinstall the apk to preserve data
+					int SuccessCode = 0;
+					string InstallCommandline = "install -r " + (bFastDeploy ? "--fastdeploy \"" : "\"") + ApkName + "\"";
+					string InstallOutput = RunAndLogAdbCommand(Params, DeviceName, InstallCommandline, out SuccessCode);
+					int FailureIndex = InstallOutput.IndexOf("Failure");
 					// adb install doesn't always return an error code on failure, and instead prints "Failure", followed by an error code.
 					if (SuccessCode != 0 || FailureIndex != -1)
 					{
-						ErrorMessage = string.Format("Installation of apk '{0}' failed", ApkName);
+						string ErrorMessage = string.Format("Installation of apk '{0}' failed", ApkName);
 						if (FailureIndex != -1)
 						{
 							string FailureString = InstallOutput.Substring(FailureIndex + 7).Trim();
@@ -2748,8 +2742,38 @@ public class AndroidPlatform : Platform
 						if (ErrorMessage.Contains("OLDER_SDK"))
 						{
 							Logger.LogError("minSdkVersion is higher than Android version installed on device, possibly due to NDK API Level");
+							throw new AutomationException(ExitCode.Error_AppInstallFailed, ErrorMessage);
 						}
-						throw new AutomationException(ExitCode.Error_AppInstallFailed, ErrorMessage);
+
+						// try uninstalling an old app with the same identifier.
+						// NOTE: uninstall -k will preserve data/cache.. consider using instead?
+						bFreshInstall = true;
+						SuccessCode = 0;
+						adb.Shell(DeviceName, "pm uninstall " + PackageName);
+
+						// install the apk
+						InstallCommandline = "install \"" + ApkName + "\"";
+						InstallOutput = RunAndLogAdbCommand(Params, DeviceName, InstallCommandline, out SuccessCode);
+						FailureIndex = InstallOutput.IndexOf("Failure");
+
+						// adb install doesn't always return an error code on failure, and instead prints "Failure", followed by an error code.
+						if (SuccessCode != 0 || FailureIndex != -1)
+						{
+							ErrorMessage = string.Format("Installation of apk '{0}' failed", ApkName);
+							if (FailureIndex != -1)
+							{
+								string FailureString = InstallOutput.Substring(FailureIndex + 7).Trim();
+								if (FailureString != "")
+								{
+									ErrorMessage += ": " + FailureString;
+								}
+							}
+							if (ErrorMessage.Contains("OLDER_SDK"))
+							{
+								Logger.LogError("minSdkVersion is higher than Android version installed on device, possibly due to NDK API Level");
+							}
+							throw new AutomationException(ExitCode.Error_AppInstallFailed, ErrorMessage);
+						}
 					}
 				}
 
@@ -2847,17 +2871,44 @@ public class AndroidPlatform : Platform
 			RemoteDir = client.Query("^project", true);
 
 			// write new timestamp for APK (do it here since RemoteDir now available)
-			if (bNeedAPKInstall)
+			if (bNeedAPKInstall && !Deploy.bFromMSBuild)
 			{
 				client.FileWriteString("APK: " + APKLastUpdateTime + "\n", "^ext/APKFileStamp.txt");
 			}
 
-			// always update libUnreal.so
-			// TODO potential optimization not to push it every time but compare filestamp instead to check if we need to update it
-			if (bDontBundleLibrariesInAPK)
+			if (bDontBundleLibrariesInAPK && WasBuiltWithDontBundleLibrariesInAPK(FinalSOName))
 			{
 				string FinalSONameStripped = Path.Combine(Path.GetDirectoryName(FinalSOName), Path.GetFileNameWithoutExtension(FinalSOName) + "-stripped" + Path.GetExtension(FinalSOName));
-				client.PushFile(FinalSONameStripped, "^int/libUnreal.so", true);
+
+				long NewTimestamp = ((DateTimeOffset)File.GetLastWriteTimeUtc(FinalSONameStripped)).ToUnixTimeMilliseconds();
+				
+				if (!long.TryParse(client.FileReadString("^int/libUnreal.so.timestamp") ?? "", out long OldTimestamp) || OldTimestamp != NewTimestamp)
+				{
+					Logger.LogInformation("libUnreal.so changed...pushing to device");
+					client.PushFile(FinalSONameStripped, "^int/libUnreal.so");
+					client.FileWriteString(NewTimestamp.ToString(), "^int/libUnreal.so.timestamp");
+				}
+			}
+			else
+			{
+				client.FileDelete("^int/libUnreal.so.timestamp");
+				client.FileDelete("^int/libUnreal.so");
+			}
+
+			if (Deploy.bFromMSBuild)
+			{
+				// terminate server and close AFS connections
+				if (client != null)
+				{
+					client.TerminateServer();
+					client.CloseConnection();
+				}
+				if (client2 != null)
+				{
+					client2.TerminateServer();
+					client2.CloseConnection();
+				}
+				continue;
 			}
 
 			// update the uecommandline.txt
@@ -3197,7 +3248,8 @@ public class AndroidPlatform : Platform
     {
 		ConfigHierarchy Ini = ConfigCache.ReadHierarchy(ConfigHierarchyType.Engine, DirectoryReference.FromFile(Params.RawProjectPath), UnrealTargetPlatform.Android);
 		Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bEnableMaliPerfCounters", out bool bDisablePerfHarden);
-		bool bDontBundleLibrariesInAPK = GetDontBundleLibrariesInAPK(Params, SC, true);
+		IAndroidDeploy Deploy = AndroidExports.CreateDeploymentHandler(Params.RawProjectPath, Params.ForcePackageData);
+		bool bDontBundleLibrariesInAPK = Deploy.GetDontBundleLibrariesInAPK(SC.StageTargets[0].Receipt.Configuration, SC.Archive, true);
 		int AllowOverflowOBBLimit = AllowOverflowOBBFiles(SC);
 
 		foreach (string DeviceName in Params.DeviceNames.Select(DeviceName => GetSerialNumber(DeviceName)))
@@ -3207,8 +3259,7 @@ public class AndroidPlatform : Platform
             string FinalSOName = GetSOName(Params, SC.StageExecutables[0], DeviceArchitecture);
 
             // make sure APK is up to date (this is fast if so)
-            var Deploy = AndroidExports.CreateDeploymentHandler(Params.RawProjectPath, Params.ForcePackageData);
-            if (!Params.Prebuilt)
+            if (!Params.Prebuilt && (Params.Build || !Deploy.bFastIterate))
             {
                 string CookFlavor = SC.FinalCookPlatform.IndexOf("_") > 0 ? SC.FinalCookPlatform.Substring(SC.FinalCookPlatform.IndexOf("_")) : "";
 				string SOName = GetSONameWithoutArchitecture(Params, SC.StageExecutables[0]);
@@ -3244,7 +3295,7 @@ public class AndroidPlatform : Platform
             // determine if APK out of date
             string APKLastUpdateTime = new FileInfo(ApkName).LastWriteTime.ToString();
             bool bNeedAPKInstall = true;
-            if (Params.IterativeDeploy)
+            if (Params.IterativeDeploy && !Deploy.bFromMSBuild)
             {
                 // Check for apk installed with this package name on the device
                 IProcessResult InstalledResult = RunAdbCommand(Params, DeviceName, "shell pm list packages " + PackageName, null, ERunOptions.AppMustExist);
@@ -3276,7 +3327,7 @@ public class AndroidPlatform : Platform
             }
 
             // install new APK if needed
-            if (bNeedAPKInstall)
+            if (bNeedAPKInstall && !Deploy.bFromMSBuild)
             {
                 // try uninstalling an old app with the same identifier.
                 int SuccessCode = 0;
@@ -3317,25 +3368,42 @@ public class AndroidPlatform : Platform
                 }
             }
 
-			if (bDontBundleLibrariesInAPK)
+			if (bDontBundleLibrariesInAPK && WasBuiltWithDontBundleLibrariesInAPK(FinalSOName))
 			{
-				int SuccessCode = 0;
-
 				string FinalSOPathStripped = Path.Combine(Path.GetDirectoryName(FinalSOName), Path.GetFileNameWithoutExtension(FinalSOName) + "-stripped" + Path.GetExtension(FinalSOName));
 				string FinalSOFileNameStripped = Path.GetFileName(FinalSOPathStripped);
-
-				string PushSO = $"push -z lz4 {FinalSOPathStripped} /data/local/tmp/{FinalSOFileNameStripped}";
-				string CopySO = $"shell run-as {PackageName} cp /data/local/tmp/{FinalSOFileNameStripped} ./files/libUnreal.so";
-				string DeleteSO = $"shell rm /data/local/tmp/{FinalSOFileNameStripped}";
-				RunAndLogAdbCommand(Params, DeviceName, PushSO, out SuccessCode);
-				RunAndLogAdbCommand(Params, DeviceName, CopySO, out SuccessCode);
-				RunAndLogAdbCommand(Params, DeviceName, DeleteSO, out SuccessCode);
-
-				if (SuccessCode != 0)
+				
+				long NewTimestamp = ((DateTimeOffset)File.GetLastWriteTimeUtc(FinalSOPathStripped)).ToUnixTimeMilliseconds();
+				
+				if (!long.TryParse(RunAdbCommand(Params, DeviceName, "shell cat ./files/libUnreal.so.timestamp", null, ERunOptions.AppMustExist).Output, out long OldTimestamp) || OldTimestamp != NewTimestamp)
 				{
-					string ErrorMessage = $"Installation of '{PackageName}' failed due to failing to push libUnreal.so outside of {ApkName}";
-					throw new AutomationException(ExitCode.Error_AppInstallFailed, ErrorMessage);
+					int SuccessCode = 0;
+					string PushSO = $"push -z lz4 {FinalSOPathStripped} /data/local/tmp/{FinalSOFileNameStripped}";
+					string CopySO = $"shell run-as {PackageName} cp /data/local/tmp/{FinalSOFileNameStripped} ./files/libUnreal.so";
+					string DeleteSO = $"shell rm /data/local/tmp/{FinalSOFileNameStripped}";
+					RunAndLogAdbCommand(Params, DeviceName, PushSO, out SuccessCode);
+					RunAndLogAdbCommand(Params, DeviceName, CopySO, out SuccessCode);
+					RunAndLogAdbCommand(Params, DeviceName, DeleteSO, out SuccessCode);
+
+					if (SuccessCode != 0)
+					{
+						string ErrorMessage = $"Installation of '{PackageName}' failed due to failing to push libUnreal.so outside of {ApkName}";
+						throw new AutomationException(ExitCode.Error_AppInstallFailed, ErrorMessage);
+					}
+					
+					RunAndLogAdbCommand(Params, DeviceName, $"shell \"echo '{NewTimestamp}' > ./files/libUnreal.so.timestamp\"", out SuccessCode);
 				}
+			}
+			else
+			{
+				int SuccessCode;
+				RunAndLogAdbCommand(Params, DeviceName, "shell rm ./files/libUnreal.so.timestamp", out SuccessCode);
+				RunAndLogAdbCommand(Params, DeviceName, "shell rm ./files/libUnreal.so", out SuccessCode);
+			}
+
+			if (Deploy.bFromMSBuild)
+			{
+				continue;
 			}
 
             // update the uecommandline.txt

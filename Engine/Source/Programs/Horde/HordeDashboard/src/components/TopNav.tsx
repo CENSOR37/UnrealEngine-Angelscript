@@ -14,6 +14,7 @@ import { getHordeTheme } from '../styles/theme';
 import { getHordeStyling } from '../styles/Styles';
 import { ArtifactQueryState, FindArtifactsModal } from './artifacts/ArtifactsSearch';
 import { getHordePlugins, MountType } from 'hordePlugins';
+import { SupportModal } from './SupportModal';
 
 const getStyles = () => {
 
@@ -414,6 +415,7 @@ export const TopNav: React.FC<{ suppressServer?: boolean }> = observer(({ suppre
 
    const [showMenu, setShowMenu] = useState(false);
    const [showVersion, setShowVersion] = useState(false);
+   const [showSupport, setShowSupport] = useState(false);
    const [showPreviewChanges, setShowPreviewChanges] = useState(false);
    const navigate = useNavigate();
    const { projectStore } = useBackend();
@@ -441,14 +443,29 @@ export const TopNav: React.FC<{ suppressServer?: boolean }> = observer(({ suppre
       let serviceItems: IContextualMenuItem[] = [];
 
       // get the plugins which mount into the tools bar
-      const plugins = getHordePlugins().filter(p => p.mount?.type === MountType.TopNav);
+      const plugins = getHordePlugins().filter(p => p.mount?.type === MountType.TopNav || p.mounts?.find(m => m.type === MountType.TopNav));
 
+      // Add plugin topnav mount points
       plugins.forEach(p => {
-         serviceItems.push({
-            key: `admin_plugin_${p.mount!.text}`,
-            text: p.mount!.text,
-            link: p.mount!.route
-         });   
+         if (p.mount) {
+            serviceItems.push({
+               key: `admin_plugin_${p.mount!.text}`,
+               text: p.mount!.text,
+               link: p.mount!.route
+            });      
+         }
+
+         p.mounts?.forEach( m => {
+            if (m.type !== MountType.TopNav) {
+               return;
+            }
+
+            serviceItems.push({
+               key: `admin_plugin_${m.text}`,
+               text: m.text,
+               link: m.route
+            });      
+         })
       })
 
       if (features?.showTests !== false) {
@@ -471,6 +488,12 @@ export const TopNav: React.FC<{ suppressServer?: boolean }> = observer(({ suppre
             navigate(url, { replace: true })
 
          },
+      });
+
+      serviceItems.push({
+         key: "build_health_dashboard",
+         text: "Build Health",
+         link: "/buildhealth"
       });
 
       serviceItems = serviceItems.sort((a, b) => {
@@ -589,14 +612,11 @@ export const TopNav: React.FC<{ suppressServer?: boolean }> = observer(({ suppre
          });
       }
 
-
-      if (features?.showNoticeEditor !== false) {
-         monitoringItems.push({
-            key: "admin_notices",
-            text: "Notices",
-            link: `/notices`
-         });
-      }
+      monitoringItems.push({
+         key: "admin_notices",
+         text: "Notices",
+         link: `/notices`
+      });
 
       if (features?.showPerforceServers !== false) {
          monitoringItems.push({
@@ -681,6 +701,14 @@ export const TopNav: React.FC<{ suppressServer?: boolean }> = observer(({ suppre
          text: "Version",
          onClick: () => { setShowVersion(true) }
       });
+
+      if(dashboard.helpEmail || dashboard.helpSlack){
+         hordeItems.push({
+            key: "support_contacts",
+            text: "Support",
+            onClick: () => { setShowSupport(true) }
+         })
+      }
 
       const style = { ...menuStyles } as Partial<IContextualMenuStyles>;
 
@@ -776,6 +804,7 @@ export const TopNav: React.FC<{ suppressServer?: boolean }> = observer(({ suppre
 
          }} />}
          {showVersion && <VersionModal show={true} onClose={() => { setShowVersion(false) }} />}
+         {showSupport && <SupportModal show={true} onClose={() => {setShowSupport(false) }}/>}
          {showPreviewChanges && <PreviewChangesModal onClose={() => { setShowPreviewChanges(false) }} />}
          <Stack tokens={{ maxWidth: 1440, childrenGap: 0 }} disableShrink={true} styles={{ root: { backgroundColor: hordeTheme.horde.topNavBackground, margin: "auto", width: "100%" } }}>
             <Stack horizontal verticalAlign='center' styles={{ root: { height: "60px" } }} >

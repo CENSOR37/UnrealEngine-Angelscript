@@ -132,6 +132,7 @@ namespace Electra
 				}
 				// Assume we parsed the scheme.
 				Scheme = MoveTemp(Component);
+				Scheme.ToLowerInline();
 				bIsFile = Scheme.Equals(URLComponents::SchemeFile);
 
 				// Does an absolute path ('/') or an authority ('//') follow?
@@ -144,7 +145,7 @@ namespace Electra
 						++it;
 
 						// Check for a third '/' in Windows filenames like "file:///c:/autoexec.bat"
-						if (bIsFile && IsPathSeparator(*it) && it.GetRemainingLength() > 3)
+						if (bIsFile && it.GetRemainingLength() > 3 && IsPathSeparator(*it))
 						{
 							const TCHAR* Next = it.GetRemainder();
 							if (Next[2] == TCHAR(':') && Next[3] == TCHAR('/'))
@@ -183,13 +184,13 @@ namespace Electra
 
 	void FURL_RFC3986::SetScheme(const FString& InNewScheme)
 	{
-		Scheme = InNewScheme;
+		Scheme = InNewScheme.ToLower();
 		bIsFile = Scheme.Equals(URLComponents::SchemeFile);
 		bIsData = Scheme.Equals(URLComponents::SchemeData);
 	}
 	void FURL_RFC3986::SetHost(const FString& InNewHost)
 	{
-		Host = InNewHost;
+		Host = InNewHost.ToLower();
 	}
 	void FURL_RFC3986::SetPort(const FString& InNewPort)
 	{
@@ -337,14 +338,25 @@ namespace Electra
 			ValuePairs[i].FindChar(TCHAR('='), EqPos);
 			FQueryParam qp;
 			bool bOk = true;
-			if (bPerformUrlDecoding)
+			FString k, v;
+			if (EqPos != INDEX_NONE)
 			{
-				bOk = UrlDecode(qp.Name, ValuePairs[i].Mid(0, EqPos)) && UrlDecode(qp.Value, ValuePairs[i].Mid(EqPos+1));
+				k = ValuePairs[i].Mid(0, EqPos);
+				v = ValuePairs[i].Mid(EqPos+1);
 			}
 			else
 			{
-				qp.Name = ValuePairs[i].Mid(0, EqPos);
-				qp.Value = ValuePairs[i].Mid(EqPos+1);
+				k = ValuePairs[i];
+			}
+
+			if (bPerformUrlDecoding)
+			{
+				bOk = UrlDecode(qp.Name, k) && UrlDecode(qp.Value, v);
+			}
+			else
+			{
+				qp.Name = MoveTemp(k);
+				qp.Value = MoveTemp(v);
 			}
 			if (bOk)
 			{
@@ -607,6 +619,7 @@ namespace Electra
 					Port += *it++;
 				}
 			}
+			Host.ToLowerInline();
 		}
 		return true;
 	}
@@ -996,6 +1009,76 @@ namespace Electra
 		}
 	}
 
+
+	bool FURL_RFC3986::MakeRelativePath(FString& OutRelativePath, const FString& InAbsoluteURLToMakeRelativeToThis) const
+	{
+		FURL_RFC3986 Other;
+		if (!Other.Parse(InAbsoluteURLToMakeRelativeToThis))
+		{
+			return false;
+		}
+		// Scheme, user info, host and port have to match.
+		if (!Scheme.Equals(Other.Scheme) || !UserInfo.Equals(Other.UserInfo) || !Host.Equals(Other.Host) || !Port.Equals(Other.Port))
+		{
+			return false;
+		}
+		// Both paths must not end on a slash
+		if (Path.EndsWith(URLComponents::Slash) || Other.Path.EndsWith(URLComponents::Slash))
+		{
+			return false;
+		}
+		// Split the paths into arrays
+		TArray<FString> ThisPaths, OtherPaths;
+		GetPathComponents(ThisPaths, Path);
+		GetPathComponents(OtherPaths, Other.Path);
+		while(ThisPaths.Num() && OtherPaths.Num() && ThisPaths[0].Equals(OtherPaths[0]))
+		{
+			ThisPaths.RemoveAt(0);
+			OtherPaths.RemoveAt(0);
+		}
+
+		auto AssemblePaths = [](const TArray<FString>& InPaths) -> FString
+		{
+			FString p;
+			for(int32 i=0,iMax=InPaths.Num(); i<iMax; ++i)
+			{
+				if (i)
+				{
+					p.Append(URLComponents::Slash);
+				}
+				p.Append(InPaths[i]);
+			}
+			return p;
+		};
+
+		FString RelPath;
+		// If this path is now only the filename, the other is relative to here.
+		if (ThisPaths.Num() == 1)
+		{
+			RelPath = TEXT("./");
+		}
+		else
+		{
+			for(int32 i=1; i<ThisPaths.Num(); ++i)
+			{
+				RelPath.Append(TEXT("../"));
+			}
+		}
+		RelPath.Append(AssemblePaths(OtherPaths));
+
+		if (Other.Query.Len())
+		{
+			RelPath += URLComponents::QuestionMark;
+			RelPath += Other.Query;
+		}
+		if (Other.Fragment.Len())
+		{
+			RelPath += URLComponents::HashTag;
+			UrlEncode(RelPath, Other.Fragment, URLComponents::KeepCharsFragment);
+		}
+		OutRelativePath = MoveTemp(RelPath);
+		return true;
+	}
 
 
 } // namespace Electra

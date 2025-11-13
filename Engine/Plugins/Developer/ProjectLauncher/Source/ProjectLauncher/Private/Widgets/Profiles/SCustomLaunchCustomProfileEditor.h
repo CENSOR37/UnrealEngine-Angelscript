@@ -32,6 +32,7 @@ public:
 	void SetProfile( const ILauncherProfilePtr& Profile );
 	ILauncherProfilePtr GetProfile() const { return CurrentProfile; }
 
+	TSharedRef<SWidget> MakeExtensionsMenu();
 
 	// IScrollableWidget interface
 	virtual FVector2D GetScrollDistance() override;

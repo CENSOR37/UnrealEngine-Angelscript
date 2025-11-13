@@ -2,19 +2,23 @@
 
 #include "LearningAgentsImitationTrainer.h"
 
-#include "LearningAgentsManager.h"
+#include "LearningAgentsCommunicator.h"
 #include "LearningAgentsInteractor.h"
+#include "LearningAgentsManager.h"
+#include "LearningAgentsPolicy.h"
+#include "LearningAgentsRecording.h"
+
 #include "LearningExperience.h"
+#include "LearningExternalTrainer.h"
 #include "LearningLog.h"
 #include "LearningNeuralNetwork.h"
-#include "LearningExternalTrainer.h"
-#include "LearningAgentsCommunicator.h"
-#include "LearningAgentsRecording.h"
-#include "LearningAgentsPolicy.h"
+#include "LearningTrainer.h"
 
 #include "Dom/JsonObject.h"
 #include "HAL/PlatformMisc.h"
 #include "Misc/Paths.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(LearningAgentsImitationTrainer)
 
 TSharedRef<FJsonObject> FLearningAgentsImitationTrainerTrainingSettings::AsJsonConfig() const
 {
@@ -23,17 +27,21 @@ TSharedRef<FJsonObject> FLearningAgentsImitationTrainerTrainingSettings::AsJsonC
 	ConfigObject->SetNumberField(TEXT("IterationNum"), NumberOfIterations);
 	ConfigObject->SetNumberField(TEXT("LearningRate"), LearningRate);
 	ConfigObject->SetNumberField(TEXT("LearningRateDecay"), LearningRateDecay);
+	ConfigObject->SetNumberField(TEXT("LearningRateDecayStepSize"), LearningRateDecayStepSize);
 	ConfigObject->SetNumberField(TEXT("WeightDecay"), WeightDecay);
 	ConfigObject->SetNumberField(TEXT("BatchSize"), BatchSize);
 	ConfigObject->SetNumberField(TEXT("Window"), Window);
 	ConfigObject->SetNumberField(TEXT("ActionRegularizationWeight"), ActionRegularizationWeight);
 	ConfigObject->SetNumberField(TEXT("ActionEntropyWeight"), ActionEntropyWeight);
+	ConfigObject->SetNumberField(TEXT("ObservationNoiseScale"), ObservationNoiseScale);
 	ConfigObject->SetNumberField(TEXT("Seed"), RandomSeed);
-	ConfigObject->SetStringField(TEXT("Device"), UE::Learning::Trainer::GetDeviceString(UE::Learning::Agents::GetTrainingDevice(Device)));
-	ConfigObject->SetBoolField(TEXT("UseTensorBoard"), bUseTensorboard);
 	ConfigObject->SetBoolField(TEXT("SaveSnapshots"), bSaveSnapshots);
-	ConfigObject->SetBoolField(TEXT("UseMLflow"), bUseMLflow);
-	ConfigObject->SetStringField(TEXT("MLflowTrackingUri"), MLflowTrackingUri);
+	ConfigObject->SetNumberField(TEXT("IterationsPerSnapshot"), IterationsPerSnapshot);
+	// Eval
+	ConfigObject->SetBoolField(TEXT("RunEvaluation"), bRunEvaluation);
+	ConfigObject->SetNumberField(TEXT("TrainEvalDatasetSplit"), TrainEvalDatasetSplit);
+	ConfigObject->SetNumberField(TEXT("EvaluationFrequency"), EvaluationFrequency);
+	ConfigObject->SetNumberField(TEXT("BatchCountPerEvaluation"), BatchCountPerEvaluation);
 
 	return ConfigObject;
 }
@@ -170,26 +178,33 @@ void ULearningAgentsImitationTrainer::BeginTraining(
 		return;
 	}
 
-	// Sizes
-
-	const int32 ObservationNum = Interactor->GetObservationVectorSize();
-	const int32 ActionNum = Interactor->GetActionVectorSize();
-
 	// Get Number of Steps
 
 	int32 TotalEpisodeNum = 0;
 	int32 TotalStepNum = 0;
 	for (const FLearningAgentsRecord& Record : Recording->Records)
 	{
-		if (Record.ObservationDimNum != ObservationNum)
+		if (ImitationTrainerSettings.RecordingFilterTag.IsValid() && !Record.Tags.HasTag(ImitationTrainerSettings.RecordingFilterTag))
 		{
-			UE_LOG(LogLearning, Warning, TEXT("%s: Record has wrong dimensionality for observations, got %i, policy expected %i."), *GetName(), Record.ObservationDimNum, ObservationNum);
+			UE_LOG(LogLearning, Log, TEXT("Skipping record %s because its missing tag %s."), *Record.Name, *ImitationTrainerSettings.RecordingFilterTag.ToString());
 			continue;
 		}
 
-		if (Record.ActionDimNum != ActionNum)
+		if (!Recording->Schemas.Contains(Record.SchemaName))
 		{
-			UE_LOG(LogLearning, Warning, TEXT("%s: Record has wrong dimensionality for actions, got %i, policy expected %i."), *GetName(), Record.ActionDimNum, ActionNum);
+			UE_LOG(LogLearning, Error, TEXT("Schema name %s not found in schema list. Is the schema added and are the names correct?"), *Record.SchemaName.ToString());
+			continue;
+		}
+
+		if (!UE::Learning::Trainer::IsObservationSchemaSubsetCompatible(Recording->Schemas[Record.SchemaName].ObservationSchemaJson, Interactor->GetObservationSchema()->ObservationSchema, Interactor->GetObservationSchemaElement().SchemaElement))
+		{
+			UE_LOG(LogLearning, Warning, TEXT("%s: Record has incompatible observation schema."), *GetName());
+			continue;
+		}
+
+		if (!UE::Learning::Trainer::IsActionSchemaSubsetCompatible(Recording->Schemas[Record.SchemaName].ActionSchemaJson, Interactor->GetActionSchema()->ActionSchema, Interactor->GetActionSchemaElement().SchemaElement))
+		{
+			UE_LOG(LogLearning, Warning, TEXT("%s: Record has incompatible action schema."), *GetName());
 			continue;
 		}
 
@@ -202,6 +217,11 @@ void ULearningAgentsImitationTrainer::BeginTraining(
 		UE_LOG(LogLearning, Warning, TEXT("%s: Recording contains no valid training data."), *GetName());
 		return;
 	}
+
+	// Sizes
+
+	const int32 ObservationNum = Interactor->GetObservationVectorSize();
+	const int32 ActionNum = Interactor->GetActionVectorSize();
 
 	// Copy into Flat Arrays
 
@@ -219,16 +239,63 @@ void ULearningAgentsImitationTrainer::BeginTraining(
 	int32 StepIdx = 0;
 	for (const FLearningAgentsRecord& Record : Recording->Records)
 	{
-		if (Record.ObservationDimNum != ObservationNum) { continue; }
-		if (Record.ActionDimNum != ActionNum) { continue; }
+		if (ImitationTrainerSettings.RecordingFilterTag.IsValid() && !Record.Tags.HasTag(ImitationTrainerSettings.RecordingFilterTag))
+		{
+			UE_LOG(LogLearning, Log, TEXT("Skipping record %s because its missing tag %s."), *Record.Name, *ImitationTrainerSettings.RecordingFilterTag.ToString());
+			continue;
+		}
 
-		TLearningArrayView<2, const float> ObservationsView = TLearningArrayView<2, const float>(Record.ObservationData.GetData(), { Record.StepNum, Record.ObservationDimNum });
-		TLearningArrayView<2, const float> ActionsView = TLearningArrayView<2, const float>(Record.ActionData.GetData(), { Record.StepNum, Record.ActionDimNum });
+		if (!Recording->Schemas.Contains(Record.SchemaName))
+		{
+			UE_LOG(LogLearning, Error, TEXT("Schema name %s not found in schema list. Is the schema added and are the names correct?"), *Record.SchemaName.ToString());
+			continue;
+		}
 
-		RecordedEpisodeStarts[EpisodeIdx] = StepIdx;
-		RecordedEpisodeLengths[EpisodeIdx] = Record.StepNum;
-		UE::Learning::Array::Copy(RecordedObservations.Slice(StepIdx, Record.StepNum), ObservationsView);
-		UE::Learning::Array::Copy(RecordedActions.Slice(StepIdx, Record.StepNum), ActionsView);
+		if (Record.ObservationDimNum == ObservationNum && Record.ActionDimNum == ActionNum)
+		{
+			TLearningArrayView<2, const float> ObservationsView = TLearningArrayView<2, const float>(Record.ObservationData.GetData(), { Record.StepNum, Record.ObservationDimNum });
+			TLearningArrayView<2, const float> ActionsView = TLearningArrayView<2, const float>(Record.ActionData.GetData(), { Record.StepNum, Record.ActionDimNum });
+
+			RecordedEpisodeStarts[EpisodeIdx] = StepIdx;
+			RecordedEpisodeLengths[EpisodeIdx] = Record.StepNum;
+			UE::Learning::Array::Copy(RecordedObservations.Slice(StepIdx, Record.StepNum), ObservationsView);
+			UE::Learning::Array::Copy(RecordedActions.Slice(StepIdx, Record.StepNum), ActionsView);
+		}
+		else if (UE::Learning::Trainer::IsObservationSchemaSubsetCompatible(Recording->Schemas[Record.SchemaName].ObservationSchemaJson, Interactor->GetObservationSchema()->ObservationSchema, Interactor->GetObservationSchemaElement().SchemaElement) &&
+			UE::Learning::Trainer::IsActionSchemaSubsetCompatible(Recording->Schemas[Record.SchemaName].ActionSchemaJson, Interactor->GetActionSchema()->ActionSchema, Interactor->GetActionSchemaElement().SchemaElement))
+		{
+			TLearningArrayView<2, const float> ObservationsView = TLearningArrayView<2, const float>(Record.ObservationData.GetData(), { Record.StepNum, Record.ObservationDimNum });
+			TLearningArrayView<2, const float> ActionsView = TLearningArrayView<2, const float>(Record.ActionData.GetData(), { Record.StepNum, Record.ActionDimNum });
+
+			RecordedEpisodeStarts[EpisodeIdx] = StepIdx;
+			RecordedEpisodeLengths[EpisodeIdx] = Record.StepNum;
+
+			TArray<int32> ObservationIndices = UE::Learning::Trainer::ComputeObservationSchemaSubsetIndices(
+				Recording->Schemas[Record.SchemaName].ObservationSchemaJson, Interactor->GetObservationSchema()->ObservationSchema, Interactor->GetObservationSchemaElement().SchemaElement);
+			check(ObservationIndices.Num() == ObservationNum);
+
+			for (int Step = 0; Step < Record.StepNum; Step++)
+			{
+				for (int i = 0; i < ObservationIndices.Num(); i++)
+				{
+					RecordedObservations[StepIdx + Step][i] = ObservationsView[Step][ObservationIndices[i]];
+				}
+			}
+
+			TArray<int32> ActionIndices = UE::Learning::Trainer::ComputeActionSchemaSubsetIndices(
+				Recording->Schemas[Record.SchemaName].ActionSchemaJson, Interactor->GetActionSchema()->ActionSchema, Interactor->GetActionSchemaElement().SchemaElement);
+			check(ActionIndices.Num() == ActionNum);
+
+			for (int Step = 0; Step < Record.StepNum; Step++)
+			{
+				for (int i = 0; i < ActionIndices.Num(); i++)
+				{
+					RecordedActions[StepIdx + Step][i] = ActionsView[Step][ActionIndices[i]];
+				}
+			}
+		}
+		else { continue; }
+
 		EpisodeIdx++;
 		StepIdx += Record.StepNum;
 	}
@@ -412,7 +479,14 @@ TSharedRef<FJsonObject> ULearningAgentsImitationTrainer::CreateTrainerConfig(con
 
 	// Add Imitation Specific Config Entries
 	ConfigObject->SetObjectField(TEXT("BehaviorCloningSettings"), TrainingSettings.AsJsonConfig());
+	ConfigObject->SetObjectField(TEXT("PolicySettings"), Policy->AsJsonConfig());
 	ConfigObject->SetNumberField(TEXT("MemoryStateNum"), Policy->GetMemoryStateSize());
+
+	// Add Training Workflow Config Entries
+	ConfigObject->SetStringField(TEXT("Device"), UE::Learning::Trainer::GetDeviceString(UE::Learning::Agents::GetTrainingDevice(TrainingSettings.Device)));
+	ConfigObject->SetBoolField(TEXT("UseTensorBoard"), TrainingSettings.bUseTensorboard);
+	ConfigObject->SetBoolField(TEXT("UseMLflow"), TrainingSettings.bUseMLflow);
+	ConfigObject->SetStringField(TEXT("MLflowTrackingUri"), TrainingSettings.MLflowTrackingUri);
 
 	return ConfigObject;
 }

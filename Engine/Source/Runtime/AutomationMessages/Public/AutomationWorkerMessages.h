@@ -454,6 +454,10 @@ public:
 	UPROPERTY(EditAnywhere, Category="Message")
 	bool bIsStereo;
 
+	// Track if ScreenShotMetadata was created with Substrate enabled or not
+	UPROPERTY(EditAnywhere, Category="Message")
+	bool bIsSubstrate;
+
 	// Hardware Details
 	UPROPERTY(EditAnywhere, Category="Message")
 	FString Vendor;
@@ -520,6 +524,7 @@ public:
 		: Width(0)
 		, Height(0)
 		, bIsStereo(false)
+		, bIsSubstrate(false)
 		, ResolutionQuality(0.0f)
 		, ViewDistanceQuality(0)
 		, AntiAliasingQuality(0)
@@ -569,6 +574,7 @@ public:
 		Platform = Data.Platform;
 		FeatureLevel = Data.FeatureLevel;
 		bIsStereo = Data.bIsStereo;
+		bIsSubstrate = Data.bIsSubstrate;
 
 		// Hardware Details
 		Vendor = Data.Vendor;
@@ -620,6 +626,11 @@ public:
 		else
 		{
 			Score += 1000;
+		}
+
+		if (bIsSubstrate == OtherMetadata.bIsSubstrate)
+		{
+			Score += 100;
 		}
 
 		if (Vendor == OtherMetadata.Vendor)

@@ -12,11 +12,13 @@ bool FTagValidator::Validate(const FString& InCLDescription, const TArray<FSourc
 	bResult = true;
 	bHasFinished = false;
 
-	FString StringToFind = SubmitToolParameters.GeneralParameters.NewChangelistMessage.Left(SubmitToolParameters.GeneralParameters.NewChangelistMessage.Find(TEXT("{")));
-	if(InCLDescription.StartsWith(StringToFind))
+	for (const FString& StringToFind : SubmitToolParameters.GeneralParameters.ForbiddenDescriptions)
 	{
-		LogFailure(FString::Printf(TEXT("[%s] Please replace the generated description text \"%s\"..."), *GetValidatorName(), *StringToFind));
-		bResult = false;
+		if(InCLDescription.TrimStartAndEnd().StartsWith(StringToFind, ESearchCase::IgnoreCase))
+		{
+			LogFailure(FString::Printf(TEXT("[%s] Please replace the generated description text \"%s\" providing a useful description..."), *GetValidatorName(), *StringToFind));
+			bResult = false;
+		}
 	}
 
 	TArray<FString> DescriptionLines;
@@ -42,7 +44,7 @@ bool FTagValidator::Validate(const FString& InCLDescription, const TArray<FSourc
 		{
 			for (const FTag* tag : InTags)
 			{
-				if (tag->IsEnabled() && tag->Definition.bIsUserValue)
+				if (tag->IsEnabled() && tag->Definition.InputType.Equals("PerforceUser"))
 				{
 					P4UserTags.Emplace(tag);
 				}
@@ -92,7 +94,7 @@ bool FTagValidator::ValidateTag(const FTag* InTag, const TArray<TSharedPtr<FUser
 			bIsTagValid = false;
 		}
 
-		if (InTag->Definition.bIsUserValue)
+		if (InTag->Definition.InputType.Equals("PerforceUser"))
 		{
 			TUniquePtr<FRegexPattern> Pattern = nullptr;
 

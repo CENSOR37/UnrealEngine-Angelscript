@@ -3,6 +3,8 @@
 #include "PoseSearch/PoseSearchHistoryCollectorAnimNodeLibrary.h"
 #include "PoseSearch/AnimNode_PoseSearchHistoryCollector.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PoseSearchHistoryCollectorAnimNodeLibrary)
+
 FPoseSearchHistoryCollectorAnimNodeReference UPoseSearchHistoryCollectorAnimNodeLibrary::ConvertToPoseHistoryNode(const FAnimNodeReference& Node, EAnimNodeReferenceConversionResult& Result)
 {
 	return FAnimNodeReference::ConvertToType<FPoseSearchHistoryCollectorAnimNodeReference>(Node, Result);
@@ -14,6 +16,17 @@ void UPoseSearchHistoryCollectorAnimNodeLibrary::ConvertToPoseHistoryNodePure(co
 	PoseSearchHistoryCollectorNode = ConvertToPoseHistoryNode(Node, ConversionResult);
 	Result = (ConversionResult == EAnimNodeReferenceConversionResult::Succeeded);
 }
+
+
+FPoseHistoryReference UPoseSearchHistoryCollectorAnimNodeLibrary::GetPoseHistoryReference(const FPoseSearchHistoryCollectorAnimNodeReference& Node)
+{
+	if (const FAnimNode_PoseSearchHistoryCollector* PoseSearchHistoryCollectorNodePtr = Node.GetAnimNodePtr<FAnimNode_PoseSearchHistoryCollector>())
+	{
+		return PoseSearchHistoryCollectorNodePtr->GetPoseHistoryReference();
+	}
+	return FPoseHistoryReference();
+}
+
 
 void UPoseSearchHistoryCollectorAnimNodeLibrary::GetPoseHistoryNodeTransformTrajectory(const FPoseSearchHistoryCollectorAnimNodeReference& PoseSearchHistoryCollectorNode, FTransformTrajectory& Trajectory)
 {

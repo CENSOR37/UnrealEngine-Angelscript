@@ -10,6 +10,8 @@
 #include "Tags/ScriptableToolGroupSet.h"
 #include "ScriptableInteractiveTool.generated.h"
 
+#define UE_API SCRIPTABLETOOLSFRAMEWORK_API
+
 class UWorld;
 class UCombinedTransformGizmo;
 class UTransformProxy;
@@ -20,11 +22,13 @@ class FCanvas;
 class FSceneView;
 
 class UPreviewGeometry;
+class UTexture2D;
 
 class UScriptableToolLineSet;
 class UScriptableToolPointSet;
 class UScriptableToolTriangleSet;
 class UUserWidget;
+class SWidget;
 
 UENUM(BlueprintType)
 enum class EToolsFrameworkOutcomePins : uint8
@@ -193,17 +197,17 @@ struct FScriptableToolGizmoOptions
  * to allow Blueprints to access basic 3D rendering functionality, in the context of a specific Tool.
  * The OnScriptRender event is called with an instance of this type.
  */
-UCLASS(Transient)
-class SCRIPTABLETOOLSFRAMEWORK_API UScriptableTool_RenderAPI : public UObject
+UCLASS(MinimalAPI, Transient)
+class UScriptableTool_RenderAPI : public UObject
 {
 	GENERATED_BODY()
 public:
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Render")
-	UPARAM(DisplayName="Render Object") UScriptableTool_RenderAPI* 
+	UE_API UPARAM(DisplayName="Render Object") UScriptableTool_RenderAPI* 
 	DrawLine(FVector Start, FVector End, FLinearColor Color, float Thickness = 1.0, float DepthBias = 0.0f, bool bDepthTested = true);
 
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Render")
-	UPARAM(DisplayName="Render Object") UScriptableTool_RenderAPI* 
+	UE_API UPARAM(DisplayName="Render Object") UScriptableTool_RenderAPI* 
 	DrawRectWidthHeightXY(FTransform Transform, double Width, double Height, FLinearColor Color, float LineThickness = 1.0, float DepthBias = 0.0f, bool bDepthTested = true, bool bCentered = true);
 
 
@@ -222,21 +226,21 @@ protected:
  * to allow Blueprints to access basic 2D rendering functionality, in the context of a specific Tool.
  * The OnScriptDrawHUD event is called with an instance of this type.
  */
-UCLASS(Transient)
-class SCRIPTABLETOOLSFRAMEWORK_API UScriptableTool_HUDAPI : public UObject
+UCLASS(MinimalAPI, Transient)
+class UScriptableTool_HUDAPI : public UObject
 {
 	GENERATED_BODY()
 public:
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|DrawHUD", Meta = (Color = "(R=1.0,G=1.0,B=1.0,A=1.0)"))
-	UPARAM(DisplayName="HUD Object") UScriptableTool_HUDAPI* 
+	UE_API UPARAM(DisplayName="HUD Object") UScriptableTool_HUDAPI* 
 	DrawTextAtLocation(FVector Location, FString String, FLinearColor Color, bool bCentered, float ShiftRowsY);
 
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|DrawHUD", Meta = (Color = "(R=1.0,G=1.0,B=1.0,A=1.0)"))
-	UPARAM(DisplayName="HUD Object") UScriptableTool_HUDAPI* 
+	UE_API UPARAM(DisplayName="HUD Object") UScriptableTool_HUDAPI* 
 	DrawTextArrayAtLocation(FVector Location, TArray<FString> Strings, FLinearColor Color, bool bCentered, float ShiftRowsY);
 
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|DrawHUD")
-	UPARAM(DisplayName="HUD Object") UScriptableTool_HUDAPI* 
+	UE_API UPARAM(DisplayName="HUD Object") UScriptableTool_HUDAPI* 
 	GetCanvasLocation(FVector Location, FVector2D& CanvasLocation );
 
 
@@ -267,17 +271,25 @@ protected:
  * Note, however, that this Property Set mechanism completely optional, a Tool builder is free to use any
  * method whatsoever to store/modify Tool settings.
  */
-UCLASS(Transient, Blueprintable)
-class SCRIPTABLETOOLSFRAMEWORK_API UScriptableInteractiveToolPropertySet : public UInteractiveToolPropertySet
+UCLASS(MinimalAPI, Transient, Blueprintable)
+class UScriptableInteractiveToolPropertySet : public UInteractiveToolPropertySet
 {
 	GENERATED_BODY()
 
 	/** Access the Tool that owns this PropertySet */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool", Meta = (ExpandEnumAsExecs = "Outcome"))
-	UScriptableInteractiveTool* GetOwningTool(
+	UE_API UScriptableInteractiveTool* GetOwningTool(
 		EToolsFrameworkOutcomePins& Outcome);
 
-	virtual UWorld* GetWorld() const override;	// must implement this for WorldContextObject dependent BP functions to show.
+	/** Toggle whether or not the named property should be displayed as a readonly field in the tool's details view. */
+	UFUNCTION(BlueprintCallable, Category = "ScriptableTool")
+	UE_API UPARAM(DisplayName = "Property Set") UScriptableInteractiveToolPropertySet* SetPropertyAsReadOnly(FString PropertyName, bool bReadOnly);
+
+	/** Toggle whether or not the named property should be displayed at all as a field in the tool's details view. */
+	UFUNCTION(BlueprintCallable, Category = "ScriptableTool")
+	UE_API UPARAM(DisplayName = "Property Set") UScriptableInteractiveToolPropertySet* SetPropertyAsHidden(FString PropertyName, bool bHidden);
+
+	UE_API virtual UWorld* GetWorld() const override;	// must implement this for WorldContextObject dependent BP functions to show.
 
 protected:
 	TWeakObjectPtr<UScriptableInteractiveTool> ParentTool;
@@ -301,8 +313,8 @@ DECLARE_DYNAMIC_DELEGATE_ThreeParams(FToolObjectPropertyModifiedDelegate, UScrip
  * UScriptableInteractiveTool is an extension of UInteractiveTool that allows the Tool functionality to be 
  * defined via Blueprints. 
  */
-UCLASS(Transient, Blueprintable)
-class SCRIPTABLETOOLSFRAMEWORK_API UScriptableInteractiveTool : public UInteractiveTool
+UCLASS(MinimalAPI, Transient, Blueprintable)
+class UScriptableInteractiveTool : public UInteractiveTool
 {
 	GENERATED_BODY()
 public:
@@ -331,9 +343,13 @@ public:
 	 * So for example if the Tool BP is in a plugin named MyCustomTools, the icon must be in 
 	 *      MyProject/Plugins/MyCustomTools/Content/<SubFolders>/MyToolIcon.png,
 	 * and the relative path to use here would be <SubFolders>/MyToolIcon.png
-	 */ 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Scriptable Tool Settings", meta = (DisplayName = "Custom Icon Path"))
+	 */
+	UE_DEPRECATED(5.7, "Use ToolIconTexture instead.")
+	UPROPERTY(meta = (DisplayName = "Custom Icon Path", DeprecatedProperty, DeprecationMessage="Use ToolIconTexture instead."))
 	FString CustomIconPath;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Scriptable Tool Settings", meta = (DisplayName = "Tool Icon"))
+	TObjectPtr<UTexture2D> ToolIconTexture;
 
 	/** A generic flag to indicate whether this Tool should be shown in the UE Editor. This may be interpreted in different ways */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Scriptable Tool Settings", meta=(DisplayName="Visible in Editor"))
@@ -350,13 +366,13 @@ public:
 		                                                                                       EditCondition = "ToolStartupRequirements==EScriptableToolStartupRequirements::Custom",
 																							   EditConditionHides,
 																					           MustImplement = "/Script/ScriptableToolsFramework.CustomScriptableToolBuilderBaseInterface"))
-	TSubclassOf<UCustomScriptableToolBuilder> CustomToolBuilderClass = nullptr;
+	TSubclassOf<UCustomScriptableToolBuilder> CustomToolBuilderClass;
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Scriptable Tool Settings", meta = (DisplayName = "Tool Builder Class",
 		                                                                                       EditCondition = "ToolStartupRequirements==EScriptableToolStartupRequirements::ToolTarget",
 		                                                                                       EditConditionHides,
 		                                                                                       MustImplement="/Script/ScriptableToolsFramework.CustomScriptableToolBuilderBaseInterface"))
-	TSubclassOf<UToolTargetScriptableToolBuilder> ToolTargetToolBuilderClass = nullptr;
+	TSubclassOf<UToolTargetScriptableToolBuilder> ToolTargetToolBuilderClass;
 
 
 
@@ -365,9 +381,9 @@ public:
 	 * Property Sets, creating Gizmos, etc
 	 */
 	UFUNCTION(BlueprintImplementableEvent, Category = "ScriptableTool|Events")
-	void OnScriptSetup();
+	UE_API void OnScriptSetup();
 
-	virtual void Setup() override;
+	UE_API virtual void Setup() override;
 
 
 	/**
@@ -375,9 +391,9 @@ public:
 	 * Implement per-frame processing here.
 	 */
 	UFUNCTION(BlueprintImplementableEvent, Category = "ScriptableTool|Events")
-	void OnScriptTick(float DeltaTime);
+	UE_API void OnScriptTick(float DeltaTime);
 
-	virtual void OnTick(float DeltaTime) override;
+	UE_API virtual void OnTick(float DeltaTime) override;
 
 
 	/**
@@ -385,13 +401,13 @@ public:
 	 * true when it is valid for the Tool Accept button to be active. Defaults to always true.
 	 */
 	UFUNCTION(BlueprintNativeEvent, Category = "ScriptableTool|Events")
-	bool OnScriptCanAccept() const;
+	UE_API bool OnScriptCanAccept() const;
 
-	bool OnScriptCanAccept_Implementation() const;
+	UE_API bool OnScriptCanAccept_Implementation() const;
 
-	virtual bool HasAccept() const override;
-	virtual bool HasCancel() const override;
-	virtual bool CanAccept() const override;
+	UE_API virtual bool HasAccept() const override;
+	UE_API virtual bool HasCancel() const override;
+	UE_API virtual bool CanAccept() const override;
 
 
 
@@ -405,9 +421,9 @@ public:
 	 * Tool Shutdown cannot be interrupted/aborted
 	 */
 	UFUNCTION(BlueprintImplementableEvent, Category = "ScriptableTool|Events")
-	void OnScriptShutdown(EToolShutdownType ShutdownType);
+	UE_API void OnScriptShutdown(EToolShutdownType ShutdownType);
 
-	virtual void Shutdown(EToolShutdownType ShutdownType) override;
+	UE_API virtual void Shutdown(EToolShutdownType ShutdownType) override;
 
 	/**
 	 * Request that the active Tool be shut down. The Tool can post this to shut itself down (eg in a Tool where
@@ -415,7 +431,7 @@ public:
 	 * @param bAccept if this is an Accept/Cancel Tool, Accept it, otherwise Cancel. Ignored for Complete-type Tools.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool", Meta = (Identifier="Settings"))
-	void RequestToolShutdown(
+	UE_API void RequestToolShutdown(
 		bool bAccept,
 		bool bShowUserPopupMessage,
 		FText UserMessage);
@@ -423,11 +439,11 @@ public:
 
 
 protected:
-	virtual void PostInitProperties() override;
+	UE_API virtual void PostInitProperties() override;
 
 
 	// return instance of custom tool builder. Should only be called on CDO.
-	virtual UBaseScriptableToolBuilder* GetNewCustomToolBuilderInstance(UObject* Outer);
+	UE_API virtual UBaseScriptableToolBuilder* GetNewCustomToolBuilderInstance(UObject* Outer);
 	friend class UScriptableToolSet;
 
 
@@ -436,22 +452,22 @@ protected:
 	TWeakObjectPtr<UWorld> TargetWorld;
 
 public:
-	virtual UWorld* GetWorld() const override;		// must implement this for WorldContextObject dependent BP functions to show.
+	UE_API virtual UWorld* GetWorld() const override;		// must implement this for WorldContextObject dependent BP functions to show.
 	
-	virtual void SetTargetWorld(UWorld* World);		// needs to be accessible to ToolBuilder
+	UE_API virtual void SetTargetWorld(UWorld* World);		// needs to be accessible to ToolBuilder
 
 	/**
 	 * Access the World this Tool is currently operating on.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool")
-	UWorld* GetToolWorld();
+	UE_API UWorld* GetToolWorld();
 
 
 	//
 	// Render and DrawHUD support
 	//
 public:
-	virtual void Render(IToolsContextRenderAPI* RenderAPI) override;
+	UE_API virtual void Render(IToolsContextRenderAPI* RenderAPI) override;
 
 	/**
 	 * OnScriptRender is called every frame. Use the RenderAPI object to draw
@@ -459,9 +475,9 @@ public:
 	 * is not very efficient but is useful for basic Tool visualization/feedback.
 	 */
 	UFUNCTION(BlueprintImplementableEvent, Category = "ScriptableTool|Events")
-	void OnScriptRender( UPARAM(DisplayName="Render Object") UScriptableTool_RenderAPI* RenderAPI);
+	UE_API void OnScriptRender( UPARAM(DisplayName="Render Object") UScriptableTool_RenderAPI* RenderAPI);
 
-	virtual void DrawHUD(FCanvas* Canvas, IToolsContextRenderAPI* RenderAPI) override;
+	UE_API virtual void DrawHUD(FCanvas* Canvas, IToolsContextRenderAPI* RenderAPI) override;
 
 	/**
 	 * OnScriptDrawHUD is called every frame. Use the DrawHUDAPI to draw various
@@ -469,7 +485,7 @@ public:
 	 * is useful for basic Tool visualization/feedback.
 	 */
 	UFUNCTION(BlueprintImplementableEvent, Category = "ScriptableTool|Events")
-	void OnScriptDrawHUD( UPARAM(DisplayName="HUD Object") UScriptableTool_HUDAPI* DrawHUDAPI);
+	UE_API void OnScriptDrawHUD( UPARAM(DisplayName="HUD Object") UScriptableTool_HUDAPI* DrawHUDAPI);
 
 
 protected:
@@ -491,7 +507,7 @@ public:
 	 * Multiple Property Sets of the same Type can be attached to a Tool, but each must have a unique Identifier.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|PropertySets", Meta = (ExpandEnumAsExecs = "Outcome", Identifier="Settings"))
-	UPARAM(DisplayName="New Property Set") UScriptableInteractiveToolPropertySet* 
+	UE_API UPARAM(DisplayName="New Property Set") UScriptableInteractiveToolPropertySet* 
 	AddPropertySetOfType(
 		TSubclassOf<UScriptableInteractiveToolPropertySet> PropertySetType,
 		FString Identifier,
@@ -502,7 +518,7 @@ public:
 	 * Unless the Property Set absolutely needs to stop existing, it is likely preferable to use SetPropertySetVisibleByName() to simply hide it.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|PropertySets", Meta = (ExpandEnumAsExecs = "Outcome", Identifier="Settings"))
-	void RemovePropertySetByName(
+	UE_API void RemovePropertySetByName(
 		FString Identifier,
 		EToolsFrameworkOutcomePins& Outcome);
 
@@ -510,7 +526,7 @@ public:
 	 * Set the visibility of a Property Set that is paired with the given unique Identifier.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|PropertySets", Meta = (Identifier="Settings"))
-	void SetPropertySetVisibleByName(
+	UE_API void SetPropertySetVisibleByName(
 		FString Identifier,
 		bool bVisible);
 
@@ -521,7 +537,7 @@ public:
 	 * Currently these changes cannot be detected automatically, necessitating this function.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|PropertySets", Meta = (Identifier="Settings"))
-	void ForcePropertySetUpdateByName(
+	UE_API void ForcePropertySetUpdateByName(
 		FString Identifier);
 
 	/**
@@ -530,7 +546,7 @@ public:
 	 * in the same Engine session (ie in a previous invocation of the Tool, or another Tool that uses the same Property Set)
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|PropertySets", Meta = (Identifier="Settings"))
-	UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* RestorePropertySetSettings(
+	UE_API UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* RestorePropertySetSettings(
 		UScriptableInteractiveToolPropertySet* PropertySet,
 		FString SaveKey);
 
@@ -539,7 +555,7 @@ public:
 	 * These saved values can be restored in future Tool invocations based on the SaveKey.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|PropertySets", Meta = (Identifier="Settings"))
-	UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* SavePropertySetSettings(
+	UE_API UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* SavePropertySetSettings(
 		UScriptableInteractiveToolPropertySet* PropertySet,
 		FString SaveKey);
 
@@ -556,7 +572,7 @@ public:
 	 * @param OnModified this delegate will be called if the Property value changes.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|PropertySets")
-	UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* WatchFloatProperty(
+	UE_API UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* WatchFloatProperty(
 		UScriptableInteractiveToolPropertySet* PropertySet,
 		FString PropertyName,
 		const FToolFloatPropertyModifiedDelegate& OnModified );
@@ -568,7 +584,7 @@ public:
 	 * @param OnModified this delegate will be called if the Property value changes.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|PropertySets")
-	UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* WatchIntProperty(
+	UE_API UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* WatchIntProperty(
 		UScriptableInteractiveToolPropertySet* PropertySet,
 		FString PropertyName,
 		const FToolIntPropertyModifiedDelegate& OnModified );
@@ -580,7 +596,7 @@ public:
 	 * @param OnModified this delegate will be called if the Property value changes.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|PropertySets")
-	UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* WatchBoolProperty(
+	UE_API UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* WatchBoolProperty(
 		UScriptableInteractiveToolPropertySet* PropertySet,
 		FString PropertyName,
 		const FToolBoolPropertyModifiedDelegate& OnModified );
@@ -593,7 +609,7 @@ public:
 	 * @param OnModified this delegate will be called if the Property value changes.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|PropertySets")
-	UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* WatchEnumProperty(
+	UE_API UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* WatchEnumProperty(
 		UScriptableInteractiveToolPropertySet* PropertySet,
 		FString PropertyName,
 		const FToolEnumPropertyModifiedDelegate& OnModified );
@@ -605,7 +621,7 @@ public:
 	 * @param OnModified this delegate will be called if the Property value changes.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|PropertySets")
-	UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* WatchStringProperty(
+	UE_API UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* WatchStringProperty(
 		UScriptableInteractiveToolPropertySet* PropertySet,
 		FString PropertyName,
 		const FToolStringPropertyModifiedDelegate& OnModified );
@@ -617,7 +633,7 @@ public:
 	 * @param OnModified this delegate will be called if the Property value changes.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|PropertySets")
-	UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* WatchNameProperty(
+	UE_API UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* WatchNameProperty(
 		UScriptableInteractiveToolPropertySet* PropertySet,
 		FString PropertyName,
 		const FToolFNamePropertyModifiedDelegate& OnModified );
@@ -629,7 +645,7 @@ public:
 	 * @param OnModified this delegate will be called if the Property value changes.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|PropertySets")
-	UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* WatchObjectProperty(
+	UE_API UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* WatchObjectProperty(
 		UScriptableInteractiveToolPropertySet* PropertySet,
 		FString PropertyName,
 		const FToolObjectPropertyModifiedDelegate& OnModified );
@@ -647,7 +663,7 @@ public:
 	 * @param OnModified this delegate will be called if the Property value changes.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|PropertySets")
-	UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* WatchProperty(
+	UE_API UPARAM(DisplayName="Property Set") UScriptableInteractiveToolPropertySet* WatchProperty(
 		UScriptableInteractiveToolPropertySet* PropertySet,
 		FString PropertyName,
 		const FToolPropertyModifiedDelegate& OnModified );
@@ -700,7 +716,7 @@ public:
 	 * automatically destroyed when the Tool exits
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Gizmos", Meta = (ExpandEnumAsExecs = "Outcome", Identifier="Gizmo1"))
-	void CreateTRSGizmo(
+	UE_API void CreateTRSGizmo(
 		FString Identifier,
 		FTransform InitialTransform,
 		FScriptableToolGizmoOptions GizmoOptions,
@@ -710,7 +726,7 @@ public:
 	 * Destroy a created Gizmo by name Identifier
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Gizmos", Meta = (ExpandEnumAsExecs = "Outcome", Identifier="Gizmo1"))
-	void DestroyTRSGizmo(
+	UE_API void DestroyTRSGizmo(
 		FString Identifier,
 		EToolsFrameworkOutcomePins& Outcome);
 
@@ -718,7 +734,7 @@ public:
 	 * Set an existing Gizmo visible/hidden based on its name Identifier
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Gizmos", Meta = (Identifier="Gizmo1") )
-	void SetGizmoVisible(
+	UE_API void SetGizmoVisible(
 		FString Identifier,
 		bool bVisible);
 
@@ -727,7 +743,7 @@ public:
 	 * @param bUndoable if true, this transform change will be transacted into the undo/redo history, ie undoable
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Gizmos", Meta = (Identifier="Gizmo1") )
-	void SetGizmoTransform(
+	UE_API void SetGizmoTransform(
 		FString Identifier,
 		FTransform NewTransform,
 		bool bUndoable );
@@ -736,7 +752,7 @@ public:
 	 * Get the current Transform on the Gizmo specified by the name Identifier
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Gizmos", Meta = (Identifier="Gizmo1") )
-	UPARAM(DisplayName="Transform") FTransform 
+	UE_API UPARAM(DisplayName="Transform") FTransform 
 	GetGizmoTransform( FString Identifier);
 
 	/**
@@ -744,7 +760,7 @@ public:
 	 * The GizmoIdentifier can be used to disambiguate multiple active Gizmos.
 	 */
 	UFUNCTION(BlueprintImplementableEvent, Category = "ScriptableTool|Events")
-	void OnGizmoTransformChanged(const FString& GizmoIdentifier, FTransform NewTransform);
+	UE_API void OnGizmoTransformChanged(const FString& GizmoIdentifier, FTransform NewTransform);
 
 	/**
 	 * The OnGizmoTransformStateChange event fires whenever the user start/ends a Gizmo transform, or when an Undo/Redo event occurs.
@@ -752,7 +768,7 @@ public:
 	 * The GizmoIdentifier can be used to disambiguate multiple active Gizmos.
 	 */
 	UFUNCTION(BlueprintImplementableEvent, Category = "ScriptableTool|Events")
-	void OnGizmoTransformStateChange(const FString& GizmoIdentifier, FTransform CurrentTransform, EScriptableToolGizmoStateChangeType ChangeType);
+	UE_API void OnGizmoTransformStateChange(const FString& GizmoIdentifier, FTransform CurrentTransform, EScriptableToolGizmoStateChangeType ChangeType);
 
 
 protected:
@@ -760,8 +776,8 @@ protected:
 	UPROPERTY(Transient, DuplicateTransient, NonTransactional, SkipSerialization)
 	TMap<FString, TObjectPtr<UCombinedTransformGizmo>> Gizmos;
 
-	virtual void OnGizmoTransformChanged_Handler(FString GizmoIdentifier, FTransform NewTransform);
-	virtual void OnGizmoTransformStateChange_Handler(FString GizmoIdentifier, FTransform CurrentTransform, EScriptableToolGizmoStateChangeType ChangeType);
+	UE_API virtual void OnGizmoTransformChanged_Handler(FString GizmoIdentifier, FTransform NewTransform);
+	UE_API virtual void OnGizmoTransformStateChange_Handler(FString GizmoIdentifier, FTransform CurrentTransform, EScriptableToolGizmoStateChangeType ChangeType);
 
 
 
@@ -774,26 +790,26 @@ public:
 	 * @param bHighlighted if true, the message is emitted as a Warning, otherwise as a Log (normal)
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Messaging")
-	void AddLogMessage( FText Message, bool bHighlighted = false );
+	UE_API void AddLogMessage( FText Message, bool bHighlighted = false );
 
 	/**
 	 * Display a short Help message for the user, ie to guide them in Tool usage.
 	 * In the UE5 Editor this message appears in the bottom bar of the window.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Messaging")
-	void DisplayUserHelpMessage( FText Message );
+	UE_API void DisplayUserHelpMessage( FText Message );
 
 	/**
 	 * Display a Warning message to the user, ie to indicate a problem/issue occurred. 
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Messaging")
-	void DisplayUserWarningMessage( FText Message );
+	UE_API void DisplayUserWarningMessage( FText Message );
 
 	/**
 	 * Clear any active message shown via DisplayUserHelpMessage and/or DisplayUserWarningMessage
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Messaging")
-	void ClearUserMessages( bool bHelpMessage = true, bool bWarningMessage = true );
+	UE_API void ClearUserMessages( bool bHelpMessage = true, bool bWarningMessage = true );
 
 
 public:
@@ -806,10 +822,10 @@ public:
 
 	// Tool Targets API
 
-	void SetTargets(TArray<TObjectPtr<UToolTarget>> TargetsIn);
+	UE_API void SetTargets(TArray<TObjectPtr<UToolTarget>> TargetsIn);
 
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|ToolTargets")
-	UPARAM(DisplayName = "Targets") TArray<UToolTarget*> GetToolTargets() const;
+	UE_API UPARAM(DisplayName = "Targets") TArray<UToolTarget*> GetToolTargets() const;
 
 protected:
 
@@ -822,11 +838,18 @@ public:
 	// Drawing API
 
 	/**
+	 * Return the actor that owns any line, point and triangle sets added to this tool.
+	 * @return A reference to the actor object that owns drawable geometry sets.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Drawing")
+	UE_API AActor* GetDrawableGeometryActor() const;
+
+	/**
 	 * Retrieve the default line set object for the tool, used for drawing persistent line objects in the scene.
 	 * @return A reference to the tool's default line set object
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Drawing")
-	UScriptableToolLineSet* GetDefaultLineSet() const;
+	UE_API UScriptableToolLineSet* GetDefaultLineSet() const;
 
 	/**
 	 * Create and return a new, independent line set, used for drawing persistent line objects in the scene.
@@ -834,14 +857,14 @@ public:
 	 * @return A reference to a new line set object
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Drawing")
-	UScriptableToolLineSet* AddLineSet();
+	UE_API UScriptableToolLineSet* AddLineSet();
 
 	/**
 	 * Retrieve the default point set object for the tool, used for drawing persistent point objects in the scene.
 	 * @return A reference to the tool's default point set object
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Drawing")
-	UScriptableToolPointSet* GetDefaultPointSet() const;
+	UE_API UScriptableToolPointSet* GetDefaultPointSet() const;
 
 	/**
 	 * Create and return a new, independent point set, used for drawing persistent point objects in the scene.
@@ -849,14 +872,14 @@ public:
 	 * @return A reference to a new point set object
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Drawing")
-	UScriptableToolPointSet* AddPointSet();
+	UE_API UScriptableToolPointSet* AddPointSet();
 
 	/**
 	 * Retrieve the default triangle set object for the tool, used for drawing persistent triangle and quad objects in the scene.
 	 * @return A reference to the tool's default triangle set object
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Drawing")
-	UScriptableToolTriangleSet* GetDefaultTriangleSet() const;
+	UE_API UScriptableToolTriangleSet* GetDefaultTriangleSet() const;
 
 	/**
 	 * Create and return a new, independent triangle set, used for drawing persistent triangle and quad objects in the scene.
@@ -864,7 +887,7 @@ public:
 	 * @return A reference to a new triangle set object
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Drawing")
-	UScriptableToolTriangleSet* AddTriangleSet();
+	UE_API UScriptableToolTriangleSet* AddTriangleSet();
 
 protected:
 	UPROPERTY(Transient, DuplicateTransient, NonTransactional, SkipSerialization)
@@ -891,38 +914,71 @@ protected:
 
 public:
 
+	// Tool Panel Widget API
+
+	/**
+	 * Set a UUserWidget to display at the head of the Scriptable Tool panel details view.
+	 * Will only take effect when set during OnScriptSetup.
+	 * @param Widget The UUserWidget to set.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Widgets")
+	UE_API void SetToolPanelToolHeaderWidget(UUserWidget* Widget);
+	
+	/**
+	 * Retrieve an SWidget reference from the Scriptable Tool panel details view
+	 * header widget.
+	 * @return A reference to an SWidget
+	 */
+	UE_API TSharedRef<SWidget> GetToolPanelToolHeaderWidget() const;
+
+private:
+
+	UPROPERTY(Transient)
+	TObjectPtr<UUserWidget> ToolPanelToolHeaderWidget;
+
+public:
+	
 	// Widget Overlay API
 
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Widgets")
-	void SetOverlayWidget(UUserWidget* Widget, bool bMakeDraggable=true);
+	UE_API void SetOverlayWidget(UUserWidget* Widget, bool bMakeDraggable=true);
 
 	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Widgets")
-	void ClearOverlayWidget();
+	UE_API void ClearOverlayWidget();
 
 	// Tool Tagging Support
 
 
 	UPROPERTY(EditAnywhere, Transient, Category = "Scriptable Tool Settings")
 	FScriptableToolGroupSet GroupTags;
+
+public:
+
+	// Viewport Focus API
+
+	UFUNCTION(BlueprintCallable, Category = "ScriptableTool|Viewport")
+	UE_API void SetFocusInViewport();
 };
 
 
-UCLASS(meta = (ScriptName = "ScriptableTools_Util"))
-class SCRIPTABLETOOLSFRAMEWORK_API UScriptableToolsUtilityLibrary : public UBlueprintFunctionLibrary
+UCLASS(MinimalAPI, meta = (ScriptName = "ScriptableTools_Util"))
+class UScriptableToolsUtilityLibrary : public UBlueprintFunctionLibrary
 {
 	GENERATED_BODY()
 public:
 
 	UFUNCTION(BlueprintPure, Category="ScriptableTool|Util")
-	static UPARAM(DisplayName = "RayHit Result") FInputRayHit 
+	static UE_API UPARAM(DisplayName = "RayHit Result") FInputRayHit 
 	MakeInputRayHit_Miss();
 
 	UFUNCTION(BlueprintPure, Category="ScriptableTool|Util")
-	static UPARAM(DisplayName = "RayHit Result") FInputRayHit 
+	static UE_API UPARAM(DisplayName = "RayHit Result") FInputRayHit 
 	MakeInputRayHit_MaxDepth();
 
 	UFUNCTION(BlueprintPure, Category="ScriptableTool|Util")
-	static UPARAM(DisplayName = "RayHit Result") FInputRayHit 
+	static UE_API UPARAM(DisplayName = "RayHit Result") FInputRayHit 
 	MakeInputRayHit(double HitDepth, UObject* OptionalHitObject);
 
 };
+
+#undef UE_API

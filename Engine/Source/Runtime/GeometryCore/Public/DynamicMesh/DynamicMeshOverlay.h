@@ -284,7 +284,7 @@ public:
 	void AppendDefaulted(const FDynamicMesh3::FAppendInfo& AppendInfo)
 	{
 		// Note: ElementRefCounts, Elements and ParentVertices remain unchanged, since the new triangles are unset
-		checkSlow(ElementTriangles.Num() * 3 == AppendInfo.TriangleOffset);
+		checkSlow(ElementTriangles.Num() == AppendInfo.TriangleOffset * 3);
 		ElementTriangles.Resize(3 * (AppendInfo.TriangleOffset + AppendInfo.NumTriangle), IndexConstants::InvalidID);
 	}
 
@@ -380,6 +380,12 @@ public:
 	void CreateFromPredicate(TFunctionRef<bool(int ParentVertexIdx, int TriIDA, int TriIDB)> TrisCanShareVertexPredicate, RealType InitElementValue);
 
 	/**
+	 * Build overlay topology with one element per vertex.
+	 * Note: Faster-but-equivalent-to calling CreateFromPredicate() with a CanShareVertex predicate that always returns true
+	 */
+	void CreatePerVertex(RealType InitElementValue);
+
+	/**
 	 * Refine an existing overlay topology.  For any element on a given triangle, if the predicate returns true, it gets topologically split out so it isn't shared by any other triangle.
 	 * Used for creating sharp vertices in the normals overlay.
 	 *
@@ -427,9 +433,10 @@ public:
 	void SplitBowtiesAtVertex(int32 Vid, TArray<int32>* NewElementIDs = nullptr);
 
 	/**
-	* Refine an existing overlay topology by splitting any bow ties
+	* Refine an existing overlay topology by splitting any bowties
+	* @param bParallel Whether to run bowtie detection in parallel
 	*/
-	void SplitBowties();
+	void SplitBowties(bool bParallel = true);
 
 
 	//
@@ -823,7 +830,7 @@ public:
 #define UE_EXTERN_TEMPLATE_API
 #endif
 
-#if !IS_MERGEDMODULES
+#if !UE_MERGED_MODULES
 extern template class UE_EXTERN_TEMPLATE_API TDynamicMeshOverlay<float, 1>;
 extern template class UE_EXTERN_TEMPLATE_API TDynamicMeshOverlay<double, 1>;
 extern template class UE_EXTERN_TEMPLATE_API TDynamicMeshOverlay<int, 1>;

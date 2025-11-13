@@ -12,6 +12,8 @@ struct FStateTreeLinker;
 enum class EStateTreeDataSourceType : uint8;
 enum class EStateTreeParameterDataType : uint8;
 enum class EStateTreeStateSelectionBehavior : uint8;
+enum class EStateTreeStateSelectionRules : uint32;
+enum class EStateTreeStateType : uint8;
 
 
 /**
@@ -60,12 +62,18 @@ public:
 		return true;
 	}
 
+	/** @return True if the state type is supported. */
+	virtual bool IsStateTypeAllowed(EStateTreeStateType InStateType) const
+	{
+		return true;
+	}
+
 	/**
 	 * Helper function to check if a class is any of the Blueprint extendable item classes (Eval, Task, Condition).
 	 * Can be used to quickly accept all of those classes in IsClassAllowed().
 	 * @return True if the class is a StateTree item Blueprint base class.
 	 */
-	UE_API bool IsChildOfBlueprintBase(const UClass* InClass) const;
+	UE_API static bool IsChildOfBlueprintBase(const UClass* InClass);
 
 	/** @return List of context objects (UObjects or UScriptStructs) enforced by the schema. They must be provided at runtime through the execution context. */
 	virtual TConstArrayView<FStateTreeExternalDataDesc> GetContextDataDescs() const
@@ -75,6 +83,9 @@ public:
 
 	/** @return the global parameter type used by the schema. */
 	UE_API virtual EStateTreeParameterDataType GetGlobalParameterDataType() const;
+
+	/** @return the selection rules used by the schema. */
+	UE_API virtual EStateTreeStateSelectionRules GetStateSelectionRules() const;
 
 	/** Resolves schema references to other StateTree data. */
 	virtual bool Link(FStateTreeLinker& Linker)
@@ -117,7 +128,7 @@ public:
 	virtual bool AllowTasksCompletion() const
 	{
 		return true;
-	}	
+	}
 #endif // WITH_EDITOR
 };
 

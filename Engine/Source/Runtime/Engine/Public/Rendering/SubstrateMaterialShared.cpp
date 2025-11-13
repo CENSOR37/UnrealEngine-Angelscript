@@ -3,12 +3,15 @@
 #include "SubstrateMaterialShared.h"
 #include "Materials/MaterialExpressionSubstrate.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SubstrateMaterialShared)
+
 IMPLEMENT_TYPE_LAYOUT(FSubstrateMaterialCompilationOutput);
 
 FSubstrateMaterialCompilationOutput::FSubstrateMaterialCompilationOutput()
 	: SubstrateMaterialType(0)
 	, SubstrateClosureCount(0)
 	, SubstrateUintPerPixel(0)
+	, SubstrateMaterialBsdfFeatures(ESubstrateBsdfFeature::None)
 #if WITH_EDITOR
 	, SubstrateMaterialDescription()
 	, SharedLocalBasesCount(0)
@@ -19,6 +22,7 @@ FSubstrateMaterialCompilationOutput::FSubstrateMaterialCompilationOutput()
 	, bIsThin(0)
 	, MaterialType(0)
 	, bMaterialOutOfBudgetHasBeenSimplified(0)
+	, bMaterialUsesLegacyGBufferDataPassThrough(0)
 	, RootOperatorIndex(0)
 #endif
 {
@@ -47,7 +51,7 @@ FSubstrateOperator::FSubstrateOperator()
 	BSDFIndex = INDEX_NONE;
 	BSDFType = 0;
 	BSDFRegisteredSharedLocalBasis = FSubstrateRegisteredSharedLocalBasis();
-	BSDFFeatures = 0;
+	BSDFFeatures = ESubstrateBsdfFeature::None;
 	SubUsage = SUBSTRATE_OPERATOR_SUBUSAGE_NONE;
 	SubSurfaceType = uint8(EMaterialSubSurfaceType::MSS_None);
 
@@ -100,4 +104,22 @@ FSubstrateRegisteredSharedLocalBasis::FSubstrateRegisteredSharedLocalBasis()
 	TangentCodeChunkHash = 0;
 	GraphSharedLocalBasisIndex = 0;
 #endif
+}
+
+const TCHAR* ToString(ESubstrateTileType Type)
+{
+	switch (Type)
+	{
+		case ESubstrateTileType::ESimple:							return TEXT("Simple");
+		case ESubstrateTileType::ESingle:							return TEXT("Single");
+		case ESubstrateTileType::EComplex:							return TEXT("Complex");
+		case ESubstrateTileType::EComplexSpecial:					return TEXT("ComplexSpecial");
+		case ESubstrateTileType::EOpaqueRoughRefraction:			return TEXT("Opaque/RoughRefraction");
+		case ESubstrateTileType::EOpaqueRoughRefractionSSSWithout:	return TEXT("Opaque/RoughRefraction/SSSWithout");
+		case ESubstrateTileType::EDecalSimple:						return TEXT("Decal/Simple");
+		case ESubstrateTileType::EDecalSingle:						return TEXT("Decal/Single");
+		case ESubstrateTileType::EDecalComplex:						return TEXT("Decal/Complex");
+
+	}
+	return TEXT("Unknown");
 }

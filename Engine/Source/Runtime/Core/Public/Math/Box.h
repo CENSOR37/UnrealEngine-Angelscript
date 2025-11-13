@@ -33,7 +33,6 @@ struct TBoxConstInit {};
 template<typename T>
 struct TBox
 {
-public:
 	using FReal = T;
 
 	/** Holds the box's minimum point. */
@@ -44,6 +43,9 @@ public:
 
 	/** Holds a flag indicating whether this box is valid. */
 	uint8 IsValid;
+
+private:
+	uint8 Pad[sizeof(T) - sizeof(IsValid)];
 
 public:
 
@@ -79,16 +81,17 @@ public:
 		: Min(0, TVectorConstInit{})
 		, Max(0, TVectorConstInit{})
 		, IsValid(0)
+		, Pad() // For deterministic cooking with UPS serialize-as-zero for immutable/atomic noexport types
 	{
 	}
 
 	[[nodiscard]] constexpr TBox(EForceInit, TBoxConstInit)
-		: Min(0, TVectorConstInit{}), Max(0, TVectorConstInit{}), IsValid(0)
+		: TBox(ForceInit)
 	{
 	}
 
 #if ENABLE_BOX_DIAGNOSTIC_CHECKS
-	FORCEINLINE void DiagnosticCheck() const
+	inline void DiagnosticCheck() const
 	{
 		if (ContainsNaN())
 		{
@@ -103,7 +106,7 @@ public:
 		}
 	}
 #else
-	FORCEINLINE void DiagnosticCheck() const {}
+	UE_FORCEINLINE_HINT void DiagnosticCheck() const {}
 #endif
 
 	[[nodiscard]] bool ContainsNaN() const
@@ -181,7 +184,7 @@ public:
 	 *
 	 * @return true if the boxes are equal, false otherwise.
 	 */
-	[[nodiscard]] FORCEINLINE bool operator==( const TBox<T>& Other ) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator==( const TBox<T>& Other ) const
 	{
 		return (!IsValid && !Other.IsValid) || ((IsValid && Other.IsValid) && (Min == Other.Min) && (Max == Other.Max));
 	}
@@ -191,7 +194,7 @@ public:
 	 * 
 	 * @return false if the boxes are equal, true otherwise.
 	 */
-	[[nodiscard]] FORCEINLINE bool operator!=( const TBox<T>& Other) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator!=( const TBox<T>& Other) const
 	{
 		return !(*this == Other);
 	}
@@ -216,7 +219,7 @@ public:
 	 * @param Other the point to increase the bounding volume to.
 	 * @return Reference to this bounding box after resizing to include the other point.
 	 */
-	FORCEINLINE TBox<T>& operator+=( const TVector<T> &Other );
+	inline TBox<T>& operator+=( const TVector<T> &Other );
 
 	/**
 	 * Gets the result of addition to this bounding volume.
@@ -224,7 +227,7 @@ public:
 	 * @param Other The other point to add to this.
 	 * @return A new bounding volume.
 	 */
-	[[nodiscard]] FORCEINLINE TBox<T> operator+( const TVector<T>& Other ) const
+	[[nodiscard]] UE_FORCEINLINE_HINT TBox<T> operator+( const TVector<T>& Other ) const
 	{
 		return TBox<T>(*this) += Other;
 	}
@@ -235,7 +238,7 @@ public:
 	 * @param Other the bounding volume to increase the bounding volume to.
 	 * @return Reference to this bounding volume after resizing to include the other bounding volume.
 	 */
-	FORCEINLINE TBox<T>& operator+=( const TBox<T>& Other );
+	inline TBox<T>& operator+=( const TBox<T>& Other );
 
 	/**
 	 * Gets the result of addition to this bounding volume.
@@ -243,7 +246,7 @@ public:
 	 * @param Other The other volume to add to this.
 	 * @return A new bounding volume.
 	 */
-	[[nodiscard]] FORCEINLINE TBox<T> operator+( const TBox<T>& Other ) const
+	[[nodiscard]] UE_FORCEINLINE_HINT TBox<T> operator+( const TBox<T>& Other ) const
 	{
 		return TBox<T>(*this) += Other;
 	}
@@ -254,7 +257,7 @@ public:
 	 * @param Index the index into points of the bounding volume.
 	 * @return a reference to a point of the bounding volume.
 	 */
-    [[nodiscard]] FORCEINLINE TVector<T>& operator[]( int32 Index )
+    [[nodiscard]] inline TVector<T>& operator[]( int32 Index )
 	{
 		check((Index >= 0) && (Index < 2));
 
@@ -271,7 +274,7 @@ public:
 	 * @param Index the index into points of the bounding volume.
 	 * @return a const reference to a point of the bounding volume.
 	 */
-    [[nodiscard]] FORCEINLINE const TVector<T>& operator[]( int32 Index ) const
+    [[nodiscard]] inline const TVector<T>& operator[]( int32 Index ) const
 	{
 		check((Index >= 0) && (Index < 2));
 
@@ -291,7 +294,7 @@ public:
 	 * @param Point The point.
 	 * @return The distance.
 	 */
-	[[nodiscard]] FORCEINLINE T ComputeSquaredDistanceToPoint( const TVector<T>& Point ) const
+	[[nodiscard]] UE_FORCEINLINE_HINT T ComputeSquaredDistanceToPoint( const TVector<T>& Point ) const
 	{
 		return ComputeSquaredDistanceFromBoxToPoint(Min, Max, Point);
 	}
@@ -299,7 +302,7 @@ public:
 	/**
 	 * Calculates squared distance between two boxes.
 	 */
-	[[nodiscard]] FORCEINLINE T ComputeSquaredDistanceToBox(const TBox<T>& Box) const
+	[[nodiscard]] inline T ComputeSquaredDistanceToBox(const TBox<T>& Box) const
 	{
 		TVector<T> AxisDistances = (GetCenter() - Box.GetCenter()).GetAbs() - (GetExtent() + Box.GetExtent());
 		AxisDistances = TVector<T>::Max(AxisDistances, TVector<T>(0.0f, 0.0f, 0.0f));
@@ -312,7 +315,7 @@ public:
 	 * @param W The size to increase the volume by.
 	 * @return A new bounding box.
 	 */
-	[[nodiscard]] FORCEINLINE TBox<T> ExpandBy(T W) const
+	[[nodiscard]] UE_FORCEINLINE_HINT TBox<T> ExpandBy(T W) const
 	{
 		return TBox<T>(Min - TVector<T>(W, W, W), Max + TVector<T>(W, W, W));
 	}
@@ -323,7 +326,7 @@ public:
 	* @param V The size to increase the volume by.
 	* @return A new bounding box.
 	*/
-	[[nodiscard]] FORCEINLINE TBox<T> ExpandBy(const TVector<T>& V) const
+	[[nodiscard]] UE_FORCEINLINE_HINT TBox<T> ExpandBy(const TVector<T>& V) const
 	{
 		return TBox<T>(Min - V, Max + V);
 	}
@@ -346,7 +349,7 @@ public:
 	 * @param Offset The vector to shift the box by.
 	 * @return A new bounding box.
 	 */
-	[[nodiscard]] FORCEINLINE TBox<T> ShiftBy( const TVector<T>& Offset ) const
+	[[nodiscard]] UE_FORCEINLINE_HINT TBox<T> ShiftBy( const TVector<T>& Offset ) const
 	{
 		return TBox<T>(Min + Offset, Max + Offset);
 	}
@@ -357,7 +360,7 @@ public:
 	 * @param Destination The destination point to move center of box to.
 	 * @return A new bounding box.
 	 */
-	[[nodiscard]] FORCEINLINE TBox<T> MoveTo( const TVector<T>& Destination ) const
+	[[nodiscard]] inline TBox<T> MoveTo( const TVector<T>& Destination ) const
 	{
 		const TVector<T> Offset = Destination - GetCenter();
 		return TBox<T>(Min + Offset, Max + Offset);
@@ -369,7 +372,7 @@ public:
 	 * @return The center point.
 	 * @see GetCenterAndExtents, GetExtent, GetSize, GetVolume
 	 */
-	FORCEINLINE TVector<T> GetCenter() const
+	inline TVector<T> GetCenter() const
 	{
 		DiagnosticCheck();
 		return TVector<T>((Min + Max) * 0.5f);
@@ -382,7 +385,7 @@ public:
 	 * @param Extents [out] Will contain the extent around the center.
 	 * @see GetCenter, GetExtent, GetSize, GetVolume
 	 */
-	FORCEINLINE void GetCenterAndExtents( TVector<T>& Center, TVector<T>& Extents ) const
+	inline void GetCenterAndExtents( TVector<T>& Center, TVector<T>& Extents ) const
 	{
 		Extents = GetExtent();
 		Center = Min + Extents;
@@ -394,15 +397,15 @@ public:
 	 * @param Point The point in space.
 	 * @return The closest point on or inside the box.
 	 */
-	FORCEINLINE TVector<T> GetClosestPointTo( const TVector<T>& Point ) const;
+	inline TVector<T> GetClosestPointTo( const TVector<T>& Point ) const;
 
 	/**
-	 * Gets the extents of this box.
+	 * Gets the (half) extents of this box.
 	 *
-	 * @return The box extents.
+	 * @return The box (half) extents.
 	 * @see GetCenter, GetCenterAndExtents, GetSize, GetVolume
 	 */
-	FORCEINLINE TVector<T> GetExtent() const
+	inline TVector<T> GetExtent() const
 	{
 		DiagnosticCheck();
 		return 0.5f * (Max - Min);
@@ -414,7 +417,7 @@ public:
 	 * @return The box size.
 	 * @see GetCenter, GetCenterAndExtents, GetExtent, GetVolume
 	 */
-	FORCEINLINE TVector<T> GetSize() const
+	inline TVector<T> GetSize() const
 	{
 		DiagnosticCheck();
 		return (Max - Min);
@@ -426,7 +429,7 @@ public:
 	 * @return The box volume.
 	 * @see GetCenter, GetCenterAndExtents, GetExtent, GetSize
 	 */
-	FORCEINLINE T GetVolume() const
+	inline T GetVolume() const
 	{
 		DiagnosticCheck();
 		return (Max.X - Min.X) * (Max.Y - Min.Y) * (Max.Z - Min.Z);
@@ -435,7 +438,7 @@ public:
 	/**
 	 * Set the initial values of the bounding box to Zero.
 	 */
-	FORCEINLINE void Init()
+	inline void Init()
 	{
 		Min = Max = TVector<T>::ZeroVector;
 		IsValid = 0;
@@ -450,7 +453,7 @@ public:
 	 * @note  This function assumes boxes have closed bounds, i.e. boxes with
 	 *        coincident borders on any edge will overlap.
 	 */
-	FORCEINLINE bool Intersect( const TBox<T>& Other ) const;
+	inline bool Intersect( const TBox<T>& Other ) const;
 
 	/**
 	 * Checks whether the given bounding box intersects this bounding box in the XY plane.
@@ -461,7 +464,7 @@ public:
 	 * @note  This function assumes boxes have closed bounds, i.e. boxes with
 	 *        coincident borders on any edge will overlap.
 	 */
-	FORCEINLINE bool IntersectXY( const TBox<T>& Other ) const;
+	inline bool IntersectXY( const TBox<T>& Other ) const;
 
 	/**
 	 * Returns the overlap TBox<T> of two box
@@ -489,7 +492,7 @@ public:
 	 * @note  This function assumes boxes have open bounds, i.e. points lying on the border of the box are not inside.
 	 *        Use IsInsideOrOn to include borders in the test.
 	 */
-	FORCEINLINE bool IsInside( const TVector<T>& In ) const
+	inline bool IsInside( const TVector<T>& In ) const
 	{
 		DiagnosticCheck();
 		return ((In.X > Min.X) && (In.X < Max.X) && (In.Y > Min.Y) && (In.Y < Max.Y) && (In.Z > Min.Z) && (In.Z < Max.Z));
@@ -505,7 +508,7 @@ public:
 	 * @note  This function assumes boxes have closed bounds, i.e. points lying on the border of the box are inside.
 	 *        Use IsInside to exclude borders from the test.
 	 */
-	FORCEINLINE bool IsInsideOrOn( const TVector<T>& In ) const
+	inline bool IsInsideOrOn( const TVector<T>& In ) const
 	{
 		DiagnosticCheck();
 		return ((In.X >= Min.X) && (In.X <= Max.X) && (In.Y >= Min.Y) && (In.Y <= Max.Y) && (In.Z >= Min.Z) && (In.Z <= Max.Z));
@@ -521,7 +524,7 @@ public:
 	 * @note  This function assumes boxes have open bounds, i.e. boxes with
 	 *        coincident borders on any edge are not encapsulated.
 	 */
-	FORCEINLINE bool IsInside( const TBox<T>& Other ) const
+	UE_FORCEINLINE_HINT bool IsInside( const TBox<T>& Other ) const
 	{
 		return (IsInside(Other.Min) && IsInside(Other.Max));
 	}
@@ -536,7 +539,7 @@ public:
 	 * @note  This function assumes boxes have closed bounds, i.e. boxes with
 	 *        coincident borders on any edge are encapsulated.
 	 */
-	FORCEINLINE bool IsInsideOrOn( const TBox<T>& Other ) const
+	UE_FORCEINLINE_HINT bool IsInsideOrOn( const TBox<T>& Other ) const
 	{
 		return (IsInsideOrOn(Other.Min) && IsInsideOrOn(Other.Max));
 	}
@@ -551,7 +554,7 @@ public:
 	 * @note  This function assumes boxes have open bounds, i.e. points lying on the border of the box are not inside.
 	 *        Use IsInsideOrOnXY to include borders in the test.
 	 */
-	FORCEINLINE bool IsInsideXY( const TVector<T>& In ) const
+	inline bool IsInsideXY( const TVector<T>& In ) const
 	{
 		DiagnosticCheck();
 		return ((In.X > Min.X) && (In.X < Max.X) && (In.Y > Min.Y) && (In.Y < Max.Y));
@@ -567,7 +570,7 @@ public:
 	 * @note  This function assumes boxes have closed bounds, i.e. points lying on the border of the box are not inside.
 	 *        Use IsInsideXY to exclude borders from the test.
 	 */
-	FORCEINLINE bool IsInsideOrOnXY(const TVector<T>& In) const
+	inline bool IsInsideOrOnXY(const TVector<T>& In) const
 	{
 		DiagnosticCheck();
 		return ((In.X >= Min.X) && (In.X <= Max.X) && (In.Y >= Min.Y) && (In.Y <= Max.Y));
@@ -583,7 +586,7 @@ public:
 	 * @note  This function assumes boxes have open bounds, i.e. boxes with
 	 *        coincident borders on any edge are not encapsulated.
 	 */
-	FORCEINLINE bool IsInsideXY( const TBox<T>& Other ) const
+	UE_FORCEINLINE_HINT bool IsInsideXY( const TBox<T>& Other ) const
 	{
 		return (IsInsideXY(Other.Min) && IsInsideXY(Other.Max));
 	}
@@ -712,7 +715,7 @@ public:
  *****************************************************************************/
 
 template<typename T>
-FORCEINLINE TBox<T>& TBox<T>::operator+=( const TVector<T> &Other )
+inline TBox<T>& TBox<T>::operator+=( const TVector<T> &Other )
 {
 	if (IsValid)
 	{
@@ -738,7 +741,7 @@ FORCEINLINE TBox<T>& TBox<T>::operator+=( const TVector<T> &Other )
 
 
 template<typename T>
-FORCEINLINE TBox<T>& TBox<T>::operator+=( const TBox<T>& Other )
+inline TBox<T>& TBox<T>::operator+=( const TBox<T>& Other )
 {
 	if (IsValid && Other.IsValid)
 	{
@@ -763,7 +766,7 @@ FORCEINLINE TBox<T>& TBox<T>::operator+=( const TBox<T>& Other )
 }
 
 template<typename T>
-FORCEINLINE TVector<T> TBox<T>::GetClosestPointTo( const TVector<T>& Point ) const
+inline TVector<T> TBox<T>::GetClosestPointTo( const TVector<T>& Point ) const
 {
 	DiagnosticCheck();
 
@@ -805,7 +808,7 @@ FORCEINLINE TVector<T> TBox<T>::GetClosestPointTo( const TVector<T>& Point ) con
 
 
 template<typename T>
-FORCEINLINE bool TBox<T>::Intersect( const TBox<T>& Other ) const
+inline bool TBox<T>::Intersect( const TBox<T>& Other ) const
 {
 	DiagnosticCheck();
 	// Testing Other.DiagnosticCheck() since TBox can be initialized to NaN
@@ -831,7 +834,7 @@ FORCEINLINE bool TBox<T>::Intersect( const TBox<T>& Other ) const
 
 
 template<typename T>
-FORCEINLINE bool TBox<T>::IntersectXY( const TBox<T>& Other ) const
+inline bool TBox<T>::IntersectXY( const TBox<T>& Other ) const
 {
 	DiagnosticCheck();
 	// Testing Other.DiagnosticCheckUninitialized() since TBox can be initialized to NaN
@@ -852,13 +855,13 @@ FORCEINLINE bool TBox<T>::IntersectXY( const TBox<T>& Other ) const
 
 
 template<typename T>
-FORCEINLINE FString TBox<T>::ToString() const
+UE_FORCEINLINE_HINT FString TBox<T>::ToString() const
 {
 	return FString::Printf(TEXT("IsValid=%s, Min=(%s), Max=(%s)"), IsValid ? TEXT("true") : TEXT("false"), *Min.ToString(), *Max.ToString());
 }
 
 template<typename T>
-FORCEINLINE FString TBox<T>::ToCompactString() const
+UE_FORCEINLINE_HINT FString TBox<T>::ToCompactString() const
 {
 	return IsValid ? FString::Printf(TEXT("Min=(%s), Max=(%s)"), *Min.ToString(), *Max.ToString()) : TEXT("IsValid=false");
 }
@@ -933,6 +936,12 @@ void TBox<T>::GetVertices(TVector<T>(&Vertices)[8]) const
 template<typename T>
 TBox<T> TBox<T>::InverseTransformBy(const TTransform<T>& M) const
 {
+	// if we are not valid, return another invalid box.
+	if (!IsValid)
+	{
+		return TBox<T>(ForceInit);
+	}
+
 	TVector<T> Vertices[8];
 	GetVertices(Vertices);
 
@@ -950,6 +959,12 @@ TBox<T> TBox<T>::InverseTransformBy(const TTransform<T>& M) const
 template<typename T>
 TBox<T> TBox<T>::TransformProjectBy(const TMatrix<T>& ProjM) const
 {
+	// if we are not valid, return another invalid box.
+	if (!IsValid)
+	{
+		return TBox<T>(ForceInit);
+	}
+
 	TVector<T> Vertices[8];
 	GetVertices(Vertices);
 

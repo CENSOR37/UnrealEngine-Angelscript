@@ -159,7 +159,8 @@ namespace HeterogeneousVolumes
 
 	bool SupportsOverlappingVolumes()
 	{
-		return (GetTranslucencyCompositingMode() == ETranslucencyCompositingMode::VolumetricShadowMap) &&
+		return ShouldCompositeHeterogeneousVolumesWithTranslucency() &&
+			(GetTranslucencyCompositingMode() == EShadowType::AdaptiveVolumetricShadowMap) &&
 			(CVarHeterogeneousVolumesSupportOverlappingVolumes.GetValueOnRenderThread() != 0);
 	}
 
@@ -316,6 +317,7 @@ class FRenderLightingCacheWithLiveShadingCS : public FMeshMaterialShader
 		SHADER_PARAMETER_STRUCT_INCLUDE(FVirtualShadowMapSamplingParameters, VirtualShadowMapSamplingParameters)
 		SHADER_PARAMETER(int32, VirtualShadowMapId)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FAdaptiveVolumetricShadowMapUniformBufferParameters, AVSM)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FBeerShadowMapUniformBufferParameters, BeerShadowMap)
 
 		// Global illumination data
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FLumenTranslucencyLightingUniforms, LumenGIVolumeStruct)
@@ -500,6 +502,7 @@ class FRenderSingleScatteringWithLiveShadingCS : public FMeshMaterialShader
 
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FAdaptiveVolumetricShadowMaps, AVSMs)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FAdaptiveVolumetricShadowMapUniformBufferParameters, AVSM)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FBeerShadowMapUniformBufferParameters, BeerShadowMap)
 
 		// Atmosphere
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FFogUniformParameters, FogStruct)
@@ -683,9 +686,13 @@ void AddComputePass(
 				SingleShaderBindings.Add(ComputeShader->template GetUniformBufferParameter<FDeferredLightUniformStruct>(), PassParameters->DeferredLight.GetUniformBuffer());
 				SingleShaderBindings.Add(ComputeShader->template GetUniformBufferParameter<FForwardLightUniformParameters>(), PassParameters->ForwardLightStruct.GetUniformBuffer()->GetRHIRef());
 				SingleShaderBindings.Add(ComputeShader->template GetUniformBufferParameter<FVirtualShadowMapUniformParameters>(), PassParameters->VirtualShadowMapSamplingParameters.VirtualShadowMap.GetUniformBuffer()->GetRHIRef());
+				SingleShaderBindings.Add(ComputeShader->template GetUniformBufferParameter<FAdaptiveVolumetricShadowMaps>(), PassParameters->AVSM.GetUniformBuffer()->GetRHIRef());
+				SingleShaderBindings.Add(ComputeShader->template GetUniformBufferParameter<FAdaptiveVolumetricShadowMapUniformBufferParameters>(), PassParameters->AVSM.GetUniformBuffer()->GetRHIRef());
 				if constexpr (bWithLumen)
 				{
+					SingleShaderBindings.Add(ComputeShader->template GetUniformBufferParameter<FFogUniformParameters>(), PassParameters->FogStruct.GetUniformBuffer()->GetRHIRef());
 					SingleShaderBindings.Add(ComputeShader->template GetUniformBufferParameter<FLumenTranslucencyLightingUniforms>(), PassParameters->LumenGIVolumeStruct.GetUniformBuffer()->GetRHIRef());
+					SingleShaderBindings.Add(ComputeShader->template GetUniformBufferParameter<FBlueNoise>(), PassParameters->BlueNoise.GetUniformBuffer());
 				}
 				ComputeShader->ShaderLooseBindings.SetParameters(SingleShaderBindings, PassParameters);
 				ShaderBindings.Finalize(&PassShaders);
@@ -852,6 +859,7 @@ static void RenderLightingCacheWithLiveShading(
 		}
 		PassParameters->VirtualShadowMapSamplingParameters = VirtualShadowMapArray.GetSamplingParameters(GraphBuilder, ViewIndex);
 		PassParameters->AVSM = HeterogeneousVolumes::GetAdaptiveVolumetricShadowMapUniformBuffer(GraphBuilder, View.ViewState, LightSceneInfo);
+		PassParameters->BeerShadowMap = HeterogeneousVolumes::GetBeerShadowMapUniformBuffer(GraphBuilder, View.ViewState, LightSceneInfo);
 
 		// Global illumination data
 		auto* LumenUniforms = GraphBuilder.AllocParameters<FLumenTranslucencyLightingUniforms>();
@@ -996,9 +1004,11 @@ FAdaptiveVolumetricShadowMapParameters GetAdaptiveVolumetricShadowMapParametersF
 		for (int32 i = 0; i < Parameters.NumShadowMatrices; ++i)
 		{
 			Parameters.TranslatedWorldToShadow[i] = UniformBuffer->GetParameters()->TranslatedWorldToShadow[i];
+			Parameters.TranslatedWorldOrigin[i] = UniformBuffer->GetParameters()->TranslatedWorldOrigin[i];
+			Parameters.TranslatedWorldPlane[i] = UniformBuffer->GetParameters()->TranslatedWorldPlane[i];
+			Parameters.SplitDepths[i] = UniformBuffer->GetParameters()->SplitDepths[i];
 		}
-		Parameters.TranslatedWorldOrigin = UniformBuffer->GetParameters()->TranslatedWorldOrigin;
-		Parameters.TranslatedWorldPlane = UniformBuffer->GetParameters()->TranslatedWorldPlane;
+
 		Parameters.Resolution = UniformBuffer->GetParameters()->Resolution;
 		Parameters.MaxSampleCount = UniformBuffer->GetParameters()->MaxSampleCount;
 		Parameters.bIsEmpty = UniformBuffer->GetParameters()->bIsEmpty;
@@ -1305,12 +1315,13 @@ void RenderSingleScatteringWithLiveShading(
 		{
 			PassParameters->AVSM = HeterogeneousVolumes::GetAdaptiveVolumetricShadowMapUniformBuffer(GraphBuilder, View.ViewState, LightSceneInfo);
 		}
+		PassParameters->BeerShadowMap = HeterogeneousVolumes::GetBeerShadowMapUniformBuffer(GraphBuilder, View.ViewState, LightSceneInfo);
 
 		TRDGUniformBufferRef<FFogUniformParameters> FogBuffer = CreateFogUniformBuffer(GraphBuilder, View);
 		PassParameters->FogStruct = FogBuffer;
 		PassParameters->bApplyHeightFog = HeterogeneousVolumes::ShouldApplyHeightFog();
 		PassParameters->bApplyVolumetricFog = HeterogeneousVolumes::ShouldApplyVolumetricFog();
-		bool bCreateBeerShadowMap = HeterogeneousVolumes::GetTranslucencyCompositingMode() == HeterogeneousVolumes::ETranslucencyCompositingMode::BeerShadowMap;
+		bool bCreateBeerShadowMap = ShouldCompositeHeterogeneousVolumesWithTranslucency() && HeterogeneousVolumes::GetTranslucencyCompositingMode() == HeterogeneousVolumes::EShadowType::BeerShadowMap;
 		PassParameters->bCreateBeerShadowMap = bCreateBeerShadowMap;
 
 		// Indirect lighting data
@@ -1860,6 +1871,89 @@ public:
 };
 IMPLEMENT_TYPE_LAYOUT(FRenderShadowMapLooseBindings);
 
+class FClearVolumetricShadowMapCS : public FGlobalShader
+{
+	DECLARE_GLOBAL_SHADER(FClearVolumetricShadowMapCS);
+	SHADER_USE_PARAMETER_STRUCT(FClearVolumetricShadowMapCS, FGlobalShader);
+
+	using FPermutationDomain = TShaderPermutationDomain<>;
+
+	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER(FIntPoint, ShadowResolution)
+		SHADER_PARAMETER(int32, MaxSampleCount)
+
+		// Output
+		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<int2>, RWVolumetricShadowLinkedListBuffer)
+	END_SHADER_PARAMETER_STRUCT()
+
+	static bool ShouldCompilePermutation(
+		const FGlobalShaderPermutationParameters& Parameters
+	)
+	{
+		return DoesPlatformSupportHeterogeneousVolumes(Parameters.Platform);
+	}
+
+	static void ModifyCompilationEnvironment(
+		const FGlobalShaderPermutationParameters& Parameters,
+		FShaderCompilerEnvironment& OutEnvironment
+	)
+	{
+		FMaterialShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_1D"), GetThreadGroupSize1D());
+		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_2D"), GetThreadGroupSize2D());
+		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_3D"), GetThreadGroupSize3D());
+
+		// Disable in-scattering features
+		//OutEnvironment.SetDefine(TEXT("DIM_USE_TRANSMITTANCE_VOLUME"), 0);
+		//OutEnvironment.SetDefine(TEXT("DIM_USE_INSCATTERING_VOLUME"), 0);
+		//OutEnvironment.SetDefine(TEXT("DIM_USE_LUMEN_GI"), 0);
+
+		// This shader takes a very long time to compile with FXC, so we pre-compile it with DXC first and then forward the optimized HLSL to FXC.
+		//OutEnvironment.CompilerFlags.Add(CFLAG_PrecompileWithDXC); // @lh-todo - Disabled to workaround SPIRV-Cross bug: StructuredBuffer<uint> is translated to ByteAddressBuffer in HLSL backend
+		OutEnvironment.CompilerFlags.Add(CFLAG_AllowTypedUAVLoads);
+
+		//OutEnvironment.SetDefine(TEXT("GET_PRIMITIVE_DATA_OVERRIDE"), 1);
+	}
+
+	static int32 GetThreadGroupSize1D() { return GetThreadGroupSize3D() * GetThreadGroupSize3D() * GetThreadGroupSize3D(); }
+	static int32 GetThreadGroupSize2D() { return 8; }
+	static int32 GetThreadGroupSize3D() { return 4; }
+};
+
+IMPLEMENT_GLOBAL_SHADER(FClearVolumetricShadowMapCS, "/Engine/Private/HeterogeneousVolumes/HeterogeneousVolumesVoxelGridShadows.usf", "ClearVolumetricShadowMapCS", SF_Compute);
+
+void ClearVolumetricShadowMap(
+	FRDGBuilder& GraphBuilder,
+	const FScene* Scene,
+	const FViewInfo& View,
+	// Shadow data
+	FIntPoint ShadowMapResolution,
+	FIntVector& GroupCount,
+	// Output
+	FRDGBufferRef& VolumetricShadowLinkedListBuffer
+)
+{
+	FClearVolumetricShadowMapCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FClearVolumetricShadowMapCS::FParameters>();
+	{
+		PassParameters->ShadowResolution = HeterogeneousVolumes::GetShadowMapResolution();
+		PassParameters->MaxSampleCount = HeterogeneousVolumes::GetShadowMaxSampleCount();
+		// Output
+		PassParameters->RWVolumetricShadowLinkedListBuffer = GraphBuilder.CreateUAV(VolumetricShadowLinkedListBuffer);
+	}
+
+	FClearVolumetricShadowMapCS::FPermutationDomain PermutationVector;
+	TShaderRef<FClearVolumetricShadowMapCS> ComputeShader = View.ShaderMap->GetShader<FClearVolumetricShadowMapCS>(PermutationVector);
+	FComputeShaderUtils::AddPass(
+		GraphBuilder,
+		// Add Light name..
+		RDG_EVENT_NAME("ClearVolumetricShadowMapsCS"),
+		ERDGPassFlags::Compute | ERDGPassFlags::NeverCull,
+		ComputeShader,
+		PassParameters,
+		GroupCount
+	);
+}
+
 class FRenderVolumetricShadowMapForLightWithLiveShadingCS : public FMeshMaterialShader
 {
 	DECLARE_SHADER_TYPE(FRenderVolumetricShadowMapForLightWithLiveShadingCS, MeshMaterial);
@@ -1867,7 +1961,8 @@ class FRenderVolumetricShadowMapForLightWithLiveShadingCS : public FMeshMaterial
 	class FUseAVSMCompression : SHADER_PERMUTATION_BOOL("USE_AVSM_COMPRESSION");
 	class FUseCameraSceneDepth : SHADER_PERMUTATION_BOOL("USE_CAMERA_SCENE_DEPTH");
 	class FUseAnalyticDerivatives : SHADER_PERMUTATION_BOOL("USE_ANALYTIC_DERIVATIVES");
-	using FPermutationDomain = TShaderPermutationDomain<FUseAVSMCompression, FUseCameraSceneDepth, FUseAnalyticDerivatives>;
+	class FShadowMapType : SHADER_PERMUTATION_INT("SHADOW_MAP_TYPE", 2);
+	using FPermutationDomain = TShaderPermutationDomain<FUseAVSMCompression, FUseCameraSceneDepth, FUseAnalyticDerivatives, FShadowMapType>;
 
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
@@ -1878,7 +1973,7 @@ class FRenderVolumetricShadowMapForLightWithLiveShadingCS : public FMeshMaterial
 		SHADER_PARAMETER_STRUCT_REF(FBlueNoise, BlueNoise)
 
 		// Volumetric Shadow Map data
-		SHADER_PARAMETER(FVector3f, TranslatedWorldOrigin)
+		SHADER_PARAMETER_ARRAY(FVector4f, TranslatedWorldOrigin, [6])
 		SHADER_PARAMETER(FIntPoint, ShadowResolution)
 		SHADER_PARAMETER(int, MaxSampleCount)
 		SHADER_PARAMETER(float, AbsoluteErrorThreshold)
@@ -1912,7 +2007,7 @@ class FRenderVolumetricShadowMapForLightWithLiveShadingCS : public FMeshMaterial
 		// Output
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<int>, RWVolumetricShadowLinkedListAllocatorBuffer)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<int2>, RWVolumetricShadowLinkedListBuffer)
-		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, RWBeerShadowMapTexture)
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float>, RWBeerShadowMapTexture)
 
 		// Debug
 		//SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<FVolumetricShadowMapDebugData>, RWDebugBuffer)
@@ -2008,9 +2103,10 @@ void CollectHeterogeneousVolumeMeshBatchesForView(
 	}
 }
 
-void CollectHeterogeneousVolumeMeshBatchesForLight(
+void CollectHeterogeneousVolumeMeshBatchesForLightWithShadowIndex(
 	const FLightSceneInfo* LightSceneInfo,
 	const FVisibleLightInfo* VisibleLightInfo,
+	int32 ShadowIndexDiscard,
 	const FViewInfo& View,
 	TSet<FVolumetricMeshBatch>& HeterogeneousVolumesMeshBatches,
 	FBoxSphereBounds::Builder& WorldBoundsBuilder
@@ -2019,16 +2115,19 @@ void CollectHeterogeneousVolumeMeshBatchesForLight(
 	check(LightSceneInfo);
 	check(VisibleLightInfo);
 
+	Experimental::TRobinHoodHashMap<const FPrimitiveSceneProxy*, FVolumetricMeshBatch> MeshBatchHashMap;
+
 	if (LightSceneInfo->Proxy->CastsVolumetricShadow())
 	{
-		//for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
+		int32 ShadowIndexMin = ShadowIndexDiscard;
+		int32 ShadowIndexMax = ShadowIndexDiscard + 1;
+		if (ShadowIndexDiscard < 0)
 		{
-			//const FViewInfo& View = Views[ViewIndex];
-			bool bCollectForShadowCasting = true;
-			CollectHeterogeneousVolumeMeshBatchesForView(View, bCollectForShadowCasting, HeterogeneousVolumesMeshBatches, WorldBoundsBuilder);
+			ShadowIndexMin = 0;
+			ShadowIndexMax = VisibleLightInfo->ShadowsToProject.Num();
 		}
 
-		for (int32 ShadowIndex = 0; ShadowIndex < VisibleLightInfo->ShadowsToProject.Num(); ++ShadowIndex)
+		for (int32 ShadowIndex = ShadowIndexMin; ShadowIndex < ShadowIndexMax; ++ShadowIndex)
 		{
 			const FProjectedShadowInfo* ProjectedShadowInfo = HeterogeneousVolumes::GetProjectedShadowInfo(VisibleLightInfo, ShadowIndex);
 			if (ProjectedShadowInfo != nullptr)
@@ -2049,11 +2148,19 @@ void CollectHeterogeneousVolumeMeshBatchesForLight(
 
 					if (bIsShadowCast && bIsVolumeMaterial)
 					{
-						HeterogeneousVolumesMeshBatches.FindOrAdd(FVolumetricMeshBatch(MeshBatch.Mesh, MeshBatch.PrimitiveSceneProxy));
-						WorldBoundsBuilder += MeshBatch.PrimitiveSceneProxy->GetBounds();
+						FBoxSphereBounds VolumeBounds = MeshBatch.PrimitiveSceneProxy->GetBounds();
+						WorldBoundsBuilder += VolumeBounds;
+
+						MeshBatchHashMap.FindOrAdd(MeshBatch.PrimitiveSceneProxy, FVolumetricMeshBatch(MeshBatch.Mesh, MeshBatch.PrimitiveSceneProxy));
 					}
 				}
 			}
+		}
+
+		// TODO: Determine if coarse sorting is beneficial for shadow combining
+		for (auto Itr = MeshBatchHashMap.begin(); Itr != MeshBatchHashMap.end(); ++Itr)
+		{
+			HeterogeneousVolumesMeshBatches.Add((*Itr).Value);
 		}
 	}
 }
@@ -2069,13 +2176,15 @@ bool RenderVolumetricShadowMapForLightForHeterogeneousVolumeWithLiveShading(
 	const FLightSceneInfo* LightSceneInfo,
 	const FVisibleLightInfo* VisibleLightInfo,
 	// Shadow data
+	HeterogeneousVolumes::EShadowType ShadowType,
 	HeterogeneousVolumes::FLODInfo LODInfo,
-	const FVector3f& TranslatedWorldOrigin,
+	const FVector3f* TranslatedWorldOrigin,
 	int32 NumShadowMatrices,
 	FMatrix44f* TranslatedWorldToShadow,
 	FMatrix44f* ShadowToTranslatedWorld,
 	FIntPoint ShadowMapResolution,
 	uint32 MaxSampleCount,
+	float MaxShadowTraceDistance,
 	bool bUseCameraSceneDepth,
 	// Volume
 	const FVolumetricMeshBatch& VolumetricMeshBatch,
@@ -2113,7 +2222,6 @@ bool RenderVolumetricShadowMapForLightForHeterogeneousVolumeWithLiveShading(
 		PassParameters->BlueNoise = CreateUniformBufferImmediate(BlueNoise, EUniformBufferUsage::UniformBuffer_SingleDraw);
 
 		// Shadow map data
-		PassParameters->TranslatedWorldOrigin = TranslatedWorldOrigin;
 		PassParameters->ShadowResolution = ShadowMapResolution;
 		PassParameters->MaxSampleCount = MaxSampleCount;
 		PassParameters->AbsoluteErrorThreshold = HeterogeneousVolumes::GetShadowAbsoluteErrorThreshold();
@@ -2122,6 +2230,7 @@ bool RenderVolumetricShadowMapForLightForHeterogeneousVolumeWithLiveShading(
 		PassParameters->NumShadowMatrices = NumShadowMatrices;
 		for (int32 i = 0; i < PassParameters->NumShadowMatrices; ++i)
 		{
+			PassParameters->TranslatedWorldOrigin[i] = TranslatedWorldOrigin[i];
 			PassParameters->TranslatedWorldToShadow[i] = TranslatedWorldToShadow[i];
 			PassParameters->ShadowToTranslatedWorld[i] = ShadowToTranslatedWorld[i];
 		}
@@ -2147,10 +2256,20 @@ bool RenderVolumetricShadowMapForLightForHeterogeneousVolumeWithLiveShading(
 		PassParameters->VoxelResolution = HeterogeneousVolumeInterface->GetVoxelResolution();
 
 		// Ray Data
-		float LODFactor = HeterogeneousVolumes::CalcLODFactor(LODInfo, HeterogeneousVolumeInterface);
 		PassParameters->ShadowStepSize = HeterogeneousVolumes::GetShadowStepSize();
-		PassParameters->ShadowStepFactor = HeterogeneousVolumeInterface->GetShadowStepFactor() * LODFactor;
-		PassParameters->MaxTraceDistance = HeterogeneousVolumes::GetMaxTraceDistance();
+		PassParameters->ShadowStepFactor = HeterogeneousVolumeInterface->GetShadowStepFactor();
+
+		// TODO: Assign LOD factor per sub-region shadow for CSM
+		bool bCascadeShadowForDirectionalLight = LightType == LightType_Directional && HeterogeneousVolumes::SupportsCascadeShadowsForDirectionalLight();
+		if (!bCascadeShadowForDirectionalLight)
+		{
+			float LODFactor = HeterogeneousVolumes::CalcLODFactor(LODInfo, HeterogeneousVolumeInterface);
+			PassParameters->ShadowStepFactor *= LODFactor;
+		}
+
+		//PassParameters->MaxTraceDistance = HeterogeneousVolumes::GetMaxTraceDistance();
+		//PassParameters->MaxTraceDistance = HeterogeneousVolumes::GetMaxShadowTraceDistance();
+		PassParameters->MaxTraceDistance = MaxShadowTraceDistance;
 		PassParameters->MaxStepCount = HeterogeneousVolumes::GetMaxStepCount();
 		PassParameters->bJitter = HeterogeneousVolumes::ShouldJitter();
 
@@ -2184,6 +2303,7 @@ bool RenderVolumetricShadowMapForLightForHeterogeneousVolumeWithLiveShading(
 	PermutationVector.Set<FRenderVolumetricShadowMapForLightWithLiveShadingCS::FUseAVSMCompression>(HeterogeneousVolumes::UseAVSMCompression());
 	PermutationVector.Set<FRenderVolumetricShadowMapForLightWithLiveShadingCS::FUseCameraSceneDepth>(bUseCameraSceneDepth && HeterogeneousVolumes::ShadowsUseCameraSceneDepth());
 	PermutationVector.Set<FRenderVolumetricShadowMapForLightWithLiveShadingCS::FUseAnalyticDerivatives>(HeterogeneousVolumes::UseAnalyticDerivatives());
+	PermutationVector.Set<FRenderVolumetricShadowMapForLightWithLiveShadingCS::FShadowMapType>(static_cast<int32>(ShadowType));
 	TShaderRef<FRenderVolumetricShadowMapForLightWithLiveShadingCS> ComputeShader = Material.GetShader<FRenderVolumetricShadowMapForLightWithLiveShadingCS>(&FLocalVertexFactory::StaticType, PermutationVector, false);
 	if (!ComputeShader.IsNull())
 	{
@@ -2204,6 +2324,7 @@ bool RenderVolumetricShadowMapForLightForHeterogeneousVolumeWithLiveShading(
 				{
 					FMeshDrawSingleShaderBindings SingleShaderBindings = ShaderBindings.GetSingleShaderBindings(SF_Compute);
 					ComputeShader->GetShaderBindings(Scene, Scene->GetFeatureLevel(), nullptr, *MaterialRenderProxy, Material, ShaderElementData, SingleShaderBindings);
+					SingleShaderBindings.Add(ComputeShader->template GetUniformBufferParameter<FBlueNoise>(), PassParameters->BlueNoise.GetUniformBuffer());
 					ComputeShader->ShaderLooseBindings.SetParameters(SingleShaderBindings, PassParameters);
 					ShaderBindings.Finalize(&PassShaders);
 				}
@@ -2215,6 +2336,56 @@ bool RenderVolumetricShadowMapForLightForHeterogeneousVolumeWithLiveShading(
 
 	return true;
 }
+
+FVector FloorToDouble(const FVector Vec)
+{
+	return FVector(
+		FMath::FloorToDouble(Vec.X),
+		FMath::FloorToDouble(Vec.Y),
+		FMath::FloorToDouble(Vec.Z)
+	);
+}
+
+TArray<FVector> GetFrustumVertices(const FMatrix& ClipToWorld)
+{
+	TArray<FVector> Vertices;
+
+	Vertices.SetNum(8);
+	for (int32 i = 0; i < Vertices.Num(); ++i)
+	{
+		float x = i & 1 ? 1.0 : -1.0;
+		float y = (i >> 1) & 1 ? 1.0 : -1.0;
+		float z = (i >> 2) & 1 ? 1.0 : -1.0;
+
+		//Vertices[i] = ClipToWorld.TransformPosition(FVector(x, y, z));
+		FVector4 Result = ClipToWorld.TransformFVector4(FVector4(x, y, z, 1.0));
+		Vertices[i] = Result / Result.W;
+	}
+
+	return Vertices;
+}
+
+TArray<FVector> TransformVertices(const TArray<FVector>& Vertices, const FMatrix& ToMatrix)
+{
+	TArray<FVector> ToVertices;
+
+	ToVertices.SetNum(Vertices.Num());
+	for (int i = 0; i < ToVertices.Num(); ++i)
+	{
+		ToVertices[i] = ToMatrix.TransformPosition(Vertices[i]);
+	}
+
+	return ToVertices;
+}
+
+static TAutoConsoleVariable<int32> CVarHeterogeneousVolumesShadowsPrecision(
+	TEXT("r.HeterogeneousVolumes.Shadows.Precision"),
+	0,
+	TEXT("Determines the bit-depth precision for shadows")
+	TEXT("0: 16-bit (default)")
+	TEXT("1: 32-bit"),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
 
 bool RenderVolumetricShadowMapForLightWithLiveShading(
 	FRDGBuilder& GraphBuilder,
@@ -2228,9 +2399,10 @@ bool RenderVolumetricShadowMapForLightWithLiveShading(
 	const FVisibleLightInfo* VisibleLightInfo,
 	// Output
 	bool& bIsDirectionalLight,
-	FVector3f& TranslatedWorldOrigin,
-	FVector4f& TranslatedWorldPlane,
+	FVector3f* TranslatedWorldOrigin,
+	FVector4f* TranslatedWorldPlane,
 	FMatrix44f* TranslatedWorldToShadow,
+	FVector4f* SplitDepths,
 	FIntVector& GroupCount,
 	int32& NumShadowMatrices,
 	FIntPoint& ShadowMapResolution,
@@ -2244,8 +2416,18 @@ bool RenderVolumetricShadowMapForLightWithLiveShading(
 	check(LightSceneInfo);
 	check(VisibleLightInfo);
 
-	const FProjectedShadowInfo* ProjectedShadowInfo = HeterogeneousVolumes::GetProjectedShadowInfo(VisibleLightInfo, 0);
-	check(ProjectedShadowInfo != NULL)
+	check(HeterogeneousVolumes::GetProjectedShadowInfo(VisibleLightInfo, 0) != NULL)
+
+	// Collect all shadow-casting volumes
+	int32 GlobalCascadeShadowIndex = -1;
+	TSet<FVolumetricMeshBatch> GlobalHeterogeneousVolumesMeshBatches;
+	FBoxSphereBounds::Builder GlobalWorldVolumeBoundsBuilder;
+	CollectHeterogeneousVolumeMeshBatchesForLightWithShadowIndex(LightSceneInfo, VisibleLightInfo, GlobalCascadeShadowIndex, View, GlobalHeterogeneousVolumesMeshBatches, GlobalWorldVolumeBoundsBuilder);
+	if (GlobalHeterogeneousVolumesMeshBatches.IsEmpty() || !GlobalWorldVolumeBoundsBuilder.IsValid())
+	{
+		return false;
+	}
+	FBoxSphereBounds GlobalWorldVolumeBounds(GlobalWorldVolumeBoundsBuilder);
 
 	ShadowMapResolution = HeterogeneousVolumes::GetShadowMapResolution();
 
@@ -2255,113 +2437,377 @@ bool RenderVolumetricShadowMapForLightWithLiveShading(
 	GroupCount.Y = FMath::DivideAndRoundUp(ShadowMapResolution.Y, FRenderVolumetricShadowMapForLightWithLiveShadingCS::GetThreadGroupSize2D());
 	GroupCount.Z = bIsMultiProjection ? 6 : 1;
 
-	// Collect shadow-casting volumes
-	TSet<FVolumetricMeshBatch> HeterogeneousVolumesMeshBatches;
-	FBoxSphereBounds::Builder WorldVolumeBoundsBuilder;
-	CollectHeterogeneousVolumeMeshBatchesForLight(LightSceneInfo, VisibleLightInfo, View, HeterogeneousVolumesMeshBatches, WorldVolumeBoundsBuilder);
-	if (HeterogeneousVolumesMeshBatches.IsEmpty() || !WorldVolumeBoundsBuilder.IsValid())
-	{
-		return false;
-	}
+	float MaxShadowTraceDistance = HeterogeneousVolumes::GetMaxShadowTraceDistance();
 
-	// Build shadow transform
-	FBoxSphereBounds WorldVolumeBounds(WorldVolumeBoundsBuilder);
-	NumShadowMatrices = ProjectedShadowInfo->OnePassShadowViewProjectionMatrices.Num();
 	FMatrix44f ShadowToTranslatedWorld[6];
-
-	if (NumShadowMatrices > 0)
-	{
-		FVector PreViewTranslation = View.ViewMatrices.GetPreViewTranslation();
-		FMatrix TranslatedWorldToWorldMatrix = FTranslationMatrix(-PreViewTranslation);
-		FVector LightPosition = LightSceneInfo->Proxy->GetPosition();
-		FMatrix WorldToLightMatrix = LightSceneInfo->Proxy->GetWorldToLight();
-
-		// Remove light rotation when building the RectLight projections..
-		FMatrix RotationalAdjustmentMatrix = FMatrix::Identity;
-		if (LightType == LIGHT_TYPE_RECT)
-		{
-			FVector LightDirection = LightSceneInfo->Proxy->GetDirection().GetSafeNormal();
-			RotationalAdjustmentMatrix = FRotationMatrix(LightDirection.Rotation());
-		}
-
-		FMatrix ViewMatrix[] = {
-			FLookFromMatrix(FVector::Zero(), FVector(-1, 0, 0), FVector(0, 0, 1)),
-			FLookFromMatrix(FVector::Zero(), FVector(1, 0, 0), FVector(0, 0, 1)),
-			FLookFromMatrix(FVector::Zero(), FVector(0, -1, 0), FVector(0, 0, 1)),
-			FLookFromMatrix(FVector::Zero(), FVector(0, 1, 0), FVector(0, 0, 1)),
-			FLookFromMatrix(FVector::Zero(), FVector(0, 0, -1), FVector(1, 0, 0)),
-			FLookFromMatrix(FVector::Zero(), FVector(0, 0, 1), FVector(1, 0, 0))
-		};
-
-		FMatrix PerspectiveMatrix = FPerspectiveMatrix(
-			PI / 4.0f,
-			ShadowMapResolution.X,
-			ShadowMapResolution.Y,
-			HeterogeneousVolumes::GetShadowNearClippingDistance(),
-			LightSceneInfo->Proxy->GetRadius()
-		);
-
-		FMatrix ScreenMatrix = FScaleMatrix(FVector(0.5, -0.5, -0.5)) * FTranslationMatrix(FVector(0.5, 0.5, 0.5));
-
-		for (int32 i = 0; i < NumShadowMatrices; ++i)
-		{
-			FMatrix WorldToShadowMatrix = WorldToLightMatrix * RotationalAdjustmentMatrix * ViewMatrix[i] * PerspectiveMatrix * ScreenMatrix;
-			TranslatedWorldToShadow[i] = FMatrix44f(TranslatedWorldToWorldMatrix * WorldToShadowMatrix);
-			ShadowToTranslatedWorld[i] = TranslatedWorldToShadow[i].Inverse();
-		}
-		TranslatedWorldOrigin = FVector3f(PreViewTranslation + LightPosition);
-	}
-	else if (LightType == LightType_Directional)
+	if (LightType == LightType_Directional)
 	{
 		bIsDirectionalLight = true;
-		// Build orthographic projection centered around volume..
-		FVector PreViewTranslation = View.ViewMatrices.GetPreViewTranslation();
-		FMatrix TranslatedWorldToWorldMatrix = FTranslationMatrix(-PreViewTranslation);
 
-		FMatrix TranslationMatrix = FTranslationMatrix(-WorldVolumeBounds.Origin);
+		if (HeterogeneousVolumes::SupportsCascadeShadowsForDirectionalLight())
+		{
+			NumShadowMatrices = VisibleLightInfo->ShadowsToProject.Num();
+			bIsMultiProjection = true;
+			GroupCount.Z = NumShadowMatrices;
 
-		FVector LightDirection = LightSceneInfo->Proxy->GetDirection().GetSafeNormal();
-		FMatrix RotationMatrix = FInverseRotationMatrix(LightDirection.Rotation());
-		FMatrix ScaleMatrix = FScaleMatrix(FVector(1.0 / WorldVolumeBounds.SphereRadius));
+			// Auto-fit may cause quality popping as new volumes are spawned.
+			float MaxTraceDistance = HeterogeneousVolumes::GetMaxShadowTraceDistance();
+			if (MaxTraceDistance < 0)
+			{
+				MaxTraceDistance = (GlobalWorldVolumeBounds.Origin - View.ViewMatrices.GetViewOrigin()).Length() + GlobalWorldVolumeBounds.SphereRadius;
+			}
 
-		const FMatrix FaceMatrix(
-			FPlane(0, 0, 1, 0),
-			FPlane(0, 1, 0, 0),
-			FPlane(-1, 0, 0, 0),
-			FPlane(0, 0, 0, 1));
+			for (int32 ShadowIndex = 0; ShadowIndex < NumShadowMatrices; ++ShadowIndex)
+			{
+				// Build orthographic projection centered around volume..
+				FVector PreViewTranslation = View.ViewMatrices.GetPreViewTranslation();
+				FMatrix TranslatedWorldToWorldMatrix = FTranslationMatrix(-PreViewTranslation);
+				FVector LightDirection = LightSceneInfo->Proxy->GetDirection().GetSafeNormal();
 
-		// Invert Z to match reverse-Z for the rest of the shadow types!
-		FMatrix ScreenMatrix = FScaleMatrix(FVector(0.5, -0.5, -0.5)) * FTranslationMatrix(FVector(0.5, 0.5, 0.5));
-		FMatrix WorldToShadowMatrix = TranslationMatrix * RotationMatrix * ScaleMatrix * FaceMatrix * ScreenMatrix;
-		FMatrix TranslatedWorldToShadowMatrix = TranslatedWorldToWorldMatrix * WorldToShadowMatrix;
+				FMatrix TranslationMatrix;
+				FMatrix RotationMatrix;
+				FMatrix ScaleMatrix;
 
-		NumShadowMatrices = 1;
-		TranslatedWorldToShadow[0] = FMatrix44f(TranslatedWorldToShadowMatrix);
-		ShadowToTranslatedWorld[0] = TranslatedWorldToShadow[0].Inverse();
-		TranslatedWorldOrigin = FVector3f(PreViewTranslation + WorldVolumeBounds.Origin - LightDirection * WorldVolumeBounds.SphereRadius);
+				HeterogeneousVolumes::ECascadeShadowMode CascadeShadowMode = HeterogeneousVolumes::GetCascadeShadowMode();
+				if (NumShadowMatrices == 1)
+				{
+					CascadeShadowMode = HeterogeneousVolumes::ECascadeShadowMode::Disabled;
+				}
+
+				if (CascadeShadowMode == HeterogeneousVolumes::ECascadeShadowMode::Frustums)
+				{
+					// Define viewing frustum from SplitNear to Split Far
+					const FMatrix ViewMatrix = View.ViewMatrices.GetViewMatrix();
+					const FMatrix ProjectionMatrix = View.ViewMatrices.GetProjectionMatrix();
+					const FVector4 ViewOrigin = View.ViewMatrices.GetViewOrigin();
+
+					float AspectRatio = ProjectionMatrix.M[1][1] / ProjectionMatrix.M[0][0];
+					float ActualFOV = (ViewOrigin.W > 0.0f) ? FMath::Atan(1.0f / ProjectionMatrix.M[0][0]) : PI / 4.0f;
+					const FProjectedShadowInfo* ProjectedShadowInfo = HeterogeneousVolumes::GetProjectedShadowInfo(VisibleLightInfo, ShadowIndex);
+					float Near = ProjectedShadowInfo->CascadeSettings.SplitNear;
+					float Far = ProjectedShadowInfo->CascadeSettings.SplitFar;
+
+					// Get frustum vertices in world-space
+					FMatrix CascadeViewProjectionMatrix = ViewMatrix * FPerspectiveMatrix(ActualFOV, AspectRatio, 1.0f, Near, Far);
+					FMatrix CascadeToWorld = CascadeViewProjectionMatrix.Inverse();
+					TArray<FVector> WorldFrustumVertices = GetFrustumVertices(CascadeToWorld);
+
+					// Build AABB about the frustum in world-space
+					FBoxSphereBounds::Builder WorldSpaceBoundsBuilder;
+					for (int32 i = 0; i < WorldFrustumVertices.Num(); ++i)
+					{
+						WorldSpaceBoundsBuilder += WorldFrustumVertices[i];
+					}
+					FBoxSphereBounds WorldSpaceBounds(WorldSpaceBoundsBuilder);
+
+					// Define the light projection
+					float MaxRadius = FMath::Max(WorldSpaceBounds.SphereRadius, MaxShadowTraceDistance / 2.0);
+					FVector ToLight = WorldSpaceBounds.Origin - LightDirection * MaxRadius;
+					TranslatedWorldOrigin[ShadowIndex] = FVector3f(PreViewTranslation + ToLight);
+					MaxShadowTraceDistance = MaxRadius * 2.0;
+
+					TranslationMatrix = FTranslationMatrix(-ToLight);
+					RotationMatrix = FInverseRotationMatrix(LightDirection.Rotation());
+					FMatrix WorldToLight = TranslationMatrix * RotationMatrix;
+					FMatrix LightToWorld = WorldToLight.Inverse();
+
+					// Build a bounding volume for light rays in light-space
+					TArray<FVector> LightFrustumVertices = TransformVertices(WorldFrustumVertices, WorldToLight);
+
+					FBoxSphereBounds::Builder LightSpaceBoundsBuilder;
+					for (int32 i = 0; i < LightFrustumVertices.Num(); ++i)
+					{
+						LightSpaceBoundsBuilder += LightFrustumVertices[i];
+					}
+					// The virtual light position bounds the parallelpiped
+					LightSpaceBoundsBuilder += FVector::Zero();
+					FBoxSphereBounds LightSpaceBounds(LightSpaceBoundsBuilder);
+
+					// Transform the centroid to world-space and use this as the new translation matrix
+					WorldSpaceBounds.Origin = LightToWorld.TransformPosition(LightSpaceBounds.Origin);
+
+					int32 QuantizeDistance = HeterogeneousVolumes::GetCascadeShadowsQuantizationUnit();
+					if (QuantizeDistance > 0)
+					{
+						float PixelDistance = FMath::Max(LightSpaceBounds.BoxExtent.Y, LightSpaceBounds.BoxExtent.Z) / ShadowMapResolution.X;
+						float QuantizePixelDistance = QuantizeDistance * PixelDistance;
+						FVector OriginSnapUnits = FVector(
+							FMath::FloorToDouble(WorldSpaceBounds.Origin.X / QuantizePixelDistance),
+							FMath::FloorToDouble(WorldSpaceBounds.Origin.Y / QuantizePixelDistance),
+							FMath::FloorToDouble(WorldSpaceBounds.Origin.Z / QuantizePixelDistance)
+						);
+						FVector QuantizedWorldSpaceBoundsOrigin = OriginSnapUnits * QuantizePixelDistance;
+						FVector OriginDelta = QuantizedWorldSpaceBoundsOrigin - WorldSpaceBounds.Origin;
+						WorldSpaceBounds.Origin = QuantizedWorldSpaceBoundsOrigin;
+
+						FVector QuantizedLocalSpaceBoundsBoxExtent = LightSpaceBounds.BoxExtent;
+						FVector BoxExtentSnapUnits = FVector(
+							FMath::FloorToDouble(QuantizedLocalSpaceBoundsBoxExtent.X / QuantizePixelDistance + 1.0),
+							FMath::FloorToDouble(QuantizedLocalSpaceBoundsBoxExtent.Y / QuantizePixelDistance + 1.0),
+							FMath::FloorToDouble(QuantizedLocalSpaceBoundsBoxExtent.Z / QuantizePixelDistance + 1.0)
+						);
+						BoxExtentSnapUnits += FVector(1);
+						QuantizedLocalSpaceBoundsBoxExtent = BoxExtentSnapUnits * QuantizePixelDistance;
+						LightSpaceBounds.BoxExtent.Y = QuantizedLocalSpaceBoundsBoxExtent.Y;
+						LightSpaceBounds.BoxExtent.Z = QuantizedLocalSpaceBoundsBoxExtent.Z;
+
+						// Recompute light virtual origin
+						ToLight += OriginDelta;
+						TranslatedWorldOrigin[ShadowIndex] = FVector3f(PreViewTranslation + ToLight);
+					}
+
+					TranslationMatrix = FTranslationMatrix(-WorldSpaceBounds.Origin);
+					ScaleMatrix = FScaleMatrix(FVector(1.0) / LightSpaceBounds.BoxExtent);
+				}
+				else if (CascadeShadowMode == HeterogeneousVolumes::ECascadeShadowMode::Clipmaps)
+				{
+					const FProjectedShadowInfo* ProjectedShadowInfo = HeterogeneousVolumes::GetProjectedShadowInfo(VisibleLightInfo, ShadowIndex);
+					float Far = ProjectedShadowInfo->CascadeSettings.SplitFar;
+
+					GlobalWorldVolumeBounds.Origin = View.ViewMatrices.GetViewOrigin();
+					GlobalWorldVolumeBounds.BoxExtent = FVector(Far, Far, Far);
+					GlobalWorldVolumeBounds.SphereRadius = Far; // GlobalWorldVolumeBounds.BoxExtent.Length();
+
+					// Build AABB about the camera in world-space
+					FBoxSphereBounds::Builder WorldSpaceBoundsBuilder;
+					TArray<FVector> GlobalWorldVolumeBoundsVertices;
+					GlobalWorldVolumeBoundsVertices.SetNum(8);
+					for (int32 i = 0; i < GlobalWorldVolumeBoundsVertices.Num(); ++i)
+					{
+						FVector Sign((i >> 2) & 1 ? 1 : -1, (i >> 1) & 1 ? 1 : -1, i & 1 ? 1 : -1);
+						GlobalWorldVolumeBoundsVertices[i] = GlobalWorldVolumeBounds.Origin + Sign * GlobalWorldVolumeBounds.BoxExtent;
+						WorldSpaceBoundsBuilder += GlobalWorldVolumeBoundsVertices[i];
+					}
+					FBoxSphereBounds WorldSpaceBounds(WorldSpaceBoundsBuilder);
+
+					// Define the light projection
+					float MaxRadius = FMath::Max(WorldSpaceBounds.SphereRadius, MaxShadowTraceDistance / 2.0);
+					FVector ToLight = WorldSpaceBounds.Origin - LightDirection * MaxRadius;
+					TranslatedWorldOrigin[ShadowIndex] = FVector3f(PreViewTranslation + ToLight);
+					MaxShadowTraceDistance = MaxRadius * 2.0;
+
+					TranslationMatrix = FTranslationMatrix(-ToLight);
+					RotationMatrix = FInverseRotationMatrix(LightDirection.Rotation());
+					FMatrix WorldToLight = TranslationMatrix * RotationMatrix;
+					FMatrix LightToWorld = WorldToLight.Inverse();
+
+					// Build a bounding volume for light rays in light-space
+					TArray<FVector> LightVolumeBoundsVertices = TransformVertices(GlobalWorldVolumeBoundsVertices, WorldToLight);
+
+					FBoxSphereBounds::Builder LightSpaceBoundsBuilder;
+					for (int32 i = 0; i < LightVolumeBoundsVertices.Num(); ++i)
+					{
+						LightSpaceBoundsBuilder += LightVolumeBoundsVertices[i];
+					}
+					// The virtual light position bounds the parallelpiped
+					LightSpaceBoundsBuilder += FVector::Zero();
+					FBoxSphereBounds LightSpaceBounds(LightSpaceBoundsBuilder);
+
+					// Transform the centroid to world-space and use this as the new translation matrix
+					WorldSpaceBounds.Origin = LightToWorld.TransformPosition(LightSpaceBounds.Origin);
+
+					int32 QuantizeDistance = HeterogeneousVolumes::GetCascadeShadowsQuantizationUnit();
+					if (QuantizeDistance > 0)
+					{
+						float PixelDistance = FMath::Max(LightSpaceBounds.BoxExtent.Y, LightSpaceBounds.BoxExtent.Z) / ShadowMapResolution.X;
+						float QuantizePixelDistance = QuantizeDistance * PixelDistance;
+						FVector OriginSnapUnits = FVector(
+							FMath::FloorToDouble(WorldSpaceBounds.Origin.X / QuantizePixelDistance),
+							FMath::FloorToDouble(WorldSpaceBounds.Origin.Y / QuantizePixelDistance),
+							FMath::FloorToDouble(WorldSpaceBounds.Origin.Z / QuantizePixelDistance)
+						);
+						FVector QuantizedWorldSpaceBoundsOrigin = OriginSnapUnits * QuantizePixelDistance;
+						FVector OriginDelta = QuantizedWorldSpaceBoundsOrigin - WorldSpaceBounds.Origin;
+						WorldSpaceBounds.Origin = QuantizedWorldSpaceBoundsOrigin;
+
+						FVector QuantizedLocalSpaceBoundsBoxExtent = LightSpaceBounds.BoxExtent;
+						FVector BoxExtentSnapUnits = FVector(
+							FMath::FloorToDouble(QuantizedLocalSpaceBoundsBoxExtent.X / QuantizePixelDistance + 1.0),
+							FMath::FloorToDouble(QuantizedLocalSpaceBoundsBoxExtent.Y / QuantizePixelDistance + 1.0),
+							FMath::FloorToDouble(QuantizedLocalSpaceBoundsBoxExtent.Z / QuantizePixelDistance + 1.0)
+						);
+						BoxExtentSnapUnits += FVector(1);
+						QuantizedLocalSpaceBoundsBoxExtent = BoxExtentSnapUnits * QuantizePixelDistance;
+						LightSpaceBounds.BoxExtent.Y = QuantizedLocalSpaceBoundsBoxExtent.Y;
+						LightSpaceBounds.BoxExtent.Z = QuantizedLocalSpaceBoundsBoxExtent.Z;
+
+						// Recompute light virtual origin
+						ToLight += OriginDelta;
+						TranslatedWorldOrigin[ShadowIndex] = FVector3f(PreViewTranslation + ToLight);
+					}
+
+					TranslationMatrix = FTranslationMatrix(-WorldSpaceBounds.Origin);
+					ScaleMatrix = FScaleMatrix(FVector(1.0) / LightSpaceBounds.BoxExtent);
+				}
+				else if (CascadeShadowMode == HeterogeneousVolumes::ECascadeShadowMode::Autofit)
+				{
+					TSet<FVolumetricMeshBatch> HeterogeneousVolumesMeshBatches;
+					FBoxSphereBounds::Builder WorldVolumeBoundsBuilder;
+					CollectHeterogeneousVolumeMeshBatchesForLightWithShadowIndex(LightSceneInfo, VisibleLightInfo, ShadowIndex, View, HeterogeneousVolumesMeshBatches, WorldVolumeBoundsBuilder);
+					FBoxSphereBounds WorldVolumeBounds(WorldVolumeBoundsBuilder);
+
+					// Define transforms
+					TranslationMatrix = FTranslationMatrix(-WorldVolumeBounds.Origin);
+					RotationMatrix = FInverseRotationMatrix(LightDirection.Rotation());
+					ScaleMatrix = FScaleMatrix(FVector(1.0 / WorldVolumeBounds.SphereRadius));
+
+					TranslatedWorldOrigin[ShadowIndex] = FVector3f(PreViewTranslation + WorldVolumeBounds.Origin - LightDirection * WorldVolumeBounds.SphereRadius);
+				}
+				else // CascadeShadowMode == HeterogeneousVolumes::ECascadeShadowMode::Disabled
+				{
+					const FProjectedShadowInfo* ProjectedShadowInfo = HeterogeneousVolumes::GetProjectedShadowInfo(VisibleLightInfo, ShadowIndex);
+					FShadowCascadeSettings ShadowCascadeSettings;
+					bool IsPrecomputedLightingValid = false;
+					LightSceneInfo->Proxy->GetShadowSplitBounds(View, ProjectedShadowInfo->CascadeSettings.ShadowSplitIndex, IsPrecomputedLightingValid, &ShadowCascadeSettings);
+
+					float DepthSpan = ShadowCascadeSettings.SplitFar - ShadowCascadeSettings.SplitNear;
+					float QuantizeDepthSpan = FMath::FloorToDouble(DepthSpan);
+					float PixelDistance = QuantizeDepthSpan / ShadowMapResolution.GetMax();
+
+					// Define transforms
+					TranslationMatrix = FTranslationMatrix(-GlobalWorldVolumeBounds.Origin);
+					RotationMatrix = FInverseRotationMatrix(LightDirection.Rotation());
+					ScaleMatrix = FScaleMatrix(FVector(1.0 / GlobalWorldVolumeBounds.SphereRadius));
+
+					TranslatedWorldOrigin[ShadowIndex] = FVector3f(PreViewTranslation + GlobalWorldVolumeBounds.Origin - LightDirection * GlobalWorldVolumeBounds.SphereRadius);
+				}
+
+				FMatrix FaceMatrix(
+					FPlane(0, 0, 1, 0),
+					FPlane(0, 1, 0, 0),
+					FPlane(-1, 0, 0, 0),
+					FPlane(0, 0, 0, 1));
+
+				// Invert Z to match reverse-Z for the rest of the shadow types!
+				FMatrix ScreenMatrix = FScaleMatrix(FVector(0.5, -0.5, -0.5)) * FTranslationMatrix(FVector(0.5, 0.5, 0.5));
+				FMatrix WorldToShadowMatrix = TranslationMatrix * RotationMatrix * ScaleMatrix * FaceMatrix * ScreenMatrix;
+				FMatrix TranslatedWorldToShadowMatrix = TranslatedWorldToWorldMatrix * WorldToShadowMatrix;
+
+				TranslatedWorldToShadow[ShadowIndex] = FMatrix44f(TranslatedWorldToShadowMatrix);
+				ShadowToTranslatedWorld[ShadowIndex] = TranslatedWorldToShadow[ShadowIndex].Inverse();
+
+				float W = -FVector3f::DotProduct(TranslatedWorldOrigin[ShadowIndex], FVector3f(LightDirection));
+				TranslatedWorldPlane[ShadowIndex] = FVector4f(LightDirection.X, LightDirection.Y, LightDirection.Z, W);
+
+				const FProjectedShadowInfo* ProjectedShadowInfo = HeterogeneousVolumes::GetProjectedShadowInfo(VisibleLightInfo, ShadowIndex);
+				SplitDepths[ShadowIndex] = FVector4f(
+					ProjectedShadowInfo->CascadeSettings.SplitNear,
+					ProjectedShadowInfo->CascadeSettings.SplitFar,
+					ProjectedShadowInfo->CascadeSettings.SplitNearFadeRegion,
+					ProjectedShadowInfo->CascadeSettings.SplitFarFadeRegion
+				);
+			}
+		}
+		else
+		{
+			// Build orthographic projection centered around volume..
+			FVector PreViewTranslation = View.ViewMatrices.GetPreViewTranslation();
+			FMatrix TranslatedWorldToWorldMatrix = FTranslationMatrix(-PreViewTranslation);
+
+			FMatrix TranslationMatrix = FTranslationMatrix(-GlobalWorldVolumeBounds.Origin);
+
+			FVector LightDirection = LightSceneInfo->Proxy->GetDirection().GetSafeNormal();
+			FMatrix RotationMatrix = FInverseRotationMatrix(LightDirection.Rotation());
+			FMatrix ScaleMatrix = FScaleMatrix(FVector(1.0 / GlobalWorldVolumeBounds.SphereRadius));
+
+			const FMatrix FaceMatrix(
+				FPlane(0, 0, 1, 0),
+				FPlane(0, 1, 0, 0),
+				FPlane(-1, 0, 0, 0),
+				FPlane(0, 0, 0, 1));
+
+			// Invert Z to match reverse-Z for the rest of the shadow types!
+			FMatrix ScreenMatrix = FScaleMatrix(FVector(0.5, -0.5, -0.5)) * FTranslationMatrix(FVector(0.5, 0.5, 0.5));
+			FMatrix WorldToShadowMatrix = TranslationMatrix * RotationMatrix * ScaleMatrix * FaceMatrix * ScreenMatrix;
+			FMatrix TranslatedWorldToShadowMatrix = TranslatedWorldToWorldMatrix * WorldToShadowMatrix;
+
+			NumShadowMatrices = 1;
+			TranslatedWorldToShadow[0] = FMatrix44f(TranslatedWorldToShadowMatrix);
+			ShadowToTranslatedWorld[0] = TranslatedWorldToShadow[0].Inverse();
+			TranslatedWorldOrigin[0] = FVector3f(PreViewTranslation + GlobalWorldVolumeBounds.Origin - LightDirection * GlobalWorldVolumeBounds.SphereRadius);
+
+			//FVector LightDirection = LightSceneInfo->Proxy->GetDirection().GetSafeNormal();
+			float W = -FVector3f::DotProduct(TranslatedWorldOrigin[0], FVector3f(LightDirection));
+			TranslatedWorldPlane[0] = FVector4f(LightDirection.X, LightDirection.Y, LightDirection.Z, W);
+		}
 	}
 	else
 	{
-		FVector PreViewTranslation = View.ViewMatrices.GetPreViewTranslation();
-		FMatrix TranslatedWorldToWorldMatrix = FTranslationMatrix(-PreViewTranslation);
-		FVector4f ShadowmapMinMax = FVector4f::Zero();
-		FMatrix WorldToShadowMatrix = ProjectedShadowInfo->GetWorldToShadowMatrix(ShadowmapMinMax);
-		FMatrix TranslatedWorldToShadowMatrix = TranslatedWorldToWorldMatrix * WorldToShadowMatrix;
 
-		NumShadowMatrices = 1;
-		TranslatedWorldToShadow[0] = FMatrix44f(TranslatedWorldToShadowMatrix);
-		ShadowToTranslatedWorld[0] = TranslatedWorldToShadow[0].Inverse();
-		TranslatedWorldOrigin = FVector3f(View.ViewMatrices.GetPreViewTranslation() - ProjectedShadowInfo->PreShadowTranslation);
+		// Collect shadow-casting volumes
+		//const FProjectedShadowInfo* ProjectedShadowInfo = HeterogeneousVolumes::GetProjectedShadowInfo(VisibleLightInfo, ShadowIndex);
+		const FProjectedShadowInfo* ProjectedShadowInfo = HeterogeneousVolumes::GetProjectedShadowInfo(VisibleLightInfo, 0);
+		NumShadowMatrices = ProjectedShadowInfo->OnePassShadowViewProjectionMatrices.Num();
+		if (NumShadowMatrices > 0)
+		{
+			FVector PreViewTranslation = View.ViewMatrices.GetPreViewTranslation();
+			FMatrix TranslatedWorldToWorldMatrix = FTranslationMatrix(-PreViewTranslation);
+			FVector LightPosition = LightSceneInfo->Proxy->GetPosition();
+			FMatrix WorldToLightMatrix = LightSceneInfo->Proxy->GetWorldToLight();
+
+			// Remove light rotation when building the RectLight projections..
+			FMatrix RotationalAdjustmentMatrix = FMatrix::Identity;
+			if (LightType == LIGHT_TYPE_RECT)
+			{
+				FVector LightDirection = LightSceneInfo->Proxy->GetDirection().GetSafeNormal();
+				RotationalAdjustmentMatrix = FRotationMatrix(LightDirection.Rotation());
+			}
+
+			FMatrix ViewMatrix[] = {
+				FLookFromMatrix(FVector::Zero(), FVector(-1, 0, 0), FVector(0, 0, 1)),
+				FLookFromMatrix(FVector::Zero(), FVector(1, 0, 0), FVector(0, 0, 1)),
+				FLookFromMatrix(FVector::Zero(), FVector(0, -1, 0), FVector(0, 0, 1)),
+				FLookFromMatrix(FVector::Zero(), FVector(0, 1, 0), FVector(0, 0, 1)),
+				FLookFromMatrix(FVector::Zero(), FVector(0, 0, -1), FVector(1, 0, 0)),
+				FLookFromMatrix(FVector::Zero(), FVector(0, 0, 1), FVector(1, 0, 0))
+			};
+
+			FMatrix PerspectiveMatrix = FPerspectiveMatrix(
+				PI / 4.0f,
+				ShadowMapResolution.X,
+				ShadowMapResolution.Y,
+				HeterogeneousVolumes::GetShadowNearClippingDistance(),
+				LightSceneInfo->Proxy->GetRadius()
+			);
+
+			FMatrix ScreenMatrix = FScaleMatrix(FVector(0.5, -0.5, -0.5)) * FTranslationMatrix(FVector(0.5, 0.5, 0.5));
+
+			for (int32 i = 0; i < NumShadowMatrices; ++i)
+			{
+				FMatrix WorldToShadowMatrix = WorldToLightMatrix * RotationalAdjustmentMatrix * ViewMatrix[i] * PerspectiveMatrix * ScreenMatrix;
+				TranslatedWorldToShadow[i] = FMatrix44f(TranslatedWorldToWorldMatrix * WorldToShadowMatrix);
+				ShadowToTranslatedWorld[i] = TranslatedWorldToShadow[i].Inverse();
+				TranslatedWorldOrigin[i] = FVector3f(PreViewTranslation + LightPosition);
+				FVector LightDirection = LightSceneInfo->Proxy->GetDirection().GetSafeNormal();
+				float W = -FVector3f::DotProduct(TranslatedWorldOrigin[i], FVector3f(LightDirection));
+				TranslatedWorldPlane[i] = FVector4f(LightDirection.X, LightDirection.Y, LightDirection.Z, W);
+			}
+		}
+		else
+		{
+			FVector PreViewTranslation = View.ViewMatrices.GetPreViewTranslation();
+			FMatrix TranslatedWorldToWorldMatrix = FTranslationMatrix(-PreViewTranslation);
+			FVector4f ShadowmapMinMax = FVector4f::Zero();
+			FMatrix WorldToShadowMatrix = ProjectedShadowInfo->GetWorldToShadowMatrix(ShadowmapMinMax);
+			FMatrix TranslatedWorldToShadowMatrix = TranslatedWorldToWorldMatrix * WorldToShadowMatrix;
+
+			NumShadowMatrices = 1;
+			TranslatedWorldToShadow[0] = FMatrix44f(TranslatedWorldToShadowMatrix);
+			ShadowToTranslatedWorld[0] = TranslatedWorldToShadow[0].Inverse();
+			TranslatedWorldOrigin[0] = FVector3f(View.ViewMatrices.GetPreViewTranslation() - ProjectedShadowInfo->PreShadowTranslation);
+
+			FVector LightDirection = LightSceneInfo->Proxy->GetDirection().GetSafeNormal();
+			float W = -FVector3f::DotProduct(TranslatedWorldOrigin[0], FVector3f(LightDirection));
+			TranslatedWorldPlane[0] = FVector4f(LightDirection.X, LightDirection.Y, LightDirection.Z, W);
+		}
 	}
 
-	FVector LightDirection = LightSceneInfo->Proxy->GetDirection().GetSafeNormal();
-	float W = -FVector3f::DotProduct(TranslatedWorldOrigin, FVector3f(LightDirection));
-	TranslatedWorldPlane = FVector4f(LightDirection.X, LightDirection.Y, LightDirection.Z, W);
-
+	// TODO: LODInfo needs to be calculated independently for each cascade
 	FVector PreViewTranslation = View.ViewMatrices.GetPreViewTranslation();
 	HeterogeneousVolumes::FLODInfo LODInfo;
-	LODInfo.WorldSceneBounds = WorldVolumeBounds;
-	LODInfo.WorldOrigin = FVector(TranslatedWorldOrigin) - PreViewTranslation;
+	LODInfo.WorldSceneBounds = GlobalWorldVolumeBounds;
+	//LODInfo.WorldOrigin = FVector(TranslatedWorldOrigin) - PreViewTranslation;
+	LODInfo.WorldOrigin = FVector(TranslatedWorldOrigin[0]) - PreViewTranslation;
 	LODInfo.ViewRect = FIntRect(0, 0, ShadowMapResolution.X, ShadowMapResolution.Y);
 
 	FMatrix WorldToTranslatedWorldMatrix = FTranslationMatrix(PreViewTranslation);
@@ -2375,20 +2821,32 @@ bool RenderVolumetricShadowMapForLightWithLiveShading(
 
 	// Iterate over shadow-casting volumes
 	bool bHasShadowCastingVolume = false;
-	if (!HeterogeneousVolumesMeshBatches.IsEmpty())
+	if (!GlobalHeterogeneousVolumesMeshBatches.IsEmpty())
 	{
-		auto VolumeMeshBatchItr = HeterogeneousVolumesMeshBatches.begin();
+		auto VolumeMeshBatchItr = GlobalHeterogeneousVolumesMeshBatches.begin();
 
 		MaxSampleCount = HeterogeneousVolumes::GetShadowMaxSampleCount();
 		int32 VolumetricShadowLinkedListElementCount = ShadowMapResolution.X * ShadowMapResolution.Y * MaxSampleCount;
 		if (bIsMultiProjection)
 		{
-			VolumetricShadowLinkedListElementCount *= 6;
+			VolumetricShadowLinkedListElementCount *= NumShadowMatrices;
 		}
 		VolumetricShadowLinkedListBuffer = GraphBuilder.CreateBuffer(
 			FRDGBufferDesc::CreateStructuredDesc(sizeof(FAVSMLinkedListPackedData), VolumetricShadowLinkedListElementCount),
 			TEXT("HeterogeneousVolume.VolumetricShadowLinkedListBuffer")
 		);
+		//ClearVolumetricShadowMap(GraphBuilder, Scene, View, ShadowMapResolution, GroupCount, VolumetricShadowLinkedListBuffer);
+
+		FRDGTextureDesc Desc = SceneTextures.Color.Target->Desc;
+		Desc.Format = PF_FloatRGBA;
+		if (CVarHeterogeneousVolumesShadowsPrecision.GetValueOnRenderThread() == 1)
+		{
+			Desc.Format = PF_A32B32G32R32F;
+		}
+		Desc.Flags &= ~(TexCreate_FastVRAM);
+		Desc.Extent = FIntPoint(ShadowMapResolution.X * GroupCount.Z, ShadowMapResolution.Y);
+		BeerShadowMapTexture = GraphBuilder.CreateTexture(Desc, TEXT("HeterogeneousVolumes.Light.BeerShadowMapTexture"));
+		AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(BeerShadowMapTexture), FLinearColor::Transparent);
 
 		bool bUseCameraSceneDepth = false;
 		RenderVolumetricShadowMapForLightForHeterogeneousVolumeWithLiveShading(
@@ -2401,6 +2859,7 @@ bool RenderVolumetricShadowMapForLightWithLiveShading(
 			LightSceneInfo,
 			VisibleLightInfo,
 			// Shadow Info
+			HeterogeneousVolumes::GetShadowType(),
 			LODInfo,
 			TranslatedWorldOrigin,
 			NumShadowMatrices,
@@ -2408,6 +2867,7 @@ bool RenderVolumetricShadowMapForLightWithLiveShading(
 			ShadowToTranslatedWorld,
 			ShadowMapResolution,
 			MaxSampleCount,
+			MaxShadowTraceDistance,
 			bUseCameraSceneDepth,
 			// Volume
 			*VolumeMeshBatchItr,
@@ -2419,7 +2879,7 @@ bool RenderVolumetricShadowMapForLightWithLiveShading(
 		);
 
 		++VolumeMeshBatchItr;
-		for (; VolumeMeshBatchItr != HeterogeneousVolumesMeshBatches.end(); ++VolumeMeshBatchItr)
+		for (; VolumeMeshBatchItr != GlobalHeterogeneousVolumesMeshBatches.end(); ++VolumeMeshBatchItr)
 		{
 			FRDGBufferRef VolumetricShadowLinkedListBuffer1 = GraphBuilder.CreateBuffer(
 				FRDGBufferDesc::CreateStructuredDesc(sizeof(FAVSMLinkedListPackedData), VolumetricShadowLinkedListElementCount),
@@ -2436,6 +2896,7 @@ bool RenderVolumetricShadowMapForLightWithLiveShading(
 				LightSceneInfo,
 				VisibleLightInfo,
 				// Shadow Info
+				HeterogeneousVolumes::GetShadowType(),
 				LODInfo,
 				TranslatedWorldOrigin,
 				NumShadowMatrices,
@@ -2443,6 +2904,7 @@ bool RenderVolumetricShadowMapForLightWithLiveShading(
 				ShadowToTranslatedWorld,
 				ShadowMapResolution,
 				MaxSampleCount,
+				MaxShadowTraceDistance,
 				bUseCameraSceneDepth,
 				// Volume
 				*VolumeMeshBatchItr,
@@ -2453,24 +2915,47 @@ bool RenderVolumetricShadowMapForLightWithLiveShading(
 				VolumetricShadowLinkedListBuffer1
 			);
 
-			FRDGBufferRef VolumetricShadowLinkedListBuffer2 = GraphBuilder.CreateBuffer(
-				FRDGBufferDesc::CreateStructuredDesc(sizeof(FAVSMLinkedListPackedData), VolumetricShadowLinkedListElementCount),
-				TEXT("HeterogeneousVolume.VolumetricShadowLinkedListBuffer2")
-			);
+			if (HeterogeneousVolumes::GetShadowType() == HeterogeneousVolumes::EShadowType::AdaptiveVolumetricShadowMap)
+			{
+				FRDGBufferRef VolumetricShadowLinkedListBuffer2 = GraphBuilder.CreateBuffer(
+					FRDGBufferDesc::CreateStructuredDesc(sizeof(FAVSMLinkedListPackedData), VolumetricShadowLinkedListElementCount),
+					TEXT("HeterogeneousVolume.VolumetricShadowLinkedListBuffer2")
+				);
 
-			CombineVolumetricShadowMap(
+				CombineVolumetricShadowMap(
+					GraphBuilder,
+					View,
+					GroupCount,
+					LightType,
+					ShadowMapResolution,
+					MaxSampleCount,
+					VolumetricShadowLinkedListBuffer,
+					VolumetricShadowLinkedListBuffer1,
+					VolumetricShadowLinkedListBuffer2
+				);
+
+				VolumetricShadowLinkedListBuffer = VolumetricShadowLinkedListBuffer2;
+			}
+		}
+
+		if (HeterogeneousVolumes::GetDebugMode() &&
+			HeterogeneousVolumes::GetShadowType() == HeterogeneousVolumes::EShadowType::AdaptiveVolumetricShadowMap)
+		{
+			FString LightName;
+			FSceneRenderer::GetLightNameForDrawEvent(LightSceneInfo->Proxy, LightName);
+			RDG_EVENT_SCOPE(GraphBuilder, "%s", *LightName);
+
+			// Create debug beer shadow map texture
+			ConvertVolumetricShadowMapToBeerLawShadowMap(
 				GraphBuilder,
+				SceneTextures,
 				View,
-				GroupCount,
-				LightType,
+				LightName,
 				ShadowMapResolution,
-				MaxSampleCount,
+				GroupCount,
 				VolumetricShadowLinkedListBuffer,
-				VolumetricShadowLinkedListBuffer1,
-				VolumetricShadowLinkedListBuffer2
+				BeerShadowMapTexture
 			);
-
-			VolumetricShadowLinkedListBuffer = VolumetricShadowLinkedListBuffer2;
 		}
 	}
 
@@ -2529,9 +3014,13 @@ void RenderAdaptiveVolumetricShadowMapWithLiveShading(
 			}
 
 			TRDGUniformBufferRef<FAdaptiveVolumetricShadowMapUniformBufferParameters> AdaptiveVolumetricShadowMapUniformBuffer;
+			TRDGUniformBufferRef<FBeerShadowMapUniformBufferParameters> BeerShadowMapUniformBuffer;
 			bool bCreateShadowMap = bShouldRenderShadowMaps && bCastsVolumetricShadow && bDynamicallyShadowed && !ShouldRenderRayTracingShadowsForLight(*View.Family, LightSceneInfoCompact[PassIndex]);
 			if (bCreateShadowMap)
 			{
+#if 1
+				FRDGTextureRef BeerShadowMapTexture;
+#else
 				FString LightName;
 				FSceneRenderer::GetLightNameForDrawEvent(LightSceneInfo->Proxy, LightName);
 				RDG_EVENT_SCOPE(GraphBuilder, "%s", *LightName);
@@ -2539,21 +3028,24 @@ void RenderAdaptiveVolumetricShadowMapWithLiveShading(
 				FRDGTextureDesc Desc = SceneTextures.Color.Target->Desc;
 				Desc.Format = PF_FloatRGBA;
 				Desc.Flags &= ~(TexCreate_FastVRAM);
-				FRDGTextureRef BeerShadowMapTexture = GraphBuilder.CreateTexture(Desc, TEXT("BeerShadowMapTexture"));
+				FString ShadowMapName = FString::Printf(TEXT("HeterogeneousVolumes.%s.BeerShadowMapTexture"), *LightName);
+				//FRDGTextureRef BeerShadowMapTexture = GraphBuilder.CreateTexture(Desc, TEXT("HeterogeneousVolumes.BeerShadowMapTexture"));
+				FRDGTextureRef BeerShadowMapTexture = GraphBuilder.CreateTexture(Desc, *ShadowMapName);
 				AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(BeerShadowMapTexture), FLinearColor::Transparent);
-
+#endif
 				bool bIsDirectionalLight = false;
-				FVector3f TranslatedWorldOrigin = FVector3f::Zero();
-				FVector4f TranslatedWorldPlane = FVector4f::Zero();
-				FMatrix44f TranslatedWorldToShadow[] =
+				FVector3f TranslatedWorldOrigin[6];
+				FVector4f TranslatedWorldPlane[6];
+				FVector4f SplitDepths[6];
+				FMatrix44f TranslatedWorldToShadow[6];
+				for (int i = 0; i < 6; ++i)
 				{
-					FMatrix44f::Identity,
-					FMatrix44f::Identity,
-					FMatrix44f::Identity,
-					FMatrix44f::Identity,
-					FMatrix44f::Identity,
-					FMatrix44f::Identity
-				};
+					TranslatedWorldOrigin[i] = FVector3f::Zero();
+					TranslatedWorldPlane[i] = FVector4f::Zero();
+					SplitDepths[i] = FVector4f::Zero();
+					TranslatedWorldToShadow[i] = FMatrix44f::Identity;
+				}
+
 				FIntVector GroupCount = FIntVector::ZeroValue;
 				int32 NumShadowMatrices = 0;
 				FIntPoint VolumetricShadowMapResolution = FIntPoint::NoneValue;
@@ -2574,6 +3066,7 @@ void RenderAdaptiveVolumetricShadowMapWithLiveShading(
 					TranslatedWorldOrigin,
 					TranslatedWorldPlane,
 					TranslatedWorldToShadow,
+					SplitDepths,
 					GroupCount,
 					NumShadowMatrices,
 					VolumetricShadowMapResolution,
@@ -2584,50 +3077,94 @@ void RenderAdaptiveVolumetricShadowMapWithLiveShading(
 
 				if (bIsCreated)
 				{
-					FRDGBufferRef VolumetricShadowMapIndirectionBuffer;
-					FRDGBufferRef VolumetricShadowMapSampleBuffer;
-					CompressVolumetricShadowMap(
-						GraphBuilder,
-						View,
-						GroupCount,
-						VolumetricShadowMapResolution,
-						VolumetricShadowMapMaxSampleCount,
-						VolumetricShadowMapLinkedListBuffer,
-						VolumetricShadowMapIndirectionBuffer,
-						VolumetricShadowMapSampleBuffer
-					);
-
 					float DownsampleFactor = 1.0f;
-					CreateAdaptiveVolumetricShadowMapUniformBuffer(
-						GraphBuilder,
-						TranslatedWorldOrigin,
-						TranslatedWorldPlane,
-						TranslatedWorldToShadow,
-						VolumetricShadowMapResolution,
-						DownsampleFactor,
-						NumShadowMatrices,
-						VolumetricShadowMapMaxSampleCount,
-						bIsDirectionalLight,
-						VolumetricShadowMapLinkedListBuffer,
-						VolumetricShadowMapIndirectionBuffer,
-						VolumetricShadowMapSampleBuffer,
-						AdaptiveVolumetricShadowMapUniformBuffer
-					);
+					if (HeterogeneousVolumes::GetShadowType() == HeterogeneousVolumes::EShadowType::AdaptiveVolumetricShadowMap)
+					{
+						FRDGBufferRef VolumetricShadowMapIndirectionBuffer;
+						FRDGBufferRef VolumetricShadowMapSampleBuffer;
+						CompressVolumetricShadowMap(
+							GraphBuilder,
+							View,
+							GroupCount,
+							VolumetricShadowMapResolution,
+							VolumetricShadowMapMaxSampleCount,
+							VolumetricShadowMapLinkedListBuffer,
+							VolumetricShadowMapIndirectionBuffer,
+							VolumetricShadowMapSampleBuffer
+						);
+
+						CreateAdaptiveVolumetricShadowMapUniformBuffer(
+							GraphBuilder,
+							TranslatedWorldOrigin,
+							TranslatedWorldPlane,
+							TranslatedWorldToShadow,
+							SplitDepths,
+							HeterogeneousVolumes::GetShadowType() == HeterogeneousVolumes::EShadowType::AdaptiveVolumetricShadowMap ? VolumetricShadowMapResolution : FIntPoint::ZeroValue,
+							DownsampleFactor,
+							NumShadowMatrices,
+							VolumetricShadowMapMaxSampleCount,
+							bIsDirectionalLight,
+							VolumetricShadowMapLinkedListBuffer,
+							VolumetricShadowMapIndirectionBuffer,
+							VolumetricShadowMapSampleBuffer,
+							AdaptiveVolumetricShadowMapUniformBuffer
+						);
+						BeerShadowMapUniformBuffer = HeterogeneousVolumes::CreateEmptyBeerShadowMapUniformBuffer(GraphBuilder);
+					}
+					else
+					{
+						CreateBeerShadowMapUniformBuffer(
+							GraphBuilder,
+							TranslatedWorldOrigin,
+							TranslatedWorldPlane,
+							TranslatedWorldToShadow,
+							SplitDepths,
+							HeterogeneousVolumes::GetShadowType() == HeterogeneousVolumes::EShadowType::BeerShadowMap ? VolumetricShadowMapResolution : FIntPoint::ZeroValue,
+							DownsampleFactor,
+							NumShadowMatrices,
+							VolumetricShadowMapMaxSampleCount,
+							bIsDirectionalLight,
+							BeerShadowMapTexture,
+							BeerShadowMapUniformBuffer
+						);
+						AdaptiveVolumetricShadowMapUniformBuffer = HeterogeneousVolumes::CreateEmptyAdaptiveVolumetricShadowMapUniformBuffer(GraphBuilder);
+					}
 				}
 				else
 				{
 					AdaptiveVolumetricShadowMapUniformBuffer = HeterogeneousVolumes::CreateEmptyAdaptiveVolumetricShadowMapUniformBuffer(GraphBuilder);
+					BeerShadowMapUniformBuffer = HeterogeneousVolumes::CreateEmptyBeerShadowMapUniformBuffer(GraphBuilder);
 				}
 			}
 			else
 			{
 				AdaptiveVolumetricShadowMapUniformBuffer = HeterogeneousVolumes::CreateEmptyAdaptiveVolumetricShadowMapUniformBuffer(GraphBuilder);
+				BeerShadowMapUniformBuffer = HeterogeneousVolumes::CreateEmptyBeerShadowMapUniformBuffer(GraphBuilder);
 			}
 
 			if (View.ViewState)
 			{
 				TRDGUniformBufferRef<FAdaptiveVolumetricShadowMapUniformBufferParameters>& AdaptiveVolumetricShadowMap = View.ViewState->AdaptiveVolumetricShadowMapUniformBufferMap.FindOrAdd(LightSceneInfo->Id);
 				AdaptiveVolumetricShadowMap = AdaptiveVolumetricShadowMapUniformBuffer;
+
+				TRDGUniformBufferRef<FBeerShadowMapUniformBufferParameters>& BeerShadowMap = View.ViewState->BeerShadowMapUniformBufferMap.FindOrAdd(LightSceneInfo->Id);
+				BeerShadowMap = BeerShadowMapUniformBuffer;
+			}
+
+			if (HeterogeneousVolumes::GetDebugMode() != 0)
+			{
+				FRDGTextureRef VisualizationTexture;
+				VisualizeCascades(
+					GraphBuilder,
+					// Scene data
+					SceneTextures,
+					Scene,
+					View,
+					// Light data
+					LightSceneInfo,
+					// Output
+					VisualizationTexture
+				);
 			}
 		}
 	}
@@ -2685,7 +3222,9 @@ void RenderAdaptiveVolumetricCameraMapWithLiveShading(
 		FMatrix44f ShadowToTranslatedWorld[] = {
 			TranslatedWorldToShadow[0].Inverse()
 		};
-		FVector3f TranslatedWorldOrigin = ShadowToTranslatedWorld[0].GetOrigin();
+		FVector3f TranslatedWorldOrigin[] = {
+			ShadowToTranslatedWorld[0].GetOrigin()
+		};
 
 		// Dispatch
 		FIntVector GroupCount = FIntVector(1);
@@ -2713,7 +3252,7 @@ void RenderAdaptiveVolumetricCameraMapWithLiveShading(
 
 		HeterogeneousVolumes::FLODInfo LODInfo;
 		LODInfo.WorldSceneBounds = WorldVolumeBounds;
-		LODInfo.WorldOrigin = FVector(TranslatedWorldOrigin) - PreViewTranslation;
+		LODInfo.WorldOrigin = FVector(TranslatedWorldOrigin[0]) - PreViewTranslation;
 		LODInfo.ViewRect = FIntRect(0, 0, ShadowMapResolution.X, ShadowMapResolution.Y);
 		GetViewFrustumBounds(LODInfo.WorldShadowFrustum, WorldToTranslatedWorldMatrix * FMatrix(TranslatedWorldToShadow[0]), true);
 		LODInfo.FOV = FOV;
@@ -2721,6 +3260,7 @@ void RenderAdaptiveVolumetricCameraMapWithLiveShading(
 		LODInfo.DownsampleFactor = HeterogeneousVolumes::GetCameraDownsampleFactor();
 		LODInfo.bIsPerspective = true;
 
+		HeterogeneousVolumes::EShadowType ShadowType = HeterogeneousVolumes::GetTranslucencyCompositingMode();
 		// Build a camera shadow for one volume
 		int32 LightType = 0;
 		FLightSceneInfo* LightSceneInfo = nullptr;
@@ -2736,6 +3276,7 @@ void RenderAdaptiveVolumetricCameraMapWithLiveShading(
 			LightSceneInfo,
 			VisibleLightInfo,
 			// Shadow Info
+			ShadowType,
 			LODInfo,
 			TranslatedWorldOrigin,
 			NumShadowMatrices,
@@ -2743,6 +3284,7 @@ void RenderAdaptiveVolumetricCameraMapWithLiveShading(
 			ShadowToTranslatedWorld,
 			ShadowMapResolution,
 			MaxSampleCount,
+			HeterogeneousVolumes::GetMaxTraceDistance(),
 			bUseCameraSceneDepth,
 			// Volume
 			*VolumeMeshBatchItr,
@@ -2772,6 +3314,7 @@ void RenderAdaptiveVolumetricCameraMapWithLiveShading(
 				LightSceneInfo,
 				VisibleLightInfo,
 				// Shadow Info
+				ShadowType,
 				LODInfo,
 				TranslatedWorldOrigin,
 				NumShadowMatrices,
@@ -2779,6 +3322,7 @@ void RenderAdaptiveVolumetricCameraMapWithLiveShading(
 				ShadowToTranslatedWorld,
 				ShadowMapResolution,
 				MaxSampleCount,
+				HeterogeneousVolumes::GetMaxTraceDistance(),
 				bUseCameraSceneDepth,
 				// Volume
 				*VolumeMeshBatchItr,
@@ -2822,7 +3366,12 @@ void RenderAdaptiveVolumetricCameraMapWithLiveShading(
 			VolumetricShadowSampleBuffer
 		);
 
-		FVector4f TranslatedWorldPlane = FVector4f::Zero();
+		FVector4f TranslatedWorldPlane[] = {
+			FVector4f::Zero()
+		};
+		FVector4f SplitDepths[] = {
+			FVector4f::Zero()
+		};
 		float DownsampleFactor = HeterogeneousVolumes::GetCameraDownsampleFactor();
 		bool bIsDirectionalLight = false;
 		CreateAdaptiveVolumetricShadowMapUniformBufferParameters(
@@ -2830,6 +3379,7 @@ void RenderAdaptiveVolumetricCameraMapWithLiveShading(
 			TranslatedWorldOrigin,
 			TranslatedWorldPlane,
 			TranslatedWorldToShadow,
+			SplitDepths,
 			ShadowMapResolution,
 			DownsampleFactor,
 			NumShadowMatrices,
@@ -2840,5 +3390,210 @@ void RenderAdaptiveVolumetricCameraMapWithLiveShading(
 			VolumetricShadowSampleBuffer,
 			View.ViewState->AdaptiveVolumetricCameraMapUniformBufferParameters
 		);
+	}
+}
+
+class FRenderVolumetricShadowMaskCS : public FGlobalShader
+{
+	DECLARE_GLOBAL_SHADER(FRenderVolumetricShadowMaskCS);
+	SHADER_USE_PARAMETER_STRUCT(FRenderVolumetricShadowMaskCS, FGlobalShader);
+
+	class FShadowType : SHADER_PERMUTATION_INT("SHADOW_TYPE", 2);
+	using FPermutationDomain = TShaderPermutationDomain<FShadowType>;
+
+	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		// Scene data
+		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
+		SHADER_PARAMETER_STRUCT_INCLUDE(FSceneTextureParameters, SceneTextures)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneUniformParameters, Scene)
+
+		// Light data
+		SHADER_PARAMETER(int, LightType)
+		SHADER_PARAMETER_STRUCT_REF(FDeferredLightUniformStruct, DeferredLight)
+
+		// Shadow data
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FAdaptiveVolumetricShadowMapUniformBufferParameters, AVSM)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FBeerShadowMapUniformBufferParameters, BeerShadowMap)
+
+		// Dispatch data
+		SHADER_PARAMETER(FIntVector, GroupCount)
+		SHADER_PARAMETER(int32, DownsampleFactor)
+
+		// Shadow mask
+		SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture2D<float>, ShadowMaskTexture)
+
+		// Output
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, RWVolumetricShadowMaskTexture)
+	END_SHADER_PARAMETER_STRUCT()
+
+	static bool ShouldCompilePermutation(
+		const FGlobalShaderPermutationParameters& Parameters
+	)
+	{
+		FPermutationDomain PermutationVector(Parameters.PermutationId);
+		if (RemapPermutation(PermutationVector) != PermutationVector)
+		{
+			return false;
+		}
+
+		return DoesPlatformSupportHeterogeneousVolumes(Parameters.Platform);
+	}
+
+	static FPermutationDomain RemapPermutation(FPermutationDomain PermutationVector)
+	{
+		return PermutationVector;
+	}
+
+	static EShaderPermutationPrecacheRequest ShouldPrecachePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return EShaderPermutationPrecacheRequest::Precached;
+	}
+
+	static void ModifyCompilationEnvironment(
+		const FGlobalShaderPermutationParameters& Parameters,
+		FShaderCompilerEnvironment& OutEnvironment
+	)
+	{
+		FMaterialShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_1D"), GetThreadGroupSize1D());
+		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_2D"), GetThreadGroupSize2D());
+
+		bool bSupportVirtualShadowMap = IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
+		if (bSupportVirtualShadowMap)
+		{
+			OutEnvironment.SetDefine(TEXT("VIRTUAL_SHADOW_MAP"), 1);
+			FVirtualShadowMapArray::SetShaderDefines(OutEnvironment);
+		}
+
+		// This shader takes a very long time to compile with FXC, so we pre-compile it with DXC first and then forward the optimized HLSL to FXC.
+		OutEnvironment.CompilerFlags.Add(CFLAG_PrecompileWithDXC);
+		OutEnvironment.CompilerFlags.Add(CFLAG_AllowTypedUAVLoads);
+
+		OutEnvironment.SetDefine(TEXT("GET_PRIMITIVE_DATA_OVERRIDE"), 1);
+	}
+
+	static int32 GetThreadGroupSize1D() { return GetThreadGroupSize2D() * GetThreadGroupSize2D(); }
+	static int32 GetThreadGroupSize2D() { return 8; }
+};
+
+IMPLEMENT_GLOBAL_SHADER(FRenderVolumetricShadowMaskCS, "/Engine/Private/HeterogeneousVolumes/HeterogeneousVolumesShadowMask.usf", "RenderVolumetricShadowMaskCS", SF_Compute);
+
+bool RenderVolumetricShadowMaskForLight(
+	FRDGBuilder& GraphBuilder,
+	const FViewInfo& View,
+	const FLightSceneInfo* LightSceneInfo,
+	FRDGTextureRef ShadowMaskTexture,
+	FRDGTextureRef& VolumetricShadowMaskTexture
+)
+{
+	FIntVector GroupCount = FComputeShaderUtils::GetGroupCount(View.ViewRect.Size(), FRenderVolumetricShadowMaskCS::GetThreadGroupSize2D());
+
+	TRDGUniformBufferRef<FAdaptiveVolumetricShadowMapUniformBufferParameters> AVSM = HeterogeneousVolumes::GetAdaptiveVolumetricShadowMapUniformBuffer(GraphBuilder, View.ViewState, LightSceneInfo);
+	TRDGUniformBufferRef<FBeerShadowMapUniformBufferParameters> BeerShadowMap = HeterogeneousVolumes::GetBeerShadowMapUniformBuffer(GraphBuilder, View.ViewState, LightSceneInfo);
+	if (AVSM->GetParameters()->bIsEmpty && BeerShadowMap->GetParameters()->bIsEmpty)
+	{
+		return false;
+	}
+
+	// Note must be done in the same scope as we add the pass otherwise the UB lifetime will not be guaranteed
+	FDeferredLightUniformStruct DeferredLightUniform = GetDeferredLightParameters(View, *LightSceneInfo);
+	TUniformBufferRef<FDeferredLightUniformStruct> DeferredLightUB = CreateUniformBufferImmediate(DeferredLightUniform, UniformBuffer_SingleDraw);
+
+	FRenderVolumetricShadowMaskCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FRenderVolumetricShadowMaskCS::FParameters>();
+	{
+		// Scene data
+		PassParameters->View = View.ViewUniformBuffer;
+		PassParameters->SceneTextures = GetSceneTextureParameters(GraphBuilder, View.GetSceneTextures());
+		PassParameters->Scene = View.GetSceneUniforms().GetBuffer(GraphBuilder);
+
+		// Light data
+		PassParameters->LightType = LightSceneInfo->Type;
+		PassParameters->DeferredLight = DeferredLightUB;
+
+		// Shadow data
+		PassParameters->AVSM = AVSM;
+		PassParameters->BeerShadowMap = BeerShadowMap;
+
+		// Dispatch data
+		PassParameters->GroupCount = GroupCount;
+		PassParameters->DownsampleFactor = 1; // Disallow downsampling
+
+		// Shadow Mask
+		PassParameters->ShadowMaskTexture = GraphBuilder.CreateSRV(ShadowMaskTexture);
+
+		// Output
+		PassParameters->RWVolumetricShadowMaskTexture = GraphBuilder.CreateUAV(VolumetricShadowMaskTexture);
+	}
+
+	FRenderVolumetricShadowMaskCS::FPermutationDomain PermutationVector;
+	PermutationVector.Set<FRenderVolumetricShadowMaskCS::FShadowType>(static_cast<int32>(HeterogeneousVolumes::GetShadowType()));
+	PermutationVector = FRenderVolumetricShadowMaskCS::RemapPermutation(PermutationVector);
+	TShaderRef<FRenderVolumetricShadowMaskCS> ComputeShader = View.ShaderMap->GetShader<FRenderVolumetricShadowMaskCS>(PermutationVector);
+
+	FComputeShaderUtils::AddPass(
+		GraphBuilder,
+		//RDG_EVENT_NAME("%s", *PassName),
+		RDG_EVENT_NAME("RenderVolumetricShadowMask"),
+		ComputeShader,
+		PassParameters,
+		GroupCount);
+
+	return true;
+}
+
+DECLARE_GPU_STAT_NAMED(VolumetricShadowMask, TEXT("Volumetric Shadow Mask"));
+
+bool ShouldRenderVolumetricShadowMaskForLight(
+	FRDGBuilder& GraphBuilder,
+	const TConstArrayView<FViewInfo>& Views,
+	const FLightSceneInfo* LightSceneInfo
+)
+{
+	for (const FViewInfo& View : Views)
+	{
+		TRDGUniformBufferRef<FAdaptiveVolumetricShadowMapUniformBufferParameters> AVSM = HeterogeneousVolumes::GetAdaptiveVolumetricShadowMapUniformBuffer(GraphBuilder, View.ViewState, LightSceneInfo);
+		TRDGUniformBufferRef<FBeerShadowMapUniformBufferParameters> BeerShadowMap = HeterogeneousVolumes::GetBeerShadowMapUniformBuffer(GraphBuilder, View.ViewState, LightSceneInfo);
+		bool bShadowMapExists = (!AVSM->GetParameters()->bIsEmpty) || (!BeerShadowMap->GetParameters()->bIsEmpty);
+		if (bShadowMapExists)
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+void RenderVolumetricShadowMaskForLight(
+	FRDGBuilder& GraphBuilder,
+	// Scene data
+	const FSceneTexturesConfig& Config,
+	const TConstArrayView<FViewInfo>& Views,
+	// Light data
+	uint32 LightType,
+	const FLightSceneInfo* LightSceneInfo,
+	// Current shadow mask
+	FRDGTextureRef& ScreenShadowMaskTexture)
+{
+	RDG_EVENT_SCOPE_STAT(GraphBuilder, VolumetricShadowMask, "VolumetricShadowMask");
+	RDG_GPU_STAT_SCOPE(GraphBuilder, VolumetricShadowMask);
+
+	// Render Volumetric Shadow Mask
+	FRDGTextureDesc Desc = FRDGTextureDesc::Create2D(
+		Config.Extent,
+		PF_B8G8R8A8,
+		FClearValueBinding::White,
+		TexCreate_ShaderResource | TexCreate_RenderTargetable | TexCreate_UAV);
+	FRDGTextureRef VolumetricShadowMaskTexture = GraphBuilder.CreateTexture(Desc, TEXT("HeterogeneousVolumes.VolumetricShadowMaskTexture"));
+
+	bool bVolumetricShadowMaskTexture = false;
+	for (const FViewInfo& View : Views)
+	{
+		FRDGTextureRef InputShadowMaskTexture = ScreenShadowMaskTexture ? ScreenShadowMaskTexture : GSystemTextures.GetWhiteDummy(GraphBuilder);
+		bVolumetricShadowMaskTexture |= RenderVolumetricShadowMaskForLight(GraphBuilder, View, LightSceneInfo, InputShadowMaskTexture, VolumetricShadowMaskTexture);
+	}
+
+	if (bVolumetricShadowMaskTexture)
+	{
+		ScreenShadowMaskTexture = VolumetricShadowMaskTexture;
 	}
 }

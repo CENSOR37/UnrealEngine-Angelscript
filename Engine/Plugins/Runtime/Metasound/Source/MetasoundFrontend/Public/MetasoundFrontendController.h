@@ -99,50 +99,6 @@ namespace Metasound
 			FDocumentAccessPtr Document;
 		};
 
-
-		/** Provides list of interface members that have been added or removed
-		  * when querying if a node's class has been updated */
-		struct FClassInterfaceUpdates
-		{
-			FClassInterfaceUpdates() = default;
-			TArray<const FMetasoundFrontendClassInput*> AddedInputs;
-			TArray<const FMetasoundFrontendClassOutput*> AddedOutputs;
-			TArray<const FMetasoundFrontendClassInput*> RemovedInputs;
-			TArray<const FMetasoundFrontendClassOutput*> RemovedOutputs;
-			TInstancedStruct<FMetaSoundFrontendNodeConfiguration> AddedConfiguration;
-			TConstStructView<FMetaSoundFrontendNodeConfiguration> RemovedConfiguration;
-			TInstancedStruct<FMetasoundFrontendClassInterface> AddedClassInterfaceOverride;
-			TConstStructView<FMetasoundFrontendClassInterface> RemovedClassInterfaceOverride;
-
-			bool ContainsRemovedMembers() const
-			{
-				return !RemovedInputs.IsEmpty() || !RemovedOutputs.IsEmpty();
-			}
-
-			bool ContainsAddedMembers() const
-			{
-				return !AddedInputs.IsEmpty() || !AddedOutputs.IsEmpty();
-			}
-
-			bool ContainsUpdatedNodeConfig() const
-			{
-				return AddedConfiguration.IsValid() || RemovedConfiguration.IsValid();
-			}
-
-			bool ContainsUpdatedNodeClassInterfaceOverride() const
-			{
-				return AddedClassInterfaceOverride.IsValid() || RemovedClassInterfaceOverride.IsValid();
-			}
-
-			bool ContainsChanges() const
-			{
-				return ContainsRemovedMembers() || ContainsAddedMembers() || ContainsUpdatedNodeConfig() || ContainsUpdatedNodeClassInterfaceOverride();
-			}
-
-			// Cached copy of registry class potentially referenced by added members
-			FMetasoundFrontendClass RegistryClass;
-		};
-
 		/** IDocumentAccessor describes an interface for various I*Controllers to interact with
 		 * each other without exposing that interface publicly or requiring friendship 
 		 * between various controller implementation classes. 
@@ -568,11 +524,8 @@ namespace Metasound
 			virtual const FMetasoundFrontendClassStyle& GetClassStyle() const = 0;
 #endif // WITH_EDITOR
 
-			/**
-			  * Fills out the provided ClassInterfaceUpdate struct with the differences between
-			  * the registry's version of the class interface and that of the node.
-			  * @return Whether or not the interface was found in the registry.
-			  */
+#if WITH_EDITORONLY_DATA
+			UE_DEPRECATED(5.6, "Moved to FMetaSoundFrontendDocumentBuilder")
 			virtual bool DiffAgainstRegistryInterface(FClassInterfaceUpdates& OutInterfaceUpdates, bool bInUseHighestMinorVersion, bool bInForceRegenerateClassInterfaceOverride=true) const = 0;
 
 			/** Returns whether the node is eligible for auto-updating (i.e.
@@ -583,7 +536,9 @@ namespace Metasound
 			  * differences (ex. DisplayName only used in editor) but no runtime
 			  * behavior has been modified.
 			  */
+			UE_DEPRECATED(5.7, "Moved to FMetaSoundFrontendDocumentBuilder")
 			virtual bool CanAutoUpdate(FClassInterfaceUpdates& OutInterfaceUpdates) const = 0;
+#endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
 			/** Description of the given node. */
@@ -608,8 +563,8 @@ namespace Metasound
 			virtual void SetNodeStyle(const FMetasoundFrontendNodeStyle& InStyle) = 0;
 #endif // WITH_EDITORONLY_DATA
 
-	   		virtual void SetNodeConfiguration(TInstancedStruct<FMetaSoundFrontendNodeConfiguration> InConfig) = 0;
-	   		virtual TConstStructView<FMetaSoundFrontendNodeConfiguration> GetNodeConfiguration() const = 0;
+			virtual void SetNodeConfiguration(TInstancedStruct<FMetaSoundFrontendNodeConfiguration> InConfig) = 0;
+			virtual TConstStructView<FMetaSoundFrontendNodeConfiguration> GetNodeConfiguration() const = 0;
 
 			/** Returns the ID associated with this node. */
 			virtual FGuid GetID() const = 0;
@@ -889,8 +844,18 @@ namespace Metasound
 			virtual FGuid GetVertexIDForInputVertex(const FVertexName& InInputName) const = 0;
 			virtual FGuid GetVertexIDForOutputVertex(const FVertexName& InOutputName) const = 0;
 
+			UE_DEPRECATED(5.7, "Use version which provides page order")
 			virtual FMetasoundFrontendLiteral GetDefaultInput(const FGuid& InVertexID) const = 0;
+
+			virtual FMetasoundFrontendLiteral GetDefaultInput(const FGuid& InVertexID, TArrayView<const FGuid> InPageOrder) const = 0;
+
+			// These can be used to set the default value for a given input on this graph.
+			// @returns false if the input name couldn't be found, or if the literal type was incompatible with the Data Type of this input.
+
+			UE_DEPRECATED(5.7, "Use version which provides page order")
 			virtual bool SetDefaultInput(const FGuid& InVertexID, const FMetasoundFrontendLiteral& InLiteral) = 0;
+
+			virtual bool SetDefaultInput(const FGuid& InVertexID, const FMetasoundFrontendLiteral& InLiteral, TArrayView<const FGuid> InPageOrder) = 0;
 
 			/** Set the default value for the graph input.
 			 *
@@ -1009,9 +974,6 @@ namespace Metasound
 			 * @return Handle to the subgraph node. On error, the handle is invalid.
 			 */
 			virtual FNodeHandle CreateEmptySubgraph(const FMetasoundFrontendClassMetadata& InInfo) = 0;
-
-			UE_DEPRECATED(5.5, "Building graph operator is implemented internally and now supports pages")
-			virtual TUniquePtr<IOperator> BuildOperator(const FOperatorSettings& InSettings, const FMetasoundEnvironment& InEnvironment, FBuildResults& OutResults) const { return { }; }
 
 			/** Returns a handle to the document owning this graph. */
 			virtual FDocumentHandle GetOwningDocument() = 0;

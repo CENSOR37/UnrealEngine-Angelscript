@@ -9,6 +9,8 @@
 #include "SampleBuffer.h"
 #include "SoundGenerator.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PixelStreaming2AudioComponent)
+
 /**
  * Component that recieves audio from a remote webrtc connection and outputs it into UE using a "synth component".
  */
@@ -78,14 +80,16 @@ bool UPixelStreaming2AudioComponent::StreamerListenTo(FString StreamerId, FStrin
 
 	if (StreamerId == FString())
 	{
+		FString DefaultStreamerId = PixelStreaming2Module.GetDefaultStreamerID();
+
 		TArray<FString> StreamerIds = PixelStreaming2Module.GetStreamerIds();
-		if (StreamerIds.Num() > 0)
+		if (StreamerIds.Contains(DefaultStreamerId))
+		{
+			StreamerToHear = DefaultStreamerId;
+		}
+		else if (StreamerIds.Num() > 0)
 		{
 			StreamerToHear = StreamerIds[0];
-		}
-		else
-		{
-			StreamerToHear = PixelStreaming2Module.GetDefaultStreamerID();
 		}
 	}
 	else
@@ -194,13 +198,13 @@ void UPixelStreaming2AudioComponent::ConsumeRawPCM(const int16_t* AudioData, int
 	SoundGenerator->AddAudio(Buffer.GetData(), InSampleRate, Buffer.GetNumChannels(), Buffer.GetNumFrames());
 }
 
-void UPixelStreaming2AudioComponent::OnConsumerAdded()
+void UPixelStreaming2AudioComponent::OnAudioConsumerAdded()
 {
 	SoundGenerator->bShouldGenerateAudio = true;
 	Start();
 }
 
-void UPixelStreaming2AudioComponent::OnConsumerRemoved()
+void UPixelStreaming2AudioComponent::OnAudioConsumerRemoved()
 {
 	Reset();
 }

@@ -244,7 +244,7 @@ void UNiagaraComponentPool::Cleanup(UWorld* World)
 	// This is generally used on world cleanup to ensure all pooled components are cleaned up as they can not be returned back to the component pool.
 	if ( World != nullptr )
 	{
-		if (AWorldSettings* WorldSettings = World->GetWorldSettings())
+		if (AWorldSettings* WorldSettings = World->GetWorldSettings(false, false))
 		{
 			TArray<UNiagaraComponent*> ActiveComponents;
 			WorldSettings->GetComponents(ActiveComponents);
@@ -458,7 +458,7 @@ void UNiagaraComponentPool::ReclaimWorldParticleSystem(UNiagaraComponent* Compon
 			LastParticleSytemPoolCleanTime = CurrentTime;
 			for (auto& Pair : WorldParticleSystemPools)
 			{
-				Pair.Value.KillUnusedComponents(CurrentTime - GNiagaraSystemPoolKillUnusedTime, Asset);
+				Pair.Value.KillUnusedComponents(CurrentTime - GNiagaraSystemPoolKillUnusedTime, Pair.Key);
 			}
 		}
 

@@ -1,8 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #include "QueryEditor/TedsQueryEditorModel.h"
 
-#include "Elements/Common/TypedElementCommonTypes.h"
-#include "Elements/Common/TypedElementDataStorageLog.h"
+#include "DataStorage/CommonTypes.h"
+#include "DataStorage/Debug/Log.h"
 #include "Elements/Framework/TypedElementColumnUtils.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "UObject/UObjectIterator.h"
@@ -346,12 +346,12 @@ namespace UE::Editor::DataStorage::Debug::QueryEditor
 		TArray<const UScriptStruct*> Columns;
 		TArray<const UScriptStruct*> Tags;
 
-		UScriptStruct* ColumnType = FColumn::StaticStruct();
-		UScriptStruct* TagType = FTag::StaticStruct();
+		const UScriptStruct* ColumnType = FColumn::StaticStruct();
+		const UScriptStruct* TagType = FTag::StaticStruct();
 		// Not sure if there is a faster way to do this.  Would be nice to iterate only the derived classes
-		for(TObjectIterator< UScriptStruct > It; It; ++It)
+		for(TObjectIterator< const UScriptStruct > It; It; ++It)
 		{
-			UScriptStruct* Struct = *It;
+			const UScriptStruct* Struct = *It;
 
 			if (Struct->IsChildOf(ColumnType) && Struct != ColumnType)
 			{
@@ -420,5 +420,21 @@ namespace UE::Editor::DataStorage::Debug::QueryEditor
 					.OperatorType = Operator
 				});
 		}
+	}
+
+	void FTedsQueryEditorModel::SetHierarchy(const FName& InHierarchy)
+	{
+		CurrentHierarchy = InHierarchy;
+		HierarchyChangedDelegate.Broadcast();
+	}
+
+	FName FTedsQueryEditorModel::GetHierarchyName() const
+	{
+		return CurrentHierarchy;
+	}
+
+	FHierarchyHandle FTedsQueryEditorModel::GetHierarchy() const
+	{
+		return EditorDataStorageProvider.FindHierarchyByName(CurrentHierarchy);
 	}
 } // namespace UE::Editor::DataStorage::Debug::QueryEditor

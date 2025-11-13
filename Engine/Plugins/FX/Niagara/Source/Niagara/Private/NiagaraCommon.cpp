@@ -25,6 +25,8 @@
 #include "UObject/UObjectIterator.h"
 #include "FXSystem.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraCommon)
+
 DECLARE_CYCLE_STAT(TEXT("Niagara - Utilities - PrepareRapidIterationParameters"), STAT_Niagara_Utilities_PrepareRapidIterationParameters, STATGROUP_Niagara);
 
 //////////////////////////////////////////////////////////////////////////
@@ -88,6 +90,20 @@ FNiagaraSystemUpdateContext::~FNiagaraSystemUpdateContext()
 
 void FNiagaraSystemUpdateContext::CommitUpdate()
 {
+	auto DestroyInstanceNotComponent =
+		[this](UNiagaraComponent* Component)
+		{
+			// Destroy the instance not the component and if we are going to recache the simulation make sure to kill the render state
+			// Not killing the render state can result in crashes if it's recached and we tick before flushing EOF updates
+			Component->DestroyInstanceNotComponent();
+			if (Component->IsRenderStateCreated() && SystemSimsToRecache.Contains(Component->GetAsset()))
+			{
+				UPrimitiveComponent* PrimitiveComponent = static_cast<UPrimitiveComponent*>(Component);
+				PrimitiveComponent->MarkRenderStateDirty();
+				PrimitiveComponent->DestroyRenderState_Concurrent();
+			}
+		};
+
 	if (SystemSimsToDestroy.Num() > 0)
 	{
 		for (UNiagaraSystem* NiagaraSystem : SystemSimsToDestroy)
@@ -110,7 +126,7 @@ void FNiagaraSystemUpdateContext::CommitUpdate()
 					FNiagaraSystemSimulationPtr SoloSimulation = SystemInstanceController->GetSoloSystemSimulation();
 					if (SoloSimulation.IsValid())
 					{
-						Comp->DestroyInstanceNotComponent();
+						DestroyInstanceNotComponent(Comp);
 						SoloSimulation->Destroy();
 					}
 				}
@@ -124,7 +140,7 @@ void FNiagaraSystemUpdateContext::CommitUpdate()
 	{
 		if (Comp)
 		{
-			Comp->DestroyInstanceNotComponent();
+			DestroyInstanceNotComponent(Comp);
 			PostWork.ExecuteIfBound(Comp);
 		}
 	}
@@ -182,7 +198,7 @@ void FNiagaraSystemUpdateContext::CommitUpdate()
 			PostWork.ExecuteIfBound(Comp);
 		}
 	}
-	ComponentsToReInit.Empty();
+	ComponentsToNotifySimDestroy.Empty();
 }
 
 void FNiagaraSystemUpdateContext::AddAll(bool bReInit)
@@ -215,6 +231,16 @@ void FNiagaraSystemUpdateContext::Add(const UNiagaraSystem* System, bool bReInit
 		});
 }
 #if WITH_EDITORONLY_DATA
+
+void FNiagaraSystemUpdateContext::Add(const FVersionedNiagaraEmitterBase& Emitter, bool bReInit)
+{
+	AddComponentsWithMatchingSystem(bReInit,
+		[&Emitter](const UNiagaraSystem* System)
+		{
+			// only worry about systems that are fully loaded (and don't force it to be fully loaded just because it shows up in the iterator
+			return System->bFullyLoaded && System->UsesEmitter(Emitter);
+		});
+}
 
 void FNiagaraSystemUpdateContext::Add(const FVersionedNiagaraEmitter& Emitter, bool bReInit)
 {
@@ -298,7 +324,7 @@ void FNiagaraSystemUpdateContext::AddInternal(UNiagaraComponent* Comp, bool bReI
 		}
 	}
 
-	bool bIsActive = (Comp->IsActive() && Comp->GetRequestedExecutionState() == ENiagaraExecutionState::Active) || Comp->IsRegisteredWithScalabilityManager();
+	const bool bIsActive = Comp->IsActiveForUpdateContext();
 
 	if (bDestroyOnAdd)
 	{
@@ -486,10 +512,12 @@ FCriticalSection* FNiagaraStatDatabase::GetCriticalSection() const
 }
 #endif
 
-void FNiagaraVariableAttributeBinding::SetValue(const FName& InValue, const FVersionedNiagaraEmitter& InVersionedEmitter, ENiagaraRendererSourceDataMode InSourceMode)
+void FNiagaraVariableAttributeBinding::SetValue(const FName& InValue, const FVersionedNiagaraEmitterBase& InVersionedEmitter, ENiagaraRendererSourceDataMode InSourceMode)
 {
-	UNiagaraEmitter* Emitter = InVersionedEmitter.Emitter;
-	RootVariable.SetName(InValue);
+	UNiagaraEmitterBase* Emitter = InVersionedEmitter.Emitter;
+	RootName = InValue;
+
+	FNiagaraVariableBase RootVariable = GetRootVariable();
 
 	const bool bIsRootParticleValue = RootVariable.IsInNameSpace(FNiagaraConstants::ParticleAttributeNamespaceString);
 	const bool bIsRootUnaliasedEmitterValue = RootVariable.IsInNameSpace(FNiagaraConstants::EmitterNamespaceString);
@@ -549,16 +577,17 @@ void FNiagaraVariableAttributeBinding::SetValue(const FName& InValue, const FVer
 	{
 		ensureMsgf(!bIsStackContextValue, TEXT("Should not get to this point! Should be covered by first two branch expresssions."));
 	}
+	RootName = RootVariable.GetName();
 
 	CacheValues(InVersionedEmitter, InSourceMode);
 }
 
-void FNiagaraVariableAttributeBinding::SetAsPreviousValue(const FNiagaraVariableBase& Src, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
+void FNiagaraVariableAttributeBinding::SetAsPreviousValue(const FNiagaraVariableBase& Src, const FVersionedNiagaraEmitterBase& InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
 {
 	static const FString PreviousNamespace = FNiagaraConstants::PreviousNamespace.ToString();
 
 	ParamMapVariable = Src;
-	RootVariable = Src;
+	RootName = Src.GetName();
 	DataSetName = Src.GetName();
 
 	// Split out the name and it's namespace
@@ -591,18 +620,20 @@ void FNiagaraVariableAttributeBinding::SetAsPreviousValue(const FNiagaraVariable
 	}
 }
 
-void FNiagaraVariableAttributeBinding::SetAsPreviousValue(const FNiagaraVariableAttributeBinding& Src, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
+void FNiagaraVariableAttributeBinding::SetAsPreviousValue(const FNiagaraVariableAttributeBinding& Src, const FVersionedNiagaraEmitterBase& InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
 {
 	static const FString PreviousNamespace = FNiagaraConstants::PreviousNamespace.ToString();
 
-	ParamMapVariable = Src.RootVariable;
-	RootVariable = Src.RootVariable;
-	DataSetName = Src.RootVariable.GetName();
+	const FNiagaraVariableBase SrcRootVariable = Src.GetRootVariable();
+
+	ParamMapVariable = SrcRootVariable;
+	RootName = SrcRootVariable.GetName();
+	DataSetName = SrcRootVariable.GetName();
 
 	// Split out the name and it's namespace
 	TStringBuilder<128> VarName;
 	TArray<FStringView, TInlineAllocator<16>> SplitName;
-	Src.RootVariable.GetName().ToString(VarName);
+	SrcRootVariable.GetName().ToString(VarName);
 	UE::String::ParseTokens(VarName, TEXT('.'), [&SplitName](FStringView Token) { SplitName.Emplace(Token); });
 
 	// If the name already contains a "Previous" in the name, just go with that
@@ -618,7 +649,7 @@ void FNiagaraVariableAttributeBinding::SetAsPreviousValue(const FNiagaraVariable
 
 	if (bIsPrev)
 	{
-		SetValue(Src.RootVariable.GetName(), InEmitter, InSourceMode);
+		SetValue(SrcRootVariable.GetName(), InEmitter, InSourceMode);
 	}
 	else
 	{
@@ -646,36 +677,44 @@ void FNiagaraVariableAttributeBinding::SetAsPreviousValue(const FNiagaraVariable
 
 void FNiagaraVariableAttributeBinding::Setup(const FNiagaraVariableBase& InRootVar, const FNiagaraVariable& InDefaultValue, ENiagaraRendererSourceDataMode InSourceMode)
 {
-	RootVariable = InRootVar;
-	if (InDefaultValue.IsDataAllocated() && InDefaultValue.GetType() == InRootVar.GetType())
-	{
-		RootVariable.SetData(InDefaultValue.GetData());
-	}
-	SetValue(InRootVar.GetName(), FVersionedNiagaraEmitter(), InSourceMode);
+	RootName = InRootVar.GetName();
+	ParamMapVariable.SetType(InRootVar.GetType());
+#if WITH_EDITORONLY_DATA
+	DefaultValue = InDefaultValue;
+#endif
+	SetValue(InRootVar.GetName(), FVersionedNiagaraEmitterBase(), InSourceMode);
 }
 
 #if WITH_EDITORONLY_DATA
 FString FNiagaraVariableAttributeBinding::GetDefaultValueString() const
 {
-	FString DefaultValueStr = RootVariable.GetName().ToString();
-
-	if (!RootVariable.GetName().IsValid() || RootVariable.IsDataAllocated() == true)
+	FString DefaultValueStr;
+	if (DefaultValue.IsValid())
 	{
-		DefaultValueStr = RootVariable.GetType().ToString(RootVariable.GetData());
-		DefaultValueStr.TrimEndInline();
+		if (DefaultValue.IsDataAllocated())
+		{
+			DefaultValueStr = DefaultValue.GetType().ToString(DefaultValue.GetData());
+			DefaultValueStr.TrimEndInline();
+		}
+		else
+		{
+			DefaultValueStr = DefaultValue.GetName().ToString();
+		}
 	}
 	return DefaultValueStr;
 }
-
 #endif
 
 void FNiagaraVariableAttributeBinding::PostLoad(ENiagaraRendererSourceDataMode InSourceMode)
 {
 #if WITH_EDITORONLY_DATA
+	if (!RootVariable_DEPRECATED.GetName().IsNone())
+	{
+		RootName = RootVariable_DEPRECATED.GetName();
+	}
 	if (BoundVariable.IsValid())
 	{
-		RootVariable.SetType(ParamMapVariable.GetType()); //Sometimes the BoundVariable was bogus in the past. THe DataSet shouldn't be though.
-		SetValue(BoundVariable.GetName(), FVersionedNiagaraEmitter(), InSourceMode);
+		SetValue(BoundVariable.GetName(), FVersionedNiagaraEmitterBase(), InSourceMode);
 		BoundVariable = FNiagaraVariable();
 	}
 	if (!DataSetVariable_DEPRECATED.GetName().IsNone())
@@ -691,7 +730,7 @@ void FNiagaraVariableAttributeBinding::Dump() const
 	UE_LOG(LogNiagara, Log, TEXT("PostLoad for FNiagaraVariableAttributeBinding...."));
 	UE_LOG(LogNiagara, Log, TEXT("ParamMapVariable: %s %s"), *ParamMapVariable.GetName().ToString(), *ParamMapVariable.GetType().GetName());
 	UE_LOG(LogNiagara, Log, TEXT("DataSetName: %s"), *DataSetName.ToString());
-	UE_LOG(LogNiagara, Log, TEXT("RootVariable: %s %s"), *RootVariable.GetName().ToString(), *RootVariable.GetType().GetName());
+	UE_LOG(LogNiagara, Log, TEXT("RootVariable: %s"), *RootName.ToString());
 #if WITH_EDITORONLY_DATA
 	UE_LOG(LogNiagara, Log, TEXT("BoundVariable: %s %s"), *BoundVariable.GetName().ToString(), *BoundVariable.GetType().GetName());
 	UE_LOG(LogNiagara, Log, TEXT("CachedDisplayName: %s"), *CachedDisplayName.ToString());
@@ -700,12 +739,12 @@ void FNiagaraVariableAttributeBinding::Dump() const
 		bBindingExistsOnSource ? 1 : 0, bIsCachedParticleValue ? 1 : 0 );
 }
 
-void FNiagaraVariableAttributeBinding::ResetToDefault(const FNiagaraVariableAttributeBinding& InOther, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
+void FNiagaraVariableAttributeBinding::ResetToDefault(const FNiagaraVariableAttributeBinding& InOther, const FVersionedNiagaraEmitterBase& InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
 {
 	if (InOther.BindingSourceMode == ImplicitFromSource || InOther.BindingSourceMode == ENiagaraBindingSource::ExplicitEmitter || InOther.BindingSourceMode == ENiagaraBindingSource::ExplicitParticles)
 	{
 		// The default may have been set with a different source mode, so we can't copy values over directly. Instead, we need to copy the implicit values over.
-		FNiagaraVariable TempVar = InOther.RootVariable;
+		FNiagaraVariableBase TempVar = InOther.GetRootVariable();
 		if ((InSourceMode == ENiagaraRendererSourceDataMode::Emitter && InOther.BindingSourceMode == ENiagaraBindingSource::ImplicitFromSource) ||
 			InOther.BindingSourceMode == ENiagaraBindingSource::ExplicitEmitter)
 		{
@@ -719,11 +758,11 @@ void FNiagaraVariableAttributeBinding::ResetToDefault(const FNiagaraVariableAttr
 			TempVar.SetNamespacedName(FNiagaraConstants::ParticleAttributeNamespaceString, InOther.DataSetName);
 		}
 
-		SetValue(TempVar.GetName(), FVersionedNiagaraEmitter(), InSourceMode);
+		SetValue(TempVar.GetName(), FVersionedNiagaraEmitterBase(), InSourceMode);
 	}
 	else
 	{
-		SetValue(InOther.RootVariable.GetName(), InEmitter, InSourceMode);
+		SetValue(InOther.RootName, InEmitter, InSourceMode);
 	}
 }
 
@@ -731,13 +770,13 @@ bool FNiagaraVariableAttributeBinding::MatchesDefault(const FNiagaraVariableAttr
 {
 	if (DataSetName != InOther.DataSetName)
 		return false;
-	if (RootVariable.GetName() != InOther.RootVariable.GetName())
+	if (RootName != InOther.RootName)
 		return false;
 	return true;
 }
 
 
-bool FNiagaraVariableAttributeBinding::RenameVariableIfMatching(const FNiagaraVariableBase& OldVariable, const FNiagaraVariableBase& NewVariable, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
+bool FNiagaraVariableAttributeBinding::RenameVariableIfMatching(const FNiagaraVariableBase& OldVariable, const FNiagaraVariableBase& NewVariable, const FVersionedNiagaraEmitterBase& InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
 {
 	// First try a namespace mangling - free match.
 	if (OldVariable.GetName() == ParamMapVariable.GetName() && OldVariable.GetType() == ParamMapVariable.GetType())
@@ -762,7 +801,7 @@ bool FNiagaraVariableAttributeBinding::RenameVariableIfMatching(const FNiagaraVa
 	return false;
 }
 
-bool FNiagaraVariableAttributeBinding::Matches(const FNiagaraVariableBase& OldVariable, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
+bool FNiagaraVariableAttributeBinding::Matches(const FNiagaraVariableBase& OldVariable, const FVersionedNiagaraEmitterBase& InEmitter, ENiagaraRendererSourceDataMode InSourceMode) const
 {
 	// First try a namespace mangling - free match.
 	if (OldVariable.GetName() == ParamMapVariable.GetName() && OldVariable.GetType() == ParamMapVariable.GetType())
@@ -785,11 +824,12 @@ bool FNiagaraVariableAttributeBinding::Matches(const FNiagaraVariableBase& OldVa
 	return false;
 }
 
-void FNiagaraVariableAttributeBinding::CacheValues(const FVersionedNiagaraEmitter& InVersionedEmitter, ENiagaraRendererSourceDataMode InSourceMode)
+void FNiagaraVariableAttributeBinding::CacheValues(const FVersionedNiagaraEmitterBase& InVersionedEmitter, ENiagaraRendererSourceDataMode InSourceMode)
 {
 	// Some older values may have had the root with the emitter unique name as the namespace, fix this up
 	// to meet the new assumptions.
-	UNiagaraEmitter* Emitter = InVersionedEmitter.Emitter;
+	UNiagaraEmitterBase* Emitter = InVersionedEmitter.Emitter;
+	FNiagaraVariableBase RootVariable = GetRootVariable();
 	if (Emitter && RootVariable.IsInNameSpace(Emitter->GetUniqueEmitterName()))
 	{
 		// First, replace unaliased emitter namespace with "Emitter" namespace
@@ -798,9 +838,10 @@ void FNiagaraVariableAttributeBinding::CacheValues(const FVersionedNiagaraEmitte
 
 		// Now strip out "Emitter"
 		RootVariable.SetName(FNiagaraConstants::GetAttributeAsEmitterDataSetKey(RootVariable).GetName());
+		RootName = RootVariable.GetName();
 	}
 
-	ParamMapVariable = (const FNiagaraVariableBase&)RootVariable;
+	ParamMapVariable = RootVariable;
 	DataSetName = ParamMapVariable.GetName();
 	bBindingExistsOnSource = false;
 
@@ -871,18 +912,51 @@ void FNiagaraVariableAttributeBinding::CacheValues(const FVersionedNiagaraEmitte
 			ParamMapVariable.SetType(BoundVarType);
 		}
 	}
-
 }
 
+void FNiagaraVariableAttributeBinding::SetValue(const FName& InValue, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
+{
+	SetValue(InValue, InEmitter.ToBase(), InSourceMode);
+}
+
+void FNiagaraVariableAttributeBinding::SetAsPreviousValue(const FNiagaraVariableBase& Src, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
+{
+	SetAsPreviousValue(Src, InEmitter.ToBase(), InSourceMode);
+}
+
+void FNiagaraVariableAttributeBinding::SetAsPreviousValue(const FNiagaraVariableAttributeBinding& Src, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
+{
+	SetAsPreviousValue(Src, InEmitter.ToBase(), InSourceMode);
+}
+
+void FNiagaraVariableAttributeBinding::CacheValues(const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
+{
+	CacheValues(InEmitter.ToBase(), InSourceMode);
+}
+
+bool FNiagaraVariableAttributeBinding::RenameVariableIfMatching(const FNiagaraVariableBase& OldVariable, const FNiagaraVariableBase& NewVariable, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
+{
+	return RenameVariableIfMatching(OldVariable, NewVariable, InEmitter.ToBase(), InSourceMode);
+}
+
+bool FNiagaraVariableAttributeBinding::Matches(const FNiagaraVariableBase& OldVariable, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode) const
+{
+	return Matches(OldVariable, InEmitter.ToBase(), InSourceMode);
+}
+
+void FNiagaraVariableAttributeBinding::ResetToDefault(const FNiagaraVariableAttributeBinding& InOther, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
+{
+	ResetToDefault(InOther, InEmitter.ToBase(), InSourceMode);
+}
 
 //////////////////////////////////////////////////////////////////////////
+
 const FNiagaraVariableBase& FNiagaraMaterialAttributeBinding::GetParamMapBindableVariable() const
 {
 	return ResolvedNiagaraVariable;
 }
 
-
-bool FNiagaraMaterialAttributeBinding::RenameVariableIfMatching(const FNiagaraVariableBase& OldVariable, const FNiagaraVariableBase& NewVariable, const UNiagaraEmitter* InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
+bool FNiagaraMaterialAttributeBinding::RenameVariableIfMatching(const FNiagaraVariableBase& OldVariable, const FNiagaraVariableBase& NewVariable, const UNiagaraEmitterBase* InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
 {
 	// First try a namespace mangling - free match.
 	if (OldVariable.GetName() == NiagaraVariable.GetName() && OldVariable.GetType() == NiagaraVariable.GetType())
@@ -909,7 +983,7 @@ bool FNiagaraMaterialAttributeBinding::RenameVariableIfMatching(const FNiagaraVa
 	return false;
 }
 
-bool FNiagaraMaterialAttributeBinding::Matches(const FNiagaraVariableBase& OldVariable, const UNiagaraEmitter* InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
+bool FNiagaraMaterialAttributeBinding::Matches(const FNiagaraVariableBase& OldVariable, const UNiagaraEmitterBase* InEmitter, ENiagaraRendererSourceDataMode InSourceMode)
 {
 	// First try a namespace mangling - free match.
 	if (OldVariable.GetName() == NiagaraVariable.GetName() && OldVariable.GetType() == NiagaraVariable.GetType())
@@ -932,7 +1006,7 @@ bool FNiagaraMaterialAttributeBinding::Matches(const FNiagaraVariableBase& OldVa
 	return false;
 }
 
-void FNiagaraMaterialAttributeBinding::CacheValues(const UNiagaraEmitter* InEmitter)
+void FNiagaraMaterialAttributeBinding::CacheValues(const UNiagaraEmitterBase* InEmitter)
 {
 	if (InEmitter != nullptr)
 	{
@@ -944,12 +1018,7 @@ void FNiagaraMaterialAttributeBinding::CacheValues(const UNiagaraEmitter* InEmit
 		// Resolve DI bindings.
 		if (ResolvedNiagaraVariable.IsDataInterface())
 		{
-			
-			const FNiagaraVariableBase* ResolvedDIBinding = InEmitter->GetLatestEmitterData()->ResolvedDIBindings.Find(ResolvedNiagaraVariable);
-			if (ResolvedDIBinding != nullptr)
-			{
-				ResolvedNiagaraVariable = *ResolvedDIBinding;
-			}
+			ResolvedNiagaraVariable = InEmitter->GetResolvedDIBinding(ResolvedNiagaraVariable);
 		}
 	}
 	else
@@ -989,7 +1058,7 @@ bool FNiagaraUtilities::AllowGPUCulling()
 
 bool FNiagaraUtilities::AreBufferSRVsAlwaysCreated(EShaderPlatform ShaderPlatform)
 {
-	return RHISupportsManualVertexFetch(ShaderPlatform) || IsGPUSkinPassThroughSupported(ShaderPlatform);
+	return AreBufferSRVsAlwaysCreatedByDefault(ShaderPlatform);
 }
 
 ENiagaraCompileUsageStaticSwitch FNiagaraUtilities::ConvertScriptUsageToStaticSwitchUsage(ENiagaraScriptUsage ScriptUsage)

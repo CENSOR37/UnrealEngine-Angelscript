@@ -237,7 +237,7 @@ struct FHairGroupResources
 	} Debug;
 };
 
-FORCEINLINE uint32 GetDataSize(const FHairStrandsBulkData& BulkData)
+inline uint32 GetDataSize(const FHairStrandsBulkData& BulkData)
 {
 	uint32 Total = 0;
 	Total += BulkData.Data.Positions.IsBulkDataLoaded() 		? BulkData.Data.Positions.GetBulkDataSize()   : 0;
@@ -250,7 +250,7 @@ FORCEINLINE uint32 GetDataSize(const FHairStrandsBulkData& BulkData)
 	return Total;
 }
 
-FORCEINLINE uint32 GetDataSize(const FHairStrandsInterpolationBulkData& InterpolationBulkData) 	
+inline uint32 GetDataSize(const FHairStrandsInterpolationBulkData& InterpolationBulkData) 	
 {
 	uint32 Total = 0;
 	Total += InterpolationBulkData.Data.CurveInterpolation.IsBulkDataLoaded()? InterpolationBulkData.Data.CurveInterpolation.GetBulkDataSize() : 0;
@@ -451,11 +451,19 @@ struct FHairVertexFactoryTypesPerMaterialData
 	FPSOPrecacheVertexFactoryDataList VertexFactoryDataList;
 };
 
+UENUM()
+enum class EHairDescriptionType : uint8
+{
+	Source,
+	Edit,
+	Count
+};
+
 /**
  * Implements an asset that can be used to store hair strands
  */
 UCLASS(BlueprintType, AutoExpandCategories = ("HairRendering", "HairPhysics", "HairInterpolation", "HairDataflow"), hidecategories = (Object, "Hidden"), MinimalAPI)
-class UGroomAsset : public UObject, public IInterface_AssetUserData, public IDataflowContentOwner
+class UGroomAsset : public UObject, public IInterface_AssetUserData, public IDataflowContentOwner, public IDataflowInstanceInterface
 {
 	GENERATED_UCLASS_BODY()
 
@@ -464,6 +472,7 @@ class UGroomAsset : public UObject, public IInterface_AssetUserData, public IDat
 	DECLARE_MULTICAST_DELEGATE(FOnGroomAssetChanged);
 	DECLARE_MULTICAST_DELEGATE(FOnGroomAssetResourcesChanged);
 	DECLARE_MULTICAST_DELEGATE(FOnGroomAsyncLoadFinished);
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnCreateGroomDataflow, UGroomAsset*);
 #endif
 
 private:
@@ -478,20 +487,32 @@ private:
 	FGroomDataflowSettings DataflowSettings;
 
 public:
+	/** Return the builder category name for layout */
+	static FName GetDataflowBuilderCategoryName() { return FName("HairDataflow"); }
+
+	/** Create the dataflow from the groom asset */
+	UFUNCTION(CallInEditor, BlueprintCallable, Category = "HairDataflow")
+	void CreateGroomDataflow() 
+	{ 
+#if WITH_EDITOR
+		OnCreateGroomDataflow.Broadcast(this); 
+#endif
+	}
+	
 	UE_DEPRECATED(5.3, "Please do not access this member directly; use UGroomAsset accessor.")
-	UPROPERTY(EditAnywhere, EditFixedSize, EditFixedSize, Category = "HairInfo", meta = (DisplayName = "Group"))
+	UPROPERTY(EditAnywhere, EditFixedSize, EditFixedSize, Category = "HairInfo", meta = (DisplayName = "Group", TitleProperty = "{GroupName}"))
 	TArray<FHairGroupInfoWithVisibility> HairGroupsInfo;
 
 	UE_DEPRECATED(5.3, "Please do not access this member directly; use UGroomAsset accessor.")
-	UPROPERTY(EditAnywhere, EditFixedSize, BlueprintGetter = GetHairGroupsRendering, BlueprintSetter = SetHairGroupsRendering, Category = "HairRendering", meta = (DisplayName = "Group"))
+	UPROPERTY(EditAnywhere, EditFixedSize, BlueprintGetter = GetHairGroupsRendering, BlueprintSetter = SetHairGroupsRendering, Category = "HairRendering", meta = (DisplayName = "Group", TitleProperty = "{GroupName}"))
 	TArray<FHairGroupsRendering> HairGroupsRendering;
 
 	UE_DEPRECATED(5.3, "Please do not access this member directly; use UGroomAsset accessor.")
-	UPROPERTY(EditAnywhere, EditFixedSize, BlueprintGetter = GetHairGroupsPhysics, BlueprintSetter = SetHairGroupsPhysics, Category = "HairPhysics", meta = (DisplayName = "Group"))
+	UPROPERTY(EditAnywhere, EditFixedSize, BlueprintGetter = GetHairGroupsPhysics, BlueprintSetter = SetHairGroupsPhysics, Category = "HairPhysics", meta = (DisplayName = "Group", TitleProperty = "{GroupName}"))
 	TArray<FHairGroupsPhysics> HairGroupsPhysics;
 
 	UE_DEPRECATED(5.3, "Please do not access this member directly; use UGroomAsset accessor.")
-	UPROPERTY(EditAnywhere, EditFixedSize, BlueprintGetter = GetHairGroupsInterpolation, BlueprintSetter = SetHairGroupsInterpolation, Category = "HairInterpolation", meta = (DisplayName = "Group"))
+	UPROPERTY(EditAnywhere, EditFixedSize, BlueprintGetter = GetHairGroupsInterpolation, BlueprintSetter = SetHairGroupsInterpolation, Category = "HairInterpolation", meta = (DisplayName = "Group", TitleProperty = "{GroupName}"))
 	TArray<FHairGroupsInterpolation> HairGroupsInterpolation;
 
 	UE_DEPRECATED(5.3, "Please do not access this member directly; use UGroomAsset accessor.")
@@ -681,10 +702,16 @@ public:
 	UE_API virtual void ReadDataflowContent(const TObjectPtr<UDataflowBaseContent>& DataflowContent) override;
 	//~ End IDataflowContentOwner interface
 
+	/** Begin IDataflowInstanceInterface Interface */
+	virtual const FDataflowInstance& GetDataflowInstance() const override { return DataflowSettings; }
+	virtual FDataflowInstance& GetDataflowInstance() override { return DataflowSettings; }
+	/** End UAssetDefinition Interface */
+
 #if WITH_EDITOR
 	FOnGroomAssetChanged& GetOnGroomAssetChanged() { return OnGroomAssetChanged;  }
 	FOnGroomAssetResourcesChanged& GetOnGroomAssetResourcesChanged() { return OnGroomAssetResourcesChanged; }
 	FOnGroomAsyncLoadFinished& GetOnGroomAsyncLoadFinished() { return OnGroomAsyncLoadFinished; }
+	FOnCreateGroomDataflow& GetOnCreateGroomDataflow() { return OnCreateGroomDataflow; }
 
 	/**  Part of Uobject interface  */
 	UE_API virtual bool Modify(bool bAlwaysMarkDirty = true) override;
@@ -785,6 +812,7 @@ public:
 	FOnGroomAssetChanged OnGroomAssetChanged;
 	FOnGroomAssetResourcesChanged OnGroomAssetResourcesChanged;
 	FOnGroomAsyncLoadFinished OnGroomAsyncLoadFinished;
+	FOnCreateGroomDataflow OnCreateGroomDataflow;
 
 	UE_API void MarkMaterialsHasChanged();
 
@@ -848,19 +876,18 @@ private:
 	bool HasValidData_Cards(uint32 GroupIndex) const;
 	bool HasValidData_Meshes(uint32 GroupIndex) const;
 public:
-	enum EHairDescriptionType
-	{
-		Source,
-		Edit,
-		Count
-	};
-
+	
 	/** Commits a HairDescription to buffer for serialization */
 	UE_API void CommitHairDescription(FHairDescription&& HairDescription, EHairDescriptionType Type);
+
+	/** Get the current hair description */
 	UE_API FHairDescription GetHairDescription() const;
 
+	// Loads a specific hair description stored on the asset
+	UE_API FHairDescription LoadHairDescription(const EHairDescriptionType DescriptionType) const;
+
 	/** Get/Build render & guides data based on the hair description and interpolation settings */
-	UE_API bool GetHairStrandsDatas(const int32 GroupIndex, FHairStrandsDatas& OutStrandsData, FHairStrandsDatas& OutGuidesData);
+	UE_API bool GetHairStrandsDatas(const int32 GroupIndex, FHairStrandsDatas& OutStrandsData, FHairStrandsDatas& OutGuidesData) const;
 	UE_API bool GetHairCardsGuidesDatas(const int32 GroupIndex, const int32 LODIndex, FHairStrandsDatas& OutCardsGuidesData);
 
 	/** Caches the computed (group) groom data with the given build settings from/to the Derived Data Cache, building it if needed.
@@ -877,19 +904,30 @@ public:
 	UE_API FString GetDerivedDataKeyForStrands(uint32 GroupIndex);
 	UE_API FString GetDerivedDataKeyForMeshes(uint32 GroupIndex);
 
-	UE_API const FHairDescriptionGroups& GetHairDescriptionGroups();
+	UE_API const FHairDescriptionGroups& GetHairDescriptionGroups() const;
 private:
+
+	/** Set the hair description type */
+	void SetHairDescriptionType(const EHairDescriptionType DescriptionType) {HairDescriptionType = DescriptionType;};
+
+	/** Get the hair description type */
+	EHairDescriptionType GetHairDescriptionType() const {return HairDescriptionType;}
+
+	/** Get the hair description index */
+	uint8 GetHairDescriptionIndex() const {return FMath::Clamp(static_cast<uint8>(HairDescriptionType),0, 1);}
 	
 	bool IsFullyCached();
-	TUniquePtr<FHairDescriptionBulkData> HairDescriptionBulkData[EHairDescriptionType::Count];
+	TUniquePtr<FHairDescriptionBulkData> HairDescriptionBulkData[static_cast<uint8>(EHairDescriptionType::Count)];
+
+	UPROPERTY()
 	EHairDescriptionType HairDescriptionType = EHairDescriptionType::Source;
 
 	// Transient HairDescription & HairDescriptionGroups, which are built from HairDescriptionBulkData.
 	// All these data (bulk/desc/groups) needs to be in sync. I.e., when the HairDescription is updated, 
 	// HairDescriptionGroups needs to also be updated
-	UE::FRecursiveMutex InternalLock;
-	TUniquePtr<FHairDescription> CachedHairDescription[EHairDescriptionType::Count];
-	TUniquePtr<FHairDescriptionGroups> CachedHairDescriptionGroups[EHairDescriptionType::Count];
+	mutable UE::FRecursiveMutex InternalLock;
+	mutable TUniquePtr<FHairDescription> CachedHairDescription[static_cast<uint8>(EHairDescriptionType::Count)];
+	mutable TUniquePtr<FHairDescriptionGroups> CachedHairDescriptionGroups[static_cast<uint8>(EHairDescriptionType::Count)];
 
 	TArray<FString> StrandsDerivedDataKey;
 	TArray<FString> CardsDerivedDataKey;

@@ -65,6 +65,8 @@
 #include "WorldPartition/WorldPartitionActorDescInstance.h"
 #include "WorldPartition/DataLayer/DataLayerManager.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ObjectMixerOutlinerMode)
+
 static int32 GSceneOutlinerAutoRepresentingWorldNetModeForObjectMixer = NM_Client;
 static FAutoConsoleVariableRef CVarAutoRepresentingWorldNetMode(
 	TEXT("SceneOutliner.AutoRepresentingWorldNetModeForObjectMixer"),
@@ -1435,7 +1437,7 @@ void FObjectMixerOutlinerMode::CreateViewContent(FMenuBuilder& MenuBuilder)
 	{
 		// Foreach on uenum
 		const FString EnumPath = "/Script/ObjectMixerEditor.EObjectMixerTreeViewMode";
-		if (const UEnum* EnumPtr = FindObject<UEnum>(nullptr, *EnumPath, true))
+		if (const UEnum* EnumPtr = FindObject<UEnum>(nullptr, *EnumPath, EFindObjectFlags::ExactClass))
 		{
 			for (int32 EnumItr = 0; EnumItr < EnumPtr->GetMaxEnumValue(); EnumItr++)
 			{

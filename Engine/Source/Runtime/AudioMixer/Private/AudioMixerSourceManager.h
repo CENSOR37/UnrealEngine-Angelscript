@@ -8,6 +8,7 @@
 #include "AudioMixerSourceOutputBuffer.h"
 #include "AudioMixerSubmix.h"
 #include "AudioMixerTrace.h"
+#include "AudioRenderScheduler.h"
 #include "Containers/MpscQueue.h"
 #include "DSP/BufferVectorOperations.h"
 #include "DSP/EnvelopeFollower.h"
@@ -15,11 +16,16 @@
 #include "DSP/ParamInterpolator.h"
 #include "DSP/RuntimeResampler.h"
 #include "IAudioExtensionPlugin.h"
+#include "IAudioMixerRenderStep.h"
 #include "ISoundfieldFormat.h"
 #include "Misc/SpinLock.h"
 #include "Sound/SoundModulationDestination.h"
 #include "Sound/QuartzQuantizationUtilities.h"
 #include "Stats/Stats.h"
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+#include "ProfilingDebugging/TraceAuxiliary.h"
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 #include "AudioMixerSourceManager.generated.h"
 
@@ -53,6 +59,7 @@ enum class ESourceManagerRenderThreadPhase: uint8
 	PumpCmds,
 	ProcessModulators,
 	UpdatePendingReleaseData,
+	RunScheduledRenderSteps,
 	GenerateSrcAudio_WithBusses,
 	ComputeBusses,
 	GenerateSrcAudio_WithoutBusses,
@@ -117,6 +124,9 @@ namespace Audio
 		uint32 AudioBusId = INDEX_NONE;
 		float SendLevel = 0.0f;
 		int32 BusChannels = 0;
+#if ENABLE_AUDIO_DEBUG
+		FString AudioBusName;
+#endif // ENABLE_AUDIO_DEBUG
 	};
 
 	struct FMixerSourceVoiceInitParams
@@ -127,6 +137,9 @@ namespace Audio
 		TArray<FInitAudioBusSend> AudioBusSends[(int32)EBusSendType::Count];
 		uint32 AudioBusId = INDEX_NONE;
 		int32 AudioBusChannels = 0;
+#if ENABLE_AUDIO_DEBUG
+		FString AudioBusName;
+#endif // ENABLE_AUDIO_DEBUG
 		float SourceBusDuration = 0.0f;
 		uint32 SourceEffectChainId = INDEX_NONE;
 		TArray<FSourceEffectChainEntry> SourceEffectChain;
@@ -173,9 +186,6 @@ namespace Audio
 	{
 		// Total number of sources to use in the source manager
 		int32 NumSources = 0;
-
-		// Number of worker threads to use for the source manager.
-		int32 NumSourceWorkers = 0;
 	};
 
 	class FMixerSourceManager
@@ -264,6 +274,7 @@ namespace Audio
 		void UpdateSourceState();
 		void ClearStoppingSounds();
 		void MixOutputBuffers(const int32 SourceId, int32 InNumOutputChannels, const float InSendLevel, EMixerSourceSubmixSendStage InSubmixSendStage, FAlignedFloatBuffer& OutWetBuffer) const;
+		void RenderSource(const int32 SourceId);
 
 		// Retrieves a channel map for the given source ID for the given output channels
 		// can be used even when a source is 3D if the source is doing any kind of bus sending or otherwise needs a channel map
@@ -280,7 +291,7 @@ namespace Audio
 		void SetSubmixSendInfo(const int32 SourceId, const FMixerSourceSubmixSend& SubmixSend);
 		void ClearSubmixSendInfo(const int32 SourceId, const FMixerSourceSubmixSend& SubmixSend);
 
-		void SetBusSendInfo(const int32 SourceId, EBusSendType InAudioBusSendType, uint32 AudiobusId, float BusSendLevel);
+		void SetBusSendInfo(const int32 SourceId, EBusSendType InAudioBusSendType, uint32 AudiobusId, float BusSendLevel, const FString& InBusName);
 
 		void UpdateDeviceChannelCount(const int32 InNumOutputChannels);
 
@@ -307,14 +318,19 @@ namespace Audio
 		// Pushes a TFUnction command into an MPSC queue from an arbitrary thread to the audio render thread
 		void AudioMixerThreadMPSCCommand(TFunction<void()>&& InCommand, const char* InDebugString=nullptr);
 		
-		void AddPendingAudioBusConnection(FAudioBusKey AudioBusKey, int32 NumChannels, bool bIsAutomatic, FPatchInput PatchInput)
+		void AddPendingAudioBusConnection(FAudioBusKey AudioBusKey, int32 NumChannels, bool bIsAutomatic, FPatchInput PatchInput, uint64 InstanceID = INDEX_NONE)
 		{
-			PendingAudioBusConnections.Enqueue(FPendingAudioBusConnection{ FPendingAudioBusConnection::FPatchVariant(TInPlaceType<FPatchInput>(), MoveTemp(PatchInput)), MoveTemp(AudioBusKey), NumChannels, bIsAutomatic });
+			PendingAudioBusConnections.Enqueue(FPendingAudioBusConnection{ FPendingAudioBusConnection::FPatchVariant(TInPlaceType<FPatchInput>(), MoveTemp(PatchInput)), MoveTemp(AudioBusKey), NumChannels, bIsAutomatic, InstanceID });
 		}
 
-		void AddPendingAudioBusConnection(FAudioBusKey AudioBusKey, int32 NumChannels, bool bIsAutomatic, FPatchOutputStrongPtr PatchOutputStrongPtr)
+		void AddPendingAudioBusConnection(FAudioBusKey AudioBusKey, int32 NumChannels, bool bIsAutomatic, FPatchOutputStrongPtr PatchOutputStrongPtr, uint64 InstanceID = INDEX_NONE)
 		{
-			PendingAudioBusConnections.Enqueue(FPendingAudioBusConnection{ FPendingAudioBusConnection::FPatchVariant(TInPlaceType<FPatchOutputStrongPtr>(), MoveTemp(PatchOutputStrongPtr)), MoveTemp(AudioBusKey), NumChannels, bIsAutomatic });
+			PendingAudioBusConnections.Enqueue(FPendingAudioBusConnection{ FPendingAudioBusConnection::FPatchVariant(TInPlaceType<FPatchOutputStrongPtr>(), MoveTemp(PatchOutputStrongPtr)), MoveTemp(AudioBusKey), NumChannels, bIsAutomatic, InstanceID });
+		}
+
+		FAudioRenderScheduler& GetRenderScheduler() const
+		{
+			return MixerDevice->GetRenderScheduler();
 		}
 
 	private:
@@ -329,12 +345,14 @@ namespace Audio
 		void GenerateSourceAudio(const bool bGenerateBuses, const int32 SourceIdStart, const int32 SourceIdEnd);
 
 		void ComputeSourceBuffer(const bool bGenerateBuses, const int32 SourceId);
-		void ComputePostSourceEffectBufferForIdRange(const bool bGenerateBuses, const int32 SourceIdStart, const int32 SourceIdEnd);
-		void ComputeOutputBuffersForIdRange(const bool bGenerateBuses, const int32 SourceIdStart, const int32 SourceIdEnd);
+		void ComputePostSourceEffectBuffer(const bool bGenerateBuses, const int32 SourceId);
+		void ComputeOutputBuffers(const bool bGenerateBuses, const int32 SourceId);
 
 		void ConnectBusPatches();
 		void ComputeBuses();
 		void UpdateBuses();
+		void AddBusPatchDependency(const uint64 InstanceID, const FAudioRenderStepId FirstStep, const FAudioRenderStepId SecondStep);
+		void RemoveBusPatchDependencies(const uint64 InstanceID);
 
 		float GetFloatCompareTolerance() const;
 		float GetCommandQueueFillPercentage() const;
@@ -367,40 +385,21 @@ namespace Audio
 
 		void AudioMixerThreadCommand(TFunction<void()>&& InFunction, const char* InDebugString = nullptr, bool bInDeferExecution = false);
 
-		static const int32 NUM_BYTES_PER_SAMPLE = 2;
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		void OnTraceStarted(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination);
 
-		// Private class which perform source buffer processing in a worker task
-		class FAudioMixerSourceWorker : public FNonAbandonableTask
-		{
-			FMixerSourceManager* SourceManager;
-			int32 StartSourceId;
-			int32 EndSourceId;
-			bool bGenerateBuses;
+		void RegisterAudioBusEnvelopeFollowerCVars();
+		void UnregisterAudioBusEnvelopeFollowerCVars();
 
-		public:
-			FAudioMixerSourceWorker(FMixerSourceManager* InSourceManager, const int32 InStartSourceId, const int32 InEndSourceId)
-				: SourceManager(InSourceManager)
-				, StartSourceId(InStartSourceId)
-				, EndSourceId(InEndSourceId)
-				, bGenerateBuses(false)
-			{
-			}
+		void OnStartAudioBusEnvelopeFollowerCVarChanged(IConsoleVariable* InStartAudioBusEnvelopeFollowerCVar);
+		void OnStopAudioBusEnvelopeFollowerCVarChanged(IConsoleVariable* InStopAudioBusEnvelopeFollowerCVar);
 
-			void SetGenerateBuses(bool bInGenerateBuses)
-			{
-				bGenerateBuses = bInGenerateBuses;
-			}
+		void StartAudioBusEnvelopeFollowerFromCVar(const uint32 InAudioBusId);
+		void StopAudioBusEnvelopeFollowerFromCVar(const uint32 InAudioBusId);
 
-			void DoWork()
-			{
-				SourceManager->GenerateSourceAudio(bGenerateBuses, StartSourceId, EndSourceId);
-			}
-
-			FORCEINLINE TStatId GetStatId() const
-			{
-				RETURN_QUICK_DECLARE_CYCLE_STAT(FAudioMixerSourceWorker, STATGROUP_ThreadPoolAsyncTasks);
-			}
-		};
+		IConsoleVariable* StartAudioBusEnvelopeFollowerCVar = nullptr;
+		IConsoleVariable* StopAudioBusEnvelopeFollowerCVar  = nullptr;
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 		// Critical section to ensure mutating effect chains is thread-safe
 		FCriticalSection EffectChainMutationCriticalSection;
@@ -436,10 +435,13 @@ namespace Audio
 		using FAudioMixerMpscCommand = FAudioMixerThreadCommand;
 		TMpscQueue<FAudioMixerMpscCommand> MpscCommandQueue;
 		
-		struct FSourceInfo
+		struct FSourceInfo : public IAudioMixerRenderStep
 		{
 			FSourceInfo() : Resampler(1 /* NumChannels */) {}
 			~FSourceInfo() {}
+
+			// The owning source manager
+			FMixerSourceManager* SourceManager;
 
 			// Object which handles source buffer decoding
 			TSharedPtr<FMixerSourceBuffer, ESPMode::ThreadSafe> MixerSourceBuffer;
@@ -616,6 +618,9 @@ namespace Audio
 					return 0;
 				}
 			}
+
+			virtual void DoRenderStep() override;
+			virtual const TCHAR* GetRenderStepName() override;
 		};
 
 		static void ApplyDistanceAttenuation(FSourceInfo& InSourceInfo, int32 NumSamples);
@@ -629,6 +634,8 @@ namespace Audio
 		void LogCallstacks();
 		void LogCallstack(uint32 InThreadId);
 
+		TSharedRef<FMixerAudioBus> FindOrAddAudioBus(const FAudioBusKey BusKey, const int32 InNumChannels, const bool bIsAutomatic, bool* bOutAlreadyExisted = nullptr);
+
 		// Array of listener transforms
 		TArray<FTransform> ListenerTransforms;
 
@@ -641,9 +648,6 @@ namespace Audio
 		// Map of bus object Id's to audio bus data. 
 		TMap<FAudioBusKey, TSharedPtr<FMixerAudioBus>> AudioBuses; 
 		TArray<FAudioBusKey> AudioBusKeys_AudioThread;
-
-		// Async task workers for processing sources in parallel
-		TArray<FAsyncTask<FAudioMixerSourceWorker>*> SourceWorkers;
 
 		// Array of task data waiting to finished. Processed on audio render thread.
 		TArray<TSharedPtr<FMixerSourceBuffer, ESPMode::ThreadSafe>> PendingSourceBuffers;
@@ -667,7 +671,6 @@ namespace Audio
 		int32 NumTotalSources;
 		int32 NumOutputFrames;
 		int32 NumOutputSamples;
-		int32 NumSourceWorkers;
 
 		// Commands queued up to execute
 		FThreadSafeCounter NumCommands;
@@ -690,9 +693,12 @@ namespace Audio
 			FAudioBusKey AudioBusKey;
 			int32 NumChannels = 0;
 			bool bIsAutomatic = false;
+			uint64 InstanceID = INDEX_NONE;
 		};
 
 		TMpscQueue<FPendingAudioBusConnection> PendingAudioBusConnections;
+
+		TMultiMap<uint64, TPair<FAudioRenderStepId, FAudioRenderStepId>> BusPatchDependencies;
 
 		friend class FMixerSourceVoice;
 	};

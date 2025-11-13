@@ -52,19 +52,19 @@ namespace UnrealBuildTool
 		/// The full name of the Engine/Source directory
 		/// </summary>
 		[Obsolete("Replace with Unreal.EngineSourceDirectory")]
-		public static readonly DirectoryReference EngineSourceDirectory = Unreal.EngineSourceDirectory;
+		public static DirectoryReference EngineSourceDirectory => Unreal.EngineSourceDirectory;
 
 		/// <summary>
 		/// Writable engine directory. Uses the user's settings folder for installed builds.
 		/// </summary>
 		[Obsolete("Replace with Unreal.WritableEngineDirectory")]
-		public static DirectoryReference WritableEngineDirectory = Unreal.WritableEngineDirectory;
+		public static DirectoryReference WritableEngineDirectory => Unreal.WritableEngineDirectory;
 
 		/// <summary>
 		/// The engine programs directory
 		/// </summary>
 		[Obsolete("Replace with Unreal.EngineProgramSavedDirectory")]
-		public static DirectoryReference EngineProgramSavedDirectory = Unreal.EngineProgramSavedDirectory;
+		public static DirectoryReference EngineProgramSavedDirectory => Unreal.EngineProgramSavedDirectory;
 
 		/// <summary>
 		/// The original root directory that was used to compile the installed engine
@@ -212,6 +212,7 @@ namespace UnrealBuildTool
 			[CommandLine("-VSMac", Value = "GenerateProjectFiles", Description = "Generate project files for Visual Studio Mac")]
 			[CommandLine("-CLion", Value = "GenerateProjectFiles", Description = "Generate project files for CLion")]
 			[CommandLine("-Rider", Value = "GenerateProjectFiles", Description = "Generate project files for Rider")]
+			[CommandLine("-AndroidStudio", Value = "GenerateProjectFiles", Description = "Generate project files for Android Studio")]
 #if __VPROJECT_AVAILABLE__
 			[CommandLine("-VProject", Value = "GenerateProjectFiles")]
 #endif
@@ -518,8 +519,7 @@ namespace UnrealBuildTool
 						using (GlobalSingleInstanceMutex XmlConfigMutex = new GlobalSingleInstanceMutex(XmlConfigMutexName, true))
 						{
 							FileReference? XmlConfigCache = Arguments.GetFileReferenceOrDefault("-XmlConfigCache=", null);
-							FileReference? ProjectFile;
-							Utils.TryParseProjectFileArgument(Arguments, Logger, out ProjectFile, false);
+							Utils.TryParseProjectFileArgument(Arguments, Logger, out FileReference? ProjectFile, false);
 							XmlConfig.ReadConfigFiles(XmlConfigCache, ProjectFile?.Directory, Logger);
 						}
 					}
@@ -545,7 +545,7 @@ namespace UnrealBuildTool
 				}
 
 				TelemetryService.Get().AddTelemetryConfigProviders(Options.TelemetryProviders.Concat(Options.CmdTelemetryProviders));
-				TelemetryService.Get().AddEndpointsFromConfig();
+				TelemetryService.Get().AddEndpointsFromConfig(Logger);
 
 				// Create a UbtRun file
 				try
@@ -696,7 +696,10 @@ namespace UnrealBuildTool
 				bool bShowExecutionTime = ModeOptions.HasFlag(ToolModeOptions.ShowExecutionTime);
 				LogLevel ExecutionLogLevel = bShowExecutionTime ? LogLevel.Information : LogLevel.Debug;
 				LogLevel TimelineLogLevel = bShowExecutionTime && bShowTimeline && ApplicationResult == CompilationResult.Succeeded ?  LogLevel.Information : LogLevel.Debug;
-				Timeline.Print(TimeSpan.FromMilliseconds(100.0), TimeSpan.FromMilliseconds(200.0), TimelineLogLevel, Logger);
+				
+				// Commented out for now. Takes 1 minute to run when generating vs solution
+				//Timeline.Print(TimeSpan.FromMilliseconds(100.0), TimeSpan.FromMilliseconds(200.0), TimelineLogLevel, Logger);
+				
 				Logger.Log(ExecutionLogLevel, "");
 				if (ApplicationResult == CompilationResult.Succeeded)
 				{

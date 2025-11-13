@@ -12,6 +12,7 @@
 #include "WorldPartition/DataLayer/ExternalDataLayerHelper.h"
 #include "WorldPartition/DataLayer/DataLayerInstanceNames.h"
 #include "WorldPartition/DataLayer/DataLayerManager.h"
+#include "WorldPartition/DataLayer/ExternalDataLayerManager.h"
 #include "Misc/ArchiveMD5.h"
 #include "Cooker/CookEvents.h"
 #if WITH_EDITOR
@@ -141,12 +142,23 @@ UWorldPartitionRuntimeCell* URuntimeHashExternalStreamingObjectBase::GetCellForC
 
 FString URuntimeHashExternalStreamingObjectBase::GetPackageNameToCreate() const
 {
-	// GetPackageNameToCreate should not be called for ExternalStreamingObjects
+	// GetPackageNameToCreate should not be called for ExternalStreamingObjects belonging to content bundles
 	if (ensure(ExternalDataLayerAsset))
 	{
 		return TEXT("/") + FExternalDataLayerHelper::GetExternalStreamingObjectPackageName(ExternalDataLayerAsset);
 	}
 	return FString();
+}
+
+
+void URuntimeHashExternalStreamingObjectBase::SetPackagePathToCreate(const  FString& InPath)
+{
+	PackagePathToCreate = InPath;
+}
+
+const FString& URuntimeHashExternalStreamingObjectBase::GetPackagePathToCreate() const
+{
+	return PackagePathToCreate;
 }
 
 bool URuntimeHashExternalStreamingObjectBase::PrepareForCook(const IWorldPartitionCookPackageContext& InCookContext)
@@ -621,13 +633,12 @@ EWorldPartitionStreamingPerformance UWorldPartitionRuntimeHash::GetStreamingPerf
 
 EWorldPartitionStreamingPerformance UWorldPartitionRuntimeHash::GetStreamingPerformance(const TSet<const UWorldPartitionRuntimeCell*>& CellsToActivate, bool& bOutShouldBlock) const
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UWorldPartitionRuntimeHash::GetStreamingPerformance)
 	EWorldPartitionStreamingPerformance StreamingPerformance = EWorldPartitionStreamingPerformance::Good;
 	bOutShouldBlock = false;
 
-	if (!CellsToActivate.IsEmpty() && GetWorld()->bMatchStarted)
+	if (!CellsToActivate.IsEmpty())
 	{
-		UWorld* World = GetWorld();
-
 		for (const UWorldPartitionRuntimeCell* Cell : CellsToActivate)
 		{
 			if (!Cell->IsAlwaysLoaded() && Cell->GetStreamingStatus() != LEVEL_Visible)

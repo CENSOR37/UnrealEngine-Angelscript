@@ -37,14 +37,6 @@ public:
 
 	// Returns read-only reference to the the MetaSoundFrontendDocument
 	// containing all MetaSound runtime & editor data.
-	UE_DEPRECATED(5.4, "Use GetConstDocument instead")
-	virtual const FMetasoundFrontendDocument& GetDocument() const 
-	{
-		return GetConstDocument();
-	}
-
-	// Returns read-only reference to the the MetaSoundFrontendDocument
-	// containing all MetaSound runtime & editor data.
 	virtual const FMetasoundFrontendDocument& GetConstDocument() const = 0;
 
 	// Returns the parent class registered with the MetaSound UObject registry.
@@ -52,6 +44,9 @@ public:
 
 	// Returns the builder class used to modify the given document.
 	virtual const UClass& GetBuilderUClass() const = 0;
+
+	// Returns the default access flags utilized when document is initialized.
+	virtual EMetasoundFrontendClassAccessFlags GetDefaultAccessFlags() const = 0;
 
 	// Conforms UProperty data outside the Frontend Document Model to the document's data.
 	// Returns whether or not object data was modified.
@@ -85,6 +80,7 @@ namespace Metasound::Frontend
 		// platform, allowing users to optimize away data and scale the amount of memory required for
 		// initial load of input UObjects and graph topology, which can also positively effect runtime
 		// performance as well, etc. Returns true if builder modified the document, false if not.
+		UE_DEPRECATED(5.7, "Use StripUnusedPages(...) instead.")
 		virtual bool CookPages(FName CookPlatformName, FMetaSoundFrontendDocumentBuilder& Builder) const = 0;
 #endif // WITH_EDITORONLY_DATA
 
@@ -106,47 +102,40 @@ namespace Metasound::Frontend
 		virtual bool FinishBuilding(const FMetasoundFrontendClassName& InClassName, bool bForceUnregisterNodeClass = false) const = 0;
 		virtual bool FinishBuilding(const FMetasoundFrontendClassName& InClassName, const FTopLevelAssetPath& InAssetPath, bool bForceUnregisterNodeClass = false) const = 0;
 
-		UE_DEPRECATED(5.5, "Document cache can now be invalidated by retrieving an asset builder and calling 'ReloadBuilder'")
-		virtual void InvalidateDocumentCache(const FMetasoundFrontendClassName& InClassName) const { }
-
 		// Reloads the given builder, maintaining all modify delegate subscriptions. Returns true if builder was found and reloaded,
 		// false if not found.
 		virtual bool ReloadBuilder(const FMetasoundFrontendClassName& InClassName) const = 0;
 
 		// Given the provided document and its respective pages, provides the PageID to be used for runtime IGraph and proxy generation.
 		// Returns true if valid page was found, false if not.
+		UE_DEPRECATED(5.7, "This is no longer supported. FindPreferredPage(...)")
 		virtual FGuid ResolveTargetPageID(const FMetasoundFrontendGraphClass& InGraphClass) const = 0;
 
 		// Given the provided input and its respective paged default values, provides the default PageID to be used for runtime IGraph and proxy generation.
 		// Returns true if valid page was found, false if not.
+		UE_DEPRECATED(5.7, "This is no longer supported. FindPreferredPage(...)")
 		virtual FGuid ResolveTargetPageID(const FMetasoundFrontendClassInput& InClassInput) const = 0;
 
 		// Given the provided array of default values, provides the default PageID to be used for runtime IGraph and proxy generation.
 		// Returns true if valid page was found, false if not.
+		UE_DEPRECATED(5.7, "This is no longer supported. FindPreferredPage(...)")
 		virtual FGuid ResolveTargetPageID(const TArray<FMetasoundFrontendClassInputDefault>& Defaults) const = 0;
+
+		UE_DEPRECATED(5.7, "This is only used to support existing deprecated functionality")
+		virtual TArrayView<const FGuid> GetPageOrder() const = 0;
+
+#if WITH_EDITORONLY_DATA
+		UE_DEPRECATED(5.7, "This is only used to support existing deprecated functionality")
+		virtual TArray<FGuid> GetCookedTargetPages(FName InPlatformName) const = 0;
+
+		UE_DEPRECATED(5.7, "This is only used to support existing deprecated functionality")
+		virtual TArray<FGuid> GetCookedPageOrder(FName InPlatformName) const = 0;
+#endif // WITH_EDITORONLY_DATA
 
 		static UE_API IDocumentBuilderRegistry* Get();
 		static UE_API IDocumentBuilderRegistry& GetChecked();
 		static UE_API void Deinitialize();
 		static UE_API void Initialize(TUniquePtr<IDocumentBuilderRegistry>&& InBuilderRegistry);
-
-	protected:
-		UE_DEPRECATED(5.5, "Use 'Initialize' instead")
-		static void Set(TUniqueFunction<IDocumentBuilderRegistry&()>&& InGetInstance) { checkNoEntry(); }
-	};
-
-	class IMetaSoundDocumentBuilderRegistry : public IDocumentBuilderRegistry
-	{
-	public:
-		UE_DEPRECATED(5.5, "Class Renamed: use IDocumentBuilderRegistry instead")
-		IMetaSoundDocumentBuilderRegistry() = default;
-		virtual ~IMetaSoundDocumentBuilderRegistry() = default;
-
-		UE_DEPRECATED(5.4, "Public exposition of modify delegates no longer available to discourage unsafe manipulation of builder document cache")
-		virtual const FDocumentModifyDelegates* FindModifyDelegates(const FMetasoundFrontendClassName& InClassName) const { return nullptr; }
-
-		UE_DEPRECATED(5.4, "Use 'IDocumentBuilderRegistry' instead")
-		static UE_API IMetaSoundDocumentBuilderRegistry& GetChecked();
 	};
 } // namespace Metasound::Frontend
 

@@ -460,10 +460,12 @@ public:
 		// @todo(chaos): add this
 		//Ar << MInitialOverlapDepenetrationVelocity;
 		//Ar << MSleepThresholdMultiplier;
+		//Ar << MIterationSettings
 		if (Ar.IsLoading())
 		{
 			MInitialOverlapDepenetrationVelocity = 0;
 			MSleepThresholdMultiplier = 1.0f;
+			MIterationSettings = MIterationSettings.MakeEmpty();
 		}
 
 		if (bAddControlFlags)
@@ -486,6 +488,7 @@ public:
 		SetSleepType(Other.SleepType());
 		SetCollisionConstraintFlags(Other.CollisionConstraintFlags());
 		SetControlFlags(Other.ControlFlags());
+		SetIterationSettings(Other.IterationSettings());
 		SetDisabled(Other.Disabled());
 	}
 
@@ -503,6 +506,7 @@ public:
 			&& SleepType() == Other.SleepType()
 			&& CollisionConstraintFlags() == Other.CollisionConstraintFlags()
 			&& ControlFlags() == Other.ControlFlags()
+			&& IterationSettings() == Other.IterationSettings()
 			&& Disabled() == Other.Disabled();
 	}
 
@@ -548,6 +552,9 @@ public:
 
 	bool MACDEnabled() const { return MControlFlags.GetMACDEnabled(); }
 	void SetMACDEnabled(bool bInMACDEnabled) { MControlFlags.SetMACDEnabled(bInMACDEnabled); }
+
+	bool PartialIslandSleepAllowed() const { return MControlFlags.GetPartialIslandSleepAllowed(); }
+	void SetPartialIslandSleepAllowed(bool bInPartialIslandSleepAllowed) { MControlFlags.SetPartialIslandSleepAllowed(bInPartialIslandSleepAllowed); }
 
 	void SetPositionSolverIterationCount(const int32 PositionSolverIterationCountIn) { MIterationSettings.SetNumPositionIterations(PositionSolverIterationCountIn); }
 	void SetVelocitySolverIterationCount(const int32 VelocitySolverIterationCountIn) { MIterationSettings.SetNumVelocityIterations(VelocitySolverIterationCountIn); }
@@ -713,8 +720,11 @@ inline FChaosArchive& operator<<(FChaosArchive& Ar,FParticleNonFrequentData& Dat
 
 struct FCollisionData
 {
+	UE_DEPRECATED(5.7, "Use Get/SetCombinedShapeFilterData instead")
 	FCollisionFilterData QueryData;
+	UE_DEPRECATED(5.7, "Use Get/SetCombinedShapeFilterData instead")
 	FCollisionFilterData SimData;
+
 	void* UserData;
 	EChaosCollisionTraceFlag CollisionTraceType;
 	uint8 bSimCollision : 1;
@@ -730,6 +740,28 @@ struct FCollisionData
 	{
 	}
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FCollisionData(const FCollisionData& Rhs) = default;
+	FCollisionData(FCollisionData& Rhs) = default;
+
+	FCollisionData& operator=(const FCollisionData& Rhs) = default;
+	FCollisionData& operator=(FCollisionData&& Rhs) = default;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	UE_INTERNAL CHAOS_API const FCollisionFilterData& GetQueryData() const;
+	UE_INTERNAL CHAOS_API void SetQueryData(const FCollisionFilterData& InQueryData);
+	UE_INTERNAL CHAOS_API const FCollisionFilterData& GetSimData() const;
+	UE_INTERNAL CHAOS_API void SetSimData(const FCollisionFilterData& InSimData);
+
+	CHAOS_API Chaos::Filter::FShapeFilterData GetShapeFilterData() const;
+	CHAOS_API void SetShapeFilterData(const Chaos::Filter::FShapeFilterData& ShapeFilter);
+
+	CHAOS_API Chaos::Filter::FInstanceData GetFilterInstanceData() const;
+	CHAOS_API void SetFilterInstanceData(const Chaos::Filter::FInstanceData& InstanceData);
+
+	CHAOS_API Chaos::Filter::FCombinedShapeFilterData GetCombinedShapeFilterData() const;
+	CHAOS_API void SetCombinedShapeFilterData(const Chaos::Filter::FCombinedShapeFilterData& CombinedShapeFilter);
+
 	bool HasCollisionData() const { return bSimCollision || bQueryCollision; }
 	bool HasQueryOnlyData() const { return !bSimCollision && bQueryCollision; }
 
@@ -739,8 +771,10 @@ struct FCollisionData
 		Ar.UsingCustomVersion(FExternalPhysicsMaterialCustomObjectVersion::GUID);
 		Ar.UsingCustomVersion(FFortniteSeasonBranchObjectVersion::GUID);
 
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		Ar << QueryData;
 		Ar << SimData;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		if (Ar.CustomVer(FExternalPhysicsCustomObjectVersion::GUID) >= FExternalPhysicsCustomObjectVersion::AddShapeSimAndQueryCollisionEnabled)
 		{

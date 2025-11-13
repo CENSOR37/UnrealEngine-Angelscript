@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
+using System.IO.Enumeration;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
@@ -347,6 +348,8 @@ namespace UnrealGameSync
 		public string Name { get; set; }
 		public Dictionary<string, string> Pairs { get; } = new Dictionary<string, string>();
 
+		private readonly HashSet<string> _wildCardKeys = new HashSet<string>();
+
 		public ConfigSection(string inName)
 		{
 			Name = inName;
@@ -355,6 +358,7 @@ namespace UnrealGameSync
 		public void Clear()
 		{
 			Pairs.Clear();
+			_wildCardKeys.Clear();
 		}
 
 		public void SetValue(string key, int value)
@@ -372,7 +376,7 @@ namespace UnrealGameSync
 			Pairs[key] = value ? "1" : "0";
 		}
 
-		public void SetValue(string key, string value)
+		public void SetValue(string key, string value, bool fromWildCard = false)
 		{
 			if (value == null)
 			{
@@ -382,6 +386,20 @@ namespace UnrealGameSync
 			{
 				Pairs[key] = value;
 			}
+
+			if (fromWildCard)
+			{
+				_wildCardKeys.Add(key);
+			}
+			else
+			{
+				_wildCardKeys.Remove(key);
+			}
+		}
+
+		public bool HasWildCardValue(string key)
+		{
+			return _wildCardKeys.Contains(key);
 		}
 
 		public void SetValues(string key, string[] values)
@@ -561,9 +579,11 @@ namespace UnrealGameSync
 			return false;
 		}
 
-		public void Parse(string[] lines)
+		public void Parse(string[] lines, string? project = null)
 		{
 			ConfigSection? currentSection = null;
+			bool wildCardSection = false;
+
 			foreach (string line in lines)
 			{
 				string trimLine = line.Trim();
@@ -572,6 +592,18 @@ namespace UnrealGameSync
 					if (trimLine.StartsWith("[", StringComparison.Ordinal) && trimLine.EndsWith("]", StringComparison.Ordinal))
 					{
 						string sectionName = trimLine.Substring(1, trimLine.Length - 2).Trim();
+						wildCardSection = false;
+
+						if (String.IsNullOrEmpty(project) == false &&
+							sectionName.StartsWith("//", StringComparison.Ordinal) && sectionName.Contains('*', StringComparison.Ordinal))
+						{
+							if (FileSystemName.MatchesSimpleExpression(sectionName, project))
+							{
+								sectionName = project;
+								wildCardSection = true;
+							}
+						}
+
 						currentSection = FindOrAddSection(sectionName);
 					}
 					else if (currentSection != null)
@@ -586,7 +618,14 @@ namespace UnrealGameSync
 							}
 							else
 							{
-								currentSection.SetValue(trimLine.Substring(0, equalsIdx).TrimEnd(), value);
+								string key = trimLine.Substring(0, equalsIdx).TrimEnd();
+
+								if (wildCardSection == false || // Non-wildcard settings always take priority
+									currentSection.GetValue(key) == null || // If we don't have any value already set, allow a wildcard to be set
+									currentSection.HasWildCardValue(key)) // If the current value was set from a wildcard, allow it to be overwritten
+								{
+									currentSection.SetValue(key, value, wildCardSection);
+								}
 							}
 						}
 					}

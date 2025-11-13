@@ -11,7 +11,9 @@
 
 #include "LiveLinkHubCaptureMessages.h"
 
-class LIVELINKHUBCAPTUREMESSAGING_API FConnectStarter : 
+#define UE_API LIVELINKHUBCAPTUREMESSAGING_API
+
+class FConnectStarter : 
 	public FFeatureBase, 
 	public TSharedFromThis<FConnectStarter>
 {
@@ -20,35 +22,32 @@ public:
 	DECLARE_DELEGATE_OneParam(FConnectHandler, const FConnectResponse& InResponse);
 	DECLARE_DELEGATE(FDisconnectHandler);
 
-	FConnectStarter();
-	virtual ~FConnectStarter() override;
+	UE_API FConnectStarter();
+	UE_API virtual ~FConnectStarter() override;
 
-	void Connect(FConnectHandler InConnectHandler);
-	void Disconnect();
-	void SetDisconnectHandler(FDisconnectHandler InHandler);
+	UE_API void Connect(FConnectHandler InConnectHandler);
+	UE_API void Disconnect();
+	UE_API void SetDisconnectHandler(FDisconnectHandler InHandler);
 
-	bool IsConnected() const;
+	UE_API bool IsConnected() const;
 
 protected:
 
-	void Initialize(FMessageEndpointBuilder& InBuilder);
+	UE_API void Initialize(FMessageEndpointBuilder& InBuilder);
 
 private:
 
-	static const float KeepAliveInterval;
-	static const float KeepAliveTimeout;
+	static UE_API const float KeepAliveInterval;
+	static UE_API const float KeepAliveTimeout;
 
 	DECLARE_DELEGATE_OneParam(FPingCallback, const FPongMessage& InResponse);
-	FGuid SendPingRequest(FPingCallback InCallback);
+	UE_API FGuid SendPingRequest(FPingCallback InCallback);
 
-	void HandleConnectResponse(const FConnectResponse& InResponse, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& InContext);
-	void HandlePingResponse(const FPongMessage& InResponse, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& InContext);
-	void AddContext(FGuid InGuid, FConnectHandler InHandler);
+	UE_API void HandleConnectResponse(const FConnectResponse& InResponse, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& InContext);
+	UE_API void HandlePingResponse(const FPongMessage& InResponse, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& InContext);
+	UE_API void AddContext(FGuid InGuid, FConnectHandler InHandler);
 
-	void OnKeepAliveInterval();
-
-	using FFeatureBase::Endpoint;
-	using FFeatureBase::Address;
+	UE_API void OnKeepAliveInterval();
 
 	FCriticalSection Mutex;
 	TMap<FGuid, FConnectHandler> Contexts;
@@ -62,3 +61,5 @@ private:
 
 	std::atomic_bool bConnected = false;
 };
+
+#undef UE_API

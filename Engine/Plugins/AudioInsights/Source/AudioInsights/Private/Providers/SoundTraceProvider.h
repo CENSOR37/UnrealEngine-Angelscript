@@ -22,7 +22,7 @@ namespace UE::Audio::Insights
 	{
 	public:
 		FSoundTraceProvider();
-		virtual ~FSoundTraceProvider() = default;
+		virtual ~FSoundTraceProvider();
 
 		static FName GetName_Static();
 
@@ -35,17 +35,33 @@ namespace UE::Audio::Insights
 		virtual bool ProcessMessages() override;
 		virtual bool ProcessManuallyUpdatedEntries() override;
 
+		void SetDashboardTimeoutTime(const double InTimeOutTime) { DashboardTimeoutTime = InTimeOutTime; }
+
+		DECLARE_MULTICAST_DELEGATE(FOnProcessPlotData);
+		FOnProcessPlotData OnProcessPlotData;
+
 	private:
 		void GetOrCreateActiveSoundEntry(const FSoundStartMessage& Msg, TSharedPtr<FSoundDashboardEntry>& OutReturnedSoundEntry);
-		void GetActiveSoundEntryFromIDs(const uint32 PlayOrderID, const ::Audio::FDeviceId DeviceId, TSharedPtr<FSoundDashboardEntry>& OutSoundEntry);
-		void RemoveActiveSoundEntry(const ::Audio::FDeviceId DeviceId, TSharedPtr<FSoundDashboardEntry> OutEntry);
+		void CreateAndGetActiveSoundEntryIfNotFound(const FSoundStartMessage& Msg, TSharedPtr<FSoundDashboardEntry>& OutReturnedSoundEntry);
+		void GetActiveSoundEntryFromIDs(const uint32 PlayOrderID, TSharedPtr<FSoundDashboardEntry>& OutSoundEntry);
+		void RemoveActiveSoundEntry(TSharedPtr<FSoundDashboardEntry> OutEntry);
 
 		void UpdateAggregateActiveSoundData();
 		void CollectAggregateData(FSoundDashboardEntry& ActiveSoundEntry);
 
-#if !WITH_EDITOR
 		virtual void OnTimingViewTimeMarkerChanged(double TimeMarker) override;
+		virtual void OnTimeControlMethodReset() override;
 
+#if WITH_EDITOR
+		void CollectParamsForTimestamp(const FAudioInsightsCacheManager& CacheManager, const double TimeMarker);
+#else
+		void CollectParamsForTimestamp(const double TimeMarker);
+#endif // WITH_EDITOR
+
+		void CacheIsPlottingFlagRecursive(const TSharedPtr<IDashboardDataTreeViewEntry>& Entry);
+		void ResetDataBuffersRecursive(const TSharedPtr<IDashboardDataTreeViewEntry>& Entry);
+
+#if !WITH_EDITOR
 		TUniquePtr<FSoundSessionCachedMessages> SessionCachedMessages;
 #endif // !WITH_EDITOR
 
@@ -54,16 +70,24 @@ namespace UE::Audio::Insights
 		struct SoundEntryKeys
 		{
 			const ESoundDashboardEntryType EntryType;
+			const ::Audio::FDeviceId DeviceId;
 		};
 
 		struct SoundMessageIDs
 		{
 			const ::Audio::FDeviceId DeviceId;
-			const uint32 PlayOrder;
+			const uint32 ActiveSoundPlayOrder;
 		};
 
 		TMap<uint32, SoundEntryKeys> ActiveSoundToEntryKeysMap;
 		TArray<SoundMessageIDs> EntriesTimingOut;
 		TSet<uint32> SoundsStoppedBeforeStart;
+		TSet<uint64> PlottingSoundEntries;
+
+		double DashboardTimeoutTime = 3.0;
+
+#if WITH_EDITOR
+		FDelegateHandle OnReadSettingsHandle;
+#endif // WITH_EDITOR
 	};
 } // namespace UE::Audio::Insights

@@ -15,6 +15,8 @@
 #include "VisualLogger/VisualLogger.h"
 #include "StateTreePropertyFunctionBase.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(StateTreeComponentSchema)
+
 namespace UE::GameplayStateTree::Private
 {
 	static FLazyName Name_Actor = "Actor";
@@ -133,7 +135,7 @@ void UStateTreeComponentSchema::SetContextData(FContextDataSetter& ContextDataSe
 		}
 		if (ContextActor == nullptr)
 		{
-			if (AActor* OwnerActor = (AIOwner != nullptr) ? AIOwner->GetPawn() : ContextDataSetter.GetComponent()->GetOwner())
+			if (AActor* OwnerActor = (AIOwner != nullptr) ? AIOwner->GetPawn().Get() : ContextDataSetter.GetComponent()->GetOwner())
 			{
 				if (OwnerActor && OwnerActor->IsA(Schema->GetContextActorClass()))
 				{
@@ -143,12 +145,12 @@ void UStateTreeComponentSchema::SetContextData(FContextDataSetter& ContextDataSe
 		}
 		if (ContextActor == nullptr && bLogErrors)
 		{
-			UE_VLOG(ContextDataSetter.GetComponent()->GetOwner(), LogStateTree, Error, TEXT("%s: Could not find context actor of type %s. StateTree will not update."), ANSI_TO_TCHAR(__FUNCTION__), *GetNameSafe(Schema->GetContextActorClass()));
+			UE_VLOG_UELOG(ContextDataSetter.GetComponent()->GetOwner(), LogStateTree, Error, TEXT("%hs: Could not find context actor of type %s. StateTree will not update."), __FUNCTION__, *GetNameSafe(Schema->GetContextActorClass()));
 		}
 	}
 	else if (bLogErrors)
 	{
-		UE_VLOG(ContextDataSetter.GetComponent()->GetOwner(), LogStateTree, Error, TEXT("%s: Expected StateTree asset to contain StateTreeComponentSchema. StateTree will not update."), ANSI_TO_TCHAR(__FUNCTION__));
+		UE_VLOG_UELOG(ContextDataSetter.GetComponent()->GetOwner(), LogStateTree, Error, TEXT("%hs: Expected StateTree asset to contain StateTreeComponentSchema. StateTree will not update."), __FUNCTION__);
 	}
 
 	const FName ActorName = UE::GameplayStateTree::Private::Name_Actor;
@@ -168,7 +170,7 @@ bool UStateTreeComponentSchema::SetContextRequirements(UBrainComponent& BrainCom
 	bool bResult = Context.AreContextDataViewsValid();
 	if (!bResult && bLogErrors)
 	{
-		UE_VLOG(BrainComponent.GetOwner(), LogStateTree, Error, TEXT("%s: Missing external data requirements. StateTree will not update."), ANSI_TO_TCHAR(__FUNCTION__));
+		UE_VLOG_UELOG(BrainComponent.GetOwner(), LogStateTree, Error, TEXT("%hs: Missing external data requirements. StateTree will not update."), __FUNCTION__);
 	}
 
 	return bResult;
@@ -181,7 +183,7 @@ bool UStateTreeComponentSchema::CollectExternalData(const FStateTreeExecutionCon
 	const UWorld* World = Context.GetWorld();
 	if (World == nullptr)
 	{
-		UE_VLOG(Context.GetOwner(), LogStateTree, Error, TEXT("%hs: External data can't find the world ('%s' using StateTree '%s')."),
+		UE_VLOG_UELOG(Context.GetOwner(), LogStateTree, Error, TEXT("%hs: External data can't find the world ('%s' using StateTree '%s')."),
 			__FUNCTION__, *GetNameSafe(Context.GetOwner()), *GetFullNameSafe(Context.GetStateTree()));
 		return false;
 	}
@@ -189,7 +191,7 @@ bool UStateTreeComponentSchema::CollectExternalData(const FStateTreeExecutionCon
 	AActor* Owner = Cast<AActor>(Context.GetOwner());
 	if (!Owner)
 	{
-		UE_VLOG(Context.GetOwner(), LogStateTree, Error, TEXT("%hs: The external data owner is invalid ('%s' using StateTree '%s')."),
+		UE_VLOG_UELOG(Context.GetOwner(), LogStateTree, Error, TEXT("%hs: The external data owner is invalid ('%s' using StateTree '%s')."),
 			__FUNCTION__, *GetNameSafe(Context.GetOwner()), *GetFullNameSafe(Context.GetStateTree()));
 		return false;
 	}
@@ -231,7 +233,7 @@ bool UStateTreeComponentSchema::CollectExternalData(const FStateTreeExecutionCon
 			}
 			else if (ItemDesc.Struct->IsChildOf(AActor::StaticClass()))
 			{
-				AActor* OwnerActor = (AIOwner != nullptr) ? AIOwner->GetPawn() : Owner;
+				AActor* OwnerActor = (AIOwner != nullptr) ? AIOwner->GetPawn().Get() : Owner;
 				UE_CVLOG(OwnerActor == nullptr, Context.GetOwner(), LogStateTree, Error, TEXT("StateTree %s: Could not find required actor %s"), *GetNameSafe(Context.GetStateTree()), *GetNameSafe(ItemDesc.Struct));
 				OutDataViews[Index] = FStateTreeDataView(OwnerActor);
 				IssuesFoundCounter += OwnerActor != nullptr ? 0 : 1;

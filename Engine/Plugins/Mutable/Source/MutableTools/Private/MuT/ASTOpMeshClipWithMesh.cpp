@@ -1,14 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MuT/ASTOpMeshClipWithMesh.h"
-#include "MuT/ASTOpMeshAddTags.h"
+#include "MuT/ASTOpMeshAddMetadata.h"
 
 #include "HAL/PlatformMath.h"
 #include "MuR/ModelPrivate.h"
 #include "MuR/RefCounted.h"
 #include "MuR/Types.h"
 
-namespace mu
+namespace UE::Mutable::Private
 {
 
 	ASTOpMeshClipWithMesh::ASTOpMeshClipWithMesh()
@@ -96,12 +96,12 @@ namespace mu
 
 		switch (MeshType)
 		{
-			case EOpType::ME_ADDTAGS:
+			case EOpType::ME_ADDMETADATA:
 			{
-				Ptr<ASTOpMeshAddTags> New = mu::Clone<ASTOpMeshAddTags>(MeshAt);
+				Ptr<ASTOpMeshAddMetadata> New = UE::Mutable::Private::Clone<ASTOpMeshAddMetadata>(MeshAt);
 				if (New->Source)
 				{
-					Ptr<ASTOpMeshClipWithMesh> NewApplyPose = mu::Clone<ASTOpMeshClipWithMesh>(this);
+					Ptr<ASTOpMeshClipWithMesh> NewApplyPose = UE::Mutable::Private::Clone<ASTOpMeshClipWithMesh>(this);
 					NewApplyPose->Source = New->Source.child();
 					New->Source = NewApplyPose;
 				}

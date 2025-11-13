@@ -95,7 +95,9 @@ namespace HordeServer.Tests
 
 		public void Dispose()
 		{
+
 			IMongoClient strictClient = Client.WithWriteConcern(new WriteConcern(journal: true));
+
 			for (int i = 0; i < 5; i++)
 			{
 				strictClient.DropDatabase(DatabaseName);
@@ -108,6 +110,15 @@ namespace HordeServer.Tests
 			}
 
 			throw new Exception($"Unable to drop MongoDB database {DatabaseName}");
+		}
+
+		public static void FullDispose()
+		{
+			lock (s_lockObject)
+			{
+				s_mongoDbRunner?.Dispose();
+				s_mongoDbRunner = null;
+			}
 		}
 	}
 
@@ -179,6 +190,15 @@ namespace HordeServer.Tests
 
 		public DatabaseIntegrationTest()
 		{
+		}
+
+		/// <summary>
+		/// Explicitly calls a full dispose of the underyling <see cref="MongoInstance"/>.
+		/// </summary>
+		/// <remarks>This should be invoked in the <see cref="AssemblyCleanupAttribute"/> of test suite's assembly.</remarks>
+		public static void Cleanup()
+		{
+			MongoInstance.FullDispose();
 		}
 
 		protected override void ConfigureServices(IServiceCollection services)

@@ -6,10 +6,11 @@
 #include "PCGContext.h"
 #include "PCGModule.h"
 #include "PCGPoint.h"
-#include "PCGSubsystem.h"
 #include "Grid/PCGPartitionActor.h"
 #include "Grid/PCGLandscapeCache.h"
 #include "Helpers/PCGHelpers.h"
+#include "Subsystems/PCGEngineSubsystem.h"
+#include "Subsystems/PCGSubsystem.h"
 
 #include "Blueprint/BlueprintExceptionInfo.h"
 #include "Engine/World.h"
@@ -17,6 +18,43 @@
 #include "LandscapeInfo.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGBlueprintHelpers)
+
+UPCGGenerateGraphAsync* UPCGGenerateGraphAsync::GenerateGraphAsync(UPCGGraphInterface* InGraph, int32 InSeed)
+{
+	UPCGGenerateGraphAsync* AsyncCall = NewObject<UPCGGenerateGraphAsync>();
+
+#if WITH_EDITOR
+	AsyncCall->Graph = InGraph;
+	AsyncCall->Seed = InSeed;
+#endif
+
+	return AsyncCall;
+}
+
+void UPCGGenerateGraphAsync::Activate()
+{
+#if WITH_EDITOR
+	FPCGGenerateGraphParams GenerateParams;
+	GenerateParams.Graph = Graph;
+	GenerateParams.Seed = Seed;
+	GenerateParams.GenerationCallback.BindUObject(this, &UPCGGenerateGraphAsync::OnGenerationDone);
+
+	if (UPCGEngineSubsystem* EngineSubsystem = UPCGEngineSubsystem::Get(); ensure(EngineSubsystem))
+	{
+		EngineSubsystem->GenerateGraph(GenerateParams);
+	}
+#else
+	UE_LOG(LogPCG, Error, TEXT("GenerateGraphAsync not supported in non editor builds."))
+	OnGenerationDone(nullptr, EPCGGenerationStatus::Aborted);
+#endif // WITH_EDITOR
+}
+
+void UPCGGenerateGraphAsync::OnGenerationDone(IPCGGraphExecutionSource* InExecutionSource, EPCGGenerationStatus InStatus)
+{
+	OnCompleted.Broadcast(InStatus);
+
+	SetReadyToDestroy();
+}
 
 void UPCGBlueprintHelpers::ThrowBlueprintException(const FText& ErrorMessage)
 {
@@ -56,10 +94,38 @@ const UPCGSettings* UPCGBlueprintHelpers::GetSettings(FPCGContext& Context)
 	return Context.GetInputSettings<UPCGSettings>();
 }
 
+const UPCGSettings* UPCGBlueprintHelpers::GetSettingsWithContext(const FPCGBlueprintContextHandle& ContextHandle)
+{
+	if (TSharedPtr<FPCGContextHandle> NativeContextHandle = ContextHandle.Handle.Pin())
+	{
+		if (FPCGContext* Context = NativeContextHandle->GetContext())
+		{
+			return GetSettings(*Context);
+		}
+	}
+
+	UE_LOG(LogPCG, Error, TEXT("UPCGBlueprintHelpers::GetSettingsWithContext : Invalid context handle"));
+	return nullptr;
+}
+
 UPCGData* UPCGBlueprintHelpers::GetActorData(FPCGContext& Context)
 {
 	UPCGComponent* PCGComponent = GetComponent(Context);
 	return PCGComponent ? PCGComponent->GetActorPCGData() : nullptr;
+}
+
+UPCGData* UPCGBlueprintHelpers::GetActorDataWithContext(const FPCGBlueprintContextHandle& ContextHandle)
+{
+	if (TSharedPtr<FPCGContextHandle> NativeContextHandle = ContextHandle.Handle.Pin())
+	{
+		if (FPCGContext* Context = NativeContextHandle->GetContext())
+		{
+			return GetActorData(*Context);
+		}
+	}
+
+	UE_LOG(LogPCG, Error, TEXT("UPCGBlueprintHelpers::GetActorDataWithContext : Invalid context handle"));
+	return nullptr;
 }
 
 UPCGData* UPCGBlueprintHelpers::GetInputData(FPCGContext& Context)
@@ -68,9 +134,37 @@ UPCGData* UPCGBlueprintHelpers::GetInputData(FPCGContext& Context)
 	return PCGComponent ? PCGComponent->GetInputPCGData() : nullptr;
 }
 
+UPCGData* UPCGBlueprintHelpers::GetInputDataWithContext(const FPCGBlueprintContextHandle& ContextHandle)
+{
+	if (TSharedPtr<FPCGContextHandle> NativeContextHandle = ContextHandle.Handle.Pin())
+	{
+		if (FPCGContext* Context = NativeContextHandle->GetContext())
+		{
+			return GetInputData(*Context);
+		}
+	}
+
+	UE_LOG(LogPCG, Error, TEXT("UPCGBlueprintHelpers::GetInputDataWithContext : Invalid context handle"));
+	return nullptr;
+}
+
 UPCGComponent* UPCGBlueprintHelpers::GetComponent(FPCGContext& Context)
 {
 	return Cast<UPCGComponent>(Context.ExecutionSource.Get());
+}
+
+UPCGComponent* UPCGBlueprintHelpers::GetComponentWithContext(const FPCGBlueprintContextHandle& ContextHandle)
+{
+	if (TSharedPtr<FPCGContextHandle> NativeContextHandle = ContextHandle.Handle.Pin())
+	{
+		if (FPCGContext* Context = NativeContextHandle->GetContext())
+		{
+			return GetComponent(*Context);
+		}
+	}
+
+	UE_LOG(LogPCG, Error, TEXT("UPCGBlueprintHelpers::GetComponentWithContext : Invalid context handle"));
+	return nullptr;
 }
 
 UPCGComponent* UPCGBlueprintHelpers::GetOriginalComponent(FPCGContext& Context)
@@ -89,9 +183,37 @@ UPCGComponent* UPCGBlueprintHelpers::GetOriginalComponent(FPCGContext& Context)
 	}
 }
 
+UPCGComponent* UPCGBlueprintHelpers::GetOriginalComponentWithContext(const FPCGBlueprintContextHandle& ContextHandle)
+{
+	if (TSharedPtr<FPCGContextHandle> NativeContextHandle = ContextHandle.Handle.Pin())
+	{
+		if (FPCGContext* Context = NativeContextHandle->GetContext())
+		{
+			return GetOriginalComponent(*Context);
+		}
+	}
+
+	UE_LOG(LogPCG, Error, TEXT("UPCGBlueprintHelpers::GetOriginalComponentWithContext : Invalid context handle"));
+	return nullptr;
+}
+
 AActor* UPCGBlueprintHelpers::GetTargetActor(FPCGContext& Context, UPCGSpatialData* SpatialData)
 {
 	return Context.GetTargetActor(SpatialData);
+}
+
+AActor* UPCGBlueprintHelpers::GetTargetActorWithContext(const FPCGBlueprintContextHandle& ContextHandle, UPCGSpatialData* SpatialData)
+{
+	if (TSharedPtr<FPCGContextHandle> NativeContextHandle = ContextHandle.Handle.Pin())
+	{
+		if (FPCGContext* Context = NativeContextHandle->GetContext())
+		{
+			return GetTargetActor(*Context, SpatialData);
+		}
+	}
+
+	UE_LOG(LogPCG, Error, TEXT("UPCGBlueprintHelpers::GetTargetActorWithContext : Invalid context handle"));
+	return nullptr;
 }
 
 void UPCGBlueprintHelpers::SetExtents(FPCGPoint& InPoint, const FVector& InExtents)
@@ -182,7 +304,7 @@ TArray<FPCGLandscapeLayerWeight> UPCGBlueprintHelpers::GetInterpolatedPCGLandsca
 		const FVector LocalPoint = Landscape->LandscapeActorToWorld().InverseTransformPosition(Location);
 		const FIntPoint ComponentMapKey(FMath::FloorToInt(LocalPoint.X / LandscapeInfo->ComponentSizeQuads), FMath::FloorToInt(LocalPoint.Y / LandscapeInfo->ComponentSizeQuads));
 
-		const FPCGLandscapeCacheEntry* CacheEntry = LandscapeCache->GetCacheEntry(LandscapeInfo, ComponentMapKey, Landscape);
+		TSharedPtr<const FPCGLandscapeCacheEntry> CacheEntry = LandscapeCache->GetCacheEntry(LandscapeInfo, ComponentMapKey, Landscape);
 
 		if (!CacheEntry)
 		{
@@ -194,6 +316,9 @@ TArray<FPCGLandscapeLayerWeight> UPCGBlueprintHelpers::GetInterpolatedPCGLandsca
 	
 		TArray<FPCGLandscapeLayerWeight> Result;
 		CacheEntry->GetInterpolatedLayerWeights(ComponentLocalPoint, Result);
+
+		// Not needed anymore
+		CacheEntry.Reset();
 
 		Result.Sort([](const FPCGLandscapeLayerWeight& Lhs, const FPCGLandscapeLayerWeight& Rhs) {
 			return Lhs.Weight > Rhs.Weight;
@@ -213,6 +338,20 @@ TArray<FPCGLandscapeLayerWeight> UPCGBlueprintHelpers::GetInterpolatedPCGLandsca
 int64 UPCGBlueprintHelpers::GetTaskId(FPCGContext& Context)
 {
 	return static_cast<int64>(Context.TaskId);
+}
+
+int64 UPCGBlueprintHelpers::GetTaskIdWithContext(const FPCGBlueprintContextHandle& ContextHandle)
+{
+	if (TSharedPtr<FPCGContextHandle> NativeContextHandle = ContextHandle.Handle.Pin())
+	{
+		if (FPCGContext* Context = NativeContextHandle->GetContext())
+		{
+			return GetTaskId(*Context);
+		}
+	}
+
+	UE_LOG(LogPCG, Error, TEXT("UPCGBlueprintHelpers::GetTaskIdWithContext : Invalid context handle"));
+	return InvalidPCGTaskId;
 }
 
 bool UPCGBlueprintHelpers::FlushPCGCache()
@@ -244,4 +383,18 @@ void UPCGBlueprintHelpers::RefreshPCGRuntimeComponent(UPCGComponent* InComponent
 UPCGData* UPCGBlueprintHelpers::DuplicateData(const UPCGData* InData, FPCGContext& Context, bool bInitializeMetadata)
 {
 	return InData ? InData->DuplicateData(&Context, bInitializeMetadata) : nullptr;
+}
+
+UPCGData* UPCGBlueprintHelpers::DuplicateDataWithContext(const UPCGData* InData, const FPCGBlueprintContextHandle& ContextHandle, bool bInitializeMetadata)
+{
+	if (TSharedPtr<FPCGContextHandle> NativeContextHandle = ContextHandle.Handle.Pin())
+	{
+		if (FPCGContext* Context = NativeContextHandle->GetContext())
+		{
+			return DuplicateData(InData, *Context, bInitializeMetadata);
+		}
+	}
+
+	UE_LOG(LogPCG, Error, TEXT("UPCGBlueprintHelpers::DuplicateDataWithContext : Invalid context handle"));
+	return nullptr;
 }

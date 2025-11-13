@@ -6,13 +6,16 @@
 #include "Widgets/Views/STreeView.h"
 #include "Rigs/RigHierarchy.h"
 #include "SRigHierarchyTagWidget.h"
+#include "Settings/ControlRigSettings.h"
+
+#define UE_API CONTROLRIGEDITOR_API
 
 class SSearchBox;
 class SRigHierarchyTreeView;
 class SRigHierarchyItem;
 class FRigTreeElement;
 
-struct CONTROLRIGEDITOR_API FRigTreeDisplaySettings
+struct FRigTreeDisplaySettings
 {
 	FRigTreeDisplaySettings()
 	{
@@ -32,6 +35,7 @@ struct CONTROLRIGEDITOR_API FRigTreeDisplaySettings
 		bShowIconColors = true;
 		bArrangeByModules = false;
 		bFlattenModules = false;
+		OutlinerDisplayMode = EMultiRigTreeDisplayMode::All;
 	}
 	
 	FText FilterText;
@@ -80,6 +84,9 @@ struct CONTROLRIGEDITOR_API FRigTreeDisplaySettings
 
 	/** Whether or not to expand and focus the selection when this changes */
 	bool bFocusOnSelection;
+
+	/** Identify which rigs to display based on selection */
+	EMultiRigTreeDisplayMode OutlinerDisplayMode;
 };
 
 DECLARE_DELEGATE_RetVal(const URigHierarchy*, FOnGetRigTreeHierarchy);
@@ -100,7 +107,7 @@ typedef STreeView<TSharedPtr<FRigTreeElement>>::FOnMouseButtonClick FOnRigTreeMo
 typedef STreeView<TSharedPtr<FRigTreeElement>>::FOnMouseButtonDoubleClick FOnRigTreeMouseButtonDoubleClick;
 typedef STreeView<TSharedPtr<FRigTreeElement>>::FOnSetExpansionRecursive FOnRigTreeSetExpansionRecursive;
 
-struct CONTROLRIGEDITOR_API FRigTreeDelegates
+struct FRigTreeDelegates
 {
 	FOnGetRigTreeHierarchy OnGetHierarchy;
 	FOnGetRigTreeDisplaySettings OnGetDisplaySettings;
@@ -212,7 +219,7 @@ struct CONTROLRIGEDITOR_API FRigTreeDelegates
 		}
 	}
 
-	static FRigTreeDisplaySettings DefaultDisplaySettings;
+	static UE_API FRigTreeDisplaySettings DefaultDisplaySettings;
 	bool bIsChangingRigHierarchy;
 };
 
@@ -410,15 +417,13 @@ class SSearchableRigHierarchyTreeView : public SCompoundWidget
 public:
 
 	SLATE_BEGIN_ARGS(SSearchableRigHierarchyTreeView)
-		:_MaxHeight(0.f)
 	{}
 		SLATE_ARGUMENT(FRigTreeDelegates, RigTreeDelegates)
 		SLATE_ARGUMENT(FText, InitialFilterText)
-		SLATE_ARGUMENT(float, MaxHeight)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
-	virtual ~SSearchableRigHierarchyTreeView() {}
+	
 	TSharedRef<SSearchBox> GetSearchBox() const { return SearchBox.ToSharedRef(); }
 	TSharedRef<SRigHierarchyTreeView> GetTreeView() const { return TreeView.ToSharedRef(); }
 	const FRigTreeDisplaySettings& GetDisplaySettings();
@@ -432,5 +437,6 @@ private:
 	FRigTreeDisplaySettings Settings;
 	TSharedPtr<SSearchBox> SearchBox;
 	TSharedPtr<SRigHierarchyTreeView> TreeView;
-	float MaxHeight = 0.f;
 };
+
+#undef UE_API

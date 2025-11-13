@@ -10,7 +10,7 @@ namespace uba
 
 	struct StringKey
 	{
-		constexpr StringKey() : a(0), b(0) {}
+		constexpr StringKey(u64 a_ = 0, u64 b_ = 0) : a(a_), b(b_) {}
 		u64 a;
 		u64 b;
 		bool operator==(const StringKey& o) const { return a == o.a && b == o.b; }
@@ -152,6 +152,21 @@ namespace uba
 		u8 flagField = ((u8*)&key)[19];
 		((u8*)&newKey)[19] = executable ? (flagField | IsExecutableMask) : (flagField & ~IsExecutableMask);
 		#endif
+		return newKey;
+	}
+
+	inline bool IsNormalized(const CasKey& key)
+	{
+		UBA_ASSERT(key != CasKeyZero);
+		return (((u8*)&key)[19] & IsNormalizedMask) == IsNormalizedMask;
+	}
+
+	inline CasKey AsNormalized(const CasKey& key, bool normalized)
+	{
+		UBA_ASSERT(key != CasKeyZero);
+		CasKey newKey = key;
+		u8 flagField = ((u8*)&key)[19];
+		((u8*)&newKey)[19] = normalized ? (flagField | IsNormalizedMask) : (flagField & ~IsNormalizedMask);
 		return newKey;
 	}
 

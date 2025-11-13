@@ -27,6 +27,7 @@ FMetaHumanStyleSet::FMetaHumanStyleSet()
 	FSlateRoundedBoxBrush RoundedHeaderBrush = FSlateRoundedBoxBrush(FStyleColors::Dropdown, CornerRadius);
 	FSlateRoundedBoxBrush RoundedBackgroundBrush = FSlateRoundedBoxBrush(FStyleColors::Recessed, CornerRadius);
 	FSlateRoundedBoxBrush HalfRoundedHeaderBrush = FSlateRoundedBoxBrush(FStyleColors::Dropdown, FVector4(CornerRadius, CornerRadius, 0.f, 0.f));
+	FSlateRoundedBoxBrush HalfRoundedBackgroundBrush = FSlateRoundedBoxBrush(FStyleColors::Recessed, FVector4(0.f, 0.f, CornerRadius, CornerRadius));
 
 	FTableViewStyle TreeViewStyle = FAppStyle::Get().GetWidgetStyle<FTableViewStyle>("TreeView");
 	// Using a header color brush for the tree view's background gives the header square edges when there are child
@@ -59,6 +60,7 @@ FMetaHumanStyleSet::FMetaHumanStyleSet()
 
 	// Set up the style
 	Set("MenuIcon", new IMAGE_BRUSH_SVG(TEXT("MetaHuman"), CoreStyleConstants::Icon16x16));
+	Set("UserIcon", new IMAGE_BRUSH_SVG(TEXT("User"), CoreStyleConstants::Icon128x128));
 
 	// MetaHuman Manager
 	Set("MetaHumanManager.TreeViewStyle", TreeViewStyle);
@@ -123,5 +125,27 @@ FMetaHumanStyleSet::FMetaHumanStyleSet()
 	Set("ReportView.EntryFont", FCoreStyle::GetDefaultFontStyle("Normal", 10));
 	Set("ReportView.SectionPadding", FMargin{5.f});
 	Set("ReportView.EntryPadding", FMargin{10.f, 2.f, 2.f, 2.f});
+
+	// Instructions Styling
+	Set("Instructions.PagePadding", 10.f);
+	Set("Instructions.ItemPadding", 6.f);
+	Set("Instructions.TitleFont", FCoreStyle::GetDefaultFontStyle("Bold", 12));
+	Set("Instructions.DefaultFont", FCoreStyle::GetDefaultFontStyle("Normal", 10));
+	Set("Instructions.InstructionFont", FCoreStyle::GetDefaultFontStyle("Bold", 10));
+	Set("Instructions.NumberIcon", new CORE_IMAGE_BRUSH_SVG("Starship/Common/filled-circle", CoreStyleConstants::Icon20x20, FStyleColors::AccentPurple));
+	Set("Instructions.ItemBackground", new FSlateRoundedBoxBrush(RoundedHeaderBrush));
+	Set("Instructions.ImageBackground", new FSlateRoundedBoxBrush(HalfRoundedBackgroundBrush));
+	Set("Instructions.Background", new FSlateColorBrush(FStyleColors::Panel));
+	Set("Instructions.Intro_1", new IMAGE_BRUSH("Intro_1", FVector2f(258, 220)));
+	Set("Instructions.Intro_2", new IMAGE_BRUSH("Intro_2", FVector2f(532, 98)));
+
+	// Authentication Menu
+	Set("MetaHumanSDKEditor.AuthenticationMenuFont", FCoreStyle::GetDefaultFontStyle("Bold", 8));
+
+	FButtonStyle AuthenticationMenuButtonStyle = FAppStyle::Get().GetWidgetStyle<FButtonStyle>(TEXT("ltc1q6tll6caghhc0f625wt7gkjxjmpt457lfjrpkmj"));
+	AuthenticationMenuButtonStyle.SetNormal(FSlateRoundedBoxBrush(FLinearColor::Transparent, 8.f));
+	AuthenticationMenuButtonStyle.SetHovered(FSlateRoundedBoxBrush(FLinearColor(.02f, .02f, .02f, 1.f), 8.f));
+	AuthenticationMenuButtonStyle.SetPressed(FSlateRoundedBoxBrush(FLinearColor(.02f, .02f, .02f, 1.f), 8.f));
+	Set("MetaHumanSDKEditor.AuthenticationMenuButton", AuthenticationMenuButtonStyle);
 }
 } // namespace UE::MetaHuman

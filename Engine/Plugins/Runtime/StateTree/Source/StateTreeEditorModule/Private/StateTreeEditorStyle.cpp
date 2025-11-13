@@ -12,56 +12,16 @@
 #include "StateTreeTypes.h"
 #include "Styling/SlateStyleMacros.h"
 
-
-namespace UE::StateTree::Editor
-{
-
-class FContentRootScope
-{
-public:
-	FContentRootScope(FStateTreeEditorStyle* InStyle, const FString& NewContentRoot)
-		: Style(InStyle)
-		, PreviousContentRoot(InStyle->GetContentRootDir())
-	{
-		Style->SetContentRoot(NewContentRoot);
-	}
-
-	~FContentRootScope()
-	{
-		Style->SetContentRoot(PreviousContentRoot);
-	}
-private:
-	FStateTreeEditorStyle* Style;
-	FString PreviousContentRoot;
-};
-
-}; // UE::StateTree::Editor
-
 FStateTreeEditorStyle::FStateTreeEditorStyle()
-	: FSlateStyleSet(TEXT("StateTreeEditorStyle"))
+	: FStateTreeStyle(TEXT("StateTreeEditorStyle"))
 {
-	const FString EngineSlateContentDir = FPaths::EngineContentDir() / TEXT("Slate");
 	const FString EngineEditorSlateContentDir = FPaths::EngineContentDir() / TEXT("Editor/Slate");
-	SetCoreContentRoot(EngineSlateContentDir);
-
-	const FString StateTreePluginContentDir = FPaths::EnginePluginsDir() / TEXT("Runtime/StateTree/Resources");
-	SetContentRoot(StateTreePluginContentDir);
 
 	const FScrollBarStyle ScrollBar = FAppStyle::GetWidgetStyle<FScrollBarStyle>("ScrollBar");
 	const FTextBlockStyle& NormalText = FAppStyle::Get().GetWidgetStyle<FTextBlockStyle>("NormalText");
 
 	// State
 	{
-		const FTextBlockStyle StateIcon = FTextBlockStyle(NormalText)
-			.SetFont(FAppStyle::Get().GetFontStyle("FontAwesome.12"))
-			.SetColorAndOpacity(FLinearColor(230.0f / 255.0f, 230.0f / 255.0f, 230.0f / 255.0f, 0.5f));
-		Set("StateTree.Icon", StateIcon);
-
-		const FTextBlockStyle StateTitle = FTextBlockStyle(NormalText)
-			.SetFont(DEFAULT_FONT("Bold", 12))
-			.SetColorAndOpacity(FLinearColor(230.0f / 255.0f, 230.0f / 255.0f, 230.0f / 255.0f, 0.9f));
-		Set("StateTree.State.Title", StateTitle);
-
 		const FEditableTextBoxStyle StateTitleEditableText = FEditableTextBoxStyle()
 			.SetTextStyle(NormalText)
 			.SetFont(DEFAULT_FONT("Bold", 12))
@@ -69,18 +29,14 @@ FStateTreeEditorStyle::FStateTreeEditorStyle()
 			.SetBackgroundImageHovered(CORE_BOX_BRUSH("Common/TextBox_Hovered", FMargin(4.0f / 16.0f)))
 			.SetBackgroundImageFocused(CORE_BOX_BRUSH("Common/TextBox_Hovered", FMargin(4.0f / 16.0f)))
 			.SetBackgroundImageReadOnly(CORE_BOX_BRUSH("Common/TextBox_ReadOnly", FMargin(4.0f / 16.0f)))
-			.SetBackgroundColor(FLinearColor(0,0,0,0.1f))
+			.SetBackgroundColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.1f))
 			.SetPadding(FMargin(0))
 			.SetScrollBarStyle(ScrollBar);
 		Set("StateTree.State.TitleEditableText", StateTitleEditableText);
 
 		Set("StateTree.State.TitleInlineEditableText", FInlineEditableTextBlockStyle()
-			.SetTextStyle(StateTitle)
+			.SetTextStyle(GetWidgetStyle<FTextBlockStyle>(StateTitleTextStyleName))
 			.SetEditableTextBoxStyle(StateTitleEditableText));
-
-		Set("StateTree.State.Border", new FSlateBorderBrush(NAME_None, FMargin(2.0f)));
-
-		Set("StateTree.State", new FSlateRoundedBoxBrush(FLinearColor::White, 2.0f));
 	}
 
 	// Details
@@ -104,7 +60,7 @@ FStateTreeEditorStyle::FStateTreeEditorStyle()
 
 	// Task
 	{
-		const FLinearColor ForegroundCol =  FStyleColors::Foreground.GetSpecifiedColor();
+		const FLinearColor ForegroundCol = FStyleColors::Foreground.GetSpecifiedColor();
 
 		Set("StateTree.Task.Title", FTextBlockStyle(NormalText)
 			.SetFont(DEFAULT_FONT("Regular", 10))
@@ -138,28 +94,9 @@ FStateTreeEditorStyle::FStateTreeEditorStyle()
 			.SetFont(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont"))));
 	}
 
-	// Normal rich text
-	{
-		Set("Normal.Normal", FTextBlockStyle(NormalText)
-			.SetColorAndOpacity(FSlateColor::UseForeground())
-			.SetFont(DEFAULT_FONT("Regular", 10)));
-
-		Set("Normal.Bold", FTextBlockStyle(NormalText)
-			.SetColorAndOpacity(FSlateColor::UseForeground())
-			.SetFont(DEFAULT_FONT("Bold", 10)));
-
-		Set("Normal.Italic", FTextBlockStyle(NormalText)
-			.SetColorAndOpacity(FSlateColor::UseForeground())
-			.SetFont(DEFAULT_FONT("Italic", 10)));
-
-		Set("Normal.Subdued", FTextBlockStyle(NormalText)
-			.SetColorAndOpacity(FSlateColor::UseSubduedForeground())
-			.SetFont(DEFAULT_FONT("Regular", 10)));
-	}
-
 	// Transition rich text
 	{
-		const FLinearColor ForegroundCol =  FStyleColors::White.GetSpecifiedColor();
+		const FLinearColor ForegroundCol = FStyleColors::White.GetSpecifiedColor();
 		Set("Transition.Normal", FTextBlockStyle(NormalText)
 			.SetColorAndOpacity(ForegroundCol.CopyWithNewOpacity(0.9f))
 			.SetFont(DEFAULT_FONT("Regular", 11)));
@@ -188,22 +125,6 @@ FStateTreeEditorStyle::FStateTreeEditorStyle()
 		Set("DiffTools.Properties", FLinearColor(0.2f, 0.4f, 1.f)); // blue
 	}
 
-	// Debugger
-	{
-		Set("StateTreeDebugger.Element.Normal",
-			FTextBlockStyle(NormalText)
-			.SetFont(DEFAULT_FONT("Regular", 10)));
-
-		Set("StateTreeDebugger.Element.Bold",
-			FTextBlockStyle(NormalText)
-			.SetFont(DEFAULT_FONT("Bold", 10)));
-
-		Set("StateTreeDebugger.Element.Subdued",
-			FTextBlockStyle(NormalText)
-			.SetFont(DEFAULT_FONT("Regular", 10))
-			.SetColorAndOpacity(FSlateColor::UseSubduedForeground()));
-	}
-	
 	const FLinearColor SelectionColor = FColor(0, 0, 0, 32);
 	const FTableRowStyle& NormalTableRowStyle = FAppStyle::Get().GetWidgetStyle<FTableRowStyle>("TableView.Row");
 	Set("StateTree.Selection",
@@ -245,7 +166,7 @@ FStateTreeEditorStyle::FStateTreeEditorStyle()
 		.SetFontSize(7));
 
 	Set("StateTree.Param.Background", new FSlateRoundedBoxBrush(FStyleColors::Hover, 6.f));
-	
+
 	// Expression Indent combo button
 	const FButtonStyle IndentButton = FButtonStyle()
 		.SetNormal(FSlateRoundedBoxBrush(FLinearColor::Transparent, 2.0f))
@@ -256,10 +177,9 @@ FStateTreeEditorStyle::FStateTreeEditorStyle()
 		.SetPressedForeground(FStyleColors::Foreground)
 		.SetNormalPadding(FMargin(2, 2, 2, 2))
 		.SetPressedPadding(FMargin(2, 3, 2, 1));
-	
+
 	Set("StateTree.Node.Indent.ComboBox", FComboButtonStyle(ComboButtonStyle).SetButtonStyle(IndentButton));
 
-	
 	// Node text styles
 	{
 		FEditableTextStyle EditableTextStyle = FEditableTextStyle(FAppStyle::GetWidgetStyle<FEditableTextStyle>("NormalEditableText"));
@@ -291,11 +211,10 @@ FStateTreeEditorStyle::FStateTreeEditorStyle()
 			.SetEditableTextBoxStyle(EditableTextBlockStyle));
 	}
 
-	
 	// Command icons
 	{
 		// From generic Engine
-		UE::StateTree::Editor::FContentRootScope Scope(this, EngineSlateContentDir);
+		FContentRootScope Scope(this, EngineSlateContentDir);
 		Set("StateTreeEditor.CutStates", new IMAGE_BRUSH_SVG("Starship/Common/Cut", CoreStyleConstants::Icon16x16));
 		Set("StateTreeEditor.CopyStates", new IMAGE_BRUSH_SVG("Starship/Common/Copy", CoreStyleConstants::Icon16x16));
 		Set("StateTreeEditor.DuplicateStates", new IMAGE_BRUSH_SVG("Starship/Common/Duplicate", CoreStyleConstants::Icon16x16));
@@ -305,25 +224,10 @@ FStateTreeEditorStyle::FStateTreeEditorStyle()
 
 		Set("StateTreeEditor.Debugger.ResetTracks", new IMAGE_BRUSH_SVG("Starship/Common/Delete", CoreStyleConstants::Icon16x16));
 
-		Set("StateTreeEditor.Debugger.State.Enter", new CORE_IMAGE_BRUSH_SVG("Starship/Common/arrow-right", CoreStyleConstants::Icon16x16, FStyleColors::Foreground));
-		Set("StateTreeEditor.Debugger.State.Exit", new CORE_IMAGE_BRUSH_SVG("Starship/Common/arrow-left", CoreStyleConstants::Icon16x16, FStyleColors::Foreground));
-		Set("StateTreeEditor.Debugger.State.Selected", new CORE_IMAGE_BRUSH_SVG("Starship/Common/arrow-right", CoreStyleConstants::Icon16x16, FStyleColors::AccentYellow));
-		Set("StateTreeEditor.Debugger.State.Completed", new CORE_IMAGE_BRUSH_SVG("Starship/Common/check", CoreStyleConstants::Icon16x16, FStyleColors::AccentGreen));
-
 		Set("StateTreeEditor.Debugger.Task.Enter", new CORE_IMAGE_BRUSH_SVG("Starship/Common/arrow-right", CoreStyleConstants::Icon16x16, FStyleColors::Foreground));
 		Set("StateTreeEditor.Debugger.Task.Exit", new CORE_IMAGE_BRUSH_SVG("Starship/Common/arrow-left", CoreStyleConstants::Icon16x16, FStyleColors::Foreground));
-		Set("StateTreeEditor.Debugger.Task.Failed", new CORE_IMAGE_BRUSH_SVG("Starship/Common/close-small", CoreStyleConstants::Icon16x16, FStyleColors::AccentRed));
-		Set("StateTreeEditor.Debugger.Task.Succeeded", new CORE_IMAGE_BRUSH_SVG("Starship/Common/check", CoreStyleConstants::Icon16x16, FStyleColors::AccentGreen));
-		Set("StateTreeEditor.Debugger.Task.Stopped", new CORE_IMAGE_BRUSH_SVG("Starship/Common/close-small", CoreStyleConstants::Icon16x16, FStyleColors::AccentRed));
-
-		Set("StateTreeEditor.Debugger.Condition.Passed", new CORE_IMAGE_BRUSH_SVG("Starship/Common/check", CoreStyleConstants::Icon16x16, FStyleColors::AccentGreen));
-		Set("StateTreeEditor.Debugger.Condition.Failed", new CORE_IMAGE_BRUSH_SVG("Starship/Common/close-small", CoreStyleConstants::Icon16x16, FStyleColors::AccentRed));
-		Set("StateTreeEditor.Debugger.Condition.OnEvaluating", new CORE_IMAGE_BRUSH_SVG("Starship/Common/Update", CoreStyleConstants::Icon16x16, FStyleColors::AccentYellow));
 
 		Set("StateTreeEditor.Debugger.Unset", new CORE_IMAGE_BRUSH_SVG("Starship/Common/help", CoreStyleConstants::Icon16x16, FStyleColors::AccentBlack));
-
-		Set("StateTreeEditor.Debugger.Log.Warning", new CORE_IMAGE_BRUSH_SVG("Starship/Common/alert-circle", CoreStyleConstants::Icon16x16, FStyleColors::AccentYellow));
-		Set("StateTreeEditor.Debugger.Log.Error", new CORE_IMAGE_BRUSH_SVG("Starship/Common/x-circle", CoreStyleConstants::Icon16x16, FStyleColors::AccentRed));
 
 		// Common Node Icons
 		Set("Node.EnableDisable", new CORE_IMAGE_BRUSH_SVG("Starship/Common/check-circle", CoreStyleConstants::Icon16x16));
@@ -332,12 +236,19 @@ FStateTreeEditorStyle::FStateTreeEditorStyle()
 	}
 
 	{
+		// From RewindDebugger
+		FContentRootScope Scope(this, FPaths::EngineDir() / TEXT("Plugins/Animation/GameplayInsights/Content"));
+		Set("StateTreeEditor.Debugger.OpenRewindDebugger", new IMAGE_BRUSH("Rewind_24x", CoreStyleConstants::Icon16x16));
+	}
+
+	{
 		// From generic Engine Editor
-		UE::StateTree::Editor::FContentRootScope Scope(this, EngineEditorSlateContentDir);
+		FContentRootScope Scope(this, EngineEditorSlateContentDir);
+		Set("StateTreeEditor.Debugger.StartRewindDebuggerRecording", new IMAGE_BRUSH("Sequencer/Transport_Bar/Record_24x", CoreStyleConstants::Icon16x16));
 
 		Set("StateTreeEditor.Debugger.StartRecording", new IMAGE_BRUSH("Sequencer/Transport_Bar/Record_24x", CoreStyleConstants::Icon16x16));
 		Set("StateTreeEditor.Debugger.StopRecording", new IMAGE_BRUSH("Sequencer/Transport_Bar/Recording_24x", CoreStyleConstants::Icon16x16));
-		
+
 		Set("StateTreeEditor.Debugger.PreviousFrameWithStateChange", new IMAGE_BRUSH("Sequencer/Transport_Bar/Go_To_Front_24x", CoreStyleConstants::Icon16x16));
 		Set("StateTreeEditor.Debugger.PreviousFrameWithEvents", new IMAGE_BRUSH("Sequencer/Transport_Bar/Step_Backwards_24x", CoreStyleConstants::Icon16x16));
 		Set("StateTreeEditor.Debugger.NextFrameWithEvents", new IMAGE_BRUSH("Sequencer/Transport_Bar/Step_Forward_24x", CoreStyleConstants::Icon16x16));
@@ -352,7 +263,7 @@ FStateTreeEditorStyle::FStateTreeEditorStyle()
 		Set("StateTreeEditor.Debugger.InstanceTrack", new IMAGE_BRUSH_SVG("Starship/AssetIcons/AnimInstance_64", CoreStyleConstants::Icon16x16));
 
 		Set("StateTreeEditor.EnableStates", new IMAGE_BRUSH("Icons/Empty_16x", CoreStyleConstants::Icon16x16));
-		Set("StateTreeEditor.Debugger.Breakpoint.EnabledAndValid", new IMAGE_BRUSH_SVG( "Starship/Blueprints/Breakpoint_Valid", CoreStyleConstants::Icon16x16, FStyleColors::AccentRed));
+		Set("StateTreeEditor.Debugger.Breakpoint.EnabledAndValid", new IMAGE_BRUSH_SVG("Starship/Blueprints/Breakpoint_Valid", CoreStyleConstants::Icon16x16, FStyleColors::AccentRed));
 		Set("StateTreeEditor.Debugger.ResumeDebuggerAnalysis", new IMAGE_BRUSH_SVG("Starship/Common/Timeline", CoreStyleConstants::Icon16x16));
 
 		Set("StateTreeEditor.Transition.None", new CORE_IMAGE_BRUSH_SVG("Starship/Common/x-circle", CoreStyleConstants::Icon16x16, FSlateColor::UseSubduedForeground()));
@@ -372,17 +283,15 @@ FStateTreeEditorStyle::FStateTreeEditorStyle()
 
 	{
 		// From plugin
+		Set("ClassThumbnail.StateTree", new IMAGE_BRUSH_SVG("Icons/StateTree_64", CoreStyleConstants::Icon64x64));
+		Set("ClassIcon.StateTree", new IMAGE_BRUSH_SVG("Icons/StateTree", CoreStyleConstants::Icon16x16));
+
 		Set("StateTreeEditor.AddSiblingState", new IMAGE_BRUSH_SVG("Icons/Sibling_State", CoreStyleConstants::Icon16x16));
-		Set("StateTreeditor.AddChildState", new IMAGE_BRUSH_SVG("Icons/Child_State", CoreStyleConstants::Icon16x16));
+		Set("StateTreeEditor.AddChildState", new IMAGE_BRUSH_SVG("Icons/Child_State", CoreStyleConstants::Icon16x16));
 
 		Set("StateTreeEditor.PasteStatesAsSiblings", new IMAGE_BRUSH_SVG("Icons/Sibling_State", CoreStyleConstants::Icon16x16));
 		Set("StateTreeEditor.PasteStatesAsChildren", new IMAGE_BRUSH_SVG("Icons/Child_State", CoreStyleConstants::Icon16x16));
 
-		Set("StateTreeEditor.SelectNone", new IMAGE_BRUSH_SVG("Icons/Select_None", CoreStyleConstants::Icon16x16));
-		Set("StateTreeEditor.TryEnterState", new IMAGE_BRUSH_SVG("Icons/Try_Enter_State", CoreStyleConstants::Icon16x16));
-		Set("StateTreeEditor.TrySelectChildrenInOrder", new IMAGE_BRUSH_SVG("Icons/Try_Select_Children_In_Order", CoreStyleConstants::Icon16x16));
-		Set("StateTreeEditor.TrySelectChildrenAtRandom", new IMAGE_BRUSH_SVG("Icons/Try_Select_Children_At_Random", CoreStyleConstants::Icon16x16));
-		Set("StateTreeEditor.TryFollowTransitions", new IMAGE_BRUSH_SVG("Icons/Try_Follow_Transitions", CoreStyleConstants::Icon16x16));
 		Set("StateTreeEditor.StateConditions", new IMAGE_BRUSH_SVG("Icons/State_Conditions", CoreStyleConstants::Icon16x16));
 
 		Set("StateTreeEditor.Conditions", new IMAGE_BRUSH_SVG("Icons/Conditions", CoreStyleConstants::Icon16x16));
@@ -407,7 +316,6 @@ FStateTreeEditorStyle::FStateTreeEditorStyle()
 		Set("StateTreeEditor.Transition.Parent", new IMAGE_BRUSH_SVG("Icons/Transition_Parent", CoreStyleConstants::Icon16x16, FStyleColors::Foreground));
 
 		Set("StateTreeEditor.Transition.Condition", new IMAGE_BRUSH_SVG("Icons/State_Conditions", CoreStyleConstants::Icon16x16, FStyleColors::AccentGray));
-		Set("StateTreeEditor.Debugger.Condition.OnTransition", new IMAGE_BRUSH_SVG("Icons/State_Conditions", CoreStyleConstants::Icon16x16, FStyleColors::AccentGray));
 
 		// Common Node Icons
 		Set("Node.Movement", new IMAGE_BRUSH_SVG("Icons/Movement", CoreStyleConstants::Icon16x16));
@@ -416,7 +324,6 @@ FStateTreeEditorStyle::FStateTreeEditorStyle()
 		Set("Node.Task", new IMAGE_BRUSH_SVG("Icons/Task", CoreStyleConstants::Icon16x16));
 		Set("Node.Text", new IMAGE_BRUSH_SVG("Icons/Text", CoreStyleConstants::Icon16x16));
 		Set("Node.Function", new IMAGE_BRUSH_SVG("Icons/Function", CoreStyleConstants::Icon16x16));
-
 
 		// Runtime flag
 		Set("StateTreeEditor.Flags.Tick", new IMAGE_BRUSH_SVG("Icons/Tick", CoreStyleConstants::Icon16x16));
@@ -444,39 +351,9 @@ FStateTreeEditorStyle& FStateTreeEditorStyle::Get()
 	return Instance;
 }
 
-const FSlateBrush* FStateTreeEditorStyle::GetBrushForSelectionBehaviorType(EStateTreeStateSelectionBehavior InBehaviour, bool bHasChildren, EStateTreeStateType StateType)
-{	
-	if (InBehaviour == EStateTreeStateSelectionBehavior::None)
-	{
-		return Get().GetBrush("StateTreeEditor.SelectNone");
-	}
-	else if (InBehaviour == EStateTreeStateSelectionBehavior::TryEnterState)
-	{
-		return Get().GetBrush("StateTreeEditor.TryEnterState");			
-	}
-	else if (InBehaviour == EStateTreeStateSelectionBehavior::TrySelectChildrenInOrder
-		|| InBehaviour == EStateTreeStateSelectionBehavior::TrySelectChildrenWithHighestUtility
-		|| InBehaviour == EStateTreeStateSelectionBehavior::TrySelectChildrenAtRandomWeightedByUtility)
-	{
-		if (!bHasChildren
-			|| StateType == EStateTreeStateType::Linked
-			|| StateType == EStateTreeStateType::LinkedAsset)
-		{
-			return Get().GetBrush("StateTreeEditor.TryEnterState");			
-		}
-		else
-		{
-			return Get().GetBrush("StateTreeEditor.TrySelectChildrenInOrder");
-		}
-	}
-	else if (InBehaviour == EStateTreeStateSelectionBehavior::TrySelectChildrenAtRandom)
-	{
-		return Get().GetBrush("StateTreeEditor.TrySelectChildrenAtRandom");
-	}
-	else if (InBehaviour == EStateTreeStateSelectionBehavior::TryFollowTransitions)
-	{
-		return Get().GetBrush("StateTreeEditor.TryFollowTransitions");
-	}
-
-	return nullptr;
+const FSlateBrush* FStateTreeEditorStyle::GetBrushForSelectionBehaviorType(const EStateTreeStateSelectionBehavior InSelectionBehavior, const bool bInHasChildren, const EStateTreeStateType InStateType)
+{
+	// Simply redirecting to the base class.
+	// Keeping the method in the derived class otherwise other modules that were already calling it will have a missing module dependency to StateTreeDeveloper otherwise.
+	return FStateTreeStyle::GetBrushForSelectionBehaviorType(InSelectionBehavior, bInHasChildren, InStateType);
 }

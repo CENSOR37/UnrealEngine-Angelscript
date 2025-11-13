@@ -196,6 +196,26 @@ FString UTickableTransformConstraint::GetTypeLabel() const
 	return Super::GetTypeLabel();
 }
 
+bool UTickableTransformConstraint::CanEditChange(const FProperty* InProperty) const
+{
+	if (InProperty)
+	{
+		const FName MemberPropertyName = InProperty->GetFName();
+		if (MemberPropertyName == GET_MEMBER_NAME_CHECKED(UTickableTranslationConstraint, OffsetTranslation) ||
+			MemberPropertyName == GET_MEMBER_NAME_CHECKED(UTickableRotationConstraint, OffsetRotation) ||
+			MemberPropertyName == GET_MEMBER_NAME_CHECKED(UTickableScaleConstraint, OffsetScale) ||
+			MemberPropertyName == GET_MEMBER_NAME_CHECKED(UTickableParentConstraint, OffsetTransform))
+		{
+			if (GetOuter() == GetTransientPackage())
+			{
+				return bMaintainOffset && !bUseCurrentOffset;
+			}
+		}
+	}
+	
+	return Super::CanEditChange(InProperty);
+}
+
 void UTickableTransformConstraint::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	Super::PostEditChangeProperty(PropertyChangedEvent);
@@ -349,15 +369,19 @@ void UTickableTransformConstraint::EnsurePrimaryDependency(const UWorld* InWorld
 			FTickPrerequisite PrimaryPrerex = ParentTRSHandle->GetPrimaryPrerequisite(UE::Private::ShouldForceParentDependency());
 			if (FTickFunction* PotentialFunction = PrimaryPrerex.Get())
 			{
-				if (FDependencyBuilder::LogDependencies())
+				TSet<const FTickFunction*> VisitedFunctions;
+				if (!FConstraintCycleChecker::HasPrerequisiteDependencyWith(&ConstraintTick, PotentialFunction, VisitedFunctions))
 				{
-					UE_LOG(LogTemp, Warning, TEXT("EnsurePrimaryDependency: '%s' must tick before '%s'"),
-						*PotentialFunction->DiagnosticMessage(),
-						*ConstraintTick.DiagnosticMessage() );
+					if (FDependencyBuilder::LogDependencies())
+					{
+						UE_LOG(LogTemp, Warning, TEXT("EnsurePrimaryDependency: '%s' must tick before '%s'"),
+							*PotentialFunction->DiagnosticMessage(),
+							*ConstraintTick.DiagnosticMessage() );
+					}
+					
+					UObject* Target = PrimaryPrerex.PrerequisiteObject.Get();
+					ConstraintTick.AddPrerequisite(Target, *PotentialFunction);
 				}
-				
-				UObject* Target = PrimaryPrerex.PrerequisiteObject.Get();
-				ConstraintTick.AddPrerequisite(Target, *PotentialFunction);
 			}
 		}
 	}

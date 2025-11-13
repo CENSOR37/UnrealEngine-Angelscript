@@ -9,6 +9,8 @@
 #include "Templates/SharedPointer.h"
 #include "Templates/UnrealTemplate.h"
 
+#define UE_API TWEENINGUTILSEDITOR_API
+
 class FUICommandInfo;
 class FUICommandList;
 class ICursor;
@@ -35,7 +37,7 @@ class FTweenModel;
  *		- to the right by 125 Slate units (exceeds the max sliding by 25 units) > OnSliderMovedDelegate is invoked with 1.0 (clamped).
  *		- to the left by 25 Slate units > OnSliderMovedDelegate is invoked with -0.25.
  */
-class TWEENINGUTILSEDITOR_API FMouseSlidingController : public FNoncopyable
+class FMouseSlidingController : public FNoncopyable
 {
 	friend FMouseSlidingInputProcessor;
 public:
@@ -45,13 +47,21 @@ public:
 	 * @param InCommandList The command list to add / remove the command to / from.
 	 * @param InDragSliderCommand The command that triggers detection of mouse movement.
 	 */
-	FMouseSlidingController(
+	UE_API FMouseSlidingController(
 		TAttribute<float> InMaxSlideWidthAttr,
 		const TSharedRef<FUICommandList>& InCommandList,
 		TSharedPtr<FUICommandInfo> InDragSliderCommand
 		);
-	virtual ~FMouseSlidingController();
+	UE_API virtual ~FMouseSlidingController();
 
+	/** Starts listening for the mouse sliding command. */
+	UE_API void BindCommand();
+	/** Stops listening for the mouse sliding command. */
+	UE_API void UnbindCommand() const;
+
+	/** @return Whether the slider operation is currently in progress. */
+	bool IsSliding() const { return SlidingState.IsSet() && SlidingState->InitialMouse.IsSet(); }
+	
 	DECLARE_MULTICAST_DELEGATE_OneParam(FMoveSliderDelegate, float /*InNormalizedRange*/);
 	/** Invoked every tick the slider is moved. The event is throttled, so there's at most one invocation per tick. */
 	FMoveSliderDelegate& OnUpdateSliding() { return OnUpdateSlidingDelegate; }
@@ -109,6 +119,6 @@ private:
 	/** Emits a OnUpdateSliding call. Called once per frame while sliding is active. */
 	void UpdateSliding(const FVector2D& InScreenLocation);
 };
-
-	
 }
+
+#undef UE_API

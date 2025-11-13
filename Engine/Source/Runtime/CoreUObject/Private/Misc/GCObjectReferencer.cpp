@@ -6,13 +6,16 @@
 
 #include "AutoRTFM.h"
 #include "CoreMinimal.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/ScopeLock.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
+#include "Templates/Casts.h"
+#include "UObject/GarbageCollection.h"
+#include "UObject/GarbageCollectionVerification.h"
+#include "UObject/GCObject.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/Object.h"
-#include "Templates/Casts.h"
-#include "UObject/GCObject.h"
-#include "UObject/GarbageCollectionVerification.h"
-#include "HAL/IConsoleManager.h"
+#include "VerseVM/VVMHeap.h"
 
 #include <atomic>
 
@@ -28,7 +31,7 @@ namespace UE::GC
 struct UGCObjectReferencer::FImpl
 {
 	/** Critical section used when adding and removing objects */
-	FCriticalSection ReferencedObjectsCritical;
+	FTransactionallySafeCriticalSection ReferencedObjectsCritical;
 	/** Objects without EFlags::AddStableNativeReferencesOnly */
 	TArray<FGCObject*> RemainingReferencedObjects;
 	/** Objects with EFlags::AddStableNativeReferencesOnly */
@@ -77,28 +80,37 @@ void UGCObjectReferencer::AddReferencedObjects(UObject* InThis, FReferenceCollec
 	Super::AddReferencedObjects(This, Collector);
 }
 
+static bool IsUnrealGCMarkingPassInProgress()
+{
+	return !GObjUnhashUnreachableIsInProgress && !GObjIncrementalPurgeIsInProgress && IsGarbageCollectingAndLockingUObjectHashTables();
+}
+
+static bool IsFrankenGCDestroyingPassInProgress()
+{
+#if WITH_VERSE_VM
+	// The FrankenGC object-destruction pass occurs immediately after the marking 
+	// pass of both Verse and Unreal has finished and reached a steady-state. 
+	// Unfortunately `IsUnrealGCMarkingPassInProgress` still returns true at that 
+	// point, even though all marking has actually concluded. 
+	// We detect this case here.
+	return UE::GC::GIsFrankenGCCollecting && Verse::FHeap::IsDestroying();
+#else
+	return false;
+#endif
+}
+
 void UGCObjectReferencer::AddObject(FGCObject* Object)
 {
 	check(Object);
-	check(GObjUnhashUnreachableIsInProgress || GObjIncrementalPurgeIsInProgress || !IsGarbageCollectingAndLockingUObjectHashTables());
+	check(!IsUnrealGCMarkingPassInProgress() || IsFrankenGCDestroyingPassInProgress());
+
+	UE::TScopeLock ReferencedObjectsLock(Impl->ReferencedObjectsCritical);
 
 	TArray<FGCObject*>* ReferencedObjects = Object->bCanMakeInitialReferences ? &Impl->InitialReferencedObjects : &Impl->RemainingReferencedObjects;
 
-	UE_AUTORTFM_OPEN
-	{
-		FScopeLock ReferencedObjectsLock(&Impl->ReferencedObjectsCritical);
-		// Make sure there are no duplicates. Should be impossible...
-		checkSlow(!ReferencedObjects->Contains(Object));
-		ReferencedObjects->Add(Object);
-	};
-
-	// Remove the object on abort.
-	UE_AUTORTFM_ONABORT(this, Object, ReferencedObjects)
-	{
-		FScopeLock ReferencedObjectsLock(&Impl->ReferencedObjectsCritical);
-		int32 NumRemoved = ReferencedObjects->RemoveSingleSwap(Object);
-		check(NumRemoved == 1);
-	};
+	// Make sure there are no duplicates. Should be impossible...
+	checkSlow(!ReferencedObjects->Contains(Object));
+	ReferencedObjects->Add(Object);
 
 #if WITH_EDITORONLY_DATA
 	OnGCObjectAdded.Broadcast(Object);
@@ -108,23 +120,13 @@ void UGCObjectReferencer::AddObject(FGCObject* Object)
 void UGCObjectReferencer::RemoveObject(FGCObject* Object)
 {
 	check(Object);
-	check(GObjUnhashUnreachableIsInProgress || GObjIncrementalPurgeIsInProgress || !IsGarbageCollectingAndLockingUObjectHashTables());
+	check(!IsUnrealGCMarkingPassInProgress() || IsFrankenGCDestroyingPassInProgress());
 	
+	UE::TScopeLock ReferencedObjectsLock(Impl->ReferencedObjectsCritical);
+
 	TArray<FGCObject*>* ReferencedObjects = Object->bCanMakeInitialReferences ? &Impl->InitialReferencedObjects : &Impl->RemainingReferencedObjects;
-
-	UE_AUTORTFM_OPEN
-	{
-		FScopeLock ReferencedObjectsLock(&Impl->ReferencedObjectsCritical);
-		int32 NumRemoved = ReferencedObjects->RemoveSingleSwap(Object);
-		check(NumRemoved == 1);
-	};
-
-	// Re-add the object on abort.
-	UE_AUTORTFM_ONABORT(this, Object, ReferencedObjects)
-	{
-		FScopeLock ReferencedObjectsLock(&Impl->ReferencedObjectsCritical);
-		ReferencedObjects->Add(Object);
-	};
+	int32 NumRemoved = ReferencedObjects->RemoveSingleSwap(Object);
+	check(NumRemoved == 1);
 }
 
 bool UGCObjectReferencer::GetReferencerName(UObject* Object, FString& OutName, bool bOnlyIfAddingReferenced) const
@@ -266,12 +268,6 @@ void UGCObjectReferencer::AddInitialReferences(TArray<UObject**>& Out)
 		Object->AddReferencedObjects(Collector);
 	}
 }
-
-IMPLEMENT_CORE_INTRINSIC_CLASS(UGCObjectReferencer, UObject, 
-	{
-		Class->CppClassStaticFunctions = UOBJECT_CPPCLASS_STATICFUNCTIONS_FORCLASS(UGCObjectReferencer);
-	}
-);
 
 UGCObjectReferencer* FGCObject::GGCObjectReferencer = nullptr;
 

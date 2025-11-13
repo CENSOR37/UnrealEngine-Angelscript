@@ -32,9 +32,9 @@ struct DMXPROTOCOL_API FDMXOutputPortDestinationAddress
 	UPROPERTY(Config, BlueprintReadOnly, EditDefaultsOnly, Category = "Port Config", Meta = (DisplayName = "Destination IP Address"))
 	FString DestinationAddressString;
 
-	FORCEINLINE bool operator==(const FDMXOutputPortDestinationAddress& Other) const { return DestinationAddressString == Other.DestinationAddressString; }
-	FORCEINLINE bool operator!=(const FDMXOutputPortDestinationAddress& Other) const { return !operator==(Other); }
-	FORCEINLINE friend uint32 GetTypeHash(const FDMXOutputPortDestinationAddress& Key) { return GetTypeHash(Key.DestinationAddressString); }
+	bool operator==(const FDMXOutputPortDestinationAddress& Other) const { return DestinationAddressString == Other.DestinationAddressString; }
+	bool operator!=(const FDMXOutputPortDestinationAddress& Other) const { return !operator==(Other); }
+	friend uint32 GetTypeHash(const FDMXOutputPortDestinationAddress& Key) { return GetTypeHash(Key.DestinationAddressString); }
 };
 
 /** Data to create a new output port config with related constructor */
@@ -46,6 +46,7 @@ struct DMXPROTOCOL_API FDMXOutputPortConfigParams
 	FString PortName;
 	FName ProtocolName;
 	EDMXCommunicationType CommunicationType;
+	uint8 TimeToLive;
 	bool bAutoCompleteDeviceAddressEnabled;
 	FString AutoCompleteDeviceAddress;
 	FString DeviceAddress;
@@ -88,24 +89,25 @@ public:
 	/** Upgrades this config to the latest engine version */
 	void Upgrade();
 
-	FORCEINLINE const FString& GetPortName() const { return PortName; }
-	FORCEINLINE const FName& GetProtocolName() const { return ProtocolName; }
-	FORCEINLINE EDMXCommunicationType GetCommunicationType() const { return CommunicationType; }
-	FORCEINLINE bool IsAutoCompleteDeviceAddressEnabled() const { return bAutoCompleteDeviceAddressEnabled; }
-	FORCEINLINE FString GetAutoCompleteDeviceAddress() const { return AutoCompleteDeviceAddress; }
+	const FString& GetPortName() const { return PortName; }
+	const FName& GetProtocolName() const { return ProtocolName; }
+	EDMXCommunicationType GetCommunicationType() const { return CommunicationType; }
+	uint8 GetTimeToLive() const { return TimeToLive; }
+	bool IsAutoCompleteDeviceAddressEnabled() const { return bAutoCompleteDeviceAddressEnabled; }
+	FString GetAutoCompleteDeviceAddress() const { return AutoCompleteDeviceAddress; }
 	FString GetDeviceAddress() const;
-	FORCEINLINE const TArray<FDMXOutputPortDestinationAddress>& GetDestinationAddresses() const { return DestinationAddresses; }
-	FORCEINLINE bool NeedsLoopbackToEngine() const { return bLoopbackToEngine; }
-	FORCEINLINE int32 GetLocalUniverseStart() const { return LocalUniverseStart; }
-	FORCEINLINE int32 GetNumUniverses() const { return NumUniverses; }
-	FORCEINLINE int32 GetExternUniverseStart() const { return ExternUniverseStart; }
-	FORCEINLINE int32 GetPriority() const { return Priority; }
-	FORCEINLINE const FGuid& GetPortGuid() const { return PortGuid; }
-	FORCEINLINE double GetDelay() const { return Delay; }
-	FORCEINLINE const FFrameRate& GetDelayFrameRate() const { return DelayFrameRate; }
+	const TArray<FDMXOutputPortDestinationAddress>& GetDestinationAddresses() const { return DestinationAddresses; }
+	bool NeedsLoopbackToEngine() const { return bLoopbackToEngine; }
+	int32 GetLocalUniverseStart() const { return LocalUniverseStart; }
+	int32 GetNumUniverses() const { return NumUniverses; }
+	int32 GetExternUniverseStart() const { return ExternUniverseStart; }
+	int32 GetPriority() const { return Priority; }
+	const FGuid& GetPortGuid() const { return PortGuid; }
+	double GetDelay() const { return Delay; }
+	const FFrameRate& GetDelayFrameRate() const { return DelayFrameRate; }
 
 	UE_DEPRECATED(5.0, "Output Ports now support many destination addresses. Use FDMXOutputPortConfig::GetDestinationAddresses instead. ")
-	FORCEINLINE const FString& GetDestinationAddress() const { return DestinationAddress; }
+	const FString& GetDestinationAddress() const { return DestinationAddress; }
 
 #if WITH_EDITOR
 	static FName GetPortNamePropertyNameChecked() { return GET_MEMBER_NAME_CHECKED(FDMXOutputPortConfig, PortName); }
@@ -140,6 +142,10 @@ protected:
 	/** The type of communication used with this port */
 	UPROPERTY(Config, BlueprintReadWrite, EditDefaultsOnly, Category = "Port Config")
 	EDMXCommunicationType CommunicationType = EDMXCommunicationType::InternalOnly;
+
+	/** Sets how many hops multicast DMX packets can take before being discarded. In common network setups this should be set to 1. */
+	UPROPERTY()
+	uint8 TimeToLive = 1;
 
 	/** Enables 'Auto Complete Device Address', hidden via customization - EditConditionInlineToggle doesn't support Config */
 	UPROPERTY(Config, BlueprintReadOnly, EditDefaultsOnly, Category = "Port Config")

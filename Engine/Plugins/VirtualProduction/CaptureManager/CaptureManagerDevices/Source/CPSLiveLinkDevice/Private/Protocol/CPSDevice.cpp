@@ -1,6 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "CPSDevice.h"
+#include "Protocol/CPSDevice.h"
 
 #include "Control/Messages/Constants.h"
 
@@ -165,7 +165,7 @@ TProtocolResult<TArray<FGetTakeMetadataResponse::FTakeObject>> FCPSDevice::Fetch
 		return FCaptureProtocolError(MoveTemp(Message));
 	}
 
-	TProtocolResult<FGetTakeListResponse> TakeListRequestResult = ControlMessenger.SendRequest(FGetTakeListRequest());
+	TProtocolResult<FGetTakeListResponse> TakeListRequestResult = ControlMessenger.GetTakeList();
 	CHECK_LOG_RETURN_VAL(TakeListRequestResult.HasError(), TEXT("Failed to fetch the take list from the remote host."));
 
 	FGetTakeListResponse TakeListResponse = TakeListRequestResult.StealValue();
@@ -264,6 +264,11 @@ void FCPSDevice::CancelExport(FTakeId InTakeId)
 	{
 		ExportClient->AbortExport(*TaskId);
 	}
+}
+
+void FCPSDevice::CancelAllExports()
+{
+	ExportClient->AbortAllExports();
 }
 
 void FCPSDevice::FetchThumbnailForTake(FTakeId InTakeId, TUniquePtr<FBaseStream> InStream)

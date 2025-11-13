@@ -72,22 +72,29 @@ static IAS_CVAR(int32, IdleMs,				50'000,	"Time in milliseconds to close idle co
 class FOutcome
 {
 public:
-	static FOutcome Ok(uint32 Result=0);
-	static FOutcome Waiting();
+	static FOutcome Ok(int32 Result=0);
+	static FOutcome Waiting(int32 Result=0);
+	static FOutcome WaitBuffer(int32 Result=0);
+	static FOutcome WaitStream(int32 Result=0);
 	static FOutcome Error(const char* Message, int32 Code=-1);
 	static FOutcome None()				{ return Error(""); }
 	bool			IsError() const		{ return Message < 0x8000'0000'0000; }
-	bool			IsWaiting() const	{ return Tag == WaitTag; }
+	bool			IsWaiting() const	{ return (Tag & WaitTag) == WaitTag; }
+	bool			IsWaitData() const	{ check(IsWaiting()); return (Tag & ~WaitTag) == 0; }
+	bool			IsWaitBuffer() const{ check(IsWaiting()); return (Tag & BufferTag) != 0; }
+	bool			IsWaitStream() const{ check(IsWaiting()); return (Tag & StreamTag) != 0; }
 	bool			IsOk() const		{ return Tag == OkTag; }
-	FAnsiStringView GetMessage() const	{ check(IsError()); return (const char*)(Message); }
+	FAnsiStringView GetMessage() const	{ check(IsError()); return (const char*)UPTRINT(Message); }
 	int32			GetErrorCode() const{ check(IsError()); return int32(Code); }
-	uint32			GetResult() const	{ check(IsOk()); return Result; }
+	uint32			GetResult() const	{ check(!IsError()); return Result; }
 
 private:
 					FOutcome() = default;
 
-	static uint32 const OkTag	= 0x0000'8000;
-	static uint32 const WaitTag = 0x0001'8000;
+	static uint32 const OkTag		= 0x0000'8000;
+	static uint32 const WaitTag		= 0x0001'8000;
+	static uint32 const BufferTag	= 0x0002'0000;
+	static uint32 const StreamTag	= 0x0004'0000;
 
 	union {
 		struct {
@@ -95,7 +102,7 @@ private:
 			PTRINT	Code	: 16;
 		};
 		struct {
-			uint32	Result;
+			int32	Result;
 			uint32	Tag;
 		};
 	};
@@ -103,7 +110,7 @@ private:
 static_assert(sizeof(FOutcome) == sizeof(void*));
 
 ////////////////////////////////////////////////////////////////////////////////
-FOutcome FOutcome::Ok(uint32 Result)
+FOutcome FOutcome::Ok(int32 Result)
 {
 	FOutcome Outcome;
 	Outcome.Tag = OkTag;
@@ -112,10 +119,31 @@ FOutcome FOutcome::Ok(uint32 Result)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-FOutcome FOutcome::Waiting()
+FOutcome FOutcome::Waiting(int32 Result)
 {
 	FOutcome Outcome;
 	Outcome.Tag = WaitTag;
+	Outcome.Result = Result;
+	return Outcome;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+FOutcome FOutcome::WaitBuffer(int32 Result)
+{
+	// Given buffer space exhausted
+	FOutcome Outcome;
+	Outcome.Tag = WaitTag|BufferTag;
+	Outcome.Result = Result;
+	return Outcome;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+FOutcome FOutcome::WaitStream(int32 Result)
+{
+	// Need to switch to another stream
+	FOutcome Outcome;
+	Outcome.Tag = WaitTag|StreamTag;
+	Outcome.Result = Result;
 	return Outcome;
 }
 
@@ -134,79 +162,6 @@ FOutcome FOutcome::Error(const char* Message, int32 Code)
 
 
 ////////////////////////////////////////////////////////////////////////////////
-template <typename LambdaType>
-static void EnumerateHeaders(FAnsiStringView Headers, LambdaType&& Lambda)
-{
-	// NB. here we are assuming that we will be dealing with servers that will
-	// not be returning headers with "obsolete line folding".
-
-	auto IsOws = [] (int32 c) { return (c == ' ') | (c == '\t'); };
-
-	const char* Cursor = Headers.GetData();
-	const char* End = Cursor + Headers.Len();
-	do
-	{
-		int32 ColonIndex = 0;
-		for (; Cursor + ColonIndex < End; ++ColonIndex)
-		{
-			if (Cursor[ColonIndex] == ':')
-			{
-				break;
-			}
-		}
-
-		Cursor += ColonIndex;
-
-		const char* Right = Cursor + 1;
-		while (Right < End)
-		{
-			if (Right[0] != '\r' || Right[1] != '\n')
-			{
-				Right += 1 + (Right[1] != '\r');
-				continue;
-			}
-
-			FAnsiStringView Name(Cursor - ColonIndex, ColonIndex);
-
-			const char* Left = Cursor + 1;
-			for (; IsOws(Left[0]); ++Left);
-
-			Cursor = Right;
-			for (; Cursor > Left + 1 && IsOws(Cursor[-1]); --Cursor);
-
-			FAnsiStringView Value (Left, int32(ptrdiff_t(Cursor - Left)));
-
-			if (!Lambda(Name, Value))
-			{
-				Right = End;
-			}
-
-			break;
-		}
-
-		Cursor = Right + 2;
-	} while (Cursor < End);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-static int32 FindMessageTerminal(const char* Data, uint32 Length)
-{
-	for (uint32 i = 4; i <= Length; ++i)
-	{
-		uint32 Candidate;
-		::memcpy(&Candidate, Data + i - 4, sizeof(Candidate));
-		if (Candidate == 0x0a0d0a0d)
-		{
-			return i;
-		}
-
-		i += (Data[i - 1] > 0x0d) ? 3 : 0;
-	}
-
-	return -1;
-}
-
-////////////////////////////////////////////////////////////////////////////////
 template <uint32 Base=10>
 static int64 CrudeToInt(FAnsiStringView View)
 {
@@ -221,17 +176,19 @@ static int64 CrudeToInt(FAnsiStringView View)
 		uint32 Digit = c - '0';
 		if (Digit > 9u)
 		{
-			if (Base != 16)
+			if constexpr (Base != 16)
 			{
 				break;
 			}
-
-			Digit = (c | 0x20) - 'a';
-			if (Digit > uint32('f' - 'a'))
+			else
 			{
-				break;
+				Digit = (c | 0x20) - 'a';
+				if (Digit > uint32('f' - 'a'))
+				{
+					break;
+				}
+				Digit += 10;
 			}
-			Digit += 10;
 		}
 		Value *= Base;
 		Value += Digit;
@@ -239,70 +196,7 @@ static int64 CrudeToInt(FAnsiStringView View)
 	return Value;
 };
 
-////////////////////////////////////////////////////////////////////////////////
-struct FMessageOffsets
-{
-	uint8	StatusCode;
-	uint8	Message;
-	uint16	Headers;
-};
-
-static int32 ParseMessage(FAnsiStringView Message, FMessageOffsets& Out)
-{
-	const FAnsiStringView Protocol("HTTP/1.1 ");
-
-	// Check there's enough data
-	if (Message.Len() < Protocol.Len() + 1) // "+1" accounts for at least one digit
-	{
-		return -1;
-	}
-
-	const char* Cursor = Message.GetData();
-
-	// Check for the expected protocol
-	if (FAnsiStringView(Cursor, 9) != Protocol)
-	{
-		return -1;
-	}
-	int32 i = Protocol.Len();
-
-	// Trim left and tightly reject anything adventurous
-	for (int n = 32; Cursor[i] == ' ' && i < n; ++i);
-	Out.StatusCode = uint8(i);
-
-	// At least one status line digit. (Note to self; expect exactly three)
-	for (int n = 32; uint32(Cursor[i] - 0x30) <= 9 && i < n; ++i);
-	if (uint32(i - Out.StatusCode - 1) > 32)
-	{
-		return -1;
-	}
-
-	// Trim left
-	for (int n = 32; Cursor[i] == ' ' && i < n; ++i);
-	Out.Message = uint8(i);
-
-	// Extra conservative length allowance
-	if (i > 32)
-	{
-		return -1;
-	}
-
-	// Find \r\n
-	for (; Cursor[i] != '\r'; ++i)
-	{
-		if (i >= 2048)
-		{
-			return -1;
-		}
-	}
-	if (Cursor[i + 1] != '\n')
-	{
-		return -1;
-	}
-	Out.Headers = uint16(i + 2);
-
-	return 1;
-}
+template <uint32 Base=10> static int64 CrudeToInt(const char*) = delete;
 
 ////////////////////////////////////////////////////////////////////////////////
 struct FUrlOffsets
@@ -425,7 +319,7 @@ static int32 ParseUrl(FAnsiStringView Url, FUrlOffsets& Out)
 
 	bool Bad = false;
 	Bad |= (Out.HostName.Len() == 0);
-	Bad |= bool(Out.UserInfo) & (Out.UserInfo.Len() == 0);
+	Bad |= bool(int32(Out.UserInfo) & (Out.UserInfo.Len() == 0));
 
 	if (Out.Port.Left)
 	{
@@ -444,7 +338,7 @@ static int32 ParseUrl(FAnsiStringView Url, FUrlOffsets& Out)
 // {{{1 buffer .................................................................
 
 ////////////////////////////////////////////////////////////////////////////////
-class alignas(16) FBuffer
+class FBuffer
 {
 public:
 	struct FMutableSection
@@ -456,17 +350,15 @@ public:
 								FBuffer() = default;
 								FBuffer(char* InData, uint32 InMax);
 								~FBuffer();
-	FBuffer&					operator = (FBuffer&& Rhs);
-	void						Fix();
 	void						Resize(uint32 Size);
 	const char*					GetData() const;
 	uint32						GetSize() const;
-	uint32						GetCapacity() const;
 	template <typename T> T*	Alloc(uint32 Count=1);
 	FMutableSection				GetMutableFree(uint32 MinSize, uint32 PageSize=256);
 	void						AdvanceUsed(uint32 Delta);
 
 private:
+	uint32						GetCapacity() const;
 	char*						GetDataPtr();
 	void						Extend(uint32 AtLeast, uint32 PageSize);
 	UPTRINT						Data;
@@ -485,6 +377,7 @@ private:
 								FBuffer(FBuffer&&) = delete;
 								FBuffer(const FBuffer&) = delete;
 	FBuffer&					operator = (const FBuffer&) = delete;
+	FBuffer&					operator = (FBuffer&& Rhs) = delete;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -502,24 +395,6 @@ FBuffer::~FBuffer()
 	{
 		FMemory::Free(GetDataPtr());
 	}
-}
-
-////////////////////////////////////////////////////////////////////////////////
-FBuffer& FBuffer::operator = (FBuffer&& Rhs)
-{
-	Swap(Data, Rhs.Data);
-	Swap(Max, Rhs.Max);
-	Swap(UsedInline, Rhs.UsedInline);
-	return *this;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-void FBuffer::Fix()
-{
-	check(Inline);
-	Data += Used;
-	Max -= Used;
-	Used = 0;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -557,7 +432,7 @@ uint32 FBuffer::GetCapacity() const
 template <typename T>
 T* FBuffer::Alloc(uint32 Count)
 {
-	uint32 AlignBias = uint32(Data) & (alignof(T) - 1);
+	uint32 AlignBias = uint32(Data + Used) & (alignof(T) - 1);
 	if (AlignBias)
 	{
 		AlignBias = alignof(T) - AlignBias;
@@ -598,7 +473,7 @@ void FBuffer::AdvanceUsed(uint32 Delta)
 ////////////////////////////////////////////////////////////////////////////////
 void FBuffer::Extend(uint32 AtLeast, uint32 PageSize)
 {
-	checkSlow((PageSize - 1 & PageSize) == 0);
+	checkSlow(((PageSize - 1) & PageSize) == 0);
 
 	--PageSize;
 	Max = (AtLeast + PageSize) & ~PageSize;
@@ -613,35 +488,6 @@ void FBuffer::Extend(uint32 AtLeast, uint32 PageSize)
 	Data = UPTRINT(FMemory::Malloc(Max, alignof(FBuffer)));
 	::memcpy(GetDataPtr(), PrevData, Used);
 	Inline = 0;
-}
-
-
-
-////////////////////////////////////////////////////////////////////////////////
-class FMessageBuilder
-{
-public:
-						FMessageBuilder(FBuffer& Ruffeb);
-	FMessageBuilder&	operator << (FAnsiStringView Lhs);
-
-private:
-	FBuffer&		Buffer;
-};
-
-////////////////////////////////////////////////////////////////////////////////
-FMessageBuilder::FMessageBuilder(FBuffer& Ruffeb)
-: Buffer(Ruffeb)
-{
-}
-
-////////////////////////////////////////////////////////////////////////////////
-FMessageBuilder& FMessageBuilder::operator << (FAnsiStringView Lhs)
-{
-	uint32 Length = uint32(Lhs.Len());
-	FBuffer::FMutableSection Section = Buffer.GetMutableFree(Length);
-	::memcpy(Section.Data, Lhs.GetData(), Length);
-	Buffer.AdvanceUsed(Length);
-	return *this;
 }
 
 

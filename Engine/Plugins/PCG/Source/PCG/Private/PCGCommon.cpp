@@ -7,6 +7,8 @@
 
 #include "EngineDefines.h" // For UE_ENABLE_DEBUG_DRAWING
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGCommon)
+
 namespace PCGLog
 {
 	FString GetComponentOwnerName(const UPCGComponent* InComponent, bool bUseLabel, FString InDefaultName)
@@ -110,12 +112,24 @@ namespace PCGSystemSwitches
 		true,
 		TEXT("Aggressively release transient (esp. GPU) data when possible."));
 
-#if UE_ENABLE_DEBUG_DRAWING 
+#if UE_ENABLE_DEBUG_DRAWING
 	TAutoConsoleVariable<bool> CVarPCGDebugDrawGeneratedCells(
 		TEXT("pcg.GraphExecution.DebugDrawGeneratedCells"),
 		false,
 		TEXT("Draws debug boxes around any cell that is executing, colored by grid level, and in PIE/standalone labels grid size and coords."));
-#endif // UE_ENABLE_DEBUG_DRAWING 
+#endif // UE_ENABLE_DEBUG_DRAWING
+
+#if !UE_BUILD_SHIPPING
+	TAutoConsoleVariable<bool> CVarFuzzGPUMemory(
+		TEXT("pcg.GPU.FuzzMemory"),
+		false,
+		TEXT("Initializes GPU buffers with random numbers which helps to reproduce undefined behaviour from unitialized memory."));
+#endif //!UE_BUILD_SHIPPING
+
+	TAutoConsoleVariable<bool> CVarPassGPUDataThroughGridLinks(
+		TEXT("pcg.Graph.GPU.PassGPUDataThroughGridLinks"),
+		true,
+		TEXT("Whether proxies for GPU data are cached in per pin output data and passed through grid links. If false data is read back to CPU."));
 }
 
 namespace PCGHiGenGrid
@@ -212,6 +226,42 @@ double FPCGRuntimeGenerationRadii::GetGenerationRadiusFromGrid(EPCGHiGenGrid Gri
 double FPCGRuntimeGenerationRadii::GetCleanupRadiusFromGrid(EPCGHiGenGrid Grid) const
 {
 	return GetGenerationRadiusFromGrid(Grid) * CleanupRadiusMultiplier;
+}
+
+bool FPCGRuntimeGenerationRadii::operator==(const FPCGRuntimeGenerationRadii& Other) const
+{
+	return GenerationRadius == Other.GenerationRadius
+		&& GenerationRadius400 == Other.GenerationRadius400
+		&& GenerationRadius800 == Other.GenerationRadius800
+		&& GenerationRadius1600 == Other.GenerationRadius1600
+		&& GenerationRadius3200 == Other.GenerationRadius3200
+		&& GenerationRadius6400 == Other.GenerationRadius6400
+		&& GenerationRadius12800 == Other.GenerationRadius12800
+		&& GenerationRadius25600 == Other.GenerationRadius25600
+		&& GenerationRadius51200 == Other.GenerationRadius51200
+		&& GenerationRadius102400 == Other.GenerationRadius102400
+		&& GenerationRadius204800 == Other.GenerationRadius204800
+		&& CleanupRadiusMultiplier == Other.CleanupRadiusMultiplier;
+}
+
+uint32 GetTypeHash(const FPCGRuntimeGenerationRadii& InGenerationRadii)
+{
+	uint32 Hash = 0;
+
+	Hash = HashCombine(Hash, GetTypeHash(InGenerationRadii.GenerationRadius));
+	Hash = HashCombine(Hash, GetTypeHash(InGenerationRadii.GenerationRadius400));
+	Hash = HashCombine(Hash, GetTypeHash(InGenerationRadii.GenerationRadius800));
+	Hash = HashCombine(Hash, GetTypeHash(InGenerationRadii.GenerationRadius1600));
+	Hash = HashCombine(Hash, GetTypeHash(InGenerationRadii.GenerationRadius3200));
+	Hash = HashCombine(Hash, GetTypeHash(InGenerationRadii.GenerationRadius6400));
+	Hash = HashCombine(Hash, GetTypeHash(InGenerationRadii.GenerationRadius12800));
+	Hash = HashCombine(Hash, GetTypeHash(InGenerationRadii.GenerationRadius25600));
+	Hash = HashCombine(Hash, GetTypeHash(InGenerationRadii.GenerationRadius51200));
+	Hash = HashCombine(Hash, GetTypeHash(InGenerationRadii.GenerationRadius102400));
+	Hash = HashCombine(Hash, GetTypeHash(InGenerationRadii.GenerationRadius204800));
+	Hash = HashCombine(Hash, GetTypeHash(InGenerationRadii.CleanupRadiusMultiplier));
+
+	return Hash;
 }
 
 namespace PCGDelegates

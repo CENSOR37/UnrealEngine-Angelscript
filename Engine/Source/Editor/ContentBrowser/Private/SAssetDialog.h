@@ -31,13 +31,13 @@ class SWidget;
 struct FAssetData;
 struct FGeometry;
 struct FKeyEvent;
+struct FNavigationBarComboOption;
 struct FTopLevelAssetPath;
 
-enum class EOpenedContextMenuWidget : uint8
+enum class EAssetDialogCommandContext
 {
 	AssetView,
 	PathView,
-	None
 };
 
 class SAssetDialog : public SCompoundWidget
@@ -110,21 +110,21 @@ private:
 
 	
 	// --- Navigation Bar Behavior ---
-	/** Whether the navigation bar can be edited */
-	bool OnCanEditPathAsText(const FString& Text) const;
+	/** Returns how the currently shown location should be presented to the user as text when beginning to edit the path */
+	FText OnGetEditPathAsText(const FString& Path) const;
 
 	/** Respond to edited text from the navigation bar */
 	void OnPathTextEdited(const FString& NewPath);
 
 	/** Provides autocomplete for text-based path editing in the navigation bar */
-	TArray<FString> OnCompletePathPrefix(const FString& Prefix) const;
+	TArray<FNavigationBarComboOption> OnCompletePathPrefix(const FString& Prefix) const;
 	
 	/** Provide content for the navigation bar's breadcrumb menues. */
 	TSharedRef<SWidget> OnGetCrumbDelimiterContent(const FString& CrumbData) const;
 	void OnCrumbDelimiterItemClicked(FString ClickedPath);
 
 	/** Get a list of recently visited paths for the navigation bar. */
-	TArray<FString> GetRecentPaths() const;
+	TArray<FNavigationBarComboOption> GetRecentPaths() const;
 
 	
 	// --- Selection ---
@@ -153,34 +153,35 @@ private:
 
 	/** Will generate the context menu if an asset or a folder is selected, either from the PathView or AssetView */
 	TSharedPtr<SWidget> OnGetAssetContextMenu(const TArray<FAssetData>& SelectedAssets);
-	TSharedPtr<SWidget> OnGetFolderContextMenu(const TArray<FString>& SelectedPaths, FContentBrowserMenuExtender_SelectedPaths InMenuExtender, FOnCreateNewFolder InOnCreateNewFolder);
+	TSharedPtr<SWidget> OnGetFolderContextMenu(const TArray<FString>& SelectedPaths, FContentBrowserMenuExtender_SelectedPaths InMenuExtender, FOnCreateNewFolder InOnCreateNewFolder, EAssetDialogCommandContext CommandContext);
 
 	/** Handler to check to see if a rename command is allowed */
-	bool CanExecuteRename() const;
+	bool CanExecuteRename(EAssetDialogCommandContext CommandContext) const;
 
 	/** Handler for Rename */
-	void ExecuteRename();
+	void ExecuteRename(EAssetDialogCommandContext CommandContext);
 
 	/** Handler to check to see if a delete command is allowed */
-	bool CanExecuteDelete() const;
+	bool CanExecuteDelete(EAssetDialogCommandContext CommandContext) const;
 
 	/** Handler for Delete */
-	void ExecuteDelete();
+	void ExecuteDelete(EAssetDialogCommandContext CommandContext);
 	FReply ExecuteDeleteFolderConfirmed(const TArray<FString> SelectedFolderInternalPaths, const bool bResetSelection);
 
+	FContentBrowserItem GetCreateNewFolderParent(EAssetDialogCommandContext CommandContext) const;
+
 	/** Handler to check to see if a create new folder command is allowed */
-	bool CanExecuteCreateNewFolder() const;
+	bool CanExecuteCreateNewFolder(EAssetDialogCommandContext CommandContext) const;
 
 	/** Handler for creating new folder */
-	void ExecuteCreateNewFolder();
+	void ExecuteCreateNewFolder(EAssetDialogCommandContext CommandContext);
 
 	/** Handler for show in explorer */
-	void ExecuteExplore();
-	bool CanExecuteExplore();
-	bool ExecuteExploreInternal(bool bTest=false);
+	void ExecuteExplore(EAssetDialogCommandContext Widget);
+	bool CanExecuteExplore(EAssetDialogCommandContext Widget);
 
 	/** Setup function for the context menu creation of folder and assets */
-	void SetupContextMenuContent(FMenuBuilder& MenuBuilder, const TArray<FString>& SelectedPaths);
+	void SetupContextMenuContent(EAssetDialogCommandContext CommandContext, FMenuBuilder& MenuBuilder);
 	
 	void BindCommands();
 
@@ -233,9 +234,6 @@ private:
 	/** Fired when the asset dialog is cancelled or closed */
 	FOnAssetDialogCancelled OnAssetDialogCancelled;
 
-	/** The assets that are currently selected in the asset picker */
-	TArray<FAssetData> CurrentlySelectedAssets;
-
 	/** The name box. Only used in save dialogs. */
 	TSharedPtr<SEditableTextBox> NameEditableText;
 
@@ -266,7 +264,8 @@ private:
 	bool bValidAssetsChosen;
 
 	/** Commands handled by this widget */
-	TSharedPtr< FUICommandList > Commands;
+	TSharedPtr<FUICommandList> AssetViewCommands;
+	TSharedPtr<FUICommandList> PathViewCommands;
 
 	/** Path Picker used by the dialog */
 	TSharedPtr<SPathPicker> PathPicker;
@@ -276,12 +275,6 @@ private:
 	
 	/** Asset Picker used by the dialog */
 	TSharedPtr<SAssetPicker> AssetPicker;
-
-	/** CreateNewFolder delegate used when user select create new folder from the context menu */
-	FOnCreateNewFolder CurrentContextMenuCreateNewFolderDelegate;
-
-	/** Utility member to know if the context menu was opened on the asset view or the path view */
-	EOpenedContextMenuWidget OpenedContextMenuWidget;
 
 	/** Callback for refreshing content */
 	FOnPathSelected OnPathSelected;

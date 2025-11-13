@@ -9,54 +9,56 @@
 /**
  * Tile coordinate of a tiled media source/texture.
  */
-struct FMediaTileCoordinate
+struct UE_DEPRECATED(5.7, "Unused since virtual texture support was never fully submitted.") FMediaTileCoordinate
 {
 	uint16 X, Y;
 
 	FMediaTileCoordinate() = default;
 
-	FORCEINLINE explicit FMediaTileCoordinate(uint16 InX, uint16 InY)
+	inline explicit FMediaTileCoordinate(uint16 InX, uint16 InY)
 		: X(InX)
 		, Y(InY)
 	{
 	}
 
-	FORCEINLINE explicit FMediaTileCoordinate(int32 InX, int32 InY)
+	inline explicit FMediaTileCoordinate(int32 InX, int32 InY)
 		: X(IntCastChecked<uint16>(InX))
 		, Y(IntCastChecked<uint16>(InY))
 	{
 	}
 
-	FORCEINLINE FMediaTileCoordinate(EForceInit)
+	inline FMediaTileCoordinate(EForceInit)
 		: X(0u)
 		, Y(0u)
 	{
 	}
 
-	FORCEINLINE bool operator==(const FMediaTileCoordinate& Other) const
+	inline bool operator==(const FMediaTileCoordinate& Other) const
 	{
 		return X == Other.X && Y == Other.Y;
 	}
 
 
-	FORCEINLINE bool operator!=(const FMediaTileCoordinate& Other) const
+	inline bool operator!=(const FMediaTileCoordinate& Other) const
 	{
 		return X != Other.X || Y != Other.Y;
 	}
 
-	FORCEINLINE static FMediaTileCoordinate Zero()
+	inline static FMediaTileCoordinate Zero()
 	{
 		return FMediaTileCoordinate(EForceInit::ForceInit);
 	}
 };
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 template <> struct TIsPODType<FMediaTileCoordinate> { enum { Value = true }; };
 
 
-FORCEINLINE uint32 GetTypeHash(const FMediaTileCoordinate& Coord)
+inline uint32 GetTypeHash(const FMediaTileCoordinate& Coord)
 {
 	return FCrc::TypeCrc32(Coord);
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 
 /**
@@ -221,6 +223,7 @@ public:
 	}
 
 public:
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	//~ Visible tile interface
 
 	/**
@@ -230,6 +233,7 @@ public:
 	 * @return true on success, false if feature is not available.
 	 * @see SetVisibleTiles
 	 */
+	UE_DEPRECATED(5.7, "Unused since virtual texture support was never fully submitted.")
 	virtual bool GetVisibleTiles(TMap<int32, TSet<FMediaTileCoordinate>>& OutTiles) const
 	{
 		return false; // override in child classes if supported
@@ -242,10 +246,12 @@ public:
 	 * @return true on success, false if feature is not available.
 	 * @see GetVisibleTiles
 	 */
+	UE_DEPRECATED(5.7, "Unused since virtual texture support was never fully submitted.")
 	virtual bool SetVisibleTiles(TMap<int32, TSet<FMediaTileCoordinate>>&& InTiles)
 	{
 		return false; // override in child classes if supported
 	};
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 public:
 

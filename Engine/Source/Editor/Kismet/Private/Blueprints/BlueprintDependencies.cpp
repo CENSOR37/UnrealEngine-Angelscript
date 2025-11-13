@@ -4,17 +4,25 @@
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "Cooker/CookDependencyContext.h"
 #include "Engine/Blueprint.h"
 #include "HAL/FileManager.h"
 #include "IO/IoHash.h"
 #include "JsonObjectConverter.h"
 #include "JsonObjectGraph/Stringify.h"
 #include "Kismet2/BlueprintEditorUtils.h"
+#include "Misc/CommandLine.h"
 #include "Misc/Optional.h"
+#include "Misc/PackageAccessTracking.h"
 #include "Misc/ScopeExit.h"
+#include "Misc/StringOutputDevice.h"
 #include "Serialization/CompactBinary.h"
 #include "Serialization/CompactBinaryWriter.h"
 #include "UObject/StructOnScope.h"
+
+DEFINE_LOG_CATEGORY(LogCookBlueprint);
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(BlueprintDependencies)
 
 /*
 	BLUEPRINT DEPENDENCIES DESIGN
@@ -85,6 +93,9 @@ private:
 	TMap<const UClass*, FBPDependencyCacheEntry> ClassToHash;
 	TMap<const UScriptStruct*, FBPDependencyCacheEntry> StructToHash;
 	TMap<FName, FBPDependencyCacheEntry> PackageToHash;
+	// when disabled we clear and return the scratch entry so that callers can always populate the cache..
+	FBPDependencyCacheEntry ScratchEntry; 
+	bool bCacheDisabled = false;
 };
 
 // Filesystem helper:
@@ -105,12 +116,12 @@ static void UE::Private::GetAllImportedObjects(TConstArrayView<const UObject*> R
 	// (e.g. I depend on myself or I depend on my inner) are not reported - only external objects:
 	struct FExternalReferenceFinder : public FArchiveUObject
 	{
-		FExternalReferenceFinder(const UObject* Obj, TSet<const UObject*>& InReferences, TSet<FName>& InSoftReferences, const TSet<const UObject*>& InRoots)
+		FExternalReferenceFinder(const UObject* Obj, TSet<const UObject*>& InReferences, const TSet<const UObject*>& InRoots)
 			: FArchiveUObject()
 			, SearchRoots(InRoots)
 			, References(InReferences)
-			, SoftReferences(InSoftReferences)
 		{
+			SetIsPersistent(true); // to avoid transient properties - these often contain unstable caches which cannot be used in key calculation!
 			SetIsSaving(true);
 			SetShouldSkipCompilingAssets(true);
 			SetWantBinaryPropertySerialization(true);
@@ -142,35 +153,18 @@ static void UE::Private::GetAllImportedObjects(TConstArrayView<const UObject*> R
 
 		virtual FArchive& operator<<(FLazyObjectPtr& Value) override { return ShouldTraverseProperty() ? FArchiveUObject::operator<<(Value) : *this; }
 		virtual FArchive& operator<<(FObjectPtr& Value) override { return ShouldTraverseProperty() ? FArchiveUObject::operator<<(Value) : *this; }
-		virtual FArchive& operator<<(FSoftObjectPtr& Value) override 
-		{ 
-			const FSoftObjectPath& Path = Value.ToSoftObjectPath();
-			if( !Path.IsNull() && ShouldTraverseProperty() )
-			{
-				SoftReferences.Add(Path.GetLongPackageFName());
-			}
-			return *this; 
-		}
-		virtual FArchive& operator<<(FSoftObjectPath& Value) override 
-		{ 
-			if( !Value.IsNull() && ShouldTraverseProperty() )
-			{
-				SoftReferences.Add(Value.GetLongPackageFName());
-			}
-			return *this; 
-		}
 		virtual FArchive& operator<<(FWeakObjectPtr& Value) override { return ShouldTraverseProperty() ? FArchiveUObject::operator<<(Value) : *this; }
 
 		virtual FArchive& operator<<(UObject*& ObjRef) override
 		{
-			if (ObjRef != nullptr &&
+			if (ShouldTraverseProperty() &&
+				ObjRef != nullptr &&
 				// uht objects are tagged as RF_Transient but they 'are native' 
 				// so still referencable:
 				(!ObjRef->HasAnyFlags(RF_Transient) || ObjRef->IsNative()) &&
 				!ObjRef->IsA<UPackage>() &&
 				!IsInRoots(ObjRef))
 			{
-				// Set to null any pointer to an external asset
 				References.Add(ObjRef);
 			}
 
@@ -193,7 +187,6 @@ static void UE::Private::GetAllImportedObjects(TConstArrayView<const UObject*> R
 
 		const TSet<const UObject*>& SearchRoots;
 		TSet<const UObject*>& References;
-		TSet<FName>& SoftReferences;
 	};
 
 	TSet<const UObject*> RootSet(Roots);
@@ -220,7 +213,7 @@ static void UE::Private::GetAllImportedObjects(TConstArrayView<const UObject*> R
 
 	for(const UObject* Obj: Objects)
 	{
-		FExternalReferenceFinder References(Obj, Result, OutSoftImports, RootSet);
+		FExternalReferenceFinder References(Obj, Result, RootSet);
 	}
 	
 	OutImports = Result.Array();
@@ -297,6 +290,10 @@ static void UE::Private::GetAllDependencies(
 		{
 			AddStructDependencyImpl(AsStruct, ReferencedStructs);
 		}
+		else if(const UFunction* AsFunction = Cast<UFunction>(Object))
+		{
+			AddClassDependencyImpl(AsFunction->GetOwnerClass(), ReferencedClasses);
+		}
 		else if (!Package->HasAnyPackageFlags(PKG_CompiledIn))
 		{
 			ReferencedAssets.Add(Package->GetFName());
@@ -358,6 +355,14 @@ static void UE::Private::GetAllDependencies(
 
 static FString UE::Private::HashNativeStruct(const UScriptStruct* Struct)
 {
+	// The hash calculated in this function is cached. So only the first package asking for it calculates it
+	// Other packages will retrieve the cached value. To calculate the hash we might go through pointers
+	// and this will be detected by the package tracker and create package dependencies. But only the first package
+	// calculating the hash will have those dependencies and since the first package doing the calculation is not always
+	// the same we end up with non deterministic dependencies.
+	// If accessing the dereferenced object is relevant, the hash should change so tracking those dependencies is useless anyway.
+	UE_COOK_DISABLE_PACKAGE_ACCESS_TRACKING_SCOPED();
+
 	TRACE_CPUPROFILER_EVENT_SCOPE(BlueprintDependencies::HashNativeStruct);
 	FBPDependencyCacheEntry* CachedValue = FBPDependencyCache::LookupCache(Struct);
 	if(CachedValue->Hash.Len() > 0)
@@ -374,9 +379,29 @@ static FString UE::Private::HashNativeStruct(const UScriptStruct* Struct)
 	// so use another json routine to get identity for default values
 	// shortcomings here are that we aren't getting much info about 
 	// native serialize overrides (inc. custom version bumps)
+
+	// Filter out IgnoreForMemberInitializationTest as we know those values
+	// will change every time the structure is reconstructed - without this
+	// then types that have side effects in their ctor will always report
+	// as changed:
+	FJsonObjectConverter::CustomExportCallback ExportCb = FJsonObjectConverter::CustomExportCallback::CreateLambda(
+		[](FProperty* Prop, const void* Data) -> TSharedPtr<FJsonValue>
+		{
+			static const FName NAME_IgnoreForMemberInitializationTest(TEXT("IgnoreForMemberInitializationTest"));
+			if (Prop->HasMetaData(NAME_IgnoreForMemberInitializationTest))
+			{
+				return MakeShared<FJsonValueString>(TEXT("")); // export unstable members as the empty string
+			}
+
+			return {};
+		});
 	FStructOnScope Defaults(Struct);
 	FString DefaultValues;
-	FJsonObjectConverter::UStructToJsonObjectString(Struct, Defaults.GetStructMemory(), DefaultValues);
+	FJsonObjectConverter::UStructToJsonObjectString(Struct, Defaults.GetStructMemory(), DefaultValues,
+		/*CheckFlags = */ 0, 
+		/*SkipFlags =*/ 0, 
+		/*int32 Indent =*/ 0, 
+		&ExportCb);
 	StringifiedStruct.Append(DefaultValues);
 
 	FBlake3 Hash;
@@ -392,6 +417,14 @@ static FString UE::Private::HashNativeStruct(const UScriptStruct* Struct)
 
 static FString UE::Private::HashNativeClass( const UClass* NativeClass)
 {
+	// The hash calculated in this function is cached. So only the first package asking for it calculates it
+	// Other packages will retrieve the cached value. To calculate the hash we might go through pointers
+	// and this will be detected by the package tracker and create package dependencies. But only the first package
+	// calculating the hash will have those dependencies and since the first package doing the calculation is not always
+	// the same we end up with non deterministic dependencies.
+	// If accessing the dereferenced object is relevant, the hash should change so tracking those dependencies is useless anyway.
+	UE_COOK_DISABLE_PACKAGE_ACCESS_TRACKING_SCOPED();
+
 	TRACE_CPUPROFILER_EVENT_SCOPE(BlueprintDependencies::HashNativeClass);
 	FBPDependencyCacheEntry* CachedValue = FBPDependencyCache::LookupCache(NativeClass);
 	if(CachedValue->Hash.Len() > 0)
@@ -403,9 +436,32 @@ static FString UE::Private::HashNativeClass( const UClass* NativeClass)
 	// the other core level facilities. Exporting a class to text using ExportText has
 	// always produced an empty object, which is not meaningful. JsonObjectGraph::Stringify
 	// will provide identity for the UClass:
+	TArray<const UObject*, TInlineAllocator<2>> RootObjects;
+	if(NativeClass->HasAnyClassFlags(CLASS_Transient))
+	{
+		RootObjects = {NativeClass};
+	}
+	else
+	{
+		RootObjects = {NativeClass, NativeClass->GetDefaultObject(false)};
+	}
+
 	FUtf8String StringifiedClass = UE::JsonObjectGraph::Stringify(
-		{NativeClass, NativeClass->GetDefaultObject(false)},
+		RootObjects,
 		FJsonStringifyOptions(EJsonStringifyFlags::FilterEditorOnlyData));
+
+	static FString ClassToDump;
+	static bool bDumpNativeClass = FParse::Value(FCommandLine::Get(), TEXT("-DumpBPNativeClassSerialization="), ClassToDump);
+	static FName ClassNameToDump(ClassToDump);
+
+	if (bDumpNativeClass && NativeClass->GetFName() == ClassNameToDump)
+	{
+		UE_LOG(LogCookBlueprint, Display, TEXT("---Start Blueprint native class serialization---"));
+		UE_LOG(LogCookBlueprint, Display, TEXT("%s"), *ClassToDump);
+		UE_LOG(LogCookBlueprint, Display, TEXT("%hs"), *StringifiedClass);
+		UE_LOG(LogCookBlueprint, Display, TEXT("---End---"));
+	}
+
 	FBlake3 Hash;
 	Hash.Update(StringifiedClass.GetCharArray().GetData(), StringifiedClass.GetCharArray().Num());
 	CachedValue->Hash = LexToString(Hash.Finalize());
@@ -445,6 +501,11 @@ static FString UE::Private::HashPackageFile(FName PackageName)
 UE::Private::FBPDependencyCacheEntry* UE::Private::FBPDependencyCache::LookupCache(const UClass* Class)
 {
 	FBPDependencyCache& Cache = GetCache();
+	if(Cache.bCacheDisabled)
+	{
+		Cache.ScratchEntry = {};
+		return &Cache.ScratchEntry;
+	}
 	FBPDependencyCacheEntry& Value = Cache.ClassToHash.FindOrAdd(Class);
 	return &Value;
 }
@@ -452,6 +513,11 @@ UE::Private::FBPDependencyCacheEntry* UE::Private::FBPDependencyCache::LookupCac
 UE::Private::FBPDependencyCacheEntry* UE::Private::FBPDependencyCache::LookupCache(const UScriptStruct* Struct)
 {
 	FBPDependencyCache& Cache = GetCache();
+	if(Cache.bCacheDisabled)
+	{
+		Cache.ScratchEntry = {};
+		return &Cache.ScratchEntry;
+	}
 	FBPDependencyCacheEntry& Value = Cache.StructToHash.FindOrAdd(Struct);
 	return &Value;
 }
@@ -459,6 +525,11 @@ UE::Private::FBPDependencyCacheEntry* UE::Private::FBPDependencyCache::LookupCac
 UE::Private::FBPDependencyCacheEntry* UE::Private::FBPDependencyCache::LookupCache(FName PackageName)
 {
 	FBPDependencyCache& Cache = GetCache();
+	if(Cache.bCacheDisabled)
+	{
+		Cache.ScratchEntry = {};
+		return &Cache.ScratchEntry;
+	}
 	FBPDependencyCacheEntry& Value = Cache.PackageToHash.FindOrAdd(PackageName);
 	return &Value;
 }
@@ -469,6 +540,13 @@ UE::Private::FBPDependencyCache& UE::Private::FBPDependencyCache::GetCache()
 	if(!GBPDependencyCache)
 	{
 		GBPDependencyCache = MakeUnique<FBPDependencyCache>();
+		// increase testability - avoid caching native dependencies when not running 
+		// the cook commandlet. This allows us to find e.g. unstable native
+		// constructors:
+		if(!IsRunningCookCommandlet())
+		{
+			GBPDependencyCache->bCacheDisabled = true;
+		}
 	}
 	return *GBPDependencyCache;
 }

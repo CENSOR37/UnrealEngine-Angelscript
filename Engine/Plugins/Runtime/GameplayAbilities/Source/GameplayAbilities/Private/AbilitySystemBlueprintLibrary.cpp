@@ -134,7 +134,7 @@ FGameplayTagChangedEventWrapperSpecHandle UAbilitySystemBlueprintLibrary::BindEv
 		const int32 GameplayTagCount = AbilitySystemComponent->GetGameplayTagCount(Tag);
 		if (GameplayTagCount > 0)
 		{
-			GameplayTagChangedEventWrapperDelegate.Execute(Tag, GameplayTagCount);
+			GameplayTagChangedEventWrapperDelegate.ExecuteIfBound(Tag, GameplayTagCount);
 		}
 	}
 	
@@ -179,7 +179,7 @@ FGameplayTagChangedEventWrapperSpecHandle UAbilitySystemBlueprintLibrary::BindEv
 			const int32 GameplayTagCount = AbilitySystemComponent->GetGameplayTagCount(Tag);
 			if (GameplayTagCount > 0)
 			{
-				GameplayTagChangedEventWrapperDelegate.Execute(Tag, GameplayTagCount);
+				GameplayTagChangedEventWrapperDelegate.ExecuteIfBound(Tag, GameplayTagCount);
 			}
 		}
 	}
@@ -254,7 +254,7 @@ void UAbilitySystemBlueprintLibrary::ProcessGameplayTagChangedEventWrapper(
 	int32 GameplayTagCount,
 	FOnGameplayTagChangedEventWrapperSignature GameplayTagChangedEventWrapperDelegate)
 {
-	GameplayTagChangedEventWrapperDelegate.Execute(GameplayTag, GameplayTagCount);
+	GameplayTagChangedEventWrapperDelegate.ExecuteIfBound(GameplayTag, GameplayTagCount);
 }
 
 bool UAbilitySystemBlueprintLibrary::IsValid(FGameplayAttribute Attribute)
@@ -446,7 +446,7 @@ FGameplayAbilityTargetDataHandle UAbilitySystemBlueprintLibrary::FilterTargetDat
 				FGameplayAbilityTargetData* NewData = (FGameplayAbilityTargetData*)FMemory::Malloc(ScriptStruct->GetCppStructOps()->GetSize());
 				ScriptStruct->InitializeStruct(NewData);
 				ScriptStruct->CopyScriptStruct(NewData, UnfilteredData);
-				ReturnDataHandle.Data.Add(TSharedPtr<FGameplayAbilityTargetData>(NewData));
+				ReturnDataHandle.Data.Add(TSharedPtr<FGameplayAbilityTargetData>(NewData, FGameplayAbilityTargetDataDeleter()));
 				if (FilteredActors.Num() < UnfilteredActors.Num())
 				{
 					//We have lost some, but not all, of our actors, so replace the array. This should only be possible with targeting types that permit actor-array setting.
@@ -1061,6 +1061,17 @@ FGameplayEffectSpecHandle UAbilitySystemBlueprintLibrary::AddGrantedTags(FGamepl
 	return SpecHandle;
 }
 
+FGameplayTagContainer UAbilitySystemBlueprintLibrary::GetGrantedTags(FGameplayEffectSpecHandle SpecHandle)
+{
+	FGameplayTagContainer AllGrantedTags;
+	FGameplayEffectSpec* Spec = SpecHandle.Data.Get();
+	if (Spec)
+	{
+		Spec->GetAllGrantedTags(AllGrantedTags);
+	}
+	return AllGrantedTags;
+}
+
 FGameplayEffectSpecHandle UAbilitySystemBlueprintLibrary::AddAssetTag(FGameplayEffectSpecHandle SpecHandle, FGameplayTag NewGameplayTag)
 {
 	FGameplayEffectSpec* Spec = SpecHandle.Data.Get();
@@ -1089,6 +1100,17 @@ FGameplayEffectSpecHandle UAbilitySystemBlueprintLibrary::AddAssetTags(FGameplay
 	}
 
 	return SpecHandle;
+}
+
+FGameplayTagContainer UAbilitySystemBlueprintLibrary::GetAssetTags(FGameplayEffectSpecHandle SpecHandle)
+{
+	FGameplayTagContainer AllAssetTags;
+	FGameplayEffectSpec* Spec = SpecHandle.Data.Get();
+	if (Spec)
+	{
+		Spec->GetAllAssetTags(AllAssetTags);
+	}
+	return AllAssetTags;
 }
 	
 FGameplayEffectSpecHandle UAbilitySystemBlueprintLibrary::AddLinkedGameplayEffectSpec(FGameplayEffectSpecHandle SpecHandle, FGameplayEffectSpecHandle LinkedGameplayEffectSpec)
@@ -1189,6 +1211,21 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	TArray<FGameplayEffectSpecHandle> Handles;
 	return Handles;
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+bool UAbilitySystemBlueprintLibrary::IsActiveGameplayEffectHandleValid(FActiveGameplayEffectHandle Handle)
+{
+	return Handle.IsValid();
+}
+
+bool UAbilitySystemBlueprintLibrary::IsActiveGameplayEffectHandleActive(FActiveGameplayEffectHandle Handle)
+{
+	return Handle.IsValid() && Handle.GetOwningAbilitySystemComponent() && Handle.GetOwningAbilitySystemComponent()->GetActiveGameplayEffect(Handle) != nullptr;
+}
+
+UAbilitySystemComponent* UAbilitySystemBlueprintLibrary::GetAbilitySystemComponentFromActiveGameplayEffectHandle(FActiveGameplayEffectHandle Handle)
+{
+	return Handle.GetOwningAbilitySystemComponent();
 }
 
 int32 UAbilitySystemBlueprintLibrary::GetActiveGameplayEffectStackCount(FActiveGameplayEffectHandle ActiveHandle)
@@ -1311,12 +1348,7 @@ bool UAbilitySystemBlueprintLibrary::AddLooseGameplayTags(AActor* Actor, const F
 {
 	if (UAbilitySystemComponent* AbilitySysComp = GetAbilitySystemComponent(Actor))
 	{
-		AbilitySysComp->AddLooseGameplayTags(GameplayTags);
-
-		if (bShouldReplicate)
-		{
-			AbilitySysComp->AddReplicatedLooseGameplayTags(GameplayTags);
-		}
+		AbilitySysComp->AddLooseGameplayTags(GameplayTags, 1, bShouldReplicate ? EGameplayTagReplicationState::CountToOwner : EGameplayTagReplicationState::None);
 
 		return true;
 	}
@@ -1328,17 +1360,63 @@ bool UAbilitySystemBlueprintLibrary::RemoveLooseGameplayTags(AActor* Actor, cons
 {
 	if (UAbilitySystemComponent* AbilitySysComp = GetAbilitySystemComponent(Actor))
 	{
-		AbilitySysComp->RemoveLooseGameplayTags(GameplayTags);
-
-		if (bShouldReplicate)
-		{
-			AbilitySysComp->RemoveReplicatedLooseGameplayTags(GameplayTags);
-		}
+		AbilitySysComp->RemoveLooseGameplayTags(GameplayTags, 1, bShouldReplicate ? EGameplayTagReplicationState::CountToOwner : EGameplayTagReplicationState::None);
 
 		return true;
 	}
 
 	return false;
+}
+
+bool UAbilitySystemBlueprintLibrary::AddGameplayTags(AActor* Actor, const FGameplayTagContainer& GameplayTags, EGameplayTagReplicationState ReplicationRule)
+{
+	if (UAbilitySystemComponent* AbilitySysComp = GetAbilitySystemComponent(Actor))
+	{
+		AbilitySysComp->AddLooseGameplayTags(GameplayTags, 1, ReplicationRule);
+
+		return true;
+	}
+
+	return false;
+}
+
+bool UAbilitySystemBlueprintLibrary::RemoveGameplayTags(AActor* Actor, const FGameplayTagContainer& GameplayTags, EGameplayTagReplicationState ReplicationRule)
+{
+	if (UAbilitySystemComponent* AbilitySysComp = GetAbilitySystemComponent(Actor))
+	{
+		AbilitySysComp->RemoveLooseGameplayTags(GameplayTags, 1, ReplicationRule);
+
+		return true;
+	}
+
+	return false;
+}
+
+const UGameplayEffect* UAbilitySystemBlueprintLibrary::GetGameplayEffectFromSpecHandle(FGameplayEffectSpecHandle Handle)
+{
+	return Handle.Data ? Handle.Data->Def.Get() : nullptr;
+}
+
+bool UAbilitySystemBlueprintLibrary::IsDurationGameplayEffectSpecHandle(FGameplayEffectSpecHandle Handle)
+{
+	if (Handle.Data && Handle.Data->Def)
+	{
+		return Handle.Data->Def->DurationPolicy != EGameplayEffectDurationType::Instant;
+	}
+
+	ABILITY_LOG(Warning, TEXT("IsDurationGameplayEffectSpecHandle called on invalid handle"));
+	return false;
+}
+
+EGameplayEffectDurationType UAbilitySystemBlueprintLibrary::GetDurationPolicyFromGameplayEffectSpecHandle(FGameplayEffectSpecHandle Handle)
+{
+	if (Handle.Data && Handle.Data->Def)
+	{
+		return Handle.Data->Def->DurationPolicy;
+	}
+
+	ABILITY_LOG(Warning, TEXT("GetDurationPolicyFromGameplayEffectSpecHandle called on invalid handle"));
+	return EGameplayEffectDurationType::Instant;
 }
 
 const UGameplayEffectUIData* UAbilitySystemBlueprintLibrary::GetGameplayEffectUIData(TSubclassOf<UGameplayEffect> EffectClass, TSubclassOf<UGameplayEffectUIData> DataType)
@@ -1457,6 +1535,68 @@ bool UAbilitySystemBlueprintLibrary::IsGameplayAbilityActive(const UGameplayAbil
 	}
 
 	return GameplayAbility->IsActive();
+}
+
+bool UAbilitySystemBlueprintLibrary::HasAnyAbilitiesByPredicate(
+	const UAbilitySystemComponent* AbilitySystemComponent, 
+	const TFunctionRef<bool(const UGameplayAbility& AbilityRef)> Predicate, 
+	bool bOnlyRunPredicateOnAbilityCDOs /*= false*/)
+{
+	if (AbilitySystemComponent == nullptr)
+	{
+		return false;
+	}
+
+	// Copy off the ActivatableAbilities for safety to avoid situations where the Predicate is affecting the list while iterating.
+	TArray<FGameplayAbilitySpec> ActivatableAbilitiesCopy = AbilitySystemComponent->GetActivatableAbilities();
+	for (const FGameplayAbilitySpec& Spec : ActivatableAbilitiesCopy)
+	{
+		if (Spec.Ability == nullptr)
+		{
+			continue;
+		}
+
+		TArray<UGameplayAbility*> AbilitiesToCheck;
+
+		if (!bOnlyRunPredicateOnAbilityCDOs && Spec.Ability->GetInstancingPolicy() != EGameplayAbilityInstancingPolicy::NonInstanced)
+		{
+			AbilitiesToCheck.Append(Spec.GetAbilityInstances());
+		}
+		else
+		{
+			AbilitiesToCheck.Add(Spec.Ability);
+		}
+
+		for (UGameplayAbility* AbilityToCheck : AbilitiesToCheck)
+		{
+			if (AbilityToCheck == nullptr)
+			{
+				continue;
+			}
+
+			const bool bPassesCondition = Predicate(*AbilityToCheck);
+			if (bPassesCondition)
+			{
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
+bool UAbilitySystemBlueprintLibrary::HasAnyAbilitiesWithAssetTag(const UAbilitySystemComponent* AbilitySystemComponent, FGameplayTag AssetTag)
+{
+	if (AbilitySystemComponent == nullptr)
+	{
+		return false;
+	}
+
+	constexpr bool bOnlyCheckAbilityCDO = true;
+	return HasAnyAbilitiesByPredicate(AbilitySystemComponent, [AssetTag](const UGameplayAbility& AbilityRef) -> bool
+	{
+		return AbilityRef.GetAssetTags().HasTag(AssetTag);
+	}, bOnlyCheckAbilityCDO);
 }
 
 bool UAbilitySystemBlueprintLibrary::EqualEqual_GameplayAbilitySpecHandle(const FGameplayAbilitySpecHandle& A, const FGameplayAbilitySpecHandle& B)

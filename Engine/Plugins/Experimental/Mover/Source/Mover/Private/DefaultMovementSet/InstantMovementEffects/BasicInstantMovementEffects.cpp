@@ -6,6 +6,7 @@
 #include "MoverComponent.h"
 #include "MoverDataModelTypes.h"
 #include "MoverSimulationTypes.h"
+#include "MoverSimulation.h"
 #include "DefaultMovementSet/Settings/CommonLegacyMovementSettings.h"
 #include "MoveLibrary/MovementUtils.h"
 #include "MoveLibrary/MoverBlackboard.h"
@@ -14,6 +15,8 @@
 // -------------------------------------------------------------------
 // FTeleportEffect
 // -------------------------------------------------------------------
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(BasicInstantMovementEffects)
 
 static int32 ShowTeleportDiffs = 0;
 static float ShowTeleportDiffsLifetimeSecs = 3.0f;
@@ -34,46 +37,64 @@ FTeleportEffect::FTeleportEffect()
 
 bool FTeleportEffect::ApplyMovementEffect(FApplyMovementEffectParams& ApplyEffectParams, FMoverSyncState& OutputState)
 {
-	const FRotator Rotation = bUseActorRotation ? ApplyEffectParams.UpdatedComponent->GetComponentRotation() : TargetRotation;
+	USceneComponent* UpdatedComponent = ApplyEffectParams.UpdatedComponent;
+	const FRotator FinalTargetRotation = bUseActorRotation ? UpdatedComponent->GetComponentRotation() : TargetRotation;
 	
-	if (ApplyEffectParams.UpdatedComponent->GetOwner()->TeleportTo(TargetLocation, Rotation))
+	const FVector PreviousLocation = UpdatedComponent->GetComponentLocation();
+	const FQuat PreviousRotation = UpdatedComponent->GetComponentQuat();
+	AActor* OwnerActor = UpdatedComponent->GetOwner();
+
+	if (OwnerActor->TeleportTo(TargetLocation, FinalTargetRotation))
 	{
+		const FVector UpdatedLocation = UpdatedComponent->GetComponentLocation();
+#if !defined(BUILD_SHIPPING) || !BUILD_SHIPPING
 		if (ShowTeleportDiffs)
 		{
-			const AActor* OwnerActor = ApplyEffectParams.UpdatedComponent->GetOwner();
-
-			if (!(ApplyEffectParams.UpdatedComponent->GetComponentLocation() - TargetLocation).IsNearlyZero())	// if it was adjusted, show the original error
+			if (!(UpdatedLocation - TargetLocation).IsNearlyZero())	// if it was adjusted, show the original error
 			{
 				DrawDebugCapsule(OwnerActor->GetWorld(), TargetLocation, OwnerActor->GetSimpleCollisionHalfHeight(), OwnerActor->GetSimpleCollisionRadius(), FQuat::Identity, FColor::Red, false, ShowTeleportDiffsLifetimeSecs);
 			}
-
-			DrawDebugCapsule(OwnerActor->GetWorld(), ApplyEffectParams.UpdatedComponent->GetComponentLocation(), OwnerActor->GetSimpleCollisionHalfHeight(), OwnerActor->GetSimpleCollisionRadius(), FQuat::Identity, FColor(100, 100, 255), false, ShowTeleportDiffsLifetimeSecs);
+			DrawDebugCapsule(OwnerActor->GetWorld(), UpdatedLocation, OwnerActor->GetSimpleCollisionHalfHeight(), OwnerActor->GetSimpleCollisionRadius(), FQuat::Identity, FColor(100, 100, 255), false, ShowTeleportDiffsLifetimeSecs);
 		}
+#endif // !defined(BUILD_SHIPPING) || !BUILD_SHIPPING
 
 		FMoverDefaultSyncState& OutputSyncState = OutputState.SyncStateCollection.FindOrAddMutableDataByType<FMoverDefaultSyncState>();
+		OutputSyncState.SetTransforms_WorldSpace(UpdatedLocation,
+													UpdatedComponent->GetComponentRotation(),
+													OutputSyncState.GetVelocity_WorldSpace(),
+													OutputSyncState.GetAngularVelocityDegrees_WorldSpace(),
+													nullptr ); // no movement base
 		
-		if (const FMoverDefaultSyncState* StartingSyncState = ApplyEffectParams.StartState->SyncState.SyncStateCollection.FindDataByType<FMoverDefaultSyncState>())
+		// TODO: instead of invalidating it, consider checking for a floor. Possibly a dynamic base?
+		if (UMoverBlackboard* SimBlackboard = ApplyEffectParams.MoverComp->GetSimBlackboard_Mutable())
 		{
-			OutputSyncState.SetTransforms_WorldSpace( ApplyEffectParams.UpdatedComponent->GetComponentLocation(),
-													  ApplyEffectParams.UpdatedComponent->GetComponentRotation(),
-													  OutputSyncState.GetVelocity_WorldSpace(),
-													  nullptr ); // no movement base
-		
-			// TODO: instead of invalidating it, consider checking for a floor. Possibly a dynamic base?
-			if (UMoverBlackboard* SimBlackboard = ApplyEffectParams.MoverComp->GetSimBlackboard_Mutable())
-			{
-				SimBlackboard->Invalidate(CommonBlackboard::LastFloorResult);
-				SimBlackboard->Invalidate(CommonBlackboard::LastFoundDynamicMovementBase);
-			}
-
-			return true;
+			SimBlackboard->Invalidate(CommonBlackboard::LastFloorResult);
+			SimBlackboard->Invalidate(CommonBlackboard::LastFoundDynamicMovementBase);
 		}
+
+		ApplyEffectParams.OutputEvents.Add(MakeShared<FTeleportSucceededEventData>(ApplyEffectParams.TimeStep->BaseSimTimeMs, PreviousLocation, PreviousRotation, TargetLocation, FQuat(FinalTargetRotation)));
+
+		return true;
 	}
 
+#if !defined(BUILD_SHIPPING) || !BUILD_SHIPPING
 	if (ShowTeleportDiffs)
 	{
-		const AActor* OwnerActor = ApplyEffectParams.UpdatedComponent->GetOwner();
 		DrawDebugCapsule(OwnerActor->GetWorld(), TargetLocation, OwnerActor->GetSimpleCollisionHalfHeight(), OwnerActor->GetSimpleCollisionRadius(), FQuat::Identity, FColor::Red, false, ShowTeleportDiffsLifetimeSecs);
+	}
+#endif // !defined(BUILD_SHIPPING) || !BUILD_SHIPPING
+
+	ApplyEffectParams.OutputEvents.Add(MakeShared<FTeleportFailedEventData>(ApplyEffectParams.TimeStep->BaseSimTimeMs, PreviousLocation, PreviousRotation, TargetLocation, FQuat(FinalTargetRotation), ETeleportFailureReason::Reason_NotAvailable));
+
+	return false;
+}
+
+bool FTeleportEffect::ApplyMovementEffect_Async(FApplyMovementEffectParams_Async& ApplyEffectParams, FMoverSyncState& OutputState)
+{
+	if (ApplyEffectParams.Simulation)
+	{
+		ApplyEffectParams.Simulation->AttemptTeleport(*ApplyEffectParams.TimeStep, FTransform(TargetRotation, TargetLocation), bUseActorRotation, OutputState);
+		return true;
 	}
 
 	return false;
@@ -105,7 +126,7 @@ UScriptStruct* FTeleportEffect::GetScriptStruct() const
 
 FString FTeleportEffect::ToSimpleString() const
 {
-	return FString::Printf(TEXT("Teleport"));
+	return bUseActorRotation ? FString::Printf(TEXT("Teleport to %s (bUseActorRotation = True)"), *TargetLocation.ToString()) : FString::Printf(TEXT("Teleport to %s, %s (bUseActorRotation = False)"), *TargetLocation.ToString(), *FRotator(TargetRotation).ToString());
 }
 
 void FTeleportEffect::AddReferencedObjects(FReferenceCollector& Collector)
@@ -144,6 +165,7 @@ bool FAsyncTeleportEffect::ApplyMovementEffect(FApplyMovementEffectParams& Apply
 			OutputSyncState.SetTransforms_WorldSpace(TeleportLocation,
 				TeleportRotation,
 				OutputSyncState.GetVelocity_WorldSpace(),
+				OutputSyncState.GetAngularVelocityDegrees_WorldSpace(),
 				nullptr); // no movement base
 
 			// TODO: instead of invalidating it, consider checking for a floor. Possibly a dynamic base?
@@ -221,6 +243,7 @@ bool FJumpImpulseEffect::ApplyMovementEffect(FApplyMovementEffectParams& ApplyEf
 		OutputSyncState.SetTransforms_WorldSpace( ApplyEffectParams.UpdatedComponent->GetComponentLocation(),
 												  ApplyEffectParams.UpdatedComponent->GetComponentRotation(),
 												  FinalVelocity,
+												  FVector::ZeroVector,
 												  MovementBaseInfo.MovementBase.Get(),
 												  MovementBaseInfo.BoneName);
 		
@@ -295,6 +318,7 @@ bool FApplyVelocityEffect::ApplyMovementEffect(FApplyMovementEffectParams& Apply
 	OutputSyncState.SetTransforms_WorldSpace( ApplyEffectParams.UpdatedComponent->GetComponentLocation(),
 											  ApplyEffectParams.UpdatedComponent->GetComponentRotation(),
 											  Velocity,
+											  FVector::ZeroVector,
 											  MovementBaseInfo.MovementBase.Get(),
 											  MovementBaseInfo.BoneName);
 

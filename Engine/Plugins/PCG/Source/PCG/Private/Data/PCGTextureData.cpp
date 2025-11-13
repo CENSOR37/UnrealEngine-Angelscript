@@ -17,6 +17,9 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGTextureData)
 
+PCG_DEFINE_TYPE_INFO(FPCGDataTypeInfoBaseTexture2D, UPCGBaseTextureData)
+PCG_DEFINE_TYPE_INFO(FPCGDataTypeInfoTexture2D, UPCGTextureData)
+
 namespace PCGTextureSamplingHelpers
 {
 	static int32 GTriggerReadbackCaptureDispatches = 0;
@@ -560,6 +563,7 @@ void UPCGTextureData::InitializeInternal(UTexture* InTexture, uint32 InTextureIn
 		{
 			// Duplicate texture and change access flags (editor only). This duplicate texture will be used by the normal logic below.
 			FObjectDuplicationParameters DuplicationParams(Texture2D, /*Outer=*/this);
+			DuplicationParams.FlagMask = GetFlags() & ~(RF_Standalone | RF_Public);
 			DuplicateTexture = CastChecked<UTexture2D>(StaticDuplicateObjectEx(DuplicationParams));
 		}
 
@@ -1011,7 +1015,7 @@ TOptional<bool> UPCGTextureData::InitializeGPUTextureFromCPU()
 
 	bool bBulkDataAccessed = false;
 
-	if (const uint8_t* BulkData = reinterpret_cast<const uint8_t*>(PlatformData->Mips[0].BulkData.LockReadOnly()))
+	if (const uint8_t* BulkData = reinterpret_cast<const uint8_t*>(PlatformData->Mips.IsEmpty() ? nullptr : PlatformData->Mips[0].BulkData.LockReadOnly()))
 	{
 		bBulkDataAccessed = true;
 
@@ -1025,13 +1029,13 @@ TOptional<bool> UPCGTextureData::InitializeGPUTextureFromCPU()
 		{
 			ColorData[D] = FormattedImageData[D].ReinterpretAsLinear();
 		}
+
+		PlatformData->Mips[0].BulkData.Unlock();
 	}
 	else
 	{
 		UE_LOG(LogPCG, Error, TEXT("PCGTextureData unable to get bulk data from '%s'."), *Texture->GetFName().ToString());
 	}
-
-	PlatformData->Mips[0].BulkData.Unlock();
 
 	return bBulkDataAccessed;
 }

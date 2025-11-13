@@ -2,10 +2,16 @@
 
 #pragma once
 
-#include "StructUtils/PropertyBag.h"
+#include "Containers/ArrayView.h"
+#include "Misc/Guid.h"
 
 class UBaseCameraObject;
+class UCameraAsset;
+class UObject;
 struct FCameraObjectInterfaceParameterDefinition;
+struct FInstancedOverridablePropertyBag;
+struct FInstancedPropertyBag;
+struct FPropertyBagPropertyDesc;
 
 namespace UE::Cameras
 {
@@ -44,21 +50,26 @@ public:
 
 	/** Sets overriden values of interface parameters in the given variable and context data tables. */
 	void ApplyParameterOverrides(
-			const UBaseCameraObject* CameraObject,
-			const FInstancedPropertyBag& ParameterOverrides,
-			const TSet<FGuid>& OverridenParameterGuids,
-			const TSet<FGuid>& AnimatedParameterGuids,
-			FCameraVariableTable* OutVariableTable,
-			FCameraContextDataTable* OutContextDataTable,
-			bool bDrivenOverridesOnly);
+			const UObject* CameraObject,
+			TConstArrayView<FCameraObjectInterfaceParameterDefinition> ParameterDefinitions,
+			const FInstancedOverridablePropertyBag& ParameterOverrides,
+			bool bDrivenOnly);
 
-	/** Sets a given override value for an interface parameter. */
+	/** Sets overriden values of interface parameters in the given variable and context data tables. */
+	void ApplyParameterOverrides(
+			const UObject* CameraObject,
+			TConstArrayView<FCameraObjectInterfaceParameterDefinition> ParameterDefinitions,
+			const FInstancedOverridablePropertyBag& ParameterOverrides,
+			const FInstancedPropertyBag& CachedParameterOverrides);
+
+private:
+
 	void ApplyParameterOverride(
-			const UBaseCameraObject* CameraObject,
+			const UObject* CameraObject,
 			const FCameraObjectInterfaceParameterDefinition& ParameterDefinition,
-			const FInstancedPropertyBag& PropertyBag,
+			const FInstancedOverridablePropertyBag& PropertyBag,
 			const FPropertyBagPropertyDesc& PropertyBagPropertyDesc,
-			bool bDrivenOverridesOnly);
+			bool bDrivenOnly);
 
 private:
 

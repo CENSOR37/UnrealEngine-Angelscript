@@ -30,6 +30,7 @@
 #include "GraphEditorActions.h"
 #include "GraphEditorDragDropAction.h"
 #include "GraphEditorSettings.h"
+#include "GraphEditorSnapping/NodeSnappingManager.h"
 #include "HAL/PlatformCrt.h"
 #include "Input/DragAndDrop.h"
 #include "InputCoreTypes.h"
@@ -130,6 +131,7 @@ void SGraphPanel::Construct( const SGraphPanel::FArguments& InArgs )
 	MyRegisteredGraphChangedDelegateHandle = this->GraphObj->AddOnGraphChangedHandler(MyRegisteredGraphChangedDelegate);
 	
 	ShowGraphStateOverlay = InArgs._ShowGraphStateOverlay;
+	AllowConnectionSlicing = InArgs._AllowConnectionSlicing;
 
 	SavedMousePosForOnPaintEventLocalSpace = FVector2f::ZeroVector;
 	PreviousFrameSavedMousePosForSplineOverlap = FVector2f::ZeroVector;
@@ -138,6 +140,11 @@ void SGraphPanel::Construct( const SGraphPanel::FArguments& InArgs )
 	
 	bHasCustomPrepass = true;
 	bCheckNodeGraphObjValidity = false;
+
+	if(FNodeSnappingManager::IsNodeSnappingEnabled())
+	{
+		NodeSnappingManager = MakePimpl<FNodeSnappingManager>(StaticCastSharedRef<SGraphPanel>(AsShared()));
+	}
 }
 
 SGraphPanel::~SGraphPanel()
@@ -353,15 +360,14 @@ int32 SGraphPanel::OnPaint( const FPaintArgs& Args, const FGeometry& AllottedGeo
 				// Draw the node's shadow.
 				if (bDrawShadowsThisFrame || bSelected)
 				{
-					const FSlateBrush* ShadowBrush = ChildNode->GetShadowBrush(bSelected);
-					FSlateDrawElement::MakeBox(
-						OutDrawElements,
-						ShadowLayerId,
-						CurWidget.Geometry.ToInflatedPaintGeometry(NodeShadowSize),
-						ShadowBrush,
-						ESlateDrawEffect::None,
+					// draw drop shadow on connected pins:
+					ChildNode->DrawChildrenNodeShadow(
+						*SelectionToVisualize,
+						/*FSlateWindowElementList& */OutDrawElements, 
+						NodeShadowsLayerId,
+						CurWidget.Geometry,
 						FLinearColor(1.0f, 1.0f, 1.0f, Alpha)
-						);
+					);
 				}
 
 				// Draw the comments and information popups for this node, if it has any.
@@ -487,24 +493,40 @@ int32 SGraphPanel::OnPaint( const FPaintArgs& Args, const FGeometry& AllottedGeo
 		}
 
 		const bool bUseDrawStateCaching = ConnectionDrawingPolicy->UseDrawStateCaching();
-		
-		TArray<TSharedPtr<SGraphPin>> OverridePins;
-		for (const FGraphPinHandle& Handle : PreviewConnectorFromPins)
-		{
-			TSharedPtr<SGraphPin> Pin = Handle.FindInGraphPanel(*this);
-			if (Pin.IsValid() && Pin->GetPinObj())
-			{
-				OverridePins.Add(Pin);
-			}
-		}
-		ConnectionDrawingPolicy->SetHoveredPins(CurrentHoveredPins, OverridePins, TimeWhenMouseEnteredPin);
-		ConnectionDrawingPolicy->SetMarkedPin(MarkedPin);
-		ConnectionDrawingPolicy->SetMousePosition(AllottedGeometry.LocalToAbsolute(SavedMousePosForOnPaintEventLocalSpace));
 
-		if (IsRelinkingConnection())
+		// Even if we're now in 'slice mode', you need to keep holding the modifiers to actually commit the slice,
+		// to basically allow letting go of the modifiers to 'abort' your slice early instead of needing to undo it
+		const bool bShouldPreviewSliceLine = CurrentSlice.IsSet() && FSlateApplication::Get().GetModifierKeys().IsAltDown();
+
+		// Tell the connection policy about the slice line before we draw any connections so it will do intersection tests
+		if (bShouldPreviewSliceLine)
 		{
-			ConnectionDrawingPolicy->SetRelinkConnections(RelinkConnections);
-			ConnectionDrawingPolicy->SetSelectedNodes(GetSelectedGraphNodes());
+			FMarqueeRect AbsoluteLine = FMarqueeRect(AllottedGeometry.LocalToAbsolute(GraphCoordToPanelCoord(CurrentSlice->Line.StartPoint)));
+            AbsoluteLine.UpdateEndPoint(AllottedGeometry.LocalToAbsolute(GraphCoordToPanelCoord(CurrentSlice->Line.EndPoint)));
+            ConnectionDrawingPolicy->SetSliceLine(AbsoluteLine);
+		}
+		else
+		{
+			TArray<TSharedPtr<SGraphPin>> OverridePins;
+			for (const FGraphPinHandle& Handle : PreviewConnectorFromPins)
+			{
+				TSharedPtr<SGraphPin> Pin = Handle.FindInGraphPanel(*this);
+				if (Pin.IsValid() && Pin->GetPinObj())
+				{
+					OverridePins.Add(Pin);
+				}
+			}
+
+			ConnectionDrawingPolicy->SetHoveredPins(CurrentHoveredPins, OverridePins, TimeWhenMouseEnteredPin);
+			ConnectionDrawingPolicy->SetMarkedPin(MarkedPin);
+			
+			ConnectionDrawingPolicy->SetMousePosition(AllottedGeometry.LocalToAbsolute(SavedMousePosForOnPaintEventLocalSpace));
+
+			if (IsRelinkingConnection())
+			{
+				ConnectionDrawingPolicy->SetRelinkConnections(RelinkConnections);
+				ConnectionDrawingPolicy->SetSelectedNodes(GetSelectedGraphNodes());
+			}
 		}
 
 		// Get the set of pins for all children and synthesize geometry for culled out pins so lines can be drawn to them.
@@ -540,7 +562,9 @@ int32 SGraphPanel::OnPaint( const FPaintArgs& Args, const FGeometry& AllottedGeo
 			}
 			else
 			{
-				ChildNode->GetPins(VisiblePins);
+				// if node snapping is enabled only unspapped pins will have their connections 
+				// drawn, else this will be all visible pins:
+				ChildNode->GetPinsToDraw(VisiblePins);
 			}
 		}
 
@@ -625,9 +649,15 @@ int32 SGraphPanel::OnPaint( const FPaintArgs& Args, const FGeometry& AllottedGeo
 			// Update the spline hover state
 			if (const_cast<SGraphPanel*>(this)->OnSplineHoverStateChanged(OverlapData))
 			{
-				
 				// if hover state changed, we update the tooltip text based on the connection drawing policy
 				const_cast<SGraphPanel*>(this)->SetToolTip(ConnectionDrawingPolicy->GetConnectionToolTip(*this, OverlapData));
+			}
+
+			// After drawing all connections, we can draw the slice line on top of them
+			if (bShouldPreviewSliceLine && ConnectionDrawingPolicy->DrawSliceLine())
+			{
+				// Take ownership of the intersected connections to save a copy, since we're about to delete the drawing policy
+				const_cast<SGraphPanel*>(this)->CurrentSlice->ConnectionsIntersectingSliceLine = MoveTemp(ConnectionDrawingPolicy->ConnectionsIntersectingSliceLine);
 			}
 		}
 
@@ -963,16 +993,35 @@ FReply SGraphPanel::OnMouseButtonDown(const FGeometry& MyGeometry, const FPointe
 {
 	const bool bIsControlDown = MouseEvent.IsControlDown();
 	const bool bIsAltDown = MouseEvent.IsAltDown();
-	if ((MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton) && (bIsAltDown || bIsControlDown))
+	
+	if (MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton && (bIsAltDown || bIsControlDown))
 	{
-		// Intercept alt-left clicking on the hovered spline for targeted break link
-		UEdGraphPin* Pin1;
-		UEdGraphPin* Pin2;
-		if (bIsAltDown && PreviousFrameSplineOverlap.GetPins(*this, Pin1, Pin2))
+		if (bIsAltDown)
 		{
-			const UEdGraphSchema* Schema = GraphObj->GetSchema();
-			Schema->BreakSinglePinLink(Pin1, Pin2);
-			return FReply::Handled();
+			// If we allow slicing, we want to defer break links to OnMouseButtonUp so we can tell if the mouse was dragged to slice or if we want a normal
+			if (AllowConnectionSlicing.Get())
+			{
+				LastClickSplineOverlap = PreviousFrameSplineOverlap;
+				// Don't allow starting a slice while hovering a node, or for read-only graphs
+				if (!NodeUnderMousePtr.IsValid() && IsGraphEditable() && !DisplayAsReadOnly.Get())
+				{
+					const FVector2f GraphMousePos = PanelCoordToGraphCoord( MyGeometry.AbsoluteToLocal( MouseEvent.GetScreenSpacePosition() ) );
+					CurrentSlice = FConnectionSlice(GraphMousePos);
+					return FReply::Handled().CaptureMouse(SharedThis(this));
+				}
+			}
+			// If we don't allow slicing, run default pin break behavior (executes on mouse down instead of mouse up)
+			else
+			{
+				UEdGraphPin* Pin1;
+				UEdGraphPin* Pin2;
+				if (PreviousFrameSplineOverlap.GetPins(*this, Pin1, Pin2))
+				{
+					const UEdGraphSchema* Schema = GraphObj->GetSchema();
+					Schema->BreakSinglePinLink(Pin1, Pin2);
+					return FReply::Handled();
+				}
+			}
 		}
 		else if (SGraphPin* BestPinFromHoveredSpline = GetBestPinFromHoveredSpline())
 		{
@@ -1050,6 +1099,44 @@ TArray<UEdGraphNode*> SGraphPanel::GetSelectedGraphNodes() const
 
 FReply SGraphPanel::OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
+	const bool bIsAltDown = MouseEvent.IsAltDown();
+	if (CurrentSlice && MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton && bIsAltDown)
+	{
+		if (bInSlicingMode)
+		{
+			ensure(HasMouseCapture());
+			const FScopedTransaction SliceTransaction(NSLOCTEXT("GraphEditor", "SliceConnectionsAction", "Slice Connections"));
+		
+			const UEdGraphSchema* Schema = GraphObj->GetSchema();
+		
+			for (const TPair<FEdGraphPinReference, FEdGraphPinReference>& ConnectionPair : CurrentSlice->ConnectionsIntersectingSliceLine)
+			{
+				UEdGraphPin* Pin1 = ConnectionPair.Key.Get();
+				UEdGraphPin* Pin2 = ConnectionPair.Value.Get();
+			
+				if (Pin1 && Pin2)
+				{
+					Schema->BreakSinglePinLink(Pin1, Pin2);
+				}
+			}
+
+			CurrentSlice.Reset();
+            bInSlicingMode = false;
+			return FReply::Handled().ReleaseMouseCapture();
+		}
+
+		// Intercept alt-left clicking on the hovered spline for targeted break link
+		UEdGraphPin* Pin1;
+		UEdGraphPin* Pin2;
+		if (LastClickSplineOverlap.GetPins(*this, Pin1, Pin2))
+		{
+			const UEdGraphSchema* Schema = GraphObj->GetSchema();
+			Schema->BreakSinglePinLink(Pin1, Pin2);
+			CurrentSlice.Reset();
+			return FReply::Handled().ReleaseMouseCapture();
+		}
+	}
+	
 	if (!NodeUnderMousePtr.IsValid() && !Marquee.IsValid() && (MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton) && (MouseEvent.IsShiftDown()))
 	{
 		if (SGraphPin* BestPinFromHoveredSpline = GetBestPinFromHoveredSpline())
@@ -1093,7 +1180,7 @@ void SGraphPanel::GetAllPins(TSet< TSharedRef<SWidget> >& AllPins)
 	for (int32 ChildIndex = 0; ChildIndex < Children.Num(); ++ChildIndex)
 	{
 		TSharedRef<SGraphNode> ChildNode = StaticCastSharedRef<SGraphNode>(Children[ChildIndex]);
-		ChildNode->GetPins(AllPins);
+		ChildNode->GetPinsIncludingSnappedChildren(AllPins);
 	}
 }
 
@@ -1147,10 +1234,22 @@ TSharedPtr<SWidget> SGraphPanel::OnSummonContextMenu(const FGeometry& MyGeometry
 	TSharedPtr<SGraphNode> NodeUnderMouse = GetGraphNodeUnderMouse(MyGeometry, MouseEvent);
 	UEdGraphPin* PinUnderCursor = GetPinUnderMouse(MyGeometry, MouseEvent, NodeUnderMouse);
 	UEdGraphNode* EdNodeUnderMouse = NodeUnderMouse.IsValid() ? NodeUnderMouse->GetNodeObj() : nullptr;
-	TArray<UEdGraphPin*> NoSourcePins;
+	TArray<UEdGraphPin*> SourcePins;
+
+	if(!EdNodeUnderMouse && !PinUnderCursor)
+	{
+		// if there's a wire under the mouse, use its begin and end pins as the source pins:
+		UEdGraphPin* Pin1;
+		UEdGraphPin* Pin2;
+		if (PreviousFrameSplineOverlap.GetPins(*this, Pin1, Pin2))
+		{
+			SourcePins.Add(Pin1);
+			SourcePins.Add(Pin2);
+		}
+	}
 
 	const FVector2f NodeAddPosition = PanelCoordToGraphCoord(MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition()));
-	return SummonContextMenu(MouseEvent.GetScreenSpacePosition(), NodeAddPosition, EdNodeUnderMouse, PinUnderCursor, NoSourcePins);
+	return SummonContextMenu(MouseEvent.GetScreenSpacePosition(), NodeAddPosition, EdNodeUnderMouse, PinUnderCursor, SourcePins);
 }
 
 
@@ -1223,6 +1322,31 @@ FReply SGraphPanel::OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent
 		//@TODO: Should we do this or just rely on the next OnPaint?
 		// Our frame-latent approximation is going to be totally junk if the mouse is moving quickly
 		OnSplineHoverStateChanged(FGraphSplineOverlapResult());
+	}
+	
+	if(NodeSnappingManager && NodeSnappingManager->IsDragging())
+	{
+		NodeSnappingManager->UpdateDrag(MyGeometry, MouseEvent);
+		return FReply::Handled();
+	}
+
+	// Keep updating the slice line as long as the mouse button is held, regardless of whether still holding the modifier keys
+	// Also consume the mouse move since we don't really want other graph behaviour happening while slicing
+	if (CurrentSlice)
+	{
+		if (this->HasMouseCapture())
+		{
+			const FVector2f GraphMousePos = PanelCoordToGraphCoord(MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition()));
+			CurrentSlice->Line.UpdateEndPoint(GraphMousePos);
+			if (!CurrentSlice->Line.GetSize().IsNearlyZero())
+			{
+				bInSlicingMode = true;
+			}
+			return FReply::Handled();
+		}
+
+		// If we somehow lost mouse capture (eg. window was deactivated) then we should cancel the slice
+		CurrentSlice.Reset();
 	}
 
 	return SNodePanel::OnMouseMove(MyGeometry, MouseEvent);
@@ -1306,18 +1430,9 @@ FReply SGraphPanel::OnDragOver( const FGeometry& MyGeometry, const FDragDropEven
 			if (AssetOp->HasAssets())
 			{
 				const TArray<FAssetData>& HoveredAssetData = AssetOp->GetAssets();
-				FText AssetReferenceFilterFailureReason;
-				if (PassesAssetReferenceFilter(HoveredAssetData, &AssetReferenceFilterFailureReason))
-				{
-					FString TooltipTextString;
-					GraphObj->GetSchema()->GetAssetsGraphHoverMessage(HoveredAssetData, GraphObj, /*out*/ TooltipTextString, /*out*/ bOkIcon);
-					TooltipText = FText::FromString(TooltipTextString);
-				}
-				else
-				{
-					TooltipText = AssetReferenceFilterFailureReason;
-					bOkIcon = false;
-				}
+				FString TooltipTextString;
+				GraphObj->GetSchema()->GetAssetsGraphHoverMessage(HoveredAssetData, GraphObj, /*out*/ TooltipTextString, /*out*/ bOkIcon);
+				TooltipText = FText::FromString(TooltipTextString);
 			}
 			const FSlateBrush* TooltipIcon = bOkIcon ? FAppStyle::GetBrush(TEXT("Graph.ConnectorFeedback.OK")) : FAppStyle::GetBrush(TEXT("Graph.ConnectorFeedback.Error"));
 			AssetOp->SetToolTip(TooltipText, TooltipIcon);
@@ -1381,10 +1496,7 @@ FReply SGraphPanel::OnDrop( const FGeometry& MyGeometry, const FDragDropEvent& D
 
 			if ( DroppedAssetData.Num() > 0 )
 			{
-				if (PassesAssetReferenceFilter(DroppedAssetData))
-				{
-					GraphObj->GetSchema()->DroppedAssetsOnGraph( DroppedAssetData, NodeAddPosition, GraphObj );
-				}
+				GraphObj->GetSchema()->DroppedAssetsOnGraph(DroppedAssetData, NodeAddPosition, GraphObj);
 				return FReply::Handled();
 			}
 		}
@@ -1393,55 +1505,40 @@ FReply SGraphPanel::OnDrop( const FGeometry& MyGeometry, const FDragDropEvent& D
 	}
 }
 
-bool SGraphPanel::PassesAssetReferenceFilter(const TArray<FAssetData>& ReferencedAssets, FText* OutFailureReason) const
-{
-	if (GEditor)
-	{
-		FAssetReferenceFilterContext AssetReferenceFilterContext;
-		UObject* GraphOuter = GraphObj ? GraphObj->GetOuter() : nullptr;
-		if (GraphOuter)
-		{
-			AssetReferenceFilterContext.AddReferencingAsset(FAssetData(GraphOuter));
-		}
-		TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = GEditor->MakeAssetReferenceFilter(AssetReferenceFilterContext);
-		if (AssetReferenceFilter.IsValid())
-		{
-			for (const FAssetData& Asset : ReferencedAssets)
-			{
-				if (!AssetReferenceFilter->PassesFilter(Asset, OutFailureReason))
-				{
-					return false;
-				}
-			}
-		}
-	}
-
-	return true;
-}
-
 TSharedPtr<SGraphNode> SGraphPanel::GetGraphNodeUnderMouse(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
-	TSharedPtr<SGraphNode> GraphNode;
 	FArrangedChildren ArrangedNodes(EVisibility::Visible);
 	this->ArrangeChildrenForContextMenuSummon(MyGeometry, ArrangedNodes);
-	const int32 HoveredNodeIndex = SWidget::FindChildUnderMouse(ArrangedNodes, MouseEvent);
-	if (HoveredNodeIndex != INDEX_NONE)
+	FArrangedGraphNode ArrangedWidget = {};
+	if (FNodeSnappingManager* SnapManager = GetSnappingManager())
 	{
-		const FArrangedWidget& HoveredNode = ArrangedNodes[HoveredNodeIndex];
-		GraphNode = StaticCastSharedRef<SGraphNode>(HoveredNode.Widget);
-		TSharedPtr<SGraphNode> GraphSubNode = GraphNode->GetNodeUnderMouse(HoveredNode.Geometry, MouseEvent);
-		GraphNode = GraphSubNode.IsValid() ? GraphSubNode.ToSharedRef() : GraphNode;
-
+		ArrangedWidget = SnapManager->GetGraphNodeUnderMouse(MyGeometry, MouseEvent);
+	}
+	else
+	{
+		const int32 HoveredNodeIndex = SWidget::FindChildUnderMouse(ArrangedNodes, MouseEvent);
+		if (HoveredNodeIndex != INDEX_NONE)
+		{
+			const FArrangedWidget& HoveredNode = ArrangedNodes[HoveredNodeIndex];
+			ArrangedWidget.Geometry = HoveredNode.Geometry;
+			ArrangedWidget.Widget = StaticCastSharedRef<SGraphNode>(HoveredNode.Widget);
+		}
+	}
+	
+	if (ArrangedWidget.Widget)
+	{
 		// Selection should switch to this code if it isn't already selected.
 		// When multiple nodes are selected, we do nothing, provided that the
 		// node for which the context menu is being created is in the selection set.
-		if (!SelectionManager.IsNodeSelected(GraphNode->GetObjectBeingDisplayed()))
+		TSharedPtr<SGraphNode> GraphSubNode = ArrangedWidget.Widget->GetNodeUnderMouse(ArrangedWidget.Geometry, MouseEvent);
+		ArrangedWidget.Widget = GraphSubNode.IsValid() ? GraphSubNode.ToSharedRef() : ArrangedWidget.Widget;
+		if (!SelectionManager.IsNodeSelected(ArrangedWidget.Widget->GetObjectBeingDisplayed()))
 		{
-			SelectionManager.SelectSingleNode(GraphNode->GetObjectBeingDisplayed());
+			SelectionManager.SelectSingleNode(ArrangedWidget.Widget->GetObjectBeingDisplayed());
 		}
 	}
 
-	return GraphNode;
+	return ArrangedWidget.Widget;
 }
 
 UEdGraphPin* SGraphPanel::GetPinUnderMouse(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent, TSharedPtr<SGraphNode> GraphNode) const
@@ -2221,6 +2318,11 @@ void SGraphPanel::AddNode(UEdGraphNode* Node, AddNodeBehavior Behavior)
 
 void SGraphPanel::RemoveNode(const UEdGraphNode* Node)
 {
+	if(NodeSnappingManager)
+	{
+		NodeSnappingManager->RemoveNode(Node);
+	}
+
 	for (int32 Iter = 0; Iter != Children.Num(); ++Iter)
 	{
 		TSharedRef<SGraphNode> Child = GetChild(Iter);
@@ -2341,6 +2443,11 @@ void SGraphPanel::Update()
 	else
 	{
 		RemoveAllNodes();
+	}
+
+	if(NodeSnappingManager)
+	{
+		NodeSnappingManager->HandleGraphChanged();
 	}
 
 	// Clean out set of added nodes
@@ -2678,4 +2785,9 @@ EActiveTimerReturnType SGraphPanel::InvalidatePerTick(double InCurrentTime, floa
 void SGraphPanel::SetNodeFactory(const TSharedRef<class FGraphNodeFactory>& NewNodeFactory)
 {
 	NodeFactory = NewNodeFactory;
+}
+
+bool SGraphPanel::IsSnappingEnabled()
+{
+	return FNodeSnappingManager::IsNodeSnappingEnabled();
 }

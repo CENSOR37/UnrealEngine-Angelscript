@@ -2,7 +2,7 @@
 
 #include "AssetTypeActions/AssetTypeActions_MediaProfile.h"
 
-#include "AssetEditor/MediaProfileEditorToolkit.h"
+#include "AssetEditor/MediaProfileEditor.h"
 #include "Profile/MediaProfile.h"
 
 #define LOCTEXT_NAMESPACE "MediaProfileEditor"
@@ -23,7 +23,7 @@ void FAssetTypeActions_MediaProfile::OpenAssetEditor(const TArray<UObject*>& InO
 	{
 		if (UMediaProfile* Asset = Cast<UMediaProfile>(Obj))
 		{
-			FMediaProfileEditorToolkit::CreateEditor(EToolkitMode::Standalone, EditWithinLevelEditor, Asset);
+			FMediaProfileEditor::CreateMediaProfileEditor(EToolkitMode::Standalone, EditWithinLevelEditor, Asset);
 		}
 	}
 }

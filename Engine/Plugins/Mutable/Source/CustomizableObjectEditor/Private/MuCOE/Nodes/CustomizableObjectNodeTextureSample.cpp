@@ -5,6 +5,8 @@
 #include "MuCO/CustomizableObjectCustomVersion.h"
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeTextureSample)
+
 class UCustomizableObjectNodeRemapPins;
 struct FPropertyChangedEvent;
 
@@ -27,7 +29,7 @@ void UCustomizableObjectNodeTextureSample::AllocateDefaultPins(UCustomizableObje
 	
 	// Inputs
 	
-	UEdGraphPin* TexturePin = CustomCreatePinSimple(EGPD_Input, UEdGraphSchema_CustomizableObject::PC_Image);
+	UEdGraphPin* TexturePin = CustomCreatePinSimple(EGPD_Input, UEdGraphSchema_CustomizableObject::PC_Texture);
 	TexturePin->bDefaultValueIsIgnored = true;
 
 	UEdGraphPin* XPin = CustomCreatePin(EGPD_Input, UEdGraphSchema_CustomizableObject::PC_Float,  FName(TEXT("X")));

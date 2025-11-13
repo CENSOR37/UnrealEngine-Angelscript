@@ -26,12 +26,12 @@ class UNetConnection;
 class UNetDriver;
 class AActor;
 
-bool FORCEINLINE IsCustomDeltaProperty(const FStructProperty* StructProperty)
+bool inline IsCustomDeltaProperty(const FStructProperty* StructProperty)
 {
 	return EnumHasAnyFlags(StructProperty->Struct->StructFlags, STRUCT_NetDeltaSerializeNative);
 }
 
-bool FORCEINLINE IsCustomDeltaProperty(const FProperty* Property)
+bool inline IsCustomDeltaProperty(const FProperty* Property)
 {
 	const FStructProperty* StructProperty = CastField<FStructProperty>(Property);
 	return StructProperty && IsCustomDeltaProperty(StructProperty);
@@ -73,6 +73,18 @@ struct FReplicatedActorProperty
 class FObjectReplicator
 {
 public:
+
+	enum class ESkipRpcBehavior
+	{
+		// Always execute RPCs immediately
+		NeverSkip,
+
+		// Skip RPC execution only if it's not ready to execute
+		SkipIfNotReady,
+
+		// Always skip execution of RPC (do validation only, caller will handle execution)
+		AlwaysSkip
+	};
 
 	ENGINE_API FObjectReplicator();
 	ENGINE_API ~FObjectReplicator();
@@ -164,13 +176,35 @@ public:
 		const bool bHasRepLayout,
 		bool& bOutHasUnmapped);
 
+	/**
+	 * @param Reader the buffer that contains the RPC (this function reads RPC parameters from the current position)
+	 * @param OutUnmappedGuids any GUIDs that are not yet resolvable because we do not have the data (yet)
+	 * @param bOutSkippedRpcExec did we skip execution of this RPC? If so, the caller must handle execution (e.g. delay).
+	 * @param RepFlags the replication flags (state) of the replicated object
+	 * @param FieldCache the RPC FieldCache used to speed-up property lookups.  This cannot be null.
+	 * @param SkipRpcBehavior under what circumstances should we skip the execution of the RPC?
+	 *
+	 * @return True if the Reader is still valid. False if the Reader should be abandoned.
+	 * @see ReceivedBunch(), UpdateUnmappedObjects()
+	 */
 	ENGINE_API bool ReceivedRPC(
+		FNetBitReader& Reader,
+		TSet<FNetworkGUID>& OutUnmappedGuids,
+		bool& bOutSkippedRpcExec,
+		const FReplicationFlags& RepFlags,
+		const FFieldNetCache* FieldCache,
+		ESkipRpcBehavior SkipRpcBehavior);
+
+	inline bool ReceivedRPC(
 		FNetBitReader& Reader,
 		const FReplicationFlags& RepFlags,
 		const FFieldNetCache* FieldCache,
 		const bool bCanDelayRPC,
 		bool& bOutDelayRPC,
-		TSet<FNetworkGUID>& OutUnmappedGuids);
+		TSet<FNetworkGUID>& OutUnmappedGuids)
+	{
+		return ReceivedRPC(Reader, OutUnmappedGuids, bOutDelayRPC, RepFlags, FieldCache, bCanDelayRPC ? ESkipRpcBehavior::SkipIfNotReady : ESkipRpcBehavior::NeverSkip);
+	}
 
 	ENGINE_API void UpdateGuidToReplicatorMap();
 	ENGINE_API bool MoveMappedObjectToUnmapped(const FNetworkGUID& GUID);
@@ -184,22 +218,28 @@ public:
 
 	ENGINE_API void StartBecomingDormant();
 
-	ENGINE_API void CallRepNotifies(bool bSkipIfChannelHasQueuedBunches);
+	ENGINE_API void CallRepNotifies(bool bSkipIfChannelHasQueuedBunches) const;
 
 	ENGINE_API void UpdateUnmappedObjects(bool& bOutHasMoreUnmapped);
 
-	FORCEINLINE TWeakObjectPtr<UObject>	GetWeakObjectPtr() const
+	/**
+	 * Execute any pending RPCs meant to be done within an AutoRTFM transaction.
+	 * @see UNetDriver::PostTickDispatch
+	 */
+	ENGINE_API void ExecutePendingTransactionalRPCs();
+
+	inline TWeakObjectPtr<UObject>	GetWeakObjectPtr() const
 	{
 		return WeakObjectPtr;
 	}
 
-	FORCEINLINE UObject* GetObject() const
+	inline UObject* GetObject() const
 	{
 		// If this replicator is dormant we have released our strong ref but the object may still be alive.
 		return ObjectPtr ? ObjectPtr : WeakObjectPtr.Get();
 	}
 
-	FORCEINLINE void SetObject(UObject* NewObj)
+	inline void SetObject(UObject* NewObj)
 	{
 		ObjectPtr = NewObj;
 		WeakObjectPtr = NewObj;
@@ -210,7 +250,7 @@ public:
 		ObjectPtr = nullptr;
 	}
 
-	FORCEINLINE void PreNetReceive()
+	inline void PreNetReceive()
 	{ 
 		UObject* Object = GetObject();
 		if ( Object != NULL )
@@ -219,7 +259,7 @@ public:
 		}
 	}
 
-	FORCEINLINE void PostNetReceive()
+	inline void PostNetReceive()
 	{ 
 		UObject* Object = GetObject();
 		if ( Object != NULL )
@@ -320,6 +360,12 @@ public:
 
 private:
 	TWeakObjectPtr<UObject> WeakObjectPtr;
+
+	/**
+	 * These are RPCs that are saved so that they may be executed transactionally at a later time
+	 * @see ExecutePendingTransactionalRPCs
+	 */
+	TArray<FRPCPendingLocalCall> PendingTransactionalRPCs;
 
 	static void CallProcessEventForReceivedRPC(UObject* Object, UFunction* Function, uint8* Params);
 };

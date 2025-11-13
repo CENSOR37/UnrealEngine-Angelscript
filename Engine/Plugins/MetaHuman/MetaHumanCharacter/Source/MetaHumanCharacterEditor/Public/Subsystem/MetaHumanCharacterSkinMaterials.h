@@ -3,7 +3,12 @@
 
 #include "Misc/EnumRange.h"
 #include "Misc/NotNull.h"
-#include "MetaHumanCharacter.h"
+#include "MetaHumanCharacterTeeth.h"
+#include "MetaHumanCharacterMakeup.h"
+#include "MetaHumanCharacterEyes.h"
+#include "MetaHumanCharacterSkin.h"
+#include "MetaHumanCharacterMaterialSet.h"
+#include "MetaHumanTypes.h"
 #include "Engine/DataTable.h"
 
 #include "MetaHumanCharacterSkinMaterials.generated.h"
@@ -57,7 +62,6 @@ struct FMetaHumanCharacterSkinMaterialOverrideRow : public FTableRowBase
 	TMap<FName, float> ScalarParameterValues;
 };
 
-
 struct FMetaHumanCharacterSkinMaterials
 {
 	/**
@@ -66,14 +70,20 @@ struct FMetaHumanCharacterSkinMaterials
 	METAHUMANCHARACTEREDITOR_API static FName GetSkinMaterialSlotName(EMetaHumanCharacterSkinMaterialSlot InSlot);
 
 	/**
-	 * Returns the material parameter name for the a given synthesized texture type
+	 * @brief Returns the material parameter name for the a given synthesized texture type
+	 * 
+	 * @param InTextureType the face texture type to get the parameter name for
+	 * @param bInWithVTSupport Whether or not to return the virtual texture parameter name if supported
 	 */
-	METAHUMANCHARACTEREDITOR_API static FName GetFaceTextureParameterName(EFaceTextureType InTextureType);
+	METAHUMANCHARACTEREDITOR_API static FName GetFaceTextureParameterName(EFaceTextureType InTextureType, bool bInWithVTSupport = false);
 
 	/**
-	 * Returns the material parameter name for the a given synthesized texture type
+	 * @brief Returns the material parameter name for the a given body texture type
+	 * 
+	 * @param InTextureType the body texture type to get the parameter name for
+	 * @param bInWithVTSupport Whether or not to return the virtual texture parameter name if supported
 	 */
-	METAHUMANCHARACTEREDITOR_API static FName GetBodyTextureParameterName(EBodyTextureType InTextureType);
+	METAHUMANCHARACTEREDITOR_API static FName GetBodyTextureParameterName(EBodyTextureType InTextureType, bool bInWithVTSupport = false);
 
 	static const FName EyeLeftSlotName;
 	static const FName EyeRightSlotName;
@@ -96,17 +106,29 @@ struct FMetaHumanCharacterSkinMaterials
 	 */
 	METAHUMANCHARACTEREDITOR_API static FMetaHumanCharacterFaceMaterialSet GetHeadMaterialsFromMesh(TNotNull<class USkeletalMesh*> InFaceMesh);
 
-	static void ApplyTextureOverrideParameterToMaterials(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, TNotNull<UMaterialInstanceDynamic*> InBodyMaterial, const FMetaHumanCharacterSkinSettings& InSkinSettings);
+	// Number of rows and columns to use when building the foundation color picker palette
+	static constexpr int32 FoundationPaletteColumns = 7;
+	static constexpr int32 FoundationPaletteRows = 5;
+	static constexpr float FoundationSaturationShift = 0.1f;
+	static constexpr float FoundationValueShift = 0.1f;
+
+	/**
+	 * Shifts the input color based on the preset index to calculate the final foundation color to apply.
+	 * If InColorIndex is INDEX_NONE returns InColor so that no shift happens.
+	 */
+	METAHUMANCHARACTEREDITOR_API static FLinearColor ShiftFoundationColor(const FLinearColor& InColor, int32 InColorIndex, int32 InShowColumns, int32 InShowRows, float InSaturationShift, float InValueShift);
+
+	static void ApplyTextureOverrideParameterToMaterials(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, TNotNull<class UMaterialInstanceDynamic*> InBodyMaterial, const FMetaHumanCharacterSkinSettings& InSkinSettings);
 
 	/**
 	 * Apply skin material parameter overrides based on the face texture index for better visuals
 	 */
-	static void ApplySkinParametersToMaterials(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, TNotNull<UMaterialInstanceDynamic*> InBodyMID, const FMetaHumanCharacterSkinSettings& InSkinSettings);
+	static void ApplySkinParametersToMaterials(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, TNotNull<class UMaterialInstanceDynamic*> InBodyMID, const FMetaHumanCharacterSkinSettings& InSkinSettings);
 
 	/**
 	 * Apply the Roughness UI Multiply to the skin materials
 	 */
-	static void ApplyRoughnessMultiplyToMaterials(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, TNotNull<UMaterialInstanceDynamic*> InBodyMaterial, const FMetaHumanCharacterSkinSettings& InSkinSettings);
+	static void ApplyRoughnessMultiplyToMaterials(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, TNotNull<class UMaterialInstanceDynamic*> InBodyMaterial, const FMetaHumanCharacterSkinSettings& InSkinSettings);
 
 	/**
 	 * Update the preview material parameter value of the given accent region.
@@ -138,24 +160,15 @@ struct FMetaHumanCharacterSkinMaterials
 	static void ApplyFrecklesToMaterial(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, const FMetaHumanCharacterFrecklesProperties& InFrecklesProperties);
 
 	/**
-	 * Apply the foundation makeup properties to the given face material
+	 * @brief Apply makeup settings to the given face material set
+	 * 
+	 * @param InFaceMaterialSet the set of face materials to where the foundation properties are going to be applied
+	 * @param bInWithVTSupport Whether or not apply textures to virtual texture slots when supported
 	 */
-	static void ApplyFoundationMakeupToMaterial(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, const FMetaHumanCharacterFoundationMakeupProperties& InFoundationMakeupProperties);
-
-	/**
-	 * Apply the eye makeup properties to the given face material
-	 */
-	static void ApplyEyeMakeupToMaterial(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, const FMetaHumanCharacterEyeMakeupProperties& InEyeMakeupProperties);
-
-	/**
-	 * Apply the blush makeup properties to given face material
-	 */
-	static void ApplyBlushMakeupToMaterial(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, const FMetaHumanCharacterBlushMakeupProperties& InBlushMakeupProperties);
-
-	/**
-	 * Apply the lipstick makeup properties to the given face material
-	 */
-	static void ApplyLipsMakeupToMaterial(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, const FMetaHumanCharacterLipsMakeupProperties& InLipsMakeupProperties);
+	static void ApplyFoundationMakeupToMaterial(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, const FMetaHumanCharacterFoundationMakeupProperties& InFoundationMakeupProperties, bool bInWithVTSupport);
+	static void ApplyEyeMakeupToMaterial(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, const FMetaHumanCharacterEyeMakeupProperties& InEyeMakeupProperties, bool bInWithVTSupport);
+	static void ApplyBlushMakeupToMaterial(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, const FMetaHumanCharacterBlushMakeupProperties& InBlushMakeupProperties, bool bInWithVTSupport);
+	static void ApplyLipsMakeupToMaterial(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, const FMetaHumanCharacterLipsMakeupProperties& InLipsMakeupProperties, bool bInWithVTSupport);
 
 	/**
 	 * Helper to apply update the MH face material so that it references the (transient) synthesized textures
@@ -189,14 +202,18 @@ struct FMetaHumanCharacterSkinMaterials
 	static void ApplyTeethPropertiesToMaterial(const FMetaHumanCharacterFaceMaterialSet& InFaceMaterialSet, const FMetaHumanCharacterTeethProperties& InTeethProperties);
 
 	/**
-	 * Returns a new material instance for the head for a given preview material type
+	 * @brief Returns a new material instance for the head for a given preview material type
+	 * 
+	 * @param bInWithVTSupport Returns the materials that have support for virtual textures
 	 */
-	static FMetaHumanCharacterFaceMaterialSet GetHeadPreviewMaterialInstance(EMetaHumanCharacterSkinPreviewMaterial InPreviewMaterialType);
+	static FMetaHumanCharacterFaceMaterialSet GetHeadPreviewMaterialInstance(EMetaHumanCharacterSkinPreviewMaterial InPreviewMaterialType, bool bInWithVTSupport);
 
 	/**
 	 * Returns a new material instance for the body for a given preview material type
+	 * 
+	 * @param bInWithVTSupport Returns the materials that have support for virtual texures
 	 */
-	static class UMaterialInstanceDynamic* GetBodyPreviewMaterialInstance(EMetaHumanCharacterSkinPreviewMaterial InPreviewMaterialType);
+	static class UMaterialInstanceDynamic* GetBodyPreviewMaterialInstance(EMetaHumanCharacterSkinPreviewMaterial InPreviewMaterialType, bool bInWithVTSupport);
 
 	/**
 	 * Set the parent of InMaterial to InNewParent preserving overrides and static switches

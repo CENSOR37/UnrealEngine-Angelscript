@@ -11,6 +11,11 @@
 #include "Kismet2/Kismet2NameValidators.h"
 #include "AnimGraphNode_StateResult.h"
 #include "AnimationStateGraphSchema.h"
+#include "AnimGraphCommands.h"
+#include "ToolMenu.h"
+#include "ToolMenuSection.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AnimStateNode)
 
 #define LOCTEXT_NAMESPACE "AnimStateNode"
 
@@ -94,6 +99,18 @@ UEdGraphPin* UAnimStateNode::GetPoseSinkPinInsideState() const
 	}
 }
 
+UAnimGraphNode_StateResult* UAnimStateNode::GetResultNodeInsideState() const
+{
+	if (UAnimationStateGraph* StateGraph = Cast<UAnimationStateGraph>(BoundGraph))
+	{
+		return StateGraph->MyResultNode;
+	}
+	else
+	{
+		return nullptr;
+	}
+}
+
 void UAnimStateNode::PostPasteNode()
 {
 	// Find an interesting name, but try to keep the same if possible
@@ -149,6 +166,16 @@ void UAnimStateNode::DestroyNode()
 	{
 		UBlueprint* Blueprint = FBlueprintEditorUtils::FindBlueprintForNodeChecked(this);
 		FBlueprintEditorUtils::RemoveGraph(Blueprint, GraphToRemove, EGraphRemoveFlags::Recompile);
+	}
+}
+
+void UAnimStateNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const
+{
+	// Add state node actions
+	{
+		FToolMenuSection& Section = Menu->AddSection("AnimStateNode", LOCTEXT("AnimStateNodeHeading", "State"));
+		Section.AddMenuEntry(FAnimGraphCommands::Get().SetActiveState);
+		Section.AddMenuEntry(FAnimGraphCommands::Get().CreateSelfTransition);
 	}
 }
 

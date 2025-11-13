@@ -4,7 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Templates/SharedPointer.h"
-#include "MaterialTypes.h"
+#include "Materials/MaterialParameters.h"
 #include "Materials/MaterialLayersFunctions.h"
 #include "Misc/Guid.h"
 #include "UObject/ObjectMacros.h"
@@ -20,11 +20,14 @@ class UFont;
 class UMaterial;
 class UMaterialExpression;
 class UMaterialExpressionExternalCodeBase;
+class UMaterialParameterCollection;
 class URuntimeVirtualTexture;
 class ULandscapeGrassType;
+class UMaterialCacheVirtualTextureTag;
 class UMaterialFunctionInterface;
 class UMaterialInterface;
 struct FStaticParameterSet;
+class IMaterialEnumerationProvider;
 
 /** Stores information about a function that this material references, used to know when the material needs to be recompiled. */
 USTRUCT()
@@ -61,7 +64,7 @@ struct FMaterialParameterCollectionInfo
 
 	/** The collection which this material has a dependency on. */
 	UPROPERTY()
-	TObjectPtr<class UMaterialParameterCollection> ParameterCollection = nullptr;
+	TObjectPtr<UMaterialParameterCollection> ParameterCollection = nullptr;
 
 	bool operator==(const FMaterialParameterCollectionInfo& Other) const
 	{
@@ -150,6 +153,12 @@ struct FMaterialCachedExpressionEditorOnlyData
 
 	UPROPERTY()
 	TArray<FVector2D> ScalarMinMaxValues;
+
+	UPROPERTY()
+	TArray<TSoftObjectPtr<UObject>> ScalarEnumerationValues;
+	
+	UPROPERTY()
+	TArray<int32> ScalarEnumerationIndexValues;
 
 	UPROPERTY()
 	TArray<TSoftObjectPtr<UCurveLinearColor>> ScalarCurveValues;
@@ -311,11 +320,14 @@ struct FMaterialCachedExpressionData
 	TArray<TSoftObjectPtr<UTextureCollection>> TextureCollectionValues;
 
 	UPROPERTY()
+	TArray<TSoftObjectPtr<UMaterialParameterCollection>> ParameterCollectionValues;
+
+	UPROPERTY()
 	TArray<TSoftObjectPtr<UFont>> FontValues;
 
 	UPROPERTY()
 	TArray<int32> FontPageValues;
-
+	
 	UPROPERTY()
 	TArray<TSoftObjectPtr<URuntimeVirtualTexture>> RuntimeVirtualTextureValues;
 
@@ -347,6 +359,9 @@ struct FMaterialCachedExpressionData
 
 	UPROPERTY()
 	TArray<TObjectPtr<ULandscapeGrassType>> GrassTypes;
+	
+	UPROPERTY()
+	TArray<TObjectPtr<UMaterialCacheVirtualTextureTag>> MaterialCacheTags;
 
 	UPROPERTY()
 	FMaterialLayersFunctionsRuntimeData MaterialLayers;
@@ -358,6 +373,9 @@ struct FMaterialCachedExpressionData
 	TArray<bool> QualityLevelsUsed;
 
 	UPROPERTY()
+	uint64 MaterialCacheUVCoordinatesUsedMask = 0x0;
+
+	UPROPERTY()
 	uint32 bHasMaterialLayers : 1;
 
 	UPROPERTY()
@@ -365,6 +383,15 @@ struct FMaterialCachedExpressionData
 
 	UPROPERTY()
 	uint32 bHasFirstPersonOutput : 1;
+
+	UPROPERTY()
+	uint32 bUsesTemporalResponsiveness : 1;
+
+	UPROPERTY()
+	uint32 bUsesMotionVectorWorldOffset : 1;
+
+	UPROPERTY()
+	uint32 bSamplesMaterialCache : 1;
 
 	UPROPERTY()
 	uint32 bHasMaterialCacheOutput : 1;

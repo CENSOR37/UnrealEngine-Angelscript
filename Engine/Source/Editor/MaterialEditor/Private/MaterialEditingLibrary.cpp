@@ -35,10 +35,11 @@
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "ShaderCompiler.h"
 #include "UObject/UObjectIterator.h"
+#include "MaterialCachedData.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialEditingLibrary)
 
-DEFINE_LOG_CATEGORY_STATIC(LogMaterialEditingLibrary, Warning, All);
+DEFINE_LOG_CATEGORY_STATIC(LogMaterialEditingLibrary, Log, All);
 
 /** Util to find expression  */
 static FExpressionInput* GetExpressionInputByName(UMaterialExpression* Expression, const FName InputName)
@@ -297,8 +298,12 @@ namespace MaterialEditingLibraryImpl
 
 void UMaterialEditingLibrary::RebuildMaterialInstanceEditors(UMaterial* BaseMaterial)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UMaterialEditingLibrary::RebuildMaterialInstanceEditors)
+
 	UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
 	TArray<UObject*> EditedAssets = AssetEditorSubsystem->GetAllEditedAssets();
+
+	TSet<FMaterialInstanceEditor*> InstanceEditorsToUpdate;
 
 	for (int32 AssetIdx = 0; AssetIdx < EditedAssets.Num(); AssetIdx++)
 	{
@@ -322,17 +327,27 @@ void UMaterialEditingLibrary::RebuildMaterialInstanceEditors(UMaterial* BaseMate
 			{
 				if (FMaterialInstanceEditor* MaterialInstanceEditor = MaterialEditingLibraryImpl::FindMaterialInstanceEditorForAsset(SourceInstance))
 				{
-					MaterialInstanceEditor->RebuildMaterialInstanceEditor();
+					InstanceEditorsToUpdate.Add(MaterialInstanceEditor);
 				}
 			}
 		}
+	}
+
+	// Update the unique list of instance editors.
+	for (FMaterialInstanceEditor* MaterialInstanceEditor : InstanceEditorsToUpdate)
+	{
+		MaterialInstanceEditor->RebuildMaterialInstanceEditor();
 	}
 }
 
 void UMaterialEditingLibrary::RebuildMaterialInstanceEditors(UMaterialFunction* BaseFunction)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UMaterialEditingLibrary::RebuildMaterialInstanceEditors)
+
 	UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
 	TArray<UObject*> EditedAssets = AssetEditorSubsystem->GetAllEditedAssets();
+
+	TSet<FMaterialInstanceEditor*> InstanceEditorsToUpdate;
 
 	for (int32 AssetIdx = 0; AssetIdx < EditedAssets.Num(); AssetIdx++)
 	{
@@ -348,7 +363,7 @@ void UMaterialEditingLibrary::RebuildMaterialInstanceEditors(UMaterialFunction* 
 			{
 				if (FMaterialInstanceEditor* MaterialInstanceEditor = MaterialEditingLibraryImpl::FindMaterialInstanceEditorForAsset(EditedAsset))
 				{
-					MaterialInstanceEditor->RebuildMaterialInstanceEditor();
+					InstanceEditorsToUpdate.Add(MaterialInstanceEditor);
 				}
 			}
 		}
@@ -374,11 +389,17 @@ void UMaterialEditingLibrary::RebuildMaterialInstanceEditors(UMaterialFunction* 
 				{
 					if (FMaterialInstanceEditor* MaterialInstanceEditor = MaterialEditingLibraryImpl::FindMaterialInstanceEditorForAsset(EditedAsset))
 					{
-						MaterialInstanceEditor->RebuildMaterialInstanceEditor();
+						InstanceEditorsToUpdate.Add(MaterialInstanceEditor);
 					}
 				}
 			}
 		}
+	}
+
+	// Update the unique list of instance editors.
+	for (FMaterialInstanceEditor* MaterialInstanceEditor : InstanceEditorsToUpdate)
+	{
+		MaterialInstanceEditor->RebuildMaterialInstanceEditor();
 	}
 }
 
@@ -978,7 +999,7 @@ void UMaterialEditingLibrary::GetMaterialExpressionNodePosition(UMaterialExpress
 TArray<UTexture*> UMaterialEditingLibrary::GetUsedTextures(UMaterial* Material)
 {
 	TArray<UTexture*> OutTextures;
-	Material->GetUsedTextures(OutTextures, EMaterialQualityLevel::Num, false, GMaxRHIFeatureLevel, true);
+	Material->GetUsedTextures(OutTextures, GetCurrentMaterialQualityLevelChecked());
 	return OutTextures;
 }
 
@@ -1117,6 +1138,7 @@ void UMaterialEditingLibrary::SetMaterialInstanceParent(UMaterialInstanceConstan
 {
 	if (Instance)
 	{
+		FMaterialUpdateContext UpdateContext;
 		Instance->SetParentEditorOnly(NewParent);
 	}
 }
@@ -1373,7 +1395,7 @@ void UMaterialEditingLibrary::GetStaticSwitchParameterNames(UMaterialInterface* 
 	}
 }
 
-bool GetParameterSource(UMaterialInterface* Material, const TArray<FMaterialParameterInfo>& Info, const TArray<FGuid>& Guids, const FName& ParameterName, FSoftObjectPath& OutParameterSource)
+static bool GetParameterSource(UMaterialInterface* Material, const TArray<FMaterialParameterInfo>& Info, const TArray<FGuid>& Guids, const FName& ParameterName, FSoftObjectPath& OutParameterSource)
 {
 	bool bResult = false;
 	for (int32 Index = 0; Index < Info.Num(); ++Index)
@@ -1429,6 +1451,86 @@ bool UMaterialEditingLibrary::GetTextureParameterSource(UMaterialInterface* Mate
 	return false;
 }
 
+template <typename AssetType>
+static bool RenameInternal(AssetType* Asset, const FName OldGroupName, const FName NewGroupName)
+{
+	if (!Asset)
+	{
+		UE_LOG(LogMaterialEditingLibrary, Warning, TEXT("Invalid asset"));
+		return false;
+	}
+
+	if (Asset->HasAnyFlags(RF_ClassDefaultObject))
+	{
+		UE_LOG(LogMaterialEditingLibrary, Warning, TEXT("Can't rename groups on a Class Default Object."));
+		return false;
+	}
+
+	if (OldGroupName == NewGroupName)
+	{
+		UE_LOG(LogMaterialEditingLibrary, Log, TEXT("Old and new group names are identical: %s. Nothing to do."), *NewGroupName.ToString());
+		return false;
+	}
+
+	int NumModified = 0;
+	for (UMaterialExpression* Expression : Asset->GetExpressions())
+	{
+		if (!Expression)
+		{
+			continue;
+		}
+
+		// Use the property system to look for the `Group` parameter since many distinct parameter expressions
+		// can have a `Group`.
+		if (FProperty* Prop = Expression->GetClass()->FindPropertyByName(TEXT("Group")))
+		{
+			if (FNameProperty* NameProp = CastField<FNameProperty>(Prop))
+			{
+				FName* CurrentGroupName = NameProp->ContainerPtrToValuePtr<FName>(Expression);
+				if (CurrentGroupName && *CurrentGroupName == OldGroupName)
+				{
+					*CurrentGroupName = NewGroupName;
+					UE_LOG(LogMaterialEditingLibrary, Verbose, TEXT("Moved %s to %s."), *Expression->GetClass()->GetName(), *NewGroupName.ToString());
+					NumModified++;
+				}
+			}
+		}
+	}
+
+	if (NumModified > 0)
+	{
+		UE_LOG(LogMaterialEditingLibrary, Log, TEXT("Moved %d parameters from %s into group %s"), NumModified, *OldGroupName.ToString(), *NewGroupName.ToString());
+	}
+	else
+	{
+		UE_LOG(LogMaterialEditingLibrary, Log, TEXT("No parameters found with the group name: %s"), *OldGroupName.ToString());
+	}
+
+	return NumModified > 0;
+}
+
+bool UMaterialEditingLibrary::RenameMaterialParameterGroup(UMaterial* Material, const FName OldGroupName, const FName NewGroupName)
+{
+	if (RenameInternal(Material, OldGroupName, NewGroupName))
+	{
+		UMaterialEditingLibrary::RecompileMaterial(Material);
+		return true;
+	}
+
+	return false;
+}
+
+bool UMaterialEditingLibrary::RenameMaterialFunctionParameterGroup(UMaterialFunctionInterface* MaterialFunction, const FName OldGroupName, const FName NewGroupName)
+{
+	if (RenameInternal(MaterialFunction, OldGroupName, NewGroupName))
+	{
+		UMaterialEditingLibrary::UpdateMaterialFunction(MaterialFunction, nullptr);
+		return true;
+	}
+
+	return false;
+}
+
 bool UMaterialEditingLibrary::GetStaticSwitchParameterSource(UMaterialInterface* Material, const FName ParameterName, FSoftObjectPath& ParameterSource)
 {
 	if (Material)
@@ -1445,7 +1547,7 @@ FMaterialStatistics UMaterialEditingLibrary::GetStatistics(class UMaterialInterf
 {
 	FMaterialStatistics Result;
 
-	FMaterialResource* Resource = Material ? Material->GetMaterialResource(GMaxRHIFeatureLevel) : nullptr;
+	FMaterialResource* Resource = Material ? Material->GetMaterialResource(GMaxRHIShaderPlatform) : nullptr;
 	if (Resource)
 	{
 		if (!Resource->IsGameThreadShaderMapComplete())

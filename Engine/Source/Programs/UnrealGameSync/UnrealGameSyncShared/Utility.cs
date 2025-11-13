@@ -38,11 +38,15 @@ namespace UnrealGameSync
 		public string Description { get; }
 		public bool ContainsCode { get; }
 		public bool ContainsContent { get; }
+
+		public bool ContainsUEFN { get; }
+
 		public bool ContainsUgsConfig { get; }
 
-		public PerforceChangeDetails(DescribeRecord describeRecord, Func<string, bool>? isCodeFile = null)
+		public PerforceChangeDetails(DescribeRecord describeRecord, Func<string, bool>? isCodeFile = null, Func<string, bool>? isUEFNFile = null)
 		{
 			isCodeFile ??= IsCodeFile;
+			isUEFNFile ??= IsUEFNFile;
 
 			Number = describeRecord.Number;
 			Description = describeRecord.Description;
@@ -59,6 +63,11 @@ namespace UnrealGameSync
 					ContainsContent = true;
 				}
 
+				if(isUEFNFile(file.DepotFile))
+				{
+					ContainsUEFN = true;
+				}
+
 				if (file.DepotFile.EndsWith("/UnrealGameSync.ini", StringComparison.OrdinalIgnoreCase))
 				{
 					ContainsUgsConfig = true;
@@ -69,6 +78,11 @@ namespace UnrealGameSync
 		public static bool IsCodeFile(string depotFile)
 		{
 			return PerforceUtils.CodeExtensions.Any(extension => depotFile.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
+		}
+
+		public static bool IsUEFNFile(string depotFile)
+		{
+			return depotFile.Contains("/UEFNPROJECTS/", StringComparison.OrdinalIgnoreCase);
 		}
 	}
 
@@ -88,7 +102,7 @@ namespace UnrealGameSync
 
 		static string GetChangeDetailsCacheKey(int number, Sha1Hash config) => $"details: {number} ({config})";
 
-		static Sha1Hash GetConfigHash(IPerforceConnection perforce, IEnumerable<string> syncPaths, IEnumerable<string> codeRules)
+		static Sha1Hash GetConfigHash(IPerforceConnection perforce, IEnumerable<string> syncPaths, IEnumerable<string> codeRules, IEnumerable<string> uefnRules)
 		{
 			StringBuilder digest = new StringBuilder();
 			digest.AppendLine($"Server: {perforce.Settings.ServerAndPort}");
@@ -102,6 +116,11 @@ namespace UnrealGameSync
 			{
 				digest.AppendLine($"Rule: {codeRule}");
 			}
+			foreach (string uefnRule in uefnRules)
+			{
+				digest.AppendLine($"UEFN Rule: {uefnRule}");
+			}
+			
 			return Sha1Hash.Compute(Encoding.UTF8.GetBytes(digest.ToString()));
 		}
 
@@ -115,13 +134,22 @@ namespace UnrealGameSync
 		}
 
 		/// <summary>
+		/// Gets the code filter from the project config file
+		/// </summary>
+		public static string[] GetUEFNFilter(ConfigFile projectConfigFile)
+		{
+			ConfigSection? projectConfigSection = projectConfigFile.FindSection("Perforce");
+			return projectConfigSection?.GetValues("UEFNFilter", (string[]?)null) ?? Array.Empty<string>();
+		}
+
+		/// <summary>
 		/// Creates or returns cached <see cref="PerforceChangeDetails"/> objects describing the requested chagnes
 		/// </summary>
 		public static async IAsyncEnumerable<ChangesRecord> EnumerateChanges(IPerforceConnection perforce, IEnumerable<string> syncPaths, int? minChangeNumber, int? maxChangeNumber, int? maxChanges, [EnumeratorCancellation] CancellationToken cancellationToken)
 		{
 			CachedChangeRecord? prevCachedChangeRecord = null;
 
-			Sha1Hash configHash = GetConfigHash(perforce, syncPaths, Array.Empty<string>());
+			Sha1Hash configHash = GetConfigHash(perforce, syncPaths, Array.Empty<string>(), Array.Empty<string>());
 			while (maxChanges == null || maxChanges.Value > 0)
 			{
 				// If we have a maximum changelist number, see if the previous change is in the cache
@@ -239,16 +267,16 @@ namespace UnrealGameSync
 		/// <summary>
 		/// Creates or returns cached <see cref="PerforceChangeDetails"/> objects describing the requested chagnes
 		/// </summary>
-		public static IAsyncEnumerable<PerforceChangeDetails> EnumerateChangeDetails(IPerforceConnection perforce, int? minChangeNumber, int? maxChangeNumber, IEnumerable<string> syncPaths, IEnumerable<string> codeRules, CancellationToken cancellationToken)
+		public static IAsyncEnumerable<PerforceChangeDetails> EnumerateChangeDetails(IPerforceConnection perforce, int? minChangeNumber, int? maxChangeNumber, IEnumerable<string> syncPaths, IEnumerable<string> codeRules, IEnumerable<string> uefnRules, CancellationToken cancellationToken)
 		{
 			IAsyncEnumerable<int> changeNumbers = EnumerateChanges(perforce, syncPaths, minChangeNumber, maxChangeNumber, null, cancellationToken).Select(x => x.Number);
-			return EnumerateChangeDetails(perforce, changeNumbers, codeRules, cancellationToken);
+			return EnumerateChangeDetails(perforce, changeNumbers, codeRules, uefnRules, cancellationToken);
 		}
 
 		/// <summary>
 		/// Creates or returns cached <see cref="PerforceChangeDetails"/> objects describing the requested chagnes
 		/// </summary>
-		public static async IAsyncEnumerable<PerforceChangeDetails> EnumerateChangeDetails(IPerforceConnection perforce, IAsyncEnumerable<int> changeNumbers, IEnumerable<string> codeRules, [EnumeratorCancellation] CancellationToken cancellationToken)
+		public static async IAsyncEnumerable<PerforceChangeDetails> EnumerateChangeDetails(IPerforceConnection perforce, IAsyncEnumerable<int> changeNumbers, IEnumerable<string> codeRules, IEnumerable<string> uefnRules, [EnumeratorCancellation] CancellationToken cancellationToken)
 		{
 			// Get a delegate that determines if a file is a code change or not
 			Func<string, bool>? isCodeFile = null;
@@ -262,8 +290,19 @@ namespace UnrealGameSync
 				isCodeFile = filter.Matches;
 			}
 
+			Func<string, bool>? isUefnFile = null;
+			if (uefnRules.Any())
+			{
+				FileFilter filter = new FileFilter();
+				foreach (string uefnRule in uefnRules)
+				{
+					filter.AddRule(uefnRule);
+				}
+				isUefnFile = filter.Matches;
+			}
+
 			// Get the hash of the configuration
-			Sha1Hash hash = GetConfigHash(perforce, Enumerable.Empty<string>(), codeRules);
+			Sha1Hash hash = GetConfigHash(perforce, Enumerable.Empty<string>(), codeRules, uefnRules);
 
 			// Update them in batches
 			await using IAsyncEnumerator<int> changeNumberEnumerator = changeNumbers.GetAsyncEnumerator(cancellationToken);
@@ -295,7 +334,7 @@ namespace UnrealGameSync
 						DescribeRecord describeRecord = describeRecordLoop;
 						int queryChangeNumber = describeRecord.Number;
 
-						PerforceChangeDetails details = new PerforceChangeDetails(describeRecord, isCodeFile);
+						PerforceChangeDetails details = new PerforceChangeDetails(describeRecord, isCodeFile, isUefnFile);
 
 						// Content only changes must be flagged accurately, because code changes invalidate precompiled binaries. Increase the number of files fetched until we can classify it correctly.
 						int currentMaxFiles = InitialMaxFiles;
@@ -311,7 +350,7 @@ namespace UnrealGameSync
 							}
 
 							describeRecord = newDescribeRecords[0];
-							details = new PerforceChangeDetails(describeRecord, isCodeFile);
+							details = new PerforceChangeDetails(describeRecord, isCodeFile, isUefnFile);
 						}
 
 						// Add it to the cache
@@ -706,7 +745,7 @@ namespace UnrealGameSync
 			AddDepotConfigPaths_PlatformFolders(basePath + "/Restricted/*" + relativePath, fileName, searchPaths);
 		}
 
-		public static List<string> GetDepotConfigPaths(string enginePath, string projectPath)
+		public static List<string> GetDepotConfigPaths(string enginePath, string projectPath, string branchClientPath)
 		{
 			List<string> searchPaths = new List<string>();
 			AddDepotConfigPaths_PlatformExtensions(enginePath, "/Programs/UnrealGameSync", "UnrealGameSync.ini", searchPaths);
@@ -717,10 +756,22 @@ namespace UnrealGameSync
 			}
 			else if (projectPath.EndsWith(".uefnproject", StringComparison.OrdinalIgnoreCase))
 			{
-				string parentFolder = projectPath.Substring(0, projectPath.LastIndexOf('/'));
-				parentFolder = parentFolder.Substring(0, parentFolder.LastIndexOf('/'));
+				// We currently assume that UEFN projects never have their UGS build folder in the same directory as the UEFN project
+				string searchFolder = projectPath.Substring(0, projectPath.LastIndexOf('/'));
 
-				AddDepotConfigPaths_PlatformExtensions(parentFolder, "/Build", "UnrealGameSync.ini", searchPaths);
+				while (searchFolder.EndsWith("uefnprojects", StringComparison.OrdinalIgnoreCase) == false && 
+					searchFolder.Equals(branchClientPath, StringComparison.OrdinalIgnoreCase) == false)
+				{
+					int index = searchFolder.LastIndexOf('/');
+					if (index <= 0)
+					{
+						break;
+					}
+
+					searchFolder = searchFolder.Substring(0, index);
+
+					AddDepotConfigPaths_PlatformExtensions(searchFolder, "/Build", "UnrealGameSync.ini", searchPaths);
+				}
 			}
 			else
 			{

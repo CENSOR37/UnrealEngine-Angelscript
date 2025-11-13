@@ -1,24 +1,15 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+// UE_DEPRECATED(5.7, "Apex clothing is no longer supported, this implementation will be removed")
+
+#if 0  // Workaround the first inclusion rule to help the deprecation
 #include "ApexClothingUtils.h"
+#endif
+
 #include "Components/SkeletalMeshComponent.h"
-#include "Misc/MessageDialog.h"
-#include "Misc/FileHelper.h"
-#include "Misc/Paths.h"
-#include "Modules/ModuleManager.h"
-#include "UObject/UObjectHash.h"
-#include "UObject/UObjectIterator.h"
-#include "EditorDirectories.h"
 #include "Engine/SkeletalMesh.h"
-#include "IDesktopPlatform.h"
-#include "DesktopPlatformModule.h"
-#include "Framework/Application/SlateApplication.h"
 #include "Rendering/SkeletalMeshModel.h"
-
-#include "ClothingAssetFactory.h"
-#include "PhysicsPublic.h"
-
-DEFINE_LOG_CATEGORY_STATIC(LogApexClothingUtils, Log, All);
+#include "ClothingAsset.h"
 
 #define LOCTEXT_NAMESPACE "ApexClothingUtils"
 
@@ -64,7 +55,9 @@ void RestoreAllClothingSections(USkeletalMesh* SkelMesh, uint32 LODIndex, uint32
 			{
 				if(Section.HasClothingData())
 				{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 					ClothingAssetUtils::ClearSectionClothingData(Section);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					if (FSkelMeshSourceSectionUserData* UserSectionData = LodModel.UserSectionsData.Find(Section.OriginalDataSectionIndex))
 					{
 						UserSectionData->CorrespondClothAssetIndex = INDEX_NONE;
@@ -87,7 +80,7 @@ void RemoveAssetFromSkeletalMesh(USkeletalMesh* SkelMesh, uint32 AssetIndex, boo
 		RestoreAllClothingSections(SkelMesh, LODIdx, AssetIndex);
 	}
 
-	SkelMesh->ClothingAssets_DEPRECATED.RemoveAt(AssetIndex);	//have to remove the asset from the array so that new actors are not created for asset pending deleting
+	SkelMesh->GetClothingAssets_DEPRECATED().RemoveAt(AssetIndex);	//have to remove the asset from the array so that new actors are not created for asset pending deleting
 
 	SkelMesh->PostEditChange(); // update derived data
 

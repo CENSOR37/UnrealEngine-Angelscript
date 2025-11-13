@@ -14,7 +14,7 @@ class IGameplayTagAssetInterface;
  * EnvQueryTest_GameplayTags attempts to cast items to IGameplayTagAssetInterface and test their tags with TagQueryToMatch.
  * The behavior of IGameplayTagAssetInterface-less items is configured by bRejectIncompatibleItems.
  */
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, config = Game, defaultconfig)
 class UEnvQueryTest_GameplayTags : public UEnvQueryTest
 {
 	GENERATED_UCLASS_BODY()
@@ -47,6 +47,11 @@ protected:
 
 	UPROPERTY(EditAnywhere, Category=GameplayTagCheck)
 	FGameplayTagQuery TagQueryToMatch;
+
+	// If the actor-item being tested doesn't implement IGameplayTagAssetInterface this flag controls whether the actor's components will be traversed in search of a one implementing IGameplayTagAssetInterface. 
+	// Note that only the first found component will be used. 
+	UPROPERTY(EditAnywhere, Config, Category=GameplayTagCheck)
+	bool bSearchComponentsForTags = false;
 
 	// This controls how to treat actors that do not implement IGameplayTagAssetInterface.
 	// When set to True, actors that do not implement the interface will be ignored, meaning

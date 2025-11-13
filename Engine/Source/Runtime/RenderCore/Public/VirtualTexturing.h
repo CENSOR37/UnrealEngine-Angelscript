@@ -19,8 +19,7 @@
 #include "UObject/NameTypes.h"
 
 class FRDGBuilder;
-class FRHICommandList;
-class FRHICommandListImmediate;
+class FRHICommandListBase;
 class FRHIShaderResourceView;
 class FRHITexture;
 class FRHIUnorderedAccessView;
@@ -50,6 +49,9 @@ union FVirtualTextureProducerHandle
 	friend inline bool operator!=(const FVirtualTextureProducerHandle& Lhs, const FVirtualTextureProducerHandle& Rhs) { return Lhs.PackedValue != Rhs.PackedValue; }
 };
 static_assert(sizeof(FVirtualTextureProducerHandle) == sizeof(uint32), "Bad packing");
+
+/** Maximum number of virtual texture spaces that can support feedback */
+#define VIRTUALTEXTURE_MAX_FEEDBACK_SPACES 16
 
 /** Maximum number of layers that can be allocated in a single VT page table */
 #define VIRTUALTEXTURE_SPACE_MAXLAYERS 8
@@ -232,7 +234,7 @@ enum class EVTRequestPageStatus
 };
 
 /** Check to see there is data available (possibly requiring waiting) given the current status */
-FORCEINLINE bool VTRequestPageStatus_HasData(EVTRequestPageStatus InStatus) { return InStatus == EVTRequestPageStatus::Pending || InStatus == EVTRequestPageStatus::Available; }
+inline bool VTRequestPageStatus_HasData(EVTRequestPageStatus InStatus) { return InStatus == EVTRequestPageStatus::Pending || InStatus == EVTRequestPageStatus::Available; }
 
 enum class EVTRequestPagePriority
 {
@@ -315,7 +317,7 @@ public:
 	* @param Priority Priority of the request, used to drive async IO/task priority needed to generate data for request
 	* @return FVTRequestPageResult describing the availability of the request
 	*/
-	virtual FVTRequestPageResult RequestPageData(FRHICommandList& RHICmdList, const FVirtualTextureProducerHandle& ProducerHandle, uint8 LayerMask, uint8 vLevel, uint64 vAddress, EVTRequestPagePriority Priority) = 0;
+	virtual FVTRequestPageResult RequestPageData(FRHICommandListBase& RHICmdList, const FVirtualTextureProducerHandle& ProducerHandle, uint8 LayerMask, uint8 vLevel, uint64 vAddress, EVTRequestPagePriority Priority) = 0;
 
 	/**
 	* Upload page data to the cache, data must have been previously requested, and reported either 'Available' or 'Pending'
@@ -333,7 +335,8 @@ public:
 	* @param TargetLayers Array of 'FVTProduceTargetLayer' structs, gives location where each layer should write data
 	* @return a 'IVirtualTextureFinalizer' which must be finalized to complete the operation
 	*/
-	virtual IVirtualTextureFinalizer* ProducePageData(FRHICommandList& RHICmdList,
+	virtual IVirtualTextureFinalizer* ProducePageData(
+		FRHICommandListBase& RHICmdList,
 		ERHIFeatureLevel::Type FeatureLevel,
 		EVTProducePageFlags Flags,
 		const FVirtualTextureProducerHandle& ProducerHandle, uint8 LayerMask, uint8 vLevel, uint64 vAddress,

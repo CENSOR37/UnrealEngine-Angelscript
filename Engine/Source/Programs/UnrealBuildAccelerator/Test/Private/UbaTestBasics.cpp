@@ -15,6 +15,16 @@
 #include "UbaTimer.h"
 #include "UbaDirectoryIterator.h"
 
+#if 0 // PLATFORM_WINDOWS
+#define DEBUG_LOG_DETOURED(...)
+namespace uba
+{
+	#include "../../Detours/Private/Windows/UbaDetoursFunctionsImagehlp.inl"
+}
+#include "ImageHlp.h"
+#pragma comment (lib, "imagehlp.lib")
+#endif
+
 #define VA_ARGS(...) , ##__VA_ARGS__
 #define UBA_TEST_CHECK(expr, fmt, ...) if (!(expr)) return logger.Error(TC(fmt) VA_ARGS(__VA_ARGS__));
 
@@ -456,6 +466,21 @@ namespace uba
 			return false;
 		#endif
 
+		#if !UBA_DEBUG
+		u8 mem[1024];
+		BinaryWriter writer(mem);
+		writer.WriteString(TC("Foo"));
+		writer.WriteString(TC("Bar"));
+		BinaryReader reader(mem);
+		StringBuffer<3> str;
+		reader.ReadString(str);
+		if (!str.Equals(TC("Fo")))
+			return false;
+		reader.ReadString(str.Clear());
+		if (!str.Equals(TC("Ba")))
+			return false;
+		#endif
+
 		return true;
 	}
 
@@ -648,6 +673,31 @@ namespace uba
 
 
 		traverseDone.Set();
+		return true;
+	}
+
+	bool TestImageDigestStream(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	{
+		#if 0//PLATFORM_WINDOWS
+
+		const tchar* fileName = TC("e:\\dev\\fn\\Engine\\Binaries\\ThirdParty\\ShaderConductor\\Win64\\dxcompiler.dll");
+		HANDLE file = ::CreateFileW(fileName, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+
+		auto digestHash = [](DIGEST_HANDLE Handle, PBYTE Data, DWORD Length) -> BOOL
+		{
+			printf("SEG: %u\n", Length);
+			return true;
+		};
+
+		printf("Native:\n");
+		if (!ImageGetDigestStream(file, CERT_PE_IMAGE_DIGEST_ALL_IMPORT_INFO | CERT_PE_IMAGE_DIGEST_RESOURCES, digestHash, nullptr))
+			return logger.Error(TC("ImageGetDigestStream failed"))
+
+		printf("Detoured:\n");
+		if (!Detoured_ImageGetDigestStream(file, CERT_PE_IMAGE_DIGEST_ALL_IMPORT_INFO | CERT_PE_IMAGE_DIGEST_RESOURCES, digestHash, nullptr))
+			return logger.Error(TC("Detoured_ImageGetDigestStream failed"))
+
+		#endif
 		return true;
 	}
 }

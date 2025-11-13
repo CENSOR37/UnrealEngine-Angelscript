@@ -99,8 +99,8 @@ FVulkanBackBuffer::~FVulkanBackBuffer()
 	ReleaseAcquiredImage();
 }
 
-FVulkanViewport::FVulkanViewport(FVulkanDevice* InDevice, void* InWindowHandle, uint32 InSizeX, uint32 InSizeY, bool bInIsFullscreen, EPixelFormat InPreferredPixelFormat)
-	: VulkanRHI::FDeviceChild(InDevice)
+FVulkanViewport::FVulkanViewport(FVulkanDevice& InDevice, void* InWindowHandle, uint32 InSizeX, uint32 InSizeY, bool bInIsFullscreen, EPixelFormat InPreferredPixelFormat)
+	: Device(InDevice)
 	, SizeX(InSizeX)
 	, SizeY(InSizeY)
 	, bIsFullscreen(bInIsFullscreen)
@@ -162,13 +162,16 @@ FVulkanViewport::~FVulkanViewport()
 			RenderingDoneSemaphores[Index]->Release();
 
 			// FIXME: race condition on TransitionAndLayoutManager, could this be called from RT while RHIT is active?
-			Device->NotifyDeletedImage(BackBufferImages[Index]->Image, true);
+			Device.NotifyDeletedImage(BackBufferImages[Index]->Image, true);
 			BackBufferImages[Index] = nullptr;
 		}
 
-		SwapChain->Destroy(nullptr);
-		delete SwapChain;
-		SwapChain = nullptr;
+		if (SwapChain)
+		{
+			SwapChain->Destroy(nullptr);
+			delete SwapChain;
+			SwapChain = nullptr;
+		}
 
 		FCoreDelegates::OnSystemResolutionChanged.RemoveAll(this);
 	}
@@ -176,10 +179,26 @@ FVulkanViewport::~FVulkanViewport()
 	FVulkanDynamicRHI::Get().Viewports.Remove(this);
 }
 
-bool FVulkanViewport::DoCheckedSwapChainJob(FVulkanCommandListContext& Context, TFunction<int32(FVulkanViewport*)> SwapChainJob)
+bool FVulkanViewport::DoCheckedSwapChainJob(FVulkanCommandListContext& Context)
 {
+	FVulkanQueue* PresentQueue = Device.GetPresentQueue();
+
+	// Present the back buffer to the viewport window.
+	auto SwapChainJob = [PresentQueue, Viewport=this]()
+	{
+		// May happend if swapchain was recreated in DoCheckedSwapChainJob()
+		if (Viewport->AcquiredImageIndex == -1)
+		{
+			// Skip present silently if image has not been acquired
+			return (int32)FVulkanSwapChain::EStatus::Healthy;
+		}
+
+		return (int32)Viewport->SwapChain->Present(PresentQueue, Viewport->RenderingDoneSemaphores[Viewport->AcquiredImageIndex]);
+	};
+
+
 	int32 AttemptsPending = FVulkanPlatform::RecreateSwapchainOnFail() ? 4 : 0;
-	int32 Status = SwapChainJob(this);
+	int32 Status = SwapChainJob();
 
 	while (FVulkanPlatformWindowContext::CanCreateSwapchainOnDemand() && Status < 0 && AttemptsPending > 0)
 	{
@@ -202,7 +221,7 @@ bool FVulkanViewport::DoCheckedSwapChainJob(FVulkanCommandListContext& Context, 
 		// Swapchain creation pushes some commands - flush the command buffers now to begin with a fresh state
 		Context.FlushCommands(EVulkanFlushFlags::WaitForCompletion);
 
-		Status = SwapChainJob(this);
+		Status = SwapChainJob();
 
 		--AttemptsPending;
 	}
@@ -283,386 +302,12 @@ void FVulkanViewport::IssueFrameEvent()
 {
 	if (FVulkanPlatform::RequiresWaitingForFrameCompletionEvent())
 	{
-		FVulkanCommandListContextImmediate& ImmediateContext = Device->GetImmediateContext();
+		FVulkanCommandListContextImmediate& ImmediateContext = Device.GetImmediateContext();
 		LastFrameSyncPoint = ImmediateContext.GetContextSyncPoint();
 		ImmediateContext.FlushCommands();
 	}
 }
 
-
-FVulkanFramebuffer::FVulkanFramebuffer(FVulkanDevice& Device, const FRHISetRenderTargetsInfo& InRTInfo, const FVulkanRenderTargetLayout& RTLayout, const FVulkanRenderPass& RenderPass)
-	: Framebuffer(VK_NULL_HANDLE)
-	, NumColorRenderTargets(InRTInfo.NumColorRenderTargets)
-	, NumColorAttachments(0)
-	, DepthStencilRenderTargetImage(VK_NULL_HANDLE)
-	, FragmentDensityImage(VK_NULL_HANDLE)
-{
-	FMemory::Memzero(ColorRenderTargetImages);
-	FMemory::Memzero(ColorResolveTargetImages);
-
-	AttachmentTextureViews.Empty(RTLayout.GetNumAttachmentDescriptions());
-
-	auto CreateOwnedView = [&]()
-	{
-		const VkDescriptorType DescriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-		FVulkanView* View = new FVulkanView(Device, DescriptorType);
-		AttachmentTextureViews.Add(View);
-		OwnedTextureViews.Add(View);
-		return View;
-	};
-
-	auto AddExternalView = [&](FVulkanView const* View)
-	{
-		AttachmentTextureViews.Add(View);
-	};
-
-	uint32 MipIndex = 0;
-
-	const VkExtent3D& RTExtents = RTLayout.GetExtent3D();
-	// Adreno does not like zero size RTs
-	check(RTExtents.width != 0 && RTExtents.height != 0);
-	uint32 NumLayers = RTExtents.depth;
-
-	for (int32 Index = 0; Index < InRTInfo.NumColorRenderTargets; ++Index)
-	{
-		FRHITexture* RHITexture = InRTInfo.ColorRenderTarget[Index].Texture;
-		if (!RHITexture)
-		{
-			continue;
-		}
-
-		FVulkanTexture* Texture = ResourceCast(RHITexture);
-		const FRHITextureDesc& Desc = Texture->GetDesc();
-
-		// this could fire in case one of the textures is FVulkanBackBuffer and it has not acquired an image
-		// with EDelayAcquireImageType::LazyAcquire acquire happens when texture transition to Writeable state
-		// make sure you call TransitionResource(Writable, Tex) before using this texture as a render-target
-		check(Texture->Image != VK_NULL_HANDLE);
-
-		ColorRenderTargetImages[Index] = Texture->Image;
-		MipIndex = InRTInfo.ColorRenderTarget[Index].MipIndex;
-
-		if (Texture->GetViewType() == VK_IMAGE_VIEW_TYPE_2D || Texture->GetViewType() == VK_IMAGE_VIEW_TYPE_2D_ARRAY)
-		{
-			uint32 ArraySliceIndex = 0;
-			uint32 NumArraySlices = 1;
-			if (InRTInfo.ColorRenderTarget[Index].ArraySliceIndex == -1)
-			{
-				ArraySliceIndex = 0;
-				NumArraySlices = Texture->GetNumberOfArrayLevels();
-			}
-			else
-			{
-				ArraySliceIndex = InRTInfo.ColorRenderTarget[Index].ArraySliceIndex;
-				NumArraySlices = 1;
-				check(ArraySliceIndex < Texture->GetNumberOfArrayLevels());
-			}
-
-			// About !RTLayout.GetIsMultiView(), from https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/VkFramebufferCreateInfo.html: 
-			// If the render pass uses multiview, then layers must be one
-			if (Texture->GetViewType() == VK_IMAGE_VIEW_TYPE_2D_ARRAY && !RTLayout.GetIsMultiView())
-			{
-				NumLayers = NumArraySlices;
-			}
-
-			CreateOwnedView()->InitAsTextureView(
-				  Texture->Image
-				, Texture->GetViewType()
-				, Texture->GetFullAspectMask()
-				, Desc.Format
-				, Texture->ViewFormat
-				, MipIndex
-				, 1
-				, ArraySliceIndex
-				, NumArraySlices
-				, true
-				, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (Texture->ImageUsageFlags & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)
-			);
-		}
-		else if (Texture->GetViewType() == VK_IMAGE_VIEW_TYPE_CUBE || Texture->GetViewType() == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY)
-		{
-			// Cube always renders one face at a time
-			INC_DWORD_STAT(STAT_VulkanNumImageViews);
-
-			CreateOwnedView()->InitAsTextureView(
-				  Texture->Image
-				, VK_IMAGE_VIEW_TYPE_2D
-				, Texture->GetFullAspectMask()
-				, Desc.Format
-				, Texture->ViewFormat
-				, MipIndex
-				, 1
-				, InRTInfo.ColorRenderTarget[Index].ArraySliceIndex
-				, 1
-				, true
-				, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (Texture->ImageUsageFlags & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)
-			);
-		}
-		else if (Texture->GetViewType() == VK_IMAGE_VIEW_TYPE_3D)
-		{
-			CreateOwnedView()->InitAsTextureView(
-				  Texture->Image
-				, VK_IMAGE_VIEW_TYPE_2D_ARRAY
-				, Texture->GetFullAspectMask()
-				, Desc.Format
-				, Texture->ViewFormat
-				, MipIndex
-				, 1
-				, 0
-				, Desc.Depth
-				, true
-				, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (Texture->ImageUsageFlags & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)
-			);
-		}
-		else
-		{
-			ensure(0);
-		}
-
-		++NumColorAttachments;
-
-		// Check the RTLayout as well to make sure the resolve attachment is needed (Vulkan and Feature level specific)
-		// See: FVulkanRenderTargetLayout constructor with FRHIRenderPassInfo
-		if (InRTInfo.bHasResolveAttachments && RTLayout.GetHasResolveAttachments() && RTLayout.GetResolveAttachmentReferences()[Index].layout != VK_IMAGE_LAYOUT_UNDEFINED)
-		{
-			FRHITexture* ResolveRHITexture = InRTInfo.ColorResolveRenderTarget[Index].Texture;
-			FVulkanTexture* ResolveTexture = ResourceCast(ResolveRHITexture);
-			ColorResolveTargetImages[Index] = ResolveTexture->Image;
-
-			//resolve attachments only supported for 2d/2d array textures
-			if (ResolveTexture->GetViewType() == VK_IMAGE_VIEW_TYPE_2D || ResolveTexture->GetViewType() == VK_IMAGE_VIEW_TYPE_2D_ARRAY)
-			{
-				CreateOwnedView()->InitAsTextureView(
-					  ResolveTexture->Image
-					, ResolveTexture->GetViewType()
-					, ResolveTexture->GetFullAspectMask()
-					, ResolveTexture->GetDesc().Format
-					, ResolveTexture->ViewFormat
-					, MipIndex
-					, 1
-					, FMath::Max(0, (int32)InRTInfo.ColorRenderTarget[Index].ArraySliceIndex)
-					, ResolveTexture->GetNumberOfArrayLevels()
-					, true
-				);
-			}
-		}
-	}
-
-	if (RTLayout.GetHasDepthStencil())
-	{
-		FVulkanTexture* Texture = ResourceCast(InRTInfo.DepthStencilRenderTarget.Texture);
-		const FRHITextureDesc& Desc = Texture->GetDesc();
-		DepthStencilRenderTargetImage = Texture->Image;
-		bool bHasStencil = (Texture->GetDesc().Format == PF_DepthStencil || Texture->GetDesc().Format == PF_X24_G8);
-
-		check(Texture->PartialView);
-		PartialDepthTextureView = Texture->PartialView;
-
-		ensure(Texture->GetViewType() == VK_IMAGE_VIEW_TYPE_2D || Texture->GetViewType() == VK_IMAGE_VIEW_TYPE_2D_ARRAY || Texture->GetViewType() == VK_IMAGE_VIEW_TYPE_CUBE);
-		if (NumColorAttachments == 0 && Texture->GetViewType() == VK_IMAGE_VIEW_TYPE_CUBE)
-		{
-			CreateOwnedView()->InitAsTextureView(
-				  Texture->Image
-				, VK_IMAGE_VIEW_TYPE_2D_ARRAY
-				, Texture->GetFullAspectMask()
-				, Texture->GetDesc().Format
-				, Texture->ViewFormat
-				, MipIndex
-				, 1
-				, 0
-				, 6
-				, true
-			);
-
-			NumLayers = 6;
-		}
-		else if (Texture->GetViewType() == VK_IMAGE_VIEW_TYPE_2D  || Texture->GetViewType() == VK_IMAGE_VIEW_TYPE_2D_ARRAY)
-		{
-			// depth attachments need a separate view to have no swizzle components, for validation correctness
-			CreateOwnedView()->InitAsTextureView(
-				  Texture->Image
-				, Texture->GetViewType()
-				, Texture->GetFullAspectMask()
-				, Texture->GetDesc().Format
-				, Texture->ViewFormat
-				, MipIndex
-				, 1
-				, 0
-				, Texture->GetNumberOfArrayLevels()
-				, true
-			);
-		}
-		else
-		{
-			AddExternalView(Texture->DefaultView);
-		}
-
-		if (RTLayout.GetHasDepthStencilResolve() && RTLayout.GetDepthStencilResolveAttachmentReference()->layout != VK_IMAGE_LAYOUT_UNDEFINED)
-		{
-			FRHITexture* ResolveRHITexture = InRTInfo.DepthStencilResolveRenderTarget.Texture;
-			FVulkanTexture* ResolveTexture = ResourceCast(ResolveRHITexture);
-			DepthStencilResolveRenderTargetImage = ResolveTexture->Image;
-
-			// Resolve attachments only supported for 2d/2d array textures
-			if (ResolveTexture->GetViewType() == VK_IMAGE_VIEW_TYPE_2D || ResolveTexture->GetViewType() == VK_IMAGE_VIEW_TYPE_2D_ARRAY)
-			{
-				CreateOwnedView()->InitAsTextureView(
-					ResolveTexture->Image
-					, ResolveTexture->GetViewType()
-					, ResolveTexture->GetFullAspectMask()
-					, ResolveTexture->GetDesc().Format
-					, ResolveTexture->ViewFormat
-					, MipIndex
-					, 1
-					, 0
-					, ResolveTexture->GetNumberOfArrayLevels()
-					, true
-				);
-			}
-		}
-	}
-
-	if (GRHISupportsAttachmentVariableRateShading && RTLayout.GetHasFragmentDensityAttachment())
-	{
-		FVulkanTexture* Texture = ResourceCast(InRTInfo.ShadingRateTexture);
-		FragmentDensityImage = Texture->Image;
-
-		ensure(Texture->GetViewType() == VK_IMAGE_VIEW_TYPE_2D || Texture->GetViewType() == VK_IMAGE_VIEW_TYPE_2D_ARRAY);
-
-		CreateOwnedView()->InitAsTextureView(
-			Texture->Image
-			, Texture->GetViewType()
-			, Texture->GetFullAspectMask()
-			, Texture->GetDesc().Format
-			, Texture->ViewFormat
-			, MipIndex
-			, 1
-			, 0
-			, Texture->GetNumberOfArrayLevels()
-			, true
-		);
-	}
-
-	TArray<VkImageView> AttachmentViews;
-	AttachmentViews.Reserve(AttachmentTextureViews.Num());
-	for (FVulkanView const* View : AttachmentTextureViews)
-	{
-		AttachmentViews.Add(View->GetTextureView().View);
-	}
-
-	VkFramebufferCreateInfo CreateInfo;
-	ZeroVulkanStruct(CreateInfo, VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO);
-	CreateInfo.renderPass = RenderPass.GetHandle();
-	CreateInfo.attachmentCount = AttachmentViews.Num();
-	CreateInfo.pAttachments = AttachmentViews.GetData();
-	CreateInfo.width  = RTExtents.width;
-	CreateInfo.height = RTExtents.height;
-	CreateInfo.layers = NumLayers;
-
-	VERIFYVULKANRESULT_EXPANDED(VulkanRHI::vkCreateFramebuffer(Device.GetInstanceHandle(), &CreateInfo, VULKAN_CPU_ALLOCATOR, &Framebuffer));
-
-	RenderArea.offset.x = 0;
-	RenderArea.offset.y = 0;
-	RenderArea.extent.width = RTExtents.width;
-	RenderArea.extent.height = RTExtents.height;
-
-	INC_DWORD_STAT(STAT_VulkanNumFrameBuffers);
-}
-
-FVulkanFramebuffer::~FVulkanFramebuffer()
-{
-	ensure(Framebuffer == VK_NULL_HANDLE);
-}
-
-void FVulkanFramebuffer::Destroy(FVulkanDevice& Device)
-{
-	VulkanRHI::FDeferredDeletionQueue2& Queue = Device.GetDeferredDeletionQueue();
-	
-	// will be deleted in reverse order
-	Queue.EnqueueResource(VulkanRHI::FDeferredDeletionQueue2::EType::Framebuffer, Framebuffer);
-	Framebuffer = VK_NULL_HANDLE;
-
-	DEC_DWORD_STAT(STAT_VulkanNumFrameBuffers);
-}
-
-bool FVulkanFramebuffer::Matches(const FRHISetRenderTargetsInfo& InRTInfo) const
-{
-	if (NumColorRenderTargets != InRTInfo.NumColorRenderTargets)
-	{
-		return false;
-	}
-
-	{
-		const FRHIDepthRenderTargetView& B = InRTInfo.DepthStencilRenderTarget;
-		if (B.Texture)
-		{
-			VkImage AImage = DepthStencilRenderTargetImage;
-			VkImage BImage = ResourceCast(B.Texture)->Image;
-			if (AImage != BImage)
-			{
-				return false;
-			}
-		}
-	}
-
-	{
-		const FRHIDepthRenderTargetView& R = InRTInfo.DepthStencilResolveRenderTarget;
-		if (R.Texture)
-		{
-			VkImage AImage = DepthStencilResolveRenderTargetImage;
-			VkImage BImage = ResourceCast(R.Texture)->Image;
-			if (AImage != BImage)
-			{
-				return false;
-			}
-		}
-	}
-
-	{
-		FRHITexture* Texture = InRTInfo.ShadingRateTexture;
-		if (Texture)
-		{
-			VkImage AImage = FragmentDensityImage;
-			VkImage BImage = ResourceCast(Texture)->Image;
-			if (AImage != BImage)
-			{
-				return false;
-			}
-		}
-	}
-
-	int32 AttachementIndex = 0;
-	for (int32 Index = 0; Index < InRTInfo.NumColorRenderTargets; ++Index)
-	{
-		if (InRTInfo.bHasResolveAttachments)
-		{
-			const FRHIRenderTargetView& R = InRTInfo.ColorResolveRenderTarget[Index];
-			if (R.Texture)
-			{
-				VkImage AImage = ColorResolveTargetImages[AttachementIndex];
-				VkImage BImage = ResourceCast(R.Texture)->Image;
-				if (AImage != BImage)
-				{
-					return false;
-				}
-			}
-		}
-
-		const FRHIRenderTargetView& B = InRTInfo.ColorRenderTarget[Index];
-		if (B.Texture)
-		{
-			VkImage AImage = ColorRenderTargetImages[AttachementIndex];
-			VkImage BImage = ResourceCast(B.Texture)->Image;
-			if (AImage != BImage)
-			{
-				return false;
-			}
-			AttachementIndex++;
-		}
-	}
-
-	return true;
-}
 
 // Tear down and recreate swapchain and related resources.
 void FVulkanViewport::RecreateSwapchain(FVulkanCommandListContext& Context, FVulkanPlatformWindowContext& WindowContext)
@@ -745,9 +390,21 @@ void FVulkanViewport::InitImages(FVulkanContextCommon& Context, TConstArrayView<
 			Swap(ImageSizeX, ImageSizeY);
 		}
 		BackBufferImages[Index] = (FVulkanTexture*)FVulkanDynamicRHI::Get().RHICreateTexture2DFromResource(PixelFormat, ImageSizeX, ImageSizeY, 1, 1, Images[Index], ETextureCreateFlags::RenderTargetable | ETextureCreateFlags::Presentable).GetReference();
-		const VkDescriptorType DescriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-		TextureViews.Add((new FVulkanView(*Device, DescriptorType))->InitAsTextureView(
-			Images[Index], VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, PixelFormat, UEToVkTextureFormat(PixelFormat, false), 0, 1, 0, 1, false));
+
+		FVulkanTextureViewDesc ViewDesc;
+		ViewDesc.ViewType = VK_IMAGE_VIEW_TYPE_2D;
+		ViewDesc.AspectFlags = VK_IMAGE_ASPECT_COLOR_BIT;
+		ViewDesc.UEFormat = PixelFormat;
+		ViewDesc.Format = UEToVkTextureFormat(PixelFormat, false);
+		ViewDesc.FirstMip = 0;
+		ViewDesc.NumMips = 1;
+		ViewDesc.ArraySliceIndex = 0;
+		ViewDesc.NumArraySlices = 1;
+
+		FVulkanView* NewView = new FVulkanView(Device, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+		NewView->CreateTextureView(Images[Index], ViewDesc);
+
+		TextureViews.Add(NewView);
 
 		// Clear the swapchain to avoid a validation warning, and transition to PresentSrc
 		{
@@ -757,9 +414,9 @@ void FVulkanViewport::InitImages(FVulkanContextCommon& Context, TConstArrayView<
 		}
 
 #if VULKAN_ENABLE_DRAW_MARKERS
-		if (Device->GetSetDebugName())
+		if (Device.GetSetDebugName())
 		{
-			VulkanRHI::SetDebugName(Device->GetSetDebugName(), Device->GetInstanceHandle(), BackBufferImages[Index]->Image, "VulkanBackBuffer");
+			VulkanRHI::SetDebugName(Device.GetSetDebugName(), Device.GetHandle(), BackBufferImages[Index]->Image, "VulkanBackBuffer");
 		}
 #endif
 	}
@@ -779,8 +436,8 @@ void FVulkanViewport::CreateSwapchain(FVulkanCommandListContext& Context, FVulka
 		{
 			uint32 DesiredNumBackBuffers = NUM_BUFFERS;
 			TArray<VkImage> Images;
-			SwapChain = new FVulkanSwapChain(
-				FVulkanDynamicRHI::Get().Instance, *Device,
+			SwapChain = FVulkanSwapChain::Create(
+				FVulkanDynamicRHI::Get().Instance, Device,
 				PixelFormat, SizeX, SizeY, bIsFullscreen,
 				&DesiredNumBackBuffers,
 				Images,
@@ -789,26 +446,31 @@ void FVulkanViewport::CreateSwapchain(FVulkanCommandListContext& Context, FVulka
 				RecreateInfo
 			);
 
-			checkf(Images.Num() >= NUM_BUFFERS, TEXT("We wanted at least %i images, actual Num: %i"), NUM_BUFFERS, Images.Num());
-
-			bool bCreateSemaphores = RenderingDoneSemaphores.IsEmpty();
-			checkf(bCreateSemaphores || RenderingDoneSemaphores.Num() == Images.Num(), TEXT("CreateSwapchain, image count is not expected to change"));
-
-			BackBufferImages.SetNum(Images.Num());
-			RenderingDoneSemaphores.SetNum(Images.Num());
-			InitImages(Context, Images);
-
-			if (bCreateSemaphores)
+			if (SwapChain)
 			{
-				for (int32 Index = 0, NumBuffers = RenderingDoneSemaphores.Num(); Index < NumBuffers; ++Index)
+				checkf(Images.Num() >= NUM_BUFFERS, TEXT("We wanted at least %i images, actual Num: %i"), NUM_BUFFERS, Images.Num());
+
+				const bool bCreateSemaphores = RenderingDoneSemaphores.IsEmpty();
+				checkf(bCreateSemaphores || RenderingDoneSemaphores.Num() == Images.Num(),
+					TEXT("CreateSwapchain, image count is not expected to change:  Requested=%d  Actual=%d  Previous=%d"),
+					NUM_BUFFERS, Images.Num(), RenderingDoneSemaphores.Num());
+
+				BackBufferImages.SetNum(Images.Num());
+				RenderingDoneSemaphores.SetNum(Images.Num());
+				InitImages(Context, Images);
+
+				if (bCreateSemaphores)
 				{
-					RenderingDoneSemaphores[Index] = new VulkanRHI::FSemaphore(*Device);
-					RenderingDoneSemaphores[Index]->AddRef();
+					for (int32 Index = 0, NumBuffers = RenderingDoneSemaphores.Num(); Index < NumBuffers; ++Index)
+					{
+						RenderingDoneSemaphores[Index] = new FVulkanSemaphore(Device);
+						RenderingDoneSemaphores[Index]->AddRef();
+					}
 				}
 			}
 		}
 
-		RHIBackBuffer = new FVulkanBackBuffer(*Device, this, PixelFormat, SizeX, SizeY, TexCreate_RenderTargetable | TexCreate_ShaderResource | TexCreate_ResolveTargetable);
+		RHIBackBuffer = new FVulkanBackBuffer(Device, this, PixelFormat, SizeX, SizeY, TexCreate_RenderTargetable | TexCreate_ShaderResource | TexCreate_ResolveTargetable);
 	}
 	else
 	{
@@ -817,7 +479,7 @@ void FVulkanViewport::CreateSwapchain(FVulkanCommandListContext& Context, FVulka
 		{
 			if (RecreateInfo->SwapChain)
 			{
-				FVulkanPlatform::DestroySwapchainKHR(Device->GetInstanceHandle(), RecreateInfo->SwapChain, VULKAN_CPU_ALLOCATOR);
+				FVulkanPlatform::DestroySwapchainKHR(Device.GetHandle(), RecreateInfo->SwapChain, VULKAN_CPU_ALLOCATOR);
 				RecreateInfo->SwapChain = VK_NULL_HANDLE;
 			}
 			if (RecreateInfo->Surface)
@@ -830,8 +492,8 @@ void FVulkanViewport::CreateSwapchain(FVulkanCommandListContext& Context, FVulka
 
 	// We always create a 'dummy' backbuffer to gracefully handle SurfaceLost cases
 	{
-		uint32 BackBufferSizeX = RequiresRenderingBackBuffer() ? SizeX : 1;
-		uint32 BackBufferSizeY = RequiresRenderingBackBuffer() ? SizeY : 1;
+		const uint32 BackBufferSizeX = RequiresRenderingBackBuffer() ? SizeX : 1;
+		const uint32 BackBufferSizeY = RequiresRenderingBackBuffer() ? SizeY : 1;
 
 		const UE::StereoRenderUtils::FStereoShaderAspects Aspects(GMaxRHIShaderPlatform);
 
@@ -847,15 +509,13 @@ void FVulkanViewport::CreateSwapchain(FVulkanCommandListContext& Context, FVulka
 		RenderingBackBuffer = FVulkanDynamicRHI::Get().CreateTextureInternal(CreateDesc, {});
 
 		FVulkanPipelineBarrier Barrier;
-
 		Barrier.AddImageLayoutTransition(RenderingBackBuffer->Image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, FVulkanPipelineBarrier::MakeSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1));
-
 		Barrier.Execute(&Context.GetCommandBuffer());
 
 #if VULKAN_ENABLE_DRAW_MARKERS
-		if (Device->GetSetDebugName())
+		if (Device.GetSetDebugName())
 		{
-			VulkanRHI::SetDebugName(Device->GetSetDebugName(), Device->GetInstanceHandle(), RenderingBackBuffer->Image, "RenderingBackBuffer");
+			VulkanRHI::SetDebugName(Device.GetSetDebugName(), Device.GetHandle(), RenderingBackBuffer->Image, "RenderingBackBuffer");
 		}
 #endif
 	}
@@ -881,17 +541,17 @@ void FVulkanViewport::DestroySwapchain(FVulkanSwapChainRecreateInfo* RecreateInf
 		TextureViews.Empty();
 		for (int32 Index = 0, NumBuffers = BackBufferImages.Num(); Index < NumBuffers; ++Index)
 		{
-			Device->NotifyDeletedImage(BackBufferImages[Index]->Image, true);
+			Device.NotifyDeletedImage(BackBufferImages[Index]->Image, true);
 			BackBufferImages[Index] = nullptr;
 		}
 		
-		Device->GetDeferredDeletionQueue().ReleaseResources(true);
+		Device.GetDeferredDeletionQueue().ReleaseResources(true);
 
 		SwapChain->Destroy(RecreateInfo);
 		delete SwapChain;
 		SwapChain = nullptr;
 
-		Device->GetDeferredDeletionQueue().ReleaseResources(true);
+		Device.GetDeferredDeletionQueue().ReleaseResources(true);
 	}
 
 	AcquiredImageIndex = -1;
@@ -1012,7 +672,7 @@ inline static void CopyImageToBackBuffer(FVulkanCommandListContext& Context, FVu
 	}
 }
 
-bool FVulkanViewport::Present(FVulkanCommandListContext& Context, FVulkanQueue* PresentQueue, bool bLockToVsync)
+bool FVulkanViewport::Present(FVulkanCommandListContext& Context, bool bLockToVsync)
 {
 	check(Context.IsImmediate());
 
@@ -1067,7 +727,7 @@ bool FVulkanViewport::Present(FVulkanCommandListContext& Context, FVulkanQueue* 
 		}
 		else
 		{
-			if(FVulkanPlatformWindowContext::CanCreateSwapchainOnDemand()) // on android we dont want to attempt to recreate the window when we dont have the window lock...
+			if (FVulkanPlatformWindowContext::CanCreateSwapchainOnDemand()) // on android we dont want to attempt to recreate the window when we dont have the window lock...
 			{
 				// failing to do the delayacquire can only happen if we were in this mode to begin with
 				check(GVulkanDelayAcquireImage == EDelayAcquireImageType::DelayAcquire);
@@ -1103,19 +763,7 @@ bool FVulkanViewport::Present(FVulkanCommandListContext& Context, FVulkanQueue* 
 	bool bResult = false;
 	if (bNeedNativePresent && (!SupportsStandardSwapchain() || GVulkanDelayAcquireImage == EDelayAcquireImageType::DelayAcquire || RHIBackBuffer != nullptr))
 	{
-		// Present the back buffer to the viewport window.
-		auto SwapChainJob = [PresentQueue](FVulkanViewport* Viewport)
-		{
-			// May happend if swapchain was recreated in DoCheckedSwapChainJob()
-			if (Viewport->AcquiredImageIndex == -1)
-			{
-				// Skip present silently if image has not been acquired
-				return (int32)FVulkanSwapChain::EStatus::Healthy;
-			}
-		
-			return (int32)Viewport->SwapChain->Present(PresentQueue, Viewport->RenderingDoneSemaphores[Viewport->AcquiredImageIndex]);
-		};
-		if (SupportsStandardSwapchain() && !DoCheckedSwapChainJob(Context, SwapChainJob))
+		if (SupportsStandardSwapchain() && !DoCheckedSwapChainJob(Context))
 		{
 			UE_LOG(LogVulkanRHI, Error, TEXT("Swapchain present failed!"));
 			bResult = false;
@@ -1154,11 +802,6 @@ bool FVulkanViewport::Present(FVulkanCommandListContext& Context, FVulkanQueue* 
 	++GVulkanRHI->TotalPresentCount;
 
 	return bResult;
-}
-
-VkFormat FVulkanViewport::GetSwapchainImageFormat() const
-{
-	return SwapChain->ImageFormat;
 }
 
 bool FVulkanViewport::SupportsStandardSwapchain()
@@ -1222,7 +865,7 @@ FViewportRHIRef FVulkanDynamicRHI::RHICreateViewport(void* WindowHandle, uint32 
 		PreferredPixelFormat = EDefaultBackBufferPixelFormat::Convert2PixelFormat(EDefaultBackBufferPixelFormat::FromInt(CVarDefaultBackBufferPixelFormat->GetValueOnAnyThread()));
 	}
 
-	return new FVulkanViewport(Device, WindowHandle, SizeX, SizeY, bIsFullscreen, PreferredPixelFormat);
+	return new FVulkanViewport(*Device, WindowHandle, SizeX, SizeY, bIsFullscreen, PreferredPixelFormat);
 }
 
 void FVulkanDynamicRHI::RHIResizeViewport(FRHIViewport* ViewportRHI, uint32 SizeX, uint32 SizeY, bool bIsFullscreen, EPixelFormat PreferredPixelFormat)
@@ -1288,7 +931,7 @@ FTextureRHIRef FVulkanDynamicRHI::RHIGetViewportBackBuffer(FRHIViewport* Viewpor
 	return Viewport->GetBackBuffer(RHICmdList);
 }
 
-void FVulkanDynamicRHI::RHIAdvanceFrameForGetViewportBackBuffer(FRHIViewport* ViewportRHI)
+void FVulkanDynamicRHI::RHIAdvanceFrameForGetViewportBackBuffer(FRHIViewport* ViewportRHI, bool bPresent)
 {
 	FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
 

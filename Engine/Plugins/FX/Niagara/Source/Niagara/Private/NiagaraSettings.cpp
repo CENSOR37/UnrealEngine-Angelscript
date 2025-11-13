@@ -3,6 +3,8 @@
 #include "NiagaraSettings.h"
 #include "NiagaraEffectType.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraSettings)
+
 UNiagaraSettings::UNiagaraSettings(const FObjectInitializer& ObjectInitlaizer)
 	: Super(ObjectInitlaizer)
 	, NDISkelMesh_GpuMaxInfluences(ENDISkelMesh_GpuMaxInfluences::Unlimited)
@@ -38,9 +40,7 @@ FText UNiagaraSettings::GetSectionText() const
 {
 	return NSLOCTEXT("NiagaraPlugin", "NiagaraSettingsSection", "Niagara");
 }
-#endif
 
-#if WITH_EDITOR
 void UNiagaraSettings::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	if (PropertyChangedEvent.Property != nullptr)
@@ -63,3 +63,14 @@ UNiagaraEffectType* UNiagaraSettings::GetDefaultEffectType() const
 
 #endif
 
+void UNiagaraSettings::PostInitProperties()
+{
+	Super::PostInitProperties();
+
+#if WITH_EDITORONLY_DATA
+	if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("fx.Niagara.Shader.EnableHLSL2021")))
+	{
+		CVar->Set(bEnableHLSL2021);
+	}
+#endif
+}

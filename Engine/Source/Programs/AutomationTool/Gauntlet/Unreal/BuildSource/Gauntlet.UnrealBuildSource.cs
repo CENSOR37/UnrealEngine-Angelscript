@@ -67,7 +67,7 @@ namespace Gauntlet
 			}
 		}
 
-		public UnrealBuildSource(string InProjectName, FileReference InProjectPath, DirectoryReference InUnrealPath, bool InUsesSharedBuildType, string BuildReference) 
+		public UnrealBuildSource(string InProjectName, FileReference InProjectPath, DirectoryReference InUnrealPath, bool InUsesSharedBuildType, string BuildReference)
 		{
 			InitBuildSource(InProjectName, InProjectPath, InUnrealPath, InUsesSharedBuildType, BuildReference, null);
 		}
@@ -369,7 +369,7 @@ namespace Gauntlet
 				}
 
 				string Flavor = string.IsNullOrEmpty(NewBuild.Flavor) ? "None" : NewBuild.Flavor;
-				Log.Info("Adding {Platform} {BuildType} | Configuration: {Configuration} | Flavor: {Flavor} | Flags: {Flags} | PreferenceOrder: {PreferenceOrder}", 
+				Log.Info("Adding {Platform} {BuildType} | Configuration: {Configuration} | Flavor: {Flavor} | Flags: {Flags} | PreferenceOrder: {PreferenceOrder}",
 					NewBuild.Platform, NewBuild.GetType().Name, NewBuild.Configuration, Flavor, NewBuild.Flags, NewBuild.PreferenceOrder);
 				DiscoveredBuilds[NewBuild.Platform].Add(NewBuild);
 			}
@@ -397,19 +397,19 @@ namespace Gauntlet
 				// check for the editor
 				string EditorExe  = Path.Combine(InUnrealPath.FullName, GetRelativeExecutablePath(UnrealTargetRole.Editor, BuildHostPlatform.Current.Platform, InConfiguration));
 				string OverlayExe = Path.Combine(InUnrealPath.FullName, GetModuleOverlayExecutablePath(UnrealTargetRole.Editor, BuildHostPlatform.Current.Platform));
-				
+
 				if (Utils.SystemHelpers.ApplicationExists(EditorExe))
 				{
 					EditorBuild NewBuild = new EditorBuild(EditorExe, InConfiguration);
 
 					return NewBuild;
 				}
-				
+
 				if (Utils.SystemHelpers.ApplicationExists(OverlayExe))
 				{
 					return new EditorBuild(OverlayExe, InConfiguration);
 				}
-				
+
 				Log.Info("No editor binaries found at {0}. Unable to create an editor build source.", EditorExe);
 			}
 			else
@@ -525,12 +525,12 @@ namespace Gauntlet
 
 			IEnumerable<IBuild> PlatformBuilds = DiscoveredBuilds[InPlatform.Value];
 
-			IEnumerable<IBuild> MatchingBuilds = PlatformBuilds.Where((B) => 
+			IEnumerable<IBuild> MatchingBuilds = PlatformBuilds.Where((B) =>
 			{
 				if (B.CanSupportRole(InRole)
 					&& B.Configuration == InConfiguration
 					&& (B.Flags & InFlags) == InFlags
-					&& (B.Flavor == InFlavor))
+					&& (B.Flavor.Equals(InFlavor, StringComparison.OrdinalIgnoreCase)))
 				{
 					return true;
 				}
@@ -549,7 +549,7 @@ namespace Gauntlet
 				{
 					if (B.CanSupportRole(InRole)
 						&& (B.Flags & InFlags) == InFlags
-						&& (B.Flavor == InFlavor))
+						&& (B.Flavor.Equals(InFlavor, StringComparison.OrdinalIgnoreCase)))
 					{
 						Log.Warning("Build did not have configuration {0} for {1}, but selecting due to presence of -dev flag",
 							InConfiguration, InPlatform);
@@ -615,7 +615,7 @@ namespace Gauntlet
 				Issues.ForEach(S => Log.Error(S));
 				return null;
 			}
-			
+
 			UnrealTestConfiguration TestConfig = Role.Options as UnrealTestConfiguration;
 
 			UnrealAppConfig Config = new UnrealAppConfig();
@@ -722,11 +722,10 @@ namespace Gauntlet
 		/// <returns></returns>
 		private string GenerateProcessedCommandLine(string InCommandLine)
 		{
-
-			// Break down Commandline into individual tokens 
+			// Break down Commandline into individual tokens
 			Dictionary<string, string> CommandlineTokens = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 			// turn Name(p1,etc) into a collection of Name|(p1,etc) groups
-			MatchCollection Matches = Regex.Matches(InCommandLine, @"(?<option>-?[\w\d.:!\[\]\/\\?-]+)(=(?<value>(""([^""]*)"")|(\S+)))?");
+			MatchCollection Matches = GauntletCommandLine.CommandlineOptionRegex.Matches(InCommandLine);
 
 			foreach (Match M in Matches)
 			{
@@ -745,9 +744,9 @@ namespace Gauntlet
 
 					if (string.IsNullOrWhiteSpace(Params))
 					{
-						Log.Info(string.Format("Duplicate flag {0} found and ignored. Please fix this as it will increase in severity in 01/2019. ", Name));
+						Log.Info(string.Format("Duplicate flag {0} found and ignored. Please fix this. ", Name));
 					}
-					else if (Name.ToLower() == "-execcmds")
+					else if (Name.ToLower() == "execcmds")
 					{
 						// Special cased as execcmds is something that is totally able to be appended to. Requote everything when we're done.
 						CommandlineTokens[Name] = string.Format("\"{0}, {1}\"", CommandlineTokens[Name].Replace("\"", ""), Params.Replace("\"", ""));
@@ -756,7 +755,7 @@ namespace Gauntlet
 					{
 						if (CommandlineTokens[Name] == Params)
 						{
-							Log.Info(string.Format("Duplicate flag {0}={1} found and ignored. Please fix this as this log line will increase in severity in 01/2019. ", Name, Params));
+							Log.Info(string.Format("Duplicate flag {0}={1} found and ignored. Please fix this. ", Name, Params));
 						}
 						else
 						{
@@ -767,14 +766,14 @@ namespace Gauntlet
 				}
 				else
 				{
-					CommandlineTokens.Add(Name, (Params.Contains(' ') && !Params.Contains('\"')) ? string.Format("\"{0}\"", Params) : Params);
+					CommandlineTokens.Add(Name, Params);
 				}
 			}
 
 			string CommandlineToReturn = "";
 			foreach (string DictKey in CommandlineTokens.Keys)
 			{
-				CommandlineToReturn += string.Format("{0}{1} ",
+				CommandlineToReturn += string.Format("-{0}{1} ",
 					DictKey,
 					string.IsNullOrWhiteSpace(CommandlineTokens[DictKey]) ? "" : string.Format("={0}", CommandlineTokens[DictKey])
 					);
@@ -793,7 +792,7 @@ namespace Gauntlet
 		{
 			return Path.Join(
 				"Engine", "Binaries", platform.ToString(),
-				UnrealHelpers.CustomModuleToRoles.FirstOrDefault(module => module.Value == role).Key
+				UnrealHelpers.CustomModules.FirstOrDefault(Module => Module.Value.Role == role).Key
 			);
 		}
 
@@ -810,8 +809,8 @@ namespace Gauntlet
 
 			if (TargetRole.UsesEditor() || TargetRole.IsEditor())
 			{
-				bool HasCustomTarget = UnrealHelpers.CustomModuleToRoles.ContainsValue(UnrealTargetRole.Editor);
-				string EditorTarget = HasCustomTarget ? UnrealHelpers.CustomModuleToRoles.FirstOrDefault(M => M.Value == UnrealTargetRole.Editor).Key : string.Empty;
+				bool HasCustomTarget = UnrealHelpers.CustomModules.Any(Module => Module.Value.Role == UnrealTargetRole.Editor);
+				string EditorTarget = HasCustomTarget ? UnrealHelpers.CustomModules.FirstOrDefault(Module => Module.Value.Role == UnrealTargetRole.Editor).Key : string.Empty;
 				FileSystemReference EditorExe = null;
 
 				if (!HasCustomTarget)
@@ -824,7 +823,7 @@ namespace Gauntlet
 					{
 						string Message = string.Format("The project config is overriding build targets.\n"
 								+ "But no suitable editor build for {0} configuration found from target file.\n"
-								+ "{1}", TargetConfiguration, Ex.Message); 
+								+ "{1}", TargetConfiguration, Ex.Message);
 
 						if (BuildName.Equals("Editor", StringComparison.OrdinalIgnoreCase))
 						{

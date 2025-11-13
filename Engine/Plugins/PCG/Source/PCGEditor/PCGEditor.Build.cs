@@ -15,7 +15,8 @@ namespace UnrealBuildTool.Rules
 					"Projects",
 					"Engine",
 					"CoreUObject",
-					"PlacementMode",
+					"PlacementMode", 
+					"PCG"
 				});
 
 			if (Target.WithAutomationTests)
@@ -34,8 +35,8 @@ namespace UnrealBuildTool.Rules
 					"AppFramework",
 					"ApplicationCore",
 					"AssetDefinition",
-					"AssetTools",
 					"AssetRegistry",
+					"AssetTools",
 					"BlueprintGraph",
 					"ContentBrowser",
 					"ContentBrowserData",
@@ -50,23 +51,32 @@ namespace UnrealBuildTool.Rules
 					"GameProjectGeneration",
 					"GraphEditor",
 					"InputCore",
+					"InteractiveToolsFramework",
 					"Kismet",
 					"KismetWidgets",
-					"PCG",
+					"LevelEditor",
 					"PropertyEditor",
 					"RHI",
 					"RenderCore",
+					"SceneOutliner",
 					"Slate",
 					"SlateCore",
 					"SourceControl",
+					"StatusBar",
 					"StructUtilsEditor",
+					"SubobjectEditor",
+					"SubobjectDataInterface",
 					"ToolMenus",
 					"ToolWidgets",
 					"TypedElementFramework",
 					"TypedElementRuntime",
 					"UnrealEd",
-					"LevelEditor",
-					"SceneOutliner"
+					"WidgetRegistration", 
+					"ModelingComponents",
+					"ModelingComponentsEditorOnly",
+					"Landscape",
+					"GeometryCore",
+					"GeometryFramework"
 				});
 		}
 	}

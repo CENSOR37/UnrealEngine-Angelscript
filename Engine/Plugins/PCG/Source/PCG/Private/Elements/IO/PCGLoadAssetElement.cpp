@@ -16,6 +16,8 @@
 #include "Algo/Transform.h"
 #include "AssetRegistry/AssetData.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGLoadAssetElement)
+
 #define LOCTEXT_NAMESPACE "PCGLoadDataAssetElement"
 
 namespace PCGLoadDataAsset
@@ -105,7 +107,7 @@ FString UPCGLoadDataAssetSettings::GetAdditionalTitleInformation() const
 	}
 }
 
-EPCGDataType UPCGLoadDataAssetSettings::GetCurrentPinTypes(const UPCGPin* InPin) const
+FPCGDataTypeIdentifier UPCGLoadDataAssetSettings::GetCurrentPinTypesID(const UPCGPin* InPin) const
 {
 	// Implementation notes: the output pin types don't depend on the input pin types,
 	// but they can change based on the asset selected, hence why they are dynamic, but we need to return the pin type as-is.
@@ -148,11 +150,11 @@ void UPCGLoadDataAssetSettings::UpdateFromData()
 
 			if (!MatchingPin)
 			{
-				NewPins.Emplace(TaggedData.Pin, TaggedData.Data->GetDataType());
+				NewPins.Emplace(TaggedData.Pin, TaggedData.Data->GetDataTypeId());
 			}
 			else
 			{
-				MatchingPin->AllowedTypes |= TaggedData.Data->GetDataType();
+				MatchingPin->AllowedTypes |= TaggedData.Data->GetDataTypeId();
 			}
 		}
 

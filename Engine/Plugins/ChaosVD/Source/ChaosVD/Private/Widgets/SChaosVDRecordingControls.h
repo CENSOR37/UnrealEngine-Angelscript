@@ -38,7 +38,8 @@ UENUM()
 enum class EChaosVDLiveConnectionAttemptResult
 {
 	Success,
-	Failed
+	Failed,
+	Canceled
 };
 
 typedef Chaos::VisualDebugger::FChaosVDOptionalDataChannel FCVDDataChannel;
@@ -95,10 +96,10 @@ protected:
 	void HandleRecordingStop(TWeakPtr<FChaosVDSessionInfo> SessionInfo);
 	void HandleRecordingStart(TWeakPtr<FChaosVDSessionInfo> SessionInfo);
 
-	void ExecuteAsyncConnectionAttemptTaskWithRetry(int32 RemainingRetries, const TFunction<bool()>& InRecordingStartAttemptCallback, const TFunction<void()>& InRecordingFailedCallback);
+	void ExecuteAsyncConnectionAttemptTaskWithRetry(FGuid SessionID, int32 RemainingRetries, const TFunction<bool()>& InRecordingStartAttemptCallback, const TFunction<void()>& InRecordingFailedCallback);
 
 private:
-	void ExecutePostRecordingAsyncTaskWithRetry_Internal(int32 RemainingRetries, TFunction<bool()> RecordingStartAttemptCallback, const TSharedPtr<SNotificationItem>& InProgressNotification, const TFunction<void()> InRecordingFailedCallback);
+	void ExecutePostRecordingAsyncTaskWithRetry_Internal(FGuid SessionID, int32 RemainingRetries, TFunction<bool()> RecordingStartAttemptCallback, const TSharedPtr<SNotificationItem>& InProgressNotification, const TFunction<void()> InRecordingFailedCallback);
 protected:
 
 	FReply ToggleRecordingState(EChaosVDRecordingMode RecordingMode);
@@ -115,18 +116,17 @@ protected:
 
 	FText GetRecordingTimeText() const;
 
-	TSharedPtr<SNotificationItem> PushConnectionAttemptNotification();
+	TSharedPtr<SNotificationItem> PushConnectionAttemptNotification(const FNotificationInfo& InNotificationInfo);
 	void UpdateConnectionAttemptNotification(const TSharedPtr<SNotificationItem>& InNotification, int32 AttemptsRemaining);
+	void HandleConnectionAttemptResult(FGuid SessionGUID, EChaosVDLiveConnectionAttemptResult Result, const TSharedPtr<SNotificationItem>& InNotification);
 
-	void HandleConnectionAttemptResult(EChaosVDLiveConnectionAttemptResult Result, const TSharedPtr<SNotificationItem>& InNotification);
-
-	struct FLiveConnectionSettings
+	struct FTraceStoreConnectionSettings
 	{
 		int32 TraceID = INDEX_NONE;
 		FString SessionAddress;
 	};
 
-	FLiveConnectionSettings GetTargetLiveConnectionSettings(const TSharedRef<FChaosVDSessionInfo>& InSessionInfoRef);
+	FTraceStoreConnectionSettings GetTraceStoreConnectionSettings(const TSharedRef<FChaosVDSessionInfo>& InSessionInfoRef);
 
 	FText GetCurrentSelectedSessionName() const;
 
@@ -150,13 +150,65 @@ protected:
 
 	EChaosVDLoadRecordedDataMode CurrentLoadingMode = EChaosVDLoadRecordedDataMode::SingleSource;
 
-	struct FPostRecordingCommandAsyncTask
+	void CancelInFlightConnectionAttempt(FGuid SessionID);
+
+	enum class ERecordingStartRequestState
 	{
-		FGuid OwningSessionId;
-		int32 RemainingAttempts;
-		
-		TFunction<bool()> TaskCallback;
+		Invalid,
+		InProgress,
+		Success,
+		Failed,
+		Canceled,
 	};
+
+	struct FAsyncConnectionAttemptTask : public TSharedFromThis<FAsyncConnectionAttemptTask>
+	{
+		explicit FAsyncConnectionAttemptTask(FGuid InSessionID, const TFunction<bool()>& InRecordingStartAttemptCallback, const TFunction<void()>& InRecordingFailedCallback, const TWeakPtr<SChaosVDRecordingControls>& RequestOwner)
+			: SessionID(InSessionID),
+			RecordingStartAttemptCallback(InRecordingStartAttemptCallback),
+			RecordingFailedCallback(InRecordingFailedCallback),
+			Owner(RequestOwner)
+		{
+		}
+
+		~FAsyncConnectionAttemptTask();
+
+		enum class EState : uint8
+		{
+			NotStarted,
+			InProgress,
+			Success,
+			Canceled,
+			Failed
+		};
+
+		void Cancel();
+
+		void Start(int32 InMaxRetriesAttempts, float InIntervalBetweenAttemptsSeconds);
+		void ScheduleRetry();
+		void HandleSuccess();
+		void HandleFailure();
+
+	private:
+
+		bool CanExecute() const;
+
+		void Execute();
+
+		FGuid SessionID;
+		int32 RemainingRetries = 10;
+
+		float IntervalBetweenAttemptsSeconds = 1.0f;
+	
+		TFunction<bool()> RecordingStartAttemptCallback;
+		TSharedPtr<SNotificationItem> ProgressNotification;
+		const TFunction<void()> RecordingFailedCallback;
+		EState State = EState::NotStarted;
+		FTSTicker::FDelegateHandle RetryDelegateHandle;
+		TWeakPtr<SChaosVDRecordingControls> Owner;
+	};
+
+	TMap<FGuid, TSharedPtr<FAsyncConnectionAttemptTask>> InFlightAsyncConnectionRequests;
 
 	static const FName RecordingControlsToolbarName;
 };

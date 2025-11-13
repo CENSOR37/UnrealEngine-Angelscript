@@ -25,16 +25,15 @@ struct FWidgetPurposeNameColumn : public FEditorDataStorageColumn
 {
 	GENERATED_BODY()
 
-	UPROPERTY(meta = (Searchable))
+	UPROPERTY(meta = (Searchable, Sortable))
 	FName Namespace;
 
-	UPROPERTY(meta = (Searchable))
+	UPROPERTY(meta = (Searchable, Sortable))
 	FName Name;
 
-	UPROPERTY(meta = (Searchable))
+	UPROPERTY(meta = (Searchable, Sortable))
 	FName Frame;
 };
-
 
 /** Column to store info about a widget factory */
 USTRUCT()
@@ -46,9 +45,7 @@ struct FWidgetFactoryColumn : public FEditorDataStorageColumn
 	UE::Editor::DataStorage::RowHandle PurposeRowHandle;
 };
 
-/** Column used to store the widget constructor used by a widget factory by its TypeInfo
- *  A factory can either have FWidgetFactoryConstructorTypeInfoColumn or FWidgetFactoryConstructorColumn
- */
+/** Column used to store the widget constructor used by a widget factory by its TypeInfo */
 USTRUCT()
 struct FWidgetFactoryConstructorTypeInfoColumn : public FEditorDataStorageColumn
 {
@@ -57,22 +54,14 @@ struct FWidgetFactoryConstructorTypeInfoColumn : public FEditorDataStorageColumn
 	TWeakObjectPtr<const UScriptStruct> Constructor;
 };
 
-/** Column used to store the widget constructor used by a widget factory */
+/** Column used to store the name of the widget constructor */
 USTRUCT()
-struct FWidgetFactoryConstructorColumn : public FEditorDataStorageColumn
+struct FWidgetConstructorNameColumn : public FEditorDataStorageColumn
 {
 	GENERATED_BODY()
 
-	TUniquePtr<FTypedElementWidgetConstructor> Constructor;
-};
-
-template<>
-struct TStructOpsTypeTraits<FWidgetFactoryConstructorColumn> : public TStructOpsTypeTraitsBase2<FWidgetFactoryConstructorColumn>
-{
-	enum
-	{
-		WithCopy = false
-	};
+	UPROPERTY(meta = (Searchable, Sortable))
+	FName Name;
 };
 
 /** Column used to store the query conditions used by a widget factory
@@ -85,3 +74,34 @@ struct FWidgetFactoryConditionsColumn : public FEditorDataStorageColumn
 
 	UE::Editor::DataStorage::Queries::FConditions Conditions;
 };
+
+// Deprecated columns
+
+USTRUCT()
+struct UE_DEPRECATED(5.7, "Use of the FWidgetFactoryConstructorColumn has been deprecated, use FWidgetFactoryConstructorTypeInfoColumn to store the constructor by type instead.")
+FWidgetFactoryConstructorColumn : public FEditorDataStorageColumn
+{
+	GENERATED_BODY()
+
+	TUniquePtr<FTypedElementWidgetConstructor> Constructor;
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FWidgetFactoryConstructorColumn() = default;
+	~FWidgetFactoryConstructorColumn() = default;
+	FWidgetFactoryConstructorColumn(const FWidgetFactoryConstructorColumn&) = delete;
+	FWidgetFactoryConstructorColumn(FWidgetFactoryConstructorColumn&&) = default;
+	FWidgetFactoryConstructorColumn& operator=(const FWidgetFactoryConstructorColumn&) = delete;
+	FWidgetFactoryConstructorColumn& operator=(FWidgetFactoryConstructorColumn&&) = default;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+};
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+template<>
+struct TStructOpsTypeTraits<FWidgetFactoryConstructorColumn> : public TStructOpsTypeTraitsBase2<FWidgetFactoryConstructorColumn>
+{
+	enum
+	{
+		WithCopy = false
+	};
+};
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

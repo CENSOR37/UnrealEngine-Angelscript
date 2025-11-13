@@ -2,7 +2,7 @@
 
 #pragma once
 
-PRAGMA_DISABLE_BUFFER_OVERRUN_WARNING
+PGO_LINK_DISABLE_WARNINGS
 
 inline void FRDGSubresourceState::SetPass(ERHIPipeline Pipeline, FRDGPassHandle PassHandle)
 {
@@ -38,7 +38,7 @@ inline FRDGPassHandle FRDGSubresourceState::GetFirstPass() const
 	return FRDGPassHandle::Min(FirstPass[ERHIPipeline::Graphics], FirstPass[ERHIPipeline::AsyncCompute]);
 }
 
-FORCEINLINE ERHIPipeline FRDGSubresourceState::GetPipelines() const
+inline ERHIPipeline FRDGSubresourceState::GetPipelines() const
 {
 	ERHIPipeline Pipelines = ERHIPipeline::None;
 	Pipelines |= FirstPass[ERHIPipeline::Graphics].IsValid()     ? ERHIPipeline::Graphics     : ERHIPipeline::None;
@@ -64,6 +64,7 @@ inline FPooledRenderTargetDesc Translate(const FRHITextureDesc& InDesc)
 	OutDesc.bIsArray = InDesc.IsTextureArray();
 	OutDesc.bIsCubemap = InDesc.IsTextureCube();
 	OutDesc.FastVRAMPercentage = InDesc.FastVRAMPercentage;
+	OutDesc.AliasableFormats = InDesc.AliasableFormats;
 
 	check(OutDesc.IsValid());
 	return OutDesc;
@@ -123,6 +124,7 @@ inline FRDGTextureDesc Translate(const FPooledRenderTargetDesc& InDesc)
 	// UE-TODO: UE-188415 fix flags that we force in Render Target Pool
 	//OutDesc.Flags |= ETextureCreateFlags::ForceIntoNonStreamingMemoryTracking;
 	OutDesc.FastVRAMPercentage = InDesc.FastVRAMPercentage;
+	OutDesc.AliasableFormats = InDesc.AliasableFormats;
 	check(OutDesc.IsValid());
 
 	return OutDesc;
@@ -261,4 +263,4 @@ inline FGraphicsPipelineRenderTargetsInfo ExtractRenderTargetsInfo(const FRender
 	return RenderTargetsInfo;
 }
 
-PRAGMA_ENABLE_BUFFER_OVERRUN_WARNING
+PGO_LINK_ENABLE_WARNINGS

@@ -115,6 +115,8 @@ FName UFXConverterUtilitiesLibrary::GetNiagaraScriptInputTypeName(ENiagaraScript
 		return FNiagaraTypeDefinition::GetVec4Def().GetFName();
 	case ENiagaraScriptInputType::LinearColor:
 		return FNiagaraTypeDefinition::GetColorDef().GetFName();
+	case ENiagaraScriptInputType::Matrix:
+		return FNiagaraTypeDefinition::GetMatrix4Def().GetFName();
 	case ENiagaraScriptInputType::Quaternion:
 		return FNiagaraTypeDefinition::GetQuatDef().GetFName();
 	case ENiagaraScriptInputType::Bool:
@@ -239,8 +241,28 @@ UNiagaraScriptConversionContext* UFXConverterUtilitiesLibrary::CreateScriptConte
 	return ScriptContext;
 }
 
+UNiagaraScriptConversionContextInput* UFXConverterUtilitiesLibrary::CreateScriptInputLinkedEnum(const FString& ParameterNameString, const FString& UserDefinedEnumAssetPath)
+{
+	UUserDefinedEnum* UserDefinedEnum = LoadObject<UUserDefinedEnum>(nullptr, *UserDefinedEnumAssetPath);
+	if (UserDefinedEnum == nullptr)
+	{
+		return nullptr;
+	}
+
+	UNiagaraClipboardFunctionInput* NewInput = UNiagaraClipboardEditorScriptingUtilities::CreateEnumLinkedValueInput(GetTransientPackage(), FName(), false, false, UserDefinedEnum, FName(ParameterNameString));
+	if (NewInput != nullptr)
+	{
+		UNiagaraScriptConversionContextInput* Input = NewObject<UNiagaraScriptConversionContextInput>();
+		Input->Init(NewInput, ENiagaraScriptInputType::Enum, NewInput->GetTypeDef());
+		return Input;
+	}
+	return nullptr;
+}
+
 UNiagaraScriptConversionContextInput* UFXConverterUtilitiesLibrary::CreateScriptInputLinkedParameter(FString ParameterNameString, ENiagaraScriptInputType InputType)
 {
+	ensureMsgf(InputType != ENiagaraScriptInputType::Enum, TEXT("Use CreateEnumLinkedValueInput for Enum linked parameters"));
+
 	const FName InputTypeName = GetNiagaraScriptInputTypeName(InputType);
 	UNiagaraClipboardFunctionInput* NewInput = UNiagaraClipboardEditorScriptingUtilities::CreateLinkedValueInput(GetTransientPackage(), FName(), InputTypeName, false, false, FName(ParameterNameString));
 	const FNiagaraTypeDefinition& TargetTypeDef = UNiagaraClipboardEditorScriptingUtilities::GetRegisteredTypeDefinitionByName(InputTypeName);
@@ -268,12 +290,48 @@ UNiagaraScriptConversionContextInput* UFXConverterUtilitiesLibrary::CreateScript
 	return Input;
 }
 
+UNiagaraScriptConversionContextInput* UFXConverterUtilitiesLibrary::CreateScriptInputLinearColor(FLinearColor Value)
+{
+	UNiagaraClipboardFunctionInput* NewInput = UNiagaraClipboardEditorScriptingUtilities::CreateColorLocalValueInput(GetTransientPackage(), FName(), false, false, Value);
+	const FNiagaraTypeDefinition& TargetTypeDef = FNiagaraTypeDefinition::GetColorDef();
+	UNiagaraScriptConversionContextInput* Input = NewObject<UNiagaraScriptConversionContextInput>();
+	Input->Init(NewInput, ENiagaraScriptInputType::LinearColor, TargetTypeDef);
+	return Input;
+}
+
+UNiagaraScriptConversionContextInput* UFXConverterUtilitiesLibrary::CreateScriptInputMatrix(FMatrix44f Value)
+{
+	UNiagaraClipboardFunctionInput* NewInput = UNiagaraClipboardEditorScriptingUtilities::CreateMatrixLocalValueInput(GetTransientPackage(), FName(), false, false, Value);
+	const FNiagaraTypeDefinition& TargetTypeDef = FNiagaraTypeDefinition::GetMatrix4Def();
+	UNiagaraScriptConversionContextInput* Input = NewObject<UNiagaraScriptConversionContextInput>();
+	Input->Init(NewInput, ENiagaraScriptInputType::Matrix, TargetTypeDef);
+	return Input;
+}
+
+UNiagaraScriptConversionContextInput* UFXConverterUtilitiesLibrary::CreateScriptInputQuat(FQuat4f Value)
+{
+	UNiagaraClipboardFunctionInput* NewInput = UNiagaraClipboardEditorScriptingUtilities::CreateQuatLocalValueInput(GetTransientPackage(), FName(), false, false, Value);
+	const FNiagaraTypeDefinition& TargetTypeDef = FNiagaraTypeDefinition::GetQuatDef();
+	UNiagaraScriptConversionContextInput* Input = NewObject<UNiagaraScriptConversionContextInput>();
+	Input->Init(NewInput, ENiagaraScriptInputType::Quaternion, TargetTypeDef);
+	return Input;
+}
+
 UNiagaraScriptConversionContextInput* UFXConverterUtilitiesLibrary::CreateScriptInputVec2(FVector2D Value)
 {
 	UNiagaraClipboardFunctionInput* NewInput = UNiagaraClipboardEditorScriptingUtilities::CreateVec2LocalValueInput(GetTransientPackage(), FName(), false, false, Value);
 	const FNiagaraTypeDefinition& TargetTypeDef = FNiagaraTypeDefinition::GetVec2Def();
 	UNiagaraScriptConversionContextInput* Input = NewObject<UNiagaraScriptConversionContextInput>();
 	Input->Init(NewInput, ENiagaraScriptInputType::Vec2, TargetTypeDef);
+	return Input;
+}
+
+UNiagaraScriptConversionContextInput* UFXConverterUtilitiesLibrary::CreateScriptInputVec4(FVector4f Value)
+{
+	UNiagaraClipboardFunctionInput* NewInput = UNiagaraClipboardEditorScriptingUtilities::CreateVec4LocalValueInput(GetTransientPackage(), FName(), false, false, Value);
+	const FNiagaraTypeDefinition& TargetTypeDef = FNiagaraTypeDefinition::GetVec4Def();
+	UNiagaraScriptConversionContextInput* Input = NewObject<UNiagaraScriptConversionContextInput>();
+	Input->Init(NewInput, ENiagaraScriptInputType::Vec4, TargetTypeDef);
 	return Input;
 }
 
@@ -1788,8 +1846,13 @@ void UNiagaraSystemConversionContext::Cleanup()
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 UNiagaraEmitterConversionContext* UNiagaraSystemConversionContext::AddEmptyEmitter(FString NewEmitterNameString)
 {
+	return AddTemplateEmitter(NewEmitterNameString, TEXT("/Niagara/DefaultAssets/Templates/CascadeConversion/CompletelyEmpty"));
+}
+
+UNiagaraEmitterConversionContext* UNiagaraSystemConversionContext::AddTemplateEmitter(FString NewEmitterNameString, FString Template)
+{
 	FName NewEmitterName = FNiagaraEditorUtilities::GetUniqueObjectName(System, UNiagaraEmitter::StaticClass(), NewEmitterNameString);
-	UNiagaraEmitter* NewEmitter = CastChecked<UNiagaraEmitter>(StaticLoadObject(UNiagaraEmitter::StaticClass(), nullptr, TEXT("/Niagara/DefaultAssets/Templates/CascadeConversion/CompletelyEmpty")));
+	UNiagaraEmitter* NewEmitter = CastChecked<UNiagaraEmitter>(StaticLoadObject(UNiagaraEmitter::StaticClass(), nullptr, *Template));
 	
 	const TSharedPtr<FNiagaraEmitterHandleViewModel>& NewEmitterHandleViewModel = SystemViewModel->AddEmitter(*NewEmitter, NewEmitter->GetExposedVersion().VersionGuid);
 	NewEmitterHandleViewModel->SetName(NewEmitterName);
@@ -1828,9 +1891,10 @@ void UNiagaraSystemConversionContext::Finalize()
 	System->RequestCompile(false);
 }
 
-UNiagaraEmitterConversionContext* const* UNiagaraSystemConversionContext::FindEmitterConversionContextByName(const FName& EmitterName)
+UNiagaraEmitterConversionContext* UNiagaraSystemConversionContext::FindEmitterConversionContextByName(const FName& EmitterName)
 {
-	return EmitterNameToConversionContextMap.Find(EmitterName);
+	TObjectPtr<UNiagaraEmitterConversionContext>* FoundContext = EmitterNameToConversionContextMap.Find(EmitterName);
+	return FoundContext ? FoundContext->Get() : nullptr;
 }
 
 void UNiagaraEmitterConversionContext::Cleanup()
@@ -1929,17 +1993,13 @@ void UNiagaraEmitterConversionContext::AddRenderer(FString RendererNameString, U
 
 UNiagaraRendererProperties* UNiagaraEmitterConversionContext::FindRenderer(FString RendererNameString)
 {
-	UNiagaraRendererProperties** PropsPtr = RendererNameToStagedRendererPropertiesMap.Find(RendererNameString);
-	if (PropsPtr == nullptr)
-	{
-		return nullptr;
-	}
-	return *PropsPtr;
+	TObjectPtr<UNiagaraRendererProperties>* PropsPtr = RendererNameToStagedRendererPropertiesMap.Find(RendererNameString);
+	return PropsPtr ? PropsPtr->Get() : nullptr;
 }
 
 TArray<UNiagaraRendererProperties*> UNiagaraEmitterConversionContext::GetAllRenderers()
 {
-	TArray<UNiagaraRendererProperties*> OutRendererProperties;
+	TArray<TObjectPtr<UNiagaraRendererProperties>> OutRendererProperties;
 	RendererNameToStagedRendererPropertiesMap.GenerateValueArray(OutRendererProperties);
 	return OutRendererProperties;
 }
@@ -1968,11 +2028,8 @@ void UNiagaraEmitterConversionContext::InternalFinalizeEvents(UNiagaraSystemConv
 		if (EventHandlerAddAction.Mode == ENiagaraEventHandlerAddMode::AddEventAndEventGenerator && bFinalizingFromSystemConversionContext)
 		{
 			const FName& SourceEmitterName = EventHandlerAddAction.AddEventGeneratorOptions.SourceEmitterName;
-			UNiagaraEmitterConversionContext* const* SourceEmitterConversionContextPtr = OwningSystemConversionContext->FindEmitterConversionContextByName(SourceEmitterName);
-			if (SourceEmitterConversionContextPtr != nullptr)
+			if (UNiagaraEmitterConversionContext* SourceEmitterConversionContext = OwningSystemConversionContext->FindEmitterConversionContextByName(SourceEmitterName))
 			{
-				UNiagaraEmitterConversionContext* SourceEmitterConversionContext = *SourceEmitterConversionContextPtr;
-
 				// Enable persistent IDs for the event generator emitter as this is a requisite for events.
 				SourceEmitterConversionContext->Emitter.GetEmitterData()->bRequiresPersistentIDs = true;
 
@@ -2268,7 +2325,7 @@ void UNiagaraEmitterConversionContext::SetRendererBinding(UNiagaraRendererProper
 		{
 			if (ComponentPropertyBinding.PropertyName == BindingName)
 			{
-				ComponentPropertyBinding.AttributeBinding.SetValue(VariableToBindName, Emitter, SourceDataMode);
+				ComponentPropertyBinding.AttributeBinding.SetValue(VariableToBindName, Emitter.ToBase(), SourceDataMode);
 				return;
 			}
 		}
@@ -2309,7 +2366,7 @@ void UNiagaraEmitterConversionContext::SetRendererBinding(UNiagaraRendererProper
 		return;
 	}
 
-	AttributeBinding->SetValue(VariableToBindName, Emitter, SourceDataMode);
+	AttributeBinding->SetValue(VariableToBindName, Emitter.ToBase(), SourceDataMode);
 }
 
 

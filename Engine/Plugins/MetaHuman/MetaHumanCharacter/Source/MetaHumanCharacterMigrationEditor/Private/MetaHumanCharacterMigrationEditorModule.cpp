@@ -242,12 +242,12 @@ void FMetaHumanCharacterMigrationEditorModule::MigrateMetaHuman(const UE::MetaHu
 		}
 		else if (bHasWarnings)
 		{
-			MessageLog.Warning(LOCTEXT("MigrationWarnings", "MetaHuman migration completed with warnings: "))
+			MessageLog.Warning(LOCTEXT("MigrationWarnings", "MetaHuman migration completed with warnings:"))
 				->AddToken(FAssetNameToken::Create(CreatedPackageName));
 		}
 		else
 		{
-			MessageLog.Info(LOCTEXT("MigrationSuccesfull", "MetaHuman succesfully migrated: "))
+			MessageLog.Info(LOCTEXT("MigrationSuccesfull", "MetaHuman successfully migrated:"))
 				->AddToken(FAssetNameToken::Create(CreatedPackageName));
 		}
 
@@ -358,7 +358,7 @@ void FMetaHumanCharacterMigrationEditorModule::MigrateMetaHuman(const UE::MetaHu
 	// we don't need to do any alignment, or neck adaptation for this Use Case
 	// Note that this leaves the Character in a non-autorigged state; the user must then autorig the Character in
 	// order to use it
-	FFitToTargetOptions FitToTargetOptions{ EAlignmentOptions::None, /*bAdaptNeck*/ false, /*bDisableHighFrequencyDelta*/ false };
+	FFitToTargetOptions FitToTargetOptions{ EAlignmentOptions::None, /*bDisableHighFrequencyDelta*/ false };
 	UMetaHumanCharacterEditorSubsystem* MetaHumanCharacterSubsystem = UMetaHumanCharacterEditorSubsystem::Get();
 
 	MetaHumanCharacterSubsystem->FitToFaceDna(Character, DNAReader.ToSharedRef(), FitToTargetOptions);
@@ -460,7 +460,7 @@ void FMetaHumanCharacterMigrationEditorModule::SetSkin(TNotNull<UMetaHumanCharac
 	}
 
 	// Estimate the skin tone UI values from the skin tone of the incoming MetaHuman
-	const FVector2f EstimatedSkinToneUI = Subsystem->EstimateSkinTone(SkinToneSRGB);
+	const FVector2f EstimatedSkinToneUI = Subsystem->EstimateSkinTone(SkinToneSRGB, MappedSkinTextureValue);
 
 	const FMetaHumanCharacterSkinSettings SkinSettings =
 	{

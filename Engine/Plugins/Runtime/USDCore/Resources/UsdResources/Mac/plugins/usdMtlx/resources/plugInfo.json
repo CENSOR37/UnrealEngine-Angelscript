@@ -8,7 +8,7 @@
                 "Types": {
                     "UsdMtlxDiscoveryPlugin": {
                         "bases": [
-                            "NdrDiscoveryPlugin"
+                            "SdrDiscoveryPlugin"
                         ], 
                         "displayName": "MaterialX Discovery"
                     }, 
@@ -42,13 +42,13 @@
                     }, 
                     "UsdMtlxParserPlugin": {
                         "bases": [
-                            "NdrParserPlugin"
+                            "SdrParserPlugin"
                         ], 
                         "displayName": "MaterialX Node Parser"
                     }
                 }
             }, 
-            "LibraryPath": "../../../../../Source/ThirdParty/Mac/bin/libusd_usdMtlx.dylib", 
+            "LibraryPath": "../../../../../Source/ThirdParty/USD/Mac/lib/libusd_usdMtlx.dylib", 
             "Name": "usdMtlx", 
             "ResourcePath": "resources", 
             "Root": "..", 

@@ -38,9 +38,11 @@ namespace Metasound
 	/** Data used to construct a Node. */
 	struct FNodeData
 	{
-		FNodeData() = default;
+		UE_API FNodeData();
+		UE_API FNodeData(const FNodeData&);
 		UE_API FNodeData(const FName& InName, const FGuid& InID, FVertexInterface InInterface);
 		UE_API FNodeData(const FName& InName, const FGuid& InID, FVertexInterface InInterface, TSharedPtr<const IOperatorData> InOperatorData);
+		UE_API ~FNodeData();
 
 		FName Name;
 		FGuid ID;
@@ -110,7 +112,7 @@ namespace Metasound
 		/** Invalid form of node class name (i.e. empty namespace, name, and variant)*/
 		static UE_API const FNodeClassName InvalidNodeClassName;
 
-		friend FORCEINLINE bool operator==(const FNodeClassName& InLHS, const FNodeClassName& InRHS)
+		friend inline bool operator==(const FNodeClassName& InLHS, const FNodeClassName& InRHS)
 		{
 			return (InLHS.Namespace == InRHS.Namespace) && (InLHS.Name == InRHS.Name) && (InLHS.Variant == InRHS.Variant);
 		}
@@ -122,17 +124,53 @@ namespace Metasound
 		FName Variant;
 	};
 
+	enum class ENodeClassAccessFlags : uint16
+	{
+		None = 0,
+
+		/** Node class is deprecated and should not be used in new MetaSounds. */
+		Deprecated = 1 << 0,
+
+		/** Node class can be referenced by MetaSound graphs */
+		Referenceable = 1 << 1,
+
+		Default = Referenceable
+	};
+
 	/** Provides metadata for a given node. */
 	struct FNodeClassMetadata
 	{
+		UE_API FNodeClassMetadata();
+		UE_API FNodeClassMetadata(const FNodeClassMetadata& InOther);
+		UE_API FNodeClassMetadata(
+			FNodeClassName InClassName,
+			int32 InMajorVersion = -1,
+			int32 InMinorVersion = -1,
+			FText InDisplayName = { },
+			FText InDescription = { },
+			FString InAuthor = { },
+			FText InPromptIfMissing = { },
+			FVertexInterface InDefaultInterface = { },
+			TArray<FText> InCategoryHierarchy = { },
+			TArray<FText> InKeywords = { },
+			FNodeDisplayStyle InDisplayStyle = { });
+
+		UE_API ~FNodeClassMetadata();
+
+		UE_API FNodeClassMetadata& operator=(const FNodeClassMetadata& InOther);
+		UE_API FNodeClassMetadata& operator=(FNodeClassMetadata&& InOther);
+
+		/** Returns an empty FNodeClassMetadata object. */
+		static UE_API const FNodeClassMetadata& GetEmpty();
+
 		/** Name of class. Used for registration and lookup. */
 		FNodeClassName ClassName;
 
 		/** Major version of node. Used for registration and lookup. */
-		int32 MajorVersion = -1;
+		int32 MajorVersion;
 
 		/** Minor version of node. */
-		int32 MinorVersion = -1;
+		int32 MinorVersion;
 
 		/** Display name of node class. */
 		FText DisplayName;
@@ -158,11 +196,12 @@ namespace Metasound
 		/** Display style for node when visualized. */
 		FNodeDisplayStyle DisplayStyle;
 
-		/** If true, the node is deprecated and should not be used in new MetaSounds. */
-		bool bDeprecated = false;
+		ENodeClassAccessFlags AccessFlags;
 
-		/** Returns an empty FNodeClassMetadata object. */
-		static METASOUNDGRAPHCORE_API const FNodeClassMetadata& GetEmpty();
+#if WITH_EDITORONLY_DATA
+		UE_DEPRECATED(5.7, "Use AccessFlags instead")
+		bool bDeprecated;
+#endif // WITH_EDITORONLY_DATA
 	};
 
 	/** INodeBase
@@ -317,12 +356,12 @@ namespace Metasound
 	typedef TMap<FNodeDataVertexKey, FInputDataDestination> FInputDataDestinationCollection;
 
 	/** Make a FNodeDataVertexKey from an FOutputDataSource. */
-	FORCEINLINE FNodeDataVertexKey MakeSourceDataVertexKey(const FOutputDataSource& InSource)
+	inline FNodeDataVertexKey MakeSourceDataVertexKey(const FOutputDataSource& InSource)
 	{
 		return FNodeDataVertexKey(InSource.Node, InSource.Vertex.VertexName);
 	}
 
-	FORCEINLINE FNodeDataVertexKey MakeDestinationDataVertexKey(const FInputDataDestination& InDestination)
+	inline FNodeDataVertexKey MakeDestinationDataVertexKey(const FInputDataDestination& InDestination)
 	{
 		return FNodeDataVertexKey(InDestination.Node, InDestination.Vertex.VertexName);
 	}
@@ -359,6 +398,9 @@ namespace Metasound
 	{
 		public:
 			virtual ~IGraph() {}
+
+			/** Returns path to graph's authoring content (invalid if generated dynamically). */
+			virtual const FTopLevelAssetPath& GetAssetPath() const = 0;
 
 			/** Retrieve all the edges associated with a graph. */
 			virtual const TArray<FDataEdge>& GetDataEdges() const = 0;

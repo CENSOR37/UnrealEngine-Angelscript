@@ -38,13 +38,47 @@ namespace UE::K2NodeCallFunction::Private
 		return false;
 	}
 
+	// REMOVE IN 5.9
+	// 
+	// IsMutableContainerFunction and IsMutableContainerInput are used to permit connections between mutable array functions and read-only inputs.
+	// This will eventually become an error, but users might still have content that accidentally modifies read-only arrays.
+	// For now, we'll issue a warning and give them a chance to fix their content.
+
+	static bool IsMutableContainerFunction(UFunction* Function)
+	{
+		check(Function);
+
+		const UEdGraphSchema_K2* K2Schema = GetDefault<UEdGraphSchema_K2>();
+		check(K2Schema);
+
+		return K2Schema->AllowedMutableContainerFunctions.Contains(FAllowedMutableContainerFunction{Function, TEXT("")});
+	}
+
+	static bool IsMutableContainerInput(FName InputName, UFunction* Function)
+	{
+		const UEdGraphSchema_K2* K2Schema = GetDefault<UEdGraphSchema_K2>();
+		check(K2Schema);
+
+		if (const FAllowedMutableContainerFunction* Entry = K2Schema->AllowedMutableContainerFunctions.Find(FAllowedMutableContainerFunction{Function, TEXT("")}))
+		{
+			return (InputName == Entry->ContainerParameterName);
+		}
+
+		return false;
+	}
+
 	static bool FindMatchingReferencedNetOrFieldNotifyPropertyAndPin(TArray<UEdGraphPin*>& RemainingPins, FProperty* FunctionProperty, FProperty*& NetProperty, FProperty*& FieldNotifyProperty, UEdGraphPin*& PropertyObjectPin)
 	{
 		NetProperty = nullptr;
 		FieldNotifyProperty = nullptr;
 		PropertyObjectPin = nullptr;
 
-		if (UNLIKELY(FunctionProperty->HasAllPropertyFlags(CPF_OutParm | CPF_ReferenceParm) && !FunctionProperty->HasAnyPropertyFlags(CPF_ReturnParm | CPF_ConstParm)))
+		const bool bIsValidProperty =
+			(FunctionProperty->HasAllPropertyFlags(CPF_OutParm | CPF_ReferenceParm) && !FunctionProperty->HasAnyPropertyFlags(CPF_ReturnParm | CPF_ConstParm)) ||
+			IsMutableContainerInput(FunctionProperty->GetFName(), FunctionProperty->GetTypedOwner<UFunction>())
+		;
+
+		if (bIsValidProperty)
 		{
 			for (int32 i = 0; i < RemainingPins.Num(); ++i)
 			{
@@ -317,40 +351,36 @@ void FKCHandler_CallFunction::CreateFunctionCallStatement(FKismetFunctionContext
 									RHSTerm = *InterfaceTerm;
 								}
 
+								if (const CastingUtils::FImplicitCastParams* CastParams = Context.ImplicitCastMap.Find(PinMatch))
 								{
-									const CastingUtils::FImplicitCastParams* CastParams =
-										Context.ImplicitCastMap.Find(PinMatch);
+									CastingUtils::InsertImplicitCastStatement(Context, *CastParams, RHSTerm);
 
-									if (CastParams)
+									FBPTerminal* ImplicitCastTerm = CastParams->TargetTerminal;
+									check(ImplicitCastTerm);
+
+									const bool bIsNonConstReference =
+										Property->HasAllPropertyFlags(CPF_OutParm | CPF_ReferenceParm) &&
+										!Property->HasAllPropertyFlags(CPF_ConstParm);
+
+									if (bIsNonConstReference)
 									{
-										FBPTerminal* ImplicitCastTerm =
-											CastingUtils::InsertImplicitCastStatement(Context, PinMatch, RHSTerm);
-										check(ImplicitCastTerm);
+										CastingUtils::FImplicitCastParams& InverseCastParams = ModifiedCastInputs.Emplace_GetRef(ImplicitCastTerm, *CastParams).Value;
 
-										bool bIsNonConstReference =
-											Property->HasAllPropertyFlags(CPF_OutParm | CPF_ReferenceParm) &&
-											!Property->HasAllPropertyFlags(CPF_ConstParm);
-
-										if (bIsNonConstReference)
+										const CastingUtils::FloatingPointCastType CastType = CastParams->Conversion.Type;
+										if (CastType == CastingUtils::FloatingPointCastType::FloatToDouble)
 										{
-											CastingUtils::FImplicitCastParams InverseCastParams = *CastParams;
-
-											if (CastParams->Conversion.Type == CastingUtils::FloatingPointCastType::FloatToDouble)
-											{
-												InverseCastParams.Conversion.Type = CastingUtils::FloatingPointCastType::DoubleToFloat;
-											}
-											else if (CastParams->Conversion.Type == CastingUtils::FloatingPointCastType::DoubleToFloat)
-											{
-												InverseCastParams.Conversion.Type = CastingUtils::FloatingPointCastType::FloatToDouble;
-											}
-
-											InverseCastParams.TargetTerminal = RHSTerm;
-
-											ModifiedCastInputs.Add(CastEntryT{ImplicitCastTerm, InverseCastParams});
+											InverseCastParams.Conversion.Type = CastingUtils::FloatingPointCastType::DoubleToFloat;
 										}
-
-										RHSTerm = ImplicitCastTerm;
+										else if (CastType == CastingUtils::FloatingPointCastType::DoubleToFloat)
+										{
+											InverseCastParams.Conversion.Type = CastingUtils::FloatingPointCastType::FloatToDouble;
+										}
+										InverseCastParams.TargetTerminal = RHSTerm;
 									}
+
+									Context.ImplicitCastMap.Remove(PinMatch);
+
+									RHSTerm = ImplicitCastTerm;
 								}
 
 								int32 ParameterIndex = RHSTerms.Add(RHSTerm);
@@ -379,7 +409,17 @@ void FKCHandler_CallFunction::CreateFunctionCallStatement(FKismetFunctionContext
 								{
 									if (!Property->HasAnyPropertyFlags(CPF_ConstParm))
 									{
-										CompilerContext.MessageLog.Error(*LOCTEXT("PassReadOnlyReferenceParam_Error", "Cannot pass a read-only variable to a reference parameter @@").ToString(), PinMatch);
+										if (UE::K2NodeCallFunction::Private::IsMutableContainerFunction(Function))
+										{
+											if (Schema->bEnableMutableContainerWarnings)
+											{
+												CompilerContext.MessageLog.Warning(*LOCTEXT("MutatingReadOnlyData_Warning", "Array is changing read-only data @@. This will become an error in a future engine release.").ToString(), (*Term)->SourcePin);
+											}
+										}
+										else
+										{
+											CompilerContext.MessageLog.Error(*LOCTEXT("PassReadOnlyReferenceParam_Error", "Cannot pass a read-only variable to a reference parameter @@").ToString(), PinMatch);
+										}
 									}
 								}
 								else
@@ -876,9 +916,17 @@ void FKCHandler_CallFunction::Transform(FKismetFunctionContext& Context, UEdGrap
 			RemainingPins.Reserve(Node->Pins.Num());
 			for (UEdGraphPin* Pin : Node->Pins)
 			{
+				const bool bIsMutableContainerInput = 
+					UE::K2NodeCallFunction::Private::IsMutableContainerInput(Pin->GetFName(), Function)
+				;
+
+				const bool bIsNonConstReference =
+					(!Pin->PinType.bIsConst && Pin->PinType.bIsReference) ||
+					bIsMutableContainerInput
+				;
+
 				if (Pin->Direction == EGPD_Input &&
-					!Pin->PinType.bIsConst &&
-					Pin->PinType.bIsReference &&
+					bIsNonConstReference &&
 					Pin->LinkedTo.Num() > 0)
 				{
 					RemainingPins.Add(Pin);
@@ -911,7 +959,17 @@ void FKCHandler_CallFunction::Transform(FKismetFunctionContext& Context, UEdGrap
 
 						if (FieldNotifyProperty)
 						{
-							CompilerContext.MessageLog.Warning(*NSLOCTEXT("KismetCompiler", "RefFieldNotifyProperty_Warning", "@@ references a Field Notify property. The property may not be Broadcast correctly. Consider using a temporary variable.").ToString(), Node);
+							const UEdGraphSchema_K2* Schema = CompilerContext.GetSchema();
+							check(Schema);
+							const bool bNeedsFieldNotifyWarning =
+								!UE::K2NodeCallFunction::Private::IsMutableContainerFunction(Function) ||
+								Schema->bEnableMutableContainerWarnings
+							;
+
+							if (bNeedsFieldNotifyWarning)
+							{
+								CompilerContext.MessageLog.Warning(*NSLOCTEXT("KismetCompiler", "RefFieldNotifyProperty_Warning", "@@ references a Field Notify property. The property may not be Broadcast correctly. Consider using a temporary variable.").ToString(), Node);
+							}
 						}
 
 						if (NetProperty)

@@ -286,7 +286,8 @@ public:
 			&& NumMips == rhs.NumMips
 			&& NumSamples == rhs.NumSamples
 			&& PackedBits == rhs.PackedBits
-			&& FastVRAMPercentage == rhs.FastVRAMPercentage;
+			&& FastVRAMPercentage == rhs.FastVRAMPercentage 
+			&& AliasableFormats == rhs.AliasableFormats;
 	}
 
 	bool IsCubemap() const
@@ -427,6 +428,9 @@ public:
 	uint8 NumSamples = 1;
 	/** Resource memory percentage which should be allocated onto fast VRAM (hint-only). (encoding into 8bits, 0..255 -> 0%..100%) */
 	uint8 FastVRAMPercentage = 0xFF;
+	/** Formats this texture is aliasable to */
+	TArray<EPixelFormat, TInlineAllocator<1>> AliasableFormats;
+
 	union
 	{
 		struct
@@ -796,6 +800,9 @@ public:
 	/** Performs necessary per-frame cleanup. Only use when rendering through scene renderer (i.e. BeginRenderingViewFamily) is skipped */
 	virtual void PerFrameCleanupIfSkipRenderer() = 0;
 
+	/** Get the shared tag provider, always valid */
+	virtual class IMaterialCacheTagProvider* GetMaterialCacheTagProvider() = 0;
+
 	virtual IAllocatedVirtualTexture* AllocateVirtualTexture(FRHICommandListBase& RHICmdList, const FAllocatedVTDescription& Desc) = 0;
 	RENDERCORE_API IAllocatedVirtualTexture* AllocateVirtualTexture(const FAllocatedVTDescription& Desc);
 
@@ -813,6 +820,8 @@ public:
 	virtual uint32 RemoveAllVirtualTextureProducerDestroyedCallbacks(const void* Baton) = 0;
 	virtual void ReleaseVirtualTexturePendingResources() = 0;
 
+	virtual IVirtualTexture* FindProducer(const FVirtualTextureProducerHandle& Handle) = 0;
+
 	virtual void RequestVirtualTextureTiles(const FVector2D& InScreenSpaceSize, int32 InMipLevel) = 0;
 	virtual void RequestVirtualTextureTiles(const FMaterialRenderProxy* InMaterialRenderProxy, const FVector2D& InScreenSpaceSize, ERHIFeatureLevel::Type InFeatureLevel) = 0;
 
@@ -828,9 +837,6 @@ public:
 	 * @param InMipLevel [optional] Specific mip level to fetch tiles for.
 	 */
 	virtual void RequestVirtualTextureTiles(IAllocatedVirtualTexture* AllocatedVT, const FVector2D& InScreenSpaceSize, const FVector2D& InViewportPosition, const FVector2D& InViewportSize, const FVector2D& InUV0, const FVector2D& InUV1, int32 InMipLevel) = 0;
-
-	UE_DEPRECATED(5.4, "Use RequestVirtualTextureTiles() overloads that takes similar parameters. Make sure not to negate the InViewportPosition.")
-	virtual void RequestVirtualTextureTilesForRegion(IAllocatedVirtualTexture* AllocatedVT, const FVector2D& InScreenSpaceSize, const FVector2D& InViewportPosition, const FVector2D& InViewportSize, const FVector2D& InUV0, const FVector2D& InUV1, int32 InMipLevel) = 0;
 
 	/** Ensure that any tiles requested by 'RequestVirtualTextureTiles' are loaded, must be called from render thread */
 	virtual void LoadPendingVirtualTextureTiles(FRHICommandListImmediate& RHICmdList, ERHIFeatureLevel::Type FeatureLevel) = 0;
@@ -854,6 +860,9 @@ public:
 	virtual void FlushVirtualTextureCache() = 0;
 	/** Evict all data from virtual texture cache for a given allocated virtual texture. */
 	virtual void FlushVirtualTextureCache(IAllocatedVirtualTexture* AllocatedVT, const FVector2f& InUV0, const FVector2f& InUV1) = 0;
+
+	/** Do a full virtual texture system update to read and process feedback. This will sync until all outstanding page rendering or streaming is complete. */
+	virtual void SyncVirtualTextureUpdates(FRHICommandListImmediate& RHICmdList, ERHIFeatureLevel::Type FeatureLevel) = 0;
 
 	/** Allocate a buffer and record all nanite page requests until the next call to either SetNaniteRequestRecordBuffer or GetNaniteRequestRecordBuffer. */
 	virtual void SetNaniteRequestRecordBuffer(uint64 Handle) = 0;

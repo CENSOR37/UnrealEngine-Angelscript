@@ -32,6 +32,8 @@
 #include "RHIShaderPlatform.h"
 #include "EditorEngine.generated.h"
 
+#define UE_API UNREALED_API
+
 class APlayerStart;
 class Error;
 class FEditorViewportClient;
@@ -211,7 +213,7 @@ struct FSelectionStateOfLevel
 struct FPreviewPlatformInfo
 {
 	FPreviewPlatformInfo()
-	:	PreviewFeatureLevel(ERHIFeatureLevel::SM5)
+	:	PreviewFeatureLevel(ERHIFeatureLevel::Num)
 	,	ShaderPlatform(EShaderPlatform::SP_NumPlatforms)
 	,	PreviewPlatformName(NAME_None)
 	,	PreviewShaderFormatName(NAME_None)
@@ -220,9 +222,7 @@ struct FPreviewPlatformInfo
 	,	PreviewShaderPlatformFriendlyName()
 	,	ConstrainedAspectRatio(0.0f)
 	,	SafeZones(FVector4f(0))
-	{
-		InternalSetFriendlyName();
-	}
+	{}
 
 	FPreviewPlatformInfo(ERHIFeatureLevel::Type InFeatureLevel, 
 		EShaderPlatform InShaderPlatform = EShaderPlatform::SP_NumPlatforms, 
@@ -283,7 +283,7 @@ struct FPreviewPlatformInfo
 	}
 
 	/** Return the Constrained Aspect Ratio of the preview platform */
-	UNREALED_API float GetConstrainedAspectRatio()
+	float GetConstrainedAspectRatio()
 	{
 		return ConstrainedAspectRatio;
 	}
@@ -298,7 +298,7 @@ struct FPreviewPlatformInfo
 	UNREALED_API ERHIFeatureLevel::Type GetEffectivePreviewFeatureLevel() const;
 	
 	/** Returns the Friendly Name of the Preview*/
-	UNREALED_API FText GetFriendlyName() const { return PreviewShaderPlatformFriendlyName; }
+	FText GetFriendlyName() const { return PreviewShaderPlatformFriendlyName; }
 	
 	/** Returns the Shader Platform of the Preview*/
 	UNREALED_API EShaderPlatform GetShaderPlatform() const;
@@ -353,9 +353,11 @@ ENUM_CLASS_FLAGS(EAssetReferenceFilterRole);
 /** Struct used in filtering allowed references between assets. Passes context about the referencers to game-level filters */
 struct FAssetReferenceFilterContext
 {
+	UNREALED_API void AddReferencingAsset(const UObject* InReferencingAsset, FAssetData::ECreationFlags InCreationFlags = FAssetData::ECreationFlags::None, EAssetReferenceFilterProperties InProperties = EAssetReferenceFilterProperties::None);
 	UNREALED_API void AddReferencingAsset(const FAssetData& InReferencingAsset, EAssetReferenceFilterProperties InProperties = EAssetReferenceFilterProperties::None);
+	UNREALED_API void AddReferencingAssets(TConstArrayView<UObject*> InReferencingAssets, FAssetData::ECreationFlags InCreationFlags = FAssetData::ECreationFlags::None, EAssetReferenceFilterProperties InProperties = EAssetReferenceFilterProperties::None);
 	UNREALED_API void AddReferencingAssets(const TArray<FAssetData>& InReferencingAssets, EAssetReferenceFilterProperties InProperties = EAssetReferenceFilterProperties::None);
-	UNREALED_API void AddReferencingAssetsFromPropertyHandle(const TSharedPtr<class IPropertyHandle>& PropertyHandle);
+	UNREALED_API void AddReferencingAssetsFromPropertyHandle(const TSharedPtr<class IPropertyHandle>& PropertyHandle, FAssetData::ECreationFlags InCreationFlags = FAssetData::ECreationFlags::None);
 
 	const TArray<FAssetReferenceFilterReferencerInfo>& GetReferencingAssets() const { return ReferencingAssetInfo; }
 
@@ -715,21 +717,21 @@ public:
 	class FUObjectAnnotationSparseBool ObjectsThatExistInEditorWorld;
 
 	/** Called prior to a Blueprint compile */
-	DECLARE_EVENT_OneParam( UEditorEngine, FBlueprintPreCompileEvent, UBlueprint* );
+	DECLARE_TS_MULTICAST_DELEGATE_OneParam( FBlueprintPreCompileEvent, UBlueprint* );
 	FBlueprintPreCompileEvent& OnBlueprintPreCompile() { return BlueprintPreCompileEvent; }
 
 	/** Broadcasts that a Blueprint is about to be compiled */
 	void BroadcastBlueprintPreCompile(UBlueprint* BlueprintToCompile) { BlueprintPreCompileEvent.Broadcast(BlueprintToCompile); }
 
 	/** Called when a Blueprint compile is completed. */
-	DECLARE_EVENT( UEditorEngine, FBlueprintCompiledEvent );
+	DECLARE_TS_MULTICAST_DELEGATE( FBlueprintCompiledEvent );
 	FBlueprintCompiledEvent& OnBlueprintCompiled() { return BlueprintCompiledEvent; }
 
 	/**	Broadcasts that a blueprint just finished compiling. THIS SHOULD NOT BE PUBLIC */
 	void BroadcastBlueprintCompiled() { BlueprintCompiledEvent.Broadcast(); }
 
 	/** Called by the blueprint compiler after a blueprint has been compiled and all instances replaced, but prior to garbage collection. */
-	DECLARE_EVENT(UEditorEngine, FBlueprintReinstanced);
+	DECLARE_TS_MULTICAST_DELEGATE(FBlueprintReinstanced);
 	FBlueprintReinstanced& OnBlueprintReinstanced() { return BlueprintReinstanced; }
 
 	/**	Broadcasts that a blueprint just finished being reinstanced. THIS SHOULD NOT BE PUBLIC */
@@ -2773,6 +2775,9 @@ private:
 	/** Delegate callback for when a streaming level is removed from world. */
 	UNREALED_API void OnLevelRemovedFromWorld(ULevel* InLevel, UWorld* InWorld);
 
+	/** Delegate callback when doing a seamless transition to a new world */
+	void OnSeamlessTravelTransition(UWorld* InWorld);
+
 	/** Puts the currently loaded project file at the top of the recents list and trims and files that fell off the list */
 	UNREALED_API void UpdateRecentlyLoadedProjectFiles();
 
@@ -3206,6 +3211,9 @@ public:
 	/** Return the current active shader platform in the editor*/
 	UNREALED_API EShaderPlatform GetActiveShaderPlatform() const;
 
+	/** Return the current active shader platform friendly name in the editor*/
+	UNREALED_API FText GetActiveShaderPlatformFriendlyName() const;
+
 	/**
 	 * Return the active feature level. This will be the chosen Settings->Preview Rendering Level if the Preview Mode button
 	 * is highlighted or SM5 if the Preview Mode button has been clicked and isn't highlighted.
@@ -3223,9 +3231,14 @@ public:
 
 protected:
 
-	/** Function pair used to save and restore the global feature level */
+	/** Function pair used to save and restore the global Shader Platform */
+	UE_DEPRECATED(5.7, "LoadEditorFeatureLevel is deprecated, please use LoadEditorShaderPlatformPreview")
 	UNREALED_API void LoadEditorFeatureLevel();
+	UE_DEPRECATED(5.7, "SaveEditorFeatureLevel is deprecated, please use LoadEditorShaderPlatformPreview")
 	UNREALED_API void SaveEditorFeatureLevel();
+
+	UNREALED_API void LoadEditorShaderPlatformPreview();
+	UNREALED_API void SaveEditorShaderPlatformPreview();
 
 	/** Utility function that can determine whether some input world is using materials who's shaders are emulated in the editor */
 	UNREALED_API bool IsEditorShaderPlatformEmulated(UWorld* World);
@@ -3285,21 +3298,7 @@ public:
 	}
 
 	/**
-	 * Get all Subsystem of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
-	 *
-	 * Do not hold onto this Array reference unless you are sure the lifetime is less than that of UGameInstance
-	 */
-	template <typename TSubsystemClass>
-	UE_DEPRECATED(5.4, "This function is unsafe for re-entrancy and has been deprecated. Use GetSubsystemArrayCopy or ForEachSubsystem instead")
-	const TArray<TSubsystemClass*>& GetEditorSubsystemArray() const
-	{
-		return EditorSubsystemCollection.GetSubsystemArray<TSubsystemClass>(TSubsystemClass::StaticClass());
-	}
-	
-	/**
-	 * Get all Subsystem of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
-	 *
-	 * Do not hold onto this Array reference unless you are sure the lifetime is less than that of UGameInstance
+	 * Get all Subsystems of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
 	 */
 	template <typename TSubsystemClass>
 	TArray<TSubsystemClass*> GetEditorSubsystemArrayCopy() const
@@ -3308,7 +3307,7 @@ public:
 	}
 
 	/**
-	 * Performs an operation on all all Subsystem of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
+	 * Performs an operation on all Subsystems of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
 	 */
 	template <typename TSubsystemClass>
 	void ForEachEditorSubsystem(TFunctionRef<void(TSubsystemClass*)> Operation) const
@@ -3333,7 +3332,7 @@ public:
 //////////////////////////////////////////////////////////////////////////
 // FActorLabelUtilities
 
-struct UNREALED_API FActorLabelUtilities
+struct FActorLabelUtilities
 {
 public:
 	/**
@@ -3344,7 +3343,7 @@ public:
 	 *
 	 * @return	true if the label ends with a number.
 	 */
-	static bool SplitActorLabel(FString& InOutLabel, int32& OutIdx);
+	static UE_API bool SplitActorLabel(FString& InOutLabel, int32& OutIdx);
 
 	/**
 	 * Assigns a new label to an actor. If the name exists it will be appended with a number to make it unique. Actor labels are only available in development builds.
@@ -3353,7 +3352,7 @@ public:
 	 * @param	NewActorLabel			The new label string to assign to the actor.  If empty, the actor will have a default label.
 	 * @param	InExistingActorLabels	(optional) Pointer to a set of actor labels that are currently in use
 	 */
-	static void SetActorLabelUnique(AActor* Actor, const FString& NewActorLabel, const FCachedActorLabels* InExistingActorLabels = nullptr);
+	static UE_API void SetActorLabelUnique(AActor* Actor, const FString& NewActorLabel, const FCachedActorLabels* InExistingActorLabels = nullptr);
 
 	/** 
 	 * Does an explicit actor rename. In addition to changing the label this will also fix any soft references pointing to it 
@@ -3362,8 +3361,10 @@ public:
 	 * @param	NewActorLabel			The new label string to assign to the actor.  If empty, the actor will have a default label.
 	 * @param	bMakeUnique				If true, it will call SetActorLabelUnique, if false it will use the exact label specified
 	 */
-	static void RenameExistingActor(AActor* Actor, const FString& NewActorLabel, bool bMakeUnique = false);
+	static UE_API void RenameExistingActor(AActor* Actor, const FString& NewActorLabel, bool bMakeUnique = false);
 
 private:
 	FActorLabelUtilities() {}
 };
+
+#undef UE_API

@@ -14,7 +14,7 @@
 UE_TRACE_EVENT_BEGIN(Audio, ControlBusActivate)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint32, ControlBusId)
-	UE_TRACE_EVENT_FIELD(double, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, Name)
 	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, ParamName)
 UE_TRACE_EVENT_END()
@@ -22,13 +22,13 @@ UE_TRACE_EVENT_END()
 UE_TRACE_EVENT_BEGIN(Audio, ControlBusDeactivate)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint32, ControlBusId)
-	UE_TRACE_EVENT_FIELD(double, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 UE_TRACE_EVENT_END()
 
 UE_TRACE_EVENT_BEGIN(Audio, GeneratorRegisterBus)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint32, SourceId)
-	UE_TRACE_EVENT_FIELD(double, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(uint32, ModulatingSourceId)
 	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, BusName)
 UE_TRACE_EVENT_END()
@@ -36,7 +36,7 @@ UE_TRACE_EVENT_END()
 UE_TRACE_EVENT_BEGIN(Audio, GeneratorActivate)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint32, SourceId)
-	UE_TRACE_EVENT_FIELD(double, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, Name)
 UE_TRACE_EVENT_END()
 
@@ -58,13 +58,13 @@ namespace AudioModulation
 				<< GeneratorRegisterBus.SourceId(GetId())
 				<< GeneratorRegisterBus.Timestamp(FPlatformTime::Cycles64())
 				<< GeneratorRegisterBus.ModulatingSourceId(GeneratorSetting.GetId())
-				<< GeneratorRegisterBus.BusName(*(GetName().ToString()));
+				<< GeneratorRegisterBus.BusName(*(GetPath().ToString()));
 
 			UE_TRACE_LOG(Audio, GeneratorActivate, AudioChannel)
 				<< GeneratorActivate.DeviceId(ModSystem.GetAudioDeviceId())
 				<< GeneratorActivate.SourceId(GeneratorSetting.GetId())
 				<< GeneratorActivate.Timestamp(FPlatformTime::Cycles64())
-				<< GeneratorActivate.Name(*GeneratorSetting.GetName().ToString());
+				<< GeneratorActivate.Name(*GeneratorSetting.GetPath().ToString());
 		}
 #endif
 
@@ -80,7 +80,7 @@ namespace AudioModulation
 	}
 
 	FControlBusProxy::FControlBusProxy(FControlBusSettings&& InSettings, FAudioModulationSystem& InModSystem)
-		: TModulatorProxyRefType(InSettings.GetName(), InSettings.GetId(), InModSystem)
+		: TModulatorProxyRefType(InSettings.GetPath(), InSettings.GetId(), InModSystem)
 	{
 		Init(MoveTemp(InSettings));
 	}
@@ -169,7 +169,7 @@ namespace AudioModulation
 			<< ControlBusActivate.DeviceId(ModSystem->GetAudioDeviceId())
 			<< ControlBusActivate.ControlBusId(InSettings.GetId())
 			<< ControlBusActivate.Timestamp(FPlatformTime::Cycles64())
-			<< ControlBusActivate.Name(*(InSettings.GetName().ToString()))
+			<< ControlBusActivate.Name(*(InSettings.GetPath().ToString()))
 			<< ControlBusActivate.ParamName(*(GetParameterName().ToString()));
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED
 	}
@@ -210,13 +210,13 @@ namespace AudioModulation
 				<< GeneratorRegisterBus.SourceId(GetId())
 				<< GeneratorRegisterBus.Timestamp(FPlatformTime::Cycles64())
 				<< GeneratorRegisterBus.ModulatingSourceId(GeneratorHandle.GetId())
-				<< GeneratorRegisterBus.BusName(*(GetName().ToString()));
+				<< GeneratorRegisterBus.BusName(*(GetPath().ToString()));
 
 			UE_TRACE_LOG(Audio, GeneratorActivate, AudioChannel)
 				<< GeneratorActivate.DeviceId(InModSystem.GetAudioDeviceId())
 				<< GeneratorActivate.SourceId(GeneratorHandle.GetId())
 				<< GeneratorActivate.Timestamp(FPlatformTime::Cycles64())
-				<< GeneratorActivate.Name(*(GeneratorHandle.FindProxy().GetName().ToString()));
+				<< GeneratorActivate.Name(*(GeneratorHandle.FindProxy().GetPath().ToString()));
 		}
 	}
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED

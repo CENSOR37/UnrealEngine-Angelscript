@@ -65,7 +65,7 @@ namespace EpicGames.UHT.Parsers
 
 		private static UhtParseResult ParseUScriptStruct(UhtParsingScope parentScope, UhtToken keywordToken)
 		{
-			UhtScriptStruct scriptStruct = new(parentScope.HeaderFile, parentScope.ScopeType, keywordToken.InputLine);
+			UhtScriptStruct scriptStruct = new(parentScope.HeaderFile, parentScope.HeaderParser.GetNamespace(), parentScope.ScopeType, keywordToken.InputLine);
 			{
 				using UhtParsingScope topScope = new(parentScope, scriptStruct, parentScope.Session.GetKeywordTable(UhtTableNames.ScriptStruct), UhtAccessSpecifier.Public);
 
@@ -142,10 +142,7 @@ namespace EpicGames.UHT.Parsers
 					}
 
 					UhtCompilerDirective compilerDirective = topScope.HeaderParser.GetCurrentCompositeCompilerDirective();
-					if ((compilerDirective & UhtCompilerDirective.WithTests) != 0)
-					{
-						scriptStruct.DefineScope |= UhtDefineScope.Tests;
-					}
+					scriptStruct.DefineScope |= compilerDirective.GetDefaultDefineScopes();
 
 					scriptStruct.Outer?.AddChild(scriptStruct);
 

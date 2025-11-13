@@ -105,7 +105,7 @@ void FUObjectItem::CreateStatID() const
 #endif
 FUObjectArray::FUObjectArray()
 : ObjFirstGCIndex(0)
-, ObjLastNonGCIndex(INDEX_NONE)
+, ObjLastNonGCIndex(-1)
 , MaxObjectsNotConsideredByGC(0)
 , OpenForDisregardForGC(true)
 , PrimarySerialNumber(START_SERIAL_NUMBER)
@@ -205,19 +205,10 @@ void FUObjectArray::CloseDisregardForGC()
 
 void FUObjectArray::DisableDisregardForGC()
 {
-	if (!GExitPurge && (ObjFirstGCIndex > 0 || DisregardForGCEnabled()))
-	{
-		checkf(!IsAsyncLoading(), TEXT("Disregard for GC Set can't be safely disabled while async loading. Consider calling FlushAsyncLoading() first or using gc.MaxObjectsNotConsideredByGC=0 ini setting instead."));
+	// ObjLastNonGCIndex defaults to -1 and is being incremented with each UObject allocation when the disregard for GC set is open and enabled
+	const int32 NumDisregardForGCObjects = ObjLastNonGCIndex + 1;
 
-		void OnDisregardForGCSetDisabled(int32 NumObjects);
-		// If disregard for GC was already closed then ObjFirstGCIndex is the number of objects we need to scan, otherwise disregard for GC is still open and we need to scan all objects
-		int32 NumDisregardForGCObjects = ObjFirstGCIndex > 0 ? ObjFirstGCIndex : GetObjectArrayNum();
-		if (NumDisregardForGCObjects > 0)
-		{
-			OnDisregardForGCSetDisabled(NumDisregardForGCObjects);
-		}
-	}
-
+	// Reset the diregard for GC state before calling OnDisregardForGCSetDisabled() in case it changes any of the root flags
 	MaxObjectsNotConsideredByGC = 0;
 	GUObjectAllocator.DisablePersistentAllocator();
 	ObjFirstGCIndex = 0;
@@ -225,6 +216,14 @@ void FUObjectArray::DisableDisregardForGC()
 	if (IsOpenForDisregardForGC())
 	{
 		CloseDisregardForGC();
+	}
+
+	if (!GExitPurge && NumDisregardForGCObjects > 0)
+	{
+		checkf(!IsAsyncLoading(), TEXT("Disregard for GC Set can't be safely disabled while async loading. Consider calling FlushAsyncLoading() first or using gc.MaxObjectsNotConsideredByGC=0 ini setting instead."));
+
+		void OnDisregardForGCSetDisabled(int32 NumObjects);
+		OnDisregardForGCSetDisabled(NumDisregardForGCObjects);
 	}
 }
 
@@ -245,7 +244,11 @@ void FUObjectArray::AllocateUObjectIndex(UObjectBase* Object, EInternalObjectFla
 #if UE_WITH_REMOTE_OBJECT_HANDLE
 	if (!RemoteId.IsValid())
 	{
-		RemoteId = FRemoteObjectId::Generate(Object, InitialFlags);
+		RemoteId = FRemoteObjectId::Generate(Object, *Object->GetFName().ToString(), InitialFlags);
+	}
+	else
+	{
+		RemoteId = UE::RemoteObject::Private::FRemoteIdLocalizationHelper::GetLocalized(RemoteId);
 	}
 #endif
 
@@ -256,7 +259,7 @@ void FUObjectArray::AllocateUObjectIndex(UObjectBase* Object, EInternalObjectFla
 		Index = AlreadyAllocatedIndex;
 	}
 	// Special non- garbage collectable range.
-	else if (OpenForDisregardForGC && DisregardForGCEnabled())
+	else if (IsOpenForDisregardForGC() & GUObjectArray.DisregardForGCEnabled()) //-V792 
 	{
 		Index = ++ObjLastNonGCIndex;
 		// Check if we're not out of bounds, unless there hasn't been any gc objects yet
@@ -277,6 +280,7 @@ void FUObjectArray::AllocateUObjectIndex(UObjectBase* Object, EInternalObjectFla
 			Index = ObjAvailableList.Pop();
 			const int32 AvailableCount = ObjAvailableList.Num();
 			checkSlow(AvailableCount >= 0);
+			ObjAvailableListEstimateCount = AvailableCount;
 		}
 		else
 		{
@@ -290,19 +294,29 @@ void FUObjectArray::AllocateUObjectIndex(UObjectBase* Object, EInternalObjectFla
 	FUObjectItem* ObjectItem = IndexToObject(Index);
 	UE_CLOG(ObjectItem->GetObject() != nullptr, LogUObjectArray, Fatal, TEXT("Attempting to add %s at index %d but another object (0x%016llx) exists at that index!"), *Object->GetFName().ToString(), Index, (int64)(PTRINT)ObjectItem->GetObject());
 	// At this point all not-compiled-in objects are not fully constructed yet and this is the earliest we can mark them as such
-	ObjectItem->Flags = (int32)EInternalObjectFlags::PendingConstruction;
-	if (!(IsOpenForDisregardForGC() & GUObjectArray.DisregardForGCEnabled())) //-V792
+	ObjectItem->FlagsAndRefCount = (int64)((uint64)EInternalObjectFlags::PendingConstruction << 32);
+	// Objects in the disregad for GC pool don't need the reachable flag set because GC will never process them
+	if (!IsIndexDisregardForGC(Index))
 	{
 		// It's safe to access FGCFlags::GetReachableFlagValue_ForGC() here because creating new objects is being performed 
 		// under the same UObjectArray lock as swapping reachability flags inside of GC, see FGCFlags::SwapReachableAndMaybeUnreachable()
-		ObjectItem->Flags |= (int32)UE::GC::Private::FGCFlags::GetReachableFlagValue_ForGC();
+		ObjectItem->FlagsAndRefCount |= ((int64)UE::GC::Private::FGCFlags::GetReachableFlagValue_ForGC()) << 32;
 	}
 	ObjectItem->SetObject(Object);
-	ObjectItem->RefCount = 0;
 	ObjectItem->ClusterRootIndex = 0;
+
+	// AutoRTFM doesn't like atomics even when relaxed, so we need to differentiate the code here
+#if USING_INSTRUMENTATION || USING_THREAD_SANITISER
+	// This can race with weakptr trying to resolve an old object in this slot.
+	// Avoid TSAN warning here since this is safe, the ObjectItem can't possibly match as its been
+	// cleaned up during GC.
+	FPlatformAtomics::AtomicStore_Relaxed(&ObjectItem->SerialNumber, SerialNumber);
+#else
 	ObjectItem->SerialNumber = SerialNumber;
+#endif
+
 #if UE_WITH_REMOTE_OBJECT_HANDLE
-	ObjectItem->RemoteId = RemoteId;
+	ObjectItem->SetRemoteId(RemoteId);
 #endif // UE_WITH_REMOTE_OBJECT_HANDLE
 	Object->InternalIndex = Index;
 
@@ -381,10 +395,10 @@ void FUObjectArray::FreeUObjectIndex(UObjectBase* Object)
 	UE_CLOG(ObjectItem->GetObject() != Object, LogUObjectArray, Fatal, TEXT("Removing object (0x%016llx) at index %d but the index points to a different object (0x%016llx)!"), (int64)(PTRINT)Object, Index, (int64)(PTRINT)ObjectItem->GetObject());
 
 	// Can't destroy a refcounted object
-	check((ObjectItem->RefCount == 0 && (ObjectItem->GetFlags() & EInternalObjectFlags::RefCounted) == EInternalObjectFlags::None) || GExitPurge);
+	check(ObjectItem->GetRefCount() == 0 || GExitPurge);
 
 	// Clear root flags to remove this object's index from UE::GC::Private::GRoots array 
-	if ((ObjectItem->Flags & (int32)EInternalObjectFlags_RootFlags) != 0)
+	if ((ObjectItem->GetFlagsInternal() & (int32)EInternalObjectFlags_RootFlags) != 0)
 	{
 		ObjectItem->ThisThreadAtomicallyClearedFlag(EInternalObjectFlags_RootFlags);
 	}
@@ -394,8 +408,7 @@ void FUObjectArray::FreeUObjectIndex(UObjectBase* Object)
 	// so, reset these fields in the open.
 	UE_AUTORTFM_OPEN
 	{
-		ObjectItem->Flags = 0;
-		ObjectItem->RefCount = 0;
+		ObjectItem->FlagsAndRefCount = 0;
 	};
 
 	ObjectItem->SetObject(nullptr);
@@ -411,6 +424,7 @@ void FUObjectArray::FreeUObjectIndex(UObjectBase* Object)
 	if (Index > ObjLastNonGCIndex && !GExitPurge && bShouldRecycleObjectIndices)
 	{
 		ObjAvailableList.Add(Index);
+		ObjAvailableListEstimateCount = ObjAvailableList.Num();
 	}
 }
 

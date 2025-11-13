@@ -61,13 +61,7 @@ void FLevelInstanceActorDesc::Init(const AActor* InActor)
 	
 	bIsChildContainerInstance = IsChildContainerInstanceInternal();
 
-	if (ULevel* LoadedLevel = LevelInstance->GetLoadedLevel())
-	{
-		if (UWorldPartition* WorldPartition = LoadedLevel->GetWorldPartition())
-		{
-			bHasStandaloneHLOD = WorldPartition->HasStandaloneHLOD();
-		}
-	}
+	bHasStandaloneHLOD = LevelInstance->HasStandaloneHLOD();
 
 	if (LevelInstance->SupportsPropertyOverrides())
 	{
@@ -259,7 +253,7 @@ void FLevelInstanceActorDesc::CheckForErrors(const IWorldPartitionActorDescInsta
 	}
 	else
 	{
-		if (!ULevel::GetIsLevelUsingExternalActorsFromPackage(ChildContainerPackage))
+		if (!ULevel::GetIsLevelUsingExternalActorsFromPackage(ChildContainerPackage) && !ULevel::GetIsLevelCookedFromPackage(ChildContainerPackage))
 		{
 			if (DesiredRuntimeBehavior != ELevelInstanceRuntimeBehavior::LevelStreaming)
 			{

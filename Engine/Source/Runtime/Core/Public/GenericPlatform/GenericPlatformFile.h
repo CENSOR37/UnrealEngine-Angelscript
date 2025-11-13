@@ -141,7 +141,10 @@ public:
 	 * Read bytes from the file.
 	 * @param Destination	Buffer to holds the results, should be at least BytesToRead in size.
 	 * @param BytesToRead	Number of bytes to read into the destination.
-	 * @return				true if the operation completed successfully.
+	 * @return				true if the operation completed successfully. Returns false if a read is attempted
+	 *						while the read position is already at the end of the file.
+	 * @remark				If BytesToRead is larger than the bytes remaining in the file from the current read position
+	 *						the Read() will return true if the underlying file read could read all remaining bytes.
 	**/
 	virtual bool		Read(uint8* Destination, int64 BytesToRead) = 0;
 
@@ -254,7 +257,7 @@ struct FFileJournalFileHandle
 {
 	bool operator==(const FFileJournalFileHandle& Other) const;
 	bool operator!=(const FFileJournalFileHandle& Other) const;
-	FString ToString();
+	CORE_API FString ToString();
 
 	uint8 Bytes[20];
 };
@@ -273,6 +276,7 @@ struct FFileJournalData
 	bool bIsValid : 1;
 	bool bIsDirectory : 1;
 	bool bIsReparsePoint : 1;
+	bool bIsReadOnly : 1;
 };
 
 /** Stores custom error messages from the engine along with an optional system error code that can provider more detailed information */
@@ -494,14 +498,20 @@ public:
 		/** Allow other handles/processes to write to this file. This flag is needed to open files that are currently being written to as well */
 		AllowWrite	= 1 << 0,
 		/** Allow the file to be deleted or renamed while keeping this handle valid for reading. */
-		AllowDelete = 1 << 1
+		AllowDelete = 1 << 1,
+		/** 
+		* Disables buffering performed by the platform operating system, if any. Note, this typically requires read 
+		* offsets, and read sizes to be multiples of the volume's sector size, as well as the buffer being read into 
+		* being aligned to a multiple of the physical sector size. Avoid using if you cannot control these parameters.
+		*/
+		NoBuffering = 1 << 2
 	};
 
 	/**
 	 * Open a file handle for reading.
 	 * 
 	 * @param Filename	The file to be opened
-	 * @param Flags		Allows specialization of the open operation, @see EReadFlags
+	 * @param Flags		Allows specialization of the open operation, @see EOpenReadFlags
 	 * 
 	 * @return	The return value will either contain the valid file handle or an error message. @see FFileOpenResult
 	 */
@@ -518,13 +528,38 @@ public:
 	 */
 	virtual IFileHandle*	OpenRead(const TCHAR* Filename, bool bAllowWrite = false) = 0;
 
+	virtual FFileOpenResult OpenReadNoBuffering(const TCHAR* Filename, EOpenReadFlags Flags)
+	{
+		return OpenRead(Filename, Flags);
+	}
+
 	virtual IFileHandle* OpenReadNoBuffering(const TCHAR* Filename, bool bAllowWrite = false)
 	{
 		return OpenRead(Filename, bAllowWrite);
 	}
 
+	/** Flags to be used when opening a file for writing. */
+	enum class EOpenWriteFlags : uint8
+	{
+		/** No additional flags. */
+		None		= 0,
+		/** Allow other handles/processes to read from this file. */
+		AllowRead	= 1 << 0,
+		/** Append to file. */ 
+		Append		= 1 << 1,
+	};
+
 	/** Attempt to open a file for writing. If successful will return a non-nullptr pointer. Close the file by deleting the handle. **/
-	virtual IFileHandle*	OpenWrite(const TCHAR* Filename, bool bAppend = false, bool bAllowRead = false) = 0;
+	virtual IFileHandle* OpenWrite(const TCHAR* Filename, bool bAppend = false, bool bAllowRead = false) = 0;
+	/**
+	 * Open a file handle for writing. 
+	 * 
+	 * @param Filename	The file to be opened
+	 * @param Flags		Allows specialization of the open operation, @see EOpenWriteFlags
+	 * 
+	 * @return	The return value will either contain the valid file handle or an error message. @see FFileOpenResult
+	 */
+	CORE_API virtual FFileOpenResult OpenWrite(const TCHAR* Filename, EOpenWriteFlags Flags);
 
 	/** Return true if the directory exists. **/
 	virtual bool		DirectoryExists(const TCHAR* Directory) = 0;
@@ -572,7 +607,7 @@ public:
 		CORE_API bool CallShouldVisitAndVisit(const TCHAR* FilenameOrDirectory, bool bIsDirectory);
 
 		/** True if the Visit function can be called from multiple threads at once. **/
-		FORCEINLINE bool IsThreadSafe() const
+		UE_FORCEINLINE_HINT bool IsThreadSafe() const
 		{
 			return (DirectoryVisitorFlags & EDirectoryVisitorFlags::ThreadSafe) != EDirectoryVisitorFlags::None;
 		}
@@ -1042,8 +1077,9 @@ inline FFileJournalData::FFileJournalData()
 	: bIsValid(false)
 	, bIsDirectory(false)
 	, bIsReparsePoint(false)
+	, bIsReadOnly(false)
 {
 }
 
 ENUM_CLASS_FLAGS(IPlatformFile::EOpenReadFlags);
-
+ENUM_CLASS_FLAGS(IPlatformFile::EOpenWriteFlags);

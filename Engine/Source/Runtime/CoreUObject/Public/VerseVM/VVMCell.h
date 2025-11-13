@@ -4,6 +4,8 @@
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
+#include "Async/IntrusiveMutex.h"
+#include "Async/IntrusiveUniqueLock.h"
 #include "Containers/StringFwd.h"
 #include "CoreTypes.h"
 #include "Misc/AssertionMacros.h"
@@ -14,15 +16,30 @@
 
 #include <atomic>
 
+class FJsonObject;
+class FJsonValue;
+
 namespace Verse
 {
 enum class ECompares : uint8;
 enum class EValueStringFormat;
+enum class EValueJSONFormat;
+enum class EVisitState;
 struct FAbstractVisitor;
 struct FMarkStackVisitor;
 struct FStrongCellRegistry;
 struct VEmergentType;
 struct FOpResult;
+using VerseVMToJsonCallback = TFunction<TSharedPtr<FJsonValue>(FRunningContext Context, VValue Value, EValueJSONFormat Format, TMap<const void*, EVisitState>& VisitedObjects, uint32 RecursionDepth, FJsonObject* Defs)>;
+
+namespace Private
+{
+struct VCellMutexParams
+{
+	static constexpr uint8 IsLockedFlag = 1;
+	static constexpr uint8 MayHaveWaitingLockFlag = 2;
+};
+} // namespace Private
 
 /// An object managed by the Verse GC. Represents both Verse VM-internal data structures and user-facing values.
 struct VCell
@@ -37,8 +54,8 @@ struct VCell
 	// (one reserved for GC)
 	uint32 EmergentTypeOffset;
 	std::atomic<uint8> GCData{0};
-	// The first two bits of this are used by FExternalMutexes in VCell subclasses.
-	std::atomic<uint8> Mutex{0};
+	// The first two bits of this are used by TIntrusiveMutexes in VCell subclasses.
+	mutable std::atomic<uint8> Mutex{0};
 	// The first bit of Misc2 being set indicates this cell is deeply mutable.
 	static constexpr uint8 DeeplyMutableTag = 1;
 	// The second bit of Misc2 being set indicates this cell is a subobject of a CDO.
@@ -78,11 +95,13 @@ struct VCell
 
 	COREUOBJECT_API ECompares Equal(FAllocationContext Context, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder);
 	COREUOBJECT_API VValue Melt(FAllocationContext Context);
-	COREUOBJECT_API FOpResult Freeze(FAllocationContext Context);
+	COREUOBJECT_API FOpResult Freeze(FAllocationContext Context, VTask*, FOp* AwaitPC);
 	COREUOBJECT_API bool Subsumes(FAllocationContext Context, VValue);
 	COREUOBJECT_API void VisitMembers(FAllocationContext Context, FDebuggerVisitor& Visitor);
-	COREUOBJECT_API void AppendToString(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth = 0);
+	COREUOBJECT_API void AppendToString(FAllocationContext Context, FUtf8StringBuilderBase& Builder, EValueStringFormat Format, TSet<const void*>& VisitedObjects, uint32 RecursionDepth = 0);
 	COREUOBJECT_API FUtf8String ToString(FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth = 0);
+	COREUOBJECT_API TSharedPtr<FJsonValue> ToJSON(FRunningContext Context, EValueJSONFormat Format, TMap<const void*, EVisitState>& VisitedObjects, const VerseVMToJsonCallback& Callback, uint32 RecursionDepth = 0, FJsonObject* Defs = nullptr);
+	COREUOBJECT_API VValue FromJSON(FRunningContext Context, const FJsonValue& JsonValue, EValueJSONFormat Format);
 	COREUOBJECT_API void Serialize(FAllocationContext Context, FStructuredArchiveVisitor& Visitor);
 	COREUOBJECT_API void Serialize(FAllocationContext Context, FArchive& Ar);
 
@@ -146,7 +165,7 @@ protected:
 	COREUOBJECT_API VValue MeltImpl(FAllocationContext Context);
 
 	// Override this if your cell is a mutable representation and requires deep copying.
-	COREUOBJECT_API FOpResult FreezeImpl(FAllocationContext Context);
+	COREUOBJECT_API FOpResult FreezeImpl(FAllocationContext Context, VTask*, FOp* AwaitPC);
 
 	// Override this if your cell represents a type that can be used in casts.
 	COREUOBJECT_API bool SubsumesImpl(FAllocationContext, VValue);
@@ -155,7 +174,15 @@ protected:
 	COREUOBJECT_API void VisitMembersImpl(FAllocationContext, FDebuggerVisitor&);
 
 	// Override this to customize how your cell is displayed, in the debugger and elsewhere.
-	COREUOBJECT_API void AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth);
+	COREUOBJECT_API void AppendToStringImpl(FAllocationContext Context, FUtf8StringBuilderBase& Builder, EValueStringFormat Format, TSet<const void*>& VisitedObjects, uint32 RecursionDepth);
+
+	// Override this to customize how your cell is printed for JSON formats [Analytics, Persistence, Persona]
+	// Note: This runs in the closed! So any allocations / most Ref accesses will require an AutoRTFM::Open
+	COREUOBJECT_API TSharedPtr<FJsonValue> ToJSONImpl(FRunningContext Context, EValueJSONFormat Format, TMap<const void*, EVisitState>& VisitedObjects, const VerseVMToJsonCallback& Callback, uint32 RecursionDepth = 0, FJsonObject* Defs = nullptr);
+
+	// Override this if you are a supported Persistence/Persona type
+	// TODO: Make a new vtable for VType which inherits our VCell vtable and appends this to it
+	COREUOBJECT_API VValue FromJSONImpl(FRunningContext Context, const FJsonValue& JsonValue, EValueJSONFormat Format);
 
 	// Override these if your cell is serializable.
 	//
@@ -184,7 +211,7 @@ protected:
 	}
 
 public:
-	void SetEmergentType(FAccessContext, VEmergentType* EmergentType);
+	COREUOBJECT_API void SetEmergentType(FAccessContext, VEmergentType* EmergentType);
 
 	// Override this if your cell subtype has a destructor.
 	//
@@ -239,6 +266,9 @@ public:
 };
 
 static_assert(sizeof(VCell) <= 8);
+
+/** Each VCell contains an internal mutex byte. `FCellUniqueLock` locks that mutex within a scope. */
+using FCellUniqueLock = UE::TIntrusiveUniqueLock<Private::VCellMutexParams>;
 
 /// `VHeapValue` represents Verse-facing values, while `VCell` represents VM-internal structures.
 // To be or not to be ...

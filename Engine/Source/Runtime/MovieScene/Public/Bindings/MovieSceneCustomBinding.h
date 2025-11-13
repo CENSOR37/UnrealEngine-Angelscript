@@ -28,8 +28,11 @@ struct FMovieSceneBindingResolveResult
 {
 	GENERATED_BODY()
 
-	/** The resolved object */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="General")
+	/** The resolved objects */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "General")
+	TArray<TObjectPtr<UObject>> Objects;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "General", meta = (DeprecatedProperty, DeprecationMessage = "This property is deprecated, please use the array of Objects instead."))
 	TObjectPtr<UObject> Object = nullptr;
 };
 

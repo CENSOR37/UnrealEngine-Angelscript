@@ -21,7 +21,7 @@ void FPlayerSanctionsEOSGS::Initialize()
 {
 	Super::Initialize(); 
 
-	PlayerSanctionsHandle = EOS_Platform_GetSanctionsInterface(*static_cast<FOnlineServicesEOSGS&>(GetServices()).GetEOSPlatformHandle());
+	PlayerSanctionsHandle = EOS_Platform_GetSanctionsInterface(*GetServices<FOnlineServicesEpicCommon>().GetEOSPlatformHandle());
 	check(PlayerSanctionsHandle);
 
 	// No need to register for any EOS notifications/events
@@ -61,7 +61,7 @@ TOnlineAsyncOpHandle<FCreatePlayerSanctionAppeal> FPlayerSanctionsEOSGS::CreateP
 		{
 			const FCreatePlayerSanctionAppeal::Params& Params = InAsyncOp.GetParams();
 
-			if (!Services.Get<FAuthEOSGS>()->IsLoggedIn(Params.LocalAccountId))
+			if (!Services.Get<IAuth>()->IsLoggedIn(Params.LocalAccountId))
 			{
 					InAsyncOp.SetError(Errors::InvalidUser());
 			}
@@ -106,7 +106,7 @@ TOnlineAsyncOpHandle<FReadActivePlayerSanctions> FPlayerSanctionsEOSGS::ReadEntr
 		{
 			const FReadActivePlayerSanctions::Params& Params = InAsyncOp.GetParams();
 
-			if (!Services.Get<FAuthEOSGS>()->IsLoggedIn(Params.LocalAccountId))
+			if (!Services.Get<IAuth>()->IsLoggedIn(Params.LocalAccountId))
 			{
 				InAsyncOp.SetError(Errors::InvalidUser());
 			}

@@ -185,6 +185,9 @@ public:
 	[[nodiscard]] UE_API bool TryParse(FStringView Name);
 
 private:
+	[[nodiscard]] UE_REWRITE friend auto begin(const FPropertyTypeNameBuilder& Builder) { return Builder.Nodes.begin(); }
+	[[nodiscard]] UE_REWRITE friend auto end(const FPropertyTypeNameBuilder& Builder) { return Builder.Nodes.end(); }
+
 	TArray<FPropertyTypeNameNode, TInlineAllocator<10>> Nodes;
 	TArray<int32, TInlineAllocator<10>> OuterNodeIndex;
 	int32 ActiveIndex = INDEX_NONE;

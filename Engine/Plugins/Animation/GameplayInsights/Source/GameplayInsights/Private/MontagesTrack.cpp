@@ -29,13 +29,10 @@ FMontagesTrack::FMontagesTrack(uint64 InObjectId) : ObjectId(InObjectId)
 #endif
 }
 
-void FMontagesTrack::IterateSubTracksInternal(TFunction<void(TSharedPtr<FRewindDebuggerTrack> SubTrack)> IteratorFunction)
+TConstArrayView<TSharedPtr<FRewindDebuggerTrack>> FMontagesTrack::GetChildrenInternal(TArray<TSharedPtr<FRewindDebuggerTrack>>& OutTracks) const
 {
-	for(TSharedPtr<FMontageTrack>& Track : Children)
-	{
-		IteratorFunction(Track);
-	}
-};
+	return MakeConstArrayView<TSharedPtr<FRewindDebuggerTrack>>(reinterpret_cast<const TSharedPtr<FRewindDebuggerTrack>*>(Children.GetData()), Children.Num());
+}
 
 bool FMontagesTrack::UpdateInternal()
 {
@@ -118,14 +115,10 @@ FMontageTrack::FMontageTrack(uint64 InObjectId, uint64 InAssetId, FMontageTrack:
 	SetIsExpanded(false);
 }
 
-
-void FMontageTrack::IterateSubTracksInternal(TFunction<void(TSharedPtr<FRewindDebuggerTrack> SubTrack)> IteratorFunction)
+TConstArrayView<TSharedPtr<FRewindDebuggerTrack>> FMontageTrack::GetChildrenInternal(TArray<TSharedPtr<FRewindDebuggerTrack>>& OutTracks) const
 {
-	for (TSharedPtr<FMontageTrack>& Track : Children)
-	{
-		IteratorFunction(Track);
-	}
-};
+	return MakeConstArrayView<TSharedPtr<FRewindDebuggerTrack>>(reinterpret_cast<const TSharedPtr<FRewindDebuggerTrack>*>(Children.GetData()), Children.Num());
+}
 
 TSharedPtr<SCurveTimelineView::FTimelineCurveData> FMontageTrack::GetCurveData() const
 {
@@ -405,12 +398,12 @@ FName FMontagesTrack::GetNameInternal() const
 	return MontagesName;
 }
 
-TSharedPtr<RewindDebugger::FRewindDebuggerTrack> FMontagesTrackCreator::CreateTrackInternal(uint64 ObjectId) const
+TSharedPtr<RewindDebugger::FRewindDebuggerTrack> FMontagesTrackCreator::CreateTrackInternal(const FObjectId& InObjectId) const
 {
- 	return MakeShared<RewindDebugger::FMontagesTrack>(ObjectId);
+ 	return MakeShared<RewindDebugger::FMontagesTrack>(InObjectId.GetMainId());
 }
 
-bool FMontagesTrackCreator::HasDebugInfoInternal(uint64 ObjectId) const
+bool FMontagesTrackCreator::HasDebugInfoInternal(const FObjectId& InObjectId) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FMontagesTrack::HasDebugInfoInternal);
 	const TraceServices::IAnalysisSession* AnalysisSession = IRewindDebugger::Instance()->GetAnalysisSession();
@@ -418,7 +411,7 @@ bool FMontagesTrackCreator::HasDebugInfoInternal(uint64 ObjectId) const
 	bool bHasData = false;
 	if (const FAnimationProvider* AnimationProvider = AnalysisSession->ReadProvider<FAnimationProvider>(FAnimationProvider::ProviderName))
 	{
-		AnimationProvider->ReadMontageTimeline(ObjectId, [&bHasData](const FAnimationProvider::AnimMontageTimeline& InTimeline)
+		AnimationProvider->ReadMontageTimeline(InObjectId.GetMainId(), [&bHasData](const FAnimationProvider::AnimMontageTimeline& InTimeline)
 		{
 			bHasData = true;
 		});

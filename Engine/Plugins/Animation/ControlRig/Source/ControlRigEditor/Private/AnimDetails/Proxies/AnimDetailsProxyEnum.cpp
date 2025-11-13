@@ -2,6 +2,7 @@
 
 #include "AnimDetailsProxyEnum.h"
 
+#include "AnimDetails/AnimDetailsSettings.h"
 #include "ControlRig.h"
 #include "DetailLayoutBuilder.h"
 #include "MovieSceneCommonHelpers.h"
@@ -23,34 +24,6 @@ FName UAnimDetailsProxyEnum::GetDetailRowID() const
 	return UAnimDetailsProxyBase::GetDetailRowID();
 }
 
-void UAnimDetailsProxyEnum::UpdatePropertyDisplayNames(IDetailLayoutBuilder& DetailBuilder)
-{
-	TSharedPtr<IPropertyHandle> ValuePropertyHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UAnimDetailsProxyEnum, Enum), GetClass());
-	if (ValuePropertyHandle.IsValid())
-	{
-		ValuePropertyHandle->SetPropertyDisplayName(GetDisplayNameText());
-	}
-
-	if (SequencerItem.IsValid())
-	{
-		const FString PropertyPath = FString::Printf(TEXT("%s.%s"), GET_MEMBER_NAME_STRING_CHECKED(UAnimDetailsProxyEnum, Enum), GET_MEMBER_NAME_STRING_CHECKED(FAnimDetailsEnum, EnumIndex));
-		ValuePropertyHandle = DetailBuilder.GetProperty(FName(*PropertyPath), GetClass());
-		if (ValuePropertyHandle.IsValid())
-		{
-			ValuePropertyHandle->SetPropertyDisplayName(FText::FromName(SequencerItem.GetBinding()->GetPropertyName()));
-		}
-	}
-	else if (bIsIndividual)
-	{
-		const FString PropertyPath = FString::Printf(TEXT("%s.%s"), GET_MEMBER_NAME_STRING_CHECKED(UAnimDetailsProxyEnum, Enum), GET_MEMBER_NAME_STRING_CHECKED(FAnimDetailsEnum, EnumIndex));
-		ValuePropertyHandle = DetailBuilder.GetProperty(FName(*PropertyPath), GetClass());
-		if (ValuePropertyHandle.IsValid())
-		{
-			ValuePropertyHandle->SetPropertyDisplayName(GetDisplayNameText());
-		}
-	}
-}
-
 TArray<FName> UAnimDetailsProxyEnum::GetPropertyNames() const
 {
 	return
@@ -59,44 +32,65 @@ TArray<FName> UAnimDetailsProxyEnum::GetPropertyNames() const
 	};
 }
 
+TSet<ERigControlType> UAnimDetailsProxyEnum::GetSupportedControlTypes() const
+{
+	static const TSet<ERigControlType> SupportedControlTypes = { ERigControlType::Integer };
+	return SupportedControlTypes;
+}
 
 bool UAnimDetailsProxyEnum::PropertyIsOnProxy(const FProperty* Property, const FProperty* MemberProperty)
 {
-	return ((Property && Property->GetFName() == GET_MEMBER_NAME_CHECKED(FAnimDetailsEnum, EnumIndex)) ||
-		(MemberProperty && MemberProperty->GetFName() == GET_MEMBER_NAME_CHECKED(UAnimDetailsProxyEnum, Enum)));
+	return (Property && Property->GetFName() == GET_MEMBER_NAME_CHECKED(FAnimDetailsEnum, EnumIndex)) ||
+		(MemberProperty && MemberProperty->GetFName() == GET_MEMBER_NAME_CHECKED(UAnimDetailsProxyEnum, Enum));
 }
 
-void UAnimDetailsProxyEnum::UpdateProxyValues()
+void UAnimDetailsProxyEnum::AdoptValues(const ERigControlValueType RigControlValueType)
 {
 	UControlRig* ControlRig = GetControlRig();
 	FRigControlElement* ControlElement = GetControlElement();
-	if (!ControlRig || !ControlElement)
-	{
-		return;
-	}
-
-	TObjectPtr<UEnum> EnumType = nullptr;
-
-	int32 Value = 0;
-	if (ControlElement->Settings.ControlType == ERigControlType::Integer &&
+	if (ControlRig &&
+		ControlElement &&
 		ControlElement->Settings.ControlEnum)
 	{
-		EnumType = ControlElement->Settings.ControlEnum;
-		const FRigControlValue ControlValue = ControlRig->GetControlValue(ControlElement, ERigControlValueType::Current);
+		UEnum& EnumType = *ControlElement->Settings.ControlEnum;
 
-		Value = ControlValue.Get<int32>();
-	}
+		const FRigControlValue ControlValue = ControlRig->GetControlValue(ControlElement, RigControlValueType);
 
-	if (EnumType)
-	{
 		FAnimDetailsEnum EnumValue;
-		EnumValue.EnumType = EnumType;
-		EnumValue.EnumIndex = Value;
+		EnumValue.EnumType = &EnumType;
+		EnumValue.EnumIndex = ControlValue.Get<int32>();
 
-		const FName PropertyName("Enum");
-		FTrackInstancePropertyBindings Binding(PropertyName, PropertyName.ToString());
+		constexpr const TCHAR* PropertyName = TEXT("Enum");
+		FTrackInstancePropertyBindings Binding(PropertyName, PropertyName);
 		Binding.CallFunction<FAnimDetailsEnum>(*this, EnumValue);
 	}
+
+	// Not implemented for sequencer items (altho they have an enum type @todo)
+}
+
+void UAnimDetailsProxyEnum::ResetPropertyToDefault(const FName& PropertyName)
+{
+	if (const FRigControlElement* ControlElement = GetControlElement())
+	{
+		AdoptValues(ERigControlValueType::Initial);
+	}
+	else
+	{
+		Enum.EnumIndex = 0;
+	}
+}
+
+bool UAnimDetailsProxyEnum::HasDefaultValue(const FName& PropertyName) const
+{
+	UControlRig* ControlRig = GetControlRig();
+	FRigControlElement* ControlElement = GetControlElement();
+	if (ControlRig && ControlElement)
+	{
+		const FRigControlValue ControlValue = ControlRig->GetControlValue(ControlElement, ERigControlValueType::Initial);
+		return Enum.EnumIndex == ControlValue.Get<int32>();
+	}
+
+	return Enum.EnumIndex == 0;
 }
 
 EControlRigContextChannelToKey UAnimDetailsProxyEnum::GetChannelToKeyFromPropertyName(const FName& PropertyName) const
@@ -128,19 +122,16 @@ EControlRigContextChannelToKey UAnimDetailsProxyEnum::GetChannelToKeyFromChannel
 	return EControlRigContextChannelToKey::AllTransform;
 }
 
-void UAnimDetailsProxyEnum::SetControlRigElementValueFromCurrent(UControlRig* ControlRig, FRigControlElement* ControlElement, const FRigControlModifiedContext& Context)
+void UAnimDetailsProxyEnum::SetControlRigElementValueFromCurrent(const FRigControlModifiedContext& Context)
 {
-	if (ControlRig && 
-		ControlElement &&
-		ControlElement->Settings.ControlType == ERigControlType::Integer &&
-		ControlElement->Settings.ControlEnum)
+	UControlRig* ControlRig = GetControlRig();
+	FRigControlElement* ControlElement = GetControlElement();
+	if (ControlRig && ControlElement)
 	{
 		int32 Val = Enum.EnumIndex;
 
 		constexpr bool bNotify = true;
 		constexpr bool bSetupUndo = false;
 		ControlRig->SetControlValue<int32>(ControlElement->GetKey().Name, Val, bNotify, Context, bSetupUndo);
-
-		ControlRig->Evaluate_AnyThread();
 	}
 }

@@ -173,7 +173,7 @@ public:
 	 *
 	 * @return Random number.
 	 */
-	FORCEINLINE float FRand() const
+	UE_FORCEINLINE_HINT float FRand() const
 	{
 		return GetFraction();
 	}
@@ -183,7 +183,7 @@ public:
 	 *
 	 * @return A random number in [0..A)
 	 */
-	FORCEINLINE int32 RandHelper( int32 A ) const
+	UE_FORCEINLINE_HINT int32 RandHelper( int32 A ) const
 	{
 		// GetFraction guarantees a result in the [0,1) range.
 		return ((A > 0) ? FMath::TruncToInt(GetFraction() * float(A)) : 0);
@@ -194,7 +194,7 @@ public:
 	 *
 	 * @return A random number >= Min and <= Max
 	 */
-	FORCEINLINE int32 RandRange( int32 Min, int32 Max ) const
+	inline int32 RandRange( int32 Min, int32 Max ) const
 	{
 		const int32 Range = (Max - Min) + 1;
 
@@ -206,7 +206,7 @@ public:
 	 *
 	 * @return A random number >= Min and <= Max
 	 */
-	FORCEINLINE FVector::FReal FRandRange( FVector::FReal InMin, FVector::FReal InMax ) const
+	UE_FORCEINLINE_HINT FVector::FReal FRandRange( FVector::FReal InMin, FVector::FReal InMax ) const
 	{
 		return InMin + (InMax - InMin) * FRand();
 	}
@@ -216,12 +216,12 @@ public:
 	 *
 	 * @return Random unit vector.
 	 */
-	FORCEINLINE FVector VRand() const
+	UE_FORCEINLINE_HINT FVector VRand() const
 	{
 		return GetUnitVector();
 	}
 
-	FORCEINLINE FVector RandPointInBox(const FBox& Box) const
+	inline FVector RandPointInBox(const FBox& Box) const
 	{
 		return FVector(	FRandRange(Box.Min.X, Box.Max.X),
 						FRandRange(Box.Min.Y, Box.Max.Y),
@@ -235,7 +235,7 @@ public:
 	 * @param ConeHalfAngleRad Half-angle of cone, in radians.
 	 * @return Normalized vector within the specified cone.
 	 */
-	FORCEINLINE FVector VRandCone( FVector const& Dir, float ConeHalfAngleRad ) const
+	inline FVector VRandCone( FVector const& Dir, float ConeHalfAngleRad ) const
 	{
 		if (ConeHalfAngleRad > 0.f)
 		{
@@ -280,7 +280,7 @@ public:
 	 * @param VerticalConeHalfAngleRad Vertical half-angle of cone, in radians.
 	 * @return Normalized vector within the specified cone.
 	 */
-	FORCEINLINE FVector VRandCone( FVector const& Dir, float HorizontalConeHalfAngleRad, float VerticalConeHalfAngleRad ) const
+	inline FVector VRandCone( FVector const& Dir, float HorizontalConeHalfAngleRad, float VerticalConeHalfAngleRad ) const
 	{
 		if ( (VerticalConeHalfAngleRad > 0.f) && (HorizontalConeHalfAngleRad > 0.f) )
 		{

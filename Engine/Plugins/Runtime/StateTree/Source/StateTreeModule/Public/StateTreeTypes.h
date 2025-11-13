@@ -25,11 +25,6 @@ struct FStateTreeEvent;
 
 namespace UE::StateTree
 {
-#if WITH_EDITOR
-	UE_DEPRECATED(5.5, "Use MaxExpressionIndent instead.")
-	inline constexpr int32 MaxConditionIndent = 4;
-#endif //WITH_EDITOR
-
 	inline constexpr int32 MaxExpressionIndent = 4;
 
 	inline const FName SchemaTag(TEXT("Schema"));
@@ -90,6 +85,33 @@ enum class EStateTreeTransitionType : uint8
 	NotSet UE_DEPRECATED(all, "Use None instead."),
 };
 
+/** The rules used by the execution context for selecting states. */
+UENUM()
+enum class EStateTreeStateSelectionRules : uint32
+{
+	/** Previous (UE 5.6) rules */
+	None = 0,
+	/**
+	 * If the transition source state or the transition target state (or any child states of the source or target) is completed, then the completed states are new (recreated if needed).
+	 * When a new state is created, all the following states in the selection path are also new (recreated if needed).
+	 * Without this rule, the state will remain active even if it's completed. The state might never trigger a complete transition.
+	 */
+	CompletedTransitionStatesCreateNewStates = 1 << 0,
+	/**
+	 * The transition will fail if there is a completed state before the transition source state.
+	 * Without this rule, a transition that triggers on completion might take an extra tick to execute.
+	 */
+	CompletedStateBeforeTransitionSourceFailsTransition = 1 << 1,
+	/**
+	 * When selecting a parent state(from a child), the target child states are new (recreated if needed).
+	 * Without this rule, the "reselected" states are sustained.
+	 */
+	ReselectedStateCreatesNewStates = 1 << 2,
+
+	Default = CompletedTransitionStatesCreateNewStates | CompletedStateBeforeTransitionSourceFailsTransition,
+};
+ENUM_CLASS_FLAGS(EStateTreeStateSelectionRules);
+
 /** Operand in an expression */
 UENUM()
 enum class EStateTreeExpressionOperand : uint8
@@ -97,16 +119,15 @@ enum class EStateTreeExpressionOperand : uint8
 	/** Copy result */
 	Copy UMETA(Hidden),
 	
-	/** Combine results with AND. */
+	/** Combine results with AND for Condition, Min(a, b) for Consideration */
 	And,
 	
-	/** Combine results with OR. */
+	/** Combine results with OR for Condition, Max(a, b) for Consideration */
 	Or,
-};
 
-#if WITH_EDITOR
-	using EStateTreeConditionOperand UE_DEPRECATED(5.5, "Use EStateTreeExpressionOperand instead.") = EStateTreeExpressionOperand;
-#endif //WITH_EDITOR
+	/** Combine results with (a * b) for Consideration, not applicable for Condition */
+	Multiply,
+};
 
 UENUM()
 enum class EStateTreeStateType : uint8
@@ -152,8 +173,8 @@ enum class EStateTreeStateSelectionBehavior : uint8
 	TryFollowTransitions UMETA(DisplayName = "Try Follow Transitions"),
 
 	// Olds names that needs to be kept forever to ensure asset serialization to work correctly when UENUM() switched from serializing int to names.
-	TrySelectChildrenAtUniformRandom UE_DEPRECATED(5.5, "Use TrySelectChildrenAtRandom Instead") = TrySelectChildrenAtRandom UMETA(Hidden),
-	TrySelectChildrenBasedOnRelativeUtility UE_DEPRECATED(5.5, "Use TrySelectChildrenAtRandomWeightedByUtility Instead") = TrySelectChildrenAtRandomWeightedByUtility UMETA(Hidden)
+	TrySelectChildrenAtUniformRandom UE_DEPRECATED(all, "Use TrySelectChildrenAtRandom Instead") = TrySelectChildrenAtRandom UMETA(Hidden),
+	TrySelectChildrenBasedOnRelativeUtility UE_DEPRECATED(all, "Use TrySelectChildrenAtRandomWeightedByUtility Instead") = TrySelectChildrenAtRandomWeightedByUtility UMETA(Hidden)
 };
 
 
@@ -238,7 +259,7 @@ struct FStateTreeStateHandle
 		return Index >= 0 && Index < (int32)MAX_uint16;
 	}
 
-	friend FORCEINLINE uint32 GetTypeHash(const FStateTreeStateHandle& Handle)
+	friend inline uint32 GetTypeHash(const FStateTreeStateHandle& Handle)
 	{
 		return GetTypeHash(Handle.Index);
 	}
@@ -273,10 +294,10 @@ enum class EStateTreeDataSourceType : uint8
 {
 	None UMETA(Hidden),
 
-	/** Global Tasks, Evaluators */
+	/** Global Tasks, Evaluators. */
 	GlobalInstanceData,
 
-	/** Global Tasks, Evaluators*/
+	/** Global Tasks, Evaluators. */
 	GlobalInstanceDataObject,
 
 	/** Active State Tasks */
@@ -285,11 +306,23 @@ enum class EStateTreeDataSourceType : uint8
 	/** Active State Tasks */
 	ActiveInstanceDataObject,
 
-	/** Conditions and Considerations */
+	/** Conditions, considerations and function bindings. */
 	SharedInstanceData,
 
-	/** Conditions and Considerations */
+	/** Conditions, considerations and function bindings*/
 	SharedInstanceDataObject,
+
+	/** Temporary data constructor, used and destroyed immediately. Used by conditions, considerations and function bindings.*/
+	EvaluationScopeInstanceData,
+
+	/** Temporary data constructor, used and destroyed immediately. Used by conditions, considerations and function bindings.*/
+	EvaluationScopeInstanceDataObject,
+
+	/** Node instance data for the duration of the execution. */
+	ExecutionRuntimeData,
+
+	/** Node instance data for the duration of the execution. */
+	ExecutionRuntimeDataObject,
 
 	/** Context Data, Tree Parameters */
 	ContextData,
@@ -347,7 +380,7 @@ struct FStateTreeDataHandle
 		return Index >= 0 && Index < (int32)InvalidIndex;
 	}
 
-	friend FORCEINLINE uint32 GetTypeHash(const FStateTreeDataHandle& Handle)
+	friend inline uint32 GetTypeHash(const FStateTreeDataHandle& Handle)
 	{
 		uint32 Hash = GetTypeHash(Handle.Index);
 		Hash = HashCombineFast(Hash, GetTypeHash(Handle.Source));
@@ -420,27 +453,9 @@ struct FStateTreeDataHandle
 		return StateHandle;
 	}
 
-	bool IsObjectSource() const
-	{
-		return Source == EStateTreeDataSourceType::GlobalInstanceDataObject
-			|| Source == EStateTreeDataSourceType::ActiveInstanceDataObject
-			|| Source == EStateTreeDataSourceType::SharedInstanceDataObject;
-	}
+	STATETREEMODULE_API bool IsObjectSource() const;
 
-	FStateTreeDataHandle ToObjectSource() const
-	{
-		switch (Source)
-		{
-		case EStateTreeDataSourceType::GlobalInstanceData:
-			return FStateTreeDataHandle(EStateTreeDataSourceType::GlobalInstanceDataObject, Index, StateHandle);
-		case EStateTreeDataSourceType::ActiveInstanceData:
-			return FStateTreeDataHandle(EStateTreeDataSourceType::ActiveInstanceDataObject, Index, StateHandle);
-		case EStateTreeDataSourceType::SharedInstanceData:
-			return FStateTreeDataHandle(EStateTreeDataSourceType::SharedInstanceDataObject, Index, StateHandle);
-		default:
-			return *this;
-		}
-	}
+	STATETREEMODULE_API FStateTreeDataHandle ToObjectSource() const;
 
 	STATETREEMODULE_API FString Describe() const;
 
@@ -455,6 +470,16 @@ private:
 	FStateTreeStateHandle StateHandle = FStateTreeStateHandle::Invalid; 
 };
 
+namespace UE::StateTree::InstanceData
+{
+	/** The memory requirement for the container allocation. */
+	struct FEvaluationScopeMemoryRequirement
+	{
+		int32 Size = 0;
+		int32 Alignment = 0;
+		int32 NumberOfElements = 0;
+	};
+}
 
 /**
  * Time duration with random variance. Stored compactly as two uint16s, which gives time range of about 650 seconds.
@@ -488,11 +513,14 @@ struct FStateTreeRandomTimeDuration
 	/** @return the maximum random variance. */
 	float GetRandomVariance() const
 	{
-		return Duration / Scale;
+		return RandomVariance / Scale;
 	}
 
 	/** @return True of the duration is empty (always returns 0). */
-	bool IsEmpty() const { return Duration == 0 && RandomVariance == 0; }
+	bool IsEmpty() const
+	{
+		return Duration == 0 && RandomVariance == 0;
+	}
 	
 	/** @return Returns random duration around Duration, varied by +-RandomVariation. */
 	float GetRandomDuration(const FRandomStream& RandomStream) const
@@ -502,15 +530,7 @@ struct FStateTreeRandomTimeDuration
 		return static_cast<decltype(Scale)>(RandomStream.RandRange(MinVal, MaxVal)) / Scale;
 	}
 
-	UE_DEPRECATED(5.5, "Use the version with random stream instead.")
-	float GetRandomDuration() const
-	{
-		const FRandomStream RandomStream((int32)FPlatformTime::Cycles());
-		return GetRandomDuration(RandomStream);
-	}
-
 protected:
-
 	static constexpr float Scale = 100.0f;
 
 	uint16 Quantize(const float Value) const
@@ -607,6 +627,9 @@ struct FCompactStateTransition
 	UPROPERTY()
 	FStateTreeDelegateDispatcher RequiredDelegateDispatcher;
 
+	/** The amount of memory used by the condition when it uses the evaluation scope data type. */
+	UE::StateTree::InstanceData::FEvaluationScopeMemoryRequirement ConditionEvaluationScopeMemoryRequirement;
+
 	/** Index to first condition to test */
 	UPROPERTY()
 	uint16 ConditionsBegin = 0;
@@ -638,6 +661,10 @@ struct FCompactStateTransition
 	/** Indicates if the transition is enabled and should be considered. */
 	UPROPERTY()
 	uint8 bTransitionEnabled : 1 = true;
+
+	/** The target state and all the following states will be reactivated. Their instance data will be reinstantiated and will receive EnterState. */
+	UPROPERTY()
+	uint8 bReactivateTargetState : 1 = false;
 
 	/** If set to true, the required event is consumed (later state selection cannot react to it) if state selection can be made. */
 	UPROPERTY()
@@ -728,6 +755,12 @@ struct FCompactStateTreeState
 	/** GameplayTag describing the State */
 	UPROPERTY()
 	FGameplayTag Tag;
+
+	/** The amount of memory used by the condition when it uses the evaluation scope data type. */
+	UE::StateTree::InstanceData::FEvaluationScopeMemoryRequirement EnterConditionEvaluationScopeMemoryRequirement;
+
+	/** The amount of memory used by the consideration when it uses the evaluation scope data type. */
+	UE::StateTree::InstanceData::FEvaluationScopeMemoryRequirement ConsiderationEvaluationScopeMemoryRequirement;
 
 	UPROPERTY()
 	TObjectPtr<UStateTree> LinkedAsset = nullptr;
@@ -1096,8 +1129,31 @@ struct FStateTreeStructRef
 		return Data.GetScriptStruct();
 	}
 
+	//~ For StructOpsTypeTraits
+	bool ExportTextItem(FString& ValueStr, const FStateTreeStructRef& DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope) const;
+
 protected:
 	FStructView Data;
+};
+
+inline bool FStateTreeStructRef::ExportTextItem(FString& ValueStr, const FStateTreeStructRef& DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope) const
+{
+	if (Data.IsValid())
+	{
+		Data.GetScriptStruct()->ExportText(ValueStr, Data.GetMemory(), Data.GetMemory(), Parent, PortFlags, ExportRootScope);
+	}
+
+	constexpr bool bSkipGenericExport = true;
+	return bSkipGenericExport;
+}
+
+template<>
+struct TStructOpsTypeTraits<FStateTreeStructRef> : TStructOpsTypeTraitsBase2<FStateTreeStructRef>
+{
+	enum
+	{
+		WithExportTextItem = true,
+	};
 };
 
 

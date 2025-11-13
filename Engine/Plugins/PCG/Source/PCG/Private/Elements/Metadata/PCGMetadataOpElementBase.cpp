@@ -69,16 +69,23 @@ void UPCGMetadataSettingsBase::PostLoad()
 
 EPCGDataType UPCGMetadataSettingsBase::GetInputPinType(uint32 Index) const
 {
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	return GetInputPinTypeID(Index);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+FPCGDataTypeIdentifier UPCGMetadataSettingsBase::GetInputPinTypeID(uint32 Index) const
+{
 	const FName PinLabel = GetInputPinLabel(Index);
-	const EPCGDataType FirstPinTypeUnion = GetTypeUnionOfIncidentEdges(PinLabel);
+	const FPCGDataTypeIdentifier FirstPinTypeUnion = GetTypeUnionIDOfIncidentEdges(PinLabel);
 
 	// If the pin is not connected but supports default values, treat it as a param
 	if (FirstPinTypeUnion == EPCGDataType::None && IsPinDefaultValueActivated(PinLabel))
 	{
-		return EPCGDataType::Param;
+		return FPCGDataTypeIdentifier{EPCGDataType::Param};
 	}
 
-	return FirstPinTypeUnion != EPCGDataType::None ? FirstPinTypeUnion : EPCGDataType::Any;
+	return FirstPinTypeUnion.IsValid() ? FirstPinTypeUnion : FPCGDataTypeIdentifier{EPCGDataType::Any};
 }
 
 TArray<FName> UPCGMetadataSettingsBase::GetOutputDataFromPinOptions() const
@@ -161,9 +168,9 @@ uint32 UPCGMetadataSettingsBase::GetInputPinToForward() const
 
 			for (uint32 InputPinIndex = 0; InputPinIndex < OperandNum; ++InputPinIndex)
 			{
-				const EPCGDataType PinType = GetInputPinType(InputPinIndex);
+				const FPCGDataTypeIdentifier PinType = GetInputPinTypeID(InputPinIndex);
 
-				if ((PinType != EPCGDataType::Any) && !!(PinType & EPCGDataType::Spatial))
+				if (!PinType.IsSameType(FPCGDataTypeIdentifier{EPCGDataType::Any}) && (PinType & EPCGDataType::Spatial).IsValid())
 				{
 					InputPinToForward = InputPinIndex;
 					break;
@@ -194,18 +201,18 @@ const UPCGParamData* UPCGMetadataSettingsBase::CreateDefaultValueParamData(FPCGC
 	return Data;
 }
 
-EPCGDataType UPCGMetadataSettingsBase::GetCurrentPinTypes(const UPCGPin* InPin) const
+FPCGDataTypeIdentifier UPCGMetadataSettingsBase::GetCurrentPinTypesID(const UPCGPin* InPin) const
 {
 	check(InPin);
 	const uint32 OperandNum = GetOperandNum();
 	if (!InPin->IsOutputPin() || OperandNum == 0)
 	{
 		// Fall back to default for input pins, or if no input pins present from which to obtain type
-		return Super::GetCurrentPinTypes(InPin);
+		return Super::GetCurrentPinTypesID(InPin);
 	}
 
 	// Output pin narrows to union of inputs on pin to forward
-	return GetInputPinType(GetInputPinToForward());
+	return GetInputPinTypeID(GetInputPinToForward());
 }
 
 #if WITH_EDITOR
@@ -408,8 +415,8 @@ EPCGMetadataTypes UPCGMetadataSettingsBase::GetPinInitialDefaultValueType(const 
 
 bool UPCGMetadataSettingsBase::IsInputPinRequiredByExecution(const UPCGPin* InPin) const
 {
-	// If the default value is not activated, or the pin is connected, it becomes required.
-	return InPin && (!IsPinDefaultValueActivated(InPin->Properties.Label) || InPin->IsConnected());
+	// The pin maintains 'required' status unless the default value is both enabled and activated.
+	return InPin && (InPin->IsConnected() || !IsPinDefaultValueEnabled(InPin->Properties.Label) || !IsPinDefaultValueActivated(InPin->Properties.Label));
 }
 
 void UPCGMetadataSettingsBase::AddDefaultValuesToCrc(FArchiveCrc32& Crc32) const
@@ -427,12 +434,7 @@ TArray<FPCGPinProperties> UPCGMetadataSettingsBase::InputPinProperties() const
 		if (PinLabel != NAME_None)
 		{
 			FPCGPinProperties& PinProperty = PinProperties.Emplace_GetRef(PinLabel, EPCGDataType::Any);
-
-			const bool bSupportDefaultValue = DefaultValuesAreEnabled() && IsPinDefaultValueEnabled(PinLabel);
-			if (!bSupportDefaultValue)
-			{
-				PinProperty.SetRequiredPin();
-			}
+			PinProperty.SetRequiredPin();
 
 #if WITH_EDITOR
 			TArray<FText> AllTooltips;
@@ -457,7 +459,7 @@ TArray<FPCGPinProperties> UPCGMetadataSettingsBase::InputPinProperties() const
 				AllTooltips.Add(LOCTEXT("PinTooltipForwardInput", "This input will be forwarded to the output."));
 			}
 
-			if (bSupportDefaultValue)
+			if (DefaultValuesAreEnabled() && IsPinDefaultValueEnabled(PinLabel))
 			{
 				EPCGMetadataTypes TypeValue = GetPinDefaultValueType(PinLabel);
 				const UEnum* TypeEnum = StaticEnum<EPCGMetadataTypes>();

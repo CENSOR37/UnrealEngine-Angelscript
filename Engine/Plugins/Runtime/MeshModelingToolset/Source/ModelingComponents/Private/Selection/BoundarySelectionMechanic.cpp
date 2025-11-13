@@ -3,7 +3,10 @@
 #include "Selection/BoundarySelectionMechanic.h"
 #include "MeshBoundaryLoops.h"
 #include "Selection/BoundarySelector.h"
+#include "Selection/BoundaryEdgeSpanSelector.h"
 #include "ToolSceneQueriesUtil.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(BoundarySelectionMechanic)
 
 using namespace UE::Geometry;
 
@@ -14,9 +17,18 @@ void UBoundarySelectionMechanic::Initialize(
 	FTransform3d TargetTransformIn,
 	UWorld* WorldIn,
 	const UE::Geometry::FMeshBoundaryLoops* BoundaryLoopsIn,
-	TFunction<FDynamicMeshAABBTree3* ()> GetSpatialSourceFuncIn)
+	TFunction<FDynamicMeshAABBTree3* ()> GetSpatialSourceFuncIn,
+	EBoundarySelectionType SelectionType)
 {
-	TopoSelector = MakeShared<FBoundarySelector>(MeshIn, BoundaryLoopsIn);;
+	if (SelectionType == EBoundarySelectionType::Loops)
+	{
+		TopoSelector = MakeShared<FBoundarySelector>(MeshIn, BoundaryLoopsIn);
+	}
+	else
+	{
+		TopoSelector = MakeShared<FBoundaryEdgeSpanSelector>(MeshIn, BoundaryLoopsIn);
+	}
+	
 	UMeshTopologySelectionMechanic::Initialize(MeshIn, TargetTransformIn, WorldIn, GetSpatialSourceFuncIn);
 }
 

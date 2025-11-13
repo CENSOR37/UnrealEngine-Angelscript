@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "CameraCalibrationTypes.h"
 #include "CineCameraSettings.h"
 #include "CoreMinimal.h"
 #include "LensData.h"
@@ -10,6 +11,11 @@
 #include "Models/LensModel.h"
 
 #include "LensDistortionModelHandlerBase.generated.h"
+
+// Forward declarations for RDG types
+class FRDGBuilder;
+class FRDGTexture;
+using FRDGTextureRef = FRDGTexture*;
 
 #define UE_API CAMERACALIBRATIONCORE_API
 
@@ -127,24 +133,41 @@ public:
 	/** Create two displacement maps, for distortion and undistortion, using the input resolution */
 	UE_API void CreateDisplacementMaps(const FIntPoint DisplacementMapResolution);
 
+	/** Execute the distortion shader with the specified parameters, which enables a modular SVE that doesn't need to know lens model specifics. */
+	virtual void ExecuteDistortionShader(class FRDGBuilder& GraphBuilder, const FLensDistortionState& InCurrentState, float InverseOverscan, float CameraOverscan, const FVector2D& SensorSize, FRDGTextureRef& OutDistortionMap) const {}
+
+	/** Returns true if this model performs forward distortion (needs inverse overscan), false if reverse distortion (needs forward overscan) */
+	virtual bool IsForwardDistorting() const { return true; }
+
+	/** 
+	 * Returns the preferred rendering mode for this lens model.
+	 * By default, reverse distorting models prefer PPM for accuracy, forward distorting models prefer SVE.
+	 * Override this to customize the preference for specific lens models.
+	 * Return Preferred to use the default behavior based on IsForwardDistorting().
+	 */
+	UE_API virtual EDistortionRenderingMode GetPreferredRenderingMode() const;
+
 protected:
 	/** Initialize the handler. Derived classes must set the LensModelClass that they support, if not already set */
-	UE_API virtual void InitializeHandler() PURE_VIRTUAL(ULensDistortionModelHandlerBase::InitializeHandler);
+	virtual void InitializeHandler() PURE_VIRTUAL(ULensDistortionModelHandlerBase::InitializeHandler);
 
 	/** Use the current distortion state to compute the distortion position of an input UV coordinate */
-	UE_API virtual FVector2D ComputeDistortedUV(const FVector2D& InScreenUV) const PURE_VIRTUAL(ULensDistortionModelHandlerBase::ComputeDistortedUV, return FVector2D::ZeroVector;);
+	virtual FVector2D ComputeDistortedUV(const FVector2D& InScreenUV) const PURE_VIRTUAL(ULensDistortionModelHandlerBase::ComputeDistortedUV, return FVector2D::ZeroVector;);
 
 	/** Use the current distortion state to compute the undistortion position of an input UV coordinate */
-	UE_API virtual FVector2D ComputeUndistortedUV(const FVector2D& InScreenUV) const PURE_VIRTUAL(ULensDistortionModelHandlerBase::ComputeUndistortedUV, return FVector2D::ZeroVector;);
+	virtual FVector2D ComputeUndistortedUV(const FVector2D& InScreenUV) const PURE_VIRTUAL(ULensDistortionModelHandlerBase::ComputeUndistortedUV, return FVector2D::ZeroVector;);
 	
 	/** Create the distortion MIDs */
-	UE_API virtual void InitDistortionMaterials() PURE_VIRTUAL(ULensDistortionModelHandlerBase::InitDistortionMaterials);
+	virtual void InitDistortionMaterials() PURE_VIRTUAL(ULensDistortionModelHandlerBase::InitDistortionMaterials);
 
 	/** Set the material parameters for the displacement map and distortion post-process materials */
-	UE_API virtual void UpdateMaterialParameters() PURE_VIRTUAL(ULensDistortionModelHandlerBase::UpdateMaterialParameters);
+	virtual void UpdateMaterialParameters() PURE_VIRTUAL(ULensDistortionModelHandlerBase::UpdateMaterialParameters);
 
 	/** Convert the generic distortion parameter array into the specific structure of parameters used by the supported lens model */
-	UE_API virtual void InterpretDistortionParameters() PURE_VIRTUAL(ULensDistortionModelHandlerBase::InterpretDistortionParameters);
+	virtual void InterpretDistortionParameters() PURE_VIRTUAL(ULensDistortionModelHandlerBase::InterpretDistortionParameters);
+
+	/** Return the shader path for this model's distortion compute shader, promoting a modular shader architecture */
+	virtual FString GetDistortionShaderPath() const { return FString(); }
 
 private:
 	/** Tests whether the input material's shaders have been compiled, indicating the material can be used for drawing */

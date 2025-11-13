@@ -430,7 +430,7 @@ void FDeferredShadingSceneRenderer::BeginGatheringLumenSurfaceCacheFeedback(FRDG
 	}
 }
 
-void FDeferredShadingSceneRenderer::FinishGatheringLumenSurfaceCacheFeedback(FRDGBuilder& GraphBuilder, const FViewInfo& View, FLumenSceneFrameTemporaries& FrameTemporaries)
+void FDeferredShadingSceneRenderer::FinishGatheringLumenSurfaceCacheFeedback(FRDGBuilder& GraphBuilder, const FViewInfo& View, FLumenSceneFrameTemporaries& FrameTemporaries, const FFrontLayerTranslucencyData& FrontLayerTranslucencyData, const FMinimalSceneTextures& SceneTextures)
 {
 	const FPerViewPipelineState& ViewPipelineState = GetViewPipelineState(View);
 	const bool bLumenActive = ViewPipelineState.DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen || ViewPipelineState.ReflectionsMethod == EReflectionsMethod::Lumen;
@@ -479,5 +479,23 @@ void FDeferredShadingSceneRenderer::FinishGatheringLumenSurfaceCacheFeedback(FRD
 		}
 	}
 
-	QueueExtractStochasticLighting(GraphBuilder, FrameTemporaries);
+	QueueExtractStochasticLighting(GraphBuilder, FrameTemporaries, SceneTextures);
+
+	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ++ViewIndex)
+	{
+		FViewInfo& ViewInfo = Views[ViewIndex];
+
+		if (ViewInfo.ViewState && !ViewInfo.bStatePrevViewInfoIsReadOnly)
+		{
+			if (FrontLayerTranslucencyData.SceneDepth)
+			{
+				GraphBuilder.QueueTextureExtraction(FrontLayerTranslucencyData.SceneDepth, &ViewInfo.ViewState->Lumen.TranslucentReflectionState.LayerSceneDepthHistory);
+			}
+
+			if (FrontLayerTranslucencyData.Normal)
+			{
+				GraphBuilder.QueueTextureExtraction(FrontLayerTranslucencyData.Normal, &ViewInfo.ViewState->Lumen.TranslucentReflectionState.LayerSceneNormalHistory);
+			}
+		}
+	}
 }

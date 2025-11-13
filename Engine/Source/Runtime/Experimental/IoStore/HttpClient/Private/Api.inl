@@ -15,7 +15,7 @@ FRequest::~FRequest()
 		return;
 	}
 
-	Activity_Free(Ptr);
+	FActivityNode::Destroy(Ptr);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -51,8 +51,7 @@ FRequest&& FRequest::Accept(FAnsiStringView MimeType)
 ////////////////////////////////////////////////////////////////////////////////
 FRequest&& FRequest::Header(FAnsiStringView Key, FAnsiStringView Value)
 {
-	checkSlow(Ptr->State == FActivity::EState::Build);
-	FMessageBuilder(Ptr->Buffer) << Key << ": " << Value << "\r\n";
+	Ptr->AddHeader(Key, Value);
 	return MoveTemp(*this);
 }
 
@@ -76,37 +75,21 @@ EStatusCodeClass FResponse::GetStatus() const
 uint32 FResponse::GetStatusCode() const
 {
 	const auto* Activity = (const FActivity*)this;
-	const FResponseInternal& Internal = Activity->Response;
-
-	const char* MessageData = Activity->Buffer.GetData() + Activity->StateParam;
-	if (Internal.Code < 0)
-	{
-		const char* CodePtr = MessageData + Internal.Offsets.StatusCode;
-		Internal.Code = uint16(CrudeToInt(FAnsiStringView(CodePtr, 3)));
-	}
-
-	return Internal.Code;
+	return Activity->GetTransaction()->GetStatusCode();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 FAnsiStringView FResponse::GetStatusMessage() const
 {
 	const auto* Activity = (const FActivity*)this;
-	const FResponseInternal& Internal = Activity->Response;
-
-	const char* MessageData = Activity->Buffer.GetData() + Activity->StateParam;
-	return FAnsiStringView(
-		MessageData + Internal.Offsets.Message,
-		Internal.Offsets.Headers - Internal.Offsets.Message
-	);
+	return Activity->GetTransaction()->GetStatusMessage();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 int64 FResponse::GetContentLength() const
 {
 	const auto* Activity = (const FActivity*)this;
-	const FResponseInternal& Internal = Activity->Response;
-	return Internal.ContentLength;
+	return Activity->GetTransaction()->GetContentLength();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -159,22 +142,14 @@ FAnsiStringView FResponse::GetHeader(FAnsiStringView Name) const
 void FResponse::ReadHeaders(FHeaderSink Sink) const
 {
 	const auto* Activity = (const FActivity*)this;
-	const FResponseInternal& Internal = Activity->Response;
-
-	const char* MessageData = Activity->Buffer.GetData() + Activity->StateParam;
-	FAnsiStringView Result, Headers(
-		MessageData + Internal.Offsets.Headers,
-		Internal.MessageLength - Internal.Offsets.Headers
-	);
-
-	EnumerateHeaders(Headers, Sink);
+	Activity->GetTransaction()->ReadHeaders(Sink);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 void FResponse::SetDestination(FIoBuffer* Buffer)
 {
 	auto* Activity = (FActivity*)this;
-	Activity->Dest = Buffer;
+	Activity->SetDestination(Buffer);
 }
 
 
@@ -185,14 +160,13 @@ void FResponse::SetDestination(FIoBuffer* Buffer)
 FTicketStatus::EId FTicketStatus::GetId() const
 {
 	const auto* Activity = (FActivity*)this;
-	switch (Activity->State)
+	switch (Activity->GetStage())
 	{
-	case FActivity::EState::RecvMessage:	return EId::Response;
-	case FActivity::EState::RecvStream:
-	case FActivity::EState::RecvDone:		return EId::Content;
-	case FActivity::EState::Cancelled:		return EId::Cancelled;
-	case FActivity::EState::Failed:			return EId::Error;
-	default:								check(false);
+	case FActivity::EStage::Response:	return EId::Response;
+	case FActivity::EStage::Content:	return EId::Content;
+	case FActivity::EStage::Cancelled:	return EId::Cancelled;
+	case FActivity::EStage::Failed:		return EId::Error;
+	default:							break;
 	}
 	return EId::Error;
 }
@@ -201,20 +175,20 @@ FTicketStatus::EId FTicketStatus::GetId() const
 UPTRINT FTicketStatus::GetParam() const
 {
 	const auto* Activity = (FActivity*)this;
-	return Activity->SinkParam;
+	return Activity->GetSinkParam();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 FTicket FTicketStatus::GetTicket() const
 {
-	const auto* Activity = (FActivity*)this;
+	const auto* Activity = (FActivityNode*)this;
 	return 1ull << Activity->Slot;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 uint32 FTicketStatus::GetIndex() const
 {
-	const auto* Activity = (FActivity*)this;
+	const auto* Activity = (FActivityNode*)this;
 	return Activity->Slot;
 }
 
@@ -231,7 +205,7 @@ uint32 FTicketStatus::GetContentLength() const
 {
 	check(GetId() <= EId::Content);
 	const auto* Activity = (FActivity*)this;
-	return Activity->Response.ContentLength;
+	return uint32(Activity->GetTransaction()->GetContentLength());
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -247,7 +221,7 @@ const FIoBuffer& FTicketStatus::GetContent() const
 {
 	check(GetId() == EId::Content);
 	const auto* Activity = (FActivity*)this;
-	return *(Activity->Dest);
+	return Activity->GetContent();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -255,7 +229,8 @@ FTicketStatus::FError FTicketStatus::GetError() const
 {
 	check(GetId() == EId::Error);
 	const auto* Activity = (FActivity*)this;
-	return FError({Activity->ErrorReason, Activity->StateParam});
+	FOutcome Error = Activity->GetError();
+	return { Error.GetMessage().GetData(), uint32(Error.GetErrorCode()) };
 }
 
 
@@ -278,7 +253,7 @@ FTicketPerf::FSample FTicketPerf::GetSample() const
 	auto Clamp = [] (auto Value) { return uint16(FMath::Min(uint32(Value), 0xffffu)); };
 	auto ToMs = [&] (uint64 Value) { return Clamp((Value * 1000ull) / Freq); };
 
-	const FStopwatch& Stopwatch = Activity.Stopwatch;
+	const FStopwatch& Stopwatch = Activity.GetStopwatch();
 	FSample Sample = {
 		ToMs(Stopwatch.GetInterval(0)),
 		ToMs(Stopwatch.GetInterval(1)),
@@ -288,7 +263,7 @@ FTicketPerf::FSample FTicketPerf::GetSample() const
 	uint32 Bps = ~0u;
 	if (Sample.RecvMs)
 	{
-		Bps = uint32((Activity.Response.ContentLength * 1000ull) / Sample.RecvMs);
+		Bps = uint32((Activity.GetTransaction()->GetContentLength() * 1000ull) / Sample.RecvMs);
 	}
 	Sample.RecvKiBps = Clamp(Bps >> 10);
 

@@ -1486,17 +1486,33 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 		ViewExt->SetupViewFamily(ViewFamily);
 	}
 
+	uint32 StereoMobilePrimaryScalingMode = 0;
 	if (bStereoRendering)
 	{
+		// Allow HMD to modify screen settings
 		if (GEngine->XRSystem.IsValid() && GEngine->XRSystem->GetHMDDevice())
 		{
-			// Allow HMD to modify screen settings
 			GEngine->XRSystem->GetHMDDevice()->UpdateScreenSettings(Viewport);
 		}
 		
 		// Update stereo flag in viewport client so we can accurately run GetViewStatusForScreenPercentage()
-		static bool bEmulateStereo = FParse::Param(FCommandLine::Get(), TEXT("emulatestereo"));
+		static const bool bEmulateStereo = FParse::Param(FCommandLine::Get(), TEXT("emulatestereo"));
 		EngineShowFlags.StereoRendering = bEmulateStereo ? true : ViewFamily.EngineShowFlags.StereoRendering;
+
+		// Get the stereo mobile primary scaling mode, which determines if primary scaling (e.g. dynres) is redirected to the HMD runtime when otherwise unsupported
+		if (World && World->GetFeatureLevel() == ERHIFeatureLevel::ES3_1)
+		{
+			static const IConsoleVariable* StereoMobilePrimaryScalingModeCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("xr.MobilePrimaryScalingMode"));
+			if (StereoMobilePrimaryScalingModeCVar)
+			{
+				StereoMobilePrimaryScalingMode = StereoMobilePrimaryScalingModeCVar->GetInt();
+				if (StereoMobilePrimaryScalingMode < 0 || StereoMobilePrimaryScalingMode > 2)
+				{
+					ensureMsgf(false, TEXT("Supported values for xr.MobilePrimaryScalingMode are 0-2, %d is unsupported. Using value 0 instead."), StereoMobilePrimaryScalingMode);
+					StereoMobilePrimaryScalingMode = 0;
+				}
+			}
+		}
 	}
 
 	ESplitScreenType::Type SplitScreenConfig = GetCurrentSplitscreenConfiguration();
@@ -1548,15 +1564,15 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 			TEXT("Some code has tried to set up an alien screen percentage driver, that could be wrong if not supported very well by the RHI."));
 
 		// Set up secondary resolution fraction for the view family (r.SecondaryScreenPercentage.GameViewport).
-		// If stereo rendering is enabled, we use xr.SecondaryScreenPercentage.HMDRenderTarget rather than r.SecondaryScreenPercentage.GameViewport.
+		// Skip if we're using stereo rendering and redirecting all secondary scaling to the HMD runtime (xr.SecondaryScreenPercentage.HMDRenderTarget).
 		if (!bStereoRendering && ViewFamily.SupportsScreenPercentage())
 		{
-			float CustomSecondaruScreenPercentage = CVarSecondaryScreenPercentage.GetValueOnGameThread();
+			float CustomSecondaryScreenPercentage = CVarSecondaryScreenPercentage.GetValueOnGameThread();
 
-			if (CustomSecondaruScreenPercentage > 0.0)
+			if (CustomSecondaryScreenPercentage > 0.0)
 			{
 				// Override secondary resolution fraction with CVar.
-				ViewFamily.SecondaryViewFraction = FMath::Min(CustomSecondaruScreenPercentage / 100.0f, 1.0f);
+				ViewFamily.SecondaryViewFraction = FMath::Min(CustomSecondaryScreenPercentage / 100.0f, 1.0f);
 			}
 			else
 			{
@@ -1567,9 +1583,31 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 			check(ViewFamily.SecondaryViewFraction > 0.0f);
 		}
 
+#if WITH_DYNAMIC_RESOLUTION
 		// Setup main view family with screen percentage interface by dynamic resolution if screen percentage is enabled.
-		#if WITH_DYNAMIC_RESOLUTION
-		if (ViewFamily.EngineShowFlags.ScreenPercentage)
+		// Force screen percentage support if we're using stereo rendering and redirecting primary scaling to the HMD runtime.
+		bool bDynamicResolutionScalingViaHMDRuntime = false;
+		bool bAllResolutionScalingViaHMDRuntime = false;
+		switch (StereoMobilePrimaryScalingMode)
+		{
+		case 0:		// Never
+			bDynamicResolutionScalingViaHMDRuntime = false;
+			bAllResolutionScalingViaHMDRuntime = false;
+			break;
+		case 1:		// Only if otherwise unsupported and dynamic resolution driven
+			bDynamicResolutionScalingViaHMDRuntime = true;
+			bAllResolutionScalingViaHMDRuntime = false;
+			break;
+		case 2:		// Only if otherwise unsupported
+			bDynamicResolutionScalingViaHMDRuntime = true;
+			bAllResolutionScalingViaHMDRuntime = true;
+			break;
+		default:
+			checkNoEntry();
+			break;
+		}
+		
+		if (ViewFamily.EngineShowFlags.ScreenPercentage || bDynamicResolutionScalingViaHMDRuntime)
 		{
 			FDynamicResolutionStateInfos DynamicResolutionStateInfos;
 			GEngine->GetDynamicResolutionCurrentStateInfos(/* out */ DynamicResolutionStateInfos);
@@ -1584,6 +1622,7 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 			}
 			else if (DynamicResolutionStateInfos.Status == EDynamicResolutionStatus::DebugForceEnabled)
 			{
+				ViewFamily.EngineShowFlags.ScreenPercentage = true; // If this is false and we're scaling via HMD, need to set it to true now to avoid an assert in FLegacyScreenPercentageDriver()
 				ViewFamily.SetScreenPercentageInterface(new FLegacyScreenPercentageDriver(
 					ViewFamily,
 					DynamicResolutionStateInfos.ResolutionFractionApproximations[GDynamicPrimaryResolutionFraction],
@@ -1616,8 +1655,10 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 			}
 #endif // CSV_PROFILER
 		}
-		#endif
 
+		ViewFamily.EngineShowFlags.ScreenPercentage = ViewFamily.EngineShowFlags.ScreenPercentage || bUsesDynamicResolution || bAllResolutionScalingViaHMDRuntime;
+#endif // WITH_DYNAMIC_RESOLUTION
+		
 		bFinalScreenPercentageShowFlag = ViewFamily.EngineShowFlags.ScreenPercentage;
 	}
 
@@ -1631,8 +1672,11 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 		{
 			APlayerController* PlayerController = LocalPlayer->PlayerController;
 
-			const bool bEnableStereo = GEngine->IsStereoscopic3D(InViewport);
-			const int32 NumViews = bStereoRendering ? GEngine->StereoRenderingDevice->GetDesiredNumberOfViews(bStereoRendering) : 1;
+			const int32 NumViews = bStereoRendering ? 
+				GEngine->StereoRenderingDevice->GetDesiredNumberOfViews(bStereoRendering) 
+				: (LocalPlayer->bEmulateSplitscreen ? 2 : 1);
+
+			checkf(!bStereoRendering || !LocalPlayer->bEmulateSplitscreen, TEXT("r.ScreenshotTest.EmulateSplitscreenMode is unsupported when using stereo rendering."));
 
 			for (int32 ViewIndex = 0; ViewIndex < NumViews; ++ViewIndex)
 			{
@@ -1640,7 +1684,7 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 				FVector		ViewLocation;
 				FRotator	ViewRotation;
 
-				FSceneView* View = LocalPlayer->CalcSceneView(&ViewFamily, ViewLocation, ViewRotation, InViewport, nullptr, bStereoRendering ? ViewIndex : INDEX_NONE);
+				FSceneView* View = LocalPlayer->CalcSceneView(&ViewFamily, ViewLocation, ViewRotation, InViewport, nullptr, (bStereoRendering || LocalPlayer->bEmulateSplitscreen) ? ViewIndex : INDEX_NONE);
 
 				if (View)
 				{
@@ -1852,12 +1896,7 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 		{
 			float GlobalResolutionFraction = 1.0f;
 
-			// Although mobile LDR can technically support r.ScreenPercentage when using the OpenXR compositor, xr.SecondaryScreenPercentage.HMDRenderTarget should be used instead
-			// for fixed percentages, since it supports percentages >100 and will not cause an oversized render target for percentages <100. These are necessary trade-offs for
-			// dynamic resolution to avoid flushing commands and re-allocating the render target each time dynamic resolution is changed.
-			const bool bIsMobileLDR = (ViewFamily.GetFeatureLevel() <= ERHIFeatureLevel::ES3_1 && !IsMobileHDR());
-
-			if (ViewFamily.EngineShowFlags.ScreenPercentage && !bDisableWorldRendering && ViewFamily.Views.Num() > 0 && !bIsMobileLDR)
+			if (ViewFamily.EngineShowFlags.ScreenPercentage && !bDisableWorldRendering && ViewFamily.Views.Num() > 0)
 			{
 				// Get global view fraction.
 				FStaticResolutionFractionHeuristic StaticHeuristic;
@@ -1874,20 +1913,49 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 
 		check(ViewFamily.GetScreenPercentageInterface() != nullptr);
 
-		// Make sure the engine show flag for screen percentage is still what it was when setting up the screen percentage interface
-		ViewFamily.EngineShowFlags.ScreenPercentage = bFinalScreenPercentageShowFlag;
-
-		if (bStereoRendering && bUsesDynamicResolution && !IsMobileHDR())
+		// Change screen percentage method to raw output when using stereo rendering and redirecting primary scaling to the HMD runtime.
+		if (bStereoRendering)
 		{
-			// Change screen percentage method to raw output when doing dynamic resolution with XR if not using TAA upsample.
-			for (FSceneView* View : Views)
+			bool bUsingRawOutput = false;
+			switch (StereoMobilePrimaryScalingMode)
 			{
-				if (View->PrimaryScreenPercentageMethod == EPrimaryScreenPercentageMethod::SpatialUpscale)
+			case 0:		// Never
+				bUsingRawOutput = false;
+				break;
+			case 1:		// Only if otherwise unsupported and dynamic-resolution driven
+				bUsingRawOutput = !ViewFamily.SupportsScreenPercentage() && bUsesDynamicResolution;
+				break;
+			case 2:		// Only if otherwise unsupported
+				bUsingRawOutput = !ViewFamily.SupportsScreenPercentage() && ViewFamily.EngineShowFlags.ScreenPercentage;
+				break;
+			default:
+				checkNoEntry();
+				break;
+			}
+
+			if (bUsingRawOutput)
+			{
+				for (FSceneView* View : Views)
 				{
+					static bool bWarnOnce = true;
+
+					if (bWarnOnce && View->PrimaryScreenPercentageMethod == EPrimaryScreenPercentageMethod::TemporalUpscale)
+					{
+						UE_LOG(LogViewport, Warning, TEXT("Temporal upscaling is unsupported when redirecting primary scaling to the HMD runtime. The HMD runtime's spatial scaling will be used instead."));
+						bWarnOnce = false;
+					}
+
 					View->PrimaryScreenPercentageMethod = EPrimaryScreenPercentageMethod::RawOutput;
 				}
 			}
 		}
+
+		// Make sure the engine show flag for screen percentage is still what it was when setting up the screen percentage interface
+		ViewFamily.EngineShowFlags.ScreenPercentage = bFinalScreenPercentageShowFlag;
+
+		// Make sure the screen percentage show flag is not set to true if screen percentage is unsupported.
+		// If we're using RawOutput due to the setup above, SupportsScreenPercentage() should now return true.
+		checkf(!(ViewFamily.EngineShowFlags.ScreenPercentage && !ViewFamily.SupportsScreenPercentage()), TEXT("Screen percentage is not supported, but show flag was incorectly set to true."));
 	}
 
 	ViewFamily.bIsHDR = GetWindow().IsValid() ? GetWindow().Get()->GetIsHDR() : false;
@@ -2016,10 +2084,10 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 							}
 						}
 
-						if (DebugCanvas != NULL )
+						if (DebugCanvas != nullptr)
 						{
 							DebugCanvas->PushAbsoluteTransform(FTranslationMatrix(CanvasOrigin));
-							UDebugDrawService::Draw(ViewFamily.EngineShowFlags, InViewport, View, DebugCanvas, DebugCanvasObject);
+							UDebugDrawService::Draw(ViewFamily.EngineShowFlags, InViewport, View, DebugCanvas, DebugCanvasObject, PlayerController);
 							DebugCanvas->PopTransform();
 						}
 
@@ -2215,6 +2283,8 @@ bool UGameViewportClient::ProcessScreenShots(FViewport* InViewport)
 
 		if( bShowUI && FSlateApplication::IsInitialized() )
 		{
+			ensureMsgf(FScreenshotRequest::GetViewRect().IsEmpty(), TEXT("Specifying a screenshot view rect is not supported for slate widget screenshots (bShowUI=true). Using the full window size."));
+
 			TSharedRef<SWidget> WindowRef = WindowPtr.ToSharedRef();
 			if (bHdrEnabled)
 			{
@@ -2229,101 +2299,125 @@ bool UGameViewportClient::ProcessScreenShots(FViewport* InViewport)
 			GScreenshotResolutionY = Size.Y;
 			bIsUI = true;
 		}
-		else if (bHdrEnabled)
-		{
-			bScreenshotSuccessful = GetViewportScreenShotHDR(InViewport, BitmapHDR, FIntRect(0, 0, Size.X, Size.Y));
-			ConvertPixelDataToSCRGB(BitmapHDR, ViewportOutputFormat);
-		}
-		else if (InViewport->GetShaderResourceTexture() && InViewport->GetShaderResourceTexture()->GetDesc().Dimension == ETextureDimension::Texture2DArray)
-		{
-			// Handle Texture2DArray, we need to determine which array slices to include
-			FReadSurfaceDataFlags ReadSurfaceFlags = FReadSurfaceDataFlags();
-			const int32 ScreenshotTextureArrayMode = CVarScreenshotTextureArrayMode.GetValueOnAnyThread();
-			const int32 ArraySize = InViewport->GetShaderResourceTexture()->GetDesc().ArraySize;
-
-			ensureAlwaysMsgf(ScreenshotTextureArrayMode >= 0 && ScreenshotTextureArrayMode < 3, TEXT("r.Screenshot.TextureArrayMode %d is not a valid mode, defaulting to mode 0"), ScreenshotTextureArrayMode);
-
-			// Screenshot all slices, then collate horizontally or vertically
-			if (ScreenshotTextureArrayMode == 1 || ScreenshotTextureArrayMode == 2)
-			{
-				TArray<TArray<FColor>> BitmapArray;
-				BitmapArray.SetNum(ArraySize);
-
-				for (int CurrentArrayIndex = 0; CurrentArrayIndex < ArraySize; CurrentArrayIndex++)
-				{
-					ReadSurfaceFlags.SetArrayIndex(CurrentArrayIndex);
-					bScreenshotSuccessful = GetViewportScreenShot(InViewport, BitmapArray[CurrentArrayIndex], FIntRect(0, 0, Size.X, Size.Y), ReadSurfaceFlags);
-
-					if (!bScreenshotSuccessful)
-					{
-						break;
-					}
-				}
-
-				if (bScreenshotSuccessful)
-				{
-					const int32 NumPixelsPerSlice = Size.X * Size.Y;
-					const int32 NumPixelsTotal = NumPixelsPerSlice * ArraySize;
-
-					Bitmap.Reset();
-					Bitmap.SetNumUninitialized(NumPixelsTotal);
-
-					// Horizontal collation
-					if (ScreenshotTextureArrayMode == 1)
-					{
-						for (int CurrentPixel = 0; CurrentPixel < NumPixelsTotal; CurrentPixel++)
-						{
-							// Complex case, need to alternate between array entries for each horizontal line
-							const int32 CurrentRow = CurrentPixel / (ArraySize * Size.X);
-							const int32 CurrentColumn = CurrentPixel % Size.X;
-								 
-							const int32 ArrayIndex = (CurrentPixel / Size.X) % ArraySize;
-							const int32 PixelIndex = CurrentColumn + CurrentRow * Size.X;
-							Bitmap[CurrentPixel] = BitmapArray[ArrayIndex][PixelIndex];
-						}
-
-						Size.X *= ArraySize;
-						GScreenshotResolutionX = Size.X;
-					}
-
-					// Vertical collation
-					else
-					{
-						for (int CurrentPixel = 0; CurrentPixel < NumPixelsTotal; CurrentPixel++)
-						{
-							// Simple case, just concatenate all bitmaps
-							const int32 ArrayIndex = CurrentPixel / NumPixelsPerSlice;
-							const int32 PixelIndex = CurrentPixel % NumPixelsPerSlice;
-							Bitmap[CurrentPixel] = BitmapArray[ArrayIndex][PixelIndex];
-						}
-
-						Size.Y *= ArraySize;
-						GScreenshotResolutionY = Size.Y;
-					}
-				}
-			}
-
-			// Screenshot a specific array slice (ScreenshotTextureArrayMode == 0 or other invalid values)
-			else
-			{
-				int32 ArrayIndex = CVarScreenshotTextureArrayIndex.GetValueOnAnyThread();
-				const int32 ClampedArrayIndex = FMath::Clamp(ArrayIndex, 0, ArraySize - 1);
-
-				if (ArrayIndex != ClampedArrayIndex)
-				{
-					ensureAlwaysMsgf(false, TEXT("r.Screenshot.TextureArrayIndex %d is out of range for the current viewport, which has %d texture array slices, defaulting to slice %d"), ArrayIndex, ArraySize, ClampedArrayIndex);
-					ArrayIndex = ClampedArrayIndex;
-				}
-
-				ReadSurfaceFlags.SetArrayIndex(ArrayIndex);
-				bScreenshotSuccessful = GetViewportScreenShot(InViewport, Bitmap, FIntRect(0, 0, Size.X, Size.Y), ReadSurfaceFlags);
-			}
-		}
 		else
 		{
-			bScreenshotSuccessful = GetViewportScreenShot(InViewport, Bitmap, FIntRect(0, 0, Size.X, Size.Y));
+			// Set up view rect
+			FIntRect ViewRect = FScreenshotRequest::GetViewRect();
+			if (ViewRect.IsEmpty())
+			{
+				// If an empty view rect was provided (default), screenshot the entire render target
+				ViewRect = FIntRect(0, 0, Size.X, Size.Y);
+			}
+			else if (!FIntRect(0, 0, Size.X, Size.Y).Contains(ViewRect))
+			{
+				ensureMsgf(false, TEXT("Requested a screenshot with view rect %s, which does not fit within the viewport size of %dx%d. Using the full viewport size."), *ViewRect.ToString(), Size.X, Size.Y);
+				ViewRect = FIntRect(0, 0, Size.X, Size.Y);
+			}
+			else
+			{
+				// If a valid view rect was provided, update the output size to match the view rect size
+				Size.X = ViewRect.Width();
+				Size.Y = ViewRect.Height();
+			}
+
+			check(FIntPoint(Size.X, Size.Y) == ViewRect.Size());
+
+			// Take screenshot
+			if (bHdrEnabled)
+			{
+				bScreenshotSuccessful = GetViewportScreenShotHDR(InViewport, BitmapHDR, ViewRect);
+				ConvertPixelDataToSCRGB(BitmapHDR, ViewportOutputFormat);
+			}
+			else if (InViewport->GetShaderResourceTexture() && InViewport->GetShaderResourceTexture()->GetDesc().Dimension == ETextureDimension::Texture2DArray)
+			{
+				// Handle Texture2DArray, we need to determine which array slices to include
+				FReadSurfaceDataFlags ReadSurfaceFlags = FReadSurfaceDataFlags();
+				const int32 ScreenshotTextureArrayMode = CVarScreenshotTextureArrayMode.GetValueOnAnyThread();
+				const int32 ArraySize = InViewport->GetShaderResourceTexture()->GetDesc().ArraySize;
+
+				ensureAlwaysMsgf(ScreenshotTextureArrayMode >= 0 && ScreenshotTextureArrayMode < 3, TEXT("r.Screenshot.TextureArrayMode %d is not a valid mode. Defaulting to mode 0."), ScreenshotTextureArrayMode);
+
+				// Screenshot all slices, then collate horizontally or vertically
+				if (ScreenshotTextureArrayMode == 1 || ScreenshotTextureArrayMode == 2)
+				{
+					TArray<TArray<FColor>> BitmapArray;
+					BitmapArray.SetNum(ArraySize);
+
+					for (int CurrentArrayIndex = 0; CurrentArrayIndex < ArraySize; CurrentArrayIndex++)
+					{
+						ReadSurfaceFlags.SetArrayIndex(CurrentArrayIndex);
+						bScreenshotSuccessful = GetViewportScreenShot(InViewport, BitmapArray[CurrentArrayIndex], ViewRect, ReadSurfaceFlags);
+
+						if (!bScreenshotSuccessful)
+						{
+							break;
+						}
+					}
+
+					if (bScreenshotSuccessful)
+					{
+						const int32 NumPixelsPerSlice = Size.X * Size.Y;
+						const int32 NumPixelsTotal = NumPixelsPerSlice * ArraySize;
+
+						Bitmap.Reset();
+						Bitmap.SetNumUninitialized(NumPixelsTotal);
+
+						// Horizontal collation
+						if (ScreenshotTextureArrayMode == 1)
+						{
+							for (int CurrentPixel = 0; CurrentPixel < NumPixelsTotal; CurrentPixel++)
+							{
+								// Complex case, need to alternate between array entries for each horizontal line
+								const int32 CurrentRow = CurrentPixel / (ArraySize * Size.X);
+								const int32 CurrentColumn = CurrentPixel % Size.X;
+								 
+								const int32 ArrayIndex = (CurrentPixel / Size.X) % ArraySize;
+								const int32 PixelIndex = CurrentColumn + CurrentRow * Size.X;
+								Bitmap[CurrentPixel] = BitmapArray[ArrayIndex][PixelIndex];
+							}
+
+							Size.X *= ArraySize;
+							GScreenshotResolutionX = Size.X;
+						}
+
+						// Vertical collation
+						else
+						{
+							for (int CurrentPixel = 0; CurrentPixel < NumPixelsTotal; CurrentPixel++)
+							{
+								// Simple case, just concatenate all bitmaps
+								const int32 ArrayIndex = CurrentPixel / NumPixelsPerSlice;
+								const int32 PixelIndex = CurrentPixel % NumPixelsPerSlice;
+								Bitmap[CurrentPixel] = BitmapArray[ArrayIndex][PixelIndex];
+							}
+
+							Size.Y *= ArraySize;
+							GScreenshotResolutionY = Size.Y;
+						}
+					}
+				}
+
+				// Screenshot a specific array slice (ScreenshotTextureArrayMode == 0 or other invalid values)
+				else
+				{
+					int32 ArrayIndex = CVarScreenshotTextureArrayIndex.GetValueOnAnyThread();
+					const int32 ClampedArrayIndex = FMath::Clamp(ArrayIndex, 0, ArraySize - 1);
+
+					if (ArrayIndex != ClampedArrayIndex)
+					{
+						ensureAlwaysMsgf(false, TEXT("r.Screenshot.TextureArrayIndex %d is out of range for the current viewport, which has %d texture array slices. Defaulting to slice %d."), ArrayIndex, ArraySize, ClampedArrayIndex);
+						ArrayIndex = ClampedArrayIndex;
+					}
+
+					ReadSurfaceFlags.SetArrayIndex(ArrayIndex);
+					bScreenshotSuccessful = GetViewportScreenShot(InViewport, Bitmap, ViewRect, ReadSurfaceFlags);
+				}
+			}
+			else
+			{
+				bScreenshotSuccessful = GetViewportScreenShot(InViewport, Bitmap, ViewRect);
+			}
 		}
-		
 
 		if (bScreenshotSuccessful)
 		{

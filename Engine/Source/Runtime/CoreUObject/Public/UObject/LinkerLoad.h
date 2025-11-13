@@ -3,6 +3,7 @@
 #pragma once
 
 #include "Async/Mutex.h"
+#include "Async/RecursiveMutex.h"
 #include "Containers/Array.h"
 #include "Containers/Map.h"
 #include "Containers/Set.h"
@@ -154,7 +155,7 @@ protected:
 	// Variables.
 public:
 
-	FORCEINLINE static ELinkerType::Type StaticType()
+	UE_FORCEINLINE_HINT static ELinkerType::Type StaticType()
 	{
 		return ELinkerType::Load;
 	}
@@ -170,9 +171,12 @@ public:
 	bool					bForceSimpleIndexToObject;
 	bool					bLockoutLegacyOperations;
 
+	// Used to protect LinkerLoad from multithreaded access
+	UE::FRecursiveMutex     Mutex;
+
 	/** True if Loader is FAsyncArchive  */
 	bool					bIsAsyncLoader;
-	FORCEINLINE FAsyncArchive* GetAsyncLoader()
+	UE_FORCEINLINE_HINT FAsyncArchive* GetAsyncLoader()
 	{
 		return bIsAsyncLoader ? (FAsyncArchive*)Loader : nullptr;
 	}
@@ -188,7 +192,7 @@ public:
 		return PackagePath;
 	}
 
-	FORCEINLINE const FLinkerInstancingContext& GetInstancingContext() const
+	UE_FORCEINLINE_HINT const FLinkerInstancingContext& GetInstancingContext() const
 	{
 		return InstancingContext;
 	}
@@ -279,7 +283,7 @@ public:
 	 */
 	COREUOBJECT_API void DetachLoader();
 
-	FORCEINLINE bool IsDestroyingLoader() const
+	UE_FORCEINLINE_HINT bool IsDestroyingLoader() const
 	{
 		return bIsDestroyingLoader;
 	}
@@ -300,7 +304,7 @@ public:
 	static constexpr int32 ExportHashCount = 256;
 	TUniquePtr<int32[]> ExportHash;
 
-	FORCEINLINE static int32 GetHashBucket(FName Object)
+	UE_FORCEINLINE_HINT static int32 GetHashBucket(FName Object)
 	{
 		return GetTypeHash(Object.GetComparisonIndex()) & (ExportHashCount - 1);
 	}
@@ -465,6 +469,8 @@ private:
 	bool					bUseFullTimeLimit:1;
 	/** Whether the loader needs version and correctness checks (see OpenReadPackage)										*/
 	bool					bLoaderNeedsEngineVersionChecks : 1;
+	/** Whether we already serialized import type hierarchies.																*/
+	bool					bHasSerializedImportTypeHierarchies : 1;
 
 #if WITH_EDITOR
 	/** Check to avoid multiple export duplicate fixups in case we don't save asset. */
@@ -533,7 +539,7 @@ private:
 	FScopedSlowTask* LoadProgressScope;
 
 	/** Test whether we should report progress or not */
-	FORCEINLINE bool ShouldReportProgress() const
+	UE_FORCEINLINE_HINT bool ShouldReportProgress() const
 	{
 		return !IsAsyncLoading() && (LoadFlags & (LOAD_Quiet | LOAD_Async)) == 0;
 	}
@@ -606,13 +612,13 @@ public:
 	 *
 	 * @return true if initialized, false if pending.
 	 */
-	FORCEINLINE bool HasFinishedInitialization() const
+	UE_FORCEINLINE_HINT bool HasFinishedInitialization() const
 	{
         return bHasFinishedInitialization;
 	}
 
 	/** Returns ID of the thread that created this linker */
-	FORCEINLINE int32 GetOwnerThreadId() const
+	UE_FORCEINLINE_HINT int32 GetOwnerThreadId() const
 	{
 		return OwnerThread;
 	}
@@ -1028,7 +1034,7 @@ private:
 	 * @param	PrecacheSize	Number of bytes to precache
 	 * @return	false if precache operation is still pending, true otherwise
 	 */
-	FORCEINLINE virtual bool Precache(int64 PrecacheOffset, int64 PrecacheSize) override
+	inline virtual bool Precache(int64 PrecacheOffset, int64 PrecacheSize) override
 	{
 #if WITH_EDITOR
 		checkf(!bDetachedLoader, TEXT("Attempting to call ::Precache on a FLinkerLoad that has previously called ::DetachLoader"));
@@ -1037,7 +1043,7 @@ private:
 		return Loader->Precache(PrecacheOffset, PrecacheSize);
 	}
 
-	FORCEINLINE virtual void Seek(int64 InPos) override
+	inline virtual void Seek(int64 InPos) override
 	{
 #if WITH_EDITOR
 		checkf(!bDetachedLoader, TEXT("Attempting to call ::Seek on a FLinkerLoad that has previously called ::DetachLoader"));
@@ -1046,7 +1052,7 @@ private:
 		Loader->Seek(InPos);
 	}
 
-	FORCEINLINE virtual int64 Tell() override
+	inline virtual int64 Tell() override
 	{
 #if WITH_EDITOR
 		checkf(!bDetachedLoader, TEXT("Attempting to call ::Tell on a FLinkerLoad that has previously called ::DetachLoader"));
@@ -1055,7 +1061,7 @@ private:
 		return Loader->Tell();
 	}
 
-	FORCEINLINE virtual int64 TotalSize() override
+	inline virtual int64 TotalSize() override
 	{
 #if WITH_EDITOR
 		checkf(!bDetachedLoader, TEXT("Attempting to call ::TotalSize on a FLinkerLoad that has previously called ::DetachLoader"));
@@ -1066,7 +1072,7 @@ private:
 
 	// this fixes the warning : 'ULinkerLoad::Serialize' hides overloaded virtual function
 	using FLinker::Serialize;
-	FORCEINLINE virtual void Serialize(void* V, int64 Length) override
+	inline virtual void Serialize(void* V, int64 Length) override
 	{
 #if WITH_EDITOR
 		checkf(!bDetachedLoader, TEXT("Attempting to call ::Serialize on a FLinkerLoad that has previously called ::DetachLoader"));
@@ -1088,7 +1094,7 @@ private:
 	}
 	using FArchiveUObject::operator<<; // For visibility of the overloads we don't override
 	virtual FArchive& operator<<(UObject*& Object) override;
-	FORCEINLINE virtual FArchive& operator<<(FLazyObjectPtr& LazyObjectPtr) override
+	inline virtual FArchive& operator<<(FLazyObjectPtr& LazyObjectPtr) override
 	{
 		FArchive& Ar = *this;
 		FUniqueObjectGuid ID;
@@ -1103,7 +1109,7 @@ private:
 	void BadSoftObjectPathError(int32 SoftObjIndex);
 	void BadNameIndexError(int32 NameIndex);
 
-	FORCEINLINE virtual FArchive& operator<<(FName& Name) override
+	inline virtual FArchive& operator<<(FName& Name) override
 	{
 		FArchive& Ar = *this;
 		int32 NameIndex;
@@ -1320,6 +1326,13 @@ private:
 	 * Serializes the data resource map.
 	 */
 	ELinkerStatus SerializeDataResourceMap();
+
+	/**
+	 * Serializes the import type hierarchy map.
+	 */
+#if WITH_EDITORONLY_DATA
+	FLinkerLoad::ELinkerStatus SerializeImportTypeHierarchies();
+#endif
 
 	/** Sets the basic linker archive info */
 	void ResetStatusInfo();

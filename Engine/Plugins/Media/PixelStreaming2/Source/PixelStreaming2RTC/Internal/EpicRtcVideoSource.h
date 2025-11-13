@@ -6,6 +6,8 @@
 #include "EpicRtcVideoCapturer.h"
 #include "VideoSource.h"
 
+#define UE_API PIXELSTREAMING2RTC_API
+
 namespace UE::PixelStreaming2
 {
 	class FVideoSourceGroup;
@@ -20,21 +22,23 @@ namespace UE::PixelStreaming2
 	 * will make sure that the adapter has valid output and if so will create a frame
 	 * for EpicRtc. Otherwise it will continue to wait until the next frame.
 	 */
-	class PIXELSTREAMING2RTC_API FEpicRtcVideoSource : public FVideoSource, public TEpicRtcTrack<EpicRtcVideoTrackInterface>
+	class FEpicRtcVideoSource : public FVideoSource, public TEpicRtcTrack<EpicRtcVideoTrackInterface>
 	{
 	public:
-		static TSharedPtr<FEpicRtcVideoSource> Create(TRefCountPtr<EpicRtcVideoTrackInterface> InVideoTrack, TSharedPtr<FEpicRtcVideoCapturer> InVideoCapturer, TSharedPtr<FVideoSourceGroup> InVideoSourceGroup);
+		static UE_API TSharedPtr<FEpicRtcVideoSource> Create(TRefCountPtr<EpicRtcVideoTrackInterface> InVideoTrack, TSharedPtr<FEpicRtcVideoCapturer> InVideoCapturer, TSharedPtr<FVideoSourceGroup> InVideoSourceGroup);
 		virtual ~FEpicRtcVideoSource() = default;
 
-		virtual void PushFrame() override;
-		virtual void ForceKeyFrame() override;
+		UE_API virtual void PushFrame() override;
+		UE_API virtual void ForceKeyFrame() override;
 
-		TRefCountPtr<EpicRtcVideoTrackInterface> GetVideoTrack();
+		UE_API TRefCountPtr<EpicRtcVideoTrackInterface> GetVideoTrack();
 
 	private:
-		FEpicRtcVideoSource(TRefCountPtr<EpicRtcVideoTrackInterface> InVideoTrack, TSharedPtr<FEpicRtcVideoCapturer> InVideoCapturer);
+		UE_API FEpicRtcVideoSource(TRefCountPtr<EpicRtcVideoTrackInterface> InVideoTrack, TSharedPtr<FEpicRtcVideoCapturer> InVideoCapturer);
 
 	private:
 		TSharedPtr<FEpicRtcVideoCapturer> VideoCapturer;
 	};
 } // namespace UE::PixelStreaming2
+
+#undef UE_API

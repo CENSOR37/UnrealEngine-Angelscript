@@ -11,6 +11,7 @@
 #include "AnimationRuntime.h"
 #include "InterchangeDnaModule.h"
 #include "MetaHumanRigEvaluatedState.h"
+#include "MetaHumanCoreTechMeshUtils.h"
 #include "Animation/AnimCurveMetadata.h"
 #include "Animation/AnimBlueprint.h"
 #include "Animation/AnimInstance.h"
@@ -23,16 +24,19 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Interfaces/IPluginManager.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Subsystem/MetaHumanCharacterBuild.h"
 #include "Subsystem/MetaHumanCharacterSkinMaterials.h"
 #include "Engine/SkeletalMeshLODSettings.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "SkeletalMeshAttributes.h"
 #include "Async/ParallelFor.h"
+#include "VectorUtil.h"
 
 #include "MetaHumanCharacter.h"
 #include "MetaHumanCharacterEditorLog.h"
 #include "UI/Widgets/DNAImportDialogWidget.h"
+#include "MetaHumanCommonDataUtils.h"
 
 static FAutoConsoleCommand CVarImportDNA(
 	TEXT("MH.Import.DNA"),
@@ -58,7 +62,8 @@ static FAutoConsoleCommand CVarImportDNA(
 				const FString UniqueAssetName = MakeUniqueObjectName(GetTransientPackage(), USkeletalMesh::StaticClass(), FName{ FileName }, EUniqueObjectNameOptions::GloballyUnique).ToString();			
 				USkeletalMesh* SkelMeshAsset = FMetaHumanCharacterSkelMeshUtils::GetSkeletalMeshAssetFromDNA(DNAReader, ImportPath, UniqueAssetName, ImportType);
 				FMetaHumanCharacterSkelMeshUtils::PopulateSkelMeshData(SkelMeshAsset, DNAReader, true);
-				FMetaHumanCharacterFaceMaterialSet Materials = FMetaHumanCharacterSkinMaterials::GetHeadPreviewMaterialInstance(MaterialType);
+				const bool bUseMaterialsWithVTSupport = false;
+				FMetaHumanCharacterFaceMaterialSet Materials = FMetaHumanCharacterSkinMaterials::GetHeadPreviewMaterialInstance(MaterialType, bUseMaterialsWithVTSupport);
 				FMetaHumanCharacterSkinMaterials::SetHeadMaterialsOnMesh(Materials, SkelMeshAsset);
 
 				if (MaterialType == EMetaHumanCharacterSkinPreviewMaterial::Clay)
@@ -85,30 +90,6 @@ namespace UE::MetaHuman
 		ECVF_Default
 	};
 
-	void SetNormalForSoftSkinVertex(
-		const FVector3f& InPosition, 
-		const FVector3f& InNormal,
-		FSoftSkinVertex& OutVertex,
-		EVertexPositionsAndNormals InVertexUpdateOption)
-	{
-		if (InVertexUpdateOption == EVertexPositionsAndNormals::PositionOnly || InVertexUpdateOption == EVertexPositionsAndNormals::Both)
-		{
-			OutVertex.Position = InPosition;
-		}
-
-		if (InVertexUpdateOption == EVertexPositionsAndNormals::NormalsOnly || InVertexUpdateOption == EVertexPositionsAndNormals::Both)
-		{
-			// Normalize the input normal to ensure it's unit length.
-			FVector3f TangentZVector = InNormal.GetSafeNormal();
-
-			// Store the normal and handedness (always right-handed) in TangentZ.
-			// Note that TangentX and TangentY will be regenerated
-			OutVertex.TangentZ = FVector4f(TangentZVector, /*Handedness*/-1.0f);
-		}
-	}
-
-
-
 	template<class IdentityState>
 	static void UpdateLODModelVertexPositions(
 		USkeletalMesh* InSkelMesh,
@@ -116,7 +97,10 @@ namespace UE::MetaHuman
 		const IdentityState& InState,
 		const FDNAToSkelMeshMap* InDNAToSkelMeshMap,
 		ELodUpdateOption InUpdateOption,
-		EVertexPositionsAndNormals InVertexUpdateOption)
+		EVertexPositionsAndNormals InVertexUpdateOption,
+		TObjectPtr<USkeletalMesh> InMergedHeadAndBody,
+		const UE::MetaHuman::FMergedMeshMapping::FVertexMap* InMergedMeshVertexMap,
+		bool bInUpdateMergedMeshNormals)
 	{
 		FSkeletalMeshModel* ImportedModel = InSkelMesh->GetImportedModel();
 		// Expects vertex map to be initialized beforehand	
@@ -126,6 +110,9 @@ namespace UE::MetaHuman
 		{
 		case ELodUpdateOption::LOD0Only:
 			// the default
+			break;
+		case ELodUpdateOption::LOD0AndLOD1Only:
+			LODRangeSize = FMath::Min(2, ImportedModel->LODModels.Num());
 			break;
 		case ELodUpdateOption::LOD1AndHigher:
 			LODStart = 1;
@@ -141,35 +128,144 @@ namespace UE::MetaHuman
 
 		for (int32 LODIndex = LODStart; LODIndex < LODRangeSize; LODIndex++)
 		{
+			FMeshDescription* MergedMeshDescription = nullptr;
+			const TArray<FVertexID>* OriginalMeshToMergedMesh = nullptr;
+			TVertexAttributesRef<FVector3f> MergedVertexPositions;
+			TVertexInstanceAttributesRef<FVector3f> MergedInstanceNormals;
+
+			if (InMergedHeadAndBody 
+				&& InMergedMeshVertexMap
+				&& ensure(InMergedMeshVertexMap->OriginalLODVertexMap.IsValidIndex(LODIndex)))
+			{
+				const FMergedMeshMapping::FLODVertexMap& LODMap = InMergedMeshVertexMap->OriginalLODVertexMap[LODIndex];
+
+				if (LODMap.IsValid()
+					&& InMergedHeadAndBody->IsValidLODIndex(LODMap.MergedMeshLODIndex)
+					&& InMergedHeadAndBody->HasMeshDescription(LODMap.MergedMeshLODIndex))
+				{
+					MergedMeshDescription = InMergedHeadAndBody->GetMeshDescription(LODMap.MergedMeshLODIndex);
+
+					FSkeletalMeshAttributes Attributes(*MergedMeshDescription);
+					MergedVertexPositions = Attributes.GetVertexPositions();	
+					MergedInstanceNormals = Attributes.GetVertexInstanceNormals();
+
+					OriginalMeshToMergedMesh = &LODMap.OriginalMeshToMergedMesh;
+				}
+			}
+
 			FSkeletalMeshLODModel& LODModel = ImportedModel->LODModels[LODIndex];
 			int32 SectionIndex = 0;
+			int32 NumInvalidSourceVertexIndices = 0;
 			for (FSkelMeshSection& Section : LODModel.Sections)
 			{
+				auto SetNormalForSoftSkinVertex = 
+				[
+					InVertexUpdateOption,
+					bInUpdateMergedMeshNormals,
+					MergedMeshDescription,
+					OriginalMeshToMergedMesh,
+					&MergedVertexPositions, 
+					&MergedInstanceNormals,
+					&NumInvalidSourceVertexIndices,
+					&LODModel,
+					SectionBaseVertexIndex = Section.BaseVertexIndex
+				](
+					const FVector3f& InPosition, 
+					const FVector3f& InNormal,
+					int32 InVertexIndex,
+					FSoftSkinVertex& OutVertex)
+				{
+					if (InVertexUpdateOption == EVertexPositionsAndNormals::PositionOnly || InVertexUpdateOption == EVertexPositionsAndNormals::Both)
+					{
+						OutVertex.Position = InPosition;
+					}
+
+					if (InVertexUpdateOption == EVertexPositionsAndNormals::NormalsOnly || InVertexUpdateOption == EVertexPositionsAndNormals::Both)
+					{
+						// Normalize the input normal to ensure it's unit length.
+						FVector3f TangentZVector = InNormal.GetSafeNormal();
+
+						// Store the normal and handedness (always right-handed) in TangentZ.
+						// Note that TangentX and TangentY will be regenerated
+						OutVertex.TangentZ = FVector4f(TangentZVector, /*Handedness*/-1.0f);
+					}
+
+					if (MergedMeshDescription)
+					{
+						const int32 SourceVertexIndex = SectionBaseVertexIndex + InVertexIndex;
+						if (LODModel.GetRawPointIndices().IsValidIndex(SourceVertexIndex))
+						{
+							// The vertex in the original face or body mesh
+							const int32 OriginalMeshVertexIndex = LODModel.GetRawPointIndices()[SourceVertexIndex];
+
+							// OriginalMeshToMergedMesh should contain this index if it was constructed correctly
+							if (ensure(OriginalMeshToMergedMesh->IsValidIndex(OriginalMeshVertexIndex)))
+							{
+								// The vertex in the merged face and body mesh
+								const int32 MergedTargetVertexIndex = (*OriginalMeshToMergedMesh)[OriginalMeshVertexIndex];
+								const FVertexID MergedVertexID(MergedTargetVertexIndex);
+
+								if (InVertexUpdateOption == EVertexPositionsAndNormals::PositionOnly || InVertexUpdateOption == EVertexPositionsAndNormals::Both)
+								{
+									if (ensure(MergedTargetVertexIndex < MergedVertexPositions.GetNumElements()))
+									{
+										MergedVertexPositions.Set(MergedVertexID, OutVertex.Position);
+									}
+								}
+
+								if (bInUpdateMergedMeshNormals
+									&& (InVertexUpdateOption == EVertexPositionsAndNormals::NormalsOnly || InVertexUpdateOption == EVertexPositionsAndNormals::Both))
+								{
+									const TArrayView<const FVertexInstanceID> VertexInstances = MergedMeshDescription->GetVertexVertexInstanceIDs(MergedVertexID);
+									for (const FVertexInstanceID Instance : VertexInstances)
+									{
+										if (ensure(Instance.GetValue() < MergedInstanceNormals.GetNumElements()))
+										{
+											MergedInstanceNormals.Set(Instance, OutVertex.TangentZ);
+										}
+									}
+								}
+							}
+						}
+						else 
+						{
+							NumInvalidSourceVertexIndices++;
+						}
+					}
+				};
+
 				const int32 DNAMeshIndex = InDNAToSkelMeshMap->ImportVtxToDNAMeshIndex[LODIndex][Section.GetVertexBufferIndex()];
 
 				const int32 NumSoftVertices = Section.GetNumVertices();
 				const TArray<TArray<int32>>& OverlappingMap = InDNAToSkelMeshMap->OverlappingVertices[LODIndex][SectionIndex];
 				int32 VertexBufferIndex = Section.GetVertexBufferIndex();
+				const TArray<int32>& ImportVtxToDNAVtxIndex = InDNAToSkelMeshMap->ImportVtxToDNAVtxIndex[LODIndex];
 				for (int32 VertexIndex = 0; VertexIndex < NumSoftVertices; VertexIndex++)
 				{
-					const int32 DNAVertexIndex = InDNAToSkelMeshMap->ImportVtxToDNAVtxIndex[LODIndex][VertexBufferIndex];
+					const int32 DNAVertexIndex = ImportVtxToDNAVtxIndex[VertexBufferIndex];
 
 					if (DNAVertexIndex >= 0)
 					{
 						const FVector3f Position = InState.GetVertex(InVerticesAndNormals.Vertices, DNAMeshIndex, DNAVertexIndex);
 						const FVector3f Normal = InState.GetVertex(InVerticesAndNormals.VertexNormals, DNAMeshIndex, DNAVertexIndex);
-						SetNormalForSoftSkinVertex(Position, Normal, Section.SoftVertices[VertexIndex], InVertexUpdateOption);
+						SetNormalForSoftSkinVertex(Position, Normal, VertexIndex, Section.SoftVertices[VertexIndex]);
 
 						// Check if the current vertex has overlapping vertices, and then update them as well.
 						const TArray<int32>& OverlappedIndices = OverlappingMap[VertexIndex];
 						for (int32 OverlappingVertexIndex : OverlappedIndices)
 						{
-							SetNormalForSoftSkinVertex(Position, Normal, Section.SoftVertices[OverlappingVertexIndex], InVertexUpdateOption);
+							SetNormalForSoftSkinVertex(Position, Normal, OverlappingVertexIndex, Section.SoftVertices[OverlappingVertexIndex]);
 						}
 					}
 					VertexBufferIndex++;
 				}
 				SectionIndex++;
+			}
+
+			if (NumInvalidSourceVertexIndices > 0)
+			{
+				UE_LOGFMT(LogMetaHumanCharacterEditor, Error, "Failed to update merged mesh: Original mesh has {NumInvalidSourceVertexIndices} invalid raw point indices", 
+					NumInvalidSourceVertexIndices);
 			}
 		}
 	}
@@ -293,6 +389,10 @@ namespace UE::MetaHuman
 		{
 			LODRangeSize = 1;
 		}
+		else if (InUpdateOption == ELodUpdateOption::LOD0Only && LODRangeSize > 1)
+		{
+			LODRangeSize = 2;
+		}
 
 		// Expects vertex map to be initialized beforehand
 		for (int32 LODIndex = LODStart; LODIndex < LODRangeSize; LODIndex++)
@@ -331,6 +431,257 @@ namespace UE::MetaHuman
 				SectionIndex++;
 			}
 		}
+	}
+
+	struct DuplicateUVInfo
+	{
+		FVector3f Position;
+		TArray<FVector2f> NeighbouringUVs;
+	};
+
+	void GetTemplateUVsAndPositions(FMeshDescription& InTemplateMeshDescription, TSet<FVertexID>* InVertexIDFilter, TArray<FVector2f>& OutTemplateUVs, TArray<FVector3f>& OutTemplatePositions, TMap<FVector2f, TArray<DuplicateUVInfo>>& OutDuplicateUVInfos)
+	{
+		OutTemplateUVs.Empty();
+		OutTemplatePositions.Empty();
+		OutDuplicateUVInfos.Empty();
+
+		FStaticMeshAttributes Attributes(InTemplateMeshDescription);
+		TVertexInstanceAttributesConstRef<FVector2f> UVs = Attributes.GetVertexInstanceUVs();
+		TVertexAttributesRef<FVector3f> MeshVertices = Attributes.GetVertexPositions();
+
+		TMap<FVector2f, int32> FirstUVIndexMap;
+		TArray<FVertexID> UVIndexToVertexId;
+		TMap<FVertexID, TArray<int32>> VertexIdToUVIndex;
+
+		TMap<FVector2f, TArray<int32>> DuplicateUVIndices;
+
+		for (const FVertexInstanceID VertexInstanceID : InTemplateMeshDescription.VertexInstances().GetElementIDs())
+		{
+			const FVertexID VertexID = InTemplateMeshDescription.GetVertexInstanceVertex(VertexInstanceID);
+			if (InVertexIDFilter && !InVertexIDFilter->Contains(VertexID))
+			{
+				continue;
+			}
+
+			constexpr int32 UVChannel = 0;
+			const FVector2f UV = UVs.Get(VertexInstanceID, UVChannel);
+			const FVector3f Position = MeshVertices.Get(VertexID);
+			const int32 UVIndex = OutTemplateUVs.Num();
+
+			OutTemplateUVs.Add(UV);
+			OutTemplatePositions.Add(Position);
+
+			// Look for duplicates and build indices map
+			if (int32* FoundFirstUVIndexPtr = FirstUVIndexMap.Find(UV))
+			{
+				int32 FoundFirstUVIndex = *FoundFirstUVIndexPtr;
+				if (OutTemplatePositions[FoundFirstUVIndex] != Position)
+				{
+					TArray<int32>& DupicatedIndices = DuplicateUVIndices.FindOrAdd(UV);
+					if (DupicatedIndices.IsEmpty())
+					{
+						DupicatedIndices.Add(FoundFirstUVIndex);
+					}
+					DupicatedIndices.Add(UVIndex);
+				}
+			}
+			else
+			{
+				FirstUVIndexMap.Add(UV, UVIndex);
+			}
+
+			UVIndexToVertexId.Add(VertexID);
+			VertexIdToUVIndex.FindOrAdd(VertexID).Add(UVIndex);
+		}
+
+		// Build UV info containing neighbouring UVs for each set of duplicates 
+		for (const TPair<FVector2f, TArray<int32>>& DuplicateUVGroup : DuplicateUVIndices)
+		{
+			FVector2f UV = DuplicateUVGroup.Key;
+			TArray<UE::MetaHuman::DuplicateUVInfo>& DuplicateInfosGroup = OutDuplicateUVInfos.Emplace(UV);
+
+			for (int32 UVIndex : DuplicateUVGroup.Value)
+			{
+				UE::MetaHuman::DuplicateUVInfo UVInfo;
+				UVInfo.Position = OutTemplatePositions[UVIndex];
+
+				FVertexID VertexID = UVIndexToVertexId[UVIndex];
+				for (const FEdgeID EdgeID : InTemplateMeshDescription.GetVertexConnectedEdgeIDs(VertexID))
+				{
+					const FVertexID Vertex0 = InTemplateMeshDescription.GetEdgeVertex(EdgeID, 0);
+					const FVertexID Vertex1 = InTemplateMeshDescription.GetEdgeVertex(EdgeID, 1);
+
+					FVertexID NeighbourVertexID = (Vertex0 == VertexID) ? Vertex1 : Vertex0;
+					TArray<int32> NeighbourUVIndices = VertexIdToUVIndex[NeighbourVertexID];
+					for (int32 NeighbourUVIndex : NeighbourUVIndices)
+					{
+						UVInfo.NeighbouringUVs.Add(OutTemplateUVs[NeighbourUVIndex]);
+					}
+				}
+
+				DuplicateInfosGroup.Add(UVInfo);
+			}
+		}
+	}
+
+	int32 CountSharedUVs(const TArray<FVector2f>& A, const TArray<FVector2f>& B)
+	{
+		TSet<FVector2f> SetA(A);
+		int32 Count = 0;
+
+		for (const FVector2f& Value : B)
+		{
+			if (SetA.Contains(Value))
+			{
+				++Count;
+			}
+		}
+
+		return Count;
+	}
+
+	bool GetUVCorrespondingVertices(
+		const TArray<FVector2f>& InTemplateUVs,
+		const TArray<FVector3f>& InTemplateVertexPositions,
+		const TMap<FVector2f, TArray<DuplicateUVInfo>>& InDuplicateUVInfos,
+		const TSharedPtr<IDNAReader>& InArchetypeDNAReader,
+		int32 InDNAMeshIndex,
+		TArray<FVector3f>& OutVertices)
+	{
+		OutVertices.Empty();
+
+		if (InDNAMeshIndex >= InArchetypeDNAReader->GetMeshCount())
+		{
+			UE_LOG(LogMetaHumanCharacterEditor, Error, TEXT("DNA archetype does not contain mesh for index %d"), InDNAMeshIndex);
+			return false;
+		}
+
+		const uint32 NumVertices = InArchetypeDNAReader->GetVertexPositionCount(InDNAMeshIndex);
+		if (NumVertices == 0)
+		{
+			UE_LOG(LogMetaHumanCharacterEditor, Error, TEXT("DNA archetype contains no vertices for mesh index %d"), InDNAMeshIndex);
+			return false;
+		}
+
+		const int32 NumUVs = InArchetypeDNAReader->GetVertexTextureCoordinateCount(InDNAMeshIndex);
+		if (NumUVs == 0)
+		{
+			UE_LOG(LogMetaHumanCharacterEditor, Error, TEXT("DNA archetype contains no UVs for mesh index %d"), InDNAMeshIndex);
+			return false;
+		}
+
+		// Get UVs from the archetype in dna UV order and keep a mapping from dna position to UV indices
+		TArray<FVector2f> ArchetypeUVs;
+		ArchetypeUVs.Init({}, NumUVs);
+		TArray<bool> UVSet;
+		UVSet.Init(false, NumUVs);
+		TMap<int32, int32> DNAPositionToUVIndices;
+		DNAPositionToUVIndices.Reserve(NumUVs);
+		TArray<int32> DNAPositionsWithDuplicateUVs;
+
+		for (int32 UVIndex = 0; UVIndex < NumUVs; UVIndex++)
+		{
+			FVertexLayout VertexLayout = InArchetypeDNAReader->GetVertexLayout(InDNAMeshIndex, UVIndex);
+			const int32 DNAPositionIndex = VertexLayout.Position;
+			const int32 DNATextureCoordinateIndex = VertexLayout.TextureCoordinate;
+			const FTextureCoordinate DNATextureCoord = InArchetypeDNAReader->GetVertexTextureCoordinate(InDNAMeshIndex, DNATextureCoordinateIndex);
+
+			// Skel Mesh UV buffer is mirrored in V to DNA. See conversion from DNA to UE basis in MetaHumanInterchangeDnaTranslator.cpp 
+			const FVector2f ArchetypeUV = FVector2f(DNATextureCoord.U, 1.0f - DNATextureCoord.V);
+			ArchetypeUVs[DNATextureCoordinateIndex] = ArchetypeUV;
+			UVSet[DNATextureCoordinateIndex] = true;
+			DNAPositionToUVIndices.Emplace(DNAPositionIndex, DNATextureCoordinateIndex);
+
+			if (InDuplicateUVInfos.Contains(ArchetypeUV))
+			{
+				DNAPositionsWithDuplicateUVs.Add(DNAPositionIndex);
+			}
+		}
+
+		// Check map has populated all vertex positions
+		if (DNAPositionToUVIndices.Num() != NumVertices)
+		{
+			UE_LOG(LogMetaHumanCharacterEditor, Error, TEXT("DNA archetype has invalid vertex layout for mesh index %d. Number of vertex positions does not match number referenced by vertex layout."), InDNAMeshIndex);
+			return false;
+		}
+
+		// Check UVs have been set for each texture coordinate index
+		int32 NumSetUVs = 0;
+		for (int32 V = 0; V < UVSet.Num(); ++V)
+		{
+			if (UVSet[V])
+			{
+				NumSetUVs++;
+			}
+		}
+		if (NumSetUVs != NumUVs)
+		{
+			UE_LOG(LogMetaHumanCharacterEditor, Error, TEXT("DNA archetype has invalid vertex layout for mesh index %d. Number of texture coordinates does not match number referenced by vertex layout."), InDNAMeshIndex);
+			return false;
+		}
+
+		// Get template indices in DNA UV order by finding closest corresponding UVs
+		TArray<TPair<int32, float>> TemplateUVIndices = UE::MetaHuman::GetClosestUVIndices(InTemplateUVs, ArchetypeUVs);
+
+		// Pre-compute DNA neighbours. Indices are DNA positions
+		TMap<int32, TArray<int32>> PositionNeighbours = UE::MetaHuman::GetNeighbouringVertices(InArchetypeDNAReader, InDNAMeshIndex, DNAPositionsWithDuplicateUVs);
+
+		// Iterate in DNA vertex order and get the template vertex position using the corresponding indices
+		OutVertices.AddUninitialized(NumVertices);
+		for (uint32 DNAPositionIndex = 0; DNAPositionIndex < NumVertices; DNAPositionIndex++)
+		{
+			int32 DNATextureCoordIndex = DNAPositionToUVIndices[DNAPositionIndex];
+
+			float Dist = TemplateUVIndices[DNATextureCoordIndex].Value;
+			if (Dist > UE_KINDA_SMALL_NUMBER)
+			{
+				UE_LOG(LogMetaHumanCharacterEditor, Warning, TEXT("UV mismatch. Closest vertex to DNA Position Index %d is above UV distance threshold: %f"), DNAPositionIndex, Dist);
+				OutVertices.Empty();
+				return false;
+			}
+
+			int32 TemplateMeshIndex = TemplateUVIndices[DNATextureCoordIndex].Key;
+			OutVertices[DNAPositionIndex] = InTemplateVertexPositions[TemplateMeshIndex];
+
+			// Check if there are duplicates and update position using neighbours
+			FVector2f ArchetypeUV = ArchetypeUVs[DNATextureCoordIndex];
+			if (const TArray<DuplicateUVInfo>* DuplicateUVInfos = InDuplicateUVInfos.Find(ArchetypeUV))
+			{
+				TArray<FVector2f> NeighbouringUVs;
+				if (const TArray<int32>* NeighbourPositions = PositionNeighbours.Find(DNAPositionIndex))
+				{
+					for (int32 NeighbourPositionIndex : *NeighbourPositions)
+					{
+						if (int32* NeighbourDNATextureCoordIndex = DNAPositionToUVIndices.Find(NeighbourPositionIndex))
+						{
+							NeighbouringUVs.Add(ArchetypeUVs[*NeighbourDNATextureCoordIndex]);
+						}
+					}
+				}
+
+				int32 MaxMatchingNeighboursCount = 0;
+				bool bMatchedPosition = false;
+				FVector3f BestMatchedPosition = {};
+
+				for (const DuplicateUVInfo& CandidateUVInfo : *DuplicateUVInfos)
+				{
+					int NumMatchingNeighbours = CountSharedUVs(CandidateUVInfo.NeighbouringUVs, NeighbouringUVs);
+					if (NumMatchingNeighbours > MaxMatchingNeighboursCount)
+					{
+						MaxMatchingNeighboursCount = NumMatchingNeighbours;
+						BestMatchedPosition = CandidateUVInfo.Position;
+						bMatchedPosition = true;
+					}
+				}
+
+				if (bMatchedPosition)
+				{
+					OutVertices[DNAPositionIndex] = BestMatchedPosition;
+				}
+			}
+		}
+
+		return true;
 	}
 }
 
@@ -709,16 +1060,50 @@ bool FMetaHumanCharacterSkelMeshUtils::CheckDNACompatibility(IDNAReader* InDnaRe
 	return true;
 }
 
-void FMetaHumanCharacterSkelMeshUtils::UpdateLODModelVertexPositions(TNotNull<USkeletalMesh*> InSkelMesh, const FMetaHumanRigEvaluatedState& InVerticesAndNormals,
-	const FMetaHumanCharacterIdentity::FState& InState, const FDNAToSkelMeshMap& InDNAToSkelMeshMap, ELodUpdateOption InUpdateOption, EVertexPositionsAndNormals InVertexUpdateOption)
+void FMetaHumanCharacterSkelMeshUtils::UpdateLODModelVertexPositions(
+	TNotNull<USkeletalMesh*> InSkelMesh, 
+	const FMetaHumanRigEvaluatedState& InVerticesAndNormals,
+	const FMetaHumanCharacterIdentity::FState& InState,
+	const FDNAToSkelMeshMap& InDNAToSkelMeshMap,
+	ELodUpdateOption InUpdateOption,
+	EVertexPositionsAndNormals InVertexUpdateOption, 
+	TObjectPtr<USkeletalMesh> InMergedHeadAndBody,
+	const UE::MetaHuman::FMergedMeshMapping* InMergedMeshMapping,
+	bool bInUpdateMergedMeshNormals)
 {
-	UE::MetaHuman::UpdateLODModelVertexPositions<FMetaHumanCharacterIdentity::FState>(InSkelMesh, InVerticesAndNormals, InState, &InDNAToSkelMeshMap, InUpdateOption, InVertexUpdateOption);
+	UE::MetaHuman::UpdateLODModelVertexPositions<FMetaHumanCharacterIdentity::FState>(
+		InSkelMesh, 
+		InVerticesAndNormals, 
+		InState, 
+		&InDNAToSkelMeshMap, 
+		InUpdateOption, 
+		InVertexUpdateOption,
+		InMergedHeadAndBody, 
+		InMergedMeshMapping ? &InMergedMeshMapping->FaceVertexMap : nullptr,
+		bInUpdateMergedMeshNormals);
 }
 
-void FMetaHumanCharacterSkelMeshUtils::UpdateLODModelVertexPositions(TNotNull<USkeletalMesh*> InSkelMesh, const FMetaHumanRigEvaluatedState& InVerticesAndNormals,
-	const FMetaHumanCharacterBodyIdentity::FState& InState, const FDNAToSkelMeshMap& InDNAToSkelMeshMap, ELodUpdateOption InUpdateOption, EVertexPositionsAndNormals InVertexUpdateOption)
+void FMetaHumanCharacterSkelMeshUtils::UpdateLODModelVertexPositions(
+	TNotNull<USkeletalMesh*> InSkelMesh, 
+	const FMetaHumanRigEvaluatedState& InVerticesAndNormals,
+	const FMetaHumanCharacterBodyIdentity::FState& InState,
+	const FDNAToSkelMeshMap& InDNAToSkelMeshMap, 
+	ELodUpdateOption InUpdateOption, 
+	EVertexPositionsAndNormals InVertexUpdateOption,
+	TObjectPtr<USkeletalMesh> InMergedHeadAndBody,
+	const UE::MetaHuman::FMergedMeshMapping* InMergedMeshMapping,
+	bool bInUpdateMergedMeshNormals)
 {
-	UE::MetaHuman::UpdateLODModelVertexPositions<FMetaHumanCharacterBodyIdentity::FState>(InSkelMesh, InVerticesAndNormals, InState, &InDNAToSkelMeshMap, InUpdateOption, InVertexUpdateOption);
+	UE::MetaHuman::UpdateLODModelVertexPositions<FMetaHumanCharacterBodyIdentity::FState>(
+		InSkelMesh, 
+		InVerticesAndNormals, 
+		InState, 
+		&InDNAToSkelMeshMap, 
+		InUpdateOption, 
+		InVertexUpdateOption,
+		InMergedHeadAndBody, 
+		InMergedMeshMapping ? &InMergedMeshMapping->BodyVertexMap : nullptr,
+		bInUpdateMergedMeshNormals);
 }
 
 void FMetaHumanCharacterSkelMeshUtils::UpdateBindPoseFromSource(TNotNull<USkeletalMesh*> InSourceSkelMesh, TNotNull<USkeletalMesh*> InTargetSkelMesh)
@@ -744,43 +1129,6 @@ void FMetaHumanCharacterSkelMeshUtils::UpdateBindPoseFromSource(TNotNull<USkelet
 	}
 	InTargetSkelMesh->GetRefBasesInvMatrix().Reset();
 	InTargetSkelMesh->CalculateInvRefMatrices(); // Needs to be called after RefSkelModifier is destroyed
-}
-
-static FAssetData GetFirstAssetData(const FName& InPackageName)
-{
-	const IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
-	TArray<FAssetData> AnimBPData;
-	AssetRegistry.GetAssetsByPackageName(InPackageName, AnimBPData);
-	if (!AnimBPData.IsEmpty())
-	{
-		return AnimBPData[0];
-	}
-
-	return FAssetData();
-}
-
-void FMetaHumanCharacterSkelMeshUtils::SetPostProcessAnimBP(TNotNull<USkeletalMesh*> InSkelMesh, FName PackageName)
-{
-	FAssetData AnimBPAsset = GetFirstAssetData(PackageName);
-	if (AnimBPAsset.IsValid())
-	{
-		if (AnimBPAsset.IsInstanceOf(UAnimBlueprint::StaticClass()))
-		{
-			// UE editor is going through this route
-			UAnimBlueprint* LoadedAnimBP = Cast<UAnimBlueprint>(AnimBPAsset.GetAsset());
-			InSkelMesh->SetPostProcessAnimBlueprint(LoadedAnimBP->GetAnimBlueprintGeneratedClass());
-		}
-		else if (AnimBPAsset.IsInstanceOf(UAnimBlueprintGeneratedClass::StaticClass()))
-		{
-			// Cooked UEFN seems to be going via this route
-			UAnimBlueprintGeneratedClass* LoadedAnimBP = Cast<UAnimBlueprintGeneratedClass>(AnimBPAsset.GetAsset());
-			InSkelMesh->SetPostProcessAnimBlueprint(LoadedAnimBP);
-		}
-	}
-	else
-	{
-		InSkelMesh->SetPostProcessAnimBlueprint(nullptr); 
-	}
 }
 
 void FMetaHumanCharacterSkelMeshUtils::EnableRecomputeTangents(TNotNull<USkeletalMesh*> InSkelMesh)
@@ -810,7 +1158,7 @@ void FMetaHumanCharacterSkelMeshUtils::EnableRecomputeTangents(TNotNull<USkeleta
 			UE_LOGFMT(LogMetaHumanCharacterEditor, Warning, "No imported model data for LOD {LODIndex}", LODIndex);
 			continue;
 		}
-		
+
 		FSkeletalMeshLODInfo* LODInfo = InSkelMesh->GetLODInfo(LODIndex);
 		LODInfo->SkinCacheUsage = ESkinCacheUsage::Enabled;
 		
@@ -819,9 +1167,9 @@ void FMetaHumanCharacterSkelMeshUtils::EnableRecomputeTangents(TNotNull<USkeleta
 		FSkelMeshSection& Section = LODModel.Sections[0];
 		Section.bRecomputeTangent = true;
 		Section.RecomputeTangentsVertexMaskChannel = ESkinVertexColorChannel::Green;
-		SetSkelMeshSourceSectionUserData(LODModel, 0, Section.OriginalDataSectionIndex); 
+		SetSkelMeshSourceSectionUserData(LODModel, 0, Section.OriginalDataSectionIndex);
 	}
-	
+
 	InSkelMesh->Build();
 	InSkelMesh->PostEditChange();
 	InSkelMesh->InitResources();
@@ -829,23 +1177,11 @@ void FMetaHumanCharacterSkelMeshUtils::EnableRecomputeTangents(TNotNull<USkeleta
 
 void FMetaHumanCharacterSkelMeshUtils::PopulateSkelMeshData(TNotNull<USkeletalMesh*> InSkelMesh, TSharedPtr<IDNAReader> InDNAReader, bool bIsFaceMesh)
 {
-	TObjectPtr<UDNAAsset> DNAAsset = NewObject<UDNAAsset>(InSkelMesh);
-	DNAAsset->SetBehaviorReader(InDNAReader);
-	DNAAsset->SetGeometryReader(InDNAReader);
-	if (DNAAsset)
-	{
-		InSkelMesh->AddAssetUserData(DNAAsset);
-	}
-
-	// Update bind pose. TODO: This should be moved to skeleton creation in Interchange.
-	const TSharedRef<FDNAToSkelMeshMap> FaceDnaToSkelMeshMap = MakeShareable(USkelMeshDNAUtils::CreateMapForUpdatingNeutralMesh(InSkelMesh));
-	FaceDnaToSkelMeshMap->MapJoints(InDNAReader.Get());
-	UE::MetaHuman::UpdateJoints(InSkelMesh, InDNAReader.Get(), &FaceDnaToSkelMeshMap.Get(), EMetaHumanCharacterOrientation::Y_UP);
+	FInterchangeDnaModule::GetModule().SetSkelMeshDNAData(InSkelMesh, InDNAReader);	
 	constexpr EMetaHumanCharacterTemplateType TemplateType = EMetaHumanCharacterTemplateType::MetaHuman;
 
 	if (bIsFaceMesh)
 	{
-		SetPostProcessAnimBP(InSkelMesh, TEXT("/" UE_PLUGIN_NAME "/Face/ABP_Face_PostProcess"));
 		// Assign the physics asset to the newly create skeletal mesh
 		InSkelMesh->SetPhysicsAsset(GetFaceArchetypePhysicsAsset(TemplateType));
 
@@ -876,9 +1212,9 @@ void FMetaHumanCharacterSkelMeshUtils::PopulateSkelMeshData(TNotNull<USkeletalMe
 	}
 	else
 	{
-		SetPostProcessAnimBP(InSkelMesh, TEXT("/" UE_PLUGIN_NAME "/Body/ABP_Body_PostProcess"));
 		InSkelMesh->SetLODSettings(GetBodyArchetypeLODSettings(TemplateType));
 		InSkelMesh->SetDefaultAnimatingRig(GetBodyArchetypeDefaultAnimatingRig(TemplateType));
+		InSkelMesh->PostEditChange();
 	}
 }
 
@@ -899,11 +1235,200 @@ TArray<FVector3f> FMetaHumanCharacterSkelMeshUtils::GetComponentSpaceJointTransl
 	return ComponentSpaceTranslations;
 }
 
-USkeletalMesh* FMetaHumanCharacterSkelMeshUtils::GetSkeletalMeshAssetFromDNA(TSharedPtr<IDNAReader>& InDNAReader, const FString& InAssetPath, const FString& InAssetName,
+bool FMetaHumanCharacterSkelMeshUtils::GetStaticMeshVertices(const TNotNull<UStaticMesh*> InTemplateStaticMesh, int32 InLodIndex, TArray<FVector3f>& OutVertices)
+{
+	OutVertices.Empty();
+	
+	FMeshDescription* MeshDescription = InTemplateStaticMesh->GetMeshDescription(InLodIndex);
+	if (!MeshDescription)
+	{
+		UE_LOG(LogMetaHumanCharacterEditor, Error, TEXT("Template mesh does not contain mesh description for Lod %d"), InLodIndex);
+		return false;
+	}
+	
+	FStaticMeshAttributes Attributes(*MeshDescription);
+	TVertexAttributesRef<FVector3f> TemplateMeshVertexPositions = Attributes.GetVertexPositions();
+	
+	OutVertices.Reset(TemplateMeshVertexPositions.GetNumElements());
+
+	for (int32 Index = 0; Index < TemplateMeshVertexPositions.GetNumElements(); ++Index)
+	{
+		const FVector3f OriginalVertex = TemplateMeshVertexPositions.Get(Index);
+		OutVertices.Add(OriginalVertex);
+	}
+
+	return true;
+}
+
+bool FMetaHumanCharacterSkelMeshUtils::GetSkeletalMeshVertices(
+	const TNotNull<USkeletalMesh*> InTemplateSkeletalMesh,
+	int32 InLodIndex,
+	const TNotNull<FDNAToSkelMeshMap*> InDNAToSkelMeshMap,
+	int32 InDNAMeshIndex,
+	TArray<FVector3f>& OutVertices)
+{
+	OutVertices.Empty();
+	OutVertices.AddUninitialized(InDNAToSkelMeshMap->ImportDNAVtxToUEVtxIndex[InLodIndex][InDNAMeshIndex].Num());
+	const FSkeletalMeshLODModel& LODModel = InTemplateSkeletalMesh->GetImportedModel()->LODModels[InLodIndex];
+
+	TArray<bool> VerticesSet;
+	VerticesSet.Init(false, OutVertices.Num());
+
+	int32 TotalNumSoftVertices = 0;
+	for (const FSkelMeshSection& Section : LODModel.Sections)
+	{
+		TotalNumSoftVertices += Section.GetNumVertices();
+	}
+
+	for (const FSkelMeshSection& Section : LODModel.Sections)
+	{
+		const int32& DNAMeshIndex = InDNAToSkelMeshMap->ImportVtxToDNAMeshIndex[InLodIndex][Section.GetVertexBufferIndex()];
+		if (DNAMeshIndex == InDNAMeshIndex)
+		{
+			const int32 NumSoftVertices = Section.GetNumVertices();
+			int32 VertexBufferIndex = Section.GetVertexBufferIndex();
+
+			for (int32 VertexIndex = 0; VertexIndex < NumSoftVertices; VertexIndex++)
+			{
+				const int32& DNAVertexIndex = InDNAToSkelMeshMap->ImportVtxToDNAVtxIndex[InLodIndex][VertexBufferIndex++];
+
+				if (DNAVertexIndex >= 0 && DNAVertexIndex < OutVertices.Num())
+				{
+					const FSoftSkinVertex& Vertex = Section.SoftVertices[VertexIndex];
+					OutVertices[DNAVertexIndex] = FVector3f{ Vertex.Position.X, Vertex.Position.Y, Vertex.Position.Z };
+					VerticesSet[DNAVertexIndex] = true;
+				}
+				else
+				{
+					return false;
+				}
+			}
+		}
+	}
+
+	// Check all vertices have been set
+	for (int32 V = 0; V < VerticesSet.Num(); ++V)
+	{
+		if (!VerticesSet[V])
+		{
+			return false;
+		}
+	}
+
+	return true;
+}
+
+bool FMetaHumanCharacterSkelMeshUtils::GetUVCorrespondingStaticMeshVertices(
+	const TNotNull<UStaticMesh*> InTemplateStaticMesh,
+	int32 InLodIndex,
+	const TSharedPtr<IDNAReader>& InArchetypeDNAReader,
+	int32 InDNAMeshIndex,
+	TArray<FVector3f>& OutVertices)
+{
+	OutVertices.Empty();
+
+	FMeshDescription* MeshDescription = InTemplateStaticMesh->GetMeshDescription(InLodIndex);
+	if (!MeshDescription)
+	{
+		UE_LOG(LogMetaHumanCharacterEditor, Error, TEXT("Template mesh does not contain mesh description for Lod %d"), InLodIndex);
+		return false;
+	}
+
+	TArray<FVector2f> TemplateUVs;
+	TArray<FVector3f> TemplateVertexPositions;
+	TMap<FVector2f, TArray<UE::MetaHuman::DuplicateUVInfo>> DuplicateUVInfos;
+	UE::MetaHuman::GetTemplateUVsAndPositions(*MeshDescription, nullptr, TemplateUVs, TemplateVertexPositions, DuplicateUVInfos);
+
+	return UE::MetaHuman::GetUVCorrespondingVertices(TemplateUVs, TemplateVertexPositions, DuplicateUVInfos, InArchetypeDNAReader, InDNAMeshIndex, OutVertices);
+}
+
+bool FMetaHumanCharacterSkelMeshUtils::GetUVCorrespondingSkeletalMeshVertices(
+	const TNotNull<USkeletalMesh*> InTemplateSkelMesh,
+	int32 InLodIndex,
+	const TNotNull<FDNAToSkelMeshMap*> InDNAToSkelMeshMap,
+	const TSharedPtr<IDNAReader>& InArchetypeDNAReader,
+	int32 InDNAMeshIndex,
+	TArray<FVector3f>& OutVertices)
+{
+	OutVertices.Empty();
+
+	FSkeletalMeshModel* ImportedModel = InTemplateSkelMesh->GetImportedModel();	
+	if (InLodIndex > ImportedModel->LODModels.Num() - 1)
+	{
+		UE_LOG(LogMetaHumanCharacterEditor, Error, TEXT("Template mesh does not contain LOD %d"), InLodIndex);
+		return false;
+	}
+
+	// Get UVs and positions from template mesh
+	const FSkeletalMeshLODModel& LODModel = ImportedModel->LODModels[InLodIndex];
+	
+	FMeshDescription MeshDescription;
+	LODModel.GetMeshDescription(InTemplateSkelMesh, InLodIndex, MeshDescription);
+
+	// Create a vertex id filter to only check vertices that map to the input DNA mesh index
+	TSet<FVertexID> VertexIdsFilter;
+	{
+		TArray<uint32> SourceToTargetVertexMap;
+		if (LODModel.GetRawPointIndices().Num() == LODModel.NumVertices)
+		{
+			SourceToTargetVertexMap.Reserve(LODModel.GetRawPointIndices().Num());
+
+			for (const uint32 VertexIndex : LODModel.GetRawPointIndices())
+			{
+				SourceToTargetVertexMap.Add(VertexIndex);
+			}
+		}
+		else
+		{
+			SourceToTargetVertexMap.Reserve(LODModel.NumVertices);
+			for (uint32 Index = 0; Index < LODModel.NumVertices; Index++)
+			{
+				SourceToTargetVertexMap.Add(Index);
+			}
+		}
+
+		for (const FSkelMeshSection& Section : LODModel.Sections)
+		{
+			const int32 DNAMeshIndex = InDNAToSkelMeshMap->ImportVtxToDNAMeshIndex[InLodIndex][Section.GetVertexBufferIndex()];
+			if (DNAMeshIndex == InDNAMeshIndex)
+			{
+				const uint32 NumSoftVertices = Section.GetNumVertices();
+				for (uint32 VertexIndex = 0; VertexIndex < NumSoftVertices; VertexIndex++)
+				{
+					const FSoftSkinVertex& SoftVertex = Section.SoftVertices[VertexIndex];
+					const uint32 SourceVertexIndex = VertexIndex + Section.BaseVertexIndex;
+					const uint32 TargetVertexIndex = SourceToTargetVertexMap[SourceVertexIndex];
+					const FVertexID VertexID = FVertexID(TargetVertexIndex);
+					VertexIdsFilter.Add(VertexID);
+				}
+			}
+		}
+	}
+
+	TArray<FVector2f> TemplateUVs;
+	TArray<FVector3f> TemplateVertexPositions;
+	TMap<FVector2f, TArray<UE::MetaHuman::DuplicateUVInfo>> DuplicateUVInfos;
+	UE::MetaHuman::GetTemplateUVsAndPositions(MeshDescription, &VertexIdsFilter, TemplateUVs, TemplateVertexPositions, DuplicateUVInfos);
+
+	return UE::MetaHuman::GetUVCorrespondingVertices(TemplateUVs, TemplateVertexPositions, DuplicateUVInfos, InArchetypeDNAReader, InDNAMeshIndex, OutVertices);
+}
+
+USkeletalMesh* FMetaHumanCharacterSkelMeshUtils::GetSkeletalMeshAssetFromDNA(const TSharedPtr<IDNAReader>& InDNAReader, const FString& InAssetPath, const FString& InAssetName,
 										   const EMetaHumanImportDNAType InImportDNAType)
 {
 	FInterchangeDnaModule& DNAImportModule = FInterchangeDnaModule::GetModule();
-	if (USkeletalMesh* SkelMeshAsset = DNAImportModule.ImportSync(InAssetName, InAssetPath, InDNAReader, InImportDNAType))
+
+	USkeleton* Skeleton = nullptr;
+	if (InImportDNAType == EMetaHumanImportDNAType::Face)
+	{
+		Skeleton = LoadObject<USkeleton>(nullptr, FMetaHumanCommonDataUtils::GetCharacterPluginFaceSkeletonPath());
+	}
+	else if (InImportDNAType == EMetaHumanImportDNAType::Body)
+	{
+		Skeleton = LoadObject<USkeleton>(nullptr, FMetaHumanCommonDataUtils::GetCharacterPluginBodySkeletonPath());
+	}
+	
+	if (USkeletalMesh* SkelMeshAsset = DNAImportModule.ImportSync(InAssetName, InAssetPath, InDNAReader, Skeleton))
 	{
 		// Interchange system doesn't make an asset transient when the transient path is supplied
 		if (InAssetPath.Contains("Engine/Transient") || InAssetPath.Contains("Engine.Transient"))
@@ -914,7 +1439,7 @@ USkeletalMesh* FMetaHumanCharacterSkelMeshUtils::GetSkeletalMeshAssetFromDNA(TSh
 		if (UE::MetaHuman::CVarMHCRebuildMeshDescriptionAfterInterchange.GetValueOnAnyThread())
 		{
 			// This seems to clear any extra allocated data for blend shapes in the mesh description during the interchange calls
-			FMetaHumanCharacterSkelMeshUtils::UpdateMeshDescriptionFromLODModel(SkelMeshAsset);
+			UpdateMeshDescriptionFromLODModel(SkelMeshAsset);
 
 			// This frees around 1.5GB of memory after importing the mesh from DNA
 			CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
@@ -929,7 +1454,7 @@ USkeletalMesh* FMetaHumanCharacterSkelMeshUtils::GetSkeletalMeshAssetFromDNA(TSh
 USkeletalMesh* FMetaHumanCharacterSkelMeshUtils::CreateArchetypeSkelMeshFromDNA(const EMetaHumanImportDNAType InImportDNAType, TSharedPtr<IDNAReader>& OutArchetypeDnaReader)
 {
 	USkeletalMesh* SkelMeshAsset = nullptr;
-	const FString DNAPath = GetArchetypeDNAPath(InImportDNAType);
+	const FString DNAPath = FMetaHumanCommonDataUtils::GetArchetypeDNAPath(InImportDNAType);
 
 	TArray<uint8> DNADataAsBuffer;
 	if (FFileHelper::LoadFileToArray(DNADataAsBuffer, *DNAPath))
@@ -948,7 +1473,7 @@ USkeletalMesh* FMetaHumanCharacterSkelMeshUtils::CreateArchetypeSkelMeshFromDNA(
 
 UDNAAsset* FMetaHumanCharacterSkelMeshUtils::GetArchetypeDNAAseet(const EMetaHumanImportDNAType InImportDNAType, UObject* InOuter)
 {
-	const FString DNAPath = GetArchetypeDNAPath(InImportDNAType);
+	const FString DNAPath = FMetaHumanCommonDataUtils::GetArchetypeDNAPath(InImportDNAType);
 	return GetDNAAssetFromFile(DNAPath, InOuter);
 }
 
@@ -972,28 +1497,6 @@ FString FMetaHumanCharacterSkelMeshUtils::GetTransientArchetypeMeshAssetName(con
 	}
 
 	return ArchetypeAssetName;
-}
-
-FString FMetaHumanCharacterSkelMeshUtils::GetArchetypeDNAPath(const EMetaHumanImportDNAType InImportDNAType)
-{
-	const FString PluginDir = IPluginManager::Get().FindPlugin(TEXT(UE_PLUGIN_NAME))->GetContentDir();
-	FString DNAPath;
-
-	switch (InImportDNAType)
-	{
-	case EMetaHumanImportDNAType::Face:
-		DNAPath = PluginDir + TEXT("/Face/IdentityTemplate/SKM_Face.dna");
-		break;
-	case EMetaHumanImportDNAType::Body:
-		DNAPath = PluginDir + TEXT("/Body/IdentityTemplate/SKM_Body.dna");
-		break;
-	case EMetaHumanImportDNAType::Combined:
-		DNAPath = PluginDir + TEXT("/Body/IdentityTemplate/body_head_combined.dna");
-	default:
-		break;
-	}
-
-	return DNAPath;
 }
 
 UPhysicsAsset* FMetaHumanCharacterSkelMeshUtils::GetFaceArchetypePhysicsAsset(EMetaHumanCharacterTemplateType InTemplateType)
@@ -1026,7 +1529,12 @@ UControlRigBlueprint* FMetaHumanCharacterSkelMeshUtils::GetFaceArchetypeDefaultA
 
 	if (ensureAlways(InTemplateType == EMetaHumanCharacterTemplateType::MetaHuman))
 	{
-		FaceArchetypeDefaultAnimatingRig = LoadObject<UControlRigBlueprint>(nullptr, TEXT("/Script/ControlRigDeveloper.ControlRigBlueprint'/" UE_PLUGIN_NAME "/Face/Face_ControlBoard_CtrlRig.Face_ControlBoard_CtrlRig'"));
+		const TSoftObjectPtr<UObject> FaceboardControlRigAsset = FMetaHumanCommonDataUtils::GetDefaultFaceControlRig(FMetaHumanCommonDataUtils::GetCharacterPluginFaceControlRigPath());
+
+		if (!FaceboardControlRigAsset.IsNull())
+		{
+			FaceArchetypeDefaultAnimatingRig = Cast<UControlRigBlueprint>(FaceboardControlRigAsset.LoadSynchronous());
+		}
 	}
 
 	return FaceArchetypeDefaultAnimatingRig;

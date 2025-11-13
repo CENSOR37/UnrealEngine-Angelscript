@@ -9,6 +9,7 @@
 #include "TypedElementDatabaseCommandBuffer.h"
 #include "TypedElementDatabaseScratchBuffer.h"
 #include "TypedElementDatabaseIndexTable.h"
+#include "Hierarchy/EditorDataStorageHierarchyImplementation.h"
 #include "Memento/TypedElementMementoSystem.h"
 #include "Queries/TypedElementExtendedQueryStore.h"
 
@@ -21,6 +22,8 @@ namespace UE::Editor::DataStorage
 	public:
 		FEnvironment(UEditorDataStorage& InDataStorage,
 			FMassEntityManager& InMassEntityManager, FMassProcessingPhaseManager& InMassPhaseManager);
+
+		~FEnvironment();
 
 		Legacy::FCommandBuffer& GetDirectDeferredCommands();
 		const Legacy::FCommandBuffer& GetDirectDeferredCommands() const;
@@ -39,6 +42,9 @@ namespace UE::Editor::DataStorage
 
 		FMassEntityManager& GetMassEntityManager();
 		const FMassEntityManager& GetMassEntityManager() const;
+
+		FTedsHierarchyRegistrar& GetHierarchyRegistrar();
+		const FTedsHierarchyRegistrar& GetHierarchyRegistrar() const;
 
 		FMassArchetypeHandle LookupMassArchetype(TableHandle Table) const;
 
@@ -85,6 +91,7 @@ namespace UE::Editor::DataStorage
 		FExtendedQueryStore Queries;
 		FMementoSystem MementoSystem;
 		FValueTagManager ValueTagManager;
+		FTedsHierarchyRegistrar HierarchyInterface;
 
 		FMutex CommandQueueMutex;
 		TArray<FEnvironmentCommand> CommandQueue;

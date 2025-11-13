@@ -5,11 +5,14 @@
 #include "ILiveLinkHubModule.h"
 #include "Session/LiveLinkHubSessionManager.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(LiveLinkHubTemplateTokens)
+
 #define LOCTEXT_NAMESPACE "LiveLinkHubNamingTokens"
 
 ULiveLinkHubNamingTokens::ULiveLinkHubNamingTokens()
 {
 	Namespace = ILiveLinkHubModule::GetLiveLinkHubNamingTokensNamespace();
+	NamespaceDisplayName = LOCTEXT("NamespaceDisplayName", "Live Link Hub");
 }
 
 void ULiveLinkHubNamingTokens::OnCreateDefaultTokens(TArray<FNamingTokenData>& Tokens)

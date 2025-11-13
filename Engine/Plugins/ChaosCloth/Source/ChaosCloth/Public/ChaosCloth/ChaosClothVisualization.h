@@ -4,6 +4,7 @@
 #include "Misc/Build.h"      // For CHAOS_DEBUG_DRAW
 #include "Chaos/Declares.h"  //
 #include "Misc/CoreMiscDefines.h"
+#include "UObject/NameTypes.h"
 
 #if WITH_EDITOR
 #include "UObject/GCObject.h"
@@ -36,11 +37,11 @@ namespace Chaos
 		CHAOSCLOTH_API void DrawPhysMeshWired(FPrimitiveDrawInterface* PDI = nullptr) const;
 		CHAOSCLOTH_API void DrawAnimMeshWired(FPrimitiveDrawInterface* PDI = nullptr) const;
 		CHAOSCLOTH_API void DrawAnimVelocities(FPrimitiveDrawInterface* PDI = nullptr) const;
-		CHAOSCLOTH_API void DrawAnimNormals(FPrimitiveDrawInterface* PDI = nullptr, const FReal Length = 20.) const;
+		CHAOSCLOTH_API void DrawAnimNormals(FPrimitiveDrawInterface* PDI, const FReal Length) const;
 		CHAOSCLOTH_API void DrawOpenEdges(FPrimitiveDrawInterface* PDI = nullptr) const;
-		CHAOSCLOTH_API void DrawPointNormals(FPrimitiveDrawInterface* PDI = nullptr, const FReal Length = 20.) const;
+		CHAOSCLOTH_API void DrawPointNormals(FPrimitiveDrawInterface* PDI, const FReal Length) const;
 		CHAOSCLOTH_API void DrawPointVelocities(FPrimitiveDrawInterface* PDI = nullptr) const;
-		CHAOSCLOTH_API void DrawCollision(FPrimitiveDrawInterface* PDI = nullptr, bool bWireframe = false) const;
+		CHAOSCLOTH_API void DrawCollision(FPrimitiveDrawInterface* PDI, bool bWireframe) const;
 		CHAOSCLOTH_API void DrawBackstops(FPrimitiveDrawInterface* PDI = nullptr) const;
 		CHAOSCLOTH_API void DrawBackstopDistances(FPrimitiveDrawInterface* PDI = nullptr) const;
 		CHAOSCLOTH_API void DrawMaxDistances(FPrimitiveDrawInterface* PDI = nullptr) const;
@@ -48,7 +49,8 @@ namespace Chaos
 		CHAOSCLOTH_API void DrawEdgeConstraint(FPrimitiveDrawInterface* PDI = nullptr) const;
 		CHAOSCLOTH_API void DrawBendingConstraint(FPrimitiveDrawInterface* PDI = nullptr) const;
 		CHAOSCLOTH_API void DrawLongRangeConstraint(FPrimitiveDrawInterface* PDI = nullptr) const;
-		CHAOSCLOTH_API void DrawWindAndPressureForces(FPrimitiveDrawInterface* PDI = nullptr, const FReal ForceLengthScale = (FReal)10.) const;
+		CHAOSCLOTH_API void DrawWindAndPressureForces(FPrimitiveDrawInterface* PDI, const FReal ForceLengthScale) const;
+		CHAOSCLOTH_API void DrawWindVelocity(FPrimitiveDrawInterface* PDI, const FReal LengthScale) const;
 		CHAOSCLOTH_API void DrawLocalSpace(FPrimitiveDrawInterface* PDI = nullptr) const;
 		CHAOSCLOTH_API void DrawSelfCollision(FPrimitiveDrawInterface* PDI = nullptr) const;
 		CHAOSCLOTH_API void DrawSelfIntersection(FPrimitiveDrawInterface* PDI = nullptr) const;
@@ -61,6 +63,8 @@ namespace Chaos
 		CHAOSCLOTH_API void DrawClothClothConstraints(FPrimitiveDrawInterface* PDI = nullptr) const;
 		CHAOSCLOTH_API void DrawTeleportReset(FPrimitiveDrawInterface* PDI = nullptr) const;
 		CHAOSCLOTH_API void DrawExtremlyDeformedEdges(FPrimitiveDrawInterface* PDI = nullptr) const;
+		CHAOSCLOTH_API void DrawAccessoryMesh(FPrimitiveDrawInterface* PDI = nullptr, const FName& AccessoryMeshName = NAME_None) const;
+		CHAOSCLOTH_API void DrawAccessoryMeshNormals(FPrimitiveDrawInterface* PDI = nullptr, const FName& AccessoryMeshName = NAME_None, const FReal Length = 20.) const;
 	
 #else  // #if CHAOS_DEBUG_DRAW
 		void SetSolver(const ::Chaos::FClothingSimulationSolver* /*InSolver*/) {}
@@ -70,11 +74,11 @@ namespace Chaos
 		void DrawMaxDistanceValues(FCanvas* /*Canvas*/, const FSceneView* /*SceneView*/) const {}
 		void DrawPhysMeshWired(FPrimitiveDrawInterface* /*PDI*/ = nullptr) const {}
 		void DrawAnimMeshWired(FPrimitiveDrawInterface* /*PDI*/ = nullptr) const {}
-		void DrawAnimNormals(FPrimitiveDrawInterface* /*PDI*/ = nullptr, const FReal /*Length*/ = 20.) const {}
+		void DrawAnimNormals(FPrimitiveDrawInterface* /*PDI*/, const FReal /*Length*/) const {}
 		void DrawOpenEdges(FPrimitiveDrawInterface* /*PDI*/ = nullptr) const {}
-		void DrawPointNormals(FPrimitiveDrawInterface* /*PDI*/ = nullptr, const FReal /*Length*/ = 20.) const {}
+		void DrawPointNormals(FPrimitiveDrawInterface* /*PDI*/, const FReal /*Length*/) const {}
 		void DrawPointVelocities(FPrimitiveDrawInterface* /*PDI*/ = nullptr) const {}
-		void DrawCollision(FPrimitiveDrawInterface* /*PDI*/ = nullptr, bool /*bWireframe*/ = false) const {}
+		void DrawCollision(FPrimitiveDrawInterface* /*PDI*/, bool /*bWireframe*/) const {}
 		void DrawBackstops(FPrimitiveDrawInterface* /*PDI*/ = nullptr) const {}
 		void DrawBackstopDistances(FPrimitiveDrawInterface* /*PDI*/ = nullptr) const {}
 		void DrawMaxDistances(FPrimitiveDrawInterface* /*PDI*/ = nullptr) const {}
@@ -82,7 +86,8 @@ namespace Chaos
 		void DrawEdgeConstraint(FPrimitiveDrawInterface* /*PDI*/ = nullptr) const {}
 		void DrawBendingConstraint(FPrimitiveDrawInterface* /*PDI*/ = nullptr) const {}
 		void DrawLongRangeConstraint(FPrimitiveDrawInterface* /*PDI*/ = nullptr) const {}
-		void DrawWindAndPressureForces(FPrimitiveDrawInterface* /*PDI*/ = nullptr, const FReal /*ForceLengthScale*/ = (FReal)10.) const {}
+		void DrawWindAndPressureForces(FPrimitiveDrawInterface* /*PDI*/, const FReal /*ForceLengthScale*/) const {}
+		void DrawWindVelocity(FPrimitiveDrawInterface* /*PDI*/, const FReal /*LengthScale*/) const {}
 		void DrawLocalSpace(FPrimitiveDrawInterface* /*PDI*/ = nullptr) const {}
 		void DrawSelfCollision(FPrimitiveDrawInterface* /*PDI*/ = nullptr) const {}
 		void DrawSelfIntersection(FPrimitiveDrawInterface* /*PDI*/ = nullptr) const {}
@@ -94,7 +99,35 @@ namespace Chaos
 		void DrawMultiResConstraint(FPrimitiveDrawInterface* /*PDI*/ = nullptr) const {}
 		void DrawClothClothConstraints(FPrimitiveDrawInterface* /*PDI*/ = nullptr) const {}
 		void DrawExtremlyDeformedEdges(FPrimitiveDrawInterface* /*PDI*/ = nullptr) const {}
+		void DrawAccessoryMesh(FPrimitiveDrawInterface* /*PDI*/ = nullptr, const FName& AccessoryMeshName = NAME_None) const {}
+		void DrawAccessoryMeshNormals(FPrimitiveDrawInterface* /*PDI*/ = nullptr, const FName& AccessoryMeshName = NAME_None, const FReal Length = 20.) const;
 #endif  // #if CHAOS_DEBUG_DRAW
+
+		void DrawAnimNormals(FPrimitiveDrawInterface* PDI = nullptr) const
+		{
+			constexpr FReal DefaultLengtth = 20.;
+			DrawAnimNormals(PDI, DefaultLengtth);
+		}
+		void DrawPointNormals(FPrimitiveDrawInterface* PDI = nullptr) const
+		{
+			constexpr FReal DefaultLengtth = 20.;
+			DrawPointNormals(PDI, DefaultLengtth);
+		}
+		void DrawCollision(FPrimitiveDrawInterface* PDI = nullptr) const
+		{
+			constexpr bool bDefaultWireframe = false;
+			DrawCollision(PDI, bDefaultWireframe);
+		}
+		void DrawWindAndPressureForces(FPrimitiveDrawInterface* PDI = nullptr) const
+		{
+			constexpr FReal DefaultForceLengthScale = 10.;
+			DrawWindAndPressureForces(PDI, DefaultForceLengthScale);
+		}
+		void DrawWindVelocity(FPrimitiveDrawInterface* PDI = nullptr) const
+		{
+			constexpr FReal DefaultLengthScale = .1;
+			DrawWindVelocity(PDI, DefaultLengthScale);
+		}
 
 #if WITH_EDITOR && CHAOS_DEBUG_DRAW
 		// Editor only functions
@@ -108,6 +141,7 @@ namespace Chaos
 		CHAOSCLOTH_API void DrawSimMorphTarget(FPrimitiveDrawInterface* PDI = nullptr, const FString& Name = "") const;
 		CHAOSCLOTH_API TArray<FString> GetAllWeightMapNames() const;
 		CHAOSCLOTH_API TArray<FString> GetAllMorphTargetNames() const;
+		CHAOSCLOTH_API TArray<FName> GetAllAccessoryMeshNames() const;
 #else  // #if WITH_EDITOR && CHAOS_DEBUG_DRAW
 		void DrawPhysMeshShaded(FPrimitiveDrawInterface* /*PDI*/) const {}
 		void DrawKinematicColliderShaded(FPrimitiveDrawInterface* /*PDI*/) const {}
@@ -121,24 +155,4 @@ namespace Chaos
 
 		class FMaterials;
 	};
-
-	// Deprecated FGCObject inheritance
-	class UE_DEPRECATED(5.5, "Use FClothVisualizationNoGC instead") FClothVisualization : public ::Chaos::FClothVisualizationNoGC
-#if WITH_EDITOR
-		, public FGCObject
-#endif  // #if WITH_EDITOR
-	{
-	public:
-		CHAOSCLOTH_API explicit FClothVisualization(const ::Chaos::FClothingSimulationSolver* InSolver = nullptr);
-		CHAOSCLOTH_API virtual ~FClothVisualization() override;
-#if WITH_EDITOR
-	protected:
-		//~ Begin FGCObject interface
-		UE_DEPRECATED(5.5, "The FGCObject inheritance is no longer needed.")
-		virtual void AddReferencedObjects(FReferenceCollector& /*Collector*/) override {}
-		UE_DEPRECATED(5.5, "The FGCObject inheritance is no longer needed.")
-		virtual FString GetReferencerName() const override { return TEXT("Chaos::FVisualization"); }
-		//~ End FGCObject interface
-#endif  // #if WITH_EDITOR
- 	};
 } // End namespace Chaos

@@ -1038,12 +1038,16 @@ struct FRigVMInstruction
 {
 	GENERATED_USTRUCT_BODY()
 
-	FRigVMInstruction(ERigVMOpCode InOpCode = ERigVMOpCode::Invalid, int32 InByteCodeIndex = INDEX_NONE, uint8 InOperandAlignment = 0)
-		: ByteCodeIndex(InByteCodeIndex)
+	FRigVMInstruction(ERigVMOpCode InOpCode = ERigVMOpCode::Invalid, int32 InIndex = INDEX_NONE, int32 InByteCodeIndex = INDEX_NONE, uint8 InOperandAlignment = 0)
+		: Index(InIndex)
+		, ByteCodeIndex(InByteCodeIndex)
 		, OpCode(InOpCode)
 		, OperandAlignment(InOperandAlignment)
 	{
 	}
+
+	UPROPERTY()
+	int32 Index;
 
 	UPROPERTY()
 	int32 ByteCodeIndex;
@@ -1316,8 +1320,16 @@ public:
 	// returns the byte index of the first operand for this instructions
 	UE_API int32 GetFirstOperandByteIndex(const FRigVMInstruction& InInstruction) const;
 
-	// returns all of the operands for a given instruction
+	// returns all instructions for a given operand
 	UE_API TArray<int32> GetInstructionsForOperand(const FRigVMOperand& InOperand) const;
+
+#if WITH_EDITOR
+	// returns all instructions for a given input operand
+	UE_API TArray<int32> GetInstructionsForInputOperand(const FRigVMOperand& InOperand) const;
+
+	// returns all instructions for a given output operand 
+	UE_API TArray<int32> GetInstructionsForOutputOperand(const FRigVMOperand& InOperand) const;
+#endif
 
 	// returns true if the operator in question is used by multiple instructions
 	bool IsOperandShared(const FRigVMOperand& InOperand) const { return GetInstructionsForOperand(InOperand).Num() > 1; }
@@ -1426,7 +1438,7 @@ public:
 		return FRigVMOperandArray();
 	}
 
-	UE_API void SetOperandsForInstruction(int32 InInstructionIndex, const FRigVMOperandArray& InputOperands, const FRigVMOperandArray& OutputOperands);
+	UE_API void SetOperandsForInstruction(const FRigVMInstruction& InInstruction, const FRigVMOperandArray& InputOperands, const FRigVMOperandArray& OutputOperands);
 
 #endif
 
@@ -1550,6 +1562,7 @@ private:
 	friend class FRigVMInvokeEntryTest;
 	friend class URigVM;
 	friend struct FRigVMCodeGenerator;
+	friend struct FRigVMGraphFunctionData;
 };
 
 #undef UE_API

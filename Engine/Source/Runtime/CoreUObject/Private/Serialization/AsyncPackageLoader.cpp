@@ -4,7 +4,6 @@
 #include "HAL/IConsoleManager.h"
 #include "Serialization/AsyncLoadingThread.h"
 #include "Serialization/AsyncLoading2.h"
-#include "Serialization/EditorPackageLoader.h"
 #include "Serialization/TransactionallySafeAsyncLoading.h"
 #include "UObject/GCObject.h"
 #include "UObject/LinkerLoad.h"
@@ -53,7 +52,7 @@ public:
 		RecordedEvents.Reserve(16388);
 	}
 
-	void NotifyRegistrationEvent(const TCHAR* PackageName, const TCHAR* Name, ENotifyRegistrationType NotifyRegistrationType, ENotifyRegistrationPhase NotifyRegistrationPhase, UObject* (*RegisterFunc)(), bool bDynamic, UObject* FinishedObject)
+	void NotifyRegistrationEvent(FName PackageName, FName Name, ENotifyRegistrationType NotifyRegistrationType, ENotifyRegistrationPhase NotifyRegistrationPhase, UObject* (*RegisterFunc)(), bool bDynamic, UObject* FinishedObject)
 	{
 		RecordedEvents.Add({ PackageName, Name, NotifyRegistrationType, NotifyRegistrationPhase, RegisterFunc, FinishedObject, bDynamic });
 	}
@@ -63,7 +62,7 @@ public:
 		UE_LOG(LogStreaming, Log, TEXT("NotifyRegistrationEvent: Replay %d entries"), RecordedEvents.Num());
 		for (const FRecordedEvent& Event : RecordedEvents)
 		{
-			PackageLoader.NotifyRegistrationEvent(*Event.PackageName, *Event.Name, Event.NotifyRegistrationType, Event.NotifyRegistrationPhase, Event.RegisterFunc, Event.bDynamic, Event.FinishedObject);
+			PackageLoader.NotifyRegistrationEvent(Event.PackageName, Event.Name, Event.NotifyRegistrationType, Event.NotifyRegistrationPhase, Event.RegisterFunc, Event.bDynamic, Event.FinishedObject);
 		}
 		RecordedEvents.Empty();
 	}
@@ -71,8 +70,8 @@ public:
 private:
 	struct FRecordedEvent
 	{
-		FString PackageName;
-		FString Name;
+		FName PackageName;
+		FName Name;
 		ENotifyRegistrationType NotifyRegistrationType;
 		ENotifyRegistrationPhase NotifyRegistrationPhase;
 		UObject* (*RegisterFunc)();
@@ -247,17 +246,10 @@ void InitAsyncThread()
 		{
 			GPackageLoader.Reset(MakeAsyncPackageLoader2(IoDispatcher));
 		}
-#if WITH_EDITOR
-		else if (bHasScriptObjectsChunk || bHasUseIoStoreParamInEditor)
-		{
-			GPackageLoader = MakeEditorPackageLoader(IoDispatcher);
-		}
-#else
 		else if (bHasScriptObjectsChunk)
 		{
 			GPackageLoader.Reset(MakeAsyncPackageLoader2(IoDispatcher));
 		}
-#endif
 	}
 	if (!GPackageLoader.IsValid())
 	{
@@ -750,7 +742,7 @@ float GetAsyncLoadPercentage(const FName& PackageName)
 	return GetAsyncPackageLoader().GetAsyncLoadPercentage(PackageName);
 }
 
-void NotifyRegistrationEvent(const TCHAR* PackageName, const TCHAR* Name, ENotifyRegistrationType NotifyRegistrationType, ENotifyRegistrationPhase NotifyRegistrationPhase, UObject *(*InRegister)(), bool InbDynamic, UObject* FinishedObject)
+void NotifyRegistrationEvent(FName PackageName, FName Name, ENotifyRegistrationType NotifyRegistrationType, ENotifyRegistrationPhase NotifyRegistrationPhase, UObject *(*InRegister)(), bool InbDynamic, UObject* FinishedObject)
 {
 	LLM_SCOPE(ELLMTag::AsyncLoading);
 

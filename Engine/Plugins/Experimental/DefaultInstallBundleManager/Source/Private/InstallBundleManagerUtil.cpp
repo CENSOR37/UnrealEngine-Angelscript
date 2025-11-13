@@ -38,7 +38,10 @@ namespace InstallBundleManagerUtil
 #if WITH_PLATFORM_INSTALL_BUNDLE_SOURCE
 		if (Type.GetName() == TEXTVIEW("Platform"))
 		{
-			return MakePlatformBundleSource();
+			if (TSharedPtr<IInstallBundleSource> PlatformSource = MakePlatformBundleSource())
+			{
+				return PlatformSource;
+			}
 		}
 #endif // WITH_PLATFORM_INSTALL_BUNDLE_SOURCE
 
@@ -186,10 +189,13 @@ namespace InstallBundleManagerUtil
 		}
 	}
 
-	void LogBundleRequestStats(const TCHAR* BundleName, const InstallBundleUtil::FContentRequestStats& RequestStats, ELogVerbosity::Type LogVerbosityOverride)
+	void LogBundleRequestStats(const InstallBundleUtil::FContentRequestStatsKey& Key, const InstallBundleUtil::FContentRequestStats& RequestStats, ELogVerbosity::Type LogVerbosityOverride)
 	{
+		FNameBuilder BundleNameBuilder(Key.GetBundleName());
+		const TCHAR* BundleName = *BundleNameBuilder;
+
 		LOG_INSTALL_BUNDLE_MAN_OVERRIDE(LogVerbosityOverride, Display, TEXT("------------------------------------------------------"));
-		LOG_INSTALL_BUNDLE_MAN_OVERRIDE(LogVerbosityOverride, Display, TEXT("Bundle Request Stats - %s"), BundleName);
+		LOG_INSTALL_BUNDLE_MAN_OVERRIDE(LogVerbosityOverride, Display, TEXT("Bundle Request Stats - %s (%p)"), BundleName, Key.GetCookie());
 		LOG_INSTALL_BUNDLE_MAN_OVERRIDE(LogVerbosityOverride, Display, TEXT("Total Time %f"), RequestStats.GetElapsedTime());
 
 		if (ensureAlways(!RequestStats.bOpen))
@@ -212,7 +218,7 @@ namespace InstallBundleManagerUtil
 			LOG_INSTALL_BUNDLE_MAN_OVERRIDE(LogVerbosityOverride, Display, TEXT("Bundle Request %s did not finish"), BundleName);
 		}
 
-		LOG_INSTALL_BUNDLE_MAN_OVERRIDE(LogVerbosityOverride, Display, TEXT("End Bundle Request Stats - %s"), BundleName);
+		LOG_INSTALL_BUNDLE_MAN_OVERRIDE(LogVerbosityOverride, Display, TEXT("End Bundle Request Stats - %s (%p)"), BundleName, Key.GetCookie());
 		LOG_INSTALL_BUNDLE_MAN_OVERRIDE(LogVerbosityOverride, Display, TEXT("------------------------------------------------------"));
 	}
 
@@ -311,8 +317,8 @@ namespace InstallBundleManagerUtil
 	{
 		FSessionAnalyticsData& FoundData = SessionAnalyticsDataMap.FindOrAdd(SessionName);
 		FoundData.bRequiresDownload = ContentState.ContentSize.DownloadSize > 0;
-		FoundData.bRequiresInstall = ContentState.ContentSize.SpaceRequiredForInstall > 0;
-		
+		FoundData.bRequiresInstall = ContentState.ContentSize.SpaceRequiredForInstall + ContentState.ContentSize.SpaceRequiredForInstallOtherDirs> 0;
+
 		//Reset so that it can react to the above values being changed
 		FoundData.ResetShouldSendBGAnalytics();
 	}
@@ -734,6 +740,23 @@ namespace InstallBundleManagerAnalytics
 			TEXT("BundleName"), BundleName));
 	}
 
+	void FireEvent_BundleRequestStartedDetailed(IAnalyticsProviderET* AnalyticsProvider,
+		const FString& BundleName,
+		const FString& PreviousManifest, const FString& CurrentManifest,
+		const FString& CurrentVersion)
+	{
+		if (AnalyticsProvider == nullptr || InstallBundleUtil::FInstallBundleSuppressAnalytics::IsEnabled())
+		{
+			return;
+		}
+
+		AnalyticsProvider->RecordEvent(TEXT("InstallBundleManager.BundleRequestStartedDetailed"), MakeAnalyticsEventAttributeArray(
+			TEXT("BundleName"), BundleName,
+			TEXT("PreviousManifest"), PreviousManifest,
+			TEXT("CurrentManifest"), CurrentManifest,
+			TEXT("CurrentVersion"), CurrentVersion));
+	}
+
 	void FireEvent_BundleRequestComplete(IAnalyticsProviderET* AnalyticsProvider, 
 		const FString& BundleName, 
 		bool bDidInstall, 
@@ -759,6 +782,66 @@ namespace InstallBundleManagerAnalytics
 		}
 
 		AnalyticsProvider->RecordEvent(TEXT("InstallBundleManager.BundleRequestComplete"), MoveTemp(Attributes));
+	}
+
+	void FireEvent_BundleRequestCompleteDetailed(IAnalyticsProviderET* AnalyticsProvider, 
+		const FString& BundleName, 
+		bool bDidInstall, 
+		const FString& Result, 
+		const InstallBundleUtil::FContentRequestStats& TimingStats,
+		const FBundleRequestCompleteInfo& RequestCompleteInfo,
+		const TArray<FInstallBundleChunkDownloadInfo>* ChunkDownloadInfos)
+	{
+		if (AnalyticsProvider == nullptr || InstallBundleUtil::FInstallBundleSuppressAnalytics::IsEnabled())
+		{
+			return;
+		}
+
+		TArray<FAnalyticsEventAttribute> Attributes = MakeAnalyticsEventAttributeArray(
+			TEXT("BundleName"), BundleName,
+			TEXT("DidInstall"), bDidInstall,
+			TEXT("Result"), Result,
+			TEXT("Total_Time"), TimingStats.GetElapsedTime());
+
+		Attributes.Reserve(Attributes.Num() + TimingStats.StateStats.Num());
+
+		for (const TPair<FString, InstallBundleUtil::FContentRequestStateStats>& Pair : TimingStats.StateStats)
+		{
+			Attributes.Add(FAnalyticsEventAttribute(Pair.Key + TEXT("_Time"), Pair.Value.GetElapsedTime()));
+		}
+		
+		Attributes.Add(FAnalyticsEventAttribute(TEXT("PreviousManfest"), RequestCompleteInfo.PreviousManifest));
+		Attributes.Add(FAnalyticsEventAttribute(TEXT("CurrentManifest"), RequestCompleteInfo.CurrentManifest));
+		Attributes.Add(FAnalyticsEventAttribute(TEXT("PreviousVersion"), RequestCompleteInfo.OldManifestVersion));
+		Attributes.Add(FAnalyticsEventAttribute(TEXT("CurrentVersion"), RequestCompleteInfo.InstallManifestVersion));
+		Attributes.Add(FAnalyticsEventAttribute(TEXT("PreviousVersionTimeStamp"), RequestCompleteInfo.OldVersionTimeStamp));
+		Attributes.Add(FAnalyticsEventAttribute(TEXT("TotalDownloadedBytes"), RequestCompleteInfo.TotalDownloadedBytes));
+		Attributes.Add(FAnalyticsEventAttribute(TEXT("EstimatedFullDownloadBytes"), RequestCompleteInfo.EstimatedFullDownloadBytes));
+		Attributes.Add(FAnalyticsEventAttribute(TEXT("BPTErrorCode"), RequestCompleteInfo.BPTErrorCode));
+		
+		FString ChunckDonwloadInfoString;
+		FInstallBundleManagerUtilJsonWriter JsonWriter(&ChunckDonwloadInfoString);
+		JsonWriter.WriteArrayStart();
+		if (ChunkDownloadInfos)
+		{
+			for (const auto& ChunkInfo : *ChunkDownloadInfos)
+			{
+				JsonWriter.WriteObjectStart();
+
+				JsonWriter.WriteValue(TEXT("ChunkName"), ChunkInfo.ChunkName);
+				JsonWriter.WriteValue(TEXT("ChunkFileSize"), ChunkInfo.ChunkFileSize);
+				JsonWriter.WriteValue(TEXT("ChunkDownloadDuration"), ChunkInfo.ChunkDownloadDuration);
+				JsonWriter.WriteValue(TEXT("FetchStartTimeUTC"), ChunkInfo.FetchStartTimeUTC.ToUnixTimestampDecimal());
+				JsonWriter.WriteValue(TEXT("FetchEndTimeUTC"), ChunkInfo.FetchEndTimeUTC.ToUnixTimestampDecimal());
+
+				JsonWriter.WriteObjectEnd();
+			}
+		}
+		JsonWriter.WriteArrayEnd();
+		JsonWriter.Close();
+		Attributes.Add(FAnalyticsEventAttribute(TEXT("ChunkDownloadCompleteInfos"), FJsonFragment(MoveTemp(ChunckDonwloadInfoString))));
+
+		AnalyticsProvider->RecordEvent(TEXT("InstallBundleManager.BundleRequestCompleteDetailed"), MoveTemp(Attributes));
 	}
 
 	void FireEvent_BundleReleaseRequestStarted(IAnalyticsProviderET* AnalyticsProvider, 

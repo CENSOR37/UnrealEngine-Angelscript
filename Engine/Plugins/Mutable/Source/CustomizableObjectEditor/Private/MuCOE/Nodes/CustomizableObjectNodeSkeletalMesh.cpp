@@ -4,6 +4,7 @@
 
 #include "Engine/SkeletalMesh.h"
 #include "AssetThumbnail.h"
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "ISinglePropertyView.h"
 #include "Modules/ModuleManager.h"
 #include "MuCO/CustomizableObjectCustomVersion.h"
@@ -19,6 +20,8 @@
 #include "MuCOE/UnrealEditorPortabilityHelpers.h"
 #include "Widgets/Input/SCheckBox.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeSkeletalMesh)
+
 class UCustomizableObjectNodeRemapPinsByName;
 class UObject;
 struct FSlateBrush;
@@ -33,11 +36,11 @@ static const TCHAR* SKELETAL_MESH_PIN_NAME = TEXT("Skeletal Mesh");
 
 void UCustomizableObjectNodeSkeletalMesh::LoadObjects()
 {
-	if (SkeletalMesh)
+	if (USkeletalMesh* LoadedMesh = UE::Mutable::Private::LoadObject(SkeletalMesh))
 	{
-		ConditionalPostLoadReference(*SkeletalMesh);
+		ConditionalPostLoadReference(*LoadedMesh);
 
-		for (const FSkeletalMaterial& SkeletalMaterial : SkeletalMesh->GetMaterials())
+		for (const FSkeletalMaterial& SkeletalMaterial : LoadedMesh->GetMaterials())
 		{
 			if (UMaterialInterface* Material = SkeletalMaterial.MaterialInterface)
 			{
@@ -71,9 +74,9 @@ void UCustomizableObjectNodeSkeletalMesh::AllocateDefaultPins(UCustomizableObjec
 	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
 
 	// Force the loading of the skeletal mesh so we can later access the internal WeakObjectPtr (may be null if no SKM is set)
-	MutablePrivate::LoadObject(SkeletalMesh);
+	USkeletalMesh* LoadedMesh = UE::Mutable::Private::LoadObject(SkeletalMesh);
 	
-	if (!SkeletalMesh)
+	if (!LoadedMesh)
 	{
 		UCustomizableObjectNodeSkeletalMeshPinDataMesh* PinData = NewObject<UCustomizableObjectNodeSkeletalMeshPinDataMesh>(this);
 		PinData->Init(-1, -1, -1);
@@ -86,9 +89,9 @@ void UCustomizableObjectNodeSkeletalMesh::AllocateDefaultPins(UCustomizableObjec
 		DefaultPin = {};
 	}
 	
-	if (const FSkeletalMeshModel* ImportedModel = SkeletalMesh->GetImportedModel())
+	if (const FSkeletalMeshModel* ImportedModel = LoadedMesh->GetImportedModel())
 	{
-		const int32 NumLODs = SkeletalMesh->GetLODNum();
+		const int32 NumLODs = LoadedMesh->GetLODNum();
 		for (int32 LODIndex = 0; LODIndex < NumLODs; ++LODIndex)
 		{
 			const int32 NumSections = ImportedModel->LODModels[LODIndex].Sections.Num();
@@ -141,7 +144,7 @@ void UCustomizableObjectNodeSkeletalMesh::AllocateDefaultPins(UCustomizableObjec
 						const FString ImageNameStr = *ImageInfo.Name.ToString();
 						const FString TexturePinName = FString::Printf(TEXT("LOD %i - Section %i - Texture Parameter %s"), LODIndex, SectionIndex, *ImageNameStr);
 						
-						UEdGraphPin* Pin = CustomCreatePin(EGPD_Output, Schema->PC_Image, FName(*TexturePinName), PinData);
+						UEdGraphPin* Pin = CustomCreatePin(EGPD_Output, Schema->PC_Texture, FName(*TexturePinName), PinData);
 						Pin->PinFriendlyName = FText::FromString(FString::Printf(TEXT("LOD %i - %s - %s"), LODIndex, *Section, *ImageNameStr));
 						Pin->bHidden = true;
 					}
@@ -166,10 +169,10 @@ bool UCustomizableObjectNodeSkeletalMesh::HasPinViewer() const
 
 FText UCustomizableObjectNodeSkeletalMesh::GetNodeTitle(ENodeTitleType::Type TitleType) const
 {
-	if (SkeletalMesh)
+	if (!SkeletalMesh.IsNull())
 	{
 		FFormatNamedArguments Args;
-		Args.Add(TEXT("MeshName"), FText::FromString(SkeletalMesh->GetName()));
+		Args.Add(TEXT("MeshName"), FText::FromString(SkeletalMesh.GetAssetName()));
 
 		return FText::Format(LOCTEXT("SkeletalMesh_Title", "{MeshName}\nSkeletal Mesh"), Args);
 	}
@@ -182,8 +185,7 @@ FText UCustomizableObjectNodeSkeletalMesh::GetNodeTitle(ENodeTitleType::Type Tit
 
 FLinearColor UCustomizableObjectNodeSkeletalMesh::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Mesh);
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(UEdGraphSchema_CustomizableObject::PC_Mesh);
 }
 
 
@@ -231,7 +233,7 @@ TArray<UCustomizableObjectLayout*> UCustomizableObjectNodeSkeletalMesh::GetLayou
 }
 
 
-TSoftObjectPtr<UObject> UCustomizableObjectNodeSkeletalMesh::GetMesh() const
+TSoftObjectPtr<UStreamableRenderAsset> UCustomizableObjectNodeSkeletalMesh::GetMesh() const
 {
 	return SkeletalMesh;
 }
@@ -255,28 +257,18 @@ UEdGraphPin* UCustomizableObjectNodeSkeletalMesh::GetMeshPin(const int32 LODInde
 }
 
 
-void UCustomizableObjectNodeSkeletalMesh::GetPinSection(const UEdGraphPin& Pin, int32& OutLODIndex, int32& OutSectionIndex, int32& OutLayoutIndex) const
+void UCustomizableObjectNodeSkeletalMesh::GetPinSection(const UEdGraphPin& Pin, int32& OutLODIndex, int32& OutSectionIndex) const
 {
 	if (const UCustomizableObjectNodeSkeletalMeshPinDataSection* PinData = Cast<UCustomizableObjectNodeSkeletalMeshPinDataSection>(GetPinData(Pin)))
 	{
 		OutLODIndex = PinData->GetLODIndex();
 		OutSectionIndex = PinData->GetSectionIndex();
-
-		if (const UCustomizableObjectNodeSkeletalMeshPinDataLayout* LayoutPinData = Cast<UCustomizableObjectNodeSkeletalMeshPinDataLayout>(GetPinData(Pin)))
-		{
-			OutLayoutIndex = LayoutPinData->GetUVIndex();
-		}
-		else
-		{
-			OutLayoutIndex = -1;
-		}
-		
-		return;
 	}
-	
-	OutLODIndex = -1;
-	OutSectionIndex = -1;
-	OutLayoutIndex = -1;
+	else
+	{
+		OutLODIndex = -1;
+		OutSectionIndex = -1;
+	}
 }
 
 
@@ -295,8 +287,7 @@ FSkeletalMaterial* UCustomizableObjectNodeSkeletalMesh::GetSkeletalMaterialFor(c
 {
 	int32 LODIndex;
 	int32 SectionIndex;
-	int32 LayoutIndex;
-	GetPinSection(Pin, LODIndex, SectionIndex, LayoutIndex);
+	GetPinSection(Pin, LODIndex, SectionIndex);
 
 	return GetSkeletalMaterialFor(LODIndex, SectionIndex);
 }
@@ -306,8 +297,7 @@ int32 UCustomizableObjectNodeSkeletalMesh::GetSkeletalMaterialIndexFor(const UEd
 {
 	int32 LODIndex;
 	int32 SectionIndex;
-	int32 LayoutIndex;
-	GetPinSection(Pin, LODIndex, SectionIndex, LayoutIndex);
+	GetPinSection(Pin, LODIndex, SectionIndex);
 
 	return GetSkeletalMaterialIndexFor(LODIndex, SectionIndex);
 }
@@ -316,8 +306,7 @@ const FSkelMeshSection* UCustomizableObjectNodeSkeletalMesh::GetSkeletalMeshSect
 {
 	int32 LODIndex;
 	int32 SectionIndex;
-	int32 LayoutIndex;
-	GetPinSection(Pin, LODIndex, SectionIndex, LayoutIndex);
+	GetPinSection(Pin, LODIndex, SectionIndex);
 	
 	return GetSkeletalMeshSectionFor(LODIndex, SectionIndex);
 }
@@ -325,12 +314,7 @@ const FSkelMeshSection* UCustomizableObjectNodeSkeletalMesh::GetSkeletalMeshSect
 bool UCustomizableObjectNodeSkeletalMesh::IsPinRelevant(const UEdGraphPin* Pin) const
 {
 	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-
-	if (Pin->Direction == EEdGraphPinDirection::EGPD_Output)
-	{
-		return Pin->PinType.PinCategory == Schema->PC_Layout;
-	}
-
+	
 	if (Pin->Direction == EEdGraphPinDirection::EGPD_Input)
 	{	
 		return Pin->PinType.PinCategory == Schema->PC_Mesh;
@@ -344,7 +328,7 @@ bool UCustomizableObjectNodeSkeletalMesh::IsNodeOutDatedAndNeedsRefresh()
 {
 	const bool bOutdated = [&]()
 	{
-		if (!SkeletalMesh)
+		if (!SkeletalMesh) // TODO UE-312665: SkeletalMesh->IsNull();
 		{
 			return false;
 		}
@@ -706,46 +690,6 @@ TSharedPtr<SGraphNode> UCustomizableObjectNodeSkeletalMesh::CreateVisualWidget()
 }
 
 
-bool UCustomizableObjectNodeSkeletalMesh::CheckIsValidLayout(const UEdGraphPin* InPin, int32& LayoutIndex, FString& MaterialName)
-{
-	const UEdGraphPin* ConnectedPin = FollowOutputPin(*InPin);
-	if (!ConnectedPin)
-	{
-		return true;
-	}
-
-	int32 LODIndex;
-	int32 SectionIndex;
-	GetPinSection(*ConnectedPin, LODIndex, SectionIndex, LayoutIndex);
-
-	if (const UMaterialInterface* MaterialInterface = GetMaterialInterfaceFor(LODIndex, SectionIndex))
-	{
-		MaterialName = MaterialInterface->GetName();
-	}
-	
-	if (LayoutIndex == 0)
-	{
-		return true;
-	}
-	
-	TBitArray VisitedLayouts(false, LayoutIndex);
-	
-	for (const UEdGraphPin* Pin : GetAllNonOrphanPins())
-	{
-		if (const UCustomizableObjectNodeSkeletalMeshPinDataLayout* PinData = Cast<UCustomizableObjectNodeSkeletalMeshPinDataLayout>(GetPinData(*Pin)))
-		{
-			if (PinData->GetLODIndex() == LODIndex &&
-				PinData->GetSectionIndex() == SectionIndex &&
-				PinData->GetUVIndex() < LayoutIndex)
-			{
-				VisitedLayouts[PinData->GetUVIndex()] = true;
-			}
-		}
-	}
-
-	return !VisitedLayouts.Contains(false);
-}
-
 UMaterialInterface* UCustomizableObjectNodeSkeletalMesh::GetMaterialInterfaceFor(const int32 LODIndex, const int32 SectionIndex) const
 {
 	if (FSkeletalMaterial* SkeletalMaterial = GetSkeletalMaterialFor(LODIndex, SectionIndex))
@@ -759,15 +703,22 @@ UMaterialInterface* UCustomizableObjectNodeSkeletalMesh::GetMaterialInterfaceFor
 
 FSkeletalMaterial* UCustomizableObjectNodeSkeletalMesh::GetSkeletalMaterialFor(const int32 LODIndex, const int32 SectionIndex) const
 {
-	if (!SkeletalMesh)
+	if (SkeletalMesh.IsNull())
+	{
+		return nullptr;
+	}
+
+	// TODO UE-312665: Cache data and remove sync load
+	USkeletalMesh* LoadedMesh = UE::Mutable::Private::LoadObject(SkeletalMesh);
+	if (!LoadedMesh)
 	{
 		return nullptr;
 	}
 
 	const int32 SkeletalMeshMaterialIndex = GetSkeletalMaterialIndexFor(LODIndex, SectionIndex);
-	if (SkeletalMesh->GetMaterials().IsValidIndex(SkeletalMeshMaterialIndex))
+	if (LoadedMesh->GetMaterials().IsValidIndex(SkeletalMeshMaterialIndex))
 	{
-		return &SkeletalMesh->GetMaterials()[SkeletalMeshMaterialIndex];
+		return &LoadedMesh->GetMaterials()[SkeletalMeshMaterialIndex];
 	}
 	
 	return nullptr;
@@ -775,12 +726,19 @@ FSkeletalMaterial* UCustomizableObjectNodeSkeletalMesh::GetSkeletalMaterialFor(c
 
 const FSkelMeshSection* UCustomizableObjectNodeSkeletalMesh::GetSkeletalMeshSectionFor(const int32 LODIndex, const int32 SectionIndex) const
 {	
-	if (!SkeletalMesh)
+	if (SkeletalMesh.IsNull())
 	{
 		return nullptr;
 	}
 	
-	const FSkeletalMeshModel* ImportedModel = SkeletalMesh->GetImportedModel();
+	// TODO UE-312665: Cache data and remove sync load
+	USkeletalMesh* LoadedMesh = UE::Mutable::Private::LoadObject(SkeletalMesh);
+	if (!LoadedMesh)
+	{
+		return nullptr;
+	}
+
+	const FSkeletalMeshModel* ImportedModel = LoadedMesh->GetImportedModel();
 	if (!ImportedModel)
 	{
 		return nullptr;
@@ -802,7 +760,14 @@ const FSkelMeshSection* UCustomizableObjectNodeSkeletalMesh::GetSkeletalMeshSect
 
 int32 UCustomizableObjectNodeSkeletalMesh::GetSkeletalMaterialIndexFor(const int32 LODIndex, const int32 SectionIndex) const
 {
-	if (!SkeletalMesh)
+	if (SkeletalMesh.IsNull())
+	{
+		return INDEX_NONE;
+	}
+
+	// TODO UE-312665: Cache data and remove sync load
+	USkeletalMesh* LoadedMesh = UE::Mutable::Private::LoadObject(SkeletalMesh);
+	if (!LoadedMesh)
 	{
 		return INDEX_NONE;
 	}
@@ -811,7 +776,7 @@ int32 UCustomizableObjectNodeSkeletalMesh::GetSkeletalMaterialIndexFor(const int
 	int32 SkeletalMeshMaterialIndex = INDEX_NONE;
 
 	// Check if we have lod info map to get the correct material index
-	if (const FSkeletalMeshLODInfo* LodInfo = SkeletalMesh->GetLODInfo(LODIndex))
+	if (const FSkeletalMeshLODInfo* LodInfo = LoadedMesh->GetLODInfo(LODIndex))
 	{
 		if (LodInfo->LODMaterialMap.IsValidIndex(SectionIndex))
 		{
@@ -822,7 +787,7 @@ int32 UCustomizableObjectNodeSkeletalMesh::GetSkeletalMaterialIndexFor(const int
 	// Only deduce index when the explicit mapping is not found or there is no remap
 	if (SkeletalMeshMaterialIndex == INDEX_NONE)
 	{
-		FSkeletalMeshModel* ImportedModel = SkeletalMesh->GetImportedModel();
+		FSkeletalMeshModel* ImportedModel = LoadedMesh->GetImportedModel();
 		if (ImportedModel && ImportedModel->LODModels.IsValidIndex(LODIndex) && ImportedModel->LODModels[LODIndex].Sections.IsValidIndex(SectionIndex))
 		{
 			SkeletalMeshMaterialIndex = ImportedModel->LODModels[LODIndex].Sections[SectionIndex].MaterialIndex;
@@ -846,8 +811,12 @@ void SGraphNodeSkeletalMesh::Construct(const FArguments& InArgs, UEdGraphNode* I
 
 	// Thumbnail
 	AssetThumbnailPool = MakeShareable(new FAssetThumbnailPool(32));
-	USkeletalMesh* SkeletalMesh = MutablePrivate::LoadObject(NodeSkeletalMesh->SkeletalMesh);
-	AssetThumbnail = MakeShareable(new FAssetThumbnail(SkeletalMesh, ThumbnailSize, ThumbnailSize, AssetThumbnailPool));
+
+	const FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(AssetRegistryConstants::ModuleName);
+
+	FAssetData AssetData;
+	AssetRegistryModule.TryGetAssetByObjectPath(NodeSkeletalMesh->SkeletalMesh.ToSoftObjectPath(), AssetData);
+	AssetThumbnail = MakeShareable(new FAssetThumbnail(AssetData, ThumbnailSize, ThumbnailSize, AssetThumbnailPool));
 
 	// Selector
 	FPropertyEditorModule& PropPlugin = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");

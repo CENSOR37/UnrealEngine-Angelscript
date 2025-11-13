@@ -529,20 +529,26 @@ protected:
 	struct FMovieSceneUpdateArgs
 	{
 		bool bHasJumped = false;
+		bool bHasLooped = false;
 		bool bIsAsync = false;
 	};
 
-	MOVIESCENE_API void UpdateMovieSceneInstance(FMovieSceneEvaluationRange InRange, EMovieScenePlayerStatus::Type PlayerStatus, bool bHasJumped = false);
+	MOVIESCENE_API void UpdateMovieSceneInstance(FMovieSceneEvaluationRange InRange, EMovieScenePlayerStatus::Type PlayerStatus, bool bHasJumped = false, bool bHasLooped = false);
 	MOVIESCENE_API virtual void UpdateMovieSceneInstance(FMovieSceneEvaluationRange InRange, EMovieScenePlayerStatus::Type PlayerStatus, const FMovieSceneUpdateArgs& Args);
 
 	MOVIESCENE_API void UpdateTimeCursorPosition(FFrameTime NewPosition, EUpdatePositionMethod Method, bool bHasJumpedOverride = false);
 	MOVIESCENE_API bool ShouldStopOrLoop(FFrameTime NewPosition) const;
 	/** 
 	* If the current sequence should pause (due to NewPosition overshooting a previously set ShouldPause) 
-	* then a range of time that should be evaluated to reach there will be returned. If we should not pause
-	* then the TOptional will be unset.
+	* then a range of time that should be evaluated to reach there will be returned, in tick resolution.
+	* If we should not pause then the TOptional will be unset.
 	* */
 	MOVIESCENE_API TOptional<TRange<FFrameTime>> GetPauseRange(const FFrameTime& NewPosition) const;
+	/**
+	 * Same as GetPauseRange but returns the next time to update to (the upper or lower bound value of
+	 * the range returned by GetPauseRange, depending on the playback direction), in tick resolution.
+	 */
+	MOVIESCENE_API TOptional<FFrameTime> GetPauseTimeForNewPosition(const FFrameTime& NewPosition) const;
 
 	MOVIESCENE_API UWorld* GetPlaybackWorld() const;
 
@@ -583,9 +589,7 @@ protected:
 	MOVIESCENE_API virtual bool CallRemoteFunction(UFunction* Function, void* Parameters, FOutParmRec* OutParms, FFrame* Stack) override;
 	MOVIESCENE_API virtual void PostNetReceive() override;
 	MOVIESCENE_API virtual void BeginDestroy() override;
-#if UE_WITH_IRIS
 	MOVIESCENE_API virtual void RegisterReplicationFragments(UE::Net::FFragmentRegistrationContext& Context, UE::Net::EFragmentRegistrationFlags RegistrationFlags) override;
-#endif
 	/*~ End UObject interface */
 
 	//~ Begin IMovieSceneSequenceTickManagerClient interface
@@ -671,8 +675,12 @@ protected:
 	/** Set to true to invoke OnStartedPlaying on first update tick for started playing */
 	uint32 bPendingOnStartedPlaying : 1;
 
-	/** set to true when Time Controller has been told to PrepareToPlay but has not yet become IsReadyToPlay */
-	uint32 bIsTimeControllerReadyToPlay : 1;
+	enum class ETimeControllerState
+	{
+		ReadyToPlay,
+		PreparingToPlay
+	};
+	ETimeControllerState TimeControllerState;
 
 	/** Set to true when the player is currently in the main level update */
 	uint32 bIsAsyncUpdate : 1;

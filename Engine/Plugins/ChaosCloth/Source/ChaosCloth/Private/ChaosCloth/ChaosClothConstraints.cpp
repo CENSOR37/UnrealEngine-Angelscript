@@ -1,5 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #include "ChaosCloth/ChaosClothConstraints.h"
+#include "ChaosCloth/ChaosClothingAccessoryMeshData.h"
+#include "ChaosCloth/ChaosClothingSimulationConfig.h"
 #include "ChaosCloth/ChaosWeightMapTarget.h"
 #include "ChaosCloth/ChaosClothingPatternData.h"
 #include "ChaosCloth/ChaosClothComplexColliders.h"
@@ -787,7 +789,8 @@ void FClothConstraints::AddRules(
 	const int32 MultiResCoarseLODParticleRangeId,
 	const TSharedPtr<Softs::FMultiResConstraints>& FineLODMultiResConstraint,
 	const TArray<const FClothComplexColliders*>& ComplexColliders,
-	const TSharedPtr<const FManagedArrayCollection>& ManagedArrayCollection)
+	const TSharedPtr<const FManagedArrayCollection>& ManagedArrayCollection,
+	const TMap<FName, FClothingAccessoryMeshData>* AccessoryMeshes)
 {
 	// Self collisions
 	CreateSelfCollisionConstraints(ConfigProperties, WeightMaps, VertexSets, FaceSets, FaceIntMaps, TriangleMesh);
@@ -811,7 +814,7 @@ void FClothConstraints::AddRules(
 	CreateMaxDistanceConstraints(ConfigProperties, WeightMaps, MeshScale);
 
 	// Backstop Constraints
-	CreateBackstopConstraints(ConfigProperties, WeightMaps, MeshScale);
+	CreateBackstopConstraints(ConfigProperties, WeightMaps, MeshScale, AccessoryMeshes);
 
 	// Animation Drive Constraints
 	CreateAnimDriveConstraints(ConfigProperties, WeightMaps);
@@ -870,9 +873,7 @@ void FClothConstraints::CreateSelfCollisionConstraints(const Softs::FCollectionP
 	const TMap<FString, const TSet<int32>*>& FaceSets,
 	const TMap<FString, TConstArrayView<int32>>& FaceIntMaps, const FTriangleMesh& TriangleMesh)
 {
-	const bool bUseSelfCollisions = ConfigProperties.GetValue<bool>(TEXT("UseSelfCollisions"));
-
-	if (bUseSelfCollisions)
+	if (Softs::FPBDCollisionSpringConstraints::IsEnabled(ConfigProperties))
 	{
 		SelfCollisionInit = MakeShared<Softs::FPBDTriangleMeshCollisions>(
 			ParticleOffset,
@@ -1355,10 +1356,10 @@ void FClothConstraints::CreateMaxDistanceConstraints(
 	const TMap<FString, TConstArrayView<FRealSingle>>& WeightMaps,
 	Softs::FSolverReal MeshScale)
 {
-	if (ConfigProperties.GetValue("UseLegacyConfig", false))
+	if (ConfigProperties.GetValue(FClothingSimulationConfig::UseLegacyConfigName, false))
 	{
 		FString MaxDistanceString = TEXT("MaxDistance");
-		MaxDistanceString = ConfigProperties.GetStringValue(MaxDistanceString, MaxDistanceString);  // Uses the same string for both the default weight map name and the property name
+		MaxDistanceString = Softs::FPBDSphericalConstraint::GetMaxDistanceString(ConfigProperties, MaxDistanceString);  // Uses the same string for both the default weight map name and the property name
 		const TConstArrayView<FRealSingle> MaxDistances = WeightMaps.FindRef(MaxDistanceString);
 		if (MaxDistances.Num() != NumParticles)
 		{
@@ -1383,14 +1384,15 @@ void FClothConstraints::CreateMaxDistanceConstraints(
 void FClothConstraints::CreateBackstopConstraints(
 	const Softs::FCollectionPropertyConstFacade& ConfigProperties,
 	const TMap<FString, TConstArrayView<FRealSingle>>& WeightMaps,
-	Softs::FSolverReal MeshScale)
+	Softs::FSolverReal MeshScale,
+	const TMap<FName, FClothingAccessoryMeshData>* AccessoryMeshes)
 {
-	if (ConfigProperties.GetValue("UseLegacyConfig", false))
+	if (ConfigProperties.GetValue(FClothingSimulationConfig::UseLegacyConfigName, false))
 	{
 		FString BackstopRadiusString = TEXT("BackstopRadius");
 		FString BackstopDistanceString = TEXT("BackstopDistance");
-		BackstopRadiusString = ConfigProperties.GetStringValue(BackstopRadiusString, BackstopRadiusString);        // Uses the same string for both the default weight map name and the property name
-		BackstopDistanceString = ConfigProperties.GetStringValue(BackstopDistanceString, BackstopDistanceString);  //
+		BackstopRadiusString = Softs::FPBDSphericalBackstopConstraint::GetBackstopRadiusString(ConfigProperties, BackstopRadiusString);        // Uses the same string for both the default weight map name and the property name
+		BackstopDistanceString = Softs::FPBDSphericalBackstopConstraint::GetBackstopDistanceString(ConfigProperties, BackstopDistanceString);  //
 		const TConstArrayView<FRealSingle> BackstopRadiuses = WeightMaps.FindRef(BackstopRadiusString);
 		const TConstArrayView<FRealSingle> BackstopDistances = WeightMaps.FindRef(BackstopDistanceString);
 
@@ -1402,14 +1404,35 @@ void FClothConstraints::CreateBackstopConstraints(
 
 	if (Softs::FPBDSphericalBackstopConstraint::IsEnabled(ConfigProperties))
 	{
+		// Get name of backstop mesh
+		const TArray<Softs::FSolverVec3>* BackstopPositions = AnimationPositions;
+		const TArray<Softs::FSolverVec3>* BackstopNormals = AnimationNormals;
+		bool bUseGlobalIndexation = true;
+
+		if (AccessoryMeshes)
+		{
+			const FName BackstopMeshName = FName(Softs::FPBDSphericalBackstopConstraint::GetBackstopMeshNameString(ConfigProperties, TEXT("")));
+			if (const FClothingAccessoryMeshData* const BackstopMeshData = AccessoryMeshes->Find(BackstopMeshName))
+			{
+				if (BackstopMeshData->GetInterpolatedAnimationPositions().Num() == NumParticles && BackstopMeshData->GetInterpolatedAnimationNormals().Num() == NumParticles)
+				{
+					BackstopPositions = &BackstopMeshData->GetInterpolatedAnimationPositions();
+					BackstopNormals = &BackstopMeshData->GetInterpolatedAnimationNormals();
+					bUseGlobalIndexation = false;
+				}
+			}
+		}
+
+
 		BackstopConstraints = MakeShared<Softs::FPBDSphericalBackstopConstraint>(
 			ParticleOffset,
 			NumParticles,
-			*AnimationPositions,
-			*AnimationNormals,
+			*BackstopPositions,
+			*BackstopNormals,
 			WeightMaps,
 			ConfigProperties,
-			MeshScale);
+			MeshScale,
+			bUseGlobalIndexation);
 
 		++NumConstraintRules;
 	}
@@ -2606,6 +2629,58 @@ void FClothConstraints::Update(
 	if (SkinnedTriangleCollisionsConstraint)
 	{
 		SkinnedTriangleCollisionsConstraint->SetProperties(ConfigProperties, WeightMaps);
+	}
+}
+
+void FClothConstraints::ResetRestLengths(
+	const TConstArrayView<Softs::FSolverVec3>& NewRestLengthPositions,
+	const Softs::FCollectionPropertyConstFacade& ConfigProperties,
+	const TMap<FString, TConstArrayView<FRealSingle>>& WeightMaps
+)
+{
+	if (XStretchBiasConstraints)
+	{ 
+		// TODO. There is no way to create these from the cloth UI
+	}
+	if (XEdgeConstraints)
+	{
+		XEdgeConstraints->ResetRestLengths(NewRestLengthPositions);
+	}
+	if (EdgeConstraints)
+	{
+		EdgeConstraints->ResetRestLengths(NewRestLengthPositions);
+	}
+	if (XAnisoSpringConstraints)
+	{
+		XAnisoSpringConstraints->ResetRestLengths(NewRestLengthPositions);
+	}
+	if (XBendingConstraints)
+	{
+		XBendingConstraints->ResetRestLengths(NewRestLengthPositions);
+	}
+	if (BendingConstraints)
+	{
+		BendingConstraints->ResetRestLengths(NewRestLengthPositions);
+	}
+	if (BendingElementConstraints)
+	{
+		BendingElementConstraints->ResetRestLengths(NewRestLengthPositions, ConfigProperties, WeightMaps);
+	}
+	if (XBendingElementConstraints)
+	{
+		XBendingElementConstraints->ResetRestLengths(NewRestLengthPositions, ConfigProperties, WeightMaps);
+	}
+	if (XAnisoBendingElementConstraints)
+	{
+		XAnisoBendingElementConstraints->ResetRestLengths(NewRestLengthPositions, ConfigProperties, WeightMaps);
+	}
+	if (XAreaConstraints)
+	{
+		XAreaConstraints->ResetRestLengths(NewRestLengthPositions);
+	}
+	if (AreaConstraints)
+	{
+		AreaConstraints->ResetRestLengths(NewRestLengthPositions);
 	}
 }
 }  // End namespace Chaos

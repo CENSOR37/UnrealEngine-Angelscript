@@ -7,6 +7,8 @@
 #include "Misc/StringBuilder.h"
 #include "ShaderCompiler.h"
 #include "ShaderCompilerJobTypes.h"
+#include "ShaderCompiler/ShaderCompilerInternal.h"
+#include "ShaderCompileWorkerUtil.h"
 
 namespace DistributedShaderCompilerVariables
 {
@@ -211,7 +213,7 @@ void FShaderCompileDistributedThreadRunnable_Interface::DispatchShaderCompileJob
 	// Serialize the jobs to the input file
 	GShaderCompilerStats->RegisterJobBatch(JobsToSerialize.Num(), FShaderCompilerStats::EExecutionType::Distributed);
 	FArchive* InputFileAr = IFileManager::Get().CreateFileWriter(*InputFilePath, FILEWRITE_EvenIfReadOnly | FILEWRITE_NoFail);
-	FShaderCompileUtilities::DoWriteTasks(JobsToSerialize, *InputFileAr, &CachedController, CachedController.RequiresRelativePaths());
+	FShaderCompileWorkerUtil::WriteTasks(JobsToSerialize, *InputFileAr);
 	delete InputFileAr;
 
 	// Kick off the job
@@ -524,7 +526,11 @@ int32 FShaderCompileDistributedThreadRunnable_Interface::CompilingLoop()
 				{
 					bOutputFileReadFailed = false;
 					FShaderCompileWorkerDiagnostics WorkerDiagnostics;
-					if (FShaderCompileUtilities::DoReadTaskResults(Task->ShaderJobs, *OutputFileAr, GShaderCompilerDumpWorkerDiagnostics ? &WorkerDiagnostics : nullptr) == FSCWErrorCode::Success)
+					if (FShaderCompileWorkerUtil::ReadTasks(
+						Task->ShaderJobs, 
+						*OutputFileAr, 
+						GShaderCompilerDumpWorkerDiagnostics ? &WorkerDiagnostics : nullptr, 
+						FShaderCompileWorkerUtil::EReadTasksFlags::WillRetry) == FSCWErrorCode::Success)
 					{
 						bCompileJobsSucceeded = true;
 
@@ -546,12 +552,15 @@ int32 FShaderCompileDistributedThreadRunnable_Interface::CompilingLoop()
 				FString JobDiagnostics;
 				for (int32 JobIndex = 0; JobIndex < Task->ShaderJobs.Num(); ++JobIndex)
 				{
-					const FShaderCommonCompileJobPtr& Job = Task->ShaderJobs[JobIndex];
+					FShaderCommonCompileJobPtr& Job = Task->ShaderJobs[JobIndex];
 
 					// Rescheduling jobs after distributed readback failed should be rare, so display all job details with default verbosity
 					JobDiagnostics.Empty();
 					Job->AppendDiagnostics(JobDiagnostics, JobIndex, Task->ShaderJobs.Num());
 					UE_LOG(LogShaderCompilers, Display, TEXT("Executing %s"), *JobDiagnostics);
+
+					// Dumping debug info in case the compile job crashes the cooker
+					FShaderCompileInternalUtilities::DumpDebugInfo(*Job);
 
 					FShaderCompileUtilities::ExecuteShaderCompileJob(*Job);
 				}
@@ -603,6 +612,21 @@ int32 FShaderCompileDistributedThreadRunnable_Interface::CompilingLoop()
 
 	// Return true if there is more work to be done.
 	return Manager->AllJobs.GetNumOutstandingJobs() > 0;
+}
+
+void FShaderCompileDistributedThreadRunnable_Interface::ForEachPendingJob(const FShaderCompileJobCallback& PendingJobCallback) const
+{
+	for (auto Iter = DispatchedTasks.CreateConstIterator(); Iter; ++Iter)
+	{
+		const FDistributedShaderCompilerTask* Task = *Iter;
+		for (const FShaderCommonCompileJobPtr& Job : Task->ShaderJobs)
+		{
+			if (!PendingJobCallback(Job.GetReference()))
+			{
+				return;
+			}
+		}
+	}
 }
 
 const TCHAR* FShaderCompileDistributedThreadRunnable_Interface::GetThreadName() const

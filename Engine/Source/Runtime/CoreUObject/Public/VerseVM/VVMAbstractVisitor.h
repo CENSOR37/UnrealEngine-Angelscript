@@ -49,9 +49,9 @@ struct FAbstractVisitor
 
 	// Canonical visit methods. Visitors should override these for the types they care about.
 
-	COREUOBJECT_API virtual void VisitNonNull(VCell* InCell, const TCHAR* ElementName);
-	COREUOBJECT_API virtual void VisitNonNull(UObject* InObject, const TCHAR* ElementName);
-	COREUOBJECT_API virtual void VisitAuxNonNull(void* InAux, const TCHAR* ElementName);
+	virtual void VisitNonNull(VCell* InCell, const TCHAR* ElementName) = 0;
+	virtual void VisitNonNull(UObject* InObject, const TCHAR* ElementName) = 0;
+	virtual void VisitAuxNonNull(void* InAux, const TCHAR* ElementName) = 0;
 
 	// Convenience methods. These forward to the canonical methods above.
 
@@ -94,9 +94,9 @@ struct FAbstractVisitor
 
 	// Mimic FMarkStackVisitor so VisitReferencesImpl can call these unconditionally.
 
-	bool IsMarked(VCell* InCell, const TCHAR* ElementName) { return true; }
-	void ReportNativeBytes(size_t Bytes) {}
-	void MarkNativeStructAsReachable(VNativeStruct* NativeStruct) {}
+	virtual bool IsMarked(VCell* InCell, const TCHAR* ElementName) = 0;
+	virtual void ReportNativeBytes(size_t Bytes) = 0;
+	virtual void MarkNativeStructAsReachable(VNativeStruct* NativeStruct) = 0;
 
 	// Mimic FStructuredArchiveVisitor so Visit overloads can call these unconditionally.
 

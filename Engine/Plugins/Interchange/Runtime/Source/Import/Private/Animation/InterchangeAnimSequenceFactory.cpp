@@ -8,6 +8,7 @@
 #include "InterchangeAssetImportData.h"
 #include "InterchangeCommonAnimationPayload.h"
 #include "InterchangeCommonPipelineDataFactoryNode.h"
+#include "InterchangeHelper.h"
 #include "InterchangeImportCommon.h"
 #include "InterchangeImportLog.h"
 #include "InterchangeMeshNode.h"
@@ -107,7 +108,7 @@ namespace UE::Interchange::Private
 		for (int32 CurveIndex = 0; CurveIndex < Curves.Num(); ++CurveIndex)
 		{
 			FRichCurve& Curve = Curves[CurveIndex];
-			FName Name = *CurveNames[CurveIndex];
+			FName Name(UE::Interchange::MakeSanitizedName(CurveNames[CurveIndex]));
 
 			if (bDoNotImportCurveWithZero)
 			{
@@ -491,6 +492,7 @@ namespace UE::Interchange::Private
 		AnimSequenceFactoryNode->GetSceneNodeAnimationPayloadKeys(PayloadKeys);
 		
 		const bool bShouldTransact = bIsReimporting;
+		float PreviousSequenceLength = bIsReimporting ? AnimSequence->GetPlayLength() : 0;
 
 		bool bImportBoneTracks = false;
 		AnimSequenceFactoryNode->GetCustomImportBoneTracks(bImportBoneTracks);
@@ -529,6 +531,23 @@ namespace UE::Interchange::Private
 			Controller.SetFrameRate(ResampleFrameRate, bShouldTransact);
 			Controller.SetNumberOfFrames(FrameCount, bShouldTransact);
 
+			if (bIsReimporting && 
+				PreviousSequenceLength > MINIMUM_ANIMATION_LENGTH && 
+				AnimSequence->GetDataModel()->GetNumberOfFloatCurves() > 0)
+			{
+				// The sequence already existed when we began the import. We need to scale the key times for all curves to match the new 
+				// duration before importing over them. This is to catch any user-added curves
+				float ScaleFactor = AnimSequence->GetPlayLength() / PreviousSequenceLength;
+				if (!FMath::IsNearlyEqual(ScaleFactor, 1.f))
+				{
+					for (const FFloatCurve& Curve : AnimSequence->GetDataModel()->GetFloatCurves())
+					{
+						const FAnimationCurveIdentifier CurveId(Curve.GetName(), ERawCurveTrackTypes::RCT_Float);
+						Controller.ScaleCurve(CurveId, 0.f, ScaleFactor, bShouldTransact);
+					}
+				}
+			}
+
 			for (TTuple< const UInterchangeSceneNode*, UE::Interchange::FAnimationPayloadData>& AnimationPayload : BoneTrackData.PreProcessedAnimationPayloads)
 			{
 				NonAnimatedSkeletonNodes.Remove(AnimationPayload.Key->GetUniqueID());
@@ -552,9 +571,7 @@ namespace UE::Interchange::Private
 				RawTrack.PosKeys.Reserve(BakeKeyCountForAnimationPayload);
 				RawTrack.RotKeys.Reserve(BakeKeyCountForAnimationPayload);
 				RawTrack.ScaleKeys.Reserve(BakeKeyCountForAnimationPayload);
-				TArray<float> TimeKeys;
-				TimeKeys.Reserve(BakeKeyCountForAnimationPayload);
-
+				
 				if (!ensure(AnimationTransformPayload.Transforms.Num() == BakeKeyCountForAnimationPayload))
 				{
 					FString PayloadKey = PayloadKeys[AnimationPayload.Key->GetUniqueID()].UniqueId;
@@ -608,15 +625,12 @@ namespace UE::Interchange::Private
 					RawTrack.ScaleKeys.Add(Scale);
 					RawTrack.PosKeys.Add(Position);
 					RawTrack.RotKeys.Add(Quaternion);
-					//Animation are always translated to zero
-					TimeKeys.Add(CurrentTime - AnimationTransformPayload.RangeStartTime);
 				}
 
 				//Make sure we create the correct amount of keys
 				if (!ensure(RawTrack.ScaleKeys.Num() == BakeKeyCountForAnimationPayload
 					&& RawTrack.PosKeys.Num() == BakeKeyCountForAnimationPayload
-					&& RawTrack.RotKeys.Num() == BakeKeyCountForAnimationPayload
-					&& TimeKeys.Num() == BakeKeyCountForAnimationPayload))
+					&& RawTrack.RotKeys.Num() == BakeKeyCountForAnimationPayload))
 				{
 					FString PayloadKey = PayloadKeys[AnimationPayload.Key->GetUniqueID()].UniqueId;
 					UInterchangeResultWarning_Generic* Message = Factory->AddMessage<UInterchangeResultWarning_Generic>();
@@ -677,43 +691,13 @@ namespace UE::Interchange::Private
 							}
 						}
 
-						// On the unusal edge use case where Non-Joint Node(s) are inserted into a Skeleton hierarchy, bake said transforms onto the Joint.
-						if (!SkeletonNode->GetUniqueID().Equals(SkeletonRootUid))
-						{
-							TArray<FTransform> NonJointTransforms; //Child to Parent
-							const UInterchangeSceneNode* ParentNode = Cast<UInterchangeSceneNode>(NodeContainer->GetNode(SkeletonNode->GetParentUid()));
-							while (ParentNode && !ParentNode->IsSpecializedTypeContains(UE::Interchange::FSceneNodeStaticData::GetJointSpecializeTypeString()))
-							{
-								FTransform NonJointLocalTransform;
-								if (ParentNode->GetCustomLocalTransform(NonJointLocalTransform))
-								{
-									NonJointTransforms.Add(NonJointLocalTransform);
-								}
-
-								ParentNode = Cast<UInterchangeSceneNode>(NodeContainer->GetNode(ParentNode->GetParentUid()));
-							}
-							
-							if (NonJointTransforms.Num() > 0)
-							{
-								FTransform NonJointTransformToApply;
-								for (int32 NonJointCounter = NonJointTransforms.Num() - 1; NonJointCounter >= 0; NonJointCounter--)
-								{
-									NonJointTransformToApply *= NonJointTransforms[NonJointCounter];
-								}
-
-								LocalTransform = NonJointTransformToApply * LocalTransform;
-							}
-						}
-
 						FTransform3f AnimKeyTransform = static_cast<FTransform3f>(LocalTransform);
 						const FName BoneName = FName(*(SkeletonNode->GetDisplayLabel()));
 						//Add only one transform key at time 0 since this node is not animated
 						FRawAnimSequenceTrack RawTrack;
-						TArray<float> TimeKeys;
 						RawTrack.ScaleKeys.Add(AnimKeyTransform.GetScale3D());
 						RawTrack.PosKeys.Add(AnimKeyTransform.GetLocation());
 						RawTrack.RotKeys.Add(AnimKeyTransform.GetRotation());
-						TimeKeys.Add(0);
 						Controller.AddBoneCurve(BoneName, bShouldTransact);
 						Controller.SetBoneTrackKeys(BoneName, RawTrack.PosKeys, RawTrack.RotKeys, RawTrack.ScaleKeys, bShouldTransact);
 					}
@@ -1201,6 +1185,10 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeAnimSequenceFactory::Beg
 			Skeleton = Cast<USkeleton>(SkeletonObject);
 
 		}
+		else if (NewAnimSequence)
+		{
+			Skeleton = NewAnimSequence->GetSkeleton();
+		}
 
 		if (!ensure(Skeleton))
 		{
@@ -1474,6 +1462,10 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeAnimSequenceFactory::End
 			Skeleton = Cast<USkeleton>(SkeletonObject);
 
 		}
+		else if (AnimSequence)
+		{
+			Skeleton = AnimSequence->GetSkeleton();
+		}
 
 		if (!ensure(Skeleton))
 		{
@@ -1553,9 +1545,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeAnimSequenceFactory::End
 		{
 			PreviousNode = InterchangeAssetImportData->GetStoredFactoryNode(InterchangeAssetImportData->NodeUniqueID);
 		}
-		UInterchangeFactoryBaseNode* CurrentNode = NewObject<UInterchangeAnimSequenceFactoryNode>(GetTransientPackage());
-		UInterchangeBaseNode::CopyStorage(AnimSequenceFactoryNode, CurrentNode);
-		CurrentNode->FillAllCustomAttributeFromObject(AnimSequence);
+		UInterchangeFactoryBaseNode* CurrentNode = UInterchangeFactoryBaseNode::DuplicateWithObject(AnimSequenceFactoryNode, AnimSequence);
 		UE::Interchange::FFactoryCommon::ApplyReimportStrategyToAsset(AnimSequence, PreviousNode, CurrentNode, AnimSequenceFactoryNode);
 	}
 #endif

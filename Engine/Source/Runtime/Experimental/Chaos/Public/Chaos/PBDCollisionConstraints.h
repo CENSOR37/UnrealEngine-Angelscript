@@ -69,6 +69,9 @@ public:
 
 	CHAOS_API virtual ~FPBDCollisionConstraints();
 
+	const FString& GetName() const { return DetectorSettings.GetName(); }
+	void SetName(const FSharedDebugName& InName) { DetectorSettings.EvolutionName = InName; }
+
 	/**
 	 * Whether this container provides constraint handles (simple solvers do not need them)
 	 */
@@ -122,7 +125,7 @@ public:
 	 * Apply modifiers to particle pair midphases
 	 */
 	UE_DEPRECATED(5.6, "Not supported. Use FPBDRigidsEvolutionGBF::ApplyMidPhaseModifier")
-	CHAOS_API void ApplyMidPhaseModifier(const TArray<ISimCallbackObject*>& MidPhaseModifiers, FReal Dt) {}
+	void ApplyMidPhaseModifier(const TArray<ISimCallbackObject*>& MidPhaseModifiers, FReal Dt) {}
 
 	/**
 	 * Apply modifiers to CCD results

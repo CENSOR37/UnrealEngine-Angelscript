@@ -108,7 +108,7 @@ void FDisplayClusterRender_TextureResource::ReleaseTextureData()
 	}
 }
 
-void FDisplayClusterRender_TextureResource::InitRHI(FRHICommandListBase&)
+void FDisplayClusterRender_TextureResource::InitRHI(FRHICommandListBase& RHICmdList)
 {
 	check(IsInRenderingThread());
 
@@ -125,9 +125,9 @@ void FDisplayClusterRender_TextureResource::InitRHI(FRHICommandListBase&)
 	const FRHITextureCreateDesc Desc =
 		FRHITextureCreateDesc::Create2D(TEXT("DisplayClusterRender_TextureResource"), Width, Height, PixelFormat)
 		.SetFlags(ETextureCreateFlags::ShaderResource)
-		.SetBulkData(&BulkDataInterface);
+		.SetInitActionBulkData(&BulkDataInterface);
 
-	TextureRHI = RHICreateTexture(Desc);
+	TextureRHI = RHICmdList.CreateTexture(Desc);
 
 	// CPU access not required, release from memory
 	if (bHasCPUAccess == false)

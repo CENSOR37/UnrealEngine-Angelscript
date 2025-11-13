@@ -7,6 +7,8 @@
 #include "Misc/ConsoleVariables.h"
 #include "MVVM/ViewModels/ViewDensity.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SequencerSettings)
+
 USequencerSettings::USequencerSettings( const FObjectInitializer& ObjectInitializer )
 	: Super( ObjectInitializer )
 {
@@ -39,7 +41,6 @@ USequencerSettings::USequencerSettings( const FObjectInitializer& ObjectInitiali
 	bIsolateCurveEditorToSelection = true;
 	bCurveEditorVisible = false;
 	LoopMode = ESequencerLoopMode::SLM_NoLoop;
-	bSnapKeysAndSectionsToPlayRange = false;
 	bResetPlayheadWhenNavigating = false;
 	bKeepCursorInPlayRangeWhileScrubbing = false;
 	bKeepPlayRangeInSectionBounds = true;
@@ -57,11 +58,15 @@ USequencerSettings::USequencerSettings( const FObjectInitializer& ObjectInitiali
 	KeyAreaHeightWithCurves = SequencerLayoutConstants::KeyAreaHeight;
 	bDeleteKeysWhenTrimming = true;
 	bDisableSectionsAfterBaking = true;
+	PlaybackRangeStartColor = FLinearColor(0.1f, 0.5f, 0.1f, 1.0f);
+	PlaybackRangeEndColor = FLinearColor(0.5f, 0.01f, 0.01f, 1.0f);
 	MarkedFrameColor = FLinearColor(0.f, 1.f, 1.f, 0.4f);
 	bCleanPlaybackMode = true;
 	bActivateRealtimeViewports = true;
 	bEvaluateSubSequencesInIsolation = false;
 	bRerunConstructionScripts = true;
+	bScrubTimeStartFromCursor = true;
+	bStopPlayingWhenJumpingToStartOrEnd = false;
 	bVisualizePreAndPostRoll = true;
 	TrajectoryPathCap = 250;
 	FrameNumberDisplayFormat = EFrameNumberDisplayFormats::Seconds;
@@ -255,20 +260,6 @@ void USequencerSettings::SetSnapSectionTimesToElements( bool InbSnapSectionTimes
 	}
 }
 
-bool USequencerSettings::GetSnapKeysAndSectionsToPlayRange() const
-{
-	return bSnapKeysAndSectionsToPlayRange;
-}
-
-void USequencerSettings::SetSnapKeysAndSectionsToPlayRange(bool bInSnapKeysAndSectionsToPlayRange)
-{
-	if (bSnapKeysAndSectionsToPlayRange != bInSnapKeysAndSectionsToPlayRange)
-	{
-		bSnapKeysAndSectionsToPlayRange = bInSnapKeysAndSectionsToPlayRange;
-		SaveConfig();
-	}
-}
-
 bool USequencerSettings::GetSnapPlayTimeToKeys() const
 {
 	return bSnapPlayTimeToKeys;
@@ -435,6 +426,34 @@ void USequencerSettings::SetAutoScrollEnabled(bool bInAutoScrollEnabled)
 	if (bAutoScrollEnabled != bInAutoScrollEnabled)
 	{
 		bAutoScrollEnabled = bInAutoScrollEnabled;
+		SaveConfig();
+	}
+}
+
+bool USequencerSettings::GetScrubTimeStartFromCursor() const
+{
+	return bScrubTimeStartFromCursor;
+}
+
+void USequencerSettings::SetScrubTimeStartFromCursor(bool bInValue)
+{
+	if (bScrubTimeStartFromCursor != bInValue)
+	{
+		bScrubTimeStartFromCursor = bInValue;
+		SaveConfig();
+	}
+}
+
+bool USequencerSettings::GetStopPlayingWhenJumpingToStartOrEnd() const
+{
+	return bStopPlayingWhenJumpingToStartOrEnd;
+}
+
+void USequencerSettings::SetStopPlayingWhenJumpingToStartOrEnd(bool bInValue)
+{
+	if (bStopPlayingWhenJumpingToStartOrEnd != bInValue)
+	{
+		bStopPlayingWhenJumpingToStartOrEnd = bInValue;
 		SaveConfig();
 	}
 }
@@ -852,6 +871,34 @@ void USequencerSettings::SetDisableSectionsAfterBaking(bool bInDisableSectionsAf
 	if (bDisableSectionsAfterBaking != bInDisableSectionsAfterBaking)
 	{
 		bDisableSectionsAfterBaking = bInDisableSectionsAfterBaking;
+		SaveConfig();
+	}
+}
+
+FLinearColor USequencerSettings::GetPlaybackRangeStartColor() const
+{
+	return PlaybackRangeStartColor;
+}
+
+void USequencerSettings::SetPlaybackRangeStartColor(const FLinearColor& InPlaybackRangeStartColor)
+{
+	if (PlaybackRangeStartColor != InPlaybackRangeStartColor)
+	{
+		PlaybackRangeStartColor = InPlaybackRangeStartColor;
+		SaveConfig();
+	}
+}
+
+FLinearColor USequencerSettings::GetPlaybackRangeEndColor() const
+{
+	return PlaybackRangeEndColor;
+}
+
+void USequencerSettings::SetPlaybackRangeEndColor(const FLinearColor& InPlaybackRangeEndColor)
+{
+	if (PlaybackRangeEndColor != InPlaybackRangeEndColor)
+	{
+		PlaybackRangeEndColor = InPlaybackRangeEndColor;
 		SaveConfig();
 	}
 }

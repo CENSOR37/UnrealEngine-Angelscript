@@ -4,10 +4,17 @@
 
 #include "PCGContext.h"
 #include "PCGPin.h"
+#include "Compute/PCGKernelHelpers.h"
 #include "Data/PCGSpatialData.h"
 #include "Data/PCGBasePointData.h"
 #include "Helpers/PCGAsync.h"
 #include "Helpers/PCGHelpers.h"
+
+#if WITH_EDITOR
+#include "Compute/PCGComputeKernel.h"
+#include "Compute/Elements/PCGTransformPointsKernel.h"
+#include "Graph/PCGGPUGraphCompilationContext.h"
+#endif // WITH_EDITOR
 
 #include "Math/RandomStream.h"
 
@@ -15,9 +22,25 @@
 
 #define LOCTEXT_NAMESPACE "PCGTransformPointsElement"
 
+class UPCGTransformPointsKernel;
+
+#if WITH_EDITOR
+void UPCGTransformPointsSettings::CreateKernels(FPCGGPUCompilationContext& InOutContext, UObject* InObjectOuter,
+                                                TArray<UPCGComputeKernel*>& OutKernels, TArray<FPCGKernelEdge>& OutEdges) const
+{
+	PCGKernelHelpers::FCreateKernelParams CreateParams(InObjectOuter, this);
+	PCGKernelHelpers::CreateKernel<UPCGTransformPointsKernel>(InOutContext, CreateParams, OutKernels, OutEdges);
+}
+#endif // WITH_EDITOR
+
 FPCGElementPtr UPCGTransformPointsSettings::CreateElement() const
 {
 	return MakeShared<FPCGTransformPointsElement>();
+}
+
+EPCGPointNativeProperties UPCGTransformPointsSettings::GetPropertiesToAllocate() const
+{
+	return bApplyToAttribute ? EPCGPointNativeProperties::MetadataEntry : (bRecomputeSeed ? (EPCGPointNativeProperties::Transform | EPCGPointNativeProperties::Seed) : EPCGPointNativeProperties::Transform);
 }
 
 bool FPCGTransformPointsElement::ExecuteInternal(FPCGContext* Context) const
@@ -99,7 +122,7 @@ bool FPCGTransformPointsElement::ExecuteInternal(FPCGContext* Context) const
 		OutputData->InitializeFromData(PointData);
 		OutputData->SetNumPoints(PointData->GetNumPoints(), /*bInitializeValues=*/false);
 
-		const EPCGPointNativeProperties PropertiesToAllocate = bApplyToAttribute ? EPCGPointNativeProperties::MetadataEntry : (bRecomputeSeed ? (EPCGPointNativeProperties::Transform | EPCGPointNativeProperties::Seed) : EPCGPointNativeProperties::Transform);
+		const EPCGPointNativeProperties PropertiesToAllocate = Settings->GetPropertiesToAllocate();
 
 		if (OutputData->HasSpatialDataParent())
 		{

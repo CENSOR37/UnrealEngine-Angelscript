@@ -106,28 +106,6 @@ void FTemporalLODState::UpdateTemporalLODTransition(const FSceneView& View, floa
 	}
 }
 
-FFrozenSceneViewMatricesGuard::FFrozenSceneViewMatricesGuard(FSceneView& SV)
-	: SceneView(SV)
-{
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-	if (SceneView.State)
-	{
-		SceneView.State->ActivateFrozenViewMatrices(SceneView);
-	}
-#endif
-}
-
-FFrozenSceneViewMatricesGuard::~FFrozenSceneViewMatricesGuard()
-{
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-	if (SceneView.State)
-	{
-		SceneView.State->RestoreUnfrozenViewMatrices(SceneView);
-	}
-#endif
-}
-
-
 IMPLEMENT_STATIC_UNIFORM_BUFFER_SLOT(WorkingColorSpace);
 IMPLEMENT_STATIC_UNIFORM_BUFFER_STRUCT(FWorkingColorSpaceShaderParameters, "WorkingColorSpace", WorkingColorSpace);
 
@@ -294,7 +272,7 @@ void FSimpleElementCollector::RegisterDynamicResource(FDynamicPrimitiveResource*
 	DynamicResource->InitPrimitiveResource(FRHICommandListImmediate::Get());
 }
 
-void FSimpleElementCollector::DrawBatchedElements(FRHICommandList& RHICmdList, const FMeshPassProcessorRenderState& DrawRenderState, const FSceneView& InView, EBlendModeFilter::Type Filter, ESceneDepthPriorityGroup DepthPriorityGroup) const
+void FSimpleElementCollector::DrawBatchedElements(FRHICommandList& RHICmdList, const FMeshPassProcessorRenderState& DrawRenderState, const FSceneView& InView, EBlendModeFilter::Type Filter, ESceneDepthPriorityGroup DepthPriorityGroup, uint32 NumInstances) const
 {
 	const FBatchedElements& Elements = DepthPriorityGroup == SDPG_World ? BatchedElements : TopBatchedElements;
 
@@ -306,7 +284,8 @@ void FSimpleElementCollector::DrawBatchedElements(FRHICommandList& RHICmdList, c
 		InView,
 		InView.Family->EngineShowFlags.HitProxies,
 		1.0f,
-		Filter
+		Filter,
+		NumInstances
 		);
 }
 
@@ -356,17 +335,47 @@ FMeshBatchAndRelevance::FMeshBatchAndRelevance(const FMeshBatch& InMesh, const F
 FRayTracingInstanceCollector::FRayTracingInstanceCollector(
 	ERHIFeatureLevel::Type InFeatureLevel,
 	FSceneRenderingBulkObjectAllocator& InBulkAllocator,
-	const FSceneView* InReferenceView,
 	bool bInTrackReferencedGeometryGroups)
 	: FMeshElementCollector(InFeatureLevel, InBulkAllocator, FMeshElementCollector::ECommitFlags::DeferAll)
-	, ReferenceView(InReferenceView)
 	, bTrackReferencedGeometryGroups(bInTrackReferencedGeometryGroups)
 {
 }
 
+void FRayTracingInstanceCollector::AddViewMeshArrays(
+	const FSceneView* InView,
+	FGPUScenePrimitiveCollector* DynamicPrimitiveCollector)
+{
+	Views.Add(InView);
+	RDGPooledBuffers.Add({});
+
+	FMeshElementCollector::AddViewMeshArrays(
+		InView,
+		nullptr,
+		nullptr,
+		DynamicPrimitiveCollector
+#if UE_ENABLE_DEBUG_DRAWING
+		, nullptr
+#endif
+	);
+}
+
+void FRayTracingInstanceCollector::SetVisibilityMap(uint32 InVisibilityMap)
+{
+	VisibilityMap = InVisibilityMap;
+}
+
 void FRayTracingInstanceCollector::AddRayTracingInstance(FRayTracingInstance Instance)
 {
-	RayTracingInstances.Add(MoveTemp(Instance));
+	AddRayTracingInstance(0, MoveTemp(Instance));
+}
+
+void FRayTracingInstanceCollector::AddRayTracingInstance(int32 ViewIndex, FRayTracingInstance Instance)
+{
+	FRayTracingInstanceAndViewIndex Tmp;
+	Tmp.Instance = MoveTemp(Instance);
+	Tmp.ViewIndex = ViewIndex;
+
+	RayTracingInstances.Add(MoveTemp(Tmp));
 }
 
 void FRayTracingInstanceCollector::AddReferencedGeometryGroup(RayTracing::FGeometryGroupHandle GeometryGroup)
@@ -387,72 +396,18 @@ void FRayTracingInstanceCollector::AddReferencedGeometryGroupForDynamicUpdate(Ra
 
 void FRayTracingInstanceCollector::AddRayTracingGeometryUpdate(FRayTracingDynamicGeometryUpdateParams Params)
 {
-	RayTracingGeometriesToUpdate.Add(MoveTemp(Params));
+	AddRayTracingGeometryUpdate(0, MoveTemp(Params));
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-FRayTracingMaterialGatheringContext::FRayTracingMaterialGatheringContext(
-	const FScene* InScene,
-	const FSceneView* InReferenceView,
-	const FSceneViewFamily& InReferenceViewFamily,
-	FRDGBuilder& InGraphBuilder,
-	FRayTracingMeshResourceCollector& InRayTracingMeshResourceCollector,
-	FGPUScenePrimitiveCollector& InDynamicPrimitiveCollector,
-	FGlobalDynamicReadBuffer& InDynamicReadBuffer)
-	: Scene(InScene)
-	, ReferenceView(InReferenceView)
-	, ReferenceViewFamily(InReferenceViewFamily)
-	, GraphBuilder(InGraphBuilder)
-	, RHICmdList(GraphBuilder.RHICmdList)
-	, RayTracingMeshResourceCollector(InRayTracingMeshResourceCollector)
-	, DynamicVertexBuffer(GraphBuilder.RHICmdList)
-	, DynamicIndexBuffer(GraphBuilder.RHICmdList)
-	, DynamicReadBuffer(InDynamicReadBuffer)
-	, bUsingReferenceBasedResidency(IsRayTracingUsingReferenceBasedResidency())
+void FRayTracingInstanceCollector::AddRayTracingGeometryUpdate(int32 ViewIndex, FRayTracingDynamicGeometryUpdateParams Params)
 {
-	RayTracingMeshResourceCollector.Start(RHICmdList, DynamicVertexBuffer, DynamicIndexBuffer, DynamicReadBuffer);
+	FRayTracingDynamicGeometryUpdateRequest UpdateRequest;
+	UpdateRequest.Params = MoveTemp(Params);
+	UpdateRequest.ViewIndex = ViewIndex;
 
-	RayTracingMeshResourceCollector.AddViewMeshArrays(
-		ReferenceView,
-		nullptr,
-		nullptr,
-		&InDynamicPrimitiveCollector
-#if UE_ENABLE_DEBUG_DRAWING
-		, nullptr
-#endif
-	);
+	RayTracingGeometriesToUpdate.Add(MoveTemp(UpdateRequest));
 }
 
-FRayTracingMaterialGatheringContext::~FRayTracingMaterialGatheringContext()
-{
-	RayTracingMeshResourceCollector.Finish();
-	DynamicReadBuffer.Commit(GraphBuilder.RHICmdList);
-}
-
-void FRayTracingMaterialGatheringContext::SetPrimitive(const FPrimitiveSceneProxy* InPrimitiveSceneProxy)
-{
-	RayTracingMeshResourceCollector.SetPrimitive(InPrimitiveSceneProxy, FHitProxyId::InvisibleHitProxyId);
-}
-
-void FRayTracingMaterialGatheringContext::Reset()
-{
-	DynamicRayTracingGeometriesToUpdate.Reset();
-	ReferencedGeometryGroups.Reset();
-}
-
-void FRayTracingMaterialGatheringContext::AddReferencedGeometryGroup(RayTracing::FGeometryGroupHandle GeometryGroup)
-{
-	if (bUsingReferenceBasedResidency)
-	{
-		ReferencedGeometryGroups.Add(GeometryGroup);
-	}
-}
-
-const TSet<RayTracing::FGeometryGroupHandle>& FRayTracingMaterialGatheringContext::GetReferencedGeometryGroups() const
-{
-	return ReferencedGeometryGroups;
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #endif
 
 FMeshElementCollector::FMeshElementCollector(ERHIFeatureLevel::Type InFeatureLevel, FSceneRenderingBulkObjectAllocator& InBulkAllocator, ECommitFlags InCommitFlags) :
@@ -1194,6 +1149,7 @@ FMobileDirectionalLightShaderParameters::FMobileDirectionalLightShaderParameters
 		DirectionalLightScreenToShadow[i].SetIdentity();
 		DirectionalLightShadowDistances[i] = FLT_MAX; // Unused cascades should compare > all scene depths
 	}
+	ShadowedBits = 0;
 }
 
 FViewUniformShaderParameters::FViewUniformShaderParameters()

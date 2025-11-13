@@ -34,9 +34,8 @@
 #include "HAL/PlatformTime.h"
 #include "Misc/DateTime.h"
 
-
-
 DECLARE_LOG_CATEGORY_CLASS(LogFork, Log, All);
+DECLARE_LOG_CATEGORY_CLASS(LogUtilization, Verbose, All);
 
 namespace PlatformProcessLimits
 {
@@ -203,9 +202,11 @@ const TCHAR* FUnixPlatformProcess::ComputerName()
 const TCHAR* FUnixPlatformProcess::UserName(bool bOnlyAlphaNumeric)
 {
 	static TCHAR Name[PlatformProcessLimits::MaxUserName] = { 0 };
+	static TCHAR AlphaNumericName[PlatformProcessLimits::MaxUserName] = { 0 };
 	static bool bHaveResult = false;
+	static bool bHaveAlphaNumericResult = false;
 
-	if (!bHaveResult)
+	if ((!bHaveResult && !bOnlyAlphaNumeric) || (!bHaveAlphaNumericResult && bOnlyAlphaNumeric))
 	{
 		struct passwd * UserInfo = getpwuid(geteuid());
 		if (nullptr != UserInfo && nullptr != UserInfo->pw_name)
@@ -214,8 +215,8 @@ const TCHAR* FUnixPlatformProcess::UserName(bool bOnlyAlphaNumeric)
 			if (bOnlyAlphaNumeric)
 			{
 				const TCHAR *Src = *TempName;
-				TCHAR * Dst = Name;
-				for (; *Src != 0 && (Dst - Name) < UE_ARRAY_COUNT(Name) - 1; ++Src)
+				TCHAR * Dst = AlphaNumericName;
+				for (; *Src != 0 && (Dst - AlphaNumericName) < UE_ARRAY_COUNT(AlphaNumericName) - 1; ++Src)
 				{
 					if (FChar::IsAlnum(*Src))
 					{
@@ -223,20 +224,24 @@ const TCHAR* FUnixPlatformProcess::UserName(bool bOnlyAlphaNumeric)
 					}
 				}
 				*Dst++ = 0;
+				bHaveAlphaNumericResult = true;
 			}
 			else
 			{
 				FCString::Strncpy(Name, *TempName, UE_ARRAY_COUNT(Name) - 1);
+				bHaveResult = true;
 			}
 		}
 		else
 		{
 			FCString::Sprintf(Name, TEXT("euid%d"), geteuid());
+			FCString::Sprintf(AlphaNumericName, TEXT("euid%d"), geteuid());
+			bHaveResult = true;
+			bHaveAlphaNumericResult = true;
 		}
-		bHaveResult = true;
 	}
 
-	return Name;
+	return bOnlyAlphaNumeric ? AlphaNumericName : Name;
 }
 
 const TCHAR* FUnixPlatformProcess::UserTempDir()
@@ -819,7 +824,19 @@ FProcHandle FUnixPlatformProcess::CreateProc(const TCHAR* URL, const TCHAR* Parm
 {
 	// CreateProc used to only have a single "write" pipe argument, which Windows and Mac would pipe both stdout and stderr into.
 	// On Unix though, only stdout was piped to it, and stderr wasn't available at all, so we'll preserve that behaviour in this overload for compatibility with existing code
-	return CreateProc(URL, Parms, bLaunchDetached, bLaunchHidden, bLaunchReallyHidden, OutProcessID, PriorityModifier, OptionalWorkingDirectory, PipeWriteChild, PipeReadChild, PipeWriteChild);
+	return CreateProcInternal(URL, Parms, bLaunchDetached, bLaunchHidden, bLaunchReallyHidden, OutProcessID, PriorityModifier, OptionalWorkingDirectory, PipeWriteChild, PipeReadChild, PipeWriteChild, false);
+}
+
+FProcHandle FUnixPlatformProcess::CreateProc(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild, void* PipeStdErrChild)
+{
+	return CreateProcInternal(URL, Parms, bLaunchDetached, bLaunchHidden, bLaunchReallyHidden, OutProcessID, PriorityModifier, OptionalWorkingDirectory, PipeWriteChild, PipeReadChild, PipeStdErrChild, false);
+}
+
+TTuple<FProcHandle, UE::HAL::EProcessId> FUnixPlatformProcess::CreateProc(const UE::HAL::FProcessStartInfo& StartInfo)
+{
+	uint32 Id;
+	FProcHandle Handle = CreateProcInternal(StartInfo.Uri, StartInfo.Arguments, StartInfo.bDetached, false, StartInfo.bHidden, &Id, StartInfo.PriorityModifier, StartInfo.WorkingDirectory, StartInfo.StdOut, StartInfo.StdIn, StartInfo.StdErr, StartInfo.bInheritHandles);
+	return {Handle, UE::HAL::EProcessId{Id}};
 }
 
 static char* MallocedUtf8FromString(const FString& Str)
@@ -897,7 +914,7 @@ static bool ParseCmdLineToken(const TCHAR* token, bool& OutIsInString, bool& Out
 	return false;
 }
 
-FProcHandle FUnixPlatformProcess::CreateProc(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild, void* PipeStdErrChild)
+FProcHandle FUnixPlatformProcess::CreateProcInternal(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild, void* PipeStdErrChild, bool bInheritHandles)
 {
 	// @TODO bLaunchHidden bLaunchReallyHidden are not handled
 
@@ -1799,94 +1816,154 @@ FString FUnixPlatformProcess::GetCurrentWorkingDirectory()
 	return UTF8_TO_TCHAR(CurrentDir);
 }
 
-static UE::Profiling::FCPUState CurrentCPUState;
-
 bool FUnixPlatformProcess::GetPerFrameProcessorUsage(uint32 ProcessId, float& ProcessUsageFraction, float& IdleUsageFraction)
 {
- 	(void)(ProcessId);
-	int64_t UserTime, NiceTime, SystemTime, SoftIRQTime, IRQTime, IdleTime, WallTime, IOWaitTime;
-	int32		Index = 0;
-	ANSICHAR	Buffer[500];
+	static bool bProcStatPrintHasHappened = false;
+	static bool bProcStatGetLinePrintHappened = false;
+	static bool bProcStatParsePrintHappened = false;
+	static bool bProcPIDPrintHappened = false;
+	static bool bProcPIDParsePrintHappened = false;
+	static uint64 PreviousTotalTicks = 0;
+	static uint64 PreviousUserTimeTicks = 0;
+	static uint64 PreviousSystemTimeTicks = 0;
+	static uint64 PreviousChildUserTimeTicks = 0;
+	static uint64 PreviousChildSystemTimeTicks = 0;
 
-	CurrentCPUState.CoreCount = FMath::Min( 1, UE::Profiling::FCPUState::MaxSupportedCores);
-	FILE* FileHandle = fopen("/proc/stat", "r");
-	if (FileHandle)
+	uint64_t UserTime, NiceTime, SystemTime, SoftIRQTime, IRQTime, IdleTime, IOWaitTime;
+	char CPUName[8];
+	char PIDString[20];
+	char Buffer[500];
+	
+	FILE* ProcStatFile = fopen("/proc/stat", "r");
+
+	if (ProcStatFile == nullptr)
 	{
-		CurrentCPUState.ActivatedCoreCount = 0;
-		for (size_t n = 0; n < CurrentCPUState.CoreCount; n++)
-		{
-			CurrentCPUState.Status[n] = 0;
-			CurrentCPUState.PreviousUsage[n] = CurrentCPUState.CurrentUsage[n];
-		}
-
-		while (fgets(Buffer, 100, FileHandle)) {
-#if PLATFORM_64BITS
-			sscanf(Buffer, "%5s %8lu %8lu %8lu %8lu %8lu %8lu %8lu", CurrentCPUState.Name,
-				&UserTime, &NiceTime, &SystemTime, &IdleTime, &IOWaitTime, &IRQTime, &SoftIRQTime);
-#else
-			sscanf(Buffer, "%5s %8llu %8llu %8llu %8llu %8llu %8llu %8llu", CurrentCPUState.Name,
-				&UserTime, &NiceTime, &SystemTime, &IdleTime, &IOWaitTime, &IRQTime, &SoftIRQTime);
-#endif
-
-			if (0 == strncmp(CurrentCPUState.Name, "cpu", 3))
-			{
-				Index = CurrentCPUState.Name[3] - '0';
-				if (Index >= 0 && Index < CurrentCPUState.CoreCount)
-				{
-					if(CurrentCPUState.Name[5] != '\0')
-					{
-						Index = atol(&CurrentCPUState.Name[3]);
-					}
-					CurrentCPUState.CurrentUsage[Index].IdleTime = IdleTime;
-					CurrentCPUState.CurrentUsage[Index].NiceTime = NiceTime;
-					CurrentCPUState.CurrentUsage[Index].SystemTime = SystemTime;
-					CurrentCPUState.CurrentUsage[Index].SoftIRQTime = SoftIRQTime;
-					CurrentCPUState.CurrentUsage[Index].IRQTime = IRQTime;
-					CurrentCPUState.CurrentUsage[Index].IOWaitTime = IOWaitTime;
-					CurrentCPUState.CurrentUsage[Index].UserTime = UserTime;
-					CurrentCPUState.CurrentUsage[Index].TotalTime = UserTime + NiceTime + SystemTime + SoftIRQTime + IRQTime + IdleTime + IOWaitTime;
-					CurrentCPUState.Status[Index] = 1;
-					CurrentCPUState.ActivatedCoreCount++;
-				}
-				if (Index == CurrentCPUState.CoreCount - 1)
-					break;
-			}
-		}
-		fclose(FileHandle);
-
-		CurrentCPUState.AverageUtilization = 0.0;
-		CurrentCPUState.AverageIdleTime = 0.0f;
-		for (size_t n = 0; n < CurrentCPUState.CoreCount; n++)
-		{
-			if (CurrentCPUState.CurrentUsage[n].TotalTime <= CurrentCPUState.PreviousUsage[n].TotalTime)
-			{
-				continue;
-			}
-			
-			WallTime = CurrentCPUState.CurrentUsage[n].TotalTime - CurrentCPUState.PreviousUsage[n].TotalTime;
-			IdleTime = CurrentCPUState.CurrentUsage[n].IdleTime - CurrentCPUState.PreviousUsage[n].IdleTime;
-
-			if (!WallTime || WallTime <= IdleTime)
-			{
-				continue;
-			}
-			CurrentCPUState.Utilization[n] = ((double)WallTime - (double)IdleTime) * 100.0 / (double)WallTime;
-			CurrentCPUState.IdleTime[n] = (double)IdleTime * 100.0 / (double)WallTime;
-			CurrentCPUState.AverageUtilization += CurrentCPUState.Utilization[n];
-			CurrentCPUState.AverageIdleTime += CurrentCPUState.IdleTime[n];
-		}
-		CurrentCPUState.AverageUtilization /= (double)CurrentCPUState.CoreCount;
-		CurrentCPUState.AverageIdleTime /= (double)CurrentCPUState.CoreCount;
-	}
- 	else
- 	{
- 		UE_LOG(LogHAL, Warning, TEXT("Could not open /proc/stat, CPU usage stats will be missing"));
-		FMemory::Memzero(CurrentCPUState);
+		UE_CLOG(!bProcStatPrintHasHappened, LogUtilization, Verbose, TEXT("Failed to open /proc/stat."));
+		bProcStatPrintHasHappened = true;
 		return false;
 	}
-	ProcessUsageFraction = (float)CurrentCPUState.AverageUtilization;
- 	IdleUsageFraction = (float)CurrentCPUState.AverageIdleTime;
 
+	// First line of the file is the total CPU usage so no need to tally everything together
+	if (fgets(Buffer, sizeof(Buffer), ProcStatFile) == nullptr)
+	{
+		UE_CLOG(!bProcStatParsePrintHappened, LogUtilization, Verbose, TEXT("Failed to get the first line of /proc/stat."));
+		bProcStatParsePrintHappened = true;
+		fclose(ProcStatFile);
+		return false;
+	}
+
+	fclose(ProcStatFile);
+
+#if PLATFORM_64BITS
+	int Result = sscanf(Buffer, "%5s %8lu %8lu %8lu %8lu %8lu %8lu %8lu", CPUName,
+		&UserTime, &NiceTime, &SystemTime, &IdleTime, &IOWaitTime, &IRQTime, &SoftIRQTime);
+	if (Result != 8)
+	{
+		UE_CLOG(!bProcStatGetLinePrintHappened, LogUtilization, Verbose, TEXT("Failed to parse the first line of /proc/stat."));
+		bProcStatGetLinePrintHappened = true;
+		return false;
+	}
+#else
+	sscanf(Buffer, "%5s %8llu %8llu %8llu %8llu %8llu %8llu %8llu", CurrentCPUState.Name,
+		&UserTime, &NiceTime, &SystemTime, &IdleTime, &IOWaitTime, &IRQTime, &SoftIRQTime);
+#endif
+
+	uint64 TotalTicks = UserTime + NiceTime + SystemTime + SoftIRQTime + IRQTime + IdleTime + IOWaitTime;
+
+	sprintf(PIDString, "/proc/%d/stat", ProcessId);
+	FILE * ProcPIDStatFile = fopen(PIDString, "r");
+
+	if (ProcPIDStatFile == nullptr)
+	{
+		UE_CLOG(!bProcPIDPrintHappened, LogUtilization, Verbose, TEXT("Could not open /proc/%d/stat to read PID usage."), ProcessId);
+		bProcPIDPrintHappened = true;
+		return false;
+	}
+	
+	if (fgets(Buffer, sizeof(Buffer), ProcPIDStatFile) == nullptr)
+	{
+		UE_CLOG(!bProcPIDParsePrintHappened, LogUtilization, Verbose, TEXT("Could not get the first line of the PID stats file."));
+		bProcPIDParsePrintHappened = true;
+		fclose(ProcPIDStatFile);
+		return false;
+	}
+	
+	fclose(ProcPIDStatFile);
+
+	// We only need the fields around the total time spent in user and system for both this process and its children
+	// These are from man proc stat
+	constexpr uint8 UserTimeField = 14;
+	constexpr uint8 SystemTimeField = 15;
+	constexpr uint8 ChildUserTimeField = 16;
+	constexpr uint8 ChildSystemTimeField = 17;
+	uint64 UserTimeTicks = 0;
+	uint64 SystemTimeTicks = 0;
+	uint64 ChildUserTimeTicks = 0;
+	uint64 ChildSystemTimeTicks = 0;
+
+	char* Remainder = nullptr;
+	char* Token =  strtok_r(Buffer, " ", &Remainder);
+	uint32 NumTokens = 1;
+
+	while (Token != nullptr)
+	{
+		if (NumTokens == UserTimeField)
+		{
+			UserTimeTicks = atol(Token);
+		}
+		if (NumTokens == SystemTimeField)
+		{
+			SystemTimeTicks = atol(Token);
+		}
+		if (NumTokens == ChildUserTimeField)
+		{
+			ChildUserTimeTicks = atol(Token);
+		}
+		if (NumTokens == ChildSystemTimeField)
+		{
+			ChildSystemTimeTicks = atol(Token);
+			break;
+		}
+
+		Token = strtok_r(nullptr, " ", &Remainder);
+		NumTokens++;
+	}
+
+	// First sample period, there will be no valid data here
+	// TODO: Catch a large delta 
+	if (PreviousTotalTicks == 0)
+	{
+		PreviousTotalTicks = TotalTicks;
+		PreviousUserTimeTicks = UserTimeTicks;
+		PreviousSystemTimeTicks = SystemTimeTicks;
+		PreviousChildUserTimeTicks = ChildUserTimeTicks;
+		PreviousChildSystemTimeTicks = ChildSystemTimeTicks;
+		return false;	
+	}
+
+	// Quick math
+	uint32 TotalTicksDelta = TotalTicks - PreviousTotalTicks;
+	uint32 UserTimeDelta = UserTimeTicks - PreviousUserTimeTicks;
+	uint32 SystemTimeDelta = SystemTimeTicks - PreviousSystemTimeTicks;
+	uint32 ChildUserTimeDelta = ChildUserTimeTicks - PreviousChildUserTimeTicks;
+	uint32 ChildSystemTimeDelta = ChildSystemTimeTicks - PreviousChildSystemTimeTicks;
+
+	uint32 TotalProcessTicksDelta = UserTimeDelta + SystemTimeDelta + ChildUserTimeDelta + ChildSystemTimeDelta;
+	if (TotalTicksDelta == 0 || TotalProcessTicksDelta > TotalTicksDelta)
+	{
+		return false;
+	}
+	
+	ProcessUsageFraction = (float)TotalProcessTicksDelta/(float)TotalTicksDelta * 100.0f;
+	// Not sure what the correct logic would be here because we do not have an idle time for this process
+	IdleUsageFraction = 100.0f - ProcessUsageFraction;
+
+	PreviousTotalTicks = TotalTicks;
+	PreviousUserTimeTicks = UserTimeTicks;
+	PreviousSystemTimeTicks = SystemTimeTicks;
+	PreviousChildUserTimeTicks = ChildUserTimeTicks;
+	PreviousChildSystemTimeTicks = ChildSystemTimeTicks;
+	
  	return true;
 }
 
@@ -2184,6 +2261,10 @@ uint32 FUnixPlatformProcess::FProcEnumInfo::GetParentPID() const
 	sprintf(Buf, "/proc/%d/stat", GetPID());
 	
 	FILE* FilePtr = fopen(Buf, "r");
+	if (FilePtr == nullptr)
+	{
+		return 1;
+	}
 	if (fscanf(FilePtr, "%d %s %c %d", &DummyNumber, Buf, &DummyChar, &ParentPID) != 4)
 	{
 		ParentPID = 1;
@@ -2201,59 +2282,6 @@ FString FUnixPlatformProcess::FProcEnumInfo::GetFullPath() const
 FString FUnixPlatformProcess::FProcEnumInfo::GetName() const
 {
 	return FPaths::GetCleanFilename(GetFullPath());
-}
-
-static int GFileLockDescriptor = -1;
-
-bool FUnixPlatformProcess::IsFirstInstance()
-{
-	// set default return if we are unable to access lock file.
-	static bool bIsFirstInstance = false;
-	static bool bNeverFirst = FParse::Param(FCommandLine::Get(), TEXT("neverfirst"));
-
-	if (!bIsFirstInstance && !bNeverFirst)	// once we determined that we're first, this can never change until we exit; otherwise, we re-check each time
-	{
-		// create the file if it doesn't exist
-		if (GFileLockDescriptor == -1)
-		{
-			FString LockFileName(TEXT("/tmp/"));
-			FString ExecPath(FPlatformProcess::ExecutableName());
-			ExecPath.ReplaceInline(TEXT("/"), TEXT("-"), ESearchCase::CaseSensitive);
-			// [RCL] 2015-09-20: can run out of filename limits (256 bytes) due to a long path, be conservative and assume 4-char UTF-8 name like e.g. Japanese
-			ExecPath.RightInline(80, EAllowShrinking::No);
-
-			LockFileName += ExecPath;
-
-			GFileLockDescriptor = open(TCHAR_TO_UTF8(*LockFileName), O_RDWR | O_CREAT, 0666);
-		}
-
-		if (GFileLockDescriptor != -1)
-		{
-			if (flock(GFileLockDescriptor, LOCK_EX | LOCK_NB) == 0)
-			{
-				// lock file successfully locked by this process - no more checking if we're first!
-				bIsFirstInstance = true;
-			}
-			else
-			{
-				// we were unable to lock file. so some other process beat us to lock file.
-				bIsFirstInstance = false;
-			}
-		}
-	}
-
-	return bIsFirstInstance;
-}
-
-void FUnixPlatformProcess::CeaseBeingFirstInstance()
-{
-	if (GFileLockDescriptor != -1)
-	{
-		// may fail if we didn't have the lock
-		flock(GFileLockDescriptor, LOCK_UN | LOCK_NB);
-		close(GFileLockDescriptor);
-		GFileLockDescriptor = -1;
-	}
 }
 
 void FUnixPlatformProcess::OnChildEndFramePostFork()

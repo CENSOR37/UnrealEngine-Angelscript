@@ -19,14 +19,15 @@
 
 #include "CoreTypes.h"
 #include "Misc/VarArgs.h"
-#include "Misc/OutputDevice.h"
 #include "Misc/AssertionMacros.h"
+#include "Misc/UEOps.h"
 #include "HAL/UnrealMemory.h"
 #include "Templates/IsArithmetic.h"
 #include "Templates/IsArray.h"
 #include "Templates/UnrealTypeTraits.h"
 #include "Templates/UnrealTemplate.h"
 #include "Math/NumericLimits.h"
+#include "Concepts/Arithmetic.h"
 #include "Containers/Array.h"
 #include "Misc/CString.h"
 #include "Misc/Crc.h"
@@ -42,5 +43,9 @@
 #include "Traits/IsCharEncodingCompatibleWith.h"
 #include "Traits/IsCharEncodingSimplyConvertibleTo.h"
 #include "AutoRTFM.h"
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
+#include "Misc/OutputDevice.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
 
 #include <type_traits>

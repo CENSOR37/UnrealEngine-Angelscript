@@ -11,6 +11,7 @@
 #include "RayTracedTranslucency.h"
 #include "RenderUtils.h"
 #include "Substrate/Substrate.h"
+#include "Quantization.h"
 
 static TAutoConsoleVariable<int32> CVarLumenSupported(
 	TEXT("r.Lumen.Supported"),
@@ -52,7 +53,7 @@ static TAutoConsoleVariable<int32> CVarLumenLightingDataFormat(
 	0,
 	TEXT("Data format for surfaces storing lighting information (e.g. radiance, irradiance).\n")
 	TEXT("0 - Float_R11G11B10 (fast default)\n")
-	TEXT("1 - Float16_RGBA (slow, but higher precision)\n")
+	TEXT("1 - Float16_RGBA (slow, but higher precision, mostly for testing)\n")
 	TEXT("2 - Float32_RGBA (reference for testing)"),
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
@@ -62,6 +63,13 @@ static TAutoConsoleVariable<float> CVarLumenCachedLightingPreExposure(
 	8.0f,
 	TEXT("Fixed pre-exposure value for cached lighting in EV. Default 8 means [-8;24] EV representable range, which should cover physically based lighting range."),
 	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<int32> CVarLumenAllowHWRTForAllViewsIfAnyViewUseLumenGI(
+	TEXT("r.Lumen.AllowHWRTForAllViewsIfAnyViewHasLumenGI"),
+	1,
+	TEXT("Whether to generate resources required by HWRT for all views if any view has Lumen GI."),
+	ECVF_RenderThreadSafe
 );
 
 bool DoesRuntimePlatformSupportLumen()
@@ -111,8 +119,6 @@ EPixelFormat Lumen::GetLightingDataFormat()
 	}
 }
 
-extern FVector3f ComputePixelFormatQuantizationError(EPixelFormat PixelFormat);
-
 FVector3f Lumen::GetLightingQuantizationError()
 {
 	return ComputePixelFormatQuantizationError(GetLightingDataFormat());
@@ -128,8 +134,32 @@ namespace Lumen
 	bool AnyLumenHardwareRayTracingPassEnabled(const FScene* Scene, const FViewInfo& View)
 	{
 #if RHI_RAYTRACING
+		bool bLumenGI = false;
+		if (CVarLumenAllowHWRTForAllViewsIfAnyViewUseLumenGI.GetValueOnRenderThread() != 0)
+		{
+			// Set to true if any view has Lumen GI because some ray tracing passes in Lumen scene
+			// lighting dispatch for all views if at least one of the views has Lumen GI
+			for (int32 ViewIndex = 0; ViewIndex < View.Family->Views.Num(); ++ViewIndex)
+			{
+				const FSceneView* SceneView = View.Family->Views[ViewIndex];
 
-		const bool bLumenGI = ShouldRenderLumenDiffuseGI(Scene, View);
+				if (SceneView && SceneView->bIsViewInfo)
+				{
+					const FViewInfo& OtherView = *(const FViewInfo*)SceneView;
+
+					if (ShouldRenderLumenDiffuseGI(Scene, OtherView))
+					{
+						bLumenGI = true;
+						break;
+					}
+				}
+			}
+		}
+		else
+		{
+			bLumenGI = ShouldRenderLumenDiffuseGI(Scene, View);
+		}
+
 		const bool bLumenReflections = ShouldRenderLumenReflections(View);
 
 		if (bLumenGI
@@ -182,13 +212,15 @@ namespace Lumen
 
 	bool SupportsMultipleClosureEvaluation(const FViewInfo& View)
 	{
-		return Substrate::IsSubstrateEnabled() && !Substrate::IsSubstrateBlendableGBufferEnabled(View.GetShaderPlatform()) && View.SubstrateViewData.SceneData->ViewsMaxClosurePerPixel > 1;
+		return SupportsMultipleClosureEvaluation(View.GetShaderPlatform()) && View.SubstrateViewData.SceneData->ViewsMaxClosurePerPixel > 1;
 	}
 }
 
 bool Lumen::IsUsingDistanceFieldRepresentationBit(const FViewInfo& View)
 {
-	return !Lumen::UseHardwareRayTracedScreenProbeGather(*View.Family);
+	// TODO: When HWRT is enabled, we mark pixels based on whether instance is represented in ray tracing scene.
+	// So this could be extended to also work with Lumen HWRT.
+	return !Lumen::UseHardwareRayTracedScreenProbeGather(*View.Family) && !IsRayTracingEnabled();
 }
 
 bool Lumen::ShouldHandleSkyLight(const FScene* Scene, const FSceneViewFamily& ViewFamily)

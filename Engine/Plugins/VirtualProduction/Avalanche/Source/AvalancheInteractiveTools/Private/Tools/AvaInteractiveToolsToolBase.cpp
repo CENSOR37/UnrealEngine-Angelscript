@@ -25,16 +25,10 @@
 #include "Planners/AvaInteractiveToolsToolViewportPointPlanner.h"
 #include "ToolContextInterfaces.h"
 #include "Toolkits/BaseToolkit.h"
-#include "ToolMenus.h"
 #include "UnrealClient.h"
 #include "ViewportClient/IAvaViewportClient.h"
 
 #define LOCTEXT_NAMESPACE "AvaInteractiveToolsToolBase"
-
-namespace UE::AvaInteractiveTools::Private
-{
-	static const FName AvaITFToolPresetMenuName = "AvaITFToolPresetMenu";
-}
 
 UAvaInteractiveToolsRightClickBehavior::UAvaInteractiveToolsRightClickBehavior()
 {
@@ -88,13 +82,11 @@ void UAvaInteractiveToolsToolBase::Setup()
 {
 	Super::Setup();
 
-	using namespace UE::AvaInteractiveTools::Private;
-
 	UInteractiveToolManager* ToolManager = GetToolManager();
 	bool bReactivated = false;
 	UAvaInteractiveToolsEdMode* AvaInteractiveToolsEdMode = nullptr;
 
-	if (UContextObjectStore* ContextStore = ToolManager->GetContextObjectStore())
+	if (const UContextObjectStore* ContextStore = ToolManager->GetContextObjectStore())
 	{
 		AvaInteractiveToolsEdMode = Cast<UAvaInteractiveToolsEdMode>(ContextStore->FindContextByClass(UAvaInteractiveToolsEdMode::StaticClass()));
 
@@ -205,13 +197,13 @@ bool UAvaInteractiveToolsToolBase::ConditionalIdentityRotation() const
 
 AActor* UAvaInteractiveToolsToolBase::SpawnActor(TSubclassOf<AActor> InActorClass, bool bInPreview, FString* InActorLabelOverride)
 {
-	if (IToolsContextQueriesAPI* ContextAPI = GetToolManager()->GetContextQueriesAPI())
+	if (const IToolsContextQueriesAPI* ContextAPI = GetToolManager()->GetContextQueriesAPI())
 	{
 		if (FViewport* Viewport = ContextAPI->GetFocusedViewport())
 		{
 			if (FEditorViewportClient* ViewportClient = FAvaViewportUtils::GetAsEditorViewportClient(Viewport))
 			{
-				if (TSharedPtr<IAvaViewportClient> AvaViewportClient = FAvaViewportUtils::GetAsAvaViewportClient(ViewportClient))
+				if (const TSharedPtr<IAvaViewportClient> AvaViewportClient = FAvaViewportUtils::GetAsAvaViewportClient(ViewportClient))
 				{
 					const FVector2f ViewportSize = AvaViewportClient->GetViewportSize();
 					return SpawnActor(InActorClass, EAvaViewportStatus::Focused, ViewportSize * 0.5, bInPreview, InActorLabelOverride);
@@ -304,25 +296,29 @@ AActor* UAvaInteractiveToolsToolBase::SpawnActor(TSubclassOf<AActor> InActorClas
 		SpawnParams.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Requested;
 		SpawnParams.ObjectFlags |= RF_Transient;
 	}
-	else if (bUseOverride)
+	else
 	{
-		SpawnParams.Name = FName(*InActorLabelOverride);
-		SpawnParams.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Requested;
-		SpawnParams.ObjectFlags |= RF_Transactional;
+		// No longer needed if we spawn final actor
+		DestroyPreviewActor();
+
+		if (bUseOverride)
+		{
+			SpawnParams.Name = FName(*InActorLabelOverride);
+			SpawnParams.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Requested;
+			SpawnParams.ObjectFlags |= RF_Transactional;
+		}
 	}
 
 	UActorFactory* ActorFactory = nullptr;
-	const FAvaInteractiveToolsToolParameters* ActiveToolParameters = GetActiveToolParameters();
-
-	if (ActiveToolParameters)
+	if (const FAvaInteractiveToolsToolParameters* ActiveToolParameters = GetActiveToolParameters())
 	{
-		if (ActiveToolParameters->Factory)
+		if (ActiveToolParameters->ActorFactory.IsType<TObjectPtr<UActorFactory>>())
 		{
-			ActorFactory = ActiveToolParameters->Factory;
+			ActorFactory = ActiveToolParameters->ActorFactory.Get<TObjectPtr<UActorFactory>>();
 		}
-		else if (ActiveToolParameters->FactoryClass)
+		else if (ActiveToolParameters->ActorFactory.IsType<TSubclassOf<AActor>>())
 		{
-			ActorFactory = GEditor->FindActorFactoryByClass(ActiveToolParameters->FactoryClass);
+			ActorFactory = GEditor->FindActorFactoryByClass(ActiveToolParameters->ActorFactory.Get<TSubclassOf<AActor>>());
 		}
 	}
 
@@ -347,6 +343,12 @@ AActor* UAvaInteractiveToolsToolBase::SpawnActor(TSubclassOf<AActor> InActorClas
 	checkf(!!NewActor, TEXT("Motion Design Interactive Tool : Failed to spawn actor of class %s"), *InActorClass->GetName())
 	NewActor->bIsEditorPreviewActor = bInPreview;
 
+	if (bInPreview)
+	{
+		// Cancel tool when preview actor is deleted in outliner to avoid spawning new one
+		NewActor->OnDestroyed.AddUniqueDynamic(this, &UAvaInteractiveToolsToolBase::OnPreviewActorDestroyed);
+	}
+
 	if (bUseOverride)
 	{
 		FActorLabelUtilities::SetActorLabelUnique(NewActor, *InActorLabelOverride);
@@ -369,14 +371,14 @@ AActor* UAvaInteractiveToolsToolBase::SpawnActor(TSubclassOf<AActor> InActorClas
 
 void UAvaInteractiveToolsToolBase::SetToolkitSettingsObject(UObject* InObject) const
 {
-	if (UInteractiveToolManager* ToolManager = GetToolManager())
+	if (const UInteractiveToolManager* ToolManager = GetToolManager())
 	{
-		if (UContextObjectStore* ContextStore = ToolManager->GetContextObjectStore())
+		if (const UContextObjectStore* ContextStore = ToolManager->GetContextObjectStore())
 		{
 			if (UAvaInteractiveToolsEdMode* AvaInteractiveToolsEdMode =
 				Cast<UAvaInteractiveToolsEdMode>(ContextStore->FindContextByClass(UAvaInteractiveToolsEdMode::StaticClass())))
 			{
-				if (TSharedPtr<FModeToolkit> Toolkit = AvaInteractiveToolsEdMode->GetToolkit().Pin())
+				if (const TSharedPtr<FModeToolkit> Toolkit = AvaInteractiveToolsEdMode->GetToolkit().Pin())
 				{
 					Toolkit->SetModeSettingsObject(InObject);
 				}
@@ -396,16 +398,15 @@ bool UAvaInteractiveToolsToolBase::ViewportPositionToWorldPositionAndOrientation
 bool UAvaInteractiveToolsToolBase::ViewportPositionToWorldPositionAndOrientation(EAvaViewportStatus InViewportStatus,
 	const FVector2f& InViewportPosition, float InDistance, UWorld*& OutWorld, FVector& OutPosition, FRotator& OutRotation) const
 {
-	if (IToolsContextQueriesAPI* ContextAPI = GetToolManager()->GetContextQueriesAPI())
+	if (const IToolsContextQueriesAPI* ContextAPI = GetToolManager()->GetContextQueriesAPI())
 	{
 		if (UWorld* World = ContextAPI->GetCurrentEditingWorld())
 		{
-			if (TSharedPtr<IAvaViewportClient> AvaViewportClient = FAvaViewportUtils::GetAvaViewportClient(GetViewport(InViewportStatus)))
+			if (const TSharedPtr<IAvaViewportClient> AvaViewportClient = FAvaViewportUtils::GetAvaViewportClient(GetViewport(InViewportStatus)))
 			{
 				if (const FEditorViewportClient* EditorViewportClient = AvaViewportClient->AsEditorViewportClient())
 				{
 					const FViewportCameraTransform ViewTransform = EditorViewportClient->GetViewTransform();
-					const FVector2f ViewportSize = AvaViewportClient->GetViewportSize();
 
 					OutWorld = World;
 					OutRotation = ViewTransform.GetRotation();
@@ -424,9 +425,9 @@ FViewport* UAvaInteractiveToolsToolBase::GetViewport(EAvaViewportStatus InViewpo
 {
 	if (UInteractiveToolManager* ToolManager = GetToolManager())
 	{
-		if (IToolsContextQueriesAPI* ContextAPI = ToolManager->GetContextQueriesAPI())
+		if (const IToolsContextQueriesAPI* ContextAPI = ToolManager->GetContextQueriesAPI())
 		{
-			FViewport* Viewport = nullptr;
+			FViewport* Viewport;
 
 			switch (InViewportStatus)
 			{
@@ -455,12 +456,29 @@ FViewport* UAvaInteractiveToolsToolBase::GetViewport(EAvaViewportStatus InViewpo
 
 void UAvaInteractiveToolsToolBase::OnViewportPlannerComplete()
 {
-	if (PreviewActor)
-	{
-		PreviewActor->Destroy();
-	}
+	DestroyPreviewActor();
 
 	RequestShutdown(EToolShutdownType::Completed);
+}
+
+void UAvaInteractiveToolsToolBase::OnActorSpawned(AActor* InActor)
+{
+	if (!InActor || InActor->bIsEditorPreviewActor)
+	{
+		return;
+	}
+
+	// Delay to select actor after setup completed
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(InActor,
+		[InActor](float InDelta)
+		{
+			if (GEditor)
+			{
+				GEditor->SelectNone(true, true);
+				GEditor->SelectActor(InActor, true, true, false, true);
+			}
+			return false;
+		}));
 }
 
 FInputRayHit UAvaInteractiveToolsToolBase::CanBeginSingleClickAndDragSequence(const FInputDeviceRay& InPressPos)
@@ -532,6 +550,7 @@ void UAvaInteractiveToolsToolBase::OnUpdateModifierState(int InModifierID, bool 
 			}
 
 			break;
+		default: ;
 	}
 }
 
@@ -580,7 +599,7 @@ void UAvaInteractiveToolsToolBase::Activate(const FString& InToolIdentifier, boo
 	{
 		if (bForceDefaultAction)
 		{
-			UE_LOG(LogAvaInteractiveTools, Warning, TEXT("Alt used to force a tool into using the default action, but it does not support the default action."));
+			UE_LOG(LogAvaInteractiveTools, Warning, TEXT("Tool forced into using the default action, but it does not support default action."));
 		}
 
 		RequestShutdown(EToolShutdownType::Cancel);
@@ -625,11 +644,7 @@ void UAvaInteractiveToolsToolBase::OnCancel()
 {
 	CancelTransaction();
 
-	if (PreviewActor)
-	{
-		PreviewActor->Destroy();
-		PreviewActor = nullptr;
-	}
+	DestroyPreviewActor();
 
 	SetToolkitSettingsObject(nullptr);
 }
@@ -638,11 +653,7 @@ void UAvaInteractiveToolsToolBase::OnComplete()
 {
 	EndTransaction();
 
-	if (PreviewActor)
-	{
-		PreviewActor->Destroy();
-		PreviewActor = nullptr;
-	}
+	DestroyPreviewActor();
 
 	if (FEngineAnalytics::IsAvailable())
 	{
@@ -676,7 +687,7 @@ void UAvaInteractiveToolsToolBase::CancelTransaction()
 
 void UAvaInteractiveToolsToolBase::RequestShutdown(EToolShutdownType InShutdownType)
 {
-	if (UContextObjectStore* ContextStore = GetToolManager()->GetContextObjectStore())
+	if (const UContextObjectStore* ContextStore = GetToolManager()->GetContextObjectStore())
 	{
 		if (UAvaInteractiveToolsEdMode* AvaInteractiveToolsEdMode = Cast<UAvaInteractiveToolsEdMode>(ContextStore->FindContextByClass(UAvaInteractiveToolsEdMode::StaticClass())))
 		{
@@ -698,11 +709,11 @@ void UAvaInteractiveToolsToolBase::RequestShutdown(EToolShutdownType InShutdownT
 
 bool UAvaInteractiveToolsToolBase::IsMotionDesignViewport() const
 {
-	if (IToolsContextQueriesAPI* ContextAPI = GetToolManager()->GetContextQueriesAPI())
+	if (const IToolsContextQueriesAPI* ContextAPI = GetToolManager()->GetContextQueriesAPI())
 	{
 		if (FViewport* Viewport = ContextAPI->GetFocusedViewport())
 		{
-			if (TSharedPtr<IAvaViewportClient> AvaViewportClient = FAvaViewportUtils::GetAvaViewportClient(Viewport))
+			if (const TSharedPtr<IAvaViewportClient> AvaViewportClient = FAvaViewportUtils::GetAvaViewportClient(Viewport))
 			{
 				return AvaViewportClient->IsMotionDesignViewport();
 			}
@@ -715,6 +726,21 @@ bool UAvaInteractiveToolsToolBase::IsMotionDesignViewport() const
 bool UAvaInteractiveToolsToolBase::ShouldForceDefaultAction() const
 {
 	return FSlateApplication::Get().GetModifierKeys().IsAltDown();
+}
+
+void UAvaInteractiveToolsToolBase::DestroyPreviewActor()
+{
+	if (PreviewActor)
+	{
+		PreviewActor->OnDestroyed.RemoveAll(this);
+		PreviewActor->Destroy();
+		PreviewActor = nullptr;
+	}
+}
+
+void UAvaInteractiveToolsToolBase::OnPreviewActorDestroyed(AActor* InDestroyedActor)
+{
+	RequestShutdown(EToolShutdownType::Cancel);
 }
 
 #undef LOCTEXT_NAMESPACE

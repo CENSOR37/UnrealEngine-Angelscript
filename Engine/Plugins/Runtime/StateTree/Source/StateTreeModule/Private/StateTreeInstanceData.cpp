@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "StateTreeInstanceData.h"
+#include "StateTreeInstanceDataHelpers.h"
 #include "StateTreeExecutionTypes.h"
 #include "Debugger/StateTreeRuntimeValidationInstanceData.h"
 #include "Serialization/MemoryReader.h"
@@ -18,11 +19,43 @@
 const FGuid FStateTreeInstanceStorageCustomVersion::GUID(0x60C4F0DE, 0x8B264C34, 0xAA937201, 0x5DFF09CC);
 FCustomVersionRegistration GRegisterStateTreeInstanceStorageCustomVersion(FStateTreeInstanceStorageCustomVersion::GUID, FStateTreeInstanceStorageCustomVersion::LatestVersion, TEXT("StateTreeInstanceStorage"));
 
-namespace UE::StateTree
+namespace UE::StateTree::InstanceData::Private
 {
-	/**
-	 * Duplicates object, and tries to covert old BP classes (REINST_*) to their newer version.
-	 */
+	bool AreAllInstancesValid(const FInstancedStructContainer& InstanceStructs)
+	{
+		for (FConstStructView Instance : InstanceStructs)
+		{
+			if (!Instance.IsValid())
+			{
+				return false;
+			}
+			if (const FStateTreeInstanceObjectWrapper* Wrapper = Instance.GetPtr<const FStateTreeInstanceObjectWrapper>())
+			{
+				if (!Wrapper->InstanceObject)
+				{
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	int32 GetAllocatedMemory(const FInstancedStructContainer& InstanceStructs)
+	{
+		int32 Size = InstanceStructs.GetAllocatedMemory();
+		for (FConstStructView Instance : InstanceStructs)
+		{
+			if (const FStateTreeInstanceObjectWrapper* Wrapper = Instance.GetPtr<const FStateTreeInstanceObjectWrapper>())
+			{
+				if (Wrapper->InstanceObject)
+				{
+					Size += Wrapper->InstanceObject->GetClass()->GetStructureSize();
+				}
+			}
+		}
+		return Size;
+	}
+
 	TNotNull<UObject*> CopyNodeInstance(TNotNull<UObject*> Instance, TNotNull<UObject*> InOwner, bool bDuplicate)
 	{
 		const UClass* InstanceClass = Instance->GetClass();
@@ -56,6 +89,25 @@ namespace UE::StateTree
 
 		return Instance;
 	}
+
+	void PostAppendToInstanceStructContainer(FInstancedStructContainer& InstanceStructs, TNotNull<UObject*> InOwner, bool bDuplicateWrappedObject, int32 StartIndex)
+	{
+		for (int32 Index = StartIndex; Index < InstanceStructs.Num(); ++Index)
+		{
+			if (FStateTreeInstanceObjectWrapper* Wrapper = InstanceStructs[Index].GetPtr<FStateTreeInstanceObjectWrapper>())
+			{
+				if (Wrapper->InstanceObject)
+				{
+					const bool bDuplicate = bDuplicateWrappedObject || InOwner != Wrapper->InstanceObject->GetOuter();
+					Wrapper->InstanceObject = CopyNodeInstance(Wrapper->InstanceObject, InOwner, bDuplicate);
+				}
+			}
+		}
+	}
+}
+
+namespace UE::StateTree
+{
 
 #if WITH_EDITORONLY_DATA
 	void GatherForLocalization(const FString& PathToParent, const UScriptStruct* Struct, const void* StructData, const void* DefaultStructData, FPropertyLocalizationDataGatherer& PropertyLocalizationDataGatherer, const EPropertyLocalizationGathererTextFlags GatherTextFlags)
@@ -97,139 +149,142 @@ FStateTreeInstanceStorage::FStateTreeInstanceStorage()
 FStateTreeInstanceStorage::FStateTreeInstanceStorage() = default;
 #endif
 
-namespace UE::StateTree::InstanceData
+namespace UE::StateTree::InstanceData::Private
 {
-	namespace Internal
+	bool IsActiveInstanceHandleSourceValid(const FStateTreeInstanceStorage& Storage, const FStateTreeExecutionFrame& CurrentFrame, const FStateTreeDataHandle& Handle)
 	{
-		bool IsHandleSourceValid(
-			const FStateTreeInstanceStorage& InstanceStorage,
-			const FStateTreeExecutionFrame* ParentFrame,
-			const FStateTreeExecutionFrame& CurrentFrame,
-			const FStateTreeDataHandle Handle)
-		{
-			// Checks that the instance data is valid for specific handle types.
-			// 
-			// The CurrentFrame may not be yet properly initialized, for that reason we need to check
-			// that the path to the handle makes sense (it's part of the active states) as well as that
-			// we actually have instance data for the handle (index is valid).
-			// 
-			// The (base) indices can be invalid if the frame/state is not entered yet.
-			// For active instance data we need to check that the frame is initialized for a specific state,
-			// as well as that the instance data is initialized.
-
-			switch (Handle.GetSource())
-			{
-			case EStateTreeDataSourceType::None:
-				return true;
-
-			case EStateTreeDataSourceType::GlobalInstanceData:
-			case EStateTreeDataSourceType::GlobalInstanceDataObject:
-				return CurrentFrame.GlobalInstanceIndexBase.IsValid()
-					&& InstanceStorage.IsValidIndex(CurrentFrame.GlobalInstanceIndexBase.Get() + Handle.GetIndex());
-
-			case EStateTreeDataSourceType::ActiveInstanceData:
-			case EStateTreeDataSourceType::ActiveInstanceDataObject:
-			case EStateTreeDataSourceType::StateParameterData:
-				return CurrentFrame.ActiveInstanceIndexBase.IsValid()
-					&& CurrentFrame.ActiveStates.Contains(Handle.GetState(), CurrentFrame.NumCurrentlyActiveStates)
-					&& InstanceStorage.IsValidIndex(CurrentFrame.ActiveInstanceIndexBase.Get() + Handle.GetIndex());
-
-			case EStateTreeDataSourceType::SharedInstanceData:
-			case EStateTreeDataSourceType::SharedInstanceDataObject:
-				return true;
-
-			case EStateTreeDataSourceType::GlobalParameterData:
-				return ParentFrame
-					? IsHandleSourceValid(InstanceStorage, nullptr, *ParentFrame, CurrentFrame.GlobalParameterDataHandle)
-					: CurrentFrame.GlobalParameterDataHandle.IsValid();
-
-			case EStateTreeDataSourceType::SubtreeParameterData:
-				if (ParentFrame)
-				{
-					// If the current subtree state is not instantiated yet, we cannot assume that the parameter data is instantiated in the parent frame either. 
-					if (!CurrentFrame.ActiveInstanceIndexBase.IsValid())
-					{
-						return false;
-					}
-					// Linked subtree, params defined in parent scope.
-					return IsHandleSourceValid(InstanceStorage, nullptr, *ParentFrame, CurrentFrame.StateParameterDataHandle);
-				}
-				// Standalone subtree, params define as state params.
-				return CurrentFrame.ActiveInstanceIndexBase.IsValid()
-					&& CurrentFrame.ActiveStates.Contains(Handle.GetState(), CurrentFrame.NumCurrentlyActiveStates)
-					&& InstanceStorage.IsValidIndex(CurrentFrame.ActiveInstanceIndexBase.Get() + Handle.GetIndex());
-
-			default:
-				checkf(false, TEXT("Unhandled case or unsupported type for InstanceDataStorage %s"), *UEnum::GetValueAsString(Handle.GetSource()));
-			}
-
-			return false;
-		}
-
-		FStateTreeDataView GetTemporaryDataView(
-			FStateTreeInstanceStorage& InstanceStorage, 
-			const FStateTreeExecutionFrame* ParentFrame, 
-			const FStateTreeExecutionFrame& CurrentFrame, 
-			const FStateTreeDataHandle Handle)
-		{
-			switch (Handle.GetSource())
-			{
-			case EStateTreeDataSourceType::GlobalInstanceData:
-			case EStateTreeDataSourceType::ActiveInstanceData:
-				return InstanceStorage.GetMutableTemporaryStruct(CurrentFrame, Handle);
-
-			case EStateTreeDataSourceType::GlobalInstanceDataObject:
-			case EStateTreeDataSourceType::ActiveInstanceDataObject:
-				return InstanceStorage.GetMutableTemporaryObject(CurrentFrame, Handle);
-
-			case EStateTreeDataSourceType::GlobalParameterData:
-				if (ParentFrame)
-				{
-					if (FCompactStateTreeParameters* Params = InstanceStorage.GetMutableTemporaryStruct(*ParentFrame, CurrentFrame.GlobalParameterDataHandle).GetPtr<FCompactStateTreeParameters>())
-					{
-						return Params->Parameters.GetMutableValue();
-					}
-				}
-				break;
-
-			case EStateTreeDataSourceType::SubtreeParameterData:
-				if (ParentFrame)
-				{
-					// Linked subtree, params defined in parent scope.
-					if (FCompactStateTreeParameters* Params = InstanceStorage.GetMutableTemporaryStruct(*ParentFrame, CurrentFrame.StateParameterDataHandle).GetPtr<FCompactStateTreeParameters>())
-					{
-						return Params->Parameters.GetMutableValue();
-					}
-				}
-				// Standalone subtree, params define as state params.
-				if (FCompactStateTreeParameters* Params = InstanceStorage.GetMutableTemporaryStruct(CurrentFrame, Handle).GetPtr<FCompactStateTreeParameters>())
-				{
-					return Params->Parameters.GetMutableValue();
-				}
-				break;
-
-			case EStateTreeDataSourceType::StateParameterData:
-				if (FCompactStateTreeParameters* Params = InstanceStorage.GetMutableTemporaryStruct(CurrentFrame, Handle).GetPtr<FCompactStateTreeParameters>())
-				{
-					return Params->Parameters.GetMutableValue();
-				}
-				break;
-
-			default:
-				checkf(false, TEXT("Unhandled case or unsupported type for InstanceDataStorage %s"), *UEnum::GetValueAsString(Handle.GetSource()));
-			}
-
-			return {};
-		}
-
+		return CurrentFrame.ActiveInstanceIndexBase.IsValid()
+			&& CurrentFrame.ActiveStates.Contains(Handle.GetState())
+			&& Storage.IsValidIndex(CurrentFrame.ActiveInstanceIndexBase.Get() + Handle.GetIndex());
 	}
 
+	bool IsHandleSourceValid(
+		const FStateTreeInstanceStorage& InstanceStorage,
+		const FStateTreeExecutionFrame* ParentFrame,
+		const FStateTreeExecutionFrame& CurrentFrame,
+		const FStateTreeDataHandle& Handle)
+	{
+		// Checks that the instance data is valid for specific handle types.
+		// 
+		// The CurrentFrame may not be yet properly initialized, for that reason we need to check
+		// that the path to the handle makes sense (it's part of the active states) as well as that
+		// we actually have instance data for the handle (index is valid).
+		// 
+		// The (base) indices can be invalid if the frame/state is not entered yet.
+		// For active instance data we need to check that the frame is initialized for a specific state,
+		// as well as that the instance data is initialized.
+
+		switch (Handle.GetSource())
+		{
+		case EStateTreeDataSourceType::None:
+			return true;
+
+		case EStateTreeDataSourceType::GlobalInstanceData:
+		case EStateTreeDataSourceType::GlobalInstanceDataObject:
+			return CurrentFrame.GlobalInstanceIndexBase.IsValid()
+				&& InstanceStorage.IsValidIndex(CurrentFrame.GlobalInstanceIndexBase.Get() + Handle.GetIndex());
+
+		case EStateTreeDataSourceType::ActiveInstanceData:
+		case EStateTreeDataSourceType::ActiveInstanceDataObject:
+		case EStateTreeDataSourceType::StateParameterData:
+			return IsActiveInstanceHandleSourceValid(InstanceStorage, CurrentFrame, Handle);
+				
+		case EStateTreeDataSourceType::SharedInstanceData:
+		case EStateTreeDataSourceType::SharedInstanceDataObject:
+			return true;
+
+		case EStateTreeDataSourceType::GlobalParameterData:
+			return ParentFrame
+				? IsHandleSourceValid(InstanceStorage, nullptr, *ParentFrame, CurrentFrame.GlobalParameterDataHandle)
+				: CurrentFrame.GlobalParameterDataHandle.IsValid();
+
+		case EStateTreeDataSourceType::SubtreeParameterData:
+			if (ParentFrame)
+			{
+				// If the current subtree state is not instantiated yet, we cannot assume that the parameter data is instantiated in the parent frame either. 
+				if (!CurrentFrame.ActiveInstanceIndexBase.IsValid())
+				{
+					return false;
+				}
+				// Linked subtree, params defined in parent scope.
+				return IsHandleSourceValid(InstanceStorage, nullptr, *ParentFrame, CurrentFrame.StateParameterDataHandle);
+			}
+			// Standalone subtree, params define as state params.
+			return IsActiveInstanceHandleSourceValid(InstanceStorage, CurrentFrame, Handle);
+
+		default:
+			checkf(false, TEXT("Unhandled case or unsupported type for InstanceDataStorage %s"), *UEnum::GetValueAsString(Handle.GetSource()));
+		}
+
+		return false;
+	}
+
+	FStateTreeDataView GetTemporaryDataView(
+		FStateTreeInstanceStorage& InstanceStorage,
+		const FStateTreeExecutionFrame* ParentFrame,
+		const FStateTreeExecutionFrame& CurrentFrame,
+		const FStateTreeDataHandle& Handle)
+	{
+		switch (Handle.GetSource())
+		{
+		case EStateTreeDataSourceType::GlobalInstanceData:
+		case EStateTreeDataSourceType::ActiveInstanceData:
+			return InstanceStorage.GetMutableTemporaryStruct(CurrentFrame, Handle);
+
+		case EStateTreeDataSourceType::GlobalInstanceDataObject:
+		case EStateTreeDataSourceType::ActiveInstanceDataObject:
+			return InstanceStorage.GetMutableTemporaryObject(CurrentFrame, Handle);
+
+		case EStateTreeDataSourceType::GlobalParameterData:
+			if (ParentFrame)
+			{
+				if (FCompactStateTreeParameters* Params = InstanceStorage.GetMutableTemporaryStruct(*ParentFrame, CurrentFrame.GlobalParameterDataHandle).GetPtr<FCompactStateTreeParameters>())
+				{
+					return Params->Parameters.GetMutableValue();
+				}
+			}
+			break;
+
+		case EStateTreeDataSourceType::SubtreeParameterData:
+			if (ParentFrame)
+			{
+				// Linked subtree, params defined in parent scope.
+				if (FCompactStateTreeParameters* Params = InstanceStorage.GetMutableTemporaryStruct(*ParentFrame, CurrentFrame.StateParameterDataHandle).GetPtr<FCompactStateTreeParameters>())
+				{
+					return Params->Parameters.GetMutableValue();
+				}
+			}
+			// Standalone subtree, params define as state params.
+			if (FCompactStateTreeParameters* Params = InstanceStorage.GetMutableTemporaryStruct(CurrentFrame, Handle).GetPtr<FCompactStateTreeParameters>())
+			{
+				return Params->Parameters.GetMutableValue();
+			}
+			break;
+
+		case EStateTreeDataSourceType::StateParameterData:
+			if (FCompactStateTreeParameters* Params = InstanceStorage.GetMutableTemporaryStruct(CurrentFrame, Handle).GetPtr<FCompactStateTreeParameters>())
+			{
+				return Params->Parameters.GetMutableValue();
+			}
+			break;
+
+		default:
+			checkf(false, TEXT("Unhandled case or unsupported type for InstanceDataStorage %s"), *UEnum::GetValueAsString(Handle.GetSource()));
+		}
+
+		return {};
+	}
+
+} // namespace
+
+namespace UE::StateTree::InstanceData
+{
 	FStateTreeDataView GetDataView(
-		FStateTreeInstanceStorage& InstanceStorage, 
+		FStateTreeInstanceStorage& InstanceStorage,
 		FStateTreeInstanceStorage* SharedInstanceStorage,
-		const FStateTreeExecutionFrame* ParentFrame, 
-		const FStateTreeExecutionFrame& CurrentFrame, 
-		const FStateTreeDataHandle Handle)
+		const FStateTreeExecutionFrame* ParentFrame,
+		const FStateTreeExecutionFrame& CurrentFrame,
+		const FStateTreeDataHandle& Handle)
 	{
 		switch (Handle.GetSource())
 		{
@@ -296,22 +351,27 @@ namespace UE::StateTree::InstanceData
 		return {};
 	}
 
-	FStateTreeDataView GetDataViewOrTemporary(FStateTreeInstanceStorage& InstanceStorage, FStateTreeInstanceStorage* SharedInstanceStorage,
-		const FStateTreeExecutionFrame* ParentFrame, const FStateTreeExecutionFrame& CurrentFrame, const FStateTreeDataHandle Handle)
+	FStateTreeDataView GetDataViewOrTemporary(
+		FStateTreeInstanceStorage& InstanceStorage,
+		FStateTreeInstanceStorage* SharedInstanceStorage,
+		const FStateTreeExecutionFrame* ParentFrame,
+		const FStateTreeExecutionFrame& CurrentFrame,
+		const FStateTreeDataHandle& Handle)
 	{
-		using namespace Internal;
-		if (IsHandleSourceValid(InstanceStorage, ParentFrame, CurrentFrame, Handle))
+		if (Private::IsHandleSourceValid(InstanceStorage, ParentFrame, CurrentFrame, Handle))
 		{
 			return GetDataView(InstanceStorage, SharedInstanceStorage, ParentFrame, CurrentFrame, Handle);
 		}
 
-		return GetTemporaryDataView(InstanceStorage, ParentFrame, CurrentFrame, Handle);
+		return Private::GetTemporaryDataView(InstanceStorage, ParentFrame, CurrentFrame, Handle);
 	}
-}
+} // namespace
 
 FStateTreeInstanceStorage::FStateTreeInstanceStorage(const FStateTreeInstanceStorage& Other)
 	: InstanceStructs(Other.InstanceStructs)
 	, ExecutionState(Other.ExecutionState)
+	, ExecutionRuntimeData(Other.ExecutionRuntimeData)
+	, ExecutionRuntimeDataInfos(Other.ExecutionRuntimeDataInfos)
 	, TemporaryInstances(Other.TemporaryInstances)
 	, EventQueue(MakeShared<FStateTreeEventQueue>(*Other.EventQueue))
 	, TransitionRequests(Other.TransitionRequests)
@@ -329,6 +389,8 @@ FStateTreeInstanceStorage::FStateTreeInstanceStorage(const FStateTreeInstanceSto
 FStateTreeInstanceStorage::FStateTreeInstanceStorage(FStateTreeInstanceStorage&& Other) noexcept
 	: InstanceStructs(MoveTemp(Other.InstanceStructs))
 	, ExecutionState(MoveTemp(Other.ExecutionState))
+	, ExecutionRuntimeData(MoveTemp(Other.ExecutionRuntimeData))
+	, ExecutionRuntimeDataInfos(MoveTemp(Other.ExecutionRuntimeDataInfos))
 	, TemporaryInstances(MoveTemp(Other.TemporaryInstances))
 	, EventQueue(Other.EventQueue)
 	, TransitionRequests(MoveTemp(Other.TransitionRequests))
@@ -351,6 +413,8 @@ FStateTreeInstanceStorage& FStateTreeInstanceStorage::operator=(const FStateTree
 {
 	InstanceStructs = Other.InstanceStructs;
 	ExecutionState = Other.ExecutionState;
+	ExecutionRuntimeData = Other.ExecutionRuntimeData;
+	ExecutionRuntimeDataInfos = Other.ExecutionRuntimeDataInfos;
 	TemporaryInstances = Other.TemporaryInstances;
 	EventQueue = MakeShared<FStateTreeEventQueue>(*Other.EventQueue);
 	TransitionRequests = Other.TransitionRequests;
@@ -373,6 +437,8 @@ FStateTreeInstanceStorage& FStateTreeInstanceStorage::operator=(FStateTreeInstan
 {
 	InstanceStructs = MoveTemp(Other.InstanceStructs);
 	ExecutionState = MoveTemp(Other.ExecutionState);
+	ExecutionRuntimeData = MoveTemp(Other.ExecutionRuntimeData);
+	ExecutionRuntimeDataInfos = MoveTemp(Other.ExecutionRuntimeDataInfos);
 	TemporaryInstances = MoveTemp(Other.TemporaryInstances);
 	EventQueue = Other.EventQueue;
 	Other.EventQueue = MakeShared<FStateTreeEventQueue>();
@@ -441,21 +507,34 @@ void FStateTreeInstanceStorage::ResetTransitionRequests()
 
 bool FStateTreeInstanceStorage::AreAllInstancesValid() const
 {
-	for (FConstStructView Instance : InstanceStructs)
+	return UE::StateTree::InstanceData::Private::AreAllInstancesValid(InstanceStructs)
+		&& ExecutionRuntimeData.AreAllInstancesValid();
+}
+
+int32 FStateTreeInstanceStorage::AddExecutionRuntimeData(TNotNull<UObject*> Owner, const UE::StateTree::FExecutionFrameHandle FrameHandle)
+{
+	using namespace UE::StateTree;
+	using namespace UE::StateTree::InstanceData;
+
+	check(FrameHandle.IsValid());
+
+	const FObjectKey StateTreeKey = FrameHandle.GetStateTree();
+	const FExecutionRuntimeInfo* Info = ExecutionRuntimeDataInfos.FindByPredicate([StateTreeKey](const FExecutionRuntimeInfo& Other)
+		{
+			return Other.StateTree == StateTreeKey;
+		});
+	if (Info != nullptr)
 	{
-		if (!Instance.IsValid())
-		{
-			return false;
-		}
-		if (const FStateTreeInstanceObjectWrapper* Wrapper = Instance.GetPtr<const FStateTreeInstanceObjectWrapper>())
-		{
-			if (!Wrapper->InstanceObject)
-			{
-				return false;
-			}
-		}
+		return Info->StartIndex;
 	}
-	return true;
+
+	const int32 StartIndex = ExecutionRuntimeData.Append(Owner, FrameHandle.GetStateTree()->GetDefaultExecutionRuntimeData(), FInstanceContainer::FAddArgs());
+
+	FExecutionRuntimeInfo& NewInfo = ExecutionRuntimeDataInfos.AddDefaulted_GetRef();
+	NewInfo.StateTree = StateTreeKey;
+	NewInfo.StartIndex = StartIndex;
+
+	return StartIndex;
 }
 
 FStructView FStateTreeInstanceStorage::AddTemporaryInstance(UObject& InOwner, const FStateTreeExecutionFrame& Frame, const FStateTreeIndex16 OwnerNodeIndex, const FStateTreeDataHandle DataHandle, FConstStructView NewInstanceData)
@@ -489,7 +568,7 @@ FStructView FStateTreeInstanceStorage::AddTemporaryInstance(UObject& InOwner, co
 		if (Wrapper->InstanceObject)
 		{
 			constexpr bool bDuplicate = true;
-			Wrapper->InstanceObject = UE::StateTree::CopyNodeInstance(Wrapper->InstanceObject, &InOwner, bDuplicate);
+			Wrapper->InstanceObject = UE::StateTree::InstanceData::Private::CopyNodeInstance(Wrapper->InstanceObject, &InOwner, bDuplicate);
 		}
 	}
 
@@ -559,6 +638,8 @@ void FStateTreeInstanceStorage::Reset()
 {
 	InstanceStructs.Reset();
 	ExecutionState.Reset();
+	ExecutionRuntimeData.Reset();
+	ExecutionRuntimeDataInfos.Reset();
 	TemporaryInstances.Reset();
 	if (bIsOwningEventQueue)
 	{
@@ -737,18 +818,8 @@ int32 FStateTreeInstanceData::GetEstimatedMemoryUsage() const
 	const FStateTreeInstanceStorage& Storage = GetStorage();
 	int32 Size = sizeof(FStateTreeInstanceData);
 
-	Size += Storage.InstanceStructs.GetAllocatedMemory();
-
-	for (FConstStructView Instance : Storage.InstanceStructs)
-	{
-		if (const FStateTreeInstanceObjectWrapper* Wrapper = Instance.GetPtr<const FStateTreeInstanceObjectWrapper>())
-		{
-			if (Wrapper->InstanceObject)
-			{
-				Size += Wrapper->InstanceObject->GetClass()->GetStructureSize();
-			}
-		}
-	}
+	Size += UE::StateTree::InstanceData::Private::GetAllocatedMemory(Storage.InstanceStructs);
+	Size += Storage.ExecutionRuntimeData.GetAllocatedMemory();
 
 	return Size;
 }
@@ -906,7 +977,7 @@ void FStateTreeInstanceData::CopyFrom(UObject& InOwner, const FStateTreeInstance
 			if (Wrapper->InstanceObject)
 			{
 				constexpr bool bDuplicate = true;
-				Wrapper->InstanceObject = UE::StateTree::CopyNodeInstance(Wrapper->InstanceObject, &InOwner, bDuplicate);
+				Wrapper->InstanceObject = UE::StateTree::InstanceData::Private::CopyNodeInstance(Wrapper->InstanceObject, &InOwner, bDuplicate);
 			}
 		}
 	}
@@ -926,42 +997,12 @@ void FStateTreeInstanceData::Init(UObject& InOwner, TConstArrayView<FConstStruct
 
 void FStateTreeInstanceData::Append(UObject& InOwner, TConstArrayView<FInstancedStruct> InStructs, FAddArgs Args)
 {
-	FStateTreeInstanceStorage& Storage = GetMutableStorage();
-
-	const int32 StartIndex = Storage.InstanceStructs.Num();
-	Storage.InstanceStructs.Append(InStructs);
-
-	for (int32 Index = StartIndex; Index < Storage.InstanceStructs.Num(); Index++)
-	{
-		if (FStateTreeInstanceObjectWrapper* Wrapper = Storage.InstanceStructs[Index].GetPtr<FStateTreeInstanceObjectWrapper>())
-		{
-			if (Wrapper->InstanceObject)
-			{
-				const bool bDuplicate = Args.bDuplicateWrappedObject || &InOwner != Wrapper->InstanceObject->GetOuter();
-				Wrapper->InstanceObject = UE::StateTree::CopyNodeInstance(Wrapper->InstanceObject, &InOwner, bDuplicate);
-			}
-		}
-	}
+	UE::StateTree::InstanceData::Private::AppendToInstanceStructContainer(GetMutableStorage().InstanceStructs, &InOwner, InStructs, Args.bDuplicateWrappedObject);
 }
 
 void FStateTreeInstanceData::Append(UObject& InOwner, TConstArrayView<FConstStructView> InStructs, FAddArgs Args)
 {
-	FStateTreeInstanceStorage& Storage = GetMutableStorage();
-
-	const int32 StartIndex = Storage.InstanceStructs.Num();
-	Storage.InstanceStructs.Append(InStructs);
-	
-	for (int32 Index = StartIndex; Index < Storage.InstanceStructs.Num(); Index++)
-	{
-		if (FStateTreeInstanceObjectWrapper* Wrapper = Storage.InstanceStructs[Index].GetPtr<FStateTreeInstanceObjectWrapper>())
-		{
-			if (Wrapper->InstanceObject)
-			{
-				const bool bDuplicate = Args.bDuplicateWrappedObject || &InOwner != Wrapper->InstanceObject->GetOuter();
-				Wrapper->InstanceObject = UE::StateTree::CopyNodeInstance(Wrapper->InstanceObject, &InOwner, bDuplicate);
-			}
-		}
-	}
+	UE::StateTree::InstanceData::Private::AppendToInstanceStructContainer(GetMutableStorage().InstanceStructs, &InOwner, InStructs, Args.bDuplicateWrappedObject);
 }
 
 void FStateTreeInstanceData::Append(UObject& InOwner, TConstArrayView<FConstStructView> InStructs, TConstArrayView<FInstancedStruct*> InInstancesToMove, FAddArgs Args)
@@ -995,7 +1036,7 @@ void FStateTreeInstanceData::Append(UObject& InOwner, TConstArrayView<FConstStru
 			if (Wrapper->InstanceObject)
 			{
 				const bool bDuplicate = Args.bDuplicateWrappedObject || &InOwner != Wrapper->InstanceObject->GetOuter();
-				Wrapper->InstanceObject = UE::StateTree::CopyNodeInstance(Wrapper->InstanceObject, &InOwner, bDuplicate);
+				Wrapper->InstanceObject = UE::StateTree::InstanceData::Private::CopyNodeInstance(Wrapper->InstanceObject, &InOwner, bDuplicate);
 			}
 		}
 	}

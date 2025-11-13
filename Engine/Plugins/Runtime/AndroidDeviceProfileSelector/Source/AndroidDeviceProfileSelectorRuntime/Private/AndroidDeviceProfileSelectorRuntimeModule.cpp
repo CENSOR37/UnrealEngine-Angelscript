@@ -78,6 +78,7 @@ static const TMap<FName,FString>& GetDeviceSelectorParams()
 		AndroidParams.Add(FAndroidProfileSelectorSourceProperties::SRC_HMDSystemName, HMDRequestedProfileName);
 		AndroidParams.Add(FAndroidProfileSelectorSourceProperties::SRC_TotalPhysicalGB, FString::Printf(TEXT("%d"), TotalPhysicalGB));
 		AndroidParams.Add(FAndroidProfileSelectorSourceProperties::SRC_SM5Available, FAndroidMisc::IsDesktopVulkanAvailable() ? TEXT("true") : TEXT("false"));
+		AndroidParams.Add(FAndroidProfileSelectorSourceProperties::SRC_VKQuality, FAndroidMisc::GetVKQualityRecommendation());
 
 #if PLATFORM_ANDROID
 		// allow ConfigRules to override cvars first
@@ -187,8 +188,10 @@ void FAndroidDeviceProfileSelectorRuntimeModule::CheckForJavaSurfaceViewWorkarou
 {
 #if USE_ANDROID_JNI
 	// We need to initialize the class early as device profiles need to be evaluated before ProcessNewlyLoadedUObjects can be called.
+#if !UE_WITH_CONSTINIT_UOBJECT
 	extern UClass* Z_Construct_UClass_UAndroidJavaSurfaceViewDevices();
 	Z_Construct_UClass_UAndroidJavaSurfaceViewDevices();
+#endif // !UE_WITH_CONSTINIT_UOBJECT
 
 	const UAndroidJavaSurfaceViewDevices *const SurfaceViewDevices = Cast<UAndroidJavaSurfaceViewDevices>(UAndroidJavaSurfaceViewDevices::StaticClass()->GetDefaultObject());
 	check(SurfaceViewDevices);

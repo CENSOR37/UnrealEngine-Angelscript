@@ -29,6 +29,8 @@
 #include "UObject/LinkerLoad.h"
 #include "PropertyEditorModule.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeTable)
+
 class ICustomizableObjectEditor;
 class UCustomizableObjectNodeRemapPins;
 
@@ -63,8 +65,8 @@ bool UCustomizableObjectNodeTableRemapPins::Equal(const UCustomizableObjectNode&
 	}
 
 	// In this case pin type may have changed but we consider them the same type
-	if (OldPin.PinType.PinCategory == UEdGraphSchema_CustomizableObject::PC_Image ||
-		OldPin.PinType.PinCategory == UEdGraphSchema_CustomizableObject::PC_PassThroughImage)
+	if (OldPin.PinType.PinCategory == UEdGraphSchema_CustomizableObject::PC_Texture ||
+		OldPin.PinType.PinCategory == UEdGraphSchema_CustomizableObject::PC_PassthroughTexture)
 	{
 		return true;
 	}
@@ -134,7 +136,7 @@ void UCustomizableObjectNodeTable::BackwardsCompatibleFixup(int32 CustomizableOb
 	{
 		for (UEdGraphPin* Pin : Pins)
 		{
-			if (Pin->PinType.PinCategory == UEdGraphSchema_CustomizableObject::PC_Image)
+			if (Pin->PinType.PinCategory == UEdGraphSchema_CustomizableObject::PC_Texture)
 			{
 				UCustomizableObjectNodeTableObjectPinData* OldPinData = Cast<UCustomizableObjectNodeTableObjectPinData>(GetPinData(*(Pin)));
 				UCustomizableObjectNodeTableImagePinData* NewPinData = NewObject<UCustomizableObjectNodeTableImagePinData>(this);
@@ -227,13 +229,13 @@ void UCustomizableObjectNodeTable::BackwardsCompatibleFixup(int32 CustomizableOb
 
 	if (CustomizableObjectCustomVersion == FCustomizableObjectCustomVersion::SetDisplayNamePropertyAsPinNameOfTableNodes)
 	{
-		TObjectPtr<UScriptStruct> LoadedStructure = MutablePrivate::LoadObject(Structure);
+		TObjectPtr<UScriptStruct> LoadedStructure = UE::Mutable::Private::LoadObject(Structure);
 		if (LoadedStructure)
 		{
 			ConditionalPostLoadReference(*LoadedStructure);
 		}
 
-		TObjectPtr<UDataTable> LoadedTable = MutablePrivate::LoadObject(Table);
+		TObjectPtr<UDataTable> LoadedTable = UE::Mutable::Private::LoadObject(Table);
 		if (LoadedTable)
 		{
 			ConditionalPostLoadReference(*LoadedTable);
@@ -290,13 +292,13 @@ void UCustomizableObjectNodeTable::BackwardsCompatibleFixup(int32 CustomizableOb
 	{
 		if (bDisableCheckedRows_DEPRECATED)
 		{
-			TObjectPtr<UScriptStruct> LoadedStructure = MutablePrivate::LoadObject(Structure);
+			TObjectPtr<UScriptStruct> LoadedStructure = UE::Mutable::Private::LoadObject(Structure);
 			if (LoadedStructure)
 			{
 				ConditionalPostLoadReference(*LoadedStructure);
 			}
 
-			TObjectPtr<UDataTable> LoadedTable = MutablePrivate::LoadObject(Table);
+			TObjectPtr<UDataTable> LoadedTable = UE::Mutable::Private::LoadObject(Table);
 			if (LoadedTable)
 			{
 				ConditionalPostLoadReference(*LoadedTable);
@@ -329,6 +331,11 @@ void UCustomizableObjectNodeTable::BackwardsCompatibleFixup(int32 CustomizableOb
 			CompilationFilterOptions.Add({ CompilationFilterColumn_DEPRECATED, CompilationFilters_DEPRECATED, FilterOperationType_DEPRECATED });
 		}
 	}
+
+	if (CustomizableObjectCustomVersion == FCustomizableObjectCustomVersion::SetDisplayNamePropertyAsPinNameOfTableNodes2)
+	{
+		BackwardsCompatibleFixup(FCustomizableObjectCustomVersion::SetDisplayNamePropertyAsPinNameOfTableNodes);
+	}
 }
 
 
@@ -336,7 +343,7 @@ void UCustomizableObjectNodeTable::PreEditChange(FProperty* PropertyAboutToChang
 {
 	Super::PreEditChange(PropertyAboutToChange);
 
-	TObjectPtr<UDataTable> LoadedTable = MutablePrivate::LoadObject(Table);
+	TObjectPtr<UDataTable> LoadedTable = UE::Mutable::Private::LoadObject(Table);
 
 	if (PropertyAboutToChange && PropertyAboutToChange->GetFName() == GET_MEMBER_NAME_CHECKED(UCustomizableObjectNodeTable, Table) &&
 		LoadedTable)
@@ -361,12 +368,12 @@ FText UCustomizableObjectNodeTable::GetNodeTitle(ENodeTitleType::Type TitleType)
 	}
 	else
 	{
-		if (TObjectPtr<UDataTable> LoadedTable = MutablePrivate::LoadObject(Table))
+		if (TObjectPtr<UDataTable> LoadedTable = UE::Mutable::Private::LoadObject(Table))
 		{
 			Args.Add(TEXT("TableName"), FText::FromString(LoadedTable->GetName()));
 			return FText::Format(LOCTEXT("TableNode_Title_DataTable", "{ParamName}\n{TableName} - Data Table"), Args);
 		}
-		else if (TObjectPtr<UScriptStruct> LoadedStructure = MutablePrivate::LoadObject(Structure))
+		else if (TObjectPtr<UScriptStruct> LoadedStructure = UE::Mutable::Private::LoadObject(Structure))
 		{
 			Args.Add(TEXT("StructureName"), FText::FromString(LoadedStructure->GetName()));
 			return FText::Format(LOCTEXT("TableNode_Title_ScriptedStruct", "{ParamName}\n{StructureName} - Script Struct"), Args);
@@ -379,8 +386,7 @@ FText UCustomizableObjectNodeTable::GetNodeTitle(ENodeTitleType::Type TitleType)
 
 FLinearColor UCustomizableObjectNodeTable::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Object);
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(UEdGraphSchema_CustomizableObject::PC_Object);
 }
 
 
@@ -415,7 +421,7 @@ void UCustomizableObjectNodeTable::PostEditChangeProperty(FPropertyChangedEvent&
 		}
 		else if (PropertyThatChanged->GetName() == GET_MEMBER_NAME_CHECKED(UCustomizableObjectNodeTable, TableDataGatheringMode))
 		{
-			if (TObjectPtr<UDataTable> LoadedTable = MutablePrivate::LoadObject(Table))
+			if (TObjectPtr<UDataTable> LoadedTable = UE::Mutable::Private::LoadObject(Table))
 			{
 				LoadedTable->OnDataTableChanged().Remove(OnTableChangedDelegateHandle);
 			}
@@ -508,7 +514,7 @@ void UCustomizableObjectNodeTable::AllocateDefaultPins(UCustomizableObjectNodeRe
 
 				if (CellData)
 				{
-					Object = MutablePrivate::LoadObject(SoftObjectProperty->GetPropertyValue(CellData));
+					Object = UE::Mutable::Private::LoadObject(SoftObjectProperty->GetPropertyValue(CellData));
 				}
 
 				if (Object)
@@ -614,7 +620,7 @@ void UCustomizableObjectNodeTable::AllocateDefaultPins(UCustomizableObjectNodeRe
 						PinData->bIsNotTexture2D = false;
 						PinData->NodeTable = this;
 
-						FName PinCategory = PinData->ImageMode == ETableTextureType::PASSTHROUGH_TEXTURE ? Schema->PC_PassThroughImage : Schema->PC_Image;
+						FName PinCategory = PinData->ImageMode == ETableTextureType::PASSTHROUGH_TEXTURE ? Schema->PC_PassthroughTexture : Schema->PC_Texture;
 
 						for (UEdGraphPin* OldPin : OldPins)
 						{
@@ -623,7 +629,7 @@ void UCustomizableObjectNodeTable::AllocateDefaultPins(UCustomizableObjectNodeRe
 							{
 								if (OldPinData->ColumnPropertyName == PropertyName)
 								{
-									PinCategory = OldPinData->ImageMode == ETableTextureType::PASSTHROUGH_TEXTURE ? Schema->PC_PassThroughImage : Schema->PC_Image;
+									PinCategory = OldPinData->ImageMode == ETableTextureType::PASSTHROUGH_TEXTURE ? Schema->PC_PassthroughTexture : Schema->PC_Texture;
 									break;
 								}
 							}
@@ -644,7 +650,7 @@ void UCustomizableObjectNodeTable::AllocateDefaultPins(UCustomizableObjectNodeRe
 						PinData->bIsNotTexture2D = true;
 						PinData->NodeTable = this;
 
-						OutPin = CustomCreatePin(EGPD_Output, Schema->PC_PassThroughImage, FName(*PinName), PinData);
+						OutPin = CustomCreatePin(EGPD_Output, Schema->PC_PassthroughTexture, FName(*PinName), PinData);
 					}
 
 					else if (Object->IsA(UMaterialInterface::StaticClass()))
@@ -654,7 +660,7 @@ void UCustomizableObjectNodeTable::AllocateDefaultPins(UCustomizableObjectNodeRe
 						PinData->ColumnDisplayName = PinName;
 						PinData->StructColumnId = PropertyID;
 
-						OutPin = CustomCreatePin(EGPD_Output, Schema->PC_MaterialAsset, FName(*PinName), PinData);
+						OutPin = CustomCreatePin(EGPD_Output, Schema->PC_Material, FName(*PinName), PinData);
 					}
 
 					else if (Object->IsA(UPoseAsset::StaticClass()))
@@ -789,7 +795,7 @@ bool UCustomizableObjectNodeTable::IsNodeOutDatedAndNeedsRefresh()
 
 				if (CellData)
 				{
-					Object = MutablePrivate::LoadObject(SoftObjectProperty->GetPropertyValue(CellData));
+					Object = UE::Mutable::Private::LoadObject(SoftObjectProperty->GetPropertyValue(CellData));
 				}
 
 				if (!Object)
@@ -842,7 +848,7 @@ bool UCustomizableObjectNodeTable::IsNodeOutDatedAndNeedsRefresh()
 				}
 				else if (Object->IsA(UTexture2D::StaticClass()))
 				{
-					if (CheckPinUpdated(PinName, Schema->PC_Image) && CheckPinUpdated(PinName, Schema->PC_PassThroughImage))
+					if (CheckPinUpdated(PinName, Schema->PC_Texture) && CheckPinUpdated(PinName, Schema->PC_PassthroughTexture))
 					{
 						bNeedsUpdate = true;
 					}
@@ -851,7 +857,7 @@ bool UCustomizableObjectNodeTable::IsNodeOutDatedAndNeedsRefresh()
 				}
 				else if (Object->IsA(UTexture2DArray::StaticClass()))
 				{
-					if (CheckPinUpdated(PinName, Schema->PC_PassThroughImage))
+					if (CheckPinUpdated(PinName, Schema->PC_PassthroughTexture))
 					{
 						bNeedsUpdate = true;
 					}
@@ -860,7 +866,7 @@ bool UCustomizableObjectNodeTable::IsNodeOutDatedAndNeedsRefresh()
 				}
 				else if (Object->IsA(UMaterialInterface::StaticClass()))
 				{
-					if (CheckPinUpdated(PinName, Schema->PC_MaterialAsset))
+					if (CheckPinUpdated(PinName, Schema->PC_Material))
 					{
 						bNeedsUpdate = true;
 					}
@@ -965,7 +971,7 @@ void UCustomizableObjectNodeTable::RemapPinsData(const TMap<UEdGraphPin*, UEdGra
 				}
 			}
 		}
-		else if (Pair.Key->PinType.PinCategory == Schema->PC_Image || Pair.Key->PinType.PinCategory == Schema->PC_PassThroughImage)
+		else if (Pair.Key->PinType.PinCategory == Schema->PC_Texture || Pair.Key->PinType.PinCategory == Schema->PC_PassthroughTexture)
 		{
 			UCustomizableObjectNodeTableImagePinData* PinDataOldPin = Cast<UCustomizableObjectNodeTableImagePinData>(GetPinData(*(Pair.Key)));
 			UCustomizableObjectNodeTableImagePinData* PinDataNewPin = Cast<UCustomizableObjectNodeTableImagePinData>(GetPinData(*(Pair.Value)));
@@ -991,9 +997,9 @@ bool UCustomizableObjectNodeTable::IsPinRelevant(const UEdGraphPin* Pin) const
 	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
 	
 	return Pin->Direction == EGPD_Input &&
-		(Pin->PinType.PinCategory == Schema->PC_MaterialAsset ||
-		Pin->PinType.PinCategory == Schema->PC_Image ||
-		Pin->PinType.PinCategory == Schema->PC_PassThroughImage ||
+		(Pin->PinType.PinCategory == Schema->PC_Material ||
+		Pin->PinType.PinCategory == Schema->PC_Texture ||
+		Pin->PinType.PinCategory == Schema->PC_PassthroughTexture ||
 		Pin->PinType.PinCategory == Schema->PC_Color ||
 		Pin->PinType.PinCategory == Schema->PC_Float ||
 		Pin->PinType.PinCategory == Schema->PC_Mesh);
@@ -1022,7 +1028,7 @@ UTexture2D* UCustomizableObjectNodeTable::FindReferenceTextureParameter(const UE
 }
 
 
-UObject* UCustomizableObjectNodeTable::GetDefaultMeshForLayout(const UCustomizableObjectLayout* InLayout) const
+UStreamableRenderAsset* UCustomizableObjectNodeTable::GetDefaultMeshForLayout(const UCustomizableObjectLayout* InLayout) const
 {
 	for (const UEdGraphPin* Pin : Pins)
 	{
@@ -1032,7 +1038,7 @@ UObject* UCustomizableObjectNodeTable::GetDefaultMeshForLayout(const UCustomizab
 			{
 				if (Layout == InLayout)
 				{
-					return GetColumnDefaultAssetByType<UObject>(MeshPinData->ColumnPropertyName);
+					return GetColumnDefaultAssetByType<UStreamableRenderAsset>(MeshPinData->ColumnPropertyName);
 				}
 			}
 		}
@@ -1333,14 +1339,14 @@ const UScriptStruct* UCustomizableObjectNodeTable::GetTableNodeStruct() const
 
 	if (TableDataGatheringMode == ETableDataGatheringSource::ETDGM_AssetRegistry)
 	{
-		if (TObjectPtr<UScriptStruct> LoadedStructure = MutablePrivate::LoadObject(Structure))
+		if (TObjectPtr<UScriptStruct> LoadedStructure = UE::Mutable::Private::LoadObject(Structure))
 		{
 			TableStruct = LoadedStructure;
 		}
 	}
 	else
 	{
-		if (TObjectPtr<UDataTable> LoadedTable = MutablePrivate::LoadObject(Table))
+		if (TObjectPtr<UDataTable> LoadedTable = UE::Mutable::Private::LoadObject(Table))
 		{
 			TableStruct = LoadedTable->GetRowStruct();
 		}
@@ -1458,8 +1464,9 @@ TArray<FAssetData> UCustomizableObjectNodeTable::GetParentTables() const
 		FARFilter Filter;
 		Filter.ClassPaths.Add(FTopLevelAssetPath(UDataTable::StaticClass()));
 		Filter.bRecursivePaths = true;
+		Filter.bIncludeOnlyOnDiskAssets = IsRunningCookCommandlet();	// Only query on-disk assets while cooking - ensures results are deterministic
 
-		if (TObjectPtr<UScriptStruct> LoadedStructure = MutablePrivate::LoadObject(Structure))
+		if (TObjectPtr<UScriptStruct> LoadedStructure = UE::Mutable::Private::LoadObject(Structure))
 		{
 			TArray<FName> ReferencedTables;
 			AssetRegistry.Get()->GetReferencers(LoadedStructure.GetPackage().GetFName(), ReferencedTables, UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyQuery::NoRequirements);

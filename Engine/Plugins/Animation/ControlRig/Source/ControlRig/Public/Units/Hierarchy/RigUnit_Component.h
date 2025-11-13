@@ -12,7 +12,7 @@ struct FRigDispatch_ComponentBase : public FRigDispatchFactory
 {
 	GENERATED_BODY()
 
-	UE_API virtual void RegisterDependencyTypes_NoLock(FRigVMRegistry_NoLock& InRegistry) const override;
+	UE_API virtual void RegisterDependencyTypes_NoLock(FRigVMRegistryHandle& InRegistry) const override;
 	virtual UScriptStruct* GetExecuteContextStruct() const override { return FControlRigExecuteContext::StaticStruct(); }
 	UE_API virtual const TArray<FRigVMExecuteArgument>& GetExecuteArguments_Impl(const FRigVMDispatchContext& InContext) const override;
 
@@ -24,11 +24,10 @@ struct FRigDispatch_ComponentBase : public FRigDispatchFactory
 protected:
 
 	virtual bool IsMutable() const { return false; }
-	static UE_API bool IsTypeSupported(const TRigVMTypeIndex& InTypeIndex);
-	static UE_API const TRigVMTypeIndex& GetElementKeyType();
-	static UE_API const TRigVMTypeIndex& GetComponentKeyType();
+	static UE_API bool IsTypeSupported(const TRigVMTypeIndex& InTypeIndex, const FRigVMRegistryHandle& InRegistry);
+	static UE_API const TRigVMTypeIndex& GetElementKeyType(FRigVMRegistryHandle& InRegistry);
+	static UE_API const TRigVMTypeIndex& GetComponentKeyType(FRigVMRegistryHandle& InRegistry);
 
-	mutable TArray<FRigVMTemplateArgumentInfo> Infos;
 	mutable TArray<FRigVMExecuteArgument> ExecuteInfos;
 
 	mutable int32 NameArgIndex = INDEX_NONE;
@@ -61,7 +60,7 @@ struct FRigDispatch_SpawnComponent : public FRigDispatch_ComponentBase
 		FactoryScriptStruct = FRigDispatch_SpawnComponent::StaticStruct();
 	}
 
-	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos() const override;
+	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const override;
 #if WITH_EDITOR
 	UE_API virtual FString GetKeywords() const override;
 #endif
@@ -70,37 +69,7 @@ protected:
 
 	virtual bool IsMutable() const override { return true; }
 
-	virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes) const override
-	{
-		return &Execute;
-	}
-	static UE_API void Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray /* not needed */);
-};
-
-/**
- * Spawns a top level component
- */
-USTRUCT(meta=(DisplayName="Spawn Top Level Component"))
-struct FRigDispatch_SpawnTopLevelComponent : public FRigDispatch_ComponentBase
-{
-	GENERATED_BODY()
-
-	FRigDispatch_SpawnTopLevelComponent()
-	{
-		// this is only needed for engine test
-		FactoryScriptStruct = FRigDispatch_SpawnTopLevelComponent::StaticStruct();
-	}
-
-	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos() const override;
-#if WITH_EDITOR
-	UE_API virtual FString GetKeywords() const override;
-#endif
-
-protected:
-
-	virtual bool IsMutable() const override { return true; }
-
-	virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes) const override
+	virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const override
 	{
 		return &Execute;
 	}
@@ -121,11 +90,11 @@ struct FRigDispatch_GetComponentContent : public FRigDispatch_ComponentBase
 		FactoryScriptStruct = FRigDispatch_GetComponentContent::StaticStruct();
 	}
 
-	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos() const override;
+	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const override;
 
 protected:
 
-	virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes) const override
+	virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const override
 	{
 		return &Execute;
 	}
@@ -146,71 +115,13 @@ struct FRigDispatch_SetComponentContent : public FRigDispatch_ComponentBase
 		FactoryScriptStruct = FRigDispatch_SetComponentContent::StaticStruct();
 	}
 
-	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos() const override;
+	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const override;
 
 protected:
 
 	virtual bool IsMutable() const override { return true; }
 
-	virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes) const override
-	{
-		return &Execute;
-	}
-	static UE_API void Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray /* not needed */);
-};
-
-/**
- * Gets the top level component
- */
-USTRUCT(meta=(DisplayName="Get Top Level Component"))
-struct FRigDispatch_GetTopLevelComponentContent : public FRigDispatch_ComponentBase
-{
-	GENERATED_BODY()
-
-	FRigDispatch_GetTopLevelComponentContent()
-	{
-		// this is only needed for engine test
-		FactoryScriptStruct = FRigDispatch_GetTopLevelComponentContent::StaticStruct();
-	}
-
-	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos() const override;
-#if WITH_EDITOR
-	UE_API virtual FString GetKeywords() const override;
-#endif
-
-protected:
-
-	virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes) const override
-	{
-		return &Execute;
-	}
-	static UE_API void Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray /* not needed */);
-};
-
-/**
- * Set the content of a component
- */
-USTRUCT(meta=(DisplayName="Set Top Level Component"))
-struct FRigDispatch_SetTopLevelComponentContent : public FRigDispatch_ComponentBase
-{
-	GENERATED_BODY()
-
-	FRigDispatch_SetTopLevelComponentContent()
-	{
-		// this is only needed for engine test
-		FactoryScriptStruct = FRigDispatch_SetTopLevelComponentContent::StaticStruct();
-	}
-
-	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos() const override;
-#if WITH_EDITOR
-	UE_API virtual FString GetKeywords() const override;
-#endif
-
-protected:
-
-	virtual bool IsMutable() const override { return true; }
-
-	virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes) const override
+	virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const override
 	{
 		return &Execute;
 	}

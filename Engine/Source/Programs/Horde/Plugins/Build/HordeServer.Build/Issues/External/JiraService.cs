@@ -317,7 +317,7 @@ namespace HordeServer.Issues.External
 
 				foreach (IIssue issue in openIssues)
 				{
-					if (String.IsNullOrEmpty(issue.ExternalIssueKey) || issue.OwnerId != null)
+					if (String.IsNullOrEmpty(issue.ExternalIssueKey))
 					{
 						continue;
 					}
@@ -333,8 +333,9 @@ namespace HordeServer.Issues.External
 
 							IUser? user = await _userCollection.FindUserByEmailAsync(jiraIssue.AssigneeEmailAddress, cancellationToken: stoppingToken);
 
-							if (user != null)
+							if (user != null && user.Id != issue.OwnerId)
 							{
+
 								await _issueService.UpdateIssueAsync(issue.Id, ownerId: user.Id, cancellationToken: stoppingToken);
 
 								_logger.LogInformation("Assigning issue {IssueId} to user {UserId} by matching {EmailAddress}", issue.Id, user.Id, jiraIssue.AssigneeEmailAddress);
@@ -439,7 +440,16 @@ namespace HordeServer.Issues.External
 
 			HttpResponseMessage response = await _retryPolicy.ExecuteAsync(() => _client.PostAsync(uri, new StringContent(bodyJson, Encoding.UTF8, "application/json")));
 
-			response.EnsureSuccessStatusCode();
+			try
+			{
+				response.EnsureSuccessStatusCode();
+			}
+			catch 
+			{
+				_logger.LogWarning("JiraService create issue: {Uri} returned {Code} Payload: {BodyJson}", uri, response.StatusCode, bodyJson);
+				throw;
+			}
+			
 
 			string responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
 

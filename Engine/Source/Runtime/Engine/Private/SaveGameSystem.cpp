@@ -94,6 +94,40 @@ void ISaveGameSystem::LoadGameAsync(bool bAttemptToUseUI, const TCHAR* Name, FPl
 	);
 }
 
+void ISaveGameSystem::LoadGameIfExistsAsync(bool bAttemptToUseUI, const TCHAR* Name, FPlatformUserId PlatformUserId, FSaveGameAsyncLoadCompleteCallback Callback)
+{
+	FString SlotName(Name);
+
+	// start the load operation on a background thread.
+	AsyncTaskPipe.Launch(UE_SOURCE_LOCATION,
+		[this, bAttemptToUseUI, SlotName, PlatformUserId, Callback]()
+		{
+			// load the savegame if it exists
+			TSharedRef<TArray<uint8>> Data = MakeShared<TArray<uint8>>();
+			int32 UserIndex = FPlatformMisc::GetUserIndexForPlatformUser(PlatformUserId);
+
+			const ESaveExistsResult ExistsResult = DoesSaveGameExistWithResult(*SlotName, UserIndex);
+			bool bResult = false;
+
+			if (ExistsResult == ESaveExistsResult::OK)
+			{
+				bResult = LoadGame(bAttemptToUseUI, *SlotName, UserIndex, Data.Get());
+			}
+
+			// trigger the callback on the game thread
+			if (Callback)
+			{
+				OnAsyncComplete(
+					[SlotName, PlatformUserId, bResult, Callback, Data]()
+					{
+						Callback(SlotName, PlatformUserId, bResult, Data.Get());
+					}
+				);
+			}
+		}
+	);
+}
+
 
 void ISaveGameSystem::DeleteGameAsync(bool bAttemptToUseUI, const TCHAR* Name, FPlatformUserId PlatformUserId, FSaveGameAsyncOpCompleteCallback Callback)
 {
@@ -259,6 +293,13 @@ void FBaseAsyncSaveGameSystem::LoadGameAsync(bool bAttemptToUseUI, const TCHAR* 
 {
 	TSharedRef<TArray<uint8>> Data = MakeShared<TArray<uint8>>();
 	InternalLoadGameAsync(bAttemptToUseUI, Name, PlatformUserId, Data, Callback);
+}
+
+void FBaseAsyncSaveGameSystem::LoadGameIfExistsAsync(bool bAttemptToUseUI, const TCHAR* Name, FPlatformUserId PlatformUserId, FSaveGameAsyncLoadCompleteCallback Callback)
+{
+	// If a platform has a custom async implementation it is not safe to use the generic task pipe. So, fall back to calling the normal async load
+	// Platforms can override this if InternalDoesSaveGameExistAsync always needs to be called before InternalLoadGameAsync
+	LoadGameAsync(bAttemptToUseUI, Name, PlatformUserId, Callback);
 }
 
 void FBaseAsyncSaveGameSystem::DeleteGameAsync(bool bAttemptToUseUI, const TCHAR* Name, FPlatformUserId PlatformUserId, FSaveGameAsyncOpCompleteCallback Callback)

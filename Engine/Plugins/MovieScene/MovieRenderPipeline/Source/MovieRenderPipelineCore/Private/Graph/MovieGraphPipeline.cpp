@@ -32,6 +32,8 @@
 #include "Modules/ModuleManager.h"
 #include "UObject/Package.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MovieGraphPipeline)
+
 FString UMovieGraphPipeline::DefaultPreviewWidgetAsset = TEXT("/MovieRenderPipeline/Blueprints/UI_MovieGraphPipelineScreenOverlay.UI_MovieGraphPipelineScreenOverlay_C");
 
 UMovieGraphPipeline::UMovieGraphPipeline()
@@ -115,7 +117,7 @@ void UMovieGraphPipeline::Initialize(UMoviePipelineExecutorJob* InJob, const FMo
 	else
 	{
 		// Although the evaluated graph was created for Unreal Insights, it will lead to a general failure to initialize the pipeline.
-		UE_LOG(LogMovieRenderPipeline, Error, TEXT("Unable to initialize Movie Pipeline. The following error was encountered: %s"), *OutError);
+		UE_LOG(LogMovieRenderPipeline, Error, TEXT("Unable to initialize Movie Pipeline. The following error(s) were encountered: %s"), *OutError);
 	}
 
 	// Create instances of our different classes from the InitConfig
@@ -216,7 +218,7 @@ void UMovieGraphPipeline::DuplicateJobAndConfiguration()
 	// We only look in the primary configuration for the job for script nodes (and not shot specific overrides). If we looked
 	// in the shot-specific overrides, we would end up creating instances of the scripts for those shots. This can become really
 	// confusing if a shot specifies an Execute Script node with the same script as the Primary Graph, now you'll have two separate
-	// instances of your script, one which recieves 4 callbacks (pre/post job, pre/post shot) and one that only recieves pre/post shot.
+	// instances of your script, one which receives 4 callbacks (pre/post job, pre/post shot) and one that only receives pre/post shot.
 	FMovieGraphTraversalContext Context;
 	Context.Job = CurrentJobDuplicate;
 	Context.RootGraph = DuplicatePrimaryConfig;
@@ -360,8 +362,8 @@ void UMovieGraphPipeline::UpdateLayerContentsInRenderLayerSubsystem(const UMovie
 		constexpr bool bExactMatch = true;
 		const TArray<UMovieGraphCollectionNode*> CollectionNodes =
 			EvaluatedConfig->GetSettingsForBranch<UMovieGraphCollectionNode>(LayerName, bIncludeCDOs, bExactMatch);
-		TArray<UMovieGraphModifierNode*> ModifierNodes =
-			EvaluatedConfig->GetSettingsForBranch<UMovieGraphModifierNode>(LayerName, bIncludeCDOs, bExactMatch);
+		TArray<IMovieGraphModifierNodeInterface*> ModifierNodes =
+			EvaluatedConfig->GetSettingsImplementing<IMovieGraphModifierNodeInterface>(UMovieGraphModifierNodeInterface::StaticClass(), LayerName);
 
 		// Graph evaluation discovers nodes working from the Outputs node, moving towards the Inputs node. Therefore modifiers (even if they are
 		// nodes which override an existing modifier) that are furthest downstream occur first in the array of modifiers returned by the evaluated
@@ -375,15 +377,33 @@ void UMovieGraphPipeline::UpdateLayerContentsInRenderLayerSubsystem(const UMovie
 		// Therefore, the modifier node array returned by the evaluated graph needs to be reversed.
 		Algo::Reverse(ModifierNodes);
 		
-		for (const UMovieGraphModifierNode* ModifierNode : ModifierNodes)
+		for (const IMovieGraphModifierNodeInterface* ModifierNode : ModifierNodes)
 		{
-			// For each modifier instance, find the collection(s) that it is modifying
-			for (UMovieGraphCollectionModifier* ModifierInstance : ModifierNode->GetModifiers())
+			// For modifiers that don't use collections, just add all of the modifiers unconditionally.
+			if (!ModifierNode->SupportsCollections())
 			{
-				ModifierInstance->SetCollections({});
+				for (UMovieGraphModifierBase* Modifier : ModifierNode->GetAllModifiers())
+				{
+					RenderLayer->AddLayerModifier(Modifier);
+				}
+				
+				continue;
+			}
+			
+			// For each modifier instance, find the collection(s) that it is modifying
+			for (UMovieGraphModifierBase* ModifierInstance : ModifierNode->GetAllModifiers())
+			{
+				// All of these modifiers should support collections (due to the SupportsCollections() call), but double-check anyway
+				UMovieGraphCollectionModifier* CollectionModifierInstance = Cast<UMovieGraphCollectionModifier>(ModifierInstance);
+				if (!ensureMsgf(CollectionModifierInstance, TEXT("Found a modifier node which declares it supports collections, but provided modifiers that don't use collections.")))
+				{
+					continue;
+				}
+				
+				CollectionModifierInstance->SetCollections({});
 				TArray<UMovieGraphCollection*> ModifierCollections;
 
-				for (const FName& ModifiedCollectionName : ModifierNode->GetCollections())
+				for (const FName& ModifiedCollectionName : ModifierNode->GetAllCollections())
 				{
 					bool bFoundModifiedCollection = false;
 					
@@ -411,7 +431,7 @@ void UMovieGraphPipeline::UpdateLayerContentsInRenderLayerSubsystem(const UMovie
 					if (!bFoundModifiedCollection)
 					{
 						UE_LOG(LogMovieRenderPipeline, Warning, TEXT("The modifier '%s' specified a collection '%s', but the collection couldn't be found."),
-							*ModifierNode->ModifierName, *ModifiedCollectionName.ToString());
+							*CollectionModifierInstance->GetName(), *ModifiedCollectionName.ToString());
 					}
 				}
 
@@ -419,9 +439,9 @@ void UMovieGraphPipeline::UpdateLayerContentsInRenderLayerSubsystem(const UMovie
 				// won't have any effect without collection(s) to act on.
 				if (!ModifierCollections.IsEmpty())
 				{
-					ModifierInstance->SetCollections(ModifierCollections);
+					CollectionModifierInstance->SetCollections(ModifierCollections);
 
-					RenderLayer->AddModifier(ModifierInstance);
+					RenderLayer->AddLayerModifier(CollectionModifierInstance);
 				}
 			}
 		}
@@ -1529,10 +1549,11 @@ void UMovieGraphPipeline::ProcessOutstandingFinishedFrames()
 		// output containers for the data in this output frame, and a mask which lets that container know if it should skip a layer.
 		TMap<UMovieGraphFileOutputNode*, TSet<FMovieGraphRenderDataIdentifier>> MaskData;
 
-		for (TPair<FMovieGraphRenderDataIdentifier, TUniquePtr<FImagePixelData>>& RenderData : OutputFrame.ImageOutputData)
+		// For each layer in the output merger frame...
+		for (TPair<FMovieGraphRenderDataIdentifier, TUniquePtr<FImagePixelData>>& LayerData : OutputFrame.ImageOutputData)
 		{
-			UE::MovieGraph::FMovieGraphSampleState* Payload = RenderData.Value->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
-			if (!ensure(Payload))
+			UE::MovieGraph::FMovieGraphSampleState* LayerPayload = LayerData.Value->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
+			if (!ensure(LayerPayload))
 			{
 				continue;
 			}
@@ -1542,36 +1563,36 @@ void UMovieGraphPipeline::ProcessOutstandingFinishedFrames()
 				continue;
 			}
 
+			// For each File Output Node CDO in the layer, associate the CDO with the layer...
+			//
 			// Get a list of all output nodes for this particular render layer. We specifically skip CDOs here because we're just trying
 			// to find out which output nodes the user _wanted_ to place items onto, we later collect only the CDOs so that we have
 			// a central point for actually handling the file writing.
 			constexpr bool bIncludeCDOs = false;
-			const FName BranchName = RenderData.Key.RootBranchName;
-			TArray<UMovieGraphFileOutputNode*> OutputNodeInstances = OutputFrame.EvaluatedConfig->GetSettingsForBranch<UMovieGraphFileOutputNode>(BranchName, bIncludeCDOs);
-			for (const UMovieGraphFileOutputNode* Instance : OutputNodeInstances)
+			const FMovieGraphRenderDataIdentifier& LayerIdentifier = LayerData.Key;
+			const FName& LayerBranchName = LayerIdentifier.RootBranchName;
+			TArray<UMovieGraphFileOutputNode*> OutputNodesForLayer = OutputFrame.EvaluatedConfig->GetSettingsForBranch<UMovieGraphFileOutputNode>(LayerBranchName, bIncludeCDOs);
+			for (const UMovieGraphFileOutputNode* LayerOutputNode : OutputNodesForLayer)
 			{
-				UMovieGraphFileOutputNode* CDO = Instance->GetClass()->GetDefaultObject<UMovieGraphFileOutputNode>();
-				MaskData.FindOrAdd(CDO).Add(RenderData.Key);
+				UMovieGraphFileOutputNode* CDO = LayerOutputNode->GetClass()->GetDefaultObject<UMovieGraphFileOutputNode>();
+				MaskData.FindOrAdd(CDO).Add(LayerIdentifier);
 			}
 		}
 
 		// Now that we've looped through the above, we have the total list of which output formats are being used by the graph for
 		// all of the render layers given. We also have a list of which identifiers should go into each one. So we can loop through
 		// the CDO instances and pass the data to them.
-		//UE_LOG(LogMovieRenderPipeline, Warning, TEXT("File Outputs:"));
 		for (const TPair<UMovieGraphFileOutputNode*, TSet<FMovieGraphRenderDataIdentifier>>& Pair : MaskData)
 		{
-			//UE_LOG(LogMovieRenderPipeline, Warning, TEXT("\tNode: %s"), *Pair.Key->GetClass()->GetName());
-			for (const FMovieGraphRenderDataIdentifier& ID : Pair.Value)
-			{
-				//UE_LOG(LogMovieRenderPipeline, Warning, TEXT("\t\tBranch: %s:"), *ID.RootBranchName.ToString());
-			}
+			UMovieGraphFileOutputNode* OutputCDO = Pair.Key;
+			const TSet<FMovieGraphRenderDataIdentifier>& LayerIdentifiers = Pair.Value;
 
-			Pair.Key->OnReceiveImageData(this, &OutputFrame, Pair.Value);
+			// Tell the CDO that it's getting data from the output merger frame, and specify which layers it should output data for
+			Pair.Key->OnReceiveImageData(this, &OutputFrame, LayerIdentifiers);
 
 			// Ensure we keep track of which nodes we actually sent data to during this render
 			// so that we can call BeginFinalize/IsFinishedWritingToDisk on them when shutting down.
-			OutputNodesDataSentTo.Add(Pair.Key);
+			OutputNodesDataSentTo.Add(OutputCDO);
 		}
 	}
 }

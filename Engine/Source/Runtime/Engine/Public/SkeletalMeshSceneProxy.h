@@ -4,6 +4,7 @@
 
 #include "PrimitiveSceneProxy.h"
 #include "SkeletalMeshTypes.h"
+#include "SkinningSceneExtensionProxy.h"
 
 /*-----------------------------------------------------------------------------
 FSkeletalMeshSceneProxy
@@ -12,11 +13,13 @@ FSkeletalMeshSceneProxy
 class FSkeletalMeshObject;
 
 struct FSkinnedMeshSceneProxyDesc;
+struct FSkelMeshRenderSection;
 
 /**
  * A skeletal mesh component scene proxy.
  */
-class FSkeletalMeshSceneProxy : public FPrimitiveSceneProxy
+class FSkeletalMeshSceneProxy
+	: public FPrimitiveSceneProxy
 {
 public:
 	ENGINE_API SIZE_T GetTypeHash() const override;
@@ -26,7 +29,9 @@ public:
 	 * @param	Component - skeletal mesh primitive being added
 	 */
 	ENGINE_API FSkeletalMeshSceneProxy(const USkinnedMeshComponent* Component, FSkeletalMeshRenderData* InSkelMeshRenderData);
+	UE_DEPRECATED(5.7, "Pass InClampedLODIndex to FSkeletalMeshSceneProxy constructor.")
 	ENGINE_API FSkeletalMeshSceneProxy(const FSkinnedMeshSceneProxyDesc& InMeshDesc, FSkeletalMeshRenderData* InSkelMeshRenderData);
+	ENGINE_API FSkeletalMeshSceneProxy(const FSkinnedMeshSceneProxyDesc& InMeshDesc, FSkeletalMeshRenderData* InSkelMeshRenderData, int32 InClampedLODIndex);
 
 	ENGINE_API virtual ~FSkeletalMeshSceneProxy();
 
@@ -39,6 +44,7 @@ public:
 	ENGINE_API virtual const FCardRepresentationData* GetMeshCardRepresentation() const override;
 
 	ENGINE_API virtual void CreateRenderThreadResources(FRHICommandListBase& RHICmdList) override;
+	ENGINE_API virtual void DestroyRenderThreadResources() override;
 
 #if RHI_RAYTRACING
 	ENGINE_API virtual bool HasRayTracingRepresentation() const override;
@@ -47,12 +53,13 @@ public:
 
 	virtual bool IsRayTracingStaticRelevant() const override
 	{
-		return bRenderStatic;
+		return bRayTraceStatic;
 	}
 
 	ENGINE_API virtual RayTracing::FGeometryGroupHandle GetRayTracingGeometryGroupHandle() const override;
 
 	ENGINE_API virtual TArray<FRayTracingGeometry*> GetStaticRayTracingGeometries() const override;
+	ENGINE_API virtual ERayTracingPrimitiveFlags GetCachedRayTracingInstance(FRayTracingInstance& OutRayTracingInstance);
 
 	ENGINE_API virtual void GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector) override;
 #endif // RHI_RAYTRACING
@@ -64,6 +71,8 @@ public:
 	ENGINE_API virtual bool HasDynamicIndirectShadowCasterRepresentation() const override;
 	ENGINE_API virtual void GetShadowShapes(FVector PreViewTranslation, TArray<FCapsuleShape3f>& OutCapsuleShapes) const override;
 
+	virtual bool CanApplyStreamableRenderAssetScaleFactor() const override { return true; }
+
 	/** Return the bounds for the pre-skinned primitive in local space */
 	virtual void GetPreSkinnedLocalBounds(FBoxSphereBounds& OutBounds) const override { OutBounds = PreSkinnedLocalBounds; }
 
@@ -71,6 +80,18 @@ public:
 	const TArray<uint16>& GetSortedShadowBoneIndices() const
 	{
 		return ShadowCapsuleBoneIndices;
+	}
+
+	ENGINE_API FSkinningSceneExtensionProxy* GetSkinningSceneExtensionProxy() const override;
+
+	FSkeletalMeshObject* GetMeshObject() const
+	{
+		return MeshObject;
+	}
+
+	USkinnedAsset* GetSkinnedAsset() const
+	{
+		return SkinnedAsset;
 	}
 
 	/**
@@ -130,17 +151,19 @@ public:
 	UE_DEPRECATED(5.6, "GetCachedGeometry now requires a GraphBuilder.")
 	bool GetCachedGeometry(struct FCachedGeometry& OutCachedGeometry) const { return false; }
 
-	const FSkeletalMeshObject* GetMeshObject() const { return MeshObject; }
-
 protected:
 	AActor* Owner;
 	FSkeletalMeshObject* MeshObject;
-	FSkeletalMeshRenderData* SkeletalMeshRenderData;
+	USkinnedAsset* SkinnedAsset;
+	TUniquePtr<FSkinningSceneExtensionProxy> SceneExtensionProxy;
+	FSkeletalMeshRenderData* RenderData;
+	int32 ClampedLODIndex;
+	uint8  NumLODs = 1u;
 
-	/** The points to the skeletal mesh and physics assets are purely for debug purposes. Access is NOT thread safe! */
-	const class USkinnedAsset* SkeletalMeshForDebug;
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	class UPhysicsAsset* PhysicsAssetForDebug;
-	
+#endif
+
 	UMaterialInterface* OverlayMaterial;
 	float OverlayMaterialMaxDrawDistance;
 	TArray<TObjectPtr<UMaterialInterface>> MaterialSlotsOverlayMaterial;
@@ -156,10 +179,18 @@ protected:
 	uint8 bIsCPUSkinned : 1;
 	uint8 bCanHighlightSelectedSections : 1;
 	uint8 bRenderStatic:1;
+#if RHI_RAYTRACING
+	uint8 bRayTraceStatic : 1;
+#endif
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	uint8 bDrawDebugSkeleton:1;
 #endif
-
+	uint8 bAllowDynamicMeshBounds:1;
+#if WITH_EDITOR
+	bool bHasSelectedInstances = false;
+#else
+	static const bool bHasSelectedInstances = false;
+#endif
 	TEnumAsByte<ERHIFeatureLevel::Type> FeatureLevel;
 
 	bool bMaterialsNeedMorphUsage_GameThread;
@@ -248,6 +279,17 @@ protected:
 
 private:
 	ENGINE_API void CreateBaseMeshBatch(const FSceneView* View, const FSkeletalMeshLODRenderData& LODData, const int32 LODIndex, const int32 SectionIndex, const FSectionElementInfo& SectionElementInfo, FMeshBatch& Mesh, ESkinVertexFactoryMode VFMode = ESkinVertexFactoryMode::Default) const;
+	
+	ENGINE_API void GetStaticMeshBatch(
+		const FSkeletalMeshLODRenderData& LODData,
+		const int32 LODIndex,
+		const FSkelMeshRenderSection& Section,
+		const int32 SectionIndex,
+		const FSectionElementInfo& SectionElementInfo,
+		const FVertexFactory* VertexFactory,
+		ESceneDepthPriorityGroup PrimitiveDPG,
+		FMeshBatch& OutMeshBatch) const;
+	ENGINE_API void GetOverlayMeshBatch(const FSkeletalMeshLODRenderData& LODData, UMaterialInterface* SectionOverlayMaterial, const FMeshBatch& MeshBatch, FMeshBatch& OutOverlayMeshBatch) const;
 
 public:
 #if WITH_EDITORONLY_DATA

@@ -69,13 +69,32 @@ FMetaHumanVideoLiveLinkSubject::FMetaHumanVideoLiveLinkSubject(ILiveLinkClient* 
 
 FMetaHumanVideoLiveLinkSubject::~FMetaHumanVideoLiveLinkSubject()
 {
-	AsyncTask(ENamedThreads::GameThread, [MediaPlayer = this->MediaPlayer]()
+	// The media player must be closed from the game thread. In LLH when we delete a subject in the GUI
+	// we are in the LLH ticker thread, not game thread so have to schedule a delayed close.
+	// However, the media player must be closed before it can be re-opened, so for subject reloading
+	// we need the close to happen immediately. Fortunately in UE we are always in the game 
+	// thread and for LLH the subject reload call also happens in the game thread, even if other
+	// calls to this destructor are in non-game thread. So close media player immediately if in game thread
+	// (which is all UE cases and LLH subject reload) but delay close if not in game thread (other LLH
+	// cases besides subject reload).
+
+	if (IsInGameThread())
 	{
 		if (!MediaPlayer->Close())
 		{
 			UE_LOG(LogMetaHumanLocalLiveLinkSubject, Warning, TEXT("Failed to close media player"));
 		}
-	});
+	}
+	else
+	{ 
+		AsyncTask(ENamedThreads::GameThread, [MediaPlayer = this->MediaPlayer]()
+		{
+			if (!MediaPlayer->Close())
+			{
+				UE_LOG(LogMetaHumanLocalLiveLinkSubject, Warning, TEXT("Failed to close media player"));
+			}
+		});
+	}
 
 	MediaPlayer.Reset();
 }
@@ -113,6 +132,7 @@ void FMetaHumanVideoLiveLinkSubject::MediaSamplerMain()
 		VideoSample.Data = MoveTemp(Image.Data);
 		VideoSample.Time = PipelineData->GetData<FQualifiedFrameTime>(MediaPlayer->Name + TEXT(".UE Image Sample Time Out"));
 		VideoSample.TimeSource = static_cast<ETimeSource>(PipelineData->GetData<int32>(MediaPlayer->Name + TEXT(".UE Image Sample Time Source Out")));
+		VideoSample.NumDropped = PipelineData->GetData<int32>(MediaPlayer->Name + ".Dropped Frame Count Out");
 
 		AddVideoSample(MoveTemp(VideoSample));
 	}

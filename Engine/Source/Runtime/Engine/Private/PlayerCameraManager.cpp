@@ -24,6 +24,8 @@
 #include "Camera/CameraLensEffectInterface.h"
 #include "GameDelegates.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PlayerCameraManager)
+
 DEFINE_LOG_CATEGORY_STATIC(LogPlayerCameraManager, Log, All);
 
 DECLARE_CYCLE_STAT(TEXT("ServerUpdateCamera"), STAT_ServerUpdateCamera, STATGROUP_Game);
@@ -1418,22 +1420,6 @@ const FMinimalViewInfo& APlayerCameraManager::GetLastFrameCameraCacheView() cons
 {
 	return LastFrameCameraCachePrivate.POV;
 }
-
-FMinimalViewInfo APlayerCameraManager::GetCameraCachePOV() const
-{
-	return GetCameraCacheView();
-}
-
-FMinimalViewInfo APlayerCameraManager::GetLastFrameCameraCachePOV() const
-{
-	return GetLastFrameCameraCacheView();
-}
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-APlayerCameraManager::~APlayerCameraManager()
-{
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 //////////////////////////////////////////////////////////////////////////
 // FTViewTarget

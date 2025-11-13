@@ -2,12 +2,14 @@
 
 #include "LandscapeGroup.h"
 #include "CoreMinimal.h"
+#include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Landscape.h"
 #include "LandscapeStreamingProxy.h"
 #include "LandscapeEdgeFixup.h"
 #include "LandscapePrivate.h"
 #include "LandscapeSubsystem.h"
+#include "LandscapeEditReadback.h"
 
 // enables verbose debug spew
 //#define ENABLE_LANDSCAPE_EDGE_FIXUP_DEBUG_SPEW 1
@@ -86,8 +88,11 @@ void FLandscapeGroup::RegisterComponent(ULandscapeComponent* Component)
 	ALandscapeProxy* LandscapeProxy = Component->GetLandscapeProxy();
 	check(LandscapeProxy != nullptr);
 
-	// TODO [jonathan.bard] : Remove this once we remove shared heightmaps, so we can enable edge fixup on non-WP landscapes.
-	if (!LandscapeProxy->IsA<ALandscapeStreamingProxy>())
+	const UWorld* ComponentWorld = Component->GetWorld();
+	check(ComponentWorld != nullptr);
+
+	// TODO [jonathan.bard] : Remove this once we remove shared heightmaps, so we can enable edge fixup on non-WP landscapes (and world composition levels too).
+	if (!LandscapeProxy->IsA<ALandscapeStreamingProxy>() || (ComponentWorld->WorldComposition != nullptr))
 	{
 		return;
 	}
@@ -125,9 +130,8 @@ void FLandscapeGroup::RegisterComponent(ULandscapeComponent* Component)
 			check(ActiveComponent != Component);
 			check(ActiveComponent->RegisteredLandscapeGroup != nullptr);
 
-			UWorld* NewWorld = Component->GetWorld();
-			UWorld* ActiveWorld = ActiveComponent->GetWorld();
-			check(NewWorld != ActiveWorld);
+			const UWorld* ActiveComponentWorld = ActiveComponent->GetWorld();
+			check(ComponentWorld != ActiveComponentWorld);
 			
 			// since there is already an active component, edge fixup is already created and registered, we can just grab it
 			EdgeFixup = ActiveComponent->RegisteredEdgeFixup;
@@ -283,6 +287,24 @@ void FLandscapeGroup::UnregisterComponent(ULandscapeComponent* Component)
 	}
 }
 
+void FLandscapeGroup::OnTransformUpdated(ULandscapeComponent* Component)
+{
+	ULandscapeHeightmapTextureEdgeFixup* EdgeFixup = Component->RegisteredEdgeFixup;
+	check(EdgeFixup != nullptr);
+	check(Component->RegisteredLandscapeGroup == this);
+
+	if (!EdgeFixup->IsComponentActive(Component))
+	{
+		// a disabled component is not mapped, so we don't need to fix anything
+	}
+	else
+	{
+		// flag it as moved, so we can fix it on the next tick
+		// (this must be deferred so we can move all components simultaneously, and redefine the grid if necessary)
+		HeightmapsMoved.Add(EdgeFixup);
+	}
+}
+
 void FLandscapeGroup::DisableAndUnmap(ULandscapeHeightmapTextureEdgeFixup* Fixup)
 {
 	// should be registered before it can be disabled
@@ -295,20 +317,107 @@ void FLandscapeGroup::DisableAndUnmap(ULandscapeHeightmapTextureEdgeFixup* Fixup
 	Unmap(Fixup);
 }
 
+#if WITH_EDITOR
+namespace UE::Landscape::Private
+{
+	bool FixupProxyTransform(ALandscapeProxy* Proxy)
+	{
+		// make sure we've run shared property sync before moving proxies
+		if (!Proxy->bIsRegisteredWithLandscapeInfo)
+		{
+			return false;
+		}
+
+		ALandscape* Landscape = Proxy->GetLandscapeActor();
+		check(Landscape);
+
+		// Make sure section offset of all proxies is multiple of ALandscapeProxy::ComponentSizeQuads
+		{
+			FIntPoint LandscapeSectionOffset = Proxy->GetSectionBase() - Landscape->GetSectionBase();
+			FIntPoint LandscapeSectionOffsetRem(
+				LandscapeSectionOffset.X % Proxy->ComponentSizeQuads,
+				LandscapeSectionOffset.Y % Proxy->ComponentSizeQuads);
+			if (LandscapeSectionOffsetRem.X != 0 || LandscapeSectionOffsetRem.Y != 0)
+			{
+				FIntPoint NewLandscapeSectionOffset = Proxy->GetSectionBase() - LandscapeSectionOffsetRem;
+
+				UE_LOG(LogLandscape, Warning, TEXT("Landscape section base is not multiple of component size, attempted automated fix: '%s', %d,%d vs %d,%d."),
+					*Proxy->GetFullName(), Proxy->GetSectionBase().X, Proxy->GetSectionBase().Y, NewLandscapeSectionOffset.X, NewLandscapeSectionOffset.Y);
+
+				Proxy->SetSectionBase(NewLandscapeSectionOffset);
+			}
+		}
+
+		// Update transformations of all linked landscape proxies
+		FTransform LandscapeTM = Landscape->LandscapeActorToWorld();
+		{
+			FTransform ProxyRelativeTM(FVector(Proxy->GetSectionBase()));
+			FTransform ProxyTransform = ProxyRelativeTM * LandscapeTM;
+
+			if (!Proxy->GetTransform().Equals(ProxyTransform))
+			{
+				Proxy->SetActorTransform(ProxyTransform);
+
+				// Let other systems know that an actor was moved
+				GEngine->BroadcastOnActorMoved(Proxy);
+			}
+		}
+
+		return true;
+	}
+}
+#endif // WITH_EDITOR
+
 FIntPoint FLandscapeGroup::Map(ULandscapeHeightmapTextureEdgeFixup* Fixup, ULandscapeComponent* Component)
 {
 	check(Fixup->bMapped == false);
 
-	const FTransform& ComponentLocalToWorld = Component->GetComponentTransform();
+	ALandscapeProxy* Proxy = Component->GetLandscapeProxy();
+
+	FTransform ComponentLocalToWorld = Component->GetComponentTransform();
 	FBoxSphereBounds ComponentLocalBounds = Component->CalcBounds(FTransform::Identity);
 	FVector ComponentCenterWorldSpace = ComponentLocalToWorld.TransformPosition(ComponentLocalBounds.Origin);
 	FVector ComponentXVectorWorldSpace = ComponentLocalToWorld.TransformVector(FVector::XAxisVector);
 	FVector ComponentYVectorWorldSpace = ComponentLocalToWorld.TransformVector(FVector::YAxisVector);
-	FVector ComponentLandscapeGridScale = Component->GetLandscapeProxy()->GetRootComponent()->GetRelativeScale3D();
+	FVector ComponentLandscapeGridScale = Proxy->GetRootComponent()->GetRelativeScale3D();
 
-	if (XYToEdgeFixupMap.Num() == 0)
+	// in general, the first registered section gets to set up our RenderCoord grid so it is located at the origin
+	// however, there is also the case where we change the landscape transform, which should cause the entire grid to be remapped
+	// it's a bit tricky to handle properly though, as all proxies are moved, then each proxy's components are mapped and unmapped.
+	// meaning there's no time when there is nothing in the fixup map.  Instead, we check if all remaining items in the fixup map are moved.
+	// in this case we can assume it's ok to redefine the grid.
+	bool bCanRedefineGrid = false;
+	if (HeightmapsMoved.Num() >= XYToEdgeFixupMap.Num())
 	{
-		// the first registered section gets to set up our RenderCoord grid so it is located at the origin
+		bCanRedefineGrid = true;
+		for (auto MappedFixupPair : XYToEdgeFixupMap)
+		{
+			ULandscapeHeightmapTextureEdgeFixup* MappedFixup = MappedFixupPair.Value;
+			if (!HeightmapsMoved.Contains(MappedFixup))
+			{
+				// there is still a mapped fixup that wasn't moved, don't update the coords
+				bCanRedefineGrid = false;
+				break;
+			}
+		}
+
+	}
+
+	if (bCanRedefineGrid)
+	{
+		if (XYToEdgeFixupMap.Num() > 0)
+		{
+			// unmap all existing fixups prior to changing the rendercoord grid
+			// (we can only get here if all of these fixups are "moved", and will be remapped anyways)
+			TArray<TObjectPtr<ULandscapeHeightmapTextureEdgeFixup>> Fixups;
+			XYToEdgeFixupMap.GenerateValueArray(Fixups);
+			for (ULandscapeHeightmapTextureEdgeFixup* ExistingFixup : Fixups)
+			{
+				const bool bRemoveFromLists = false;
+				Unmap(ExistingFixup, bRemoveFromLists);
+			}
+		}
+
 		ComponentResolution = Component->ComponentSizeQuads;
 		GroupCoordOrigin = ComponentCenterWorldSpace;
 		GroupCoordXVector = ComponentXVectorWorldSpace;
@@ -323,16 +432,37 @@ FIntPoint FLandscapeGroup::Map(ULandscapeHeightmapTextureEdgeFixup* Fixup, ULand
 		bool bYVectorMatches = (ComponentYVectorWorldSpace - GroupCoordYVector).IsNearlyZero();
 		if (!(bResolutionMatches && bXVectorMatches && bYVectorMatches))
 		{
-			UE_LOG(LogLandscape, Warning, TEXT("Landscapes in LOD Group with Key %d do not have matching resolution (%d == %d), scale (%f == %f, %f == %f) and/or rotation; seam artifacts may appear."),
-				LandscapeGroupKey,
-				ComponentResolution, Component->ComponentSizeQuads,
-				GroupCoordXVector.Length(), ComponentXVectorWorldSpace.Length(),
-				GroupCoordYVector.Length(), ComponentYVectorWorldSpace.Length());
+#if WITH_EDITOR
+			// mismatch: first check if this component just needs its transform updated (it may have been recently loaded and not yet fixed)
+			if (UE::Landscape::Private::FixupProxyTransform(Proxy))
+			{
+				// fixup success: grab the new transform and check again
+				ComponentLocalToWorld = Component->GetComponentTransform();
+				ComponentLocalBounds = Component->CalcBounds(FTransform::Identity);
+				ComponentCenterWorldSpace = ComponentLocalToWorld.TransformPosition(ComponentLocalBounds.Origin);
+				ComponentXVectorWorldSpace = ComponentLocalToWorld.TransformVector(FVector::XAxisVector);
+				ComponentYVectorWorldSpace = ComponentLocalToWorld.TransformVector(FVector::YAxisVector);
+				ComponentLandscapeGridScale = Proxy->GetRootComponent()->GetRelativeScale3D();
+				
+				bResolutionMatches = (ComponentResolution == Component->ComponentSizeQuads);
+				bXVectorMatches = (ComponentXVectorWorldSpace - GroupCoordXVector).IsNearlyZero();
+				bYVectorMatches = (ComponentYVectorWorldSpace - GroupCoordYVector).IsNearlyZero();
+			}
+#endif // WITH_EDITOR
+
+			if (!(bResolutionMatches && bXVectorMatches && bYVectorMatches))
+			{
+				UE_LOG(LogLandscape, Warning, TEXT("Landscapes in LOD Group with Key %u do not have matching resolution (%d == %d), scale (%f == %f, %f == %f) and/or rotation; seam artifacts may appear."),
+					LandscapeGroupKey,
+					ComponentResolution, Component->ComponentSizeQuads,
+					GroupCoordXVector.Length(), ComponentXVectorWorldSpace.Length(),
+					GroupCoordYVector.Length(), ComponentYVectorWorldSpace.Length());
+			}
 		}
 
 		if (!(LandscapeGridScale - ComponentLandscapeGridScale).IsNearlyZero())
 		{
-			UE_LOG(LogLandscape, Warning, TEXT("Landscapes in LOD Group with Key %d do not have matching grid scale (%s == %s); seam artifacts may appear."),
+			UE_LOG(LogLandscape, Warning, TEXT("Landscapes in LOD Group with Key %u do not have matching grid scale (%s == %s); seam artifacts may appear."),
 				LandscapeGroupKey,
 				*LandscapeGridScale.ToString(), *ComponentLandscapeGridScale.ToString());
 		}
@@ -349,7 +479,7 @@ FIntPoint FLandscapeGroup::Map(ULandscapeHeightmapTextureEdgeFixup* Fixup, ULand
 
 	if ((FMath::Abs(GroupCoordX - GroupCoord.X) > 0.01) || (FMath::Abs(GroupCoordY - GroupCoord.Y) > 0.01))
 	{
-		UE_LOG(LogLandscape, Warning, TEXT("Landscape component %s is not spatially aligned with the group grid (%d), seam artifacts may appear."), *Component->GetPathName(), LandscapeGroupKey);
+		UE_LOG(LogLandscape, Warning, TEXT("Landscape component %s is not spatially aligned with the group grid (LOD Group with Key %u), seam artifacts may appear."), *Component->GetPathName(), LandscapeGroupKey);
 	}
 
 	// Add to the Map
@@ -368,7 +498,7 @@ FIntPoint FLandscapeGroup::Map(ULandscapeHeightmapTextureEdgeFixup* Fixup, ULand
 		}
 		else
 		{
-			UE_LOG(LogLandscape, Warning, TEXT("Two landscape components in group (%d) occupy the same group grid cell: %s and %s, artifacts may appear. Please move one."),
+			UE_LOG(LogLandscape, Warning, TEXT("Two landscape components in group (LOD Group with Key %u) occupy the same group grid cell: %s and %s, artifacts may appear. Please move one."),
 				LandscapeGroupKey, *Component->GetPathName(), *(*MapEntryPtrPtr)->ActiveComponent->GetPathName());
 
 			// attempt to give a temporary location to the overlapped component
@@ -384,9 +514,12 @@ FIntPoint FLandscapeGroup::Map(ULandscapeHeightmapTextureEdgeFixup* Fixup, ULand
 	return GroupCoord;
 }
 
-void FLandscapeGroup::Unmap(ULandscapeHeightmapTextureEdgeFixup* Fixup)
+void FLandscapeGroup::Unmap(ULandscapeHeightmapTextureEdgeFixup* Fixup, const bool bRemoveFromLists)
 {
-	check(Fixup->bMapped == true);
+	if (!Fixup->bMapped)
+	{
+		return;
+	}
 	check(Fixup->ActiveGroup == this);
 
 	FIntPoint GroupCoord = Fixup->GroupCoord;
@@ -394,10 +527,14 @@ void FLandscapeGroup::Unmap(ULandscapeHeightmapTextureEdgeFixup* Fixup)
 	XYToEdgeFixupMap.RemoveAndCopyValue(GroupCoord, RemovedEdgeFixup);
 	check(Fixup == RemovedEdgeFixup);
 
+	if (bRemoveFromLists)
+	{
 #if WITH_EDITOR
-	HeightmapsNeedingEdgeSnapshotCapture.Remove(Fixup);
+		HeightmapsNeedingEdgeSnapshotCapture.Remove(Fixup);
 #endif // WITH_EDITOR
-	HeightmapsNeedingEdgeTexturePatching.Remove(Fixup);
+		HeightmapsNeedingEdgeTexturePatching.Remove(Fixup);
+		HeightmapsMoved.Remove(Fixup);
+	}
 
 	Fixup->bMapped = false;
 }
@@ -507,6 +644,37 @@ void FLandscapeGroup::TickEdgeFixup(ULandscapeSubsystem* LandscapeSubsystem, boo
 		return;
 	}
 
+	if (HeightmapsMoved.Num() > 0)
+	{
+		// unmap the moved components
+		for (ULandscapeHeightmapTextureEdgeFixup* EdgeFixup : HeightmapsMoved)
+		{
+			check(EdgeFixup);
+			const bool bRemoveFromLists = false; // everything will be remapped below, no need to remove
+			Unmap(EdgeFixup, bRemoveFromLists);
+		}
+
+		// remap the moved components
+		for (ULandscapeHeightmapTextureEdgeFixup* EdgeFixup : HeightmapsMoved)
+		{
+			check(EdgeFixup);
+			Map(EdgeFixup, EdgeFixup->ActiveComponent);
+
+			// Mark it, and all neighbors, as needing edge texture patching.
+			HeightmapsNeedingEdgeTexturePatching.Add(EdgeFixup);
+			for (UE::Landscape::ENeighborIndex NeighborIndex : TEnumRange<UE::Landscape::ENeighborIndex>())
+			{
+				FIntPoint NeighborCoord = EdgeFixup->GroupCoord + GetNeighborRelativePosition(NeighborIndex);
+				if (TObjectPtr<ULandscapeHeightmapTextureEdgeFixup>* NeighborPtrPtr = XYToEdgeFixupMap.Find(NeighborCoord))
+				{
+					HeightmapsNeedingEdgeTexturePatching.Add(NeighborPtrPtr->Get());
+				}
+			}
+		}
+
+		HeightmapsMoved.Empty();
+	}
+
 #if !UE_BUILD_SHIPPING
 	if (GAmortizedGroupValidation)
 	{
@@ -538,13 +706,13 @@ void FLandscapeGroup::TickEdgeFixup(ULandscapeSubsystem* LandscapeSubsystem, boo
 			FVector CurrentLandscapeGridScale = Component->GetLandscapeProxy()->GetRootComponent()->GetRelativeScale3D();
 			if (!ensure((CurrentLandscapeGridScale - LandscapeGridScale).IsNearlyZero()))
 			{
-				UE_LOG(LogLandscape, Warning, TEXT("Landscape component %p (%s) has a different scale than other components in the Landscape Group, normal seam artifacts may occur"), Component, *Component->GetName());
+				UE_LOG(LogLandscape, Warning, TEXT("Landscape component %p (%s) has a different scale than other components in the Landscape Group with Key %u, normal seam artifacts may occur"), Component, *Component->GetName(), this->LandscapeGroupKey);
 			}
 
 			FLandscapeGroup* NewGroup = LandscapeSubsystem->GetLandscapeGroupForComponent(Component);
 			if (!ensure(NewGroup == this))
 			{
-				UE_LOG(LogLandscape, Warning, TEXT("Landscape component %p (%s) changed groups unexpectedly (%x ==> %x) - attempting to fix automatically by re-registering it"), Component, *Component->GetName(), this->LandscapeGroupKey, NewGroup->LandscapeGroupKey);
+				UE_LOG(LogLandscape, Warning, TEXT("Landscape component %p (%s) changed groups unexpectedly (%u ==> %u) - attempting to fix automatically by re-registering it"), Component, *Component->GetName(), this->LandscapeGroupKey, NewGroup->LandscapeGroupKey);
 				this->UnregisterComponent(Component);
 				NewGroup->RegisterComponent(Component);
 			}
@@ -597,21 +765,10 @@ void FLandscapeGroup::TickEdgeFixup(ULandscapeSubsystem* LandscapeSubsystem, boo
 			}
 #endif // WITH_EDITORONLY_DATA
 
-			// check if texture is lockable (this is a temporary hotfix workaround for a crash in 5.6)
-			// in 5.7 this is handled by UpdateEdgeSnapshotFromHeightmapSource()
-			bool bIsLockable = false;
+			bool bSuccess = false;
+			EEdgeFlags ChangedEdges = EdgeFixup->UpdateEdgeSnapshotFromHeightmapSource(LandscapeGridScale, false, &bSuccess);
+			if (bSuccess)
 			{
-				const int32 MipIndex = 0;
-				if (EdgeFixup->HeightmapTexture && EdgeFixup->HeightmapTexture->Source.LockMipReadOnly(MipIndex))
-				{
-					bIsLockable = true;
-					EdgeFixup->HeightmapTexture->Source.UnlockMip(MipIndex);
-				}
-			}
-
-			if (bIsLockable)
-			{
-				EEdgeFlags ChangedEdges = EdgeFixup->UpdateEdgeSnapshotFromHeightmapSource(LandscapeGridScale, false);
 				SnapshotsCaptured++;
 				SnapshotEdgesChanged += FGenericPlatformMath::CountBits((uint64)ChangedEdges);
 
@@ -637,55 +794,65 @@ void FLandscapeGroup::TickEdgeFixup(ULandscapeSubsystem* LandscapeSubsystem, boo
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(HeightmapsNeedingEdgeTexturePatching);
 
-		for (auto It = HeightmapsNeedingEdgeTexturePatching.CreateIterator(); It; ++It)
-		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(CheckHeightmap);
-
-			ULandscapeHeightmapTextureEdgeFixup* EdgeFixup = *It;
-			check(EdgeFixup->ActiveGroup == this); // should never be in HeightmapsNeedingEdgeTexturePatching unless active in this group
-			check(AllRegisteredFixups.Contains(EdgeFixup));
-			check(EdgeFixup->bMapped);
 
 #if WITH_EDITORONLY_DATA
-			ALandscape* Landscape = EdgeFixup->ActiveComponent->GetLandscapeActor();
-			if (!Landscape || !Landscape->bGrassUpdateEnabled)
+		if (FLandscapeEditLayerReadback::HasWork())
+		{
+			GROUP_DEBUG_LOG_DETAIL(TEXT("-- Patch (All Components) -------- PAUSED (deferred while any readbacks pending)"));
+		}
+		else
+#endif
+		{
+			for (auto It = HeightmapsNeedingEdgeTexturePatching.CreateIterator(); It; ++It)
 			{
-				GROUP_DEBUG_LOG_DETAIL(TEXT("-- Patch Component %p (%d,%d) -------- PAUSED (editing or landscape unregistered)"), EdgeFixup->ActiveComponent.Get(), EdgeFixup->GroupCoord.X, EdgeFixup->GroupCoord.Y);
-				continue;
-			}
+				TRACE_CPUPROFILER_EVENT_SCOPE(CheckHeightmap);
+
+				ULandscapeHeightmapTextureEdgeFixup* EdgeFixup = *It;
+				check(EdgeFixup->ActiveGroup == this); // should never be in HeightmapsNeedingEdgeTexturePatching unless active in this group
+				check(AllRegisteredFixups.Contains(EdgeFixup));
+				check(EdgeFixup->bMapped);
+
+#if WITH_EDITORONLY_DATA
+				ALandscape* Landscape = EdgeFixup->ActiveComponent->GetLandscapeActor();
+				if (!Landscape || !Landscape->bGrassUpdateEnabled)
+				{
+					GROUP_DEBUG_LOG_DETAIL(TEXT("-- Patch Component %p (%d,%d) -------- PAUSED (editing or landscape unregistered)"), EdgeFixup->ActiveComponent.Get(), EdgeFixup->GroupCoord.X, EdgeFixup->GroupCoord.Y);
+					continue;
+				}
 #endif // WITH_EDITORONLY_DATA
 
-			if (EdgeFixup->HeightmapTexture->HasPendingInitOrStreaming())
-			{
-				GROUP_DEBUG_LOG_DETAIL(TEXT("-- Patch Component %p (%d,%d) -------- PAUSED (pending)"), EdgeFixup->ActiveComponent.Get(), EdgeFixup->GroupCoord.X, EdgeFixup->GroupCoord.Y);
-				continue;
-			}
+				if (EdgeFixup->HeightmapTexture->HasPendingInitOrStreaming())
+				{
+					GROUP_DEBUG_LOG_DETAIL(TEXT("-- Patch Component %p (%d,%d) -------- PAUSED (pending)"), EdgeFixup->ActiveComponent.Get(), EdgeFixup->GroupCoord.X, EdgeFixup->GroupCoord.Y);
+					continue;
+				}
 
 #if WITH_EDITOR
-			if (EdgeFixup->IsTextureEdgePatchingPaused())
-			{
-				GROUP_DEBUG_LOG_DETAIL(TEXT("-- Patch Component %p (%d,%d) -------- PAUSED (readback)"), EdgeFixup->ActiveComponent.Get(), EdgeFixup->GroupCoord.X, EdgeFixup->GroupCoord.Y);
-				continue;
-			}
+				if (EdgeFixup->IsTextureEdgePatchingPaused())
+				{
+					GROUP_DEBUG_LOG_DETAIL(TEXT("-- Patch Component %p (%d,%d) -------- PAUSED (readback)"), EdgeFixup->ActiveComponent.Get(), EdgeFixup->GroupCoord.X, EdgeFixup->GroupCoord.Y);
+					continue;
+				}
 
-			// wait til we are not using the default texture to apply edge patching
-			if (EdgeFixup->GetHeightmapTexture()->IsDefaultTexture())
-			{
-				GROUP_DEBUG_LOG_DETAIL(TEXT("-- Patch Component %p (%d,%d) -------- WAITING (texture load)"), EdgeFixup->ActiveComponent.Get(), EdgeFixup->GroupCoord.X, EdgeFixup->GroupCoord.Y);
-				continue;
-			}
+				// wait til we are not using the default texture to apply edge patching
+				if (EdgeFixup->GetHeightmapTexture()->IsDefaultTexture())
+				{
+					GROUP_DEBUG_LOG_DETAIL(TEXT("-- Patch Component %p (%d,%d) -------- WAITING (texture load)"), EdgeFixup->ActiveComponent.Get(), EdgeFixup->GroupCoord.X, EdgeFixup->GroupCoord.Y);
+					continue;
+				}
 #endif // WITH_EDITOR
 
-			check(EdgeFixup->ActiveGroup == this);
-			int32 PatchedEdgeCount = EdgeFixup->CheckAndPatchTextureEdgesFromEdgeSnapshots();
-			if (PatchedEdgeCount > 0)
-			{
-				TexturesPatched++;
-			}
-			EdgesPatched += PatchedEdgeCount;
+				check(EdgeFixup->ActiveGroup == this);
+				int32 PatchedEdgeCount = EdgeFixup->CheckAndPatchTextureEdgesFromEdgeSnapshots();
+				if (PatchedEdgeCount > 0)
+				{
+					TexturesPatched++;
+				}
+				EdgesPatched += PatchedEdgeCount;
 
-			It.RemoveCurrent();
-			GROUP_DEBUG_LOG_DETAIL(TEXT("-- Patch Component %p (%d,%d) -------- PATCHED %d edges"), EdgeFixup->ActiveComponent.Get(), EdgeFixup->GroupCoord.X, EdgeFixup->GroupCoord.Y, PatchedEdgeCount);
+				It.RemoveCurrent();
+				GROUP_DEBUG_LOG_DETAIL(TEXT("-- Patch Component %p (%d,%d) -------- PATCHED %d edges"), EdgeFixup->ActiveComponent.Get(), EdgeFixup->GroupCoord.X, EdgeFixup->GroupCoord.Y, PatchedEdgeCount);
+			}
 		}
 	}
 
@@ -700,7 +867,7 @@ FLandscapeGroup::~FLandscapeGroup()
 {
 	if (AllRegisteredFixups.Num() > 0)
 	{
-		UE_LOG(LogLandscape, Warning, TEXT("Landscape Group (%d) had registered components at destruction, this indicates some components were not properly unregistered"), this->LandscapeGroupKey);
+		UE_LOG(LogLandscape, Warning, TEXT("Landscape Group with Key %u had registered components at destruction, this indicates some components were not properly unregistered"), this->LandscapeGroupKey);
 		
 		// Avoid UnregisterComponent removing from AllRegisteredFixups while iterating through it
 		TSet<TObjectPtr<ULandscapeHeightmapTextureEdgeFixup>> LocalAllRegisteredFixups(AllRegisteredFixups);

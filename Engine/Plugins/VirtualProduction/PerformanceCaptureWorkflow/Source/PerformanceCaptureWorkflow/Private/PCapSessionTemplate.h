@@ -59,7 +59,7 @@ public:
 	* Core session fields
 	*/
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Template", meta = (DisplayName = "Root Folder", ContentDir, EditCondition="bIsEditable"))
+	UPROPERTY(EditAnywhere, BlueprintSetter = SetRootFolder, BlueprintGetter = GetRootFolder, Category="Template", meta = (DisplayName = "Root Folder", ContentDir, EditCondition="bIsEditable"))
 	FDirectoryPath TemplateRootFolder;
 
 	/*
@@ -80,6 +80,26 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Template", meta = (DisplayName = "Session Token", ContentDir, EditCondition="bIsEditable", tooltip="The final name of our session, including any tokens you include in it's construction. You can use tokens to build this string, including the Session Name above"))
 	FPCapTokenisedString SessionToken;
 
+	/**
+	 * Set the RootFolder.
+	 */
+	UFUNCTION(BlueprintSetter)
+	void SetRootFolder(FDirectoryPath NewRootPath)
+	{
+		TemplateRootFolder = NewRootPath;
+		UpdateAllFields();
+	}
+
+	/**
+	 * Get the RootFolder.
+	 * @return TemplateRootFolder path.
+	 */
+	UFUNCTION(BlueprintGetter)
+	FDirectoryPath GetRootFolder()
+	{
+		return TemplateRootFolder;
+	}
+	
 	/**
 	 * Get the Session Name.
 	 * @return SessionName string.
@@ -243,11 +263,10 @@ public:
 	"{ddd} - 3-character Day (lowercase)\n"
 	"{dd} - Day (2 digit)\n"
 	"{ampm} - am or pm (lowercase)\n"
-	"{AMPM} - AM or PM (UPPERCASE)n"
+	"{AMPM} - AM or PM (UPPERCASE)\n"
 	"{12h} - Hour (12)\n"
 	"{24h} - Hour (24)\n"
-	"{24h} - Hour (24)\n"
-	"{24h} - Hour (24)\n"
+	"{min} - Minute\n"
 	"{sec} - Second\n"
 	"{ms} - Millisecond";
 

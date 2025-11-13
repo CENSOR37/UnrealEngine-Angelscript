@@ -250,12 +250,6 @@ UDIFleshDeformer::CreateDataProvider(TObjectPtr<UObject> InBinding, uint64 InInp
 // DataProvider
 //
 
-bool
-UDIFleshDeformerDataProvider::IsValid() const
-{
-	return (SkinnedMesh && FleshMesh) || (StaticMesh && FleshMesh);
-}
-
 FComputeDataProviderRenderProxy*
 UDIFleshDeformerDataProvider::GetRenderProxy()
 {
@@ -304,7 +298,7 @@ FDIFleshDeformerProviderProxy::IsValid(FValidationData const& InValidationData) 
 		return false;
 	}
 
-	const FFleshCollection* FleshCollection = RestCollectionAsset->GetCollection();
+	TSharedPtr<const FFleshCollection> FleshCollection = RestCollectionAsset->GetFleshCollection();
 	if (!FleshCollection)
 	{
 		return false;
@@ -347,7 +341,7 @@ FDIFleshDeformerProviderProxy::GatherPermutations(FPermutationData& InOutPermuta
 }
 
 void
-FDIFleshDeformerProviderProxy::AllocateResources(FRDGBuilder& GraphBuilder)
+FDIFleshDeformerProviderProxy::AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData)
 {}
 
 void

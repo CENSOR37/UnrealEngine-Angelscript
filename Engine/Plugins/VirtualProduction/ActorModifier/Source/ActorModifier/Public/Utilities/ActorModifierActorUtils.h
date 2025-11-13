@@ -5,6 +5,7 @@
 #include "ActorModifierTypes.h"
 #include "Containers/ContainersFwd.h"
 #include "HAL/Platform.h"
+#include "Math/OrientedBox.h"
 #include "UObject/WeakObjectPtrFwd.h"
 
 class AActor;
@@ -16,6 +17,7 @@ namespace UE::ActorModifier::ActorUtils
 	ACTORMODIFIER_API bool IsActorVisible(const AActor* InActor);
 
 	// Layout
+	ACTORMODIFIER_API FBox GetActorsBounds(const TSet<TWeakObjectPtr<AActor>>& InActors, const FTransform& InReferenceTransform, bool bInSkipHidden, bool bInTransformBox);
 	ACTORMODIFIER_API FBox GetActorsBounds(const TSet<TWeakObjectPtr<AActor>>& InActors, const FTransform& InReferenceTransform, bool bInSkipHidden = false);
 	ACTORMODIFIER_API FBox GetActorsBounds(AActor* InActor, bool bInIncludeChildren, bool bInSkipHidden = false);
 	ACTORMODIFIER_API FBox GetActorBounds(const AActor* InActor);

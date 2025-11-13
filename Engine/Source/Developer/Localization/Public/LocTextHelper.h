@@ -26,7 +26,6 @@ class FArchiveEntry;
 class FInternationalizationArchive;
 class FLocMetadataObject;
 class FText;
-class FJsonObject;
 
 /** Flags controlling the behavior used when loading manifests and archives into FLocTextHelper */
 enum class ELocTextHelperLoadFlags : uint8
@@ -69,7 +68,13 @@ class ILocFileNotifies
 {
 public:
 	/** Virtual destructor */
-	virtual ~ILocFileNotifies() {}
+	virtual ~ILocFileNotifies() = default;
+
+	/** Start a block of parallel tasks */
+	virtual void BeginParallelTasks() = 0;
+
+	/** Stop a block of parallel tasks */
+	virtual void EndParallelTasks() = 0;
 
 	/** Called prior to reading the given file on disk */
 	virtual void PreFileRead(const FString& InFilename) = 0;
@@ -382,13 +387,6 @@ public:
 	 */
 	UE_API bool SaveManifest(FText* OutError = nullptr) const;
 
-
-	/**
-	 * Attempt to serialize the entire manifest to an input json object
-	 * @return True if the serialization succeeds false otherwise.
-	 */
-	UE_API bool SerializeManifestToJson(TSharedRef<FJsonObject> JsonObject);
-
 	/**
 	 * Attempt to save the manifest file to the given file path.
 	 *
@@ -403,6 +401,11 @@ public:
 	 * Trim the currently loaded manifest by remove all dependency entries from it.
 	 */
 	UE_API void TrimManifest();
+
+	/**
+	 * Sort the currently loaded manifest into a deterministic order (as if it had been serialized and then deserialized from JSON).
+	 */
+	UE_API void SortManifest();
 
 	/**
 	 * Check to see whether we've loaded the native archive.
@@ -692,6 +695,16 @@ public:
 	 */
 	typedef TFunctionRef<bool(TSharedRef<FManifestEntry>)> FEnumerateSourceTextsFuncPtr;
 	UE_API void EnumerateSourceTexts(const FEnumerateSourceTextsFuncPtr& InCallback, const bool InCheckDependencies) const;
+
+	/**
+	 * Enumerate in parallel all the source texts in the manifest, optionally skipping those entries from a dependent manifest.
+	 * InCallback shall be called from multiple threads so it is the calllers responsibility to guarantee thread safety inside
+	 * the callback's scope.
+	 *
+	 * @param InCallback			Function to call for each source text. Returns true to continue enumeration.
+	 * @param InCheckDependencies	True to skip entries that can be found in a dependent manifest, false to include them.
+	 */
+	UE_API void EnumerateSourceTextsParallel(const FEnumerateSourceTextsFuncPtr& InCallback, const bool InCheckDependencies) const;
 
 	/**
 	 * Add a new translation to the given archive.

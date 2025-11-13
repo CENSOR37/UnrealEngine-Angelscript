@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "AssetDefinition_CineAssembly.h"
+#include "AssetToolsModule.h"
 #include "CineAssembly.h"
 #include "CineAssemblyToolsStyle.h"
 
@@ -61,11 +62,19 @@ const FSlateBrush* UAssetDefinition_CineAssembly::GetThumbnailBrush(const FAsset
 {
 	if (const UCineAssembly* const CineAssembly = Cast<UCineAssembly>(InAssetData.GetAsset()))
 	{
-		if (const UCineAssemblySchema* Schema = CineAssembly->GetSchema())
+		const UCineAssemblySchema* Schema = CineAssembly->GetSchema();
+		if (Schema && Schema->ThumbnailImage)
 		{
-			if (Schema->ThumbnailImage)
+			// Use the thumbnail brush associated with the schema
+			FAssetToolsModule& AssetToolsModule = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools"));
+			TSharedPtr<IAssetTypeActions> AssetTypeActions = AssetToolsModule.Get().GetAssetTypeActionsForClass(UCineAssemblySchema::StaticClass()).Pin();
+
+			if (AssetTypeActions)
 			{
-				return Schema->GetThumbnailBrush();
+				const FAssetData AssetData = FAssetData(Schema);
+				const FName AssetClassName = AssetData.AssetClassPath.GetAssetName();
+
+				return AssetTypeActions->GetThumbnailBrush(AssetData, AssetClassName);
 			}
 		}
 	}
@@ -75,7 +84,37 @@ const FSlateBrush* UAssetDefinition_CineAssembly::GetThumbnailBrush(const FAsset
 
 EAssetCommandResult UAssetDefinition_CineAssembly::OpenAssets(const FAssetOpenArgs& OpenArgs) const
 {
-	return Super::OpenAssets(OpenArgs);
+	TArray<FAssetData> DataOnlyAssetData;
+	TArray<FAssetData> FullAssetData;
+	
+	const FName IsDataOnlyAssetRegistrySearchablePropertyName = GET_MEMBER_NAME_CHECKED(UCineAssembly, bIsDataOnly);
+
+	for (const FAssetData& AssetData : OpenArgs.Assets)
+	{
+		bool bAssemblyIsDataOnly;
+		AssetData.GetTagValue(IsDataOnlyAssetRegistrySearchablePropertyName, bAssemblyIsDataOnly);
+
+		if (bAssemblyIsDataOnly)
+		{
+			DataOnlyAssetData.Add(AssetData);
+		}
+		else
+		{
+			FullAssetData.Add(AssetData);
+		}
+	}
+
+	FAssetOpenArgs DataOnlyOpenArgs(OpenArgs);
+	DataOnlyOpenArgs.Assets = TConstArrayView<FAssetData>(DataOnlyAssetData);
+	FAssetOpenArgs FullAssetOpenArgs(OpenArgs);
+	FullAssetOpenArgs.Assets = TConstArrayView<FAssetData>(FullAssetData);
+
+	if (!DataOnlyOpenArgs.Assets.IsEmpty())
+	{
+		UAssetDefinitionDefault::OpenAssets(DataOnlyOpenArgs);
+	}
+
+	return Super::OpenAssets(FullAssetOpenArgs);
 }
 
 TArray<FAssetData> UAssetDefinition_CineAssembly::PrepareToActivateAssets(const FAssetActivateArgs& ActivateArgs) const
@@ -88,7 +127,13 @@ TArray<FAssetData> UAssetDefinition_CineAssembly::PrepareToActivateAssets(const 
 		const FAssetData& CineAssemblyData = ActivateArgs.Assets[0];
 		AssetsToOpen.Add(CineAssemblyData);
 
-		if (UCineAssembly* CineAssembly = Cast<UCineAssembly>(CineAssemblyData.GetAsset()))
+		const FName IsDataOnlyAssetRegistrySearchablePropertyName = GET_MEMBER_NAME_CHECKED(UCineAssembly, bIsDataOnly);
+
+		bool bAssemblyIsDataOnly;
+		CineAssemblyData.GetTagValue(IsDataOnlyAssetRegistrySearchablePropertyName, bAssemblyIsDataOnly);
+
+		UCineAssembly* CineAssembly = Cast<UCineAssembly>(CineAssemblyData.GetAsset());
+		if (!bAssemblyIsDataOnly && CineAssembly != nullptr)
 		{
 			if (CineAssembly->Level.IsValid())
 			{

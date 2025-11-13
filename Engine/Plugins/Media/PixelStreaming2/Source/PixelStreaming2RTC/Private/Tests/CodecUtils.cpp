@@ -21,7 +21,7 @@ namespace UE::PixelStreaming2
 
 		FString								 StreamerName(FString::Printf(TEXT("MockStreamer%d"), StreamerPort));
 		TSharedPtr<IPixelStreaming2Streamer> Streamer = CreateStreamer(StreamerName, StreamerPort);
-		TSharedPtr<FVideoProducer>			 VideoProducer = FVideoProducer::Create();
+		TSharedPtr<FVideoProducerBase>		 VideoProducer = FVideoProducerBase::Create();
 		Streamer->SetVideoProducer(VideoProducer);
 
 		TSharedPtr<FMockPlayer>	   Player = CreatePlayer();
@@ -33,9 +33,9 @@ namespace UE::PixelStreaming2
 		});
 
 		ADD_LATENT_AUTOMATION_COMMAND(FExecuteLambda([Streamer]() { Streamer->StartStreaming(); }))
-		ADD_LATENT_AUTOMATION_COMMAND(FWaitAndCheckStreamerBool(TEXT("Check streaming started"), 5.0, Streamer, bStreamingStarted, true))
-		ADD_LATENT_AUTOMATION_COMMAND(FExecuteLambda([Player, PlayerPort]() { Player->Connect(PlayerPort); }))
-		ADD_LATENT_AUTOMATION_COMMAND(FSubscribePlayerAfterStreamerConnectedOrTimeout(5.0, Streamer, Player, StreamerName))
+		ADD_LATENT_AUTOMATION_COMMAND(FCheckLambdaOrTimeout(TEXT("check streaming started"), [bStreamingStarted]() { return *bStreamingStarted.Get(); }, 5.0))
+		ADD_LATENT_AUTOMATION_COMMAND(FExecuteLambda([Player, PlayerPort, StreamerName]() { Player->Connect(PlayerPort, StreamerName); }))
+		ADD_LATENT_AUTOMATION_COMMAND(FCheckLambdaOrTimeout(TEXT("check player connected"), [Player]() { return Player->IsConnected(); }, 5.0))
 
 		// Send 30 frames
 		for (int i = 0; i < 30; i++)
@@ -45,7 +45,7 @@ namespace UE::PixelStreaming2
 		}
 
 		ADD_LATENT_AUTOMATION_COMMAND(FWaitForFrameReceived(5.0, VideoSink, FrameConfig))
-		ADD_LATENT_AUTOMATION_COMMAND(FCleanupAll(SignallingServer, Streamer, Player))
+		ADD_LATENT_AUTOMATION_COMMAND(FCleanupAllPlayers(SignallingServer, Streamer, { Player }))
 	}
 
 	void DoFrameResizeMultipleTimesTest()
@@ -57,7 +57,7 @@ namespace UE::PixelStreaming2
 
 		FString								 StreamerName(FString::Printf(TEXT("MockStreamer%d"), StreamerPort));
 		TSharedPtr<IPixelStreaming2Streamer> Streamer = CreateStreamer(StreamerName, StreamerPort);
-		TSharedPtr<FVideoProducer>			 VideoProducer = FVideoProducer::Create();
+		TSharedPtr<FVideoProducerBase>		 VideoProducer = FVideoProducerBase::Create();
 		Streamer->SetVideoProducer(VideoProducer);
 
 		TSharedPtr<FMockPlayer>	   Player = CreatePlayer();
@@ -65,16 +65,16 @@ namespace UE::PixelStreaming2
 
 		// Note: Important to couple framerate as we are manually passing frames and don't want any cached frames
 		Streamer->SetCoupleFramerate(true);
-		
+
 		TSharedPtr<bool> bStreamingStarted = MakeShared<bool>(false);
 		Streamer->OnStreamingStarted().AddLambda([bStreamingStarted](IPixelStreaming2Streamer*) {
 			*(bStreamingStarted.Get()) = true;
 		});
 
 		ADD_LATENT_AUTOMATION_COMMAND(FExecuteLambda([Streamer]() { Streamer->StartStreaming(); }))
-		ADD_LATENT_AUTOMATION_COMMAND(FWaitAndCheckStreamerBool(TEXT("Check streaming started"), 5.0, Streamer, bStreamingStarted, true))
-		ADD_LATENT_AUTOMATION_COMMAND(FExecuteLambda([Player, PlayerPort]() { Player->Connect(PlayerPort); }))
-		ADD_LATENT_AUTOMATION_COMMAND(FSubscribePlayerAfterStreamerConnectedOrTimeout(5.0, Streamer, Player, StreamerName))
+		ADD_LATENT_AUTOMATION_COMMAND(FCheckLambdaOrTimeout(TEXT("check streaming started"), [bStreamingStarted]() { return *bStreamingStarted.Get(); }, 5.0))
+		ADD_LATENT_AUTOMATION_COMMAND(FExecuteLambda([Player, PlayerPort, StreamerName]() { Player->Connect(PlayerPort, StreamerName); }))
+		ADD_LATENT_AUTOMATION_COMMAND(FCheckLambdaOrTimeout(TEXT("check player connected"), [Player]() { return Player->IsConnected(); }, 5.0))
 
 		for (int Res = 2; Res < 512; Res *= 2)
 		{
@@ -90,7 +90,7 @@ namespace UE::PixelStreaming2
 			ADD_LATENT_AUTOMATION_COMMAND(FWaitForFrameReceived(5.0, VideoSink, FrameConfig))
 		}
 
-		ADD_LATENT_AUTOMATION_COMMAND(FCleanupAll(SignallingServer, Streamer, Player))
+		ADD_LATENT_AUTOMATION_COMMAND(FCleanupAllPlayers(SignallingServer, Streamer, { Player }));
 	}
 } // namespace UE::PixelStreaming2
 

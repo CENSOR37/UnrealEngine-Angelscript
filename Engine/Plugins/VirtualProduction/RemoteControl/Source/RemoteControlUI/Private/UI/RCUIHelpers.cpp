@@ -21,6 +21,7 @@
 #include "RemoteControlField.h"
 #include "RemoteControlPreset.h"
 #include "TimerManager.h"
+#include "UI/Controller/SRCControllerPanel.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 
@@ -203,21 +204,23 @@ TSharedRef<SWidget> UE::RCUIHelpers::GetTypeColorWidget(const FProperty* InPrope
 	const FLinearColor TypeColor = UE::RCUIHelpers::GetFieldClassTypeColor(InProperty);
 	const FText TooltipText = FText::FromName(UE::RCUIHelpers::GetFieldClassDisplayName(InProperty));
 
-	TSharedRef<SWidget> TypeColorWidget =
-			SNew(SBox)
-			.HeightOverride(5.f)
-			.HAlign(HAlign_Left)
-			.Padding(FMargin(5.f, 0.f))
-			.ToolTipText(TooltipText)
-			[
-				SNew(SBorder)
+	return GetTypeColorWidget(TypeColor, TooltipText);
+}
+
+TSharedRef<SWidget> UE::RCUIHelpers::GetTypeColorWidget(const FLinearColor& InTypeColor, const FText& InTypeDescription)
+{
+	return SNew(SBox)
+		.HeightOverride(5.f)
+		.HAlign(HAlign_Left)
+		.Padding(FMargin(5.f, 0.f))
+		.ToolTipText(InTypeDescription)
+		[
+			SNew(SBorder)
 				.Visibility(EVisibility::Visible)
 				.BorderImage(FAppStyle::Get().GetBrush("NumericEntrySpinBox.Decorator"))
-				.BorderBackgroundColor(TypeColor)
+				.BorderBackgroundColor(InTypeColor)
 				.Padding(FMargin(5.0f, 0.0f, 0.0f, 0.f))
-			];
-
-	return TypeColorWidget;
+		];
 }
 
 UObject* UE::RCUIHelpers::GetEntityOwner(const TSharedPtr<const FRemoteControlEntity>& InEntity)
@@ -277,8 +280,14 @@ URCController* UE::RCUIHelpers::CreateControllerFromEntity(URemoteControlPreset*
 
 	// Create a Controller of matching type
 	URCController* const NewController = CastChecked<URCController>(InPreset->AddController(URCController::StaticClass(), PropertyBagType, StructObject));
-	NewController->DisplayIndex = InPreset->GetNumControllers() - 1;
+	NewController->DisplayIndex = InPreset->GetNextControllerDisplayIndex();
 	NewController->Description = GenerateControllerDescriptionFromEntity(InRemoteControlProperty);
+
+	if (!InPreset->NewControllerCategory.IsEmpty())
+	{
+		using namespace UE::RemoteControl::UI::Private;
+		NewController->SetMetadataValue(FRCControllerPropertyInfo::CategoryName, InPreset->NewControllerCategory);
+	}
 
 	// Add metadata to this controller, if this is a custom controller
 	if (!CustomControllerName.IsEmpty())

@@ -248,9 +248,19 @@ extern int32 GGrassMapAlwaysBuildRuntimeGenerationResources;
 
 #if !UE_BUILD_SHIPPING
 uint32 GVarDumpLandscapeLODsCurrentFrame = 0;
+bool GVarDumpLandscapeLODsDetails = false;
 
 static void OnDumpLandscapeLODs(const TArray< FString >& Args)
 {
+	GVarDumpLandscapeLODsDetails = false;
+	for (const FString& Arg : Args)
+	{
+		if (FParse::Param(*Arg, TEXT("detailed")))
+		{
+			GVarDumpLandscapeLODsDetails = true;
+		}
+	}
+
 	if (GVarDumpLandscapeLODsCurrentFrame == 0)
 	{
 		// Add some buffer to be able to correctly catch the frame during the rendering
@@ -260,7 +270,7 @@ static void OnDumpLandscapeLODs(const TArray< FString >& Args)
 
 static FAutoConsoleCommand CVarDumpLandscapeLODs(
 	TEXT("landscape.DumpLODs"),
-	TEXT("Will dump the current status of LOD value and current texture streaming status"),
+	TEXT("Will dump the current status of LOD value and current texture streaming status. Use the -detailed option to include all LOD-related infos"),
 	FConsoleCommandWithArgsDelegate::CreateStatic(&OnDumpLandscapeLODs)
 );
 #endif
@@ -325,8 +335,8 @@ static FAutoConsoleVariableRef CVarLandscapeRayTracingVertexLODBias(
 
 static TAutoConsoleVariable<int32> CVarRayTracingLandscapeVertexMask(
 	TEXT("r.RayTracing.Geometry.Landscape.VertexMask"),
-	1,
-	TEXT("If landscape should use vertex mask when building ray tracing dynamic geometry"),
+	0,
+	TEXT("If landscape should use vertex mask when building ray tracing dynamic geometry (works only with inline raytracing)"),
 	FConsoleVariableDelegate::CreateStatic(&OnCVarNeedingRenderStateInvalidationChanged),
 	ECVF_RenderThreadSafe
 );
@@ -532,7 +542,7 @@ static uint32 GetRayTracingSectionVertCountForLOD(uint32 SubsectionSizeVerts, in
 //
 // FLandscapeComponentSceneProxy
 //
-TMap<uint32, FLandscapeSharedBuffers*>FLandscapeComponentSceneProxy::SharedBuffersMap;
+TMap<uint32, FLandscapeSharedBuffers*> FLandscapeComponentSceneProxy::SharedBuffersMap;
 
 const static FName NAME_LandscapeResourceNameForDebugging(TEXT("Landscape"));
 
@@ -577,13 +587,6 @@ struct FLandscapeRayTracingState
 	FLandscapeRayTracingState() = default;
 	~FLandscapeRayTracingState();
 
-	// Parent structure that holds this ray tracing state, needed for deletion of this item if its view is deleted
-	FLandscapeRayTracingImpl* Pimpl = nullptr;
-
-	// Linked list pointers for FLandscapeRayTracingStateList, referenced from FSceneViewState, iterated over if view gets deleted
-	FLandscapeRayTracingState* ViewStateNext = nullptr;
-	FLandscapeRayTracingState** ViewStatePrev = nullptr;
-
 	// View state key from FSceneViewState.  Zero is used if FSceneViewState is null (view state keys start at 1, so 0 is invalid for an actual view).
 	uint32 ViewKey = -1;
 
@@ -598,8 +601,7 @@ struct FLandscapeRayTracingState
 // This wrapper holds the ray tracing state for a single scene proxy for all views
 struct FLandscapeRayTracingImpl
 {
-	// Needs to be indirect array, because elements are added to a linked list 
-	TIndirectArray<FLandscapeRayTracingState> PerViewRayTracingState;
+	TArray<FLandscapeRayTracingState> PerViewRayTracingState;
 
 	// ViewStateInterface pointer can be NULL
 	FLandscapeRayTracingState* FindOrCreateRayTracingState(
@@ -610,36 +612,27 @@ struct FLandscapeRayTracingImpl
 	    int32 RayTracingSectionVertCount);
 };
 
-// When views get deleted, we need to clean up the per view ray tracing data, which is handled by this class.  This is just a doubly linked list
-// of all the ray tracing data associated with a given view, pointed to by the FSceneViewState, with the destructor emptying the items from the list.
+// When views get deleted, we need to clean up the per view ray tracing state, which is handled by this class.  On deletion of the view,
+// iterate over active landscape systems and their sections (each is a render proxy), and notify them that the view was deleted.  Note that
+// originally this class included an actual list of the render proxies, but it was removed in favor of iterating over the global list, and
+// now just includes the view's key.
 class FLandscapeRayTracingStateList
 {
 public:
-	FLandscapeRayTracingState* ListHead;
-
-	FLandscapeRayTracingStateList() : ListHead(nullptr) {}
+	uint32 ViewKey;
+	FLandscapeRayTracingStateList(uint32 InViewKey) : ViewKey(InViewKey) {}
 
 	~FLandscapeRayTracingStateList()
 	{
-		// Pop items from the list head until the list is empty
-		while (ListHead)
+		for (auto System : LandscapeRenderSystems)
 		{
-			// Find the item in its parent array
-			FLandscapeRayTracingState* ToRemove = ListHead;
-			FLandscapeRayTracingImpl* Pimpl = ToRemove->Pimpl;
-
-			for (int32 RemoveIndex = 0; RemoveIndex < Pimpl->PerViewRayTracingState.Num(); RemoveIndex++)
+			for (FLandscapeSectionInfo* SectionInfo : System.Value->SectionInfos)
 			{
-				if (&Pimpl->PerViewRayTracingState[RemoveIndex] == ToRemove)
+				if (SectionInfo)
 				{
-					// Remove it -- the destructor will also unlink it from the list, updating ListHead
-					Pimpl->PerViewRayTracingState.RemoveAtSwap(RemoveIndex);
-					break;
+					SectionInfo->RayTracingNotifyViewDeleted(ViewKey);
 				}
 			}
-
-			// Make sure the item was successfully removed (ListHead updated)
-			check(ListHead != ToRemove);
 		}
 	}
 };
@@ -740,7 +733,7 @@ void FLandscapeRenderSystem::CreateResources_Internal(FRHICommandListBase& RHICm
 			bool bYVectorMatches = (SectionYVector - ComponentYVector).IsNearlyZero();
 			if (!(bResolutionMatches && bXVectorMatches && bYVectorMatches))
 			{
-				UE_LOG(LogLandscape, Warning, TEXT("Landscapes in LOD Group %d do not have matching resolution (%d == %d), scale (%f == %f, %f == %f) and/or rotation; geometry seam artifacts may appear. If using HLOD, it may need to be updated to reflect changed resolutions or transforms."),
+				UE_LOG(LogLandscape, Warning, TEXT("Landscapes in LOD Group %u do not have matching resolution (%d == %d), scale (%f == %f, %f == %f) and/or rotation; geometry seam artifacts may appear. If using HLOD, it may need to be updated to reflect changed resolutions or transforms."),
 					SectionInfo->LODGroupKey,
 					ComponentResolution, SectionComponentResolution,
 					ComponentXVector.Length(), SectionXVector.Length(),
@@ -1207,7 +1200,7 @@ void FLandscapeSceneViewExtension::PreRenderView_RenderThread(FRDGBuilder& Graph
 		FSceneViewStateInterface* ViewState = InView.State;
 		if (ViewState->GetLandscapeRayTracingStates() == nullptr)
 		{
-			ViewState->SetLandscapeRayTracingStates( MakePimpl<FLandscapeRayTracingStateList>() );
+			ViewState->SetLandscapeRayTracingStates( MakePimpl<FLandscapeRayTracingStateList>(ViewState->GetViewKey()) );
 		}
 	}
 #endif	// RHI_RAYTRACING
@@ -1396,7 +1389,6 @@ FLandscapeComponentSceneProxy::FLandscapeComponentSceneProxy(ULandscapeComponent
 	, VisibilityWeightmapChannel(-1)
 	, HeightmapTexture(InComponent->GetHeightmap())
 	, HeightmapScaleBias(InComponent->HeightmapScaleBias)
-	, XYOffsetmapTexture(InComponent->XYOffsetmapTexture)
 	, SharedBuffersKey(0)
 	, SharedBuffers(nullptr)
 	, VertexFactory(nullptr)
@@ -1415,6 +1407,8 @@ FLandscapeComponentSceneProxy::FLandscapeComponentSceneProxy(ULandscapeComponent
 	, LightMapResolution(InComponent->GetStaticLightMapResolution())
 #endif
 {
+	bIsLandscapeProxy = true;
+	
 	// Landscape meshes do not deform internally (save by material effects such as WPO and PDO, which is allowed).
 	// They do however have continuous LOD which is problematic, considered static as the LODs (are intended to) represent the same static surface.
 	bHasDeformableMesh = false;
@@ -1686,10 +1680,12 @@ FLandscapeComponentSceneProxy::FLandscapeComponentSceneProxy(ULandscapeComponent
 		AvailableMaterials.Add(AvailableMaterialInterfaces.Last()->GetRenderProxy());
 	}
 
-	Algo::Transform(AvailableMaterialInterfaces, MaterialRelevances, [FeatureLevel](UMaterialInterface* InMaterialInterface) { check(InMaterialInterface != nullptr); return InMaterialInterface->GetRelevance_Concurrent(FeatureLevel); });
+	EShaderPlatform ShaderPlatform = GetScene().GetShaderPlatform();
+
+	Algo::Transform(AvailableMaterialInterfaces, MaterialRelevances, [ShaderPlatform](UMaterialInterface* InMaterialInterface) { check(InMaterialInterface != nullptr); return InMaterialInterface->GetRelevance_Concurrent(ShaderPlatform); });
 
 	const int8 SubsectionSizeLog2 = static_cast<int8>(FMath::CeilLogTwo(InComponent->SubsectionSizeQuads + 1));
-	SharedBuffersKey = (SubsectionSizeLog2 & 0xf) | ((NumSubsections & 0xf) << 4) | ((NumRayTracingSections & 0xf) << 8) | (XYOffsetmapTexture == nullptr ? 0 : 1 << 31);
+	SharedBuffersKey = (SubsectionSizeLog2 & 0xf) | ((NumSubsections & 0xf) << 4) | ((NumRayTracingSections & 0xf) << 8);
 
 	bSupportsHeightfieldRepresentation = true;
 
@@ -1717,7 +1713,7 @@ FLandscapeComponentSceneProxy::FLandscapeComponentSceneProxy(ULandscapeComponent
 	{
 		if (Allocation.LayerInfo != nullptr)
 		{
-			LayerColors.Add(Allocation.LayerInfo->LayerUsageDebugColor);
+			LayerColors.Add(Allocation.LayerInfo->GetLayerUsageDebugColor());
 		}
 	}
 #endif
@@ -1758,20 +1754,10 @@ void FLandscapeComponentSceneProxy::CreateRenderThreadResources(FRHICommandListB
 
 		FLandscapeComponentSceneProxy::SharedBuffersMap.Add(SharedBuffersKey, SharedBuffers);
 
-		if (!XYOffsetmapTexture)
-		{
-			FLandscapeVertexFactory* LandscapeVertexFactory = new FLandscapeVertexFactory(FeatureLevel);
-			LandscapeVertexFactory->Data.PositionComponent = FVertexStreamComponent(SharedBuffers->VertexBuffer, 0, sizeof(FLandscapeVertex), VET_UByte4);
-			LandscapeVertexFactory->InitResource(RHICmdList);
-			SharedBuffers->VertexFactory = LandscapeVertexFactory;
-		}
-		else
-		{
-			FLandscapeXYOffsetVertexFactory* LandscapeXYOffsetVertexFactory = new FLandscapeXYOffsetVertexFactory(FeatureLevel);
-			LandscapeXYOffsetVertexFactory->Data.PositionComponent = FVertexStreamComponent(SharedBuffers->VertexBuffer, 0, sizeof(FLandscapeVertex), VET_UByte4);
-			LandscapeXYOffsetVertexFactory->InitResource(RHICmdList);
-			SharedBuffers->VertexFactory = LandscapeXYOffsetVertexFactory;
-		}
+		FLandscapeVertexFactory* LandscapeVertexFactory = new FLandscapeVertexFactory(FeatureLevel);
+		LandscapeVertexFactory->Data.PositionComponent = FVertexStreamComponent(SharedBuffers->VertexBuffer, 0, sizeof(FLandscapeVertex), VET_UByte4);
+		LandscapeVertexFactory->InitResource(RHICmdList);
+		SharedBuffers->VertexFactory = LandscapeVertexFactory;
 
 		bool bNeedsFixedGridVertexFactory = NeedsFixedGridVertexFactory(GetScene().GetShaderPlatform());
 
@@ -1780,11 +1766,10 @@ void FLandscapeComponentSceneProxy::CreateRenderThreadResources(FRHICommandListB
 
 		if (bNeedsFixedGridVertexFactory)
 		{
-			//todo[vt]: We will need a version of this to support XYOffsetmapTexture
-			FLandscapeFixedGridVertexFactory* LandscapeVertexFactory = new FLandscapeFixedGridVertexFactory(FeatureLevel);
-			LandscapeVertexFactory->Data.PositionComponent = FVertexStreamComponent(SharedBuffers->VertexBuffer, 0, sizeof(FLandscapeVertex), VET_UByte4);
-			LandscapeVertexFactory->InitResource(RHICmdList);
-			SharedBuffers->FixedGridVertexFactory = LandscapeVertexFactory;
+			FLandscapeFixedGridVertexFactory* FixedLandscapeVertexFactory = new FLandscapeFixedGridVertexFactory(FeatureLevel);
+			FixedLandscapeVertexFactory->Data.PositionComponent = FVertexStreamComponent(SharedBuffers->VertexBuffer, 0, sizeof(FLandscapeVertex), VET_UByte4);
+			FixedLandscapeVertexFactory->InitResource(RHICmdList);
+			SharedBuffers->FixedGridVertexFactory = FixedLandscapeVertexFactory;
 		}
 	}
 
@@ -1813,8 +1798,7 @@ void FLandscapeComponentSceneProxy::CreateRenderThreadResources(FRHICommandListB
 		GrassBatchParams.Empty(NumMips);
 		GrassBatchParams.AddDefaulted(NumMips);
 
-		// Grass is being generated using LOD0 material only
-		// It uses the fixed grid vertex factory so it doesn't support XY offsets
+		// Grass is being generated using LOD0 material only and uses the fixed grid vertex factory
 		FMaterialRenderProxy* RenderProxy = AvailableMaterials[LODIndexToMaterialIndex[0]];
 		GrassMeshBatch.VertexFactory = FixedGridVertexFactory;
 		GrassMeshBatch.MaterialRenderProxy = RenderProxy;
@@ -1887,27 +1871,9 @@ FLandscapeRayTracingState* FLandscapeRayTracingImpl::FindOrCreateRayTracingState
 	}
 
 	// Need to create a new one
-	FLandscapeRayTracingState* RayTracingState = new FLandscapeRayTracingState();
+	FLandscapeRayTracingState* RayTracingState = &PerViewRayTracingState.AddDefaulted_GetRef();
 
-	PerViewRayTracingState.Add(RayTracingState);
-
-	RayTracingState->Pimpl = this;
 	RayTracingState->ViewKey = ViewKey;
-
-	if (ViewState)
-	{
-		// Link into the view state's linked list, so it can be cleaned up if the view gets deleted
-		FLandscapeRayTracingStateList* StateList = ViewState->GetLandscapeRayTracingStates();
-		check(StateList);
-
-		if (StateList->ListHead)
-		{
-			StateList->ListHead->ViewStatePrev = &RayTracingState->ViewStateNext;
-		}
-		RayTracingState->ViewStateNext = StateList->ListHead;
-		RayTracingState->ViewStatePrev = &StateList->ListHead;
-		StateList->ListHead = RayTracingState;
-	}
 
 	// Initialize rendering data
 	uint32 TotalSections = FMath::Square(NumRayTracingSections * NumSubsections);
@@ -1959,17 +1925,7 @@ FLandscapeRayTracingState* FLandscapeRayTracingImpl::FindOrCreateRayTracingState
 
 FLandscapeRayTracingState::~FLandscapeRayTracingState()
 {
-	// Unlink this from the view state linked list
-	if (ViewStatePrev)
-	{
-		(*ViewStatePrev) = ViewStateNext;
-	}
-	if (ViewStateNext)
-	{
-		ViewStateNext->ViewStatePrev = ViewStatePrev;
-	}
-
-	// And clean up the contents
+	// Clean up the contents
 	for (FLandscapeSectionRayTracingState& SectionRayTracingState : Sections)
 	{
 		SectionRayTracingState.Geometry.ReleaseResource();
@@ -2006,10 +1962,7 @@ FLandscapeComponentSceneProxy::~FLandscapeComponentSceneProxy()
 	if (SharedBuffers)
 	{
 		check(SharedBuffers == FLandscapeComponentSceneProxy::SharedBuffersMap.FindRef(SharedBuffersKey));
-		if (SharedBuffers->Release() == 0)
-		{
-			FLandscapeComponentSceneProxy::SharedBuffersMap.Remove(SharedBuffersKey);
-		}
+		SharedBuffers->Release();
 		SharedBuffers = nullptr;
 	}
 }
@@ -2043,6 +1996,7 @@ FPrimitiveViewRelevance FLandscapeComponentSceneProxy::GetViewRelevance(const FS
 	Result.bTranslucentSelfShadow = bCastVolumetricTranslucentShadow;
 
 	auto FeatureLevel = View->GetFeatureLevel();
+	EShaderPlatform ShaderPlatform = View->GetShaderPlatform();
 
 #if WITH_EDITOR
 	if (!GLandscapeEditModeActive)
@@ -2067,13 +2021,13 @@ FPrimitiveViewRelevance FLandscapeComponentSceneProxy::GetViewRelevance(const FS
 			if (EditToolRenderData.ToolMaterial)
 			{
 				Result.bDynamicRelevance = true;
-				ToolRelevance |= EditToolRenderData.ToolMaterial->GetRelevance_Concurrent(FeatureLevel);
+				ToolRelevance |= EditToolRenderData.ToolMaterial->GetRelevance_Concurrent(ShaderPlatform);
 			}
 
 			if (EditToolRenderData.GizmoMaterial)
 			{
 				Result.bDynamicRelevance = true;
-				ToolRelevance |= EditToolRenderData.GizmoMaterial->GetRelevance_Concurrent(FeatureLevel);
+				ToolRelevance |= EditToolRenderData.GizmoMaterial->GetRelevance_Concurrent(ShaderPlatform);
 			}
 
 			// Region selection
@@ -2086,12 +2040,12 @@ FPrimitiveViewRelevance FLandscapeComponentSceneProxy::GetViewRelevance(const FS
 					&& !(GLandscapeEditRenderMode & ELandscapeEditRenderMode::Mask) && SelectionRegionMaterial)
 				{
 					Result.bDynamicRelevance = true;
-					ToolRelevance |= SelectionRegionMaterial->GetRelevance_Concurrent(FeatureLevel);
+					ToolRelevance |= SelectionRegionMaterial->GetRelevance_Concurrent(ShaderPlatform);
 				}
 				if ((GLandscapeEditRenderMode & ELandscapeEditRenderMode::SelectComponent) && (EditToolRenderData.SelectedType & FLandscapeEditToolRenderData::ST_COMPONENT) && SelectionColorMaterial)
 				{
 					Result.bDynamicRelevance = true;
-					ToolRelevance |= SelectionColorMaterial->GetRelevance_Concurrent(FeatureLevel);
+					ToolRelevance |= SelectionColorMaterial->GetRelevance_Concurrent(ShaderPlatform);
 				}
 			}
 
@@ -2104,19 +2058,19 @@ FPrimitiveViewRelevance FLandscapeComponentSceneProxy::GetViewRelevance(const FS
 				(((EditToolRenderData.SelectedType & FLandscapeEditToolRenderData::ST_REGION)) || (!(GLandscapeEditRenderMode & ELandscapeEditRenderMode::InvertedMask))))
 			{
 				Result.bDynamicRelevance = true;
-				ToolRelevance |= MaskRegionMaterial->GetRelevance_Concurrent(FeatureLevel);
+				ToolRelevance |= MaskRegionMaterial->GetRelevance_Concurrent(ShaderPlatform);
 			}
 
 			if (GLandscapeViewMode == ELandscapeViewMode::LayerContribution)
 			{
 				Result.bDynamicRelevance = true;
-				ToolRelevance |= ColorMaskRegionMaterial->GetRelevance_Concurrent(FeatureLevel);
+				ToolRelevance |= ColorMaskRegionMaterial->GetRelevance_Concurrent(ShaderPlatform);
 			}
 
 			if (CVarLandscapeShowDirty.GetValueOnRenderThread() && LandscapeDirtyMaterial)
 			{
 				Result.bDynamicRelevance = true;
-				ToolRelevance |= LandscapeDirtyMaterial->GetRelevance_Concurrent(FeatureLevel);
+				ToolRelevance |= LandscapeDirtyMaterial->GetRelevance_Concurrent(ShaderPlatform);
 			}
 
 			ToolRelevance.SetPrimitiveViewRelevance(Result);
@@ -2163,7 +2117,7 @@ FPrimitiveViewRelevance FLandscapeComponentSceneProxy::GetViewRelevance(const FS
 #endif
 	}
 
-	Result.bVelocityRelevance = DrawsVelocity() && Result.bOpaque && Result.bRenderInMainPass;
+	Result.bVelocityRelevance = (VelocityIncludeStationaryPrimitives(View->GetShaderPlatform()) || DrawsVelocity()) && Result.bOpaque && Result.bRenderInMainPass;
 	Result.bShadowRelevance = (GAllowLandscapeShadows > 0) && IsShadowCast(View) && View->Family->EngineShowFlags.Landscape;
 
 #if !UE_BUILD_SHIPPING
@@ -2377,18 +2331,6 @@ void FLandscapeComponentSceneProxy::OnTransformChanged(FRHICommandListBase& RHIC
 		LandscapeParams.HeightmapTextureSampler = GBlackTexture->SamplerStateRHI;
 		LandscapeParams.NormalmapTexture = GBlackTexture->TextureRHI;
 		LandscapeParams.NormalmapTextureSampler = GBlackTexture->SamplerStateRHI;
-	}
-
-	FTextureResource* XYOffsetmapResource = XYOffsetmapTexture ? XYOffsetmapTexture->GetResource() : nullptr;
-	if (XYOffsetmapResource)
-	{
-		LandscapeParams.XYOffsetmapTexture = XYOffsetmapTexture->TextureReference.TextureReferenceRHI;
-		LandscapeParams.XYOffsetmapTextureSampler = TStaticSamplerState<SF_Point>::GetRHI();
-	}
-	else
-	{
-		LandscapeParams.XYOffsetmapTexture = GBlackTexture->TextureRHI;
-		LandscapeParams.XYOffsetmapTextureSampler = GBlackTexture->SamplerStateRHI;
 	}
 
 	LandscapeUniformShaderParameters.SetContents(RHICmdList, LandscapeParams);
@@ -3006,18 +2948,6 @@ void FLandscapeComponentSceneProxy::GetDynamicMeshElements(const TArray<const FS
 #if !UE_BUILD_SHIPPING
 	if (GVarDumpLandscapeLODsCurrentFrame == GFrameNumberRenderThread)
 	{
-		// Dump the mip-to-mip info for this component to evaluate how different mips are from one another: 
-		FString MipToMipInfoString;
-		for (int32 SourceMipIndex = 0; SourceMipIndex < NumRelevantMips - 1; ++SourceMipIndex)
-		{
-			for (int32 DestinationMipIndex = SourceMipIndex + 1; DestinationMipIndex < NumRelevantMips; ++DestinationMipIndex)
-			{
-				int32 MipToMipDeltaIndex = UE::Landscape::Private::ComputeMipToMipMaxDeltasIndex(SourceMipIndex, DestinationMipIndex, NumRelevantMips);
-				MipToMipInfoString += FString::Printf(TEXT("- %i->%i: %f\n"), SourceMipIndex, DestinationMipIndex, WorldSpaceMipToMipMaxDeltas[MipToMipDeltaIndex]);
-			}
-		}
-		UE_LOG(LogLandscape, Display, TEXT("%s, WorldSpaceMipToMipMaxDeltas:\n%s"), *DebugName.ToString(), *MipToMipInfoString);
-
 		for (const FSceneView* View : Views)
 		{
 			const float LODValue = ComputeLODForView(*View);
@@ -3048,8 +2978,23 @@ void FLandscapeComponentSceneProxy::GetDynamicMeshElements(const TArray<const FS
 				return MaxMipCount > 0 ? 1 << (MaxMipCount - 1) : 0;
 			}();
 
-			UE_LOG(LogLandscape, Display, TEXT("\nView: %d, %s, LODValue: %f (LOD: %d), Resolution: %d, LoadedHeightmapMIP: %d, LoadedWeightmapMIP: %d"),
+			UE_LOG(LogLandscape, Display, TEXT("\nView: %d, %s, LODValue: %f (LOD: %d), Resolution: %d, LoadedHeightmapResolution: %d, LoadedWeightmapResolution: %d"),
 			       View->GetViewKey(), *DebugName.ToString(), LODValue, LOD, Resolution, LoadedHeightmapResolution, LoadedWeightmapResolution);
+		}
+
+		if (GVarDumpLandscapeLODsDetails)
+		{
+			// Dump the mip-to-mip info for this component to evaluate how different mips are from one another: 
+			FString MipToMipInfoString;
+			for (int32 SourceMipIndex = 0; SourceMipIndex < NumRelevantMips - 1; ++SourceMipIndex)
+			{
+				for (int32 DestinationMipIndex = SourceMipIndex + 1; DestinationMipIndex < NumRelevantMips; ++DestinationMipIndex)
+				{
+					int32 MipToMipDeltaIndex = UE::Landscape::Private::ComputeMipToMipMaxDeltasIndex(SourceMipIndex, DestinationMipIndex, NumRelevantMips);
+					MipToMipInfoString += FString::Printf(TEXT("- %i->%i: %f\n"), SourceMipIndex, DestinationMipIndex, WorldSpaceMipToMipMaxDeltas[MipToMipDeltaIndex]);
+				}
+			}
+			UE_LOG(LogLandscape, Display, TEXT("%s, WorldSpaceMipToMipMaxDeltas:\n%s"), *DebugName.ToString(), *MipToMipInfoString);
 		}
 	}
 #endif // !UE_BUILD_SHIPPING
@@ -3081,181 +3026,192 @@ void FLandscapeComponentSceneProxy::GetDynamicRayTracingInstances(FRayTracingIns
 		return;
 	}
 
-	const FSceneView& SceneView = *Collector.GetReferenceView();
-	const FLandscapeRenderSystem& RenderSystem = *LandscapeRenderSystems.FindChecked(LandscapeKey);
+	TConstArrayView<const FSceneView*> Views = Collector.GetViews();
+	const uint32 VisibilityMap = Collector.GetVisibilityMap();
 
-	int32 RayTracingLODBias = GLandscapeRayTracingLODBias;
-	int32 LODToRender = static_cast<int32>(RenderSystem.GetSectionLODValue(SceneView, RenderCoord)) + RayTracingLODBias;
-	LODToRender = FMath::Min(LODToRender, LastLOD);
-
-	const int8 CurrentLODIndex = static_cast<int8>(LODToRender);
-	int8 MaterialIndex = LODIndexToMaterialIndex.IsValidIndex(CurrentLODIndex) ? LODIndexToMaterialIndex[CurrentLODIndex] : INDEX_NONE;
-	FMaterialRenderProxy* SelectedMaterial = MaterialIndex != INDEX_NONE ? AvailableMaterials[MaterialIndex] : nullptr;
-
-	// this is really not normal that we have no material at this point, so do not continue
-	if (SelectedMaterial == nullptr)
+	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
 	{
-		return;
-	}
-
-	int32 RayTracingSectionLODVertCount = GetRayTracingSectionVertCountForLOD(SubsectionSizeVerts, NumRayTracingSections, CurrentLODIndex);
-	if (RayTracingSectionLODVertCount <= 0)
-	{
-		return;
-	}
-
-	if (!RayTracingImpl.IsValid())
-	{
-		RayTracingImpl = MakePimpl<FLandscapeRayTracingImpl>();
-	}
-
-	
-	int32 RayTracingSectionVertCount = GetRayTracingSectionVertCountForLOD(SubsectionSizeVerts, NumRayTracingSections, 0);
-	FLandscapeRayTracingState* RayTracingState = RayTracingImpl.Get()->FindOrCreateRayTracingState(Collector.GetRHICommandList(), SceneView.State, NumSubsections, NumRayTracingSections, RayTracingSectionVertCount);
-
-	FLandscapeElementParamArray& ParameterArray = Collector.AllocateOneFrameResource<FLandscapeElementParamArray>();
-
-	uint32 TotalInstances = FMath::Square(NumRayTracingSections * NumSubsections);
-	ParameterArray.ElementParams.AddDefaulted(TotalInstances);
-
-	FMeshBatch BaseMeshBatch;
-	BaseMeshBatch.VertexFactory = VertexFactory;
-	BaseMeshBatch.MaterialRenderProxy = SelectedMaterial;
-	BaseMeshBatch.LCI = ComponentLightInfo.Get();
-	BaseMeshBatch.CastShadow = true;
-	BaseMeshBatch.CastRayTracedShadow = true;
-	BaseMeshBatch.bUseForMaterial = true;
-	BaseMeshBatch.SegmentIndex = 0;
-
-	BaseMeshBatch.Elements.Empty();
-		
-	uint32 NumPrimitives = FMath::Square(RayTracingSectionLODVertCount - 1) * 2;
-
-	// Detect force update CVar
-	bool bNeedsRayTracingGeometryUpdate = (GLandscapeRayTracingGeometryLODsThatUpdateEveryFrame >= 0 && CurrentLODIndex <= (GLandscapeRayTracingGeometryLODsThatUpdateEveryFrame + RayTracingLODBias)) ? true : false;
-	bool bLODChanged = false;
-
-	// Detect continuous LOD parameter changes. This is for far-away high LODs - they change rarely yet the BLAS refit time is not ideal, even if they contains tiny amount of triangles
-	{
-		if (RayTracingState->CurrentLOD != CurrentLODIndex)
+		if ((VisibilityMap & (1 << ViewIndex)) == 0)
 		{
-			bNeedsRayTracingGeometryUpdate = true;
-			RayTracingState->CurrentLOD = CurrentLODIndex;
-			bLODChanged = true;
-		}
-		if (RayTracingState->HeightmapLODBias != RenderSystem.GetSectionLODBias(RenderCoord))
-		{
-			bNeedsRayTracingGeometryUpdate = true;
-			RayTracingState->HeightmapLODBias = RenderSystem.GetSectionLODBias(RenderCoord);
+			continue;
 		}
 
-		const float PendingFractionalLOD = RenderSystem.GetSectionLODValue(SceneView, RenderCoord);
-		const float FractionLODAbsoluteDifference = FMath::Abs(RayTracingState->FractionalLOD - PendingFractionalLOD);
-		if (FractionLODAbsoluteDifference > GLandscapeRayTracingGeometryFractionalLODUpdateThreshold)
+		const FSceneView& SceneView = *Views[ViewIndex];
+		const FLandscapeRenderSystem& RenderSystem = *LandscapeRenderSystems.FindChecked(LandscapeKey);
+
+		int32 RayTracingLODBias = GLandscapeRayTracingLODBias;
+		int32 LODToRender = static_cast<int32>(RenderSystem.GetSectionLODValue(SceneView, RenderCoord)) + RayTracingLODBias;
+		LODToRender = FMath::Min(LODToRender, LastLOD);
+
+		const int8 CurrentLODIndex = static_cast<int8>(LODToRender);
+		int8 MaterialIndex = LODIndexToMaterialIndex.IsValidIndex(CurrentLODIndex) ? LODIndexToMaterialIndex[CurrentLODIndex] : INDEX_NONE;
+		FMaterialRenderProxy* SelectedMaterial = MaterialIndex != INDEX_NONE ? AvailableMaterials[MaterialIndex] : nullptr;
+
+		// this is really not normal that we have no material at this point, so do not continue
+		if (SelectedMaterial == nullptr)
 		{
-			bNeedsRayTracingGeometryUpdate = true;
-			RayTracingState->FractionalLOD = PendingFractionalLOD;
+			continue;
 		}
-	}
 
-	const FMaterialRenderProxy* FallbackMaterialRenderProxyPtr = nullptr;
-	const FMaterial& Material = SelectedMaterial->GetMaterialWithFallback(GetScene().GetFeatureLevel(), FallbackMaterialRenderProxyPtr);
-
-	if (GLandscapeRayTracingGeometryDetectTextureStreaming > 0)
-	{
-		if (Material.GetRenderingThreadShaderMap()->UsesWorldPositionOffset())
+		int32 RayTracingSectionLODVertCount = GetRayTracingSectionVertCountForLOD(SubsectionSizeVerts, NumRayTracingSections, CurrentLODIndex);
+		if (RayTracingSectionLODVertCount <= 0)
 		{
-			const FMaterialRenderProxy* MaterialRenderProxy = FallbackMaterialRenderProxyPtr ? FallbackMaterialRenderProxyPtr : SelectedMaterial;
+			continue;
+		}
 
-			FMaterialRenderContext MaterialRenderContext(MaterialRenderProxy, Material, Collector.GetReferenceView());
+		if (!RayTracingImpl.IsValid())
+		{
+			RayTracingImpl = MakePimpl<FLandscapeRayTracingImpl>();
+		}
 
-			const FUniformExpressionSet& UniformExpressionSet = Material.GetRenderingThreadShaderMap()->GetUniformExpressionSet();
-			const uint32 Hash = UniformExpressionSet.GetReferencedTexture2DRHIHash(MaterialRenderContext);
+		int32 RayTracingSectionVertCount = GetRayTracingSectionVertCountForLOD(SubsectionSizeVerts, NumRayTracingSections, 0);
+		FLandscapeRayTracingState* RayTracingState = RayTracingImpl.Get()->FindOrCreateRayTracingState(Collector.GetRHICommandList(), SceneView.State, NumSubsections, NumRayTracingSections, RayTracingSectionVertCount);
 
-			if (RayTracingState->ReferencedTextureRHIHash != Hash)
+		FLandscapeElementParamArray& ParameterArray = Collector.AllocateOneFrameResource<FLandscapeElementParamArray>();
+
+		uint32 TotalInstances = FMath::Square(NumRayTracingSections * NumSubsections);
+		ParameterArray.ElementParams.AddDefaulted(TotalInstances);
+
+		FMeshBatch BaseMeshBatch;
+		BaseMeshBatch.VertexFactory = VertexFactory;
+		BaseMeshBatch.MaterialRenderProxy = SelectedMaterial;
+		BaseMeshBatch.LCI = ComponentLightInfo.Get();
+		BaseMeshBatch.CastShadow = true;
+		BaseMeshBatch.CastRayTracedShadow = true;
+		BaseMeshBatch.bUseForMaterial = true;
+		BaseMeshBatch.SegmentIndex = 0;
+
+		BaseMeshBatch.Elements.Empty();
+
+		uint32 NumPrimitives = FMath::Square(RayTracingSectionLODVertCount - 1) * 2;
+
+		// Detect force update CVar
+		bool bNeedsRayTracingGeometryUpdate = (GLandscapeRayTracingGeometryLODsThatUpdateEveryFrame >= 0 && CurrentLODIndex <= (GLandscapeRayTracingGeometryLODsThatUpdateEveryFrame + RayTracingLODBias)) ? true : false;
+		bool bLODChanged = false;
+
+		// Detect continuous LOD parameter changes. This is for far-away high LODs - they change rarely yet the BLAS refit time is not ideal, even if they contains tiny amount of triangles
+		{
+			if (RayTracingState->CurrentLOD != CurrentLODIndex)
 			{
 				bNeedsRayTracingGeometryUpdate = true;
-				RayTracingState->ReferencedTextureRHIHash = Hash;
+				RayTracingState->CurrentLOD = CurrentLODIndex;
+				bLODChanged = true;
+			}
+			if (RayTracingState->HeightmapLODBias != RenderSystem.GetSectionLODBias(RenderCoord))
+			{
+				bNeedsRayTracingGeometryUpdate = true;
+				RayTracingState->HeightmapLODBias = RenderSystem.GetSectionLODBias(RenderCoord);
+			}
+
+			const float PendingFractionalLOD = RenderSystem.GetSectionLODValue(SceneView, RenderCoord);
+			const float FractionLODAbsoluteDifference = FMath::Abs(RayTracingState->FractionalLOD - PendingFractionalLOD);
+			if (FractionLODAbsoluteDifference > GLandscapeRayTracingGeometryFractionalLODUpdateThreshold)
+			{
+				bNeedsRayTracingGeometryUpdate = true;
+				RayTracingState->FractionalLOD = PendingFractionalLOD;
 			}
 		}
-	}
 
-	for (int32 SubY = 0; SubY < NumSubsections; SubY++)
-	{
-		for (int32 SubX = 0; SubX < NumSubsections; SubX++)
+		const FMaterialRenderProxy* FallbackMaterialRenderProxyPtr = nullptr;
+		const FMaterial& Material = SelectedMaterial->GetMaterialWithFallback(GetScene().GetFeatureLevel(), FallbackMaterialRenderProxyPtr);
+
+		if (GLandscapeRayTracingGeometryDetectTextureStreaming > 0)
 		{
-			for (int32 RTSubY = 0; RTSubY < NumRayTracingSections; RTSubY++)
+			if (Material.GetRenderingThreadShaderMap()->UsesWorldPositionOffset())
 			{
-				for (int32 RTSubX = 0; RTSubX < NumRayTracingSections; RTSubX++)
+				const FMaterialRenderProxy* MaterialRenderProxy = FallbackMaterialRenderProxyPtr ? FallbackMaterialRenderProxyPtr : SelectedMaterial;
+
+				FMaterialRenderContext MaterialRenderContext(MaterialRenderProxy, Material, &SceneView);
+
+				const FUniformExpressionSet& UniformExpressionSet = Material.GetRenderingThreadShaderMap()->GetUniformExpressionSet();
+				const uint32 Hash = UniformExpressionSet.GetReferencedTexture2DRHIHash(MaterialRenderContext);
+
+				if (RayTracingState->ReferencedTextureRHIHash != Hash)
 				{
-					const int32 SubSectionIdx = SubX + SubY * NumSubsections;
-					const int32 InstanceIdx = SubSectionIdx * FMath::Square(NumRayTracingSections) + RTSubX + RTSubY * NumRayTracingSections;
+					bNeedsRayTracingGeometryUpdate = true;
+					RayTracingState->ReferencedTextureRHIHash = Hash;
+				}
+			}
+		}
 
-					FLandscapeSectionRayTracingState& SectionRayTracingState = RayTracingState->Sections[InstanceIdx];
-
-					FLandscapeBatchElementParams& BatchElementParams = ParameterArray.ElementParams[InstanceIdx];
-					BatchElementParams.LandscapeUniformShaderParametersResource = &LandscapeUniformShaderParameters;
-					BatchElementParams.FixedGridUniformShaderParameters = &SharedBuffers->LandscapeFixedGridUniformShaderParameters;
-					BatchElementParams.LandscapeSectionLODUniformParameters = RenderSystem.SectionLODUniformBuffer;
-					BatchElementParams.LandscapeVertexFactoryMVFUniformBuffer = SectionRayTracingState.UniformBuffer;
-					BatchElementParams.SceneProxy = this;
-					BatchElementParams.CurrentLOD = CurrentLODIndex;					
-					
-					FMeshBatchElement BatchElement;
-					BatchElement.UserData = &BatchElementParams;
-					BatchElement.PrimitiveUniformBuffer = GetUniformBuffer();
-					BatchElement.IndexBuffer = SharedBuffers->ZeroOffsetIndexBuffers[CurrentLODIndex];
-					BatchElement.FirstIndex = 0;
-					BatchElement.NumPrimitives = NumPrimitives;
-					BatchElement.MinVertexIndex = 0;
-					BatchElement.MaxVertexIndex = 0;
-					
-					FMeshBatch MeshBatch = BaseMeshBatch;
-					MeshBatch.Elements.Add(BatchElement);		
-										
-					check(SectionRayTracingState.Geometry.IsValid() || bNeedsRayTracingGeometryUpdate);
-
-					FRayTracingInstance RayTracingInstance;
-					RayTracingInstance.Geometry = &SectionRayTracingState.Geometry;
-					RayTracingInstance.InstanceTransforms.Add(GetLocalToWorld());
-					RayTracingInstance.Materials.Add(MeshBatch);
-
-					bool bIsEvicted = SectionRayTracingState.Geometry.IsEvicted();
-					if ((bNeedsRayTracingGeometryUpdate || bIsEvicted) && VertexFactory->GetType()->SupportsRayTracingDynamicGeometry())
+		for (int32 SubY = 0; SubY < NumSubsections; SubY++)
+		{
+			for (int32 SubX = 0; SubX < NumSubsections; SubX++)
+			{
+				for (int32 RTSubY = 0; RTSubY < NumRayTracingSections; RTSubY++)
+				{
+					for (int32 RTSubX = 0; RTSubX < NumRayTracingSections; RTSubX++)
 					{
-						// Use the internal managed vertex buffer because landscape dynamic RT geometries are not updated every frame
-						// which is a requirement for the shared vertex buffer usage
-						
-						// Index buffer could have been changed due to LOD change
-						SectionRayTracingState.Geometry.Initializer.IndexBuffer = BatchElement.IndexBuffer->IndexBufferRHI;
+						const int32 SubSectionIdx = SubX + SubY * NumSubsections;
+						const int32 InstanceIdx = SubSectionIdx * FMath::Square(NumRayTracingSections) + RTSubX + RTSubY * NumRayTracingSections;
 
-						// Recreate the dynamic vertex buffer if the LOD changed - different primitive count
-						if (bLODChanged)
-						{						
-							SectionRayTracingState.RayTracingDynamicVertexBuffer.Release();
+						FLandscapeSectionRayTracingState& SectionRayTracingState = RayTracingState->Sections[InstanceIdx];
+
+						FLandscapeBatchElementParams& BatchElementParams = ParameterArray.ElementParams[InstanceIdx];
+						BatchElementParams.LandscapeUniformShaderParametersResource = &LandscapeUniformShaderParameters;
+						BatchElementParams.FixedGridUniformShaderParameters = &SharedBuffers->LandscapeFixedGridUniformShaderParameters;
+						BatchElementParams.LandscapeSectionLODUniformParameters = RenderSystem.SectionLODUniformBuffer;
+						BatchElementParams.LandscapeVertexFactoryMVFUniformBuffer = SectionRayTracingState.UniformBuffer;
+						BatchElementParams.SceneProxy = this;
+						BatchElementParams.CurrentLOD = CurrentLODIndex;
+
+						FMeshBatchElement BatchElement;
+						BatchElement.UserData = &BatchElementParams;
+						BatchElement.PrimitiveUniformBuffer = GetUniformBuffer();
+						BatchElement.IndexBuffer = SharedBuffers->ZeroOffsetIndexBuffers[CurrentLODIndex];
+						BatchElement.FirstIndex = 0;
+						BatchElement.NumPrimitives = NumPrimitives;
+						BatchElement.MinVertexIndex = 0;
+						BatchElement.MaxVertexIndex = 0;
+
+						FMeshBatch MeshBatch = BaseMeshBatch;
+						MeshBatch.Elements.Add(BatchElement);
+
+						check(SectionRayTracingState.Geometry.IsValid() || bNeedsRayTracingGeometryUpdate);
+
+						FRayTracingInstance RayTracingInstance;
+						RayTracingInstance.Geometry = &SectionRayTracingState.Geometry;
+						RayTracingInstance.InstanceTransforms.Add(GetLocalToWorld());
+						RayTracingInstance.Materials.Add(MeshBatch);
+
+						bool bIsEvicted = SectionRayTracingState.Geometry.IsEvicted();
+						if ((bNeedsRayTracingGeometryUpdate || bIsEvicted) && VertexFactory->GetType()->SupportsRayTracingDynamicGeometry())
+						{
+							// Use the internal managed vertex buffer because landscape dynamic RT geometries are not updated every frame
+							// which is a requirement for the shared vertex buffer usage
+
+							// Index buffer could have been changed due to LOD change
+							SectionRayTracingState.Geometry.Initializer.IndexBuffer = BatchElement.IndexBuffer->IndexBufferRHI;
+
+							// Recreate the dynamic vertex buffer if the LOD changed - different primitive count
+							if (bLODChanged)
+							{
+								SectionRayTracingState.RayTracingDynamicVertexBuffer.Release();
+							}
+
+							const bool bAlphaMasked = Material.IsMasked() && (CVarRayTracingLandscapeVertexMask.GetValueOnRenderThread() != 0);
+							Collector.AddRayTracingGeometryUpdate(
+								ViewIndex, 
+								FRayTracingDynamicGeometryUpdateParams
+								{
+									RayTracingInstance.Materials,
+									false,
+									(uint32)FMath::Square(RayTracingSectionLODVertCount),
+									FMath::Square(RayTracingSectionLODVertCount) * (uint32)sizeof(FVector3f),
+									(uint32)FMath::Square(RayTracingSectionLODVertCount - 1) * 2,
+									&SectionRayTracingState.Geometry,
+									&SectionRayTracingState.RayTracingDynamicVertexBuffer,
+									true,
+									0,
+									FMatrix44f::Identity,
+									bAlphaMasked,
+									SharedBuffers->ZeroOffsetIndexBuffers[CurrentLODIndex]->IndexBufferRHI
+								}
+							);
 						}
 
-						const bool bAlphaMasked = Material.IsMasked() && (CVarRayTracingLandscapeVertexMask.GetValueOnRenderThread() != 0);
-						Collector.AddRayTracingGeometryUpdate(
-							FRayTracingDynamicGeometryUpdateParams
-							{
-								RayTracingInstance.Materials,
-								false,
-								(uint32)FMath::Square(RayTracingSectionLODVertCount),
-								FMath::Square(RayTracingSectionLODVertCount) * (uint32)sizeof(FVector3f),
-								(uint32)FMath::Square(RayTracingSectionLODVertCount - 1) * 2,
-								&SectionRayTracingState.Geometry,
-								&SectionRayTracingState.RayTracingDynamicVertexBuffer,
-								true,
-								0,
-								FMatrix44f::Identity,
-								bAlphaMasked,
-								SharedBuffers->ZeroOffsetIndexBuffers[CurrentLODIndex]->IndexBufferRHI
-							}
-						);
+						Collector.AddRayTracingInstance(ViewIndex, MoveTemp(RayTracingInstance));
 					}
-
-					Collector.AddRayTracingInstance(MoveTemp(RayTracingInstance));
 				}
 			}
 		}
@@ -3560,6 +3516,10 @@ FLandscapeSharedBuffers::FLandscapeSharedBuffers(FRHICommandListBase& RHICmdList
 
 FLandscapeSharedBuffers::~FLandscapeSharedBuffers()
 {
+	// If we run the destructor we are the last reference so we need to remove
+	// ourselves from the shared pool of buffers.
+    FLandscapeComponentSceneProxy::SharedBuffersMap.Remove(SharedBuffersKey);
+
 	delete VertexBuffer;
 
 	for (int32 i = 0; i < NumIndexBuffers; i++)
@@ -3806,35 +3766,6 @@ void FLandscapeVertexFactory::Copy(const FLandscapeVertexFactory& Other)
 }
 
 //
-// FLandscapeXYOffsetVertexFactory
-//
-
-void FLandscapeXYOffsetVertexFactory::ModifyCompilationEnvironment(const FVertexFactoryShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
-{
-	FLandscapeVertexFactory::ModifyCompilationEnvironment(Parameters, OutEnvironment);
-	OutEnvironment.SetDefine(TEXT("LANDSCAPE_XYOFFSET"), TEXT("1"));
-}
-
-IMPLEMENT_VERTEX_FACTORY_PARAMETER_TYPE(FLandscapeXYOffsetVertexFactory, SF_Vertex, FLandscapeVertexFactoryVertexShaderParameters);
-#if RHI_RAYTRACING
-IMPLEMENT_VERTEX_FACTORY_PARAMETER_TYPE(FLandscapeXYOffsetVertexFactory, SF_Compute, FLandscapeVertexFactoryVertexShaderParameters);
-IMPLEMENT_VERTEX_FACTORY_PARAMETER_TYPE(FLandscapeXYOffsetVertexFactory, SF_RayHitGroup, FLandscapeVertexFactoryVertexShaderParameters);
-#endif // RHI_RAYTRACING
-IMPLEMENT_VERTEX_FACTORY_PARAMETER_TYPE(FLandscapeXYOffsetVertexFactory, SF_Pixel, FLandscapeVertexFactoryPixelShaderParameters);
-
-IMPLEMENT_VERTEX_FACTORY_TYPE(FLandscapeXYOffsetVertexFactory, "/Engine/Private/LandscapeVertexFactory.ush",
-	  EVertexFactoryFlags::UsedWithMaterials
-	| EVertexFactoryFlags::SupportsStaticLighting
-	| EVertexFactoryFlags::SupportsDynamicLighting
-	| EVertexFactoryFlags::SupportsCachingMeshDrawCommands
-	| EVertexFactoryFlags::SupportsRayTracing
-	| EVertexFactoryFlags::SupportsRayTracingDynamicGeometry
-	| EVertexFactoryFlags::SupportsLightmapBaking
-	| EVertexFactoryFlags::SupportsPrimitiveIdStream
-	| EVertexFactoryFlags::SupportsLandscape
-);
-
-//
 // FLandscapeFixedGridVertexFactory
 //
 
@@ -4008,18 +3939,18 @@ public:
 	bool IsUsedWithGeometryCollections() const override { return false; }
 	bool IsUsedWithGeometryCache() const override { return false; }
 
-	bool ShouldCache(EShaderPlatform Platform, const FShaderType* ShaderType, const FVertexFactoryType* VertexFactoryType) const override
+	bool ShouldCache(const FShaderType* ShaderType, const FVertexFactoryType* VertexFactoryType) const override
 	{
 		if (bIsLayerThumbnail)
 		{
 			// Always check against FLocalVertexFactory in editor builds as it is required to render thumbnails
 			// Thumbnail MICs are only rendered in the preview scene using a simple LocalVertexFactory
 			static const FName LocalVertexFactory = FName(TEXT("FLocalVertexFactory"));
-			if (!IsMobilePlatform(Platform) && (VertexFactoryType != nullptr) && (VertexFactoryType->GetFName() == LocalVertexFactory))
+			if (!IsMobilePlatform(GetShaderPlatform()) && (VertexFactoryType != nullptr) && (VertexFactoryType->GetFName() == LocalVertexFactory))
 			{
 				if (Algo::Find(GetAllowedShaderTypesInThumbnailRender(), ShaderType->GetFName()))
 				{
-					return FMaterialResource::ShouldCache(Platform, ShaderType, VertexFactoryType);
+					return FMaterialResource::ShouldCache(ShaderType, VertexFactoryType);
 				}
 				else
 				{
@@ -4034,18 +3965,17 @@ public:
 					else
 					{
 						UE_LOG(LogLandscape, Warning, TEXT("Shader %s unknown by landscape thumbnail material, please add to either AllowedShaderTypes or ExcludedShaderTypes"), ShaderType->GetName());
-						return FMaterialResource::ShouldCache(Platform, ShaderType, VertexFactoryType);
+						return FMaterialResource::ShouldCache(ShaderType, VertexFactoryType);
 					}
 				}
 			}
 		}
-		else if (FMaterialResource::ShouldCache(Platform, ShaderType, VertexFactoryType))
+		else if (FMaterialResource::ShouldCache(ShaderType, VertexFactoryType))
 		{
 			// Landscape MICs are only for use with the Landscape vertex factories
 			if (VertexFactoryType && VertexFactoryType->SupportsLandscape())
 			{
 				// For now only compile FLandscapeFixedGridVertexFactory for grass and runtime virtual texture page rendering (can change if we need for other cases)
-				// Todo: only compile LandscapeXYOffsetVertexFactory if we are using it
 				const bool bIsGrassShaderType = Algo::Find(GetGrassShaderTypes(), ShaderType->GetFName()) != nullptr;
 				const bool bIsGPULightmassShaderType = Algo::Find(GetGPULightmassShaderTypes(), ShaderType->GetFName()) != nullptr;
 				const bool bIsRuntimeVirtualTextureShaderType = Algo::Find(GetRuntimeVirtualTextureShaderTypes(), ShaderType->GetFName()) != nullptr;
@@ -4216,6 +4146,14 @@ public:
 			FName(TEXT("TBasePassPSFSelfShadowedVolumetricLightmapPolicySkylight")),
 			FName(TEXT("TBasePassVSFSelfShadowedVolumetricLightmapPolicy")),
 
+			// No need for velocity in thumbnails
+			FName(TEXT("TVelocityVS<EVelocityPassMode::Velocity_Standard>")),
+			FName(TEXT("TVelocityPS<EVelocityPassMode::Velocity_Standard>")),
+			FName(TEXT("TVelocityVS<EVelocityPassMode::Velocity_ClippedDepth>")),
+			FName(TEXT("TVelocityPS<EVelocityPassMode::Velocity_ClippedDepth>")),
+			FName(TEXT("TVelocityVS<EVelocityPassMode::Velocity_StereoMotionVectors>")),
+			FName(TEXT("TVelocityPS<EVelocityPassMode::Velocity_StereoMotionVectors>")),
+
 #if RHI_RAYTRACING
 			// No ray tracing on thumbnails
 			FName(TEXT("FRayTracingDynamicGeometryConverterCS")),
@@ -4351,18 +4289,18 @@ void ULandscapeComponent::GetStreamingRenderAssetInfo(FStreamingTextureLevelCont
 	}
 
 	ERHIFeatureLevel::Type FeatureLevel = LevelContext.GetFeatureLevel();
-	int32 MaterialInstanceCount = GetMaterialInstanceCount();
+	int32 MaterialInstanceCount = GetCurrentRuntimeMaterialInstanceCount();
 
 	for (int32 MaterialIndex = 0; MaterialIndex < MaterialInstanceCount; ++MaterialIndex)
 	{
-		const UMaterialInterface* MaterialInterface = GetMaterialInstance(MaterialIndex);
+		const UMaterialInterface* MaterialInterface = GetCurrentRuntimeMaterialInterface(MaterialIndex);
 
 		// Normal usage...
 		// Enumerate the textures used by the material.
 		if (MaterialInterface)
 		{
 			TArray<UTexture*> Textures;
-			MaterialInterface->GetUsedTextures(Textures, EMaterialQualityLevel::Num, false, FeatureLevel, false);
+			MaterialInterface->GetUsedTextures(Textures, GetCurrentMaterialQualityLevelChecked(), GetFeatureLevelShaderPlatform_Checked(FeatureLevel));
 
 			const ULandscapeMaterialInstanceConstant* LandscapeMaterial = Cast<ULandscapeMaterialInstanceConstant>(MaterialInterface);
 
@@ -4425,15 +4363,6 @@ void ULandscapeComponent::GetStreamingRenderAssetInfo(FStreamingTextureLevelCont
 		float HeightmapTexelFactor = TexelFactor * (static_cast<float>(HeightmapTexture->GetSizeY()) / (ComponentSizeQuads + 1));
 		StreamingHeightmap.TexelFactor = ForcedLOD >= 0 ? -(1 << (13 - ForcedLOD)) : HeightmapTexelFactor; // Minus Value indicate forced resolution (Mip 13 for 8k texture)
 		StreamingHeightmap.RenderAsset = HeightmapTexture;
-	}
-
-	// XYOffset has not been accounted for by GetUsedTextures on the material :
-	if (XYOffsetmapTexture)
-	{
-		FStreamingRenderAssetPrimitiveInfo& StreamingXYOffset = *new(OutStreamingRenderAssets)FStreamingRenderAssetPrimitiveInfo;
-		StreamingXYOffset.Bounds = BoundingSphere;
-		StreamingXYOffset.TexelFactor = TexelFactor;
-		StreamingXYOffset.RenderAsset = XYOffsetmapTexture;
 	}
 
 #if WITH_EDITOR
@@ -4583,9 +4512,6 @@ float FLandscapeComponentSceneProxy::ComputeLODBias() const
 		}
 	}
 
-	// TODO: support mipmap LOD bias of XY offset map
-	//XYOffsetmapTexture ? ((FTexture2DResource*)XYOffsetmapTexture->Resource)->GetCurrentFirstMip() : 0.0f);
-
 	return ComputedLODBias;
 }
 
@@ -4711,6 +4637,24 @@ bool FLandscapeComponentSceneProxy::ShouldInvalidateShadows(const FSceneView& In
 	return bShouldInvalidateShadow;
 }
 
+#if RHI_RAYTRACING
+void FLandscapeComponentSceneProxy::RayTracingNotifyViewDeleted(uint32 ViewKey)
+{
+	if (RayTracingImpl)
+	{
+		for (int32 ViewStateIndex = 0; ViewStateIndex < RayTracingImpl->PerViewRayTracingState.Num(); ViewStateIndex++)
+		{
+			if (RayTracingImpl->PerViewRayTracingState[ViewStateIndex].ViewKey == ViewKey)
+			{
+				RayTracingImpl->PerViewRayTracingState.RemoveAtSwap(ViewStateIndex);
+				break;
+			}
+		}
+	}
+}
+#endif
+
+
 //
 // FLandscapeSectionInfo
 //
@@ -4781,6 +4725,12 @@ public:
 	{
 		return nullptr;
 	}
+
+#if RHI_RAYTRACING
+	virtual void RayTracingNotifyViewDeleted(uint32 ViewKey) override
+	{
+	}
+#endif
 
 private:
 	int8 ProxyLOD;
@@ -4900,6 +4850,7 @@ public:
 
 	FLandscapeNaniteSceneProxy(const ::Nanite::FMaterialAudit& MaterialAudit, ULandscapeNaniteComponent* Component) : Super(MaterialAudit, Component)
 	{
+		bIsLandscapeProxy = true;
 		bIsLandscapeNaniteProxy = true;
 
 		// Disable Nanite landscape representation for Lumen, distance fields, and ray tracing

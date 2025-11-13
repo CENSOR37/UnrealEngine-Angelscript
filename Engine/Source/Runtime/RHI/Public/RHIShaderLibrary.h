@@ -15,9 +15,9 @@ public:
 	FRHIShaderLibrary(EShaderPlatform InPlatform, FString const& InName) : FRHIResource(RRT_ShaderLibrary), Platform(InPlatform), LibraryName(InName), LibraryId(GetTypeHash(InName)) {}
 	virtual ~FRHIShaderLibrary() {}
 
-	FORCEINLINE EShaderPlatform GetPlatform(void) const { return Platform; }
-	FORCEINLINE const FString& GetName(void) const { return LibraryName; }
-	FORCEINLINE uint32 GetId(void) const { return LibraryId; }
+	inline EShaderPlatform GetPlatform(void) const { return Platform; }
+	inline const FString& GetName(void) const { return LibraryName; }
+	inline uint32 GetId(void) const { return LibraryId; }
 
 	virtual bool IsNativeLibrary() const = 0;
 	virtual int32 GetNumShaderMaps() const = 0;
@@ -27,6 +27,7 @@ public:
 	virtual void GetAllShaderIndices(int32 ShaderMapIndex, TArray<int32>& ShaderIndices) {}
 	virtual uint32 GetSizeBytes() const = 0;
 	virtual FSHAHash GetShaderHash(int32 ShaderMapIndex, int32 ShaderIndex) = 0;
+	virtual FSHAHash GetShaderMapHash(int32 ShaderMapIndex) const = 0;
 	virtual int32 FindShaderMapIndex(const FSHAHash& Hash) = 0;
 	virtual int32 FindShaderIndex(const FSHAHash& Hash) = 0;
 	virtual uint32 GetShaderSizeBytes(int32 ShaderIndex) const { return 0; }
@@ -48,16 +49,4 @@ protected:
 	EShaderPlatform Platform;
 	FString LibraryName;
 	uint32 LibraryId;
-};
-
-class FRHIPipelineBinaryLibrary : public FRHIResource
-{
-public:
-	FRHIPipelineBinaryLibrary(EShaderPlatform InPlatform, FString const& FilePath) : FRHIResource(RRT_PipelineBinaryLibrary), Platform(InPlatform) {}
-	virtual ~FRHIPipelineBinaryLibrary() {}
-
-	FORCEINLINE EShaderPlatform GetPlatform(void) const { return Platform; }
-
-protected:
-	EShaderPlatform Platform;
 };

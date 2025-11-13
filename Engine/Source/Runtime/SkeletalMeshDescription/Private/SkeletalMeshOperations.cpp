@@ -1172,6 +1172,9 @@ void FSkeletalMeshOperations::FixVertexInstanceStructure(FMeshDescription& Sourc
 		TVertexInstanceAttributesRef<FVector4f> Colors;
 		TVertexInstanceAttributesRef<FVector2f> UVs;
 
+		// For read/write of Polygon attributes
+		TPolygonAttributesRef<FName> PolygonObjectNames;  
+
 		//GeometryParts
 		FSkeletalMeshAttributes::FSourceGeometryPartNameRef GeometryPartNames;
 		FSkeletalMeshAttributes::FSourceGeometryPartVertexOffsetAndCountRef GeometryPartVertexOffsetAndCounts;
@@ -1181,16 +1184,29 @@ void FSkeletalMeshOperations::FixVertexInstanceStructure(FMeshDescription& Sourc
 		int32 NumberOfMorphTargets;
 		TArray<FName> MorphTargetNames; //Primarily important for the Source (or do we just move it outside of the helper?)
 		TArray<TVertexAttributesRef<FVector3f>> MorphPositionDeltas; //Vertex, SourceMeshMorphPosDeltas[0] belongs to -> SourceMorphTargetNames[0] and so on..
-		TArray<TVertexInstanceAttributesRef<FVector3f>> MorphNormals; //VertexInstance, SourceMeshMorphPosDeltas[0] belongs to -> SourceMorphTargetNames[0] and so on..
+		TArray<TVertexInstanceAttributesRef<FVector3f>> MorphNormalDeltas; //VertexInstance, SourceMeshMorphPosDeltas[0] belongs to -> SourceMorphTargetNames[0] and so on..
 
-		FMeshAttributesHelper(FMeshDescription& SourceMeshDescription, bool bRegisterAttributes = false)
+		FMeshAttributesHelper(FMeshDescription& SourceMeshDescription, const FMeshDescription* MeshDescriptionTemplate = nullptr)
 			: MeshAttributes(SourceMeshDescription)
 		{
-			if (bRegisterAttributes)
+			if (MeshDescriptionTemplate)
 			{
 				MeshAttributes.Register();
 
-				MeshAttributes.RegisterSourceGeometryPartsAttributes();
+				FSkeletalMeshConstAttributes TemplateAttributes(*MeshDescriptionTemplate);
+				if (TemplateAttributes.GetPolygonObjectNames().IsValid())
+				{
+					MeshAttributes.RegisterPolygonObjectNameAttribute();
+				}
+				if (TemplateAttributes.HasSourceGeometryParts())
+				{
+					MeshAttributes.RegisterSourceGeometryPartsAttributes();
+				}
+
+				for (const FName& MorphTargetName : TemplateAttributes.GetMorphTargetNames())
+				{
+					MeshAttributes.RegisterMorphTargetAttribute(MorphTargetName, TemplateAttributes.HasMorphTargetNormalsAttribute(MorphTargetName));
+				}
 			}
 
 			PolygonGroupMaterialSlotNames = MeshAttributes.GetPolygonGroupMaterialSlotNames();
@@ -1204,6 +1220,8 @@ void FSkeletalMeshOperations::FixVertexInstanceStructure(FMeshDescription& Sourc
 			Colors = MeshAttributes.GetVertexInstanceColors();
 			UVs = MeshAttributes.GetVertexInstanceUVs();
 
+			PolygonObjectNames = MeshAttributes.GetPolygonObjectNames();
+
 			GeometryPartNames = MeshAttributes.GetSourceGeometryPartNames();
 			GeometryPartVertexOffsetAndCounts = MeshAttributes.GetSourceGeometryPartVertexOffsetAndCounts();
 
@@ -1213,23 +1231,24 @@ void FSkeletalMeshOperations::FixVertexInstanceStructure(FMeshDescription& Sourc
 
 			NumberOfMorphTargets = MorphTargetNames.Num();
 			MorphPositionDeltas.Reserve(NumberOfMorphTargets);
-			MorphNormals.Reserve(NumberOfMorphTargets);
+			MorphNormalDeltas.Reserve(NumberOfMorphTargets);
 			for (const FName& MorphTargetName : MorphTargetNames)
 			{
 				MorphPositionDeltas.Add(MeshAttributes.GetVertexMorphPositionDelta(MorphTargetName));
-				MorphNormals.Add(MeshAttributes.GetVertexInstanceMorphNormalDelta(MorphTargetName));
+				MorphNormalDeltas.Add(MeshAttributes.GetVertexInstanceMorphNormalDelta(MorphTargetName));
 			}
 		}
 	};
 
 	FMeshAttributesHelper Source(SourceMeshDescription);
-	FMeshAttributesHelper Target(TargetMeshDescription, true);
+
+	FMeshAttributesHelper Target(TargetMeshDescription, &SourceMeshDescription);
 
 	const int32 TriangleCount = SourceMeshDescription.Triangles().Num();
 	const int32 VertexInstanceCount = TriangleCount * 3;
 	const int32 VertexCount = SourceMeshDescription.Vertices().Num();
 	TargetMeshDescription.ReserveNewPolygonGroups(Source.PolygonGroupMaterialSlotNames.GetNumElements());
-	TargetMeshDescription.ReserveNewPolygons(TriangleCount);
+	TargetMeshDescription.ReserveNewPolygons(SourceMeshDescription.Polygons().Num());
 	TargetMeshDescription.ReserveNewTriangles(TriangleCount);
 	TargetMeshDescription.ReserveNewVertexInstances(VertexInstanceCount);
 	TargetMeshDescription.ReserveNewVertices(VertexCount);
@@ -1243,7 +1262,7 @@ void FSkeletalMeshOperations::FixVertexInstanceStructure(FMeshDescription& Sourc
 	for (size_t PolygonGroupIndex = 0; PolygonGroupIndex < Source.PolygonGroupMaterialSlotNames.GetNumElements(); PolygonGroupIndex++)
 	{
 		FPolygonGroupID PolygonGroupID = TargetMeshDescription.CreatePolygonGroup();
-		Target.PolygonGroupMaterialSlotNames[PolygonGroupIndex] = Source.PolygonGroupMaterialSlotNames[PolygonGroupIndex];
+		Target.PolygonGroupMaterialSlotNames[PolygonGroupID] = Source.PolygonGroupMaterialSlotNames[PolygonGroupIndex];
 	}
 
 	//Copy vertices (aka Position and SkinWeights)
@@ -1284,10 +1303,9 @@ void FSkeletalMeshOperations::FixVertexInstanceStructure(FMeshDescription& Sourc
 	TArray<TPair<int32, int32>> SourceToTargetVertexInstanceIDs;
 	SourceToTargetVertexInstanceIDs.Reserve(SourceMeshDescription.Triangles().Num() * 3);
 
-	for (FTriangleID TriangleID : SourceMeshDescription.Triangles().GetElementIDs())
+	for (FPolygonID PolygonID : SourceMeshDescription.Polygons().GetElementIDs())
 	{
-		FPolygonID PolygonID = SourceMeshDescription.GetTrianglePolygon(TriangleID);
-		FPolygonGroupID PolygonGroupID = SourceMeshDescription.GetTrianglePolygonGroup(TriangleID);
+		FPolygonGroupID PolygonGroupID = SourceMeshDescription.GetPolygonPolygonGroup(PolygonID);
 
 		TArray<FVertexInstanceID> SourceVertexInstanceIDs = SourceMeshDescription.GetPolygonVertexInstances(PolygonID);
 			
@@ -1308,47 +1326,37 @@ void FSkeletalMeshOperations::FixVertexInstanceStructure(FMeshDescription& Sourc
 
 			TargetVertexInstanceIDs[Corner] = TargetVertexInstanceID;
 			SourceToTargetVertexInstanceIDs.Add(TPair<int32, int32>(SourceVertexInstanceID, TargetVertexInstanceID)); //to be used for MorphTargetNormals copying
-				
 		}
 
-		FPolygonID TargetPolyongId = TargetMeshDescription.CreatePolygon(PolygonGroupID, TargetVertexInstanceIDs);
+		FPolygonID TargetPolygonId = TargetMeshDescription.CreatePolygon(PolygonGroupID, TargetVertexInstanceIDs);
+
+		if (Target.PolygonObjectNames.IsValid())
+		{
+			Target.PolygonObjectNames.Set(TargetPolygonId, Source.PolygonObjectNames.Get(PolygonID));
+		}
 
 		//Smooth mask:
-		if (SourceSmoothingMasks.IsValidIndex(TriangleID.GetValue()))
+		TArrayView<const FTriangleID> SourceTriangleIDs = SourceMeshDescription.GetPolygonTriangles(PolygonID);
+		TArrayView<const FTriangleID> TargetTriangleIDs = TargetMeshDescription.GetPolygonTriangles(TargetPolygonId);
+		
+		if (ensure(SourceTriangleIDs.Num() == TargetTriangleIDs.Num()))
 		{
-			if (ensure(TargetFaceSmoothingMasks.IsValidIndex(TargetPolyongId.GetValue())))
+			for (int32 TriangleIndex = 0; TriangleIndex < SourceTriangleIDs.Num(); ++TriangleIndex)
 			{
-				TargetFaceSmoothingMasks[TargetPolyongId.GetValue()] = SourceSmoothingMasks[TriangleID.GetValue()];
+				if (SourceSmoothingMasks.IsValidIndex(SourceTriangleIDs[TriangleIndex].GetValue()))
+				{
+					if (ensure(TargetFaceSmoothingMasks.IsValidIndex(TargetTriangleIDs[TriangleIndex].GetValue())))
+					{
+						TargetFaceSmoothingMasks[TargetTriangleIDs[TriangleIndex].GetValue()] = SourceSmoothingMasks[SourceTriangleIDs[TriangleIndex].GetValue()];
+					}
+				}
 			}
 		}
-	}
-
-	//Create MorphTarget Attributes:
-	TArray<bool> UseMorphTarget;
-	UseMorphTarget.SetNumUninitialized(Source.NumberOfMorphTargets);
-	TArray<bool> UseMorphTargetNormals;
-	UseMorphTargetNormals.SetNumUninitialized(Source.NumberOfMorphTargets);
-	for (const FName& SourceMorphTargetName : Source.MorphTargetNames)
-	{
-		Target.MeshAttributes.RegisterMorphTargetAttribute(SourceMorphTargetName, Source.MeshAttributes.HasMorphTargetNormalsAttribute(SourceMorphTargetName));
-		Target.MorphPositionDeltas.Add(Target.MeshAttributes.GetVertexMorphPositionDelta(SourceMorphTargetName));
-		Target.MorphNormals.Add(Target.MeshAttributes.GetVertexInstanceMorphNormalDelta(SourceMorphTargetName));
-
-		//Validations and Normal checks:
-		int32 MorphTargetIndex = Target.MorphPositionDeltas.Num() - 1;
-
-		UseMorphTarget[MorphTargetIndex] = Target.MorphPositionDeltas[MorphTargetIndex].IsValid() && Source.MorphPositionDeltas[MorphTargetIndex].IsValid();
-		UseMorphTargetNormals[MorphTargetIndex] = Target.MorphNormals[MorphTargetIndex].IsValid() && Source.MorphNormals[MorphTargetIndex].IsValid();
 	}
 
 	//Morph Target Positions:
 	for (size_t MorphTargetIndex = 0; MorphTargetIndex < Source.NumberOfMorphTargets; MorphTargetIndex++)
 	{
-		if (!UseMorphTarget[MorphTargetIndex])
-		{
-			continue;
-		}
-
 		for (const TPair<FVertexID, FVertexID>& Entry : SourceToTargetVertexIDMap)
 		{
 			Target.MorphPositionDeltas[MorphTargetIndex][Entry.Value] = Source.MorphPositionDeltas[MorphTargetIndex][Entry.Key];
@@ -1358,11 +1366,11 @@ void FSkeletalMeshOperations::FixVertexInstanceStructure(FMeshDescription& Sourc
 	//Copy the potential MorphTargetNormals:
 	for (size_t MorphTargetIndex = 0; MorphTargetIndex < Source.NumberOfMorphTargets; MorphTargetIndex++)
 	{
-		if (UseMorphTarget[MorphTargetIndex] && UseMorphTargetNormals[MorphTargetIndex])
+		if (Source.MorphNormalDeltas[MorphTargetIndex].IsValid())
 		{
 			for (const TPair<int32, int32>& Entry : SourceToTargetVertexInstanceIDs)
 			{
-				Target.MorphNormals[MorphTargetIndex][Entry.Value] = Source.MorphNormals[MorphTargetIndex][Entry.Key];
+				Target.MorphNormalDeltas[MorphTargetIndex][Entry.Value] = Source.MorphNormalDeltas[MorphTargetIndex][Entry.Key];
 			}
 		}
 	}

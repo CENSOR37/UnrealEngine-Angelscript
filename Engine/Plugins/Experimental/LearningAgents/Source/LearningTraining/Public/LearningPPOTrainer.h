@@ -12,17 +12,19 @@
 
 #include "LearningPPOTrainer.generated.h"
 
+#define UE_API LEARNINGTRAINING_API
+
 class ULearningNeuralNetworkData;
 
-UCLASS()
-class LEARNINGTRAINING_API ULearningSocketPPOTrainerServerCommandlet : public UCommandlet
+UCLASS(MinimalAPI)
+class ULearningSocketPPOTrainerServerCommandlet : public UCommandlet
 {
 	GENERATED_BODY()
 
-	ULearningSocketPPOTrainerServerCommandlet(const FObjectInitializer& ObjectInitializer);
+	UE_API ULearningSocketPPOTrainerServerCommandlet(const FObjectInitializer& ObjectInitializer);
 
 	/** Runs the commandlet */
-	virtual int32 Main(const FString& Params) override;
+	UE_API virtual int32 Main(const FString& Params) override;
 };
 
 namespace UE::Learning
@@ -188,7 +190,7 @@ namespace UE::Learning
 		* @param LogSettings							Logging settings
 		* @returns										Trainer response in case of errors during communication otherwise Success
 		*/
-		LEARNINGTRAINING_API ETrainerResponse Train(
+		UE_API ETrainerResponse Train(
 			IExternalTrainer* ExternalTrainer,
 			FReplayBuffer& ReplayBuffer,
 			FEpisodeBuffer& EpisodeBuffer,
@@ -231,3 +233,5 @@ namespace UE::Learning
 	}
 
 }
+
+#undef UE_API

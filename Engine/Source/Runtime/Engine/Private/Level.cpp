@@ -54,7 +54,7 @@ Level.cpp: Level-related functions
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "PieFixupSerializer.h"
 #include "Editor.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
+#include "DataStorage/Features.h"
 #include "Elements/Interfaces/TypedElementDataStorageCompatibilityInterface.h"
 #include "Subsystems/EditorActorSubsystem.h"
 #include "Widgets/Notifications/SNotificationList.h"
@@ -430,8 +430,6 @@ ULevel::ULevel( const FObjectInitializer& ObjectInitializer )
 {
 #if WITH_EDITORONLY_DATA
 	LevelColor = FLinearColor::White;
-	FixupOverrideVertexColorsTimeMS = 0;
-	FixupOverrideVertexColorsCount = 0;
 	bUseExternalActors = false;
 	bContainsStableActorGUIDs = true;
 	PlayFromHereActor = nullptr;
@@ -648,7 +646,10 @@ void ULevel::PostInitProperties()
 	Super::PostInitProperties();
 
 	// Initialize LevelBuildDataId to something unique, in case this is a new ULevel
-	LevelBuildDataId = FGuid::NewGuid();
+	if(!IsTemplate())
+	{
+		LevelBuildDataId = FGuid::NewGuid();
+	}
 }
 
 void ULevel::Serialize( FArchive& Ar )
@@ -735,7 +736,7 @@ void ULevel::Serialize( FArchive& Ar )
 				}
 			}
 
-			if ((Ar.GetPortFlags() & PPF_DuplicateForPIE) && Actor->bIgnoreInPIE)
+			if ((Ar.GetPortFlags() & PPF_DuplicateForPIE) && !Actor->ShouldDuplicateInPIE())
 			{
 				return false;
 			}
@@ -1091,6 +1092,11 @@ void ULevel::AddLoadedActors(const TArray<AActor*>& ActorList, const FTransform*
 			if (TedsCompat)
 			{
 				TedsCompat->AddCompatibleObject(Actor);
+				constexpr bool bIncludeChildActors = false;
+				Actor->ForEachComponent(bIncludeChildActors, [&TedsCompat](UActorComponent* Component)
+				{
+					TedsCompat->AddCompatibleObject(Component);
+				});
 			}
 		}
 
@@ -1193,6 +1199,7 @@ void ULevel::RemoveLoadedActors(const TArray<AActor*>& ActorList, const FTransfo
 		// UnregisterAllComponents can destroy child actors
 		if (IsValid(Actor))
 		{
+			Actor->DetachFromActor(FDetachmentTransformRules(EDetachmentRule::KeepWorld, /*bCallModify=*/false));
 			Actor->UnregisterAllComponents();
 			Actor->RegisterAllActorTickFunctions(false, true);
 			Actor->OnLoadedActorRemovedFromLevel();
@@ -1204,6 +1211,12 @@ void ULevel::RemoveLoadedActors(const TArray<AActor*>& ActorList, const FTransfo
 			// but for our purposes it is considered dead already
 			if (TedsCompat)
 			{
+				constexpr bool bIncludeChildActors = false;
+				Actor->ForEachComponent(bIncludeChildActors, [&TedsCompat](UActorComponent* Component)
+				{
+					TedsCompat->RemoveCompatibleObject(Component);
+				});
+				
 				TedsCompat->RemoveCompatibleObject(Actor);
 			}
 
@@ -2798,8 +2811,9 @@ namespace LevelAssetRegistryHelper
 	{
 		IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
 
-		// Always ask for scan in case no initial scan was done (Commandlets, IsRunningGame) or if AssetRegistry isn't done scanning
-		AssetRegistry.ScanSynchronous({ }, { LevelPackage.ToString()});
+		// Always ask for scan in case no initial scan was done (Commandlets, IsRunningGame) or if AssetRegistry isn't done scanning.
+		// Also ignore the invalid path warning as we just want to return false for unmounted level paths.
+		AssetRegistry.ScanSynchronous({ }, { LevelPackage.ToString()}, UE::AssetRegistry::EScanFlags::IgnoreInvalidPathWarning);
 		
 		TArray<FAssetData> LevelPackageAssets;
 		AssetRegistry.GetAssetsByPackageName(LevelPackage, LevelPackageAssets, true);
@@ -2940,6 +2954,19 @@ bool ULevel::GetIsStreamingDisabledFromPackage(FName LevelPackage)
 	return LevelAssetRegistryHelper::GetLevelInfoFromAssetRegistry(LevelPackage, [](const FAssetData& Asset)
 	{
 		return GetIsStreamingDisabledFromAsset(Asset);
+	});
+}
+
+bool ULevel::GetIsLevelCookedFromAsset(const FAssetData& Asset)
+{
+	return !!(Asset.PackageFlags & PKG_Cooked);
+}
+
+bool ULevel::GetIsLevelCookedFromPackage(FName LevelPackage)
+{
+	return LevelAssetRegistryHelper::GetLevelInfoFromAssetRegistry(LevelPackage, [](const FAssetData& Asset)
+	{
+		return GetIsLevelCookedFromAsset(Asset);
 	});
 }
 
@@ -4283,7 +4310,7 @@ bool ULevel::SetUseActorFolders(bool bInEnabled, bool bInInteractiveMode)
 
 	if (GetWorldPartition())
 	{
-		UClass* WorldPartitionBuilderCommandletClass = FindObject<UClass>(nullptr, TEXT("/Script/UnrealEd.WorldPartitionBuilderCommandlet"), true);
+		UClass* WorldPartitionBuilderCommandletClass = FindObject<UClass>(nullptr, TEXT("/Script/UnrealEd.WorldPartitionBuilderCommandlet"), EFindObjectFlags::ExactClass);
 		const bool bIsRunningWorldPartitionBuilderCommandlet = WorldPartitionBuilderCommandletClass && GetRunningCommandletClass() && GetRunningCommandletClass()->IsChildOf(WorldPartitionBuilderCommandletClass);
 		if (!bIsRunningWorldPartitionBuilderCommandlet)
 		{

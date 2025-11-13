@@ -51,9 +51,6 @@ struct FKeySelection : TUniqueFragmentSelectionSet<FKeyHandle, FChannelModel>
 	 * Overridden Empty function to remove duplicate keys on deselection
 	 */
 	void Empty();
-
-private:
-	void RemoveDuplicateKeys(TArrayView<FKeyHandle> KeyHandles);
 };
 
 
@@ -150,7 +147,7 @@ public:
 	void GetSelectedOutlinerItems(TArray<TSharedPtr<FViewModel>>& OutItems) const;
 
 	/** DEPRECATED: Gets the outliner nodes that have selected keys or sections */
-	TArray<FGuid> GetBoundObjectsGuids();
+	TSet<FGuid> GetBoundObjectsGuids();
 
 	/** DEPRECATED */
 	void EmptySelectedOutlinerNodesWithoutSections(const TArray<UMovieSceneSection*>& Sections);
@@ -209,8 +206,8 @@ struct FIndirectOutlinerSelectionIterator
 		}
 	}
 
-	FORCEINLINE TSelectionSetIteratorState<TWeakViewModelPtr<IOutlinerExtension>> begin() const { return TSelectionSetIteratorState<TWeakViewModelPtr<IOutlinerExtension>>(SelectionSet->begin()); }
-	FORCEINLINE TSelectionSetIteratorState<TWeakViewModelPtr<IOutlinerExtension>> end() const   { return TSelectionSetIteratorState<TWeakViewModelPtr<IOutlinerExtension>>(SelectionSet->end()); }
+	FORCEINLINE TSelectionSetIteratorState<TWeakViewModelPtr<IOutlinerExtension>> begin() const { return TSelectionSetIteratorState<TWeakViewModelPtr<IOutlinerExtension>>(SelectionSet->begin(), SelectionSet->end()); }
+	FORCEINLINE TSelectionSetIteratorState<TWeakViewModelPtr<IOutlinerExtension>> end() const   { return TSelectionSetIteratorState<TWeakViewModelPtr<IOutlinerExtension>>(SelectionSet->end(), SelectionSet->end()); }
 };
 
 } // namespace UE::Sequencer

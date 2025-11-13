@@ -9,6 +9,8 @@
 #include "StructUtils/InstancedStruct.h"
 #include "Animation/BoneReference.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(RootMotionGeneratorOp)
+
 #define LOCTEXT_NAMESPACE "RootMotionGeneratorOp"
 
 #if WITH_EDITOR
@@ -54,23 +56,21 @@ USkeleton* FIKRetargetRootMotionOpSettings::GetSkeleton(const FName InPropertyNa
 }
 #endif
 
-void FIKRetargetRootMotionOpSettings::PostSerialize(const FArchive& Ar)
+void FIKRetargetRootMotionOpSettings::PostLoad(const FIKRigObjectVersion::Type InVersion)
 {
-#if WITH_EDITORONLY_DATA
-	
-	if (Ar.IsLoading())
+	if (InVersion < FIKRigObjectVersion::ModularRetargeterOps)
 	{
-		if (Ar.CustomVer(FIKRigObjectVersion::GUID) < FIKRigObjectVersion::ModularRetargeterOps)
-		{
-			PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			SourceRoot.BoneName = SourceRootBone_DEPRECATED;
-			TargetRoot.BoneName = TargetRootBone_DEPRECATED;
-			TargetPelvis.BoneName = TargetPelvisBone_DEPRECATED;
-			PRAGMA_ENABLE_DEPRECATION_WARNINGS
-		}
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		SourceRoot.BoneName = SourceRootBone_DEPRECATED;
+		TargetRoot.BoneName = TargetRootBone_DEPRECATED;
+		TargetPelvis.BoneName = TargetPelvisBone_DEPRECATED;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
-	
-#endif // WITH_EDITORONLY_DATA
+}
+
+bool FIKRetargetRootMotionOpSettings::Serialize(FArchive& Ar)
+{
+	return SerializeOpWithVersion(Ar, *this);
 }
 
 bool FIKRetargetRootMotionOp::Initialize(
@@ -317,7 +317,7 @@ FText FIKRetargetRootMotionOp::GetWarningMessage() const
 {
 	if (SourceRootIndex == INDEX_NONE || TargetRootIndex == INDEX_NONE)
 	{
-		return FText::Format(LOCTEXT("MissingAPelvisBone", "Missing a pelvis bone."), FText::FromName(Settings.TargetRoot.BoneName));
+		return FText::Format(LOCTEXT("MissingARootBone", "Missing a root bone."), FText::FromName(Settings.TargetRoot.BoneName));
 	}
 
 	if (Settings.RootMotionSource == ERootMotionSource::GenerateFromTargetPelvis && TargetPelvisIndex == INDEX_NONE)
@@ -334,9 +334,9 @@ void URootMotionGeneratorOp::ConvertToInstancedStruct(FInstancedStruct& OutInsta
 	OutInstancedStruct.InitializeAs(FIKRetargetRootMotionOp::StaticStruct());
 	FIKRetargetRootMotionOp& NewOp = OutInstancedStruct.GetMutable<FIKRetargetRootMotionOp>();
 	NewOp.SetEnabled(bIsEnabled);
-	NewOp.Settings.SourceRoot.BoneName = SourceRootBone;
-	NewOp.Settings.TargetRoot.BoneName = TargetRootBone;
-	NewOp.Settings.TargetPelvis.BoneName = TargetPelvisBone;
+	NewOp.Settings.SourceRootBone_DEPRECATED = SourceRootBone;
+	NewOp.Settings.TargetRootBone_DEPRECATED = TargetRootBone;
+	NewOp.Settings.TargetPelvisBone_DEPRECATED = TargetPelvisBone;
 	NewOp.Settings.RootMotionSource = RootMotionSource;
 	NewOp.Settings.RootHeightSource = RootHeightSource;
 	NewOp.Settings.bPropagateToNonRetargetedChildren = bPropagateToNonRetargetedChildren;

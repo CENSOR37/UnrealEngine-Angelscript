@@ -3,10 +3,11 @@
 #pragma once
 
 #include <type_traits>
+#include "DataStorage/Handles.h"
 #include "Containers/StringFwd.h"
-#include "Elements/Common/TypedElementHandles.h"
 #include "Internationalization/Text.h"
 #include "Math/NumericLimits.h"
+#include "Misc/EnumClassFlags.h"
 
 namespace UE::Editor::DataStorage
 {
@@ -18,7 +19,7 @@ namespace UE::Editor::DataStorage
 	 */
 	class ICoreProvider;
 
-	struct FSortPrefixResult
+	struct FPrefixInfo
 	{
 		uint64 Prefix = TNumericLimits<uint64>::Max();
 		bool bHasRemainingBytes = false;
@@ -61,7 +62,10 @@ namespace UE::Editor::DataStorage
 			 * increased peak memory usage and limits the number of variable sized variables to one, which also have to be the last 
 			 * variable in the chain.
 			 */
-			HybridSort
+			HybridSort,
+
+			/** Indicates the final value, cannot be used as input. */
+			Max
 		};
 
 		/** Returns the type of sorting required for this column. */
@@ -83,7 +87,70 @@ namespace UE::Editor::DataStorage
 		 * Note that using a prefix is limited to only one value that has a variable length (e.g. strings) and has to be the last value
 		 * to be sorted.
 		 */
-		virtual FSortPrefixResult SortPrefix(const ICoreProvider& Storage, RowHandle Row, uint32 ByteIndex) const = 0;
+		virtual FPrefixInfo CalculatePrefix(const ICoreProvider& Storage, RowHandle Row, uint32 ByteIndex) const = 0;
+	};
+
+	template<FColumnSorterInterface::ESortType SortType, typename ColumnType>
+	class TColumnSorterInterface : public FColumnSorterInterface
+	{
+		static_assert(static_cast<uint32>(SortType) < static_cast<uint32>(ESortType::Max), "Unexpected sort type for TColumnSorterInterface.");
+	};
+
+	template<typename ColumnType>
+	class TColumnSorterInterface<FColumnSorterInterface::ESortType::FixedSize64, ColumnType> : public FColumnSorterInterface
+	{
+	public:
+		virtual ~TColumnSorterInterface() override = default;
+
+		int32 Compare(const ICoreProvider& Storage, RowHandle Left, RowHandle Right) const override final;
+		FPrefixInfo CalculatePrefix(const ICoreProvider& Storage, RowHandle Row, uint32 ByteIndex) const override final;
+		ESortType GetSortType() const override final;
+
+	protected:
+		virtual FPrefixInfo CalculatePrefix(const ColumnType& Column, uint32 ByteIndex) const = 0;
+	};
+
+	template<typename ColumnType>
+	class TColumnSorterInterface<FColumnSorterInterface::ESortType::FixedSizeOnly, ColumnType> : public FColumnSorterInterface
+	{
+	public:
+		virtual ~TColumnSorterInterface() override = default;
+
+		int32 Compare(const ICoreProvider& Storage, RowHandle Left, RowHandle Right) const override final;
+		FPrefixInfo CalculatePrefix(const ICoreProvider& Storage, RowHandle Row, uint32 ByteIndex) const override final;
+		ESortType GetSortType() const override final;
+
+	protected:
+		virtual FPrefixInfo CalculatePrefix(const ColumnType& Column, uint32 ByteIndex) const = 0;
+	};
+
+	template<typename ColumnType>
+	class TColumnSorterInterface<FColumnSorterInterface::ESortType::ComparativeSort, ColumnType> : public FColumnSorterInterface
+	{
+	public:
+		virtual ~TColumnSorterInterface() override = default;
+
+		int32 Compare(const ICoreProvider& Storage, RowHandle Left, RowHandle Right) const override final;
+		FPrefixInfo CalculatePrefix(const ICoreProvider& Storage, RowHandle Row, uint32 ByteIndex) const override final;
+		ESortType GetSortType() const override final;
+
+	protected:
+		virtual int32 Compare(const ColumnType& Left, const ColumnType& Right) const = 0;
+	};
+
+	template<typename ColumnType>
+	class TColumnSorterInterface<FColumnSorterInterface::ESortType::HybridSort, ColumnType> : public FColumnSorterInterface
+	{
+	public:
+		virtual ~TColumnSorterInterface() override = default;
+
+		int32 Compare(const ICoreProvider& Storage, RowHandle Left, RowHandle Right) const override final;
+		FPrefixInfo CalculatePrefix(const ICoreProvider& Storage, RowHandle Row, uint32 ByteIndex) const override final;
+		ESortType GetSortType() const override final;
+
+	protected:
+		virtual int32 Compare(const ColumnType& Left, const ColumnType& Right) const = 0;
+		virtual FPrefixInfo CalculatePrefix(const ColumnType& Column, uint32 ByteIndex) const = 0;
 	};
 
 	namespace Private
@@ -167,10 +234,27 @@ namespace UE::Editor::DataStorage
 
 	enum class ENameSortBy : bool { Id, String };
 
+	enum class ESortByNameFlags
+	{
+		Default = 0,
+		WithNone = 1 << 0, /** If an empty name is found, use the string "None" to represent it. */
+		RemoveLeadingSlash = 1 << 1, /** Ignore any leading slashes, if they exist. */
+	};
+	ENUM_CLASS_FLAGS(ESortByNameFlags)
+
+	/** Sort FNames by their name. If an empty name is provided it will be treated as an empty string. */
+	template<ESortByNameFlags InFlags = ESortByNameFlags::Default>
+	struct TSortByName { static const ESortByNameFlags Flags = InFlags; };
+	/** Sort FNames by their id. */
 	struct FSortById {};
-	struct FSortByName {};
+	
+	template<typename>
+	struct IsSortByName : std::false_type {};
+	template<ESortByNameFlags Flags>
+	struct IsSortByName<TSortByName<Flags>> : std::true_type {};
+
 	template<typename T>
-	concept SortBy = std::is_same_v<T, FSortById> || std::is_same_v<T, FSortByName>;
+	concept SortBy = std::is_same_v<T, FSortById> || IsSortByName<T>::value;
 
 	template<SortBy By>
 	struct TSortNameView
@@ -180,7 +264,7 @@ namespace UE::Editor::DataStorage
 		constexpr static bool bIsFixedSize = bIsById;
 
 		TSortNameView() = default;
-		TSortNameView(const FName& Name) : View(&Name) {}
+		explicit TSortNameView(const FName& Name) : View(&Name) {}
 		TSortNameView& operator=(const FName& Name);
 
 		template<SortBy TargetBy>
@@ -188,8 +272,9 @@ namespace UE::Editor::DataStorage
 
 		uint32 GetByteSize() const;
 		constexpr static uint32 GetElementSize();
-		FSortPrefixResult CalculatePrefix(int32 CurrentIndex, int32 ByteIndex) const;
+		FPrefixInfo CalculatePrefix(int32 CurrentIndex, int32 ByteIndex) const;
 
+		int32 Compare(const FName& Rhs) const;
 		int32 Compare(const TSortNameView& Rhs) const;
 		bool operator==(const TSortNameView& Rhs) const;
 		bool operator!=(const TSortNameView& Rhs) const;
@@ -203,6 +288,7 @@ namespace UE::Editor::DataStorage
 		mutable bool bIsCached = false;
 
 	private:
+		int32 Compare(const FName& Lhs, const FName& Rhs) const;
 		void CacheCompareType() const;
 	};
 
@@ -210,7 +296,7 @@ namespace UE::Editor::DataStorage
 	TSortNameView(By, const FName&) -> TSortNameView<By>;
 
 	template<typename... ValueTypes>
-	FSortPrefixResult CreateSortPrefix(uint32 ByteIndex, ValueTypes&&... Values);
+	FPrefixInfo CreateSortPrefix(uint32 ByteIndex, ValueTypes&&... Values);
 
 	/**
 	 * @section Sort type information
@@ -246,11 +332,11 @@ namespace UE::Editor::DataStorage
 		static constexpr bool bIsFixedSize = true;
 		constexpr static uint32 GetByteSize(NumericType Value) { return sizeof(NumericType); }
 		constexpr static uint32 GetElementSize() { return sizeof(NumericType); }
-		constexpr static FSortPrefixResult CalculatePrefix(int32 CurrentIndex, int32 ByteIndex, NumericType Value)
+		constexpr static FPrefixInfo CalculatePrefix(int32 CurrentIndex, int32 ByteIndex, NumericType Value)
 		{
 			// Due to an issue with MSVC resolving forward declared partially specialized templates that use concepts, this 
 			// can't be moved to the .inl file.
-			return FSortPrefixResult
+			return FPrefixInfo
 			{
 				.Prefix = Private::MoveToLocation(CurrentIndex - ByteIndex, Private::Rebase(Value)),
 				.bHasRemainingBytes = false
@@ -265,7 +351,7 @@ namespace UE::Editor::DataStorage
 		static constexpr bool bIsFixedSize = false;
 		constexpr static uint32 GetByteSize(TSortStringView<Casing, T> Value);
 		constexpr static uint32 GetElementSize();
-		constexpr static FSortPrefixResult CalculatePrefix(
+		constexpr static FPrefixInfo CalculatePrefix(
 			int32 CurrentIndex, int32 ByteIndex, TSortStringView<Casing, T> Value);
 	};
 
@@ -284,7 +370,7 @@ namespace UE::Editor::DataStorage
 		static constexpr bool bIsFixedSize = TSortNameView<By>::bIsFixedSize;
 		static uint32 GetByteSize(const TSortNameView<By>& Value) { return Value.GetByteSize(); };
 		constexpr static uint32 GetElementSize() { return TSortNameView<By>::GetElementSize(); };
-		static FSortPrefixResult CalculatePrefix(
+		static FPrefixInfo CalculatePrefix(
 			int32 CurrentIndex, int32 ByteIndex, TSortNameView<By> Value) { return Value.CalculatePrefix(CurrentIndex, ByteIndex); };
 	};
 

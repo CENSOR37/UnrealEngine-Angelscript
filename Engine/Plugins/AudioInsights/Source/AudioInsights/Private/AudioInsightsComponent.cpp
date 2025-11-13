@@ -1,4 +1,5 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
+#if !WITH_EDITOR
 #include "AudioInsightsComponent.h"
 
 #include "AudioInsightsModule.h"
@@ -70,12 +71,10 @@ namespace UE::Audio::Insights
 	
 		bIsInitialized = false;
 
-		FTSTicker::GetCoreTicker().RemoveTicker(OnTickHandle);
+		FTSTicker::RemoveTicker(OnTickHandle);
 
-#if !WITH_EDITOR
 		IAudioInsightsTraceModule& TraceModule = FAudioInsightsModule::GetChecked().GetTraceModule();
 		TraceModule.ResetTicker();
-#endif // !WITH_EDITOR
 
 		Instance.Reset();
 	}
@@ -93,7 +92,7 @@ namespace UE::Audio::Insights
 				FOnSpawnTab::CreateRaw(this,  &FAudioInsightsComponent::SpawnTab), 
 				FCanSpawnTab::CreateRaw(this, &FAudioInsightsComponent::CanSpawnTab))
 				.SetDisplayName(Config.TabLabel.IsSet()   ? Config.TabLabel.GetValue()   : LOCTEXT("AudioInsights_TabTitle", "Audio Insights"))
-				.SetTooltipText(Config.TabTooltip.IsSet() ? Config.TabTooltip.GetValue() : LOCTEXT("AudioInsights_TooltipText", "Open the Audio Insights tab (Only available for standalone game traces)."))
+				.SetTooltipText(Config.TabTooltip.IsSet() ? Config.TabTooltip.GetValue() : LOCTEXT("AudioInsights_TooltipText", "Open the Audio Insights tab."))
 				.SetIcon(Config.TabIcon.IsSet() ? Config.TabIcon.GetValue() : FSlateStyle::Get().CreateIcon("AudioInsights.Icon.Submix"));
 
 			const TSharedRef<FWorkspaceItem>* FoundWorkspace = FGlobalTabmanager::Get()->GetLocalWorkspaceMenuRoot()->GetChildItems().FindByPredicate(
@@ -121,10 +120,9 @@ namespace UE::Audio::Insights
 
 	TSharedRef<SDockTab> FAudioInsightsComponent::SpawnTab(const FSpawnTabArgs& Args)
 	{
-#if !WITH_EDITOR
 		IAudioInsightsTraceModule& TraceModule = FAudioInsightsModule::GetChecked().GetTraceModule();
 		TraceModule.RequestChannelUpdate();
-#endif // !WITH_EDITOR
+
 		const TSharedRef<SDockTab> DockTab = FAudioInsightsModule::GetChecked().CreateDashboardTabWidget(Args);
 
 		OnTabSpawn.Broadcast();
@@ -147,9 +145,20 @@ namespace UE::Audio::Insights
 			TraceServices::FAnalysisSessionReadScope SessionReadScope(*Session.Get());
 
 			const UE::Trace::FStoreClient* StoreClient = UnrealInsightsModule.GetStoreClient();
-			const UE::Trace::FStoreClient::FSessionInfo* SessionInfo = StoreClient ? StoreClient->GetSessionInfoByTraceId(Session->GetTraceId()) : nullptr;
-
-			return !Session->IsAnalysisComplete() && StoreClient != nullptr && SessionInfo != nullptr;
+			if (StoreClient)
+			{
+				const UE::Trace::FStoreClient::FSessionInfo* SessionInfo = StoreClient->GetSessionInfoByTraceId(Session->GetTraceId());
+				return !Session->IsAnalysisComplete() && SessionInfo != nullptr;
+			}
+			// Direct traces have a trace ID of zero and a null StoreClient - check IDiagnosticsProvider to see if we are running a direct trace
+			else if (Session->GetTraceId() == 0)
+			{
+				const TraceServices::IDiagnosticsProvider* DiagnosticsProvider = TraceServices::ReadDiagnosticsProvider(*Session.Get());
+				if (DiagnosticsProvider && DiagnosticsProvider->IsSessionInfoAvailable())
+				{
+					return !Session->IsAnalysisComplete();
+				}
+			}
 		}
 
 		return false;
@@ -187,17 +196,11 @@ namespace UE::Audio::Insights
 
 					bIsEditorTrace = TraceServicesSessionInfo.TargetType == EBuildTargetType::Editor;
 
-#if !WITH_EDITOR
 					IAudioInsightsTraceModule& TraceModule = FAudioInsightsModule::GetChecked().GetTraceModule();
 					TraceModule.InitializeSessionInfo(TraceServicesSessionInfo);
-#endif // !WITH_EDITOR
 				}
 
-				// Allow to spawn tab if non-editor trace
-				if (!bIsEditorTrace)
-				{
-					bCanSpawnTab = true;
-				}
+				bCanSpawnTab = true;
 			}
 		}
 
@@ -206,3 +209,5 @@ namespace UE::Audio::Insights
 } // namespace UE::Audio::Insights
 
 #undef LOCTEXT_NAMESPACE
+
+#endif // !WITH_EDITOR

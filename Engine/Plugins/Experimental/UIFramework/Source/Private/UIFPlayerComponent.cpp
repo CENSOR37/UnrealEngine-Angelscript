@@ -3,7 +3,6 @@
 #include "UIFPlayerComponent.h"
 #include "Misc/MemStack.h"
 #include "UIFLog.h"
-#include "Templates/NonNullPointer.h"
 #include "UIFModule.h"
 #include "Types/UIFWidgetOwner.h"
 #include "UIFLocalSettings.h"
@@ -29,9 +28,9 @@ void FUIFrameworkGameLayerSlotList::PreReplicatedRemove(const TArrayView<int32>&
 		FUIFrameworkGameLayerSlot& Slot = Entries[Index];
 		if (Slot.LocalIsAquiredWidgetValid())
 		{
-			if (Owner->Presenter)
+			if (UUIFrameworkPresenter* Presenter = Owner->GetOrCreatePresenter())
 			{
-				Owner->Presenter->RemoveFromViewport(Slot.GetWidgetId());
+				Presenter->RemoveFromViewport(Slot.GetWidgetId());
 			}
 		}
 	}
@@ -92,11 +91,6 @@ UUIFrameworkPlayerComponent::UUIFrameworkPlayerComponent()
 	PrimaryComponentTick.bCanEverTick = true;
 	PrimaryComponentTick.bStartWithTickEnabled = false;
 	PrimaryComponentTick.TickGroup = ETickingGroup::TG_DuringPhysics;
-
-	if (!IsTemplate() && GetPlayerController() && GetPlayerController()->IsLocalPlayerController())
-	{
-		Presenter = static_cast<UUIFrameworkPresenter*>(CreateDefaultSubobject(TEXT("Presenter"), UUIFrameworkPresenter::StaticClass(), FUIFrameworkModule::GetPresenterClass().Get(), true, true));
-	}
 }
 
 void UUIFrameworkPlayerComponent::InitializeComponent()
@@ -129,7 +123,7 @@ void UUIFrameworkPlayerComponent::UninitializeComponent()
 				ChildWidget->LocalDestroyUMGWidget();
 			}
 		}
-		FTSTicker::GetCoreTicker().RemoveTicker(PendingWidgetConstructedTickerHandle);
+		FTSTicker::RemoveTicker(PendingWidgetConstructedTickerHandle);
 	}
 
 	Super::UninitializeComponent();
@@ -271,6 +265,17 @@ void UUIFrameworkPlayerComponent::HandleAddPending()
 		}
 	}
 
+}
+
+UUIFrameworkPresenter* UUIFrameworkPlayerComponent::GetOrCreatePresenter()
+{
+	if (Presenter == nullptr)
+	{
+		Presenter = NewObject<UUIFrameworkPresenter>(this, FUIFrameworkModule::GetPresenterClass());
+	}
+
+	check(Presenter);
+	return Presenter;
 }
 
 void UUIFrameworkPlayerComponent::TickComponent(float DeltaTime, enum ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
@@ -451,7 +456,7 @@ void UUIFrameworkPlayerComponent::LocalOnClassLoaded(TSoftClassPtr<UWidget> Widg
 void UUIFrameworkPlayerComponent::LocalAddChild(FUIFrameworkWidgetId WidgetId)
 {
 	UUIFrameworkWidget* Widget = GetWidgetTree().FindWidgetById(WidgetId);
-	if (FUIFrameworkGameLayerSlot* LayerEntry = RootList.FindEntry(WidgetId))
+	if (FUIFrameworkGameLayerSlot* LayerSlot = RootList.FindEntry(WidgetId))
 	{
 		if (Widget)
 		{
@@ -459,9 +464,11 @@ void UUIFrameworkPlayerComponent::LocalAddChild(FUIFrameworkWidgetId WidgetId)
 			if (ensure(UMGWidget))
 			{
 				UMGWidget->RemoveFromParent();
-				LayerEntry->LocalAquireWidget();
-				check(Presenter);
-				Presenter->AddToViewport(UMGWidget, *LayerEntry);
+				LayerSlot->LocalAquireWidget();
+				if (UUIFrameworkPresenter* PresenterPtr = GetOrCreatePresenter())
+				{
+					PresenterPtr->AddToViewport(UMGWidget, *LayerSlot);
+				}
 			}
 		}
 		else
@@ -490,15 +497,18 @@ bool UUIFrameworkPlayerComponent::TrySetFocus(float DeltaTime, FUIFrameworkWidge
 				const FUIFrameworkWidgetTreeEntry* RootEntry = GetWidgetTree().FindRootEntryById(CurrentWidgetToFocus);
 				if (RootEntry)
 				{
-					if (FUIFrameworkGameLayerSlot* Slot = RootList.FindEntry(RootEntry->ChildId))
+					if (FUIFrameworkGameLayerSlot* LayerSlot = RootList.FindEntry(RootEntry->ChildId))
 					{
-						if (Slot->InputMode == EUIFrameworkInputMode::UI)
+						if (LayerSlot->InputMode == EUIFrameworkInputMode::UI)
 						{
-							UMGWidget->SetFocus();
+							if (UUIFrameworkPresenter* PresenterPtr = GetOrCreatePresenter())
+							{
+								PresenterPtr->FocusWidget(UMGWidget);
+							}
 						}
 					}
 				}
-				FTSTicker::GetCoreTicker().RemoveTicker(PendingWidgetConstructedTickerHandle);
+				FTSTicker::RemoveTicker(PendingWidgetConstructedTickerHandle);
 			}
 		}
 	}
@@ -522,7 +532,7 @@ void UUIFrameworkPlayerComponent::OnRep_WidgetToFocus()
 			}
 			if (PendingWidgetConstructedTickerHandle.IsValid())
 			{
-				FTSTicker::GetCoreTicker().RemoveTicker(PendingWidgetConstructedTickerHandle);
+				FTSTicker::RemoveTicker(PendingWidgetConstructedTickerHandle);
 			}
 			PendingWidgetConstructedTickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UUIFrameworkPlayerComponent::TrySetFocus, WidgetToFocus));
 			WidgetToFocus = FUIFrameworkWidgetId();

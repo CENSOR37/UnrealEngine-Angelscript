@@ -37,14 +37,27 @@ struct FChooserColumnBase
 
 public:
 	virtual ~FChooserColumnBase() {}
-	virtual void PostLoad() {};
+	virtual void PostLoad() {}
+
 	virtual void Filter(FChooserEvaluationContext& Context, const FChooserIndexArray& IndexListIn, FChooserIndexArray& IndexListOut) const {}
+	
+	// Experimental, this feature might be removed without warning, not for production use
+	virtual void Filter(FChooserEvaluationContext& Context, const FChooserIndexArray& IndexListIn, FChooserIndexArray& IndexListOut, TArrayView<uint8> ScratchArea) const
+	{
+		Filter(Context, IndexListIn, IndexListOut);
+	}
 
 	virtual bool HasCosts() const { return false; }
 	virtual bool HasFilters() const { return true; }
 	virtual bool HasOutputs() const { return false; }
 	
 	virtual void SetOutputs(FChooserEvaluationContext& Context, int RowIndex) const { }
+	
+	// Experimental, this feature might be removed without warning, not for production use
+	virtual void SetOutputs(FChooserEvaluationContext& Context, int RowIndex, TArrayView<uint8> ScratchArea) const
+	{
+		SetOutputs(Context, RowIndex);
+	}
 
 	virtual void Compile(IHasContextClass* Owner, bool bForce)
 	{
@@ -60,9 +73,19 @@ public:
 		}
 	};
 
-	virtual void SetTestValue(TArrayView<const uint8> Value) { }
-	virtual FChooserParameterBase* GetInputValue() { return nullptr; };
+	virtual void SetTestValue(TArrayView<const uint8> Value) {}
+	virtual FChooserParameterBase* GetInputValue() { return nullptr; }
+
+	// Experimental, this feature might be removed without warning, not for production use
+	virtual int32 GetScratchAreaSize() const { return 0; }
+	// Experimental, this feature might be removed without warning, not for production use
+	virtual void InitializeScratchArea(TArrayView<uint8> ScratchArea) const {}
+	// Experimental, this feature might be removed without warning, not for production use
+	virtual void DeinitializeScratchArea(TArrayView<uint8> ScratchArea) const {}
+
 #if WITH_EDITOR
+	virtual void Initialize(UChooserTable* OuterChooser) {}
+	
 	virtual FName RowValuesPropertyName() { return FName(); }
 	virtual void SetNumRows(int32 NumRows) {}
 	virtual void DeleteRows(const TArray<uint32> & RowIndices) {}
@@ -71,16 +94,16 @@ public:
 	virtual void CopyRow(FChooserColumnBase& SourceColumn, int SourceIndex, int TargetIndex) {}
 	virtual void CopyFallback(FChooserColumnBase& SourceColumn) {}
 	
-	virtual UScriptStruct* GetInputBaseType() const { return nullptr; };
-	virtual const UScriptStruct* GetInputType() const { return nullptr; };
-	virtual void SetInputType(const UScriptStruct* Type) { };
+	virtual UScriptStruct* GetInputBaseType() const { return nullptr; }
+	virtual const UScriptStruct* GetInputType() const { return nullptr; }
+	virtual void SetInputType(const UScriptStruct* Type) { }
 
 	// random columns must go last, and get a special icon
 	// using a virtual fucntion to identify them (rather than hard coding a specific type) to potentially support multiple varieties of randomization column.
 	virtual bool IsRandomizeColumn() const { return false; }
 
 	virtual bool AutoPopulates() const { return false; }
-	virtual void AutoPopulate(int32 RowIndex, UObject* OutputObject) { };
+	virtual void AutoPopulate(int32 RowIndex, UObject* OutputObject) { }
 
 	virtual float EditorTestCost(int32 RowIndex) const { return 0.0f; }
 	virtual bool EditorTestFilter(int32 RowIndex) const { return false; }

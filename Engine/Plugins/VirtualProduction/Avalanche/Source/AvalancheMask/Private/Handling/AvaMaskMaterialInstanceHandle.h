@@ -1,11 +1,11 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
 #include "Engine/EngineTypes.h"
 #include "Handling/AvaMaterialInstanceHandle.h"
 #include "IAvaMaskMaterialHandle.h"
-#include "MaterialTypes.h"
+#include "Materials/MaterialParameters.h"
 
 #include "AvaMaskMaterialInstanceHandle.generated.h"
 
@@ -19,7 +19,7 @@ struct FAvaMaskMaterialInstanceHandleData
 	GENERATED_BODY()
 
 	UPROPERTY()
-	TWeakObjectPtr<UMaterialInterface> OriginalMaterial;
+	TObjectPtr<UMaterialInterface> OriginalMaterial;
 
 	UPROPERTY()
 	FAvaMask2DMaterialParameters OriginalMaskMaterialParameters;
@@ -57,6 +57,8 @@ public:
 	virtual FString GetMaterialName() override { return Super::GetMaterialName(); }
 	virtual UMaterialInterface* GetMaterial() override { return FAvaMaterialInstanceHandle::GetMaterial(); }
 	virtual void CopyParametersFrom(UMaterialInstance* InSourceMaterial) override { FAvaMaterialInstanceHandle::CopyParametersFrom(InSourceMaterial); }
+	virtual void SetParentMaterial(UMaterialInterface* InMaterial) override { FAvaMaterialInstanceHandle::SetParentMaterial(InMaterial); }
+	virtual UMaterialInterface* GetParentMaterial() override { return FAvaMaterialInstanceHandle::GetParentMaterial(); }
 	// ~End IAvaMaterialHandle
 
 	// ~Begin IAvaObjectHandle	

@@ -72,19 +72,10 @@ void UAvaShapesEditorShapeToolLine::OnRegisterTool(IAvalancheInteractiveToolsMod
 		}
 	};
 
-	FAvaInteractiveToolsToolParameters ToolParameters =
-	{
-		FAvaShapesEditorCommands::Get().Tool_Shape_Line,
-		TEXT("Parametric Line Tool"),
-		9000,
-		FAvalancheInteractiveToolsCreateBuilder::CreateLambda(
-			[](UEdMode* InEdMode)
-			{
-				return UAvaInteractiveToolsToolBuilder::CreateToolBuilder<UAvaShapesEditorShapeToolLine>(InEdMode);
-			}),
-		nullptr,
-		CreateFactory<UAvaShapeLineDynamicMesh>(LineFactoryParameters)
-	};
+	FAvaInteractiveToolsToolParameters ToolParameters = CreateDefaultToolParameters();
+	ToolParameters.UICommand = FAvaShapesEditorCommands::Get().Tool_Shape_Line;
+	ToolParameters.Priority = 9000;
+	ToolParameters.ActorFactory.Set<TObjectPtr<UActorFactory>>(CreateFactory<UAvaShapeLineDynamicMesh>(LineFactoryParameters));
 
 	InAITModule->RegisterTool(IAvalancheInteractiveToolsModule::CategoryName2D, MoveTemp(ToolParameters));
 }
@@ -126,11 +117,6 @@ void UAvaShapesEditorShapeToolLine::OnViewportPlannerUpdate()
 			
 			case 2:
 			{
-				if (PreviewActor)
-				{
-					PreviewActor->Destroy();
-				}
-
 				const FVector2f& Center = Positions[0] * 0.5f + Positions[1] * 0.5f;
 				SpawnedActor = SpawnActor(ActorClass, EAvaViewportStatus::Focused, Center, /* Preview */ false);
 				SetLineEnds(Cast<AAvaShapeActor>(SpawnedActor), Positions[0], Positions[1]);

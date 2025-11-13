@@ -19,6 +19,8 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "PhysicsAssetGenerationSettings.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PhysicsAssetFactory)
+
 #define LOCTEXT_NAMESPACE "PhysicsAssetFactory"
 
 UPhysicsAssetFactory::UPhysicsAssetFactory(const FObjectInitializer& ObjectInitializer)
@@ -129,6 +131,13 @@ UObject* UPhysicsAssetFactory::CreatePhysicsAssetFromMesh(FName InAssetName, UOb
 			FText ErrorMessage;
 			const FPhysAssetCreateParams& NewBodyData = GetDefault<UPhysicsAssetGenerationSettings>()->CreateParams;
 			bool bSuccess = FPhysicsAssetUtils::CreateFromSkeletalMesh(NewAsset, SkelMesh, NewBodyData, ErrorMessage, bSetToMesh);
+			//Reset any property that should not be reconduct next time the dialog is open
+			//	- the LodIndex must be reset to zero
+			if (UPhysicsAssetGenerationSettings* MutablePhysicsAssetGenerationSettings = GetMutableDefault<UPhysicsAssetGenerationSettings>())
+			{
+				MutablePhysicsAssetGenerationSettings->CreateParams.LodIndex = 0;
+				MutablePhysicsAssetGenerationSettings->SaveConfig();
+			}
 			if(bSuccess)
 			{
 				NewAsset->MarkPackageDirty();

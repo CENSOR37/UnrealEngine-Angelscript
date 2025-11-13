@@ -19,7 +19,7 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeGroupProjectorParameter.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTable.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTextureParameter.h"
-#include "MuCOE/Nodes/CustomizableObjectNodeMeshParameter.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMeshParameter.h"
 #include "MuCOE/SCustomizableObjectNodeObjectRTMorphTargetOverride.h"
 #include "MuCOE/UnrealEditorPortabilityHelpers.h"
 #include "MuCOE/Widgets/CustomizableObjectLODReductionSettings.h"
@@ -311,7 +311,7 @@ void FCustomizableObjectNodeObjectDetails::ParentObjectSelectionChanged(const FA
 {
 	if (BaseObjectNode.IsValid())
 	{
-		UCustomizableObject* Parent = Cast<UCustomizableObject>(MutablePrivate::LoadObject(AssetData));
+		UCustomizableObject* Parent = Cast<UCustomizableObject>(UE::Mutable::Private::LoadObject(AssetData));
 		BaseObjectNode->SetParentObject(Parent);
 
 		// If set the parent to nullt, invalidate also the reference GUID
@@ -462,14 +462,14 @@ void FCustomizableObjectNodeObjectDetails::FillParameterNamesArray()
 			}
 		}
 
-		TArray<UCustomizableObjectNodeMeshParameter*> MeshParameterNodes;
+		TArray<UCustomizableObjectNodeSkeletalMeshParameter*> MeshParameterNodes;
 		Source->GetNodesOfClass(MeshParameterNodes);
 
-		for (const UCustomizableObjectNodeMeshParameter* MeshParameterNode : MeshParameterNodes)
+		for (const UCustomizableObjectNodeSkeletalMeshParameter* MeshParameterNode : MeshParameterNodes)
 		{
 			if (MeshParameterNode)
 			{
-				BaseObjectNode->ParameterNames.Add(MeshParameterNode->ParameterName);
+				BaseObjectNode->ParameterNames.Add(MeshParameterNode->GetParameterName());
 			}
 		}
 

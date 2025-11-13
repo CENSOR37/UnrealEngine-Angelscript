@@ -18,29 +18,29 @@ struct TTuple;
  **/
 struct FCrc
 {
-	/** lookup table with precalculated CRC values - slicing by 8 implementation */
+	/** Lookup table with precalculated CRC values - slicing by 8 implementation */
 	static CORE_API uint32 CRCTablesSB8[8][256];
 
-	/** initializes the CRC lookup table. Must be called before any of the
+	/** Initializes the CRC lookup table. Must be called before any of the
 		CRC functions are used. */
 	static CORE_API void Init();
 
-	/** generates CRC hash of the memory area */
+	/** Generates CRC hash of the memory area. Prefer Hash/xxhash.h for new code, CRCs are not very good and fairly slow. */
 	typedef uint32 (*MemCrc32Functor)( const void* Data, int32 Length, uint32 CRC );
 	static CORE_API MemCrc32Functor MemCrc32Func;
-	[[nodiscard]] static FORCEINLINE uint32 MemCrc32(const void* Data, int32 Length, uint32 CRC = 0)
+	[[nodiscard]] static UE_FORCEINLINE_HINT uint32 MemCrc32(const void* Data, int32 Length, uint32 CRC = 0)
 	{
 		return MemCrc32Func(Data, Length, CRC);
 	}
 
-	/** generates CRC hash of the element */
+	/** Generates CRC hash of the element. Prefer Hash/xxhash.h for new code, CRCs are not very good and fairly slow. */
 	template <typename T>
 	[[nodiscard]] static uint32 TypeCrc32( const T& Data, uint32 CRC=0 )
 	{
 		return MemCrc32(&Data, sizeof(T), CRC);
 	}
 
-	/** String CRC. */
+	/** String CRC. Prefer Hash/Fnv.h for new code, CRCs are not very good and fairly slow. */
 	template <typename CharType>
 	[[nodiscard]] static uint32 StrCrc32(const CharType* Data, uint32 CRC = 0)
 	{
@@ -49,37 +49,20 @@ struct FCrc
 		// want consistency between equivalent strings with different character types.
 		static_assert(sizeof(CharType) <= 4, "StrCrc32 only works with CharType up to 32 bits.");
 
-		if constexpr (sizeof(CharType) != 1)
+		CRC = ~CRC;
+		while (CharType Ch = *Data++)
 		{
-			CRC = ~CRC;
-			while (CharType Ch = *Data++)
-			{
-				CRC = (CRC >> 8) ^ CRCTablesSB8[0][(CRC ^ Ch) & 0xFF];
-				Ch >>= 8;
-				CRC = (CRC >> 8) ^ CRCTablesSB8[0][(CRC ^ Ch) & 0xFF];
-				Ch >>= 8;
-				CRC = (CRC >> 8) ^ CRCTablesSB8[0][(CRC ^ Ch) & 0xFF];
-				Ch >>= 8;
-				CRC = (CRC >> 8) ^ CRCTablesSB8[0][(CRC ^ Ch) & 0xFF];
-			}
-			return ~CRC;
+			uint32 V = CRC ^ Ch;
+			CRC =
+				CRCTablesSB8[3][ V        & 0xFF] ^
+				CRCTablesSB8[2][(V >>  8) & 0xFF] ^
+				CRCTablesSB8[1][(V >> 16) & 0xFF] ^
+				CRCTablesSB8[0][ V >> 24        ];
 		}
-		else
-		{
-			/* Special case for when CharType is a byte, which causes warnings when right-shifting by 8 */
-			CRC = ~CRC;
-			while (CharType Ch = *Data++)
-			{
-				CRC = (CRC >> 8) ^ CRCTablesSB8[0][(CRC ^ Ch) & 0xFF];
-				CRC = (CRC >> 8) ^ CRCTablesSB8[0][(CRC     ) & 0xFF];
-				CRC = (CRC >> 8) ^ CRCTablesSB8[0][(CRC     ) & 0xFF];
-				CRC = (CRC >> 8) ^ CRCTablesSB8[0][(CRC     ) & 0xFF];
-			}
-			return ~CRC;
-		}
+		return ~CRC;
 	}
 
-	/** String CRC. */
+	/** String CRC. Prefer Hash/Fnv.h for new code, CRCs are not very good and fairly slow. */
 	template <typename CharType>
 	[[nodiscard]] static uint32 StrCrc32Len(const CharType* Data, int32 Length, uint32 CRC = 0)
 	{
@@ -88,36 +71,17 @@ struct FCrc
 		// want consistency between equivalent strings with different character types.
 		static_assert(sizeof(CharType) <= 4, "StrCrc32Len only works with CharType up to 32 bits.");
 
-		if constexpr (sizeof(CharType) != 1)
+		CRC = ~CRC;
+		for (int32 Idx = 0; Idx < Length; ++Idx)
 		{
-			CRC = ~CRC;
-			for (int32 Idx = 0; Idx < Length; ++Idx)
-			{
-				CharType Ch = Data[Idx];
-				CRC = (CRC >> 8) ^ CRCTablesSB8[0][(CRC ^ Ch) & 0xFF];
-				Ch >>= 8;
-				CRC = (CRC >> 8) ^ CRCTablesSB8[0][(CRC ^ Ch) & 0xFF];
-				Ch >>= 8;
-				CRC = (CRC >> 8) ^ CRCTablesSB8[0][(CRC ^ Ch) & 0xFF];
-				Ch >>= 8;
-				CRC = (CRC >> 8) ^ CRCTablesSB8[0][(CRC ^ Ch) & 0xFF];
-			}
-			return ~CRC;
+			uint32 V = CRC ^ Data[Idx];
+			CRC =
+				CRCTablesSB8[3][ V        & 0xFF] ^
+				CRCTablesSB8[2][(V >>  8) & 0xFF] ^
+				CRCTablesSB8[1][(V >> 16) & 0xFF] ^
+				CRCTablesSB8[0][ V >> 24        ];
 		}
-		else
-		{
-			/* Special case for when CharType is a byte, which causes warnings when right-shifting by 8 */
-			CRC = ~CRC;
-			for (int32 Idx = 0; Idx < Length; ++Idx)
-			{
-				CharType Ch = Data[Idx];
-				CRC = (CRC >> 8) ^ CRCTablesSB8[0][(CRC ^ Ch) & 0xFF];
-				CRC = (CRC >> 8) ^ CRCTablesSB8[0][(CRC     ) & 0xFF];
-				CRC = (CRC >> 8) ^ CRCTablesSB8[0][(CRC     ) & 0xFF];
-				CRC = (CRC >> 8) ^ CRCTablesSB8[0][(CRC     ) & 0xFF];
-			}
-			return ~CRC;
-		}
+		return ~CRC;
 	}
 
 	/**
@@ -299,7 +263,7 @@ inline uint32 FCrc::Strihash_DEPRECATED(const int32 DataLen, const UTF8CHAR* Dat
  *     Logf(TEXT("Value: %s"), ToCStr(LexToString(Val)));
  * }
  */
-FORCEINLINE const TCHAR* ToCStr(const TCHAR* Ptr)
+UE_FORCEINLINE_HINT const TCHAR* ToCStr(const TCHAR* Ptr)
 {
 	return Ptr;
 }
@@ -318,19 +282,19 @@ struct TStringPointerSetKeyFuncs_DEPRECATED
 
 	static constexpr bool bAllowDuplicateKeys = bInAllowDuplicateKeys;
 
-	static FORCEINLINE KeyInitType GetSetKey(ElementInitType Element)
+	static UE_FORCEINLINE_HINT KeyInitType GetSetKey(ElementInitType Element)
 	{
 		return Element;
 	}
 
 	template <typename ComparableKey>
-	static FORCEINLINE bool Matches(KeyInitType A, const ComparableKey& B)
+	static UE_FORCEINLINE_HINT bool Matches(KeyInitType A, const ComparableKey& B)
 	{
 		return A == B;
 	}
 
 	template <typename ComparableKey = KeyInitType>
-	static FORCEINLINE uint32 GetKeyHash(ComparableKey Key)
+	static UE_FORCEINLINE_HINT uint32 GetKeyHash(ComparableKey Key)
 	{
 		return FCrc::Strihash_DEPRECATED(ToCStr(Key));
 	}
@@ -350,19 +314,19 @@ struct TStringPointerMapKeyFuncs_DEPRECATED
 
 	static constexpr bool bAllowDuplicateKeys = bInAllowDuplicateKeys;
 
-	static FORCEINLINE KeyInitType GetSetKey(ElementInitType Element)
+	static UE_FORCEINLINE_HINT KeyInitType GetSetKey(ElementInitType Element)
 	{
 		return Element.Key;
 	}
 
 	template <typename ComparableKey>
-	static FORCEINLINE bool Matches(KeyInitType A, const ComparableKey& B)
+	static UE_FORCEINLINE_HINT bool Matches(KeyInitType A, const ComparableKey& B)
 	{
 		return A == B;
 	}
 
 	template <typename ComparableKey = KeyInitType>
-	static FORCEINLINE uint32 GetKeyHash(ComparableKey Key)
+	static UE_FORCEINLINE_HINT uint32 GetKeyHash(ComparableKey Key)
 	{
 		return FCrc::Strihash_DEPRECATED(ToCStr(Key));
 	}

@@ -51,8 +51,8 @@ namespace Chaos
 
 	namespace CVars
 	{
-		Chaos::FRealSingle Chaos_Collision_CullDistanceScaleInverseSize = 0.01f;	// 100cm
-		Chaos::FRealSingle Chaos_Collision_MinCullDistanceScale = 1.0f;
+		FRealSingle Chaos_Collision_CullDistanceScaleInverseSize = 0.01f;	// 100cm
+		FRealSingle Chaos_Collision_MinCullDistanceScale = 1.0f;
 		FAutoConsoleVariableRef CVarChaos_Collision_CullDistanceReferenceSize(TEXT("p.Chaos.Collision.CullDistanceReferenceSize"), Chaos_Collision_CullDistanceScaleInverseSize, TEXT(""));
 		FAutoConsoleVariableRef CVarChaos_Collision_MinCullDistanecScale(TEXT("p.Chaos.Collision.MinCullDistanceScale"), Chaos_Collision_MinCullDistanceScale, TEXT(""));
 
@@ -71,6 +71,9 @@ namespace Chaos
 		// See FGenericParticlePairMidPhase::SetConvexOptimizationIsActive
 		bool bChaosMidPhaseModifierConvexOptimizerFix = true;
 		FAutoConsoleVariableRef CVarChaosMidPhaseModifierConvexOptimizerFix(TEXT("p.Chaos.Bugs.MidPhaseModifierConvexOptimizerFix"), bChaosMidPhaseModifierConvexOptimizerFix, TEXT(""));
+
+		FRealSingle ChaosOneWayPairSphereRadiusAlpha = 1.0f;
+		FAutoConsoleVariableRef CVarChaosOneWayPairSphereRadiusAlpha(TEXT("p.Chaos.Solver.OneWayPairSphereRadiusAlpha"), ChaosOneWayPairSphereRadiusAlpha, TEXT("If one-way interactions are treated as spheres, the diameter is lerp(Size.Min, Size.Max, RadiusAlpha)"));
 
 		extern int32 ChaosOneWayInteractionPairCollisionMode;
 
@@ -281,6 +284,23 @@ namespace Chaos
 			uint64 Key;
 		};
 	};
+
+	void ReactivateCollisionConstraint(FPBDCollisionConstraint* Constraint)
+	{
+		// Update the epoch and add to the active list
+		Constraint->ConcreteContainer()->GetConstraintAllocator().AddActiveConstraint(Constraint);
+
+		// Re-enable the constraint
+		// NOTE: The Enabled/Disabled flag can also be controlled by the user in a
+		// contact modifier. There is no danger of re-enabling a constraint that the 
+		// user disabled because a disabled constraint is removed from the graph and 
+		// therefore will not get reactivated if an island wakes.
+		// @todo(chaos): Despite the note, we should separate Internal and Extenal Enabled flags.
+		// Internal-Enabled would be controlled by collision detection and waking. 
+		// External-Enabled would be controlled by the user via a contact callback.
+		// We would only be enabled when both are set. Probably call them Activated and Enabled.
+		Constraint->SetEnabled(true);
+	}
 
 
 	////////////////////////////////////////////////////////////////////////////////////////
@@ -701,8 +721,7 @@ namespace Chaos
 		{
 			if (bChaosMidPhaseActivateWakingConstraints)
 			{
-				// Update the epoch and add to the active list
-				Constraint->ConcreteContainer()->GetConstraintAllocator().AddActiveConstraint(Constraint.Get());
+				ReactivateCollisionConstraint(Constraint.Get());
 				LastUsedEpoch = Constraint->GetContainerCookie().LastUsedEpoch;
 			}
 			else
@@ -2107,8 +2126,7 @@ namespace Chaos
 			{
 				if (bChaosMidPhaseActivateWakingConstraints)
 				{
-					// Update the epoch and add to the active list
-					Constraint->ConcreteContainer()->GetConstraintAllocator().AddActiveConstraint(Constraint.Get());
+					ReactivateCollisionConstraint(Constraint.Get());
 				}
 				else
 				{
@@ -2219,7 +2237,8 @@ namespace Chaos
 		// @todo(chaos): maybe we should only consider the bounds of the shapes that pass the ShapePairNarrowPhaseFilter?
 		const FVec3 Center = InParticle->LocalBounds().Center();
 		const FVec3 Extents = InParticle->LocalBounds().Extents();
-		const FReal Radius = 0.5 * Extents.GetAbsMax();
+		const FReal RadiusAlpha = FMath::Clamp(ChaosOneWayPairSphereRadiusAlpha, 0.0f, 1.0f);
+		const FReal Radius = 0.5f * FMath::Lerp(Extents.GetMin(), Extents.GetMax(), RadiusAlpha);
 
 		OutSphere = FImplicitSphere3(Center, Radius);
 	}
@@ -2313,8 +2332,7 @@ namespace Chaos
 		{
 			if (bChaosMidPhaseActivateWakingConstraints)
 			{
-				// Update the epoch and add to the active list
-				Constraint->ConcreteContainer()->GetConstraintAllocator().AddActiveConstraint(Constraint.Get());
+				ReactivateCollisionConstraint(Constraint.Get());
 			}
 			else
 			{

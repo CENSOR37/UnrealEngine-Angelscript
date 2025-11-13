@@ -1,6 +1,8 @@
-import { CompactPeoplePicker, IBasePickerSuggestionsProps, IPersonaProps, Label, Stack } from "@fluentui/react";
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+import { CompactPeoplePicker, IBasePickerSuggestionsProps, IInputProps, IPersonaProps, Label, Stack } from "@fluentui/react";
 import { observer } from "mobx-react-lite";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useWindowSize } from "../base/utilities/hooks";
 import { Breadcrumbs } from "./Breadcrumbs";
 import { TopNav } from "./TopNav";
@@ -11,16 +13,41 @@ import { getHordeStyling } from "../styles/Styles";
 
 const loadedUsers: Map<string, GetUserResponse> = new Map();
 
-export const UserSelect: React.FC<{ handleSelection: (userId: string | undefined) => void, userIdHints?: string[], noResultsFoundText?: string, defaultUser?: GetUserResponse }> = observer(({ handleSelection, userIdHints, noResultsFoundText, defaultUser }) => {
+export const UserSelect: React.FC<{ handleSelection: (userId: string | undefined) => void, userIdHints?: string[], noResultsFoundText?: string, defaultUser?: GetUserResponse, autoFocus?: boolean, defaultId?: string }> = observer(({ handleSelection, userIdHints, noResultsFoundText, defaultUser, autoFocus, defaultId }) => {
+   const [selectedItems, setSelectedItems] = useState<IPersonaProps[]>([]);
 
-   const [state, setState] = useState<{ initial?: boolean }>({ initial: true });
+   const loadUser = (user: GetUserResponse) => {
+      if(!user) return;
 
-   if (defaultUser && state.initial) {
-      loadedUsers.set(defaultUser.id, defaultUser);
-      handleSelection(defaultUser.id);
-      setState({});
-      return null;
+      loadedUsers.set(user.id, user);
+      
+      const persona = {
+         text: user.name,
+         imageUrl: user.image24,
+         optionalText: user.id,
+      } as IPersonaProps;
+
+      setSelectedItems([persona]);
+      handleSelection(user.id);
    }
+
+   const loadUserFromId = async (userId: string) => {
+      if(!userId) return;
+
+      const users = await backend.getUsers({ids: [userId], includeAvatar: true});
+      if(users.length) loadUser(users[0]);
+   }
+
+   useEffect(() => {
+      if(defaultUser) {
+         loadUser(defaultUser);
+      } else if(defaultId) {
+         loadUserFromId(defaultId);
+      } else {
+         setSelectedItems([])
+         handleSelection(undefined);
+      }
+   }, [defaultUser, defaultId]);
 
    const suggestionProps: IBasePickerSuggestionsProps = {
       suggestionsHeaderText: '',
@@ -28,6 +55,10 @@ export const UserSelect: React.FC<{ handleSelection: (userId: string | undefined
       noResultsFoundText: noResultsFoundText ? noResultsFoundText : 'No results found',
       loadingText: 'Loading',
       showRemoveButtons: false
+   };
+
+   const inputProps: IInputProps = { 
+      autoFocus: autoFocus
    };
 
    // subscribe
@@ -105,10 +136,10 @@ export const UserSelect: React.FC<{ handleSelection: (userId: string | undefined
          onEmptyResolveSuggestions={onEmptyResolveSuggestions}
          pickerSuggestionsProps={suggestionProps}
          className={'ms-PeoplePicker'}
-         defaultSelectedItems={defaultUser ? [{ text: defaultUser.name, imageUrl: defaultUser.image24, optionalText: defaultUser.id }] : []}
-
+         selectedItems={selectedItems}
+         inputProps={inputProps}
          onChange={(items) => {
-
+            setSelectedItems(items ?? []);
             if (items && items?.length) {
                handleSelection(items[0].optionalText!);
             } else {

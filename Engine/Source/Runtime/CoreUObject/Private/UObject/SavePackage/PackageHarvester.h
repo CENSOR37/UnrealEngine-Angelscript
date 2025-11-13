@@ -127,6 +127,7 @@ private:
 		FPackageHarvester& Harvester;
 		FExportingRealmsArray PreviousExportHarvestingRealms;
 		bool bPreviousFilterEditorOnly;
+		bool bPreviousSavingOptionalObject;
 	};
 
 	/** Mark that dependencies should be ignored when harvesting further imports/exports in this scope. */
@@ -150,15 +151,21 @@ private:
 	void ResolveOverrides();
 
 	void TryHarvestExportInternal(UObject* InObject, UE::SavePackageUtilities::FObjectStatus& ObjectStatus);
-	void HarvestExport(UObject* InObject);
+	void HarvestExport(UObject* InObject, UE::SavePackageUtilities::FObjectStatus& ObjectStatus);
 	void TryHarvestImport(TObjectPtr<UObject> InObject, UE::SavePackageUtilities::FObjectStatus& ObjectStatus);
-	void HarvestImport(TObjectPtr<UObject> InObject);
+	void HarvestImport(TObjectPtr<UObject> InObject, UE::SavePackageUtilities::FObjectStatus& ObjectStatus);
 	/** Add objects/names/others that are referenced even when an object is just being imported */
 	void ProcessImport(TObjectPtr<UObject> InObject, UE::SavePackageUtilities::FObjectStatus& ObjectStatus);
+	void SetInstigatorFromProcessingStack(UE::SavePackageUtilities::FObjectStatus& ObjectStatus,
+		ESaveRealm HarvestingRealm);
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 	void HarvestCellExport(Verse::VCell* InCell);
 	void HarvestCellImport(Verse::VCell* InCell);
+#endif
+
+#if WITH_EDITORONLY_DATA
+	void HarvestImportTypeHierarchyNames(const UObject* Import);
 #endif
 
 	void AppendCurrentExportDependencies();

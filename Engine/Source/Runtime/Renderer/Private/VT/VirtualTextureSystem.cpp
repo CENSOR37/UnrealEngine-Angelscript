@@ -74,13 +74,6 @@ DECLARE_MEMORY_STAT_POOL(TEXT("Total Pagetable Memory"), STAT_TotalPagetableMemo
 DECLARE_GPU_STAT(VirtualTexture);
 DECLARE_GPU_STAT(VirtualTextureAllocate);
 
-static TAutoConsoleVariable<int32> CVarVTVerbose(
-	TEXT("r.VT.Verbose"),
-	0,
-	TEXT("Be pedantic about certain things that shouln't occur unless something is wrong. This may cause a lot of logspam 100's of lines per frame."),
-	ECVF_RenderThreadSafe
-);
-
 static TAutoConsoleVariable<int32> CVarVTEnableFeedback(
 	TEXT("r.VT.EnableFeedback"),
 	1,
@@ -105,6 +98,12 @@ static TAutoConsoleVariable<int32> CVarVTNumFeedbackTasks(
 	TEXT("Number of tasks to create to read virtual texture feedback."),
 	ECVF_RenderThreadSafe
 );
+static TAutoConsoleVariable<int32> CVarVTNumGatherTasks(
+	TEXT("r.VT.NumGatherTasks"),
+	1,
+	TEXT("Number of tasks to create to combine virtual texture feedback."),
+	ECVF_RenderThreadSafe
+);
 static TAutoConsoleVariable<int32> CVarVTEnablePlayback(
 	TEXT("r.VT.EnablePlayback"),
 	1,
@@ -115,12 +114,6 @@ static TAutoConsoleVariable<float> CVarVTPlaybackMipBias(
 	TEXT("r.VT.PlaybackMipBias"),
 	0,
 	TEXT("Mip bias to apply during playback of recorded feedback requests."),
-	ECVF_RenderThreadSafe
-);
-static TAutoConsoleVariable<int32> CVarVTNumGatherTasks(
-	TEXT("r.VT.NumGatherTasks"),
-	1,
-	TEXT("Number of tasks to create to combine virtual texture feedback."),
 	ECVF_RenderThreadSafe
 );
 static TAutoConsoleVariable<int32> CVarVTPageUpdateFlushCount(
@@ -145,6 +138,12 @@ static TAutoConsoleVariable<int32> CVarVTProduceLockedTilesOnFlush(
 	TEXT("r.VT.ProduceLockedTilesOnFlush"),
 	1,
 	TEXT("Should locked tiles be (re)produced when flushing the cache"),
+	ECVF_RenderThreadSafe
+);
+static TAutoConsoleVariable<int32> CVarVTSpaceReleaseFrames(
+	TEXT("r.VT.SpaceReleaseFrames"),
+	150,
+	TEXT("Number of frames to wait before releasing a virtual texture space. < 0 for no release."),
 	ECVF_RenderThreadSafe
 );
 static TAutoConsoleVariable<int32> CVarVTResidencyShow(
@@ -191,8 +190,9 @@ FVirtualTextureUpdateSettings::FVirtualTextureUpdateSettings()
 	bEnableFeedback = CVarVTEnableFeedback.GetValueOnRenderThread() != 0;
 	bEnableFeedbackProduce = CVarVTEnableFeedbackProduce.GetValueOnRenderThread() != 0;
 	bEnablePlayback = CVarVTEnablePlayback.GetValueOnRenderThread() != 0;
-	bForceContinuousUpdate = CVarVTForceContinuousUpdate.GetValueOnRenderThread() != 0;
 	bParallelFeedbackTasks = CVarVTParallelFeedbackTasks.GetValueOnRenderThread() != 0;
+	bForceContinuousUpdate = CVarVTForceContinuousUpdate.GetValueOnRenderThread() != 0;
+	bForceSyncPageUpdate = false;
 	NumFeedbackTasks = CVarVTNumFeedbackTasks.GetValueOnRenderThread();
 	NumGatherTasks = CVarVTNumGatherTasks.GetValueOnRenderThread();
 	MaxGatherPagesBeforeFlush = CVarVTPageUpdateFlushCount.GetValueOnRenderThread();
@@ -401,7 +401,7 @@ FVirtualTextureSystem::~FVirtualTextureSystem()
 	check(AllocatedVTs.Num() == 0);
 	check(PersistentVTMap.Num() == 0);
 
-	for (uint32 SpaceID = 0u; SpaceID < MaxSpaces; ++SpaceID)
+	for (int32 SpaceID = 0; SpaceID < Spaces.Num(); ++SpaceID)
 	{
 		FVirtualTextureSpace* Space = Spaces[SpaceID].Get();
 		if (Space)
@@ -458,9 +458,9 @@ void FVirtualTextureSystem::FlushCache(FVirtualTextureProducerHandle const& Prod
 
 		// If this is an Adaptive VT we need to collect all of the associated Producers to flush.
 		TArray<FAdaptiveVirtualTexture::FProducerInfo> ProducerInfos;
-		if (AdaptiveVTs[SpaceID] != nullptr)
+		if (FAdaptiveVirtualTexture* AdaptiveVT = GetAdaptiveVirtualTexture(SpaceID))
 		{
-			AdaptiveVTs[SpaceID]->GetProducers(TextureRegion, MaxLevelToEvict, ProducerInfos);
+			AdaptiveVT->GetProducers(TextureRegion, MaxLevelToEvict, ProducerInfos);
 		}
 
 		for (int32 i = 0; i < PhysicalSpacesForProducer.Num(); ++i)
@@ -495,7 +495,7 @@ void FVirtualTextureSystem::FlushCache(FVirtualTextureProducerHandle const& Prod
 void FVirtualTextureSystem::DumpFromConsole()
 {
 	bool verbose = false;
-	for (int ID = 0; ID < 16; ID++)
+	for (int ID = 0; ID < Spaces.Num(); ID++)
 	{
 		FVirtualTextureSpace* Space = Spaces[ID].Get();
 		if (Space)
@@ -519,7 +519,7 @@ void FVirtualTextureSystem::ListPhysicalPoolsFromConsole()
 			const uint32 TotalSizeInBytes = PhysicalSpace.GetSizeInBytes();
 			const uint32 NumTiles = PhysicalSpace.GetNumTiles();
 
-			UE_LOG(LogConsoleResponse, Display, TEXT("PhysicalPool: [%i] %s (%ix%i):"), i, *PhysicalSpace.GetFormatString(), Desc.TileSize, Desc.TileSize);
+			UE_LOG(LogVirtualTexturing, Display, TEXT("PhysicalPool: [%i] %s (%ix%i):"), i, *PhysicalSpace.GetFormatString(), Desc.TileSize, Desc.TileSize);
 			
 			const uint32 AllocatedTiles = PagePool.GetNumAllocatedPages();
 			const uint32 AllocatedMemoryInBytes = AllocatedTiles * (TotalSizeInBytes / NumTiles);
@@ -529,12 +529,12 @@ void FVirtualTextureSystem::ListPhysicalPoolsFromConsole()
 			const uint32 LockedMemoryInBytes = LockedTiles * (TotalSizeInBytes / NumTiles);
 			const float LockedMemory = (float)LockedMemoryInBytes / 1024.0f / 1024.0f;
 
-			UE_LOG(LogConsoleResponse, Display, TEXT("  SizeInMegabyte= %f"), (float)TotalSizeInBytes / 1024.0f / 1024.0f);
-			UE_LOG(LogConsoleResponse, Display, TEXT("  Dimensions= %ix%i"), PhysicalSpace.GetTextureSize(), PhysicalSpace.GetTextureSize());
-			UE_LOG(LogConsoleResponse, Display, TEXT("  Tiles= %i"), NumTiles);
-			UE_LOG(LogConsoleResponse, Display, TEXT("  Tiles Allocated= %i (%fMB)"), AllocatedTiles, AllocatedMemory);
-			UE_LOG(LogConsoleResponse, Display, TEXT("  Tiles Locked= %i (%fMB)"), LockedTiles, LockedMemory);
-			UE_LOG(LogConsoleResponse, Display, TEXT("  Tiles Mapped= %i"), PagePool.GetNumMappedPages());
+			UE_LOG(LogVirtualTexturing, Display, TEXT("  SizeInMegabyte= %f"), (float)TotalSizeInBytes / 1024.0f / 1024.0f);
+			UE_LOG(LogVirtualTexturing, Display, TEXT("  Dimensions= %ix%i"), PhysicalSpace.GetTextureSize(), PhysicalSpace.GetTextureSize());
+			UE_LOG(LogVirtualTexturing, Display, TEXT("  Tiles= %i"), NumTiles);
+			UE_LOG(LogVirtualTexturing, Display, TEXT("  Tiles Allocated= %i (%fMB)"), AllocatedTiles, AllocatedMemory);
+			UE_LOG(LogVirtualTexturing, Display, TEXT("  Tiles Locked= %i (%fMB)"), LockedTiles, LockedMemory);
+			UE_LOG(LogVirtualTexturing, Display, TEXT("  Tiles Mapped= %i"), PagePool.GetNumMappedPages());
 
 			TotalPhysicalMemory += TotalSizeInBytes;
 			TotalLockedMemory += LockedMemoryInBytes;
@@ -542,7 +542,7 @@ void FVirtualTextureSystem::ListPhysicalPoolsFromConsole()
 	}
 
 	uint64 TotalPageTableMemory = 0u;
-	for (int ID = 0; ID < 16; ID++)
+	for (int32 ID = 0; ID < Spaces.Num(); ID++)
 	{
 		const FVirtualTextureSpace* Space = Spaces[ID].Get();
 		if (Space == nullptr)
@@ -568,9 +568,9 @@ void FVirtualTextureSystem::ListPhysicalPoolsFromConsole()
 		default: checkNoEntry(); break;
 		}
 
-		UE_LOG(LogConsoleResponse, Display, TEXT("Pool: [%i] %s (%ix%i) x %i:"), ID, FormatName, PhysicalTileSize, PhysicalTileSize, Desc.NumPageTableLayers);
-		UE_LOG(LogConsoleResponse, Display, TEXT("  PageTableSize= %ix%i"), PageTableWidth, PageTableHeight);
-		UE_LOG(LogConsoleResponse, Display, TEXT("  Allocations= %i, %i%% (%fMB)"),
+		UE_LOG(LogVirtualTexturing, Display, TEXT("Pool: [%i] %s (%ix%i) x %i:"), ID, FormatName, PhysicalTileSize, PhysicalTileSize, Desc.NumPageTableLayers);
+		UE_LOG(LogVirtualTexturing, Display, TEXT("  PageTableSize= %ix%i"), PageTableWidth, PageTableHeight);
+		UE_LOG(LogVirtualTexturing, Display, TEXT("  Allocations= %i, %i%% (%fMB)"),
 			Allocator.GetNumAllocations(),
 			(int)(AllocatedRatio * 100.0),
 			(float)(AllocatedRatio * TotalSizeInBytes / 1024.0 / 1024.0));
@@ -578,9 +578,9 @@ void FVirtualTextureSystem::ListPhysicalPoolsFromConsole()
 		TotalPageTableMemory += TotalSizeInBytes;
 	}
 
-	UE_LOG(LogConsoleResponse, Display, TEXT("TotalPageTableMemory: %fMB"), (double)TotalPageTableMemory / 1024.0 / 1024.0);
-	UE_LOG(LogConsoleResponse, Display, TEXT("TotalPhysicalMemory: %fMB"), (double)TotalPhysicalMemory / 1024.0 / 1024.0);
-	UE_LOG(LogConsoleResponse, Display, TEXT("TotalLockedMemory: %fMB"), (double)TotalLockedMemory / 1024.0 / 1024.0);
+	UE_LOG(LogVirtualTexturing, Display, TEXT("TotalPageTableMemory: %fMB"), (double)TotalPageTableMemory / 1024.0 / 1024.0);
+	UE_LOG(LogVirtualTexturing, Display, TEXT("TotalPhysicalMemory: %fMB"), (double)TotalPhysicalMemory / 1024.0 / 1024.0);
+	UE_LOG(LogVirtualTexturing, Display, TEXT("TotalLockedMemory: %fMB"), (double)TotalLockedMemory / 1024.0 / 1024.0);
 }
 
 void FVirtualTextureSystem::DumpPoolUsageFromConsole()
@@ -593,7 +593,7 @@ void FVirtualTextureSystem::DumpPoolUsageFromConsole()
 			const FVTPhysicalSpaceDescription& Desc = PhysicalSpace.GetDescription();
 			const FTexturePagePool& PagePool = PhysicalSpace.GetPagePool();
 
-			UE_LOG(LogConsoleResponse, Display, TEXT("PhysicalPool: [%i] %s (%ix%i):"), i, *PhysicalSpace.GetFormatString(), Desc.TileSize, Desc.TileSize);
+			UE_LOG(LogVirtualTexturing, Display, TEXT("PhysicalPool: [%i] %s (%ix%i):"), i, *PhysicalSpace.GetFormatString(), Desc.TileSize, Desc.TileSize);
 
 			TMap<uint32, FUintVector2> ProducerCountMap;
 			PagePool.CollectProducerCounts(ProducerCountMap);
@@ -620,7 +620,7 @@ void FVirtualTextureSystem::DumpPoolUsageFromConsole()
 				FVirtualTextureProducer* Producer = Producers.FindProducer(FVirtualTextureProducerHandle(PackedProducerHandle));
 				if (Producer != nullptr)
 				{
-					UE_LOG(LogConsoleResponse, Display, TEXT("   %s %d (%d)"), *Producer->GetName().ToString(), Count, LockedCount);
+					UE_LOG(LogVirtualTexturing, Display, TEXT("   %s %d (%d)"), *Producer->GetName().ToString(), Count, LockedCount);
 				}
 			}
 		}
@@ -630,7 +630,7 @@ void FVirtualTextureSystem::DumpPoolUsageFromConsole()
 #if WITH_EDITOR
 void FVirtualTextureSystem::SaveAllocatorImagesFromConsole()
 {
-	for (int ID = 0; ID < 16; ID++)
+	for (int32 ID = 0; ID < Spaces.Num(); ID++)
 	{
 		const FVirtualTextureSpace* Space = Spaces[ID].Get();
 		if (Space)
@@ -716,14 +716,6 @@ IAllocatedVirtualTexture* FVirtualTextureSystem::AllocateVirtualTexture(FRHIComm
 	else
 	{
 		NumPhysicalGroups = Desc.NumTextureLayers;
-	}
-
-	if (NumAllocatedSpaces == MaxSpaces)
-	{
-		// We have already allocated the maximum number of spaces. If this allocation needs a new space then it will fail.
-		// To give us the best chance of success, flush all pending destroys now. This may free up a space.
-		// This is potentially an expensive operation, which is why we only do it if necessary.
-		DestroyPendingVirtualTextures(true);
 	}
 
 	AllocatedVT = new FAllocatedVirtualTexture(RHICmdList, this, Frame, Desc, ProducerForLayer, BlockWidthInTiles, BlockHeightInTiles, WidthInBlocks, HeightInBlocks, DepthInTiles);
@@ -819,6 +811,7 @@ IAdaptiveVirtualTexture* FVirtualTextureSystem::AllocateAdaptiveVirtualTexture(F
 	UE::TScopeLock Lock(Mutex);
 	FAdaptiveVirtualTexture* AdaptiveVT = new FAdaptiveVirtualTexture(AdaptiveVTDesc, AllocatedVTDesc);
 	AdaptiveVT->Init(RHICmdList, this);
+	check(AdaptiveVTs.IsValidIndex(AdaptiveVT->GetSpaceID()));
 	check(AdaptiveVTs[AdaptiveVT->GetSpaceID()] == nullptr);
 	AdaptiveVTs[AdaptiveVT->GetSpaceID()] = AdaptiveVT;
 	return AdaptiveVT;
@@ -828,6 +821,7 @@ void FVirtualTextureSystem::DestroyAdaptiveVirtualTexture(IAdaptiveVirtualTextur
 {
 	check(!bUpdating);
 	UE::TScopeLock Lock(Mutex);
+	check(AdaptiveVTs.IsValidIndex(AdaptiveVT->GetSpaceID()));
 	check(AdaptiveVTs[AdaptiveVT->GetSpaceID()] == AdaptiveVT);
 	AdaptiveVTs[AdaptiveVT->GetSpaceID()] = nullptr;
 	AdaptiveVT->Destroy(this);
@@ -878,17 +872,17 @@ FVirtualTextureSpace* FVirtualTextureSystem::AcquireSpace(FRHICommandListBase& R
 	check(!bUpdating);
 	LLM_SCOPE(ELLMTag::VirtualTextureSystem);
 
-	uint32 NumFailedAllocations = 0u;
+	uint32 NumFailedAllocations = 0;
 
 	// If InDesc requests a private space, don't reuse any existing spaces (unless it is a forced space)
 	if (!InDesc.bPrivateSpace || InForceSpaceID != 0xff)
 	{
-		for (uint32 SpaceIndex = 0u; SpaceIndex < MaxSpaces; ++SpaceIndex)
+		for (int32 SpaceIndex = 0; SpaceIndex < Spaces.Num(); ++SpaceIndex)
 		{
 			if (SpaceIndex == InForceSpaceID || InForceSpaceID == 0xff)
 			{
 				FVirtualTextureSpace* Space = Spaces[SpaceIndex].Get();
-				if (Space && Space->GetDescription() == InDesc)
+				if (Space != nullptr && Space->GetDescription() == InDesc)
 				{
 					const int32 PagetableMemory = Space->GetSizeInBytes();
 					const uint32 vAddress = Space->AllocateVirtualTexture(AllocatedVT);
@@ -909,48 +903,114 @@ FVirtualTextureSpace* FVirtualTextureSystem::AcquireSpace(FRHICommandListBase& R
 			}
 		}
 	}
-
-	// Try to allocate a new space
-	if (InForceSpaceID == 0xff)
+	
+	if (InForceSpaceID != 0xff)
 	{
-		for (uint32 SpaceIndex = 0u; SpaceIndex < MaxSpaces; ++SpaceIndex)
+		// ForceSpaceID is used by adaptive virtual textures. 
+		// If we get here we failed to allocate in an adaptive page table. 
+		// This should be unlikely/impossible since adaptive virtual textures test with a TryAlloc() before really allocating.
+		// If you do hit this somehow, try reducing r.VT.AVT.MaxPageResidency to fix.
+		// We allocate a new space to avoid crashing, but warn the user that things won't work well from this point on.
+		UE_LOG(LogVirtualTexturing, Warning, TEXT("Failed to allocate in requested Virtual Texture Space %d. Expect to see visual corruption."), InForceSpaceID);
+	}
+
+	// Find an empty space slot.
+	int32 FreeSpaceIndex = INDEX_NONE;
+
+	// We don't support feedback on more than 16 spaces, because we only have 4 bits available in the 32bit feedback requests.
+	// If we are at the limit of spaces that support feedback then we prepare for a retry below.
+	const int32 TryCount = NumAllocatedSpaces >= VIRTUALTEXTURE_MAX_FEEDBACK_SPACES ? 2 : 1;
+
+	for (int32 TryIndex = 0; FreeSpaceIndex == INDEX_NONE && TryIndex < TryCount; ++TryIndex)
+	{
+		if (TryIndex == 1)
 		{
-			if (!Spaces[SpaceIndex])
+			// We failed to find a space on the first iteration of the loop.
+			// Flush all pending destroys now which may free up a space.
+			// This is a potentially expensive operation, which is why we only do it if necessary.
+			DestroyPendingVirtualTextures(true);
+		}
+
+		// Use an empty space slot if it exists.
+		for (int32 SpaceIndex = 0; FreeSpaceIndex == INDEX_NONE && SpaceIndex < Spaces.Num(); ++SpaceIndex)
+		{
+			if (!Spaces[SpaceIndex].IsValid())
 			{
-				const uint32 InitialPageTableSize = InDesc.bPrivateSpace ? InDesc.MaxSpaceSize : FMath::Max(AllocatedVT->GetWidthInTiles(), AllocatedVT->GetHeightInTiles());
-				FVirtualTextureSpace* Space = new FVirtualTextureSpace(this, SpaceIndex, InDesc, InitialPageTableSize);
-				Spaces[SpaceIndex].Reset(Space);
-				NumAllocatedSpaces++;
-				INC_MEMORY_STAT_BY(STAT_TotalPagetableMemory, Space->GetSizeInBytes());
-				Space->InitResource(RHICmdList);
+				FreeSpaceIndex = SpaceIndex;
+			}
+		}
 
-				const uint32 vAddress = Space->AllocateVirtualTexture(AllocatedVT);
-				AllocatedVT->AssignVirtualAddress(vAddress);
+		// If no empty space slot was found then try to recycle a space. 
+		// A space may be available because we don't always release spaces immediately so as to avoid unnecessary page table recreation.
+		for (int32 SpaceIndex = 0; FreeSpaceIndex == INDEX_NONE && SpaceIndex < Spaces.Num(); ++SpaceIndex)
+		{
+			FVirtualTextureSpace* Space = Spaces[SpaceIndex].Get();
+			if (Space != nullptr && Space->GetRefCount() == 0)
+			{
+				DEC_MEMORY_STAT_BY(STAT_TotalPagetableMemory, Space->GetSizeInBytes());
+				Space->ReleaseResource();
+				NumAllocatedSpaces--;
 
-				Space->AddRef();
-				return Space;
+				FreeSpaceIndex = SpaceIndex;
 			}
 		}
 	}
 
-	// Out of space slots
-	checkf(false, TEXT("Failed to acquire space for VT (%d x %d), failed to allocate from %d existing matching spaces"),
-		AllocatedVT->GetWidthInTiles(), AllocatedVT->GetHeightInTiles(), NumFailedAllocations);
-	return nullptr;
+	// Nothing found so we need to create a new slot.
+	if (FreeSpaceIndex == INDEX_NONE)
+	{
+		// Allocate a new Space slot.
+		FreeSpaceIndex = Spaces.AddDefaulted();
+		// Expect an AdaptiveVT slot for each space.
+		AdaptiveVTs.Add(nullptr);
+		check (Spaces.Num() == AdaptiveVTs.Num());
+	}
+
+	if (FreeSpaceIndex >= VIRTUALTEXTURE_MAX_FEEDBACK_SPACES)
+	{
+		// We still create a new space but warn the user.
+		// If you hit this warning: To reduce the number of spaces created, try using r.VT.PageTableMode=0 or modifying RVTs to not use private spaces.
+		UE_LOG(LogVirtualTexturing, Warning, TEXT("Allocating a Virtual Texture space with ID %d. Feedback will not work for this space. A dump of the current pool state follows."), FreeSpaceIndex);
+		ListPhysicalPoolsFromConsole();
+	}
+
+	const uint32 InitialPageTableSize = InDesc.bPrivateSpace ? InDesc.MaxSpaceSize : FMath::Max(AllocatedVT->GetWidthInTiles(), AllocatedVT->GetHeightInTiles());
+	FVirtualTextureSpace* Space = new FVirtualTextureSpace(this, FreeSpaceIndex, InDesc, InitialPageTableSize);
+	Spaces[FreeSpaceIndex].Reset(Space);
+
+	NumAllocatedSpaces++;
+	INC_MEMORY_STAT_BY(STAT_TotalPagetableMemory, Space->GetSizeInBytes());
+	Space->InitResource(RHICmdList);
+
+	const uint32 vAddress = Space->AllocateVirtualTexture(AllocatedVT);
+	AllocatedVT->AssignVirtualAddress(vAddress);
+
+	Space->AddRef();
+	return Space;
 }
 
 void FVirtualTextureSystem::ReleaseSpace(FVirtualTextureSpace* Space)
 {
 	check(!bUpdating);
 	const uint32 NumRefs = Space->Release();
-	if (NumRefs == 0u && Space->GetDescription().bPrivateSpace)
+	if (NumRefs == 0u)
 	{
-		// Private spaces are destroyed when ref count reaches 0
-		// This can only happen on render thread, so we can call ReleaseResource() directly and then delete the pointer immediately
-		DEC_MEMORY_STAT_BY(STAT_TotalPagetableMemory, Space->GetSizeInBytes());
-		Space->ReleaseResource();
-		Spaces[Space->GetID()].Reset();
-		NumAllocatedSpaces--;
+		// Private spaces can't be recycled and so are destroyed immediately when ref count reaches 0.
+		// Other spaces wait on a timer to avoid unnecessary recreation during load phases etc.
+		const int32 ReleaseFrames = CVarVTSpaceReleaseFrames.GetValueOnRenderThread();
+
+		if (Space->GetDescription().bPrivateSpace || ReleaseFrames == 0)
+		{
+			// We only get here on the render thread, so we can call ReleaseResource() directly and then delete the pointer immediately
+			DEC_MEMORY_STAT_BY(STAT_TotalPagetableMemory, Space->GetSizeInBytes());
+			Space->ReleaseResource();
+			Spaces[Space->GetID()].Reset();
+			NumAllocatedSpaces--;
+		}
+		else
+		{
+			Space->SetReleasedFrame(Frame);
+		}
 	}
 }
 
@@ -1102,14 +1162,13 @@ FVirtualTexturePhysicalSpace* FVirtualTextureSystem::AcquirePhysicalSpace(FRHICo
 	return PhysicalSpace;
 }
 
-void FVirtualTextureSystem::ReleasePendingSpaces()
+void FVirtualTextureSystem::ReleasePendingSpaces(bool bForceReleaseAll)
 {
 	for (int32 Id = 0; Id < PhysicalSpaces.Num(); ++Id)
 	{
-		// Physical space is released when ref count hits 0
-		// Might need to have some mechanism to hold an extra reference if we know we will be recycling very soon (such when doing level reload)
+		// Physical space is immediately released when ref count hits 0.
 		FVirtualTexturePhysicalSpace* PhysicalSpace = PhysicalSpaces[Id];
-		if ((bool)PhysicalSpace && PhysicalSpace->GetRefCount() == 0u)
+		if (PhysicalSpace != nullptr && PhysicalSpace->GetRefCount() == 0u)
 		{
 			const FTexturePagePool& PagePool = PhysicalSpace->GetPagePool();
 			check(PagePool.GetNumMappedPages() == 0u);
@@ -1118,6 +1177,23 @@ void FVirtualTextureSystem::ReleasePendingSpaces()
 			PhysicalSpace->ReleaseResource();
 			delete PhysicalSpace;
 			PhysicalSpaces[Id] = nullptr;
+		}
+	}
+
+	for (int32 Id = 0; Id < Spaces.Num(); ++Id)
+	{
+		// Virtual space is released when ref count hits 0 and after some delay to avoid unnecessary recreation.
+		FVirtualTextureSpace* Space = Spaces[Id].Get();
+		if (Space != nullptr && Space->GetRefCount() == 0u)
+		{
+			const int32 ReleaseFrames = CVarVTSpaceReleaseFrames.GetValueOnRenderThread();
+			if (bForceReleaseAll || (ReleaseFrames >= 0 && Space->GetReleasedFrame() + ReleaseFrames <= Frame))
+			{
+				DEC_MEMORY_STAT_BY(STAT_TotalPagetableMemory, Spaces[Id]->GetSizeInBytes());
+				Space->ReleaseResource();
+				Spaces[Id].Reset();
+				NumAllocatedSpaces--;
+			}
 		}
 	}
 }
@@ -1199,7 +1275,7 @@ void FVirtualTextureSystem::RequestTiles(const FVector2D& InScreenSpaceSize, int
 	UE::TScopeLock Lock(Mutex);
 
 	for (const auto& Pair : AllocatedVTs)
-	{
+{
 		RequestTilesInternal(Pair.Value, InScreenSpaceSize, InMipLevel);
 	}
 }
@@ -1244,7 +1320,25 @@ void FVirtualTextureSystem::RequestTiles(IAllocatedVirtualTexture* AllocatedVT, 
 	UE::TScopeLock Lock(Mutex);
 	if (InMipLevel >= 0)
 	{
-		RequestTilesForRegionInternal(AllocatedVT, InScreenSpaceSize, InViewportPosition, InViewportSize, InUV0, InUV1, InMipLevel);
+		if (FAdaptiveVirtualTexture* AdaptiveVT = GetAdaptiveVirtualTexture(AllocatedVT->GetSpaceID()))
+		{
+			// Adaptive virtual textures are a special case where the "root" AllocatedVT is one of many AllocatedVTs.
+			// We get the full set of AllocatedVTs before requesting tiles.
+			TArray<FAdaptiveVirtualTexture::FAllocatedInfo> Infos;
+			TArray<uint32> AdaptiveAllocationRequests;
+			AdaptiveVT->GetAllocatedVirtualTextures(FBox2D(InUV0, InUV1), InMipLevel, Infos, AdaptiveAllocationRequests);
+			for (FAdaptiveVirtualTexture::FAllocatedInfo const& Info : Infos)
+			{
+				RequestTilesForRegionInternal(Info.AllocatedVirtualTexture, InScreenSpaceSize, InViewportPosition, InViewportSize, Info.RemappedUV.Min, Info.RemappedUV.Max, Info.RemappedLevel);
+			}
+			
+			// If we found any adaptive AllocatedVTs that need reallocation to reach the requested mip level then queue those requests immediately.
+			AdaptiveVT->QueuePackedAllocationRequests(AdaptiveAllocationRequests, Frame);
+		}
+		else
+		{
+			RequestTilesForRegionInternal(AllocatedVT, InScreenSpaceSize, InViewportPosition, InViewportSize, InUV0, InUV1, InMipLevel);
+		}
 	}
 	else
 	{
@@ -1259,12 +1353,6 @@ void FVirtualTextureSystem::RequestTiles(IAllocatedVirtualTexture* AllocatedVT, 
 			RequestTilesForRegionInternal(AllocatedVT, InScreenSpaceSize, InViewportPosition, InViewportSize, InUV0, InUV1, vMipLevelDown + 1u);
 		}
 	}
-}
-
-void FVirtualTextureSystem::RequestTilesForRegion(IAllocatedVirtualTexture* AllocatedVT, const FVector2D& InScreenSpaceSize, const FVector2D& InViewportPosition, const FVector2D& InViewportSize, const FVector2D& InUV0, const FVector2D& InUV1, int32 InMipLevel)
-{
-	// RequestTilesForRegion() used to require that the viewport position was negated which felt wrong. Correct this when calling the new implementation.
-	RequestTiles(AllocatedVT, InScreenSpaceSize, -InViewportPosition, InViewportSize, InUV0, InUV1, InMipLevel);
 }
 
 void FVirtualTextureSystem::LoadPendingTiles(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel)
@@ -1307,6 +1395,12 @@ void FVirtualTextureSystem::LoadPendingTiles(FRDGBuilder& GraphBuilder, ERHIFeat
 
 void FVirtualTextureSystem::RequestTilesInternal(const IAllocatedVirtualTexture* AllocatedVT, int32 InMipLevel)
 {
+	// Don't generate tile requests for spaces that don't support it.
+	if (AllocatedVT->GetSpaceID() >= VIRTUALTEXTURE_MAX_FEEDBACK_SPACES)
+	{
+		return;
+	}
+
 	const int32 MipWidthInTiles = FMath::Max<int32>(AllocatedVT->GetWidthInTiles() >> InMipLevel, 1);
 	const int32 MipHeightInTiles = FMath::Max<int32>(AllocatedVT->GetHeightInTiles() >> InMipLevel, 1);
 	const uint32 vBaseTileX = AllocatedVT->GetVirtualPageX() >> InMipLevel;
@@ -1376,6 +1470,12 @@ static int32 WrapTilePosition(int32 Position, int32 Size)
 
 void FVirtualTextureSystem::RequestTilesForRegionInternal(const IAllocatedVirtualTexture* AllocatedVT, const FVector2D& InScreenSpaceSize, const FVector2D& InViewportPosition, const FVector2D& InViewportSize, const FVector2D& InUV0, const FVector2D& InUV1, int32 InMipLevel)
 {
+	// Don't generate tile requests for spaces that don't support it.
+	if (AllocatedVT->GetSpaceID() >= VIRTUALTEXTURE_MAX_FEEDBACK_SPACES)
+	{
+		return;
+	}
+
 	// Screen size must be a least a pixel
 	FVector2D ScreenSize = FVector2D::Max(InScreenSpaceSize, FVector2D::One());
 
@@ -1628,15 +1728,24 @@ void FVirtualTextureSystem::GatherRequestsTask(const FGatherRequestsParameters& 
 		
 		const uint32 vAddress = FMath::MortonCode2(vPageX) | (FMath::MortonCode2(vPageY) << 1);
 	
-		const FAdaptiveVirtualTexture* RESTRICT AdaptiveVT = AdaptiveVTs[ID];
+		const FAdaptiveVirtualTexture* RESTRICT AdaptiveVT = GetAdaptiveVirtualTexture(ID);
 		if (AdaptiveVT != nullptr && vLevelPlusOne <= 1)
 		{
+			// If vLevelPlusOne == 0 this is a request for higher resolution adaptive VT.
+			// If vLevelPlusOne == 1 then this indicates the current resolution is correct, and so we mark to keep residency.
+			// (In future we could consider 2, or even higher, as being enough to keep current residency to reduce adaptive reallocation).
 			uint32 AdaptiveAllocationRequest = AdaptiveVT->GetPackedAllocationRequest(vAddress, vLevelPlusOne, Frame);
-			if (AdaptiveAllocationRequest == 0)
+			if (AdaptiveAllocationRequest != 0)
 			{
+				// This is a valid request to pass on to the adaptive VT.
+				RequestList->AddAdaptiveAllocationRequest(AdaptiveAllocationRequest);
+			}
+			if (vLevelPlusOne == 0)
+			{
+				// The feedback is for a page that won't exist until the adaptive VT is reallocated.
+				// So we can skip further processing here.
 				continue;
 			}
-			RequestList->AddAdaptiveAllocationRequest(AdaptiveAllocationRequest);
 		}
 
 		uint32 PageTableLayersToLoad[VIRTUALTEXTURE_SPACE_MAXLAYERS] = { 0 };
@@ -1692,10 +1801,7 @@ void FVirtualTextureSystem::GatherRequestsTask(const FGatherRequestsParameters& 
 		const FAllocatedVirtualTexture* RESTRICT AllocatedVT = Space->GetAllocator().Find(vAddress);
 		if (!AllocatedVT)
 		{
-			if (CVarVTVerbose.GetValueOnAnyThread())
-			{
-				UE_LOG(LogConsoleResponse, Display, TEXT("Space %i, vAddr %i@%i is not allocated to any AllocatedVT but was still requested."), ID, vAddress, vLevel);
-			}
+			UE_LOG(LogVirtualTexturing, Verbose, TEXT("Space %i, vAddr %i@%i is not allocated to any AllocatedVT but was still requested."), ID, vAddress, vLevel);
 			continue;
 		}
 
@@ -2229,7 +2335,7 @@ void FVirtualTextureSystem::SubmitThrottledRequests(FRHICommandList& RHICmdList,
 	if (MergedRequestList->GetNumAdaptiveAllocationRequests() > 0)
 	{
 		SCOPE_CYCLE_COUNTER(STAT_ProcessRequests_QueueAdaptiveRequests);
-		FAdaptiveVirtualTexture::QueuePackedAllocationRequests(this, &MergedRequestList->GetAdaptiveAllocationRequest(0), MergedRequestList->GetNumAdaptiveAllocationRequests(), Frame);
+		FAdaptiveVirtualTexture::QueuePackedAllocationRequests(this, MakeConstArrayView(&MergedRequestList->GetAdaptiveAllocationRequest(0), MergedRequestList->GetNumAdaptiveAllocationRequests()), Frame);
 	}
 
 	// Deal with dirty MappedTilesToProduce pages first.
@@ -2321,7 +2427,7 @@ void FVirtualTextureSystem::SubmitRequests(FRHICommandList& RHICmdList, ERHIFeat
 		for (uint32 RequestIndex = 0u; RequestIndex < RequestList->GetNumLoadRequests(); ++RequestIndex)
 		{
 			const bool bLockTile = RequestList->IsLocked(RequestIndex);
-			const bool bForceProduceTile = !bAsync || (bLockTile && bSyncProduceLockedTiles);
+			const bool bForceProduceTile = !bAsync || (bLockTile && bSyncProduceLockedTiles) || Settings.bForceSyncPageUpdate;
 			const FVirtualTextureLocalTile TileToLoad = RequestList->GetLoadRequest(RequestIndex).GetTile();
 			const FVirtualTextureProducerHandle ProducerHandle = TileToLoad.GetProducerHandle();
 			const FVirtualTextureProducer& Producer = Producers.GetProducer(ProducerHandle);
@@ -2336,7 +2442,7 @@ void FVirtualTextureSystem::SubmitRequests(FRHICommandList& RHICmdList, ERHIFeat
 				}
 			}
 
-			const EVTRequestPagePriority Priority = bLockTile ? EVTRequestPagePriority::High : EVTRequestPagePriority::Normal;
+			const EVTRequestPagePriority Priority = bLockTile || Settings.bForceSyncPageUpdate ? EVTRequestPagePriority::High : EVTRequestPagePriority::Normal;
 			FVTRequestPageResult RequestPageResult = Producer.GetVirtualTexture()->RequestPageData(RHICmdList, ProducerHandle, ProducerTextureLayerMask, TileToLoad.Local_vLevel, TileToLoad.Local_vAddress, Priority);
 			if (RequestPageResult.Status == EVTRequestPageStatus::Pending && bForceProduceTile)
 			{
@@ -2358,10 +2464,7 @@ void FVirtualTextureSystem::SubmitRequests(FRHICommandList& RHICmdList, ERHIFeat
 				//checkf(!bLockTile, TEXT("Tried to lock an invalid VT tile"));
 
 				bTileInvalid = true;
-				if (CVarVTVerbose.GetValueOnAnyThread())
-				{
-					UE_LOG(LogConsoleResponse, Display, TEXT("vAddr %i@%i is not a valid request for AllocatedVT but is still requested."), TileToLoad.Local_vAddress, TileToLoad.Local_vLevel);
-				}
+				UE_LOG(LogVirtualTexturing, Verbose, TEXT("vAddr %i@%i is not a valid request for AllocatedVT but is still requested."), TileToLoad.Local_vAddress, TileToLoad.Local_vLevel);
 			}
 			else if (RequestPageResult.Status == EVTRequestPageStatus::Available)
 			{
@@ -2624,11 +2727,16 @@ void FVirtualTextureSystem::FinalizeRequests(FRDGBuilder& GraphBuilder, ISceneRe
 		RDG_GPU_STAT_SCOPE(GraphBuilder, VirtualTexture);
 		TRACE_CPUPROFILER_EVENT_SCOPE(FVirtualTextureSystem::ApplyUpdates);
 
-		for (uint32 ID = 0; ID < MaxSpaces; ID++)
+		for (int32 ID = 0; ID < Spaces.Num(); ID++)
 		{
 			if (Spaces[ID])
 			{
 				Spaces[ID]->ApplyUpdates(this, GraphBuilder, ExternalAccessQueue);
+
+				if (FAdaptiveVirtualTexture* AdaptiveVT = GetAdaptiveVirtualTexture(ID))
+				{
+					AdaptiveVT->ApplyPageTableUpdates(this, GraphBuilder, ExternalAccessQueue);
+				}
 			}
 		}
 	}
@@ -2647,7 +2755,7 @@ void FVirtualTextureSystem::AllocateResources(FRDGBuilder& GraphBuilder)
 	RDG_GPU_STAT_SCOPE(GraphBuilder, VirtualTextureAllocate);
 	RDG_CSV_STAT_EXCLUSIVE_SCOPE(GraphBuilder, VirtualTextureSystem_Update);
 
-	for (uint32 ID = 0; ID < MaxSpaces; ID++)
+	for (int32 ID = 0; ID < Spaces.Num(); ID++)
 	{
 		if (Spaces[ID])
 		{
@@ -2910,7 +3018,7 @@ TUniquePtr<FVirtualTextureUpdater> FVirtualTextureSystem::BeginUpdate(FRDGBuilde
 	// Update Adaptive VTs. This can trigger allocation/destruction of VTs and must happen before the flush below.
 	{
 		SCOPE_CYCLE_COUNTER(STAT_ProcessRequests_UpdateAdaptiveAllocations);
-		for (uint32 ID = 0; ID < MaxSpaces; ID++)
+		for (int32 ID = 0; ID < AdaptiveVTs.Num(); ID++)
 		{
 			if (AdaptiveVTs[ID])
 			{
@@ -2950,12 +3058,12 @@ TUniquePtr<FVirtualTextureUpdater> FVirtualTextureSystem::BeginUpdate(FRDGBuilde
 	}
 
 	DestroyPendingVirtualTextures(false);
+	ReleasePendingSpaces(false);
 
 	// Early out when no allocated VTs
 	if (AllocatedVTs.Num() == 0)
 	{
 		MappedTilesToProduce.Reset();
-		ReleasePendingSpaces();
 		return {};
 	}
 
@@ -3050,8 +3158,6 @@ void FVirtualTextureSystem::EndUpdate(FRDGBuilder& GraphBuilder, TUniquePtr<FVir
 	UpdateCsvStats();
 #endif
 
-	ReleasePendingSpaces();
-
 	TilesToLock = MoveTemp(TilesToLockForNextFrame);
 }
 
@@ -3073,7 +3179,7 @@ void FVirtualTextureSystem::ReleasePendingResources()
 	check(!bUpdating);
 	UE::TScopeLock Lock(Mutex);
 	DestroyPendingVirtualTextures(true);
-	ReleasePendingSpaces();
+	ReleasePendingSpaces(true);
 }
 
 FVector4f FVirtualTextureSystem::GetGlobalMipBias() const
@@ -3103,12 +3209,20 @@ bool FVirtualTextureSystem::IsPendingRootPageMap(IAllocatedVirtualTexture* Alloc
 
 void FVirtualTextureSystem::GetOnScreenMessages(FCoreDelegates::FSeverityMessageMap& OutMessages)
 {
+	if (NumAllocatedSpaces > VIRTUALTEXTURE_MAX_FEEDBACK_SPACES)
+	{
+		// To reduce the number of spaces created, try using r.VT.PageTableMode=0 or modifying RVTs to not use private spaces.
+		OutMessages.Add(
+			FCoreDelegates::EOnScreenMessageSeverity::Warning,
+			FText::Format(LOCTEXT("VTSpacesOversubscribed", "Using {0} virtual texture spaces. Feedback is disabled for some virtual textures. Consider using r.VT.PageTableMode=0."), FText::AsNumber(NumAllocatedSpaces)));
+	}
+
 	if (CVarVTResidencyNotify.GetValueOnRenderThread() == 0)
 	{
 		return;
 	}
 
-	for (int32 SpaceIndex = 0u; SpaceIndex < PhysicalSpaces.Num(); ++SpaceIndex)
+	for (int32 SpaceIndex = 0; SpaceIndex < PhysicalSpaces.Num(); ++SpaceIndex)
 	{
 		const FVirtualTexturePhysicalSpace* PhysicalSpace = PhysicalSpaces[SpaceIndex];
 		if (PhysicalSpace != nullptr && Frame <= PhysicalSpace->GetLastFrameOversubscribed() + 60u)
@@ -3133,7 +3247,7 @@ void FVirtualTextureSystem::UpdateCsvStats()
 	}
 
 	float MaxResidencyMipMapBias = 0.f;
-	for (int32 SpaceIndex = 0u; SpaceIndex < PhysicalSpaces.Num(); ++SpaceIndex)
+	for (int32 SpaceIndex = 0; SpaceIndex < PhysicalSpaces.Num(); ++SpaceIndex)
 	{
 		const FVirtualTexturePhysicalSpace* PhysicalSpace = PhysicalSpaces[SpaceIndex];
 		if (PhysicalSpace != nullptr)
@@ -3315,7 +3429,7 @@ void FVirtualTextureSystem::AddRequestedTilesTask(const FAddRequestedTilesParame
 			CurrentPersistentHash = PersistentHash;
 		}
 
-		if (AllocatedVT != nullptr)
+		if (AllocatedVT != nullptr && AllocatedVT->GetSpaceID() < VIRTUALTEXTURE_MAX_FEEDBACK_SPACES)
 		{
 			const uint32 LevelPlusOne = (uint32)(PageRequest >> 28) & 0xf;
 			const uint32 LocalAddress = (uint32)(PageRequest & 0xffffff);

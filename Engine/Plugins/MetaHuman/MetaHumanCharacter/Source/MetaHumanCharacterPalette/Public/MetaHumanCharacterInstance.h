@@ -109,10 +109,12 @@ public:
 	 * 
 	 * If ItemKey is NAME_None, no item will be selected for this slot.
 	 */
+	UFUNCTION(BlueprintCallable, Category = "Slots")
 	void SetSingleSlotSelection(FName SlotName, const FMetaHumanPaletteItemKey& ItemKey);
 	void SetSingleSlotSelection(const FMetaHumanPaletteItemPath& ParentItemPath, FName SlotName, const FMetaHumanPaletteItemKey& ItemKey);
 
 	// Adds the provided slot selection if valid, e.g. won't allow duplicate selections or multiple selections for slots that don't allow it
+	UFUNCTION(BlueprintCallable, Category = CharacterInstance)
 	[[nodiscard]] bool TryAddSlotSelection(const FMetaHumanPipelineSlotSelection& Selection);
 
 	/** 
@@ -139,6 +141,7 @@ public:
 	// Returns true if the selection existed and was removed, false if it didn't exist
 	bool TryRemoveSlotSelection(const FMetaHumanPipelineSlotSelection& Selection);
 
+	UFUNCTION(BlueprintCallable, Category = "Slots")
 	const TArray<FMetaHumanPipelineSlotSelectionData>& GetSlotSelectionData() const;
 
 	/** 

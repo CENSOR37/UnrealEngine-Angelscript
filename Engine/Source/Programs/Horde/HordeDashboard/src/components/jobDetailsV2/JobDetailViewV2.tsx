@@ -1,3 +1,5 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
 import { mergeStyleSets, Pivot, PivotItem, Spinner, SpinnerSize, Stack } from "@fluentui/react";
 import { observer } from "mobx-react-lite";
 import { useEffect, useRef, useState } from "react";
@@ -6,7 +8,7 @@ import { GetJobsTabResponse } from "../../backend/Api";
 import { useWindowSize } from "../../base/utilities/hooks";
 import { getHordeStyling } from "../../styles/Styles";
 import { BreadcrumbItem, Breadcrumbs } from "../Breadcrumbs";
-import { useQuery } from "../JobDetailCommon";
+import { useQuery } from "horde/base/utilities/hooks";
 import { TopNav } from "../TopNav";
 import { JobArtifactsPanel } from "./JobDetailArtifacts";
 import { BisectionPanel } from "./JobDetailBisection";
@@ -19,6 +21,7 @@ import { SummaryPanel } from "./JobDetailViewSummary";
 import { JobOperations } from "./JobOperationsBar";
 import { StepDetailView } from "./StepDetailView";
 import userInactivity from "horde/backend/UserInactivity";
+import { ErrorView } from "horde/components/error/ErrorView.tsx";
 
 class BreadcrumbDataView extends JobDataView {
 
@@ -339,7 +342,17 @@ const ScrollRestore: React.FC<{ jobDetails: JobDetailsV2, scrollRef: React.RefOb
    return null;
 }
 
+const DetailsViewErrorView: React.FC<{ jobDetails: JobDetailsV2 }> = observer(({ jobDetails }) => {
 
+   jobDetails.subscribe();
+
+   if (jobDetails.jobError) {
+      return <ErrorView title="Unable to load job" description="Verify job and stream exists and potentially your internet connection." reason={jobDetails.jobError} />;
+   }
+})
+
+
+/** This is a root view and should not be made an observer other than for a specific observable, ie. not JobDetails updates as these are very coarse and cause issues */
 const DetailsView: React.FC<{ jobDetails: JobDetailsV2 }> = ({ jobDetails }) => {
 
    const windowSize = useWindowSize();
@@ -350,11 +363,11 @@ const DetailsView: React.FC<{ jobDetails: JobDetailsV2 }> = ({ jobDetails }) => 
 
    const details = jobDetails;
 
-
    const centerAlign = vw / 2 - 720 /*890*/;
    const key = `windowsize_jobdetail_view_${windowSize.width}_${windowSize.height}`;
 
    return <Stack id="rail_job_overview">
+      <DetailsViewErrorView jobDetails={jobDetails}/>
       <JobBreadCrumbs jobDetails={details} />
       <ScrollRestore jobDetails={details} scrollRef={scrollRef} />
       <Stack horizontal styles={{ root: { backgroundColor: modeColors.background } }}>

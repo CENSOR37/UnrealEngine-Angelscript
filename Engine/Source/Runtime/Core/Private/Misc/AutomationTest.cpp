@@ -7,6 +7,7 @@
 #include "AutoRTFM.h"
 #include "Algo/Copy.h"
 #include "HAL/FileManager.h"
+#include "HAL/PlatformFileManager.h"
 #include "HAL/PlatformStackWalk.h"
 #include "HAL/ThreadHeartBeat.h"
 #include "Internationalization/Internationalization.h"
@@ -16,6 +17,7 @@
 #include "Misc/App.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
+#include "Misc/FileHelper.h"
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopedSlowTask.h"
@@ -97,7 +99,7 @@ namespace AutomationTest
 	{
 		ELogVerbosity::Type EffectiveVerbosity = LogVerbosity;
 
-		static FCriticalSection ActionCS;
+		static FTransactionallySafeCriticalSection ActionCS;
 		static FAutomationTestBase* LastTest = nullptr;
 
 		if (AutomationTest::bCaptureLogEvents == false)
@@ -106,7 +108,7 @@ namespace AutomationTest
 		}
 
 		{
-			FScopeLock Lock(&ActionCS);
+			UE::TScopeLock Lock(ActionCS);
 			if (CurrentTest != LastTest)
 			{
 				FAutomationTestBase::SuppressedLogCategories.Empty();
@@ -184,6 +186,7 @@ CORE_API const TMap<FString, EAutomationTestFlags>& EAutomationTestFlags_GetTest
 		{ TEXT("ServerContext"),          EAutomationTestFlags::ServerContext},
 		{ TEXT("CommandletContext"),      EAutomationTestFlags::CommandletContext},
 		{ TEXT("ProgramContext"),         EAutomationTestFlags::ProgramContext},
+		{ TEXT("SupportsAutoRTFM"),       EAutomationTestFlags::SupportsAutoRTFM},
 		{ TEXT("ApplicationContextMask"), EAutomationTestFlags_ApplicationContextMask},
 		{ TEXT("NonNullRHI"),             EAutomationTestFlags::NonNullRHI},
 		{ TEXT("RequiresUser"),           EAutomationTestFlags::RequiresUser},
@@ -288,7 +291,7 @@ void FAutomationTestFramework::FAutomationTestMessageFilter::Serialize(const TCH
 			Verbosity = ELogVerbosity::Verbose;
 		}
 		{
-			FScopeLock CriticalSection(&ActionCS);
+			UE::TScopeLock CriticalSection(ActionCS);
 			LocalDestinationContext->Serialize(V, Verbosity, Category, Time);
 		}
 	}
@@ -313,7 +316,7 @@ void FAutomationTestFramework::FAutomationTestMessageFilter::SerializeRecord(con
 			}
 		}
 		{
-			FScopeLock CriticalSection(&ActionCS);
+			UE::TScopeLock CriticalSection(ActionCS);
 			LocalDestinationContext->SerializeRecord(LocalRecord);
 		}
 	}
@@ -373,15 +376,49 @@ bool FAutomationTestFramework::UnregisterAutomationTest( const FString& InTestNa
 	return bRegistered;
 }
 
-bool FAutomationTestFramework::RegisterAutomationTestTags( const FString& InTestNameToRegister, const FString& InTestTagsToRegister )
+bool FAutomationTestFramework::RegisterAutomationTestTags( const FString& InTestNameToRegister, const FString& InTestTagsToRegister, bool InImmutable)
 {
-	const bool bAlreadyRegistered = TestFullNameToTagDataMap.Contains( InTestNameToRegister );
-	if ( !bAlreadyRegistered )
+	TArray<FString> TagsToRegister;
+	if (InImmutable)
+	{
+		const bool bAlreadyRegistered = TestFullNameToTagDataMap.Contains(InTestNameToRegister);
+		if (!bAlreadyRegistered)
+		{
+			LLM_SCOPE_BYNAME(TEXT("AutomationTest/Framework"));
+			TestFullNameToTagDataMap.Add(InTestNameToRegister, InTestTagsToRegister);
+
+			InTestTagsToRegister.Replace(TEXT("]"), TEXT("")).ParseIntoArray(TagsToRegister, TEXT("["), true);
+			AllExistingTags.Append(TagsToRegister);
+
+			if (!ImmutableTags.Contains(InTestNameToRegister))
+			{
+				ImmutableTags.Add(InTestNameToRegister, TSet<FString>());
+			}
+			ImmutableTags[InTestNameToRegister].Append(TagsToRegister);
+		}
+		return !bAlreadyRegistered;
+	}
+	else // Merge with existing tags, keep immutable tags
 	{
 		LLM_SCOPE_BYNAME(TEXT("AutomationTest/Framework"));
-		TestFullNameToTagDataMap.Add(InTestNameToRegister, InTestTagsToRegister);
+		InTestTagsToRegister.Replace(TEXT("]"), TEXT("")).ParseIntoArray(TagsToRegister, TEXT("["), true);
+		AllExistingTags.Append(TagsToRegister);
+
+		TSet<FString> MergedTags =
+			TSet<FString>(TagsToRegister)
+			.Union(TSet<FString>(
+				GetTagsForAutomationTestAsArray(InTestTagsToRegister))
+				.Intersect(ImmutableTags.Contains(InTestNameToRegister) ? ImmutableTags[InTestNameToRegister] : TSet<FString>()));
+
+		TestFullNameToTagDataMap.Remove(InTestNameToRegister);
+		TestFullNameToTagDataMap.Add(InTestNameToRegister,
+			FString::JoinBy(MergedTags, TEXT(""),
+			[](const FString& InTag)
+			{
+				return FString::Printf(TEXT("[%s]"), *InTag);
+			}));
+		return true;
 	}
-	return !bAlreadyRegistered;
 }
 
 bool FAutomationTestFramework::UnregisterAutomationTestTags(const FString& InTestNameToUnregister)
@@ -400,6 +437,16 @@ bool FAutomationTestFramework::RegisterComplexAutomationTestTags(const FAutomati
 	return RegisterAutomationTestTags(FullTestName, InTestTagsToRegister);
 }
 
+TSet<FString> FAutomationTestFramework::GetAllExistingTags()
+{
+	return AllExistingTags;
+}
+
+bool FAutomationTestFramework::IsTagImmutable(const FString& InTestName, const FString& InTag) const
+{
+	return ImmutableTags.Contains(InTestName) && ImmutableTags[InTestName].Contains(InTag);
+}
+
 FString FAutomationTestFramework::GetTagsForAutomationTest(const FString& InTestName)
 {
 	FString * FindResult = TestFullNameToTagDataMap.Find(InTestName);
@@ -408,6 +455,17 @@ FString FAutomationTestFramework::GetTagsForAutomationTest(const FString& InTest
 		return *FindResult;
 	}
 	return FString();
+}
+
+TArray<FString> FAutomationTestFramework::GetTagsForAutomationTestAsArray(const FString& InTestName)
+{
+	TArray<FString> Tags;
+	FString* FindResult = TestFullNameToTagDataMap.Find(InTestName);
+	if (FindResult)
+	{
+		FindResult->Replace(TEXT("]"), TEXT("[")).ParseIntoArray(Tags, TEXT("["));
+	}
+	return Tags;
 }
 
 void FAutomationTestFramework::EnqueueLatentCommand(TSharedPtr<IAutomationLatentCommand> NewCommand)
@@ -849,6 +907,179 @@ void FAutomationTestFramework::GetTestFullNamesMatchingTagPattern(TArray<FString
 	}
 }
 
+void FAutomationTestFramework::GetPossibleRestrictedPaths(const FString& BasePath, const TArray<FString>& RestrictedFolderNames, TArray<FString>& OutRestrictedFolders) const
+{
+	FString PotentialPath;
+	for (const FString& RestrictedFolderName : RestrictedFolderNames)
+	{
+		PotentialPath = BasePath / RestrictedFolderName;
+		if (IFileManager::Get().DirectoryExists(*PotentialPath))
+		{
+			OutRestrictedFolders.Add(PotentialPath);
+			GetPossibleRestrictedPaths(PotentialPath, RestrictedFolderNames, OutRestrictedFolders);
+		}
+	}
+}
+
+void FAutomationTestFramework::LoadTestTagMappings()
+{
+	static bool bTagMappingFilesLoaded = false;
+
+	if (!bTagMappingFilesLoaded)
+	{
+		LoadTestTagMappings(FPaths::ConvertRelativePathToFull(FPaths::ProjectDir()), false);
+		LoadTestTagMappings(FPaths::ConvertRelativePathToFull(FPaths::EngineDir()), true);
+		
+		bTagMappingFilesLoaded = true;
+	}
+}
+
+void FAutomationTestFramework::LoadTestTagMappings(const FString& BasePath, bool RestrictedPathsOnly)
+{
+	TArray<FString> RestrictedFolderNames = FPaths::GetRestrictedFolderNames();
+	RestrictedFolderNames.Append({ TEXT("Platforms"), TEXT("Restricted") });
+
+	TArray<FString> AllPaths;
+	if (!RestrictedPathsOnly)
+	{
+		AllPaths.Add(BasePath);
+	}
+
+	GetPossibleRestrictedPaths(BasePath, RestrictedFolderNames, AllPaths);
+
+	FString TagsSettingsFilePath;
+	TArray<FString> TestTagMappings;
+
+	for (const FString& Path : AllPaths)
+	{
+		TagsSettingsFilePath = Path / TEXT("Config") / TEXT("Tests") / TEXT("Tags.ini");
+
+		if (IFileManager::Get().FileExists(*TagsSettingsFilePath))
+		{
+			UE_LOG(LogAutomationTest, Log, TEXT("Loading tags from %s."), *TagsSettingsFilePath);
+			TArray<FString> Lines;
+			if (FFileHelper::LoadFileToStringArray(Lines, *TagsSettingsFilePath))
+			{
+				const FRegexPattern FileNameToTagPattern(TEXT("(.*)=(\\[.+\\])+"), ERegexPatternFlags::CaseInsensitive);
+				for (FString Line : Lines)
+				{
+					if (Line.StartsWith(TEXT(";")))
+					{
+						continue;
+					}
+					FRegexMatcher Matcher(FileNameToTagPattern, Line);
+					if (Matcher.FindNext())
+					{
+						FString TestName = Matcher.GetCaptureGroup(1);
+						FString TestTags = Matcher.GetCaptureGroup(2);
+						if (!TestName.IsEmpty() && !TestTags.IsEmpty())
+						{
+							RegisterAutomationTestTags(TestName, TestTags, false);
+						}
+					}
+				}
+			}
+			else
+			{
+				UE_LOG(LogAutomationTest, Error, TEXT("Could not load mapping file %s"), *TagsSettingsFilePath);
+			}
+		}
+	}
+}
+
+void FAutomationTestFramework::SaveTestTagMappings(const TArray<FString>& TestFullNames, const TArray<FString>& TestFilePaths, const FBeforeTagMappingConfigSaved& BeforeConfigSaved, const FAfterTagMappingConfigSaved& AfterConfigSaved) const
+{
+	check(TestFullNames.Num() == TestFilePaths.Num());
+
+	const FString ProjectDirPath = FPaths::ConvertRelativePathToFull(*FPaths::ProjectDir());
+	const FString EngineDirPath = FPaths::ConvertRelativePathToFull(FPaths::EngineDir());
+
+	TArray<FString> RestrictedFolderNames = FPaths::GetRestrictedFolderNames();
+	RestrictedFolderNames.Append({ TEXT("Platforms"), TEXT("Restricted") });
+
+	TArray<FString> AllPathsProject;
+	// Search for both restricted and non-restricted paths for tests living inside a project
+	GetPossibleRestrictedPaths(ProjectDirPath, RestrictedFolderNames, AllPathsProject);
+	TArray<FString> AllRestrictedPathsEngine;
+	// Search strictly for restricted paths for tests living under Engine/
+	GetPossibleRestrictedPaths(EngineDirPath, RestrictedFolderNames, AllRestrictedPathsEngine);
+
+	AllPathsProject.Add(ProjectDirPath);
+	AllPathsProject.Sort([](const FString& A, const FString& B) { return A.Len() > B.Len(); });
+
+	AllRestrictedPathsEngine.Sort([](const FString& A, const FString& B) { return A.Len() > B.Len(); });
+
+	FString TestSourcePath;
+	FString TagsSettingsFilePath;
+	TMap<FString, FConfigFile> AffectedTagConfigPaths;
+	for (int i = 0; i < TestFilePaths.Num(); i++)
+	{
+		TagsSettingsFilePath.Empty();
+		TestSourcePath = TestFilePaths[i];
+		// Pick longest project path with restricted names that is a suffix of the test path, or the base project path if not in restricted path
+		for (int j = 0 ; j < AllPathsProject.Num(); j++)
+		{
+			if (FPaths::IsUnderDirectory(TestSourcePath, AllPathsProject[j]))
+			{
+				TagsSettingsFilePath = AllPathsProject[j] / TEXT("Config") / TEXT("Tests") / TEXT("Tags.ini");
+				break;
+			}
+		}
+
+		if (TagsSettingsFilePath.IsEmpty())
+		{
+			for (int j = 0; j < AllRestrictedPathsEngine.Num(); j++)
+			{
+				if (FPaths::IsUnderDirectory(TestSourcePath, AllRestrictedPathsEngine[j]))
+				{
+					TagsSettingsFilePath = AllRestrictedPathsEngine[j] / TEXT("Config") / TEXT("Tests") / TEXT("Tags.ini");
+					break;
+				}
+			}
+		}
+
+		// Tests that aren't in any restricted path under Engine/ will end up in NotForLicensees
+		if (TagsSettingsFilePath.IsEmpty() && FPaths::IsUnderDirectory(TestSourcePath, EngineDirPath))
+		{
+			TagsSettingsFilePath = EngineDirPath / TEXT("Restricted") / TEXT("NotForLicensees") / TEXT("Config") / TEXT("Tests") / TEXT("Tags.ini");
+		}
+
+		if (TagsSettingsFilePath.IsEmpty())
+		{
+			UE_LOG(LogAutomationTest, Error, TEXT("Test neither in project path or a restricted engine path, cannot be mapped. Path: %s"), *TestSourcePath);
+			continue;
+		}
+
+		if (!AffectedTagConfigPaths.Contains(TagsSettingsFilePath))
+		{
+			AffectedTagConfigPaths.Add(TagsSettingsFilePath, FConfigFile());
+
+			// Removal of readonly flag for Combine and Write to work properly
+			FPlatformFileManager::Get().GetPlatformFile().SetReadOnly(*TagsSettingsFilePath, false);
+
+			BeforeConfigSaved.ExecuteIfBound(TagsSettingsFilePath);
+
+			// If file exists, import lines first before updating with SetInSection
+			if (IFileManager::Get().FileExists(*TagsSettingsFilePath))
+			{
+				AffectedTagConfigPaths[TagsSettingsFilePath].Combine(TagsSettingsFilePath);
+			}
+		}
+
+		AffectedTagConfigPaths[TagsSettingsFilePath].SetInSection(TEXT("TestTagMapping"), FName(TestFullNames[i]), *TestFullNameToTagDataMap.Find(TestFullNames[i]));
+	}
+
+	TSet<FString> AllConfigsPaths;
+	AffectedTagConfigPaths.GetKeys(AllConfigsPaths);
+	for (const FString& ConfigPath : AllConfigsPaths)
+	{
+		UE_LOG(LogAutomationTestFramework, Log, TEXT("Saving tags to %s."), *ConfigPath);
+		AffectedTagConfigPaths[ConfigPath].Write(ConfigPath);
+		AfterConfigSaved.ExecuteIfBound(ConfigPath);
+
+	}
+}
+
 bool FAutomationTestFramework::ShouldTestContent(const FString& Path) const
 {
 	static TArray<FString> TestLevelFolders;
@@ -1079,6 +1310,52 @@ void FAutomationTestFramework::InternalStartTest( const FString& InTestToRun, co
 			// Run the test!
 			bTestSuccessful = CurrentTest->RunTest(Parameters);
 		}
+
+#if UE_AUTORTFM
+		const bool bTestWithAutoRTFM = !!(CurrentTest->GetTestFlags() & EAutomationTestFlags::SupportsAutoRTFM);
+		if (bTestSuccessful && bTestWithAutoRTFM && AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled())
+		{
+			{
+				TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("AutomationTest %s - AutoRTFM Commit"), *CurrentTest->GetBeautifiedTestName()));
+				AutoRTFM::ETransactionResult Outcome = AutoRTFM::Transact([&]
+				{
+					if (!CurrentTest->RunTest(Parameters))
+					{
+						bTestSuccessful = false;
+					}
+				});
+				if (Outcome != AutoRTFM::ETransactionResult::Committed)
+				{
+					UE_LOG(LogAutomationTest, Warning, TEXT("%s %s: Test failed while committing an AutoRTFM transaction!"), *CurrentTest->GetBeautifiedTestName(), *Parameters);
+					bTestSuccessful = false;
+				}
+			}
+			{
+				TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("AutomationTest %s - AutoRTFM Abort"), *CurrentTest->GetBeautifiedTestName()));
+				AutoRTFM::ETransactionResult Outcome = AutoRTFM::Transact([&]
+				{
+					if (!CurrentTest->RunTest(Parameters))
+					{
+						UE_AUTORTFM_ONABORT(this)
+						{
+							bTestSuccessful = false;
+						};
+					}
+					AutoRTFM::AbortTransaction();
+				});
+				if (Outcome != AutoRTFM::ETransactionResult::AbortedByRequest)
+				{
+					UE_LOG(LogAutomationTest, Warning, TEXT("%s %s: Test failed while aborting an AutoRTFM transaction!"), *CurrentTest->GetBeautifiedTestName(), *Parameters);
+					bTestSuccessful = false;
+				}
+			}
+			if (!bTestSuccessful)
+			{
+				UE_LOG(LogAutomationTest, Warning, TEXT("%s %s: Test passes normally, but fails under AutoRTFM!"), *CurrentTest->GetBeautifiedTestName(), *Parameters);
+			}
+		}
+#endif
+
 	}
 }
 
@@ -1094,7 +1371,7 @@ bool FAutomationTestFramework::InternalStopTest(FAutomationTestExecutionInfo& Ou
 	bTestSuccessful = bTestSuccessful && !CurrentTest->HasAnyErrors() && CurrentTest->HasMetExpectedMessages();
 
 	{
-		FWriteScopeLock Lock(CurrentTest->ActionCS);
+		UE::TWriteScopeLock Lock(CurrentTest->ActionCS);
 		CurrentTest->ExpectedMessages.Empty();
 	}
 
@@ -1424,7 +1701,7 @@ void FAutomationTestBase::AddError(const FString& InError, int32 StackOffset)
 {
 	if( !IsExpectedMessage(InError, ELogVerbosity::Warning))
 	{
-		FWriteScopeLock Lock(ActionCS);
+		UE::TWriteScopeLock Lock(ActionCS);
 		ExecutionInfo.AddEvent(FAutomationEvent(EAutomationEventType::Error, InError), StackOffset + 1);
 	}
 }
@@ -1444,7 +1721,7 @@ void FAutomationTestBase::AddErrorS(const FString& InError, const FString& InFil
 {
 	if ( !IsExpectedMessage(InError, ELogVerbosity::Warning))
 	{
-		FWriteScopeLock Lock(ActionCS);
+		UE::TWriteScopeLock Lock(ActionCS);
 		//ExecutionInfo.AddEvent(FAutomationEvent(EAutomationEventType::Error, InError, ExecutionInfo.GetContext(), InFilename, InLineNumber));
 	}
 }
@@ -1454,7 +1731,7 @@ void FAutomationTestBase::AddWarningS(const FString& InWarning, const FString& I
 {
 	if ( !IsExpectedMessage(InWarning, ELogVerbosity::Warning))
 	{
-		FWriteScopeLock Lock(ActionCS);
+		UE::TWriteScopeLock Lock(ActionCS);
 		//ExecutionInfo.AddEvent(FAutomationEvent(EAutomationEventType::Warning, InWarning, ExecutionInfo.GetContext(), InFilename, InLineNumber));
 	}
 }
@@ -1464,7 +1741,7 @@ void FAutomationTestBase::AddWarning( const FString& InWarning, int32 StackOffse
 {
 	if ( !IsExpectedMessage(InWarning, ELogVerbosity::Warning))
 	{
-		FWriteScopeLock Lock(ActionCS);
+		UE::TWriteScopeLock Lock(ActionCS);
 		ExecutionInfo.AddEvent(FAutomationEvent(EAutomationEventType::Warning, InWarning), StackOffset + 1);
 	}
 }
@@ -1474,7 +1751,7 @@ void FAutomationTestBase::AddInfo( const FString& InLogItem, int32 StackOffset, 
 {
 	if ( !IsExpectedMessage(InLogItem, ELogVerbosity::Display))
 	{
-		FWriteScopeLock Lock(ActionCS);
+		UE::TWriteScopeLock Lock(ActionCS);
 		ExecutionInfo.AddEvent(FAutomationEvent(EAutomationEventType::Info, InLogItem), StackOffset + 1, bCaptureStack);
 	}
 }
@@ -1482,21 +1759,21 @@ void FAutomationTestBase::AddInfo( const FString& InLogItem, int32 StackOffset, 
 UE_AUTORTFM_ALWAYS_OPEN
 void FAutomationTestBase::AddAnalyticsItem(const FString& InAnalyticsItem)
 {
-	FWriteScopeLock Lock(ActionCS);
+	UE::TWriteScopeLock Lock(ActionCS);
 	ExecutionInfo.AnalyticsItems.Add(InAnalyticsItem);
 }
 
 UE_AUTORTFM_ALWAYS_OPEN
 void FAutomationTestBase::AddTelemetryData(const FString& DataPoint, double Measurement, const FString& Context)
 {
-	FWriteScopeLock Lock(ActionCS);
+	UE::TWriteScopeLock Lock(ActionCS);
 	ExecutionInfo.TelemetryItems.Add(FAutomationTelemetryData(DataPoint, Measurement, Context));
 }
 
 UE_AUTORTFM_ALWAYS_OPEN
 void FAutomationTestBase::AddTelemetryData(const TMap <FString, double>& ValuePairs, const FString& Context)
 {
-	FWriteScopeLock Lock(ActionCS);
+	UE::TWriteScopeLock Lock(ActionCS);
 	for (const TPair<FString, double>& Item : ValuePairs)
 	{
 		ExecutionInfo.TelemetryItems.Add(FAutomationTelemetryData(Item.Key, Item.Value, Context));
@@ -1523,7 +1800,7 @@ void FAutomationTestBase::AddEvent(const FAutomationEvent& InEvent, int32 StackO
 
 	if (!IsExpectedMessage(InEvent.Message, LogType))
 	{
-		FWriteScopeLock Lock(ActionCS);
+		UE::TWriteScopeLock Lock(ActionCS);
 		ExecutionInfo.AddEvent(InEvent, StackOffset + 1, bCaptureStack);
 	}
 }
@@ -1538,7 +1815,7 @@ bool FAutomationTestBase::HasMetExpectedMessages(ELogVerbosity::Type VerbosityTy
 	bool bHasMetAllExpectedMessages = true;
 	TArray<FAutomationExpectedMessage> ExpectedMessagesArray;
 	{
-		FReadScopeLock RLock(ActionCS);
+		UE::TReadScopeLock RLock(ActionCS);
 		ExpectedMessagesArray = ExpectedMessages.Array();
 	}
 	for (FAutomationExpectedMessage& ExpectedMessage : ExpectedMessagesArray)
@@ -1553,7 +1830,7 @@ bool FAutomationTestBase::HasMetExpectedMessages(ELogVerbosity::Type VerbosityTy
 
 		if (ExpectedMessage.ExpectedNumberOfOccurrences > 0 && (ExpectedMessage.ExpectedNumberOfOccurrences != ExpectedMessage.ActualNumberOfOccurrences))
 		{
-			FWriteScopeLock WLock(ActionCS);
+			UE::TWriteScopeLock WLock(ActionCS);
 			bHasMetAllExpectedMessages = false;
 
 			ExecutionInfo.AddEvent(FAutomationEvent(EAutomationEventType::Error,
@@ -1567,7 +1844,7 @@ bool FAutomationTestBase::HasMetExpectedMessages(ELogVerbosity::Type VerbosityTy
 		}
 		else if (ExpectedMessage.ExpectedNumberOfOccurrences == 0)
 		{
-			FWriteScopeLock WLock(ActionCS);
+			UE::TWriteScopeLock WLock(ActionCS);
 			if (ExpectedMessage.ActualNumberOfOccurrences == 0)
 			{
 				bHasMetAllExpectedMessages = false;
@@ -1644,7 +1921,7 @@ void FAutomationTestBase::AddExpectedMessage(
 	int32 Occurrences,
 	bool IsRegex)
 {
-	FWriteScopeLock Lock(ActionCS);
+	UE::TWriteScopeLock Lock(ActionCS);
 	ExpectedMessages.Add(FAutomationExpectedMessage(ExpectedPatternString, ExpectedVerbosity, CompareType, Occurrences, IsRegex));
 }
 
@@ -2415,7 +2692,7 @@ bool FAutomationTestBase::IsExpectedMessage(
 	const FString& Message,
 	const ELogVerbosity::Type& Verbosity)
 {
-	FReadScopeLock Lock(ActionCS);
+	UE::TReadScopeLock Lock(ActionCS);
 	for (FAutomationExpectedMessage& ExpectedMessage : ExpectedMessages)
 	{
 		// Maintains previous behavior: Adjust so that error and fatal messages are tested against when the input verbosity is "Warning"

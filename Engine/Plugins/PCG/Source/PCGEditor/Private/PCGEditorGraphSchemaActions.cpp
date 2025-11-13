@@ -1,14 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "PCGEditorGraphSchemaActions.h"
+#include "Schema/PCGEditorGraphSchemaActions.h"
 
 #include "PCGEditorCommon.h"
 #include "PCGEditorGraph.h"
-#include "PCGEditorGraphSchema.h"
 #include "PCGEditorModule.h"
 #include "Nodes/PCGEditorGraphNode.h"
 #include "Nodes/PCGEditorGraphNodeComment.h"
 #include "Nodes/PCGEditorGraphNodeReroute.h"
+#include "Schema/PCGEditorGraphSchema.h"
 
 #include "PCGGraph.h"
 #include "PCGNode.h"
@@ -27,7 +27,24 @@
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Layout/WidgetPath.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGEditorGraphSchemaActions)
+
 #define LOCTEXT_NAMESPACE "PCGEditorGraphSchemaActions"
+
+FText FPCGEditorGraphSchemaActionBase::GetMenuDescriptionOverride() const
+{
+	return GetMenuDescription();
+}
+
+FSlateBrush const* FPCGEditorGraphSchemaActionBase::GetPaletteIcon() const
+{
+	return PaletteIcon.Get();
+}
+
+void FPCGEditorGraphSchemaActionBase::SetPaletteIcon(TSharedPtr<FSlateBrush>& InPaletteIcon)
+{
+	PaletteIcon = InPaletteIcon;
+}
 
 UEdGraphNode* FPCGEditorGraphSchemaAction_NewNativeElement::PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode)
 {
@@ -122,7 +139,8 @@ FSlateBrush const* FPCGEditorGraphSchemaAction_NewNativeElement::GetPaletteIcon(
 				checkNoEntry();
 		}
 
-		if (BaseBrush)
+		// Brush is expected to be set and have a valid resource.
+		if (BaseBrush && ensure(BaseBrush->IsSet() && BaseBrush->GetResourceName() != NAME_None))
 		{
 			PaletteIcon = MakeShared<FSlateBrush>(*BaseBrush);
 			PaletteIcon->TintColor = TintColor;
@@ -157,10 +175,25 @@ void FPCGEditorGraphSchemaAction_NewGetParameterElement::PostCreation(UPCGNode* 
 	Settings->PropertyGuid = PropertyDesc.ID;
 	Settings->PropertyName = PropertyDesc.Name;
 
-	NewNode->NodeTitle = Settings->PropertyName;
+	NewNode->SetNodeTitle(Settings->PropertyName, /*bApplySanitization=*/false);
 
 	// We need to set the settings to update the pins.
 	NewNode->SetSettingsInterface(Settings);
+}
+
+FText FPCGEditorGraphSchemaAction_NewSettingsElement::GetMenuDescriptionOverride() const
+{
+	switch (Behavior)
+	{
+		case EPCGEditorNewSettingsBehavior::ForceCopy:
+			return FText::Format(LOCTEXT("AssetMenuDescriptionCopyQualifierFormat", "{0} (copy)"), GetMenuDescription());
+		case EPCGEditorNewSettingsBehavior::ForceInstance:
+			return FText::Format(LOCTEXT("AssetMenuDescriptionInstanceQualifierFormat", "{0} (instance)"), GetMenuDescription());
+		case EPCGEditorNewSettingsBehavior::Normal:
+			break;
+	}
+
+	return Super::GetMenuDescriptionOverride();
 }
 
 UEdGraphNode* FPCGEditorGraphSchemaAction_NewSettingsElement::PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode)
@@ -205,6 +238,22 @@ UEdGraphNode* FPCGEditorGraphSchemaAction_NewSettingsElement::PerformAction(UEdG
 	}
 
 	return MakeSettingsNode(EditorGraph, FromPin, Settings, FDeprecateSlateVector2D(Location), bSelectNewNode, bCreateInstance);
+}
+
+FSlateBrush const* FPCGEditorGraphSchemaAction_NewSettingsElement::GetPaletteIcon() const
+{
+	// @todo_pcg: Enable when icons exist for these types.
+	// switch (Behavior)
+	// {
+	// 	case EPCGEditorNewSettingsBehavior::ForceCopy:
+	// 		return FAppStyle::GetBrush("");
+	// 	case EPCGEditorNewSettingsBehavior::ForceInstance:
+	// 		return FAppStyle::GetBrush("");
+	// 	case EPCGEditorNewSettingsBehavior::Normal:
+	// 		break;
+	// }
+
+	return nullptr;
 }
 
 void FPCGEditorGraphSchemaAction_NewSettingsElement::MakeSettingsNodesOrContextualMenu(const TSharedRef<class SWidget>& InPanel, const FVector2D& InScreenPosition, UEdGraph* InGraph, const TArray<FSoftObjectPath>& InSettingsPaths, const TArray<FVector2D>& InLocations, bool bInSelectNewNodes)
@@ -423,9 +472,9 @@ UEdGraphNode* FPCGEditorGraphSchemaAction_NewBlueprintElement::PerformAction(UEd
 	UPCGNode* NewPCGNode = PCGGraph->AddNodeOfType(UPCGBlueprintSettings::StaticClass(), DefaultNodeSettings);
 	UPCGBlueprintSettings* DefaultBlueprintSettings = CastChecked<UPCGBlueprintSettings>(DefaultNodeSettings);
 
-	UPCGBlueprintElement* ElementInstance = nullptr;
-	TSubclassOf<UPCGBlueprintElement> BlueprintClass = BlueprintClassPath.TryLoadClass<UPCGBlueprintElement>();
-	DefaultBlueprintSettings->SetElementType(BlueprintClass, ElementInstance);
+	UPCGBlueprintBaseElement* ElementInstance = nullptr;
+	TSubclassOf<UPCGBlueprintBaseElement> BlueprintClass = BlueprintClassPath.TryLoadClass<UPCGBlueprintBaseElement>();
+	DefaultBlueprintSettings->SetBlueprintElementType(BlueprintClass, ElementInstance);
 	DefaultBlueprintSettings->ApplyPreconfiguredSettings(PreconfiguredInfo);
 
 	NewPCGNode->UpdateAfterSettingsChangeDuringCreation();
@@ -446,6 +495,11 @@ UEdGraphNode* FPCGEditorGraphSchemaAction_NewBlueprintElement::PerformAction(UEd
 	}
 
 	return NewNode;
+}
+
+FSlateBrush const* FPCGEditorGraphSchemaAction_NewBlueprintElement::GetPaletteIcon() const
+{
+	return FAppStyle::GetBrush("Icons.Blueprint");
 }
 
 UEdGraphNode* FPCGEditorGraphSchemaAction_NewSubgraphElement::PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode)
@@ -759,7 +813,7 @@ UEdGraphNode* FPCGEditorGraphSchemaAction_NewNamedRerouteUsage::PerformAction(cl
 	NewPCGNode->UpdateAfterSettingsChangeDuringCreation();
 
 	CastChecked<UPCGNamedRerouteUsageSettings>(DefaultNodeSettings)->Declaration = Declaration;
-	NewPCGNode->NodeTitle = DeclarationNode->NodeTitle;
+	NewPCGNode->SetNodeTitle(DeclarationNode->NodeTitle, /*bApplySanitization=*/false);
 	NewPCGNode->NodeTitleColor = DeclarationNode->NodeTitleColor;
 
 	// Create edge from the declaration to the new node

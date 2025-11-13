@@ -166,7 +166,7 @@ public:
 	}
 
 	/** Returns true if data larger than 1 byte should be swapped to deal with endian mismatches. */
-	FORCEINLINE bool IsByteSwapping()
+	inline bool IsByteSwapping()
 	{
 	#if PLATFORM_LITTLE_ENDIAN
 		bool SwapBytes = ArForceByteSwapping;
@@ -201,19 +201,19 @@ public:
 	}
 
 	/** Returns the global engine serialization version used for this archive. */
-	FORCEINLINE FPackageFileVersion UEVer() const
+	UE_FORCEINLINE_HINT FPackageFileVersion UEVer() const
 	{
 		return ArUEVer;
 	}
 
 	/** Returns the licensee-specific version used for this archive, will be 0 by default. */
-	FORCEINLINE int32 LicenseeUEVer() const
+	UE_FORCEINLINE_HINT int32 LicenseeUEVer() const
 	{
 		return ArLicenseeUEVer;
 	}
 
 	/** Returns the compiled engine version used for this archive. */
-	FORCEINLINE FEngineVersionBase EngineVer() const
+	UE_FORCEINLINE_HINT FEngineVersionBase EngineVer() const
 	{
 		return ArEngineVer;
 	}
@@ -233,25 +233,25 @@ public:
 	CORE_API int32 CustomVer(const struct FGuid& Key) const;
 
 	/** Returns true if this archive is for loading data. */
-	FORCEINLINE bool IsLoading() const
+	UE_FORCEINLINE_HINT bool IsLoading() const
 	{
 		return ArIsLoading;
 	}
 
 	/** Returns true if this archive is loading from a cooked package. */
- 	FORCEINLINE bool IsLoadingFromCookedPackage() const
+ 	UE_FORCEINLINE_HINT bool IsLoadingFromCookedPackage() const
 	{
 		return ArIsLoadingFromCookedPackage;
 	}
 
 	/** Returns true if this archive is for saving data, this can also be a pre-save preparation archive. */
-	FORCEINLINE bool IsSaving() const
+	UE_FORCEINLINE_HINT bool IsSaving() const
 	{
 		return ArIsSaving;
 	}
 
 	/** Returns true if this archive is transacting, which is used to keep track of changes to objects for things like the editor undo system. */
-	FORCEINLINE bool IsTransacting() const
+	inline bool IsTransacting() const
 	{
 		if (FPlatformProperties::HasEditorOnlyData())
 		{
@@ -267,13 +267,13 @@ public:
 	 * Returns true if this archive serializes to a structured text format. 
 	 * Text format archives should use high level constructs from FStructuredArchive for delimiting data rather than manually seeking through the file.
 	 */
-	FORCEINLINE bool IsTextFormat() const
+	UE_FORCEINLINE_HINT bool IsTextFormat() const
 	{
 		return (ArIsTextFormat && WITH_TEXT_ARCHIVE_SUPPORT);
 	}
 
 	/** Returns true if this archive wants properties to be serialized in binary form instead of safer but slower tagged form. */
-	FORCEINLINE bool WantBinaryPropertySerialization() const
+	UE_FORCEINLINE_HINT bool WantBinaryPropertySerialization() const
 	{
 		return ArWantBinaryPropertySerialization;
 	}
@@ -282,13 +282,13 @@ public:
 	 * Returns true if tagged property serialization should be replaced by faster unversioned serialization.
 	 * This assumes writer and reader share the same property definitions. 
 	 */
-	FORCEINLINE bool UseUnversionedPropertySerialization() const
+	UE_FORCEINLINE_HINT bool UseUnversionedPropertySerialization() const
 	{
 		return ArUseUnversionedPropertySerialization;
 	}
 
 	/** Returns true if this archive wants to always save strings in UTF16 format even if they are ANSI characters. */
-	FORCEINLINE bool IsForcingUnicode() const
+	UE_FORCEINLINE_HINT bool IsForcingUnicode() const
 	{
 		return ArForceUnicode;
 	}
@@ -297,7 +297,7 @@ public:
 	 * Returns true if this archive is saving or loading data destined for persistent storage and should skip transient data.
 	 * This is also true for some intermediate archives for tasks like duplication that are eventually destined for persistent storage.
 	 */
-	FORCEINLINE bool IsPersistent() const
+	UE_FORCEINLINE_HINT bool IsPersistent() const
 	{
 		return ArIsPersistent;
 	}
@@ -315,7 +315,7 @@ public:
 	/**
 	 * Returns true if it is allowed to skip serialization on assets still being compiled to avoid waiting unless strictly necessary. 
 	 */
-	FORCEINLINE bool ShouldSkipCompilingAssets() const
+	UE_FORCEINLINE_HINT bool ShouldSkipCompilingAssets() const
 	{
 		return ArShouldSkipCompilingAssets;
 	}
@@ -328,7 +328,7 @@ public:
 	CORE_API void SetShouldSkipUpdateCustomVersion(bool bShouldSkip);
 
 	/** Returns true if this Archive does not update the custom version data for a given key if has already been set previously in the local custom versions container*/
-	FORCEINLINE bool ShouldSkipUpdateCustomVersion() const
+	UE_FORCEINLINE_HINT bool ShouldSkipUpdateCustomVersion() const
 	{
 		return ArShouldSkipUpdateCustomVersion;
 	}
@@ -347,48 +347,48 @@ public:
 
 	/** Returns true if this Archive is migrating remote object */
 #if UE_WITH_REMOTE_OBJECT_HANDLE
-	FORCEINLINE bool IsMigratingRemoteObjects() const
+	UE_FORCEINLINE_HINT bool IsMigratingRemoteObjects() const
 	{
 		return ArIsMigratingRemoteObjects;
 	}
 #else
-	FORCEINLINE constexpr bool IsMigratingRemoteObjects() const
+	UE_FORCEINLINE_HINT constexpr bool IsMigratingRemoteObjects() const
 	{
 		return false;
 	}
 #endif // UE_WITH_REMOTE_OBJECT_HANDLE
 
 	/** Returns true if this archive contains errors, which means that further serialization is generally not safe. */
-	FORCEINLINE bool IsError() const
+	UE_FORCEINLINE_HINT bool IsError() const
 	{
 		return ArIsError;
 	}
 
-	FORCEINLINE bool GetError() const
+	UE_FORCEINLINE_HINT bool GetError() const
 	{
 		return ArIsError;
 	}
 
 	/** Returns true if this archive contains critical errors that cannot be recovered from. */
-	FORCEINLINE bool IsCriticalError() const
+	UE_FORCEINLINE_HINT bool IsCriticalError() const
 	{
 		return ArIsCriticalError;
 	}
 
 	/** Returns true if this archive contains native or generated code. */
-	FORCEINLINE bool ContainsCode() const
+	UE_FORCEINLINE_HINT bool ContainsCode() const
 	{
 		return ArContainsCode;
 	}
 
 	/** Returns true if this archive contains a ULevel or UWorld object. */
-	FORCEINLINE bool ContainsMap() const
+	UE_FORCEINLINE_HINT bool ContainsMap() const
 	{
 		return ArContainsMap;
 	}
 
 	/** Returns true if this archive contains data required to be gathered for localization. */
-	FORCEINLINE bool RequiresLocalizationGather() const
+	inline bool RequiresLocalizationGather() const
 	{
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return ArRequiresLocalizationGather;
@@ -396,55 +396,55 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	/** Returns true if this archive should always swap bytes, ignoring endian rules. */
-	FORCEINLINE bool ForceByteSwapping() const
+	UE_FORCEINLINE_HINT bool ForceByteSwapping() const
 	{
 		return ArForceByteSwapping;
 	}
 
 	/** Returns true if this archive is currently serializing class/struct default values. */
-	FORCEINLINE bool IsSerializingDefaults() const
+	UE_FORCEINLINE_HINT bool IsSerializingDefaults() const
 	{
 		return (ArSerializingDefaults > 0) ? true : false;
 	}
 
 	/** Returns true if this archive should ignore archetype references for structs and classes. */
-	FORCEINLINE bool IsIgnoringArchetypeRef() const
+	UE_FORCEINLINE_HINT bool IsIgnoringArchetypeRef() const
 	{
 		return ArIgnoreArchetypeRef;
 	}
 
 	/** Returns true if this archive should handle delta serialization for properties. */
-	FORCEINLINE bool DoDelta() const
+	UE_FORCEINLINE_HINT bool DoDelta() const
 	{
 		return !ArNoDelta;
 	}
 
 	/** Returns true if this archive should perform delta serialization within properties (e.g. TMaps and TSets). */
-	FORCEINLINE bool DoIntraPropertyDelta() const
+	UE_FORCEINLINE_HINT bool DoIntraPropertyDelta() const
 	{
 		return !ArNoIntraPropertyDelta;
 	}
 
 	/** Returns true if this archive should ignore the Outer reference in UObject. */
-	FORCEINLINE bool IsIgnoringOuterRef() const
+	UE_FORCEINLINE_HINT bool IsIgnoringOuterRef() const
 	{
 		return ArIgnoreOuterRef;
 	}
 
 	/** Returns true if this archive should ignore the ClassGeneratedBy reference in UClass. */
-	FORCEINLINE bool IsIgnoringClassGeneratedByRef() const
+	UE_FORCEINLINE_HINT bool IsIgnoringClassGeneratedByRef() const
 	{
 		return ArIgnoreClassGeneratedByRef;
 	}
 
 	/** Returns true if this archive should ignore the Class reference in UObject. */
-	FORCEINLINE bool IsIgnoringClassRef() const
+	UE_FORCEINLINE_HINT bool IsIgnoringClassRef() const
 	{
 		return ArIgnoreClassRef;
 	}
 
 	/** Returns true if this archive sould allow lazy loading of bulk / secondary data. */
-	FORCEINLINE bool IsAllowingLazyLoading() const
+	UE_FORCEINLINE_HINT bool IsAllowingLazyLoading() const
 	{
 		return ArAllowLazyLoading;
 	}
@@ -453,43 +453,43 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * Returns true if this archive is only looking for UObject references.
 	 * This can be false for reference collectors looking for more general references.
 	 */
-	FORCEINLINE bool IsObjectReferenceCollector() const
+	UE_FORCEINLINE_HINT bool IsObjectReferenceCollector() const
 	{
 		return ArIsObjectReferenceCollector;
 	}
 
 	/** Returns true if this archive should modify/search weak object references as well as strong ones. */
-	FORCEINLINE bool IsModifyingWeakAndStrongReferences() const
+	UE_FORCEINLINE_HINT bool IsModifyingWeakAndStrongReferences() const
 	{
 		return ArIsModifyingWeakAndStrongReferences;
 	}
 
 	/** Returns true if this archive is counting memory, normally CountBytes is called to get the size. */
-	FORCEINLINE bool IsCountingMemory() const
+	UE_FORCEINLINE_HINT bool IsCountingMemory() const
 	{
 		return ArIsCountingMemory;
 	}
 
 	/** Returns this archive's property serialization modifier flags. */
-	FORCEINLINE uint32 GetPortFlags() const
+	UE_FORCEINLINE_HINT uint32 GetPortFlags() const
 	{
 		return ArPortFlags;
 	}
 
 	/** Checks to see if any of the passed in property serialization modifier flags are set. */
-	FORCEINLINE bool HasAnyPortFlags(uint32 Flags) const
+	UE_FORCEINLINE_HINT bool HasAnyPortFlags(uint32 Flags) const
 	{
 		return ((ArPortFlags & Flags) != 0);
 	}
 
 	/** Checks to see if all of the passed in property serialization modifier flags are set. */
-	FORCEINLINE bool HasAllPortFlags(uint32 Flags) const
+	UE_FORCEINLINE_HINT bool HasAllPortFlags(uint32 Flags) const
 	{
 		return ((ArPortFlags & Flags) == Flags);
 	}
 
 	/** Returns the editor-only debug serialization flags. */
-	FORCEINLINE uint32 GetDebugSerializationFlags() const
+	inline uint32 GetDebugSerializationFlags() const
 	{
 #if WITH_EDITOR
 		return ArDebugSerializationFlags;
@@ -499,13 +499,13 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	/** Returns true if this archive should ignore bulk data. */
-	FORCEINLINE bool ShouldSkipBulkData() const
+	UE_FORCEINLINE_HINT bool ShouldSkipBulkData() const
 	{
 		return ArShouldSkipBulkData;
 	}
 
 	/** Returns the maximum size of data that this archive is allowed to serialize. */
-	FORCEINLINE int64 GetMaxSerializeSize() const
+	UE_FORCEINLINE_HINT int64 GetMaxSerializeSize() const
 	{
 		return ArMaxSerializeSize;
 	}
@@ -591,6 +591,30 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	/**
+	 * Indicates when the archive is serializing an Optional object. Will only return true
+	 * when Ar.IsSaving() is also true
+	 * @see EClassFlags::CLASS_Optional
+	 *
+	 * @return true if currently saving optional data
+	 */
+	bool IsSavingOptionalObject () const
+	{
+		return ArIsSavingOptionalObject;
+	}
+
+	/**
+	 * Set whether or not this archive is current serializing an Optional object
+	 * @see EClassFlags::CLASS_Optional
+	 *
+	 * @param InFilterEditorOnly Whether to filter editor-only content.
+	 */
+	virtual void SetSavingOptionalObject(bool InSavingOptionalObject)
+	{
+		check(IsSaving());
+		ArIsSavingOptionalObject = InSavingOptionalObject;
+	}
+
+	/**
 	 * Indicates whether this archive is saving or loading game state
 	 *
 	 * @note This is intended for game-specific archives and is not true for any of the build in save methods
@@ -604,7 +628,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	/**
 	 * Whether or not this archive is serializing data being sent/received by the netcode
 	 */
-	FORCEINLINE bool IsNetArchive() const
+	UE_FORCEINLINE_HINT bool IsNetArchive() const
 	{
 		return ArIsNetArchive;
 	}
@@ -614,7 +638,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 *
 	 * @return true if the archive is used for cooking, false otherwise.
 	 */
-	FORCEINLINE bool IsCooking() const
+	UE_FORCEINLINE_HINT bool IsCooking() const
 	{
 		return SavePackageData && SavePackageData->CookContext;
 	}
@@ -661,7 +685,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return nullptr;
 	}
 
-	FORCEINLINE FArchiveCookContext* GetCookContext()
+	UE_FORCEINLINE_HINT FArchiveCookContext* GetCookContext()
 	{
 		return SavePackageData ? SavePackageData->CookContext : nullptr;
 	}
@@ -672,7 +696,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 *
 	 * @return Target platform.
 	 */
-	FORCEINLINE const ITargetPlatform* CookingTarget() const
+	UE_FORCEINLINE_HINT const ITargetPlatform* CookingTarget() const
 	{
 		return SavePackageData ? SavePackageData->TargetPlatform : nullptr;
 	}
@@ -721,7 +745,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 *
 	 * @return Pointer to the property that is currently being serialized
 	 */
-	FORCEINLINE class FProperty* GetSerializedProperty() const
+	UE_FORCEINLINE_HINT class FProperty* GetSerializedProperty() const
 	{
 		return SerializedProperty;
 	}
@@ -736,7 +760,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * Get the raw serialized property chain for this archive
 	 * @note Accessing this directly can avoid an array allocation depending on your use-case
 	 */
-	FORCEINLINE const FArchiveSerializedPropertyChain* GetSerializedPropertyChain() const
+	UE_FORCEINLINE_HINT const FArchiveSerializedPropertyChain* GetSerializedPropertyChain() const
 	{
 		return SerializedPropertyChain;
 	}
@@ -783,11 +807,11 @@ public:
 		const uint8* StartFastPathLoadBuffer;
 		const uint8* EndFastPathLoadBuffer;
 		const uint8* OriginalFastPathLoadBuffer;
-		FORCEINLINE FFastPathLoadBuffer()
+		UE_FORCEINLINE_HINT FFastPathLoadBuffer()
 		{
 			Reset();
 		}
-		FORCEINLINE void Reset()
+		inline void Reset()
 		{
 			StartFastPathLoadBuffer = nullptr;
 			EndFastPathLoadBuffer = nullptr;
@@ -901,6 +925,9 @@ public:
 
 	/** Whether editor only properties are being filtered from the archive (or has been filtered). */
 	uint8 ArIsFilterEditorOnly : 1;
+
+	/** Whether we are currently serializing optional data */
+	uint8 ArIsSavingOptionalObject : 1;
 
 	/** Whether this archive is saving/loading game state */
 	uint8 ArIsSaveGame : 1;
@@ -1115,7 +1142,7 @@ public:
 	 *
 	 * @param InObject	The value to assign to the pointer
 	 */
-	FORCEINLINE TCheckedObjPtr& operator = (T* InObject)
+	inline TCheckedObjPtr& operator = (T* InObject)
 	{
 		Object = InObject;
 
@@ -1127,7 +1154,7 @@ public:
 	 *
 	 * @return	Returns the object pointer
 	 */
-	FORCEINLINE T* operator -> () const
+	UE_FORCEINLINE_HINT T* operator -> () const
 	{
 		return Object;
 	}
@@ -1137,7 +1164,7 @@ public:
 	 *
 	 * @return	Returns a reference to the pointer
 	 */
-	FORCEINLINE T*& Get()
+	UE_FORCEINLINE_HINT T*& Get()
 	{
 		return Object;
 	}
@@ -1147,7 +1174,7 @@ public:
 	 *
 	 * @return	Whether or not the pointer is valid
 	 */
-	FORCEINLINE bool IsValid() const
+	UE_FORCEINLINE_HINT bool IsValid() const
 	{
 		return Object != nullptr;
 	}
@@ -1159,7 +1186,7 @@ public:
 	 *
 	 * @return	Whether or not there was an error
 	 */
-	FORCEINLINE bool IsError() const
+	UE_FORCEINLINE_HINT bool IsError() const
 	{
 		return bError;
 	}
@@ -1261,7 +1288,7 @@ public:
 	 * @param Value The value to serialize.
 	 * @return This instance.
 	 */
-	template<class T> FORCEINLINE FArchive& operator<<(TCheckedObjPtr<T>& Value)
+	template<class T> inline FArchive& operator<<(TCheckedObjPtr<T>& Value)
 	{
 		Value.bError = false;
 
@@ -1357,7 +1384,7 @@ public:
 	 * @param Ar The archive to serialize from or to.
 	 * @param Value The value to serialize.
 	 */
-	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, ANSICHAR& Value)
+	inline friend FArchive& operator<<(FArchive& Ar, ANSICHAR& Value)
 	{
 #if DEVIRTUALIZE_FLinkerLoad_Serialize
 		if (!Ar.FastPathLoad<sizeof(Value)>(&Value))
@@ -1374,7 +1401,7 @@ public:
 	 * @param Ar The archive to serialize from or to.
 	 * @param Value The value to serialize.
 	 */
-	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, WIDECHAR& Value)
+	inline friend FArchive& operator<<(FArchive& Ar, WIDECHAR& Value)
 	{
 #if DEVIRTUALIZE_FLinkerLoad_Serialize
 		if (!Ar.FastPathLoad<sizeof(Value)>(&Value))
@@ -1391,7 +1418,7 @@ public:
 	 * @param Ar The archive to serialize from or to.
 	 * @param Value The value to serialize.
 	 */
-	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, UTF32CHAR& Value)
+	inline friend FArchive& operator<<(FArchive& Ar, UTF32CHAR& Value)
 	{
 #if DEVIRTUALIZE_FLinkerLoad_Serialize
 		if (!Ar.FastPathLoad<sizeof(Value)>(&Value))
@@ -1408,7 +1435,7 @@ public:
 	 * @param Ar The archive to serialize from or to.
 	 * @param Value The value to serialize.
 	 */
-	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, uint8& Value)
+	inline friend FArchive& operator<<(FArchive& Ar, uint8& Value)
 	{
 #if DEVIRTUALIZE_FLinkerLoad_Serialize
 		if (!Ar.FastPathLoad<sizeof(Value)>(&Value))
@@ -1425,7 +1452,7 @@ public:
 	 * @param Ar The archive to serialize from or to.
 	 * @param Value The value to serialize.
 	 */
-	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, int8& Value)
+	inline friend FArchive& operator<<(FArchive& Ar, int8& Value)
 	{
 #if DEVIRTUALIZE_FLinkerLoad_Serialize
 		if (!Ar.FastPathLoad<sizeof(Value)>(&Value))
@@ -1442,7 +1469,7 @@ public:
 	 * @param Ar The archive to serialize from or to.
 	 * @param Value The value to serialize.
 	 */
-	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, uint16& Value)
+	inline friend FArchive& operator<<(FArchive& Ar, uint16& Value)
 	{
 #if DEVIRTUALIZE_FLinkerLoad_Serialize
 		if (!Ar.FastPathLoad<sizeof(Value)>(&Value))
@@ -1459,7 +1486,7 @@ public:
 	 * @param Ar The archive to serialize from or to.
 	 * @param Value The value to serialize.
 	 */
-	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, int16& Value)
+	inline friend FArchive& operator<<(FArchive& Ar, int16& Value)
 	{
 #if DEVIRTUALIZE_FLinkerLoad_Serialize
 		if (!Ar.FastPathLoad<sizeof(Value)>(&Value))
@@ -1476,7 +1503,7 @@ public:
 	 * @param Ar The archive to serialize from or to.
 	 * @param Value The value to serialize.
 	 */
-	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, uint32& Value)
+	inline friend FArchive& operator<<(FArchive& Ar, uint32& Value)
 	{
 #if DEVIRTUALIZE_FLinkerLoad_Serialize
 		if (!Ar.FastPathLoad<sizeof(Value)>(&Value))
@@ -1497,13 +1524,13 @@ public:
 protected:
 	CORE_API virtual void SerializeBool( bool& D );
 public:
-	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, bool& D)
+	inline friend FArchive& operator<<(FArchive& Ar, bool& D)
 	{
 		Ar.SerializeBool(D);
 		return Ar;
 	}
 #else
-	FORCEINLINE friend FArchive& operator<<( FArchive& Ar, bool& D )
+	inline friend FArchive& operator<<( FArchive& Ar, bool& D )
 	{
 		// Serialize bool as if it were UBOOL (legacy, 32 bit int).
 #if DEVIRTUALIZE_FLinkerLoad_Serialize
@@ -1550,7 +1577,7 @@ public:
 	 * @param Ar The archive to serialize from or to.
 	 * @param Value The value to serialize.
 	 */
-	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, int32& Value)
+	inline friend FArchive& operator<<(FArchive& Ar, int32& Value)
 	{
 #if DEVIRTUALIZE_FLinkerLoad_Serialize
 		if (!Ar.FastPathLoad<sizeof(Value)>(&Value))
@@ -1568,7 +1595,7 @@ public:
 	 * @param Ar The archive to serialize from or to.
 	 * @param Value The value to serialize.
 	 */
-	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, long& Value)
+	inline friend FArchive& operator<<(FArchive& Ar, long& Value)
 	{
 #if DEVIRTUALIZE_FLinkerLoad_Serialize
 		if (!Ar.FastPathLoad<sizeof(Value)>(&Value))
@@ -1586,7 +1613,7 @@ public:
 	 * @param Ar The archive to serialize from or to.
 	 * @param Value The value to serialize.
 	 */
-	FORCEINLINE friend FArchive& operator<<( FArchive& Ar, float& Value)
+	inline friend FArchive& operator<<( FArchive& Ar, float& Value)
 	{
 #if DEVIRTUALIZE_FLinkerLoad_Serialize
 		if (!Ar.FastPathLoad<sizeof(Value)>(&Value))
@@ -1604,7 +1631,7 @@ public:
 	 * @param Ar The archive to serialize from or to.
 	 * @param Value The value to serialize.
 	 */
-	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, double& Value)
+	inline friend FArchive& operator<<(FArchive& Ar, double& Value)
 	{
 #if DEVIRTUALIZE_FLinkerLoad_Serialize
 		if (!Ar.FastPathLoad<sizeof(Value)>(&Value))
@@ -1622,7 +1649,7 @@ public:
 	 * @param Ar The archive to serialize from or to.
 	 * @param Value The value to serialize.
 	 */
-	FORCEINLINE friend FArchive& operator<<(FArchive &Ar, uint64& Value)
+	inline friend FArchive& operator<<(FArchive &Ar, uint64& Value)
 	{
 #if DEVIRTUALIZE_FLinkerLoad_Serialize
 		if (!Ar.FastPathLoad<sizeof(Value)>(&Value))
@@ -1639,7 +1666,7 @@ public:
 	 * @param Ar The archive to serialize from or to.
 	 * @param Value The value to serialize.
 	 */
-	/*FORCEINLINE*/friend FArchive& operator<<(FArchive& Ar, int64& Value)
+	/*inline*/friend FArchive& operator<<(FArchive& Ar, int64& Value)
 	{
 #if DEVIRTUALIZE_FLinkerLoad_Serialize
 		if (!Ar.FastPathLoad<sizeof(Value)>(&Value))
@@ -1875,7 +1902,7 @@ public:
 	CORE_API void ByteSwap(void* V, int32 Length);
 
 	/** Serialize data of Length bytes, taking into account byte swapping if needed. */
-	FORCEINLINE FArchive& ByteOrderSerialize(void* V, int32 Length)
+	inline FArchive& ByteOrderSerialize(void* V, int32 Length)
 	{
 		if (!IsByteSwapping()) // Most likely case (hot path)
 		{
@@ -2001,6 +2028,8 @@ public:
 	using FArchiveState::SetDebugSerializationFlags;
 	using FArchiveState::IsFilterEditorOnly;
 	using FArchiveState::SetFilterEditorOnly;
+	using FArchiveState::IsSavingOptionalObject;
+	using FArchiveState::SetSavingOptionalObject;
 	using FArchiveState::IsSaveGame;
 	using FArchiveState::IsNetArchive;
 	using FArchiveState::IsCooking;
@@ -2074,7 +2103,7 @@ public:
 public:
 #if DEVIRTUALIZE_FLinkerLoad_Serialize
 	template<SIZE_T Size>
-	FORCEINLINE bool FastPathLoad(void* InDest)
+	inline bool FastPathLoad(void* InDest)
 	{
 		const uint8* RESTRICT Src = ActiveFPLB->StartFastPathLoadBuffer;
 		if (Src + Size <= ActiveFPLB->EndFastPathLoadBuffer)
@@ -2114,7 +2143,7 @@ public:
 
 #else
 	template<SIZE_T Size>
-	FORCEINLINE bool FastPathLoad(void* InDest)
+	UE_FORCEINLINE_HINT bool FastPathLoad(void* InDest)
 	{
 		return false;
 	}
@@ -2180,6 +2209,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	using FArchiveState::ArIsCountingMemory;
 	using FArchiveState::ArShouldSkipBulkData;
 	using FArchiveState::ArIsFilterEditorOnly;
+	using FArchiveState::ArIsSavingOptionalObject;
 	using FArchiveState::ArIsSaveGame;
 	using FArchiveState::ArIsNetArchive;
 	using FArchiveState::ArUseCustomPropertyList;
@@ -2360,7 +2390,7 @@ template<class T> T Arctor(FArchive& Ar)
 * @param Value The value to serialize.
 */
 template<class TEnum>
-FORCEINLINE FArchive& operator<<(FArchive& Ar, TEnumAsByte<TEnum>& Value)
+inline FArchive& operator<<(FArchive& Ar, TEnumAsByte<TEnum>& Value)
 {
 #if DEVIRTUALIZE_FLinkerLoad_Serialize
 	if (!Ar.FastPathLoad<sizeof(Value)>(&Value))
@@ -2381,7 +2411,7 @@ template <
 	typename EnumType,
 	std::enable_if_t<TIsEnumClass<EnumType>::Value, int> = 0
 >
-FORCEINLINE FArchive& operator<<(FArchive& Ar, EnumType& Value)
+UE_FORCEINLINE_HINT FArchive& operator<<(FArchive& Ar, EnumType& Value)
 {
 	return Ar << (__underlying_type(EnumType)&)Value;
 }

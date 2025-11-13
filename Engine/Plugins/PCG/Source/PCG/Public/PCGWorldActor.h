@@ -47,6 +47,7 @@ public:
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif
 	virtual void BeginDestroy() override;
+	virtual void Serialize(FArchive& Archive) override;
 	//~ End UObject Interface.
 
 	void MergeFrom(APCGWorldActor* OtherWorldActor);
@@ -57,7 +58,7 @@ public:
 
 	static inline constexpr uint32 DefaultPartitionGridSize = 25600; // 256m
 
-	/** Size of the PCG partition actor grid for non-hierarchical-generation graphs. */
+	/** Size of the PCG partition actor grid for non-hierarchical-generation graphs. Min value: 400, MaxValue: 419430400 */
 	UPROPERTY(config, EditAnywhere, Category = GenerationSettings)
 	uint32 PartitionGridSize;
 
@@ -75,10 +76,15 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = RuntimeGeneration)
 	bool bTreatEditorViewportAsGenerationSource = false;
 #endif
+	
+	/** Allows any player controller to be considered as a Runtime Generation Source. Disabling this will require registering generation sources using UPCGGenSourceComponent or IPCGGenSourceBase sub-classing. */
+	UPROPERTY(EditAnywhere, Category = RuntimeGeneration)
+	bool bTreatPlayerControllersAsGenerationSources = true;
 
 	/** Allows World Partition streaming sources to act as Runtime Generation Sources. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = RuntimeGeneration)
-	bool bEnableWorldPartitionGenerationSources = true;
+	UE_DEPRECATED(5.7, "No longer required, by default, player controllers are considered generation sources and additional UPCGGenSourceComponent can be used for more complex use cases")
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = RuntimeGeneration, meta = (EditCondition=bEnableWorldPartitionGenerationSources, EditConditionHides))
+	bool bEnableWorldPartitionGenerationSources = false;
 
 private:
 	friend class FPCGActorAndComponentMapping;

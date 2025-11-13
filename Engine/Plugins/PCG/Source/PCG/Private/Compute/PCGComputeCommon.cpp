@@ -6,34 +6,33 @@
 #include "PCGContext.h"
 #include "PCGParamData.h"
 #include "PCGSubsystem.h"
+#include "Compute/PCGComputeGraph.h"
+#include "Compute/PCGComputeKernel.h"
 #include "Compute/PCGDataBinding.h"
 #include "Compute/PCGPinPropertiesGPU.h"
 #include "Compute/Data/PCGProxyForGPUData.h"
-#include "Data/PCGPointData.h"
+#include "Compute/Data/PCGRawBufferData.h"
+#include "Compute/DataInterfaces/PCGDataCollectionDataInterface.h"
+#include "Compute/DataInterfaces/PCGLandscapeDataInterface.h"
+#include "Compute/DataInterfaces/PCGRawBufferDataInterface.h"
+#include "Compute/DataInterfaces/PCGStaticMeshDataInterface.h"
+#include "Compute/DataInterfaces/PCGTextureDataInterface.h"
+#include "Compute/DataInterfaces/PCGVirtualTextureDataInterface.h"
+#include "Compute/Packing/PCGDataCollectionPacking.h"
+#include "Data/PCGBasePointData.h"
 #include "Data/PCGTextureData.h"
+#include "Graph/PCGGPUGraphCompilationContext.h"
 #include "Editor/IPCGEditorModule.h"
 
 #include "DynamicRHI.h"
 #include "RHIStats.h"
 #include "RenderResource.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGComputeCommon)
+
 namespace PCGComputeConstants
 {
-	/** PCG data types supported in GPU node inputs. */
-	constexpr EPCGDataType AllowedInputTypes =
-		EPCGDataType::Point
-		| EPCGDataType::Param
-		| EPCGDataType::Landscape
-		| EPCGDataType::BaseTexture
-		| EPCGDataType::VirtualTexture
-		| EPCGDataType::Resource
-		| EPCGDataType::ProxyForGPU;
-
-	/** PCG data types supported in GPU node outputs. */
-	constexpr EPCGDataType AllowedOutputTypes = EPCGDataType::Point | EPCGDataType::Param | EPCGDataType::ProxyForGPU | EPCGDataType::BaseTexture;
-
-	/** PCG data types supported in GPU data collections. */
-	constexpr EPCGDataType AllowedDataCollectionTypes = EPCGDataType::Point | EPCGDataType::Param | EPCGDataType::ProxyForGPU;
+	constexpr TCHAR DataLabelTagPrefix[] = { TEXT("PCG_DATA_LABEL") };
 }
 
 namespace PCGComputeHelpers
@@ -43,57 +42,120 @@ namespace PCGComputeHelpers
 		0.5f,
 		TEXT("Maximum GPU buffer size as proportion of total available graphics memory."));
 
-	int GetElementCount(const UPCGData* InData)
+	FIntVector4 GetElementCount(const UPCGData* InData)
 	{
-		if (const UPCGPointData* PointData = Cast<UPCGPointData>(InData))
+		FIntVector4 ElementCount = FIntVector4::ZeroValue;
+
+		if (const UPCGBasePointData* PointData = Cast<UPCGBasePointData>(InData))
 		{
-			return PointData->GetPoints().Num();
+			ElementCount.X = PointData->GetNumPoints();
 		}
 		else if (const UPCGParamData* ParamData = Cast<UPCGParamData>(InData))
 		{
 			if (const UPCGMetadata* Metadata = ParamData->ConstMetadata())
 			{
-				return Metadata->GetItemCountForChild();
+				ElementCount.X = Metadata->GetItemCountForChild();
 			}
 		}
 		else if (const UPCGProxyForGPUData* Proxy = Cast<UPCGProxyForGPUData>(InData))
 		{
-			return Proxy->GetElementCount();
+			ElementCount = Proxy->GetElementCount();
 		}
-
-		return 0;
-	}
-
-	FIntPoint GetElementCount2D(const UPCGData* InData)
-	{
-		if (const UPCGBaseTextureData* TextureData = Cast<UPCGBaseTextureData>(InData))
+		else if (const UPCGBaseTextureData* TextureData = Cast<UPCGBaseTextureData>(InData))
 		{
-			return TextureData->GetTextureSize();
+			const FIntPoint TextureSize = TextureData->GetTextureSize();
+			ElementCount.X = TextureSize.X;
+			ElementCount.Y = TextureSize.Y;
+		}
+		else if (const UPCGRawBufferData* RawBufferData = Cast<UPCGRawBufferData>(InData))
+		{
+			ElementCount.X = RawBufferData->GetNumUint32s();
 		}
 
-		return FIntPoint::ZeroValue;
+		return ElementCount;
 	}
 
-	bool IsTypeAllowedAsInput(EPCGDataType Type)
+	EPCGElementDimension GetElementDimension(const UPCGData* InData)
 	{
-		return (Type | PCGComputeConstants::AllowedInputTypes) == PCGComputeConstants::AllowedInputTypes;
+		return InData ? GetElementDimension(InData->GetDataTypeId()) : EPCGElementDimension::One;
 	}
 
-	bool IsTypeAllowedAsOutput(EPCGDataType Type)
+	EPCGElementDimension GetElementDimension(const FPCGDataTypeIdentifier& InDataType)
 	{
-		return (Type | PCGComputeConstants::AllowedOutputTypes) == PCGComputeConstants::AllowedOutputTypes;
+		return !!(InDataType & EPCGDataType::BaseTexture) ? EPCGElementDimension::Two : EPCGElementDimension::One;
 	}
 
-	bool IsTypeAllowedInDataCollection(EPCGDataType Type)
+	const TArray<FPCGDataTypeIdentifier>& GetAllowedInputTypesList()
 	{
-		return (Type | PCGComputeConstants::AllowedDataCollectionTypes) == PCGComputeConstants::AllowedDataCollectionTypes;
+		static TArray<FPCGDataTypeIdentifier> AllowedTypes =
+		{
+			EPCGDataType::Point,
+			EPCGDataType::Param,
+			EPCGDataType::Landscape,
+			EPCGDataType::BaseTexture,
+			EPCGDataType::VirtualTexture,
+			EPCGDataType::StaticMeshResource,
+			EPCGDataType::ProxyForGPU,
+			FPCGDataTypeInfoRawBuffer::AsId()
+		};
+
+		return AllowedTypes;
+	}
+
+	const TArray<FPCGDataTypeIdentifier>& GetAllowedOutputTypesList()
+	{
+		static TArray<FPCGDataTypeIdentifier> AllowedTypes =
+		{
+			EPCGDataType::Point,
+			EPCGDataType::Param,
+			EPCGDataType::ProxyForGPU,
+			EPCGDataType::BaseTexture,
+			FPCGDataTypeInfoRawBuffer::AsId()
+		};
+
+		return AllowedTypes;
+	}
+
+	inline const FPCGDataTypeIdentifier& GetAllowedInputTypes()
+	{
+		static FPCGDataTypeIdentifier Result = FPCGDataTypeIdentifier::Construct(GetAllowedInputTypesList());
+		return Result;
+	}
+
+	inline const FPCGDataTypeIdentifier& GetAllowedOutputTypes()
+	{
+		static FPCGDataTypeIdentifier Result = FPCGDataTypeIdentifier::Construct(GetAllowedOutputTypesList());
+		return Result;
+	}
+
+	/** PCG data types supported in GPU data collections. */
+	inline const FPCGDataTypeIdentifier& GetAllowedDataCollectionTypes()
+	{
+		// Intentionally excludes raw buffer data which cannot be mixed with other data types like point.
+		static FPCGDataTypeIdentifier Result{ EPCGDataType::Point | EPCGDataType::Param | EPCGDataType::ProxyForGPU };
+		return Result;
+	}
+
+	bool IsTypeAllowedAsInput(const FPCGDataTypeIdentifier& Type)
+	{
+		return GetAllowedInputTypes().Intersects(Type);
+	}
+
+	bool IsTypeAllowedAsOutput(const FPCGDataTypeIdentifier& Type)
+	{
+		return GetAllowedOutputTypes().Intersects(Type);
+	}
+
+	bool IsTypeAllowedInDataCollection(const FPCGDataTypeIdentifier& Type)
+	{
+		return GetAllowedDataCollectionTypes().Intersects(Type);
 	}
 
 	bool ShouldImportAttributesFromData(const UPCGData* InData)
 	{
 		// We only read and expose attributes to compute from the following types. Other types are supported but we don't
 		// register/upload their metadata attributes automatically.
-		return InData && (InData->IsA<UPCGParamData>() || InData->IsA<UPCGPointData>());
+		return InData && (InData->IsA<UPCGParamData>() || InData->IsA<UPCGBasePointData>());
 	}
 
 #if PCG_KERNEL_LOGGING_ENABLED
@@ -161,12 +223,12 @@ namespace PCGComputeHelpers
 
 	int32 GetAttributeIdFromMetadataAttributeIndex(int32 InAttributeIndex)
 	{
-		return InAttributeIndex >= 0 ? (InAttributeIndex + PCGComputeConstants::NUM_RESERVED_ATTRS) : INDEX_NONE;
+		return InAttributeIndex >= 0 ? (InAttributeIndex + PCGDataCollectionPackingConstants::NUM_RESERVED_ATTRS) : INDEX_NONE;
 	}
 
 	int32 GetMetadataAttributeIndexFromAttributeId(int32 InAttributeId)
 	{
-		return InAttributeId >= PCGComputeConstants::NUM_RESERVED_ATTRS ? (InAttributeId - PCGComputeConstants::NUM_RESERVED_ATTRS) : INDEX_NONE;
+		return InAttributeId >= PCGDataCollectionPackingConstants::NUM_RESERVED_ATTRS ? (InAttributeId - PCGDataCollectionPackingConstants::NUM_RESERVED_ATTRS) : INDEX_NONE;
 	}
 
 	FString GetPrefixedDataLabel(const FString& InLabel)
@@ -187,6 +249,118 @@ namespace PCGComputeHelpers
 		InOutPath = FString::Printf(TEXT("/Engine/Generated/UObject%s.ush"), *InOutPath);
 		// Shader compilation result parsing will break if it finds ':' where it doesn't expect.
 		InOutPath.ReplaceCharInline(TEXT(':'), TEXT('@'));
+	}
+
+	UPCGComputeDataInterface* CreateOutputPinDataInterface(const FCreateDataInterfaceParams& InParams)
+	{
+		check(InParams.Context);
+		check(InParams.PinProperties);
+		check(InParams.ObjectOuter);
+
+		FPCGGPUCompilationContext& Context = *InParams.Context;
+		const FPCGPinProperties& PinProperties = *InParams.PinProperties;
+
+		UPCGComputeDataInterface* DataInterface = nullptr;
+
+		if (PCGComputeHelpers::IsTypeAllowedInDataCollection(PinProperties.AllowedTypes))
+		{
+			UPCGDataCollectionDataInterface* DataInterfacePCGData = Context.NewObject_AnyThread<UPCGDataCollectionDataInterface>(InParams.ObjectOuter);
+
+			// If data comes from a CPU task, upload it to the GPU.
+			ensureMsgf(!InParams.bRequiresExport || !InParams.bProducedByCPU, TEXT("Download from GPU only relevant for data produced on GPU."));
+
+			DataInterfacePCGData->SetRequiresExport(InParams.bRequiresExport);
+
+			DataInterfacePCGData->SetElementCountMultiplier(InParams.ProducerKernel ? InParams.ProducerKernel->GetElementCountMultiplier(PinProperties.Label) : 1);
+			DataInterfacePCGData->SetRequiresZeroInitialization(InParams.ProducerKernel && InParams.ProducerKernel->DoesOutputPinRequireZeroInitialization(PinProperties.Label));
+
+			DataInterface = DataInterfacePCGData;
+		}
+		else if (PinProperties.AllowedTypes == EPCGDataType::VirtualTexture)
+		{
+			DataInterface = Context.NewObject_AnyThread<UPCGVirtualTextureDataInterface>(InParams.ObjectOuter);
+		}
+		else if (PinProperties.AllowedTypes.Intersects(EPCGDataType::BaseTexture))
+		{
+			UPCGTextureDataInterface* TextureDataInterface = Context.NewObject_AnyThread<UPCGTextureDataInterface>(InParams.ObjectOuter);
+			TextureDataInterface->SetRequiresExport(InParams.bRequiresExport);
+			TextureDataInterface->SetInitializeFromDataCollection(InParams.bProducedByCPU);
+
+			DataInterface = TextureDataInterface;
+		}
+		else if (PinProperties.AllowedTypes == EPCGDataType::Landscape)
+		{
+			DataInterface = Context.NewObject_AnyThread<UPCGLandscapeDataInterface>(InParams.ObjectOuter);
+		}
+		else if (PinProperties.AllowedTypes == EPCGDataType::StaticMeshResource)
+		{
+			DataInterface = Context.NewObject_AnyThread<UPCGStaticMeshDataInterface>(InParams.ObjectOuter);
+		}
+		else if (PinProperties.AllowedTypes == FPCGDataTypeInfoRawBuffer::AsId())
+		{
+			UPCGRawBufferDataInterface* DataInterfaceRawBuffer = Context.NewObject_AnyThread<UPCGRawBufferDataInterface>(InParams.ObjectOuter);
+
+			DataInterfaceRawBuffer->SetRequiresExport(InParams.bRequiresExport);
+			DataInterfaceRawBuffer->SetRequiresZeroInitialization(InParams.ProducerKernel && InParams.ProducerKernel->DoesOutputPinRequireZeroInitialization(PinProperties.Label));
+
+			// todo_pcg: We should support SetElementCountMultiplier also.
+
+			DataInterface = DataInterfaceRawBuffer;
+		}
+		else
+		{
+			UE_LOG(LogPCG, Error, TEXT("Unsupported connected upstream pin '%s' on node '%s' with type %s. Consider adding a conversion to a supported type such as Point."),
+				*PinProperties.Label.ToString(),
+				InParams.NodeForDebug ? *InParams.NodeForDebug->GetNodeTitle(EPCGNodeTitleType::ListView).ToString() : TEXT("MISSING"),
+				*PinProperties.AllowedTypes.ToString()
+			);
+		}
+
+		return DataInterface;
+	}
+
+	static void NotifyHelper(UPCGDataBinding* InBinding, const UPCGComputeKernel* InKernel, const UPCGSettings* InSettings, const TFunction<void(FPCGContext*, const UPCGNode*)>& InLambda)
+	{
+		if (!ensure(InBinding))
+		{
+			return;
+		}
+
+		TSharedPtr<FPCGContextHandle> ContextHandle = InBinding->GetContextHandle().Pin();
+		if (FPCGContext* Context = ContextHandle ? ContextHandle->GetContext() : nullptr)
+		{
+			const UPCGNode* IndicatorNode = nullptr;
+
+			if (InKernel)
+			{
+				IndicatorNode = InBinding->GetComputeGraph() ? InBinding->GetComputeGraph()->GetKernelNode(InKernel) : nullptr;
+			}
+			else if (InSettings)
+			{
+				IndicatorNode = Cast<UPCGNode>(InSettings->GetOuter());
+			}
+
+			if (IndicatorNode)
+			{
+				InLambda(Context, IndicatorNode);
+			}
+		}
+	}
+
+	void NotifyGPUToCPUReadback(UPCGDataBinding* InBinding, const UPCGComputeKernel* InKernel, const UPCGSettings* InSettings)
+	{
+		NotifyHelper(InBinding, InKernel, InSettings, [](FPCGContext* InContext, const UPCGNode* InNode)
+		{
+			InContext->ExecutionSource->GetExecutionState().GetInspection().NotifyGPUToCPUReadback(InNode, InContext->GetStack());
+		});
+	}
+
+	void NotifyCPUToGPUUpload(UPCGDataBinding* InBinding, const UPCGComputeKernel* InKernel, const UPCGSettings* InSettings)
+	{
+		NotifyHelper(InBinding, InKernel, InSettings, [](FPCGContext* InContext, const UPCGNode* InNode)
+		{
+			InContext->ExecutionSource->GetExecutionState().GetInspection().NotifyCPUToGPUUpload(InNode, InContext->GetStack());
+		});
 	}
 #endif
 }
@@ -254,3 +428,9 @@ uint32 GetTypeHash(const FPCGPinReference& In)
 {
 	return HashCombine(/*GetTypeHash(In.TaskId),*/ PointerHash(In.Kernel), GetTypeHash(In.Label));
 }
+
+uint32 GetTypeHash(const FPCGKernelPin& In)
+{
+	return HashCombine(GetTypeHash(In.KernelIndex), GetTypeHash(In.PinLabel), GetTypeHash(In.bIsInput));
+}
+

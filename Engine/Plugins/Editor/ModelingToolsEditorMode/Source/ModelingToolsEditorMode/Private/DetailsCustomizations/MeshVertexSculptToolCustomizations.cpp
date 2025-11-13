@@ -18,6 +18,10 @@
 #include "ModelingToolsEditorModeSettings.h"
 
 #include "MeshVertexSculptTool.h"
+#include "ModelingWidgets/SculptLayersController.h"
+#include "ModelingWidgets/SMeshLayersStack.h"
+#include "Properties/MeshSculptLayerProperties.h"
+
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/SBoxPanel.h"
 #include "Sculpting/KelvinletBrushOp.h"
@@ -46,49 +50,54 @@ void FSculptBrushPropertiesDetails::CustomizeDetails(IDetailLayoutBuilder& Detai
 	check(ObjectsBeingCustomized.Num() > 0);
 	USculptBrushProperties* BrushProperties = Cast<USculptBrushProperties>(ObjectsBeingCustomized[0]);
 
-	TSharedPtr<IPropertyHandle> FlowRateHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(USculptBrushProperties, FlowRate), USculptBrushProperties::StaticClass());
-	ensure(FlowRateHandle->IsValidHandle());
-
-	TSharedPtr<IPropertyHandle> SpacingHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(USculptBrushProperties, Spacing), USculptBrushProperties::StaticClass());
-	ensure(SpacingHandle->IsValidHandle());
-	SpacingHandle->MarkHiddenByCustomization();
-
-	TSharedPtr<IPropertyHandle> FalloffHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(USculptBrushProperties, BrushFalloffAmount), USculptBrushProperties::StaticClass());
-	ensure(FalloffHandle->IsValidHandle());
-	FalloffHandle->MarkHiddenByCustomization();
-
-	TSharedPtr<SDynamicNumericEntry::FDataSource> FlowRateSource = SDynamicNumericEntry::MakeSimpleDataSource(
-		FlowRateHandle, TInterval<float>(0.0f, 1.0f), TInterval<float>(0.0f, 1.0f));
-
-	if ( BrushProperties->bShowSpacing )
+	// If we show falloff, it gets placed on the same line as flow/spacing. Otherwise, flow/spacing will get their own, uncustomized, lines
+	if (BrushProperties->bShowFalloff && (BrushProperties->bShowSpacing || BrushProperties->bShowFlowRate))
 	{
-		TSharedPtr<SDynamicNumericEntry::FDataSource> SpacingSource = SDynamicNumericEntry::MakeSimpleDataSource(
-			SpacingHandle, TInterval<float>(0.0f, 1000.0f), TInterval<float>(0.0f, 4.0f));
-
-		DetailBuilder.EditDefaultProperty(FlowRateHandle)->CustomWidget()
-			.OverrideResetToDefault(FResetToDefaultOverride::Hide())
-			.WholeRowContent()
-		[
-			MakeTwoWidgetDetailRowHBox(
-				MakeFixedWidthLabelSliderHBox(FlowRateHandle, FlowRateSource, FSculptToolsUIConstants::SculptShortLabelWidth),
-				MakeFixedWidthLabelSliderHBox(SpacingHandle, SpacingSource, FSculptToolsUIConstants::SculptShortLabelWidth)
-			)
-		];
-	}
-	else   // if bShowFalloff
-	{
+		TSharedPtr<IPropertyHandle> FalloffHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(USculptBrushProperties, BrushFalloffAmount), USculptBrushProperties::StaticClass());
+		ensure(FalloffHandle->IsValidHandle());
+		FalloffHandle->MarkHiddenByCustomization();
 		TSharedPtr<SDynamicNumericEntry::FDataSource> FalloffSource = SDynamicNumericEntry::MakeSimpleDataSource(
 			FalloffHandle, TInterval<float>(0.0f, 1.0f), TInterval<float>(0.0f, 1.0f));
 
-		DetailBuilder.EditDefaultProperty(FlowRateHandle)->CustomWidget()
-			.OverrideResetToDefault(FResetToDefaultOverride::Hide())
-			.WholeRowContent()
+		// Note: the below assumes that edit conditions are set up in such a way that spacing and flow rate are mutually exclusive,
+		//  otherwise falloff (if shown) would show up twice. However, note that bShowSpacing and bShowFlowRate are NOT mutually
+		//  exclusive. We customize each one, and then their individual visibility controls the visibility of our customized row. 
+		if (BrushProperties->bShowSpacing)
+		{
+			TSharedPtr<IPropertyHandle> SpacingHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(USculptBrushProperties, Spacing), USculptBrushProperties::StaticClass());
+			ensure(SpacingHandle->IsValidHandle());
+			
+			TSharedPtr<SDynamicNumericEntry::FDataSource> SpacingSource = SDynamicNumericEntry::MakeSimpleDataSource(
+			SpacingHandle, TInterval<float>(0.0f, 1000.0f), TInterval<float>(0.0f, 4.0f));
+
+			DetailBuilder.EditDefaultProperty(SpacingHandle)->CustomWidget()
+				.OverrideResetToDefault(FResetToDefaultOverride::Hide())
+				.WholeRowContent()
+			[
+				MakeTwoWidgetDetailRowHBox(
+					MakeFixedWidthLabelSliderHBox(FalloffHandle, FalloffSource, FSculptToolsUIConstants::SculptShortLabelWidth),
+					MakeFixedWidthLabelSliderHBox(SpacingHandle, SpacingSource, FSculptToolsUIConstants::SculptShortLabelWidth)
+				)
+			];
+		}
+		if (BrushProperties->bShowFlowRate)
+		{
+			TSharedPtr<IPropertyHandle> FlowRateHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(USculptBrushProperties, FlowRate), USculptBrushProperties::StaticClass());
+			ensure(FlowRateHandle->IsValidHandle());
+		
+			TSharedPtr<SDynamicNumericEntry::FDataSource> FlowRateSource = SDynamicNumericEntry::MakeSimpleDataSource(
+				FlowRateHandle, TInterval<float>(0.0f, 1.0f), TInterval<float>(0.0f, 1.0f));
+
+			DetailBuilder.EditDefaultProperty(FlowRateHandle)->CustomWidget()
+				.OverrideResetToDefault(FResetToDefaultOverride::Hide())
+				.WholeRowContent()
 			[
 				MakeTwoWidgetDetailRowHBox(
 					MakeFixedWidthLabelSliderHBox(FalloffHandle, FalloffSource, FSculptToolsUIConstants::SculptShortLabelWidth),
 					MakeFixedWidthLabelSliderHBox(FlowRateHandle, FlowRateSource, FSculptToolsUIConstants::SculptShortLabelWidth)
 				)
 			];
+		}
 	}
 
 	TSharedPtr<IPropertyHandle> LazynessHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(USculptBrushProperties, Lazyness), USculptBrushProperties::StaticClass());
@@ -112,6 +121,41 @@ void FSculptBrushPropertiesDetails::CustomizeDetails(IDetailLayoutBuilder& Detai
 		)
 	];
 
+}
+
+FMeshSculptLayerPropertiesDetails::FMeshSculptLayerPropertiesDetails()
+{
+	Controller = MakeShared<FSculptLayersController>();
+}
+
+TSharedRef<IDetailCustomization> FMeshSculptLayerPropertiesDetails::MakeInstance()
+{
+	return MakeShareable(new FMeshSculptLayerPropertiesDetails);
+}
+
+void FMeshSculptLayerPropertiesDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
+{
+	TArray<TWeakObjectPtr<UObject>> ObjectsBeingCustomized;
+	DetailBuilder.GetObjectsBeingCustomized(ObjectsBeingCustomized);
+	check(ObjectsBeingCustomized.Num() > 0);
+	UMeshSculptLayerProperties* SculptLayersProperties = Cast<UMeshSculptLayerProperties>(ObjectsBeingCustomized[0]);
+
+	Controller->SetProperties(SculptLayersProperties);
+
+	TSharedPtr<IPropertyHandle> ActiveLayerHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UMeshSculptLayerProperties, ActiveLayer), UMeshSculptLayerProperties::StaticClass());
+	ensure(ActiveLayerHandle->IsValidHandle());
+	
+	TSharedPtr<IPropertyHandle> LayerWeightsHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UMeshSculptLayerProperties, LayerWeights), UMeshSculptLayerProperties::StaticClass());
+	ensure(LayerWeightsHandle->IsValidHandle());
+	LayerWeightsHandle->MarkHiddenByCustomization();
+	
+	DetailBuilder
+	.EditDefaultProperty(ActiveLayerHandle)->CustomWidget()
+	.OverrideResetToDefault(FResetToDefaultOverride::Hide())
+	.WholeRowContent()
+	[
+		SNew(SMeshLayersStack, Controller)
+	];
 }
 
 template<typename BrushClass>
@@ -200,7 +244,7 @@ void FMeshSculptBrushOpPropertiesDetails<BrushClass>::BuildStrengthPressureWidge
 			.AutoWidth()
 			[
 				SNew(SImage)
-				.Image(FModelingToolsEditorModeStyle::Get()->GetBrush("BrushIcons.PressureSensitivity"))
+				.Image(FModelingToolsEditorModeStyle::Get()->GetBrush("BrushIcons.PressureSensitivity.Small"))
 			]
 		]
 	];
@@ -294,7 +338,10 @@ void FVertexBrushSculptPropertiesDetails::CustomizeDetails(IDetailLayoutBuilder&
 		.OnSelectionChanged_Lambda([this](TSharedPtr<SComboPanel::FComboPanelItem> NewSelectedItem) {
 			if ( UMeshVertexSculptTool* Tool = TargetTool.Get() )
 			{
-				TargetTool.Get()->SetActiveBrushType(NewSelectedItem->Identifier);
+				if (Tool->CanUpdateBrushType())
+				{
+					Tool->SetActiveBrushType(NewSelectedItem->Identifier);
+				}
 			}
 		})
 		.FlyoutHeaderText(LOCTEXT("BrushesHeader", "Brush Types"))

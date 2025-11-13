@@ -6,6 +6,8 @@
 #include "TedsSettingsLog.h"
 #include "TedsSettingsManager.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(TedsSettingsEditorSubsystem)
+
 namespace UE::Editor::Settings::Private
 {
 	static TAutoConsoleVariable<bool> CVarTedsSettingsEnable(
@@ -29,6 +31,11 @@ const bool UTedsSettingsEditorSubsystem::IsEnabled() const
 UTedsSettingsEditorSubsystem::FOnEnabledChanged& UTedsSettingsEditorSubsystem::OnEnabledChanged()
 {
 	return EnabledChangedDelegate;
+}
+
+UE::Editor::DataStorage::RowHandle UTedsSettingsEditorSubsystem::FindSettingsSection(const FName& ContainerName, const FName& CategoryName, const FName& SectionName)
+{
+	return SettingsManager->FindSettingsSection(ContainerName, CategoryName, SectionName);
 }
 
 UE::Editor::DataStorage::RowHandle UTedsSettingsEditorSubsystem::FindOrAddSettingsSection(const FName& ContainerName, const FName& CategoryName, const FName& SectionName)

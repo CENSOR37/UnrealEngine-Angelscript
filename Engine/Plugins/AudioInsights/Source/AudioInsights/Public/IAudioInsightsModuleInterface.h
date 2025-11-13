@@ -2,6 +2,7 @@
 #pragma once
 
 #include "AudioDefines.h"
+#include "Cache/AudioInsightsCacheManager.h"
 #include "Modules/ModuleInterface.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/NameTypes.h"
@@ -14,7 +15,7 @@ namespace UE::Audio::Insights
 	class FTraceProviderBase;
 } // namespace UE::Audio::Insights
 
-class AUDIOINSIGHTS_API IAudioInsightsModuleInterface : public IModuleInterface
+class IAudioInsightsModuleInterface : public IModuleInterface
 {
 public:
 	virtual void RegisterDashboardViewFactory(TSharedRef<UE::Audio::Insights::IDashboardViewFactory> InDashboardFactory) = 0;
@@ -23,4 +24,8 @@ public:
 	virtual ::Audio::FDeviceId GetDeviceId() const = 0;
 
 	virtual IAudioInsightsTraceModule& GetTraceModule() = 0;
+
+#if WITH_EDITOR
+	virtual UE::Audio::Insights::FAudioInsightsCacheManager& GetCacheManager() = 0;
+#endif // WITH_EDITOR
 };

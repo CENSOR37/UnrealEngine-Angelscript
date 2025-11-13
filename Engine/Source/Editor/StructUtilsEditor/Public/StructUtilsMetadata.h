@@ -42,16 +42,42 @@ namespace UE::StructUtils::Metadata
 	/// [Property Metadata] CategoryName: The name of the category (grouping of properties).
 	extern STRUCTUTILSEDITOR_API const FLazyName CategoryName;
 
+
+	/// Property metadata specifiers for FInstancedStruct/TInstancedStruct
+	/// [PropertyMetadata] BaseStruct: Type name of the base class for the instanced struct
+	extern STRUCTUTILSEDITOR_API const FLazyName BaseStructName;
+
+	/// [PropertyMetadata] BaseStructFunction: Name of a UFunction with signature UScriptStruct*(UE::StructUtils::FInstancedStructBaseStructQueryParams). Returns the type of the base struct for the instanced struct.
+	/// (cf. InstancedStructBaseStructQueryParams.h for an example of function.)
+	/// @note When return value is invalid, BaseStruct will be used if any.
+	extern STRUCTUTILSEDITOR_API const FLazyName BaseStructFunctionName;
+
+	/// [PropertyMetadata] StructTypeConst: Determine whether the type of the instanced struct can be changed
+	extern STRUCTUTILSEDITOR_API const FLazyName StructTypeConstName;
+
 	/** If organizing by category is enabled for this property. */
-	extern STRUCTUTILSEDITOR_API bool AreCategoriesEnabled(const FPropertyBagPropertyDesc& OutDesc);
+	STRUCTUTILSEDITOR_API bool AreCategoriesEnabled(const FPropertyBagPropertyDesc& Desc);
 	/** Enable category organization for this property. */
-	extern STRUCTUTILSEDITOR_API void EnableCategories(FPropertyBagPropertyDesc& OutDesc);
+	STRUCTUTILSEDITOR_API void EnableCategories(FPropertyBagPropertyDesc& OutDesc);
 	/** Disable category organization for this property. */
-	extern STRUCTUTILSEDITOR_API void DisableCategories(FPropertyBagPropertyDesc& OutDesc);
+	STRUCTUTILSEDITOR_API void DisableCategories(FPropertyBagPropertyDesc& OutDesc);
 	/** Set the category for this property. */
-	extern STRUCTUTILSEDITOR_API void SetCategory(FPropertyBagPropertyDesc& OutDesc, const FString& InGroupLabel, bool bAutoEnableCategories = true);
+	STRUCTUTILSEDITOR_API void SetCategory(FPropertyBagPropertyDesc& OutDesc, const FString& InGroupLabel, bool bAutoEnableCategories = true);
 	/** Remove the category for this property. */
-	extern STRUCTUTILSEDITOR_API void RemoveCategory(FPropertyBagPropertyDesc& OutDesc, bool bAutoDisableCategories = true);
+	STRUCTUTILSEDITOR_API void RemoveCategory(FPropertyBagPropertyDesc& OutDesc, bool bAutoDisableCategories = true);
 	/** Get the category for this property. */
-	extern STRUCTUTILSEDITOR_API FString GetCategory(const FPropertyBagPropertyDesc& InDesc);
+	STRUCTUTILSEDITOR_API FString GetCategory(const FPropertyBagPropertyDesc& InDesc);
+
+	namespace Specifiers
+	{
+		extern STRUCTUTILSEDITOR_API const FLazyName ToolTipName;
+		extern STRUCTUTILSEDITOR_API const FLazyName ClampMinName;
+		extern STRUCTUTILSEDITOR_API const FLazyName ClampMaxName;
+		extern STRUCTUTILSEDITOR_API const FLazyName UIMinName;
+		extern STRUCTUTILSEDITOR_API const FLazyName UIMaxName;
+		extern STRUCTUTILSEDITOR_API const FLazyName UnitsName;
+
+		STRUCTUTILSEDITOR_API bool SupportsClamping(const FPropertyBagPropertyDesc& InDesc);
+		STRUCTUTILSEDITOR_API bool SupportsSettingUnits(const FPropertyBagPropertyDesc& InDesc);
+	}
 }

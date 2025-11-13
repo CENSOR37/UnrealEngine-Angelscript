@@ -20,6 +20,14 @@ FStateTreeMoveToTask::FStateTreeMoveToTask()
 	bShouldCopyBoundPropertiesOnExitState = false;
 }
 
+bool FStateTreeMoveToTask::Link(FStateTreeLinker& Linker)
+{
+	bShouldCallTick = bSavedShouldCallTick;
+	bShouldCopyBoundPropertiesOnTick = bSavedShouldCallTick;
+
+	return Super::Link(Linker);
+}
+
 EStateTreeRunStatus FStateTreeMoveToTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
 {
 	FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
@@ -75,7 +83,7 @@ void FStateTreeMoveToTask::ExitState(FStateTreeExecutionContext& Context, const 
 UAITask_MoveTo* FStateTreeMoveToTask::PrepareMoveToTask(FStateTreeExecutionContext& Context, AAIController& Controller, UAITask_MoveTo* ExistingTask, FAIMoveRequest& MoveRequest) const
 {
 	FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
-	UAITask_MoveTo* MoveTask = ExistingTask ? ExistingTask : UAITask::NewAITask<UAITask_MoveTo>(Controller, *InstanceData.TaskOwner);
+	UAITask_MoveTo* MoveTask = ExistingTask ? ExistingTask : UAITask::NewAITask<UAITask_MoveTo>(Controller, *InstanceData.TaskOwner, EAITaskPriority::High);
 	if (MoveTask)
 	{
 		MoveTask->SetUp(&Controller, MoveRequest);
@@ -167,8 +175,8 @@ EDataValidationResult FStateTreeMoveToTask::Compile(UE::StateTree::ICompileNodeC
 		{
 			if (!InstanceData.TargetActor && !Context.HasBindingForProperty(FName(TEXT("TargetActor"))))
 			{
-				bShouldCallTick = true;
-				bShouldCopyBoundPropertiesOnTick = true;
+				// Flags on the base task are not saved. They will be set in Link().
+				bSavedShouldCallTick = true;
 			}
 		}
 	}

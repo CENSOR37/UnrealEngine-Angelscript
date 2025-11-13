@@ -12,13 +12,13 @@ struct  FAnimDetailsRotation
 {
 	GENERATED_BODY()
 
-	UPROPERTY(EditAnywhere, Interp, Category = "Rotation", meta = (Delta = "0.5", SliderExponent = "1", LinearDeltaSensitivity = "1"))
+	UPROPERTY(EditAnywhere, Interp, Category = "Rotation")
 	double RX = 0.0;
 
-	UPROPERTY(EditAnywhere, Interp, Category = "Rotation", meta = (Delta = "0.5", SliderExponent = "1", LinearDeltaSensitivity = "1"))
+	UPROPERTY(EditAnywhere, Interp, Category = "Rotation")
 	double RY = 0.0;
 
-	UPROPERTY(EditAnywhere, Interp, Category = "Rotation", meta = (Delta = "0.5", SliderExponent = "1", LinearDeltaSensitivity = "1"))
+	UPROPERTY(EditAnywhere, Interp, Category = "Rotation")
 	double RZ = 0.0;
 
 	FAnimDetailsRotation() = default;
@@ -43,11 +43,14 @@ public:
 	virtual FName GetCategoryName() const override;
 	virtual TArray<FName> GetPropertyNames() const override;
 	virtual void GetLocalizedPropertyName(const FName& InPropertyName, FText& OutPropertyDisplayName, TOptional<FText>& OutOptionalStructDisplayName) const override;
+	virtual TSet<ERigControlType> GetSupportedControlTypes() const override;
 	virtual bool PropertyIsOnProxy(const FProperty* Property, const FProperty* MemberProperty) override;
-	virtual void UpdateProxyValues() override;
+	virtual void AdoptValues(const ERigControlValueType RigControlValueType = ERigControlValueType::Current) override;
+	virtual void ResetPropertyToDefault(const FName& PropertyName) override;
+	virtual bool HasDefaultValue(const FName& PropertyName) const override;
 	virtual EControlRigContextChannelToKey GetChannelToKeyFromPropertyName(const FName& InPropertyName) const override;
 	virtual EControlRigContextChannelToKey GetChannelToKeyFromChannelName(const FString& InChannelName) const override;
-	virtual void SetControlRigElementValueFromCurrent(UControlRig* ControlRig, FRigControlElement* ControlElement, const FRigControlModifiedContext& Context) override;
+	virtual void SetControlRigElementValueFromCurrent(const FRigControlModifiedContext& Context) override;
 	//~ End UAnimDetailsProxyBase interface
 
 	UPROPERTY(EditAnywhere, Interp, Category = Rotation)

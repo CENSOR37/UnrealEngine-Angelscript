@@ -27,6 +27,7 @@
 #include "ProfilingDebugging/MetadataTrace.h"
 #include "Containers/Set.h"
 #include "Internationalization/Text.h"
+#include "Internationalization/TextChar.h"
 #include "Internationalization/Internationalization.h"
 #include "Misc/OutputDeviceRedirector.h"
 #include "HAL/FileManager.h"
@@ -252,8 +253,9 @@ static constexpr uint32 FNameEntryIdMask = (1 << FNameEntryIdBits ) - 1;
 struct FDefaultNameStore
 {
 	// Decides if entry header + Name data fits in OutSize. Called inside allocator and shard lock.
+	// Implementatations should not consider alignment of FNameEntry, that's the responsibility of the caller
 	//
-	// @return Total entry aligned size if Name fits, 0 otherwise
+	// @return Entry size desired by this name store if Name fits, 0 otherwise. Allocator will align up if necessary.
 	static uint32 TryPlace(uint8* OutEntry, uint32 OutSize, FNameStringView Name)
 	{
 		uint32 Bytes = GetDefaultSize(Name.Len, Name.bIsWide);
@@ -296,7 +298,7 @@ private:
 	{
 		uint32 HeaderSize = FNameEntry::GetDataOffset();
 		uint32 FooterSize =  Len * (bIsWide ? sizeof(WIDECHAR) : sizeof(ANSICHAR));
-		return Align(HeaderSize + FooterSize, alignof(FNameEntry));
+		return HeaderSize + FooterSize;
 	}
 };
 
@@ -454,10 +456,8 @@ private:
 		if (!Buffer)
 		{
 			LLM_SCOPE(ELLMTag::FName);
-#if LLM_ALLOW_ASSETS_TAGS
 			LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 			LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 			UE_TRACE_METADATA_CLEAR_SCOPE();
 			constexpr uint32 BufferSizeBytes = NumWords * sizeof(WordType);
 			Buffer = (WordType*) FMemory::MallocZeroed(BufferSizeBytes, alignof(WordType));
@@ -582,16 +582,18 @@ public:
 		}
 	}
  
-	// @param Bytes is aligned and fits within current block
+	// @param Bytes fits within current block
 	inline FNameEntryHandle Allocate(uint32 Bytes)
 	{
-		checkSlow(Bytes % Stride == 0);
 		checkSlow(CurrentByteCursor % Stride == 0);
 		checkSlow(CurrentByteCursor + Bytes <= BlockSizeBytes);
  
 		// Use current cursor position for this allocation and increment cursor for next allocation
 		uint32 ByteOffset = CurrentByteCursor;
-		CurrentByteCursor += Bytes;
+		// Align up so byte offset can be encoded in FNameEntryId and store waste 
+		uint32 Step = Align(Bytes, alignof(FNameEntry));
+		Waste += Step - Bytes;
+		CurrentByteCursor += Step;
 		return FNameEntryHandle(CurrentBlock, ByteOffset / Stride);
 	}
  
@@ -618,7 +620,7 @@ public:
 	{
 		ScopeLock _(Lock);
  
-		uint32 Bytes = FNameStore::TryPlace(Blocks[CurrentBlock] + CurrentByteCursor, BlockSizeBytes - CurrentByteCursor, Name);
+		uint32 Bytes = BlockSizeBytes < CurrentByteCursor ? 0 : FNameStore::TryPlace(Blocks[CurrentBlock] + CurrentByteCursor, BlockSizeBytes - CurrentByteCursor, Name);
  
 		// Allocate a new block if current one is exhausted. We don't worry about a little bit
 		// of waste at the end given the relative size of block to average and max allocation.
@@ -694,6 +696,11 @@ public:
 	uint32 NumBlocks() const
 	{
 		return CurrentBlock + 1;
+	}
+
+	int64 GetWaste() const 
+	{
+		return Waste;
 	}
 
 	uint8** GetBlocksForDebugVisualizer() { return (uint8**)Blocks; }
@@ -772,10 +779,8 @@ private:
 	uint8* AllocBlock()
 	{
 		LLM_SCOPE(ELLMTag::FName);
-#if LLM_ALLOW_ASSETS_TAGS
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 		UE_TRACE_METADATA_CLEAR_SCOPE();
 
 #if USE_FNAME_MMAP
@@ -852,6 +857,11 @@ private:
 		}
 #endif
 
+		if (CurrentByteCursor < BlockSizeBytes)
+		{
+			Waste += (BlockSizeBytes - CurrentByteCursor);
+		}
+
 		++CurrentBlock;
 		CurrentByteCursor = 0;
 
@@ -875,6 +885,7 @@ private:
 	TSAN_ATOMIC(uint32) CurrentBlock = 0;
 	uint32 CurrentByteCursor = 0;
 	TSAN_ATOMIC(uint8*) Blocks[FNameMaxBlocks] = {};
+	TSAN_ATOMIC(int64) Waste = 0; 
 #if USE_FNAME_MMAP
 	TArray<uint8*> MmappedAddresses;
 	int32 MmapFile = -1;
@@ -895,8 +906,12 @@ constexpr uint32 FNamePoolShardBits = 10;
 constexpr uint32 FNamePoolShardBits = 8;
 #endif
 
+#if !defined(UE_FNAME_POOL_INITIAL_SLOT_BITS)
+#define UE_FNAME_POOL_INITIAL_SLOT_BITS 8
+#endif
+
 constexpr uint32 FNamePoolShards = 1 << FNamePoolShardBits;
-constexpr uint32 FNamePoolInitialSlotBits = 8;
+constexpr uint32 FNamePoolInitialSlotBits = UE_FNAME_POOL_INITIAL_SLOT_BITS;
 constexpr uint32 FNamePoolInitialSlotsPerShard = 1 << FNamePoolInitialSlotBits;
 
 /** Hashes name into 64 bits that determines shard and slot index.
@@ -1179,10 +1194,8 @@ public:
 	void Initialize(FNameEntryAllocator& InEntries)
 	{
 		LLM_SCOPE(ELLMTag::FName);
-#if LLM_ALLOW_ASSETS_TAGS
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 		UE_TRACE_METADATA_CLEAR_SCOPE();
 		Entries = &InEntries;
 
@@ -1586,10 +1599,8 @@ private:
 	void Grow(const uint32 NewCapacity)
 	{
 		LLM_SCOPE(ELLMTag::FName);
-#if LLM_ALLOW_ASSETS_TAGS
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 		UE_TRACE_METADATA_CLEAR_SCOPE();
 		TArrayView<FNameSlot> OldSlots(Slots, Capacity());
 		const uint32 OldUsedSlots = UsedSlots;
@@ -2137,7 +2148,14 @@ void FNamePool::RetraceAll() const
 
 void FNamePool::LogStats(FOutputDevice& Ar) const
 {
-	Ar.Logf(TEXT("%i FNames using in %ikB + %ikB"), NumEntries(), sizeof(FNamePool) / 1024, Entries.NumBlocks() * FNameEntryAllocator::BlockSizeBytes / 1024);
+	Ar.Logf(TEXT("%i FNames using in %iKB static memory, %.2fMB / %.2fMB in block storage, %.2fMB in lookup"), 
+		NumEntries(), 
+		sizeof(FNamePool) / 1024, 
+		Entries.NumBlocks() * (int64)FNameEntryAllocator::BlockSizeBytes / 1024.0 / 1024.0,
+		FNameMaxBlocks * (int64)FNameEntryAllocator::BlockSizeBytes / 1024.0 / 1024.0,
+		NumSlots() * sizeof(FNameSlot) / 1024.0 / 1024.0
+	);
+	Ar.Logf(TEXT("%.2fMB of waste from aligning entries"), Entries.GetWaste() / 1024.0 / 1024.0);
 	Ar.Logf(TEXT("%d ansi FNames"), NumAnsiEntries());
 	Ar.Logf(TEXT("%d wide FNames"), NumWideEntries());
 #if UE_FNAME_OUTLINE_NUMBER
@@ -2577,7 +2595,7 @@ int32 FNameEntry::GetSizeInBytes() const
 	else
 #endif
 	{
-		return FNameStore::GetSize(*this);
+		return Align(FNameStore::GetSize(*this), alignof(FNameEntry));
 	}
 }
 
@@ -2626,18 +2644,18 @@ void FName::Reserve(uint32 NumBytes, uint32 NumNames)
 	GetNamePoolPostInit().Reserve(NumBytes, NumNames);
 }
 
-int32 FName::GetNameEntryMemorySize()
+int64 FName::GetNameEntryMemorySize()
 {
-	return GetNamePool().NumBlocks() * FNameEntryAllocator::BlockSizeBytes;
+	return GetNamePool().NumBlocks() * (int64)FNameEntryAllocator::BlockSizeBytes;
 }
 
-int32 FName::GetNameEntryMemoryEstimatedAvailable()
+int64 FName::GetNameEntryMemoryEstimatedAvailable()
 {
 	FNamePool& Pool = GetNamePool();
-	return (FNameMaxBlocks - Pool.NumBlocks()) * FNameEntryAllocator::BlockSizeBytes;
+	return (FNameMaxBlocks - Pool.NumBlocks()) * (int64)FNameEntryAllocator::BlockSizeBytes;
 }
 
-int32 FName::GetNameTableMemorySize()
+int64 FName::GetNameTableMemorySize()
 {
 	return GetNameEntryMemorySize() + sizeof(FNamePool) + GetNamePool().NumSlots() * sizeof(FNameSlot);
 }
@@ -2979,19 +2997,6 @@ static FWideStringViewWithWidth MakeUnconvertedView(const WIDECHAR* Str)
 	return View;
 }
 
-// @pre Str contains only digits and the number is smaller than int64 max
-template<typename CharType>
-static constexpr int64 Atoi64(const CharType* Str, int32 Len)
-{
-    int64 N = 0;
-    for (int32 Idx = 0; Idx < Len; ++Idx)
-    {
-        N = 10 * N + Str[Idx] - '0';
-    }
-
-    return N;
-}
-
 /** Templated implementations of non-templated member functions, helps keep header clean */
 struct FNameHelper
 {
@@ -3003,7 +3008,7 @@ struct FNameHelper
 			return FName();
 		}
 		
-		uint32 InternalNumber = ParseNumber(View.Str, /* may be shortened */ View.Len);
+		uint32 InternalNumber = UE::Core::Private::ParseNumberFromName(View.Str, /* may be shortened */ View.Len);
 		return MakeWithNumber(View, FindType, InternalNumber);
 	}
 
@@ -3133,7 +3138,7 @@ struct FNameHelper
 		// "_[num]" is considered "None" to keep semantics of old FName implementation
 		if (Name.IsNone() & (Str[0] == '_'))
 		{
-			ParseNumber(Str, /* in-out */ Len);
+			UE::Core::Private::ParseNumberFromName(Str, /* in-out */ Len);
 			return Len == 0;
 		}
 
@@ -3149,7 +3154,7 @@ struct FNameHelper
 
 		// Check _[number] suffix first and shorten Len if it matches
 		if (Number != NAME_NO_NUMBER_INTERNAL && 
-			Number != ParseNumber(Str, /* in-out */ Len)) 
+			Number != UE::Core::Private::ParseNumberFromName(Str, /* in-out */ Len)) 
 		{
 			return false;
 		}
@@ -3163,37 +3168,6 @@ struct FNameHelper
 		return Entry->IsWide()
 			? !FPlatformString::Strnicmp(Str, Entry->GetUnterminatedName(Temp.WideName), Len)
 			: !FPlatformString::Strnicmp(Str, Entry->GetUnterminatedName(Temp.AnsiName), Len);
-	}
-
-	template<typename CharType>
-	static uint32 ParseNumber(const CharType* Name, int32& InOutLen)
-	{
-		const int32 Len = InOutLen;
-		int32 Digits = 0;
-		for (const CharType* It = Name + Len - 1; It >= Name && *It >= '0' && *It <= '9'; --It)
-		{
-			++Digits;
-		}
-
-		const CharType* FirstDigit = Name + Len - Digits;
-		static constexpr int32 MaxDigitsInt32 = 10;
-		if (Digits && Digits < Len && *(FirstDigit - 1) == '_' && Digits <= MaxDigitsInt32)
-		{
-			// check for the case where there are multiple digits after the _ and the first one
-			// is a 0 ("Rocket_04"). Can't split this case. (So, we check if the first char
-			// is not 0 or the length of the number is 1 (since ROcket_0 is valid)
-			if (Digits == 1 || *FirstDigit != '0')
-			{
-				int64 Number = Atoi64(Name + Len - Digits, Digits);
-				if (Number < MAX_int32)
-				{
-					InOutLen -= 1 + Digits;
-					return static_cast<uint32>(NAME_EXTERNAL_TO_INTERNAL(Number));
-				}
-			}
-		}
-
-		return NAME_NO_NUMBER_INTERNAL;
 	}
 
 	// Internal helpers for Make* functions
@@ -3407,6 +3381,18 @@ const FNameEntry* FName::ResolveEntryRecursive(FNameEntryId LookupId)
 	}
 }
 
+
+FName::FName(const WIDECHAR* Name)
+	: FName(FNameHelper::MakeDetectNumber(MakeUnconvertedView(Name), FNAME_Add))
+{}
+
+FName::FName(const ANSICHAR* Name)
+	: FName(FNameHelper::MakeDetectNumber(MakeUnconvertedView(Name), FNAME_Add))
+{}
+
+FName::FName(const UTF8CHAR* Name)
+	: FName(FNameHelper::MakeDetectNumber(MakeUnconvertedView(Name), FNAME_Add))
+{}
 
 FName::FName(const WIDECHAR* Name, EFindName FindType)
 	: FName(FNameHelper::MakeDetectNumber(MakeUnconvertedView(Name), FindType))
@@ -3951,7 +3937,7 @@ bool FName::IsValidXName(const FStringView& InName, const FString& InInvalidChar
 				
 				for (TCHAR ch : MatchedInvalidChars)
 				{
-					if (FText::IsWhitespace(ch))
+					if (FTextChar::IsWhitespace(ch))
 					{
 						InvalidCharacters.Appendf(TEXT(" U+%04X"), ch);
 						continue;
@@ -3988,7 +3974,7 @@ FString FName::SanitizeWhitespace(const FString& FNameString)
 
 	for (const TCHAR CurrentChar : FNameString)
 	{
-		if (!FText::IsWhitespace(CurrentChar) || (CurrentChar == ' ' || CurrentChar =='\t'))
+		if (!FTextChar::IsWhitespace(CurrentChar) || (CurrentChar == ' ' || CurrentChar =='\t'))
 		{
 			ReturnStr.AppendChar(CurrentChar);
 		}	
@@ -4300,7 +4286,8 @@ void FName::AutoTest()
 	CheckLazyName("Hej");
 	CheckLazyName("hej");
 	CheckLazyName("HEJ");
-	CheckLazyName(TEXT("Hej"));
+	CheckLazyName(UTF8TEXT("Hej"));
+	CheckLazyName(WIDETEXT("Hej"));
 	CheckLazyName("Hej_0");
 	CheckLazyName("Hej_00");
 	CheckLazyName("Hej_1");
@@ -4314,6 +4301,13 @@ void FName::AutoTest()
 	CheckLazyName("none");
 	CheckLazyName("None_0");
 	CheckLazyName("None_1");
+
+	check(FLazyName("Hej") == FLazyName(UTF8TEXT("Hej")));
+	check(FLazyName("Hej") == FLazyName(WIDETEXT("Hej")));
+	check(FLazyName(UTF8TEXT("Hej")) == FLazyName("Hej"));
+	check(FLazyName(UTF8TEXT("Hej")) == FLazyName(WIDETEXT("Hej")));
+	check(FLazyName(WIDETEXT("Hej")) == FLazyName("Hej"));
+	check(FLazyName(WIDETEXT("Hej")) == FLazyName(UTF8TEXT("Hej")));
 
 	TestNameBatch();
 
@@ -4464,7 +4458,7 @@ void FNameEntry::DebugDump(FOutputDevice& Out) const
 	{
 		TCHAR Buffer[NAME_SIZE];
 		GetName(Buffer);
-		Out.Logf(Buffer);
+		Out.Log(Buffer);
 	}
 }
 
@@ -4509,7 +4503,7 @@ FName FLazyName::Resolve() const
 
 	if (Copy.IsName())
 	{
-		FNameEntryId ComparisonId = Copy.GetComparisionId();
+		FNameEntryId ComparisonId = Copy.GetComparisonId();
 		FNameEntryId DisplayId = Copy.GetDisplayId();
 #if UE_FNAME_OUTLINE_NUMBER
 		return FNameHelper::MakeWithNumber(FNameEntryIds{ ComparisonId, DisplayId }, FNAME_Add, Number);
@@ -4519,12 +4513,26 @@ FName FLazyName::Resolve() const
 	}
 
 	// Resolve to FName but throw away the number part
-	FName FullName = bLiteralIsWide ? FName(Copy.AsWideLiteral()) : FName(Copy.AsAnsiLiteral());
+	FName FullName;
+	switch (LiteralType)
+	{
+	case ELiteralType::AnsiLiteral:
+		FullName = FName(Copy.AnsiLiteral);
+		break;
+	case ELiteralType::Utf8Literal:
+		FullName = FName(Copy.Utf8Literal);
+		break;
+	case ELiteralType::WideLiteral:
+		FullName = FName(Copy.WideLiteral);
+		break;
+	default: checkNoEntry();
+		break;
+	}
 	FNameEntryId ComparisonId = FullName.GetComparisonIndex();
 	FNameEntryId DisplayId = FullName.GetDisplayIndex();
 
 	// Deliberately unsynchronized write of word-sized int, ok if multiple threads resolve same lazy name
-	Either = FLiteralOrName(ComparisonId, DisplayId);
+	Either.PackedName = FLiteralOrName::PackName(ComparisonId, DisplayId);
 
 #if UE_FNAME_OUTLINE_NUMBER
 	return FNameHelper::MakeWithNumber(FNameEntryIds{ ComparisonId, DisplayId}, FNAME_Add, Number);
@@ -4543,40 +4551,59 @@ CORE_API FUtf8String FLazyName::ToUtf8String() const
 	return Resolve().ToUtf8String();
 }
 
-uint32 FLazyName::ParseNumber(const ANSICHAR* Str, int32 Len)
+template <typename CharType>
+uint32 FLazyName::CallParseNumber(const CharType* Literal, int32 Len)
 {
-	return FNameHelper::ParseNumber(Str, Len);
+	return UE::Core::Private::ParseNumberFromName(Literal, Len);
 }
 
-uint32 FLazyName::ParseNumber(const WIDECHAR* Str, int32 Len)
-{
-	return FNameHelper::ParseNumber(Str, Len);
-}
+template CORE_API uint32 FLazyName::CallParseNumber(const ANSICHAR* Literal, int32 Len);
+template CORE_API uint32 FLazyName::CallParseNumber(const UTF8CHAR* Literal, int32 Len);
+template CORE_API uint32 FLazyName::CallParseNumber(const WIDECHAR* Literal, int32 Len);
 
-bool operator==(const FLazyName& A, const FLazyName& B)
+bool FLazyName::UEOpEquals(const FLazyName& Rhs) const
 {
+	// Copy these because a concurrent Resolve() can modify them during this function.
+	FLiteralOrName LhsEither = Either;
+	FLiteralOrName RhsEither = Rhs.Either;
+
 	// If we have started creating FNames we might as well resolve and cache both lazy names
-	if (A.Either.IsName() || B.Either.IsName())
+	if (LhsEither.IsName() || RhsEither.IsName())
 	{
-		return A.Resolve() == B.Resolve();
+		return Resolve() == Rhs.Resolve();
 	}
 
 	// Literal pointer comparison, can ignore width
-	if (A.Either.AsAnsiLiteral() == B.Either.AsAnsiLiteral())
+	if (LhsEither.AnsiLiteral == RhsEither.AnsiLiteral)
 	{
 		return true;
 	}
 
-	if (A.bLiteralIsWide)
+	ELiteralType LhsType = LiteralType;
+	ELiteralType RhsType = Rhs.LiteralType;
+
+	// Always compare with LhsType <= RhsType to simplify the branches below.
+	if (RhsType < LhsType)
 	{
-		return B.bLiteralIsWide ? FPlatformString::Stricmp(A.Either.AsWideLiteral(), B.Either.AsWideLiteral()) == 0
-								: FPlatformString::Stricmp(A.Either.AsWideLiteral(), B.Either.AsAnsiLiteral()) == 0;
+		Swap(LhsType, RhsType);
+		Swap(LhsEither, RhsEither);
 	}
-	else
+
+	if (RhsType == ELiteralType::WideLiteral)
 	{
-		return B.bLiteralIsWide ? FPlatformString::Stricmp(A.Either.AsAnsiLiteral(), B.Either.AsWideLiteral()) == 0
-								: FPlatformString::Stricmp(A.Either.AsAnsiLiteral(), B.Either.AsAnsiLiteral()) == 0;	
+		switch (LhsType)
+		{
+		case ELiteralType::AnsiLiteral:
+			return FPlatformString::Stricmp(LhsEither.AnsiLiteral, RhsEither.WideLiteral) == 0;
+		case ELiteralType::WideLiteral:
+			return FPlatformString::Stricmp(LhsEither.WideLiteral, RhsEither.WideLiteral) == 0;
+		case ELiteralType::Utf8Literal:
+			return FPlatformString::Stricmp(*WriteToString<FName::StringBufferSize>(LhsEither.Utf8Literal), RhsEither.WideLiteral) == 0;
+		}
 	}
+	return (RhsType == ELiteralType::Utf8Literal) ?
+		FPlatformString::Stricmp(LhsEither.Utf8Literal, RhsEither.Utf8Literal) == 0 :
+		FPlatformString::Stricmp(LhsEither.AnsiLiteral, RhsEither.AnsiLiteral) == 0;
 }
 
 /*-----------------------------------------------------------------------------

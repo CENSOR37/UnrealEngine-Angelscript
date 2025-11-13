@@ -705,12 +705,12 @@ static void CleanupSceneRenderer(FSceneRenderer* Renderer)
 
 	for (auto* Pass : Renderer->DispatchedShadowDepthPasses)
 	{
-		Pass->WaitForTasksAndEmpty();
+		Pass->Cleanup();
 	}
 
 	for (FViewInfo* View : Renderer->AllViews)
 	{
-		View->WaitForTasks();
+		View->Cleanup();
 	}
 
 	ViewSnapshotCache::Destroy();
@@ -725,48 +725,14 @@ void FSceneRenderProcessor::Cleanup(FRHICommandListImmediate& RHICmdList, FScene
 
 	const ESceneRenderCleanUpMode SceneRenderCleanUpMode = GetSceneRenderCleanUpMode();
 
-	if (SceneRenderCleanUpMode == ESceneRenderCleanUpMode::Immediate)
+	if (SceneRenderCleanUpMode == ESceneRenderCleanUpMode::Async)
 	{
-		WaitForAsyncDeleteTask(); // This is to handle cases where as switch from async to immediate.
-		RHICmdList.ImmediateFlush(EImmediateFlushType::WaitForOutstandingTasksOnly);
-		ViewSnapshotCache::Deallocate();
-		CleanupSceneRenderer(Renderer);
-	}
-	else
-	{
-		FGraphEventArray Prereqs;
 		Renderer->GPUSceneDynamicContext.Release();
-
-		// Wait on all setup tasks now to ensure that no additional render commands are enqueued which
-		// might mess with render state, since setup tasks are working with high-level render objects.
-		for (FParallelMeshDrawCommandPass* DispatchedShadowDepthPass : Renderer->DispatchedShadowDepthPasses)
-		{
-			if (DispatchedShadowDepthPass->GetTaskEvent())
-			{
-				Prereqs.Add(DispatchedShadowDepthPass->GetTaskEvent());
-			}
-		}
-
-		for (const FViewInfo& View : Renderer->Views)
-		{
-			for (const FParallelMeshDrawCommandPass* Pass : View.ParallelMeshDrawCommandPasses)
-			{
-				if (Pass && Pass->GetTaskEvent())
-				{
-					Prereqs.Add(Pass->GetTaskEvent());
-				}
-			}
-		}
 
 		// Wait for the last renderer's cleanup tasks so that snapshot deallocation and destruction don't overlap.
 		if (AsyncTasks.Cleanup)
 		{
-			Prereqs.Add(AsyncTasks.Cleanup);
-		}
-
-		if (!Prereqs.IsEmpty())
-		{
-			FTaskGraphInterface::Get().WaitUntilTasksComplete(Prereqs, ENamedThreads::GetRenderThread_Local());
+			AsyncTasks.Cleanup->Wait(ENamedThreads::GetRenderThread_Local());
 		}
 
 		ViewSnapshotCache::Deallocate();
@@ -776,6 +742,13 @@ void FSceneRenderProcessor::Cleanup(FRHICommandListImmediate& RHICmdList, FScene
 			CleanupSceneRenderer(Renderer);
 
 		}, TStatId(), &GRHICommandList.WaitOutstandingTasks);
+	}
+	else // Immediate
+	{
+		WaitForAsyncDeleteTask(); // This is to handle cases where as switch from async to immediate.
+		RHICmdList.ImmediateFlush(EImmediateFlushType::WaitForOutstandingTasksOnly);
+		ViewSnapshotCache::Deallocate();
+		CleanupSceneRenderer(Renderer);
 	}
 
 	GlobalDynamicBuffer::GarbageCollect();
@@ -875,8 +848,8 @@ void FSceneRenderProcessor::Execute()
 					RenderState.FullPath += RenderNode.Name;
 				}
 
-				const bool bFirstRenderer = RenderNode.Renderer == ActiveRenderers[0];
-				const bool bLastRenderer  = RenderNode.Renderer == ActiveRenderers.Last();
+				const bool bFirstRenderer = !ActiveRenderers.IsEmpty() && RenderNode.Renderer == ActiveRenderers[0];
+				const bool bLastRenderer  = !ActiveRenderers.IsEmpty() && RenderNode.Renderer == ActiveRenderers.Last();
 
 				TOptional<FSceneRenderUpdateInputs> SceneUpdateInputs;
 
@@ -911,7 +884,12 @@ void FSceneRenderProcessor::Execute()
 					VISUALIZE_TEXTURE_BEGIN_VIEW(Scene->GetFeatureLevel(), Renderer.Views[0].GetViewKey(), FunctionInputs.FullPath, Renderer.Views[0].bIsSceneCapture);
 				}
 	
-				const bool bRenderCalled = RenderNode.Function(GraphBuilder, FunctionInputs);
+				bool bRenderCalled = false;
+
+				if (Renderer.ViewFamily.EngineShowFlags.Rendering)
+				{
+					bRenderCalled = RenderNode.Function(GraphBuilder, FunctionInputs);
+				}
 
 				if (SceneUpdateInputs)
 				{

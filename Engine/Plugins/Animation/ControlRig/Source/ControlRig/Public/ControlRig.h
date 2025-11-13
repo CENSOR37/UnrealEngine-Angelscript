@@ -271,6 +271,7 @@ public:
 	UPROPERTY()
 	FRigHierarchySettings HierarchySettings;
 
+	CONTROLRIG_API virtual bool CanExecute() const override;
 	CONTROLRIG_API virtual bool Execute(const FName& InEventName) override;
 	CONTROLRIG_API virtual bool Execute_Internal(const FName& InEventName) override;
 	CONTROLRIG_API virtual void RequestInit() override;
@@ -663,6 +664,7 @@ public:
 protected:
 	bool bCopyHierarchyBeforeConstruction;
 	bool bResetInitialTransformsBeforeConstruction;
+	bool bHierarchyInitializedThisFrame;
 	bool bResetCurrentTransformsAfterConstruction;
 	bool bManipulationEnabled;
 
@@ -770,6 +772,7 @@ protected:
 	};
 	FRigPose PoseBeforeBackwardsSolve;
 	FRigPose ControlsAfterBackwardsSolve;
+	bool bOnlyRunConstruction = false;
 	TMap<FRigElementKey, FRigSetControlValueInfo> ControlValues; // Layered Rigs: Additive values in local space (to add after backwards solve)
 	TMap<FRigElementKey, FRigSwitchParentInfo> SwitchParentValues; // Layered Rigs: Parent switching values to perform after backwards solve
 
@@ -985,6 +988,7 @@ private:
 	friend class SControlRigAnimAttributeView;
 	friend class UEngineTestControlRig;
  	friend class FControlRigEditMode;
+	friend class IControlRigAssetInterface;
 	friend class UControlRigBlueprint;
 	friend class UControlRigComponent;
 	friend class UControlRigBlueprintGeneratedClass;
@@ -1055,14 +1059,14 @@ public:
 
 	FControlRigInteractionScope(
 		UControlRig* InControlRig,
-		const TArray<FRigElementKey>& InKeys,
+		TArray<FRigElementKey> InKeys,
 		EControlRigInteractionType InInteractionType = EControlRigInteractionType::All
 	)
 		: ControlRig(InControlRig)
 		, InteractionBracketScope(InControlRig->InteractionBracket)
-	, SyncBracketScope(InControlRig->InterRigSyncBracket)
+		, SyncBracketScope(InControlRig->InterRigSyncBracket)
 	{
-		InControlRig->ElementsBeingInteracted = InKeys;
+		InControlRig->ElementsBeingInteracted = MoveTemp(InKeys);
 		InControlRig->InteractionType = (uint8)InInteractionType;
 		InControlRig->bInteractionJustBegan = true;
 		InControlRig->GetHierarchy()->StartInteraction();

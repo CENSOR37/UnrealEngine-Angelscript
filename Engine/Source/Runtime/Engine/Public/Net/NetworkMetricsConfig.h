@@ -2,14 +2,19 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "StructUtils/InstancedStruct.h"
 #include "NetworkMetricsConfig.generated.h"
+
+struct FNetworkMetricsMutator;
 
 UENUM()
 enum class ENetworkMetricEnableMode : uint8
 {
 	EnableForAllReplication,
 	EnableForIrisOnly,
-	EnableForNonIrisOnly
+	EnableForNonIrisOnly,
+	ServerOnly,
+	ClientOnly,
 };
 
 USTRUCT()
@@ -18,9 +23,13 @@ struct FNetworkMetricConfig
 	GENERATED_BODY()
 
 public:
-	/** The name of the metric to register the listener. */
+	/** The name of the metric to register the listener. Optional if a Mutator is specified. */
 	UPROPERTY()
 	FName MetricName;
+
+	/** Mutator to add to the listener. Optional if a MetricName is specified. */
+	UPROPERTY()
+	TInstancedStruct<FNetworkMetricsMutator> Mutator;
 
 	/** A sub-class of UNetworkMetricBaseListener. */
 	UPROPERTY()

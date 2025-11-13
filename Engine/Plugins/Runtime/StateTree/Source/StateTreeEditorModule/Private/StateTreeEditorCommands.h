@@ -21,6 +21,7 @@ public:
 	TSharedPtr<FUICommandInfo> SaveOnCompile_SuccessOnly;
 	TSharedPtr<FUICommandInfo> SaveOnCompile_Always;
 	TSharedPtr<FUICommandInfo> LogCompilationResult;
+	TSharedPtr<FUICommandInfo> LogDependencies;
 
 	TSharedPtr<FUICommandInfo> AddSiblingState;
 	TSharedPtr<FUICommandInfo> AddChildState;
@@ -29,6 +30,7 @@ public:
 	TSharedPtr<FUICommandInfo> CopyStates;
 	TSharedPtr<FUICommandInfo> PasteStatesAsSiblings;
 	TSharedPtr<FUICommandInfo> PasteStatesAsChildren;
+	TSharedPtr<FUICommandInfo> PasteNodesToSelectedStates;
 	TSharedPtr<FUICommandInfo> DuplicateStates;
 	TSharedPtr<FUICommandInfo> DeleteStates;
 	TSharedPtr<FUICommandInfo> EnableStates;

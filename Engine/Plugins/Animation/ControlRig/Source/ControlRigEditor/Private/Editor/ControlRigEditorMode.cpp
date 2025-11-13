@@ -16,17 +16,19 @@
 #include "Editor/RigCurveContainerTabSummoner.h"
 #include "Editor/RigValidationTabSummoner.h"
 #include "Editor/RigAnimAttributeTabSummoner.h"
+#include "Editor/ModularRigEventQueueTabSummoner.h"
 #include "ToolMenus.h"
 #include "Editor/RigVMCompilerResultsTabSummoner.h"
 #include "Editor/RigVMDetailsInspectorTabSummoner.h"
 #include "Editor/RigVMFindReferencesTabSummoner.h"
 #include "Editor/RigOverrideListTabSummoner.h"
+#include "RigDependencyGraph/RigDependencyGraphSummoner.h"
 
 #if WITH_RIGVMLEGACYEDITOR
 FControlRigLegacyEditorMode::FControlRigLegacyEditorMode(const TSharedRef<FControlRigLegacyEditor>& InControlRigEditor, bool bCreateDefaultLayout)
 	: FBlueprintEditorApplicationMode(InControlRigEditor.ToSharedPtr(), FControlRigEditorModes::ControlRigEditorMode, FControlRigEditorModes::GetLocalizedMode, false, false)
 {
-	ControlRigBlueprintPtr = CastChecked<UControlRigBlueprint>(InControlRigEditor->GetRigVMBlueprint());
+	ControlRigBlueprintPtr = Cast<UControlRigBlueprint>(InControlRigEditor->GetControlRigAssetInterface().GetObject()); 
 
 	TabFactories.RegisterFactory(MakeShared<FRigHierarchyTabSummoner>(InControlRigEditor));
 	TabFactories.RegisterFactory(MakeShared<FRigVMExecutionStackTabSummoner>(InControlRigEditor));
@@ -34,6 +36,7 @@ FControlRigLegacyEditorMode::FControlRigLegacyEditorMode(const TSharedRef<FContr
 	TabFactories.RegisterFactory(MakeShared<FRigCurveContainerTabSummoner>(InControlRigEditor));
 	TabFactories.RegisterFactory(MakeShared<FRigValidationTabSummoner>(InControlRigEditor));
 	TabFactories.RegisterFactory(MakeShared<FRigAnimAttributeTabSummoner>(InControlRigEditor));
+	TabFactories.RegisterFactory(MakeShared<FRigDependencyGraphSummoner>(InControlRigEditor));
 
 	FPersonaModule& PersonaModule = FModuleManager::LoadModuleChecked<FPersonaModule>("Persona");
 
@@ -54,7 +57,7 @@ FControlRigLegacyEditorMode::FControlRigLegacyEditorMode(const TSharedRef<FContr
 
 	if(bCreateDefaultLayout)
 	{
-		TabLayout = FTabManager::NewLayout("Standalone_ControlRigEditMode_Layout_v1.8")
+		TabLayout = FTabManager::NewLayout("Standalone_ControlRigEditMode_Layout_v1.9")
 			->AddArea
 			(
 				// Main application area
@@ -100,7 +103,7 @@ FControlRigLegacyEditorMode::FControlRigLegacyEditorMode(const TSharedRef<FContr
 							// Middle top - document edit area
 							FTabManager::NewStack()
 							->SetSizeCoefficient(0.8f)
-							->AddTab("Document", ETabState::ClosedTab)
+							->AddTab("GraphEditor", ETabState::ClosedTab)
 						)
 						->Split
 						(
@@ -160,8 +163,9 @@ FModularRigLegacyEditorMode::FModularRigLegacyEditorMode(const TSharedRef<FContr
 
 	TabFactories.RegisterFactory(MakeShared<FModularRigModelTabSummoner>(InControlRigEditor));
 	TabFactories.RegisterFactory(MakeShared<FRigModuleAssetBrowserTabSummoner>(InControlRigEditor));
+	TabFactories.RegisterFactory(MakeShared<FModularRigEventQueueTabSummoner>(InControlRigEditor));
 
-	TabLayout = FTabManager::NewLayout("Standalone_ModularRigEditMode_Layout_v1.3")
+	TabLayout = FTabManager::NewLayout("Standalone_ModularRigEditMode_Layout_v1.5")
 		->AddArea
 		(
 			// Main application area
@@ -258,12 +262,13 @@ void FModularRigLegacyEditorMode::RegisterTabFactories(TSharedPtr<FTabManager> I
 FControlRigEditorMode::FControlRigEditorMode(const TSharedRef<FControlRigEditor>& InControlRigEditor, bool bCreateDefaultLayout)
 	: FRigVMNewEditorMode(InControlRigEditor)
 {
-	ControlRigBlueprintPtr = CastChecked<UControlRigBlueprint>(InControlRigEditor->GetRigVMBlueprint());
-
+	ControlRigBlueprintPtr = InControlRigEditor->GetControlRigAssetInterface();
+	
 	TabFactories.RegisterFactory(MakeShared<FRigHierarchyTabSummoner>(InControlRigEditor));
 	TabFactories.RegisterFactory(MakeShared<FRigCurveContainerTabSummoner>(InControlRigEditor));
 	TabFactories.RegisterFactory(MakeShared<FRigValidationTabSummoner>(InControlRigEditor));
 	TabFactories.RegisterFactory(MakeShared<FRigAnimAttributeTabSummoner>(InControlRigEditor));
+	TabFactories.RegisterFactory(MakeShared<FRigDependencyGraphSummoner>(InControlRigEditor));
 
 	FPersonaModule& PersonaModule = FModuleManager::LoadModuleChecked<FPersonaModule>("Persona");
 
@@ -284,7 +289,7 @@ FControlRigEditorMode::FControlRigEditorMode(const TSharedRef<FControlRigEditor>
 
 	if(bCreateDefaultLayout)
 	{
-		TabLayout = FTabManager::NewLayout("Standalone_ControlRigEditMode_Layout_v1.8")
+		TabLayout = FTabManager::NewLayout("Standalone_ControlRigEditMode_Layout_v1.9")
 			->AddArea
 			(
 				// Main application area
@@ -330,7 +335,7 @@ FControlRigEditorMode::FControlRigEditorMode(const TSharedRef<FControlRigEditor>
 							// Middle top - document edit area
 							FTabManager::NewStack()
 							->SetSizeCoefficient(0.8f)
-							->AddTab("Document", ETabState::ClosedTab)
+							->AddTab("GraphEditor", ETabState::ClosedTab)
 						)
 						->Split
 						(
@@ -376,6 +381,7 @@ FModularRigEditorMode::FModularRigEditorMode(const TSharedRef<FControlRigEditor>
 
 	TabFactories.RegisterFactory(MakeShared<FModularRigModelTabSummoner>(InControlRigEditor));
 	TabFactories.RegisterFactory(MakeShared<FRigModuleAssetBrowserTabSummoner>(InControlRigEditor));
+	TabFactories.RegisterFactory(MakeShared<FRigDependencyGraphSummoner>(InControlRigEditor));
 
 	TabLayout = FTabManager::NewLayout("Standalone_ModularRigEditMode_Layout_v1.3")
 		->AddArea

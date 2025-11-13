@@ -4,12 +4,14 @@
 
 #if USE_ANDROID_JNI
 
+#include "AndroidJniWebViewControl.h"
 #include "AndroidWebBrowserWindow.h"
 #include "AndroidWebBrowserDialog.h"
 #include "MobileJS/MobileJSScripting.h"
 #include "Android/AndroidApplication.h"
 #include "Android/AndroidWindow.h"
 #include "Android/AndroidJava.h"
+#include "Android/AndroidEventManager.h"
 #include "Async/Async.h"
 #include "Misc/ScopeLock.h"
 #include "RHICommandList.h"
@@ -26,8 +28,6 @@
 
 // For UrlDecode
 #include "Http.h"
-
-#include <jni.h>
 
 extern bool AndroidThunkCpp_IsOculusMobileApplication();
 
@@ -88,6 +88,11 @@ SAndroidWebBrowserWidget::~SAndroidWebBrowserWidget()
 	
 	WebBrowserTextureSamplesQueue->RequestFlush();
 
+	if (WebBrowserBrush.IsValid())
+	{
+		WebBrowserBrush->SetResourceObject(nullptr);	
+	}
+	
 	if (WebBrowserMaterial != nullptr)
 	{
 		WebBrowserMaterial->RemoveFromRoot();
@@ -372,12 +377,12 @@ void SAndroidWebBrowserWidget::Tick(const FGeometry& AllottedGeometry, const dou
 							FRHITextureCreateDesc::Create2D(TEXT("VideoTexture"), LocalSize, PF_R8G8B8A8)
 							.SetFlags(ETextureCreateFlags::External);
 
-						VideoTexture = RHICreateTexture(Desc);
+						VideoTexture = RHICmdList.CreateTexture(Desc);
 						PinnedJavaWebBrowser->SetVideoTexture(VideoTexture);
 
 						if (VideoTexture == nullptr)
 						{
-							UE_LOG(LogAndroid, Warning, TEXT("RHICreateTexture failed!"));
+							UE_LOG(LogAndroid, Warning, TEXT("CreateTexture failed!"));
 							return;
 						}
 
@@ -441,7 +446,7 @@ void SAndroidWebBrowserWidget::Tick(const FGeometry& AllottedGeometry, const dou
 					}
 
 					// write frame into texture
-					FRHITexture* Texture = Params.NewTextureSamplePtr->InitializeTexture();
+					FRHITexture* Texture = Params.NewTextureSamplePtr->InitializeTexture(RHICmdList);
 
 					if (Texture != nullptr)
 					{
@@ -711,6 +716,8 @@ jbyteArray SAndroidWebBrowserWidget::HandleShouldInterceptRequest(jstring JUrl)
 				}
 			}
 		}, TStatId(), NULL, ENamedThreads::GameThread);
+
+		FAppEventManager::GameThreadTicker Ticker;
 		FTaskGraphInterface::Get().WaitUntilTaskCompletes(OnLoadUrl);
 	}
 
@@ -748,6 +755,8 @@ bool SAndroidWebBrowserWidget::HandleShouldOverrideUrlLoading(jstring JUrl)
 			}
 		}
 	}, TStatId(), NULL, ENamedThreads::GameThread);
+
+	FAppEventManager::GameThreadTicker Ticker;
 	FTaskGraphInterface::Get().WaitUntilTaskCompletes(OnBeforeBrowse);
 
 	return Retval;
@@ -785,6 +794,8 @@ bool SAndroidWebBrowserWidget::HandleJsDialog(TSharedPtr<IWebBrowserDialog>& Dia
 			}
 		}
 	}, TStatId(), NULL, ENamedThreads::GameThread);
+
+	FAppEventManager::GameThreadTicker Ticker;
 	FTaskGraphInterface::Get().WaitUntilTaskCompletes(OnShowDialog);
 
 	return Retval;
@@ -805,6 +816,8 @@ void SAndroidWebBrowserWidget::HandleReceivedTitle(jstring JTitle)
 			{
 				BrowserWindow->SetTitle(Title);
 			}, TStatId(), NULL, ENamedThreads::GameThread);
+
+			FAppEventManager::GameThreadTicker Ticker;
 			FTaskGraphInterface::Get().WaitUntilTaskCompletes(OnSetTitle);
 		}
 	}
@@ -827,6 +840,8 @@ void SAndroidWebBrowserWidget::HandlePageLoad(jstring JUrl, bool bIsLoading, int
 			{
 				BrowserWindow->NotifyDocumentLoadingStateChange(Url, bIsLoading);
 			}, TStatId(), NULL, ENamedThreads::GameThread);
+
+			FAppEventManager::GameThreadTicker Ticker;
 			FTaskGraphInterface::Get().WaitUntilTaskCompletes(OnNotifyDocumentLoadingStateChange);
 		}
 	}
@@ -846,6 +861,8 @@ void SAndroidWebBrowserWidget::HandleReceivedError(jint ErrorCode, jstring /* ig
 			{
 				BrowserWindow->NotifyDocumentError(Url, ErrorCode);
 			}, TStatId(), NULL, ENamedThreads::GameThread);
+
+			FAppEventManager::GameThreadTicker Ticker;
 			FTaskGraphInterface::Get().WaitUntilTaskCompletes(OnNotifyDocumentError);
 		}
 	}
@@ -862,6 +879,8 @@ void SAndroidWebBrowserWidget::FloatingCloseButtonPressed()
 				{
 					BrowserWindow->FloatingCloseButtonPressed();
 				}, TStatId(), NULL, ENamedThreads::GameThread);
+
+			FAppEventManager::GameThreadTicker Ticker;
 			FTaskGraphInterface::Get().WaitUntilTaskCompletes(OnRequestClose);
 		}
 	}
@@ -869,7 +888,7 @@ void SAndroidWebBrowserWidget::FloatingCloseButtonPressed()
 
 // Native method implementations:
 
-JNI_METHOD void Java_com_epicgames_unreal_WebViewControl_FloatingCloseButtonPressed(JNIEnv* JEnv, jobject Client)
+void JNICALL UE::Jni::FWebViewControl::FloatingCloseButtonPressed(JNIEnv* JEnv, jobject Client)
 {
 	TSharedPtr<SAndroidWebBrowserWidget> Widget = SAndroidWebBrowserWidget::GetWidgetPtr(JEnv, Client);
 	if (Widget.IsValid())
@@ -878,12 +897,12 @@ JNI_METHOD void Java_com_epicgames_unreal_WebViewControl_FloatingCloseButtonPres
 	}
 }
 
-JNI_METHOD jbyteArray Java_com_epicgames_unreal_WebViewControl_00024ViewClient_shouldInterceptRequestImpl(JNIEnv* JEnv, jobject Client, jstring JUrl)
+UE::Jni::Java::Lang::TArray<jbyte>* JNICALL UE::Jni::FWebViewControl::FViewClient::shouldInterceptRequestImpl(JNIEnv* JEnv, jobject Client, jstring JUrl)
 {
 	TSharedPtr<SAndroidWebBrowserWidget> Widget = SAndroidWebBrowserWidget::GetWidgetPtr(JEnv, Client);
 	if (Widget.IsValid())
 	{
-		return Widget->HandleShouldInterceptRequest(JUrl);
+		return reinterpret_cast<Java::Lang::TArray<jbyte>*>(Widget->HandleShouldInterceptRequest(JUrl));
 	}
 	else
 	{
@@ -891,7 +910,7 @@ JNI_METHOD jbyteArray Java_com_epicgames_unreal_WebViewControl_00024ViewClient_s
 	}
 }
 
-JNI_METHOD jboolean Java_com_epicgames_unreal_WebViewControl_00024ViewClient_shouldOverrideUrlLoading(JNIEnv* JEnv, jobject Client, jobject /* ignore */, jstring JUrl)
+jboolean JNICALL UE::Jni::FWebViewControl::FViewClient::shouldOverrideUrlLoading(JNIEnv* JEnv, jobject Client, Android::WebKit::FWebView* /* ignore */, jstring JUrl)
 {
 	TSharedPtr<SAndroidWebBrowserWidget> Widget = SAndroidWebBrowserWidget::GetWidgetPtr(JEnv, Client);
 	if (Widget.IsValid())
@@ -904,7 +923,7 @@ JNI_METHOD jboolean Java_com_epicgames_unreal_WebViewControl_00024ViewClient_sho
 	}
 }
 
-JNI_METHOD void Java_com_epicgames_unreal_WebViewControl_00024ViewClient_onPageLoad(JNIEnv* JEnv, jobject Client, jstring JUrl, jboolean bIsLoading, jint HistorySize, jint HistoryPosition)
+void JNICALL UE::Jni::FWebViewControl::FViewClient::onPageLoad(JNIEnv* JEnv, jobject Client, jstring JUrl, jboolean bIsLoading, jint HistorySize, jint HistoryPosition)
 {
 	TSharedPtr<SAndroidWebBrowserWidget> Widget = SAndroidWebBrowserWidget::GetWidgetPtr(JEnv, Client);
 	if (Widget.IsValid())
@@ -913,7 +932,7 @@ JNI_METHOD void Java_com_epicgames_unreal_WebViewControl_00024ViewClient_onPageL
 	}
 }
 
-JNI_METHOD void Java_com_epicgames_unreal_WebViewControl_00024ViewClient_onReceivedError(JNIEnv* JEnv, jobject Client, jobject /* ignore */, jint ErrorCode, jstring Description, jstring JUrl)
+void JNICALL UE::Jni::FWebViewControl::FViewClient::onReceivedError(JNIEnv* JEnv, jobject Client, Android::WebKit::FWebView* /* ignore */, jint ErrorCode, jstring Description, jstring JUrl)
 {
 	TSharedPtr<SAndroidWebBrowserWidget> Widget = SAndroidWebBrowserWidget::GetWidgetPtr(JEnv, Client);
 	if (Widget.IsValid())
@@ -922,7 +941,7 @@ JNI_METHOD void Java_com_epicgames_unreal_WebViewControl_00024ViewClient_onRecei
 	}
 }
 
-JNI_METHOD jboolean Java_com_epicgames_unreal_WebViewControl_00024ChromeClient_onJsAlert(JNIEnv* JEnv, jobject Client, jobject /* ignore */, jstring JUrl, jstring Message, jobject Result)
+jboolean JNICALL UE::Jni::FWebViewControl::FChromeClient::onJsAlert(JNIEnv* JEnv, jobject Client, Android::WebKit::FWebView* /* ignore */, jstring JUrl, jstring Message, Android::WebKit::FJsResult* Result)
 {
 	TSharedPtr<SAndroidWebBrowserWidget> Widget = SAndroidWebBrowserWidget::GetWidgetPtr(JEnv, Client);
 	if (Widget.IsValid())
@@ -935,7 +954,7 @@ JNI_METHOD jboolean Java_com_epicgames_unreal_WebViewControl_00024ChromeClient_o
 	}
 }
 
-JNI_METHOD jboolean Java_com_epicgames_unreal_WebViewControl_00024ChromeClient_onJsBeforeUnload(JNIEnv* JEnv, jobject Client, jobject /* ignore */, jstring JUrl, jstring Message, jobject Result)
+jboolean JNICALL UE::Jni::FWebViewControl::FChromeClient::onJsBeforeUnload(JNIEnv* JEnv, jobject Client, Android::WebKit::FWebView* /* ignore */, jstring JUrl, jstring Message, Android::WebKit::FJsResult* Result)
 {
 	TSharedPtr<SAndroidWebBrowserWidget> Widget = SAndroidWebBrowserWidget::GetWidgetPtr(JEnv, Client);
 	if (Widget.IsValid())
@@ -948,7 +967,7 @@ JNI_METHOD jboolean Java_com_epicgames_unreal_WebViewControl_00024ChromeClient_o
 	}
 }
 
-JNI_METHOD jboolean Java_com_epicgames_unreal_WebViewControl_00024ChromeClient_onJsConfirm(JNIEnv* JEnv, jobject Client, jobject /* ignore */, jstring JUrl, jstring Message, jobject Result)
+jboolean JNICALL UE::Jni::FWebViewControl::FChromeClient::onJsConfirm(JNIEnv* JEnv, jobject Client, Android::WebKit::FWebView* /* ignore */, jstring JUrl, jstring Message, Android::WebKit::FJsResult* Result)
 {
 	TSharedPtr<SAndroidWebBrowserWidget> Widget = SAndroidWebBrowserWidget::GetWidgetPtr(JEnv, Client);
 	if (Widget.IsValid())
@@ -961,7 +980,7 @@ JNI_METHOD jboolean Java_com_epicgames_unreal_WebViewControl_00024ChromeClient_o
 	}
 }
 
-JNI_METHOD jboolean Java_com_epicgames_unreal_WebViewControl_00024ChromeClient_onJsPrompt(JNIEnv* JEnv, jobject Client, jobject /* ignore */, jstring JUrl, jstring Message, jstring DefaultValue, jobject Result)
+jboolean JNICALL UE::Jni::FWebViewControl::FChromeClient::onJsPrompt(JNIEnv* JEnv, jobject Client, Android::WebKit::FWebView* /* ignore */, jstring JUrl, jstring Message, jstring DefaultValue, Android::WebKit::FJsPromptResult* Result)
 {
 	TSharedPtr<SAndroidWebBrowserWidget> Widget = SAndroidWebBrowserWidget::GetWidgetPtr(JEnv, Client);
 	if (Widget.IsValid())
@@ -974,7 +993,7 @@ JNI_METHOD jboolean Java_com_epicgames_unreal_WebViewControl_00024ChromeClient_o
 	}
 }
 
-JNI_METHOD void Java_com_epicgames_unreal_WebViewControl_00024ChromeClient_onReceivedTitle(JNIEnv* JEnv, jobject Client, jobject /* ignore */, jstring Title)
+void JNICALL UE::Jni::FWebViewControl::FChromeClient::onReceivedTitle(JNIEnv* JEnv, jobject Client, Android::WebKit::FWebView* /* ignore */, jstring Title)
 {
 	TSharedPtr<SAndroidWebBrowserWidget> Widget = SAndroidWebBrowserWidget::GetWidgetPtr(JEnv, Client);
 	if (Widget.IsValid())

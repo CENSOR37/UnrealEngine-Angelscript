@@ -608,13 +608,13 @@ struct FQueryTest_AllOptional : FEntityTestBase
 
 		{
 			FMassArchetypeCompositionDescriptor Descriptor(EntityManager->GetArchetypeComposition(IntsArchetype));
-			Descriptor.ChunkFragments.Add<FTestChunkFragment_Int>();
+			Descriptor.GetChunkFragments().Add<FTestChunkFragment_Int>();
 			EntityManager->CreateArchetype(Descriptor);
 			++ExpectedNumOfArchetypes;
 		}
 		{
 			FMassArchetypeCompositionDescriptor Descriptor(EntityManager->GetArchetypeComposition(IntsArchetype));
-			Descriptor.ChunkFragments.Add<FTestChunkFragment_Float>();
+			Descriptor.GetChunkFragments().Add<FTestChunkFragment_Float>();
 			EntityManager->CreateArchetype(Descriptor);
 		}
 		Query.CacheArchetypes();
@@ -677,13 +677,13 @@ struct FQueryTest_JustATag : FEntityTestBase
 
 		{
 			FMassArchetypeCompositionDescriptor Descriptor(EntityManager->GetArchetypeComposition(IntsArchetype));
-			Descriptor.Tags.Add<FTestTag_A>();
+			Descriptor.GetTags().Add<FTestTag_A>();
 			EntityManager->CreateArchetype(Descriptor);
 			++ExpectedNumOfArchetypes;
 		}
 		{
 			FMassArchetypeCompositionDescriptor Descriptor(EntityManager->GetArchetypeComposition(IntsArchetype));
-			Descriptor.Tags.Add<FTestTag_B>();
+			Descriptor.GetTags().Add<FTestTag_B>();
 			EntityManager->CreateArchetype(Descriptor);
 		}
 		Query.CacheArchetypes();
@@ -691,17 +691,17 @@ struct FQueryTest_JustATag : FEntityTestBase
 
 		{
 			FMassArchetypeCompositionDescriptor Descriptor(EntityManager->GetArchetypeComposition(IntsArchetype));
-			Descriptor.Tags.Add<FTestTag_A>();
-			Descriptor.Tags.Add<FTestTag_C>();
-			Descriptor.Tags.Add<FTestTag_D>();
+			Descriptor.GetTags().Add<FTestTag_A>();
+			Descriptor.GetTags().Add<FTestTag_C>();
+			Descriptor.GetTags().Add<FTestTag_D>();
 			EntityManager->CreateArchetype(Descriptor);
 			++ExpectedNumOfArchetypes;
 		}
 		{
 			FMassArchetypeCompositionDescriptor Descriptor(EntityManager->GetArchetypeComposition(IntsArchetype));
-			Descriptor.Tags.Add<FTestTag_B>();
-			Descriptor.Tags.Add<FTestTag_C>();
-			Descriptor.Tags.Add<FTestTag_D>();
+			Descriptor.GetTags().Add<FTestTag_B>();
+			Descriptor.GetTags().Add<FTestTag_C>();
+			Descriptor.GetTags().Add<FTestTag_D>();
 			EntityManager->CreateArchetype(Descriptor);
 		}
 		Query.CacheArchetypes();
@@ -730,13 +730,13 @@ struct FQueryTest_JustAChunkFragment : FEntityTestBase
 
 		{
 			FMassArchetypeCompositionDescriptor Descriptor(EntityManager->GetArchetypeComposition(IntsArchetype));
-			Descriptor.ChunkFragments.Add<FTestChunkFragment_Int>();
+			Descriptor.GetChunkFragments().Add<FTestChunkFragment_Int>();
 			TargetArchetype = EntityManager->CreateArchetype(Descriptor);
 			++ExpectedNumOfArchetypes;
 		}
 		{
 			FMassArchetypeCompositionDescriptor Descriptor(EntityManager->GetArchetypeComposition(IntsArchetype));
-			Descriptor.ChunkFragments.Add<FTestChunkFragment_Float>();
+			Descriptor.GetChunkFragments().Add<FTestChunkFragment_Float>();
 			EntityManager->CreateArchetype(Descriptor);
 		}
 		Query.CacheArchetypes();
@@ -949,6 +949,90 @@ struct FQueryTest_ExportHandles : FEntityTestBase
 	}
 };
 IMPLEMENT_AI_INSTANT_TEST(FQueryTest_ExportHandles, "System.Mass.Query.ExportHandles");
+
+struct FQueryTest_ExecutionLimiter : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		CA_ASSUME(EntityManager);
+
+		const int32 EntityLimit = 1;
+		const int32 CyclesToSaturate = 20; // no assumptions about chunk size, the minimum cycles will be the total entity count needing processing
+		const int32 FloatsArchetypeCreated = 7;
+		const int32 IntsArchetypeCreated = 11;
+		const int32 FloatsIntsArchetypeCreated = 13;
+		TArray<FMassEntityHandle> EntitiesCreated;
+		EntityManager->BatchCreateEntities(IntsArchetype, IntsArchetypeCreated, EntitiesCreated);
+		// clear to store only the float-related entities
+		EntitiesCreated.Reset();
+		EntityManager->BatchCreateEntities(FloatsArchetype, FloatsArchetypeCreated, EntitiesCreated);
+		EntityManager->BatchCreateEntities(FloatsIntsArchetype, FloatsIntsArchetypeCreated, EntitiesCreated);
+
+		int TotalProcessed = 0;
+		FMassExecutionContext ExecContext(*EntityManager.Get());
+		FMassEntityQuery Query(EntityManager.ToSharedRef(), { FTestFragment_Float::StaticStruct() });
+		// limit the execution to a single entity per cycle (this will process the entire chunk, but only one no matter how many entities it contains)
+		UE::Mass::FExecutionLimiter Limiter(EntityLimit);
+		Query.ForEachEntityChunk(ExecContext, Limiter, [&TotalProcessed](FMassExecutionContext& Context)
+			{
+				TotalProcessed += Context.GetNumEntities();
+				TArrayView<FTestFragment_Float> Floats = Context.GetMutableFragmentView<FTestFragment_Float>();
+
+				for (int32 i = 0; i < Context.GetNumEntities(); ++i)
+				{
+					Floats[i].Value = 13.f;
+				}
+			});
+
+		AITEST_TRUE("Limiter should prevent all entities from being processed", TotalProcessed < FloatsIntsArchetypeCreated + FloatsArchetypeCreated);
+		AITEST_TRUE("Limiter should process at least as many entities as requested", TotalProcessed >= EntityLimit);
+
+		// run a few iterations to ensure all entities are processed:
+		for (int i = 0; i < CyclesToSaturate; i++)
+		{
+			Query.ForEachEntityChunk(ExecContext, Limiter, [&TotalProcessed](FMassExecutionContext& Context)
+				{
+					TotalProcessed += Context.GetNumEntities();
+					TArrayView<FTestFragment_Float> Floats = Context.GetMutableFragmentView<FTestFragment_Float>();
+
+					for (int32 i = 0; i < Context.GetNumEntities(); ++i)
+					{
+						Floats[i].Value = 13.f;
+					}
+				});
+		}
+
+		for (FMassEntityHandle& Entity : EntitiesCreated)
+		{
+			const FTestFragment_Float& TestedFragment = EntityManager->GetFragmentDataChecked<FTestFragment_Float>(Entity);
+			AITEST_EQUAL("Every fragment value should have changed to the expected value", TestedFragment.Value, 13.f);
+		}
+
+		Limiter.EntityLimit = 1000000;
+		TotalProcessed = 0;
+		Query.ForEachEntityChunk(ExecContext, Limiter, [&TotalProcessed](FMassExecutionContext& Context)
+			{
+				TotalProcessed += Context.GetNumEntities();
+				TArrayView<FTestFragment_Float> Floats = Context.GetMutableFragmentView<FTestFragment_Float>();
+
+				for (int32 i = 0; i < Context.GetNumEntities(); ++i)
+				{
+					Floats[i].Value = 13.f;
+				}
+			});
+
+		AITEST_TRUE("All entities should be processed with a high enough limit", TotalProcessed == FloatsIntsArchetypeCreated + FloatsArchetypeCreated);
+
+		for (FMassEntityHandle& Entity : EntitiesCreated)
+		{
+			const FTestFragment_Float& TestedFragment = EntityManager->GetFragmentDataChecked<FTestFragment_Float>(Entity);
+			AITEST_EQUAL("Every fragment value should have changed to the expected value", TestedFragment.Value, 13.f);
+		}
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FQueryTest_ExecutionLimiter, "System.Mass.Query.ExecutionLimiter");
 
 } // FMassQueryTest
 

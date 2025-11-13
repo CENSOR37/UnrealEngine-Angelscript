@@ -22,30 +22,28 @@ public:
 	FWindowsRecursiveMutex(const FWindowsRecursiveMutex&) = delete;
 	FWindowsRecursiveMutex& operator=(const FWindowsRecursiveMutex&) = delete;
 
-	FORCEINLINE FWindowsRecursiveMutex()
+	inline FWindowsRecursiveMutex()
 	{
 		CA_SUPPRESS(28125);
-		Windows::InitializeCriticalSection(&CriticalSection);
-		Windows::SetCriticalSectionSpinCount(&CriticalSection, 4000);
-		//Windows::InitializeCriticalSectionAndSpinCount(&CriticalSection, 4000);
+		Windows::InitializeCriticalSectionAndSpinCount(&CriticalSection, 4000);
 	}
 
-	FORCEINLINE ~FWindowsRecursiveMutex()
+	UE_FORCEINLINE_HINT ~FWindowsRecursiveMutex()
 	{
 		Windows::DeleteCriticalSection(&CriticalSection);
 	}
 
-	FORCEINLINE bool TryLock()
+	UE_FORCEINLINE_HINT bool TryLock()
 	{
 		return !!Windows::TryEnterCriticalSection(&CriticalSection);
 	}
 
-	FORCEINLINE void Lock()
+	UE_FORCEINLINE_HINT void Lock()
 	{
 		Windows::EnterCriticalSection(&CriticalSection);
 	}
 
-	FORCEINLINE void Unlock()
+	UE_FORCEINLINE_HINT void Unlock()
 	{
 		Windows::LeaveCriticalSection(&CriticalSection);
 	}
@@ -67,42 +65,39 @@ public:
 	FWindowsSharedMutex(const FWindowsSharedMutex&) = delete;
 	FWindowsSharedMutex& operator=(const FWindowsSharedMutex&) = delete;
 
-	FORCEINLINE FWindowsSharedMutex()
-	{
-		Windows::InitializeSRWLock(&Mutex);
-	}
+	FWindowsSharedMutex() = default;
 
 	~FWindowsSharedMutex()
 	{
 		checkf(!IsLocked(), TEXT("Destroying a lock that is still held!"));
 	}
 
-	FORCEINLINE bool TryLock()
+	UE_FORCEINLINE_HINT bool TryLock()
 	{
 		return !!Windows::TryAcquireSRWLockExclusive(&Mutex);
 	}
 
-	FORCEINLINE void Lock()
+	UE_FORCEINLINE_HINT void Lock()
 	{
 		Windows::AcquireSRWLockExclusive(&Mutex);
 	}
 
-	FORCEINLINE void Unlock()
+	UE_FORCEINLINE_HINT void Unlock()
 	{
 		Windows::ReleaseSRWLockExclusive(&Mutex);
 	}
 
-	FORCEINLINE bool TryLockShared()
+	UE_FORCEINLINE_HINT bool TryLockShared()
 	{
 		return !!Windows::TryAcquireSRWLockShared(&Mutex);
 	}
 
-	FORCEINLINE void LockShared()
+	UE_FORCEINLINE_HINT void LockShared()
 	{
 		Windows::AcquireSRWLockShared(&Mutex);
 	}
 
-	FORCEINLINE void UnlockShared()
+	UE_FORCEINLINE_HINT void UnlockShared()
 	{
 		Windows::ReleaseSRWLockShared(&Mutex);
 	}
@@ -118,7 +113,7 @@ private:
 		return true;
 	}
 
-	Windows::SRWLOCK Mutex;
+	Windows::SRWLOCK Mutex = { 0 }; // SRWLOCK_INIT
 };
 
 /** A system-wide mutex for Windows. Uses a named mutex. */

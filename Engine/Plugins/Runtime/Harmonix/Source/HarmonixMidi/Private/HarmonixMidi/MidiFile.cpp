@@ -9,6 +9,7 @@
 #include "HarmonixMidi/BarMap.h"
 #include "HarmonixMidi/SongMaps.h"
 #include "HarmonixMidi/SongMapReceiver.h"
+#include "FrameBasedMusicMap.h"
 #include "Misc/Paths.h"
 #include "Algo/ForEach.h"
 #include "UObject/AssetRegistryTagsContext.h"
@@ -23,6 +24,8 @@
 //
 // private helper class for reading a std midi file into a UMidiFile
 //
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MidiFile)
 
 #define LOCTEXT_NAMESPACE "Harmonix_MidiFile"
 
@@ -239,7 +242,7 @@ void UMidiFile::SaveStdMidiFile(TSharedPtr<FArchive> Archive, const FString& Fil
 
 void UMidiFile::CreateFrameBasedMusicMap(UFrameBasedMusicMap* Map) const
 {
-	return TheMidiData.SongMaps.FillInFrameBasedMusicMap(Map);
+	TheMidiData.SongMaps.FillInFrameBasedMusicMap(Map);
 }
 
 FMarkerProviderResults UMidiFile::GatherMarkers(const UFrameBasedMusicMap* Map) const

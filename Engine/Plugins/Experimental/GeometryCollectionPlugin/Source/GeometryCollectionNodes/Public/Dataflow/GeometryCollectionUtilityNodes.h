@@ -159,7 +159,6 @@ struct FCreateLeafConvexHullsDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FCreateLeafConvexHullsDataflowNode, "CreateLeafConvexHulls", "GeometryCollection|Utilities", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 private:
 	UPROPERTY(meta = (DataflowInput, DataflowOutput))
@@ -363,7 +362,6 @@ struct FGenerateClusterConvexHullsFromLeafHullsDataflowNode : public FDataflowNo
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FGenerateClusterConvexHullsFromLeafHullsDataflowNode, "GenerateClusterConvexHullsFromLeafHulls", "GeometryCollection|Utilities", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 private:
 	UPROPERTY(meta = (DataflowInput, DataflowOutput))
@@ -481,7 +479,6 @@ struct FGenerateClusterConvexHullsFromChildrenHullsDataflowNode : public FDatafl
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FGenerateClusterConvexHullsFromChildrenHullsDataflowNode, "GenerateClusterConvexHullsFromChildrenHulls", "GeometryCollection|Utilities", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 private:
 	UPROPERTY(meta = (DataflowInput, DataflowOutput))
@@ -620,7 +617,6 @@ struct FCopyConvexHullsFromRootDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FCopyConvexHullsFromRootDataflowNode, "CopyConvexHullsFromRoot", "GeometryCollection|Utilities", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 public:
 	FCopyConvexHullsFromRootDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());
@@ -865,13 +861,17 @@ public:
 	UPROPERTY(EditAnywhere, Category = MergeSettings, meta = (EditCondition = "!bFractureLevelIsAll && MergeType == EFixTinyGeoMergeType::MergeClusters", EditConditionHides))
 	bool bOnFractureLevel = true;
 
-	/** Only auto - consider clusters for merging.Note that leaf nodes can still be consider if manually selected. */
+	/** Only auto-consider clusters for merging. Note that leaf nodes can still be consider if manually selected. */
 	UPROPERTY(EditAnywhere, Category = MergeSettings, meta = (EditCondition = "!bFractureLevelIsAll && MergeType == EFixTinyGeoMergeType::MergeClusters && bOnFractureLevel", EditConditionHides))
 	bool bOnlyClusters = false;
 
-	/** Only merge to neighbors with the same parent in the hierarchy */
-	UPROPERTY(EditAnywhere, Category = MergeSettings, meta = (EditCondition = "MergeType == EFixTinyGeoMergeType::MergeClusters", EditConditionHides))
+	/** Only merge clusters to neighbors with the same parent in the hierarchy */
+	UPROPERTY(EditAnywhere, Category = MergeSettings, meta = (DisplayName = "Only Merge Clusters w/ Same Parent", EditCondition = "MergeType == EFixTinyGeoMergeType::MergeClusters", EditConditionHides))
 	bool bOnlySameParent = true;
+	
+	/** Only merge geometry to neighbors with the same parent in the hierarchy */
+	UPROPERTY(EditAnywhere, Category = MergeSettings, meta = (DisplayName = "Only Merge Geometry w/ Same Parent", EditCondition = "MergeType == EFixTinyGeoMergeType::MergeGeometry", EditConditionHides))
+	bool bGeometryOnlySameParent = false;
 
 	/** Helper variable to let the EditConditions above check whether the Fracture Level is set to 'All' */
 	UPROPERTY()

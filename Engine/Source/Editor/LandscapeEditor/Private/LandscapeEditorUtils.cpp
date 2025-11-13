@@ -22,6 +22,8 @@
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Algo/LevenshteinDistance.h"
+#include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "LandscapeEditLayerCustomization.h"
 
 namespace LandscapeEditorUtils
 {
@@ -98,7 +100,7 @@ namespace LandscapeEditorUtils
 		LandscapeEditorUtils::SaveObjects(Proxies);
 	}
 
-	const TArray<FAssetData> GetLandscapeTargetLayerInfoAssets()
+	TArray<FAssetData> GetLandscapeTargetLayerInfoAssets()
 	{
 		TArray<FAssetData> LayerInfoAssets;
 
@@ -114,12 +116,12 @@ namespace LandscapeEditorUtils
 		return LayerInfoAssets;
 	}
 
-	const FAssetData* FindLandscapeTargetLayerInfoAsset(const FName& LayerName, const FString& TargetLayerAssetPackagePath)
+	TOptional<FAssetData> FindLandscapeTargetLayerInfoAsset(const FName& LayerName, const FString& TargetLayerAssetPackagePath)
 	{
-		const TArray<FAssetData>& LayerInfoAssets = GetLandscapeTargetLayerInfoAssets();
+		TArray<FAssetData> LayerInfoAssets = GetLandscapeTargetLayerInfoAssets();
 
-		int32 BestScore = -1.0f;
-		const FAssetData* BestLayerInfoObj = nullptr;
+		float BestScore = -1.0f;
+		TOptional<FAssetData> BestLayerInfoObj;
 
 		for (const FAssetData& LayerInfoAsset : LayerInfoAssets)
 		{
@@ -127,7 +129,7 @@ namespace LandscapeEditorUtils
 			FString CurrentPackagePath = LayerInfoAsset.PackagePath.ToString() + "/";
 
 			// Only include assets in the package or its sub folders
-			if (LayerInfo && LayerInfo->LayerName == LayerName && CurrentPackagePath.Contains(TargetLayerAssetPackagePath))
+			if (LayerInfo && LayerInfo->GetLayerName() == LayerName && CurrentPackagePath.Contains(TargetLayerAssetPackagePath))
 			{
 				float WorstCase = static_cast<float>(TargetLayerAssetPackagePath.Len() + CurrentPackagePath.Len());
 				WorstCase = FMath::Max(WorstCase, 1.f);
@@ -136,7 +138,7 @@ namespace LandscapeEditorUtils
 				if (Score > BestScore)
 				{
 					BestScore = Score;
-					BestLayerInfoObj = &LayerInfoAsset;
+					BestLayerInfoObj.Emplace(LayerInfoAsset);
 				}
 			}
 		}
@@ -144,6 +146,28 @@ namespace LandscapeEditorUtils
 		return BestLayerInfoObj;
 	}
 
+	void BuildContextMenuFromCategoryEntryMap(const FEditLayerCategoryToEntryMap& InMap, FMenuBuilder& OutMenuBuilder)
+	{
+		for (const TPair<FName, FEditLayerMenuBlock>& CategoryPair : InMap)
+		{
+			const FName& CategoryName = CategoryPair.Key;
+			const TArray<FMenuEntryParams>& MenuEntries = CategoryPair.Value.Entries;
+
+			if (MenuEntries.IsEmpty())
+			{
+				continue;
+			}
+
+			check(!CategoryPair.Value.SectionLabel.IsEmpty()); 
+
+			OutMenuBuilder.BeginSection(CategoryName, CategoryPair.Value.SectionLabel);
+			for (const FMenuEntryParams& Entry : MenuEntries)
+			{
+				OutMenuBuilder.AddMenuEntry(Entry);
+			}
+			OutMenuBuilder.EndSection();
+		}
+	}
 }
 
 

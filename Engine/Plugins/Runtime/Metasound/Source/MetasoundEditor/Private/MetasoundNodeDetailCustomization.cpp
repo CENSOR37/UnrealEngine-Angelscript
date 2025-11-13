@@ -22,6 +22,7 @@
 #include "MetasoundFrontendRegistries.h"
 #include "MetasoundEditorSettings.h"
 #include "MetasoundNodeConfigurationCustomization.h"
+#include "MetasoundWave.h"
 #include "Modules/ModuleManager.h"
 #include "PropertyCustomizationHelpers.h"
 #include "PropertyEditorDelegates.h"
@@ -738,8 +739,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				return FString();
 			};
 
+			const bool bAllowCreate = DataTypeInfo.DataTypeName != GetMetasoundDataTypeName<FWaveAsset>();
+
 			return SNew(SObjectPropertyEntryBox)
 				.AllowClear(true)
+				.AllowCreate(bAllowCreate)
 				.AllowedClass(DataTypeInfo.ProxyGeneratorClass)
 				.DisplayBrowse(true)
 				.DisplayThumbnail(true)
@@ -1578,8 +1582,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 						VertexPtr->SetSortOrderIndex(NewValue);
 
-						constexpr bool bInForceViewSynchronization = true;
-						FGraphBuilder::RegisterGraphWithFrontend(*MetaSoundObject, bInForceViewSynchronization);
+						{
+							Frontend::FMetaSoundAssetRegistrationOptions RegOptions = FGraphBuilder::GetDefaultRegistrationOptions();
+							RegOptions.bForceViewSynchronization = true;
+							FGraphBuilder::RegisterGraphWithFrontend(*MetaSoundObject, MoveTemp(RegOptions));
+						}
 					})
 					.Font(IDetailLayoutBuilder::GetDetailFont())
 				];

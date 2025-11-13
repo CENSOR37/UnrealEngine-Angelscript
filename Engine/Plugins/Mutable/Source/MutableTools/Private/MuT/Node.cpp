@@ -25,6 +25,7 @@
 #include "MuT/NodeImageFormat.h"
 #include "MuT/NodeImageBinarise.h"
 #include "MuT/NodeImageConditional.h"
+#include "MuT/NodeImageFromMaterialParameter.h"
 #include "MuT/NodeImageInterpolate.h"
 #include "MuT/NodeImageInvert.h"
 #include "MuT/NodeImageLayer.h"
@@ -52,6 +53,8 @@
 #include "MuT/NodeColourArithmeticOperation.h"
 #include "MuT/NodeColourFromScalars.h"
 #include "MuT/NodeColourTable.h"
+#include "MuT/NodeColorToSRGB.h"
+#include "MuT/NodeColourMaterialBreak.h"
 #include "MuT/NodeScalarSwitch.h"
 #include "MuT/NodeScalarConstant.h"
 #include "MuT/NodeScalarVariation.h"
@@ -60,6 +63,7 @@
 #include "MuT/NodeScalarEnumParameter.h"
 #include "MuT/NodeScalarTable.h"
 #include "MuT/NodeScalarCurve.h"
+#include "MuT/NodeScalarMaterialBreak.h"
 #include "MuT/NodeMeshConstant.h"
 #include "MuT/NodeMeshFragment.h"
 #include "MuT/NodeMeshClipMorphPlane.h"
@@ -81,6 +85,7 @@
 #include "MuT/NodeModifierMeshClipWithMesh.h"
 #include "MuT/NodeModifierMeshClipWithUVMask.h"
 #include "MuT/NodeModifierMeshTransformInMesh.h"
+#include "MuT/NodeModifierMeshTransformWithBone.h"
 #include "MuT/NodeModifierSurfaceEdit.h"
 #include "MuT/NodeMatrix.h"
 #include "MuT/NodeMatrixConstant.h"
@@ -92,8 +97,16 @@
 #include "MuT/NodeProjector.h"
 #include "MuT/NodeRange.h"
 #include "MuT/NodeRangeFromScalar.h"
+#include "MuT/NodeMaterial.h"
+#include "MuT/NodeImageMaterialBreak.h"
+#include "MuT/NodeMaterialConstant.h"
+#include "MuT/NodeMaterialTable.h"
+#include "MuT/NodeMaterialSwitch.h"
+#include "MuT/NodeMaterialVariation.h"
+#include "MuT/NodeMaterialParameter.h"
 
-namespace mu
+
+namespace UE::Mutable::Private
 {
 
 	// Static initialisation
@@ -158,6 +171,7 @@ namespace mu
 	FNodeType NodeImageTransform::StaticType = FNodeType(Node::EType::ImageTransform, NodeImage::GetStaticType());
 	FNodeType NodeImageVariation::StaticType = FNodeType(Node::EType::ImageVariation, NodeImage::GetStaticType());
 	FNodeType NodeImageColourMap::StaticType = FNodeType(Node::EType::ImageColorMap, NodeImage::GetStaticType());
+	FNodeType NodeImageFromMaterialParameter::StaticType = FNodeType(Node::EType::ImageFromMaterialParameter, NodeImage::GetStaticType());
 
 	FNodeType NodeColour::StaticType = FNodeType(Node::EType::Color, Node::GetStaticType());
 	FNodeType NodeColourConstant::StaticType = FNodeType(Node::EType::ColorConstant, NodeColour::GetStaticType());
@@ -168,6 +182,7 @@ namespace mu
 	FNodeType NodeColourArithmeticOperation::StaticType = FNodeType(Node::EType::ColorArithmeticOperation, NodeColour::GetStaticType());
 	FNodeType NodeColourSampleImage::StaticType = FNodeType(Node::EType::ColorSampleImage, NodeColour::GetStaticType());
 	FNodeType NodeColourFromScalars::StaticType = FNodeType(Node::EType::ColorFromScalars, NodeColour::GetStaticType());
+	FNodeType NodeColorToSRGB::StaticType = FNodeType(Node::EType::ColorLinearToSRGB, NodeColour::GetStaticType());
 
 	FNodeType NodeMesh::StaticType = FNodeType(Node::EType::Mesh, Node::GetStaticType());
 	FNodeType NodeMeshConstant::StaticType = FNodeType(Node::EType::MeshConstant, NodeMesh::GetStaticType());
@@ -192,6 +207,7 @@ namespace mu
 	FNodeType NodeModifierMeshClipWithMesh::StaticType = FNodeType(Node::EType::ModifierMeshClipWithMesh, NodeModifier::GetStaticType());
 	FNodeType NodeModifierMeshClipWithUVMask::StaticType = FNodeType(Node::EType::ModifierMeshClipWithUVMask, NodeModifier::GetStaticType());
 	FNodeType NodeModifierMeshTransformInMesh::StaticType = FNodeType(Node::EType::ModifierTransformInMesh, NodeModifier::GetStaticType());
+	FNodeType NodeModifierMeshTransformWithBone::StaticType = FNodeType(Node::EType::ModifierTransformWithBone, NodeModifier::GetStaticType());
 	FNodeType NodeModifierSurfaceEdit::StaticType = FNodeType(Node::EType::ModifierSurfaceEdit, NodeSurface::GetStaticType());
 
 	FNodeType NodeMatrix::StaticType = FNodeType(Node::EType::Matrix, Node::GetStaticType());
@@ -208,6 +224,17 @@ namespace mu
 
 	FNodeType NodeRange::StaticType = FNodeType(Node::EType::Range, Node::GetStaticType());
 	FNodeType NodeRangeFromScalar::StaticType = FNodeType(Node::EType::RangeFromScalar, NodeRange::GetStaticType());
+
+	FNodeType NodeMaterial::StaticType = FNodeType(Node::EType::Material, Node::GetStaticType());
+	FNodeType NodeMaterialConstant::StaticType = FNodeType(Node::EType::MaterialConstant, NodeMaterial::GetStaticType());
+	FNodeType NodeMaterialTable::StaticType = FNodeType(Node::EType::MaterialTable, NodeMaterial::GetStaticType());
+	FNodeType NodeMaterialSwitch::StaticType = FNodeType(Node::EType::MaterialSwitch, NodeMaterial::GetStaticType());
+	FNodeType NodeMaterialVariation::StaticType = FNodeType(Node::EType::MaterialVariation, NodeMaterial::GetStaticType());
+	FNodeType NodeMaterialParameter::StaticType = FNodeType(Node::EType::MaterialParameter, NodeMaterial::GetStaticType());
+	
+	FNodeType NodeImageMaterialBreak::StaticType = FNodeType(Node::EType::ImageMaterialBreak, NodeImage::GetStaticType());
+	FNodeType NodeScalarMaterialBreak::StaticType = FNodeType(Node::EType::ScalarMaterialBreak, NodeScalar::GetStaticType());
+	FNodeType NodeColourMaterialBreak::StaticType = FNodeType(Node::EType::ColourMaterialBreak, NodeColour::GetStaticType());
 
 
 	FNodeType::FNodeType()

@@ -8,6 +8,8 @@
 #include "UnrealEdMisc.h"
 #include "BlueprintPaletteFavorites.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(EditorPerProjectUserSettings)
+
 #define LOCTEXT_NAMESPACE "EditorPerProjectUserSettings"
 
 static TAutoConsoleVariable<int32> CVarNeverStartInPreviewMode(
@@ -23,7 +25,7 @@ UEditorPerProjectUserSettings::UEditorPerProjectUserSettings(const FObjectInitia
 {
 	//Default to high quality
 	BlueprintFavorites = CreateDefaultSubobject<UBlueprintPaletteFavorites>(TEXT("BlueprintFavorites"));
-	SCSViewportCameraSpeed = 4;
+	SCSViewportCameraSpeed_DEPRECATED = 4;
 	AssetViewerProfileIndex = 0;
 	bAnimationReimportWarnings = false;
 

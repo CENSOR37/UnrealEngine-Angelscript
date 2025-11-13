@@ -8,6 +8,8 @@
 #include "CaptureManagerMediaRWModule.h"
 #include "CaptureCopyProgressReporter.h"
 
+#include "CaptureConvertUtils.h"
+
 #include "IImageWrapperModule.h"
 
 #define LOCTEXT_NAMESPACE "CaptureConvertVideoData"
@@ -47,13 +49,13 @@ FCaptureConvertVideoData::FResult FCaptureConvertVideoData::Run()
 	{
 		FTakeMetadataPathUtils::ValidatePathType(Video.Path, Video.PathType.GetValue());
 	}
-
-	if (Video.PathType.IsSet() && Video.PathType.GetValue() == FTakeMetadata::FVideo::EPathType::File)
-	{
-		return ConvertData();
-	}
 	
-	return CopyData();
+	if (ShouldCopy())
+	{
+		return CopyData();
+	}
+
+	return ConvertData();
 }
 
 FCaptureConvertVideoData::FResult FCaptureConvertVideoData::ConvertData()
@@ -68,21 +70,58 @@ FCaptureConvertVideoData::FResult FCaptureConvertVideoData::ConvertData()
 	FCaptureManagerMediaRWModule& MediaRWModule =
 		FModuleManager::LoadModuleChecked<FCaptureManagerMediaRWModule>("CaptureManagerMediaRW");
 
-	TValueOrError<TUniquePtr<IVideoReader>, FText> VideoReaderResult = MediaRWModule.Get().CreateVideoReader(VideoFilePath);
+	TUniquePtr<IVideoReader> VideoReader = nullptr;
+	if (Video.PathType.IsSet() && Video.PathType.GetValue() == FTakeMetadata::FVideo::EPathType::Folder)
+	{
+		static constexpr FStringView Format = TEXT("image_sequence");
+		VideoReader = MediaRWModule.Get().CreateVideoReaderByFormat(FString(Format));
+
+		if (!VideoReader)
+		{
+			FText Message = FText::Format(
+				LOCTEXT("CaptureConvertVideo_ReaderIsntRegistered", "Video reader for image sequences isn't registered {0}"), FText::FromStringView(Format));
+			return MakeError(MoveTemp(Message));
+		}
+
+		TOptional<FText> Error = VideoReader->Open(VideoFilePath);
+
+		if (Error.IsSet())
+		{
+			return MakeError(MoveTemp(Error.GetValue()));
+		}
+	}
+	else
+	{
+		TValueOrError<TUniquePtr<IVideoReader>, FText> VideoReaderResult = MediaRWModule.Get().CreateVideoReader(VideoFilePath);
+
+		if (VideoReaderResult.HasError())
+		{
+			FText Message = FText::Format(LOCTEXT("CaptureConvertVideo_UnsupportedFile", "Video file format is unsupported {0}. Consider enabling Third Party Encoder in Capture Manager settings."), FText::FromString(VideoFilePath));
+			return MakeError(MoveTemp(Message));
+		}
+
+		VideoReader = VideoReaderResult.StealValue();
+	}
+	
+	check(VideoReader);
+
+	ON_SCOPE_EXIT
+	{
+		VideoReader->Close();
+	};
+
 	TValueOrError<TUniquePtr<IImageWriter>, FText> ImageWriterResult = MediaRWModule.Get().CreateImageWriter(DestinationDirectory, VideoParams.ImageFileName, VideoParams.Format);
 
-	if (VideoReaderResult.HasError() || ImageWriterResult.HasError())
+	if (ImageWriterResult.HasError())
 	{
 		FText Message = FText::Format(LOCTEXT("CaptureConvertVideo_UnsupportedFile", "Video file format is unsupported {0}. Consider enabling Third Party Encoder in Capture Manager settings."), FText::FromString(VideoFilePath));
 		return MakeError(MoveTemp(Message));
 	}
 
-	TUniquePtr<IVideoReader> VideoReader = VideoReaderResult.StealValue();
 	TUniquePtr<IImageWriter> ImageWriter = ImageWriterResult.StealValue();
 
 	ON_SCOPE_EXIT
 	{
-		VideoReader->Close();
 		ImageWriter->Close();
 	};
 
@@ -124,6 +163,75 @@ FCaptureConvertVideoData::FResult FCaptureConvertVideoData::ConvertData()
 	return Result;
 }
 
+bool FCaptureConvertVideoData::ShouldCopy() const
+{
+	FCaptureManagerMediaRWModule& MediaRWModule =
+		FModuleManager::LoadModuleChecked<FCaptureManagerMediaRWModule>("CaptureManagerMediaRW");
+
+	if (!Video.PathType.IsSet() || Video.PathType.GetValue() != FTakeMetadata::FVideo::EPathType::Folder)
+	{
+		return false;
+	}
+
+	TUniquePtr<IVideoReader> VideoReader = MediaRWModule.Get().CreateVideoReaderByFormat(TEXT("image_sequence"));
+
+	if (!VideoReader)
+	{
+		return false;
+	}
+
+	const FString VideoFilePath = FPaths::ConvertRelativePathToFull(Params.TakeOriginDirectory, Video.Path);
+	TOptional<FText> Error = VideoReader->Open(VideoFilePath);
+
+	if (Error.IsSet())
+	{
+		return false;
+	}
+
+	TValueOrError<TUniquePtr<UE::CaptureManager::FMediaTextureSample>, FText> ReadResult = VideoReader->Next();
+	if (!ReadResult.IsValid())
+	{
+		return false;
+	}
+
+	TUniquePtr<UE::CaptureManager::FMediaTextureSample> Sample = ReadResult.StealValue();
+
+	if (!Sample)
+	{
+		return false;
+	}
+
+	IFileManager& FileManager = IFileManager::Get();
+	IImageWrapperModule& ImageWrapperModule =
+		FModuleManager::Get().LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
+	FString Extension;
+	FileManager.IterateDirectory(*VideoFilePath, [&Extension, &ImageWrapperModule](const TCHAR* InFilenameOrDirectory, bool bInIsDirectory)
+	{
+		if (bInIsDirectory)
+		{
+			return true;
+		}
+
+		Extension = FPaths::GetExtension(InFilenameOrDirectory, false);
+		if (ImageWrapperModule.GetImageFormatFromExtension(*Extension) != EImageFormat::Invalid)
+		{
+			// Found the correct extension and return false to exit the iteration
+			return false;
+		}
+
+		return true;
+	});
+
+	if (Sample->CurrentFormat == VideoParams.OutputPixelFormat &&
+		VideoParams.Rotation == EMediaOrientation::Original &&
+		VideoParams.Format == Extension)
+	{
+		return true;
+	}
+
+	return false;
+}
+
 FCaptureConvertVideoData::FResult FCaptureConvertVideoData::CopyData()
 {
 	using namespace UE::CaptureManager;
@@ -131,21 +239,43 @@ FCaptureConvertVideoData::FResult FCaptureConvertVideoData::CopyData()
 	const FString VideoFolderPath = FPaths::ConvertRelativePathToFull(Params.TakeOriginDirectory, Video.Path);
 
 	IFileManager& FileManager = IFileManager::Get();
-	if (!Video.FramesCount.IsSet() || Video.FramesCount.GetValue() == 0)
-	{
-		TArray<FString> FoundFiles;
-		FileManager.FindFiles(FoundFiles, *VideoFolderPath, Video.Format.IsEmpty() ? nullptr : *Video.Format);
-		
-		if (FoundFiles.IsEmpty())
-		{
-			FText ExtensionPostfix = Video.Format.IsEmpty() ? FText() : FText::Format(LOCTEXT("CaptureConvertVideo_Extension", " with specified extension .{0}"), FText::FromString(Video.Format));
-			FText Message = FText::Format(LOCTEXT("CaptureConvertVideo_EmptyData", "Copy image data failed. No image data found at {0}{1}"), FText::FromString(VideoFolderPath), ExtensionPostfix);
-			UE_LOG(LogCaptureConvertVideoData, Error, TEXT("%s"), *Message.ToString());
 
-			return MakeError(MoveTemp(Message));
+	TArray<FString> ImagesToCopy;
+	FileManager.FindFiles(ImagesToCopy, *VideoFolderPath, Video.Format.IsEmpty() ? nullptr : *Video.Format);
+
+	IImageWrapperModule& ImageWrapperModule = FModuleManager::Get().LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
+	ImagesToCopy.RemoveAllSwap([&ImageWrapperModule](const FString& InFilePath)
+	{
+		return ImageWrapperModule.GetImageFormatFromExtension(*InFilePath) == EImageFormat::Invalid;
+	});
+
+	if (ImagesToCopy.IsEmpty())
+	{
+		FText ExtensionPostfix = Video.Format.IsEmpty() ? FText() : FText::Format(LOCTEXT("CaptureConvertVideo_Extension", " with specified extension .{0}"), FText::FromString(Video.Format));
+		FText Message = FText::Format(LOCTEXT("CaptureConvertVideo_EmptyData", "Copy image data failed. No image data found at {0}{1}"), FText::FromString(VideoFolderPath), ExtensionPostfix);
+		UE_LOG(LogCaptureConvertVideoData, Error, TEXT("%s"), *Message.ToString());
+
+		return MakeError(MoveTemp(Message));
+	}
+
+	ImagesToCopy.Sort([](const FString& InLeft, const FString& InRight)
+	{
+		FString Dummy;
+		FString LeftDigits, RightDigits;
+		bool bSuccess = ExtractInfoFromFileName(InLeft, Dummy, LeftDigits, Dummy);
+		bSuccess = bSuccess && ExtractInfoFromFileName(InRight, Dummy, RightDigits, Dummy);
+
+		if (bSuccess)
+		{
+			return FCString::Atoi(*LeftDigits) < FCString::Atoi(*RightDigits);
 		}
 
-		Video.FramesCount = FoundFiles.Num();
+		return InLeft < InRight;
+	});
+
+	if (!Video.FramesCount.IsSet() || Video.FramesCount.GetValue() == 0)
+	{
+		Video.FramesCount = ImagesToCopy.Num();
 	}
 
 	FTaskProgress::FTask Task = Params.TaskProgress->StartTask();
@@ -156,48 +286,33 @@ FCaptureConvertVideoData::FResult FCaptureConvertVideoData::CopyData()
 
 	FString DestinationDirectory = OutputDirectory / Video.Name;
 
-	FCaptureConvertVideoData::FResult Result = MakeValue();
-
-	IImageWrapperModule& ImageWrapperModule = FModuleManager::Get().LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
-	FileManager.IterateDirectoryRecursively(*VideoFolderPath, [this, &TaskProgress, &Result, DestinationDirectory, &FileManager, &ImageWrapperModule, VideoFolderPath](const TCHAR* InFileName, bool bInIsDirectory)
+	for (const FString& FilePath : ImagesToCopy)
 	{
-		if (bInIsDirectory)
-		{
-			return true;
-		}
+		FTaskProgress::FTask InnerTask = TaskProgress->StartTask();
 
-		if (ImageWrapperModule.GetImageFormatFromExtension(InFileName) == EImageFormat::Invalid)
-		{
-			FText Message = FText::Format(LOCTEXT("CaptureConvertVideoData_UnsupportedFileFormat", "Image file format is unsupported {0}"), 
-										  FText::FromString(InFileName));
-			Result = MakeError(MoveTemp(Message));
-			return false;
-		}
-		
-		FTaskProgress::FTask Task = TaskProgress->StartTask();
+		FCopyProgressReporter ProgressReporter(InnerTask, Params.StopToken);
 
-		FCopyProgressReporter ProgressReporter(Task, Params.StopToken);
+		FString Destination = DestinationDirectory / FilePath;
+		FString Source = VideoFolderPath / FilePath;
 
-		FString Destination = DestinationDirectory / FPaths::GetCleanFilename(InFileName);
-
-		uint32 CopyResult = FileManager.Copy(*Destination, InFileName, true, true, false, &ProgressReporter);
+		constexpr bool bReplace = true;
+		constexpr bool bEvenIfReadOnly = true;
+		constexpr bool bAttributes = false;
+		uint32 CopyResult = FileManager.Copy(*Destination, *Source, bReplace, bEvenIfReadOnly, bAttributes, &ProgressReporter);
 
 		if (CopyResult == COPY_Fail)
 		{
-			FText Message = FText::Format(LOCTEXT("CaptureConvertVideoData_CopyFailed", "Failed to copy file {0} from {1} to {2}"), FText::FromString(InFileName), FText::FromString(VideoFolderPath), FText::FromString(DestinationDirectory));
-			Result = MakeError(MoveTemp(Message));
-			return false;
+			FText Message = FText::Format(LOCTEXT("CaptureConvertVideoData_CopyFailed", "Failed to copy file {0} from {1} to {2}"), 
+										  FText::FromString(FilePath), FText::FromString(VideoFolderPath), FText::FromString(DestinationDirectory));
+			return MakeError(MoveTemp(Message));
 		}
 
 		if (CopyResult == COPY_Canceled)
 		{
 			FText Message = LOCTEXT("CaptureConvertVideoData_AbortedByUser", "Image data copy aborted by user");
-			Result = MakeError(MoveTemp(Message));
-			return false;
+			return MakeError(MoveTemp(Message));
 		}
-
-		return true;
-	});
+	}
 
 	return MakeValue();
 }

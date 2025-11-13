@@ -5,6 +5,8 @@
 
 #include "Control/Messages/ControlJsonUtilities.h"
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
 TProtocolResult<TSharedRef<FControlUpdate>> FControlUpdateCreator::Create(const FString& InAddressPath)
 {
     if (InAddressPath == UE::CPS::AddressPaths::GSessionStopped)
@@ -201,3 +203,6 @@ FThermalStateUpdate::EState FThermalStateUpdate::ConvertState(const FString& InS
         return EState::Invalid;
     }
 }
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+

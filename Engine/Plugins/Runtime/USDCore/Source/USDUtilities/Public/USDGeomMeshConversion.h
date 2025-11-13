@@ -54,7 +54,7 @@ namespace UE
 namespace UsdToUnreal
 {
 	/** Common options to mesh conversion functions */
-	struct USDUTILITIES_API FUsdMeshConversionOptions
+	struct FUsdMeshConversionOptions
 	{
 		/** This enum must match EInterchangeUsdPrimvar in InterchangeUsdDefinitions.h*/
 		enum EImportPrimvar
@@ -74,10 +74,10 @@ namespace UsdToUnreal
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		FUsdMeshConversionOptions(const FUsdMeshConversionOptions& Other) = default;
 		FUsdMeshConversionOptions& operator=(const FUsdMeshConversionOptions& Other) = default;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		USDUTILITIES_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		const static FUsdMeshConversionOptions DefaultOptions;
-		FUsdMeshConversionOptions();
+		USDUTILITIES_API FUsdMeshConversionOptions();
 
 		// List of the primvars that should be stored on the MeshDescription
 		TSet<FString> PrimvarNames;
@@ -112,7 +112,10 @@ namespace UsdToUnreal
 		int32 SubdivisionLevel;
 
 		// How to store the primvars in the MeshDescription
-		EImportPrimvar ImportPrimvars = EImportPrimvar::Standard;
+		EImportPrimvar ImportPrimvars;
+
+		// Whether to add an additional offset to vertex join indices if the skinned mesh's skeleton has multiple root bones
+		bool bOffsetJointIndicesForMultipleRootBones;
 	};
 
 	/**
@@ -521,10 +524,27 @@ namespace UsdUtils
 		TArray<FTransform>& OutInstanceTransforms
 	);
 
+	struct FUsdPointInstancerInstancesData
+	{
+		struct FUsdPrototypeInstances
+		{
+			FString PathString;
+			TArray<FTransform> InstanceTransforms;
+		};
+
+		TArray<FUsdPrototypeInstances> Prototypes;
+	};
+
+	/** Acquires the Prototypes from the PointInstancer and the related InstanceTransforms. */
+	USDUTILITIES_API void GetPointInstancerInstancesData(const pxr::UsdPrim& Prim, FUsdPointInstancerInstancesData& InstancesData);
+
 	/** Returns true if Prim is a GeomMesh with animated attributes */
 	USDUTILITIES_API bool IsAnimatedMesh(const pxr::UsdPrim& Prim);
 
 	USDUTILITIES_API void GetAnimatedMeshTimeCodes(const UE::FUsdStage& Stage, const FString& PrimPath, int32& OutStartFrame, int32& OutEndFrame);
+
+	/** Returns all of the Prim UsdGeomMesh-related attributes (points, faceVertexIndices, etc.) that contain timeSamples */
+	USDUTILITIES_API TArray<UE::FUsdAttribute> GetAnimatedMeshAttributes(const pxr::UsdPrim& Prim);
 
 	/** Mesh topology variance as defined by Alembic's MeshTopologyVariance */
 	enum class EMeshTopologyVariance : uint8

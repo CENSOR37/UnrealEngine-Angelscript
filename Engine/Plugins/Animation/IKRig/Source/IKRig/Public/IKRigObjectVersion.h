@@ -35,6 +35,21 @@ struct FIKRigObjectVersion
 		// ops control their own chain mapping (no more global chain map on retarget asset)
 		OpsOwnChainMapping,
 
+		// copy base pose op converted to use FBoneReference 
+		CopyBasePoseConvertedToBoneReference,
+		
+		// changed default behavior of BlendToSource on IK Goals to not be affected by Pelvis motion
+		RemovedPelvisMotionFromSourceGoals,
+
+		// moved chain mapping in FKChainsOp from Op to Op-settings for read-only API access
+		MovedChainMappingToFKChainOpSettings,
+
+		// added "bEnableDebugDraw" to base op settings
+		AddedDebugDrawTogglePerOp,
+
+		// added local/global offsets to pelvis motion op
+		AddedLocalGlobalOffsetsToPelvisOp,
+
 		// -----<new versions can be added above this line>-------------------------------------------------
 		VersionPlusOne,
 		LatestVersion = VersionPlusOne - 1

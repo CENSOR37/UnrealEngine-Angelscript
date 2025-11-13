@@ -10,17 +10,10 @@
 #include "AssetToolsModule.h"
 #endif
 
-const FSoftObjectPath UCineAssemblySchema::DefaultThumbnailPath = FSoftObjectPath(TEXT("/CinematicAssemblyTools/Resources/DefaultSchemaThumbnail.DefaultSchemaThumbnail"));
 const FName UCineAssemblySchema::SchemaGuidPropertyName = GET_MEMBER_NAME_CHECKED(UCineAssemblySchema, SchemaGuid);
 
 UCineAssemblySchema::UCineAssemblySchema()
 {
-	if (!HasAnyFlags(RF_ArchetypeObject | RF_ClassDefaultObject))
-	{
-		ThumbnailBrush = MakeShared<FSlateBrush>();
-		ThumbnailBrush->ImageSize = FVector2D(64.0f, 64.0f);
-		UpdateThumbnailBrush();
-	}
 }
 
 FGuid UCineAssemblySchema::GetSchemaGuid() const
@@ -54,6 +47,9 @@ void UCineAssemblySchema::PostDuplicate(bool bDuplicateForPIE)
 	if (!bDuplicateForPIE)
 	{
 		SchemaGuid = FGuid::NewGuid();
+
+		// Change the name property to match the actual name of the duplicated asset
+		SchemaName = this->GetName();
 	}
 }
 
@@ -65,25 +61,6 @@ void UCineAssemblySchema::PostLoad()
 	{
 		SchemaGuid = FGuid::NewGuid();
 	}
-
-	UpdateThumbnailBrush();
-}
-
-#if WITH_EDITOR
-void UCineAssemblySchema::PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent)
-{
-	const FName PropertyName = PropertyChangedEvent.GetPropertyName();
-
-	if (PropertyName == GET_MEMBER_NAME_CHECKED(UCineAssemblySchema, ThumbnailImage))
-	{
-		UpdateThumbnailBrush();
-	}
-}
-#endif
-
-const FSlateBrush* UCineAssemblySchema::GetThumbnailBrush() const
-{
-	return ThumbnailBrush.Get();
 }
 
 bool UCineAssemblySchema::SupportsRename() const
@@ -129,18 +106,3 @@ void UCineAssemblySchema::RenameAsset(const FString& InNewName)
 	bSupportsRename = false;
 }
 #endif
-
-void UCineAssemblySchema::UpdateThumbnailBrush()
-{
-	if (ThumbnailImage)
-	{
-		ThumbnailBrush->SetResourceObject(ThumbnailImage);
-	}
-	else
-	{
-		FAssetRegistryModule& AssetRegistryModule = FModuleManager::GetModuleChecked<FAssetRegistryModule>("AssetRegistry");
-		const FAssetData ThumbnailAssetData = AssetRegistryModule.Get().GetAssetByObjectPath(DefaultThumbnailPath);
-
-		ThumbnailBrush->SetResourceObject(ThumbnailAssetData.GetAsset());
-	}
-}

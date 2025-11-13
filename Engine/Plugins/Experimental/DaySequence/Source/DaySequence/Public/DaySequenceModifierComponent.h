@@ -45,6 +45,11 @@ enum class EDayNightCycleMode : uint8
 	RandomFixedTime,
 	/** Start the day/night cycle at a random time, and allow it to continue from there */
 	RandomStartTime,
+	/**
+	 * Apply a time warp local to the modifier's sequence evaluation time.
+	 * Local time warp will not affect global time.
+	 */ 
+	LocalFixedTime
 };
 
 /** Enum that defines modifier behavior for auto enabling and computing the internal blend weight. */
@@ -83,8 +88,12 @@ enum class EDaySequenceModifierUserBlendPolicy : uint8
 	 * Editor-only tickable class that allows us to enable trigger volume previews based on
 	 * persepective camera position in the level viewport.
 	 */
-	struct FDaySequenceModifierComponentTickableBase : FTickableGameObject
+	struct FDaySequenceModifierComponentTickableBase : public FTickableGameObject
 	{
+		FDaySequenceModifierComponentTickableBase()
+			: FTickableGameObject(ETickableTickType::Never)
+		{}
+
 		virtual void UpdateEditorPreview(float DeltaTime)
 		{}
 
@@ -289,7 +298,7 @@ protected:
 	int32 Bias;
 
 	/** The time to use for the day/night cycle. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Setter, Getter, DisplayName="Time", Category="Time", meta=(DisplayAfter="DayNightCycle", EditCondition="DayNightCycle==EDayNightCycleMode::FixedTime || DayNightCycle==EDayNightCycleMode::StartAtSpecifiedTime", EditConditionHides))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Setter, Getter, DisplayName="Time", Category="Time", meta=(DisplayAfter="DayNightCycle", EditCondition="DayNightCycle==EDayNightCycleMode::FixedTime || DayNightCycle==EDayNightCycleMode::StartAtSpecifiedTime || DayNightCycle==EDayNightCycleMode::LocalFixedTime", EditConditionHides))
 	float DayNightCycleTime;
 
 	/** Defines the region in which the effective blend weight is in the range (0.0, 1.0) (not inclusive) when Mode == EDaySequenceModifierMode::Volume. */

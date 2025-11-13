@@ -43,6 +43,22 @@ FGLTFInt16Vector4 FGLTFCoreUtilities::ConvertNormal(const FPackedRGBA16N& Normal
 	return { SafeNormal.X, SafeNormal.Z, SafeNormal.Y, 0 };
 }
 
+FGLTFVector3 FGLTFCoreUtilities::ConvertNormalDelta(const FVector3f& NormalDelta)
+{
+	return ConvertVector(NormalDelta);
+}
+
+FGLTFInt8Vector4 FGLTFCoreUtilities::ConvertNormalDelta(const FPackedNormal& NormalDelta)
+{
+	return { NormalDelta.Vector.X, NormalDelta.Vector.Z, NormalDelta.Vector.Y, 0 };
+}
+
+FGLTFInt16Vector4 FGLTFCoreUtilities::ConvertNormalDelta(const FPackedRGBA16N& NormalDelta)
+{
+	return { NormalDelta.X, NormalDelta.Z, NormalDelta.Y, 0 };
+}
+
+
 FGLTFVector4 FGLTFCoreUtilities::ConvertTangent(const FVector3f& Tangent, const FVector4f& Normal)
 {
 	// Unreal keeps the binormal sign in the normal's w-component.

@@ -18,10 +18,17 @@
 #include "RigMapperEditorLog.h"
 #include "RigMapperProcessor.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(RigMapperEditorSubsystem)
+
 #define LOCTEXT_NAMESPACE "RigMapperEditorSubsystem"
 
 UAnimSequence* CreateNewAnimSequence(const FString& BaseName, const FString& Path, USkeletalMesh* TargetMesh)
 {
+	if (!TargetMesh)
+	{
+		return nullptr;
+	}
+
 	FString UniqueAssetName = BaseName;
 	
 	FString UniquePackageName;
@@ -142,9 +149,10 @@ TArray<UMovieSceneControlRigParameterSection*> URigMapperEditorSubsystem::GetSec
 {
 	TArray<UMovieSceneControlRigParameterSection*> Sections;
 	
-	if (Sequence && Sequence->GetMovieScene())
+	const UMovieScene* MovieScene = Sequence ? Sequence->GetMovieScene() : nullptr;
+	if (MovieScene)
 	{
-		for (const FMovieSceneBinding& Binding : Sequence->GetMovieScene()->GetBindings())
+		for (const FMovieSceneBinding& Binding : MovieScene->GetBindings())
 		{
 			for (const UMovieSceneTrack* Track : Binding.GetTracks())
 			{
@@ -204,7 +212,15 @@ bool URigMapperEditorSubsystem::ConvertCurveValuesToCsv(TArray<FString>& CurveNa
 		CurveNamesConverted.Add(FName(*Str));
 	}
 
-	RigMapperProcessor.EvaluateFrames(CurveNamesConverted, CurveValuesPerFrame, CurveNamesConverted, CurveValuesPerFrame);
+	FFrameValues InputCurveValuesPerFrame = CurveValuesPerFrame; // take a copy as call to EvaluateFrames resets the output before evaluating the input
+	RigMapperProcessor.EvaluateFrames(CurveNamesConverted, InputCurveValuesPerFrame, CurveNamesConverted, CurveValuesPerFrame);
+
+	CurveNames.Empty();
+	CurveNames.Reserve(CurveNamesConverted.Num()); 
+	Algo::Transform(CurveNamesConverted, CurveNames, [](const FName& Name)
+		{
+			return Name.ToString();
+		});
 
 	WriteCurveValuesToCsv(OutputFile, CurveNames, FrameTimes, CurveValuesPerFrame);
 	
@@ -247,6 +263,15 @@ bool URigMapperEditorSubsystem::ConvertCurveValuesToAnimSequence(TArray<FString>
 		UE_LOG(LogRigMapperEditor, Error, TEXT("Rig Mapper Processor failed to evaluate frames"))
 		return false;
 	}
+
+	CurveNames.Empty();
+	CurveNames.Reserve(CurveNamesConverted.Num());
+	Algo::Transform(CurveNamesConverted, CurveNames, [](const FName& Name)
+		{
+			return Name.ToString();
+		});
+
+
 	return AddCurveValuesToAnimSequence(Target, CurveNames, FrameTimes, ConvertedCurveValuesPerFrame);
 }
 
@@ -318,6 +343,47 @@ bool URigMapperEditorSubsystem::AddCurveValuesToAnimSequence(UAnimSequence* Targ
 	return true;
 }
 
+
+bool URigMapperEditorSubsystem::LoadCurveValuesFromAnimSequence(const UAnimSequence* InSource, const USkeleton* InSourceSkeleton, TArray<FName>& OutCurveNames, TArray<FFrameTime>& OutFrameTimes, FFrameValues& OutCurveValuesPerFrame,
+	TArray<int32>& OutCurveFlags, TArray<FLinearColor>& OutCurveColors)
+{
+	TArray<FString> CurveNames;
+	if (LoadCurveValuesFromAnimSequence(InSource, CurveNames, OutFrameTimes, OutCurveValuesPerFrame))
+	{
+		OutCurveNames.Reserve(CurveNames.Num());
+		OutCurveFlags.Reserve(CurveNames.Num());
+		OutCurveColors.Reserve(CurveNames.Num());
+
+		const IAnimationDataModel* SourceDataModel = InSource->GetDataModel();
+
+		for (const FString& CurveName : CurveNames)
+		{
+			const FName CurCurveName(*CurveName);
+			const FAnimationCurveIdentifier CurCurveId = UAnimationCurveIdentifierExtensions::FindCurveIdentifier(InSourceSkeleton, CurCurveName, ERawCurveTrackTypes::RCT_Float);
+
+			const FFloatCurve* SourceCurve = SourceDataModel->FindFloatCurve(CurCurveId);
+			if (SourceCurve)
+			{
+				OutCurveFlags.Add(SourceCurve->GetCurveTypeFlags());
+				OutCurveColors.Add(SourceCurve->Color);
+			}
+			else
+			{
+				return false;
+			}
+
+			OutCurveNames.Add(CurCurveName);
+		}
+	}
+	else
+	{
+		return false;
+	}
+
+	return true;
+}
+
+
 bool URigMapperEditorSubsystem::LoadCurveValuesFromAnimSequence(const UAnimSequence* Source, TArray<FString>& CurveNames, TArray<FFrameTime>& FrameTimes, FFrameValues& CurveValuesPerFrame)
 {
 	FFramePoses Poses;
@@ -377,15 +443,24 @@ UAnimSequence* URigMapperEditorSubsystem::ConvertAnimSequenceNew(const UAnimSequ
 {
 	UAnimSequence* NewSequence = CreateNewAnimSequence(NewAssetName.ToString(), NewAssetPath.Path, TargetMesh);
 
-	NewSequence->ImportFileFramerate = Source->ImportFileFramerate;
-	NewSequence->ImportResampleFramerate = Source->ImportResampleFramerate;
-	SetAnimSequenceRate(NewSequence, GetAnimSequenceRate(Source), false);
-	
-	if (!ConvertAnimSequence(Source, NewSequence, Definitions))
+	if (NewSequence)
 	{
-		return nullptr;
+		NewSequence->ImportFileFramerate = Source->ImportFileFramerate;
+		NewSequence->ImportResampleFramerate = Source->ImportResampleFramerate;
+		SetAnimSequenceRate(NewSequence, GetAnimSequenceRate(Source), false);
+
+		if (!ConvertAnimSequence(Source, NewSequence, Definitions))
+		{
+			UE_LOG(LogRigMapperEditor, Error, TEXT("Failed to convert anim sequence using selected RigMapper Definitions"));
+			return nullptr;
+		}
+
+		NewSequence->PostLoad();
 	}
-	NewSequence->PostLoad();
+	else
+	{
+		UE_LOG(LogRigMapperEditor, Error, TEXT("Failed to create anim sequence %s in folder %s"), *NewAssetName.ToString(), *NewAssetPath.Path);
+	}
 	return NewSequence;
 }
 
@@ -479,7 +554,17 @@ bool URigMapperEditorSubsystem::ConvertCurveValuesToControlRigSection(TArray<FSt
 	{
 		return false;
 	}
-	RigMapperProcessor.EvaluateFrames(CurveNamesConverted, CurveValuesPerFrame, CurveNamesConverted, CurveValuesPerFrame);
+
+	FFrameValues InputCurveValuesPerFrame = CurveValuesPerFrame; // take a copy as call to EvaluateFrames resets the output before evaluating the input
+	RigMapperProcessor.EvaluateFrames(CurveNamesConverted, InputCurveValuesPerFrame, CurveNamesConverted, CurveValuesPerFrame);
+
+
+	CurveNames.Empty();
+	CurveNames.Reserve(CurveNamesConverted.Num());
+	Algo::Transform(CurveNamesConverted, CurveNames, [](const FName& Name)
+		{
+			return Name.ToString();
+		});
 
 	return AddCurveValuesToControlRigSection(Target, CurveNames, FrameTimes, CurveValuesPerFrame);
 }

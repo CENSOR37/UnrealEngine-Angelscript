@@ -68,10 +68,6 @@ public:
 	/** Gets the dynamic mesh elements from all renderers */
 	void GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector, const FNiagaraSceneProxy& SceneProxy);
 #if RHI_RAYTRACING
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	UE_DEPRECATED(5.5, "Use FRayTracingInstanceCollector instead.")
-	void GetDynamicRayTracingInstances(FRayTracingMaterialGatheringContext& Context, TArray<FRayTracingInstance>& OutRayTracingInstances, const FNiagaraSceneProxy& SceneProxy);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	void GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector, const FNiagaraSceneProxy& SceneProxy);
 #endif
 	void GatherSimpleLights(FSimpleLightArray& OutParticleLights) const;
@@ -81,13 +77,13 @@ public:
 	void RecacheRenderers(const FNiagaraSystemInstance& SystemInstance, const FNiagaraSystemInstanceController& Controller);
 
 	void SetRenderingEnabled_GT(bool bInEnabled);
-	FORCEINLINE bool IsRenderingEnabled_GT() const { return bRenderingEnabled_GT && EmitterRenderers_GT.Num() > 0; }
-	FORCEINLINE bool IsRenderingEnabled_RT() const { return bRenderingEnabled_RT && EmitterRenderers_RT.Num() > 0; }
+	inline bool IsRenderingEnabled_GT() const { return bRenderingEnabled_GT && EmitterRenderers_GT.Num() > 0; }
+	inline bool IsRenderingEnabled_RT() const { return bRenderingEnabled_RT && EmitterRenderers_RT.Num() > 0; }
 
-	FORCEINLINE bool HasAnyMotionBlurEnabled() const { return bAnyMotionBlurEnabled; }
-	FORCEINLINE bool HasAnyHeterogeneousVolumesEnabled() const { return bAnyHeterogeneousVolumesEnabled; }
+	inline bool HasAnyMotionBlurEnabled() const { return bAnyMotionBlurEnabled; }
+	inline bool HasAnyHeterogeneousVolumesEnabled() const { return bAnyHeterogeneousVolumesEnabled; }
 
-	FORCEINLINE int32 GetNumRenderers() const { return RendererDrawOrder.Num(); }
+	inline int32 GetNumRenderers() const { return RendererDrawOrder.Num(); }
 
 	FVector3f LWCRenderTile = FVector3f::ZeroVector;
 private:

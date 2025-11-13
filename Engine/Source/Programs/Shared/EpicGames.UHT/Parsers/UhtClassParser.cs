@@ -56,7 +56,7 @@ namespace EpicGames.UHT.Parsers
 
 		private static UhtParseResult ParseUClass(UhtParsingScope parentScope, ref UhtToken token)
 		{
-			UhtClass classObj = new(parentScope.HeaderFile, parentScope.ScopeType, token.InputLine);
+			UhtClass classObj = new(parentScope.HeaderFile, parentScope.HeaderParser.GetNamespace(), parentScope.ScopeType, token.InputLine);
 			{
 				using UhtParsingScope topScope = new(parentScope, classObj, parentScope.Session.GetKeywordTable(UhtTableNames.Class), UhtAccessSpecifier.Private);
 				const string ScopeName = "class";
@@ -95,7 +95,10 @@ namespace EpicGames.UHT.Parsers
 					}
 
 					// Skip optional final keyword
-					topScope.TokenReader.Optional("final");
+					if (topScope.TokenReader.TryOptional("final"))
+					{
+						classObj.ClassExportFlags |= UhtClassExportFlags.Final;
+					}
 
 					// Parse the inheritance
 					UhtParserHelpers.ParseInheritance(parentScope.HeaderParser, topScope.Session.Config!, out UhtInheritance inheritance);
@@ -120,10 +123,7 @@ namespace EpicGames.UHT.Parsers
 					}
 
 					UhtCompilerDirective compilerDirective = topScope.HeaderParser.GetCurrentCompositeCompilerDirective();
-					if ((compilerDirective & UhtCompilerDirective.WithTests) != 0)
-					{
-						classObj.DefineScope |= UhtDefineScope.Tests;
-					}
+					classObj.DefineScope |= compilerDirective.GetDefaultDefineScopes();
 
 					classObj.Outer?.AddChild(classObj);
 

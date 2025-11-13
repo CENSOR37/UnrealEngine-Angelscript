@@ -5,6 +5,7 @@
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
 #include "CoreTypes.h"
+#include "Decorations/MovieSceneDecorationContainer.h"
 #include "Misc/Guid.h"
 #include "MovieSceneTrack.h"
 #include "UObject/ObjectMacros.h"
@@ -19,7 +20,8 @@ class UMovieSceneTrack;
  * A set of tracks bound to runtime objects
  */
 USTRUCT()
-struct FMovieSceneBinding
+struct FMovieSceneBinding 
+	: public FMovieSceneDecorationContainer
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -30,16 +32,16 @@ struct FMovieSceneBinding
 #endif
 	{ }
 
+private:
+
 	/**
 	 * Creates and initializes a new instance.
 	 *
 	 * @param InObjectGuid
-	 * @param InBindingName
 	 * @param InTracks
 	 */
-	FMovieSceneBinding(const FGuid& InObjectGuid, const FString& InBindingName, const TArray<UMovieSceneTrack*>& InTracks)
+	FMovieSceneBinding(const FGuid& InObjectGuid, const TArray<UMovieSceneTrack*>& InTracks)
 		: ObjectGuid(InObjectGuid)
-		, BindingName(InBindingName)
 		, Tracks(InTracks)
 #if WITH_EDITORONLY_DATA
 		, SortingOrder(-1)
@@ -50,21 +52,27 @@ struct FMovieSceneBinding
 	 * Creates and initializes a new instance.
 	 *
 	 * @param InObjectGuid
-	 * @param InBindingName
 	 */
-	FMovieSceneBinding(const FGuid& InObjectGuid, const FString& InBindingName)
+	FMovieSceneBinding(const FGuid& InObjectGuid)
 		: ObjectGuid(InObjectGuid)
-		, BindingName(InBindingName)
 #if WITH_EDITORONLY_DATA
 		, SortingOrder(-1)
 #endif
 	{ }
 
 	/**
-	* Set the object guid
-	*
-	* @param InObjectGuid
-	*/
+	 * Set the object guid
+	 *
+	 * @param InObjectGuid
+	 */
+	void SetObjectGuid_Private(const FGuid& InObjectGuid)
+	{
+		ObjectGuid = InObjectGuid;
+	}
+
+public:
+
+	UE_DEPRECATED(5.7, "SetObjectGuid is deprecated because guids can no longer be set directly.")
 	void SetObjectGuid(const FGuid& InObjectGuid)
 	{
 		ObjectGuid = InObjectGuid;
@@ -78,21 +86,11 @@ struct FMovieSceneBinding
 		return ObjectGuid;
 	}
 
-	/**
-	 * Set display name of the binding
-	 */
-	void SetName(const FString& InBindingName)
-	{
-		BindingName = InBindingName;
-	} 
+	UE_DEPRECATED(5.7, "SetName is deprecated. Use SetName on FMovieScenePossessable or FMovieSceneSpawnable")
+	void SetName(const FString& InBindingName) { } 
 
-	/**
-	 * @return The display name of the binding
-	 */
-	const FString& GetName() const
-	{
-		return BindingName;
-	}
+	UE_DEPRECATED(5.7, "GetName is deprecated. Use GetName on FMovieScenePossessable or FMovieSceneSpawnable")
+	const FString& GetName() const { return BindingName_DEPRECATED; }
 
 	/**
 	 * Adds a new track to this binding
@@ -133,9 +131,9 @@ struct FMovieSceneBinding
 	MOVIESCENE_API void SetTracks(TArray<UMovieSceneTrack*>&& InTracks, UMovieScene* Owner);
 
 	/* For sorts so we can search quickly by Guid */
-	FORCEINLINE bool operator<(const FMovieSceneBinding& RHS) const { return ObjectGuid < RHS.ObjectGuid; }
-	FORCEINLINE bool operator<(const FGuid& InGuid) const { return ObjectGuid < InGuid; }
-	FORCEINLINE friend bool operator<(const FGuid& InGuid, const FMovieSceneBinding& RHS) { return InGuid < RHS.GetObjectGuid(); }
+	inline bool operator<(const FMovieSceneBinding& RHS) const { return ObjectGuid < RHS.ObjectGuid; }
+	inline bool operator<(const FGuid& InGuid) const { return ObjectGuid < InGuid; }
+	inline friend bool operator<(const FGuid& InGuid, const FMovieSceneBinding& RHS) { return InGuid < RHS.GetObjectGuid(); }
 
 #if WITH_EDITORONLY_DATA
 	/**
@@ -157,6 +155,8 @@ struct FMovieSceneBinding
 	}
 #endif
 
+	friend class UMovieScene;
+
 private:
 
 	/** Object binding guid for runtime objects */
@@ -165,7 +165,7 @@ private:
 	
 	/** Display name */
 	UPROPERTY()
-	FString BindingName;
+	FString BindingName_DEPRECATED;
 
 	/** All tracks in this binding */
 	UPROPERTY(Instanced)

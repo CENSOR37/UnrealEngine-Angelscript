@@ -3,6 +3,7 @@
 #pragma once
 
 #include "Engine/DataAsset.h"
+#include "StateTreeEvaluationScopeInstanceContainer.h"
 #include "StateTreeSchema.h"
 #include "StateTreePropertyBindings.h"
 #include "StateTreeInstanceData.h"
@@ -13,13 +14,16 @@
 
 #define UE_API STATETREEMODULE_API
 
+class UStateTreeExtension;
 class UUserDefinedStruct;
 
 template<bool>
 struct TStateTreeStrongExecutionContext;
 
 /** Custom serialization version for StateTree Asset */
-struct FStateTreeCustomVersion
+struct
+UE_DEPRECATED(all, "Use a stream custom version. Data made with a custom version for feature do not merge between streams.")
+FStateTreeCustomVersion
 {
 	enum Type
 	{
@@ -76,6 +80,11 @@ private:
 
 
 #if WITH_EDITOR
+namespace UE::StateTree::Compiler::Private
+{
+	class FCompilerManagerImpl;
+}
+
 /** Struct containing information about the StateTree runtime memory usage. */
 struct FStateTreeMemoryUsage
 {
@@ -123,6 +132,18 @@ public:
 		return NumContextData;
 	}
 
+	/** @return Default evaluation scope instance data. */
+	const UE::StateTree::InstanceData::FInstanceContainer& GetDefaultEvaluationScopeInstanceData() const
+	{
+		return DefaultEvaluationScopeInstanceData;
+	}
+
+	/** @return Default execution runtime data. */
+	const UE::StateTree::InstanceData::FInstanceContainer& GetDefaultExecutionRuntimeData() const
+	{
+		return DefaultExecutionRuntimeData;
+	}
+
 	/** @return List of external data required by the state tree */
 	TConstArrayView<FStateTreeExternalDataDesc> GetExternalDataDescs() const
 	{
@@ -137,6 +158,9 @@ public:
 
 	/** @return true if the other StateTree has compatible context data. */
 	UE_API bool HasCompatibleContextData(const UStateTree& Other) const;
+
+	/** @return true if the other StateTree has compatible context data. */
+	UE_API bool HasCompatibleContextData(TNotNull<const UStateTree*> Other) const;
 	
 	/** @return List of default parameters of the state tree. Default parameter values can be overridden at runtime by the execution context. */
 	const FInstancedPropertyBag& GetDefaultParameters() const
@@ -153,7 +177,7 @@ public:
 		return Schema;
 	}
 
-	/** @return Pointer to a frame or null if frame not found */
+	/** @return Pointer to a frame or null if frame not found. */
 	UE_API const FCompactStateTreeFrame* GetFrameFromHandle(const FStateTreeStateHandle StateHandle) const;
 
 	/** @return Pointer to a state or null if state not found */ 
@@ -162,14 +186,41 @@ public:
 	/** @return State handle matching a given Id; invalid handle if state not found. */
 	UE_API FStateTreeStateHandle GetStateHandleFromId(const FGuid Id) const;
 
-	/** @return Id of the state matching a given state handle; invalid Id if state not found. */
+	/** @return ID of the state matching a given state handle; invalid Id if state not found. */
 	UE_API FGuid GetStateIdFromHandle(const FStateTreeStateHandle Handle) const;
 
 	/** @return Struct view of the node matching a given node index; invalid view if state not found. */
 	UE_API FConstStructView GetNode(const int32 NodeIndex) const;
 
 	/** @return Struct views of all nodes */
-	const FInstancedStructContainer& GetNodes() const { return Nodes; }
+	const FInstancedStructContainer& GetNodes() const
+	{
+		return Nodes;
+	}
+
+	/** @return index to first global evaluator in GetNodes */
+	const uint16 GetGlobalEvaluatorsBegin() const
+	{
+		return EvaluatorsBegin;
+	}
+
+	/** @return number of global evaluators. */
+	const uint16 GetGlobalEvaluatorsNum() const
+	{
+		return EvaluatorsNum;
+	}
+
+	/** @return index to first global tasks in GetNodes */
+	const uint16 GetGlobalTasksBegin() const
+	{
+		return GlobalTasksBegin;
+	}
+	
+	/** @return number of global tasks. */
+	const uint16 GetGlobalTasksNum() const
+	{
+		return GlobalTasksNum;
+	}
 
 	/** @return Node index matching a given Id; invalid index if node not found. */
 	UE_API FStateTreeIndex16 GetNodeIndexFromId(const FGuid Id) const;
@@ -178,7 +229,10 @@ public:
 	UE_API FGuid GetNodeIdFromIndex(const FStateTreeIndex16 NodeIndex) const;
 
 	/** @return View of all states. */
-	TConstArrayView<FCompactStateTreeState> GetStates() const { return States; }
+	TConstArrayView<FCompactStateTreeState> GetStates() const
+	{
+		return States;
+	}
 
 	/** @return Pointer to the transition at a given index; null if not found. */ 
 	UE_API const FCompactStateTransition* GetTransitionFromIndex(const FStateTreeIndex16 TransitionIndex) const;
@@ -190,7 +244,27 @@ public:
 	UE_API FGuid GetTransitionIdFromIndex(const FStateTreeIndex16 Index) const;
 
 	/** @return Property bindings */
-	const FStateTreePropertyBindings& GetPropertyBindings() const { return PropertyBindings; }
+	const FStateTreePropertyBindings& GetPropertyBindings() const
+	{
+		return PropertyBindings;
+	}
+
+	/** @return View of all extensions. */
+	TConstArrayView<UStateTreeExtension*> GetExtensions() const
+	{
+		return Extensions;
+	}
+
+	/** Find the first extension of the requested type. */
+	template<typename ExtensionType>
+	const ExtensionType* GetExtension() const
+	{
+		return CastChecked<const ExtensionType>(K2_GetExtension(ExtensionType::StaticClass()), ECastCheckedType::NullAllowed);
+	}
+
+	/** Find the first extension of the requested type. */
+	UFUNCTION(BlueprintCallable, Category = "StateTree|Extension", Meta = (DisplayName="Get Extension", DeterminesOutputType = "ExtensionType"))
+	UE_API const UStateTreeExtension* K2_GetExtension(TSubclassOf<UStateTreeExtension> ExtensionType) const;
 
 	/** @return True if there is any global tasks need ticking. */
 	bool DoesRequestTickGlobalTasks(bool bHasEvents) const
@@ -210,6 +284,12 @@ public:
 		return bScheduledTickAllowed;
 	}
 
+	/** @return the rules used by the execution context for selecting states. */
+	EStateTreeStateSelectionRules GetStateSelectionRules() const
+	{
+		return StateSelectionRules;
+	}
+
 #if WITH_EDITOR
 	/** Resets the compiled data to empty. */
 	UE_API void ResetCompiled();
@@ -217,8 +297,11 @@ public:
 	/** Calculates runtime memory usage for different sections of the tree. */
 	UE_API TArray<FStateTreeMemoryUsage> CalculateEstimatedMemoryUsage() const;
 
+	UE_DEPRECATED(5.7, "Use the compiler manager.")
 	/** Called when the editor is preparing to start a pie session. */
-	UE_API void OnPreBeginPIE(const bool bIsSimulating);
+	void OnPreBeginPIE(const bool bIsSimulating)
+	{
+	}
 
 	/** Compile the state trees if the editor hash data as changed since the last compilation. */
 	UE_API void CompileIfChanged();
@@ -235,8 +318,11 @@ public:
 	UPROPERTY()
 	TObjectPtr<UObject> EditorData;
 
+	UE_DEPRECATED(5.7, "Use the compiler manager.")
 	FDelegateHandle OnObjectsReinstancedHandle;
+	UE_DEPRECATED(5.7, "Use the compiler manager.")
 	FDelegateHandle OnUserDefinedStructReinstancedHandle;
+	UE_DEPRECATED(5.7, "Use the compiler manager.")
 	FDelegateHandle OnPreBeginPIEHandle;
 #endif
 
@@ -257,13 +343,13 @@ protected:
 	static UE_API void DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass);
 #endif
 	UE_API virtual void Serialize(FStructuredArchiveRecord Record) override;
-	
-#if WITH_EDITOR
-	using FReplacementObjectMap = TMap<UObject*, UObject*>;
-	UE_API void OnObjectsReinstanced(const FReplacementObjectMap& ObjectMap);
-	UE_API void OnUserDefinedStructReinstanced(const UUserDefinedStruct& UserDefinedStruct);
-	UE_API virtual void PostInitProperties() override;
+
+#if WITH_STATETREE_DEBUG
 	UE_API virtual void BeginDestroy() override;
+	UE_API virtual void PostInitProperties() override;
+#endif
+
+#if WITH_EDITOR
 	UE_API virtual void PostDuplicate(EDuplicateMode::Type DuplicateMode) override;
 	UE_API virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
 protected:
@@ -318,6 +404,14 @@ private:
 	UPROPERTY()
 	FStateTreeInstanceData DefaultInstanceData;
 
+	/** Default node instance data for evaluation scope (e.g. conditions, considerations, functions) */
+	UPROPERTY()
+	UE::StateTree::InstanceData::FInstanceContainer DefaultEvaluationScopeInstanceData;
+
+	/** Default node execution runtime data for execution runtime (e.g. tasks, conditions, considerations, functions) */
+	UPROPERTY()
+	UE::StateTree::InstanceData::FInstanceContainer DefaultExecutionRuntimeData;
+
 	/** Shared node instance data (e.g. conditions, considerations). */
 	UPROPERTY()
 	FStateTreeInstanceData SharedInstanceData;
@@ -331,6 +425,14 @@ private:
 
 	UPROPERTY()
 	FStateTreePropertyBindings PropertyBindings;
+
+	using FMemoryRequirement = UE::StateTree::InstanceData::FEvaluationScopeInstanceContainer::FMemoryRequirement;
+	/** The amount of memory used by property binding copy info batch for property function. */
+	TArray<FMemoryRequirement> PropertyFunctionEvaluationScopeMemoryRequirements;
+
+	/** The asset extensions. A place to add extra information for plugins. */
+	UPROPERTY()
+	TArray<TObjectPtr<UStateTreeExtension>> Extensions;
 
 	/** Mapping of state guid for the Editor and state handles, created at compilation. */
 	UPROPERTY()
@@ -368,7 +470,7 @@ private:
 	/** Number of global instance data. */
 	UPROPERTY()
 	uint16 NumGlobalInstanceData = 0;
-	
+
 	/** Index of first evaluator in Nodes. */
 	UPROPERTY()
 	uint16 EvaluatorsBegin = 0;
@@ -384,6 +486,9 @@ private:
 	/** Number of global tasks. */
 	UPROPERTY()
 	uint16 GlobalTasksNum = 0;
+
+	/** The cached value of UStateTreeSchema::GetStateSelectionRules */
+	EStateTreeStateSelectionRules StateSelectionRules = EStateTreeStateSelectionRules::Default;
 
 	/** How the global tasks control the completion of the frame. */
 	UPROPERTY()
@@ -430,16 +535,46 @@ private:
 	TSet<FObjectKey> OutOfDateStructs;
 #endif
 
+private:
+#if WITH_STATETREE_DEBUG
+	//~ Info for RuntimeValidation InstanceData GC
+	struct FDebugInstanceData
+	{
+		FWeakObjectPtr Object;
+		int32 InstanceDataStructIndex = INDEX_NONE;
+		int32 SharedInstanceDataIndex = INDEX_NONE;
+		enum class EContainer : uint8
+		{
+			DefaultInstance,
+			SharedInstance,
+		};
+		EContainer Container = EContainer::DefaultInstance;
+		enum class EObjectType : uint8
+		{
+			ObjectInstance,
+			Struct,
+		};
+		EObjectType Type = EObjectType::ObjectInstance;
+	};
+	TArray<FDebugInstanceData> GCObjectDatas;
+	FDelegateHandle PreGCHandle;
+	FDelegateHandle PostGCHandle;
+
+	void HandleRuntimeValidationPreGC();
+	void HandleRuntimeValidationPostGC();
+#endif
+
 	friend struct FStateTreeInstance;
 	friend struct FStateTreeExecutionContext;
 	friend struct FStateTreeTasksCompletionStatus;
 	friend struct FStateTreeMinimalExecutionContext;
 	friend struct FStateTreeReadOnlyExecutionContext;
 	friend struct FStateTreeWeakExecutionContext;
-	friend struct TStateTreeStrongExecutionContext<true>;
+	friend TStateTreeStrongExecutionContext<true>;
 
-#if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
 	friend struct FStateTreeCompiler;
+	friend class UE::StateTree::Compiler::Private::FCompilerManagerImpl;
 #endif
 };
 

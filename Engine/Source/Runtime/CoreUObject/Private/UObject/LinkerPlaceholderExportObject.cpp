@@ -3,16 +3,12 @@
 #include "UObject/LinkerPlaceholderExportObject.h"
 
 //------------------------------------------------------------------------------
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(LinkerPlaceholderExportObject)
 ULinkerPlaceholderExportObject::ULinkerPlaceholderExportObject(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
 }
-
-//------------------------------------------------------------------------------
-IMPLEMENT_CORE_INTRINSIC_CLASS(ULinkerPlaceholderExportObject, UObject,
-	{
-	}
-);
 
 //------------------------------------------------------------------------------
 void ULinkerPlaceholderExportObject::BeginDestroy()

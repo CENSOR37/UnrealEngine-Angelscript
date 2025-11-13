@@ -2,14 +2,13 @@
 
 #pragma once
 
-#include "Modules/ModuleManager.h"
 #include "IInputDeviceModule.h"
 #include "IPixelStreaming2InputHandler.h"
 
 /**
  * Provides mechanism for managing input handlers and devices in Pixel Streaming.
  */
-class PIXELSTREAMING2INPUT_API IPixelStreaming2InputModule : public IInputDeviceModule
+class IPixelStreaming2InputModule : public IInputDeviceModule
 {
 public:
 	/**

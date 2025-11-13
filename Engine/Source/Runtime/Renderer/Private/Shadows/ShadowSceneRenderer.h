@@ -94,12 +94,15 @@ public:
 
 	/**
 	 */
-	void RenderVirtualShadowMaps(
-		FRDGBuilder& GraphBuilder, 
-		bool bNaniteEnabled, 
+	void BeginMarkVirtualShadowMapPages(
+		FRDGBuilder& GraphBuilder,
 		const FSingleLayerWaterPrePassResult* SingleLayerWaterPrePassResult,
 		const FFrontLayerTranslucencyData& FrontLayerTranslucencyData,
 		const Froxel::FRenderer& FroxelRenderer);
+
+	/**
+	 */
+	void RenderVirtualShadowMaps(FRDGBuilder& GraphBuilder, bool bNaniteEnabled);
 
 	/* Does any one pass shadow projection and generates screen space shadow mask bits
 	 * Call before beginning light loop/shadow projection, but after shadow map rendering
@@ -156,7 +159,7 @@ public:
 		return bNeedMegaLightsProjection;
 	}
 
-	bool AreAnyLocalLightsPreset() const
+	bool AreAnyLocalLightsPresent() const
 	{
 		return LocalLights.Num() > 0;
 	}
@@ -216,6 +219,7 @@ private:
 		float ShadowsLODScaleFactor,
 		FNaniteVirtualShadowMapRenderPass& InOutRenderPass);
 
+	void AllocateVirtualShadowMapIds();
 
 	struct FLightCommonFrameSetup
 	{
@@ -230,7 +234,6 @@ private:
 
 	struct FLocalLightShadowFrameSetup
 	{
-		int32 VirtualShadowMapId = INDEX_NONE;
 		TSharedPtr<FVirtualShadowMapPerLightCacheEntry> PerLightCacheEntry;
 		// link to legacy system stuff, to be removed in due time
 		FProjectedShadowInfo* ProjectedShadowInfo = nullptr;
@@ -290,4 +293,6 @@ private:
 	// Tracking for a given frame/render of which passes we need - clear in BeginRender
 	bool bNeedVSMOnePassProjection = false;
 	bool bNeedMegaLightsProjection = false;
+
+	TArray<uint32, SceneRenderingAllocator> ExplicitChunkDrawInstanceIds;
 };

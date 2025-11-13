@@ -41,6 +41,7 @@ void UControlRigBlueprintGeneratedClass::Serialize(FArchive& Ar)
 	{
 		if (Ar.IsSaving() && CDO->VM)
 		{
+			VM->CreateLocalizedRegistryIfRequired();
 			VM->CopyDataForSerialization(CDO->VM);
 		}
 	}
@@ -63,5 +64,10 @@ void UControlRigBlueprintGeneratedClass::Serialize(FArchive& Ar)
 	
 	Ar << GraphFunctionStore;
 	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("GraphFunctionStore"));
+}
+
+bool UControlRigBlueprintGeneratedClass::IsControlRigModule() const
+{
+	return RigModuleSettings.IsValidModule();
 }
 

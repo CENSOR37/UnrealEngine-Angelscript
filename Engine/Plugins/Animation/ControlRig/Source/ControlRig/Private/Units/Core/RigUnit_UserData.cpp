@@ -28,28 +28,27 @@ FString FRigDispatch_GetUserData::GetArgumentMetaData(const FName& InArgumentNam
 
 #endif
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigDispatch_GetUserData::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigDispatch_GetUserData::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if (Infos.IsEmpty())
+	if (CachedArgumentInfos.IsEmpty())
 	{
 		static const TArray<FRigVMTemplateArgument::ETypeCategory> ValueCategories = {
 			FRigVMTemplateArgument::ETypeCategory_SingleAnyValue,
 			FRigVMTemplateArgument::ETypeCategory_ArrayAnyValue
 		};
 		
-		Infos.Emplace(ArgNameSpaceName, ERigVMPinDirection::Input, RigVMTypeUtils::TypeIndex::FString);
-		Infos.Emplace(ArgPathName, ERigVMPinDirection::Input, RigVMTypeUtils::TypeIndex::FString);
-		Infos.Emplace(ArgDefaultName, ERigVMPinDirection::Input, ValueCategories);
-		Infos.Emplace(ArgResultName, ERigVMPinDirection::Output, ValueCategories);
-		Infos.Emplace(ArgFoundName, ERigVMPinDirection::Output, RigVMTypeUtils::TypeIndex::Bool);
+		CachedArgumentInfos.Emplace(ArgNameSpaceName, ERigVMPinDirection::Input, RigVMTypeUtils::TypeIndex::FString);
+		CachedArgumentInfos.Emplace(ArgPathName, ERigVMPinDirection::Input, RigVMTypeUtils::TypeIndex::FString);
+		CachedArgumentInfos.Emplace(ArgDefaultName, ERigVMPinDirection::Input, ValueCategories);
+		CachedArgumentInfos.Emplace(ArgResultName, ERigVMPinDirection::Output, ValueCategories);
+		CachedArgumentInfos.Emplace(ArgFoundName, ERigVMPinDirection::Output, RigVMTypeUtils::TypeIndex::Bool);
 	}
 	
-	return Infos;
+	return CachedArgumentInfos;
 }
 
 FRigVMTemplateTypeMap FRigDispatch_GetUserData::OnNewArgumentType(const FName& InArgumentName,
-	TRigVMTypeIndex InTypeIndex) const
+	TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const
 {
 	FRigVMTemplateTypeMap Types;
 	Types.Add(ArgNameSpaceName, RigVMTypeUtils::TypeIndex::FString);
@@ -60,12 +59,12 @@ FRigVMTemplateTypeMap FRigDispatch_GetUserData::OnNewArgumentType(const FName& I
 	return Types;
 }
 
-FRigVMFunctionPtr FRigDispatch_GetUserData::GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes) const
+FRigVMFunctionPtr FRigDispatch_GetUserData::GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const
 {
 	check(InTypes.FindChecked(ArgNameSpaceName) == RigVMTypeUtils::TypeIndex::FString);
 	check(InTypes.FindChecked(ArgPathName) == RigVMTypeUtils::TypeIndex::FString);
 	const TRigVMTypeIndex TypeIndex = InTypes.FindChecked(ArgDefaultName);
-	check(FRigVMRegistry_NoLock::GetForRead().CanMatchTypes_NoLock(TypeIndex, InTypes.FindChecked(ArgResultName), true));
+	check(InRegistry->CanMatchTypes_NoLock(TypeIndex, InTypes.FindChecked(ArgResultName), true));
 	check(InTypes.FindChecked(ArgFoundName) == RigVMTypeUtils::TypeIndex::Bool);
 	return &FRigDispatch_GetUserData::Execute;
 }
@@ -97,11 +96,11 @@ void FRigDispatch_GetUserData::Execute(FRigVMExtendedExecuteContext& InContext, 
 	check(Handles[4].IsBool());
 #endif
 
-	const FString& NameSpace = *(FString*)Handles[0].GetData();
-	const FString& Path = *(FString*)Handles[1].GetData();
-	const uint8* Default = Handles[2].GetData();
-	uint8* Result = Handles[3].GetData();
-	bool& bFound = *(bool*)Handles[4].GetData();
+	const FString& NameSpace = *(FString*)Handles[0].GetInputData();
+	const FString& Path = *(FString*)Handles[1].GetInputData();
+	const uint8* Default = Handles[2].GetInputData();
+	uint8* Result = Handles[3].GetOutputData();
+	bool& bFound = *(bool*)Handles[4].GetOutputData();
 	bFound = false;
 
 	auto Log = [&ControlRigContext](const FString& Message)
@@ -127,10 +126,9 @@ void FRigDispatch_GetUserData::Execute(FRigVMExtendedExecuteContext& InContext, 
 			if(UserData->GetProperty())
 			{
 #if WITH_EDITOR
-				FString ExtendedCPPType;
-				const FString CPPType = PropertyResult->GetCPPType(&ExtendedCPPType);
+				const FString CPPType = RigVMTypeUtils::GetCPPTypeFromProperty(PropertyResult);
 				const FRigVMRegistry& Registry = FRigVMRegistry::Get();
-				const TRigVMTypeIndex ResultTypeIndex = Registry.GetTypeIndexFromCPPType(CPPType + ExtendedCPPType);
+				const TRigVMTypeIndex ResultTypeIndex = Registry.GetTypeIndexFromCPPType(CPPType);
 				const TRigVMTypeIndex UserDataTypeIndex = Registry.GetTypeIndexFromCPPType(UserData->GetCPPType().ToString());
 
 				if(Registry.CanMatchTypes(ResultTypeIndex, UserDataTypeIndex, true))
@@ -143,7 +141,7 @@ void FRigDispatch_GetUserData::Execute(FRigVMExtendedExecuteContext& InContext, 
 
 #if WITH_EDITOR
 				static constexpr TCHAR Format[] = TEXT("User data of type '%s' not compatible with pin of type '%s'.");
-				ControlRigContext.Logf(EMessageSeverity::Info, Format, *UserData->GetCPPType().ToString(), *(CPPType + ExtendedCPPType));
+				ControlRigContext.Logf(EMessageSeverity::Info, Format, *UserData->GetCPPType().ToString(), *CPPType);
 #endif
 			}
 		}

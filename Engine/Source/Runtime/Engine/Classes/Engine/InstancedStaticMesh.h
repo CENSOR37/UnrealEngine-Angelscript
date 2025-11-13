@@ -89,40 +89,40 @@ public:
 	ENGINE_API void operator=(const FStaticMeshInstanceBuffer &Other);
 
 	// Other accessors.
-	FORCEINLINE uint32 GetNumInstances() const
+	inline uint32 GetNumInstances() const
 	{
 		return InstanceData->GetNumInstances();
 	}
 
-	FORCEINLINE void GetInstanceTransform(int32 InstanceIndex, FRenderTransform& Transform) const
+	inline void GetInstanceTransform(int32 InstanceIndex, FRenderTransform& Transform) const
 	{
 		InstanceData->GetInstanceTransform(InstanceIndex, Transform);
 	}
 
-	FORCEINLINE void GetInstanceRandomID(int32 InstanceIndex, float& RandomInstanceID) const
+	inline void GetInstanceRandomID(int32 InstanceIndex, float& RandomInstanceID) const
 	{
 		InstanceData->GetInstanceRandomID(InstanceIndex, RandomInstanceID);
 	}
 
 #if WITH_EDITOR
-	FORCEINLINE void GetInstanceEditorData(int32 InstanceIndex, FColor& HitProxyColorOut, bool& bSelectedOut) const
+	inline void GetInstanceEditorData(int32 InstanceIndex, FColor& HitProxyColorOut, bool& bSelectedOut) const
 	{
 		InstanceData->GetInstanceEditorData(InstanceIndex, HitProxyColorOut, bSelectedOut);
 	}
 #endif 
 
 
-	FORCEINLINE void GetInstanceLightMapData(int32 InstanceIndex, FVector4f& InstanceLightmapAndShadowMapUVBias) const
+	inline void GetInstanceLightMapData(int32 InstanceIndex, FVector4f& InstanceLightmapAndShadowMapUVBias) const
 	{
 		InstanceData->GetInstanceLightMapData(InstanceIndex, InstanceLightmapAndShadowMapUVBias);
 	}
 	
-	FORCEINLINE void GetInstanceCustomDataValues(int32 InstanceIndex, TArray<float>& InstanceCustomData) const
+	inline void GetInstanceCustomDataValues(int32 InstanceIndex, TArray<float>& InstanceCustomData) const
 	{
 		InstanceData->GetInstanceCustomDataValues(InstanceIndex, InstanceCustomData);
 	}
 	
-	FORCEINLINE FStaticMeshInstanceData* GetInstanceData() const
+	inline FStaticMeshInstanceData* GetInstanceData() const
 	{
 		return InstanceData.Get();
 	}
@@ -418,6 +418,9 @@ public:
 	/** LOD render data from the static mesh. */
 	FStaticMeshLODResourcesArray& LODModels;
 
+	TIndirectArray<FInstancedStaticMeshVertexFactory> RayTracingProxyVertexFactories;
+	const FStaticMeshRayTracingProxyLODArray* RayTracingProxyLODs = nullptr;
+
 	/** Feature level used when creating instance data */
 	ERHIFeatureLevel::Type FeatureLevel;
 
@@ -476,15 +479,10 @@ public:
 	bool bAnySegmentUsesWorldPositionOffset = false;
 	bool bUseGpuLodSelection = false;
 
+	ENGINE_API virtual void SetEvaluateWorldPositionOffsetInRayTracing(FRHICommandListBase& RHICmdList, bool bEvaluate) override;
+
 #if RHI_RAYTRACING
-	virtual bool IsRayTracingStaticRelevant() const override
-	{
-		// TODO: support static ray tracing instances when not using WPO
-		return false;
-	}
-
 	ENGINE_API virtual void GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector) final override;
-
 #endif
 
 	ENGINE_API virtual void GetLightRelevance(const FLightSceneProxy* LightSceneProxy, bool& bDynamic, bool& bRelevant, bool& bLightMapped, bool& bShadowMapped) const override;
@@ -504,6 +502,9 @@ public:
 	/** Sets up a wireframe FMeshBatch for a specific LOD. */
 	ENGINE_API virtual bool GetWireframeMeshElement(int32 LODIndex, int32 BatchIndex, const FMaterialRenderProxy* WireframeRenderProxy, uint8 InDepthPriorityGroup, bool bAllowPreCulledIndices, FMeshBatch& OutMeshBatch) const override;
 
+	/** Sets up a ray tracing FMeshBatch for a specific LOD. */
+	ENGINE_API virtual bool GetRayTracingMeshElement(int32 LODIndex, int32 BatchIndex, int32 SectionIndex, uint8 InDepthPriorityGroup, FMeshBatch& OutMeshBatch) const;
+
 	ENGINE_API virtual void GetDistanceFieldAtlasData(const FDistanceFieldVolumeData*& OutDistanceFieldData, float& SelfShadowBias) const override;
 
 	/**
@@ -519,11 +520,13 @@ public:
 
 	ENGINE_API virtual float GetLodScreenSizeScale() const override;
 	ENGINE_API virtual float GetGpuLodInstanceRadius() const override;
-	virtual FInstanceDataUpdateTaskInfo *GetInstanceDataUpdateTaskInfo() const override;
+	ENGINE_API virtual FInstanceDataUpdateTaskInfo *GetInstanceDataUpdateTaskInfo() const override;
 
 	virtual bool IsDetailMesh() const override { return true; }
 
-	virtual void SetInstanceCullDistance_RenderThread(float StartCullDistance, float EndCullDistance) override;
+	ENGINE_API virtual void SetInstanceCullDistance_RenderThread(float StartCullDistance, float EndCullDistance) override;
+
+	ENGINE_API virtual void GetPreSkinnedLocalBounds(FBoxSphereBounds& OutBounds) const override;
 
 protected:
 	ENGINE_API FInstancedStaticMeshVFLooseUniformShaderParametersRef CreateLooseUniformBuffer(const FSceneView* View, const FInstancingUserData* InstancingUserData, uint32 InstancedLODRange, uint32 InstancedLODIndex, EUniformBufferUsage UniformBufferUsage) const;
@@ -550,21 +553,25 @@ protected:
 	float InstanceLODDistanceScale;
 
 #if RHI_RAYTRACING
-	ENGINE_API void SetupRayTracingDynamicInstances(FRHICommandListBase& RHICmdList, int32 NumDynamicInstances, int32 LODIndex);
+	ENGINE_API virtual void GetRayTracingWPOConfig(bool& bOutHasRayTracingRepresentation, bool& bOutDynamicRayTracingGeometry) const override;
 
-	struct FRayTracingDynamicData
+	ENGINE_API void SetupRayTracingDynamicInstances(FRHICommandListBase& RHICmdList, int32 NumDynamicInstances, int32 LODIndex);
+	ENGINE_API void ReleaseRayTracingDynamicInstances();
+
+	struct FRayTracingDynamicInstanceData
 	{
-		FRayTracingGeometry DynamicGeometry;
-		FRWBuffer DynamicGeometryVertexBuffer;
+		FRayTracingGeometry Geometry;
+		FRWBuffer VertexBuffer;
 	};
 
-	TArray<FRayTracingDynamicData> RayTracingDynamicData;
+	TArray<FRayTracingDynamicInstanceData> RayTracingDynamicInstanceData;
 
 	int32 CachedRayTracingLODIndex;
 #endif
 
 	/** Common path for the Get*MeshElement functions */
 	ENGINE_API void SetupInstancedMeshBatch(int32 LODIndex, int32 BatchIndex, FMeshBatch& OutMeshBatch) const;
+	ENGINE_API void SetupRayTracingInstancedMeshBatch(int32 LODIndex, int32 BatchIndex, FMeshBatch& OutMeshBatch) const;
 
 	/** Untransformed bounds of the static mesh */
 	FBoxSphereBounds StaticMeshBounds;
@@ -572,9 +579,13 @@ private:
 
 	void SetupProxy(const FInstancedStaticMeshSceneProxyDesc& InProxyDesc);
 	bool CanSetupInstancedMeshBatch(int32 LODIndex) const;
+	bool CanSetupRayTracingInstancedMeshBatch(int32 LODIndex) const;
 
 	/** Stores a loose uniform buffer per LOD, used for static view relevance. */
 	TMap<uint32, FInstancedStaticMeshVFLooseUniformShaderParametersRef> LODLooseUniformBuffers;
+
+	/** Stores a loose uniform buffer used for ray tracing. */
+	FInstancedStaticMeshVFLooseUniformShaderParametersRef RayTracingLooseUniformBuffer;
 
 	TSharedPtr<FInstanceDataSceneProxy, ESPMode::ThreadSafe> InstanceDataSceneProxy; 
 };

@@ -280,7 +280,7 @@ void FCustomizableObjectNodeModifierMorphMeshSectionDetails::AddMorphsFromNode( 
 				UCustomizableObjectNodeSkeletalMesh* SkeletalNode = Cast<UCustomizableObjectNodeSkeletalMesh>(SourceMeshPin->GetOwningNode());
 				if (SkeletalNode)
 				{
-					SkeletalMesh = MutablePrivate::LoadObject(SkeletalNode->SkeletalMesh);
+					SkeletalMesh = UE::Mutable::Private::LoadObject(SkeletalNode->SkeletalMesh);
 				}
 			}
 		}
@@ -296,7 +296,7 @@ void FCustomizableObjectNodeModifierMorphMeshSectionDetails::AddMorphsFromNode( 
 				UCustomizableObjectNodeSkeletalMesh* SkeletalNode = Cast<UCustomizableObjectNodeSkeletalMesh>(SourceMeshPin->GetOwningNode());
 				if (SkeletalNode)
 				{
-					SkeletalMesh = MutablePrivate::LoadObject(SkeletalNode->SkeletalMesh);
+					SkeletalMesh = UE::Mutable::Private::LoadObject(SkeletalNode->SkeletalMesh);
 				}
 			}
 		}
@@ -326,7 +326,7 @@ void FCustomizableObjectNodeModifierMorphMeshSectionDetails::AddMorphsFromNode( 
 
 bool FCustomizableObjectNodeModifierMorphMeshSectionDetails::IsMorphNameSelectorWidgetEnabled() const
 {
-	// Disabled if there is a string node linked to the "Required Tags" pin.
+	// Disabled if there is a string node linked to the "Target Tags" pin.
 	return !(Node->MorphTargetNamePin() && FollowInputPin(*Node->MorphTargetNamePin()));
 }
 

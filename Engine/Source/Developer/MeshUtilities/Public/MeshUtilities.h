@@ -8,6 +8,8 @@
 #include "Components.h"
 #include "MeshBuild.h"
 
+#include "DerivedMeshDataTaskUtils.h"
+
 #include "IMeshMergeUtilities.h"
 
 class UMeshComponent;
@@ -15,6 +17,8 @@ class USkeletalMesh;
 class UStaticMesh;
 class UStaticMeshComponent;
 struct FFlattenMaterial;
+struct FReferenceSkeleton;
+struct FBoneVertInfo;
 struct FRawMesh;
 struct FRawSkinWeight;
 struct FStaticMeshLODResources;
@@ -22,12 +26,6 @@ class FSkeletalMeshLODModel;
 class FSourceMeshDataForDerivedDataTask;
 
 typedef FIntPoint FMeshIdAndLOD;
-struct FFlattenMaterial;
-struct FReferenceSkeleton;
-struct FStaticMeshLODResources;
-class UMeshComponent;
-class UStaticMesh;
-struct FBoneVertInfo;
 
 namespace SkeletalMeshImportData
 {
@@ -54,11 +52,19 @@ struct FSignedDistanceFieldBuildSectionData
 	bool bAffectDistanceFieldLighting = true;
 };
 
+struct FSignedDistanceFieldBuildPartData
+{
+	FSourceMeshDataForDerivedDataTask SourceMeshData;
+	TArray<FSignedDistanceFieldBuildSectionData> SectionData;
+};
+
 struct FMeshDataForDerivedDataTask
 {
 	const FSourceMeshDataForDerivedDataTask* SourceMeshData;
 	const FStaticMeshLODResources* LODModel;
 	TConstArrayView<FSignedDistanceFieldBuildSectionData> SectionData;
+	TConstArrayView<FSignedDistanceFieldBuildPartData> Parts;
+	TConstArrayView<FNaniteAssemblyNode> Nodes;
 	FBoxSphereBounds3f Bounds;
 };
 
@@ -163,6 +169,8 @@ public:
 
 		GenerateSignedDistanceFieldVolumeData(MeshName, MeshData, DistanceFieldResolutionScale, bGenerateAsIfTwoSided, OutData);
 	}
+
+	virtual int64 MemoryForGenerateMeshCardRepresentation(uint64_t IndexCount) = 0;
 
 	virtual bool GenerateCardRepresentationData(
 		FString MeshName,
@@ -288,7 +296,7 @@ public:
 	 *	@param	Infos			The output array of vertices associated with each bone.
 	 *	@param	bOnlyDominant	Controls whether a vertex is added to the info for a bone if it is most controlled by that bone, or if that bone has ANY influence on that vert.
 	 */
-	virtual void CalcBoneVertInfos( USkeletalMesh* SkeletalMesh, TArray<FBoneVertInfo>& Infos, bool bOnlyDominant) = 0;
+	virtual void CalcBoneVertInfos( USkeletalMesh* SkeletalMesh, TArray<FBoneVertInfo>& Infos, bool bOnlyDominant, int32 LodIndex = 0) = 0;
 
 	/**
 	 * Convert a set of mesh components in their current pose to a static mesh. 

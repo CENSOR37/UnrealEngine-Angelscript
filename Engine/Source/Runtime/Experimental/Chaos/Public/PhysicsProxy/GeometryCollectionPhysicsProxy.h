@@ -316,10 +316,13 @@ public:
 
 	FClusterHandle* GetParticle_Internal(int32 Index) const
 	{
-		const int32 ParticleIndex = FromTransformToParticleIndex[Index];
-		if (ParticleIndex != INDEX_NONE)
+		if (FromTransformToParticleIndex.IsValidIndex(Index))
 		{
-			return SolverParticleHandles[ParticleIndex];
+			const int32 ParticleIndex = FromTransformToParticleIndex[Index];
+			if (SolverParticleHandles.IsValidIndex(ParticleIndex))
+			{
+				return SolverParticleHandles[ParticleIndex];
+			}
 		}
 		return nullptr;
 	}
@@ -511,7 +514,8 @@ public:
 	void SetReplicationMode(EReplicationMode Mode) { ReplicationMode = Mode; }
 	EReplicationMode GetReplicationMode() const { return ReplicationMode; }
 
-	CHAOS_API void UpdateFilterData_External(const FCollisionFilterData& NewSimFilter, const FCollisionFilterData& NewQueryFilter);
+	UE_DEPRECATED(5.7, "Use the overload that takes a FCombinedShapeFilterData instead") CHAOS_API void UpdateFilterData_External(const FCollisionFilterData& NewSimFilter, const FCollisionFilterData& NewQueryFilter);
+	CHAOS_API void UpdateFilterData_External(const Chaos::Filter::FCombinedShapeFilterData& NewShapeFilter);
 
 	struct FParticleCollisionFilterData
 	{
@@ -635,7 +639,8 @@ protected:
 	CHAOS_API void ScaleClusterGeometry_Internal(const FVector& WorldScale);
 
 	CHAOS_API void SetWorldTransform_Internal(const FTransform& WorldTransform, bool bInSkipChildToParentUpdateWhenInClusterUnion = false);
-	CHAOS_API void SetFilterData_Internal(const FCollisionFilterData& NewSimFilter, const FCollisionFilterData& NewQueryFilter);
+	UE_DEPRECATED(5.7, "Use the overload that takes a FCombinedShapeFilterData instead") CHAOS_API void SetFilterData_Internal(const FCollisionFilterData& NewSimFilter, const FCollisionFilterData& NewQueryFilter);
+	CHAOS_API void SetFilterData_Internal(const Chaos::Filter::FCombinedShapeFilterData& NewShapeFilter);
 	CHAOS_API void SetPerParticleFilterData_Internal(const TArray<FParticleCollisionFilterData>& PerParticleData);
 	CHAOS_API void SetDamagePropagationData_Internal(bool bEnabled, float BreakDamagePropagationFactor, float ShockDamagePropagationFactor);
 	CHAOS_API void SetEnableGravity_Internal(bool bEnabled);

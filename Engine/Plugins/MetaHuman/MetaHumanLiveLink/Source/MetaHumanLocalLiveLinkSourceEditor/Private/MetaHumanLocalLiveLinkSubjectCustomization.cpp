@@ -3,7 +3,6 @@
 #include "MetaHumanLocalLiveLinkSubjectCustomization.h"
 #include "MetaHumanLocalLiveLinkSubjectSettings.h"
 #include "MetaHumanLocalLiveLinkSubjectMonitorWidget.h"
-#include "MetaHumanLocalLiveLinkSubject.h"
 
 #include "DetailLayoutBuilder.h"
 #include "DetailCategoryBuilder.h"
@@ -62,21 +61,39 @@ void FMetaHumanLocalLiveLinkSubjectCustomization::CustomizeDetails(IDetailLayout
 	check(RemoveRow);
 
 	RemoveRow->CustomWidget()
-		.NameContent()
+		.WholeRowContent()
 		[
-			SNew(STextBlock)
-		]
-		.ValueContent()
-		[
-			SNew(SButton)
-			.Text(LOCTEXT("RemoveSubject", "Remove Subject"))
-			.TextStyle(&ButtonTextStyle)
-			.OnClicked_Lambda([Settings]()
-			{
-				Settings->Subject->RemoveSubject();
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.Padding(0, 4)
+			.AutoWidth()
+			[
+				SNew(SButton)
+				.Text(LOCTEXT("ReloadSubject", "Reload Subject"))
+				.TextStyle(&ButtonTextStyle)
+				.OnClicked_Lambda([Settings]()
+				{
+					Settings->ReloadSubject();
 
-				return FReply::Handled();
-			})
+					return FReply::Handled();
+				})
+			]
+			+ SHorizontalBox::Slot()
+			.FillWidth(100)
+			+ SHorizontalBox::Slot()
+			.Padding(0, 4)
+			.AutoWidth()
+			[
+				SNew(SButton)
+				.Text(LOCTEXT("RemoveSubject", "Remove Subject"))
+				.TextStyle(&ButtonTextStyle)
+				.OnClicked_Lambda([Settings]()
+				{
+					Settings->RemoveSubject();
+
+					return FReply::Handled();
+				})
+			]
 		];
 
 	IDetailCategoryBuilder& InfoCategory = InDetailBuilder.EditCategory("Information", LOCTEXT("Information", "Information"), ECategoryPriority::Important);

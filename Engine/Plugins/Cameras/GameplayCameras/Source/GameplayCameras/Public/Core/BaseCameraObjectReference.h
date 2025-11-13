@@ -4,7 +4,7 @@
 
 #include "Core/CameraContextDataTableFwd.h"
 #include "Core/CameraVariableTableFwd.h"
-#include "StructUtils/PropertyBag.h"
+#include "StructUtils/OverridablePropertyBag.h"
 
 #include "BaseCameraObjectReference.generated.h"
 
@@ -36,13 +36,11 @@ struct FCameraObjectInterfaceParameterMetaData
 	UPROPERTY()
 	FCameraContextDataID OverrideDataID;
 
-	/** Whether this parameter has an override value. */
-	UPROPERTY()
-	bool bIsOverridden = false;
+	
+	// Deprecated
 
-	/** Whether this parameter is being animated. */
 	UPROPERTY()
-	bool bIsAnimated = false;
+	bool bIsOverridden_DEPRECATED = false;
 };
 
 USTRUCT(BlueprintType)
@@ -55,15 +53,21 @@ public:
 	virtual ~FBaseCameraObjectReference() {}
 
 	/** Gets the parameters for this camera rig, some of which containing overrides. */
-	const FInstancedPropertyBag& GetParameters() const
+	const FInstancedOverridablePropertyBag& GetParameters() const
 	{
 		return Parameters;
 	}
 
 	/** Gets the parameters for this camera rig, some of which containing overrides. */
-	FInstancedPropertyBag& GetParameters()
+	FInstancedOverridablePropertyBag& GetParameters()
 	{
 		return Parameters;
+	}
+
+	/** Gets the IDs of the parameters with override values. */
+	TConstArrayView<FGuid> GetOverriddenParameterGuids() const
+	{
+		return Parameters.GetOverridenPropertyIDs();
 	}
 
 public:
@@ -82,19 +86,15 @@ public:
 
 	// Internal API.
 
-	GAMEPLAYCAMERAS_API bool IsParameterOverridden(const FGuid& PropertyID) const;
-	GAMEPLAYCAMERAS_API void SetParameterOverridden(const FGuid& PropertyID, bool bIsOverridden);
-
-	GAMEPLAYCAMERAS_API bool IsParameterAnimated(const FGuid& PropertyID) const;
-	GAMEPLAYCAMERAS_API void SetParameterAnimated(const FGuid& PropertyID, bool bIsAnimated);
+	void PostSerialize(const FArchive& Ar);
 
 	GAMEPLAYCAMERAS_API void GetCustomCameraNodeParameters(FCustomCameraNodeParameterInfos& OutParameterInfos);
 	
-	template<typename ContainerType>
-	void GetOverriddenParameterGuids(ContainerType& OutOverriddenIDs) const;
+	GAMEPLAYCAMERAS_API bool IsParameterOverridden(const FGuid& PropertyID) const;
+	GAMEPLAYCAMERAS_API void SetParameterOverridden(const FGuid& PropertyID, bool bIsOverridden);
 
 	template<typename ContainerType>
-	void GetAnimatedParameterGuids(ContainerType& OutAnimatedIDs) const;
+	void GetOverriddenParameterGuids(ContainerType& OutOverriddenIDs) const;
 
 private:
 
@@ -104,8 +104,8 @@ private:
 protected:
 
 	/** The camera rig's parameters. */
-	UPROPERTY(EditAnywhere, Category="", meta=(FixedLayout))
-	FInstancedPropertyBag Parameters;
+	UPROPERTY(EditAnywhere, Category="", meta=(FixedLayout, InterpBagProperties))
+	FInstancedOverridablePropertyBag Parameters;
 
 	/** Metadata for the parameters. */
 	UPROPERTY()
@@ -115,24 +115,15 @@ protected:
 template<typename ContainerType>
 void FBaseCameraObjectReference::GetOverriddenParameterGuids(ContainerType& OutOverriddenIDs) const
 {
-	for (const FCameraObjectInterfaceParameterMetaData& MetaData : ParameterMetaData)
-	{
-		if (MetaData.bIsOverridden)
-		{
-			OutOverriddenIDs.Add(MetaData.ParameterGuid);
-		}
-	}
+	Parameters.GetOverridenPropertyIDs(OutOverriddenIDs);
 }
 
-template<typename ContainerType>
-void FBaseCameraObjectReference::GetAnimatedParameterGuids(ContainerType& OutAnimatedIDs) const
+template<>
+struct TStructOpsTypeTraits<FBaseCameraObjectReference> : public TStructOpsTypeTraitsBase2<FBaseCameraObjectReference>
 {
-	for (const FCameraObjectInterfaceParameterMetaData& MetaData : ParameterMetaData)
+	enum
 	{
-		if (MetaData.bIsAnimated)
-		{
-			OutAnimatedIDs.Add(MetaData.ParameterGuid);
-		}
-	}
-}
+		WithPostSerialize = true
+	};
+};
 

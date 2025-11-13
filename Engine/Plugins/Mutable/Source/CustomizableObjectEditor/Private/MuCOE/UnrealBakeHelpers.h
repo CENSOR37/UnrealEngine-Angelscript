@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "MaterialTypes.h"
+#include "Materials/MaterialParameters.h"
 #include "HAL/Platform.h"
 #include "Containers/Map.h"
 #include "Materials/Material.h"
@@ -10,6 +10,9 @@
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInterface.h"
 
+#define UE_API CUSTOMIZABLEOBJECTEDITOR_API
+
+enum class EPackageSaveResolutionType : uint8;
 class UObject;
 class USkeletalMesh;
 class UTexture2D;
@@ -18,20 +21,21 @@ class UMaterialInterface;
 class UMaterial;
 
 
-class CUSTOMIZABLEOBJECTEDITOR_API FUnrealBakeHelpers
+class FUnrealBakeHelpers
 {
 public:
 
-	static UObject* BakeHelper_DuplicateAsset(UObject* Object, const FString& ObjName, const FString& PkgName, bool ResetDuplicatedFlags,
-											  TMap<UObject*, UObject*>& ReplacementMap, bool OverwritePackage,
-											  const bool bGenerateConstantMaterialInstances);
+	static UE_API UObject* BakeHelper_DuplicateAsset(UObject* Object, const FString& ObjName, const FString& PkgName,
+											  TMap<UObject*, UObject*>* ReplacementMap, const bool bGenerateConstantMaterialInstances,
+											  const EPackageSaveResolutionType SaveResolutionType);
 
 	/**
 	 * Duplicates a texture asset. Duplicates Mutable and non Mutable textures.
 	 *
 	 * @param OrgTex Original source texture from which a Mutable texture has been generated. Only required when SrcTex is a Mutable texture.
 	 */
-	static UTexture2D* BakeHelper_CreateAssetTexture(UTexture2D* SrcTex, const FString& TexObjName, const FString& TexPkgName, const UTexture* OrgTex, bool ResetDuplicatedFlags, TMap<UObject*, UObject*>& ReplacementMap, bool OverwritePackage);
+	static UE_API UTexture2D* BakeHelper_CreateAssetTexture(UTexture2D* SourceTexture, const FString& TexObjName, const FString& TexPkgName, const UTexture* OrgTex,
+													 TMap<UObject*, UObject*>* ReplacementMap, const EPackageSaveResolutionType SaveResolutionType);
 
 	template<typename MaterialType>
 	static void CopyAllMaterialParameters(MaterialType& DestMaterial, UMaterialInterface& OriginMaterial, const TMap<int32, UTexture*>& TextureReplacementMap)
@@ -72,20 +76,20 @@ public:
 			TArray<FMaterialParameterInfo> StaticSwitchParameterInfoArray;
 			TArray<FGuid> GuidArray;
 			OriginMaterial.GetAllStaticSwitchParameterInfo(StaticSwitchParameterInfoArray, GuidArray);
-			for (int i = 0; i < StaticSwitchParameterInfoArray.Num(); ++i)
+			for (int32 ParametersArrayIndex = 0; ParametersArrayIndex < StaticSwitchParameterInfoArray.Num(); ++ParametersArrayIndex)
 			{
 				bool Value = false;
 				FGuid ExpressionsGuid;
-				if (OriginMaterial.GetStaticSwitchParameterValue(StaticSwitchParameterInfoArray[i].Name, Value, ExpressionsGuid, true))
+				if (OriginMaterial.GetStaticSwitchParameterValue(StaticSwitchParameterInfoArray[ParametersArrayIndex].Name, Value, ExpressionsGuid, true))
 				{
 					// For some reason UMaterialInstance::SetStaticSwitchParameterValueEditorOnly signature is different than UMaterial::SetStaticSwitchParameterValueEditorOnly
 					if constexpr (std::is_same_v<MaterialType, UMaterial>)
 					{
-						DestMaterial.SetStaticSwitchParameterValueEditorOnly(StaticSwitchParameterInfoArray[i].Name, Value, ExpressionsGuid);
+						DestMaterial.SetStaticSwitchParameterValueEditorOnly(StaticSwitchParameterInfoArray[ParametersArrayIndex].Name, Value, ExpressionsGuid);
 					}
 					else if (std::is_same_v<MaterialType, UMaterialInstanceConstant>)
 					{
-						DestMaterial.SetStaticSwitchParameterValueEditorOnly(StaticSwitchParameterInfoArray[i].Name, Value);
+						DestMaterial.SetStaticSwitchParameterValueEditorOnly(StaticSwitchParameterInfoArray[ParametersArrayIndex].Name, Value);
 					}
 					else
 					{
@@ -124,3 +128,5 @@ public:
 		DestMaterial.PostEditChange();
 	}
 };
+
+#undef UE_API

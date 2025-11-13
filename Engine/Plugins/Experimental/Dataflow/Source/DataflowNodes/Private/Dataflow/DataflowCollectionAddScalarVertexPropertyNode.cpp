@@ -4,6 +4,7 @@
 
 #include "Dataflow/DataflowInputOutput.h"
 #include "Dataflow/DataflowTools.h"
+#include "InteractiveToolChange.h"
 #include "Misc/LazySingleton.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(DataflowCollectionAddScalarVertexPropertyNode)
@@ -136,13 +137,83 @@ TArray<UE::Dataflow::FRenderingParameter> DataflowAddScalarVertexPropertyCallbac
 }
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+FDataflowVertexAttributeEditableNode::FDataflowVertexAttributeEditableNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid)
+	: FDataflowNode(InParam, InGuid)
+{}
+
+const TArray<float>& FDataflowVertexAttributeEditableNode::GetStoredAttributeValues() const 
+{ 
+	static const TArray<float> ConstEmptyArray;
+	ensure(false);
+	return ConstEmptyArray;
+}
+
+void FDataflowVertexAttributeEditableNode::GetExtraVertexMapping(UE::Dataflow::FContext& Context, FName SelectedViewMode, TArray<int32>& OutMappingToWeight, TArray<TArray<int32>>& OutMappingFromWeight) const
+{
+	OutMappingToWeight.Reset();
+	OutMappingFromWeight.Reset();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+// 
+// Object encapsulating a change to the vertex attribute node's values. Used for Undo/Redo.
+class FDataflowVertexAttributeEditableNode::FEditNodeToolChange final : public FToolCommandChange
+{
+public:
+	FEditNodeToolChange(const FDataflowVertexAttributeEditableNode& Node) :
+		NodeGuid(Node.GetGuid()),
+		SavedAttributeValues(Node.GetStoredAttributeValues())
+	{}
+
+private:
+	virtual FString ToString() const final
+	{
+		return TEXT("FDataflowVertexAttributeEditableNode::FEditNodeToolChange");
+	}
+
+	virtual void Apply(UObject* Object) final
+	{
+		SwapApplyRevert(Object);
+	}
+
+	virtual void Revert(UObject* Object) final
+	{
+		SwapApplyRevert(Object);
+	}
+
+	void SwapApplyRevert(UObject* Object)
+	{
+		if (UDataflow* const Dataflow = Cast<UDataflow>(Object))
+		{
+			if (const TSharedPtr<FDataflowNode> BaseNode = Dataflow->GetDataflow()->FindBaseNode(NodeGuid))
+			{
+				if (FDataflowVertexAttributeEditableNode* const Node = BaseNode->AsType<FDataflowVertexAttributeEditableNode>())
+				{
+					Node->SwapStoredAttributeValuesWith(SavedAttributeValues);
+					Node->Invalidate();
+				}
+			}
+		}
+	}
+
+	FGuid NodeGuid;
+	TArray<float> SavedAttributeValues;
+};
+
+TUniquePtr<FToolCommandChange> FDataflowVertexAttributeEditableNode::MakeEditNodeToolChange()
+{
+	return MakeUnique<FDataflowVertexAttributeEditableNode::FEditNodeToolChange>(*this);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 //
 // FDataflowCollectionAddScalarVertexPropertyNode
 //
 
 FDataflowCollectionAddScalarVertexPropertyNode::FDataflowCollectionAddScalarVertexPropertyNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid)
-	: FDataflowNode(InParam, InGuid)
+	: FDataflowVertexAttributeEditableNode(InParam, InGuid)
 {
 	RegisterInputConnection(&Collection);
 	RegisterInputConnection(&AttributeKey);
@@ -226,6 +297,66 @@ FCollectionAttributeKey FDataflowCollectionAddScalarVertexPropertyNode::GetWeigh
 		Key.Attribute = Name;
 	}
 	return Key;
+}
+
+void FDataflowCollectionAddScalarVertexPropertyNode::GetSupportedViewModes(UE::Dataflow::FContext& Context, TArray<FName>& OutViewModeNames) const
+{
+	// matches UE::Dataflow::FDataflowConstruction3DViewMode::Name - but we cannot include the module to get it directly 
+	static const FName DataflowConstruction3DViewModeName = TEXT("3DView");
+	static const FName Cloth3DSimView = TEXT("Cloth3DSimView");
+	static const FName ClothRenderView = TEXT("ClothRenderView");
+	OutViewModeNames.Add(DataflowConstruction3DViewModeName);
+	OutViewModeNames.Add(Cloth3DSimView);
+	OutViewModeNames.Add(ClothRenderView);
+}
+
+void FDataflowCollectionAddScalarVertexPropertyNode::GetVertexAttributeValues(UE::Dataflow::FContext& Context, TArray<float>& OutValues) const
+{
+	const FCollectionAttributeKey InKey = GetWeightAttributeKey(Context);
+	const FName InAttribName(InKey.Attribute);
+	const FName InGroupName(InKey.Group);
+	const FManagedArrayCollection& InCollection = GetValue(Context, &Collection, Collection);
+
+	const int32 NumVertices = InCollection.NumElements(InGroupName);
+	OutValues.SetNumUninitialized(NumVertices);
+
+	if (const TManagedArray<float>* AttributeArray = InCollection.FindAttributeTyped<float>(InAttribName, InGroupName))
+	{
+		ExtractVertexWeights(AttributeArray->GetConstArray(), OutValues);
+	}
+	else
+	{
+		TArray<float> ZeroSetupWeights;
+		ZeroSetupWeights.Init(0.0f, NumVertices);
+		ExtractVertexWeights(ZeroSetupWeights, OutValues);
+	}
+}
+
+void FDataflowCollectionAddScalarVertexPropertyNode::SetVertexAttributeValues(UE::Dataflow::FContext& Context, const TArray<float>& InValues, const TArray<int32>& InWeightIndices)
+{
+	const FCollectionAttributeKey InKey = GetWeightAttributeKey(Context);
+	const FName InAttribName(InKey.Attribute);
+	const FName InGroupName(InKey.Group);
+	const FManagedArrayCollection& InCollection = GetValue(Context, &Collection, Collection);
+
+	if (const TManagedArray<float>* AttributeArray = InCollection.FindAttributeTyped<float>(InAttribName, InGroupName))
+	{
+		ReportVertexWeights(AttributeArray->GetConstArray(), InValues, InWeightIndices);
+	}
+	else
+	{
+		TArray<float> ZeroSetupWeights;
+		const int32 NumVertices = InCollection.NumElements(InGroupName);
+		ZeroSetupWeights.Init(0.0f, NumVertices);
+		ReportVertexWeights(ZeroSetupWeights, InValues, InWeightIndices);
+	}
+
+	Invalidate();
+}
+
+void FDataflowCollectionAddScalarVertexPropertyNode::SwapStoredAttributeValuesWith(TArray<float>& OtherValues)
+{
+	Swap(VertexWeights, OtherValues);
 }
 
 void FDataflowCollectionAddScalarVertexPropertyNode::ReportVertexWeights(const TArray<float>& SetupWeights, const TArray<float>& FinalWeights,

@@ -107,10 +107,13 @@ FSubmitToolStyle::FSubmitToolStyle() : FSlateStyleSet(StyleName)
 	Set("RichTextBlock.ItalicHighlight", FTextBlockStyle(NormalText)
 		.SetFont(DEFAULT_FONT("Italic", FCoreStyle::RegularTextSize))
 		.SetColorAndOpacity(FLinearColor(1.0f, 1.0f, 1.0f)));
+	Set("RichTextBlock.Red", FTextBlockStyle(NormalText)
+		.SetColorAndOpacity(FLinearColor(1.0f, 0.1f, 0.1f)));
 
 	Set("ValidatorStateWarning", FStyleColors::Warning.GetSpecifiedColor());
 	Set("ValidatorStateFail", FStyleColors::Error.GetSpecifiedColor());
 	Set("ValidatorStateSuccess", FStyleColors::Success.GetSpecifiedColor());
+	Set("ValidatorStateDisabled", FStyleColors::AccentGray.GetSpecifiedColor());
 	Set("ValidatorStateNormal", FStyleColors::AccentBlue.GetSpecifiedColor());
 	static const FSlateColor& TabFlashColor = MakeShared<FLinearColor>(COLOR("18A0FBFF"));
 	FLinearColor DockColor_Active(FColor(62, 62, 62));
@@ -142,6 +145,7 @@ FSubmitToolStyle::FSubmitToolStyle() : FSlateStyleSet(StyleName)
 
 	Set("AppIcon.DocumentationHelp", new IMAGE_BRUSH("Icons/Help/icon_Help_Documentation_16x", FVector2D(16, 16)));
 	Set("AppIcon.Refresh", new IMAGE_BRUSH("Icons/refresh_12x", FVector2D(12, 12)));
+	Set("AppIcon.OpenExternal", new IMAGE_BRUSH("Icons/Help/icon_Help_support_16x", FVector2D(12, 12)));
 	Set("AppIcon.Star16", new IMAGE_BRUSH("Icons/Star_16x", FVector2D(16, 16)));
 	
 	FSlateStyleRegistry::RegisterSlateStyle(*this);

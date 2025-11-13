@@ -7,6 +7,8 @@
 #include "NiagaraComponent.h"
 #include "NiagaraSimCache.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraSimCacheCapture)
+
 FNiagaraSimCacheCapture::~FNiagaraSimCacheCapture()
 {
 	if (TickerHandle.IsValid())
@@ -19,7 +21,7 @@ void FNiagaraSimCacheCapture::FinishCapture()
 {
 	if (TickerHandle.IsValid())
 	{
-		FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
+		FTSTicker::RemoveTicker(TickerHandle);
 		TickerHandle.Reset();
 	}
 

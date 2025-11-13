@@ -81,10 +81,17 @@ inline std::string AsString(const ConfigurationParameterVariant& value)
 class ConfigurationParameter
 {
 public:
+#if defined(_MSC_VER) && defined(_M_ARM64EC)
+#pragma warning(push)
+#pragma warning(disable : 4702) // warning C4702: unreachable code
+#endif
     ConfigurationParameter() : m_value(int(0)), m_rangeStart(int(0)), m_rangeEnd(int(0))
     {
         CARBON_CRITICAL("Creating config parameter of invalid type");
     }
+#if defined(_MSC_VER) && defined(_M_ARM64EC)
+#pragma warning(pop)
+#endif
 
     explicit ConfigurationParameter(bool value) : m_value(value), m_rangeStart(int(0)), m_rangeEnd(int(0))
     {}
@@ -189,7 +196,11 @@ public:
         using base_type = typename std::remove_cv<typename std::remove_reference<T>::type>::type;
         if (!std::holds_alternative<T>(m_value))
         {
+#if defined(WITH_EDITOR)
+            CARBON_CRITICAL("parameter \"{}\" does not hold value of correct type", m_name);
+#else
             CARBON_CRITICAL("parameter \"{}\" does not hold value {} (instead it has {})", m_name, typeid(T).name(), AsString());
+#endif
         }
         return detail::Value<base_type>(m_value);
     }

@@ -76,7 +76,6 @@ namespace Audio
 		virtual FAudioPlatformDeviceInfo GetPlatformDeviceInfo() const override;
 		virtual void SubmitBuffer(const uint8* Buffer) override;
 		virtual void SubmitDirectOutBuffer(const int32 InDirectOutIndex, const FAlignedFloatBuffer& InBuffer) override;
-		virtual bool DisablePCMAudioCaching() const override { return true; }
 		virtual FString GetDefaultDeviceName() override;
 		virtual FAudioPlatformSettings GetPlatformSettings() const override;
 		virtual IAudioPlatformDeviceInfoCache* GetDeviceInfoCache() const override;
@@ -92,6 +91,7 @@ namespace Audio
 		virtual void OnDeviceAdded(const FString& DeviceId, bool bIsRenderDevice) override;
 		virtual void OnDeviceRemoved(const FString& DeviceId, bool bIsRenderDevice) override;
 		virtual void OnDeviceStateChanged(const FString& DeviceId, const EAudioDeviceState InState, bool bIsRenderDevice) override;
+		virtual void OnFormatChanged(const FString& InDeviceId, const FFormatChangedData& InFormat) override;
 		virtual void OnSessionDisconnect(Audio::IAudioMixerDeviceChangedListener::EDisconnectReason InReason) override;
 		virtual FString GetDeviceId() const override;
 		//~ End IAudioMixerDeviceChangedListener
@@ -142,6 +142,14 @@ namespace Audio
 		
 		/** Performs a device swap with the given context. Static method enforces no other state sharing occurs. */
 		static TUniquePtr<FDeviceSwapResult> PerformDeviceSwap(TUniquePtr<FWasapiDeviceSwapContext>&& InDeviceContext);
+
+#if PLATFORM_WINDOWS
+		/** Register with the Windows MM Notification Client for updates */
+		static void RegisterForSessionEvents(const FString& InDeviceId);
+		static void UnregisterForSessionEvents();
+#endif //PLATFORM_WINDOWS
+
+
 	};
 
  }

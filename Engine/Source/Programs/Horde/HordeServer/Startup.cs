@@ -35,7 +35,6 @@ using HordeServer.Auditing;
 using HordeServer.Authentication;
 using HordeServer.Configuration;
 using HordeServer.Dashboard;
-using HordeServer.Perforce;
 using HordeServer.Plugins;
 using HordeServer.Server;
 using HordeServer.Server.Notices;
@@ -941,8 +940,7 @@ namespace HordeServer
 			services.AddHealthChecks()
 				.AddCheck("self", () => HealthCheckResult.Healthy(), tags: new[] { "self" })
 				.AddCheck<RedisService>("redis")
-				.AddCheck<MongoService>("mongo")
-				.AddCheck<PerforceLoadBalancer>("p4lb");
+				.AddCheck<MongoService>("mongo");
 		}
 
 		// This method gets called by the runtime. Use this method to configure the HTTP request pipeline.
@@ -1000,6 +998,7 @@ namespace HordeServer
 			}
 			
 			app.UseReverseProxyDetection();
+			app.UseMiddleware<ExceptionLoggingMiddleware>();
 			app.UseExceptionHandler("/api/v1/exception");
 
 			DirectoryReference dashboardDir = DirectoryReference.Combine(ServerApp.AppDir, "DashboardApp");

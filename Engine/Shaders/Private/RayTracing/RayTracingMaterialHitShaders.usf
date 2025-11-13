@@ -143,13 +143,13 @@ void GetSkyLighting(
 #endif
 }
 
-#if !SUBSTRATE_ENABLED || SUBTRATE_GBUFFER_FORMAT==0
+#if !SUBSTRATE_ENABLED || SUBSTRATE_GBUFFER_FORMAT==0
 // TODO: Consolidate this definition with similar one in PathTracing Material
 float GetRefractionIor(FPixelMaterialInputs PixelMaterialInputs)
 {
-#if MATERIALBLENDING_TRANSLUCENT && REFRACTION_USE_INDEX_OF_REFRACTION
+#if MATERIALBLENDING_TRANSLUCENT && (REFRACTION_USE_INDEX_OF_REFRACTION || REFRACTION_USE_INDEX_OF_REFRACTION_FROM_F0)
 	// Is the material using refraction at all?
-#if REFRACTION_ROOT_NODE_OVERRIDES_DEFAULT
+#if REFRACTION_USE_INDEX_OF_REFRACTION
 	// Did the user plug something into the Refraction port?
 	// Return the user's IOR value, or 0 (ensure we don't get anything negative)
 	return max(GetMaterialRefractionIOR(GetMaterialRefraction(PixelMaterialInputs)), 0.0);
@@ -264,7 +264,7 @@ void GetMaterialPayload(
 	bool bIsEnableSkyLightContribution,
 	float Dither,
 	inout FMaterialClosestHitPayload Payload)
-#if SUBTRATE_GBUFFER_FORMAT==1
+#if SUBSTRATE_GBUFFER_FORMAT==1
 {
   #if MATERIAL_IS_SUBSTRATE
 	float3 EmissiveLuminance = 0.0f;
@@ -386,8 +386,8 @@ void GetMaterialPayload(
 	Payload.Radiance += EmissiveLuminance;
 	Payload.TranslatedWorldPos = DFFastToTranslatedWorld(MaterialParameters.AbsoluteWorldPosition, ResolvedView.PreViewTranslation);
 
-#if MATERIALBLENDING_ANY_TRANSLUCENT && REFRACTION_USE_INDEX_OF_REFRACTION
-	#if REFRACTION_ROOT_NODE_OVERRIDES_DEFAULT
+#if MATERIALBLENDING_ANY_TRANSLUCENT && (REFRACTION_USE_INDEX_OF_REFRACTION || REFRACTION_USE_INDEX_OF_REFRACTION_FROM_F0)
+	#if REFRACTION_USE_INDEX_OF_REFRACTION
 	Payload.IorOverride = max(GetMaterialRefractionIOR(GetMaterialRefraction(PixelMaterialInputs)), 0);
 	#else
 	// IOR will be derived from specular color
@@ -416,41 +416,23 @@ void GetMaterialPayload(
 
   #endif // MATERIAL_IS_SUBSTRATE
 }
-#else // SUBTRATE_GBUFFER_FORMAT==1
+#else // SUBSTRATE_GBUFFER_FORMAT==1
 {
 
-#if !SUBSTRATE_ENABLED
-	// Store the results in local variables and reuse instead of calling the functions multiple times.
-	half3 BaseColor = GetMaterialBaseColor(PixelMaterialInputs);
-	half  Metallic = GetMaterialMetallic(PixelMaterialInputs);
-	half  Specular = GetMaterialSpecular(PixelMaterialInputs);
-	half  Roughness = GetMaterialRoughness(PixelMaterialInputs);
-	half  IOR = GetRefractionIor(PixelMaterialInputs);
-	half3 EmissiveColor = GetMaterialEmissive(PixelMaterialInputs);
-	half3 WorldNormal = normalize(MaterialParameters.WorldNormal);
-	half  Opacity = GetMaterialOpacity(PixelMaterialInputs);
-	half4 CustomData = half4(GetMaterialCustomData0(PixelMaterialInputs), GetMaterialCustomData1(PixelMaterialInputs), 0, 0);
-	half4 SubsurfaceData = GetMaterialSubsurfaceData(PixelMaterialInputs);
-	half4 ClothData = float4(SubsurfaceData.rgb, CustomData.x);
-
-	half3 WorldTangent = 0.0f;
-	half  Anisotropy = 0.0f;
-	#if MATERIAL_USES_ANISOTROPY
-		  WorldTangent = CalculateAnisotropyTangent(MaterialParameters, PixelMaterialInputs);
-		  Anisotropy = GetMaterialAnisotropy(PixelMaterialInputs);
-	#endif
-#else 
-	// Here are in the case SUBSTRATE_ENABLED && SUBTRATE_GBUFFER_FORMAT==0
+#if SUBSTRATE_ENABLED && TEMPLATE_USES_SUBSTRATE
+	// Here are in the case SUBSTRATE_ENABLED && SUBSTRATE_GBUFFER_FORMAT==0
 
 	FSubstrateData SubstrateData = PixelMaterialInputs.GetFrontSubstrateData();
 	FSubstratePixelHeader SubstratePixelHeader = MaterialParameters.GetFrontSubstrateHeader();
 	FSubstrateIntegrationSettings Settings = InitSubstrateIntegrationSettings();
 
 	const float3 SurfaceWorldNormal = MaterialParameters.TangentToWorld[2].xyz;
+	const float3 V = MaterialParameters.CameraVector;
 	FExportResult Export = SubstrateMaterialExportOut(
 		Settings,
 		SubstratePixelHeader,
 		SubstrateData,
+		V,
 		SurfaceWorldNormal,
 		MaterialParameters.WorldPosition_CamRelative,
 		0.0f // Curvature
@@ -476,6 +458,26 @@ void GetMaterialPayload(
 #endif
 
 	Payload.ShadingModelID = Export.ShadingModelID; // Override the shading model using the one from Substrate
+#else 
+	// Store the results in local variables and reuse instead of calling the functions multiple times.
+	half3 BaseColor = GetMaterialBaseColor(PixelMaterialInputs);
+	half  Metallic = GetMaterialMetallic(PixelMaterialInputs);
+	half  Specular = GetMaterialSpecular(PixelMaterialInputs);
+	half  Roughness = GetMaterialRoughness(PixelMaterialInputs);
+	half  IOR = GetRefractionIor(PixelMaterialInputs);
+	half3 EmissiveColor = GetMaterialEmissive(PixelMaterialInputs);
+	half3 WorldNormal = normalize(MaterialParameters.WorldNormal);
+	half  Opacity = GetMaterialOpacity(PixelMaterialInputs);
+	half4 CustomData = half4(GetMaterialCustomData0(PixelMaterialInputs), GetMaterialCustomData1(PixelMaterialInputs), 0, 0);
+	half4 SubsurfaceData = GetMaterialSubsurfaceData(PixelMaterialInputs);
+	half4 ClothData = float4(SubsurfaceData.rgb, CustomData.x);
+
+	half3 WorldTangent = 0.0f;
+	half  Anisotropy = 0.0f;
+#if MATERIAL_USES_ANISOTROPY
+	WorldTangent = CalculateAnisotropyTangent(MaterialParameters, PixelMaterialInputs);
+	Anisotropy = GetMaterialAnisotropy(PixelMaterialInputs);
+#endif
 #endif
 
 	/**
@@ -623,7 +625,7 @@ void GetMaterialPayload(
 		Payload.IndirectIrradiance += DiffuseIndirectLighting; // Contains both lightmap & skylight
 	}
 }
-#endif // SUBTRATE_GBUFFER_FORMAT==1
+#endif // SUBSTRATE_GBUFFER_FORMAT==1
 
 RAY_TRACING_ENTRY_CLOSEST_HIT(MaterialCHS,
 	FPackedMaterialClosestHitPayload, PackedPayload,
@@ -743,7 +745,7 @@ RAY_TRACING_ENTRY_CLOSEST_HIT(MaterialCHS,
 	const bool bIsCameraRay = PackedPayload.IsCameraRay();
 	if (bIsHoldout && bIsCameraRay)
 	{
-#if SUBTRATE_GBUFFER_FORMAT==1
+#if SUBSTRATE_GBUFFER_FORMAT==1
 		Payload.SubstrateData = (FSubstrateRaytracingPayload)0;
 		Payload.ShadingModelID = SHADINGMODELID_UNLIT;
 		Payload.Radiance = 0.0;
@@ -765,7 +767,7 @@ RAY_TRACING_ENTRY_CLOSEST_HIT(MaterialCHS,
 	{
 		PackedPayload.SetSceneInstanceIndex(GetInstanceUserData());
 		PackedPayload.SetGeometryNormal(GeoNormal);
-	#if SUBTRATE_GBUFFER_FORMAT==1
+	#if SUBSTRATE_GBUFFER_FORMAT==1
 		// RayCone isn't used by Lumen hit-lighting. Reuse Width to pass IOR back to RGS
 		FRayCone IorOverride_Unused;
 		IorOverride_Unused.Width = Payload.IorOverride;
@@ -880,7 +882,7 @@ RAY_TRACING_ENTRY_ANY_HIT(MaterialAHS,
 	}
 #else // MATERIALBLENDING_MASKED
 
-#if SUBTRATE_GBUFFER_FORMAT==1
+#if SUBSTRATE_GBUFFER_FORMAT==1
 		#if MATERIAL_IS_SUBSTRATE
 		float3 EmissiveLuminance = 0.0f;
 		float TotalCoverage = 1.f;
@@ -944,7 +946,7 @@ RAY_TRACING_ENTRY_ANY_HIT(MaterialAHS,
 		// SUBSTRATE_TODO: What materials are in this case?
 		const float Transparency = 0;
 		#endif // MATERIAL_IS_SUBSTRATE
-#else // SUBTRATE_GBUFFER_FORMAT==0 
+#else // SUBSTRATE_GBUFFER_FORMAT==0 
 
 #if MATERIALBLENDING_MODULATE
 	const float3 Transparency = GetMaterialEmissive(PixelMaterialInputs);
@@ -995,7 +997,7 @@ RAY_TRACING_ENTRY_ANY_HIT(MaterialAHS,
 #endif  // MATERIAL_SHADINGMODEL_DEFAULT_LIT
 #endif // !MATERIAL_SHADINGMODEL_THIN_TRANSLUCENT
 #endif // MATERIALBLENDING_TRANSLUCENT
-#endif // SUBTRATE_GBUFFER_FORMAT==1
+#endif // SUBSTRATE_GBUFFER_FORMAT==1
 
 	float3 ShadowVis = PackedPayload.GetShadowVisibility();
 	ShadowVis *= Transparency;

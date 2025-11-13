@@ -1,10 +1,16 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #pragma once
 
+//
+// Interface passing custom memory allocator to EpicRtc, note that new and delete still need to be overridden to use it
+// See also callstack.h which makes use of hooks in the allocator interface to allow a caller to include epicrtc allocations 
+// in it's own tracking system (eg Unreal Insights). A default system is also provided (default_memory_impl.h) to allow 
+// tracking and leak detection for anything statically linking epicrtc (eg tests).
+//
+
 #include <cstdint>
 
-#pragma pack(push, 8)
-
+// Interface for defining custom allocation functions
 class EpicRtcMemoryInterface
 {
 public:
@@ -13,5 +19,3 @@ public:
     virtual void Free(void* pointer) = 0;
     virtual ~EpicRtcMemoryInterface() = default;
 };
-
-#pragma pack(pop)

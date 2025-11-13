@@ -33,7 +33,6 @@ struct FHLODCreationParams
 
 	FGuid CellGuid;
 	FString CellName;
-	FBox CellBounds;
 	TUniqueFunction<FName(const UHLODLayer*)> GetRuntimeGrid;
 	uint32 HLODLevel;
 	FGuid ContentBundleGuid;
@@ -51,6 +50,9 @@ struct FHLODCreationParams
 	}
 
 	double MinVisibleDistance;
+	
+	UE_DEPRECATED(5.7, "CellBounds member is not used anymore.")
+	FBox CellBounds;
 };
 
 /**
@@ -80,6 +82,14 @@ public:
 	virtual uint32 BuildHLOD(AWorldPartitionHLOD* InHLODActor) = 0;
 
 	/**
+	 * Compute the HLOD hash for the specified AWorldPartitionHLOD actor.
+	 *
+	 * @param 	InHLODActor		The HLOD actor for which we'll compute the hash
+	 * @return An hash that represent the content used to build this HLOD.
+	 */
+	virtual uint32 ComputeHLODHash(const AWorldPartitionHLOD* InHLODActor) = 0;
+
+	/**
 	 * Retrieve the HLOD Builder class to use for the given HLODLayer.
 	 * 
 	 * @param	InHLODLayer		HLODLayer
@@ -94,6 +104,23 @@ public:
 	 * @return A newly created UHLODBuilderSettings object, outered to the provided HLOD layer.
 	 */
 	virtual UHLODBuilderSettings* CreateHLODBuilderSettings(UHLODLayer* InHLODLayer) = 0;
+
+	/**
+	 * HLOD build evaluator delegate
+	 * @param HLODActor			The HLOD actor to be rebuilt.
+	 * @param OldHash			The previously stored hash of the inputs to the HLOD build.
+	 * @param NewHash			The newly computed hash of the inputs to the HLOD build.
+	 * @return true if the HLOD build should be performed, false otherwise.
+	 */
+	UE_EXPERIMENTAL(5.7, "Experimental API, HLOD build evaluator logic may be moved in a future release.")
+	DECLARE_DELEGATE_RetVal_ThreeParams(bool, FHLODBuildEvaluator, AWorldPartitionHLOD*, uint32, uint32);
+
+	/**
+	 * Provide a delegate that will be used to evaluate whether an HLOD build should be performed.
+	 * @param The evaluator delegate.
+	 */
+	UE_EXPERIMENTAL(5.7, "Experimental API, HLOD build evaluator logic may be moved in a future release.")
+	virtual void SetHLODBuildEvaluator(FHLODBuildEvaluator BuildEvaluatorDelegate) = 0;
 
 
 	UE_DEPRECATED(5.2, "Use the overload that passes the DataLayersInstances via InCreationParams")

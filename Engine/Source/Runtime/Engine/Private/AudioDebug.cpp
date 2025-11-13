@@ -1006,9 +1006,14 @@ namespace Audio
 		FString& OutReason) const
 	{
 		check(IsInAudioThread());
+
+		const FString PlainNameString = FName(Name).GetPlainNameString();
 	
 		// Allow for partial matches of the name.
-		auto MatchesPartOfName = [&Name](FName i) -> bool { return Name.Contains(i.GetPlainNameString()); };
+		auto MatchesPartOfName = [&Name, &PlainNameString](FName i) -> bool
+			{
+				return Name.Contains(i.ToString()) || (PlainNameString == i.GetPlainNameString());
+			};
 
 		// Solo active?
 		if (Solos.Num() > 0)
@@ -2282,10 +2287,10 @@ namespace Audio
 		
 		Stats.RequestedStats.Append(StatsToSet);
 	}
-		
 
 
-		
+
+
 
 	bool FAudioDebugger::PostStatModulatorHelp(UWorld* World, FCommonViewportClient* ViewportClient, const TCHAR* Stream)
 	{
@@ -2472,6 +2477,16 @@ namespace Audio
 		DebugNames.SoloSoundClass.Empty();
 		DebugNames.SoloSoundCue.Empty();
 		DebugNames.SoloSoundWave.Empty();
+	}
+
+	bool FAudioDebugger::IsMuteOrSoloActive() const
+	{
+		return !DebugNames.MuteSoundClass.IsEmpty()
+			|| !DebugNames.MuteSoundCue.IsEmpty()
+			|| !DebugNames.MuteSoundWave.IsEmpty()
+			|| !DebugNames.SoloSoundClass.IsEmpty()
+			|| !DebugNames.SoloSoundCue.IsEmpty()
+			|| !DebugNames.SoloSoundWave.IsEmpty();
 	}
 
 	void FAudioDebugger::LogSubtitle(const TCHAR* InCmd, USoundWave& InSoundWave)

@@ -27,7 +27,7 @@ namespace EpicGames.UHT.Parsers
 
 		private static UhtParseResult ParseUEnum(UhtParsingScope parentScope, UhtToken keywordToken)
 		{
-			UhtEnum enumObject = new(parentScope.HeaderFile, parentScope.ScopeType, keywordToken.InputLine);
+			UhtEnum enumObject = new(parentScope.HeaderFile, parentScope.HeaderParser.GetNamespace(), parentScope.ScopeType, keywordToken.InputLine);
 			{
 				using UhtParsingScope topScope = new(parentScope, enumObject, parentScope.Session.GetKeywordTable(UhtTableNames.Enum), UhtAccessSpecifier.Public);
 				const string ScopeName = "UENUM";
@@ -70,15 +70,11 @@ namespace EpicGames.UHT.Parsers
 					enumObject.Outer?.AddChild(enumObject);
 
 					UhtCompilerDirective compilerDirective = topScope.HeaderParser.GetCurrentCompositeCompilerDirective();
-					if ((compilerDirective & UhtCompilerDirective.WithEditorOnlyData) != 0)
+					if (compilerDirective.HasAnyFlags(UhtCompilerDirective.WithEditorOnlyData))
 					{
 						enumObject.DefineScope |= UhtDefineScope.EditorOnlyData;
 					}
-
-					if ((compilerDirective & UhtCompilerDirective.WithTests) != 0)
-					{
-						enumObject.DefineScope |= UhtDefineScope.Tests;
-					}
+					enumObject.DefineScope |= compilerDirective.GetDefaultDefineScopes();
 
 					// Read base for enum class
 					if (enumObject.CppForm == UhtEnumCppForm.EnumClass)
@@ -131,11 +127,8 @@ namespace EpicGames.UHT.Parsers
 
 					if (enumObject.CppForm != UhtEnumCppForm.EnumClass && enumObject.UnderlyingType == UhtEnumUnderlyingType.Unspecified)
 					{
-						UhtIssueBehavior enumUnderlyingTypeBehavior = enumObject.Module.IsPartOfEngine ? topScope.Session.Config!.EngineEnumUnderlyingTypeNotSet
-							: topScope.Session.Config!.NonEngineEnumUnderlyingTypeNotSet;
-
 						string logMessage = $"Underlying type must be specified.";
-						switch (enumUnderlyingTypeBehavior)
+						switch (topScope.Session.Config!.EnumUnderlyingTypeNotSet.GetBehavior(enumObject.Module))
 						{
 							case UhtIssueBehavior.AllowSilently:
 								break;

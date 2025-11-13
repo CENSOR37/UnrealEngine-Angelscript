@@ -3,14 +3,19 @@
 #include "Columns/NavigationToolPlayheadColumn.h"
 #include "Extensions/IPlayheadExtension.h"
 #include "INavigationToolView.h"
-#include "Items/INavigationToolItem.h"
+#include "Items/NavigationToolItem.h"
 #include "Widgets/Columns/SNavigationToolPlayhead.h"
+#include "Widgets/Images/SImage.h"
+#include "Widgets/SNavigationToolTreeRow.h"
+#include "Widgets/SNullWidget.h"
 #include "Widgets/Views/SHeaderRow.h"
 
 #define LOCTEXT_NAMESPACE "NavigationToolPlayheadColumn"
 
 namespace UE::SequenceNavigator
 {
+
+UE_SEQUENCER_DEFINE_CASTABLE(FNavigationToolPlayheadColumn)
 
 FText FNavigationToolPlayheadColumn::GetColumnDisplayNameText() const
 {
@@ -42,16 +47,16 @@ SHeaderRow::FColumn::FArguments FNavigationToolPlayheadColumn::ConstructHeaderRo
 		];
 }
 
-TSharedRef<SWidget> FNavigationToolPlayheadColumn::ConstructRowWidget(const FNavigationToolItemRef& InItem
+TSharedRef<SWidget> FNavigationToolPlayheadColumn::ConstructRowWidget(const FNavigationToolViewModelPtr& InItem
 	, const TSharedRef<INavigationToolView>& InView
 	, const TSharedRef<SNavigationToolTreeRow>& InRow)
 {
-	if (!InItem->IsA<IPlayheadExtension>())
+	if (!InItem.AsModel()->IsA<IPlayheadExtension>())
 	{
 		return SNullWidget::NullWidget;
 	}
 
-	return SNew(SNavigationToolPlayhead, SharedThis(this), InItem, InView, InRow);
+	return SNew(SNavigationToolPlayhead, SharedThis(this), InItem.ImplicitCast(), InView, InRow);
 }
 
 } // namespace UE::SequenceNavigator

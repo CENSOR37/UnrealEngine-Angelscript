@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "SlateFwd.h"
 #include "Containers/Ticker.h"
+#include "Containers/ContainersFwd.h"
 #include "Misc/Attribute.h"
 #include "Textures/SlateIcon.h"
 #include "Widgets/SWindow.h"
@@ -22,6 +23,23 @@ class SDockingTabStack;
 class FLayoutExtender;
 struct FTabMatcher;
 struct FSidebarTabLists;
+
+namespace UE::Editor::HomeScreen
+{
+	inline bool IsHomeScreenEnabled()
+	{
+		static bool bIsHomeScreenEnabled = false;
+		UE_CALL_ONCE([&]()
+		{
+			if (const IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("HomeScreen.EnableHomeScreen")))
+			{
+				ensureAlwaysMsgf(!EnumHasAnyFlags(CVar->GetFlags(), ECVF_Default), TEXT("The CVar should have already been set from commandline."));
+				bIsHomeScreenEnabled = CVar->GetBool();
+			}
+		});
+		return bIsHomeScreenEnabled;
+	}
+}
 
 DECLARE_MULTICAST_DELEGATE_TwoParams(
 	FOnActiveTabChanged,
@@ -224,10 +242,22 @@ struct FTabSpawnerEntry : public FWorkspaceItem
 		, MenuType(ETabSpawnerMenuType::Enabled)
 		, bAutoGenerateMenuEntry(true)
 		, bCanSidebarTab(true)
+		, bHiddenTabName(false)
 		, SpawnedTabPtr()
 		, ReadOnlyBehavior(ETabReadOnlyBehavior::Disabled)
-	
 	{
+		// Special treatment for the HomeScreen tab to not have its name displayed and to be locked, this is currently intended to not be a public feature
+		if (InTabType == FName(TEXT("HomeScreen")))
+		{
+			bHiddenTabName = true;
+			bIsLocked = true;
+		}
+
+		// Special treatment for the LevelEditor tab to be locked, this is currently intended to not be a public feature
+		if (InTabType == FName(TEXT("LevelEditor")))
+		{
+			bIsLocked = true;
+		}
 	}
 
 	FTabSpawnerEntry& SetReadOnlyBehavior( const ETabReadOnlyBehavior& InReadOnlyBehavior)
@@ -301,6 +331,16 @@ struct FTabSpawnerEntry : public FWorkspaceItem
 		return bCanSidebarTab;
 	}
 
+	TOptional<bool> IsTabLocked() const
+	{
+		return bIsLocked;
+	}
+
+	bool IsTabNameHidden() const
+	{
+		return bHiddenTabName;
+	}
+
 	virtual TSharedPtr<FTabSpawnerEntry> AsSpawnerEntry() override
 	{
 		return SharedThis(this);
@@ -328,6 +368,10 @@ private:
 	bool bAutoGenerateMenuEntry;
 	/** Whether or not this tab can ever be in a sidebar */
 	bool bCanSidebarTab;
+	/** Whether the tab name should be hidden */
+	bool bHiddenTabName;
+	/** Whether the tab default state should be locked or not */
+	TOptional<bool> bIsLocked;
 
 	TWeakPtr<SDockTab> SpawnedTabPtr;
 
@@ -428,6 +472,7 @@ class FTabManager : public TSharedFromThis<FTabManager>
 				, SidebarLocation(ESidebarLocation::None)
 				, SidebarSizeCoefficient(0.0f)
 				, bPinnedInSidebar(false)
+				, bIsLockedInPlace(TOptional<bool>())
 			{
 				check(InTabState != ETabState::SidebarTab);
 			}
@@ -438,6 +483,7 @@ class FTabManager : public TSharedFromThis<FTabManager>
 				, SidebarLocation(InSidebarLocation)
 				, SidebarSizeCoefficient(InSidebarSizeCoefficient)
 				, bPinnedInSidebar(bInPinnedInSidebar)
+				, bIsLockedInPlace(TOptional<bool>())
 			{
 				check(InTabState != ETabState::SidebarTab || InSidebarLocation != ESidebarLocation::None);
 			}
@@ -452,6 +498,7 @@ class FTabManager : public TSharedFromThis<FTabManager>
 			ESidebarLocation SidebarLocation;
 			float SidebarSizeCoefficient;
 			bool bPinnedInSidebar;
+			TOptional<bool> bIsLockedInPlace;
 		};
 
 		class FStack : public FLayoutNode
@@ -537,6 +584,11 @@ class FTabManager : public TSharedFromThis<FTabManager>
 					return ExtensionId;
 				}
 
+				TConstArrayView<FTab> GetTabs() const
+				{
+					return Tabs;
+				}
+
 			protected:
 
 				FStack()
@@ -606,6 +658,11 @@ class FTabManager : public TSharedFromThis<FTabManager>
 				{
 				}
 
+				TConstArrayView<TSharedRef<FLayoutNode>> GetChildNodes() const
+				{
+					return ChildNodes;
+				}
+
 			protected:
 				FSplitter()
 				: Orientation(Orient_Horizontal)
@@ -614,6 +671,18 @@ class FTabManager : public TSharedFromThis<FTabManager>
 
 				EOrientation Orientation;
 				TArray< TSharedRef<FLayoutNode> > ChildNodes;
+		};
+
+		struct FPanelDrawerSize
+		{
+			float MainContentCoefficient = 0.75f;
+			float PanelDrawerCoefficient = 0.25f;
+		};
+
+		struct FPanelDrawerTab
+		{
+			FTabId TabId;
+			FPanelDrawerSize Size;
 		};
 
 		class FArea : public FSplitter
@@ -681,6 +750,26 @@ class FTabManager : public TSharedFromThis<FTabManager>
 				{
 				}
 
+				UE_EXPERIMENTAL(5.7, "The panel drawer is still in development and might be removed. The api, implementation details and its form may change in near releases.")
+				TSharedRef<FArea> SetPanelDrawerActiveTab(FPanelDrawerTab&& InPanelDrawerTab)
+				{
+					ActivePanelDrawerTab = InPanelDrawerTab;
+					return SharedThis(this);
+				}
+
+				UE_EXPERIMENTAL(5.7, "The panel drawer is still in development and might be removed. The api, implementation details and its form may change in near releases.")
+				TSharedRef<FArea> AddPanelDrawerInactiveTab(FPanelDrawerTab&& InPanelDrawerTab)
+				{
+					InactivePanelDrawerTabs.Add(InPanelDrawerTab);
+					return SharedThis(this);
+				}
+
+				UE_EXPERIMENTAL(5.7, "The panel drawer is still in development and might be removed. The api, implementation details and its form may change in near releases.")
+				const TArray<FPanelDrawerTab>& GetPanelDrawerInactiveTabs() const
+				{
+					return InactivePanelDrawerTabs;
+				}
+
 			/**
 			 * Returns true if this FArea defines a positionally specified window, else it returns false
 			*/
@@ -703,6 +792,8 @@ class FTabManager : public TSharedFromThis<FTabManager>
 				FVector2D UnscaledWindowSize;
 				bool bIsMaximized;
 				FName ExtensionId;
+				FPanelDrawerTab ActivePanelDrawerTab;
+				TArray<FPanelDrawerTab> InactivePanelDrawerTabs;
 		};
 
 
@@ -723,6 +814,11 @@ class FTabManager : public TSharedFromThis<FTabManager>
 				const TWeakPtr<FArea>& GetPrimaryArea() const
 				{
 					return PrimaryArea;
+				}
+
+				TConstArrayView<TSharedRef<FArea>> GetAreas() const
+				{
+					return Areas;
 				}
 				
 			public:
@@ -777,6 +873,7 @@ class FTabManager : public TSharedFromThis<FTabManager>
 				void HideWindows();
 
 				void SetCanDoDeferredLayoutSave(bool bInCanDoDeferredLayoutSave);
+				TSharedPtr<SDockingArea> GetDockingAreaForPanelDrawer(const TSharedPtr<SWindow>& InWindow) const;
 
 			private:
 				FTabManager& TabManager;
@@ -905,6 +1002,9 @@ class FTabManager : public TSharedFromThis<FTabManager>
 		SLATE_API TSharedPtr<SWidget> RestoreFrom(const TSharedRef<FLayout>& Layout, const TSharedPtr<SWindow>& ParentWindow, const bool bEmbedTitleAreaContent = false,
 			const EOutputCanBeNullptr RestoreAreaOutputCanBeNullptr = EOutputCanBeNullptr::Never);
 
+		UE_EXPERIMENTAL(5.7, "The panel drawer is still in development and might be removed. The api, implementation details and its form may change in near releases.")
+		SLATE_API TSharedPtr<SWidget> RestorePanelDrawer(const TSharedRef<SWidget>& InContent, const TSharedRef<SWindow>& ParentWindow);
+
 		SLATE_API void PopulateLocalTabSpawnerMenu( FMenuBuilder& PopulateMe );
 
 		SLATE_API void PopulateTabSpawnerMenu(FMenuBuilder& PopulateMe, TSharedRef<FWorkspaceItem> MenuStructure);
@@ -955,6 +1055,23 @@ class FTabManager : public TSharedFromThis<FTabManager>
 		 * @return The existing tab instance if found, otherwise null.
 		 */
 		SLATE_API TSharedPtr<SDockTab> FindExistingLiveTab(const FTabId& TabId) const;
+
+		/**
+		 * Try to open tab in the PanelDrawer. If it already exists elsewhere, it will draw attention to the tab.
+		 * If the tab is open in another PanelDrawer it will transfer it to this drawer
+		 * If no PanelDrawer is available in the manager we will just open a new standard tab
+		 */
+		UE_EXPERIMENTAL(5.7, "The panel drawer is still in development and might be removed. The api, implementation details and its form may change in near releases.")
+		SLATE_API TSharedPtr<SDockTab> TryOpenTabInPanelDrawer(const FTabId& TabId, const TSharedPtr<SWindow>& ParentWindow, bool bForceInDrawerPanel = false);
+
+		/**
+		 * Try to open tab in the PanelDrawer. If it already exists elsewhere, it will draw attention to the tab.
+		 * If the PanelDrawer is already open with the tab it will close the drawer
+		 * If the tab is open in another PanelDrawer it will transfer it to this drawer
+		 * If no PanelDrawer is available in the manager we will just open a new standard tab
+		 */
+		UE_EXPERIMENTAL(5.7, "The panel drawer is still in development and might be removed. The api, implementation details and its form may change in near releases.")
+		SLATE_API TSharedPtr<SDockTab> TryToggleTabInPanelDrawer(const FTabId& TabId, const TSharedPtr<SWindow>& ParentWindow, bool bForceInDrawerPanel = false);
 
 		SLATE_API virtual ~FTabManager();
 
@@ -1043,6 +1160,26 @@ class FTabManager : public TSharedFromThis<FTabManager>
 		/** Find a tab spawner by name. */
 		SLATE_API const TSharedPtr<const FTabSpawnerEntry> FindTabSpawnerFor(FName TabId) const;
 
+		UE_EXPERIMENTAL(5.7, "The panel drawer is still in development and might be removed. The api, implementation details and its form may change in near releases.")
+		SLATE_API bool HasPanelDrawer(const TSharedPtr<SWindow>& ParentWindow) const;
+
+		UE_EXPERIMENTAL(5.7, "The panel drawer is still in development and might be removed. The api, implementation details and its form may change in near releases.")
+		SLATE_API bool IsPanelDrawerOpen(const TSharedPtr<SWindow>& ParentWindow) const;
+
+		UE_EXPERIMENTAL(5.7, "The panel drawer is still in development and might be removed. The api, implementation details and its form may change in near releases.")
+		SLATE_API void ClosePanelDrawer(const TSharedPtr<SWindow>& ParentWindow);
+
+		UE_EXPERIMENTAL(5.7, "The panel drawer is still in development and might be removed. The api, implementation details and its form may change in near releases.")
+		DECLARE_MULTICAST_DELEGATE_OneParam(FOnPanelDrawerStateChanged, const FTabManager&);
+
+PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+		UE_EXPERIMENTAL(5.7, "The panel drawer is still in development and might be removed. The api, implementation details and its form may change in near releases.")
+		SLATE_API FDelegateHandle RegisterOnPanelDrawerStateChanges(FOnPanelDrawerStateChanged::FDelegate&& InDelegate);
+PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
+
+		UE_EXPERIMENTAL(5.7, "The panel drawer is still in devel1opment and might be removed. The api, implementation details and its form may change in near releases.")
+		SLATE_API void UnregisterOnPanelDrawerStateChanges(FDelegateHandle InHandle);
+
 	protected:
 		SLATE_API void InvokeTabForMenu( FName TabId );
 
@@ -1099,7 +1236,7 @@ class FTabManager : public TSharedFromThis<FTabManager>
 		 * Use this standalone RestoreSplitterContent when the output of its internal RestoreArea_Helper cannot be a nullptr.
 		 */
 		SLATE_API void RestoreSplitterContent(const TSharedRef<FSplitter>& SplitterNode, const TSharedRef<class SDockingSplitter>& SplitterWidget, const TSharedPtr<SWindow>& ParentWindow, FSidebarTabLists& OutSidebarTabs);
-		
+
 		SLATE_API bool IsValidTabForSpawning( const FTab& SomeTab ) const;
 		SLATE_API bool IsAllowedTab(const FTabId& TabId) const;
 		SLATE_API bool IsAllowedTabType(const FName TabType) const;
@@ -1161,9 +1298,23 @@ protected:
 		/** Called at the end of RestoreFrom for tab managers to complete any work after all tabs have been restored */
 		virtual void FinishRestore() {};
 
+
+		/*
+		 * Search the docking area to see if we have one that is part of the window.
+		 */
+		TSharedPtr<SDockingArea> GetDockingAreaForWindow(const TSharedRef<SWindow>& InWindow) const;
+
+		/*
+		 * Search the docking area to see if we have one that is part of the window. With some customized Logic for the panel drawer.
+		 */
+		TSharedPtr<SDockingArea> GetDockingAreaForPanelDrawer(const TSharedPtr<SWindow>& InWindow) const;
+
 	private:
 		/** Checks all dock areas and adds up the number of open tabs and unique parent windows in the manager */
 		SLATE_API void GetRecordableStats( int32& OutTabCount, TArray<TSharedPtr<SWindow>>& OutUniqueParentWindows ) const;
+
+	/** If the HomeScreen tab is enabled this will force the primary area to contain the HomeScreen and the LevelEditor next to each other otherwise it will just force the LevelEditor to be the first tab */
+	void FixLayoutLoadingPrimaryArea(const TSharedRef<FArea>& InPrimaryArea);
 
 	TSharedPtr<SDockingTabStack> AttemptToOpenTab( const FTabId& ClosedTabId, bool bForceOpenWindowIfNeeded = false );
 
@@ -1181,6 +1332,31 @@ protected:
 	 * @param TabId the FTabId for which to find the FArea 
 	 */
 	TSharedRef<FArea> GetAreaForTabId(const FTabId& TabId);
+
+	/** Based on if the tab can have a hidden display name it will return the correct Label to use for the tab */
+	FText GetTabLabelBasedOnSpawner(const TSharedPtr<FTabSpawnerEntry>& InSpawnerEntry) const;
+
+	/** Does the shared logic between InvokeTab_Internal and InvokeTabInPanelDrawer */
+	bool InvokeTab_CanInvokeTab(const FTabId& TabId) const;
+	TSharedPtr<SDockTab> InvokeTab_FindOrReuseExistingTab(const FTabId& TabId) const;
+	void InvokeTab_DrawAttentionToTab(const TSharedPtr<SDockTab>& InvokedTab);
+
+	TSharedPtr<SDockTab> InvokeTabInPanelDrawer(const FTabId& TabId, bool bToggleIfActiveInDrawer, const TSharedPtr<SWindow>& ParentWindow, bool bForceInDrawerPanel);
+
+	/** Check if the tab can be invoked in a PanelDrawer, also return the tab since we need it to do some test */
+	bool CanInvokeInPanelDrawer(const FTabId& TabId, const TSharedPtr<SDockingArea>& DockingArea, TSharedPtr<SDockTab>& OutTab, bool bForceInDrawerPanel);
+
+	/** Find the right area to host the tab and setup its PanelDrawer to host the tab */
+	void SetTabInPanelDrawer(const TSharedPtr<SDockTab>& InTab, const TSharedPtr<SDockingArea>& TargetDockingArea, const TSharedPtr<SWindow>& InWindow);
+
+	/** Broadcasted when a PanelDrawer is opened or closed */
+	void OnPanelDrawerStateChanged() const;
+
+	/** Remove the tab from keep alive list of the PanelDrawers. Return true if found in the PanelDrawer keep alive */
+	bool RemoveFromHiddenPanelDrawerTabs(TSharedPtr<SDockTab> ExistingTab);
+
+	/** Transfer the KeepAlive tab to TabManager and clean the PanelDrawer data */
+	void HandleClosingAreaPanelDrawerData(const TSharedPtr<SDockingArea>& ClosingDockingArea);
 
 	protected:
 		FTabSpawner TabSpawner;
@@ -1270,6 +1446,14 @@ protected:
 
 		/** Delegate that broadcasts when the tab manager enters/leaves read only mode */
 		FOnReadOnlyModeChanged OnReadOnlyModeChanged;
+
+PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+		/** Delegate that broadcast when the PanelDrawer of the manager open or close */
+		FOnPanelDrawerStateChanged OnPanelDrawerStateChangedDelegate;
+PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
+
+		/** Keep alive the PanelDrawer tabs that have no area */
+		TMap<FTabId, TSharedRef<SDockTab>> PanelDrawerActiveHiddenTabs;
 };
 
 
@@ -1335,6 +1519,11 @@ public:
 	 * Note: this is not the same as DockTab->GetTabManager(). That function returns the tab manager the major tab is in
 	 */
 	SLATE_API TSharedPtr<FTabManager> GetTabManagerForMajorTab(const TSharedPtr<SDockTab> DockTab) const;
+
+	/**
+	 * Get the tab manager that manage the minor tabs for a window if there is one
+	 */
+	SLATE_API TSharedPtr<FTabManager> GetSubTabManagerForWindow(const TSharedRef<SWindow>& InWindow) const;
 
 	/** Draw the user's attention to a child tab manager */
 	SLATE_API void DrawAttentionToTabManager( const TSharedRef<FTabManager>& ChildManager );
@@ -1418,6 +1607,10 @@ public:
 	SLATE_API TSharedPtr<FTabManager::FLayout> GetInitialLayoutSP();
 	
 private:
+
+	using FTabAndManagerForDrawer = TPair<TSharedPtr<SDockTab>, TSharedPtr<FTabManager>>;
+	void RelocatePanelDrawerNomadTab(FTabAndManagerForDrawer ForegroundTabAndSubManager, FTabAndManagerForDrawer BackgroundedTabAndSubManager);
+
 	/** Whether tabs label should use MiddleEllipsis OverflowPolicy*/
 	bool bShouldUseMiddleEllipsisForDockTabLabel = false;
 

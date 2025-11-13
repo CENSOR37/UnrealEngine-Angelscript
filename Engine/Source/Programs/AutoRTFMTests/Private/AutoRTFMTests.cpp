@@ -5,8 +5,11 @@
 #include "CoreMinimal.h"
 #include "Misc/EventPool.h"
 #include "Misc/LazySingleton.h"
+#include "Misc/PackageName.h"
 #include "RequiredProgramMainCPPInclude.h" // required for ue programs
 #include "HAL/MallocLeakDetection.h"
+#include "UObject/GCObject.h"
+#include "Serialization/PackageStore.h"
 
 IMPLEMENT_APPLICATION(AutoRTFMTests, "AutoRTFMTests");
 
@@ -46,6 +49,8 @@ bool CheckNoMemoryLeaks();
 
 int RunTests(int ArgC, const char* ArgV[])
 {
+	FTaskTagScope Scope(ETaskTag::EGameThread);
+
 	{
 		// measure_environment lazily allocates an Environment pointer on first
 		// call, and holds this in a static variable. Pre-allocate this with the
@@ -81,9 +86,14 @@ int RunTests(int ArgC, const char* ArgV[])
 		}
 	}
 
-	const TCHAR* CommandLine = TEXT("-Multiprocess -LogCmds=\"LogCsvProfiler off, LogStreaming off, LogUObjectGlobals off, LogPackageName off, LogAutoRTFM warning\" -AsyncLoadingThread");
-	GEngineLoop.PreInit(CommandLine); // Note: Initializes AutoRTFM
+	FString CommandLine = TEXT("-Multiprocess -csvNoProcessingThread -LogCmds=\"LogCsvProfiler off, LogStreaming off, LogUObjectGlobals off, LogPackageName off, LogAutoRTFM warning\" -AsyncLoadingThread");
+#if FORCE_USE_STATS
+	CommandLine += TEXT(" -LoadTimeStatsForCommandlet");
+#endif
+	GEngineLoop.PreInit(*CommandLine); // Note: Initializes AutoRTFM
 	GLog->SetCurrentThreadAsPrimaryThread();
+
+	FCsvProfiler::Get()->Init();
 
 	if (bRetryNestedToo)
 	{
@@ -99,6 +109,10 @@ int RunTests(int ArgC, const char* ArgV[])
 		AutoRTFM::ForTheRuntime::SetRetryTransaction(AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::RetryNonNested);
 	}
 
+	// Initialize the garbage collector. (Otherwise, if no active test uses garbage collection, 
+	// the call to `CollectGarbage` below might fail.)
+	FGCObject::StaticInit();
+
 	// Enable AutoRTFM.
 	AutoRTFM::ForTheRuntime::SetAutoRTFMRuntime(AutoRTFM::ForTheRuntime::EAutoRTFMEnabledState::AutoRTFM_EnabledByDefault);
 
@@ -111,6 +125,41 @@ int RunTests(int ArgC, const char* ArgV[])
 
 	// Don't print memory validation stats.
 	AutoRTFM::ForTheRuntime::SetMemoryValidationStatisticsEnabled(false);
+
+	// A fake package store backend so we can actually load async packages for testing.
+	struct MyPackageStoreBackend final : IPackageStoreBackend
+	{
+		void OnMounted(TSharedRef<const FPackageStoreBackendContext> InContext) override {} 
+		void BeginRead() override {}
+		void EndRead() override {} 
+
+		EPackageStoreEntryStatus GetPackageStoreEntry(FPackageId PackageId, FName PackageName,
+			FPackageStoreEntry& OutPackageStoreEntry) override
+		{
+			if (!FPackageName::DoesPackageExist(PackageName.ToString()))
+			{
+				return EPackageStoreEntryStatus::Missing;
+			}
+
+			OutPackageStoreEntry.LoaderType = EPackageLoader::LinkerLoad;
+			OutPackageStoreEntry.LinkerLoadCaseCorrectedPackageName = PackageName;
+			
+			return EPackageStoreEntryStatus::Ok;
+		}
+
+		bool GetPackageRedirectInfo(FPackageId PackageId, FName& OutSourcePackageName, FPackageId& OutRedirectedToPackageId) override
+		{
+			return false;
+		}
+		
+		EPackageLoader GetSupportedLoaders() override
+		{
+			return EPackageLoader::Zen | EPackageLoader::LinkerLoad;
+		}
+	};
+
+	TSharedPtr<MyPackageStoreBackend> PackageStoreBackend = MakeShared<MyPackageStoreBackend>();
+	FPackageStore::Get().Mount(PackageStoreBackend.ToSharedRef());
 
 	FModuleManager::Get().StartProcessingNewlyLoadedObjects();
 
@@ -140,7 +189,7 @@ int main(int ArgC, const char* ArgV[])
 	}
 #endif
 
-	return Result;
+	return 0 == FDebug::GetNumEnsureFailures() ? 0 : -1;
 }
 
 bool CheckNoMemoryLeaks()

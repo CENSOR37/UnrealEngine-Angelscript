@@ -3,9 +3,9 @@
 #pragma once
 
 #include "Math/InterpCurve.h"
-#include "PCGPolyLineData.h"
-#include "PCGProjectionData.h"
-#include "PCGSplineStruct.h"
+#include "Data/PCGPolyLineData.h"
+#include "Data/PCGProjectionData.h"
+#include "Data/PCGSplineStruct.h"
 #include "Elements/PCGProjectionParams.h"
 
 #include "PCGSplineData.generated.h"
@@ -21,6 +21,16 @@ namespace PCGSplineData
 {
 	const FName ControlPointDomainName = "ControlPoints";
 }
+
+USTRUCT()
+struct FPCGDataTypeInfoSpline : public FPCGDataTypeInfoPolyline
+{
+	GENERATED_BODY()
+
+	PCG_DECLARE_LEGACY_TYPE_INFO(EPCGDataType::Spline)
+
+	PCG_API virtual bool SupportsConversionTo(const FPCGDataTypeIdentifier& ThisType, const FPCGDataTypeIdentifier& OutputType, TSubclassOf<UPCGSettings>* OptionalOutConversionSettings, FText* OptionalOutCompatibilityMessage) const override;
+};
 
 UCLASS(MinimalAPI, BlueprintType, ClassGroup = (Procedural))
 class UPCGSplineData : public UPCGPolyLineData
@@ -59,7 +69,7 @@ public:
 	UE_API void ApplyTo(USplineComponent* InSpline) const;
 
 	// ~Begin UPCGData interface
-	virtual EPCGDataType GetDataType() const override { return EPCGDataType::Spline; }
+	PCG_ASSIGN_DEFAULT_TYPE_INFO(FPCGDataTypeInfoSpline)
 	UE_API virtual void AddToCrc(FArchiveCrc32& Ar, bool bFullDataCrc) const override;
 
 	// To be enabled when we are sure Default translate well from Data to Elements (or we have a path for deprecation)
@@ -69,6 +79,10 @@ public:
 	UE_API virtual bool SetDomainFromDomainID(const FPCGMetadataDomainID& InDomainID, FPCGAttributePropertySelector& InOutSelector) const;
 	// ~End UPCGData interface
 
+	// ~UPCGSpatialData interface
+	UE_API virtual void InitializeTargetMetadata(const FPCGInitializeFromDataParams& InParams, UPCGMetadata* MetadataToInitialize) const override;
+	// ~End UPCGSpatialData interface
+	
 	//~Begin UPCGPolyLineData interface
 	UE_API virtual FTransform GetTransform() const override;
 	UE_API virtual int GetNumSegments() const override;
@@ -82,13 +96,20 @@ public:
 	UE_API virtual FVector GetLocationAtAlpha(float Alpha) const override;
 	UE_API virtual FTransform GetTransformAtAlpha(float Alpha) const override;
 	virtual bool IsClosed() const override { return SplineStruct.bClosedLoop; }
-	UE_API virtual void WriteMetadataToPoint(float InputKey, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata) const;
+	UE_API virtual void WriteMetadataToPoint(float InputKey, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata) const override;
+
+	virtual void AllocateMetadataEntries() override { SplineStruct.AllocateMetadataEntries(); }
 	virtual TConstArrayView<PCGMetadataEntryKey> GetConstVerticesEntryKeys() const override { return SplineStruct.GetConstControlPointsEntryKeys(); }
+	virtual TArrayView<PCGMetadataEntryKey> GetMutableVerticesEntryKeys() override { return SplineStruct.GetMutableControlPointsEntryKeys(); }
 	//~End UPCGPolyLineData interface
 	
 	/** Static helper to create an accessor on a data that doesn't yet exist, as accessors for spline data don't rely on existing data. */
 	static UE_API TUniquePtr<IPCGAttributeAccessor> CreateStaticAccessor(const FPCGAttributePropertySelector& InSelector, bool bQuiet = false);
 
+	/** Helper to create an accessor keys for data that doesn't yet exist. */
+	UE_API TUniquePtr<IPCGAttributeAccessorKeys> CreateAccessorKeys(const FPCGAttributePropertySelector& InSelector, bool bQuiet = false);
+	UE_API TUniquePtr<const IPCGAttributeAccessorKeys> CreateConstAccessorKeys(const FPCGAttributePropertySelector& InSelector, bool bQuiet = false) const;
+	
 	// Get the functions to the accessor factory
 	static UE_API FPCGAttributeAccessorMethods GetSplineAccessorMethods();
 
@@ -109,13 +130,15 @@ protected:
 
 	UE_API const UPCGBasePointData* CreateBasePointData(FPCGContext* Context, TSubclassOf<UPCGBasePointData> PointDataClass) const;
 
+public:
 	UFUNCTION(BlueprintCallable, Category = "SplineData")
 	UE_API TArray<FSplinePoint> GetSplinePoints() const;
 
 	UFUNCTION(BlueprintCallable, Category = "SplineData")
 	UE_API TArray<int64> GetMetadataEntryKeysForSplinePoints() const;
 
-public:
+	UE_API void WriteMetadataToEntry(float InputKey, PCGMetadataEntryKey& OutEntryKey, UPCGMetadata* OutMetadata) const;
+
 	// Minimal data needed to replicate the behavior from USplineComponent
 	UPROPERTY()
 	FPCGSplineStruct SplineStruct;

@@ -8,6 +8,7 @@ FExportCommunication::FExportCommunication()
 {
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 TProtocolResult<void> FExportCommunication::Init()
 {
 	return Client.Init();
@@ -86,3 +87,4 @@ TProtocolResult<FExportResponseHeader> FExportResponseHeader::Deserialize(ITcpSo
 	FExportResponseHeader ResponseHeader = { HeaderResult.ClaimResult(), ResponseResult.ClaimResult() };
 	return ResponseHeader;
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

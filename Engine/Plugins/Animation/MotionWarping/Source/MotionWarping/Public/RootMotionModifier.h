@@ -133,7 +133,7 @@ public:
 	UE_API void SetState(ERootMotionModifierState NewState);
 
 	/** Returns the state of the modifier */
-	FORCEINLINE ERootMotionModifierState GetState() const { return State; }
+	inline ERootMotionModifierState GetState() const { return State; }
 
 	/** Returns a pointer to the component that owns this modifier */
 	UE_API UMotionWarpingComponent* GetOwnerComponent() const;
@@ -151,7 +151,7 @@ public:
 	UE_API virtual void Update(const FMotionWarpingUpdateContext& Context);
 	virtual FTransform ProcessRootMotion(const FTransform& InRootMotion, float DeltaSeconds) { return FTransform::Identity; }
 
-	FORCEINLINE const UAnimSequenceBase* GetAnimation() const { return Animation.Get(); }
+	inline const UAnimSequenceBase* GetAnimation() const { return Animation.Get(); }
 
 #if WITH_EDITOR	
 	virtual void DrawInEditor(class FPrimitiveDrawInterface* PDI, USkeletalMeshComponent* MeshComp, const UAnimSequenceBase* InAnimation, const FAnimNotifyEvent& NotifyEvent) const {}
@@ -167,14 +167,14 @@ private:
 	ERootMotionModifierState State = ERootMotionModifierState::Waiting;
 };
 
-UENUM(BlueprintType)
+UENUM(BlueprintType, meta=(Experimental))
 enum class EWarpTargetLocationOffsetDirection : uint8
 {
-	/* Location Offset's X is target component's forward vector. */
+	/* LocationOffset.X translates the target transform along the target component's forward vector. */
 	TargetsForwardVector,
-	/* Location Offset's X is vector from owner to target. */
+	/* LocationOffset.X translates the target transform along the vector from the target to the owning actor. */
 	VectorFromTargetToOwner,
-	/* Location Offset's X is world space X. */
+	/* LocationOffset moves the target transform in world space */
 	WorldSpace
 };
 
@@ -182,7 +182,7 @@ enum class EWarpTargetLocationOffsetDirection : uint8
 ///////////////////////////////////////////////////////////////
 
 /** Represents a point of alignment in the world */
-USTRUCT(BlueprintType)
+USTRUCT(BlueprintType, meta = (HasNativeMake = "/Script/MotionWarping.MotionWarpingFunctionLibrary.MakeMotionWarpingTarget"))
 struct FMotionWarpingTarget
 {
 	GENERATED_BODY()
@@ -207,12 +207,14 @@ struct FMotionWarpingTarget
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Defaults")
 	FName BoneName;
 
-	/** Whether the target transform calculated from a component and an optional bone should be updated during the warp */
+	/** Whether the target transform calculated from a component and an optional bone should be updated during the warp 
+	Only relevant when the warp target is created from a component  */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Defaults")
 	bool bFollowComponent;
 
-	/** Direction of offset context vector */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Defaults")
+	/** Determines how LocationOffset is applied by FMotionWarpingTarget when calculating a target transform
+	Only relevant when the warp target is created from a component */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Experimental)
 	EWarpTargetLocationOffsetDirection LocationOffsetDirection = EWarpTargetLocationOffsetDirection::TargetsForwardVector;
 
 	/** Optional static location offset. Only relevant when the warp target is created from a component */
@@ -250,17 +252,17 @@ struct FMotionWarpingTarget
 	UE_API void CacheOffset(const FTransform& InTransform);
 	UE_API void RecalculateOffset(FTransform& InTransform) const;
 
-	FORCEINLINE FVector GetLocation() const { return GetTargetTrasform().GetLocation(); }
-	FORCEINLINE FQuat GetRotation() const { return GetTargetTrasform().GetRotation(); }
-	FORCEINLINE FRotator Rotator() const { return GetTargetTrasform().Rotator(); }
+	inline FVector GetLocation() const { return GetTargetTrasform().GetLocation(); }
+	inline FQuat GetRotation() const { return GetTargetTrasform().GetRotation(); }
+	inline FRotator Rotator() const { return GetTargetTrasform().Rotator(); }
 
-	FORCEINLINE bool operator==(const FMotionWarpingTarget& Other) const
+	inline bool operator==(const FMotionWarpingTarget& Other) const
 	{
 		return Other.Name == Name && Other.Location.Equals(Location) && Other.Rotation.Equals(Rotation) && Other.Component == Component && Other.BoneName == BoneName && Other.bFollowComponent == bFollowComponent && 
 			Other.LocationOffsetDirection == LocationOffsetDirection && Other.LocationOffset.Equals(LocationOffset) && Other.RotationOffset.Equals(RotationOffset) && Other.AvatarActor.Get() == AvatarActor.Get();
 	}
 
-	FORCEINLINE bool operator!=(const FMotionWarpingTarget& Other) const
+	inline bool operator!=(const FMotionWarpingTarget& Other) const
 	{
 		return Other.Name != Name || !Other.Location.Equals(Location) || !Other.Rotation.Equals(Rotation) || Other.Component != Component || Other.BoneName != BoneName || Other.bFollowComponent != bFollowComponent || 
 			Other.LocationOffsetDirection != LocationOffsetDirection || !Other.LocationOffset.Equals(LocationOffset) || !Other.RotationOffset.Equals(RotationOffset) || Other.AvatarActor.Get() != AvatarActor.Get();
@@ -281,6 +283,9 @@ enum class EMotionWarpRotationType : uint8
 
 	/** Character rotates to match the rotation of the sync point, rotated by half of full angle around up axis (180 degrees yaw) */
 	OppositeDefault,
+
+	/** Character rotates to face the sync point with their back. Essentially facing + 180 degrees yaw. */
+	OppositeFacing,
 };
 
 UENUM(BlueprintType)
@@ -317,6 +322,10 @@ class URootMotionModifier_Warp : public URootMotionModifier
 
 public:
 
+	// UObject interface
+	UE_API virtual void Serialize(FArchive& Ar) override;
+	// End of UObject
+
 	/** Name used to find the warp target for this modifier */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Config", meta = (ExposeOnSpawn))
 	FName WarpTargetName = NAME_None;
@@ -346,7 +355,7 @@ public:
 
 	/** Easing function used when adding translation. Only relevant when there is no translation in the animation */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Config", meta = (EditCondition = "bWarpTranslation"))
-	EAlphaBlendOption AddTranslationEasingFunc = EAlphaBlendOption::Linear;
+	EAlphaBlendOption AddTranslationEasingFunc = UE::Anim::DefaultBlendOption;
 
 	/** Custom curve used to add translation when there is none to warp. Only relevant when AddTranslationEasingFunc is set to Custom */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Blend", meta = (EditCondition = "AddTranslationEasingFunc==EAlphaBlendOption::Custom", EditConditionHides))
@@ -395,8 +404,8 @@ public:
 	UE_API void PrintLog(const FString& Name, const FTransform& OriginalRootMotion, const FTransform& WarpedRootMotion) const;
 #endif
 
-	FORCEINLINE FVector GetTargetLocation() const { return CachedTargetTransform.GetLocation(); }
-	FORCEINLINE FRotator GetTargetRotator() const { return GetTargetRotation().Rotator(); }
+	inline FVector GetTargetLocation() const { return CachedTargetTransform.GetLocation(); }
+	inline FRotator GetTargetRotator() const { return GetTargetRotation().Rotator(); }
 	UE_API FQuat GetTargetRotation() const;
 
 	UE_API FQuat WarpRotation(const FTransform& RootMotionDelta, const FTransform& RootMotionTotal, float DeltaSeconds);
@@ -412,6 +421,9 @@ protected:
 	/** Cached of the offset from the warp target. Used to calculate the final target transform when a warp target is defined in the animation */
 	TOptional<FTransform> CachedOffsetFromWarpPoint;
 
+	/** Rotation offset defined in warp target */
+	FQuat RotationOffset = FQuat::Identity;
+	
 	bool bWarpingPaused = false;
 	bool bRootMotionPaused = false;
 };

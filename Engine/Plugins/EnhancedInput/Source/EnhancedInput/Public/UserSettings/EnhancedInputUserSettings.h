@@ -79,7 +79,7 @@ struct FMapPlayerKeyArgs final
 	FKey NewKey;
 	
 	/** An OPTIONAL specifier about what kind of hardware this mapping is for. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Enhanced Input|User Settings", meta = (EditCondition = "bFilterByHardwareDeviceId == true", AllowPrivateAccess = true, GetOptions = "Engine.InputPlatformSettings.GetAllHardwareDeviceNames"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Enhanced Input|User Settings", meta = (AllowPrivateAccess = true, GetOptions = "Engine.InputPlatformSettings.GetAllHardwareDeviceNames"))
 	FName HardwareDeviceId;
 
 	/** The Key Mapping Profile identifier that this mapping should be set on. If this is empty, then the currently equipped profile will be used. */
@@ -601,7 +601,25 @@ protected:
 	 * @param RegisteredMapping		The newly registered player key mapping
 	 * @param SourceMapping			The source mapping that the registered mapping was created from. 
 	 */
-	UE_API virtual void OnKeyMappingRegistered(FPlayerKeyMapping& RegisteredMapping, const FEnhancedActionKeyMapping& SourceMapping);
+	UE_DEPRECATED(5.7, "Use OnKeyMappingRegisteredToProfile instead.")
+	UE_API virtual void OnKeyMappingRegistered(FPlayerKeyMapping& RegisteredMapping, const FEnhancedActionKeyMapping& SourceMapping) final;
+
+
+	/**
+	 * A virtual function that will be called whenever a player key mapping is first registered. This will be called once
+	 * by UEnhancedInputUserSettings::RegisterKeyMappingsToProfile for each mapping that is created from the Input Mapping Context.
+	 *
+	 * This is a good place to do any "Post Registration" setup you may want to for you key mappings such as changing the
+	 * key that is mapped based on some other settings or data outside of this system (i.e. you are upgrading to this system
+	 * and already had a key mapping system in place, you can set the key here!)
+	 *
+	 * This does nothing by default.
+	 * 
+	 * @param Profile				The key profile which this mapping was registered to
+	 * @param RegisteredMapping		The newly registered player key mapping
+	 * @param SourceMapping			The source mapping that the registered mapping was created from.
+	 */
+	UE_API virtual void OnKeyMappingRegisteredToProfile(UEnhancedPlayerMappableKeyProfile* Profile, FPlayerKeyMapping& RegisteredMapping, const FEnhancedActionKeyMapping& SourceMapping);
 
 public:
 	
@@ -679,6 +697,7 @@ public:
 
 	/** Fired when you equip a different key profile  */
 	DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FMappableKeyProfileChanged, const UEnhancedPlayerMappableKeyProfile*, NewProfile);
+	UPROPERTY(BlueprintAssignable, Transient, Category = "Enhanced Input|User Settings")
 	FMappableKeyProfileChanged OnKeyProfileChanged;
 	
 	/**
@@ -731,6 +750,15 @@ public:
 
 	/** Returns all player saved key profiles */
 	UE_API const TMap<FString, TObjectPtr<UEnhancedPlayerMappableKeyProfile>>& GetAllAvailableKeyProfiles() const;
+
+	/** Returns true if the given ProfileId is currently available in the user settings. */
+	UE_API bool IsKeyProfileAvailable(const FString& ProfileId) const;
+
+	/**
+	* Returns a pointer to the default key profile created by Enhanced Input. 
+	* This profile has an ID of "InputUserSettings.Profiles.Default"
+	*/
+	UE_API UEnhancedPlayerMappableKeyProfile* GetDefaultKeyProfile() const;
 
 	/**
 	 * Creates a new profile with this name and type.
@@ -799,6 +827,16 @@ public:
 	UE_API void ShowDebugInfo(UCanvas* Canvas) const;
 
 protected:
+
+	/**
+	* This will register the given IMC to the settings system. 
+	* 
+	* If an IMC specified mappings which should have different defaults based on a certain key profile ID,
+	* then we will also create the profile here if needed.
+	* 
+	* This will do so regardless of if the IMC has been registered already. 
+	*/
+	bool RegisterInputMappingContextInternal(const UInputMappingContext* IMC);
 
 	/**
 	 * This will register individual key mappings from the given Input Mapping context on the profile id.

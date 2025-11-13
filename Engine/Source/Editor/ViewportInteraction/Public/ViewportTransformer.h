@@ -9,18 +9,23 @@
 #include "ViewportWorldInteraction.h"
 #include "ViewportTransformer.generated.h"
 
-UCLASS( abstract )
-class VIEWPORTINTERACTION_API UViewportTransformer : public UObject
+#define UE_API VIEWPORTINTERACTION_API
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+
+UCLASS(MinimalAPI,  abstract )
+class UE_DEPRECATED(5.7, "The ViewportInteraction module is being deprecated alongside VR Editor mode.") UViewportTransformer : public UObject
 {
 	GENERATED_BODY()
 
 public:
 
 	UFUNCTION()
-	virtual void Init( UViewportWorldInteraction* InitViewportWorldInteraction );
+	UE_API virtual void Init( UViewportWorldInteraction* InitViewportWorldInteraction );
 
 	UFUNCTION()
-	virtual void Shutdown();
+	UE_API virtual void Shutdown();
 
 	/** @return If this transformer can be used to align its transformable to actors in the scene */
 	UFUNCTION()
@@ -52,3 +57,7 @@ protected:
 
 };
 
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+#undef UE_API

@@ -8,7 +8,11 @@
 #include "Insights/ITimingViewSession.h" // for ETimeChangedFlags
 #include "Insights/Widgets/SMajorTabWindow.h"
 
-namespace UE::Insights { class SLogView; }
+namespace UE::Insights
+{
+	class SLogView;
+	class SModulesView;
+}
 
 namespace UE::Insights::TimingProfiler
 {
@@ -45,6 +49,11 @@ public:
 	TSharedPtr<SLogView> GetLogView() const { return LogView; }
 	TSharedPtr<SFrameTrack> GetFrameView() const { return FrameTrack; }
 
+	/** Gets the color of a given timer, returns true if successful, false if the timer was not found. */
+	bool GetTimerColor(uint32 TimerId, FLinearColor& OutColor);
+	/** Updates the TMap and propagates the color to any relevant graphs and nodes. */
+	void SetTimerColor(uint32 TimerId, FLinearColor Color);
+	
 	bool IsTimerAddedToGraphs(uint32 TimerId) const;
 	void OnTimerAddedToGraphsChanged(uint32 TimerId);
 
@@ -77,6 +86,9 @@ private:
 	TSharedRef<SDockTab> SpawnTab_LogView(const FSpawnTabArgs& Args);
 	void OnLogViewTabClosed(TSharedRef<SDockTab> TabBeingClosed);
 
+	TSharedRef<SDockTab> SpawnTab_ModulesView(const FSpawnTabArgs& Args);
+	void OnModulesViewClosed(TSharedRef<SDockTab> TabBeingClosed);
+
 	void OnTimeSelectionChanged(Timing::ETimeChangedFlags InFlags, double InStartTime, double InEndTime);
 
 private:
@@ -100,6 +112,13 @@ private:
 
 	/** The Log view widget */
 	TSharedPtr<SLogView> LogView;
+
+	/** The Modules view widget. */
+	TSharedPtr<SModulesView> ModulesView;
+
+	/** Color-TimerId Mapping for easy pairing */
+	TMap<uint32, FLinearColor> TimerColors;
+	
 };
 
 } // namespace UE::Insights::TimingProfiler

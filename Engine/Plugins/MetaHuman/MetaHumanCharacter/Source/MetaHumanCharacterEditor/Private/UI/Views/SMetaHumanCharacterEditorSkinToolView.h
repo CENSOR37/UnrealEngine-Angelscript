@@ -44,11 +44,14 @@ private:
 	/** Creates the section widget for showing the Accents properties. */
 	TSharedRef<SWidget> CreateSkinToolViewAccentsSection();
 
+	/** Creates the section widget for showing the Desired Texture Sources Resolution */
+	TSharedRef<SWidget> CreateTextureSourceSection();
+
 	/** Creates the section widget for showing the Texture Overrides properties. */
 	TSharedRef<SWidget> CreateSkinToolViewTextureOverridesSection();
 
 	/** Creates a spin box widget for displaying accent region related Numeric Properties, if valid. */
-	TSharedRef<SWidget> CreateAccentRegionPropertySpinBoxWidget(const FString Label, FProperty* Property, const int32 FractionalDigits = 2);
+	TSharedRef<SWidget> CreateAccentRegionPropertySpinBoxWidget(const FText LabelText, FProperty* Property, const int32 FractionalDigits = 2);
 
 	/** Gets the specific accent region Property Container pointer from the current panel selection. */
 	void* GetAccentRegionPropertyContainerFromSelection() const;

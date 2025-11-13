@@ -43,6 +43,7 @@
 #include "TargetInterfaces/PrimitiveComponentBackedTarget.h"
 #include "ToolSceneQueriesUtil.h"
 #include "ToolSetupUtil.h"
+#include "MeshOpPreviewHelpers.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CubeGridTool)
 
@@ -1405,7 +1406,7 @@ void UCubeGridTool::AcceptToolAndStartNew()
 		ApplyCornerMode(true);
 	}
 
-	if (!bChangesMade)
+	if (!bChangesMade && !Target)
 	{
 		return;
 	}
@@ -1413,15 +1414,20 @@ void UCubeGridTool::AcceptToolAndStartNew()
 	FText TransactionText = LOCTEXT("AcceptAndStartNewTransaction", "Cube Grid Accept and Start New");
 	GetToolManager()->BeginUndoTransaction(TransactionText);
 
-	OutputCurrentResults(/*bSetSelection =*/ false);
-
-	GetToolManager()->EmitObjectChange(this, MakeUnique<FCubeGridChangesMadeChange>(false), TransactionText);
+	if (bChangesMade)
+	{
+		OutputCurrentResults(/*bSetSelection =*/ false);
+		GetToolManager()->EmitObjectChange(this, MakeUnique<FCubeGridChangesMadeChange>(false), TransactionText);
+		bChangesMade = false;
+	}
 
 	if (Target)
 	{
 		UE::ToolTarget::SetSourceObjectVisible(Target.Get(), true);
 		GetToolManager()->EmitObjectChange(this, MakeUnique<FCubeGridTargetResetChange>(Target), TransactionText);
+		SetTarget(nullptr);
 	}
+	GetToolManager()->DisplayMessage(CreatingAssetMessage, EToolMessageLevel::UserWarning);
 
 	// Clear out the current mesh
 	if (CurrentMesh->TriangleCount() > 0)
@@ -1472,7 +1478,7 @@ void UCubeGridTool::OnTick(float DeltaTime)
 		// Note that the check for bPreviewMayDiffer is needed, because when we do a forced
 		// reset, HaveValidResult() returns false, yet we may still want to do an application
 		// to slide the selection.
-		(!bPreviewMayDiffer || Preview->HaveValidResult()))
+		CanApplyPreview())
 	{
 		ApplyPreview();
 	}
@@ -2614,6 +2620,13 @@ void UCubeGridTool::RegisterActions(FInteractiveToolActionSet& ActionSet)
 		[this]() { RequestAction(ECubeGridToolAction::IncreaseGridPower); });
 
 	ActionSet.RegisterAction(this, ActionID++,
+		TEXT("AcceptAndStartNew"),
+		LOCTEXT("AcceptAndStartNewAction", "Accept and Start New"),
+		FText(),
+		EModifierKey::None, EKeys::N,
+		[this]() {RequestAction(ECubeGridToolAction::AcceptAndStartNew); });
+
+	ActionSet.RegisterAction(this, ActionID++,
 		TEXT("ToggleGizmoVisibility"),
 		LOCTEXT("ToggleGizmoVisibilityAction", "Toggle Gizmo Visibility"),
 		FText(),
@@ -2683,6 +2696,11 @@ FBox UCubeGridTool::GetWorldSpaceFocusBox()
 	}
 
 	return (FBox)Bounds;
+}
+
+bool UCubeGridTool::CanApplyPreview() const
+{
+	return !bPreviewMayDiffer || Preview->HaveValidResult();
 }
 
 void UCubeGridTool::StartCornerMode()

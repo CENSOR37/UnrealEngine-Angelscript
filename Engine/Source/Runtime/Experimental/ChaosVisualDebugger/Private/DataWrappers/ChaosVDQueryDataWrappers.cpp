@@ -5,6 +5,10 @@
 #include "DataWrappers/ChaosVDDataSerializationMacros.h"
 #include "UObject/FortniteMainBranchObjectVersion.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ChaosVDQueryDataWrappers)
+
+FStringView FChaosVDQueryVisitStep::WrapperTypeName = TEXT("FChaosVDQueryVisitStep");
+FStringView FChaosVDQueryDataWrapper::WrapperTypeName = TEXT("FChaosVDQueryDataWrapper");
 
 bool FChaosVDCollisionResponseParams::Serialize(FArchive& Ar)
 {

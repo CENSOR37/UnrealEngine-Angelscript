@@ -18,8 +18,27 @@
 #include "AutoRTFM.h"
 #include <atomic>
 
+struct FRWAccessDetector;
+class FMRSWRecursiveAccessDetector;
 
-extern CORE_API bool GIsAutomationTesting;
+namespace UE::Private
+{
+	class FMTAccessDetectorSuppressCheckFailuresForUnitTests;
+
+	class FMTAccessDetectorOptions
+	{
+	private:
+		/**
+		 * For testing purposes, we can suppress check-failures when access violations are detected. 
+		 * Instead, the relevant access methods will just return false.
+		 */
+		static CORE_API bool bSuppressCheckFailure;
+
+		friend struct ::FRWAccessDetector;
+		friend class ::FMRSWRecursiveAccessDetector;
+		friend class ::UE::Private::FMTAccessDetectorSuppressCheckFailuresForUnitTests;
+	};
+}
 
 /**
  * Read write multithread access detector, will check on concurrent write/write and read/write access, but will not on concurrent read access.
@@ -67,10 +86,10 @@ public:
 	 * Acquires read access, will check if there are any writers
 	 * @return true if no errors were detected
 	 */
-	FORCEINLINE bool AcquireReadAccess() const
+	inline bool AcquireReadAccess() const
 	{
 		const bool ErrorDetected = (AtomicValue.fetch_add(1, std::memory_order_relaxed) & WriterBits) != 0;
-		checkf(!ErrorDetected || GIsAutomationTesting, TEXT("Acquiring a read access while there is already a write access"));
+		checkf(!ErrorDetected || UE::Private::FMTAccessDetectorOptions::bSuppressCheckFailure, TEXT("Acquiring a read access while there is already a write access"));
 		return !ErrorDetected;
 	}
 
@@ -78,10 +97,10 @@ public:
 	 * Releases read access, will check if there are any writers
 	 * @return true if no errors were detected
 	 */
-	FORCEINLINE bool ReleaseReadAccess() const
+	inline bool ReleaseReadAccess() const
 	{
 		const bool ErrorDetected = (AtomicValue.fetch_sub(1, std::memory_order_relaxed) & WriterBits) != 0;
-		checkf(!ErrorDetected || GIsAutomationTesting, TEXT("Another thread asked to have a write access during this read access"));
+		checkf(!ErrorDetected || UE::Private::FMTAccessDetectorOptions::bSuppressCheckFailure, TEXT("Another thread asked to have a write access during this read access"));
 		return !ErrorDetected;
 	}
 
@@ -89,10 +108,10 @@ public:
 	 * Acquires write access, will check if there are readers or other writers
 	 * @return true if no errors were detected
 	 */
-	FORCEINLINE bool AcquireWriteAccess() const
+	inline bool AcquireWriteAccess() const
 	{
 		const bool ErrorDetected = AtomicValue.fetch_add(WriterIncrementValue, std::memory_order_relaxed) != 0;
-		checkf(!ErrorDetected || GIsAutomationTesting, TEXT("Acquiring a write access while there are ongoing read or write access"));
+		checkf(!ErrorDetected || UE::Private::FMTAccessDetectorOptions::bSuppressCheckFailure, TEXT("Acquiring a write access while there are ongoing read or write access"));
 		return !ErrorDetected;
 	}
 
@@ -100,10 +119,10 @@ public:
 	 * Releases write access, will check if there are readers or other writers
 	 * @return true if no errors were detected
 	 */
-	FORCEINLINE bool ReleaseWriteAccess() const
+	inline bool ReleaseWriteAccess() const
 	{
 		const bool ErrorDetected = AtomicValue.fetch_sub(WriterIncrementValue, std::memory_order_relaxed) != WriterIncrementValue;
-		checkf(!ErrorDetected || GIsAutomationTesting, TEXT("Another thread asked to have a read or write access during this write access"));
+		checkf(!ErrorDetected || UE::Private::FMTAccessDetectorOptions::bSuppressCheckFailure, TEXT("Another thread asked to have a read or write access during this write access"));
 		return !ErrorDetected;
 	}
 
@@ -111,13 +130,13 @@ public:
 	 * Upgrades a previously taken `AcquireReadAccess` to `AcquireWriteAccess`, and will check if there are other readers or writers
 	 * @return true if no errors were detected
 	 */
-	FORCEINLINE bool UpgradeReadAccessToWriteAccess() const
+	inline bool UpgradeReadAccessToWriteAccess() const
 	{
 		const bool bErrorDetected = AtomicValue.fetch_add(WriterIncrementValue, std::memory_order_relaxed) != 1;
 
 		if (UNLIKELY(bErrorDetected))
 		{
-			checkf(GIsAutomationTesting, TEXT("Upgrading a write access while there are ongoing read or write access"));
+			checkf(UE::Private::FMTAccessDetectorOptions::bSuppressCheckFailure, TEXT("Upgrading a write access while there are ongoing read or write access"));
 			return false;
 		}
 
@@ -147,7 +166,7 @@ public:
 	 * Acquires write access, will check if there are readers or other writers
 	 * @return true if no errors were detected
 	 */
-	FORCEINLINE bool AcquireWriteAccess() const
+	inline bool AcquireWriteAccess() const
 	{
 		uint32 CurThreadID = FPlatformTLS::GetCurrentThreadId();
 
@@ -170,7 +189,7 @@ public:
 	 * Releases write access, will check if there are readers or other writers
 	 * @return true if no errors were detected
 	 */
-	FORCEINLINE bool ReleaseWriteAccess() const
+	inline bool ReleaseWriteAccess() const
 	{
 		uint32 CurThreadID = FPlatformTLS::GetCurrentThreadId();
 		if (WriterThreadID == CurThreadID)
@@ -208,7 +227,7 @@ public:
 	 * Acquires read access, will check if there are any writers
 	 * @return true if no errors were detected
 	 */
-	FORCEINLINE bool AcquireReadAccess() const
+	inline bool AcquireReadAccess() const
 	{
 		uint32 CurThreadID = FPlatformTLS::GetCurrentThreadId();
 		if (WriterThreadID == CurThreadID)
@@ -222,7 +241,7 @@ public:
 	 * Releases read access, will check if there are any writers
 	 * @return true if no errors were detected
 	 */
-	FORCEINLINE bool ReleaseReadAccess() const
+	inline bool ReleaseReadAccess() const
 	{
 		uint32 CurThreadID = FPlatformTLS::GetCurrentThreadId();
 		if (WriterThreadID == CurThreadID)
@@ -242,13 +261,13 @@ struct TScopedReaderAccessDetector : public FBaseScopedAccessDetector
 {
 public:
 
-	FORCEINLINE TScopedReaderAccessDetector(RWAccessDetector& InAccessDetector)
+	inline TScopedReaderAccessDetector(RWAccessDetector& InAccessDetector)
 	: AccessDetector(InAccessDetector)
 	{
 		AccessDetector.AcquireReadAccess();
 	}
 
-	FORCEINLINE ~TScopedReaderAccessDetector()
+	UE_FORCEINLINE_HINT ~TScopedReaderAccessDetector()
 	{
 		AccessDetector.ReleaseReadAccess();
 	}
@@ -257,7 +276,7 @@ private:
 };
 
 template<typename RWAccessDetector>
-FORCEINLINE TScopedReaderAccessDetector<RWAccessDetector> MakeScopedReaderAccessDetector(RWAccessDetector& InAccessDetector)
+UE_FORCEINLINE_HINT TScopedReaderAccessDetector<RWAccessDetector> MakeScopedReaderAccessDetector(RWAccessDetector& InAccessDetector)
 {
 	return TScopedReaderAccessDetector<RWAccessDetector>(InAccessDetector);
 }
@@ -266,13 +285,13 @@ template<typename RWAccessDetector>
 struct TScopedWriterDetector : public FBaseScopedAccessDetector
 {
 public:
-	FORCEINLINE TScopedWriterDetector(RWAccessDetector& InAccessDetector)
+	inline TScopedWriterDetector(RWAccessDetector& InAccessDetector)
 		: AccessDetector(InAccessDetector)
 	{
 		AccessDetector.AcquireWriteAccess();
 	}
 
-	FORCEINLINE ~TScopedWriterDetector()
+	UE_FORCEINLINE_HINT ~TScopedWriterDetector()
 	{
 		AccessDetector.ReleaseWriteAccess();
 	}
@@ -281,7 +300,7 @@ private:
 };
 
 template<typename RWAccessDetector>
-FORCEINLINE TScopedWriterDetector<RWAccessDetector> MakeScopedWriterAccessDetector(RWAccessDetector& InAccessDetector)
+UE_FORCEINLINE_HINT TScopedWriterDetector<RWAccessDetector> MakeScopedWriterAccessDetector(RWAccessDetector& InAccessDetector)
 {
 	return TScopedWriterDetector<RWAccessDetector>(InAccessDetector);
 }
@@ -340,51 +359,57 @@ private:
 	// all atomic ops are relaxed to preserve the original memory order, as the detector is compiled out in non-dev builds
 	mutable std::atomic<uint64> State{ 0 }; // it's actually FState, but we need to do `atomic::fetch_add` on it
 
-	FORCEINLINE FState LoadState() const
+	UE_FORCEINLINE_HINT FState LoadState() const
 	{
 		return FState(State.load(std::memory_order_relaxed));
 	}
 
-	FORCEINLINE FState ExchangeState(FState NewState)
+	UE_FORCEINLINE_HINT FState ExchangeState(FState NewState)
 	{
 		return FState(State.exchange(NewState.Value, std::memory_order_relaxed));
 	}
 
-	FORCEINLINE FState IncrementReaderNum() const
+	inline FState IncrementReaderNum() const
 	{
 		constexpr FState OneReader{ 1, 0, 0 };
 		return FState(State.fetch_add(OneReader.Value, std::memory_order_relaxed));
 	}
 
-	FORCEINLINE FState DecrementReaderNum() const
+	inline FState DecrementReaderNum() const
 	{
 		constexpr FState OneReader{ 1, 0, 0 };
 		return FState(State.fetch_sub(OneReader.Value, std::memory_order_relaxed));
 	}
 
-	FORCEINLINE friend bool operator==(FState L, FState R)
+	UE_FORCEINLINE_HINT friend bool operator==(FState L, FState R)
 	{
 		return L.Value == R.Value;
 	}
 
-	FORCEINLINE static void CheckOtherThreadWriters(FState InState)
+	inline static bool CheckOtherThreadWriters(FState InState)
 	{
 		if (InState.WriterNum != 0)
 		{
 			uint32 CurrentThreadId = FPlatformTLS::GetCurrentThreadId();
-			ensureMsgf(InState.GetWriterThreadId() == CurrentThreadId,
-				TEXT("Data race detected! Acquiring read access on thread %u concurrently with %d writers on thread %u:\nCurrent thread %u callstack:\n%s\nWriter thread %u callstack:\n%s"),
-				CurrentThreadId, InState.WriterNum, InState.GetWriterThreadId(), 
-				CurrentThreadId, *GetCurrentThreadCallstack(),
-				InState.GetWriterThreadId(), *GetThreadCallstack(InState.GetWriterThreadId()));
+			if (InState.GetWriterThreadId() != CurrentThreadId)
+			{
+				ensureMsgf(UE::Private::FMTAccessDetectorOptions::bSuppressCheckFailure, 
+					TEXT("Data race detected! Acquiring read access on thread %u concurrently with %d writers on thread %u:\nCurrent thread %u callstack:\n%s\nWriter thread %u callstack:\n%s"),
+					CurrentThreadId, InState.WriterNum, InState.GetWriterThreadId(), 
+					CurrentThreadId, *GetCurrentThreadCallstack(),
+					InState.GetWriterThreadId(), *GetThreadCallstack(InState.GetWriterThreadId()));
+
+				return false;
+			}
 		}
+		return true;
 	}
 
 	static FString GetCurrentThreadCallstack()
 	{
 		const SIZE_T StackTraceSize = 65536;
 		ANSICHAR StackTrace[StackTraceSize] = { 0 };
-		UE_AUTORTFM_OPEN{ FPlatformStackWalk::StackWalkAndDump(StackTrace, StackTraceSize, 0); };
+		FPlatformStackWalk::StackWalkAndDump(StackTrace, StackTraceSize, 0); 
 		return ANSI_TO_TCHAR(StackTrace);
 	}
 
@@ -403,7 +428,7 @@ private:
 
 		const SIZE_T StackTraceSize = 65536;
 		ANSICHAR StackTrace[StackTraceSize] = { 0 };
-		UE_AUTORTFM_OPEN{ FPlatformStackWalk::ThreadStackWalkAndDump(StackTrace, StackTraceSize, 0, ThreadId); };
+		FPlatformStackWalk::ThreadStackWalkAndDump(StackTrace, StackTraceSize, 0, ThreadId); 
 		return ANSI_TO_TCHAR(StackTrace);
 	}
 
@@ -418,7 +443,7 @@ public:
 
 	struct FDestructionSentinel
 	{
-		FORCEINLINE explicit FDestructionSentinel(EAccessType InAccessType)
+		UE_FORCEINLINE_HINT explicit FDestructionSentinel(EAccessType InAccessType)
 			: AccessType(InAccessType)
 		{
 		}
@@ -476,13 +501,13 @@ private:
 public:
 	FMRSWRecursiveAccessDetector() = default;
 
-	FORCEINLINE FMRSWRecursiveAccessDetector(const FMRSWRecursiveAccessDetector& Other)
-		// just default initialisation, the copy is not being accessed
+	UE_FORCEINLINE_HINT FMRSWRecursiveAccessDetector(const FMRSWRecursiveAccessDetector& Other)
+		// just default initialization, the copy is not being accessed
 	{
 		CheckOtherThreadWriters(Other.LoadState());
 	}
 
-	FORCEINLINE FMRSWRecursiveAccessDetector& operator=(const FMRSWRecursiveAccessDetector& Other)
+	inline FMRSWRecursiveAccessDetector& operator=(const FMRSWRecursiveAccessDetector& Other)
 		// do not alter the state, it can be accessed
 	{
 		CheckOtherThreadWriters(Other.LoadState());
@@ -491,7 +516,7 @@ public:
 
 	// use copy construction/assignment ^^ for move semantics too
 
-	FORCEINLINE ~FMRSWRecursiveAccessDetector()
+	inline ~FMRSWRecursiveAccessDetector()
 	{
 		// search for all destruction sentinels for this instance and remove them from the stack, while building an expected correct state of
 		// the access detector.
@@ -519,19 +544,22 @@ public:
 			}
 		}
 
-		ensureMsgf(LoadState().Value == ExpectedState.Value,
-			TEXT("Race detector destroyed while being accessed on another thread: %d readers, %d writers on thread %u:\nCurrent thread %u callstack:\n%s\nWriter thread %u callstack:\n%s"),
-			LoadState().ReaderNum - ExpectedState.ReaderNum, 
-			LoadState().WriterNum - ExpectedState.WriterNum, LoadState().GetWriterThreadId(), 
-			FPlatformTLS::GetCurrentThreadId(), *GetCurrentThreadCallstack(),
-			LoadState().GetWriterThreadId(), *GetThreadCallstack(LoadState().GetWriterThreadId()));
+		if (LoadState().Value != ExpectedState.Value)
+		{
+			ensureMsgf(UE::Private::FMTAccessDetectorOptions::bSuppressCheckFailure, 
+				TEXT("Race detector destroyed while being accessed on another thread: %d readers, %d writers on thread %u:\nCurrent thread %u callstack:\n%s\nWriter thread %u callstack:\n%s"),
+				LoadState().ReaderNum - ExpectedState.ReaderNum, 
+				LoadState().WriterNum - ExpectedState.WriterNum, LoadState().GetWriterThreadId(), 
+				FPlatformTLS::GetCurrentThreadId(), *GetCurrentThreadCallstack(),
+				LoadState().GetWriterThreadId(), *GetThreadCallstack(LoadState().GetWriterThreadId()));
+		}
 	}
 
-	FORCEINLINE void AcquireReadAccess() const
+	inline bool AcquireReadAccess() const
 	{
 		FState PrevState = IncrementReaderNum();
 
-		CheckOtherThreadWriters(PrevState);
+		bool bSuccess = CheckOtherThreadWriters(PrevState);
 
 		// register the reader in TLS
 		int32 ReaderIndex = PrevState.ReaderNum == 0 ? 
@@ -545,94 +573,117 @@ public:
 		{
 			++GetReadersTls()[ReaderIndex].Num;
 		}
+
+		return bSuccess;
 	}
 
 	// an overload that handles access detector destruction from inside a read access, must be used along with the corresponding
-	// overload of `ReleaseReadAcess`
-	FORCEINLINE void AcquireReadAccess(FDestructionSentinel& DestructionSentinel) const
+	// overload of `ReleaseReadAccess`
+	inline bool AcquireReadAccess(FDestructionSentinel& DestructionSentinel) const
 	{
 		DestructionSentinel.Accessor = this;
 		GetDestructionSentinelStackTls().Add(&DestructionSentinel);
 
-		AcquireReadAccess();
+		return AcquireReadAccess();
 	}
 
-	FORCEINLINE void ReleaseReadAccess() const
+	inline bool ReleaseReadAccess() const
 	{
 		RemoveReaderFromTls();
 		DecrementReaderNum();
 		// no need to check for writers
+		return true;
 	}
 
 	// an overload that handles access detector destruction from inside a read access, must be used along with the corresponding
-	// overload of `AcquireReadAcess`
-	FORCEINLINE void ReleaseReadAccess(FDestructionSentinel& DestructionSentinel) const
+	// overload of `AcquireReadAccess`
+	inline bool ReleaseReadAccess(FDestructionSentinel& DestructionSentinel) const
 	{
-		ReleaseReadAccess();
+		bool bSuccess = ReleaseReadAccess();
 
 		checkSlow(DestructionSentinel.Accessor == this);
 		checkfSlow(GetDestructionSentinelStackTls().Num() != 0, TEXT("An attempt to remove a not registered destruction sentinel"));
 		checkfSlow(GetDestructionSentinelStackTls().Last() == &DestructionSentinel, TEXT("Mismatched destruction sentinel: %p != %p"), GetDestructionSentinelStackTls().Last(), &DestructionSentinel);
 
 		GetDestructionSentinelStackTls().RemoveAtSwap(GetDestructionSentinelStackTls().Num() - 1);
+
+		return bSuccess;
 	}
 
-	FORCEINLINE void AcquireWriteAccess()
+	inline bool AcquireWriteAccess()
 	{
 		FState LocalState = LoadState();
+		bool bSuccess = true;
 
 		if (LocalState.ReaderNum >= 1)
 		{	// check that all readers are on the current thread
 			int32 ReaderIndex = GetReadersTls().IndexOfByPredicate([this](FReaderNum ReaderNum) { return ReaderNum.Reader == this; });
 
-			ensureMsgf(ReaderIndex != INDEX_NONE, 
-				TEXT("Either a race detected (%u reader(s) on another thread(s) while acquiring write access on the current thread) or the access detector was trivially relocated:\nCurrent thread %u callstack:\n%s"), 
-				LocalState.ReaderNum, FPlatformTLS::GetCurrentThreadId(), *GetCurrentThreadCallstack());
-
 			if (ReaderIndex == INDEX_NONE)
 			{
-				return; // to avoid asserting on the next line inside TArray
+				ensureMsgf(UE::Private::FMTAccessDetectorOptions::bSuppressCheckFailure, 
+					TEXT("Either a race detected (%u reader(s) on another thread(s) while acquiring write access on the current thread) or the access detector was trivially relocated:\nCurrent thread %u callstack:\n%s"), 
+					LocalState.ReaderNum, FPlatformTLS::GetCurrentThreadId(), *GetCurrentThreadCallstack());
+
+				return false; // to avoid asserting on the next line inside TArray
 			}
 
-			ensureMsgf(GetReadersTls()[ReaderIndex].Num == LocalState.ReaderNum,
-				TEXT("Data race detected: %d reader(s) on another thread(s) while acquiring write access.\nCurrent thread %u callstack:\n%s"),
-				LocalState.ReaderNum - GetReadersTls()[ReaderIndex].Num, FPlatformTLS::GetCurrentThreadId(), *GetCurrentThreadCallstack());
+			if (GetReadersTls()[ReaderIndex].Num != LocalState.ReaderNum)
+			{
+				ensureMsgf(UE::Private::FMTAccessDetectorOptions::bSuppressCheckFailure,
+					TEXT("Data race detected: %d reader(s) on another thread(s) while acquiring write access.\nCurrent thread %u callstack:\n%s"),
+					LocalState.ReaderNum - GetReadersTls()[ReaderIndex].Num, FPlatformTLS::GetCurrentThreadId(), *GetCurrentThreadCallstack());
+				
+				bSuccess = false;
+			}
 		}
 
 		uint32 CurrentThreadId = FPlatformTLS::GetCurrentThreadId();
 		if (LocalState.WriterNum != 0)
 		{
-			ensureMsgf(LocalState.GetWriterThreadId() == CurrentThreadId,
-				TEXT("Data race detected: acquiring write access on thread %u concurrently with %d writers on thread %u:\nCurrent thread %u callstack:\n%s\nWriter thread %u callstack:\n%s"), 
-				CurrentThreadId, LocalState.WriterNum, LocalState.GetWriterThreadId(), 
-				CurrentThreadId, *GetCurrentThreadCallstack(),
-				LocalState.GetWriterThreadId(), *GetThreadCallstack(LocalState.GetWriterThreadId()));
+			if (LocalState.GetWriterThreadId() != CurrentThreadId)
+			{
+				ensureMsgf(UE::Private::FMTAccessDetectorOptions::bSuppressCheckFailure,
+					TEXT("Data race detected: acquiring write access on thread %u concurrently with %d writers on thread %u:\nCurrent thread %u callstack:\n%s\nWriter thread %u callstack:\n%s"), 
+					CurrentThreadId, LocalState.WriterNum, LocalState.GetWriterThreadId(), 
+					CurrentThreadId, *GetCurrentThreadCallstack(),
+					LocalState.GetWriterThreadId(), *GetThreadCallstack(LocalState.GetWriterThreadId()));
+
+				bSuccess = false;
+			}
 		}
 
 		FState NewState{ LocalState.ReaderNum, LocalState.WriterNum + 1u, CurrentThreadId + 1 };
 		FState PrevState = ExchangeState(NewState);
 
-		ensureMsgf(LocalState == PrevState,
-			TEXT("Data race detected: other thread(s) activity during acquiring write access on thread %u: %u -> %u readers, %u -> %u writers on thread %u -> %u:\nCurrent thread %u callstack:\n%s\nWriter thread %u callstack:\n%s"),
-			CurrentThreadId,
-			LocalState.ReaderNum, PrevState.ReaderNum,
-			LocalState.WriterNum, PrevState.WriterNum,
-			LocalState.GetWriterThreadId(), PrevState.GetWriterThreadId(), 
-			CurrentThreadId, *GetCurrentThreadCallstack(),
-			PrevState.GetWriterThreadId(), *GetThreadCallstack(PrevState.GetWriterThreadId()));
+		if (LocalState != PrevState)
+		{
+			ensureMsgf(UE::Private::FMTAccessDetectorOptions::bSuppressCheckFailure,
+				TEXT("Data race detected: other thread(s) activity during acquiring write access on thread %u: %u -> %u readers, %u -> %u writers on thread %u -> %u:\nCurrent thread %u callstack:\n%s\nWriter thread %u callstack:\n%s"),
+				CurrentThreadId,
+				LocalState.ReaderNum, PrevState.ReaderNum,
+				LocalState.WriterNum, PrevState.WriterNum,
+				LocalState.GetWriterThreadId(), PrevState.GetWriterThreadId(), 
+				CurrentThreadId, *GetCurrentThreadCallstack(),
+				PrevState.GetWriterThreadId(), *GetThreadCallstack(PrevState.GetWriterThreadId()));
+
+			bSuccess = false;
+		}
+
+		return bSuccess;
 	}
 
 	// an overload that handles access detector destruction from inside a write access, must be used along with the corresponding
-	// overload of `ReleaseWriteAcess`
-	FORCEINLINE void AcquireWriteAccess(FDestructionSentinel& DestructionSentinel)
+	// overload of `ReleaseWriteAccess`
+	inline bool AcquireWriteAccess(FDestructionSentinel& DestructionSentinel)
 	{
 		DestructionSentinel.Accessor = this;
 		GetDestructionSentinelStackTls().Add(&DestructionSentinel);
 
-		AcquireWriteAccess();
+		return AcquireWriteAccess();
 	}
 
-	FORCEINLINE void ReleaseWriteAccess()
+	inline bool ReleaseWriteAccess()
 	{
 		FState LocalState = LoadState();
 
@@ -640,21 +691,28 @@ public:
 		FState NewState{ LocalState.ReaderNum, LocalState.WriterNum - 1u, WriterThreadId };
 		FState PrevState = ExchangeState(NewState);
 
-		ensureMsgf(LocalState == PrevState,
-			TEXT("Data race detected: other thread(s) activity during releasing write access on thread %d: %u -> %u readers, %u -> %u writers on thread %u -> %u\nCurrent thread %u callstack:\n%s\nWriter thread %u callstack:\n%s"),
-			FPlatformTLS::GetCurrentThreadId(),
-			LocalState.ReaderNum, PrevState.ReaderNum,
-			LocalState.WriterNum, PrevState.WriterNum, 
-			LocalState.GetWriterThreadId(), PrevState.GetWriterThreadId(),
-			FPlatformTLS::GetCurrentThreadId(), *GetCurrentThreadCallstack(),
-			PrevState.GetWriterThreadId(), *GetThreadCallstack(PrevState.GetWriterThreadId()));
+		if (LocalState != PrevState)
+		{
+			ensureMsgf(UE::Private::FMTAccessDetectorOptions::bSuppressCheckFailure,
+				TEXT("Data race detected: other thread(s) activity during releasing write access on thread %d: %u -> %u readers, %u -> %u writers on thread %u -> %u\nCurrent thread %u callstack:\n%s\nWriter thread %u callstack:\n%s"),
+				FPlatformTLS::GetCurrentThreadId(),
+				LocalState.ReaderNum, PrevState.ReaderNum,
+				LocalState.WriterNum, PrevState.WriterNum, 
+				LocalState.GetWriterThreadId(), PrevState.GetWriterThreadId(),
+				FPlatformTLS::GetCurrentThreadId(), *GetCurrentThreadCallstack(),
+				PrevState.GetWriterThreadId(), *GetThreadCallstack(PrevState.GetWriterThreadId()));
+			
+			return false;
+		}
+
+		return true;
 	}
 
 	// an overload that handles access detector destruction from inside a write access, must be used along with the corresponding
-	// overload of `AcquireWriteAcess`
-	FORCEINLINE void ReleaseWriteAccess(FDestructionSentinel& DestructionSentinel)
+	// overload of `AcquireWriteAccess`
+	inline bool ReleaseWriteAccess(FDestructionSentinel& DestructionSentinel)
 	{
-		ReleaseWriteAccess();
+		bool bSuccess = ReleaseWriteAccess();
 
 		FDestructionSentinelStackTls& DestructionSentinelStackTls = GetDestructionSentinelStackTls();
 		checkSlow(DestructionSentinel.Accessor == this);
@@ -662,23 +720,25 @@ public:
 		checkfSlow(GetDestructionSentinelStackTls().Last() == &DestructionSentinel, TEXT("Mismatched destruction sentinel: %p != %p"), GetDestructionSentinelStackTls().Last(), &DestructionSentinel);
 
 		GetDestructionSentinelStackTls().RemoveAtSwap(GetDestructionSentinelStackTls().Num() - 1);
+
+		return bSuccess;
 	}
 };
 
 ///////////////////////////////////////////////////////////////////
 
-#define UE_MT_DECLARE_RW_ACCESS_DETECTOR(AccessDetector) FRWAccessDetector AccessDetector;
-#define UE_MT_DECLARE_RW_RECURSIVE_ACCESS_DETECTOR(AccessDetector) FRWRecursiveAccessDetector AccessDetector;
-#define UE_MT_DECLARE_RW_FULLY_RECURSIVE_ACCESS_DETECTOR(AccessDetector) FRWFullyRecursiveAccessDetector AccessDetector;
-#define UE_MT_DECLARE_MRSW_RECURSIVE_ACCESS_DETECTOR(AccessDetector) FMRSWRecursiveAccessDetector AccessDetector;
+#define UE_MT_DECLARE_RW_ACCESS_DETECTOR(AccessDetector) FRWAccessDetector AccessDetector
+#define UE_MT_DECLARE_RW_RECURSIVE_ACCESS_DETECTOR(AccessDetector) FRWRecursiveAccessDetector AccessDetector
+#define UE_MT_DECLARE_RW_FULLY_RECURSIVE_ACCESS_DETECTOR(AccessDetector) FRWFullyRecursiveAccessDetector AccessDetector
+#define UE_MT_DECLARE_MRSW_RECURSIVE_ACCESS_DETECTOR(AccessDetector) FMRSWRecursiveAccessDetector AccessDetector
 
-#define UE_MT_SCOPED_READ_ACCESS(AccessDetector) const FBaseScopedAccessDetector& PREPROCESSOR_JOIN(ScopedMTAccessDetector_,__LINE__) = MakeScopedReaderAccessDetector(AccessDetector);
-#define UE_MT_SCOPED_WRITE_ACCESS(AccessDetector) const FBaseScopedAccessDetector& PREPROCESSOR_JOIN(ScopedMTAccessDetector_,__LINE__) = MakeScopedWriterAccessDetector(AccessDetector);
+#define UE_MT_SCOPED_READ_ACCESS(AccessDetector) const FBaseScopedAccessDetector& PREPROCESSOR_JOIN(ScopedMTAccessDetector_,__LINE__) = MakeScopedReaderAccessDetector(AccessDetector)
+#define UE_MT_SCOPED_WRITE_ACCESS(AccessDetector) const FBaseScopedAccessDetector& PREPROCESSOR_JOIN(ScopedMTAccessDetector_,__LINE__) = MakeScopedWriterAccessDetector(AccessDetector)
 
-#define UE_MT_ACQUIRE_READ_ACCESS(AccessDetector) (AccessDetector).AcquireReadAccess();
-#define UE_MT_RELEASE_READ_ACCESS(AccessDetector) (AccessDetector).ReleaseReadAccess();
-#define UE_MT_ACQUIRE_WRITE_ACCESS(AccessDetector) (AccessDetector).AcquireWriteAccess();
-#define UE_MT_RELEASE_WRITE_ACCESS(AccessDetector) (AccessDetector).ReleaseWriteAccess();
+#define UE_MT_ACQUIRE_READ_ACCESS(AccessDetector) (AccessDetector).AcquireReadAccess()
+#define UE_MT_RELEASE_READ_ACCESS(AccessDetector) (AccessDetector).ReleaseReadAccess()
+#define UE_MT_ACQUIRE_WRITE_ACCESS(AccessDetector) (AccessDetector).AcquireWriteAccess()
+#define UE_MT_RELEASE_WRITE_ACCESS(AccessDetector) (AccessDetector).ReleaseWriteAccess()
 
 #else // ENABLE_MT_DETECTOR
 

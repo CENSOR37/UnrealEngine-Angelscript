@@ -6,9 +6,10 @@
 #include "NeuralMorphInputInfo.h"
 #include "MLDeformerComponent.h"
 #include "MLDeformerAsset.h"
-#include "Animation/AnimInstance.h"
 #include "Components/ExternalMorphSet.h"
 #include "Components/SkeletalMeshComponent.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NeuralMorphModelInstance)
 
 CSV_DECLARE_CATEGORY_MODULE_EXTERN(MLDEFORMERFRAMEWORK_API, MLDeformer);
 
@@ -91,7 +92,7 @@ void UNeuralMorphModelInstance::FillNetworkInputs()
 		// Write the curve values for all curve groups.
 		const int32 NumFloatsPerCurve = MorphNetwork->GetNumFloatsPerCurve();
 		const int32 NumCurveGroups = CurveGroupIndices.Num();
-		for (int32 Index = 0; Index < CurveGroupIndices.Num(); ++Index)
+		for (int32 Index = 0; Index < NumCurveGroups; ++Index)
 		{
 			const int32 CurveIndex = CurveGroupIndices[Index];
 			if (CurveIndex != INDEX_NONE)
@@ -140,37 +141,23 @@ int64 UNeuralMorphModelInstance::SetCurveValues(float* OutputBuffer, int64 Outpu
 		}
 
 		// Write the actual curve values.
-		UAnimInstance* AnimInstance = SkeletalMeshComponent->GetAnimInstance();
-		if (AnimInstance)
+		for (int32 CurveIndex = 0; CurveIndex < AssetNumCurves; ++CurveIndex)
 		{
-			for (int32 CurveIndex = 0; CurveIndex < AssetNumCurves; ++CurveIndex)
-			{
-				const FName CurveName = InputInfo->GetCurveName(CurveIndex);
-				const float CurveValue = AnimInstance->GetCurveValue(CurveName);	// Outputs 0.0 when not found.
-				OutputBuffer[StartIndex + CurveIndex * NumFloatsPerCurve] = CurveValue;
-			}
+			const FName CurveName = InputInfo->GetCurveName(CurveIndex);
+			float CurveValue;
+			SkeletalMeshComponent->GetCurveValue(CurveName, 0.0f, CurveValue);
+			OutputBuffer[StartIndex + CurveIndex * NumFloatsPerCurve] = CurveValue;
 		}
 	}
 	else
 	{
 		checkSlow(NumFloatsPerCurve == 1);
-		UAnimInstance* AnimInstance = SkeletalMeshComponent->GetAnimInstance();
-		if (AnimInstance)
+		for (int32 CurveIndex = 0; CurveIndex < AssetNumCurves; ++CurveIndex)
 		{
-			for (int32 CurveIndex = 0; CurveIndex < AssetNumCurves; ++CurveIndex)
-			{
-				const FName CurveName = InputInfo->GetCurveName(CurveIndex);
-				const float CurveValue = AnimInstance->GetCurveValue(CurveName);	// Outputs 0.0 when not found.
-				OutputBuffer[Index++] = CurveValue;
-			}
-		}
-		else
-		{
-			// Just write zeros.
-			for (int32 CurveIndex = 0; CurveIndex < NumCurveFloats; ++CurveIndex)
-			{
-				OutputBuffer[Index++] = 0.0f;
-			}
+			const FName CurveName = InputInfo->GetCurveName(CurveIndex);
+			float CurveValue;
+			SkeletalMeshComponent->GetCurveValue(CurveName, 0.0f, CurveValue);
+			OutputBuffer[Index++] = CurveValue;
 		}
 	}
 

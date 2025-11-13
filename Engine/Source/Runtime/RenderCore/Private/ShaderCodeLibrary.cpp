@@ -36,6 +36,7 @@ ShaderCodeLibrary.cpp: Bound shader state cache implementation.
 #include "RenderingThread.h"
 #include "Shader.h"
 #include "ShaderCodeArchive.h"
+#include "ShaderCompilerCore.h"
 #include "ShaderPipelineCache.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "String/ParseTokens.h"
@@ -104,6 +105,20 @@ static FAutoConsoleVariableRef CVarShaderMapResourceRef(
 	TEXT("Normally used when dynamic shader preloading is enable to make sure we dont unload a shader group shared by two different shadermaps"),
 	ECVF_Default
 );
+
+bool GUploadShaderDebugArtifacts = false;
+static FAutoConsoleVariableRef CVarUploadShaderDebugArtifactsRef(
+	TEXT("r.ShaderCodeLibrary.UploadArtifacts"),
+	GUploadShaderDebugArtifacts,
+	TEXT("If true, uploads artifacts that were dumped to the Saved/Shaders/ folder when running on a build machine"),
+	ECVF_Default
+);
+
+static FString GetShaderCodeLibraryDebugInfoPath()
+{
+	const FString BaseDebugInfoPath = GIsBuildMachine && GUploadShaderDebugArtifacts ? GetBuildMachineArtifactBasePath() : FPaths::ProjectSavedDir();
+	return BaseDebugInfoPath / TEXT("Shaders");
+}
 
 class FShaderLibraryInstance;
 namespace UE
@@ -312,6 +327,7 @@ public:
 	virtual int32 GetLibraryId() const override;
 	virtual int32 GetLibraryShaderIndex(int32 ShaderIndex) const override;
 	virtual uint32 GetShaderSizeBytes(int32 ShaderIndex) const override;
+	virtual FSHAHash GetShaderMapHash() const override;
 
 	class FShaderLibraryInstance* LibraryInstance;
 	int32 ShaderMapIndex;
@@ -1112,17 +1128,17 @@ public:
 		return Resources[ShaderMapIndex];
 	}
 
-	TRefCountPtr<FShaderMapResource_SharedCode> AddOrDeleteResource(FShaderMapResource_SharedCode* Resource, FArchive* Ar)
+	TRefCountPtr<FShaderMapResource_SharedCode> AddResource(int32 ShaderMapIndex, FArchive* Ar)
 	{
-		const int32 ShaderMapIndex = Resource->ShaderMapIndex;
-		TRefCountPtr<FShaderMapResource_SharedCode> OutResource(Resource);
+		TRefCountPtr<FShaderMapResource_SharedCode> OutResource;
 		bool bPreload = false;
 		{
 			FRWScopeLock Locker(ResourceLock, SLT_Write);
 			FShaderMapResource_SharedCode* PrevResource = Resources[ShaderMapIndex];
 			if (!PrevResource)
 			{
-				Resources[ShaderMapIndex] = Resource;
+				Resources[ShaderMapIndex] = new FShaderMapResource_SharedCode(this, ShaderMapIndex);
+				OutResource = Resources[ShaderMapIndex];
 				bPreload = !GRHILazyShaderCodeLoading && GPreloadShaderMaps;
 			}
 			else
@@ -1135,7 +1151,7 @@ public:
 		{
 			SCOPED_LOADTIMER(FShaderLibraryInstance_PreloadShaderMap);
 			FGraphEventArray PreloadCompletionEvents;
-			Resource->bEntireShaderMapPreloaded = Library->PreloadShaderMap(ShaderMapIndex, PreloadCompletionEvents);
+			OutResource->bEntireShaderMapPreloaded = Library->PreloadShaderMap(ShaderMapIndex, PreloadCompletionEvents);
 			if (Ar && PreloadCompletionEvents.Num() > 0)
 			{
 				FExternalReadCallback ExternalReadCallback = [this, PreloadCompletionEvents = MoveTemp(PreloadCompletionEvents)](double ReaminingTime)
@@ -1401,6 +1417,11 @@ uint32 FShaderMapResource_SharedCode::GetShaderSizeBytes(int32 ShaderIndex) cons
 	return LibraryInstance->Library->GetShaderSizeBytes(LibraryShaderIndex);
 }
 
+FSHAHash FShaderMapResource_SharedCode::GetShaderMapHash() const
+{
+	return LibraryInstance->Library->GetShaderMapHash(ShaderMapIndex);
+}
+
 void FShaderMapResource_SharedCode::ReleasePreloadedShaderCode(int32 ShaderIndex)
 {
 	SCOPED_LOADTIMER(FShaderMapResource_SharedCode_InitRHI);	// part of shader initialization in a way
@@ -1543,6 +1564,13 @@ struct FShaderCodeStats
 	int32 NumShaderMaps;
 
 	TMap<uint64, FPerTypeStats> ShaderTypeStats;
+};
+
+struct FShaderCodeReadInfo
+{
+	int64 ShaderCodeIndex;
+	int64 Offset;
+	int32 Size;
 };
 
 struct FEditorShaderCodeArchive
@@ -1977,11 +2005,10 @@ struct FEditorShaderCodeArchive
 		return ShaderMapIndex;
 	}
 
-	int32 AddShaderCode(FShaderCodeStats& CodeStats,
+	int32 PrepareAddShaderCode(FShaderCodeStats& CodeStats,
 		int32 OtherShaderMapIndex,
 		const FSerializedShaderArchive& OtherShaders,
-		int64 OtherShaderCodeOffset,
-		FArchive& Ar)
+		TArray<FShaderCodeReadInfo>& ReadInfo)
 	{
 		int32 ShaderMapIndex = 0;
 		const FSHAHash& OtherShaderMapHash = OtherShaders.ShaderMapHashes[OtherShaderMapIndex];
@@ -2007,14 +2034,13 @@ struct FEditorShaderCodeArchive
 
 					check(ShaderCode.Num() == SerializedShaders.GetNumShaders() - 1);
 
-					// Read shader code from archive and add shader to set
-					const int64 ReadSize = OtherShaderEntry.Size;
-					check(ReadSize > 0);
-					const int64 ReadOffset = OtherShaderCodeOffset + OtherShaderEntry.Offset;
-					FUniqueBuffer Code = FUniqueBuffer::Alloc(ReadSize);
-					Ar.Seek(ReadOffset);
-					Ar.Serialize(Code.GetData(), ReadSize);
-					ShaderCode.Add(Code.MoveToShared());
+					// Save information required to read in the old shader code
+					check(OtherShaderEntry.Size > 0);
+					FShaderCodeReadInfo Info{ ShaderCode.Num(), OtherShaderEntry.Offset, OtherShaderEntry.Size };
+					ReadInfo.Add(Info);
+
+					// We will add this old shader code in a separate pass
+					ShaderCode.AddZeroed(1);
 				}
 
 				TArray<uint64>& SerializedShaderTypes = SerializedShaders.ShaderTypes[ShaderIndex].Data;
@@ -2036,6 +2062,68 @@ struct FEditorShaderCodeArchive
 		// always mark the shadermap dirty, because it might have gotten new asset associations
 		MarkShaderMapDirty(ShaderMapIndex);
 		return ShaderMapIndex;
+	}
+
+	void ReadShaderCodeBlock(FArchive& Ar, int64 StartOffset, const TArrayView<FShaderCodeReadInfo>& BlockReadInfo)
+	{
+		if (BlockReadInfo.Num() > 0)
+		{
+			const FShaderCodeReadInfo& First = BlockReadInfo[0];
+			const FShaderCodeReadInfo& Last = BlockReadInfo[BlockReadInfo.Num() - 1];
+			int64 ReadSize = Last.Offset - First.Offset + Last.Size;
+
+			FUniqueBuffer BlockOfShaderCode = FUniqueBuffer::Alloc(ReadSize);
+			int64 FileLocation = First.Offset + StartOffset;
+			if (FileLocation != Ar.Tell())
+			{
+				Ar.Seek(FileLocation);
+			}
+			Ar.Serialize(BlockOfShaderCode.GetData(), ReadSize);
+
+			for (auto& Block : BlockReadInfo)
+			{
+				FUniqueBuffer Code = FUniqueBuffer::Clone(static_cast<const uint8*>(BlockOfShaderCode.GetData()) + Block.Offset - First.Offset, Block.Size);
+				ShaderCode[Block.ShaderCodeIndex] = Code.MoveToShared();
+			}
+		}
+	}
+
+	void ReadShaderCode(FArchive& Ar, TArray<FShaderCodeReadInfo>& ReadInfo)
+	{
+		if (ReadInfo.Num() > 0)
+		{
+			// Sort by offset
+			ReadInfo.Sort([](FShaderCodeReadInfo const& A, FShaderCodeReadInfo const& B) { return A.Offset < B.Offset; });
+
+			// Fill in all the shader code data, reading old data in blocks
+			const int64 DesiredBlockSize = 10 * 1024 * 1024;
+			int64 PrevCookedShadersCodeStart = Ar.Tell();
+
+			// Setup starting block, then iterate the rest
+			int32 BlockStartIndex = 0;
+			int32 IndexCount = 1;
+
+			for (int64 i = 1; i < ReadInfo.Num(); ++i)
+			{
+				const FShaderCodeReadInfo& Next = ReadInfo[i];
+
+				// See how much we'd have to read to add this block, if it adds too much, read and start a new block, otherwise include in current block
+				int64 PotentialSize = Next.Offset - ReadInfo[BlockStartIndex].Offset + Next.Size;
+				if (PotentialSize > DesiredBlockSize)
+				{
+					ReadShaderCodeBlock(Ar, PrevCookedShadersCodeStart, MakeArrayView(&ReadInfo[BlockStartIndex], IndexCount));
+					BlockStartIndex = i;
+					IndexCount = 1;
+				}
+				else
+				{
+					IndexCount += 1;
+				}
+			}
+
+			// Read last block
+			ReadShaderCodeBlock(Ar, PrevCookedShadersCodeStart, MakeArrayView(&ReadInfo[BlockStartIndex], IndexCount));
+		}
 	}
 
 	bool LoadExistingShaderCodeLibrary(FString const& MetaDataDir)
@@ -2144,11 +2232,13 @@ struct FEditorShaderCodeArchive
 					);
 				}
 
-				int64 PrevCookedShadersCodeStart = PrevCookedAr->Tell();
+				// Setup current shader library information and accumulate the reads we will need to do. Then read them.
+				TArray<FShaderCodeReadInfo> ReadInfo;
 				for (int32 PrevShaderMapIndex = 0; PrevShaderMapIndex < PrevCookedShaders.ShaderMapEntries.Num(); ++PrevShaderMapIndex)
 				{
-					AddShaderCode(CodeStats, PrevShaderMapIndex, PrevCookedShaders, PrevCookedShadersCodeStart, *PrevCookedAr);
+					PrepareAddShaderCode(CodeStats, PrevShaderMapIndex, PrevCookedShaders, ReadInfo);
 				}
+				ReadShaderCode(*PrevCookedAr, ReadInfo);
 			}
 
 			PrevCookedAr->Close();
@@ -2165,12 +2255,14 @@ struct FEditorShaderCodeArchive
 	{
 		check(LibraryName.Len() > 0);
 		static const FRegexPattern ShaderCodePattern(ShaderCodePatternStr);
+		static const FRegexPattern ShaderArchivePattern(ShaderArchivePatternStr);
 
 		const FString FormatNameStr = FormatName.ToString();
-		const FString ShaderIntermediateLocation = FPaths::ProjectSavedDir() / TEXT("Shaders") / FormatNameStr;
+		const FString ShaderIntermediateLocation = GetShaderCodeLibraryDebugInfoPath() / FormatNameStr;
 
 		TArray<FString> ShaderFiles;
 		ShaderFindFiles(ShaderFiles, *ShaderIntermediateLocation, *ShaderExtension);
+		ShaderFindFiles(ShaderFiles, *OutputDir, *ShaderExtension);
 
 		for (const FString& ShaderFileName : ShaderFiles)
 		{
@@ -2183,6 +2275,18 @@ struct FEditorShaderCodeArchive
 				if (FoundLibraryName.StartsWith(LibraryName) && FoundFormatName.Equals(FormatNameStr, ESearchCase::IgnoreCase))
 				{
 					AddShaderCodeLibraryByName(OutputDir, FoundLibraryName, CodeStats);
+				}
+			}
+
+			FRegexMatcher FindArchiveFormat(ShaderArchivePattern, ShaderFileName);
+			if (FindArchiveFormat.FindNext())
+			{
+				const FString& FoundArchiveName = FindArchiveFormat.GetCaptureGroup(1);
+				const FString& FoundFormatName = FindArchiveFormat.GetCaptureGroup(2);
+
+				if (FoundArchiveName.StartsWith(LibraryName) && FoundFormatName.Equals(FormatNameStr, ESearchCase::IgnoreCase))
+				{
+					AddShaderCodeLibraryByName(OutputDir, FoundArchiveName, CodeStats);
 				}
 			}
 		}
@@ -2221,9 +2325,10 @@ struct FEditorShaderCodeArchive
 		if (bSuccess && SerializedShaders.GetNumShaderMaps() > 0)
 		{
 			// Write to a intermediate file
-			FString IntermediateFormatPath = GetShaderCodeFilename(FPaths::ProjectSavedDir() / TEXT("Shaders") / FormatName.ToString(), LibraryName, FormatName);
-			FString AssetInfoIntermediatePath = GetShaderAssetInfoFilename(FPaths::ProjectSavedDir() / TEXT("Shaders") / FormatName.ToString(), LibraryName, FormatName);
-			FString TypeInfoIntermediatePath = GetShaderTypeInfoFilename(FPaths::ProjectSavedDir() / TEXT("Shaders") / FormatName.ToString(), LibraryName, FormatName);
+			const FString DebugInfoPath = GetShaderCodeLibraryDebugInfoPath();
+			FString IntermediateFormatPath = GetShaderCodeFilename(DebugInfoPath / FormatName.ToString(), LibraryName, FormatName);
+			FString AssetInfoIntermediatePath = GetShaderAssetInfoFilename(DebugInfoPath / FormatName.ToString(), LibraryName, FormatName);
+			FString TypeInfoIntermediatePath = GetShaderTypeInfoFilename(DebugInfoPath / FormatName.ToString(), LibraryName, FormatName);
 
 			// save the actual shader code code
 			if (!bSaveOnlyAssetInfo)
@@ -2320,7 +2425,7 @@ struct FEditorShaderCodeArchive
 		}
 		checkf(!bHasCopiedAndCleared, TEXT("It is not valid to call PackageNativeShaderLibrary on an FEditorShaderCodeArchive that has sent its shaders to another process by calling CopyAndClear."));
 
-		FString IntermediateFormatPath = GetShaderDebugFolder(FPaths::ProjectSavedDir() / TEXT("Shaders") / FormatName.ToString(), LibraryName, FormatName);
+		FString IntermediateFormatPath = GetShaderDebugFolder(GetShaderCodeLibraryDebugInfoPath() / FormatName.ToString(), LibraryName, FormatName);
 		FString TempPath = IntermediateFormatPath / TEXT("NativeLibrary");
 
 		IFileManager::Get().MakeDirectory(*TempPath, true);
@@ -2494,18 +2599,21 @@ struct FEditorShaderCodeArchive
 				UE_LOG(LogShaderLibrary, Display, TEXT("No shader usage info is provided"));
 			}
 
-			FString DebugLibFolder = GetShaderDebugFolder(FPaths::ProjectSavedDir() / TEXT("Shaders") / FormatName.ToString(), LibraryName, FormatName);
+			const FString DebugInfoPath = GetShaderCodeLibraryDebugInfoPath();
+			const FString DebugLibFolder = GetShaderDebugFolder(DebugInfoPath / FormatName.ToString(), LibraryName, FormatName);
 			IFileManager::Get().MakeDirectory(*DebugLibFolder, true);
 
 			{
-				FString DumpFile = DebugLibFolder / TEXT("Dump.txt");
-				TUniquePtr<FArchive> DumpAr(IFileManager::Get().CreateFileWriter(*DumpFile));
-				FTCHARToUTF8 Converter(*ExtendedStats.TextualRepresentation);
-				DumpAr->Serialize(const_cast<UTF8CHAR*>(reinterpret_cast<const UTF8CHAR*>(Converter.Get())), Converter.Length());
-				UE_LOG(LogShaderLibrary, Display, TEXT("Textual dump saved to '%s'"), *DumpFile);
+				const FString DumpFilename = DebugLibFolder / TEXT("Dump.txt");
+				if (TUniquePtr<FArchive> DumpAr = TUniquePtr<FArchive>(IFileManager::Get().CreateFileWriter(*DumpFilename)))
+				{
+					FTCHARToUTF8 Converter(*ExtendedStats.TextualRepresentation);
+					DumpAr->Serialize(const_cast<UTF8CHAR*>(reinterpret_cast<const UTF8CHAR*>(Converter.Get())), Converter.Length());
+					UE_LOG(LogShaderLibrary, Display, TEXT("Textual dump saved to '%s'"), *DumpFilename);
+				}
 			}
 #if 0 // creating a graphviz graph - maybe one day we'll return to this
-			FString DebugGraphFolder = GetShaderDebugFolder(FPaths::ProjectSavedDir() / TEXT("Shaders") / FormatName.ToString(), LibraryName, FormatName);
+			FString DebugGraphFolder = GetShaderDebugFolder(DebugInfoPath / FormatName.ToString(), LibraryName, FormatName);
 			FString DebugGraphFile = DebugGraphFolder / TEXT("RelationshipGraph.gv");
 
 			IFileManager::Get().MakeDirectory(*DebugGraphFolder, true);
@@ -2587,7 +2695,7 @@ struct FEditorShaderStableInfo
 	};
 	void AddShader(FStableShaderKeyAndValue& StableKeyValue, EMergeRule MergeRule)
 	{
-		FStableShaderKeyAndValue* Existing = StableMap.Find(StableKeyValue);
+		const TUniquePtr<FStableShaderKeyAndValue>* Existing = StableMap.Find(StableKeyValue);
 		if (Existing)
 		{
 			switch (MergeRule)
@@ -2595,21 +2703,26 @@ struct FEditorShaderStableInfo
 			case EMergeRule::KeepExisting:
 				return;
 			case EMergeRule::OverwriteUnmodifiedWarnModified:
-				if (Existing->OutputHash != StableKeyValue.OutputHash)
+				if ((**Existing).OutputHash != StableKeyValue.OutputHash)
 				{
 					UE_LOG(LogShaderLibrary, Warning, TEXT("Duplicate key in stable shader library, but different output, skipping new item:"));
-					UE_LOG(LogShaderLibrary, Warning, TEXT("    Existing: %s"), *Existing->ToString());
+					UE_LOG(LogShaderLibrary, Warning, TEXT("    Existing: %s"), *(**Existing).ToString());
 					UE_LOG(LogShaderLibrary, Warning, TEXT("    New     : %s"), *StableKeyValue.ToString());
 					return;
 				}
-				break; // Otherwise fall through to overwrite
+				*Existing->Get() = StableKeyValue;
+				return; // Otherwise fall through to overwrite
 			default:
 				checkNoEntry();
 				break;
 			}
 		}
-		StableMap.Add(StableKeyValue);
-		MarkKeyValueDirty(StableKeyValue);
+
+		StableMap.Add(MakeUnique<FStableShaderKeyAndValue>(StableKeyValue));
+		if (bHasCopied)
+		{
+			StableMapsToCopy.Add(MakeUnique<FStableShaderKeyAndValue>(StableKeyValue));
+		}
 	}
 
 	void AddShaderCodeLibraryFromDirectory(const FString& BaseDir, EMergeRule MergeRule)
@@ -2630,7 +2743,7 @@ struct FEditorShaderStableInfo
 
 		bool bLibraryExistsInSavedShadersDir = false;
 		{
-			const FString ShaderIntermediateLocation = FPaths::ProjectSavedDir() / TEXT("Shaders") / FormatName.ToString();
+			const FString ShaderIntermediateLocation = GetShaderCodeLibraryDebugInfoPath() / FormatName.ToString();
 			TArray<FString> ShaderFiles;
 			ShaderFindFiles(ShaderFiles, *ShaderIntermediateLocation, *StableExtension);
 			FString ExpectedFileNameText = LibraryName + TEXT("-") + FormatName.ToString() + TEXT(".");
@@ -2675,7 +2788,7 @@ struct FEditorShaderStableInfo
 		if (bSuccess)
 		{
 			// Write to a intermediate file
-			FString IntermediateFormatPath = GetStableInfoArchiveFilename(FPaths::ProjectSavedDir() / TEXT("Shaders") / FormatName.ToString(), LibraryName, FormatName);
+			FString IntermediateFormatPath = GetStableInfoArchiveFilename(GetShaderCodeLibraryDebugInfoPath() / FormatName.ToString(), LibraryName, FormatName);
 
 			// Write directly to the file
 			{
@@ -2733,14 +2846,6 @@ struct FEditorShaderStableInfo
 		return bSuccess;
 	}
 
-	void MarkKeyValueDirty(const FStableShaderKeyAndValue& StableKeyValue)
-	{
-		if (bHasCopied)
-		{
-			StableMapsToCopy.Add(StableKeyValue);
-		}
-	}
-
 	bool HasDataToCopy() const
 	{
 		// After the first copy dirty elements are added to StableMapsToCopy; during the first copy every element from StableMap is copied
@@ -2749,12 +2854,8 @@ struct FEditorShaderStableInfo
 
 	void CopyToCompactBinary(FCbWriter& Writer)
 	{
-		if (!bHasCopied)
-		{
-			// First Copy adds all StableMaps to StableMapsToCopy, because as an optimization we do not write to
-			// StableMapsToCopy until the first Copy call.
-			StableMapsToCopy = StableMap;
-		}
+		// First copy we use the whole stablemap, after that we'll only copy newly added elements
+		const FStableShaderSet& StableMapBeingCopied = bHasCopied ? StableMapsToCopy : StableMap;
 
 		// Deduplicate the hashes; there will be a significant number (up to 50%) of duplicate hashes.
 		TArray<FSHAHash> Hashes;
@@ -2767,19 +2868,19 @@ struct FEditorShaderStableInfo
 				HashToIndex.Add(Hash, Hashes.Num() - 1);
 			}
 		};
-		for (const FStableShaderKeyAndValue& StableInfo : StableMapsToCopy)
+		for (const TUniquePtr<FStableShaderKeyAndValue>& StableInfo : StableMapBeingCopied)
 		{
-			IndexHash(StableInfo.PipelineHash);
-			IndexHash(StableInfo.OutputHash);
+			IndexHash(StableInfo->PipelineHash);
+			IndexHash(StableInfo->OutputHash);
 		}
 
 		Writer.BeginObject();
 		{
 			Writer << "Hashes" << Hashes;
 			Writer.BeginArray("StableShaderKeyAndValues");
-			for (const FStableShaderKeyAndValue& StableInfo : StableMapsToCopy)
+			for (const TUniquePtr<FStableShaderKeyAndValue>& StableInfo : StableMapBeingCopied)
 			{
-				WriteToCompactBinary(Writer, StableInfo, HashToIndex);
+				WriteToCompactBinary(Writer, *StableInfo, HashToIndex);
 			}
 			Writer.EndArray();
 		}
@@ -2818,9 +2919,9 @@ struct FEditorShaderStableInfo
 private:
 	FName FormatName;
 	FString LibraryName;
-	TSet<FStableShaderKeyAndValue> StableMap;
+	FStableShaderSet StableMap;
 	/** Copies of elements in StableMap that have not yet been copied to the CookDirector. Used only by MultiprocessCookWorkers. */
-	TSet<FStableShaderKeyAndValue> StableMapsToCopy;
+	FStableShaderSet StableMapsToCopy;
 	/** True if CopyToCompactBinary has been called, otherwise false. If false we avoid doing some tracking since it might never be used. */
 	bool bHasCopied = false;
 };
@@ -2939,6 +3040,21 @@ public:
 			IConsoleManager::Get().UnregisterConsoleObject(DumpLibraryContentsCmd);
 		}
 #endif
+
+		TArray<FString> LibraryNames;
+		{
+			FRWScopeLock ReadLock(NamedLibrariesMutex, SLT_ReadOnly);
+			LibraryNames.Reserve(NamedLibrariesStack.Num());
+			for (TTuple<FString, TUniquePtr<UE::ShaderLibrary::Private::FNamedShaderLibrary>>& NamedLibraryPair : NamedLibrariesStack)
+			{
+				LibraryNames.Add(NamedLibraryPair.Key);
+			}
+		}
+
+		for (const FString& LibraryName : LibraryNames)
+		{
+			CloseLibrary(LibraryName);
+		}
 	}
 
 	void GatherShaderMapResourceReferences(const FShaderMapResource_SharedCode* InResource, TArray<FString>& OutLibrariesWithRefToResource)
@@ -3312,8 +3428,8 @@ public:
 			TRefCountPtr<FShaderMapResource_SharedCode> Resource = LibraryInstance->GetResource(ShaderMapIndex);
 			if (!Resource)
 			{
-				SCOPED_LOADTIMER(LoadShaderResource_AddOrDeleteResource);
-				Resource = LibraryInstance->AddOrDeleteResource(new FShaderMapResource_SharedCode(LibraryInstance, ShaderMapIndex), Ar);
+				SCOPED_LOADTIMER(LoadShaderResource_AddResource);
+				Resource = LibraryInstance->AddResource(ShaderMapIndex, Ar);
 			}
 
 			return Resource;
@@ -3387,8 +3503,9 @@ public:
 	{
 		for (FName const& Format : ShaderFormats)
 		{
-			FString ShaderIntermediateLocation = FPaths::ProjectSavedDir() / TEXT("Shaders") / Format.ToString();
-			FString ShaderPlatformIntermediateLocation = FPaths::ProjectSavedDir() / TEXT("Shaders") / GetFormatAndPlatformName(Format);
+			const FString DebugInfoPath = GetShaderCodeLibraryDebugInfoPath();
+			FString ShaderIntermediateLocation = DebugInfoPath / Format.ToString();
+			FString ShaderPlatformIntermediateLocation = DebugInfoPath / GetFormatAndPlatformName(Format);
 			IFileManager::Get().DeleteDirectory(*ShaderIntermediateLocation, false, true);
 			IFileManager::Get().DeleteDirectory(*ShaderPlatformIntermediateLocation, false, true);
 		}
@@ -3760,12 +3877,15 @@ public:
 		{
 			if (PlatformCodeStats.NumShaderMaps > 0)
 			{
-				FString PlatformName = FGenericDataDrivenShaderPlatformInfo::GetName((EShaderPlatform)PlatformId).ToString();
+				const FName PlatformFName = FGenericDataDrivenShaderPlatformInfo::GetName((EShaderPlatform)PlatformId);
+				FString PlatformName = PlatformFName.ToString();
 				FString Filename = FPaths::Combine(*DebugInfoDir, *PlatformName, TEXT("ShaderTypeStats.csv"));
 				TMap<const FShaderType*, FShaderCodeStats::FPerTypeStats> CountersByTypeName;
 				for (const TPair<uint64, FShaderCodeStats::FPerTypeStats>& Pair : PlatformCodeStats.ShaderTypeStats)
 				{
 					const FShaderType* ShaderType = FindShaderTypeByName(FHashedName(Pair.Key));
+					checkf(ShaderType != nullptr, TEXT("Shader library contains a reference to an FShaderType with hash %llu which does not exist.\n"
+												       "If it has been removed or renamed, please bump CookIncrementalVersion to force a rebuild"), Pair.Key);
 					CountersByTypeName.Add(ShaderType, Pair.Value);
 				}
 				
@@ -3811,9 +3931,16 @@ public:
 					}
 				}
 
-				// Add a copy of the type stats to the build metadata as well
-				FString MetaFilename = FString::Printf(TEXT("%s/ShaderTypeStats-%s.csv"), *MetaDataDir, *PlatformName);
-				IFileManager::Get().Copy(*MetaFilename, *Filename);
+				// Add a copy of the type stats to the build metadata as well, potentially overriding name by cvar
+				const FName ShaderFormat = FDataDrivenShaderPlatformInfo::GetShaderFormat((EShaderPlatform)PlatformId);
+				FString StatsFileName = FString::Printf(TEXT("ShaderTypeStats-%s"), *PlatformName);
+				GetShaderFileNameOverride(StatsFileName, TEXT("r.Shaders.ShaderTypeStatsFileNameOverride"), ShaderFormat, PlatformFName);
+				FString MetaPath = FString::Printf(TEXT("%s/%s.csv"), *MetaDataDir, *StatsFileName);
+
+				if (IFileManager::Get().Copy(*MetaPath, *Filename) != COPY_OK)
+				{
+					UE_LOG(LogShaderLibrary, Warning, TEXT("Failed to copy from '%s' to '%s'"), *Filename, *MetaPath);
+				}
 			}
 			PlatformId++;
 		}
@@ -4339,6 +4466,11 @@ void FShaderLibraryCooker::DumpShaderTypeStats(const FString& DebugInfoDir, cons
 	{
 		FShaderLibrariesCollection::Impl->DumpShaderTypeStats(DebugInfoDir, MetaDataDir);
 	}
+}
+
+void FShaderLibraryCooker::DumpShaderCodeStats()
+{
+	// stub - deprecated since UE 5.6
 }
 
 bool FShaderLibraryCooker::CreatePatchLibrary(TArray<FString> const& OldMetaDataDirs, FString const& NewMetaDataDir, FString const& OutDir, bool bNativeFormat, bool bNeedsDeterministicOrder)

@@ -4,6 +4,7 @@
 
 #include "Async/Mutex.h"
 #include "AutoRTFM.h"
+#include "AutoRTFM/OpenWrapper.h"
 #include "Templates/SharedPointer.h"
 
 namespace UE
@@ -51,28 +52,13 @@ struct FTransactionallySafeMutex final
 
 	void Lock()
 	{
-		if (AutoRTFM::IsTransactional() || AutoRTFM::IsCommittingOrAborting())
+		if (AutoRTFM::IsClosed() || AutoRTFM::IsCommittingOrAborting())
 		{
-			ensure(State->TransactionalLockCount >= -1 && State->TransactionalLockCount <= 0);
-
-			State->TransactionalLockCount++;
-
-			if (State->bTransactionallyLocked)
-			{
-				// Underlying mutex has already been locked for the duration of the transaction.
-				return;
-			}
-
-			if (State->TransactionalLockCount == 0)
-			{
-				// The mutex was locked before the transaction and unlocked inside the transaction.
-				return;
-			}
-
-			// First time the mutex has been locked during the transaction.
-			// Mark the transactionally locked flag and register on-commit and on-abort handlers.
-			State->MutexLock();
-			SetTransactionallyLockedAndRegisterHandlers();
+			LockTransactionally();
+		}
+		else if (AutoRTFM::IsTransactional())
+		{
+			InTheClosed<&FTransactionallySafeMutex::LockTransactionally>();
 		}
 		else
 		{
@@ -81,44 +67,15 @@ struct FTransactionallySafeMutex final
 		}
 	}
 
-	inline bool TryLock()
+	[[nodiscard]] inline bool TryLock()
 	{
-		if (AutoRTFM::IsTransactional() || AutoRTFM::IsCommittingOrAborting())
+		if (AutoRTFM::IsClosed() || AutoRTFM::IsCommittingOrAborting())
 		{
-			ensure(State->TransactionalLockCount >= -1 && State->TransactionalLockCount <= 1);
-
-			if (State->TransactionalLockCount > 0)
-			{
-				return false; // Attempting double-lock within transaction.
-			}
-
-			if (State->bTransactionallyLocked)
-			{
-				// Underlying mutex has already been locked for the duration of the transaction.
-				State->TransactionalLockCount++;
-				return true;
-			}
-
-			if (State->TransactionalLockCount < 0)
-			{
-				// The mutex was locked before the transaction and unlocked inside the transaction.
-				// As unlock is deferred, bump the lock counter and return true to emulate the lock.
-				State->TransactionalLockCount++;
-				return true;
-			}
-			
-			// Attempt to lock the underlying mutex.
-			if (!State->MutexTryLock())
-			{
-				return false;
-			}
-
-			// First time the mutex has been locked during the transaction.
-			// Increment the lock count, mark the transactionally locked flag and register 
-			// on-commit and on-abort handlers.
-			State->TransactionalLockCount++;
-			SetTransactionallyLockedAndRegisterHandlers();
-			return true;
+			return TryLockTransactionally();
+		}
+		else if (AutoRTFM::IsTransactional())
+		{
+			return InTheClosed<&FTransactionallySafeMutex::TryLockTransactionally>();
 		}
 		else
 		{
@@ -129,14 +86,13 @@ struct FTransactionallySafeMutex final
 
 	void Unlock()
 	{
-		if (AutoRTFM::IsTransactional() || AutoRTFM::IsCommittingOrAborting())
+		if (AutoRTFM::IsClosed() || AutoRTFM::IsCommittingOrAborting())
 		{
-			ensure(State->TransactionalLockCount >= 0 && State->TransactionalLockCount <= 1);
-
-			State->TransactionalLockCount--;
-			// Use an on-commit handler to unlock the underlying mutex if not balanced with a lock
-			// before the transaction commits.
-			MaybeRegisterCommitHandler();
+			UnlockTransactionally();
+		}
+		else if (AutoRTFM::IsTransactional())
+		{
+			InTheClosed<&FTransactionallySafeMutex::UnlockTransactionally>();
 		}
 		else
 		{
@@ -154,13 +110,106 @@ struct FTransactionallySafeMutex final
 	 *   until the transaction fully succeeds or rolls back. Because of this, IsLocked may
 	 *   return true even after the mutex has been fully unlocked.
 	 */
-	bool IsLocked() const
+	[[nodiscard]] bool IsLocked() const
 	{
 		return State->MutexIsLocked();
 	}
 
 private:
 	UE_NONCOPYABLE(FTransactionallySafeMutex)
+
+	template <bool (FTransactionallySafeMutex::*Functor)()>
+	bool InTheClosed()
+	{
+		bool Result;
+		AutoRTFM::EContextStatus Status = AutoRTFM::Close([this, &Result]
+		{
+			Result = (this->*Functor)();
+		});
+		check(Status == AutoRTFM::EContextStatus::OnTrack);
+		return Result;
+	}
+
+	bool TryLockTransactionally()
+	{
+		check(AutoRTFM::IsClosed() || AutoRTFM::IsCommittingOrAborting());
+		ensure(State->TransactionalLockCount >= -1 && State->TransactionalLockCount <= 1);
+
+		if (State->TransactionalLockCount > 0)
+		{
+			return false; // Attempting double-lock within transaction.
+		}
+
+		if (State->bTransactionallyLocked)
+		{
+			// Underlying mutex has already been locked for the duration of the transaction.
+			State->TransactionalLockCount++;
+			return true;
+		}
+
+		if (State->TransactionalLockCount < 0)
+		{
+			// The mutex was locked before the transaction and unlocked inside the transaction.
+			// As unlock is deferred, bump the lock counter and return true to emulate the lock.
+			State->TransactionalLockCount++;
+			return true;
+		}
+
+		// Attempt to lock the underlying mutex.
+		if (!State->MutexTryLock())
+		{
+			return false;
+		}
+
+		// First time the mutex has been locked during the transaction.
+		// Increment the lock count, mark the transactionally locked flag and register 
+		// on-commit and on-abort handlers.
+		State->TransactionalLockCount++;
+		SetTransactionallyLockedAndRegisterHandlers();
+		return true;
+	};
+
+	// Acquires the mutex in a transactionally-safe way. Assumes we are either in the closed or
+	// are mid-commit/mid-abort.
+	bool LockTransactionally()
+	{
+		check(AutoRTFM::IsClosed() || AutoRTFM::IsCommittingOrAborting());
+		ensure(State->TransactionalLockCount >= -1 && State->TransactionalLockCount <= 0);
+
+		State->TransactionalLockCount++;
+
+		if (State->bTransactionallyLocked)
+		{
+			// Underlying mutex has already been locked for the duration of the transaction.
+			return true;
+		}
+
+		if (State->TransactionalLockCount == 0)
+		{
+			// The mutex was locked before the transaction and unlocked inside the transaction.
+			return true;
+		}
+
+		// First time the mutex has been locked during the transaction.
+		// Mark the transactionally locked flag and register on-commit and on-abort handlers.
+		State->MutexLock();
+		SetTransactionallyLockedAndRegisterHandlers();
+		return true;
+	}
+
+	// Releases the mutex in a transactionally-safe way. Assumes we are either in the closed or
+	// are mid-commit/mid-abort.
+	bool UnlockTransactionally()
+	{
+		check(AutoRTFM::IsClosed() || AutoRTFM::IsCommittingOrAborting());
+		ensure(State->TransactionalLockCount >= 0 && State->TransactionalLockCount <= 1);
+
+		State->TransactionalLockCount--;
+		// Use an on-commit handler to unlock the underlying mutex if not balanced with a lock
+		// before the transaction commits.
+		MaybeRegisterCommitHandler();
+		return true;
+	}
 
 	// Called when the underlying mutex is locked for the first time within a transaction nest.
 	// Sets the bTransactionallyLocked flag, calls MaybeRegisterCommitHandler() and registers an
@@ -174,10 +223,10 @@ private:
 
 		// Capture State instead of 'this' as State is a TSharedPtr which can outlive this 
 		// FTransactionallySafeMutex.
-		AutoRTFM::OnAbort([State = this->State]
+		AutoRTFM::OnAbort([State = AutoRTFM::TOpenWrapper{this->State}]
 		{
-			State->MutexUnlock();
-			State->ResetTransactionState();
+			State.Object->MutexUnlock();
+			State.Object->ResetTransactionState();
 		});
 	}
 	
@@ -191,17 +240,17 @@ private:
 
 			// Capture State instead of 'this' as State is a TSharedPtr which can outlive this 
 			// FTransactionallySafeMutex.
-			AutoRTFM::OnCommit([State = this->State]
+			AutoRTFM::OnCommit([State = AutoRTFM::TOpenWrapper{this->State}]
 			{
 				// If the transaction's lock count is negative (more unlocks than locks), or the 
 				// underlying mutex was locked and then re-balanced to an unlocked state, unlock
 				// the underlying mutex.
-				if (State->TransactionalLockCount < 0 ||
-					(State->bTransactionallyLocked && State->TransactionalLockCount == 0))
+				if (State.Object->TransactionalLockCount < 0 ||
+					(State.Object->bTransactionallyLocked && State.Object->TransactionalLockCount == 0))
 				{
-					State->MutexUnlock();
+					State.Object->MutexUnlock();
 				}
-				State->ResetTransactionState();
+				State.Object->ResetTransactionState();
 			});
 		}
 	}

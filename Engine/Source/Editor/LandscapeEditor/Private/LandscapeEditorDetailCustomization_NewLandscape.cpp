@@ -127,9 +127,17 @@ FReply FLandscapeEditorArrayBuilder_NewTargetLayer::ShowAutoFillTargetLayerDialo
 
 		const TSharedPtr<SCustomDialog> DialogWindow = SNew(SCustomDialog)
 			.Title(LOCTEXT("TargetLayerAutoFillLayers", "Auto-Fill Target Layer Assets"))
+			.HAlignButtonBox(HAlign_Center)
 			.Buttons({
-				SCustomDialog::FButton(LOCTEXT("OK", "OK")).SetPrimary(true),
-				SCustomDialog::FButton(LOCTEXT("Cancel", "Cancel"))
+				SCustomDialog::FButton(
+					LOCTEXT("OK", "OK"),
+					/*InOnClicked = */FSimpleDelegate::CreateLambda([&bIsCreateAssetForEmptyLayersChecked]()
+						{
+							HandleAutoFillTargetLayers(bIsCreateAssetForEmptyLayersChecked);
+						}),
+					SCustomDialog::EButtonRole::Confirm)
+					.SetPrimary(true),
+				SCustomDialog::FButton(LOCTEXT("Cancel", "Cancel"), /*InOnClicked = */FSimpleDelegate(), SCustomDialog::EButtonRole::Cancel)
 				})
 			.ContentAreaPadding(10.0f)
 			.Content()
@@ -171,11 +179,7 @@ FReply FLandscapeEditorArrayBuilder_NewTargetLayer::ShowAutoFillTargetLayerDialo
 					]
 			];
 
-		// -1 is cancel, 0 all layers
-		if (DialogWindow->ShowModal() == 0)
-		{
-			HandleAutoFillTargetLayers(bIsCreateAssetForEmptyLayersChecked);
-		}
+		DialogWindow->ShowModal();
 	}
 	
 	return FReply::Handled();
@@ -234,13 +238,6 @@ void FLandscapeEditorDetailCustomization_NewLandscape::CustomizeDetails(IDetailL
 		]
 		
 	];
-
-	TSharedRef<IPropertyHandle> PropertyHandle_CanHaveLayersContent = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(ULandscapeEditorObject, bCanHaveLayersContent));
-	NewLandscapeCategory.AddProperty(PropertyHandle_CanHaveLayersContent).Visibility(MakeAttributeLambda([]()
-	{
-		const ULandscapeSettings* Settings = GetDefault<ULandscapeSettings>();
-		return Settings->InRestrictiveMode() ? EVisibility::Hidden : EVisibility::Visible;
-	}));
 
 	TSharedRef<IPropertyHandle> PropertyHandle_FlipYAxis = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(ULandscapeEditorObject, bFlipYAxis));
 	NewLandscapeCategory.AddProperty(PropertyHandle_FlipYAxis).Visibility(MakeAttributeLambda([]()
@@ -1010,7 +1007,7 @@ EVisibility FLandscapeEditorDetailCustomization_NewLandscape::GetLayerVisibility
 	{
 		FLandscapeImportLayer* ImportLayer = reinterpret_cast<FLandscapeImportLayer*>(RawData[0]);
 
-		if ((EdMode->NewLandscapePreviewMode != ENewLandscapePreviewMode::ImportLandscape) && (ImportLayer->LayerName == ALandscapeProxy::VisibilityLayer->LayerName))
+		if ((EdMode->NewLandscapePreviewMode != ENewLandscapePreviewMode::ImportLandscape) && (ImportLayer->LayerName == ALandscapeProxy::VisibilityLayer->GetLayerName()))
 		{
 			return EVisibility::Hidden;
 		}
@@ -1093,20 +1090,17 @@ void FLandscapeEditorDetailCustomization_NewLandscape::AddComponents(ULandscapeI
 		InLandscapeInfo->XYtoAddCollisionMap.Remove(ComponentCoordinate);
 	}
 
-	// Need to register to use general height/xyoffset data update
+	// Need to register to use general height data update
 	for (int32 Idx = 0; Idx < NewComponents.Num(); Idx++)
 	{
 		NewComponents[Idx]->RegisterComponent();
 	}
 
-	const bool bHasXYOffset = false;
 	ALandscape* Landscape = InLandscapeInfo->LandscapeActor.Get();
-
-	bool bHasLandscapeLayersContent = Landscape && Landscape->HasLayersContent();
 
 	for (ULandscapeComponent* NewComponent : NewComponents)
 	{
-		if (bHasLandscapeLayersContent)
+		if (Landscape)
 		{
 			TArray<ULandscapeComponent*> ComponentsUsingHeightmap;
 			ComponentsUsingHeightmap.Add(NewComponent);
@@ -1123,18 +1117,7 @@ void FLandscapeEditorDetailCustomization_NewLandscape::AddComponents(ULandscapeI
 		NewComponent->UpdateCachedBounds();
 		NewComponent->UpdateBounds();
 		NewComponent->MarkRenderStateDirty();
-
-		if (!bHasLandscapeLayersContent)
-		{
-			ULandscapeHeightfieldCollisionComponent* CollisionComp = NewComponent->GetCollisionComponent();
-			if (CollisionComp && !bHasXYOffset)
-			{
-				CollisionComp->MarkRenderStateDirty();
-				CollisionComp->RecreateCollision();
-			}
-		}
 	}
-
 
 	if (Landscape)
 	{
@@ -1226,7 +1209,6 @@ FReply FLandscapeEditorDetailCustomization_NewLandscape::OnCreateButtonClicked()
 	const FVector Offset = FTransform(UISettings->NewLandscape_Rotation, FVector::ZeroVector, UISettings->NewLandscape_Scale).TransformVector(FVector(-UISettings->NewLandscape_ComponentCount.X * QuadsPerComponent / 2.0, -UISettings->NewLandscape_ComponentCount.Y * QuadsPerComponent / 2.0, 0.0));
 	
 	ALandscape* Landscape = LandscapeEdMode->GetWorld()->SpawnActor<ALandscape>(UISettings->NewLandscape_Location + Offset, UISettings->NewLandscape_Rotation);
-	Landscape->bCanHaveLayersContent = UISettings->bCanHaveLayersContent;
 	Landscape->LandscapeMaterial = UISettings->NewLandscape_Material.Get();
 	Landscape->SetActorRelativeScale3D(UISettings->NewLandscape_Scale);
 
@@ -1263,11 +1245,11 @@ FReply FLandscapeEditorDetailCustomization_NewLandscape::OnCreateButtonClicked()
 		{
 			if (LandscapeEdMode->NewLandscapePreviewMode == ENewLandscapePreviewMode::ImportLandscape)
 			{
-				Landscape->AddTargetLayer(LayerInfo->LayerName, FLandscapeTargetLayerSettings(LayerInfo, ImportLandscapeLayersList[i].SourceFilePath));
+				Landscape->AddTargetLayer(LayerInfo->GetLayerName(), FLandscapeTargetLayerSettings(LayerInfo, ImportLandscapeLayersList[i].SourceFilePath));
 			}
 			else
 			{
-				Landscape->AddTargetLayer(LayerInfo->LayerName, FLandscapeTargetLayerSettings(LayerInfo));
+				Landscape->AddTargetLayer(LayerInfo->GetLayerName(), FLandscapeTargetLayerSettings(LayerInfo));
 			}
 
 			int32 LayerInfoIndex = LandscapeInfo->GetLayerInfoIndex(ImportLandscapeLayersList[i].LayerName);

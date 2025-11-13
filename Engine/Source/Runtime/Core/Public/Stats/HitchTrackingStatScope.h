@@ -22,12 +22,12 @@ namespace UE::Stats
 	{
 		const PROFILER_CHAR* StatString;
 	public:
-		FORCEINLINE FHitchTrackingStatScope(const PROFILER_CHAR* InStat)
+		UE_FORCEINLINE_HINT FHitchTrackingStatScope(const PROFILER_CHAR* InStat)
 		{
 			StatString = GHitchDetected ? nullptr : InStat;
 		}
 
-		FORCEINLINE ~FHitchTrackingStatScope()
+		inline ~FHitchTrackingStatScope()
 		{
 			if (GHitchDetected && StatString)
 			{

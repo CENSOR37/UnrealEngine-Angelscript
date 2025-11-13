@@ -3,6 +3,8 @@
 #pragma once
 
 #include "AnimDetailsFilter.h"
+#include "AnimDetailsNavigableWidgetRegistry.h"
+#include "Containers/Ticker.h"
 #include "EditorUndoClient.h"
 #include "Engine/TimerHandle.h"
 #include "TimerManager.h"
@@ -16,6 +18,7 @@ class UAnimDetailsProxyBase;
 class UAnimDetailsSelection;
 class UMovieScene;
 class UMovieScenePropertyTrack;
+class UMovieSceneSection;
 enum class ERigControlType : uint8;
 struct FRigControlElement;
 struct FRigElementKey;
@@ -35,13 +38,19 @@ class UAnimDetailsProxyManager
 public:
 	UAnimDetailsProxyManager();
 
-	/** Lets this proxy manager know the sequencer changed. */
-	void NotifySequencerChanged();
+	/** Suspends or resumes this manager. While the manager is suspended, its proxies are no longer updated. */
+	void SetSuspended(const bool bEnabled);
 
 	/** Returns the sequencer this proxy manager handles or nullptr if not currently assigned to a sequencer */
 	TSharedPtr<ISequencer> GetSequencer() const;
 
-	/** Updates the proxy values on the next tick. Useful to let proxies know that values changed externally. */
+	/** Updates proxies on the next tick. Ignored if the manager is suspended. */
+	void RequestUpdateProxies();
+
+	/** 
+	 * Updates the proxy values on the next tick. Useful to let proxies know that values changed externally.
+	 * Ignored if the manager is suspended. 
+	 */
 	void RequestUpdateProxyValues();
 
 	/** Delegate broadcase when a displayed proxies changed */
@@ -65,14 +74,26 @@ public:
 	/** Returns the member name of the proxies member */
 	static const FName GetProxiesMemberNameChecked() { return GET_MEMBER_NAME_CHECKED(UAnimDetailsProxyManager, Proxies); }
 
+	/** Returns the navigable widget registry that belongs to this proxy manager. Useful for navigation */
+	UE::ControlRigEditor::FAnimDetailsNavigableWidgetRegistry& GetNavigableWidgetRegistry() { return NavigableWidgetRegistry; }
+
 private:
 	//~ Begin FSelfRegisteringEditorUndoClient interface
 	virtual void PostUndo(bool bSuccess) override;
 	virtual void PostRedo(bool bSuccess) override;
 	//~ End FSelfRegisteringEditorUndoClient interface
 
+	/** Clears the sequencer. This is useful to suspend this proxy manager. */
+	void ClearSequencer();
+
 	/** Updates the sequencer this manager uses. Returns true if a sequencer was set successfully */
 	[[nodiscard]] bool UpdateSequencer();
+
+	/** Binds to other objects' events to update on their changes */
+	void SetupBingings();
+
+	/** Releases bindings to other objects' events */
+	void ReleaseBindings();
 
 	/** Called when control rig shape actors were recreated  */
 	void OnControlRigShapeActorsRecreated();
@@ -88,9 +109,6 @@ private:
 
 	/** Called from the editor when a blueprint object replacement has occurred. Useful to restore the control rig for proxies when it was replaced. */
 	void OnObjectsReplaced(const TMap<UObject*, UObject*>& OldToNewInstanceMap);
-
-	/** Updates proxies on the next tick */
-	void RequestUpdateProxies();
 
 	/** Updates all proxies. */
 	void ForceUpdateProxies();
@@ -117,13 +135,16 @@ private:
 	[[nodiscard]] bool TryGetControlTypeFromTrackType(const UMovieScenePropertyTrack& InPropertyTrack, ERigControlType& OutControlRigType) const;
 
 	/** Returns a map of object guids with their sequencer property tracks */
-	TMap<FGuid, TArray<UMovieScenePropertyTrack*>> GetPropertyTracks(const UMovieScene& MovieScene, const TSharedRef<ISequencer>& Sequencer, const TArray<FGuid>& ObjectGuids) const;
+	TMap<FGuid, TArray<UMovieScenePropertyTrack*>> GetPropertyTracks(const TSharedRef<ISequencer>& Sequencer, const TArray<FGuid>& ObjectGuids) const;
 
 	/** Returns a an array of objects bound in sequencer which match provided object id */
 	TArray<UObject*> GetBoundObjectsFromTrack(const TSharedRef<ISequencer>& Sequencer, const FGuid& ObjectGuid) const;
 
 	/** Convenience to add a proxy to ExternalSelection, only if the proxy is valid */
 	void AddProxyToExternalSelectionIfValid(UAnimDetailsProxyBase* Proxy);
+
+	/** While true, the manager is not updated */
+	bool bSuspended = true;
 
 	/** The current proxies */
 	UPROPERTY()
@@ -140,14 +161,17 @@ private:
 	/** The filter used for anim details */
 	UE::ControlRigEditor::FAnimDetailsFilter AnimDetailsFilter;
 
+	/** Registry for value widgets, useful for navigation */
+	UE::ControlRigEditor::FAnimDetailsNavigableWidgetRegistry NavigableWidgetRegistry;
+
 	/** The sequencer object this manager currently handles */
 	TWeakPtr<ISequencer> WeakSequencer;
 
 	/** Delegate broadcase when the selection changed */
 	FSimpleMulticastDelegate OnProxiesChangedDelegate;
 
-	/** Timer handle for the RequestUpdateProxies member function */
-	FTimerHandle RequestUpdateProxiesTimerHandle;
+	/** Ticker handle for the RequestUpdateProxies member function */
+	FTSTicker::FDelegateHandle RequestUpdateProxiesTickerHandle;
 
 	/** Timer handle for the RequestUpdateProxyValues member function */
 	FTimerHandle RequestUpdateProxyValuesTimerHandle;

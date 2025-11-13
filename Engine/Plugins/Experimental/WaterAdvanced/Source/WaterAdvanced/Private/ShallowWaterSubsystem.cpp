@@ -30,6 +30,8 @@
 
 //UE_DISABLE_OPTIMIZATION_SHIP
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ShallowWaterSubsystem)
+
 int32 GSWEnabled = 1;
 static FAutoConsoleVariableRef CVarSWEnabled(
 	TEXT("r.ShallowWater.Enabled"),
@@ -113,6 +115,8 @@ void UShallowWaterSubsystem::PostInitialize()
 
 void UShallowWaterSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 {
+	Super::OnWorldBeginPlay(InWorld);
+
 	TArray<ULocalPlayer*> LocalPlayers = InWorld.GetGameInstance() != nullptr ? InWorld.GetGameInstance()->GetLocalPlayers() : TArray<ULocalPlayer*>();
 	
 	// we don't support split screen
@@ -186,11 +190,6 @@ void UShallowWaterSubsystem::Tick(float DeltaTime)
 	if (!WaterBodies.IsEmpty())
 	{
 		UpdateOverlappingWaterBodiesHistory(WaterBodies.Array());
-	
-		if (WaterInfoTexture == nullptr)
-		{
-			TryGetOrWaitForWaterInfoTextureFromWaterBodies(WaterBodies);
-		}
 	
 		for (AWaterBody* Water : WaterBodies)
 		{
@@ -492,6 +491,8 @@ void UShallowWaterSubsystem::InitializeParameters()
 		ShallowWaterNiagaraSimulation->SetVariableVec2(FName("WorldGridSize"), FVector2D(GetGridSize()));
 		ShallowWaterNiagaraSimulation->SetVariableInt(FName("ResolutionMaxAxis"), GetGridResolution());
 		ShallowWaterNiagaraSimulation->SetVariableTextureRenderTarget(FName("NormalRT"), NormalRT);		
+
+		ShallowWaterNiagaraSimulation->SetVariableBool(FName("UseBakedSim"), false);
 	}
 	else
 	{
@@ -536,21 +537,27 @@ void UShallowWaterSubsystem::UpdateGridMovement()
 
 	float BestDistanceSqr = FLT_MAX;
 	TOptional<FVector> BestWaterLocation;
-	
-	TWeakObjectPtr<AWaterBody> BestWaterBody;
+	TWeakObjectPtr<AWaterBody> NewBestWaterBody;
+
 	for (TWeakObjectPtr<AWaterBody> WeakWaterBody : LastOverlappingWaterBodies_Internal)
 	{
 		if (const AWaterBody* WaterBody = WeakWaterBody.Get())
 		{
-			const FWaterBodyQueryResult WaterInfo = WaterBody->GetWaterBodyComponent()->QueryWaterInfoClosestToWorldLocation(
+			const TValueOrError<FWaterBodyQueryResult, EWaterBodyQueryError> WaterInfo = WaterBody->GetWaterBodyComponent()->TryQueryWaterInfoClosestToWorldLocation(
 				CursorPawnLocation, EWaterBodyQueryFlags::ComputeLocation);
-			const FVector WaterLocation = WaterInfo.GetWaterSurfaceLocation();
+
+			if (!WaterInfo.HasValue())
+			{
+				continue;
+			}
+
+			const FVector WaterLocation = WaterInfo.GetValue().GetWaterSurfaceLocation();
 			const float ds = FVector::DistSquared(WaterLocation, CursorPawnLocation); 
 			if (ds < BestDistanceSqr)
 			{
 				BestDistanceSqr = ds;
 				BestWaterLocation = WaterLocation;
-				BestWaterBody = WeakWaterBody;
+				NewBestWaterBody = WeakWaterBody;
 			}
 		}
 	}
@@ -559,6 +566,10 @@ void UShallowWaterSubsystem::UpdateGridMovement()
 	{
 		return;
 	}
+
+	// Check to see if the best water body has changed
+	bool BestWaterBodyChanged = NewBestWaterBody != BestWaterBody;
+	BestWaterBody = NewBestWaterBody;
 
 	const FVector ProjectedLocation = FVector(CursorPawnLocation.X, CursorPawnLocation.Y, 0);
 	ShallowWaterNiagaraSimulation->SetWorldLocation(ProjectedLocation);
@@ -570,11 +581,11 @@ void UShallowWaterSubsystem::UpdateGridMovement()
 	ShallowWaterNiagaraSimulation->SetVariableFloat(FName("SecondsUntilDestroyed"), SecondsUntilDestroyed);
 
 	ShallowWaterNiagaraSimulation->SetVariableBool(FName("UseDebugRender"), GSWDebugRender == 1);
-	ShallowWaterNiagaraSimulation->SetVariableBool(FName("UseWaterInfoTexture"), GSWUseWaterInfoTexture == 1);
-
-	bool UseBakedSim = false;
-	if (BestWaterBody != nullptr && BestWaterBody->GetWaterBodyComponent())
+	
+	if (BestWaterBodyChanged && BestWaterBody != nullptr)
 	{
+		bool UseBakedSim = false;
+
 		if (const UWaterBodyComponent* WaterBodyComp = BestWaterBody->GetWaterBodyComponent())
 		{
 			if (WaterBodyComp->UseBakedSimulationForQueriesAndPhysics())
@@ -586,15 +597,26 @@ void UShallowWaterSubsystem::UpdateGridMovement()
 				{
 					ShallowWaterNiagaraSimulation->SetVariableVec3(FName("BakedWaterSimLocation"), BakedSim->SimulationData.Position);
 					ShallowWaterNiagaraSimulation->SetVariableVec2(FName("BakedWaterSimSize"), BakedSim->SimulationData.Size);
+					ShallowWaterNiagaraSimulation->SetVariableVec2(FName("BakedWaterSimRes"), 
+						FVector2D(BakedSim->SimulationData.NumCells.X, BakedSim->SimulationData.NumCells.Y));
 					ShallowWaterNiagaraSimulation->SetVariableTexture(FName("BakedWaterSimTexture"), BakedSimTex);
 
 					UseBakedSim = true;				
 				}
 			}
 		}
-	}
-	ShallowWaterNiagaraSimulation->SetVariableBool(FName("UseBakedSim"), UseBakedSim);
+		
+		ShallowWaterNiagaraSimulation->SetVariableBool(FName("UseBakedSim"), UseBakedSim);
 
+		// update to use the water info from this water body
+		bool UseWaterInfoTexture = GSWUseWaterInfoTexture == 1;
+		ShallowWaterNiagaraSimulation->SetVariableBool(FName("UseWaterInfoTexture"), UseWaterInfoTexture);
+		if (UseWaterInfoTexture)
+		{			
+			TryGetOrWaitForWaterInfoTextureFromWaterBody(BestWaterBody.Get());
+		}
+	}
+	
 #if ENABLE_DRAW_DEBUG
 	if (GSWDrawWaterSurfaceProjection)
 	{
@@ -979,7 +1001,7 @@ void UShallowWaterSubsystem::CleanUpVehicleCollisionProxies()
 	{
 		// Shotgun approach to cover all weird possibilities
 		// E.g. if the Vehicle component is destroyed but not the owning actor somehow
-		if ( Entry.Key.Component == nullptr || Entry.Key.Component->IsBeingDestroyed() ||
+		if ( Entry.Key.WeakComponent.Get() == nullptr ||
 			Entry.Value == nullptr || Entry.Value->IsBeingDestroyed())
 		{
 			EntriesToRemove.Add(Entry);
@@ -1019,7 +1041,8 @@ void UShallowWaterSubsystem::UpdateCollisionForPendingContexts()
 
 void UShallowWaterSubsystem::EnableCollisionForContext(const FShallowWaterCollisionContext& Context)
 {
-	if (Context.Component == nullptr)
+	USkeletalMeshComponent* Component = Context.WeakComponent.Get();
+	if (Component == nullptr)
 	{		
 		UE_LOG(LogShallowWater, Warning, TEXT("EnableCollisionForContext() - Context Component is nullptr"));
 		return;
@@ -1028,7 +1051,7 @@ void UShallowWaterSubsystem::EnableCollisionForContext(const FShallowWaterCollis
 	{
 	case EShallowWaterCollisionContextType::Pawn:
 		
-		Context.Component->ComponentTags.AddUnique(ColliderComponentTag);
+		Component->ComponentTags.AddUnique(ColliderComponentTag);
 		break;
 		
 	case EShallowWaterCollisionContextType::Vehicle:
@@ -1036,8 +1059,8 @@ void UShallowWaterSubsystem::EnableCollisionForContext(const FShallowWaterCollis
 		// Spawn proxy SKM, attach to vehicle
 		const FString BaseName = TEXT("FluidsimCollisionProxy");
 		const FName CompName = MakeUniqueObjectName(this, USkeletalMeshComponent::StaticClass(), FName(*BaseName));
-		USkeletalMeshComponent* ProxyComp = NewObject<USkeletalMeshComponent>(Context.Component->GetOwner(), USkeletalMeshComponent::StaticClass(), CompName);
-		ProxyComp->SetSkeletalMeshAsset(Context.Component->GetSkeletalMeshAsset());
+		USkeletalMeshComponent* ProxyComp = NewObject<USkeletalMeshComponent>(Component->GetOwner(), USkeletalMeshComponent::StaticClass(), CompName);
+		ProxyComp->SetSkeletalMeshAsset(Component->GetSkeletalMeshAsset());
 
 		// Spawn an empty dummy SKM component to be used as Collision 
 		// Apply PhysicsAsset override if defined in the data asset
@@ -1064,19 +1087,20 @@ void UShallowWaterSubsystem::EnableCollisionForContext(const FShallowWaterCollis
 				TSoftObjectPtr<UPhysicsAsset> TmpPhysicsAsset = FoundOverride->PhysicsAsset;
 
 				UAssetManager::GetStreamableManager().RequestAsyncLoad(TmpPhysicsAsset.ToSoftObjectPath(),
-					FStreamableDelegate::CreateWeakLambda(this, [this, TmpPhysicsAsset, ProxyComp, Context]()
+					FStreamableDelegate::CreateWeakLambda(this, [this, TmpPhysicsAsset, ProxyComp, Context, Component]()
 						{								
-							if (TmpPhysicsAsset.IsValid())
-							{								
+							USkeletalMeshComponent* ContextComponent = Context.WeakComponent.Get();
+							if (ContextComponent && ContextComponent->GetOwner() && TmpPhysicsAsset.IsValid())
+							{
 								UPhysicsAsset* PhysicsAssetOverride = TmpPhysicsAsset.Get();
 
 								ProxyComp->SetPhysicsAsset(PhysicsAssetOverride);
 
 								ProxyComp->ComponentTags.AddUnique(ColliderComponentTag);
 
-								ProxyComp->SetupAttachment(Context.Component->GetOwner()->GetRootComponent());
-								ProxyComp->SetWorldTransform(Context.Component->GetComponentTransform());
-								ProxyComp->SetLeaderPoseComponent(Context.Component);
+								ProxyComp->SetupAttachment(ContextComponent->GetOwner()->GetRootComponent());
+								ProxyComp->SetWorldTransform(ContextComponent->GetComponentTransform());
+								ProxyComp->SetLeaderPoseComponent(ContextComponent);
 								ProxyComp->SetVisibility(false);
 								ProxyComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 								ProxyComp->RegisterComponent();
@@ -1091,7 +1115,7 @@ void UShallowWaterSubsystem::EnableCollisionForContext(const FShallowWaterCollis
 		{
 			if (GSWUseFullVehiclePhysicsAssets)
 			{
-				Context.Component->ComponentTags.AddUnique(ColliderComponentTag);
+				Component->ComponentTags.AddUnique(ColliderComponentTag);
 			}
 			else
 			{
@@ -1127,7 +1151,10 @@ void UShallowWaterSubsystem::DisableCollisionForContext(const FShallowWaterColli
 	switch (Context.Type)
 	{
 	case EShallowWaterCollisionContextType::Pawn:
-		Context.Component->ComponentTags.Remove(ColliderComponentTag);
+		if (USkeletalMeshComponent* Component = Context.WeakComponent.Get())
+		{
+			Component->ComponentTags.Remove(ColliderComponentTag);
+		}
 		break;
 	case EShallowWaterCollisionContextType::Vehicle:
 		DisableCollisionForVehicle(Context);
@@ -1225,6 +1252,58 @@ TArray<APawn*> UShallowWaterSubsystem::GetPawnsInRange(const FVector ObservingLo
 	return Results;
 }
 
+void UShallowWaterSubsystem::SetSimParametersForWaterZone(AWaterZone *WaterZone)
+{
+	// The following index assume that there is no split screen support and will request the position of the first player's water view.
+	const int32 PlayerIndex = 0;
+	FVector ZoneLocation;
+	WaterZone->GetDynamicWaterInfoCenter(PlayerIndex, ZoneLocation);
+
+	const FVector2D ZoneExtent = FVector2D(WaterZone->GetDynamicWaterInfoExtent());
+	const FVector2D WaterHeightExtents = FVector2D(WaterZone->GetWaterHeightExtents());
+	const float GroundZMin = WaterZone->GetGroundZMin();
+
+	ShallowWaterNiagaraSimulation->SetVariableVec2(FName("WaterZoneLocation"), FVector2D(ZoneLocation));
+	ShallowWaterNiagaraSimulation->SetVariableVec2(FName("WaterZoneExtent"), ZoneExtent);
+	ShallowWaterNiagaraSimulation->SetVariableInt(FName("WaterZoneIdx"), WaterZone->GetWaterZoneIndex());
+}
+
+bool UShallowWaterSubsystem::TryGetOrWaitForWaterInfoTextureFromWaterBody(AWaterBody *CurrentWaterBody)
+{    
+	if (const UWaterBodyComponent* WaterBodyComp = CurrentWaterBody->GetWaterBodyComponent())
+	{
+	    if (AWaterZone* WaterZone = WaterBodyComp->GetWaterZone())
+	    {
+	    	const TObjectPtr<UTextureRenderTarget2DArray> NewWaterInfoTexture = WaterZone->WaterInfoTextureArray;
+
+	    	if (NewWaterInfoTexture == nullptr)
+	    	{
+	    		WaterZone->GetOnWaterInfoTextureArrayCreated().RemoveDynamic(this, &UShallowWaterSubsystem::OnWaterInfoTextureArrayCreated);
+	    		WaterZone->GetOnWaterInfoTextureArrayCreated().AddDynamic(this, &UShallowWaterSubsystem::OnWaterInfoTextureArrayCreated);
+	    	}
+	    	else
+	    	{
+	    		OnWaterInfoTextureArrayCreated(NewWaterInfoTexture);
+	    	}
+
+			if (ShallowWaterNiagaraSimulation)
+			{
+				SetSimParametersForWaterZone(WaterZone);
+			}
+			else
+			{
+				ensureMsgf(false, TEXT("UShallowWaterSubsystem::TryGetOrWaitForWaterInfoTextureFromWaterBodies was called with NULL ShallowWaterNiagaraSimulation"));
+				return false;
+			}
+	    	
+			// Currently there can only be one unique WaterInfoTexture
+	    	return true;
+	    }
+	}   
+
+	return false;
+}
+
 void UShallowWaterSubsystem::TryGetOrWaitForWaterInfoTextureFromWaterBodies(TSet<AWaterBody*> CurrentWaterBodies)
 {
     for (const AWaterBody* CurrentWaterBody : CurrentWaterBodies)
@@ -1247,24 +1326,14 @@ void UShallowWaterSubsystem::TryGetOrWaitForWaterInfoTextureFromWaterBodies(TSet
 
 				if (ShallowWaterNiagaraSimulation)
 				{
-					// The following index assume that there is no split screen support and will request the position of the first player's water view.
-					const int32 PlayerIndex = 0;
-					FVector ZoneLocation;
-					WaterZone->GetDynamicWaterInfoCenter(PlayerIndex, ZoneLocation);
-
-					const FVector2D ZoneExtent = FVector2D(WaterZone->GetDynamicWaterInfoExtent());
-					const FVector2D WaterHeightExtents = FVector2D(WaterZone->GetWaterHeightExtents());
-					const float GroundZMin = WaterZone->GetGroundZMin();
-
-					ShallowWaterNiagaraSimulation->SetVariableVec2(FName("WaterZoneLocation"), FVector2D(ZoneLocation));
-					ShallowWaterNiagaraSimulation->SetVariableVec2(FName("WaterZoneExtent"), ZoneExtent);
-					ShallowWaterNiagaraSimulation->SetVariableInt(FName("WaterZoneIdx"), WaterZone->GetWaterZoneIndex());
+					SetSimParametersForWaterZone(WaterZone);
 				}
 				else
 				{
 					ensureMsgf(false, TEXT("UShallowWaterSubsystem::TryGetOrWaitForWaterInfoTextureFromWaterBodies was called with NULL ShallowWaterNiagaraSimulation"));
 					return;
 				}
+
 	    		// Currently there can only be one unique WaterInfoTexture
 	    		break;
 	    	}

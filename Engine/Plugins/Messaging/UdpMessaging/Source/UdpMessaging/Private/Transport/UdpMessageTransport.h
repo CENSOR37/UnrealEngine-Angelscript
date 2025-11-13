@@ -23,6 +23,7 @@ class IMessageAttachment;
 class IMessageContext;
 class IMessageTransportHandler;
 class ISocketSubsystem;
+struct FUdpMessageProcessorLogger;
 
 struct FGuid;
 
@@ -138,6 +139,9 @@ private:
 	/** Handles received socket data. */
 	void HandleSocketDataReceived(const TSharedPtr<FArrayReader, ESPMode::ThreadSafe>& Data, const FIPv4Endpoint& Sender);
 
+	/** Handles received socket data for multicast receiver. */
+	void HandleMulticastSocketDataReceived(const TSharedPtr<FArrayReader, ESPMode::ThreadSafe>& Data, const FIPv4Endpoint& Sender);
+		
 private:
 	/** Clear the deny list */
 	void DoClearDenyCandidateList();
@@ -188,4 +192,9 @@ private:
 
 	/** Async task queue for running deserialization of reassembled messages. */
 	TUniquePtr<UE::Tasks::FTaskConcurrencyLimiter> DeserializationTasks;
+
+#if PLATFORM_DESKTOP
+	/** Logging class to enable inspection of message data. */
+	TUniquePtr<FUdpMessageProcessorLogger> MessageLogger;
+#endif
 };

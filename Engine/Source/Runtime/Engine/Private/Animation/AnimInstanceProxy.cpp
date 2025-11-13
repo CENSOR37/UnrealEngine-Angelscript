@@ -247,8 +247,6 @@ void FAnimInstanceProxy::Initialize(UAnimInstance* InAnimInstance)
 	ActorName = GetNameSafe(InAnimInstance->GetOwningActor());
 #endif
 
-	AnimInstanceName = *InAnimInstance->GetFullName();
-
 	UpdateCounter.Reset();
 	ReinitializeSlotNodes();
 
@@ -1555,8 +1553,9 @@ void FAnimInstanceProxy::SlotEvaluatePoseWithBlendProfiles(const FName& SlotNode
 	TArray<float>& PerBoneWeightTotals = BlendProfileScratchData.PerBoneWeightTotals;
 	TArray<float>& PerBoneWeightTotalsAdditive = BlendProfileScratchData.PerBoneWeightTotalsAdditive;
 	TArray<float>& BoneBlendProfileScales = BlendProfileScratchData.BoneBlendProfileScales;
+	check(BlendProfileScratchData.IsEmpty());
+
 	const int32 NumBones = RequiredBones->GetCompactPoseNumBones();
-	PerBoneWeightTotals.Reset(NumBones);
 	PerBoneWeightTotals.AddUninitialized(NumBones);
 	for (int32 BoneIndex = 0; BoneIndex < NumBones; ++BoneIndex)
 	{
@@ -1579,14 +1578,6 @@ void FAnimInstanceProxy::SlotEvaluatePoseWithBlendProfiles(const FName& SlotNode
 	TArray<const FCompactPose*, TInlineAllocator<8>>& BlendingPoses = BlendProfileScratchData.BlendingPoses;
 	TArray<const FBlendedCurve*, TInlineAllocator<8>>& BlendingCurves = BlendProfileScratchData.BlendingCurves;
 	TArray<const UE::Anim::FStackAttributeContainer*, TInlineAllocator<8>>& BlendingAttributes = BlendProfileScratchData.BlendingAttributes;
-	Poses.Reset();
-	AdditivePoses.Reset();
-	PoseIndices.Reset();
-	AdditivePoseIndices.Reset();
-	BlendingWeights.Reset();
-	BlendingPoses.Reset();
-	BlendingCurves.Reset();
-	BlendingAttributes.Reset();
 
 	// Gather all the poses we're interested in.
 	int32 CurrentPoseIndex = 0;
@@ -1637,8 +1628,8 @@ void FAnimInstanceProxy::SlotEvaluatePoseWithBlendProfiles(const FName& SlotNode
 			}
 
 			PerBoneWeights.AddDefaulted();
-			PerBoneWeights[CurrentPoseIndex].Reset(NumBones);
 			PerBoneWeights[CurrentPoseIndex].AddUninitialized(NumBones);
+
 			const float PoseWeight = EvalState.BlendInfo.GetBlendedValue();
 			if (BlendProfile)
 			{
@@ -1868,6 +1859,8 @@ void FAnimInstanceProxy::SlotEvaluatePoseWithBlendProfiles(const FName& SlotNode
 		OutBlendedAnimationPoseData.GetCurve().Accumulate(AdditiveAnimationPoseData.GetCurve(), AdditivePose.Weight);
 		UE::Anim::Attributes::AccumulateAttributes(AdditiveAnimationPoseData.GetAttributes(), OutBlendedAnimationPoseData.GetAttributes(), AdditivePose.Weight, AdditivePose.AdditiveType);
 	}
+
+	BlendProfileScratchData.Reset();
 }
 
 void FAnimInstanceProxy::SlotEvaluatePose(const FName& SlotNodeName, const FAnimationPoseData& SourceAnimationPoseData, float InSourceWeight, FAnimationPoseData& OutBlendedAnimationPoseData, float InBlendWeight, float InTotalNodeWeight)
@@ -1909,12 +1902,7 @@ void FAnimInstanceProxy::SlotEvaluatePose(const FName& SlotNodeName, const FAnim
 	TArray<const FCompactPose*, TInlineAllocator<8>>& BlendingPoses = BlendProfileScratchData.BlendingPoses;
 	TArray<const FBlendedCurve*, TInlineAllocator<8>>& BlendingCurves = BlendProfileScratchData.BlendingCurves;
 	TArray<const UE::Anim::FStackAttributeContainer*, TInlineAllocator<8>>& BlendingAttributes = BlendProfileScratchData.BlendingAttributes;
-	NonAdditivePoses.Reset();
-	AdditivePoses.Reset();
-	BlendingWeights.Reset();
-	BlendingPoses.Reset();
-	BlendingCurves.Reset();
-	BlendingAttributes.Reset();
+	check(BlendProfileScratchData.IsEmpty());
 
 	// first pass we go through collect weights and valid montages. 
 #if DEBUG_MONTAGEINSTANCE_WEIGHT
@@ -1930,6 +1918,8 @@ void FAnimInstanceProxy::SlotEvaluatePose(const FName& SlotNodeName, const FAnim
 			BlendedPose = SourcePose;
 			BlendedCurve = SourceCurve;
 			BlendedAttributes = SourceAttributes;
+
+			BlendProfileScratchData.Reset();
 			return;
 		}
 
@@ -2082,6 +2072,8 @@ void FAnimInstanceProxy::SlotEvaluatePose(const FName& SlotNodeName, const FAnim
 			FAnimationRuntime::AccumulateAdditivePose(OutBlendedAnimationPoseData, AdditiveAnimationPoseData, AdditivePose.Weight, AdditivePose.AdditiveType);
 		}
 	}
+
+	BlendProfileScratchData.Reset();
 }
 
 //to debug montage weight
@@ -2814,9 +2806,9 @@ bool FAnimInstanceProxy::RequestTransitionEvent(const FName& EventName, const do
 	return true;
 }
 
-bool FAnimInstanceProxy::QueryTransitionEvent(int32 MachineIndex, int32 TransitionIndex, const FName& EventName) const
+bool FAnimInstanceProxy::QueryTransitionEvent(int32 NodeIndex, int32 TransitionIndex, const FName& EventName) const
 {
-	const FAnimNode_StateMachine* StateMachine = GetStateMachineInstance(MachineIndex);
+	const FAnimNode_StateMachine* StateMachine = GetStateMachineInstance(NodeIndex);
 	if (StateMachine)
 	{
 		return StateMachine->QueryTransitionEvent(TransitionIndex, EventName);
@@ -2840,13 +2832,13 @@ void FAnimInstanceProxy::ClearAllTransitionEvents()
 	});
 }
 
-bool FAnimInstanceProxy::QueryAndMarkTransitionEvent(int32 MachineIndex, int32 TransitionIndex, const FName& EventName)
+bool FAnimInstanceProxy::QueryAndMarkTransitionEvent(int32 NodeIndex, int32 TransitionIndex, const FName& EventName)
 {
 	if (AnimClassInterface)
 	{
 		const TArray<FStructProperty*>& AnimNodeProperties = AnimClassInterface->GetAnimNodeProperties();
 
-		FStructProperty* Property = AnimNodeProperties[AnimNodeProperties.Num() - 1 - MachineIndex];
+		FStructProperty* Property = AnimNodeProperties[AnimNodeProperties.Num() - 1 - NodeIndex];
 		if (Property && Property->Struct->IsChildOf(FAnimNode_StateMachine::StaticStruct()))
 		{
 			FAnimNode_StateMachine* StateMachine = Property->ContainerPtrToValuePtr<FAnimNode_StateMachine>(AnimInstanceObject);
@@ -2860,9 +2852,9 @@ bool FAnimInstanceProxy::QueryAndMarkTransitionEvent(int32 MachineIndex, int32 T
 	return false;
 }
 
-const FAnimNode_AssetPlayerRelevancyBase* FAnimInstanceProxy::GetRelevantAssetPlayerInterfaceFromState(int32 MachineIndex, int32 StateIndex) const
+const FAnimNode_AssetPlayerRelevancyBase* FAnimInstanceProxy::GetRelevantAssetPlayerInterfaceFromState(int32 NodeIndex, int32 StateIndex) const
 {
-	if (const FAnimNode_StateMachine* StateMachine = GetStateMachineInstance(MachineIndex))
+	if (const FAnimNode_StateMachine* StateMachine = GetStateMachineInstance(NodeIndex))
 	{
 		return StateMachine->GetRelevantAssetPlayerInterfaceFromState(this, StateMachine->GetStateInfo(StateIndex));
 	}
@@ -2870,19 +2862,20 @@ const FAnimNode_AssetPlayerRelevancyBase* FAnimInstanceProxy::GetRelevantAssetPl
 	return nullptr;
 }
 
-const FAnimNode_StateMachine* FAnimInstanceProxy::GetStateMachineInstance(int32 MachineIndex) const
+const FAnimNode_StateMachine* FAnimInstanceProxy::GetStateMachineInstance(int32 NodeIndex) const
 {
 	if (AnimClassInterface)
 	{
 		const TArray<FStructProperty*>& AnimNodeProperties = AnimClassInterface->GetAnimNodeProperties();
-		if ((MachineIndex >= 0) && (MachineIndex < AnimNodeProperties.Num()))
+		if ((NodeIndex >= 0) && (NodeIndex < AnimNodeProperties.Num()))
 		{
-			const int32 InstancePropertyIndex = AnimNodeProperties.Num() - 1 - MachineIndex;
+			const int32 InstancePropertyIndex = AnimNodeProperties.Num() - 1 - NodeIndex;
 
 			FStructProperty* MachineInstanceProperty = AnimNodeProperties[InstancePropertyIndex];
-			checkSlow(MachineInstanceProperty->Struct->IsChildOf(FAnimNode_StateMachine::StaticStruct()));
-
-			return MachineInstanceProperty->ContainerPtrToValuePtr<FAnimNode_StateMachine>(AnimInstanceObject);
+			if(MachineInstanceProperty->Struct->IsChildOf(FAnimNode_StateMachine::StaticStruct()))
+			{
+				return MachineInstanceProperty->ContainerPtrToValuePtr<FAnimNode_StateMachine>(AnimInstanceObject);
+			}
 		}
 	}
 
@@ -3142,20 +3135,20 @@ int32 FAnimInstanceProxy::GetStateMachineIndex(FName MachineName) const
 	return INDEX_NONE;
 }
 
-int32  FAnimInstanceProxy::GetStateMachineIndex(FAnimNode_StateMachine* StateMachine) const
+int32 FAnimInstanceProxy::GetStateMachineIndex(FAnimNode_StateMachine* StateMachine) const
 {
 	if (AnimClassInterface)
 	{
 		const TArray<FStructProperty*>& AnimNodeProperties = AnimClassInterface->GetAnimNodeProperties();
-		for (int32 MachineIndex = 0; MachineIndex < AnimNodeProperties.Num(); MachineIndex++)
+		for (int32 NodeIndex = 0; NodeIndex < AnimNodeProperties.Num(); NodeIndex++)
 		{
-			FStructProperty* Property = AnimNodeProperties[AnimNodeProperties.Num() - 1 - MachineIndex];
+			FStructProperty* Property = AnimNodeProperties[AnimNodeProperties.Num() - 1 - NodeIndex];
 			if (Property && Property->Struct->IsChildOf(FAnimNode_StateMachine::StaticStruct()))
 			{
 				FAnimNode_StateMachine* CurStateMachine = Property->ContainerPtrToValuePtr<FAnimNode_StateMachine>(AnimInstanceObject);
 				if (CurStateMachine == StateMachine)
 				{
-					return MachineIndex;
+					return NodeIndex;
 				}
 			}
 		}
@@ -3163,14 +3156,14 @@ int32  FAnimInstanceProxy::GetStateMachineIndex(FAnimNode_StateMachine* StateMac
 	return INDEX_NONE; 	
 }
 
-void FAnimInstanceProxy::GetStateMachineIndexAndDescription(FName InMachineName, int32& OutMachineIndex, const FBakedAnimationStateMachine** OutMachineDescription) const
+void FAnimInstanceProxy::GetStateMachineIndexAndDescription(FName InMachineName, int32& OutNodeIndex, const FBakedAnimationStateMachine** OutMachineDescription) const
 {
 	if (AnimClassInterface)
 	{
 		const TArray<FStructProperty*>& AnimNodeProperties = AnimClassInterface->GetAnimNodeProperties();
-		for (int32 MachineIndex = 0; MachineIndex < AnimNodeProperties.Num(); MachineIndex++)
+		for (int32 NodeIndex = 0; NodeIndex < AnimNodeProperties.Num(); NodeIndex++)
 		{
-			FStructProperty* Property = AnimNodeProperties[AnimNodeProperties.Num() - 1 - MachineIndex];
+			FStructProperty* Property = AnimNodeProperties[AnimNodeProperties.Num() - 1 - NodeIndex];
 			if (Property && Property->Struct->IsChildOf(FAnimNode_StateMachine::StaticStruct()))
 			{
 				const FAnimNode_StateMachine* StateMachine = Property->ContainerPtrToValuePtr<FAnimNode_StateMachine>(AnimInstanceObject);
@@ -3180,7 +3173,7 @@ void FAnimInstanceProxy::GetStateMachineIndexAndDescription(FName InMachineName,
 					{
 						if (MachineDescription->MachineName == InMachineName)
 						{
-							OutMachineIndex = MachineIndex;
+							OutNodeIndex = NodeIndex;
 							if (OutMachineDescription)
 							{
 								*OutMachineDescription = MachineDescription;
@@ -3193,7 +3186,7 @@ void FAnimInstanceProxy::GetStateMachineIndexAndDescription(FName InMachineName,
 		}
 	}
 
-	OutMachineIndex = INDEX_NONE;
+	OutNodeIndex = INDEX_NONE;
 	if (OutMachineDescription)
 	{
 		*OutMachineDescription = nullptr;

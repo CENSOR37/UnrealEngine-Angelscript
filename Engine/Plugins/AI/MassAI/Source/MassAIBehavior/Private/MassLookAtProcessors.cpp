@@ -17,6 +17,8 @@
 #include "ZoneGraphQuery.h"
 #include "ZoneGraphSubsystem.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MassLookAtProcessors)
+
 namespace UE::MassBehavior
 {
 	namespace Tweakables
@@ -667,7 +669,7 @@ UMassLookAtTargetRemoverProcessor::UMassLookAtTargetRemoverProcessor()
 	: Query(*this)
 {
 	ObservedType = FMassLookAtTargetFragment::StaticStruct();
-	Operation = EMassObservedOperation::Remove;
+	ObservedOperations = EMassObservedOperationFlags::Remove;
 	ExecutionFlags = static_cast<int32>(EProcessorExecutionFlags::AllNetModes);
 }
 
@@ -698,7 +700,7 @@ UMassLookAtRequestInitializer::UMassLookAtRequestInitializer()
 	: Query(*this)
 {
 	ObservedType = FMassLookAtRequestFragment::StaticStruct();
-	Operation = EMassObservedOperation::Add;
+	ObservedOperations = EMassObservedOperationFlags::Add;
 	ExecutionFlags = static_cast<int32>(EProcessorExecutionFlags::Client | EProcessorExecutionFlags::Standalone);
 }
 
@@ -734,7 +736,7 @@ UMassLookAtRequestDeinitializer::UMassLookAtRequestDeinitializer()
 	: Query(*this)
 {
 	ObservedType = FMassLookAtRequestFragment::StaticStruct();
-	Operation = EMassObservedOperation::Remove;
+	ObservedOperations = EMassObservedOperationFlags::Remove;
 	ExecutionFlags = static_cast<int32>(EProcessorExecutionFlags::Client | EProcessorExecutionFlags::Standalone);
 }
 

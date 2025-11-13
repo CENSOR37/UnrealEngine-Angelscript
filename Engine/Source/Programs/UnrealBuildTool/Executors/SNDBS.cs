@@ -52,6 +52,12 @@ namespace UnrealBuildTool
 		private Dictionary<string, string> ActiveTemplates = BuiltInTemplates.ToDictionary(p => p.Key, p => p.Value);
 
 		/// <summary>
+		/// When enabled, dependency scanning is prioritized to avoid being slowed down by running local jobs.
+		/// </summary>
+		[XmlConfigFile(Category = "BuildConfiguration")]
+		bool bPrioritizeDependencyScanning = false;
+
+		/// <summary>
 		/// When enabled, SN-DBS will stop compiling targets after a compile error occurs.  Recommended, as it saves computing resources for others.
 		/// </summary>
 		[XmlConfigFile(Category = "BuildConfiguration")]
@@ -273,20 +279,34 @@ namespace UnrealBuildTool
 						}).ToList();
 					}
 
-					// Add PCH source file dependencies for clang or clang-cl
-					if (a.bIsGCCCompiler)
-					{
-						// Look for any prerequisite actions that produce .pch files and add any .cpp files they depend on
-						List<Dictionary<string, object>>? ExplicitInputFiles = Job["explicit_input_files"] as List<Dictionary<string, object>>;
+					// Look for any prerequisite actions that produce .pch files and add any .cpp files they depend on
+					List<Dictionary<string, object>>? ExplicitInputFiles = Job["explicit_input_files"] as List<Dictionary<string, object>>;
 
-						ExplicitInputFiles?.AddRange(a.PrerequisiteActions
-								.Where(Prereq => Prereq.ProducedItems.Any(Produced => Produced.AbsolutePath.EndsWith(".gch")))
-								.SelectMany(Prereq => Prereq.PrerequisiteItems, (_, PrereqFile) => PrereqFile.AbsolutePath)
-								.Where(Path => Path.EndsWith(".cpp"))
-								.Select(Path => new Dictionary<string, object>()
-								{
-									["filename"] = Path
-								}));
+					ExplicitInputFiles?.AddRange(a.PrerequisiteActions
+						.Where(Prereq => Prereq.ProducedItems.Any(Produced => Produced.AbsolutePath.EndsWith(".gch") || Produced.AbsolutePath.EndsWith(".pch")))
+						.SelectMany(Prereq => Prereq.PrerequisiteItems, (_, PrereqFile) => PrereqFile.AbsolutePath)
+						.Where(Path => Path.EndsWith(".cpp"))
+						.Select(Path => new Dictionary<string, object>()
+						{
+							["filename"] = Path
+						}));
+
+					// When using clang-cl, any time the PCH is included we need to include the corresponding .cpp file.
+					// This is because the AST in the PCH file references this file and without it we get a "malformed
+					// or corrupted AST file" error stating it could not find the .cpp file.
+					//
+					// The file is tiny and harmless to include when not using clang-cl.
+					List<Dictionary<string, object>>? PrecompiledDependencies = ExplicitInputFiles?.Select(File => File["filename"].ToString())
+						.Where(Path => Path != null && Path.EndsWith(".h.pch"))
+						.Select(Path => Path!.Replace(".h.pch", ".cpp"))
+						.Select(Path => new Dictionary<string, object>()
+						{
+							["filename"] = Path
+						}).ToList();
+
+					if (PrecompiledDependencies != null)
+					{
+						ExplicitInputFiles?.AddRange(PrecompiledDependencies);
 					}
 
 					string CommandDescription = String.IsNullOrWhiteSpace(a.CommandDescription) ? a.ActionType.ToString() : a.CommandDescription;
@@ -314,6 +334,10 @@ namespace UnrealBuildTool
 			if (!bStopSNDBSCompilationAfterErrors)
 			{
 				StartInfo.Arguments += " -k";
+			}
+			if (bPrioritizeDependencyScanning)
+			{
+				StartInfo.Arguments += " --prioritize-dependency-scanning";
 			}
 			return ExecuteProcessWithProgressMarkup(StartInfo, Actions.Count(), Logger);
 		}
@@ -382,7 +406,7 @@ namespace UnrealBuildTool
 					LocalProcess.WaitForExit();
 					bool result = LocalProcess.ExitCode == 0;
 
-					telemetryEvent = new TelemetryExecutorEvent(Name, startTimeUTC, result, NumActions, -1, -1, 0, 0, DateTime.UtcNow);
+					telemetryEvent = new TelemetryExecutorEvent(Name, startTimeUTC, result, NumActions, -1, -1, 0, 0, DateTime.UtcNow, 0, 0);
 					return result;
 				}
 				catch (Exception Ex)
@@ -428,14 +452,17 @@ namespace UnrealBuildTool
 					@"pattern1=^COMPILED_PLATFORM_HEADER\(\s*([^ ,]+)\s*\)",
 					$"expansions1={String.Join("|", Platforms.Select(Name => $"{Name}/{Name}$1|{Name}$1"))}",
 
-					@"pattern2=^COMPILED_PLATFORM_HEADER_WITH_PREFIX\(\s*([^ ,]+)\s*,\s*([^ ,]+)\s*\)",
-					$"expansions2={String.Join("|", Platforms.Select(Name => $"$1/{Name}/{Name}$2|$1/{Name}$2"))}",
+					@"pattern2=^COMPILED_PLATFORM_HEADER_GENERATED\(\s*([^ ,]+)\s*\)",
+					$"expansions2={String.Join("|", Platforms.Select(Name => $"{Name}$1"))}",
 
-					@"pattern3=^[A-Z]{5}_PLATFORM_HEADER_NAME\(\s*([^ ,]+)\s*\)",
-					$"expansions3={String.Join("|", Platforms.Select(Name => $"{Name}/{Name}$1|{Name}$1"))}",
+					@"pattern3=^COMPILED_PLATFORM_HEADER_WITH_PREFIX\(\s*([^ ,]+)\s*,\s*([^ ,]+)\s*\)",
+					$"expansions3={String.Join("|", Platforms.Select(Name => $"$1/{Name}/{Name}$2|$1/{Name}$2"))}",
 
-					@"pattern4=^[A-Z]{5}_PLATFORM_HEADER_NAME_WITH_PREFIX\(\s*([^ ,]+)\s*,\s*([^ ,]+)\s*\)",
-					$"expansions4={String.Join("|", Platforms.Select(Name => $"$1/{Name}/{Name}$2|$1/{Name}$2"))}"
+					@"pattern4=^[A-Z]{5}_PLATFORM_HEADER_NAME\(\s*([^ ,]+)\s*\)",
+					$"expansions4={String.Join("|", Platforms.Select(Name => $"{Name}/{Name}$1|{Name}$1"))}",
+
+					@"pattern5=^[A-Z]{5}_PLATFORM_HEADER_NAME_WITH_PREFIX\(\s*([^ ,]+)\s*,\s*([^ ,]+)\s*\)",
+					$"expansions5={String.Join("|", Platforms.Select(Name => $"$1/{Name}/{Name}$2|$1/{Name}$2"))}"
 				};
 
 				File.WriteAllText(IncludeRewriteRulesFile.FullName, String.Join(Environment.NewLine, new[] { "[computed-include-rules]" }.Concat(Lines)));
@@ -467,7 +494,6 @@ server={VC_TOOLCHAIN_DIR}\mspdbsrv.exe
 [files]
 main=cl-filter.exe
 file01={VC_TOOLCHAIN_DIR}\c1.dll
-file01={VC_TOOLCHAIN_DIR}\c1ui.dll
 file02={VC_TOOLCHAIN_DIR}\c1xx.dll
 file03={VC_TOOLCHAIN_DIR}\c2.dll
 file04={VC_TOOLCHAIN_DIR}\mspdb140.dll
@@ -519,7 +545,6 @@ server={VC_TOOLCHAIN_DIR}\mspdbsrv.exe
 [files]
 main={VC_TOOLCHAIN_DIR}\cl.exe
 file01={VC_TOOLCHAIN_DIR}\c1.dll
-file01={VC_TOOLCHAIN_DIR}\c1ui.dll
 file02={VC_TOOLCHAIN_DIR}\c1xx.dll
 file03={VC_TOOLCHAIN_DIR}\c2.dll
 file04={VC_TOOLCHAIN_DIR}\mspdb140.dll

@@ -191,6 +191,30 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Node | Source")
 	INTERCHANGECORE_API bool SetCustomReimportStrategyFlags(uint8 StrategyFlag);
 
+	/** Get the value of the front axis to be used when importing skeletal meshes. */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Node | Source")
+	INTERCHANGECORE_API bool GetCustomSkeletalMeshFrontAxis(uint8& AttributeValue) const;
+
+	/** Set the value of the front axis to be used when importing skeletal meshes. */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Node | Source")
+	INTERCHANGECORE_API bool SetCustomSkeletalMeshFrontAxis(uint8 AttributeValue);
+
+	/** Gets the minimum triangle count a mesh needs to have in order to get Nanite enabled for it when bBuildNanite is true on the static mesh pipeline. */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Node | Source")
+	INTERCHANGECORE_API bool GetCustomNaniteTriangleThreshold(int64& MinNumTriangles) const;
+
+	/** Sets the minimum triangle count a mesh needs to have in order to get Nanite enabled for it when bBuildNanite is true on the static mesh pipeline. */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Node | Source")
+	INTERCHANGECORE_API bool SetCustomNaniteTriangleThreshold(const int64& MinNumTriangles);
+
+	/** Gets, if the skeleton processing should accept a SceneRoot as a joint (root node), for when import is forced as Skeletal. */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Node | Source")
+	INTERCHANGECORE_API bool GetCustomAllowSceneRootAsJoint(bool& bAllowSceneRootAsJoint) const;
+
+	/** Sets, if the skeleton processing should accept a SceneRoot as a joint (root node), for when import is forced as Skeletal. */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Node | Source")
+	INTERCHANGECORE_API bool SetCustomAllowSceneRootAsJoint(const bool& bAllowSceneRootAsJoint);
+
 private:
 	IMPLEMENT_NODE_ATTRIBUTE_KEY(SourceFrameRateNumerator);
 	IMPLEMENT_NODE_ATTRIBUTE_KEY(SourceFrameRateDenominator);
@@ -204,6 +228,9 @@ private:
 	IMPLEMENT_NODE_ATTRIBUTE_KEY(SubPathPrefix);
 	IMPLEMENT_NODE_ATTRIBUTE_KEY(UseAssetTypeSubPathSuffix);
 	IMPLEMENT_NODE_ATTRIBUTE_KEY(ReimportStrategyFlags);
+	IMPLEMENT_NODE_ATTRIBUTE_KEY(SkeletalMeshFrontAxis);
+	IMPLEMENT_NODE_ATTRIBUTE_KEY(NaniteTriangleThreshold);
+	IMPLEMENT_NODE_ATTRIBUTE_KEY(AllowSceneRootAsJoint);
 
 	// Extra InformationTo show in the Config Panel.
 	UE::Interchange::TMapAttributeHelper<FString, FString> ExtraInformation;

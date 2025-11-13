@@ -2,6 +2,7 @@
 
 #include "MuR/System.h"
 
+#include "CodeRunnerBegin.h"
 #include "Containers/Array.h"
 #include "Containers/Map.h"
 #include "Containers/Set.h"
@@ -15,7 +16,6 @@
 #include "Misc/AssertionMacros.h"
 #include "MuR/CodeRunner.h"
 #include "MuR/CodeVisitor.h"
-#include "MuR/InstancePrivate.h"
 #include "MuR/Mesh.h"
 #include "MuR/Model.h"
 #include "MuR/ModelPrivate.h"
@@ -34,6 +34,9 @@
 #include "Trace/Detail/Channel.h"
 #include "ProfilingDebugging/CountersTrace.h"
 #include "PackedNormal.h"
+#include "MuR/SystemPrivate.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(System)
 
 
 DECLARE_STATS_GROUP(TEXT("MutableCore"), STATGROUP_MutableCore, STATCAT_Advanced);
@@ -52,7 +55,16 @@ static FAutoConsoleVariableRef CVarEnableDetailedMemoryBudgetExceededLogging (
 	ECVF_Default);
 }
 
-namespace mu
+namespace UE::Mutable::Private::MemoryCounters
+{
+	std::atomic<SSIZE_T>& FInternalMemoryCounter::Get()
+	{
+		static std::atomic<SSIZE_T> Counter{0};
+		return Counter;
+	}
+}
+
+namespace UE::Mutable::Private
 {
 	MUTABLE_IMPLEMENT_ENUM_SERIALISABLE(ETextureCompressionStrategy);
 
@@ -109,7 +121,6 @@ namespace mu
         Settings = InSettings;
 	
 		WorkingMemoryManager.BudgetBytes = Settings.WorkingMemoryBytes;
-		WorkingMemoryManager.GeneratedResources.Reserve(WorkingMemoryManager.MaxGeneratedResourceCacheSize);
 
 		UpdateStats();
 	}
@@ -123,8 +134,7 @@ namespace mu
 
 		// Make it explicit to try to capture metrics
         StreamInterface = nullptr;
-		ExternalResourceProvider = nullptr;
-    }
+	}
 
 
     //---------------------------------------------------------------------------------------------
@@ -146,22 +156,6 @@ namespace mu
 		m_pD->WorkingMemoryManager.EnsureBudgetBelow(0);
 
 		m_pD->UpdateStats();
-	}
-
-
-    //---------------------------------------------------------------------------------------------
-    void FSystem::SetGeneratedCacheSize( uint32 InCount )
-    {
-		LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
-		MUTABLE_CPUPROFILER_SCOPE(SetGeneratedCacheSize);
-
-		m_pD->WorkingMemoryManager.MaxGeneratedResourceCacheSize = InCount;
-		m_pD->WorkingMemoryManager.GeneratedResources.Reserve(m_pD->WorkingMemoryManager.MaxGeneratedResourceCacheSize);
-		if (m_pD->WorkingMemoryManager.GeneratedResources.Num()>int32(InCount))
-		{
-			// Discard some random resource keys.
-			m_pD->WorkingMemoryManager.GeneratedResources.SetNum(InCount);
-		}
 	}
 
 	
@@ -192,15 +186,6 @@ namespace mu
 		m_pD->UpdateStats();
 	}
 
-	
-    //---------------------------------------------------------------------------------------------
-    void FSystem::SetExternalResourceProvider(const TSharedPtr<FExternalResourceProvider>& InInterface )
-    {
-		LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
-
-        m_pD->ExternalResourceProvider = InInterface;
-    }
-
 
 	//---------------------------------------------------------------------------------------------
 	void FSystem::SetImagePixelConversionOverride(const FImageOperator::FImagePixelFormatFunc& FormatFunc)
@@ -212,7 +197,7 @@ namespace mu
 
 
     //---------------------------------------------------------------------------------------------
-    FInstance::FID FSystem::NewInstance( const TSharedPtr<const FModel>& InModel )
+    FInstance::FID FSystem::NewInstance( const TSharedPtr<const FModel>& InModel, const TSharedPtr<FExternalResourceProvider>& ExternalResourceProvider)
     {
 		LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
 		MUTABLE_CPUPROFILER_SCOPE(NewInstance);
@@ -223,6 +208,7 @@ namespace mu
 		InstanceData.Model = InModel;
 		InstanceData.State = -1;
 		InstanceData.Cache = MakeShared<FProgramCache>();
+    	InstanceData.ExternalResourceProvider = ExternalResourceProvider;
 		m_pD->WorkingMemoryManager.LiveInstances.Add(InstanceData);
 
 		TRACE_COUNTER_SET(MutableRuntime_LiveInstances, m_pD->WorkingMemoryManager.LiveInstances.Num());
@@ -231,14 +217,71 @@ namespace mu
 	}
 
 
+    void FSystem::ReuseInstance(FInstance::FID InstanceId, const TSharedPtr<FExternalResourceProvider>& ExternalResourceProvider)
+    {
+    	FLiveInstance* LiveInstance = m_pD->FindLiveInstance(InstanceId);
+    	check(LiveInstance);
+
+    	LiveInstance->ExternalResourceProvider = ExternalResourceProvider;
+    }
+
+
     //---------------------------------------------------------------------------------------------
-    TSharedPtr<const FInstance> FSystem::BeginUpdate( FInstance::FID InInstanceID,
+    TSharedPtr<const FInstance> FSystem::BeginUpdate_GameThread(FInstance::FID InInstanceID,
                                      const TSharedPtr<const FParameters>& InParams,
+                                     const TSharedPtr<FMeshIdRegistry>& InMeshIdRegistry,
+									 const TSharedPtr<FImageIdRegistry>& InImageIdRegistry,
+									 const TSharedPtr<FMaterialIdRegistry>& InMaterialIdRegistry,
                                      int32 InStateIndex,
-                                     uint32 InLodMask )
+                                     uint32 InLodMask)
     {
 		LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
-		MUTABLE_CPUPROFILER_SCOPE(SystemBeginUpdate);
+		MUTABLE_CPUPROFILER_SCOPE(BeginUpdate_GameThread);
+
+    	FLiveInstance* LiveInstance = m_pD->FindLiveInstance(InInstanceID);
+    	if (!LiveInstance)
+    	{
+    		UE_LOG(LogMutableCore, Error, TEXT("Invalid instance id in mutable update."));
+    		return nullptr;
+    	}
+    	
+		if (!InParams)
+		{
+			UE_LOG(LogMutableCore, Error, TEXT("Invalid parameters in mutable update."));
+			return nullptr;
+		}
+
+    	m_pD->WorkingMemoryManager.CurrentInstanceCache = LiveInstance->Cache;
+
+		m_pD->WorkingMemoryManager.CurrentMeshIdRegistry = InMeshIdRegistry;
+    	m_pD->WorkingMemoryManager.CurrentImageIdRegistry = InImageIdRegistry;
+    	m_pD->WorkingMemoryManager.CurrentMaterialIdRegistry = InMaterialIdRegistry;
+    	
+		OP::ADDRESS RootAt = LiveInstance->Model->GetPrivate()->Program.States[InStateIndex].Root;
+
+    	CodeRunnerBegin Runner(*this, LiveInstance->Model, InParams, InLodMask);
+    	
+    	TSharedPtr<const FInstance> Result = Runner.RunCode(FScheduledOpInline(RootAt, 0));
+    	if (!Result)
+		{
+			// In case of failure return an empty instance, to prevent following code to have to check it every time
+			Result = MakeShared<FInstance>();
+		}
+    	
+		return Result;
+	}
+
+	
+    TSharedPtr<const FInstance> FSystem::BeginUpdate_MutableThread(FInstance::FID InInstanceID,
+		const TSharedPtr<const FParameters>& InParams,
+		const TSharedPtr<FMeshIdRegistry>& InMeshIdRegistry,
+		const TSharedPtr<FImageIdRegistry>& InImageIdRegistry,
+		const TSharedPtr<FMaterialIdRegistry>& InMaterialIdRegistry,
+		int32 InStateIndex,
+		uint32 InLodMask)
+    {
+		LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
+		MUTABLE_CPUPROFILER_SCOPE(BeginUpdate_MutableThread);
 		TRACE_COUNTER_INCREMENT(MutableRuntime_Updates);
 
 		if (!InParams)
@@ -255,6 +298,10 @@ namespace mu
 		}
 
 		m_pD->WorkingMemoryManager.CurrentInstanceCache = LiveInstance->Cache;
+
+    	m_pD->WorkingMemoryManager.CurrentMeshIdRegistry = InMeshIdRegistry;
+    	m_pD->WorkingMemoryManager.CurrentImageIdRegistry = InImageIdRegistry;
+    	m_pD->WorkingMemoryManager.CurrentMaterialIdRegistry = InMaterialIdRegistry;
 
 		FProgram& Program = LiveInstance->Model->GetPrivate()->Program;
 
@@ -296,7 +343,7 @@ namespace mu
 		// Ensure the model cache has been created
 		m_pD->WorkingMemoryManager.FindOrAddModelCache(LiveInstance->Model);
 
-		m_pD->RunCode(LiveInstance->Model, InParams.Get(), RootAt, InLodMask);
+		m_pD->RunCode(LiveInstance->ExternalResourceProvider, LiveInstance->Model, InParams.Get(), RootAt, InLodMask);
 
 		TSharedPtr<const FInstance> Result = LiveInstance->Cache->GetInstance(FCacheAddress(RootAt, 0, 0));
 
@@ -304,11 +351,8 @@ namespace mu
 		LiveInstance->Cache->CheckHitCountsCleared();
 
 		LiveInstance->Instance = Result;
-		if (Result)
-		{
-			Result->GetPrivate()->Id = LiveInstance->InstanceID;
-		}
-		else
+
+    	if (!Result)
 		{
 			// In case of failure return an empty instance, to prevent following code to have to check it every time
 			Result = MakeShared<FInstance>();
@@ -322,11 +366,22 @@ namespace mu
 	}
 
 
-	TSharedPtr<const FImage> FSystem::GetImageInline(FInstance::FID instanceID, FResourceID ImageId, int32 MipsToSkip, int32 InImageLOD)
+    TSharedRef<FImage> BlackImage()
+    {
+    	return MakeShared<UE::Mutable::Private::FImage>(16, 16, 1, EImageFormat::RGBA_UByte, EInitializationType::Black);
+    }
+	
+
+	TSharedPtr<const FImage> FSystem::GetImageInline(FInstance::FID instanceID, const FImageId& ImageId, int32 MipsToSkip, int32 InImageLOD)
 	{
 		LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
 		MUTABLE_CPUPROFILER_SCOPE(SystemGetImage);
 
+    	if (!ImageId)
+    	{
+			return BlackImage();
+    	}
+    	
 		TSharedPtr<const FImage> pResult;
 
 		// Find the live instance
@@ -334,13 +389,13 @@ namespace mu
 		check(LiveInstance);
 		m_pD->WorkingMemoryManager.CurrentInstanceCache = LiveInstance->Cache;
 
-		OP::ADDRESS RootAddress = GetResourceIDRoot(ImageId);
-		pResult = m_pD->BuildImage(LiveInstance->Model, LiveInstance->OldParameters.Get(), RootAddress, MipsToSkip, InImageLOD);
+		OP::ADDRESS RootAddress = ImageId.GetKey()->Address;
+		pResult = m_pD->BuildImage(LiveInstance->ExternalResourceProvider, LiveInstance->Model, LiveInstance->OldParameters.Get(), RootAddress, MipsToSkip, InImageLOD);
 
 		// We always need to return something valid.
 		if (!pResult)
 		{
-			pResult = MakeShared<mu::FImage>(16, 16, 1, EImageFormat::RGBA_UByte, EInitializationType::Black);
+			pResult = BlackImage();
 		}
 
 		m_pD->WorkingMemoryManager.CurrentInstanceCache = nullptr;
@@ -348,34 +403,44 @@ namespace mu
 		return pResult;
 	}
 
-	UE::Tasks::TTask<TSharedPtr<const FImage>> FSystem::GetImage(FInstance::FID instanceID, FResourceID ImageId, int32 MipsToSkip, int32 InImageLOD)
+	UE::Tasks::TTask<TSharedPtr<const FImage>> FSystem::GetImage(FInstance::FID instanceID, const FImageId& ImageId, int32 MipsToSkip, int32 InImageLOD)
 	{
 		LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
 		MUTABLE_CPUPROFILER_SCOPE(SystemGetImage);
 
-		TSharedPtr<const FImage> pResult;
-
+    	if (!ImageId)
+    	{
+			return UE::Tasks::MakeCompletedTask<TSharedPtr<const FImage>>(BlackImage());
+    	}
+    	
 		// Find the live instance
 		FLiveInstance* LiveInstance = m_pD->FindLiveInstance(instanceID);
 		check(LiveInstance);
 		m_pD->WorkingMemoryManager.CurrentInstanceCache = LiveInstance->Cache;
 
-		OP::ADDRESS RootAddress = GetResourceIDRoot(ImageId);
+		OP::ADDRESS RootAddress = ImageId.GetKey()->Address;
 		
 		m_pD->WorkingMemoryManager.BeginRunnerThread();
 		
-		mu::EOpType OpType = LiveInstance->Model->GetPrivate()->Program.GetOpType(RootAddress);
+		UE::Mutable::Private::EOpType OpType = LiveInstance->Model->GetPrivate()->Program.GetOpType(RootAddress);
 		if (GetOpDataType(OpType) != EDataType::Image)
 		{
 			m_pD->WorkingMemoryManager.EndRunnerThread();
 			m_pD->WorkingMemoryManager.CurrentInstanceCache = nullptr;
 
-			return UE::Tasks::MakeCompletedTask<TSharedPtr<const FImage>>(
-					MakeShared<mu::FImage>(16, 16, 1, EImageFormat::RGBA_UByte, EInitializationType::Black));
+			return UE::Tasks::MakeCompletedTask<TSharedPtr<const FImage>>(BlackImage());
 		}
 		
 		TSharedRef<CodeRunner> Runner = CodeRunner::Create(
-				m_pD->Settings, m_pD, EExecutionStrategy::MinimizeMemory, LiveInstance->Model, LiveInstance->OldParameters.Get(), RootAddress, FSystem::AllLODs, MipsToSkip, InImageLOD, FScheduledOp::EType::Full);
+				m_pD->Settings,
+				m_pD,
+				EExecutionStrategy::MinimizeMemory,
+				LiveInstance->Model,
+				LiveInstance->OldParameters.Get(),
+				RootAddress, FSystem::AllLODs,
+				MipsToSkip, InImageLOD,
+				FScheduledOp::EType::Full,
+				LiveInstance->ExternalResourceProvider);
 	
 		
 		constexpr bool bForceInlineExecution = false;
@@ -394,7 +459,7 @@ namespace mu
 
 					if (!Result)
 					{
-						Result = MakeShared<mu::FImage>(16, 16, 1, EImageFormat::RGBA_UByte, EInitializationType::Black);
+						Result = MakeShared<UE::Mutable::Private::FImage>(16, 16, 1, EImageFormat::RGBA_UByte, EInitializationType::Black);
 					}
 
 					SystemPrivate->WorkingMemoryManager.EndRunnerThread();
@@ -416,11 +481,16 @@ namespace mu
 		TEXT("If different than 0, clear the image desc cache at every image."),
 		ECVF_Scalability);
 
-	FExtendedImageDesc FSystem::GetImageDescInline(FInstance::FID instanceID, FResourceID ImageId)
+	FExtendedImageDesc FSystem::GetImageDescInline(FInstance::FID instanceID, const FImageId& ImageId)
 	{
 		LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
 		MUTABLE_CPUPROFILER_SCOPE(SystemGetImageDesc);
 
+		if (!ImageId)
+		{
+			return {};
+		}
+		
 		FExtendedImageDesc Result;
 
 		// Find the live instance
@@ -428,10 +498,10 @@ namespace mu
 		check(LiveInstance);
 		m_pD->WorkingMemoryManager.CurrentInstanceCache = LiveInstance->Cache;
 
-		OP::ADDRESS RootAddress = GetResourceIDRoot(ImageId);
+		OP::ADDRESS RootAddress = ImageId.GetKey()->Address;
 
-		const mu::FModel* Model = LiveInstance->Model.Get();
-		const mu::FProgram& Program = Model->GetPrivate()->Program;
+		const UE::Mutable::Private::FModel* Model = LiveInstance->Model.Get();
+		const UE::Mutable::Private::FProgram& Program = Model->GetPrivate()->Program;
 
 		// TODO: It should be possible to reuse this data if cleared in the correct places only, together with HeapImageDesc.
 		int32 VarValue = CVarClearImageDescCache.GetValueOnAnyThread();
@@ -440,7 +510,7 @@ namespace mu
 			m_pD->WorkingMemoryManager.CurrentInstanceCache->ClearDescCache();
 		}
 
-		mu::EOpType OpType = Program.GetOpType(RootAddress);
+		UE::Mutable::Private::EOpType OpType = Program.GetOpType(RootAddress);
 		if (GetOpDataType(OpType) == EDataType::Image)
 		{
 			// GetImageDesc may call normal execution paths where meshes are computed.
@@ -448,7 +518,17 @@ namespace mu
 					
 			int8 executionOptions = 0;
 			TSharedRef<CodeRunner> Runner = CodeRunner::Create(
-					m_pD->Settings, m_pD, EExecutionStrategy::MinimizeMemory, LiveInstance->Model, LiveInstance->OldParameters.Get(), RootAddress, FSystem::AllLODs, executionOptions, 0, FScheduledOp::EType::ImageDesc);
+					m_pD->Settings,
+					m_pD,
+					EExecutionStrategy::MinimizeMemory,
+					LiveInstance->Model,
+					LiveInstance->OldParameters.Get(),
+					RootAddress,
+					FSystem::AllLODs,
+					executionOptions,
+					0,
+					FScheduledOp::EType::ImageDesc,
+					LiveInstance->ExternalResourceProvider);
 			
 			constexpr bool bForceInlineExecution = true;
 			UE::Tasks::FTask CompletionEvent = Runner->StartRun(bForceInlineExecution);
@@ -465,20 +545,25 @@ namespace mu
 	}
 
 
-	UE::Tasks::TTask<FExtendedImageDesc> FSystem::GetImageDesc(FInstance::FID instanceID, FResourceID ImageId)
+	UE::Tasks::TTask<FExtendedImageDesc> FSystem::GetImageDesc(FInstance::FID instanceID, const FImageId& ImageId)
 	{
 		LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
 		MUTABLE_CPUPROFILER_SCOPE(SystemGetImageDesc);
 
+		if (!ImageId)
+		{
+			return UE::Tasks::MakeCompletedTask<FExtendedImageDesc>();
+		}
+		
 		// Find the live instance
 		FLiveInstance* LiveInstance = m_pD->FindLiveInstance(instanceID);
 		check(LiveInstance);
 		m_pD->WorkingMemoryManager.CurrentInstanceCache = LiveInstance->Cache;
 
-		OP::ADDRESS RootAddress = GetResourceIDRoot(ImageId);
+		OP::ADDRESS RootAddress = ImageId.GetKey()->Address;
 
-		const mu::FModel* Model = LiveInstance->Model.Get();
-		const mu::FProgram& Program = Model->GetPrivate()->Program;
+		const UE::Mutable::Private::FModel* Model = LiveInstance->Model.Get();
+		const UE::Mutable::Private::FProgram& Program = Model->GetPrivate()->Program;
 
 		// TODO: It should be possible to reuse this data if cleared in the correct places only, together with HeapImageDesc.
 		int32 VarValue = CVarClearImageDescCache.GetValueOnAnyThread();
@@ -488,7 +573,7 @@ namespace mu
 		}
 
 		m_pD->WorkingMemoryManager.BeginRunnerThread();
-		mu::EOpType OpType = Program.GetOpType(RootAddress);
+		UE::Mutable::Private::EOpType OpType = Program.GetOpType(RootAddress);
 		if (GetOpDataType(OpType) != EDataType::Image)
 		{
 			m_pD->WorkingMemoryManager.EndRunnerThread();
@@ -500,7 +585,17 @@ namespace mu
 		// GetImageDesc may call normal execution paths where meshes are computed.
 		int8 ExecutionOptions = 0;
 		TSharedRef<CodeRunner> Runner = CodeRunner::Create(
-				m_pD->Settings, m_pD, EExecutionStrategy::MinimizeMemory, LiveInstance->Model, LiveInstance->OldParameters.Get(), RootAddress, FSystem::AllLODs, ExecutionOptions, 0, FScheduledOp::EType::ImageDesc);
+				m_pD->Settings,
+				m_pD,
+				EExecutionStrategy::MinimizeMemory,
+				LiveInstance->Model,
+				LiveInstance->OldParameters.Get(),
+				RootAddress,
+				FSystem::AllLODs,
+				ExecutionOptions,
+				0,
+				FScheduledOp::EType::ImageDesc,
+				LiveInstance->ExternalResourceProvider);
 		
 		constexpr bool bForceInlineExecution = false;
 		UE::Tasks::FTask RunnerCompletionEvent = Runner->StartRun(bForceInlineExecution);
@@ -521,11 +616,16 @@ namespace mu
 
 	}	
 
-    TSharedPtr<const FMesh> FSystem::GetMeshInline(FInstance::FID instanceID, FResourceID MeshId, EMeshContentFlags MeshContentFilter)
+    TSharedPtr<const FMesh> FSystem::GetMeshInline(FInstance::FID instanceID, const FImageId& MeshId, EMeshContentFlags MeshContentFilter)
     {
 		LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
 		MUTABLE_CPUPROFILER_SCOPE(SystemGetMesh);
 
+		if (!MeshId)
+		{
+			return MakeShared<FMesh>();
+		}
+		
 		TSharedPtr<const FMesh> Result;
 
 		// Find the live instance
@@ -533,8 +633,9 @@ namespace mu
 		check(LiveInstance);
 		m_pD->WorkingMemoryManager.CurrentInstanceCache = LiveInstance->Cache;
 
-		OP::ADDRESS RootAddress = GetResourceIDRoot(MeshId);
+		OP::ADDRESS RootAddress = MeshId.GetKey()->Address;
 		Result = m_pD->BuildMesh(
+				LiveInstance->ExternalResourceProvider,
 				LiveInstance->Model, 
 				LiveInstance->OldParameters.Get(), 
 				RootAddress, 
@@ -549,23 +650,27 @@ namespace mu
 		m_pD->WorkingMemoryManager.CurrentInstanceCache = nullptr;
 		return Result;
 	}
+	
 
-	UE::Tasks::TTask<TSharedPtr<const FMesh>> FSystem::GetMesh(FInstance::FID instanceID, FResourceID MeshId, EMeshContentFlags MeshContentFilter)
+    UE::Tasks::TTask<TSharedPtr<const FMesh>> FSystem::GetMesh(FInstance::FID instanceID, const FMeshId& MeshId, EMeshContentFlags MeshContentFilter)
     {
 		LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
 		MUTABLE_CPUPROFILER_SCOPE(SystemGetMesh);
-
-		TSharedPtr<const FMesh> ResultMesh;
-
+		
+		if (!MeshId)
+		{
+			return UE::Tasks::MakeCompletedTask<TSharedPtr<const FMesh>>(new FMesh());
+		}
+		
 		// Find the live instance
 		FLiveInstance* LiveInstance = m_pD->FindLiveInstance(instanceID);
 		check(LiveInstance);
 		m_pD->WorkingMemoryManager.CurrentInstanceCache = LiveInstance->Cache;
 		m_pD->WorkingMemoryManager.BeginRunnerThread();
 		
-		OP::ADDRESS RootAddress = GetResourceIDRoot(MeshId);
+		OP::ADDRESS RootAddress = MeshId.GetKey()->Address;
 			
-		mu::EOpType OpType = LiveInstance->Model->GetPrivate()->Program.GetOpType(RootAddress);
+		UE::Mutable::Private::EOpType OpType = LiveInstance->Model->GetPrivate()->Program.GetOpType(RootAddress);
 		if (GetOpDataType(OpType) != EDataType::Mesh)
 		{
 			m_pD->WorkingMemoryManager.EndRunnerThread();
@@ -585,7 +690,8 @@ namespace mu
 				FSystem::AllLODs, 
 				ExecutionOptions, 
 				0, 
-				FScheduledOp::EType::Full);
+				FScheduledOp::EType::Full,
+				LiveInstance->ExternalResourceProvider);
 		
 		constexpr bool bForceInlineExecution = false;
 		UE::Tasks::FTask RunnerCompletionEvent = Runner->StartRun(bForceInlineExecution);
@@ -611,8 +717,72 @@ namespace mu
 				UE::Tasks::EExtendedTaskPriority::Inline);
 	}
 
+	
+	UE::Tasks::TTask<TSharedPtr<const FMaterial>> FSystem::GetMaterial(FInstance::FID InstanceID, const FMaterialId& MaterialId)
+	{
+		LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
+		MUTABLE_CPUPROFILER_SCOPE(SystemGetMaterial);
+		
+		if (!MaterialId)
+		{
+			return UE::Tasks::MakeCompletedTask<TSharedPtr<const FMaterial>>(new FMaterial());
+		}
+		
+		// Find the live instance
+		FLiveInstance* LiveInstance = m_pD->FindLiveInstance(InstanceID);
+		check(LiveInstance);
+		m_pD->WorkingMemoryManager.CurrentInstanceCache = LiveInstance->Cache;
+		m_pD->WorkingMemoryManager.BeginRunnerThread();
+		
+		OP::ADDRESS RootAddress = MaterialId.GetKey()->Address;
+			
+		UE::Mutable::Private::EOpType OpType = LiveInstance->Model->GetPrivate()->Program.GetOpType(RootAddress);
+		if (GetOpDataType(OpType) != EDataType::Material)
+		{
+			m_pD->WorkingMemoryManager.EndRunnerThread();
+			m_pD->WorkingMemoryManager.CurrentInstanceCache = nullptr;
 
-    //---------------------------------------------------------------------------------------------
+			return UE::Tasks::MakeCompletedTask<TSharedPtr<const FMaterial>>(new FMaterial());
+		}
+	
+		TSharedRef<CodeRunner> Runner = CodeRunner::Create(
+				m_pD->Settings,
+				m_pD, 
+				EExecutionStrategy::MinimizeMemory, 
+				LiveInstance->Model, 
+				LiveInstance->OldParameters.Get(), 
+				RootAddress, 
+				FSystem::AllLODs, 
+				0, 
+				0, 
+				FScheduledOp::EType::Full,
+				LiveInstance->ExternalResourceProvider);
+		
+		constexpr bool bForceInlineExecution = false;
+		UE::Tasks::FTask RunnerCompletionEvent = Runner->StartRun(bForceInlineExecution);
+
+		return UE::Tasks::Launch(TEXT("FSystem::GetMaterialResultTask"),
+				[SystemPrivate = m_pD, Runner, RootAddress]() -> TSharedPtr<const FMaterial>
+				{
+					TSharedPtr<const FMaterial> Result;
+
+					SystemPrivate->bUnrecoverableError = Runner->bUnrecoverableError;
+					if (!Runner->bUnrecoverableError)
+					{
+						Result = SystemPrivate->WorkingMemoryManager.LoadMaterial(FCacheAddress(RootAddress, 0, 0));
+					}
+					
+					SystemPrivate->WorkingMemoryManager.EndRunnerThread();
+					SystemPrivate->WorkingMemoryManager.CurrentInstanceCache = nullptr;
+					
+					return Result;
+				},
+				UE::Tasks::Prerequisites(RunnerCompletionEvent),
+				UE::Tasks::ETaskPriority::Inherit,
+				UE::Tasks::EExtendedTaskPriority::Inline);
+	}
+	
+
 	void FSystem::EndUpdate(FInstance::FID instanceID)
 	{
 		LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
@@ -730,15 +900,21 @@ namespace mu
             case EOpType::CO_PARAMETER:
             case EOpType::PR_PARAMETER:
 			case EOpType::IM_PARAMETER:
-			case EOpType::ME_PARAMETER:
 			case EOpType::MA_PARAMETER:
+			case EOpType::MI_PARAMETER:
             {
 				OP::ParameterArgs args = Program.GetOpArgs<OP::ParameterArgs>(at);
 				OP::ADDRESS ParamIndex = args.variable;
                 Flags[ParamIndex] = true;
                 break;
             }
-
+			case EOpType::ME_PARAMETER:
+			{
+				OP::MeshParameterArgs args = Program.GetOpArgs<OP::MeshParameterArgs>(at);
+				OP::ADDRESS ParamIndex = args.variable;
+				Flags[ParamIndex] = true;
+				break;
+			}
             default:
                 break;
 
@@ -833,13 +1009,20 @@ namespace mu
 
 
 	//---------------------------------------------------------------------------------------------
-	void FSystem::Private::BeginBuild(const TSharedPtr<const FModel>& InModel)
+	void FSystem::Private::BeginBuild(const TSharedPtr<const FModel>& InModel,
+		const TSharedPtr<FMeshIdRegistry>& InMeshIdRegistry,
+		const TSharedPtr<FImageIdRegistry>& InImageIdRegistry,
+		const TSharedPtr<FMaterialIdRegistry>& InMaterialIdRegistry)
 	{
 		// We don't have a FLiveInstance, let's create the memory
 		// \TODO: There is no clear moment to remove this... EndBuild?
 		WorkingMemoryManager.CurrentInstanceCache = MakeShared<FProgramCache>();
 		WorkingMemoryManager.CurrentInstanceCache->Init(InModel->GetPrivate()->Program.OpAddress.Num());
 
+    	WorkingMemoryManager.CurrentMeshIdRegistry = InMeshIdRegistry;
+    	WorkingMemoryManager.CurrentImageIdRegistry = InImageIdRegistry;
+    	WorkingMemoryManager.CurrentMaterialIdRegistry = InMaterialIdRegistry;
+    	
 		// Ensure the model cache has been created
 		WorkingMemoryManager.FindOrAddModelCache(InModel);
 
@@ -855,11 +1038,27 @@ namespace mu
 
 
 	//---------------------------------------------------------------------------------------------
-	void FSystem::Private::RunCode(const TSharedPtr<const FModel>& InModel,
-		const FParameters* InParameters, OP::ADDRESS InCodeRoot, uint32 InLODs, uint8 ExecutionOptions, int32 InImageLOD)
+	void FSystem::Private::RunCode(
+		const TSharedPtr<FExternalResourceProvider>& ExternalResourceProvider,
+		const TSharedPtr<const FModel>& InModel,
+		const FParameters* InParameters,
+		OP::ADDRESS InCodeRoot,
+		uint32 InLODs,
+		uint8 ExecutionOptions,
+		int32 InImageLOD)
 	{
-		TSharedRef<CodeRunner> Runner = CodeRunner::Create(Settings, this, EExecutionStrategy::MinimizeMemory, InModel, InParameters, InCodeRoot, InLODs,
-			ExecutionOptions, InImageLOD, FScheduledOp::EType::Full);
+		TSharedRef<CodeRunner> Runner = CodeRunner::Create(
+			Settings,
+			this,
+			EExecutionStrategy::MinimizeMemory,
+			InModel,
+			InParameters,
+			InCodeRoot,
+			InLODs,
+			ExecutionOptions,
+			InImageLOD,
+			FScheduledOp::EType::Full,
+			ExternalResourceProvider);
 		
 		constexpr bool bForceInlineExecutution = true;
 		UE::Tasks::FTask RunnerCompletionEvent = Runner->StartRun(bForceInlineExecutution);
@@ -870,11 +1069,11 @@ namespace mu
 
 
 	//---------------------------------------------------------------------------------------------
-	bool FSystem::Private::BuildBool(const TSharedPtr<const FModel>& pModel, const FParameters* Params, OP::ADDRESS at)
+	bool FSystem::Private::BuildBool(const TSharedPtr<FExternalResourceProvider>& ExternalResourceProvider, const TSharedPtr<const FModel>& pModel, const FParameters* Params, OP::ADDRESS at)
 	{
 		WorkingMemoryManager.BeginRunnerThread();
 
-		RunCode(pModel, Params, at);
+		RunCode(ExternalResourceProvider, pModel, Params, at);
 
 		bool bResult = false;
 		if (!bUnrecoverableError)
@@ -889,11 +1088,11 @@ namespace mu
 
 
 	//---------------------------------------------------------------------------------------------
-	float FSystem::Private::BuildScalar(const TSharedPtr<const FModel>& pModel, const FParameters* Params, OP::ADDRESS at)
+	float FSystem::Private::BuildScalar(const TSharedPtr<FExternalResourceProvider>& ExternalResourceProvider, const TSharedPtr<const FModel>& pModel, const FParameters* Params, OP::ADDRESS at)
 	{
 		WorkingMemoryManager.BeginRunnerThread();
 
-		RunCode(pModel, Params, at);
+		RunCode(ExternalResourceProvider, pModel, Params, at);
 
 		float Result = 0.0f;		
 		if (!bUnrecoverableError)
@@ -908,11 +1107,11 @@ namespace mu
 
 
 	//---------------------------------------------------------------------------------------------
-	int32 FSystem::Private::BuildInt(const TSharedPtr<const FModel>& pModel, const FParameters* Params, OP::ADDRESS at)
+	int32 FSystem::Private::BuildInt(const TSharedPtr<FExternalResourceProvider>& ExternalResourceProvider, const TSharedPtr<const FModel>& pModel, const FParameters* Params, OP::ADDRESS at)
 	{
 		WorkingMemoryManager.BeginRunnerThread();
 
-		RunCode(pModel, Params, at);
+		RunCode(ExternalResourceProvider, pModel, Params, at);
 
 		int32 Result = 0;
 		if (!bUnrecoverableError)
@@ -927,16 +1126,16 @@ namespace mu
 
 
 	//---------------------------------------------------------------------------------------------
-	FVector4f FSystem::Private::BuildColour(const TSharedPtr<const FModel>& pModel, const FParameters* Params, OP::ADDRESS at)
+	FVector4f FSystem::Private::BuildColour(const TSharedPtr<FExternalResourceProvider>& ExternalResourceProvider, const TSharedPtr<const FModel>& pModel, const FParameters* Params, OP::ADDRESS at)
 	{
 		WorkingMemoryManager.BeginRunnerThread();
 
 		FVector4f Result(0,0,0,1);
 
-		mu::EOpType OpType = pModel->GetPrivate()->Program.GetOpType(at);
+		UE::Mutable::Private::EOpType OpType = pModel->GetPrivate()->Program.GetOpType(at);
 		if (GetOpDataType(OpType) == EDataType::Color)
 		{
-			RunCode(pModel, Params, at);
+			RunCode(ExternalResourceProvider, pModel, Params, at);
 			if (!bUnrecoverableError)
 			{
 				Result = WorkingMemoryManager.CurrentInstanceCache->GetColour(FCacheAddress(at, 0, 0));
@@ -950,11 +1149,11 @@ namespace mu
 
 	
 	//---------------------------------------------------------------------------------------------
-	FProjector FSystem::Private::BuildProjector(const TSharedPtr<const FModel>& pModel, const FParameters* Params, OP::ADDRESS at)
+	FProjector FSystem::Private::BuildProjector(const TSharedPtr<FExternalResourceProvider>& ExternalResourceProvider, const TSharedPtr<const FModel>& pModel, const FParameters* Params, OP::ADDRESS at)
 	{
 		WorkingMemoryManager.BeginRunnerThread();
 
-    	RunCode(pModel, Params, at);
+    	RunCode(ExternalResourceProvider, pModel, Params, at);
 
 		FProjector Result;
 		if (!bUnrecoverableError)
@@ -968,16 +1167,16 @@ namespace mu
 	}
 
 	
-	TSharedPtr<const FImage> FSystem::Private::BuildImage(const TSharedPtr<const FModel>& pModel, const FParameters* Params, OP::ADDRESS at, int32 MipsToSkip, int32 InImageLOD)
+	TSharedPtr<const FImage> FSystem::Private::BuildImage(const TSharedPtr<FExternalResourceProvider>& ExternalResourceProvider, const TSharedPtr<const FModel>& pModel, const FParameters* Params, OP::ADDRESS at, int32 MipsToSkip, int32 InImageLOD)
 	{
 		WorkingMemoryManager.BeginRunnerThread();
 
 		TSharedPtr<const FImage> Result;
 
-		mu::EOpType OpType = pModel->GetPrivate()->Program.GetOpType(at);
+		UE::Mutable::Private::EOpType OpType = pModel->GetPrivate()->Program.GetOpType(at);
 		if (GetOpDataType(OpType) == EDataType::Image)
 		{
-			RunCode(pModel, Params, at, FSystem::AllLODs, uint8(MipsToSkip), InImageLOD);
+			RunCode(ExternalResourceProvider, pModel, Params, at, FSystem::AllLODs, uint8(MipsToSkip), InImageLOD);
 			if (!bUnrecoverableError)
 			{
 				Result = WorkingMemoryManager.LoadImage(FCacheAddress(at, 0, MipsToSkip), true);
@@ -990,18 +1189,18 @@ namespace mu
 	}
 
 
-	TSharedPtr<const FMesh> FSystem::Private::BuildMesh(const TSharedPtr<const FModel>& Model, const FParameters* Params, OP::ADDRESS RootAddress, EMeshContentFlags MeshContentFilter)
+	TSharedPtr<const FMesh> FSystem::Private::BuildMesh(const TSharedPtr<FExternalResourceProvider>& ExternalResourceProvider, const TSharedPtr<const FModel>& Model, const FParameters* Params, OP::ADDRESS RootAddress, EMeshContentFlags MeshContentFilter)
 	{
 		WorkingMemoryManager.BeginRunnerThread();
 
 		TSharedPtr<const FMesh> Result;
 
-		mu::EOpType OpType = Model->GetPrivate()->Program.GetOpType(RootAddress);
+		UE::Mutable::Private::EOpType OpType = Model->GetPrivate()->Program.GetOpType(RootAddress);
 
 		if (GetOpDataType(OpType) == EDataType::Mesh)
 		{
 			uint8 ExecutionOptions = static_cast<uint8>(MeshContentFilter);
-			RunCode(Model, Params, RootAddress, FSystem::AllLODs, ExecutionOptions);
+			RunCode(ExternalResourceProvider, Model, Params, RootAddress, FSystem::AllLODs, ExecutionOptions);
 			if (!bUnrecoverableError)
 			{
 				Result = WorkingMemoryManager.LoadMesh(FCacheAddress(RootAddress, 0, ExecutionOptions), true);
@@ -1014,16 +1213,16 @@ namespace mu
 	}
 
 
-	TSharedPtr<const FInstance> FSystem::Private::BuildInstance(const TSharedPtr<const FModel>& pModel, const FParameters* Params, OP::ADDRESS at)
+	TSharedPtr<const FInstance> FSystem::Private::BuildInstance(const TSharedPtr<FExternalResourceProvider>& ExternalResourceProvider, const TSharedPtr<const FModel>& pModel, const FParameters* Params, OP::ADDRESS at)
 	{
 		WorkingMemoryManager.BeginRunnerThread();
 
 		TSharedPtr<const FInstance> Result;
 
-		mu::EOpType OpType = pModel->GetPrivate()->Program.GetOpType(at);
+		UE::Mutable::Private::EOpType OpType = pModel->GetPrivate()->Program.GetOpType(at);
 		if (GetOpDataType(OpType) == EDataType::Instance)
 		{
-			RunCode(pModel, Params, at);
+			RunCode(ExternalResourceProvider, pModel, Params, at);
 			if (!bUnrecoverableError)
 			{
 				Result = WorkingMemoryManager.CurrentInstanceCache->GetInstance(FCacheAddress(at, 0, 0));
@@ -1037,7 +1236,7 @@ namespace mu
 
 
 	//---------------------------------------------------------------------------------------------
-	TSharedPtr<const FLayout> FSystem::Private::BuildLayout(const TSharedPtr<const FModel>& pModel, const FParameters* Params, OP::ADDRESS at)
+	TSharedPtr<const FLayout> FSystem::Private::BuildLayout(const TSharedPtr<FExternalResourceProvider>& ExternalResourceProvider, const TSharedPtr<const FModel>& pModel, const FParameters* Params, OP::ADDRESS at)
 	{
 		WorkingMemoryManager.BeginRunnerThread();
 
@@ -1045,10 +1244,10 @@ namespace mu
 
 		if (pModel->GetPrivate()->Program.States[0].Root)
 		{
-			mu::EOpType OpType = pModel->GetPrivate()->Program.GetOpType(at);
+			UE::Mutable::Private::EOpType OpType = pModel->GetPrivate()->Program.GetOpType(at);
 			if (GetOpDataType(OpType) == EDataType::Layout)
 			{
-				RunCode(pModel, Params, at);
+				RunCode(ExternalResourceProvider, pModel, Params, at);
 				if (!bUnrecoverableError)
 				{
 					Result = WorkingMemoryManager.CurrentInstanceCache->GetLayout(FCacheAddress(at, 0, 0));
@@ -1063,7 +1262,7 @@ namespace mu
 
 
 	//---------------------------------------------------------------------------------------------
-	TSharedPtr<const String> FSystem::Private::BuildString(const TSharedPtr<const FModel>& pModel, const FParameters* Params, OP::ADDRESS at)
+	TSharedPtr<const String> FSystem::Private::BuildString(const TSharedPtr<FExternalResourceProvider>& ExternalResourceProvider, const TSharedPtr<const FModel>& pModel, const FParameters* Params, OP::ADDRESS at)
 	{
 		WorkingMemoryManager.BeginRunnerThread();
 
@@ -1071,10 +1270,10 @@ namespace mu
 
 		if (pModel->GetPrivate()->Program.States[0].Root)
 		{
-			mu::EOpType OpType = pModel->GetPrivate()->Program.GetOpType(at);
+			UE::Mutable::Private::EOpType OpType = pModel->GetPrivate()->Program.GetOpType(at);
 			if (GetOpDataType(OpType) == EDataType::String)
 			{
-				RunCode(pModel, Params, at);
+				RunCode(ExternalResourceProvider, pModel, Params, at);
 				if (!bUnrecoverableError)
 				{
 					Result = WorkingMemoryManager.CurrentInstanceCache->GetString(FCacheAddress(at, 0, 0));
@@ -1326,7 +1525,7 @@ namespace mu
 				TSharedPtr<const FModel> CacheModel = ModelCache.Model.Pin();
 				if (CacheModel)
 				{
-					mu::FProgram& Program = CacheModel->GetPrivate()->Program;
+					UE::Mutable::Private::FProgram& Program = CacheModel->GetPrivate()->Program;
 					check(ModelCache.RomWeights.Num() == Program.Roms.Num());
 	
 					check(Program.LoadedMemTrackedRoms.GetMaxIndex() <= Program.Roms.Num());
@@ -1706,15 +1905,13 @@ namespace mu
 
 
 	//---------------------------------------------------------------------------------------------
-	FResourceID FWorkingMemoryManager::GetResourceKey(const TSharedPtr<const FModel>& Model, const FParameters* Params, uint32 ParamListIndex, OP::ADDRESS RootAt)
+	void GetResourceKey(const TSharedPtr<const FModel>& Model, const FParameters* Params, uint32 ParamListIndex, OP::ADDRESS RootAt, TMemoryTrackedArray<uint8>& ParameterValuesBlob)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(GetResourceKey);
-
-		constexpr uint32 ErrorId = 0xffff;
-
+    	
 		if (!Model)
 		{
-			return ErrorId;
+			return;
 		}
 
 		const FProgram& Program = Model->GetPrivate()->Program;
@@ -1728,7 +1925,7 @@ namespace mu
 		check(RelevantParams);
 		if (!RelevantParams)
 		{
-			return ErrorId;
+			return;
 		}
 
 		// Generate the relevant parameters blob
@@ -1895,8 +2092,8 @@ namespace mu
 
 			case EParameterType::Image:
 			{
-				DataSize = sizeof(FName);
-				Blob.Serialize((void*)&Params->GetPrivate()->Values[ParamIndex].Get<FParamAssetType>(), DataSize);
+				FString Path = Params->GetPrivate()->Values[ParamIndex].Get<FParamTextureType>()->GetPathName();
+				Blob.Serialize(GetData(Path), Path.Len() * sizeof(FString::ElementType));
 
 				// Multi-values
 				if (Params->GetPrivate()->HasMultipleValues(ParamIndex))
@@ -1905,7 +2102,27 @@ namespace mu
 					AddMultiValueKeys(Blob, Multi);
 					for (const TPair< TArray<int32>, FParameterValue >& v : Multi)
 					{
-						Blob.Serialize((void*)&v.Value.Get<FParamAssetType>(), DataSize);
+						Path = v.Value.Get<FParamTextureType>()->GetPathName();
+						Blob.Serialize(GetData(Path), Path.Len() * sizeof(FString::ElementType));
+					}
+				}
+				break;
+			}
+
+			case EParameterType::Mesh:
+			{
+				FString Path = Params->GetPrivate()->Values[ParamIndex].Get<FParamSkeletalMeshType>()->GetPathName();
+				Blob.Serialize(GetData(Path), Path.Len() * sizeof(FString::ElementType));
+
+				// Multi-values
+				if (Params->GetPrivate()->HasMultipleValues(ParamIndex))
+				{
+					const TMap< TArray<int32>, FParameterValue >& Multi = Params->GetPrivate()->MultiValues[ParamIndex];
+					AddMultiValueKeys(Blob, Multi);
+					for (const TPair< TArray<int32>, FParameterValue >& v : Multi)
+					{
+						Path = v.Value.Get<FParamSkeletalMeshType>()->GetPathName();
+						Blob.Serialize(GetData(Path), Path.Len() * sizeof(FString::ElementType));
 					}
 				}
 				break;
@@ -1937,61 +2154,42 @@ namespace mu
 				check(false);
 			}
 		}
-
-		// Increase the request id
-		++LastResourceResquestId;
-
-		FGeneratedResourceData NewKey;
+    	
 		int32 BlobBytes = Blob.GetNumBytes();
-		NewKey.ParameterValuesBlob.SetNum(BlobBytes);
-		FMemory::Memcpy(NewKey.ParameterValuesBlob.GetData(), Blob.GetData(), BlobBytes);
-
-		// See if we already have this id
-		int32 OldestCachePosition = 0;
-		uint32 OldestRequestId = 0;
-		for (int32 CacheIndex = 0; CacheIndex < GeneratedResources.Num(); ++CacheIndex)
-		{
-			FGeneratedResourceData& Data = GeneratedResources[CacheIndex];
-			bool bSameModel = Data.Model == Model;
-			bool bSameRoot = GetResourceIDRoot(Data.Id) == RootAt;
-			if (bSameModel
-				&&
-				bSameRoot
-				)
-			{
-				bool bSameBlob = Data.ParameterValuesBlob == NewKey.ParameterValuesBlob;
-				if (bSameBlob)
-				{
-					Data.LastRequestId = LastResourceResquestId;
-					return Data.Id;
-				}
-			}
-			
-			if (!Data.Model.Pin().Get() 
-				||
-				OldestRequestId > Data.LastRequestId)
-			{
-				OldestCachePosition = CacheIndex;
-				OldestRequestId = Data.Model.Pin() ? Data.LastRequestId : 0;
-			}
-		}
-
-		// Generate a new id
-		uint32 NewBlobId = ++LastResourceKeyId;
-		NewKey.Id = MakeResourceID( RootAt, NewBlobId);
-		NewKey.LastRequestId = LastResourceResquestId;
-		NewKey.Model = Model;
-
-		if (GeneratedResources.Num() >= MaxGeneratedResourceCacheSize)
-		{
-			GeneratedResources[OldestCachePosition] = MoveTemp(NewKey);
-		}
-		else
-		{
-			GeneratedResources.Add(MoveTemp(NewKey));
-		}
-
-		return NewKey.Id;
+		ParameterValuesBlob.SetNum(BlobBytes);
+		FMemory::Memcpy(ParameterValuesBlob.GetData(), Blob.GetData(), BlobBytes);
 	}
 
+
+	FMeshId FWorkingMemoryManager::GetMeshId(const TSharedPtr<const FModel>& Model, const FParameters* Params, uint32 ParamListIndex, OP::ADDRESS RootAt)
+    {
+    	FGeneratedMeshKey NewKey;
+    	NewKey.Address = RootAt;
+
+		GetResourceKey(Model, Params, ParamListIndex, RootAt, NewKey.ParameterValuesBlob);
+
+    	return CurrentMeshIdRegistry->Add(NewKey, {});
+    }
+	
+    	
+	FImageId FWorkingMemoryManager::GetImageId(const TSharedPtr<const FModel>& Model, const FParameters* Params, uint32 ParamListIndex, OP::ADDRESS RootAt)
+    {
+    	FGeneratedImageKey NewKey;
+    	NewKey.Address = RootAt;
+
+    	GetResourceKey(Model, Params, ParamListIndex, RootAt, NewKey.ParameterValuesBlob);
+
+    	return CurrentImageIdRegistry->Add(NewKey, {});
+    }
+
+	
+	FMaterialId FWorkingMemoryManager::GetMaterialId(const TSharedPtr<const FModel>& Model, const FParameters* Params, uint32 ParamListIndex, OP::ADDRESS RootAt)
+    {
+    	FGeneratedMaterialKey NewKey;
+    	NewKey.Address = RootAt;
+
+    	GetResourceKey(Model, Params, ParamListIndex, RootAt, NewKey.ParameterValuesBlob);
+
+    	return CurrentMaterialIdRegistry->Add(NewKey, {});
+    }
 }

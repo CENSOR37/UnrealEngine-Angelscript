@@ -67,17 +67,17 @@ struct FLinearColor
 	static CORE_API float sRGBToLinearTable[256];
 
 	FLinearColor() = default;
-	FORCEINLINE explicit FLinearColor(EForceInit)
+	UE_FORCEINLINE_HINT explicit FLinearColor(EForceInit)
 	: R(0), G(0), B(0), A(0)
 	{}
-	constexpr FORCEINLINE FLinearColor(float InR,float InG,float InB,float InA = 1.0f): R(InR), G(InG), B(InB), A(InA) {}
+	constexpr UE_FORCEINLINE_HINT FLinearColor(float InR,float InG,float InB,float InA = 1.0f): R(InR), G(InG), B(InB), A(InA) {}
 	
 	/**
 	 * Converts an FColor which is assumed to be in sRGB space, into linear color space.
 	 * @param Color The sRGB color that needs to be converted into linear space.
 	 * to get direct conversion use ReinterpretAsLinear
 	 */
-	constexpr FORCEINLINE FLinearColor(const FColor& Color);
+	constexpr UE_FORCEINLINE_HINT FLinearColor(const FColor& Color);
 
 	CORE_API FLinearColor(const FVector3f& Vector);
 	CORE_API explicit FLinearColor(const FVector3d& Vector); // Warning: keep this explicit, or FVector4f will be implicitly created from FVector3d via FLinearColor
@@ -120,7 +120,7 @@ struct FLinearColor
 	 * Converts an FColor coming from an observed sRGB output, into a linear color.
 	 * @param Color The sRGB color that needs to be converted into linear space.
 	 */
-	[[nodiscard]] FORCEINLINE static FLinearColor FromSRGBColor(const FColor& Color)
+	[[nodiscard]] UE_FORCEINLINE_HINT static FLinearColor FromSRGBColor(const FColor& Color)
 	{
 		return FLinearColor(Color);
 	}
@@ -133,21 +133,21 @@ struct FLinearColor
 
 	// Operators.
 
-	[[nodiscard]] FORCEINLINE float& Component(int32 Index)
+	[[nodiscard]] inline float& Component(int32 Index)
 	{
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return RGBA[Index];
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
-	[[nodiscard]] FORCEINLINE const float& Component(int32 Index) const
+	[[nodiscard]] inline const float& Component(int32 Index) const
 	{
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return RGBA[Index];
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
-	[[nodiscard]] FORCEINLINE FLinearColor operator+(const FLinearColor& ColorB) const
+	[[nodiscard]] inline FLinearColor operator+(const FLinearColor& ColorB) const
 	{
 		return FLinearColor(
 			this->R + ColorB.R,
@@ -156,7 +156,7 @@ struct FLinearColor
 			this->A + ColorB.A
 			);
 	}
-	FORCEINLINE FLinearColor& operator+=(const FLinearColor& ColorB)
+	inline FLinearColor& operator+=(const FLinearColor& ColorB)
 	{
 		R += ColorB.R;
 		G += ColorB.G;
@@ -165,7 +165,7 @@ struct FLinearColor
 		return *this;
 	}
 
-	[[nodiscard]] FORCEINLINE FLinearColor operator-(const FLinearColor& ColorB) const
+	[[nodiscard]] inline FLinearColor operator-(const FLinearColor& ColorB) const
 	{
 		return FLinearColor(
 			this->R - ColorB.R,
@@ -174,7 +174,7 @@ struct FLinearColor
 			this->A - ColorB.A
 			);
 	}
-	FORCEINLINE FLinearColor& operator-=(const FLinearColor& ColorB)
+	inline FLinearColor& operator-=(const FLinearColor& ColorB)
 	{
 		R -= ColorB.R;
 		G -= ColorB.G;
@@ -183,7 +183,7 @@ struct FLinearColor
 		return *this;
 	}
 
-	[[nodiscard]] FORCEINLINE FLinearColor operator*(const FLinearColor& ColorB) const
+	[[nodiscard]] inline FLinearColor operator*(const FLinearColor& ColorB) const
 	{
 		return FLinearColor(
 			this->R * ColorB.R,
@@ -192,7 +192,7 @@ struct FLinearColor
 			this->A * ColorB.A
 			);
 	}
-	FORCEINLINE FLinearColor& operator*=(const FLinearColor& ColorB)
+	inline FLinearColor& operator*=(const FLinearColor& ColorB)
 	{
 		R *= ColorB.R;
 		G *= ColorB.G;
@@ -201,7 +201,7 @@ struct FLinearColor
 		return *this;
 	}
 
-	[[nodiscard]] FORCEINLINE FLinearColor operator*(float Scalar) const
+	[[nodiscard]] inline FLinearColor operator*(float Scalar) const
 	{
 		return FLinearColor(
 			this->R * Scalar,
@@ -211,7 +211,7 @@ struct FLinearColor
 			);
 	}
 
-	FORCEINLINE FLinearColor& operator*=(float Scalar)
+	inline FLinearColor& operator*=(float Scalar)
 	{
 		R *= Scalar;
 		G *= Scalar;
@@ -220,7 +220,7 @@ struct FLinearColor
 		return *this;
 	}
 
-	[[nodiscard]] FORCEINLINE FLinearColor operator/(const FLinearColor& ColorB) const
+	[[nodiscard]] inline FLinearColor operator/(const FLinearColor& ColorB) const
 	{
 		return FLinearColor(
 			this->R / ColorB.R,
@@ -229,7 +229,7 @@ struct FLinearColor
 			this->A / ColorB.A
 			);
 	}
-	FORCEINLINE FLinearColor& operator/=(const FLinearColor& ColorB)
+	inline FLinearColor& operator/=(const FLinearColor& ColorB)
 	{
 		R /= ColorB.R;
 		G /= ColorB.G;
@@ -238,7 +238,7 @@ struct FLinearColor
 		return *this;
 	}
 
-	[[nodiscard]] FORCEINLINE FLinearColor operator/(float Scalar) const
+	[[nodiscard]] inline FLinearColor operator/(float Scalar) const
 	{
 		const float	InvScalar = 1.0f / Scalar;
 		return FLinearColor(
@@ -248,7 +248,7 @@ struct FLinearColor
 			this->A * InvScalar
 			);
 	}
-	FORCEINLINE FLinearColor& operator/=(float Scalar)
+	inline FLinearColor& operator/=(float Scalar)
 	{
 		const float	InvScalar = 1.0f / Scalar;
 		R *= InvScalar;
@@ -259,7 +259,7 @@ struct FLinearColor
 	}
 
 	// clamped in 0..1 range
-	[[nodiscard]] FORCEINLINE FLinearColor GetClamped(float InMin = 0.0f, float InMax = 1.0f) const
+	[[nodiscard]] inline FLinearColor GetClamped(float InMin = 0.0f, float InMax = 1.0f) const
 	{
 		FLinearColor Ret;
 
@@ -272,17 +272,17 @@ struct FLinearColor
 	}
 
 	/** Comparison operators */
-	[[nodiscard]] FORCEINLINE bool operator==(const FLinearColor& ColorB) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator==(const FLinearColor& ColorB) const
 	{
 		return this->R == ColorB.R && this->G == ColorB.G && this->B == ColorB.B && this->A == ColorB.A;
 	}
-	[[nodiscard]] FORCEINLINE bool operator!=(const FLinearColor& Other) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator!=(const FLinearColor& Other) const
 	{
 		return this->R != Other.R || this->G != Other.G || this->B != Other.B || this->A != Other.A;
 	}
 
 	// Error-tolerant comparison.
-	[[nodiscard]] FORCEINLINE bool Equals(const FLinearColor& ColorB, float Tolerance=UE_KINDA_SMALL_NUMBER) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool Equals(const FLinearColor& ColorB, float Tolerance=UE_KINDA_SMALL_NUMBER) const
 	{
 		return FMath::Abs(this->R - ColorB.R) < Tolerance && FMath::Abs(this->G - ColorB.G) < Tolerance && FMath::Abs(this->B - ColorB.B) < Tolerance && FMath::Abs(this->A - ColorB.A) < Tolerance;
 	}
@@ -293,9 +293,6 @@ struct FLinearColor
 		NewCopy.A = NewOpacity;
 		return NewCopy;
 	}
-
-	UE_DEPRECATED(4.22, "FGetHSV doesn't perform a valid HSV conversion, use MakeFromHSV8 instead")
-	[[nodiscard]] static CORE_API FLinearColor FGetHSV(uint8 H,uint8 S,uint8 V);
 
 	/**
 	 * Converts byte hue-saturation-brightness to floating point red-green-blue.
@@ -357,20 +354,14 @@ struct FLinearColor
 	* QuantizeRound can be dequantized back to linear with FColor::ReinterpretAsLinear (just /255.f)
 	* this matches the GPU UNORM<->float conversion spec and should be preferred
 	*/
-	[[nodiscard]] FORCEINLINE FColor QuantizeRound() const;
+	[[nodiscard]] inline FColor QuantizeRound() const;
 	
 	/** Quantizes the linear color and returns the result as a FColor.  This bypasses the SRGB conversion.
 	* Uses floor quantization, which does not match the GPU standard conversion.
 	* Restoration to float should be done with a +0.5 bias to restore to centered buckets.
 	* Do NOT use this for graphics or textures or images, use QuantizeRound instead.
 	*/
-	[[nodiscard]] FORCEINLINE FColor QuantizeFloor() const;
-
-	/** backwards compatible Quantize function name, does QuantizeFloor.
-	* @todo deprecate me
-	*/
-	UE_DEPRECATED(5.0, "Most callers of Quantize should have been calling QuantizeRound; to match old behavior use QuantizeFloor")
-	[[nodiscard]] FORCEINLINE FColor Quantize() const;
+	[[nodiscard]] inline FColor QuantizeFloor() const;
 
 	/** Quantizes the linear color and returns the result as a FColor with optional sRGB conversion. 
 	* Clamps in [0,1] range before conversion.
@@ -378,7 +369,7 @@ struct FLinearColor
 	*/
 	[[nodiscard]] CORE_API FColor ToFColorSRGB() const;
 	
-	[[nodiscard]] FORCEINLINE FColor ToFColor(const bool bSRGB) const;
+	[[nodiscard]] inline FColor ToFColor(const bool bSRGB) const;
 	
 	/**
 	 * Returns a desaturated color, with 0 meaning no desaturation and 1 == full desaturation
@@ -396,7 +387,7 @@ struct FLinearColor
 	 *
 	 * @return The maximum color channel value
 	 */
-	[[nodiscard]] FORCEINLINE float GetMax() const
+	[[nodiscard]] UE_FORCEINLINE_HINT float GetMax() const
 	{
 		return FMath::Max( FMath::Max( FMath::Max( R, G ), B ), A );
 	}
@@ -412,7 +403,7 @@ struct FLinearColor
 	 *
 	 * @return The minimum color channel value
 	 */
-	[[nodiscard]] FORCEINLINE float GetMin() const
+	[[nodiscard]] UE_FORCEINLINE_HINT float GetMin() const
 	{
 		return FMath::Min( FMath::Min( FMath::Min( R, G ), B ), A );
 	}
@@ -435,7 +426,7 @@ struct FLinearColor
 	 * @param InValue The input value.
 	 * @return InValue clamped to [0,1]. NaNs map to 0.
 	 */
-	[[nodiscard]] static FORCEINLINE float Clamp01NansTo0(float InValue)
+	[[nodiscard]] static inline float Clamp01NansTo0(float InValue)
 	{
 		// Write this explicitly instead of using FMath::Clamp because we're particular
 		// about what happens with NaNs here.
@@ -471,7 +462,7 @@ struct FLinearColor
 	static CORE_API const FLinearColor Blue;
 	static CORE_API const FLinearColor Yellow;
 
-	[[nodiscard]] friend FORCEINLINE uint32 GetTypeHash( const FLinearColor& LinearColor )
+	[[nodiscard]] friend UE_FORCEINLINE_HINT uint32 GetTypeHash( const FLinearColor& LinearColor )
 	{
 		// Note: this assumes there's no padding in FLinearColor that could contain uncompared data.
 		return FCrc::MemCrc_DEPRECATED(&LinearColor, sizeof(FLinearColor));
@@ -479,7 +470,7 @@ struct FLinearColor
 };
 DECLARE_INTRINSIC_TYPE_LAYOUT(FLinearColor);
 
-FORCEINLINE FLinearColor operator*(float Scalar,const FLinearColor& Color)
+UE_FORCEINLINE_HINT FLinearColor operator*(float Scalar,const FLinearColor& Color)
 {
 	return Color.operator*( Scalar );
 }
@@ -506,12 +497,12 @@ public:
 
 	// Constructors.
 	FColor() = default;
-	FORCEINLINE explicit FColor(EForceInit)
+	UE_FORCEINLINE_HINT explicit FColor(EForceInit)
 	{
 		// put these into the body for proper ordering with INTEL vs non-INTEL_BYTE_ORDER
 		R = G = B = A = 0;
 	}
-	constexpr FORCEINLINE FColor( uint8 InR, uint8 InG, uint8 InB, uint8 InA = 255 )
+	constexpr inline FColor( uint8 InR, uint8 InG, uint8 InB, uint8 InA = 255 )
 		// put these into the body for proper ordering with INTEL vs non-INTEL_BYTE_ORDER
 #if PLATFORM_LITTLE_ENDIAN
 		: B(InB), G(InG), R(InR), A(InA)
@@ -520,7 +511,7 @@ public:
 #endif
 	{}
 
-	FORCEINLINE explicit FColor( uint32 InColor )
+	UE_FORCEINLINE_HINT explicit FColor( uint32 InColor )
 	{ 
 		DWColor() = InColor; 
 	}
@@ -550,17 +541,17 @@ public:
 	}
 
 	// Operators.
-	[[nodiscard]] FORCEINLINE bool operator==( const FColor &C ) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator==( const FColor &C ) const
 	{
 		return DWColor() == C.DWColor();
 	}
 
-	[[nodiscard]] FORCEINLINE bool operator!=( const FColor& C ) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator!=( const FColor& C ) const
 	{
 		return DWColor() != C.DWColor();
 	}
 
-	FORCEINLINE void operator+=(const FColor& C)
+	inline void operator+=(const FColor& C)
 	{
 		R = (uint8) FMath::Min((int32) R + (int32) C.R,255);
 		G = (uint8) FMath::Min((int32) G + (int32) C.G,255);
@@ -689,7 +680,7 @@ public:
 	 * This matches the GPU spec conversion for U8<->float
 	 * @return The linear color representation.
 	 */
-	[[nodiscard]] FORCEINLINE FLinearColor ReinterpretAsLinear() const
+	[[nodiscard]] inline FLinearColor ReinterpretAsLinear() const
 	{
 		constexpr float inv255 = 1.f / 255.f;
 		return FLinearColor(R * inv255, G * inv255, B * inv255, A * inv255);
@@ -725,7 +716,7 @@ public:
 	/**
 	 * Gets the color in a packed uint32 format packed in the order ARGB.
 	 */
-	[[nodiscard]] FORCEINLINE uint32 ToPackedARGB() const
+	[[nodiscard]] UE_FORCEINLINE_HINT uint32 ToPackedARGB() const
 	{
 		return ( A << 24 ) | ( R << 16 ) | ( G << 8 ) | ( B << 0 );
 	}
@@ -733,7 +724,7 @@ public:
 	/**
 	 * Gets the color in a packed uint32 format packed in the order ABGR.
 	 */
-	[[nodiscard]] FORCEINLINE uint32 ToPackedABGR() const
+	[[nodiscard]] UE_FORCEINLINE_HINT uint32 ToPackedABGR() const
 	{
 		return ( A << 24 ) | ( B << 16 ) | ( G << 8 ) | ( R << 0 );
 	}
@@ -741,7 +732,7 @@ public:
 	/**
 	 * Gets the color in a packed uint32 format packed in the order RGBA.
 	 */
-	[[nodiscard]] FORCEINLINE uint32 ToPackedRGBA() const
+	[[nodiscard]] UE_FORCEINLINE_HINT uint32 ToPackedRGBA() const
 	{
 		return ( R << 24 ) | ( G << 16 ) | ( B << 8 ) | ( A << 0 );
 	}
@@ -749,7 +740,7 @@ public:
 	/**
 	 * Gets the color in a packed uint32 format packed in the order BGRA.
 	 */
-	[[nodiscard]] FORCEINLINE uint32 ToPackedBGRA() const
+	[[nodiscard]] UE_FORCEINLINE_HINT uint32 ToPackedBGRA() const
 	{
 		return ( B << 24 ) | ( G << 16 ) | ( R << 8 ) | ( A << 0 );
 	}
@@ -770,7 +761,7 @@ public:
 	static CORE_API const FColor Silver;
 	static CORE_API const FColor Emerald;
 
-	[[nodiscard]] friend FORCEINLINE uint32 GetTypeHash( const FColor& Color )
+	[[nodiscard]] friend UE_FORCEINLINE_HINT uint32 GetTypeHash( const FColor& Color )
 	{
 		return Color.DWColor();
 	}
@@ -787,7 +778,7 @@ private:
 };
 DECLARE_INTRINSIC_TYPE_LAYOUT(FColor);
 
-constexpr FORCEINLINE FLinearColor::FLinearColor(const FColor& Color)
+constexpr UE_FORCEINLINE_HINT FLinearColor::FLinearColor(const FColor& Color)
 	: R(sRGBToLinearTable[Color.R])
     , G(sRGBToLinearTable[Color.G])
     , B(sRGBToLinearTable[Color.B])
@@ -795,7 +786,7 @@ constexpr FORCEINLINE FLinearColor::FLinearColor(const FColor& Color)
 {
 }
 
-FORCEINLINE FColor FLinearColor::QuantizeRound() const
+inline FColor FLinearColor::QuantizeRound() const
 {
 	// Avoid FMath::RoundToInt because it calls floor()
 	return FColor(
@@ -806,7 +797,7 @@ FORCEINLINE FColor FLinearColor::QuantizeRound() const
 	);
 }
 
-FORCEINLINE FColor FLinearColor::QuantizeFloor() const
+inline FColor FLinearColor::QuantizeFloor() const
 {
 	return FColor(
 		(uint8)(Clamp01NansTo0(R) * 255.f),
@@ -816,12 +807,7 @@ FORCEINLINE FColor FLinearColor::QuantizeFloor() const
 	);
 }
 
-FORCEINLINE FColor FLinearColor::Quantize() const
-{
-	return QuantizeFloor();
-}
-
-FORCEINLINE FColor FLinearColor::ToFColor(const bool bSRGB) const
+inline FColor FLinearColor::ToFColor(const bool bSRGB) const
 {
 	if ( bSRGB )
 	{
@@ -848,7 +834,7 @@ template <> struct TIsPODType<FLinearColor> { enum { Value = true }; };
 /**
  * Helper struct for a 16 bit 565 color of a DXT1/3/5 block.
  */
-struct FDXTColor565
+struct UE_DEPRECATED(5.7, "FDXTColor565 is deprecated, manipulate DXT blocks directly as required") FDXTColor565
 {
 	/** Blue component, 5 bit. */
 	uint16 B:5;
@@ -864,8 +850,9 @@ struct FDXTColor565
 /**
  * Helper struct for a 16 bit 565 color of a DXT1/3/5 block.
  */
-struct FDXTColor16
+struct UE_DEPRECATED(5.7, "FDXTColor16 is deprecated, manipulate DXT blocks directly as required") FDXTColor16
 {
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	union 
 	{
 		/** 565 Color */
@@ -873,20 +860,23 @@ struct FDXTColor16
 		/** 16 bit entity representation for easy access. */
 		uint16 Value;
 	};
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 };
 
 
 /**
  * Structure encompassing single DXT1 block.
  */
-struct FDXT1
+struct UE_DEPRECATED(5.7, "FDXT1 is deprecated, manipulate DXT blocks directly as required") FDXT1
 {
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	/** Color 0/1 */
 	union
 	{
 		FDXTColor16 Color[2];
 		uint32 Colors;
 	};
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	/** Indices controlling how to blend colors. */
 	uint32 Indices;
 };
@@ -895,17 +885,22 @@ struct FDXT1
 /**
  * Structure encompassing single DXT5 block
  */
-struct FDXT5
+struct UE_DEPRECATED(5.7, "FDXT5 is deprecated, manipulate DXT blocks directly as required") FDXT5
 {
 	/** Alpha component of DXT5 */
 	uint8	Alpha[8];
 	/** DXT1 color component. */
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FDXT1	DXT1;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 };
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 
 // Make DXT helpers act like PODs
 template <> struct TIsPODType<FDXT1> { enum { Value = true }; };
 template <> struct TIsPODType<FDXT5> { enum { Value = true }; };
 template <> struct TIsPODType<FDXTColor16> { enum { Value = true }; };
 template <> struct TIsPODType<FDXTColor565> { enum { Value = true }; };
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

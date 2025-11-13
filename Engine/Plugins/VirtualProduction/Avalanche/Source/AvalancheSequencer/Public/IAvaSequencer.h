@@ -21,6 +21,7 @@ class SWidget;
 class UAvaSequence;
 class UObject;
 class USequencerSettings;
+struct FAvaSequencePreset;
 
 class IAvaSequencer
 {
@@ -29,7 +30,14 @@ public:
 
 	virtual const IAvaSequencerProvider& GetProvider() const = 0;
 
-	virtual TSharedRef<ISequencer> GetSequencer() const = 0;
+	UE_DEPRECATED(5.7, "Get sequencer by shared reference is deprecated. Use GetSequencerPtr instead.")
+	virtual TSharedRef<ISequencer> GetSequencer() const
+	{
+		return GetSequencerPtr().ToSharedRef();
+	}
+
+	/** Gets the sequencer ptr if available. */
+	virtual TSharedPtr<ISequencer> GetSequencerPtr() const = 0;
 
 	virtual USequencerSettings* GetSequencerSettings() const = 0;
 
@@ -73,6 +81,9 @@ public:
 
 	virtual bool CanAddSequence() const = 0;
 	virtual UAvaSequence* AddSequence(UAvaSequence* const InParentSequence = nullptr) = 0;
+
+	/** Creates new sequences based on the given presets */
+	virtual uint32 AddSequenceFromPresets(TConstArrayView<const FAvaSequencePreset*> InPresets) = 0;
 
 	virtual void DeleteSequences(const TSet<UAvaSequence*>& InSequences) = 0;
 };

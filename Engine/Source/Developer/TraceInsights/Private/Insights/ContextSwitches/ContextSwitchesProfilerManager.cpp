@@ -7,6 +7,7 @@
 #include "Modules/ModuleManager.h"
 
 // TraceServices
+#include "Common/ProviderLock.h"
 #include "TraceServices/Model/ContextSwitches.h"
 
 // TraceInsights
@@ -93,7 +94,7 @@ void FContextSwitchesProfilerManager::Shutdown()
 	FInsightsManager::Get()->GetSessionChangedEvent().RemoveAll(this);
 
 	// Unregister tick function.
-	FTSTicker::GetCoreTicker().RemoveTicker(OnTickHandle);
+	FTSTicker::RemoveTicker(OnTickHandle);
 
 	FContextSwitchesProfilerManager::Instance.Reset();
 }
@@ -134,10 +135,13 @@ bool FContextSwitchesProfilerManager::Tick(float DeltaTime)
 		TSharedPtr<const TraceServices::IAnalysisSession> Session = FInsightsManager::Get()->GetSession();
 		if (Session.IsValid())
 		{
-			TraceServices::FAnalysisSessionReadScope SessionReadScope(*Session.Get());
-
-			const TraceServices::IContextSwitchesProvider* ContextSwitchesProvider = TraceServices::ReadContextSwitchesProvider(*Session.Get());
-			if (ContextSwitchesProvider && ContextSwitchesProvider->HasData())
+			bool bHasData = false;
+			if (const TraceServices::IContextSwitchesProvider* ContextSwitchesProvider = TraceServices::ReadContextSwitchesProvider(*Session.Get()))
+			{
+				TraceServices::FProviderReadScopeLock ScopedLock(*ContextSwitchesProvider);
+				bHasData = ContextSwitchesProvider->HasData();
+			}
+			if (bHasData)
 			{
 				using namespace UE::Insights::TimingProfiler;
 
@@ -157,9 +161,9 @@ bool FContextSwitchesProfilerManager::Tick(float DeltaTime)
 
 				if (!ContextSwitchesSharedState.IsValid())
 				{
-					ContextSwitchesSharedState = MakeShared<FContextSwitchesSharedState>(TimingView.Get());
-					ContextSwitchesSharedState->AddCommands();
+					ContextSwitchesSharedState = MakeShared<FContextSwitchesSharedState>(nullptr);
 					IModularFeatures::Get().RegisterModularFeature(Timing::TimingViewExtenderFeatureName, ContextSwitchesSharedState.Get());
+					ContextSwitchesSharedState->OnBeginSession(*TimingView.Get());
 				}
 			}
 

@@ -178,7 +178,7 @@ public:
 	 * @param bExpand			The new expansion state
 	 * @param bRecurse			Whether or not to apply the expansion change to any children
 	 */
-	void SetRootExpansionStates(const bool bExpand, const bool bRecurse);
+	virtual void SetRootExpansionStates(const bool bExpand, const bool bRecurse) override;
 
 	/**
 	 * Adds an action to execute next tick
@@ -205,6 +205,14 @@ public:
 	virtual FVector2D GetScrollDistanceRemaining() override;
 	virtual TSharedRef<SWidget> GetScrollWidget() override;
 	// End of IScrollableWidget interface
+
+	/**
+	 * Resets the selected sections to the default 'All' section.
+	 * Base class returns false as sections selection is not application to all detail views.
+	 * 
+	 * @return whether the operation succeeded.
+	 */
+	virtual bool ResetToDefaultSection() override { return false; }
 
 protected:
 	/**
@@ -293,6 +301,7 @@ protected:
 	virtual void CustomUpdatePropertyMap(TSharedPtr<FDetailLayoutBuilderImpl>& InDetailLayout) {}
 
 	void GetExpansionState(UStruct* BaseStruct, FStringPrefixTree& OutPrefixTree) const;
+	UStruct* GetExpansionStruct(const TSharedRef<FPropertyNode>& StartNode);
 
 	/** Updates the property map while keeping the expansion state of all items */
 	void UpdatePropertyMapsWithItemExpansions();
@@ -551,6 +560,9 @@ protected:
 	/** Used to refresh the tree when the allow list filter changes */
 	FDelegateHandle PropertyPermissionListChangedDelegate;
 	FDelegateHandle PropertyPermissionListEnabledDelegate;
+
+	/** Used to refresh the tree when the language changes */
+	FDelegateHandle OnCultureChangedDelegate;
 
 	/** Delegate for overriding the show modified filter */
 	FSimpleDelegate CustomFilterDelegate;

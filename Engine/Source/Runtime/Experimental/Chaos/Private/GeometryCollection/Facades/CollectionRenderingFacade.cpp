@@ -5,7 +5,9 @@
 =============================================================================*/
 
 #include "GeometryCollection/Facades/CollectionRenderingFacade.h"
+#include "GeometryCollection/Facades/CollectionVertexBoneWeightsFacade.h"
 #include "GeometryCollection/GeometryCollection.h"
+#include "Generators/CapsuleGenerator.h"
 
 namespace GeometryCollection::Facades
 {
@@ -25,6 +27,7 @@ namespace GeometryCollection::Facades
 		, TriangleSectionAttribute(InCollection, "Sections", FGeometryCollection::MaterialGroup)
 		, MaterialPathAttribute(InCollection, "MaterialPath", FGeometryCollection::MaterialGroup)
 		, GeometryNameAttribute(InCollection, "Name", FGeometryCollection::GeometryGroup)
+		, GeometryTransformAttribute(InCollection, "Transform", FGeometryCollection::GeometryGroup)
 		, GeometryHitProxyIndexAttribute(InCollection, "HitIndex", FGeometryCollection::GeometryGroup)
 		, VertexStartAttribute(InCollection, "VertexStart", FGeometryCollection::GeometryGroup)
 		, VertexCountAttribute(InCollection, "VertexCount", FGeometryCollection::GeometryGroup)
@@ -33,7 +36,8 @@ namespace GeometryCollection::Facades
 		, MaterialStartAttribute(InCollection, "MaterialsStart", FGeometryCollection::GeometryGroup, FGeometryCollection::MaterialGroup)
 		, MaterialCountAttribute(InCollection, "MaterialsCount", FGeometryCollection::GeometryGroup)
 		, GeometrySelectionAttribute(InCollection, "SelectionState", FGeometryCollection::GeometryGroup)
-
+		, BoneWeightsAttribute(InCollection, FVertexBoneWeightsFacade::BoneWeightsAttributeName, FGeometryCollection::VerticesGroup)
+		, BoneIndicesAttribute(InCollection, FVertexBoneWeightsFacade::BoneIndicesAttributeName, FGeometryCollection::VerticesGroup)
 	{}
 
 	FRenderingFacade::FRenderingFacade(const FManagedArrayCollection& InCollection)
@@ -51,6 +55,7 @@ namespace GeometryCollection::Facades
 		, TriangleSectionAttribute(InCollection, "Sections", FGeometryCollection::MaterialGroup)
 		, MaterialPathAttribute(InCollection, "MaterialPath", FGeometryCollection::MaterialGroup)
 		, GeometryNameAttribute(InCollection, "Name", FGeometryCollection::GeometryGroup)
+		, GeometryTransformAttribute(InCollection, "Transform", FGeometryCollection::GeometryGroup)
 		, GeometryHitProxyIndexAttribute(InCollection, "HitIndex", FGeometryCollection::GeometryGroup)
 		, VertexStartAttribute(InCollection, "VertexStart", FGeometryCollection::GeometryGroup, FGeometryCollection::VerticesGroup)
 		, VertexCountAttribute(InCollection, "VertexCount", FGeometryCollection::GeometryGroup)
@@ -59,6 +64,8 @@ namespace GeometryCollection::Facades
 		, MaterialStartAttribute(InCollection, "MaterialsStart", FGeometryCollection::GeometryGroup, FGeometryCollection::MaterialGroup)
 		, MaterialCountAttribute(InCollection, "MaterialsCount", FGeometryCollection::GeometryGroup)
 		, GeometrySelectionAttribute(InCollection, "SelectionState", FGeometryCollection::GeometryGroup)
+		, BoneWeightsAttribute(InCollection, FVertexBoneWeightsFacade::BoneWeightsAttributeName, FGeometryCollection::VerticesGroup)
+		, BoneIndicesAttribute(InCollection, FVertexBoneWeightsFacade::BoneIndicesAttributeName, FGeometryCollection::VerticesGroup)
 	{}
 
 	//
@@ -80,6 +87,7 @@ namespace GeometryCollection::Facades
 		TriangleSectionAttribute.Add();
 		MaterialPathAttribute.Add();
 		GeometryNameAttribute.Add();
+		GeometryTransformAttribute.Add();
 		GeometryHitProxyIndexAttribute.Add();
 		VertexStartAttribute.Add();
 		VertexCountAttribute.Add();
@@ -121,14 +129,8 @@ namespace GeometryCollection::Facades
 		return 0;
 	}
 
-	void FRenderingFacade::AddPoint(const FVector3f& InPoint)
+	static void AddPointGeometryHelper(const FVector3f& InPoint, TArrayView<FVector3f> Vertices, int32 VertexStart, TArrayView<FIntVector> Tris)
 	{
-		constexpr int32 NumVertices = 15;
-		constexpr int32 NumTriangles = 9;
-
-		TArray<FVector3f> Vertices; Vertices.AddUninitialized(NumVertices);
-		TArray<FIntVector> Tris; Tris.AddUninitialized(NumTriangles);
-
 		constexpr float Extension = 1.f;
 
 		// Add vertices
@@ -168,22 +170,56 @@ namespace GeometryCollection::Facades
 		Vertices[13] = FVector3f(InPoint) + FVector3f(0.f, 0.f, -SmallExtension);
 		Vertices[14] = FVector3f(InPoint) + FVector3f(0.f, 0.f, SmallExtension);
 
-		AddTriangle(Chaos::FTriangle(Vertices[0], Vertices[1], Vertices[2]));
-		AddTriangle(Chaos::FTriangle(Vertices[3], Vertices[4], Vertices[5]));
-		AddTriangle(Chaos::FTriangle(Vertices[6], Vertices[7], Vertices[8]));
-		AddTriangle(Chaos::FTriangle(Vertices[13], Vertices[9], Vertices[14]));
-		AddTriangle(Chaos::FTriangle(Vertices[14], Vertices[10], Vertices[13]));
-		AddTriangle(Chaos::FTriangle(Vertices[9], Vertices[11], Vertices[10]));
-		AddTriangle(Chaos::FTriangle(Vertices[10], Vertices[12], Vertices[9]));
-		AddTriangle(Chaos::FTriangle(Vertices[13], Vertices[11], Vertices[12]));
-		AddTriangle(Chaos::FTriangle(Vertices[12], Vertices[11], Vertices[14]));
+		Tris[0] = FIntVector( VertexStart + 0,  VertexStart + 1,  VertexStart + 2  );
+		Tris[1] = FIntVector( VertexStart + 3,  VertexStart + 4,  VertexStart + 5  );
+		Tris[2] = FIntVector( VertexStart + 6,  VertexStart + 7,  VertexStart + 8  );
+		Tris[3] = FIntVector( VertexStart + 13, VertexStart + 9,  VertexStart + 14 );
+		Tris[4] = FIntVector( VertexStart + 14, VertexStart + 10, VertexStart + 13 );
+		Tris[5] = FIntVector( VertexStart + 9,  VertexStart + 11, VertexStart + 10 );
+		Tris[6] = FIntVector( VertexStart + 10, VertexStart + 12, VertexStart + 9  );
+		Tris[7] = FIntVector( VertexStart + 13, VertexStart + 11, VertexStart + 12 );
+		Tris[8] = FIntVector( VertexStart + 12, VertexStart + 11, VertexStart + 14 );
+	}
+
+	void FRenderingFacade::AddPoint(const FVector3f& InPoint)
+	{
+		check(!IsConst());
+		if (IsValid())
+		{
+			constexpr int32 NumVertices = 15;
+			constexpr int32 NumTriangles = 9;
+
+			TManagedArray<FVector3f>& Vertices = VertexAttribute.Modify();
+			TManagedArray<FIntVector>& Indices = IndicesAttribute.Modify();
+
+			int32 IndicesStart = IndicesAttribute.AddElements(NumTriangles);
+			int32 VertexStart = VertexAttribute.AddElements(NumVertices);
+			TArrayView<FIntVector> TriangleView(Indices.GetData() + IndicesStart, NumTriangles);
+			TArrayView<FVector3f> VertexView(Vertices.GetData() + VertexStart, NumVertices);
+			AddPointGeometryHelper(InPoint, VertexView, VertexStart, TriangleView);
+		}
 	}
 
 	void FRenderingFacade::AddPoints(TArray<FVector3f>&& InPoints)
 	{
-		for (int32 Idx = 0; Idx < InPoints.Num(); ++Idx)
+		check(!IsConst());
+		if (IsValid() && !InPoints.IsEmpty())
 		{
-			AddPoint(InPoints[Idx]);
+			constexpr int32 NumVerticesPerPoint = 15;
+			constexpr int32 NumTrianglesPerPoint = 9;
+			TManagedArray<FVector3f>& Vertices = VertexAttribute.Modify();
+			TManagedArray<FIntVector>& Indices = IndicesAttribute.Modify();
+
+			int32 IndicesStart = IndicesAttribute.AddElements(NumTrianglesPerPoint * InPoints.Num());
+			int32 VertexStart = VertexAttribute.AddElements(NumVerticesPerPoint * InPoints.Num());
+
+			for (int32 Idx = 0; Idx < InPoints.Num(); ++Idx)
+			{
+				TArrayView<FIntVector> TriangleView(Indices.GetData() + IndicesStart + Idx * NumTrianglesPerPoint, NumTrianglesPerPoint);
+				int32 LocalVertexStart = VertexStart + Idx * NumVerticesPerPoint;
+				TArrayView<FVector3f> VertexView(Vertices.GetData() + LocalVertexStart, NumVerticesPerPoint);
+				AddPointGeometryHelper(InPoints[Idx], VertexView, LocalVertexStart, TriangleView);
+			}
 		}
 	}
 
@@ -291,6 +327,14 @@ namespace GeometryCollection::Facades
 		AddSurface(MoveTemp(Vertices), MoveTemp(Tris), MoveTemp(Normals), MoveTemp(Colors));
 	}
 
+	void FRenderingFacade::AddBoxes(const TArray<FBox>& InBoxes)
+	{
+		for (int32 Idx = 0; Idx < InBoxes.Num(); ++Idx)
+		{
+			AddBox(InBoxes[Idx]);
+		}
+	}
+
 	void FRenderingFacade::AddSphere(const FSphere& InSphere, const FLinearColor& InColor)
 	{
 		AddSphere((FVector3f)InSphere.Center, (float)InSphere.W, InColor);
@@ -377,6 +421,14 @@ namespace GeometryCollection::Facades
 		AddSurface(MoveTemp(Vertices), MoveTemp(Tris), MoveTemp(VertexNormals), MoveTemp(VertexColors));
 	}
 
+	void FRenderingFacade::AddSpheres(const TArray<FSphere>& InSpheres, const FLinearColor& InColor)
+	{
+		for (int32 Idx = 0; Idx < InSpheres.Num(); ++Idx)
+		{
+			AddSphere(InSpheres[Idx], InColor);
+		}
+	}
+
 	void FRenderingFacade::AddTetrahedron(const TArray<FVector3f>& InVertices, const FIntVector4& InIndices)
 	{
 		constexpr int32 NumVertices = 4;
@@ -402,6 +454,35 @@ namespace GeometryCollection::Facades
 		{
 			AddTetrahedron(InVertices, InIndices[Idx]);
 		}
+	}
+
+	void FRenderingFacade::AddSurfaceBoneWeightsAndIndices(TArray<TArray<float>>&& InBoneWeights, TArray<TArray<int32>>&& InBoneIndices)
+	{
+		check(!IsConst());
+		if (IsValid())
+		{
+			const int32 GeomIndex = (GeometryNameAttribute.Num() - 1);
+			check(GeomIndex >= 0);
+
+			const int32 VertexStart = VertexStartAttribute[GeomIndex];
+
+			if (InBoneWeights.Num() == InBoneIndices.Num())
+			{
+				const int32 NumVertices = InBoneIndices.Num();
+
+				BoneWeightsAttribute.Add();
+				BoneIndicesAttribute.Add();
+				TManagedArray<TArray<float>>& BoneWeights = BoneWeightsAttribute.Modify();
+				TManagedArray<TArray<int32>>& BoneIndices = BoneIndicesAttribute.Modify();
+				for (int32 VtxIndex = 0; VtxIndex < NumVertices; ++VtxIndex)
+				{
+					const int32 CollectionCVtxIndex = VertexStart + VtxIndex;
+					BoneWeights[CollectionCVtxIndex] = MoveTemp(InBoneWeights[VtxIndex]);
+					BoneIndices[CollectionCVtxIndex] = MoveTemp(InBoneIndices[VtxIndex]);
+				}
+			}
+		}
+		
 	}
 
 	void FRenderingFacade::AddSurface(TArray<FVector3f>&& InVertices, TArray<FIntVector>&& InIndices, TArray<FVector3f>&& InNormals, TArray<FLinearColor>&& InColors)
@@ -487,7 +568,7 @@ namespace GeometryCollection::Facades
 	}
 
 
-	int32 FRenderingFacade::StartGeometryGroup(FString InName)
+	int32 FRenderingFacade::StartGeometryGroup(FString InName, const FTransform& InTm)
 	{
 		check(!IsConst());
 
@@ -496,7 +577,7 @@ namespace GeometryCollection::Facades
 		{
 			GeomIndex = GeometryNameAttribute.AddElements(1);
 			GeometryNameAttribute.Modify()[GeomIndex] = InName;
-
+			GeometryTransformAttribute.Modify()[GeomIndex] = InTm;
 			VertexStartAttribute.Modify()[GeomIndex] = VertexAttribute.Num();
 			VertexCountAttribute.Modify()[GeomIndex] = 0;
 			IndicesStartAttribute.Modify()[GeomIndex] = IndicesAttribute.Num();
@@ -550,6 +631,18 @@ namespace GeometryCollection::Facades
 		}
 	}
 
+	void FRenderingFacade::SetGroupTransform(int32 InGeometryGroupIndex, const FTransform& InTm)
+	{
+		check(!IsConst());
+		if(IsValid())
+		{
+			// Only support changing the currently open group
+			checkf(GeometryNameAttribute.Num() - 1 == InGeometryGroupIndex, TEXT("Attempted to modify a previously closed geometry group transform"));
+
+			GeometryTransformAttribute.Modify()[InGeometryGroupIndex] = InTm;
+		}
+	}
+
 	FRenderingFacade::FStringIntMap FRenderingFacade::GetGeometryNameToIndexMap() const
 	{
 		FStringIntMap Map;
@@ -572,6 +665,78 @@ namespace GeometryCollection::Facades
 		return RetCount;
 	}
 
+	void FRenderingFacade::AddCapsule(const float Length, const float Radius, FLinearColor Color, int32 Sides)
+	{
+		UE::Geometry::FCapsuleGenerator Generator;
+		Generator.Radius = FMath::Max(UE_SMALL_NUMBER, Radius);
+		Generator.SegmentLength = FMath::Max(UE_SMALL_NUMBER, Length);
+		Generator.NumCircleSteps = FMath::Max(3, Sides);
+		Generator.Generate();
+
+		TArray<FVector3f> NarrowVerts;
+		TArray<FLinearColor> Colors;
+		TArray<FIntVector> Triangles;
+		NarrowVerts.Reserve(Generator.Vertices.Num());
+		Colors.Reserve(Generator.Vertices.Num());
+		Triangles.Reserve(Generator.Triangles.Num());
+
+		for(const FVector3d& WideVertex : Generator.Vertices)
+		{
+			NarrowVerts.Add((FVector3f)WideVertex);
+			Colors.Add(Color);
+		}
+
+		for(const UE::Geometry::FIndex3i& TriIndices : Generator.Triangles)
+		{
+			Triangles.Add({TriIndices.A, TriIndices.B, TriIndices.C});
+		}
+
+		AddSurface(MoveTemp(NarrowVerts), MoveTemp(Triangles), MoveTemp(Generator.Normals), MoveTemp(Colors));
+	}
+
+	void FRenderingFacade::AddFaces(const TArray<FVector3f>& InVertices, TArray<FIntVector>& InIndices, TArray<FLinearColor>& InColors)
+	{
+		check(!IsConst());
+		if(IsValid())
+		{
+			TArray<FVector3f> ExpandedVerts;
+			TArray<FVector3f> ExpandedNormals;
+			TArray<FLinearColor> ExpandedColors;
+			TArray<FIntVector> ExpandedIndices;
+
+			const int32 NumExpandedVerts = InIndices.Num() * 3;
+			ExpandedVerts.SetNumUninitialized(NumExpandedVerts);
+			ExpandedNormals.SetNumUninitialized(NumExpandedVerts);
+			ExpandedColors.SetNumUninitialized(NumExpandedVerts);
+			ExpandedIndices.SetNumUninitialized(InIndices.Num());
+
+			int32 VertexBase = 0;
+			for(int32 FaceIndex = 0; FaceIndex < InIndices.Num(); ++FaceIndex)
+			{
+				const FIntVector Face = InIndices[FaceIndex];
+				const FVector3f AB = InVertices[Face[1]] - InVertices[Face[0]];
+				const FVector3f AC = InVertices[Face[2]] - InVertices[Face[0]];
+				const FVector3f FaceNormal = FVector3f::CrossProduct(AB, AC).GetSafeNormal();
+
+				ExpandedVerts[VertexBase + 0] = InVertices[Face[0]];
+				ExpandedVerts[VertexBase + 1] = InVertices[Face[1]];
+				ExpandedVerts[VertexBase + 2] = InVertices[Face[2]];
+
+				ExpandedNormals[VertexBase + 0] = FaceNormal;
+				ExpandedNormals[VertexBase + 1] = FaceNormal;
+				ExpandedNormals[VertexBase + 2] = FaceNormal;
+
+				ExpandedColors[VertexBase + 0] = InColors[Face[0]];
+				ExpandedColors[VertexBase + 1] = InColors[Face[1]];
+				ExpandedColors[VertexBase + 2] = InColors[Face[2]];
+
+				ExpandedIndices[FaceIndex] = {VertexBase, VertexBase + 1, VertexBase + 2};
+				VertexBase += 3;
+			}
+
+			AddSurface(MoveTemp(ExpandedVerts), MoveTemp(ExpandedIndices), MoveTemp(ExpandedNormals), MoveTemp(ExpandedColors));
+		}
+	}
 
 }; // GeometryCollection::Facades
 

@@ -39,7 +39,7 @@ namespace UbaCoordinatorHordeModule
 FUbaHordeAgentManager::FUbaHordeAgentManager(const FString& InWorkingDir, const FString& InBinariesPath)
 	:	WorkingDir(InWorkingDir)
 	,	BinariesPath(InBinariesPath)
-	,	LastRequestFailTime(1)
+	,	LastRequestFailTime(0)
 	,	TargetCoreCount(0)
 	,	EstimatedCoreCount(0)
 	,   ActiveCoreCount(0)
@@ -268,6 +268,7 @@ void FUbaHordeAgentManager::ThreadAgent(FHordeAgentWrapper& Wrapper)
 			{
 #if PLATFORM_WINDOWS
 				{ TEXT("UbaAgent.exe"), TEXT("UbaAgent.Bundle.ref") },
+				{ TEXT("UbaWine.dll.so"), TEXT("UbaWine.Bundle.ref") },
 #elif PLATFORM_LINUX
 				{ TEXT("UbaAgent"), TEXT("UbaAgent.Bundle.ref") },
 				{ TEXT("UbaAgent.debug"), TEXT("UbaAgent.debug.Bundle.ref") },
@@ -478,6 +479,10 @@ void FUbaHordeAgentManager::ThreadAgent(FHordeAgentWrapper& Wrapper)
 		// After 15 seconds of idling agent will automatically disconnect
 		UbaAgentArgs.AddRaw("-MaxIdle=15");
 
+		#if PLATFORM_MAC
+		UbaAgentArgs.Add("-KillTcpHogs");
+		#endif
+
 		UbaAgentArgs.AddRaw("-Dir=%UE_HORDE_SHARED_DIR%\\Uba");
 		UbaAgentArgs.AddRaw("-Eventfile=%UE_HORDE_TERMINATION_SIGNAL_FILE%");
 		UbaAgentArgs.Add(FAnsiString::Printf("-Description=%s", TCHAR_TO_ANSI(*Agent->GetMachineInfo().LeaseLink)));
@@ -518,45 +523,51 @@ void FUbaHordeAgentManager::ThreadAgent(FHordeAgentWrapper& Wrapper)
 
 	ON_SCOPE_EXIT{ EstimatedCoreCount -= MachineCoreCount; ActiveCoreCount -= MachineCoreCount; --AgentsActive; UpdateStatus(nullptr); };
 
-	uint32 callCounter = 0; // TODO: This should react on the listen string instead of waiting for two text messages :)
+	FString Response;
+	bool bConnected = false;
 
 	while (Agent->IsValid() && !ShouldExit.Wait(100))
 	{
-		Agent->Poll(UbaCoordinatorHordeModule::bHordeForwardAgentLogs);
+		bool bReadResponse = (bUseListen && !bConnected);
+		Agent->Poll(bReadResponse || UbaCoordinatorHordeModule::bHordeForwardAgentLogs, bReadResponse ? &Response : nullptr);
 
-		if (!bUseListen)
+		if (!bUseListen || bConnected)
 		{
 			continue;
 		}
 
-		if (callCounter++ == 2)
+		if (!Response.Contains(TEXT("Listening on")))
 		{
-			FString CryptoNonce16;
-			if (Agent->GetMachineInfo().Encryption != EUbaHordeEncryption::None)
-			{
-				// Generate random crypto nonce for UbaAgent
-				CryptoNonce16.Reserve(16);
-				for (int32 CharacterIndex = 0; CharacterIndex < 16; ++CharacterIndex)
-				{
-					CryptoNonce16.AppendChar(TEXT("0123456789abcdef")[FMath::Rand() % 0xF]);
-				}
-			}
+			continue;
+		}
 
-			// Add this machine as client to the remote agent.
-			// Use JSON field "port" when adding clients while "agentPort" is used for UbaAgent to listen to on the server side.
-			const bool bAddClientSuccess = AddClientCallback(
-				AddClientUserData,
-				StringCast<uba::tchar>(*UbaAgentIp).Get(),
-				static_cast<uint16>(UbaPort.Port),
-				Agent->GetMachineInfo().Encryption != EUbaHordeEncryption::None ? StringCast<uba::tchar>(*CryptoNonce16).Get() : nullptr
-			);
-
-			if (!bAddClientSuccess)
+		FString CryptoNonce16;
+		if (Agent->GetMachineInfo().Encryption != EUbaHordeEncryption::None)
+		{
+			// Generate random crypto nonce for UbaAgent
+			CryptoNonce16.Reserve(16);
+			for (int32 CharacterIndex = 0; CharacterIndex < 16; ++CharacterIndex)
 			{
-				UE_LOG(LogUbaHorde, Display, TEXT("Server_AddClient(%s:%u) failed"), *UbaAgentIp, UbaPort.Port);
-				return;
+				CryptoNonce16.AppendChar(TEXT("0123456789abcdef")[FMath::Rand() % 0xF]);
 			}
 		}
+
+		// Add this machine as client to the remote agent.
+		// Use JSON field "port" when adding clients while "agentPort" is used for UbaAgent to listen to on the server side.
+		const bool bAddClientSuccess = AddClientCallback(
+			AddClientUserData,
+			StringCast<uba::tchar>(*UbaAgentIp).Get(),
+			static_cast<uint16>(UbaPort.Port),
+			Agent->GetMachineInfo().Encryption != EUbaHordeEncryption::None ? StringCast<uba::tchar>(*CryptoNonce16).Get() : nullptr
+		);
+
+		if (!bAddClientSuccess)
+		{
+			UE_LOG(LogUbaHorde, Display, TEXT("Server_AddClient(%s:%u) failed"), *UbaAgentIp, UbaPort.Port);
+			return;
+		}
+
+		bConnected = true;
 	}
 }
 

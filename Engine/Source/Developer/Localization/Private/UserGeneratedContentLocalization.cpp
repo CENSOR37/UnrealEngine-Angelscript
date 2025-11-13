@@ -24,6 +24,8 @@
 #include "PortableObjectFormatDOM.h"
 #include "SourceControlHelpers.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(UserGeneratedContentLocalization)
+
 #define LOCTEXT_NAMESPACE "UserGeneratedContentLocalization"
 
 DEFINE_LOG_CATEGORY_STATIC(LogUGCLocalization, Log, All);
@@ -137,34 +139,91 @@ FString GetLocalizationScratchDirectory()
 	return FPaths::Combine(FPaths::ProjectIntermediateDir(), TEXT("Localization"));
 }
 
-FString GetLocalizationScratchDirectory(const TSharedRef<IPlugin>& Plugin)
+FString GetLocalizationScratchDirectory(const FString& LocalizationTargetName)
 {
-	return FPaths::Combine(GetLocalizationScratchDirectory(), Plugin->GetName());
+	return FPaths::Combine(GetLocalizationScratchDirectory(), LocalizationTargetName);
+}
+
+FStringView GetLocalizationTargetNameFieldName()
+{
+	return TEXTVIEW("UGCLocalizationTargetName");
 }
 
 FString GetLocalizationTargetName(const TSharedRef<IPlugin>& Plugin)
 {
-	// Note: If you change this naming scheme you'll need to handle backwards computability with existing data,
-	//       and other code (such as the cooker) that assumes it can use the plugin name as the target name
-	//       (@see GetLocalizationTargetDirectory overload that takes the PluginName and PluginContentDirectory)
+	FString LocalizationTargetName;
+
+#if WITH_EDITOR
+	if (const TSharedPtr<FJsonObject>& CachedDescriptorJson = Plugin->GetDescriptorJson())
+	{
+		CachedDescriptorJson->TryGetStringField(GetLocalizationTargetNameFieldName(), LocalizationTargetName);
+	}
+	else
+#endif // WITH_EDITOR
+	{
+		FString FileContents;
+		if (FFileHelper::LoadFileToString(FileContents, *Plugin->GetDescriptorFileName()))
+		{
+			TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(FileContents);
+			TSharedPtr<FJsonObject> DescriptorJson;
+			if (FJsonSerializer::Deserialize(Reader, DescriptorJson) && DescriptorJson.IsValid())
+			{
+				DescriptorJson->TryGetStringField(GetLocalizationTargetNameFieldName(), LocalizationTargetName);
+			}
+		}
+	}
+
+	if (!LocalizationTargetName.IsEmpty())
+	{
+		return LocalizationTargetName;
+	}
+
+	// Note: If you change this naming scheme you'll need to handle backwards computability with existing data
 	return Plugin->GetName();
 }
 
+#if WITH_EDITOR
+
+bool SetLocalizationTargetName(const TSharedRef<IPlugin>& Plugin, const FString& LocalizationTargetName, bool bUseSourceControl, FText& OutFailReason)
+{
+	FPluginDescriptor PluginDescriptor = Plugin->GetDescriptor();
+	if (!LocalizationTargetName.IsEmpty())
+	{
+		PluginDescriptor.AdditionalFieldsToWrite.Emplace(GetLocalizationTargetNameFieldName(), MakeShared<FJsonValueString>(LocalizationTargetName));
+	}
+	else
+	{
+		PluginDescriptor.AdditionalFieldsToRemove.Emplace(GetLocalizationTargetNameFieldName());
+	}
+
+	PreWriteFileWithSCC(Plugin->GetDescriptorFileName(), bUseSourceControl);
+	const bool bResult = Plugin->UpdateDescriptor(PluginDescriptor, OutFailReason);
+	PostWriteFileWithSCC(Plugin->GetDescriptorFileName(), bUseSourceControl);
+	return bResult;
+}
+
+#endif // WITH_EDITOR
+
 FString GetLocalizationTargetDirectory(const TSharedRef<IPlugin>& Plugin)
 {
-	return FPaths::Combine(Plugin->GetContentDir(), TEXT("Localization"), Plugin->GetName());
+	return GetLocalizationTargetDirectory(GetLocalizationTargetName(Plugin), Plugin->GetContentDir());
 }
 
 FString GetLocalizationTargetDirectory(const TSharedRef<IPlugin>& Plugin, const FString& LocalizationTargetRootDirectoryOverride)
 {
-	return LocalizationTargetRootDirectoryOverride.IsEmpty()
-		? GetLocalizationTargetDirectory(Plugin)
-		: FPaths::Combine(LocalizationTargetRootDirectoryOverride, Plugin->GetName());
+	return GetLocalizationTargetDirectory(GetLocalizationTargetName(Plugin), Plugin->GetContentDir(), LocalizationTargetRootDirectoryOverride);
 }
 
-FString GetLocalizationTargetDirectory(const FString& PluginName, const FString& PluginContentDirectory)
+FString GetLocalizationTargetDirectory(const FString& LocalizationTargetName, const FString& PluginContentDirectory)
 {
-	return FPaths::Combine(PluginContentDirectory, TEXT("Localization"), PluginName);
+	return FPaths::Combine(PluginContentDirectory, TEXT("Localization"), LocalizationTargetName);
+}
+
+FString GetLocalizationTargetDirectory(const FString& LocalizationTargetName, const FString& PluginContentDirectory, const FString& LocalizationTargetRootDirectoryOverride)
+{
+	return LocalizationTargetRootDirectoryOverride.IsEmpty()
+		? GetLocalizationTargetDirectory(LocalizationTargetName, PluginContentDirectory)
+		: FPaths::Combine(LocalizationTargetRootDirectoryOverride, LocalizationTargetName);
 }
 
 FString GetLocalizationTargetUGCLocFile(const FString& LocalizationTargetName, const FString& LocalizationTargetDirectory)
@@ -301,8 +360,8 @@ bool ExportLocalization(TArrayView<const TSharedRef<IPlugin>> Plugins, const FEx
 	for (const TSharedRef<IPlugin>& Plugin : Plugins)
 	{
 		const FString PluginLocalizationTargetName = GetLocalizationTargetName(Plugin);
-		const FString PluginLocalizationScratchDirectory = GetLocalizationScratchDirectory(Plugin);
-		const FString PluginLocalizationTargetDirectory = GetLocalizationTargetDirectory(Plugin, ExportOptions.LocalizationTargetRootDirectoryOverride);
+		const FString PluginLocalizationScratchDirectory = GetLocalizationScratchDirectory(PluginLocalizationTargetName);
+		const FString PluginLocalizationTargetDirectory = GetLocalizationTargetDirectory(PluginLocalizationTargetName, Plugin->GetContentDir(), ExportOptions.LocalizationTargetRootDirectoryOverride);
 
 		// Track the source file hashes when the export started, so that we can detect post-export whether the files have actually changed
 		TMap<FString, FXxHash64>& LocalizationFileHashes = PerTargetLocalizationFileHashes.FindOrAdd(PluginLocalizationTargetName);
@@ -328,7 +387,7 @@ bool ExportLocalization(TArrayView<const TSharedRef<IPlugin>> Plugins, const FEx
 		}
 		if (!ExportOptions.LocalizationTargetRootDirectoryOverride.IsEmpty() && ExportOptions.MergeProjectDataWithRootDirectoryOverrideData.IsSet())
 		{
-			const FString PluginLocalizationSourceDirectory = GetLocalizationTargetDirectory(Plugin);
+			const FString PluginLocalizationSourceDirectory = GetLocalizationTargetDirectory(PluginLocalizationTargetName, Plugin->GetContentDir());
 			if (!MergeLocalization(PluginLocalizationTargetName, PluginLocalizationSourceDirectory, PluginLocalizationTargetName, PluginLocalizationScratchDirectory, ExportOptions.MergeProjectDataWithRootDirectoryOverrideData.GetValue(), /*bUseSourceControl*/false))
 			{
 				return false;
@@ -425,6 +484,7 @@ bool ExportLocalization(TArrayView<const TSharedRef<IPlugin>> Plugins, const FEx
 				}
 				
 				ConfigSection.Add(TEXT("SearchAllAssets"), TEXT("false"));
+				ConfigSection.Add(TEXT("ApplyRedirectorsToCollections"), TEXT("false"));
 
 				GatherConfig.AddGatherTextStep(GatherStepIndex++, MoveTemp(ConfigSection));
 			}
@@ -561,8 +621,8 @@ bool ExportLocalization(TArrayView<const TSharedRef<IPlugin>> Plugins, const FEx
 	for (const TSharedRef<IPlugin>& Plugin : Plugins)
 	{
 		const FString PluginLocalizationTargetName = GetLocalizationTargetName(Plugin);
-		const FString PluginLocalizationScratchDirectory = GetLocalizationScratchDirectory(Plugin);
-		const FString PluginLocalizationTargetDirectory = GetLocalizationTargetDirectory(Plugin, ExportOptions.LocalizationTargetRootDirectoryOverride);
+		const FString PluginLocalizationScratchDirectory = GetLocalizationScratchDirectory(PluginLocalizationTargetName);
+		const FString PluginLocalizationTargetDirectory = GetLocalizationTargetDirectory(PluginLocalizationTargetName, Plugin->GetContentDir(), ExportOptions.LocalizationTargetRootDirectoryOverride);
 
 		const bool bUseSourceControl = ExportOptions.LocalizationTargetRootDirectoryOverride.IsEmpty();
 
@@ -662,6 +722,7 @@ bool CompileLocalizationTarget(const FString& LocalizationTargetDirectory, const
 		FTextLocalizationMetaDataResource LocMeta;
 		if (FTextLocalizationResourceGenerator::GenerateLocMeta(LocTextHelper, LocResName, LocMeta))
 		{
+			LocMeta.bIsUGC = true;
 			if (!LocMeta.SaveToFile(LocalizationTargetDirectory / LocMetaName))
 			{
 				UE_LOG(LogUGCLocalization, Error, TEXT("Failed to save LocMeta file for '%s'"), *LocTextHelper.GetTargetName());
@@ -708,7 +769,7 @@ bool CompileLocalization(TArrayView<const TSharedRef<IPlugin>> Plugins, const FU
 	for (const TSharedRef<IPlugin>& Plugin : Plugins)
 	{
 		const FString PluginLocalizationTargetName = GetLocalizationTargetName(Plugin);
-		const FString PluginLocalizationTargetDirectory = GetLocalizationTargetDirectory(Plugin);
+		const FString PluginLocalizationTargetDirectory = GetLocalizationTargetDirectory(PluginLocalizationTargetName, Plugin->GetContentDir());
 		if (!CompileLocalization(PluginLocalizationTargetName, PluginLocalizationTargetDirectory, PluginLocalizationTargetDirectory, DefaultDescriptor))
 		{
 			return false;
@@ -970,10 +1031,10 @@ bool MergeLocalization(const FString& SourceLocalizationTargetName, const FStrin
 		else
 		{
 			// File doesn't exist at dest; just copy directly from source
-			PreWriteFileWithSCC(DestFilename);
+			PreWriteFileWithSCC(DestFilename, bUseSourceControl);
 			if (IFileManager::Get().Copy(*DestFilename, *SourceFilename) == COPY_OK)
 			{
-				PostWriteFileWithSCC(DestFilename);
+				PostWriteFileWithSCC(DestFilename, bUseSourceControl);
 				UE_LOG(LogUGCLocalization, Log, TEXT("Merge copied '%s' to '%s'"), *SourceFilename, *DestFilename);
 			}
 			else
@@ -1086,7 +1147,7 @@ void CleanupLocalization(TArrayView<const TSharedRef<IPlugin>> PluginsToClean, T
 		for (const TSharedRef<IPlugin>& Plugin : Plugins)
 		{
 			const FString PluginLocalizationTargetName = GetLocalizationTargetName(Plugin);
-			const FString PluginLocalizationTargetDirectory = GetLocalizationTargetDirectory(Plugin);
+			const FString PluginLocalizationTargetDirectory = GetLocalizationTargetDirectory(PluginLocalizationTargetName, Plugin->GetContentDir());
 
 			// Find any leftover PO files to cleanup
 			const FString PluginPOFilename = PluginLocalizationTargetName + TEXT(".po");

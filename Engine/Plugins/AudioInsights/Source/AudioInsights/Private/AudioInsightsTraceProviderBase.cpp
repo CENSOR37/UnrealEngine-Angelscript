@@ -2,34 +2,30 @@
 
 #include "AudioInsightsTraceProviderBase.h"
 
-#if !WITH_EDITOR
 #include "AudioInsightsModule.h"
 #include "AudioInsightsTimingViewExtender.h"
 #include "Modules/ModuleManager.h"
-#endif // !WITH_EDITOR
 
 namespace UE::Audio::Insights
 {
 	FTraceProviderBase::FTraceProviderBase(FName InName)
 		: Name(InName)
 	{
-#if !WITH_EDITOR
 		FAudioInsightsModule& AudioInsightsModule = FAudioInsightsModule::GetChecked();
 		FAudioInsightsTimingViewExtender& AudioInsightsTimingViewExtender = AudioInsightsModule.GetTimingViewExtender();
 		AudioInsightsTimingViewExtender.OnTimingViewTimeMarkerChanged.AddRaw(this, &FTraceProviderBase::OnTimingViewTimeMarkerChanged);
-#endif // !WITH_EDITOR
+		AudioInsightsTimingViewExtender.OnTimeControlMethodReset.AddRaw(this, &FTraceProviderBase::OnTimeControlMethodReset);
 	}
 
 	FTraceProviderBase::~FTraceProviderBase()
 	{
-#if !WITH_EDITOR
 		if (FModuleManager::Get().IsModuleLoaded("AudioInsights"))
 		{
 			FAudioInsightsModule& AudioInsightsModule = FAudioInsightsModule::GetChecked();
 			FAudioInsightsTimingViewExtender& AudioInsightsTimingViewExtender = AudioInsightsModule.GetTimingViewExtender();
 			AudioInsightsTimingViewExtender.OnTimingViewTimeMarkerChanged.RemoveAll(this);
+			AudioInsightsTimingViewExtender.OnTimeControlMethodReset.RemoveAll(this);
 		}
-#endif // !WITH_EDITOR
 	}
 
 	FName FTraceProviderBase::GetName() const
@@ -45,6 +41,99 @@ namespace UE::Audio::Insights
 	void FTraceProviderBase::FTraceAnalyzerBase::OnAnalysisBegin(const FOnAnalysisContext& Context)
 	{
 		Provider->Reset();
+
+		UE::Trace::IAnalyzer::FInterfaceBuilder& Builder = Context.InterfaceBuilder;
+		Builder.RouteEvent(RouteID_ChannelAnnounce, "Trace", "ChannelAnnounce");
+		Builder.RouteEvent(RouteID_ChannelToggle, "Trace", "ChannelToggle");
+	}
+
+	bool FTraceProviderBase::FTraceAnalyzerBase::OnEvent(uint16 RouteId, EStyle Style, const FOnEventContext& Context)
+	{
+#if WITH_EDITOR
+		if (ShouldIgnoreNewEvents())
+		{
+			return true;
+		}
+#endif // WITH_EDITOR
+
+		switch (RouteId)
+		{
+			case RouteID_ChannelAnnounce:
+			{
+				return HandleChannelAnnounceEvent(RouteId, Style, Context);
+				break;
+			}
+			case RouteID_ChannelToggle:
+				return HandleChannelToggleEvent(RouteId, Style, Context);
+				break;
+			default:
+			{
+				return OnHandleEvent(RouteId, Style, Context);
+			}
+		}
+	}
+
+	bool FTraceProviderBase::FTraceAnalyzerBase::HandleChannelAnnounceEvent(uint16 RouteId, EStyle Style, const FOnEventContext& Context)
+	{
+		if (AudioChannelID.IsSet() && AudioMixerChannelID.IsSet())
+		{
+			return OnEventSuccess(RouteId, Style, Context);
+		}
+
+		const Trace::IAnalyzer::FEventData& EventData = Context.EventData;
+
+		FString ChannelName;
+		EventData.GetString("Name", ChannelName);
+
+		if (!AudioChannelID.IsSet() && ChannelName.Compare("Audio") == 0)
+		{
+			AudioChannelID = EventData.GetValue<uint32>("Id");
+		}
+		else if (!AudioMixerChannelID.IsSet() && ChannelName.Compare("AudioMixer") == 0)
+		{
+			AudioMixerChannelID = EventData.GetValue<uint32>("Id");
+		}
+
+		return OnEventSuccess(RouteId, Style, Context);
+	}
+
+	bool FTraceProviderBase::FTraceAnalyzerBase::HandleChannelToggleEvent(uint16 RouteId, EStyle Style, const FOnEventContext& Context)
+	{
+		if (!AudioChannelID.IsSet() || !AudioMixerChannelID.IsSet())
+		{
+			return OnEventSuccess(RouteId, Style, Context);
+		}
+
+		const bool bPrevAudioChannelIsEnabled = bAudioChannelIsEnabled;
+		const bool bPrevAudioMixerChannelIsEnabled = bAudioMixerChannelIsEnabled;
+
+		const Trace::IAnalyzer::FEventData& EventData = Context.EventData;
+		const uint32 ToggledChannelID = EventData.GetValue<uint32>("Id");
+		if (ToggledChannelID == AudioChannelID.GetValue())
+		{
+			bAudioChannelIsEnabled = EventData.GetValue<bool>("IsEnabled");
+		}
+		else if (ToggledChannelID == AudioMixerChannelID.GetValue())
+		{
+			bAudioMixerChannelIsEnabled = EventData.GetValue<bool>("IsEnabled");
+		}
+
+		const bool bChannelStateHasBeenChanged = bAudioChannelIsEnabled != bPrevAudioChannelIsEnabled || bAudioMixerChannelIsEnabled != bPrevAudioMixerChannelIsEnabled;
+		const bool bProviderRequiresRefresh = bAudioChannelIsEnabled && bAudioMixerChannelIsEnabled && bChannelStateHasBeenChanged;
+												
+		if (bProviderRequiresRefresh)
+		{
+			if (IsInGameThread())
+			{
+				Provider->OnTraceChannelsEnabled();
+			}
+			else
+			{
+				ExecuteOnGameThread(TEXT("FTraceProviderBase::FTraceAnalyzerBase::::OnTraceChannelsEnabled"), [this] { Provider->OnTraceChannelsEnabled(); });
+			}
+		}
+
+		return OnEventSuccess(RouteId, Style, Context);
 	}
 
 	bool FTraceProviderBase::FTraceAnalyzerBase::OnEventSuccess(uint16 RouteId, EStyle Style, const FOnEventContext& Context)
@@ -61,5 +150,36 @@ namespace UE::Audio::Insights
 		constexpr bool bEventSucceeded = false;
 		ensureAlwaysMsgf(bEventSucceeded, TEXT("'%s' TraceProvider's Analyzer message with RouteId '%u' event not handled"), *ProviderName, RouteId);
 		return bEventSucceeded;
+	}
+
+	bool FTraceProviderBase::FTraceAnalyzerBase::ShouldIgnoreNewEvents() const
+	{
+		return Provider->GetMessageCacheAndProcessingStatus() == ECacheAndProcess::None;
+	}
+
+	bool FTraceProviderBase::FTraceAnalyzerBase::ShouldProcessNewEvents() const
+	{
+		return Provider->GetMessageCacheAndProcessingStatus() == ECacheAndProcess::Latest;
+	}
+
+	bool FTraceProviderBase::IsMessageProcessingPaused() const
+	{
+#if WITH_EDITOR
+		return GetMessageCacheAndProcessingStatus() != ECacheAndProcess::Latest;
+#else
+		return false;
+#endif // WITH_EDITOR
+	}
+
+	ECacheAndProcess FTraceProviderBase::GetMessageCacheAndProcessingStatus() const
+	{
+		const FAudioInsightsModule& AudioInsightsModule = FAudioInsightsModule::GetChecked();
+		return AudioInsightsModule.GetTimingViewExtender().GetMessageCacheAndProcessingStatus();
+	}
+
+	void FTraceProviderBase::ResetMessageProcessType()
+	{
+		FAudioInsightsModule& AudioInsightsModule = FAudioInsightsModule::GetChecked();
+		AudioInsightsModule.GetTimingViewExtender().ResetMessageProcessType();
 	}
 } // namespace UE::Audio::Insights

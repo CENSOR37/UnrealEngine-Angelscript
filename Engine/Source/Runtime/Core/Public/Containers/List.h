@@ -4,6 +4,7 @@
 
 #include "CoreTypes.h"
 #include "Misc/AssertionMacros.h"
+#include "Templates/UnrealTemplate.h"
 
 template <class ContainerType>
 class TLinkedListIteratorBase
@@ -17,19 +18,19 @@ public:
 	/**
 	 * Advances the iterator to the next element.
 	 */
-	FORCEINLINE void Next()
+	inline void Next()
 	{
 		checkSlow(CurrentLink);
 		CurrentLink = (ContainerType*)CurrentLink->GetNextLink();
 	}
 
-	FORCEINLINE TLinkedListIteratorBase& operator++()
+	inline TLinkedListIteratorBase& operator++()
 	{
 		Next();
 		return *this;
 	}
 
-	FORCEINLINE TLinkedListIteratorBase operator++(int)
+	inline TLinkedListIteratorBase operator++(int)
 	{
 		auto Tmp = *this;
 		Next();
@@ -37,13 +38,13 @@ public:
 	}
 
 	/** conversion to "bool" returning true if the iterator is valid. */
-	[[nodiscard]] FORCEINLINE explicit operator bool() const
+	[[nodiscard]] UE_FORCEINLINE_HINT explicit operator bool() const
 	{ 
 		return CurrentLink != nullptr;
 	}
 
-	[[nodiscard]] FORCEINLINE bool operator==(const TLinkedListIteratorBase& Rhs) const { return CurrentLink == Rhs.CurrentLink; }
-	[[nodiscard]] FORCEINLINE bool operator!=(const TLinkedListIteratorBase& Rhs) const { return CurrentLink != Rhs.CurrentLink; }
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator==(const TLinkedListIteratorBase& Rhs) const { return CurrentLink == Rhs.CurrentLink; }
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator!=(const TLinkedListIteratorBase& Rhs) const { return CurrentLink != Rhs.CurrentLink; }
 protected:
 
 	ContainerType* CurrentLink;
@@ -61,13 +62,13 @@ public:
 	}
 
 	// Accessors.
-	FORCEINLINE ElementType& operator->() const
+	inline ElementType& operator->() const
 	{
 		checkSlow(this->CurrentLink);
 		return **(this->CurrentLink);
 	}
 
-	FORCEINLINE ElementType& operator*() const
+	inline ElementType& operator*() const
 	{
 		checkSlow(this->CurrentLink);
 		return **(this->CurrentLink);
@@ -86,13 +87,13 @@ public:
 	}
 
 	// Accessors.
-	FORCEINLINE ElementType& operator->() const
+	inline ElementType& operator->() const
 	{
 		checkSlow(this->CurrentLink);
 		return *(this->CurrentLink);
 	}
 
-	FORCEINLINE ElementType& operator*() const
+	inline ElementType& operator*() const
 	{
 		checkSlow(this->CurrentLink);
 		return *(this->CurrentLink);
@@ -128,7 +129,7 @@ public:
 	 *
 	 * This function is safe to call even if the element is not linked.
 	 */
-	FORCEINLINE void Unlink()
+	inline void Unlink()
 	{
 		if( NextLink )
 		{
@@ -149,7 +150,7 @@ public:
 	 *
 	 * @param Before	The link to insert this element before.
 	 */
-	FORCEINLINE void LinkBefore(ContainerType* Before)
+	inline void LinkBefore(ContainerType* Before)
 	{
 		checkSlow(Before != NULL);
 
@@ -169,7 +170,7 @@ public:
 	 *
 	 * @param After		The link to insert this element after.
 	 */
-	FORCEINLINE void LinkAfter(ContainerType* After)
+	inline void LinkAfter(ContainerType* After)
 	{
 		checkSlow(After != NULL);
 
@@ -189,7 +190,7 @@ public:
 	 *
 	 * @param Replace	Pointer to the element to be replaced
 	 */
-	FORCEINLINE void LinkReplace(ContainerType* Replace)
+	inline void LinkReplace(ContainerType* Replace)
 	{
 		checkSlow(Replace != NULL);
 
@@ -222,7 +223,7 @@ public:
 	 *
 	 * @param Head		Pointer to the head of the linked list - this pointer should be the main reference point for the linked list
 	 */
-	FORCEINLINE void LinkHead(ContainerType*& Head)
+	inline void LinkHead(ContainerType*& Head)
 	{
 		if (Head != NULL)
 		{
@@ -240,22 +241,22 @@ public:
 	 *
 	 * @return true if currently linked, false otherwise
 	 */
-	[[nodiscard]] FORCEINLINE bool IsLinked()
+	[[nodiscard]] UE_FORCEINLINE_HINT bool IsLinked()
 	{
 		return PrevLink != nullptr;
 	}
 
-	[[nodiscard]] FORCEINLINE ContainerType** GetPrevLink() const
+	[[nodiscard]] UE_FORCEINLINE_HINT ContainerType** GetPrevLink() const
 	{
 		return PrevLink;
 	}
 
-	[[nodiscard]] FORCEINLINE ContainerType* GetNextLink() const
+	[[nodiscard]] UE_FORCEINLINE_HINT ContainerType* GetNextLink() const
 	{
 		return NextLink;
 	}
 
-	[[nodiscard]] FORCEINLINE ContainerType* Next()
+	[[nodiscard]] UE_FORCEINLINE_HINT ContainerType* Next()
 	{
 		return NextLink;
 	}
@@ -268,10 +269,10 @@ private:
 	ContainerType** PrevLink;
 
 
-	[[nodiscard]] FORCEINLINE friend TIterator      begin(      ContainerType& List) { return TIterator     (&List); }
-	[[nodiscard]] FORCEINLINE friend TConstIterator begin(const ContainerType& List) { return TConstIterator(const_cast<ContainerType*>(&List)); }
-	[[nodiscard]] FORCEINLINE friend TIterator      end  (      ContainerType& List) { return TIterator     (nullptr); }
-	[[nodiscard]] FORCEINLINE friend TConstIterator end  (const ContainerType& List) { return TConstIterator(nullptr); }
+	[[nodiscard]] UE_FORCEINLINE_HINT friend TIterator      begin(      ContainerType& List) { return TIterator     (&List); }
+	[[nodiscard]] UE_FORCEINLINE_HINT friend TConstIterator begin(const ContainerType& List) { return TConstIterator(const_cast<ContainerType*>(&List)); }
+	[[nodiscard]] UE_FORCEINLINE_HINT friend TIterator      end  (      ContainerType& List) { return TIterator     (nullptr); }
+	[[nodiscard]] UE_FORCEINLINE_HINT friend TConstIterator end  (const ContainerType& List) { return TConstIterator(nullptr); }
 };
 
 /**
@@ -304,19 +305,19 @@ public:
 
 
 	// Accessors.
-	[[nodiscard]] FORCEINLINE ElementType* operator->()
+	[[nodiscard]] UE_FORCEINLINE_HINT ElementType* operator->()
 	{
 		return &Element;
 	}
-	[[nodiscard]] FORCEINLINE const ElementType* operator->() const
+	[[nodiscard]] UE_FORCEINLINE_HINT const ElementType* operator->() const
 	{
 		return &Element;
 	}
-	[[nodiscard]] FORCEINLINE ElementType& operator*()
+	[[nodiscard]] UE_FORCEINLINE_HINT ElementType& operator*()
 	{
 		return Element;
 	}
-	[[nodiscard]] FORCEINLINE const ElementType& operator*() const
+	[[nodiscard]] UE_FORCEINLINE_HINT const ElementType& operator*() const
 	{
 		return Element;
 	}
@@ -368,7 +369,7 @@ public:
 	}
 
 	/** conversion to "bool" returning true if the iterator is valid. */
-	[[nodiscard]] FORCEINLINE explicit operator bool() const
+	[[nodiscard]] UE_FORCEINLINE_HINT explicit operator bool() const
 	{ 
 		return CurrentNode != nullptr; 
 	}
@@ -502,6 +503,27 @@ public:
 	virtual ~TDoubleLinkedList()
 	{
 		Empty();
+	}
+
+	// Can't copy
+	TDoubleLinkedList(const TDoubleLinkedList&) = delete;
+	TDoubleLinkedList& operator=(const TDoubleLinkedList&) = delete;
+
+	/** Move Constructor/Assignment */
+	[[nodiscard]] TDoubleLinkedList(TDoubleLinkedList&& Other)
+		: TDoubleLinkedList()
+	{
+		Swap(HeadNode, Other.HeadNode);
+		Swap(TailNode, Other.TailNode);
+		Swap(ListSize, Other.ListSize);
+	}
+	
+	TDoubleLinkedList& operator=(TDoubleLinkedList&& Other)
+	{
+		Swap(HeadNode, Other.HeadNode);
+		Swap(TailNode, Other.TailNode);
+		Swap(ListSize, Other.ListSize);
+		return *this;
 	}
 
 	// Adding/Removing methods
@@ -783,9 +805,6 @@ private:
 	TDoubleLinkedListNode* HeadNode;
 	TDoubleLinkedListNode* TailNode;
 	int32 ListSize;
-
-	TDoubleLinkedList(const TDoubleLinkedList&);
-	TDoubleLinkedList& operator=(const TDoubleLinkedList&);
 
 	[[nodiscard]] friend TIterator      begin(      TDoubleLinkedList& List) { return TIterator     (List.GetHead()); }
 	[[nodiscard]] friend TConstIterator begin(const TDoubleLinkedList& List) { return TConstIterator(List.GetHead()); }

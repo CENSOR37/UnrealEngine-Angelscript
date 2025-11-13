@@ -66,61 +66,6 @@ void FIOSCrashContext::CopyMinidump(char const* OutputPath, char const* InputPat
 #endif
 }
 
-void FIOSCrashContext::ConvertMinidump(char const* OutputPath, char const* InputPath)
-{
-#if !PLATFORM_TVOS && !PLATFORM_VISIONOS
-	NSError* Error = nil;
-	NSString* Path = FString(ANSI_TO_TCHAR(InputPath)).GetNSString();
-	NSData* CrashData = [NSData dataWithContentsOfFile: Path options: NSMappedRead error: &Error];
-	if (CrashData && !Error)
-	{
-		PLCrashReport* CrashLog = [[PLCrashReport alloc] initWithData: CrashData error: &Error];
-		if (CrashLog && !Error)
-		{
-			NSString* Report = [PLCrashReportTextFormatter stringValueForCrashReport: CrashLog withTextFormat: PLCrashReportTextFormatiOS];
-			FString CrashDump = FString(Report);
-			[Report writeToFile: Path atomically: YES encoding: NSUTF8StringEncoding error: &Error];
-		}
-		else
-		{
-			NSLog(@"****UE4 %@", [Error localizedDescription]);
-		}
-        [CrashLog release];
-	}
-	else
-	{
-		NSLog(@"****UE4 %@", [Error localizedDescription]);
-	}
-	int ReportFile = open(OutputPath, O_CREAT|O_WRONLY, 0766);
-	int DumpFile = open(InputPath, O_RDONLY, 0766);
-	if (ReportFile != -1 && DumpFile != -1)
-	{
-		char Data[PATH_MAX];
-		
-		int Bytes = 0;
-		while((Bytes = read(DumpFile, Data, PATH_MAX)) > 0)
-		{
-			write(ReportFile, Data, Bytes);
-		}
-		
-		close(DumpFile);
-		close(ReportFile);
-		
-		unlink(InputPath);
-	}
-	
-	//Make sure we close file handles in case we couldn't open both above
-	if (DumpFile != -1)
-	{
-		close(DumpFile);
-	}
-	if (ReportFile != -1)
-	{
-		close(ReportFile);
-	}
-#endif
-}
-
 void FIOSCrashContext::SetGenerateScreenshotFunc(const TFunction<void (const char *const)>& InGenerateScreenshotFunc)
 {
     FIOSCrashContext::GenerateScreenshotFunc = InGenerateScreenshotFunc;
@@ -150,11 +95,14 @@ void FIOSCrashContext::GenerateInfoInFolder(char const* const InfoFolder, bool b
             
             close(ReportFile);
         }
+		
+		// generate additional files from providers.
+		DumpAdditionalContext(*FString(CrashInfoFolder));
                 
         // generate "minidump" (Apple crash log format)
         FCStringAnsi::Strncpy(FilePath, CrashInfoFolder, PATH_MAX);
         FCStringAnsi::StrncatTruncateDest(FilePath, PATH_MAX, "/minidump.dmp");
-        CopyMinidump(FilePath, GIOSAppInfo.PLCrashReportPath);
+		ConvertMinidump(FilePath, GIOSAppInfo.PLCrashReportPath);
         
         // generate "info.txt" custom data for our server
         FCStringAnsi::Strncpy(FilePath, CrashInfoFolder, PATH_MAX);
@@ -162,7 +110,7 @@ void FIOSCrashContext::GenerateInfoInFolder(char const* const InfoFolder, bool b
         ReportFile = open(FilePath, O_CREAT|O_WRONLY, 0766);
         if (ReportFile != -1)
         {
-            WriteUTF16String(ReportFile, TEXT("GameName UE4-"));
+            WriteUTF16String(ReportFile, TEXT("GameName UE5-"));
             WriteLine(ReportFile, *GIOSAppInfo.AppName);
             
             WriteUTF16String(ReportFile, TEXT("BuildVersion 1.0."));
@@ -225,7 +173,7 @@ void FIOSCrashContext::GenerateInfoInFolder(char const* const InfoFolder, bool b
     }
     else
     {
-        NSLog(@"******* UE4 - Failed to make folder: %s", CrashInfoFolder);
+        NSLog(@"******* UE5 - Failed to make folder: %s", CrashInfoFolder);
     }
 }
 
@@ -331,6 +279,17 @@ void FIOSCrashContext::AddPlatformSpecificProperties() const
 void FIOSApplicationInfo::Init()
 {
 	SCOPED_AUTORELEASE_POOL;
+	
+	// Prevent clang/ld from dead-code-eliminating the nothrow_t variants of global new.
+	// This ensures that all OS calls to operator new go through our allocators and delete cleanly.
+	{
+		std::nothrow_t t;
+		char* d = (char*)(operator new(8, t));
+		delete d;
+		
+		d = (char*)operator new[]( 8, t );
+		delete [] d;
+	}
 	
 	AppName = FApp::GetProjectName();
 	FCStringAnsi::Strncpy(AppNameUTF8, TCHAR_TO_UTF8(*AppName), PATH_MAX + 1);

@@ -25,14 +25,31 @@ struct FChainEncoderFK
 	void TransformCurrentChainTransforms(const FTransform& NewParentTransform);
 	
 	TArray<FTransform> CurrentGlobalTransforms;
-	TArray<FTransform> CurrentLocalTransforms;
 	FTransform ChainParentCurrentGlobalTransform;
 	const FResolvedBoneChain* BoneChain;
 };
 
+struct FChainDecoderCachedData
+{
+	TArray<int32> SourceBoneIndices;
+	TArray<FQuat> FromToGlobalRotationDeltas;
+	TArray<double> SourceRefPoseLengths;
+	TArray<double> TargetRefPoseLengths;
+
+	void Initialize(
+		const FResolvedBoneChain* InSourceBoneChain,
+		const FResolvedBoneChain* InTargetBoneChain,
+		const FRetargetSkeleton& InSourceSkeleton,
+		const FTargetSkeleton& InTargetSkeleton);
+};
+
 struct FChainDecoderFK
 {
-	void Initialize(const FResolvedBoneChain* InBoneChain);
+	void Initialize(
+		const FResolvedBoneChain* InSourceBoneChain,
+		const FResolvedBoneChain* InTargetBoneChain,
+		const FRetargetSkeleton& InSourceSkeleton,
+		const FTargetSkeleton& InTargetSkeleton);
 	
 	void InitializeIntermediateParentIndices(
 		const int32 InRetargetRootBoneIndex,
@@ -48,16 +65,53 @@ struct FChainDecoderFK
 		const FRetargetFKChainSettings& Settings,
 		const TArray<int32>& TargetBoneIndices,
 		FChainEncoderFK& SourceChain,
+		const TArray<FTransform>& InSourceGlobalPose,
+		const FRetargetSkeleton& SourceSkeleton,
 		const FTargetSkeleton& TargetSkeleton,
-		TArray<FTransform> &InOutGlobalPose);
+		TArray<FTransform>& InOutGlobalPose);
 	
 private:
+
+	FQuat RetargetRotation(
+		const int32 InChainIndex,
+		const FRetargetFKChainSettings& Settings,
+		const TArray<int32>& TargetBoneIndices,
+		const FTargetSkeleton& TargetSkeleton,
+		const TArray<FTransform>& InOutGlobalPose,
+		FChainEncoderFK& SourceChain,
+		FTransform& OutSourceCurrentTransform,
+		FTransform& OutSourceInitialTransform) const;
+
+	FVector RetargetPosition(
+		const int32 InChainIndex,
+		const FQuat& NewRotation,
+		const FIKRetargetPelvisMotionOp* PelvisMotionOp,
+		const FRetargetFKChainSettings& Settings,
+		const TArray<int32>& TargetBoneIndices,
+		FChainEncoderFK& SourceChain,
+		const TArray<FTransform>& InSourceGlobalPose,
+		const FRetargetSkeleton& SourceSkeleton,
+		const FTargetSkeleton& TargetSkeleton,
+		TArray<FTransform>& InOutGlobalPose,
+		const FTransform& InCurrentSourceGlobal);
+
+	FVector RetargetScale(
+		const int32 InChainIndex,
+		const FTransform& OutSourceCurrentTransform,
+		const FTransform& OutSourceInitialTransform) const;
 
 	void MatchChain(
 		const bool bScaleSourceChain,
 		const FChainEncoderFK& SourceChain,
 		const TArray<int32>& TargetBoneIndices,
-		const FVector& TargetChainOrigin);
+		const FVector& TargetChainOrigin,
+		TArray<FTransform>& InOutGlobalPose);
+
+	void BlendByAlpha(
+		const FRetargetFKChainSettings& Settings,
+		const TArray<int32>& TargetBoneIndices,
+		const FTargetSkeleton& TargetSkeleton,
+		TArray<FTransform>& InOutGlobalPose);
 
 	static FVector GetPointOnSplineFromIndexAndAlpha(const TArray<FVector>& InSplinePoints, const int32 InPointIndex, const double InSegmentAlpha);
 	
@@ -72,8 +126,8 @@ private:
 	void UpdateIntermediateParents(
 		const FTargetSkeleton& TargetSkeleton,
 		TArray<FTransform> &InOutGlobalPose);
-	
-	TArray<FTransform> CurrentGlobalTransforms;
+
+	FChainDecoderCachedData CachedData;
 	TArray<int32> IntermediateParentIndices;
 	TArray<FTransform> IntermediateLocalTransforms;
 	const FResolvedBoneChain* BoneChain;
@@ -84,6 +138,8 @@ struct FChainPairFK
 	bool Initialize(
 		const FResolvedBoneChain& InSourceBoneChain,
 		const FResolvedBoneChain& InTargetBoneChain,
+		const FRetargetSkeleton& InSourceSkeleton,
+		const FTargetSkeleton& InTargetSkeleton,
 		const FRetargetFKChainSettings& InSettings,
 		const FIKRigLogger& InLog);
 	
@@ -102,17 +158,19 @@ enum class EFKChainTranslationMode : uint8
 	Absolute						UMETA(DisplayName = "Absolute"),
 	StretchBoneLengthUniformly		UMETA(DisplayName = "Stretch Bone Length Uniformly"),
 	StretchBoneLengthNonUniformly	UMETA(DisplayName = "Stretch Bone Length Non-Uniformly"),
+	OrientAndScale					UMETA(DisplayName = "Orient and Scale"),
 };
 
 UENUM(BlueprintType)
 enum class EFKChainRotationMode : uint8
 {
-	Interpolated		UMETA(DisplayName = "Interpolated"),
-	OneToOne			UMETA(DisplayName = "One to One"),
-	OneToOneReversed	UMETA(DisplayName = "One to One Reversed"),
-	MatchChain			UMETA(DisplayName = "Match Chain"),
-	MatchScaledChain	UMETA(DisplayName = "Match Scaled Chain"),
-	None				UMETA(DisplayName = "None"),
+	None				= 5 UMETA(DisplayName = "None"),
+	Interpolated		= 0 UMETA(DisplayName = "Interpolated"),
+	OneToOne			= 1 UMETA(DisplayName = "One to One"),
+	OneToOneReversed	= 2 UMETA(DisplayName = "One to One Reversed"),
+	MatchChain			= 3 UMETA(DisplayName = "Match Chain"),
+	MatchScaledChain	= 4 UMETA(DisplayName = "Match Scaled Chain"),
+	CopyLocal			= 6 UMETA(DisplayName = "Copy Local"),
 };
 
 USTRUCT(BlueprintType)
@@ -133,12 +191,14 @@ struct FRetargetFKChainSettings
 	bool EnableFK = true;
 	
 	/** Determines how rotation is copied from the source chain to the target chain. Default is Interpolated.
+	* None: The rotation of each target bone in the chain is left at the reference pose. 
 	* Interpolated: Source and target chains are normalized by their length, then each target bone rotation is generated by finding the rotation at the same normalized distance on the source chain and interpolating between the neighboring bones.
 	* One to One: Each target bone rotation is copied from the equivalent bone in the source chain, based on the order in the chain, starting at the root of the chain. If the target chain has more bones than the source, the extra bones will remain at their reference pose.
 	* One to One Reversed: Same as One-to-One, but starting from the tip of the chain.
 	* Match Chain: Uses a Spline-IK type method to orient the target joint chain to exactly match the shape of the source chain.
 	* Match Scaled Chain: Same as Match Chain, but scales the source chain to the same length as the target chain before running the match procedure.
-	* None: The rotation of each target bone in the chain is left at the reference pose. */
+	* Copy Local: The local space rotation of the closest source bone is copied to the target. No retargeting is applied. Retarget pose is ignored.
+	*/
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FK Chain Retarget")
 	EFKChainRotationMode RotationMode = EFKChainRotationMode::Interpolated;
 
@@ -190,15 +250,22 @@ struct FIKRetargetFKChainsOpSettings : public FIKRetargetOpSettingsBase
 
 	/** Debug draw chain line thickness. */
 	UPROPERTY(EditAnywhere, Category = Debug)
-	double ChainDrawThickness = 5.0f;
+	double ChainDrawThickness = 1.0f;
 
 	/** Debug draw size used for single-bone chains. */
 	UPROPERTY(EditAnywhere, Category = Debug)
 	double ChainDrawSize = 1.0f;
 
+	/* This op maintains its own chain mapping table to allow per-op mapping.
+	 * NOTE: this is only editable through a custom UI in the details panel or the C++ API. */
+	UPROPERTY()
+	FRetargetChainMapping ChainMapping;
+
 	IKRIG_API virtual const UClass* GetControllerType() const override;
 
 	IKRIG_API virtual void CopySettingsAtRuntime(const FIKRetargetOpSettingsBase* InSettingsToCopyFrom) override;
+
+	friend FIKRetargetFKChainsOp;
 };
 
 #if WITH_EDITOR
@@ -211,7 +278,7 @@ struct FFKChainDebugData
 };
 #endif
 
-USTRUCT(BlueprintType, meta = (DisplayName = "Retarget FK Chains"))
+USTRUCT(BlueprintType, meta = (DisplayName = "FK Chains"))
 struct FIKRetargetFKChainsOp : public FIKRetargetOpBase
 {
 	GENERATED_BODY()
@@ -235,6 +302,8 @@ struct FIKRetargetFKChainsOp : public FIKRetargetOpBase
 		FIKRigLogger& Log) override;
 
 	IKRIG_API virtual void OnAddedToStack(const UIKRetargeter* InRetargetAsset, const FIKRetargetOpBase* InParentOp) override;
+
+	IKRIG_API virtual void OnAssignIKRig(const ERetargetSourceOrTarget SourceOrTarget, const UIKRigDefinition* InIKRig, const FIKRetargetOpBase* InParentOp) override;
 	
 	IKRIG_API virtual void CollectRetargetedBones(TSet<int32>& OutRetargetedBones) const override;
 
@@ -252,21 +321,22 @@ struct FIKRetargetFKChainsOp : public FIKRetargetOpBase
 
 	IKRIG_API virtual void OnReinitPropertyEdited(const FPropertyChangedEvent* InPropertyChangedEvent) override;
 
+	IKRIG_API virtual void PostLoad(const FIKRigObjectVersion::Type InVersion) override;
+
 	UPROPERTY()
 	FIKRetargetFKChainsOpSettings Settings;
-
-	/* This op maintains its own chain mapping table to allow per-op mapping */
-	UPROPERTY()
-	FRetargetChainMapping ChainMapping;
 
 #if WITH_EDITOR
 public:
 	
 	IKRIG_API virtual void DebugDraw(
 		FPrimitiveDrawInterface* InPDI,
+		const FTransform& InSourceTransform,
 		const FTransform& InComponentTransform,
 		const double InComponentScale,
 		const FIKRetargetDebugDrawState& InEditorState) const override;
+
+	virtual bool HasDebugDrawing() override { return true; };
 	
 	IKRIG_API void SaveDebugData(const TArray<FTransform>& OutTargetGlobalPose);
 	TArray<FFKChainDebugData> AllChainsDebugData;
@@ -286,6 +356,10 @@ private:
 	/** Children of the FK chains that need updated after the chains are retargeted */
 	TArray<int32> NonRetargetedChildrenToUpdate;
 	TArray<FTransform> ChildrenToUpdateLocalTransforms;
+	
+	/* Deprecated storage for chain mapping (now on settings for API access)*/
+	UPROPERTY(meta = (DeprecatedProperty))
+	FRetargetChainMapping ChainMapping_DEPRECATED;
 };
 
 /* The blueprint/python API for editing a FK Chains Op */

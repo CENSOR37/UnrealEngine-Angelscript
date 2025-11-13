@@ -277,7 +277,9 @@ void UNiagaraStackViewModel::Tick()
 		{
 			RootEntry->RefreshChildren();
 			bRefreshPending = false;
-			RestartSearch();
+			FNiagaraStackSearchConfig SearchConfig;
+			SearchConfig.bScrollToResult = false;
+			RestartSearch(SearchConfig);
 			bValidatorUpdatePending = true;
 		}
 
@@ -308,7 +310,7 @@ void UNiagaraStackViewModel::SetSearchTextExternal(const FText& NewSearchText)
 }
 
 void UNiagaraStackViewModel::OnSearchTextChanged(const FText& SearchText)
-{
+{	
 	if (RootEntry && !CurrentSearchText.EqualTo(SearchText))
 	{
 		CurrentSearchText = SearchText;
@@ -334,7 +336,7 @@ const TArray<UNiagaraStackViewModel::FSearchResult>& UNiagaraStackViewModel::Get
 }
 
 UNiagaraStackEntry* UNiagaraStackViewModel::GetCurrentFocusedEntry() const
-{
+{	
 	if (FocusedSearchResultCache.IsSet() && FocusedSearchResultCache->GetEntry() != nullptr && !FocusedSearchResultCache->GetEntry()->IsFinalized())
 	{
 		return FocusedSearchResultCache->GetEntry();
@@ -542,7 +544,7 @@ void UNiagaraStackViewModel::SearchTick()
 		// we need to call the SearchCompletedDelegate to go through SynchronizeTreeExpansion in SNiagaraStack so that when exiting search we return the stack expansion to the state it was before searching
 		else
 		{
-			SearchCompletedDelegate.Broadcast();
+			SearchCompletedDelegate.Broadcast(CurrentSearchConfig.Get(FNiagaraStackSearchConfig()));
 		}
 		bRestartSearch = false;
 	}
@@ -603,7 +605,8 @@ void UNiagaraStackViewModel::SearchTick()
 				}
 			}
 			
-			SearchCompletedDelegate.Broadcast();
+			SearchCompletedDelegate.Broadcast(CurrentSearchConfig.Get(FNiagaraStackSearchConfig()));
+			CurrentSearchConfig.Reset();
 		}
 	}
 }
@@ -647,10 +650,12 @@ void UNiagaraStackViewModel::GeneratePathForEntry(UNiagaraStackEntry* Root, UNia
 	}
 }
 
-void UNiagaraStackViewModel::RestartSearch()
+void UNiagaraStackViewModel::RestartSearch(const FNiagaraStackSearchConfig& InConfig)
 {
 	if(bRestartSearch == false)
 	{
+		CurrentSearchConfig = InConfig;
+		
 		bRestartSearch = true;
 	}
 }
@@ -695,6 +700,11 @@ UNiagaraStackViewModel::FOnDataObjectChanged& UNiagaraStackViewModel::OnDataObje
 	return DataObjectChangedDelegate;
 }
 
+UNiagaraStackViewModel::FOnStackEntrySelectionRequested& UNiagaraStackViewModel::OnStackEntrySelectionRequested()
+{
+	return OnStackEntrySelectionRequestedDelegate;
+}
+
 bool UNiagaraStackViewModel::GetShowOnlyModified() const
 {
 	for (TSharedRef<FTopLevelViewModel> TopLevelViewModel : TopLevelViewModels)
@@ -717,7 +727,9 @@ void UNiagaraStackViewModel::SetShowOnlyModified(bool bInShowOnlyModified)
 		}
 	}
 
-	RestartSearch();
+	FNiagaraStackSearchConfig SearchConfig;
+	SearchConfig.bScrollToResult = false;
+	RestartSearch(SearchConfig);
 	RootEntry->RefreshChildren();
 }
 
@@ -743,7 +755,9 @@ void UNiagaraStackViewModel::SetShowAllAdvanced(bool bInShowAllAdvanced)
 		}
 	}
 
-	RestartSearch();
+	FNiagaraStackSearchConfig SearchConfig;
+	SearchConfig.bScrollToResult = false;
+	RestartSearch(SearchConfig);
 	RootEntry->RefreshFilteredChildren();
 }
 
@@ -770,7 +784,9 @@ void UNiagaraStackViewModel::SetShowOutputs(bool bInShowOutputs)
 	}
 	
 	// Showing outputs changes indenting so a full refresh is needed.
-	RestartSearch();
+	FNiagaraStackSearchConfig SearchConfig;
+	SearchConfig.bScrollToResult = false;
+	RestartSearch(SearchConfig);
 	RootEntry->RefreshChildren();
 }
 
@@ -797,7 +813,9 @@ void UNiagaraStackViewModel::SetShowLinkedInputs(bool bInShowLinkedInputs)
 	}
 
 	// Showing linked inputs changes indenting so a full refresh is needed.
-	RestartSearch();
+	FNiagaraStackSearchConfig SearchConfig;
+	SearchConfig.bScrollToResult = false;
+	RestartSearch(SearchConfig);
 	RootEntry->RefreshChildren();
 }
 
@@ -823,7 +841,9 @@ void UNiagaraStackViewModel::SetShowOnlyIssues(bool bInShowOnlyIssues)
 		}
 	}
 
-	RestartSearch();
+	FNiagaraStackSearchConfig SearchConfig;
+	SearchConfig.bScrollToResult = false;
+	RestartSearch(SearchConfig);
 	RootEntry->RefreshChildren();
 }
 
@@ -844,6 +864,11 @@ void UNiagaraStackViewModel::SetLastScrollPosition(double InLastScrollPosition)
 	{
 		EmitterHandleViewModel.Pin()->GetEmitterViewModel()->GetEditorData().GetStackEditorData().SetLastScrollPosition(InLastScrollPosition);
 	}
+}
+
+void UNiagaraStackViewModel::SelectStackEntry(UNiagaraStackEntry* StackEntryToSelect, FNiagaraStackEntrySelectionConfig Config) const
+{
+	OnStackEntrySelectionRequestedDelegate.ExecuteIfBound(StackEntryToSelect, Config);
 }
 
 void UNiagaraStackViewModel::EntryExpansionChanged()
@@ -868,7 +893,9 @@ void UNiagaraStackViewModel::EntryStructureChanged(ENiagaraStructureChangedFlags
 	// if the structure changed, additionally invalidate search results
 	if((Flags & StructureChanged) != 0)
 	{
-		RestartSearch();
+		FNiagaraStackSearchConfig SearchConfig;
+		SearchConfig.bScrollToResult = false;
+		RestartSearch(SearchConfig);
 	}
 }
 
@@ -878,7 +905,7 @@ void UNiagaraStackViewModel::EntryDataObjectModified(TArray<UObject*> ChangedObj
 	{
 		SystemViewModel.Pin()->NotifyDataObjectChanged(ChangedObjects, ChangeType);
 	}
-	RestartSearch();
+	
 	DataObjectChangedDelegate.Broadcast(ChangedObjects, ChangeType);
 }
 

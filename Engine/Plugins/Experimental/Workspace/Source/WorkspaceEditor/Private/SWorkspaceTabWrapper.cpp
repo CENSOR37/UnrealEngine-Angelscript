@@ -14,7 +14,7 @@ void SWorkspaceTabWrapper::Construct( const FArguments& InArgs, TSharedPtr<class
 {
 	Content = InArgs._Content.Widget;
 	WeakWorkspaceEditor = StaticCastSharedRef<UE::Workspace::FWorkspaceEditor>(InEditorContext.WorkspaceEditor);
-	WeakDocumentObject = InEditorContext.Document.Object;
+	WeakDocumentObject = InEditorContext.Document.GetObject();
 	Export = InEditorContext.Document.Export;
 
 	if (InTabInfo->GetTab().IsValid())
@@ -33,39 +33,57 @@ void SWorkspaceTabWrapper::Construct( const FArguments& InArgs, TSharedPtr<class
     const FSlateBrush* BreadcrumbButtonImage = FAppStyle::GetBrush("BreadcrumbTrail.Delimiter");
 
 	UToolMenus* ToolMenus = UToolMenus::Get();
-	UToolMenu* ToolBarMenu = nullptr;
-	if(ToolMenus)
+
+	const FName ToolbarName = "WorkspaceTabWrapperToolbar";
+
+	if (!UToolMenus::Get()->IsMenuRegistered(ToolbarName))
 	{
-		const FName ToolbarName = "WorkspaceTabWrapperToolbar";		
-		if (ToolMenus->IsMenuRegistered(ToolbarName))
-		{
-			ToolBarMenu = ToolMenus->ExtendMenu(ToolbarName);
-		}
-		else
-		{
-			ToolBarMenu = ToolMenus->RegisterMenu(ToolbarName, NAME_None, EMultiBoxType::SlimHorizontalToolBar);
-			ToolBarMenu->StyleName = "AssetEditorToolbar";
-		}
+		UToolMenu* ToolBarMenu = UToolMenus::Get()->RegisterMenu(ToolbarName, NAME_None, EMultiBoxType::SlimHorizontalToolBar);
+		ToolBarMenu->StyleName = "AssetEditorToolbar";
 		
-		FToolMenuSection& Section = ToolBarMenu->AddSection("AssetActions");
-		Section.AddMenuEntry("Save", TAttribute<FText>(), LOCTEXT("SaveButtonTooltip", "Save Asset"), FSlateIcon(FAppStyle::Get().GetStyleSetName(), "AssetEditor.SaveAsset"),
-			FUIAction(FExecuteAction::CreateSP(this, &SWorkspaceTabWrapper::ExecuteSave), FCanExecuteAction::CreateSP(this, &SWorkspaceTabWrapper::CanExecuteSave), FIsActionChecked(), FIsActionButtonVisible::CreateSP(this, &SWorkspaceTabWrapper::IsSaveButtonVisible)));
-	
-		const FToolMenuEntry FindInContentBrowserEntry = FToolMenuEntry::InitToolBarButton(
-			"FindInContentBrowser",
-			FUIAction(FExecuteAction::CreateSPLambda(this, [this]() 
-				{
-					if (UObject* Asset = WeakDocumentObject.Get())
-					{
-						GEditor->SyncBrowserToObject(Asset);
-					}
-				})),
-			FText::GetEmpty(),
-			LOCTEXT("FindInContentBrowserTooltip", "Finds this asset in the content browser"),
-			FSlateIcon(FAppStyle::Get().GetStyleSetName(), "SystemWideCommands.FindInContentBrowser")
-		);
-		Section.AddEntry(FindInContentBrowserEntry);
+		auto Handler = FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu)
+		{
+			if (UWorkspaceTabMenuContext* Context = InMenu->FindContext<UWorkspaceTabMenuContext>())
+			{
+				TSharedRef<SWorkspaceTabWrapper> This = Context->TabWrapper.Pin().ToSharedRef();
+				
+				const FToolMenuEntry SaveEntry = FToolMenuEntry::InitToolBarButton(
+					"Save",
+					FUIAction(
+						FExecuteAction::CreateSP(This, &SWorkspaceTabWrapper::ExecuteSave),
+						FCanExecuteAction::CreateSP(This, &SWorkspaceTabWrapper::CanExecuteSave),
+						FIsActionChecked(),
+						FIsActionButtonVisible::CreateSP(This, &SWorkspaceTabWrapper::IsSaveButtonVisible)),
+					FText::GetEmpty(),
+					FText::GetEmpty(),
+					FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Save"));
+
+				const FToolMenuEntry FindInContentBrowserEntry = FToolMenuEntry::InitToolBarButton(
+					"FindInContentBrowser",
+					FUIAction(FExecuteAction::CreateSPLambda(This, [This]() 
+						{
+							if (UObject* Asset = This->WeakDocumentObject.Get())
+							{
+								GEditor->SyncBrowserToObject(Asset);
+							}
+						})),
+					FText::GetEmpty(),
+					LOCTEXT("FindInContentBrowserTooltip", "Finds this asset in the content browser"),
+					FSlateIcon(FAppStyle::Get().GetStyleSetName(), "SystemWideCommands.FindInContentBrowser"));
+
+				FToolMenuSection& Section = InMenu->AddSection("AssetSection");
+				Section.AddEntry(SaveEntry);
+				Section.AddEntry(FindInContentBrowserEntry);
+			}
+		});
+
+		ToolBarMenu->AddDynamicSection("AssetActions", Handler);
 	}
+	
+	UWorkspaceTabMenuContext* WorkspaceTabContext = NewObject<UWorkspaceTabMenuContext>();
+	WorkspaceTabContext->TabWrapper = SharedThis(this);
+
+	const FToolMenuContext MenuContext(WorkspaceTabContext);
 	
 	ChildSlot
 	[
@@ -201,7 +219,7 @@ void SWorkspaceTabWrapper::Construct( const FArguments& InArgs, TSharedPtr<class
 			+SHorizontalBox::Slot()
 			.AutoWidth()
 			[
-				ToolMenus && ToolBarMenu ? ToolMenus->GenerateWidget(ToolBarMenu) : SNullWidget::NullWidget	
+				UToolMenus::Get()->GenerateWidget(ToolbarName, MenuContext)
 			]
 		]
 		+ SVerticalBox::Slot()
@@ -225,34 +243,29 @@ void SWorkspaceTabWrapper::RebuildBreadcrumbTrail() const
 	BreadcrumbTrail->ClearCrumbs(false);
 
 	TArray<TSharedPtr<UE::Workspace::FWorkspaceBreadcrumb>> Breadcrumbs;
-	TArray<FWorkspaceOutlinerItemExport> Exports;
 
 	if (Export.GetFirstAssetPath().IsValid())
 	{
-		if (FWorkspaceOutlinerAssetReferenceItemData::IsAssetReference(Export))
-		{
-			// Prepend outer asset/export chain
-			TArray<FSoftObjectPath> AssetPaths;
-			Export.GetAssetPaths(AssetPaths);
-			Export.GetExports(Exports);
-		}
-		else
-		{
-			Exports.Add(Export);
-		}
+		TArray<FWorkspaceOutlinerItemExport> Exports;
+		Export.GetExports(Exports);
 
 		for (const FWorkspaceOutlinerItemExport& DocumentExport : Exports)
 		{
-			UObject* DocumentID = DocumentExport.GetFirstAssetOfType<UObject>();
+			UObject* DocumentID = DocumentExport.GetFirstObjectOfType<UObject>();
 			check(DocumentID);
-			if (const TSharedPtr<UE::Workspace::FWorkspaceEditor> SharedWorkspaceEditor = WeakWorkspaceEditor.Pin())
+
+			// [TODO] DocumentID can fail to resolve for previously moved assets (need to resolve redirector?)
+			if (DocumentID)
 			{
-				const UE::Workspace::FWorkspaceEditorModule& WorkspaceEditorModule = FModuleManager::LoadModuleChecked<UE::Workspace::FWorkspaceEditorModule>("WorkspaceEditor");
-				if(const UE::Workspace::FObjectDocumentArgs* DocumentArgs = WorkspaceEditorModule.FindObjectDocumentType(DocumentID))
+				if (const TSharedPtr<UE::Workspace::FWorkspaceEditor> SharedWorkspaceEditor = WeakWorkspaceEditor.Pin())
 				{
-					if(DocumentArgs->OnGetDocumentBreadcrumbTrail.IsBound())
+					const UE::Workspace::FWorkspaceEditorModule& WorkspaceEditorModule = FModuleManager::LoadModuleChecked<UE::Workspace::FWorkspaceEditorModule>("WorkspaceEditor");
+					if(const UE::Workspace::FObjectDocumentArgs* DocumentArgs = WorkspaceEditorModule.FindObjectDocumentType({DocumentExport, DocumentID}))
 					{
-						DocumentArgs->OnGetDocumentBreadcrumbTrail.Execute(UE::Workspace::FWorkspaceEditorContext(SharedWorkspaceEditor.ToSharedRef(), { DocumentExport, DocumentID}), Breadcrumbs);
+						if(DocumentArgs->OnGetDocumentBreadcrumbTrail.IsBound())
+						{
+							DocumentArgs->OnGetDocumentBreadcrumbTrail.Execute(UE::Workspace::FWorkspaceEditorContext(SharedWorkspaceEditor.ToSharedRef(), { DocumentExport, DocumentID}), Breadcrumbs);
+						}
 					}
 				}
 			}
@@ -265,7 +278,7 @@ void SWorkspaceTabWrapper::RebuildBreadcrumbTrail() const
 		    if (const TSharedPtr<UE::Workspace::FWorkspaceEditor> SharedWorkspaceEditor = WeakWorkspaceEditor.Pin())
 		    {
 			    const UE::Workspace::FWorkspaceEditorModule& WorkspaceEditorModule = FModuleManager::LoadModuleChecked<UE::Workspace::FWorkspaceEditorModule>("WorkspaceEditor");
-			    if(const UE::Workspace::FObjectDocumentArgs* DocumentArgs = WorkspaceEditorModule.FindObjectDocumentType(DocumentID))
+			    if(const UE::Workspace::FObjectDocumentArgs* DocumentArgs = WorkspaceEditorModule.FindObjectDocumentType({Export, DocumentID}))
 			    {
 				    if(DocumentArgs->OnGetDocumentBreadcrumbTrail.IsBound())
 				    {
@@ -291,7 +304,7 @@ const FSlateBrush* SWorkspaceTabWrapper::GetTabIcon() const
 		if (const TSharedPtr<UE::Workspace::FWorkspaceEditor> SharedWorkspaceEditor = WeakWorkspaceEditor.Pin())
 		{
 			const UE::Workspace::FWorkspaceEditorModule& WorkspaceEditorModule = FModuleManager::LoadModuleChecked<UE::Workspace::FWorkspaceEditorModule>("WorkspaceEditor");
-			if(const UE::Workspace::FObjectDocumentArgs* DocumentArgs = WorkspaceEditorModule.FindObjectDocumentType(DocumentID))
+			if(const UE::Workspace::FObjectDocumentArgs* DocumentArgs = WorkspaceEditorModule.FindObjectDocumentType({Export, DocumentID}))
 			{
 				if(DocumentArgs->OnGetTabIcon.IsBound())
 				{

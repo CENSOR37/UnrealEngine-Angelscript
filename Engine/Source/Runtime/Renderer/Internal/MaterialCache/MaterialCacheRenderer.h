@@ -2,14 +2,14 @@
 
 #pragma once
 
-#include "MaterialCacheABuffer.h"
-#include "Math/Box2D.h"
-#include "Math/IntRect.h"
+#include "MaterialCache/MaterialCacheAttribute.h"
 #include "PrimitiveComponentId.h"
+#include "Math/IntRect.h"
+#include "Math/Box2D.h"
 
-class FRDGBuilder;
-class FSceneRenderer;
-class FPrimitiveSceneInfo;
+class  FRDGBuilder;
+class  FSceneRenderer;
+class  FPrimitiveSceneInfo;
 struct IPooledRenderTarget;
 
 struct FMaterialCachePageEntry
@@ -27,7 +27,7 @@ struct FMaterialCacheSetup
 	FPrimitiveComponentId PrimitiveComponentId;
 
 	/** Destination render targets, must be UAV compatible */
-	TArray<IPooledRenderTarget*, TInlineAllocator<MaterialCacheMaxABuffers>> PhysicalRenderTargets;
+	TArray<IPooledRenderTarget*, TInlineAllocator<MaterialCacheMaxRuntimeLayers>> PhysicalRenderTargets;
 
 	/** Page size, includes border */
 	FIntPoint TileSize = FIntPoint::ZeroValue;
@@ -36,9 +36,10 @@ struct FMaterialCacheSetup
 /** Enqueue a set of pages for rendering */
 void MaterialCacheEnqueuePages(
 	FRDGBuilder& GraphBuilder,
+	const FMaterialCacheTagLayout& TagLayout,
 	const FMaterialCacheSetup& Setup,
 	const TArrayView<FMaterialCachePageEntry>& Pages
 );
 
 /** Process all enqueued pages */
-void MaterialCacheRenderPages(FRDGBuilder& GraphBuilder, FSceneRenderer* Renderer);
+void MaterialCacheRenderPages(FRDGBuilder& GraphBuilder);

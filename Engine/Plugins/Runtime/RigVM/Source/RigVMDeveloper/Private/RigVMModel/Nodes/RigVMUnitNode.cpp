@@ -6,7 +6,7 @@
 #include "RigVMModel/RigVMControllerActions.h"
 #include "RigVMUserWorkflowRegistry.h"
 #include "RigVMHost.h"
-#include "RigVMBlueprint.h"
+#include "RigVMBlueprintLegacy.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RigVMUnitNode)
 
@@ -47,6 +47,17 @@ FString URigVMUnitNode::GetNodeTitle() const
 		return Struct->GetDisplayNameText().ToString();
 	}
 	return Super::GetNodeTitle();
+}
+
+FString URigVMUnitNode::GetNodeSubTitle() const
+{
+	TSharedPtr<FStructOnScope> StructOnScope = ConstructStructInstance(false);
+	if (StructOnScope.IsValid())
+	{
+		const FRigVMStruct* StructMemory = (FRigVMStruct*)StructOnScope->GetStructMemory();
+		return StructMemory->GetUnitSubTitle();
+	}
+	return Super::GetNodeSubTitle();
 }
 
 FText URigVMUnitNode::GetToolTipText() const
@@ -135,35 +146,72 @@ FText URigVMUnitNode::GetToolTipTextForPin(const URigVMPin* InPin) const
 		TArray<FString> Parts;
 		URigVMPin::SplitPinPath(InPin->GetPinPath(), Parts);
 
-		for (int32 PartIndex = 1; PartIndex < Parts.Num(); PartIndex++)
+		auto GetTooltipTextFromStruct = [this, InPin, &Parts](UScriptStruct* InStruct, int32 InStartIndex)
 		{
-			FProperty* Property = Struct->FindPropertyByName(*Parts[PartIndex]);
-			if (!Property)
+			for (int32 PartIndex = InStartIndex; PartIndex < Parts.Num(); PartIndex++)
 			{
-				break;
-			}
-
-			if (FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property))
-			{
-				if (PartIndex < Parts.Num() - 1)
+				FProperty* Property = InStruct->FindPropertyByName(*Parts[PartIndex]);
+				if (!Property)
 				{
-					Property = ArrayProperty->Inner;
-					PartIndex++;
+					return FText::GetEmpty();
+				}
+
+				if (PartIndex == Parts.Num() - 1)
+				{
+					return Property->GetToolTipText();
+				}
+
+				if (FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property))
+				{
+					if (PartIndex < Parts.Num() - 1)
+					{
+						Property = ArrayProperty->Inner;
+						PartIndex++;
+					}
+				}
+
+				if (FStructProperty* StructProperty = CastField<FStructProperty>(Property))
+				{
+					InStruct = StructProperty->Struct;
 				}
 			}
 
-			if (PartIndex == Parts.Num() - 1)
-			{
-				const FText ToolTipBody = Property->GetToolTipText();
-				return GetTypedToolTipText(InPin, ToolTipBody);
-			}
+			return FText::GetEmpty();
+		};
 
-			if (FStructProperty* StructProperty = CastField<FStructProperty>(Property))
+		FText TooltipText = GetTooltipTextFromStruct(Struct, 1);
+		if (!TooltipText.IsEmpty())
+		{
+			return TooltipText; 
+		}
+
+		// Could be a trait pin
+		Struct = InPin->GetTraitScriptStruct();
+		if (Struct)
+		{
+			TooltipText = GetTooltipTextFromStruct(Struct, 2);
+			if (!TooltipText.IsEmpty())
 			{
-				Struct = StructProperty->Struct;
+				return TooltipText; 
 			}
 		}
 
+		// Possible the pin was programmatically generated from the trait's shared struct
+		TSharedPtr<FStructOnScope> TraitScope = InPin->GetTraitInstance();
+		if(TraitScope.IsValid())
+		{
+			const FRigVMTrait* VMTrait = (FRigVMTrait*)TraitScope->GetStructMemory();
+			Struct = VMTrait->GetTraitSharedDataStruct();
+			if (Struct)
+			{
+				TooltipText = GetTooltipTextFromStruct(Struct, 2);
+			}
+
+			if (!TooltipText.IsEmpty())
+			{
+				return TooltipText; 
+			}
+		}
 	}
 	return URigVMNode::GetToolTipTextForPin(InPin);
 }
@@ -436,7 +484,7 @@ void URigVMUnitNode::EnumeratePropertiesOnHostAndStructInstance(URigVMHost* InHo
 	check(InHost);
 	check(InInstance.IsValid() && InInstance->IsValid());
 
-	const URigVMBlueprint* Blueprint = GetTypedOuter<URigVMBlueprint>();
+	const IRigVMAssetInterface* Blueprint = GetImplementingOuter<IRigVMAssetInterface>();
 	if(Blueprint == nullptr)
 	{
 		return;
@@ -458,13 +506,18 @@ void URigVMUnitNode::EnumeratePropertiesOnHostAndStructInstance(URigVMHost* InHo
 	const FRigVMInstructionArray& Instructions = ByteCode.GetInstructions();
 	for(int32 Index = 0; Index < InstructionIndices.Num(); Index++)
 	{
-		const int32 InstructionIndex = InstructionIndices[Index]; 
-		if(Instructions[InstructionIndices[Index]].OpCode != ERigVMOpCode::Execute)
+		const int32& InstructionIndex = InstructionIndices[Index];
+		if (!Instructions.IsValidIndex(InstructionIndex))
+		{
+			continue;
+		}
+		
+		const FRigVMInstruction& Instruction = Instructions[InstructionIndex];
+		if(Instruction.OpCode != ERigVMOpCode::Execute)
 		{
 			continue;
 		}
 
-		const FRigVMInstruction& Instruction = Instructions[InstructionIndex];
 		const FRigVMOperandArray Operands = ByteCode.GetOperandsForOp(Instruction);
 		const UScriptStruct* ScriptStruct = Cast<UScriptStruct>(InInstance->GetStruct());
 
@@ -474,11 +527,17 @@ void URigVMUnitNode::EnumeratePropertiesOnHostAndStructInstance(URigVMHost* InHo
 			return;
 		}
 
-		for(int32 ArgumentIndex = 0; ArgumentIndex < Function->GetArguments().Num(); ArgumentIndex++)
+		const TArray<FRigVMFunctionArgument>& FunctionArguments = Function->GetArguments();
+		for(int32 ArgumentIndex = 0; ArgumentIndex < FunctionArguments.Num(); ArgumentIndex++)
 		{
-			const FRigVMFunctionArgument& Argument = Function->GetArguments()[ArgumentIndex];
+			const FRigVMFunctionArgument& Argument = FunctionArguments[ArgumentIndex];
 			const URigVMPin* Pin = FindPin(Argument.Name);
 			if(Pin == nullptr)
+			{
+				continue;
+			}
+
+			if (!Operands.IsValidIndex(ArgumentIndex))
 			{
 				continue;
 			}
@@ -518,7 +577,7 @@ void URigVMUnitNode::EnumeratePropertiesOnHostAndStructInstance(URigVMHost* InHo
 			
 			switch(Operand.GetMemoryType())
 			{
-			case ERigVMMemoryType::External:
+				case ERigVMMemoryType::External:
 				{
 					TArray<FRigVMExternalVariable> ExternalVariables = InHost->GetExternalVariables();
 					if(ExternalVariables.IsValidIndex(Operand.GetRegisterIndex()))
@@ -529,7 +588,7 @@ void URigVMUnitNode::EnumeratePropertiesOnHostAndStructInstance(URigVMHost* InHo
 					}
 					break;
 				}
-			case ERigVMMemoryType::Literal:
+				case ERigVMMemoryType::Literal:
 				{
 					if(FRigVMMemoryStorageStruct* LiteralMemory = InHost->GetLiteralMemory())
 					{
@@ -541,7 +600,7 @@ void URigVMUnitNode::EnumeratePropertiesOnHostAndStructInstance(URigVMHost* InHo
 					}
 					break;
 				}
-			case ERigVMMemoryType::Work:
+				case ERigVMMemoryType::Work:
 				{
 					if(FRigVMMemoryStorageStruct* WorkMemory = InHost->GetWorkMemory())
 					{
@@ -553,7 +612,7 @@ void URigVMUnitNode::EnumeratePropertiesOnHostAndStructInstance(URigVMHost* InHo
 					}
 					break;
 				}
-			default:
+				default:
 				{
 					break;
 				}
@@ -709,7 +768,7 @@ void URigVMUnitNode::ComputePinValueDifferences(TSharedPtr<FStructOnScope> InDes
 
 bool URigVMUnitNode::IsPartOfRuntime() const
 {
-	if(const URigVMBlueprint* Blueprint = GetTypedOuter<URigVMBlueprint>())
+	if(const IRigVMAssetInterface* Blueprint = GetImplementingOuter<IRigVMAssetInterface>())
 	{
 		if(URigVMHost* DebuggedHost = Cast<URigVMHost>(Blueprint->GetObjectBeingDebugged()))
 		{

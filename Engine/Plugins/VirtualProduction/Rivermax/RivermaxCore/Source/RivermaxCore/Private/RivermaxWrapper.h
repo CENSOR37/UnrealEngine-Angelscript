@@ -31,6 +31,7 @@ namespace UE::RivermaxCore::Private
     typedef uint32_t (*PFNRMX_GET_DEVICE_ID)(const rmx_device * device);
     typedef const char * (*PFNRMX_GET_DEVICE_SERIAL_NUMBER)(const rmx_device * device);
     typedef rmx_status (*PFNRMX_RETRIEVE_DEVICE_IFACE)(rmx_device_iface * device_iface, const rmx_ip_addr * ip);
+    typedef void (*PFNRMX_CLEAR_DEVICE_CAPABILITIES_ENQUIRY)(rmx_device_capabilities * caps);
     typedef rmx_status (*PFNRMX_ENQUIRE_DEVICE_CAPABILITIES)(const rmx_device_iface * device_iface, rmx_device_capabilities * caps);
     typedef rmx_status (*PFNRMX_APPLY_DEVICE_CONFIG)(const rmx_device_iface * device_iface, rmx_device_config * config);
     typedef rmx_status (*PFNRMX_REVERT_DEVICE_CONFIG)(const rmx_device_iface * device_iface, rmx_device_config * config);
@@ -140,6 +141,7 @@ namespace UE::RivermaxCore::Private
     typedef rmx_status (*PFNRMX_OUTPUT_GET_CHUNK_COUNT)(rmx_stream_id id, size_t * count);
     typedef rmx_status (*PFNRMX_OUTPUT_UPDATE_DSCP)(rmx_stream_id id, uint8_t dscp);
     typedef rmx_status (*PFNRMX_OUTPUT_UPDATE_ECN)(rmx_stream_id id, uint8_t ecn);
+    typedef uint64_t (*PFNRMX_OUTPUT_GET_COMPLETION_TIMESTAMP)(const rmx_output_chunk_completion * completion);
 
     struct RIVERMAX_API_FUNCTION_LIST
     {
@@ -165,6 +167,7 @@ namespace UE::RivermaxCore::Private
         PFNRMX_GET_DEVICE_ID rmx_get_device_id;
         PFNRMX_GET_DEVICE_SERIAL_NUMBER rmx_get_device_serial_number;
         PFNRMX_RETRIEVE_DEVICE_IFACE rmx_retrieve_device_iface;
+        PFNRMX_CLEAR_DEVICE_CAPABILITIES_ENQUIRY rmx_clear_device_capabilities_enquiry;
         PFNRMX_ENQUIRE_DEVICE_CAPABILITIES rmx_enquire_device_capabilities;
         PFNRMX_APPLY_DEVICE_CONFIG rmx_apply_device_config;
         PFNRMX_REVERT_DEVICE_CONFIG rmx_revert_device_config;

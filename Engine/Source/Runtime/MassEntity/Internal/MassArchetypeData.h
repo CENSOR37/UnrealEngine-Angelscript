@@ -19,7 +19,7 @@ struct FMassFragmentRequirements;
 
 namespace UE::Mass
 {
-	int32 SanitizeChunkMemorySize(const int32 InChunkMemorySize, const bool bLogMismatch = true);
+	uint32 SanitizeChunkMemorySize(const uint32 InChunkMemorySize, const bool bLogMismatch = true);
 }
 
 // This is one chunk within an archetype
@@ -191,7 +191,7 @@ private:
 	UE::Mass::FArchetypeGroups Groups;
 
 	int32 NumEntitiesPerChunk;
-	SIZE_T TotalBytesPerEntity = 0;
+	uint32 TotalBytesPerEntity = 0;
 	int32 EntityListOffsetWithinChunk;
 
 	/**
@@ -206,6 +206,9 @@ private:
 	 */
 	uint32 EntityOrderVersion = 0;
 
+	/** Defaults to UMassEntitySettings.ChunkMemorySize. In near future will support being set via constructor. */
+	const uint32 ChunkMemorySize = 0;
+
 #if WITH_MASSENTITY_DEBUG
 	/** Arrays of names the archetype is referred as. */
 	TArray<FName> DebugNames;
@@ -217,9 +220,6 @@ private:
 	 */
 	FColor DebugColor;
 #endif // WITH_MASSENTITY_DEBUG
-
-	// Defaults to UMassEntitySettings.ChunkMemorySize. In near future will support being set via constructor.
-	const SIZE_T ChunkMemorySize = 0;
 	
 	friend FMassEntityQuery;
 	friend FMassArchetypeEntityCollection;
@@ -229,11 +229,11 @@ public:
 	explicit FMassArchetypeData(const FMassArchetypeCreationParams& CreationParams = FMassArchetypeCreationParams());
 
 	TConstArrayView<FMassArchetypeFragmentConfig> GetFragmentConfigs() const { return FragmentConfigs; }
-	const FMassFragmentBitSet& GetFragmentBitSet() const { return CompositionDescriptor.Fragments; }
-	const FMassTagBitSet& GetTagBitSet() const { return CompositionDescriptor.Tags; }
-	const FMassChunkFragmentBitSet& GetChunkFragmentBitSet() const { return CompositionDescriptor.ChunkFragments; }
-	const FMassSharedFragmentBitSet& GetSharedFragmentBitSet() const { return CompositionDescriptor.SharedFragments; }
-	const FMassConstSharedFragmentBitSet& GetConstSharedFragmentBitSet() const { return CompositionDescriptor.ConstSharedFragments; }
+	const FMassFragmentBitSet& GetFragmentBitSet() const { return CompositionDescriptor.GetFragments(); }
+	const FMassTagBitSet& GetTagBitSet() const { return CompositionDescriptor.GetTags(); }
+	const FMassChunkFragmentBitSet& GetChunkFragmentBitSet() const { return CompositionDescriptor.GetChunkFragments(); }
+	const FMassSharedFragmentBitSet& GetSharedFragmentBitSet() const { return CompositionDescriptor.GetSharedFragments(); }
+	const FMassConstSharedFragmentBitSet& GetConstSharedFragmentBitSet() const { return CompositionDescriptor.GetConstSharedFragments(); }
 
 	const FMassArchetypeCompositionDescriptor& GetCompositionDescriptor() const { return CompositionDescriptor; }
 	FORCEINLINE const FMassArchetypeSharedFragmentValues& GetSharedFragmentValues(int32 EntityIndex) const
@@ -255,7 +255,7 @@ public:
 	/** Method to iterate on all the fragment types */
 	void ForEachFragmentType(TFunction< void(const UScriptStruct* /*FragmentType*/)> Function) const;
 	bool HasFragmentType(const UScriptStruct* FragmentType) const;
-	bool HasTagType(const UScriptStruct* FragmentType) const { check(FragmentType); return CompositionDescriptor.Tags.Contains(*FragmentType); }
+	bool HasTagType(const UScriptStruct* FragmentType) const { check(FragmentType); return CompositionDescriptor.GetTags().Contains(*FragmentType); }
 
 	bool IsEquivalent(const FMassArchetypeCompositionDescriptor& OtherCompositionDescriptor, const UE::Mass::FArchetypeGroups& OtherGroups) const;
 
@@ -307,7 +307,7 @@ public:
 	void ExecuteFunction(FMassExecutionContext& RunContext, const FMassExecuteFunction& Function, const FMassQueryRequirementIndicesMapping& RequirementMapping
 		, FMassArchetypeEntityCollection::FConstEntityRangeArrayView EntityRangeContainer, const FMassChunkConditionFunction& ChunkCondition);
 	void ExecuteFunction(FMassExecutionContext& RunContext, const FMassExecuteFunction& Function, const FMassQueryRequirementIndicesMapping& RequirementMapping
-		, const FMassChunkConditionFunction& ChunkCondition);
+		, const FMassChunkConditionFunction& ChunkCondition, UE::Mass::FExecutionLimiter* ExecutionLimiter = nullptr);
 
 	void ExecutionFunctionForChunk(FMassExecutionContext& RunContext, const FMassExecuteFunction& Function, const FMassQueryRequirementIndicesMapping& RequirementMapping
 		, const FMassArchetypeEntityCollection::FArchetypeEntityRange& EntityRange, const FMassChunkConditionFunction& ChunkCondition = FMassChunkConditionFunction());
@@ -435,9 +435,10 @@ public:
 	{
 		const int32 AbsoluteIndex = EntityMap.FindChecked(EntityIndex);
 		const int32 ChunkIndex = AbsoluteIndex / NumEntitiesPerChunk;
-	
-		return FMassEntityInChunkDataHandle(Chunks[ChunkIndex].GetRawMemory(), AbsoluteIndex % NumEntitiesPerChunk
-			, ChunkIndex, Chunks[ChunkIndex].GetSerialModificationNumber());
+		const FMassArchetypeChunk& Chunk = Chunks[ChunkIndex];
+
+		return FMassEntityInChunkDataHandle(Chunk.GetRawMemory(), AbsoluteIndex % NumEntitiesPerChunk
+			, ChunkIndex, Chunk.GetSerialModificationNumber());
 	}
 
 	FORCEINLINE FMassEntityInChunkDataHandle MakeEntityHandle(const FMassEntityHandle Entity) const

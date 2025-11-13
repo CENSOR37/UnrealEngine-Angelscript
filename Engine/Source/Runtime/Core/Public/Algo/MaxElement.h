@@ -11,7 +11,7 @@
 namespace AlgoImpl
 {
 	template <typename RangeType, typename ProjectionType, typename PredicateType>
-	typename TRangePointerType<RangeType>::Type MaxElementBy(RangeType& Range, ProjectionType Proj, PredicateType Pred)
+	constexpr typename TRangePointerType<RangeType>::Type MaxElementBy(RangeType& Range, ProjectionType Proj, PredicateType Pred)
 	{
 		typename TRangePointerType<RangeType>::Type Result = nullptr;
 
@@ -37,7 +37,7 @@ namespace Algo
 	 * @return A pointer to the maximum element, or nullptr if the range was empty.
 	 */
 	template <typename RangeType>
-	[[nodiscard]] FORCEINLINE auto MaxElement(RangeType&& Range)
+	[[nodiscard]] UE_REWRITE constexpr auto MaxElement(RangeType&& Range)
 		-> decltype(AlgoImpl::MaxElementBy(Range, FIdentityFunctor(), TLess<>()))
 	{
 		return AlgoImpl::MaxElementBy(Range, FIdentityFunctor(), TLess<>());
@@ -52,7 +52,7 @@ namespace Algo
 	 * @return A pointer to the maximum element, or nullptr if the range was empty.
 	 */
 	template <typename RangeType, typename ComparatorType>
-	[[nodiscard]] FORCEINLINE auto MaxElement(RangeType&& Range, ComparatorType Comp)
+	[[nodiscard]] UE_REWRITE auto MaxElement(RangeType&& Range, ComparatorType Comp)
 		-> decltype(AlgoImpl::MaxElementBy(Range, FIdentityFunctor(), MoveTemp(Comp)))
 	{
 		return AlgoImpl::MaxElementBy(Range, FIdentityFunctor(), MoveTemp(Comp));
@@ -67,7 +67,7 @@ namespace Algo
 	 * @return A pointer to the maximum element, or nullptr if the range was empty.
 	 */
 	template <typename RangeType, typename ProjectionType>
-	[[nodiscard]] FORCEINLINE auto MaxElementBy(RangeType&& Range, ProjectionType Proj)
+	[[nodiscard]] UE_REWRITE auto MaxElementBy(RangeType&& Range, ProjectionType Proj)
 		-> decltype(AlgoImpl::MaxElementBy(Range, MoveTemp(Proj), TLess<>()))
 	{
 		return AlgoImpl::MaxElementBy(Range, MoveTemp(Proj), TLess<>());
@@ -83,7 +83,7 @@ namespace Algo
 	 * @return A pointer to the maximum element, or nullptr if the range was empty.
 	 */
 	template <typename RangeType, typename ProjectionType, typename ComparatorType>
-	[[nodiscard]] FORCEINLINE auto MaxElementBy(RangeType&& Range, ProjectionType Proj, ComparatorType Comp)
+	[[nodiscard]] UE_REWRITE auto MaxElementBy(RangeType&& Range, ProjectionType Proj, ComparatorType Comp)
 		-> decltype(AlgoImpl::MaxElementBy(Range, MoveTemp(Proj), MoveTemp(Comp)))
 	{
 		return AlgoImpl::MaxElementBy(Range, MoveTemp(Proj), MoveTemp(Comp));

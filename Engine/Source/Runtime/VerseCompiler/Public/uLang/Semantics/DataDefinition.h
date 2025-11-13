@@ -73,6 +73,8 @@ public:
     UE_API void SetIrNode(CExprDefinition* AstNode);
     UE_API CExprDefinition* GetIrNode(bool bForce = false) const;
 
+    UE_API bool IsNativeRepresentation() const;
+
     void             SetType(const CTypeBase* Type) { _Type = Type; }
     const CTypeBase* GetType() const { return _Type; }
 
@@ -109,20 +111,34 @@ public:
         ULANG_ASSERT(IsVar());
         _VarAccessLevel = Move(AccessLevel);
     }
+
     void SetIsVar()
     {
         ULANG_ASSERT(GetPrototypeDefinition() == this);
         _bIsVar = true;
     }
+
+    void SetIsLive(bool bIsLive)
+    {
+        _bIsLive = bIsLive;
+    }
+
     const TOptional<SAccessLevel>& SelfVarAccessLevel() const
     {
         ULANG_ASSERT(IsVar());
         return GetPrototypeDefinition()->_VarAccessLevel;
     }
+
     bool IsVar() const
     {
         return GetPrototypeDefinition()->_bIsVar;
     }
+
+    bool IsLive() const
+    {
+        return GetPrototypeDefinition()->_bIsLive;
+    }
+
     SAccessLevel DerivedVarAccessLevel() const
     {
         ULANG_ASSERT(IsVar());
@@ -144,19 +160,20 @@ public:
 
     SClassVarAccessorFunctions _OptionalAccessors;
     UE_API bool CanHaveCustomAccessors() const;
-    UE_API bool HasCustomAccessors() const;
 
     UE_API bool HasPredictsAttribute() const;
     UE_API bool CanBeAccessedFromPredicts() const;
 
     // Used for default value of data definitions in interfaces.
     TSPtr<CExpressionBase> DefaultValue;
+
 private:
     TOptional<SAccessLevel> _VarAccessLevel;
     const CTypeBase* _Type{nullptr};
     mutable bool _bPersistenceCompatConstraint{false};
     bool _bIsVar{false};
-    bool _bHasInitializer{ false };
+    bool _bIsLive{false};
+    bool _bHasInitializer{false};
 };
 
 }  // namespace uLang

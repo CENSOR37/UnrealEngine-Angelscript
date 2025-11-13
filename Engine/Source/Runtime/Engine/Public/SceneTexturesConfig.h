@@ -25,6 +25,7 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FSceneTextureUniformParameters, ENGINE_API)
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, GBufferETexture)
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, GBufferFTexture)
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, GBufferVelocityTexture)
+	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, GBufferSGGXTexture)
 
 	// SSAO
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, ScreenSpaceAOTexture)
@@ -143,7 +144,7 @@ struct FSceneTexturesConfig
 	// Number of MSAA samples in the Editor.Primitive<Color/Depth> textures. See also r.MSAA.CompositingSampleCount
 	ENGINE_API static uint32 GetEditorPrimitiveNumSamples(ERHIFeatureLevel::Type FeatureLevel);
 
-	FORCEINLINE bool IsValid() const
+	inline bool IsValid() const
 	{
 		return ShadingPath != EShadingPath::Num;
 	}

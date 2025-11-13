@@ -264,6 +264,37 @@ static void ProcessSkeletalMeshes(
 
 				// Bake RBF transforms. This needs to happen before decimation to match the mesh vertices
 				{
+					// The RBF deformer doesn't support decimation in the interpolation data 
+					// (decimation in FHairLODSettings doesn't affect it), so we need to remove any
+					// decimation first and then restore it afterwards.
+					TArray<FHairGroupsInterpolation>& NewGroomInterpolationData = NewGroom->GetHairGroupsInterpolation();
+					const TArray<FHairGroupsInterpolation> OriginalInterpolationData = NewGroomInterpolationData;
+
+					bool bSourceGroomHasDecimation = false;
+					for (FHairGroupsInterpolation& Interpolation : NewGroomInterpolationData)
+					{
+						if (Interpolation.DecimationSettings.CurveDecimation < 1.0f
+							|| Interpolation.DecimationSettings.VertexDecimation < 1.0f)
+						{
+							Interpolation.DecimationSettings.CurveDecimation = 1.0f;
+							Interpolation.DecimationSettings.VertexDecimation = 1.0f;
+							bSourceGroomHasDecimation = true;
+						}
+					}
+
+					if (bSourceGroomHasDecimation)
+					{
+						// GetRBFDeformedGroomAsset expects the binding to be set to the source 
+						// groom, so this is set here instead of passing NewGroom directly into
+						// GetRBFDeformedGroomAsset.
+						CharacterBinding->SetGroom(NewGroom);
+
+						// NewGroom will be used as the source groom, so we need to fire a post 
+						// edit change event to rebuild the derived data without decimation.
+						FPropertyChangedEvent Event(FHairDecimationSettings::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FHairDecimationSettings, CurveDecimation)));
+						NewGroom->PostEditChangeProperty(Event);
+					}
+
 					// Mask modulation not used atm
 					FTextureSource* MaskSource = nullptr;
 					float MaskScale = 0.0f;
@@ -273,12 +304,22 @@ static void ProcessSkeletalMeshes(
 
 					// Bake the RBF transformation within the groom asset
 					FGroomRBFDeformer().GetRBFDeformedGroomAsset(
-						GroomBinding->GetGroom(),
+						CharacterBinding->GetGroom(),
 						CharacterBinding,
 						MaskSource,
 						MaskScale,
 						NewGroom,
 						TargetPlatform);
+
+					// Restore original decimation settings
+					if (bSourceGroomHasDecimation)
+					{
+						NewGroomInterpolationData = OriginalInterpolationData;
+
+						// Apply the decimation change
+						FPropertyChangedEvent Event(FHairDecimationSettings::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FHairDecimationSettings, CurveDecimation)));
+						NewGroom->PostEditChangeProperty(Event);
+					}
 				}
 
 				// Need to optimize the Groom before downsizing to have final Groom data and avoid creating textures that will not be used later on
@@ -377,7 +418,14 @@ void UMetaHumanGroomEditorPipeline::BuildItem(
 
 	const FMetaHumanGroomPipelineBuildInput& GroomBuildInput = BuildInput.Get<FMetaHumanGroomPipelineBuildInput>();
 
-	// For production we may skip this binding if the referenced Groom has no active LODs in the range of the the face LODs
+	FMetaHumanPaletteBuiltData BuiltDataResult;
+	FMetaHumanPipelineBuiltData& GroomBuiltData = BuiltDataResult.ItemBuiltData.Add(ItemPath);
+	FMetaHumanGroomPipelineBuildOutput& GroomBuildOutput = GroomBuiltData.BuildOutput.InitializeAs<FMetaHumanGroomPipelineBuildOutput>();
+
+	// For production we may skip this binding if the referenced Groom has no active LODs in the 
+	// range of the the face LODs. 
+	//
+	// Note that this groom may still need to be baked to the face material.
 	if (Quality == EMetaHumanCharacterPaletteBuildQuality::Production &&
 		!GroomBuildInput.FaceLODs.IsEmpty())	// Consider empty face LODs as full LODs
 	{
@@ -385,18 +433,12 @@ void UMetaHumanGroomEditorPipeline::BuildItem(
 		const int32 MinLODForQuality = GroomBuildInput.FaceLODs[0];
 		if (MaxVisibleLOD < MinLODForQuality)
 		{
-			UE_LOGFMT(LogMetaHumanDefaultEditorPipeline, Display,
-				"Skipping building {Groom} because its maximum visible LOD is {MaxVisibleLOD} and the minimum Face LOD for the assembly is {MinLODForQuality}",
-				GroomBinding->GetGroom()->GetName(), MaxVisibleLOD, MinLODForQuality);
-				
-			OnComplete.ExecuteIfBound(FMetaHumanPaletteBuiltData());
+			// Return a valid build result with no groom bindings
+			GroomBuildOutput.bRequiresBinding = false;
+			OnComplete.ExecuteIfBound(MoveTemp(BuiltDataResult));
 			return;
 		}
 	}
-
-	FMetaHumanPaletteBuiltData BuiltDataResult;
-	FMetaHumanPipelineBuiltData& GroomBuiltData = BuiltDataResult.ItemBuiltData.Add(ItemPath);
-	FMetaHumanGroomPipelineBuildOutput& GroomBuildOutput = GroomBuiltData.BuildOutput.InitializeAs<FMetaHumanGroomPipelineBuildOutput>();
 
 	UE::MetaHuman::ProcessSkeletalMeshes(GroomBinding,
 										GroomBuildInput,

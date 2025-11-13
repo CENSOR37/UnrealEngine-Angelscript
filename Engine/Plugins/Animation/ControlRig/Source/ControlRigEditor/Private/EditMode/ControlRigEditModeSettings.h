@@ -3,15 +3,16 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/DeveloperSettings.h"
+#include "Settings/ControlRigUIRestoreStates.h"
 #include "UObject/Object.h"
-#include "UObject/LazyObjectPtr.h"
 #include "ControlRigEditModeSettings.generated.h"
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FGizmoScaleSet, float /* GizmoScale */);
 
 /** Settings object used to show useful information in the details panel */
-UCLASS(config=EditorPerProjectUserSettings, MinimalAPI)
-class UControlRigEditModeSettings : public UObject
+UCLASS(config=EditorPerProjectUserSettings, MinimalAPI, meta=(DisplayName="Control Rig Edit Mode"))
+class UControlRigEditModeSettings : public UDeveloperSettings
 {
 	GENERATED_BODY()
 
@@ -22,14 +23,13 @@ class UControlRigEditModeSettings : public UObject
 		, bHideControlShapes(false)
 		, bShowAllProxyControls(false)
 		, bShowControlsAsOverlay(false)
-		, bDisplayAxesOnSelection(false)
+		, bDisplayAxesOnSelection(true)
 		, AxisScale(10.f)
 		, bCoordSystemPerWidgetMode(true)
 		, bOnlySelectRigControls(false)
 		, bLocalTransformsInEachLocalSpace(true)
 		, GizmoScale(1.0f)
 	{
-		LastInViewportTweenWidgetLocation = FVector2D(EForceInit::ForceInitToZero);
 		DrivenControlColor = FLinearColor::White * FLinearColor(FVector::OneVector * 0.8f);
 	}
 
@@ -40,6 +40,8 @@ class UControlRigEditModeSettings : public UObject
 	virtual void PostEditUndo() override;
 #endif
 public:
+
+	static UControlRigEditModeSettings* Get() { return GetMutableDefault<UControlRigEditModeSettings>(); }
 
 	/** Whether to show all bones in the hierarchy */
 	UPROPERTY(config, EditAnywhere, Category = "Animation Settings")
@@ -93,8 +95,20 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Animation Settings")
 	float GizmoScale;
 
+	/** Data to restore the UI state control rig had last time it was open. */
 	UPROPERTY(config)
-	FVector2D LastInViewportTweenWidgetLocation;
+	FControlRigUIRestoreStates LastUIStates;
+
+	/** The tint to apply when the tween overlay is out of focus. */
+	UPROPERTY(config, EditAnywhere, Category = "Animation Settings|Tween")
+	FLinearColor TweenOutOfFocusTint = FLinearColor(1.f, 1.f, 1.f, .35f);
+
+	/**
+	 * If enabled, the DragAnimSliderTool hotkey should position the widget at the mouse cursor if the widget was visible when you pressed it.
+	 * If disabled, the DragAnimSliderTool hotkey will leave the widget where you placed it if the widget was visible when you pressed it.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Animation Settings|Tween")
+	bool bIndirectSliderMovementShouldSnapSliderToMouse = false;
 
 	/** Delegate broadcasted whenever GizmoScale is modified */
 	FGizmoScaleSet GizmoScaleDelegate;

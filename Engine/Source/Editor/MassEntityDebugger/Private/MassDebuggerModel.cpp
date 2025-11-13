@@ -13,7 +13,14 @@
 #include "MassArchetypeData.h"
 #include "Engine/World.h"
 #include "SMassEntitiesView.h"
+#include "SMassQueryEditorView.h"
 #include "SMassDebugger.h"
+#include "Algo/AnyOf.h"
+#include "Misc/FileHelper.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonWriter.h"
+#include "Dom/JsonObject.h"
 
 #define LOCTEXT_NAMESPACE "SMassDebugger"
 
@@ -31,10 +38,10 @@ namespace UE::Mass::Debugger::Private
 
 		check(TotalLength > 0);
 
-		return float(BitSetDistance(A.Composition.Fragments, B.Composition.Fragments)
-			+ BitSetDistance(A.Composition.Tags, B.Composition.Tags)
-			+ BitSetDistance(A.Composition.ChunkFragments, B.Composition.ChunkFragments)
-			+ BitSetDistance(A.Composition.SharedFragments, B.Composition.SharedFragments)) 
+		return float(BitSetDistance(A.Composition.GetFragments(), B.Composition.GetFragments())
+			+ BitSetDistance(A.Composition.GetTags(), B.Composition.GetTags())
+			+ BitSetDistance(A.Composition.GetChunkFragments(), B.Composition.GetChunkFragments())
+			+ BitSetDistance(A.Composition.GetSharedFragments(), B.Composition.GetSharedFragments())) 
 			/ TotalLength;
 	}
 
@@ -96,6 +103,21 @@ TSharedPtr<const FMassEntityManager> FMassDebuggerEnvironment::GetEntityManager(
 	return EntityManager.Pin();
 }
 
+TSharedPtr<FMassEntityManager> FMassDebuggerEnvironment::GetMutableEntityManager() const
+{
+#if WITH_MASSENTITY_DEBUG
+	if (TSharedPtr<const FMassEntityManager> SharedConstEntityManager = GetEntityManager())
+	{
+		FMassDebugger::FEnvironment* Environment = FMassDebugger::FindEnvironmentForEntityManager(*SharedConstEntityManager);
+		if (Environment)
+		{
+			return Environment->MutableEntityManager.Pin();
+		}
+	}
+#endif // WITH_MASSENTITY_DEBUG
+	return nullptr;
+}
+
 //----------------------------------------------------------------------//
 // FMassDebuggerQueryData
 //----------------------------------------------------------------------//
@@ -104,6 +126,7 @@ FMassDebuggerQueryData::FMassDebuggerQueryData(const FMassEntityQuery& Query, co
 {
 #if WITH_MASSENTITY_DEBUG
 	FMassDebugger::GetQueryExecutionRequirements(Query, ExecutionRequirements);
+	SourceQuery = Query;
 #endif // WITH_MASSENTITY_DEBUG
 }
 
@@ -252,9 +275,9 @@ FMassDebuggerArchetypeData::FMassDebuggerArchetypeData(const FMassArchetypeHandl
 		PrimaryDebugName = HashAsString;
 
 		// Use first fragment as name
-		if (FMassFragmentBitSet::FIndexIterator It = Composition.Fragments.GetIndexIterator())
+		if (FMassFragmentBitSet::FIndexIterator It = Composition.GetFragments().GetIndexIterator())
 		{
-			const FName FirstStructName = Composition.Fragments.DebugGetStructTypeName(*It);
+			const FName FirstStructName = Composition.GetFragments().DebugGetStructTypeName(*It);
 			TStringBuilder<256> StringBuilder;
 			StringBuilder.Append(FirstStructName.ToString());
 			StringBuilder.Append(TEXT("..."));
@@ -316,6 +339,22 @@ int32 FMassDebuggerArchetypeData::GetTotalBitsUsedCount() const
 }
 
 //----------------------------------------------------------------------//
+// FMassDebuggerFragmentData
+//----------------------------------------------------------------------//
+FMassDebuggerFragmentData::FMassDebuggerFragmentData(TNotNull<const UScriptStruct*> InFragment)
+	: Fragment(InFragment)
+{
+	if (Fragment.IsValid())
+	{
+		Name = Fragment.Pin()->GetDisplayNameText();
+	}
+	else
+	{
+		Name = LOCTEXT("Invalid", "Invalid");
+	}
+}
+
+//----------------------------------------------------------------------//
 // FMassDebuggerProcessingGraphNode
 //----------------------------------------------------------------------//
 FMassDebuggerProcessingGraphNode::FMassDebuggerProcessingGraphNode(const TSharedPtr<FMassDebuggerProcessorData>& InProcessorData, const UMassCompositeProcessor::FDependencyNode& InProcessorNode)
@@ -336,7 +375,7 @@ FText FMassDebuggerProcessingGraphNode::GetLabel() const
 		return FText::FromString(ProcessorData->Label);
 	}
 
-	return LOCTEXT("InvalidProcessor", "Invalid");
+	return LOCTEXT("Invalid", "Invalid");
 }
 
 //----------------------------------------------------------------------//
@@ -394,6 +433,9 @@ FMassDebuggerModel::FMassDebuggerModel()
 {
 #if WITH_MASSENTITY_DEBUG
 	OnEntitySelectedHandle = FMassDebugger::OnEntitySelectedDelegate.AddRaw(this, &FMassDebuggerModel::OnEntitySelected);
+	OnBreakpointsChangedHandle = FMassDebugger::OnBreakpointsChangedDelegate.AddRaw(this, &FMassDebuggerModel::OnBreakpointsChanged);
+	LoadQueriesFromDisk();
+	LoadBreakpointsFromDisk();
 #endif // WITH_MASSENTITY_DEBUG
 }
 
@@ -439,8 +481,12 @@ void FMassDebuggerModel::RefreshAll()
 		TArray<TNotNull<const UMassCompositeProcessor*>> CompositeProcessors;
 		CacheProcessorsData(TransientArchetypesMap, CompositeProcessors);
 		CacheProcessingGraphs(CompositeProcessors);
-
+		CacheFragmentData();
+		CacheTagData();
 		ClearArchetypeSelection();
+
+		ReconcileAllBreakpoints();
+		ApplyBreakpointsToCurrentEnvironment();
 
 		OnRefreshDelegate.Broadcast();
 	}
@@ -528,6 +574,8 @@ void FMassDebuggerModel::CacheProcessorsData(const TMap<FMassArchetypeHandle, TS
 
 	CachedProcessorCollections.Reset();
 	AllCachedProcessors.Reset();
+	ProcessorNames.Reset();
+	ProcessorMap.Reset();
 	
 	if (Environment == nullptr)
 	{
@@ -596,6 +644,12 @@ void FMassDebuggerModel::CacheProcessorsData(const TMap<FMassArchetypeHandle, TS
 	}
 
 	AllCachedProcessors.Sort(SortPredicate);
+
+	for (TSharedPtr<FMassDebuggerProcessorData>& Processor : AllCachedProcessors)
+	{
+		ProcessorNames.Add(MakeShared<FString>(Processor->Name));
+		ProcessorMap.Add(Processor->Name, Processor);
+	}
 }
 
 void FMassDebuggerModel::CacheProcessingGraphs(TConstArrayView<TNotNull<const UMassCompositeProcessor*>> InCompositeProcessors)
@@ -608,8 +662,124 @@ void FMassDebuggerModel::CacheProcessingGraphs(TConstArrayView<TNotNull<const UM
 	}
 }
 
+void FMassDebuggerModel::CacheFragmentData(
+	TArray<TSharedPtr<FMassDebuggerFragmentData>>& OutData,
+	const TConstArrayView<TWeakObjectPtr<const UScriptStruct>>& FragmentTypes,
+	bool bAppend
+)
+{
+	if (!bAppend)
+	{
+		OutData.Reset();
+	}
+
+#if WITH_MASSENTITY_DEBUG
+	TMap<const UScriptStruct*, TSharedPtr<FMassDebuggerFragmentData>> TempFragmentDataMap;
+
+	for (const TWeakObjectPtr<const UScriptStruct>& WeakStruct : FragmentTypes)
+	{
+		if (WeakStruct.IsValid())
+		{
+			TempFragmentDataMap.Add(WeakStruct.Get(), MakeShared<FMassDebuggerFragmentData>(WeakStruct.Get()));
+		}
+	}
+
+	if (IsCurrentEnvironmentValid())
+	{
+		const FMassEntityManager& EntityManager = *Environment->GetEntityManager();
+		EntityManager.ForEachArchetype(0, TNumericLimits<int32>::Max(), [this, &TempFragmentDataMap](const FMassEntityManager& EntityManager, const FMassArchetypeHandle& ArchetypeHandle)
+		{
+			const int32 NumEntitiesInArchetype = EntityManager.DebugGetArchetypeEntitiesCount(ArchetypeHandle);
+
+			EntityManager.ForEachArchetypeFragmentType(ArchetypeHandle, [this, &TempFragmentDataMap, &ArchetypeHandle, NumEntitiesInArchetype](const UScriptStruct* FragmentStruct)
+			{
+				if (FragmentStruct)
+				{
+					TSharedPtr<FMassDebuggerFragmentData>* FragmentEntry = TempFragmentDataMap.Find(FragmentStruct);
+
+					if (FragmentEntry && (*FragmentEntry))
+					{
+						(*FragmentEntry)->Archetypes.AddUnique(ArchetypeHandle);
+						(*FragmentEntry)->NumEntities += NumEntitiesInArchetype;
+					}
+				}
+			});
+		});
+	}
+
+	OutData.Reserve(TempFragmentDataMap.Num());
+	for (auto const& [FragmentStruct, FragmentData] : TempFragmentDataMap)
+	{
+		OutData.Add(FragmentData);
+	}
+
+	if (IsCurrentEnvironmentValid())
+	{
+		TWeakPtr<const FMassEntityManager> EntityManager = Environment->GetEntityManager().ToWeakPtr();
+		for (TSharedPtr<FMassDebuggerFragmentData>& FragmentData : OutData)
+		{
+			FragmentData->EntityManager = EntityManager;
+		}
+	}
+
+	static auto SortPredicate = [](const TSharedPtr<FMassDebuggerFragmentData>& A, const TSharedPtr<FMassDebuggerFragmentData>& B)
+	{
+		return A->Name.CompareTo(B->Name) <= 0;
+	};
+	OutData.Sort(SortPredicate);
+#endif
+}
+
+void FMassDebuggerModel::CacheFragmentData()
+{
+#if WITH_MASSENTITY_DEBUG
+	CacheFragmentData(CachedFragmentData, FMassFragmentBitSet::DebugGetAllStructTypes(), false);
+	CacheFragmentData(CachedFragmentData, FMassChunkFragmentBitSet::DebugGetAllStructTypes(), true);
+	CacheFragmentData(CachedFragmentData, FMassSharedFragmentBitSet::DebugGetAllStructTypes(), true);
+	CacheFragmentData(CachedFragmentData, FMassConstSharedFragmentBitSet::DebugGetAllStructTypes(), true);
+	FragmentNames.Reset();
+	FragmentMap.Reset();
+
+	for (TSharedPtr<FMassDebuggerFragmentData>& Fragment : CachedFragmentData)
+	{
+		FragmentNames.Add(MakeShared<FString>(Fragment->Name.ToString()));
+		FragmentMap.Add(Fragment->Name.ToString(), Fragment);
+	}
+#endif
+}
+
+TSharedPtr<FMassDebuggerFragmentData> FMassDebuggerModel::FindFragmentData(const UScriptStruct* FragmentType)
+{
+#if WITH_MASSENTITY_DEBUG
+	for (TSharedPtr<FMassDebuggerFragmentData>& FragmentDataPtr : CachedFragmentData)
+	{
+		if (FragmentDataPtr->Fragment.Get() == FragmentType)
+		{
+			return FragmentDataPtr;
+		}
+	}
+#endif
+	return nullptr;
+}
+
+void FMassDebuggerModel::CacheTagData()
+{
+#if WITH_MASSENTITY_DEBUG
+	CacheFragmentData(CachedTagData, FMassTagBitSet::DebugGetAllStructTypes(), false);
+	TagNames.Reset();
+	TagMap.Reset();
+
+	for (TSharedPtr<FMassDebuggerFragmentData>& Tag : CachedTagData)
+	{
+		TagNames.Add(MakeShared<FString>(Tag->Name.ToString()));
+		TagMap.Add(Tag->Name.ToString(), Tag);
+	}
+#endif
+}
+
 void FMassDebuggerModel::CacheArchetypesData(TMap<FMassArchetypeHandle, TSharedPtr<FMassDebuggerArchetypeData>>& OutTransientArchetypesMap)
 {
+#if WITH_MASSENTITY_DEBUG
 	CachedAllArchetypes.Reset();
 	CachedArchetypeRepresentatives.Reset();
 
@@ -620,7 +790,466 @@ void FMassDebuggerModel::CacheArchetypesData(TMap<FMassArchetypeHandle, TSharedP
 			StoreArchetypes(*EntityManager, OutTransientArchetypesMap);
 		}
 	}
+#endif
 }
+
+void FMassDebuggerModel::LoadBreakpointsFromDisk()
+{
+#if WITH_MASSENTITY_DEBUG
+	CachedBreakpoints.Reset();
+	FMassDebugger::ClearAllBreakpoints();
+	
+	const FString SavedDir = FPaths::ProjectSavedDir() / TEXT("MassDebugger");
+	const FString FullPath = SavedDir / TEXT("Breakpoints.json");
+
+	if (FPaths::FileExists(FullPath))
+	{
+		FString FileContent;
+		if (FFileHelper::LoadFileToString(FileContent, *FullPath))
+		{
+			TSharedPtr<FJsonObject> RootObj;
+			TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(FileContent);
+			if (FJsonSerializer::Deserialize(Reader, RootObj) && RootObj.IsValid())
+			{
+				const TArray<TSharedPtr<FJsonValue>>* JsonBreakpoints = nullptr;
+				if (RootObj->TryGetArrayField(TEXT("Breakpoints"), JsonBreakpoints))
+				{
+					for (const TSharedPtr<FJsonValue>& Val : *JsonBreakpoints)
+					{
+						if (TSharedPtr<FJsonObject> Obj = Val->AsObject())
+						{
+							TSharedPtr<FMassDebuggerBreakpointData> NewBp = MakeShared<FMassDebuggerBreakpointData>();
+							if (NewBp->DeserializeFromJson(Obj))
+							{
+								CachedBreakpoints.Add(NewBp);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	OnEditorBreakpointsChangedDelegate.Broadcast();
+#endif //WITH_MASSENTITY_DEBUG
+}
+
+void FMassDebuggerModel::SaveBreakpointsToDisk()
+{
+#if WITH_MASSENTITY_DEBUG
+	const FString FileName = TEXT("Breakpoints.json");
+	const FString SavedDir = FPaths::ProjectSavedDir() / TEXT("MassDebugger");
+	IFileManager::Get().MakeDirectory(*SavedDir, /*Tree=*/true);
+	const FString FullPath = SavedDir / FileName;
+
+	TSharedPtr<FJsonObject> RootObject = MakeShared<FJsonObject>();
+	TArray<TSharedPtr<FJsonValue>> BreakpointsArray;
+	for (TSharedPtr<FMassDebuggerBreakpointData>& Breakpoint : CachedBreakpoints)
+	{
+		BreakpointsArray.Add(MakeShared<FJsonValueObject>(Breakpoint->SerializeToJson()));
+	}
+	RootObject->SetArrayField(TEXT("Breakpoints"), MoveTemp(BreakpointsArray));
+
+	FString OutString;
+	const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&OutString);
+	FJsonSerializer::Serialize(RootObject.ToSharedRef(), Writer);
+	FFileHelper::SaveStringToFile(OutString, *FullPath);
+#endif //WITH_MASSENTITY_DEBUG
+}
+
+void FMassDebuggerModel::CreateBreakpoint()
+{
+#if WITH_MASSENTITY_DEBUG
+	TSharedPtr<FMassDebuggerBreakpointData> NewBp = MakeShared<FMassDebuggerBreakpointData>();
+	CachedBreakpoints.Add(NewBp);
+	if (!IsStale())
+	{
+		NewBp->ApplyToEngine(*this);
+	}
+	OnEditorBreakpointsChangedDelegate.Broadcast();
+#endif //WITH_MASSENTITY_DEBUG
+}
+
+void FMassDebuggerModel::CreateBreakpointFromString(const FString& InString)
+{
+#if WITH_MASSENTITY_DEBUG
+	TSharedPtr<FMassDebuggerBreakpointData> NewBp = MakeShared<FMassDebuggerBreakpointData>();
+	if (NewBp->DeserializeFromJsonString(InString))
+	{
+		CachedBreakpoints.Add(NewBp);
+		if (!IsStale())
+		{
+			NewBp->ApplyToEngine(*this);
+		}
+		OnEditorBreakpointsChangedDelegate.Broadcast();
+	}
+#endif //WITH_MASSENTITY_DEBUG
+}
+
+void FMassDebuggerModel::ApplyBreakpointsToCurrentEnvironment()
+{
+#if WITH_MASSENTITY_DEBUG
+	if (!IsStale())
+	{
+		FMassDebugger::ClearAllBreakpoints();
+		const FMassEntityManager& EntityManager = *Environment->EntityManager.Pin();
+		for (TSharedPtr<FMassDebuggerBreakpointData>& Breakpoint : CachedBreakpoints)
+		{
+			// apply breakpoint but wait until all are added before refreshing
+			Breakpoint->ApplyToEngine(*this, false);
+		}
+		FMassDebugger::RefreshBreakpoints();
+	}
+	OnEditorBreakpointsChangedDelegate.Broadcast();
+#endif //WITH_MASSENTITY_DEBUG
+}
+
+void FMassDebuggerModel::ReconcileAllBreakpoints()
+{
+#if WITH_MASSENTITY_DEBUG
+	for (TSharedPtr<FMassDebuggerBreakpointData>& Breakpoint : CachedBreakpoints)
+	{
+		Breakpoint->ReconcileDataFromNames(*this);
+	}
+	OnEditorBreakpointsChangedDelegate.Broadcast();
+#endif //WITH_MASSENTITY_DEBUG
+}
+
+void FMassDebuggerModel::RemoveAllBreakpoints()
+{
+#if WITH_MASSENTITY_DEBUG
+	CachedBreakpoints.Reset();
+	ApplyBreakpointsToCurrentEnvironment();
+#endif //WITH_MASSENTITY_DEBUG
+}
+
+void FMassDebuggerModel::RemoveBreakpoint(UE::Mass::Debug::FBreakpointHandle Handle)
+{
+#if WITH_MASSENTITY_DEBUG
+	for (int32 i = 0; i < CachedBreakpoints.Num(); i++)
+	{
+		if (CachedBreakpoints[i]->BreakpointInstance.Handle == Handle)
+		{
+			CachedBreakpoints.RemoveAt(i);
+			ApplyBreakpointsToCurrentEnvironment();
+			return;
+		}
+	}
+#endif //WITH_MASSENTITY_DEBUG
+}
+
+FMassDebuggerBreakpointData::FMassDebuggerBreakpointData(const UE::Mass::Debug::FBreakpoint& InBreakpoint, FMassDebuggerModel& Model)
+{
+#if WITH_MASSENTITY_DEBUG
+	BreakpointInstance = InBreakpoint;
+	ReconcileDataFromEngineBreakpoint(Model);
+#endif //WITH_MASSENTITY_DEBUG
+}
+
+void FMassDebuggerBreakpointData::ReconcileDataFromNames(FMassDebuggerModel& Model)
+{
+#if WITH_MASSENTITY_DEBUG
+	switch (BreakpointInstance.TriggerType)
+	{
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::ProcessorExecute:
+	{
+		if (TWeakPtr<FMassDebuggerProcessorData>* Found = Model.ProcessorMap.Find(TriggerName))
+		{
+			if ((TriggerProcessor = (*Found).Pin()))
+			{
+				if (const UMassProcessor* Processor = TriggerProcessor->Processor.Get())
+				{
+					BreakpointInstance.Trigger.Set<TObjectKey<const UMassProcessor>>(Processor);
+				}
+			}
+		}
+		break;
+	}
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::FragmentWrite:
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::FragmentAdd:
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::FragmentRemove:
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::TagAdd:
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::TagRemove:
+	{
+		if (TWeakPtr<FMassDebuggerFragmentData>* Found = Model.FragmentMap.Find(TriggerName))
+		{
+			if ((TriggerFragment = (*Found).Pin()))
+			{
+				if (const UScriptStruct* Fragment = TriggerFragment->Fragment.Get())
+				{
+					BreakpointInstance.Trigger.Set<TObjectKey<const UScriptStruct>>(Fragment);
+				}
+			}
+		}
+		break;
+	}
+	default:
+		break;
+	}
+	
+	if(BreakpointInstance.FilterType == UE::Mass::Debug::FBreakpoint::EFilterType::Query)
+	{
+		if (TWeakPtr<UE::MassDebugger::FEditableQuery>* Found = Model.QueryMap.Find(FilterName))
+		{
+			FilterQuery = (*Found).Pin();
+			if (!Model.IsStale())
+			{
+				TSharedPtr<FMassEntityManager> EntityManager = Model.Environment->GetMutableEntityManager();
+				BreakpointInstance.Filter.Set<FMassFragmentRequirements>(FilterQuery->BuildEntityQuery(EntityManager.ToSharedRef()));
+			}
+		}
+	}
+#endif //WITH_MASSENTITY_DEBUG
+}
+
+void FMassDebuggerBreakpointData::ReconcileDataFromEngineBreakpoint(FMassDebuggerModel& Model)
+{
+#if WITH_MASSENTITY_DEBUG
+	switch (BreakpointInstance.TriggerType)
+	{
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::ProcessorExecute:
+		if (BreakpointInstance.Trigger.IsType<TObjectKey<const UMassProcessor>>())
+		{
+			const UMassProcessor* Proc = BreakpointInstance.Trigger.Get<TObjectKey<const UMassProcessor>>().ResolveObjectPtr();
+
+			if (Proc)
+			{
+				TriggerProcessor = Model.GetProcessorDataChecked(*Proc);
+				TriggerName = TriggerProcessor->Name;
+			}
+		}
+		break;
+
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::FragmentWrite:
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::FragmentAdd:
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::FragmentRemove:
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::TagAdd:
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::TagRemove:
+
+		if (BreakpointInstance.Trigger.IsType<TObjectKey<const UScriptStruct>>())
+		{
+			const UScriptStruct* StructType = BreakpointInstance.Trigger.Get<TObjectKey<const UScriptStruct>>().ResolveObjectPtr();
+			if (StructType)
+			{
+				if ((TriggerFragment = Model.FindFragmentData(StructType)))
+				{
+					TriggerName = TriggerFragment->Name.ToString();
+				}
+			}
+		}
+		break;
+
+	default:
+		break;
+	}
+#endif //WITH_MASSENTITY_DEBUG
+}
+
+void FMassDebuggerBreakpointData::ApplyToEngine(FMassDebuggerModel& Model, bool bRefreshEngineBreakpoints/* = true*/)
+{
+#if WITH_MASSENTITY_DEBUG
+	if (Model.IsStale())
+	{
+		return;
+	}
+	
+	TSharedPtr<FMassEntityManager> EntityManager = Model.Environment->GetMutableEntityManager();
+
+	if (FMassDebugger::FEnvironment* Environment = FMassDebugger::FindEnvironmentForEntityManager(*EntityManager))
+	{
+		if (BreakpointInstance.FilterType == UE::Mass::Debug::FBreakpoint::EFilterType::Query
+			&& !BreakpointInstance.Filter.IsType<FMassFragmentRequirements>()
+			&& FilterQuery.IsValid())
+		{
+			BreakpointInstance.Filter.Set<FMassFragmentRequirements>(FilterQuery->BuildEntityQuery(EntityManager.ToSharedRef()));
+		}
+
+		if (UE::Mass::Debug::FBreakpoint* Breakpoint = Environment->FindBreakpointByHandle(BreakpointInstance.Handle))
+		{
+			*Breakpoint = BreakpointInstance;
+		}
+		else
+		{
+			UE::Mass::Debug::FBreakpoint& NewBreakpoint = FMassDebugger::CreateBreakpoint(*EntityManager);
+			NewBreakpoint = BreakpointInstance;
+		}
+		if (bRefreshEngineBreakpoints)
+		{
+			FMassDebugger::RefreshBreakpoints();
+		}
+	}
+#endif
+}
+
+TSharedPtr<FJsonObject> FMassDebuggerBreakpointData::SerializeToJson() const
+{
+	TSharedPtr<FJsonObject> JsonObject = MakeShared<FJsonObject>();
+
+#if WITH_MASSENTITY_DEBUG
+	JsonObject->SetBoolField(TEXT("Enabled"), BreakpointInstance.bEnabled);
+	JsonObject->SetStringField(TEXT("TriggerType"), UE::Mass::Debug::FBreakpoint::TriggerTypeToString(BreakpointInstance.TriggerType));
+	JsonObject->SetStringField(TEXT("FilterType"),UE::Mass::Debug::FBreakpoint::FilterTypeToString(BreakpointInstance.FilterType));
+
+	switch (BreakpointInstance.TriggerType)
+	{
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::ProcessorExecute:
+		if (TriggerProcessor.IsValid())
+		{
+			JsonObject->SetStringField(TEXT("ProcessorName"),TriggerProcessor->Name);
+		}
+		else
+		{
+			JsonObject->SetStringField(TEXT("ProcessorName"), TriggerName);
+		}
+		break;
+
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::FragmentWrite:
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::FragmentAdd:
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::FragmentRemove:
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::TagAdd:
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::TagRemove:
+		if (TriggerFragment.IsValid())
+		{
+			JsonObject->SetStringField(TEXT("FragmentName"),TriggerFragment->Name.ToString());
+		}
+		else
+		{
+			JsonObject->SetStringField(TEXT("FragmentName"), TriggerName);
+		}
+		break;
+
+	default:
+		break;
+	}
+
+	switch (BreakpointInstance.FilterType)
+	{
+	case UE::Mass::Debug::FBreakpoint::EFilterType::SpecificEntity:
+	{
+		const FMassEntityHandle& Handle = BreakpointInstance.Filter.Get<FMassEntityHandle>();
+		JsonObject->SetNumberField(TEXT("EntityIndex"), Handle.Index);
+		JsonObject->SetNumberField(TEXT("EntitySerialNumber"), Handle.SerialNumber);
+		break;
+	}
+	case UE::Mass::Debug::FBreakpoint::EFilterType::Query:
+		if (FilterQuery.IsValid())
+		{
+			JsonObject->SetStringField(TEXT("FilterQueryName"),FilterQuery->Name);
+		}
+		else
+		{
+			JsonObject->SetStringField(TEXT("FilterQueryName"), FilterName);
+		}
+		break;
+
+	default:
+		break;
+	}
+#endif //WITH_MASSENTITY_DEBUG
+	return JsonObject;
+}
+
+bool FMassDebuggerBreakpointData::DeserializeFromJson(const TSharedPtr<FJsonObject>& JsonObject)
+{
+#if WITH_MASSENTITY_DEBUG
+	if (!JsonObject.IsValid())
+	{
+		return false;
+	}
+
+	BreakpointInstance.bEnabled = false;
+	JsonObject->TryGetBoolField(TEXT("Enabled"), BreakpointInstance.bEnabled);
+
+	{
+		FString TriggerTypeStr;
+		if (JsonObject->TryGetStringField(TEXT("TriggerType"), TriggerTypeStr))
+		{
+			UE::Mass::Debug::FBreakpoint::StringToTriggerType(TriggerTypeStr, BreakpointInstance.TriggerType);
+		}
+	}
+
+	TriggerProcessor.Reset();
+	TriggerFragment.Reset();
+
+	switch (BreakpointInstance.TriggerType)
+	{
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::ProcessorExecute:
+	{
+		if (!JsonObject->TryGetStringField(TEXT("ProcessorName"), TriggerName))
+		{
+			return false;
+		}
+		break;
+	}
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::FragmentWrite:
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::FragmentAdd:
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::FragmentRemove:
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::TagAdd:
+	case UE::Mass::Debug::FBreakpoint::ETriggerType::TagRemove:
+	{
+		if (!JsonObject->TryGetStringField(TEXT("FragmentName"), TriggerName))
+		{
+			return false;
+		}
+		break;
+	}
+	default:
+		break;
+	}
+
+	{
+		FString FilterTypeStr;
+		if (JsonObject->TryGetStringField(TEXT("FilterType"), FilterTypeStr))
+		{
+			UE::Mass::Debug::FBreakpoint::StringToFilterType(FilterTypeStr, BreakpointInstance.FilterType);
+		}
+	}
+
+	FilterQuery.Reset();
+
+	switch (BreakpointInstance.FilterType)
+	{
+	case UE::Mass::Debug::FBreakpoint::EFilterType::SpecificEntity:
+	{
+		int32 EntityIndex = JsonObject->GetIntegerField(TEXT("EntityIndex"));
+		int32 EntitySerialNumber = JsonObject->GetIntegerField(TEXT("EntitySerialNumber"));
+		BreakpointInstance.Filter.Set<FMassEntityHandle>(FMassEntityHandle(EntityIndex, EntitySerialNumber));
+		break;
+	}
+	case UE::Mass::Debug::FBreakpoint::EFilterType::Query:
+	{
+		if (!JsonObject->TryGetStringField(TEXT("FilterQueryName"), FilterName))
+		{
+			return false;
+		}
+		break;
+	}
+	default:
+		break;
+	}
+
+	return true;
+#else
+	return false;
+#endif //WITH_MASSENTITY_DEBUG
+}
+
+bool FMassDebuggerBreakpointData::DeserializeFromJsonString(const FString& JsonString)
+{
+#if WITH_MASSENTITY_DEBUG
+	TSharedPtr<FJsonObject> JsonObject;
+	TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonString);
+
+	if (!FJsonSerializer::Deserialize(Reader, JsonObject) || !JsonObject.IsValid())
+	{
+		return false;
+	}
+
+	return DeserializeFromJson(JsonObject);
+#else
+	return false;
+#endif //WITH_MASSENTITY_DEBUG
+}
+
 
 float FMassDebuggerModel::MinDistanceToSelectedArchetypes(const TSharedPtr<FMassDebuggerArchetypeData>& InArchetypeData) const
 {
@@ -717,7 +1346,14 @@ void FMassDebuggerModel::MarkAsStale()
 
 bool FMassDebuggerModel::IsStale() const 
 { 
-	return Environment.IsValid() == false || (Environment->NeedsValidWorld() == true && Environment->IsWorldValid() == false);
+#if WITH_MASSENTITY_DEBUG
+	return Environment.IsValid() == false
+		|| Environment->EntityManager.IsValid() == false
+		|| FMassDebugger::IsEntityManagerInitialized(*Environment->EntityManager.Pin()) == false
+		|| (Environment->NeedsValidWorld() == true && Environment->IsWorldValid() == false);
+#else
+	return true;
+#endif //WITH_MASSENTITY_DEBUG
 }
 
 const TSharedPtr<FMassDebuggerProcessorData>& FMassDebuggerModel::GetProcessorDataChecked(const UMassProcessor& Processor) const
@@ -812,6 +1448,24 @@ void FMassDebuggerModel::ResetEntitiesViews()
 	}
 }
 
+void FMassDebuggerModel::RegisterQueryEditor(TSharedRef<UE::MassDebugger::SQueryEditorView> InQueryEditorView)
+{
+	QueryEditorView = InQueryEditorView;
+}
+
+void FMassDebuggerModel::ShowQueryInEditor(const FMassEntityQuery& InQuery, const FString& InQueryName)
+{
+	if (TSharedPtr<SMassDebugger> SharedDebugger = DebuggerWindow.Pin())
+	{
+		SharedDebugger->ShowQueryEditorView();
+	}
+
+	if (TSharedPtr<UE::MassDebugger::SQueryEditorView> SharedEditor = QueryEditorView.Pin())
+	{
+		SharedEditor->ShowQuery(InQuery, InQueryName);
+	}
+}
+
 void FMassDebuggerModel::ResetSelectedArchetypes()
 {
 	for (TSharedPtr<FMassDebuggerArchetypeData>& ArchetypeData : SelectedArchetypes)
@@ -862,6 +1516,42 @@ void FMassDebuggerModel::OnEntitySelected(const FMassEntityManager& EntityManage
 	}
 }
 
+void FMassDebuggerModel::OnBreakpointsChanged()
+{
+#if WITH_MASSENTITY_DEBUG
+	if (IsStale())
+	{
+		return;
+	}
+	if (TSharedPtr<const FMassEntityManager> EntityManager = Environment->GetEntityManager())
+	{
+		for (int i = CachedBreakpoints.Num() - 1; i >= 0; i--)
+		{
+			TSharedPtr<FMassDebuggerBreakpointData>& BreakData = CachedBreakpoints[i];
+			UE::Mass::Debug::FBreakpoint* EngineBreakpoint = FMassDebugger::FindBreakpoint(*EntityManager, BreakData->BreakpointInstance.Handle);
+			if (EngineBreakpoint)
+			{
+				BreakData->BreakpointInstance = *EngineBreakpoint;
+			}
+		}
+		TArray<UE::Mass::Debug::FBreakpoint>& Breakpoints = FMassDebugger::GetBreakpoints(*EntityManager);
+		for (UE::Mass::Debug::FBreakpoint& EngineBreakpoint : Breakpoints)
+		{
+			bool Exists = Algo::AnyOf(CachedBreakpoints, [InId = EngineBreakpoint.Handle](const TSharedPtr<FMassDebuggerBreakpointData>& BpData)
+			{
+				return BpData->BreakpointInstance.Handle == InId;
+			});
+			if (!Exists)
+			{
+				TSharedPtr<FMassDebuggerBreakpointData> NewBp = MakeShared<FMassDebuggerBreakpointData>(EngineBreakpoint, *this);
+				CachedBreakpoints.Add(NewBp);
+			}
+		}
+		OnEditorBreakpointsChangedDelegate.Broadcast();
+	}
+#endif //WITH_MASSENTITY_DEBUG
+}
+
 void FMassDebuggerModel::SelectFragment(FName InFragementName)
 {
 	SelectedFragmentName = InFragementName;
@@ -872,5 +1562,411 @@ FName FMassDebuggerModel::GetSelectedFragment()
 {
 	return SelectedFragmentName;
 }
+
+void FMassDebuggerModel::LoadQueriesFromDisk()
+{
+	const FString SavedDir = FPaths::ProjectSavedDir() / TEXT("MassDebugger");
+	const FString FullPath = SavedDir / TEXT("Queries.json");
+
+	QueryList.Empty();
+
+	if (FPaths::FileExists(FullPath))
+	{
+		FString FileContent;
+		if (FFileHelper::LoadFileToString(FileContent, *FullPath))
+		{
+			TSharedPtr<FJsonObject> RootObj;
+			TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(FileContent);
+			if (FJsonSerializer::Deserialize(Reader, RootObj) && RootObj.IsValid())
+			{
+				const TArray<TSharedPtr<FJsonValue>>* JsonQueries = nullptr;
+				if (RootObj->TryGetArrayField(TEXT("Queries"), JsonQueries))
+				{
+					for (const auto& Val : *JsonQueries)
+					{
+						if (TSharedPtr<FJsonObject> Obj = Val->AsObject())
+						{
+							TSharedPtr<UE::MassDebugger::FEditableQuery> NewQ = MakeShared<UE::MassDebugger::FEditableQuery>();
+							if (NewQ->DeserializeFromJson(Obj))
+							{
+								QueryNames.Add(MakeShared<FString>(NewQ->Name));
+								QueryMap.Add(NewQ->Name, NewQ);
+								QueryList.Add(MoveTemp(NewQ));
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	RefreshQueries();
+}
+
+void FMassDebuggerModel::RefreshQueries()
+{
+	// this should never happen, but clean up here to be safe and avoid having to check below
+	for (int32 Index = QueryList.Num() - 1; Index >= 0; --Index)
+	{
+		if (!QueryList[Index].IsValid())
+		{
+			QueryList.RemoveAt(Index);
+		}
+	}
+
+	// Clean up duplicate names:
+	const int32 Count = QueryList.Num();
+
+	TArray<FString> OriginalNames;
+	OriginalNames.Reserve(Count);
+	for (const TSharedPtr<UE::MassDebugger::FEditableQuery>& QueryPtr : QueryList)
+	{
+		OriginalNames.Add(QueryPtr.IsValid() ? QueryPtr->Name : FString());
+	}
+
+	TArray<bool> Collides;
+	Collides.Init(false, Count);
+	TMap<FString, int32> MaxSuffix;
+
+	for (int32 i = 0; i < Count; ++i)
+	{
+		const FString& Name = OriginalNames[i];
+		FString Base = Name;
+		int32 UnderscoreIdx;
+		if (Name.FindLastChar(TEXT('_'), UnderscoreIdx))
+		{
+			const FString Sfx = Name.Mid(UnderscoreIdx + 1);
+			if (Sfx.IsNumeric())
+			{
+				Base = Name.Left(UnderscoreIdx);
+				MaxSuffix.FindOrAdd(Base) = FMath::Max(MaxSuffix.FindOrAdd(Base), FCString::Atoi(*Sfx));
+			}
+		}
+		else
+		{
+			MaxSuffix.FindOrAdd(Base);
+		}
+
+		for (int32 j = 0; j < i; ++j)
+		{
+			if (OriginalNames[j].Compare(Name, ESearchCase::IgnoreCase) == 0)
+			{
+				Collides[i] = true;
+				break;
+			}
+		}
+	}
+
+	for (int32 i = 0; i < Count; ++i)
+	{
+		if (!Collides[i] || !QueryList[i].IsValid())
+		{
+			QueryList[i]->Name = OriginalNames[i];
+			continue;
+		}
+
+		const FString& Name = OriginalNames[i];
+		FString Base = Name;
+		int32 UnderscoreIdx;
+		if (Name.FindLastChar(TEXT('_'), UnderscoreIdx))
+		{
+			const FString Sfx = Name.Mid(UnderscoreIdx + 1);
+			if (Sfx.IsNumeric())
+			{
+				Base = Name.Left(UnderscoreIdx);
+			}
+		}
+		int32& Next = MaxSuffix.FindOrAdd(Base);
+		const FString NewName = FString::Printf(TEXT("%s_%d"), *Base, ++Next);
+		QueryList[i]->Name = NewName;
+	}
+
+	// sync up query name list
+	// This could be done more simply by just rebuilding the name list, but we want
+	// to avoid reallocating string ptrs to play nicely with combo box selections.
+	TArray<TSharedPtr<FString>> NewQueryNames;
+	NewQueryNames.Reserve(QueryList.Num());
+
+	for (const TSharedPtr<UE::MassDebugger::FEditableQuery>& QueryPtr : QueryList)
+	{
+		const FString& DesiredName = QueryPtr->Name;
+
+		// ordering might not be consistent so look through the entire list
+		TSharedPtr<FString> ExistingNamePtr;
+		for (const TSharedPtr<FString>& NamePtr : QueryNames)
+		{
+			if (NamePtr.IsValid() && *NamePtr == DesiredName)
+			{
+				ExistingNamePtr = NamePtr;
+				break;
+			}
+		}
+
+		if (ExistingNamePtr.IsValid())
+		{
+			NewQueryNames.Add(ExistingNamePtr);
+		}
+		else
+		{
+			NewQueryNames.Add(MakeShared<FString>(DesiredName));
+		}
+	}
+
+	QueryNames = MoveTemp(NewQueryNames);
+
+	TSet<FString> ValidNames;
+	ValidNames.Reserve(QueryList.Num());
+	for (const TSharedPtr<UE::MassDebugger::FEditableQuery>& QueryPtr : QueryList)
+	{
+		ValidNames.Add(QueryPtr->Name);
+	}
+
+	for (auto It = QueryMap.CreateIterator(); It; ++It)
+	{
+		if (!ValidNames.Contains(It->Key))
+		{
+			It.RemoveCurrent();
+		}
+	}
+
+	for (const TSharedPtr<UE::MassDebugger::FEditableQuery>& QueryPtr : QueryList)
+	{
+		QueryMap.Add(QueryPtr->Name, QueryPtr);
+	}
+
+	OnQueriesChangedDelegate.Broadcast();
+}
+
+namespace UE::MassDebugger
+{
+	void FEditableQuery::InitFromEntityQuery(const FMassEntityQuery& InQuery, FMassDebuggerModel& DebuggerModel)
+	{
+		FragmentRequirements.Reset();
+
+		for (const FMassFragmentRequirementDescription& Desc : InQuery.GetFragmentRequirements())
+		{
+			TSharedPtr<FFragmentEntry> Entry = MakeShared<FFragmentEntry>();
+			Entry->StructType = Desc.StructType;
+			Entry->AccessMode = Desc.AccessMode;
+			Entry->Presence = Desc.Presence;
+			FragmentRequirements.Add(Entry);
+		}
+
+		const FMassTagBitSet& AllTags = InQuery.GetRequiredAllTags();
+		const FMassTagBitSet& AnyTags = InQuery.GetRequiredAnyTags();
+		const FMassTagBitSet& OptionalTags = InQuery.GetRequiredOptionalTags();
+		const FMassTagBitSet& NoneTags = InQuery.GetRequiredNoneTags();
+
+		for (const TSharedPtr<FMassDebuggerFragmentData>& TagData : DebuggerModel.CachedTagData)
+		{
+			const UScriptStruct& StructType = *TagData->Fragment.Get();
+			EMassFragmentPresence Presence = EMassFragmentPresence::All;
+
+			if (AllTags.Contains(StructType))
+			{
+				Presence = EMassFragmentPresence::All;
+			}
+			else if (AnyTags.Contains(StructType))
+			{
+				Presence = EMassFragmentPresence::Any;
+			}
+			else if (OptionalTags.Contains(StructType))
+			{
+				Presence = EMassFragmentPresence::Optional;
+			}
+			else if (NoneTags.Contains(StructType))
+			{
+				Presence = EMassFragmentPresence::None;
+			}
+			else
+			{
+				continue;
+			}
+
+			TSharedPtr<FFragmentEntry> Entry = MakeShared<FFragmentEntry>();
+			Entry->StructType = &StructType;
+			Entry->Presence = Presence;
+			TagRequirements.Add(Entry);
+		}
+	}
+
+	FMassEntityQuery FEditableQuery::BuildEntityQuery(const TSharedRef<FMassEntityManager> EntityManager)
+	{
+		FMassEntityQuery Query;
+
+		Query.Initialize(EntityManager);
+
+		TSet<const UScriptStruct*> UsedFragments;
+		for (TSharedPtr<FFragmentEntry>& Fragment : FragmentRequirements)
+		{
+			const UScriptStruct* RawStruct = Fragment->StructType.Get();
+			if (ensure(RawStruct) && !UsedFragments.Contains(RawStruct))
+			{
+				UsedFragments.Add(RawStruct);
+				Query.AddRequirement(RawStruct, Fragment->AccessMode, Fragment->Presence);
+			}
+		}
+
+		UsedFragments.Reset();
+		for (TSharedPtr<FFragmentEntry>& TagEntry : TagRequirements)
+		{
+			const UScriptStruct* RawStruct = TagEntry->StructType.Get();
+			if (ensure(RawStruct) && !UsedFragments.Contains(RawStruct))
+			{
+				UsedFragments.Add(RawStruct);
+				Query.AddTagRequirement(*RawStruct, TagEntry->Presence);
+			}
+		}
+		return Query;
+	}
+
+	TSharedPtr<FJsonObject> FFragmentEntry::SerializeToJson() const
+	{
+		if (!StructType.IsValid())
+		{
+			return nullptr;
+		}
+		TSharedPtr<FJsonObject> JsonObject = MakeShared<FJsonObject>();
+
+		JsonObject->SetStringField(TEXT("StructType"), StructType->GetPathName());
+		JsonObject->SetStringField(TEXT("AccessMode"), StaticEnum<EMassFragmentAccess>()->GetNameStringByValue((int64)AccessMode));
+		JsonObject->SetStringField(TEXT("Presence"), StaticEnum<EMassFragmentPresence>()->GetNameStringByValue((int64)Presence));
+
+		return JsonObject;
+	}
+
+	bool FFragmentEntry::DeserializeFromJson(const TSharedPtr<FJsonObject>& JsonObject)
+	{
+		if (!JsonObject.IsValid())
+		{
+			return false;
+		}
+		const FString StructPath = JsonObject->GetStringField(TEXT("StructType"));
+		if (!StructPath.IsEmpty())
+		{
+			UScriptStruct* Found = FindObject<UScriptStruct>(nullptr, *StructPath);
+			StructType = Found;
+		}
+		else
+		{
+			StructType = nullptr;
+		}
+
+		const FString AccessStr = JsonObject->GetStringField(TEXT("AccessMode"));
+		UEnum* AccessEnum = StaticEnum<EMassFragmentAccess>();
+		int64 AccessVal = AccessEnum->GetValueByNameString(AccessStr);
+		AccessMode = (EMassFragmentAccess)AccessVal;
+
+		const FString PresenceStr = JsonObject->GetStringField(TEXT("Presence"));
+		UEnum* PresenceEnum = StaticEnum<EMassFragmentPresence>();
+		int64 PresenceVal = PresenceEnum->GetValueByNameString(PresenceStr);
+		Presence = (EMassFragmentPresence)PresenceVal;
+
+		return true;
+	}
+
+	bool FFragmentEntry::DeserializeFromJsonString(const FString& JsonString)
+	{
+		TSharedPtr<FJsonObject> JsonObject;
+		TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonString);
+
+		if (!FJsonSerializer::Deserialize(Reader, JsonObject) || !JsonObject.IsValid())
+		{
+			return false;
+		}
+
+		return DeserializeFromJson(JsonObject);
+	}
+
+	TSharedPtr<FJsonObject> FEditableQuery::SerializeToJson() const
+	{
+		TSharedPtr<FJsonObject> JsonObject = MakeShared<FJsonObject>();
+		JsonObject->SetStringField(TEXT("Name"), Name);
+
+		TArray<TSharedPtr<FJsonValue>> JsonFragments;
+		JsonFragments.Reserve(FragmentRequirements.Num());
+		for (auto& Entry : FragmentRequirements)
+		{
+			JsonFragments.Add(MakeShared<FJsonValueObject>(Entry->SerializeToJson()));
+		}
+		JsonObject->SetArrayField(TEXT("FragmentRequirements"), MoveTemp(JsonFragments));
+
+		TArray<TSharedPtr<FJsonValue>> JsonTags;
+		JsonTags.Reserve(TagRequirements.Num());
+		for (auto& Entry : TagRequirements)
+		{
+			JsonTags.Add(MakeShared<FJsonValueObject>(Entry->SerializeToJson()));
+		}
+		JsonObject->SetArrayField(TEXT("TagRequirements"), MoveTemp(JsonTags));
+
+		return JsonObject;
+	}
+
+	bool FEditableQuery::DeserializeFromJson(const TSharedPtr<FJsonObject>& JsonObject)
+	{
+		if (!JsonObject.IsValid())
+		{
+			return false;
+		}
+
+		if (JsonObject->HasField(TEXT("Name")))
+		{
+			Name = JsonObject->GetStringField(TEXT("Name"));
+		}
+
+		FragmentRequirements.Reset();
+		const TArray<TSharedPtr<FJsonValue>>* JsonFragments = nullptr;
+		if (JsonObject->TryGetArrayField(TEXT("FragmentRequirements"), JsonFragments))
+		{
+			for (const TSharedPtr<FJsonValue>& Val : *JsonFragments)
+			{
+				if (TSharedPtr<FJsonObject> Obj = Val->AsObject())
+				{
+					TSharedPtr<FFragmentEntry> Entry = MakeShared<FFragmentEntry>();
+					if (!Entry->DeserializeFromJson(Obj))
+					{
+						return false;
+					}
+					Entry->bShowAccessMode = true;
+					FragmentRequirements.Add(MoveTemp(Entry));
+				}
+			}
+		}
+
+		TagRequirements.Reset();
+		const TArray<TSharedPtr<FJsonValue>>* JsonTags = nullptr;
+		if (JsonObject->TryGetArrayField(TEXT("TagRequirements"), JsonTags))
+		{
+			for (const TSharedPtr<FJsonValue>& Val : *JsonTags)
+			{
+				if (TSharedPtr<FJsonObject> Obj = Val->AsObject())
+				{
+					TSharedPtr<FFragmentEntry> Entry = MakeShared<FFragmentEntry>();
+					if (!Entry->DeserializeFromJson(Obj))
+					{
+						return false;
+					}
+					Entry->bShowAccessMode = false;
+					TagRequirements.Add(MoveTemp(Entry));
+				}
+			}
+		}
+
+		return true;
+	}
+
+	bool FEditableQuery::DeserializeFromJsonString(const FString& JsonString)
+	{
+		TSharedPtr<FJsonObject> JsonObject;
+		TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonString);
+
+		if (FJsonSerializer::Deserialize(Reader, JsonObject) && JsonObject.IsValid())
+		{
+			return DeserializeFromJson(JsonObject);
+		}
+
+		return false;
+	}
+} // namespace UE::MassDebugger
+
 
 #undef LOCTEXT_NAMESPACE

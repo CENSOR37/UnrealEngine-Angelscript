@@ -106,7 +106,7 @@ FConcertLocalEndpoint::~FConcertLocalEndpoint()
 {
 	if (TickerHandle.IsValid())
 	{
-		FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
+		FTSTicker::RemoveTicker(TickerHandle);
 	}
 
 	KeepAliveRunnable.Reset();
@@ -668,6 +668,11 @@ void FConcertLocalEndpoint::ProcessEndpointDiscovery(const FConcertMessageContex
 				FDateTime::MaxValue() // No Expiration
 			);
 		}
+	}
+	else
+	{
+		// We received a message from the remote endpoint, make sure we update our last receipt time. 
+		RemoteEndpoint->UpdateLastMessageReceivedTime(ConcertContext.UtcNow);
 	}
 }
 

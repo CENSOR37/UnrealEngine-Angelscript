@@ -33,6 +33,7 @@
 
 #include "Version/AppVersion.h"
 
+#include "Async/Async.h"
 #include "Modules/ModuleManager.h"
 #include "Framework/Docking/TabManager.h"
 #include "Framework/Application/SlateApplication.h"
@@ -45,7 +46,7 @@
 
 void SubmitToolWidget::OnCLDescriptionUpdated()
 {
-	DescriptionBox->Refresh();
+	AsyncTask(ENamedThreads::GameThread, [this] { DescriptionBox->Refresh(); });	
 }
 
 void SubmitToolWidget::HandleApplicationActivationStateChanged(bool bActive)
@@ -667,7 +668,6 @@ TSharedRef<SWidget> SubmitToolWidget::BuildOutputLogWidget()
 	SummaryLogCreationParams.DefaultCategorySelection.Emplace(LogOutputDevice.GetCategoryName(), true);
 	SummaryLogCreationParams.DefaultCategorySelection.Emplace(LogSubmitToolP4.GetCategoryName(), true);
 	SummaryLogCreationParams.DefaultCategorySelection.Emplace(LogPresubmit.GetCategoryName(), false);
-	SummaryLogCreationParams.DefaultCategorySelection.Emplace("SourceControl", true);
 
 	SummaryLogDockTab = SNew(SDockTab)
 		.CanEverClose(false)

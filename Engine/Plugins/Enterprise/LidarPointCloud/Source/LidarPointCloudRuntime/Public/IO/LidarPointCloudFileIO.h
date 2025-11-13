@@ -109,7 +109,7 @@ public:
 
 	void SetPointCount(const uint64& InTotalPointCount);
 
-	FORCEINLINE void AddPoint(const FVector& Location, const float& R, const float& G, const float& B, const float& A = 1.0f)
+	inline void AddPoint(const FVector& Location, const float& R, const float& G, const float& B, const float& A = 1.0f)
 	{
 		AddPoint(Location.X, Location.Y, Location.Z, R, G, B, A);
 	}
@@ -122,7 +122,7 @@ public:
 
 	void CenterPoints();
 
-	FORCEINLINE bool IsCancelled() const
+	inline bool IsCancelled() const
 	{
 		return bCancelled && *bCancelled;
 	}
@@ -187,10 +187,8 @@ class LIDARPOINTCLOUDRUNTIME_API ULidarPointCloudFileIO : public UExporter
 	GENERATED_UCLASS_BODY()
 
 private:
-	static ULidarPointCloudFileIO* Instance;
-
 	/** Links extensions to file handlers. */
-	TMap<FString, FLidarPointCloudFileIOHandler*> RegisteredHandlers;
+	static TMap<FString, FLidarPointCloudFileIOHandler*> RegisteredHandlers;
 
 public:
 	/**

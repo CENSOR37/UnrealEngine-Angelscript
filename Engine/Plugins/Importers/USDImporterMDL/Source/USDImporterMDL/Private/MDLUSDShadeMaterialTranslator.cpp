@@ -46,9 +46,7 @@ namespace UE::MDLShadeTranslator::Private
 		if (UMaterial* Material = Cast<UMaterial>(MaterialInterface))
 		{
 			TArray<UTexture*> UsedTextures;
-			const bool bAllQualityLevels = true;
-			const bool bAllFeatureLevels = true;
-			Material->GetUsedTextures(UsedTextures, EMaterialQualityLevel::High, bAllQualityLevels, ERHIFeatureLevel::SM5, bAllFeatureLevels);
+			Material->GetUsedTextures(UsedTextures);
 
 			for (UTexture* UsedTexture : UsedTextures)
 			{

@@ -2,13 +2,80 @@
 
 #include "PhysicsMover/MovementModifiers/PhysicsStanceModifier.h"
 
+#include "Chaos/ParticleHandle.h"
+#include "Chaos/Capsule.h"
 #include "Components/CapsuleComponent.h"
 #include "DefaultMovementSet/CharacterMoverComponent.h"
 #include "DefaultMovementSet/Settings/StanceSettings.h"
+#include "Engine/World.h"
 #include "MoveLibrary/MovementUtils.h"
+#include "PhysicsEngine/PhysicsObjectExternalInterface.h"
 #include "PhysicsMover/Modes/PhysicsDrivenWalkingMode.h"
 #include "PhysicsMover/Modes/PhysicsDrivenFallingMode.h"
+#include "PhysicsMover/PhysicsMovementUtils.h"
+#include "PBDRigidsSolver.h"
+#include "Physics/Experimental/PhysScene_Chaos.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PhysicsStanceModifier)
+
+
+const Chaos::FCapsule FPhysicsStanceModifier::GenerateNewCapsule(float NewHalfHeight, float NewRadius, float NewGroundClearance, float TargetHeight)
+{
+	const float NewHeight = FMath::Max(2.0f * (NewHalfHeight - NewRadius), 0.0f);
+	const Chaos::FVec3 Axis = Chaos::FVec3::UpVector;
+	const Chaos::FVec3 NewX1 = (NewGroundClearance + NewRadius - TargetHeight) * Axis;
+	const Chaos::FVec3 NewX2 = NewX1 + Axis * NewHeight;
+	return Chaos::FCapsule(NewX1, NewX2, NewRadius);
+}
+
+void FPhysicsStanceModifier::UpdateCapsule(Chaos::FPBDRigidParticleHandle* ParticleHandle, float NewHalfHeight, float NewRadius, float TargetHeight, float GroundClearance)
+{
+	check(ParticleHandle);
+
+	const Chaos::FCapsule NewCapsule = GenerateNewCapsule(NewHalfHeight, NewRadius, GroundClearance, TargetHeight);
+	ParticleHandle->SetGeometry(Chaos::FImplicitObjectPtr(new Chaos::FCapsule(NewCapsule)));
+	ParticleHandle->SetCenterOfMass(NewCapsule.GetCenterf());
+}
+
+void FPhysicsStanceModifier::ApplyModifierMove(UMoverComponent* MoverComp, const FMoverSyncState& InSyncState, float OriginalHalfHeight, float NewHalfHeight, float NewRadius)
+{
+	if (const UBaseMovementMode* MovementMode = MoverComp->FindMovementModeByName(InSyncState.MovementMode))
+	{
+		if (MovementMode->Implements<UPhysicsCharacterMovementModeInterface>())
+		{
+			if (const IPhysicsCharacterMovementModeInterface* PhysicsMode = CastChecked<IPhysicsCharacterMovementModeInterface>(MovementMode))
+			{
+				if (FMoverSyncState* MoverState = const_cast<FMoverSyncState*>(&InSyncState))
+				{
+					if (UPrimitiveComponent* PrimitiveComp = Cast<UPrimitiveComponent>(MoverComp->GetUpdatedComponent()))
+					{
+						// Update the character particle shape
+						if (Chaos::FPBDRigidParticleHandle* ParticleHandle = UPhysicsMovementUtils::GetRigidParticleHandleFromComponent(PrimitiveComp))
+						{
+							// Invalidate particle before changing collision geometry (matches Chaos stance flow)
+							if (const UWorld* World = MoverComp->GetWorld())
+							{
+								if (FPhysScene* Scene = World->GetPhysicsScene())
+								{
+									if (Chaos::FPhysicsSolver* Solver = Scene->GetSolver())
+									{
+										if (Solver->GetEvolution())
+										{
+											Solver->GetEvolution()->InvalidateParticle(ParticleHandle);
+										}
+									}
+								}
+							}
+
+							const float TargetHeight = PhysicsMode->GetTargetHeight();
+							UpdateCapsule(ParticleHandle, NewHalfHeight, NewRadius, TargetHeight, TargetHeight - OriginalHalfHeight);
+						}
+					}
+				}
+			}
+		}
+	}
+}
 
 void FPhysicsStanceModifier::OnStart(UMoverComponent* MoverComp, const FMoverTimeStep& TimeStep, const FMoverSyncState& SyncState, const FMoverAuxStateContext& AuxState)
 {
@@ -20,11 +87,9 @@ void FPhysicsStanceModifier::OnStart(UMoverComponent* MoverComp, const FMoverTim
 			{
 				const float OriginalHalfHeight = OriginalCapsule->GetScaledCapsuleHalfHeight();
 				const float CrouchedHalfHeight = StanceSettings->CrouchHalfHeight;
-				const float CrouchedEyeHeight = StanceSettings->CrouchedEyeHeight;
-				
-				// Adjust the TargetHeight of all the relevant MovementModes
-				UpdateTargetHeight<UPhysicsDrivenWalkingMode>(MoverComp, OriginalHalfHeight, CrouchedHalfHeight, true);
-				UpdateTargetHeight<UPhysicsDrivenFallingMode>(MoverComp, OriginalHalfHeight, CrouchedHalfHeight, true);
+				const float OriginalRadius = OriginalCapsule->GetScaledCapsuleRadius();
+
+				ApplyModifierMove(MoverComp, SyncState, OriginalHalfHeight, CrouchedHalfHeight, OriginalRadius);
 
 				ApplyMovementSettings(MoverComp);
 			}
@@ -47,11 +112,9 @@ void FPhysicsStanceModifier::OnEnd(UMoverComponent* MoverComp, const FMoverTimeS
 			if (const UCapsuleComponent* OriginalCapsule = UMovementUtils::GetOriginalComponentType<UCapsuleComponent>(MoverComp->GetOwner()))
 			{
 				const float OriginalHalfHeight = OriginalCapsule->GetScaledCapsuleHalfHeight();
-				const float CrouchedHalfHeight = StanceSettings->CrouchHalfHeight;
+				const float OriginalRadius = OriginalCapsule->GetScaledCapsuleRadius();
 
-				// Adjust the TargetHeight of all the relevant MovementModes
-				UpdateTargetHeight<UPhysicsDrivenWalkingMode>(MoverComp, OriginalHalfHeight, CrouchedHalfHeight, false);
-				UpdateTargetHeight<UPhysicsDrivenFallingMode>(MoverComp, OriginalHalfHeight, CrouchedHalfHeight, false);
+				ApplyModifierMove(MoverComp, SyncState, OriginalHalfHeight, OriginalHalfHeight, OriginalRadius);
 
 				RevertMovementSettings(MoverComp);
 			}
@@ -120,7 +183,7 @@ bool FPhysicsStanceModifier::CanExpand_Internal(UMoverComponent* MoverComponent,
 		else
 		{
 			// Expand while keeping base location the same.
-			const FVector StandingLocation = PawnLocation + (HalfHeightDifference + .01f) * CharMoverComp->GetUpDirection();
+			const FVector StandingLocation = PawnLocation + (HalfHeightDifference + .01f) * FVector::UpVector;
 			bEncroached = UMovementUtils::OverlapTest(UpdatedComponent, UpdatedCompAsPrimitive, StandingLocation, PawnRot, CollisionChannel, StandingCapsuleShape, CharMoverComp->GetOwner());
 		}
 	}
@@ -133,35 +196,50 @@ void FPhysicsStanceModifier::OnPostSimulationTick(const FStanceModifier* Modifie
 	{
 		if (UCapsuleComponent* CapsuleComponent = Cast<UCapsuleComponent>(UpdatedPrimitive))
 		{
-			const UCapsuleComponent* OriginalCapsule = UMovementUtils::GetOriginalComponentType<UCapsuleComponent>(MoverComp->GetOwner());
-
-			if (OriginalCapsule)
+			if (const UCapsuleComponent* OriginalCapsule = UMovementUtils::GetOriginalComponentType<UCapsuleComponent>(MoverComp->GetOwner()))
 			{
 				if (Modifier && bIsCrouching && !bPostProcessed) // Crouching
 				{
-					const float OldHalfHeight = OriginalCapsule->GetScaledCapsuleHalfHeight();
-					const float NewHalfHeight = StanceSettings->CrouchHalfHeight;
-					const float HalfHeightDifference = NewHalfHeight - OldHalfHeight;
-					const float ColliderOffset = -MoverComp->GetPrimaryVisualComponent()->GetRelativeLocation().Z - OldHalfHeight;
-	
-					CapsuleComponent->SetCapsuleSize(CapsuleComponent->GetUnscaledCapsuleRadius(), NewHalfHeight);
-					MoverComp->GetPrimaryVisualComponent()->SetRelativeLocation(-(NewHalfHeight + ColliderOffset) * MoverComp->GetUpDirection());
-	
 					bStanceChanged = true;
 					bPostProcessed = true;
 				}
 				else if (!Modifier && !bIsCrouching && bPostProcessed) // Uncrouching
 				{
-					const float OldHalfHeight = StanceSettings->CrouchHalfHeight;
-					const float NewHalfHeight = OriginalCapsule->GetScaledCapsuleHalfHeight();
-					const float HalfHeightDifference = NewHalfHeight - OldHalfHeight;
-					const float ColliderOffset = -MoverComp->GetPrimaryVisualComponent()->GetRelativeLocation().Z - OldHalfHeight;
-	
-					CapsuleComponent->SetCapsuleSize(CapsuleComponent->GetUnscaledCapsuleRadius(), NewHalfHeight);
-					MoverComp->GetPrimaryVisualComponent()->SetRelativeLocation(-(NewHalfHeight + ColliderOffset) * MoverComp->GetUpDirection());
-	
 					bStanceChanged = true;
 					bPostProcessed = false;
+				}
+
+				if (bStanceChanged)
+				{
+					float NewRadius = OriginalCapsule->GetScaledCapsuleRadius();
+					float OriginalHalfHeight = OriginalCapsule->GetScaledCapsuleHalfHeight();
+					float NewHalfHeight = bIsCrouching ? StanceSettings->CrouchHalfHeight : OriginalCapsule->GetScaledCapsuleHalfHeight();
+					float TargetHeight = NewHalfHeight;
+
+					if (const UBaseMovementMode* MovementMode = MoverComp->FindMovementModeByName(MoverComp->GetSyncState().MovementMode))
+					{
+						if (const IPhysicsCharacterMovementModeInterface* PhysicsMode = CastChecked<IPhysicsCharacterMovementModeInterface>(MovementMode))
+						{
+							TargetHeight = PhysicsMode->GetTargetHeight();
+						}
+					}
+
+					const Chaos::FCapsule GeneratedCapsule = GenerateNewCapsule(NewHalfHeight, NewRadius, TargetHeight - OriginalHalfHeight, TargetHeight);
+					Chaos::FImplicitObjectPtr NewCapsule(new Chaos::FCapsule(GeneratedCapsule));
+
+					if (NewCapsule.IsValid())
+					{
+						if (IPhysicsComponent* PhysicsComponent = Cast<IPhysicsComponent>(UpdatedPrimitive))
+						{
+							if (Chaos::FPhysicsObject* PhysicsObject = PhysicsComponent->GetPhysicsObjectByName(NAME_None))
+							{
+								if (Chaos::FPBDRigidParticle* Particle = FPhysicsObjectExternalInterface::LockRead(PhysicsObject)->GetRigidParticle(PhysicsObject))
+								{
+									Particle->SetGeometry(NewCapsule);
+								}
+							}
+						}
+					}
 				}
 			}
 		}

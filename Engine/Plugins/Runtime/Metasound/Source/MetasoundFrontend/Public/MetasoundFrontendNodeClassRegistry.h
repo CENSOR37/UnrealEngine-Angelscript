@@ -2,6 +2,8 @@
 #pragma once
 
 #include "MetasoundFrontendDocument.h"
+#include "MetasoundFrontendNodeMigration.h"
+#include "MetasoundFrontendNodeUpdateTransform.h"
 #include "MetasoundFrontendRegistryKey.h"
 #include "MetasoundNodeInterface.h"
 #include "MetasoundNodeConstructorParams.h"
@@ -112,6 +114,16 @@ namespace Metasound::Frontend
 #else
 		UE_API virtual TInstancedStruct<FMetaSoundFrontendNodeConfiguration> CreateFrontendNodeConfiguration() const;
 #endif
+		/** Return whether this entry's node configuration is compatible with the given node configuration. */
+		virtual bool IsCompatibleNodeConfiguration(TConstStructView<FMetaSoundFrontendNodeConfiguration> InNodeConfiguration) const = 0;
+
+#if WITH_EDITORONLY_DATA
+		/** Name of the plugin registering this node. */
+		UE_API virtual FName GetPluginName() const;
+		
+		/** Name of the module registering this node. */
+		UE_API virtual FName GetModuleName() const;
+#endif
 	};
 
 	using INodeRegistryEntry UE_DEPRECATED(5.6, "Use INodeClassRegistryEntry instead") = INodeClassRegistryEntry;
@@ -124,7 +136,7 @@ namespace Metasound::Frontend
 		// The datatype one would like to convert to.
 		FName ToDataType;
 
-		FORCEINLINE bool operator==(const FConverterNodeClassRegistryKey& Other) const
+		inline bool operator==(const FConverterNodeClassRegistryKey& Other) const
 		{
 			return FromDataType == Other.FromDataType && ToDataType == Other.ToDataType;
 		}
@@ -147,7 +159,7 @@ namespace Metasound::Frontend
 		// The key for this node in the node registry.
 		FNodeClassRegistryKey NodeKey;
 
-		FORCEINLINE bool operator==(const FConverterNodeClassInfo& Other) const
+		inline bool operator==(const FConverterNodeClassInfo& Other) const
 		{
 			return NodeKey == Other.NodeKey;
 		}
@@ -173,6 +185,8 @@ namespace Metasound::Frontend
 		{
 			NodeRegistration,     //< Something was added to the registry.
 			NodeUnregistration,  //< Something was removed from the registry.
+			NodeMigrationRegistration, //< Something migrated.
+			NodeMigrationUnregistration, //< Module doing migration is unloaded.
 			Invalid
 		};
 
@@ -190,6 +204,16 @@ namespace Metasound::Frontend
 				case ETransactionType::NodeUnregistration:
 				{
 					return TEXT("Node Unregistration");
+				}
+
+				case ETransactionType::NodeMigrationRegistration:
+				{
+					return TEXT("Node Migration Registration");
+				}
+
+				case ETransactionType::NodeMigrationUnregistration:
+				{
+					return TEXT("Node Migration Unregistration");
 				}
 
 				case ETransactionType::Invalid:
@@ -254,6 +278,7 @@ namespace Metasound::Frontend
 
 
 		static UE_API INodeClassRegistry* Get();
+		static UE_API INodeClassRegistry& GetChecked();
 
 		UE_DEPRECATED(5.6, "This function is no longer supported")
 		static UE_API void ShutdownMetasoundFrontend();
@@ -275,11 +300,13 @@ namespace Metasound::Frontend
 
 		// Enqueue and init command for registering a node or data type.
 		// The command queue will be processed on module init or when calling `RegisterPendingNodes()`
+		UE_DEPRECATED(5.7, "Enqueuing init commands is no longer support. See MetasoundFrontendModuleRegistrationMacros.h for information on queuing up registeration actions.")
 		virtual bool EnqueueInitCommand(TUniqueFunction<void()>&& InFunc) = 0;
 
 		virtual void SetObjectReferencer(TUniquePtr<IObjectReferencer> InReferencer) = 0;
 
 		// This is called on module startup. This invokes any registration commands enqueued by our registration macros.
+		UE_DEPRECATED(5.7, "Replace with METASOUND_REGISTER_ITEMS_IN_MODULE. See MetasoundFrontendModuleRegistrationMacros.h for more info on triggering registration of nodes and data types.")
 		virtual void RegisterPendingNodes() = 0;
 
 		// Wait for async graph registration to complete for a specific graph
@@ -308,6 +335,14 @@ namespace Metasound::Frontend
 		 */
 		virtual bool UnregisterNode(const FNodeClassRegistryKey& InKey) = 0;
 
+#if WITH_EDITORONLY_DATA
+		/** Register a node migration from one plugin and/or module to another. */
+		virtual bool RegisterNodeMigration(const FNodeMigrationInfo& InMigrationInfo) = 0;
+		
+		/** Unregister a node migration from one plugin and/or module to another. This should be used during module shutdown. */
+		virtual bool UnregisterNodeMigration(const FNodeMigrationInfo& InMigrationInfo) = 0;
+#endif
+
 		/** Returns true if the provided registry key corresponds to a valid registered node. */
 		virtual bool IsNodeRegistered(const FNodeClassRegistryKey& InKey) const = 0;
 
@@ -329,7 +364,10 @@ namespace Metasound::Frontend
 
 		virtual bool FindFrontendClassFromRegistered(const FNodeClassRegistryKey& InKey, FMetasoundFrontendClass& OutClass) const = 0;
 
-		/** Return the node extension associated with the node. If there is no extension assoicated with the node, the returned TInstancedStruct will be invalid. */
+		/** Returns true if the provided node configuration is compatible (same derived class) with the registered configuration for the node represented by the registry key. */
+		virtual bool IsCompatibleNodeConfiguration(const FNodeClassRegistryKey& InKey, TConstStructView<FMetaSoundFrontendNodeConfiguration> InNodeConfiguration) const = 0;
+
+		/** Return the node extension associated with the node. If there is no extension associated with the node, the returned TInstancedStruct will be invalid. */
 		virtual TInstancedStruct<FMetaSoundFrontendNodeConfiguration> CreateFrontendNodeConfiguration(const FNodeClassRegistryKey& InKey) const = 0;
 
 		virtual bool FindImplementedInterfacesFromRegistered(const FNodeClassRegistryKey& InKey, TSet<FMetasoundFrontendVersion>& OutInterfaceVersions) const = 0;
@@ -366,6 +404,29 @@ namespace Metasound::Frontend
 		// Returns a list of possible nodes to use to convert from FromDataType to ToDataType.
 		// Returns an empty array if none are available.
 		virtual TArray<FConverterNodeClassInfo> GetPossibleConverterNodes(const FName& FromDataType, const FName& ToDataType) = 0;
+
+#if WITH_EDITORONLY_DATA
+		// Node Update Transforms
+		// Register a node update transform associated with a registered node class.
+		// Multiple class name/version combinations can be associated with the same node update transform
+PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+		UE_EXPERIMENTAL(5.7, "Node update transforms are experimental")
+		virtual bool RegisterNodeUpdateTransform(const FNodeClassRegistryKey& InNodeUpdateTransformKey, const TSharedRef<const INodeUpdateTransform>& InNodeUpdateTransform) = 0;
+		UE_EXPERIMENTAL(5.7, "Node update transforms are experimental")
+		virtual bool RegisterNodeUpdateTransform(const TArray<const FNodeClassRegistryKey>& InNodeUpdateTransformKeys, const TSharedRef<const INodeUpdateTransform>& InNodeUpdateTransform) = 0;
+		
+		// Unregister the association between a class name and version and a node update transform. 
+		// If other class name/versions are still associated with the transform, it will remain in the registry with that association 
+		UE_EXPERIMENTAL(5.7, "Node update transforms are experimental")
+		virtual bool UnregisterNodeUpdateTransform(const FNodeClassRegistryKey& InNodeUpdateTransformKey) = 0;
+		UE_EXPERIMENTAL(5.7, "Node update transforms are experimental")
+		virtual bool UnregisterNodeUpdateTransform(const TArray<const FNodeClassRegistryKey>& InNodeUpdateTransformKeys) = 0;
+
+		UE_EXPERIMENTAL(5.7, "Node update transforms are experimental")
+		virtual TSharedPtr<const INodeUpdateTransform> FindNodeUpdateTransform(const FNodeClassRegistryKey& InUpdateKey) const = 0;
+PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
+
+#endif // WITH_EDITORONLY_DATA
 	};
 } // namespace Metasound::Frontend
 

@@ -29,6 +29,7 @@ struct TWriteBarrier
 	static constexpr bool bIsVValue = std::is_same_v<T, VValue> || std::is_same_v<T, VInt>;
 	static constexpr bool bIsAux = IsTAux<T>;
 	using TValue = typename std::conditional_t<bIsVValue || bIsAux, T, T*>;
+	using TConstValue = typename std::conditional_t<bIsVValue || bIsAux, T, const T*>;
 	using TEncodedValue = typename std::conditional<bIsVValue, uint64, T*>::type;
 
 	TWriteBarrier() = default;
@@ -72,6 +73,14 @@ struct TWriteBarrier
 		return Equals(Other);
 	}
 
+	// Allows `TMap::RemoveByHash` to match a `VCell*` with a `TWriteBarrier<VCell>`, or a
+	// `VValue` with a `TWriteBarrier<VValue>`, which lets us remove elements from a container
+	// without constructing an extraneous write barrier.
+	bool operator==(TConstValue Other) const
+	{
+		return Value == Other;
+	}
+
 	TWriteBarrier(FAccessContext Context, TValue Value)
 	{
 		Set(Context, Value);
@@ -83,12 +92,6 @@ struct TWriteBarrier
 	TWriteBarrier(FAccessContext Context, std::enable_if_t<!bIsVValue, U>& Value)
 	{
 		Set(Context, &Value);
-	}
-
-	template <typename TResult = void>
-	std::enable_if_t<!bIsVValue, TResult> Set(FAccessContext Context, T& NewValue)
-	{
-		Set(Context, &NewValue);
 	}
 
 	void Reset()
@@ -103,6 +106,21 @@ struct TWriteBarrier
 		}
 	}
 
+	void ResetTransactionally(FAllocationContext);
+
+	template <bool bTransactional, typename TContext>
+	void Reset(TContext&& Context)
+	{
+		if constexpr (bTransactional)
+		{
+			ResetTransactionally(::Forward<TContext>(Context));
+		}
+		else
+		{
+			Reset();
+		}
+	}
+
 	void Set(FAccessContext Context, TValue NewValue)
 	{
 		RunBarrier(Context, NewValue);
@@ -110,19 +128,48 @@ struct TWriteBarrier
 	}
 
 	template <typename TResult = void>
-	std::enable_if_t<bIsVValue || bIsAux, TResult> SetTransactionally(FAllocationContext Context, TValue NewValue);
+	std::enable_if_t<!bIsVValue, TResult> Set(FAccessContext Context, T& NewValue)
+	{
+		Set(Context, &NewValue);
+	}
+
+	void SetTransactionally(FAllocationContext, TValue);
 
 	template <typename TResult = void>
-	std::enable_if_t<bIsVValue, TResult> SetNonCellNorPlaceholder(VValue NewValue)
+	std::enable_if_t<!bIsVValue, TResult> SetTransactionally(FAllocationContext, T&);
+
+	template <bool bTransactional, typename TContext, typename TArg>
+	void Set(TContext&& Context, TArg&& Arg)
+	{
+		if constexpr (bTransactional)
+		{
+			SetTransactionally(::Forward<TContext>(Context), ::Forward<TArg>(Arg));
+		}
+		else
+		{
+			Set(::Forward<TContext>(Context), ::Forward<TArg>(Arg));
+		}
+	}
+
+	void SetTrailed(FAllocationContext, TValue);
+
+	template <typename TResult = void>
+	constexpr std::enable_if_t<bIsVValue, TResult> SetNonCellNorPlaceholder(VValue NewValue)
 	{
 		checkSlow(!NewValue.IsCell());
 		checkSlow(!NewValue.IsPlaceholder());
 		Value = NewValue;
 	}
 
+	template <typename TResult = void>
+	std::enable_if_t<bIsVValue, TResult> SetNonCellNorPlaceholderTransactionally(FAllocationContext, VValue);
+
+	template <typename TResult = void>
+	std::enable_if_t<bIsVValue, TResult> SetNonCellNorPlaceholderTrailed(FAllocationContext, VValue);
+
 	TValue Get() const { return Value; }
 	template <typename TResult = TValue>
-	std::enable_if_t<bIsVValue, TResult> Follow() { return Get().Follow(); }
+	std::enable_if_t<bIsVValue, TResult> Follow() const { return Get().Follow(); }
 
 	// nb: operators "*" and "->" disabled for TWriteBarrier<VValue>;
 	//     use Get() + VValue member functions to check/access boxed values
@@ -162,41 +209,47 @@ private:
 		{
 			return;
 		}
-		if constexpr (bIsAux)
+		UE_AUTORTFM_OPEN
 		{
-			if (!FHeap::IsMarked(Value.GetPtr()))
+			if constexpr (bIsAux)
 			{
-				FAccessContext(Context).RunAuxWriteBarrierNonNullDuringMarking(Value.GetPtr());
-			}
-		}
-		else if constexpr (bIsVValue)
-		{
-			if (VCell* Cell = Value.ExtractCell())
-			{
-				if (!FHeap::IsMarked(Cell))
+				if (!FHeap::IsMarked(Value.GetPtr()))
 				{
-					// Delay construction of the context (which does the expensive TLS lookup), until we actually need the mark stack to do marking.
+					FAccessContext(Context).RunAuxWriteBarrierNonNullDuringMarking(Value.GetPtr());
+				}
+			}
+			else if constexpr (bIsVValue)
+			{
+				if (VCell* Cell = Value.ExtractCell())
+				{
+					if (!FHeap::IsMarked(Cell))
+					{
+						// Delay construction of the context (which does the expensive TLS lookup), until we actually need the mark stack to do marking.
+						FAccessContext(Context).RunWriteBarrierNonNullDuringMarking(Cell);
+					}
+				}
+				else if (UObject* Object = Value.ExtractUObject())
+				{
+					if (UE::GC::GIsIncrementalReachabilityPending)
+					{
+						Object->VerseMarkAsReachable();
+					}
+				}
+			}
+			else
+			{
+				VCell* Cell = reinterpret_cast<VCell*>(Value);
+				if (Cell && !FHeap::IsMarked(Cell))
+				{
 					FAccessContext(Context).RunWriteBarrierNonNullDuringMarking(Cell);
 				}
 			}
-			else if (UObject* Object = Value.ExtractUObject())
-			{
-				if (UE::GC::GIsIncrementalReachabilityPending)
-				{
-					Object->VerseMarkAsReachable();
-				}
-			}
-		}
-		else
-		{
-			VCell* Cell = reinterpret_cast<VCell*>(Value);
-			if (Cell && !FHeap::IsMarked(Cell))
-			{
-				FAccessContext(Context).RunWriteBarrierNonNullDuringMarking(Cell);
-			}
-		}
+		};
 	}
 };
+
+template <typename TArg>
+TWriteBarrier(FAccessContext, TArg&& Arg) -> TWriteBarrier<std::decay_t<TArg>>;
 } // namespace Verse
 
 template <class VCellType>

@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
@@ -140,7 +141,7 @@ namespace UnrealBuildTool
 
 		/// <summary>
 		/// New defaults for 5.3:
-		/// * TargetRules.CppStandard = CppStandard.Default has changed from Cpp17 to Cpp20
+		/// * TargetRules.CppStandard = CppStandardVersion.Default has changed from Cpp17 to Cpp20
 		/// * TargetRules.WindowsPlatform.bStrictConformanceMode = true
 		/// </summary>
 		V4,
@@ -151,12 +152,19 @@ namespace UnrealBuildTool
 		/// </summary>
 		V5,
 
+		/// <summary>
+		/// New defaults for 5.7:
+		/// * TargetRules.WindowsPlatform.bStrictInlineConformance = true
+		/// * ModuleRules.CppCompileWarningSettings.UndefinedIdentifierWarningLevel = WarningLevel.Error
+		/// </summary>
+		V6,
+
 		// *** When adding new entries here, be sure to update GameProjectUtils::GetDefaultBuildSettingsVersion() to ensure that new projects are created correctly. ***
 
 		/// <summary>
 		/// Always use the defaults for the current engine version. Note that this may cause compatibility issues when upgrading.
 		/// </summary>
-		Latest = V5,
+		Latest = V6,
 	}
 
 	/// <summary>
@@ -188,12 +196,13 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Include order used in Unreal 5.4
 		/// </summary>
-		[Obsolete("The Unreal 5.4 include order is deprecated and will be unsupported in 5.7.")]
+		[Obsolete("The Unreal 5.4 include order is unsupported.")]
 		Unreal5_4,
 
 		/// <summary>
 		/// Include order used in Unreal 5.5
 		/// </summary>
+		[Obsolete("The Unreal 5.5 include order is deprecated and will be unsupported in 5.8.")]
 		Unreal5_5,
 
 		/// <summary>
@@ -201,19 +210,24 @@ namespace UnrealBuildTool
 		/// </summary>
 		Unreal5_6,
 
-		// *** When adding new entries here, be sure to update UEBuildModuleCPP.CurrentIncludeOrderDefine to ensure that the correct guard is used. ***
+		/// <summary>
+		/// Include order used in Unreal 5.7
+		/// </summary>
+		Unreal5_7,
+
+		// *** When adding new entries here, be sure to update EngineIncludeOrderHelper.GetDeprecationDefine to ensure that the correct guard is used. ***
 
 		/// <summary>
 		/// Always use the latest version of include order. This value is updated every Unreal release, use with caution if you intend to integrate newer Unreal releases.
 		/// </summary>
-		Latest = Unreal5_6,
+		Latest = Unreal5_7,
 
 		/// <summary>
 		/// Contains the oldest version of include order that the engine supports.
 		/// Do not delete old enum entries to prevent breaking project generation
 		/// </summary>
 #pragma warning disable CS0618 // Type or member is obsolete
-		Oldest = Unreal5_3,
+		Oldest = Unreal5_4,
 #pragma warning restore CS0618 // Type or member is obsolete
 	}
 
@@ -311,6 +325,8 @@ namespace UnrealBuildTool
 
 	/// <summary>
 	/// Debug info mode for compiler settings to determine how much debug info is available
+	/// Note that in some cases this flag is used for features which strip certain debug info, in which case the meaning is inverted.
+	/// i.e. 'Full' removes that type of debug info from all modules
 	/// </summary>
 	[Flags]
 	public enum DebugInfoMode
@@ -434,76 +450,45 @@ namespace UnrealBuildTool
 	/// </summary>
 	public static class EngineIncludeOrderHelper
 	{
-		private static string GetDeprecationDefine(EngineIncludeOrderVersion inVersion)
+		private static string GetDeprecationDefine(EngineIncludeOrderVersion inVersion) => inVersion switch
 		{
-			switch (inVersion)
-			{
-				default:
-				case EngineIncludeOrderVersion.Unreal5_6:
-					return "UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6";
-				case EngineIncludeOrderVersion.Unreal5_5:
-					return "UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5";
+			EngineIncludeOrderVersion.Unreal5_7 => "UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7",
+			EngineIncludeOrderVersion.Unreal5_6 => "UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6",
 #pragma warning disable CS0618 // Type or member is obsolete
-				case EngineIncludeOrderVersion.Unreal5_4:
-					return "UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_4";
-				case EngineIncludeOrderVersion.Unreal5_3:
-					return "UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_3";
-				case EngineIncludeOrderVersion.Unreal5_2:
-					return "UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2";
+			EngineIncludeOrderVersion.Unreal5_5 => "UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5",
+			EngineIncludeOrderVersion.Unreal5_4 => "UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_4",
 #pragma warning restore CS0618 // Type or member is obsolete
-			}
-		}
+			_ => throw new BuildLogEventException("Unsupported EngineIncludeOrderVersion {Value}", inVersion)
+		};
 
-		private static string GetDeprecationDefine(EngineIncludeOrderVersion inTestVersion, EngineIncludeOrderVersion inVersion)
-		{
-			return GetDeprecationDefine(inTestVersion) + "=" + (inVersion < inTestVersion ? "1" : "0");
-		}
+		private static string GetDeprecationDefine(EngineIncludeOrderVersion inTestVersion, EngineIncludeOrderVersion inVersion) => $"{GetDeprecationDefine(inTestVersion)}={(inVersion < inTestVersion ? "1" : "0")}";
 
 		/// <summary>
 		/// Returns a list of every deprecation define available.
 		/// </summary>
 		/// <returns></returns>
-		public static List<string> GetAllDeprecationDefines()
-		{
-			return new List<string>()
-			{
-#pragma warning disable CS0618 // Type or member is obsolete
-				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_2),
-				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_3),
-				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_4),
-#pragma warning restore CS0618 // Type or member is obsolete
-				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_5),
-				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_6),
-			};
-		}
+		public static IEnumerable<string> GetAllDeprecationDefines() => Enum.GetValues<EngineIncludeOrderVersion>()
+			.Where(x => x >= EngineIncludeOrderVersion.Oldest)
+			.Select(GetDeprecationDefine)
+			.Distinct()
+			.Order();
 
 		/// <summary>
 		/// Get a list of every deprecation define and their value for the specified engine include order.
 		/// </summary>
 		/// <param name="inVersion"></param>
 		/// <returns></returns>
-		public static List<string> GetDeprecationDefines(EngineIncludeOrderVersion inVersion)
-		{
-			return new List<string>()
-			{
-#pragma warning disable CS0618 // Type or member is obsolete
-				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_2, inVersion),
-				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_3, inVersion),
-				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_4, inVersion),
-#pragma warning restore CS0618 // Type or member is obsolete
-				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_5, inVersion),
-				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_6, inVersion),
-			};
-		}
+		public static IEnumerable<string> GetDeprecationDefines(EngineIncludeOrderVersion inVersion) => Enum.GetValues<EngineIncludeOrderVersion>()
+			.Where(x => x >= EngineIncludeOrderVersion.Oldest)
+			.Select(x => GetDeprecationDefine(x, inVersion))
+			.Distinct()
+			.Order();
 
 		/// <summary>
 		/// Returns the latest deprecation define.
 		/// </summary>
 		/// <returns></returns>
-		public static string GetLatestDeprecationDefine()
-		{
-			return GetDeprecationDefine(EngineIncludeOrderVersion.Latest);
-		}
+		public static string GetLatestDeprecationDefine() => GetDeprecationDefine(EngineIncludeOrderVersion.Latest);
 	}
 
 	/// <summary>
@@ -520,6 +505,45 @@ namespace UnrealBuildTool
 	[AttributeUsage(AttributeTargets.Field | AttributeTargets.Property, AllowMultiple = false)]
 	sealed class ConfigSubObjectAttribute : Attribute
 	{
+	}
+
+	/// <summary>
+	/// Read-only additional properties. Will fallback to real environment variables if not found in internal lookup
+	/// </summary>
+	public class ReadOnlyAdditionalProperties
+	{
+		/// <summary>
+		/// Get property
+		/// </summary>
+		public string? GetProperty(string name)
+		{
+			if (_properties.TryGetValue(name, out string? value))
+			{
+				return value;
+			}
+			return Environment.GetEnvironmentVariable(name);
+		}
+
+		/// <summary>
+		/// Internal name->value property lookup
+		/// </summary>
+		protected Dictionary<string, string?> _properties = [];
+	}
+
+	/// <summary>
+	/// Writable additional properties.
+	/// </summary>
+	sealed public class AdditionalProperties : ReadOnlyAdditionalProperties
+	{
+		/// <summary>
+		/// Set property
+		/// </summary>
+		public void SetProperty(string name, string value) { _properties[name] = value; }
+
+		/// <summary>
+		/// Remove property
+		/// </summary>
+		public void RemoveProperty(string name) { _properties[name] = null; }
 	}
 
 	/// <summary>
@@ -719,12 +743,6 @@ namespace UnrealBuildTool
 		internal readonly ConfigValueTracker ConfigValueTracker;
 
 		/// <summary>
-		/// Whether the target uses Steam.
-		/// </summary>
-		[Obsolete("Deprecated in UE5.5 - No longer used in engine.")]
-		public bool bUsesSteam { get; set; }
-
-		/// <summary>
 		/// Whether the target uses CEF3.
 		/// </summary>
 		public bool bUsesCEF3 { get; set; }
@@ -796,7 +814,7 @@ namespace UnrealBuildTool
 		/// Additional plugins that are built for this target type but not enabled.
 		/// </summary>
 		[CommandLine("-BuildPlugin=", ListSeparator = '+')]
-		public List<string> BuildPlugins = new();
+		public List<string> BuildPlugins = [];
 
 		/// <summary>
 		/// If this is true, then the BuildPlugins list will be used to populate RuntimeDependencies, rather than EnablePlugins
@@ -809,26 +827,26 @@ namespace UnrealBuildTool
 		/// in ModuleHostType.
 		/// </summary>
 		[CommandLine("-AdditionalPlugins=", ListSeparator = '+')]
-		public List<string> AdditionalPlugins = new();
+		public List<string> AdditionalPlugins = [];
 
 		/// <summary>
 		/// Additional plugins that should be included for this target.
 		/// </summary>
 		[CommandLine("-EnablePlugin=", ListSeparator = '+')]
-		public List<string> EnablePlugins = new();
+		public List<string> EnablePlugins = [];
 
 		/// <summary>
 		/// List of plugins to be disabled for this target. Note that the project file may still reference them, so they should be marked
 		/// as optional to avoid failing to find them at runtime.
 		/// </summary>
 		[CommandLine("-DisablePlugin=", ListSeparator = '+')]
-		public List<string> DisablePlugins = new();
+		public List<string> DisablePlugins = [];
 
 		/// <summary>
 		/// Additional plugins that should be included for this target if they are found.
 		/// </summary>
 		[CommandLine("-OptionalPlugins=", ListSeparator = '+')]
-		public List<string> OptionalPlugins = new();
+		public List<string> OptionalPlugins = [];
 
 		/// <summary>
 		/// If false, suppress loading "enabled by default" engine plugins not explicitly enabled by the project or target files.
@@ -836,19 +854,9 @@ namespace UnrealBuildTool
 		public bool bAllowEnginePluginsEnabledByDefault { get; set; } = true;
 
 		/// <summary>
-		/// How to treat conflicts when a disabled plugin is being enabled by another plugin referencing it
-		/// </summary>
-		[Obsolete("Deprecated in UE5.6 - Replace with TargetRules.CppCompileWarningSettings.DisablePluginsConflictWarningLevel")]
-		public WarningLevel DisablePluginsConflictWarningLevel
-		{
-			get => CppCompileWarningSettings.DisablePluginsConflictWarningLevel;
-			set => CppCompileWarningSettings.DisablePluginsConflictWarningLevel = value; 
-		}
-
-		/// <summary>
 		/// A list of Plugin names that are allowed to exist as dependencies without being defined in the uplugin descriptor
 		/// </summary>
-		public List<string> InternalPluginDependencies = new();
+		public List<string> InternalPluginDependencies = [];
 
 		/// <summary>
 		/// Path to the set of pak signing keys to embed in the executable.
@@ -895,6 +903,7 @@ namespace UnrealBuildTool
 		/// Subfolder to place executables in, relative to the default location.
 		/// </summary>
 		[RequiresUniqueBuildEnvironment]
+		[CommandLine("-BinariesSubfolder")]
 		public string ExeBinariesSubFolder { get; set; } = String.Empty;
 
 		/// <summary>
@@ -963,18 +972,6 @@ namespace UnrealBuildTool
 		public bool bAutoRTFMClosedStaticLinkage { get; set; } = false;
 
 		/// <summary>
-		/// Whether to compile the Chaos physics plugin.
-		/// </summary>
-		[Obsolete("Deprecated in UE5.1 - No longer used as Chaos is always enabled.")]
-		public bool bCompileChaos { get; set; }
-
-		/// <summary>
-		/// Whether to use the Chaos physics interface. This overrides the physx flags to disable APEX and NvCloth
-		/// </summary>
-		[Obsolete("Deprecated in UE5.1 - No longer used as Chaos is always enabled.")]
-		public bool bUseChaos { get; set; }
-
-		/// <summary>
 		/// Whether to compile in checked chaos features for debugging
 		/// </summary>
 		[RequiresUniqueBuildEnvironment]
@@ -992,31 +989,21 @@ namespace UnrealBuildTool
 		[XmlConfigFile(Name = "bCompileChaosVisualDebuggerSupport")]
 		[CommandLine("-CompileChaosVisualDebuggerSupport")]
 		[RequiresUniqueBuildEnvironment]
-		public bool bCompileChaosVisualDebuggerSupport { get; set; } = true;
+		public bool bCompileChaosVisualDebuggerSupport 
+		{
+			get 
+			{
+				if (bEnableChaosVisualDebuggerSupport.HasValue)
+				{
+					return bEnableChaosVisualDebuggerSupport.Value;
+				}
 
-		/// <summary>
-		/// Whether scene query acceleration is done by UE. The physx scene query structure is still created, but we do not use it.
-		/// </summary>
-		[Obsolete("Deprecated in UE5.1 - No longer used in engine.")]
-		public bool bCustomSceneQueryStructure { get; set; }
-
-		/// <summary>
-		/// Whether to include PhysX support.
-		/// </summary>
-		[Obsolete("Deprecated in UE5.1 - No longer used as Chaos is always enabled.")]
-		public bool bCompilePhysX { get; set; }
-
-		/// <summary>
-		/// Whether to include PhysX APEX support.
-		/// </summary>
-		[Obsolete("Deprecated in UE5.1 - No longer used as Chaos is always enabled.")]
-		public bool bCompileAPEX { get; set; }
-
-		/// <summary>
-		/// Whether to include NvCloth.
-		/// </summary>
-		[Obsolete("Deprecated in UE5.1 - No longer used as Chaos is always enabled.")]
-		public bool bCompileNvCloth { get; set; }
+				// By default, if we didn't explicitly ask for CVD support, we should only enable it in non-shipping builds and only if trace is enabled
+				return Configuration != UnrealTargetConfiguration.Shipping && bEnableTrace;
+			}  
+			set => bEnableChaosVisualDebuggerSupport = value;
+		}
+		private bool? bEnableChaosVisualDebuggerSupport;
 
 		/// <summary>
 		/// Whether to include ICU unicode/i18n support in Core.
@@ -1037,12 +1024,6 @@ namespace UnrealBuildTool
 		/// </summary>
 		[RequiresUniqueBuildEnvironment]
 		public bool bCompileISPC { get; set; }
-
-		/// <summary>
-		/// Whether to compile IntelMetricsDiscovery.
-		/// </summary>
-		[Obsolete("Deprecated in UE5.4 - No longer used.")]
-		public bool bCompileIntelMetricsDiscovery { get; set; } = false;
 
 		/// <summary>
 		/// Whether to compile in python support
@@ -1105,14 +1086,6 @@ namespace UnrealBuildTool
 		public bool bCompileIoStoreOnDemand { get; set; } = false;
 
 		/// <summary>
-		/// Whether to use Iris.
-		/// </summary>
-		[RequiresUniqueBuildEnvironment]
-		[CommandLine("-NoUseIris", Value = "false")]
-		[CommandLine("-UseIris", Value = "true")]
-		public bool bUseIris { get; set; } = true;
-
-		/// <summary>
 		/// Whether to track owner (asset name) of RHI resource for Test configuration.
 		/// Useful for ListShaderMaps and ListShaderLibraries commands.
 		/// </summary>
@@ -1152,11 +1125,6 @@ namespace UnrealBuildTool
 		private bool? bBuildWithEditorOnlyDataOverride;
 
 		/// <summary>
-		/// Manually specified value for bBuildDeveloperTools.
-		/// </summary>
-		bool? bBuildDeveloperToolsOverride;
-
-		/// <summary>
 		/// Whether to compile the developer tools.
 		/// </summary>
 		[RequiresUniqueBuildEnvironment]
@@ -1165,11 +1133,7 @@ namespace UnrealBuildTool
 			set => bBuildDeveloperToolsOverride = value;
 			get => bBuildDeveloperToolsOverride ?? (bCompileAgainstEngine && (Type == TargetType.Editor || Type == TargetType.Program || (Configuration != UnrealTargetConfiguration.Test && Configuration != UnrealTargetConfiguration.Shipping)));
 		}
-
-		/// <summary>
-		/// Manually specified value for bBuildTargetDeveloperTools.
-		/// </summary>
-		bool? bBuildTargetDeveloperToolsOverride;
+		private bool? bBuildDeveloperToolsOverride;
 
 		/// <summary>
 		/// Whether to compile the developer tools that are for target platforms or connected devices (defaults to bBuildDeveloperTools)
@@ -1180,6 +1144,7 @@ namespace UnrealBuildTool
 			set => bBuildTargetDeveloperToolsOverride = value;
 			get => bBuildTargetDeveloperToolsOverride ?? bBuildDeveloperTools;
 		}
+		private bool? bBuildTargetDeveloperToolsOverride;
 
 		/// <summary>
 		/// Whether to force compiling the target platform modules, even if they wouldn't normally be built.
@@ -1247,6 +1212,19 @@ namespace UnrealBuildTool
 		private bool bCompileAgainstCoreUObjectPrivate = true;
 
 		/// <summary>
+		/// Enable compilation of UClass and related reflection objects as statically initialized global variables.
+		/// </summary>
+		[RequiresUniqueBuildEnvironment]
+		[CommandLine("-ConstInitUObject")]
+		[CommandLine("-NoConstInitUObject", Value="false")]
+		public virtual bool bEnableConstInitUObject 
+		{
+			get => bEnableConstInitUObjectPrivate;
+			set => bEnableConstInitUObjectPrivate = value;
+		}
+		private bool bEnableConstInitUObjectPrivate;
+
+		/// <summary>
 		/// Enabled for builds that need to initialize the ApplicationCore module. Command line utilities do not normally need this.
 		/// </summary>
 		[RequiresUniqueBuildEnvironment]
@@ -1306,11 +1284,6 @@ namespace UnrealBuildTool
 		private bool? bForceEnableTracePrivate;
 
 		/// <summary>
-		/// Manually specified value for bCompileAgainstEditor.
-		/// </summary>
-		bool? bCompileAgainstEditorOverride;
-
-		/// <summary>
 		/// Enabled for editor builds (TargetType.Editor). Can be overridden for programs (TargetType.Program) that would need to compile against editor code. Not available for other target types.
 		/// Mainly drives the value of WITH_EDITOR.
 		/// </summary>
@@ -1320,6 +1293,7 @@ namespace UnrealBuildTool
 			set => bCompileAgainstEditorOverride = value;
 			get => bCompileAgainstEditorOverride ?? (Type == TargetType.Editor);
 		}
+		private bool? bCompileAgainstEditorOverride;
 
 		/// <summary>
 		/// Whether to compile Recast navmesh generation.
@@ -1495,6 +1469,9 @@ namespace UnrealBuildTool
 		/// Whether to enable support for live coding
 		/// </summary>
 		[RequiresUniqueBuildEnvironment]
+		[XmlConfigFile(Category = "BuildConfiguration")]
+		[CommandLine("-LiveCoding")]
+		[CommandLine("-NoLiveCoding", Value = "false")]
 		public bool bWithLiveCoding
 		{
 			get => bWithLiveCodingPrivate ?? (Platform == UnrealTargetPlatform.Win64 && Architecture.bIsX64 && Configuration != UnrealTargetConfiguration.Shipping && Configuration != UnrealTargetConfiguration.Test && Type != TargetType.Program);
@@ -1508,14 +1485,6 @@ namespace UnrealBuildTool
 		[RequiresUniqueBuildEnvironment]
 		[XmlConfigFile(Category = "BuildConfiguration")]
 		public bool bUseDebugLiveCodingConsole { get; set; }
-
-		/// <summary>
-		/// Obsolete: whether to enable support for DirectX Math
-		/// Not compatible with LWC so has been disabled since UE 5.
-		/// </summary>
-		[RequiresUniqueBuildEnvironment]
-		[Obsolete("Deprecated in UE 5.6 - DirectXMath path was incompatible with LWC and unused since 5.0")]
-		public bool bWithDirectXMath { get; set; }
 
 		/// <summary>
 		/// Whether to enable the support for FixedTimeStep in the engine
@@ -1591,17 +1560,24 @@ namespace UnrealBuildTool
 		public bool bUseExecCommandsInShipping { get; set; } = true;
 
 		/// <summary>
-		/// True if we want to favor optimizing size over speed.
-		/// </summary>
-		[Obsolete("Deprecated in UE5.1 - Please use OptimizationLevel instead.")]
-		public bool bCompileForSize { get; set; }
-
-		/// <summary>
 		/// Allows to fine tune optimizations level for speed and\or code size
 		/// </summary>
 		[RequiresUniqueBuildEnvironment]
 		[CommandLine("-OptimizationLevel=")]
 		public OptimizationMode OptimizationLevel { get; set; } = OptimizationMode.Speed;
+
+		/// <summary>
+		/// By default UE_FORCEINLINE_HINT is defined to FORCEINLINE. If this flag is true it will instead be defined to 'inline'.
+		/// This flag should only be true for targets where code size is a concern and/or is being compiled with PGO or LTO.
+		/// Note that if this flag is true when PGOOptimize is enabled, it should also be true when PGOProfile is enabled.
+		/// </summary>
+		[RequiresUniqueBuildEnvironment]
+		public bool bDefineForceInlineHintToInline
+		{
+			get => bDefineForceInlineHintToInlinePrivate ?? (bPGOOptimize || bPGOProfile || bAllowLTCG);
+			set => bDefineForceInlineHintToInlinePrivate = value;
+		}
+		private bool? bDefineForceInlineHintToInlinePrivate;
 
 		/// <summary>
 		/// Allows setting the FP semantics.
@@ -1750,12 +1726,6 @@ namespace UnrealBuildTool
 		public bool bAlwaysUseUnityForGeneratedFiles { get; set; } = true;
 
 		/// <summary>
-		/// Whether to merge module and generated unity files for faster compilation.
-		/// </summary>
-		[Obsolete("Deprecated in UE5.3; use DisableMergingModuleAndGeneratedFilesInUnityFiles instead")]
-		public bool bMergeModuleAndGeneratedUnityFiles { get; set; }
-
-		/// <summary>
 		/// List of modules that disables merging module and generated cpp files in the same unity files.
 		/// </summary>
 		[XmlConfigFile(Category = "ModuleConfiguration", Name = "DisableMergingModuleAndGeneratedFilesInUnityFiles")]
@@ -1862,30 +1832,10 @@ namespace UnrealBuildTool
 		private bool? bValidateFormatStringsPrivate;
 
 		/// <summary>
-		/// Level to report deprecation warnings as errors
-		/// </summary>
-		[Obsolete("Deprecated in UE5.6 - Replace with TargetRules.CppCompileWarningSettings.DeprecationWarningLevel")]
-		public WarningLevel DeprecationWarningLevel
-		{
-			get => CppCompileWarningSettings.DeprecationWarningLevel;
-			set => CppCompileWarningSettings.DeprecationWarningLevel = value;
-		}
-
-		/// <summary>
 		/// C++ Warnings settings object used by the target
 		/// </summary>
 		[ConfigSubObject]
 		public CppCompileWarnings CppCompileWarningSettings { get; init; }
-
-		/// <summary>
-		/// Forces shadow variable warnings to be treated as errors on platforms that support it.
-		/// </summary>
-		[Obsolete("Deprecated in UE5.6 - Replace with TargetRules.CppCompileWarningSettings.ShadowVariableWarningLevel")]
-		public WarningLevel ShadowVariableWarningLevel
-		{
-			get => CppCompileWarningSettings.ShadowVariableWarningLevel;
-			set => CppCompileWarningSettings.ShadowVariableWarningLevel = value;
-		}
 
 		/// <summary>
 		/// Whether to enable all warnings as errors. UE enables most warnings as errors already, but disables a few (such as deprecation warnings).
@@ -1894,73 +1844,6 @@ namespace UnrealBuildTool
 		[CommandLine("-WarningsAsErrors")]
 		[RequiresUniqueBuildEnvironment]
 		public bool bWarningsAsErrors { get; set; }
-
-		/// <summary>
-		/// Indicates what warning/error level to treat unsafe type casts as on platforms that support it (e.g., double->float or int64->int32)
-		/// </summary>
-		[Obsolete("Deprecated in UE5.6 - Replace with TargetRules.CppCompileWarningSettings.UnsafeTypeCastWarningLevel")]
-		public WarningLevel UnsafeTypeCastWarningLevel 
-		{
-			get => CppCompileWarningSettings.UnsafeTypeCastWarningLevel;
-			set => CppCompileWarningSettings.UnsafeTypeCastWarningLevel = value;
-		}
-
-		/// <summary>
-		/// Forces the use of undefined identifiers in conditional expressions to be treated as errors.
-		/// </summary>
-		[XmlConfigFile(Category = "BuildConfiguration", Deprecated = true)]
-		[Obsolete("Deprecated in UE5.5 - Replace with TargetRules.UndefinedIdentifierWarningLevel")]
-		public bool bUndefinedIdentifierErrors { get; set; } = true;
-
-		/// <summary>
-		/// Indicates what warning/error level to treat undefined identifiers in conditional expressions.
-		/// </summary>
-		[Obsolete("Deprecated in UE5.6 - Replace with TargetRules.CppCompileWarningSettings.UndefinedIdentifierWarningLevel")]
-		public WarningLevel UndefinedIdentifierWarningLevel 
-		{
-			get => CppCompileWarningSettings.UndefinedIdentifierWarningLevel;
-			set => CppCompileWarningSettings.UndefinedIdentifierWarningLevel = value;
-		}
-
-		/// <summary>
-		/// Indicates what warning/error level to treat potential PCH performance issues.
-		/// </summary>
-		[Obsolete("Deprecated in UE5.6 - Replace with TargetRules.CppCompileWarningSettings.PCHPerformanceIssueWarningLevel")]
-		public WarningLevel PCHPerformanceIssueWarningLevel
-		{
-			get => CppCompileWarningSettings.PCHPerformanceIssueWarningLevel;
-			set => CppCompileWarningSettings.PCHPerformanceIssueWarningLevel = value;
-		}
-
-		/// <summary>
-		/// How to treat general module include path validation messages
-		/// </summary>
-		[Obsolete("Deprecated in UE5.6 - Replace with TargetRules.CppCompileWarningSettings.ModuleIncludePathWarningLevel")]
-		public WarningLevel ModuleIncludePathWarningLevel
-		{
-			get => CppCompileWarningSettings.ModuleIncludePathWarningLevel;
-			set => CppCompileWarningSettings.ModuleIncludePathWarningLevel = value;
-		}
-
-		/// <summary>
-		/// How to treat private module include path validation messages, where a module is adding an include path that exposes private headers
-		/// </summary>
-		[Obsolete("Deprecated in UE5.6 - Replace with TargetRules.CppCompileWarningSettings.ModuleIncludePrivateWarningLevel")]
-		public WarningLevel ModuleIncludePrivateWarningLevel
-		{
-			get => CppCompileWarningSettings.ModuleIncludePrivateWarningLevel;
-			set => CppCompileWarningSettings.ModuleIncludePrivateWarningLevel = value;
-		}
-
-		/// <summary>
-		/// How to treat unnecessary module sub-directory include path validation messages
-		/// </summary>
-		[Obsolete("Deprecated in UE5.6 - Replace with TargetRules.CppCompileWarningSettings.ModuleIncludeSubdirectoryWarningLevel")]
-		public WarningLevel ModuleIncludeSubdirectoryWarningLevel
-		{
-			get => CppCompileWarningSettings.ModuleIncludeSubdirectoryWarningLevel;
-			set => CppCompileWarningSettings.ModuleIncludeSubdirectoryWarningLevel = value;
-		}
 
 		/// <summary>
 		/// Print out files that are included by each source file
@@ -2018,28 +1901,10 @@ namespace UnrealBuildTool
 		public bool bStressTestUnity { get; set; }
 
 		/// <summary>
-		/// Whether to add additional information to the unity files, such as '_of_X' in the file name. Not recommended.
-		/// </summary>
-		[XmlConfigFile(Category = "BuildConfiguration")]
-		[Obsolete("Deprecated in UE5.6")]
-		public bool bDetailedUnityFiles { get; set; }
-
-		/// <summary>
 		/// Whether to force debug info to be generated.
 		/// </summary>
 		[CommandLine("-ForceDebugInfo")]
 		public bool bForceDebugInfo { get; set; }
-
-		/// <summary>
-		/// Whether to globally disable debug info generation; Obsolete, please use TargetRules.DebugInfoMode instead
-		/// </summary>
-		[XmlConfigFile(Category = "BuildConfiguration", Deprecated = true)]
-		[Obsolete("Deprecated in UE5.4 - Replace with TargetRules.DebugInfo")]
-		public bool bDisableDebugInfo
-		{
-			get => DebugInfo == DebugInfoMode.None;
-			set => DebugInfo = value ? DebugInfo = DebugInfoMode.None : DebugInfo = DebugInfoMode.Full;
-		}
 
 		/// <summary>
 		/// How much debug info should be generated. See DebugInfoMode enum for more details
@@ -2053,13 +1918,13 @@ namespace UnrealBuildTool
 		/// Modules that should have debug info disabled
 		/// </summary>
 		[CommandLine("-DisableDebugInfoModules=", ListSeparator = '+')]
-		public HashSet<string> DisableDebugInfoModules { get; } = new();
+		public HashSet<string> DisableDebugInfoModules { get; } = [];
 
 		/// <summary>
 		/// Plugins that should have debug info disabled
 		/// </summary>
 		[CommandLine("-DisableDebugInfoPlugins=", ListSeparator = '+')]
-		public HashSet<string> DisableDebugInfoPlugins { get; } = new();
+		public HashSet<string> DisableDebugInfoPlugins { get; } = [];
 
 		/// <summary>
 		/// True if only debug line number tables should be emitted in debug information for compilers that support doing so. Overrides TargetRules.DebugInfo
@@ -2073,13 +1938,51 @@ namespace UnrealBuildTool
 		/// Modules that should emit line number tables instead of full debug information for compilers that support doing so. Overrides DisableDebugInfoModules
 		/// </summary>
 		[CommandLine("-DebugInfoLineTablesOnlyModules=", ListSeparator = '+')]
-		public HashSet<string> DebugInfoLineTablesOnlyModules { get; } = new();
+		public HashSet<string> DebugInfoLineTablesOnlyModules { get; } = [];
 
 		/// <summary>
 		/// Plugins that should emit line number tables instead of full debug information for compilers that support doing so. Overrides DisableDebugInfoPlugins
 		/// </summary>
 		[CommandLine("-DebugInfoLineTablesOnlyPlugins=", ListSeparator = '+')]
-		public HashSet<string> DebugInfoLineTablesOnlyPlugins { get; } = new();
+		public HashSet<string> DebugInfoLineTablesOnlyPlugins { get; } = [];
+
+		/// <summary>
+		/// True if debug line number tables should be omitted in debug information for inline functions, compilers that support doing so.
+		/// </summary>
+		[XmlConfigFile(Category = "BuildConfiguration")]
+		[CommandLine("-DebugInfoNoInlineLineTables=")]
+		public DebugInfoMode DebugInfoNoInlineLineTables { get; set; } = DebugInfoMode.None;
+
+		/// <summary>
+		/// Modules that should include line number tables for inline functions for compilers that support doing so, even if DebugInfoNoInlineLineTables would otherwise remove them.
+		/// </summary>
+		[CommandLine("-DebugInfoInlineLineTablesModules=", ListSeparator = '+')]
+		public HashSet<string> DebugInfoInlineLineTablesModules { get; } = [];
+
+		/// <summary>
+		/// Modules that should include line number tables for inline functions for compilers that support doing so, even if DebugInfoNoInlineLineTables would otherwise remove them.
+		/// </summary>
+		[CommandLine("-DebugInfoInlineLineTablesPlugins=", ListSeparator = '+')]
+		public HashSet<string> DebugInfoInlineLineTablesPlugins { get; } = [];
+
+		/// <summary>
+		/// True if template type names should be simplified to reduce the size of debug info for compilers that support doing so.
+		/// </summary>
+		[XmlConfigFile(Category = "BuildConfiguration")]
+		[CommandLine("-DebugInfoSimpleTemplateNames=")]
+		public DebugInfoMode DebugInfoSimpleTemplateNames { get; set; } = DebugInfoMode.None;
+
+		/// <summary>
+		/// Modules for which template type names should be simplified to reduce the size of debug info for compilers that support doing so.
+		/// </summary>
+		[CommandLine("-DebugInfoSimpleTemplateNamesModules=", ListSeparator = '+')]
+		public HashSet<string> DebugInfoSimpleTemplateNamesModules { get; } = [];
+
+		/// <summary>
+		/// Plugins for which template type names should be simplified to reduce the size of debug info for compilers that support doing so.
+		/// </summary>
+		[CommandLine("-DebugInfoSimpleTemplateNamesPlugins=", ListSeparator = '+')]
+		public HashSet<string> DebugInfoSimpleTemplateNamesPlugins { get; } = [];
 
 		/// <summary>
 		/// Whether to disable debug info generation for generated files. This improves link times and reduces pdb size for modules that have a lot of generated glue code.
@@ -2129,8 +2032,16 @@ namespace UnrealBuildTool
 		[CommandLine("-VFS", Value = "true")]
 		[CommandLine("-NoVFS", Value = "false")]
 		[XmlConfigFile(Category = "BuildConfiguration")]
+		[ConfigFile(ConfigHierarchyType.Engine, "/Script/BuildSettings.BuildSettings", "bUseVFS")]
 		[RequiresUniqueBuildEnvironment]
 		public bool bUseVFS { get; set; }
+
+		/// <summary>
+		/// Salt value to modify cache bucket calculation, can be used to invalidate cached actions outputs
+		/// </summary>
+		[CommandLine("-CacheSalt")]
+		[XmlConfigFile(Category = "BuildConfiguration")]
+		public string? CacheSalt { get; set; }
 
 		/// <summary>
 		/// Whether PCHs should be chained when compiling with clang.
@@ -2150,13 +2061,6 @@ namespace UnrealBuildTool
 		/// </summary>
 		[CommandLine("-Preprocess")]
 		public bool bPreprocessOnly { get; set; }
-
-		/// <summary>
-		/// Generate dependency files by preprocessing. This is only recommended when distributing builds as it adds additional overhead.
-		/// </summary>
-		[CommandLine("-PreprocessDepends")]
-		[XmlConfigFile(Category = "BuildConfiguration")]
-		public bool bPreprocessDepends { get; set; }
 
 		/// <summary>
 		/// Whether to generate assembly data while compiling this target. Works exclusively on MSVC for now.
@@ -2247,14 +2151,15 @@ namespace UnrealBuildTool
 		[CommandLine("-LTCG")]
 		[XmlConfigFile(Category = "BuildConfiguration")]
 		public bool bAllowLTCG { get; set; }
-
+		
 		/// <summary>
 		/// When Link Time Code Generation (LTCG) is enabled, whether to 
 		/// prefer using the lighter weight version on supported platforms.
 		/// </summary>
 		[CommandLine("-ThinLTO")]
+		[CommandLine("-NoThinLTO", Value = "false")]
 		[XmlConfigFile(Category = "BuildConfiguration")]
-		public bool bPreferThinLTO { get; set; }
+		public bool bPreferThinLTO { get; set; } = true;
 
 		/// <summary>
 		/// Directory where to put the ThinLTO cache on supported platforms.
@@ -2270,6 +2175,14 @@ namespace UnrealBuildTool
 		[CommandLine("-ThinLTOCachePruningArguments")]
 		[XmlConfigFile(Category = "BuildConfiguration")]
 		public string? ThinLTOCachePruningArguments { get; set; }
+
+		/// <summary>
+		/// When ThinLTO is enabled we use distributed linking if supported
+		/// This can save a lot of time for large binaries
+		/// </summary>
+		[CommandLine("-ThinLTODistributed")]
+		[XmlConfigFile(Category = "BuildConfiguration")]
+		public bool bThinLTODistributed { get; set; }
 
 		/// <summary>
 		/// Whether to enable Profile Guided Optimization (PGO) instrumentation in this build.
@@ -2316,24 +2229,11 @@ namespace UnrealBuildTool
 		public bool bEnableCppModules { get; set; }
 
 		/// <summary>
-		/// Whether to enable support for C++20 coroutines
-		/// This option is provided to facilitate evaluation of the feature.
-		/// Expect the name of the option to change. Use of coroutines in with UE is untested and unsupported.
-		/// </summary>
-		public bool bEnableCppCoroutinesForEvaluation { get; set; }
-
-		/// <summary>
 		/// Whether to enable engine's ability to set process priority on runtime.
 		/// This option requires some environment setup on Linux, that's why it's disabled by default.
 		/// Project has to opt-in this feature as it has to guarantee correct setup.
 		/// </summary>
 		public bool bEnableProcessPriorityControl { get; set; }
-
-		/// <summary>
-		/// If true, then enable memory profiling in the build (defines USE_MALLOC_PROFILER=1 and forces bOmitFramePointers=false).
-		/// </summary>
-		[Obsolete("Deprecated in UE5.3 - No longer used as MallocProfiler is removed in favor of UnrealInsights.")]
-		public bool bUseMallocProfiler { get; set; }
 
 		/// <summary>
 		/// If true, then enable Unreal Insights (utrace) profiling in the build for the Shader Compiler Worker (defines USE_SHADER_COMPILER_WORKER_TRACE=1).
@@ -2372,13 +2272,6 @@ namespace UnrealBuildTool
 		/// </summary>
 		[XmlConfigFile(Category = "BuildConfiguration")]
 		public bool bBreakBuildOnLicenseViolation { get; set; } = true;
-
-		/// <summary>
-		/// Whether to use the :FASTLINK option when building with /DEBUG to create local PDBs on Windows. Fast, but currently seems to have problems finding symbols in the debugger.
-		/// </summary>
-		[CommandLine("-FastPDB")]
-		[XmlConfigFile(Category = "BuildConfiguration")]
-		public bool? bUseFastPDBLinking { get; set; }
 
 		/// <summary>
 		/// Outputs a map file as part of the build.
@@ -2498,10 +2391,15 @@ namespace UnrealBuildTool
 		public bool bPublicSymbolsByDefault { get; set; }
 
 		/// <summary>
-		/// Disable supports for inlining gen.cpps
+		/// Enables Identical Code Folding (Clang toolchains)
 		/// </summary>
-		[Obsolete("Deprecated in UE5.3; the engine code relies on inlining generated cpp files to compile")]
-		public bool bDisableInliningGenCpps { get; set; }
+		[RequiresUniqueBuildEnvironment]
+		public bool bIdenticalCodeFolding
+		{
+			get => bIdenticalCodeFoldingPrivate ?? Configuration == UnrealTargetConfiguration.Test || Configuration == UnrealTargetConfiguration.Shipping;
+			set => bIdenticalCodeFoldingPrivate = value;
+		}
+		private bool? bIdenticalCodeFoldingPrivate;
 
 		/// <summary>
 		/// Allows overriding the toolchain to be created for this target. This must match the name of a class declared in the UnrealBuildTool assembly.
@@ -2576,7 +2474,9 @@ namespace UnrealBuildTool
 		[XmlConfigFile(Category = "BuildConfiguration")]
 		public CppStandardVersion CppStandard
 		{
+#pragma warning disable CS0618 // Type or member is obsolete
 			get => CppStandardPrivate ?? (DefaultBuildSettings < BuildSettingsVersion.V4 ? CppStandardVersion.Cpp17 : CppStandardVersion.Default);
+#pragma warning restore CS0618 // Type or member is obsolete
 			set => CppStandardPrivate = value;
 		}
 		private CppStandardVersion? CppStandardPrivate;
@@ -2645,11 +2545,25 @@ namespace UnrealBuildTool
 		public bool bMergeModules { get; set; }
 
 		/// <summary>
+		/// Experimental: Check lifetimes for delegate instances. Recommended for merged modules testing
+		/// </summary>
+		[RequiresUniqueBuildEnvironment]
+		[CommandLine("-CheckDelegateLifetime")]
+		public bool bCheckDelegateLifetime { get; set; }
+
+		/// <summary>
+		/// Experimental: List of modules to exclude from Engine to be placed in Common
+		/// </summary>
+		[RequiresUniqueBuildEnvironment]
+		[CommandLine("-MergeAdditionalCommonModules=", ListSeparator = '+')]
+		public HashSet<string> MergeAdditionalCommonModules { get; } = [];
+
+		/// <summary>
 		/// Experimental: List of plugins (and their dependencies) to each merge into separate libraries. Requires bMergeModules to be enabled
 		/// </summary>
 		[RequiresUniqueBuildEnvironment]
 		[CommandLine("-MergePlugins=", ListSeparator = '+')]
-		public List<string> MergePlugins { get; } = new();
+		public List<string> MergePlugins { get; } = [];
 
 		/// <summary>
 		/// Experimental: List of plugins (and their dependencies) to ignore when processing merged libraries. Requires bMergeModules to be enabled
@@ -2658,17 +2572,36 @@ namespace UnrealBuildTool
 		/// </summary>
 		[RequiresUniqueBuildEnvironment]
 		[CommandLine("-MergePluginsIgnored=", ListSeparator = '+')]
-		public List<string> MergePluginsIgnored { get; } = new();
+		public List<string> MergePluginsIgnored { get; } = [];
+
+		/// <summary>
+		/// Experimental: List of plugins (and their dependencies) to explicitly exclude when processing merged libraries. Requires bMergeModules to be enabled
+		/// Ignored plugins will still be compiled but forced into the executable.
+		/// </summary>
+		[RequiresUniqueBuildEnvironment]
+		[CommandLine("-MergePluginsExcluded=", ListSeparator = '+')]
+		public List<string> MergePluginsExcluded { get; } = [];
 
 		/// <summary>
 		/// Experimental: List of merged plugins to move common dependencies to a shared library, requires MergePlugins. Can be chained
 		/// </summary>
-		public Dictionary<string, HashSet<string>> MergePluginsShared { get; } = new();
+		public Dictionary<string, HashSet<string>> MergePluginsShared { get; } = [];
 
 		/// <summary>
 		/// Experimental: List of merged plugins to move to the main executable, requires MergePlugins. "Engine" for all shared engine modules and "Common" for shared project modules.
 		/// </summary>
-		public List<string> MergePluginsLaunch { get; } = new();
+		public List<string> MergePluginsLaunch { get; } = [];
+
+		/// <summary>
+		/// Experimental: Whether to merge only game feature plugins, ignoring regular plugins.
+		/// </summary>
+		public bool bMergeOnlyGameFeatures { get; set; } = true;
+
+		/// <summary>
+		/// Experimental: Whether to report module merging data to the game target.
+		/// </summary>
+		[CommandLine("-MergeModulesReport")]
+		public bool bReportModuleMergingData { get; set; } = false;
 
 		/// <summary>
 		/// Backing storage for the LinkType property.
@@ -2683,13 +2616,18 @@ namespace UnrealBuildTool
 		/// </summary>
 		[RequiresUniqueBuildEnvironment]
 		[CommandLine("-Define:")]
-		public List<string> GlobalDefinitions { get; } = new();
+		public List<string> GlobalDefinitions { get; } = [];
 
 		/// <summary>
 		/// Macros to define across all macros in the project.
 		/// </summary>
 		[CommandLine("-ProjectDefine:")]
-		public List<string> ProjectDefinitions { get; } = new();
+		public List<string> ProjectDefinitions { get; } = [];
+
+		/// <summary>
+		/// Environment variables. Should be used instead of Environment.Set/GetEnvironmentVariable in .build.cs
+		/// </summary>
+		public AdditionalProperties AdditionalProperties { get; } = new();
 
 		/// <summary>
 		/// Specifies the name of the launch module. For modular builds, this is the module that is compiled into the target's executable.
@@ -2713,19 +2651,19 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// List of additional modules to be compiled into the target.
 		/// </summary>
-		public List<string> ExtraModuleNames { get; } = new();
+		public List<string> ExtraModuleNames { get; } = [];
 
 		/// <summary>
 		/// Path to a manifest to output for this target
 		/// </summary>
 		[CommandLine("-Manifest")]
-		public List<FileReference> ManifestFileNames { get; } = new();
+		public List<FileReference> ManifestFileNames { get; } = [];
 
 		/// <summary>
 		/// Path to a list of dependencies for this target, when precompiling
 		/// </summary>
 		[CommandLine("-DependencyList")]
-		public List<FileReference> DependencyListFileNames { get; } = new();
+		public List<FileReference> DependencyListFileNames { get; } = [];
 
 		/// <summary>
 		/// Backing storage for the BuildEnvironment property
@@ -2782,26 +2720,26 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Specifies a list of targets which should be built before this target is built.
 		/// </summary>
-		public List<TargetInfo> PreBuildTargets { get; } = new();
+		public List<TargetInfo> PreBuildTargets { get; } = [];
 
 		/// <summary>
 		/// Specifies a list of steps which should be executed before this target is built, in the context of the host platform's shell.
 		/// The following variables will be expanded before execution:
 		/// $(EngineDir), $(ProjectDir), $(TargetName), $(TargetPlatform), $(TargetConfiguration), $(TargetType), $(ProjectFile).
 		/// </summary>
-		public List<string> PreBuildSteps { get; } = new();
+		public List<string> PreBuildSteps { get; } = [];
 
 		/// <summary>
 		/// Specifies a list of steps which should be executed after this target is built, in the context of the host platform's shell.
 		/// The following variables will be expanded before execution:
 		/// $(EngineDir), $(ProjectDir), $(TargetName), $(TargetPlatform), $(TargetConfiguration), $(TargetType), $(ProjectFile).
 		/// </summary>
-		public List<string> PostBuildSteps { get; } = new();
+		public List<string> PostBuildSteps { get; } = [];
 
 		/// <summary>
 		/// Specifies additional build products produced as part of this target.
 		/// </summary>
-		public List<string> AdditionalBuildProducts { get; } = new();
+		public List<string> AdditionalBuildProducts { get; } = [];
 
 		/// <summary>
 		/// Additional arguments to pass to the compiler
@@ -2863,7 +2801,7 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// If this is non-null, then any platforms NOT listed will not be allowed to have modules in their directories be created
 		/// </summary>
-		public UnrealTargetPlatform[]? OptedInModulePlatforms = null;
+		public UnrealTargetPlatform[]? OptedInModulePlatforms { get; set; } = null;
 
 		/// <summary>
 		/// Android-specific target settings.
@@ -2953,6 +2891,11 @@ namespace UnrealBuildTool
 		public virtual bool ShouldIgnorePluginDependency(PluginInfo parentInfo, PluginReferenceDescriptor descriptor) => false;
 
 		/// <summary>
+		/// Validate that the merged modules setup is appropriate
+		/// </summary>
+		public virtual void ReportMergedModules(Dictionary<string, IEnumerable<ModuleRules>> ModuleGroups, Dictionary<string, Dictionary<string, List<string>>> RootPluginUsage) { }
+
+		/// <summary>
 		/// Checks if a property has been set with the RequiresUniqueBuildEnvironmentAttribute, and is different from it's base
 		/// </summary>
 		/// <param name="rulesAssembly">Assembly containing the target</param>
@@ -3013,7 +2956,7 @@ namespace UnrealBuildTool
 					object? baseValue = field.GetValue(baseObjects[idx]);
 					if (!CheckValuesMatch(field.FieldType, thisValue, baseValue))
 					{
-						propNamesThatRequireUnique.Add(field.Name, (thisValue?.ToString(), baseValue?.ToString()));
+						propNamesThatRequireUnique.Add(field.Name, (ValueAsString(field.FieldType, thisValue), ValueAsString(field.FieldType, baseValue)));
 					}
 				}
 
@@ -3023,7 +2966,7 @@ namespace UnrealBuildTool
 					object? baseValue = property.GetValue(baseObjects[idx]);
 					if (!CheckValuesMatch(property.PropertyType, thisValue, baseValue))
 					{
-						propNamesThatRequireUnique.Add(property.Name, (thisValue?.ToString(), baseValue?.ToString()));
+						propNamesThatRequireUnique.Add(property.Name, (ValueAsString(property.PropertyType, thisValue), ValueAsString(property.PropertyType, baseValue)));
 					}
 				}
 			}
@@ -3038,7 +2981,7 @@ namespace UnrealBuildTool
 					object? baseValue = field.GetValue(baseObjects[idx]);
 					if (!CheckValuesMatch(field.FieldType, thisValue, baseValue))
 					{
-						propNamesThatRequireUnique.Add(field.Name, (thisValue?.ToString(), baseValue?.ToString()));
+						propNamesThatRequireUnique.Add(field.Name, (ValueAsString(field.FieldType, thisValue), ValueAsString(field.FieldType, baseValue)));
 					}
 				}
 
@@ -3048,7 +2991,7 @@ namespace UnrealBuildTool
 					object? baseValue = property.GetValue(baseObjects[idx]);
 					if (!CheckValuesMatch(property.PropertyType, thisValue, baseValue))
 					{
-						propNamesThatRequireUnique.Add(property.Name, (thisValue?.ToString(), baseValue?.ToString()));
+						propNamesThatRequireUnique.Add(property.Name, (ValueAsString(property.PropertyType, thisValue), ValueAsString(property.PropertyType, baseValue)));
 					}
 				}
 			}
@@ -3068,6 +3011,13 @@ namespace UnrealBuildTool
 			// only do anything here when using UniqueIfNeeded
 			if (!BuildEnvironmentOverride.HasValue || BuildEnvironmentOverride.Value != TargetBuildEnvironment.UniqueIfNeeded)
 			{
+				return;
+			}
+
+			// RequiresUniqueEnvironment is expensive so early out when generating project files
+			if (IntermediateEnvironment == UnrealIntermediateEnvironment.GenerateProjectFiles)
+			{
+				BuildEnvironment = TargetBuildEnvironment.Unique;
 				return;
 			}
 
@@ -3092,7 +3042,7 @@ namespace UnrealBuildTool
 			// if we didn't set it above, check the properties
 			if (BuildEnvironmentOverride.Value == TargetBuildEnvironment.UniqueIfNeeded)
 			{
-				Dictionary<string, (string?, string?)> propNames = new();
+				Dictionary<string, (string?, string?)> propNames = [];
 				string? baseTargetName;
 				if (RequiresUniqueEnvironment(rulesAssembly, arguments, propNames, out baseTargetName))
 				{
@@ -3127,6 +3077,20 @@ namespace UnrealBuildTool
 			return bFieldsMatch;
 		}
 
+		static string ValueAsString(Type valueType, object? value)
+		{
+			if (value == null)
+			{
+				return "null";
+			}
+			else if (typeof(IEnumerable<string>).IsAssignableFrom(valueType))
+			{
+				IEnumerable<string> enumerable = (IEnumerable<string>)value;
+				return String.Join(',', (IEnumerable<string>)value);
+			}
+			return value?.ToString() ?? String.Empty;
+		}
+
 		/// <summary>
 		/// Create a TargetRules instance
 		/// </summary>
@@ -3154,7 +3118,7 @@ namespace UnrealBuildTool
 			rules.TargetSourceFile = platformFile;
 
 			// All target files for this target that could cause invalidation
-			rules.TargetFiles = targetFiles?.ToHashSet() ?? new();
+			rules.TargetFiles = targetFiles?.ToHashSet() ?? [];
 
 			// Initialize the logger
 			rules.Logger = logger;
@@ -3220,7 +3184,7 @@ namespace UnrealBuildTool
 			}
 
 			// Read settings from config files
-			Dictionary<ConfigDependencyKey, IReadOnlyList<string>?> configValues = new Dictionary<ConfigDependencyKey, IReadOnlyList<string>?>();
+			Dictionary<ConfigDependencyKey, IReadOnlyList<string>?> configValues = [];
 			foreach (object configurableObject in GetConfigurableObjects())
 			{
 				ConfigCache.ReadSettings(DirectoryReference.FromFile(ProjectFile), Platform, configurableObject, configValues, target.Arguments);
@@ -3239,6 +3203,10 @@ namespace UnrealBuildTool
 			// Determine intermediate environment overrides based on command line flags
 			if (StaticAnalyzer != StaticAnalyzer.None)
 			{
+				if (!bUseUnityBuild)
+				{
+					bUseUnityBuildOverride = false;
+				}
 				// Always override environment for analyzing, regardless of other settings
 				IntermediateEnvironment = UnrealIntermediateEnvironment.Analyze;
 			}
@@ -3254,12 +3222,23 @@ namespace UnrealBuildTool
 				}
 			}
 
+			if (bIWYU)
+			{
+				WindowsPlatform.Compiler = WindowsCompiler.Clang;
+				bDisableLinking = true; // No linking in iwyu builds
+				CppCompileWarningSettings.UnusedWarningLevel = WarningLevel.Off; // Disable warnings to avoid extra noise
+				bUsePCHFiles = false; // No pch for iwyu
+				bUseVFS = false; // Do not use vfs because IWYUMode can't handle virtual paths (yet)
+				bUseUnityBuild = false; // No unity for iwyu
+				// bAlwaysUseUnityForGeneratedFiles = false; // This should be used but adds too many extra files atm.
+			}
+
 			// Set the default build version
 			if (String.IsNullOrEmpty(BuildVersion))
 			{
 				if (String.IsNullOrEmpty(target.Version.BuildVersionString))
 				{
-					BuildVersion = String.Format("{0}-CL-{1}", target.Version.BranchName, target.Version.Changelist);
+					BuildVersion = $"{target.Version.BranchName}-CL-{target.Version.Changelist}";
 				}
 				else
 				{
@@ -3280,7 +3259,7 @@ namespace UnrealBuildTool
 			EncryptionAndSigning.CryptoSettings cryptoSettings = EncryptionAndSigning.ParseCryptoSettings(cryptoSettingsDir, Platform, Logger);
 			if (cryptoSettings.IsAnyEncryptionEnabled())
 			{
-				ProjectDefinitions.Add(String.Format("IMPLEMENT_ENCRYPTION_KEY_REGISTRATION()=UE_REGISTER_ENCRYPTION_KEY({0})", FormatHexBytes(cryptoSettings.EncryptionKey!.Key!)));
+				ProjectDefinitions.Add($"IMPLEMENT_ENCRYPTION_KEY_REGISTRATION()=UE_REGISTER_ENCRYPTION_KEY({FormatHexBytes(cryptoSettings.EncryptionKey!.Key!)})");
 			}
 			else
 			{
@@ -3289,7 +3268,7 @@ namespace UnrealBuildTool
 
 			if (cryptoSettings.IsPakSigningEnabled())
 			{
-				ProjectDefinitions.Add(String.Format("IMPLEMENT_SIGNING_KEY_REGISTRATION()=UE_REGISTER_SIGNING_KEY(UE_LIST_ARGUMENT({0}), UE_LIST_ARGUMENT({1}))", FormatHexBytes(cryptoSettings.SigningKey!.PublicKey.Exponent!), FormatHexBytes(cryptoSettings.SigningKey.PublicKey.Modulus!)));
+				ProjectDefinitions.Add($"IMPLEMENT_SIGNING_KEY_REGISTRATION()=UE_REGISTER_SIGNING_KEY(UE_LIST_ARGUMENT({FormatHexBytes(cryptoSettings.SigningKey!.PublicKey.Exponent!)}), UE_LIST_ARGUMENT({FormatHexBytes(cryptoSettings.SigningKey.PublicKey.Modulus!)}))");
 			}
 			else
 			{
@@ -3304,7 +3283,7 @@ namespace UnrealBuildTool
 		/// <returns>List of hexadecimal bytes</returns>
 		private static string FormatHexBytes(byte[] data)
 		{
-			return String.Join(",", data.Select(x => String.Format("0x{0:X2}", x)));
+			return String.Join(",", data.Select(x => $"0x{x:X2}"));
 		}
 
 		/// <summary>
@@ -3366,7 +3345,7 @@ namespace UnrealBuildTool
 
 			ConfigHierarchy projectGameIni = ConfigCache.ReadHierarchy(ConfigHierarchyType.Game, ProjectFile?.Directory, Platform);
 			List<string>? disabledPlugins;
-			List<string> allDisabledPlugins = new List<string>();
+			List<string> allDisabledPlugins = [];
 
 			if (projectGameIni.GetArray("CookedEditorSettings", "DisabledPlugins", out disabledPlugins))
 			{
@@ -3438,14 +3417,11 @@ namespace UnrealBuildTool
 		/// <returns>Array of configurations that the target supports</returns>
 		internal UnrealTargetConfiguration[] GetSupportedConfigurations()
 		{
-			// Otherwise take the SupportedConfigurationsAttribute from the first type in the inheritance chain that supports it
-			for (Type? currentType = GetType(); currentType != null; currentType = currentType.BaseType)
+
+			UnrealTargetConfiguration[]? configs = GetSupportedConfigurationFromAttribute(GetType());
+			if (configs != null)
 			{
-				object[] attributes = currentType.GetCustomAttributes(typeof(SupportedConfigurationsAttribute), false);
-				if (attributes.Length > 0)
-				{
-					return attributes.OfType<SupportedConfigurationsAttribute>().SelectMany(x => x.Configurations).Distinct().ToArray();
-				}
+				return configs;
 			}
 
 			// Otherwise, get the default for the target type
@@ -3455,7 +3431,7 @@ namespace UnrealBuildTool
 			}
 			else
 			{
-				return ((UnrealTargetConfiguration[])Enum.GetValues(typeof(UnrealTargetConfiguration))).Where(x => x != UnrealTargetConfiguration.Unknown).ToArray();
+				return [.. Enum.GetValues<UnrealTargetConfiguration>().Where(x => x != UnrealTargetConfiguration.Unknown)];
 			}
 		}
 
@@ -3475,7 +3451,7 @@ namespace UnrealBuildTool
 					yield return value;
 				}
 			}
-			foreach (PropertyInfo property in GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(property => property.GetCustomAttribute<ConfigSubObjectAttribute>() != null))
+			foreach (PropertyInfo property in GetSubObjectProperties(GetType()))
 			{
 				object? value = property.GetValue(this);
 				if (value != null)
@@ -3523,7 +3499,7 @@ namespace UnrealBuildTool
 		{
 			// Resolve BuildSettingsVersion.Latest to the version it's assigned to
 			BuildSettingsVersion latestVersion = BuildSettingsVersion.Latest;
-			foreach (BuildSettingsVersion value in Enum.GetValues(typeof(BuildSettingsVersion)))
+			foreach (BuildSettingsVersion value in Enum.GetValues<BuildSettingsVersion>())
 			{
 				if ((int)value == (int)BuildSettingsVersion.Latest)
 				{
@@ -3537,36 +3513,42 @@ namespace UnrealBuildTool
 				diagnostics.Add("[Upgrade]");
 				diagnostics.Add("[Upgrade] Using backward-compatible build settings. The latest version of UE sets the following values by default, which may require code changes:");
 
-				List<Tuple<string, string>> modifiedSettings = new List<Tuple<string, string>>();
+				List<Tuple<string, string>> modifiedSettings = [];
 				if (BuildSettingsVersion.V2 <= latestVersion && DefaultBuildSettings < BuildSettingsVersion.V2)
 				{
-					modifiedSettings.Add(Tuple.Create(String.Format("{0} = false", nameof(bLegacyPublicIncludePaths)), "Omits subfolders from public include paths to reduce compiler command line length. (Previously: true)."));
-					modifiedSettings.Add(Tuple.Create(String.Format("{0} = WarningLevel.Error", nameof(CppCompileWarningSettings.ShadowVariableWarningLevel)), "Treats shadowed variable warnings as errors. (Previously: WarningLevel.Warning)."));
-					modifiedSettings.Add(Tuple.Create(String.Format("{0} = PCHUsageMode.UseExplicitOrSharedPCHs", nameof(ModuleRules.PCHUsage)), "Set in build.cs files to enables IWYU-style PCH model. See https://docs.unrealengine.com/en-US/Programming/BuildTools/UnrealBuildTool/IWYU/index.html. (Previously: PCHUsageMode.UseSharedPCHs)."));
+					modifiedSettings.Add(Tuple.Create($"{nameof(bLegacyPublicIncludePaths)} = false", "Omits subfolders from public include paths to reduce compiler command line length. (Previously: true)."));
+					modifiedSettings.Add(Tuple.Create($"{nameof(CppCompileWarningSettings.ShadowVariableWarningLevel)} = WarningLevel.Error", "Treats shadowed variable warnings as errors. (Previously: WarningLevel.Warning)."));
+					modifiedSettings.Add(Tuple.Create($"{nameof(ModuleRules.PCHUsage)} = PCHUsageMode.UseExplicitOrSharedPCHs", "Set in build.cs files to enables IWYU-style PCH model. See https://docs.unrealengine.com/en-US/Programming/BuildTools/UnrealBuildTool/IWYU/index.html. (Previously: PCHUsageMode.UseSharedPCHs)."));
 				}
 
 				if (BuildSettingsVersion.V3 <= latestVersion && DefaultBuildSettings < BuildSettingsVersion.V3)
 				{
-					modifiedSettings.Add(Tuple.Create(String.Format("{0} = false", nameof(bLegacyParentIncludePaths)), "Omits module parent folders from include paths to reduce compiler command line length. (Previously: true)."));
+					modifiedSettings.Add(Tuple.Create($"{nameof(bLegacyParentIncludePaths)} = false", "Omits module parent folders from include paths to reduce compiler command line length. (Previously: true)."));
 				}
 
 				if (BuildSettingsVersion.V4 <= latestVersion && DefaultBuildSettings < BuildSettingsVersion.V4)
 				{
-					modifiedSettings.Add(Tuple.Create(String.Format("{0} = CppStandardVersion.Default", nameof(CppStandard)), "Updates C++ Standard to C++20 (Previously: CppStandardVersion.Cpp17)."));
-					modifiedSettings.Add(Tuple.Create(String.Format("{0}.{1} = true", nameof(WindowsPlatform), nameof(WindowsPlatform.bStrictConformanceMode)), "Updates MSVC strict conformance mode to true (Previously: false)."));
+					modifiedSettings.Add(Tuple.Create($"{nameof(CppStandard)} = CppStandardVersion.Default", "Updates C++ Standard to C++20 (Previously: CppStandardVersion.Cpp17)."));
+					modifiedSettings.Add(Tuple.Create($"{nameof(WindowsPlatform)}.{nameof(WindowsPlatform.bStrictConformanceMode)} = true", "Updates MSVC strict conformance mode to true (Previously: false)."));
 				}
 
 				if (BuildSettingsVersion.V5 <= latestVersion && DefaultBuildSettings < BuildSettingsVersion.V5)
 				{
-					modifiedSettings.Add(Tuple.Create(String.Format("{0} = true", nameof(bValidateFormatStrings)), "Enables compile-time validation of strings+args passed to UE_LOG. (Previously: false)."));
+					modifiedSettings.Add(Tuple.Create($"{nameof(bValidateFormatStrings)} = true", "Enables compile-time validation of strings+args passed to UE_LOG. (Previously: false)."));
+				}
+
+				if (BuildSettingsVersion.V6 <= latestVersion && DefaultBuildSettings < BuildSettingsVersion.V6)
+				{
+					modifiedSettings.Add(Tuple.Create($"{nameof(WindowsPlatform)}.{nameof(WindowsPlatform.bStrictInlineConformance)} = true", "Updates MSVC inline conformance (Remove unreferenced COMDAT) to true (Previously: false)."));
+					modifiedSettings.Add(Tuple.Create(String.Format("{0} = WarningLevel.Error", nameof(CppCompileWarningSettings.UndefinedIdentifierWarningLevel)), "Enables compile-time validation of undefined identifiers in conditional expressions. (Previously: Off)."));
 				}
 
 				if (modifiedSettings.Count > 0)
 				{
-					string formatString = String.Format("[Upgrade]     {{0,-{0}}}   => {{1}}", modifiedSettings.Max(x => x.Item1.Length));
+					string formatString = $"[Upgrade]     {{0,-{modifiedSettings.Max(x => x.Item1.Length)}}}   => {{1}}";
 					diagnostics.AddRange(modifiedSettings.Select(modifiedSetting => String.Format(formatString, modifiedSetting.Item1, modifiedSetting.Item2)));
 				}
-				diagnostics.Add(String.Format("[Upgrade] Suppress this message by setting 'DefaultBuildSettings = BuildSettingsVersion.{0};' in {1}, and explicitly overriding settings that differ from the new defaults.", latestVersion, File!.GetFileName()));
+				diagnostics.Add($"[Upgrade] Suppress this message by setting 'DefaultBuildSettings = BuildSettingsVersion.{latestVersion};' in {File!.GetFileName()}, and explicitly overriding settings that differ from the new defaults.");
 				diagnostics.Add("[Upgrade]");
 			}
 
@@ -3574,7 +3556,7 @@ namespace UnrealBuildTool
 			{
 				// Resolve EngineIncludeOrderVersion.Latest to the version it's assigned to
 				EngineIncludeOrderVersion latestEngineIncludeOrder = EngineIncludeOrderVersion.Latest;
-				foreach (EngineIncludeOrderVersion value in Enum.GetValues(typeof(BuildSettingsVersion)))
+				foreach (EngineIncludeOrderVersion value in Enum.GetValues<EngineIncludeOrderVersion>())
 				{
 					if ((int)value == (int)EngineIncludeOrderVersion.Latest)
 					{
@@ -3596,7 +3578,7 @@ namespace UnrealBuildTool
 			if (CppStandardEngine < CppStandardVersion.EngineDefault)
 			{
 				diagnostics.Add("[Upgrade]");
-				diagnostics.Add($"[Upgrade] The latest version of UE no longer supports CppStandardVersion.{CppStandardEngine} which may require code changes.");
+				diagnostics.Add($"[Upgrade] The latest version of UE no longer supports CppStandardVersion.{CppStandardEngine} for engine code which may require code changes.");
 				diagnostics.Add($"[Upgrade] Suppress this message by removing 'CppStandardEngine = CppStandardVersion.{CppStandardEngine};' in {File!.GetFileName()}.");
 				diagnostics.Add("[Upgrade]");
 			}
@@ -3605,7 +3587,7 @@ namespace UnrealBuildTool
 			{
 				// Resolve CppStandardVersion.Default to the version it's assigned to
 				CppStandardVersion defaultCppStandard = CppStandardVersion.Latest;
-				foreach (CppStandardVersion value in Enum.GetValues(typeof(CppStandardVersion)))
+				foreach (CppStandardVersion value in Enum.GetValues<CppStandardVersion>())
 				{
 					if ((int)value == (int)CppStandardVersion.Default)
 					{
@@ -3615,7 +3597,7 @@ namespace UnrealBuildTool
 				}
 
 				diagnostics.Add("[Upgrade]");
-				diagnostics.Add($"[Upgrade] The latest version of UE no longer supports CppStandardVersion.{CppStandard} which may require code changes.");
+				diagnostics.Add($"[Upgrade] The latest version of UE no longer {(CppStandard < CppStandardVersion.Minimum ? "supports" : "recommends")} CppStandardVersion.{CppStandard} which may require code changes.");
 				diagnostics.Add($"[Upgrade] Suppress this message by setting 'CppStandard = CppStandardVersion.{defaultCppStandard};' in {File!.GetFileName()}.");
 				diagnostics.Add("[Upgrade]");
 			}
@@ -3626,9 +3608,64 @@ namespace UnrealBuildTool
 		/// </summary>
 		public void PrintBuildSettingsInfoWarnings()
 		{
-			List<string> diagnostics = new();
+			List<string> diagnostics = [];
 			GetBuildSettingsInfo(diagnostics);
 			diagnostics.ForEach(x => Logger.LogWarning("Warning: {Message}", x));
 		}
+
+		/// <summary>
+		/// Determines whether a given platform, and its sdk, is available
+		/// </summary>
+		public bool IsPlatformAvailable(UnrealTargetPlatform TargetPlatform)
+		{
+			return UEBuildPlatform.IsPlatformAvailable(TargetPlatform);
+		}
+
+		/// <summary>
+		/// Cached function for getting support configuration from type attributes
+		/// </summary>
+		/// <param name="t"></param>
+		/// <returns></returns>
+		static UnrealTargetConfiguration[]? GetSupportedConfigurationFromAttribute(Type t) => s_supportedConfigurations.GetOrAdd(t, static type => new Lazy<UnrealTargetConfiguration[]?>(() =>
+		{
+			object[] attributes = type.GetCustomAttributes(typeof(SupportedConfigurationsAttribute), false);
+			if (attributes.Length > 0)
+			{
+				return attributes.OfType<SupportedConfigurationsAttribute>().SelectMany(x => x.Configurations).Distinct().ToArray();
+			}
+			if (type.BaseType != null)
+			{
+				return GetSupportedConfigurationFromAttribute(type.BaseType);
+			}
+			return null;
+		})).Value;
+		static readonly ConcurrentDictionary<Type, Lazy<UnrealTargetConfiguration[]?>> s_supportedConfigurations = new();
+
+		/// <summary>
+		/// Cached function for getting properties with ConfigSubObject attribute
+		/// </summary>
+		/// <param name="t"></param>
+		/// <returns></returns>
+		static List<PropertyInfo> GetSubObjectProperties(Type t) => s_subPropsCache.GetOrAdd(t, static type => new Lazy<List<PropertyInfo>>(() =>
+		{
+			var list = new List<PropertyInfo>();
+
+			if (type.BaseType != null)
+			{
+				list.AddRange(GetSubObjectProperties(type.BaseType));
+			}
+
+			var props = type.GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly);
+			foreach (PropertyInfo pi in props)
+			{
+				if (pi.IsDefined(typeof(ConfigSubObjectAttribute), inherit: false))
+				{
+					list.Add(pi);
+				}
+			}
+			return list;
+		})).Value;
+		static readonly ConcurrentDictionary<Type, Lazy<List<PropertyInfo>>> s_subPropsCache = new();
+
 	}
 }

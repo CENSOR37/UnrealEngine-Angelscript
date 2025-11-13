@@ -8,6 +8,7 @@
 #include "CollectionViewUtils.h"
 #include "Containers/UnrealString.h"
 #include "ContentBrowserDataSource.h"
+#include "ContentBrowserDataSubsystem.h"
 #include "ContentBrowserItem.h"
 #include "ContentBrowserItemData.h"
 #include "ContentBrowserModule.h"
@@ -20,6 +21,7 @@
 #include "DragDropHandler.h"
 #include "Fonts/SlateFontInfo.h"
 #include "GenericPlatform/ICursor.h"
+#include "IContentBrowserDataModule.h"
 #include "Input/DragAndDrop.h"
 #include "Layout/Children.h"
 #include "Layout/Margin.h"
@@ -315,6 +317,20 @@ bool SAssetTreeItem::IsReadOnly() const
 
 const FSlateBrush* SAssetTreeItem::GetFolderIcon() const
 {
+	// First see if this item has a custom implementation
+	if (TSharedPtr<FTreeItem> TreeItemPin = TreeItem.Pin())
+	{
+		FContentBrowserItemDataAttributeValue FolderAttributeValue = TreeItemPin->GetItem().GetItemAttribute(IsItemExpanded.Get() ? ContentBrowserItemAttributes::ItemAssetTreeFolderOpenBrush : ContentBrowserItemAttributes::ItemAssetTreeFolderClosedBrush);
+		if (FolderAttributeValue.IsValid())
+		{
+			FName BrushName = FolderAttributeValue.GetValue<FName>();
+
+			const FSlateStyleSet& ContentBrowserStyle = UE::ContentBrowser::Private::FContentBrowserStyle::Get();
+			return ContentBrowserStyle.GetBrush(BrushName);
+		}
+	}
+
+	// If we made it here, nothing overrode it, so use the default brushes.
 	FAssetTreeItemBrushes& Brushes = FAssetTreeItemBrushes::Get();
 	switch( FolderType )
 	{
@@ -380,7 +396,7 @@ FText SAssetTreeItem::GetToolTipText() const
 	{
 		// If this item is a plugin folder, append the plugin description to the tooltip
 		const FContentBrowserItem& Item = TreeItemPin->GetItem();
-		FText PathText = FText::FromName(Item.GetVirtualPath());
+		FText PathText = IContentBrowserDataModule::Get().GetSubsystem()->ConvertVirtualPathToDisplay(Item);
 		if (Item.IsInPlugin())
 		{
 			FNameBuilder ItemPath{Item.GetInternalPath()};

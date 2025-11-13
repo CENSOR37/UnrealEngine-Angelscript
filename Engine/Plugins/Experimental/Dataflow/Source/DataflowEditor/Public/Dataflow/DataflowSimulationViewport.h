@@ -10,6 +10,7 @@ class ADataflowActor;
 class FAdvancedPreviewScene;
 class UDataflowEditorMode;
 class FDataflowConstructionViewportClient;
+struct FToolMenuSection;
 
 // ----------------------------------------------------------------------------------
 
@@ -28,7 +29,6 @@ public:
 	// SEditorViewport
 	virtual void BindCommands() override;
 	virtual bool IsVisible() const override;
-	virtual TSharedPtr<SWidget> MakeViewportToolbar() override;
 	virtual TSharedPtr<SWidget> BuildViewportToolbar() override;
 	virtual TSharedPtr<IPreviewProfileController> CreatePreviewProfileController() override;
 	virtual void OnFocusViewportToSelection() override;
@@ -46,6 +46,9 @@ public:
 
 	/** Get the simulation scene */
 	const TSharedPtr<class FDataflowSimulationScene>& GetSimulationScene() const;
+
+	/** Build visualisation menu */
+	static void BuildVisualizationMenu(FToolMenuSection& MenuSection);
 
 private:
 	float GetViewMinInput() const;

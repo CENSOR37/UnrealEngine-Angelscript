@@ -4,19 +4,23 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "RigVMAsset.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 #include "RigVMModel/RigVMGraph.h"
 #include "Blueprint/BlueprintExtension.h"
 #include "RigVMEdGraphNode.generated.h"
 
+#define UE_API RIGVMDEVELOPER_API
+
+class IRigVMAssetInterface;
+class URigVMBlueprint;
 class FBlueprintActionDatabaseRegistrar;
 class UEdGraph;
 struct FSlateIcon;
-class URigVMBlueprint;
 
 /** Base class for RigVM editor side nodes */
-UCLASS()
-class RIGVMDEVELOPER_API URigVMEdGraphNode : public UEdGraphNode
+UCLASS(MinimalAPI)
+class URigVMEdGraphNode : public UEdGraphNode
 {
 	GENERATED_BODY()
 
@@ -99,7 +103,7 @@ public:
 		bool IsValid() const { return InputPin != nullptr || OutputPin != nullptr; }
 	};
 
-	URigVMEdGraphNode();
+	UE_API URigVMEdGraphNode();
 
 	// UObject Interface.
 #if WITH_EDITOR
@@ -107,37 +111,39 @@ public:
 #endif
 	
 	// UEdGraphNode Interface.
-	virtual FText GetNodeTitle(ENodeTitleType::Type TitleType) const override;
-	virtual FLinearColor GetNodeTitleColor() const override;
-	virtual FLinearColor GetNodeBodyTintColor() const;
-	virtual bool ShowPaletteIconOnNode() const override;
-	virtual FSlateIcon GetIconAndTint(FLinearColor& OutColor) const override;
-	virtual void AllocateDefaultPins() override;
-	virtual void ReconstructNode() override;
-	virtual void ReconstructNode_Internal(bool bForce = false);
-	virtual void GetNodeContextMenuActions(class UToolMenu* Menu, class UGraphNodeContextMenuContext* Context) const override;
-	virtual void DestroyNode() override;
-	virtual void PinDefaultValueChanged(UEdGraphPin* Pin) override;
-	virtual FText GetTooltipText() const override;
-	virtual bool CanCreateUnderSpecifiedSchema(const UEdGraphSchema* InSchema) const override;
-	virtual void AutowireNewNode(UEdGraphPin* FromPin) override;	
+	UE_API virtual FText GetNodeTitle(ENodeTitleType::Type TitleType) const override;
+	UE_API virtual FLinearColor GetNodeTitleColor() const override;
+	UE_API virtual FLinearColor GetNodeBodyTintColor() const;
+	UE_API virtual bool ShowPaletteIconOnNode() const override;
+	UE_API virtual FSlateIcon GetIconAndTint(FLinearColor& OutColor) const override;
+	UE_API virtual void AllocateDefaultPins() override;
+	UE_API virtual void ReconstructNode() override;
+	UE_API virtual void ReconstructNode_Internal(bool bForce = false);
+	UE_API virtual void GetNodeContextMenuActions(class UToolMenu* Menu, class UGraphNodeContextMenuContext* Context) const override;
+	UE_API virtual void DestroyNode() override;
+	UE_API virtual void PinDefaultValueChanged(UEdGraphPin* Pin) override;
+	UE_API virtual FText GetTooltipText() const override;
+	UE_API virtual bool CanCreateUnderSpecifiedSchema(const UEdGraphSchema* InSchema) const override;
+	UE_API virtual void AutowireNewNode(UEdGraphPin* FromPin) override;	
 	virtual bool SupportsCommentBubble() const override { return false; }
-	virtual bool IsSelectedInEditor() const;
-	virtual bool ShouldDrawNodeAsControlPointOnly(int32& OutInputPinIndex, int32& OutOutputPinIndex) const override;
-	virtual void BeginDestroy() override;
+	UE_API virtual bool IsSelectedInEditor() const;
+	UE_API virtual bool ShouldDrawNodeAsControlPointOnly(int32& OutInputPinIndex, int32& OutOutputPinIndex) const override;
+	UE_API virtual void BeginDestroy() override;
 #if WITH_EDITOR
 #if WITH_RIGVMLEGACYEDITOR
-	virtual void AddPinSearchMetaDataInfo(const UEdGraphPin* Pin, TArray<FSearchTagDataPair>& OutTaggedMetaData) const override;
+	UE_API virtual void AddPinSearchMetaDataInfo(const UEdGraphPin* Pin, TArray<FSearchTagDataPair>& OutTaggedMetaData) const override;
 #else
-	void AddRigVMSearchMetaDataInfo(TArray<struct UBlueprintExtension::FSearchTagDataPair>& OutTaggedMetaData) const;
-	void AddRigVMPinSearchMetaDataInfo(const UEdGraphPin* Pin, TArray<UBlueprintExtension::FSearchTagDataPair>& OutTaggedMetaData) const;
+	UE_API void AddRigVMSearchMetaDataInfo(TArray<struct UBlueprintExtension::FSearchTagDataPair>& OutTaggedMetaData) const;
+	UE_API void AddRigVMPinSearchMetaDataInfo(const UEdGraphPin* Pin, TArray<UBlueprintExtension::FSearchTagDataPair>& OutTaggedMetaData) const;
 #endif
 #endif
-	virtual FString GetPinMetaData(FName InPinName, FName InKey) override;
+	UE_API virtual FString GetPinMetaData(FName InPinName, FName InKey) override;
+	UE_API virtual TSharedPtr<class INameValidatorInterface> MakeNameValidator() const override;
+	UE_API void RequestRename(float InDelay = 0.f);
 
-	virtual bool IsDeprecated() const override;
-	bool IsOutDated() const;
-	virtual FEdGraphNodeDeprecationResponse GetDeprecationResponse(EEdGraphNodeDeprecationType DeprecationType) const override;
+	UE_API virtual bool IsDeprecated() const override;
+	UE_API bool IsOutDated() const;
+	UE_API virtual FEdGraphNodeDeprecationResponse GetDeprecationResponse(EEdGraphNodeDeprecationType DeprecationType) const override;
 
 	/** Set the cached dimensions of this node */
 	void SetDimensions(const FVector2D& InDimensions) { Dimensions = InDimensions; }
@@ -146,69 +152,72 @@ public:
 	const FVector2D& GetDimensions() const { return Dimensions; }
 
 	/** Check a pin's expansion state */
-	bool IsPinExpanded(const FString& InPinPath);
+	UE_API bool IsPinExpanded(const FString& InPinPath);
 
 	/** Propagate pin defaults to underlying properties if they have changed */
-	void CopyPinDefaultsToModel(UEdGraphPin* Pin, bool bUndo = false, bool bPrintPythonCommand = false);
+	UE_API void CopyPinDefaultsToModel(UEdGraphPin* Pin, bool bUndo = false, bool bPrintPythonCommand = false);
 
 	/** Get the blueprint that this node is contained within */
-	URigVMBlueprint* GetBlueprint() const;
+	UE_DEPRECATED(5.7, "Please use FRigVMAssetInterfacePtr GetAsset() const")
+	UE_API URigVMBlueprint* GetBlueprint() const;
+	UE_API FRigVMAssetInterfacePtr GetAsset() const;
 
 	/** Get the VM model this node lives within */
-	URigVMGraph* GetModel() const;
+	UE_API URigVMGraph* GetModel() const;
 
 	/** Get the blueprint that this node is contained within */
-	URigVMController* GetController() const;
+	UE_API URigVMController* GetController() const;
 
 	/** Get the VM node this is node is wrapping */
-	URigVMNode* GetModelNode() const;
+	UE_API URigVMNode* GetModelNode() const;
 
 	/** Get the VM node name this node is wrapping */
-	FName GetModelNodeName() const;
+	UE_API FName GetModelNodeName() const;
 
 	/** Get the VM node path this node is wrapping */
-	const FString& GetModelNodePath() const;
+	UE_API const FString& GetModelNodePath() const;
 
-	URigVMPin* GetModelPinFromPinPath(const FString& InPinPath) const;
+	UE_API URigVMPin* GetModelPinFromPinPath(const FString& InPinPath) const;
 
 	/** Add a new element to the aggregate node referred to by the property path */
-	void HandleAddAggregateElement(const FString& InNodePath);
+	UE_API void HandleAddAggregateElement(const FString& InNodePath);
 
 	/** Add a new array element to the array referred to by the property path */
-	void HandleAddArrayElement(FString InPinPath);
+	UE_API void HandleAddArrayElement(FString InPinPath);
 	
 	/** Clear the array referred to by the property path */
-	void HandleClearArray(FString InPinPath);
+	UE_API void HandleClearArray(FString InPinPath);
 
 	/** Remove the array element referred to by the property path */
-	void HandleRemoveArrayElement(FString InPinPath);
+	UE_API void HandleRemoveArrayElement(FString InPinPath);
 
 	/** Insert a new array element after the element referred to by the property path */
-	void HandleInsertArrayElement(FString InPinPath);
+	UE_API void HandleInsertArrayElement(FString InPinPath);
 
-	int32 GetInstructionIndex(bool bAsInput) const;
+	UE_API int32 GetInstructionIndex(bool bAsInput) const;
+	UE_API bool IsExcludedFromPreview() const;
 
-	const FRigVMTemplate* GetTemplate() const;
+	UE_API const FRigVMTemplate* GetTemplate() const;
 
-	void ClearErrorInfo();
+	UE_API void ClearErrorInfo();
 
-	void AddErrorInfo(const EMessageSeverity::Type& InSeverity, const FString& InMessage);
+	UE_API void AddErrorInfo(const EMessageSeverity::Type& InSeverity, const FString& InMessage);
 
-	void SetErrorInfo(const EMessageSeverity::Type& InSeverity, const FString& InMessage);
+	UE_API void SetErrorInfo(const EMessageSeverity::Type& InSeverity, const FString& InMessage);
 
-	URigVMPin* FindModelPinFromGraphPin(const UEdGraphPin* InGraphPin) const;
-	UEdGraphPin* FindGraphPinFromModelPin(const URigVMPin* InModelPin, bool bAsInput) const;
-	UEdGraphPin* FindGraphPinFromCategory(const FString& InCategory, bool bAsInput) const;
+	UE_API URigVMPin* FindModelPinFromGraphPin(const UEdGraphPin* InGraphPin) const;
+	UE_API UEdGraphPin* FindGraphPinFromModelPin(const URigVMPin* InModelPin, bool bAsInput) const;
+	UE_API UEdGraphPin* FindGraphPinFromCategory(const FString& InCategory, bool bAsInput) const;
 
 	/// Synchronize the stored name/value/type on the graph pin with the value stored on the node. 
 	/// If the pin has sub-pins, the value update is done recursively.
-	void SynchronizeGraphPinNameWithModelPin(const URigVMPin* InModelPin, bool bNotify = true);
-	void SynchronizeGraphPinValueWithModelPin(const URigVMPin* InModelPin);
-	void SynchronizeGraphPinTypeWithModelPin(const URigVMPin* InModelPin);
-	void SynchronizeGraphPinExpansionWithModelPin(const URigVMPin* InModelPin);
+	UE_API void SynchronizeGraphPinNameWithModelPin(const URigVMPin* InModelPin, bool bNotify = true);
+	UE_API void SynchronizeGraphPinValueWithModelPin(const URigVMPin* InModelPin);
+	UE_API void SynchronizeGraphPinTypeWithModelPin(const URigVMPin* InModelPin);
+	UE_API void SynchronizeGraphPinExpansionWithModelPin(const URigVMPin* InModelPin);
 	
-	void SyncGraphNodeTitleWithModelNodeTitle();
-	void SyncGraphNodeNameWithModelNodeName(const URigVMNode* InModelNode);
+	UE_API void SyncGraphNodeTitleWithModelNodeTitle();
+	UE_API void SyncGraphNodeNameWithModelNodeName(const URigVMNode* InModelNode);
 
 	FNodeTitleDirtied& OnNodeTitleDirtied() { return NodeTitleDirtied; }
 	FNodePinsChanged& OnNodePinsChanged() { return NodePinsChanged; }
@@ -216,81 +225,99 @@ public:
 	FNodeBeginRemoval& OnNodeBeginRemoval() { return NodeBeginRemoval; }
 
 	/** Called when there's a drastic change in the pins */
-	bool ModelPinsChanged(bool bForce = false);
+	UE_API bool ModelPinsChanged(bool bForce = false);
 
 	/** Called when a model pin is added after the node creation */
-	bool ModelPinAdded(const URigVMPin* InModelPin);
+	UE_API bool ModelPinAdded(const URigVMPin* InModelPin);
 
 	/** Called when a model pin is being removed */
-	bool ModelPinRemoved(const URigVMPin* InModelPin);
+	UE_API bool ModelPinRemoved(const URigVMPin* InModelPin);
 
 	/** Returns true if this node is relying on the cast template */
-	bool DrawAsCompactNode() const;
+	UE_API bool DrawAsCompactNode() const;
 
 	/** Sets the node's content from an external client, used for preview nodes without a graph */
-	void SetModelNode(URigVMNode* InModelNode);
+	UE_API void SetModelNode(URigVMNode* InModelNode);
 
+	/** Returns all input pins */
 	const TArray<URigVMPin*>& GetInputPins() const { return InputPins; }
+
+	/** Returns all execute pins */
+	const TArray<URigVMPin*>& GetExecutePins() const { return ExecutePins; };
+
+	// Returns true if this Node should be faded out
+	UE_API bool IsFadedOut() const;
+
+	// Returns 1.0 if the node is 100% opaque, and 0.0 if the node isn't visible.
+	UE_API float GetFadedOutState() const;
+
+	// Overrides the fade out state of this node
+	UE_API void OverrideFadeOutState(TOptional<float> InFadedOutState);
+
+	// Removes any user based fade out state
+	void ResetFadedOutState() { OverrideFadeOutState({}); }
 
 protected:
 
-	FLinearColor GetNodeProfilingColor() const;
-	FLinearColor GetNodeOpacityColor() const;
-
 	/** Helper function for AllocateDefaultPins */
-	void UpdatePinLists();
-	bool CreateGraphPinFromCategory(const FString& InCategory, EEdGraphPinDirection InDirection);
-	bool CreateGraphPinFromModelPin(const URigVMPin* InModelPin, EEdGraphPinDirection InDirection,  UEdGraphPin* InParentPin = nullptr);
-	void RemoveGraphSubPins(UEdGraphPin *InParentPin, const TArray<UEdGraphPin*>& InPinsToKeep = TArray<UEdGraphPin*>());
-	bool ModelPinAdded_Internal(const URigVMPin* InModelPin);
-	bool ModelPinRemoved_Internal(const URigVMPin* InModelPin);
-	bool CategoryPinAdded_Internal(const FString& InCategory, EEdGraphPinDirection InDirection);
-	bool CategoryPinRemoved_Internal(const FString& InCategory);
+	UE_API void UpdatePinLists();
+	UE_API bool CreateGraphPinFromCategory(const FString& InCategory, EEdGraphPinDirection InDirection);
+	UE_API bool CreateGraphPinFromModelPin(const URigVMPin* InModelPin, EEdGraphPinDirection InDirection,  UEdGraphPin* InParentPin = nullptr);
+	UE_API void RemoveGraphSubPins(UEdGraphPin *InParentPin, const TArray<UEdGraphPin*>& InPinsToKeep = TArray<UEdGraphPin*>());
+	UE_API bool ModelPinAdded_Internal(const URigVMPin* InModelPin);
+	UE_API bool ModelPinRemoved_Internal(const URigVMPin* InModelPin);
+	UE_API bool CategoryPinAdded_Internal(const FString& InCategory, EEdGraphPinDirection InDirection);
+	UE_API bool CategoryPinRemoved_Internal(const FString& InCategory);
 
 	/** Copies default values from underlying properties into pin defaults, for editing */
-	void SetupPinDefaultsFromModel(UEdGraphPin* Pin, const URigVMPin* InModelPin = nullptr);
+	UE_API void SetupPinDefaultsFromModel(UEdGraphPin* Pin, const URigVMPin* InModelPin = nullptr);
 
 	/** Recreate pins when we reconstruct this node */
-	virtual void ReallocatePinsDuringReconstruction(const TArray<UEdGraphPin*>& OldPins);
+	UE_API virtual void ReallocatePinsDuringReconstruction(const TArray<UEdGraphPin*>& OldPins);
 
 	/** Wire-up new pins given old pin wiring */
-	virtual void RewireOldPinsToNewPins(TArray<UEdGraphPin*>& InOldPins, TArray<UEdGraphPin*>& InNewPins);
+	UE_API virtual void RewireOldPinsToNewPins(TArray<UEdGraphPin*>& InOldPins, TArray<UEdGraphPin*>& InNewPins);
 
 	/** Handle anything post-reconstruction */
-	virtual void PostReconstructNode();
+	UE_API virtual void PostReconstructNode();
 
 	/** Something that could change our title has changed */
-	void InvalidateNodeTitle() const;
+	UE_API void InvalidateNodeTitle() const;
+
+	/** Something that could change our color has changed */
+	UE_API void InvalidateNodeColor();
 
 	/** Destroy all pins in an array */
-	void DestroyPinList(TArray<UEdGraphPin*>& InPins);
+	UE_API void DestroyPinList(TArray<UEdGraphPin*>& InPins);
 
 	/** Sets the body + title color from a color provided by the model */
-	void SetColorFromModel(const FLinearColor& InColor);
+	UE_API void SetColorFromModel(const FLinearColor& InColor);
 
-	UClass* GetRigVMGeneratedClass() const;
-	UClass* GetRigVMSkeletonGeneratedClass() const;
+	UE_API UClass* GetRigVMGeneratedClass() const;
 
-	static FEdGraphPinType GetPinTypeForModelPin(const URigVMPin* InModelPin);
-	static FEdGraphPinType GetPinTypeForCategoryPin();
+	static UE_API FEdGraphPinType GetPinTypeForModelPin(const URigVMPin* InModelPin);
+	static UE_API FEdGraphPinType GetPinTypeForCategoryPin();
 
-	virtual void ConfigurePin(UEdGraphPin* EdGraphPin, const URigVMPin* ModelPin) const;
+	UE_API virtual void ConfigurePin(UEdGraphPin* EdGraphPin, const URigVMPin* ModelPin) const;
 private:
 
 	int32 GetNodeTopologyVersion() const { return NodeTopologyVersion; }
 	int32 NodeTopologyVersion;
 
-	TArray<URigVMPin*>& PinListForPin(const URigVMPin* InModelPin);
+	UE_API TArray<URigVMPin*>& PinListForPin(const URigVMPin* InModelPin);
 
-#if WITH_EDITOR
-	void UpdateProfilingSettings();
-#endif
-	
 	FLinearColor CachedTitleColor;
 	FLinearColor CachedNodeColor;
 
 #if WITH_EDITOR
-	bool bEnableProfiling;
+	UE_API void UpdateVisualSettings();
+	
+	TOptional<bool> bIsHighlighted;
+	TOptional<FLinearColor> ProfilingColor;
+	TOptional<FLinearColor> HighlightingColor;
+	TOptional<bool> bEnableProfiling;
+	mutable TOptional<double> MicroSeconds;
+	mutable TArray<double> MicroSecondsFrames;
 #endif
 
 	TArray<URigVMPin*> ExecutePins;
@@ -312,8 +339,11 @@ private:
 
 	mutable const FRigVMTemplate* CachedTemplate;
 	mutable TOptional<bool> DrawAsCompactNodeCache;
-	mutable double MicroSeconds;
-	mutable TArray<double> MicroSecondsFrames;
+	FSimpleDelegate RequestRenameDelegate;
+	mutable bool bRenameIsPending;
+
+	mutable TOptional<bool> bIsFadedOut;
+	mutable TOptional<float> FadedOutOverride;
 
 	friend class SRigVMGraphNode;
 	friend class FRigVMFunctionArgumentLayout;
@@ -323,3 +353,20 @@ private:
 	friend class URigVMEdGraphIfNodeSpawner;
 	friend class URigVMEdGraphSelectNodeSpawner;
 };
+
+class FRigVMGraphNodeNameValidator : public INameValidatorInterface
+{
+public:
+	FRigVMGraphNodeNameValidator(const URigVMController* InController);
+
+	// Begin FNameValidatorInterface
+	virtual EValidatorResult IsValid(const FString& Name, bool bOriginal) override;
+	virtual EValidatorResult IsValid(const FName& Name, bool bOriginal) override;
+	// End FNameValidatorInterface
+
+private:
+
+	const URigVMController* Controller;
+};
+
+#undef UE_API

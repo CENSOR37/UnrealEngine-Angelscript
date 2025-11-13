@@ -295,7 +295,6 @@ static FScreenPassTexture AddPostProcessingGTAOAllPasses(
 				AddGTAOUpsamplePass(
 					GraphBuilder,
 					View,
-					CommonParameters,
 					CurrentOutput,
 					CommonParameters.SceneDepth,
 					FinalTarget);
@@ -396,7 +395,6 @@ static FScreenPassTexture AddPostProcessingGTAOPostAsync(
 				AddGTAOUpsamplePass(
 					GraphBuilder,
 					View,
-					CommonParameters,
 					CurrentOutput,
 					CommonParameters.SceneDepth,
 					FinalTarget);
@@ -557,8 +555,9 @@ void FCompositionLighting::ProcessBeforeBasePass(FRDGBuilder& GraphBuilder, FDBu
 		FViewInfo& View = Views[ViewIndex];
 		const FAOConfig& ViewConfig = ViewAOConfigs[ViewIndex];
 
+		const bool bRunDbufferBeforeBasePass = !Substrate::IsDBufferPassEnabled(View.GetShaderPlatform());
 		const bool bEnableSSAO = ViewConfig.SSAOLocation == ESSAOLocation::BeforeBasePass;
-		const bool bEnableDecals = DecalVisibility && DecalVisibility->HasStage(ViewIndex, EDecalRenderStage::BeforeBasePass);
+		const bool bEnableDecals = bRunDbufferBeforeBasePass && DecalVisibility && DecalVisibility->HasStage(ViewIndex, EDecalRenderStage::BeforeBasePass);
 
 		if (!bEnableDecals && !bEnableSSAO)
 		{

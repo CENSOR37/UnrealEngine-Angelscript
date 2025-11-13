@@ -520,13 +520,37 @@ public:
 			});
 	}
 
-	void SetMACDEnabled(const bool InCCDEnabled)
+	void SetMACDEnabled(const bool InMACDEnabled)
 	{
-		Write([InCCDEnabled](auto* Particle)
+		Write([InMACDEnabled](auto* Particle)
 			{
 				if (auto Rigid = Particle->CastToRigidParticle())
 				{
-					return Rigid->SetMACDEnabled(InCCDEnabled);
+					return Rigid->SetMACDEnabled(InMACDEnabled);
+				}
+			});
+	}
+
+	bool PartialIslandSleepAllowed() const
+	{
+		return Read([](auto* Particle)
+			{
+				if (auto Rigid = Particle->CastToRigidParticle())
+				{
+					return Rigid->PartialIslandSleepAllowed();
+				}
+
+				return false;
+			});
+	}
+
+	void SetPartialIslandSleepAllowed(const bool InPartialIslandSleepAllowed)
+	{
+		Write([InPartialIslandSleepAllowed](auto* Particle)
+			{
+				if (auto Rigid = Particle->CastToRigidParticle())
+				{
+					return Rigid->SetPartialIslandSleepAllowed(InPartialIslandSleepAllowed);
 				}
 			});
 	}
@@ -1386,6 +1410,26 @@ public:
 		return false;
 	}
 
+	void SetPartialIslandSleepAllowed(bool bEnabled)
+	{
+		VerifyContext();
+		if (TPBDRigidParticle<FReal, 3>*Rigid = GetParticle_LowLevel()->CastToRigidParticle())
+		{
+			Rigid->SetPartialIslandSleepAllowed(bEnabled);
+		}
+	}
+
+	bool PartialIslandSleepAllowed() const
+	{
+		VerifyContext();
+		if (const TPBDRigidParticle<FReal, 3>*Rigid = GetParticle_LowLevel()->CastToRigidParticle())
+		{
+			return Rigid->PartialIslandSleepAllowed();
+		}
+
+		return false;
+	}
+
 	Private::FIterationSettings IterationSettings() const
 	{
 		VerifyContext();
@@ -1397,30 +1441,30 @@ public:
 		return Private::FIterationSettings(0, 0, 0);
 	}
 
-	void SetPositionSolverIterationCount(uint32 PositionSolverIterationCountIn)
+	void SetPositionSolverIterationCount(int32 PositionSolverIterationCountIn)
 	{
 		VerifyContext();
-		if (TPBDRigidParticle<FReal, 3>*Rigid = GetParticle_LowLevel()->CastToRigidParticle())
+		if (TPBDRigidParticle<FReal, 3>* Rigid = GetParticle_LowLevel()->CastToRigidParticle())
 		{
 			Rigid->SetPositionSolverIterations(PositionSolverIterationCountIn);
 		}
 	}
 
 
-	void SetVelocitySolverIterationCount(uint32 VelocitySolverIterationCountIn)
+	void SetVelocitySolverIterationCount(int32 VelocitySolverIterationCountIn)
 	{
 		VerifyContext();
-		if (TPBDRigidParticle<FReal, 3>*Rigid = GetParticle_LowLevel()->CastToRigidParticle())
+		if (TPBDRigidParticle<FReal, 3>* Rigid = GetParticle_LowLevel()->CastToRigidParticle())
 		{
 			Rigid->SetVelocitySolverIterations(VelocitySolverIterationCountIn);
 		}
 	}
 
 
-	void SetProjectionSolverIterationCount(uint32 ProjectionSolverIterationCountIn)
+	void SetProjectionSolverIterationCount(int32 ProjectionSolverIterationCountIn)
 	{
 		VerifyContext();
-		if (TPBDRigidParticle<FReal, 3>*Rigid = GetParticle_LowLevel()->CastToRigidParticle())
+		if (TPBDRigidParticle<FReal, 3>* Rigid = GetParticle_LowLevel()->CastToRigidParticle())
 		{
 			Rigid->SetProjectionSolverIterations(ProjectionSolverIterationCountIn);
 		}

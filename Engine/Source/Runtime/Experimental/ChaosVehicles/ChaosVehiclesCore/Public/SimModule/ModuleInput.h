@@ -12,6 +12,13 @@ DECLARE_LOG_CATEGORY_EXTERN(LogModularInput, Log, All);
 #define UE_API CHAOSVEHICLESCORE_API
 
 UENUM(BlueprintType)
+enum class EModuleInputQuantizationType : uint8
+{
+	Default_16Bits,
+	Custom_8Bits, 
+};
+
+UENUM(BlueprintType)
 enum class EModuleInputValueType : uint8
 {
 	MBoolean	UMETA(DisplayName = "Digital (bool)"),
@@ -31,6 +38,16 @@ enum class EFunctionType : uint8
 	LinearFunction = 0,
 	SquaredFunction,
 	CustomCurve
+};
+
+UENUM(BlueprintType)
+enum class EModuleInputBufferActionType : uint8
+{
+	// Replaces current value in buffer with new value
+	Override = 0,
+
+	// Adds new value to current value in buffer
+	Combine
 };
 
 namespace ModularQuantize
@@ -104,7 +121,7 @@ namespace ModularQuantize
 	}
 
 	template<int32 MaxValue, uint32 NumBits, typename T UE_REQUIRES(std::is_floating_point_v<T>&& NumBits < 32)>
-bool WriteCompressedFloat(const T Value, FArchive& Ar)
+	bool WriteCompressedFloat(const T Value, FArchive& Ar)
 	{
 		using Details = ModularQuantize::TCompressedFloatDetails<MaxValue, NumBits>;
 
@@ -163,7 +180,6 @@ bool WriteCompressedFloat(const T Value, FArchive& Ar)
 		ModularQuantize::FromCompressedFloat<MaxValue, NumBits>(CompressedValue, QuantRight);
 		return FMath::IsNearlyEqual(QuantLeft, QuantRight);
 	}
-
 }
 
 USTRUCT(BlueprintType)
@@ -190,43 +206,12 @@ public:
 	FModuleInputValue(MAxis2D InValue) : Value(InValue.X, InValue.Y, 0.f), ValueInt(0), ValueType(EModuleInputValueType::MAxis2D) {}
 	FModuleInputValue(MAxis3D InValue) : Value(InValue), ValueInt(0), ValueType(EModuleInputValueType::MAxis3D) {}
 
-	FModuleInputValue ReturnQuantized() const
-	{
-		FModuleInputValue OutValue = FModuleInputValue(ValueType, Value);
+	FModuleInputValue ReturnQuantized(EModuleInputQuantizationType InInputQuantizationType) const;
 
-		switch (ValueType)
-		{
-			case EModuleInputValueType::MBoolean:
-			case EModuleInputValueType::MInteger:
-				OutValue = FModuleInputValue(ValueType, ValueInt);
-			break;
-
-			case EModuleInputValueType::MAxis1D:
-				ModularQuantize::QuantizeValue<1, 16>(OutValue.Value.X);
-			break;
-
-			case EModuleInputValueType::MAxis2D:
-				ModularQuantize::QuantizeValue<1, 16>(OutValue.Value.X);
-				ModularQuantize::QuantizeValue<1, 16>(OutValue.Value.Y);
-			break;
-
-			case EModuleInputValueType::MAxis3D:
-				ModularQuantize::QuantizeValue<1, 16>(OutValue.Value.X);
-				ModularQuantize::QuantizeValue<1, 16>(OutValue.Value.Y);
-				ModularQuantize::QuantizeValue<1, 16>(OutValue.Value.Z);
-			break;
-
-			default:
-				checkf(false, TEXT("Unsupported value type for module input value!"));
-				break;
-
-		}
-
-		//UE_LOG(LogTemp, Warning, TEXT("Original %f vs Quantized %f"), Value.X, OutValue.Value.X);
-
-		return OutValue;
-	}
-
+	static void Quantize(double& InOutValue, EModuleInputQuantizationType InInputQuantizationType);
+	
+	static bool SerializeQuantized(double& InOutValue, FArchive& Ar, EModuleInputQuantizationType InInputQuantizationType);
+	
 	// Build a specific type with an arbitrary Axis3D value
 	FModuleInputValue(EModuleInputValueType InValueType, MAxis3D InValue) : Value(InValue), ValueType(InValueType)
 	{
@@ -346,7 +331,7 @@ public:
 	// Read only index based value accessor, doesn't care about type. Expect 0 when accessing unused components.
 	float operator[](int32 Index) const { return Value[Index]; }
 
-	bool IsQuantizedNonZero(float Tolerance = KINDA_SMALL_NUMBER) const { return ReturnQuantized().IsNonZero(Tolerance); }
+	bool IsQuantizedNonZero(EModuleInputQuantizationType InInputQuantizationType, float Tolerance = KINDA_SMALL_NUMBER) const { return ReturnQuantized(InInputQuantizationType).IsNonZero(Tolerance); }
 	UE_API bool IsNonZero(float Tolerance = KINDA_SMALL_NUMBER) const;
 
 	// In-place type conversion
@@ -367,13 +352,17 @@ public:
 	UE_API int32 GetMagnitudeInt() const;
 
 	// Serialize values
-	UE_API void Serialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess);
-	UE_API void NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess);
-	UE_API void DeltaNetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess,const FModuleInputValue& PreviousInputValue);
+	UE_API void Serialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess, EModuleInputQuantizationType InInputQuantizationType);
+	UE_API void NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess, EModuleInputQuantizationType InInputQuantizationType);
+	UE_API void DeltaNetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess,const FModuleInputValue& PreviousInputValue, EModuleInputQuantizationType InInputQuantizationType);
+
+	UE_API void Set(const FModuleInputValue& In);
 
 	UE_API void Lerp(const FModuleInputValue& Min, const FModuleInputValue& Max, float Alpha);
 
 	UE_API void Merge(const FModuleInputValue& From);
+
+	UE_API void Combine(const FModuleInputValue& With);
 
 	UE_API void Decay(const float DecayAmount);
 
@@ -383,6 +372,10 @@ public:
 	/** During physics resimulation, apply decay for this input while it's being extrapolated */
 	void SetApplyInputDecay(const bool bInApplyInputDecay) { bApplyInputDecay = bInApplyInputDecay; }
 	bool ShouldApplyInputDecay() const { return  bApplyInputDecay; }
+
+	/** After simulation first consumes the input, clear the value doesn't persist across multiple async physics ticks */
+	void SetClearAfterConsumed(const bool bInClearAfterConsumed) { bClearAfterConsumed = bInClearAfterConsumed; }
+	bool ShouldClearAfterConsumed() const { return  bClearAfterConsumed; }
 
 protected:
 	void SetMagnitude(float NewSize);
@@ -398,6 +391,10 @@ protected:
 
 	UPROPERTY()
 	bool bApplyInputDecay = false;
+
+	UPROPERTY()
+	bool bClearAfterConsumed = false;
+
 };
 
 // Supported getter specializations
@@ -518,7 +515,6 @@ public:
 	UE_API virtual float CalcControlFunction(float InputValue);
 };
 
-
 USTRUCT(BlueprintType)
 struct FModuleInputSetup
 {
@@ -528,12 +524,14 @@ struct FModuleInputSetup
 	{
 		Type = EModuleInputValueType::MBoolean;
 		bApplyInputDecay = false;
+		bClearAfterConsumed = false;
 	}
 
 	FModuleInputSetup(const FName& InName, const EModuleInputValueType& InType)
 		: Name(InName)
 		, Type(InType)
 		, bApplyInputDecay(false)
+		, bClearAfterConsumed(false)
 	{
 	}
 
@@ -548,12 +546,13 @@ struct FModuleInputSetup
 	UPROPERTY(EditAnywhere, Category = VehicleInput)
 	EModuleInputValueType Type;
 
-	UPROPERTY(EditAnywhere, Category = VehicleInput)
-	TSubclassOf<UDefaultModularVehicleInputModifier> InputModifierClass;
-
 	/** During physics resimulation, apply decay for this input while it's being extrapolated */
 	UPROPERTY(EditAnywhere, Category = VehicleInput)
 	bool bApplyInputDecay;
+
+	/** After simulation first consumes the input, clear the value doesn't persist across multiple async physics ticks */
+	UPROPERTY(EditAnywhere, Category = VehicleInput)
+	bool bClearAfterConsumed;
 };
 
 class FScopedModuleInputInitializer
@@ -597,19 +596,30 @@ public:
 	}
 
 	int GetNumInputs() const { return InputValues.Num(); }
+	
 	FModuleInputValue GetValueAtIndex(int Index) const { return InputValues[Index]; }
-	void SetValueAtIndex(int Index, const FModuleInputValue& InValue, bool Quantize = true)
+	
+	void SetValueAtIndex(int Index, const FModuleInputValue& InValue, EModuleInputQuantizationType InInputQuantizationType, bool Quantize = true)
 	{
 		if (Quantize)
 		{
-			InputValues[Index] = InValue.ReturnQuantized();
+			InputValues[Index].Set(InValue.ReturnQuantized(InInputQuantizationType));
 		}
 		else
 		{
-			InputValues[Index] = InValue;
+			InputValues[Index].Set(InValue);
 		}
 	}
-	void MergeValueAtIndex(int Index, const FModuleInputValue& InValue) { InputValues[Index].Merge(InValue.ReturnQuantized()); }
+
+	void MergeValueAtIndex(int Index, const FModuleInputValue& InValue, EModuleInputQuantizationType InInputQuantizationType)
+	{
+		InputValues[Index].Merge(InValue.ReturnQuantized(InInputQuantizationType));
+	}
+
+	void CombineValueAtIndex(int Index, const FModuleInputValue& InValue, EModuleInputQuantizationType InInputQuantizationType)
+	{
+		InputValues[Index].Combine(InValue.ReturnQuantized(InInputQuantizationType));
+	}
 
 	FModuleInputContainer& operator=(const FModuleInputContainer& Other)
 	{
@@ -629,9 +639,9 @@ public:
 
 	UE_API void ZeroValues();
 
-	UE_API void Serialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess);
+	UE_API void Serialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess, EModuleInputQuantizationType InInputQuantizationType);
 
-	UE_API int AddInput(EModuleInputValueType Type, TSubclassOf<UDefaultModularVehicleInputModifier>& InputModifierClass);
+	UE_API int AddInput(EModuleInputValueType Type);
 
 	UE_API void RemoveAllInputs();
 
@@ -639,8 +649,13 @@ public:
 
 	UE_API void Merge(const FModuleInputContainer& From);
 
+	UE_API void Combine(const FModuleInputContainer& With);
+
 	/**  Decay input during resimulation by DecayAmount which increases over resimulation frames from 0.0 -> 1.0 when the input is being reused */
 	UE_API void Decay(const float DecayAmount);
+
+	/** Clear input once it has been consumed if input is marked as sutch. Prevents same input being fed into simulation when the PT tick is running multiple times per GT tick */
+	UE_API void ClearConsumedInputs();
 
 	TArray<FModuleInputValue>& AccessInputValues() { return InputValues; }
 
@@ -657,13 +672,15 @@ public:
 
 	using FInputNameMap = TMap<FName, int>;
 
-	FInputInterface(const FInputNameMap& InNameMap, FModuleInputContainer& InValueContainer)
+	FInputInterface(const FInputNameMap& InNameMap, FModuleInputContainer& InValueContainer, EModuleInputQuantizationType InInputQuantizationType)
 		: NameMap(InNameMap)
 		, ValueContainer(InValueContainer)
+		, InputQuantizationType(InInputQuantizationType)
 	{
 	}
 
 	UE_API void SetValue(const FName& InName, const FModuleInputValue& InValue, bool Quantize = true);
+	UE_API void CombineValue(const FName& InName, const FModuleInputValue& InValue);
 	UE_API void MergeValue(const FName& InName, const FModuleInputValue& InValue);
 	UE_API FModuleInputValue GetValue(const FName& InName) const;
 	UE_API EModuleInputValueType GetValueType(const FName& InName) const;
@@ -730,6 +747,7 @@ public:
 
 	const FInputNameMap& NameMap;			// per vehicle
 	FModuleInputContainer& ValueContainer;	// per vehicle instance
+	EModuleInputQuantizationType InputQuantizationType;	
 };
 
 UCLASS(Abstract, BlueprintType, Blueprintable, EditInlineNew, MinimalAPI)
@@ -741,10 +759,13 @@ public:
 	using FInputNameMap = TMap<FName, int>;
 
 	/* initialize the input buffer container(s) */
-	virtual void InitializeContainer(TArray<FModuleInputSetup>& SetupData, FInputNameMap& NameMapOut) {}
+	virtual void InitializeContainer(TArray<FModuleInputSetup>& SetupData, FInputNameMap& NameMapOut, EModuleInputQuantizationType InInputQuantizationType) 
+	{
+		InputQuantizationType = InInputQuantizationType;
+	}
 
 	/** capture input at game thread frequency */
-	virtual void BufferInput(const FInputNameMap& InNameMap, const FName InName, const FModuleInputValue& InValue) {}
+	virtual void BufferInput(const FInputNameMap& InNameMap, const FName InName, const FModuleInputValue& InValue, EModuleInputBufferActionType BufferAction = EModuleInputBufferActionType::Override) {}
 
 	/** produce input for PT simulation at PT frequency */
 	virtual void ProduceInput(int32 PhysicsStep, int32 NumSteps, const FInputNameMap& InNameMap, FModuleInputContainer& InOutContainer) {}
@@ -755,6 +776,8 @@ public:
 	/** Special case override for providing test input straight onto the physics thread */
 	virtual bool IsLoopingTestInputBuffer() { return false; }
 
+	EModuleInputQuantizationType InputQuantizationType;
 };
 
 #undef UE_API 
+

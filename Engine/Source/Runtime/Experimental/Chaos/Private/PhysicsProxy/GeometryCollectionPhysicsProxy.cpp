@@ -1164,7 +1164,7 @@ void FGeometryCollectionPhysicsProxy::SetSleepingState(const Chaos::FPBDRigidsSo
 {
 	for (FClusterHandle* Handle: SolverParticleHandles)
 	{
-		if (Handle && !Handle->Disabled())
+		if (Handle && !Handle->Disabled() && Handle->IsDynamic())
 		{
 			// Sleeping Geometry Collections:
 			//   A sleeping geometry collection is dynamic internally, and then the top level
@@ -1264,7 +1264,11 @@ void FGeometryCollectionPhysicsProxy::InitializeBodiesPT(Chaos::FPBDRigidsSolver
 		const TManagedArray<uint8>& DynamicState = DynamicCollection.DynamicState;
 		const TManagedArray<bool>& SimulatableParticles = DynamicCollection.SimulatableParticles;
 		const TManagedArray<FTransform>& MassToLocal = RestCollection->GetAttribute<FTransform>(MassToLocalAttributeName, FTransformCollection::TransformGroup);
-		const TManagedArray<Chaos::FImplicitObjectPtr>& Implicits = DynamicCollection.GetAttribute<Chaos::FImplicitObjectPtr>(FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
+		const TManagedArray<Chaos::FImplicitObjectPtr>* Implicits = DynamicCollection.FindAttribute<Chaos::FImplicitObjectPtr>(FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
+		if (!ensure(Implicits))
+		{
+			UE_LOG(LogChaos, Error, TEXT("Geometry collection %s - InitializeBodiesPT called with collision missing in the collection "), Owner ? *Owner->GetFullName(): TEXT("Unknown"));
+		}
 
 		using FSimplicialUniquePtr = TUniquePtr<FCollisionStructureManager::FSimplicial>;
 		const TManagedArray<FSimplicialUniquePtr>* Simplicials = nullptr;
@@ -1321,11 +1325,13 @@ void FGeometryCollectionPhysicsProxy::InitializeBodiesPT(Chaos::FPBDRigidsSolver
 				const Chaos::FReal ScaledMass = AdjustMassForScale(Mass[TransformGroupIndex]);
 				const Chaos::FVec3f ScaledInertia = AdjustInertiaForScale((Chaos::FVec3f)InertiaTensor[TransformGroupIndex]);
 
+				const bool bUseImplicit = (Implicits != nullptr) && (BuildGeometryForChildrenOnPT(Parameters) || (TransformGroupIndex == Parameters.InitialRootIndex));
+
 				PopulateSimulatedParticle(
 					Handle,
 					Parameters.Shared,
 					Simplicials? (*Simplicials)[TransformGroupIndex].Get(): nullptr,
-					(BuildGeometryForChildrenOnPT(Parameters) || (TransformGroupIndex == Parameters.InitialRootIndex)) ? Implicits[TransformGroupIndex] : nullptr,
+					bUseImplicit? (*Implicits)[TransformGroupIndex] : nullptr,
 					SimFilter,
 					QueryFilter,
 					ScaledMass,
@@ -1693,6 +1699,7 @@ void FGeometryCollectionPhysicsProxy::InitializeBodiesPT(Chaos::FPBDRigidsSolver
 				Handle->SetGravityGroupIndex(Parameters.GravityGroupIndex);
 				Handle->SetCCDEnabled(Parameters.UseCCD);
 				Handle->SetMACDEnabled(Parameters.UseMACD);
+				Handle->SetPartialIslandSleepAllowed(Parameters.AllowPartialIslandSleep);
 				Handle->SetIterationSettings(Chaos::Private::FIterationSettings(Parameters.PositionSolverIterations, Parameters.VelocitySolverIterations, Parameters.ProjectionSolverIterations));
 				Handle->SetOneWayInteraction(bIsOneWayInteraction);
 				Handle->SetInertiaConditioningEnabled(Parameters.UseInertiaConditioning);
@@ -1740,7 +1747,7 @@ void FGeometryCollectionPhysicsProxy::CreateChildrenGeometry_Internal()
 
 			check(NumTransforms == PhysicsThreadCollection.NumElements(FTransformCollection::TransformGroup));
 			const TManagedArray<FTransform>& MassToLocal = RestCollection->GetAttribute<FTransform>(MassToLocalAttributeName, FTransformCollection::TransformGroup);
-			const TManagedArray<Chaos::FImplicitObjectPtr>& Implicits = PhysicsThreadCollection.GetAttribute<Chaos::FImplicitObjectPtr>(FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
+			const TManagedArray<Chaos::FImplicitObjectPtr>* Implicits = PhysicsThreadCollection.FindAttribute<Chaos::FImplicitObjectPtr>(FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
 
 			using FSimplicialUniquePtr = TUniquePtr<FCollisionStructureManager::FSimplicial>;
 			const TManagedArray<FSimplicialUniquePtr>* Simplicials = nullptr;
@@ -1770,7 +1777,7 @@ void FGeometryCollectionPhysicsProxy::CreateChildrenGeometry_Internal()
 					{
 						const FTransform WorldTransform = MassToLocal[TransformIndex] * Transform[TransformIndex] * Parameters.WorldTransform;
 						const FCollisionStructureManager::FSimplicial* Simplicial = Simplicials ? (*Simplicials)[TransformIndex].Get() : nullptr;
-						SetImplicitToPTParticles(Handle, Parameters.Shared, Simplicial, Implicits[TransformIndex], SimFilter, QueryFilter, WorldTransform, CollisionParticlesPerObjectFraction);
+						SetImplicitToPTParticles(Handle, Parameters.Shared, Simplicial, Implicits? (*Implicits)[TransformIndex]: nullptr, SimFilter, QueryFilter, WorldTransform, CollisionParticlesPerObjectFraction);
 						check(Handle->GetGeometry() != nullptr);
 					}
 				}
@@ -1949,7 +1956,7 @@ Chaos::TPBDGeometryCollectionParticleHandle<Chaos::FReal, 3>* FGeometryCollectio
 	FGeometryDynamicCollection& DynamicCollection = PhysicsThreadCollection;
 	TManagedArray<uint8>& DynamicState = DynamicCollection.DynamicState;
 	const TManagedArray<FTransform>& MassToLocal = Parameters.RestCollectionShared->GetAttribute<FTransform>(MassToLocalAttributeName, FTransformCollection::TransformGroup);
-	const TManagedArray<Chaos::FImplicitObjectPtr>& Implicits = DynamicCollection.GetAttribute<Chaos::FImplicitObjectPtr>(FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
+	const TManagedArray<Chaos::FImplicitObjectPtr>* Implicits = DynamicCollection.FindAttribute<Chaos::FImplicitObjectPtr>(FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
 
 	using FSimplicialUniquePtr = TUniquePtr<FCollisionStructureManager::FSimplicial>;
 	const TManagedArray<FSimplicialUniquePtr>* Simplicials = nullptr;
@@ -2000,13 +2007,15 @@ Chaos::TPBDGeometryCollectionParticleHandle<Chaos::FReal, 3>* FGeometryCollectio
 
 	check(Parameters.RestCollectionShared);
 
+	const bool bUseImplicit = (Implicits != nullptr) && (BuildGeometryForChildrenOnPT(Parameters) || (CollectionClusterIndex == Parameters.InitialRootIndex));
+
 	// NOTE: The particle creation call above (CreateClusterParticle) activates the particle, which does various things including adding
 	// it to the constraint graph. It seems a bit dodgy to be completely changing what the particle is after it has been enabled. Maybe we should fix this.
 	PopulateSimulatedParticle(
 		Handle,
 		Parameters.Shared,
 		Simplicials? (*Simplicials)[CollectionClusterIndex].Get(): nullptr,
-		(BuildGeometryForChildrenOnPT(Parameters) || (CollectionClusterIndex == Parameters.InitialRootIndex)) ? Implicits[CollectionClusterIndex] : nullptr,
+		bUseImplicit? (*Implicits)[CollectionClusterIndex] : nullptr,
 		SimFilter,
 		QueryFilter,
 		Mass,
@@ -2073,7 +2082,7 @@ FGeometryCollectionPhysicsProxy::BuildClusters_Internal(
 	FGeometryDynamicCollection& DynamicCollection = PhysicsThreadCollection;
 	TManagedArray<uint8>& DynamicState = DynamicCollection.DynamicState;
 	const TManagedArray<FTransform>& MassToLocal = Parameters.RestCollectionShared->GetAttribute<FTransform>(MassToLocalAttributeName, FTransformCollection::TransformGroup);
-	const TManagedArray<Chaos::FImplicitObjectPtr>& Implicits = DynamicCollection.GetAttribute<Chaos::FImplicitObjectPtr>(FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
+	const TManagedArray<Chaos::FImplicitObjectPtr>* Implicits = DynamicCollection.FindAttribute<Chaos::FImplicitObjectPtr>(FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
 
 	//If we are a root particle use the world transform, otherwise set the relative transform
 	const FTransform CollectionSpaceTransform = GeometryCollectionAlgo::Private::GlobalMatrix(DynamicCollection, CollectionClusterIndex);
@@ -2108,7 +2117,7 @@ FGeometryCollectionPhysicsProxy::BuildClusters_Internal(
 			(!DynamicCollection.GetHasParent(CollectionClusterIndex)) ? Parameters.ClusterGroupIndex : 0, 
 			MoveTemp(ChildHandlesCopy),
 			ClusterCreationParameters,
-			Implicits[CollectionClusterIndex], // union from children if null
+			Implicits? (*Implicits)[CollectionClusterIndex]: nullptr, // union from children if null
 			&ParticleTM,
 			ExistingIndex
 			);
@@ -2316,16 +2325,38 @@ void FGeometryCollectionPhysicsProxy::GetRelevantParticleHandles(
 
 		for (FClusterHandle* ClusterHandle : SolverParticleHandles)
 		{
-			if (ClusterHandle && !ClusterHandle->Disabled())
+			if (ClusterHandle)
 			{
-				Handles.Add(ClusterHandle);
-				if (ClusterHandle->ClusterIds().NumChildren)
+				FClusterHandle* HandleToAdd = nullptr;
+				if (ClusterHandle->Disabled())
 				{
-					if (ClusterMap.Contains(ClusterHandle))
+					if (FClusterHandle* ParentHandle = ClusterHandle->Parent())
 					{
-						for (Chaos::TPBDRigidParticleHandle<Chaos::FReal, 3> * Child : ClusterMap[ClusterHandle])
+						bool bHasPartialClusterParent = ParentHandle->InternalCluster() && !ParentHandle->Disabled() && (ParentHandle->PhysicsProxy() == ClusterHandle->PhysicsProxy());
+						if (bHasPartialClusterParent)
 						{
-							Handles.Add(Child);
+							HandleToAdd = ParentHandle;
+						}
+					}
+				}
+				else
+				{
+					HandleToAdd = ClusterHandle;
+				}
+				if (HandleToAdd)
+				{
+					Handles.Add(HandleToAdd);
+					if (HandleToAdd->ClusterIds().NumChildren)
+					{
+						if (ClusterMap.Find(HandleToAdd))
+						{
+							for (Chaos::FPBDRigidParticleHandle* ChildHandle : ClusterMap[HandleToAdd])
+							{
+								if (ChildHandle->Disabled())
+								{
+									Handles.Add(ChildHandle);
+								}
+							}
 						}
 					}
 				}
@@ -2994,7 +3025,7 @@ TBitArray<> FGeometryCollectionPhysicsProxy::CalculateClustersToCreateFromChildr
 	{
 		ClustersToGenerate.Init(false, NumTransforms);
 
-		const TManagedArray<Chaos::FImplicitObjectPtr>& Implicits = DynamicCollection.GetAttribute<Chaos::FImplicitObjectPtr>(FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
+		const TManagedArray<Chaos::FImplicitObjectPtr>* Implicits = DynamicCollection.FindAttribute<Chaos::FImplicitObjectPtr>(FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
 
 		// All the leaf objects
 		TArray<int32> ChildrenToCheckForParentFix;
@@ -3021,7 +3052,7 @@ TBitArray<> FGeometryCollectionPhysicsProxy::CalculateClustersToCreateFromChildr
 			// step 2: test the parent for having children with geometry
 			for (const int32 ParentToFixIndex : ParentToPotentiallyFix)
 			{
-				const bool bParentHasCollision = (Implicits[ParentToFixIndex] != nullptr) || ClustersToGenerate[ParentToFixIndex];
+				const bool bParentHasCollision = Implicits && (((*Implicits)[ParentToFixIndex] != nullptr) || ClustersToGenerate[ParentToFixIndex]);
 
 				if (!bParentHasCollision)
 				{
@@ -3030,7 +3061,7 @@ TBitArray<> FGeometryCollectionPhysicsProxy::CalculateClustersToCreateFromChildr
 					DynamicCollection.IterateThroughChildren(ParentToFixIndex, [&](int32 ChildIndex)
 					{
 						// defer if any of the children is a cluster with no collision yet generated 
-						const bool bChildHasCollision = (Implicits[ChildIndex] != nullptr) || ClustersToGenerate[ChildIndex];
+						const bool bChildHasCollision = Implicits && (((*Implicits)[ChildIndex] != nullptr) || ClustersToGenerate[ChildIndex]);
 						if (!bChildHasCollision && DynamicCollection.HasChildren(ChildIndex))
 						{
 							bAllChildrenHaveCollision = false;
@@ -3060,7 +3091,7 @@ int32 FGeometryCollectionPhysicsProxy::CalculateEffectiveParticles(const FGeomet
 	int32 NumEffectiveParticlesFound = 0;
 	EffectiveParticles.Init(false, NumTransform);
 	const int32 MaxSimulatedLevel = FMath::Min(GlobalMaxSimulatedLevel, InMaxSimulatedLevel);
-	const TManagedArray<Chaos::FImplicitObjectPtr>& Implicits = DynamicCollection.GetAttribute<Chaos::FImplicitObjectPtr>(FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
+	const TManagedArray<Chaos::FImplicitObjectPtr>* Implicits = DynamicCollection.FindAttribute<Chaos::FImplicitObjectPtr>(FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
 	TManagedArrayAccessor<int32> Levels = DynamicCollection.GetInitialLevels();
 
 	for (int32 TransformIndex = 0; TransformIndex < NumTransform; ++TransformIndex)
@@ -3069,7 +3100,7 @@ int32 FGeometryCollectionPhysicsProxy::CalculateEffectiveParticles(const FGeomet
 		if (Level <= MaxSimulatedLevel || !bEnableClustering)
 		{
 			const bool bIsClusterUsingChildGeometry = (ClustersUsingChildGeometry.Num() > 0) && ClustersUsingChildGeometry[TransformIndex];
-			const bool bHasGeometry = Implicits[TransformIndex].IsValid();
+			const bool bHasGeometry = Implicits && (*Implicits)[TransformIndex].IsValid();
 
 			if (bHasGeometry || bIsClusterUsingChildGeometry)
 			{
@@ -3830,7 +3861,6 @@ static void UpdateParticleHandleTransform(Chaos::FPBDRigidsSolver& CurrentSolver
 	Handle.SetX(NewTransform.GetTranslation());
 	Handle.SetR(NewTransform.GetRotation());
 	Handle.UpdateWorldSpaceState(NewTransform, Chaos::FVec3{0});
-	CurrentSolver.GetEvolution()->DirtyParticle(Handle);
 }
 
 static void UpdateParticleHandleTransformIfNeeded(Chaos::FPBDRigidsSolver& CurrentSolver, Chaos::FPBDRigidClusteredParticleHandle& Handle, const Chaos::FRigidTransform3& NewTransform)
@@ -4261,6 +4291,14 @@ bool FGeometryCollectionPhysicsProxy::PullNonInterpolatableDataFromSinglePhysics
 		const FGeometryCollectionResults::FStateData& StateData = CurrentResults.GetState(EntryIndex);
 		const int32 TransformGroupIndex = StateData.TransformIndex;
 
+		// make sure we are not crashing if the transform index is invalid
+		const bool bIsValidTransformIndex = FromTransformToParticleIndex.IsValidIndex(TransformGroupIndex);
+		ensureMsgf(bIsValidTransformIndex, TEXT(" TransformGroupIndex is not valid : value = [%d] - Max valid TransformIndex = [%d]"), TransformGroupIndex, FromTransformToParticleIndex.Num());
+		if (!bIsValidTransformIndex)
+		{
+			continue;
+		}
+
 		if (Seen && (*Seen)[TransformGroupIndex])
 		{
 			continue;
@@ -4638,10 +4676,17 @@ bool FGeometryCollectionPhysicsProxy::PullFromPhysicsState(const Chaos::FDirtyGe
 
 void FGeometryCollectionPhysicsProxy::UpdateFilterData_External(const FCollisionFilterData& NewSimFilter, const FCollisionFilterData& NewQueryFilter)
 {
+	// SimFilter/QueryFilter members are read on both threads, these are const after initialization and are not updated here.
+	Chaos::Filter::FCombinedShapeFilterData NewShapeFilter = Chaos::Filter::FShapeFilterBuilder::BuildFromLegacyShapeFilter(NewQueryFilter, NewSimFilter);
+	UpdateFilterData_External(NewShapeFilter);
+}
+
+void FGeometryCollectionPhysicsProxy::UpdateFilterData_External(const Chaos::Filter::FCombinedShapeFilterData& NewShapeFilter)
+{
 	SCOPE_CYCLE_COUNTER(STAT_GCUpdateFilterData);
 	check(IsInGameThread());
 
-	// SimFilter/QueryFilter members are read on both threads, these are const after initialization and are not updated here.
+	// ShapeFilter members are read on both threads, these are const after initialization and are not updated here.
 	for (int32 Index = 0; Index < NumEffectiveParticles; ++Index)
 	{
 		FParticle* P = GTParticles[Index].Get();
@@ -4652,24 +4697,28 @@ void FGeometryCollectionPhysicsProxy::UpdateFilterData_External(const FCollision
 			for (int32 ShapeIndex = 0; ShapeIndex < NumShapes; ++ShapeIndex)
 			{
 				Chaos::FPerShapeData* Shape = Shapes[ShapeIndex].Get();
-				Shape->SetSimData(NewSimFilter);
-				Shape->SetQueryData(NewQueryFilter);
+				Shape->SetCombinedShapeFilterData(NewShapeFilter);
 			}
 		}
 	}
 
-	ExecuteOnPhysicsThread(*this, [this, NewSimFilter, NewQueryFilter]()
+	ExecuteOnPhysicsThread(*this, [this, NewShapeFilter]()
 		{
-			SetFilterData_Internal(NewSimFilter, NewQueryFilter);
+			SetFilterData_Internal(NewShapeFilter);
 		});
 }
 
 void FGeometryCollectionPhysicsProxy::SetFilterData_Internal(const FCollisionFilterData& NewSimFilter, const FCollisionFilterData& NewQueryFilter)
 {
+	Chaos::Filter::FCombinedShapeFilterData NewShapeFilter = Chaos::Filter::FShapeFilterBuilder::BuildFromLegacyShapeFilter(NewQueryFilter, NewSimFilter);
+	SetFilterData_Internal(NewShapeFilter);
+}
+
+void FGeometryCollectionPhysicsProxy::SetFilterData_Internal(const Chaos::Filter::FCombinedShapeFilterData& NewShapeFilter)
+{
 	using namespace Chaos;
 
-	Parameters.SimulationFilterData = NewSimFilter;
-	Parameters.QueryFilterData = NewQueryFilter;
+	Chaos::Filter::FShapeFilterBuilder::GetLegacyShapeFilter(NewShapeFilter, Parameters.QueryFilterData, Parameters.SimulationFilterData);
 
 	TArray<FClusterHandle*> ProcessedInternalClusters;
 	if (Chaos::FPhysicsSolver* RigidSolver = GetSolver<Chaos::FPhysicsSolver>())
@@ -4684,8 +4733,7 @@ void FGeometryCollectionPhysicsProxy::SetFilterData_Internal(const FCollisionFil
 				const Chaos::FShapesArray& ShapesArray = Handle->ShapesArray();
 				for (const TUniquePtr<Chaos::FPerShapeData>& Shape : ShapesArray)
 				{
-					Shape->SetQueryData(Parameters.QueryFilterData);
-					Shape->SetSimData(Parameters.SimulationFilterData);
+					Shape->SetCombinedShapeFilterData(NewShapeFilter);
 				}
 
 				FClusterHandle* ParentHandle = Handle->Parent();
@@ -4737,7 +4785,7 @@ void FGeometryCollectionPhysicsProxy::SetPerParticleFilterData_Internal(const TA
 					check(Object != nullptr);
 					TArrayView<Chaos::FPhysicsObjectHandle> ParticleView{ &Object, 1 };
 					Interface.UpdateShapeCollisionFlags(ParticleView, Data.bSimEnabled, Data.bQueryEnabled);
-					Interface.UpdateShapeFilterData(ParticleView, Data.QueryFilter, Data.SimFilter);
+					Interface.UpdateCombinedShapeFilterData(ParticleView, Chaos::Filter::FShapeFilterBuilder::BuildFromLegacyShapeFilter(Data.QueryFilter, Data.SimFilter));
 					// todo(chaos): It's not ideal but the geometry collection needs to request the cluster union update its
 					// cached shape data if the particle is in a cluster union. This is because we don't share shape
 					// data between the GC shapes and the cluster union shapes.

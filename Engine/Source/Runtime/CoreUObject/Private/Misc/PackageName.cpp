@@ -91,12 +91,12 @@ bool FPackageName::IsShortPackageName(FName PossiblyLongName)
 	return IsShortPackageName(FStringView(Buffer, static_cast<int32>(Len)));
 }
 
-FString FPackageName::GetShortName(const FString& LongName)
+FString FPackageName::GetShortName(FStringView LongName)
 {
 	// Get everything after the last slash
 	int32 IndexOfLastSlash = INDEX_NONE;
 	LongName.FindLastChar(TEXT('/'), IndexOfLastSlash);
-	return LongName.Mid(IndexOfLastSlash + 1);
+	return FString(LongName.Mid(IndexOfLastSlash + 1));
 }
 
 FString FPackageName::GetShortName(const UPackage* Package)
@@ -115,9 +115,12 @@ FString FPackageName::GetShortName(const TCHAR* LongName)
 	return GetShortName(FString(LongName));
 }
 
-FName FPackageName::GetShortFName(const FString& LongName)
+FName FPackageName::GetShortFName(FStringView LongName)
 {
-	return GetShortFName(*LongName);
+	// Get everything after the last slash
+	int32 IndexOfLastSlash = INDEX_NONE;
+	LongName.FindLastChar(TEXT('/'), IndexOfLastSlash);
+	return FName(LongName.Mid(IndexOfLastSlash + 1));
 }
 
 FName FPackageName::GetShortFName(const FName& LongName)
@@ -2477,6 +2480,37 @@ UE::Core::FVersePath FPackageName::GetVersePath(const FTopLevelAssetPath& AssetP
 	}
 #endif
 
+	return Result;
+}
+
+UE::Core::FVersePath FPackageName::LongPackagePathToVersePath(FStringView LongPackagePath)
+{
+	// If the mount point is invalid, we can't create a Verse path from it.
+	bool bHadClassesPrefix = false;
+	const FStringView MountPointName = FPathViews::GetMountPointNameFromPath(LongPackagePath, &bHadClassesPrefix);
+	if (MountPointName.IsEmpty() || bHadClassesPrefix)
+	{
+		return {};
+	}
+
+	// If the package path isn't mounted under a plugin, the package path doesn't have a Verse path.
+	TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(MountPointName);
+	if (!Plugin)
+	{
+		return {};
+	}
+
+	// If the plugin doesn't have a root vpath, the object doesn't have a Verse path.
+	const FString& PluginVersePath = Plugin->GetVersePath();
+	if (PluginVersePath.IsEmpty())
+	{
+		return {};
+	}
+
+	// Don't FPaths::Combine if getting the Verse path for the root plugin path, FPaths::Combine will add a trailing '/' making the Verse path invalid.
+	const int32 CharCount = MountPointName.Len() + 1;
+	UE::Core::FVersePath Result;
+	UE::Core::FVersePath::TryMake(Result, LongPackagePath.Len() == CharCount ? PluginVersePath : FPaths::Combine(PluginVersePath, LongPackagePath.RightChop(CharCount)));
 	return Result;
 }
 

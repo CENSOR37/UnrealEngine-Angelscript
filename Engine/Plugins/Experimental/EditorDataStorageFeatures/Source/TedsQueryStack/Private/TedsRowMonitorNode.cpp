@@ -8,36 +8,33 @@
 namespace UE::Editor::DataStorage::QueryStack
 {
 	FRowMonitorNode::FRowMonitorNode(
-		ICoreProvider& Storage, TSharedPtr<IRowNode> ParentRow, TSharedPtr<IQueryNode> QueryNode)
+		ICoreProvider& Storage, TSharedPtr<IRowNode> ParentNode, TSharedPtr<IQueryNode> QueryNode)
 		: QueryNode(MoveTemp(QueryNode))
-		, ParentRow(MoveTemp(ParentRow))
+		, ParentNode(MoveTemp(ParentNode))
 		, Storage(Storage)
 	{
-		UpdateRows();
 		UpdateColumnsFromQuery();
 		UpdateMonitoredColumns();
 	}
 
 	FRowMonitorNode::FRowMonitorNode(
-		ICoreProvider& Storage, TSharedPtr<IRowNode> ParentRow, TArray<TObjectPtr<const UScriptStruct>> Columns)
+		ICoreProvider& Storage, TSharedPtr<IRowNode> ParentNode, TArray<TObjectPtr<const UScriptStruct>> Columns)
 		: MonitoredColumns(MoveTemp(Columns))
-		, ParentRow(MoveTemp(ParentRow))
+		, ParentNode(MoveTemp(ParentNode))
 		, Storage(Storage)
 	{
-		UpdateRows();
 		UpdateMonitoredColumns();
 	}
 
 	FRowMonitorNode::FRowMonitorNode(
-		ICoreProvider& Storage, TSharedPtr<IQueryNode> QueryNode, TSharedPtr<IRowNode> ParentRow, 
+		ICoreProvider& Storage, TSharedPtr<IQueryNode> QueryNode, TSharedPtr<IRowNode> ParentNode,
 		TArray<TObjectPtr<const UScriptStruct>> MonitoredColumns)
 		: MonitoredColumns(MoveTemp(MonitoredColumns))
 		, QueryNode(MoveTemp(QueryNode))
-		, ParentRow(MoveTemp(ParentRow))
+		, ParentNode(MoveTemp(ParentNode))
 		, Storage(Storage)
 		, bFixedColumns(true)
 	{
-		UpdateRows();
 		UpdateColumnsFromQuery();
 		UpdateMonitoredColumns();
 	}
@@ -95,12 +92,12 @@ namespace UE::Editor::DataStorage::QueryStack
 		}
 		
 		bool MergeChanges = true;
-		if (ParentRow)
+		if (ParentNode)
 		{
-			ParentRow->Update();
-			if (ParentRow->GetRevision() != ParentRevision)
+			ParentNode->Update();
+			if (ParentNode->GetRevision() != ParentRevision)
 			{
-				UpdateRows();
+				ParentRevision = ParentNode->GetRevision();
 				Revision++;
 				MergeChanges = false;
 			}
@@ -114,34 +111,47 @@ namespace UE::Editor::DataStorage::QueryStack
 			RemovedRows.Sort();
 			RemovedRows.MakeUnique();
 
-			FRowHandleArray& TargetRows = ResolveRows();
+			ResolveRemovedRows();
+
+			FRowHandleArray& TargetRows = ParentNode->GetMutableRows();
 			TargetRows.SortedMerge(AddedRows);
 			TargetRows.Remove(RemovedRows.GetRows());
 
+			if (!AddedRows.IsEmpty())
+			{
+				RowsAddedEvent.Broadcast(AddedRows.GetRows());
+			}
+			
+			if (!RemovedRows.IsEmpty())
+			{
+				RowsRemovedEvent.Broadcast(RemovedRows.GetRows());
+			}
+
+			AddedRows.Empty();
+			RemovedRows.Empty();
+			
 			Revision++;
 		}
-		AddedRows.Empty();
-		RemovedRows.Empty();
 	}
 
 	FRowHandleArrayView FRowMonitorNode::GetRows() const
 	{
-		return ResolveRows().GetRows();
+		return ParentNode->GetRows();
 	}
 
-	FRowHandleArray* FRowMonitorNode::GetMutableRows()
+	FRowHandleArray& FRowMonitorNode::GetMutableRows()
 	{
-		return &ResolveRows();
+		return ParentNode->GetMutableRows();
 	}
 
-	const FRowHandleArray& FRowMonitorNode::ResolveRows() const
+	FRowMonitorNode::FOnRowsChanged& FRowMonitorNode::OnMonitoredRowsAdded()
 	{
-		return const_cast<FRowMonitorNode*>(this)->ResolveRows();
+		return RowsAddedEvent;
 	}
-	FRowHandleArray& FRowMonitorNode::ResolveRows()
+
+	FRowMonitorNode::FOnRowsChanged& FRowMonitorNode::OnMonitoredRowsRemoved()
 	{
-		FRowHandleArray* ParentRowArray = ParentRow ? ParentRow->GetMutableRows() : nullptr;
-		return ParentRowArray == nullptr ? Rows : *ParentRowArray;
+		return RowsRemovedEvent;
 	}
 
 	void FRowMonitorNode::UpdateColumnsFromQuery()
@@ -213,16 +223,6 @@ namespace UE::Editor::DataStorage::QueryStack
 				QueryRevision = 0;
 			}
 		}
-	}
-
-	void FRowMonitorNode::UpdateRows()
-	{
-		if (FRowHandleArray* ParentRowArray = ParentRow->GetMutableRows(); ParentRowArray == nullptr)
-		{
-			Rows.Empty();
-			Rows.Append(ParentRow->GetRows());
-		}
-		ParentRevision = ParentRow->GetRevision();
 	}
 
 	void FRowMonitorNode::UpdateMonitoredColumns()
@@ -302,6 +302,41 @@ namespace UE::Editor::DataStorage::QueryStack
 						.SetExecutionMode(EExecutionMode::GameThread), OnRemove)
 					.Compile()));
 			}
+		}
+	}
+
+	void FRowMonitorNode::ResolveRemovedRows()
+	{
+		// OnRemove observers are fired when any column from our conditions are removed from the row, however this doesn't necessarily mean
+		// that the row should be removed as it could still be matching the query. For instance, if the Conditions are (ColumnA || ColumnB), the row
+		// contains both columns and only ColumnB is removed the row still matches the original query and shouldn't be removed from the parent node.
+		const FQueryDescription& Query = Storage.GetQueryDescription(QueryNode->GetQuery());
+
+		// RemovedRows is guaranteed to be sorted when this function is called, but we'll add a sanity check to sort it anyways in case that changes
+		if (!RemovedRows.IsSorted())
+		{
+			RemovedRows.Sort();
+		}
+
+		// We don't currently have a way to detect if a row matches a query using the old syntax, so this logic only applies to the FConditions
+		// based syntax. Which means that you could get an incorrect output if you use this node with a complex .Where() syntax.
+		if (const Queries::FConditions* Conditions = Query.Conditions.GetPtrOrNull())
+		{
+			FRowHandleArray RowsToNotRemove;
+			RowsToNotRemove.Reserve(RemovedRows.Num());
+			
+			for (RowHandle Row : RemovedRows.GetRows())
+			{
+				// If the row still matches the conditions, don't remove it.
+				if (Storage.MatchesColumns(Row, *Conditions))
+				{
+					// Since RemovedRows is sorted, iterating through it and adding rows keep that property
+					static constexpr FRowHandleArrayView::EFlags Flags(FRowHandleArrayView::EFlags::IsSorted | FRowHandleArrayView::EFlags::IsUnique );
+					RowsToNotRemove.Add(Row, Flags);
+				}
+			}
+			
+			RemovedRows.Remove(RowsToNotRemove.GetRows());
 		}
 	}
 } // namespace UE::Editor::DataStorage::QueryStack

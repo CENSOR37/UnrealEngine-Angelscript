@@ -5,6 +5,7 @@
 #include "Internationalization/Internationalization.h"
 #include "Stats/Stats.h"
 #include "HAL/IConsoleManager.h"
+#include "Logging/StructuredLog.h"
 #include "Modules/ModuleManager.h"
 #include "Misc/CoreStats.h"
 #include "Misc/TrackedActivity.h"
@@ -54,7 +55,11 @@ FConfigCacheIni*			GConfig					= nullptr;				/* Configuration database cache */
 ITransaction*				GUndo					= nullptr;				/* Transaction tracker, non-NULL when a transaction is in progress */
 FOutputDeviceConsole*		GLogConsole				= nullptr;				/* Console log hook */
 CORE_API FMalloc**			GFixedMallocLocationPtr = nullptr;				/* Memory allocator pointer location when PLATFORM_USES_FIXED_GMalloc_CLASS is true */
-CORE_API FMalloc*			UE::Private::GMalloc	= nullptr;				/* Memory allocator */
+#if USING_THREAD_SANITISER || USING_INSTRUMENTATION
+CORE_API TSAN_ATOMIC(FMalloc*) UE::Private::GMalloc;						/* Memory allocator */
+#else
+CORE_API FMalloc*			UE::Private::GMalloc = nullptr;				/* Memory allocator */
+#endif
 CORE_API FMalloc* const&	GMalloc	                = UE::Private::GMalloc;	/* Provides backwards compatibility for external users of un-namespaced GMalloc. */
 
 class FPropertyWindowManager*	GPropertyWindowManager	= nullptr;		/* Manages and tracks property editing windows */
@@ -266,7 +271,7 @@ namespace UE::CoreUObject::Private
 }
 UE::CoreUObject::Private::FStoredObjectPathDebug* GCoreComplexObjectPathDebug = nullptr;
 UE::CoreUObject::Private::FObjectHandlePackageDebugData* GCoreObjectHandlePackageDebug = nullptr;
-#if PLATFORM_UNIX
+#if PLATFORM_UNIX || PLATFORM_MAC
 uint8** CORE_API GNameBlocksDebug = FNameDebugVisualizer(FClangKeepDebugInfo{}).GetBlocks();
 FChunkedFixedUObjectArray*& CORE_API GObjectArrayForDebugVisualizers = GCoreObjectArrayForDebugVisualizers;
 UE::CoreUObject::Private::FStoredObjectPathDebug*& GComplexObjectPathDebug = GCoreComplexObjectPathDebug;
@@ -388,18 +393,14 @@ const TCHAR* LexToString(ELoaderType Type)
 	}
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-/** Whether the editor is currently loading a package or not												*/
-FIsEditorLoadingPackage	GIsEditorLoadingPackage;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 /** Whether the cooker is currently loading a package or not												*/
 bool					GIsCookerLoadingPackage			= false;
-/** Whether GWorld points to the play in editor world														*/
+/**
+ * Whether GWorld should point to the play in editor world.
+ * @warning There are times when GIsPlayInEditorWorld == true and GWorld == nullptr! Notably during LoadMap 
+ * during PIE, which can happen when PIE initiates a Browse to another level.
+ */
 bool					GIsPlayInEditorWorld			= false;
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-/** Unique ID for multiple PIE instances running in one process												*/
-FPlayInEditorID			GPlayInEditorID;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 /** Whether or not PIE was attempting to play from PlayerStart												*/
 bool					GIsPIEUsingPlayerStart			= false;
 /** true if the runtime needs textures to be powers of two													*/
@@ -538,10 +539,12 @@ FEngineTrackedActivityScope::~FEngineTrackedActivityScope()
 #if !USE_BOOT_PROFILING
 FScopedBootTiming::FScopedBootTiming(const ANSICHAR *InMessage)
 {
+	UE_LOGFMT(LogInit, Verbose, "{Message}", InMessage);
 }
 
 FScopedBootTiming::FScopedBootTiming(const ANSICHAR *InMessage, FName Suffix)
 {
+	UE_LOGFMT(LogInit, Verbose, "{Message}: {Suffix}", InMessage, Suffix);
 }
 
 FScopedBootTiming::~FScopedBootTiming()
@@ -883,19 +886,6 @@ namespace UE
 	}
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-FPlayInEditorID& FPlayInEditorID::operator= (int32 InOther)
-{
-	UE::SetPlayInEditorID(InOther);
-	return *this;
-}
-
-FPlayInEditorID::operator int32() const
-{
-	return UE::GetPlayInEditorID();
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
 bool PRIVATE_GIsEditorLoadingPackage = false;
 
 namespace UE
@@ -940,19 +930,6 @@ namespace UE
 		}
 	}
 }
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-FIsEditorLoadingPackage& FIsEditorLoadingPackage::operator= (bool InValue)
-{
-	UE::SetIsEditorLoadingPackage(InValue);
-	return *this;
-}
-
-FIsEditorLoadingPackage::operator bool() const
-{
-	return UE::GetIsEditorLoadingPackage();
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 #undef LOCTEXT_NAMESPACE
 
@@ -1040,4 +1017,38 @@ void SetMultiprocessId(int32 MultiprocessId)
 #endif
 }
 
+FScopeDisableRunningCookCommandlet::FScopeDisableRunningCookCommandlet()
+{
+#if WITH_EDITOR
+	bPrevious = PRIVATE_GIsRunningCookCommandlet;
+	PRIVATE_GIsRunningCookCommandlet = false;
+#endif
 }
+
+FScopeDisableRunningCookCommandlet::~FScopeDisableRunningCookCommandlet()
+{
+#if WITH_EDITOR
+	PRIVATE_GIsRunningCookCommandlet = bPrevious;
+#endif
+}
+}
+
+bool(*IsGCLockedFuncPtr)() = nullptr;
+
+namespace UE
+{
+bool IsGCLocked()
+{
+	return IsGCLockedFuncPtr && IsGCLockedFuncPtr();
+}
+
+}
+namespace UE::Private
+{
+void SetIsGCLockedFunction(bool(*InIsGCLockedFuncPtr)())
+{
+	IsGCLockedFuncPtr = InIsGCLockedFuncPtr;
+}
+
+}
+

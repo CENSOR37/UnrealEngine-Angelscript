@@ -2,7 +2,6 @@
 
 #include "SAnimDetailsValueNumeric.h"
 
-#include "AnimDetails/AnimDetailsMathOperation.h"
 #include "AnimDetails/AnimDetailsMultiEditUtil.h"
 #include "AnimDetails/AnimDetailsProxyManager.h"
 #include "AnimDetails/AnimDetailsSettings.h"
@@ -21,9 +20,9 @@ namespace UE::ControlRigEditor
 	{
 		/** Struct to extract meta data from a property handle */
 		template <typename NumericType>
-		struct FFloatingPointMetaData
+		struct FAnimDetailsPropertyMetadata
 		{
-			FFloatingPointMetaData(const TSharedRef<IPropertyHandle>& PropertyHandle);
+			FAnimDetailsPropertyMetadata(const TSharedRef<IPropertyHandle>& PropertyHandle);
 
 			TOptional<NumericType> MinValue;
 			TOptional<NumericType> MaxValue;
@@ -38,24 +37,18 @@ namespace UE::ControlRigEditor
 		};
 
 		template <typename NumericType>
-		FFloatingPointMetaData<NumericType>::FFloatingPointMetaData(const TSharedRef<IPropertyHandle>& PropertyHandle)
+		FAnimDetailsPropertyMetadata<NumericType>::FAnimDetailsPropertyMetadata(const TSharedRef<IPropertyHandle>& PropertyHandle)
 		{
-			const FProperty* Property = PropertyHandle->GetProperty();
-			if (!Property)
-			{
-				return;
-			}
-
-			const FString& MetaUIMinString = Property->GetMetaData(TEXT("UIMin"));
-			const FString& MetaUIMaxString = Property->GetMetaData(TEXT("UIMax"));
-			const FString& SliderExponentString = Property->GetMetaData(TEXT("SliderExponent"));
-			const FString& DeltaString = Property->GetMetaData(TEXT("Delta"));
-			const FString& ShiftMultiplierString = Property->GetMetaData(TEXT("ShiftMultiplier"));
-			const FString& CtrlMultiplierString = Property->GetMetaData(TEXT("CtrlMultiplier"));
-			const FString& SupportDynamicSliderMaxValueString = Property->GetMetaData(TEXT("SupportDynamicSliderMaxValue"));
-			const FString& SupportDynamicSliderMinValueString = Property->GetMetaData(TEXT("SupportDynamicSliderMinValue"));
-			const FString& ClampMinString = Property->GetMetaData(TEXT("ClampMin"));
-			const FString& ClampMaxString = Property->GetMetaData(TEXT("ClampMax"));
+			const FString& MetaUIMinString = PropertyHandle->GetMetaData(TEXT("UIMin"));
+			const FString& MetaUIMaxString = PropertyHandle->GetMetaData(TEXT("UIMax"));
+			const FString& SliderExponentString = PropertyHandle->GetMetaData(TEXT("SliderExponent"));
+			const FString& DeltaString = PropertyHandle->GetMetaData(TEXT("Delta"));
+			const FString& ShiftMultiplierString = PropertyHandle->GetMetaData(TEXT("ShiftMultiplier"));
+			const FString& CtrlMultiplierString = PropertyHandle->GetMetaData(TEXT("CtrlMultiplier"));
+			const FString& SupportDynamicSliderMaxValueString = PropertyHandle->GetMetaData(TEXT("SupportDynamicSliderMaxValue"));
+			const FString& SupportDynamicSliderMinValueString = PropertyHandle->GetMetaData(TEXT("SupportDynamicSliderMinValue"));
+			const FString& ClampMinString = PropertyHandle->GetMetaData(TEXT("ClampMin"));
+			const FString& ClampMaxString = PropertyHandle->GetMetaData(TEXT("ClampMax"));
 
 			// If no UIMin/Max was specified then use the clamp string
 			const FString& UIMinString = MetaUIMinString.Len() ? MetaUIMinString : ClampMinString;
@@ -119,46 +112,27 @@ namespace UE::ControlRigEditor
 		: public TDefaultNumericTypeInterface<NumericType>
 	{
 	public:
-		/** Constructs this type interface with a multi-edit context */
-		TAnimDetailsNumericTypeInterface(const TWeakObjectPtr<UAnimDetailsProxyManager>& InProxyManager, const TWeakPtr<IPropertyHandle>& InPropertyHandle)
-			: WeakPropertyHandle(InPropertyHandle)
-			, WeakProxyManager(InProxyManager)
+		/** Constructs this type interface */
+		TAnimDetailsNumericTypeInterface(const TSharedRef<SAnimDetailsValueNumeric<NumericType>>& InValueWidget)
+			: WeakValueWidget(InValueWidget)
 		{}
 
 		//~ Begin TDefaultNumericTypeInterface interface
 		virtual TOptional<NumericType> FromString(const FString& InString, const NumericType& InExistingValue) override
 		{
-			using namespace UE::ControlRigEditor;
-
-			const TSharedPtr<IPropertyHandle> PropertyHandle = WeakPropertyHandle.Pin();
-			if (WeakProxyManager.IsValid() && PropertyHandle.IsValid() && PropertyHandle->IsValidHandle())
+			if (!WeakValueWidget.IsValid())
 			{
-				NumericType Value;
-				if (const TOptional<FAnimDetailsMathOperation<NumericType>> OptionalMathOperation = FAnimDetailsMathParser::FromString<NumericType>(InString))
-				{
-					FAnimDetailsMultiEditUtil::Get().MultiEditMath(*WeakProxyManager.Get(), OptionalMathOperation.GetValue(), PropertyHandle.ToSharedRef());
-				}
-				else if (LexTryParseString(Value, *InString))
-				{
-					FAnimDetailsMultiEditUtil::Get().MultiEditSet(*WeakProxyManager.Get(), Value, PropertyHandle.ToSharedRef());
-				}
-				NumericType NewValue;
-				if (PropertyHandle->GetValue(NewValue) == FPropertyAccess::Success)
-				{
-					return NewValue;
-				}
+				return TOptional<NumericType>();
 			}
-
-			return TOptional<NumericType>();
+			WeakValueWidget.Pin()->SetDisplayText(FText::FromString(InString));
+			
+			return TDefaultNumericTypeInterface<NumericType>::FromString(InString, InExistingValue);
 		}
 		//~ End TDefaultNumericTypeInterface interface
 
 	private:
 		/** The weak property to operate on */
-		const TWeakPtr<IPropertyHandle> WeakPropertyHandle;
-
-		/** The weak proxy manager that owns the property */
-		const TWeakObjectPtr<UAnimDetailsProxyManager> WeakProxyManager;
+		const TWeakPtr<SAnimDetailsValueNumeric<NumericType>> WeakValueWidget;
 	};
 
 
@@ -188,7 +162,7 @@ namespace UE::ControlRigEditor
 		LabelLocation = InArgs._LabelLocation;
 		LabelPadding = InArgs._LabelPadding;
 
-		TypeInterface = MakeShared<TAnimDetailsNumericTypeInterface<NumericType>>(ProxyManager, InPropertyHandle);
+		TypeInterface = MakeShared<TAnimDetailsNumericTypeInterface<NumericType>>(SharedThis(this));
 
 		ForceRefresh();
 
@@ -209,11 +183,44 @@ namespace UE::ControlRigEditor
 	}
 
 	template <typename NumericType>
+	FNavigationReply SAnimDetailsValueNumeric<NumericType>::OnNavigation(const FGeometry& MyGeometry, const FNavigationEvent& InNavigationEvent)
+	{
+		if (InNavigationEvent.GetNavigationType() != EUINavigation::Next)
+		{
+			return SCompoundWidget::OnNavigation(MyGeometry, InNavigationEvent);
+		}
+		else
+		{
+			return FNavigationReply::Custom(FNavigationDelegate::CreateLambda([WeakThis = AsWeak(), this](EUINavigation UINaviagation)
+				{
+					if (!WeakThis.IsValid() || 
+						!WeakProxyManager.IsValid() || 
+						!SpinBox.IsValid())
+					{
+						return SNullWidget::NullWidget;
+					}
+
+					const TSharedPtr<SWidget> NextWidget = WeakProxyManager->GetNavigableWidgetRegistry().GetNext(AsShared());
+					if (!NextWidget.IsValid())
+					{
+						return SNullWidget::NullWidget;
+					}
+
+					return NextWidget.ToSharedRef();
+				}));
+		}
+	}
+
+	template FNavigationReply SAnimDetailsValueNumeric<double>::OnNavigation(const FGeometry& MyGeometry, const FNavigationEvent& InNavigationEvent);
+	template FNavigationReply SAnimDetailsValueNumeric<int64>::OnNavigation(const FGeometry& MyGeometry, const FNavigationEvent& InNavigationEvent);
+
+	template <typename NumericType>
 	void SAnimDetailsValueNumeric<NumericType>::ForceRefresh()
 	{
 		RefreshTimerHandle.Invalidate();
 
-		if (!WeakPropertyHandle.IsValid())
+		if (!WeakProxyManager.IsValid() ||
+			!WeakPropertyHandle.IsValid())
 		{
 			ChildSlot
 			[
@@ -222,16 +229,18 @@ namespace UE::ControlRigEditor
 
 			return;
 		}
+		UAnimDetailsProxyManager* ProxyManager = WeakProxyManager.Get();
 
 		const TSharedRef<IPropertyHandle> PropertyHandle = WeakPropertyHandle.Pin().ToSharedRef();
-		const PropertyUtils::FFloatingPointMetaData<NumericType>& PropertyMetaData = PropertyUtils::FFloatingPointMetaData<NumericType>(PropertyHandle);
+		const PropertyUtils::FAnimDetailsPropertyMetadata<NumericType>& PropertyMetaData = PropertyUtils::FAnimDetailsPropertyMetadata<NumericType>(PropertyHandle);
 
 		const uint8 NumFractionalDigits = GetDefault<UAnimDetailsSettings>()->NumFractionalDigits;
 
-		const TSharedRef<SWidget> SpinBox = SNew(SSpinBox<NumericType>)
+		SpinBox = SNew(SSpinBox<NumericType>)
 			.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
 			.Value(this, &SAnimDetailsValueNumeric<NumericType>::GetValue)
 			.OnGetDisplayValue(this, &SAnimDetailsValueNumeric<NumericType>::OnGetDisplayValue)
+			.OnEditEditableText(this, &SAnimDetailsValueNumeric<NumericType>::OnGetDisplayValue)
 			.OnValueChanged(this, &SAnimDetailsValueNumeric<NumericType>::OnValueChanged)
 			.OnValueCommitted(this, &SAnimDetailsValueNumeric<NumericType>::OnValueCommitted)
 			.OnBeginSliderMovement(this, &SAnimDetailsValueNumeric<NumericType>::OnBeginSliderMovement)
@@ -242,14 +251,17 @@ namespace UE::ControlRigEditor
 			.SupportDynamicSliderMaxValue(PropertyMetaData.SupportDynamicSliderMaxValue)
 			.MinValue(PropertyMetaData.MinValue)
 			.MaxValue(PropertyMetaData.MaxValue)
-			.MaxSliderValue(PropertyMetaData.SliderMinValue)
-			.MinSliderValue(PropertyMetaData.SliderMaxValue)
+			.MinSliderValue(PropertyMetaData.SliderMinValue)
+			.MaxSliderValue(PropertyMetaData.SliderMaxValue)
 			.ShiftMultiplier(PropertyMetaData.ShiftMultiplier)
 			.CtrlMultiplier(PropertyMetaData.CtrlMultiplier)
 			.SliderExponent(PropertyMetaData.SliderExponent)
 			.Delta(PropertyMetaData.Delta)
 			.LinearDeltaSensitivity(1)
+			.ClearKeyboardFocusOnCommit(false)
 			.TypeInterface(TypeInterface);
+
+		NavigableWidgetRegistrar.RegisterAsNavigable(*ProxyManager, AsShared(), SpinBox.ToSharedRef());
 
 		const TSharedRef<SHorizontalBox> ContentBox = SNew(SHorizontalBox);
 
@@ -264,7 +276,7 @@ namespace UE::ControlRigEditor
 					.HAlign(HAlign_Fill)
 					.VAlign(VAlign_Center)
 					[
-						SpinBox
+						SpinBox.ToSharedRef()
 					]
 
 					+ SOverlay::Slot()
@@ -289,14 +301,14 @@ namespace UE::ControlRigEditor
 
 			ContentBox->AddSlot()
 				[
-					SpinBox
+					SpinBox.ToSharedRef()
 				];
 		}
 		else
 		{
 			ContentBox->AddSlot()
 				[
-					SpinBox
+					SpinBox.ToSharedRef()
 				];
 		}
 
@@ -304,6 +316,12 @@ namespace UE::ControlRigEditor
 		[
 			ContentBox
 		];
+	}
+
+	template <typename NumericType>
+	void SAnimDetailsValueNumeric<NumericType>::SetDisplayText(const FText& Text)
+	{
+		DisplayText = Text;
 	}
 
 	template <typename NumericType>
@@ -402,11 +420,20 @@ namespace UE::ControlRigEditor
 	template <typename NumericType>
 	void SAnimDetailsValueNumeric<NumericType>::OnValueCommitted(NumericType Value, ETextCommit::Type CommitType)
 	{
-		// Note setters and math are handled in the numeric type interface
 		if (bIsUsingSlider)
 		{
 			constexpr bool bInteractive = false;
 			MultiEditChangePropertyValue(Value, bInteractive);
+		}
+		else if (WeakProxyManager.IsValid() &&
+			WeakPropertyHandle.IsValid())
+		{
+			const TSharedRef<IPropertyHandle> PropertyHandle = WeakPropertyHandle.Pin().ToSharedRef();
+
+			if (!FAnimDetailsMultiEditUtil::Get().MultiEditMath<NumericType>(*WeakProxyManager.Get(), DisplayText.ToString(), PropertyHandle))
+			{
+				FAnimDetailsMultiEditUtil::Get().MultiEditSet(*WeakProxyManager.Get(), Value, PropertyHandle);
+			}
 		}
 	}
 

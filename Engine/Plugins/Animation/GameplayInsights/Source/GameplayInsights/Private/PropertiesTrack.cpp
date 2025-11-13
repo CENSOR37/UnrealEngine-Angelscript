@@ -252,16 +252,18 @@ namespace RewindDebugger
 		return ObjectId;
 	}
 
-	void FPropertiesTrack::IterateSubTracksInternal(TFunction<void(TSharedPtr<FRewindDebuggerTrack> SubTrack)> IteratorFunction)
+	TConstArrayView<TSharedPtr<FRewindDebuggerTrack>> FPropertiesTrack::GetChildrenInternal(TArray<TSharedPtr<FRewindDebuggerTrack>>& OutTracks) const
 	{
 		// Iterate through all the parent tracks
-		for (const TTuple<uint32, TSharedPtr<FPropertyTrack>> & PropertyWatch : ChildrenTracks)
+		for (const TTuple<uint32, TSharedPtr<FPropertyTrack>>& PropertyWatch : ChildrenTracks)
 		{
 			if (!PropertyWatch.Value->GetObjectProperty()->Property.ParentNameId)
 			{
-				IteratorFunction(PropertyWatch.Value);
+				OutTracks.Push(PropertyWatch.Value);
 			}
 		}
+
+		return {};
 	}
 
 	void FPropertiesTrack::OnPropertyWatched(uint64 InObjectId, uint32 InPropertyNameId)
@@ -302,16 +304,16 @@ namespace RewindDebugger
     }
 
 
-	TSharedPtr<FRewindDebuggerTrack> FPropertiesTrackCreator::CreateTrackInternal(uint64 ObjectId) const
+	TSharedPtr<FRewindDebuggerTrack> FPropertiesTrackCreator::CreateTrackInternal(const FObjectId& InObjectId) const
 	{
-		TSharedRef<FPropertiesTrack> NewTrack = MakeShared<FPropertiesTrack>(ObjectId);
+		TSharedRef<FPropertiesTrack> NewTrack = MakeShared<FPropertiesTrack>(InObjectId.GetMainId());
 
 		NewTrack->Initialize();
 		
 		return NewTrack;
 	}
 
-	bool FPropertiesTrackCreator::HasDebugInfoInternal(uint64 ObjectId) const
+	bool FPropertiesTrackCreator::HasDebugInfoInternal(const FObjectId& InObjectId) const
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FPropertiesTrack::HasDebugInfoInternal);
 		bool bHasData = false;
@@ -322,7 +324,7 @@ namespace RewindDebugger
 		
 			if (const FGameplayProvider* GameplayProvider = AnalysisSession->ReadProvider<FGameplayProvider>(FGameplayProvider::ProviderName))
 			{
-				GameplayProvider->ReadObjectPropertiesTimeline(ObjectId, [&bHasData](const IGameplayProvider::ObjectPropertiesTimeline & ObjPropsTimeline)
+				GameplayProvider->ReadObjectPropertiesTimeline(InObjectId.GetMainId(), [&bHasData](const IGameplayProvider::ObjectPropertiesTimeline & ObjPropsTimeline)
 				{
 					bHasData = true;
 				});

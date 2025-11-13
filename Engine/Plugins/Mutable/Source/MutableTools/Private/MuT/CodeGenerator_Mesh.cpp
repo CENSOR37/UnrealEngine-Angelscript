@@ -31,8 +31,8 @@
 #include "MuT/ASTOpMeshTransform.h"
 #include "MuT/ASTOpMeshDifference.h"
 #include "MuT/ASTOpMeshMorph.h"
-#include "MuT/ASTOpMeshAddTags.h"
 #include "MuT/ASTOpMeshPrepareLayout.h"
+#include "MuT/ASTOpMeshAddMetadata.h"
 #include "MuT/ASTOpSwitch.h"
 #include "MuT/ASTOpReferenceResource.h"
 #include "MuT/CodeGenerator.h"
@@ -62,7 +62,7 @@
 #include "MuT/TablePrivate.h"
 
 
-namespace mu
+namespace UE::Mutable::Private
 {
 	class Node;
 
@@ -135,7 +135,7 @@ namespace mu
 			return UE::Tasks::MakeCompletedTask<FMeshGenerationResult>();
         }        
 
-		if (!Node->Morph)
+		if (Node->Name.IsNone() && !Node->Morph)
 		{
 			return BaseTask;
 		}
@@ -170,6 +170,7 @@ namespace mu
 				FMeshGenerationResult TargetResult = TargetTask.GetResult();
 
 				Ptr<ASTOpMeshMorph> OpMorph = new ASTOpMeshMorph();
+				OpMorph->Name = Node->Name;
 				OpMorph->Factor = FactorOp;
 				OpMorph->Base = BaseTask.GetResult().MeshOp;
 				OpMorph->Target = TargetTask.GetResult().MeshOp;
@@ -467,7 +468,7 @@ namespace mu
 			[this] (const NodeMeshTable& node, int32 colIndex, int32 row, FErrorLog* pErrorLog) -> Ptr<NodeMesh>
 			{
 				const FTableValue& Cell = node.Table->GetPrivate()->Rows[row].Values[colIndex];
-				TSharedPtr<mu::FMesh> pMesh = Cell.Mesh;
+				TSharedPtr<UE::Mutable::Private::FMesh> pMesh = Cell.Mesh;
 				
 				if (!pMesh)
 				{
@@ -624,6 +625,50 @@ namespace mu
 	}
 
 
+	void GenerateLayoutsForMesh(const TSharedPtr<FMesh>& Mesh, const TArray<Ptr<NodeLayout>>& Layouts)
+	{
+		if (!Mesh)
+		{
+			return;
+		}
+		
+		for (const Ptr<NodeLayout>& Layout : Layouts)
+		{
+			if (!Layout)
+			{
+				continue;
+			}
+
+			// Legacy behavior
+			if ((Layout->AutoBlockStrategy == EAutoBlocksStrategy::Ignore || Layout->Strategy == EPackStrategy::Overlay) &&
+				Layout->Blocks.IsEmpty())
+			{
+				Layout->Blocks.SetNum(1);
+				Layout->Blocks[0].Min = { 0,0 };
+				Layout->Blocks[0].Size = Layout->Size;
+				Layout->Blocks[0].Priority = 0;
+				Layout->Blocks[0].bReduceBothAxes = false;
+				Layout->Blocks[0].bReduceByTwo = false;
+				continue;
+			}
+
+			UntypedMeshBufferIteratorConst TexIt(Mesh->GetVertexBuffers(), EMeshBufferSemantic::TexCoords, Layout->TexCoordsIndex);
+			if (TexIt.ptr() == nullptr)
+			{
+				continue;
+			}
+
+			if (Layout->AutoBlockStrategy == EAutoBlocksStrategy::Rectangles)
+			{
+				Layout->GenerateLayoutBlocks(Mesh, Layout->TexCoordsIndex);
+			}
+			else if (Layout->AutoBlockStrategy == EAutoBlocksStrategy::UVIslands)
+			{
+				Layout->GenerateLayoutBlocksFromUVIslands(Mesh, Layout->TexCoordsIndex);
+			}
+		}
+	}
+
 	Ptr<ASTOp> CodeGenerator::GenerateLayoutOpsAndResult(
 		const FMeshGenerationDynamicOptions& Options, 
 		Ptr<ASTOp> LastMeshOp, 
@@ -673,7 +718,7 @@ namespace mu
 		// Generate the chain of ops preparing the mesh for the layouts
 		for (int32 LayoutIndex = 0; LayoutIndex < OutResult.GeneratedLayouts.Num(); ++LayoutIndex)
 		{
-			TSharedPtr<const mu::FLayout> Layout = OutResult.GeneratedLayouts[LayoutIndex].Layout;
+			TSharedPtr<const UE::Mutable::Private::FLayout> Layout = OutResult.GeneratedLayouts[LayoutIndex].Layout;
 
 			Ptr<ASTOpConstantResource> LayoutOp = new ASTOpConstantResource;
 			LayoutOp->Type = EOpType::LA_CONSTANT;
@@ -777,19 +822,35 @@ namespace mu
 					return FMeshGenerationResult();
 				}
 
-				// Separate the tags from the mesh
+				// Separate metadata from the mesh
 				TArray<FString> Tags = ReferenceMesh->Tags;
-				if (!Mesh->Tags.IsEmpty())
-				{
-					Tags.Append(Mesh->Tags);
-					TSharedPtr<FMesh> TaglessMesh = CloneOrTakeOver(Mesh);
-					TaglessMesh->Tags.SetNum(0, EAllowShrinking::No);
-					Mesh = TaglessMesh;
-				}
+				TArray<uint64> ResourceIds = ReferenceMesh->StreamedResources;
+				TArray<uint32> SkeletonIds = ReferenceMesh->SkeletonIDs;
 
-				for (uint64 StreamedResource : ReferenceMesh->StreamedResources)
+				if (Mesh->Tags.Num() + Mesh->StreamedResources.Num() + Mesh->SkeletonIDs.Num() > 0)
 				{
-					Mesh->StreamedResources.AddUnique(StreamedResource);
+					for (FString& Tag : Mesh->Tags)
+					{
+						Tags.AddUnique(Tag);
+					}
+
+					for (uint64 ResourceId : Mesh->StreamedResources)
+					{
+						ResourceIds.AddUnique(ResourceId);
+					}
+
+					for (uint32 SkeletonId : Mesh->SkeletonIDs)
+					{
+						SkeletonIds.AddUnique(SkeletonId);
+					}
+
+					TSharedPtr<FMesh> MetadatalessMesh = CloneOrTakeOver(Mesh);
+
+					MetadatalessMesh->Tags.SetNum(0, EAllowShrinking::No);
+					MetadatalessMesh->StreamedResources.SetNum(0, EAllowShrinking::No);
+					MetadatalessMesh->SkeletonIDs.SetNum(0, EAllowShrinking::No);
+
+					Mesh = MetadatalessMesh;
 				}
 
 				FMeshGenerationDynamicOptions Options = InOptions.GetResult();
@@ -848,18 +909,27 @@ namespace mu
 
 				if (Options.bLayouts)
 				{
+					if (Options.OverrideLayouts.IsEmpty())
+					{
+						GenerateLayoutsForMesh(Mesh, NodeCopy->Layouts);
+					}
+
 					LastMeshOp = GenerateLayoutOpsAndResult(Options, LastMeshOp, NodeCopy->Layouts, MeshIDPrefix, Result);
 				}
 
 				Result.BaseMeshOp = LastMeshOp;
 
-				// Add the tags operation
-				if (Tags.Num())
+				// Add the metadata operation
+				if (Tags.Num() + ResourceIds.Num() + SkeletonIds.Num() > 0)
 				{
-					Ptr<ASTOpMeshAddTags> AddTagsOp = new ASTOpMeshAddTags;
-					AddTagsOp->Source = LastMeshOp;
-					AddTagsOp->Tags = Tags;
-					LastMeshOp = AddTagsOp;
+					Ptr<ASTOpMeshAddMetadata> AddMetadataOp = new ASTOpMeshAddMetadata;
+					AddMetadataOp->Source = LastMeshOp;
+
+					AddMetadataOp->Tags        = MoveTemp(Tags);
+					AddMetadataOp->ResourceIds = MoveTemp(ResourceIds);
+					AddMetadataOp->SkeletonIds = MoveTemp(SkeletonIds);
+
+					LastMeshOp = AddMetadataOp;
 				}
 
 				Result.MeshOp = LastMeshOp;
@@ -875,7 +945,7 @@ namespace mu
 		this->GetModifiersFor(StaticOptions.ComponentId, StaticOptions.ActiveTags, bModifiersForBeforeOperations, Modifiers);
 
 		// This task does the necessary processing of the mesh when it is available
-		FMeshTask ApplyModifiersTask = ApplyMeshModifiers(Modifiers, StaticOptions, InOptions, MeshProcessingTask, INDEX_NONE, Node->GetMessageContext(), Node);
+		FMeshTask ApplyModifiersTask = ApplyMeshModifiers(Modifiers, StaticOptions, InOptions, MeshProcessingTask, FGuid(), Node->GetMessageContext(), Node);
 
 		return ApplyModifiersTask;
     }
@@ -1303,9 +1373,34 @@ namespace mu
 
 	FMeshTask CodeGenerator::GenerateMesh_Parameter(const FMeshGenerationStaticOptions& StaticOptions, FMeshOptionsTask InOptions, const NodeMeshParameter* Node)
 	{
+		TArray<UE::Tasks::FTask, TInlineAllocator<2>> Requisites;
+		Requisites.Emplace(InOptions);
+
+		// Reference Mesh used to generate the UV layouts.
+		TSharedPtr< TSharedPtr<FMesh> > ReferenceMesh = MakeShared<TSharedPtr<FMesh>>();
+
+		// Compile-time reference? Add task to resolve as requisite.
+		TSharedPtr<FMesh> Mesh = Node->ReferenceMesh;
+		if (Mesh)
+		{
+			if (Mesh->IsReference() && Mesh->IsForceLoad())
+			{
+				uint32 MeshID = Mesh->GetReferencedMesh();
+
+				bool bRunImmediatlyIfPossible = IsInGameThread();
+				FString Morph = Mesh->GetReferencedMorph();
+				UE::Tasks::FTask ReferenceCompletion = CompilerOptions->OptimisationOptions.ReferencedMeshResourceProvider(MeshID, Morph, ReferenceMesh, bRunImmediatlyIfPossible);
+				Requisites.Emplace(ReferenceCompletion);
+			}
+			else
+			{
+				*ReferenceMesh = Mesh;
+			}
+		}
+
 		// Local pipe because we call GenerateRange in there.
 		FMeshTask MeshParamTask = this->LocalPipe.Launch(TEXT("MutableMeshParameter"),
-			[InOptions, Node, StaticOptions, this]() mutable
+			[InOptions, Node, ReferenceMesh, StaticOptions, this]() mutable
 			{
 				FMeshGenerationDynamicOptions Options = InOptions.GetResult();
 
@@ -1317,12 +1412,12 @@ namespace mu
 				bool bParseOk = FGuid::Parse(Node->UID, param.UID);
 				check(bParseOk);
 				param.Type = EParameterType::Mesh;
-				param.DefaultValue.Set<FParamAssetType>(Node->DefaultValue);
+				param.DefaultValue.Set<FParamSkeletalMeshType>(nullptr);
 
 				Op = new ASTOpParameter();
 				Op->Type = EOpType::ME_PARAMETER;
 				Op->Parameter = param;
-				Op->LODIndex = StaticOptions.LODIndex;
+				Op->LODIndex = Node->LODIndex + (Node->bAutomaticLODs ? StaticOptions.LODIndex : 0);
 				Op->SectionIndex = Node->SectionIndex;
 
 				// Assign an ID prefix to the mesh. 
@@ -1330,6 +1425,11 @@ namespace mu
 				MeshID = HashCombine(MeshID, GetTypeHash(Op->SectionIndex));
 				MeshID = UniqueMeshIds.EnsureUnique(MeshID);
 				Op->MeshID = MeshID;
+
+				if (Options.OverrideLayouts.IsEmpty())
+				{
+					GenerateLayoutsForMesh(*ReferenceMesh, Node->Layouts);
+				}
 
 				{
 					UE::TUniqueLock Lock(FirstPass.ParameterNodes.Mutex);
@@ -1364,10 +1464,18 @@ namespace mu
 
 				return Result;
 			},
-			InOptions
+			Requisites
 		);
 
-		return MeshParamTask;
+		// Apply the modifier for the pre-normal operations stage.
+		TArray<FirstPassGenerator::FModifier> Modifiers;
+		constexpr bool bModifiersForBeforeOperations = true;
+		this->GetModifiersFor(StaticOptions.ComponentId, StaticOptions.ActiveTags, bModifiersForBeforeOperations, Modifiers);
+
+		// This task does the necessary processing of the mesh when it is available
+		FMeshTask ApplyModifiersTask = ApplyMeshModifiers(Modifiers, StaticOptions, InOptions, MeshParamTask, FGuid(), Node->GetMessageContext(), Node);
+
+		return ApplyModifiersTask;
 	}
 
 }

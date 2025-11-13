@@ -72,6 +72,7 @@ bool FNiagaraDistributionPropertyEditorUtilities::TryUpdateClipboardPortableValu
 				InTargetClipboardPortableValue = FNiagaraClipboardPortableValue::CreateFromStructValue(*CurveCollectionStruct, (uint8*)&CurveCollectionValue);
 				return true;
 			}
+			//-TODO: Support for Array & Range
 		}
 	}
 	return false;
@@ -144,16 +145,26 @@ bool FNiagaraDistributionPropertyEditorUtilities::TryUpdatePropertyFromClipboard
 				}
 			}
 
-			if (ParsedDistribution.IsSet() == false && Distribution->AllowCurves())
+			if (ParsedDistribution.IsSet() == false)
 			{
 				UScriptStruct* CurveCollectionStruct = FNiagaraClipboardCurveCollection::StaticStruct();
 				FNiagaraClipboardCurveCollection CurveCollectionValue;
 				if (InSourceClipboardPortableValue.TryUpdateStructValue(*CurveCollectionStruct, (uint8*)&CurveCollectionValue))
 				{
-					if (CurveCollectionValue.Curves.Num() == 1 || CurveCollectionValue.Curves.Num() == Distribution->GetBaseNumberOfChannels())
+					if (CurveCollectionValue.Curves.Num() == 1 && Distribution->AllowDistributionMode(ENiagaraDistributionMode::UniformCurve, InPropertyHandle.GetProperty()))
 					{
 						ParsedDistribution = FNiagaraDistributionBase();
-						ParsedDistribution->Mode = CurveCollectionValue.Curves.Num() == 1 ? ENiagaraDistributionMode::UniformCurve : ENiagaraDistributionMode::NonUniformCurve;
+						ParsedDistribution->Mode = ENiagaraDistributionMode::UniformCurve;
+						ParsedDistribution->ChannelCurves = CurveCollectionValue.Curves;
+					}
+					else if (CurveCollectionValue.Curves.Num() == Distribution->GetBaseNumberOfChannels() && Distribution->AllowDistributionMode(ENiagaraDistributionMode::NonUniformCurve, InPropertyHandle.GetProperty()))
+					{
+						ParsedDistribution = FNiagaraDistributionBase();
+						ParsedDistribution->Mode = ENiagaraDistributionMode::NonUniformCurve;
+						if (Distribution->DisplayAsColor() && Distribution->AllowDistributionMode(ENiagaraDistributionMode::ColorGradient, InPropertyHandle.GetProperty()))
+						{
+							ParsedDistribution->Mode = ENiagaraDistributionMode::ColorGradient;
+						}
 						ParsedDistribution->ChannelCurves = CurveCollectionValue.Curves;
 					}
 				}

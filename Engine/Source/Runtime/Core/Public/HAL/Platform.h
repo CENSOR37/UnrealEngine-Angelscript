@@ -92,6 +92,13 @@
 	#endif
 #endif
 
+// Whether the platform is Arm64ec. Normal Windows Arm64 can be detected with PLATFORM_CPU_ARM_FAMILY && PLATFORM_WINDOWS
+#if defined(_M_ARM64EC)
+	#define PLATFORM_WINDOWS_ARM64EC PLATFORM_WINDOWS
+#else
+	#define PLATFORM_WINDOWS_ARM64EC 0
+#endif
+
 #if PLATFORM_APPLE
 	#include <stddef.h> // needed for size_t
 #endif
@@ -99,7 +106,7 @@
 #include "GenericPlatform/GenericPlatform.h"
 
 //------------------------------------------------------------------
-// Setup macros for static code analysis
+// Setup macros for compiler detection
 //------------------------------------------------------------------
 #ifndef PLATFORM_COMPILER_CLANG
 #if defined(__clang__)
@@ -109,6 +116,17 @@
 #endif // defined(__clang__)
 #endif
 
+#ifndef PLATFORM_COMPILER_MSVC
+#if defined(_MSC_VER) && !PLATFORM_COMPILER_CLANG
+#define PLATFORM_COMPILER_MSVC			1
+#else
+#define PLATFORM_COMPILER_MSVC			0
+#endif // defined(_MSC_VER) ...
+#endif
+
+//------------------------------------------------------------------
+// Setup macros for static code analysis
+//------------------------------------------------------------------
 #if PLATFORM_COMPILER_CLANG
 	#include "Clang/ClangPlatformCodeAnalysis.h"
 #elif PLATFORM_MICROSOFT
@@ -131,7 +149,7 @@
 // Include main platform setup header (XXX/XXXPlatform.h)
 //---------------------------------------------------------
 
-#include COMPILED_PLATFORM_HEADER(Platform.h) // IWYU pragma: export
+#include COMPILED_PLATFORM_HEADER(Platform.h)
 
 //------------------------------------------------------------------
 // Finalize define setup
@@ -254,17 +272,23 @@
 #ifndef PLATFORM_COMPILER_HAS_TCHAR_WMAIN
 	#define PLATFORM_COMPILER_HAS_TCHAR_WMAIN 0
 #endif
-#define PLATFORM_COMPILER_HAS_DECLTYPE_AUTO 1 UE_DEPRECATED_MACRO(5.4, "PLATFORM_COMPILER_HAS_DECLTYPE_AUTO has been deprecated and should be replaced with 1.")
-#define PLATFORM_COMPILER_HAS_FOLD_EXPRESSIONS 1 UE_DEPRECATED_MACRO(5.4, "PLATFORM_COMPILER_HAS_FOLD_EXPRESSIONS has been deprecated and should be replaced with 1.")
 #ifndef PLATFORM_COMPILER_HAS_GENERATED_COMPARISON_OPERATORS
 	#define PLATFORM_COMPILER_HAS_GENERATED_COMPARISON_OPERATORS (__cplusplus >= 202002L)
 #endif
 // Feature test macro for constexpr __builtin_FILE() and __builtin_LINE()
-#ifndef PLATFORM_COMPILER_SUPPORTS_CONSTEXPR_BUILTIN_FILE_AND_LINE
-	#define PLATFORM_COMPILER_SUPPORTS_CONSTEXPR_BUILTIN_FILE_AND_LINE 1
-#endif
+#define PLATFORM_COMPILER_SUPPORTS_CONSTEXPR_BUILTIN_FILE_AND_LINE 1 UE_DEPRECATED_MACRO(5.7, "PLATFORM_COMPILER_SUPPORTS_CONSTEXPR_BUILTIN_FILE_AND_LINE has been deprecated and should be replaced with 1.")
 #ifndef PLATFORM_COMPILER_SUPPORTS_BUILTIN_BITCAST
 	#error PLATFORM_COMPILER_SUPPORTS_BUILTIN_BITCAST should have been defined by now
+#endif
+#ifndef PLATFORM_COMPILER_SUPPORTS_CONSTRAINED_DESTRUCTORS
+	// Disable support for constrained destructors on MSVC until this internal compile error gets fixed:
+	//
+	// https://developercommunity.visualstudio.com/t/Internal-compile-error-when-returning-a/10650542
+	#if defined(__cpp_concepts) && __cpp_concepts >= 202002L && (defined(__clang__) || defined(__GNUC__) || !defined(_MSC_VER) || _MSC_VER >= 1942)
+		#define PLATFORM_COMPILER_SUPPORTS_CONSTRAINED_DESTRUCTORS 1
+	#else
+		#define PLATFORM_COMPILER_SUPPORTS_CONSTRAINED_DESTRUCTORS 0
+	#endif
 #endif
 #ifndef PLATFORM_TCHAR_IS_4_BYTES
 	#define PLATFORM_TCHAR_IS_4_BYTES			0
@@ -530,6 +554,10 @@
 	#define PLATFORM_SUPPORTS_VORBIS_CODEC						1
 #endif
 
+#ifndef PLATFORM_SUPPORTS_VORBIS_ENCODE
+	#define PLATFORM_SUPPORTS_VORBIS_ENCODE						PLATFORM_SUPPORTS_VORBIS_CODEC
+#endif
+
 #ifndef PLATFORM_USE_MINIMAL_HANG_DETECTION
 	#define PLATFORM_USE_MINIMAL_HANG_DETECTION					0
 #endif
@@ -556,10 +584,6 @@
 
 #ifndef PLATFORM_USE_SHOWFLAGS_ALWAYS_BITFIELD
 	#define	PLATFORM_USE_SHOWFLAGS_ALWAYS_BITFIELD				1
-#endif
-
-#ifndef PLATFORM_SUPPORTS_LANDSCAPE_VISUAL_MESH_LOD_STREAMING
-	#define PLATFORM_SUPPORTS_LANDSCAPE_VISUAL_MESH_LOD_STREAMING 0 UE_DEPRECATED_MACRO(5.1, "PLATFORM_SUPPORTS_LANDSCAPE_VISUAL_MESH_LOD_STREAMING has been deprecated and should be replaced with 0.")
 #endif
 
 #ifndef PLATFORM_USE_GENERIC_LAUNCH_IMPLEMENTATION
@@ -638,6 +662,9 @@
 	#define PLATFORM_FORCE_UE_LOCK_USAGE 0
 #endif
 
+#ifndef PLATFORM_BREAK_IS_EXPRESSION
+	#define PLATFORM_BREAK_IS_EXPRESSION 0
+#endif
 
 // deprecated, do not use
 #define PLATFORM_HAS_THREADSAFE_RHIGetRenderQueryResult	#
@@ -678,24 +705,46 @@
 #ifndef RESTRICT
 	#define RESTRICT __restrict						/* no alias hint */
 #endif
+#ifndef CALLSITE_FORCEINLINE
+	#define CALLSITE_FORCEINLINE 					/* Force code to be inline at the callsite */
+#endif
+#ifndef UE_DEFINE_FORCEINLINE_HINT_TO_INLINE
+	#define UE_DEFINE_FORCEINLINE_HINT_TO_INLINE 0
+#endif
 
-/* Use before a function declaration to warn that callers should not ignore the return value */
-#ifdef __has_cpp_attribute
-	#if __has_cpp_attribute(nodiscard)
-		// Define this in when all UE_NODISCARD usage has been replaced and we are ready to deprecate
-		#ifdef _MSC_VER
-			#define UE_NODISCARD [[nodiscard]]
-			#ifndef __clang__
-				#pragma deprecated("UE_NODISCARD")
-			#endif
-		#else
-			#define UE_NODISCARD [[nodiscard]] UE_DEPRECATED_MACRO(5.4, "UE_NODISCARD has been deprecated and should be replaced with [[nodiscard]].")
-		#endif
-	#else
-		#error "Compiler is expected to support [[nodiscard]]"
-	#endif
+// A configurable alternative to FORCEINLINE than can be configured per target.
+// The main use of this is for core functionality that is performance sensitive but has a large code size cost.
+// This allows keeping code force inlined by default to improve performance in cases where it wouldn't normally be inlined,
+// but also allow disabling it for targets where the compiler can make more informed decisions such as when using PGO.
+// This ultimately should result in a better size/speed trade off in those cases.
+#if UE_DEFINE_FORCEINLINE_HINT_TO_INLINE
+	#define UE_FORCEINLINE_HINT inline
 #else
-	#error "Compiler is expected to support [[nodiscard]]"
+	#define UE_FORCEINLINE_HINT FORCEINLINE
+#endif
+
+// UE_REWRITE should be placed on functions which rewrite a function call as another expression. Like a macro,
+// but without using the preprocessor.
+//
+// Its intent is different from FORCEINLINE, which can be used for optimization reasons. UE_REWRITE should be applied
+// to functions which need to exist for API reasons, but where we don't want any interactions with the user experience,
+// like being forced to step through them in the debugger, or having symbols generated for them.
+//
+// Having a dedicated macro for this specific use case, separate from FORCEINLINE, makes it easier to reason about
+// and spot when it's being misapplied. As a rule of thumb, a rewrite function should consist of a single return statement
+// with at most one call to a non-rewrite function.
+//
+// Examples:
+// - Forwarding calls.
+// - Trivial getters.
+// - Iterators.
+// - Related overloads implemented in terms of each other, like const/non-const, lvalue/rvalue, operator==/operator!=.
+// - Lvalue/rvalue overloads where one is implemented in terms of the other.
+// - Cast functions like MoveTemp, Forward or ImplicitConv.
+// - operator-> on smart pointers.
+// - View constructors.
+#ifndef UE_REWRITE
+	#define UE_REWRITE UE_NODEBUG FORCEINLINE
 #endif
 
 // Use before a constructor declaration to warn when an unnamed temporary object is ignored, e.g. FScopeLock(CS); instead of FScopeLock Lock(CS);
@@ -710,24 +759,6 @@
 
 #ifndef UE_NODISCARD_CTOR
 	#define UE_NODISCARD_CTOR
-#endif
-
-/* Use before a function declaration to indicate that the function never returns */
-#ifdef __has_cpp_attribute
-	#if __has_cpp_attribute(noreturn)
-		#ifdef _MSC_VER
-			#define UE_NORETURN [[noreturn]]
-			#ifndef __clang__
-				#pragma deprecated("UE_NORETURN")
-			#endif
-		#else
-			#define UE_NORETURN [[noreturn]] UE_DEPRECATED_MACRO(5.4, "UE_NORETURN has been deprecated and should be replaced with [[noreturn]].")
-		#endif
-	#else
-		#error "Compiler is expected to support [[noreturn]]"
-	#endif
-#else
-	#error "Compiler is expected to support [[noreturn]]"
 #endif
 
 /* Use in front of initialized global variable to have link once-semantics
@@ -746,9 +777,21 @@
 	#define UE_CONSTEVAL constexpr
 #endif
 
+/* Macro wrapper for the consteval if statement which isn't yet present on all compilers.
+   Can be used in place of std::is_constant_evaluated() which isn't yet available on all platforms. */
+#if defined(__cpp_if_consteval)
+	#define UE_IF_CONSTEVAL if consteval
+	#define UE_IF_NOT_CONSTEVAL if !consteval
+#else
+	#define UE_IF_CONSTEVAL if (__builtin_is_constant_evaluated())
+	#define UE_IF_NOT_CONSTEVAL if (!__builtin_is_constant_evaluated())
+#endif
+
 /* Use before a class data member declaration allow it to be overlapped with other non-static data members or base class subobjects of its class. */
 #if !defined(UE_NO_UNIQUE_ADDRESS) && defined(__has_cpp_attribute)
-	#if __has_cpp_attribute(no_unique_address)
+	#if __has_cpp_attribute(msvc::no_unique_address)
+		#define UE_NO_UNIQUE_ADDRESS [[msvc::no_unique_address]] 
+	#elif __has_cpp_attribute(no_unique_address)
 		#define UE_NO_UNIQUE_ADDRESS [[no_unique_address]]
 	#endif
 #endif
@@ -847,7 +890,6 @@
 #ifndef ABSTRACT
 	#define ABSTRACT
 #endif
-#define CONSTEXPR constexpr UE_DEPRECATED_MACRO(5.4, "CONSTEXPR has been deprecated and should be replaced with constexpr.")
 #ifndef IN
 	#define IN
 #endif
@@ -896,16 +938,24 @@
 	#define PLATFORM_CACHE_LINE_SIZE	64
 #endif
 
-// Compile-time warnings and errors. Use these as "#pragma COMPILER_WARNING("XYZ")". GCC does not expand macro parameters to _Pragma, so we can't wrap the #pragma part.
+// Compile-time warnings and errors. Use these as "#pragma COMPILE_WARNING("XYZ")". GCC does not expand macro parameters to _Pragma, so we can't wrap the #pragma part.
 #ifdef _MSC_VER
 	#define MSC_FORMAT_DIAGNOSTIC_HELPER_2(x) #x
 	#define MSC_FORMAT_DIAGNOSTIC_HELPER(x) MSC_FORMAT_DIAGNOSTIC_HELPER_2(x)
-	#define COMPILE_WARNING(x) __pragma(message(__FILE__ "(" MSC_FORMAT_DIAGNOSTIC_HELPER(__LINE__) "): warning: " x))
 	#define COMPILE_ERROR(x) __pragma(message(__FILE__ "(" MSC_FORMAT_DIAGNOSTIC_HELPER(__LINE__) "): error: " x))
+	#if UE_WARNINGS_AS_ERRORS
+		#define COMPILE_WARNING(x) COMPILE_ERROR(x)
+	#else
+		#define COMPILE_WARNING(x) __pragma(message(__FILE__ "(" MSC_FORMAT_DIAGNOSTIC_HELPER(__LINE__) "): warning: " x))
+	#endif
 #else
 	#define GCC_DIAGNOSTIC_HELPER(x) _Pragma(#x)
-	#define COMPILE_WARNING(x) GCC_DIAGNOSTIC_HELPER(GCC warning x)
 	#define COMPILE_ERROR(x) GCC_DIAGNOSTIC_HELPER(GCC error x)
+	#if UE_WARNINGS_AS_ERRORS
+		#define COMPILE_WARNING(x) COMPILE_ERROR(x)
+	#else
+		#define COMPILE_WARNING(x) GCC_DIAGNOSTIC_HELPER(GCC warning x)
+	#endif
 #endif
 
 // Tells the compiler to put the decorated function in a certain section (aka. segment) of the executable.
@@ -1201,7 +1251,7 @@ namespace TypeTests
 }
 
 // Platform specific compiler setup.
-#include COMPILED_PLATFORM_HEADER(PlatformCompilerSetup.h)// IWYU pragma: export
+#include COMPILED_PLATFORM_HEADER(PlatformCompilerSetup.h)
 
 
 #define UTF8TEXT_PASTE(x)  u8 ## x
@@ -1222,88 +1272,10 @@ namespace TypeTests
 	#define TEXT(x) TEXT_PASTE(x)
 #endif
 
-// UE_UTF8TEXT_IS_CONSTEXPR is only enabled because FormatStringSanTests.cpp needs to use UTF8TEXT in static_asserts.
-// It is not enabled in general because of a concern for compile times and PDB sizes.  This can be removed when we can guarantee C++20 and
-// when UTF8CHAR == char8_t and UTF8TEXT simply prepends u8 to the literal.
-#if WITH_LOW_LEVEL_TESTS && defined(__cpp_nontype_template_args)
-	#ifdef __clang__
-		// Clang supports the necessary language features to support this in C++20, but hasn't updated the version
-		// number of the feature test macro due to unrelated deficiencies, so we just assume we can enable it under C++20 in general:
-		//
-		// https://github.com/llvm/llvm-project/issues/54297#issuecomment-1408671519
-		#define UE_UTF8TEXT_IS_CONSTEXPR (__cplusplus >= 202002L)
-	#else
-		#define UE_UTF8TEXT_IS_CONSTEXPR (__cpp_nontype_template_args >= 201911L)
-	#endif
-#else
-	#define UE_UTF8TEXT_IS_CONSTEXPR 0
-#endif
+#define UE_UTF8TEXT_IS_CONSTEXPR 1 UE_DEPRECATED_MACRO(5.7, "UE_UTF8TEXT_IS_CONSTEXPR has been deprecated.")
 
 namespace UE::Core::Private
 {
-#if UE_UTF8TEXT_IS_CONSTEXPR
-	template <SIZE_T N = 1>
-	struct TUtf8StringLiteral
-	{
-#if defined(__cpp_char8_t)
-		using Utf8CharLiteralType = char8_t;
-#else
-		using Utf8CharLiteralType = char;
-#endif
-
-		constexpr TUtf8StringLiteral(const Utf8CharLiteralType(&InArray)[N])
-		{
-			for (SIZE_T Index = 0; Index != N; ++Index)
-			{
-				Array[Index] = (UTF8CHAR)InArray[Index];
-			}
-		}
-
-		constexpr TUtf8StringLiteral(unsigned long long Val)
-		{
-			Array[0] = (UTF8CHAR)Val;
-		}
-
-		UTF8CHAR Array[N];
-	};
-
-	template <typename ArgType, TUtf8StringLiteral Literal, typename ArraySelector = void>
-	struct TUtf8StringLiteralStatic
-	{
-		static constexpr auto StaticLiteral = Literal;
-		static constexpr const auto& Value = Literal.Array;
-	};
-	template <typename ArgType, TUtf8StringLiteral Literal>
-	struct TUtf8StringLiteralStatic<ArgType, Literal, std::enable_if_t<!std::is_array_v<std::remove_reference_t<ArgType>>>>
-	{
-		static constexpr auto StaticLiteral = Literal;
-		static constexpr auto Value = Literal.Array[0];
-	};
-
-	#define UTF8TEXT(x) (UE::Core::Private::TUtf8StringLiteralStatic<decltype(x), UTF8TEXT_PASTE(x)>::Value)
-#else
-	// Can't be constexpr because it involves casts
-	template <SIZE_T N>
-	FORCEINLINE auto ToUTF8Literal(const char(&Array)[N]) -> const UTF8CHAR(&)[N]
-	{
-		return (const UTF8CHAR(&)[N])Array;
-	}
-	FORCEINLINE constexpr UTF8CHAR ToUTF8Literal(unsigned long long Ch)
-	{
-		return (UTF8CHAR)Ch;
-	}
-#if defined(__cpp_char8_t)
-	// Can't be constexpr because it involves casts
-	template <SIZE_T N>
-	FORCEINLINE auto ToUTF8Literal(const char8_t (&Array)[N]) -> const UTF8CHAR(&)[N]
-	{
-		return (const UTF8CHAR (&)[N])Array;
-	}
-#endif
-
-	#define UTF8TEXT(x) (UE::Core::Private::ToUTF8Literal(UTF8TEXT_PASTE(x)))
-#endif
-
 	template <typename CharType>
 	void CharTextStaticAssert()
 	{
@@ -1311,6 +1283,7 @@ namespace UE::Core::Private
 	}
 }
 
+#define UTF8TEXT(x) UTF8TEXT_PASTE(x)
 #define UTF16TEXT(x) UTF16TEXT_PASTE(x)
 #define WIDETEXT(str) WIDETEXT_PASTE(str)
 

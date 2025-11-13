@@ -30,6 +30,8 @@
 #include "UObject/WeakObjectPtrTemplates.h"
 #include "K2Node_Self.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(EvaluateChooserNode)
+
 #define LOCTEXT_NAMESPACE "EvaluateChooserNode"
 
 /////////////////////////////////////////////////////
@@ -97,10 +99,7 @@ void UK2Node_EvaluateChooser::PreloadRequiredAssets()
 {
 	if (Chooser)
 	{
-		if (FLinkerLoad* ObjLinker = GetLinker())
-		{
-			ObjLinker->Preload(Chooser);
-		}
+		Chooser->ConditionalPreload();
 	}
     		
 	Super::PreloadRequiredAssets();
@@ -387,10 +386,7 @@ void UK2Node_EvaluateChooser2::PreloadRequiredAssets()
 {
 	if (Chooser)
 	{
-		if (FLinkerLoad* ObjLinker = GetLinker())
-		{
-			ObjLinker->Preload(Chooser);
-		}
+		Chooser->ConditionalPreload();
 	}
     		
 	Super::PreloadRequiredAssets();
@@ -502,7 +498,8 @@ void UK2Node_EvaluateChooser2::AllocateDefaultPins()
 			if (Chooser->OutputObjectType)
 			{
 				ResultType = Chooser->OutputObjectType;
-				bResultIsClass = Chooser->ResultType == EObjectChooserResultType::ClassResult;
+				// For class results, in Array mode, we can't easily do the CastToClass - we have to just return an Array of Objects
+				bResultIsClass = Chooser->ResultType == EObjectChooserResultType::ClassResult && (Mode != EEvaluateChooserMode::AllResults);
 			}
 
 			if (ResultPin)
@@ -824,9 +821,10 @@ void UK2Node_EvaluateChooser2::ExpandNode(class FKismetCompilerContext& Compiler
 				// this ensures that the function does the right kind of type validation
 				CallFunction->GetSchema()->TrySetDefaultValue(*ResultIsClassPin, Chooser->ResultType == EObjectChooserResultType::ClassResult ? TEXT("true") : TEXT("false"));
 
-				if (Chooser->ResultType == EObjectChooserResultType::ClassResult)
+				// For class results, in Array mode, we can't easily do the CastToClass - we have to just return an Array of Objects
+				if (Chooser->ResultType == EObjectChooserResultType::ClassResult && Mode != EEvaluateChooserMode::AllResults)
 				{
-					// if it's a class we need to add a CastToClass function to cast it from an Object pointer to a Class poointer
+					// if it's a class we need to add a CastToClass function to cast it from an Object pointer to a Class pointer
 					UK2Node_CallFunction* CastToClass = CompilerContext.SpawnIntermediateNode<UK2Node_CallFunction>(this, SourceGraph);
 					CompilerContext.MessageLog.NotifyIntermediateObjectCreation(CastToClass, this);
 

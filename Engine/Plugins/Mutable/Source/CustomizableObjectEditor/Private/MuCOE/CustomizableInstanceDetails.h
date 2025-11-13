@@ -26,6 +26,7 @@ namespace ETextCommit { enum Type : int; }
 struct FGeometry;
 struct FPointerEvent;
 struct FUpdateContext;
+struct FParameterInfo;
 
 class FCustomizableInstanceDetails : public IDetailCustomization
 {
@@ -75,6 +76,17 @@ private:
 	// Main parameter generation functions
 	// Returns true if parameters have been hidden due to runtime type
 	bool GenerateParametersView(IDetailCategoryBuilder& MainCategory);
+
+	/**
+	 * Sort the contents of a Parameters Info array taking in consideration that the array should get sorted first by UI Section and then by
+	 * parameter UI order or Param name.
+	 * @note The result will be an array where the sections are in sequential order following an alphabetical ordering (A-Z)
+	 * where each section contains its parameters in an incremental numerical order (ParamUIOrder int) or incremental lexical order (ParamName)
+	 * @param CustomizableObject The customizable object the parameters are linked to.
+	 * @param ParametersToSort The array of parameters we want to get sorted out.
+	 */
+	void SortParametersAndUISections(const UCustomizableObject& CustomizableObject, TArray<FParameterInfo>& ParametersToSort) const;
+	
 	void RecursivelyAddParamAndChildren(const UCustomizableObject& CustomizableObject, const int32 ParamIndexInObject, const FString ParentName, IDetailCategoryBuilder& DetailsCategory);
 	void FillChildrenMap(int32 ParamIndexInObject);
 
@@ -103,11 +115,15 @@ private:
 	void OnFloatParameterSpinBoxEnd(float Value, const FString ParamName, int32 RangeIndex);
 	void OnFloatParameterSliderEnd();
 	void OnFloatParameterCommited(float Value, ETextCommit::Type Type, const FString ParamName, int32 RangeIndex);	// Needed to have undo/redo
- 
+
 	// Texture FParameters Functions
-	TSharedRef<SWidget> GenerateTextureWidget(const UCustomizableObject& CustomizableObject, const FString& ParamName);
-	void GenerateTextureParameterOptions();
-	void OnTextureParameterComboBoxSelectionChanged(TSharedPtr<FString> Selection, ESelectInfo::Type SelectInfo, const FString ParamName);
+	void OnTextureParameterSelected(const FAssetData& AssetData, const FString ParamName);
+	
+	// Skeletal Mesh FParameters Functions
+	void OnSkeletalMeshParameterSelected(const FAssetData& AssetData, const FString ParamName);
+
+	// Material FParameters Functions
+	void OnMaterialParameterSelected(const FAssetData& AssetData, const FString ParamName);
 	
 	// Color FParameters Functions
 	TSharedRef<SWidget> GenerateColorWidget(const FString& ParamName);
@@ -171,12 +187,7 @@ private:
 
 	/** Array with all the possible states for the states combo box */
 	TArray< TSharedPtr<FString> > StateNames;
-
-	// These arrays store the textures available for texture parameters of the model.
-	// These come from the texture generators registered in the CustomizableObjectSystem
-	TArray<TSharedPtr<FString>> TextureParameterValueNames;
-	TArray<FName> TextureParameterValues;
-
+	
 	/** Weak pointer of the open editor */
 	TWeakPtr<ICustomizableObjectInstanceEditor> WeakEditor;
 
@@ -198,14 +209,17 @@ private:
 	/** True when a slider is being edited*/
 	bool bUpdatingSlider = false;
 
-	/** Array to store dynamic brushes. Neede because an image widget only stores a pointer to a Brush. */
+	/** Array to store dynamic brushes. Needed because an image widget only stores a pointer to a Brush. */
 	TArray< TSharedPtr<class FDeferredCleanupSlateBrush> > DynamicBrushes;
 
-	// Unique transaction pointer to allow transactions that start and finish in different funtion scopes.
+	// Unique transaction pointer to allow transactions that start and finish in different function scopes.
 	TUniquePtr<FScopedTransaction> Transaction;
 
 	//** Editor gameplay tags filter and filter type. Used to filter int parameter options. */
 	FGameplayTagContainer Filter;
-	EGameplayContainerMatchType FilterType;
+	EGameplayContainerMatchType FilterType = EGameplayContainerMatchType::Any;
+
+	/** Section name used for parameters that do have an empty string for its section name. */
+	const FString DefaultSectionName = FString(TEXT("Miscellaneous"));
 };
 

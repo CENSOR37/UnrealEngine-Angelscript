@@ -3,7 +3,11 @@
 #include "ExportClient/Messages/ExportResponse.h"
 #include "ExportClient/Definitions.h"
 
-#define CPS_CHECK_RESULT_RET_ERROR(Result) if (Result.IsError()) { return Result.ClaimError(); }
+#define CPS_CHECK_RESULT_RET_ERROR(Result) \
+if (Result.IsError())                      \
+{                                          \
+	return Result.ClaimError();            \
+}
 
 FExportResponse::FExportResponse(EStatus InStatus, uint64 InLength)
 	: Status(InStatus)
@@ -11,6 +15,7 @@ FExportResponse::FExportResponse(EStatus InStatus, uint64 InLength)
 {
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 TProtocolResult<FExportResponse> FExportResponse::Deserialize(ITcpSocketReader& InReader)
 {
 	FExportResponse Response;
@@ -71,6 +76,7 @@ TProtocolResult<void> FExportResponse::SerializeHash(const TStaticArray<uint8, 1
 
 	return InWriter.SendMessage(Data);
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 FExportResponse::EStatus FExportResponse::GetStatus() const
 {

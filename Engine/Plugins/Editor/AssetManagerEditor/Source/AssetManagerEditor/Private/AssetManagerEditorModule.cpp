@@ -69,6 +69,7 @@
 #include "ContentBrowserDataSubsystem.h"
 #include "TreeView/AssetTable.h"
 #include "TreeView/SAssetTableTreeView.h"
+#include "ISourceControlModule.h"
 
 #define LOCTEXT_NAMESPACE "AssetManagerEditor"
 
@@ -332,6 +333,7 @@ public:
 	virtual FCanOpenReferenceViewerUI& OnCanOpenReferenceViewerUI() override;
 	virtual void OpenReferenceViewerUI(const TArray<FAssetIdentifier> SelectedIdentifiers, const FReferenceViewerParams ReferenceViewerParams = FReferenceViewerParams()) override;
 	virtual void OpenReferenceViewerUI(const TArray<FName> SelectedPackages, const FReferenceViewerParams ReferenceViewerParams = FReferenceViewerParams()) override;
+	virtual bool GetReferenceViewerUISelectedNodesAssetData(TArray<FAssetData>& OutAssetDatas) override;
 	virtual void OpenSizeMapUI(TArray<FAssetIdentifier> SelectedIdentifiers) override;
 	virtual void OpenSizeMapUI(TArray<FName> SelectedPackages) override;	
 	virtual void OpenShaderCookStatistics(TArray<FName> SelectedIdentifiers) override;
@@ -348,6 +350,11 @@ public:
 	virtual bool FilterAssetIdentifiersForCurrentRegistrySource(TArray<FAssetIdentifier>& AssetIdentifiers, const FAssetManagerDependencyQuery& DependencyQuery = FAssetManagerDependencyQuery::None(), bool bForwardDependency = true) override;
 	virtual bool WriteCollection(FName CollectionName, ECollectionShareType::Type ShareType, const TArray<FName>& PackageNames, bool bShowFeedback) override;
 	virtual bool WriteCollection(ICollectionContainer& CollectionContainer, FName CollectionName, ECollectionShareType::Type ShareType, const TArray<FName>& PackageNames, bool bShowFeedback) override;
+	
+	virtual void AppendRegisteredCommandsToCommandList(TSharedRef<FUICommandList> ListToAppendTo) override;
+	virtual FRegisterAdditionalReferenceViewerCommands& OnRegisterAdditionalReferenceViewerCommands() override { return RegisteredCommands; }
+	virtual const TArray<TSharedPtr<FUICommandInfo>>& GetRegisteredAdditionalReferenceViewerCommands() override { return AdditionalCommandsInfoList; }
+	virtual TSharedRef<SWidget> CreateAssetSourceControlContextMenu(const TArray<FAssetData>& SelectedAssets) override;
 
 private:
 
@@ -426,6 +433,11 @@ private:
 
 	FCanOpenReferenceViewerUI CanOpenReferenceViewerUIDelegate;
 
+	/**Delegate for registering additional Commands */
+	FRegisterAdditionalReferenceViewerCommands RegisteredCommands;
+
+	TArray<TSharedPtr<FUICommandInfo>> AdditionalCommandsInfoList;
+
 	/**
 	 * When currently selected assets are changed for an already opened Reference Viewer Tab,
 	 * this function can be called to properly update Tab Hash and Label
@@ -475,6 +487,9 @@ void FAssetManagerEditorModule::StartupModule()
 	CookedSandbox = nullptr;
 	EditorCookedSandbox = nullptr;
 	CurrentRegistrySource = nullptr;
+
+	// Load the source control module to ensure that it outlives our use of it.
+	FModuleManager::Get().LoadModuleChecked<ISourceControlModule>(TEXT("SourceControl"));
 
 	// Load the tree map module so we can use it for size map
 	FModuleManager::Get().LoadModule(TEXT("TreeMap"));
@@ -961,6 +976,40 @@ void FAssetManagerEditorModule::OpenReferenceViewerUI(const TArray<FName> Select
 	}
 
 	OpenReferenceViewerUI(Identifiers, ReferenceViewerParams);
+}
+
+bool FAssetManagerEditorModule::GetReferenceViewerUISelectedNodesAssetData(TArray<FAssetData>& OutAssetDatas)
+{
+	bool ValidAssetDataFound = false;
+	for (auto TabPair : ReferenceViewerTabs)
+	{
+		if (TabPair.Value.IsValid())
+		{
+			const TSharedPtr<SDockTab> Tab = TabPair.Value.Pin();
+
+			// we only want to do this on the actual active tab
+			if (Tab->IsForeground())
+			{
+				TSharedPtr<SWidget> TabContent = Tab->GetContent();
+
+				if (TabContent->GetWidgetClass().GetWidgetType() != SReferenceViewer::StaticWidgetClass().GetWidgetType())
+				{
+					continue;
+				}
+
+				TSharedPtr<SReferenceViewer> ActiveReferenceViewer = StaticCastSharedPtr<SReferenceViewer>(TabContent);
+
+				TArray<FAssetData> SelectedAssets;
+				ActiveReferenceViewer->GetSelectedNodeAssetData(SelectedAssets);
+
+				// just in case we can have two valid tabs displayed at once, writing this in such a way that it should still work
+				OutAssetDatas.Append(SelectedAssets);
+				ValidAssetDataFound = true;
+			}
+		}
+	}
+
+	return ValidAssetDataFound;
 }
 
 void FAssetManagerEditorModule::OpenSizeMapUI(TArray<FName> SelectedPackages)
@@ -2857,6 +2906,46 @@ bool FAssetManagerEditorModule::WriteCollection(ICollectionContainer& Collection
 	}
 
 	return bSuccess;
+}
+
+void FAssetManagerEditorModule::AppendRegisteredCommandsToCommandList(TSharedRef<FUICommandList> ListToAppendTo)
+{
+	// we maintain a separate commands list so we can register these to the menu in the Reference Viewer Schema
+	RegisteredCommands.Broadcast(ListToAppendTo, AdditionalCommandsInfoList);
+}
+
+TSharedRef<SWidget> FAssetManagerEditorModule::CreateAssetSourceControlContextMenu(const TArray<FAssetData>& SelectedAssets)
+{
+	UToolMenus* ToolMenus = UToolMenus::Get();
+	//Find or add the tool menu extension for this case
+	UToolMenu* ContextMenu = ToolMenus->ExtendMenu("GenericContextMenu.AssetSourceControl");
+	
+	//Find or add the section. We need at least one section in the context menu. We do not need any label since there is only one section.
+	FToolMenuSection& Section = ContextMenu->FindOrAddSection("Section");
+
+	//If we did not already add a UContentBrowserAssetContextMenuContext context object we must create one and add it.
+	UContentBrowserAssetContextMenuContext* ContentBrowserAssetContextMenuContext = Section.Context.FindContext<UContentBrowserAssetContextMenuContext>();
+	if(!ContentBrowserAssetContextMenuContext)
+	{
+		//Create a content browser asset context menu context. This is required to use the built in source control context menu.
+		//The goal of this context is to pass the asset list on which we want to do source control operation.
+		ContentBrowserAssetContextMenuContext = NewObject<UContentBrowserAssetContextMenuContext>();
+		ContentBrowserAssetContextMenuContext->bCanBeModified = true;
+		//Add the context to the section
+		Section.Context.AddObject(ContentBrowserAssetContextMenuContext);
+	}
+
+	//Set the selected assets
+	if(ensure(ContentBrowserAssetContextMenuContext))
+	{
+		ContentBrowserAssetContextMenuContext->SelectedAssets = SelectedAssets;
+	}
+
+	//Build the generic source control context menu
+	AssetSourceControlContextMenu.MakeContextMenu(Section);
+
+	//Generate the widget use to show the menu
+	return ToolMenus->GenerateWidget(ContextMenu);
 }
 
 #undef LOCTEXT_NAMESPACE

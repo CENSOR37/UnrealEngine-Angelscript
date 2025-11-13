@@ -72,17 +72,23 @@ enum class EMeshVertexSculptBrushType : uint8
 	/** Smooth mesh vertices but only in direction of normal (Ctrl to invert) */
 	SmoothFill UMETA(DisplayName = "SmoothFill"),
 
-	/** Displace vertices along the average surface normal (Ctrl to invert) */
+	/** Displace vertices along the pre-stroke surface normal (Ctrl to invert) */
 	Offset UMETA(DisplayName = "Sculpt (Normal)"),
 
 	/** Displace vertices towards the camera viewpoint (Ctrl to invert) */
 	SculptView UMETA(DisplayName = "Sculpt (Viewpoint)"),
 
-	/** Displaces vertices along the average surface normal to a maximum height based on the brush size (Ctrl to invert) */
+	/** Displaces vertices along the pre-stroke surface normal to a maximum height based on the brush size (Ctrl to invert) */
 	SculptMax UMETA(DisplayName = "Sculpt Max"),
 
 	/** Displace vertices along their vertex normals */
 	Inflate UMETA(DisplayName = "Inflate"),
+
+	/** Displace vertices along their vertex normals, operating on pre-stroke mesh. */
+	InflateStroke UMETA(DisplayName = "Inflate (Stroke)"),
+
+	/** Displace vertices along their vertex normals to a maximum distance based on the brush size (Ctrl to invert) */
+	InflateMax UMETA(DisplayName = "Inflate Max"),
 
 	/** Scale Brush will inflate or pinch radially from the center of the brush */
 	ScaleKelvin UMETA(DisplayName = "Kelvin Scale"),
@@ -225,6 +231,8 @@ class UMeshVertexSculptTool : public UMeshSculptToolBase, public IInteractiveToo
 {
 	GENERATED_BODY()
 public:
+	UE_API bool DoesTargetHaveSculptLayers() const;
+
 	UE_API virtual void Setup() override;
 	UE_API virtual void Shutdown(EToolShutdownType ShutdownType) override;
 	UE_API virtual void Render(IToolsContextRenderAPI* RenderAPI) override;
@@ -320,9 +328,9 @@ protected:
 	virtual FDynamicMesh3* GetBaseMesh() override{ return &BaseMesh; }
 	virtual const FDynamicMesh3* GetBaseMesh() const override{ return &BaseMesh; }
 
-	UE_API virtual int32 FindHitSculptMeshTriangle(const FRay3d& LocalRay) override;
-	UE_API virtual int32 FindHitTargetMeshTriangle(const FRay3d& LocalRay) override;
-	UE_API bool IsHitTriangleBackFacing(int32 TriangleID, const FDynamicMesh3* QueryMesh);
+	UE_API virtual int32 FindHitSculptMeshTriangleConst(const FRay3d& LocalRay) const override;
+	UE_API virtual int32 FindHitTargetMeshTriangleConst(const FRay3d& LocalRay) const override;
+	UE_API bool IsHitTriangleBackFacing(int32 TriangleID, const FDynamicMesh3* QueryMesh) const;
 
 	UE_API virtual void UpdateHoverStamp(const FFrame3d& StampFrameWorld) override;
 
@@ -345,8 +353,8 @@ protected:
 
 	UE_DEPRECATED(5.6, "Vertex sculpt now uses an integer for a brush ID to allow custom brush registration")
 	UE_API void UpdateBrushType(EMeshVertexSculptBrushType BrushType);
-private:
-	UE_API void UpdateBrushType(int32 BrushID);
+
+	UE_API virtual void UpdateBrushType(int32 BrushID);
 protected:
 
 	TUniquePtr<UE::Geometry::FPolygroupSet> ActiveGroupSet;
@@ -355,18 +363,27 @@ protected:
 	int32 InitialStrokeTriangleID = -1;
 
 	TSet<int32> AccumulatedTriangleROI;
+	
 	bool bUndoUpdatePending = false;
 	TFuture<bool> UndoNormalsFuture;
 	TFuture<bool> UndoUpdateOctreeFuture;
 	TFuture<bool> UndoUpdateBaseMeshFuture;
+	TFuture<void> UndoUpdateFuture;
 	TArray<int> NormalsBuffer;
-	UE_API void WaitForPendingUndoRedo();
+
+	UE_DEPRECATED(5.7, "Vertex sculpt now uses a const version of WaitForPendingUndoRedo")
+	void WaitForPendingUndoRedo() {};
+	UE_API void WaitForPendingUndoRedoUpdate() const;
 
 	TArray<uint32> OctreeUpdateTempBuffer;
 	TArray<bool> OctreeUpdateTempFlagBuffer;
 	TFuture<void> StampUpdateOctreeFuture;
+	UE_DEPRECATED(5.7, "Check StampUpdateOctreeFuture directly instead")
 	bool bStampUpdatePending = false;
-	UE_API void WaitForPendingStampUpdate();
+
+	UE_DEPRECATED(5.7, "Vertex sculpt now uses a const version of WaitForPendingStampUpdate")
+	void WaitForPendingStampUpdate() {};
+	UE_API void WaitForPendingStampUpdateConst() const;
 
 	TArray<int> RangeQueryTriBuffer;
 	UE::Geometry::FUniqueIndexSet VertexROIBuilder;
@@ -420,6 +437,10 @@ protected:
 	TFunction<bool(int32, const FVector3d&, double MaxDist, FVector3d&, FVector3d&)> BaseMeshQueryFunc;
 
 	UE::Geometry::FDynamicMeshOctree3 Octree;
+	bool bOctreeUpdated = false;
+	TSharedPtr<UE::Geometry::FDynamicMeshOctree3::FTreeCutSet> CutTree;
+	UPROPERTY()
+	TObjectPtr<UPreviewGeometry> OctreeGeometry;
 
 	UE_API bool UpdateBrushPosition(const FRay& WorldRay);
 

@@ -73,8 +73,11 @@ struct FBaseRewindHistory
 	/** Record data into the history buffer at a given time */
 	FORCEINLINE virtual bool RecordData(const int32 RecordFrame, const void* HistoryData) { return true; }
 
+	/** Record data in order and allow growing the history */
+	FORCEINLINE virtual bool RecordDataGrowingOrdered(const void* HistoryData) { return true; }
+
 	/** Set if this history should only allow overriding of data if it has a higher value than current recorded data */
-	FORCEINLINE virtual void SetRecordDataIncremental(const bool bInIncremental) { }
+	FORCEINLINE virtual void SetRecordDataIncremental(const bool bInIncremental) {}
 
 	/** Copy all data from local history into into @param OutHistory
 	* @param bIncludeUnimportant = If to copy unimportant data entries
@@ -93,13 +96,24 @@ struct FBaseRewindHistory
 	* @param bIncludeImportant = If to copy important data entries */
 	virtual bool CopyData(Chaos::FBaseRewindHistory& OutHistory, const uint32 StartFrame, const uint32 EndFrame, bool bIncludeUnimportant = true, bool bIncludeImportant = false) { return false; }
 
+	/** Copy all data and record it ordered and growing */
+	virtual bool CopyAllDataGrowingOrdered(Chaos::FBaseRewindHistory& OutHistory) { return false; }
+
 	/** Create a polymorphic copy of only a range of frames, applying the frame offset to the copies
 	* @param StartFrame = Included
 	* @param EndFrame = Excluded */
 	virtual TUniquePtr<FBaseRewindHistory> CopyFramesWithOffset(const uint32 StartFrame, const uint32 EndFrame, const int32 FrameOffset) = 0;
 
-	/** Copy new data (received from the network) into this history, returns frame to resimulate from if @param CompareDataForRewind is set to true and compared data differ enough */
-	virtual int32 ReceiveNewData(FBaseRewindHistory& NewData, const int32 FrameOffset, const bool CompareDataForRewind = false, const bool bImportant = false) { return INDEX_NONE; }
+	/** Copy new data (received from the network) into this history
+	* Returns frame to resimulate from if @param CompareDataForRewind is set to true and compared data differ enough 
+	* @param TryInjectAtFrame puts the latest of the received data entries at the specified frame (if there isn't data for that frame yet), used to inject the latest data at the head of the buffer if it's empty */
+	virtual int32 ReceiveNewData(FBaseRewindHistory& NewData, const int32 FrameOffset, const bool CompareDataForRewind = false, const bool bImportant = false, int32 TryInjectAtFrame = INDEX_NONE) { return INDEX_NONE; }
+	
+	UE_DEPRECATED(5.7, "Deprecated, use the ReceiveNewData call with parameter InjectAtFrameIfEmpty, pass in nullptr to opt out of implementing a function.")
+	virtual int32 ReceiveNewData(FBaseRewindHistory& NewData, const int32 FrameOffset, const bool CompareDataForRewind = false, const bool bImportant = false) 
+	{
+		return ReceiveNewData(NewData, FrameOffset, CompareDataForRewind, bImportant, INDEX_NONE);
+	}
 
 	/** Serialize the data to or from a network archive */
 	UE_DEPRECATED(5.6, "Deprecated, use the NetSerialize call with parameter that takes a function DataSetupFunction, pass in nullptr to opt out of implementing a function.")
@@ -234,16 +248,18 @@ public :
 				DataType& ExtractedData = *static_cast<DataType*>(HistoryData);
 				ExtractedData = DataHistory[MinFrameIndex];
 
-				ExtractedData.InterpolateData(DataHistory[MinFrameIndex], DataHistory[MaxFrameIndex]);
-
 				const int32 DeltaFrame = FMath::Abs(ExtractFrame - DataHistory[MinFrameIndex].LocalFrame);
 
-				// Don't update LocalFrame here so that it can be used to check if this data was grabbed from the correct frame or not
-				ExtractedData.ServerFrame = DataHistory[MinFrameIndex].ServerFrame + DeltaFrame;
+				ExtractedData.LocalFrame = ExtractFrame;
+				ExtractedData.ServerFrame += DeltaFrame;
 				ExtractedData.bDataAltered = true; // This history entry is now altered and doesn't correspond to the source entry
 
+				PRAGMA_DISABLE_DEPRECATION_WARNINGS
+				ExtractedData.DoInterpolateData(DataHistory[MinFrameIndex], DataHistory[MaxFrameIndex]);
+				PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 #if DEBUG_NETWORK_PHYSICS
-				UE_LOG(LogChaos, Log, TEXT("		Interpolating data between frame %d and %d - > [%d]"), DataHistory[MinFrameIndex].LocalFrame, DataHistory[MaxFrameIndex].LocalFrame, static_cast<DataType*>(HistoryData)->ServerFrame);
+				UE_LOG(LogChaos, Log, TEXT("		Interpolating data between frame %d and %d - > [%d]"), DataHistory[MinFrameIndex].LocalFrame, DataHistory[MaxFrameIndex].LocalFrame, ExtractedData.LocalFrame);
 #endif
 				return true;
 			}
@@ -254,8 +270,8 @@ public :
 
 				const int32 DeltaFrame = FMath::Abs(ExtractFrame - DataHistory[MinFrameIndex].LocalFrame);
 
-				// Don't update LocalFrame here so that it can be used to check how many frames ahead of the last entry we are currently
-				ExtractedData.ServerFrame = DataHistory[MinFrameIndex].ServerFrame + DeltaFrame;
+				ExtractedData.LocalFrame = ExtractFrame;
+				ExtractedData.ServerFrame += DeltaFrame;
 				ExtractedData.bDataAltered = true; // This history entry is now altered and doesn't correspond to the source entry
 
 #if DEBUG_NETWORK_PHYSICS
@@ -328,15 +344,98 @@ public :
 		return true;
 	}
 
+	FORCEINLINE virtual bool RecordDataGrowingOrdered(const void* HistoryData) override
+	{
+		const DataType* HistoryDataCast = static_cast<const DataType*>(HistoryData);
+
+		int32 InsertAtIdx = 0;
+		int32 StoredFrame = 0;
+
+		if (NumFrames > 0)
+		{
+			for (int32 Idx = CurrentIndex; Idx >= 0; Idx--)
+			{
+				StoredFrame = DataHistory[Idx].LocalFrame;
+				if (StoredFrame == HistoryDataCast->LocalFrame)
+				{
+					// Data for frame already stored
+					return false;
+				}
+				else if (StoredFrame < HistoryDataCast->LocalFrame)
+				{
+					// Found index where earlier data is stored, insert newer data on the next index
+					InsertAtIdx = Idx + 1;
+					break;
+				}
+			}
+		}
+
+		DataHistory.Insert(*HistoryDataCast, InsertAtIdx);
+
+		NumFrames++;
+		CurrentIndex = NumFrames - 1;
+		LatestFrame = FMath::Max(LatestFrame, HistoryDataCast->LocalFrame);
+
+		return true;
+	}
+
 	FORCEINLINE virtual void SetRecordDataIncremental(const bool bInIncremental) override
 	{
 		bIncremental = bInIncremental;
+	}
+
+	virtual bool CopyAllDataGrowingOrdered(Chaos::FBaseRewindHistory& OutHistory) override
+	{
+		TDataRewindHistory& OutDataHistory = static_cast<TDataRewindHistory&>(OutHistory);
+		bool bHasCopiedData = false;
+
+		for (int32 CopyIndex = 0; CopyIndex < NumFrames; ++CopyIndex)
+		{
+			bHasCopiedData |= OutDataHistory.RecordDataGrowingOrdered(&DataHistory[CopyIndex]);
+		}
+		return bHasCopiedData;
 	}
 
 	/** Current data that is being loaded/recorded*/
 	DataType& GetCurrentData() { return DataHistory[CurrentIndex]; }
 
 	const DataType& GetCurrentData() const { return DataHistory[CurrentIndex]; }
+
+	/** Returns the earliest data entry and loads it as the current data of the history */
+	DataType& GetAndLoadEarliestData()
+	{
+		int32 EarliestFrame = INT_MAX;
+		for (int32 FrameIndex = 0; FrameIndex < NumFrames; ++FrameIndex)
+		{
+			DataType& Data = DataHistory[FrameIndex];
+			if (Data.LocalFrame > INDEX_NONE && Data.LocalFrame < EarliestFrame)
+			{
+				CurrentIndex = FrameIndex;
+				CurrentFrame = Data.LocalFrame;
+				EarliestFrame = CurrentFrame;
+			}
+		}
+
+		return GetCurrentData();
+	}
+
+	/** Returns the next incremental data entry after the CurrentIndex (and loads it as the current data of the history), if there isn't a data entry with a higher LocalFrame value, nullptr is returned */
+	DataType* GetAndLoadNextIncrementalData()
+	{
+		if (NumFrames > 0)
+		{
+			const int32 NextIndex = GetFrameIndex(CurrentIndex + 1);
+			if (DataHistory[NextIndex].LocalFrame > CurrentFrame)
+			{
+				CurrentIndex = NextIndex;
+				CurrentFrame = DataHistory[NextIndex].LocalFrame;
+
+				return &DataHistory[NextIndex];
+			}
+		}
+
+		return nullptr;
+	}
 
 	/** Get the number of valid data in the buffer index range */
 	FORCEINLINE uint32 NumValidData(const uint32 StartFrame, const uint32 EndFrame) const
@@ -354,6 +453,7 @@ public :
 	}
 
 	TArray<DataType>& GetDataHistory() { return DataHistory; }
+	const TArray<DataType>& GetDataHistoryConst() const { return DataHistory; }
 
 	/** Return the most up to date frame entry in history */
 	virtual const int32 GetLatestFrame() const override
@@ -391,7 +491,7 @@ public :
 	/** Resize the history */
 	FORCEINLINE void ResizeDataHistory(const int32 FrameCount, const EAllowShrinking AllowShrinking = EAllowShrinking::Default) override
 	{
-		if (FrameCount > 0 && NumFrames != FrameCount)
+		if (NumFrames != FrameCount)
 		{
 			NumFrames = FrameCount;
 			DataHistory.SetNum(NumFrames, AllowShrinking);
@@ -399,9 +499,21 @@ public :
 		}
 	}
 
+	/** Return circular index for given frame value */
 	FORCEINLINE const uint32 GetFrameIndex(const int32 Frame) const
 	{
-		return FMath::Abs(Frame % NumFrames);
+		if (NumFrames <= 0)
+		{
+			return 0u;
+		}
+
+		int32 Idx = Frame % NumFrames;
+		if (Idx < 0)
+		{
+			Idx = Idx + NumFrames;
+		}
+
+		return static_cast<uint32>(Idx);
 	}
 
 	FORCEINLINE virtual void ResetFast()
@@ -441,11 +553,11 @@ struct FFrameAndPhase
 	{
 		//The particle state before PushData, server state update, or any sim callbacks are processed 
 		//This is the results of the previous frame before any GT modifications are made in this frame
+		//This is what the server state should be compared against
+		//This is what we rewind to before a resim
 		PrePushData = 0,
 
 		//The particle state after PushData is applied, but before any server state is applied
-		//This is what the server state should be compared against
-		//This is what we rewind to before a resim
 		PostPushData,
 
 		//The particle state after sim callbacks are applied.
@@ -888,7 +1000,12 @@ struct FPerShapeDataStateBase
 
 	//helper functions for shape API
 	template <typename TParticle>
-	static const FCollisionFilterData& GetQueryData(const FPerShapeDataStateBase* State, const TParticle& Particle, int32 ShapeIdx) { return State && State->CollisionData.IsSet() ? State->CollisionData.Read().QueryData : Particle.ShapesArray()[ShapeIdx]->GetQueryData(); }
+	static const FCollisionFilterData& GetQueryData(const FPerShapeDataStateBase* State, const TParticle& Particle, int32 ShapeIdx)
+	{
+		PRAGMA_DISABLE_INTERNAL_WARNINGS
+		return State && State->CollisionData.IsSet() ? State->CollisionData.Read().GetQueryData() : Particle.ShapesArray()[ShapeIdx]->GetQueryData();
+		PRAGMA_ENABLE_INTERNAL_WARNINGS
+	}
 };
 
 class FPerShapeDataState
@@ -1175,13 +1292,16 @@ struct FGeometryParticleStateBase
 		PreCorrectionXR.SetR(Particle.GetR());
 	}
 
+	/** Setting bNoEntryIsHead = false in TParticlePropertyBuffer allows us to not cache the data each frame and it will only return entries for a specific frame when fetched 
+	* For example, we don't need to cache a kinematic target that is set to None, instead we only cache when it's not set to None and if we don't have an entry for a specific frame we can expect it to be a None kinematic target.
+	* Note that bNoEntryIsHead = true (which is default) will return the latest cached entry closest to the requested frame and phase without returning an earlier entry. */
 	TParticlePropertyBuffer<FParticlePositionRotation,EChaosProperty::XR> ParticlePositionRotation;
 	TParticlePropertyBuffer<FParticleNonFrequentData,EChaosProperty::NonFrequentData> NonFrequentData;
 	TParticlePropertyBuffer<FParticleVelocities,EChaosProperty::Velocities> Velocities;
 	TParticlePropertyBuffer<FParticleDynamics,EChaosProperty::Dynamics, /*bNoEntryIsHead=*/false> Dynamics;
 	TParticlePropertyBuffer<FParticleDynamicMisc,EChaosProperty::DynamicMisc> DynamicsMisc;
 	TParticlePropertyBuffer<FParticleMassProps,EChaosProperty::MassProps> MassProps;
-	TParticlePropertyBuffer<FKinematicTarget, EChaosProperty::KinematicTarget> KinematicTarget;
+	TParticlePropertyBuffer<FKinematicTarget, EChaosProperty::KinematicTarget, /*bNoEntryIsHead=*/false> KinematicTarget;
 
 	TParticlePropertyBuffer<FParticlePositionRotation, EChaosProperty::XR, /*bNoEntryIsHead=*/false> TargetPositions;
 	TParticlePropertyBuffer<FParticleVelocities, EChaosProperty::Velocities, /*bNoEntryIsHead=*/false> TargetVelocities;
@@ -1540,6 +1660,8 @@ public:
 		bRewindDataOptimization = InRewindDataOptimization;
 		LatestTargetFrame = 0;
 		Managers = TCircularBuffer<FFrameManagerInfo>(NumFrames + 1);
+
+		RegisterEvolutionCallbacks();
 	}
 
 	void Init(FPBDRigidsSolver* InSolver, int32 NumFrames, int32 InCurrentFrame)
@@ -1549,8 +1671,14 @@ public:
 		LatestFrame = InCurrentFrame;
 		LatestTargetFrame = 0;
 		Managers = TCircularBuffer<FFrameManagerInfo>(NumFrames + 1);
+
+		RegisterEvolutionCallbacks();
 	}
 
+private:
+	void RegisterEvolutionCallbacks();
+
+public: 
 	int32 Capacity() const { return Managers.Capacity(); }
 	int32 CurrentFrame() const { return CurFrame; }
 	int32 GetLatestFrame() const { return LatestFrame; }
@@ -1693,10 +1821,6 @@ public:
 	/** Call this to mark specific joint as dirty and cache its current data, expected to be called at the start of OnPreSimulate_Internal, it caches data in FFrameAndPhase::PostPushData */
 	void CHAOS_API MarkDirtyJointFromPT(FPBDJointConstraintHandle& Handle);
 
-	/** Caches data for all particles and joints marked dirty in RewindData 
-	* @param CurrentPhase Data gets cached under this phase for the current frame, be sure to call this from the corresponding phase during physics */
-	void CacheCurrentDirtyData(FFrameAndPhase::EParticleHistoryPhase CurrentPhase);
-
 	void CHAOS_API SpawnProxyIfNeeded(FSingleParticlePhysicsProxy& Proxy);
 
 	/** Add input history to the rewind data for future use while resimulating */
@@ -1814,6 +1938,27 @@ private:
 
 	void CHAOS_API AdvanceFrameImp(IResimCacheBase* ResimCache);
 
+	/** Called post-solve from the evolution with all particles that are dirty after solving physics. Note: Before PQ are applied to XR */
+	void ProcessDirtyPTParticles(const TParticleView<TPBDRigidParticles<FReal, 3>>& DirtyPTParticles);
+
+	/** Called during integration just before KinematicTargets are processed with all active kinematic particles */
+	void ProcessDirtyKinematicTargets(const TParticleView<TPBDRigidParticles<FReal, 3>>& ActiveKinematicParticles);
+
+	/** Called during integration just before KinematicTargets are processed */
+	void CacheKinematicTarget(TPBDRigidParticleHandle<FReal, 3>& Rigid);
+
+	/** Called to cache a particles current state into a specified phase of the current frame
+	* @param bDirty will mark the particle as dirty in the rewind history which will continue to cache it for FRewindData::Capacity() amount of frames */
+	void CacheDirtyParticleData(FGeometryParticleHandle* Geometry, const FFrameAndPhase::EParticleHistoryPhase& CurrentPhase, const bool& bDirty);
+
+	/** Called to cache a joints current state into a specified phase of the current frame
+	* @param bDirty will mark the joint as dirty in the rewind history which will continue to cache it for FRewindData::Capacity() amount of frames */
+	void CacheDirtyJointData(FPBDJointConstraintHandle* Joint, const FFrameAndPhase::EParticleHistoryPhase& CurrentPhase, const bool& bDirty);
+
+	/** Caches data for all particles and joints marked dirty in RewindData
+	* @param CurrentPhase Data gets cached under this phase for the current frame, be sure to call this from the corresponding phase during physics */
+	void CacheCurrentDirtyData(const FFrameAndPhase::EParticleHistoryPhase& CurrentPhase);
+
 	struct FFrameManagerInfo
 	{
 		TUniquePtr<IResimCacheBase> ExternalResimCache;
@@ -1871,6 +2016,7 @@ private:
 
 		TObj* GetObjectPtr() const { return ObjPtr; }
 
+		UE_DEPRECATED(5.7, "Deprecated, Use GetHistory() and MarkDirty() individually instead")
 		THistoryType& AddFrame(const int32 Frame)
 		{
 			LastDirtyFrame = Frame;
@@ -1882,7 +2028,7 @@ private:
 			History.ClearEntryAndFuture(FrameAndPhase);
 		}
 
-		const THistoryType& GetHistory() const	//For non-const access use AddFrame
+		const THistoryType& GetHistory() const
 		{
 			return History;
 		}
@@ -1890,6 +2036,11 @@ private:
 		THistoryType& GetHistory()
 		{
 			return History;
+		}
+
+		void MarkDirty(const int32 Frame)
+		{
+			LastDirtyFrame = Frame;
 		}
 	};
 

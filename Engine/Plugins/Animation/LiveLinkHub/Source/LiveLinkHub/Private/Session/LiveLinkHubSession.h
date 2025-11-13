@@ -2,12 +2,14 @@
 
 #pragma once
 
+#include "Algo/Find.h"
 #include "Async/Async.h"
 #include "Clients/LiveLinkHubProvider.h"
 #include "Clients/LiveLinkHubUEClientInfo.h"
 #include "Engine/SystemTimeTimecodeProvider.h"
 #include "Features/IModularFeatures.h"
 #include "Framework/Application/SlateApplication.h"
+#include "HAL/FileManager.h"
 #include "LiveLinkClient.h"
 #include "LiveLinkHubModule.h"
 #include "LiveLinkHubSessionData.h"
@@ -25,6 +27,28 @@
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnClientAddedToSession, FLiveLinkHubClientId);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnClientRemovedFromSession, FLiveLinkHubClientId);
+
+
+struct FLiveLinkHubSessionFile
+{
+	/** Session name. */
+	FString FileName;
+	/** Full file path to this config file. */
+	FString FilePath;
+	/** When the file was last modified. */
+	FDateTime LastModificationDate;
+	/** Whether this is an autosave. */
+	bool bWasAutosaved = false;
+
+	FLiveLinkHubSessionFile(const FString& InFile)
+		: FileName(FPaths::GetBaseFilename(InFile))
+		, FilePath(InFile)
+		, LastModificationDate(IFileManager::Get().GetTimeStamp(*InFile))
+	{
+		// At some point we could also show what subjects we had in the tooltip, or some notes about the session.
+		bWasAutosaved = FPaths::GetExtension(InFile) == TEXT("autosave");
+	}
+};
 
 /**
  * Holds the state of the hub for an active session, can be swapped out with a different session using the session manager.
@@ -44,7 +68,7 @@ public:
 	virtual void RemoveAllClients() = 0;
 
 	/** Returns whether a client is in this session. */
-	virtual bool IsClientInSession(const FLiveLinkHubClientId& Client) = 0;
+	virtual bool IsClientInSession(const FLiveLinkHubClientId& Client) const = 0;
 
 	/** Get the list of clients in this session (The list of clients that can receive data from the hub) */
 	virtual TArray<FLiveLinkHubClientId> GetSessionClients() const = 0;
@@ -54,6 +78,9 @@ public:
 
 	/** Set the topology mode for this instance. */
 	virtual void SetTopologyMode(ELiveLinkTopologyMode Mode) = 0;
+
+	/** Returns whether the session config allows sending data to this client, and optionally to a specific subject. */
+	virtual bool ShouldTransmitToClient(const FLiveLinkHubClientId& Client, FLiveLinkSubjectName Subject = FLiveLinkSubjectName{}) const = 0;
 };
 
 class FLiveLinkHubSession : public ILiveLinkHubSession, public TSharedFromThis<FLiveLinkHubSession>
@@ -140,12 +167,23 @@ public:
 			Clients = CachedSessionClients;
 		}
 
+		const bool bResetTimecode = GetDefault<ULiveLinkHubTimeAndSyncSettings>()->bUseLiveLinkHubAsTimecodeSource;
+		const bool bResetCustomTimeStep = GetDefault<ULiveLinkHubTimeAndSyncSettings>()->bUseLiveLinkHubAsCustomTimeStepSource;
+
 		if (LiveLinkProvider)
 		{
 			for (const FLiveLinkHubClientId& ClientId : Clients)
 			{
-				LiveLinkProvider->ResetTimecodeSettings(ClientId);
-				LiveLinkProvider->ResetCustomTimeStepSettings(ClientId);
+				if (bResetTimecode)
+				{
+					LiveLinkProvider->ResetTimecodeSettings(ClientId);
+				}
+
+				if (bResetCustomTimeStep)
+				{
+					LiveLinkProvider->ResetCustomTimeStepSettings(ClientId);
+				}
+
 				LiveLinkProvider->DisconnectClient(ClientId);
 			}
 		}
@@ -161,7 +199,7 @@ public:
 		}
 	}
 
-	virtual bool IsClientInSession(const FLiveLinkHubClientId& Client) override
+	virtual bool IsClientInSession(const FLiveLinkHubClientId& Client) const override
 	{
 		FReadScopeLock Locker(SessionDataLock);
 		return CachedSessionClients.Contains(Client);
@@ -184,8 +222,29 @@ public:
 
 		if (const TSharedPtr<FLiveLinkHubProvider> LiveLinkProvider = FLiveLinkHub::Get()->GetLiveLinkProvider())
 		{
-			LiveLinkProvider->PostUpdateTopologyMode(Mode);
+			LiveLinkProvider->ConnectToAllDiscoveredClients();
 		}
+	}
+
+	virtual bool ShouldTransmitToClient(const FLiveLinkHubClientId& Client, FLiveLinkSubjectName Subject = FLiveLinkSubjectName{}) const override
+	{
+		if (!IsClientInSession(Client))
+		{
+			return false;
+		}
+
+		{
+			FReadScopeLock Locker(SessionDataLock);
+			if (const FLiveLinkHubUEClientInfo* ClientInfo = Algo::FindBy(SessionData->Clients, Client , &FLiveLinkHubUEClientInfo::Id))
+			{
+				if (!ClientInfo->bEnabled || ((!Subject.IsNone() && ClientInfo->DisabledSubjects.Contains(Subject))))
+				{
+					return false;
+				}
+			}
+		}
+
+		return true;
 	}
 
 	void AddRestoredClient(FLiveLinkHubUEClientInfo& InOutRestoredClientInfo)

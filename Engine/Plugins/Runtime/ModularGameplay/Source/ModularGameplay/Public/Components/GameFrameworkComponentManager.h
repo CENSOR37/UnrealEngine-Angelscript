@@ -122,7 +122,7 @@ public:
 	* @param ComponentClass		The component class to add on the new instance
 	* @param AdditionFlags (optional)	Set of flags to considered at component creation
 	* 
-	* @return Returns a handle that will keep the request "alive" until it is destructed, at which point the request is removed. Will return null if there is already an active request with same Receiver & Component classes.
+	* @return Returns a handle that will keep the request "alive" until all handles for the request are destructed, at which point the request is removed.
 	*/
 	UE_API TSharedPtr<FComponentRequestHandle> AddComponentRequest(const TSoftClassPtr<AActor>& ReceiverClass, TSubclassOf<UActorComponent> ComponentClass, const EGameFrameworkAddComponentFlags AdditionFlags = EGameFrameworkAddComponentFlags::None);
 
@@ -200,7 +200,7 @@ private:
 			return Class == Other.Class;
 		}
 
-		friend FORCEINLINE uint32 GetTypeHash(const FComponentRequestInfo& Request)
+		friend inline uint32 GetTypeHash(const FComponentRequestInfo& Request)
 		{
 			return GetTypeHash(Request.Class);
 		}
@@ -262,7 +262,7 @@ private:
 			return Path == Other.Path;
 		}
 
-		friend FORCEINLINE uint32 GetTypeHash(const FComponentRequestReceiverClassPath& Request)
+		friend inline uint32 GetTypeHash(const FComponentRequestReceiverClassPath& Request)
 		{
 			uint32 ReturnHash = 0;
 			for (const FName& PathElement : Request.Path)
@@ -284,7 +284,7 @@ private:
 			return ReceiverClassPath == Other.ReceiverClassPath && ComponentClass == Other.ComponentClass;
 		}
 
-		friend FORCEINLINE uint32 GetTypeHash(const FComponentRequest& Request)
+		friend inline uint32 GetTypeHash(const FComponentRequest& Request)
 		{
 			return GetTypeHash(Request.ReceiverClassPath) ^ GetTypeHash(Request.ComponentClass);
 		}

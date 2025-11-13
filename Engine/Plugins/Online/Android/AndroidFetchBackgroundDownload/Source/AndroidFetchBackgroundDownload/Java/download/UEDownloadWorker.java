@@ -137,7 +137,7 @@ public class UEDownloadWorker extends UEWorker implements DownloadProgressListen
 		
 		if (null == mFetchManager)
 		{
-			mFetchManager = new FetchManager();	
+			mFetchManager = FetchManager.GetSharedManager();	
 		}
 		
 		//Make sure we have a CancelIntent we can use to cancel this job (passed into notifications, etc)
@@ -473,7 +473,7 @@ public class UEDownloadWorker extends UEWorker implements DownloadProgressListen
 			notification = CreateDownloadProgressNotification(context, Description, pendingNotificationIntent);
 		}
 
-		return new ForegroundInfo(Description.NotificationID,notification);
+		return new ForegroundInfo(Description.NotificationID, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
 	}
 
 	public Notification CreateNoInternetDownloadNotification(Context context,
@@ -810,11 +810,11 @@ public class UEDownloadWorker extends UEWorker implements DownloadProgressListen
 	}
 
 	@Override
-	public void OnDownloadMetrics(String RequestID, long TotalBytesDownloaded, long DownloadDuration)
+	public void OnDownloadMetrics(String RequestID, long TotalBytesDownloaded, long DownloadDuration, long DownloadStartTimeUTC, long DownloadEndTimeUTC)
 	{
 		try
 		{
-			nativeAndroidBackgroundDownloadOnMetrics(RequestID, TotalBytesDownloaded, DownloadDuration);
+			nativeAndroidBackgroundDownloadOnMetrics(RequestID, TotalBytesDownloaded, DownloadDuration, DownloadStartTimeUTC, DownloadEndTimeUTC);
 		}
 		catch (UnsatisfiedLinkError e)
 		{
@@ -957,7 +957,7 @@ public class UEDownloadWorker extends UEWorker implements DownloadProgressListen
 	native void nativeAndroidBackgroundDownloadOnWorkerStop(String WorkID);
 	native void nativeAndroidBackgroundDownloadOnProgress(String TaskID, long BytesWrittenSinceLastCall, long TotalBytesWritten);
 	native void nativeAndroidBackgroundDownloadOnComplete(String TaskID, String CompleteLocation, boolean bWasSuccess);
-	native void nativeAndroidBackgroundDownloadOnMetrics(String TaskID, long TotalBytesDownloaded, long DownloadDuration);
+	native void nativeAndroidBackgroundDownloadOnMetrics(String TaskID, long TotalBytesDownloaded, long DownloadDuration, long DownloadStartTimeUTC, long DownloadEndTimeUTC);
 	native void nativeAndroidBackgroundDownloadOnAllComplete(boolean bDidAllRequestsSucceed);
 	native void nativeAndroidBackgroundDownloadOnTick();
 	

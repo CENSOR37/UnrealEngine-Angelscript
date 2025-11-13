@@ -41,6 +41,8 @@ namespace Nanite
 
 		void Update();
 
+		void UpdateStreaming(FRDGBuilder& GraphBuilder, TConstArrayView<FViewInfo> Views, FSceneUniformBuffer& SceneUniformBuffer, FIntPoint RasterTextureSize);
+
 		// Dispatch compute shader to stream out mesh data for resources with update requests.
 		void ProcessUpdateRequests(FRDGBuilder& GraphBuilder, FSceneUniformBuffer &SceneUniformBuffer);
 
@@ -85,6 +87,8 @@ namespace Nanite
 			uint32 NumMaterials;
 			uint32 NumSegments;
 
+			bool bAssembly;
+
 			uint32 NumResidentClusters;
 			uint32 NumResidentClustersUpdate;
 
@@ -115,6 +119,7 @@ namespace Nanite
 
 		TSet<uint32> UpdateRequests;
 		TSet<uint32> VisibleGeometries;
+		TSet<const FPrimitiveSceneInfo*> VisiblePrimitives;
 
 		TSet<uint32> PendingRemoves;
 

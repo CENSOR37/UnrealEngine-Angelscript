@@ -26,10 +26,9 @@
 #include "EditorDirectories.h"
 #include "EngineAnalytics.h"
 #include "FbxMeshUtils.h"
-
-#if NANITE_ASSEMBLY_DATA
+#include "Framework/Docking/TabManager.h"
 #include "PropertyCustomizationHelpers.h"
-#endif
+#include "RenderUtils.h"
 
 class IDetailCategoryBuilder;
 class IDetailChildrenBuilder;
@@ -388,7 +387,7 @@ public:
 	{
 		const MeshType* MeshAsset = GetMesh();
 		check(MeshAsset);
-		return MeshAsset->NaniteSettings != NaniteSettings;
+		return MeshAsset->GetNaniteSettings() != NaniteSettings;
 	}
 
 	/** Apply current Nanite settings to the mesh. */
@@ -404,11 +403,9 @@ public:
 			SlowTask.MakeDialog();
 
 			MeshAsset->Modify();
-			MeshAsset->NaniteSettings = NaniteSettings;
+			MeshAsset->SetNaniteSettings(NaniteSettings);
 
-			FProperty* ChangedProperty = FindFProperty<FProperty>(TMeshType::StaticClass(), GET_MEMBER_NAME_CHECKED(TMeshType, NaniteSettings));
-			FPropertyChangedEvent Event(ChangedProperty);
-			MeshAsset->PostEditChangeProperty(Event);
+			MeshAsset->NotifyNaniteSettingsChanged();
 		}
 
 		RefreshTool();
@@ -500,6 +497,12 @@ protected:
 			}
 			NaniteSettings.TargetMinimumResidencyInKB = NewValueInt;
 		}
+	}
+
+	FReply OnOpenProjectSettings()
+	{
+		FGlobalTabmanager::Get()->TryInvokeTab(FName("ProjectSettings"));
+		return FReply::Handled();
 	}
 
 	float GetKeepPercentTriangles() const
@@ -784,9 +787,7 @@ public:
 
 		TAttribute<bool> NaniteEnabledAttr = TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateLambda([NaniteEnabledCheck]() -> bool { return NaniteEnabledCheck->IsChecked(); }));
 		TAttribute<bool> NaniteEnabledAndNoHiResDataAttr = TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateLambda([this, NaniteEnabledCheck]() -> bool {return NaniteEnabledCheck->IsChecked() && IsHiResDataEmpty(); }));
-
-		NANITE_ADD_DEFAULT_ROW( bPreserveArea )
-		.IsEnabled( NaniteEnabledAttr );
+		TAttribute<bool> NaniteEnabledWithVoxelsAttr = TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateLambda([this, NaniteEnabledCheck]() -> bool { return NaniteEnabledCheck->IsChecked() && NaniteSettings.ShapePreservation == ENaniteShapePreservation::Voxelize; }));
 
 		NANITE_ADD_DEFAULT_ROW( bExplicitTangents )
 		.IsEnabled( NaniteEnabledAttr );
@@ -1070,36 +1071,84 @@ public:
 		NANITE_ADD_DEFAULT_ROW( MaxEdgeLengthFactor )
 		.IsEnabled( NaniteEnabledAttr );
 
-	#if NANITE_VOXEL_DATA
-		// VOXELTODO
-		NANITE_ADD_DEFAULT_ROW( NumRays )
+		NANITE_ADD_DEFAULT_ROW( ShapePreservation )
 		.IsEnabled( NaniteEnabledAttr );
 
-		// VOXELTODO
-		NANITE_ADD_DEFAULT_ROW( VoxelLevel )
-		.IsEnabled( NaniteEnabledAttr );
+		if (NaniteVoxelsSupported())
+		{
+			// VOXELTODO
+			NANITE_ADD_DEFAULT_ROW( NumRays )
+			.IsEnabled( NaniteEnabledWithVoxelsAttr );
 
-		// VOXELTODO
-		NANITE_ADD_DEFAULT_ROW( RayBackUp )
-		.IsEnabled( NaniteEnabledAttr );
+			// VOXELTODO
+			NANITE_ADD_DEFAULT_ROW( VoxelLevel )
+			.IsEnabled( NaniteEnabledWithVoxelsAttr );
 
-		// VOXELTODO
-		NANITE_ADD_DEFAULT_ROW( bSeparable )
-		.IsEnabled( NaniteEnabledAttr );
+			// VOXELTODO
+			NANITE_ADD_DEFAULT_ROW( RayBackUp )
+			.IsEnabled( NaniteEnabledWithVoxelsAttr );
 
-		// VOXELTODO
-		NANITE_ADD_DEFAULT_ROW( bVoxelNDF )
-		.IsEnabled( NaniteEnabledAttr );
+			// VOXELTODO
+			NANITE_ADD_DEFAULT_ROW( bSeparable )
+			.IsEnabled( NaniteEnabledWithVoxelsAttr );
 
-		// VOXELTODO
-		NANITE_ADD_DEFAULT_ROW( bVoxelOpacity )
-		.IsEnabled( NaniteEnabledAttr );
-	#endif
+			// VOXELTODO
+			NANITE_ADD_DEFAULT_ROW( bVoxelNDF )
+			.IsEnabled( NaniteEnabledWithVoxelsAttr );
 
-	#if NANITE_ASSEMBLY_DATA
+			// VOXELTODO
+			NANITE_ADD_DEFAULT_ROW( bVoxelOpacity )
+			.IsEnabled( NaniteEnabledWithVoxelsAttr );
+		}
+		else
+		{
+			static const FText WarningText = LOCTEXT("VoxelsDisabledWarning", "WARNING!! Voxels are not enabled for the project and "
+				"therefore this mesh will not render as voxels. Enable Nanite Foliage in the project settings to enable support.");
+			NaniteSettingsCategory.AddCustomRow(LOCTEXT("WarningWithIcon", "Warning"))
+			.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateLambda(
+				[this, NaniteEnabledCheck]() -> EVisibility
+				{
+					return (NaniteEnabledCheck->IsChecked() && NaniteSettings.ShapePreservation == ENaniteShapePreservation::Voxelize) ? EVisibility::Visible : EVisibility::Hidden;
+				}
+			)))
+			.ValueContent()
+			.HAlign(HAlign_Fill)
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					SNew(STextBlock)
+					.AutoWrapText(true)
+					.Font(IDetailLayoutBuilder::GetDetailFont())
+					.ColorAndOpacity(FLinearColor::Yellow)
+					.ShadowColorAndOpacity(FLinearColor::Black)
+					.ShadowOffset(FVector2D(3.0f, 3.0f))
+					.Text(WarningText)
+					.ToolTipText(WarningText)
+				]
+				+ SVerticalBox::Slot()
+				[
+					SNew(SUniformWrapPanel)
+					+ SUniformWrapPanel::Slot()
+					[
+						SNew(SButton)
+						.HAlign(HAlign_Center)
+						.VAlign(VAlign_Center)
+						.OnClicked(this, &TSettingsType::OnOpenProjectSettings)
+						[
+							SNew(STextBlock)
+							.Text(LOCTEXT("OpenProjectSettings", "Open Project Settings..."))
+							.Font(DetailBuilder.GetDetailFont())
+						]
+					]
+				]
+			];
+		}
+
 		// Generate a list of meshes referenced in the assembly data, where applicable, and show the number of instances
 		// per part. NOTE: They cannot be edited currently without re-importing
-		if (NaniteSettings.NaniteAssemblyData.IsValid())
+		if (NaniteAssembliesSupported() && NaniteSettings.NaniteAssemblyData.IsValid())
 		{
 			auto CountNodes = [&Nodes = NaniteSettings.NaniteAssemblyData.Nodes](int32 PartIndex)
 			{
@@ -1115,7 +1164,7 @@ public:
 			};
 
 			static const FName PathToParts = TEXT("NaniteSettings.NaniteAssemblyData.Parts");
-			TSharedPtr<IPropertyHandle> PartsProperty = DetailBuilder.GetProperty(PathToParts);
+			TSharedPtr<IPropertyHandle> PartsProperty = DetailBuilder.GetProperty(PathToParts, TMeshType::StaticClass());
 			check(PartsProperty.IsValid());
 
 			const FText AssemblyRefsGroupName = LOCTEXT("NaniteAssemblyRefs", "Nanite Assembly References");
@@ -1135,6 +1184,7 @@ public:
 				.NameContent()
 				[
 					SNew(STextBlock)
+					.Font(IDetailLayoutBuilder::GetDetailFont())
 					.Text(LOCGEN_FORMAT_ORDERED(LOCTEXT("PartIndex_Instances_FmtN", "Part {0} (Instances: {1})"), PartIndex, CountNodes(PartIndex)))
 				]
 				.ValueContent()
@@ -1145,7 +1195,6 @@ public:
 				];
 			}
 		}
-	#endif
 
 		//Nanite import button
 		{

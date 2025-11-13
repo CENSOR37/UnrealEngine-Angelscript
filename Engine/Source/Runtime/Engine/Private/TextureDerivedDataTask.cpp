@@ -1657,6 +1657,17 @@ static void DDC1_FetchAndFillDerivedData(
 			{
 				UE_LOG(LogTexture, Display, TEXT("Texture %s is missing streaming mips when loading for an inline request. The texture will be rebuilt."), *TexturePathName);
 			}
+			else
+			{
+				// The mips we didn't inline could be under different keys. Until we migrate over to ddc cache records, we have to manually
+				// touch them otherwise they could get GC'd in the ddc after a while. We expect to fail this some times for mips that have
+				// already been GC'd, and we do NOT want to force a rebuild with them at this time as that will surface any latent 
+				// determinism
+				if (BuildSettingsPerLayerFetchOrBuild[0].LODBiasWithCinematicMips)
+				{
+					DerivedData->TouchStreamingMipDDCData(BuildSettingsPerLayerFetchOrBuild[0].LODBiasWithCinematicMips, TexturePathName);
+				}
+			}
 		}
 		else
 		{
@@ -2021,6 +2032,7 @@ void FTextureCacheDerivedDataWorker::DoWork()
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(FTextureCacheDerivedDataWorker::DoWork);
 	COOK_STAT(auto Timer = TextureCookStats::TaskUsageStats.TimeSyncWork());
+	COOK_STAT(Timer.AddHit(0));	//	Register as a DDC hit, but no bytes processed. Purely tracking processing overhead, not DDC transformation work
 
 	const bool bAllowAsyncBuild = EnumHasAnyFlags(CacheFlags, ETextureCacheFlags::AllowAsyncBuild);
 	const bool bAllowAsyncLoading = EnumHasAnyFlags(CacheFlags, ETextureCacheFlags::AllowAsyncLoading);

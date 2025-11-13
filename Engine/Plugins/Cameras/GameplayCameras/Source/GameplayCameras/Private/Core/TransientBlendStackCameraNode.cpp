@@ -132,7 +132,7 @@ FBlendStackEntryID FTransientBlendStackCameraNodeEvaluator::PushNewEntry(const F
 
 FBlendStackEntryID FTransientBlendStackCameraNodeEvaluator::PushMergedEntry(const FBlendStackCameraPushParams& PushParams, const UCameraRigTransition* Transition)
 {
-	const UBlendCameraNode* Blend = Transition ? Transition->Blend : nullptr;
+	const UBlendCameraNode* Blend = Transition ? Transition->Blend.Get() : nullptr;
 
 	FCameraRigEntry& TopEntry = Entries.Top();
 	FCameraNodeEvaluatorBuilder Builder(TopEntry.EvaluatorStorage);
@@ -141,6 +141,7 @@ FBlendStackEntryID FTransientBlendStackCameraNodeEvaluator::PushMergedEntry(cons
 	FCameraNodeEvaluatorInitializeParams InitParams;
 	InitParams.Evaluator = OwningEvaluator;
 	InitParams.EvaluationContext = TopEntry.EvaluationContext.Pin();
+	InitParams.Layer = Layer;
 
 	TopEntry.RootEvaluator->MergeCameraRig(BuildParams, InitParams, TopEntry.Result, PushParams.CameraRig, Blend);
 
@@ -212,7 +213,7 @@ void FTransientBlendStackCameraNodeEvaluator::OnRun(const FCameraNodeEvaluationP
 
 	// Validate our entries and resolve evaluation context weak pointers.
 	TArray<FResolvedEntry> ResolvedEntries;
-	ResolveEntries(ResolvedEntries);
+	ResolveEntries(Params, ResolvedEntries);
 
 	// Gather parameters to pre-blend, and evaluate blend nodes.
 	InternalPreBlendPrepare(ResolvedEntries, Params, OutResult);
@@ -244,7 +245,7 @@ void FTransientBlendStackCameraNodeEvaluator::InternalPreBlendPrepare(TArrayView
 		FCameraRigEntry& Entry(ResolvedEntry.Entry);
 		FCameraRigEntryExtraInfo& EntryExtraInfo(EntryExtraInfos[ResolvedEntry.EntryIndex]);
 
-		if (UNLIKELY(Entry.Flags.bIsFrozen))
+		if (UNLIKELY(Entry.Flags.bIsFrozen || !ResolvedEntry.Context.IsValid()))
 		{
 			continue;
 		}
@@ -252,6 +253,7 @@ void FTransientBlendStackCameraNodeEvaluator::InternalPreBlendPrepare(TArrayView
 		FCameraNodeEvaluationParams CurParams(Params);
 		CurParams.EvaluationContext = ResolvedEntry.Context;
 		CurParams.bIsFirstFrame = Entry.Flags.bIsFirstFrame;
+		CurParams.bIsActiveCameraRig = (ResolvedEntry.EntryIndex == Entries.Num() - 1);
 
 		FCameraNodeEvaluationResult& CurResult(Entry.Result);
 
@@ -324,33 +326,27 @@ void FTransientBlendStackCameraNodeEvaluator::InternalPreBlendExecute(TArrayView
 
 		FCameraNodeEvaluationResult& CurResult(Entry.Result);
 
-		if (!Entry.Flags.bIsFrozen)
+		// Running entries pre-blend the values that were put in the variable table in InternalPreBlendPrepare.
+		// Frozen entries still contribute by blending their last evaluated values.
+		FCameraNodeEvaluationParams CurParams(Params);
+		CurParams.EvaluationContext = ResolvedEntry.Context;
+		CurParams.bIsFirstFrame = Entry.Flags.bIsFirstFrame;
+
+		FCameraNodePreBlendParams PreBlendParams(CurParams, CurResult.CameraPose, CurResult.VariableTable);
+		PreBlendParams.VariableTableFilter = VariableTableFilter;
+
+		FCameraNodePreBlendResult PreBlendResult(PreBlendVariableTable);
+
+		FBlendCameraNodeEvaluator* EntryBlendEvaluator = Entry.RootEvaluator ? Entry.RootEvaluator->GetBlendEvaluator() : nullptr;
+		if (EntryBlendEvaluator)
 		{
-			FCameraNodeEvaluationParams CurParams(Params);
-			CurParams.EvaluationContext = ResolvedEntry.Context;
-			CurParams.bIsFirstFrame = Entry.Flags.bIsFirstFrame;
-
-			FCameraNodePreBlendParams PreBlendParams(CurParams, CurResult.CameraPose, CurResult.VariableTable);
-			PreBlendParams.VariableTableFilter = VariableTableFilter;
-
-			FCameraNodePreBlendResult PreBlendResult(PreBlendVariableTable);
-
-			FBlendCameraNodeEvaluator* EntryBlendEvaluator = Entry.RootEvaluator->GetBlendEvaluator();
-			if (EntryBlendEvaluator)
-			{
-				EntryBlendEvaluator->BlendParameters(PreBlendParams, PreBlendResult);
-				EntryExtraInfo.bIsPreBlendFull = (PreBlendResult.bIsBlendFinished && PreBlendResult.bIsBlendFull);
-			}
-			else
-			{
-				PreBlendVariableTable.Override(CurResult.VariableTable, PreBlendParams.VariableTableFilter);
-				EntryExtraInfo.bIsPreBlendFull = true;
-			}
+			EntryBlendEvaluator->BlendParameters(PreBlendParams, PreBlendResult);
+			EntryExtraInfo.bIsPreBlendFull = (PreBlendResult.bIsBlendFinished && PreBlendResult.bIsBlendFull);
 		}
 		else
 		{
-			// Frozen entries still contribute to the blend using their last evaluated values.
-			PreBlendVariableTable.Override(CurResult.VariableTable, VariableTableFilter);
+			PreBlendVariableTable.Override(CurResult.VariableTable, PreBlendParams.VariableTableFilter);
+			EntryExtraInfo.bIsPreBlendFull = true;
 		}
 	}
 
@@ -360,7 +356,7 @@ void FTransientBlendStackCameraNodeEvaluator::InternalPreBlendExecute(TArrayView
 	for (FResolvedEntry& ResolvedEntry : ResolvedEntries)
 	{
 		FCameraRigEntry& Entry(ResolvedEntry.Entry);
-		if (!Entry.Flags.bIsFrozen)
+		if (!Entry.Flags.bIsFrozen && ResolvedEntry.Context.IsValid())
 		{
 			FCameraNodeEvaluationResult& CurResult(Entry.Result);
 			CurResult.VariableTable.Override(PreBlendVariableTable, ECameraVariableTableFilter::KnownOnly);
@@ -375,7 +371,7 @@ void FTransientBlendStackCameraNodeEvaluator::InternalUpdate(TArrayView<FResolve
 		FCameraRigEntry& Entry(ResolvedEntry.Entry);
 		FCameraRigEntryExtraInfo& EntryExtraInfo(EntryExtraInfos[ResolvedEntry.EntryIndex]);
 
-		if (UNLIKELY(Entry.Flags.bIsFrozen))
+		if (UNLIKELY(Entry.Flags.bIsFrozen || !ResolvedEntry.Context.IsValid()))
 		{
 			continue;
 		}
@@ -385,6 +381,7 @@ void FTransientBlendStackCameraNodeEvaluator::InternalUpdate(TArrayView<FResolve
 		FCameraNodeEvaluationParams CurParams(Params);
 		CurParams.EvaluationContext = ResolvedEntry.Context;
 		CurParams.bIsFirstFrame = Entry.Flags.bIsFirstFrame;
+		CurParams.bIsActiveCameraRig = (ResolvedEntry.EntryIndex == Entries.Num() - 1);
 
 		// Start with the input given to us.
 		CurResult.Reset();
@@ -422,29 +419,20 @@ void FTransientBlendStackCameraNodeEvaluator::InternalPostBlendExecute(TArrayVie
 
 		FCameraNodeEvaluationResult& CurResult(Entry.Result);
 
-		if (!Entry.Flags.bIsFrozen)
+		FCameraNodeEvaluationParams CurParams(Params);
+		CurParams.EvaluationContext = ResolvedEntry.Context;
+		CurParams.bIsFirstFrame = Entry.Flags.bIsFirstFrame;
+		FCameraNodeBlendParams BlendParams(CurParams, CurResult);
+
+		FCameraNodeBlendResult BlendResult(OutResult);
+
+		FBlendCameraNodeEvaluator* EntryBlendEvaluator = Entry.RootEvaluator ? Entry.RootEvaluator->GetBlendEvaluator() : nullptr;
+		if (EntryBlendEvaluator)
 		{
-			FCameraNodeEvaluationParams CurParams(Params);
-			CurParams.EvaluationContext = ResolvedEntry.Context;
-			CurParams.bIsFirstFrame = Entry.Flags.bIsFirstFrame;
-			FCameraNodeBlendParams BlendParams(CurParams, CurResult);
+			EntryBlendEvaluator->BlendResults(BlendParams, BlendResult);
 
-			FCameraNodeBlendResult BlendResult(OutResult);
-
-			FBlendCameraNodeEvaluator* EntryBlendEvaluator = Entry.RootEvaluator->GetBlendEvaluator();
-			if (EntryBlendEvaluator)
+			if (BlendResult.bIsBlendFull && BlendResult.bIsBlendFinished)
 			{
-				EntryBlendEvaluator->BlendResults(BlendParams, BlendResult);
-
-				if (BlendResult.bIsBlendFull && BlendResult.bIsBlendFinished)
-				{
-					PopEntriesBelow = ResolvedEntry.EntryIndex;
-				}
-			}
-			else
-			{
-				OutResult.OverrideAll(CurResult);
-
 				PopEntriesBelow = ResolvedEntry.EntryIndex;
 			}
 		}
@@ -454,19 +442,14 @@ void FTransientBlendStackCameraNodeEvaluator::InternalPostBlendExecute(TArrayVie
 
 			PopEntriesBelow = ResolvedEntry.EntryIndex;
 		}
-		// else, merged entries only contribute to the pre-blend.
 	}
 
 	// Pop out camera rigs that have been blended out.
-	if (!Params.IsStatelessEvaluation())
+	if (!Params.IsStatelessEvaluation() && PopEntriesBelow != INDEX_NONE)
 	{
-		const UBlendStackCameraNode* BlendStackNode = GetCameraNodeAs<UBlendStackCameraNode>();
-		if (BlendStackNode->BlendStackType == ECameraBlendStackType::IsolatedTransient && PopEntriesBelow != INDEX_NONE)
-		{
-			PopEntries(PopEntriesBelow);
+		PopEntries(PopEntriesBelow);
 
-			EntryExtraInfos.RemoveAt(0, PopEntriesBelow);
-		}
+		EntryExtraInfos.RemoveAt(0, PopEntriesBelow);
 	}
 }
 
@@ -538,8 +521,8 @@ const UCameraRigTransition* FTransientBlendStackCameraNodeEvaluator::FindTransit
 				{
 					TransitionToUse = FCameraRigTransitionFinder::FindTransition(
 							FromCameraRig->ExitTransitions,
-							FromCameraRig, FromCameraAsset, bFromFrozen,
-							ToCameraRig, ToCameraAsset);
+							FromContext, FromCameraRig, FromCameraAsset, bFromFrozen,
+							ToContext, ToCameraRig, ToCameraAsset);
 					if (TransitionToUse)
 					{
 						return TransitionToUse;
@@ -556,8 +539,8 @@ const UCameraRigTransition* FTransientBlendStackCameraNodeEvaluator::FindTransit
 				{
 					TransitionToUse = FCameraRigTransitionFinder::FindTransition(
 							FromCameraAsset->GetExitTransitions(),
-							FromCameraRig, FromCameraAsset, bFromFrozen,
-							ToCameraRig, ToCameraAsset);
+							FromContext, FromCameraRig, FromCameraAsset, bFromFrozen,
+							ToContext, ToCameraRig, ToCameraAsset);
 					if (TransitionToUse)
 					{
 						return TransitionToUse;
@@ -576,8 +559,8 @@ const UCameraRigTransition* FTransientBlendStackCameraNodeEvaluator::FindTransit
 				{
 					TransitionToUse = FCameraRigTransitionFinder::FindTransition(
 							ToCameraRig->EnterTransitions,
-							FromCameraRig, FromCameraAsset, bFromFrozen,
-							ToCameraRig, ToCameraAsset);
+							FromContext, FromCameraRig, FromCameraAsset, bFromFrozen,
+							ToContext, ToCameraRig, ToCameraAsset);
 					if (TransitionToUse)
 					{
 						return TransitionToUse;
@@ -594,8 +577,8 @@ const UCameraRigTransition* FTransientBlendStackCameraNodeEvaluator::FindTransit
 				{
 					TransitionToUse = FCameraRigTransitionFinder::FindTransition(
 							ToCameraAsset->GetEnterTransitions(),
-							FromCameraRig, FromCameraAsset, bFromFrozen,
-							ToCameraRig, ToCameraAsset);
+							FromContext, FromCameraRig, FromCameraAsset, bFromFrozen,
+							ToContext, ToCameraRig, ToCameraAsset);
 					if (TransitionToUse)
 					{
 						return TransitionToUse;
@@ -608,6 +591,18 @@ const UCameraRigTransition* FTransientBlendStackCameraNodeEvaluator::FindTransit
 
 	return nullptr;
 }
+
+#if WITH_EDITOR
+
+void FTransientBlendStackCameraNodeEvaluator::OnEntryReinitialized(int32 EntryIndex)
+{
+	// Empty our pre-blend variable table in case it has variables that have been changed or are
+	// not valid anymore, such as the user changing the type of a camera rig parameter.
+	FCameraVariableTableAllocationInfo EmptyAllocationInfo;
+	PreBlendVariableTable.Initialize(EmptyAllocationInfo);
+}
+
+#endif
 
 }  // namespace UE::Cameras
 

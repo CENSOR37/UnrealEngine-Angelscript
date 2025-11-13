@@ -37,11 +37,6 @@
 #define LOCTEXT_NAMESPACE "Skeleton"
 #define ROOT_BONE_PARENT	INDEX_NONE
 
-// DEPRECATED - legacy support
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-TArray<uint16> USkeleton::DefaultCurveUIDList;
-FSmartNameMapping* USkeleton::AnimCurveMapping = nullptr;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 #if WITH_EDITOR
 const FName USkeleton::AnimNotifyTag = FName(TEXT("AnimNotifyList"));
@@ -53,6 +48,8 @@ const FString USkeleton::AnimSyncMarkerTagDelimiter = TEXT(";");
 const FName USkeleton::CurveNameTag = FName(TEXT("CurveNameList"));
 const FString USkeleton::CurveTagDelimiter = TEXT(";");
 
+const FName USkeleton::AttributeTag = FName(TEXT("AttributeList"));
+
 const FName USkeleton::CompatibleSkeletonsNameTag = FName(TEXT("CompatibleSkeletonList"));
 const FString USkeleton::CompatibleSkeletonsTagDelimiter = TEXT(";");
 #endif 
@@ -60,10 +57,6 @@ const FString USkeleton::CompatibleSkeletonsTagDelimiter = TEXT(";");
 #if WITH_EDITORONLY_DATA
 FAreAllSkeletonsCompatible USkeleton::AreAllSkeletonsCompatibleDelegate;
 #endif
-
-// Names of smartname containers for skeleton properties
-const FName USkeleton::AnimCurveMappingName = FName(TEXT("AnimationCurves"));
-const FName USkeleton::AnimTrackCurveMappingName = FName(TEXT("AnimationTrackCurves"));
 
 const FName FAnimSlotGroup::DefaultGroupName = FName(TEXT("DefaultGroup"));
 const FName FAnimSlotGroup::DefaultSlotName = FName(TEXT("DefaultSlot"));
@@ -280,29 +273,6 @@ void USkeleton::GetCompatibleAssets(UClass* AssetClass, const TCHAR* InTag, TArr
 
 #endif
 
-bool USkeleton::IsCompatible(const USkeleton* InSkeleton) const
-{
-#if WITH_EDITORONLY_DATA
-	return IsCompatibleForEditor(InSkeleton);
-#else
-	if (InSkeleton == nullptr)
-	{
-		return false;
-	}
-
-	return true;
-#endif
-}
-
-bool USkeleton::IsCompatibleSkeletonByAssetString(const FString& SkeletonAssetString) const
-{
-#if WITH_EDITORONLY_DATA
-	return IsCompatibleForEditor(SkeletonAssetString);
-#else
-	return false;
-#endif
-}
-
 void USkeleton::AddCompatibleSkeleton(const USkeleton* SourceSkeleton)
 {
 	CompatibleSkeletons.AddUnique(const_cast<USkeleton*>(SourceSkeleton));
@@ -321,15 +291,6 @@ void USkeleton::RemoveCompatibleSkeleton(const USkeleton* SourceSkeleton)
 void USkeleton::RemoveCompatibleSkeleton(const TSoftObjectPtr<USkeleton>& SourceSkeleton)
 {
 	CompatibleSkeletons.Remove(SourceSkeleton);
-}
-
-bool USkeleton::IsCompatibleSkeletonByAssetData(const FAssetData& AssetData, const TCHAR* InTag) const
-{
-#if WITH_EDITORONLY_DATA
-	return IsCompatibleForEditor(AssetData, InTag);
-#else
-	return false;
-#endif
 }
 
 USkeleton::USkeleton(const FObjectInitializer& ObjectInitializer)
@@ -404,6 +365,7 @@ void USkeleton::PostLoad()
 	{
 		// Move curve metadata over to asset user data
 		UAnimCurveMetaData* AnimCurveMetaData = GetOrCreateCurveMetaDataObject();
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		for(const TPair<FName, FSmartNameMapping>& NameMappingPair : SmartNames_DEPRECATED.NameMappings)
 		{
 			for(const TPair<FName, FCurveMetaData>& NameMetaDataPair : NameMappingPair.Value.CurveMetaDataMap)
@@ -411,6 +373,7 @@ void USkeleton::PostLoad()
 				AnimCurveMetaData->CurveMetaData.Add(NameMetaDataPair.Key, NameMetaDataPair.Value);
 			}
 		}
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 	else
 	{
@@ -757,13 +720,6 @@ void USkeleton::ClearCacheData()
 		UE::TWriteScopeLock Lock(SkinnedAssetLinkupCacheLock);
 		SkinnedAssetLinkupCache.Empty();
 	}
-
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	FScopeLock ScopeLock(&LinkupCacheLock);
-	LinkupCache.Empty();
-	SkelMesh2LinkupCache.Empty();
-	SkinnedAsset2LinkupCache.Empty();
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 const FSkeletonToMeshLinkup& USkeleton::FindOrAddMeshLinkupData(const USkinnedAsset* InSkinnedAsset)
@@ -801,80 +757,12 @@ const FSkeletonToMeshLinkup& USkeleton::AddMeshLinkupData(const USkinnedAsset* I
 	}
 }
 
-int32 USkeleton::GetMeshLinkupIndex(const USkinnedAsset* InSkinnedAsset)
-{
-	int32* IndexPtr = nullptr;
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		FScopeLock ScopeLock(&LinkupCacheLock);
-		IndexPtr = SkinnedAsset2LinkupCache.Find(MakeWeakObjectPtr(const_cast<USkinnedAsset*>(InSkinnedAsset)));
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-	int32 LinkupIndex = INDEX_NONE;
-
-	if ( IndexPtr == NULL )
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		LinkupIndex = BuildLinkup(InSkinnedAsset);
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-	else
-	{
-		LinkupIndex = *IndexPtr;
-	}
-
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		FScopeLock ScopeLock(&LinkupCacheLock);
-		// make sure it's not out of range
-		check(LinkupIndex < LinkupCache.Num());
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
-	return LinkupIndex;
-}
-
 void USkeleton::RemoveLinkup(const USkinnedAsset* InSkinnedAsset)
 {
 	{
 		UE::TWriteScopeLock Lock(SkinnedAssetLinkupCacheLock);
 		SkinnedAssetLinkupCache.Remove(InSkinnedAsset);
 	}
-
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	FScopeLock ScopeLock(&LinkupCacheLock);
-	if (const USkeletalMesh* const InSkelMesh = Cast<const USkeletalMesh>(InSkinnedAsset))
-	{
-		SkelMesh2LinkupCache.Remove(MakeWeakObjectPtr(const_cast<USkeletalMesh*>(InSkelMesh)));
-	}
-	SkinnedAsset2LinkupCache.Remove(MakeWeakObjectPtr(const_cast<USkinnedAsset*>(InSkinnedAsset)));
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-}
-
-int32 USkeleton::BuildLinkup(const USkinnedAsset* InSkinnedAsset)
-{
-	// @todoanim : need to refresh NULL SkeletalMeshes from Cache
-	// since now they're autoweak pointer, they will go away if not used
-	// so whenever map transition happens, this links will need to clear up
-	FSkeletonToMeshLinkup NewMeshLinkup;
-
-	BuildLinkupData(InSkinnedAsset, NewMeshLinkup);
-
-	int32 NewIndex = INDEX_NONE;
-	//LinkupCache lock scope
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		FScopeLock ScopeLock(&LinkupCacheLock);
-		NewIndex = LinkupCache.Add(NewMeshLinkup);
-		check(NewIndex != INDEX_NONE);
-			if (const USkeletalMesh* const InSkelMesh = Cast<const USkeletalMesh>(InSkinnedAsset))
-			{
-				SkelMesh2LinkupCache.Add(MakeWeakObjectPtr(const_cast<USkeletalMesh*>(InSkelMesh)), NewIndex);
-			}
-		SkinnedAsset2LinkupCache.Add(MakeWeakObjectPtr(const_cast<USkinnedAsset*>(InSkinnedAsset)), NewIndex);
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-	return NewIndex;
 }
 
 void USkeleton::BuildLinkupData(const USkinnedAsset* InSkinnedAsset, FSkeletonToMeshLinkup& NewMeshLinkup)
@@ -1833,6 +1721,42 @@ bool USkeleton::RemoveCurveMetaData(TArrayView<FName> CurveNames)
 	return false;
 }
 
+bool USkeleton::GetCurveMetaDataMaterial(FName CurveName) const
+{
+	if (const UAnimCurveMetaData* AnimCurveMetaData = const_cast<USkeleton*>(this)->GetAssetUserData<UAnimCurveMetaData>())
+	{
+		return AnimCurveMetaData->GetCurveMetaDataMaterial(CurveName);
+	}
+
+	return false;
+}
+
+bool USkeleton::GetCurveMetaDataMorphTarget(FName CurveName) const
+{
+	if (const UAnimCurveMetaData* AnimCurveMetaData = const_cast<USkeleton*>(this)->GetAssetUserData<UAnimCurveMetaData>())
+	{
+		return AnimCurveMetaData->GetCurveMetaDataMorphTarget(CurveName);
+	}
+
+	return false;
+}
+
+void USkeleton::SetCurveMetaDataMaterial(FName CurveName, bool bOverrideMaterial)
+{
+	if (UAnimCurveMetaData* AnimCurveMetaData = GetAssetUserData<UAnimCurveMetaData>())
+	{
+		AnimCurveMetaData->SetCurveMetaDataMaterial(CurveName, bOverrideMaterial);
+	}
+}
+
+void USkeleton::SetCurveMetaDataMorphTarget(FName CurveName, bool bOverrideMorphTarget)
+{
+	if (UAnimCurveMetaData* AnimCurveMetaData = GetAssetUserData<UAnimCurveMetaData>())
+	{
+		AnimCurveMetaData->SetCurveMetaDataMorphTarget(CurveName, bOverrideMorphTarget);
+	}
+}
+
 #endif // WITH_EDITOR
 
 uint16 USkeleton::GetAnimCurveUidVersion() const
@@ -1897,21 +1821,6 @@ int32 USkeleton::GetNumCurveMetaData() const
 		return AnimCurveMetaData->GetNumCurveMetaData();
 	}
 	return 0;
-}
-
-const FCurveMetaData* USkeleton::GetCurveMetaData(const SmartName::UID_Type CurveUID) const
-{
-	return nullptr;
-}
-
-FCurveMetaData* USkeleton::GetCurveMetaData(const FSmartName& CurveName)
-{
-	return GetCurveMetaData(CurveName.DisplayName);
-}
-
-const FCurveMetaData* USkeleton::GetCurveMetaData(const FSmartName& CurveName) const
-{
-	return GetCurveMetaData(CurveName.DisplayName);
 }
 
 void USkeleton::AccumulateCurveMetaData(FName CurveName, bool bMaterialSet, bool bMorphtargetSet)
@@ -2216,14 +2125,12 @@ void USkeleton::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 
 UBlendProfile* USkeleton::GetBlendProfile(const FName& InProfileName)
 {
-	TObjectPtr<UBlendProfile>* FoundProfile = BlendProfiles.FindByPredicate([InProfileName](const UBlendProfile* Profile)
+	for (const TObjectPtr<UBlendProfile>& Profile : BlendProfiles)
 	{
-		return Profile->GetName() == InProfileName.ToString();
-	});
-
-	if(FoundProfile)
-	{
-		return *FoundProfile;
+		if (Profile->GetFName() == InProfileName)
+		{
+			return Profile;
+		}
 	}
 	return nullptr;
 }

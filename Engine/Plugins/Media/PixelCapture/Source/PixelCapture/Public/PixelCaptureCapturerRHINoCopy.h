@@ -5,30 +5,35 @@
 #include "PixelCaptureCapturer.h"
 #include "RHI.h"
 
+#define UE_API PIXELCAPTURE_API
+
 /**
  * A basic capturer for receiving copy-safe RHI Texture frames. This pixel capturer will shortcut the need to copy texture is the input
  * and output frame sizes match
- * 
+ *
  * Input: FPixelCaptureInputFrameRHI
  * Output: FPixelCaptureOutputFrameRHI
  */
-class PIXELCAPTURE_API FPixelCaptureCapturerRHINoCopy : public FPixelCaptureCapturer, public TSharedFromThis<FPixelCaptureCapturerRHINoCopy>
+class FPixelCaptureCapturerRHINoCopy : public FPixelCaptureCapturer, public TSharedFromThis<FPixelCaptureCapturerRHINoCopy>
 {
 public:
 	/**
-	 * Creates a new Capturer capturing the input frame at the given scale.
-	 * @param InScale The scale of the resulting output capture.
+	 * Creates a new capturer that assigns the output frame to the input frame. NOTE: This means this capturer doesn't support resolution or format changes
 	 */
-	static TSharedPtr<FPixelCaptureCapturerRHINoCopy> Create(float InScale);
+	static UE_API TSharedPtr<FPixelCaptureCapturerRHINoCopy> Create(FPixelCaptureCapturerConfig Config = {});
+
+	UE_DEPRECATED(5.7, "Create taking a scale has been deprecated. Please use Create that takes an FPixelCaptureCapturerConfig instead")
+	static TSharedPtr<FPixelCaptureCapturerRHINoCopy> Create(float InScale) { return nullptr; }
+
 	virtual ~FPixelCaptureCapturerRHINoCopy() = default;
 
 protected:
-	virtual FString GetCapturerName() const override { return "RHI No Copy"; }
-	virtual IPixelCaptureOutputFrame* CreateOutputBuffer(int32 InputWidth, int32 InputHeight) override;
-	virtual void BeginProcess(const IPixelCaptureInputFrame& InputFrame, TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer) override;
+	virtual FString					  GetCapturerName() const override { return "RHI No Copy"; }
+	UE_API virtual IPixelCaptureOutputFrame* CreateOutputBuffer(int32 InputWidth, int32 InputHeight) override;
+	UE_API virtual void					  BeginProcess(const IPixelCaptureInputFrame& InputFrame, TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer) override;
 
 private:
-	float Scale = 1.0f;
-
-	FPixelCaptureCapturerRHINoCopy(float InScale);
+	UE_API FPixelCaptureCapturerRHINoCopy(FPixelCaptureCapturerConfig& Config);
 };
+
+#undef UE_API

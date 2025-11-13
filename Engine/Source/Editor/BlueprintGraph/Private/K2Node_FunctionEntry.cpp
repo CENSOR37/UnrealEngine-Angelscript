@@ -56,6 +56,8 @@
 #include "UObject/UnrealType.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(K2Node_FunctionEntry)
+
 #define LOCTEXT_NAMESPACE "K2Node_FunctionEntry"
 
 //////////////////////////////////////////////////////////////////////////
@@ -344,6 +346,17 @@ void UK2Node_FunctionEntry::Serialize(FArchive& Ar)
 			}
 		}
 	}
+}
+
+void UK2Node_FunctionEntry::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)
+{
+	UK2Node_FunctionEntry* This = CastChecked<UK2Node_FunctionEntry>(InThis);
+	TSharedPtr<FStructOnScope> FunctionVariableCache = This->FunctionVariableCache;
+	if(FunctionVariableCache.IsValid())
+	{
+		Collector.AddPropertyReferences(FunctionVariableCache->GetStruct(), FunctionVariableCache->GetStructMemory());
+	}
+	return UK2Node_FunctionTerminator::AddReferencedObjects(InThis, Collector);
 }
 
 FText UK2Node_FunctionEntry::GetNodeTitle(ENodeTitleType::Type TitleType) const
@@ -1131,10 +1144,7 @@ bool UK2Node_FunctionEntry::ShouldUseConstRefParams() const
 				if (UK2Node_FunctionResult* ResultNode = Cast<UK2Node_FunctionResult>(Node))
 				{
 					// This might be called from the super's Serialize() method for older assets, so make sure the result node's pins have been loaded.
-					if (ResultNode->HasAnyFlags(RF_NeedLoad))
-					{
-						GetLinker()->Preload(ResultNode);
-					}
+					ResultNode->ConditionalPreload();
 
 					return ResultNode->UserDefinedPins.Num() == 0;
 				}

@@ -167,8 +167,6 @@ static void ProcessReflection(ID3D12ShaderReflection* ShaderReflection, const ui
 	uint32 NumUAVs = 0;
 	uint32 NumSamplers = 0;
 
-	const bool bBindlessEnabled = (Input.Environment.CompilerFlags.Contains(CFLAG_BindlessResources) || Input.Environment.CompilerFlags.Contains(CFLAG_BindlessSamplers));
-	
 	bool bFoundGlobalOrRoot = false;
 	bool bFoundGlobal = false;
 	bool bFoundRoot = false;
@@ -527,7 +525,8 @@ struct FMetalShaderParameterParserPlatformConfiguration : public FShaderParamete
 
 	virtual FString GenerateBindlessAccess(EBindlessConversionType BindlessType, FStringView FullTypeString, FStringView ArrayNameOverride, FStringView IndexString) const final
 	{
-		// GetResourceFromHeap(Type, Index) ResourceDescriptorHeap[Index]
+		// GetSRVFromHeap(Type, Index) ResourceDescriptorHeap[Index]
+		// GetUAVFromHeap(Type, Index) ResourceDescriptorHeap[Index]
 		// GetSamplerFromHeap(Type, Index)  SamplerDescriptorHeap[Index]
 
 		const TCHAR* HeapString = BindlessType == EBindlessConversionType::Sampler ? TEXT("SamplerDescriptorHeap") : TEXT("ResourceDescriptorHeap");
@@ -582,7 +581,6 @@ void FMetalCompileShaderMSC::DoCompileMetalShader(
 	TMap<FString, TArray<FMetalResourceTableEntry>> IABs;
 
 	FString PreprocessedShader = InPreprocessedShader;
-	const bool bBindlessEnabled = (Input.Environment.CompilerFlags.Contains(CFLAG_BindlessResources) || Input.Environment.CompilerFlags.Contains(CFLAG_BindlessSamplers));
 	
 	uint32 NumCBVs = 0;
 	const char* ReflectionJSON = nullptr;
@@ -599,18 +597,12 @@ void FMetalCompileShaderMSC::DoCompileMetalShader(
 		CrossCompiler::FShaderConductorContext CompilerContext;
 
 		// Initialize compilation options for ShaderConductor
-		CrossCompiler::FShaderConductorOptions Options;
+		CrossCompiler::FShaderConductorOptions Options(Input.Environment.CompilerFlags);
 
 		Options.TargetEnvironment = CrossCompiler::FShaderConductorOptions::ETargetEnvironment::Vulkan_1_2;
 
-		// Enable HLSL 2021 if specified
-		if (Input.Environment.CompilerFlags.Contains(CFLAG_HLSL2021))
-		{
-			Options.HlslVersion = 2021;
-		}
-		
 		Options.bEnable16bitTypes = true;
-		
+
 		FMetalShaderParameterParserPlatformConfiguration PlatformConfiguration;
 		FShaderParameterParser ShaderParameterParser(PlatformConfiguration);
 		if (!ShaderParameterParser.ParseAndModify(Input, Output.Errors, PreprocessedShader))

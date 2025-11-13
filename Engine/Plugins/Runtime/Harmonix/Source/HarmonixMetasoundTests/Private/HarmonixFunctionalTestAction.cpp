@@ -1,6 +1,8 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "HarmonixFunctionalTestAction.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(HarmonixFunctionalTestAction)
 
 void UHarmonixFunctionalTestActionSequence::Prepare_Implementation(AFunctionalTest* Test)
 {
@@ -157,14 +159,13 @@ void UHarmonixFunctionalTestActionParallel::Tick_Implementation(AFunctionalTest*
 
 void UHarmonixFunctionalTestActionParallel::OnFinished_Implementation()
 {
-	FinishAllActions(true);
+	FinishAllActions(ShouldContinue());
 }
 
 void UHarmonixFunctionalTestActionParallel::FinishAllActions(bool bContinue)
 {
 	while (ActionStack.Num() > 0)
 	{
-		
 		ActionStack.Pop()->Finish(bContinue);
 	}
 }
@@ -192,6 +193,6 @@ void UHarmonixFunctionalTestActionDelay::Tick_Implementation(AFunctionalTest* Te
 void UHarmonixFunctionalTestActionFinishTest::OnStart_Implementation(AFunctionalTest* Test)
 {
 	Test->FinishTest(Result, Message);
-	Finish(true);
+	Finish(false);
 }
 

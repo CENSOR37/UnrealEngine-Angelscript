@@ -110,17 +110,17 @@ struct FMovieSceneEditorData
 	TArray<FString> PinnedNodes;
 
 	/** The last view-range start that the user was observing */
-	UPROPERTY()
+	UPROPERTY(Transient)
 	double ViewStart;
 	/** The last view-range end that the user was observing */
-	UPROPERTY()
+	UPROPERTY(Transient)
 	double ViewEnd;
 
 	/** User-defined working range start in which the entire sequence should reside. */
-	UPROPERTY()
+	UPROPERTY(Transient)
 	double WorkStart;
 	/** User-defined working range end in which the entire sequence should reside. */
-	UPROPERTY()
+	UPROPERTY(Transient)
 	double WorkEnd;
 
 	/** Deprecated */
@@ -215,11 +215,11 @@ public:
 	 * We only need these for being stored in a container, to check if it's the same object.
 	 * Not intended for direct use.
 	 */
-	FORCEINLINE bool operator==(const FMovieSceneSectionGroup& Other) const
+	inline bool operator==(const FMovieSceneSectionGroup& Other) const
 	{
 		return &Sections == &Other.Sections;
 	}
-	FORCEINLINE bool operator!=(const FMovieSceneSectionGroup& Other) const
+	inline bool operator!=(const FMovieSceneSectionGroup& Other) const
 	{
 		return &Sections != &Other.Sections;
 	}
@@ -228,10 +228,10 @@ public:
 	 * DO NOT USE DIRECTLY
 	 * STL-like iterators to enable range-based for loop support.
 	 */
-	FORCEINLINE TArray<TWeakObjectPtr<UMovieSceneSection> >::RangedForIteratorType      begin() { return Sections.begin(); }
-	FORCEINLINE TArray<TWeakObjectPtr<UMovieSceneSection> >::RangedForConstIteratorType begin() const { return Sections.begin(); }
-	FORCEINLINE TArray<TWeakObjectPtr<UMovieSceneSection> >::RangedForIteratorType      end() { return Sections.end(); }
-	FORCEINLINE TArray<TWeakObjectPtr<UMovieSceneSection> >::RangedForConstIteratorType end() const { return Sections.end(); }
+	inline TArray<TWeakObjectPtr<UMovieSceneSection> >::RangedForIteratorType      begin() { return Sections.begin(); }
+	inline TArray<TWeakObjectPtr<UMovieSceneSection> >::RangedForConstIteratorType begin() const { return Sections.begin(); }
+	inline TArray<TWeakObjectPtr<UMovieSceneSection> >::RangedForIteratorType      end() { return Sections.end(); }
+	inline TArray<TWeakObjectPtr<UMovieSceneSection> >::RangedForConstIteratorType end() const { return Sections.end(); }
 };
 
 /**
@@ -282,11 +282,11 @@ private:
 	 * We only need these for being stored in a container, to check if it's the same object.
 	 * Not intended for direct use.
 	 */
-	FORCEINLINE bool operator==(const UMovieSceneNodeGroup& Other) const
+	inline bool operator==(const UMovieSceneNodeGroup& Other) const
 	{
 		return &Nodes == &Other.Nodes;
 	}
-	FORCEINLINE bool operator!=(const UMovieSceneNodeGroup& Other) const
+	inline bool operator!=(const UMovieSceneNodeGroup& Other) const
 	{
 		return &Nodes != &Other.Nodes;
 	}
@@ -342,10 +342,10 @@ public:
 	 * DO NOT USE DIRECTLY
 	 * STL-like iterators to enable range-based for loop support.
 	 */
-	FORCEINLINE auto begin()	{ return NodeGroups.begin(); }
-	FORCEINLINE auto begin()	const { return NodeGroups.begin(); }
-	FORCEINLINE auto end()	{ return NodeGroups.end(); }
-	FORCEINLINE auto end()	const { return NodeGroups.end(); }
+	inline auto begin()	{ return NodeGroups.begin(); }
+	inline auto begin()	const { return NodeGroups.begin(); }
+	inline auto end()	{ return NodeGroups.end(); }
+	inline auto end()	const { return NodeGroups.end(); }
 #endif
 };
 
@@ -775,9 +775,7 @@ public:
 		return ObjectBindings;
 	}
 
-	/**
-	* @return All object bindings.
-	*/
+	UE_DEPRECATED(5.7, "Getting non-const access to GetBindings is no longer allowed. Please use const GetBindings()")
 	TArray<FMovieSceneBinding>& GetBindings()
 	{
 		return ObjectBindings;
@@ -795,7 +793,7 @@ public:
 	 * @param ObjectId The object identifier.
 	 * @return The object's display name.
 	 */
-	MOVIESCENE_API FText GetObjectDisplayName(const FGuid& ObjectId);
+	MOVIESCENE_API FText GetObjectDisplayName(const FGuid& ObjectId) const;
 
 	/** Get the playback time range of this movie scene, relative to its 0-time offset. */
 	TRange<FFrameNumber> GetPlaybackRange() const
@@ -973,11 +971,13 @@ public:
 	/**
 	 * Gets the nodes marked as transient solo in the editor, as node tree paths
 	 */
+	UE_DEPRECATED(5.7, "GetSoloNodes is now deprecated. Use FindDecoration")
 	TArray<FString>& GetSoloNodes() { return EditorData.SoloNodes; }
 
 	/**
 	 * Gets the nodes marked as transient muted in the editor, as node tree paths
 	 */
+	UE_DEPRECATED(5.7, "GetMuteNodes is now deprecated. Use FindDecoration")
 	TArray<FString>& GetMuteNodes() { return EditorData.MuteNodes; }
 	
 	//WIP Set of Delegates

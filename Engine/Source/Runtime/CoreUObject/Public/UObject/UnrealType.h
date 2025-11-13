@@ -7,6 +7,7 @@
 #pragma once
 
 #include "Concepts/GetTypeHashable.h"
+#include "Concepts/DerivedFrom.h"
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "Containers/ContainerAllocationPolicies.h"
@@ -20,12 +21,9 @@
 #include "Containers/UnrealString.h"
 #include "CoreGlobals.h"
 #include "HAL/MemoryBase.h"
-#include "HAL/PlatformMath.h"
 #include "HAL/UnrealMemory.h"
 #include "Logging/LogCategory.h"
 #include "Logging/LogMacros.h"
-#include "Math/NumericLimits.h"
-#include "Math/UnrealMathUtility.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/EnumClassFlags.h"
 #include "Misc/NotNull.h"
@@ -35,12 +33,7 @@
 #include "Serialization/SerializedPropertyScope.h"
 #include "Serialization/StructuredArchive.h"
 #include "Templates/Casts.h"
-#include "Templates/EnableIf.h"
-#include "Templates/Greater.h"
-#include "Templates/IsFloatingPoint.h"
-#include "Templates/IsIntegral.h"
 #include "Templates/IsPODType.h"
-#include "Templates/IsSigned.h"
 #include "Templates/IsUEnumClass.h"
 #include "Templates/MemoryOps.h"
 #include "Templates/Models.h"
@@ -198,23 +191,57 @@ public:
 private:
 	TEnumAsByte<ELifetimeCondition> BlueprintReplicationCondition;
 
+#if WITH_EDITORONLY_DATA || WITH_METADATA
+	union
+	{
 #if WITH_EDITORONLY_DATA
-	/** Index of the property within its owner, inclusive of base properties. Generated during Link(). */
-	int32		IndexInOwner = -1;
+		/** Index of the property within its owner, inclusive of base properties. Generated during Link(). */
+		int32 IndexInOwner = -1;
 #endif
+#if WITH_METADATA && UE_WITH_CONSTINIT_UOBJECT
+		/** 
+		 * Number of metadata parameters stored in this object at compile time from UHT
+		 * This union member is active until initial UObject construction in UObjectProcessRegistrants populates runtime metadata
+		 */
+		int32 NumMetaDataParams;
+#endif
+	};
+#endif // WITH_EDITORONLY_DATA || WITH_METADATA
 
 	// In memory variables (generated during Link()).
+	// When UE_WITH_CONSTINIT_UOBJECT is set, this is set at compile time for compiled-in objects.
 	int32		Offset_Internal;
 
 public:
 	/** In memory only: Linked list of properties from most-derived to base **/
-	FProperty*	PropertyLinkNext;
-	/** In memory only: Linked list of object reference properties from most-derived to base **/
-	FProperty*  NextRef;
-	/** In memory only: Linked list of properties requiring destruction. Note this does not include things that will be destroyed by the native destructor **/
-	FProperty*	DestructorLinkNext;
+	FProperty*	PropertyLinkNext = nullptr;
+
+	union
+	{
+		/** In memory only: Linked list of object reference properties from most-derived to base **/
+		FProperty*  NextRef = nullptr;
+#if WITH_METADATA && UE_WITH_CONSTINIT_UOBJECT
+		/** 
+		 * Metadata parameters stored in this object at compile time from UHT
+		 * This union member is active until initial UObject construction in UObjectProcessRegistrants populates runtime metadata
+		 */
+		const UE::CodeGen::ConstInit::FMetaData* MetaDataParams;
+#endif
+	};
+	union
+	{
+		/** In memory only: Linked list of properties requiring destruction. Note this does not include things that will be destroyed by the native destructor **/
+		FProperty*	DestructorLinkNext = nullptr;
+#if UE_WITH_CONSTINIT_UOBJECT
+		/** 
+		 * RepNotify function name stored in this object at compile time from UHT
+		 * This union member is active until initial UObject construction in UObjectProcessRegistrants 
+		 */
+		const UTF8CHAR* RepNotifyFuncNameUTF8;
+#endif
+	};
 	/** In memory only: Linked list of properties requiring post constructor initialization.**/
-	FProperty*	PostConstructLinkNext;
+	FProperty*	PostConstructLinkNext = nullptr;
 
 	FName		RepNotifyFunc;
 
@@ -235,6 +262,31 @@ public:
 	 * @param PropBase Pointer to the compiled in structure describing the property
 	 **/
 	COREUOBJECT_API FProperty(FFieldVariant InOwner, const UECodeGen_Private::FPropertyParamsBaseWithoutOffset& Prop, EPropertyFlags AdditionalPropertyFlags = CPF_None);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	explicit consteval FProperty(UE::CodeGen::ConstInit::FPropertyParams InParams)
+		: Super(ConstEval, InParams.FieldClass, InParams.Owner, InParams.NextProperty, InParams.ObjectFlags, InParams.NameUTF8)
+		, ArrayDim(InParams.ArrayDim)
+		, ElementSize(InParams.ElementSize)
+		, PropertyFlags(InParams.PropertyFlags)
+		, RepIndex(0)
+		, BlueprintReplicationCondition()
+#if WITH_METADATA
+		, NumMetaDataParams(InParams.MetaData.Num())
+#endif
+		, Offset_Internal(InParams.Offset)
+		, PropertyLinkNext(nullptr)
+#if WITH_METADATA
+		, MetaDataParams(InParams.MetaData.GetData())
+#endif
+		, RepNotifyFuncNameUTF8(InParams.RepNotifyFuncUTF8)
+	{
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	void InitializeConstInitProperty(UStruct* InStructOwner);
+	void InitializeConstInitProperty(FProperty* InPropertyOwner);
+#endif
 
 #if WITH_EDITORONLY_DATA
 	COREUOBJECT_API explicit FProperty(UField* InField);
@@ -290,7 +342,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param	ExtendedTypeText	for property types which use templates, will be filled in with the type
 	 * @param	CPPExportFlags		flags for modifying the behavior of the export
 	 */
-	COREUOBJECT_API virtual FString GetCPPType( FString* ExtendedTypeText=NULL, uint32 CPPExportFlags=0 ) const PURE_VIRTUAL(FProperty::GetCPPType,return TEXT(""););
+	virtual FString GetCPPType( FString* ExtendedTypeText=NULL, uint32 CPPExportFlags=0 ) const PURE_VIRTUAL(FProperty::GetCPPType,return TEXT(""););
 	// End of UHT interface
 
 #if WITH_EDITORONLY_DATA
@@ -382,40 +434,40 @@ protected:
 public:
 #if WITH_EDITORONLY_DATA
 	/** Return the index of the property in its owner. Only valid after Link(). -1 if not linked by a UStruct. */
-	UE_INTERNAL FORCEINLINE int32 GetIndexInOwner() const
+	UE_INTERNAL UE_FORCEINLINE_HINT int32 GetIndexInOwner() const
 	{
 		return IndexInOwner;
 	}
 
 	/** Set the index of the property in its owner. Set by the owner in UStruct::Link(). */
-	UE_INTERNAL FORCEINLINE void SetIndexInOwner(int32 Index)
+	UE_INTERNAL UE_FORCEINLINE_HINT void SetIndexInOwner(int32 Index)
 	{
 		IndexInOwner = Index;
 	}
 #endif
 
 	/** Return offset of property from container base. */
-	FORCEINLINE int32 GetOffset_ForDebug() const
+	UE_FORCEINLINE_HINT int32 GetOffset_ForDebug() const
 	{
 		return Offset_Internal;
 	}
 	/** Return offset of property from container base. */
-	FORCEINLINE int32 GetOffset_ForUFunction() const
+	UE_FORCEINLINE_HINT int32 GetOffset_ForUFunction() const
 	{
 		return Offset_Internal;
 	}
 	/** Return offset of property from container base. */
-	FORCEINLINE int32 GetOffset_ForGC() const
+	UE_FORCEINLINE_HINT int32 GetOffset_ForGC() const
 	{
 		return Offset_Internal;
 	}
 	/** Return offset of property from container base. */
-	FORCEINLINE int32 GetOffset_ForInternal() const
+	UE_FORCEINLINE_HINT int32 GetOffset_ForInternal() const
 	{
 		return Offset_Internal;
 	}
 	/** Return offset of property from container base. */
-	FORCEINLINE int32 GetOffset_ReplaceWith_ContainerPtrToValuePtr() const
+	UE_FORCEINLINE_HINT int32 GetOffset_ReplaceWith_ContainerPtrToValuePtr() const
 	{
 		return Offset_Internal;
 	}
@@ -430,6 +482,11 @@ public:
 		LinkInternal(Ar);
 		return SetupOffset();
 	}
+
+#if WITH_METADATA
+	/** Move metadata from static memory into metadata object on package */
+	void InitializeMetaData();
+#endif
 
 protected:
 	COREUOBJECT_API virtual void LinkInternal(FArchive& Ar);
@@ -450,7 +507,7 @@ public:
 	*			Serialized:       the function handled serialization without conversion.
 	*			UseSerializeItem: no conversion was done on the property - this can mean that the tag is correct and normal serialization applies or that the tag is incompatible.
 	*/
-	COREUOBJECT_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults);
+	COREUOBJECT_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults);
 
 	/**
 	 * Determines whether the property values are identical.
@@ -461,7 +518,7 @@ public:
 	 *
 	 * @return	true if the property values are identical
 	 */
-	COREUOBJECT_API virtual bool Identical( const void* A, const void* B, uint32 PortFlags=0 ) const PURE_VIRTUAL(FProperty::Identical,return false;);
+	virtual bool Identical( const void* A, const void* B, uint32 PortFlags=0 ) const PURE_VIRTUAL(FProperty::Identical,return false;);
 
 	/**
 	 * Determines whether the property values are identical.
@@ -527,7 +584,7 @@ public:
 		}
 	}
 
-	COREUOBJECT_API virtual void SerializeItem(FStructuredArchive::FSlot Slot, void* Value, void const* Defaults = NULL) const PURE_VIRTUAL(FProperty::SerializeItem, );
+	virtual void SerializeItem(FStructuredArchive::FSlot Slot, void* Value, void const* Defaults = NULL) const PURE_VIRTUAL(FProperty::SerializeItem, );
 	COREUOBJECT_API virtual bool NetSerializeItem( FArchive& Ar, UPackageMap* Map, void* Data, TArray<uint8> * MetaData = NULL ) const;
 	COREUOBJECT_API virtual bool SupportsNetSharedSerialization() const;
 
@@ -579,7 +636,7 @@ public:
 		return ImportText_Internal(Buffer, PropertyPtr, EPropertyPointerType::Direct, OwnerObject, PortFlags, ErrorText);
 	}
 
-	FORCEINLINE void SetValue_InContainer(void* OutContainer, const void* InValue) const
+	inline void SetValue_InContainer(void* OutContainer, const void* InValue) const
 	{
 		if (!HasSetter())
 		{
@@ -590,7 +647,7 @@ public:
 			CallSetter(OutContainer, InValue);
 		}
 	}
-	FORCEINLINE void GetValue_InContainer(void const* InContainer, void* OutValue) const
+	inline void GetValue_InContainer(void const* InContainer, void* OutValue) const
 	{
 		if (!HasGetter())
 		{
@@ -664,20 +721,20 @@ public:
 #endif
 protected:
 
-	COREUOBJECT_API virtual void ExportText_Internal(FString& ValueStr, const void* PropertyValueOrContainer, EPropertyPointerType PointerType, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope = nullptr) const PURE_VIRTUAL(FProperty::ExportText, );
-	COREUOBJECT_API virtual const TCHAR* ImportText_Internal(const TCHAR* Buffer, void* ContainerOrPropertyPtr, EPropertyPointerType PointerType, UObject* OwnerObject, int32 PortFlags, FOutputDevice* ErrorText) const PURE_VIRTUAL(FProperty::ImportText, return nullptr;);
+	virtual void ExportText_Internal(FString& ValueStr, const void* PropertyValueOrContainer, EPropertyPointerType PointerType, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope = nullptr) const PURE_VIRTUAL(FProperty::ExportText, );
+	virtual const TCHAR* ImportText_Internal(const TCHAR* Buffer, void* ContainerOrPropertyPtr, EPropertyPointerType PointerType, UObject* OwnerObject, int32 PortFlags, FOutputDevice* ErrorText) const PURE_VIRTUAL(FProperty::ImportText, return nullptr;);
 
 public:
 	
 	COREUOBJECT_API bool ExportText_Direct(FString& ValueStr, const void* Data, const void* Delta, UObject* Parent, int32 PortFlags, UObject* ExportRootScope = nullptr) const;
-	FORCEINLINE bool ExportText_InContainer(int32 Index, FString& ValueStr, const void* Data, const void* Delta, UObject* Parent, int32 PortFlags, UObject* ExportRootScope = nullptr) const
+	UE_FORCEINLINE_HINT bool ExportText_InContainer(int32 Index, FString& ValueStr, const void* Data, const void* Delta, UObject* Parent, int32 PortFlags, UObject* ExportRootScope = nullptr) const
 	{
 		return ExportText_Direct(ValueStr, ContainerPtrToValuePtr<void>(Data, Index), ContainerPtrToValuePtrForDefaults<void>(NULL, Delta, Index), Parent, PortFlags, ExportRootScope);
 	}
 
 private:
 
-	FORCEINLINE void* ContainerVoidPtrToValuePtrInternal(void* ContainerPtr, int32 ArrayIndex) const
+	inline void* ContainerVoidPtrToValuePtrInternal(void* ContainerPtr, int32 ArrayIndex) const
 	{
 		checkf((ArrayIndex >= 0) && (ArrayIndex < ArrayDim), TEXT("Array index out of bounds: %i from an array of size %i"), ArrayIndex, ArrayDim);
 		check(ContainerPtr);
@@ -691,7 +748,7 @@ private:
 		return (uint8*)ContainerPtr + Offset_Internal + static_cast<size_t>(GetElementSize()) * ArrayIndex;
 	}
 
-	FORCEINLINE void* ContainerUObjectPtrToValuePtrInternal(UObject* ContainerPtr, int32 ArrayIndex) const
+	inline void* ContainerUObjectPtrToValuePtrInternal(UObject* ContainerPtr, int32 ArrayIndex) const
 	{
 		checkf((ArrayIndex >= 0) && (ArrayIndex < ArrayDim), TEXT("Array index out of bounds: %i from an array of size %i"), ArrayIndex, ArrayDim);
 		check(ContainerPtr);
@@ -723,7 +780,7 @@ protected:
 	friend const TCHAR* UE::CoreUObject::Private::ImportEnumFromBuffer(UEnum* Enum, const FProperty* PropertyToSet, const FNumericProperty* UnderlyingProp, const TCHAR* PropertyClassName, const TCHAR* Buffer, void* ContainerOrPropertyPtr, EPropertyPointerType PropertyPointerType, FOutputDevice* ErrorText);
 	friend void UE::CoreUObject::Private::ExportEnumToBuffer(const UEnum* Enum, const FProperty* Prop, const FNumericProperty* NumericProp, FString& ValueStr, const void* PropertyValueOrContainer, EPropertyPointerType PropertyPointerType, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope);
 
-	FORCEINLINE void* PointerToValuePtr(void const* ContainerOrPropertyPtr, EPropertyPointerType PropertyPointerType, int32 ArrayIndex = 0) const
+	inline void* PointerToValuePtr(void const* ContainerOrPropertyPtr, EPropertyPointerType PropertyPointerType, int32 ArrayIndex = 0) const
 	{
 		if (PropertyPointerType == EPropertyPointerType::Container)
 		{
@@ -745,71 +802,71 @@ public:
 	 *	@param	ArrayIndex				In array case, index of array element we want
 	 */
 	template<typename ValueType>
-	FORCEINLINE ValueType* ContainerPtrToValuePtr(UObject* ContainerPtr, int32 ArrayIndex = 0) const
+	UE_FORCEINLINE_HINT ValueType* ContainerPtrToValuePtr(UObject* ContainerPtr, int32 ArrayIndex = 0) const
 	{
 		return (ValueType*)ContainerUObjectPtrToValuePtrInternal(ContainerPtr, ArrayIndex);
 	}
 	template<typename ValueType>
-	FORCEINLINE ValueType* ContainerPtrToValuePtr(void* ContainerPtr, int32 ArrayIndex = 0) const
+	UE_FORCEINLINE_HINT ValueType* ContainerPtrToValuePtr(void* ContainerPtr, int32 ArrayIndex = 0) const
 	{
 		return (ValueType*)ContainerVoidPtrToValuePtrInternal(ContainerPtr, ArrayIndex);
 	}
 	template<typename ValueType>
-	FORCEINLINE ValueType const* ContainerPtrToValuePtr(UObject const* ContainerPtr, int32 ArrayIndex = 0) const
+	UE_FORCEINLINE_HINT ValueType const* ContainerPtrToValuePtr(UObject const* ContainerPtr, int32 ArrayIndex = 0) const
 	{
 		return ContainerPtrToValuePtr<ValueType>((UObject*)ContainerPtr, ArrayIndex);
 	}
 	template<typename ValueType>
-	FORCEINLINE ValueType const* ContainerPtrToValuePtr(void const* ContainerPtr, int32 ArrayIndex = 0) const
+	UE_FORCEINLINE_HINT ValueType const* ContainerPtrToValuePtr(void const* ContainerPtr, int32 ArrayIndex = 0) const
 	{
 		return ContainerPtrToValuePtr<ValueType>((void*)ContainerPtr, ArrayIndex);
 	}
 
-	// Default variants, these accept and return NULL, and also check the property against the size of the container. 
-	// If we copying from a baseclass (like for a CDO), then this will give NULL for a property that doesn't belong to the baseclass
+	// Default variants, these accept and return nullptr, and also check the property against the size of the container. 
+	// If we copy from a baseclass (like for a CDO), then this will give nullptr for any property that doesn't belong to the baseclass.
 	template<typename ValueType>
-	FORCEINLINE ValueType* ContainerPtrToValuePtrForDefaults(UStruct* ContainerClass, UObject* ContainerPtr, int32 ArrayIndex = 0) const
+	inline ValueType* ContainerPtrToValuePtrForDefaults(const UStruct* ContainerClass, UObject* ContainerPtr, int32 ArrayIndex = 0) const
 	{
 		if (ContainerPtr && IsInContainer(ContainerClass))
 		{
 			return ContainerPtrToValuePtr<ValueType>(ContainerPtr, ArrayIndex);
 		}
-		return NULL;
+		return nullptr;
 	}
 	template<typename ValueType>
-	FORCEINLINE ValueType* ContainerPtrToValuePtrForDefaults(UStruct* ContainerClass, void* ContainerPtr, int32 ArrayIndex = 0) const
+	inline ValueType* ContainerPtrToValuePtrForDefaults(const UStruct* ContainerClass, void* ContainerPtr, int32 ArrayIndex = 0) const
 	{
 		if (ContainerPtr && IsInContainer(ContainerClass))
 		{
 			return ContainerPtrToValuePtr<ValueType>(ContainerPtr, ArrayIndex);
 		}
-		return NULL;
+		return nullptr;
 	}
 	template<typename ValueType>
-	FORCEINLINE ValueType const* ContainerPtrToValuePtrForDefaults(UStruct* ContainerClass, UObject const* ContainerPtr, int32 ArrayIndex = 0) const
+	inline const ValueType* ContainerPtrToValuePtrForDefaults(const UStruct* ContainerClass, const UObject* ContainerPtr, int32 ArrayIndex = 0) const
 	{
 		if (ContainerPtr && IsInContainer(ContainerClass))
 		{
 			return ContainerPtrToValuePtr<ValueType>(ContainerPtr, ArrayIndex);
 		}
-		return NULL;
+		return nullptr;
 	}
 	template<typename ValueType>
-	FORCEINLINE ValueType const* ContainerPtrToValuePtrForDefaults(UStruct* ContainerClass, void const* ContainerPtr, int32 ArrayIndex = 0) const
+	inline const ValueType* ContainerPtrToValuePtrForDefaults(const UStruct* ContainerClass, const void* ContainerPtr, int32 ArrayIndex = 0) const
 	{
 		if (ContainerPtr && IsInContainer(ContainerClass))
 		{
 			return ContainerPtrToValuePtr<ValueType>(ContainerPtr, ArrayIndex);
 		}
-		return NULL;
+		return nullptr;
 	}
 	/** See if the offset of this property is below the supplied container size */
-	FORCEINLINE bool IsInContainer(int32 ContainerSize) const
+	UE_FORCEINLINE_HINT bool IsInContainer(int32 ContainerSize) const
 	{
 		return Offset_Internal + GetSize() <= ContainerSize;
 	}
 	/** See if the offset of this property is below the supplied container size */
-	FORCEINLINE bool IsInContainer(const UStruct* ContainerClass) const
+	UE_FORCEINLINE_HINT bool IsInContainer(const UStruct* ContainerClass) const
 	{
 // HAZE FIX(LV): runtime generated classes (angelscript)
 		return Offset_Internal + GetSize() <= (ContainerClass ? ContainerClass->GetContainerSize() : MAX_int32);
@@ -827,7 +884,7 @@ public:
 	 * @param	Src					the address of the value to copy from. should be evaluated the same way as Dest
 	 * @param	InstancingParams	contains information about instancing (if any) to perform
 	 */
-	FORCEINLINE void CopySingleValue( void* Dest, void const* Src ) const
+	inline void CopySingleValue( void* Dest, void const* Src ) const
 	{
 		if(Dest != Src)
 		{
@@ -861,7 +918,7 @@ public:
 	 * @param	Src					the address of the value to copy from. should be evaluated the same way as Dest
 	 * @param	InstancingParams	contains information about instancing (if any) to perform
 	 */
-	FORCEINLINE void CopyCompleteValue( void* Dest, void const* Src ) const
+	inline void CopyCompleteValue( void* Dest, void const* Src ) const
 	{
 		if(Dest != Src)
 		{
@@ -875,7 +932,7 @@ public:
 			}
 		}
 	}
-	FORCEINLINE void CopyCompleteValue_InContainer( void* Dest, void const* Src ) const
+	UE_FORCEINLINE_HINT void CopyCompleteValue_InContainer( void* Dest, void const* Src ) const
 	{
 		return CopyCompleteValue(ContainerPtrToValuePtr<void>(Dest), ContainerPtrToValuePtr<void>(Src));
 	}
@@ -936,7 +993,7 @@ public:
 	 *
 	 * @param	Data		the address of the value for this property that should be cleared.
 	 */
-	FORCEINLINE void ClearValue( void* Data ) const
+	inline void ClearValue( void* Data ) const
 	{
 		if (HasAllPropertyFlags(CPF_NoDestructor | CPF_ZeroConstructor))
 		{
@@ -953,7 +1010,7 @@ public:
 	 *
 	 * @param	Data		the address of the container of the value for this property that should be cleared.
 	 */
-	FORCEINLINE void ClearValue_InContainer( void* Data, int32 ArrayIndex = 0 ) const
+	inline void ClearValue_InContainer( void* Data, int32 ArrayIndex = 0 ) const
 	{
 		if (HasAllPropertyFlags(CPF_NoDestructor | CPF_ZeroConstructor))
 		{
@@ -973,7 +1030,7 @@ public:
 	 *
 	 * @param	Dest		the address of the value for this property that should be destroyed.
 	 */
-	FORCEINLINE void DestroyValue( void* Dest ) const
+	inline void DestroyValue( void* Dest ) const
 	{
 		if (!(PropertyFlags & CPF_NoDestructor))
 		{
@@ -986,7 +1043,7 @@ public:
 	 *
 	 * @param	Dest		the address of the container containing the value that should be destroyed.
 	 */
-	FORCEINLINE void DestroyValue_InContainer( void* Dest ) const
+	inline void DestroyValue_InContainer( void* Dest ) const
 	{
 		if (!(PropertyFlags & CPF_NoDestructor))
 		{
@@ -1056,7 +1113,7 @@ public:
 	 *
 	 * @param	Dest		the address of the value for this property that should be cleared.
 	 */
-	FORCEINLINE void InitializeValue( void* Dest ) const
+	inline void InitializeValue( void* Dest ) const
 	{
 		if (PropertyFlags & CPF_ZeroConstructor)
 		{
@@ -1074,7 +1131,7 @@ public:
 	 *
 	 * @param	Dest		the address of the container of value for this property that should be cleared.
 	 */
-	FORCEINLINE void InitializeValue_InContainer( void* Dest ) const
+	inline void InitializeValue_InContainer( void* Dest ) const
 	{
 		if (PropertyFlags & CPF_ZeroConstructor)
 		{
@@ -1141,7 +1198,7 @@ public:
 	 *
 	 * @return true if property (or sub- properties) contain a FObjectProperty that is marked CPF_NeedCtorLink, false otherwise
 	 */
-	FORCEINLINE bool ContainsInstancedObjectProperty() const
+	UE_FORCEINLINE_HINT bool ContainsInstancedObjectProperty() const
 	{
 		return (PropertyFlags&(CPF_ContainsInstancedReference | CPF_InstancedReference)) != 0;
 	}
@@ -1154,7 +1211,7 @@ public:
 
     // @TODO: Surely this can have an int32 overflow. This should probably return size_t. Just
     // need to audit all callers to make such a change.
-	FORCEINLINE int32 GetSize() const
+	UE_FORCEINLINE_HINT int32 GetSize() const
 	{
 		return ArrayDim * GetElementSize();
 	}
@@ -1215,15 +1272,15 @@ public:
 	/**
 	 * Returns this property's propertyflags
 	 */
-	FORCEINLINE EPropertyFlags GetPropertyFlags() const
+	UE_FORCEINLINE_HINT EPropertyFlags GetPropertyFlags() const
 	{
 		return PropertyFlags;
 	}
-	FORCEINLINE void SetPropertyFlags( EPropertyFlags NewFlags )
+	UE_FORCEINLINE_HINT void SetPropertyFlags( EPropertyFlags NewFlags )
 	{
 		PropertyFlags |= NewFlags;
 	}
-	FORCEINLINE void ClearPropertyFlags( EPropertyFlags NewFlags )
+	UE_FORCEINLINE_HINT void ClearPropertyFlags( EPropertyFlags NewFlags )
 	{
 		PropertyFlags &= ~NewFlags;
 	}
@@ -1234,7 +1291,7 @@ public:
 	 *
 	 * @return				true if any of the passed in flags are set, false otherwise  (including no flags passed in).
 	 */
-	FORCEINLINE bool HasAnyPropertyFlags( uint64 FlagsToCheck ) const
+	UE_FORCEINLINE_HINT bool HasAnyPropertyFlags( uint64 FlagsToCheck ) const
 	{
 		return (PropertyFlags & FlagsToCheck) != 0 || FlagsToCheck == CPF_AllFlags;
 	}
@@ -1245,7 +1302,7 @@ public:
 	 *
 	 * @return true if all of the passed in flags are set (including no flags passed in), false otherwise
 	 */
-	FORCEINLINE bool HasAllPropertyFlags( uint64 FlagsToCheck ) const
+	UE_FORCEINLINE_HINT bool HasAllPropertyFlags( uint64 FlagsToCheck ) const
 	{
 		return ((PropertyFlags & FlagsToCheck) == FlagsToCheck);
 	}
@@ -1254,7 +1311,7 @@ public:
 	 * Returns the replication owner, which is the property itself, or NULL if this isn't important for replication.
 	 * It is relevant if the property is a net relevant and not being run in the editor
 	 */
-	FORCEINLINE FProperty* GetRepOwner()
+	UE_FORCEINLINE_HINT FProperty* GetRepOwner()
 	{
 		return (!GIsEditor && ((PropertyFlags & CPF_Net) != 0)) ? this : NULL;
 	}
@@ -1266,7 +1323,7 @@ public:
 	 *		Boolean properties (may affect GCC_BITFIELD_MAGIC computation)
 	 *		Native properties (native serialisation)
 	 */
-	FORCEINLINE bool IsEditorOnlyProperty() const
+	UE_FORCEINLINE_HINT bool IsEditorOnlyProperty() const
 	{
 		return (PropertyFlags & CPF_DevelopmentAssets) != 0;
 	}
@@ -1283,7 +1340,7 @@ public:
 	 * @see Optional.h - HasIntrusiveUnsetOptionalState
 	 * @see FOptionalProperty
 	 */
-	COREUOBJECT_API virtual bool HasIntrusiveUnsetOptionalState() const PURE_VIRTUAL(FProperty::HasIntrusiveUnsetOptionalState, return false;)
+	virtual bool HasIntrusiveUnsetOptionalState() const PURE_VIRTUAL(FProperty::HasIntrusiveUnsetOptionalState, return false;)
 
 	/**
 	 * Initialize the value at the given address to an unset TOptional using an intrusive state rather than a trailing boolean.
@@ -1404,75 +1461,75 @@ public:
 		CPPAlignment = alignof(TCppType)
 	};
 
-	static FORCEINLINE TCHAR const* GetTypeName()
+	static UE_FORCEINLINE_HINT TCHAR const* GetTypeName()
 	{
 		return TNameOf<TCppType>::GetName();
 	}
 
 	/** Convert the address of a value of the property to the proper type */
-	static FORCEINLINE TCppType const* GetPropertyValuePtr(void const* A)
+	static UE_FORCEINLINE_HINT TCppType const* GetPropertyValuePtr(void const* A)
 	{
 		return (TCppType const*)A;
 	}
 	/** Convert the address of a value of the property to the proper type */
-	static FORCEINLINE TCppType* GetPropertyValuePtr(void* A)
+	static UE_FORCEINLINE_HINT TCppType* GetPropertyValuePtr(void* A)
 	{
 		return (TCppType*)A;
 	}
 	/** Get the value of the property from an address */
-	static FORCEINLINE TCppType const& GetPropertyValue(void const* A)
+	static UE_FORCEINLINE_HINT TCppType const& GetPropertyValue(void const* A)
 	{
 		return *GetPropertyValuePtr(A);
 	}
 	/** Get the default value of the cpp type, just the default constructor, which works even for things like in32 */
-	static FORCEINLINE TCppType GetDefaultPropertyValue()
+	static UE_FORCEINLINE_HINT TCppType GetDefaultPropertyValue()
 	{
 		return TCppType();
 	}
 	/** Get the value of the property from an address, unless it is NULL, then return the default value */
-	static FORCEINLINE TCppType GetOptionalPropertyValue(void const* B)
+	static UE_FORCEINLINE_HINT TCppType GetOptionalPropertyValue(void const* B)
 	{
 		return B ? GetPropertyValue(B) : GetDefaultPropertyValue();
 	}
 	/** Set the value of a property at an address */
-	static FORCEINLINE void SetPropertyValue(void* A, TCppType const& Value)
+	static UE_FORCEINLINE_HINT void SetPropertyValue(void* A, TCppType const& Value)
 	{
 		*GetPropertyValuePtr(A) = Value;
 	}
 	/** Initialize the value of a property at an address, this assumes over uninitialized memory */
-	static FORCEINLINE TCppType* InitializePropertyValue(void* A)
+	static UE_FORCEINLINE_HINT TCppType* InitializePropertyValue(void* A)
 	{
 		return new (A) TCppType();
 	}
 	/** Destroy the value of a property at an address */
-	static FORCEINLINE void DestroyPropertyValue(void* A)
+	static UE_FORCEINLINE_HINT void DestroyPropertyValue(void* A)
 	{
 		GetPropertyValuePtr(A)->~TCppType();
 	}
 
-	static FORCEINLINE bool HasIntrusiveUnsetOptionalState()
+	static UE_FORCEINLINE_HINT bool HasIntrusiveUnsetOptionalState()
 	{
 		return ::HasIntrusiveUnsetOptionalState<TCppType>();
 	}
 
-	static FORCEINLINE void InitializeIntrusiveUnsetOptionalValue(void* Data) 
+	static UE_FORCEINLINE_HINT void InitializeIntrusiveUnsetOptionalValue(void* Data) 
 	{
 		new(Data) TOptional<TCppType>();
 	}
 
-	static FORCEINLINE bool IsIntrusiveOptionalValueSet(const void* A)
+	static UE_FORCEINLINE_HINT bool IsIntrusiveOptionalValueSet(const void* A)
 	{
 		return reinterpret_cast<const TOptional<TCppType>*>(A)->IsSet();
 	}
 
-	static FORCEINLINE void ClearIntrusiveOptionalValue(void* A)
+	static UE_FORCEINLINE_HINT void ClearIntrusiveOptionalValue(void* A)
 	{
 		reinterpret_cast<TOptional<TCppType>*>(A)->Reset();
 	}
 
 protected:
 	/** Get the property flags corresponding to this C++ type, from the C++ type traits system */
-	static FORCEINLINE EPropertyFlags GetComputedFlagsPropertyFlags()
+	static inline EPropertyFlags GetComputedFlagsPropertyFlags()
 	{
 		return 
 			(TIsPODType<TCppType>::Value ? CPF_IsPlainOldData : CPF_None) 
@@ -1515,6 +1572,18 @@ public:
 	{
 		this->SetElementSize(TTypeFundamentals::CPPSize);
 	}
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	template<typename... Ts>
+	explicit consteval TProperty(
+		// Args must be the common parameters to FProperty's constructor followed by properties unique to TInPropertyBaseClass
+		UE::CodeGen::ConstInit::FPropertyParams InBaseParams,
+		Ts&&... AdditionalArgs
+	)
+		: Super(InBaseParams.SetElementSize(TTypeFundamentals::CPPSize), Forward<Ts>(AdditionalArgs)...)
+	{
+	}
+#endif
 
 public:
 
@@ -1571,37 +1640,37 @@ public:
 	}
 
 	/** Convert the address of a container to the address of the property value, in the proper type */
-	FORCEINLINE TCppType const* GetPropertyValuePtr_InContainer(void const* A, int32 ArrayIndex = 0) const
+	UE_FORCEINLINE_HINT TCppType const* GetPropertyValuePtr_InContainer(void const* A, int32 ArrayIndex = 0) const
 	{
 		return TTypeFundamentals::GetPropertyValuePtr(Super::template ContainerPtrToValuePtr<void>(A, ArrayIndex));
 	}
 	/** Convert the address of a container to the address of the property value, in the proper type */
-	FORCEINLINE TCppType* GetPropertyValuePtr_InContainer(void* A, int32 ArrayIndex = 0) const
+	UE_FORCEINLINE_HINT TCppType* GetPropertyValuePtr_InContainer(void* A, int32 ArrayIndex = 0) const
 	{
 		return TTypeFundamentals::GetPropertyValuePtr(Super::template ContainerPtrToValuePtr<void>(A, ArrayIndex));
 	}
 	/** Get the value of the property from a container address */
-	FORCEINLINE TCppType const& GetPropertyValue_InContainer(void const* A, int32 ArrayIndex = 0) const
+	UE_FORCEINLINE_HINT TCppType const& GetPropertyValue_InContainer(void const* A, int32 ArrayIndex = 0) const
 	{
 		return *GetPropertyValuePtr_InContainer(A, ArrayIndex);
 	}
 	/** Get the value of the property from a container address, unless it is NULL, then return the default value */
-	FORCEINLINE TCppType GetOptionalPropertyValue_InContainer(void const* B, int32 ArrayIndex = 0) const
+	UE_FORCEINLINE_HINT TCppType GetOptionalPropertyValue_InContainer(void const* B, int32 ArrayIndex = 0) const
 	{
 		return B ? GetPropertyValue_InContainer(B, ArrayIndex) : TTypeFundamentals::GetDefaultPropertyValue();
 	}
 	/** Set the value of a property in a container */
-	FORCEINLINE void SetPropertyValue_InContainer(void* A, TCppType const& Value, int32 ArrayIndex = 0) const
+	UE_FORCEINLINE_HINT void SetPropertyValue_InContainer(void* A, TCppType const& Value, int32 ArrayIndex = 0) const
 	{
 		*GetPropertyValuePtr_InContainer(A, ArrayIndex) = Value;
 	}
 
-	FORCEINLINE void SetValue_InContainer(void* OutContainer, const TCppType& InValue) const
+	UE_FORCEINLINE_HINT void SetValue_InContainer(void* OutContainer, const TCppType& InValue) const
 	{
 		TInPropertyBaseClass::SetValue_InContainer(OutContainer, &InValue);
 	}
 
-	FORCEINLINE void GetValue_InContainer(void const* InContainer, TCppType* OutValue) const
+	UE_FORCEINLINE_HINT void GetValue_InContainer(void const* InContainer, TCppType* OutValue) const
 	{
 		TInPropertyBaseClass::GetValue_InContainer(InContainer, OutValue);
 	}
@@ -1657,6 +1726,17 @@ public:
 	{
 	}
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	template<typename... Ts>
+	explicit consteval TProperty_WithEqualityAndSerializer(
+		UE::CodeGen::ConstInit::FPropertyParams InBaseParams,
+		Ts&&... Args
+	)
+		: Super(InBaseParams, Forward<Ts>(Args)...)
+	{
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	explicit TProperty_WithEqualityAndSerializer(UField* InField)
 		: Super(InField)
@@ -1667,9 +1747,21 @@ public:
 	// FProperty interface.
 	virtual bool Identical( const void* A, const void* B, uint32 PortFlags=0 ) const override
 	{
-		// RHS is the same as TTypeFundamentals::GetOptionalPropertyValue(B) but avoids an unnecessary copy of B
-		return TTypeFundamentals::GetPropertyValue(A) == (B ? TTypeFundamentals::GetPropertyValue(B) : TTypeFundamentals::GetDefaultPropertyValue());
+		// `B` can be null, but we want to avoid the cost of copying a non-null `B` if we were to just use
+		// `TTypeFundamentals::GetOptionalPropertyValue(B)`. It is important that we branch on `B` here
+		// rather than using a ternary between the two variants of B (its own value or the default), because
+		// `TTypeFundamentals::GetDefaultPropertyValue()` returns a non-ref, and thus doing a ternary would
+		// also result in a copy of `B` which we are trying to avoid!
+		if (B)
+		{
+			return TTypeFundamentals::GetPropertyValue(A) == TTypeFundamentals::GetPropertyValue(B);
+		}
+		else
+		{
+			return TTypeFundamentals::GetPropertyValue(A) == TTypeFundamentals::GetDefaultPropertyValue();
+		}
 	}
+
 	virtual void SerializeItem(FStructuredArchive::FSlot Slot, void* Value, void const* Defaults) const override
 	{
 		Slot << *TTypeFundamentals::GetPropertyValuePtr(Value);
@@ -1691,6 +1783,13 @@ class FNumericProperty : public FProperty
 	 **/
 	UE_API FNumericProperty(FFieldVariant InOwner, const UECodeGen_Private::FPropertyParamsBaseWithOffset& Prop, EPropertyFlags AdditionalPropertyFlags = CPF_None);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FNumericProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams)
+		: Super(InBaseParams)
+	{
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FNumericProperty(UField* InField);
 #endif // WITH_EDITORONLY_DATA
@@ -1711,12 +1810,12 @@ class FNumericProperty : public FProperty
 	template <typename T>
 	bool CanHoldValue(T Value) const
 	{
-		if (TIsFloatingPoint<T>::Value)
+		if (std::is_floating_point_v<T>)
 		{
 			//@TODO: FLOATPRECISION: This feels wrong, it might be losing precision before it tests to see if it's going to lose precision...
 			return CanHoldDoubleValueInternal((double)Value);
 		}
-		else if (TIsSigned<T>::Value)
+		else if (std::is_signed_v<T>)
 		{
 			return CanHoldSignedValueInternal(Value);
 		}
@@ -1727,7 +1826,7 @@ class FNumericProperty : public FProperty
 	}
 
 	/** Return true if this property is a FByteProperty with a non-null Enum **/
-	FORCEINLINE bool IsEnum() const
+	UE_FORCEINLINE_HINT bool IsEnum() const
 	{
 		return !!GetIntPropertyEnum();
 	}
@@ -1798,12 +1897,12 @@ class FNumericProperty : public FProperty
 	UE_API virtual FString GetNumericPropertyValueToString_InContainer(void const* Container) const;
 	// End of FNumericProperty interface
 
-	UE_API static int64 ReadEnumAsInt64(FStructuredArchive::FSlot Slot, UStruct* DefaultsStruct, const FPropertyTag& Tag);
+	UE_API static int64 ReadEnumAsInt64(FStructuredArchive::FSlot Slot, const UStruct* DefaultsStruct, const FPropertyTag& Tag);
 
 private:
-	UE_API virtual bool CanHoldDoubleValueInternal  (double Value) const PURE_VIRTUAL(FNumericProperty::CanHoldDoubleValueInternal,   return false;);
-	UE_API virtual bool CanHoldSignedValueInternal  (int64  Value) const PURE_VIRTUAL(FNumericProperty::CanHoldSignedValueInternal,   return false;);
-	UE_API virtual bool CanHoldUnsignedValueInternal(uint64 Value) const PURE_VIRTUAL(FNumericProperty::CanHoldUnsignedValueInternal, return false;);
+	virtual bool CanHoldDoubleValueInternal  (double Value) const PURE_VIRTUAL(FNumericProperty::CanHoldDoubleValueInternal,   return false;);
+	virtual bool CanHoldSignedValueInternal  (int64  Value) const PURE_VIRTUAL(FNumericProperty::CanHoldSignedValueInternal,   return false;);
+	virtual bool CanHoldUnsignedValueInternal(uint64 Value) const PURE_VIRTUAL(FNumericProperty::CanHoldUnsignedValueInternal, return false;);
 };
 
 template<typename InTCppType>
@@ -1834,6 +1933,13 @@ public:
 	{
 	}
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval TProperty_Numeric(UE::CodeGen::ConstInit::FPropertyParams InBaseParams)
+		: Super(InBaseParams)
+	{
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	explicit TProperty_Numeric(UField* InField)
 		: Super(InField)
@@ -1849,7 +1955,7 @@ public:
 
 protected:
 	template <typename OldNumericType>
-	FORCEINLINE void ConvertFromArithmeticValue(FStructuredArchive::FSlot Slot, void* Obj, const FPropertyTag& Tag) const
+	UE_FORCEINLINE_HINT void ConvertFromArithmeticValue(FStructuredArchive::FSlot Slot, void* Obj, const FPropertyTag& Tag) const
 	{
 		TConvertAndSet<OldNumericType, TCppType>(*this, Slot, Obj, Tag);
 	}
@@ -1866,7 +1972,7 @@ private:
 			Property.SetPropertyValue_InContainer(Obj, NewValue, Tag.ArrayIndex);
 
 			UE_CLOG(
-				((TIsSigned<FromType>::Value || TIsFloatingPoint<FromType>::Value) && (!TIsSigned<ToType>::Value && !TIsFloatingPoint<ToType>::Value) && OldValue < 0) || ((FromType)NewValue != OldValue),
+				((std::is_signed_v<FromType> || std::is_floating_point_v<FromType>) && (!std::is_signed_v<ToType> && !std::is_floating_point_v<ToType>) && OldValue < 0) || ((FromType)NewValue != OldValue),
 				LogClass,
 				Warning,
 				TEXT("Potential data loss during conversion of integer property %s of %s - was (%s) now (%s) - for package: %s"),
@@ -1882,7 +1988,7 @@ private:
 	template <typename SameType>
 	struct TConvertAndSet<SameType, SameType>
 	{
-		FORCEINLINE TConvertAndSet(const TProperty_Numeric& Property, FStructuredArchive::FSlot Slot, void* Obj, const FPropertyTag& Tag)
+		inline TConvertAndSet(const TProperty_Numeric& Property, FStructuredArchive::FSlot Slot, void* Obj, const FPropertyTag& Tag)
 		{
 			SameType Value;
 			Slot << Value;
@@ -1891,7 +1997,7 @@ private:
 	};
 
 public:
-	virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults) override
+	virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults) override
 	{
 		if (const EName* TagType = Tag.Type.ToEName(); TagType && Tag.Type.GetNumber() == NAME_NO_NUMBER_INTERNAL)
 		{
@@ -1969,25 +2075,25 @@ public:
 	// FNumericProperty interface.
 	virtual bool IsFloatingPoint() const override
 	{
-		return TIsFloatingPoint<TCppType>::Value;
+		return std::is_floating_point_v<TCppType>;
 	}
 	virtual bool IsInteger() const override
 	{
-		return TIsIntegral<TCppType>::Value;
+		return std::is_integral_v<TCppType>;
 	}
 	virtual void SetIntPropertyValue(void* Data, uint64 Value) const override
 	{
-		check(TIsIntegral<TCppType>::Value);
+		check(std::is_integral_v<TCppType>);
 		TTypeFundamentals::SetPropertyValue(Data, (TCppType)Value);
 	}
 	virtual void SetIntPropertyValue(void* Data, int64 Value) const override
 	{
-		check(TIsIntegral<TCppType>::Value);
+		check(std::is_integral_v<TCppType>);
 		TTypeFundamentals::SetPropertyValue(Data, (TCppType)Value);
 	}
 	virtual void SetFloatingPointPropertyValue(void* Data, double Value) const override
 	{
-		check(TIsFloatingPoint<TCppType>::Value);
+		check(std::is_floating_point_v<TCppType>);
 		TTypeFundamentals::SetPropertyValue(Data, (TCppType)Value);
 	}
 	virtual void SetNumericPropertyValueFromString(void* Data, TCHAR const* Value) const override
@@ -2012,31 +2118,31 @@ public:
 	}
 	virtual int64 GetSignedIntPropertyValue(void const* Data) const override
 	{
-		check(TIsIntegral<TCppType>::Value);
+		check(std::is_integral_v<TCppType>);
 		return (int64)TTypeFundamentals::GetPropertyValue(Data);
 	}
 	virtual int64 GetSignedIntPropertyValue_InContainer(void const* Container) const override
 	{
-		check(TIsIntegral<TCppType>::Value);
+		check(std::is_integral_v<TCppType>);
 		TCppType LocalValue{};
 		FNumericProperty::GetValue_InContainer(Container, &LocalValue);
 		return (int64)LocalValue;
 	}
 	virtual uint64 GetUnsignedIntPropertyValue(void const* Data) const override
 	{
-		check(TIsIntegral<TCppType>::Value);
+		check(std::is_integral_v<TCppType>);
 		return (uint64)TTypeFundamentals::GetPropertyValue(Data);
 	}
 	virtual uint64 GetUnsignedIntPropertyValue_InContainer(void const* Container) const override
 	{
-		check(TIsIntegral<TCppType>::Value);
+		check(std::is_integral_v<TCppType>);
 		TCppType LocalValue{};
 		FNumericProperty::GetValue_InContainer(Container, &LocalValue);
 		return (uint64)LocalValue;
 	}
 	virtual double GetFloatingPointPropertyValue(void const* Data) const override
 	{
-		check(TIsFloatingPoint<TCppType>::Value);
+		check(std::is_floating_point_v<TCppType>);
 		return (double)TTypeFundamentals::GetPropertyValue(Data);
 	}
 	// End of FNumericProperty interface
@@ -2081,6 +2187,14 @@ class FByteProperty : public TProperty_Numeric<uint8>
 	 **/
 	UE_API FByteProperty(FFieldVariant InOwner, const UECodeGen_Private::FBytePropertyParams& Prop);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FByteProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams, UEnum* InEnum)
+		: Super(InBaseParams)
+		, Enum(ConstEval, InEnum)
+	{
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FByteProperty(UField* InField);
 #endif // WITH_EDITORONLY_DATA
@@ -2105,7 +2219,7 @@ protected:
 	UE_API virtual void ExportText_Internal( FString& ValueStr, const void* PropertyValueOrContainer, EPropertyPointerType PropertyPointerType, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope ) const override;
 	UE_API virtual const TCHAR* ImportText_Internal(const TCHAR* Buffer, void* ContainerOrPropertyPtr, EPropertyPointerType PropertyPointerType, UObject* Parent, int32 PortFlags, FOutputDevice* ErrorText) const override;
 public:
-	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults) override;
+	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults) override;
 #if WITH_EDITORONLY_DATA
 	UE_API virtual void AppendSchemaHash(FBlake3& Builder, bool bSkipEditorOnly) const override;
 #endif
@@ -2142,6 +2256,13 @@ class FInt8Property : public TProperty_Numeric<int8>
 	 **/
 	UE_API FInt8Property(FFieldVariant InOwner, const UECodeGen_Private::FInt8PropertyParams& Prop);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FInt8Property(UE::CodeGen::ConstInit::FPropertyParams InBaseParams)
+		: Super(InBaseParams)
+	{
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FInt8Property(UField* InField);
 #endif // WITH_EDITORONLY_DATA
@@ -2166,6 +2287,13 @@ class FInt16Property : public TProperty_Numeric<int16>
 	 * @param PropBase Pointer to the compiled in structure describing the property
 	 **/
 	UE_API FInt16Property(FFieldVariant InOwner, const UECodeGen_Private::FInt16PropertyParams& Prop);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FInt16Property(UE::CodeGen::ConstInit::FPropertyParams InBaseParams)
+		: Super(InBaseParams)
+	{
+	}
+#endif
 
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FInt16Property(UField* InField);
@@ -2193,6 +2321,13 @@ class FIntProperty : public TProperty_Numeric<int32>
 	 **/
 	UE_API FIntProperty(FFieldVariant InOwner, const UECodeGen_Private::FIntPropertyParams& Prop);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FIntProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams)
+		: Super(InBaseParams)
+	{
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FIntProperty(UField* InField);
 #endif // WITH_EDITORONLY_DATA
@@ -2217,6 +2352,13 @@ class FInt64Property : public TProperty_Numeric<int64>
 	 * @param PropBase Pointer to the compiled in structure describing the property
 	 **/
 	UE_API FInt64Property(FFieldVariant InOwner, const UECodeGen_Private::FInt64PropertyParams& Prop);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FInt64Property(UE::CodeGen::ConstInit::FPropertyParams InBaseParams)
+		: Super(InBaseParams)
+	{
+	}
+#endif
 
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FInt64Property(UField* InField);
@@ -2243,6 +2385,13 @@ class FUInt16Property : public TProperty_Numeric<uint16>
 	 **/
 	UE_API FUInt16Property(FFieldVariant InOwner, const UECodeGen_Private::FUInt16PropertyParams& Prop);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FUInt16Property(UE::CodeGen::ConstInit::FPropertyParams InBaseParams)
+		: Super(InBaseParams)
+	{
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FUInt16Property(UField* InField);
 #endif // WITH_EDITORONLY_DATA
@@ -2267,6 +2416,13 @@ class FUInt32Property : public TProperty_Numeric<uint32>
 	 * @param PropBase Pointer to the compiled in structure describing the property
 	 **/
 	UE_API FUInt32Property(FFieldVariant InOwner, const UECodeGen_Private::FUInt32PropertyParams& Prop);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FUInt32Property(UE::CodeGen::ConstInit::FPropertyParams InBaseParams)
+		: Super(InBaseParams)
+	{
+	}
+#endif
 
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FUInt32Property(UField* InField);
@@ -2293,6 +2449,13 @@ class FUInt64Property : public TProperty_Numeric<uint64>
 	 **/
 	UE_API FUInt64Property(FFieldVariant InOwner, const UECodeGen_Private::FUInt64PropertyParams& Prop);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FUInt64Property(UE::CodeGen::ConstInit::FPropertyParams InBaseParams)
+		: Super(InBaseParams)
+	{
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FUInt64Property(UField* InField);
 #endif // WITH_EDITORONLY_DATA
@@ -2318,6 +2481,13 @@ class FFloatProperty : public TProperty_Numeric<float>
 	 * @param PropBase Pointer to the compiled in structure describing the property
 	 **/
 	UE_API FFloatProperty(FFieldVariant InOwner, const UECodeGen_Private::FFloatPropertyParams& Prop);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FFloatProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams)
+		: Super(InBaseParams)
+	{
+	}
+#endif
 
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FFloatProperty(UField* InField);
@@ -2350,6 +2520,13 @@ class FDoubleProperty : public TProperty_Numeric<double>
 	 **/
 	UE_API FDoubleProperty(FFieldVariant InOwner, const UECodeGen_Private::FDoublePropertyParams& Prop);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FDoubleProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams)
+		: Super(InBaseParams)
+	{
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FDoubleProperty(UField* InField);
 #endif // WITH_EDITORONLY_DATA
@@ -2361,16 +2538,7 @@ protected:
 	UE_API virtual uint32 GetValueTypeHashInternal(const void* Src) const override;
 };
 
-// Note: Stub only. Used to provide FNativeClassHeaderGenerator::PropertyNew with a way to track an as yet unaliased FFloatProperty/FDoubleProperty within the header tool, which will be resolved to the correct type at run time.
-class FLargeWorldCoordinatesRealProperty : public TProperty_Numeric<double>
-{
-	DECLARE_FIELD_API(FLargeWorldCoordinatesRealProperty, TProperty_Numeric<double>, CASTCLASS_FLargeWorldCoordinatesRealProperty, UE_API)
-
-	FLargeWorldCoordinatesRealProperty(FFieldVariant InOwner, const FName& InName, EObjectFlags InObjectFlags)
-		: TProperty_Numeric(InOwner, InName, InObjectFlags)
-	{
-	}
-};
+using FLargeWorldCoordinatesRealProperty = FDoubleProperty;
 
 /*-----------------------------------------------------------------------------
 	FBoolProperty.
@@ -2395,6 +2563,11 @@ private:
 	/** Mask of the field with the property value. Either equal to ByteMask or 255 in case of 'bool' type. */
 	uint8 FieldMask;
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	// CONSTINIT_UOBJECT_TODO: Size increase
+	void (*SetBitFunc)(void*) = nullptr;
+#endif
+
 public:
 
 	UE_API FBoolProperty(FFieldVariant InOwner, const FName& InName, EObjectFlags InObjectFlags);
@@ -2405,6 +2578,24 @@ public:
 	 * @param PropBase Pointer to the compiled in structure describing the property
 	 **/
 	UE_API FBoolProperty(FFieldVariant InOwner, const UECodeGen_Private::FBoolPropertyParams& Prop);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FBoolProperty(
+		UE::CodeGen::ConstInit::FPropertyParams InBaseParams,
+		int32 InElementSize,
+		bool bIsNativeBool,
+		void (*InSetBitFunc)(void*)
+	)
+		: Super(InBaseParams.SetElementSize(InElementSize))
+		, FieldSize(0) 
+		, ByteOffset(0)
+		, ByteMask(1)
+		, FieldMask(bIsNativeBool ? 0xFF : 1)
+		, SetBitFunc(InSetBitFunc)
+	{
+		PropertyFlags |= CPF_HasGetValueTypeHash;
+	}
+#endif
 
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FBoolProperty(UField* InField);
@@ -2435,44 +2626,47 @@ public:
 	UE_API virtual void ClearValueInternal( void* Data ) const override;
 	UE_API virtual void InitializeValueInternal( void* Dest ) const override;
 	UE_API virtual int32 GetMinAlignment() const override;
-	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults) override;
+	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults) override;
 #if WITH_EDITORONLY_DATA
 	UE_API virtual void AppendSchemaHash(FBlake3& Builder, bool bSkipEditorOnly) const override;
 #endif
 	// End of FProperty interface
 
+protected:
+	void DetermineBitfieldOffsetAndMask(uint32& Offset, uint32& BitMask, void (*SetBit)(void* Obj), SIZE_T SizeOf);
+public:
 	// Emulate the CPP type API, see TPropertyTypeFundamentals
 	// this is incomplete as some operations make no sense for bitfields, for example they don't have a usable address
 	typedef bool TCppType;
-	FORCEINLINE bool GetPropertyValue(void const* A) const
+	inline bool GetPropertyValue(void const* A) const
 	{
 		check(FieldSize != 0);
 		uint8* ByteValue = (uint8*)A + ByteOffset;
 		return !!(*ByteValue & FieldMask);
 	}
-	FORCEINLINE bool GetPropertyValue_InContainer(void const* A, int32 ArrayIndex = 0) const
+	UE_FORCEINLINE_HINT bool GetPropertyValue_InContainer(void const* A, int32 ArrayIndex = 0) const
 	{
 		return GetPropertyValue(ContainerPtrToValuePtr<void>(A, ArrayIndex));
 	}
-	static FORCEINLINE bool GetDefaultPropertyValue()
+	static UE_FORCEINLINE_HINT bool GetDefaultPropertyValue()
 	{
 		return false;
 	}
-	FORCEINLINE bool GetOptionalPropertyValue(void const* B) const
+	UE_FORCEINLINE_HINT bool GetOptionalPropertyValue(void const* B) const
 	{
 		return B ? GetPropertyValue(B) : GetDefaultPropertyValue();
 	}
-	FORCEINLINE bool GetOptionalPropertyValue_InContainer(void const* B, int32 ArrayIndex = 0) const
+	UE_FORCEINLINE_HINT bool GetOptionalPropertyValue_InContainer(void const* B, int32 ArrayIndex = 0) const
 	{
 		return B ? GetPropertyValue_InContainer(B, ArrayIndex) : GetDefaultPropertyValue();
 	}
-	FORCEINLINE void SetPropertyValue(void* A, bool Value) const
+	inline void SetPropertyValue(void* A, bool Value) const
 	{
 		check(FieldSize != 0);
 		uint8* ByteValue = (uint8*)A + ByteOffset;
 		*ByteValue = ((*ByteValue) & ~FieldMask) | (Value ? ByteMask : 0);
 	}
-	FORCEINLINE void SetPropertyValue_InContainer(void* A, bool Value, int32 ArrayIndex = 0) const
+	UE_FORCEINLINE_HINT void SetPropertyValue_InContainer(void* A, bool Value, int32 ArrayIndex = 0) const
 	{
 		SetPropertyValue(ContainerPtrToValuePtr<void>(A, ArrayIndex), Value);
 	}
@@ -2490,22 +2684,35 @@ public:
 	/**
 	 * If the return value is true this FBoolProperty represents C++ bool type.
 	 */
-	FORCEINLINE bool IsNativeBool() const
+	UE_FORCEINLINE_HINT bool IsNativeBool() const
 	{
 		return FieldMask == 0xff;
 	}
 
 	/** Return the the mask that defines the relevant bit for this boolean, or 0xFF if IsNativeBool() is true */
-	FORCEINLINE uint8 GetFieldMask() const
+	UE_FORCEINLINE_HINT uint8 GetFieldMask() const
 	{
 		return FieldMask;
 	}
 
 	/** Return the byte offset from this property's storage type to the byte that FieldMask applies to. Only valid if IsNativeBool() is true. */
-	FORCEINLINE uint8 GetByteOffset() const
+	UE_FORCEINLINE_HINT uint8 GetByteOffset() const
 	{
 		return ByteOffset;
 	}
+
+	/** Return the FieldSize, for debugging purposes */
+	FORCEINLINE uint8 GetBoolFieldSize() const
+	{
+		return FieldSize;
+	}
+
+	/** Return the ByteMask, for debugging purposes */
+	FORCEINLINE uint8 GetByteMask() const
+	{
+		return ByteMask;
+	}
+	
 
 	UE_API uint32 GetValueTypeHashInternal(const void* Src) const override;
 
@@ -2541,6 +2748,19 @@ public:
 	UE_API FObjectPropertyBase(FFieldVariant InOwner, const UECodeGen_Private::FObjectPropertyParams& Prop, EPropertyFlags AdditionalPropertyFlags = CPF_None);
 	UE_API FObjectPropertyBase(FFieldVariant InOwner, const UECodeGen_Private::FObjectPropertyParamsWithoutClass& Prop, EPropertyFlags AdditionalPropertyFlags = CPF_None);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+protected:
+	explicit consteval FObjectPropertyBase(
+		UE::CodeGen::ConstInit::FPropertyParams InBaseParams, 
+		UClass* InPropertyClass
+	)
+		: Super(InBaseParams)
+		, PropertyClass(ConstEval, InPropertyClass)
+	{
+	}
+public:
+#endif
+
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FObjectPropertyBase(UField* InField);
 #endif // WITH_EDITORONLY_DATA
@@ -2572,7 +2792,8 @@ public:
 	// FObjectPropertyBase interface
 public:
 
-	UE_API virtual FString GetCPPTypeCustom(FString* ExtendedTypeText, uint32 CPPExportFlags, const FString& InnerNativeTypeName) const PURE_VIRTUAL(FObjectPropertyBase::GetCPPTypeCustom, return TEXT(""););
+	UE_DEPRECATED(5.7, "GetCPPTypeCustom is deprecated, and object properties now implement GetCPPType directly.")
+	FString GetCPPTypeCustom(FString* ExtendedTypeText, uint32 CPPExportFlags, const FString& InnerNativeTypeName) const { return {}; }
 
 	/**
 	 * Parses a text buffer into an object reference.
@@ -2617,7 +2838,7 @@ public:
 	{
 		return GetObjectPropertyValue(PropertyValueAddress);
 	}
-	FORCEINLINE UObject* LoadObjectPropertyValue_InContainer(const void* PropertyValueAddress, int32 ArrayIndex = 0) const
+	UE_FORCEINLINE_HINT UObject* LoadObjectPropertyValue_InContainer(const void* PropertyValueAddress, int32 ArrayIndex = 0) const
 	{
 		return LoadObjectPropertyValue(ContainerPtrToValuePtr<void>(PropertyValueAddress, ArrayIndex));
 	}
@@ -2650,7 +2871,7 @@ public:
 #if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 	UE_API void SetPropertyClass(UClass* NewPropertyClass);
 #else
-	FORCEINLINE void SetPropertyClass(UClass* NewPropertyClass) { PropertyClass = NewPropertyClass; }
+	UE_FORCEINLINE_HINT void SetPropertyClass(UClass* NewPropertyClass) { PropertyClass = NewPropertyClass; }
 #endif // USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 
 	UE_API virtual void CheckValidObject(void* ValueAddress, TObjectPtr<UObject> OldValue, const void* Defaults = nullptr) const;
@@ -2671,7 +2892,7 @@ protected:
 	UE_API UObject* ConstructDefaultObjectValueIfNecessary(UObject* ExistingValue, FString* OutFailureReason = nullptr, const void* Defaults = nullptr) const;
 
 	// Disable false positive buffer overrun warning during pgoprofile linking step
-	PRAGMA_DISABLE_BUFFER_OVERRUN_WARNING
+	PGO_LINK_DISABLE_WARNINGS
 	/* Helper functions for UObject property types that wrap the object pointer in a smart pointer */
 	template <typename T, typename OutType>
 	void GetWrappedUObjectPtrValues(OutType* OutObjects, const void* SrcAddress, EPropertyMemoryAccess SrcAccess, int32 ArrayIndex, int32 ArrayCount) const
@@ -2729,7 +2950,7 @@ protected:
 		}
 	}
 	// Enable back buffer overrun warning
-	PRAGMA_ENABLE_BUFFER_OVERRUN_WARNING
+	PGO_LINK_ENABLE_WARNINGS
 
 	template <typename T, typename ValueType>
 	void SetWrappedUObjectPtrValues(void* DestAddress, EPropertyMemoryAccess DestAccess, ValueType* InValues, int32 ArrayIndex, int32 ArrayCount) const
@@ -2830,7 +3051,18 @@ public:
 	{
 		this->PropertyClass = InClass;
 	}
-	
+
+#if UE_WITH_CONSTINIT_UOBJECT
+protected:
+	explicit consteval TFObjectPropertyBase(
+		UE::CodeGen::ConstInit::FPropertyParams InBaseParams,
+		UClass* InPropertyClass
+	)
+		: Super(InBaseParams, InPropertyClass)
+	{
+	}
+public:
+#endif
 
 #if WITH_EDITORONLY_DATA
 	explicit TFObjectPropertyBase(UField* InField)
@@ -2847,14 +3079,6 @@ public:
 			|| (EnumHasAnyFlags(InReferenceType, EPropertyObjectReferenceType::Soft) && TIsSoftObjectPointerType<InTCppType>::Value);
 	}
 	// End of FProperty interface
-
-	// TProperty::GetCPPType should not be used here
-	virtual FString GetCPPType(FString* ExtendedTypeText, uint32 CPPExportFlags) const override
-	{
-		check(this->PropertyClass);
-		return this->GetCPPTypeCustom(ExtendedTypeText, CPPExportFlags, 
-			FString::Printf(TEXT("%s%s"), this->PropertyClass->GetPrefixCPP(), *this->PropertyClass->GetName()));
-	}
 };
 
 enum class EObjectPropertyOptions
@@ -2880,11 +3104,19 @@ class FObjectProperty : public TFObjectPropertyBase<TObjectPtr<UObject>>
 	 **/
 	UE_API FObjectProperty(FFieldVariant InOwner, const UECodeGen_Private::FObjectPropertyParams& Prop);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FObjectProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams, UClass* PropertyClass)
+		: Super(InBaseParams, PropertyClass)
+	{
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FObjectProperty(UField* InField);
 #endif // WITH_EDITORONLY_DATA
 
 	// UHT interface
+	UE_API virtual FString GetCPPType(FString* ExtendedTypeText, uint32 CPPExportFlags) const override;
 	UE_API virtual FString GetCPPMacroType( FString& ExtendedTypeText ) const  override;
 	// End of UHT interface
 
@@ -2895,7 +3127,7 @@ class FObjectProperty : public TFObjectPropertyBase<TObjectPtr<UObject>>
 #endif // UE_WITH_REMOTE_OBJECT_HANDLE
 	UE_API virtual void EmitReferenceInfo(UE::GC::FSchemaBuilder& Schema, int32 BaseOffset, TArray<const FStructProperty*>& EncounteredStructProps, UE::GC::FPropertyStack& DebugPath) override;
 	UE_API virtual const TCHAR* ImportText_Internal(const TCHAR* Buffer, void* ContainerOrPropertyPtr, EPropertyPointerType PropertyPointerType, UObject* OwnerObject, int32 PortFlags, FOutputDevice* ErrorText) const override;
-	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults) override;
+	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults) override;
 	UE_API virtual bool AllowCrossLevel() const override;
 private:
 	UE_API virtual uint32 GetValueTypeHashInternal(const void* Src) const override;
@@ -2921,7 +3153,6 @@ protected:
 	UE_API virtual void SetObjectPropertyValueUnchecked_InContainer(void* ContainerAddress, UObject* Value, int32 ArrayIndex = 0) const override;
 	UE_API virtual void SetObjectPtrPropertyValueUnchecked_InContainer(void* ContainerAddress, TObjectPtr<UObject> Ptr, int32 ArrayIndex = 0) const override;
 public:
-	UE_API virtual FString GetCPPTypeCustom(FString* ExtendedTypeText, uint32 CPPExportFlags, const FString& InnerNativeTypeName)  const override;
 	// End of FObjectPropertyBase interface
 	
 	/**
@@ -2990,6 +3221,13 @@ class FWeakObjectProperty : public TFObjectPropertyBase<FWeakObjectPtr>
 	 **/
 	UE_API FWeakObjectProperty(FFieldVariant InOwner, const UECodeGen_Private::FWeakObjectPropertyParams& Prop);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FWeakObjectProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams, UClass* PropertyClass)
+		: Super(InBaseParams, PropertyClass)
+	{
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FWeakObjectProperty(UField* InField);
 #endif // WITH_EDITORONLY_DATA
@@ -2997,7 +3235,6 @@ class FWeakObjectProperty : public TFObjectPropertyBase<FWeakObjectPtr>
 	// UHT interface
 	UE_API virtual FString GetCPPMacroType( FString& ExtendedTypeText ) const  override;
 	UE_API virtual FString GetCPPType( FString* ExtendedTypeText, uint32 CPPExportFlags ) const override;
-	UE_API virtual FString GetCPPTypeCustom(FString* ExtendedTypeText, uint32 CPPExportFlags, const FString& InnerNativeTypeName) const override;
 	// End of UHT interface
 
 	// FProperty interface
@@ -3053,10 +3290,16 @@ class FLazyObjectProperty : public TFObjectPropertyBase<FLazyObjectPtr>
 	UE_API explicit FLazyObjectProperty(UField* InField);
 #endif // WITH_EDITORONLY_DATA
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FLazyObjectProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams, UClass* PropertyClass)
+		: Super(InBaseParams, PropertyClass)
+	{
+	}
+#endif
+
 	// UHT interface
 	UE_API virtual FString GetCPPMacroType( FString& ExtendedTypeText ) const  override;
 	UE_API virtual FString GetCPPType( FString* ExtendedTypeText, uint32 CPPExportFlags ) const override;
-	UE_API virtual FString GetCPPTypeCustom(FString* ExtendedTypeText, uint32 CPPExportFlags, const FString& InnerNativeTypeName) const override;
 	// End of UHT interface
 
 	// FProperty interface
@@ -3113,6 +3356,13 @@ class FSoftObjectProperty : public TFObjectPropertyBase<FSoftObjectPtr>
 	 **/
 	UE_API FSoftObjectProperty(FFieldVariant InOwner, const UECodeGen_Private::FObjectPropertyParamsWithoutClass& Prop, UClass* InClass);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FSoftObjectProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams, UClass* PropertyClass)
+		: Super(InBaseParams, PropertyClass)
+	{
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FSoftObjectProperty(UField* InField);
 #endif // WITH_EDITORONLY_DATA
@@ -3131,7 +3381,7 @@ protected:
 	UE_API virtual void ExportText_Internal( FString& ValueStr, const void* PropertyValueOrContainer, EPropertyPointerType PropertyPointerType, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope ) const override;
 	UE_API virtual const TCHAR* ImportText_Internal(const TCHAR* Buffer, void* ContainerOrPropertyPtr, EPropertyPointerType PropertyPointerType, UObject* OwnerObject, int32 PortFlags, FOutputDevice* ErrorText) const override;
 public:
-	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults) override;
+	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults) override;
 	// End of FProperty interface
 
 	// FObjectProperty interface
@@ -3148,7 +3398,6 @@ protected:
 	UE_API virtual void SetObjectPtrPropertyValueUnchecked_InContainer(void* ContainerAddress, TObjectPtr<UObject> Ptr, int32 ArrayIndex = 0) const override;
 public:
 	UE_API virtual bool AllowCrossLevel() const override;
-	UE_API virtual FString GetCPPTypeCustom(FString* ExtendedTypeText, uint32 CPPExportFlags, const FString& InnerNativeTypeName) const override;
 	UE_API virtual FString GetCPPType(FString* ExtendedTypeText, uint32 CPPExportFlags) const override;
 
 private:
@@ -3183,6 +3432,14 @@ public:
 	 **/
 	UE_API FClassProperty(FFieldVariant InOwner, const UECodeGen_Private::FClassPropertyParams& Prop);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FClassProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams, UClass* InPropertyClass, UClass* InMetaClass)
+		: Super(InBaseParams, InPropertyClass)
+		, MetaClass(ConstEval, InMetaClass)
+	{
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FClassProperty(UField* InField);
 #endif // WITH_EDITORONLY_DATA
@@ -3210,7 +3467,6 @@ public:
 #endif
 	// End of FProperty interface
 
-	UE_API virtual FString GetCPPTypeCustom(FString* ExtendedTypeText, uint32 CPPExportFlags, const FString& InnerNativeTypeName)  const override;
 
 	/**
 	 * Setter function for this property's MetaClass member. Favor this function 
@@ -3224,7 +3480,7 @@ public:
 #if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 	UE_API void SetMetaClass(UClass* NewMetaClass);
 #else
-	FORCEINLINE void SetMetaClass(UClass* NewMetaClass) { MetaClass = NewMetaClass; }
+	UE_FORCEINLINE_HINT void SetMetaClass(UClass* NewMetaClass) { MetaClass = NewMetaClass; }
 #endif // USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 };
 
@@ -3253,6 +3509,14 @@ public:
 	 **/
 	UE_API FSoftClassProperty(FFieldVariant InOwner, const UECodeGen_Private::FSoftClassPropertyParams& Prop);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FSoftClassProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams, UClass* ClassClass, UClass* InMetaClass)
+		: Super(InBaseParams, ClassClass)
+		, MetaClass(ConstEval, InMetaClass)
+	{
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FSoftClassProperty(UField* InField);
 #endif // WITH_EDITORONLY_DATA
@@ -3275,7 +3539,6 @@ public:
 	UE_API virtual bool SameType(const FProperty* Other) const override;
 	// End of FProperty interface
 
-	UE_API virtual FString GetCPPTypeCustom(FString* ExtendedTypeText, uint32 CPPExportFlags, const FString& InnerNativeTypeName)  const override;
 
 	/**
 	 * Setter function for this property's MetaClass member. Favor this function 
@@ -3289,7 +3552,7 @@ public:
 #if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 	UE_API void SetMetaClass(UClass* NewMetaClass);
 #else
-	FORCEINLINE void SetMetaClass(UClass* NewMetaClass) { MetaClass = NewMetaClass; }
+	UE_FORCEINLINE_HINT void SetMetaClass(UClass* NewMetaClass) { MetaClass = NewMetaClass; }
 #endif // USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 };
 
@@ -3321,6 +3584,14 @@ public:
 	 * @param PropBase Pointer to the compiled in structure describing the property
 	 **/
 	UE_API FInterfaceProperty(FFieldVariant InOwner, const UECodeGen_Private::FInterfacePropertyParams& Prop);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FInterfaceProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams, UClass* InInterfaceClass)
+		: Super(InBaseParams)
+		, InterfaceClass(ConstEval, InInterfaceClass)
+	{
+	}
+#endif
 
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FInterfaceProperty(UField* InField);
@@ -3370,7 +3641,7 @@ public:
 #if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 	UE_API void SetInterfaceClass(UClass* NewInterfaceClass);
 #else
-	FORCEINLINE void SetInterfaceClass(UClass* NewInterfaceClass) { InterfaceClass = NewInterfaceClass; }
+	UE_FORCEINLINE_HINT void SetInterfaceClass(UClass* NewInterfaceClass) { InterfaceClass = NewInterfaceClass; }
 #endif // USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 };
 
@@ -3398,6 +3669,13 @@ public:
 	 **/
 	UE_API FNameProperty(FFieldVariant InOwner, const UECodeGen_Private::FNamePropertyParams& Prop);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FNameProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams)
+		: Super(InBaseParams)
+	{
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FNameProperty(UField* InField);
 #endif // WITH_EDITORONLY_DATA
@@ -3407,7 +3685,7 @@ protected:
 	UE_API virtual void ExportText_Internal( FString& ValueStr, const void* PropertyValueOrContainer, EPropertyPointerType PropertyPointerType, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope ) const override;
 	UE_API virtual const TCHAR* ImportText_Internal(const TCHAR* Buffer, void* ContainerOrPropertyPtr, EPropertyPointerType PropertyPointerType, UObject* OwnerObject, int32 PortFlags, FOutputDevice* ErrorText) const override;
 public:
-	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults) override;
+	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults) override;
 	UE_API uint32 GetValueTypeHashInternal(const void* Src) const override;
 	// End of FProperty interface
 };
@@ -3456,6 +3734,17 @@ public:
 	 * @param PropBase Pointer to the compiled in structure describing the property
 	 **/
 	UE_API FArrayProperty(FFieldVariant InOwner, const UECodeGen_Private::FArrayPropertyParams& Prop);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FArrayProperty(
+		UE::CodeGen::ConstInit::FPropertyParams InBaseParams, EArrayPropertyFlags InArrayFlags, FProperty* InInnerProperty
+	)
+		: Super(InBaseParams)
+		, ArrayFlags(InArrayFlags)
+		, Inner(InInnerProperty)
+	{
+	}
+#endif
 
 	UE_API virtual ~FArrayProperty();
 
@@ -3518,7 +3807,7 @@ public:
 	UE_API virtual bool ContainsObjectReference(TArray<const FStructProperty*>& EncounteredStructProps, EPropertyObjectReferenceType InReferenceType = EPropertyObjectReferenceType::Strong) const override;
 	UE_API virtual void EmitReferenceInfo(UE::GC::FSchemaBuilder& Schema, int32 BaseOffset, TArray<const FStructProperty*>& EncounteredStructProps, UE::GC::FPropertyStack& DebugPath) override;
 	UE_API virtual bool SameType(const FProperty* Other) const override;
-	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults) override;
+	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults) override;
 
 	virtual int32 GetMinAlignment() const override
 	{
@@ -3594,6 +3883,27 @@ public:
 	 **/
 	UE_API FMapProperty(FFieldVariant InOwner, const UECodeGen_Private::FMapPropertyParams& Prop);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FMapProperty(
+		UE::CodeGen::ConstInit::FPropertyParams InBaseParams,
+		FProperty* InKeyProperty,
+		FProperty* InValueProperty,
+		EMapPropertyFlags InMapFlags,
+		int32 InKeySize,
+		int16 InKeyAlignment,
+		int32 InValueSize,
+		int16 InValueAlignment
+	)
+		: Super(InBaseParams)
+		, KeyProp(InKeyProperty)
+		, ValueProp(InValueProperty)
+		, MapLayout()
+		, MapFlags(InMapFlags)
+	{
+		MapLayout = FScriptMap::GetScriptLayout(InKeySize, InKeyAlignment, InValueSize, InValueAlignment);
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FMapProperty(UField* InField);
 #endif // WITH_EDITORONLY_DATA
@@ -3654,7 +3964,7 @@ public:
 	UE_API virtual bool ContainsObjectReference(TArray<const FStructProperty*>& EncounteredStructProps, EPropertyObjectReferenceType InReferenceType = EPropertyObjectReferenceType::Strong) const override;
 	UE_API virtual void EmitReferenceInfo(UE::GC::FSchemaBuilder& Schema, int32 BaseOffset, TArray<const FStructProperty*>& EncounteredStructProps, UE::GC::FPropertyStack& DebugPath) override;
 	UE_API virtual bool SameType(const FProperty* Other) const override;
-	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults) override;
+	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults) override;
 	UE_API virtual void* GetValueAddressAtIndex_Direct(const FProperty* Inner, void* InValueAddress, int32 LogicalIndex) const override;
 	UE_API virtual bool UseBinaryOrNativeSerialization(const FArchive& Ar) const override;
 	UE_API virtual bool LoadTypeName(UE::FPropertyTypeName Type, const FPropertyTag* Tag = nullptr) override;
@@ -3743,6 +4053,21 @@ public:
 	 **/
 	UE_API FSetProperty(FFieldVariant InOwner, const UECodeGen_Private::FSetPropertyParams& Prop);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FSetProperty(
+		UE::CodeGen::ConstInit::FPropertyParams InBaseParams,
+		FProperty* InElementProperty,
+		int32 InElementPropertySize,
+		int32 InElementPropertyAlignment
+	)
+		: Super(InBaseParams)
+		, ElementProp(InElementProperty)
+		, SetLayout(FScriptSet::GetScriptLayout(InElementPropertySize, InElementPropertyAlignment))
+	{
+	}
+#endif
+
+
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FSetProperty(UField* InField);
 #endif // WITH_EDITORONLY_DATA
@@ -3784,7 +4109,7 @@ public:
 	UE_API virtual bool ContainsObjectReference(TArray<const FStructProperty*>& EncounteredStructProps, EPropertyObjectReferenceType InReferenceType = EPropertyObjectReferenceType::Strong) const override;
 	UE_API virtual void EmitReferenceInfo(UE::GC::FSchemaBuilder& Schema, int32 BaseOffset, TArray<const FStructProperty*>& EncounteredStructProps, UE::GC::FPropertyStack& DebugPath) override;
 	UE_API virtual bool SameType(const FProperty* Other) const override;
-	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults) override;
+	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults) override;
 	UE_API virtual void* GetValueAddressAtIndex_Direct(const FProperty* Inner, void* InValueAddress, int32 LogicalIndex) const override;
 	UE_API virtual bool UseBinaryOrNativeSerialization(const FArchive& Ar) const override;
 	UE_API virtual bool LoadTypeName(UE::FPropertyTypeName Type, const FPropertyTag* Tag = nullptr) override;
@@ -3877,7 +4202,7 @@ public:
 	 *	@param	InProperty: the property associated with this memory
 	 *	@param	InArray: pointer to raw memory that corresponds to this array. This can be NULL, and sometimes is, but in that case almost all operations will crash.
 	**/
-	FORCEINLINE FScriptArrayHelper(const FArrayProperty* InProperty, const void* InArray)
+	UE_FORCEINLINE_HINT FScriptArrayHelper(const FArrayProperty* InProperty, const void* InArray)
 		: FScriptArrayHelper(Internal, InProperty->Inner, InArray, InProperty->Inner->GetElementSize(), InProperty->Inner->GetMinAlignment(), InProperty->ArrayFlags)
 	{
 	}
@@ -3887,7 +4212,7 @@ public:
 	 *	@param	Index: Index to check
 	 *	@return true if accessing this element is legal.
 	**/
-	FORCEINLINE bool IsValidIndex( int32 Index ) const
+	UE_FORCEINLINE_HINT bool IsValidIndex( int32 Index ) const
 	{
 		return Index >= 0 && Index < Num();
 	}
@@ -3895,7 +4220,7 @@ public:
 	 *	Return the number of elements in the array.
 	 *	@return	The number of elements in the array.
 	**/
-	FORCEINLINE int32 Num() const
+	inline int32 Num() const
 	{
 		int32 Result = WithScriptArray([](auto* Array) { return Array->Num(); });
 		checkSlow(Result >= 0);
@@ -3906,7 +4231,7 @@ public:
 	 *	Needed to allow reading of the num when the array is 'invalid' during its intrusive unset state.
 	 *	@return	The number of elements in the array.
 	**/
-	FORCEINLINE int32 NumUnchecked() const
+	inline int32 NumUnchecked() const
 	{
 		int32 Result = WithScriptArray([](auto* Array) { return Array->NumUnchecked(); });
 		return Result;
@@ -3916,7 +4241,7 @@ public:
 	 *	@param	Index: index of the item to return a pointer to.
 	 *	@return	Pointer to this element, or NULL if the array is empty
 	**/
-	FORCEINLINE uint8* GetRawPtr(int32 Index = 0)
+	inline uint8* GetRawPtr(int32 Index = 0)
 	{
 		if (!Num())
 		{
@@ -3932,7 +4257,7 @@ public:
 	 *	@param	Index: index of the item to return a pointer to.
 	 *	@return	Pointer to this element, or NULL if the array is empty
 	**/
-	FORCEINLINE uint8* GetElementPtr(int32 Index = 0)
+	UE_FORCEINLINE_HINT uint8* GetElementPtr(int32 Index = 0)
 	{
 		return GetRawPtr(Index);
 	}
@@ -4011,7 +4336,7 @@ public:
 	*	Add a blank, constructed values to the end of the array.
 	*	@return	the index of the newly added item.
 	**/
-	FORCEINLINE int32 AddValue()
+	UE_FORCEINLINE_HINT int32 AddValue()
 	{ 
 		return AddValues(1);
 	}
@@ -4031,7 +4356,7 @@ public:
 	*	Add an uninitialized value to the end of the array.
 	*	@return	the index of the newly added item.
 	**/
-	FORCEINLINE int32 AddUninitializedValue()
+	UE_FORCEINLINE_HINT int32 AddUninitializedValue()
 	{
 		return AddUninitializedValues(1);
 	}
@@ -4246,12 +4571,12 @@ private:
 class FScriptArrayHelper_InContainer : public FScriptArrayHelper
 {
 public:
-	FORCEINLINE FScriptArrayHelper_InContainer(const FArrayProperty* InProperty, const void* InContainer, int32 FixedArrayIndex=0)
+	UE_FORCEINLINE_HINT FScriptArrayHelper_InContainer(const FArrayProperty* InProperty, const void* InContainer, int32 FixedArrayIndex=0)
 		:FScriptArrayHelper(InProperty, InProperty->ContainerPtrToValuePtr<void>(InContainer, FixedArrayIndex))
 	{
 	}
 
-	FORCEINLINE FScriptArrayHelper_InContainer(const FArrayProperty* InProperty, const UObject* InContainer, int32 FixedArrayIndex=0)
+	UE_FORCEINLINE_HINT FScriptArrayHelper_InContainer(const FArrayProperty* InProperty, const UObject* InContainer, int32 FixedArrayIndex=0)
 		:FScriptArrayHelper(InProperty, InProperty->ContainerPtrToValuePtr<void>(InContainer, FixedArrayIndex))
 	{
 	}
@@ -4412,7 +4737,7 @@ public:
 	 *
 	 * @return true if accessing this element is legal.
 	 */
-	FORCEINLINE bool IsValidIndex(int32 InternalIndex) const
+	UE_FORCEINLINE_HINT bool IsValidIndex(int32 InternalIndex) const
 	{
 		return WithScriptMap([InternalIndex](auto* Map) { return Map->IsValidIndex(InternalIndex); });
 	}
@@ -4422,7 +4747,7 @@ public:
 	 *
 	 * @return The number of elements in the map.
 	 */
-	FORCEINLINE int32 Num() const
+	inline int32 Num() const
 	{
 		int32 Result = WithScriptMap([](auto* Map) { return Map->Num(); });
 		checkSlow(Result >= 0); 
@@ -4434,7 +4759,7 @@ public:
 	* Needed to allow reading of the num when the map is 'invalid' during its intrusive unset state.
 	* @return The number of elements in the map.
 	*/
-	FORCEINLINE int32 NumUnchecked() const
+	inline int32 NumUnchecked() const
 	{
 		int32 Result = WithScriptMap([](auto* Map) { return Map->NumUnchecked(); });
 		checkSlow(Result >= 0); 
@@ -4446,7 +4771,7 @@ public:
 	 *
 	 * @return The (non-inclusive) maximum index of elements in the map.
 	 */
-	FORCEINLINE int32 GetMaxIndex() const
+	inline int32 GetMaxIndex() const
 	{
 		return WithScriptMap([](auto* Map)
 		{
@@ -4463,7 +4788,7 @@ public:
 	 *
 	 * @return Pointer to the pair, or nullptr if the map is empty.
 	 */
-	FORCEINLINE uint8* GetPairPtr(int32 InternalIndex)
+	inline uint8* GetPairPtr(int32 InternalIndex)
 	{
 		return WithScriptMap([this, InternalIndex](auto* Map) -> uint8*
 		{
@@ -4485,7 +4810,7 @@ public:
 	 *
 	 * @return Pointer to the pair, or nullptr if the map is empty.
 	 */
-	FORCEINLINE const uint8* GetPairPtr(const int32 InternalIndex) const
+	UE_FORCEINLINE_HINT const uint8* GetPairPtr(const int32 InternalIndex) const
 	{
 		return const_cast<FScriptMapHelper*>(this)->GetPairPtr(InternalIndex);
 	}
@@ -4499,7 +4824,7 @@ public:
 	 *
 	 * @return Pointer to the key, or nullptr if the map is empty.
 	 */
-	FORCEINLINE uint8* GetKeyPtr(int32 InternalIndex)
+	inline uint8* GetKeyPtr(int32 InternalIndex)
 	{
 		return WithScriptMap([this, InternalIndex](auto* Map) -> uint8*
 		{
@@ -4521,7 +4846,7 @@ public:
 	 *
 	 * @return Pointer to the value, or nullptr if the map is empty.
 	 */
-	FORCEINLINE uint8* GetValuePtr(int32 InternalIndex)
+	inline uint8* GetValuePtr(int32 InternalIndex)
 	{
 		return WithScriptMap([this, InternalIndex](auto* Map) -> uint8*
 		{
@@ -4543,7 +4868,7 @@ public:
 	 *
 	 * @return Pointer to the pair, or will fail a check if an invalid iterator is provided.
 	 */
-	FORCEINLINE uint8* GetPairPtr(const FIterator Iterator)
+	inline uint8* GetPairPtr(const FIterator Iterator)
 	{
 		return WithScriptMap([this, Iterator](auto* Map) -> uint8*
 		{
@@ -4559,7 +4884,7 @@ public:
 	 *
 	 * @return Pointer to the pair, or will fail a check if an invalid iterator is provided.
 	 */
-	FORCEINLINE const uint8* GetPairPtr(const FIterator Iterator) const
+	UE_FORCEINLINE_HINT const uint8* GetPairPtr(const FIterator Iterator) const
 	{
 		return const_cast<FScriptMapHelper*>(this)->GetPairPtr(Iterator);
 	}
@@ -4573,7 +4898,7 @@ public:
 	 *
 	 * @return Pointer to the key, or will fail a check if an invalid iterator is provided.
 	 */
-	FORCEINLINE uint8* GetKeyPtr(const FIterator Iterator)
+	inline uint8* GetKeyPtr(const FIterator Iterator)
 	{
 		return WithScriptMap([this, Iterator](auto* Map) -> uint8*
 		{
@@ -4591,7 +4916,7 @@ public:
 	 *
 	 * @return Pointer to the key, or will fail a check if an invalid iterator is provided.
 	 */
-	FORCEINLINE const uint8* GetKeyPtr(const FIterator Iterator) const
+	UE_FORCEINLINE_HINT const uint8* GetKeyPtr(const FIterator Iterator) const
 	{
 		return const_cast<FScriptMapHelper*>(this)->GetKeyPtr(Iterator);
 	}
@@ -4603,7 +4928,7 @@ public:
 	 *
 	 * @return Pointer to the value, or will fail a check if an invalid iterator is provided.
 	 */
-	FORCEINLINE uint8* GetValuePtr(const FIterator Iterator)
+	inline uint8* GetValuePtr(const FIterator Iterator)
 	{
 		return WithScriptMap([this, Iterator](auto* Map) -> uint8*
 		{
@@ -4619,7 +4944,7 @@ public:
 	 *
 	 * @return Pointer to the value, or will fail a check if an invalid iterator is provided.
 	 */
-	FORCEINLINE const uint8* GetValuePtr(const FIterator Iterator) const
+	UE_FORCEINLINE_HINT const uint8* GetValuePtr(const FIterator Iterator) const
 	{
 		return const_cast<FScriptMapHelper*>(this)->GetValuePtr(Iterator);
 	}
@@ -4694,7 +5019,7 @@ public:
 	 *
 	 * @return  The index of the added element.
 	 */
-	FORCEINLINE int32 AddUninitializedValue()
+	inline int32 AddUninitializedValue()
 	{
 		return WithScriptMap([this](auto* Map)
 		{
@@ -4776,6 +5101,34 @@ public:
 		{
 			check(Map->IsValidIndex(InternalIndex));
 
+			// Checking against max as sparse sets may want to remove a range including invalid items, so num is not a correct validation here
+			check(InternalIndex + Count <= Map->Max());
+
+#if UE_USE_COMPACT_SET_AS_DEFAULT
+			auto GetHashKey = [this](const void* ElementKey)
+			{
+				return KeyProp->GetValueTypeHash(ElementKey);
+			};
+
+			auto DestroyElement = [this](void* Element)
+			{
+				if (!(KeyProp->PropertyFlags & (CPF_IsPlainOldData | CPF_NoDestructor)))
+				{
+					KeyProp->DestroyValue(Element);
+				}
+				void* ValuePtr = (uint8*)Element + MapLayout.ValueOffset;
+				if (!(ValueProp->PropertyFlags & (CPF_IsPlainOldData | CPF_NoDestructor)))
+				{
+					ValueProp->DestroyValue(ValuePtr);
+				}
+			};
+
+			// Last element will get swapped into current spot, so go in reverse so everything moves safely
+			for (int32 Index = InternalIndex + Count - 1; Index >= InternalIndex; --Index)
+			{
+				Map->RemoveAt(Index, MapLayout, GetHashKey, DestroyElement);
+			}
+#else
 			DestructItems(InternalIndex, Count);
 			for (int32 LocalCount = Count, LocalIndex = InternalIndex; LocalCount; ++LocalIndex)
 			{
@@ -4785,6 +5138,7 @@ public:
 					--LocalCount;
 				}
 			}
+#endif
 		});
 	}
 
@@ -4926,7 +5280,7 @@ public:
 	 *
 	 * @return A pointer to the found pair, or nullptr if none was found.
 	 */
-	FORCEINLINE uint8* FindMapPairPtrWithKey(const void* PairWithKeyToFind, int32 IndexHint = 0)
+	inline uint8* FindMapPairPtrWithKey(const void* PairWithKeyToFind, int32 IndexHint = 0)
 	{
 		const int32 InternalIndex = FindMapIndexWithKey(PairWithKeyToFind, IndexHint);
 		uint8* Result = (InternalIndex >= 0) ? GetPairPtrWithoutCheck(InternalIndex) : nullptr;
@@ -5109,7 +5463,7 @@ public:
 	}
 
 private:
-	FORCEINLINE FScriptMapHelper(EInternal, FProperty* InKeyProp, FProperty* InValueProp, const void* InMap, const FScriptMapLayout& InMapLayout, EMapPropertyFlags InMapFlags)
+	inline FScriptMapHelper(EInternal, FProperty* InKeyProp, FProperty* InValueProp, const void* InMap, const FScriptMapLayout& InMapLayout, EMapPropertyFlags InMapFlags)
 		: KeyProp  (InKeyProp)
 		, ValueProp(InValueProp)
 		, MapLayout(InMapLayout)
@@ -5232,7 +5586,7 @@ private:
 	 *
 	 * @return Pointer to the pair, or nullptr if the map is empty.
 	 */
-	FORCEINLINE uint8* GetPairPtrWithoutCheck(int32 InternalIndex)
+	UE_FORCEINLINE_HINT uint8* GetPairPtrWithoutCheck(int32 InternalIndex)
 	{
 		return WithScriptMap([this, InternalIndex](auto* Map) { return (uint8*)Map->GetData(InternalIndex, MapLayout); });
 	}
@@ -5244,7 +5598,7 @@ private:
 	 *
 	 * @return Pointer to the pair, or nullptr if the map is empty.
 	 */
-	FORCEINLINE const uint8* GetPairPtrWithoutCheck(int32 InternalIndex) const
+	UE_FORCEINLINE_HINT const uint8* GetPairPtrWithoutCheck(int32 InternalIndex) const
 	{
 		return const_cast<FScriptMapHelper*>(this)->GetPairPtrWithoutCheck(InternalIndex);
 	}
@@ -5256,7 +5610,7 @@ private:
 	 *
 	 * @return Pointer to the key, or nullptr if the map is empty.
 	 */
-	FORCEINLINE uint8* GetKeyPtrWithoutCheck(int32 InternalIndex)
+	UE_FORCEINLINE_HINT uint8* GetKeyPtrWithoutCheck(int32 InternalIndex)
 	{
 		return WithScriptMap([this, InternalIndex](auto* Map) { return (uint8*)Map->GetData(InternalIndex, MapLayout); });
 	}
@@ -5268,7 +5622,7 @@ private:
 	 *
 	 * @return Pointer to the pair, or nullptr if the map is empty.
 	 */
-	FORCEINLINE const uint8* GetKeyPtrWithoutCheck(int32 InternalIndex) const
+	UE_FORCEINLINE_HINT const uint8* GetKeyPtrWithoutCheck(int32 InternalIndex) const
 	{
 		return const_cast<FScriptMapHelper*>(this)->GetKeyPtrWithoutCheck(InternalIndex);
 	}
@@ -5280,7 +5634,7 @@ private:
 	 *
 	 * @return Pointer to the pair, or nullptr if the map is empty.
 	 */
-	FORCEINLINE uint8* GetValuePtrWithoutCheck(int32 InternalIndex)
+	UE_FORCEINLINE_HINT uint8* GetValuePtrWithoutCheck(int32 InternalIndex)
 	{
 		return WithScriptMap([this, InternalIndex](auto* Map) { return (uint8*)Map->GetData(InternalIndex, MapLayout) + MapLayout.ValueOffset; });
 	}
@@ -5292,7 +5646,7 @@ private:
 	 *
 	 * @return Pointer to the pair, or nullptr if the map is empty.
 	 */
-	FORCEINLINE const uint8* GetValuePtrWithoutCheck(int32 InternalIndex) const
+	UE_FORCEINLINE_HINT const uint8* GetValuePtrWithoutCheck(int32 InternalIndex) const
 	{
 		return const_cast<FScriptMapHelper*>(this)->GetValuePtrWithoutCheck(InternalIndex);
 	}
@@ -5312,7 +5666,7 @@ public:
 class FScriptMapHelper_InContainer : public FScriptMapHelper
 {
 public:
-	FORCEINLINE FScriptMapHelper_InContainer(const FMapProperty* InProperty, const void* InArray, int32 FixedArrayIndex=0)
+	UE_FORCEINLINE_HINT FScriptMapHelper_InContainer(const FMapProperty* InProperty, const void* InArray, int32 FixedArrayIndex=0)
 		:FScriptMapHelper(InProperty, InProperty->ContainerPtrToValuePtr<void>(InArray, FixedArrayIndex))
 	{
 	}
@@ -5376,7 +5730,7 @@ public:
 	*
 	* @return true if accessing this element is legal.
 	*/
-	FORCEINLINE bool IsValidIndex(int32 InternalIndex) const
+	UE_FORCEINLINE_HINT bool IsValidIndex(int32 InternalIndex) const
 	{
 		return Set->IsValidIndex(InternalIndex);
 	}
@@ -5386,7 +5740,7 @@ public:
 	*
 	* @return The number of elements in the set.
 	*/
-	FORCEINLINE int32 Num() const
+	inline int32 Num() const
 	{
 		const int32 Result = Set->Num();
 		checkSlow(Result >= 0); 
@@ -5398,7 +5752,7 @@ public:
 	*	Needed to allow reading of the num when the set is 'invalid' during its intrusive unset state.
 	* @return The number of elements in the set.
 	*/
-	FORCEINLINE int32 NumUnchecked() const
+	inline int32 NumUnchecked() const
 	{
 		const int32 Result = Set->NumUnchecked();
 		return Result;
@@ -5409,7 +5763,7 @@ public:
 	*
 	* @return The (non-inclusive) maximum index of elements in the set.
 	*/
-	FORCEINLINE int32 GetMaxIndex() const
+	inline int32 GetMaxIndex() const
 	{
 		const int32 Result = Set->GetMaxIndex();
 		checkSlow(Result >= Num());
@@ -5423,7 +5777,7 @@ public:
 	*
 	* @return The number of elements in the set.
 	*/
-	static FORCEINLINE int32 Num(const void* Target)
+	static inline int32 Num(const void* Target)
 	{
 		const int32 Result = ((const FScriptSet*)Target)->Num();
 		checkSlow(Result >= 0); 
@@ -5437,7 +5791,7 @@ public:
 	*
 	* @return Pointer to the element, or nullptr if the set is empty.
 	*/
-	FORCEINLINE uint8* GetElementPtr(int32 InternalIndex)
+	inline uint8* GetElementPtr(int32 InternalIndex)
 	{
 		if (Num() == 0)
 		{
@@ -5456,7 +5810,7 @@ public:
 	*
 	* @return Pointer to the element, or nullptr if the set is empty.
 	*/
-	FORCEINLINE const uint8* GetElementPtr(int32 InternalIndex) const
+	UE_FORCEINLINE_HINT const uint8* GetElementPtr(int32 InternalIndex) const
 	{
 		return const_cast<FScriptSetHelper*>(this)->GetElementPtr(InternalIndex);
 	}
@@ -5468,7 +5822,7 @@ public:
 	 *
 	 * @return Pointer to the element, or will fail a check if an invalid iterator is provided.
 	 */
-	FORCEINLINE uint8* GetElementPtr(const FIterator Iterator)
+	inline uint8* GetElementPtr(const FIterator Iterator)
 	{
 		checkf(Iterator, TEXT("Invalid Iterator. Test Iterator before calling this method."));
 		return (uint8*)Set->GetData(Iterator.GetInternalIndex(), SetLayout);
@@ -5481,7 +5835,7 @@ public:
 	 *
 	 * @return Pointer to the element, or will fail a check if an invalid iterator is provided.
 	 */
-	FORCEINLINE const uint8* GetElementPtr(const FIterator Iterator) const
+	UE_FORCEINLINE_HINT const uint8* GetElementPtr(const FIterator Iterator) const
 	{
 		return const_cast<FScriptSetHelper*>(this)->GetElementPtr(Iterator);
 	}
@@ -5528,7 +5882,7 @@ public:
 	*
 	* @return  The index of the added element.
 	*/
-	FORCEINLINE int32 AddUninitializedValue()
+	inline int32 AddUninitializedValue()
 	{
 		checkSlow(Num() >= 0);
 
@@ -5587,6 +5941,29 @@ public:
 	{
 		check(IsValidIndex(InternalIndex));
 
+		// Checking against max as sparse sets may want to remove a range including invalid items, so num is not a correct validation here
+		check(InternalIndex + Count <= Set->Max());
+
+#if UE_USE_COMPACT_SET_AS_DEFAULT
+		auto GetHashKey = [this](const void* ElementKey)
+		{
+			return ElementProp->GetValueTypeHash(ElementKey);
+		};
+
+		auto DestroyElement = [this](void* Element)
+		{
+			if (!(ElementProp->PropertyFlags & (CPF_IsPlainOldData | CPF_NoDestructor)))
+			{
+				ElementProp->DestroyValue(Element);
+			}
+		};
+
+		// Last element will get swapped into current spot, so go in reverse so everything moves safely
+		for (int32 Index = InternalIndex + Count - 1; Index >= InternalIndex; --Index)
+		{
+			Set->RemoveAt(Index, SetLayout, GetHashKey, DestroyElement);
+		}
+#else
 		DestructItems(InternalIndex, Count);
 		for (; Count; ++InternalIndex)
 		{
@@ -5596,6 +5973,7 @@ public:
 				--Count;
 			}
 		}
+#endif
 	}
 
 	/**
@@ -5725,7 +6103,7 @@ public:
 	*
 	* @return A pointer to the found pair, or nullptr if none was found.
 	*/
-	FORCEINLINE uint8* FindElementPtr(const void* ElementToFind, int32 IndexHint = 0)
+	inline uint8* FindElementPtr(const void* ElementToFind, int32 IndexHint = 0)
 	{
 		const int32 InternalIndex = FindElementIndex(ElementToFind, IndexHint);
 		uint8* Result = (InternalIndex >= 0 ? GetElementPtrWithoutCheck(InternalIndex) : nullptr);
@@ -5733,7 +6111,7 @@ public:
 	}
 
 	/** Finds element index from hash, rather than linearly searching */
-	FORCEINLINE int32 FindElementIndexFromHash(const void* ElementToFind) const
+	inline int32 FindElementIndexFromHash(const void* ElementToFind) const
 	{
 		FProperty* LocalElementPropForCapture = ElementProp;
 		return Set->FindIndex(
@@ -5745,7 +6123,7 @@ public:
 	}
 
 	/** Finds element pointer from hash, rather than linearly searching */
-	FORCEINLINE uint8* FindElementPtrFromHash(const void* ElementToFind)
+	inline uint8* FindElementPtrFromHash(const void* ElementToFind)
 	{
 		const int32 InternalIndex = FindElementIndexFromHash(ElementToFind);
 		uint8* Result = (InternalIndex >= 0 ? GetElementPtrWithoutCheck(InternalIndex) : nullptr);
@@ -5892,7 +6270,7 @@ private:
 	*
 	* @return Pointer to the element, or nullptr if the array is empty.
 	*/
-	FORCEINLINE uint8* GetElementPtrWithoutCheck(int32 InternalIndex)
+	UE_FORCEINLINE_HINT uint8* GetElementPtrWithoutCheck(int32 InternalIndex)
 	{
 		return (uint8*)Set->GetData(InternalIndex, SetLayout);
 	}
@@ -5904,7 +6282,7 @@ private:
 	*
 	* @return Pointer to the pair, or nullptr if the array is empty.
 	*/
-	FORCEINLINE const uint8* GetElementPtrWithoutCheck(int32 InternalIndex) const
+	UE_FORCEINLINE_HINT const uint8* GetElementPtrWithoutCheck(int32 InternalIndex) const
 	{
 		return const_cast<FScriptSetHelper*>(this)->GetElementPtrWithoutCheck(InternalIndex);
 	}
@@ -5918,7 +6296,7 @@ public:
 class FScriptSetHelper_InContainer : public FScriptSetHelper
 {
 public:
-	FORCEINLINE FScriptSetHelper_InContainer(const FSetProperty* InProperty, const void* InArray, int32 FixedArrayIndex=0)
+	UE_FORCEINLINE_HINT FScriptSetHelper_InContainer(const FSetProperty* InProperty, const void* InArray, int32 FixedArrayIndex=0)
 		:FScriptSetHelper(InProperty, InProperty->ContainerPtrToValuePtr<void>(InArray, FixedArrayIndex))
 	{
 	}
@@ -5947,6 +6325,14 @@ public:
 	 * @param PropBase Pointer to the compiled in structure describing the property
 	 **/
 	UE_API FStructProperty(FFieldVariant InOwner, const UECodeGen_Private::FStructPropertyParams& Prop);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FStructProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams, int32 StructSize, UScriptStruct* InScriptStruct)
+		: Super(InBaseParams.SetElementSize(StructSize))
+		, Struct(ConstEval, InScriptStruct)
+	{
+	}
+#endif
 
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FStructProperty(UField* InField);
@@ -5984,7 +6370,7 @@ public:
 	UE_API virtual bool ContainsObjectReference(TArray<const FStructProperty*>& EncounteredStructProps, EPropertyObjectReferenceType InReferenceType = EPropertyObjectReferenceType::Strong) const override;
 	UE_API virtual void EmitReferenceInfo(UE::GC::FSchemaBuilder& Schema, int32 BaseOffset, TArray<const FStructProperty*>& EncounteredStructProps, UE::GC::FPropertyStack& DebugPath) override;
 	UE_API virtual bool SameType(const FProperty* Other) const override;
-	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults) override;
+	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults) override;
 #if WITH_EDITORONLY_DATA
 	UE_API virtual void AppendSchemaHash(FBlake3& Builder, bool bSkipEditorOnly) const override;
 #endif
@@ -6034,6 +6420,14 @@ public:
 	 * @param PropBase Pointer to the compiled in structure describing the property
 	 **/
 	UE_API FDelegateProperty(FFieldVariant InOwner, const UECodeGen_Private::FDelegatePropertyParams& Prop);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FDelegateProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams, UFunction* InSignatureFunction)
+		: Super(InBaseParams)
+		, SignatureFunction(ConstEval, InSignatureFunction)
+	{
+	}
+#endif
 
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FDelegateProperty(UField* InField);
@@ -6092,6 +6486,14 @@ public:
 	 **/
 	UE_API FMulticastDelegateProperty(FFieldVariant InOwner, const UECodeGen_Private::FMulticastDelegatePropertyParams& Prop, EPropertyFlags AdditionalPropertyFlags = CPF_None);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FMulticastDelegateProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams, UFunction* InSignatureFunction)
+		: Super(InBaseParams)
+		, SignatureFunction(ConstEval, InSignatureFunction)
+	{
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	UE_API explicit FMulticastDelegateProperty(UField* InField);
 #endif // WITH_EDITORONLY_DATA
@@ -6115,21 +6517,21 @@ public:
 	UE_API virtual bool ContainsObjectReference(TArray<const FStructProperty*>& EncounteredStructProps, EPropertyObjectReferenceType InReferenceType = EPropertyObjectReferenceType::Strong) const override;
 	UE_API virtual void InstanceSubobjects( void* Data, void const* DefaultData, TNotNull<UObject*> Owner, struct FObjectInstancingGraph* InstanceGraph ) override;
 	UE_API virtual bool SameType(const FProperty* Other) const override;
-	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults) override;
+	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults) override;
 	// End of FProperty interface
 
-	UE_API virtual const FMulticastScriptDelegate* GetMulticastDelegate(const void* PropertyValue) const PURE_VIRTUAL(FMulticastDelegateProperty::GetMulticastDelegate, return nullptr;);
-	UE_API virtual void SetMulticastDelegate(void* PropertyValue, FMulticastScriptDelegate ScriptDelegate) const PURE_VIRTUAL(FMulticastDelegateProperty::SetMulticastDelegate, );
+	virtual const FMulticastScriptDelegate* GetMulticastDelegate(const void* PropertyValue) const PURE_VIRTUAL(FMulticastDelegateProperty::GetMulticastDelegate, return nullptr;);
+	virtual void SetMulticastDelegate(void* PropertyValue, FMulticastScriptDelegate ScriptDelegate) const PURE_VIRTUAL(FMulticastDelegateProperty::SetMulticastDelegate, );
 
-	UE_API virtual void AddDelegate(FScriptDelegate ScriptDelegate, UObject* Parent = nullptr, void* PropertyValue = nullptr) const PURE_VIRTUAL(FMulticastDelegateProperty::AddDelegate, );
-	UE_API virtual void RemoveDelegate(const FScriptDelegate& ScriptDelegate, UObject* Parent = nullptr, void* PropertyValue = nullptr) const PURE_VIRTUAL(FMulticastDelegateProperty::RemoveDelegate, );
-	UE_API virtual void ClearDelegate(UObject* Parent = nullptr, void* PropertyValue = nullptr)  const PURE_VIRTUAL(FMulticastDelegateProperty::ClearDelegate, );
+	virtual void AddDelegate(FScriptDelegate ScriptDelegate, UObject* Parent = nullptr, void* PropertyValue = nullptr) const PURE_VIRTUAL(FMulticastDelegateProperty::AddDelegate, );
+	virtual void RemoveDelegate(const FScriptDelegate& ScriptDelegate, UObject* Parent = nullptr, void* PropertyValue = nullptr) const PURE_VIRTUAL(FMulticastDelegateProperty::RemoveDelegate, );
+	virtual void ClearDelegate(UObject* Parent = nullptr, void* PropertyValue = nullptr)  const PURE_VIRTUAL(FMulticastDelegateProperty::ClearDelegate, );
 
 protected:
 	friend class FProperty;
 
 	UE_API static FMulticastScriptDelegate EmptyDelegate;
-	UE_API virtual FMulticastScriptDelegate& GetMulticastScriptDelegate(const void* PropertyValue, int32 Index) const PURE_VIRTUAL(FMulticastDelegateProperty::GetMulticastScriptDelegate, return EmptyDelegate;);
+	virtual FMulticastScriptDelegate& GetMulticastScriptDelegate(const void* PropertyValue, int32 Index) const PURE_VIRTUAL(FMulticastDelegateProperty::GetMulticastScriptDelegate, return EmptyDelegate;);
 
 
 	UE_API const TCHAR* ImportText_Add( const TCHAR* Buffer, void* PropertyValue, int32 PortFlags, UObject* Parent, FOutputDevice* ErrorText ) const;
@@ -6173,6 +6575,13 @@ public:
 		this->SignatureFunction = Prop.SignatureFunctionFunc ? Prop.SignatureFunctionFunc() : nullptr;
 	}
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval TProperty_MulticastDelegate(UE::CodeGen::ConstInit::FPropertyParams InBaseParams, UFunction* InSignatureFunction)
+		: Super(InBaseParams, InSignatureFunction)
+	{
+	}
+#endif
+
 #if WITH_EDITORONLY_DATA
 	explicit TProperty_MulticastDelegate(UField* InField)
 		: Super(InField)
@@ -6205,6 +6614,13 @@ public:
 	 * @param PropBase Pointer to the compiled in structure describing the property
 	 **/
 	UE_API FMulticastInlineDelegateProperty(FFieldVariant InOwner, const UECodeGen_Private::FMulticastDelegatePropertyParams& Prop);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FMulticastInlineDelegateProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams, UFunction* InSignatureFunction)
+		: Super(InBaseParams, InSignatureFunction)
+	{
+	}
+#endif
 
 #if WITH_EDITORONLY_DATA
 	explicit FMulticastInlineDelegateProperty(UField* InField)
@@ -6248,6 +6664,13 @@ public:
 	 * @param PropBase Pointer to the compiled in structure describing the property
 	 **/
 	UE_API FMulticastSparseDelegateProperty(FFieldVariant InOwner, const UECodeGen_Private::FMulticastDelegatePropertyParams& Prop);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FMulticastSparseDelegateProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams, UFunction* InSignatureFunction)
+		: Super(InBaseParams, InSignatureFunction)
+	{
+	}
+#endif
 
 #if WITH_EDITORONLY_DATA
 	explicit FMulticastSparseDelegateProperty(UField* InField)
@@ -6303,7 +6726,7 @@ struct FCustomPropertyListNode
 	}
 
 	/** Convenience method to return the next property in the list and advance the given ptr. */
-	FORCEINLINE static FProperty* GetNextPropertyAndAdvance(const FCustomPropertyListNode*& Node)
+	inline static FProperty* GetNextPropertyAndAdvance(const FCustomPropertyListNode*& Node)
 	{
 		if (Node)
 		{
@@ -6702,12 +7125,12 @@ public:
 	}
 
 	/** conversion to "bool" returning true if the iterator is valid. */
-	FORCEINLINE explicit operator bool() const
+	UE_FORCEINLINE_HINT explicit operator bool() const
 	{ 
 		return Field != NULL; 
 	}
 	/** inverse of the "bool" operator */
-	FORCEINLINE bool operator !() const 
+	UE_FORCEINLINE_HINT bool operator !() const 
 	{
 		return !(bool)*this;
 	}
@@ -6830,10 +7253,7 @@ struct TFieldRange
 	Field templates.
 -----------------------------------------------------------------------------*/
 
-template <
-	typename T
-	UE_REQUIRES(std::is_base_of_v<UField, T>)
->
+template <UE::CDerivedFrom<UField> T>
 T* FindUField(const UStruct* Owner, FName FieldName, EFieldIterationFlags IterationFlags = EFieldIterationFlags::Default)
 {
 	static_assert(sizeof(T) > 0, "T must not be an incomplete type");
@@ -6857,10 +7277,7 @@ T* FindUField(const UStruct* Owner, FName FieldName, EFieldIterationFlags Iterat
 	return nullptr;
 }
 
-template <
-	typename T
-	UE_REQUIRES(std::is_base_of_v<UField, T>)
->
+template <UE::CDerivedFrom<UField> T>
 T* FindUField(const UStruct* Owner, const TCHAR* FieldName, EFieldIterationFlags IterationFlags = EFieldIterationFlags::Default)
 {
 	static_assert(sizeof(T) > 0, "T must not be an incomplete type");
@@ -6870,10 +7287,7 @@ T* FindUField(const UStruct* Owner, const TCHAR* FieldName, EFieldIterationFlags
 	return FindUField<T>(Owner, Name, IterationFlags);
 }
 
-template <
-	typename T
-	UE_REQUIRES(std::is_base_of_v<FField, T>)
->
+template <UE::CDerivedFrom<FField> T>
 T* FindFProperty(const UStruct* Owner, FName FieldName, EFieldIterationFlags IterationFlags = EFieldIterationFlags::Default)
 {
 	static_assert(sizeof(T) > 0, "T must not be an incomplete type");
@@ -6897,10 +7311,7 @@ T* FindFProperty(const UStruct* Owner, FName FieldName, EFieldIterationFlags Ite
 	return nullptr;
 }
 
-template <
-	typename T
-	UE_REQUIRES(std::is_base_of_v<FField, T>)
->
+template <UE::CDerivedFrom<FField> T>
 T* FindFProperty(const UStruct* Owner, const TCHAR* FieldName, EFieldIterationFlags IterationFlags = EFieldIterationFlags::Default)
 {
 	static_assert(sizeof(T) > 0, "T must not be an incomplete type");
@@ -6930,37 +7341,25 @@ inline FFieldVariant FindUFieldOrFProperty(const UStruct* Owner, const TCHAR* Fi
 	return FindUFieldOrFProperty(Owner, Name, IterationFlags);
 }
 
-template <
-	typename T
-	UE_REQUIRES(std::is_base_of_v<UField, T>)
->
+template <UE::CDerivedFrom<UField> T>
 T* FindUFieldOrFProperty(const UStruct* Owner, FName FieldName, EFieldIterationFlags IterationFlags = EFieldIterationFlags::Default)
 {
 	return FindUField<T>(Owner, FieldName, IterationFlags);
 }
 
-template <
-	typename T
-	UE_REQUIRES(std::is_base_of_v<UField, T>)
->
+template <UE::CDerivedFrom<UField> T>
 T* FindUFieldOrFProperty(const UStruct* Owner, const TCHAR* FieldName, EFieldIterationFlags IterationFlags = EFieldIterationFlags::Default)
 {
 	return FindUField<T>(Owner, FieldName, IterationFlags);
 }
 
-template <
-	typename T
-	UE_REQUIRES(std::is_base_of_v<FField, T>)
->
+template <UE::CDerivedFrom<FField> T>
 T* FindUFieldOrFProperty(const UStruct* Owner, FName FieldName, EFieldIterationFlags IterationFlags = EFieldIterationFlags::Default)
 {
 	return FindFProperty<T>(Owner, FieldName, IterationFlags);
 }
 
-template <
-	typename T
-	UE_REQUIRES(std::is_base_of_v<FField, T>)
->
+template <UE::CDerivedFrom<FField> T>
 T* FindUFieldOrFProperty(const UStruct* Owner, const TCHAR* FieldName, EFieldIterationFlags IterationFlags = EFieldIterationFlags::Default)
 {
 	return FindFProperty<T>(Owner, FieldName, IterationFlags);
@@ -7035,7 +7434,7 @@ public:
 	}
 
 	/** Conversion to "bool" returning true if the iterator is valid */
-	FORCEINLINE explicit operator bool() const
+	inline explicit operator bool() const
 	{
 		// If nothing left in the stack, iteration is complete
 		if (PropertyIteratorStack.Num() > 0)
@@ -7045,49 +7444,49 @@ public:
 		return false;
 	}
 
-	FORCEINLINE bool operator==(const FPropertyValueIterator& Rhs) const
+	UE_FORCEINLINE_HINT bool operator==(const FPropertyValueIterator& Rhs) const
 	{
 		return PropertyIteratorStack == Rhs.PropertyIteratorStack;
 	}
 	
-	FORCEINLINE bool operator!=(const FPropertyValueIterator& Rhs) const
+	UE_FORCEINLINE_HINT bool operator!=(const FPropertyValueIterator& Rhs) const
 	{
 		return !(PropertyIteratorStack == Rhs.PropertyIteratorStack);
 	}
 
 	/** Returns a TPair containing Property/Value currently being iterated */
-	FORCEINLINE const BasePairType& operator*() const
+	inline const BasePairType& operator*() const
 	{
 		const FPropertyValueStackEntry& Entry = PropertyIteratorStack.Last();
 		return Entry.GetPropertyValue();
 	}
 
-	FORCEINLINE const BasePairType* operator->() const
+	inline const BasePairType* operator->() const
 	{
 		const FPropertyValueStackEntry& Entry = PropertyIteratorStack.Last();
 		return &Entry.GetPropertyValue();
 	}
 
 	/** Returns Property currently being iterated */
-	FORCEINLINE const FProperty* Key() const 
+	UE_FORCEINLINE_HINT const FProperty* Key() const 
 	{
 		return (*this)->Key; 
 	}
 	
 	/** Returns memory address currently being iterated */
-	FORCEINLINE const void* Value() const
+	UE_FORCEINLINE_HINT const void* Value() const
 	{
 		return (*this)->Value;
 	}
 
 	/** Increments iterator */
-	FORCEINLINE void operator++()
+	UE_FORCEINLINE_HINT void operator++()
 	{
 		IterateToNext();
 	}
 
 	/** Call when iterating a recursive property such as Array or Struct to stop it from iterating into that property */
-	FORCEINLINE void SkipRecursiveProperty()
+	UE_FORCEINLINE_HINT void SkipRecursiveProperty()
 	{
 		bSkipRecursionOnce = true;
 	}
@@ -7154,12 +7553,12 @@ private:
 			: Owner(InValue)
 		{}
 
-		FORCEINLINE bool operator==(const FPropertyValueStackEntry& Rhs) const
+		UE_FORCEINLINE_HINT bool operator==(const FPropertyValueStackEntry& Rhs) const
 		{
 			return Owner == Rhs.Owner && ValueIndex == Rhs.ValueIndex;
 		}
 
-		FORCEINLINE const BasePairType& GetPropertyValue() const
+		UE_FORCEINLINE_HINT const BasePairType& GetPropertyValue() const
 		{
 			// Index has to be valid to get this far
 			return ValueArray[ValueIndex].Key;
@@ -7226,18 +7625,18 @@ public:
 	TPropertyValueIterator() = default;
 
 	/** Returns a TPair containing Property/Value currently being iterated */
-	FORCEINLINE const PairType& operator*() const
+	UE_FORCEINLINE_HINT const PairType& operator*() const
 	{
 		return (const PairType&)FPropertyValueIterator::operator*();
 	}
 
-	FORCEINLINE const PairType* operator->() const
+	UE_FORCEINLINE_HINT const PairType* operator->() const
 	{
 		return (const PairType*)FPropertyValueIterator::operator->();
 	}
 
 	/** Returns Property currently being iterated */
-	FORCEINLINE const T* Key() const
+	UE_FORCEINLINE_HINT const T* Key() const
 	{
 		return (*this)->Key;
 	}
@@ -7299,55 +7698,19 @@ static_assert(sizeof(bool) == sizeof(uint8), "Bool is not one byte.");
 #define CPP_ARRAY_DIM(ArrayName, ClassName) \
 	(sizeof(((ClassName*)0)->ArrayName) / sizeof(((ClassName*)0)->ArrayName[0]))
 
-
-/**
- * FProperty wrapper object.
- * The purpose of this object is to provide a UObject wrapper for native FProperties that can
- * be used by property editors (grids).
- * Specialized wrappers can be used to allow specialized editors for specific property types.
- * Property wrappers are owned by UStruct that owns the property they wrap and are tied to its lifetime
- * so that weak object pointer functionality works as expected.
- */
-class UPropertyWrapper : public UObject
-{
-	DECLARE_CLASS_INTRINSIC_API(UPropertyWrapper, UObject, CLASS_Transient, TEXT("/Script/CoreUObject"), UE_API);
-
-protected:
-	/** Cached property object */
-	FProperty* DestProperty;
-public:
-	/** Sets the property this object wraps */
-	void SetProperty(FProperty* InProperty)
-	{
-		DestProperty = InProperty;
-	}
-	/* Gets property wrapped by this object */
-	FProperty* GetProperty()
-	{
-		return DestProperty;
-	}
-	/* Gets property wrapped by this object */
-	const FProperty* GetProperty() const
-	{
-		return DestProperty;
-	}
-};
-
-class UMulticastDelegatePropertyWrapper : public UPropertyWrapper
-{
-	DECLARE_CLASS_INTRINSIC_API(UMulticastDelegatePropertyWrapper, UPropertyWrapper, CLASS_Transient, TEXT("/Script/CoreUObject"), UE_API);
-};
-
-class UMulticastInlineDelegatePropertyWrapper : public UMulticastDelegatePropertyWrapper
-{
-	DECLARE_CLASS_INTRINSIC_API(UMulticastInlineDelegatePropertyWrapper, UMulticastDelegatePropertyWrapper, CLASS_Transient, TEXT("/Script/CoreUObject"), UE_API);
-};
-
 #undef UE_API
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5
-#include "Templates/IsTriviallyDestructible.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
+#include "HAL/PlatformMath.h"
+#include "Math/NumericLimits.h"
+#include "Math/UnrealMathUtility.h"
+#include "Templates/EnableIf.h"
+#include "Templates/Greater.h"
+#include "Templates/IsFloatingPoint.h"
+#include "Templates/IsIntegral.h"
+#include "Templates/IsSigned.h"
+#include "UObject/StrProperty.h"
 #endif
 
-// This should really be included everywhere that FStrProperty is used, but that would require a lot of fixup
-#include "UObject/StrProperty.h"
+// Types extracted from UnrealType.h that need to be in their own header because of the rule that .generated.h must be the last included file 
+#include "PropertyWrapper.h"

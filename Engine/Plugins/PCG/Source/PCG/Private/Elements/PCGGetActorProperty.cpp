@@ -16,6 +16,8 @@
 
 #include "UObject/FortniteReleaseBranchCustomObjectVersion.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGGetActorProperty)
+
 #define LOCTEXT_NAMESPACE "PCGPropertyToParamDataElement"
 
 UPCGGetActorPropertySettings::UPCGGetActorPropertySettings(const FObjectInitializer& ObjectInitializer)
@@ -148,7 +150,7 @@ TArray<FPCGPinProperties> UPCGGetActorPropertySettings::OutputPinProperties() co
 	return PinProperties;
 }
 
-EPCGDataType UPCGGetActorPropertySettings::GetCurrentPinTypes(const UPCGPin* InPin) const
+FPCGDataTypeIdentifier UPCGGetActorPropertySettings::GetCurrentPinTypesID(const UPCGPin* InPin) const
 {
 	check(InPin);
 	// Implementation note: since we can have an input pin in some instances, we can't rely on the

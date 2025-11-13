@@ -6,6 +6,7 @@
 #include "Styling/SlateTypes.h"
 #include "Styling/CoreStyle.h"
 #include "Styling/AppStyle.h"
+#include "Styling/SlateStyleMacros.h"
 #include "Styling/StyleColors.h"
 
 FName FTakeRecorderStyle::StyleName("TakeRecorderStyle");
@@ -208,6 +209,29 @@ FTakeRecorderStyle::FTakeRecorderStyle()
 
 	Set("FontAwesome.28", FSlateFontInfo(FAppStyle::Get().GetFontStyle("FontAwesome.16").CompositeFont, 28));
 
+	// Hitch visualization
+	const FLinearColor ErrorColor(0.36f, 0.04f, 0.04f);
+	const FLinearColor ErrorColor_Hovered(1.00f, 0.05f, 0.05f);
+	const FLinearColor WarningColor(0.58f, 0.31f, 0.00f, 0.90f);
+	const FLinearColor WarningColor_Hovered(1.00f, 0.38f, 0.00f, 0.90f);
+	
+	Set("Hitching.SkipMarker.Normal", ErrorColor); 
+	Set("Hitching.SkipMarker.Hovered", ErrorColor_Hovered); 
+	Set("Hitching.SkipMarker.Icon", new IMAGE_BRUSH_SVG("AlertTriangleSolid", Icon16x16));
+	
+	Set("Hitching.RepeatMarker.Normal", ErrorColor); 
+	Set("Hitching.RepeatMarker.Hovered", ErrorColor_Hovered); 
+	Set("Hitching.RepeatMarker.Icon", new IMAGE_BRUSH_SVG("AlertTriangleSolid", Icon16x16));
+	
+	Set("Hitching.CatchupZone.Normal", WarningColor); 
+	Set("Hitching.CatchupZone.Hovered", WarningColor_Hovered); 
+	Set("Hitching.CatchupZone.Icon", new FSlateColorBrush(FLinearColor::White)); // The colour does not matter - we'll tint it in the drawing code.
+
+	Set("Hitching.MismatchedFrameRate.Normal", WarningColor); 
+	Set("Hitching.MismatchedFrameRate.Hovered", WarningColor_Hovered); 
+	Set("Hitching.MismatchedFrameRate.Icon", new IMAGE_BRUSH_SVG("AlertTriangleSolid", Icon16x16));
+	Set("Hitching.MismatchedFrameRate.Offset", FVector2f(4.f, 4.f));
+	
 	FSlateStyleRegistry::RegisterSlateStyle(*this);
 }
 

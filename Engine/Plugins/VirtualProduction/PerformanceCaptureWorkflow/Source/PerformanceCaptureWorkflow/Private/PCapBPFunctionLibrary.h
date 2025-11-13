@@ -18,19 +18,19 @@ class PERFORMANCECAPTUREWORKFLOW_API UPerformanceCaptureBPFunctionLibrary : publ
 	
 public:
 	/**
-	 * Returns a string stripped of the following characters []{}1!"$£%^&*()+=;:?/\|'@#~
+	 * Returns a string stripped of the following characters []<>{}1!"$£%^&*()+=;:?/\|'@#~
 	 * @param	InString String you wish to clean
 	 * @return	Cleaned string
 	 */
-	UFUNCTION(BlueprintCallable, Category = "Performance Capture|Workflow")
+	UFUNCTION(BlueprintCallable, Category = "Performance Capture|Workflow",meta=(DisplayName="Sanitize File Name String"))
 	static FString SanitizeFileString(FString InString);
 	
 	/**
-	 * Returns a string stripped of the following characters []{}1!"$£%^&*()+=;:?\|'@#~ Note filepath delimiters are not excluded
+	 * Returns a string stripped of the following characters []<>{}1!"$£%^&*()+=;:?\|'@#~ Note filepath delimiters are not excluded
 	 * @param	InString String you wish to clean
 	 * @return	Cleaned string 
 	 */
-	UFUNCTION(BlueprintCallable, Category = "Performance Capture|Workflow")
+	UFUNCTION(BlueprintCallable, Category = "Performance Capture|Workflow",meta=(DisplayName="Sanitize File Path String"))
 	static FString SanitizePathString(FString InString);
 	
 	/** 

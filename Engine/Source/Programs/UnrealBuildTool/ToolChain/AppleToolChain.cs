@@ -242,6 +242,7 @@ namespace UnrealBuildTool
 		
 		protected AppleToolChainSettings Settings => ToolChainSettings.Value;
 
+		public abstract ReadOnlyAppleTargetRules GetAppleTargetRules(ReadOnlyTargetRules Target);
 
 		/// <summary>
 		/// The SDK version being used to compile with the toolchain
@@ -314,11 +315,26 @@ namespace UnrealBuildTool
 
 			CPPOutput Result = new CPPOutput();
 			// Create a compile action for each source file.
+			List<FileItem> SwiftFiles = new List<FileItem>();
+
 			foreach (FileItem SourceFile in InputFiles)
 			{
-				Action CompileAction = CompileCPPFile(CompileEnvironment, SourceFile, OutputDir, ModuleName, Graph, GlobalArguments, Result);
+				if (SourceFile.HasExtension(".swift"))
+				{
+					SwiftFiles.Add(SourceFile);
+				}
+				else
+				{
+					Action CompileAction = CompileCPPFile(CompileEnvironment, SourceFile, OutputDir, ModuleName, Graph, GlobalArguments, Result);
+					CompileAction.PrerequisiteItems.UnionWith(FrameworkTokenFiles);
+				}
+			}
+			if (SwiftFiles.Any())
+			{
+				Action CompileAction = CompileSwiftFiles(CompileEnvironment, SwiftFiles, OutputDir, ModuleName, Graph, Result);
 				CompileAction.PrerequisiteItems.UnionWith(FrameworkTokenFiles);
 			}
+	
 			return Result;
 		}
 
@@ -330,13 +346,17 @@ namespace UnrealBuildTool
 				File.Copy(SourceFile.FullName, TargetFile.FullName, true);
 			}
 
-			ProcessStartInfo StartInfo = new ProcessStartInfo();
-			StartInfo.FileName = Path.Combine(ToolchainDir.FullName, "strip");
-			StartInfo.Arguments = String.Format("\"{0}\" -S", TargetFile.FullName);
-			StartInfo.UseShellExecute = false;
-			StartInfo.CreateNoWindow = true;
+			ProcessStartInfo StartInfo = CreateStripSymbolsProcessInfo(TargetFile, ToolchainDir);
 			Utils.RunLocalProcessAndLogOutput(StartInfo, Logger);
 		}
+
+		protected static ProcessStartInfo CreateStripSymbolsProcessInfo(FileReference File, DirectoryReference ToolchainDir) => new()
+		{
+			FileName = Path.Combine(ToolchainDir.FullName, "strip"),
+			Arguments = $"\"{File.FullName}\" -S",
+			UseShellExecute = false,
+			CreateNoWindow = true
+		};
 
 		/// <summary>
 		/// Writes a versions.xcconfig file for xcode to pull in when making an app plist
@@ -607,20 +627,10 @@ namespace UnrealBuildTool
 			return CompileEnvironment;
 		}
 
-		private FileItem GetBridgingHeader(string SourceFile, DirectoryReference OutputDir)
+		private FileItem GetBridgingHeader(string ModuleName, DirectoryReference OutputDir)
 		{
-			string Filename = $"{Path.GetFileNameWithoutExtension(SourceFile)}-Swift.h";
+			string Filename = ModuleName + "-Swift.h";
 			return FileItem.GetItemByFileReference(FileReference.Combine(OutputDir, "Bridging", Filename));
-		}
-
-		protected override Action CompileCPPFile(CppCompileEnvironment CompileEnvironment, FileItem SourceFile, DirectoryReference OutputDir, string ModuleName, IActionGraphBuilder Graph, IReadOnlyCollection<string> GlobalArguments, CPPOutput Result)
-		{
-			if (SourceFile.HasExtension(".swift"))
-			{
-				return CompileSwiftFile(CompileEnvironment, SourceFile, OutputDir, Graph, Result);
-			}
-
-			return base.CompileCPPFile(CompileEnvironment, SourceFile, OutputDir, ModuleName, Graph, GlobalArguments, Result);
 		}
 
 		private void GetSharedSwiftArguments(CppCompileEnvironment CompileEnvironment, List<string> Arguments, string ModuleName)
@@ -664,13 +674,15 @@ namespace UnrealBuildTool
 			Console.WriteLine("Arguments: {0}", string.Join(", ", Arguments));
 		}
 
-		private Action CompileSwiftFile(CppCompileEnvironment CompileEnvironment, FileItem SourceFile, DirectoryReference OutputDir, IActionGraphBuilder Graph, CPPOutput CompileResult)
+		private Action CompileSwiftFiles(CppCompileEnvironment CompileEnvironment, IEnumerable<FileItem> InputFiles, DirectoryReference OutputDir, string ModuleName, IActionGraphBuilder Graph, CPPOutput CompileResult)
 		{
-			string ModuleName = Path.GetFileNameWithoutExtension(SourceFile.FullName);
-			FileItem OutputFile = FileItem.GetItemByFileReference(FileReference.Combine(OutputDir, GetFileNameFromExtension(SourceFile.Name, ".o")));
+			FileItem OutputFile = FileItem.GetItemByFileReference(FileReference.Combine(OutputDir, GetFileNameFromExtension(ModuleName + ".swift", ".o")));
 
 			List<string> Arguments = new();
-			Arguments.Add($"\"{SourceFile}\"");
+			foreach (FileItem SourceFile in InputFiles)
+			{
+				Arguments.Add($"\"{SourceFile}\"");
+			}
 
 			GetSharedSwiftArguments(CompileEnvironment, Arguments, ModuleName);
 			// output file settings
@@ -694,7 +706,10 @@ namespace UnrealBuildTool
 			CompileAction.Weight = CompileActionWeight;
 			CompileAction.CommandArguments = String.Join(" ", Arguments);
 			CompileAction.CommandPath = FileReference.Combine(ToolChainSettings.Value.ToolchainDir, "swift-frontend");
-			CompileAction.PrerequisiteItems.Add(SourceFile);
+			foreach (FileItem SourceFile in InputFiles)
+			{
+				CompileAction.PrerequisiteItems.Add(SourceFile);
+			}
 			CompileAction.ProducedItems.Add(OutputFile);
 			CompileResult.ObjectFiles.Add(OutputFile);
 			CompileAction.WorkingDirectory = Unreal.EngineSourceDirectory;
@@ -705,19 +720,22 @@ namespace UnrealBuildTool
 				string ReadableArch = ArchConfig.ConvertToReadableArchitecture(CompileEnvironment.Architecture);
 				CompileAction.CommandDescription += $" [{ReadableArch}]";
 			}
-			CompileAction.StatusDescription = Path.GetFileName(SourceFile.AbsolutePath);
-			CompileAction.bIsGCCCompiler = true;
+			CompileAction.StatusDescription = string.Join(" ", InputFiles.Select(x => x.Name));
+			CompileAction.bIsClangCompiler = true;
 			CompileAction.bCanExecuteRemotely = true;
 			CompileAction.bCanExecuteInUBA = false;
 
 
 			if (CompileEnvironment.ForceIncludeFiles.Count() > 0)
 			{
-				FileItem OutputInteropHeader = GetBridgingHeader(SourceFile.FullName, OutputDir);
+				FileItem OutputInteropHeader = GetBridgingHeader(ModuleName, OutputDir);
 
 				// obj-c bridging header settings
 				Arguments.Clear();
-				Arguments.Add($"\"{SourceFile}\"");
+				foreach (FileItem SourceFile in InputFiles)
+				{
+					Arguments.Add($"\"{SourceFile}\"");
+				}
 				GetSharedSwiftArguments(CompileEnvironment, Arguments, ModuleName);
 
 				Arguments.Add("-parse"); // this will allow it to generate the header without writing out any .o/executable
@@ -727,13 +745,15 @@ namespace UnrealBuildTool
 
 				//Arguments.Add("-enable-objc-interop");
 				//Arguments.Add("-cxx-interoperability-mode=default");
-
-
+				
 				// now make an action to export the swift code as a header Obj-C bridging
 				Action HeaderAction = Graph.CreateAction(ActionType.Compile);
 				HeaderAction.CommandPath = FileReference.Combine(ToolChainSettings.Value.ToolchainDir, "swiftc");
 				HeaderAction.CommandArguments = String.Join(" ", Arguments);
-				HeaderAction.PrerequisiteItems.Add(SourceFile);
+				foreach (FileItem SourceFile in InputFiles)
+				{
+					CompileAction.PrerequisiteItems.Add(SourceFile);
+				}
 				HeaderAction.ProducedItems.Add(OutputInteropHeader);
 				// swiftc won't touch the output header if the generated content doesn't change, so always delete the output so that 
 				// the timestamp is correct (it must be newer than the input .swift file, or it will build over and over)
@@ -748,7 +768,7 @@ namespace UnrealBuildTool
 				}
 
 				HeaderAction.WorkingDirectory = CompileAction.WorkingDirectory;
-				HeaderAction.bIsGCCCompiler = CompileAction.bIsGCCCompiler;
+				HeaderAction.bIsClangCompiler = CompileAction.bIsClangCompiler;
 				HeaderAction.bCanExecuteRemotely = CompileAction.bCanExecuteRemotely;
 				HeaderAction.bCanExecuteInUBA = CompileAction.bCanExecuteInUBA;
 			}
@@ -770,12 +790,84 @@ namespace UnrealBuildTool
 
 				OutputFiles.Add(UpdateVersionFile(BinaryLinkEnvironment, FileItem.GetItemByFileReference(BinaryLinkEnvironment.OutputFilePath), Graph));
 			}
+			
+			ReadOnlyAppleTargetRules AppleTargetRules = GetAppleTargetRules(Target);
+			if (!BinaryLinkEnvironment.bIsBuildingLibrary && (AppleTargetRules.bStripSymbols || Target.Configuration == UnrealTargetConfiguration.Shipping))
+			{
+				// Generate the standard strip command. Should our default strip command ever change, we have a centralized place to update it.
+				ProcessStartInfo StripProcessInfo = CreateStripSymbolsProcessInfo(Executable.Location, Settings.ToolchainDir);
+
+				// If building a framework, we can only strip local symbols and we need to leave global in place (-x argument)
+				// We also preserve global in binaries on IOS/TVOS as we expose operators new/delete.
+				bool bPreserveGlobalSymbols = BinaryLinkEnvironment.bIsBuildingDLL || (Target.Platform == UnrealTargetPlatform.IOS || Target.Platform == UnrealTargetPlatform.TVOS);
+				string AddedArguments = bPreserveGlobalSymbols ? " -x" : "";
+				// Determine all of the arguments we're passing to the strip command (the process info plus arguments above)
+				string StripCommandArguments = $"{StripProcessInfo.Arguments}{AddedArguments}";
+
+				// Convert the process info to an action graph entry
+				Action StripAction = Graph.CreateAction(ActionType.CreateAppBundle);
+				StripAction.WorkingDirectory = GetMacDevSrcRoot();
+				StripAction.CommandPath = BuildHostPlatform.Current.Shell;
+				StripAction.PrerequisiteItems.Add(Executable);
+				StripAction.PrerequisiteItems.UnionWith(OutputFiles);
+				StripAction.StatusDescription = $"Stripping symbols from {Executable.AbsolutePath}";
+				StripAction.bCanExecuteRemotely = false;
+				
+				// Construct the strip command we want to execute
+				string Command = $"\"{StripProcessInfo.FileName}\" {StripCommandArguments}";
+				
+				// Determine if we are creating a strip flag file.
+				// This will essentially be the same location & file name, but with a ".stripped" extension.
+				if (AppleTargetRules.bCreateStripFlagFile)
+				{
+					// Determine the name & location of the strip flag file
+					FileItem StripCompleteFile = FileItem.GetItemByFileReference(FileReference.Combine(BinaryLinkEnvironment.IntermediateDirectory!, Executable.Location.GetFileName() + ".stripped"));
+					
+					// Create this strip flag file as part of the command we are executing
+					Command += $" && touch \"{StripCompleteFile.FullName}\"";
+					
+					// Ensure our action identifies this as a file it is producing and it's flagged as an output file from this process
+					StripAction.ProducedItems.Add(StripCompleteFile);
+					OutputFiles.Add(StripCompleteFile);
+				}
+				else
+				{
+					// If we're not creating a stripped flag file, we're stripping the actual
+					// target file, so we need to add that as an output from this process
+					OutputFiles.Add(Executable);
+				}
+				
+				// Additional escaping for backslashes and quotes since we are executing a shell and passing in our command as a quoted string
+				string ShellCommand = $"-c \"{Command.Replace(@"\", @"\\").Replace("\"", "\\\"")}\"";
+				// Finally, we assign the action our finished shell command before it executes
+				StripAction.CommandArguments = ShellCommand;
+			}
 
 			return OutputFiles;
 		}
 
-		protected virtual void GetLinkArguments_Global(LinkEnvironment LinkEnvironment, List<string> Arguments)
+		protected override void GetLinkArguments_Optimizations(LinkEnvironment linkEnvironment, List<string> arguments)
 		{
+			base.GetLinkArguments_Optimizations(linkEnvironment, arguments);
+
+			bool bLTOEnabled = Options.HasFlag(ClangToolChainOptions.EnableLinkTimeOptimization);
+			bool bThinLTOEnabled = Options.HasFlag(ClangToolChainOptions.EnableThinLTO);
+
+			if (bLTOEnabled && bThinLTOEnabled)
+			{
+				arguments.Remove("-Wl,--thinlto-jobs=all"); // unsupported
+
+				if (linkEnvironment.ThinLTOCacheDirectory != null)
+				{
+					arguments.RemoveAll(x => x.StartsWith("-Wl,--thinlto-cache", StringComparison.Ordinal));
+				}
+			}
+		}
+
+		protected override void GetLinkArguments_Global(LinkEnvironment LinkEnvironment, List<string> Arguments)
+		{
+			base.GetLinkArguments_Global(LinkEnvironment, Arguments);
+
 			VersionNumber AppleClangVersion = ((AppleToolChainInfo)Info).AppleClangVersion;
 			// Temp solution for UE-191350
 			if (AppleClangVersion >= new VersionNumber(15) && AppleClangVersion < new VersionNumber(16))
@@ -792,6 +884,12 @@ namespace UnrealBuildTool
 			}
 
 			Arguments.Add("-L/usr/lib/swift");
+		}
+
+		protected override void GetArchiveArguments_Global(LinkEnvironment LinkEnvironment, List<string> Arguments)
+		{
+			base.GetArchiveArguments_Global(LinkEnvironment, Arguments);
+			Arguments.Add("-static");
 		}
 
 		#region Stub Xcode Projects
@@ -899,58 +997,82 @@ namespace UnrealBuildTool
 			string MutexName = GlobalSingleInstanceMutex.GetUniqueMutexForPath("UnrealBuildTool_XcodeBuild", Unreal.RootDirectory);
 			using (new GlobalSingleInstanceMutex(MutexName, true))
 			{
-				string DestinationParam;
-				// use generic:
-				//   - for Mac, the destination seems to want name="My Mac", not the real name of the Mac
-				//   - when no destinations were supplied
-				//   - when trying to build iOS app to run on local mac 
-				//   - when using manual codesigning because the main use of this is to update provisioning information (reducing potential for issues)
-				if (Platform == UnrealTargetPlatform.Mac || DestinationIds == null || DestinationIds.Count == 0 || DestinationIds[0] == "" || DestinationIds[0].Contains(AppleToolChainSettings.LocalMacUUID) || !bUseAutomaticCodeSigning)
+				for (int Pass = 0; Pass < 2; Pass++)
 				{
-					DestinationParam = $"-destination generic/platform=\"{AppleExports.GetDestinationPlatform(Platform, Architectures)}\"";
-				}
-				else
-				{
-					string DestPlatform = AppleExports.GetDestinationPlatform(Platform, Architectures);
-					DestinationParam = string.Join(" ", DestinationIds.Select(x => $"-destination \"platform={DestPlatform},{IdOrNameParam(x)}\""));
-				}
-				List<string> Arguments = new()
-				{
-					"UBT_NO_POST_DEPLOY=true",
-					FileReference.Combine(ApplePlatformSDK.DeveloperDir, "usr/bin/xcodebuild").FullName,
-					Action,
-					$"-workspace \"{XcodeProject.FullName}\"",
-					$"-scheme \"{SchemeName}\"",
-					$"-configuration \"{Configuration}\"",
-					DestinationParam,
-					"-hideShellScriptEnvironment",
-					// xcode gets confused it we _just_ wrote out entitlements while generating the temp project, and it thinks it was modified _during_ building
-					// but it wasn't, it was written before the build started
-					"CODE_SIGN_ALLOW_ENTITLEMENTS_MODIFICATION=YES",
-					ExtraOptions,
-					//$"-sdk {SDKName}",
-				};
-
-				Console.WriteLine("params: {0}", String.Join(" ", Arguments));
-
-				Process LocalProcess = new Process();
-				LocalProcess.StartInfo = new ProcessStartInfo("/usr/bin/env", String.Join(" ", Arguments));
-				LocalProcess.OutputDataReceived += (Sender, Args) => { LocalProcessOutput(Args, false, Logger); };
-				LocalProcess.ErrorDataReceived += (Sender, Args) =>
-				{
-					if (Args != null && Args.Data != null
-					&& Args.Data.Contains("Failed to load profile") && Args.Data.Contains("<stdin>"))
+					string DestinationParam;
+					// use generic:
+					//   - for Mac, the destination seems to want name="My Mac", not the real name of the Mac
+					//   - when no destinations were supplied
+					//   - when trying to build iOS app to run on local mac 
+					//   - when using manual codesigning because the main use of this is to update provisioning information (reducing potential for issues)
+					if (Platform == UnrealTargetPlatform.Mac || DestinationIds == null || DestinationIds.Count == 0 || DestinationIds[0] == "" || DestinationIds[0].Contains(AppleToolChainSettings.LocalMacUUID) || !bUseAutomaticCodeSigning)
 					{
-						Logger.LogInformation("Silencing the following provision profile error, it is not affecting code signing:");
-						LocalProcessOutput(Args, false, Logger);
+						DestinationParam = $"-destination generic/platform=\"{AppleExports.GetDestinationPlatform(Platform, Architectures)}\"";
 					}
 					else
 					{
-						LocalProcessOutput(Args, true, Logger);
+						string DestPlatform = AppleExports.GetDestinationPlatform(Platform, Architectures);
+						DestinationParam = string.Join(" ", DestinationIds.Select(x => $"-destination \"platform={DestPlatform},{IdOrNameParam(x)}\""));
 					}
-				};
-				return Utils.RunLocalProcess(LocalProcess);
+					List<string> Arguments = new()
+					{
+						"UBT_NO_POST_DEPLOY=true",
+						FileReference.Combine(ApplePlatformSDK.DeveloperDir, "usr/bin/xcodebuild").FullName,
+						Action,
+						$"-workspace \"{XcodeProject.FullName}\"",
+						$"-scheme \"{SchemeName}\"",
+						$"-configuration \"{Configuration}\"",
+						DestinationParam,
+						// xcode gets confused it we _just_ wrote out entitlements while generating the temp project, and it thinks it was modified _during_ building
+						// but it wasn't, it was written before the build started
+						"CODE_SIGN_ALLOW_ENTITLEMENTS_MODIFICATION=YES",
+						ExtraOptions,
+						//$"-sdk {SDKName}",
+					};
+
+					if (Pass == 0)
+					{
+						Arguments.Add("-hideShellScriptEnvironment");
+					}
+
+
+					Console.WriteLine("params: {0}", String.Join(" ", Arguments));
+
+					Process LocalProcess = new Process();
+					LocalProcess.StartInfo = new ProcessStartInfo("/usr/bin/env", String.Join(" ", Arguments));
+					LocalProcess.OutputDataReceived += (Sender, Args) => { LocalProcessOutput(Args, false, Logger); };
+					LocalProcess.ErrorDataReceived += (Sender, Args) =>
+					{
+						if (Args != null && Args.Data != null
+						&& Args.Data.Contains("Failed to load profile") && Args.Data.Contains("<stdin>"))
+						{
+							Logger.LogInformation("Silencing the following provision profile error, it is not affecting code signing:");
+							LocalProcessOutput(Args, false, Logger);
+						}
+						else
+						{
+							LocalProcessOutput(Args, true, Logger);
+						}
+					};
+
+
+					// if first pass succeeded, return 0, otherwise return whatever the exit code is
+					int ExitCode = Utils.RunLocalProcess(LocalProcess);
+					if (ExitCode == 0 || Pass > 0)
+					{
+						return ExitCode;
+					}
+
+					Logger.LogWarning("");
+					Logger.LogWarning("");
+					Logger.LogWarning("**************************************************************************************************************");
+					Logger.LogWarning("* App finalization failed, running again with all environment variables displayed to help diagnose the error *");
+					Logger.LogWarning("**************************************************************************************************************");
+					Logger.LogWarning("");
+					Logger.LogWarning("");
+				}
 			}
+			return -1;
 		}
 
 		static void LocalProcessOutput(DataReceivedEventArgs? Args, bool bIsError, ILogger Logger)
@@ -1117,7 +1239,7 @@ namespace UnrealBuildTool
 				}
 
 				// copy the provision into standard location
-				Writer.WriteLine("cp -f {0} ~/Library/MobileDevice/Provisioning\\ Profiles/", Utils.EscapeShellArgument(Target.RemoteImportProvision));
+				Writer.WriteLine("cp -f {0} {1}", Utils.EscapeShellArgument(Target.RemoteImportProvision), Utils.EscapeShellArgument(AppleExports.GetProvisionDirectory().FullName));
 				MobileProvisionContents MobileProvision = MobileProvisionContents.Read(new FileReference(Target.RemoteImportProvision));
 				MobileProvisionUUID = MobileProvision.GetUniqueId();
 
@@ -1141,6 +1263,7 @@ namespace UnrealBuildTool
 				Writer.WriteLine("security list-keychains");
 				Writer.WriteLine("security set-keychain-settings -t 3600 -l  \"{0}\"", TempKeychain);
 				Writer.WriteLine("security -v unlock-keychain -p \"A\" \"{0}\"", TempKeychain);
+				Writer.WriteLine("security import {0}/Build/IOS/AppleWorldwideDeveloperRelationsCA.pem -k \"{1}\"", Utils.EscapeShellArgument(Unreal.EngineDirectory.FullName), TempKeychain);
 				Writer.WriteLine("security import {0} -P {1} -k \"{2}\" -T /usr/bin/codesign -T /usr/bin/security -t agg", Utils.EscapeShellArgument(Target.RemoteImportCertificate), Utils.EscapeShellArgument(Target.RemoteImportCertificatePassword!), TempKeychain);
 				Writer.WriteLine("security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k \"A\" -D '{0}' -t private {1}", SigningCertificate, TempKeychain);
 			}

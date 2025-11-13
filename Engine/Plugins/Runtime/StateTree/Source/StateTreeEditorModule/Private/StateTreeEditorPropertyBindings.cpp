@@ -2,8 +2,6 @@
 
 #include "StateTreeEditorPropertyBindings.h"
 #include "StateTreePropertyBindingCompiler.h"
-#include "Misc/EnumerateRange.h"
-#include "PropertyPathHelpers.h"
 #include "StateTreeNodeBase.h"
 #include "StateTreePropertyFunctionBase.h"
 #include "StateTreeEditorNode.h"
@@ -33,17 +31,40 @@ FPropertyBindingPath FStateTreeEditorPropertyBindings::AddFunctionBinding(const 
 	{
 		PropertyFunction.Instance.InitializeAs(InstanceType);
 	}
+	if (const UScriptStruct* InstanceType = Cast<const UScriptStruct>(Function.GetExecutionRuntimeDataType()))
+	{
+		PropertyFunction.ExecutionRuntimeData.InitializeAs(InstanceType);
+	}
 
 	Super::RemoveBindings(TargetPath, ESearchMode::Exact);
 	FPropertyBindingPath SourcePath = FPropertyBindingPath(NodeID, InSourcePathSegments);
 	PropertyBindings.Emplace(MoveTemp(PropertyFunctionNode), SourcePath, TargetPath);
+
+	UpdateSegmentsForNewlyAddedBinding(PropertyBindings.Last());
+
 	return SourcePath;
+}
+
+const FStateTreePropertyPathBinding* FStateTreeEditorPropertyBindings::AddOutputBinding(const FPropertyBindingPath& InSourcePath,
+	const FPropertyBindingPath& InTargetPath)
+{
+	if (FStateTreePropertyPathBinding* AddedBinding = static_cast<FStateTreePropertyPathBinding*>(AddBindingInternal(InSourcePath, InTargetPath)))
+	{
+		AddedBinding->SetIsOutputBinding(true);
+
+		UpdateSegmentsForNewlyAddedBinding(*AddedBinding);
+
+		return AddedBinding;
+	}
+
+	return nullptr;
 }
 
 FPropertyBindingBinding* FStateTreeEditorPropertyBindings::AddBindingInternal(const FPropertyBindingPath& InSourcePath
 	, const FPropertyBindingPath& InTargetPath)
 {
-	return &PropertyBindings.Emplace_GetRef(InSourcePath, InTargetPath);
+	constexpr bool bIsOutputBinding = false;
+	return &PropertyBindings.Emplace_GetRef(InSourcePath, InTargetPath, bIsOutputBinding);
 }
 
 void FStateTreeEditorPropertyBindings::CopyBindingsInternal(const FGuid InFromStructID, const FGuid InToStructID)
@@ -163,16 +184,6 @@ int32 FStateTreeEditorPropertyBindings::GetNumBindings() const
 {
 	return PropertyBindings.Num();
 }
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-void FStateTreeEditorPropertyBindings::GetPropertyBindingsFor(const FGuid StructID, TArray<FStateTreePropertyPathBinding>& OutBindings) const
-{
-	TArray<const FPropertyBindingBinding*> NodeBindings;
-	FPropertyBindingBindingCollection::GetBindingsFor(StructID, NodeBindings);
-	Algo::Transform(NodeBindings, OutBindings, [](const FPropertyBindingBinding* BindingPtr) { return *static_cast<const FStateTreePropertyPathBinding*>(BindingPtr); });
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
 
 //////////////////////////////////////////////////////////////////////////
 

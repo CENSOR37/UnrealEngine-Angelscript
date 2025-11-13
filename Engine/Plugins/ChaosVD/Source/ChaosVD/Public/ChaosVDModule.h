@@ -24,7 +24,7 @@ public:
 
 	using ToolkitHostType = SChaosVDMainTab;
 
-	static FChaosVDModule& Get();
+	CHAOSVD_API static FChaosVDModule& Get();
 
 	/** IModuleInterface implementation */
 	virtual void StartupModule() override;
@@ -40,6 +40,8 @@ public:
 
 	/** Re-instantiates CVD's widgets without restarting the underlying CVD engine instance */
 	void ReloadInstanceUI(FGuid InstanceGUID);
+
+	void TakePlaybackEngineStateSnapshot();
 
 private:
 

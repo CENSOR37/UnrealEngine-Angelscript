@@ -183,7 +183,7 @@ void FAsyncRenderAssetStreamingData::UpdatePerfectWantedMips_Async(FStreamingRen
 		const EStreamableRenderAssetType AssetType = StreamingRenderAsset.RenderAssetType;
 		DynamicInstancesView.GetRenderAssetScreenSize(AssetType, RenderAsset, MaxSize, MaxSize_VisibleOnly, MaxNumForcedLODs, MaxAssetSize, bOutputToLog ? TEXT("Dynamic") : nullptr);
 		
-		if (FSimpleStreamableAssetManager::IsEnabled() && RenderAsset->SimpleStreamableAssetManagerIndex != INDEX_NONE)
+		if (FSimpleStreamableAssetManager::IsEnabled() && *StreamingRenderAsset.SimpleStreamableAssetManagerIndex != INDEX_NONE)
 		{
 			// No need to iterate more if render asset is already at maximum resolution.
 			const bool bAlreadyAtMaximumResolution = MaxSize_VisibleOnly >= MaxAssetSize || MaxNumForcedLODs >= StreamingRenderAsset.MaxAllowedMips;
@@ -193,7 +193,7 @@ void FAsyncRenderAssetStreamingData::UpdatePerfectWantedMips_Async(FStreamingRen
 				float TmpMaxVisibleOnly = MaxSize_VisibleOnly;
 				int32 TmpMaxNumForcedLODs = MaxNumForcedLODs;
 				
-				FSimpleStreamableAssetManager::GetRenderAssetScreenSize(AssetType, RenderAsset, TmpMaxSize, TmpMaxVisibleOnly, TmpMaxNumForcedLODs, MaxAssetSize, StreamingRenderAsset.MaxAllowedMips, bOutputToLog ? TEXT("Static") : nullptr);
+				FSimpleStreamableAssetManager::GetRenderAssetScreenSize(AssetType, *StreamingRenderAsset.SimpleStreamableAssetManagerIndex, TmpMaxSize, TmpMaxVisibleOnly, TmpMaxNumForcedLODs, MaxAssetSize, StreamingRenderAsset.MaxAllowedMips, bOutputToLog ? TEXT("Static") : nullptr);
 
 				MaxSize = FMath::Max(TmpMaxSize, MaxSize);
 				MaxSize_VisibleOnly = FMath::Max(TmpMaxVisibleOnly, MaxSize_VisibleOnly);
@@ -313,7 +313,7 @@ void FAsyncRenderAssetStreamingData::UpdatePerfectWantedMips_Async(FStreamingRen
 
 			// Ignore bUseUnkownRefHeuristic if they haven't been used in the last 90 sec.
 			// If critical, it must be implemented using the ForceFullyLoad logic.
-			if (StreamingRenderAsset.bUseUnkownRefHeuristic && StreamingRenderAsset.LastRenderTime < 90.0f && (Settings.DropMips != 3 || AssetType == EStreamableRenderAssetType::Texture))
+			if (StreamingRenderAsset.bUseUnkownRefHeuristic && StreamingRenderAsset.LastRenderTime < 90.0f && ((Settings.DropMips != 3 && Settings.DropMips != 4) || AssetType == EStreamableRenderAssetType::Texture))
 			{
 				if (bOutputToLog) UE_LOG(LogContentStreaming, Log,  TEXT("  UnkownRef"));
 				MaxSize = FMath::Max(MaxSize, MaxAllowedSize); // affected by HiddenPrimitiveScale
@@ -841,7 +841,7 @@ void FRenderAssetStreamingMipCalcTask::UpdateBudgetedMips_Async()
 	// Handle drop mips debug option
 	//*************************************
 #if !UE_BUILD_SHIPPING
-	if (Settings.DropMips > 0)
+	if (Settings.DropMips > 0 && Settings.DropMips != 4)
 	{
 		for (FStreamingRenderAsset& StreamingRenderAsset : StreamingRenderAssets)
 		{
@@ -910,14 +910,16 @@ void FRenderAssetStreamingMipCalcTask::UpdateLoadAndCancelationRequests_Async()
 	TArray<FStreamingRenderAsset>& StreamingRenderAssets = StreamingManager.AsyncUnsafeStreamingRenderAssets;
 	const FRenderAssetStreamingSettings& Settings = StreamingManager.Settings;
 
-	LoadRequests.Empty();
 	CancelationRequests.Empty();
 
 	int64 StreamOutMemoryBudget = TempMemoryBudget;
 	int64 StreamInMemoryBudget = TempMemoryBudget;
 
 	TArray<int32> PrioritizedRenderAssets;
-	PrioritizedRenderAssets.Empty(StreamingRenderAssets.Num());
+	if (!IsAborted())
+	{
+		PrioritizedRenderAssets.Empty(StreamingRenderAssets.Num());
+	}
 	for (int32 AssetIndex = 0; AssetIndex < StreamingRenderAssets.Num() && !IsAborted(); ++AssetIndex)
 	{
 		FStreamingRenderAsset& StreamingRenderAsset = StreamingRenderAssets[AssetIndex];
@@ -966,6 +968,12 @@ void FRenderAssetStreamingMipCalcTask::UpdateLoadAndCancelationRequests_Async()
 	TArray<int32> StreamOutRequests;
 	TArray<int32> StreamInRequests;
 
+	if (!IsAborted())
+	{
+		StreamOutRequests.Reserve(PrioritizedRenderAssets.Num());
+		StreamInRequests.Reserve(PrioritizedRenderAssets.Num());
+	}
+
 	// Now fill in the LoadRequest and CancelationRequests
 	for (int32 PriorityIndex = 0; PriorityIndex < PrioritizedRenderAssets.Num() && !IsAborted(); ++PriorityIndex)
 	{
@@ -989,6 +997,7 @@ void FRenderAssetStreamingMipCalcTask::UpdateLoadAndCancelationRequests_Async()
 		}
 	}
 
+	LoadRequests.Reset(StreamOutRequests.Num() + StreamInRequests.Num());
 	// Process stream out requests first since they execute faster, freeing the memory for the stream in requests.
 	LoadRequests.Append(StreamOutRequests);
 	LoadRequests.Append(StreamInRequests);
@@ -1047,8 +1056,8 @@ void FRenderAssetStreamingMipCalcTask::DoWork()
 			StreamingRenderAsset.DynamicBoostFactor = 1.f; // Reset after every computation.
 		}
 
-		uint64 LenghtCycles64 = (FPlatformTime::Cycles64() - StartTime);
-		double ElapsedMSTime = FPlatformTime::ToMilliseconds64(LenghtCycles64);
+		uint64 LengthCycles64 = (FPlatformTime::Cycles64() - StartTime);
+		double ElapsedMSTime = FPlatformTime::ToMilliseconds64(LengthCycles64);
 
 		// use of a custom stat to have the elapsed time as a global stat and not a stat split accross multiple threads
 		CSV_CUSTOM_STAT(TextureStreaming, RenderAssetStreamingUpdate, float(ElapsedMSTime), ECsvCustomStatOp::Set);
@@ -1068,7 +1077,7 @@ void FRenderAssetStreamingMipCalcTask::DoWork()
 
 #if STATS
 	UpdateStats_Async();
-#elif UE_BUILD_TEST
+#elif UE_WITH_RENDER_ASSET_STREAMING_CSV_STATS
 	UpdateCSVOnlyStats_Async();
 #endif // STATS
 }
@@ -1137,7 +1146,7 @@ void FRenderAssetStreamingMipCalcTask::UpdateStats_Async()
 	Stats.RequiredVirtualTexturePool = 0;
 	Stats.UsedVirtualTexturePool = 0;
 
-	for (FStreamingRenderAsset& StreamingRenderAsset : StreamingRenderAssets)
+	for (const FStreamingRenderAsset& StreamingRenderAsset : StreamingRenderAssets)
 	{
 		if (IsAborted()) break;
 		if (!StreamingRenderAsset.RenderAsset) continue;

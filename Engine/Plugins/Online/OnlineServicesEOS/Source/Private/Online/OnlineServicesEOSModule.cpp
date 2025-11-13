@@ -35,21 +35,15 @@ int FOnlineServicesEOSModule::GetRegistryPriority()
 
 void FOnlineServicesEOSModule::StartupModule()
 {
-	const bool bEnableEOSSplitPlugins = FParse::Param(FCommandLine::Get(), TEXT("EnableEOSSplitPlugins"));
-	if (bEnableEOSSplitPlugins)
+	FModuleManager::Get().LoadModuleChecked(TEXT("OnlineServicesInterface"));
+
+	if (TEMP_ShouldUseEpicModularPlugins())
 	{
-		UE_LOG(LogOnlineServices, Verbose, TEXT("EnableEOSSplitPlugins launch parameter detected. Skipping FOnlineServicesEOSModule startup."));
+		UE_LOG(LogOnlineServices, Verbose, TEXT("TEMP_ShouldUseEpicModularPlugins() = true, skipping FOnlineServicesEOSModule startup."));
 		return;
 	}
 
 	FModuleManager::Get().LoadModuleChecked(TEXT("OnlineServicesEOSGS"));
-
-	// Making sure we load the module at this point will avoid errors while cooking
-	const FName OnlineServicesInterfaceModuleName = TEXT("OnlineServicesInterface");
-	if (!FModuleManager::Get().IsModuleLoaded(OnlineServicesInterfaceModuleName))
-	{
-		FModuleManager::Get().LoadModuleChecked(OnlineServicesInterfaceModuleName);
-	}
 
 	FOnlineServicesRegistry::Get().RegisterServicesFactory(EOnlineServices::Epic, MakeUnique<FOnlineServicesFactoryEOS>(), GetRegistryPriority());
 	FOnlineIdRegistryRegistry::Get().RegisterAccountIdRegistry(EOnlineServices::Epic, &FOnlineAccountIdRegistryEOS::Get(), GetRegistryPriority());

@@ -52,7 +52,7 @@ namespace Metasound::Frontend
 		// Cache of Input NodeId/VertexId pairs to associated edge indices
 		TMap<FMetasoundFrontendVertexHandle, int32> InputToEdgeIndex;
 
-		TSharedRef<const FDocumentCache> Parent;
+		TWeakPtr<const FDocumentCache> Parent;
 		FGuid PageID;
 		int32 TransactionCount = 0;
 	};
@@ -107,7 +107,7 @@ namespace Metasound::Frontend
 		// Cache of ClassID to referencing node indices
 		TSortedMap<FGuid, TArray<int32>> ClassIDToNodeIndices;
 
-		TSharedRef<const FDocumentCache> Parent;
+		TWeakPtr<const FDocumentCache> Parent;
 		FGuid PageID;
 		int32 TransactionCount = 0;
 	};
@@ -136,17 +136,27 @@ namespace Metasound::Frontend
 		void Init(FInterfaceModifyDelegates& OutDelegates);
 
 		void OnInputAdded(int32 NewIndex);
-		void OnInputDefaultChanged(int32 NewIndex);
+		void OnRemovingInput(int32 IndexBeingRemoved);
 		void OnInputNameChanged(FName OldName, FName NewName);
+		void OnInputDataTypeChanged(int32 Index);
+		void OnInputDefaultChanged(int32 NewIndex);
+		void OnInputInheritsDefaultChanged(int32 NewIndex);
+#if WITH_EDITOR
+		void OnInputDisplayNameChanged(int32 Index);
+		void OnInputDescriptionChanged(int32 Index);
+		void OnInputSortOrderIndexChanged(int32 Index);
+		void OnInputIsAdvancedDisplayChanged(int32 Index);
+#endif // WITH_EDITOR
 
 		void OnOutputAdded(int32 NewIndex);
-		void OnOutputNameChanged(FName OldName, FName NewName);
-		void OnRemovingInput(int32 IndexBeingRemoved);
 		void OnRemovingOutput(int32 IndexBeingRemoved);
-
-#if WITH_EDITOR
-		void OnInputDataTypeChanged(int32 Index);
+		void OnOutputNameChanged(FName OldName, FName NewName);
 		void OnOutputDataTypeChanged(int32 Index);
+#if WITH_EDITOR
+		void OnOutputDisplayNameChanged(int32 Index);
+		void OnOutputDescriptionChanged(int32 Index);
+		void OnOutputSortOrderIndexChanged(int32 Index);
+		void OnOutputIsAdvancedDisplayChanged(int32 Index);
 #endif // WITH_EDITOR
 
 		// Cache of Input name to array index of input
@@ -155,7 +165,7 @@ namespace Metasound::Frontend
 		// Cache of Output name to array index of output
 		TMap<FName, int32> OutputNameToIndex;
 
-		TSharedRef<const FDocumentCache> Parent;
+		TWeakPtr<const FDocumentCache> Parent;
 
 		int32 TransactionCount = 0;
 	};

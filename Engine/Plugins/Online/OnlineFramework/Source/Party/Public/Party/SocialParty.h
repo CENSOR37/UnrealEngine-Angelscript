@@ -39,6 +39,20 @@ struct FPartyRepData : public FOnlinePartyRepDataBase
 
 public:
 	FPartyRepData() {}
+	FPartyRepData& operator=(const FPartyRepData& Other)
+	{
+		FOnlinePartyRepDataBase::operator=(Other);
+		
+		// Do not copy multicasts, because this makes it very hard to track the lifetime of registered delegates
+		
+		OwnerParty = Other.OwnerParty;
+		bAllowOwnerless = Other.bAllowOwnerless;
+		PrivacySettings = Other.PrivacySettings;
+		PlatformSessions = Other.PlatformSessions;
+
+		return *this;
+	}
+
 	UE_API virtual void SetOwningParty(const class USocialParty& InOwnerParty);
 	/** Mark the party data as ownerless. This will bypass any "CanEdit" checks. Useful for using this object in a test context. */
 	UE_API void MarkOwnerless();
@@ -130,9 +144,6 @@ public:
 	}
 
 	UE_API bool ContainsUser(const USocialUser& User) const;
-
-	UE_DEPRECATED(5.5, "GetOwningLocalPlayer returns the Toolkit's LocalPlayerOwner which is a TWeakObjectPtr and may return nullptr when the local player logs out. Please use the pointer version.")
-	UE_API ULocalPlayer& GetOwningLocalPlayer() const;
 
 	UE_API ULocalPlayer* GetOwningLocalPlayerPtr() const;
 	const FUniqueNetIdRepl& GetOwningLocalUserId() const { return OwningLocalUserId; }
@@ -232,9 +243,6 @@ protected:
 	UE_API bool IsInitialized() const;
 	UE_API void TryFinishInitialization();
 
-	UE_DEPRECATED(5.5, "Rejoinable Parties is deprecated and will be removed")
-	UE_API bool ShouldCacheForRejoinOnDisconnect() const;
-
 	UE_API void SetIsMissingPlatformSession(bool bInIsMissingPlatformSession);
 	bool IsMissingPlatformSession() { return bIsMissingPlatformSession; }
 
@@ -244,17 +252,9 @@ protected:
 	// User/member-specific actions that are best exposed on the individuals themselves, but best handled by the actual party
 	UE_API bool HasUserBeenInvited(const USocialUser& User) const;
 
-	UE_DEPRECATED(5.5, "This has been deprecated to support multiple local players and now requires a performing player.")
-	bool CanPromoteMember(const UPartyMember& PartyMember) const { return false; }
 	UE_API bool CanPromoteMember(const ULocalPlayer& PerformingPlayer, const UPartyMember& PartyMember) const;
-	UE_DEPRECATED(5.5, "This has been deprecated to support multiple local players and now requires a performing player.")
-	virtual bool CanKickMember(const UPartyMember& PartyMember) const { return false; }
 	UE_API virtual bool CanKickMember(const ULocalPlayer& PerformingPlayer, const UPartyMember& PartyMember) const;
-	UE_DEPRECATED(5.5, "This has been deprecated to support multiple local players and now requires a performing player.")
-	bool TryPromoteMember(const UPartyMember& PartyMember) { return false; }
 	UE_API bool TryPromoteMember(const ULocalPlayer& PerformingPlayer, const UPartyMember& PartyMember);
-	UE_DEPRECATED(5.5, "This has been deprecated to support multiple local players and now requires a performing player.")
-	virtual bool TryKickMember(const UPartyMember& PartyMember) { return false; }
 	UE_API virtual bool TryKickMember(const ULocalPlayer& PerformingPlayer, const UPartyMember& PartyMember);
 	
 	UE_API bool TryInviteUser(const USocialUser& UserToInvite, const ESocialPartyInviteMethod InviteMethod = ESocialPartyInviteMethod::Other, const FString& MetaData = FString());
@@ -279,11 +279,7 @@ protected:
 	/** Virtual versions of the package-scoped "CanX" methods above, as a virtual declared within package scoping cannot link (exported public, imported protected) */
 	UE_API virtual ESocialPartyInviteFailureReason CanInviteUserInternal(const USocialUser& User, const ESocialPartyInviteMethod InviteMethod) const;
 
-	UE_DEPRECATED(5.5, "This has been deprecated to support multiple local players and now requires a performing player.")
-	virtual bool CanPromoteMemberInternal(const UPartyMember& PartyMember) const { return false; }
 	UE_API virtual bool CanPromoteMemberInternal(const ULocalPlayer& PerformingPlayer, const UPartyMember& PartyMember) const;
-	UE_DEPRECATED(5.5, "This has been deprecated to support multiple local players and now requires a performing player.")
-	virtual bool CanKickMemberInternal(const UPartyMember& PartyMember) const { return false; }
 	UE_API virtual bool CanKickMemberInternal(const ULocalPlayer& PerformingPlayer, const UPartyMember& PartyMember) const;
 
 	UE_API virtual void OnInviteSentInternal(ESocialSubsystem SubsystemType, const USocialUser& InvitedUser, bool bWasSuccessful, const ESocialPartyInviteFailureReason FailureReason, const ESocialPartyInviteMethod InviteMethod, const FString& MetaData);
@@ -369,8 +365,9 @@ private:
 
 	UE_API UPartyMember* GetMemberInternal(const FUniqueNetIdRepl& MemberId) const;
 
-private:	// Handlers
-	UE_API void HandlePartyStateChanged(const FUniqueNetId& LocalUserId, const FOnlinePartyId& PartyId, EPartyState PartyState, EPartyState PreviousPartyState);
+protected:  // Handlers
+	UE_API virtual void HandlePartyStateChanged(const FUniqueNetId& LocalUserId, const FOnlinePartyId& PartyId, EPartyState PartyState, EPartyState PreviousPartyState);
+private:
 	UE_API void HandlePartyConfigChanged(const FUniqueNetId& LocalUserId, const FOnlinePartyId& PartyId, const FPartyConfiguration& PartyConfig);
 	UE_API void HandleUpdatePartyConfigComplete(const FUniqueNetId& LocalUserId, const FOnlinePartyId& PartyId, EUpdateConfigCompletionResult Result);
 	UE_API void HandlePartyDataReceived(const FUniqueNetId& LocalUserId, const FOnlinePartyId& PartyId, const FName& Namespace, const FOnlinePartyData& PartyData);
@@ -410,10 +407,6 @@ private:
 
 	UPROPERTY()
 	TMap<FUniqueNetIdRepl, TObjectPtr<UPartyMember>> PartyMembersById;
-
-	UE_DEPRECATED(5.5, "Rejoinable Parties is deprecated and will be removed")
-	UPROPERTY(config)
-	bool bEnableAutomaticPartyRejoin = false;
 
 	TMap<FUniqueNetIdRepl, double> LastInviteSentById;
 
@@ -524,19 +517,6 @@ namespace UE::OnlineFramework
 {
 PARTY_API TArray<FUniqueNetIdRepl> GetPartyMemberIds(const USocialParty& SocialParty);
 PARTY_API TArray<USocialToolkit*> GetLocalPartyMemberToolkits(const USocialParty& SocialParty);
-} // UE::OnlineFramework::Party
-
-namespace UE::OnlineFramework::Party
-{
-UE_DEPRECATED(5.5, "Use UE::OnlineFramework::GetPartyMemberIds")
-inline TArray<FUniqueNetIdRepl> GetPartyMemberIds(const USocialParty* SocialParty)
-{
-	if (SocialParty)
-	{
-		return UE::OnlineFramework::GetPartyMemberIds(*SocialParty);
-	}
-	return {};
-}
 } // UE::OnlineFramework::Party
 
 #undef UE_API

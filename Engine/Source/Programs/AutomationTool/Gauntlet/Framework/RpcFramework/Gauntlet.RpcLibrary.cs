@@ -22,6 +22,7 @@ namespace Gauntlet
 		{
 			public bool Succeeded;
 			public string Value;
+			public bool Fatal;
 		}
 
 		public static bool ValidateTarget(RpcTarget InTarget)
@@ -488,7 +489,8 @@ namespace Gauntlet
 
 			if (DateTime.UtcNow >= TimeoutEnd)
 			{
-				string ErrorMsg = string.Format("Timed out waiting for targets to send requested message. {0} targets reported ready before timeout.", TotalMatches);
+				string NamesMissing = string.Join(", ", InTargets.Where(Target => !Target.HasSentMessage).Select(Target => Target.TargetName));
+				string ErrorMsg = string.Format("Timed out waiting for targets to send requested message. {0} targets reported ready before timeout. Missing targets: {1}", TotalMatches, NamesMissing);
 				Log.Error(ErrorMsg);
 				throw new TestException(ErrorMsg);
 			}
@@ -555,7 +557,7 @@ namespace Gauntlet
 
 		}
 
-		public static void WaitForAllTargetsToReportReady(List<RpcTarget> InTargets, int TimeoutInSeconds = 600, int TimeBetweenRetriesInSeconds = 60)
+		public static void WaitForAllTargetsToReportReady(List<RpcTarget> InTargets, int TimeoutInSeconds = 1200, int TimeBetweenRetriesInSeconds = 60)
 		{
 			string ReadyMessageCategory = "TargetStatus";
 			string ReadyMessageContents = "FEngineLoopInitComplete";
@@ -652,6 +654,41 @@ namespace Gauntlet
 		public static bool IsRpcAvailable(this RpcTarget RpcTarget, string RPCName)
 		{
 			return RpcTarget.AvailableRPCs.Any(R => Equals(RPCName, R.Name));
+		}
+
+		public static bool ChangeCVarValue(this RpcTarget RpcTarget, string CVar, string NewCVarValue)
+		{
+			var RequestArgs = new Dictionary<string, object>()
+			{
+				{ "cvarname", CVar},
+				{ "newcvarvalue", NewCVarValue},
+			};
+			const string RPCName = "ChangeCVar";
+			using (HttpResponseMessage RpcResponse = RpcExecutor.CallRpc(RpcTarget, RPCName, InArgs: RequestArgs))
+			{
+				RpcLibrary.SimpleResponse Response = RpcLibrary.GetSimpleResponse(RpcResponse);
+				if (!Response.Succeeded)
+				{
+					throw new TestException($"RPC '{RPCName}' failed: {Response.Value}");
+				}
+
+				return true;
+			}
+		}
+
+		public static bool EnableExposureCapture(this RpcTarget RpcTarget)
+		{
+			const string RPCName = "EnableExposureCapture";
+			using (HttpResponseMessage RpcResponse = RpcExecutor.CallRpc(RpcTarget, RPCName))
+			{
+				RpcLibrary.SimpleResponse Response = RpcLibrary.GetSimpleResponse(RpcResponse);
+				if (!Response.Succeeded)
+				{
+					throw new TestException($"RPC '{RPCName}' failed: {Response.Value}");
+				}
+
+				return true;
+			}
 		}
 
 		public static bool AutomationControllerClearReports(this RpcTarget InTarget)

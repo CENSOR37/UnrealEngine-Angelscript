@@ -3,6 +3,7 @@
 #include "TextLocalizationResourceGenerator.h"
 
 #include "Internationalization/Culture.h"
+#include "Internationalization/TextChar.h"
 #include "Internationalization/TextLocalizationResource.h"
 #include "LocTextHelper.h"
 #include "Logging/StructuredLog.h"
@@ -183,7 +184,7 @@ bool FTextLocalizationResourceGenerator::GenerateLocRes(const FLocTextHelper& In
 					auto IsUnsafeWhitespace = [](const TCHAR InChar)
 						{
 							// Unsafe whitespace is any whitespace character, except new-lines
-							return FText::IsWhitespace(InChar) && !(InChar == TEXT('\r') || InChar == TEXT('\n'));
+							return FTextChar::IsWhitespace(InChar) && !(InChar == TEXT('\r') || InChar == TEXT('\n'));
 						};
 
 					if (IsUnsafeWhitespace(TranslationText.Text[0]) || IsUnsafeWhitespace(TranslationText.Text[TranslationText.Text.Len() - 1]))
@@ -202,7 +203,7 @@ bool FTextLocalizationResourceGenerator::GenerateLocRes(const FLocTextHelper& In
 				if (!bIsNativeCulture && EnumHasAnyFlags(InGenerateFlags, EGenerateLocResFlags::ValidateRichTextTags) &&
 					!UE::TextLocalizationResourceGenerator::Private::ValidateRichTextTags(InManifestEntry->Source.Text, TranslationText.Text))
 				{
-					UE_LOGFMT(LogTextLocalizationResourceGenerator, Warning, "Broken Rich Text Tag detected in a translation. An unbalanced tag (a complete/incomplet opening rich text tag (i.e. <TagName>) with an incomplet/complete closing tag(</>)) was detected a the translation but not in its source text. Find the problematic tag in the translation and fix the translation to remove this warning. Translation File:'{translationFile}' Namespace And Key:'{locNamespace},{locKey}' Translation Text To Fix:'{text}'.",
+					UE_LOGFMT(LogTextLocalizationResourceGenerator, Warning, "Broken Rich Text Tag detected in a translation. An unbalanced tag (a complete/incomplet opening rich text tag (i.e. <TagName>) with an incomplet/complete closing tag(</>)) was detected in a translation but not in its source text. Find the problematic tag in the translation and fix the translation to remove this warning. Translation File:'{translationFile}' Namespace And Key:'{locNamespace},{locKey}' Translation Text To Fix:'{text}'.",
 						("cultureCode", *InCultureToGenerate),
 						("locNamespace", *InManifestEntry->Namespace.GetString()),
 						("locKey", *Context.Key.GetString()),

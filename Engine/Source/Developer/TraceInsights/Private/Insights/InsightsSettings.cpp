@@ -44,6 +44,11 @@ FInsightsSettings::FInsightsSettings(bool bInIsDefault)
 
 FInsightsSettings::~FInsightsSettings()
 {
+	for (auto& KV : AllTimingViewSettings)
+	{
+		delete KV.Value;
+	}
+	AllTimingViewSettings.Reset();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -57,6 +62,7 @@ void FInsightsSettings::ResetToDefaults()
 	AutoScrollFrameAlignment = Defaults.AutoScrollFrameAlignment;
 	AutoScrollViewportOffsetPercent = Defaults.AutoScrollViewportOffsetPercent;
 	AutoScrollMinDelay = Defaults.AutoScrollMinDelay;
+	ThreadsToUseRatio = Defaults.ThreadsToUseRatio;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -68,12 +74,54 @@ void FInsightsSettings::LoadFromConfig()
 		return;
 	}
 
+	using namespace UE::Insights;
+
+	//////////////////////////////////////////////////
+	// [Insights.(TimingViewName).TimingView]
+	{
+		TArray<FString> PersistentTimingViewSettings;
+		GConfig->GetArray(TEXT("Insights.PersistentTimingView"), TEXT("Name"), PersistentTimingViewSettings, SettingsIni);
+
+		for (const FString& SettingsName : PersistentTimingViewSettings)
+		{
+			FTimingViewSettings& TimingViewSettings = GetOrCreateTimingViewSettings(*SettingsName);
+
+			const FString Section = FString::Printf(TEXT("Insights.%s.TimingView"), *SettingsName);
+
+			// Toggle Options
+			{
+				TimingViewSettings.EnumerateToggleOptions([this, &Section](FTimingViewSettings::FToggleOption& Option)
+					{
+						GConfig->GetBool(*Section, Option.Name, Option.bValue, SettingsIni);
+					});
+			}
+
+			// CPU Thread Groups
+			{
+				TArray<FString> VisibleCpuThreadGroups;
+				GConfig->GetArray(*Section, TEXT("VisibleCpuThreadGroups"), VisibleCpuThreadGroups, SettingsIni);
+				for (const FString& CpuGroup : VisibleCpuThreadGroups)
+				{
+					TimingViewSettings.AddCpuThreadGroup(*CpuGroup, true);
+				}
+
+				TArray<FString> HiddenCpuThreadGroups;
+				GConfig->GetArray(*Section, TEXT("HiddenCpuThreadGroups"), HiddenCpuThreadGroups, SettingsIni);
+				for (const FString& CpuGroup : HiddenCpuThreadGroups)
+				{
+					TimingViewSettings.AddCpuThreadGroup(*CpuGroup, false);
+				}
+			}
+		}
+	}
+
 	//////////////////////////////////////////////////
 	// [Insights.TimingProfiler]
 
 	GConfig->GetDouble(TEXT("Insights.TimingProfiler"), TEXT("DefaultZoomLevel"), DefaultZoomLevel, SettingsIni);
 	GConfig->GetBool(TEXT("Insights.TimingProfiler"), TEXT("bAutoHideEmptyTracks"), bAutoHideEmptyTracks, SettingsIni);
 	GConfig->GetBool(TEXT("Insights.TimingProfiler"), TEXT("bAllowPanningOnScreenEdges"), bAllowPanningOnScreenEdges, SettingsIni);
+	GConfig->GetDouble(TEXT("Insights.TimingProfiler"), TEXT("ThreadsToUseRatio"), ThreadsToUseRatio, SettingsIni);
 
 	// Auto-scroll options
 	GConfig->GetBool(TEXT("Insights.TimingProfiler"), TEXT("bAutoScroll"), bAutoScroll, SettingsIni);
@@ -98,17 +146,6 @@ void FInsightsSettings::LoadFromConfig()
 	}
 	GConfig->GetDouble(TEXT("Insights.TimingProfiler"), TEXT("AutoScrollViewportOffsetPercent"), AutoScrollViewportOffsetPercent, SettingsIni);
 	GConfig->GetDouble(TEXT("Insights.TimingProfiler"), TEXT("AutoScrollMinDelay"), AutoScrollMinDelay, SettingsIni);
-
-	//////////////////////////////////////////////////
-	// [Insights.TimingProfiler.TimingView]
-
-	GConfig->GetBool(TEXT("Insights.TimingProfiler.TimingView"), TEXT("ShowGpuWorkTracks"), bTimingViewShowGpuWorkTracks, SettingsIni);
-	GConfig->GetBool(TEXT("Insights.TimingProfiler.TimingView"), TEXT("ShowGpuWorkOverlays"), bTimingViewShowGpuWorkOverlays, SettingsIni);
-	GConfig->GetBool(TEXT("Insights.TimingProfiler.TimingView"), TEXT("ShowGpuWorkExtendedLines"), bTimingViewShowGpuWorkExtendedLines, SettingsIni);
-
-	GConfig->GetBool(TEXT("Insights.TimingProfiler.TimingView"), TEXT("ShowGpuFencesTracks"), bTimingViewShowGpuFencesTracks, SettingsIni);
-	GConfig->GetBool(TEXT("Insights.TimingProfiler.TimingView"), TEXT("ShowGpuFencesExtendedLines"), bTimingViewShowGpuFencesExtendedLines, SettingsIni);
-	GConfig->GetBool(TEXT("Insights.TimingProfiler.TimingView"), TEXT("ShowGpuFencesRelations"), bTimingViewShowGpuFencesRelations, SettingsIni);
 
 	//////////////////////////////////////////////////
 	// [Insights.TimingProfiler.FramesView]
@@ -186,26 +223,81 @@ void FInsightsSettings::LoadFromConfig()
 
 	GConfig->GetInt(TEXT("Insights.TimingProfiler.TimersView"), TEXT("GroupingMode"), TimersViewGroupingMode, SettingsIni);
 	GConfig->GetBool(TEXT("Insights.TimingProfiler.TimersView"), TEXT("ShowGpuTimers"), bTimersViewShowGpuTimers, SettingsIni);
-	GConfig->GetBool(TEXT("Insights.TimingProfiler.TimersView"), TEXT("ShowVerseTimers"), bTimersViewShowVerseTimers, SettingsIni);
+	GConfig->GetBool(TEXT("Insights.TimingProfiler.TimersView"), TEXT("ShowVerseSamplingTimers"), bTimersViewShowVerseSamplingTimers, SettingsIni);
 	GConfig->GetBool(TEXT("Insights.TimingProfiler.TimersView"), TEXT("ShowCpuTimers"), bTimersViewShowCpuTimers, SettingsIni);
+	GConfig->GetBool(TEXT("Insights.TimingProfiler.TimersView"), TEXT("ShowCpuSamplingTimers"), bTimersViewShowCpuSamplingTimers, SettingsIni);
 	GConfig->GetBool(TEXT("Insights.TimingProfiler.TimersView"), TEXT("ShowZeroCountTimers"), bTimersViewShowZeroCountTimers, SettingsIni);
 
 	//////////////////////////////////////////////////
-	// [Insights.MemoryProfiler]
-
-	GConfig->GetArray(TEXT("Insights.MemoryProfiler"), TEXT("SymbolSearchPaths"), SymbolSearchPaths, SettingsIni);
+	// [Insights]
+	GConfig->GetString(TEXT("Insights"), TEXT("SourceFilesSearchPath"), SourceFilesSearchPath, SettingsIni);
+	GConfig->GetArray(TEXT("Insights"), TEXT("SymbolSearchPaths"), SymbolSearchPaths, SettingsIni);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 void FInsightsSettings::SaveToConfig()
 {
+	using namespace UE::Insights;
+
+	//////////////////////////////////////////////////
+	// [Insights.(TimingViewName).TimingView]
+	{
+		TArray<FString> PersistentTimingViewSettings;
+		for (auto& KV : AllTimingViewSettings)
+		{
+			PersistentTimingViewSettings.Add(KV.Key.ToString());
+		}
+		GConfig->SetArray(TEXT("Insights.PersistentTimingView"), TEXT("Name"), PersistentTimingViewSettings, SettingsIni);
+
+		for (auto& KV : AllTimingViewSettings)
+		{
+			FTimingViewSettings& TimingViewSettings = *KV.Value;
+			FString SettingsName = TimingViewSettings.GetName().ToString();
+
+			const FString Section = FString::Printf(TEXT("Insights.%s.TimingView"), *SettingsName);
+
+			// Toggle Options
+			{
+				TimingViewSettings.EnumerateToggleOptions([this, &Section](const FTimingViewSettings::FToggleOption& Option)
+					{
+						GConfig->SetBool(*Section, Option.Name, Option.bValue, SettingsIni);
+					});
+			}
+
+			// CPU Thread Groups
+			{
+				const bool bShowAllCpuTracks = TimingViewSettings.IsToggleOptionEnabled(FTimingViewSettings::Option_ShowAllCpuTracks);
+
+				TArray<FString> VisibleCpuThreadGroups;
+				TArray<FString> HiddenCpuThreadGroups;
+				TimingViewSettings.EnumerateCpuThreadGroups([this, bShowAllCpuTracks, &VisibleCpuThreadGroups, &HiddenCpuThreadGroups](const FString& GroupName, bool bIsVisible)
+					{
+						if (bIsVisible != bShowAllCpuTracks)
+						{
+							if (bIsVisible)
+							{
+								VisibleCpuThreadGroups.Add(GroupName);
+							}
+							else
+							{
+								HiddenCpuThreadGroups.Add(GroupName);
+							}
+						}
+					});
+				GConfig->SetArray(*Section, TEXT("VisibleCpuThreadGroups"), VisibleCpuThreadGroups, SettingsIni);
+				GConfig->SetArray(*Section, TEXT("HiddenCpuThreadGroups"), HiddenCpuThreadGroups, SettingsIni);
+			}
+		}
+	}
+
 	//////////////////////////////////////////////////
 	// [Insights.TimingProfiler]
 
 	GConfig->SetDouble(TEXT("Insights.TimingProfiler"), TEXT("DefaultZoomLevel"), DefaultZoomLevel, SettingsIni);
 	GConfig->SetBool(TEXT("Insights.TimingProfiler"), TEXT("bAutoHideEmptyTracks"), bAutoHideEmptyTracks, SettingsIni);
 	GConfig->SetBool(TEXT("Insights.TimingProfiler"), TEXT("bAllowPanningOnScreenEdges"), bAllowPanningOnScreenEdges, SettingsIni);
+	GConfig->SetDouble(TEXT("Insights.TimingProfiler"), TEXT("ThreadsToUseRatio"), ThreadsToUseRatio, SettingsIni);
 
 	// Auto-scroll options
 	GConfig->SetBool(TEXT("Insights.TimingProfiler"), TEXT("bAutoScroll"), bAutoScroll, SettingsIni);
@@ -213,17 +305,6 @@ void FInsightsSettings::SaveToConfig()
 	GConfig->SetString(TEXT("Insights.TimingProfiler"), TEXT("AutoScrollFrameAlignment"), FrameAlignment, SettingsIni);
 	GConfig->SetDouble(TEXT("Insights.TimingProfiler"), TEXT("AutoScrollViewportOffsetPercent"), AutoScrollViewportOffsetPercent, SettingsIni);
 	GConfig->SetDouble(TEXT("Insights.TimingProfiler"), TEXT("AutoScrollMinDelay"), AutoScrollMinDelay, SettingsIni);
-
-	//////////////////////////////////////////////////
-	// [Insights.TimingProfiler.TimingView]
-
-	GConfig->SetBool(TEXT("Insights.TimingProfiler.TimingView"), TEXT("ShowGpuWorkTracks"), bTimingViewShowGpuWorkTracks, SettingsIni);
-	GConfig->SetBool(TEXT("Insights.TimingProfiler.TimingView"), TEXT("ShowGpuWorkOverlays"), bTimingViewShowGpuWorkOverlays, SettingsIni);
-	GConfig->SetBool(TEXT("Insights.TimingProfiler.TimingView"), TEXT("ShowGpuWorkExtendedLines"), bTimingViewShowGpuWorkExtendedLines, SettingsIni);
-
-	GConfig->SetBool(TEXT("Insights.TimingProfiler.TimingView"), TEXT("ShowGpuFencesTracks"), bTimingViewShowGpuFencesTracks, SettingsIni);
-	GConfig->SetBool(TEXT("Insights.TimingProfiler.TimingView"), TEXT("ShowGpuFencesExtendedLines"), bTimingViewShowGpuFencesExtendedLines, SettingsIni);
-	GConfig->SetBool(TEXT("Insights.TimingProfiler.TimingView"), TEXT("ShowGpuFencesRelations"), bTimingViewShowGpuFencesRelations, SettingsIni);
 
 	//////////////////////////////////////////////////
 	// [Insights.TimingProfiler.FramesView]
@@ -277,15 +358,16 @@ void FInsightsSettings::SaveToConfig()
 	GConfig->SetInt(TEXT("Insights.TimingProfiler.TimersView"), TEXT("Mode"), TimersViewMode, SettingsIni);
 
 	GConfig->SetInt(TEXT("Insights.TimingProfiler.TimersView"), TEXT("GroupingMode"), TimersViewGroupingMode, SettingsIni);
-	GConfig->SetInt(TEXT("Insights.TimingProfiler.TimersView"), TEXT("ShowGpuTimers"), bTimersViewShowGpuTimers, SettingsIni);
-	GConfig->SetInt(TEXT("Insights.TimingProfiler.TimersView"), TEXT("ShowVerseTimers"), bTimersViewShowVerseTimers, SettingsIni);
-	GConfig->SetInt(TEXT("Insights.TimingProfiler.TimersView"), TEXT("ShowCpuTimers"), bTimersViewShowCpuTimers, SettingsIni);
-	GConfig->SetInt(TEXT("Insights.TimingProfiler.TimersView"), TEXT("ShowZeroCountTimers"), bTimersViewShowZeroCountTimers, SettingsIni);
+	GConfig->SetBool(TEXT("Insights.TimingProfiler.TimersView"), TEXT("ShowGpuTimers"), bTimersViewShowGpuTimers, SettingsIni);
+	GConfig->SetBool(TEXT("Insights.TimingProfiler.TimersView"), TEXT("ShowVerseSamplingTimers"), bTimersViewShowVerseSamplingTimers, SettingsIni);
+	GConfig->SetBool(TEXT("Insights.TimingProfiler.TimersView"), TEXT("ShowCpuTimers"), bTimersViewShowCpuTimers, SettingsIni);
+	GConfig->SetBool(TEXT("Insights.TimingProfiler.TimersView"), TEXT("ShowCpuSamplingTimers"), bTimersViewShowCpuSamplingTimers, SettingsIni);
+	GConfig->SetBool(TEXT("Insights.TimingProfiler.TimersView"), TEXT("ShowZeroCountTimers"), bTimersViewShowZeroCountTimers, SettingsIni);
 
 	//////////////////////////////////////////////////
-	// [Insights.MemoryProfiler]
-
-	GConfig->SetArray(TEXT("Insights.MemoryProfiler"), TEXT("SymbolSearchPaths"), SymbolSearchPaths, SettingsIni);
+	// [Insights]
+	GConfig->SetString(TEXT("Insights"), TEXT("SourceFilesSearchPath"), *SourceFilesSearchPath, SettingsIni);
+	GConfig->SetArray(TEXT("Insights"), TEXT("SymbolSearchPaths"), SymbolSearchPaths, SettingsIni);
 
 	//////////////////////////////////////////////////
 

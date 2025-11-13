@@ -22,6 +22,7 @@ bool FJsonUtility::CreateUTF8DataFromJson(TSharedPtr<FJsonObject> InObject, TArr
 	return FJsonSerializer::Serialize(InObject.ToSharedRef(), JsonWriter);
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 TProtocolResult<void> FJsonUtility::ParseString(const TSharedPtr<FJsonObject>& InBody, const FString& InFieldName, FString& OutFieldValue)
 {
     if (!InBody->TryGetStringField(InFieldName, OutFieldValue))
@@ -61,3 +62,4 @@ TProtocolResult<void> FJsonUtility::ParseArray(const TSharedPtr<FJsonObject>& In
 
     return ResultOk;
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

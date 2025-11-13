@@ -65,7 +65,7 @@ namespace uba
 		bool RefreshDirectory(const tchar* dirName, bool forceRegister = false); // Tell uba a directory on disk has been changed by some other system while session is running
 		bool RegisterNewFile(const tchar* filePath); // Tell uba a new file on disk has been added by some other system while session is running
 		bool RegisterVirtualFile(const tchar* filePath, const tchar* sourceFile, u64 sourceOffset, u64 sourceSize);
-		bool CreateVirtualFile(const tchar* filePath, const void* memory, u64 memorySize);
+		bool CreateVirtualFile(const tchar* filePath, const void* memory, u64 memorySize, bool transient);
 		bool DeleteVirtualFile(const tchar* filePath);
 		void RegisterDeleteFile(const tchar* filePath); // Tell uba a file on disk has been deleted by some other system while session is running
 		bool RegisterNewDirectory(const tchar* directoryPath); // Tell uba a directory on disk has been added by some other system while session is running
@@ -122,10 +122,6 @@ namespace uba
 		void ProcessExited(ProcessImpl& process, u64 executionTime);
 		void FlushDeadProcesses();
 		void PrintProcessStats(ProcessStats& stats, const tchar* logName);
-		void StartTrace(const tchar* traceName, u32 traceReserveSizeMb);
-		bool StopTrace(const tchar* writeFile);
-		void StartTraceThread();
-		void StopTraceThread();
 		u32 GetFileMappingSize();
 		u32 GetMemoryMapAlignment(const StringView& fileName) const;
 		u32 GetMemoryMapAlignment(const StringView& fileName, bool runningRemote) const;
@@ -155,13 +151,15 @@ namespace uba
 		virtual void PrintSessionStats(Logger& logger);
 
 		virtual bool RegisterVirtualFileInternal(const StringKey& fileNameKey, const StringView& filePath, const tchar* sourceFile, u64 sourceOffset, u64 sourceSize);
-		virtual bool CreateVirtualFileInternal(const StringKey& fileNameKey, const StringView& filePath, const void* memory, u64 memorySize);
-		virtual bool RegisterVirtualFileInternal(const StringKey& fileNameKey, const StringView& filePath, FileMappingHandle mappingHandle, u64 mappingSize, u64 mappingOffset);
+		virtual bool CreateVirtualFileInternal(const StringKey& fileNameKey, const StringView& filePath, const void* memory, u64 memorySize, bool transient);
+		virtual bool RegisterVirtualFileInternal(const StringKey& fileNameKey, const StringView& filePath, FileMappingHandle mappingHandle, u64 mappingSize, u64 mappingOffset, bool transient);
 		virtual bool GetOutputFileSizeInternal(u64& outSize, const StringKey& fileNameKey, StringView filePath);
 		virtual bool GetOutputFileDataInternal(void* outData, const StringKey& fileNameKey, StringView filePath, bool deleteInternalMapping);
 		virtual bool WriteOutputFileInternal(const StringKey& fileNameKey, StringView filePath, bool deleteInternalMapping);
 
 		virtual bool ProcessThreadStart(ProcessImpl& process);
+		virtual bool ProcessNativeCreated(ProcessImpl& process);
+		virtual bool ProcessCancelled(ProcessImpl& process);
 		virtual bool GetInitResponse(InitResponse& out, const InitMessage& msg);
 		virtual bool CreateFile(CreateFileResponse& out, const CreateFileMessage& msg);
 		virtual bool CreateFileForRead(CreateFileResponse& out, TrackWorkScope& tws, const StringView& fileName, const StringKey& fileNameKey, ProcessImpl& process, const ApplicationRules& rules);
@@ -195,16 +193,13 @@ namespace uba
 		bool WriteFileToDisk(ProcessImpl& process, WrittenFile& file);
 		bool WriteMemoryToDisk(FileAccessor& destinationFile, const void* fileMem, u64 fileSize);
 		bool GetFileMemory(const Function<bool(const void*, u64)>& func, const StringKey& fileNameKey, StringView filePath, bool deleteInternalMapping);
-		void AddEnvironmentVariableNoLock(const tchar* key, const tchar* value);
+		void AddEnvironmentVariableNoLock(StringView key, StringView value);
 		bool WriteDirectoryEntriesInternal(DirectoryTable::Directory& dir, const StringKey& dirKey, StringView dirPath, bool isRefresh, u32& outTableOffset);
 		void WriteDirectoryEntriesRecursive(const StringKey& dirKey, StringView dirPath, u32& outTableOffset);
 		bool CopyImports(Vector<BinaryModule>& out, const tchar* library, tchar* applicationDir, tchar* applicationDirEnd, UnorderedSet<TString>& handledImports, const char* const* loaderPaths);
 		bool CreateProcessJobObject();
 		void EnsureDirectoryTableMemory(u64 neededSize);
-		void GetSystemInfo(StringBufferBase& out);
-		bool GetMemoryInfo(u64& outAvailable, u64& outTotal);
-		void WriteSummary(BinaryWriter& writer, const Function<void(Logger& logger)>& summaryFunc);
-		float UpdateCpuLoad();
+		void GetSessionInfo(StringBufferBase& out);
 
 		bool HasVfs(RootsHandle handle) const;
 		RootsHandle WithVfs(RootsHandle key, bool vfs) const;
@@ -215,9 +210,7 @@ namespace uba
 		bool ExtractSymbolsFromObjectFile(const CloseFileMessage& msg, const tchar* fileName, u64 fileSize);
 		bool DevirtualizeDepsFile(RootsHandle rootsHandle, MemoryBlock& destData, const void* sourceData, u64 sourceSize, bool escapeSpaces, const tchar* hint);
 		
-		void ThreadTraceLoop();
 		void TraceWrittenFile(u32 processId, const StringView& file, u64 size = 0);
-		virtual void TraceSessionUpdate();
 
 		void RunDependencyCrawler(ProcessImpl& process);
 
@@ -252,6 +245,7 @@ namespace uba
 		bool m_allowLocalDetour;
 		bool m_extractObjFilesSymbols;
 		bool m_allowLinkDependencyCrawler;
+		bool m_ownsTrace;
 
 		u64 m_keepOutputFileMemoryMapsThreshold;
 
@@ -317,7 +311,7 @@ namespace uba
 		UnorderedMap<TString, TString> m_outputFiles;
 
 		Futex m_activeFilesLock;
-		struct ActiveFile { TString name; StringKey nameKey; };
+		struct ActiveFile { TString name; StringKey nameKey; Process* owner; };
 		UnorderedMap<u32, ActiveFile> m_activeFiles;
 
 		Futex m_virtualSourceFilesLock;
@@ -330,15 +324,9 @@ namespace uba
 		u32 m_wantsOnCloseIdCounter = 1;
 
 		SessionStats m_stats;
-		Trace m_trace;
-		Event m_traceThreadEvent;
-		Thread m_traceThread;
-		StringBuffer<256> m_traceOutputFile;
+		Trace& m_trace;
+		TString m_traceOutputFile;
 		TString m_extraInfo;
-		u64 m_maxPageSize = ~u64(0);
-		u64 m_previousTotalCpuTime = 0;
-		u64 m_previousIdleCpuTime = 0;
-		float m_cpuLoad = 0;
 
 		#if PLATFORM_WINDOWS
 		Futex m_processJobObjectLock;

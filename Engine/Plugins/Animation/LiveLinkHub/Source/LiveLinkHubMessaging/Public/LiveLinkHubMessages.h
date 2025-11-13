@@ -8,6 +8,7 @@
 #include "LiveLinkMessages.h"
 #include "LiveLinkTimecodeProvider.h"
 #include "LiveLinkTypes.h"
+#include "Misc/App.h"
 #include "Misc/FrameRate.h"
 
 #include "LiveLinkCustomTimeStep.h"
@@ -21,8 +22,8 @@ UENUM()
 enum class ELiveLinkHubAutoConnectMode : uint8
 {
 	Disabled   UMETA(ToolTip = "Don't add any clients automatically."),
-	All 	   UMETA(ToolTip = "Add any client that was found on the network."),
-	LocalOnly  UMETA(ToolTip = "Add any client running on this machine.")
+	All 	   UMETA(ToolTip = "Add any client that was found on the network, unless it doesn't match one of the filters."),
+	LocalOnly  UMETA(ToolTip = "Add any client running on this machine, overriding any current filter.")
 };
 
 /** 
@@ -126,9 +127,16 @@ struct FLiveLinkHubTimecodeSettings
 	UPROPERTY(config, EditAnywhere, Category = "Timecode", meta = (ClampMin = "2", UIMin = "2", ClampMax = "10", UIMax = "10"))
 	int32 BufferSize = 2;
 
-	/** How timecode should be evaluated. */
+	/** 
+	 * How timecode should be evaluated. 
+	 * @Note: This will be overridden while a Live Link Hub recording is playing.
+	 */
 	UPROPERTY(config, EditAnywhere, Category = "Timecode")
-	ELiveLinkTimecodeProviderEvaluationType EvaluationType = ELiveLinkTimecodeProviderEvaluationType::Lerp;
+	ELiveLinkTimecodeProviderEvaluationType EvaluationType = ELiveLinkTimecodeProviderEvaluationType::Latest;
+
+	/** If set, this will override the timecode evaluation type. */
+	UPROPERTY(Transient)
+	TOptional<ELiveLinkTimecodeProviderEvaluationType> OverrideEvaluationType;
 
 	/** Assign the settings to a new timecode provider and override the current engine settings. */
 	UE_API void AssignTimecodeSettingsAsProviderToEngine() const;
@@ -191,6 +199,41 @@ struct FLiveLinkHubConnectMessage
 	/** Client information to forward to the hub */
 	UPROPERTY()
 	FLiveLinkClientInfoMessage ClientInfo;
+
+	/** MessageBus Address of the control endpoint (Address of the LiveLinkHubMessagingModule's ControlChannel). */
+	UPROPERTY()
+	FString ControlEndpoint;
+
+	/** ID of the message bus source. */
+	UPROPERTY()
+	FGuid SourceGuid;
+};
+
+/** Sent by UE/LLH to LLH instances to force them to populate their MessageBus AddressBook with the ControlEndpoint's address. */
+USTRUCT()
+struct FLiveLinkHubBeaconMessage
+{
+	GENERATED_BODY()
+
+	/** Mode of the client that's sending this message. */
+	UPROPERTY()
+	ELiveLinkTopologyMode TopologyMode = ELiveLinkTopologyMode::Hub;
+
+	/** Name of the machine that sent the beacon. */
+	UPROPERTY()
+	FString Hostname = FPlatformProcess::ComputerName();
+
+	/** Name of the project of the client sending this message. */
+	UPROPERTY()
+	FString ProjectName;
+
+	/** Name of the level of the client sending this message. */
+	UPROPERTY()
+	FString LevelName;
+
+	/** Unique ID for a given client process. */
+	UPROPERTY()
+	FGuid InstanceId = FApp::GetInstanceId();
 };
 
 /** Special connection message used to tell a UE client or Hub that they should disconnect themselves. */
@@ -206,6 +249,11 @@ struct FLiveLinkHubDisconnectMessage
 	/** Name of the machine that hosts the provider. */
 	UPROPERTY()
 	FString MachineName;
+
+	/** Id of the source to disconnect. */
+	UPROPERTY()
+	FGuid SourceGuid;
+
 };
 
 /** Discovery message used by LiveLinkHubConnectionManager to find providers to connect to. */
@@ -220,6 +268,7 @@ struct FLiveLinkHubDiscoveryMessage
 		: ProviderName(MoveTemp(InProviderName))
 		, Mode(InMode)
 		, InstanceId(InInstanceId.ToString())
+		, DiscoveryProtocolVersion(2) // Defaults to 2 when constructing manually.
 	{
 	}
 
@@ -246,8 +295,63 @@ struct FLiveLinkHubDiscoveryMessage
 	/** LiveLink Version in use by this client. */
 	UPROPERTY()
 	int32 LiveLinkVersion = ILiveLinkClient::LIVELINK_VERSION;
+
+	/** LiveLink Discovery Protocol Version in use. Defaults to 1 when deserializing for backwards compatibility. */
+	UPROPERTY()
+	int32 DiscoveryProtocolVersion = 1;
 };
 
+/** Base for control messages for negotiating auxiliary channel endpoints. */
+USTRUCT()
+struct FLiveLinkHubAuxChannelBaseMessage
+{
+	GENERATED_BODY()
+
+	/** Aux channel version. */
+	UPROPERTY()
+	int32 AuxProtocolVersion = 1;
+
+	/** Identifier for the channel. */
+	UPROPERTY()
+	FGuid ChannelId;
+};
+
+/**
+ * Sent to LLH control endpoint to negotiate additional auxiliary endpoints.
+ * Subclass this struct to specialize it for your channel type, then:
+ * 1) Register a handler for your derived channel request type via
+ *    ILiveLinkHubMessagingModule::RegisterAuxChannelRequestHandler.
+ * 2) Send a channel request via ILiveLinkHubClientsModel::RequestAuxiliaryChannel.
+ */
+USTRUCT()
+struct FLiveLinkHubAuxChannelRequestMessage : public FLiveLinkHubAuxChannelBaseMessage
+{
+	GENERATED_BODY()
+};
+
+/** Send this from your aux channel handler in response to an accepted request. */
+USTRUCT()
+struct FLiveLinkHubAuxChannelAcceptMessage : public FLiveLinkHubAuxChannelBaseMessage
+{
+	GENERATED_BODY()
+};
+
+/**
+ * Send this from your aux channel handler in response to a rejected request.
+ * Also sent by the framework if no handler was registered for the request type.
+ */
+USTRUCT()
+struct FLiveLinkHubAuxChannelRejectMessage : public FLiveLinkHubAuxChannelBaseMessage
+{
+	GENERATED_BODY()
+};
+
+/** Send this to close an existing aux channel. */
+USTRUCT()
+struct FLiveLinkHubAuxChannelCloseMessage : public FLiveLinkHubAuxChannelBaseMessage
+{
+	GENERATED_BODY()
+};
 
 
 #undef UE_API

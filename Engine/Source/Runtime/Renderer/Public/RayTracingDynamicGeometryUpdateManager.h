@@ -30,6 +30,12 @@ struct FMeshComputeDispatchCommand
 	uint32 NumThreads;
 	uint32 NumCPUVertices;
 	FRWBuffer* TargetBuffer;
+
+#if WANTS_DRAW_MESH_EVENTS
+	FRayTracingGeometry* Geometry;	
+	uint32 MinVertexIndex;
+	bool bApplyWorldPositionOffset;
+#endif 
 };
 
 class FRayTracingDynamicGeometryUpdateManager
@@ -110,6 +116,7 @@ private:
 
 	// Group dispatch commands per view uniform buffer since it is specified when creating the RDG passes
 	TMap<FRHIUniformBuffer*, TArray<FMeshComputeDispatchCommand>> DispatchCommandsPerView;
+	TMap<FRHIUniformBuffer*, FRHIUniformBuffer*> InstancedViewUniformBuffers;
 	TArray<FRayTracingGeometryBuildParams> BuildParams;
 	TArray<FRayTracingGeometrySegment> Segments;
 

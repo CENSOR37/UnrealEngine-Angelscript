@@ -42,56 +42,6 @@ bool UPropertyAnimatorCoreTextHandler::SetValue(const FPropertyAnimatorCoreData&
 	return true;
 }
 
-bool UPropertyAnimatorCoreTextHandler::IsAdditiveSupported() const
-{
-	return true;
-}
-
-bool UPropertyAnimatorCoreTextHandler::AddValue(const FPropertyAnimatorCoreData& InPropertyData, const FInstancedPropertyBag& InValue)
-{
-	const FName PropertyHash(InPropertyData.GetLocatorPathHash());
-	const TValueOrError<FText, EPropertyBagResult> ValueResult = InValue.GetValueText(PropertyHash);
-	if (!ValueResult.HasValue())
-	{
-		return false;
-	}
-
-	FText Value;
-	InPropertyData.GetPropertyValuePtr(&Value);
-
-	// Append
-	FText NewValue = FText::FromString(Value.ToString() + ValueResult.GetValue().ToString());
-	InPropertyData.SetPropertyValuePtr(&NewValue);
-
-	return true;
-}
-
-bool UPropertyAnimatorCoreTextHandler::SubtractValue(const FPropertyAnimatorCoreData& InPropertyData, const FInstancedPropertyBag& InValue)
-{
-	const FName PropertyHash(InPropertyData.GetLocatorPathHash());
-	const TValueOrError<FText, EPropertyBagResult> ValueResult = InValue.GetValueText(PropertyHash);
-	if (!ValueResult.HasValue())
-	{
-		return false;
-	}
-
-	FText Value;
-	InPropertyData.GetPropertyValuePtr(&Value);
-
-	// Trim end
-	FString StringValue = Value.ToString();
-	const FString StringValueResult = ValueResult.GetValue().ToString();
-	if (StringValue.EndsWith(StringValueResult))
-	{
-		StringValue.LeftChopInline(StringValueResult.Len());
-	}
-
-	FText NewValue = FText::FromString(StringValue);
-	InPropertyData.SetPropertyValuePtr(&NewValue);
-
-	return true;
-}
-
 bool UPropertyAnimatorCoreTextHandler::GetDefaultValue(const FPropertyAnimatorCoreData& InPropertyData, FInstancedPropertyBag& OutValue)
 {
 	const FName PropertyHash(InPropertyData.GetLocatorPathHash());

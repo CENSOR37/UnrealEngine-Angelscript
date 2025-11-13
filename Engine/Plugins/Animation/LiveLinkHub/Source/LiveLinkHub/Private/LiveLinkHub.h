@@ -12,6 +12,7 @@
 #include "Templates/UniquePtr.h"
 #include "Toolkits/FConsoleCommandExecutor.h"
 
+class FLiveLinkHubAutosaveHandler;
 class FLiveLinkHubClient;
 class FLiveLinkHubClientsController;
 class FLiveLinkHubPlaybackController;
@@ -19,11 +20,12 @@ class FLiveLinkHubRecordingController;
 class FLiveLinkHubRecordingListController;
 class FLiveLinkHubSubjectController;
 class FLiveLinkHubWindowController;
-struct FLiveLinkSubjectKey;
 class FLiveLinkHubProvider;
 class ILiveLinkHubSessionManager;
 class SWindow;
 class ULiveLinkRole;
+class ULiveLinkUAssetRecording;
+struct FLiveLinkSubjectKey;
 
 DECLARE_TS_MULTICAST_DELEGATE_OneParam(FOnTopologyModeChanged, ELiveLinkTopologyMode /*NewMode*/);
 
@@ -63,8 +65,6 @@ public:
 	/** 
 	 * Initialize LiveLinkHub. */
 	void Initialize(class FLiveLinkHubTicker& Ticker);
-	/** Tick the hub. */
-	void Tick();
 	const FLiveLinkHubInstanceId& GetId() const { return InstanceId; }
 	/** Get the root window that hosts the hub's slate application. */
 	TSharedRef<SWindow> GetRootWindow() const;
@@ -82,6 +82,8 @@ public:
 	TSharedPtr<FUICommandList> GetCommandList() const { return GetToolkitCommands(); }
 	/** Get the session manager. */
 	TSharedPtr<ILiveLinkHubSessionManager> GetSessionManager() const;
+	/** Get the autosave handler. */
+	TSharedPtr<FLiveLinkHubAutosaveHandler> GetAutosaveHandler() const;
 	/** 
 	 * Get whether the hub should act as a hub or as a spoke. 
 	 * Hubs can receive data from spokes, and transmit it to UE clients.
@@ -97,6 +99,12 @@ public:
 	/** Delegate called when the topology mode changed. */
 	FOnTopologyModeChanged& OnTopologyModeChanged() { return TopologyModeChangedDelegate; }
 
+	/** Save an existing recording as a new file. */
+	void UpgradeAndSaveRecording(ULiveLinkUAssetRecording* InRecording);
+	
+	/** Delegate triggered whenever the Live Link Client receives frame data. */
+	FSimpleDelegate& OnFrameReceived() { return OnFrameReceivedDelegate; }
+
 	//~ FAssetEditorToolkit interface
 	virtual void MapToolkitCommands() override;
 	virtual void OnClose() override;
@@ -105,10 +113,16 @@ private:
 	/** Complete the initialization after core engine systems have been initialized. */
 	void InitializePostEngineInit();
 
+	/** When the engine is about to exit. */
+	void OnEnginePreExit();
+
 	//~ LiveLink Client delegates
 	void OnStaticDataReceived_AnyThread(const FLiveLinkSubjectKey& InSubjectKey, TSubclassOf<ULiveLinkRole> InRole, const FLiveLinkStaticDataStruct& InStaticDataStruct) const;
 	void OnFrameDataReceived_AnyThread(const FLiveLinkSubjectKey& InSubjectKey, const FLiveLinkFrameDataStruct& InFrameDataStruct) const;
 	void OnSubjectMarkedPendingKill_AnyThread(const FLiveLinkSubjectKey& InSubjectKey) const;
+
+	/** Called whenever LiveLinkClient receives data to wake up the LiveLink Ticker if LiveLinkHub.EnableTriggeredTick is enabled. */
+	void OnLiveLinkFrameDataReceived(const FLiveLinkFrameDataStruct&) const;
 	//~ LiveLink Client delegates
 
 	/** Register settings relevant to the livelink hub. */
@@ -127,9 +141,12 @@ private:
 	
 	/** Save the config to the current file. */
 	void SaveConfig();
-
+	
 	/** Open an existing config. */
 	void OpenConfig();
+
+	/** If a config can be created or loaded. */
+	bool CanCreateOrOpenConfig() const;
 
 	/** Open the folder containing logs for the app. */
 	void OpenLogsFolder();
@@ -142,6 +159,9 @@ private:
 
 	/** Delegate called when a LiveLinkHubSubjectSettings modifies an outbound name. We need to notify connected clients of this change. */
 	void OnSubjectOutboundNameModified(const FLiveLinkSubjectKey& SubjectKey, const FString& PreviousOutboundName, const FString& NewOutboundName) const;
+
+	/** Callback when playback is ready because we are performing an upgrade. */
+	void OnPlaybackReadyForUpgrade();
 	
 private:
 	/** Implements the logic to manage the clients tabs. */
@@ -164,6 +184,10 @@ private:
 	TSharedPtr<FLiveLinkHubProvider> LiveLinkProvider;
 	/** Handles execution of commands. */
 	TUniquePtr<FConsoleCommandExecutor> CommandExecutor;
+	/** Handles triggering an autosave. */
+	TSharedPtr<FLiveLinkHubAutosaveHandler> AutosaveHandler;
+	/** Crash recovery handler. */
+	TPimplPtr<class FLiveLinkHubCrashRecovery> CrashRecoveryHandler;
 	/** The last opened config path. */
 	FString LastConfigPath;
 	/** LiveLinkHub instance Id, used to disambiguate different instances. */
@@ -172,6 +196,8 @@ private:
 	TOptional<ELiveLinkTopologyMode> OverrideTopologyMode;
 	/** Delegate called when the topology mode changed. */
 	FOnTopologyModeChanged TopologyModeChangedDelegate;
+	/** Delegate called whenever LL Client receives a frame. */
+	FSimpleDelegate OnFrameReceivedDelegate;
 
 	friend class FLiveLinkHubModule;
 };

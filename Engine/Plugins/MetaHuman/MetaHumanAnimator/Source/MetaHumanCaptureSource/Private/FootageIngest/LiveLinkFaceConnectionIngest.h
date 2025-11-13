@@ -18,7 +18,9 @@ public:
 
 	virtual ~FLiveLinkFaceConnectionIngest() override;
     //~ IFootageRetrievalAPI interface
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
     virtual void Startup(ETakeIngestMode InMode) override;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
     virtual void Shutdown() override;
 	virtual void GetTakes(const TArray<TakeId>& InIdList, TPerTakeCallback<void> InCallback) override;
 	virtual void RefreshTakeListAsync(TCallback<void> InCallback) override;
@@ -30,6 +32,8 @@ public:
 	virtual void CancelProcessing(const TArray<TakeId>& InIdList) override;
 
 private:
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
 	struct FCommsRequestParams {
 		bool bForceFetchingTakeList = false;
 		TCallback<void> ClientCallback = TCallback<void>{};
@@ -87,6 +91,7 @@ private:
     uint16 DeviceControlPort;
 
     FControlMessenger ControlMessenger;
+
 	TUniquePtr<FExportClient> ExportClient;
 
     mutable FCriticalSection ExportMapMutex;
@@ -101,4 +106,6 @@ private:
 	TQueueRunner<FCommsRequestParams> CommsThread;
 
 	TPerTakeCallback<void> GetTakesCallback;
+
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 };

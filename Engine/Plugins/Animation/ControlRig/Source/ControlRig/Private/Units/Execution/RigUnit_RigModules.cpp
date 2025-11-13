@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Units/Execution/RigUnit_RigModules.h"
+#include "Units/Execution/RigUnit_PrepareForExecution.h"
 #include "Units/RigUnitContext.h"
 #include "ControlRig.h"
 
@@ -26,6 +27,22 @@ FRigUnit_ResolveArrayConnector_Execute()
 
 	if (const URigHierarchy* Hierarchy = ExecuteContext.Hierarchy)
 	{
+		// make sure to only avoid post connectors during construction
+		if(const FRigConnectorElement* ConnectorElement = Hierarchy->Find<FRigConnectorElement>(Connector, false))
+		{
+			if(ConnectorElement->IsPostConstructionConnector())
+			{
+				if(ExecuteContext.GetEventName() == FRigUnit_PrepareForExecution::EventName)
+				{
+					static constexpr TCHAR ErrorMessageFormat[] = TEXT("Connector '%s' is only valid during the %s event.");
+					const FString ErrorMessage = FString::Printf(ErrorMessageFormat, *Connector.Name.ToString(), *FRigUnit_PostPrepareForExecution::EventName.ToString());
+					UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("%s"), *ErrorMessage);
+					bIsConnected = false;
+					return;
+				}
+			}
+		}
+		
 		Result = Hierarchy->GetResolvedTargets(Connector);
 		if(SkipSocket && !Result.IsEmpty())
 		{
@@ -47,6 +64,10 @@ FRigUnit_ResolveArrayConnector_Execute()
 	if(Result.Num() == 1)
 	{
 		bIsConnected = Result[0] != Connector;
+		if (!bIsConnected)
+		{
+			Result.Reset();
+		}
 	}
 	else if(Result.Num() > 1)
 	{

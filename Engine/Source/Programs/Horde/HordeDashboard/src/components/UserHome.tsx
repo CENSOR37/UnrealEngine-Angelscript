@@ -19,7 +19,7 @@ import { BisectionList } from './bisection/BisectionList';
 import { Breadcrumbs } from './Breadcrumbs';
 import { ChangeButton } from "./ChangeButton";
 import { IssueModalV2 } from './IssueViewV2';
-import { useQuery } from './JobDetailCommon';
+import { useQuery } from "horde/base/utilities/hooks";
 import { JobOperationsContextMenu } from "./JobOperationsContextMenu";
 import { PreflightConfigModal } from './preflights/PreflightConfigCheck';
 import { IssueStatusIcon, StepStatusIcon } from "./StatusIcon";
@@ -97,7 +97,7 @@ const ProjectsPanel: React.FC = observer(() => {
                      }}
                      >
                         <Link onClick={() => { projectStore.setActive(project.id); }} to={`/project/${project.id}`}>
-                           <img src={logoSrc} alt="" width={560 * .65} height={280 * .65} />
+                           <img src={logoSrc} alt={project.name + " logo button"} width={560 * .65} height={280 * .65} />
                         </Link>
                      </Stack>
                   );
@@ -301,8 +301,9 @@ const HealthPanel: React.FC = observer(() => {
       if (props) {
 
          const item = props!.item as HealthItem;
-         query.set("issue", item.issue.id.toString());
-         const href = `${location.pathname}?${query.toString()}`;
+         const newQuery = query.getCopy();
+         newQuery.set("issue", item.issue.id.toString());
+         const href = `${location.pathname}?${newQuery.toString()}`;
 
          return <Link to={href} className="job-item" onClick={() => { setIssueHistory(true) }}>
             <DetailsRow className={classes.detailsRow} {...props} />
@@ -411,7 +412,7 @@ class UserJobsHandler {
       const maxJobs = 100;
 
       try {
-         let filter = "id,streamId,name,change,preflightChange,templateId,templateHash,graphHash,startedByUserInfo,createTime,state,arguments,updateTime,labels,defaultLabel,batches,autoSubmit,autoSubmitChange,preflightDescription,abortedByUserInfo";
+         let filter = "id,streamId,name,change,preflightChange,templateId,templateHash,graphHash,startedByUserInfo,createTime,state,arguments,updateTime,labels,defaultLabel,batches,autoSubmit,autoSubmitChange,preflightDescription,abortedByUserInfo,cancellationReason";
 
          const query: JobQuery = {
             filter: filter,

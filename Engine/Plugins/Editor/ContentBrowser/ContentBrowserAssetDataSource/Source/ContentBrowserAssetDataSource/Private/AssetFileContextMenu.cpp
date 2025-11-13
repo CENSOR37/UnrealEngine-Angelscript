@@ -41,6 +41,7 @@
 #include "ReferencedAssetsUtils.h"
 #include "Internationalization/PackageLocalizationUtil.h"
 #include "Internationalization/TextLocalizationResource.h"
+#include "Serialization/JsonSerializer.h"
 #include "Serialization/PropertyLocalizationDataGathering.h"
 
 #include "Kismet2/KismetEditorUtilities.h"
@@ -62,16 +63,18 @@
 #include "Subsystems/AssetEditorSubsystem.h"
 
 #include "Commandlets/TextAssetCommandlet.h"
+#include "FileHelpers.h"
 #include "Misc/FileHelper.h"
 #include "Internationalization/GatherableTextData.h"
-
-#include "ContentBrowserDataMenuContexts.h"
 
 #include "Editor/UnrealEdEngine.h"
 #include "Preferences/UnrealEdOptions.h"
 #include "UnrealEdGlobals.h"
 #include "Algo/AnyOf.h"
 #include "Misc/WarnIfAssetsLoadedInScope.h"
+#include "CoreGlobalsInternal.h"
+#include "Serialization/PackageStore.h"
+
 
 #define LOCTEXT_NAMESPACE "ContentBrowser"
 
@@ -85,6 +88,11 @@ void FAssetFileContextMenu::MakeContextMenu(UToolMenu* InMenu, const TArray<FAss
 	if(Context && Context->bContainsUnsupportedAssets)
 	{
 		return;
+	}
+
+	if (Context)
+	{
+		OnRefreshView = Context->OnRefreshView;
 	}
 	
 	if (SelectedAssets.Num() > 0)
@@ -432,11 +440,27 @@ void FAssetFileContextMenu::MakeAssetActionsSubMenu(UToolMenu* Menu)
 			)
 		);
 
+		if (IsRunningHybridCookedEditor())
+		{
+			// Reload
+			Section.AddMenuEntry(
+				"ReloadUncooked",
+				LOCTEXT("ReloadUncooked", "Reload Uncooked Version"),
+				LOCTEXT("ReloadUncookedTooltip", "Reload the selected assets from their uncooked file on disk."),
+				FSlateIcon(),
+				FUIAction(
+					FExecuteAction::CreateSP(this, &FAssetFileContextMenu::ExecuteReloadUncooked),
+					FCanExecuteAction::CreateSP(this, &FAssetFileContextMenu::CanExecuteReloadUncooked)
+				)
+			);
+		}
+
+
 		// Load
 		Section.AddMenuEntry(
 			"Load",
 			LOCTEXT("Load", "Load"),
-			LOCTEXT("LoadTooltip", "Loads the selected assets into memory without opening any asset editors."),
+			LOCTEXT("LoadTooltip", "Loads the selected assets into memory without opening any asset editors.\nShift+Click to fully load the selected assets so that UE no longer has a write lock on their on-disk files."),
 			FSlateIcon(),
 			FUIAction(
 				FExecuteAction::CreateSP(this, &FAssetFileContextMenu::ExecuteLoad),
@@ -500,6 +524,17 @@ void FAssetFileContextMenu::MakeAssetActionsSubMenu(UToolMenu* Menu)
 				LOCTEXT("ShowAssetMetaDataTooltip", "Show the asset metadata dialog."),
 				FSlateIcon(),
 				FUIAction( FExecuteAction::CreateSP(this, &FAssetFileContextMenu::ExecuteShowAssetMetaData) )
+			);
+		}
+
+		if (bCanBeModified)
+		{
+			Section.AddMenuEntry(
+				"CopyAssetRegistryTags",
+				LOCTEXT("CopyAssetRegistryTags", "Copy Asset Registry Tags"),
+				LOCTEXT("CopyAssetRegistryTagsTooltip", "Copies to clipboard all asset registry tags that belong to this asset."),
+				FSlateIcon(),
+				FUIAction(FExecuteAction::CreateSP(this, &FAssetFileContextMenu::ExecuteCopyAssetRegistryTags))
 			);
 		}
 
@@ -757,16 +792,21 @@ void FAssetFileContextMenu::MakeAssetLocalizationSubMenu(UToolMenu* Menu)
 				if (FPackageLocalizationUtil::ConvertSourceToLocalized(ObjectPath, CurrentCulture->GetName(), LocalizedObjectPath))
 				{
 					// Does this localized asset already exist?
-					FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
-					FAssetData LocalizedAssetData = AssetRegistryModule.Get().GetAssetByObjectPath(FSoftObjectPath(LocalizedObjectPath));
+					// Need to check for both UE and Verse style identifiers, as both may be in use
+					FAssetData LocalizedAssetData = IAssetRegistry::GetChecked().GetAssetByObjectPath(FSoftObjectPath(LocalizedObjectPath));
+					if (!LocalizedAssetData.IsValid())
+					{
+						if (const FString VerseIdentifier = CurrentCulture->GetVerseIdentifier();
+							VerseIdentifier != CurrentCulture->GetName())
+						{
+							verify(FPackageLocalizationUtil::ConvertSourceToLocalized(ObjectPath, VerseIdentifier, LocalizedObjectPath));
+							LocalizedAssetData = IAssetRegistry::GetChecked().GetAssetByObjectPath(FSoftObjectPath(LocalizedObjectPath));
+						}
+					}
 
 					if (LocalizedAssetData.IsValid())
 					{
 						LocalizedAssetsStateForCulture.CurrentAssets.Add(FSoftObjectPath(LocalizedObjectPath));
-					}
-					else
-					{
-						LocalizedAssetsStateForCulture.NewAssets.Add(FSoftObjectPath(LocalizedObjectPath));
 					}
 				}
 			}
@@ -980,8 +1020,9 @@ void FAssetFileContextMenu::ExecuteCreateLocalizedAsset(TSet<FSoftObjectPath> In
 			continue;
 		}
 
+		// Always create new assets using the preferred on-disk culture identifier for this project
 		FString LocalizedPackageName;
-		if (!FPackageLocalizationUtil::ConvertSourceToLocalized(SourceAssetObject->GetOutermost()->GetPathName(), InLocalizedAssetsStateForCulture.Culture->GetName(), LocalizedPackageName))
+		if (!FPackageLocalizationUtil::ConvertSourceToLocalized(SourceAssetObject->GetOutermost()->GetPathName(), InLocalizedAssetsStateForCulture.Culture->GetPreferredOnDiskIdentifier(), LocalizedPackageName))
 		{
 			continue;
 		}
@@ -1571,6 +1612,40 @@ void FAssetFileContextMenu::ExecuteShowAssetMetaData()
 	}
 }
 
+void FAssetFileContextMenu::ExecuteCopyAssetRegistryTags()
+{
+	const TSharedRef<FJsonObject> JsonObject = MakeShared<FJsonObject>();
+	for (const FAssetData& AssetData : SelectedAssets)
+	{
+		TSharedPtr<FJsonObject> AssetObject;
+
+		if (SelectedAssets.Num() != 1)
+		{
+			AssetObject = MakeShared<FJsonObject>();
+			JsonObject->SetObjectField(AssetData.PackageName.ToString(), AssetObject);
+		}
+		else
+		{
+			AssetObject = JsonObject;
+		}
+
+		AssetData.EnumerateTags([&AssetObject](const TPair<FName, FAssetTagValueRef>& TagPair)
+		{
+			AssetObject->SetStringField(TagPair.Key.ToString(), TagPair.Value.AsString());
+		});
+	}
+
+	FString JsonString;
+	const TSharedRef<TJsonWriter<>> JsonWriter = TJsonWriterFactory<>::Create(&JsonString);
+	FJsonSerializer::Serialize(JsonObject, JsonWriter);
+
+	FPlatformApplicationMisc::ClipboardCopy(*JsonString);
+
+	FNotificationInfo Info(LOCTEXT("CopyAssetRegistryTagsNotification", "Asset Registry Tags have been copied to clipboard."));
+	Info.ExpireDuration = 3.0f;
+	FSlateNotificationManager::Get().AddNotification(Info);
+}
+
 bool FAssetFileContextMenu::CanModifyPath(const FString& InPath) const
 {
 	FAssetToolsModule& AssetToolsModule = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools");
@@ -1609,13 +1684,24 @@ bool FAssetFileContextMenu::CanExecuteLoad() const
 
 void FAssetFileContextMenu::ExecuteLoad()
 {
+	const bool bFullyLoad = FSlateApplication::Get().GetModifierKeys().IsShiftDown();
+
 	FScopedSlowTask SlowTask(SelectedAssets.Num(), LOCTEXT("LoadingSelectedAssets", "Loading Selected Assets..."));
 	SlowTask.MakeDialogDelayed(1.0f);
 
+	TArray<UObject*> LoadedAssets;
 	for (const FAssetData& SelectedAsset : SelectedAssets)
 	{
-		SelectedAsset.GetAsset();
+		if (UObject* LoadedAsset = SelectedAsset.GetAsset())
+		{
+			LoadedAssets.Add(LoadedAsset);
+		}
 		SlowTask.EnterProgressFrame(1);
+	}
+
+	if (bFullyLoad)
+	{
+		UEditorLoadingAndSavingUtils::FullyLoadAssets(LoadedAssets);
 	}
 }
 
@@ -1624,7 +1710,27 @@ bool FAssetFileContextMenu::CanExecuteReload() const
 	return SelectedAssets.Num() > 0;
 }
 
-void FAssetFileContextMenu::ExecuteReload()
+static void ProcessObjectForUncook(const UObject* Obj, TArray<UPackage*>& PackagesToReload)
+{
+	if (Obj == nullptr)
+	{
+		return;
+	}
+
+	// tell package stores to stop serving cooked packages
+	FHybridPackageStoreBackend::ForceLoadPackageAsLoose(Obj->GetPackage()->GetPackageId());
+
+	UPackage* Pkg = Obj->GetPackage();
+	if (Pkg->HasAnyPackageFlags(PKG_Cooked))
+	{
+		PackagesToReload.AddUnique(Pkg);
+	}
+
+	// if the object needs anymore objects to also be unloaded, call this function recursively
+	// here, with those objects
+}
+
+static void ReloadPackages(TArray<FAssetData>& Assets, bool bUncookPackages)
 {
 	// Don't allow asset reload during PIE
 	if (GIsEditor)
@@ -1640,11 +1746,11 @@ void FAssetFileContextMenu::ExecuteReload()
 		}
 	}
 
-	if (SelectedAssets.Num() > 0)
+	if (Assets.Num() > 0)
 	{
 		TArray<UPackage*> PackagesToReload;
 
-		for (auto AssetIt = SelectedAssets.CreateConstIterator(); AssetIt; ++AssetIt)
+		for (auto AssetIt = Assets.CreateConstIterator(); AssetIt; ++AssetIt)
 		{
 			const FAssetData& AssetData = *AssetIt;
 
@@ -1670,7 +1776,24 @@ void FAssetFileContextMenu::ExecuteReload()
 				continue;
 			}
 
-			PackagesToReload.AddUnique(AssetData.GetPackage());
+			// simple case of just reloading
+			if (!bUncookPackages)
+			{
+				PackagesToReload.AddUnique(AssetData.GetPackage());
+			}
+			// complexity for uncooked a packages and it's dependencies
+			else
+			{
+				// if the object wasn't loaded, maybe it's because it was cooked, so reload the whole package uncooked,
+				// then we can try again for it's related objects
+				UObject* AssetObj = AssetData.FastGetAsset();
+				if (AssetObj == nullptr)
+				{
+					UPackageTools::ReloadPackages({ AssetData.GetPackage() } );
+				}
+
+				ProcessObjectForUncook(AssetData.FastGetAsset(), PackagesToReload);
+			}
 		}
 
 		if (PackagesToReload.Num() > 0)
@@ -1679,6 +1802,23 @@ void FAssetFileContextMenu::ExecuteReload()
 		}
 	}
 }
+
+void FAssetFileContextMenu::ExecuteReload()
+{
+	ReloadPackages(SelectedAssets, /*bUncook*/false);
+}
+
+bool FAssetFileContextMenu::CanExecuteReloadUncooked() const
+{
+	return SelectedAssets.Num() > 0;
+}
+
+void FAssetFileContextMenu::ExecuteReloadUncooked()
+{
+	ReloadPackages(SelectedAssets, /*bUncook*/true);
+	OnRefreshView.ExecuteIfBound();
+}
+
 
 void FAssetFileContextMenu::ExecuteConsolidate()
 {

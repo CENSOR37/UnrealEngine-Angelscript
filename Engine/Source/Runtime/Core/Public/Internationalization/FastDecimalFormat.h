@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "Concepts/Integral.h"
 #include "Containers/UnrealString.h"
 #include "CoreTypes.h"
 #include "Internationalization/Text.h"
@@ -77,10 +78,7 @@ struct FDecimalNumberIntegralLimits
 	uint64 NumericLimitMax;
 	bool bIsNumericSigned;
 
-	template <
-		typename IntegralType
-		UE_REQUIRES(std::is_integral_v<IntegralType>)
-	>
+	template <UE::CIntegral IntegralType>
 	static FDecimalNumberIntegralLimits FromNumericLimits()
 	{
 		return FDecimalNumberIntegralLimits(TNumericLimits<IntegralType>::Lowest(), TNumericLimits<IntegralType>::Max(), std::is_signed_v<IntegralType>);
@@ -112,7 +110,7 @@ CORE_API bool StringToFractional(const TCHAR* InStr, const int32 InStrLen, const
 } // namespace Internal
 
 template<typename T>
-FORCEINLINE void NumberToString(const T InVal, const FDecimalNumberFormattingRules& InFormattingRules, const FNumberFormattingOptions& InFormattingOptions, FString& OutString)
+inline void NumberToString(const T InVal, const FDecimalNumberFormattingRules& InFormattingRules, const FNumberFormattingOptions& InFormattingOptions, FString& OutString)
 {
 	if constexpr (std::is_same_v<T, int8> || std::is_same_v<T, int16> || std::is_same_v<T, int32> || std::is_same_v<T, int64>)
 	{
@@ -141,7 +139,7 @@ FORCEINLINE void NumberToString(const T InVal, const FDecimalNumberFormattingRul
 }
 
 template<typename T>
-FORCEINLINE FString NumberToString(const T InVal, const FDecimalNumberFormattingRules& InFormattingRules, const FNumberFormattingOptions& InFormattingOptions)						\
+inline FString NumberToString(const T InVal, const FDecimalNumberFormattingRules& InFormattingRules, const FNumberFormattingOptions& InFormattingOptions)						\
 {
 	FString Result;																																												\
 	NumberToString(InVal, InFormattingRules, InFormattingOptions, Result);																														\
@@ -149,7 +147,7 @@ FORCEINLINE FString NumberToString(const T InVal, const FDecimalNumberFormatting
 }
 
 #define FAST_DECIMAL_PARSE_INTEGER_IMPL(NUMBER_TYPE)																																														\
-	FORCEINLINE bool StringToNumber(const TCHAR* InStr, const int32 InStrLen, const FDecimalNumberFormattingRules& InFormattingRules, const FNumberParsingOptions& InParsingOptions, NUMBER_TYPE& OutVal, int32* OutParsedLen = nullptr)	\
+	inline bool StringToNumber(const TCHAR* InStr, const int32 InStrLen, const FDecimalNumberFormattingRules& InFormattingRules, const FNumberParsingOptions& InParsingOptions, NUMBER_TYPE& OutVal, int32* OutParsedLen = nullptr)	\
 	{																																																										\
 		bool bIsNegative = false;																																																			\
 		uint64 Val = 0;																																																						\
@@ -158,20 +156,20 @@ FORCEINLINE FString NumberToString(const T InVal, const FDecimalNumberFormatting
 		OutVal *= (bIsNegative ? -1 : 1);																																																	\
 		return bResult;																																																						\
 	}																																																										\
-	FORCEINLINE bool StringToNumber(const TCHAR* InStr, const FDecimalNumberFormattingRules& InFormattingRules, const FNumberParsingOptions& InParsingOptions, NUMBER_TYPE& OutVal, int32* OutParsedLen = nullptr)							\
+	UE_FORCEINLINE_HINT bool StringToNumber(const TCHAR* InStr, const FDecimalNumberFormattingRules& InFormattingRules, const FNumberParsingOptions& InParsingOptions, NUMBER_TYPE& OutVal, int32* OutParsedLen = nullptr)							\
 	{																																																										\
 		return StringToNumber(InStr, FCString::Strlen(InStr), InFormattingRules, InParsingOptions, OutVal, OutParsedLen);																													\
 	}
 
 #define FAST_DECIMAL_PARSE_FRACTIONAL_IMPL(NUMBER_TYPE)																																														\
-	FORCEINLINE bool StringToNumber(const TCHAR* InStr, const int32 InStrLen, const FDecimalNumberFormattingRules& InFormattingRules, const FNumberParsingOptions& InParsingOptions, NUMBER_TYPE& OutVal, int32* OutParsedLen = nullptr)	\
+	inline bool StringToNumber(const TCHAR* InStr, const int32 InStrLen, const FDecimalNumberFormattingRules& InFormattingRules, const FNumberParsingOptions& InParsingOptions, NUMBER_TYPE& OutVal, int32* OutParsedLen = nullptr)	\
 	{																																																										\
 		double Val = 0.0;																																																					\
 		const bool bResult = Internal::StringToFractional(InStr, InStrLen, InFormattingRules, InParsingOptions, Internal::FDecimalNumberFractionalLimits::FromNumericLimits<NUMBER_TYPE>(), Val, OutParsedLen);																											\
 		OutVal = static_cast<NUMBER_TYPE>(Val);																																																\
 		return bResult;																																																						\
 	}																																																										\
-	FORCEINLINE bool StringToNumber(const TCHAR* InStr, const FDecimalNumberFormattingRules& InFormattingRules, const FNumberParsingOptions& InParsingOptions, NUMBER_TYPE& OutVal, int32* OutParsedLen = nullptr)							\
+	UE_FORCEINLINE_HINT bool StringToNumber(const TCHAR* InStr, const FDecimalNumberFormattingRules& InFormattingRules, const FNumberParsingOptions& InParsingOptions, NUMBER_TYPE& OutVal, int32* OutParsedLen = nullptr)							\
 	{																																																										\
 		return StringToNumber(InStr, FCString::Strlen(InStr), InFormattingRules, InParsingOptions, OutVal, OutParsedLen);																													\
 	}

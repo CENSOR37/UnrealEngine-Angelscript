@@ -6,14 +6,17 @@
 #include "Algo/IndexOf.h"
 #include "AssetToolsModule.h"
 #include "CineAssemblyToolsAnalytics.h"
+#include "CineAssemblyToolsEditorModule.h"
 #include "Engine/Engine.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
 #include "LevelSequenceProjectSettings.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/CoreDelegates.h"
+#include "Misc/OutputDeviceNull.h"
 #include "MovieSceneToolsProjectSettings.h"
 #include "NamingTokensEngineSubsystem.h"
+#include "ProductionExtensions.h"
 #include "Sections/MovieSceneSubSection.h"
 #include "SourceControlHelpers.h"
 #include "SSettingsEditorCheckoutNotice.h"
@@ -37,6 +40,139 @@ FCinematicProduction::FCinematicProduction()
 	if (!ProductionID.IsValid())
 	{
 		ProductionID = FGuid::NewGuid();
+	}
+
+	// Ensure the engine is initialized and config loaded.
+	if (GEngine && GEngine->IsInitialized())
+	{
+		LoadAllExtendedData();
+	}
+}
+
+FInstancedStruct* FCinematicProduction::LoadExtendedData(const UScriptStruct& ForStruct)
+{
+	// Only data types that have been registered in Production Extensions can be loaded into a Production
+	FCineAssemblyToolsEditorModule& CatEdModule = FModuleManager::Get().GetModuleChecked<FCineAssemblyToolsEditorModule>("CineAssemblyToolsEditor");
+
+	if (!CatEdModule.GetProductionExtensions().GetProductionExtensions().Contains(&ForStruct))
+	{
+		return nullptr;
+	}
+
+	// Look to see if we have an exported value to import for this type.
+	FInstancedStruct* Data = nullptr;
+	if (FString* ConfigData = ExtendedDataConfig.Find(ForStruct.GetPathName()))
+	{
+		if (TOptional<FInstancedStruct*> ImportedData = ImportExtendedData(*ConfigData); ImportedData.IsSet())
+		{
+			Data = ImportedData.GetValue();
+		}
+	}
+	else
+	{
+		Data = &AddUniqueExtendedData(ForStruct);
+	}
+
+	if (Data != nullptr)
+	{
+		// Sync up our config representation with any new additions
+		ExportExtendedData(*Data);
+	}
+
+	return Data;
+}
+
+FInstancedStruct* FCinematicProduction::FindOrLoadExtendedData(const UScriptStruct& ForStruct)
+{
+	if (FInstancedStruct* Existing = ExtendedData.Find(ForStruct.GetPathName()))
+	{
+		ExportExtendedData(ForStruct);
+		return Existing;
+	}
+	return LoadExtendedData(ForStruct);
+}
+
+const FInstancedStruct* FCinematicProduction::FindExtendedData(const UScriptStruct& ForStruct) const
+{
+	return ExtendedData.Find(ForStruct.GetPathName());
+}
+
+void FCinematicProduction::ExportExtendedData(const UScriptStruct& ForData)
+{
+	if (FInstancedStruct* DataStruct = ExtendedData.Find(ForData.GetPathName()))
+	{
+		ExportExtendedData(*DataStruct);
+	}
+}
+
+const FName FCinematicProduction::GetExtendedDataMemberName()
+{
+	return GET_MEMBER_NAME_CHECKED(FCinematicProduction, ExtendedData);
+}
+
+void FCinematicProduction::LoadAllExtendedData()
+{
+	FCineAssemblyToolsEditorModule& CatEdModule = FModuleManager::Get().GetModuleChecked<FCineAssemblyToolsEditorModule>("CineAssemblyToolsEditor");
+	
+	FScopedModifyProductionExtendedData ModifyGuard(*this);
+	for (const UScriptStruct* ExtendedDataType : CatEdModule.GetProductionExtensions().GetProductionExtensions())
+	{
+		if (ExtendedDataType != nullptr)
+		{
+			LoadExtendedData(*ExtendedDataType);
+		}
+	}
+}
+
+TOptional<FInstancedStruct*> FCinematicProduction::ImportExtendedData(const FString& ImportText)
+{
+	FInstancedStruct NewStruct;
+	const TCHAR* Buffer = *ImportText;
+
+	FOutputDeviceNull SilenceErrors;
+	NewStruct.ImportTextItem(Buffer, PPF_None, nullptr, &SilenceErrors);
+
+	if (NewStruct.IsValid())
+	{
+		return TOptional<FInstancedStruct*>(&ExtendedData.Add(NewStruct.GetScriptStruct()->GetPathName(), NewStruct));
+	}
+	return TOptional<FInstancedStruct*>();
+}
+
+void FCinematicProduction::ExportExtendedData(const FInstancedStruct& InData)
+{
+	const FSoftObjectPath ObjectPath = InData.GetScriptStruct()->GetPathName();
+	if (FString* ExistingConfig = ExtendedDataConfig.Find(ObjectPath))
+	{
+		ExistingConfig->Empty();
+		InData.ExportTextItem(*ExistingConfig, InData, nullptr, PPF_None, nullptr);
+	}
+	else
+	{
+		FString NewData;
+		InData.ExportTextItem(NewData, InData, nullptr, PPF_None, nullptr);
+		ExtendedDataConfig.Add(ObjectPath, NewData);
+	}
+	NotifyExtendedDataExported(InData.GetScriptStruct());
+}
+
+FInstancedStruct& FCinematicProduction::AddUniqueExtendedData(const UScriptStruct& ScriptStruct)
+{
+	if (FInstancedStruct* Existing = ExtendedData.Find(ScriptStruct.GetPathName()))
+	{
+		return *Existing;
+	}
+
+	FInstancedStruct Data;
+	Data.InitializeAs(&ScriptStruct);
+	return ExtendedData.Add(ScriptStruct.GetPathName(), Data);
+}
+
+void FCinematicProduction::NotifyExtendedDataExported(const UScriptStruct* ExportedStruct)
+{
+	if (!bBlockNotifyExtendedDataExported)
+	{
+		ExtendedDataExported.Broadcast(*this, ExportedStruct);
 	}
 }
 
@@ -94,14 +230,19 @@ void UProductionSettings::PostInitProperties()
 		ApplyProjectOverrides();
 	}
 
-	// Register a filter with the naming tokens subsystem to apply the active production's namespace deny list when evaluating tokens
-	auto RegisterNamespaceFilter = [this]()
-		{
-			UNamingTokensEngineSubsystem* NamingTokensSubsystem = GEngine->GetEngineSubsystem<UNamingTokensEngineSubsystem>();
-			NamingTokensSubsystem->RegisterNamespaceFilter("CinematicProductionSettings", FFilterNamespace::CreateUObject(this, &UProductionSettings::FilterNamingTokenNamespaces));
-		};
+	FCoreDelegates::OnPostEngineInit.AddUObject(this, &UProductionSettings::OnPostEngineInit);
+}
 
-	FCoreDelegates::OnPostEngineInit.AddLambda(RegisterNamespaceFilter);
+void UProductionSettings::OnPostEngineInit()
+{
+	// Register a filter with the naming tokens subsystem to apply the active production's namespace deny list when evaluating tokens
+	UNamingTokensEngineSubsystem* NamingTokensSubsystem = GEngine->GetEngineSubsystem<UNamingTokensEngineSubsystem>();
+	NamingTokensSubsystem->RegisterNamespaceFilter("CinematicProductionSettings", FFilterNamespace::CreateUObject(this, &UProductionSettings::FilterNamingTokenNamespaces));
+
+	// Build and load extended production data
+	BindToProductions();
+	ReloadProductionsExtendedData();
+	ProductionListChangedDelegate.AddLambda([this]() { BindToProductions(); });
 }
 
 void UProductionSettings::CacheProjectDefaults()
@@ -112,6 +253,75 @@ void UProductionSettings::CacheProjectDefaults()
 
 	const UMovieSceneToolsProjectSettings* const MovieSceneToolsSettings = GetDefault<UMovieSceneToolsProjectSettings>();
 	ProjectDefaultStartTime = MovieSceneToolsSettings->DefaultStartTime;
+}
+
+FStructView UProductionSettings::GetMutableProductionExtendedData(FGuid ProductionID, const UScriptStruct& DataStruct)
+{
+	FStructView Result;
+	if (FCinematicProduction* Production = Algo::FindBy(Productions, ProductionID, &FCinematicProduction::ProductionID))
+	{
+		if (FInstancedStruct* Found = Production->FindOrLoadExtendedData(DataStruct))
+		{
+			Result = *Found;
+		}
+	}
+	return Result;
+}
+
+FConstStructView UProductionSettings::GetProductionExtendedData(FGuid ProductionID, const UScriptStruct& DataStruct) const
+{
+	FConstStructView Result;
+	if (const FCinematicProduction* Production = Algo::FindBy(Productions, ProductionID, &FCinematicProduction::ProductionID))
+	{
+		if (const FInstancedStruct* Found = Production->FindExtendedData(DataStruct))
+		{
+			Result = *Found;
+		}
+	}
+	return Result;
+}
+
+bool UProductionSettings::SetProductionExtendedData(FGuid ProductionID, const FConstStructView& DataStructView)
+{
+	if (!DataStructView.IsValid())
+	{
+		return false;
+	}
+
+	if (FCinematicProduction* Production = Algo::FindBy(Productions, ProductionID, &FCinematicProduction::ProductionID))
+	{
+		if (FInstancedStruct* Found = Production->FindOrLoadExtendedData(*DataStructView.GetScriptStruct()))
+		{
+			FScopedModifyProductionExtendedData ScopedModify(*Production, *DataStructView.GetScriptStruct());
+			*Found = DataStructView;
+			return true;
+		}
+	}
+
+	return false;
+}
+
+FScopedModifyProductionExtendedData UProductionSettings::ModifyProductionExtendedData(FGuid ProductionID)
+{
+	if (FCinematicProduction* Production = Algo::FindBy(Productions, ProductionID, &FCinematicProduction::ProductionID))
+	{
+		return FScopedModifyProductionExtendedData(*Production);
+	}
+	return FScopedModifyProductionExtendedData();
+}
+
+FScopedModifyProductionExtendedData UProductionSettings::ModifyProductionExtendedData(FGuid ProductionID, const UScriptStruct& ForStruct)
+{
+	if (FCinematicProduction* Production = Algo::FindBy(Productions, ProductionID, &FCinematicProduction::ProductionID))
+	{
+		return FScopedModifyProductionExtendedData(*Production, ForStruct);
+	}
+	return FScopedModifyProductionExtendedData();
+}
+
+FName UProductionSettings::GetProductionsPropertyMemberName() 
+{
+	return GET_MEMBER_NAME_CHECKED(UProductionSettings, Productions); 
 }
 
 void UProductionSettings::ApplyProjectOverrides()
@@ -284,6 +494,42 @@ void UProductionSettings::PostEditChangeProperty(struct FPropertyChangedEvent& P
 	}
 }
 
+void UProductionSettings::PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent)
+{
+	Super::PostEditChangeChainProperty(PropertyChangedEvent);
+
+	if (TDoubleLinkedList<FProperty*>::TDoubleLinkedListNode* HeadNode = PropertyChangedEvent.PropertyChain.GetHead();
+		HeadNode != nullptr
+		&& HeadNode->GetValue() != nullptr)
+	{
+		// Is this a Production change?
+		if (HeadNode->GetValue()->GetFName() == GET_MEMBER_NAME_CHECKED(UProductionSettings, Productions))
+		{
+			HandleProductionsChangeChainProperty(*HeadNode, PropertyChangedEvent);
+		}
+	}
+}
+
+void UProductionSettings::PostReloadConfig(FProperty* PropertyThatWasLoaded)
+{
+	Super::PostReloadConfig(PropertyThatWasLoaded);
+	// Reload all productions extended data
+	ReloadProductionsExtendedData();
+}
+
+void UProductionSettings::PostEditUndo()
+{
+	Super::PostEditUndo();
+	// Make sure bindings are valid as the undo will recreate struct instances
+	BindToProductions();
+	ReloadProductionsExtendedData();
+}
+
+bool UProductionSettings::IsValidProductionName(const FString& ProductionName) const
+{
+	return ProductionName.Len() <= ProductionNameMaxLength;
+}
+
 void UProductionSettings::AddProduction()
 {
 	FCinematicProduction NewProduction;
@@ -293,6 +539,12 @@ void UProductionSettings::AddProduction()
 
 void UProductionSettings::AddProduction(const FCinematicProduction& ProductionToAdd)
 {
+	if (!IsValidProductionName(ProductionToAdd.ProductionName))
+	{
+		UE_LOG(LogProductionSettings, Error, TEXT("Failed to add Production named %s because the name is too long. The maximum production name length is %d"), *ProductionToAdd.ProductionName, ProductionNameMaxLength);
+		return;
+	}
+
 	Productions.Add(ProductionToAdd);
 
 	if (Productions.Num() == 1)
@@ -316,6 +568,12 @@ void UProductionSettings::DuplicateProduction(FGuid ProductionID)
 		// Give the duplicate production its own GUID and a unique name
 		DuplicateProduction.ProductionID = FGuid::NewGuid();
 		DuplicateProduction.ProductionName = GetUniqueProductionName(ProductionToCopy->ProductionName);
+
+		if (!IsValidProductionName(DuplicateProduction.ProductionName))
+		{
+			UE_LOG(LogProductionSettings, Error, TEXT("Failed to duplicate Production named %s because the name is too long. The maximum production name length is %d"), *ProductionToCopy->ProductionName, ProductionNameMaxLength);
+			return;
+		}
 
 		Productions.Add(DuplicateProduction);
 
@@ -341,6 +599,78 @@ void UProductionSettings::UpdateConfig()
 
 		// Try again to update the config file
 		TryUpdateDefaultConfigFile();
+	}
+}
+
+void UProductionSettings::ReloadProductionsExtendedData()
+{
+	// For every registered extended data, attempt to load that into each production
+	FCineAssemblyToolsEditorModule& CatEdModule = FModuleManager::Get().GetModuleChecked<FCineAssemblyToolsEditorModule>("CineAssemblyToolsEditor");
+	const TSet<const UScriptStruct*>& Extensions = CatEdModule.GetProductionExtensions().GetProductionExtensions();
+
+	for (FCinematicProduction& Production : Productions)
+	{
+		FScopedModifyProductionExtendedData ModifyGuard(Production);
+		for (const UScriptStruct* Struct : Extensions)
+		{
+			if (Struct != nullptr)
+			{
+				Production.LoadExtendedData(*Struct);
+			}
+		}
+	}
+}
+
+void UProductionSettings::BindToProductions()
+{
+	for (FCinematicProduction& Production : Productions)
+	{
+		if (!Production.OnExtendedDataExported().IsBoundToObject(this))
+		{
+			Production.OnExtendedDataExported().AddUObject(this, &UProductionSettings::HandleProductionExtendedDataUpdated);
+		}
+	}
+}
+
+void UProductionSettings::HandleProductionExtendedDataUpdated(const FCinematicProduction& SenderProduction, const UScriptStruct* ForData)
+{
+	UpdateConfig();
+}
+
+void UProductionSettings::HandleProductionsChangeChainProperty(const TDoubleLinkedList<FProperty*>::TDoubleLinkedListNode& ProductionsChainNode, FPropertyChangedChainEvent& WithinPropertyChangedEvent)
+{
+	check(ProductionsChainNode.GetValue() != nullptr);
+
+	const int32 ProductionIndex = WithinPropertyChangedEvent.GetArrayIndex(ProductionsChainNode.GetValue()->GetName());
+
+	// If the index of the modified Production is not valid, return now as we can't handle anything
+	if (!Productions.IsValidIndex(ProductionIndex))
+	{
+		return;
+	}
+
+	// Check if this is is an ExtendedData change.
+	if (const TDoubleLinkedList<FProperty*>::TDoubleLinkedListNode* ExtendedDataNode = ProductionsChainNode.GetNextNode();
+		ExtendedDataNode != nullptr
+		&& ExtendedDataNode->GetValue() != nullptr
+		&& ExtendedDataNode->GetValue()->GetFName() == FCinematicProduction::GetExtendedDataMemberName())
+	{
+		// Get the extended data property node that changed. From here we can try to extract the type of ExtendedData.
+		const TDoubleLinkedList<FProperty*>::TDoubleLinkedListNode* ChangedDataPropertyNode = ExtendedDataNode->GetNextNode();
+
+		const UScriptStruct* ChangedStruct = ChangedDataPropertyNode != nullptr && ChangedDataPropertyNode->GetValue() != nullptr
+			? ChangedDataPropertyNode->GetValue()->GetTypedOwner<UScriptStruct>()
+			: nullptr;
+
+		if (ChangedStruct != nullptr)
+		{
+			Productions[ProductionIndex].ExportExtendedData(*ChangedStruct);
+		}
+		else
+		{
+			// Something else changed about the extended data but we can't get the exact type, maybe a reset, so fallback to an untargeted update of the production.
+			FScopedModifyProductionExtendedData ModifyGuard(Productions[ProductionIndex]);
+		}
 	}
 }
 
@@ -373,6 +703,12 @@ void UProductionSettings::DeleteProduction(FGuid ProductionID)
 
 void UProductionSettings::RenameProduction(FGuid ProductionID, FString NewName)
 {
+	if (!IsValidProductionName(NewName))
+	{
+		UE_LOG(LogProductionSettings, Error, TEXT("Failed to rename Production to %s because the name is too long. The maximum production name length is %d"), *NewName, ProductionNameMaxLength);
+		return;
+	}
+
 	if (FCinematicProduction* Production = Algo::FindBy(Productions, ProductionID, &FCinematicProduction::ProductionID))
 	{
 		Production->ProductionName = NewName;

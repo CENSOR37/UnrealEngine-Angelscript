@@ -66,7 +66,7 @@ struct FRemoteWorkPriority
 	static_assert(sizeof(FRemoteServerId) == 4);
 	static_assert(sizeof(FRemoteTransactionId) == 4);
 
-	FRemoteServerId GetRootServerId() const { return FRemoteServerId(static_cast<uint32>(PackedData >> 32)); }
+	FRemoteServerId GetRootServerId() const { return FRemoteServerId::FromIdNumber(static_cast<uint32>(PackedData >> 32)); }
 	uint32 GetWorkDepth() const { return (PackedData >> 24) & 0xFFu; }
 	FRemoteTransactionId GetRootWorkTransactionId() const { return FRemoteTransactionId(PackedData & 0xFFFFFFu); }
 
@@ -109,6 +109,7 @@ public:
 	virtual void BeginRequest() = 0;
 	virtual void TickSubsystem() = 0;
 	virtual void TickRequest() = 0;
+	virtual void TickAbortedRequest() = 0;
 	virtual bool AreDependenciesSatisfied() const = 0;
 	virtual void BeginMultiServerCommit(TArray<FRemoteServerId>& OutMultiServerCommitRemoteServers) = 0;
 	virtual void ExecuteMultiServerCommit() = 0;
@@ -203,19 +204,30 @@ namespace UE::RemoteExecutor
 	/** Fetch the next deferred RPC request **/
 	extern COREUOBJECT_API TDelegate<TOptional<TTuple<FName, FRemoteWorkPriority, bool, TFunction<void(void)>>>(void)> FetchNextDeferredRPCDelegate;
 
+	/** Delegate executed when a transaction is queued in the executor for execution */
+	extern COREUOBJECT_API TMulticastDelegate<void(FRemoteTransactionId, FName)> OnTransactionQueuedDelegate;
+
 	/** Delegate executed when a ExecuteTransactional starts an AutoRTFM transaction */
 	extern COREUOBJECT_API TMulticastDelegate<void(FRemoteTransactionId, FName)> OnTransactionStartingDelegate;
 
 	/** Delegate executed when a ExecuteTransactional observes a completed AutoRTFM transaction */
-	extern COREUOBJECT_API TMulticastDelegate<void(FRemoteTransactionId)> OnTransactionCompletedDelegate;
+	extern COREUOBJECT_API TMulticastDelegate<void(FRemoteTransactionId, uint32)> OnTransactionCompletedDelegate;
 
 	/** Delegate executed when a ExecuteTransactional observes an aborted AutoRTFM transaction */
-	extern COREUOBJECT_API TMulticastDelegate<void(FRemoteTransactionId)> OnTransactionAbortedDelegate;
+	extern COREUOBJECT_API TMulticastDelegate<void(FRemoteTransactionId, uint32, const FString&)> OnTransactionAbortedDelegate;
+
+	/** Delegate executed when a transaction is released (execution is finished and the work is removed from the executor) */
+	extern COREUOBJECT_API TMulticastDelegate<void(FRemoteTransactionId)> OnTransactionReleasedDelegate;
+
+	extern COREUOBJECT_API TDelegate<void(FName /*Text*/)> OnRegionBeginDelegate;
+	extern COREUOBJECT_API TDelegate<void(const FString& /*Text*/)> OnRegionEndDelegate;
 
 	COREUOBJECT_API void RegisterRemoteSubsystem(FRemoteSubsystemBase* Subsystem);
 
 	COREUOBJECT_API void ExecuteTransactional(FName WorkName, const TFunctionRef<void(void)>& Work);
 	COREUOBJECT_API void ExecuteTransactionalWithExplicitPriority(FName WorkName, FRemoteWorkPriority WorkPriority, const TFunctionRef<void(void)>& Work);
+	COREUOBJECT_API void EnqueueWorkWithExplicitPriority(FName WorkName, FRemoteWorkPriority WorkPriority, bool bIsTransactional, const TFunction<void(void)>& Work);
+	COREUOBJECT_API void EnqueueWork(FName WorkName, bool bIsTransactional, const TFunction<void(void)>& Work);
 	COREUOBJECT_API void ExecutePendingWork();
 
 	COREUOBJECT_API void AbortTransactionRequiresDependencies(FStringView Description);

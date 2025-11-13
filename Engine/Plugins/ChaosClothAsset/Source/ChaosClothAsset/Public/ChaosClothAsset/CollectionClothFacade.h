@@ -10,6 +10,7 @@
 #include "ChaosClothAsset/CollectionClothFabricFacade.h"
 #include "ChaosClothAsset/CollectionClothRenderPatternFacade.h"
 #include "ChaosClothAsset/CollectionClothSeamFacade.h"
+#include "ChaosClothAsset/CollectionClothSimAccessoryMeshFacade.h"
 #include "ChaosClothAsset/CollectionClothSimMorphTargetFacade.h"
 #include "ChaosClothAsset/CollectionClothSimPatternFacade.h"
 #include "ChaosClothAsset/IsUserAttributeType.h"
@@ -69,10 +70,23 @@ namespace UE::Chaos::ClothAsset
 
 		//~ LOD (single per collection) Group
 		/** Return the physics asset path names used for this collection. */
-		UE_API const FString& GetPhysicsAssetPathName() const;
+		UE_API const FSoftObjectPath& GetPhysicsAssetSoftObjectPathName() const;
 		/** Return the skeleton asset path names used for this collection. */
-		UE_API const FString& GetSkeletalMeshPathName() const;
-		
+		UE_API const FSoftObjectPath& GetSkeletalMeshSoftObjectPathName() const;
+		UE_DEPRECATED(5.7, "Use GetPhysicsAssetSoftObjectPathName instead")
+		const FString& GetPhysicsAssetPathName() const
+		{
+			static const FString EmptyString;
+			return EmptyString;
+		}
+		UE_DEPRECATED(5.7, "Use GetSkeletalMeshSoftObjectPathName instead")
+		const FString& GetSkeletalMeshPathName() const
+		{
+			static const FString EmptyString;
+			return EmptyString;
+		}
+		/** Return the reference bone name used for this collection. */
+		UE_API FName GetReferenceBoneName() const;
 
 		//~ Solver (single per collection) Group
 		/** Return true if the solver group has one element*/
@@ -91,6 +105,7 @@ namespace UE::Chaos::ClothAsset
 		UE_API int32 GetNumSimVertices2D() const;
 		UE_API TConstArrayView<FVector2f> GetSimPosition2D() const;
 		UE_API TConstArrayView<int32> GetSimVertex3DLookup() const;
+		UE_API TConstArrayView<int32> GetSimImportVertexID() const;
 
 		//~ Sim Vertices 3D Group
 		/** Return the total number of 3D simulation vertices for this collection. */
@@ -132,6 +147,19 @@ namespace UE::Chaos::ClothAsset
 		/** Return a view of all sim morph target names */
 		UE_API TConstArrayView<FString> GetSimMorphTargetName() const;
 
+		//~ Sim Accessory Meshes Group
+		/** Return the number of accessory meshes in this collection. */
+		UE_API int32 GetNumSimAccessoryMeshes() const;
+		/** Lookup sim accessory mesh by name. Returns INDEX_NONE if not found. */
+		UE_API int32 FindSimAccessoryMeshIndexByName(const FName& AccessoryMeshName) const;
+		/** Return the sim accessory mesh facade for the specified accessor mesh index */
+		UE_API FCollectionClothSimAccessoryMeshConstFacade GetSimAccessoryMesh(int32 MeshIndex) const;
+		UE_API TConstArrayView<FName> GetSimAccessoryMeshName() const;
+		UE_API TConstArrayView<FName> GetSimAccessoryMeshPosition3DAttribute() const;
+		UE_API TConstArrayView<FName> GetSimAccessoryMeshNormalAttribute() const;
+		UE_API TConstArrayView<FName> GetSimAccessoryMeshBoneIndicesAttribute() const;
+		UE_API TConstArrayView<FName> GetSimAccessoryMeshBoneWeightsAttribute() const;
+
 		//~ Sim Morph Target Vertices Group
 		/** Return the total number of sim morph target vertices in this collection. */
 		UE_API int32 GetNumSimMorphTargetVertices() const;
@@ -150,11 +178,16 @@ namespace UE::Chaos::ClothAsset
 		/** Return a view of all the render deformer number of influences used on this collection across all patterns. */
 		UE_API TConstArrayView<int32> GetRenderDeformerNumInfluences() const;
 		/** Return a view of all the render materials used on this collection across all patterns. */
-		UE_API TConstArrayView<FString> GetRenderMaterialPathName() const;
+		UE_API TConstArrayView<FSoftObjectPath> GetRenderMaterialSoftObjectPathName() const;
 		/** Convenience to find which render pattern a render vertex belongs to */
 		UE_API int32 FindRenderPatternByVertex(int32 VertexIndex) const;
 		/** Convenience to find which render pattern a render face belongs to */
 		UE_API int32 FindRenderPatternByFaceIndex(int32 FaceIndex) const;
+		UE_DEPRECATED(5.7, "Use GetRenderMaterialSoftObjectPathName instead")
+		TConstArrayView<FString> GetRenderMaterialPathName() const
+		{
+			return TConstArrayView<FString>();
+		}
 
 		//~ Seam Group
 		/** Return the number of seams in this collection. */
@@ -217,16 +250,16 @@ namespace UE::Chaos::ClothAsset
 			TArray<uint32>& PatternToWeldedIndices, TArray<TArray<int32>>* OptionalWeldedToPatternIndices = nullptr) const;
 
 	protected:
+		explicit FCollectionClothConstFacade(const TSharedRef<const class FConstClothCollection>& ClothCollection);
+		
 		friend class FCollectionClothFacade;
-		TSharedRef<const class FClothCollection> ClothCollection;
+		TSharedRef<const class FConstClothCollection> ClothCollection;
 
 		friend class FCollectionClothFacade;  // To enable access from a different instance
 		friend class FCollectionClothSeamFacade;
 		friend class FCollectionClothSeamConstFacade;
 		friend class FCollectionClothFabricFacade;
 		friend class FCollectionClothFabricConstFacade;
-		
-		UE_API explicit FCollectionClothConstFacade(const TSharedRef<const class FClothCollection>& ClothCollection);
 	};
 
 	/**
@@ -250,6 +283,9 @@ namespace UE::Chaos::ClothAsset
 		/** Create this facade's groups and attributes. */
 		UE_API void DefineSchema(EClothCollectionExtendedSchemas OptionalSchemas = EClothCollectionExtendedSchemas::None);
 
+		/** Post-Serialize upgrade cloth collection */
+		UE_API void PostSerialize(const FArchive& Ar);
+
 		/** Remove all LODs from this cloth. */
 		UE_API void Reset();
 
@@ -264,9 +300,15 @@ namespace UE::Chaos::ClothAsset
 
 		//~ LOD (single per collection) Group
 		/** Set the physics asset path name. */
-		UE_API void SetPhysicsAssetPathName(const FString& PathName);
+		UE_API void SetPhysicsAssetSoftObjectPathName(const FSoftObjectPath& PathName);
 		/** Set the skeletal mesh asset path name and the reference skeleton that will be used with this asset. */
-		UE_API void SetSkeletalMeshPathName(const FString& PathName);
+		UE_API void SetSkeletalMeshSoftObjectPathName(const FSoftObjectPath& PathName);
+		UE_DEPRECATED(5.7, "Use SetPhysicsAssetSoftObjectPathName instead")
+		void SetPhysicsAssetPathName(const FString& PathName){}
+		UE_DEPRECATED(5.7, "Use SetSkeletalMeshSoftObjectPathName instead")
+		void SetSkeletalMeshPathName(const FString& PathName){}
+		/** Set the reference bone name for this asset.*/
+		UE_API void SetReferenceBoneName(const FName& BoneName);
 
 		//~ Solver (max 1 per collection) Group
 		/** Set the solver gravity */
@@ -281,6 +323,7 @@ namespace UE::Chaos::ClothAsset
 		//~ Pattern Sim Vertices 2D Group
 		/** SetNumSimVertices2D per pattern within pattern facade. */
 		UE_API TArrayView<FVector2f> GetSimPosition2D();
+		UE_API TArrayView<int32> GetSimImportVertexID();
 
 		//~ Pattern Sim Vertices 3D Group
 		UE_API TArrayView<FVector3f> GetSimPosition3D();
@@ -342,6 +385,23 @@ namespace UE::Chaos::ClothAsset
 		/** Remove a sorted list of sim morph target vertices. */
 		UE_API void RemoveSimMorphTargetVertices3D(const TArray<int32>& SortedDeletionList);
 
+		//~ Sim Accessory Meshes Group
+		/** Set the new number of accessory meshes to this cloth. */
+		UE_API void SetNumSimAccessoryMeshes(int32 NumMeshes, bool bCookedOnly = false);
+		/** Add a new accessory mesh to this cloth and return its index in the accessory mesh list. */
+		UE_API int32 AddSimAccessoryMesh();
+		/** Return an accessory mesh facade for the specified accessory mesh index. */
+		UE_API FCollectionClothSimAccessoryMeshFacade GetSimAccessoryMesh(int32 MeshIndex);
+		/** Add a new accessory mesh to this cloth and return the accessory mesh facade set to its index. */
+		FCollectionClothSimAccessoryMeshFacade AddGetSimAccessoryMesh() { return GetSimAccessoryMesh(AddSimAccessoryMesh()); }
+		/** Remove a sorted list of accessory meshes. */
+		UE_API void RemoveSimAccessoryMeshes(const TArray<int32>& SortedDeletionList);
+		UE_API TArrayView<FName> GetSimAccessoryMeshName();
+		UE_API TArrayView<FName> GetSimAccessoryMeshPosition3DAttribute();
+		UE_API TArrayView<FName> GetSimAccessoryMeshNormalAttribute();
+		UE_API TArrayView<FName> GetSimAccessoryMeshBoneIndicesAttribute();
+		UE_API TArrayView<FName> GetSimAccessoryMeshBoneWeightsAttribute();
+
 		//~ Render Patterns Group
 		/** Set the new number of patterns to this cloth LOD. */
 		UE_API void SetNumRenderPatterns(int32 NumPatterns);
@@ -356,7 +416,12 @@ namespace UE::Chaos::ClothAsset
 		/** Return a view of all the render deformer number of influences used on this collection across all patterns. */
 		UE_API TArrayView<int32> GetRenderDeformerNumInfluences();
 		/** Return a view of all the render materials used on this collection across all patterns. */
-		UE_API TArrayView<FString> GetRenderMaterialPathName();
+		UE_API TArrayView<FSoftObjectPath> GetRenderMaterialSoftObjectPathName();
+		UE_DEPRECATED(5.7, "Use GetRenderMaterialSoftObjectPathName instead")
+		TArrayView<FString> GetRenderMaterialPathName() 
+		{ 
+			return TArrayView<FString>(); 
+		}
 
 		//~ Seam Group
 		/** Set the new number of seams to this cloth. */
@@ -426,23 +491,23 @@ namespace UE::Chaos::ClothAsset
 
 	private:
 		
-		UE_API void SetDefaults();
+		void SetDefaults();
 
-		TSharedRef<class FClothCollection> GetClothCollection() { return ConstCastSharedRef<class FClothCollection>(ClothCollection); }
+		TSharedRef<class FClothCollection> GetClothCollection();
 
 		friend class FCollectionClothSeamFacade;
 		friend class FCollectionClothSimPatternFacade;
 		friend class FCollectionClothFabricFacade;
 
-		UE_API explicit FCollectionClothFacade(const TSharedRef<class FClothCollection>& InClothCollection);
+		explicit FCollectionClothFacade(const TSharedRef<class FClothCollection>& InClothCollection);
 
 		// These methods are private because they're managed by the FCollectionClothSeamFacade.
 		//~ Sim Vertices 2D Group
-		UE_API TArrayView<int32> GetSimVertex3DLookupPrivate();
+		TArrayView<int32> GetSimVertex3DLookupPrivate();
 
 		//~ Sim Vertices 3D Group
-		UE_API TArrayView<TArray<int32>> GetSeamStitchLookupPrivate();
-		UE_API TArrayView<TArray<int32>> GetSimVertex2DLookupPrivate();
+		TArrayView<TArray<int32>> GetSeamStitchLookupPrivate();
+		TArrayView<TArray<int32>> GetSimVertex2DLookupPrivate();
 	};
 }  // End namespace UE::Chaos::ClothAsset
 

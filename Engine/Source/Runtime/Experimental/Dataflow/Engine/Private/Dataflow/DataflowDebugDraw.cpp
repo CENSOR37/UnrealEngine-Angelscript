@@ -5,6 +5,8 @@
 #include "DynamicMesh/DynamicMesh3.h"
 #include "DynamicMeshBuilder.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DataflowDebugDraw)
+
 FDataflowDebugDraw::FDataflowDebugDraw(FDataflowDebugRenderSceneProxy* InDebugRenderSceneProxy, IDataflowDebugDrawInterface::FDataflowElementsType& InDataflowElements) :
 	DebugRenderSceneProxy(InDebugRenderSceneProxy), DataflowElements(InDataflowElements)
 {
@@ -213,6 +215,11 @@ void FDataflowDebugDraw::DrawSphere(const FVector& Center, double Radius) const
 void FDataflowDebugDraw::DrawCapsule(const FVector& Center, const double& Radius, const double& HalfHeight, const FVector& XAxis, const FVector& YAxis, const FVector &ZAxis) const
 {
 	DebugRenderSceneProxy->Capsules.Add(FDebugRenderSceneProxy::FCapsule(Center, Radius, XAxis, YAxis, ZAxis, HalfHeight, ColorWithTranslucency, DrawType));
+}
+
+void FDataflowDebugDraw::DrawText3d(const FString& String, const FVector& Location) const
+{
+	DebugRenderSceneProxy->Texts.Add(FDebugRenderSceneProxy::FText3d(String, Location, Color));
 }
 
 void FDataflowDebugDraw::DrawOverlayText(const FString& InString)

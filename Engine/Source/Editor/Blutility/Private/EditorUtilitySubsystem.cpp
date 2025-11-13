@@ -42,6 +42,8 @@
 #include "UObject/UObjectBaseUtility.h"
 #include "Widgets/Docking/SDockTab.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(EditorUtilitySubsystem)
+
 class FOutputDevice;
 class FSubsystemCollectionBase;
 class UWorld;
@@ -128,7 +130,7 @@ void UEditorUtilitySubsystem::Deinitialize()
 		IMainFrameModule::Get().OnMainFrameCreationFinished().RemoveAll(this);
 	}
 
-	FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
+	FTSTicker::RemoveTicker(TickerHandle);
 
 	if (RunTaskCommandObject)
 	{
@@ -212,6 +214,15 @@ void UEditorUtilitySubsystem::HandleStartupAssets()
 
 		for (const FAssetData& StartupAsset : StartupAssets)
 		{
+			const FString& AssetPath = FPackageName::LongPackageNameToFilename(StartupAsset.PackagePath.ToString());
+			if (FPaths::IsUnderDirectory(AssetPath, FPaths::GameDevelopersDir()))
+			{
+				if (!FPaths::IsUnderDirectory(AssetPath, FPaths::GameUserDeveloperDir()))
+				{
+					continue;
+				}
+			}
+
 			UObject* Object = StartupAsset.GetAsset();
 			if (!Object || Object->IsUnreachable())
 			{

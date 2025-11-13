@@ -22,6 +22,7 @@
 #include "ProfilingDebugging/ScopedTimers.h"
 #include "WorldPartition/IWorldPartitionEditorModule.h"
 #include "WorldPartition/WorldPartitionRuntimeHash.h"
+#include "WorldPartition/WorldPartitionSettings.h"
 #include "WorldPartition/WorldPartitionStreamingPolicy.h"
 #include "WorldPartition/WorldPartitionLevelStreamingPolicy.h"
 #include "WorldPartition/DataLayer/DataLayerManager.h"
@@ -33,11 +34,14 @@
 #include "WorldPartition/DataLayer/WorldDataLayers.h"
 #include "WorldPartition/ErrorHandling/WorldPartitionStreamingGenerationNullErrorHandler.h"
 #include "WorldPartition/ErrorHandling/WorldPartitionStreamingGenerationLogErrorHandler.h"
+#include "WorldPartition/HLOD/CustomHLODActor.h"
+#include "WorldPartition/HLOD/CustomHLODPlaceholderActor.h"
 #include "WorldPartition/HLOD/HLODActor.h"
 #include "WorldPartition/HLOD/HLODActorDesc.h"
 #include "WorldPartition/HLOD/HLODLayer.h"
 #include "WorldPartition/HLOD/StandaloneHLODActor.h"
 #include "WorldPartition/HLOD/StandaloneHLODSubsystem.h"
+#include "WorldPartition/RuntimeHashSet/WorldPartitionRuntimeHashSet.h"
 #include "WorldPartition/WorldPartitionSubsystem.h"
 #include "WorldPartition/WorldPartitionRuntimeContainerResolving.h"
 #include "HAL/FileManager.h"
@@ -664,6 +668,9 @@ class FWorldPartitionStreamingGenerator
 		/** List of Standalone HLOD actor descriptor views. */
 		TArray<TUniquePtr<FStreamingGenerationTempActorDescInstance>> StandaloneHLODActorInstances;
 
+		/** List of transient placeholder actors used to determine source cell for Custom HLOD actors */
+		TArray<TUniquePtr<FStreamingGenerationTempActorDescInstance>> CustomHLODActorPlaceholderInstances;
+
 		/** List of actor clusters for this descriptor */
 		TArray<TArray<FGuid>> Clusters;
 
@@ -752,10 +759,22 @@ class FWorldPartitionStreamingGenerator
 		{
 			ActorDescView.SetForcedNoRuntimeGrid();
 		}
-		else if (ActorDescView.GetRuntimeGrid().IsNone())
-		{			
-			ActorDescView.SetRuntimeGrid(DefaultGrid);
+	}
+
+	FName GetResolvedRuntimeGridForHLODLayer(FName RuntimeGrid, const FSoftObjectPath& HLODLayerPath) const
+	{
+		if (WorldPartitionContext)
+		{
+			if (const UWorldPartitionRuntimeHashSet* HashSet = Cast<UWorldPartitionRuntimeHashSet>(WorldPartitionContext->RuntimeHash))
+			{
+				if (const URuntimePartition* RuntimePartition = HashSet->ResolveRuntimePartitionForHLODLayer(RuntimeGrid, HLODLayerPath))
+				{
+					FName GridName = RuntimeGrid.IsNone() ? DefaultGrid : RuntimeGrid;
+					return FName(GridName.ToString() + TEXT(":") + RuntimePartition->Name.ToString());
+				}
+			}
 		}
+		return NAME_None;
 	}
 
 	void ResolveRuntimeDataLayers(FStreamingGenerationActorDescView& ActorDescView, const TArray<const FWorldDataLayersActorDesc*>& InDataLayerResolvers)
@@ -821,6 +840,7 @@ class FWorldPartitionStreamingGenerator
 		TArray<FStreamingGenerationActorDescView>& OutContainerInstances = InContainerCollectionInstanceDescriptor.ContainerCollectionInstanceViews;
 		TArray<TUniquePtr<FStreamingGenerationTempActorDescInstance>>& OutUnsavedDirtyInstances = InContainerCollectionInstanceDescriptor.UnsavedDirtyInstances;
 		TArray<TUniquePtr<FStreamingGenerationTempActorDescInstance>>& OutStandaloneHLODActorInstances = InContainerCollectionInstanceDescriptor.StandaloneHLODActorInstances;
+		TArray<TUniquePtr<FStreamingGenerationTempActorDescInstance>>& OutCustomHLODActorPlaceholderInstances = InContainerCollectionInstanceDescriptor.CustomHLODActorPlaceholderInstances;
 		TMap<FGuid, FTransform>& EditorOnlyParentActorTransforms = InContainerCollectionInstanceDescriptor.EditorOnlyParentActorTransforms;
 
 		// Should we handle unsaved or newly created actors?
@@ -873,7 +893,7 @@ class FWorldPartitionStreamingGenerator
 			else
 			{
 				const FGuid ActorGuid = InActorDescView.GetGuid();
-				OutActorDescViewMap.Emplace(ActorGuid, MoveTemp(InActorDescView));
+				OutActorDescViewMap.Emplace(ActorGuid, MoveTemp(InActorDescView)); //-V530
 			}
 		};
 
@@ -888,6 +908,66 @@ class FWorldPartitionStreamingGenerator
 				if (WorldDataLayersActorDesc->IsValid())
 				{
 					OutDataLayerResolvers.Add(WorldDataLayersActorDesc);
+				}
+			}
+
+			if (Iterator->GetActorNativeClass()->IsChildOf<AWorldPartitionCustomHLOD>())
+			{
+				if (WorldPartitionContext)
+				{
+					// Custom HLOD actors, unlike regular HLOD actors don't have their SourceCell set during creation, so we need to compute and store that information during streaming generation
+					// We're doing this by adding a placeholder actor descriptor for each custom HLOD actor. Placeholder actor has the same transform, bounds, etc. as the Custom HLOD actor.
+					// Later, when placing actors in the appropriate cells we'll save that information and remove the placeholder actors.
+					// The easiest way to add actor desc view is to spawn an actual actor and use the same logic that is used to handle unsaved dirty actors. 
+					// Right after we have actor desc view, we can destroy actor to avoid undesired side effects.
+					// To keep streaming generation deterministic, we use a deterministic actor GUID and name.
+					FActorSpawnParameters SpawnParameters;
+					SpawnParameters.ObjectFlags = RF_Transient;
+					SpawnParameters.bCreateActorPackage = false;
+					SpawnParameters.OverrideActorGuid = FGuid::NewDeterministicGuid(TEXT("CustomHLODPlaceholder") + Iterator->GetActorSoftPath().ToString());
+					SpawnParameters.Name = FName(SpawnParameters.OverrideActorGuid.ToString());
+					SpawnParameters.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Requested;
+
+					// Spawn placeholder actor and initialize properties based on Custom HLOD actor
+					AWorldPartitionCustomHLODPlaceholder* CustomHLODPlaceholderActor = WorldPartitionContext->GetWorld()->SpawnActor<AWorldPartitionCustomHLODPlaceholder>(SpawnParameters);
+					check(CustomHLODPlaceholderActor);
+					CustomHLODPlaceholderActor->InitFrom(*Iterator);
+
+					if (UHLODLayer* HLODLayer = Cast<UHLODLayer>(Iterator->GetHLODLayer().TryLoad()))
+					{
+						if (HLODLayer->GetLayerType() == EHLODLayerType::CustomHLODActor)
+						{
+							if (UHLODLayer* LinkedHLODLayer = HLODLayer->GetLinkedLayer())
+							{
+								FName ResolvedRuntimeGrid = GetResolvedRuntimeGridForHLODLayer(CustomHLODPlaceholderActor->GetRuntimeGrid(), LinkedHLODLayer);
+								if (!ResolvedRuntimeGrid.IsNone())
+								{
+									CustomHLODPlaceholderActor->SetRuntimeGrid(ResolvedRuntimeGrid);
+								}
+							}
+						}
+					}
+				
+					// Register placeholder actor desc view
+					TUniquePtr<FStreamingGenerationTempActorDescInstance>& CustomHLODPlaceholderRef = OutCustomHLODActorPlaceholderInstances.Add_GetRef(MakeUnique<FStreamingGenerationTempActorDescInstance>(Iterator->GetContainerInstance(), CustomHLODPlaceholderActor));
+					RegisterActorDescView(FStreamingGenerationActorDescView(OutActorDescViewMap, CustomHLODPlaceholderRef.Get(), false));
+
+					// Destroy placeholder actor since we only need its actor descriptor.
+					WorldPartitionContext->GetWorld()->DestroyActor(CustomHLODPlaceholderActor, false, false);
+					FName UniqueTrashName = MakeUniqueObjectName(CustomHLODPlaceholderActor->GetOuter(), CustomHLODPlaceholderActor->GetClass(), NAME_TrashedPackage);
+					CustomHLODPlaceholderActor->Rename(*UniqueTrashName.ToString(), nullptr, REN_DontCreateRedirectors | REN_NonTransactional | REN_DoNotDirty);
+				}
+
+				// If Custom HLOD actor is used with some HLOD layer different than CustomHLODActor layer don't register its actor descriptor
+				if (bIncludeCustomHLODActorsWithOtherLayerType == false)
+				{
+					if (UHLODLayer* HLODLayer = Cast<UHLODLayer>(Iterator->GetHLODLayer().TryLoad()))
+					{
+						if (HLODLayer->GetLayerType() != EHLODLayerType::CustomHLODActor)
+						{
+							continue;
+						}
+					}
 				}
 			}
 
@@ -978,26 +1058,29 @@ class FWorldPartitionStreamingGenerator
 				// Standalone HLOD actors
 				WorldPartitionStandaloneHLODSubsystem->ForEachStandaloneHLODActor([this, &OutStandaloneHLODActorInstances, &OutActorDescViewMap, &InActorDescCollection, &RegisterActorDescView](AWorldPartitionStandaloneHLOD* StandaloneHLODActor)
 				{
-					TUniquePtr<FStreamingGenerationTempActorDescInstance>& StandaloneHLODActorRef = OutStandaloneHLODActorInstances.Add_GetRef(FStreamingGenerationTempActorDescInstance::Create(StandaloneHLODActor, InActorDescCollection));
-					RegisterActorDescView(FStreamingGenerationActorDescView(OutActorDescViewMap, StandaloneHLODActorRef.Get(), false));
-
-					// Save information about "dependencies" between Standalone HLOD actors. We want all external child HLOD actors of a Standalone HLOD actor to end up in the same streaming cell
-					// to maintain HLODActor -> SourceCell mapping, that is used for regular HLODActors to control visibility / loading state.
-					// StandaloneHLODActorsDependencies saved here will be used later during clusters generation.
-					if (UActorDescContainer* StandaloneHLODContainer = StandaloneHLODActorRef->GetActorDesc()->GetChildContainer())
+					if (InActorDescCollection.FindHandlingContainerInstance(StandaloneHLODActor))
 					{
-						for (UActorDescContainer::TConstIterator<AWorldPartitionHLOD> Iterator(StandaloneHLODContainer); Iterator; ++Iterator)
+						TUniquePtr<FStreamingGenerationTempActorDescInstance>& StandaloneHLODActorRef = OutStandaloneHLODActorInstances.Add_GetRef(FStreamingGenerationTempActorDescInstance::Create(StandaloneHLODActor, InActorDescCollection));
+						RegisterActorDescView(FStreamingGenerationActorDescView(OutActorDescViewMap, StandaloneHLODActorRef.Get(), false));
+
+						// Save information about "dependencies" between Standalone HLOD actors. We want all external child HLOD actors of a Standalone HLOD actor to end up in the same streaming cell
+						// to maintain HLODActor -> SourceCell mapping, that is used for regular HLODActors to control visibility / loading state.
+						// StandaloneHLODActorsDependencies saved here will be used later during clusters generation.
+						if (UActorDescContainer* StandaloneHLODContainer = StandaloneHLODActorRef->GetActorDesc()->GetChildContainer())
 						{
-							const FHLODActorDesc* HLODActorDesc = static_cast<const FHLODActorDesc*>(*Iterator);
-							if (HLODActorDesc->GetExternalChildHLODActors().Num() > 1)
+							for (UActorDescContainer::TConstIterator<AWorldPartitionHLOD> Iterator(StandaloneHLODContainer); Iterator; ++Iterator)
 							{
-								const TArray<FGuid>& ExternalChildHLODActors = HLODActorDesc->GetExternalChildHLODActors();
-								for (int32 ExternalChildHLODActorIndex = 0; ExternalChildHLODActorIndex < ExternalChildHLODActors.Num(); ExternalChildHLODActorIndex++)
+								const FHLODActorDesc* HLODActorDesc = static_cast<const FHLODActorDesc*>(*Iterator);
+								if (HLODActorDesc->GetExternalChildHLODActors().Num() > 1)
 								{
-									for (int32 OtherExternalChildHLODActorIndex = ExternalChildHLODActorIndex + 1; OtherExternalChildHLODActorIndex < ExternalChildHLODActors.Num(); OtherExternalChildHLODActorIndex++)
+									const TArray<FGuid>& ExternalChildHLODActors = HLODActorDesc->GetExternalChildHLODActors();
+									for (int32 ExternalChildHLODActorIndex = 0; ExternalChildHLODActorIndex < ExternalChildHLODActors.Num(); ExternalChildHLODActorIndex++)
 									{
-										StandaloneHLODActorsDependencies.FindOrAdd(ExternalChildHLODActors[ExternalChildHLODActorIndex]).Add(ExternalChildHLODActors[OtherExternalChildHLODActorIndex]);
-										StandaloneHLODActorsDependencies.FindOrAdd(ExternalChildHLODActors[OtherExternalChildHLODActorIndex]).Add(ExternalChildHLODActors[ExternalChildHLODActorIndex]);
+										for (int32 OtherExternalChildHLODActorIndex = ExternalChildHLODActorIndex + 1; OtherExternalChildHLODActorIndex < ExternalChildHLODActors.Num(); OtherExternalChildHLODActorIndex++)
+										{
+											StandaloneHLODActorsDependencies.FindOrAdd(ExternalChildHLODActors[ExternalChildHLODActorIndex]).Add(ExternalChildHLODActors[OtherExternalChildHLODActorIndex]);
+											StandaloneHLODActorsDependencies.FindOrAdd(ExternalChildHLODActors[OtherExternalChildHLODActorIndex]).Add(ExternalChildHLODActors[ExternalChildHLODActorIndex]);
+										}
 									}
 								}
 							}
@@ -1007,11 +1090,11 @@ class FWorldPartitionStreamingGenerator
 			}
 		}
 	}
-
+	
 	void CreateActorDescriptorViewsRecursive(FContainerCollectionInstanceDescriptor&& InContainerCollectionInstanceDescriptor)
 	{
 		// Inherited parent per-instance data logic
-		auto InheritParentContainerPerInstanceData = [](const FContainerCollectionInstanceDescriptor& ParentContainerCollectionInstanceDescriptor, const FStreamingGenerationActorDescView& InActorDescView)
+		auto InheritParentContainerPerInstanceData = [this](const FContainerCollectionInstanceDescriptor& ParentContainerCollectionInstanceDescriptor, const FStreamingGenerationActorDescView& InActorDescView)
 		{
 			FContainerCollectionInstanceDescriptor::FPerInstanceData ResultPerInstanceData;
 
@@ -1020,6 +1103,22 @@ class FWorldPartitionStreamingGenerator
 
 			// Runtime grid is inherited from the main world if the actor has its runtime grid set to none.
 			ResultPerInstanceData.RuntimeGrid = (ParentContainerCollectionInstanceDescriptor.ID.IsMainContainer() || ParentContainerCollectionInstanceDescriptor.InstanceData.RuntimeGrid.IsNone()) ? InActorDescView.GetRuntimeGrid() : ParentContainerCollectionInstanceDescriptor.InstanceData.RuntimeGrid;
+
+			// Set RuntimeGrid for Custom HLOD Actor based on actor's HLOD Layer to have it directly included in the appropriate grid
+			if (InActorDescView.GetActorNativeClass()->IsChildOf<AWorldPartitionCustomHLOD>())
+			{
+				if (UHLODLayer* HLODLayer = Cast<UHLODLayer>(InActorDescView.GetHLODLayer().TryLoad()))
+				{
+					if (HLODLayer->GetLayerType() == EHLODLayerType::CustomHLODActor)
+					{
+						FName ResolvedRuntimeGrid = GetResolvedRuntimeGridForHLODLayer(ResultPerInstanceData.RuntimeGrid, InActorDescView.GetHLODLayer());
+						if (!ResolvedRuntimeGrid.IsNone())
+						{
+							ResultPerInstanceData.RuntimeGrid = ResolvedRuntimeGrid;
+						}
+					}
+				}
+			}
 
 			// Data layers are accumulated down the hierarchy chain, since level instances supports data layers assignation on actors
 			ResultPerInstanceData.DataLayers = InActorDescView.GetRuntimeDataLayerInstanceNames().ToArray();
@@ -1700,7 +1799,8 @@ class FWorldPartitionStreamingGenerator
 			{
 				FContainerCollectionInstanceDescriptor::FPerInstanceData& PerInstanceData = ContainerCollectionInstanceDescriptor.GetPerInstanceData(ActorDescView.GetGuid());
 
-				if (!IsValidGrid(PerInstanceData.RuntimeGrid, ActorDescView.GetActorNativeClass()))
+				// Report invalid grid usage by spatially loaded actors
+				if (PerInstanceData.bIsSpatiallyLoaded && !IsValidGrid(PerInstanceData.RuntimeGrid, ActorDescView.GetActorNativeClass()))
 				{
 					if (PassType == EPassType::ErrorReporting)
 					{
@@ -1714,18 +1814,49 @@ class FWorldPartitionStreamingGenerator
 					NbErrorsDetected++;
 				}
 
-				if (ActorDescView.GetIsSpatiallyLoaded() && ActorDescView.GetHLODLayer().IsValid() && !IsValidHLODLayer(PerInstanceData.RuntimeGrid, ActorDescView.GetHLODLayer()))
+				// If project wants to enforce explicit HLOD Layer Partition assignation
+				// Validate that the HLOD layer + runtime grid combination is expected.
+				if (IWorldPartitionEditorModule::Get().GetRequireExplicitHLODLayerPartitionAssignation())
 				{
-					if (PassType == EPassType::ErrorReporting)
-					{
-						ErrorHandler->OnInvalidHLODLayer(ActorDescView);
-					}
-					else
-					{
-						ActorDescView.SetForcedNoHLODLayer();
-					}
+				    if (ActorDescView.GetIsSpatiallyLoaded() && ActorDescView.GetHLODLayer().IsValid() && !IsValidHLODLayer(PerInstanceData.RuntimeGrid, ActorDescView.GetHLODLayer()))
+				    {
+					    if (PassType == EPassType::ErrorReporting)
+					    {
+						    ErrorHandler->OnInvalidHLODLayer(ActorDescView);
+					    }
+					    else
+					    {
+						    ActorDescView.SetForcedNoHLODLayer();
+					    }
 
-					NbErrorsDetected++;
+					    NbErrorsDetected++;
+				    }
+				}
+
+				if (ActorDescView.GetIsSpatiallyLoaded() && ActorDescView.GetHLODLayer().IsValid())
+				{
+					if (UHLODLayer* HLODLayer = Cast<UHLODLayer>(ActorDescView.GetHLODLayer().TryLoad()))
+					{
+						if (const FHLODLayerTypeUnsupportedActorClasses* UnsupportedActorClasses = UWorldPartitionSettings::Get()->GetUnsupportedActorClassesPerHLODLayerType().Find(HLODLayer->GetLayerType()))
+						{
+							for (TSubclassOf<AActor> ActorClass : UnsupportedActorClasses->ActorClasses)
+							{
+								if (ActorDescView.GetActorNativeClass()->IsChildOf(ActorClass))
+								{
+									if (PassType == EPassType::ErrorReporting)
+									{
+										ErrorHandler->OnUnsupportedHLODLayer(ActorDescView, HLODLayer, IStreamingGenerationErrorHandler::EHLODLayerUnsupportedReason::ActorClassUnsupportedByLayerType);
+									}
+									else
+									{
+										ActorDescView.SetForcedNoHLODLayer();
+									}
+
+									NbErrorsDetected++;
+								}
+							}
+						}
+					}
 				}
 
 				if (TSet<FGuid>* FilteredActors = ContainerFilteredActors.Find(ContainerCollectionInstanceDescriptor.ID))
@@ -1768,7 +1899,13 @@ class FWorldPartitionStreamingGenerator
 			// Include Standalone HLOD actors "dependencies". Make sure all child actors of a Standalone HLOD actor to end up in the same cluster.
 			if (TSet<FGuid>* StandaloneHLODDependencies = StandaloneHLODActorsDependencies.Find(ActorWithRefs.Key))
 			{
-				ActorWithRefs.Value.Append(StandaloneHLODDependencies->Array());
+				for (const FGuid& StandaloneHLODDependency : *StandaloneHLODDependencies)
+				{
+					if (ActorDescView.GetActorDescViewMap().FindByGuid(StandaloneHLODDependency))
+					{
+						ActorWithRefs.Value.Add(StandaloneHLODDependency);
+					}
+				}
 			}
 		});
 		ContainerCollectionInstanceDescriptor.Clusters = GenerateObjectsClusters(ActorsWithRefs);
@@ -1811,6 +1948,7 @@ public:
 			, bHandleUnsavedActors(false)
 			, bIsPIE(false)
 			, bIncludeStandaloneHLODActors(false)
+			, bIncludeCustomHLODActorsWithOtherLayerType(false)
 		{}
 
 		const UWorldPartition* WorldPartitionContext;
@@ -1820,6 +1958,7 @@ public:
 		bool bHandleUnsavedActors;
 		bool bIsPIE;
 		bool bIncludeStandaloneHLODActors;
+		bool bIncludeCustomHLODActorsWithOtherLayerType;
 		TMap<FGuid, const UActorDescContainerInstance*> ActorGuidsToContainerInstanceMap;
 		TArray<TSubclassOf<AActor>> FilteredClasses;
 		FName DefaultGrid;
@@ -1833,6 +1972,7 @@ public:
 		FWorldPartitionStreamingGeneratorParams& SetHandleUnsavedActors(bool bInHandleUnsavedActors) { bHandleUnsavedActors = bInHandleUnsavedActors; return *this; }
 		FWorldPartitionStreamingGeneratorParams& SetIsPIE(bool bInIsPIE) { bIsPIE = bInIsPIE; return *this; }
 		FWorldPartitionStreamingGeneratorParams& SetIncludeStandaloneHLODActors(bool bInIncludeStandaloneHLODActors) { bIncludeStandaloneHLODActors = bInIncludeStandaloneHLODActors; return *this; }
+		FWorldPartitionStreamingGeneratorParams& SetIncludeCustomHLODActorsWithOtherLayerType(bool bInIncludeCustomHLODActorsWithOtherLayerType) { bIncludeCustomHLODActorsWithOtherLayerType = bInIncludeCustomHLODActorsWithOtherLayerType; return *this; }
 		FWorldPartitionStreamingGeneratorParams& SetActorGuidsToContainerInstanceMap(const TMap<FGuid, const UActorDescContainerInstance*>& InActorGuidsToContainerInstanceMap) { ActorGuidsToContainerInstanceMap = InActorGuidsToContainerInstanceMap; return *this; }
 		FWorldPartitionStreamingGeneratorParams& SetFilteredClasses(const TArray<TSubclassOf<AActor>>& InFilteredClasses) { FilteredClasses = InFilteredClasses; return *this; }
 		FWorldPartitionStreamingGeneratorParams& SetDefaultGrid(FName InDefaultGrid) { DefaultGrid = InDefaultGrid; return *this; }
@@ -1849,6 +1989,7 @@ public:
 		, bHandleUnsavedActors(Params.bHandleUnsavedActors)
 		, bIsPIE(Params.bIsPIE)
 		, bIncludeStandaloneHLODActors(Params.bIncludeStandaloneHLODActors)
+		, bIncludeCustomHLODActorsWithOtherLayerType(Params.bIncludeCustomHLODActorsWithOtherLayerType)
 		, FilteredClasses(Params.FilteredClasses)
 		, DefaultGrid(Params.DefaultGrid)
 		, IsValidGrid(Params.IsValidGrid)
@@ -2023,6 +2164,7 @@ private:
 	bool bHandleUnsavedActors;
 	bool bIsPIE;
 	bool bIncludeStandaloneHLODActors;
+	bool bIncludeCustomHLODActorsWithOtherLayerType;
 	TArray<TSubclassOf<AActor>> FilteredClasses;
 	FName DefaultGrid;
 	TFunction<bool(FName, const UClass*)> IsValidGrid;
@@ -2276,7 +2418,8 @@ void UWorldPartition::SetupHLODActors(const FSetupHLODActorsParams& Params)
 			.SetFilteredClasses({ AWorldPartitionHLOD::StaticClass() })
 			.SetDefaultGrid(RuntimeHash ? RuntimeHash->GetDefaultGrid() : NAME_None)
 			.SetIsValidGrid([this](FName GridName, const UClass* ActorClass) { return RuntimeHash->IsValidGrid(GridName, ActorClass); })
-			.SetIsValidHLODLayer([this](FName GridName, const FSoftObjectPath& HLODLayerPath) { return RuntimeHash->IsValidHLODLayer(GridName, HLODLayerPath); });
+			.SetIsValidHLODLayer([this](FName GridName, const FSoftObjectPath& HLODLayerPath) { return RuntimeHash->IsValidHLODLayer(GridName, HLODLayerPath); })
+			.SetIncludeCustomHLODActorsWithOtherLayerType(true);
 
 		FWorldPartitionStreamingGenerator StreamingGenerator(StreamingGeneratorParams);
 		StreamingGenerator.PreparationPhase(InContainerInstanceCollection);

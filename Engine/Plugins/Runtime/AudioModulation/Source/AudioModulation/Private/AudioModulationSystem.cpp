@@ -40,7 +40,7 @@ DECLARE_DWORD_COUNTER_STAT(TEXT("Render Queue Commands Processed"), STAT_AudioMo
 UE_TRACE_EVENT_BEGIN(Audio, ControlBusUpdate)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint32, ControlBusId)
-	UE_TRACE_EVENT_FIELD(double, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, Name)
 	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, ParamName)
 	UE_TRACE_EVENT_FIELD(float, Value)
@@ -49,7 +49,7 @@ UE_TRACE_EVENT_END()
 UE_TRACE_EVENT_BEGIN(Audio, BusMixRegisterBus)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint32, SourceId)
-	UE_TRACE_EVENT_FIELD(double, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(uint32, ModulatingSourceId)
 	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, BusName)
 UE_TRACE_EVENT_END()
@@ -57,14 +57,14 @@ UE_TRACE_EVENT_END()
 UE_TRACE_EVENT_BEGIN(Audio, BusMixActivate)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint32, SourceId)
-	UE_TRACE_EVENT_FIELD(double, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, Name)
 UE_TRACE_EVENT_END()
 
 UE_TRACE_EVENT_BEGIN(Audio, BusMixUpdate)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint32, SourceId)
-	UE_TRACE_EVENT_FIELD(double, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(uint32[], BusIds)
 	UE_TRACE_EVENT_FIELD(float[], BusValues)
 UE_TRACE_EVENT_END()
@@ -72,7 +72,7 @@ UE_TRACE_EVENT_END()
 UE_TRACE_EVENT_BEGIN(Audio, GeneratorUpdate)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint32, SourceId)
-	UE_TRACE_EVENT_FIELD(double, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(uint32[], BusIds)
 	UE_TRACE_EVENT_FIELD(float, GeneratorValue)
 UE_TRACE_EVENT_END()
@@ -80,7 +80,7 @@ UE_TRACE_EVENT_END()
 UE_TRACE_EVENT_BEGIN(Audio, BusFinalValuesUpdate)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint32, SourceId)
-	UE_TRACE_EVENT_FIELD(double, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(uint32[], BusIds)
 	UE_TRACE_EVENT_FIELD(float[], BusValues)
 UE_TRACE_EVENT_END()
@@ -179,14 +179,14 @@ namespace AudioModulation
 					<< BusMixRegisterBus.SourceId(StageSetting.BusSettings.GetId())
 					<< BusMixRegisterBus.Timestamp(FPlatformTime::Cycles64())
 					<< BusMixRegisterBus.ModulatingSourceId(Settings.GetId())
-					<< BusMixRegisterBus.BusName(*(StageSetting.BusSettings.GetName().ToString()));
+					<< BusMixRegisterBus.BusName(*(StageSetting.BusSettings.GetPath().ToString()));
 			}
 
 			UE_TRACE_LOG(Audio, BusMixActivate, AudioChannel)
 				<< BusMixActivate.DeviceId(AudioDeviceId)
 				<< BusMixActivate.SourceId(Settings.GetId())
 				<< BusMixActivate.Timestamp(FPlatformTime::Cycles64())
-				<< BusMixActivate.Name(*Settings.GetName().ToString());
+				<< BusMixActivate.Name(*Settings.GetPath().ToString());
 #endif
 		});
 	}
@@ -323,6 +323,16 @@ namespace AudioModulation
 		Debugger->SetDebugGeneratorTypeFilter(InFilter, bInEnabled);
 	}
 
+	void FAudioModulationSystem::SetDebugActiveMixesEnabled(bool bInIsEnabled)
+	{
+		Debugger->SetDebugActiveMixesEnabled(bInIsEnabled);
+	}
+
+	void FAudioModulationSystem::SetDebugActiveGlobalMixesEnabled(bool bInIsEnabled)
+	{
+		Debugger->SetDebugActiveGlobalMixesEnabled(bInIsEnabled);
+	}
+
 	void FAudioModulationSystem::SetDebugMatrixEnabled(bool bInIsEnabled)
 	{
 		Debugger->SetDebugMatrixEnabled(bInIsEnabled);
@@ -397,6 +407,12 @@ namespace AudioModulation
 		}
 
 		ActiveGlobalBusValueMixes.Reset();
+	}
+
+	bool FAudioModulationSystem::IsBusMixGlobal(FBusMixId InBusMixId) const
+	{
+		// Right now, anyone calling this is assuming the ID of ActiveGlobalBuxValueMixes is the Control Bus ID, not the Control Bus Mix ID.
+		return ActiveGlobalBusValueMixes.Contains(InBusMixId);
 	}
 
 	USoundControlBusMix* FAudioModulationSystem::CreateBusMixFromValue(FName Name, const TArray<USoundControlBus*>& Buses, float Value, float AttackTime, float ReleaseTime)
@@ -655,7 +671,7 @@ namespace AudioModulation
 					<< ControlBusUpdate.DeviceId(static_cast<uint32>(AudioDeviceId))
 					<< ControlBusUpdate.ControlBusId(static_cast<uint32>(BusId))
 					<< ControlBusUpdate.Timestamp(FPlatformTime::Cycles64())
-					<< ControlBusUpdate.Name(*(ControlBusProxy.GetName().ToString()))
+					<< ControlBusUpdate.Name(*(ControlBusProxy.GetPath().ToString()))
 					<< ControlBusUpdate.ParamName(*(ControlBusProxy.GetParameterName().ToString()))
 					<< ControlBusUpdate.Value(ControlBusProxy.GetValue());
 
@@ -720,7 +736,7 @@ namespace AudioModulation
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 #if !UE_BUILD_SHIPPING
- 		Debugger->UpdateDebugData(InElapsed, RefProxies);
+ 		Debugger->UpdateDebugData(InElapsed, RefProxies, AudioDeviceId);
 #endif // !UE_BUILD_SHIPPING
 	}
 
@@ -836,7 +852,7 @@ namespace AudioModulation
 					<< BusMixRegisterBus.SourceId(ControlBusProxy.GetId())
 					<< BusMixRegisterBus.Timestamp(FPlatformTime::Cycles64())
 					<< BusMixRegisterBus.ModulatingSourceId(BusId)
-					<< BusMixRegisterBus.BusName(*(ControlBusProxy.GetName().ToString()));
+					<< BusMixRegisterBus.BusName(*(ControlBusProxy.GetPath().ToString()));
 
 				ControlBusProxy.OnTraceStarted(*this);
 			}
@@ -847,7 +863,7 @@ namespace AudioModulation
 					<< BusMixActivate.DeviceId(AudioDeviceId)
 					<< BusMixActivate.SourceId(BusMixId)
 					<< BusMixActivate.Timestamp(FPlatformTime::Cycles64())
-					<< BusMixActivate.Name(*(ModulatorBusMixProxy.GetName().ToString()));
+					<< BusMixActivate.Name(*(ModulatorBusMixProxy.GetPath().ToString()));
 			}
 		});
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED

@@ -59,6 +59,7 @@ public:
 		ContinuingProperties.PlayingAssetAccumulatedTime = PlayingAsset.AccumulatedTime;
 		ContinuingProperties.bIsPlayingAssetMirrored = PlayingAsset.bMirrored;
 		ContinuingProperties.PlayingAssetBlendParameters = PlayingAsset.BlendParameters;
+		// @todo: ContinuingProperties.PlayingAssetDatabase = ???;
 
 		FPoseSearchFutureProperties Future;
 		Future.Animation = FutureAsset.Asset;
@@ -71,42 +72,48 @@ public:
 			PoseHistory = &PoseHistoryProvider->GetPoseHistory();
 		}
 
-		// @todo: Add event support
-		const UObject* AnimContext = GraphContext.AnimInstanceProxy->GetAnimInstanceObject();
-		const UE::PoseSearch::FSearchResult SearchResult = UPoseSearchLibrary::MotionMatch(MakeArrayView(&AnimContext, 1),
-			MakeArrayView(&DefaultRole, 1), MakeArrayView(&PoseHistory, 1), AssetsToSearch, ContinuingProperties, Future, FPoseSearchEvent());
-
 		UE::Anim::IPoseSearchProvider::FSearchResult ProviderResult;
-		if (const UE::PoseSearch::FSearchIndexAsset* SearchIndexAsset = SearchResult.GetSearchIndexAsset())
+		if (!PoseHistory)
 		{
-			const UPoseSearchDatabase* Database = SearchResult.Database.Get();
-			if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAssetBase = Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(*SearchIndexAsset))
-			{
-				ProviderResult.SelectedAsset = DatabaseAnimationAssetBase->GetAnimationAsset();
-				ProviderResult.Dissimilarity = SearchResult.PoseCost;
-				ProviderResult.TimeOffsetSeconds = SearchResult.AssetTime;
-				ProviderResult.bIsFromContinuingPlaying = SearchResult.bIsContinuingPoseSearch;
-				ProviderResult.bMirrored = SearchIndexAsset->IsMirrored();
-				ProviderResult.BlendParameters = SearchIndexAsset->GetBlendParameters();
+			UE_LOG(LogPoseSearch, Error, TEXT("FPoseSearchModule::Search, missing IPoseHistory"));
+		}
+		else
+		{
+			// @todo: Add event support
+			const UObject* AnimContext = GraphContext.AnimInstanceProxy->GetAnimInstanceObject();
+			const UE::PoseSearch::FSearchResult SearchResult = UPoseSearchLibrary::MotionMatch(MakeArrayView(&AnimContext, 1),
+				MakeArrayView(&DefaultRole, 1), MakeArrayView(&PoseHistory, 1), AssetsToSearch, ContinuingProperties, Future, FPoseSearchEvent());
 
-				// figuring out the WantedPlayRate
-				ProviderResult.WantedPlayRate = 1.f;
-				if (Future.Animation && Future.IntervalTime > 0.f)
+			if (const FSearchIndexAsset* SearchIndexAsset = SearchResult.GetSearchIndexAsset())
+			{
+				const UPoseSearchDatabase* Database = SearchResult.Database.Get();
+				if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAssetBase = Database->GetDatabaseAnimationAsset(*SearchIndexAsset))
 				{
-					if (const UPoseSearchFeatureChannel_PermutationTime* PermutationTimeChannel = Database->Schema->FindFirstChannelOfType<UPoseSearchFeatureChannel_PermutationTime>())
+					ProviderResult.SelectedAsset = DatabaseAnimationAssetBase->GetAnimationAsset();
+					ProviderResult.Dissimilarity = SearchResult.PoseCost;
+					ProviderResult.TimeOffsetSeconds = SearchResult.GetAssetTime();
+					ProviderResult.bIsFromContinuingPlaying = SearchResult.bIsContinuingPoseSearch;
+					ProviderResult.bMirrored = SearchIndexAsset->IsMirrored();
+					ProviderResult.BlendParameters = SearchIndexAsset->GetBlendParameters();
+
+					// figuring out the WantedPlayRate
+					ProviderResult.WantedPlayRate = 1.f;
+					if (Future.Animation && Future.IntervalTime > 0.f)
 					{
-						const FSearchIndex& SearchIndex = Database->GetSearchIndex();
-						if (!SearchIndex.IsValuesEmpty())
+						if (const UPoseSearchFeatureChannel_PermutationTime* PermutationTimeChannel = Database->Schema->FindFirstChannelOfType<UPoseSearchFeatureChannel_PermutationTime>())
 						{
-							TConstArrayView<float> ResultData = Database->GetSearchIndex().GetPoseValues(SearchResult.PoseIdx);
-							const float ActualIntervalTime = PermutationTimeChannel->GetPermutationTime(ResultData);
-							ProviderResult.WantedPlayRate = ActualIntervalTime / Future.IntervalTime;
+							const FSearchIndex& SearchIndex = Database->GetSearchIndex();
+							if (!SearchIndex.IsValuesEmpty())
+							{
+								TConstArrayView<float> ResultData = Database->GetSearchIndex().GetPoseValues(SearchResult.PoseIdx);
+								const float ActualIntervalTime = PermutationTimeChannel->GetPermutationTime(ResultData);
+								ProviderResult.WantedPlayRate = ActualIntervalTime / Future.IntervalTime;
+							}
 						}
 					}
 				}
 			}
 		}
-
 		return ProviderResult;
 	}
 

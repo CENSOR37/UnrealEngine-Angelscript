@@ -5,6 +5,7 @@
 #include "PCGCommon.h"
 #include "PCGNode.h"
 #include "PCGSettings.h"
+#include "Data/PCGToolData.h"
 #include "Editor/PCGGraphCustomization.h"
 #include "Graph/PCGStackContext.h"
 #include "Helpers/PCGGraphParameterExtension.h"
@@ -116,10 +117,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = Graph)
 	const UPCGGraph* GetConstPCGGraph() const { return GetGraph(); }
 
-	UE_API virtual UPCGGraph* GetGraph() PURE_VIRTUAL(UPCGGraphInterface::GetGraph, return nullptr;)
-	UE_API virtual const UPCGGraph* GetGraph() const PURE_VIRTUAL(UPCGGraphInterface::GetGraph, return nullptr;)
+	virtual UPCGGraph* GetGraph() PURE_VIRTUAL(UPCGGraphInterface::GetGraph, return nullptr;)
+	virtual const UPCGGraph* GetGraph() const PURE_VIRTUAL(UPCGGraphInterface::GetGraph, return nullptr;)
 
-	UE_API virtual const FInstancedPropertyBag* GetUserParametersStruct() const PURE_VIRTUAL(UPCGGraphInterface::GetUserParametersStruct, return nullptr;)
+	virtual const FInstancedPropertyBag* GetUserParametersStruct() const PURE_VIRTUAL(UPCGGraphInterface::GetUserParametersStruct, return nullptr;)
 
 	// Mutable version - should not be used outside of testing. Use UpdateUserParametersStruct on PCGGraph,
 	// or the different get/set/update functions in PCGGraphInterface instead to have proper callbacks.
@@ -137,6 +138,13 @@ public:
 
 	virtual TOptional<FText> GetTitleOverride() const { return bOverrideTitle ? Title : TOptional<FText>(); }
 	virtual TOptional<FLinearColor> GetColorOverride() const { return bOverrideColor ? Color : TOptional<FLinearColor>(); }
+	virtual TOptional<FPCGGraphToolData> GetGraphToolData() const { return {}; }
+
+	UE_API static bool IsStandaloneGraphAsset(const FAssetData& InAssetData);
+
+	UFUNCTION()
+	UE_API bool IsStandaloneGraph() const;
+
 protected:
 	/** By default export to library is visible only for graph that are assets, but can be enabled/disabled if needed. */
 	UFUNCTION()
@@ -155,25 +163,29 @@ protected:
 public:
 
 #if WITH_EDITORONLY_DATA
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (EditCondition = "IsExportToLibraryEnabled", EditConditionHides))
-	bool bExposeToLibrary = false;
-
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (EditCondition = "AreOverridesEnabled", EditConditionHides))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (EditCondition = "IsExportToLibraryEnabled", EditConditionHides, PCGNoHash))
 	bool bOverrideTitle = false;
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (EditCondition = "IsTemplatePropertyEnabled", EditConditionHides))
-	bool bIsTemplate = false;
-
 	/** Override of the title for the subgraph node for this graph. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (EditCondition = "AreOverridesEnabled && bOverrideTitle", EditConditionHides))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (EditCondition = "IsExportToLibraryEnabled && bOverrideTitle", EditConditionHides, PCGNoHash))
 	FText Title;
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, meta = (EditCondition = "AreOverridesEnabled", EditConditionHides))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, meta = (EditCondition = "IsExportToLibraryEnabled", EditConditionHides, PCGNoHash))
 	bool bOverrideColor = false;
 
 	/** Override of the color for the subgraph node for this graph. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, meta = (EditCondition = "AreOverridesEnabled && bOverrideColor", EditConditionHides))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, meta = (EditCondition = "IsExportToLibraryEnabled && bOverrideColor", EditConditionHides, PCGNoHash))
 	FLinearColor Color = FLinearColor::White;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (EditCondition = "IsTemplatePropertyEnabled", EditConditionHides, PCGNoHash))
+	bool bIsTemplate = false;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (EditCondition = "IsExportToLibraryEnabled", EditConditionHides, PCGNoHash))
+	bool bExposeToLibrary = false;
+
+	/** When enabled and standalone, it adds the action in the asset explorer to trigger a generation. Invisible, to be set in the CDO of child class to disable. */
+	UPROPERTY(AssetRegistrySearchable, meta = (PCGNoHash))
+	bool bExposeGenerationInAssetExplorer = true;
 #endif
 
 	template <typename T>
@@ -241,10 +253,10 @@ public:
 	 */
 	UE_API bool UpdateSetGraphParameter(const FName PropertyName, TFunctionRef<bool(FPropertyBagSetRef& PropertyBagSetRef)> Callback);
 
-	UE_API virtual void OnGraphParametersChanged(EPCGGraphParameterEvent InChangeType, FName InChangedPropertyName) PURE_VIRTUAL(UPCGGraphInterface::OnGraphParametersChanged, )
+	virtual void OnGraphParametersChanged(EPCGGraphParameterEvent InChangeType, FName InChangedPropertyName) PURE_VIRTUAL(UPCGGraphInterface::OnGraphParametersChanged, )
 
 protected:
-	UE_API virtual FInstancedPropertyBag* GetMutableUserParametersStruct() PURE_VIRTUAL(UPCGGraphInterface::GetMutableUserParametersStruct, return nullptr;)
+	virtual FInstancedPropertyBag* GetMutableUserParametersStruct() PURE_VIRTUAL(UPCGGraphInterface::GetMutableUserParametersStruct, return nullptr;)
 
 	/** Detecting if we need to refresh the graph depending on the type of change in the Graph Parameter. */
 	UE_API EPCGChangeType GetChangeTypeForGraphParameterChange(EPCGGraphParameterEvent InChangeType, FName InChangedPropertyName);
@@ -280,6 +292,8 @@ public:
 	UE_API virtual void PreEditChange(FProperty* InProperty) override;
 	UE_API virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent);
 	UE_API virtual void PostEditUndo() override;
+	
+	virtual TOptional<FPCGGraphToolData> GetGraphToolData() const override { return ToolData; }
 #endif
 	/** ~End UObject interface */
 
@@ -293,6 +307,7 @@ public:
 	UE_API uint32 GetDefaultGridSize() const;
 	bool IsHierarchicalGenerationEnabled() const { return bUseHierarchicalGeneration; }
 	bool Use2DGrid() const { return bUse2DGrid; }
+	bool HasDefaultConstructedInputs() const { return bHasDefaultConstructedInputs; }
 
 	using FComputeGraphInstanceKey = TPair</*GridSize*/uint32, /*Compute graph index*/int32>;
 	using FComputeGraphInstancePool = TMap<FComputeGraphInstanceKey, TArray<TSharedPtr<FComputeGraphInstance>>>;
@@ -304,21 +319,29 @@ public:
 	UE_API void ReturnComputeGraphInstanceToPool(const FComputeGraphInstanceKey& InKey, TSharedPtr<FComputeGraphInstance> InInstance) const;
 
 #if WITH_EDITORONLY_DATA
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta=(PCGNoHash))
 	FText Category;
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta=(PCGNoHash))
 	FText Description;
 
 	/** Marks the graph to be not refreshed automatically when the landscape changes, even if it is used. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Advanced")
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Advanced", meta=(PCGNoHash, EditCondition="!IsStandaloneGraph()", EditConditionHides))
 	bool bIgnoreLandscapeTracking = false;
 
-	UPROPERTY(EditAnywhere, Category = Customization)
+	UPROPERTY(EditAnywhere, Category = Customization, meta=(PCGNoHash, EditCondition="ShowGraphCustomization()", EditConditionHides))
 	FPCGGraphEditorCustomization GraphCustomization;
+
+	/** Contains the data relevant for PCG Editor Mode usage. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta=(PCGNoHash))
+	FPCGGraphToolData ToolData;
+
+	/** When enabled, this graph can be executed outside of the world using an editor execution source. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (PCGNoHash, EditCondition = "CanToggleStandaloneGraph()", EditConditionHides))
+	bool bIsStandaloneGraph = false;
 #endif
 
-	UPROPERTY(EditAnywhere, Category = "Settings|Advanced")
+	UPROPERTY(EditAnywhere, Category = "Settings|Advanced", meta=(EditCondition="!IsStandaloneGraph()", EditConditionHides))
 	bool bLandscapeUsesMetadata = true;
 
 	/** Creates a node using the given settings interface. Does not manage ownership - done outside of this method. */
@@ -377,9 +400,11 @@ public:
 
 	/** Returns the node with the given settings in the graph, if any */
 	UE_API UPCGNode* FindNodeWithSettings(const UPCGSettingsInterface* InSettings, bool bRecursive = false) const;
+	
+	UE_API TArray<UPCGNode*> FindNodesWithSettings(const TSubclassOf<UPCGSettingsInterface> InSettingsClass, bool bRecursive = false) const;
 
 	/** Returns the first node that matches the given name in the graph, if any.*/
-	UE_API UPCGNode* FindNodeByTitleName(FName NodeTitle, bool bRecursive = false, TSubclassOf<const UPCGSettings> OptionalClass = nullptr) const;
+	UE_API UPCGNode* FindNodeByTitleName(FName NodeTitle, bool bRecursive = false, TSubclassOf<const UPCGSettings> OptionalClass = {}) const;
 
 	const TArray<UPCGNode*>& GetNodes() const { return Nodes; }
 	UE_API void AddNode(UPCGNode* InNode);
@@ -410,6 +435,9 @@ public:
 	UE_API double GetGridCleanupRadiusFromGrid(EPCGHiGenGrid Grid) const;
 
 #if WITH_EDITOR
+	/** Can be overriden by child class to disable debug globally on all settings. */
+	virtual bool ShouldDisplayDebuggingProperties() const { return true; };
+	
 	UE_API void DisableNotificationsForEditor();
 	UE_API void EnableNotificationsForEditor();
 	UE_API void ToggleUserPausedNotificationsForEditor();
@@ -425,15 +453,17 @@ public:
 	UE_API void SetExtraEditorNodes(const TArray<TObjectPtr<const UObject>>& InNodes);
 
 	const TArray<FPCGGraphCommentNodeData>& GetCommentNodes() const { return CommentNodes; }
-	UE_API void SetCommentNodes(TArray<FPCGGraphCommentNodeData> InNodes) { CommentNodes = std::move(InNodes); }
+	void SetCommentNodes(TArray<FPCGGraphCommentNodeData> InNodes) { CommentNodes = std::move(InNodes); }
 	UE_API void RemoveCommentNode(const FGuid& InNodeGUID);
+
+	UE_API void RemoveExtraEditorNode(const UObject* InNode);
 
 	bool IsInspecting() const { return bIsInspecting; }
 	void EnableInspection(const FPCGStack& InInspectedStack) { bIsInspecting = true; InspectedStack = InInspectedStack; }
 	void DisableInspection() { bIsInspecting = false; InspectedStack = FPCGStack(); }
 	bool DebugFlagAppliesToIndividualComponents() const { return bDebugFlagAppliesToIndividualComponents; }
-	UE_API void RemoveExtraEditorNode(const UObject* InNode);
-
+	const FPCGStack& GetInspectedStack() const { return InspectedStack; }
+	
 	/** Instruct the graph compiler to cache the relevant permutations of this graph. */
 	UE_API bool PrimeGraphCompilationCache();
 
@@ -441,6 +471,9 @@ public:
 	UE_API bool Recompile();
 
 	UE_API void OnPCGQualityLevelChanged();
+
+	/** Overridable function for child classes to have a graph-wide node title sanitization when the title of a node changes. Returns true if the title have changed. */
+	virtual bool SanitizeNodeTitle(FName& InOutTitle, const UPCGNode* InNode) const { return false; }
 #endif
 
 #if WITH_EDITOR
@@ -456,7 +489,22 @@ public:
 
 protected:
 #if WITH_EDITOR
+	UFUNCTION()
+	virtual bool CanToggleStandaloneGraph() const { return true; }
+
+	UFUNCTION()
+	virtual bool SupportHierarchicalGeneration() const { return !IsStandaloneGraph(); }
+
+	UFUNCTION()
+	virtual bool ShowGraphCustomization() const { return true; }
+
 	virtual bool IsTemplatePropertyEnabled() const override { return IsAsset(); }
+
+	/** Mark the input node hidden/not hidden. */
+	PCG_API void SetHiddenFlagInputNode(bool bHidden);
+	
+	/** Mark the output node hidden/not hidden. */
+	PCG_API void SetHiddenFlagOutputNode(bool bHidden);
 #endif
 
 	/** Internal function to react to add/remove nodes. bNotify can be set to false to not notify the world. */
@@ -480,23 +528,23 @@ protected:
 	/** Calculates all parent grid sizes that a given node depends on. Not thread safe, must be called within write lock. */
 	UE_API PCGHiGenGrid::FSizeArray CalculateNodeGridSizesRecursiveNoLock(const UPCGNode* InNode, uint32 InDefaultGridSize) const;
 
-	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = Graph, meta = (NoResetToDefault))
+	UPROPERTY(BlueprintReadOnly, Category = Graph, meta = (NoResetToDefault))
 	TArray<TObjectPtr<UPCGNode>> Nodes;
 
 	// Add input/output nodes
-	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = Graph, meta = (NoResetToDefault))
+	UPROPERTY(BlueprintReadOnly, Category = Graph, meta = (NoResetToDefault, PCGNoHash))
 	TObjectPtr<UPCGNode> InputNode;
 
-	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = Graph, meta = (NoResetToDefault))
+	UPROPERTY(BlueprintReadOnly, Category = Graph, meta = (NoResetToDefault, PCGNoHash))
 	TObjectPtr<UPCGNode> OutputNode;
 
 #if WITH_EDITORONLY_DATA
 	// Extra data to hold information that is useful only in editor
-	UPROPERTY()
+	UPROPERTY(meta=(PCGNoHash))
 	TArray<TObjectPtr<UObject>> ExtraEditorNodes;
 
 	// Extra data to hold information for comments
-	UPROPERTY()
+	UPROPERTY(meta=(PCGNoHash))
 	TArray<FPCGGraphCommentNodeData> CommentNodes;
 
 	// Editor graph created from PCG Editor but owned by this, reference is collected using AddReferencedObjects
@@ -517,18 +565,22 @@ protected:
 
 	UE_API virtual FInstancedPropertyBag* GetMutableUserParametersStruct() override;
 
-	UPROPERTY(EditAnywhere, Category = Settings)
+	UPROPERTY(EditAnywhere, Category = Settings, meta=(EditCondition="SupportHierarchicalGeneration", EditConditionHides))
 	bool bUseHierarchicalGeneration = false;
 
-	UPROPERTY(EditAnywhere, Category = Settings, meta = (DisplayName = "HiGen Default Grid Size", EditCondition = "bUseHierarchicalGeneration"))
+	UPROPERTY(EditAnywhere, Category = Settings, meta = (DisplayName = "HiGen Default Grid Size", EditCondition = "SupportHierarchicalGeneration && bUseHierarchicalGeneration", EditConditionHides))
 	EPCGHiGenGrid HiGenGridSize = EPCGHiGenGrid::Grid256;
 
 	/** Shifts the grid sizes upwards based on the value, which allows to use larger grids. A value of 1 will effectively use the graph's Grid-400 values x 2 for the actual Grid-800 sizes and so on. */
-	UPROPERTY(EditAnywhere, Category = Settings, meta = (ClampMax = "10", DisplayName = "HiGen Grid Size Exponential", EditCondition = "bUseHierarchicalGeneration"))
+	UPROPERTY(EditAnywhere, Category = Settings, meta = (ClampMax = "10", DisplayName = "HiGen Grid Size Exponent", EditCondition = "SupportHierarchicalGeneration && bUseHierarchicalGeneration", EditConditionHides))
 	uint32 HiGenExponential = 0;
 
-	UPROPERTY(EditAnywhere, Category = Settings, meta = (DisplayName = "2D Grid"))
+	UPROPERTY(EditAnywhere, Category = Settings, meta = (DisplayName = "2D Grid", EditCondition = "SupportHierarchicalGeneration && bUseHierarchicalGeneration", EditConditionHides))
 	bool bUse2DGrid = true;
+
+	/** Controls whether the default pins (In, ...) are provided data on top-level graphs automatically. Note this will eventually change to be turned off by default. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(EditCondition="!IsStandaloneGraph()", EditConditionHides))
+	bool bHasDefaultConstructedInputs = true;
 
 	/** Execution grid size for nodes. */
 	mutable TMap<const UPCGNode*, uint32> NodeToGridSize;
@@ -550,14 +602,14 @@ protected:
 	mutable FCriticalSection CachedGridInfoLock;
 
 	/** Sets whether this graph is marked as editor-only; note that the IsEditorOnly call depends on the local graph value and the value in all subgraphs, recursively. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Cooking)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Cooking, meta=(EditCondition="!IsStandaloneGraph()", EditConditionHides))
 	bool bIsEditorOnly = false;
 
 #if WITH_EDITORONLY_DATA
 	/** When true the Debug flag in the graph editor will display debug information contextually for the selected debug object. Otherwise
 	* debug information is displayed for all components using a graph (requires regenerate).
 	*/
-	UPROPERTY(EditAnywhere, Category = Debug)
+	UPROPERTY(EditAnywhere, Category = Debug, meta=(EditCondition="!IsStandaloneGraph()", EditConditionHides))
 	bool bDebugFlagAppliesToIndividualComponents = true;
 #endif // WITH_EDITORONLY_DATA
 
@@ -575,9 +627,9 @@ public:
 	// Original Graph needs to have the properties.
 	// Be careful if there is any overlap between existing parameters, that also exists in the original graph, they will be overridden by the original.
 	// Best used on a brand new PCG Graph.
-	UE_API void AddUserParameters(const TArray<FPropertyBagPropertyDesc>& InDescs, const UPCGGraph* InOptionalOriginalGraph = nullptr);
+	UE_API EPropertyBagAlterationResult AddUserParameters(const TArray<FPropertyBagPropertyDesc>& InDescs, const UPCGGraph* InOptionalOriginalGraph = nullptr);
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Runtime Generation")
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Runtime Generation", meta=(EditCondition = "!IsStandaloneGraph()", EditConditionHides))
 	FPCGRuntimeGenerationRadii GenerationRadii;
 
 	UE_API virtual void OnGraphParametersChanged(EPCGGraphParameterEvent InChangeType, FName InChangedPropertyName) override;
@@ -645,6 +697,8 @@ public:
 
 	UE_API void SetupCallbacks();
 	UE_API void TeardownCallbacks();
+
+	virtual TOptional<FPCGGraphToolData> GetGraphToolData() const override;
 #endif
 
 	UE_API virtual void OnGraphParametersChanged(EPCGGraphParameterEvent InChangeType, FName InChangedPropertyName) override;
@@ -680,6 +734,9 @@ public:
 	  * the value for this instance is different than the value from the parent.
 	  */
 	UE_API FString GetDefaultPropertyValueForEditor(const FProperty* InProperty, bool& bIsDifferent) const;
+
+	UFUNCTION()
+	bool ShowToolDataOverrides() const { return IsAsset(); }
 #endif // WITH_EDITOR
 
 	/** Because subgraph nodes hold graph instances, delegation of the selection can't be done elsewhere, so this function gets called when the dialog is opened and will forward to the graph customization if filtering is applied. */
@@ -713,19 +770,23 @@ private:
 	TWeakObjectPtr<UPCGGraphInterface> PreGraphCache = nullptr;
 
 public:
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (EditCondition = "AreOverridesEnabled", EditConditionHides, DisplayAfter = ColorOverride))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (EditCondition = "AreOverridesEnabled", EditConditionHides, DisplayAfter = ColorOverride, PCGNoHash))
 	bool bOverrideDescription = false;
 
 	/** Can override the description of this instance. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (EditCondition = "AreOverridesEnabled && bOverrideDescription", EditConditionHides, DisplayAfter = ColorOverride))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (EditCondition = "AreOverridesEnabled && bOverrideDescription", EditConditionHides, DisplayAfter = ColorOverride, PCGNoHash))
 	FText Description;
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (EditCondition = "AreOverridesEnabled", EditConditionHides, DisplayAfter = ColorOverride))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (EditCondition = "AreOverridesEnabled", EditConditionHides, DisplayAfter = ColorOverride, PCGNoHash))
 	bool bOverrideCategory = false;
 
 	/** Can override the category of this instance. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (EditCondition = "AreOverridesEnabled && bOverrideCategory", EditConditionHides, DisplayAfter = ColorOverride))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (EditCondition = "AreOverridesEnabled && bOverrideCategory", EditConditionHides, DisplayAfter = ColorOverride, PCGNoHash))
 	FText Category;
+
+	/** Override information for tool usage. */
+	UPROPERTY(EditAnywhere, Category = AssetInfo, AssetRegistrySearchable, meta = (PCGNoHash, EditCondition = "ShowToolDataOverrides()", EditConditionHides))
+	FPCGGraphInstanceToolDataOverrides ToolDataOverrides;
 #endif // WITH_EDITORONLY_DATA
 };
 

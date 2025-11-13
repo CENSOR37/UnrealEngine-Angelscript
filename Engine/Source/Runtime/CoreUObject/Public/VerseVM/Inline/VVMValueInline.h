@@ -15,14 +15,24 @@
 #include "VerseVM/VVMRestValue.h"
 #include "VerseVM/VVMUnreachable.h"
 #include "VerseVM/VVMValue.h"
+#include "VerseVM/VVMVerse.h"
 
 namespace Verse
 {
-FORCEINLINE VValue VRestValue::Get(FAllocationContext Context)
+V_FORCEINLINE VValue VRestValue::Get(FAllocationContext Context)
 {
 	if (UNLIKELY(Value.Get().IsRoot()))
 	{
 		return GetSlow(Context);
+	}
+	return Value.Get().Follow();
+}
+
+V_FORCEINLINE VValue VRestValue::GetTransactionally(FAllocationContext Context)
+{
+	if (UNLIKELY(Value.Get().IsRoot()))
+	{
+		return GetSlowTransactionally(Context);
 	}
 	return Value.Get().Follow();
 }
@@ -74,7 +84,7 @@ inline VValue VValue::FromBool(bool Bool)
 	return Bool ? VValue(GlobalTrue()) : VValue(GlobalFalse());
 }
 
-FORCEINLINE VValue VValue::Follow() const
+V_FORCEINLINE VValue VValue::Follow() const
 {
 	checkSlow(!IsRoot());
 	if (UNLIKELY(IsPlaceholder()))
@@ -195,7 +205,7 @@ inline VValue VValue::Melt(FAllocationContext Context, VValue Value)
 	return Value;
 }
 
-inline FOpResult VValue::Freeze(FAllocationContext Context, VValue Value)
+inline FOpResult VValue::Freeze(FAllocationContext Context, VValue Value, VTask* Task, FOp* AwaitPC)
 {
 	if (Value.IsPlaceholder())
 	{
@@ -203,7 +213,7 @@ inline FOpResult VValue::Freeze(FAllocationContext Context, VValue Value)
 	}
 	else if (Value.IsCell() && Value.AsCell().IsDeeplyMutable())
 	{
-		return Value.AsCell().Freeze(Context);
+		return Value.AsCell().Freeze(Context, Task, AwaitPC);
 	}
 	V_RETURN(Value);
 }

@@ -46,13 +46,13 @@ namespace UE::StructuredArchive::Private
 	// Represents a position of a slot within the hierarchy.
 	class FSlotPosition
 	{
-		friend class FStructuredArchive;
+		friend FStructuredArchive;
 
 	public:
 		int32 Depth;
 		FElementId ElementId;
 
-		FORCEINLINE explicit FSlotPosition(int32 InDepth, FElementId InElementId)
+		inline explicit FSlotPosition(int32 InDepth, FElementId InElementId)
 			: Depth(InDepth)
 			, ElementId(InElementId)
 		{
@@ -65,7 +65,7 @@ namespace UE::StructuredArchive::Private
 		: protected FSlotPosition
 #endif
 	{
-		friend class FStructuredArchive;
+		friend FStructuredArchive;
 
 	protected:
 		// Token which needs to be passed to the constructor, so only friends are able to do so, but
@@ -74,13 +74,13 @@ namespace UE::StructuredArchive::Private
 
 	public:
 #if WITH_TEXT_ARCHIVE_SUPPORT
-		FORCEINLINE explicit FSlotBase(EPrivateToken, FStructuredArchive& InStructuredArchive, int32 InDepth, FElementId InElementId)
+		inline explicit FSlotBase(EPrivateToken, FStructuredArchive& InStructuredArchive, int32 InDepth, FElementId InElementId)
 			: FSlotPosition(InDepth, InElementId)
 			, StructuredArchive(InStructuredArchive)
 		{
 		}
 #else
-		FORCEINLINE explicit FSlotBase(EPrivateToken, FStructuredArchive& InStructuredArchive)
+		UE_FORCEINLINE_HINT explicit FSlotBase(EPrivateToken, FStructuredArchive& InStructuredArchive)
 			: StructuredArchive(InStructuredArchive)
 		{
 		}

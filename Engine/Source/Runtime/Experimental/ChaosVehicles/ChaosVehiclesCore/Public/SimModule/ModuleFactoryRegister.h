@@ -3,7 +3,6 @@
 #pragma once
 
 #include "CoreTypes.h"
-#include "SimulationModuleBase.h"
 #include "Templates/SharedPointer.h"
 #include "Hash/CityHash.h"
 
@@ -18,11 +17,7 @@ namespace Chaos
 	class FModuleFactoryRegister
 	{
 	public:
-		static FModuleFactoryRegister& Get()
-		{
-			static FModuleFactoryRegister Instance;
-			return Instance;
-		}
+		UE_API static FModuleFactoryRegister& Get();
 		
 		UE_API void RegisterFactory(const FName TypeName, TWeakPtr<IFactoryModule> InFactory);
 		UE_API void RegisterFactory(const uint32 TypeNameHash, TWeakPtr<IFactoryModule> InFactory);

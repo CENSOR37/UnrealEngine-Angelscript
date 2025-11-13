@@ -2,6 +2,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 
 namespace UnrealBuildTool.Rules
 {
@@ -40,16 +41,19 @@ namespace UnrealBuildTool.Rules
 					"OpenSubdiv",
 					"RenderCore",
 					"RHI", // So that we can use GMaxRHIFeatureLevel when force-loading textures before baking materials
+					"SkeletalMeshDescription",
 					"Slate",
 					"SlateCore",
 					"StaticMeshDescription",
-					"SkeletalMeshDescription"
 				}
 			);
 
+			bool bEnableUsdMaterialX = false;
+
 			if (Target.bBuildEditor)
 			{
-				PrivateDependencyModuleNames.AddRange(
+                bEnableExceptions = true;
+                PrivateDependencyModuleNames.AddRange(
 					new string[]
 					{
 						"DesktopPlatform", // For OpenFileDialog/SaveFileDialog
@@ -59,22 +63,31 @@ namespace UnrealBuildTool.Rules
 						"MeshUtilities",
 						"MessageLog",
 						"PropertyEditor",
+						"TextureUtilitiesCommon",
 						"UnrealEd",
 					}
 				);
+
+				if (Target.IsInPlatformGroup(UnrealPlatformGroup.Windows) ||
+					Target.IsInPlatformGroup(UnrealPlatformGroup.Unix) ||
+					Target.Platform == UnrealTargetPlatform.Mac)
+				{
+					// Public because MaterialX headers are #include'd in
+					// public USDUtilities headers.
+					PublicDependencyModuleNames.AddRange(
+						new string[]
+						{
+							"MaterialX"
+						}
+					);
+
+					bEnableUsdMaterialX = true;
+				}
 			}
 
-			PrivateDefinitions.Add("SUPPRESS_PER_MODULE_INLINE_FILE"); // This module does not use core's standard operator new/delete overloads
+			PublicDefinitions.Add("ENABLE_USD_MATERIALX=" + (bEnableUsdMaterialX ? "1" : "0"));
 
-			if (Target.Platform == UnrealTargetPlatform.Win64)
-			{
-				PublicDependencyModuleNames.AddRange(
-					new string[]
-					{
-						"MaterialX"
-					}
-				);
-			}
+			UnrealUSDWrapper.CheckAndSetupUsdSdk(Target, this);
 		}
 	}
 }

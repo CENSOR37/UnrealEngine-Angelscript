@@ -8,6 +8,8 @@
 
 const FVector2D FDockingConstants::MaxMinorTabSize(160.f, 25.0f);
 const FVector2D FDockingConstants::MaxMajorTabSize(210.f, 50.f);
+const float FDockingConstants::MaxTabSizeNoNameWidth(53.f);
+const float FDockingConstants::MaxTabSizeNoNameCantCloseWidth(32.f);
 
 const FVector2D FDockingConstants::GetMaxTabSizeFor( ETabRole TabRole )
 {
@@ -61,6 +63,13 @@ void SDockingTabWell::AddTab( const TSharedRef<SDockTab>& InTab, int32 AtIndex, 
 	else
 	{
 		AtIndex = FMath::Clamp( AtIndex, 0, Tabs.Num() );
+
+		if (AtIndex <= ForegroundTabIndex)
+		{
+			// Update the currently active index (Otherwise we don't broadcast the right info)
+			++ForegroundTabIndex;
+		}
+
 		this->Tabs.Insert( InTab, AtIndex );
 
 		if (!bKeepInactive)
@@ -93,16 +102,48 @@ void SDockingTabWell::OnArrangeChildren( const FGeometry& AllottedGeometry, FArr
 
 	// Tabs have a uniform size.
 	const FVector2D ChildSize = ComputeChildSize(AllottedGeometry);
+	const FVector2D ChildSizeNoName = FVector2D(FDockingConstants::MaxTabSizeNoNameWidth, ChildSize.Y);
+	const FVector2D ChildSizeNoNameCantClose = FVector2D(FDockingConstants::MaxTabSizeNoNameCantCloseWidth, ChildSize.Y);
 
+	// Get the correct child size to use for the current tab
+	const auto GetChildSizeToUse = [ChildSize, ChildSizeNoName, ChildSizeNoNameCantClose] (const TSharedPtr<SDockTab>& InCurTab)
+		{
+			if (!InCurTab.IsValid())
+			{
+				return ChildSize;
+			}
 
-	const float DraggedChildCenter = ChildBeingDraggedOffset + ChildSize.X / 2;
+			if (InCurTab->IsTabNameHidden())
+			{
+				if (InCurTab->CanCloseTab())
+				{
+					return ChildSizeNoName;
+				}
+				return ChildSizeNoNameCantClose;
+			}
+			return ChildSize;
+		};
+
+	int32 ExpectedTabDropIndex = INDEX_NONE;
+	if (TabBeingDragged.IsValid())
+	{
+		// Get the expected DropIndex of the tab being dragged
+		ExpectedTabDropIndex = ComputeChildDropIndex(AllottedGeometry, TabBeingDragged.ToSharedRef());
+	}
 
 	// Arrange all the tabs left to right.
 	float XOffset = 0;
+
+	int32 TabDropIndexVisualGap = INDEX_NONE;
+
 	for( int32 TabIndex=0; TabIndex < NumChildren; ++TabIndex )
 	{
 		const TSharedRef<SDockTab> CurTab = Tabs[TabIndex];
-		const float ChildWidthWithOverlap = ChildSize.X - CurTab->GetOverlapWidth();
+		FVector2D ChildSizeToUse = GetChildSizeToUse(CurTab);
+
+		const float DraggedChildCenter = ChildBeingDraggedOffset + ChildSizeToUse.X / 2;
+
+		const float ChildWidthWithOverlap = ChildSizeToUse.X - CurTab->GetOverlapWidth();
 
 		// This tab being dragged is arranged later.  It should not be arranged twice
 		if (CurTab == TabBeingDragged)
@@ -111,13 +152,20 @@ void SDockingTabWell::OnArrangeChildren( const FGeometry& AllottedGeometry, FArr
 		}
 
 		// Is this spot reserved from the tab that is being dragged?
-		if ( TabBeingDragged.IsValid() && XOffset <= DraggedChildCenter && DraggedChildCenter < (XOffset + ChildWidthWithOverlap) )
+		if (TabBeingDragged.IsValid() && XOffset <= DraggedChildCenter && DraggedChildCenter < (XOffset + ChildWidthWithOverlap))
 		{
-			// if so, leave some room to signify that this is where the dragged tab would end up
+			// If the expected tab index is greater than the current tab index it means that we are not allowed to place it in this current TabIndex, so visually don't add the gap, but force it at the same Expected Index
+			// Otherwise add it at the same TabIndex
+			TabDropIndexVisualGap = ExpectedTabDropIndex > TabIndex ? ExpectedTabDropIndex : TabIndex;
+		}
+
+		// If the gap is expected at this TabIndex add the offset here
+		if (TabDropIndexVisualGap == TabIndex)
+		{
 			XOffset += ChildWidthWithOverlap;
 		}
 
-		ArrangedChildren.AddWidget( AllottedGeometry.MakeChild(CurTab, FVector2D(XOffset, 0), ChildSize) );
+		ArrangedChildren.AddWidget( AllottedGeometry.MakeChild(CurTab, FVector2D(XOffset, 0), ChildSizeToUse) );
 
 		XOffset += ChildWidthWithOverlap;
 	}
@@ -125,7 +173,8 @@ void SDockingTabWell::OnArrangeChildren( const FGeometry& AllottedGeometry, FArr
 	// Arrange the tab currently being dragged by the user, if any
 	if ( TabBeingDragged.IsValid() )
 	{
-		ArrangedChildren.AddWidget( AllottedGeometry.MakeChild( TabBeingDragged.ToSharedRef(), FVector2D(ChildBeingDraggedOffset,0), ChildSize) );
+		const FVector2D ChildSizeToUse = GetChildSizeToUse(TabBeingDragged);
+		ArrangedChildren.AddWidget( AllottedGeometry.MakeChild( TabBeingDragged.ToSharedRef(), FVector2D(ChildBeingDraggedOffset,0), ChildSizeToUse) );
 	}
 }
 	
@@ -287,16 +336,67 @@ FVector2D SDockingTabWell::ComputeChildSize( const FGeometry& AllottedGeometry )
 float SDockingTabWell::ComputeDraggedTabOffset( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent, const FVector2D& InTabGrabOffsetFraction ) const
 {
 	const FVector2D ComputedChildSize = ComputeChildSize(MyGeometry);
-	return MyGeometry.AbsoluteToLocal( MouseEvent.GetScreenSpacePosition() ).X - InTabGrabOffsetFraction .X * ComputedChildSize.X;
+	const FVector2D ChildSizeNoName = FVector2D(FDockingConstants::MaxTabSizeNoNameWidth, ComputedChildSize.Y);
+	const FVector2D ChildSizeNoNameCantClose = FVector2D(FDockingConstants::MaxTabSizeNoNameCantCloseWidth, ComputedChildSize.Y);
+
+	FVector2D ChildSizeToUse = ComputedChildSize;
+	if (TabBeingDraggedPtr.IsValid() && TabBeingDraggedPtr->IsTabNameHidden())
+	{
+		ChildSizeToUse = TabBeingDraggedPtr->CanCloseTab() ? ChildSizeNoName : ChildSizeNoNameCantClose;
+	}
+
+	return MyGeometry.AbsoluteToLocal( MouseEvent.GetScreenSpacePosition() ).X - InTabGrabOffsetFraction .X * ChildSizeToUse.X;
 }
 
 
-int32 SDockingTabWell::ComputeChildDropIndex(const FGeometry& MyGeometry, const TSharedRef<SDockTab>& TabBeingDragged)
+int32 SDockingTabWell::ComputeChildDropIndex(const FGeometry& MyGeometry, const TSharedRef<SDockTab>& TabBeingDragged) const
 {
 	const float ChildWidth = ComputeChildSize(MyGeometry).X;
 	const float ChildWidthWithOverlap = ChildWidth - TabBeingDragged->GetOverlapWidth();
-	const float DraggedChildCenter = ChildBeingDraggedOffset + ChildWidth / 2;
-	const int32 DropLocationIndex = FMath::Clamp(static_cast<int32>(DraggedChildCenter / ChildWidthWithOverlap), 0, Tabs.Num());
+	float DraggedChildCenter = ChildBeingDraggedOffset + ChildWidth / 2;
+
+	// Consider difference in TabSize to adjust the dropped index to the correct one
+	float XOffset = 0.f;
+	for ( int32 TabIndex=0; TabIndex < Tabs.Num(); ++TabIndex )
+	{
+		if (XOffset >= ChildBeingDraggedOffset)
+		{
+			break;
+		}
+
+		XOffset += ChildWidth;
+		const TSharedRef<SDockTab>& SomeTab = Tabs[TabIndex];
+		if (SomeTab->IsTabNameHidden())
+		{
+			if (!SomeTab->CanCloseTab())
+			{
+				DraggedChildCenter += ChildWidth - FDockingConstants::MaxTabSizeNoNameCantCloseWidth;
+			}
+			else
+			{
+				DraggedChildCenter += ChildWidth - FDockingConstants::MaxTabSizeNoNameWidth;
+			}
+		}
+	}
+
+	// If this is the LevelEditor Area other Tabs are not allowed to be placed in the first and/or second position as those position are fixed for the HomeScreen (if enabled) and the LevelEditor
+	TArray<TSharedRef<SDockTab>> TabsArray = Tabs.AsArrayCopy();
+	TSharedRef<SDockTab>* LevelEditorTab = TabsArray.FindByPredicate([](TSharedRef<SDockTab> InDockTab)
+		{
+			return InDockTab->GetLayoutIdentifier().TabType == FName(TEXT("LevelEditor"));
+		});
+
+	// if we found the LevelEditor tab than this is the LevelEditor PrimaryArea
+	const bool bIsLevelEditorPrimaryArea = LevelEditorTab != nullptr;
+	const bool bIsHomeScreenEnabled = UE::Editor::HomeScreen::IsHomeScreenEnabled();
+
+	int32 MinClamp = 0;
+	if (bIsLevelEditorPrimaryArea)
+	{
+		MinClamp = bIsHomeScreenEnabled ? /** First 2 are locked from the HomeScreen and the LevelEditor */ 2 : /** First is locked from the LevelEditor */ 1;
+	}
+
+	const int32 DropLocationIndex = FMath::Clamp(static_cast<int32>(DraggedChildCenter / ChildWidthWithOverlap), MinClamp, Tabs.Num());
 	return DropLocationIndex;
 }
 
@@ -330,13 +430,19 @@ FReply SDockingTabWell::StartDraggingTab( TSharedRef<SDockTab> TabToStartDraggin
 		// On Mac we need to activate the app as we may be dragging a window that is set to be invisible if the app is inactive
 		FPlatformApplicationMisc::ActivateApplication();
 #endif
+		TSharedPtr<SDockingArea> DockArea = GetDockArea();
+
+		if (TabToStartDragging->GetTabRole() == ETabRole::MajorTab)
+		{
+			DockArea->DetachPanelDrawerArea();
+		}
 
 		// Start dragging.
 		TSharedRef<FDockingDragOperation> DragDropOperation =
 			FDockingDragOperation::New(
 				TabToStartDragging,
 				InTabGrabOffsetFraction,
-				GetDockArea().ToSharedRef(),
+				DockArea.ToSharedRef(),
 				ParentTabStackPtr.Pin()->GetTabStackGeometry().GetLocalSize()
 			);
 
@@ -387,6 +493,19 @@ void SDockingTabWell::OnDragLeave( const FDragDropEvent& DragDropEvent )
 			// Update the DragAndDrop operation based on this change.
 			const int32 LastForegroundTabIndex = Tabs.Find(TabBeingDragged.ToSharedRef());
 
+			if ( Tabs.Num() > 1 )
+			{
+				// Also stop showing its content; switch to the next tab that was active.
+				if (LastForegroundTabIndex + 1 < Tabs.Num())
+				{
+					BringTabToFront(LastForegroundTabIndex + 1);
+				}
+				else
+				{
+					BringTabToFront(FMath::Max(LastForegroundTabIndex - 1, 0));
+				}
+			}
+
 			// Remove the tab from the well when it is dragged out
 			Tabs.Remove(TabBeingDraggedPtr.ToSharedRef());
 
@@ -398,15 +517,10 @@ void SDockingTabWell::OnDragLeave( const FDragDropEvent& DragDropEvent )
 			this->TabBeingDraggedPtr.Reset();
 
 			// We may have removed the last tab that this DockNode had.
-			if ( Tabs.Num() == 0 )
+			if (Tabs.Num() == 0)
 			{
 				// Let the DockNode know that it is no longer needed.
 				ParentTabStack->OnLastTabRemoved();
-			}
-			else
-			{
-				// Also stop showing its content; switch to the last tab that was active.
-				BringTabToFront(FMath::Max(LastForegroundTabIndex - 1, 0));
 			}
 
 			GetDockArea()->CleanUp( SDockingNode::TabRemoval_DraggedOut );
@@ -480,8 +594,25 @@ FReply SDockingTabWell::OnDrop( const FGeometry& MyGeometry, const FDragDropEven
 
 EWindowZone::Type SDockingTabWell::GetWindowZoneOverride() const
 {
-	// Pretend we are a title bar so the user can grab the area to move the window around
-	return EWindowZone::TitleBar;
+	// If this is the tab well for the top-level tab stack of a window, then this window zone should be treated like a title bar instead of client area.
+
+	// Get the tab stack that owns this tab well
+	if (const TSharedPtr<SDockingTabStack> ParentTabStack = ParentTabStackPtr.Pin())
+	{
+		// Get the docking area for that tab stack
+		const TSharedPtr<SDockingArea> ParentDockingArea = ParentTabStack->GetDockArea();
+
+		// If the docking area is managing a window, then it's at the top level of the window (either the main window or a floating window)
+		// Docking areas that are themselves docked within another docking area won't have a parent window
+		if (ParentDockingArea && ParentDockingArea->GetParentWindow())
+		{
+			// Declare the tab well to be a title bar, allowing the user to drag the tab well to move the window
+			return EWindowZone::TitleBar;
+		}
+	}
+
+	// Otherwise, declare this to be simple client area
+	return EWindowZone::ClientArea;
 }
 
 FReply SDockingTabWell::OnMouseButtonUp( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent )
@@ -528,7 +659,9 @@ void SDockingTabWell::BringTabToFront( int32 TabIndexToActivate )
 	
 	if ( bActiveIndexChanging )
 	{
-		const int32 LastForegroundTabIndex = FMath::Min(ForegroundTabIndex, Tabs.Num()-1);
+		const int32 LastForegroundTabIndex = ForegroundTabIndex >= Tabs.Num() 
+			? INDEX_NONE
+			: ForegroundTabIndex;
 
 		// For positive indexes, don't go out of bounds on the array.
 		ForegroundTabIndex = FMath::Min(TabIndexToActivate, Tabs.Num()-1);
@@ -543,10 +676,20 @@ void SDockingTabWell::BringTabToFront( int32 TabIndexToActivate )
 			const TSharedPtr<SDockTab> NewForegroundTab = (ForegroundTabIndex == INDEX_NONE)
 				? TSharedPtr<SDockTab>()
 				: Tabs[ForegroundTabIndex];
-			
-			MyDockArea->GetTabManager()->GetPrivateApi().OnTabForegrounded(NewForegroundTab, PreviousForegroundTab);
 
-			FGlobalTabmanager::Get()->GetPrivateApi().OnTabForegrounded(NewForegroundTab, PreviousForegroundTab);
+			// Avoid useless broadcast
+			if (PreviousForegroundTab != NewForegroundTab)
+			{
+				TSharedRef<FGlobalTabmanager> GlobalTabManager = FGlobalTabmanager::Get();
+				TSharedPtr<FTabManager> LocalTabManager = MyDockArea->GetTabManager();
+
+				if (GlobalTabManager != LocalTabManager)
+				{
+					LocalTabManager->GetPrivateApi().OnTabForegrounded(NewForegroundTab, PreviousForegroundTab);
+				}
+
+				GlobalTabManager->GetPrivateApi().OnTabForegrounded(NewForegroundTab, PreviousForegroundTab);
+			}
 		}
 	}
 
@@ -614,22 +757,37 @@ void SDockingTabWell::RemoveAndDestroyTab(const TSharedRef<SDockTab>& TabToRemov
 
 		// Remove the old tab from the list of tabs and activate the new tab.
 		{
-			int32 OldTabIndex = ForegroundTabIndex;
-
+			int32 OldTabIndex = FMath::Max(ForegroundTabIndex, 0);
+	
+			// Not sure why but we always bring the tab that is about be remove to the foreground before removing it
 			BringTabToFront(TabIndex);
-			Tabs.RemoveAt(TabIndex);
-			// We no longer have a tab in the foreground.
-			// This is important because BringTabToFront triggers notifications based on the difference in active tab indexes.
-			ForegroundTabIndex = INDEX_NONE;
+			
+			// The tab that will be removed is the same that was selected before
+			if (TabIndex == OldTabIndex)
+			{
+				if (OldTabIndex == Tabs.Num() - 1)
+				{
+					// Select the previous tab
+					OldTabIndex = FMath::Max(OldTabIndex - 1, 0);
 
-			// Now bring the last tab that we were on to the foreground
-			if (OldTabIndex == INDEX_NONE || TabIndex <= OldTabIndex)
-			{
-				BringTabToFront(FMath::Max(OldTabIndex - 1, 0));
+				}
+				else
+				{
+					// Select the next tab
+					++OldTabIndex;
+				}
 			}
-			else
+
+			// Allow the transfer from old to new foreground tab
+			BringTabToFront(OldTabIndex);
+			
+			// Actually remove the tab
+			Tabs.RemoveAt(TabIndex);
+
+			// Update the selected tab index if needed
+			if (TabIndex <= ForegroundTabIndex)
 			{
-				BringTabToFront(OldTabIndex);
+				--ForegroundTabIndex;
 			}
 
 			if (RemovalMethod == SDockingNode::ELayoutModification::TabRemoval_Sidebar && ForegroundTabIndex == INDEX_NONE)

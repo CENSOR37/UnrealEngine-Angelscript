@@ -28,6 +28,7 @@
 #include "Animation/ActiveMontageInstanceScope.h"
 #include "Animation/AnimNode_SaveCachedPose.h"
 #include "Animation/AnimSubsystem_SharedLinkedAnimLayers.h"
+#include "ObjectTrace.h"
 #if WITH_EDITOR
 #include "Engine/Blueprint.h"
 #include "BlueprintEditorSettings.h"
@@ -323,6 +324,7 @@ void UAnimInstance::InitializeAnimation(bool bInDeferRootNodeInitialization)
 
 	InitializeGroupedLayers(bInDeferRootNodeInitialization);
 
+	NativeLinkedAnimationLayersInitialized();
 	BlueprintLinkedAnimationLayersInitialized();
 }
 
@@ -930,6 +932,10 @@ void UAnimInstance::PostEvaluateAnimation()
 }
 
 void UAnimInstance::NativeInitializeAnimation()
+{
+}
+
+void UAnimInstance::NativeLinkedAnimationLayersInitialized()
 {
 }
 

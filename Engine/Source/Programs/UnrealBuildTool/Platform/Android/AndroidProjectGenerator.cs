@@ -4,7 +4,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using EpicGames.Core;
 using Microsoft.Extensions.Logging;
 using UnrealBuildBase;
@@ -20,18 +22,22 @@ namespace UnrealBuildTool
 		/// Whether Android Game Development Extension is installed in the system. See https://developer.android.com/games/agde for more details.
 		/// May be disabled by using -noagde on commandline
 		/// </summary>
-		private bool AGDEInstalled = false;
+		private bool AGDEInstalled { get => AGDEInstalledTask.Result; }
+
+		private Task<bool> AGDEInstalledTask;
 
 		public AndroidProjectGenerator(CommandLineArguments Arguments, ILogger Logger)
 			: base(Arguments, Logger)
 		{
-			AGDEInstalled = false;
-			if (OperatingSystem.IsWindows() && !Arguments.HasOption("-noagde"))
+			AGDEInstalledTask = Task.Run(() =>
 			{
-				AGDEInstalled = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Google\AndroidGameDevelopmentExtension")?.ValueCount > 0;
-
-				if (!AGDEInstalled)
+				if (OperatingSystem.IsWindows() && !Arguments.HasOption("-noagde"))
 				{
+					if (Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Google\AndroidGameDevelopmentExtension")?.ValueCount > 0)
+					{
+						return true;
+					}
+
 					try
 					{
 						string? programFiles86 = Environment.GetEnvironmentVariable("ProgramFiles(x86)");
@@ -51,7 +57,7 @@ namespace UnrealBuildTool
 									};
 									p.StartInfo = info;
 									p.Start();
-									AGDEInstalled = p.StandardOutput.ReadToEnd().Contains("Google.VisualStudio.Android.dll");
+									return p.StandardOutput.ReadToEnd().Contains("Google.VisualStudio.Android.dll");
 								}
 							}
 						}
@@ -61,7 +67,8 @@ namespace UnrealBuildTool
 						Logger.LogInformation("Failed to identify AGDE installation status: {Message}", ex.Message);
 					}
 				}
-			}
+				return false;
+			});
 		}
 
 		/// <summary>
@@ -174,8 +181,7 @@ namespace UnrealBuildTool
 		{
 			if (AGDEInstalled)
 			{
-				// do not need to check InPlatform since it will always be UnrealTargetPlatform.Android
-				return $" -ForceAPKGeneration" + base.GetExtraBuildArguments(InVSSettings);
+				return $" -ForceAPKGeneration -FastIterate" + base.GetExtraBuildArguments(InVSSettings);
 			}
 			else
 			{
@@ -183,7 +189,7 @@ namespace UnrealBuildTool
 			}
 		}
 
-		public override string GetVisualStudioUserFileStrings(VisualStudioUserFileSettings VCUserFileSettings, VSSettings InVSSettings, string InConditionString, TargetRules InTargetRules, FileReference TargetRulesPath, FileReference ProjectFilePath, FileReference? NMakeOutputPath, string ProjectName, string? ForeignUProjectPath)
+		public override string GetVisualStudioUserFileStrings(VisualStudioUserFileSettings VCUserFileSettings, VSSettings InVSSettings, string InConditionString, TargetRules InTargetRules, FileReference TargetRulesPath, FileReference ProjectFilePath, FileReference? NMakeOutputPath, string ProjectName, string UProjectPath, string? ForeignUProjectPath)
 		{
 			if (AGDEInstalled
 				&& (InVSSettings.Platform == UnrealTargetPlatform.Android)
@@ -192,8 +198,12 @@ namespace UnrealBuildTool
 				StringBuilder Out = new StringBuilder();
 				Out.AppendLine("  <PropertyGroup " + InConditionString + ">");
 
-				string LldbFormatterImport = $"command script import \"" + Path.Combine(Unreal.EngineDirectory.FullName, "Extras", "LLDBDataFormatters", "UEDataFormatters_2ByteChars.py") + "\"";
-				Out.AppendLine($"    <AndroidLldbStartupCommands>{LldbFormatterImport};$(AndroidLldbStartupCommands)</AndroidLldbStartupCommands>");
+				Dictionary<DirectoryReference, DirectoryReference> SourceFileMap = ProjectFileGenerator.GenerateSourceMap(InTargetRules, InTargetRules.ProjectFile);
+				Out.Append("    <AndroidLldbStartupCommands>");
+				Out.Append($"command script import \"{Path.Combine(Unreal.EngineDirectory.FullName, "Extras", "LLDBDataFormatters", "UEDataFormatters_2ByteChars.py")}\";");
+				Out.AppendJoin(';', SourceFileMap.Select(from_to => $"setting append target.source-map {from_to.Key} {from_to.Value}"));
+				Out.Append(SourceFileMap.Any() ? ";" : "");
+				Out.AppendLine($"$(AndroidLldbStartupCommands)</AndroidLldbStartupCommands>");
 				VCUserFileSettings.PatchProperty("AndroidLldbStartupCommands");
 
 				if (NMakeOutputPath != null)
@@ -201,20 +211,31 @@ namespace UnrealBuildTool
 					// It's critical to have AndroidDebugTarget here and for it to be before properties that use it (e.g. AndroidPostApkInstallCommands), otherwise MSBuild will evaluate it to empty string.
 					Out.AppendLine("    <AndroidDebugTarget></AndroidDebugTarget>");
 
-					// At this stage we don't know if bDontBundleLibrariesInAPK is enabled or not, so make a fail-safe check.
-					string shortAbi = GetShortAbi(InVSSettings);
-					string PushSOScript = Path.Combine(
-						Path.GetDirectoryName(NMakeOutputPath.FullName)!,
-						"Push_" + Path.GetFileNameWithoutExtension(NMakeOutputPath.FullName) + $"-{shortAbi}_so.bat");
+					string UatPath = Path.Combine(Unreal.RootDirectory.FullName, "RunUAT.bat");
+					string ShortAbi = GetShortAbi(InVSSettings);
 
 					// AGDE specifies current debug target in AndroidDebugTarget property in a form of "model:serial:arch".
 					// AndroidDebugTarget is a special property and needs to be evaluated in-line. And the push script needs the device serial as first argument to push to the correct device. 
 					// MSBuild Property Functions allow to invoke limited C# expression from with-in MSBuild, see https://learn.microsoft.com/en-us/visualstudio/msbuild/property-functions?view=vs-2022
 					// They lack conditional statements, so this expression makes a branch-less variant by always appending "::" to AndroidDebugTarget,
 					// so regardless of what value it has, Split(':')[1] will never throw an exception.
-					string GetTargetDeviceSerial = "$([System.String]::Concat($(AndroidDebugTarget), \"::\").Split(':')[1])";
-					Out.AppendLine(
-						$"    <AndroidPostApkInstallCommands>IF EXIST {PushSOScript} {PushSOScript} {GetTargetDeviceSerial};$(AndroidPostApkInstallCommands)</AndroidPostApkInstallCommands>");
+					if (UProjectPath.Length > 0)
+					{
+						string ClientParam = InTargetRules.Type == TargetRules.TargetType.Client ? "-client" : "";
+						string GetTargetDeviceSerial = "$([System.String]::Concat($(AndroidDebugTarget), \"::\").Split(':')[1])";
+						Out.AppendLine(
+							$"    <AndroidPostApkInstallCommands>CALL \"{UatPath}\" BuildCookRun -project=\"{UProjectPath.Replace("\"", "")}\" -FastIterate -FromMsBuild {ClientParam} -skipbuild -skipcook -skipstage -deploy -config={InVSSettings.Configuration} -platform={InVSSettings.Platform} -clientarchitecture={ShortAbi} -device=\"{GetTargetDeviceSerial}\";$(AndroidPostApkInstallCommands)</AndroidPostApkInstallCommands>");
+					}
+					else
+					{
+						// UAT deploy can only be called with a project file. Fallback to Push_..._so.bat script
+						string PushSOScript = Path.Combine(
+							Path.GetDirectoryName(NMakeOutputPath.FullName)!,
+							"Push_" + Path.GetFileNameWithoutExtension(NMakeOutputPath.FullName) + $"-{ShortAbi}_so.bat");
+						string GetTargetDeviceSerial = "$([System.String]::Concat($(AndroidDebugTarget), \"::\").Split(':')[1])";
+						Out.AppendLine(
+							$"    <AndroidPostApkInstallCommands>IF EXIST {PushSOScript} {PushSOScript} {GetTargetDeviceSerial};$(AndroidPostApkInstallCommands)</AndroidPostApkInstallCommands>");
+					}
 
 					// Ensure the following properties are up to date even if .vcxproj.user already exists and are in correct order between each other.
 					VCUserFileSettings.PatchProperty("AndroidDebugTarget", true);

@@ -6,6 +6,8 @@
 #include "Graph/Nodes/MovieGraphRerouteNode.h"
 #include "UObject/TextProperty.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MovieGraphNode)
+
 FName UMovieGraphNode::GlobalsPinName = FName("Globals");
 FString UMovieGraphNode::GlobalsPinNameString = FString("Globals");
 
@@ -346,6 +348,11 @@ UMovieGraphConfig* UMovieGraphNode::GetGraph() const
 	return Cast<UMovieGraphConfig>(GetOuter());
 }
 
+FInstancedPropertyBag* UMovieGraphNode::GetMutableDynamicProperties_Unsafe() const
+{
+	return const_cast<FInstancedPropertyBag*>(&DynamicProperties);
+}
+
 UMovieGraphPin* UMovieGraphNode::GetInputPin(const FName& InPinLabel, const EMovieGraphPinQueryRequirement PinRequirement) const
 {
 	for (UMovieGraphPin* InputPin : InputPins)
@@ -430,6 +437,12 @@ bool UMovieGraphNode::IsDisabled() const
 	return bIsDisabled;
 }
 
+bool UMovieGraphNode::GetNodeValidationErrors(const FName& InBranchName, const UMovieGraphEvaluatedConfig* InEvaluatedConfig, TArray<FText>& OutValidationErrors) const
+{
+	// No validation errors by default
+	return false;
+}
+
 #if WITH_EDITOR
 FLinearColor UMovieGraphNode::GetNodeTitleColor() const
 {
@@ -440,6 +453,12 @@ FSlateIcon UMovieGraphNode::GetIconAndTint(FLinearColor& OutColor) const
 {
 	OutColor = FLinearColor::White;
 	return FSlateIcon();
+}
+
+TArray<TPair<FName, UClass*>> UMovieGraphNode::GetHiddenProperties() const
+{
+	// By default, no properties are hidden.
+	return {};
 }
 #endif // WITH_EDITOR
 
@@ -637,4 +656,17 @@ TArray<FMovieGraphPinProperties> UMovieGraphSettingNode::GetOutputPinProperties(
 	TArray<FMovieGraphPinProperties> Properties;
 	Properties.Add(FMovieGraphPinProperties::MakeBranchProperties());
 	return Properties;
+}
+
+void UMovieGraphSettingNode::ResolveTokenContainingProperties(TFunction<void(FString&)>& ResolveFunc, const FMovieGraphTokenResolveContext& InContext)
+{
+	// The default node has no properties that contain {tokens} that need to be resolved.
+
+	// Dev note: Ideally we could use UPROPERTY metadata to define these properties. However, UPROPERTY metadata isn't available in runtime
+	// (non-editor) builds, so it's not a viable solution.
+}
+
+void IMovieGraphEvaluationNodeInjector::InjectNodesPostEvaluation(const FName& InBranchName, UMovieGraphEvaluatedConfig* InEvaluatedConfig, TArray<UMovieGraphSettingNode*>& OutInjectedNodes)
+{
+	
 }

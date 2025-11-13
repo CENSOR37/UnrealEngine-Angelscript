@@ -43,7 +43,7 @@ struct FStateTreeEvent
 	{
 	}
 
-	friend FORCEINLINE uint32 GetTypeHash(const FStateTreeEvent& Event)
+	friend inline uint32 GetTypeHash(const FStateTreeEvent& Event)
 	{
 		uint32 Hash = GetTypeHash(Event.Tag);
 		
@@ -184,11 +184,15 @@ struct FStateTreeEventQueue
 	 * @param Tag tag identifying the event.
 	 * @param Payload Optional reference to the payload struct.
 	 * @param Origin Optional name identifying the origin of the event.
+	 * @return true if successfully added the event to the events queue.
 	 */
-	UE_API void SendEvent(const UObject* Owner, const FGameplayTag& Tag, const FConstStructView Payload = FConstStructView(), const FName Origin = FName());
+	UE_API bool SendEvent(const UObject* Owner, const FGameplayTag& Tag, const FConstStructView Payload = FConstStructView(), const FName Origin = FName());
 
-	/** Consumes and removes the specified event from the event queue. */
-	UE_API void ConsumeEvent(const FStateTreeSharedEvent& Event);
+	/**
+	 * Consumes and removes the specified event from the event queue.
+	 * @return true if successfully found and removed the event from the queue.
+	 */
+	UE_API bool ConsumeEvent(const FStateTreeSharedEvent& Event);
 
 	/**
 	 * Iterates over all events.
@@ -210,9 +214,6 @@ struct FStateTreeEventQueue
 			}
 		}
 	}
-
-	UE_DEPRECATED(5.5, "Use GetEventsView() instead.")
-	TConstArrayView<FStateTreeEvent> GetEvents() const { return {};	}
 
 protected:
 	// Used by FStateTreeExecutionState to implement deprecated functionality.

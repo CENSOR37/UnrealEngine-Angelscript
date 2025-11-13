@@ -34,8 +34,8 @@ namespace PCGSkinnedMeshSelector
 		for (FPCGSkinnedMeshInstanceList& InstanceList : InstanceLists)
 		{
 			if (InstanceList.Descriptor.SkinnedAsset == Asset &&
-				// GW-TODO: InstanceList.Descriptor.bReverseCulling == bReverseCulling &&
-				// GW-TODO: InstanceList.Descriptor.OverrideMaterials == MaterialOverrides &&
+				// TODO: InstanceList.Descriptor.bReverseCulling == bReverseCulling &&
+				// TODO: InstanceList.Descriptor.OverrideMaterials == MaterialOverrides &&
 				InstanceList.AttributePartitionIndex == AttributePartitionIndex)
 			{
 				return InstanceList;
@@ -44,8 +44,8 @@ namespace PCGSkinnedMeshSelector
 
 		FPCGSkinnedMeshInstanceList& NewInstanceList = InstanceLists.Emplace_GetRef(TemplateDescriptor);
 		NewInstanceList.Descriptor.SkinnedAsset = Asset;
-		// GW-TODO: NewInstanceList.Descriptor.OverrideMaterials = MaterialOverrides;
-		// GW-TODO: NewInstanceList.Descriptor.bReverseCulling = bReverseCulling;
+		// TODO: NewInstanceList.Descriptor.OverrideMaterials = MaterialOverrides;
+		// TODO: NewInstanceList.Descriptor.bReverseCulling = bReverseCulling;
 		NewInstanceList.AttributePartitionIndex = AttributePartitionIndex;
 		NewInstanceList.PointData = InPointData;
 
@@ -73,61 +73,29 @@ bool UPCGSkinnedMeshSelector::SelectInstances(
 
 	if (!InPointData)
 	{
-		PCGE_LOG_C(Error, GraphAndLog, &Context, LOCTEXT("InputMissingData", "Missing input data"));
+		PCGLog::InputOutput::LogInvalidInputDataError(&Context);
 		return true;
 	}
 
 	if (!InPointData->Metadata)
 	{
-		PCGE_LOG_C(Error, GraphAndLog, &Context, LOCTEXT("InputMissingMetadata", "Unable to get metadata from input"));
-		return true;
-	}
-
-	if (!InPointData->Metadata->HasAttribute(BankAttribute.GetAttributeName()))
-	{
-		PCGE_LOG_C(Error, GraphAndLog, &Context, FText::Format(LOCTEXT("AttributeNotInMetadata", "Attribute '{0}' is not in the metadata"), BankAttribute.GetDisplayText()));
-		return true;
-	}
-
-	if (!InPointData->Metadata->HasAttribute(SequenceIndexAttribute.GetAttributeName()))
-	{
-		PCGE_LOG_C(Error, GraphAndLog, &Context, FText::Format(LOCTEXT("AttributeNotInMetadata", "Attribute '{0}' is not in the metadata"), SequenceIndexAttribute.GetDisplayText()));
+		PCGLog::Metadata::LogInvalidMetadata(&Context);
 		return true;
 	}
 
 	if (!InPointData->Metadata->HasAttribute(MeshAttribute.GetAttributeName()))
 	{
-		PCGE_LOG_C(Error, GraphAndLog, &Context, FText::Format(LOCTEXT("AttributeNotInMetadata", "Attribute '{0}' is not in the metadata"), MeshAttribute.GetDisplayText()));
+		PCGE_LOG_C(Error, GraphAndLog, &Context, FText::Format(LOCTEXT("MeshAttributeNotInMetadata", "Mesh Attribute '{0}' is not in the metadata."), MeshAttribute.GetDisplayText()));
 		return true;
 	}
-
-	const FPCGMetadataAttributeBase* BankAttributeBase = InPointData->Metadata->GetConstAttribute(BankAttribute.GetAttributeName());
-	check(BankAttributeBase);
-
-	const FPCGMetadataAttributeBase* SequenceIndexAttributeBase = InPointData->Metadata->GetConstAttribute(SequenceIndexAttribute.GetAttributeName());
-	check(SequenceIndexAttributeBase);
 
 	const FPCGMetadataAttributeBase* MeshAttributeBase = InPointData->Metadata->GetConstAttribute(MeshAttribute.GetAttributeName());
 	check(MeshAttributeBase);
 
-	// Validate that the "bank" attribute is of the right type
-	if (!PCG::Private::IsOfTypes<FSoftObjectPath, FString>(BankAttributeBase->GetTypeId()))
-	{
-		PCGE_LOG_C(Error, GraphAndLog, &Context, FText::Format(LOCTEXT("BankAttributeInvalidType", "Attribute '{0}' is not of valid type (must be FString or FSoftObjectPath)"), BankAttribute.GetDisplayText()));
-		return true;
-	}
-
-	// Validate that the "sequence index" attribute is of the right type
-	if (!PCG::Private::IsOfTypes<int32>(SequenceIndexAttributeBase->GetTypeId()))
-	{
-		PCGE_LOG_C(Error, GraphAndLog, &Context, FText::Format(LOCTEXT("SeqIndexAttributeInvalidType", "Attribute '{0}' is not of valid type (must be int32)"), SequenceIndexAttribute.GetDisplayText()));
-		return true;
-	}
-
 	// Validate that the "mesh" attribute is of the right type
 	if (!PCG::Private::IsOfTypes<FSoftObjectPath, FString>(MeshAttributeBase->GetTypeId()))
 	{
-		PCGE_LOG_C(Error, GraphAndLog, &Context, FText::Format(LOCTEXT("MeshAttributeInvalidType", "Attribute '{0}' is not of valid type (must be FString or FSoftObjectPath)"), MeshAttribute.GetDisplayText()));
+		PCGE_LOG_C(Error, GraphAndLog, &Context, FText::Format(LOCTEXT("MeshAttributeInvalidType", "Mesh Attribute '{0}' is not of valid type (must be FString or FSoftObjectPath)."), MeshAttribute.GetDisplayText()));
 		return true;
 	}
 
@@ -164,20 +132,14 @@ bool UPCGSkinnedMeshSelector::SelectInstances(
 			PropertyOverrides.Emplace(MeshAttribute, SkinnedAssetPropertyString);
 		}
 
-		// Validate all the selectors are actual FPCGSoftSkinnedMeshComponentDescriptor properties
-		TArray<FPCGAttributePropertySelector> ValidSelectorOverrides;
+		static FPCGSoftSkinnedMeshComponentDescriptor DummyDescriptor{};
+		
+		// Dummy descriptor, to initialize the overrides and do some validation
+		FPCGObjectOverrides Overrides(&DummyDescriptor);
+		Overrides.Initialize(PropertyOverrides, &DummyDescriptor, InPointData, &Context);
 
-		for (const FPCGObjectPropertyOverrideDescription& PropertyOverride : PropertyOverrides)
-		{
-			if (FPCGSoftSkinnedMeshComponentDescriptor::StaticStruct()->FindPropertyByName(FName(PropertyOverride.PropertyTarget)))
-			{
-				ValidSelectorOverrides.Emplace_GetRef() = FPCGAttributePropertySelector::CreateFromOtherSelector<FPCGAttributePropertySelector>(PropertyOverride.InputSource);
-			}
-			else
-			{
-				PCGE_LOG_C(Error, GraphAndLog, &Context, FText::Format(LOCTEXT("OverriddenPropertyNotFound", "Property '{0}' not a valid property with an ABM Descriptor. It will be ignored."), FText::FromString(PropertyOverride.PropertyTarget)));
-			}
-		}
+		// Validate all the selectors are actual FPCGSoftSkinnedMeshComponentDescriptor properties
+		TArray<FPCGAttributePropertySelector> ValidSelectorOverrides = Overrides.GetAllInputSelectors();
 
 		// If there are valid overrides, partition the points on those attributes so that an instance can be created for each
 		if (!ValidSelectorOverrides.IsEmpty())
@@ -198,8 +160,7 @@ bool UPCGSkinnedMeshSelector::SelectInstances(
 			}
 
 			// Use the Object Override to map the user's input selector and property to the descriptor
-			FPCGObjectOverrides Overrides(&Descriptor);
-			Overrides.Initialize(PropertyOverrides, &Descriptor, InPointData, &Context);
+			Overrides.UpdateTemplateObject(&Descriptor);
 
 			// Since they are already partitioned and identical, we can just use the value on the first point
 			check(!Context.AttributeOverridePartition[I].IsEmpty());
@@ -207,8 +168,8 @@ bool UPCGSkinnedMeshSelector::SelectInstances(
 			Overrides.Apply(AnyPointIndexOnThisPartition);
 		}
 
-		Context.PointBankValues.Reset();
-		Context.PointSequenceIndexValues.Reset();
+		Context.PointProviderValues.Reset();
+		Context.PointAnimationValues.Reset();
 
 		// Given partitioning is expensive, check if we're out of time for this frame
 		Context.bPartitionDone = true;
@@ -225,10 +186,11 @@ bool UPCGSkinnedMeshSelector::SelectInstances(
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(UPCGSkinnedMeshSelector::SelectEntries::PushingPointsToInstanceLists);
 
-		if (Context.PointBankValues.IsEmpty() || Context.PointSequenceIndexValues.IsEmpty())
+		if (Context.PointProviderValues.IsEmpty() || Context.PointAnimationValues.IsEmpty())
 		{
-			PCGAttributeAccessorHelpers::ExtractAllValues(InPointData, BankAttribute, Context.PointBankValues, &Context);
-			PCGAttributeAccessorHelpers::ExtractAllValues(InPointData, SequenceIndexAttribute, Context.PointSequenceIndexValues, &Context);
+			// GW-TODO: 
+			// PCGAttributeAccessorHelpers::ExtractAllValues(InPointData, BankAttribute, Context.PointProviderValues, &Context);
+			// PCGAttributeAccessorHelpers::ExtractAllValues(InPointData, SequenceIndexAttribute, Context.PointAnimationValues, &Context);
 		}
 
 		// TODO: Revisit this when attribute partitioning is returned in a more optimized form
@@ -240,22 +202,6 @@ bool UPCGSkinnedMeshSelector::SelectInstances(
 			const FPCGSoftSkinnedMeshComponentDescriptor& CurrentPartitionDescriptor = Context.OverriddenDescriptors[PartitionIndex];
 			
 			if (Partition.IsEmpty() || CurrentPartitionDescriptor.SkinnedAsset.IsNull())
-			{
-				continue;
-			}
-
-			bool bSkip = false;
-
-			for (const FSoftAnimBankItem& BankItem : CurrentPartitionDescriptor.BankItems)
-			{
-				if (BankItem.BankAsset.IsNull())
-				{
-					bSkip = true;
-					break;
-				}
-			}
-
-			if (bSkip)
 			{
 				continue;
 			}
@@ -312,14 +258,15 @@ bool UPCGSkinnedMeshSelector::SelectInstances(
 							PartitionIndex
 						);
 
-						FSoftAnimBankItem BankItem;
-						{
-							BankItem.BankAsset = Context.PointBankValues[InstanceToPoint];
-							BankItem.SequenceIndex = Context.PointSequenceIndexValues[InstanceToPoint];
-						}
+						// GW-TODO: 
+						//FSoftAnimBankItem BankItem;
+						//{
+						//	BankItem.BankAsset = Context.PointBankValues[InstanceToPoint];
+						//	BankItem.SequenceIndex = Context.PointSequenceIndexValues[InstanceToPoint];
+						//}
 
 						FPCGSkinnedMeshInstance Instance;
-						Instance.BankIndex = InstanceList.Descriptor.GetOrAddBankIndex(BankItem);
+						Instance.AnimationIndex = INDEX_NONE;// InstanceList.Descriptor.GetOrAddAnimationIndex(BankItem);
 						Instance.Transform = Point.Transform;
 
 						InstanceList.Instances.Emplace(Instance);
@@ -352,11 +299,12 @@ bool UPCGSkinnedMeshSelector::SelectInstances(
 
 						FSoftAnimBankItem BankItem;
 						{
-							BankItem.BankAsset = Context.PointBankValues[InstanceToPoint];
-							BankItem.SequenceIndex = Context.PointSequenceIndexValues[InstanceToPoint];
+							//BankItem.BankAsset = Context.PointProviderValues[InstanceToPoint];
+							//BankItem.SequenceIndex = Context.PointAnimationValues[InstanceToPoint];
 						}
 
-						Instance.BankIndex = InstanceList.Descriptor.GetOrAddBankIndex(BankItem);
+						// GW-TODO: 
+						Instance.AnimationIndex = InstanceList.Descriptor.GetOrAddAnimationIndex(BankItem);
 						Instance.Transform = Points[InstanceToPoint].Transform;
 					}
 				}

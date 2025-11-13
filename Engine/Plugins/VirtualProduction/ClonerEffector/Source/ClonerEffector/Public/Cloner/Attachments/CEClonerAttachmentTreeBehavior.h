@@ -29,6 +29,9 @@ public:
 	/** Attachment mesh status is out of date and needs an update */
 	virtual void InvalidateMesh(FCEClonerAttachmentTree& InTree, AActor* InActor) = 0;
 
+	/** Update attachment mesh (materials) */
+	virtual void UpdateMesh(FCEClonerAttachmentTree& InTree, AActor* InActor) = 0;
+
 	/** Item is attached in the tree */
 	virtual void OnItemAttached(FCEClonerAttachmentTree& InTree, FCEClonerAttachmentItem& InItem) = 0;
 
@@ -47,6 +50,7 @@ protected:
 	virtual void InvalidateMesh(FCEClonerAttachmentTree& InTree, AActor* InActor) override;
 	virtual void OnItemAttached(FCEClonerAttachmentTree& InTree, FCEClonerAttachmentItem& InItem) override;
 	virtual void OnItemDetached(FCEClonerAttachmentTree& InTree, FCEClonerAttachmentItem& InItem) override;
+	virtual void UpdateMesh(FCEClonerAttachmentTree& InTree, AActor* InActor) override;
 	//~ End ICEClonerAttachmentImplementation
 
 	void BindActorDelegates(FCEClonerAttachmentTree& InTree, AActor* InActor);
@@ -65,12 +69,15 @@ protected:
 	/** Called when the render state of a cloned component changes */
 	void OnRenderStateDirty(FCEClonerAttachmentTree& InTree, UActorComponent& InComponent);
 
-	/** Called when material is done compiling and when property is changed to test whether material have changed */
-	void OnCheckMaterialChanged(FCEClonerAttachmentTree& InTree, UObject* InObject);
-
 	/** Called when a level actor hierarchy changes */
 	void OnLevelHierarchyChanged(FCEClonerAttachmentTree& InTree, AActor* InActor);
 #endif
+
+	/** Called when material is done compiling and when property is changed to test whether material have changed */
+	void OnCheckMaterialChanged(FCEClonerAttachmentTree& InTree, UObject* InObject);
+
+	/** Called to update all materials of a root actor baked mesh */
+	void RefreshBakedMeshRootMaterials(FCEClonerAttachmentTree& InTree, AActor* InActor);
 
 	FDelegateHandle WorldActorDestroyedDelegate;
 };

@@ -8,6 +8,7 @@
 #include "UObject/ConstructorHelpers.h"
 #include "LandscapeEditorModule.h"
 #include "LandscapeEditorPrivate.h"
+#include "LandscapeEdMode.h"
 #include "LandscapeRender.h"
 #include "LandscapeSettings.h"
 #include "LandscapeImportHelper.h"
@@ -20,6 +21,8 @@
 #include "RenderUtils.h"
 #include "Misc/MessageDialog.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(LandscapeEditorObject)
 
 static TAutoConsoleVariable<bool> CVarLandscapeSimulateAlphaBrushTextureLoadFailure(
 	TEXT("landscape.SimulateAlphaBrushTextureLoadFailure"),
@@ -126,6 +129,7 @@ ULandscapeEditorObject::ULandscapeEditorObject(const FObjectInitializer& ObjectI
 
 	, BrushComponentSize(1)
 	, TargetDisplayOrder(ELandscapeLayerDisplayMode::Default)
+	, bTargetDisplayOrdersAscending(true)
 	, ShowUnusedLayers(true)
 {
 	// Structure to hold one-time initialization
@@ -196,8 +200,9 @@ void ULandscapeEditorObject::PostEditChangeProperty(FPropertyChangedEvent& Prope
 		UpdateComponentLayerAllowList();
 	}
 
-	if (PropertyChangedEvent.MemberProperty == nullptr ||
-		PropertyChangedEvent.MemberProperty->GetFName() == GET_MEMBER_NAME_CHECKED(ULandscapeEditorObject, TargetDisplayOrder))
+	if (PropertyChangedEvent.MemberProperty == nullptr 
+		|| (PropertyChangedEvent.MemberProperty->GetFName() == GET_MEMBER_NAME_CHECKED(ULandscapeEditorObject, TargetDisplayOrder))
+		|| (PropertyChangedEvent.MemberProperty->GetFName() == GET_MEMBER_NAME_CHECKED(ULandscapeEditorObject, bTargetDisplayOrdersAscending)))
 	{
 		UpdateTargetLayerDisplayOrder();
 	}
@@ -340,17 +345,6 @@ void ULandscapeEditorObject::Load()
 	SetbUseSelectedRegion(bUseSelectedRegion);
 	SetbUseNegativeMask(bUseNegativeMask);
 
-	// Gizmo History (not saved!)
-	GizmoHistories.Empty();
-	for (TActorIterator<ALandscapeGizmoActor> It(ParentMode->GetWorld()); It; ++It)
-	{
-		ALandscapeGizmoActor* Gizmo = *It;
-		if (!Gizmo->IsEditable())
-		{
-			new(GizmoHistories) FGizmoHistory(Gizmo);
-		}
-	}
-
 	FString NewLandscapeMaterialName;
 
 	// If NewLandscape_Material is not null, we will try to use it
@@ -432,7 +426,7 @@ void ULandscapeEditorObject::Save()
 	GConfig->SetBool(TEXT("LandscapeEdit"), TEXT("bCombinedLayersOperation"), bCombinedLayersOperation, GEditorPerProjectIni);
 	GConfig->SetBool(TEXT("LandscapeEdit"), TEXT("bApplyWithoutMovingSculpt"), bApplyWithoutMovingSculpt, GEditorPerProjectIni);
 	GConfig->SetBool(TEXT("LandscapeEdit"), TEXT("bApplyWithoutMovingPaint"), bApplyWithoutMovingPaint, GEditorPerProjectIni);
-	
+
 	GConfig->SetInt(TEXT("LandscapeEdit"), TEXT("ErodeThresh"), ErodeThresh, GEditorPerProjectIni);
 	GConfig->SetInt(TEXT("LandscapeEdit"), TEXT("ErodeIterationNum"), ErodeIterationNum, GEditorPerProjectIni);
 	GConfig->SetInt(TEXT("LandscapeEdit"), TEXT("ErodeSurfaceThickness"), ErodeSurfaceThickness, GEditorPerProjectIni);
@@ -509,26 +503,32 @@ void ULandscapeEditorObject::SetGizmoSnapMode(ELandscapeGizmoSnapType InSnapMode
 {
 	SnapMode = InSnapMode;
 
-	if (ParentMode->CurrentGizmoActor.IsValid())
+	if (CurrentGizmoActor.IsValid())
 	{
-		ParentMode->CurrentGizmoActor->SnapType = SnapMode;
+		CurrentGizmoActor->SnapType = SnapMode;
 	}
 
 	if (SnapMode != ELandscapeGizmoSnapType::None)
 	{
 		// Ignore gizmo updates if landscape info is invalid (Ex. landscape is deleted after using Copy Tool)
-		if (ParentMode->CurrentGizmoActor.IsValid() && ParentMode->CurrentGizmoActor->TargetLandscapeInfo)
+		if (CurrentGizmoActor.IsValid() && CurrentGizmoActor->TargetLandscapeInfo.IsValid())
 		{
-			const FVector WidgetLocation = ParentMode->CurrentGizmoActor->GetActorLocation();
-			const FRotator WidgetRotation = ParentMode->CurrentGizmoActor->GetActorRotation();
+			const FVector WidgetLocation = CurrentGizmoActor->GetActorLocation();
+			const FRotator WidgetRotation = CurrentGizmoActor->GetActorRotation();
 
-			const FVector SnappedWidgetLocation = ParentMode->CurrentGizmoActor->SnapToLandscapeGrid(WidgetLocation);
-			const FRotator SnappedWidgetRotation = ParentMode->CurrentGizmoActor->SnapToLandscapeGrid(WidgetRotation);
+			const FVector SnappedWidgetLocation = CurrentGizmoActor->SnapToLandscapeGrid(WidgetLocation);
+			const FRotator SnappedWidgetRotation = CurrentGizmoActor->SnapToLandscapeGrid(WidgetRotation);
 
-			ParentMode->CurrentGizmoActor->SetActorLocation(SnappedWidgetLocation, false);
-			ParentMode->CurrentGizmoActor->SetActorRotation(SnappedWidgetRotation);
+			CurrentGizmoActor->SetActorLocation(SnappedWidgetLocation, false);
+			CurrentGizmoActor->SetActorRotation(SnappedWidgetRotation);
 		}
 	}
+}
+
+bool ULandscapeEditorObject::IsWeightmapTarget() const
+{
+	check(ParentMode);
+	return !(ParentMode->CurrentToolTarget.TargetType == ELandscapeToolTargetType::Heightmap || ParentMode->CurrentToolTarget.TargetType == ELandscapeToolTargetType::Visibility);
 }
 
 bool ULandscapeEditorObject::LoadAlphaTextureSourceData(UTexture2D* InTexture, TArray<uint8>& OutSourceData, int32& OutSourceDataSizeX, int32& OutSourceDataSizeY, ELandscapeTextureColorChannel& InOutTextureChannel)
@@ -716,7 +716,7 @@ void ULandscapeEditorObject::RefreshLayerImport(FLandscapeImportLayer& ImportLay
 	ImportLayer.ErrorMessage = FText();
 	ImportLayer.ImportResult = ELandscapeImportResult::Success;
 
-	if (ImportLayer.LayerName == ALandscapeProxy::VisibilityLayer->LayerName)
+	if (ImportLayer.LayerName == ALandscapeProxy::VisibilityLayer->GetLayerName())
 	{
 		ImportLayer.LayerInfo = ALandscapeProxy::VisibilityLayer;
 	}
@@ -825,16 +825,6 @@ ELandscapeImportResult ULandscapeEditorObject::CreateNewLayersInfo(TArray<FLands
 		ImportLayer.SourceFilePath = "";
 		ImportLayer.LayerData = TArray<uint8>();
 		OutNewLayerInfos.Add(MoveTemp(ImportLayer));
-	}
-
-	// Fill the first weight-blended layer to 100%
-	if (FLandscapeImportLayerInfo* FirstBlendedLayer = OutNewLayerInfos.FindByPredicate([](const FLandscapeImportLayerInfo& ImportLayer) { return ImportLayer.LayerInfo && !ImportLayer.LayerInfo->bNoWeightBlend; }))
-	{
-		const int32 DataSize = SizeX * SizeY;
-		FirstBlendedLayer->LayerData.AddUninitialized(DataSize);
-
-		uint8* ByteData = FirstBlendedLayer->LayerData.GetData();
-		FMemory::Memset(ByteData, 255, DataSize);
 	}
 
 	return ELandscapeImportResult::Success;
@@ -971,7 +961,8 @@ void ULandscapeEditorObject::AutoFillTargetLayers(const FString& DefaultTargetLa
 {
 	for (FLandscapeImportLayer& NewLayer : NewLandscape_Layers)
 	{
-		if (const FAssetData* AssetData = LandscapeEditorUtils::FindLandscapeTargetLayerInfoAsset(NewLayer.LayerName, DefaultTargetLayerAssetPath))
+		if (const TOptional<FAssetData> AssetData = LandscapeEditorUtils::FindLandscapeTargetLayerInfoAsset(NewLayer.LayerName, DefaultTargetLayerAssetPath); 
+			AssetData.IsSet())
 		{
 			NewLayer.LayerInfo = CastChecked<ULandscapeLayerInfoObject>(AssetData->GetAsset());
 		}
@@ -979,7 +970,6 @@ void ULandscapeEditorObject::AutoFillTargetLayers(const FString& DefaultTargetLa
 		{
 			// Creates a new layer info object, using the default if available, or a new empty one
 			ULandscapeLayerInfoObject* LayerInfo = UE::Landscape::CreateTargetLayerInfo(NewLayer.LayerName, DefaultTargetLayerAssetPath);
-			LayerInfo->bNoWeightBlend = true;
 
 			NewLayer.LayerInfo = LayerInfo;
 
@@ -1003,7 +993,7 @@ void ULandscapeEditorObject::UpdateTargetLayerDisplayOrder()
 {
 	if (ParentMode != nullptr)
 	{
-		ParentMode->UpdateTargetLayerDisplayOrder(TargetDisplayOrder);
+		ParentMode->UpdateTargetLayerDisplayOrder(TargetDisplayOrder, bTargetDisplayOrdersAscending);
 	}
 }
 

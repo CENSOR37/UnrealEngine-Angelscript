@@ -88,6 +88,11 @@ bool FSpatialReadinessVolume::IsReady() const
 
 void FSpatialReadinessVolume::MarkReady()
 {
+	if (!IsValid())
+	{
+		return;
+	}
+
 	if (IsReady())
 	{
 		return;
@@ -106,6 +111,19 @@ void FSpatialReadinessVolume::MarkReady()
 
 void FSpatialReadinessVolume::MarkUnready()
 {
+	MarkUnready_Internal(false);
+}
+
+void FSpatialReadinessVolume::MarkUnready_Internal(const bool bRecreateState)
+{
+	// If we want to for sure recreate state, then just mark ready...
+	// it's a compact way to ensure that we will need to regenerate
+	// the unready volume.
+	if (bRecreateState)
+	{
+		MarkReady();
+	}
+
 	if (!IsReady())
 	{
 		return;
@@ -131,13 +149,73 @@ void FSpatialReadinessVolume::MarkUnready()
 	}
 }
 
-void FSpatialReadinessVolume::MarkUnready(FBox& NewBounds)
+void FSpatialReadinessVolume::MarkUnready(const FBox& NewBounds)
 {
+	const bool bRecreate = (Bounds != NewBounds);
+
 	// Store new bounds
 	Bounds = NewBounds;
 
 	// Create a new unready volume with new bounds
+	MarkUnready_Internal(bRecreate);
+}
+
+void FSpatialReadinessVolume::MarkUnready(const FString& NewDescription)
+{
+	const bool bRecreate = 
+#if WITH_SPATIAL_READINESS_DESCRIPTIONS
+		!Description.Equals(NewDescription);
+	Description = NewDescription;
+#else
+		false;
+#endif
+
+	MarkUnready_Internal(bRecreate);
+}
+
+void FSpatialReadinessVolume::MarkUnready(const FBox& NewBounds, const FString& NewDescription)
+{
+	if (Bounds != NewBounds)
+	{
+		Bounds = NewBounds;
+		MarkReady();
+	}
+
+#if WITH_SPATIAL_READINESS_DESCRIPTIONS
+	if (!Description.Equals(NewDescription))
+	{
+		Description = NewDescription;
+		MarkReady();
+	}
+#endif
+
 	MarkUnready();
+}
+
+void FSpatialReadinessVolume::SetDescription(const FString& NewDescription)
+{
+#if WITH_SPATIAL_READINESS_DESCRIPTIONS
+	if ((!IsValid()) || IsReady())
+	{
+		Description = NewDescription;
+	}
+	else
+	{
+		MarkUnready(NewDescription);
+	}
+#endif
+}
+
+void FSpatialReadinessVolume::SetBounds(const FBox& NewBounds)
+{
+	if ((!IsValid()) || IsReady())
+	{
+		Bounds = NewBounds;
+	}
+	else
+	{
+		MarkUnready(NewBounds);
+	}
 }
 
 const FString& FSpatialReadinessVolume::GetDescription() const

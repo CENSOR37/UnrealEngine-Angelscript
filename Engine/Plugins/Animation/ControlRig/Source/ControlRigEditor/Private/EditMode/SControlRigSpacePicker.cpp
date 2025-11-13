@@ -18,96 +18,47 @@
 #include "MovieSceneSequence.h"
 #include "MovieScene.h"
 #include "ControlRigSpaceChannelEditors.h"
+#include "Models/RigSelectionViewModel.h"
+#include "SControlRigDismissDependencyDialog.h"
 
 #define LOCTEXT_NAMESPACE "ControlRigSpacePicker"
 
-void SControlRigSpacePicker::Construct(const FArguments& InArgs, FControlRigEditMode& InEditMode)
+void SControlRigSpacePicker::Construct(
+	const FArguments& InArgs, FControlRigEditMode& InEditMode, const TSharedRef<UE::ControlRigEditor::FRigSelectionViewModel>& InSelectionViewModel
+	)
 {
+	SelectionViewModel = InSelectionViewModel;
+	SelectionViewModel->OnControlSelected().AddSP(this, &SControlRigSpacePicker::HandleControlSelected);
 	
 	ChildSlot
+	[
+		SNew(SScrollBox)
+		+ SScrollBox::Slot()
+		.AutoSize()
 		[
-			SNew(SScrollBox)
-			+ SScrollBox::Slot()
-			[
-				SNew(SVerticalBox)
-				+SVerticalBox::Slot()
-				.AutoHeight()
-				[
-					SAssignNew(PickerExpander, SExpandableArea)
-					.InitiallyCollapsed(true)
-					.AreaTitle(LOCTEXT("Picker_SpaceWidget", "Spaces"))
-					.AreaTitleFont(FAppStyle::GetFontStyle("DetailsView.CategoryFontStyle"))
-					.BorderBackgroundColor(FLinearColor(.6f, .6f, .6f))
-					.Padding(FMargin(8.f))
-					.HeaderContent()
-					[
-						SNew(SHorizontalBox)
-
-						+SHorizontalBox::Slot()
-						.AutoWidth()
-						.HAlign(HAlign_Left)
-						.VAlign(VAlign_Center)
-						.Padding(0.f, 0.f, 0.f, 0.f)
-						[
-							SNew(STextBlock)
-							.Text(LOCTEXT("Picker_SpaceWidget", "Spaces"))
-							.Font(FCoreStyle::Get().GetFontStyle("ExpandableArea.TitleFont"))
-						]
-					
-						+SHorizontalBox::Slot()
-						.FillWidth(1.f)
-						[
-							SNew(SSpacer)
-						]
-
-						+SHorizontalBox::Slot()
-						.AutoWidth()
-						.HAlign(HAlign_Right)
-						.VAlign(VAlign_Center)
-						.Padding(0.f, 2.f, 8.f, 2.f)
-						[
-							SNew(SButton)
-							.ContentPadding(0.0f)
-							.ButtonStyle(FAppStyle::Get(), "NoBorder")
-							.OnClicked(this, &SControlRigSpacePicker::HandleAddSpaceClicked)
-							.Cursor(EMouseCursor::Default)
-							.ToolTipText(LOCTEXT("AddSpace", "Add Space"))
-							[
-								SNew(SImage)
-								.Image(FAppStyle::GetBrush(TEXT("Icons.PlusCircle")))
-							]
-							.Visibility_Lambda([this]()
-							{
-								return GetAddSpaceButtonVisibility();
-							})
-						]
-					]
-					.BodyContent()
-					[
-						SAssignNew(SpacePickerWidget, SRigSpacePickerWidget)
-						.AllowDelete(true)
-						.AllowReorder(true)
-						.AllowAdd(false)
-						.ShowBakeAndCompensateButton(true)
-						.GetControlCustomization(this, &SControlRigSpacePicker::HandleGetControlElementCustomization)
-						.OnActiveSpaceChanged(this, &SControlRigSpacePicker::HandleActiveSpaceChanged)
-						.OnSpaceListChanged(this, &SControlRigSpacePicker::HandleSpaceListChanged)
-						.OnCompensateKeyButtonClicked(this, &SControlRigSpacePicker::OnCompensateKeyClicked)
-						.OnCompensateAllButtonClicked(this, &SControlRigSpacePicker::OnCompensateAllClicked)
-						.OnBakeButtonClicked(this, &SControlRigSpacePicker::OnBakeControlsToNewSpaceButtonClicked)
-						// todo: implement GetAdditionalSpacesDelegate to pull spaces from sequencer
-					]
-				]
-
-			]
-		];
+			SAssignNew(SpacePickerWidget, SRigSpacePickerWidget)
+			.AllowDelete(true)
+			.AllowReorder(true)
+			.AllowAdd(true)
+			.Hierarchy(InArgs._Hierarchy)
+			.Controls(InArgs._Controls)
+			.ShowBakeAndCompensateButton(true)
+			.GetControlCustomization(this, &SControlRigSpacePicker::HandleGetControlElementCustomization)
+			.OnActiveSpaceChanged(this, &SControlRigSpacePicker::HandleActiveSpaceChanged)
+			.OnSpaceListChanged(this, &SControlRigSpacePicker::HandleSpaceListChanged)
+			.OnCompensateKeyButtonClicked(this, &SControlRigSpacePicker::OnCompensateKeyClicked)
+			.OnCompensateAllButtonClicked(this, &SControlRigSpacePicker::OnCompensateAllClicked)
+			.OnBakeButtonClicked(this, &SControlRigSpacePicker::OnBakeControlsToNewSpaceButtonClicked)
+			// todo: implement GetAdditionalSpacesDelegate to pull spaces from sequencer
+		]
+	];
 
 	SetEditMode(InEditMode);
 }
 
 SControlRigSpacePicker::~SControlRigSpacePicker()
 {
-	//base class handles control rig related cleanup
+	SelectionViewModel->OnControlSelected().RemoveAll(this);
 }
 
 UControlRig* SControlRigSpacePicker::GetControlRig() const
@@ -161,7 +112,10 @@ void SControlRigSpacePicker::HandleActiveSpaceChanged(URigHierarchy* InHierarchy
 		if (UControlRig* ControlRig = GetControlRig())
 		{
 			FString FailureReason;
-			FRigVMDependenciesProvider DependencyProvider(InHierarchy, ControlRig->GetVM());
+			FRigDependenciesProviderForControlRig DependencyProvider(ControlRig);
+			DependencyProvider.SetInteractiveDialogEnabled(true);
+			FControlRigDismissDependencyDialogGuard DependencyDialogGuard(InHierarchy);
+			
 			if (!InHierarchy->CanSwitchToParent(InControlKey, InSpaceKey, DependencyProvider, &FailureReason))
 			{
 				// notification
@@ -177,10 +131,21 @@ void SControlRigSpacePicker::HandleActiveSpaceChanged(URigHierarchy* InHierarchy
 
 			if (const FRigControlElement* ControlElement = InHierarchy->Find<FRigControlElement>(InControlKey))
 			{
+				constexpr bool bDoNotCreate = false;
+				FSpaceChannelAndSection SpaceChannelAndSection = FControlRigSpaceChannelHelpers::FindSpaceChannelAndSectionForControl(ControlRig, InControlKey.Name, Sequencer, bDoNotCreate);
+				if (!SpaceChannelAndSection.SpaceChannel)
+				{
+					// no need to create a space channel if InSpaceKey is the current parent 
+					if (InHierarchy->GetActiveParent(InControlKey) == InSpaceKey)
+					{
+						return;
+					}
+				}
+				
 				FScopedTransaction Transaction(LOCTEXT("KeyControlRigSpace", "Key Control Rig Space"));
 				ControlRig->Modify();
 
-				FSpaceChannelAndSection SpaceChannelAndSection = FControlRigSpaceChannelHelpers::FindSpaceChannelAndSectionForControl(ControlRig, InControlKey.Name, Sequencer, true /*bCreateIfNeeded*/);
+				SpaceChannelAndSection = FControlRigSpaceChannelHelpers::FindSpaceChannelAndSectionForControl(ControlRig, InControlKey.Name, Sequencer, true /*bCreateIfNeeded*/);
 				if (SpaceChannelAndSection.SpaceChannel)
 				{
 					const FFrameRate TickResolution = Sequencer->GetFocusedTickResolution();
@@ -229,11 +194,6 @@ void SControlRigSpacePicker::HandleSpaceListChanged(URigHierarchy* InHierarchy, 
 			SpacePickerWidget->RefreshContents();
 		}
 	}
-}
-
-FReply SControlRigSpacePicker::HandleAddSpaceClicked()
-{
-	return SpacePickerWidget->HandleAddElementClicked();
 }
 
 bool SControlRigSpacePicker::ReadyForBakeOrCompensation() const

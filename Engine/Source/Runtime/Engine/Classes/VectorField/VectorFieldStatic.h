@@ -87,9 +87,6 @@ public:
 	*/
 	ENGINE_API void UpdateCPUData(bool bDiscardData);
 
-	UE_DEPRECATED(4.25, "Please call UpdateCPUData(bool bDiscardData) instead and choose if the internal data should be discarded or not")
-	void UpdateCPUData() { UpdateCPUData(true); }
-
 #if WITH_EDITOR
 	/** Sets the bAllowCPUAccess flag and calls UpdateCPUData(). */
 	ENGINE_API void SetCPUAccessEnabled();
@@ -130,7 +127,7 @@ private:
 	 */
 	ENGINE_API void ReleaseResource();
 
-	FORCEINLINE FVector SampleInternal(int32 SampleIndex) const;
+	inline FVector SampleInternal(int32 SampleIndex) const;
 
 	/** Local copy of the source vector data.  May be stored in half precision if it can be sampled efficiently */
 	TArray<uint8> CPUData;

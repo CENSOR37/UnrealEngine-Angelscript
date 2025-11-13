@@ -102,9 +102,19 @@ public:
 
 	//////	Static Meshes Build settings Properties //////
 
-	/** If enabled, imported meshes will be rendered by Nanite at runtime. Make sure your meshes and materials meet the requirements for Nanite. */
+	/**
+	 * If enabled, imported meshes will be rendered by Nanite at runtime. Make sure your meshes and materials meet the requirements for Nanite.
+	 * See also NaniteTriangleThreshold
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Static Meshes", meta = (SubCategory = "Build"))
 	bool bBuildNanite = true;
+
+	/**
+	 * Minimum triangle count a mesh needs to have in order to get Nanite enabled for it when BuildNanite is enabled.
+	 * When zero it means Nanite will always be enabled for all meshes when BuildNanite is enabled.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Static Meshes", meta = (SubCategory = "Build", EditCondition = "bBuildNanite"))
+	int64 NaniteTriangleThreshold = 0;
 
 	/** If enabled, builds a reversed index buffer for each static mesh. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Static Meshes", meta = (SubCategory = "Build"))
@@ -314,6 +324,8 @@ public:
 protected:
 	UE_API virtual void ExecutePipeline(UInterchangeBaseNodeContainer* InBaseNodeContainer, const TArray<UInterchangeSourceData*>& InSourceDatas, const FString& ContentBasePath) override;
 
+	UE_API virtual void ExecutePostFactoryPipeline(const UInterchangeBaseNodeContainer* InBaseNodeContainer, const FString& NodeKey, UObject* CreatedAsset, bool bIsAReimport) override;
+
 	UE_API virtual void ExecutePostImportPipeline(const UInterchangeBaseNodeContainer* InBaseNodeContainer, const FString& NodeKey, UObject* CreatedAsset, bool bIsAReimport) override;
 
 	virtual bool CanExecuteOnAnyThread(EInterchangePipelineTask PipelineTask) override
@@ -340,10 +352,24 @@ private:
 	/* Meshes utilities, to parse the translated graph and extract the meshes informations. */
 	TObjectPtr<UInterchangePipelineMeshesUtilities> PipelineMeshesUtilities = nullptr;
 
+	/** Table to access the corresponding factory node for the given mesh uid*/
+	TMap<FString, UInterchangeMeshFactoryNode*> AssemblyPartMeshUidToFactoryNodeTable;
+
 	static UE_API bool IsImpactingAnyMeshesRecursive(const UInterchangeSceneNode* SceneNode
 		, const UInterchangeBaseNodeContainer* InBaseNodeContainer
 		, const TArray<FString>& StaticMeshNodeUids
 		, TMap<const UInterchangeSceneNode*, bool>& CacheProcessSceneNodes);
+
+	/**
+	* Update the MeshUid to MeshFactoryNode table with the given node uids
+	* @param NodeUidsPerLodIndex - The NodeUids can be a UInterchangeSceneNode or a UInterchangeMeshNode.
+	*/
+	UE_API void UpdateAssemblyPartDependencyTable(UInterchangeMeshFactoryNode* MeshFactoryNode, const TMap<int32, TArray<FString>>& NodeUidsPerLodIndex);
+
+	/**
+	* Creates the final dependencies between nanite assembly parts
+	*/
+	UE_API void CreateAssemblyPartDependencies();
 
 	/************************************************************************/
 	/* Skeletal mesh API BEGIN                                              */
@@ -401,14 +427,17 @@ private:
 	 */
 	UE_API void ExecutePreImportPipelineStaticMesh();
 
+	UE_API void ExecutePostFactoryPipelineStaticMesh(const UInterchangeBaseNodeContainer* InBaseNodeContainer, const FString& NodeKey, UObject* CreatedAsset, bool bIsAReimport);
+
 	/** Static mesh factory assets nodes */
 	TArray<UInterchangeStaticMeshFactoryNode*> StaticMeshFactoryNodes;
 
 	/**
 	 * This function can create a UInterchangeStaticMeshFactoryNode
 	 * @param MeshUidsPerLodIndex - The MeshUids can represent a SceneNode pointing on a MeshNode or directly a MeshNode
+	 * @param BaseMeshUid - in case of multiple MeshUidsPerLodIndex generated from a LOD Container, the BaseMeshUid will point to the LOD Container for naming and UID purposes.
 	 */
-	UE_API UInterchangeStaticMeshFactoryNode* CreateStaticMeshFactoryNode(const TMap<int32, TArray<FString>>& MeshUidsPerLodIndex);
+	UE_API UInterchangeStaticMeshFactoryNode* CreateStaticMeshFactoryNode(const TMap<int32, TArray<FString>>& MeshUidsPerLodIndex, const FString& BaseMeshUid = TEXT(""));
 
 	/** This function can create a UInterchangeStaticMeshLodDataNode which represents the LOD data needed by the factory to create a lod mesh */
 	UE_API UInterchangeStaticMeshLodDataNode* CreateStaticMeshLodDataNode(const FString& NodeName, const FString& NodeUniqueID);
@@ -421,8 +450,9 @@ private:
 
 	/**
 	 * Return a reasonable UID and display label for a new mesh factory node.
+	 * @param BaseMeshUid - in case of multiple MeshUidsPerLodIndex generated from a LOD Container, the BaseMeshUid will point to the LOD Container for naming and UID purposes.
 	 */
-	UE_API bool MakeMeshFactoryNodeUidAndDisplayLabel(const TMap<int32, TArray<FString>>& MeshUidsPerLodIndex, int32 LodIndex, FString& NewMeshUid, FString& DisplayLabel);
+	UE_API bool MakeMeshFactoryNodeUidAndDisplayLabel(const TMap<int32, TArray<FString>>& MeshUidsPerLodIndex, int32 LodIndex, FString& NewMeshUid, FString& DisplayLabel, const FString& BaseMeshUid);
 
 	/* Static mesh API END                                                */
 	/************************************************************************/
@@ -463,6 +493,15 @@ private:
 
 	/* Geometry cache API END                                               */
 	/************************************************************************/
+
+	/**
+	* Works on Static Mesh Factory Nodes that are LOD Groups.
+	* Finds identical LOD groups. DisableS 'duplicate' StaticMeshFactoryNodes. Sets Substitute UIDs for disabled nodes.
+	* Finds Identical LOD group based on Meshes and their transforms related to the LOD Group Node for now.
+	* bBakeMeshes==false is a criteria.
+	* #interchange_lod_rework
+	*/
+	UE_API void FindAndProcessIdenticalStaticMeshLODGroups(const UInterchangeBaseNodeContainer* InBaseNodeContainer);
 
 public:
 

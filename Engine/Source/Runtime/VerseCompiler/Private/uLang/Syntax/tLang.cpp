@@ -10,6 +10,7 @@
 #include "uLang/Syntax/vsyntax_types.h"  // Alter for new parser?
 #include "uLang/Semantics/Expression.h"
 #include "uLang/Diagnostics/Glitch.h"
+#include "uLang/SourceProject/IndexedSourceText.h"
 
 namespace Verse
 {
@@ -825,9 +826,20 @@ namespace Verse
                 os.Append("var");
                 PrintAuxAfter(Node.GetAux());
                 os.Append(' ');
+                if (Node._bLive)
+                {
+                    os.Append("live ");
+                }
                 break;
             case Vst::Mutation::EKeyword::Set:
                 os.Append("set ");
+                if (Node._bLive)
+                {
+                    os.Append("live ");
+                }
+                break;
+            case Vst::Mutation::EKeyword::Live:
+                os.Append("live ");
                 break;
             default:
                 ULANG_UNREACHABLE();
@@ -2004,6 +2016,12 @@ namespace Verse
             CommentNode->_Parent = this;
             _PreComments.Add(CommentNode);
         }
+        
+        void Node::AppendPrefixComment(TSRef<Node>&& CommentNode)
+        {
+            CommentNode->_Parent = this;
+            _PreComments.Add(CommentNode);
+        }
 
         void Node::AppendPrefixComments(const NodeArray& CommentNodes)
         {
@@ -2016,6 +2034,12 @@ namespace Verse
         }
 
         void Node::AppendPostfixComment(const TSRef<Node>& CommentNode)
+        {
+            CommentNode->_Parent = this;
+            _PostComments.Add(CommentNode);
+        }
+
+        void Node::AppendPostfixComment(TSRef<Node>&& CommentNode)
         {
             CommentNode->_Parent = this;
             _PostComments.Add(CommentNode);
@@ -2089,7 +2113,7 @@ namespace Verse
             }
 
             // Is it this?
-            if (_Whence.IsValid() && _Whence.IsInRange(TextPosition))
+            if (_Whence.IsValid() && _Whence.IsInRangeInclusive(TextPosition))
             {
                 return this;
             }
@@ -2098,7 +2122,7 @@ namespace Verse
             return nullptr;
         }
 
-        const TSRef<Node> Node::FindChildClosestToPosition(const SPosition& TextPosition, const CUTF8StringView& SourceText) const
+        const TSRef<Node> Node::FindChildClosestToPosition(const SPosition& TextPosition, const uLang::SIndexedSourceText& SourceText) const
         {
             ULANG_ASSERTF(TextPosition.IsValid(), "An invalid text position was passed in as a parameter!");
             // NOTE: (yiliang.siew) We DFS the VST and at each traversal, we store the signed distance between the node and
@@ -2116,7 +2140,9 @@ namespace Verse
                 const TSRef<Node> CurrentNode = Stack.Pop();
                 // Since we're just finding the closest node regardless of prefix/suffix, we can rely on the absolute distance.
                 const int32_t AbsDistance = abs(GetSignedDistanceBetweenPositionAndLocus(CurrentNode->Whence(), TextPosition, SourceText));
-                AbsDistances.Add({CurrentNode, AbsDistance});
+                AbsDistances.Add({
+                    .Node = CurrentNode,
+                    .Distance = AbsDistance });
                 Stack.Append(CurrentNode->GetChildren());
             }
             ULANG_ASSERTF(AbsDistances.Num() > 0, "Invalid traversal of VST encountered!");
@@ -2134,7 +2160,60 @@ namespace Verse
         const CAtom* Node::AsAtomNullable() const
         {
             return NodeInfos[static_cast<uint8_t>(GetElementType())].bIsCAtom ? static_cast<const CAtom*>(this) : nullptr;
-        }        
+        }
+
+        TSRef<Node> Node::CloneNode() const
+        {
+            TSRef<Node> NewNode = TSRef<Node>::New();
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        void Node::CloneNodeFields(Node* DestNode) const
+        {
+            if (_Children.Num())
+            {
+                DestNode->_Children.Reserve(_Children.Num());
+                for (Verse::Vst::Node* SrcChild : _Children)
+                {
+                    DestNode->AppendChildInternal(SrcChild->CloneNode());
+                }
+            }
+
+            DestNode->_Parent = nullptr;
+
+            if (_Aux)
+            {
+                DestNode->SetAux(Move(_Aux->CloneNode().As<Clause>()));
+            }
+
+            if (_PreComments.Num())
+            {
+                DestNode->_PreComments.Reserve(_PreComments.Num());
+                for (Verse::Vst::Node* SrcPreComment : _PreComments)
+                {
+                    DestNode->AppendPrefixComment(SrcPreComment->CloneNode());
+                }
+            }
+
+            if (_PostComments.Num())
+            {
+                DestNode->_PostComments.Reserve(_PostComments.Num());
+                for (Verse::Vst::Node* SrcPostComment : _PostComments)
+                {
+                    DestNode->AppendPostfixComment(SrcPostComment->CloneNode());
+                }
+            }
+
+            DestNode->_Whence = _Whence;
+            DestNode->_NumNewLinesBefore = _NumNewLinesBefore;
+            DestNode->_NumNewLinesAfter = _NumNewLinesAfter;
+            DestNode->_Tag = _Tag;
+            DestNode->_Type = _Type;
+            DestNode->_MappedAstNode = nullptr;
+            DestNode->_Tile = nullptr;
+        }
 
         const char* CommentTypeToString(Comment::EType Type)
         {
@@ -2195,6 +2274,14 @@ namespace Verse
             return EResult::Unspecified;
         }
 
+        TSRef<Node> Package::CloneNode() const
+        {
+            TSRef<Package> NewNode = TSRef<Package>::New(_Name);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
         void BinaryOpAddSub::AppendAddOperation(const SLocus& AddWhence, const TSRef<Node>& RhsOperand)
         {
             AppendOperation_Internal(TSRef<Operator>::New("+", AddWhence), RhsOperand);
@@ -2205,6 +2292,14 @@ namespace Verse
             AppendOperation_Internal(TSRef<Operator>::New("-", SubWhence), RhsOperand);
         }
 
+        TSRef<Node> BinaryOpAddSub::CloneNode() const
+        {
+            TSRef<BinaryOpAddSub> NewNode = TSRef<BinaryOpAddSub>::New(_Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
         void BinaryOpMulDivInfix::AppendMulOperation(const SLocus& MulWhence, const TSRef<Node>& RhsOperand)
         {
             AppendOperation_Internal(TSRef<Operator>::New("*", MulWhence), RhsOperand);
@@ -2213,6 +2308,14 @@ namespace Verse
         void BinaryOpMulDivInfix::AppendDivOperation(const SLocus& DivWhence, const TSRef<Node>& RhsOperand)
         {
             AppendOperation_Internal(TSRef<Operator>::New("/", DivWhence), RhsOperand);
+        }
+
+        TSRef<Node> BinaryOpMulDivInfix::CloneNode() const
+        {
+            TSRef<BinaryOpMulDivInfix> NewNode = TSRef<BinaryOpMulDivInfix>::New(_Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
         }
 
         TSRef<Clause> PrePostCall::PrependQMark(const SLocus& Whence)
@@ -2272,12 +2375,415 @@ namespace Verse
             return TSPtr<Clause>();
         }
 
+        TSRef<Node> PrePostCall::CloneNode() const
+        {
+            TSRef<PrePostCall> NewNode = TSRef<PrePostCall>::New(_Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        bool Identifier::AddQualifier(const uLang::CUTF8StringView& InQualifier)
+        {
+            if (IsQualified())
+            {
+                return false;
+            }
+
+            // TODO: (yiliang.siew) This is a brittle assumption we're making here about the format of a Verse path literal,
+            // but there doesn't seem to be a better way to ascertain this, nor can we somehow change this during semantic
+            // analysis later on.
+            // TODO: (yiliang.siew) Need to figure out how to re-calculate the locus properly now, since all nodes
+            // in the VST following this change are now affected.
+            if (InQualifier.FirstByte() == '/')
+            {
+                TSRef<PathLiteral> NewPathLiteral = TSRef<PathLiteral>::New(InQualifier, NullWhence());
+                AppendChild(NewPathLiteral);
+            }
+            else
+            {
+                TSRef<Identifier> NewQualifier = TSRef<Identifier>::New(InQualifier, NullWhence());
+                AppendChild(NewQualifier);
+            }
+
+            return true;
+        }
+
+        TSRef<Node> Identifier::CloneNode() const
+        {
+            TSRef<Identifier> NewNode = TSRef<Identifier>::New(GetSourceText(), _Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        void Identifier::CloneNodeFields(Identifier* DestNode) const
+        {
+            CAtom::CloneNodeFields(DestNode);
+
+            DestNode->_QualifierPostComments.Reserve(_QualifierPostComments.Num());
+            for (const TSRef<Node>& PostComment : _QualifierPostComments)
+            {
+                DestNode->_QualifierPostComments.Emplace(PostComment->CloneNode());
+            }
+
+            DestNode->_QualifierPreComments.Reserve(_QualifierPreComments.Num());
+            for (const TSRef<Node>& PreComment : _QualifierPreComments)
+            {
+                DestNode->_QualifierPreComments.Emplace(PreComment->CloneNode());
+            }
+
+            DestNode->_bCanBeQualified = _bCanBeQualified;
+        }
+
+        TSRef<Node> Clause::CloneNode() const
+        {
+            TSRef<Clause> NewNode = TSRef<Clause>::New(_Whence, _Form, _Punctuation);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        void Package::CloneNodeFields(Package* DestNode) const
+        {
+            Node::CloneNodeFields(DestNode);
+            DestNode->_DirPath = _DirPath;
+            DestNode->_FilePath = _FilePath;
+            DestNode->_VersePath = _VersePath;
+            DestNode->_DependencyPackages = _DependencyPackages;
+            DestNode->_VniDestDir = _VniDestDir;
+            DestNode->_Role = _Role;
+            DestNode->_VerseScope = _VerseScope;
+            DestNode->_VerseVersion = _VerseVersion;
+            DestNode->_UploadedAtFNVersion = _UploadedAtFNVersion;
+            DestNode->_bTreatModulesAsImplicit = _bTreatModulesAsImplicit;
+            DestNode->_bAllowExperimental = _bAllowExperimental;
+            DestNode->_bEnableSceneGraph = _bEnableSceneGraph;
+        }
+
+        TSRef<Node> Project::CloneNode() const
+        {
+            TSRef<Project> NewNode = TSRef<Project>::New(_Name);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        void Project::CloneNodeFields(Project* DestNode) const
+        {
+            Node::CloneNodeFields(DestNode);
+            DestNode->_FilePath = _FilePath;
+        }
+
+        TSRef<Node> Placeholder::CloneNode() const
+        {
+            TSRef<Placeholder> NewNode = TSRef<Placeholder>::New(GetSourceText(), _Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> ParseError::CloneNode() const
+        {
+            TSRef<ParseError> NewNode = TSRef<ParseError>::New(_Error, _Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> Module::CloneNode() const
+        {
+            TSRef<Module> NewNode = TSRef<Module>::New(_Name);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        void Module::CloneNodeFields(Module* DestNode) const
+        {
+            Node::CloneNodeFields(DestNode);
+
+            DestNode->_FilePath = _FilePath;
+        }
+
+        TSRef<Node> Operator::CloneNode() const
+        {
+            TSRef<Operator> NewNode = TSRef<Operator>::New(GetSourceText(), _Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> PathLiteral::CloneNode() const
+        {
+            TSRef<PathLiteral> NewNode = TSRef<PathLiteral>::New(GetSourceText(), _Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> Snippet::CloneNode() const
+        {
+            TSRef<Snippet> NewNode = TSRef<Snippet>::New();
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        void Snippet::CloneNodeFields(Snippet* DestNode) const
+        {
+            Node::CloneNodeFields(DestNode);
+            DestNode->_Path = _Path;
+            DestNode->_SnippetVersion = _SnippetVersion;
+            DestNode->_Form = _Form;
+        }
+
+        TSRef<Node> IntLiteral::CloneNode() const
+        {
+            TSRef<IntLiteral> NewNode = TSRef<IntLiteral>::New(GetSourceText(), _Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> FloatLiteral::CloneNode() const
+        {
+            TSRef<FloatLiteral> NewNode = TSRef<FloatLiteral>::New(GetSourceText(), _Format, _Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> Macro::CloneNode() const
+        {
+            TSRef<Macro> NewNode = TSRef<Macro>::New(_Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> FlowIf::CloneNode() const
+        {
+            TSRef<FlowIf> NewNode = TSRef<FlowIf>::New(_Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+
+        TSRef<Node> CharLiteral::CloneNode() const
+        {
+            TSRef<CharLiteral> NewNode = TSRef<CharLiteral>::New(GetSourceText(), _Format, _Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> Escape::CloneNode() const
+        {
+            TSRef<Escape> NewNode = TSRef<Escape>::New(_Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> StringLiteral::CloneNode() const
+        {
+            TSRef<StringLiteral> NewNode = TSRef<StringLiteral>::New(_Whence, GetSourceText().ToStringView());
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> InterpolatedString::CloneNode() const
+        {
+            TSRef<InterpolatedString> NewNode = TSRef<InterpolatedString>::New(_Whence, GetSourceText().ToStringView());
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> Interpolant::CloneNode() const
+        {
+            TSRef<Interpolant> NewNode = TSRef<Interpolant>::New(_Whence, GetSourceText().ToStringView());
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> Control::CloneNode() const
+        {
+            TSRef<Control> NewNode = TSRef<Control>::New(_Whence, _Keyword);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> TypeSpec::CloneNode() const
+        {
+            TSRef<TypeSpec> NewNode = TSRef<TypeSpec>::New(_Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        void TypeSpec::CloneNodeFields(TypeSpec* DestNode) const
+        {
+            Node::CloneNodeFields(DestNode);
+            DestNode->_TypeSpecComments.Reserve(_TypeSpecComments.Num());
+            for (const TSRef<Node>& TypeSpecComment : _TypeSpecComments)
+            {
+                DestNode->AppendTypeSpecComment(TypeSpecComment->CloneNode());
+            }
+        }
+
+        TSRef<Node> PrefixOpLogicalNot::CloneNode() const
+        {
+            TSRef<PrefixOpLogicalNot> NewNode = TSRef<PrefixOpLogicalNot>::New(_Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> Mutation::CloneNode() const
+        {
+            TSRef<Mutation> NewNode = TSRef<Mutation>::New(_Whence, _Keyword, _bLive);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> BinaryOpCompare::CloneNode() const
+        {
+            TSRef<BinaryOpCompare> NewNode = TSRef<BinaryOpCompare>::New(_Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+
+        TSRef<Node> BinaryOpLogicalAnd::CloneNode() const
+        {
+            TSRef<BinaryOpLogicalAnd> NewNode = TSRef<BinaryOpLogicalAnd>::New(_Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> BinaryOpLogicalOr::CloneNode() const
+        {
+            TSRef<BinaryOpLogicalOr> NewNode = TSRef<BinaryOpLogicalOr>::New(_Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> BinaryOpRange::CloneNode() const
+        {
+            TSRef<BinaryOpRange> NewNode = TSRef<BinaryOpRange>::New(_Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> BinaryOpArrow::CloneNode() const
+        {
+            TSRef<BinaryOpArrow> NewNode = TSRef<BinaryOpArrow>::New(_Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> Definition::CloneNode() const
+        {
+            TSRef<Definition> NewNode = TSRef<Definition>::New(_Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> Lambda::CloneNode() const
+        {
+            TSRef<Lambda> NewNode = TSRef<Lambda>::New(_Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> Where::CloneNode() const
+        {
+            TSRef<Where> NewNode = TSRef<Where>::New(_Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> Assignment::CloneNode() const
+        {
+            TSRef<Assignment> NewNode = TSRef<Assignment>::New(_Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> Comment::CloneNode() const
+        {
+            TSRef<Comment> NewNode = TSRef<Comment>::New(_Type, GetSourceText().ToStringView(), _Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> Parens::CloneNode() const
+        {
+            TSRef<Parens> NewNode = TSRef<Parens>::New(_Whence, _Form);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        TSRef<Node> Commas::CloneNode() const
+        {
+            TSRef<Commas> NewNode = TSRef<Commas>::New(_Whence);
+            CloneNodeFields(NewNode);
+
+            return NewNode;
+        }
+
+        // If any of these types change size, we should be sure to update the
+        // cloning functions to do the appropriate things.
+        static_assert(sizeof(Node) == 168);
+        static_assert(sizeof(Clause) == 176);
+        static_assert(sizeof(CAtom) == 184);
+        static_assert(sizeof(Snippet) == 200);
+        static_assert(sizeof(Module) == 200);
+        static_assert(sizeof(Package) == 304);
+        static_assert(sizeof(Project) == 200);
+        static_assert(sizeof(Definition) == 168);
+        static_assert(sizeof(Assignment) == 168);
+        static_assert(sizeof(FlowIf) == 168);
+        static_assert(sizeof(BinaryOpLogicalOr) == 168);
+        static_assert(sizeof(BinaryOpLogicalAnd) == 168);
+        static_assert(sizeof(PrefixOpLogicalNot) == 168);
+        static_assert(sizeof(BinaryOpCompare) == 168);
+        static_assert(sizeof(TypeSpec) == 192);
+        static_assert(sizeof(BinaryOp) == 168);
+        static_assert(sizeof(BinaryOpRange) == 168);
+        static_assert(sizeof(BinaryOpArrow) == 168);
+        static_assert(sizeof(PrePostCall) == 168);
+        static_assert(sizeof(Lambda) == 168);
+        static_assert(sizeof(Control) == 176);
+        static_assert(sizeof(Macro) == 168);
+        static_assert(sizeof(Parens) == 176);
+        static_assert(sizeof(ParseError) == 176);
+        static_assert(sizeof(Escape) == 168);
+
     } // namespace Vst
 
-    int32_t GetSignedDistanceBetweenPositionAndLocus(const SLocus& A, const SPosition& B, const CUTF8StringView& SourceText)
+    int32_t GetSignedDistanceBetweenPositionAndLocus(const SLocus& A, const SPosition& B, const uLang::SIndexedSourceText& SourceText)
     {
         ULANG_ASSERTF(A.IsValid() && B.IsValid(), "Invalid parameters passed into function!");
-        ULANG_ASSERTF(!SourceText.IsEmpty(), "Invalid zero-length text was specified!");
+        ULANG_ASSERTF(!SourceText._SourceText.IsEmpty(), "Invalid zero-length text was specified!");
         if (A.GetBegin() == B || A.GetEnd() == B)
         {
             return 0;
@@ -2288,7 +2794,7 @@ namespace Verse
         {
             return INT32_MAX;
         }
-        const uLang::SIdxRange RangeA = SourceText.SubRange(SourceTextA);
+        const uLang::SIdxRange RangeA = SourceText._SourceText.ToStringView().SubRange(SourceTextA);
         uLang::TOptional<int32_t> IndexPositionB = uLang::ScanToRowCol(SourceText, B);
         ULANG_ASSERTF(IndexPositionB.IsSet(), "The position provided was not valid for the source text!");
         if (A.IsInRange(B))
@@ -2305,5 +2811,4 @@ namespace Verse
         // A comes after B
         return (RangeA._Begin - IndexPositionB.GetValue()) * -1;
     }
-
 }  // namespace Verse

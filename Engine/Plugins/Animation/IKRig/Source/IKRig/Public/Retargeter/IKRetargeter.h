@@ -310,6 +310,7 @@ private:
 #endif
 	UE_API void CleanRetargetPoses();
 	UE_API void CleanOpStack();
+	UE_API void PostLoadOpStack();
 	
 	// make the provided op name valid and unique
 	// NOTE: if InIndexOfOp is INDEX_None, then it assumes this is a new op
@@ -344,16 +345,48 @@ public:
 #if WITH_EDITORONLY_DATA
 	
 	// The offset applied to the target mesh in the editor viewport. 
-	UPROPERTY(EditAnywhere, Category = PreviewSettings)
+	UPROPERTY(EditAnywhere, Category = PreviewOffset)
 	FVector TargetMeshOffset;
 
 	// Scale the target mesh in the viewport for easier visualization next to the source.
-	UPROPERTY(EditAnywhere, Category = PreviewSettings, meta = (UIMin = "0.01", UIMax = "10.0"))
+	UPROPERTY(EditAnywhere, Category = PreviewOffset, meta = (UIMin = "0.01", UIMax = "10.0"))
 	float TargetMeshScale = 1.0f;
 
 	// The offset applied to the source mesh in the editor viewport. 
-	UPROPERTY(EditAnywhere, Category = PreviewSettings)
+	UPROPERTY(EditAnywhere, Category = PreviewOffset)
 	FVector SourceMeshOffset;
+
+	// Show/hide the source skeletal mesh in the editor viewport.
+	UPROPERTY(EditAnywhere, Category = PreviewVisibility)
+	bool bShowSourceMesh = true;
+
+	// Show/hide the target skeletal mesh in the editor viewport.
+	UPROPERTY(EditAnywhere, Category = PreviewVisibility)
+	bool bShowTargetMesh = true;
+
+	// Show/hide the source skeleton in the editor viewport. Note: the viewport must be showing bones to see the skeleton.
+	UPROPERTY(EditAnywhere, Category = PreviewVisibility)
+	bool bShowSourceSkeleton = true;
+
+	// Show/hide the target skeleton in the editor viewport. Note: the viewport must be showing bones to see the skeleton.
+	UPROPERTY(EditAnywhere, Category = PreviewVisibility)
+	bool bShowTargetSkeleton = true;
+
+	// Override the source skeleton color in the editor viewport.
+	UPROPERTY(EditAnywhere, Category = SkeletonColorOverride)
+	bool bOverrideSourceSkeletonColor = false;
+
+	// Override the source skeleton color in the editor viewport.
+	UPROPERTY(EditAnywhere, Category = SkeletonColorOverride)
+	FLinearColor SourceOverideColor = FLinearColor::Blue;
+
+	// Override the target skeleton color in the editor viewport.
+	UPROPERTY(EditAnywhere, Category = SkeletonColorOverride)
+	bool bOverrideTargetSkeletonColor = false;
+
+	// Override the target skeleton color in the editor viewport.
+	UPROPERTY(EditAnywhere, Category = SkeletonColorOverride)
+	FLinearColor TargetOverideColor = FLinearColor::Red;
 
 	// When true, animation sequences with "Force Root Lock" turned On will act as though it is Off.
 	// This affects only the preview in the retarget editor. Use ExportRootLockMode to control exported animation behavior.
@@ -364,6 +397,10 @@ public:
 	// Toggle debug drawing for retargeting in the viewport. 
 	UPROPERTY(EditAnywhere, Category = DebugSettings)
 	bool bDebugDraw = true;
+
+	// Toggle performance profiling of the op stack. 
+	UPROPERTY(EditAnywhere, Category = DebugSettings)
+	bool bProfileOps = false;
 	
 	// The visual size of the bones in the viewport (saved between sessions). This is set from the viewport Character>Bones menu
 	UPROPERTY()

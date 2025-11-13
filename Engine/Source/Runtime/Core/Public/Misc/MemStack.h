@@ -117,19 +117,19 @@ public:
 		FreeChunks(nullptr);
 	}
 
-	FORCEINLINE uint8* PushBytes(size_t AllocSize, size_t Alignment)
+	UE_FORCEINLINE_HINT uint8* PushBytes(size_t AllocSize, size_t Alignment)
 	{
 		return (uint8*)Alloc(AllocSize, FMath::Max(AllocSize >= 16 ? (size_t)16 : (size_t)8, Alignment));
 	}
 
-	FORCEINLINE bool CanFitInPage(size_t AllocSize, size_t Alignment) const
+	inline bool CanFitInPage(size_t AllocSize, size_t Alignment) const
 	{
 		const uint8* Result = Align(Top, Alignment);
 		const uint8* NewTop = Result + AllocSize;
 		return NewTop <= End;
 	}
 
-	FORCEINLINE void* Alloc(size_t AllocSize, size_t Alignment)
+	inline void* Alloc(size_t AllocSize, size_t Alignment)
 	{
 		// Debug checks.
 		checkSlow(AllocSize>=0);
@@ -157,23 +157,23 @@ public:
 		return Result;
 	}
 
-	FORCEINLINE uint8* GetTop() const
+	UE_FORCEINLINE_HINT uint8* GetTop() const
 	{
 		return Top;
 	}
 
 	/** return true if this stack is empty. */
-	FORCEINLINE bool IsEmpty() const
+	UE_FORCEINLINE_HINT bool IsEmpty() const
 	{
 		return TopChunk == nullptr;
 	}
 
-	FORCEINLINE void Flush()
+	inline void Flush()
 	{
 		check(!NumMarks);
 		FreeChunks(nullptr);
 	}
-	FORCEINLINE int32 GetNumMarks()
+	UE_FORCEINLINE_HINT int32 GetNumMarks()
 	{
 		return NumMarks;
 	}
@@ -410,7 +410,7 @@ public:
 		 * Assumes that the allocator is currently empty, i.e. memory may be allocated but any existing elements have already been destructed (if necessary).
 		 * @param Other - The allocator to move the state from.  This allocator should be left in a valid empty state.
 		 */
-		FORCEINLINE void MoveToEmpty(ForElementType& Other)
+		inline void MoveToEmpty(ForElementType& Other)
 		{
 			checkSlow(this != &Other);
 
@@ -419,7 +419,7 @@ public:
 		}
 
 		// FContainerAllocatorInterface
-		FORCEINLINE ElementType* GetAllocation() const
+		UE_FORCEINLINE_HINT ElementType* GetAllocation() const
 		{
 			return Data;
 		}
@@ -452,20 +452,20 @@ public:
 				}
 			}
 		}
-		FORCEINLINE SizeType CalculateSlackReserve(SizeType NewMax, SIZE_T NumBytesPerElement) const
+		UE_FORCEINLINE_HINT SizeType CalculateSlackReserve(SizeType NewMax, SIZE_T NumBytesPerElement) const
 		{
 			return DefaultCalculateSlackReserve(NewMax, NumBytesPerElement, false, Alignment);
 		}
-		FORCEINLINE SizeType CalculateSlackShrink(SizeType NewMax, SizeType CurrentMax, SIZE_T NumBytesPerElement) const
+		UE_FORCEINLINE_HINT SizeType CalculateSlackShrink(SizeType NewMax, SizeType CurrentMax, SIZE_T NumBytesPerElement) const
 		{
 			return DefaultCalculateSlackShrink(NewMax, CurrentMax, NumBytesPerElement, false, Alignment);
 		}
-		FORCEINLINE SizeType CalculateSlackGrow(SizeType NewMax, SizeType CurrentMax, SIZE_T NumBytesPerElement) const
+		UE_FORCEINLINE_HINT SizeType CalculateSlackGrow(SizeType NewMax, SizeType CurrentMax, SIZE_T NumBytesPerElement) const
 		{
 			return DefaultCalculateSlackGrow(NewMax, CurrentMax, NumBytesPerElement, false, Alignment);
 		}
 
-		FORCEINLINE SIZE_T GetAllocatedSize(SizeType CurrentMax, SIZE_T NumBytesPerElement) const
+		UE_FORCEINLINE_HINT SIZE_T GetAllocatedSize(SizeType CurrentMax, SIZE_T NumBytesPerElement) const
 		{
 			return CurrentMax * NumBytesPerElement;
 		}

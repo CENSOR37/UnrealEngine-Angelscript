@@ -3,6 +3,7 @@
 #include "UbaSessionClient.h"
 #include "UbaApplicationRules.h"
 #include "UbaConfig.h"
+#include "UbaEnvironment.h"
 #include "UbaNetworkClient.h"
 #include "UbaNetworkMessage.h"
 #include "UbaProcess.h"
@@ -29,14 +30,29 @@ namespace uba
 		}
 	}
 
+	SessionClientCreateInfo::SessionClientCreateInfo(Storage& s, NetworkClient& c, LogWriter& writer) : SessionCreateInfo(s, writer), client(c)
+	{
+		// By default we keep all files in memory
+		keepOutputFileMemoryMapsThreshold = InvalidValue;
+	}
+
 	void SessionClientCreateInfo::Apply(const Config& config)
 	{
 		SessionCreateInfo::Apply(config);
 
 		if (const ConfigTable* table = config.GetTable(TC("Session")))
 		{
+			table->GetValueAsU32(maxProcessCount, TC("MaxProcessCount"));
 			table->GetValueAsBool(useDependencyCrawler, TC("UseDependencyCrawler"));
 			table->GetValueAsU32(pingTimeoutSecondsPrintCallstacks, TC("PingTimeoutSecondsPrintCallstacks"));
+			table->GetValueAsU32(maxIdleSeconds, TC("MaxIdleSeconds"));
+			table->GetValueAsBool(killRandom, TC("KillRandom"));
+			table->GetValueAsBool(useStorage, TC("UseStorage"));
+			u32 temp;
+			if (table->GetValueAsU32(temp, TC("MemWaitLoadPercent")))
+				memWaitLoadPercent = u8(temp);
+			if (table->GetValueAsU32(temp, TC("MemKillLoadPercent")))
+				memKillLoadPercent = u8(temp);
 		}
 	}
 
@@ -78,7 +94,7 @@ namespace uba
 
 		m_useDependencyCrawler = info.useDependencyCrawler;
 
-		m_processIdCounter = ~0u / 2; // We set this value to a very high value.. because it will be used by child processes and we don't want id from server and child process id to collide
+		m_processIdCounter = 1'000'000; // We set this value to a very high value.. because it will be used by child processes and we don't want id from server and child process id to collide
 
 		if (m_name.IsEmpty())
 			GetComputerNameW(m_name);
@@ -95,6 +111,8 @@ namespace uba
 		}
 
 		m_nameToHashTableMem.Init(NameToHashMemSize);
+
+		m_trace.SetThreadUpdateCallback([this]() { TraceSessionUpdate(); }, info.traceIntervalMs);
 
 		Create(info);
 
@@ -522,7 +540,7 @@ namespace uba
 
 		constexpr bool writeCompressed = false;
 		constexpr bool isTemp = true;
-		return m_storage.CopyOrLink(casKey, out.data, fileAttributes, writeCompressed, {}, isTemp, allowHardlink);
+		return m_storage.CopyOrLink(casKey, out.data, fileAttributes, writeCompressed, 0, {}, isTemp, allowHardlink);
 	}
 
 	bool SessionClient::ProcessThreadStart(ProcessImpl& process)
@@ -606,7 +624,7 @@ namespace uba
 					bool storeUncompressed = memoryMapAlignment == 0;
 					bool allowProxy = rules.AllowStorageProxy(fileName);
 					if (!RetrieveCasFile(newCasKey, fileSize, casKey, fileName.data, storeUncompressed, allowProxy))
-						return m_logger.Error(TC("Error retrieving cas entry %s (%s)"), CasKeyString(casKey).str, fileName.data);
+						return m_logger.Error(TC("Error retrieving cas entry %s (%s) (1)"), CasKeyString(casKey).str, fileName.data);
 
 					if (!m_storage.GetCasFileName(newName, newCasKey))
 						return false;
@@ -637,7 +655,7 @@ namespace uba
 						Storage::RetrieveResult result;
 						bool allowProxy = rules.AllowStorageProxy(fileName);
 						if (!m_storage.RetrieveCasFile(result, casKey, fileName.data, &m_fileMappingBuffer, memoryMapAlignment, allowProxy))
-							return m_logger.Error(TC("Error retrieving cas entry %s (%s)"), CasKeyString(casKey).str, fileName.data);
+							return m_logger.Error(TC("Error retrieving cas entry %s (%s) (2)"), CasKeyString(casKey).str, fileName.data);
 						entry.success = true;
 						entry.contentSize = result.size;
 						entry.mapping = result.view.handle;
@@ -724,7 +742,7 @@ namespace uba
 			if (!pair.second.mappingHandle.IsValid())
 				m_logger.Warning(TC("%s is not using file mapping"), file.name.c_str());
 #endif
-			bool keepMappingInMemory = IsWindows && !IsRarelyReadAfterWritten(process, file.name);
+			bool keepMappingInMemory = IsWindows && !IsRarelyReadAfterWritten(process, file.name) && file.mappingWritten < m_keepOutputFileMemoryMapsThreshold;
 			bool compressed = rules.SendFileCompressedFromClient(file.name);
 			if (!SendFile(file, process.GetId(), keepMappingInMemory, compressed))
 				return false;
@@ -1305,17 +1323,23 @@ namespace uba
 		writer.WriteCasKey(keys[0]);
 		writer.WriteCasKey(keys[1]);
 
+		StringBuffer<256> machineId;
+		GetMachineId(machineId);
+		writer.WriteString(machineId);
+
 		writer.WriteU32(m_maxProcessCount);
 		writer.WriteBool(m_dedicated);
 
 		StringBuffer<> info;
-		GetSystemInfo(info);
+		GetSystemInfo(m_logger, info);
+		info.Append(' ');
+		GetSessionInfo(info);
 		writer.WriteString(info);
 
 		u64 memAvail;
 		u64 memTotal;
-		GetMemoryInfo(memAvail, memTotal);
-		float cpuLoad = UpdateCpuLoad();
+		GetMemoryInfo(m_logger, memAvail, memTotal);
+		float cpuLoad = m_trace.UpdateCpuLoad();
 
 		m_cpuUsage = cpuLoad;
 		m_memAvail = memAvail;
@@ -1406,14 +1430,13 @@ namespace uba
 		if (m_shouldSendTraceToServer)
 		{
 			//if (m_detailedTrace)
-			{
 				m_client.SetWorkTracker(&m_trace);
-			}
-			StartTrace(nullptr, 256);
+
+			m_trace.StartWriteAndThread(nullptr, 256*1024*1024, true);
 		}
 		else
 		{
-			StartTraceThread(); // We still use trace thread for ping messages
+			m_trace.StartThread(); // We still use trace thread for ping messages
 		}
 
 		BuildEnvironmentVariables(reader);
@@ -1434,17 +1457,21 @@ namespace uba
 		}
 
 		#if PLATFORM_WINDOWS
-		AddEnvironmentVariableNoLock(TC("TEMP"), m_tempPath.data);
-		AddEnvironmentVariableNoLock(TC("TMP"), m_tempPath.data);
+		AddEnvironmentVariableNoLock(TCV("TEMP"), m_tempPath);
+		AddEnvironmentVariableNoLock(TCV("TMP"), m_tempPath);
 		#else
-		AddEnvironmentVariableNoLock(TC("TMPDIR"), m_tempPath.data);
+		AddEnvironmentVariableNoLock(TCV("TMPDIR"), m_tempPath);
 		#endif
 
 		StringBuffer<> v;
 		for (auto& var : m_localEnvironmentVariables)
-			if (GetEnvironmentVariableW(var, v.data, v.capacity))
-				AddEnvironmentVariableNoLock(var, v.data);
-
+		{
+			if (u32 res = GetEnvironmentVariableW(var, v.data, v.capacity))
+			{
+				v.count = res;
+				AddEnvironmentVariableNoLock(ToView(var), v);
+			}
+		}
 		m_environmentVariables.push_back(0);
 	}
 
@@ -1633,7 +1660,7 @@ namespace uba
 		if (TimeToMs(time - m_lastPingSendTime) < 2000) // Ping every ~2 seconds... this is so server can disconnect a client quickly if no ping is coming
 			return;
 
-		float cpuLoad = UpdateCpuLoad();
+		float cpuLoad = m_trace.UpdateCpuLoad();
 		m_cpuUsage = cpuLoad;
 
 		StackBinaryWriter<128> writer;
@@ -1767,7 +1794,7 @@ namespace uba
 
 		writer.WriteU32(m_sessionId);
 
-		WriteSummary(writer, [&](Logger& logger)
+		Trace::WriteSummaryText(writer, [&](Logger& logger)
 			{
 				PrintSummary(logger);
 				m_storage.PrintSummary(logger);
@@ -1910,7 +1937,7 @@ namespace uba
 
 			FlushDeadProcesses();
 
-			GetMemoryInfo(memAvail, memTotal);
+			GetMemoryInfo(m_logger, memAvail, memTotal);
 			m_memAvail = memAvail;
 			m_memTotal = memTotal;
 
@@ -1924,7 +1951,7 @@ namespace uba
 					SCOPED_FUTEX(rec.lock, lock);
 					if (rec.isDone)
 						continue;
-					rec.handle.Cancel(true);
+					rec.handle.Cancel();
 					rec.isKilled = true;
 					SendReturnProcess(rec.handle.GetId(), TC("Running out of memory"));
 					++m_stats.killCount;
@@ -1952,7 +1979,7 @@ namespace uba
 
 				if (!firstCall)
 				{
-					GetMemoryInfo(memAvail, memTotal);
+					GetMemoryInfo(m_logger, memAvail, memTotal);
 					m_memAvail = memAvail;
 					m_memTotal = memTotal;
 				}
@@ -2190,15 +2217,15 @@ namespace uba
 		m_client.FlushWork();
 
 
-		StopTraceThread();
+		m_trace.StopThread();
+		m_trace.SetThreadUpdateCallback({});
 
 		if (m_shouldSendTraceToServer)
 		{
 			// Can't disable this, it can cause race conditions
 			//m_client.SetWorkTracker(nullptr);
 
-			StackBinaryWriter<SendMaxSize> writer;
-			WriteSummary(writer, [&](Logger& logger)
+			m_trace.WriteSessionSummary([&](Logger& logger)
 				{
 					PrintSummary(logger);
 					m_storage.PrintSummary(logger);
@@ -2206,11 +2233,10 @@ namespace uba
 					KernelStats::GetGlobal().Print(logger, true);
 					PrintContentionSummary(logger);
 				});
-			m_trace.SessionSummary(0, writer.GetData(), writer.GetPosition());
 
 			StringBuffer<> ubaFile(m_sessionLogDir);
 			ubaFile.Append(TCV("Trace.uba"));
-			if (StopTrace(ubaFile.data))
+			if (m_trace.StopWrite(ubaFile.data))
 			{
 				WrittenFile f;
 				f.backedName = ubaFile.data;

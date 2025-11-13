@@ -35,6 +35,7 @@
 #include "Serialization/PackageWriter.h"
 #include "Serialization/PropertyLocalizationDataGathering.h"
 #include "Serialization/UnversionedPropertySerialization.h"
+#include "Serialization/ImportTypeHierarchy.h"
 #include "UObject/DebugSerializationFlags.h"
 #include "UObject/EditorObjectVersion.h"
 #include "UObject/InstanceDataObjectUtils.h"
@@ -56,6 +57,7 @@
 #include "VerseVM/VVMGlobalProgram.h"
 #include "VerseVM/VVMMap.h"
 #include "VerseVM/VVMPackage.h"
+#include "VerseVM/VVMRef.h"
 #include "VerseVM/VVMValueObject.h"
 #include "VerseVM/VVMVerseClass.h"
 #include "VerseVM/VVMVerseStruct.h"
@@ -77,6 +79,15 @@ static FAutoConsoleVariableRef CVar_FixupStandaloneFlags(
 	TEXT("save.FixupStandaloneFlags"),
 	GFixupStandaloneFlags,
 	TEXT("If non-zero, when the UAsset of a package is missing RF_Standalone, the flag is added. If zero, the flags are not changed and the save fails.")
+);
+
+int32 GMemoryMappedBulkDataAlignment = 1;
+static FAutoConsoleVariableRef CVar_MemoryMappedBulkDataAlignment(
+	TEXT("cook.MemoryMappedBulkDataAlignment"),
+	GMemoryMappedBulkDataAlignment,
+	TEXT("0 - Target platform memory mapping alignment is respected, might result in big zero-padding")
+	TEXT("1 - No special alignment required, 1-byte alignment used (no padding, default)")															  
+	TEXT("Any other non-zero value - overrides the memory mapped data alignment, implies padding")
 );
 
 ESavePackageResult WriteAdditionalFiles(FSaveContext& SaveContext, FScopedSlowTask& SlowTask, int64& VirtualExportsFileOffset);
@@ -440,13 +451,29 @@ ESavePackageResult HarvestPackage(FSaveContext& SaveContext)
 					OptionalContext.AddImport(It->Obj);
 					// Flag the package itself to be an import
 					bHasNonOptionalSelfReference = true;
+					It.RemoveCurrent();
 				}
 				// if not found in the game context and the reference directly came from an optional object, record an illegal reference
 				else if (It->bFromOptionalReference)
 				{
-					SaveContext.RecordIllegalReference(nullptr, It->Obj, EIllegalRefReason::ReferenceFromOptionalToMissingGameExport);
+					// TODO: Suppress this error and leave the object in the optional realm on Server builds, because it does not work in
+					// some cases on multiplatform cooks. EditorOptional is a global commandline setting that applies to all platforms in
+					// a multiplatform cook, but on some projects the project cooks Client and Server together and wants editoroptional
+					// only on client, so it cooks both of them as editoroptional. But then server doesn't support editoroptional for
+					// objects that are in ClassesExcludedOnDedicatedServer but that are referenced both from optional and from gamerealm
+					// objects; we get this error because the object is stripped from the game realm but remains in the optional realm.
+					// 
+					// Change EditorOptional to be specifiable per platform, and remove this suppression.
+					if (!SaveContext.GetTargetPlatform()->IsServerOnly())
+					{
+						SaveContext.RecordIllegalReference(nullptr, It->Obj, EIllegalRefReason::ReferenceFromOptionalToMissingGameExport);
+						It.RemoveCurrent();
+					}
 				}
-				It.RemoveCurrent();
+				else
+				{
+					It.RemoveCurrent();
+				}
 			}
 		}
 		// Also add the current package itself as an import if we are referencing any non optional export
@@ -763,7 +790,8 @@ ESavePackageResult ValidateExports(FSaveContext& SaveContext)
 }
 
 ESavePackageResult ValidateIllegalReferences(FSaveContext& SaveContext, TArray<UObject*>& PrivateObjects,
-	TArray<UObject*>& PrivateContentObjects, TArray<UObject*>& ObjectsInOtherMaps)
+	TArray<UObject*>& PrivateContentObjects, TArray<UObject*>& ObjectsInOtherMaps,
+	ESaveRealm HarvestedRealm)
 {
 	FFormatNamedArguments Args;
 
@@ -793,17 +821,13 @@ ESavePackageResult ValidateIllegalReferences(FSaveContext& SaveContext, TArray<U
 
 	if (ObjectsToCheck)
 	{
-		// Override GIsSavingPackage because we're no longer saving packages at this point and some serialization code can trigger a
-		// a StaticFindObject during referencing finding, which is disallowed during package saving.
-		// 
-		// This will temporarily override the value of GIsSavingPackage by FScopedSavingFlag in InnerSave.
-		TGuardValue<bool> IsSavingPackageGuard(GIsSavingPackage, false);
-
 		UObject* MostLikelyCulprit = nullptr;
 		UObject* Referencer = nullptr;
 		const FProperty* ReferencerProperty = nullptr;
 		bool IsCulpritArchetype;
-		UE::SavePackageUtilities::FindMostLikelyCulprit(*ObjectsToCheck, MostLikelyCulprit, Referencer, ReferencerProperty, IsCulpritArchetype, &SaveContext);
+		FString CulpritDiagnostics;
+		UE::SavePackageUtilities::FindMostLikelyCulprit(*ObjectsToCheck, SaveContext, HarvestedRealm, MostLikelyCulprit,
+			Referencer, ReferencerProperty, IsCulpritArchetype, CulpritDiagnostics);
 
 		UObject* ReferencerOuter = Referencer ? Referencer->GetOuter() : nullptr;
 
@@ -826,6 +850,7 @@ ESavePackageResult ValidateIllegalReferences(FSaveContext& SaveContext, TArray<U
 
 		FString ErrorMessage = FString::Printf(TEXT("%s%s%s"), *ErrorPrologue, *ReferenceDescription, *ErrorEpilogue);
 
+		UE_LOG(LogSavePackage, Warning, TEXT("%s"), *CulpritDiagnostics);
 		if (SaveContext.IsGenerateSaveError())
 		{
 			SaveContext.GetError()->Logf(ELogVerbosity::Warning, TEXT("%s"), *ErrorMessage);
@@ -939,6 +964,7 @@ ESavePackageResult ValidateImports(FSaveContext& SaveContext)
 	TArray<UObject*> PrivateContentObjects;
 	TArray<UObject*> ObjectsInOtherMaps;
 	const TSet<TObjectPtr<UObject>>& Imports = SaveContext.GetImports();
+	ESaveRealm HarvestedRealm = SaveContext.GetCurrentHarvestingRealm();
 	const TSet<TObjectPtr<UObject>>& DirectImports = SaveContext.GetDirectImports();
 	UE_COOK_RESULTPROJECTION_SCOPED(UE::Cook::ResultProjection::PackageAndClass);
 	for (const TObjectPtr<UObject>& Import : Imports)
@@ -1032,7 +1058,7 @@ ESavePackageResult ValidateImports(FSaveContext& SaveContext)
 	}
 	if (PrivateObjects.Num() > 0 || PrivateContentObjects.Num() > 0 || ObjectsInOtherMaps.Num() > 0)
 	{
-		return ValidateIllegalReferences(SaveContext, PrivateObjects, PrivateContentObjects, ObjectsInOtherMaps);
+		return ValidateIllegalReferences(SaveContext, PrivateObjects, PrivateContentObjects, ObjectsInOtherMaps, HarvestedRealm);
 	}
 
 	// Validate External Import Rules
@@ -1079,6 +1105,7 @@ ESavePackageResult CreateLinker(FSaveContext& SaveContext)
 	{
 		LinkerSave->SetOutputDevice(SaveContext.GetError());
 	}
+	LinkerSave->AssignSaveContext(&SaveContext);
 	LinkerSave->SetTransientPropertyOverrides(SaveContext.GetTransientPropertyOverrides());
 	LinkerSave->bUpdatingLoadedPath = SaveContext.IsUpdatingLoadedPath();
 	LinkerSave->bProceduralSave = SaveContext.IsProceduralSave();
@@ -1232,7 +1259,8 @@ ESavePackageResult BuildLinker(FSaveContext& SaveContext)
 			{
 				if (TargetPlatform->SupportsFeature(ETargetPlatformFeatures::MemoryMappedFiles))
 				{
-					Linker->SetMemoryMapAlignment(TargetPlatform->GetMemoryMappingAlignment());
+					int64 MemoryMapAlignment = GMemoryMappedBulkDataAlignment > 0 ? GMemoryMappedBulkDataAlignment : TargetPlatform->GetMemoryMappingAlignment();
+					Linker->SetMemoryMapAlignment(MemoryMapAlignment);
 				}
 				Linker->SetFileRegionsEnabled(TargetPlatform->SupportsFeature(ETargetPlatformFeatures::CookFileRegionMetadata));
 			}
@@ -1351,7 +1379,10 @@ ESavePackageResult BuildLinker(FSaveContext& SaveContext)
 		{
 			if (Export->GetCppClassInfo()->SerializeIdentity)
 			{
-				VersePackages.Add(Context.PackageForCell(Export));
+				if (Verse::VPackage* VersePackage = Context.PackageForCell(Export))
+				{
+					VersePackages.Add(VersePackage);
+				}
 			}
 		}
 
@@ -1361,9 +1392,15 @@ ESavePackageResult BuildLinker(FSaveContext& SaveContext)
 			VersePathMap.Add(VersePackage, &VersePackage->GetRootPath());
 			for (int32 Index = 0; Index < VersePackage->NumDefinitions(); ++Index)
 			{
-				Verse::VUniqueString* VersePath = &VersePackage->GetDefinitionName(Index);
-				Verse::VCell* Cell = VersePackage->GetDefinition(Index).Follow().ExtractCell();
-				VersePathMap.Add(Cell, VersePath);
+				if (Verse::VCell* Cell = VersePackage->GetDefinition(Index).ExtractCell())
+				{
+					// Packages can re-export cells from other packages; only use their original Verse path here.
+					if (Context.PackageForCell(Cell) == VersePackage)
+					{
+						Verse::VUniqueString* VersePath = &VersePackage->GetDefinitionName(Index);
+						VersePathMap.Add(Cell, VersePath);
+					}
+				}
 			}
 		}
 	}
@@ -1529,16 +1566,20 @@ ESavePackageResult BuildLinker(FSaveContext& SaveContext)
 
 	// Build SoftPackageReference & Searchable Name Map
 	{
+		SCOPED_SAVETIMER(UPackage_Save_BuildSoftPackagesAndSearchableNames);
 		Linker->SoftPackageReferenceList = SaveContext.GetSoftPackageReferenceList().Array();
 
-		// Convert the searchable names map from UObject to packageindex
-		for (TPair<TObjectPtr<UObject>, TArray<FName>>& SearchableNamePair : SaveContext.GetSearchableNamesObjectMap())
+		if (!SaveContext.IsFilterEditorOnly())
 		{
-			const FPackageIndex PackageIndex = Linker->MapObject(SearchableNamePair.Key);
-			// This should always be in the imports already
-			if (ensure(!PackageIndex.IsNull()))
+			// Convert the searchable names map from UObject to packageindex
+			for (TPair<TObjectPtr<UObject>, TArray<FName>>& SearchableNamePair : SaveContext.GetSearchableNamesObjectMap())
 			{
-				Linker->SearchableNamesMap.FindOrAdd(PackageIndex) = MoveTemp(SearchableNamePair.Value);
+				const FPackageIndex PackageIndex = Linker->MapObject(SearchableNamePair.Key);
+				// This should always be in the imports already
+				if (ensureMsgf(!PackageIndex.IsNull(), TEXT("%s: Searchable object %s with is not mapped"), *Linker->LinkerRoot->GetFullName(), *SearchableNamePair.Key->GetFullName()))
+				{
+					Linker->SearchableNamesMap.FindOrAdd(PackageIndex) = MoveTemp(SearchableNamePair.Value);
+				}
 			}
 		}
 		SaveContext.GetSearchableNamesObjectMap().Empty();
@@ -1627,6 +1668,63 @@ ESavePackageResult BuildLinker(FSaveContext& SaveContext)
 			}
 		}
 
+#if WITH_EDITORONLY_DATA
+		// Build ImportTypeHierarchies
+		if (!SaveContext.IsCooking() && UE::Serialization::Private::FImportTypeHierarchy::IsSerializationEnabled())
+		{
+			SCOPED_SAVETIMER(UPackage_Save_BuildImportTypeHierarchies);
+
+			for (FObjectExport& Export : Linker->ExportMap)
+			{
+				if (!Export.ClassIndex.IsNull() && Export.ClassIndex.IsImport())
+				{
+					FObjectImport& ClassImport = Linker->ImportMap[Export.ClassIndex.ToImport()];
+
+					if (ClassImport.XObject)
+					{
+						UStruct* Struct = Cast<UStruct>(ClassImport.XObject);
+						if (Struct)
+						{
+							const FPackageIndex PackageIndex = Linker->MapObject(ClassImport.XObject);
+							// This should always be in the import table already.
+							if (ensureMsgf(!PackageIndex.IsNull(), TEXT("%s: Struct object: '%s' is not mapped"), *Linker->LinkerRoot->GetFullName(), *Struct->GetFullName()))
+							{
+								// Skip already processed class imports.
+								if (!Linker->ImportTypeHierarchies.Contains(PackageIndex))
+								{
+									// To avoid bloating the ImportTypeHierarchy table only create entries for types 
+									// that support PropertyBag placeholders.
+									if (UE::CanCreatePropertyBagPlaceholderForType(Struct->GetClass(), Struct))
+									{
+										UE::Serialization::Private::FImportTypeHierarchy& ImportTypeHierarchy = Linker->ImportTypeHierarchies.Add(PackageIndex);
+
+										UStruct* SuperStruct = Struct->GetSuperStruct();
+
+										while (SuperStruct && (SuperStruct != UObject::StaticClass()))
+										{
+											UClass* SuperStructClass = SuperStruct->GetClass();
+											UPackage* SuperStructPackage = SuperStruct->GetPackage();
+
+											UE::Serialization::Private::FTypeResource SuperType;
+											SuperType.TypeName = SuperStruct->GetFName();
+											SuperType.PackageName = SuperStructPackage ? SuperStructPackage->GetFName() : NAME_None;
+											SuperType.ClassName = SuperStructClass ? SuperStructClass->GetFName() : NAME_None;
+											SuperType.ClassPackageName = (SuperStructClass && SuperStructClass->GetPackage()) ? SuperStructClass->GetPackage()->GetFName() : NAME_None;
+
+											ImportTypeHierarchy.AddSuperType(MoveTemp(SuperType));
+
+											SuperStruct = SuperStruct->GetSuperStruct();
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+#endif
+
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 		for (FCellImport& CellImport : Linker->CellImportMap)
 		{
@@ -1639,8 +1737,61 @@ ESavePackageResult BuildLinker(FSaveContext& SaveContext)
 	return ReturnSuccessOrCancel();
 }
 
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+void GetCellsWithOuter(Verse::FAllocationContext Context, FSaveContext& SaveContext, UObject* Outer, TArray<Verse::VCell*>& Stack, TSet<Verse::VCell*>& Results)
+{
+	struct FSubCellVisitor : UE::SavePackageUtilities::Private::FArchiveSavePackageCollector
+	{
+		TSet<Verse::VCell*>& SubCells;
+		TArray<Verse::VCell*>& SubCellStack;
+
+		FSubCellVisitor(FSaveContext& InContext, TSet<Verse::VCell*>& InSubCells, TArray<Verse::VCell*>& InSubCellStack)
+			: FArchiveSavePackageCollector(InContext.GetArchiveSavePackageData(),
+				InContext.IsFilterEditorOnly(), InContext.IsSaveUnversionedProperties(), InContext.IsCooking())
+			, SubCells(InSubCells)
+			, SubCellStack(InSubCellStack)
+		{
+		}
+
+		virtual FArchive& operator<<(Verse::VCell*& InCell) override
+		{
+			if (InCell != nullptr)
+			{
+				if (InCell->IsA<Verse::VRef>() ||
+					InCell->IsA<Verse::VNativeStruct>() ||
+					InCell->IsA<Verse::VValueObject>() ||
+					InCell->IsA<Verse::VArrayBase>() ||
+					InCell->IsA<Verse::VMapBase>() ||
+					InCell->IsA<Verse::VOption>() ||
+					InCell->IsA<Verse::VFunction>() ||
+					InCell->IsA<Verse::VNativeFunction>())
+				{
+					bool bIsAlreadyInSet = false;
+					SubCells.Add(InCell, &bIsAlreadyInSet);
+					if (!bIsAlreadyInSet)
+					{
+						SubCellStack.Push(InCell);
+					}
+				}
+			}
+			return *this;
+		}
+	} Visitor{SaveContext, Results, Stack};
+	Outer->Serialize(Visitor);
+	while (Stack.Num() > 0)
+	{
+		Verse::VCell* SubCell = Stack.Pop(EAllowShrinking::No);
+		SubCell->Serialize(Context, Visitor);
+	}
+}
+#endif
+
 void SavePreloadDependencies(FStructuredArchive::FRecord& StructuredArchiveRoot, FSaveContext& SaveContext)
 {
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	Verse::FAllocationContext Context = Verse::FAllocationContextPromise{};
+#endif
+
 	FLinkerSave* Linker = SaveContext.GetLinker();
 	TArray<UE::SavePackageUtilities::FPreloadDependency>& PreloadDependencies = SaveContext.GetPreloadDependencies();
 
@@ -1655,7 +1806,7 @@ void SavePreloadDependencies(FStructuredArchive::FRecord& StructuredArchiveRoot,
 			{
 				return; // We assume nothing in coreuobject ever loads assets in a constructor
 			}
-			FPackageIndex Index = Linker->MapObject(ToTest);
+			FPackageIndex Index = Linker->MapObject(ToTest, false);
 			if (Index.IsNull() && bOnlyIfInLinkerTable)
 			{
 				return;
@@ -1718,6 +1869,10 @@ void SavePreloadDependencies(FStructuredArchive::FRecord& StructuredArchiveRoot,
 
 		TArray<UObject*> Subobjects;
 		TArray<UObject*> Deps;
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+		TSet<Verse::VCell*> SubCells;
+		TArray<Verse::VCell*> SubCellStack;
+#endif
 		TSet<FPackageIndex> SerializationBeforeCreateDependencies;
 		TSet<FPackageIndex> SerializationBeforeSerializationDependencies;
 		TSet<FPackageIndex> CreateBeforeSerializationDependencies;
@@ -1771,6 +1926,18 @@ void SavePreloadDependencies(FStructuredArchive::FRecord& StructuredArchiveRoot,
 					{
 						IncludeObjectAsDependency(4, SerializationBeforeSerializationDependencies, Outer, Export.Object, true, false);
 					}
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+					// These VCells must be serialized before this CDO is used as an archetype.
+					// This is similar to the GetObjectsWithOuter(CDO) call above. We handle CDO VCells here instead because:
+					//   1) Not all these CDO VCells are importable, but they are all in the CDO's package.
+					//   2) This lets us add these dependency edges once rather than repeated for all instances.
+					GetCellsWithOuter(Context, SaveContext, Export.Object, SubCellStack, SubCells);
+					for (Verse::VCell* SubCell : SubCells)
+					{
+						SerializationBeforeSerializationDependencies.Add(Linker->CellIndicesMap[SubCell]);
+					}
+					SubCells.Reset();
+#endif
 				}
 				if (Export.Object->IsA(UClass::StaticClass()))
 				{
@@ -1808,11 +1975,31 @@ void SavePreloadDependencies(FStructuredArchive::FRecord& StructuredArchiveRoot,
 				}
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 				// TODO: This may make more sense behind something like GetPreloadCellDependencies
-				Verse::FAllocationContext Context = Verse::FAllocationContextPromise{};
-				if (Export.Object->IsA(UVerseClass::StaticClass()) || Export.Object->IsA(UVerseStruct::StaticClass()))
+				Verse::VClass* Class = nullptr;
+				if (UVerseClass* VerseClass = Cast<UVerseClass>(Export.Object))
+				{
+					Class = VerseClass->Class.Get();
+					check(Class != nullptr);
+				}
+				if (UVerseStruct* VerseStruct = Cast<UVerseStruct>(Export.Object))
+				{
+					Class = VerseStruct->Class.Get();
+					if (VerseStruct->IsTuple())
+					{
+						check(Class == nullptr);
+						FUtf8String MangledNameString = VerseStruct->GetFName().ToUtf8String();
+						Verse::VUniqueString& MangledName = Verse::VUniqueString::New(Context, MangledNameString);
+						Verse::VTupleType* TupleType = Verse::GlobalProgram->LookupTupleType(Context, MangledName);
+						SerializationBeforeSerializationDependencies.Add(Linker->CellIndicesMap[TupleType]);
+					}
+					else
+					{
+						check(Class != nullptr);
+					}
+				}
+				if (Class != nullptr)
 				{
 					// VClass is used to construct VShape during linking.
-					Verse::VClass* Class = CastChecked<UVerseClass>(Export.Object)->Class.Get();
 					SerializationBeforeSerializationDependencies.Add(Linker->CellIndicesMap[Class]);
 
 					// Native members are bound via the VPackage during linking.
@@ -2008,13 +2195,16 @@ void SavePreloadDependencies(FStructuredArchive::FRecord& StructuredArchiveRoot,
 					{
 						Verse::VArchetype::VEntry& Entry = Archetype.Entries[Index];
 						// TODO: VTypes also depend on their component types (array element, etc.)
-						if (Verse::VCell* Type = Entry.Type.Get().ExtractCell())
+						Verse::VValue Type = Entry.Type.Follow();
+						if (Type.IsCellOfType<Verse::VType>())
 						{
-							SerializationBeforeSerializationDependencies.Add(Linker->CellIndicesMap[Type]);
+							SerializationBeforeSerializationDependencies.Add(Linker->CellIndicesMap[Type.ExtractCell()]);
 						}
-						if (Verse::VCell* Value = Entry.Value.Get().ExtractCell())
+						// Constructing a VShape inspects the values to determine whether they are methods.
+						Verse::VValue Value = Entry.Value.Follow();
+						if (Value.IsCellOfType<Verse::VFunction>() || Value.IsCellOfType<Verse::VNativeFunction>())
 						{
-							SerializationBeforeSerializationDependencies.Add(Linker->CellIndicesMap[Value]);
+							SerializationBeforeSerializationDependencies.Add(Linker->CellIndicesMap[Value.ExtractCell()]);
 						}
 					}
 				}
@@ -2022,6 +2212,14 @@ void SavePreloadDependencies(FStructuredArchive::FRecord& StructuredArchiveRoot,
 				{
 					Verse::VClass& Class = Object->GetEmergentType()->Type->StaticCast<Verse::VClass>();
 					SerializationBeforeSerializationDependencies.Add(Linker->CellIndicesMap[&Class]);
+				}
+				if (Verse::VNativeStruct* NativeStruct = Export.Cell->DynamicCast<Verse::VNativeStruct>())
+				{
+					Verse::VClass& Class = NativeStruct->GetEmergentType()->Type->StaticCast<Verse::VClass>();
+					SerializationBeforeSerializationDependencies.Add(Linker->CellIndicesMap[&Class]);
+
+					FPackageIndex Struct = Linker->ObjectIndicesMap.FindRef(Class.GetUEType<UObject>());
+					IncludeIndexAsDependency(SerializationBeforeSerializationDependencies, Struct);
 				}
 			}
 #endif
@@ -2084,7 +2282,8 @@ void WriteGatherableText(FStructuredArchive::FRecord& StructuredArchiveRoot, FSa
 		// We can only cache packages that:
 		//	1) Don't contain script data, as script data is very volatile and can only be safely gathered after it's been compiled (which happens automatically on asset load).
 		//	2) Don't contain text keyed with an incorrect package localization ID, as these keys will be changed later during save.
-		&& !EnumHasAnyFlags(SaveContext.GatherableTextResultFlags, EPropertyLocalizationGathererResultFlags::HasScript | EPropertyLocalizationGathererResultFlags::HasTextWithInvalidPackageLocalizationID))
+		//	3) Don't contain text initialized from a string which includes text properties pasted into the property matrix 
+		&& !EnumHasAnyFlags(SaveContext.GatherableTextResultFlags, EPropertyLocalizationGathererResultFlags::HasScript | EPropertyLocalizationGathererResultFlags::HasTextWithInvalidPackageLocalizationID | EPropertyLocalizationGathererResultFlags::HasTextInitializedFromString))
 	{
 		FLinkerSave* Linker = SaveContext.GetLinker();
 
@@ -2284,8 +2483,15 @@ ESavePackageResult WritePackageHeader(FStructuredArchive::FRecord& StructuredArc
 			}
 
 			// Save searchable names map
-			Linker->Summary.SearchableNamesOffset = (int32)Linker->Tell();
-			Linker->SerializeSearchableNamesMap(StructuredArchiveRoot.EnterField(TEXT("SearchableNames")));
+			if (!SaveContext.IsFilterEditorOnly())
+			{
+				Linker->Summary.SearchableNamesOffset = (int32)Linker->Tell();
+				Linker->SerializeSearchableNamesMap(StructuredArchiveRoot.EnterField(TEXT("SearchableNames")));
+			}
+			else
+			{
+				Linker->Summary.SearchableNamesOffset = 0;
+			}
 		}
 	}
 	else
@@ -2294,6 +2500,27 @@ ESavePackageResult WritePackageHeader(FStructuredArchive::FRecord& StructuredArc
 		Linker->Summary.SoftPackageReferencesOffset = 0;
 		Linker->Summary.SearchableNamesOffset = 0;
 	}
+
+	// Write ImportTypeHierarchies
+#if WITH_EDITORONLY_DATA
+	Linker->Summary.ImportTypeHierarchiesCount = 0;
+	Linker->Summary.ImportTypeHierarchiesOffset = 0;
+
+	if (!SaveContext.IsCooking() && UE::Serialization::Private::FImportTypeHierarchy::IsSerializationEnabled())
+	{
+		SCOPED_SAVETIMER(UPackage_Save_SaveImportTypeHierarchies);
+		
+		Linker->Summary.ImportTypeHierarchiesOffset = (int32)Linker->Tell();
+		Linker->Summary.ImportTypeHierarchiesCount = Linker->ImportTypeHierarchies.Num();
+
+		// Sort before saving to keep the entry order consistent.
+		Linker->ImportTypeHierarchies.KeySort(TLess<FPackageIndex>());
+
+		FStructuredArchive::FStream ImportTypeHierarchyStream = StructuredArchiveRoot.EnterStream(TEXT("ImportTypeHierarchies"));
+
+		ImportTypeHierarchyStream << Linker->ImportTypeHierarchies;
+	}
+#endif
 
 	// Save thumbnails
 	{
@@ -3459,6 +3686,10 @@ ESavePackageResult SaveHarvestedRealms(FSaveContext& SaveContext, ESaveRealm Har
 		SlowTask.EnterProgressFrame();
 		FLinkerSave& Linker = *SaveContext.GetLinker();
 
+		// mark the linker archive as currently serializing Optional data
+		bool bOriginalSavingOptionalObject = Linker.IsSavingOptionalObject();
+		Linker.SetSavingOptionalObject(HarvestingContextToSave == ESaveRealm::Optional);
+
 		if (Linker.IsCooking())
 		{
 			// Write the exports into a separate archive
@@ -3512,6 +3743,8 @@ ESavePackageResult SaveHarvestedRealms(FSaveContext& SaveContext, ESaveRealm Har
 		{
 			return SaveContext.Result;
 		}
+
+		Linker.SetSavingOptionalObject(bOriginalSavingOptionalObject);
 	}
 
 	const int64 EndOfExportsOffset = SaveContext.GetLinker()->Tell();

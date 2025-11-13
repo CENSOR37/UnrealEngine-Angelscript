@@ -3,6 +3,7 @@
 
 #include "DistortionRenderingUtils.h"
 
+#include "CameraCalibrationCoreLog.h"
 #include "Containers/DynamicRHIResourceArray.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "GlobalShader.h"
@@ -31,7 +32,7 @@ public:
 	// Called by the engine to determine which permutations to compile for this shader
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
-		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
+		return GetMaxSupportedFeatureLevel(Parameters.Platform) >= ERHIFeatureLevel::SM5;
 	}
 };
 
@@ -70,6 +71,9 @@ namespace DistortionRenderingUtils
 
 		const int32 NumPoints = ImagePoints.Num();
 		const FTextureRenderTargetResource* const DistortionMapResource = DistortionMap->GameThread_GetRenderTargetResource();
+		
+		// Ensure the output array has the correct size
+		OutUndistortedPoints.SetNum(NumPoints);
 
 		ENQUEUE_RENDER_COMMAND(DistortionRenderingUtils_UndistortImagePoints)(
 			[DistortionMapResource, NumPoints, Points = MoveTemp(ImagePoints), &OutUndistortedPoints](FRHICommandListImmediate& RHICmdList)
@@ -121,6 +125,15 @@ namespace DistortionRenderingUtils
 					for (int32 Index = 0; Index < NumPoints; ++Index)
 					{
 						OutUndistortedPoints[Index] = UndistortedPointData[Index];
+					}
+				}
+				else
+				{
+					UE_LOG(LogCameraCalibrationCore, Warning, TEXT("DistortionRenderingUtils::UndistortImagePoints: Failed to read undistorted points from GPU, so filling with zeroes."));
+
+					for (int32 Index = 0; Index < NumPoints; ++Index)
+					{
+						OutUndistortedPoints[Index] = FVector2f::ZeroVector;
 					}
 				}
 

@@ -16,8 +16,23 @@
 #include "Framework/Layout/Overscroll.h"
 #include "Widgets/Views/STableRow.h"
 #include "Widgets/Views/SListPanel.h"
+#include "Widgets/Images/SImage.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(STableViewBase)
+
+int32 MaxNumberOfDeltaTimes = 20;
+FAutoConsoleVariableRef CVarMaxNumberOfDeltaTimes(
+	TEXT("Slate.InertialScrolling.MaxNumberOfDeltaTimes"),
+	MaxNumberOfDeltaTimes,
+	TEXT("The number of DeltaTimes used to calculate the smooth DeltaTime used for animated scrolling."),
+	ECVF_Default);
+
+float RatioOfOutliers = 0.4f;
+FAutoConsoleVariableRef CVarRatioOfOutliers(
+	TEXT("Slate.InertialScrolling.RatioOfOutliers"),
+	RatioOfOutliers,
+	TEXT("The ratio of outliers to remove from DeltaTimeQueue for the smooth DeltaTime calculation."),
+	ECVF_Default);
 
 namespace ListConstants
 {
@@ -50,6 +65,66 @@ FTableViewDimensions::FTableViewDimensions(EOrientation InOrientation, const UE:
 		ScrollAxis = Size.X;
 		LineAxis = Size.Y;
 	}
+}
+
+TSharedRef<SWidget> STableViewBase::ConstructVerticalShadowBox(TSharedRef<SWidget> Content)
+{
+	return SNew(SOverlay)
+		+ SOverlay::Slot()
+		.Padding(0.0)
+		[
+			Content
+		]
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Fill)
+		.VAlign(VAlign_Top)
+		[
+			// Shadow: Hint to scroll up
+			SNew(SImage)
+			.Visibility(EVisibility::HitTestInvisible)
+			.ColorAndOpacity(this, &STableViewBase::GetStartShadowOpacity)
+			.Image(&ShadowBoxStyle->TopShadowBrush)
+		]
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Fill)
+		.VAlign(VAlign_Bottom)
+		[
+			// Shadow: a hint to scroll down
+			SNew(SImage)
+			.Visibility(EVisibility::HitTestInvisible)
+			.ColorAndOpacity(this, &STableViewBase::GetEndShadowOpacity)
+			.Image(&ShadowBoxStyle->BottomShadowBrush)
+		];
+}
+
+TSharedRef<SWidget> STableViewBase::ConstructHorizontalShadowBox(TSharedRef<SWidget> Content)
+{
+	return SNew(SOverlay)
+		+ SOverlay::Slot()
+		.Padding(0.0)
+		[
+			Content
+		]
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Left)
+		.VAlign(VAlign_Fill)
+		[
+			// Shadow: Hint to left
+			SNew(SImage)
+			.Visibility(EVisibility::HitTestInvisible)
+			.ColorAndOpacity(this, &STableViewBase::GetStartShadowOpacity)
+			.Image(&ShadowBoxStyle->LeftShadowBrush)
+		]
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Right)
+		.VAlign(VAlign_Fill)
+		[
+			// Shadow: a hint to scroll right
+			SNew(SImage)
+			.Visibility(EVisibility::HitTestInvisible)
+			.ColorAndOpacity(this, &STableViewBase::GetEndShadowOpacity)
+			.Image(&ShadowBoxStyle->RightShadowBrush)
+		];
 }
 
 void STableViewBase::ConstructChildren( const TAttribute<float>& InItemWidth, const TAttribute<float>& InItemHeight, const TAttribute<EListItemAlignment>& InItemAlignment, const TSharedPtr<SHeaderRow>& InHeaderRow, const TSharedPtr<SScrollBar>& InScrollBar, EOrientation InScrollOrientation, const FOnTableViewScrolled& InOnTableViewScrolled, const FScrollBarStyle* InScrollBarStyle, const bool bInPreventThrottling )
@@ -99,6 +174,32 @@ void STableViewBase::ConstructChildren( const TAttribute<float>& InItemWidth, co
 
 		const FOptionalSize ScrollBarSize(InScrollBarStyle ? InScrollBarStyle->Thickness + (SScrollBar::DefaultUniformPadding * 2.0f) : 16.f);
 
+		// We create the itemsPanel container
+		TSharedRef<SWidget> PanelContainer = SNew(SVerticalBox)
+			+SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				PinnedItemsPanel.ToSharedRef()
+			]
+			+SVerticalBox::Slot()
+			.FillHeight(1)
+			[
+				ItemsPanel.ToSharedRef()
+			];		
+
+		// If we use Shadow Box Style, wrap the Container in a Shadow Box.
+		if (bShouldUseShadowBoxStyle && ShadowBoxStyle)
+		{
+			if (Orientation == Orient_Vertical)
+			{
+				PanelContainer = ConstructVerticalShadowBox(PanelContainer);
+			}
+			else if (Orientation == Orient_Horizontal)
+			{
+				PanelContainer = ConstructHorizontalShadowBox(PanelContainer);
+			}
+		}
+		
 		if (Orientation == Orient_Vertical)
 		{
 			VerticalScrollBarSlot = nullptr;
@@ -106,17 +207,7 @@ void STableViewBase::ConstructChildren( const TAttribute<float>& InItemWidth, co
 				+SHorizontalBox::Slot()
 				.FillWidth(1)
 				[
-					SNew(SVerticalBox)
-					+SVerticalBox::Slot()
-					.AutoHeight()
-					[
-						PinnedItemsPanel.ToSharedRef()
-					]
-					+SVerticalBox::Slot()
-					.FillHeight(1)
-					[
-						ItemsPanel.ToSharedRef()
-					]
+					PanelContainer
 				]
 				+SHorizontalBox::Slot()
 				.AutoWidth()
@@ -137,17 +228,7 @@ void STableViewBase::ConstructChildren( const TAttribute<float>& InItemWidth, co
 				+SVerticalBox::Slot()
 				.FillHeight(1)
 				[
-					SNew(SVerticalBox)
-					+SVerticalBox::Slot()
-					.AutoHeight()
-					[
-						PinnedItemsPanel.ToSharedRef()
-					]
-					+SVerticalBox::Slot()
-					.FillHeight(1)
-					[
-						ItemsPanel.ToSharedRef()
-					]
+					PanelContainer
 				]
 				+SVerticalBox::Slot()
 				.AutoHeight()
@@ -197,13 +278,11 @@ void STableViewBase::ConstructChildren( const TAttribute<float>& InItemWidth, co
 	
 }
 
-
 bool STableViewBase::SupportsKeyboardFocus() const
 {
 	// The ListView is focusable.
 	return true;
 }
-
 
 void STableViewBase::OnFocusLost( const FFocusEvent& InFocusEvent )
 {
@@ -236,7 +315,8 @@ EActiveTimerReturnType STableViewBase::UpdateInertialScroll(double InCurrentTime
 		}
 		else
 		{
-			InertialScrollManager.UpdateScrollVelocity(InDeltaTime);
+			const float CurrentSmoothDeltaTime = GetSmoothDeltaTime(InDeltaTime);
+			InertialScrollManager.UpdateScrollVelocity(CurrentSmoothDeltaTime);
 			const float ScrollVelocity = InertialScrollManager.GetScrollVelocity();
 
 			if (ScrollVelocity != 0.f)
@@ -244,7 +324,7 @@ EActiveTimerReturnType STableViewBase::UpdateInertialScroll(double InCurrentTime
 				if (CanUseInertialScroll(ScrollVelocity))
 				{
 					bKeepTicking = true;
-					ScrollBy(GetTickSpaceGeometry(), ScrollVelocity * InDeltaTime, AllowOverscroll);
+					ScrollBy(GetTickSpaceGeometry(), ScrollVelocity * CurrentSmoothDeltaTime, AllowOverscroll);
 				}
 				else
 				{
@@ -283,6 +363,8 @@ EActiveTimerReturnType STableViewBase::EnsureTickToRefresh(double InCurrentTime,
 
 void STableViewBase::Tick( const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime )
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(STableViewBase::Tick);
+
 	if (ItemsPanel.IsValid())
 	{
 		FGeometry PanelGeometry = FindChildGeometry( AllottedGeometry, ItemsPanel.ToSharedRef() );
@@ -291,6 +373,8 @@ void STableViewBase::Tick( const FGeometry& AllottedGeometry, const double InCur
 		
 		if ( bItemsNeedRefresh || bPanelGeometryChanged)
 		{
+			UpdateSmoothDeltaTime(InDeltaTime);
+
 			PanelGeometryLastTick = PanelGeometry;
 			
 			const int32 NumItemsPerLine = GetNumItemsPerLine();
@@ -307,7 +391,7 @@ void STableViewBase::Tick( const FGeometry& AllottedGeometry, const double InCur
 			bool bEndScroll = true;
 			if ((bStartedTouchInteraction && bEnableTouchAnimatedScrolling) || (!bStartedTouchInteraction && bEnableAnimatedScrolling))
 			{
-				CurrentScrollOffset = FMath::FInterpTo(CurrentScrollOffset, TargetScrollOffset, (double)InDeltaTime, ScrollingAnimationInterpolationSpeed);
+				CurrentScrollOffset = FMath::FInterpTo(CurrentScrollOffset, TargetScrollOffset, (double)GetSmoothDeltaTime(InDeltaTime), ScrollingAnimationInterpolationSpeed);
 				// We may need to wait until a new target scroll offset is recalculated at 0 velocity before we can end the scroll
 				const bool bWaitForZeroVelocityAutoScroll = ShouldScrollToFixedLineOffsetAtZeroVelocity() && InertialScrollManager.GetScrollVelocity() != 0.f;
 				bEndScroll = !bWaitForZeroVelocityAutoScroll && FMath::IsNearlyEqual(CurrentScrollOffset, TargetScrollOffset, 0.01);
@@ -817,6 +901,8 @@ STableViewBase::STableViewBase( ETableViewMode::Type InTableViewMode )
 	, SoftwareCursorPosition( ForceInitToZero )
 	, bShowSoftwareCursor( false )
 	, WheelScrollMultiplier(GetGlobalScrollAmount())
+	, bShouldUseShadowBoxStyle(false)
+	, ShadowBoxStyle( &FAppStyle::Get().GetWidgetStyle<FScrollBoxStyle>("ScrollBox"))
 	, BackgroundBrush(FStyleDefaults::GetNoBrush())
 	, bIsScrollingActiveTimerRegistered( false )
 	, Overscroll()
@@ -864,6 +950,46 @@ double STableViewBase::GetTargetScrollOffset() const
 bool STableViewBase::ShouldScrollToFixedLineOffsetAtZeroVelocity() const
 {
 	return !bWasAtEndOfList && FixedLineScrollOffset.IsSet() && !IsRightClickScrolling();
+}
+
+float STableViewBase::GetSmoothDeltaTime(float InDeltaTime)
+{
+	// This is to be sure we have an initial value.
+	return SmoothDeltaTime >= 0 ? SmoothDeltaTime : InDeltaTime;
+}
+
+void STableViewBase::UpdateSmoothDeltaTime(float InDeltaTime)
+{
+	if (DeltaTimeQueue.IsValidIndex(DeltaTimeCircularIndex))
+	{
+		DeltaTimeQueue[DeltaTimeCircularIndex] = InDeltaTime;
+	}
+	else
+	{
+		DeltaTimeQueue.Add(InDeltaTime);
+	}
+	DeltaTimeCircularIndex = (DeltaTimeCircularIndex + 1) % MaxNumberOfDeltaTimes;
+	
+	SortedDeltaTimes.Empty(MaxNumberOfDeltaTimes);
+	SortedDeltaTimes.Append(DeltaTimeQueue);
+	SortedDeltaTimes.Sort();
+
+	float SumOfDeltaTimes = 0.0f;
+
+	const int32 NumberOfOutliers = FMath::RoundFromZero(SortedDeltaTimes.Num() * FMath::Abs(RatioOfOutliers));
+	const int32 HalfNumberOfOutliers = NumberOfOutliers / 2;
+	
+	const int32 StartIndex = HalfNumberOfOutliers;
+	const int32 EndIndex = SortedDeltaTimes.Num() - HalfNumberOfOutliers;
+
+	ensure(EndIndex - StartIndex > 0);
+
+	for (int32 i = StartIndex; i < EndIndex; ++i)
+	{
+		SumOfDeltaTimes += SortedDeltaTimes[i];
+	}
+
+	SmoothDeltaTime = SumOfDeltaTimes / (EndIndex - StartIndex);
 }
 
 float STableViewBase::ScrollBy(const FGeometry& MyGeometry, float ScrollByAmountInSlateUnits, EAllowOverscroll InAllowOverscroll)
@@ -1131,9 +1257,9 @@ float STableViewBase::GetFirstLineScrollOffset() const
 	return FirstLineScrollOffset - (int64)FirstLineScrollOffset;
 }
 
-void STableViewBase::NavigateToWidget(const uint32 UserIndex, const TSharedPtr<SWidget>& NavigationDestination, ENavigationSource NavigationSource) const
+void STableViewBase::NavigateToWidget(const uint32 UserIndex, const TSharedPtr<SWidget>& NavigationDestination, ENavigationSource NavigationSource, EUINavigation NavigationType) const
 {
-	FSlateApplication::Get().NavigateToWidget(UserIndex, NavigationDestination, NavigationSource);
+	FSlateApplication::Get().NavigateToWidget(UserIndex, NavigationDestination, NavigationSource, NavigationType);
 }
 
 int32 STableViewBase::FindChildUnderPosition(FArrangedChildren& ArrangedChildren, const FVector2D& ArrangedSpacePosition) const
@@ -1234,6 +1360,22 @@ TSharedRef<class SWidget> STableViewBase::GetScrollWidget()
 void STableViewBase::OnClippingChanged()
 {
 	ItemsPanel->SetClipping(GetClipping());
+}
+
+FSlateColor STableViewBase::GetStartShadowOpacity() const
+{
+	// The shadow should only be visible when the user needs a hint that they can scroll up.
+	const float ShadowOpacity = FMath::Clamp( CurrentScrollOffset/ShadowFadeDistance, 0.0f, 1.0f);
+	
+	return FLinearColor(1.0f, 1.0f, 1.0f, ShadowOpacity);
+}
+
+FSlateColor STableViewBase::GetEndShadowOpacity() const
+{	
+	// The shadow should only be visible when the user needs a hint that they can scroll down.
+	const float ShadowOpacity = (ScrollBar->DistanceFromBottom() * GetScrollComponentFromVector(ItemsPanel->GetDesiredSize()) / ShadowFadeDistance);
+	
+	return FLinearColor(1.0f, 1.0f, 1.0f, ShadowOpacity);
 }
 
 bool STableViewBase::CanUseInertialScroll( float ScrollAmount ) const

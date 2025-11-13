@@ -1,5 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#include "HarmonixMetasound/Nodes/MidiPlayerNode.h"
+
 #include "MetasoundExecutableOperator.h"
 #include "MetasoundFacade.h"
 #include "MetasoundNodeInterface.h"
@@ -119,6 +121,11 @@ namespace HarmonixMetasound::Nodes::MidiPlayerNode
 
 		void RenderMidiForClockEvents();
 		void SendAllNotesOff(int32 BlockFrameIndex, int32 Tick);
+
+		FORCEINLINE float GetInputClockSpeedClamped() const
+		{
+			return FMath::Clamp(*SpeedMultInPin, kMinClockSpeed, kMaxClockSpeed);
+		}
 	};
 
 	class FExternallyClockedMidiPlayerOperator : public FMidiPlayerOperator
@@ -312,6 +319,7 @@ namespace HarmonixMetasound::Nodes::MidiPlayerNode
 	void FExternallyClockedMidiPlayerOperator::Reset(const FResetParams& Params)
 	{
 		FMidiPlayerOperator::Reset(Params);
+		MidiClockOut->SetDrivingClock(MidiClockIn->AsShared().ToSharedPtr());
 	}
 
 	void FSelfClockedMidiPlayerOperator::BindInputs(FInputVertexInterfaceData& InVertexData)
@@ -404,7 +412,7 @@ namespace HarmonixMetasound::Nodes::MidiPlayerNode
 			MidiClockOut->SetTransportState(StartFrameIndex, CurrentState);
 			if (CurrentState == EMusicPlayerTransportState::Playing || CurrentState == EMusicPlayerTransportState::Continuing)
 			{
-				MidiClockOut->SetSpeed(StartFrameIndex, *SpeedMultInPin);
+				MidiClockOut->SetSpeed(StartFrameIndex, GetInputClockSpeedClamped());
 				MidiClockOut->Advance(*MidiClockIn, StartFrameIndex, NumFrames);
 			}
 		};
@@ -458,7 +466,7 @@ namespace HarmonixMetasound::Nodes::MidiPlayerNode
 	{
 		FMidiPlayerOperator::Execute();
 
-		MidiClockOut->SetSpeed(0, *SpeedMultInPin);
+		MidiClockOut->SetSpeed(0, GetInputClockSpeedClamped());
 
 		TransportSpanPostProcessor MidiClockTransportHandler = [&](int32 StartFrameIndex, int32 EndFrameIndex, EMusicPlayerTransportState CurrentState)
 		{
@@ -517,10 +525,11 @@ namespace HarmonixMetasound::Nodes::MidiPlayerNode
 	{
 		BlockSize = Params.OperatorSettings.GetNumFramesPerBlock();
 		CurrentBlockSpanStart = 0;
-
+		CurrentRenderBlockFrame = 0;
+		CurrentMidiFile = nullptr;
+		
 		MidiOutPin->SetClock(*MidiClockOut);
-		MidiClockOut->SeekTo(0, 0, 0);
-		MidiClockOut->SetTransportState(0, EMusicPlayerTransportState::Prepared);
+		MidiClockOut->Reset(Params.OperatorSettings);
 
 		NeedsTransportInit = true;
 	}

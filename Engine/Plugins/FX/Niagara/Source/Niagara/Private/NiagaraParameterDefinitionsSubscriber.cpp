@@ -180,7 +180,15 @@ void INiagaraParameterDefinitionsSubscriber::SynchronizeWithParameterDefinitions
 	if (AssetRegistryModule.Get().IsLoadingAssets() == false)
 	{
 		TArray<FAssetData> ParameterDefinitionsAssetData;
-		AssetRegistryModule.GetRegistry().GetAssetsByClass(FTopLevelAssetPath(TEXT("/Script/NiagaraEditor"), TEXT("NiagaraParameterDefinitions")), ParameterDefinitionsAssetData);
+
+		// Since this runs during the cook, we must query for disk-only assets to ensure deterministic results
+		// (any asset queries running during cook of a package will affect dependencies)
+		FARFilter Filter;
+		Filter.ClassPaths.Add(FTopLevelAssetPath(TEXT("/Script/NiagaraEditor"), TEXT("NiagaraParameterDefinitions")));
+		Filter.bRecursiveClasses = false;
+		Filter.bIncludeOnlyOnDiskAssets = IsRunningCookCommandlet();
+		AssetRegistryModule.GetRegistry().GetAssets(Filter, ParameterDefinitionsAssetData);
+		
 		for (const FAssetData& ParameterDefinitionsAssetDatum : ParameterDefinitionsAssetData)
 		{
 			if (!ParameterDefinitionsAssetDatum.IsUAsset() || !ParameterDefinitionsAssetDatum.IsAssetLoaded())
@@ -251,7 +259,10 @@ void INiagaraParameterDefinitionsSubscriber::SynchronizeWithParameterDefinitions
 	// Synchronize source scripts.
 	for (UNiagaraScriptSourceBase* SourceScript : GetAllSourceScripts())
 	{
-		SourceScript->SynchronizeGraphParametersWithParameterDefinitions(TargetDefinitions, AllDefinitions, DefinitionParameterIds, this, Args);
+		if (ensure(SourceScript))
+		{
+			SourceScript->SynchronizeGraphParametersWithParameterDefinitions(TargetDefinitions, AllDefinitions, DefinitionParameterIds, this, Args);
+		}
 	}
 
 	// Synchronize editor only script variables.

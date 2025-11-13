@@ -2,9 +2,9 @@
 
 #include "TypedElementsDataStorage.h"
 
+#include "DataStorage/Features.h"
+#include "DataStorage/Debug/Log.h"
 #include "EditorDataStorageSettings.h"
-#include "Elements/Common/TypedElementDataStorageLog.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
 #include "Elements/Framework/TypedElementRegistry.h"
 #include "Elements/Interfaces/TypedElementDataStorageFactory.h"
 #include "Features/IModularFeatures.h"
@@ -76,6 +76,13 @@ void FEditorDataStorageModule::StartupModule()
 	
 	ImpersonateMassTagsAndFragments();
 
+	// TEDS relies on ticking Mass for processors to run and to pump command queues
+	// Commandlets do not run the same loop as the editor and does not set up tickables to execute each frame.
+	if (IsRunningCommandlet())
+	{
+		return;
+	}
+
 	FCoreDelegates::OnAllModuleLoadingPhasesComplete.AddLambda(
 		[this]()
 		{
@@ -118,10 +125,14 @@ void FEditorDataStorageModule::StartupModule()
 					
 					Factory->RegisterTables(*DataStorage);
 					Factory->RegisterTables(*DataStorage, *DataStorageCompatibility);
+					
 					Factory->RegisterTickGroups(*DataStorage);
+					
 					Factory->RegisterRegistrationFilters(*DataStorageCompatibility);
 					Factory->RegisterDealiaser(*DataStorageCompatibility);
+					
 					Factory->RegisterWidgetPurposes(*DataStorageUi);
+					Factory->RegisterPropertySorters(*DataStorageUi);
 				}
 
 				// Second pass to call all registration that would benefit or need the registration in the previous pass.
@@ -136,6 +147,10 @@ void FEditorDataStorageModule::StartupModule()
 				UE_LOG(LogEditorDataStorage, Log, TEXT("Initialized"));
 
 				bInitialized = true;
+				
+				DataStorage->PostInitialize();
+				DataStorageCompatibility->PostInitialize(DataStorage);
+				DataStorageUi->PostInitialize(DataStorage, DataStorageCompatibility);
 			}
 		});
 	FCoreDelegates::OnExit.AddRaw(this, &FEditorDataStorageModule::ShutdownModule);

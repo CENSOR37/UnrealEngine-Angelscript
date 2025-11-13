@@ -129,7 +129,7 @@ FD3D12ExplicitDescriptorHeapCache::FEntry FD3D12ExplicitDescriptorHeapCache::All
 	UE_LOG(LogD3D12RHI, Log, TEXT("Creating %s with %d entries"), HeapName, NumDescriptors);
 
 	VERIFYD3D12RESULT(GetParentDevice()->GetDevice()->CreateDescriptorHeap(&Desc, IID_PPV_ARGS(&D3D12Heap)));
-	SetName(D3D12Heap, Desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ? L"Explicit View Heap" : L"Explicit Sampler Heap");
+	SetD3D12ObjectName(D3D12Heap, Desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ? L"Explicit View Heap" : L"Explicit Sampler Heap");
 
 	Result.NumDescriptors = NumDescriptors;
 	Result.Type = Type;
@@ -319,20 +319,18 @@ void FD3D12ExplicitDescriptorCache::Init(uint32 NumConstantDescriptors, uint32 N
 	FD3D12BindlessDescriptorManager& BindlessManager = GetParentDevice()->GetBindlessDescriptorManager();
 
 	BindlessConfiguration = BindlessConfig;
-	bBindlessViews = BindlessManager.AreResourcesBindless(BindlessConfig);
-	bBindlessSamplers = BindlessManager.AreSamplersBindless(BindlessConfig);
+	bBindless = (BindlessConfig != ERHIBindlessConfiguration::Disabled && BindlessManager.GetConfiguration() >= BindlessConfig);
 #else
-	const bool bBindlessViews = false;
-	const bool bBindlessSamplers = false;
+	const bool bBindless = false;
 #endif
 
-	const uint32 TotalViewDescriptors = NumConstantDescriptors + (bBindlessViews ? 0 : NumViewDescriptors);
+	const uint32 TotalViewDescriptors = NumConstantDescriptors + (bBindless ? 0 : NumViewDescriptors);
 	if (TotalViewDescriptors)
 	{
 		ViewHeap.Init(TotalViewDescriptors, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 	}
 		
-	if (!bBindlessSamplers)
+	if (!bBindless)
 	{
 		SamplerHeap.Init(NumSamplerDescriptors, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
 	}

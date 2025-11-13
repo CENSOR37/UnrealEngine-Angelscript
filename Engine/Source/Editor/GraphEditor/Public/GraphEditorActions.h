@@ -13,7 +13,11 @@
 #include "UObject/NameTypes.h"
 #include "UObject/UnrealNames.h"
 
+#define UE_API GRAPHEDITOR_API
+
 class FUICommandInfo;
+
+UE_DECLARE_TCOMMANDS(class FGraphEditorCommandsImpl, GRAPHEDITOR_API)
 
 class FGraphEditorCommandsImpl : public TCommands<FGraphEditorCommandsImpl>
 {
@@ -107,7 +111,7 @@ public:
 
 	// Find references
 	TSharedPtr< FUICommandInfo > FindReferences;
-	GRAPHEDITOR_API TSharedPtr< FUICommandInfo > GetFindReferences() const { return FindReferences; }
+	TSharedPtr< FUICommandInfo > GetFindReferences() const { return FindReferences; }
 
 	// Find references options that appear by context like for functions and variables
 	TSharedPtr< FUICommandInfo > FindReferencesByNameLocal;
@@ -119,6 +123,9 @@ public:
 
 	// Jumps to the definition of the selected node (or otherwise focuses something interesting about that node, e.g., the inner graph for a collapsed graph)
 	TSharedPtr< FUICommandInfo > GoToDefinition;
+
+	// Opens collapsed graphs, functions or macros in a new tab
+	TSharedPtr< FUICommandInfo > OpenInNewTab;
 
 	// Pin-specific actions
 	TSharedPtr< FUICommandInfo > BreakThisLink;
@@ -160,15 +167,17 @@ public:
 	TSharedPtr< FUICommandInfo > ClearAllQuickJumps;
 };
 
-class GRAPHEDITOR_API FGraphEditorCommands
+class FGraphEditorCommands
 {
 public:
-	static void Register();
+	static UE_API void Register();
 
-	static const FGraphEditorCommandsImpl& Get();
+	static UE_API const FGraphEditorCommandsImpl& Get();
 	
 	/** Build "Find References" submenu when a context allows for it */
-	static void BuildFindReferencesMenu(FMenuBuilder& MenuBuilder);
+	static UE_API void BuildFindReferencesMenu(FMenuBuilder& MenuBuilder);
 
-	static void Unregister();
+	static UE_API void Unregister();
 };
+
+#undef UE_API

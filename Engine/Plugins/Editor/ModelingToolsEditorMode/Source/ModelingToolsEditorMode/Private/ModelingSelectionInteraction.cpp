@@ -19,6 +19,8 @@
 #include "Mechanics/RectangleMarqueeMechanic.h"
 #include "Mechanics/DragAlignmentMechanic.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ModelingSelectionInteraction)
+
 using namespace UE::Geometry;
 
 void UModelingSelectionInteraction::Initialize(
@@ -59,7 +61,7 @@ void UModelingSelectionInteraction::Initialize(
 	TransformProxy = NewObject<UTransformProxy>(this);
 	TransformGizmo = UE::TransformGizmoUtil::CreateCustomRepositionableTransformGizmo( 
 		SelectionManager->GetToolsContext()->GizmoManager, ETransformGizmoSubElements::FullTranslateRotateScale,
-		this, TEXT("ModelingSelectionInteraction") );
+		this );
 	TransformGizmo->SetIsNonUniformScaleAllowedFunction([]() {return true;});
 	TransformGizmo->SetActiveTarget(TransformProxy, SelectionManager->GetToolsContext()->GizmoManager);
 	TransformGizmo->SetVisibility(false);

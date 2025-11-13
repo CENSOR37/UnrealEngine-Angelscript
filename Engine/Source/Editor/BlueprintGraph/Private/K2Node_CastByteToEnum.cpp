@@ -27,6 +27,8 @@
 #include "UObject/WeakObjectPtr.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(K2Node_CastByteToEnum)
+
 class FString;
 class UBlueprintNodeSpawner;
 struct FBPTerminal;
@@ -84,7 +86,7 @@ FSlateIcon UK2Node_CastByteToEnum::GetIconAndTint(FLinearColor& OutColor) const
 
 FText UK2Node_CastByteToEnum::GetCompactNodeTitle() const
 {
-	return NSLOCTEXT("K2Node", "CastSymbol", "\x2022");
+	return NSLOCTEXT("K2Node", "CastSymbol", "\u2022");
 }
 
 FName UK2Node_CastByteToEnum::GetFunctionName() const

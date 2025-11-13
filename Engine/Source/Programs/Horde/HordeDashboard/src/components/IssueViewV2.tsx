@@ -1,3 +1,5 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
 import { Checkbox, CommandBar, CommandBarButton, DefaultButton, Dialog, DialogFooter, DialogType, getFocusStyle, ICommandBarItemProps, Icon, IconButton, IContextualMenuItem, IContextualMenuItemProps, IContextualMenuProps, IGroup, Label, List, mergeStyleSets, MessageBar, MessageBarType, Modal, Persona, PersonaSize, Pivot, PivotItem, PrimaryButton, Spinner, SpinnerSize, Stack, TagPicker, Text, TextField } from "@fluentui/react";
 import { action, makeObservable, observable } from 'mobx';
 import { observer } from "mobx-react-lite";
@@ -14,9 +16,9 @@ import { useWindowSize } from "../base/utilities/hooks";
 import { displayTimeZone, getHumanTime, getShortNiceTime } from "../base/utilities/timeUtils";
 import { getHordeStyling } from "../styles/Styles";
 import { getHordeTheme } from "../styles/theme";
-import { ErrorHandler } from "./ErrorHandler";
-import { useQuery } from "./JobDetailCommon";
-import { renderLine } from "./LogRender";
+import { errorDialogStore } from "./error/ErrorStore";
+import { useQuery } from "horde/base/utilities/hooks";
+import { renderLine } from "./logs/LogRender";
 import { UserSelect } from "./UserSelect";
 
 const smallThreshhold = 1100;
@@ -1974,7 +1976,7 @@ export const IssueModalV2: React.FC<{ popHistoryOnClose: boolean, issueId?: stri
       </Modal>
    }
 
-   return <Modal isOpen={true} isBlocking={true} topOffsetFixed={true} styles={{ main: { padding: 8, width: 1420, backgroundColor: dashboard.darktheme ? `${modeColors.background} !important` : modeColors.background, hasBeenOpened: false, top: "24px", position: "absolute", height: "95vh" } }} className={hordeClasses.modal} onDismiss={() => { if (onCloseExternal) { onCloseExternal() } else { onClose() } }}>
+   return <Modal isOpen={true} topOffsetFixed={true} styles={{ main: { padding: 8, width: 1420, backgroundColor: dashboard.darktheme ? `${modeColors.background} !important` : modeColors.background, hasBeenOpened: false, top: "24px", position: "absolute", height: "95vh" } }} className={hordeClasses.modal} onDismiss={() => { if (onCloseExternal) { onCloseExternal() } else { onClose() } }}>
       {editShown && <EditIssueModal onClose={() => { setEditShown(false) }} />}
       <Stack style={{ height: "93vh" }}>
          <Stack style={{ height: "100%" }}>
@@ -2990,7 +2992,7 @@ const EditIssueModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
 
 }
 
-export const IssueQuarantineModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+const IssueQuarantineModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
 
    const issue = details.issue!;
    const issueId = issue.id;
@@ -3072,7 +3074,7 @@ export const IssueQuarantineModal: React.FC<{ onClose: () => void }> = ({ onClos
 };
 
 
-export const IssueForceCloseModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+const IssueForceCloseModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
 
    const issue = details.issue!;
    const issueId = issue.id;
@@ -3335,7 +3337,7 @@ const TestFixModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
 
                   if (errorReason) {
 
-                     ErrorHandler.set({
+                     errorDialogStore.set({
 
                         reason: `${errorReason}`,
                         title: `Error Creating Job`,

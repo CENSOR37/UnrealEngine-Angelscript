@@ -28,6 +28,7 @@ public:
 
 	//~Begin UPCGSettings interface
 	virtual bool HasDynamicPins() const override { return true; }
+	virtual FPCGDataTypeIdentifier GetCurrentPinTypesID(const UPCGPin* InPin) const override;
 
 #if WITH_EDITOR
 	virtual FName GetDefaultNodeName() const override { return FName("Reroute"); }
@@ -105,7 +106,7 @@ protected:
 public:
 	/** Very counter-intuitive but reroute nodes are normally culled by other means, if they aren't we want to make sure they log errors. */
 	virtual bool CanCullTaskIfUnwired() const { return false; }
-	EPCGDataType GetCurrentPinTypes(const UPCGPin* InPin) const override;
+	FPCGDataTypeIdentifier GetCurrentPinTypesID(const UPCGPin* InPin) const override;
 
 public:
 	UPROPERTY(BlueprintReadWrite, Category = Settings)

@@ -171,6 +171,7 @@ FArchive& FKeyBuilder::operator<<(FName& Name)
 
 FArchive& FKeyBuilder::TryAddDependency(UObject* Object, bool bAddToPartialKeyHashes)
 {
+	// @todo: add RF_NeedPostLoadSubobjects, RF_NeedInitialization, RF_NeedLoad, RF_WillBeLoaded? 
 	if (Object->HasAnyFlags(RF_NeedPostLoad))
 	{
 		if (bPerformConditionalPostLoad)
@@ -216,28 +217,49 @@ FArchive& FKeyBuilder::TryAddDependency(UObject* Object, bool bAddToPartialKeyHa
 
 FArchive& FKeyBuilder::operator<<(class UObject*& Object)
 {
-	if (!Object)
+	if (ShouldInclude(Object))
 	{
-		return *this;
+		return TryAddDependency(Object, true);
 	}
 
-	if (Object->HasAnyFlags(RF_Transient))
-	{
 #if UE_POSE_SEARCH_DERIVED_DATA_LOGGING
-		UE_LOG(LogPoseSearch, Log, TEXT("Transient '%s' (%s)"), *Object->GetName(), *Object->GetClass()->GetName());
-#endif
-		return *this;
-	}
-
-	if (IsExcludedType(Object))
+	if (Object)
 	{
-#if UE_POSE_SEARCH_DERIVED_DATA_LOGGING
-		UE_LOG(LogPoseSearch, Log, TEXT("Excluded '%s' (%s)"), *Object->GetName(), *Object->GetClass()->GetName());
-#endif
-		return *this;
+		if (Object->HasAnyFlags(RF_Transient))
+		{
+			UE_LOG(LogPoseSearch, Log, TEXT("Transient '%s' (%s)"), *Object->GetName(), *Object->GetClass()->GetName());
+		}
+		if (Object->HasAnyFlags(RF_MirroredGarbage))
+		{
+			UE_LOG(LogPoseSearch, Log, TEXT("MirroredGarbage '%s' (%s)"), *Object->GetName(), *Object->GetClass()->GetName());
+		}
+		if (Object->HasAnyFlags(RF_NewerVersionExists))
+		{
+			UE_LOG(LogPoseSearch, Log, TEXT("NewerVersionExists '%s' (%s)"), *Object->GetName(), *Object->GetClass()->GetName());
+		}
+		if (Object->HasAnyFlags(RF_BeginDestroyed))
+		{
+			UE_LOG(LogPoseSearch, Log, TEXT("BeginDestroyed '%s' (%s)"), *Object->GetName(), *Object->GetClass()->GetName());
+		}
+		if (Object->HasAnyFlags(RF_FinishDestroyed))
+		{
+			UE_LOG(LogPoseSearch, Log, TEXT("FinishDestroyed '%s' (%s)"), *Object->GetName(), *Object->GetClass()->GetName());
+		}
+		if (Object->HasAnyFlags(RF_DuplicateTransient))
+		{
+			UE_LOG(LogPoseSearch, Log, TEXT("DuplicateTransient '%s' (%s)"), *Object->GetName(), *Object->GetClass()->GetName());
+		}
+		if (Object->HasAnyFlags(RF_NonPIEDuplicateTransient))
+		{
+			UE_LOG(LogPoseSearch, Log, TEXT("DuplicateTransient '%s' (%s)"), *Object->GetName(), *Object->GetClass()->GetName());
+		}
+		if (IsExcludedType(Object))
+		{
+			UE_LOG(LogPoseSearch, Log, TEXT("Excluded '%s' (%s)"), *Object->GetName(), *Object->GetClass()->GetName());
+		}
 	}
-
-	return TryAddDependency(Object, true);
+#endif // UE_POSE_SEARCH_DERIVED_DATA_LOGGING
+	return *this;
 }
 
 void FKeyBuilder::SerializeObjectInternal(UObject* Object)
@@ -401,7 +423,7 @@ const TSet<const UObject*>& FKeyBuilder::GetDependencies() const
 }
 
 // to keep the key generation lightweight, we don't hash these types
-bool FKeyBuilder::IsExcludedType(class UObject* Object)
+bool FKeyBuilder::IsExcludedType(const UObject* Object)
 {
 	if (Object->IsA<UAnimationModifier>())
 	{
@@ -423,8 +445,28 @@ bool FKeyBuilder::IsExcludedType(class UObject* Object)
 	return false;
 }
 
+bool FKeyBuilder::ShouldInclude(const UObject* Object)
+{
+	if (!Object)
+	{
+		return false;
+	}
+
+	if (Object->HasAnyFlags(RF_Transient | RF_MirroredGarbage | RF_NewerVersionExists | RF_BeginDestroyed | RF_FinishDestroyed | RF_DuplicateTransient | RF_NonPIEDuplicateTransient))
+	{
+		return false;
+	}
+
+	if (IsExcludedType(Object))
+	{
+		return false;
+	}
+
+	return true;
+}
+
 // to keep the key generation lightweight, we hash only the full names for these types. Object(s) will be added to Dependencies
-bool FKeyBuilder::IsAddNameOnlyType(class UObject* Object)
+bool FKeyBuilder::IsAddNameOnlyType(const UObject* Object)
 {
 	check(Object);
 

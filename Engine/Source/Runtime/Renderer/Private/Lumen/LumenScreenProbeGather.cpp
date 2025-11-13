@@ -17,6 +17,7 @@
 #include "LumenReflections.h"
 #include "LumenShortRangeAO.h"
 #include "ShaderPrintParameters.h"
+#include "../StochasticLighting/StochasticLighting.h"
 
 extern FLumenGatherCvarState GLumenGatherCvars;
 
@@ -117,7 +118,7 @@ int32 GLumenScreenProbeDiffuseIntegralMethod = 0;
 FAutoConsoleVariableRef CVarLumenScreenProbeDiffuseIntegralMethod(
 	TEXT("r.Lumen.ScreenProbeGather.DiffuseIntegralMethod"),
 	GLumenScreenProbeDiffuseIntegralMethod,
-	TEXT("Spherical Harmonic = 0, Importance Sample BRDF = 1, Numerical Integral Reference = 2"),
+	TEXT("Preintegrated for probe (see IrradianceFormat) = 0, Importance Sample BRDF = 1, Numerical Integral Reference = 2"),
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
@@ -139,7 +140,7 @@ TAutoConsoleVariable<float> CVarLumenScreenProbeInterpolationDepthWeight(
 
 TAutoConsoleVariable<float> CVarLumenScreenProbeInterpolationDepthWeightForFoliage(
 	TEXT("r.Lumen.ScreenProbeGather.InterpolationDepthWeightForFoliage"),
-	0.1f,
+	0.25f,
 	TEXT("Strength of a distance test when interpolating probes on foliage pixels.")
 	TEXT("Higher values will make lighting sharper on small elements, but somewhat less stable and will spawn more adaptive probes.")
 	TEXT("Usually can be relaxed on foliage in order to spawn less adaptive probes, as light leaking is less visible on foliage."),
@@ -321,9 +322,9 @@ int32 GLumenScreenProbeIrradianceFormat = 1;
 FAutoConsoleVariableRef CVarLumenScreenProbeIrradianceFormat(
 	TEXT("r.Lumen.ScreenProbeGather.IrradianceFormat"),
 	GLumenScreenProbeIrradianceFormat,
-	TEXT("Prefilter irradiance format\n")
+	TEXT("Preintegrated irradiance format\n")
 	TEXT("0 - Full 3rd order SH. Higher quality but slower\n")
-	TEXT("1 - Octahedral probe. Faster, but reverts to SH3 when ShortRangeAO.ApplyDuringIntegration is enabled"),
+	TEXT("1 - Octahedral probe. Faster, but reverts to SH3 when ShortRangeAO.ApplyDuringIntegration is enabled together with BentNormal"),
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
@@ -353,14 +354,6 @@ static TAutoConsoleVariable<float> GVarLumenScreenProbeMaxRoughnessToEvaluateRou
 	TEXT("r.Lumen.ScreenProbeGather.MaxRoughnessToEvaluateRoughSpecularForFoliage"),
 	0.8f,
 	TEXT("Maximum roughness value to evaluate rough specular in Screen Probe Gather for foliage pixels, where foliage pixel is a pixel with two sided or subsurface shading model. Lower values reduce GPU cost of integration, but also lose rough specular."),
-	ECVF_Scalability | ECVF_RenderThreadSafe
-);
-
-int32 GLumenScreenProbeRoughSpecularSamplingMode = 0;
-FAutoConsoleVariableRef GVarLumenScreenProbeRoughSpecularSamplingMode(
-	TEXT("r.Lumen.ScreenProbeGather.RoughSpecularSamplingMode"),
-	GLumenScreenProbeRoughSpecularSamplingMode,
-	TEXT("Mode 0: use the diffuse SH sample as specular. Mode 1: sample the SH along the main GGX specular reflection vector."),
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
@@ -400,14 +393,29 @@ namespace LumenScreenProbeGather
 			StateFrameIndex = CVarLumenScreenProbeFixedStateFrameIndex.GetValueOnRenderThread();
 		}
 
+		if (StochasticLighting::IsStateFrameIndexOverridden())
+		{
+			StateFrameIndex = StochasticLighting::GetStateFrameIndex(ViewState);
+		}
+
 		return StateFrameIndex;
+	}
+
+	bool UseShortRangeAmbientOcclusion(const FEngineShowFlags& ShowFlags)
+	{
+		return GLumenScreenProbeGatherReferenceMode ? false : (GLumenShortRangeAmbientOcclusion != 0 && ShowFlags.LumenShortRangeAmbientOcclusion);
+	}
+
+	uint32 GetRequestedIntegrateDownsampleFactor()
+	{
+		return FMath::Clamp(CVarLumenScreenProbeIntegrateDownsampleFactor.GetValueOnAnyThread(), 1, 2);
 	}
 
 	uint32 GetIntegrateDownsampleFactor(const FViewInfo& View)
 	{
-		// For now downsampling is only supported on a specific rendering path
-		if (LumenShortRangeAO::ShouldApplyDuringIntegration()
-			|| GLumenScreenProbeIntegrationTileClassification == 0
+		uint32 IntegrateDownsampleFactor = GetRequestedIntegrateDownsampleFactor();
+
+		if (GLumenScreenProbeIntegrationTileClassification == 0
 			// For now, we don't support ScreenProbeGather integrate downsample factor !=1.
 			// Substrate overflow tiles are randomly scatter (i.e.,  not grouped in 2x2 8px-Tile), which causes a lot of complication. 
 			// * Classification: this can be handled by loading 4 8x8-subtile to mark correctly the type of integration. 
@@ -418,13 +426,26 @@ namespace LumenScreenProbeGather
 			return 1;
 		}
 
-		return FMath::Clamp(CVarLumenScreenProbeIntegrateDownsampleFactor.GetValueOnAnyThread(), 1, 2);
+		// For now downsampling is only supported on a specific rendering path
+		if (UseShortRangeAmbientOcclusion(View.Family->EngineShowFlags)
+			&& LumenShortRangeAO::ShouldApplyDuringIntegration()
+			&& LumenShortRangeAO::GetRequestedDownsampleFactor() != IntegrateDownsampleFactor)
+		{
+			return 1;
+		}
+
+		return IntegrateDownsampleFactor;
+	}
+
+	bool IsUsingDownsampledDepthAndNormal(const FViewInfo& View)
+	{
+		return GetIntegrateDownsampleFactor(View) != 1 || LumenShortRangeAO::GetDownsampleFactor() != 1;
 	}
 
 	int32 GetTracingOctahedronResolution(const FViewInfo& View)
 	{
 		const float SqrtQuality = FMath::Sqrt(FMath::Max(View.FinalPostProcessSettings.LumenFinalGatherQuality, 0.0f));
-		const int32 TracingOctahedronResolution = FMath::Clamp(FMath::RoundToInt(SqrtQuality * GLumenScreenProbeTracingOctahedronResolution), 4, 16);
+		const int32 TracingOctahedronResolution = FMath::Clamp(FMath::RoundUpToPowerOfTwo(SqrtQuality * GLumenScreenProbeTracingOctahedronResolution), 4, 16);
 		ensureMsgf(IsProbeTracingResolutionSupportedForImportanceSampling(TracingOctahedronResolution), TEXT("Tracing resolution %u requested that is not supported by importance sampling"), TracingOctahedronResolution);
 		return GLumenScreenProbeGatherReferenceMode ? 32 : TracingOctahedronResolution;
 	}
@@ -481,11 +502,6 @@ namespace LumenScreenProbeGather
 		return FMath::Clamp(UnclampedDownsampleFactor, MinDownsampleFactor, 64);
 	}
 
-	bool UseShortRangeAmbientOcclusion(const FEngineShowFlags& ShowFlags)
-	{
-		return GLumenScreenProbeGatherReferenceMode ? false : (GLumenShortRangeAmbientOcclusion != 0 && ShowFlags.LumenShortRangeAmbientOcclusion);
-	}
-
 	bool UseProbeSpatialFilter()
 	{
 		return GLumenScreenProbeGatherReferenceMode ? false : GLumenScreenProbeSpatialFilter != 0;
@@ -503,8 +519,8 @@ namespace LumenScreenProbeGather
 
 	EScreenProbeIrradianceFormat GetScreenProbeIrradianceFormat(const FEngineShowFlags& ShowFlags)
 	{
-		const bool bApplyShortRangeAO = UseShortRangeAmbientOcclusion(ShowFlags) && LumenShortRangeAO::ShouldApplyDuringIntegration();
-		if (bApplyShortRangeAO)
+		const bool bApplyShortRangeAOBentNormal = UseShortRangeAmbientOcclusion(ShowFlags) && LumenShortRangeAO::ShouldApplyDuringIntegration() && LumenShortRangeAO::UseBentNormal();
+		if (bApplyShortRangeAOBentNormal)
 		{
 			// At the moment only SH3 support bent normal path
 			return EScreenProbeIrradianceFormat::SH3;
@@ -543,6 +559,16 @@ namespace LumenScreenProbeGather
 			return FIntPoint(2, 2);
 		}
 	}
+}
+
+void LumenScreenProbeGather::SetupTileClassifyParameters(const FViewInfo& View, LumenScreenProbeGather::FTileClassifyParameters& OutParameters)
+{
+	OutParameters.DefaultDiffuseIntegrationMethod = (uint32)GetDiffuseIntegralMethod();
+	OutParameters.MaxRoughnessToEvaluateRoughSpecular = GVarLumenScreenProbeMaxRoughnessToEvaluateRoughSpecular.GetValueOnRenderThread();
+	OutParameters.MaxRoughnessToEvaluateRoughSpecularForFoliage = GVarLumenScreenProbeMaxRoughnessToEvaluateRoughSpecularForFoliage.GetValueOnRenderThread();
+	OutParameters.LumenHistoryDistanceThreshold = CVarLumenScreenProbeHistoryDistanceThreshold.GetValueOnRenderThread();
+	OutParameters.LumenHistoryDistanceThresholdForFoliage = CVarLumenScreenProbeHistoryDistanceThresholdForFoliage.GetValueOnRenderThread();
+	OutParameters.LumenHistoryNormalCosThreshold = FMath::Cos(GLumenScreenProbeTemporalHistoryNormalThreshold * (float)PI / 180.0f);
 }
 
 bool LumenScreenProbeGather::UseRejectBasedOnNormal()
@@ -644,7 +670,7 @@ bool LumenScreenProbeGather::UseRadianceCache()
 
 bool LumenScreenProbeGather::UseRadianceCacheSkyVisibility()
 {
-	return UseRadianceCache() && CVarScreenProbeGatherRadianceCacheSkyVisibility.GetValueOnRenderThread() != 0;
+	return UseRadianceCache() && CVarScreenProbeGatherRadianceCacheSkyVisibility.GetValueOnAnyThread() != 0;
 }
 
 namespace LumenScreenProbeGatherRadianceCache
@@ -941,74 +967,28 @@ public:
 
 IMPLEMENT_GLOBAL_SHADER(FMarkRadianceProbesUsedByHairStrandsCS, "/Engine/Private/Lumen/LumenScreenProbeGather.usf", "MarkRadianceProbesUsedByHairStrandsCS", SF_Compute);
 
-// Must match usf INTEGRATE_TILE_SIZE
-const int32 GScreenProbeIntegrateTileSize = 8;
-
-class FScreenProbeTileClassificationMarkCS : public FGlobalShader
+class FInitScreenProbeTileIndirectArgsCS : public FGlobalShader
 {
-	DECLARE_GLOBAL_SHADER(FScreenProbeTileClassificationMarkCS)
-	SHADER_USE_PARAMETER_STRUCT(FScreenProbeTileClassificationMarkCS, FGlobalShader)
+	DECLARE_GLOBAL_SHADER(FInitScreenProbeTileIndirectArgsCS)
+	SHADER_USE_PARAMETER_STRUCT(FInitScreenProbeTileIndirectArgsCS, FGlobalShader)
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
-		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float3>, RWDiffuseIndirect)
-		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<UNORM float>, RWLightIsMoving)
-		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float3>, RWBackfaceDiffuseIndirect)
-		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float3>, RWRoughSpecularIndirect)
-		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float>, RWDownsampledSceneDepth)
-		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<UNORM float3>, RWDownsampledSceneWorldNormal)
-		SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<uint>, RWIntegrateIndirectArgs)
-		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<uint>, RWTileClassificationModes)
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
-		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTexturesStruct)
-		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSubstrateGlobalUniformParameters, Substrate)
-		SHADER_PARAMETER_STRUCT_INCLUDE(LumenReflections::FCompositeParameters, ReflectionsCompositeParameters)
-		SHADER_PARAMETER_STRUCT_INCLUDE(FScreenProbeIntegrateParameters, ScreenProbeIntegrateParameters)
-		SHADER_PARAMETER(uint32, DefaultDiffuseIntegrationMethod)
-		SHADER_PARAMETER(float, MaxRoughnessToEvaluateRoughSpecular)
-		SHADER_PARAMETER(float, MaxRoughnessToEvaluateRoughSpecularForFoliage)
-		RDG_BUFFER_ACCESS(TileIndirectBuffer, ERHIAccess::IndirectArgs)
+		SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<uint>, RWIntegrateIndirectArgs)
+		SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<uint>, RWClearUnusedIntegrateTileIndirectArgs)
 	END_SHADER_PARAMETER_STRUCT()
-
-	class FOverflowTile : SHADER_PERMUTATION_BOOL("PERMUTATION_OVERFLOW_TILE");
-	class FSupportBackfaceDiffuse : SHADER_PERMUTATION_BOOL("SUPPORT_BACKFACE_DIFFUSE");
-	class FOutputDownsampledDepth : SHADER_PERMUTATION_BOOL("OUTPUT_DOWNSAMPLED_DEPTH");
-	class FIntegrateDownsampleFactor : SHADER_PERMUTATION_RANGE_INT("INTEGRATE_DOWNSAMPLE_FACTOR", 1, 2);
-	using FPermutationDomain = TShaderPermutationDomain<FOverflowTile, FSupportBackfaceDiffuse, FOutputDownsampledDepth, FIntegrateDownsampleFactor>;
-
-	static FPermutationDomain RemapPermutation(FPermutationDomain PermutationVector)
-	{
-		if (PermutationVector.Get<FIntegrateDownsampleFactor>() == 1)
-		{
-			PermutationVector.Set<FOutputDownsampledDepth>(false);
-		}
-
-		if (!Substrate::IsSubstrateEnabled())
-		{
-			PermutationVector.Set<FOverflowTile>(false);
-		}
-
-		return PermutationVector;
-	}
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
-		FPermutationDomain PermutationVector(Parameters.PermutationId);
-		if (RemapPermutation(PermutationVector) != PermutationVector)
-		{
-			return false;
-		}
-
 		return DoesPlatformSupportLumenGI(Parameters.Platform);
-	}
-
-	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
-	{
-		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
 	}
 };
 
-IMPLEMENT_GLOBAL_SHADER(FScreenProbeTileClassificationMarkCS, "/Engine/Private/Lumen/LumenScreenProbeGather.usf", "ScreenProbeTileClassificationMarkCS", SF_Compute);
+IMPLEMENT_GLOBAL_SHADER(FInitScreenProbeTileIndirectArgsCS, "/Engine/Private/Lumen/LumenScreenProbeGather.usf", "InitScreenProbeTileIndirectArgsCS", SF_Compute);
 
+
+// Must match usf INTEGRATE_TILE_SIZE
+const int32 GScreenProbeIntegrateTileSize = 8;
 
 class FScreenProbeTileClassificationBuildListsCS : public FGlobalShader
 {
@@ -1017,42 +997,89 @@ class FScreenProbeTileClassificationBuildListsCS : public FGlobalShader
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<uint>, RWIntegrateIndirectArgs)
-		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint2>, RWIntegrateTileData)
-		SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<uint>, TileClassificationModes)
+		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>, RWIntegrateTileData)
+		SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<uint>, RWClearUnusedIntegrateTileIndirectArgs)
+		SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<uint>, RWClearUnusedIntegrateTileData)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<uint>, LumenTileBitmask)
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSubstrateGlobalUniformParameters, Substrate)
+		SHADER_PARAMETER(FIntPoint, ViewportTileMin)
 		SHADER_PARAMETER(FIntPoint, ViewportTileDimensions)
 		SHADER_PARAMETER(FIntPoint, ViewportTileDimensionsWithOverflow)
+		SHADER_PARAMETER(FIntPoint, ViewportIntegrateTileMin)
+		SHADER_PARAMETER(FIntPoint, ViewportIntegrateTileDimensions)
 		SHADER_PARAMETER(uint32, MaxClosurePerPixel)
 		RDG_BUFFER_ACCESS(TileIndirectBuffer, ERHIAccess::IndirectArgs)
 	END_SHADER_PARAMETER_STRUCT()
 
+	class FIntegrateDownsampleFactor : SHADER_PERMUTATION_RANGE_INT("INTEGRATE_DOWNSAMPLE_FACTOR", 1, 2);
+	class FWaveOps : SHADER_PERMUTATION_BOOL("WAVE_OPS");
+	class FOverflowTile : SHADER_PERMUTATION_BOOL("PERMUTATION_OVERFLOW_TILE");
+	using FPermutationDomain = TShaderPermutationDomain<FIntegrateDownsampleFactor, FWaveOps, FOverflowTile>;
+
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
 		FPermutationDomain PermutationVector(Parameters.PermutationId);
-		if (PermutationVector.Get<FOverflowTile>() && !Substrate::IsSubstrateEnabled())
+
+		if (PermutationVector.Get<FWaveOps>() && !RHISupportsWaveOperations(Parameters.Platform))
 		{
 			return false;
 		}
-		return DoesPlatformSupportLumenGI(Parameters.Platform);
-	}
-	class FOverflowTile : SHADER_PERMUTATION_BOOL("PERMUTATION_OVERFLOW_TILE");
-	using FPermutationDomain = TShaderPermutationDomain<FOverflowTile>;
 
-	static int32 GetGroupSize()
-	{
-		return 64;
+		if (PermutationVector.Get<FOverflowTile>() && !Lumen::SupportsMultipleClosureEvaluation(Parameters.Platform))
+		{
+			return false;
+		}
+
+		return DoesPlatformSupportLumenGI(Parameters.Platform);
 	}
 
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
 	{
 		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
 		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE"), GetGroupSize());
+
+		FPermutationDomain PermutationVector(Parameters.PermutationId);
+		if (PermutationVector.Get<FWaveOps>())
+		{
+			OutEnvironment.CompilerFlags.Add(CFLAG_WaveOperations);
+		}
+	}
+
+	static int32 GetGroupSize()
+	{
+		return 64;
 	}
 };
 
 IMPLEMENT_GLOBAL_SHADER(FScreenProbeTileClassificationBuildListsCS, "/Engine/Private/Lumen/LumenScreenProbeGather.usf", "ScreenProbeTileClassificationBuildListsCS", SF_Compute);
 
+class FScreenProbeIntegrateClearUnusedTileDataCS : public FGlobalShader
+{
+	DECLARE_GLOBAL_SHADER(FScreenProbeIntegrateClearUnusedTileDataCS)
+	SHADER_USE_PARAMETER_STRUCT(FScreenProbeIntegrateClearUnusedTileDataCS, FGlobalShader)
+
+	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float3>, RWDiffuseIndirect)
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<UNORM float>, RWLightIsMoving)
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float3>, RWBackfaceDiffuseIndirect)
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float3>, RWRoughSpecularIndirect)
+		SHADER_PARAMETER_STRUCT_INCLUDE(FScreenProbeIntegrateParameters, ScreenProbeIntegrateParameters)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, ClearUnusedIntegrateTileData)
+		RDG_BUFFER_ACCESS(IndirectArgs, ERHIAccess::IndirectArgs)
+	END_SHADER_PARAMETER_STRUCT()
+
+	class FIntegrateDownsampleFactor : SHADER_PERMUTATION_RANGE_INT("INTEGRATE_DOWNSAMPLE_FACTOR", 1, 2);
+	class FSupportBackfaceDiffuse : SHADER_PERMUTATION_BOOL("SUPPORT_BACKFACE_DIFFUSE");
+	using FPermutationDomain = TShaderPermutationDomain<FIntegrateDownsampleFactor, FSupportBackfaceDiffuse>;
+
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return DoesPlatformSupportLumenGI(Parameters.Platform);
+	}
+};
+
+IMPLEMENT_GLOBAL_SHADER(FScreenProbeIntegrateClearUnusedTileDataCS, "/Engine/Private/Lumen/LumenScreenProbeGather.usf", "ScreenProbeIntegrateClearUnusedTileDataCS", SF_Compute);
 
 class FScreenProbeIntegrateCS : public FGlobalShader
 {
@@ -1073,13 +1100,12 @@ class FScreenProbeIntegrateCS : public FGlobalShader
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSubstrateGlobalUniformParameters, Substrate)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FLumenScreenSpaceBentNormalParameters, ScreenSpaceBentNormalParameters)
 		SHADER_PARAMETER_STRUCT_INCLUDE(LumenReflections::FCompositeParameters, ReflectionsCompositeParameters)
+		SHADER_PARAMETER_STRUCT_INCLUDE(LumenScreenProbeGather::FTileClassifyParameters, TileClassifyParameters)
 		SHADER_PARAMETER(float, FullResolutionJitterWidth)
-		SHADER_PARAMETER(float, MaxRoughnessToEvaluateRoughSpecular)
-		SHADER_PARAMETER(float, MaxRoughnessToEvaluateRoughSpecularForFoliage)
 		SHADER_PARAMETER(uint32, ApplyMaterialAO)
 		SHADER_PARAMETER(float, MaxAOMultibounceAlbedo)
-		SHADER_PARAMETER(uint32, LumenReflectionInputIsSSR)
-		SHADER_PARAMETER(uint32, DefaultDiffuseIntegrationMethod)
+		SHADER_PARAMETER(uint32, ShortRangeGI)
+		SHADER_PARAMETER(float, LumenFoliageOcclusionStrength)
 		SHADER_PARAMETER(FIntPoint, ViewportTileDimensions)
 		SHADER_PARAMETER(FIntPoint, ViewportTileDimensionsWithOverflow)
 		SHADER_PARAMETER(uint32, MaxClosurePerPixel)
@@ -1089,7 +1115,7 @@ class FScreenProbeIntegrateCS : public FGlobalShader
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
 		FPermutationDomain PermutationVector(Parameters.PermutationId);
-		if (PermutationVector.Get<FOverflowTile>() && !Substrate::IsSubstrateEnabled())
+		if (PermutationVector.Get<FOverflowTile>() && !Lumen::SupportsMultipleClosureEvaluation(Parameters.Platform))
 		{
 			return false;
 		}
@@ -1099,7 +1125,7 @@ class FScreenProbeIntegrateCS : public FGlobalShader
 	static EShaderPermutationPrecacheRequest ShouldPrecachePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
 		FPermutationDomain PermutationVector(Parameters.PermutationId);
-		if (PermutationVector.Get<FOverflowTile>() && !Substrate::IsSubstrateEnabled())
+		if (PermutationVector.Get<FOverflowTile>() && !Lumen::SupportsMultipleClosureEvaluation(Parameters.Platform))
 		{
 			return EShaderPermutationPrecacheRequest::NotUsed;
 		}
@@ -1136,25 +1162,29 @@ class FScreenProbeIntegrateCS : public FGlobalShader
 			return EShaderPermutationPrecacheRequest::NotPrecached;
 		}
 
-		const int32 RoughSpecularSamplingMode = GLumenScreenProbeRoughSpecularSamplingMode > 0 ? 1 : 0;
-		if (PermutationVector.Get<FRoughSpecularSamplingMode>() != RoughSpecularSamplingMode)
-		{
-			return EShaderPermutationPrecacheRequest::NotUsed;
-		}
-
 		return EShaderPermutationPrecacheRequest::Precached;
 	}
 
 	class FShortRangeAO : SHADER_PERMUTATION_BOOL("SHORT_RANGE_AO");
+	class FShortRangeAOBentNormal : SHADER_PERMUTATION_BOOL("SHORT_RANGE_AO_BENT_NORMAL");
 	class FTileClassificationMode : SHADER_PERMUTATION_INT("INTEGRATE_TILE_CLASSIFICATION_MODE", 4);
 	class FProbeIrradianceFormat : SHADER_PERMUTATION_ENUM_CLASS("PROBE_IRRADIANCE_FORMAT", EScreenProbeIrradianceFormat);
 	class FStochasticProbeInterpolation : SHADER_PERMUTATION_BOOL("STOCHASTIC_PROBE_INTERPOLATION");
 	class FOverflowTile : SHADER_PERMUTATION_BOOL("PERMUTATION_OVERFLOW_TILE");
 	class FSupportBackfaceDiffuse : SHADER_PERMUTATION_BOOL("SUPPORT_BACKFACE_DIFFUSE");
-	class FRoughSpecularSamplingMode : SHADER_PERMUTATION_INT("ROUGH_SPECULAR_SAMPLING_MODE", 2);
 	class FIntegrateDownsampleFactor : SHADER_PERMUTATION_RANGE_INT("INTEGRATE_DOWNSAMPLE_FACTOR", 1, 2);
 	class FScreenProbeExtraAO : SHADER_PERMUTATION_BOOL("SCREEN_PROBE_EXTRA_AO");
-	using FPermutationDomain = TShaderPermutationDomain<FTileClassificationMode, FShortRangeAO, FProbeIrradianceFormat, FStochasticProbeInterpolation, FOverflowTile, FSupportBackfaceDiffuse, FRoughSpecularSamplingMode, FScreenProbeExtraAO, FIntegrateDownsampleFactor>;
+	using FPermutationDomain = TShaderPermutationDomain<FTileClassificationMode, FShortRangeAO, FShortRangeAOBentNormal, FProbeIrradianceFormat, FStochasticProbeInterpolation, FOverflowTile, FSupportBackfaceDiffuse, FScreenProbeExtraAO, FIntegrateDownsampleFactor>;
+
+	static FPermutationDomain RemapPermutation(FPermutationDomain PermutationVector)
+	{
+		if (!PermutationVector.Get<FShortRangeAO>())
+		{
+			PermutationVector.Set<FShortRangeAOBentNormal>(false);
+		}
+
+		return PermutationVector;
+	}
 
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
 	{
@@ -1177,6 +1207,7 @@ class FScreenProbeTemporalReprojectionCS : public FGlobalShader
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float3>, RWNewHistoryRoughSpecularIndirect)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<UNORM float>, RWNewHistoryFastUpdateMode_NumFramesAccumulated)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<UNORM float>, RWNewHistoryShortRangeAO)
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float3>, RWNewHistoryShortRangeGI)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FScreenProbeGatherCommonParameters, ScreenProbeGatherCommonParameters)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FSceneTextureParameters, SceneTextures)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTexturesStruct)
@@ -1187,23 +1218,19 @@ class FScreenProbeTemporalReprojectionCS : public FGlobalShader
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray, BackfaceDiffuseIndirectHistory)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray, RoughSpecularIndirectHistory)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray, ShortRangeAOHistory)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray, ShortRangeGIHistory)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray, HistoryFastUpdateMode_NumFramesAccumulated)
-		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, DiffuseIndirectDepthHistory)
-		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, DiffuseIndirectNormalHistory)
-		SHADER_PARAMETER(float, HistoryDistanceThreshold)
-		SHADER_PARAMETER(float, HistoryDistanceThresholdForFoliage)
-		SHADER_PARAMETER(float,PrevSceneColorPreExposureCorrection)
-		SHADER_PARAMETER(float,InvFractionOfLightingMovingForFastUpdateMode)
-		SHADER_PARAMETER(float,MaxFastUpdateModeAmount)
-		SHADER_PARAMETER(float,MaxFramesAccumulated)
-		SHADER_PARAMETER(float,HistoryNormalCosThreshold)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>, EncodedReprojectionVectorTexture)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<uint>, PackedPixelDataTexture)
+		SHADER_PARAMETER(float, PrevSceneColorPreExposureCorrection)
+		SHADER_PARAMETER(float, InvFractionOfLightingMovingForFastUpdateMode)
+		SHADER_PARAMETER(float, MaxFastUpdateModeAmount)
+		SHADER_PARAMETER(float, MaxFramesAccumulated)
 		SHADER_PARAMETER(FIntPoint, ShortRangeAOViewMin)
 		SHADER_PARAMETER(FIntPoint, ShortRangeAOViewSize)
 		SHADER_PARAMETER(float, ShortRangeAOTemporalNeighborhoodClampScale)
 		SHADER_PARAMETER(FVector4f,HistoryScreenPositionScaleBias)
-		SHADER_PARAMETER(FVector4f,HistoryUVToScreenPositionScaleBias)
 		SHADER_PARAMETER(FVector4f,HistoryUVMinMax)
-		SHADER_PARAMETER(FIntVector4,HistoryViewportMinMax)
 		SHADER_PARAMETER(FVector4f, HistoryBufferSizeAndInvSize)
 		SHADER_PARAMETER(FVector3f, TargetFormatQuantizationError)
 		SHADER_PARAMETER(uint32, bIsSubstrateTileHistoryValid)
@@ -1212,27 +1239,28 @@ class FScreenProbeTemporalReprojectionCS : public FGlobalShader
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray, BackfaceDiffuseIndirect)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray, RoughSpecularIndirect)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray, ShortRangeAOTexture)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray, ShortRangeGI)
 		RDG_BUFFER_ACCESS(TileIndirectBuffer, ERHIAccess::IndirectArgs)
 	END_SHADER_PARAMETER_STRUCT()
 
 	class FValidHistory : SHADER_PERMUTATION_BOOL("VALID_HISTORY");
-	class FHistoryRejectBasedOnNormal : SHADER_PERMUTATION_BOOL("HISTORY_REJECT_BASED_ON_NORMAL");
 	class FFastUpdateModeNeighborhoodClamp : SHADER_PERMUTATION_BOOL("FAST_UPDATE_MODE_NEIGHBORHOOD_CLAMP");
 	class FOverflowTile : SHADER_PERMUTATION_BOOL("PERMUTATION_OVERFLOW_TILE");
 	class FSupportBackfaceDiffuse : SHADER_PERMUTATION_BOOL("SUPPORT_BACKFACE_DIFFUSE");
 	class FIntegrateDownsampleFactor : SHADER_PERMUTATION_RANGE_INT("INTEGRATE_DOWNSAMPLE_FACTOR", 1, 2);
 	class FShortRangeAOMode : SHADER_PERMUTATION_RANGE_INT("SHORT_RANGE_AO_MODE", 0, 3);
 	class FShortRangeAODownsampleFactor : SHADER_PERMUTATION_RANGE_INT("SHORT_RANGE_AO_DOWNSAMPLE_FACTOR", 1, 2);
-	using FPermutationDomain = TShaderPermutationDomain<FValidHistory, FFastUpdateModeNeighborhoodClamp, FHistoryRejectBasedOnNormal, FOverflowTile, FSupportBackfaceDiffuse, FIntegrateDownsampleFactor, FShortRangeAOMode, FShortRangeAODownsampleFactor>;
+	class FShortRangeGI : SHADER_PERMUTATION_BOOL("SHORT_RANGE_GI");
+	using FPermutationDomain = TShaderPermutationDomain<FValidHistory, FFastUpdateModeNeighborhoodClamp, FOverflowTile, FSupportBackfaceDiffuse, FIntegrateDownsampleFactor, FShortRangeAOMode, FShortRangeAODownsampleFactor, FShortRangeGI>;
 
-	static FPermutationDomain RemapPermutation(FPermutationDomain PermutationVector)
+	static FPermutationDomain RemapPermutation(FPermutationDomain PermutationVector, EShaderPlatform ShaderPlatform)
 	{
 		if (PermutationVector.Get<FShortRangeAOMode>() == 0)
 		{
 			PermutationVector.Set<FShortRangeAODownsampleFactor>(1);
 		}
 
-		if (!Substrate::IsSubstrateEnabled())
+		if (!Lumen::SupportsMultipleClosureEvaluation(ShaderPlatform))
 		{
 			PermutationVector.Set<FOverflowTile>(false);
 		}
@@ -1243,7 +1271,7 @@ class FScreenProbeTemporalReprojectionCS : public FGlobalShader
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
 		FPermutationDomain PermutationVector(Parameters.PermutationId);
-		if (RemapPermutation(PermutationVector) != PermutationVector)
+		if (RemapPermutation(PermutationVector, Parameters.Platform) != PermutationVector)
 		{
 			return false;
 		}
@@ -1269,6 +1297,11 @@ class FScreenProbeTemporalReprojectionCS : public FGlobalShader
 	{
 		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
 		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE"), GetGroupSize());
+
+		if (FDataDrivenShaderPlatformInfo::GetSupportsRealTypes(Parameters.Platform) == ERHIFeatureSupport::RuntimeGuaranteed)
+		{
+			OutEnvironment.CompilerFlags.Add(CFLAG_AllowRealTypes);
+		}
 	}
 };
 
@@ -1403,51 +1436,39 @@ void InterpolateAndIntegrate(
 	FRDGBuilder& GraphBuilder,
 	const FSceneTextures& SceneTextures,
 	FViewInfo& View,
+	const FLumenSceneFrameTemporaries& FrameTemporaries,
 	const FScreenProbeParameters& ScreenProbeParameters,
 	const FScreenProbeGatherParameters& GatherParameters,
 	FScreenProbeIntegrateParameters& IntegrateParameters,
 	const FLumenScreenSpaceBentNormalParameters& ScreenSpaceBentNormalParameters,
-	bool bSSREnabled,
+	EReflectionsMethod ReflectionsMethod,
 	FRDGTextureRef DiffuseIndirect,
 	FRDGTextureRef LightIsMoving,
 	FRDGTextureRef BackfaceDiffuseIndirect,
 	FRDGTextureRef RoughSpecularIndirect,
 	ERDGPassFlags ComputePassFlags)
 {
-	const bool bApplyShortRangeAO = ScreenSpaceBentNormalParameters.ShortRangeAOTexture && LumenShortRangeAO::ShouldApplyDuringIntegration();
+	const FRDGSystemTextures& SystemTextures = FRDGSystemTextures::Get(GraphBuilder);
+	const bool bApplyShortRangeAO = LumenScreenProbeGather::UseShortRangeAmbientOcclusion(View.Family->EngineShowFlags) 
+		&& ScreenSpaceBentNormalParameters.ShortRangeAOTexture != SystemTextures.Black 
+		&& LumenShortRangeAO::ShouldApplyDuringIntegration();
 	const bool bUseTileClassification = GLumenScreenProbeIntegrationTileClassification != 0 && LumenScreenProbeGather::GetDiffuseIntegralMethod() != 2;
 	const bool bSupportBackfaceDiffuse = BackfaceDiffuseIndirect != nullptr;
-	const int32 RoughSpecularSamplingMode = GLumenScreenProbeRoughSpecularSamplingMode > 0 ? 1 : 0;
 	const int32 IntegrateDownsampleFactor = LumenScreenProbeGather::GetIntegrateDownsampleFactor(View);
 	const FIntPoint IntegrateBufferSize = FIntPoint::DivideAndRoundUp(SceneTextures.Config.Extent, IntegrateDownsampleFactor);
+	const FIntPoint IntegrateViewMin = FIntPoint::DivideAndRoundUp(View.ViewRect.Min, IntegrateDownsampleFactor);
 	const FIntPoint IntegrateViewSize = FIntPoint::DivideAndRoundUp(View.ViewRect.Size(), IntegrateDownsampleFactor);
+
+	const FIntPoint ViewportTileMin = FIntPoint::DivideAndRoundUp(View.ViewRect.Min, GScreenProbeIntegrateTileSize);
+	const FIntPoint ViewportTileDimensions = FIntPoint::DivideAndRoundUp(View.ViewRect.Size(), GScreenProbeIntegrateTileSize);
+	const FIntPoint ViewportIntegrateTileMin = FIntPoint::DivideAndRoundUp(IntegrateViewMin, GScreenProbeIntegrateTileSize);
 	const FIntPoint ViewportIntegrateTileDimensions = FIntPoint::DivideAndRoundUp(IntegrateViewSize, GScreenProbeIntegrateTileSize);
 
 	LumenReflections::FCompositeParameters ReflectionsCompositeParameters;
-	LumenReflections::SetupCompositeParameters(View, ReflectionsCompositeParameters);
+	LumenReflections::SetupCompositeParameters(View, ReflectionsMethod, ReflectionsCompositeParameters);
 
-	if (bSSREnabled)
-	{
-		// SSR may not have a hit for any pixel, we need to have rough reflections to fall back to
-		ReflectionsCompositeParameters.MaxRoughnessToTrace = -.1f;
-	}
-
-	if (ScreenSpaceBentNormalParameters.DownsampledSceneDepth)
-	{
-		// Can reuse existing downsampled scene depth and normal
-		IntegrateParameters.DownsampledSceneDepth = ScreenSpaceBentNormalParameters.DownsampledSceneDepth;
-		IntegrateParameters.DownsampledSceneWorldNormal = ScreenSpaceBentNormalParameters.DownsampledSceneWorldNormal;
-	}
-	else if (IntegrateDownsampleFactor > 1)
-	{
-		IntegrateParameters.DownsampledSceneDepth = GraphBuilder.CreateTexture(
-			FRDGTextureDesc::Create2D(IntegrateBufferSize, PF_R32_FLOAT, FClearValueBinding::Black, TexCreate_ShaderResource | TexCreate_UAV),
-			TEXT("Lumen.ScreenProbeGather.DownsampledSceneDepth"));
-
-		IntegrateParameters.DownsampledSceneWorldNormal = GraphBuilder.CreateTexture(
-			FRDGTextureDesc::Create2D(IntegrateBufferSize, PF_A2B10G10R10, FClearValueBinding::Black, TexCreate_ShaderResource | TexCreate_UAV),
-			TEXT("Lumen.ScreenProbeGather.DownsampledSceneWorldNormal"));
-	}
+	LumenScreenProbeGather::FTileClassifyParameters TileClassifyParameters;
+	LumenScreenProbeGather::SetupTileClassifyParameters(View, TileClassifyParameters);
 
 	if (bUseTileClassification)
 	{
@@ -1455,9 +1476,22 @@ void InterpolateAndIntegrate(
 
 		const uint32 ClassificationScaleFactor = Substrate::IsSubstrateEnabled() ? 2u : 1u;
 		FRDGBufferRef IntegrateIndirectArgs = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateIndirectDesc<FRHIDispatchIndirectParameters>(ClassificationScaleFactor * (uint32)EScreenProbeIntegrateTileClassification::Num), TEXT("Lumen.ScreenProbeGather.IntegrateIndirectArgs"));
-		if (Substrate::IsSubstrateEnabled())
+		FRDGBufferRef ClearUnusedIntegrateTileIndirectArgs = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateIndirectDesc<FRHIDispatchIndirectParameters>(1), TEXT("Lumen.ScreenProbeGather.ClearUnusedIntegrateTileIndirectArgs"));
+
 		{
-			AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(IntegrateIndirectArgs, PF_R32_UINT), 0u);
+			FInitScreenProbeTileIndirectArgsCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FInitScreenProbeTileIndirectArgsCS::FParameters>();
+			PassParameters->View = View.ViewUniformBuffer;
+			PassParameters->RWIntegrateIndirectArgs = GraphBuilder.CreateUAV(IntegrateIndirectArgs, PF_R32_UINT);
+			PassParameters->RWClearUnusedIntegrateTileIndirectArgs = GraphBuilder.CreateUAV(ClearUnusedIntegrateTileIndirectArgs, PF_R32_UINT);
+			auto ComputeShader = View.ShaderMap->GetShader<FInitScreenProbeTileIndirectArgsCS>(0);
+
+			FComputeShaderUtils::AddPass(
+				GraphBuilder,
+				RDG_EVENT_NAME("InitScreenProbeTileIndirectArgs"),
+				ComputePassFlags,
+				ComputeShader,
+				PassParameters,
+				FIntVector(1, 1, 1));
 		}
 
 		checkf(ViewportIntegrateTileDimensions.X > 0 && ViewportIntegrateTileDimensions.Y > 0, TEXT("Compute shader needs non-zero dispatch to clear next pass's indirect args"));
@@ -1468,102 +1502,50 @@ void InterpolateAndIntegrate(
 			FMath::DivideAndRoundUp(EffectiveBufferResolution.X, GScreenProbeIntegrateTileSize),
 			FMath::DivideAndRoundUp(EffectiveBufferResolution.Y, GScreenProbeIntegrateTileSize));
 
-		FRDGTextureDesc TileClassificationModesDesc = FRDGTextureDesc::Create2DArray(TileClassificationBufferDimensions, PF_R8_UINT, FClearValueBinding::Black, TexCreate_ShaderResource | TexCreate_UAV, ClosureCount);
-		FRDGTextureRef TileClassificationModes = GraphBuilder.CreateTexture(TileClassificationModesDesc, TEXT("Lumen.ScreenProbeGather.TileClassificationModes"));
-
-		{
-			FRDGTextureUAVRef RWDiffuseIndirect = GraphBuilder.CreateUAV(FRDGTextureUAVDesc(DiffuseIndirect), ERDGUnorderedAccessViewFlags::SkipBarrier);
-			FRDGTextureUAVRef RWLightIsMoving = GraphBuilder.CreateUAV(FRDGTextureUAVDesc(LightIsMoving), ERDGUnorderedAccessViewFlags::SkipBarrier);
-			FRDGTextureUAVRef RWBackfaceDiffuseIndirect = bSupportBackfaceDiffuse ? GraphBuilder.CreateUAV(FRDGTextureUAVDesc(BackfaceDiffuseIndirect), ERDGUnorderedAccessViewFlags::SkipBarrier) : nullptr;
-			FRDGTextureUAVRef RWRoughSpecularIndirect = GraphBuilder.CreateUAV(FRDGTextureUAVDesc(RoughSpecularIndirect), ERDGUnorderedAccessViewFlags::SkipBarrier);
-			FRDGTextureUAVRef DownsampledSceneDepthUAV = IntegrateParameters.DownsampledSceneDepth ? GraphBuilder.CreateUAV(IntegrateParameters.DownsampledSceneDepth, ERDGUnorderedAccessViewFlags::SkipBarrier) : nullptr;
-			FRDGTextureUAVRef DownsampledSceneWorldNormalUAV = IntegrateParameters.DownsampledSceneWorldNormal ? GraphBuilder.CreateUAV(IntegrateParameters.DownsampledSceneWorldNormal, ERDGUnorderedAccessViewFlags::SkipBarrier) : nullptr;
-			FRDGBufferUAVRef RWIntegrateIndirectArgs = GraphBuilder.CreateUAV(FRDGBufferUAVDesc(IntegrateIndirectArgs, PF_R32_UINT), ERDGUnorderedAccessViewFlags::SkipBarrier);
-			FRDGTextureUAVRef RWTileClassificationModes = GraphBuilder.CreateUAV(FRDGTextureUAVDesc(TileClassificationModes), ERDGUnorderedAccessViewFlags::SkipBarrier);
-
-			auto ScreenProbeTileClassificationMark = [&](bool bOverflow)
-			{
-				FScreenProbeTileClassificationMarkCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FScreenProbeTileClassificationMarkCS::FParameters>();
-				PassParameters->RWDiffuseIndirect = RWDiffuseIndirect;
-				PassParameters->RWLightIsMoving = RWLightIsMoving;
-				PassParameters->RWBackfaceDiffuseIndirect = RWBackfaceDiffuseIndirect;
-				PassParameters->RWRoughSpecularIndirect = RWRoughSpecularIndirect;
-				PassParameters->RWIntegrateIndirectArgs = RWIntegrateIndirectArgs;
-				PassParameters->RWTileClassificationModes = RWTileClassificationModes;
-				PassParameters->RWDownsampledSceneDepth = DownsampledSceneDepthUAV;
-				PassParameters->RWDownsampledSceneWorldNormal = DownsampledSceneWorldNormalUAV;
-				PassParameters->View = View.ViewUniformBuffer;
-				PassParameters->SceneTexturesStruct = SceneTextures.UniformBuffer;
-				PassParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
-				PassParameters->DefaultDiffuseIntegrationMethod = (uint32)LumenScreenProbeGather::GetDiffuseIntegralMethod();
-				PassParameters->ReflectionsCompositeParameters = ReflectionsCompositeParameters;
-				PassParameters->ScreenProbeIntegrateParameters = IntegrateParameters;
-				PassParameters->MaxRoughnessToEvaluateRoughSpecular = GVarLumenScreenProbeMaxRoughnessToEvaluateRoughSpecular.GetValueOnRenderThread();
-				PassParameters->MaxRoughnessToEvaluateRoughSpecularForFoliage = GVarLumenScreenProbeMaxRoughnessToEvaluateRoughSpecularForFoliage.GetValueOnRenderThread();
-
-				FScreenProbeTileClassificationMarkCS::FPermutationDomain PermutationVector;
-				PermutationVector.Set<FScreenProbeTileClassificationMarkCS::FOverflowTile>(bOverflow);
-				PermutationVector.Set<FScreenProbeTileClassificationMarkCS::FSupportBackfaceDiffuse>(bSupportBackfaceDiffuse);
-				PermutationVector.Set<FScreenProbeTileClassificationMarkCS::FOutputDownsampledDepth>(LumenScreenProbeGather::GetIntegrateDownsampleFactor(View) != 1 && !ScreenSpaceBentNormalParameters.DownsampledSceneDepth);
-				PermutationVector.Set<FScreenProbeTileClassificationMarkCS::FIntegrateDownsampleFactor>(IntegrateDownsampleFactor);
-				PermutationVector = FScreenProbeTileClassificationMarkCS::RemapPermutation(PermutationVector);
-				auto ComputeShader = View.ShaderMap->GetShader<FScreenProbeTileClassificationMarkCS>(PermutationVector);
-
-				if (bOverflow)
-				{
-					PassParameters->TileIndirectBuffer = View.SubstrateViewData.ClosureTileDispatchIndirectBuffer;
-					FComputeShaderUtils::AddPass(
-						GraphBuilder,
-						RDG_EVENT_NAME("TileClassificationMark(Overflow)"),
-						ComputePassFlags,
-						ComputeShader,
-						PassParameters,
-						View.SubstrateViewData.ClosureTileDispatchIndirectBuffer,
-						Substrate::GetClosureTileIndirectArgsOffset(IntegrateDownsampleFactor));
-				}
-				else
-				{
-					FComputeShaderUtils::AddPass(
-						GraphBuilder,
-						RDG_EVENT_NAME("TileClassificationMark"),
-						ComputePassFlags,
-						ComputeShader,
-						PassParameters,
-						FIntVector(ViewportIntegrateTileDimensions.X, ViewportIntegrateTileDimensions.Y, 1));
-				}
-			};
-		
-			ScreenProbeTileClassificationMark(false);
-			if (Lumen::SupportsMultipleClosureEvaluation(View))
-			{
-				ScreenProbeTileClassificationMark(true);
-			}
-		}
+		// Opaque was already tile classified
+		FRDGTextureRef LumenTileBitmask = FrameTemporaries.LumenTileBitmask.GetRenderTarget();
 
 		// * Closure 0 is always present, and the max tile data count is TileClassificationDimensions.X x TileClassificationDimensions.Y
 		// * Closures 1-N are optional. The number of tiles dependent on the max. closure count per pixel, and are multiplied by TileClassificationDimensions.X x TileClassificationDimensions.Y.
 		// For each integration techniques, we preallocate a convervative number of tile count, to ensure there is no overflow.
 		const uint32 MaxClosurePerPixel = Substrate::GetSubstrateMaxClosureCount(View);
-		const uint32 TileDataCount_Closure0  = TileClassificationBufferDimensions.X * TileClassificationBufferDimensions.Y * (uint32)EScreenProbeIntegrateTileClassification::Num;
-		const uint32 TileDataCount_Closure1N = TileClassificationBufferDimensions.X * TileClassificationBufferDimensions.Y * (uint32)EScreenProbeIntegrateTileClassification::Num * (MaxClosurePerPixel-1u);
-		FRDGBufferRef IntegrateTileData = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), TileDataCount_Closure0 + TileDataCount_Closure1N), TEXT("Lumen.ScreenProbeGather.IntegrateTileData"));
+		const uint32 TileDataCount_Closure0  = TileClassificationBufferDimensions.X * TileClassificationBufferDimensions.Y;
+		const uint32 TileDataCount_Closure1N = TileClassificationBufferDimensions.X * TileClassificationBufferDimensions.Y * (MaxClosurePerPixel-1u);
+
+		FRDGBufferRef IntegrateTileData = GraphBuilder.CreateBuffer(
+			FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), (TileDataCount_Closure0 + TileDataCount_Closure1N) * (uint32)EScreenProbeIntegrateTileClassification::Num),
+			TEXT("Lumen.ScreenProbeGather.IntegrateTileData"));
+
+		FRDGBufferRef ClearUnusedIntegrateTileData = GraphBuilder.CreateBuffer(
+			FRDGBufferDesc::CreateBufferDesc(sizeof(uint32), TileDataCount_Closure0 + TileDataCount_Closure1N),
+			TEXT("Lumen.ScreenProbeGather.ClearUnusedIntegrateTileData"));
+
 		{
 			FRDGBufferUAVRef RWIntegrateIndirectArgs = GraphBuilder.CreateUAV(FRDGBufferUAVDesc(IntegrateIndirectArgs, PF_R32_UINT), ERDGUnorderedAccessViewFlags::SkipBarrier );
-			FRDGBufferUAVRef RWIntegrateTileData = GraphBuilder.CreateUAV(FRDGBufferUAVDesc(IntegrateTileData), ERDGUnorderedAccessViewFlags::SkipBarrier);
+			FRDGBufferUAVRef RWIntegrateTileData = GraphBuilder.CreateUAV(FRDGBufferUAVDesc(IntegrateTileData, PF_R32_UINT), ERDGUnorderedAccessViewFlags::SkipBarrier);
+			FRDGBufferUAVRef RWClearUnusedIntegrateTileIndirectArgs = GraphBuilder.CreateUAV(FRDGBufferUAVDesc(ClearUnusedIntegrateTileIndirectArgs, PF_R32_UINT), ERDGUnorderedAccessViewFlags::SkipBarrier);
+			FRDGBufferUAVRef RWClearUnusedIntegrateTileData = GraphBuilder.CreateUAV(FRDGBufferUAVDesc(ClearUnusedIntegrateTileData, PF_R32_UINT), ERDGUnorderedAccessViewFlags::SkipBarrier);
 
 			auto ScreenProbeTileClassificationBuildLists = [&](bool bOverflow)
 			{
 				FScreenProbeTileClassificationBuildListsCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FScreenProbeTileClassificationBuildListsCS::FParameters>();
 				PassParameters->RWIntegrateIndirectArgs = RWIntegrateIndirectArgs;
 				PassParameters->RWIntegrateTileData = RWIntegrateTileData;
-				PassParameters->TileClassificationModes = TileClassificationModes;
+				PassParameters->RWClearUnusedIntegrateTileIndirectArgs = RWClearUnusedIntegrateTileIndirectArgs;
+				PassParameters->RWClearUnusedIntegrateTileData = RWClearUnusedIntegrateTileData;
+				PassParameters->LumenTileBitmask = LumenTileBitmask;
 				PassParameters->View = View.ViewUniformBuffer;
 				PassParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
-				PassParameters->ViewportTileDimensions = ViewportIntegrateTileDimensions;
+				PassParameters->ViewportTileMin = ViewportTileMin;
+				PassParameters->ViewportTileDimensions = ViewportTileDimensions;
 				PassParameters->ViewportTileDimensionsWithOverflow = TileClassificationBufferDimensions;
+				PassParameters->ViewportIntegrateTileMin = ViewportIntegrateTileMin;
+				PassParameters->ViewportIntegrateTileDimensions = ViewportIntegrateTileDimensions;
 				PassParameters->MaxClosurePerPixel = MaxClosurePerPixel;
 
 				FScreenProbeTileClassificationBuildListsCS::FPermutationDomain PermutationVector;
+				PermutationVector.Set<FScreenProbeTileClassificationBuildListsCS::FIntegrateDownsampleFactor>(IntegrateDownsampleFactor);
+				PermutationVector.Set<FScreenProbeTileClassificationBuildListsCS::FWaveOps>(LumenScreenProbeGather::UseWaveOps(View.GetShaderPlatform()));
 				PermutationVector.Set<FScreenProbeTileClassificationBuildListsCS::FOverflowTile>(bOverflow);
 				auto ComputeShader = View.ShaderMap->GetShader<FScreenProbeTileClassificationBuildListsCS>(PermutationVector);
 
@@ -1603,6 +1585,32 @@ void InterpolateAndIntegrate(
 		FRDGTextureUAVRef BackfaceDiffuseIndirectUAV = bSupportBackfaceDiffuse ? GraphBuilder.CreateUAV(FRDGTextureUAVDesc(BackfaceDiffuseIndirect), ERDGUnorderedAccessViewFlags::SkipBarrier) : nullptr;
 		FRDGTextureUAVRef RoughSpecularIndirectUAV = GraphBuilder.CreateUAV(FRDGTextureUAVDesc(RoughSpecularIndirect), ERDGUnorderedAccessViewFlags::SkipBarrier);
 
+		// Clear tiles which won't be processed by FScreenProbeIntegrateCS
+		{
+			FScreenProbeIntegrateClearUnusedTileDataCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FScreenProbeIntegrateClearUnusedTileDataCS::FParameters>();
+			PassParameters->RWDiffuseIndirect = DiffuseIndirectUAV;
+			PassParameters->RWLightIsMoving = LightIsMovingUAV;
+			PassParameters->RWBackfaceDiffuseIndirect = BackfaceDiffuseIndirectUAV;
+			PassParameters->RWRoughSpecularIndirect = RoughSpecularIndirectUAV;
+			PassParameters->ClearUnusedIntegrateTileData = GraphBuilder.CreateSRV(ClearUnusedIntegrateTileData, PF_R32_UINT);
+			PassParameters->ScreenProbeIntegrateParameters = IntegrateParameters;
+			PassParameters->IndirectArgs = ClearUnusedIntegrateTileIndirectArgs;
+
+			FScreenProbeIntegrateClearUnusedTileDataCS::FPermutationDomain PermutationVector;
+			PermutationVector.Set<FScreenProbeIntegrateClearUnusedTileDataCS::FIntegrateDownsampleFactor>(IntegrateDownsampleFactor);
+			PermutationVector.Set<FScreenProbeIntegrateClearUnusedTileDataCS::FSupportBackfaceDiffuse>(bSupportBackfaceDiffuse);
+			auto ComputeShader = View.ShaderMap->GetShader<FScreenProbeIntegrateClearUnusedTileDataCS>(PermutationVector);
+
+			FComputeShaderUtils::AddPass(
+				GraphBuilder,
+				RDG_EVENT_NAME("ScreenProbeIntegrateClearUnusedTileData"),
+				ComputePassFlags,
+				ComputeShader,
+				PassParameters,
+				ClearUnusedIntegrateTileIndirectArgs,
+				0);
+		}
+
 		for (uint32 ClassificationMode = 0; ClassificationMode < (uint32)EScreenProbeIntegrateTileClassification::Num; ClassificationMode++)
 		{
 			auto ScreenProbeIntegrate = [&](bool bOverflow)
@@ -1620,13 +1628,12 @@ void InterpolateAndIntegrate(
 				PassParameters->SceneTexturesStruct = SceneTextures.UniformBuffer;
 				PassParameters->FullResolutionJitterWidth = LumenScreenProbeGather::GetScreenProbeFullResolutionJitterWidth(View);
 				PassParameters->ReflectionsCompositeParameters = ReflectionsCompositeParameters;
-				PassParameters->MaxRoughnessToEvaluateRoughSpecular = GVarLumenScreenProbeMaxRoughnessToEvaluateRoughSpecular.GetValueOnRenderThread();
-				PassParameters->MaxRoughnessToEvaluateRoughSpecularForFoliage = GVarLumenScreenProbeMaxRoughnessToEvaluateRoughSpecularForFoliage.GetValueOnRenderThread();
+				PassParameters->TileClassifyParameters = TileClassifyParameters;
 				PassParameters->ApplyMaterialAO = GLumenScreenProbeMaterialAO;
 				PassParameters->MaxAOMultibounceAlbedo = GLumenMaxShortRangeAOMultibounceAlbedo;
-				PassParameters->LumenReflectionInputIsSSR = bSSREnabled ? 1 : 0;
+				PassParameters->ShortRangeGI = ScreenSpaceBentNormalParameters.ShortRangeGITexture != nullptr;
+				PassParameters->LumenFoliageOcclusionStrength = LumenShortRangeAO::GetFoliageOcclusionStrength();
 				PassParameters->ScreenSpaceBentNormalParameters = ScreenSpaceBentNormalParameters;
-				PassParameters->DefaultDiffuseIntegrationMethod = (uint32)LumenScreenProbeGather::GetDiffuseIntegralMethod();
 				PassParameters->ViewportTileDimensions = ViewportIntegrateTileDimensions;
 				PassParameters->ViewportTileDimensionsWithOverflow = TileClassificationBufferDimensions;
 				PassParameters->IndirectArgs = IntegrateIndirectArgs;
@@ -1637,10 +1644,10 @@ void InterpolateAndIntegrate(
 				PermutationVector.Set< FScreenProbeIntegrateCS::FOverflowTile >(bOverflow);
 				PermutationVector.Set< FScreenProbeIntegrateCS::FTileClassificationMode >(ClassificationMode);
 				PermutationVector.Set< FScreenProbeIntegrateCS::FShortRangeAO >(bApplyShortRangeAO);
+				PermutationVector.Set< FScreenProbeIntegrateCS::FShortRangeAOBentNormal >(bApplyShortRangeAO && LumenShortRangeAO::UseBentNormal());
 				PermutationVector.Set< FScreenProbeIntegrateCS::FProbeIrradianceFormat >(LumenScreenProbeGather::GetScreenProbeIrradianceFormat(View.Family->EngineShowFlags));
 				PermutationVector.Set< FScreenProbeIntegrateCS::FStochasticProbeInterpolation >(GLumenScreenProbeStochasticInterpolation != 0);
 				PermutationVector.Set< FScreenProbeIntegrateCS::FSupportBackfaceDiffuse >(bSupportBackfaceDiffuse);
-				PermutationVector.Set< FScreenProbeIntegrateCS::FRoughSpecularSamplingMode >(RoughSpecularSamplingMode);
 				PermutationVector.Set< FScreenProbeIntegrateCS::FIntegrateDownsampleFactor >(IntegrateDownsampleFactor);
 				PermutationVector.Set< FScreenProbeIntegrateCS::FScreenProbeExtraAO >(GatherParameters.ScreenProbeExtraAOWithBorder != nullptr);
 				auto ComputeShader = View.ShaderMap->GetShader<FScreenProbeIntegrateCS>(PermutationVector);
@@ -1697,12 +1704,10 @@ void InterpolateAndIntegrate(
 			PassParameters->SceneTexturesStruct = SceneTextures.UniformBuffer;
 			PassParameters->FullResolutionJitterWidth = LumenScreenProbeGather::GetScreenProbeFullResolutionJitterWidth(View);
 			PassParameters->ReflectionsCompositeParameters = ReflectionsCompositeParameters;
-			PassParameters->MaxRoughnessToEvaluateRoughSpecular = GVarLumenScreenProbeMaxRoughnessToEvaluateRoughSpecular.GetValueOnRenderThread();
-			PassParameters->MaxRoughnessToEvaluateRoughSpecularForFoliage = GVarLumenScreenProbeMaxRoughnessToEvaluateRoughSpecularForFoliage.GetValueOnRenderThread();
+			PassParameters->TileClassifyParameters = TileClassifyParameters;
 			PassParameters->ApplyMaterialAO = GLumenScreenProbeMaterialAO;
 			PassParameters->MaxAOMultibounceAlbedo = GLumenMaxShortRangeAOMultibounceAlbedo;
 			PassParameters->ScreenSpaceBentNormalParameters = ScreenSpaceBentNormalParameters;
-			PassParameters->DefaultDiffuseIntegrationMethod = (uint32)LumenScreenProbeGather::GetDiffuseIntegralMethod();
 			PassParameters->ViewportTileDimensions = FIntPoint(0, 0);
 			PassParameters->ViewportTileDimensionsWithOverflow = FIntPoint(0, 0);
 			PassParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
@@ -1711,10 +1716,10 @@ void InterpolateAndIntegrate(
 			PermutationVector.Set< FScreenProbeIntegrateCS::FOverflowTile >(bOverflow);
 			PermutationVector.Set< FScreenProbeIntegrateCS::FTileClassificationMode >((uint32)EScreenProbeIntegrateTileClassification::Num);
 			PermutationVector.Set< FScreenProbeIntegrateCS::FShortRangeAO >(bApplyShortRangeAO);
+			PermutationVector.Set< FScreenProbeIntegrateCS::FShortRangeAOBentNormal >(bApplyShortRangeAO&& LumenShortRangeAO::UseBentNormal());
 			PermutationVector.Set< FScreenProbeIntegrateCS::FProbeIrradianceFormat >(LumenScreenProbeGather::GetScreenProbeIrradianceFormat(View.Family->EngineShowFlags));
 			PermutationVector.Set< FScreenProbeIntegrateCS::FStochasticProbeInterpolation >(GLumenScreenProbeStochasticInterpolation != 0);
 			PermutationVector.Set< FScreenProbeIntegrateCS::FSupportBackfaceDiffuse >(bSupportBackfaceDiffuse);
-			PermutationVector.Set< FScreenProbeIntegrateCS::FRoughSpecularSamplingMode >(RoughSpecularSamplingMode);
 			PermutationVector.Set< FScreenProbeIntegrateCS::FIntegrateDownsampleFactor >(IntegrateDownsampleFactor);
 			PermutationVector.Set< FScreenProbeIntegrateCS::FScreenProbeExtraAO >(GatherParameters.ScreenProbeExtraAOWithBorder != nullptr);
 			auto ComputeShader = View.ShaderMap->GetShader<FScreenProbeIntegrateCS>(PermutationVector);
@@ -1760,6 +1765,7 @@ void UpdateHistoryScreenProbeGather(
 	
 	const bool bSupportBackfaceDiffuse = BackfaceDiffuseIndirect != nullptr;
 	const bool bSupportShortRangeAO = ScreenSpaceBentNormalParameters.ShortRangeAOMode != 0 && LumenShortRangeAO::UseTemporal();
+	const bool bSupportShortRangeGI = ScreenSpaceBentNormalParameters.ShortRangeGITexture != nullptr && LumenShortRangeAO::UseTemporal();
 	const uint32 ClosureCount = Substrate::GetSubstrateMaxClosureCount(View);
 	const EPixelFormat LightingDataFormat = Lumen::GetLightingDataFormat();
 	const EPixelFormat ShortRangeAOFormat = LumenShortRangeAO::GetTextureFormat();
@@ -1776,6 +1782,7 @@ void UpdateHistoryScreenProbeGather(
 	FRDGTextureRef OldRoughSpecularIndirectHistory = nullptr;
 	FRDGTextureRef OldFastUpdateMode_NumFramesAccumulatedHistory = nullptr;
 	FRDGTextureRef OldShortRangeAOHistory = nullptr;
+	FRDGTextureRef OldShortRangeGIHistory = nullptr;
 
 	// Load last frame's history
 	if (View.ViewState)
@@ -1808,10 +1815,25 @@ void UpdateHistoryScreenProbeGather(
 			DiffuseIndirectHistoryScreenPositionScaleBias = ScreenProbeGatherState.DiffuseIndirectHistoryScreenPositionScaleBias;
 			DiffuseIndirectHistoryViewRect = ScreenProbeGatherState.DiffuseIndirectHistoryViewRect;
 			HistoryBufferSizeAndInvSize = ScreenProbeGatherState.HistoryBufferSizeAndInvSize;
+
+			if (ScreenProbeGatherState.ShortRangeGIHistoryRT)
+			{
+				OldShortRangeGIHistory = GraphBuilder.RegisterExternalTexture(ScreenProbeGatherState.ShortRangeGIHistoryRT);
+			}
+			else if (bSupportShortRangeGI)
+			{
+				OldShortRangeGIHistory = GraphBuilder.CreateTexture(
+					ScreenSpaceBentNormalParameters.ShortRangeGITexture->Desc,
+					TEXT("Lumen.ScreenProbeGather.ShortRangeGI"));
+
+				// Allow toggling ShortRangeGI without resetting all ScreenProbeGather temporal state, but ShortRangeGI fades in from black
+				AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(FRDGTextureUAVDesc(OldShortRangeGIHistory)), FLinearColor::Black);
+			}
 		}
 	}
 
-	const bool bRejectBasedOnNormal = LumenScreenProbeGather::UseRejectBasedOnNormal() && OldNormalHistory;
+	FRDGTextureRef EncodedReprojectionVector = FrameTemporaries.EncodedReprojectionVector.GetRenderTarget();
+	FRDGTextureRef PackedPixelData = FrameTemporaries.LumenPackedPixelData.GetRenderTarget();
 	
 	// If the scene render targets reallocate, toss the history so we don't read uninitialized data
 	const FIntPoint EffectiveResolution = Substrate::GetSubstrateTextureResolution(View, SceneTextures.Config.Extent);
@@ -1833,6 +1855,14 @@ void UpdateHistoryScreenProbeGather(
 			TEXT("Lumen.ScreenProbeGather.ShortRangeAO"));
 	}
 
+	FRDGTextureRef NewShortRangeGI = nullptr;
+	if (bSupportShortRangeGI)
+	{
+		NewShortRangeGI = GraphBuilder.CreateTexture(
+			FRDGTextureDesc::Create2DArray(EffectiveResolution, PF_FloatRGB, FClearValueBinding::Black, TexCreate_ShaderResource | TexCreate_UAV, ClosureCount),
+			TEXT("Lumen.ScreenProbeGather.ShortRangeGI"));
+	}
+
 	FRDGTextureDesc HistoryFastUpdateMode_NumFramesAccumulatedDesc = FRDGTextureDesc::Create2DArray(EffectiveResolution, PF_R8, FClearValueBinding::Black, TexCreate_ShaderResource | TexCreate_UAV, ClosureCount);
 	FRDGTextureRef NewHistoryFastUpdateMode_NumFramesAccumulated = FrameTemporaries.NewHistoryFastUpdateMode_NumFramesAccumulated.CreateSharedRT(GraphBuilder, HistoryFastUpdateMode_NumFramesAccumulatedDesc, EffectiveViewExtent, TEXT("Lumen.ScreenProbeGather.HistoryFastUpdateMode_NumFramesAccumulated"));
 
@@ -1844,6 +1874,9 @@ void UpdateHistoryScreenProbeGather(
 	FRDGTextureUAVRef RWNewHistoryRoughSpecularIndirect = GraphBuilder.CreateUAV(FRDGTextureUAVDesc(NewRoughSpecularIndirect), ERDGUnorderedAccessViewFlags::SkipBarrier);
 	FRDGTextureUAVRef RWHistoryFastUpdateMode_NumFramesAccumulated = GraphBuilder.CreateUAV(FRDGTextureUAVDesc(NewHistoryFastUpdateMode_NumFramesAccumulated), ERDGUnorderedAccessViewFlags::SkipBarrier);
 	FRDGTextureUAVRef RWNewShortRangeAO = NewShortRangeAO ? GraphBuilder.CreateUAV(FRDGTextureUAVDesc(NewShortRangeAO), ERDGUnorderedAccessViewFlags::SkipBarrier) : nullptr;
+	FRDGTextureUAVRef RWNewShortRangeGI = NewShortRangeGI ? GraphBuilder.CreateUAV(FRDGTextureUAVDesc(NewShortRangeGI), ERDGUnorderedAccessViewFlags::SkipBarrier) : nullptr;
+	
+	const bool bSupportShortRangeAOBentNormalInTemporal = LumenShortRangeAO::UseBentNormal() && !LumenShortRangeAO::ShouldApplyDuringIntegration();
 
 	auto ScreenProbeTemporalReprojection = [&](bool bOverflow)
 	{
@@ -1851,12 +1884,12 @@ void UpdateHistoryScreenProbeGather(
 		PermutationVector.Set< FScreenProbeTemporalReprojectionCS::FValidHistory >(OldDiffuseIndirectHistory != nullptr && OldDepthHistory != nullptr);
 		PermutationVector.Set< FScreenProbeTemporalReprojectionCS::FOverflowTile>(bOverflow);
 		PermutationVector.Set< FScreenProbeTemporalReprojectionCS::FFastUpdateModeNeighborhoodClamp>(GLumenScreenProbeTemporalFastUpdateModeUseNeighborhoodClamp != 0);
-		PermutationVector.Set< FScreenProbeTemporalReprojectionCS::FHistoryRejectBasedOnNormal>(bRejectBasedOnNormal);
 		PermutationVector.Set< FScreenProbeTemporalReprojectionCS::FSupportBackfaceDiffuse >(bSupportBackfaceDiffuse);
 		PermutationVector.Set< FScreenProbeTemporalReprojectionCS::FIntegrateDownsampleFactor >(LumenScreenProbeGather::GetIntegrateDownsampleFactor(View));
-		PermutationVector.Set< FScreenProbeTemporalReprojectionCS::FShortRangeAOMode >(bSupportShortRangeAO ? (LumenShortRangeAO::UseBentNormal() ? 2 : 1) : 0);
+		PermutationVector.Set< FScreenProbeTemporalReprojectionCS::FShortRangeAOMode >(bSupportShortRangeAO ? (bSupportShortRangeAOBentNormalInTemporal ? 2 : 1) : 0);
 		PermutationVector.Set< FScreenProbeTemporalReprojectionCS::FShortRangeAODownsampleFactor >(LumenShortRangeAO::GetDownsampleFactor());
-		PermutationVector = FScreenProbeTemporalReprojectionCS::RemapPermutation(PermutationVector);
+		PermutationVector.Set< FScreenProbeTemporalReprojectionCS::FShortRangeGI >(bSupportShortRangeGI);
+		PermutationVector = FScreenProbeTemporalReprojectionCS::RemapPermutation(PermutationVector, View.GetShaderPlatform());
 		auto ComputeShader = View.ShaderMap->GetShader<FScreenProbeTemporalReprojectionCS>(PermutationVector);
 
 		FScreenProbeTemporalReprojectionCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FScreenProbeTemporalReprojectionCS::FParameters>();
@@ -1865,6 +1898,7 @@ void UpdateHistoryScreenProbeGather(
 		PassParameters->RWNewHistoryRoughSpecularIndirect = RWNewHistoryRoughSpecularIndirect;
 		PassParameters->RWNewHistoryFastUpdateMode_NumFramesAccumulated = RWHistoryFastUpdateMode_NumFramesAccumulated;
 		PassParameters->RWNewHistoryShortRangeAO = RWNewShortRangeAO;
+		PassParameters->RWNewHistoryShortRangeGI = RWNewShortRangeGI;
 
 		PassParameters->ScreenProbeGatherCommonParameters = ScreenProbeGatherCommonParameters;
 		PassParameters->SceneTextures = GetSceneTextureParameters(GraphBuilder, SceneTextures.UniformBuffer);
@@ -1878,12 +1912,12 @@ void UpdateHistoryScreenProbeGather(
 		PassParameters->RoughSpecularIndirectHistory = OldRoughSpecularIndirectHistory;
 		PassParameters->HistoryFastUpdateMode_NumFramesAccumulated = OldFastUpdateMode_NumFramesAccumulatedHistory;
 		PassParameters->ShortRangeAOTexture = ScreenSpaceBentNormalParameters.ShortRangeAOTexture;
-		PassParameters->DiffuseIndirectDepthHistory = OldDepthHistory;
-		PassParameters->DiffuseIndirectNormalHistory = OldNormalHistory;
+		PassParameters->ShortRangeGI = ScreenSpaceBentNormalParameters.ShortRangeGITexture;
 		PassParameters->ShortRangeAOHistory = OldShortRangeAOHistory;
+		PassParameters->ShortRangeGIHistory = OldShortRangeGIHistory;
+		PassParameters->EncodedReprojectionVectorTexture = EncodedReprojectionVector;
+		PassParameters->PackedPixelDataTexture = PackedPixelData;
 
-		PassParameters->HistoryDistanceThreshold = CVarLumenScreenProbeHistoryDistanceThreshold.GetValueOnRenderThread();
-		PassParameters->HistoryDistanceThresholdForFoliage = CVarLumenScreenProbeHistoryDistanceThresholdForFoliage.GetValueOnRenderThread();
 		PassParameters->PrevSceneColorPreExposureCorrection = View.PreExposure / View.PrevViewInfo.SceneColorPreExposure;
 		PassParameters->InvFractionOfLightingMovingForFastUpdateMode = 1.0f / FMath::Max(GLumenScreenProbeFractionOfLightingMovingForFastUpdateMode, .001f);
 		PassParameters->MaxFastUpdateModeAmount = GLumenScreenProbeTemporalMaxFastUpdateModeAmount;
@@ -1896,12 +1930,10 @@ void UpdateHistoryScreenProbeGather(
 		const float MaxFramesAccumulatedScale = 1.0f / FMath::Sqrt(FMath::Clamp(View.FinalPostProcessSettings.LumenFinalGatherLightingUpdateSpeed, .5f, 8.0f));
 		const float EditingScale = View.Family->bCurrentlyBeingEdited ? .5f : 1.0f;
 		PassParameters->MaxFramesAccumulated = FMath::RoundToInt(GLumenScreenProbeTemporalMaxFramesAccumulated * MaxFramesAccumulatedScale * EditingScale);
-		PassParameters->HistoryNormalCosThreshold = FMath::Cos(GLumenScreenProbeTemporalHistoryNormalThreshold * (float)PI / 180.0f);
 		PassParameters->HistoryScreenPositionScaleBias = DiffuseIndirectHistoryScreenPositionScaleBias;
 
 		const FVector2f HistoryUVToScreenPositionScale(1.0f / PassParameters->HistoryScreenPositionScaleBias.X, 1.0f / PassParameters->HistoryScreenPositionScaleBias.Y);
 		const FVector2f HistoryUVToScreenPositionBias = -FVector2f(PassParameters->HistoryScreenPositionScaleBias.W, PassParameters->HistoryScreenPositionScaleBias.Z) * HistoryUVToScreenPositionScale;
-		PassParameters->HistoryUVToScreenPositionScaleBias = FVector4f(HistoryUVToScreenPositionScale, HistoryUVToScreenPositionBias);
 
 		// Pull in the max UV to exclude the region which will read outside the viewport due to bilinear filtering
 		PassParameters->HistoryUVMinMax = FVector4f(
@@ -1909,12 +1941,6 @@ void UpdateHistoryScreenProbeGather(
 			(DiffuseIndirectHistoryViewRect.Min.Y + 0.5f) * HistoryBufferSizeAndInvSize.W,
 			(DiffuseIndirectHistoryViewRect.Max.X - 1.0f) * HistoryBufferSizeAndInvSize.Z,
 			(DiffuseIndirectHistoryViewRect.Max.Y - 1.0f) * HistoryBufferSizeAndInvSize.W);
-
-		PassParameters->HistoryViewportMinMax = FIntVector4(
-			DiffuseIndirectHistoryViewRect.Min.X,
-			DiffuseIndirectHistoryViewRect.Min.Y,
-			DiffuseIndirectHistoryViewRect.Max.X,
-			DiffuseIndirectHistoryViewRect.Max.Y);
 
 		PassParameters->HistoryBufferSizeAndInvSize = HistoryBufferSizeAndInvSize;
 		PassParameters->DiffuseIndirect = DiffuseIndirect;
@@ -2004,6 +2030,15 @@ void UpdateHistoryScreenProbeGather(
 			{
 				ScreenProbeGatherState.ShortRangeAOHistoryRT = nullptr;
 			}
+
+			if (bSupportShortRangeGI)
+			{
+				GraphBuilder.QueueTextureExtraction(NewShortRangeGI, &ScreenProbeGatherState.ShortRangeGIHistoryRT);
+			}
+			else
+			{
+				ScreenProbeGatherState.ShortRangeGIHistoryRT = nullptr;
+			}
 		}
 	}
 
@@ -2014,6 +2049,11 @@ void UpdateHistoryScreenProbeGather(
 	if (bSupportShortRangeAO)
 	{
 		ScreenSpaceBentNormalParameters.ShortRangeAOTexture = NewShortRangeAO;
+	}
+
+	if (bSupportShortRangeGI)
+	{
+		ScreenSpaceBentNormalParameters.ShortRangeGITexture = NewShortRangeGI;
 	}
 }
 
@@ -2097,6 +2137,7 @@ FSSDSignalTextures FDeferredShadingSceneRenderer::RenderLumenFinalGather(
 	const FRDGSystemTextures& SystemTextures = FRDGSystemTextures::Get(GraphBuilder);
 	ScreenSpaceBentNormalParameters.ShortRangeAOMode = 0;
 	ScreenSpaceBentNormalParameters.ShortRangeAOTexture = SystemTextures.Black;
+	ScreenSpaceBentNormalParameters.ShortRangeGITexture = nullptr;
 	RadianceCacheParameters.RadianceProbeIndirectionTexture = nullptr;
 
 	FSSDSignalTextures Outputs;
@@ -2203,7 +2244,7 @@ FSSDSignalTextures FDeferredShadingSceneRenderer::RenderLumenScreenProbeGather(
 
 	ScreenProbeParameters.ScreenProbeGatherMaxMip = GLumenScreenProbeGatherNumMips - 1;
 	ScreenProbeParameters.RelativeSpeedDifferenceToConsiderLightingMoving = GLumenScreenProbeRelativeSpeedDifferenceToConsiderLightingMoving;
-	ScreenProbeParameters.ScreenTraceNoFallbackThicknessScale = (Lumen::UseHardwareRayTracedScreenProbeGather(ViewFamily) ? 1.0f : GLumenScreenProbeScreenTracesThicknessScaleWhenNoFallback) * View.ViewMatrices.GetPerProjectionDepthThicknessScale();
+	ScreenProbeParameters.ScreenTraceNoFallbackThicknessScale = Lumen::UseHardwareRayTracedScreenProbeGather(ViewFamily) ? 1.0f : GLumenScreenProbeScreenTracesThicknessScaleWhenNoFallback;
 	ScreenProbeParameters.ExtraAOMaxDistanceWorldSpace = FMath::Clamp<float>(GLumenScreenProbeExtraAmbientOcclusionMaxDistanceWorldSpace, .0001f, 1000000.0f);
 	ScreenProbeParameters.ExtraAOExponent = FMath::Clamp<float>(GLumenScreenProbeExtraAmbientOcclusionExponent, .01f, 100.0f);
 	ScreenProbeParameters.ScreenProbeInterpolationDepthWeight = -200.0f * CVarLumenScreenProbeInterpolationDepthWeight.GetValueOnRenderThread();
@@ -2215,6 +2256,11 @@ FSSDSignalTextures FDeferredShadingSceneRenderer::RenderLumenScreenProbeGather(
 	if (ScreenProbeParameters.FixedJitterIndex < 0)
 	{
 		ScreenProbeParameters.FixedJitterIndex = CVarLumenScreenProbeFixedStateFrameIndex.GetValueOnRenderThread();
+
+		if (StochasticLighting::IsStateFrameIndexOverridden())
+		{
+			ScreenProbeParameters.FixedJitterIndex = StochasticLighting::GetStateFrameIndex(View.ViewState);
+		}
 	}
 
 	{
@@ -2571,8 +2617,8 @@ FSSDSignalTextures FDeferredShadingSceneRenderer::RenderLumenScreenProbeGather(
 
 	if (LumenScreenProbeGather::UseShortRangeAmbientOcclusion(ViewFamily.EngineShowFlags))
 	{
-		float MaxScreenTraceFraction = ScreenProbeParameters.ScreenProbeDownsampleFactor * 2.0f / (float)View.ViewRect.Width();
-		ScreenSpaceBentNormalParameters = ComputeScreenSpaceShortRangeAO(GraphBuilder, Scene, View, SceneTextures, LightingChannelsTexture, BlueNoise, MaxScreenTraceFraction, ScreenProbeParameters.ScreenTraceNoFallbackThicknessScale, ComputePassFlags);
+		FVector2f MaxScreenTraceFraction = FVector2f(ScreenProbeParameters.ScreenProbeDownsampleFactor * 2.0f) / FVector2f(View.ViewRect.Size());
+		ScreenSpaceBentNormalParameters = ComputeScreenSpaceShortRangeAO(GraphBuilder, Scene, View, FrameTemporaries, SceneTextures, LightingChannelsTexture, BlueNoise, MaxScreenTraceFraction, ScreenProbeParameters.ScreenTraceNoFallbackThicknessScale, ComputePassFlags);
 	}
 
 	const FIntPoint EffectiveResolution = Substrate::GetSubstrateTextureResolution(View, SceneTextures.Config.Extent);
@@ -2608,25 +2654,24 @@ FSSDSignalTextures FDeferredShadingSceneRenderer::RenderLumenScreenProbeGather(
 		const int32 IntegrateDownsampleFactor = LumenScreenProbeGather::GetIntegrateDownsampleFactor(View);
 		const int32 ShortRangeAODownsampleFactor = LumenShortRangeAO::GetDownsampleFactor();
 
-		IntegrateParameters.DownsampledSceneDepth = nullptr;
-		IntegrateParameters.DownsampledSceneWorldNormal = nullptr;
+		IntegrateParameters.DownsampledSceneDepth = FrameTemporaries.DownsampledSceneDepth2x2.GetRenderTarget();
+		IntegrateParameters.DownsampledSceneWorldNormal = FrameTemporaries.DownsampledWorldNormal2x2.GetRenderTarget();
 		IntegrateParameters.IntegrateViewMin = FIntPoint::DivideAndRoundUp(View.ViewRect.Min, IntegrateDownsampleFactor);
 		IntegrateParameters.IntegrateViewSize = FIntPoint::DivideAndRoundUp(View.ViewRect.Size(), IntegrateDownsampleFactor);
 		IntegrateParameters.DownsampledBufferInvSize = FVector2f(1.0f) / FIntPoint::DivideAndRoundUp(SceneTextures.Config.Extent, FMath::Max(IntegrateDownsampleFactor, ShortRangeAODownsampleFactor));
 		IntegrateParameters.ScreenProbeGatherStateFrameIndex = LumenScreenProbeGather::GetStateFrameIndex(View.ViewState);
 	}
 
-	const bool bSSREnabled = GetViewPipelineState(View).ReflectionsMethod == EReflectionsMethod::SSR;
-
 	InterpolateAndIntegrate(
 		GraphBuilder,
 		SceneTextures,
 		View,
+		FrameTemporaries,
 		ScreenProbeParameters,
 		GatherParameters,
 		IntegrateParameters,
 		ScreenSpaceBentNormalParameters,
-		bSSREnabled,
+		GetViewPipelineState(View).ReflectionsMethod,
 		DiffuseIndirect,
 		LightIsMoving,
 		BackfaceDiffuseIndirect,

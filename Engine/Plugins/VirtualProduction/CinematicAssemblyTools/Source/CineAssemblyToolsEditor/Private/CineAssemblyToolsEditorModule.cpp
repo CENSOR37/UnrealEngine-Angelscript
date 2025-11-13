@@ -12,9 +12,12 @@
 #include "CineAssemblySchema.h"
 #include "CineAssemblySchemaCustomization.h"
 #include "CineAssemblyToolsStyle.h"
+#include "CinematicProductionCustomization.h"
 #include "ContentBrowserMenuContexts.h"
 #include "Editor.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Framework/Docking/TabManager.h"
+#include "LevelEditor.h"
 #include "Misc/ConfigCacheIni.h"
 #include "MoviePipelineQueue.h"
 #include "NamingTokensEngineSubsystem.h"
@@ -23,9 +26,11 @@
 #include "PropertyEditorModule.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "ToolMenus.h"
-#include "UI/SProductionWizard.h"
-#include "UI/CineAssembly/SCineAssemblyConfigWindow.h"
+#include "UI/CineAssembly/SCineAssemblyPropertyEditor.h"
 #include "UI/CineAssembly/SCineAssemblySchemaWindow.h"
+#include "UI/CineAssembly/SDuplicateAssemblyWindow.h"
+#include "UI/SProductionWizard.h"
+#include "Widgets/Input/SComboButton.h"
 #include "WorkspaceMenuStructure.h"
 #include "WorkspaceMenuStructureModule.h"
 
@@ -59,6 +64,11 @@ void FCineAssemblyToolsEditorModule::StartupModule()
 	);
 
 	PropertyEditorModule.RegisterCustomPropertyTypeLayout(
+		FCinematicProduction::StaticStruct()->GetFName(),
+		FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FCinematicProductionCustomization::MakeInstance)
+	);
+
+	PropertyEditorModule.RegisterCustomPropertyTypeLayout(
 		FAssemblyMetadataDesc::StaticStruct()->GetFName(),
 		FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FCineAssemblyMetadataCustomization::MakeInstance)
 	);
@@ -86,6 +96,37 @@ void FCineAssemblyToolsEditorModule::StartupModule()
 		const FString SchemaTabName = FString::Printf(TEXT("CineAssemblySchemaTab%d"), TabIndex);
 		ManagedSchemaTabs.Add(FTabId(*SchemaTabName), FGuid());
 	}
+}
+
+void FCineAssemblyToolsEditorModule::RegisterProductionExtension(const UScriptStruct& DataScriptStruct)
+{
+	ProductionExtensions.RegisterProductionExtension(DataScriptStruct);
+}
+
+void FCineAssemblyToolsEditorModule::UnregisterProductionExtension(const UScriptStruct& DataScriptStruct)
+{
+	ProductionExtensions.UnregisterProductionExtension(DataScriptStruct);
+}
+
+void FCineAssemblyToolsEditorModule::RegisterProductionWizardCustomization(const UScriptStruct& ForDataScriptStruct, FGetWidget MakeCustomWidget, 
+	TAttribute<FText> Label, TAttribute<FSlateIcon> Icon, bool bShowProductionSelection, bool bHideInWizard)
+{
+	ProductionExtensions.RegisterProductionWizardCustomization(ForDataScriptStruct, MakeCustomWidget, Label, Icon, bShowProductionSelection, bHideInWizard);
+}
+
+void FCineAssemblyToolsEditorModule::UnregisterProductionWizardCustomization(const UScriptStruct& ForDataScriptStruct)
+{
+	ProductionExtensions.UnregisterProductionWizardCustomization(ForDataScriptStruct);
+}
+
+void FCineAssemblyToolsEditorModule::RegisterProductionWizardUserSettings(const FName Name, FGetWidget MakeCustomWidget, TAttribute<FText> Label, TAttribute<FSlateIcon> Icon)
+{
+	ProductionExtensions.RegisterProductionWizardUserSettings(Name, MakeCustomWidget, Label, Icon);
+}
+
+void FCineAssemblyToolsEditorModule::UnregisterProductionWizardUserSettings(const FName Name)
+{
+	ProductionExtensions.UnregisterProductionWizardUserSettings(Name);
 }
 
 void FCineAssemblyToolsEditorModule::OnPostEngineInit()
@@ -139,6 +180,8 @@ void FCineAssemblyToolsEditorModule::OnPostEngineInit()
 	AssetRegistryModule.Get().OnInMemoryAssetDeleted().AddRaw(this, &FCineAssemblyToolsEditorModule::OnAssetDeleted);
 
 	RegisterTokens();
+
+	ExtendLevelEditorToolbar();
 }
 
 void FCineAssemblyToolsEditorModule::ShutdownModule()
@@ -146,10 +189,16 @@ void FCineAssemblyToolsEditorModule::ShutdownModule()
 	FCoreDelegates::OnPostEngineInit.RemoveAll(this);
 	TakeRecorderIntegration.Reset();
 
+	if (UObjectInitialized() && FSlateApplication::IsInitialized())
+	{
+		UToolMenus::Get()->RemoveSection("LevelEditor.LevelEditorToolBar.User", "Productions");
+	}
+	
 	FPropertyEditorModule& PropertyModule = FModuleManager::GetModuleChecked<FPropertyEditorModule>("PropertyEditor");
 	PropertyModule.UnregisterCustomClassLayout(UProductionSettings::StaticClass()->GetFName());
 	PropertyModule.UnregisterCustomClassLayout(UCineAssembly::StaticClass()->GetFName());
 	PropertyModule.UnregisterCustomClassLayout(UCineAssemblySchema::StaticClass()->GetFName());
+	PropertyModule.UnregisterCustomPropertyTypeLayout(FCinematicProduction::StaticStruct()->GetFName());
 	PropertyModule.UnregisterCustomPropertyTypeLayout(FAssemblyMetadataDesc::StaticStruct()->GetFName());
 
 	FGlobalTabmanager::Get()->UnregisterNomadTabSpawner(ProductionWizardTabName);
@@ -210,17 +259,17 @@ TSharedRef<SDockTab> FCineAssemblyToolsEditorModule::SpawnProductionWizard(const
 
 TSharedRef<SDockTab> FCineAssemblyToolsEditorModule::SpawnAssemblyTab(const FSpawnTabArgs& SpawnTabArgs, FGuid AssemblyGuid)
 {
-	TSharedPtr<SCineAssemblyEditWidget> Widget = SNew(SCineAssemblyEditWidget, AssemblyGuid);
+	TSharedPtr<SCineAssemblyPropertyEditor> Widget = SNew(SCineAssemblyPropertyEditor, AssemblyGuid);
 	return SpawnAssemblyTab(SpawnTabArgs, Widget);
 }
 
 TSharedRef<SDockTab> FCineAssemblyToolsEditorModule::SpawnAssemblyTab(const FSpawnTabArgs& SpawnTabArgs, UCineAssembly* Assembly)
 {
-	TSharedPtr<SCineAssemblyEditWidget> Widget = SNew(SCineAssemblyEditWidget, Assembly);
+	TSharedPtr<SCineAssemblyPropertyEditor> Widget = SNew(SCineAssemblyPropertyEditor, Assembly);
 	return SpawnAssemblyTab(SpawnTabArgs, Widget);
 }
 
-TSharedRef<SDockTab> FCineAssemblyToolsEditorModule::SpawnAssemblyTab(const FSpawnTabArgs& SpawnTabArgs, TSharedPtr<SCineAssemblyEditWidget> Widget)
+TSharedRef<SDockTab> FCineAssemblyToolsEditorModule::SpawnAssemblyTab(const FSpawnTabArgs& SpawnTabArgs, TSharedPtr<SCineAssemblyPropertyEditor> Widget)
 {
 	TSharedRef<SDockTab> AssemblyTab = SNew(SDockTab)
 		.TabRole(ETabRole::NomadTab)
@@ -286,14 +335,14 @@ void FCineAssemblyToolsEditorModule::RegisterMenus()
 {
 	UToolMenus* ToolMenus = UToolMenus::Get();
 
-	// Add a Content Browser context menu action to Cine Assembly assets that allows the asset to be opened in Sequencer without loading its associated map
-	const FName ContextMenuName = TEXT("ContentBrowser.AssetContextMenu.CineAssembly");
+	// Add Content Browser context menu actions to Cine Assembly assets
+	const FName ContextMenuName = TEXT("ContentBrowser.AssetContextMenu.LevelSequence");
 	if (UToolMenu* Menu = ToolMenus->ExtendMenu(ContextMenuName))
 	{
 		const FName AssetActionSectionName = TEXT("GetAssetActions");
 		FToolMenuSection& Section = Menu->FindOrAddSection(AssetActionSectionName);
 
-		Section.AddDynamicEntry("CineAssemblyActions", FNewToolMenuSectionDelegate::CreateLambda([this](FToolMenuSection& InSection)
+		FToolMenuEntry& CineAssemblyActionsEntry = Section.AddDynamicEntry("CineAssemblyActions", FNewToolMenuSectionDelegate::CreateLambda([this](FToolMenuSection& InSection)
 		{
 			if (UContentBrowserAssetContextMenuContext* Context = InSection.FindContext<UContentBrowserAssetContextMenuContext>())
 			{
@@ -306,6 +355,7 @@ void FCineAssemblyToolsEditorModule::RegisterMenus()
 						const FAssetData& CineAssemblyData = SelectedAssets[0];
 						UCineAssembly* CineAssembly = Cast<UCineAssembly>(CineAssemblyData.GetAsset());
 
+						// Add an action to open the Cine Assembly asset in Sequencer without loading its associated map
 						InSection.AddMenuEntry(
 							"OpenInCurrentMapEntry",
 							LOCTEXT("OpenInCurrentMap", "Open in Current Map"),
@@ -316,6 +366,20 @@ void FCineAssemblyToolsEditorModule::RegisterMenus()
 									// Note: Normally, when a cine assembly is opened in the editor, its associated map is loaded during the PrepareToActiveAssets step.
 									// By directly opening the asset editor (Sequencer) for this asset, we can skip that map loading step. 
 									GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAssets({ CineAssembly });
+								})),
+							EUserInterfaceActionType::None
+						);
+
+						// Add an action to open the Duplicate Assembly window
+						InSection.AddMenuEntry(
+							"DuplicateAssemblyAction",
+							LOCTEXT("DuplicateAssembly", "Duplicate Assembly"),
+							LOCTEXT("DuplicateAssemblyTooltip", "Opens the Duplicate Assembly tool"),
+							FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Duplicate"),
+							FUIAction(FExecuteAction::CreateLambda([CineAssembly]()
+								{
+									TSharedRef<SDuplicateAssemblyWindow> DuplicateAssemblyWindow = SNew(SDuplicateAssemblyWindow, CineAssembly);
+									FSlateApplication::Get().AddWindow(DuplicateAssemblyWindow);
 								})),
 							EUserInterfaceActionType::None
 						);
@@ -339,6 +403,11 @@ void FCineAssemblyToolsEditorModule::RegisterMenus()
 				}
 			}
 		}));
+
+		// Ensure menu order by forcing our entry after the ones added by TakeRecorder even if the load order differs.
+		const FName RecordIntoTakeRecorderEntry = "RecordIntoTakeRecorder_Label";
+		CineAssemblyActionsEntry.InsertPosition.Name = RecordIntoTakeRecorderEntry;
+		CineAssemblyActionsEntry.InsertPosition.Position = EToolMenuInsertType::After;
 	}
 }
 
@@ -442,6 +511,156 @@ void FCineAssemblyToolsEditorModule::SaveOpenTabs(const TMap<FTabId, FGuid>& Tab
 			}
 		}
 	}
+}
+
+void FCineAssemblyToolsEditorModule::ExtendLevelEditorToolbar()
+{
+	if (!FSlateApplication::IsInitialized() || !GetDefault<UProductionSettings>()->IsLevelEditorToolbarEnabled())
+	{
+		return;
+	}
+	
+	UToolMenu* Menu = UToolMenus::Get()->ExtendMenu("LevelEditor.LevelEditorToolBar.User");
+
+	// Custom combo button so we resemble the mode selection combo.
+	const FToolMenuEntry ProductionsEntry = FToolMenuEntry::InitWidget(
+		"ProductionsMenu",
+		SNew(SComboButton)
+		.ToolTipText(LOCTEXT("LevelEditorToolbarProductionsButtonTooltip", "Change the active production"))
+		.OnGetMenuContent(FOnGetContent::CreateRaw(this, &FCineAssemblyToolsEditorModule::GenerateProductionLevelEditorToolbarMenu))
+		.ButtonContent()
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(0.f, 0.f, 6.f, 0.f)
+			[
+				SNew(SBox)
+				.WidthOverride(16.f)
+				.HeightOverride(16.f)
+				[
+					SNew(SImage)
+					.Image(FSlateIcon(FAppStyle::GetAppStyleSetName(), "ProjectSettings.TabIcon").GetIcon())
+				]
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.MaxWidth(200.f)
+			[
+				SNew(STextBlock)
+				.Text(
+					TAttribute<FText>::Create(TAttribute<FText>::FGetter::CreateLambda([this]()
+					{
+						const UProductionSettings* const ProductionSettings = GetDefault<UProductionSettings>();
+						TOptional<const FCinematicProduction> ActiveProduction = ProductionSettings->GetActiveProduction();
+						return ActiveProduction.IsSet()
+							? FText::FromString(ActiveProduction.GetValue().ProductionName)
+							: LOCTEXT("LevelEditorToolbarProductionsButtonLabel", "Productions");
+					}))
+				)
+				.ColorAndOpacity(FSlateColor::UseForeground())
+			]
+		],
+		FText::GetEmpty()
+	);
+	
+	Menu->FindOrAddSection("Productions").AddEntry(ProductionsEntry);
+}
+
+TSharedRef<SWidget> FCineAssemblyToolsEditorModule::GenerateProductionLevelEditorToolbarMenu()
+{
+    	const FLevelEditorModule& LevelEditorModule = FModuleManager::LoadModuleChecked<FLevelEditorModule>("LevelEditor");
+    	const TSharedPtr<FUICommandList> CommandBindings = LevelEditorModule.GetGlobalLevelEditorActions();
+    
+    	constexpr bool bShouldCloseMenuAfterSelection = false;
+    	FMenuBuilder MenuBuilder(bShouldCloseMenuAfterSelection, CommandBindings);
+	
+    	static const FName NoExtensionHook = NAME_None;
+    	
+    	{
+    		MenuBuilder.BeginSection(NoExtensionHook);
+    
+    		FUIAction OpenProductionWizardAction;
+    		OpenProductionWizardAction.ExecuteAction = FExecuteAction::CreateLambda([this]()
+    		{
+    			FGlobalTabmanager::Get()->TryInvokeTab(ProductionWizardTabName);
+    		});
+    		
+    		MenuBuilder.AddMenuEntry(LOCTEXT("OpenProductionWizard", "Production Wizard"),
+				LOCTEXT("OpenProductionsWizardToolTip", "Open the Productions Wizard"),
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "ProjectSettings.TabIcon"),
+				OpenProductionWizardAction);
+    
+    		MenuBuilder.EndSection();
+    	}
+
+		// All production options
+    	{
+    		MenuBuilder.BeginSection(FName("Productions"), LOCTEXT("ProductionsSection", "Productions"));
+    		
+    		UProductionSettings* ProductionSettings = GetMutableDefault<UProductionSettings>();
+    		const TArray<FCinematicProduction> Productions = ProductionSettings->GetProductions();
+
+    		ProductionList.Reset(Productions.Num());
+
+    		// Add empty entry
+    		{
+    			FUIAction NoProductionAction(
+				FExecuteAction::CreateLambda([this, ProductionSettings]()
+				{
+					return ProductionSettings->SetActiveProduction(FGuid());
+				}),
+				FCanExecuteAction(),
+				FIsActionChecked::CreateLambda([this, ProductionSettings]()
+				{
+					return !ProductionSettings->GetActiveProduction().IsSet();
+				}));
+
+    			MenuBuilder.AddMenuEntry(
+				LOCTEXT("NoProductionName", "No Production"),
+				LOCTEXT("NoProductionTooltip", "Clear the active production"),
+				FSlateIcon(),
+				NoProductionAction,
+				NAME_None,
+				EUserInterfaceActionType::RadioButton);
+    		}
+
+    		// Add production list
+    		for (const FCinematicProduction& Production : Productions)
+    		{
+			    TSharedRef<FCinematicProduction> ProductionRef = MakeShared<FCinematicProduction>(Production);
+    			ProductionList.Add(ProductionRef);
+
+    			FUIAction Action(
+					FExecuteAction::CreateLambda([this, ProductionRef, ProductionSettings]()
+					{
+						return ProductionSettings->SetActiveProduction(ProductionRef->ProductionID);
+					}),
+					FCanExecuteAction(),
+					FIsActionChecked::CreateLambda([this, ProductionRef, ProductionSettings]()
+					{
+						return ProductionSettings->IsActiveProduction(ProductionRef->ProductionID);
+					})
+				);
+
+    			const FText ProductionName = FText::FromString(Production.ProductionName);
+    			
+    			MenuBuilder.AddMenuEntry(
+					ProductionName,
+					ProductionName,
+					FSlateIcon(),
+					Action,
+					NAME_None,
+					EUserInterfaceActionType::RadioButton
+				);
+    		}
+    		
+    		MenuBuilder.EndSection();
+    	}
+    	
+    	return MenuBuilder.MakeWidget();
 }
 
 void FCineAssemblyToolsEditorModule::OnAssetDeleted(UObject* Object)

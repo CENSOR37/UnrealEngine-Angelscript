@@ -14,7 +14,7 @@
 namespace UE::MetaHuman::Pipeline
 {
 
-class METAHUMANPIPELINECORE_API FInvalidDataType
+class FInvalidDataType
 {
 };
 
@@ -42,7 +42,7 @@ enum class EPipelineExitStatus
 	InsufficientThreadsForNodes
 };
 
-class METAHUMANPIPELINECORE_API FUEImageDataType
+class FUEImageDataType
 {
 public:
 
@@ -51,7 +51,7 @@ public:
 	TArray<uint8> Data; // bgra order, a=255 for fully opaque
 };
 
-class METAHUMANPIPELINECORE_API FUEGrayImageDataType
+class FUEGrayImageDataType
 {
 public:
 
@@ -60,7 +60,7 @@ public:
 	TArray<uint8> Data;
 };
 
-class METAHUMANPIPELINECORE_API FHSImageDataType
+class FHSImageDataType
 {
 public:
 
@@ -69,14 +69,14 @@ public:
 	TArray<float> Data;
 };
 
-class METAHUMANPIPELINECORE_API FScalingDataType
+class FScalingDataType
 {
 public:
 
 	float Factor = -1.0f;
 };
 
-class METAHUMANPIPELINECORE_API FDepthDataType
+class FDepthDataType
 {
 public:
 
@@ -85,7 +85,7 @@ public:
 	TArray<float> Data;
 };
 
-class METAHUMANPIPELINECORE_API FFlowOutputDataType
+class FFlowOutputDataType
 {
 public:
 
@@ -95,7 +95,7 @@ public:
 	TArray<float> TargetCamera;
 };
 
-class METAHUMANPIPELINECORE_API FAudioDataType
+class FAudioDataType
 {
 public:
 
@@ -103,6 +103,7 @@ public:
 	int32 SampleRate = -1;
 	int32 NumSamples = -1;
 	TArray<float> Data;
+	bool bContiguous = true; // whether consecutive audio sample are contiguous
 };
 
 using FDataTreeType = TVariant<FInvalidDataType, EPipelineExitStatus, int32, float, double, bool, FString, FUEImageDataType, FUEGrayImageDataType, FHSImageDataType, FScalingDataType, FFrameTrackingContourData, FFrameAnimationData, FDepthDataType, FFrameTrackingConfidenceData, TArray<int32>, TArray<FFrameAnimationData>, FFlowOutputDataType, TMap<FString, FDepthMapDiagnosticsResult>, FAudioDataType, FQualifiedFrameTime>;

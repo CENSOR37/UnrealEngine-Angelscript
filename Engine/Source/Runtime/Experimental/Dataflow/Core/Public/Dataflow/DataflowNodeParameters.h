@@ -46,11 +46,13 @@ namespace UE::Dataflow
 	{
 		void Reset();
 		void Accumulate(const FDataflowConnection* Connection, uint64 TotalTime, uint64 ExternalTime);
+		void Append(const FContextPerfData& InPerfData);
 
 		struct FData
 		{
 			float InclusiveTimeMs = 0;
 			float ExclusiveTimeMs = 0;
+			int32 NumCalls = 0;
 			FTimestamp LastTimestamp = FTimestamp(0); // timestamp of the owner node when data was last collected
 		};
 		TMap<FGuid, FData> DataPerOutput;
@@ -196,78 +198,76 @@ namespace UE::Dataflow
 		void SetData(FContextCacheKey InKey, const FProperty* InProperty, T&& InValue, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp)
 		{
 			TUniquePtr<FContextCacheElementBase> DataStoreEntry;
-			bool bMadeEntry = false;
-			if constexpr (TIsTArray<typename TDecay<T>::Type>::Value)
+
+			if constexpr (std::is_same_v<T, FContextValue>)
 			{
-				typedef typename TDecay<T>::Type ArrayType;
-				if constexpr (TIsUObjectPtrElement<typename ArrayType::ElementType>::Value)
+				if (const FContextCacheElementBase* CacheEntryToClone = InValue.GetCacheEntry())
 				{
-					bMadeEntry = true;
-					DataStoreEntry = MakeUnique<TContextCacheElementUObjectArray<typename ArrayType::ElementType>>(InNodeGuid, InProperty, Forward<T>(InValue), InNodeHash, InTimestamp);
+					DataStoreEntry = CacheEntryToClone->Clone(*this);
+					if (DataStoreEntry)
+					{
+						DataStoreEntry->UpdatePropertyAndNodeData(InProperty, InNodeGuid, InNodeHash, InTimestamp);
+					}
 				}
-				else if constexpr (TIsReflectedStruct<ArrayType>::Value)
-				{
-					DataStoreEntry = MakeUnique<FContextCacheElementUStructArray>(InNodeGuid, InProperty, Forward<T>(InValue), InNodeHash, InTimestamp);
-				}
-			}
-			if (!bMadeEntry)
-			{
-				if constexpr (TIsUObjectPtrElement<T>::Value)
-				{
-					DataStoreEntry = MakeUnique<TContextCacheElementUObject<T>>(InNodeGuid, InProperty, Forward<T>(InValue), InNodeHash, InTimestamp);
-				}
-				else if constexpr (TIsReflectedStruct<T>::Value)
-				{
-					DataStoreEntry = MakeUnique<FContextCacheElementUStruct>(InNodeGuid, InProperty, Forward<T>(InValue), InNodeHash, InTimestamp);
-				}
-				else
-				{
-					DataStoreEntry = MakeUnique<TContextCacheElement<T>>(InNodeGuid, InProperty, Forward<T>(InValue), InNodeHash, InTimestamp);
-				}
-			}
-
-			SetDataImpl(InKey, MoveTemp(DataStoreEntry));
-		}
-
-		void SetDataFromStructView(FContextCacheKey InKey, const FProperty* InProperty, const FConstStructView& StructView, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp)
-		{
-			TUniquePtr<FContextCacheElementBase> DataStoreEntry = MakeUnique<FContextCacheElementUStruct>(InNodeGuid, InProperty, StructView, InNodeHash, InTimestamp);
-			SetDataImpl(InKey, MoveTemp(DataStoreEntry));
-		}
-
-		void SetDataFromStructArrayView(FContextCacheKey InKey, const FProperty* InProperty, const FConstStructArrayView& StructArrayView, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp)
-		{
-			TUniquePtr<FContextCacheElementBase> DataStoreEntry = MakeUnique<FContextCacheElementUStructArray>(InNodeGuid, InProperty, StructArrayView, InNodeHash, InTimestamp);
-			SetDataImpl(InKey, MoveTemp(DataStoreEntry));
-		}
-
-		void SetDataReference(FContextCacheKey Key, const FProperty* Property, FContextCacheKey ReferenceKey, const FTimestamp& InTimestamp)
-		{
-			// find the reference key to get 
-			if (const TUniquePtr<FContextCacheElementBase>* CacheElement = GetDataImpl(ReferenceKey))
-			{
-				TUniquePtr<FContextCacheElementBase> CacheReferenceElement = (*CacheElement)->CreateReference(ReferenceKey);
-				CacheReferenceElement->SetTimestamp(InTimestamp);
-
-				SetDataImpl(Key, MoveTemp(CacheReferenceElement));
 			}
 			else
 			{
-				ensure(false); // could not find the original cache element 
+				bool bMadeEntry = false;
+				if constexpr (TIsTArray<typename TDecay<T>::Type>::Value)
+				{
+					typedef typename TDecay<T>::Type ArrayType;
+					if constexpr (TIsUObjectPtrElement<typename ArrayType::ElementType>::Value)
+					{
+						bMadeEntry = true;
+						DataStoreEntry = MakeUnique<TContextCacheElementUObjectArray<typename ArrayType::ElementType>>(InNodeGuid, InProperty, Forward<T>(InValue), InNodeHash, InTimestamp);
+					}
+					else if constexpr (TIsReflectedStruct<ArrayType>::Value)
+					{
+						DataStoreEntry = MakeUnique<FContextCacheElementUStructArray>(InNodeGuid, InProperty, Forward<T>(InValue), InNodeHash, InTimestamp);
+					}
+				}
+				if (!bMadeEntry)
+				{
+					if constexpr (TIsUObjectPtrElement<T>::Value)
+					{
+						DataStoreEntry = MakeUnique<TContextCacheElementUObject<T>>(InNodeGuid, InProperty, Forward<T>(InValue), InNodeHash, InTimestamp);
+					}
+					else if constexpr (TIsReflectedStruct<T>::Value)
+					{
+						DataStoreEntry = MakeUnique<FContextCacheElementUStruct>(InNodeGuid, InProperty, Forward<T>(InValue), InNodeHash, InTimestamp);
+					}
+					else
+					{
+						DataStoreEntry = MakeUnique<TContextCacheElement<T>>(InNodeGuid, InProperty, Forward<T>(InValue), InNodeHash, InTimestamp);
+					}
+				}
+			}
+
+			if (DataStoreEntry)
+			{
+				SetDataImpl(InKey, MoveTemp(DataStoreEntry));
+			}
+			else
+			{
+				SetNullData(InKey, InProperty, InNodeGuid, InNodeHash, InTimestamp);
 			}
 		}
+
+		DATAFLOWCORE_API void SetDataFromStructView(FContextCacheKey InKey, const FProperty* InProperty, const FConstStructView& StructView, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp);
+
+		DATAFLOWCORE_API void SetDataFromStructArrayView(FContextCacheKey InKey, const FProperty* InProperty, const FConstStructArrayView& StructArrayView, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp);
+
+		DATAFLOWCORE_API void SetDataReference(FContextCacheKey Key, const FProperty* Property, FContextCacheKey ReferenceKey, const FTimestamp& InTimestamp);
 
 		// this is useful when there's a need to have to have cache entry but  the type is not known and there no connected output
 		// ( like reroute nodes with unconnected input for example ) 
 		// in that case posting an invalid reference, will allow the evaluatino to go through and the node reading it will get a default value instead
-		void SetNullData(FContextCacheKey InKey, const FProperty* InProperty, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp)
-		{
-			TUniquePtr<FContextCacheElementNull> CacheNullElement = MakeUnique<FContextCacheElementNull>(InNodeGuid, InProperty, InNodeHash, InTimestamp);
-			SetDataImpl(InKey, MoveTemp(CacheNullElement));
-		}
+		DATAFLOWCORE_API void SetNullData(FContextCacheKey InKey, const FProperty* InProperty, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp);
 
+		UE_DEPRECATED(5.7, "Use UE::Dataflow::FContextValue from calling GetValue on the node to access the same functionality")
 		DATAFLOWCORE_API int32 GetArraySizeFromData(const FContextCacheKey InKey) const;
 
+		UE_DEPRECATED(5.7, "Use UE::Dataflow::FContextValue from calling GetValue on the node to access the same functionality")
 		DATAFLOWCORE_API void SetArrayElementFromData(const FContextCacheKey InArrayKey, int32 Index, const FContextCacheKey InElementKey, const FProperty* InProperty, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp);
 
 		DATAFLOWCORE_API bool CopyDataToAnotherContext(const FContextCacheKey InSourceKey, FContext& TargetContext, const FContextCacheKey InTargetKey, const FProperty* InProperty, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp) const;
@@ -282,42 +282,14 @@ namespace UE::Dataflow
 			return Default;
 		}
 
-		const void* GetUntypedData(FContextCacheKey Key, const FProperty* InProperty) const
-		{
-			if (const TUniquePtr<FContextCacheElementBase>* Cache = GetDataImpl(Key))
-			{
-				return (*Cache)->GetUntypedData(*this, InProperty);
-			}
-			return nullptr;
-		}
-
-		bool HasData(FContextCacheKey Key, FTimestamp InTimestamp = FTimestamp::Invalid) const
-		{
-			FContextCacheKey IntKey = (FContextCacheKey)Key;
-			return HasDataImpl(Key, InTimestamp);
-		}
-
-		bool IsEmpty() const
-		{
-			return IsEmptyImpl();
-		}
-
-		virtual void Serialize(FArchive& Ar)
-		{
-			FTimestamp Timestamp = FTimestamp::Invalid;
-			Ar << Timestamp;
-			Ar << DataStore;
-		}
+		DATAFLOWCORE_API const void* GetUntypedData(FContextCacheKey Key, const FProperty* InProperty) const;
+		DATAFLOWCORE_API bool HasData(FContextCacheKey Key, FTimestamp InTimestamp = FTimestamp::Invalid) const;
+		DATAFLOWCORE_API bool IsEmpty() const;
+		DATAFLOWCORE_API virtual void Serialize(FArchive& Ar);
 
 		// Begin - IContextCacheStore
-		virtual const TUniquePtr<FContextCacheElementBase>* FindCacheElement(FContextCacheKey InKey) const override
-		{
-			return GetDataImpl(InKey);
-		}
-		virtual bool HasCacheElement(FContextCacheKey InKey, FTimestamp InTimestamp = FTimestamp::Invalid) const override
-		{
-			return HasDataImpl(InKey, InTimestamp);
-		}
+		DATAFLOWCORE_API virtual const TUniquePtr<FContextCacheElementBase>* FindCacheElement(FContextCacheKey InKey) const override;
+		DATAFLOWCORE_API virtual bool HasCacheElement(FContextCacheKey InKey, FTimestamp InTimestamp = FTimestamp::Invalid) const override;
 		// End - IContextCacheStore
 
 		// Begin - IContextAssetStoreInterface
@@ -334,6 +306,8 @@ namespace UE::Dataflow
 
 		DATAFLOWCORE_API FContextPerfData::FData GetPerfDataForNode(const FDataflowNode& Node) const;
 		DATAFLOWCORE_API void ResetPerfDataForNode(const FDataflowNode& Node);
+		DATAFLOWCORE_API void AddExternalPerfData(const FContextPerfData& InPerfData);
+		DATAFLOWCORE_API void ClearAllPerfData();
 		DATAFLOWCORE_API void EnablePerfData(bool bEnable);
 		DATAFLOWCORE_API bool IsPerfDataEnabled() const;
 
@@ -370,6 +344,8 @@ namespace UE::Dataflow
 
 	protected:
 		DATAFLOWCORE_API void BeginContextEvaluation(const FDataflowNode* Node, const FDataflowOutput* Output);
+
+		DATAFLOWCORE_API const FContextPerfData& GetPerfData() const;
 
 	private:
 

@@ -49,6 +49,11 @@ struct TStatId
 	{
 		return StatString != Other.StatString;
 	}
+
+	static void AutoRTFMAssignFromOpenToClosed(TStatId& Closed, const TStatId& Open)
+	{
+		Closed = Open;
+	}
 };
 
 namespace UE::Stats::Private
@@ -310,23 +315,25 @@ namespace UE::Stats::Private
 		{
 			return false;
 		}
-
-		if constexpr (EnumHasAnyFlags(StatDataType::GetFlags(), EStatFlags::Verbose))
+		else
 		{
-			if (!GShouldEmitVerboseNamedEvents)
+			if constexpr (EnumHasAnyFlags(StatDataType::GetFlags(), EStatFlags::Verbose))
+			{
+				if (!GShouldEmitVerboseNamedEvents)
+				{
+					return false;
+				}
+			}
+
+#if UE_STATS_ALLOW_PER_THREAD_IGNORELIST
+			const uint32 GroupHash = GroupNameHash != 0 ? GroupNameHash : GroupDataType::GetNameHash();
+			if (UE::Stats::IsStatOrGroupIgnoredOnCurrentThread(StatNameHash, GroupHash))
 			{
 				return false;
 			}
-		}
-
-#if UE_STATS_ALLOW_PER_THREAD_IGNORELIST
-		const uint32 GroupHash = GroupNameHash != 0 ? GroupNameHash : GroupDataType::GetNameHash();
-		if (UE::Stats::IsStatOrGroupIgnoredOnCurrentThread(StatNameHash, GroupHash))
-		{
-			return false;
-		}
 #endif // UE_STATS_ALLOW_PER_THREAD_IGNORELIST
-		return true;
+			return true;
+		}
 	}
 
 	/**
@@ -405,7 +412,13 @@ namespace UE::Stats::Private
 
 #elif !STATS // UE_USE_LIGHTWEIGHT_STATS
 
-struct TStatId {};
+struct TStatId
+{
+	static void AutoRTFMAssignFromOpenToClosed(TStatId& Closed, const TStatId& Open)
+	{
+		Closed = Open;
+	}
+};
 
 class FScopeCycleCounter
 {

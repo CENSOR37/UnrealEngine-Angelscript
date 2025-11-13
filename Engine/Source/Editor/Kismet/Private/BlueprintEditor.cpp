@@ -179,9 +179,11 @@
 #include "AnimationBlendSpaceSampleGraph.h"
 #include "SSubobjectEditor.h"
 #include "BlueprintActionDatabase.h"
+#include "BlueprintEditorSCSEditorUICustomization.h"
 #include "Algo/MinElement.h"
 #include "Editor/EditorEngine.h"
 #include "EditorViewportSelectabilityBridge.h"
+#include "IBlueprintSelectionNotifier.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogBlueprintEditor, Log, All);
 
@@ -1299,6 +1301,36 @@ void FBlueprintEditor::OnSelectionUpdated(const TArray<TSharedPtr<FSubobjectEdit
 		Options.bShowComponents = bShowComponents;
 		Inspector->ShowDetailsForObjects(InspectorObjects, Options);
 	}
+
+	// Get all registered Blueprint Selection Notifiers
+	TArray<IBlueprintSelectionNotifier*> Notifiers = IModularFeatures::Get().GetModularFeatureImplementations<IBlueprintSelectionNotifier>(
+		IBlueprintSelectionNotifier::GetModularFeatureName());
+
+	// Notify each registered implementation
+	TArray<FTypedElementHandle> SelectedElements;
+	for (const FSubobjectEditorTreeNodePtrType& SelectedNode : SelectedNodes)
+	{
+		if (const FSubobjectData* const Data = SelectedNode->GetDataSource())
+		{
+			if (const UActorComponent* Component = Data->FindComponentInstanceInActor(GetPreviewActor()))
+			{
+				// Convert component to TypedElementHandle
+				FTypedElementHandle ElementHandle = UEngineElementsLibrary::AcquireEditorComponentElementHandle(Component);
+				if (ElementHandle.IsSet())
+				{
+					SelectedElements.Add(ElementHandle);
+				}
+			}
+		}
+	}
+
+	for (IBlueprintSelectionNotifier* Notifier : Notifiers)
+	{
+		if (Notifier)
+		{
+			Notifier->OnBlueprintSelectionUpdated(this, Blueprint, SelectedElements);
+		}
+	}
 }
 
 void FBlueprintEditor::OnComponentDoubleClicked(TSharedPtr<FSubobjectEditorTreeNode> Node)
@@ -1698,6 +1730,12 @@ TSharedRef<SGraphEditor> FBlueprintEditor::CreateGraphEditorWidget(TSharedRef<FT
 				FExecuteAction::CreateSP(this, &FBlueprintEditor::OnGoToDocumentation),
 				FCanExecuteAction::CreateSP(this, &FBlueprintEditor::CanGoToDocumentation)
 				);
+
+			GraphEditorCommands->MapAction(FGraphEditorCommands::Get().OpenInNewTab,
+				FExecuteAction::CreateSP(this, &FBlueprintEditor::OnOpenSelectedNodesInNewTab),
+				FCanExecuteAction::CreateSP(this, &FBlueprintEditor::CanOpenSelectedNodesInNewTab),
+				FIsActionButtonVisible::CreateSP(this, &FBlueprintEditor::CanOpenSelectedNodesInNewTab)
+			);
 
 			GraphEditorCommands->MapAction(FGraphEditorCommands::Get().EnableNodes,
 				FExecuteAction(),
@@ -2384,9 +2422,12 @@ void FBlueprintEditor::InitBlueprintEditor(
 	const EToolkitMode::Type Mode,
 	const TSharedPtr< IToolkitHost >& InitToolkitHost,
 	const TArray<UBlueprint*>& InBlueprints,
-	bool bShouldOpenInDefaultsMode)
+	bool bShouldOpenInDefaultsMode, 
+	TSharedPtr<ISCSEditorUICustomization> InSCSEditorUICustomization)
 {
 	check(InBlueprints.Num() == 1 || bShouldOpenInDefaultsMode);
+
+	SCSEditorUICustomization = InSCSEditorUICustomization;
 
 	// TRUE if a single Blueprint is being opened and is marked as newly created
 	bool bNewlyCreated = InBlueprints.Num() == 1 && InBlueprints[0]->bIsNewlyCreated;
@@ -2670,7 +2711,7 @@ void FBlueprintEditor::PostRegenerateMenusAndToolbars()
 
 FText FBlueprintEditor::GetParentClassNameText() const
 {
-	UClass* ParentClass = (GetBlueprintObj() != nullptr) ? GetBlueprintObj()->ParentClass : nullptr;
+	UClass* ParentClass = (GetBlueprintObj() != nullptr) ? *GetBlueprintObj()->ParentClass : nullptr;
 	return (ParentClass != nullptr) ? ParentClass->GetDisplayNameText() : LOCTEXT("BlueprintEditor_NoParentClass", "None");
 }
 
@@ -3041,8 +3082,9 @@ void FBlueprintEditor::CreateSubobjectEditors()
 		.AllowEditing(this, &FBlueprintEditor::InEditingMode)
 		.OnSelectionUpdated(this, &FBlueprintEditor::OnSelectionUpdated)
 		.OnItemDoubleClicked(this, &FBlueprintEditor::OnComponentDoubleClicked)
-		.SubobjectClassListFilters(ClassFilters);
-	
+		.SubobjectClassListFilters(ClassFilters)
+		.SCSEditorUICustomization(SCSEditorUICustomization);
+
 	LLM_SCOPE_BYNAME(TEXT("BPCreateSubobjectEditorViewportClient"));
 
 	SubobjectViewport = SAssignNew(SubobjectViewport, SSCSEditorViewport)
@@ -6331,6 +6373,71 @@ bool FBlueprintEditor::CanExpandNodes() const
 	return false;
 }
 
+void FBlueprintEditor::OnOpenSelectedNodesInNewTab()
+{
+	const FGraphPanelSelectionSet SelectedNodes = GetSelectedNodes();
+	for (FGraphPanelSelectionSet::TConstIterator NodeIt(SelectedNodes); NodeIt; ++NodeIt)
+	{
+		if (const UK2Node_Composite* CompositeNode = Cast<UK2Node_Composite>(*NodeIt))
+		{
+			if (CompositeNode->BoundGraph)
+			{
+				OpenDocument(CompositeNode->BoundGraph, FDocumentTracker::ForceOpenNewDocument);
+			}
+		}
+		else if (const UK2Node_MacroInstance* SelectedMacroInstanceNode = Cast<UK2Node_MacroInstance>(*NodeIt))
+		{
+			if (SelectedMacroInstanceNode->GetMacroGraph())
+			{
+				OpenDocument(SelectedMacroInstanceNode->GetMacroGraph(), FDocumentTracker::ForceOpenNewDocument);
+			}
+		}
+		else if (const UK2Node_CallFunction* SelectedCallFunctionNode = Cast<UK2Node_CallFunction>(*NodeIt))
+		{
+			const UEdGraphNode* ResultEventNode = nullptr;
+			const UEdGraph* FunctionGraph = SelectedCallFunctionNode->GetFunctionGraph(ResultEventNode);
+
+			if (FunctionGraph && !ResultEventNode)
+			{
+				OpenDocument(FunctionGraph, FDocumentTracker::ForceOpenNewDocument);
+			}
+		}
+	}
+}
+
+bool FBlueprintEditor::CanOpenSelectedNodesInNewTab() const
+{
+	const FGraphPanelSelectionSet SelectedNodes = GetSelectedNodes();
+	for (FGraphPanelSelectionSet::TConstIterator NodeIt(SelectedNodes); NodeIt; ++NodeIt)
+	{
+		if (const UK2Node_Composite* CompositeNode = Cast<UK2Node_Composite>(*NodeIt))
+		{
+			if (CompositeNode->BoundGraph)
+			{
+				return true;
+			}
+		}
+		else if (const UK2Node_MacroInstance* SelectedMacroInstanceNode = Cast<UK2Node_MacroInstance>(*NodeIt))
+		{
+			if (SelectedMacroInstanceNode->GetMacroGraph())
+			{
+				return true;
+			}
+		}
+		else if (const UK2Node_CallFunction* SelectedCallFunctionNode = Cast<UK2Node_CallFunction>(*NodeIt))
+		{
+			const UEdGraphNode* ResultEventNode = nullptr;
+			const UEdGraph* FunctionGraph = SelectedCallFunctionNode->GetFunctionGraph(ResultEventNode);
+
+			// Only allow opening a new tab if the call function isn't sourced by a custom event call,
+			// because in that case it just opens the current graph in a new tab which can be confusing and doesn't add any benefit to the user 
+			return FunctionGraph != nullptr && ResultEventNode == nullptr;
+		}
+	}
+
+	return false;
+}
+
 void FBlueprintEditor::MoveNodesToAveragePos(TSet<UEdGraphNode*>& AverageNodes, FVector2D SourcePos, bool bExpandedNodesNeedUniqueGuid /* = false */) const
 {
 	if (AverageNodes.Num() > 0)
@@ -6469,7 +6576,7 @@ void FBlueprintEditor::ConvertFunctionToEvent(UK2Node_FunctionEntry* SelectedCal
 		EventGraph->Modify();
 
 		// Find all return nodes and break their connections
-		TArray< UK2Node_FunctionResult*> FunctionReturnNodes;
+		TArray<UK2Node_FunctionResult*> FunctionReturnNodes;
 		FunctionGraph->GetNodesOfClass(FunctionReturnNodes);
 		for (UK2Node_FunctionResult* Node : FunctionReturnNodes)
 		{
@@ -6480,8 +6587,8 @@ void FBlueprintEditor::ConvertFunctionToEvent(UK2Node_FunctionEntry* SelectedCal
 		}
 
 		// Keep track of the old connections from the entry node
-		TMap<FString, TSet<UEdGraphPin*>> PinConnections;
-		FEdGraphUtilities::GetPinConnectionMap(SelectedCallFunctionNode, PinConnections);
+		TMap<FString, TSet<UEdGraphPin*>> EntryNodePinConnections;
+		FEdGraphUtilities::GetPinConnectionMap(SelectedCallFunctionNode, EntryNodePinConnections);
 
 		FName EventName = Func->GetFName();
 		UClass* const OverrideFuncClass = CastChecked<UClass>(Func->GetOuter())->GetAuthoritativeClass();
@@ -6514,7 +6621,6 @@ void FBlueprintEditor::ConvertFunctionToEvent(UK2Node_FunctionEntry* SelectedCal
 			// Spawn a new node, we have to do it this way to avoid renaming on creation of the custom event
 			UEdGraphNode* NewNode = nullptr;
 			NewNode = NewObject<UEdGraphNode>(EventGraph, UK2Node_CustomEvent::StaticClass());
-			check(NewNode != nullptr);
 			NewNode->CreateNewGuid();
 
 			NewNode->NodePosX = static_cast<int32>(SpawnPos.X);
@@ -6539,14 +6645,54 @@ void FBlueprintEditor::ConvertFunctionToEvent(UK2Node_FunctionEntry* SelectedCal
 
 			K2Schema->ReconstructNode(*NewEventNode);
 		}
-		
-		// If this function had any local scope variables, we need to convert them to global scope
-		if(SelectedCallFunctionNode->LocalVariables.Num() > 0)
-		{
-			// Find any UK2Node_Variable's that may reference a local variable
-			TArray<UK2Node_Variable*> VarNodes;
-			FunctionGraph->GetNodesOfClass<UK2Node_Variable>(VarNodes);
 
+		check(NewEventNode);
+		
+		TArray<UK2Node_Variable*> AllVarNodes;
+		TArray<UK2Node_Variable*> RemainingVarNodes;
+		FunctionGraph->GetNodesOfClass<UK2Node_Variable>(AllVarNodes);
+
+		// Parameter getter nodes aren't supported in the event graph, so they'll be destroyed.
+		// In order to preserve their connections, we'll add their linked pins to the entry node's pin connection map.
+		for (UK2Node_Variable* VarNode : AllVarNodes)
+		{
+			check(VarNode);
+			const FProperty* Property = VarNode->GetPropertyForVariable();
+			const bool bIsInputParameter =
+				Property &&
+				Property->HasAnyPropertyFlags(CPF_Parm) &&
+				!Property->HasAnyPropertyFlags(CPF_ReturnParm)
+			;
+
+			if (bIsInputParameter)
+			{
+				TSet<UEdGraphPin*>* ConnectionsEntry = EntryNodePinConnections.Find(Property->GetName());
+				if (ensure(ConnectionsEntry))
+				{
+					UEdGraphPin* ValuePin = VarNode->GetValuePin();
+					if (ensure(ValuePin))
+					{
+						for (UEdGraphPin* ConnectedPin : ValuePin->LinkedTo)
+						{
+							if (ensure(ConnectedPin))
+							{
+								ConnectionsEntry->Add(ConnectedPin);
+							}
+						}
+					}
+				}
+
+				VarNode->DestroyNode();
+			}
+			else
+			{
+				RemainingVarNodes.Add(VarNode);
+			}
+		}
+
+		// If this function had any local scope variables, we need to convert them to global scope
+		if (SelectedCallFunctionNode->LocalVariables.Num() > 0)
+		{
 			// Make a globally scoped version of any local variables
 			for (const FBPVariableDescription& LocalVar : SelectedCallFunctionNode->LocalVariables)
 			{
@@ -6560,7 +6706,7 @@ void FBlueprintEditor::ConvertFunctionToEvent(UK2Node_FunctionEntry* SelectedCal
 					// Upon success, update the variable node's reference members
 					const FGuid NewVarGuid = FBlueprintEditorUtils::FindMemberVariableGuidByName(NodeBP, NewVarName);
 
-					for (UK2Node_Variable* VarNode : VarNodes)
+					for (UK2Node_Variable* VarNode : RemainingVarNodes)
 					{
 						if (VarNode->GetVarName() == LocalVar.VarName)
 						{
@@ -6592,13 +6738,11 @@ void FBlueprintEditor::ConvertFunctionToEvent(UK2Node_FunctionEntry* SelectedCal
 			Result->DestroyNode();
 		}
 
-		// Connect any pins that need to be set from the old function
-		if (NewEventNode)
-		{
-			// Link the nodes from the original function entry node to the new event node
-			FEdGraphUtilities::ReconnectPinMap(NewEventNode, PinConnections);
-			FEdGraphUtilities::CopyPinDefaults(SelectedCallFunctionNode, NewEventNode);
-		}
+		// Link the nodes from the original function entry node to the new event node
+		FEdGraphUtilities::ReconnectPinMap(NewEventNode, EntryNodePinConnections);
+
+		// Copy over parameter default values to the new event node
+		FEdGraphUtilities::CopyPinDefaults(SelectedCallFunctionNode, NewEventNode);
 
 		// Remove the old function graph
 		FBlueprintEditorUtils::RemoveGraph(NodeBP, FunctionGraph, EGraphRemoveFlags::Recompile);
@@ -6606,10 +6750,7 @@ void FBlueprintEditor::ConvertFunctionToEvent(UK2Node_FunctionEntry* SelectedCal
 		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(NodeBP);
 
 		// Do this AFTER removing the function graph so that it's not opened into the existing function graph document tab.
-		if (NewEventNode)
-		{
-			FKismetEditorUtilities::BringKismetToFocusAttentionOnObject(NewEventNode, false);
-		}
+		FKismetEditorUtilities::BringKismetToFocusAttentionOnObject(NewEventNode, false);
 	}
 }
 
@@ -6831,7 +6972,7 @@ void FBlueprintEditor::ConvertEventToFunction(UK2Node_Event* SelectedEventNode)
 			const FString OriginalEventNameString = OriginalEventName.ToString();
 
 			// If there is already another object in the same scope with this name, rename it.
-			UObject* ExistingObject = StaticFindObject(/*Class=*/ nullptr, NodeBP, *OriginalEventNameString, true);
+			UObject* ExistingObject = StaticFindObject(/*Class=*/ nullptr, NodeBP, *OriginalEventNameString, EFindObjectFlags::ExactClass);
 			if (ExistingObject)
 			{
 				check(ExistingObject->GetOuter() == NewGraph->GetOuter());
@@ -7555,7 +7696,7 @@ void FBlueprintEditor::PasteNodesHere(class UEdGraph* DestinationGraph, const FV
 
 		{
 			UBlueprint* Blueprint = FBlueprintEditorUtils::FindBlueprintForGraph(DestinationGraph);
-			UClass* CurrentClass = Blueprint ? Blueprint->GeneratedClass : nullptr;
+			UClass* CurrentClass = Blueprint ? *Blueprint->GeneratedClass : nullptr;
 			if (CurrentClass)
 			{
 				FUpdatePastedNodes ReplaceNodes(CurrentClass, PastedNodes, DestinationGraph);
@@ -7879,8 +8020,10 @@ void FBlueprintEditor::SetDetailsCustomization(TSharedPtr<FDetailsViewObjectFilt
 	}
 }
 
-void FBlueprintEditor::SetSubobjectEditorUICustomization(TSharedPtr<ISCSEditorUICustomization> SCSEditorUICustomization)
+void FBlueprintEditor::SetSubobjectEditorUICustomization(TSharedPtr<ISCSEditorUICustomization> InSCSEditorUICustomization)
 {
+	SCSEditorUICustomization = InSCSEditorUICustomization;
+
 	if(SubobjectEditor.IsValid())
 	{
 		SubobjectEditor->SetUICustomization(SCSEditorUICustomization);
@@ -10308,6 +10451,21 @@ bool FBlueprintEditor::CanFindReferences()
 
 AActor* FBlueprintEditor::GetPreviewActor() const
 {
+	if (!PreviewScene.IsInitialized())
+	{
+		// On editor shutdown the PreviewScene might uninitialize before the BlueprintEditor.
+		// The PreviewScene nulls its world and starts the gc, which would theoretically collect the PreviewActor too.
+		// In practice however, the actor might be kept alive through references (e.g. on Linux, see UE-296301).
+		// Thus, we test manually for the state of the PreviewScene, to not return an invalid actor.
+		if (AActor* Actor = PreviewActorPtr.Get())
+		{
+			UE_LOG(LogBlueprint, Warning, TEXT("Expected preview actor '%s' to be garbage collected, but it was not:"), *Actor->GetName());
+			GEngine->Exec(Actor->GetWorld(), *FString::Printf(TEXT("obj refs name=\"%s\""), *Actor->GetPathName()));
+		}
+		PreviewActorPtr.Reset();
+		return nullptr;
+	}
+
 	UBlueprint* PreviewBlueprint = GetBlueprintObj();
 
 	// Note: The weak ptr can become stale if the actor is reinstanced due to a Blueprint change, etc. In that 

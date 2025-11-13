@@ -106,9 +106,9 @@ namespace UE::Mass
 			, TConstArrayView<FInstancedStruct> InitialFragmentValues, TConstArrayView<FConstSharedStruct> ConstSharedFragments, TConstArrayView<FSharedStruct> SharedFragments)
 		{
 			const UObject* LogOwner = InEntityManager->GetOwner();
-			bool bIssuesFound = CheckStructContainer<FMassFragment>(InitialFragmentValues, Composition.Fragments, LogOwner);
-			bIssuesFound |= CheckStructContainer<FMassConstSharedFragment>(ConstSharedFragments, Composition.ConstSharedFragments, LogOwner);
-			bIssuesFound |= CheckStructContainer<FMassSharedFragment>(SharedFragments, Composition.SharedFragments, LogOwner);
+			bool bIssuesFound = CheckStructContainer<FMassFragment>(InitialFragmentValues, Composition.GetFragments(), LogOwner);
+			bIssuesFound |= CheckStructContainer<FMassConstSharedFragment>(ConstSharedFragments, Composition.GetConstSharedFragments(), LogOwner);
+			bIssuesFound |= CheckStructContainer<FMassSharedFragment>(SharedFragments, Composition.GetSharedFragments(), LogOwner);
 			
 			return !bIssuesFound;
 		}
@@ -280,24 +280,49 @@ FMassEntityHandle FEntityBuilder::Commit()
 	{
 		// we need to issue commands in this case
 		EntityManager->Defer().PushCommand<FMassDeferredCreateCommand>(
-					[ReservedEntityHandle = EntityHandle, SharedFragmentValues = CachedSharedFragmentValues, ArchetypeHandle = CachedArchetypeHandle, FragmentsCopy = Fragments](FMassEntityManager& Manager)
+					[ReservedEntityHandle = EntityHandle, SharedFragmentValues = CachedSharedFragmentValues
+					, ArchetypeHandle = CachedArchetypeHandle, FragmentsCopy = Fragments
+					, RelationsParams = RelationsParams](FMassEntityManager& Manager)
 					{
-						Manager.BuildEntity(ReservedEntityHandle, ArchetypeHandle, SharedFragmentValues);
-						Manager.SetEntityFragmentValues(ReservedEntityHandle, FragmentsCopy);
+						FEntityBuilder::CreateEntityImpl(Manager, ReservedEntityHandle, ArchetypeHandle
+							, SharedFragmentValues, FragmentsCopy, RelationsParams);
 					});
 	}
 	else
 	{
-		// directly create the entity
-		TSharedRef<FMassEntityManager::FEntityCreationContext> CreationContext = EntityManager->GetOrMakeCreationContext();
-
-		EntityManager->BuildEntity(EntityHandle, CachedArchetypeHandle, CachedSharedFragmentValues);
-		EntityManager->SetEntityFragmentValues(EntityHandle, Fragments);
+		// directly create the entity, right now
+		CreateEntityImpl(*EntityManager, EntityHandle, CachedArchetypeHandle, CachedSharedFragmentValues, Fragments, RelationsParams);
 	}
 
 	State = EState::Committed;
 
 	return EntityHandle;
+}
+
+void FEntityBuilder::CreateEntityImpl(FMassEntityManager& EntityManager, FMassEntityHandle EntityHandle, const FMassArchetypeHandle& ArchetypeHandle
+	, const FMassArchetypeSharedFragmentValues& SharedFragmentValues, const TConstArrayView<FInstancedStruct> Fragments, TConstArrayView<FPendingRelationParams> RelationsParams)
+{
+	// creating creation context to block observers from triggering until the
+	// values are set with SetEntityFragmentValues. The lock gets auto-released at the end of the scope
+	// or persists, if anyone else has a shared ptr to it
+	TSharedRef<FMassEntityManager::FEntityCreationContext> CreationContext = EntityManager.GetOrMakeCreationContext();
+
+	EntityManager.BuildEntity(EntityHandle, ArchetypeHandle, SharedFragmentValues);
+	EntityManager.SetEntityFragmentValues(EntityHandle, Fragments);
+	for (const FPendingRelationParams& Relation : RelationsParams)
+	{
+		switch (Relation.OtherEntityRole)
+		{
+		case ERelationRole::Subject:
+			EntityManager.GetRelationManager().CreateRelationInstance(Relation.RelationTypeHandle, Relation.OtherEntity, EntityHandle);
+			break;
+		case ERelationRole::Object:
+			EntityManager.GetRelationManager().CreateRelationInstance(Relation.RelationTypeHandle, EntityHandle, Relation.OtherEntity);
+			break;
+		default:
+			ensureMsgf(false, TEXT("Unhandled value %s"), *LexToString(Relation.OtherEntityRole));
+		}
+	}
 }
 
 FMassEntityHandle FEntityBuilder::CommitAndReprepare()
@@ -333,6 +358,7 @@ void FEntityBuilder::Reset(const bool bReleaseEntityHandleIfReserved)
 		Fragments.Reset();
 		SharedFragments.Reset();
 		ConstSharedFragments.Reset();
+		RelationsParams.Reset();
 	}
 }
 
@@ -473,24 +499,58 @@ void FEntityBuilder::CacheSharedFragmentValue()
 }
 
 template<typename T>
-FORCEINLINE FEntityBuilder& FEntityBuilder::AddInternal(T&& ElementInstance)
+bool FEntityBuilder::HandleTypeInstance(const UScriptStruct* Type, TArray<FInstancedStruct>*& OutTargetContainer, bool& bOutAlreadyInComposition)
+{
+	if (UE::Mass::IsA<T>(Type))
+	{
+		auto& BitSet = Composition.GetContainer<T>();
+		const int32 TypeIndex = BitSet.GetTypeIndex(*Type);
+		OutTargetContainer = &GetInstancedStructContainerInternal<T>();
+		if (BitSet.IsBitSet(TypeIndex) == false)
+		{
+			BitSet.AddAtIndex(TypeIndex);
+		}
+		else
+		{
+			bOutAlreadyInComposition = true;
+		}
+		return true;
+	}
+	return false;
+}
+
+template<typename TInstancedStruct>
+FEntityBuilder& FEntityBuilder::AddInternal(TInstancedStruct&& ElementInstance)
 {
 	if (const UScriptStruct* Type = ElementInstance.GetScriptStruct())
 	{
-		if (Type->IsChildOf(FMassFragment::StaticStruct()))
+		TArray<FInstancedStruct>* TargetContainer = nullptr;
+
+		bool bAlreadyInComposition = false;
+		// the following chain will stop at the first successful HandleTypeInstance call.
+		// This is by design, since we don't support there being any overlap between the types.
+		HandleTypeInstance<FMassFragment>(Type, TargetContainer, bAlreadyInComposition)
+		|| HandleTypeInstance<FMassSharedFragment>(Type, TargetContainer, bAlreadyInComposition)
+		|| HandleTypeInstance<FMassConstSharedFragment>(Type, TargetContainer, bAlreadyInComposition);
+
+		if (TargetContainer)
 		{
-			Composition.Fragments.Add(*Type);
-			Fragments.Add(Forward<T>(ElementInstance));
-		}
-		else if (Type->IsChildOf(FMassSharedFragment::StaticStruct()))
-		{
-			Composition.SharedFragments.Add(*Type);
-			SharedFragments.Add(Forward<T>(ElementInstance));
-		}
-		else if (Type->IsChildOf(FMassConstSharedFragment::StaticStruct()))
-		{
-			Composition.ConstSharedFragments.Add(*Type);
-			ConstSharedFragments.Add(Forward<T>(ElementInstance));
+			auto* FoundElement = bAlreadyInComposition
+				? TargetContainer->FindByPredicate(FStructInstanceFindingPredicate{Type})
+				: nullptr;
+
+			// note that it's perfectly fine for FoundElement being null while bAlreadyInComposition == true.
+			// This will happen if the element type has been added just as a type first (which only annotates the bitset)
+			// and then an instance of the same type gets added - the bitset already contains the bit, but
+			// the container doesn't hold an instance yet.
+			if (FoundElement)
+			{
+				*FoundElement = Forward<TInstancedStruct>(ElementInstance);
+			}
+			else
+			{
+				TargetContainer->Add(Forward<TInstancedStruct>(ElementInstance));
+			}
 		}
 	}
 
@@ -505,6 +565,53 @@ FEntityBuilder& FEntityBuilder::Add(const FInstancedStruct& ElementInstance)
 FEntityBuilder& FEntityBuilder::Add(FInstancedStruct&& ElementInstance)
 {
 	return AddInternal(ElementInstance);
+}
+
+FEntityBuilder& FEntityBuilder::Add(TNotNull<const UScriptStruct*> ElementType)
+{
+	if (UE::Mass::IsA<FMassTag>(ElementType))
+	{
+		Composition.GetTags().Add(*ElementType);
+	}
+	else if (UE::Mass::IsA<FMassFragment>(ElementType))
+	{
+		Composition.GetFragments().Add(*ElementType);
+	}
+	else if (UE::Mass::IsA<FMassSharedFragment>(ElementType))
+	{
+		Composition.GetSharedFragments().Add(*ElementType);
+	}
+	else if (UE::Mass::IsA<FMassConstSharedFragment>(ElementType))
+	{
+		Composition.GetConstSharedFragments().Add(*ElementType);
+	}
+	else if (ensureMsgf(UE::Mass::IsA<FMassChunkFragment>(ElementType)
+		, TEXT("Unhandled element type %s"), *ElementType->GetName()))
+	{
+		Composition.GetChunkFragments().Add(*ElementType);
+	}
+
+	State = EState::ReadyToCommit;
+	CachedArchetypeHandle = FMassArchetypeHandle();
+	
+	return *this;
+}
+
+FEntityBuilder& FEntityBuilder::AddRelation(const FTypeHandle RelationTypeHandle, const FMassEntityHandle OtherEntity, const ERelationRole InputEntityRole)
+{
+	RelationsParams.Add({RelationTypeHandle, OtherEntity, InputEntityRole});
+	return *this;
+}
+
+void FEntityBuilder::ForEachRelation(const TFunctionRef<bool(FPendingRelationParams&)>& Operator)
+{
+	for (int32 ElementIndex = RelationsParams.Num() - 1; ElementIndex >= 0; --ElementIndex)
+	{
+		if (Operator(RelationsParams[ElementIndex]) == false)
+		{
+			RelationsParams.RemoveAt(ElementIndex, EAllowShrinking::No);
+		}
+	}
 }
 
 } // namespace UE::Mass

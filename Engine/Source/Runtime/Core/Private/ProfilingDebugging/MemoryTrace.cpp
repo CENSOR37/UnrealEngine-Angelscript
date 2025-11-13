@@ -313,8 +313,8 @@ static EMemoryTraceInit MemoryTrace_ShouldEnable(int32 ArgC, const ArgCharType* 
 		// In certain scenarios (for example when launching a packaged title on some platforms)
 		// the multiple arguments are squashed into one single argument. Due to this we also need
 		// to parse each argument as if it contains multiple sub arguments.
-		int32 ArgStart;
-		while (ArgView.FindChar('-', ArgStart))
+		int32 ArgStart = -1;
+		while (ArgView.FindChar(CHARTEXT(ArgCharType, '-'), ArgStart))
 		{
 			ArgView.RightChopInline(ArgStart);
 
@@ -883,15 +883,5 @@ void FTraceMalloc::Free(void* Original)
 	}
 #else
 	WrappedMalloc->Free(Original);
-#endif //UE_MEMORY_TRACE_ENABLED
-}
-
-/////////////////////////////////////////////////////////////////////////////
-bool FTraceMalloc::ShouldTrace()
-{
-#if UE_MEMORY_TRACE_ENABLED
-	return !GDoNotAllocateInTrace;
-#else
-	return true;
 #endif //UE_MEMORY_TRACE_ENABLED
 }

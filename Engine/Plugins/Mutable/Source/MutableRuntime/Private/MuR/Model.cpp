@@ -19,15 +19,19 @@
 #include "MuR/Types.h"
 #include "Templates/Tuple.h"
 
+class UTexture;
+class USkeletalMesh;
+class UMaterialInterface;
 
-namespace mu
+
+namespace UE::Mutable::Private
 {
 	MUTABLE_IMPLEMENT_POD_SERIALISABLE(FRomDataRuntime);
 	MUTABLE_IMPLEMENT_POD_SERIALISABLE(FRomDataCompile);
 	MUTABLE_IMPLEMENT_POD_SERIALISABLE(FImageLODRange);
 	MUTABLE_IMPLEMENT_POD_SERIALISABLE(FMeshContentRange);
 	MUTABLE_IMPLEMENT_POD_SERIALISABLE(FConstantResourceIndex);
-	MUTABLE_IMPLEMENT_POD_VECTOR_SERIALISABLE(FConstantResourceIndex);
+	//MUTABLE_IMPLEMENT_POD_VECTOR_SERIALISABLE(FConstantResourceIndex);
 
 	
     //---------------------------------------------------------------------------------------------
@@ -142,7 +146,7 @@ namespace mu
     {
 		LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
 
-		mu::FProgram& Program = p->m_pD->Program;
+		UE::Mutable::Private::FProgram& Program = p->m_pD->Program;
 
 		FOutputMemoryStream MemStream(16 * 1024 * 1024);
 
@@ -365,23 +369,7 @@ namespace mu
     	if (OutProjectionAngle) *OutProjectionAngle = Projector.projectionAngle;
 	}
 
-
-	FName FModel::GetImageDefaultValue(int32 Index) const
-    {
-	    check(m_pD->Program.Parameters.IsValidIndex(Index));
-		check(m_pD->Program.Parameters[Index].Type == EParameterType::Image);
-
-        // Early out in case of invalid parameters
-        if (!m_pD->Program.Parameters.IsValidIndex(Index) ||
-            m_pD->Program.Parameters[Index].Type != EParameterType::Image)
-        {
-            return {};
-        }
-		
-        return m_pD->Program.Parameters[Index].DefaultValue.Get<FParamAssetType>();
-    }
-
-
+	
     int32 FModel::GetRomCount() const
     {
     	return m_pD->Program.Roms.Num();
@@ -431,8 +419,12 @@ namespace mu
     }
 
 
-    TSharedPtr<FParameters> FModel::NewParameters(TSharedPtr<const FModel> Model, const FParameters* OldParameters )
-    {
+	TSharedPtr<FParameters> FModel::NewParameters(TSharedPtr<const FModel> Model,
+		const FParameters* OldParameters,
+		const TMap<FName, TObjectPtr<UTexture>>* ImageDefaults,
+		const TMap<FName, TObjectPtr<USkeletalMesh>>* MeshDefaults,
+		const TMap<FName, TObjectPtr<UMaterialInterface>>* MaterialDefaults)
+	{
 		LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
 
         TSharedPtr<FParameters> pRes = MakeShared<FParameters>();
@@ -499,6 +491,45 @@ namespace mu
                 }
             }
         }
+
+    	if (ImageDefaults)
+    	{
+    		for (const TPair<FName, TObjectPtr<UTexture>>& Pair : *ImageDefaults)
+    		{
+    			int32 Index = pRes->GetPrivate()->Find(Pair.Key.ToString());
+    			if (Index != INDEX_NONE)
+    			{
+    				check(pRes->GetType(Index) == EParameterType::Image);
+    				pRes->SetImageValue(Index, Pair.Value);
+    			}
+    		}
+    	}
+    	
+    	if (MeshDefaults)
+    	{
+    		for (const TPair<FName, TObjectPtr<USkeletalMesh>>& Pair : *MeshDefaults)
+    		{
+    			int32 Index = pRes->GetPrivate()->Find(Pair.Key.ToString());
+    			if (Index != INDEX_NONE)
+    			{
+    				check(pRes->GetType(Index) == EParameterType::Mesh);
+    				pRes->SetMeshValue(Index, Pair.Value);
+    			}
+    		}
+    	}
+
+		if (MaterialDefaults)
+		{
+			for (const TPair<FName, TObjectPtr<UMaterialInterface>>& Pair : *MaterialDefaults)
+			{
+				int32 Index = pRes->GetPrivate()->Find(Pair.Key.ToString());
+				if (Index != INDEX_NONE)
+				{
+					check(pRes->GetType(Index) == EParameterType::Material);
+					pRes->SetMaterialValue(Index, Pair.Value);
+				}
+			}
+		}
 
         return pRes;
     }

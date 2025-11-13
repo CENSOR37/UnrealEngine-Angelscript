@@ -38,7 +38,8 @@ namespace PCGMetadataMathsSettings
 
 		if (PCGMetadataMathsSettings::IsBinaryOp(Operation)
 			|| Operation == EPCGMetadataMathsOperation::Lerp
-			|| Operation == EPCGMetadataMathsOperation::MulAdd)
+			|| Operation == EPCGMetadataMathsOperation::MulAdd
+			|| Operation == EPCGMetadataMathsOperation::AddModulo)
 		{
 			return PCGMetadataSettingsBaseConstants::DoubleInputFirstLabel;
 		}
@@ -162,6 +163,8 @@ namespace PCGMetadataMathsSettings
 			return PCGMetadataMaths::Lerp(Value1, Value2, Value3);
 		case EPCGMetadataMathsOperation::MulAdd:
 			return Value1 + Value2 * Value3;
+		case EPCGMetadataMathsOperation::AddModulo:
+			return PCGMetadataMaths::AddModulo(Value1, Value2, Value3);
 		default:
 			return T{};
 		}

@@ -27,7 +27,7 @@ class UAudioSubsystemCollectionRoot final : public UObject
 public:
 
 	/** Set the ID of the owning audio device */
-	void FORCEINLINE SetAudioDeviceID(Audio::FDeviceId DeviceID) { OwningDeviceID = DeviceID; }
+	void inline SetAudioDeviceID(Audio::FDeviceId DeviceID) { OwningDeviceID = DeviceID; }
 
 	/** Get the ID of the owning audio device */
 	Audio::FDeviceId GetAudioDeviceID() const { return OwningDeviceID; }
@@ -82,13 +82,22 @@ class FAudioSubsystemCollection : public FSubsystemCollection<UAudioEngineSubsys
 {
 public:
 
-	template<class InterfaceToCastTo>
-	void ForEachSubsystem(TFunctionRef<bool(InterfaceToCastTo*)> InFunction) const
+	template<class ArgType>
+	void ForEachSubsystem(TFunctionRef<bool(ArgType*)> InFunction) const
 	{
-		UClass* InterfaceClass = InterfaceToCastTo::UClassType::StaticClass();
-		ForEachSubsystemOfClass(InterfaceClass, [Function=MoveTemp(InFunction)](USubsystem* Subsystem)
+		UClass* ArgClass = nullptr;
+		if constexpr (TIsIInterface<ArgType>::Value)
 		{
-			Function(CastChecked<InterfaceToCastTo>(Subsystem));
+			ArgClass = ArgType::UClassType::StaticClass();
+		}
+		else
+		{
+			ArgClass = ArgType::StaticClass();
+		}
+
+		ForEachSubsystemOfClass(ArgClass, [Function=MoveTemp(InFunction)](USubsystem* Subsystem)
+		{
+			Function(CastChecked<ArgType>(Subsystem));
 		});
 	}
 };

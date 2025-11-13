@@ -31,6 +31,7 @@
 #include "HLOD/HLODLevelExclusion.h"
 #include "Stats/Stats.h"
 #include "PSOPrecacheFwd.h"
+#include "PipelineStateCache.h"
 #include "MeshDrawCommandStatsDefines.h"
 #include "PrimitiveSceneInfoData.h"
 #include "PrimitiveComponent.generated.h"
@@ -143,7 +144,7 @@ enum class EFirstPersonPrimitiveType : uint8
 /** Converts a stencil mask from the editor's USTRUCT version to the version the renderer uses. */
 struct FRendererStencilMaskEvaluation
 {
-	static FORCEINLINE EStencilMask ToStencilMask(const ERendererStencilMask InEnum)
+	static inline EStencilMask ToStencilMask(const ERendererStencilMask InEnum)
 	{
 		switch (InEnum)
 		{
@@ -347,7 +348,7 @@ public:
 	mutable uint8 bBulkReregister : 1;
 
 	/** Whether this primitive is referenced by the streaming manager and should sent callbacks when detached or destroyed */
-	FORCEINLINE bool IsAttachedToStreamingManager() const { return !!(bAttachedToStreamingManagerAsStatic | bAttachedToStreamingManagerAsDynamic); }
+	inline bool IsAttachedToStreamingManager() const { return !!(bAttachedToStreamingManagerAsStatic | bAttachedToStreamingManagerAsDynamic); }
 
 	/** 
 	 * Indicates if we'd like to create physics state all the time (for collision and simulation). 
@@ -381,12 +382,6 @@ public:
 private:
 	UPROPERTY(EditAnywhere, BlueprintGetter = GetGenerateOverlapEvents, BlueprintSetter = SetGenerateOverlapEvents, Category = Collision)
 	uint8 bGenerateOverlapEvents : 1;
-
-#if WITH_EDITORONLY_DATA
-	/** Whether this component is temporarily hidden within the editor. */
-	UPROPERTY(Transient)
-	uint8 bHiddenEdTemporary:1;
-#endif // WITH_EDITORONLY_DATA
 
 public:
 	/**
@@ -671,6 +666,10 @@ public:
 	/** If true, this component will be available to ray trace as a far field primitive even if hidden. */
 	UPROPERTY()
 	uint8 bRayTracingFarField : 1;
+
+	/** If true, a single top-down Lumen card is allocated */
+	UPROPERTY(Experimental)
+	uint8 bLumenHeightfield : 1;
 
 	/** If this is set to FirstPerson, the camera FirstPersonFieldOfView and FirstPersonScale parameters will be used on this component. These parameters can be used to render the component with a different field of view and a smaller depth range such that clipping with the scene can be avoided. This is useful for rendering first person view geometry. */
 	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category = Rendering)
@@ -1004,7 +1003,9 @@ protected:
 	 * Examines the used materials (GetUsedMaterials) and returns a descriptor. This may be called when there is no proxy created
 	 * which can be useful. But will use the information in the proxy if it is present.
 	 */
+	UE_DEPRECATED(5.7, "Please use GetUsedMaterialPropertyDesc with EShaderPlatform argument and not ERHIFeatureLevel::Type")
 	ENGINE_API FPrimitiveMaterialPropertyDescriptor GetUsedMaterialPropertyDesc(ERHIFeatureLevel::Type FeatureLevel) const;
+	ENGINE_API FPrimitiveMaterialPropertyDescriptor GetUsedMaterialPropertyDesc(EShaderPlatform InShaderPlatform) const;
 
 	/**
 	 * Returns true if this component opts in to participate in the render proxy delay mechanism that kicks in
@@ -2336,6 +2337,9 @@ public:
 		return false;
 	}
 
+	/** Called when the CollisionEnabled of the BodyInstance is changed. */
+	ENGINE_API virtual void RecreateInstanceBody(int32 InstanceBodyIndex);
+
 	/** Event called when a component is 'damaged', allowing for component class specific behaviour */
 	ENGINE_API virtual void ReceiveComponentDamage(float DamageAmount, FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser);
 
@@ -2636,18 +2640,6 @@ public:
 	/** Returns mask that represents in which views this primitive is hidden */
 	ENGINE_API virtual uint64 GetHiddenEditorViews() const;
 
-	/**
-	 * Returns whether or not this component was explicitly hidden in the editor for the duration of the current editor session
-	 * @param bIncludeParent - Whether to recurse up actor hierarchy or not
-	 */
-	ENGINE_API bool IsTemporarilyHiddenInEditor(const bool bIncludeParent) const;
-
-	/**
- 	 * Explicitly sets whether or not this component is hidden in the editor for the duration of the current editor session
- 	 * @param bIsHidden	True if the component is hidden
- 	 */
-	ENGINE_API void SetIsTemporarilyHiddenInEditor(const bool bInIsHidden);
-
 	/** Sets whether this component is being moved by the editor so the renderer can render velocities for it, even when Static. */
 	ENGINE_API void SetIsBeingMovedByEditor(bool bNewIsBeingMoved);
 
@@ -2819,7 +2811,19 @@ public:
 
 	/** [EXPERIMENTAL] Set whether all bodies in this component should use Motion-Aware Collision Detection */
 	UFUNCTION(BlueprintCallable, Category = "Physics")
-	ENGINE_API virtual void SetAllUseMACD(bool InUseMACD);
+	ENGINE_API virtual void SetAllUseMACD(bool InUseMACD);	
+
+	/** [EXPERIMENTAL] Set whether this component allows Partial Island Sleeping for the island it is in.
+	Note that Partial Island Sleeping is a CPU optimization disabling non-moving bodies in the solver. 
+	This feature is useful for scenes with many rigid bodies but can affect the physics behavior.*/
+	UFUNCTION(BlueprintCallable, Category = "Physics")
+	ENGINE_API virtual void SetAllowPartialIslandSleep(bool InAllowPartialIslandSleep = true, FName BoneName = NAME_None);
+
+	/** [EXPERIMENTAL] Set whether all bodies in this component allow Partial Island Sleeping for the island they are in.
+	Note that Partial Island Sleeping is a CPU optimization disabling non-moving bodies in the solver.
+	This feature is useful for scenes with many rigid bodies but can affect the physics behavior. */
+	UFUNCTION(BlueprintCallable, Category = "Physics")
+	ENGINE_API virtual void SetAllAllowPartialIslandSleep(bool InAllowPartialIslandSleep = true);
 
 	/**
 	 *	Force all bodies in this component to sleep.
@@ -3106,7 +3110,7 @@ public:
 	//~ End INavRelevantInterface Interface
 
 	// Returns true if we should check the GetGenerateOverlapEvents() flag when gathering overlaps, otherwise we'll always just do it.
-	FORCEINLINE_DEBUGGABLE bool ShouldCheckOverlapFlagToQueueOverlaps(const UPrimitiveComponent& ThisComponent) const;
+	inline bool ShouldCheckOverlapFlagToQueueOverlaps(const UPrimitiveComponent& ThisComponent) const;
 
 	/** Set value of HasCustomNavigableGeometry */
 	ENGINE_API void SetCustomNavigableGeometry(const EHasCustomNavigableGeometry::Type InType);
@@ -3127,10 +3131,10 @@ public:
 	//~ End IPhysicsComponent Interface.
 
 	/** Whether the physics is static for this component. */
-	FORCEINLINE bool IsStaticPhysics() const { return Mobility != EComponentMobility::Movable && bStaticWhenNotMoveable; }
+	inline bool IsStaticPhysics() const { return Mobility != EComponentMobility::Movable && bStaticWhenNotMoveable; }
 
 	/** Wheter the component is relevant for first person */
-	FORCEINLINE bool IsFirstPersonRelevant() const { return FirstPersonPrimitiveType != EFirstPersonPrimitiveType::None; }
+	inline bool IsFirstPersonRelevant() const { return FirstPersonPrimitiveType != EFirstPersonPrimitiveType::None; }
 protected:
 
 	UFUNCTION()
@@ -3192,62 +3196,62 @@ private:
 //////////////////////////////////////////////////////////////////////////
 // PrimitiveComponent inlines
 
-FORCEINLINE_DEBUGGABLE bool UPrimitiveComponent::ComponentOverlapMulti(TArray<struct FOverlapResult>& OutOverlaps, const class UWorld* InWorld, const FVector& Pos, const FQuat& Rot, ECollisionChannel TestChannel, const struct FComponentQueryParams& Params, const struct FCollisionObjectQueryParams& ObjectQueryParams) const
+inline bool UPrimitiveComponent::ComponentOverlapMulti(TArray<struct FOverlapResult>& OutOverlaps, const class UWorld* InWorld, const FVector& Pos, const FQuat& Rot, ECollisionChannel TestChannel, const struct FComponentQueryParams& Params, const struct FCollisionObjectQueryParams& ObjectQueryParams) const
 {
 	return ComponentOverlapMultiImpl(OutOverlaps, InWorld, Pos, Rot, TestChannel, Params, ObjectQueryParams);
 }
 
-FORCEINLINE_DEBUGGABLE bool UPrimitiveComponent::ComponentOverlapMulti(TArray<struct FOverlapResult>& OutOverlaps, const class UWorld* InWorld, const FVector& Pos, const FRotator& Rot, ECollisionChannel TestChannel, const struct FComponentQueryParams& Params, const struct FCollisionObjectQueryParams& ObjectQueryParams) const
+inline bool UPrimitiveComponent::ComponentOverlapMulti(TArray<struct FOverlapResult>& OutOverlaps, const class UWorld* InWorld, const FVector& Pos, const FRotator& Rot, ECollisionChannel TestChannel, const struct FComponentQueryParams& Params, const struct FCollisionObjectQueryParams& ObjectQueryParams) const
 {
 	return ComponentOverlapMultiImpl(OutOverlaps, InWorld, Pos, Rot.Quaternion(), TestChannel, Params, ObjectQueryParams);
 }
 
-FORCEINLINE_DEBUGGABLE bool UPrimitiveComponent::ComponentOverlapComponent(class UPrimitiveComponent* PrimComp, const FVector Pos, const FQuat& Rot, const FCollisionQueryParams& Params)
+inline bool UPrimitiveComponent::ComponentOverlapComponent(class UPrimitiveComponent* PrimComp, const FVector Pos, const FQuat& Rot, const FCollisionQueryParams& Params)
 {
 	return ComponentOverlapComponentImpl(PrimComp, Pos, Rot, Params);
 }
 
-FORCEINLINE_DEBUGGABLE bool UPrimitiveComponent::ComponentOverlapComponent(class UPrimitiveComponent* PrimComp, const FVector Pos, const FRotator Rot, const FCollisionQueryParams& Params)
+inline bool UPrimitiveComponent::ComponentOverlapComponent(class UPrimitiveComponent* PrimComp, const FVector Pos, const FRotator Rot, const FCollisionQueryParams& Params)
 {
 	return ComponentOverlapComponentImpl(PrimComp, Pos, Rot.Quaternion(), Params);
 }
 
-FORCEINLINE_DEBUGGABLE bool UPrimitiveComponent::ComponentOverlapComponentWithResult(const class UPrimitiveComponent* const PrimComp, const FVector& Pos, const FQuat& Rot, const FCollisionQueryParams& Params, TArray<FOverlapResult>& OutOverlap) const
+inline bool UPrimitiveComponent::ComponentOverlapComponentWithResult(const class UPrimitiveComponent* const PrimComp, const FVector& Pos, const FQuat& Rot, const FCollisionQueryParams& Params, TArray<FOverlapResult>& OutOverlap) const
 {
 	return ComponentOverlapComponentWithResultImpl(PrimComp, Pos, Rot, Params, OutOverlap);
 }
 
-FORCEINLINE_DEBUGGABLE bool UPrimitiveComponent::ComponentOverlapComponentWithResult(const class UPrimitiveComponent* const PrimComp, const FVector& Pos, const FRotator& Rot, const FCollisionQueryParams& Params, TArray<FOverlapResult>& OutOverlap) const
+inline bool UPrimitiveComponent::ComponentOverlapComponentWithResult(const class UPrimitiveComponent* const PrimComp, const FVector& Pos, const FRotator& Rot, const FCollisionQueryParams& Params, TArray<FOverlapResult>& OutOverlap) const
 {
 	return ComponentOverlapComponentWithResultImpl(PrimComp, Pos, Rot.Quaternion(), Params, OutOverlap);
 }
 
-FORCEINLINE_DEBUGGABLE const TArray<FOverlapInfo>& UPrimitiveComponent::GetOverlapInfos() const
+inline const TArray<FOverlapInfo>& UPrimitiveComponent::GetOverlapInfos() const
 {
 	return OverlappingComponents;
 }
 
-FORCEINLINE_DEBUGGABLE bool UPrimitiveComponent::K2_IsCollisionEnabled() const
+inline bool UPrimitiveComponent::K2_IsCollisionEnabled() const
 {
 	return IsCollisionEnabled();
 }
 
-FORCEINLINE_DEBUGGABLE bool UPrimitiveComponent::K2_IsQueryCollisionEnabled() const
+inline bool UPrimitiveComponent::K2_IsQueryCollisionEnabled() const
 {
 	return IsQueryCollisionEnabled();
 }
 
-FORCEINLINE_DEBUGGABLE bool UPrimitiveComponent::K2_IsPhysicsCollisionEnabled() const
+inline bool UPrimitiveComponent::K2_IsPhysicsCollisionEnabled() const
 {
 	return IsPhysicsCollisionEnabled();
 }
 
-FORCEINLINE_DEBUGGABLE bool UPrimitiveComponent::GetGenerateOverlapEvents() const
+inline bool UPrimitiveComponent::GetGenerateOverlapEvents() const
 {
 	return bGenerateOverlapEvents;
 }
 
-FORCEINLINE_DEBUGGABLE bool UPrimitiveComponent::ShouldCheckOverlapFlagToQueueOverlaps(const UPrimitiveComponent& ThisComponent) const
+inline bool UPrimitiveComponent::ShouldCheckOverlapFlagToQueueOverlaps(const UPrimitiveComponent& ThisComponent) const
 {
 	const FScopedMovementUpdate* CurrentUpdate = ThisComponent.GetCurrentScopedMovement();
 	if (CurrentUpdate)

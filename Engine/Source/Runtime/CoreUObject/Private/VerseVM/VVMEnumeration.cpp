@@ -2,13 +2,15 @@
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "VerseVM/VVMEnumeration.h"
-#include "Async/ExternalMutex.h"
 #include "UObject/CoreRedirects.h"
 #include "VerseVM/Inline/VVMCellInline.h"
 #include "VerseVM/Inline/VVMMarkStackVisitorInline.h"
 #include "VerseVM/VVMEngineEnvironment.h"
 #include "VerseVM/VVMEnumerator.h"
+#include "VerseVM/VVMJson.h"
 #include "VerseVM/VVMPackage.h"
+#include "VerseVM/VVMTypeInitOrValidate.h"
+#include "VerseVM/VVMValuePrinting.h"
 #include "VerseVM/VVMVerse.h"
 #include "VerseVM/VVMVerseEnum.h"
 
@@ -50,6 +52,45 @@ void VEnumeration::SerializeImpl(FAllocationContext Context, FStructuredArchiveV
 	Visitor.Visit(Enumerators, NumEnumerators, TEXT("Enumerators"));
 }
 
+TSharedPtr<FJsonValue> VEnumeration::ToJSONImpl(FRunningContext Context, EValueJSONFormat Format, TMap<const void*, EVisitState>& VisitedObjects, const VerseVMToJsonCallback& Callback, uint32 RecursionDepth, FJsonObject* Defs)
+{
+	TArray<TSharedPtr<FJsonValue>> Values;
+	Values.Reserve(NumEnumerators);
+	for (int32 Index = 0; Index < NumEnumerators; ++Index)
+	{
+		Values.Emplace(MakeShared<FJsonValueString>(Enumerators[Index]->GetName()->AsString()));
+	}
+
+	TSharedPtr<FJsonObject> Object = MakeShared<FJsonObject>();
+	Object->SetArrayField(PERSONA_FIELD(Enum), ::MoveTemp(Values));
+	return MakeShared<FJsonValueObject>(Object);
+}
+
+VValue VEnumeration::FromJSONImpl(FRunningContext Context, const FJsonValue& JsonValue, EValueJSONFormat Format)
+{
+	FUtf8String Name;
+	if (!JsonValue.TryGetUtf8String(Name))
+	{
+		return VValue();
+	}
+
+	if (Format == EValueJSONFormat::Persistence)
+	{
+		int32 Index = Name.Find("::");
+		if (Index != INDEX_NONE)
+		{
+			Name.RightChopInline(Index + 2);
+		}
+		VUniqueString& EnumeratorName = VUniqueString::New(Context, Name);
+		VEnumerator* Enumerator = GetEnumerator(EnumeratorName);
+		return Enumerator ? *Enumerator : VValue();
+	}
+
+	// EValueJSONFormat::Persona
+	VEnumerator* Enumerator = GetEnumerator(VUniqueString::New(Context, Name));
+	return Enumerator ? *Enumerator : VValue();
+}
+
 template <typename TVisitor>
 void VEnumeration::VisitReferencesImpl(TVisitor& Visitor)
 {
@@ -73,6 +114,8 @@ VEnumeration::VEnumeration(FAllocationContext Context, VPackage* InPackage, VArr
 			if (EnumHasAnyFlags(UeEnum->VerseEnumFlags, EVerseEnumFlags::UHTNative))
 			{
 				UeEnum->Enumeration.Set(Context, this);
+				Private::FVerseVMInitOrValidate<UVerseEnum> InitOrValidate(UeEnum);
+				Prepare(InitOrValidate);
 			}
 		}
 	}
@@ -86,6 +129,36 @@ VEnumeration::VEnumeration(FAllocationContext Context, int32 InNumEnumerators)
 	{
 		new (&Enumerators[Index]) TWriteBarrier<VEnumerator>{};
 	}
+}
+
+void VEnumeration::Prepare(const FInitOrValidateUVerseEnum& InitOrValidate)
+{
+	// -----------------------------------------------------------------------------------------------------
+	// Keep the following code in sync with FSolClassGenerator::Prepare for enumerations
+
+	UVerseEnum* VerseEnum = InitOrValidate.GetUVerseEnum();
+
+	FString CppType = VerseEnum->GetName();
+	TUtf8StringBuilder<Names::DefaultNameLength> QualifiedName;
+	AppendQualifiedName(QualifiedName);
+
+	InitOrValidate.SetValue(VerseEnum->CppType, CppType, TEXT("CppType"));
+	InitOrValidate.SetValue(VerseEnum->QualifiedName, QualifiedName.ToString(), TEXT("QualifiedName"));
+
+	FNameBuilder Name;
+	Name.Append(CppType);
+	Name.Append(TEXT("::"));
+	int NamePrefix = Name.Len();
+
+	TArray<TPair<FName, int64>> NameValuePairs;
+	for (int32 Index = 0; Index < NumEnumerators; ++Index)
+	{
+		VEnumerator& Enumerator = *Enumerators[Index].Get();
+		Name.RemoveSuffix(Name.Len() - NamePrefix);
+		Name.Append(Enumerator.GetName()->AsStringView());
+		NameValuePairs.Emplace(FName(Name.ToView()), Enumerator.GetIntValue());
+	}
+	InitOrValidate.SetEnums(NameValuePairs, UEnum::ECppForm::EnumClass);
 }
 
 UEnum* VEnumeration::CreateUEType(FAllocationContext Context)
@@ -109,25 +182,17 @@ UEnum* VEnumeration::CreateUEType(FAllocationContext Context)
 	TUtf8StringBuilder<Names::DefaultNameLength> UeName;
 	AppendMangledName(UeName, Separator);
 
-	TUtf8StringBuilder<Names::DefaultNameLength> QualifiedName;
-	AppendQualifiedName(QualifiedName);
-
 	// Create the UE enum
 	UVerseEnum* UeEnum = NewObject<UVerseEnum>(UePackage, FName(UeName), RF_Public /* | RF_Transient*/);
-	AssociatedUEType.Set(Context, UeEnum);
+	NativeType.Set(Context, UeEnum);
 	UeEnum->Enumeration.Set(Context, this);
 	if (IsNativeBound())
 	{
-		UeEnum->VerseEnumFlags |= EVerseEnumFlags::NativeBound;
+		UeEnum->SetNativeBound();
 	}
-	UeEnum->QualifiedName = FUtf8String(QualifiedName);
-	UeEnum->CppType = FString(UeName);
 
-	// Initialize the UVerseEnum
-	TArray<TPair<FName, int64>> NameValuePairs;
-	// TODO: Initialize the enumerator array - currently not used
-	UeEnum->SetEnums(NameValuePairs, UEnum::ECppForm::EnumClass);
-
+	Private::FVerseVMInitOrValidate<UVerseEnum> InitOrValidate(UeEnum);
+	Prepare(InitOrValidate);
 	return UeEnum;
 }
 

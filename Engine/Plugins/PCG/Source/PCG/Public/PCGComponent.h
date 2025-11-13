@@ -7,6 +7,7 @@
 #include "PCGGraphExecutionStateInterface.h"
 #include "PCGNode.h"
 #include "PCGSettings.h"
+#include "Data/PCGToolData.h"
 #include "Graph/PCGStackContext.h"
 #include "Grid/PCGGridDescriptor.h"
 #include "Utils/PCGExtraCapture.h"
@@ -100,13 +101,32 @@ public:
 	virtual int32 GetSeed() const override;
 	virtual FString GetDebugName() const override;
 	virtual FTransform GetTransform() const override;
+	virtual FTransform GetOriginalTransform() const override;
 	virtual UWorld* GetWorld() const override;
 	virtual bool HasAuthority() const override;
 	virtual FBox GetBounds() const override;
+	virtual FBox GetOriginalBounds() const override;
+	virtual FBox GetLocalSpaceBounds() const override;
+	virtual FBox GetOriginalLocalSpaceBounds() const override;
+	virtual bool Use2DGrid() const override;
 	virtual UPCGGraph* GetGraph() const override;
 	virtual UPCGGraphInstance* GetGraphInstance() const override;
 	virtual void OnGraphExecutionAborted(bool bQuiet, bool bCleanupUnusedResources) override;
 	virtual void Cancel() override;
+	virtual bool IsGenerating() const override;
+	virtual void ExecutePreGraph(FPCGContext* InContext) override;
+	virtual bool IsManagedByRuntimeGenSystem() const override;
+	virtual IPCGGraphExecutionSource* GetOriginalSource() const override;
+	virtual IPCGGraphExecutionSource* GetLocalSource(const FPCGGridDescriptor& GridDescriptor, const FIntVector& CellCoords) const override;
+	virtual bool IsPartitioned() const override;
+	virtual bool IsLocalSource() const override;
+	virtual FPCGGridDescriptor GetGridDescriptor(uint32 InGridSize) const override;
+	virtual uint32 GetGenerationGridSize() const override;
+	virtual FPCGTaskId GetGenerationTaskId() const override;
+	virtual void StoreOutputDataForPin(const FString& InResourceKey, const FPCGDataCollection& InData) const override;
+	virtual const FPCGDataCollection* RetrieveOutputDataForPin(const FString& InResourceKey) const override;
+	virtual void AddToManagedResources(UPCGManagedResource* InResource) override;
+	virtual FPCGTaskId GenerateLocalGetTaskId(EPCGHiGenGrid Grid = EPCGHiGenGrid::Uninitialized) override;
 
 #if WITH_EDITOR
 	virtual const PCGUtils::FExtraCapture& GetExtraCapture() const override;
@@ -117,6 +137,9 @@ public:
 
 	virtual void RegisterDynamicTracking(const UPCGSettings* InSettings, const TArrayView<TPair<FPCGSelectionKey, bool>>& InDynamicKeysAndCulling) override;
 	virtual void RegisterDynamicTracking(const FPCGSelectionKeyToSettingsMap& InKeysToSettings) override;
+	
+	virtual bool IsRefreshInProgress() const override;
+	virtual FPCGDynamicTrackingPriority GetDynamicTrackingPriority() const override;
 #endif // WITH_EDITOR
 
 private:
@@ -182,7 +205,7 @@ public:
 	UE_API UPCGData* GetLandscapeHeightPCGData() const;
 	UE_API UPCGData* GetOriginalActorPCGData() const;
 
-	/** If this is a local component returns self, otherwise returns the original component. */
+	/** If this is a local component returns the original component, otherwise returns self. */
 	UE_API UPCGComponent* GetOriginalComponent() const;
 	UE_API const UPCGComponent* GetConstOriginalComponent() const;
 
@@ -294,6 +317,9 @@ public:
 	/** Set the runtime generation scheduling policy type. */
 	UE_API void SetSchedulingPolicyClass(TSubclassOf<UPCGSchedulingPolicyBase> InSchedulingPolicyClass);
 
+	/** Get the generation radii that are currently active for this component. */
+	UE_API const FPCGRuntimeGenerationRadii& GetGenerationRadii() const;
+
 	/** Get the runtime generation radius for the given grid size. */
 	UE_API double GetGenerationRadiusFromGrid(EPCGHiGenGrid Grid) const;
 
@@ -335,12 +361,16 @@ public:
 
 	/** A Scheduling Policy dictates the order in which instances of this component will be scheduled. */
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, NoClear, Category = RuntimeGeneration, meta = (EditCondition = "GenerationTrigger == EPCGComponentGenerationTrigger::GenerateAtRuntime", EditConditionHides))
-	TSubclassOf<UPCGSchedulingPolicyBase> SchedulingPolicyClass = nullptr;
+	TSubclassOf<UPCGSchedulingPolicyBase> SchedulingPolicyClass;
 
 	/** This is the instanced UPCGSchedulingPolicy object which holds scheduling parameters and calculates priorities. */
 	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Instanced, Category = RuntimeGeneration, meta = (EditCondition = "GenerationTrigger == EPCGComponentGenerationTrigger::GenerateAtRuntime", EditConditionHides))
 	TObjectPtr<UPCGSchedulingPolicyBase> SchedulingPolicy;
 
+	/** This stores working data of a tool; runtime property as the PCG Component will rely on the tool's working data to generate properly. */
+	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = "Tool Data")
+	FPCGInteractiveToolDataContainer ToolDataContainer;
+	
 #if WITH_EDITORONLY_DATA
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Editing Settings", meta = (DisplayName = "Regenerate PCG Volume In Editor", DisplayPriority = 400))
 	bool bRegenerateInEditor = true;
@@ -352,6 +382,10 @@ public:
 	/** Marks the component to be not refreshed automatically when the landscape changes, even if it is used. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Editing Settings", meta = (DisplayPriority = 451))
 	bool bIgnoreLandscapeTracking = false;
+
+	/** Tracking priority used to solve tracking dependencies between PCG Components. By default object path is used to create a default priority (order) but overriding this value gives control to the user. (smaller value is higher priority) */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category= "Editing Settings", meta = (DisplayPriority = 452, ClampMin="-10000.0", ClampMax="10000.0", UIMin="-10000.0", UIMax="10000.0", Delta="1"))
+	double TrackingPriority = 0; 
 
 	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Transient, Category = Debug, meta = (NoResetToDefault))
 	bool bDirtyGenerated = false;
@@ -530,6 +564,10 @@ public:
 	UE_API UPCGSubsystem* GetSubsystem() const;
 
 	UE_API FBox GetGridBounds() const;
+	UE_API FBox GetOriginalGridBounds() const;
+	UE_API FBox GetLocalSpaceBounds() const;
+	UE_API FBox GetOriginalLocalSpaceBounds() const;
+
 	FBox GetLastGeneratedBounds() const { return LastGeneratedBounds; }
 
 	/** Builds the PCG data from a given actor and its PCG component, and places it in a data collection with appropriate tags */
@@ -609,6 +647,9 @@ protected:
 	/** Used to store the CurrentEditingMode when it is forcefully changed by another system, such as runtime generation. */
 	EPCGEditorDirtyMode PreviousEditingMode = EPCGEditorDirtyMode::Normal;
 
+	/** Used to compare pre/post undo to know if we need to call ChangeTransientState. */
+	EPCGEditorDirtyMode LastEditingModePriorToUndo = EPCGEditorDirtyMode::Normal;
+
 public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Input Node Settings (Deprecated)", meta = (DisplayPriority = 800))
 	EPCGComponentInput InputType = EPCGComponentInput::Actor;
@@ -624,12 +665,17 @@ protected:
 private:
 	/** Track if component should disable 'bIsComponentPartitioned'. Used to deprecate partitioned components in non-WP levels before support for partitioning in non-WP levels. */
 	bool bDisableIsComponentPartitionedOnLoad = false;
+
+	/** Track if component was unregistered while in a loading scope. */
+	bool bUnregisteredThroughLoading = false;
 #endif // WITH_EDITORONLY_DATA
 	
 	UPROPERTY()
 	uint32 RuntimeGridDescriptorHash = 0;
 
 private:
+	void ExecutePreGraph(FPCGContext* InContext);
+
 	UE_API UPCGData* CreatePCGData() const;
 	UE_API UPCGData* CreateInputPCGData() const;
 	UE_API UPCGData* CreateActorPCGData() const;
@@ -653,7 +699,7 @@ private:
 	UE_API void PostCleanupGraph(bool bRemoveComponents);
 	UE_API void OnProcessGraphAborted(bool bQuiet = false, bool bCleanupUnusedResources = true);
 	UE_API void CleanupUnusedManagedResources();
-	UE_API void ClearGraphGeneratedOutput();
+	UE_API void ClearGraphGeneratedOutput(bool bClearLoadedPreviewData = false);
 	UE_API bool MoveResourcesToNewActor(AActor* InNewActor, bool bCreateChild);
 
 	/** Called as part of the RerunConstructionScript, just takes resources as-is, assumes current state is empty + the resources have been retargeted if needed */
@@ -727,6 +773,9 @@ private:
 #if WITH_EDITORONLY_DATA
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UPCGManagedResource>> LoadedPreviewResources;
+
+	UPROPERTY(Transient)
+	FPCGDataCollection LoadedPreviewGeneratedGraphOutput;
 
 	UPROPERTY(Transient, VisibleInstanceOnly, Category = Debug)
 	bool bGenerationInProgress = false;
@@ -811,6 +860,21 @@ private:
 	FPCGComponentExecutionState ExecutionState;
 };
 
+USTRUCT()
+struct FDynamicTrackedKeyInstanceData
+{
+	GENERATED_BODY();
+
+	UPROPERTY()
+	FPCGSelectionKey SelectionKey;
+
+	UPROPERTY()
+	TSoftObjectPtr<const UPCGSettings> Settings;
+
+	UPROPERTY()
+	bool bValue = false;
+};
+
 /** Used to store generated resources data during RerunConstructionScripts */
 USTRUCT()
 struct FPCGComponentInstanceData : public FActorComponentInstanceData
@@ -827,6 +891,29 @@ protected:
 
 	UPROPERTY()
 	TObjectPtr<const UPCGComponent> SourceComponent;
+
+#if WITH_EDITORONLY_DATA
+	// We could rely on the SourceComponent to re-apply the non editable members but to simplify future code we capture
+	// the values in the FPCGComponentInstanceData constructor so we do not depend on the state of the SourceComponent anymore.
+	// Editable properties like: CurrentEditingMode need to be captures because in the case of user edits, the SourceComponent will actually be modified and we would lose the original value.
+
+	// UPCGComponent::CurrentEditingMode is a Transient property so we need to capture/apply it ourselves
+	UPROPERTY()
+	EPCGEditorDirtyMode CurrentEditingMode = EPCGEditorDirtyMode::Normal;
+	
+	// UPCGComponent::PreviousEditingMode is not a property so we need to capture/apply it ourselves
+	UPROPERTY()
+	EPCGEditorDirtyMode PreviousEditingMode = EPCGEditorDirtyMode::Normal;
+
+	// UPCGComponent::bForceGenerateOnBPAddedToWorld is not a visible property so we need to capture/apply it ourselves
+	UPROPERTY()
+	bool bForceGenerateOnBPAddedToWorld = false;
+
+	// UPCGComponent::DynamicallyTrackedKeysToSettings is not a property so we need to capture/apply it ourselves.
+	// To avoid having to write custom serialization code the map is converted into an array for serialization.
+	UPROPERTY()
+	TArray<FDynamicTrackedKeyInstanceData> DynamicallyTrackedKeysToSettings;
+#endif
 };
 
 #undef UE_API

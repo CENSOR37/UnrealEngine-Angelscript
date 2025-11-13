@@ -267,6 +267,24 @@ public:
 		});
 
 	}
+
+	virtual bool SupportsVariableSpacing() const override
+	{
+		return true;
+	}
+
+	virtual bool SupportsStrokeType(EMeshSculptStrokeType StrokeType) const override
+	{
+		switch (StrokeType)
+		{
+		case EMeshSculptStrokeType::Airbrush:
+		case EMeshSculptStrokeType::Dots:
+		case EMeshSculptStrokeType::Spacing:
+			return true;
+		default:
+			return false;
+		}
+	}
 };
 
 

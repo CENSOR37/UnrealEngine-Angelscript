@@ -4,7 +4,7 @@
 
 #include "D3D12ThirdParty.h"
 
-constexpr uint32 GD3D12RHINumBackBuffers = 3;
+#define D3D12RHI_DEFAULT_NUM_BACKBUFFER 3
 
 // Windows uses the graphics command list interface for the copy queue.
 typedef ID3D12GraphicsCommandList ID3D12CopyCommandList;
@@ -33,3 +33,6 @@ typedef ID3D12GraphicsCommandList ID3D12CopyCommandList;
 
 // Only enable pipeline statistics if we've got the stats system enabled to display them
 #define D3D12RHI_ENABLE_PIPELINE_STATISTICS (1 && STATS)
+
+#define D3D12RHI_ALLOW_ENHANCED_BARRIERS 1
+#define D3D12RHI_ALLOW_LEGACY_BARRIERS   1

@@ -5,19 +5,22 @@
 #include "Columns/SlateHeaderColumns.h"
 #include "Columns/TedsOutlinerColumns.h"
 #include "Compatibility/SceneOutlinerTedsBridge.h"
+#include "DataStorage/Features.h"
 #include "Elements/Columns/TypedElementCompatibilityColumns.h"
 #include "Elements/Columns/TypedElementHiearchyColumns.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
 #include "Elements/Columns/TypedElementSelectionColumns.h"
 #include "Elements/Columns/TypedElementVisibilityColumns.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "Elements/Interfaces/TypedElementDataStorageCompatibilityInterface.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Widgets/SBoxPanel.h"
 #include "ISceneOutliner.h"
 #include "ActorTreeItem.h"
+#include "TedsOutlinerHelpers.h"
 #include "TedsOutlinerItem.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(OutlinerVisibilityWidget)
 
 #define LOCTEXT_NAMESPACE "OutlinerVisibilityWidget"
 
@@ -361,14 +364,7 @@ FSceneOutlinerTreeItemPtr STedsVisibilityWidget::GetTreeItem(RowHandle InRow) co
 		return nullptr;
 	}
 
-	FSceneOutlinerTedsQueryBinder& Binder = FSceneOutlinerTedsQueryBinder::GetInstance();
-	if (FTreeItemIDDealiaser Dealiaser = Binder.GetTreeItemIDDealiaser(Outliner); Dealiaser.IsBound())
-	{
-		FSceneOutlinerTreeItemID ID = Dealiaser.Execute(InRow);
-		return Outliner->GetTreeItem(ID);
-	}
-
-	return nullptr;
+	return UE::Editor::Outliner::Helpers::GetTreeItemFromRowHandle(DataStorage, Outliner.ToSharedRef(), InRow);
 }
 
 UE::Editor::DataStorage::ICoreProvider* STedsVisibilityWidget::GetDataStorage()

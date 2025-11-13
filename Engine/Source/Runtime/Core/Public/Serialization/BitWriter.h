@@ -66,7 +66,7 @@ public:
 	/**
 	 * Returns a pointer to our internal buffer.
 	 */
-	FORCEINLINE uint8* GetData(void)
+	inline uint8* GetData(void)
 	{
 #if !UE_BUILD_SHIPPING
 		// If this happens, your code has insufficient IsError() checks.
@@ -76,7 +76,7 @@ public:
 		return Buffer.GetData();
 	}
 
-	FORCEINLINE const uint8* GetData(void) const
+	inline const uint8* GetData(void) const
 	{
 #if !UE_BUILD_SHIPPING
 		// If this happens, your code has insufficient IsError() checks.
@@ -86,7 +86,7 @@ public:
 		return Buffer.GetData();
 	}
 
-	FORCEINLINE const TArray<uint8>* GetBuffer(void) const
+	inline const TArray<uint8>* GetBuffer(void) const
 	{
 #if !UE_BUILD_SHIPPING
 		// If this happens, your code has insufficient IsError() checks.
@@ -101,7 +101,7 @@ public:
 	 * Must be not greater than max bits allowed
 	 * Useful when writing bytes to buffer manually via pointer from GetData()
 	 */
-	FORCEINLINE void SetNumBits(int64 NumBits)
+	inline void SetNumBits(int64 NumBits)
 	{
 		check(NumBits <= Max);
 		Num = NumBits;
@@ -110,7 +110,7 @@ public:
 	/**
 	 * Returns the number of bytes written.
 	 */
-	FORCEINLINE int64 GetNumBytes(void) const
+	UE_FORCEINLINE_HINT int64 GetNumBytes(void) const
 	{
 		return (Num+7)>>3;
 	}
@@ -118,7 +118,7 @@ public:
 	/**
 	 * Returns the number of bits written.
 	 */
-	FORCEINLINE int64 GetNumBits(void) const
+	UE_FORCEINLINE_HINT int64 GetNumBits(void) const
 	{
 		return Num;
 	}
@@ -126,7 +126,7 @@ public:
 	/**
 	 * Returns the number of bits the buffer supports.
 	 */
-	FORCEINLINE int64 GetMaxBits(void) const
+	UE_FORCEINLINE_HINT int64 GetMaxBits(void) const
 	{
 		return Max;
 	}
@@ -141,12 +141,12 @@ public:
 	/**
 	 * Sets whether or not this writer intentionally allows overflows (to avoid logspam)
 	 */
-	FORCEINLINE void SetAllowOverflow(bool bInAllow)
+	UE_FORCEINLINE_HINT void SetAllowOverflow(bool bInAllow)
 	{
 		bAllowOverflow = bInAllow;
 	}
 
-	FORCEINLINE bool AllowAppend(int64 LengthBits)
+	inline bool AllowAppend(int64 LengthBits)
 	{
 		//@TODO: FLOATPRECISION: This class pretends it is 64-bit aware, e.g., in the type of LengthBits and the Num/Max members, but it is not as the inner Buffer is a 32 bit TArray, etc...
 
@@ -173,7 +173,7 @@ public:
 		return true;
 	}
 
-	FORCEINLINE void SetAllowResize(bool NewResize)
+	UE_FORCEINLINE_HINT void SetAllowResize(bool NewResize)
 	{
 		bAllowResize = NewResize;
 	}
@@ -183,7 +183,7 @@ public:
 	 */
 	CORE_API void Reset() override;
 
-	FORCEINLINE void WriteAlign()
+	UE_FORCEINLINE_HINT void WriteAlign()
 	{
 		Num = ( Num + 7 ) & ( ~0x07 );
 	}
@@ -219,12 +219,12 @@ public:
 		Init(Writer);
 	}
 
-	FORCEINLINE_DEBUGGABLE int64 GetNumBits() const
+	UE_FORCEINLINE_HINT int64 GetNumBits() const
 	{
 		return Num;
 	}
 
-	FORCEINLINE_DEBUGGABLE void Init( FBitWriter& Writer)
+	inline void Init( FBitWriter& Writer)
 	{
 		Num = Writer.Num;
 		Overflowed = Writer.IsError();
@@ -240,7 +240,7 @@ public:
 	CORE_API void Copy( FBitWriter& Writer, TArray<uint8> &Buffer );
 
 	/** Pops the BitWriter back to the start but doesn't clear what was written. */
-	FORCEINLINE_DEBUGGABLE void PopWithoutClear( FBitWriter& Writer )
+	UE_FORCEINLINE_HINT void PopWithoutClear( FBitWriter& Writer )
 	{
 		Writer.Num = Num;
 	}

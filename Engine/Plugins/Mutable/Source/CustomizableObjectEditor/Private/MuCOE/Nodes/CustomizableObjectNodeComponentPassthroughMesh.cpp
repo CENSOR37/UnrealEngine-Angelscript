@@ -6,15 +6,11 @@
 #include "Modules/ModuleManager.h"
 #include "MuCO/CustomizableObjectCustomVersion.h"
 #include "MuCO/LoadUtils.h"
-#include "MuCOE/CustomizableObjectEditor.h"
-#include "MuCOE/CustomizableObjectEditorStyle.h"
-#include "MuCOE/CustomizableObjectLayout.h"
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
-#include "MuCOE/GraphTraversal.h"
-#include "MuCOE/MutableUtils.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeLayoutBlocks.h"
-#include "MuCOE/RemapPins/CustomizableObjectNodeRemapPinsByNameDefaultPin.h"
 #include "MuCOE/UnrealEditorPortabilityHelpers.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeComponentPassthroughMesh)
 
 class UCustomizableObjectNodeRemapPinsByName;
 class UObject;
@@ -67,7 +63,7 @@ void UCustomizableObjectNodeComponentPassthroughMesh::PostEditChangeProperty(FPr
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 
 	FProperty* PropertyThatChanged = PropertyChangedEvent.Property;
-	if (PropertyThatChanged && PropertyThatChanged->GetName() == TEXT("Mesh"))
+	if (PropertyThatChanged && PropertyThatChanged->GetName() == GET_MEMBER_NAME_CHECKED(UCustomizableObjectNodeComponentPassthroughMesh, SkeletalMesh))
 	{
 		ReconstructNode();
 	}
@@ -89,21 +85,21 @@ void UCustomizableObjectNodeComponentPassthroughMesh::AllocateDefaultPins(UCusto
 {
 	Super::AllocateDefaultPins(RemapPins);
 
-	if (!Mesh.IsValid())
+	if (SkeletalMesh.IsNull())
 	{
 		return;
 	}
 	
 	// Support SkeletalMeshes only, for now.
-	USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(MutablePrivate::LoadObject(Mesh));
-	if (!SkeletalMesh)
+	USkeletalMesh* StrongSkeletalMesh = UE::Mutable::Private::LoadObject<USkeletalMesh>(SkeletalMesh);
+	if (!StrongSkeletalMesh)
 	{
 		return;
 	}
 	
-	if (const FSkeletalMeshModel* ImportedModel = SkeletalMesh->GetImportedModel())
+	if (const FSkeletalMeshModel* ImportedModel = StrongSkeletalMesh->GetImportedModel())
 	{
-		const int32 NumLODs = SkeletalMesh->GetLODNum();
+		const int32 NumLODs = StrongSkeletalMesh->GetLODNum();
 		for (int32 LODIndex = 0; LODIndex < NumLODs; ++LODIndex)
 		{
 			const int32 NumSections = ImportedModel->LODModels[LODIndex].Sections.Num();
@@ -126,7 +122,7 @@ void UCustomizableObjectNodeComponentPassthroughMesh::AllocateDefaultPins(UCusto
 					FString SectionFriendlyName = MaterialInterface ? MaterialInterface->GetName() : FString::Printf(TEXT("Section %i"), SectionIndex);
 					FString MaterialPinName = FString::Printf(TEXT("LOD %i - Section %i - Material"), LODIndex, SectionIndex);
 
-					UEdGraphPin* Pin = CustomCreatePin(EGPD_Input, UEdGraphSchema_CustomizableObject::PC_Material, FName(*MaterialPinName), PinData);
+					UEdGraphPin* Pin = CustomCreatePin(EGPD_Input, UEdGraphSchema_CustomizableObject::PC_MeshSection, FName(*MaterialPinName), PinData);
 					Pin->PinFriendlyName = FText::FromString(FString::Printf(TEXT("LOD %i - Section %i - %s"), LODIndex, SectionIndex, *SectionFriendlyName));
 					Pin->PinToolTip = MaterialPinName;
 				}
@@ -145,24 +141,7 @@ bool UCustomizableObjectNodeComponentPassthroughMesh::IsExperimental() const
 
 FText UCustomizableObjectNodeComponentPassthroughMesh::GetNodeTitle(ENodeTitleType::Type TitleType) const
 {
-	FText NodeTitle;
-	FFormatNamedArguments Args;
-	Args.Add(TEXT("ComponentName"), FText::FromName(ComponentName));
-
-	if (TitleType == ENodeTitleType::ListView || (GetComponentNamePin() && GetComponentNamePin()->LinkedTo.Num()))
-	{
-		NodeTitle = LOCTEXT("ComponentPassthroughMesh", "Passthrough Mesh Component");
-	}
-	else if (TitleType == ENodeTitleType::EditableTitle)
-	{
-		NodeTitle = LOCTEXT("ComponentPassthrough_Edit", "{ComponentName}");
-	}
-	else
-	{
-		NodeTitle = LOCTEXT("ComponentPassthroughMesh_Title", "{ComponentName}\n Passthrough Mesh Component");
-	}
-
-	return FText::Format(NodeTitle, Args);
+	return LOCTEXT("ComponentPassthroughMesh", "Passthrough Skeletal Mesh Component");
 }
 
 
@@ -182,8 +161,8 @@ void UCustomizableObjectNodeComponentPassthroughMesh::GetPinSection(const UEdGra
 
 UMaterialInterface* UCustomizableObjectNodeComponentPassthroughMesh::GetMaterialFor(const UEdGraphPin* Pin) const
 {
-	USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(MutablePrivate::LoadObject(Mesh));
-	if (SkeletalMesh)
+	USkeletalMesh* StrongSkeletalMesh = UE::Mutable::Private::LoadObject<USkeletalMesh>(SkeletalMesh);
+	if (StrongSkeletalMesh)
 	{
 		if (FSkeletalMaterial* SkeletalMaterial = GetSkeletalMaterialFor(*Pin))
 		{
@@ -224,8 +203,8 @@ UMaterialInterface* UCustomizableObjectNodeComponentPassthroughMesh::GetMaterial
 
 FSkeletalMaterial* UCustomizableObjectNodeComponentPassthroughMesh::GetSkeletalMaterialFor(const int32 LODIndex, const int32 SectionIndex, const FSkeletalMeshModel* ImportedModel) const
 {
-	USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(MutablePrivate::LoadObject(Mesh));
-	if (!SkeletalMesh)
+	USkeletalMesh* StrongSkeletalMesh = Cast<USkeletalMesh>(UE::Mutable::Private::LoadObject(SkeletalMesh));
+	if (!StrongSkeletalMesh)
 	{
 		return nullptr;
 	}
@@ -234,7 +213,7 @@ FSkeletalMaterial* UCustomizableObjectNodeComponentPassthroughMesh::GetSkeletalM
 	int32 SkeletalMeshMaterialIndex = INDEX_NONE;
 	
 	// Check if we have lod info map to get the correct material index
-	if (const FSkeletalMeshLODInfo* LodInfo = SkeletalMesh->GetLODInfo(LODIndex))
+	if (const FSkeletalMeshLODInfo* LodInfo = StrongSkeletalMesh->GetLODInfo(LODIndex))
 	{
 		if (LodInfo->LODMaterialMap.IsValidIndex(SectionIndex))
 		{
@@ -251,7 +230,7 @@ FSkeletalMaterial* UCustomizableObjectNodeComponentPassthroughMesh::GetSkeletalM
 	}
 	else
 	{
-		FSkeletalMeshModel* AuxImportedModel = SkeletalMesh->GetImportedModel();
+		FSkeletalMeshModel* AuxImportedModel = StrongSkeletalMesh->GetImportedModel();
 
 		if (AuxImportedModel)
 		{
@@ -263,9 +242,9 @@ FSkeletalMaterial* UCustomizableObjectNodeComponentPassthroughMesh::GetSkeletalM
 	}
 	}
 	
-	if (SkeletalMesh->GetMaterials().IsValidIndex(SkeletalMeshMaterialIndex))
+	if (StrongSkeletalMesh->GetMaterials().IsValidIndex(SkeletalMeshMaterialIndex))
 	{
-		return &SkeletalMesh->GetMaterials()[SkeletalMeshMaterialIndex];
+		return &StrongSkeletalMesh->GetMaterials()[SkeletalMeshMaterialIndex];
 	}
 	
 	return nullptr;

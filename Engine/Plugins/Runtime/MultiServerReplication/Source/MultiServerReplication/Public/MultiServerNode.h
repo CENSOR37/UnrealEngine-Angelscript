@@ -27,8 +27,14 @@ struct FMultiServerNodeCreateParams
 	/** String identifier of this node. Must be unique among all nodes that will connect to each other. */
 	FString LocalPeerId;
 
+	/** The local IP address of this node, only used so it can find itself in the PeerAddresses list. */
+	FString ListenIp;
+
 	/** The port on which this node will listen for new connections. */ 
 	uint16 ListenPort = 0;
+
+	/** The number of servers we're expecting in the cluster */
+	uint32 NumServers = 0;
 
 	/** List of addresses of other nodes to attempt to connect to. */
 	TArray<FString> PeerAddresses;
@@ -66,7 +72,10 @@ public:
 
 	static void ParseCommandLineIntoCreateParams(FMultiServerNodeCreateParams& InOutParams);
 
-	virtual void BeginDestroy();
+	virtual void BeginDestroy() override;
+
+	/** @return true if all of the servers we are expecting have connected and registered with this node */
+	bool AreAllServersConnected() const;
 
 	bool RegisterServer(const FMultiServerNodeCreateParams& Params);
 
@@ -87,9 +96,9 @@ public:
 
 	TSubclassOf<AMultiServerBeaconClient> GetUserBeaconClass() const { return UserBeaconClass; }
 
-	void ForEachBeaconClient(TFunctionRef<void(AMultiServerBeaconClient*)> Operation);
+	void ForEachBeaconClient(TFunctionRef<void(AMultiServerBeaconClient*)> Operation) const;
 
-	void ForEachNetDriver(TFunctionRef<void(UNetDriver*)> Operation);
+	void ForEachNetDriver(TFunctionRef<void(UNetDriver*)> Operation) const;
 
 	int32 GetConnectionCount() const;
 
@@ -116,6 +125,9 @@ private:
 	float RetryConnectMaxDelay;
 
 	TSubclassOf<AMultiServerBeaconClient> UserBeaconClass;
+
+	// How many servers are we expecting? Used for AreAllServersConnected.
+	uint32 NumExpectedServers = 1;
 
 	// Multi-server nodes handle ticking of their NetDrivers directly instead of letting the world tick them.
 	// This allows us to control the timing of the Tick(Flush|Dispatch) and PostTick(Flush|Dispatch) functions

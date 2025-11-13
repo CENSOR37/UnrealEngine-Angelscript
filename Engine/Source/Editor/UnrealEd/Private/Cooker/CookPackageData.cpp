@@ -59,8 +59,8 @@ static FAutoConsoleVariableRef CVarPollAsyncPeriod(
 // FPackageData
 FPackagePlatformData::FPackagePlatformData()
 	: Reachability((uint8)EReachability::None), ReachabilityVisitedByCluster((uint8)EReachability::None)
-	, bSaveTimedOut(0), bCookable(1), bExplorable(1), bExplorableOverride(0) , bIncrementallyUnmodified(0)
-	, bIncrementallySkipped(0), bRegisteredForCachedObjectsInOuter(0), bCommitted(0)
+	, bSaveTimedOut(0), bCookable(1), bExplorable(1), bExplorableOverride(0) , IncrementallyUnmodified(0)
+	, bIncrementallySkipped(0), WhereCooked((uint8)EWhereCooked::ThisSession), bRegisteredForCachedObjectsInOuter(0), bCommitted(0)
 	, CookResults((uint8)ECookResult::NotAttempted)
 {
 }
@@ -402,6 +402,7 @@ void FPackageData::SetPlatformCooked(
 	ECookResult CookResult, 
 	const bool bInWasCookedThisSession)
 {
+	check(TargetPlatform != nullptr);
 	bWasCookedThisSession |= bInWasCookedThisSession && (CookResult == ECookResult::Succeeded);
 
 	bool bNewCookAttemptedValue = (CookResult != ECookResult::NotAttempted);
@@ -448,6 +449,7 @@ void FPackageData::SetPlatformCooked(
 
 void FPackageData::SetPlatformCommitted(const ITargetPlatform* TargetPlatform)
 {
+	check(TargetPlatform != nullptr);
 	FPackagePlatformData& Value = PlatformDatas.FindOrAdd(TargetPlatform);
 	Value.SetCommitted(true);
 }
@@ -527,6 +529,7 @@ FPackageData::GetPlatformDatasConstKeysMutableValues()
 
 FPackagePlatformData& FPackageData::FindOrAddPlatformData(const ITargetPlatform* TargetPlatform)
 {
+	check(TargetPlatform != nullptr);
 	return PlatformDatas.FindOrAdd(TargetPlatform);
 }
 
@@ -1504,7 +1507,9 @@ void FPackageData::RemapTargetPlatforms(const TMap<ITargetPlatform*, ITargetPlat
 	NewPlatformDatas.Reserve(PlatformDatas.Num());
 	for (TPair<const ITargetPlatform*, FPackagePlatformData>& ExistingPair : PlatformDatas)
 	{
-		ITargetPlatform* NewKey = Remap[ExistingPair.Key];
+		ITargetPlatform*const* NewKeyPtr = Remap.Find(ExistingPair.Key);
+		ITargetPlatform* NewKey = NewKeyPtr ? *NewKeyPtr : const_cast<ITargetPlatform*>(ExistingPair.Key);
+		check(NewKey);
 		NewPlatformDatas.FindOrAdd(NewKey) = MoveTemp(ExistingPair.Value);
 
 		if (DiscoveredDependencies)
@@ -1523,7 +1528,7 @@ void FPackageData::RemapTargetPlatforms(const TMap<ITargetPlatform*, ITargetPlat
 	// remaining unchanged. If we change that order due to the remap, we need to demote back to request.
 	if (IsInProgress() && GetState() != EPackageState::Request)
 	{
-		bool bDemote = true;
+		bool bDemote = false;
 		MapType::TConstIterator OldIter = PlatformDatas.CreateConstIterator();
 		MapType::TConstIterator NewIter = NewPlatformDatas.CreateConstIterator();
 		for (; OldIter; ++OldIter, ++NewIter)
@@ -2676,6 +2681,8 @@ void FPackageDatas::AddExistingPackageDatasForPlatform(TConstArrayView<FConstruc
 			PackageData = NewPackageData;
 		}
 		PackageData->SetPlatformCooked(TargetPlatform, ECookResult::Succeeded, /*bWasCookedThisSession=*/false);
+		FPackagePlatformData& PlatformData = PackageData->FindOrAddPlatformData(TargetPlatform);
+		PlatformData.SetWhereCooked(EWhereCooked::BaseGame);
 	}
 	OutPackageDataFromBaseGameNum += ExistingPackages.Num();
 }
@@ -2802,22 +2809,33 @@ void FPackageDatas::ClearCookedPlatforms()
 	});
 }
 
-void FPackageDatas::ClearCookResultsForPackages(const TSet<FName>& InPackages)
+void FPackageDatas::ClearCookResultsForPackages(const TSet<FName>& InPackages, const ITargetPlatform* TargetPlatform,
+	int32& InOutNumBaseGamePackages)
 {
 	int32 AffectedPackagesCount = 0;
-	LockAndEnumeratePackageDatas([InPackages, &AffectedPackagesCount](FPackageData* PackageData)
+	LockAndEnumeratePackageDatas([InPackages, &AffectedPackagesCount, TargetPlatform](FPackageData* PackageData)
 		{
 			const FName& PackageName = PackageData->GetPackageName();
 			if (InPackages.Contains(PackageName))
 			{
-				PackageData->ClearCookResults();
-				AffectedPackagesCount++;
+				bool bCookAttempted;
+				{
+					FPackagePlatformData& PlatformData = PackageData->FindOrAddPlatformData(TargetPlatform);
+					PlatformData.SetWhereCooked(EWhereCooked::ThisSession);
+					bCookAttempted = PlatformData.IsCookAttempted();
+				}
+				if (bCookAttempted)
+				{
+					PackageData->ClearCookResults(TargetPlatform);
+					AffectedPackagesCount++;
+				}
 			}
 		});
 
 	UE_LOG(LogCook, Display,
 		TEXT("Cleared the cook results of %d packages because ClearCookResultsForPackages requested them to be recooked."),
 		AffectedPackagesCount);
+	InOutNumBaseGamePackages -= AffectedPackagesCount;
 }
 
 void FPackageDatas::OnRemoveSessionPlatform(const ITargetPlatform* TargetPlatform)
@@ -2842,8 +2860,10 @@ void FPackageDatas::AddPendingCookedPlatformData(FPendingCookedPlatformData&& Da
 	++PendingCookedPlatformDataNum;
 }
 
-void FPackageDatas::PollPendingCookedPlatformDatas(bool bForce, double& LastCookableObjectTickTime)
+void FPackageDatas::PollPendingCookedPlatformDatas(bool bForce, double& LastCookableObjectTickTime,
+	int32& OutNumRetired)
 {
+	OutNumRetired = 0;
 	if (PendingCookedPlatformDataNum == 0)
 	{
 		return;
@@ -2924,6 +2944,7 @@ void FPackageDatas::PollPendingCookedPlatformDatas(bool bForce, double& LastCook
 				// We are destructing all elements of List after the for loop is done; we leave
 				// the completed Data on List to be destructed.
 				--PendingCookedPlatformDataNum;
+				++OutNumRetired;
 			}
 			else
 			{
@@ -2953,6 +2974,7 @@ void FPackageDatas::PollPendingCookedPlatformDatas(bool bForce, double& LastCook
 				{
 					ForceList.RemoveAtSwap(Index, EAllowShrinking::No);
 					--PendingCookedPlatformDataNum;
+					++OutNumRetired;
 				}
 				else
 				{

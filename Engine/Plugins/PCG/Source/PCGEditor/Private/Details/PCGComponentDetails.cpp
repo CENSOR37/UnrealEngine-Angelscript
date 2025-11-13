@@ -3,6 +3,7 @@
 #include "Details/PCGComponentDetails.h"
 #include "PCGComponent.h"
 #include "PCGEditorStyle.h"
+#include "PCGGraph.h"
 #include "PCGSubsystem.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Widgets/Text/STextBlock.h"
@@ -12,6 +13,7 @@
 #include "DetailWidgetRow.h"
 #include "Modules/ModuleManager.h"
 #include "LevelEditor.h"
+#include "Algo/NoneOf.h"
 
 #define LOCTEXT_NAMESPACE "PCGComponentDetails"
 
@@ -55,7 +57,7 @@ void FPCGComponentDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
 		// Add all properties in the category in order
 		PCGCategory.GetDefaultProperties(AllProperties, bSimpleProperties, bAdvancedProperties);
 
-		for (auto& Property : AllProperties)
+		for (TSharedRef<IPropertyHandle>& Property : AllProperties)
 		{
 			PCGCategory.AddProperty(Property);
 		}
@@ -72,6 +74,19 @@ void FPCGComponentDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
 				return;
 			}
 		}
+	}
+
+	// Only promote the special view if customized objects are not a component themselves
+	if (Algo::NoneOf(ObjectsBeingCustomized, [](const TWeakObjectPtr<UObject>& Object) { return !Object.IsValid() || Object.Get()->IsA<UPCGComponent>(); }))
+	{
+		TArray<UObject*> Objects;
+		Objects.Reserve(SelectedComponents.Num());
+		Algo::Transform(SelectedComponents, Objects, [](const TWeakObjectPtr<UPCGComponent>& Component) -> UObject*
+		{
+			return Component.IsValid() ? CastChecked<UObject>(Component.Get()->GetGraphInstance(), ECastCheckedType::NullAllowed) : nullptr;
+		});
+		PCGCategory.AddExternalObjectProperty(Objects, TEXT("Graph"));
+		PCGCategory.AddExternalObjectProperty(Objects, TEXT("ParametersOverrides"));
 	}
 
 	FDetailWidgetRow& NewRow = PCGCategory.AddCustomRow(FText::GetEmpty());
@@ -180,6 +195,7 @@ void FPCGComponentDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
 				SNew(SButton)
 				.VAlign(VAlign_Center)
 				.OnClicked(this, &FPCGComponentDetails::OnClearPCGLinkClicked)
+				.Visibility(this, &FPCGComponentDetails::ClearPCGLinkButtonVisible)
 				[
 					SNew(STextBlock)
 					.Font(IDetailLayoutBuilder::GetDetailFont())
@@ -267,28 +283,44 @@ EVisibility FPCGComponentDetails::RefreshButtonVisible() const
 	return EVisibility::Collapsed;
 }
 
+EVisibility FPCGComponentDetails::ClearPCGLinkButtonVisible() const
+{
+	for (const TWeakObjectPtr<UPCGComponent>& Component : SelectedComponents)
+	{
+		if (Component.IsValid() && !Component->IsManagedByRuntimeGenSystem())
+		{
+			return EVisibility::Visible;
+		}
+	}
+
+	return EVisibility::Collapsed;
+}
+
+
 FReply FPCGComponentDetails::OnGenerateClicked()
 {
 	const FModifierKeysState ModifierKeys = FSlateApplication::Get().GetModifierKeys();
 	const bool bIsControlDown = ModifierKeys.IsControlDown();
 
-	if (bIsControlDown)
-	{
-		for (TWeakObjectPtr<UPCGComponent>& Component : SelectedComponents)
-		{
-			if (Component.IsValid())
-			{
-				Component->GetSubsystem()->FlushCache();
-				break;
-			}
-		}
-	}
+	bool bFlushedCache = false;
 
-	for (TWeakObjectPtr<UPCGComponent>& Component : SelectedComponents)
+	for (TWeakObjectPtr<UPCGComponent>& SelectedComponentPtr : SelectedComponents)
 	{
-		if (Component.IsValid())
+		UPCGComponent* PCGComponent = SelectedComponentPtr.Get();
+
+		if (IsValid(PCGComponent) && !PCGComponent->IsGenerating() && !PCGComponent->IsManagedByRuntimeGenSystem())
 		{
-			Component.Get()->Generate(/*bForce=*/bIsControlDown);
+			// Flush cache if needed
+			if (bIsControlDown && !bFlushedCache)
+			{
+				if (UPCGSubsystem* PCGSubsystem = PCGComponent->GetSubsystem())
+				{
+					PCGSubsystem->FlushCache();
+					bFlushedCache = true;
+				}
+			}
+
+			PCGComponent->Generate(/*bForce=*/bIsControlDown);
 		}
 	}
 
@@ -299,7 +331,7 @@ FReply FPCGComponentDetails::OnCancelClicked()
 {
 	for (TWeakObjectPtr<UPCGComponent>& Component : SelectedComponents)
 	{
-		if (Component.IsValid())
+		if (Component.IsValid() && Component->IsGenerating() && !Component->IsManagedByRuntimeGenSystem())
 		{
 			Component.Get()->CancelGeneration();
 		}
@@ -312,7 +344,7 @@ FReply FPCGComponentDetails::OnRefreshClicked()
 {
 	for (TWeakObjectPtr<UPCGComponent>& Component : SelectedComponents)
 	{
-		if (Component.IsValid())
+		if (Component.IsValid() && Component->IsManagedByRuntimeGenSystem())
 		{
 			// Trigger the deepest refresh - re-initialize the PAs.
 			Component.Get()->Refresh(EPCGChangeType::Structural | EPCGChangeType::GenerationGrid, /*bCancelExistingRefresh=*/true);
@@ -326,7 +358,7 @@ FReply FPCGComponentDetails::OnClearPCGLinkClicked()
 {
 	for (TWeakObjectPtr<UPCGComponent>& Component : SelectedComponents)
 	{
-		if (Component.IsValid())
+		if (Component.IsValid() && !Component->IsManagedByRuntimeGenSystem())
 		{
 			Component.Get()->ClearPCGLink();
 		}
@@ -354,7 +386,7 @@ FReply FPCGComponentDetails::OnCleanupClicked()
 {
 	for (TWeakObjectPtr<UPCGComponent>& Component : SelectedComponents)
 	{
-		if (Component.IsValid())
+		if (Component.IsValid() && !Component->IsManagedByRuntimeGenSystem())
 		{
 			FModifierKeysState ModifierKeys = FSlateApplication::Get().GetModifierKeys();
 			if (ModifierKeys.IsControlDown())

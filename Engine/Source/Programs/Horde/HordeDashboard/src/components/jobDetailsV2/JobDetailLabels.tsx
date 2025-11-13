@@ -1,13 +1,14 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
 import { ConstrainMode, DefaultButton, DetailsList, DetailsListLayoutMode, DirectionalHint, IColumn, SelectionMode, Stack, Text, TooltipHost } from "@fluentui/react";
 import { observer } from "mobx-react-lite";
 import { useNavigate, useLocation } from "react-router-dom";
-import { GetStepResponse, JobData, JobStepOutcome, LabelOutcome, LabelState, StepData } from "../../backend/Api";
-import { JobLabel } from "../../backend/JobDetails";
+import { GetStepResponse, JobLabel, JobStepOutcome, LabelOutcome, LabelState, StepData } from "../../backend/Api";
 import { getLabelColor } from "../../styles/colors";
-import { useQuery } from "../JobDetailCommon";
+import { useQuery } from "horde/base/utilities/hooks";
 import { JobDataView, JobDetailsV2 } from "./JobDetailsViewCommon";
 import { getHordeStyling } from "../../styles/Styles";
-import dashboard, { StatusColor } from "../../backend/Dashboard";
+import dashboard from "../../backend/Dashboard";
 import { Link } from "react-router-dom";
 import { StepStatusIcon } from "../StatusIcon";
 

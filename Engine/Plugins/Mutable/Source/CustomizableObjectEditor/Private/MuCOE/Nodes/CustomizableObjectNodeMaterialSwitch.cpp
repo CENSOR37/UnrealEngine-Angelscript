@@ -5,12 +5,14 @@
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 #include "MuCO/CustomizableObjectCustomVersion.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeMaterialSwitch)
+
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
 
 
 FName UCustomizableObjectNodeMaterialSwitch::GetCategory() const
 {
-	return UEdGraphSchema_CustomizableObject::PC_Material;
+	return UEdGraphSchema_CustomizableObject::PC_MeshSection;
 }
 
 void UCustomizableObjectNodeMaterialSwitch::BackwardsCompatibleFixup(int32 CustomizableObjectCustomVersion)
@@ -33,7 +35,7 @@ void UCustomizableObjectNodeMaterialSwitch::BackwardsCompatibleFixup(int32 Custo
 			UEdGraphPin* NewPin = FindPin(TEXT("Material"), EEdGraphPinDirection::EGPD_Output);
 			if (!NewPin)
 			{
-				NewPin = CustomCreatePin(EGPD_Output, Schema->PC_Material, FName("Material"));
+				NewPin = CustomCreatePin(EGPD_Output, Schema->PC_MeshSection, FName("Material"));
 			}
 
 			FGuid PinId = NewPin->PinId;
@@ -57,7 +59,7 @@ void UCustomizableObjectNodeMaterialSwitch::BackwardsCompatibleFixup(int32 Custo
 				UEdGraphPin* NewPin = FindPin(NewName, EEdGraphPinDirection::EGPD_Input);
 				if (!NewPin)
 				{
-					NewPin = CustomCreatePin(EEdGraphPinDirection::EGPD_Input, Schema->PC_Material, FName(*NewName));
+					NewPin = CustomCreatePin(EEdGraphPinDirection::EGPD_Input, Schema->PC_MeshSection, FName(*NewName));
 				}
 
 				FGuid PinId = NewPin->PinId;

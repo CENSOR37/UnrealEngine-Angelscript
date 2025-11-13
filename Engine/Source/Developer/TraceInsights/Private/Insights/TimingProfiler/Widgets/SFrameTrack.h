@@ -138,11 +138,12 @@ public:
 	virtual FCursorReply OnCursorQuery(const FGeometry& MyGeometry, const FPointerEvent& CursorEvent) const override;
 
 	bool HasFrameStatSeries(ETraceFrameType FrameType, uint32 TimerId) const;
-	TSharedPtr<FTimerFrameStatsTrackSeries> AddTimerFrameStatSeries(ETraceFrameType FrameType, uint32 TimerId, FLinearColor Color, FText Name);
+	FTimerFrameStatsTrackSeries& AddTimerFrameStatSeries(ETraceFrameType FrameType, uint32 TimerId, FLinearColor Color, FText Name);
 	bool RemoveTimerFrameStatSeries(ETraceFrameType FrameType, uint32 TimerId);
 
 	bool HasAnySeriesForTimer(uint32 TimerId) const;
 	uint32 GetNumSeriesForTimer(uint32 TimerId) const;
+	TArray<TSharedPtr<FFrameTrackSeries>>& GetSeries() { return AllSeries; };
 
 protected:
 	TSharedRef<FFrameTrackSeries> FindOrAddSeries(ETraceFrameType FrameType);
@@ -200,6 +201,10 @@ protected:
 	void UpdateHorizontalScrollBar();
 
 	void ZoomHorizontally(const float Delta, const float X);
+
+	TSharedPtr<STimingView> GetTimingView() const;
+	void RegisterTimingViewCallbacks();
+	void UnregisterTimingViewCallbacks();
 
 protected:
 	/** The track's viewport. Encapsulates info about position and scale. */
@@ -278,7 +283,7 @@ protected:
 	/** Cursor type. */
 	ECursorType CursorType = ECursorType::Default;
 
-	STimingView* RegisteredTimingView = nullptr; // for pointer comparison only; do not dereferentiate!
+	TWeakPtr<STimingView> TimingViewWeak;
 	FDelegateHandle OnTrackVisibilityChangedHandle;
 	FDelegateHandle OnTrackAddedHandle;
 	FDelegateHandle OnTrackRemovedHandle;

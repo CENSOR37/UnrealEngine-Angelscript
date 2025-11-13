@@ -8,6 +8,8 @@
 #include "DataDrivenShaderPlatformInfo.h"
 #include "ComponentReregisterContext.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SceneUtils)
+
 DEFINE_LOG_CATEGORY(LogSceneUtils);
 
 static int32 GCustomDepthMode = 1;
@@ -133,6 +135,10 @@ ENGINE_API EAntiAliasingMethod GetDefaultAntiAliasingMethod(const FStaticFeature
 			AntiAliasingMethod = AAM_TemporalAA;
 		}
 	}
+	else if (AntiAliasingMethod == EAntiAliasingMethod::AAM_SMAA)
+	{
+		// NOP
+	}
 	else
 	{
 		unimplemented();
@@ -162,6 +168,10 @@ ENGINE_API const TCHAR* GetShortAntiAliasingName(EAntiAliasingMethod AntiAliasin
 	else if (AntiAliasingMethod == AAM_TSR)
 	{
 		return TEXT("TSR");
+	}
+	else if (AntiAliasingMethod == AAM_SMAA)
+	{
+		return TEXT("SMAA");
 	}
 	else
 	{
@@ -216,8 +226,6 @@ ENGINE_API uint32 GetDefaultMSAACount(const FStaticFeatureLevel InFeatureLevel, 
 
 			if (!bRendererSupportMSAA)
 			{
-				NumSamples = 1;
-
 				static bool bWarned = false;
 
 				if (!bWarned)
@@ -225,6 +233,8 @@ ENGINE_API uint32 GetDefaultMSAACount(const FStaticFeatureLevel InFeatureLevel, 
 					bWarned = true;
 					UE_LOG(LogSceneUtils, Log, TEXT("Requested %d samples for MSAA, but the platform doesn't support MSAA, failed reason : %s"), NumSamples, *FailedReason);
 				}
+
+				NumSamples = 1;
 			}
 		}
 	}

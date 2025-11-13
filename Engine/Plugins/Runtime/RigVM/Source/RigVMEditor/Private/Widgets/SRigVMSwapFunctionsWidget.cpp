@@ -3,7 +3,7 @@
 #include "Widgets/SRigVMSwapFunctionsWidget.h"
 #include "Widgets/SRigVMBulkEditDialog.h"
 
-#include "RigVMBlueprint.h"
+#include "RigVMBlueprintLegacy.h"
 #include "Dialogs/Dialogs.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Styling/AppStyle.h"
@@ -447,7 +447,7 @@ bool FRigVMSwapFunctionTask::Execute(const TSharedRef<FRigVMTreePhase>& InPhase)
 URigVMFunctionReferenceNode* FRigVMSwapFunctionTask::GetReferenceNode(const TSharedRef<FRigVMTreePhase>& InPhase) const
 {
 	// we expect this to be loaded by now
-	UObject* NodeObject = StaticFindObject(UObject::StaticClass(), NULL, *ObjectPath, false);
+	UObject* NodeObject = StaticFindObject(UObject::StaticClass(), NULL, *ObjectPath, EFindObjectFlags::None);
 	if(NodeObject == nullptr)
 	{
 		InPhase->GetContext()->LogError(FString::Printf(TEXT("Cannot find reference node '%s'."), *ObjectPath));
@@ -463,14 +463,14 @@ URigVMFunctionReferenceNode* FRigVMSwapFunctionTask::GetReferenceNode(const TSha
 	return ReferenceNode;
 }
 
-URigVMBlueprint* FRigVMSwapFunctionTask::GetBlueprint(const TSharedRef<FRigVMTreePhase>& InPhase) const
+FRigVMAssetInterfacePtr FRigVMSwapFunctionTask::GetRigVMAsset(const TSharedRef<FRigVMTreePhase>& InPhase) const
 {
 	URigVMFunctionReferenceNode* ReferenceNode = GetReferenceNode(InPhase);
 	if(ReferenceNode == nullptr)
 	{
 		return nullptr;
 	}
-	return ReferenceNode->GetTypedOuter<URigVMBlueprint>();
+	return IRigVMAssetInterface::GetInterfaceOuter(ReferenceNode);
 }
 
 void SRigVMSwapFunctionsWidget::Construct(const FArguments& InArgs)
@@ -828,7 +828,7 @@ FReply SRigVMSwapFunctionsWidget::OnNodeDoubleClicked(TSharedRef<FRigVMTreeNode>
 			// force load
 			if(UObject* TopLevelObject = AssetData.GetSoftObjectPath().GetWithoutSubPath().TryLoad())
 			{
-				if(TopLevelObject->GetClass()->IsChildOf(URigVMBlueprint::StaticClass()))
+				if(TopLevelObject->GetClass()->ImplementsInterface(URigVMAssetInterface::StaticClass()))
 				{
 					if(const UObject* ObjectReference = StaticLoadObject(UObject::StaticClass(), nullptr, *Node->GetPath(), nullptr))
 					{

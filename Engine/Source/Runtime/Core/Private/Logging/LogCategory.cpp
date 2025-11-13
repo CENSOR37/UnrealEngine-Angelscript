@@ -26,6 +26,11 @@ FLogCategoryBase::FLogCategoryBase(const FLogCategoryName& InCategoryName, ELogV
 	checkSlow(!(Verbosity & ELogVerbosity::BreakOnLog)); // this bit is factored out of this variable, always
 }
 
+FLogCategoryBase::FLogCategoryBase(const TCHAR* InCategoryName, ELogVerbosity::Type InDefaultVerbosity, ELogVerbosity::Type InCompileTimeVerbosity)
+	: FLogCategoryBase(FLogCategoryName{InCategoryName}, InDefaultVerbosity, InCompileTimeVerbosity)
+{
+}
+
 FLogCategoryBase::~FLogCategoryBase()
 {
 	checkSlow(!(Verbosity & ELogVerbosity::BreakOnLog)); // this bit is factored out of this variable, always
@@ -43,9 +48,7 @@ void FLogCategoryBase::SetVerbosity(ELogVerbosity::Type InNewVerbosity)
 	const ELogVerbosity::Type OldVerbosity = Verbosity;
 	const ELogVerbosity::Type NewVerbosity = (ELogVerbosity::Type)(InNewVerbosity & ELogVerbosity::VerbosityMask);
 	// regularize the verbosity to be at most whatever we were compiled with
-	//@todo-lh - Turn back to the following ensure condition once it's safe to do so:
-	// if (ensureMsgf(NewVerbosity <= CompileTimeVerbosity, TEXT("Log category '%s' tried to set verbosity (%s) higher than its compile-time verbosity level (%s)"), *GetCategoryName().ToString(), ToString(NewVerbosity), ToString(CompileTimeVerbosity)))
-	if (NewVerbosity <= CompileTimeVerbosity)
+	if (ensureMsgf(NewVerbosity <= CompileTimeVerbosity, TEXT("Log category '%s' tried to set verbosity (%s) higher than its compile-time verbosity level (%s)"), *GetCategoryName().ToString(), ToString(NewVerbosity), ToString(CompileTimeVerbosity)))
 	{
 		Verbosity = NewVerbosity;
 	}

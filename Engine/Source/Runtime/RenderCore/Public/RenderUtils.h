@@ -303,6 +303,7 @@ RENDERCORE_API bool AllowPerPixelShadingModels(const FStaticShaderPlatform Platf
 
 RENDERCORE_API uint32 GetPlatformShadingModelsMask(const FStaticShaderPlatform Platform);
 
+/** Returns whether AO is enabled. Only valid for a mobile forward shading. */
 RENDERCORE_API bool IsMobileAmbientOcclusionEnabled(const FStaticShaderPlatform Platform);
 
 RENDERCORE_API bool AreMobileScreenSpaceReflectionsEnabled(const FStaticShaderPlatform Platform);
@@ -326,6 +327,8 @@ RENDERCORE_API bool MobileUsesGBufferCustomData(const FStaticShaderPlatform Plat
 RENDERCORE_API bool MobileBasePassAlwaysUsesCSM(const FStaticShaderPlatform Platform);
 
 RENDERCORE_API bool MobileUsesFullDepthPrepass(const FStaticShaderPlatform Platform);
+
+RENDERCORE_API bool MobileSupportsSM5MaterialNodes(const FStaticShaderPlatform Platform);
 
 RENDERCORE_API bool ShouldForceFullDepthPass(const FStaticShaderPlatform Platform);
 
@@ -364,6 +367,12 @@ RENDERCORE_API bool IsWaterSeparateMainDirLightEnabled(const FStaticShaderPlatfo
 /** Returns if Mobile Distance Field AO Enabled. */
 RENDERCORE_API bool IsMobileDistanceFieldAOEnabled(const FStaticShaderPlatform Platform);
 
+/** Returns if Stencil For LOD Dither is Enabled for this ShaderPlatform. */
+RENDERCORE_API bool IsStencilForLODDitherEnabled(const FStaticShaderPlatform Platform);
+
+/** Returns shading path node material override. Returns -1 if no override. */
+RENDERCORE_API int32 GetMaterialShadingPathNodeOverride(const FStaticShaderPlatform Platform);
+
 RENDERCORE_API bool UseGPUScene(const FStaticShaderPlatform Platform, const FStaticFeatureLevel FeatureLevel);
 
 RENDERCORE_API bool UseGPUScene(const FStaticShaderPlatform Platform);
@@ -373,6 +382,14 @@ RENDERCORE_API bool ForceSimpleSkyDiffuse(const FStaticShaderPlatform Platform);
 RENDERCORE_API bool VelocityEncodeDepth(const FStaticShaderPlatform Platform);
 
 RENDERCORE_API bool VelocityEncodeHasPixelAnimation(const FStaticShaderPlatform Platform);
+
+RENDERCORE_API bool VelocitySupportsTemporalResponsiveness(const FStaticShaderPlatform Platform);
+
+RENDERCORE_API bool VelocitySupportsPixelShaderMotionVectorWorldOffset(const FStaticShaderPlatform Platform);
+
+RENDERCORE_API bool PlatformSupportsOpenXRMotionVectors(const FStaticShaderPlatform Platform);
+
+RENDERCORE_API bool VelocityIncludeStationaryPrimitives(const FStaticShaderPlatform Platform);
 
 /** Unit cube vertex buffer (VertexDeclarationFVector4) */
 RENDERCORE_API FBufferRHIRef& GetUnitCubeVertexBuffer();
@@ -401,6 +418,8 @@ RENDERCORE_API bool NaniteAtomicsSupported();
 RENDERCORE_API bool NaniteWorkGraphMaterialsSupported();
 RENDERCORE_API bool NaniteSplineMeshesSupported();
 RENDERCORE_API bool NaniteSkinnedMeshesSupported();
+RENDERCORE_API bool NaniteAssembliesSupported();
+RENDERCORE_API bool NaniteVoxelsSupported();
 
 RENDERCORE_API bool UseNaniteFastTileClear();
 RENDERCORE_API bool UseNaniteTessellation();
@@ -522,6 +541,12 @@ RENDERCORE_API bool IsGPUSkinCacheAvailable(EShaderPlatform Platform);
  */
 RENDERCORE_API bool IsGPUSkinPassThroughSupported(EShaderPlatform Platform);
 
+/**
+ * Returns true if we need to create SRVs for all index/vertex buffers.
+ * This has a memory overhead for the RHI objects so we only return true if the platform or project settings require this.
+ */
+RENDERCORE_API bool AreBufferSRVsAlwaysCreatedByDefault(EShaderPlatform ShaderPlatform);
+
 /*
  * Detect (at runtime) if the runtime supports rendering one-pass point light shadows (i.e., cube maps)
  */
@@ -532,6 +557,12 @@ RENDERCORE_API bool DoesRuntimeSupportOnePassPointLightShadows(EShaderPlatform P
  */
 RENDERCORE_API bool AllowTranslucencyPerObjectShadows(const FStaticShaderPlatform Platform);
 
+/**
+* Read-only switch to check if compiling explicit 128BitRT BasePass Pixel Shaders is allowed
+* They are infrequently necessary, and can save 50k shaders / 15 MiB / platform on large projects
+* Check bRequiresExplicit128bitRT in a platform's DataDrivenPlatformInfo.ini to see if that platform requires explicit 128Bit shaders
+*/
+RENDERCORE_API bool Allow128BitBasePassPSCompilation(const FStaticShaderPlatform Platform);
 
 /**Note, this should only be used when a platform requires special shader compilation for 32 bit pixel format render targets.
 Does not replace pixel format associations across the board**/
@@ -594,6 +625,8 @@ namespace Substrate
 	RENDERCORE_API bool IsSubstrateBlendableGBufferEnabled(EShaderPlatform InPlatform);
 	RENDERCORE_API bool IsStochasticLightingEnabled(EShaderPlatform InPlatform);
 	RENDERCORE_API bool IsRoughDiffuseEnabled();
+	RENDERCORE_API bool IsRoughDiffuseEnabled(EShaderPlatform InPlatform);
+	UE_DEPRECATED(5.7, "Plase use IsGlintEnabled(EShaderPlatform InPlatform)")
 	RENDERCORE_API bool IsGlintEnabled();
 	RENDERCORE_API bool IsGlintEnabled(EShaderPlatform InPlatform);
 	RENDERCORE_API uint32 GlintLUTIndex();
@@ -601,17 +634,19 @@ namespace Substrate
 	RENDERCORE_API float GlintLevelMin();
 	RENDERCORE_API bool IsSpecularProfileEnabled();
 	RENDERCORE_API bool IsSpecularProfileEnabled(EShaderPlatform InPlatform);
-	RENDERCORE_API bool IsBackCompatibilityEnabled();
 	RENDERCORE_API bool IsDBufferPassEnabled(EShaderPlatform InPlatform);
 	RENDERCORE_API bool IsOpaqueRoughRefractionEnabled(EShaderPlatform InPlatform);
+	UE_DEPRECATED(5.7, "Plase use IsAdvancedVisualizationEnabled(EShaderPlatform InPlatform)")
 	RENDERCORE_API bool IsAdvancedVisualizationEnabled();
+	RENDERCORE_API bool IsAdvancedVisualizationEnabled(EShaderPlatform InPlatform);
 	RENDERCORE_API bool IsMaterialLayeringSupportEnabled();
 
 	RENDERCORE_API bool IsHiddenMaterialAssetConversionEnabled();
 
+	RENDERCORE_API bool AreLightingPassesTiled();
+
 	RENDERCORE_API uint32 GetRayTracingMaterialPayloadSizeInBytes(bool bFullySimplifiedMaterial);
 
-	RENDERCORE_API uint32 GetBytePerPixel();
 	RENDERCORE_API uint32 GetBytePerPixel(EShaderPlatform InPlatform);
 	RENDERCORE_API uint32 GetClosurePerPixel(EShaderPlatform InPlatform);
 
@@ -661,34 +696,34 @@ inline FVector CalculateGridZParams(float NearPlane, float FarPlane, float Depth
 
 // LuminanceMax is the amount of light that will cause the sensor to saturate at EV100.
 //  See also https://en.wikipedia.org/wiki/Film_speed and https://en.wikipedia.org/wiki/Exposure_value for more info.
-FORCEINLINE float EV100ToLuminance(float LuminanceMax, float EV100)
+inline float EV100ToLuminance(float LuminanceMax, float EV100)
 {
 	return LuminanceMax * FMath::Pow(2.0f, EV100);
 }
 
-FORCEINLINE float EV100ToLuminance(float EV100)
+inline float EV100ToLuminance(float EV100)
 {
 	// LuminanceMax set to 1 for lighting to be unitless (1.0cd/m^2 becomes 1.0 at EV100)
 	return EV100ToLuminance(1.0f, EV100);
 }
 
-FORCEINLINE float EV100ToLog2(float LuminanceMax, float EV100)
+inline float EV100ToLog2(float LuminanceMax, float EV100)
 {
 	return EV100 + FMath::Log2(LuminanceMax);
 }
 
-FORCEINLINE float LuminanceToEV100(float LuminanceMax, float Luminance)
+inline float LuminanceToEV100(float LuminanceMax, float Luminance)
 {
 	return FMath::Log2(Luminance / LuminanceMax);
 }
 
-FORCEINLINE float LuminanceToEV100(float Luminance)
+inline float LuminanceToEV100(float Luminance)
 {
 	// LuminanceMax set to 1 for lighting to be unitless (1.0cd/m^2 becomes 1.0 at EV100)
 	return FMath::Log2(Luminance);
 }
 
-FORCEINLINE float Log2ToEV100(float LuminanceMax, float Log2)
+inline float Log2ToEV100(float LuminanceMax, float Log2)
 {
 	return Log2 - FMath::Log2(LuminanceMax);
 }

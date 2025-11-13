@@ -240,6 +240,7 @@ void FConcertTakeRecorderManager::RegisterExtensions()
 
 	Module.GetToolbarExtensionGenerators().AddRaw(this, &FConcertTakeRecorderManager::CreateExtensionWidget);
 	Module.GetRecordButtonExtensionGenerators().AddRaw(this, &FConcertTakeRecorderManager::CreateRecordButtonOverlay);
+	Module.GetRecordErrorCheckGenerator().AddRaw(this, &FConcertTakeRecorderManager::ReportRecordingError);
 	Module.GetCanReviewLastRecordedLevelSequenceDelegate().BindRaw(this, &FConcertTakeRecorderManager::CanReviewLastRecordedSequence);
 
 	if (GIsEditor)
@@ -332,11 +333,17 @@ bool FConcertTakeRecorderManager::ShouldIconBeVisible() const
 
 	if (WeakSession.IsValid() && TakePreset && !bIsRecording && TakeSync->bSyncTakeRecordingTransactions && IsTakeSyncEnabled())
 	{
+		bool bShouldSupressBecauseOfRemoteOpen = false;
+		if (TSharedPtr<IConcertSyncClient> ConcertSyncClient = IConcertSyncClientModule::Get().GetClient(TEXT("MultiUser")))
+		{
+			const SIZE_T Recorders = CanRecord() + RemoteRecorders();
+			bShouldSupressBecauseOfRemoteOpen = Recorders > 1 && ConcertSyncClient->GetSequencerManager()->IsSequencerRemoteOpenEnabled();
+		}
 		ULevelSequence* LevelSequence = TakePreset->GetLevelSequence();
 		if (LevelSequence)
 		{
 			UTakeRecorderSources* Sources = LevelSequence->FindMetaData<UTakeRecorderSources>();
-			return Sources && Sources->GetSources().Num() > 0;
+			return !bShouldSupressBecauseOfRemoteOpen && Sources && Sources->GetSources().Num() > 0;
 		}
 	}
 
@@ -473,6 +480,7 @@ void FConcertTakeRecorderManager::OnTakeRecorderInitialized(UTakeRecorder* TakeR
 				TakeInitializedEvent.TakeName = TakeRecorder->GetName();
 				TakeInitializedEvent.TakePresetPath = TakeMetaData->GetPresetOrigin()->GetPathName();
 				TakeInitializedEvent.Settings = GetDefault<UTakeRecorderUserSettings>()->Settings;
+				TakeInitializedEvent.Project = GetDefault<UTakeRecorderProjectSettings>()->Settings;
 				TakeInitializedEvent.TakeMetaDataPath = TakeMetaData->GetPathName();
 
 				FConcertLocalIdentifierTable InLocalIdentifierTable;
@@ -554,11 +562,11 @@ void FConcertTakeRecorderManager::OnFrameAdjustment(UTakeRecorder* TakeRecorder,
 
 void FConcertTakeRecorderManager::OnTakeInitializedEvent(const FConcertSessionContext&, const FConcertTakeInitializedEvent& InEvent)
 {
+	TakeRecorderState.LastStoppedTake = "";
+	TakeRecorderState.LastStartedTake = InEvent.TakeName;
+
 	if (IsTakeSyncEnabled() && CanRecord())
 	{
-		TakeRecorderState.LastStoppedTake = "";
-		TakeRecorderState.LastStartedTake = InEvent.TakeName;
-
 		ITakeRecorderModule& TakeRecorderModule = FModuleManager::LoadModuleChecked<ITakeRecorderModule>("TakeRecorder");
 		UTakePreset* TakePreset = Preset;
 		if (bConcertUseTakePresetPathForRecord > 0)
@@ -587,7 +595,7 @@ void FConcertTakeRecorderManager::OnTakeInitializedEvent(const FConcertSessionCo
 
 			FTakeRecorderParameters DefaultParams;
 			DefaultParams.User = InEvent.Settings;
-			DefaultParams.Project = GetDefault<UTakeRecorderProjectSettings>()->Settings;
+			DefaultParams.Project = InEvent.Project;
 
 			UTakeRecorder* NewRecorder = NewObject<UTakeRecorder>(GetTransientPackage(), NAME_None, RF_Transient);
 
@@ -809,6 +817,22 @@ void FConcertTakeRecorderManager::OnSessionConnectionChanged(IConcertClientSessi
 	}
 }
 
+void FConcertTakeRecorderManager::ReportRecordingError(FText &OutputError)
+{
+	const SIZE_T Recorders = CanRecord() + RemoteRecorders();
+	if(WeakSession.IsValid() && IsTakeSyncEnabled() && Recorders > 1)
+	{
+		if (TSharedPtr<IConcertSyncClient> ConcertSyncClient = IConcertSyncClientModule::Get().GetClient(TEXT("MultiUser")))
+		{
+			const bool bIsRemoteOpenEnabled = ConcertSyncClient->GetSequencerManager()->IsSequencerRemoteOpenEnabled();
+			if (bIsRemoteOpenEnabled)
+			{
+				OutputError = LOCTEXT("ErrorWidget_RemoteOpenEnabled", "Sequencer remote open is enabled. It is recommended you disable this when recording on multiple clients.");
+			}
+		}
+	}
+}
+
 bool FConcertTakeRecorderManager::CanAnyRecord() const
 {
 	UConcertSessionRecordSettings const* RecordSettings = GetDefault<UConcertSessionRecordSettings>();
@@ -903,6 +927,29 @@ void FConcertTakeRecorderManager::RecordSettingChange(const FConcertClientRecord
 			FNotificationInfo Info(ErrorText);
 			Info.ExpireDuration = 5.0f;
 			FSlateNotificationManager::Get().AddNotification(Info)->SetCompletionState(SNotificationItem::CS_None);
+
+			// Add a notification to disable remote open feature.
+			if (TSharedPtr<IConcertSyncClient> ConcertSyncClient = IConcertSyncClientModule::Get().GetClient(TEXT("MultiUser")))
+			{
+				const bool bRemoteOpen = ConcertSyncClient->GetSequencerManager() && ConcertSyncClient->GetSequencerManager()->IsSequencerRemoteOpenEnabled();
+				if (bRemoteOpen)
+				{
+					FText ShouldDisableErrorText = LOCTEXT("ShouldDisableSequencerRemoteOpen",
+											  "When multiple machines are recording, it is recommended that you disable sequencer remote open.");
+					FNotificationInfo SequencerOpenInfo(ShouldDisableErrorText);
+					SequencerOpenInfo.ExpireDuration = 10.0f;
+					SequencerOpenInfo.HyperlinkText = LOCTEXT("DisableRemoteOpen", "Disable sequencer remote open.");
+					SequencerOpenInfo.Hyperlink = FSimpleDelegate::CreateLambda([this, ConcertSyncClient]() {
+						if (ConcertSyncClient && ConcertSyncClient->GetSequencerManager())
+						{
+							ConcertSyncClient->GetSequencerManager()->SetSequencerRemoteOpen(false);
+						}
+					});
+
+					FSlateNotificationManager::Get().AddNotification(SequencerOpenInfo);
+				} 
+			}
+
 			bHaveWarned = true;
 		}
 

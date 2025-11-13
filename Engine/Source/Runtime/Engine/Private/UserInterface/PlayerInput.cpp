@@ -57,6 +57,11 @@ namespace UE
 		static FAutoConsoleVariableRef CVarClearAxisValueIfConsumed(TEXT("Input.ClearAxisValueIfConsumed"),
 			bClearAxisValueIfConsumed,
 			TEXT("If true, we will clear the value of any FInputAxisKeyBinding whose FKey has been previously consumed.\nNote: This option will be removed in a future update."));
+			
+		static bool bMaintainLegacyDelegateExecutionOrder = false;
+		static FAutoConsoleVariableRef CVarMaintainLegacyDelegateExecutionOrder(TEXT("Input.bMaintainLegacyDelegateExecutionOrder"),
+			bMaintainLegacyDelegateExecutionOrder,
+			TEXT("If true, legacy input delegates will not fire after processing each UInputComponent, but instead wait until every UInputComponent has been processed."));
 
 		const TCHAR* LexToString(const EInputEvent Event)
 		{
@@ -879,6 +884,8 @@ void UPlayerInput::ForceRebuildingKeyMaps(const bool bRestoreDefaults)
 			AxisMappings = InputSettings->GetAxisMappings();
 			ActionMappings = InputSettings->GetActionMappings();
 
+			// Speech mappings are deprecated in 5.7
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			//append on speech action mappings
 			const TArray<FInputActionSpeechMapping>& SpeechMappings = InputSettings->GetSpeechMappings();
 			for (const FInputActionSpeechMapping& SpeechMapping : SpeechMappings)
@@ -887,6 +894,7 @@ void UPlayerInput::ForceRebuildingKeyMaps(const bool bRestoreDefaults)
 				ConvertedSpeechToActionMap.ActionName = SpeechMapping.GetActionName();
 				ConvertedSpeechToActionMap.Key = SpeechMapping.GetKeyName();
 			}
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 	}
 
@@ -1344,10 +1352,9 @@ void UPlayerInput::EvaluateKeyMapState(const float DeltaTime, const bool bGamePa
 	EventCount = 0;
 }
 
-void UPlayerInput::EvaluateInputDelegates(const TArray<UInputComponent*>& InputComponentStack, const float DeltaTime, const bool bGamePaused, const TArray<TPair<FKey, FKeyState*>>& KeysWithEvents)
+namespace UE::Input
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(UPlayerInput::EvaluateInputDelegates);
-	
+
 	// We collect axis contributions by delegate, so we can sum up
 	// contributions from multiple bindings.
 	struct FAxisDelegateDetails
@@ -1361,6 +1368,7 @@ void UPlayerInput::EvaluateInputDelegates(const TArray<UInputComponent*>& InputC
 		{
 		}
 	};
+	
 	struct FVectorAxisDelegateDetails
 	{
 		FInputVectorAxisUnifiedDelegate Delegate;
@@ -1372,7 +1380,7 @@ void UPlayerInput::EvaluateInputDelegates(const TArray<UInputComponent*>& InputC
 		{
 		}
 	};
-	
+
 	struct FDelegateDispatchDetailsSorter
 	{
 		bool operator()( const FDelegateDispatchDetails& A, const FDelegateDispatchDetails& B ) const
@@ -1381,18 +1389,69 @@ void UPlayerInput::EvaluateInputDelegates(const TArray<UInputComponent*>& InputC
 		}
 	};
 
-	
 	static TArray<FAxisDelegateDetails> AxisDelegates;
 	static TArray<FVectorAxisDelegateDetails> VectorAxisDelegates;
 	static TArray<FDelegateDispatchDetails> NonAxisDelegates;
-	static TArray<FKey> KeysToConsume;
-	static TArray<FDelegateDispatchDetails> FoundChords;	
-	static TArray<TSharedPtr<FInputActionBinding>> PotentialActions;
+	
+	/**
+	* Sorts the AxisDelegates, VectorAxisDelegates, and NonAxisDelegates arrays on the order that they occured
+	* and executes them
+	*/
+	void SortAndExecuteDelegates()
+	{
+		// Execute the delegates for this component 
+    	NonAxisDelegates.Sort(FDelegateDispatchDetailsSorter());
+    	for (const FDelegateDispatchDetails& Details : NonAxisDelegates)
+    	{
+    		if (Details.ActionDelegate.IsBound())
+    		{
+    			Details.ActionDelegate.Execute(Details.Chord.Key);
+    		}
+    		else if (Details.TouchDelegate.IsBound())
+    		{
+    			Details.TouchDelegate.Execute(Details.FingerIndex, Details.TouchLocation);
+    		}
+    		else if (Details.GestureDelegate.IsBound())
+    		{
+    			Details.GestureDelegate.Execute(Details.GestureValue);
+    		}
+    	}
+    	// Now dispatch delegates for summed axes
+    	for (const FAxisDelegateDetails& Details : AxisDelegates)
+    	{
+    		if (Details.Delegate.IsBound())
+    		{
+    			Details.Delegate.Execute(Details.Value);
+    		}
+    	}
+    	for (const FVectorAxisDelegateDetails& Details : VectorAxisDelegates)
+    	{
+    		if (Details.Delegate.IsBound())
+    		{
+    			Details.Delegate.Execute(Details.Value);
+    		}
+    	}
+    	
+    	AxisDelegates.Reset();
+    	VectorAxisDelegates.Reset();
+    	NonAxisDelegates.Reset();
+	}
+	
+	
+};
 
+void UPlayerInput::EvaluateInputDelegates(const TArray<UInputComponent*>& InputComponentStack, const float DeltaTime, const bool bGamePaused, const TArray<TPair<FKey, FKeyState*>>& KeysWithEvents)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPlayerInput::EvaluateInputDelegates);
+
+	using namespace UE::Input;
+
+	PrepareInputDelegatesForEvaluation(InputComponentStack, DeltaTime, bGamePaused, KeysWithEvents);
+	
 	// must be called non-recursively and on the game thread
-	check(IsInGameThread() && !AxisDelegates.Num() && !VectorAxisDelegates.Num() && !NonAxisDelegates.Num() && !KeysToConsume.Num() && !FoundChords.Num() && !EventIndices.Num() && !PotentialActions.Num());
+	check(IsInGameThread() && !AxisDelegates.Num() && !VectorAxisDelegates.Num() && !NonAxisDelegates.Num() && !EventIndices.Num());
 
-	int32 StackIndex = InputComponentStack.Num()-1;
+	int32 StackIndex = InputComponentStack.Num() - 1;
 
 	// Walk the stack, top to bottom
 	for ( ; StackIndex >= 0; --StackIndex)
@@ -1400,266 +1459,272 @@ void UPlayerInput::EvaluateInputDelegates(const TArray<UInputComponent*>& InputC
 		UInputComponent* const IC = InputComponentStack[StackIndex];
 		if (IsValid(IC))
 		{
-			check(!KeysToConsume.Num() && !FoundChords.Num() && !EventIndices.Num() && !PotentialActions.Num());
-
-			IC->ConditionalBuildKeyMap(this);
-
-			for (const TPair<FKey,FKeyState*>& KeyWithEvent : KeysWithEvents)
-			{
-				if (!KeyWithEvent.Value->bConsumed)
-				{
-					FGetActionsBoundToKey::Get(IC, this, KeyWithEvent.Key, PotentialActions);
-				}
-			}
-
-			for (const TSharedPtr<FInputActionBinding>& ActionBinding : PotentialActions)
-			{
-				GetChordsForAction(*ActionBinding.Get(), bGamePaused, FoundChords, KeysToConsume);
-			}
-
-			PotentialActions.Reset();
-
-			for (const FInputKeyBinding& KeyBinding : IC->KeyBindings)
-			{
-				GetChordForKey(KeyBinding, bGamePaused, FoundChords, KeysToConsume);
-			}
-
-			FoundChords.Sort(FDelegateDispatchDetailsSorter());
-
-			for (int32 ChordIndex=0; ChordIndex < FoundChords.Num(); ++ChordIndex)
-			{
-				const FDelegateDispatchDetails& FoundChord = FoundChords[ChordIndex];
-				bool bFireDelegate = true;
-				// If this is a paired action (implements both pressed and released) then we ensure that only one chord is
-				// handling the pairing
-				if (FoundChord.SourceAction && FoundChord.SourceAction->IsPaired())
-				{
-					FActionKeyDetails& KeyDetails = ActionKeyMap.FindChecked(FoundChord.SourceAction->GetActionName());
-					if (!KeyDetails.CapturingChord.Key.IsValid() || KeyDetails.CapturingChord == FoundChord.Chord || !IsPressed(KeyDetails.CapturingChord.Key))
-					{
-						if (FoundChord.SourceAction->KeyEvent == IE_Pressed)
-						{
-							KeyDetails.CapturingChord = FoundChord.Chord;
-						}
-						else
-						{
-							KeyDetails.CapturingChord.Key = EKeys::Invalid;
-						}
-					}
-					else
-					{
-						bFireDelegate = false;
-					}
-				}
-
-				if (bFireDelegate && FoundChords[ChordIndex].ActionDelegate.IsBound())
-				{
-					FoundChords[ChordIndex].FoundIndex = NonAxisDelegates.Num();
-					NonAxisDelegates.Add(FoundChords[ChordIndex]);
-				}
-			}
-
-			for (int32 TouchBindingIndex=0; TouchBindingIndex<IC->TouchBindings.Num(); ++TouchBindingIndex)
-			{
-				FInputTouchBinding& TB = IC->TouchBindings[TouchBindingIndex];
-
-				for (int32 TouchIndex = 0; TouchIndex < EKeys::NUM_TOUCH_KEYS; TouchIndex++)
-				{
-					const FKey& TouchKey = EKeys::TouchKeys[TouchIndex];
-					FKeyState* KeyState = KeyStateMap.Find(TouchKey);
-					if (KeyEventOccurred(TouchKey, TB.KeyEvent, EventIndices, KeyState) && !IsKeyConsumed(TouchKey, KeyState))
-					{
-						if (TB.bExecuteWhenPaused || !bGamePaused)
-						{
-							check(EventIndices.Num() > 0);
-							FVector* TouchedLocation = TouchEventLocations.Find(EventIndices[0]);
-							FDelegateDispatchDetails TouchInfo(EventIndices[0], NonAxisDelegates.Num(), TB.TouchDelegate, TouchedLocation != nullptr ? *TouchedLocation : FVector(-1.0f, -1.0f, 0.0f), (ETouchIndex::Type)TouchIndex);
-							NonAxisDelegates.Add(TouchInfo);
-							for (int32 EventsIndex = 1; EventsIndex < EventIndices.Num(); ++EventsIndex)
-							{
-								TouchInfo.EventIndex = EventIndices[EventsIndex];
-								TouchedLocation = TouchEventLocations.Find(TouchInfo.EventIndex);
-								TouchInfo.TouchLocation = TouchedLocation != nullptr ? *TouchedLocation : FVector(-1.0f, -1.0f, 0.0f);
-								NonAxisDelegates.Add(TouchInfo);
-							}
-						}
-						if (TB.bConsumeInput)
-						{
-							KeysToConsume.AddUnique(TouchKey);
-						}
-					}
-				}
-
-				EventIndices.Reset();
-			}
-
-			// look for any gestures that happened
-			for (FInputGestureBinding& GB : IC->GestureBindings)
-			{
-				FKeyState* KeyState = KeyStateMap.Find(GB.GestureKey);
-				// treat gestures as fire-and-forget, so by convention we assume if they happen, it was a "pressed" event
-				if (KeyEventOccurred(GB.GestureKey, IE_Pressed, EventIndices, KeyState) && !IsKeyConsumed(GB.GestureKey, KeyState))
-				{
-					if (KeyState)
-					{
-						check(EventIndices.Num() > 0);
-						FDelegateDispatchDetails GestureInfo(EventIndices[0], NonAxisDelegates.Num(), GB.GestureDelegate, KeyState->Value.X);
-						NonAxisDelegates.Emplace(MoveTemp(GestureInfo));
-
-						if (GB.bConsumeInput)
-						{
-							KeysToConsume.AddUnique(GB.GestureKey);
-						}
-					}
-				}
-
-				EventIndices.Reset();
-			}
-
-			// A flag that is set in DetermineAxisValue. If false, then all keys related to the axis binding have been consumed.
-			bool bHadAnyKeys = false;
-			
-			// Run though game axis bindings and accumulate axis values
-			for (FInputAxisBinding& AB : IC->AxisBindings)
-			{
-				AB.AxisValue = DetermineAxisValue(AB, bGamePaused, KeysToConsume, bHadAnyKeys); 
-				
-				if ((bHadAnyKeys || !UE::Input::AxisEventsCanBeConsumed) && AB.AxisDelegate.IsBound())
-				{
-					AxisDelegates.Emplace(FAxisDelegateDetails(AB.AxisDelegate, AB.AxisValue));
-				}
-			}
-			for (FInputAxisKeyBinding& AxisKeyBinding : IC->AxisKeyBindings)
-			{
-				if (!IsKeyConsumed(AxisKeyBinding.AxisKey))
-				{
-					if (!bGamePaused || AxisKeyBinding.bExecuteWhenPaused)
-					{
-						AxisKeyBinding.AxisValue = GetKeyValue(AxisKeyBinding.AxisKey);
-					}
-					else
-					{
-						AxisKeyBinding.AxisValue = 0.f;
-					}
-
-					if (AxisKeyBinding.bConsumeInput)
-					{
-						KeysToConsume.AddUnique(AxisKeyBinding.AxisKey);
-					}
-				}
-				else if(UE::Input::bClearAxisValueIfConsumed)
-				{
-					AxisKeyBinding.AxisValue = 0.f;
-				}
-
-				if (AxisKeyBinding.AxisDelegate.IsBound())
-				{
-					AxisDelegates.Emplace(FAxisDelegateDetails(AxisKeyBinding.AxisDelegate, AxisKeyBinding.AxisValue));
-				}
-			}
-			for (FInputVectorAxisBinding& VectorAxisBinding : IC->VectorAxisBindings)
-			{
-				if (!IsKeyConsumed(VectorAxisBinding.AxisKey))
-				{
-					if (!bGamePaused || VectorAxisBinding.bExecuteWhenPaused)
-					{
-						VectorAxisBinding.AxisValue = GetProcessedVectorKeyValue(VectorAxisBinding.AxisKey);
-					}
-					else
-					{
-						VectorAxisBinding.AxisValue = FVector::ZeroVector;
-					}
-
-					if (VectorAxisBinding.bConsumeInput)
-					{
-						KeysToConsume.AddUnique(VectorAxisBinding.AxisKey);
-					}
-				}
-
-				if (VectorAxisBinding.AxisDelegate.IsBound())
-				{
-					VectorAxisDelegates.Emplace(FVectorAxisDelegateDetails(VectorAxisBinding.AxisDelegate, VectorAxisBinding.AxisValue));
-				}
-			}
-
-			if (IC->bBlockInput)
+			const bool bDoesComponentBlockFurtherInput = EvaluateInputComponentDelegates(IC, KeysWithEvents, DeltaTime, bGamePaused);
+			if (bDoesComponentBlockFurtherInput)
 			{
 				// stop traversing the stack, all input has been consumed by this InputComponent
-				--StackIndex;
-				KeysToConsume.Reset();
-				FoundChords.Reset();
+                --StackIndex;
 				break;
 			}
+		}
+	}
+	
+	// If the stack index is >=0, then an input component has "blocked" the input.
+	// Set any remaining component delegate values to zero. Otherwise, these delegate values
+	// have already been set and processed.
+	for ( ; StackIndex >= 0; --StackIndex)
+	{
+		if (UInputComponent* IC = InputComponentStack[StackIndex])
+		{
+			EvaluateBlockedInputComponent(IC);
+		}
+	}
+	
+	SortAndExecuteDelegates();
+}
 
-			// we do this after finishing the whole component, so we don't consume a key while there might be more bindings to it
-			for (int32 KeyIndex=0; KeyIndex<KeysToConsume.Num(); ++KeyIndex)
-			{
-				if (FKeyState* KeyState = KeyStateMap.Find(KeysToConsume[KeyIndex]))
-				{
-					KeyState->bConsumed = true;	
-				}
-			}
-			KeysToConsume.Reset();
-			FoundChords.Reset();
+bool UPlayerInput::EvaluateInputComponentDelegates(UInputComponent* const IC, const TArray<TPair<FKey, FKeyState*>>& KeysWithEvents, const float DeltaTime, const bool bGamePaused)
+{
+	if (!IsValid(IC))
+	{
+		return false;
+	}
+
+	using namespace UE::Input;
+
+	static TArray<FKey> KeysToConsume;
+	static TArray<FDelegateDispatchDetails> FoundChords;
+	static TArray<TSharedPtr<FInputActionBinding>> PotentialActions;
+	
+	check(!KeysToConsume.Num() && !FoundChords.Num() && !EventIndices.Num() && !PotentialActions.Num());
+
+	IC->ConditionalBuildKeyMap(this);
+
+	for (const TPair<FKey,FKeyState*>& KeyWithEvent : KeysWithEvents)
+	{
+		if (!KeyWithEvent.Value->bConsumed)
+		{
+			FGetActionsBoundToKey::Get(IC, this, KeyWithEvent.Key, PotentialActions);
 		}
 	}
 
-	for ( ; StackIndex >= 0; --StackIndex)
+	for (const TSharedPtr<FInputActionBinding>& ActionBinding : PotentialActions)
 	{
-		UInputComponent* IC = InputComponentStack[StackIndex];
-		if (IC)
+		GetChordsForAction(*ActionBinding.Get(), bGamePaused, FoundChords, KeysToConsume);
+	}
+
+	PotentialActions.Reset();
+
+	for (const FInputKeyBinding& KeyBinding : IC->KeyBindings)
+	{
+		GetChordForKey(KeyBinding, bGamePaused, FoundChords, KeysToConsume);
+	}
+
+	FoundChords.Sort(FDelegateDispatchDetailsSorter());
+
+	for (int32 ChordIndex=0; ChordIndex < FoundChords.Num(); ++ChordIndex)
+	{
+		const FDelegateDispatchDetails& FoundChord = FoundChords[ChordIndex];
+		bool bFireDelegate = true;
+		// If this is a paired action (implements both pressed and released) then we ensure that only one chord is
+		// handling the pairing
+		if (FoundChord.SourceAction && FoundChord.SourceAction->IsPaired())
 		{
-			for (FInputAxisBinding& AxisBinding : IC->AxisBindings)
+			FActionKeyDetails& KeyDetails = ActionKeyMap.FindChecked(FoundChord.SourceAction->GetActionName());
+			if (!KeyDetails.CapturingChord.Key.IsValid() || KeyDetails.CapturingChord == FoundChord.Chord || !IsPressed(KeyDetails.CapturingChord.Key))
 			{
-				AxisBinding.AxisValue = 0.f;
+				if (FoundChord.SourceAction->KeyEvent == IE_Pressed)
+				{
+					KeyDetails.CapturingChord = FoundChord.Chord;
+				}
+				else
+				{
+					KeyDetails.CapturingChord.Key = EKeys::Invalid;
+				}
 			}
-			for (FInputAxisKeyBinding& AxisKeyBinding : IC->AxisKeyBindings)
+			else
+			{
+				bFireDelegate = false;
+			}
+		}
+
+		if (bFireDelegate && FoundChords[ChordIndex].ActionDelegate.IsBound())
+		{
+			FoundChords[ChordIndex].FoundIndex = NonAxisDelegates.Num();
+			NonAxisDelegates.Add(FoundChords[ChordIndex]);
+		}
+	}
+
+	for (int32 TouchBindingIndex=0; TouchBindingIndex<IC->TouchBindings.Num(); ++TouchBindingIndex)
+	{
+		FInputTouchBinding& TB = IC->TouchBindings[TouchBindingIndex];
+
+		for (int32 TouchIndex = 0; TouchIndex < EKeys::NUM_TOUCH_KEYS; TouchIndex++)
+		{
+			const FKey& TouchKey = EKeys::TouchKeys[TouchIndex];
+			FKeyState* KeyState = KeyStateMap.Find(TouchKey);
+			if (KeyEventOccurred(TouchKey, TB.KeyEvent, EventIndices, KeyState) && !IsKeyConsumed(TouchKey, KeyState))
+			{
+				if (TB.bExecuteWhenPaused || !bGamePaused)
+				{
+					check(EventIndices.Num() > 0);
+					FVector* TouchedLocation = TouchEventLocations.Find(EventIndices[0]);
+					FDelegateDispatchDetails TouchInfo(EventIndices[0], NonAxisDelegates.Num(), TB.TouchDelegate, TouchedLocation != nullptr ? *TouchedLocation : FVector(-1.0f, -1.0f, 0.0f), (ETouchIndex::Type)TouchIndex);
+					NonAxisDelegates.Add(TouchInfo);
+					for (int32 EventsIndex = 1; EventsIndex < EventIndices.Num(); ++EventsIndex)
+					{
+						TouchInfo.EventIndex = EventIndices[EventsIndex];
+						TouchedLocation = TouchEventLocations.Find(TouchInfo.EventIndex);
+						TouchInfo.TouchLocation = TouchedLocation != nullptr ? *TouchedLocation : FVector(-1.0f, -1.0f, 0.0f);
+						NonAxisDelegates.Add(TouchInfo);
+					}
+				}
+				if (TB.bConsumeInput)
+				{
+					KeysToConsume.AddUnique(TouchKey);
+				}
+			}
+		}
+
+		EventIndices.Reset();
+	}
+
+	// look for any gestures that happened
+	for (FInputGestureBinding& GB : IC->GestureBindings)
+	{
+		FKeyState* KeyState = KeyStateMap.Find(GB.GestureKey);
+		// treat gestures as fire-and-forget, so by convention we assume if they happen, it was a "pressed" event
+		if (KeyEventOccurred(GB.GestureKey, IE_Pressed, EventIndices, KeyState) && !IsKeyConsumed(GB.GestureKey, KeyState))
+		{
+			if (KeyState)
+			{
+				check(EventIndices.Num() > 0);
+				FDelegateDispatchDetails GestureInfo(EventIndices[0], NonAxisDelegates.Num(), GB.GestureDelegate, KeyState->Value.X);
+				NonAxisDelegates.Emplace(MoveTemp(GestureInfo));
+
+				if (GB.bConsumeInput)
+				{
+					KeysToConsume.AddUnique(GB.GestureKey);
+				}
+			}
+		}
+
+		EventIndices.Reset();
+	}
+
+	// A flag that is set in DetermineAxisValue. If false, then all keys related to the axis binding have been consumed.
+	bool bHadAnyKeys = false;
+	
+	// Run though game axis bindings and accumulate axis values
+	for (FInputAxisBinding& AB : IC->AxisBindings)
+	{
+		AB.AxisValue = DetermineAxisValue(AB, bGamePaused, KeysToConsume, bHadAnyKeys); 
+		
+		if ((bHadAnyKeys || !UE::Input::AxisEventsCanBeConsumed) && AB.AxisDelegate.IsBound())
+		{
+			AxisDelegates.Emplace(FAxisDelegateDetails(AB.AxisDelegate, AB.AxisValue));
+		}
+	}
+	for (FInputAxisKeyBinding& AxisKeyBinding : IC->AxisKeyBindings)
+	{
+		if (!IsKeyConsumed(AxisKeyBinding.AxisKey))
+		{
+			if (!bGamePaused || AxisKeyBinding.bExecuteWhenPaused)
+			{
+				AxisKeyBinding.AxisValue = GetKeyValue(AxisKeyBinding.AxisKey);
+			}
+			else
 			{
 				AxisKeyBinding.AxisValue = 0.f;
 			}
-			for (FInputVectorAxisBinding& VectorAxisBinding : IC->VectorAxisBindings)
+
+			if (AxisKeyBinding.bConsumeInput)
+			{
+				KeysToConsume.AddUnique(AxisKeyBinding.AxisKey);
+			}
+		}
+		else if(UE::Input::bClearAxisValueIfConsumed)
+		{
+			AxisKeyBinding.AxisValue = 0.f;
+		}
+
+		if (AxisKeyBinding.AxisDelegate.IsBound())
+		{
+			AxisDelegates.Emplace(FAxisDelegateDetails(AxisKeyBinding.AxisDelegate, AxisKeyBinding.AxisValue));
+		}
+	}
+	for (FInputVectorAxisBinding& VectorAxisBinding : IC->VectorAxisBindings)
+	{
+		if (!IsKeyConsumed(VectorAxisBinding.AxisKey))
+		{
+			if (!bGamePaused || VectorAxisBinding.bExecuteWhenPaused)
+			{
+				VectorAxisBinding.AxisValue = GetProcessedVectorKeyValue(VectorAxisBinding.AxisKey);
+			}
+			else
 			{
 				VectorAxisBinding.AxisValue = FVector::ZeroVector;
+			}
+
+			if (VectorAxisBinding.bConsumeInput)
+			{
+				KeysToConsume.AddUnique(VectorAxisBinding.AxisKey);
+			}
+		}
+
+		if (VectorAxisBinding.AxisDelegate.IsBound())
+		{
+			VectorAxisDelegates.Emplace(FVectorAxisDelegateDetails(VectorAxisBinding.AxisDelegate, VectorAxisBinding.AxisValue));
+		}
+	}
+
+	const bool bComponentBlocksInput = IC->bBlockInput; 
+
+	if (!bComponentBlocksInput)
+	{
+		// we do this after finishing the whole component, so we don't consume a key while there might be more bindings to it
+		for (int32 KeyIndex = 0; KeyIndex < KeysToConsume.Num(); ++KeyIndex)
+		{
+			if (FKeyState* KeyState = KeyStateMap.Find(KeysToConsume[KeyIndex]))
+			{
+				KeyState->bConsumed = true;	
 			}
 		}
 	}
 
-	// Dispatch the delegates in the order they occurred
-	NonAxisDelegates.Sort(FDelegateDispatchDetailsSorter());
-	for (const FDelegateDispatchDetails& Details : NonAxisDelegates)
+	KeysToConsume.Reset();
+	FoundChords.Reset();
+	
+	// This will make the input delegates execute after each component is processed, instead of waiting until all the components are done
+	// This will make it so that the order of execution on the delegates is actually set by the UInputComponent priority level. 
+	if (!UE::Input::bMaintainLegacyDelegateExecutionOrder)
 	{
-		if (Details.ActionDelegate.IsBound())
-		{
-			Details.ActionDelegate.Execute(Details.Chord.Key);
-		}
-		else if (Details.TouchDelegate.IsBound())
-		{
-			Details.TouchDelegate.Execute(Details.FingerIndex, Details.TouchLocation);
-		}
-		else if (Details.GestureDelegate.IsBound())
-		{
-			Details.GestureDelegate.Execute(Details.GestureValue);
-		}
-	}
-	// Now dispatch delegates for summed axes
-	for (const FAxisDelegateDetails& Details : AxisDelegates)
-	{
-		if (Details.Delegate.IsBound())
-		{
-			Details.Delegate.Execute(Details.Value);
-		}
-	}
-	for (const FVectorAxisDelegateDetails& Details : VectorAxisDelegates)
-	{
-		if (Details.Delegate.IsBound())
-		{
-			Details.Delegate.Execute(Details.Value);
-		}
-	}
+		// Execute the delegates for this component 
+    	SortAndExecuteDelegates();
+	}	
 
-	AxisDelegates.Reset();
-	VectorAxisDelegates.Reset();
-	NonAxisDelegates.Reset();
+	return bComponentBlocksInput;	
+}
+
+void UPlayerInput::EvaluateBlockedInputComponent(UInputComponent* InputComponent)
+{
+	if (!InputComponent)
+	{
+		return;
+	}
+	
+	for (FInputAxisBinding& AxisBinding : InputComponent->AxisBindings)
+	{
+		AxisBinding.AxisValue = 0.f;
+	}
+	for (FInputAxisKeyBinding& AxisKeyBinding : InputComponent->AxisKeyBindings)
+	{
+		AxisKeyBinding.AxisValue = 0.f;
+	}
+	for (FInputVectorAxisBinding& VectorAxisBinding : InputComponent->VectorAxisBindings)
+	{
+		VectorAxisBinding.AxisValue = FVector::ZeroVector;
+	}
 }
 
 void UPlayerInput::DiscardPlayerInput()
@@ -1729,10 +1794,10 @@ float UPlayerInput::SmoothMouse(float aMouse, uint8& SampleCount, int32 Index)
 		check(MouseSamples > 0);
 
 		// this is seconds/sample
-		const float MouseSamplingTime = MouseSamplingTotal/MouseSamples;
+		const float MouseSamplingTime = MouseSamplingTotal / MouseSamples;
 		check(MouseSamplingTime > 0.0f);
 
-		if ( aMouse == 0 )
+		if (aMouse == 0)
 		{
 			// no mouse movement received
 			ZeroTime[Index] += DeltaTime;		// increment length of time we've been at zero
@@ -1749,15 +1814,21 @@ float UPlayerInput::SmoothMouse(float aMouse, uint8& SampleCount, int32 Index)
 		else
 		{
 			ZeroTime[Index] = 0;
-			if ( SmoothedMouse[Index] != 0 )
+			if (SmoothedMouse[Index] != 0)
 			{
+				// SampleCount may be zero because the Mouse keys are flagged as UpdateAxisWithoutSamples, which means
+				// we will process them even if they do not have any samples.
+				//
+				// For that reason, in order to guard against divide by zero errors, we will just use 1 sample count when
+				// calculating any smoothing if there aren't any this frame.
+				const uint8 NonZeroSampleCount = FMath::Max<uint8>(1, SampleCount);
+				ensureMsgf(SampleCount > 0, TEXT("The sample count was zero when smoothing the mouse. A value of 1 will be used in its place"));
+			
 				// this isn't the first tick with non-zero mouse movement
 				if ( DeltaTime < MouseSamplingTime * (SampleCount + 1) )
 				{
-					check(SampleCount > 0);
-
 					// smooth mouse movement so samples/tick is constant
-					aMouse = aMouse * DeltaTime/(MouseSamplingTime * SampleCount);
+					aMouse = aMouse * DeltaTime / (MouseSamplingTime * NonZeroSampleCount);
 				}
 				else
 				{
@@ -1766,15 +1837,14 @@ float UPlayerInput::SmoothMouse(float aMouse, uint8& SampleCount, int32 Index)
 					SampleCount = (uint8)(DeltaTime / MouseSamplingTime);
 				}
 			}
-
-			check(SampleCount >= 0);
+			
 			if (SampleCount == 0)
 			{
 				SmoothedMouse[Index] = 0;
 			}
 			else
 			{
-				SmoothedMouse[Index] = aMouse/SampleCount;
+				SmoothedMouse[Index] = aMouse / SampleCount;
 			}
 		}
 	}
@@ -2455,7 +2525,37 @@ FKeyBind UPlayerInput::GetExecBind(FString const& ExecCommand)
 void UPlayerInput::SetBind(FName BindName, const FString& Command)
 {
 #if !UE_BUILD_SHIPPING
-	FKey const BindKey(BindName);
+
+	// Split modfiiers; eg controL+alt+j into [control, alt, j]
+	TArray<FString> Tokens;
+	BindName.ToString().ParseIntoArray(Tokens, TEXT("+"), true);
+
+	FKey BindKey;
+	FKeyBind NewBind;
+	for (const FString& Token : Tokens)
+	{
+		if (Token.Equals(TEXT("ctrl"), ESearchCase::IgnoreCase)
+			|| Token.Equals(TEXT("control"), ESearchCase::IgnoreCase))
+		{
+			NewBind.Control = true;
+		}
+		else if (Token.Equals(TEXT("alt"), ESearchCase::IgnoreCase))
+		{
+			NewBind.Alt = true;
+		}
+		else if (Token.Equals(TEXT("shift"), ESearchCase::IgnoreCase))
+		{
+			NewBind.Shift = true;
+		}
+		else if (Token.Equals(TEXT("cmd"), ESearchCase::IgnoreCase))
+		{
+			NewBind.Cmd = true;
+		}
+		else if (Token.Len() > 0)
+		{
+			BindKey = FKey(FName(Token));
+		}
+	}
 	if (BindKey.IsValid())
 	{
 		FString CommandMod = Command;
@@ -2466,7 +2566,13 @@ void UPlayerInput::SetBind(FName BindName, const FString& Command)
 
 		for(int32 BindIndex = DebugExecBindings.Num()-1;BindIndex >= 0;BindIndex--)
 		{
-			if (DebugExecBindings[BindIndex].Key == BindKey)
+			// if it matches an existing binding (except for command), then overwrite the old one.
+			const FKeyBind& ExistingBinding = DebugExecBindings[BindIndex];
+			if (ExistingBinding.Key == BindKey
+				&& ExistingBinding.Alt == NewBind.Alt
+				&& ExistingBinding.Cmd == NewBind.Cmd
+				&& ExistingBinding.Shift == NewBind.Shift
+				&& ExistingBinding.Control ==  NewBind.Control)
 			{
 				DebugExecBindings[BindIndex].Command = CommandMod;
 				SaveConfig();
@@ -2474,7 +2580,6 @@ void UPlayerInput::SetBind(FName BindName, const FString& Command)
 			}
 		}
 
-		FKeyBind NewBind;
 		NewBind.Key = BindKey;
 		NewBind.Command = CommandMod;
 		DebugExecBindings.Add(NewBind);

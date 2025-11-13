@@ -1,5 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using System.Collections.Generic;
+
 namespace UnrealBuildTool.Rules
 {
 	public class GeometryCollectionEngine : ModuleRules
@@ -48,6 +50,8 @@ namespace UnrealBuildTool.Rules
 
 				PublicDependencyModuleNames.Add("EditorFramework");
                 PublicDependencyModuleNames.Add("UnrealEd");
+
+				PrivateDependencyModuleNames.Add("SkeletalMeshUtilitiesCommon");
 			}
 
 			PrivateDefinitions.Add("CHAOS_INCLUDE_LEVEL_1=1");

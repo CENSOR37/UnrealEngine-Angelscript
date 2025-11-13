@@ -42,8 +42,8 @@ public:
 	CORE_API void ResetData(FBitReader& Src, int64 CountBits, int64 CountBitsWithSlack=0);
 
 // Disable false positive buffer overrun warning during pgoprofile linking step
-PRAGMA_DISABLE_BUFFER_OVERRUN_WARNING
-	FORCEINLINE_DEBUGGABLE void SerializeBits( void* Dest, int64 LengthBits )
+PGO_LINK_DISABLE_WARNINGS
+	inline void SerializeBits( void* Dest, int64 LengthBits )
 	{
 		//@TODO: FLOATPRECISION: This function/class pretends it is 64-bit aware, e.g., in the type of LengthBits and the Pos member, but it is not as appBitsCpy is only 32 bits, the inner Buffer is a 32 bit TArray, etc...
 		if ( IsError() || Pos+LengthBits > Num)
@@ -73,12 +73,12 @@ PRAGMA_DISABLE_BUFFER_OVERRUN_WARNING
 			Pos += LengthBits;
 		}
 	}
-CORE_API PRAGMA_ENABLE_BUFFER_OVERRUN_WARNING
+PGO_LINK_ENABLE_WARNINGS
 
-	virtual void SerializeBitsWithOffset( void* Dest, int32 DestBit, int64 LengthBits ) override;
+	CORE_API virtual void SerializeBitsWithOffset( void* Dest, int32 DestBit, int64 LengthBits ) override;
 
 	// OutValue < ValueMax
-	FORCEINLINE_DEBUGGABLE void SerializeInt(uint32& OutValue, uint32 ValueMax)
+	inline void SerializeInt(uint32& OutValue, uint32 ValueMax)
 	{
 		if (!IsError())
 		{
@@ -109,7 +109,7 @@ CORE_API PRAGMA_ENABLE_BUFFER_OVERRUN_WARNING
 
 	CORE_API virtual void SerializeIntPacked(uint32& Value) override;
 
-	FORCEINLINE_DEBUGGABLE uint32 ReadInt(uint32 Max)
+	inline uint32 ReadInt(uint32 Max)
 	{
 		uint32 Value = 0;
 
@@ -118,7 +118,7 @@ CORE_API PRAGMA_ENABLE_BUFFER_OVERRUN_WARNING
 		return Value;
 	}
 
-	FORCEINLINE_DEBUGGABLE uint8 ReadBit()
+	inline uint8 ReadBit()
 	{
 		uint8 Bit=0;
 		//SerializeBits( &Bit, 1 );
@@ -140,57 +140,57 @@ CORE_API PRAGMA_ENABLE_BUFFER_OVERRUN_WARNING
 		return Bit;
 	}
 
-	FORCEINLINE_DEBUGGABLE void Serialize( void* Dest, int64 LengthBytes )
+	UE_FORCEINLINE_HINT void Serialize( void* Dest, int64 LengthBytes )
 	{
 		SerializeBits( Dest, LengthBytes*8 );
 	}
 
-	FORCEINLINE_DEBUGGABLE uint8* GetData()
+	UE_FORCEINLINE_HINT uint8* GetData()
 	{
 		return Buffer.GetData();
 	}
 
-	FORCEINLINE_DEBUGGABLE const uint8* GetData() const
+	UE_FORCEINLINE_HINT const uint8* GetData() const
 	{
 		return Buffer.GetData();
 	}
 
-	FORCEINLINE_DEBUGGABLE const TArray<uint8>& GetBuffer() const
+	UE_FORCEINLINE_HINT const TArray<uint8>& GetBuffer() const
 	{
 		return Buffer;
 	}
 
-	FORCEINLINE_DEBUGGABLE uint8* GetDataPosChecked()
+	inline uint8* GetDataPosChecked()
 	{
 		check(Pos % 8 == 0);
 		return &Buffer[(int32)(Pos >> 3)];
 	}
 
-	FORCEINLINE_DEBUGGABLE int64 GetBytesLeft() const
+	UE_FORCEINLINE_HINT int64 GetBytesLeft() const
 	{
 		return ((Num - Pos) + 7) >> 3;
 	}
-	FORCEINLINE_DEBUGGABLE int64 GetBitsLeft() const
+	UE_FORCEINLINE_HINT int64 GetBitsLeft() const
 	{
 		return (Num - Pos);
 	}
-	FORCEINLINE_DEBUGGABLE bool AtEnd()
+	UE_FORCEINLINE_HINT bool AtEnd()
 	{
 		return IsError() || Pos>=Num;
 	}
-	FORCEINLINE_DEBUGGABLE int64 GetNumBytes() const
+	UE_FORCEINLINE_HINT int64 GetNumBytes() const
 	{
 		return (Num+7)>>3;
 	}
-	FORCEINLINE_DEBUGGABLE int64 GetNumBits() const
+	UE_FORCEINLINE_HINT int64 GetNumBits() const
 	{
 		return Num;
 	}
-	FORCEINLINE_DEBUGGABLE int64 GetPosBits() const
+	UE_FORCEINLINE_HINT int64 GetPosBits() const
 	{
 		return Pos;
 	}
-	FORCEINLINE_DEBUGGABLE void EatByteAlign()
+	inline void EatByteAlign()
 	{
 		int64 PrePos = Pos;
 
@@ -203,7 +203,7 @@ CORE_API PRAGMA_ENABLE_BUFFER_OVERRUN_WARNING
 			SetOverflowed(Pos - PrePos);
 		}
 	}
-	FORCEINLINE_DEBUGGABLE void Skip(int32 BitCount)
+	inline void Skip(int32 BitCount)
 	{
 		if (Pos + BitCount > Num)
 		{
@@ -243,7 +243,7 @@ protected:
 
 private:
 
-	FORCEINLINE uint8 Shift(uint8 Cnt)
+	UE_FORCEINLINE_HINT uint8 Shift(uint8 Cnt)
 	{
 		return (uint8)(1<<Cnt);
 	}
@@ -266,12 +266,12 @@ public:
 		: Pos(Reader.Pos)
 	{ }
 
-	FORCEINLINE_DEBUGGABLE int64 GetPos() const
+	UE_FORCEINLINE_HINT int64 GetPos() const
 	{
 		return Pos;
 	}
 
-	FORCEINLINE_DEBUGGABLE void Pop( FBitReader& Reader )
+	UE_FORCEINLINE_HINT void Pop( FBitReader& Reader )
 	{
 		Reader.Pos = Pos;
 	}

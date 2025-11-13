@@ -10,6 +10,8 @@
 #include "AssetRegistry/AssetData.h"
 #include "UObject/AssetRegistryTagsContext.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraAssetTagDefinitions)
+
 FNiagaraAssetTagDefinition::FNiagaraAssetTagDefinition(FText InAssetTag, int32 InAssetFlags, FText InDescription, ENiagaraAssetTagDefinitionImportance InDisplayType, FLinearColor InColor, FGuid InTagGuid)
 	: AssetTag(InAssetTag), AssetFlags(InAssetFlags), Description(InDescription), DisplayType(InDisplayType), Color(InColor), TagGuid(InTagGuid)
 {
@@ -92,7 +94,7 @@ void FNiagaraAssetTagDefinitionReference::AddTagToAssetRegistryTags(FAssetRegist
 	}
 }
 
-FText UNiagaraAssetTagDefinitions::GetDisplayName() const
+FText UDEPRECATED_NiagaraAssetTagDefinitions::GetDisplayName() const
 {
 	if(DisplayName.IsEmptyOrWhitespace())
 	{
@@ -102,12 +104,12 @@ FText UNiagaraAssetTagDefinitions::GetDisplayName() const
 	return DisplayName;
 }
 
-FText UNiagaraAssetTagDefinitions::GetDescription() const
+FText UDEPRECATED_NiagaraAssetTagDefinitions::GetDescription() const
 {
 	return Description;
 }
 
-bool UNiagaraAssetTagDefinitions::DoesAssetDataContainAnyTag(const FAssetData& AssetData) const
+bool UDEPRECATED_NiagaraAssetTagDefinitions::DoesAssetDataContainAnyTag(const FAssetData& AssetData) const
 {
 	for(const FNiagaraAssetTagDefinition& AssetTagDefinition : TagDefinitions)
 	{

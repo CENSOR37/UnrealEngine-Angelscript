@@ -7,10 +7,14 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
+using Amazon;
+using Amazon.Extensions.NETCore.Setup;
+using Amazon.Runtime;
 using Amazon.S3;
 using Amazon.S3.Model;
 using Amazon.S3.Transfer;
@@ -29,7 +33,7 @@ using KeyNotFoundException = System.Collections.Generic.KeyNotFoundException;
 
 namespace Jupiter.Implementation
 {
-	public class AmazonS3Store : IBlobStore, IMultipartBlobStore
+	public class AmazonS3Store : IBlobStore, IMultipartBlobStore, IRegionalBlobStore
 	{
 		private readonly IAmazonS3 _amazonS3;
 		private readonly IBlobIndex _blobIndex;
@@ -37,21 +41,53 @@ namespace Jupiter.Implementation
 		private readonly ILogger<AmazonS3Store> _logger;
 		private readonly IServiceProvider _provider;
 		private readonly S3Settings _settings;
-		private readonly ConcurrentDictionary<NamespaceId, AmazonStorageBackend> _backends = new ConcurrentDictionary<NamespaceId, AmazonStorageBackend>();
+		private readonly JupiterSettings _jupiterSettings;
+		private readonly ConcurrentDictionary<string, AmazonStorageBackend> _backends = new ConcurrentDictionary<string, AmazonStorageBackend>();
 
-		public AmazonS3Store(IAmazonS3 amazonS3, IOptionsMonitor<S3Settings> settings, IBlobIndex blobIndex, INamespacePolicyResolver namespacePolicyResolver, ILogger<AmazonS3Store> logger, IServiceProvider provider)
+		public AmazonS3Store(AmazonS3Factory amazonS3Factory, IOptionsMonitor<S3Settings> settings, IOptionsMonitor<JupiterSettings> jupiterSettings, IBlobIndex blobIndex, INamespacePolicyResolver namespacePolicyResolver, ILogger<AmazonS3Store> logger, IServiceProvider provider)
 		{
-			_amazonS3 = amazonS3;
+			_amazonS3 = amazonS3Factory.Create();
 			_blobIndex = blobIndex;
 			_namespacePolicyResolver = namespacePolicyResolver;
 			_logger = logger;
 			_provider = provider;
 			_settings = settings.CurrentValue;
+			_jupiterSettings = jupiterSettings.CurrentValue;
 		}
 
-		AmazonStorageBackend GetBackend(NamespaceId ns)
+		private AmazonStorageBackend GetBackend(NamespaceId ns, string? site = null)
 		{
-			return _backends.GetOrAdd(ns, x => ActivatorUtilities.CreateInstance<AmazonStorageBackend>(_provider, GetBucketName(x)));
+			site ??= _jupiterSettings.CurrentSite;
+			
+			string bucketName = GetBucketName(ns, site);
+			
+			return _backends.GetOrAdd($"{ns}:{site}", x =>
+			{
+				string? awsRegion = null;
+
+				// Determine the region for the bucket if we're not dealing with the current site
+				if (site != _jupiterSettings.CurrentSite)
+				{
+					GetBucketLocationRequest bucketLocationRequest = new GetBucketLocationRequest() { BucketName = bucketName };
+					GetBucketLocationResponse bucketLocationResponse = _amazonS3.GetBucketLocationAsync(bucketLocationRequest).Result;
+
+					// us-east-1 and eu-west-1 don't contain their actual region identifiers for some reason
+					if (bucketLocationResponse.Location == S3Region.USEast1)
+					{
+						awsRegion = "us-east-1";
+					}
+					else if (bucketLocationResponse.Location == S3Region.EUWest1)
+					{
+						awsRegion = "eu-west-1";
+					}
+					else
+					{
+						awsRegion = bucketLocationResponse.Location.Value;
+					}
+				}
+
+				return ActivatorUtilities.CreateInstance<AmazonStorageBackend>(_provider, new AmazonStorageBackendConfiguration() { BucketName = bucketName, Region = awsRegion });
+			});
 		}
 
 		public async Task<Uri?> GetObjectByRedirectAsync(NamespaceId ns, BlobId identifier)
@@ -71,7 +107,12 @@ namespace Jupiter.Implementation
 
 			return result;
 		}
-		
+
+		public async Task CopyBlobAsync(NamespaceId ns, NamespaceId targetNamespace, BlobId blobId)
+		{
+			await GetBackend(targetNamespace).CopyBlobAsync(GetBackend(ns), blobId.AsS3Key(), blobId.AsS3Key());
+		}
+
 		public async Task<Uri?> PutObjectWithRedirectAsync(NamespaceId ns, BlobId identifier)
 		{
 			Uri? uri = await GetBackend(ns).GetWriteRedirectAsync(identifier.AsS3Key());
@@ -97,12 +138,27 @@ namespace Jupiter.Implementation
 			return await PutObjectAsync(ns, stream, objectName);
 		}
 
-		private string GetBucketName(NamespaceId ns)
+		private string GetBucketName(NamespaceId ns, string site)
 		{
 			try
 			{
 				NamespacePolicy policy = _namespacePolicyResolver.GetPoliciesForNs(ns);
 				string storagePool = policy.StoragePool;
+
+				// Prefer explicitly defined bucket names for the current storage pool and region
+				if (_settings.SiteBucketsPerStoragePool.TryGetValue(storagePool, out Dictionary<string, string>? siteBuckets))
+				{
+					if (siteBuckets.TryGetValue(site, out string? bucketName))
+					{
+						return bucketName;
+					}
+				}
+
+				if (site != _jupiterSettings.CurrentSite)
+				{
+					throw new Exception("Unable to resolve bucket name for specific site. Please define regional bucket names in S3.SiteBucketsPerStoragePool");
+				}
+				
 				// if the bucket to use for the storage pool has been overriden we use the override
 				if (_settings.StoragePoolBucketOverride.TryGetValue(storagePool, out string? containerOverride))
 				{
@@ -167,7 +223,7 @@ namespace Jupiter.Implementation
 
 		public async Task DeleteNamespaceAsync(NamespaceId ns)
 		{
-			string bucketName = GetBucketName(ns);
+			string bucketName = GetBucketName(ns, _jupiterSettings.CurrentSite);
 			try
 			{
 				await _amazonS3.DeleteBucketAsync(bucketName);
@@ -287,6 +343,50 @@ namespace Jupiter.Implementation
 		private const int IdealS3ChunkSize = 32 * 1024 * 1024; // 32 MB parts - this means the largest file we can upload to S3 is 312GB
 
 		#endregion
+		
+		#region IRegionalBlobStore
+
+		public async Task<BlobId> PutObjectAsync(NamespaceId ns, ReadOnlyMemory<byte> content, BlobId objectName, string region)
+		{
+			await using MemoryStream stream = new MemoryStream(content.ToArray());
+			return await PutObjectAsync(ns, stream, objectName, region);
+		}
+
+		public async Task<BlobId> PutObjectAsync(NamespaceId ns, Stream stream, BlobId objectName, string region)
+		{
+			await GetBackend(ns, region).WriteAsync(objectName.AsS3Key(), stream, CancellationToken.None);
+			return objectName;
+		}
+
+		public async Task<BlobId> PutObjectAsync(NamespaceId ns, byte[] content, BlobId objectName, string region)
+		{
+			await using MemoryStream stream = new MemoryStream(content);
+			return await PutObjectAsync(ns, stream, objectName, region);
+		}
+
+		public async Task DeleteObjectAsync(NamespaceId ns, BlobId blobId, string region)
+		{
+			IStorageBackend backend = GetBackend(ns, region);
+			await backend.DeleteAsync(blobId.AsS3Key());
+		}
+
+		public async Task ImportBlobAsync(NamespaceId ns, string sourceRegion, BlobId blobId)
+		{
+			AmazonStorageBackend source = GetBackend(ns, sourceRegion);
+			
+			AmazonStorageBackend destination = GetBackend(ns);
+			await destination.EnsureBucketExistsAsync();
+			
+			await destination.CopyBlobAsync(source, blobId.AsS3Key(), blobId.AsS3Key());
+		}
+		
+		#endregion
+	}
+	
+	public readonly struct AmazonStorageBackendConfiguration
+	{
+		public string BucketName { get; init; }
+		public string? Region { get; init; }
 	}
 
 	public class AmazonStorageBackend : IStorageBackend
@@ -300,17 +400,17 @@ namespace Jupiter.Implementation
 		private bool _bucketExistenceChecked;
 		private bool _bucketAccessPolicyApplied;
 
-		public AmazonStorageBackend(IAmazonS3 amazonS3, string bucketName, IOptionsMonitor<S3Settings> settings, Tracer tracer, ILogger<AmazonStorageBackend> logger, BufferedPayloadFactory payloadFactory)
+		public AmazonStorageBackend(AmazonStorageBackendConfiguration configuration, AmazonS3Factory amazonS3Factory, IOptionsMonitor<S3Settings> settings, Tracer tracer, ILogger<AmazonStorageBackend> logger, BufferedPayloadFactory payloadFactory)
 		{
-			_amazonS3 = amazonS3;
-			_bucketName = bucketName;
+			_amazonS3 = amazonS3Factory.Create(configuration.Region);
+			_bucketName = configuration.BucketName;
 			_settings = settings;
 			_tracer = tracer;
 			_logger = logger;
 			_payloadFactory = payloadFactory;
 		}
 
-		public async Task WriteAsync(string path, Stream stream, CancellationToken cancellationToken)
+		public async Task EnsureBucketExistsAsync(CancellationToken cancellationToken = default)
 		{
 			if (_settings.CurrentValue.CreateBucketIfMissing)
 			{
@@ -374,6 +474,11 @@ namespace Jupiter.Implementation
 					}
 				}
 			}
+		}
+
+		public async Task WriteAsync(string path, Stream stream, CancellationToken cancellationToken)
+		{
+			await EnsureBucketExistsAsync(cancellationToken);
 
 			if (_settings.CurrentValue.UseMultiPartUpload)
 			{
@@ -386,7 +491,9 @@ namespace Jupiter.Implementation
 					BucketName = _bucketName,
 					Key = path,
 					InputStream = stream,
-					UseChunkEncoding = _settings.CurrentValue.UseChunkEncoding
+					UseChunkEncoding = _settings.CurrentValue.UseChunkEncoding,
+					DisablePayloadSigning = _settings.CurrentValue.DisablePayloadChecksums,
+					DisableDefaultChecksumValidation = _settings.CurrentValue.DisablePayloadChecksums,
 				};
 
 				try
@@ -416,6 +523,7 @@ namespace Jupiter.Implementation
 			FilesystemBufferedPayload? payload = null;
 			try
 			{
+				await using MemoryStream localStream = new MemoryStream();
 				string? filePath = null;
 				if (stream is FileStream fileStream)
 				{
@@ -434,32 +542,94 @@ namespace Jupiter.Implementation
 
 					filePath = payload.TempFile.FullName;
 				}
-				using TransferUtility utility = new TransferUtility(_amazonS3);
-				try
+				else
 				{
-					if (filePath != null)
-					{
-						await utility.UploadAsync(filePath, _bucketName, path, cancellationToken);
-					}
-					else
-					{
-						await utility.UploadAsync(stream, _bucketName, path, cancellationToken);
-					}
+					// copy the stream as TransferUtility will dispose this stream if any issue happens making us unable to retry
+					await stream.CopyToAsync(localStream, cancellationToken);
 				}
-				catch (AmazonS3Exception e)
+
+				const int MaxRetryAttempts = 3;
+				for (int i = 0; i < MaxRetryAttempts; i++)
 				{
-					// if the same object is added twice S3 will raise a error, as we are content addressed we can just accept whichever of the objects so we can ignore that error
-					if (e.StatusCode == HttpStatusCode.Conflict)
+					using TransferUtility utility = new TransferUtility(_amazonS3);
+					try
 					{
-						return;
-					}
+						if (filePath != null)
+						{
+							TransferUtilityUploadRequest uploadRequest = new TransferUtilityUploadRequest()
+							{
+								BucketName = _bucketName,
+								Key = path,
+								FilePath = filePath,
+								DisablePayloadSigning = _settings.CurrentValue.DisablePayloadChecksums,
+								DisableDefaultChecksumValidation = _settings.CurrentValue.DisablePayloadChecksums,
+							};
+							await utility.UploadAsync(uploadRequest, cancellationToken);
+						}
+						else
+						{
+							// reset the stream position so that we upload the entire stream each attempt
+							localStream.Position = 0;
 
-					if (e.StatusCode == HttpStatusCode.TooManyRequests)
+							TransferUtilityUploadRequest uploadRequest = new TransferUtilityUploadRequest()
+							{
+								BucketName = _bucketName,
+								Key = path,
+								InputStream = localStream,
+								DisablePayloadSigning = _settings.CurrentValue.DisablePayloadChecksums,
+								DisableDefaultChecksumValidation = _settings.CurrentValue.DisablePayloadChecksums,
+							};
+							await utility.UploadAsync(uploadRequest, cancellationToken);
+						}
+
+						break;
+					}
+					catch (AmazonS3Exception e)
 					{
-						throw new ResourceHasToManyRequestsException(e);
-					}
+						// if the same object is added twice S3 will raise a error, as we are content addressed we can just accept whichever of the objects so we can ignore that error
+						if (e.StatusCode == HttpStatusCode.Conflict)
+						{
+							return;
+						}
 
-					throw;
+						if (e.StatusCode == HttpStatusCode.TooManyRequests)
+						{
+							throw new ResourceHasToManyRequestsException(e);
+						}
+
+						if (e.StatusCode == HttpStatusCode.ServiceUnavailable && (e.ErrorCode == "SlowDown" || e.ErrorCode == "503 SlowDown"))
+						{
+							throw new ResourceHasToManyRequestsException(e);
+						}
+
+						throw;
+					}
+					catch (HttpIOException e)
+					{
+						if (i < MaxRetryAttempts-1)
+						{
+							_logger.LogWarning("Http IO exception when writing multipart blob to S3, retrying");
+							// retry
+							continue;
+						}
+
+						// to many retries, give up
+						_logger.LogError(e, "Http IO exception when writing multipart blob to S3");
+						throw;
+					}
+					catch (IOException e)
+					{
+						if (i < MaxRetryAttempts-1)
+						{
+							_logger.LogWarning("Http IO exception when writing multipart blob to S3, retrying");
+							// retry
+							continue;
+						}
+
+						// to many retries, give up
+						_logger.LogError(e, "IO exception when writing multipart blob to S3");
+						throw;
+					}
 				}
 			}
 			finally
@@ -540,7 +710,12 @@ namespace Jupiter.Implementation
 					{
 						for (int i = 0; i < partsCount; i++)
 						{
-							ArrayPool<byte>.Shared.Return(parts[i]);
+							// ReSharper disable once ConditionIsAlwaysTrueOrFalseAccordingToNullableAPIContract
+							// This should never be null but during exceptions we have seen it be null so to avoid throwing more exceptions that hide the original exceptions we just null check here
+							if (parts[i] != null)
+							{
+								ArrayPool<byte>.Shared.Return(parts[i]);
+							}
 						}
 					}
 				}
@@ -839,18 +1014,46 @@ namespace Jupiter.Implementation
 
 		public async Task RenameMultipartBlobAsync(string blobName, string targetBlobName)
 		{
-			GetObjectMetadataResponse metadata = await _amazonS3.GetObjectMetadataAsync(new GetObjectMetadataRequest {BucketName = _bucketName, Key = blobName, PartNumber = 1} );
+			await CopyBlobAsync(this, blobName, targetBlobName);
+			// delete the old multipart object
+			await _amazonS3.DeleteObjectAsync(_bucketName, blobName);
+		}
 
-			InitiateMultipartUploadResponse startMultipartUpload = await _amazonS3.InitiateMultipartUploadAsync(_bucketName, targetBlobName);
+		internal string GetBucketName()
+		{
+			return _bucketName;
+		}
+
+		public async Task CopyBlobAsync(AmazonStorageBackend source, string sourcePath, string destinationPath)
+		{
+			if (string.Equals(source._bucketName, _bucketName, StringComparison.OrdinalIgnoreCase))
+			{
+				// copy within the bucket
+				if (string.Equals(sourcePath, destinationPath, StringComparison.OrdinalIgnoreCase))
+				{
+					// copy to the same object, this already exists so no need to do any work
+					return;
+				}
+			}
+
+			GetObjectMetadataResponse metadata = await source._amazonS3.GetObjectMetadataAsync(new GetObjectMetadataRequest {BucketName = source._bucketName, Key = sourcePath, PartNumber = 1} );
+			
+			if (!metadata.PartsCount.HasValue)
+			{
+				// not a multipart object
+				await _amazonS3.CopyObjectAsync(new CopyObjectRequest()
+				{
+					SourceBucket = source._bucketName, DestinationBucket = _bucketName, SourceKey = sourcePath, DestinationKey = destinationPath,
+				});
+
+				return;
+			}
+
+			InitiateMultipartUploadResponse startMultipartUpload = await _amazonS3.InitiateMultipartUploadAsync(_bucketName, destinationPath);
 			string uploadId = startMultipartUpload.UploadId;
 			ConcurrentBag<PartETag> parts = new();
 			long chunkSize = metadata.ContentLength;
 			long objectLength = long.Parse(metadata.ContentRange.Split('/')[1]);
-
-			if (!metadata.PartsCount.HasValue)
-			{
-				throw new Exception($"No parts found on temp S3 multipart object \'{blobName}\', was this actually a multipart object?");
-			}
 
 			await Parallel.ForAsync(1,  metadata.PartsCount.Value + 1, async(int i, CancellationToken token) =>
 			{
@@ -860,11 +1063,11 @@ namespace Jupiter.Implementation
 				endOffset = Math.Min(endOffset, objectLength-1);
 				CopyPartResponse response = await _amazonS3.CopyPartAsync(new CopyPartRequest()
 				{
-					SourceBucket = _bucketName,
+					SourceBucket = source._bucketName,
 					DestinationBucket = _bucketName,
 					PartNumber = i,
-					SourceKey = blobName,
-					DestinationKey = targetBlobName,
+					SourceKey = sourcePath,
+					DestinationKey = destinationPath,
 					UploadId = uploadId,
 					FirstByte = startOffset,
 					LastByte = endOffset, 
@@ -872,10 +1075,60 @@ namespace Jupiter.Implementation
 				parts.Add(new PartETag(i, response.ETag));
 			});
 
-			await _amazonS3.CompleteMultipartUploadAsync(new CompleteMultipartUploadRequest {BucketName = _bucketName, UploadId = uploadId, Key = targetBlobName, PartETags = parts.ToList()});
+			await _amazonS3.CompleteMultipartUploadAsync(new CompleteMultipartUploadRequest {BucketName = _bucketName, UploadId = uploadId, Key = destinationPath, PartETags = parts.ToList()});
+		}
+	}
 
-			// delete the old multipart object
-			await _amazonS3.DeleteObjectAsync(_bucketName, blobName);
+	public class AmazonS3Factory
+	{
+		private readonly IServiceProvider _provider;
+
+		public AmazonS3Factory(IServiceProvider provider)
+		{
+			_provider = provider;
+		}
+			
+		public IAmazonS3 Create(string? region = null)
+		{
+			S3Settings s3Settings = _provider.GetService<IOptionsMonitor<S3Settings>>()!.CurrentValue;
+			AWSCredentials awsCredentials = _provider.GetService<AWSCredentials>()!;
+			AWSOptions awsOptions = _provider.GetService<AWSOptions>()!;
+			
+			if (s3Settings.ConnectionString.ToUpper() != "AWS")
+			{
+				awsOptions.DefaultClientConfig.ServiceURL = s3Settings.ConnectionString;
+			}
+
+			if (region != null)
+			{
+				awsOptions.Region = RegionEndpoint.GetBySystemName(region);
+			}
+
+			awsOptions.Credentials = awsCredentials;
+
+			IAmazonS3 serviceClient = awsOptions.CreateServiceClient<IAmazonS3>();
+
+			if (serviceClient.Config is AmazonS3Config c)
+			{
+				if (s3Settings.ForceAWSPathStyle)
+				{
+					c.ForcePathStyle = true;
+					// this works around a issue with presigned urls when using minio to emulate S3 due to AWS SDK not defaulting to signature v4 for presigned urls outside of us-east-1
+					// see https://github.com/minio/minio/issues/19887
+					AWSConfigsS3.UseSignatureVersion4 = true;
+				}
+
+				if (s3Settings.UseArnRegion.HasValue)
+				{
+					c.UseArnRegion = s3Settings.UseArnRegion.Value;
+				}
+			}
+			else
+			{
+				throw new NotImplementedException();
+			}
+
+			return serviceClient;
 		}
 	}
 

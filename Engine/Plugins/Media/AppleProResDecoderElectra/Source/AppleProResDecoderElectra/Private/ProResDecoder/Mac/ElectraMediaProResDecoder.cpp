@@ -12,9 +12,8 @@
 #include "IElectraDecoderFeaturesAndOptions.h"
 #include "IElectraDecoder.h"
 #include "IElectraDecoderOutputVideo.h"
-#include "IElectraDecoderResourceDelegate.h"
 #include "ElectraDecodersUtils.h"
-#include "Utils/MPEG/ElectraUtilsMP4.h"	// to read the ProRes header, which is given in the form of an MP4 Atom
+#include "Utilities/UtilitiesMP4.h"	// to read the ProRes header, which is given in the form of an MP4 Atom
 #include "Utils/ElectraBitstreamProcessorGenericVideo.h"
 #include "AppleProResDecoderElectraModule.h"
 #include "Apple/AppleElectraDecoderPlatformOutputFormatTypes.h"
@@ -40,14 +39,6 @@
 /*********************************************************************************************************************/
 
 class FVideoDecoderProResElectra;
-
-
-class FDecoderDefaultVideoOutputFormatProResElectra : public IElectraDecoderDefaultVideoOutputFormat
-{
-public:
-	virtual ~FDecoderDefaultVideoOutputFormatProResElectra()
-	{ }
-};
 
 
 class FVideoDecoderOutputProResElectra : public IElectraDecoderVideoOutput, public IElectraDecoderVideoOutputImageBuffers
@@ -95,8 +86,6 @@ public:
 		}
 		return nullptr;
 	}
-	IElectraDecoderVideoOutputTransferHandle* GetTransferHandle() const override
-	{ return nullptr; }
 	IElectraDecoderVideoOutput::EImageCopyResult CopyPlatformImage(IElectraDecoderVideoOutputCopyResources* InCopyResources) const override
 	{ return IElectraDecoderVideoOutput::EImageCopyResult::NotSupported; }
 
@@ -109,7 +98,7 @@ public:
 	{
 		return 1;
 	}
-	TSharedPtr<TArray<uint8>, ESPMode::ThreadSafe> GetBufferDataByIndex(int32 InBufferIndex) const override
+	TSharedPtr<TArray64<uint8>, ESPMode::ThreadSafe> GetBufferDataByIndex(int32 InBufferIndex) const override
 	{
 		return nullptr;
 	}
@@ -121,11 +110,11 @@ public:
 	{
 		return false;
 	}
-	EElectraDecoderPlatformPixelFormat GetBufferFormatByIndex(int32 InBufferIndex) const override
+	EPixelFormat GetBufferFormatByIndex(int32 InBufferIndex) const override
 	{
 		return PixelFormat;
 	}
-	EElectraDecoderPlatformPixelEncoding GetBufferEncodingByIndex(int32 InBufferIndex) const override
+	EElectraTextureSamplePixelEncoding GetBufferEncodingByIndex(int32 InBufferIndex) const override
 	{
 		return PixelEncoding;
 	}
@@ -156,8 +145,8 @@ public:
 	int32 AspectH = 1;
 	int32 FrameRateN = 0;
 	int32 FrameRateD = 0;
-	EElectraDecoderPlatformPixelFormat PixelFormat = EElectraDecoderPlatformPixelFormat::INVALID;
-	EElectraDecoderPlatformPixelEncoding PixelEncoding = EElectraDecoderPlatformPixelEncoding::Native;
+	EPixelFormat PixelFormat = EPixelFormat::PF_Unknown;
+	EElectraTextureSamplePixelEncoding PixelEncoding = EElectraTextureSamplePixelEncoding::Native;
 	TMap<FString, FVariant> ExtraValues;
 
 	uint32 Codec4CC = 0;
@@ -179,7 +168,7 @@ public:
 	}
 
 
-	FVideoDecoderProResElectra(const TMap<FString, FVariant>& InOptions, TSharedPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> InResourceDelegate);
+	FVideoDecoderProResElectra(const TMap<FString, FVariant>& InOptions);
 	virtual ~FVideoDecoderProResElectra();
 
 	IElectraDecoder::EType GetType() const override
@@ -192,8 +181,6 @@ public:
 	void Close() override;
 	IElectraDecoder::ECSDCompatibility IsCompatibleWith(const TMap<FString, FVariant>& CSDAndAdditionalOptions) override;
 	bool ResetToCleanStart() override;
-
-	TSharedPtr<IElectraDecoderDefaultOutputFormat, ESPMode::ThreadSafe> GetDefaultOutputFormatFromCSD(const TMap<FString, FVariant>& CSDAndAdditionalOptions) override;
 
 	EDecoderError DecodeAccessUnit(const FInputAccessUnit& InInputAccessUnit, const TMap<FString, FVariant>& InAdditionalOptions) override;
 	EDecoderError SendEndOfData() override;
@@ -482,7 +469,6 @@ private:
 	EConvertResult ConvertDecoderOutput();
 
 	TMap<FString, FVariant> InitialCreationOptions;
-	TWeakPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> ResourceDelegate;
 
 	IElectraDecoder::FError LastError;
 
@@ -594,9 +580,9 @@ public:
 		FVideoDecoderProResElectra::GetConfigurationOptions(OutOptions);
 	}
 
-	TSharedPtr<IElectraDecoder, ESPMode::ThreadSafe> CreateDecoderForFormat(const FString& InCodecFormat, const TMap<FString, FVariant>& InOptions, TSharedPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> InResourceDelegate) override
+	TSharedPtr<IElectraDecoder, ESPMode::ThreadSafe> CreateDecoderForFormat(const FString& InCodecFormat, const TMap<FString, FVariant>& InOptions) override
 	{
-		return MakeShared<FVideoDecoderProResElectra, ESPMode::ThreadSafe>(InOptions, InResourceDelegate);
+		return MakeShared<FVideoDecoderProResElectra, ESPMode::ThreadSafe>(InOptions);
 	}
 
 	static TSharedPtr<FProResVideoDecoderElectraFactory, ESPMode::ThreadSafe> Self;
@@ -633,10 +619,9 @@ void FElectraMediaProResDecoder::Shutdown()
 /*********************************************************************************************************************/
 /*********************************************************************************************************************/
 
-FVideoDecoderProResElectra::FVideoDecoderProResElectra(const TMap<FString, FVariant>& InOptions, TSharedPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> InResourceDelegate)
+FVideoDecoderProResElectra::FVideoDecoderProResElectra(const TMap<FString, FVariant>& InOptions)
 {
 	InitialCreationOptions = InOptions;
-	ResourceDelegate = InResourceDelegate;
 
 	AspectW = (int32)ElectraDecodersUtil::GetVariantValueSafeI64(InOptions, TEXT("aspect_w"), 0);
 	AspectH = (int32)ElectraDecodersUtil::GetVariantValueSafeI64(InOptions, TEXT("aspect_h"), 0);
@@ -712,11 +697,6 @@ void FVideoDecoderProResElectra::InternalFlushAllInputAndOutput()
 }
 
 
-TSharedPtr<IElectraDecoderDefaultOutputFormat, ESPMode::ThreadSafe> FVideoDecoderProResElectra::GetDefaultOutputFormatFromCSD(const TMap<FString, FVariant>& CSDAndAdditionalOptions)
-{
-	return nullptr;
-}
-
 IElectraDecoder::ECSDCompatibility FVideoDecoderProResElectra::IsCompatibleWith(const TMap<FString, FVariant>& CSDAndAdditionalOptions)
 {
 	// When we have no decoder yet then we are compatible because we will be creating a decoder when needed.
@@ -734,10 +714,10 @@ bool FVideoDecoderProResElectra::ParseHeader(const void* InData, int32 InNumData
 		return false;
 	}
 	CurrentHeader.Reset();
-	ElectraDecodersUtil::FMP4AtomReader Reader(InData, InNumData);
+	Electra::UtilitiesMP4::FMP4AtomReader Reader(MakeConstArrayView<const uint8>(reinterpret_cast<const uint8*>(InData), InNumData));
 	Reader.Read(CurrentHeader.FrameSizeInBytes);
 	Reader.Read(CurrentHeader.FrameType);
-	if (CurrentHeader.FrameType != ElectraDecodersUtil::MakeMP4Atom('i','c','p','f'))
+	if (CurrentHeader.FrameType != Electra::UtilitiesMP4::MakeBoxAtom('i','c','p','f'))
 	{
 		return false;
 	}
@@ -1177,33 +1157,33 @@ FVideoDecoderProResElectra::EConvertResult FVideoDecoderProResElectra::ConvertDe
 
 	NewOutput->Codec4CC = Codec4CC;
 
-	switch (pixelFormat)
+	switch(pixelFormat)
 	{
-		case	kCVPixelFormatType_4444AYpCbCr16:
+		case kCVPixelFormatType_4444AYpCbCr16:
 		{
-			NewOutput->PixelFormat = EElectraDecoderPlatformPixelFormat::R16G16B16A16;
-			NewOutput->PixelEncoding = EElectraDecoderPlatformPixelEncoding::YCbCr_Alpha;
+			NewOutput->PixelFormat = EPixelFormat::PF_A16B16G16R16;
+			NewOutput->PixelEncoding = EElectraTextureSamplePixelEncoding::YCbCr_Alpha;
 			break;
 		}
-		case	kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
-		case	kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
+		case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
+		case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
 		{
-			NewOutput->PixelFormat = EElectraDecoderPlatformPixelFormat::NV12;
-			NewOutput->PixelEncoding = EElectraDecoderPlatformPixelEncoding::Native;
+			NewOutput->PixelFormat = EPixelFormat::PF_NV12;
+			NewOutput->PixelEncoding = EElectraTextureSamplePixelEncoding::Native;
 			break;
 		}
-		case	kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:
-		case	kCVPixelFormatType_420YpCbCr10BiPlanarFullRange:
+		case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:
+		case kCVPixelFormatType_420YpCbCr10BiPlanarFullRange:
 		{
-			NewOutput->PixelFormat = EElectraDecoderPlatformPixelFormat::P010;
-			NewOutput->PixelEncoding = EElectraDecoderPlatformPixelEncoding::Native;
+			NewOutput->PixelFormat = EPixelFormat::PF_P010;
+			NewOutput->PixelEncoding = EElectraTextureSamplePixelEncoding::Native;
 			break;
 		}
 		default:
 		{
 			check(!"Unexpected output format!");
-			NewOutput->PixelFormat = EElectraDecoderPlatformPixelFormat::INVALID;
-			NewOutput->PixelEncoding = EElectraDecoderPlatformPixelEncoding::Native;
+			NewOutput->PixelFormat = EPixelFormat::PF_Unknown;
+			NewOutput->PixelEncoding = EElectraTextureSamplePixelEncoding::Native;
 		}
 	}
 

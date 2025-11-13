@@ -24,7 +24,7 @@ namespace uba
 	VARIABLE_MEM(MappedFileTable, g_mappedFileTable);
 	VARIABLE_MEM(ReaderWriterLock, g_consoleStringCs);
 
-	bool g_echoOn = true;
+	bool g_conEnabled[2];
 	u32 g_rulesIndex;
 	ApplicationRules* g_rules;
 	bool g_runningRemote;
@@ -32,9 +32,13 @@ namespace uba
 	bool g_allowKeepFilesInMemory = IsWindows;
 	bool g_allowOutputFiles = IsWindows;
 	bool g_suppressLogging = false;
+	u32 g_vfsEntryCount;
+	u32 g_vfsMatchingLength;
 
 	void InitSharedVariables()
 	{
+		g_conEnabled[0] = true;
+		g_conEnabled[1] = true;
 		g_virtualApplicationMem.Create();
 		g_virtualApplicationDirMem.Create();
 		g_statsMem.Create();
@@ -45,6 +49,9 @@ namespace uba
 		g_exeDirMem.Create();
 		g_systemRootMem.Create();
 		g_systemTempMem.Create();
+
+		g_vfsEntryCount = 0;
+		g_vfsMatchingLength = 0;
 
 		u64 reserveSizeMb = IsWindows ? 256 : 1024; // The sync primitives on linux/macos is much bigger
 		g_memoryBlockMem.Create(reserveSizeMb * 1024 * 1024);
@@ -174,8 +181,6 @@ namespace uba
 
 	struct VfsEntry { StringView vfs; StringView local; VfsEntry() : vfs(NoInit), local(NoInit) {}; };
 	VfsEntry g_vfsEntries[32];
-	u32 g_vfsEntryCount;
-	u32 g_vfsMatchingLength;
 
 	void PopulateVfs(BinaryReader& vfsReader)
 	{
@@ -365,7 +370,7 @@ namespace uba
 		va_start(arg, format);
 		tchar buffer[1024];
 		int count = Tvsprintf_s(buffer, 1024, format, arg);
-		if (count <= 0)
+		if (count < 0)
 		{
 			TStrcpy_s(buffer, 1024, format);
 			count = int(TStrlen(buffer));
@@ -412,7 +417,7 @@ namespace uba
 	template<typename CharType>
 	void Shared_WriteConsoleT(const CharType* chars, u32 charCount, bool isError)
 	{
-		if (!g_echoOn || g_suppressLogging)
+		if (!g_conEnabled[isError?0:1] || g_suppressLogging)
 			return;
 
 		SCOPED_WRITE_LOCK(g_consoleStringCs, lock);

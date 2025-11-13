@@ -73,6 +73,7 @@ namespace UE::RCActionPanelList
 	};
 }
 
+const FLazyName FRCActionModel::ActionModelName = "ActionModel";
 
 FRCActionModel::FRCActionModel(URCAction* InAction, const TSharedPtr<class FRCBehaviourModel> InBehaviourItem, const TSharedPtr<SRemoteControlPanel> InRemoteControlPanel)
 	: FRCLogicModeBase(InRemoteControlPanel),
@@ -314,6 +315,11 @@ void FRCActionModel::AddSpecialContextMenuOptions(FMenuBuilder& MenuBuilder)
 		{
 			EditableVirtualPropertyWidget->AddEditContextMenuOption(MenuBuilder);
 		}
+
+		const FRemoteControlCommands& Commands = FRemoteControlCommands::Get();
+
+		// 2. Select Source
+		MenuBuilder.AddMenuEntry(Commands.SelectSource);
 	}
 }
 
@@ -323,6 +329,32 @@ void FRCActionModel::OnSelectionExit()
 	{
 		EditableVirtualPropertyWidget->ExitEditMode();
 	}
+}
+
+int32 FRCActionModel::RemoveModel()
+{
+	URCAction* Action = GetAction();
+
+	if (!Action)
+	{
+		return 0;
+	}
+
+	TSharedPtr<FRCBehaviourModel> BehaviorModel = GetParentBehaviour();
+
+	if (!BehaviorModel.IsValid())
+	{
+		return 0;
+	}
+
+	URCBehaviour* Behavior = BehaviorModel->GetBehaviour();
+
+	if (!Behavior || !Behavior->ActionContainer)
+	{
+		return 0;
+	}
+
+	return Behavior->ActionContainer->RemoveAction(Action);
 }
 
 FRCPropertyIdActionType::FRCPropertyIdActionType(URCPropertyIdAction* InPropertyIdAction)

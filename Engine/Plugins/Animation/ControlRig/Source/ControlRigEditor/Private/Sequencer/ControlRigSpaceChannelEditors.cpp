@@ -126,8 +126,7 @@ static FKeyHandle SequencerOpenSpaceSwitchDialog(UControlRig* ControlRig, TArray
 	});
 	// todo: implement GetAdditionalSpacesDelegate to pull spaces from sequencer
 
-	FReply Reply = PickerWidget->OpenDialog(true);
-	if (Reply.IsEventHandled())
+	if (const TSharedPtr<SWindow> Window = PickerWidget->OpenDialog(true))
 	{
 		return Handle;
 	}
@@ -202,7 +201,7 @@ FSpaceChannelAndSection FControlRigSpaceChannelHelpers::FindSpaceChannelAndSecti
 
 	bool bFoundTrack = false;
 	
-	const TArray<FMovieSceneBinding>& Bindings = MovieScene->GetBindings();
+	const TArray<FMovieSceneBinding>& Bindings = ((const UMovieScene*)MovieScene)->GetBindings();
 	bool bRecreateCurves = false;
 	TArray<TPair<UControlRig*, FName>> ControlRigPairsToReselect;
 	for (const FMovieSceneBinding& Binding : Bindings)
@@ -216,8 +215,6 @@ FSpaceChannelAndSection FControlRigSpaceChannelHelpers::FindSpaceChannelAndSecti
 				UMovieSceneControlRigParameterSection* ActiveSection = Cast<UMovieSceneControlRigParameterSection>(ControlRigParameterTrack->GetSectionToKey(ControlName));
 				if (ActiveSection)
 				{
-					ActiveSection->Modify();
-					ControlRig->Modify();
 					SpaceChannelAndSection.SectionToKey = ActiveSection;
 					FSpaceControlNameAndChannel* NameAndChannel = ActiveSection->GetSpaceChannel(ControlName);
 					if (NameAndChannel)
@@ -226,6 +223,7 @@ FSpaceChannelAndSection FControlRigSpaceChannelHelpers::FindSpaceChannelAndSecti
 					}
 					else if (bCreateIfNeeded)
 					{
+						ControlRig->Modify();
 						if (ControlRig->IsControlSelected(ControlName))
 						{
 							TPair<UControlRig*, FName> Pair;
@@ -234,6 +232,8 @@ FSpaceChannelAndSection FControlRigSpaceChannelHelpers::FindSpaceChannelAndSecti
 							ControlRigPairsToReselect.Add(Pair);
 						}
 						ActiveSection->AddSpaceChannel(ControlName, true /*ReconstructChannelProxy*/);
+						//important we don't want the adding of the space channel to be in the undo since we want the channel to stick around if we get undone
+						ActiveSection->Modify();
 						NameAndChannel = ActiveSection->GetSpaceChannel(ControlName);
 						if (NameAndChannel)
 						{
@@ -299,17 +299,27 @@ static TTuple<FRigControlElement*, FChannelMapInfo*, int32, int32> GetControlAnd
 *  4) For 1-3 we always compensate any transform keys to the new space
 */
 
-FKeyHandle FControlRigSpaceChannelHelpers::SequencerKeyControlRigSpaceChannel(UControlRig* ControlRig, ISequencer* Sequencer, FMovieSceneControlRigSpaceChannel* Channel, UMovieSceneSection* SectionToKey, FFrameNumber Time, URigHierarchy* RigHierarchy, const FRigElementKey& ControlKey, const FRigElementKey& SpaceKey)
+FKeyHandle FControlRigSpaceChannelHelpers::SequencerKeyControlRigSpaceChannel(
+	UControlRig* ControlRig,
+	ISequencer* Sequencer,
+	FMovieSceneControlRigSpaceChannel* Channel,
+	UMovieSceneSection* SectionToKey,
+	FFrameNumber Time,
+	URigHierarchy* RigHierarchy,
+	const FRigElementKey& ControlKey,
+	const FRigElementKey& SpaceKey)
 {
 	FKeyHandle Handle = FKeyHandle::Invalid();
-	if (bDoNotCompensate == true || ControlRig == nullptr || Sequencer == nullptr || Sequencer->GetFocusedMovieSceneSequence() == nullptr || Sequencer->GetFocusedMovieSceneSequence()->GetMovieScene() == nullptr)
+
+	UMovieSceneSequence* MovieSceneSequence = Sequencer ? Sequencer->GetFocusedMovieSceneSequence() : nullptr;
+	UMovieScene* MovieScene = MovieSceneSequence ? MovieSceneSequence->GetMovieScene() : nullptr;
+	if (bDoNotCompensate == true || ControlRig == nullptr || !MovieScene)
 	{
 		return Handle;
 	}
 
 	TGuardValue<bool> CompensateGuard(bDoNotCompensate, true);
 
-	URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
 	FMovieSceneControlRigSpaceBaseKey ExistingValue, PreviousValue;
 	using namespace UE::MovieScene;
 	EvaluateChannel(Channel, Time, ExistingValue);
@@ -348,15 +358,25 @@ FKeyHandle FControlRigSpaceChannelHelpers::SequencerKeyControlRigSpaceChannel(UC
 	//we only key if the value is different.
 	if (Value != ExistingValue)
 	{
-		FFrameRate TickResolution = Sequencer->GetFocusedTickResolution();
-		FMovieSceneSequenceTransform RootToLocalTransform = Sequencer->GetFocusedMovieSceneSequenceTransform();
-
+		const FFrameRate TickResolution = Sequencer->GetFocusedTickResolution();
+		const FMovieSceneSequenceTransform RootToLocalTransform = Sequencer->GetFocusedMovieSceneSequenceTransform();
+		const FMovieSceneInverseSequenceTransform LocalToRootTransform = RootToLocalTransform.Inverse();
+		
+		const FConstraintsManagerController& Controller = FConstraintsManagerController::Get(ControlRig->GetWorld());
+		auto EvaluateSequencer = [Sequencer, TickResolution, &Controller](const FFrameTime& Time)
+		{
+			FMovieSceneContext SceneContext(FMovieSceneEvaluationRange(Time, TickResolution), Sequencer->GetPlaybackStatus());
+			SceneContext.SetHasJumped(true);
+			
+			Sequencer->GetEvaluationTemplate().EvaluateSynchronousBlocking(SceneContext);
+			Controller.EvaluateAllConstraints();
+		};
+		
 		//make sure to evaluate first frame
 		FFrameTime CurrentTime(Time);
-		CurrentTime = RootToLocalTransform.Inverse().TryTransformTime(CurrentTime).Get(CurrentTime);
+		CurrentTime = LocalToRootTransform.TryTransformTime(CurrentTime).Get(CurrentTime);
 
-		FMovieSceneContext SceneContext = FMovieSceneContext(FMovieSceneEvaluationRange(CurrentTime, TickResolution), Sequencer->GetPlaybackStatus()).SetHasJumped(true);
-		Sequencer->GetEvaluationTemplate().EvaluateSynchronousBlocking(SceneContext);
+		EvaluateSequencer(CurrentTime);
 		ControlRig->Evaluate_AnyThread();
 
 		TArray<FFrameNumber> Frames;
@@ -366,17 +386,37 @@ FKeyHandle FControlRigSpaceChannelHelpers::SequencerKeyControlRigSpaceChannel(UC
 		bool bSetPreviousKey = true;
 		//find all of the times in the space after this time we now need to compensate for
 		TSortedMap<FFrameNumber, FFrameNumber> ExtraFrames;
-		FControlRigSpaceChannelHelpers::GetFramesInThisSpaceAfterThisTime(ControlRig, ControlKey.Name, ExistingValue,
-			Channel, SectionToKey, Time, ExtraFrames);
+		GetFramesInThisSpaceAfterThisTime(ControlRig, ControlKey.Name, ExistingValue, Channel, SectionToKey, Time, ExtraFrames);
+		SectionToKey->Modify();
+		UMovieSceneControlRigParameterSection* ControlRigSection = Cast<UMovieSceneControlRigParameterSection>(SectionToKey);
+
 		if (ExtraFrames.Num() > 0)
 		{
 			for (const TPair<FFrameNumber, FFrameNumber>& Frame : ExtraFrames)
 			{
 				Frames.Add(Frame.Value);
 			}
+			//if the next space is the same as the new one, then we delete those transform frame and space key if it exists
+			FMovieSceneControlRigSpaceBaseKey NextValue;
+			using namespace UE::MovieScene;
+			FFrameNumber NextSpaceTime = Frames[Frames.Num() - 1] + 1;
+			EvaluateChannel(Channel, NextSpaceTime, NextValue);
+			if (NextValue == Value)
+			{
+				int32 ExistingIndex = ChannelInterface.FindKey(NextSpaceTime);
+				if (ExistingIndex != INDEX_NONE)
+				{
+					ChannelInterface.RemoveKey(ExistingIndex);
+					if (ControlRigSection)
+					{
+						FControlRigSpaceChannelHelpers::DeleteTransformKeysAtThisTime(ControlRig, ControlRigSection, ControlKey.Name, NextSpaceTime -1);
+						Frames.SetNum(Frames.Num() - 1);
+					}
+				}
+			}
+
 		}
-		SectionToKey->Modify();
-		const FFrameNumber StartFrame = Sequencer->GetFocusedMovieSceneSequence()->GetMovieScene()->GetPlaybackRange().GetLowerBoundValue();
+		const FFrameNumber StartFrame = MovieScene->GetPlaybackRange().GetLowerBoundValue();
 		if (StartFrame == Time)
 		{
 			bSetPreviousKey = false;
@@ -392,18 +432,14 @@ FKeyHandle FControlRigSpaceChannelHelpers::SequencerKeyControlRigSpaceChannel(UC
 		}
 
 		TArray<FTransform> ControlRigParentWorldTransforms;
-		ControlRigParentWorldTransforms.SetNum(Frames.Num());
-		for (FTransform& WorldTransform : ControlRigParentWorldTransforms)
-		{
-			WorldTransform  = FTransform::Identity;
-		}
+		ControlRigParentWorldTransforms.Init(FTransform::Identity, Frames.Num());
+		
 		TArray<FTransform> ControlWorldTransforms;
 		FControlRigSnapper Snapper;
 		Snapper.GetControlRigControlTransforms(Sequencer, ControlRig, ControlKey.Name, Frames, ControlRigParentWorldTransforms, ControlWorldTransforms);
 
 		// store tangents to keep the animation when switching 
 		TArray<FMovieSceneTangentData> Tangents;
-		UMovieSceneControlRigParameterSection* ControlRigSection = Cast<UMovieSceneControlRigParameterSection>(SectionToKey);
 		if (ControlRigSection)
 		{
 			FChannelMapInfo* pChannelIndex = nullptr;
@@ -454,30 +490,28 @@ FKeyHandle FControlRigSpaceChannelHelpers::SequencerKeyControlRigSpaceChannel(UC
 				{
 					ChannelInterface.DeleteKeys(OurKeyHandles);
 				}
-				//now delete any extra TimeOfDelete -1
+
+				// now delete any extra TimeOfDelete -1
 				// NOTE do we need to update the tangents here?
-				FControlRigSpaceChannelHelpers::DeleteTransformKeysAtThisTime(ControlRig, ControlRigSection, ControlKey.Name, Time - 1);
+				DeleteTransformKeysAtThisTime(ControlRig, ControlRigSection, ControlKey.Name, Time - 1);
 				bSetPreviousKey = false; //also don't set previous
 			}
 		}
 
-		FMovieSceneInverseSequenceTransform LocalToRootTransform = RootToLocalTransform.Inverse();
+		FRigControlModifiedContext Context(EControlRigSetKey::Always);
+		constexpr bool bNoUndo = false,  bNoPython = false, bFixEulerFlips = true;
 
 		//do any compensation or previous key adding
-		FRigControlModifiedContext Context;
-		Context.SetKey = EControlRigSetKey::Always;
-
 		// set previous key if we're going to switch space
 		if (bSetPreviousKey)
 		{
 			FFrameTime GlobalTime(Time - 1);
 			GlobalTime = LocalToRootTransform.TryTransformTime(GlobalTime).Get(GlobalTime);
 
-			SceneContext = FMovieSceneContext(FMovieSceneEvaluationRange(GlobalTime, TickResolution), Sequencer->GetPlaybackStatus()).SetHasJumped(true);
-			Sequencer->GetEvaluationTemplate().EvaluateSynchronousBlocking(SceneContext);
+			EvaluateSequencer(GlobalTime);
 
 			Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Time - 1));
-			ControlRig->SetControlGlobalTransform(ControlKey.Name, ControlWorldTransforms[0], true, Context, false /*undo*/, false /*bPrintPython*/, true/* bFixEulerFlips*/);
+			ControlRig->SetControlGlobalTransform(ControlKey.Name, ControlWorldTransforms[0], true, Context, bNoUndo, bNoPython, bFixEulerFlips);
 			if (ControlRig->IsAdditive())
 			{
 				// We need to evaluate in order to trigger a notification
@@ -507,12 +541,13 @@ FKeyHandle FControlRigSpaceChannelHelpers::SequencerKeyControlRigSpaceChannel(UC
 			FFrameTime GlobalTime(Frame);
 			GlobalTime = LocalToRootTransform.TryTransformTime(GlobalTime).Get(GlobalTime);
 
-			SceneContext = FMovieSceneContext(FMovieSceneEvaluationRange(GlobalTime, TickResolution), Sequencer->GetPlaybackStatus()).SetHasJumped(true);
-			Sequencer->GetEvaluationTemplate().EvaluateSynchronousBlocking(SceneContext);
+			EvaluateSequencer(GlobalTime);
 
 			ControlRig->Evaluate_AnyThread();
+
 			Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
-			ControlRig->SetControlGlobalTransform(ControlKey.Name, ControlWorldTransforms[FramesIndex], true, Context, false /*undo*/, false /*bPrintPython*/, true/* bFixEulerFlips*/);
+			ControlRig->SetControlGlobalTransform(ControlKey.Name, ControlWorldTransforms[FramesIndex], true, Context, bNoUndo, bNoPython, bFixEulerFlips);
+
 			if (ControlRig->IsAdditive())
 			{
 				// We need to evaluate in order to trigger a notification
@@ -564,7 +599,6 @@ static EControlRigContextChannelToKey GetCurrentTransformKeysAtThisTime(UControl
 
 				if (FRigControlElement* ControlElement = ControlRig->FindControl(ControlName))
 				{
-					FMovieSceneControlRigSpaceBaseKey Value;
 					switch (ControlElement->Settings.ControlType)
 					{
 					case ERigControlType::Position:
@@ -762,7 +796,6 @@ void FControlRigSpaceChannelHelpers::DeleteTransformKeysAtThisTime(UControlRig* 
 
 			if (FRigControlElement* ControlElement = ControlRig->FindControl(ControlName))
 			{
-				FMovieSceneControlRigSpaceBaseKey Value;
 				switch (ControlElement->Settings.ControlType)
 				{
 					case ERigControlType::Position:
@@ -1224,7 +1257,6 @@ void FControlRigSpaceChannelHelpers::HandleSpaceKeyTimeChanged(UControlRig* Cont
 				FFrameNumber Delta = NextFrame - CurrentFrame;
 				if (FRigControlElement* ControlElement = ControlRig->FindControl(ControlName))
 				{
-					FMovieSceneControlRigSpaceBaseKey Value;
 					switch (ControlElement->Settings.ControlType)
 					{
 						case ERigControlType::Position:
@@ -1303,7 +1335,7 @@ UMovieSceneControlRigParameterSection* FControlRigSpaceChannelHelpers::GetContro
 	{
 		return nullptr;
 	}
-	const TArray<FMovieSceneBinding>& Bindings = MovieScene->GetBindings();
+	const TArray<FMovieSceneBinding>& Bindings = ((const UMovieScene*)MovieScene)->GetBindings();
 	for (const FMovieSceneBinding& Binding : Bindings)
 	{
 		UMovieSceneControlRigParameterTrack* ControlRigParameterTrack = Cast<UMovieSceneControlRigParameterTrack>(MovieScene->FindTrack(UMovieSceneControlRigParameterTrack::StaticClass(), Binding.GetObjectGuid(), NAME_None));
@@ -1323,7 +1355,7 @@ void FControlRigSpaceChannelHelpers::CompensateIfNeeded(
 	UControlRig* ControlRig,
 	ISequencer* Sequencer,
 	UMovieSceneControlRigParameterSection* Section,
-	TOptional<FFrameNumber>& OptionalTime, 
+	const TOptional<FFrameNumber>& OptionalTime, 
 	bool bCompPreviousTick)
 {
 	if (bDoNotCompensate == true)
@@ -1500,7 +1532,6 @@ FReply FControlRigSpaceChannelHelpers::OpenBakeDialog(ISequencer* Sequencer, FMo
 			FRigSpacePickerBakeSettings Settings;
 
 			const FFrameRate TickResolution = Sequencer->GetFocusedTickResolution();
-			FMovieSceneControlRigSpaceBaseKey Value;
 
 			URigHierarchy* RigHierarchy = ControlRig->GetHierarchy();
 			Settings.TargetSpace = URigHierarchy::GetDefaultParentKey();

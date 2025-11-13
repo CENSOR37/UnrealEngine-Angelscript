@@ -34,14 +34,19 @@ namespace AndroidVulkan
 {
 	void VKSwappyPostWaitCallback(void*, int64_t cpu_time_ns, int64_t gpu_time_ns)
 	{
-		GRHIGPUFrameTimeHistory.PushFrameCycles(1'000'000'000.0, gpu_time_ns);
+		const double GPUTimeInSeconds = (double)gpu_time_ns / 1000000000.0;
+		uint64 Cycles = GPUTimeInSeconds / FPlatformTime::GetSecondsPerCycle64();
+		GetDynamicRHI<FVulkanDynamicRHI>()->ExternalGPUTime = Cycles;
 	}
 
 	void SetSwappyPostWaitCallback()
 	{
-		SwappyTracer Tracer = { 0 };
-		Tracer.postWait = VKSwappyPostWaitCallback;
-		SwappyVk_injectTracer(&Tracer);
+		UE_CALL_ONCE([]
+		{
+			SwappyTracer Tracer = { 0 };
+			Tracer.postWait = VKSwappyPostWaitCallback;
+			SwappyVk_injectTracer(&Tracer);
+		});
 
 		int32 FrameTimeFenceInMillis = FAndroidPlatformRHIFramePacer::CVarSwappyGPUFrameTimeFence.GetValueOnAnyThread();
 
@@ -113,6 +118,7 @@ TArray<TArray<ANSICHAR>> FVulkanAndroidPlatform::SwappyRequiredExtensions;
 int32 FVulkanAndroidPlatform::AFBCWorkaroundOption = 0;
 int32 FVulkanAndroidPlatform::ASTCWorkaroundOption = 0;
 bool FVulkanAndroidPlatform::bRequiresDepthStencilFullWrite = false;
+bool FVulkanAndroidPlatform::bRequiresMergedRenderPassDepthStencilLayout = false;
 
 #define CHECK_VK_ENTRYPOINTS(Type,Func) if (VulkanDynamicAPI::Func == NULL) { bFoundAllEntryPoints = false; UE_LOG(LogRHI, Warning, TEXT("Failed to find entry point for %s"), TEXT(#Func)); }
 
@@ -397,7 +403,7 @@ void FVulkanAndroidPlatform::InitDevice(FVulkanDevice* InDevice)
 	{
 		FVulkanQueue* GfxQueue = InDevice->GetGraphicsQueue();
 		check(GfxQueue);
-		SwappyVk_setQueueFamilyIndex(InDevice->GetInstanceHandle(), GfxQueue->GetHandle(), GfxQueue->GetFamilyIndex());
+		SwappyVk_setQueueFamilyIndex(InDevice->GetHandle(), GfxQueue->GetHandle(), GfxQueue->GetFamilyIndex());
 	}
 #endif
 }
@@ -869,6 +875,20 @@ void FVulkanAndroidPlatform::SetupRequiresDepthStencilFullWriteWorkaround(const 
 	}
 }
 
+void FVulkanAndroidPlatform::SetupRequiresMergedDepthStencilLayoutWorkaround(const FVulkanDevice& Device)
+{
+	bRequiresMergedRenderPassDepthStencilLayout = false;
+	if (Device.GetVendorId() == EGpuVendorId::Arm)
+	{
+		const uint32_t DriverVersion = Device.GetDeviceProperties().driverVersion;
+		if (DriverVersion < VK_MAKE_API_VERSION(0, 54, 1, 0))
+		{
+			bRequiresMergedRenderPassDepthStencilLayout = true;
+			UE_LOG(LogRHI, Display, TEXT("Enabling workaround that avoids usage of dedicated stencil layout via VkAttachmentDescriptionStencilLayout."));
+		}
+	}
+}
+
 bool FVulkanAndroidPlatform::FramePace(FVulkanDevice& Device, void* WindowHandle, VkSwapchainKHR Swapchain, uint32 PresentID, VkPresentInfoKHR& Info)
 {
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_VulkanAndroid_FramePace);
@@ -889,13 +909,13 @@ bool FVulkanAndroidPlatform::FramePace(FVulkanDevice& Device, void* WindowHandle
 			if (CachedSyncInterval != 0)
 			{
 				// Multiple of sync interval, use swappy directly
-				SwappyVk_setSwapIntervalNS(Device.GetInstanceHandle(), Swapchain, (1000000000L) / (int64)CurrentFramePace);
+				SwappyVk_setSwapIntervalNS(Device.GetHandle(), Swapchain, (1000000000L) / (int64)CurrentFramePace);
 				bVsyncMultiple = true;
 			}
 			else
 			{
 				// Unsupported frame rate. Set to higher refresh rate and use CPU frame pacer to limit to desired frame pace
-				SwappyVk_setSwapIntervalNS(Device.GetInstanceHandle(), Swapchain, (1000000000L) / (int64)CachedRefreshRate);
+				SwappyVk_setSwapIntervalNS(Device.GetHandle(), Swapchain, (1000000000L) / (int64)CachedRefreshRate);
 				// indicate that the RHI should perform CPU frame pacing to handle the requested frame rate
 				bVsyncMultiple = false;
 			}
@@ -1751,6 +1771,16 @@ void FVulkanAndroidPlatform::StopRemoteCompileServices()
 	}
 }
 
+FString FVulkanAndroidPlatform::GetCompiledPSOCacheTopFolderPath()
+{
+#if USE_ANDROID_FILE
+	extern FString GExternalFilePath;
+	return GExternalFilePath / TEXT("VulkanProgramBinaryCache");
+#else
+	return FVulkanGenericPlatform::GetCompiledPSOCacheTopFolderPath();
+#endif
+}
+
 VkPipelineCache FVulkanAndroidPlatform::PrecompilePSO(
 		FVulkanDevice* Device, 
 		const TArrayView<uint8> OptionalPSOCacheData, 
@@ -1887,7 +1917,7 @@ VkPipelineCache FVulkanAndroidPlatform::PrecompilePSO(
 							PipelineCacheCreateInfo.flags = 0;
 							PipelineCacheCreateInfo.pInitialData = ResultSharedBuffer + sizeof(ResultMemSize);
 							PipelineCacheCreateInfo.initialDataSize = ResultSize;
-							VERIFYVULKANRESULT(VulkanRHI::vkCreatePipelineCache(Device->GetInstanceHandle(), &PipelineCacheCreateInfo, VULKAN_CPU_ALLOCATOR, &ReturnPipelineCache));
+							VERIFYVULKANRESULT(VulkanRHI::vkCreatePipelineCache(Device->GetHandle(), &PipelineCacheCreateInfo, VULKAN_CPU_ALLOCATOR, &ReturnPipelineCache));
 							AfterSize = ResultSize - OptionalPSOCacheData.Num();
 						}
 					}
@@ -1960,6 +1990,7 @@ void FVulkanAndroidPlatform::PostInitGPU(const FVulkanDevice& InDevice)
 {
 	SetupImageMemoryRequirementWorkaround(InDevice);
 	SetupRequiresDepthStencilFullWriteWorkaround(InDevice);
+	SetupRequiresMergedDepthStencilLayoutWorkaround(InDevice);
 
 	// start external compilers if precaching is specified.	
 	static const auto CVarChunkedPSOCache = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Vulkan.UseChunkedPSOCache"));
@@ -2005,16 +2036,16 @@ void FVulkanAndroidPlatform::SetupImageMemoryRequirementWorkaround(const FVulkan
 
 		VkImage Image0;
 		VkMemoryRequirements Image0Mem;
-		VERIFYVULKANRESULT(VulkanRHI::vkCreateImage(InDevice.GetInstanceHandle(), &ImageCreateInfo, VULKAN_CPU_ALLOCATOR, &Image0));
-		VulkanRHI::vkGetImageMemoryRequirements(InDevice.GetInstanceHandle(), Image0, &Image0Mem);
-		VulkanRHI::vkDestroyImage(InDevice.GetInstanceHandle(), Image0, VULKAN_CPU_ALLOCATOR);
+		VERIFYVULKANRESULT(VulkanRHI::vkCreateImage(InDevice.GetHandle(), &ImageCreateInfo, VULKAN_CPU_ALLOCATOR, &Image0));
+		VulkanRHI::vkGetImageMemoryRequirements(InDevice.GetHandle(), Image0, &Image0Mem);
+		VulkanRHI::vkDestroyImage(InDevice.GetHandle(), Image0, VULKAN_CPU_ALLOCATOR);
 
 		VkImage ImageMutable;
 		VkMemoryRequirements ImageMutableMem;
 		ImageCreateInfo.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-		VERIFYVULKANRESULT(VulkanRHI::vkCreateImage(InDevice.GetInstanceHandle(), &ImageCreateInfo, VULKAN_CPU_ALLOCATOR, &ImageMutable));
-		VulkanRHI::vkGetImageMemoryRequirements(InDevice.GetInstanceHandle(), ImageMutable, &ImageMutableMem);
-		VulkanRHI::vkDestroyImage(InDevice.GetInstanceHandle(), ImageMutable, VULKAN_CPU_ALLOCATOR);
+		VERIFYVULKANRESULT(VulkanRHI::vkCreateImage(InDevice.GetHandle(), &ImageCreateInfo, VULKAN_CPU_ALLOCATOR, &ImageMutable));
+		VulkanRHI::vkGetImageMemoryRequirements(InDevice.GetHandle(), ImageMutable, &ImageMutableMem);
+		VulkanRHI::vkDestroyImage(InDevice.GetHandle(), ImageMutable, VULKAN_CPU_ALLOCATOR);
 
 		VkImage ImageStorage;
 		VkMemoryRequirements ImageStorageMem;
@@ -2023,9 +2054,9 @@ void FVulkanAndroidPlatform::SetupImageMemoryRequirementWorkaround(const FVulkan
 			ImageCreateInfo.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
 			ImageCreateInfo.flags = 0;
 		}
-		VERIFYVULKANRESULT(VulkanRHI::vkCreateImage(InDevice.GetInstanceHandle(), &ImageCreateInfo, VULKAN_CPU_ALLOCATOR, &ImageStorage));
-		VulkanRHI::vkGetImageMemoryRequirements(InDevice.GetInstanceHandle(), ImageStorage, &ImageStorageMem);
-		VulkanRHI::vkDestroyImage(InDevice.GetInstanceHandle(), ImageStorage, VULKAN_CPU_ALLOCATOR);
+		VERIFYVULKANRESULT(VulkanRHI::vkCreateImage(InDevice.GetHandle(), &ImageCreateInfo, VULKAN_CPU_ALLOCATOR, &ImageStorage));
+		VulkanRHI::vkGetImageMemoryRequirements(InDevice.GetHandle(), ImageStorage, &ImageStorageMem);
+		VulkanRHI::vkDestroyImage(InDevice.GetHandle(), ImageStorage, VULKAN_CPU_ALLOCATOR);
 
 		const float MEM_SIZE_THRESHOLD = 1.5f;
 		const float IMAGE0_SIZE = (float)Image0Mem.size;
@@ -2061,17 +2092,17 @@ void FVulkanAndroidPlatform::SetupImageMemoryRequirementWorkaround(const FVulkan
 
 		VkImage ImageOptimal_ASTC;
 		VkMemoryRequirements ImageOptimalMem_ASTC;
-		VERIFYVULKANRESULT(VulkanRHI::vkCreateImage(InDevice.GetInstanceHandle(), &ImageCreateInfo, VULKAN_CPU_ALLOCATOR, &ImageOptimal_ASTC));
-		VulkanRHI::vkGetImageMemoryRequirements(InDevice.GetInstanceHandle(), ImageOptimal_ASTC, &ImageOptimalMem_ASTC);
-		VulkanRHI::vkDestroyImage(InDevice.GetInstanceHandle(), ImageOptimal_ASTC, VULKAN_CPU_ALLOCATOR);
+		VERIFYVULKANRESULT(VulkanRHI::vkCreateImage(InDevice.GetHandle(), &ImageCreateInfo, VULKAN_CPU_ALLOCATOR, &ImageOptimal_ASTC));
+		VulkanRHI::vkGetImageMemoryRequirements(InDevice.GetHandle(), ImageOptimal_ASTC, &ImageOptimalMem_ASTC);
+		VulkanRHI::vkDestroyImage(InDevice.GetHandle(), ImageOptimal_ASTC, VULKAN_CPU_ALLOCATOR);
 
 		ImageCreateInfo.tiling = VK_IMAGE_TILING_LINEAR;
 
 		VkImage ImageLinear_ASTC;
 		VkMemoryRequirements ImageLinearMem_ASTC;
-		VERIFYVULKANRESULT(VulkanRHI::vkCreateImage(InDevice.GetInstanceHandle(), &ImageCreateInfo, VULKAN_CPU_ALLOCATOR, &ImageLinear_ASTC));
-		VulkanRHI::vkGetImageMemoryRequirements(InDevice.GetInstanceHandle(), ImageLinear_ASTC, &ImageLinearMem_ASTC);
-		VulkanRHI::vkDestroyImage(InDevice.GetInstanceHandle(), ImageLinear_ASTC, VULKAN_CPU_ALLOCATOR);
+		VERIFYVULKANRESULT(VulkanRHI::vkCreateImage(InDevice.GetHandle(), &ImageCreateInfo, VULKAN_CPU_ALLOCATOR, &ImageLinear_ASTC));
+		VulkanRHI::vkGetImageMemoryRequirements(InDevice.GetHandle(), ImageLinear_ASTC, &ImageLinearMem_ASTC);
+		VulkanRHI::vkDestroyImage(InDevice.GetHandle(), ImageLinear_ASTC, VULKAN_CPU_ALLOCATOR);
 
 
 		const float MEM_SIZE_THRESHOLD = 2.0f;
@@ -2126,3 +2157,10 @@ FString FVulkanAndroidPlatform::GetVulkanProfileNameForFeatureLevel(ERHIFeatureL
 	}
 	return ProfileName;
 } 
+
+void FVulkanAndroidPlatform::OnGPUCrash(const TCHAR* Message)
+{
+	// trigger a fatal message which will make it visible to crash reporter.
+	GLog->Panic();
+	UE_LOG(LogVulkanRHI, Fatal, TEXT("%s"), Message);
+}

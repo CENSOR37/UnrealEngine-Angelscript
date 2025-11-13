@@ -14,15 +14,14 @@
 
 #include <atomic>
 
+#include "LiveLinkRecording.h"
 #include "LiveLinkRecordingRangeHelpers.h"
 
 enum class ELiveLinkHubPlaybackState : uint8;
 class ILiveLinkClient;
 struct FLiveLinkRecordingData;
 class FRunnableThread;
-class ULiveLinkRecording;
 class ULiveLinkPreset;
-class ULiveLinkRecording;
 class SWidget;
 class FLiveLinkHubAtomicQualifiedFrameTime;
 
@@ -32,8 +31,8 @@ public:
 	FLiveLinkHubPlaybackController();
 	virtual ~FLiveLinkHubPlaybackController() override;
 
-	/** Create the playback widget. */
-	TSharedRef<SWidget> MakePlaybackWidget();
+	/** Get the playback widget and create it if it doesn't exists. */
+	TSharedRef<SWidget> GetPlaybackWidget();
 
 	/** Apply the recording's preset then prepare the data needed to playback. */
 	void PreparePlayback(ULiveLinkRecording* InLiveLinkRecording);
@@ -64,7 +63,8 @@ public:
 	 * @param EjectCompletionCallback Callback after ejection occurs.
 	 * @param InRecording The specific recording to eject and unload. If null, the RecordingToPlay is used. 
 	 */
-	void EjectAndUnload(TFunction<void()> EjectCompletionCallback = nullptr, const ULiveLinkRecording* InRecording = nullptr, bool bClosePlaybackTab = true);
+	void EjectAndUnload(const TFunction<void()>& EjectCompletionCallback = nullptr,
+		const ULiveLinkRecording* InRecording = nullptr, bool bClosePlaybackTab = true);
 
 	/**
 	 * Completely unload a recording package.
@@ -78,6 +78,9 @@ public:
 	 */
 	void UnloadRecordingPackage(const TWeakObjectPtr<UPackage>& InPackage, bool bUnloadNextTick = false);
 	
+	/** Create a pop up window that shows available recordings to play. */
+	void OnSelectRecording();
+
 	/** Go to a specific time. */
 	void GoToTime(FQualifiedFrameTime InTime);
 	
@@ -111,7 +114,7 @@ public:
 	/** If the controller is ready for commands. */
 	bool IsReady() const
 	{
-		return bIsReady;
+		return bIsReady && GetRecording() && !GetRecording()->IsLoadingEntireRecording();
 	}
 	
 	/** If a recording is loaded into the controller. */
@@ -150,6 +153,18 @@ public:
 		bLoopPlayback.store(bInLoop);
 	}
 
+	/** Sets the play rate (time dilation multiplier) of playback. */
+	void SetPlayRate(float InPlayRate)
+	{
+		PlayRate = InPlayRate;
+		// Reset the PlaybackStartTime and playhead since we're modifying the play rate.
+		GoToTime(GetCurrentTime());
+		if (!bIsPaused)
+		{
+			BeginPlayback(bIsReverse);
+		}
+	}
+
 	/** Retrieve the current recording's name. */
 	FString GetRecordingName() const;
 	
@@ -157,6 +172,18 @@ public:
 	FTSSimpleMulticastDelegate& OnPlaybackFinished()
 	{
 		return PlaybackFinishedDelegate;
+	}
+
+	/** Delegate called when recording playback is ready. */
+	FTSSimpleMulticastDelegate& OnPlaybackReady()
+	{
+		return PlaybackReadyDelegate;
+	}
+
+	/** Set whether the playback tab should be closed when the eject button is pressed. */
+	void SetClosePlaybackTabOnEject(bool bCloseOnEject)
+	{
+		bClosePlaybackTabOnEject = bCloseOnEject;
 	}
 	
 	/** Create the playback thread. */
@@ -204,7 +231,24 @@ private:
 	/** Handles the user clicking the pause button to resume playback. */
 	void OnPausePlayback();
 
+	/** Handles pausing the recording while we're scrubbing. */
+	void OnScrubbingStart();
+
+	/** Handles resuming the recording when we end scrubbing. */
+	void OnScrubbingEnd();
+
+	/** Get all playback subjects. */
+	TArray<FLiveLinkSubjectKey> GetPlaybackSubjects() const;
+
+	/** Pauses all playback subjects. */
+	void PausePlaybackSubjects() const;
+
+	/** Unpauses all playback subjects. */
+	void UnpausePlaybackSubjects() const;
+
 private:
+	/** Cached pointer to the playback widget. */
+	TWeakPtr<SWidget> PlaybackWidget;
 	/** If the system has established a connection with the client. */
 	bool bIsReady = false;
 	/** Flag for terminating the thread loop */
@@ -217,6 +261,8 @@ private:
 	std::atomic<bool> bIsPlaybackWaiting = false;
 	/** Whether a recording is playing. */
 	std::atomic<bool> bIsPlaying = false;
+	/** Stop requested. */
+	std::atomic<bool> bIsStopping = false;
 	/** Whether we're currently paused. */
 	std::atomic<bool> bIsPaused = false;
 	/** If the recording is playing in reverse. */
@@ -231,6 +277,8 @@ private:
 	TStrongObjectPtr<ULiveLinkRecording> RecordingToPlay;
 	/** Delegate called when a recording playback is finished (if it's not looping). */
 	FTSSimpleMulticastDelegate PlaybackFinishedDelegate;
+	/** Delegate called when recording playback is ready. */
+	FTSSimpleMulticastDelegate PlaybackReadyDelegate;
 	/** Preset used to rollback the hub to its previous state after playing a recording. */
 	TStrongObjectPtr<ULiveLinkPreset> RollbackPreset;
 	/** Atomic bool keeping track of whether we should loop the playback. */
@@ -242,6 +290,9 @@ private:
 	ILiveLinkClient* Client = nullptr;
 	/** Time that the playback started. */
 	double PlaybackStartTime = 0.0;
+	double TimeDilationAdjustedCurrentTime = 0.0;
+	std::atomic<float> PlayRate = 1;
+
 	/** Playhead for the current playback. */
 	TSharedPtr<FLiveLinkHubAtomicQualifiedFrameTime, ESPMode::ThreadSafe> Playhead;
 
@@ -259,4 +310,13 @@ private:
 
 	/** The last sent static frame index. Used to ensure we only send static data when necessary. */
 	TMap<FLiveLinkSubjectKey, int32> LastStaticFrameIndex;
+
+	/** Window that displays the list of recordings that can be played back. */
+	TSharedPtr<class SWindow> RecordingPickerWindow;
+
+	/** Keeps track of whether the recording was paused when starting to scrub to ensure we don't pause if we scrub while playing. */
+	bool bStartedScrubbingPaused = false;
+
+	/** Whether to close the playback tab when ejecting a recording. */
+	bool bClosePlaybackTabOnEject = false;
 };

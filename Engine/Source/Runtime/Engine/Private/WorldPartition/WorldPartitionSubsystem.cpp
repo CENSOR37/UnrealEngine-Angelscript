@@ -449,7 +449,7 @@ TMap<FActorContainerID, TSet<FGuid>> UWorldPartitionSubsystem::GetFilteredActors
 
 bool UWorldPartitionSubsystem::IsRunningConvertWorldPartitionCommandlet()
 {
-	static UClass* WorldPartitionConvertCommandletClass = FindObject<UClass>(nullptr, TEXT("/Script/UnrealEd.WorldPartitionConvertCommandlet"), true);
+	static UClass* WorldPartitionConvertCommandletClass = FindObject<UClass>(nullptr, TEXT("/Script/UnrealEd.WorldPartitionConvertCommandlet"), EFindObjectFlags::ExactClass);
 	check(WorldPartitionConvertCommandletClass);
 	return GetRunningCommandletClass() && GetRunningCommandletClass()->IsChildOf(WorldPartitionConvertCommandletClass);
 }
@@ -610,7 +610,9 @@ void UWorldPartitionSubsystem::OnWorldPartitionUninitialized(UWorldPartition* In
 			for (ULevelStreaming* StreamingLevel : OwningWorld->GetStreamingLevels())
 			{
 				UWorldPartitionLevelStreamingDynamic* WorldPartitionStreamingLevel = Cast<UWorldPartitionLevelStreamingDynamic>(StreamingLevel);
-				if (WorldPartitionStreamingLevel && (WorldPartitionStreamingLevel->GetOuterWorldPartition() == WorldPartition))
+				if (WorldPartitionStreamingLevel && 
+					(WorldPartitionStreamingLevel->GetOuterWorldPartition() == WorldPartition) && 
+					(WorldPartitionStreamingLevel->GetLevelStreamingState() != ELevelStreamingState::FailedToLoad))
 				{
 					GetPendingStreamingLevels().Add(WorldPartitionStreamingLevel);
 				}
@@ -680,7 +682,7 @@ void UWorldPartitionSubsystem::OnLevelStreamingStateChanged(UWorld* InWorld, con
 
 	UpdateLoadingAndPendingLoadStreamingLevels(InStreamingLevel);
 
-	if (NewState == ELevelStreamingState::Removed)
+	if ((NewState == ELevelStreamingState::Removed) || (NewState == ELevelStreamingState::FailedToLoad))
 	{
 		if (const UWorldPartitionLevelStreamingDynamic* WorldPartitionStreamingLevel = Cast<const UWorldPartitionLevelStreamingDynamic>(InStreamingLevel))
 		{

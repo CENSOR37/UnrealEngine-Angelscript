@@ -22,6 +22,7 @@ class ITargetPlatform;
 class IPlugin;
 class UPackage;
 
+namespace UE::Cook { class ICookArtifact; }
 namespace UE::Cook { class IMPCollector; }
 #endif
 
@@ -215,6 +216,14 @@ public:
 	virtual UE::Cook::ECookingDLC GetCookingDLC() = 0;
 	/** When DLC is being cooked (@see GetCookingDLC), this will return the name of the DLC plugin. */
 	virtual FString GetDLCName() = 0;
+	/**
+	 * The release version of the basegame the current DLC is based on, when cooking DLC or when making a patch.
+	 * Empty string when not cooking DLC or making a patch.
+	 */
+	virtual FString GetBasedOnReleaseVersion() = 0;
+	/** The release version being created when making a patch. */
+	virtual FString GetCreateReleaseVersion() = 0;
+
 	/** The role the current process plays in its MPCook session, or EProcessType::SingleProcess if it is running standalone. */
 	virtual UE::Cook::EProcessType GetProcessType() = 0;
 	/** Get the validation options used by the running cook, if any. */
@@ -264,7 +273,7 @@ public:
 	 * information between CookWorkers and the CookDirector. Registration will be skipped if the current cook is
 	 * singleprocess, or if the provided ProcessType does not match the current processtype. If registration is
 	 * skipped, the Collector will be referenced but then immediately released, which will delete the Collector if
-	 * the caller does not have their own TRefCountPtr to it.
+	 * not referenced by the caller.
 	 * 
 	 * @param ProcessType: The given collector will only be registered on the given process types, allowing you
 	 *                     to register a different class on Workers than on the Director if desired. 
@@ -274,9 +283,23 @@ public:
 	/**
 	 * MPCook: Unregister in the current process a collector that was registered via RegisterCollector. Silently
 	 * returns if the collector is not registered. References to the Collector will be released, which will
-	 * delete the Collector if he caller does not have their own TRefCountPtr to it.
+	 * delete the Collector if not referenced by the caller.
 	 */
 	virtual void UnregisterCollector(IMPCollector* Collector) = 0;
+
+	/**
+	 * Call in SPCook or on the cookdirector to register an Artifact that saves non-package files in
+	 * the cook's output directory for each TargetPlatform. On CookWorkers this is a noop and the Artifact will be
+	 * deleted if not referenced by the caller. Registered artifacts receives calls that allow them to handle
+	 * invalidation of the artifact during incremental cooks.
+	 */
+	virtual void RegisterArtifact(ICookArtifact* Artifact) = 0;
+	/**
+	 * Unregister Artifact that was registered via RegisterArtifact. Silently returns if the artifact is not
+	 * registered. References to the Artifact will be released, which will delete the Artifact if not referenced by the
+	 * caller.
+	 */
+	virtual void UnregisterArtifact(ICookArtifact* Artifact) = 0;
 
 	/**
 	 * Gets the current cultures that are being cooked.
@@ -290,6 +313,9 @@ DECLARE_DELEGATE_RetVal_TwoParams(EDataValidationResult, FValidateSourcePackage,
 DECLARE_MULTICAST_DELEGATE_TwoParams(FPackageBlockedEvent, const UObject* /* Object */, FStringBuilderBase& OutDebugInfo)
 DECLARE_MULTICAST_DELEGATE_TwoParams(FCookInfoModifyCookDelegate, ICookInfo& /* CookInfo */,
 	TArray<FPackageCookRule>& /* InOutPackageCookRules */);
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FCookUpdateDisplayEvent, ICookInfo& /* CookInfo */, int32 /* CookedPackagesCount */, int32 /* CookPendingCount */)
+DECLARE_MULTICAST_DELEGATE_FourParams(FCookSaveIdleEvent, ICookInfo& /* CookInfo */, int32 /* NumPackagesInSaveQueue */, int32 /* NumPendingCookedPlatformData */, bool /* bExpectedDueToSlowBuildOperations */)
+DECLARE_MULTICAST_DELEGATE_TwoParams(FCookLoadIdleEvent, ICookInfo& /* CookInfo */, int32 /* NumPackagesInLoadQueue */)
 
 /** UE::Cook::FDelegates: callbacks for cook events. */
 struct FDelegates
@@ -312,6 +338,12 @@ public:
 	 * (aka nevercooked), or have their reference behavior changed in other ways.
 	 */
 	static COREUOBJECT_API FCookInfoModifyCookDelegate ModifyCook;
+	/** Called during UpdateDisplay to report cooked/pending packages and controlled by the same cook.display.* CVars. for frequency */
+	static COREUOBJECT_API FCookUpdateDisplayEvent CookUpdateDisplay;
+	/** Called during SetSaveBusy when a potential soft lock is detected. */
+	static COREUOBJECT_API FCookSaveIdleEvent CookSaveIdle;
+	/** Called during SetLoadBusy when a potential soft lock is detected. */
+	static COREUOBJECT_API FCookLoadIdleEvent CookLoadIdle;
 };
 
 
@@ -341,9 +373,10 @@ struct FCookLoadScope
 	COREUOBJECT_API ~FCookLoadScope();
 
 	COREUOBJECT_API static ECookLoadType GetCurrentValue();
-	COREUOBJECT_API static void SetCookerStartupComplete(TArray<TPair<FName, ECookLoadType>>& OutStartupPackageLoadTypes);
+	COREUOBJECT_API static void GetCookerStartupPackages(TMap<FName, UE::Cook::FInstigator>& OutStartupPackages);
 
 private:
+	static void SetCookerStartupComplete(TArray<TPair<FName, ECookLoadType>>& OutStartupPackageLoadTypes);
 	ECookLoadType PreviousScope;
 };
 
@@ -352,11 +385,11 @@ private:
 /** Defined in !WITH_EDITOR to remove the need for #ifdef boilerplate, but it is a noop. */
 struct FCookLoadScope
 {
-	FORCEINLINE explicit FCookLoadScope(ECookLoadType ScopeType)
+	UE_FORCEINLINE_HINT explicit FCookLoadScope(ECookLoadType ScopeType)
 	{
 	}
 
-	FORCEINLINE ~FCookLoadScope()
+	UE_FORCEINLINE_HINT ~FCookLoadScope()
 	{
 	}
 };

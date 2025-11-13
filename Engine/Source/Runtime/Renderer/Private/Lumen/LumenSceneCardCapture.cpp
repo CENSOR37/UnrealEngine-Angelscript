@@ -173,6 +173,7 @@ public:
 		OutEnvironment.CompilerFlags.Add(CFLAG_HLSL2021);
 		OutEnvironment.CompilerFlags.Add(CFLAG_RootConstants);
 		OutEnvironment.CompilerFlags.Add(CFLAG_CheckForDerivativeOps);
+		OutEnvironment.CompilerFlags.Add(CFLAG_SupportsMinimalBindless);
 	}
 
 	static EShaderCompileJobPriority GetOverrideJobPriority()
@@ -331,7 +332,8 @@ bool LoadLumenCardPipeline(
 		ShadingPipeline.bIsTwoSided			= !!Section.MaterialRelevance.bTwoSided; // TODO: Force off?
 		ShadingPipeline.bIsMasked			= !!Section.MaterialRelevance.bMasked; // TODO: Force off?
 		ShadingPipeline.bNoDerivativeOps	= HasNoDerivativeOps(ShadingPipeline.ComputeShader);
-		ShadingPipeline.MaterialBitFlags	= PackMaterialBitFlags(*ShadingPipeline.Material, ShadingPipeline.BoundTargetMask, ShadingPipeline.bNoDerivativeOps);
+		ShadingPipeline.bVoxel				= false;
+		ShadingPipeline.MaterialBitFlags	= PackMaterialBitFlags(*ShadingPipeline.Material, ShadingPipeline.BoundTargetMask, ShadingPipeline.bNoDerivativeOps, false);
 
 		ShadingPipeline.LumenCardData = MakePimpl<FNaniteLumenCardData, EPimplPtrMode::DeepCopy>();
 		ShadingPipeline.LumenCardData->TypedShader = LumenCardComputeShader;
@@ -545,12 +547,15 @@ void LumenScene::AllocateCardCaptureAtlas(
 			RenderTargetsInfo.RenderTargetFlags[2]),
 		TEXT("Lumen.CardCaptureEmissiveAtlas"));
 
+	FRDGTextureDesc CardCaptureDepthStencilAtlasDesc = FRDGTextureDesc::Create2D(
+		CardCaptureAtlasSize,
+		PF_DepthStencil,
+		FClearValueBinding::DepthZero,
+		RenderTargetsInfo.DepthStencilTargetFlag);
+	CardCaptureDepthStencilAtlasDesc.AliasableFormats.Add(PF_X24_G8);
+	
 	CardCaptureAtlas.DepthStencil = GraphBuilder.CreateTexture(
-		FRDGTextureDesc::Create2D(
-			CardCaptureAtlasSize,
-			PF_DepthStencil,
-			FClearValueBinding::DepthZero,
-			RenderTargetsInfo.DepthStencilTargetFlag),
+		CardCaptureDepthStencilAtlasDesc,
 		TEXT("Lumen.CardCaptureDepthStencilAtlas"));
 }
 
@@ -642,7 +647,9 @@ FCardPageRenderData::FCardPageRenderData(
 	, CardCaptureAtlasRect(InCardCaptureAtlasRect)
 	, SurfaceCacheAtlasRect(InSurfaceCacheAtlasRect)
 	, CardWorldOBB(InLumenCard.WorldOBB)
+	, bHeightField(InLumenCard.bHeightfield)
 	, bResampleLastLighting(bInResampleLastLighting)
+	, DilationMode(InLumenCard.DilationMode)
 	, bAxisXFlipped(bInAxisXFlipped)
 	, CopyCardIndex(InCopyCardIndex)
 {
@@ -754,12 +761,15 @@ void LumenScene::AddCardCaptureDraws(
 			&& PrimitiveSceneInfo->Proxy->AffectsDynamicIndirectLighting()
 			&& WorldSpaceCardBox.Intersect(PrimitiveSceneInfo->Proxy->GetBounds().GetBox()))
 		{
-			if (PrimitiveGroup.bHeightfield)
+			FPrimitiveComponentId SourceLandscapeComponentId;
+
+			if (PrimitiveGroup.bLandscape)
 			{
 				// Capture using the Nanite proxy if there is matching one
 				FPrimitiveSceneInfo const* const* Found = Scene->LandscapeToNaniteProxyMap.Find(PrimitiveSceneInfo->PrimitiveComponentId);
 				if (Found)
 				{
+					SourceLandscapeComponentId = PrimitiveSceneInfo->PrimitiveComponentId;
 					PrimitiveSceneInfo = *Found;
 				}
 			}
@@ -781,16 +791,30 @@ void LumenScene::AddCardCaptureDraws(
 					}
 				}
 
-				for (const FNaniteShadingBin& ShadingBin : PrimitiveSceneInfo->NaniteShadingBins[ENaniteMeshPass::LumenCardCapture])
+				if (PrimitiveGroup.bLandscape)
 				{
-					CardPageRenderData.NaniteShadingBins.Add(ShadingBin);
+					// Nanite landscape mesh may be merged from multiple landscape components and each component becomes a material section.
+					// Here we find the source component material so we don't attempt to shade its cards using materials from other components.
+					const TConstArrayView<FPrimitiveComponentId> SourceComponentIds = PrimitiveSceneInfo->Proxy->GetSourceLandscapeComponentIds();
+					const TConstArrayView<FNaniteShadingBin> SourceComponentShadingBins = PrimitiveSceneInfo->NaniteShadingBins[ENaniteMeshPass::LumenCardCapture];
+					const int32 FoundIndex = SourceComponentIds.Find(SourceLandscapeComponentId);
+
+					check(SourceComponentIds.Num() == SourceComponentShadingBins.Num() && SourceLandscapeComponentId.IsValid() && FoundIndex >= 0);
+					CardPageRenderData.NaniteShadingBins.Add(SourceComponentShadingBins[FoundIndex]);
+				}
+				else
+				{
+					for (const FNaniteShadingBin& ShadingBin : PrimitiveSceneInfo->NaniteShadingBins[ENaniteMeshPass::LumenCardCapture])
+					{
+						CardPageRenderData.NaniteShadingBins.Add(ShadingBin);
+					}
 				}
 			}
 			else
 			{
 				int32 LODToRender = 0;
 
-				if (PrimitiveGroup.bHeightfield)
+				if (PrimitiveGroup.bLandscape)
 				{
 					// Landscape can't use last LOD, as it's a single quad with only 4 distinct heightfield values
 					// Also selected LOD needs to to match FLandscapeSectionLODUniformParameters uniform buffers
@@ -827,7 +851,7 @@ void LumenScene::AddCardCaptureDraws(
 					const FStaticMeshBatchRelevance& StaticMeshRelevance = PrimitiveSceneInfo->StaticMeshRelevances[MeshIndex];
 					const FStaticMeshBatch& StaticMesh = PrimitiveSceneInfo->StaticMeshes[MeshIndex];
 
-					bool bBuildMeshDrawCommands = (PrimitiveGroup.bHeightfield ? StaticMeshRelevance.bUseForLumenSceneCapture : StaticMeshRelevance.bUseForMaterial) && StaticMeshRelevance.GetLODIndex() == LODToRender;
+					bool bBuildMeshDrawCommands = (PrimitiveGroup.bLandscape ? StaticMeshRelevance.bUseForLumenSceneCapture : StaticMeshRelevance.bUseForMaterial) && StaticMeshRelevance.GetLODIndex() == LODToRender;
 
 					if (bBuildMeshDrawCommands)
 					{

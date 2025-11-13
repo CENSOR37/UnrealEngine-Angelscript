@@ -262,7 +262,7 @@ void FTraceInsightsModule::CreateSessionViewer(bool bAllowDebugTools)
 {
 	RegisterTabSpawners();
 
-#if !WITH_EDITOR
+#if !WITH_EDITOR || defined(__INTELLISENSE__)
 
 	//////////////////////////////////////////////////
 	// Create the main window.
@@ -318,7 +318,24 @@ void FTraceInsightsModule::CreateSessionViewer(bool bAllowDebugTools)
 	const EOutputCanBeNullptr OutputCanBeNullptr = EOutputCanBeNullptr::Never;
 	TSharedPtr<SWidget> Content = FGlobalTabmanager::Get()->RestoreFrom(PersistentLayout.ToSharedRef(), RootWindow, bEmbedTitleAreaContent, OutputCanBeNullptr);
 
-	RootWindow->SetContent(Content.ToSharedRef());
+	RootWindow->SetContent(
+		SNew(SOverlay)
+
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Fill)
+		.VAlign(VAlign_Fill)
+		[
+			Content.ToSharedRef()
+		]
+
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Right)
+		.VAlign(VAlign_Top)
+		.Padding(0.0f, 15.0f, 4.0f, 0.0f)
+		[
+			VersionWidgetVM->CreateWidget()
+		]
+	);
 	RootWindow->GetOnWindowClosedEvent().AddRaw(this, &FTraceInsightsModule::OnWindowClosedEvent);
 
 	//////////////////////////////////////////////////
@@ -465,11 +482,18 @@ TSharedPtr<const TraceServices::IAnalysisSession> FTraceInsightsModule::GetAnaly
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void FTraceInsightsModule::StartAnalysisForTrace(uint32 InTraceId, bool InAutoQuit)
+void FTraceInsightsModule::SetAutoQuit(bool bInAutoQuit, bool bInWaitForSymbolResolver)
+{
+	FInsightsManager::Get()->SetAutoQuit(bInAutoQuit, bInWaitForSymbolResolver);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void FTraceInsightsModule::StartAnalysisForTrace(uint32 InTraceId)
 {
 	if (InTraceId != 0)
 	{
-		FInsightsManager::Get()->LoadTrace(InTraceId, InAutoQuit);
+		FInsightsManager::Get()->LoadTrace(InTraceId);
 	}
 	UpdateAppTitle();
 }
@@ -484,20 +508,30 @@ void FTraceInsightsModule::StartAnalysisForLastLiveSession(float InRetryTime)
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void FTraceInsightsModule::StartAnalysisForTraceFile(const TCHAR* InTraceFile, bool InAutoQuit)
+void FTraceInsightsModule::StartAnalysisForTraceFile(const TCHAR* InTraceFile)
 {
 	if (InTraceFile != nullptr)
 	{
-		FInsightsManager::Get()->LoadTraceFile(FString(InTraceFile), InAutoQuit);
+		FInsightsManager::Get()->LoadTraceFile(FString(InTraceFile));
 	}
 	UpdateAppTitle();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-uint16 FTraceInsightsModule::StartAnalysisWithDirectTrace()
+uint16 FTraceInsightsModule::StartAnalysisWithDirectTrace(const TCHAR* InStreamName, uint16 InPort)
 {
-	return FInsightsManager::Get()->ListenForDirectTrace();
+	uint16 Port = FInsightsManager::Get()->ListenForDirectTrace(InStreamName, InPort);
+	UpdateAppTitle();
+	return Port;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void FTraceInsightsModule::StartAnalysisWithStream(TUniquePtr<UE::Trace::IInDataStream>&& InStream, const TCHAR* InStreamName)
+{
+	FInsightsManager::Get()->StartAnalysisWithStream(MoveTemp(InStream), InStreamName);
+	UpdateAppTitle();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -514,13 +548,13 @@ void FTraceInsightsModule::OnWindowClosedEvent(const TSharedRef<SWindow>&)
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void FTraceInsightsModule::InitializeTesting(bool InInitAutomationModules, bool InAutoQuit)
+void FTraceInsightsModule::InitializeTesting(bool bInInitAutomationModules, bool bInAutoQuit)
 {
 #if !UE_BUILD_SHIPPING && !WITH_EDITOR
 	auto TestRunner = FInsightsTestRunner::CreateInstance();
 
-	TestRunner->SetInitAutomationModules(InInitAutomationModules);
-	TestRunner->SetAutoQuit(InAutoQuit);
+	TestRunner->SetInitAutomationModules(bInInitAutomationModules);
+	TestRunner->SetAutoQuit(bInAutoQuit);
 
 	RegisterComponent(TestRunner);
 #endif

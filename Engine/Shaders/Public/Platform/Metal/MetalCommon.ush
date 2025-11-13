@@ -7,7 +7,7 @@
 #pragma once
 
 // Update this GUID to invalidate shader recompilation for only Metal shaders
-#pragma message("UESHADERMETADATA_VERSION 92F6351B-26F7-43BE-A6B7-DA4B8E990D78")
+#pragma message("UESHADERMETADATA_VERSION 80E79B41-0792-4136-8D8E-BB1BA48C008E")
 
 #if VERTEXSHADER && HULLSHADER
 #ifndef TESSELLATIONSHADER
@@ -81,6 +81,12 @@
 	#define SubpassFetchR_5() (0.0)
 #endif //IOS && PIXELSHADER
 
+#if PLATFORM_SUPPORTS_BINDLESS
+	#define GetSRVFromHeap(Type, Index) ResourceDescriptorHeap[Index]
+	#define GetUAVFromHeap(Type, Index) ResourceDescriptorHeap[Index]
+	#define GetSamplerFromHeap(Type, Index) SamplerDescriptorHeap[Index]
+#endif
+
 #if METAL_SM6_PROFILE == 1
     #define COMPILER_SUPPORTS_ULONG_TYPES 1
     #define COMPILER_SUPPORTS_UINT64_IMAGE_ATOMICS 1
@@ -110,13 +116,14 @@
 			InterlockedAdd(Dest[Coord], Value);
 		}
 
-    #endif
-    
-    #if PLATFORM_SUPPORTS_BINDLESS
-        #define GetResourceFromHeap(Type, Index) ResourceDescriptorHeap[Index]
-        #define GetSamplerFromHeap(Type, Index) SamplerDescriptorHeap[Index]
+		void ImageInterlockedOrUInt64(RWTexture2D<UlongType> Dest, uint2 Coord, UlongType Value)
+		{
+			InterlockedOr(Dest[Coord], Value);
+		}
+
     #endif
 #endif
+
 
 #if PLATFORM_SUPPORTS_MESH_SHADERS_TIER0
     #define MESH_SHADER_TRIANGLE_ATTRIBUTES(InThreadsX) [numthreads(InThreadsX, 1, 1)][outputtopology("triangle")]

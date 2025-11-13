@@ -379,6 +379,16 @@ namespace PCGSettingsHelpers
 				RecurseConfig.bUseSeed = true;
 #if WITH_EDITOR
 				RecurseConfig.IncludeMetadataValues.Remove(PCGObjectMetadata::Overridable);
+				RecurseConfig.IncludeMetadataValues.Remove(PCGObjectMetadata::OverridableCPUAndGPU);
+				RecurseConfig.IncludeMetadataValues.Remove(PCGObjectMetadata::OverridableCPUAndGPUWithReadback);
+
+				// Also check if we have some filtering on the child properties
+				TArray<FString> ChildPropertiesFiltering;
+				if (Property->HasMetaData(PCGObjectMetadata::OverridableChildProperties))
+				{
+					const FString& ChildPropertiesMetadata = Property->GetMetaData(PCGObjectMetadata::OverridableChildProperties);
+					ChildPropertiesFiltering = PCGHelpers::GetStringArrayFromCommaSeparatedList(ChildPropertiesMetadata);
+				}
 #endif // WITH_EDITOR
 
 				if (RecurseConfig.MaxStructDepth > 0)
@@ -402,6 +412,12 @@ namespace PCGSettingsHelpers
 					}
 
 					LabelCache.AddUnique(Label);
+
+					// Also check if the current property path is filtered out
+					if (!ChildPropertiesFiltering.IsEmpty() && !ChildPropertiesFiltering.Contains(ChildParam.GetPropertyPath()))
+					{
+						continue;
+					}
 #endif // WITH_EDITOR
 
 					FPCGSettingsOverridableParam& Param = Res.Emplace_GetRef();
@@ -410,6 +426,10 @@ namespace PCGSettingsHelpers
 					Param.Properties.Add(Property);
 					Param.Properties.Append(std::move(ChildParam.Properties));
 					Param.PropertyClass = InClass;
+#if WITH_EDITOR
+					Param.UnderlyingType = ChildParam.UnderlyingType;
+#endif //WITH_EDITOR
+					
 					if (!ChildParam.bHasNameClash && !bHasNameClash)
 					{
 						Param.Label = Label;
@@ -423,6 +443,8 @@ namespace PCGSettingsHelpers
 					}
 
 #if WITH_EDITOR
+					Param.bSupportsGPU = ChildParam.bSupportsGPU;
+					Param.bRequiresGPUReadback = ChildParam.bRequiresGPUReadback;
 					GatherAliases(Property, Param);
 					// For all already found aliases, add them to the current param, with the index incremented by 1.
 					for (TPair<int32, FPCGPropertyAliases>& It : ChildParam.MapOfAliases)
@@ -472,7 +494,10 @@ namespace PCGSettingsHelpers
 				Param.bHasNameClash = bHasNameClash;
 #if WITH_EDITOR
 				Param.Label = bHasNameClash ? FName(Param.GetPropertyPath()) : Label;
+				Param.bSupportsGPU = Property->HasMetaData(PCGObjectMetadata::OverridableCPUAndGPU) || Property->HasMetaData(PCGObjectMetadata::OverridableCPUAndGPUWithReadback);
+				Param.bRequiresGPUReadback = Property->HasMetaData(PCGObjectMetadata::OverridableCPUAndGPUWithReadback);
 				GatherAliases(Property, Param);
+				Param.UnderlyingType = PCGAttributeAccessorHelpers::GetMetadataTypeForProperty(Property);
 #endif // WITH_EDITOR
 			}
 			else if (const FStructProperty* StructProperty = CastField<FStructProperty>(PropertyToCheck))
@@ -495,7 +520,7 @@ namespace PCGSettingsHelpers
 
 	// Thread-local variables used for the FPinTypeScopeHelper implementation
 	static thread_local bool bVisitedPinsMapExists = false;
-	static thread_local TMap<const UPCGPin*, EPCGDataType, TInlineSetAllocator<32>> VisitedPinsMap;
+	static thread_local TMap<const UPCGPin*, FPCGDataTypeIdentifier, TInlineSetAllocator<32>> VisitedPinsMap;
 
 	FPinTypeScopeHelper::FPinTypeScopeHelper()
 	{
@@ -515,17 +540,24 @@ namespace PCGSettingsHelpers
 		}
 	}
 
-	EPCGDataType FPinTypeScopeHelper::GetCurrentPinType(const UPCGPin* InPin)
+	EPCGDataType FPinTypeScopeHelper::GetCurrentPinType(const UPCGPin* InPin) const
+	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return GetCurrentPinTypeID(InPin);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+	FPCGDataTypeIdentifier FPinTypeScopeHelper::GetCurrentPinTypeID(const UPCGPin* InPin) const
 	{
 		// Hitting this ensure means break of contract (scope broken), this helper should never be dynamically allocated.
 		ensure(bVisitedPinsMapExists);
-		if (EPCGDataType* ExistingResult = bVisitedPinsMapExists ? VisitedPinsMap.Find(InPin) : nullptr)
+		if (FPCGDataTypeIdentifier* ExistingResult = bVisitedPinsMapExists ? VisitedPinsMap.Find(InPin) : nullptr)
 		{
 			return *ExistingResult;
 		}
 		else if(InPin)
 		{
-			EPCGDataType PinResult = InPin->GetCurrentTypes();
+			FPCGDataTypeIdentifier PinResult = InPin->GetCurrentTypesID();
 
 			if (bVisitedPinsMapExists)
 			{
@@ -536,7 +568,7 @@ namespace PCGSettingsHelpers
 		}
 		else
 		{
-			return EPCGDataType::None;
+			return {};
 		}
 	}
 }

@@ -59,9 +59,6 @@ struct UE_DEPRECATED(5.6, "Use FRayTracingInstanceBufferBuilder instead.") FRayT
 	// Any referenced geometry is kept alive while the scene is alive.
 	TArray<FRHIRayTracingGeometry*> ReferencedGeometries;
 
-	UE_DEPRECATED(5.5, "No longer used as 'inline SBT' is managed using FShaderBindingTable.")
-	TArray<FRHIRayTracingGeometry*> PerInstanceGeometries;
-
 	FRayTracingSceneInitializationData() = default;
 	FRayTracingSceneInitializationData(const FRayTracingSceneInitializationData&) = default;
 	FRayTracingSceneInitializationData& operator=(const FRayTracingSceneInitializationData&) = default;
@@ -92,6 +89,7 @@ RENDERER_API void BuildRayTracingInstanceBuffer(
 	const FGPUScene* GPUScene,
 	const FDFVector3& PreViewTranslation,
 	FRHIUnorderedAccessView* InstancesUAV,
+	FRHIUnorderedAccessView* HitGroupContributionsUAV,
 	FRHIShaderResourceView* InstanceUploadSRV,
 	FRHIShaderResourceView* AccelerationStructureAddressesSRV,
 	FRHIShaderResourceView* CPUInstanceTransformSRV,
@@ -103,11 +101,22 @@ RENDERER_API void BuildRayTracingInstanceBuffer(
 
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
+struct FRayTracingInstanceBufferBuilderInitializer
+{
+	TConstArrayView<FRayTracingGeometryInstance> Instances;
+	TBitArray<> VisibleInstances;
+	FVector PreViewTranslation;
+	bool bUseLightingChannels = false;
+	bool bForceOpaque = false;
+	bool bDisableTriangleCull = false;
+};
+
 class FRayTracingInstanceBufferBuilder
 {
 public:
 
 	RENDERER_API void Init(TConstArrayView<FRayTracingGeometryInstance> InInstances, FVector InPreViewTranslation);
+	RENDERER_API void Init(FRayTracingInstanceBufferBuilderInitializer Initializer);
 
 	RENDERER_API void FillRayTracingInstanceUploadBuffer(FRHICommandList& RHICmdList);
 	RENDERER_API void FillAccelerationStructureAddressesBuffer(FRHICommandList& RHICmdList);
@@ -117,6 +126,7 @@ public:
 		const FGPUScene* GPUScene,
 		const FRayTracingCullingParameters* CullingParameters,
 		FRHIUnorderedAccessView* InstancesUAV,
+		FRHIUnorderedAccessView* HitGroupContributionsUAV,
 		uint32 MaxNumInstances,
 		bool bCompactOutput,
 		FRHIUnorderedAccessView* OutputStatsUAV,
@@ -125,18 +135,22 @@ public:
 
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 
-	RENDERER_API uint32 GetMaxNumInstances() const { return Data.NumNativeGPUSceneInstances + Data.NumNativeCPUInstances; }
+	uint32 GetMaxNumInstances() const { return Data.NumNativeGPUSceneInstances + Data.NumNativeCPUInstances; }
 
-	RENDERER_API TConstArrayView<FRHIRayTracingGeometry*> GetReferencedGeometries() const { return Data.ReferencedGeometries; }
-	RENDERER_API TConstArrayView<uint32> GetInstanceGeometryIndices() const { return Data.InstanceGeometryIndices; }
-	RENDERER_API TConstArrayView<uint32> GetBaseInstancePrefixSum() const { return Data.BaseInstancePrefixSum; }
+	TConstArrayView<FRHIRayTracingGeometry*> GetReferencedGeometries() const { return Data.ReferencedGeometries; }
+	TConstArrayView<uint32> GetInstanceGeometryIndices() const { return Data.InstanceGeometryIndices; }
+	TConstArrayView<uint32> GetBaseInstancePrefixSum() const { return Data.BaseInstancePrefixSum; }
 
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 private:
 
 	TConstArrayView<FRayTracingGeometryInstance> Instances;
+	TBitArray<> VisibleInstances;
 	FVector PreViewTranslation;
+	bool bUseLightingChannels = false;
+	bool bForceOpaque = false;
+	bool bDisableTriangleCull = false;
 
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FRayTracingSceneInitializationData Data;

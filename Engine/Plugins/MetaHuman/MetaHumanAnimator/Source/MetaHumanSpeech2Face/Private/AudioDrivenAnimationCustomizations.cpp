@@ -3,7 +3,6 @@
 #if WITH_EDITOR
 
 #include "AudioDrivenAnimationCustomizations.h"
-
 #include "AudioDrivenAnimationConfig.h"
 
 #include "DetailWidgetRow.h"
@@ -29,7 +28,13 @@ void FAudioSolveOverridesPropertyTypeCustomization::CustomizeChildren(TSharedRef
 		GET_MEMBER_NAME_CHECKED(FAudioDrivenAnimationSolveOverrides, Mood)
 	).ToSharedRef();
 
-	StructBuilder.AddProperty(MoodPropertyHandle);
+	StructBuilder.AddProperty(MoodPropertyHandle)
+	.CustomWidget()
+	.NameContent()[MoodPropertyHandle->CreatePropertyNameWidget()]
+	.ValueContent()
+	[
+		SNew(SAudioDrivenAnimationMood, true, MoodPropertyHandle)
+	];
 
 	TSharedRef<IPropertyHandle> MoodIntensityPropertyHandle = StructPropertyHandle->GetChildHandle(
 		GET_MEMBER_NAME_CHECKED(FAudioDrivenAnimationSolveOverrides, MoodIntensity)

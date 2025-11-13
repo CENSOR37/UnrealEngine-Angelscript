@@ -12,6 +12,10 @@
 #include "LevelInstance/LevelInstanceSubsystem.h"
 #include "LevelInstance/LevelInstanceInterface.h"
 #include "UObject/Package.h"
+#include "UObject/WeakObjectPtr.h"
+#include "Editor.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(WorldFolders)
 
 #define LOCTEXT_NAMESPACE "UnrealEd.WorldFolders"
 
@@ -30,12 +34,40 @@ void UWorldFolders::Initialize(UWorld* InWorld)
 	PersistentFolders = MakeUnique<FWorldPersistentFolders>(*this);
 	TransientFolders = MakeUnique<FWorldTransientFolders>(*this);
 
+	bQueuedRebuild = false;
 	RebuildList();
-
+	
 	LoadState();
 }
 
 void UWorldFolders::RebuildList()
+{
+	if (GetWorld()->GetIsInBlockTillLevelStreamingCompleted())
+	{
+		if (!bQueuedRebuild)
+		{
+			bQueuedRebuild = true;
+
+			GEditor->GetTimerManager()->SetTimerForNextTick([WeakThis = TWeakObjectPtr<UWorldFolders>(this)]()
+			{
+				if (WeakThis.IsValid())
+				{
+					// Test if the rebuild is still queued...
+					if (WeakThis->bQueuedRebuild)
+					{
+						WeakThis->RebuildListInternal();
+					}
+				}
+			});
+		}
+	}
+	else
+	{
+		RebuildListInternal();
+	}
+}
+
+void UWorldFolders::RebuildListInternal()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UWorldFolders::RebuildList);
 
@@ -84,6 +116,8 @@ void UWorldFolders::RebuildList()
 			}
 		}
 	}
+
+	bQueuedRebuild = false;
 }
 
 UWorld* UWorldFolders::GetWorld() const

@@ -29,10 +29,11 @@ namespace EpicGames.Horde.Compute
 		/// <param name="clusterId">Optional cluster ID. If not set, cluster will automatically be resolved by server</param>
 		/// <param name="requirements">Requirements for the agent</param>
 		/// <param name="requestId">Optional ID identifying the request over multiple calls, such as retrying the same request</param>
+		/// <param name="useUbaCache">Whether to allocate an Unreal Build Accelerator (UBA) cache server session for this compute request</param>
 		/// <param name="connection">Optional preference of connection details</param>
 		/// <param name="logger">Logger for output from this worker</param>
 		/// <param name="cancellationToken">Cancellation token for the operation</param>
-		public Task<IComputeLease?> TryAssignWorkerAsync(ClusterId? clusterId, Requirements? requirements, string? requestId, ConnectionMetadataRequest? connection, ILogger logger, CancellationToken cancellationToken = default);
+		public Task<IComputeLease?> TryAssignWorkerAsync(ClusterId? clusterId, Requirements? requirements, string? requestId, ConnectionMetadataRequest? connection, bool? useUbaCache, ILogger logger, CancellationToken cancellationToken = default);
 
 		/// <summary>
 		/// Declare resource needs for current client
@@ -44,6 +45,13 @@ namespace EpicGames.Horde.Compute
 		/// <param name="resourceNeeds">Properties with a target amount of each, such as CPU or RAM</param>
 		/// <param name="cancellationToken">Cancellation token for the operation</param>
 		public Task DeclareResourceNeedsAsync(ClusterId clusterId, string pool, Dictionary<string, int> resourceNeeds, CancellationToken cancellationToken = default);
+		
+		/// <summary>
+		/// Allocate a session for the UBA cache associated with the given cluster
+		/// </summary>
+		/// <param name="clusterId">Cluster to execute the request</param>
+		/// <param name="cancellationToken">Cancellation token for the operation</param>
+		public Task<UbaConfig> AllocateUbaCacheServerAsync(ClusterId clusterId, CancellationToken cancellationToken = default);
 	}
 
 	/// <summary>
@@ -55,14 +63,14 @@ namespace EpicGames.Horde.Compute
 		public static Task<IComputeLease?> TryAssignWorkerAsync(this IComputeClient computeClient, ClusterId clusterId, Requirements? requirements, string? requestId, ConnectionMode? connectionPreference, ILogger logger, CancellationToken cancellationToken = default)
 		{
 			ConnectionMetadataRequest cmr = new() { ModePreference = connectionPreference };
-			return computeClient.TryAssignWorkerAsync(clusterId, requirements, requestId, cmr, logger, cancellationToken);
+			return computeClient.TryAssignWorkerAsync(clusterId, requirements, requestId, cmr, null, logger, cancellationToken);
 		}
 
 		/// <inheritdoc cref="IComputeClient.TryAssignWorkerAsync" />
 		[Obsolete("Prefer taking a requestId parameter")]
 		public static Task<IComputeLease?> TryAssignWorkerAsync(this IComputeClient computeClient, ClusterId clusterId, Requirements? requirements, ILogger logger, CancellationToken cancellationToken)
 		{
-			return computeClient.TryAssignWorkerAsync(clusterId, requirements, null, logger, cancellationToken);
+			return computeClient.TryAssignWorkerAsync(clusterId, requirements, null, null, logger, cancellationToken);
 		}
 
 		/// <inheritdoc cref="IComputeClient.TryAssignWorkerAsync" />

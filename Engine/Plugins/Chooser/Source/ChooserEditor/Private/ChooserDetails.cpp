@@ -14,6 +14,8 @@
 #include "PropertyEditorModule.h"
 #include "ScopedTransaction.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ChooserDetails)
+
 #define LOCTEXT_NAMESPACE "ChooserDetails"
 
 bool UChooserRowDetails::ResultAssetFilter(const FAssetData& AssetData)
@@ -81,13 +83,14 @@ void FChooserColumnDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder
 	
 		TSharedPtr<IPropertyHandle> ColumnsArrayProperty = ChooserProperty->GetChildHandle("ColumnsStructs");
 		TSharedPtr<IPropertyHandle> CurrentColumnProperty = ColumnsArrayProperty->AsArray()->GetElement(Column->Column);
+
 		IDetailPropertyRow& NewColumnProperty = PropertiesCategory.AddProperty(CurrentColumnProperty);
-		NewColumnProperty.DisplayName(LOCTEXT("Selected Column","Selected Column"));
-		NewColumnProperty.ShowPropertyButtons(false); // hide array add button
-		NewColumnProperty.ShouldAutoExpand(true);
+		// hide array add button
+		NewColumnProperty.ShowPropertyButtons(false);
+		// removing the column type, and just showing the column instance struct properties
+		NewColumnProperty.CustomWidget(true);
 	}
 }
-
 
 }
 

@@ -10,6 +10,7 @@
 
 class FUICommandList;
 struct FRecentProjectFile;
+class SWindow;
 
 /**
  * Unreal editor main frame actions
@@ -29,6 +30,7 @@ public:
 	TSharedPtr< FUICommandInfo > ViewChangelists;
 	TSharedPtr< FUICommandInfo > ViewSnapshotHistory;
 	TSharedPtr< FUICommandInfo > SubmitContent;
+	TSharedPtr< FUICommandInfo > SyncContent;
 	TSharedPtr< FUICommandInfo > CheckOutModifiedFiles;
 	TSharedPtr< FUICommandInfo > ConnectToSourceControl;
 	TSharedPtr< FUICommandInfo > ChangeSourceControlSettings;
@@ -38,6 +40,7 @@ public:
 	TSharedPtr< FUICommandInfo > OpenIDE;
 	TSharedPtr< FUICommandInfo > RefreshCodeProject;
 	TSharedPtr< FUICommandInfo > ZipUpProject;
+	TSharedPtr< FUICommandInfo > OpenCurrentProjectDirectory;
 	TSharedPtr< FUICommandInfo > LocalizeProject;
 	TArray< TSharedPtr< FUICommandInfo > > SwitchProjectCommands;
 
@@ -113,6 +116,9 @@ public:
 
 	/** Determine whether we are allowed to submit content at this moment */
 	static bool CanSubmitContent();
+
+	/** Determine whether we are allocated to sync content at this moment */
+	static bool CanSyncContent();
 
 	/** Opens a dialog to choose packages to save */
 	static void ChoosePackagesToSave();
@@ -203,6 +209,9 @@ public:
 
 	static void OpenWidgetReflector_Execute();
 
+	/** Return the window used for the Open and New project Browser */
+	static TSharedRef<SWindow> CreateProjectBrowserWindow(bool bAllowProjectOpening, bool bAllowProjectCreate);
+
 	/** Opens the new project dialog */
 	static void NewProject( bool bAllowProjectOpening, bool bAllowProjectCreate );
 
@@ -241,6 +250,9 @@ public:
 
 	/** Zips up the project */
 	static void ZipUpProject();
+
+	/** Opens up the project directory */
+	static void OpenCurrentProjectDirectory();
 
 	/** Opens the Project Localization Dashboard */
 	static void LocalizeProject();

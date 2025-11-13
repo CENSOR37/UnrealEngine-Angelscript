@@ -29,6 +29,11 @@
 #include "UI/VREditorUISystem.h"
 #include "VRModeSettings.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(VREditorInteractor)
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+
 namespace VREd
 {
 	static FAutoConsoleVariable TriggerTouchThreshold_Vive( TEXT( "VI.TriggerTouchThreshold_Vive" ), 0.025f, TEXT( "Minimum trigger threshold before we consider the trigger 'touched'" ) );
@@ -874,7 +879,7 @@ FHitResult UVREditorInteractor::GetHitResultFromLaserPointer( TArray<AActor*>* O
 	// Ignore UI widgets too
 	if (GetDraggingMode() == EViewportInteractionDraggingMode::TransformablesAtLaserImpact)
 	{
-		for (TActorIterator<AVREditorFloatingUI> UIActorIt( WorldInteraction->GetWorld() ); UIActorIt; ++UIActorIt)
+		for (TActorIterator<AVREditorFloatingUI> UIActorIt( WorldInteraction->GetWorld(), AVREditorFloatingUI::StaticClass() ); UIActorIt; ++UIActorIt)
 		{
 			OptionalListOfIgnoredActors->Add( *UIActorIt );
 		}
@@ -2010,3 +2015,6 @@ float UVREditorInteractor::GetSelectAndMoveTriggerValue() const
 }
 
 #undef LOCTEXT_NAMESPACE
+
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

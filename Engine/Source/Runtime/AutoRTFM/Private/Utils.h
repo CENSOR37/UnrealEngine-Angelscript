@@ -2,28 +2,39 @@
 
 #pragma once
 
+#include "AutoRTFMDefines.h"
 #if (defined(__AUTORTFM) && __AUTORTFM)
 
 #include "AutoRTFM.h"
+#include "BuildMacros.h"
 #include "ExternAPI.h"
 
-#include <algorithm>
 #include <cstdarg>
 #include <string>
 #include <type_traits>
-#include <utility>
 
 // If 0 then verbose logging is compiled-out.
 #define AUTORTFM_VERBOSE_ENABLED 0
+
+// AutoRTFM internal-runtime-only attribute that can be applied to classes,
+// methods or functions to prevent AutoRTFM closed function(s) from being
+// generated. Applying the annotation to a class is equivalent to applying the
+// annotation to each method of the class.
+// When annotating a function, the attribute must be placed on a the function
+// declaration (usually in the header) and not a function implementation.
+// Annotated functions are callable from both the open and closed, without
+// trampolines or validation, and the function is always uninstrumented.
+// Note: This annotation will prevent inlining of annotated functions.
+#define AUTORTFM_INTERNAL [[clang::autortfm(internal)]]
 
 namespace AutoRTFM
 {
 
 // Reports an internal AutoRTFM issue. The behavior of this function will vary
-// based on ForTheRuntime::GetInternalAbortAction() and 
+// based on ForTheRuntime::GetInternalAbortAction() and
 // ForTheRuntime::GetEnsureOnInternalAbort().
 // If ProgramCounter is null, then the return address of the call will be used.
-__attribute__((__format__(__printf__, 4, 5)))
+AUTORTFM_DISABLE __attribute__((__format__(__printf__, 4, 5)))
 UE_AUTORTFM_API void ReportError(const char* File, int Line, void* ProgramCounter, const char* Format, ...);
 
 [[noreturn]] inline void InternalUnreachable(); //-V1082 Silence PVS [[noreturn]] false positive warning
@@ -40,23 +51,15 @@ std::string GetFunctionDescription(TReturnType (*FunctionPtr)(TParameterTypes...
 // the cost of calling this function (which is super unlikely to
 // be called because it is the asserting true codepath, EG. only
 // fatal process destroying explosions happen here).
-[[clang::preserve_most]]
-[[noreturn]]
-UE_AUTORTFM_FORCENOINLINE inline void DoAssert(void(*Logger)()) //-V1082 Silence PVS [[noreturn]] false positive warning
-{
-	Logger();
-	__builtin_unreachable();
-}
+[[clang::preserve_most, noreturn]]
+UE_AUTORTFM_FORCENOINLINE void DoAssert(void(*Logger)());
 
 // We use a special calling convention for this call to minimize
 // the cost of calling this function (which is super unlikely to
 // be called because it is the expecting true codepath, EG. only
 // things we don't expect to happen get here).
 [[clang::preserve_most]]
-UE_AUTORTFM_FORCENOINLINE inline void DoExpect(void(*Logger)())
-{
-	Logger();
-}
+UE_AUTORTFM_FORCENOINLINE void DoExpect(void(*Logger)());
 
 // Logs a message using a printf-style format string and va_list arguments.
 inline void LogV(const char* File, int Line, void* ProgramCounter, autortfm_log_severity Severity, const char* Format, va_list Args)
@@ -233,7 +236,7 @@ inline constexpr T Lerp(T Start, T End, T Fraction)
 		}(); \
 	} } while(false)
 
-#define AUTORTFM_DUMP_STACKTRACE(Message) ::AutoRTFM::Log(Message, ##__VA_ARGS__)
+#define AUTORTFM_DUMP_STACKTRACE(Message, ...) ::AutoRTFM::LogWithCallstack(autortfm_log_error, Message, ##__VA_ARGS__)
 
 // This is all a bit funky - but for good reason! We want `AUTORTFM_ASSERT`
 // to be as close to *zero* cost if the assert wouldn't trigger.
@@ -256,6 +259,24 @@ inline constexpr T Lerp(T Start, T End, T Fraction)
 		}; \
 		AutoRTFM::DoAssert(Lambda); \
 	}
+
+// For places where zero cost is truly important, AUTORTFM_ASSERT_DEBUG will
+// disappear entirely in Shipping and Test builds. We still evaluate the expression,
+// on the off-chance that we are given an expression with side effects, and rely on
+// the compiler to optimize away a dead expression.
+#if AUTORTFM_BUILD_SHIPPING || AUTORTFM_BUILD_TEST
+#define AUTORTFM_ASSERT_DEBUG(exp) ((void)AUTORTFM_LIKELY(static_cast<bool>(exp)))
+#else
+#define AUTORTFM_ASSERT_DEBUG(exp) \
+	if (AUTORTFM_UNLIKELY(!(exp))) \
+	{ \
+		auto Lambda = [] \
+		{ \
+			AUTORTFM_FATAL("AUTORTFM_ASSERT_DEBUG(%s) failure", #exp); \
+		}; \
+		AutoRTFM::DoAssert(Lambda); \
+	}
+#endif
 
 // Same funkiness as AUTORTFM_ASSERT, except that it doesn't cause a fatal error.
 // TODO: Maybe upgrade the Info -> Warning?

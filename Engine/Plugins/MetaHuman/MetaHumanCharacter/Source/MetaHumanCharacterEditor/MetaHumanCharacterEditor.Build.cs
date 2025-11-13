@@ -14,6 +14,7 @@ public class MetaHumanCharacterEditor : ModuleRules
 			"MetaHumanCoreTechLib",
 			"RigLogicModule",
 			"MetaHumanSDKEditor",
+			"MetaHumanCoreTech"
 		});
 
 
@@ -24,6 +25,7 @@ public class MetaHumanCharacterEditor : ModuleRules
 			"ApplicationCore",
 			"UnrealEd",
 			"Engine",
+			"EngineSettings",
 			"SlateCore",
 			"Slate",
 			"InputCore",
@@ -87,6 +89,7 @@ public class MetaHumanCharacterEditor : ModuleRules
 			"MetaHumanCharacterPalette",
 			"MetaHumanCharacterPaletteEditor",
 			"MetaHumanDefaultPipeline",
+			"MetaHumanSDKEditor",
 			"InterchangeDNA",
 			"HTTP",
 			"MetaHumanSDKRuntime",
@@ -105,6 +108,7 @@ public class MetaHumanCharacterEditor : ModuleRules
 			"MeshConversion",
 			"LevelSequence",
 			"LevelSequenceEditor",
+			"StructUtilsEditor"
 		});
 	}
 }

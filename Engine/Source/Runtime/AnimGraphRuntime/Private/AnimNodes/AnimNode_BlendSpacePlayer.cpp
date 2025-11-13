@@ -44,10 +44,7 @@ float FAnimNode_BlendSpacePlayerBase::GetCurrentAssetLength() const
 		if (CurrentBlendSpace != nullptr)
 		{
 			const FBlendSample& Sample = CurrentBlendSpace->GetBlendSample(HighestWeightedSample->SampleDataIndex);
-			if (ensure(Sample.Animation != nullptr))
-			{
-				return Sample.Animation->GetPlayLength();
-			}
+			return Sample.GetSamplePlayLength();
 		}
 	}
 
@@ -199,7 +196,7 @@ const FBlendSampleData* FAnimNode_BlendSpacePlayerBase::GetHighestWeightedSample
 
 void FAnimNode_BlendSpacePlayerBase::Reinitialize(bool bResetTime)
 {
-	BlendSampleDataCache.Empty();
+	BlendSampleDataCache.Reset();
 	if(bResetTime)
 	{
 		float CurrentStartPosition = GetStartPosition();

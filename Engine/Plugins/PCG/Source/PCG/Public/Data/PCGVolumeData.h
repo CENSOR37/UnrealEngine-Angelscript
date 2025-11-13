@@ -11,6 +11,14 @@
 class AVolume;
 struct FBodyInstance;
 
+USTRUCT()
+struct FPCGDataTypeInfoVolume : public FPCGDataTypeInfoConcrete
+{
+	GENERATED_BODY()
+
+	PCG_DECLARE_LEGACY_TYPE_INFO(EPCGDataType::Volume)
+};
+
 UCLASS(MinimalAPI, BlueprintType, ClassGroup = (Procedural))
 class UPCGVolumeData : public UPCGSpatialDataWithPointCache
 {
@@ -24,7 +32,7 @@ public:
 	UE_API void Initialize(const FBox& InBounds);
 
 	// ~Begin UPCGData interface
-	virtual EPCGDataType GetDataType() const override { return EPCGDataType::Volume; }
+	PCG_ASSIGN_DEFAULT_TYPE_INFO(FPCGDataTypeInfoVolume)
 	UE_API virtual void AddToCrc(FArchiveCrc32& Ar, bool bFullDataCrc) const override;
 	// ~End UPCGData interface
 
@@ -44,6 +52,8 @@ public:
 	UE_API virtual const UPCGPointData* CreatePointData(FPCGContext* Context) const override;
 	UE_API virtual const UPCGPointArrayData* CreatePointArrayData(FPCGContext* Context, const FBox& InBounds) const override;
 	// ~End UPCGSpatialDataWithPointCache interface
+
+	TWeakObjectPtr<AVolume> GetVolumeActor() const { return Volume; }
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data")
 	FVector VoxelSize = FVector(100.0, 100.0, 100.0);

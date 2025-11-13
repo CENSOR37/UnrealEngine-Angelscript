@@ -11,7 +11,7 @@
 #import <StoreKit/SKProductsRequest.h>
 #include "Misc/ConfigCacheIni.h"
 
-#include "StoreKit2-Swift.h"
+#include "OnlineSubsystemIOS-Swift.h"
 #include "StoreKitSwiftInterop.h"
 #include "IOSAppDelegate.h"
 
@@ -48,7 +48,7 @@
 
     // Response for SKRequest is received in a working thread. Use a task to notify from game thread
     FSKProductsRequestHelper* Helper = (FSKProductsRequestHelper*)Request;
-    [FIOSAsyncTask CreateTaskWithBlock : ^ bool(void)
+    [FAppleAsyncTask CreateTaskWithBlock : ^ bool(void)
     {
         if(_StoreReceiver)
         {
@@ -64,7 +64,7 @@
 
     // Response for SKRequest is received in a working thread. Use a task to notify from game thread
     FSKProductsRequestHelper* Helper = (FSKProductsRequestHelper*)Request;
-    [FIOSAsyncTask CreateTaskWithBlock : ^ bool(void)
+    [FAppleAsyncTask CreateTaskWithBlock : ^ bool(void)
     {
         if(_StoreReceiver)
         {

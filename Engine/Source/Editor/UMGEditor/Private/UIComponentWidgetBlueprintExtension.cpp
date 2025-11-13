@@ -9,7 +9,10 @@
 
 #include "Blueprint/WidgetTree.h"
 #include "Kismet2/BlueprintEditorUtils.h"
+#include "UObject/ObjectInstancingGraph.h"
 #include "WidgetBlueprintEditor.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(UIComponentWidgetBlueprintExtension)
 
 #define LOCTEXT_NAMESPACE "UIComponentWidgetBlueprintExtension"
 
@@ -34,19 +37,28 @@ UUIComponentContainer* UUIComponentWidgetBlueprintExtension::DuplicateContainer(
 void UUIComponentWidgetBlueprintExtension::RemoveComponent(const UClass* ComponentClass, FName OwnerName)
 {
 	// Remove the Component
-	if(ensure(ComponentContainer))
+	if (ensure(ComponentContainer))
 	{
 		ComponentContainer->RemoveAllComponentsOfType(ComponentClass, OwnerName);
+	}
+}
+
+void UUIComponentWidgetBlueprintExtension::MoveComponent(FName OwnerName, const UClass* ComponentClass, const UClass* RelativeToComponentClass, bool bMoveAfter)
+{
+	// Remove the Component
+	if (ensure(ComponentContainer))
+	{
+		ComponentContainer->MoveComponent(OwnerName, ComponentClass, RelativeToComponentClass, bMoveAfter);
 	}
 }
 
 TArray<UUIComponent*> UUIComponentWidgetBlueprintExtension::GetComponentsFor(const UWidget* Target) const
 {
 	TArray<UUIComponent*> Components;
-	if(ensure(Target))
+	if (ensure(Target))
 	{
 		ComponentContainer->ForEachComponentTarget([Target, &Components](const FUIComponentTarget& ComponentTarget){
-			if(ComponentTarget.GetTargetName() == Target->GetFName())			
+			if (ComponentTarget.GetTargetName() == Target->GetFName())			
 			{
 				Components.Push(ComponentTarget.GetComponent());
 			}
@@ -74,9 +86,11 @@ void UUIComponentWidgetBlueprintExtension::RenameWidget(const FName& OldVarName,
 
 bool UUIComponentWidgetBlueprintExtension::VerifyContainer(UUserWidget* UserWidget) const
 {
-	const UUIComponentUserWidgetExtension* UserWidgetExtension = UserWidget->GetExtension<UUIComponentUserWidgetExtension>();
-	if(UserWidgetExtension)
+	UUIComponentUserWidgetExtension* UserWidgetExtension = UserWidget->GetExtension<UUIComponentUserWidgetExtension>();
+	if (UserWidgetExtension)
 	{
+		UserWidgetExtension->CleanupComponents();
+		
 		TArray<FUIComponentTarget> Components;
 		ComponentContainer->ForEachComponentTarget([&Components](const FUIComponentTarget& ComponentTarget){
 			Components.Push(ComponentTarget);
@@ -85,7 +99,7 @@ bool UUIComponentWidgetBlueprintExtension::VerifyContainer(UUserWidget* UserWidg
 		while(Components.Num() > 0)
 		{
 			FUIComponentTarget& Target = Components[Components.Num()-1];
-			if(!UserWidgetExtension->GetComponent(Target.GetComponent()->GetClass(), Target.GetTargetName()))
+			if (!UserWidgetExtension->GetComponent(Target.GetComponent()->GetClass(), Target.GetTargetName()))
 			{
 				return false;
 			}
@@ -136,6 +150,18 @@ UUIComponent* UUIComponentWidgetBlueprintExtension::AddComponent( const UClass* 
 	return nullptr;
 }
 
+UUIComponent* UUIComponentWidgetBlueprintExtension::AddOrReplaceComponent(UUIComponent* Component, FName OwnerName)
+{
+	// Add the Component to the WidgetBlueprint
+	check(ComponentContainer);
+	Modify();
+	// If we already have a component of that tyype we replace it
+	ComponentContainer->RemoveAllComponentsOfType(Component->GetClass(), OwnerName);
+	ComponentContainer->AddComponent(OwnerName, Component);
+	Component->Rename(nullptr, ComponentContainer, RF_ArchetypeObject);
+	return Component;
+}
+
 void UUIComponentWidgetBlueprintExtension::HandleBeginCompilation(FWidgetBlueprintCompilerContext& InCreationContext)
 {
 	Super::HandleBeginCompilation(InCreationContext);
@@ -179,9 +205,9 @@ void UUIComponentWidgetBlueprintExtension::HandleFinishCompilingClass(UWidgetBlu
 	Super::HandleFinishCompilingClass(Class);
 
 	// If we do not have Components, do not add the extension to the Generated Class
-	if(ensure(CompilerContext) && !ComponentContainer->IsEmpty())
+	if (ensure(CompilerContext) && !ComponentContainer->IsEmpty())
 	{
-		if(UWidgetBlueprintGeneratedClass* NewWidgetGeneratedClass = Cast<UWidgetBlueprintGeneratedClass>(CompilerContext->NewClass))
+		if (UWidgetBlueprintGeneratedClass* NewWidgetGeneratedClass = Cast<UWidgetBlueprintGeneratedClass>(CompilerContext->NewClass))
 		{
 			UUIComponentWidgetBlueprintGeneratedClassExtension* NewExtension = NewObject<UUIComponentWidgetBlueprintGeneratedClassExtension>(NewWidgetGeneratedClass);
 			CompilerContext->AddExtension(NewWidgetGeneratedClass, NewExtension);
@@ -204,7 +230,7 @@ bool UUIComponentWidgetBlueprintExtension::HandleValidateGeneratedClass(UWidgetB
 	}
 
 	// Validate with WidgetTree if all widget exists.
-	if(UWidgetBlueprintGeneratedClass* NewWidgetGeneratedClass = Cast<UWidgetBlueprintGeneratedClass>(CompilerContext->NewClass))
+	if (UWidgetBlueprintGeneratedClass* NewWidgetGeneratedClass = Cast<UWidgetBlueprintGeneratedClass>(CompilerContext->NewClass))
 	{
 		if (const UUIComponentWidgetBlueprintGeneratedClassExtension* Extension = NewWidgetGeneratedClass->GetExtension<UUIComponentWidgetBlueprintGeneratedClassExtension>())
 		{

@@ -16,6 +16,8 @@
 #include "PoseSearch/PoseSearchDatabase.h"
 #include "PoseSearch/PoseSearchDefines.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PoseSearchHistory)
+
 IMPLEMENT_ANIMGRAPH_MESSAGE(UE::PoseSearch::FPoseHistoryProvider);
 
 namespace UE::PoseSearch
@@ -160,7 +162,11 @@ static bool LerpEntries(float Time, bool bExtrapolate, const FPoseHistoryEntry& 
 
 	bool bSuccess = true;
 	const FComponentSpaceTransformIndex BoneTransformIndex = GetRemappedComponentSpaceTransformIndex(BoneIndexSkeleton, LastUpdateSkeleton, BoneToTransformMap, BoneIndexType, bSuccess);
-	check(BoneTransformIndex != ComponentSpaceIndexType);
+	if (!ensureMsgf(BoneTransformIndex != ComponentSpaceIndexType, TEXT("BoneIndexSkeleton [%s], LastUpdateSkeleton [%s] mapped to the same index."), *GetNameSafe(BoneIndexSkeleton), *GetNameSafe(LastUpdateSkeleton)))
+	{
+		OutBoneTransform = FTransform::Identity;
+		return false;
+	}
 	
 	const float Denominator = NextEntry.AccumulatedSeconds - PrevEntry.AccumulatedSeconds;
 	float LerpValue = 0.f;
@@ -473,24 +479,23 @@ void IPoseHistory::DebugDraw(FAnimInstanceProxy& AnimInstanceProxy, FColor Color
 // FArchivedPoseHistory
 void FArchivedPoseHistory::InitFrom(const IPoseHistory* PoseHistory)
 {
+	check(PoseHistory);
+
 	Trajectory.Samples.Reset();
 	BoneToTransformMap.Reset();
 	Entries.Reset();
+	
+	Trajectory = PoseHistory->GetTrajectory();
+	BoneToTransformMap = PoseHistory->GetBoneToTransformMap();
+	CollectedCurves = PoseHistory->GetCollectedCurves();
+	const int32 NumEntries = PoseHistory->GetNumEntries();
+	Entries.SetNum(NumEntries);
 
-	if (PoseHistory)
+	for (int32 EntryIndex = 0; EntryIndex < NumEntries; ++EntryIndex)
 	{
-		Trajectory = PoseHistory->GetTrajectory();
-		BoneToTransformMap = PoseHistory->GetBoneToTransformMap();
-		CollectedCurves = PoseHistory->GetCollectedCurves();
-		const int32 NumEntries = PoseHistory->GetNumEntries();
-		Entries.SetNum(NumEntries);
-
-		for (int32 EntryIndex = 0; EntryIndex < NumEntries; ++EntryIndex)
-		{
-			Entries[EntryIndex] = PoseHistory->GetEntry(EntryIndex);
-			// validating input PoseHistory to have Entries properly sorted by time
-			check(EntryIndex == 0 || (Entries[EntryIndex - 1].AccumulatedSeconds <= Entries[EntryIndex].AccumulatedSeconds));
-		}
+		Entries[EntryIndex] = PoseHistory->GetEntry(EntryIndex);
+		// validating input PoseHistory to have Entries properly sorted by time
+		check(EntryIndex == 0 || (Entries[EntryIndex - 1].AccumulatedSeconds <= Entries[EntryIndex].AccumulatedSeconds));
 	}
 }
 
@@ -685,7 +690,12 @@ FPoseHistory& FPoseHistory::operator=(const FPoseHistory& Other)
 		TrajectoryDataState = Other.TrajectoryDataState;
 		TrajectorySpeedMultiplier = Other.TrajectorySpeedMultiplier;
 
-		PoseData = Other.PoseData;
+		LastUpdateSkeleton = Other.LastUpdateSkeleton;
+		BoneToTransformMap = Other.BoneToTransformMap;
+		CollectedCurves = Other.CollectedCurves;
+		BoneToTransformMapTypeHash  = Other.BoneToTransformMapTypeHash;
+		Entries = Other.Entries;
+		PoseIndicesHistory = Other.PoseIndicesHistory;
 	}
 	return *this;
 }
@@ -706,7 +716,12 @@ FPoseHistory& FPoseHistory::operator=(FPoseHistory&& Other)
 		TrajectoryDataState = MoveTemp(Other.TrajectoryDataState);
 		TrajectorySpeedMultiplier = MoveTemp(Other.TrajectorySpeedMultiplier);
 
-		PoseData = MoveTemp(Other.PoseData);
+		LastUpdateSkeleton = MoveTemp(Other.LastUpdateSkeleton);
+		BoneToTransformMap = MoveTemp(Other.BoneToTransformMap);
+		CollectedCurves = MoveTemp(Other.CollectedCurves);
+		BoneToTransformMapTypeHash  = MoveTemp(Other.BoneToTransformMapTypeHash);
+		Entries = MoveTemp(Other.Entries);
+		PoseIndicesHistory = MoveTemp(Other.PoseIndicesHistory);
 	}
 	return *this;
 }
@@ -723,7 +738,12 @@ void FPoseHistory::Initialize_AnyThread(int32 InNumPoses, float InSamplingInterv
 	TrajectoryDataState = FPoseSearchTrajectoryData::FState();
 	TrajectorySpeedMultiplier = 1.f;
 
-	PoseData = FPoseData();
+	LastUpdateSkeleton = nullptr;
+	BoneToTransformMap.Reset();
+	CollectedCurves.Reset();
+	BoneToTransformMapTypeHash = 0;
+	Entries.Reset();
+	PoseIndicesHistory.Reset();
 }
 
 bool FPoseHistory::GetTransformAtTime(float Time, FTransform& OutBoneTransform, const USkeleton* BoneIndexSkeleton, FBoneIndexType BoneIndexType, FBoneIndexType ReferenceBoneIndexType, bool bExtrapolate) const
@@ -761,7 +781,7 @@ bool FPoseHistory::GetTransformAtTime(float Time, FTransform& OutBoneTransform, 
 	{
 		check(BoneIndexType != ComponentSpaceIndexType && BoneIndexType != WorldSpaceIndexType && ReferenceBoneIndexType != WorldSpaceIndexType);
 
-		const int32 NumEntries = PoseData.Entries.Num();
+		const int32 NumEntries = Entries.Num();
 		if (NumEntries > 0)
 		{
 			int32 NextIdx = 0;
@@ -769,15 +789,15 @@ bool FPoseHistory::GetTransformAtTime(float Time, FTransform& OutBoneTransform, 
 
 			if (NumEntries > 1)
 			{
-				const int32 LowerBoundIdx = LowerBound(PoseData.Entries.begin(), PoseData.Entries.end(), Time, [](const FPoseHistoryEntry& Entry, float Value) { return Value > Entry.AccumulatedSeconds; });
+				const int32 LowerBoundIdx = LowerBound(Entries.begin(), Entries.end(), Time, [](const FPoseHistoryEntry& Entry, float Value) { return Value > Entry.AccumulatedSeconds; });
 				NextIdx = FMath::Clamp(LowerBoundIdx, 1, NumEntries - 1);
 				PrevIdx = NextIdx - 1;
 			}
 
-			const FPoseHistoryEntry& PrevEntry = PoseData.Entries[PrevIdx];
-			const FPoseHistoryEntry& NextEntry = PoseData.Entries[NextIdx];
+			const FPoseHistoryEntry& PrevEntry = Entries[PrevIdx];
+			const FPoseHistoryEntry& NextEntry = Entries[NextIdx];
 
-			bSuccess = LerpEntries(Time, bExtrapolate, PrevEntry, NextEntry, BoneIndexSkeleton, PoseData.LastUpdateSkeleton.Get(), PoseData.BoneToTransformMap, BoneIndexType, ReferenceBoneIndexType, OutBoneTransform);
+			bSuccess = LerpEntries(Time, bExtrapolate, PrevEntry, NextEntry, BoneIndexSkeleton, LastUpdateSkeleton.Get(), BoneToTransformMap, BoneIndexType, ReferenceBoneIndexType, OutBoneTransform);
 		}
 		else
 		{
@@ -803,7 +823,7 @@ bool FPoseHistory::GetCurveValueAtTime(float Time, const FName& CurveName, float
 {
 	UE_MT_SCOPED_READ_ACCESS(PoseDataThreadSafeCounter);
 
-	const int32 NumEntries = PoseData.Entries.Num();
+	const int32 NumEntries = Entries.Num();
 	if (NumEntries > 0)
 	{
 		int32 NextIdx = 0;
@@ -811,15 +831,15 @@ bool FPoseHistory::GetCurveValueAtTime(float Time, const FName& CurveName, float
 
 		if (NumEntries > 1)
 		{
-			const int32 LowerBoundIdx = LowerBound(PoseData.Entries.begin(), PoseData.Entries.end(), Time, [](const FPoseHistoryEntry& Entry, float Value) { return Value > Entry.AccumulatedSeconds; });
+			const int32 LowerBoundIdx = LowerBound(Entries.begin(), Entries.end(), Time, [](const FPoseHistoryEntry& Entry, float Value) { return Value > Entry.AccumulatedSeconds; });
 			NextIdx = FMath::Clamp(LowerBoundIdx, 1, NumEntries - 1);
 			PrevIdx = NextIdx - 1;
 		}
 
-		const FPoseHistoryEntry& PrevEntry = PoseData.Entries[PrevIdx];
-		const FPoseHistoryEntry& NextEntry = PoseData.Entries[NextIdx];
+		const FPoseHistoryEntry& PrevEntry = Entries[PrevIdx];
+		const FPoseHistoryEntry& NextEntry = Entries[NextIdx];
 
-		return LerpEntries(Time, bExtrapolate, PrevEntry, NextEntry, CurveName, PoseData.CollectedCurves, OutCurveValue);
+		return LerpEntries(Time, bExtrapolate, PrevEntry, NextEntry, CurveName, CollectedCurves, OutCurveValue);
 	}
 	
 	OutCurveValue = 0.0f;
@@ -841,19 +861,19 @@ float FPoseHistory::GetTrajectorySpeedMultiplier() const
 bool FPoseHistory::IsEmpty() const
 {
 	UE_MT_SCOPED_READ_ACCESS(PoseDataThreadSafeCounter);
-	return PoseData.Entries.IsEmpty();
+	return Entries.IsEmpty();
 }
 
 const FBoneToTransformMap& FPoseHistory::GetBoneToTransformMap() const
 {
 	UE_MT_SCOPED_READ_ACCESS(PoseDataThreadSafeCounter);
-	return PoseData.BoneToTransformMap;
+	return BoneToTransformMap;
 }
 
 const TConstArrayView<FName> FPoseHistory::GetCollectedCurves() const
 {
 	UE_MT_SCOPED_READ_ACCESS(PoseDataThreadSafeCounter);
-	return MakeConstArrayView(PoseData.CollectedCurves);
+	return MakeConstArrayView(CollectedCurves);
 }
 
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -866,13 +886,19 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 int32 FPoseHistory::GetNumEntries() const
 {
 	UE_MT_SCOPED_READ_ACCESS(PoseDataThreadSafeCounter);
-	return PoseData.Entries.Num();
+	return Entries.Num();
 }
 
 const FPoseHistoryEntry& FPoseHistory::GetEntry(int32 EntryIndex) const
 {
 	UE_MT_SCOPED_READ_ACCESS(PoseDataThreadSafeCounter);
-	return PoseData.Entries[EntryIndex];
+	return Entries[EntryIndex];
+}
+
+const FPoseIndicesHistory* FPoseHistory::GetPoseIndicesHistory() const
+{
+	UE_MT_SCOPED_READ_ACCESS(PoseDataThreadSafeCounter);
+	return &PoseIndicesHistory;
 }
 
 void FPoseHistory::GenerateTrajectory(const UObject* AnimContext, float DeltaTime, const FPoseSearchTrajectoryData& TrajectoryData, const FPoseSearchTrajectoryData::FSampling& TrajectoryDataSampling)
@@ -920,7 +946,7 @@ void FPoseHistory::SetTrajectory(const FTransformTrajectory& InTrajectory, float
 void FPoseHistory::EvaluateComponentSpace_AnyThread(float DeltaTime, IComponentSpacePoseProvider& ComponentSpacePoseProvider, bool bStoreScales,
 	float RootBoneRecoveryTime, float RootBoneTranslationRecoveryRatio, float RootBoneRotationRecoveryRatio,
 	bool bNeedsReset, bool bCacheBones, const TArray<FBoneIndexType>& RequiredBones,
-	const FBlendedCurve& Curves, const TConstArrayView<FName>& CollectedCurves)
+	const FBlendedCurve& Curves, const TConstArrayView<FName>& InCollectedCurves)
 {
 	UE_MT_SCOPED_WRITE_ACCESS(PoseDataThreadSafeCounter);
 
@@ -930,72 +956,72 @@ void FPoseHistory::EvaluateComponentSpace_AnyThread(float DeltaTime, IComponentS
 
 	if (bCacheBones)
 	{
-		const uint32 OldBoneToTransformMapTypeHash = PoseData.BoneToTransformMapTypeHash;
+		const uint32 OldBoneToTransformMapTypeHash = BoneToTransformMapTypeHash;
 
-		PoseData.BoneToTransformMap.Reset();
-		PoseData.CollectedCurves = CollectedCurves;
+		BoneToTransformMap.Reset();
+		CollectedCurves = InCollectedCurves;
 		if (!RequiredBones.IsEmpty())
 		{
 			// making sure we always collect the root bone transform (by construction BoneToTransformMap[0] = 0)
 			const FComponentSpaceTransformIndex ComponentSpaceTransformRootBoneIndex = 0;
-			PoseData.BoneToTransformMap.Add(RootBoneIndexType) = ComponentSpaceTransformRootBoneIndex;
+			BoneToTransformMap.Add(RootBoneIndexType) = ComponentSpaceTransformRootBoneIndex;
 
 			for (int32 i = 0; i < RequiredBones.Num(); ++i)
 			{
 				// adding only unique RequiredBones to avoid oversizing Entries::ComponentSpaceTransforms
-				if (!PoseData.BoneToTransformMap.Find(RequiredBones[i]))
+				if (!BoneToTransformMap.Find(RequiredBones[i]))
 				{
-					const FComponentSpaceTransformIndex ComponentSpaceTransformIndex = PoseData.BoneToTransformMap.Num();
-					PoseData.BoneToTransformMap.Add(RequiredBones[i]) = ComponentSpaceTransformIndex;
+					const FComponentSpaceTransformIndex ComponentSpaceTransformIndex = BoneToTransformMap.Num();
+					BoneToTransformMap.Add(RequiredBones[i]) = ComponentSpaceTransformIndex;
 				}
 			}
 		}
 
-		PoseData.BoneToTransformMapTypeHash = GetTypeHash(PoseData.BoneToTransformMap);
-		bNeedsReset |= (OldBoneToTransformMapTypeHash != PoseData.BoneToTransformMapTypeHash);
+		BoneToTransformMapTypeHash = GetTypeHash(BoneToTransformMap);
+		bNeedsReset |= (OldBoneToTransformMapTypeHash != BoneToTransformMapTypeHash);
 	}
 
-	if (PoseData.LastUpdateSkeleton != Skeleton)
+	if (LastUpdateSkeleton != Skeleton)
 	{
 		bNeedsReset = true;
-		PoseData.LastUpdateSkeleton = Skeleton;
+		LastUpdateSkeleton = Skeleton;
 	}
 
 	if (bNeedsReset)
 	{
-		PoseData.Entries.Reset();
-		PoseData.Entries.Reserve(MaxNumPoses);
+		Entries.Reset();
+		Entries.Reserve(MaxNumPoses);
 	}
 
 	FPoseHistoryEntry FutureEntryTemp;
-	if (!PoseData.Entries.IsEmpty() && PoseData.Entries.Last().AccumulatedSeconds > 0.f)
+	if (!Entries.IsEmpty() && Entries.Last().AccumulatedSeconds > 0.f)
 	{
 		// removing the "future" root bone Entry
-		FutureEntryTemp = MoveTemp(PoseData.Entries.Last());
-		PoseData.Entries.Pop();
+		FutureEntryTemp = MoveTemp(Entries.Last());
+		Entries.Pop();
 	}
 
 	// Age our elapsed times
-	for (FPoseHistoryEntry& Entry : PoseData.Entries)
+	for (FPoseHistoryEntry& Entry : Entries)
 	{
 		Entry.AccumulatedSeconds -= DeltaTime;
 	}
 
-	if (PoseData.Entries.Num() != MaxNumPoses)
+	if (Entries.Num() != MaxNumPoses)
 	{
 		// Consume every pose until the queue is full
-		PoseData.Entries.Emplace();
+		Entries.Emplace();
 	}
-	else if (SamplingInterval <= 0.f || PoseData.Entries[PoseData.Entries.Num() - 2].AccumulatedSeconds <= -SamplingInterval)
+	else if (SamplingInterval <= 0.f || Entries[Entries.Num() - 2].AccumulatedSeconds <= -SamplingInterval)
 	{
-		FPoseHistoryEntry EntryTemp = MoveTemp(PoseData.Entries.First());
-		PoseData.Entries.PopFront();
-		PoseData.Entries.Emplace(MoveTemp(EntryTemp));
+		FPoseHistoryEntry EntryTemp = MoveTemp(Entries.First());
+		Entries.PopFront();
+		Entries.Emplace(MoveTemp(EntryTemp));
 	}
 
 	// Regardless of the retention policy, we always update the most recent Entry
-	FPoseHistoryEntry& MostRecentEntry = PoseData.Entries.Last();
-	MostRecentEntry.Update(0.f, ComponentSpacePoseProvider, PoseData.BoneToTransformMap, bStoreScales, Curves, PoseData.CollectedCurves);
+	FPoseHistoryEntry& MostRecentEntry = Entries.Last();
+	MostRecentEntry.Update(0.f, ComponentSpacePoseProvider, BoneToTransformMap, bStoreScales, Curves, CollectedCurves);
 
 	if (RootBoneRecoveryTime > 0.f && !Trajectory.Samples.IsEmpty())
 	{
@@ -1017,18 +1043,18 @@ void FPoseHistory::EvaluateComponentSpace_AnyThread(float DeltaTime, IComponentS
 		FutureEntryTemp.SetNum(1, bStoreScales);
 		FutureEntryTemp.SetComponentSpaceTransform(RootBoneIndexType, RootBoneTransformAtRecoveryTime);
 		FutureEntryTemp.AccumulatedSeconds = RootBoneRecoveryTime;
-		PoseData.Entries.Emplace(MoveTemp(FutureEntryTemp));
+		Entries.Emplace(MoveTemp(FutureEntryTemp));
 	}
 }
 
 void FPoseHistory::EvaluateComponentSpace_AnyThread(float DeltaTime, FCSPose<FCompactPose>& ComponentSpacePose, bool bStoreScales,
 	float RootBoneRecoveryTime, float RootBoneTranslationRecoveryRatio, float RootBoneRotationRecoveryRatio,
 	bool bNeedsReset, bool bCacheBones, const TArray<FBoneIndexType>& RequiredBones,
-	const FBlendedCurve& Curves, const TConstArrayView<FName>& CollectedCurves)
+	const FBlendedCurve& Curves, const TConstArrayView<FName>& InCollectedCurves)
 {
 	FComponentSpacePoseProvider ComponentSpacePoseProvider(ComponentSpacePose);
 	EvaluateComponentSpace_AnyThread(DeltaTime, ComponentSpacePoseProvider, bStoreScales, RootBoneRecoveryTime, RootBoneTranslationRecoveryRatio,
-		RootBoneRotationRecoveryRatio, bNeedsReset, bCacheBones, RequiredBones, Curves, CollectedCurves);
+		RootBoneRotationRecoveryRatio, bNeedsReset, bCacheBones, RequiredBones, Curves, InCollectedCurves);
 }
 
 #if ENABLE_DRAW_DEBUG && ENABLE_ANIM_DEBUG
@@ -1049,9 +1075,9 @@ void FPoseHistory::DebugDraw(FAnimInstanceProxy& AnimInstanceProxy, FColor Color
 		const bool bValidTrajectory = !Trajectory.Samples.IsEmpty();
 		TArray<FTransform, TInlineAllocator<128>> PrevGlobalTransforms;
 
-		for (int32 EntryIndex = 0; EntryIndex < PoseData.Entries.Num(); ++EntryIndex)
+		for (int32 EntryIndex = 0; EntryIndex < Entries.Num(); ++EntryIndex)
 		{
-			const FPoseHistoryEntry& Entry = PoseData.Entries[EntryIndex];
+			const FPoseHistoryEntry& Entry = Entries[EntryIndex];
 
 			const int32 PrevGlobalTransformsNum = PrevGlobalTransforms.Num();
 			const int32 Max = FMath::Max(PrevGlobalTransformsNum, Entry.Num());
@@ -1291,6 +1317,12 @@ const FPoseHistoryEntry& FMemStackPoseHistory::GetEntry(int32 EntryIndex) const
 	return FutureEntries[EntryIndex - PoseHistoryNumEntries];
 }
 
+const FPoseIndicesHistory* FMemStackPoseHistory::GetPoseIndicesHistory() const
+{
+	check(PoseHistory);
+	return PoseHistory->GetPoseIndicesHistory();
+}
+
 #if ENABLE_DRAW_DEBUG && ENABLE_ANIM_DEBUG
 void FMemStackPoseHistory::DebugDraw(FAnimInstanceProxy& AnimInstanceProxy, FColor Color) const
 {
@@ -1365,6 +1397,12 @@ void FPoseIndicesHistory::Update(const FSearchResult& SearchResult, float DeltaT
 	{
 		IndexToTime.Reset();
 	}
+}
+
+
+bool FPoseIndicesHistory::operator==(const FPoseIndicesHistory& Other) const
+{
+	return IndexToTime.OrderIndependentCompareEqual(Other.IndexToTime);
 }
 
 } // namespace UE::PoseSearch

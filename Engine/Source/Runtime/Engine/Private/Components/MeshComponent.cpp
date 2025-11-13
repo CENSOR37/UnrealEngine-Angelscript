@@ -144,9 +144,15 @@ void UMeshComponent::SetMaterialByName(FName MaterialSlotName, UMaterialInterfac
 	SetMaterial(MaterialIndex, Material);
 }
 
+// Deprecated in 5.7
 FMaterialRelevance UMeshComponent::GetMaterialRelevance(ERHIFeatureLevel::Type InFeatureLevel) const
 {
-	return FMeshComponentHelper::GetMaterialRelevance(*this, InFeatureLevel);
+	return GetMaterialRelevance(GetFeatureLevelShaderPlatform_Checked(InFeatureLevel));
+}
+
+FMaterialRelevance UMeshComponent::GetMaterialRelevance(EShaderPlatform InShaderPlatform) const
+{
+	return FMeshComponentHelper::GetMaterialRelevance(*this, InShaderPlatform);
 }
 
 int32 UMeshComponent::GetNumOverrideMaterials() const
@@ -358,7 +364,7 @@ void UMeshComponent::PrestreamTextures( float Seconds, bool bPrioritizeCharacter
 	}
 
 	TArray<UTexture*> Textures;
-	GetUsedTextures(/*out*/ Textures, EMaterialQualityLevel::Num);
+	GetUsedTextures(/*out*/ Textures, GetCurrentMaterialQualityLevelChecked());
 
 #if WITH_EDITOR
 	FTextureCompilingManager::Get().FinishCompilation(Textures);
@@ -391,7 +397,7 @@ void UMeshComponent::SetTextureForceResidentFlag( bool bForceMiplevelsToBeReside
 	const float Seconds = -1.0f;
 
 	TArray<UTexture*> Textures;
-	GetUsedTextures(/*out*/ Textures, EMaterialQualityLevel::Num);
+	GetUsedTextures(/*out*/ Textures, GetCurrentMaterialQualityLevelChecked());
 
 #if WITH_EDITOR
 	FTextureCompilingManager::Get().FinishCompilation(Textures);
@@ -411,7 +417,7 @@ void UMeshComponent::SetTextureForceResidentFlag( bool bForceMiplevelsToBeReside
 void UMeshComponent::SetMarkTextureAsEditorStreamingPool(bool bInMarkAsEditorStreamingPool)
 {
 	TArray<UTexture*> Textures;
-	GetUsedTextures(/*out*/ Textures, EMaterialQualityLevel::Num);
+	GetUsedTextures(/*out*/ Textures, GetCurrentMaterialQualityLevelChecked());
 	FTextureCompilingManager::Get().FinishCompilation(Textures);
 
 	for (UTexture* Texture : Textures)

@@ -10,7 +10,6 @@
 #include "Dataflow/DataflowEditorToolkit.h"
 #include "EditorModeManager.h"
 #include "Dataflow/DataflowContent.h"
-#include "Dataflow/DataflowConstructionViewportToolbar.h"
 #include "Dataflow/DataflowConstructionScene.h"
 #include "Dataflow/DataflowEditorPreviewSceneBase.h"
 #include "Dataflow/DataflowRenderingViewMode.h"
@@ -19,9 +18,9 @@
 #include "Dataflow/DataflowConstructionVisualization.h"
 #include "ViewportToolbar/UnrealEdViewportToolbar.h"
 #include "Widgets/Text/SRichTextBlock.h"
+#include "EditorViewportCommands.h"
 
 #define LOCTEXT_NAMESPACE "SDataflowConstructionViewport"
-
 
 SDataflowConstructionViewport::SDataflowConstructionViewport()
 {
@@ -35,7 +34,7 @@ void SDataflowConstructionViewport::Construct(const FArguments& InArgs, const FA
 	Client->VisibilityDelegate.BindSP(this, &SDataflowConstructionViewport::IsVisible);
 }
 
-FDataflowConstructionScene* SDataflowConstructionViewport::GetConstructionScene() const
+TWeakPtr<FDataflowConstructionScene> SDataflowConstructionViewport::GetConstructionScene() const
 {
 	const TSharedPtr<FDataflowConstructionViewportClient> DataflowClient = StaticCastSharedPtr<FDataflowConstructionViewportClient>(Client);
 	if (DataflowClient)
@@ -48,10 +47,79 @@ FDataflowConstructionScene* SDataflowConstructionViewport::GetConstructionScene(
 	return nullptr;
 }
 
-TSharedPtr<SWidget> SDataflowConstructionViewport::MakeViewportToolbar()
+void SDataflowConstructionViewport::BuildVisualizationMenu(FToolMenuSection& MenuSection)
 {
-	return SNew(SDataflowConstructionViewportSelectionToolBar, SharedThis(this))
-		.CommandList(CommandList);
+	if (UUnrealEdViewportToolbarContext* Context = MenuSection.FindContext<UUnrealEdViewportToolbarContext>())
+	{
+		MenuSection.AddSubMenu(
+			"Visualization",
+			LOCTEXT("VisualizationSubmenuLabel", "Visualization"),
+			LOCTEXT("VisualizationSubmenuTooltip", "Controls visualization options"),
+			FNewMenuDelegate::CreateLambda([WeakViewport = Context->Viewport](FMenuBuilder& Menu)
+				{
+					if (const TSharedPtr<SDataflowConstructionViewport> Viewport = StaticCastSharedPtr<SDataflowConstructionViewport>(WeakViewport.Pin()))
+					{
+						if (const TSharedPtr<FEditorViewportClient> ViewportClient = Viewport->GetViewportClient())
+						{
+							for (const TPair<FName, TUniquePtr<UE::Dataflow::IDataflowConstructionVisualization>>& Visualization : UE::Dataflow::FDataflowConstructionVisualizationRegistry::GetInstance().GetVisualizations())
+							{
+								Visualization.Value->ExtendViewportShowMenu(StaticCastSharedPtr<FDataflowConstructionViewportClient>(ViewportClient), Menu);
+							}
+						}
+					}
+				}),
+			false,
+			FSlateIcon(FAppStyle::Get().GetStyleSetName(), "DetailsView.ViewOptions")
+		);
+	}
+}
+
+void SDataflowConstructionViewport::BuildViewMenu(FToolMenuSection& MenuSection)
+{
+	if (UUnrealEdViewportToolbarContext* Context = MenuSection.FindContext<UUnrealEdViewportToolbarContext>())
+	{
+		// Camera / View Options
+		const TAttribute<FText> Label = TAttribute<FText>::CreateLambda([WeakViewport = Context->Viewport]
+			{
+				if (const TSharedPtr<SDataflowConstructionViewport> Viewport = StaticCastSharedPtr<SDataflowConstructionViewport>(WeakViewport.Pin()))
+				{
+					if (UDataflowEditorMode* EditorMode = Viewport->GetEdMode())
+					{
+						return EditorMode->GetConstructionViewMode()->GetButtonText();
+					}
+				}
+
+				return LOCTEXT("DataflowViewLabel", "View");
+			});
+
+		MenuSection.AddSubMenu(
+			"DataflowView",
+			Label,
+			LOCTEXT("DataflowViewTooltip", "Display view options for the construction viewport."),
+			FNewToolMenuDelegate::CreateLambda([WeakViewport = Context->Viewport](UToolMenu* Menu)
+				{
+					FToolMenuSection& SimulationSection = Menu->AddSection("Simulation", LOCTEXT("SimulationSection", "Simulation"));
+
+					if (const TSharedPtr<SDataflowConstructionViewport> Viewport = StaticCastSharedPtr<SDataflowConstructionViewport>(WeakViewport.Pin()))
+					{
+						if (UDataflowEditorMode* EditorMode = Viewport->GetEdMode())
+						{
+							const bool bIsAnyNodeSelected = EditorMode->IsAnyNodeSelected();
+
+							for (const TPair<FName, TSharedPtr<FUICommandInfo>>& NameAndCommand : FDataflowEditorCommandsImpl::Get().SetConstructionViewModeCommands)
+							{
+								if (!bIsAnyNodeSelected || EditorMode->CanChangeConstructionViewModeTo(NameAndCommand.Key))
+								{
+									SimulationSection.AddMenuEntry(NameAndCommand.Value);
+								}
+							}
+						}
+					}
+				}),
+			false,
+			FSlateIcon(FAppStyle::Get().GetStyleSetName(), "EditorViewport.Perspective")
+		);
+	}
 }
 
 TSharedPtr<SWidget> SDataflowConstructionViewport::BuildViewportToolbar()
@@ -64,89 +132,27 @@ TSharedPtr<SWidget> SDataflowConstructionViewport::BuildViewportToolbar()
 		Menu->StyleName = "ViewportToolbar";
 		
 		Menu->AddSection("Left");
-		
 		{
-			FToolMenuSection& RightSection = Menu->AddSection("Right");
+			// nothing on the left side for now 
+		}
+
+		FToolMenuSection& RightSection = Menu->AddSection("Right");
+		{
 			RightSection.Alignment = EToolMenuSectionAlign::Last;
-			
+
+			RightSection.AddEntry(UE::UnrealEd::CreateCameraSubmenu(
+				UE::UnrealEd::FViewportCameraMenuOptions()
+				.ShowCameraMovement()
+				.ShowLensControls()
+			));
 			RightSection.AddEntry(UE::UnrealEd::CreateViewModesSubmenu());
-			
+			RightSection.AddEntry(UE::UnrealEd::CreateDefaultShowSubmenu());
+			RightSection.AddEntry(UE::UnrealEd::CreateAssetViewerProfileSubmenu());
 			{
-				RightSection.AddDynamicEntry("DynamicShowAndCamera", FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& Section)
+				RightSection.AddDynamicEntry("ViewAndVisualization", FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& Section)
 				{
-					UUnrealEdViewportToolbarContext* Context = Section.FindContext<UUnrealEdViewportToolbarContext>();
-					if (!Context)
-					{
-						return;
-					}
-					
-					TSharedPtr<SDataflowConstructionViewport> ConstructionViewport = StaticCastSharedPtr<SDataflowConstructionViewport>(Context->Viewport.Pin());
-					if (!ConstructionViewport)
-					{
-						return;
-					}
-				
-					{
-						// Show Menu
-						Section.AddEntry(UE::UnrealEd::CreateShowSubmenu(
-							FNewMenuDelegate::CreateLambda([WeakViewport = ConstructionViewport.ToWeakPtr()](FMenuBuilder& Menu)
-							{
-								if (const TSharedPtr<SDataflowConstructionViewport> PinnedEditorViewport = WeakViewport.Pin())
-								{
-									if (const TSharedPtr<FEditorViewportClient> ViewportClient = PinnedEditorViewport->GetViewportClient())
-									{
-										for (const TPair<FName, TUniquePtr<UE::Dataflow::IDataflowConstructionVisualization>>& Visualization : UE::Dataflow::FDataflowConstructionVisualizationRegistry::GetInstance().GetVisualizations())
-										{
-											Visualization.Value->ExtendViewportShowMenu(StaticCastSharedPtr<FDataflowConstructionViewportClient>(ViewportClient), Menu);
-										}
-									}
-								}
-							})
-						));
-					}
-					
-					{
-						
-						// Camera / View Options
-						TAttribute<FText> Label = TAttribute<FText>::CreateLambda([WeakViewport = ConstructionViewport.ToWeakPtr()]
-						{
-							if (const TSharedPtr<SDataflowConstructionViewport> Viewport = WeakViewport.Pin())
-							{
-								if (UDataflowEditorMode* EditorMode = Viewport->GetEdMode())
-								{
-									return EditorMode->GetConstructionViewMode()->GetButtonText();
-								}
-							}
-							
-							return LOCTEXT("DataflowConstructionViewMenuTitle_Default", "View");
-						});
-						
-						Section.AddSubMenu(
-							"Camera",
-							Label,
-							LOCTEXT("CameraSubMenuTooltip", "Display options for the construction viewport."),
-							FNewToolMenuDelegate::CreateLambda([WeakViewport = ConstructionViewport.ToWeakPtr()](UToolMenu* Menu)
-							{
-								FToolMenuSection& SimulationSection = Menu->AddSection("Simulation", LOCTEXT("SimulationSection", "Simulation"));
-							
-								if (const TSharedPtr<SDataflowConstructionViewport> Viewport = WeakViewport.Pin())
-								{
-									if (UDataflowEditorMode* EditorMode = Viewport->GetEdMode())
-									{
-										for (const TPair<FName, TSharedPtr<FUICommandInfo>>& NameAndCommand : FDataflowEditorCommandsImpl::Get().SetConstructionViewModeCommands)
-										{
-											if (EditorMode->CanChangeConstructionViewModeTo(NameAndCommand.Key))
-											{
-												SimulationSection.AddMenuEntry(NameAndCommand.Value);
-											}
-										}
-									}
-								}
-							}),
-							false,
-							FSlateIcon(FAppStyle::Get().GetStyleSetName(), "EditorViewport.Perspective")
-						);
-					}
+					BuildVisualizationMenu(Section);
+					BuildViewMenu(Section);			
 				}));
 			}
 		}
@@ -176,9 +182,16 @@ void SDataflowConstructionViewport::OnFocusViewportToSelection()
 
 	if (DataflowEdMode)
 	{
-		const FBox BoundingBox = DataflowEdMode->SelectionBoundingBox();
+		FBox BoundingBox = DataflowEdMode->SelectionBoundingBox();
 		if (BoundingBox.IsValid && !(BoundingBox.Min == FVector::Zero() && BoundingBox.Max == FVector::Zero()))
 		{
+			if (Client->IsOrtho())
+			{
+				const FVector Center = BoundingBox.GetCenter();
+				const FVector Extent = BoundingBox.GetExtent() * 0.5;
+				BoundingBox = FBox(Center - Extent, Center + Extent);
+			}
+
 			Client->FocusViewportOnBox(BoundingBox);
 		}
 	}
@@ -217,7 +230,8 @@ void SDataflowConstructionViewport::BindCommands()
 			{ 
 				if (const UDataflowEditorMode* const EdMode = GetEdMode())
 				{
-					return EdMode->CanChangeConstructionViewModeTo(ViewModeName);
+					const bool bIsAnyNodeSelected = EdMode->IsAnyNodeSelected();
+					return !bIsAnyNodeSelected || EdMode->CanChangeConstructionViewModeTo(ViewModeName);
 				}
 				return false; 
 			}),
@@ -230,7 +244,50 @@ void SDataflowConstructionViewport::BindCommands()
 				return false;
 			})
 		);
+
+		FUIAction InvalidAction;
+		InvalidAction.IsActionVisibleDelegate.BindLambda([]() { return false; });
 	}
+
+	// Now bind the visibility of the camnera view commands to the selected dataflow view mode perspective flag 
+	auto OverrideCameraViewVisibility = [this](const TSharedPtr<FUICommandInfo>& Command, ELevelViewportType ViewportType)
+		{
+			TWeakPtr<SDataflowConstructionViewport> WeakSelf = StaticCastWeakPtr<SDataflowConstructionViewport>(AsWeak());
+			if (CommandList)
+			{
+				if (const FUIAction* CameraViewAction = CommandList->GetActionForCommand(Command))
+				{
+					FUIAction OverridenCameraViewAction = *CameraViewAction;
+					OverridenCameraViewAction.CanExecuteAction = FCanExecuteAction::CreateLambda(
+						[ViewportType, WeakSelf]() -> bool
+						{
+							if (const TSharedPtr<SDataflowConstructionViewport> Viewport = WeakSelf.Pin())
+							{
+								if (UDataflowEditorMode* EditorMode = Viewport->GetEdMode())
+								{
+									if (const UE::Dataflow::IDataflowConstructionViewMode* CurrentViewMode = EditorMode->GetConstructionViewMode())
+									{
+										const ELevelViewportType ViewModeViewportType = CurrentViewMode->GetViewportType();
+										// perspective view mode can use any camera view type
+										// ortho view modes are constrained by their unique camera veiw type
+										return (ViewModeViewportType == ELevelViewportType::LVT_Perspective || ViewModeViewportType == ViewportType);
+									}
+								}
+							}
+							return true;
+						});
+					CommandList->MapAction(Command, OverridenCameraViewAction);
+				}
+			}
+		};
+	
+	OverrideCameraViewVisibility(FEditorViewportCommands::Get().Perspective, ELevelViewportType::LVT_Perspective);
+	OverrideCameraViewVisibility(FEditorViewportCommands::Get().Front, ELevelViewportType::LVT_OrthoFront);
+	OverrideCameraViewVisibility(FEditorViewportCommands::Get().Left, ELevelViewportType::LVT_OrthoLeft);
+	OverrideCameraViewVisibility(FEditorViewportCommands::Get().Top, ELevelViewportType::LVT_OrthoTop);
+	OverrideCameraViewVisibility(FEditorViewportCommands::Get().Back, ELevelViewportType::LVT_OrthoBack);
+	OverrideCameraViewVisibility(FEditorViewportCommands::Get().Right, ELevelViewportType::LVT_OrthoRight);
+	OverrideCameraViewVisibility(FEditorViewportCommands::Get().Bottom, ELevelViewportType::LVT_OrthoBottom);
 }
 
 bool SDataflowConstructionViewport::IsVisible() const
@@ -261,7 +318,7 @@ void SDataflowConstructionViewport::PopulateViewportOverlays(TSharedRef<SOverlay
 	Overlay->AddSlot()
 		.VAlign(VAlign_Top)
 		.HAlign(HAlign_Left)
-		.Padding(TAttribute<FMargin>(this, &SDataflowConstructionViewport::GetOverlayMargin))
+		.Padding(6.0f)
 		[
 			SNew(SBorder)
 				.BorderImage(FAppStyle::Get().GetBrush("FloatingBorder"))
@@ -278,15 +335,8 @@ void SDataflowConstructionViewport::PopulateViewportOverlays(TSharedRef<SOverlay
 		.HAlign(HAlign_Right)
 		.Padding(5.0f)
 		[
-			BuildFeatureLevelWidget()
+			BuildShaderPlatformWidget()
 		];
-}
-
-FMargin SDataflowConstructionViewport::GetOverlayMargin() const
-{
-	return UE::UnrealEd::ShowOldViewportToolbars()
-		? FMargin(6.0f, 36.0f, 6.0f, 6.0f) 
-		: FMargin(6.0f, 6.0f, 6.0f, 6.0f);
 }
 
 FText SDataflowConstructionViewport::GetOverlayText() const

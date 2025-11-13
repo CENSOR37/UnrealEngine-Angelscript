@@ -14,6 +14,7 @@
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "LooseFilesCookArtifactReader.h"
+#include "Serialization/BasePackageWriter.h"
 #include "Serialization/CompactBinaryPackage.h"
 #include "Serialization/CompactBinaryWriter.h"
 #include "Subsystems/UnrealEditorSubsystem.h"
@@ -21,6 +22,8 @@
 #include "UObject/FieldPath.h"
 #include "UObject/SavePackage.h"
 #include "UObject/UnrealTypePrivate.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CookFunctionLibrary)
 
 extern UNREALED_API UEditorEngine* GEditor;
 
@@ -143,27 +146,47 @@ void UCookFunctionLibrary::CookAsset(UObject* Object, const FString& ForPlatform
 		TargetPlatform, CookInfo);
 	FArchiveCookData CookData(*TargetPlatform, ArchiveCookContext);
 
+	class FCookerInterface : public UE::PackageWriter::Private::ICookerInterface
+	{
+	public:
+		virtual EPackageWriterResult CookerBeginCacheForCookedPlatformData(
+			UE::PackageWriter::Private::FBeginCacheForCookedPlatformDataInfo& Info) override
+		{
+			return EPackageWriterResult::Success; // saving will fail if we don't say good things happened
+		}
+		virtual void RegisterDeterminismHelper(ICookedPackageWriter* PackageWriter, UObject* SourceObject,
+			const TRefCountPtr<UE::Cook::IDeterminismHelper>& DeterminismHelper) override
+		{
+		}
+		virtual bool IsDeterminismDebug() const override
+		{
+			return false;
+		}
+		virtual void WriteFileOnCookDirector(const UE::PackageWriter::Private::FWriteFileData& FileData,
+			FMD5& AccumulatedHash, const TRefCountPtr<FPackageHashes>& PackageHashes,
+			IPackageWriter::EWriteOptions WriteOptions) override
+		{
+			UE::PackageWriter::Private::HashAndWrite(FileData, AccumulatedHash, PackageHashes, WriteOptions);
+		}
+
+	};
+	FCookerInterface CookerInterface;
+
 	// The AsyncIODelete object optimizes the cleaning of the saved/cook directory. Happily not relevant
 	// for callers of this function, but an important optimization for the cook commandlet.
 	TUniquePtr<FAsyncIODelete> AsyncIODelete = MakeUnique<FAsyncIODelete>(); 
-	ICookedPackageWriter::FBeginCacheCallback BeginCacheCallback(
-		[](ICookedPackageWriter::FBeginCacheForCookedPlatformDataInfo& Info) -> EPackageWriterResult
-		{
-			return EPackageWriterResult::Success; // saving will fail if we don't say good things happened
-		});
 
 	TArray<TSharedRef<IPlugin> > PluginsToRemap; // none?
 	TUniquePtr<UE::Cook::FCookSandbox> SandboxFileObj = MakeUnique<UE::Cook::FCookSandbox>(OutputName, PluginsToRemap);
-	ICookedPackageWriter::FRegisterDeterminismHelperCallback RegisterDeterminismHelperCallback;
 	FLooseCookedPackageWriter* LooseWriter = new FLooseCookedPackageWriter(
 		OutputName, 
 		OutputName, 
 		TargetPlatform, 
 		*AsyncIODelete, 
 		*SandboxFileObj,
-		MoveTemp(BeginCacheCallback),
-		MoveTemp(RegisterDeterminismHelperCallback),
 		MakeShared<FLooseFilesCookArtifactReader>());
+	LooseWriter->SetCooker(&CookerInterface);
+
 	// ~FSavePackageContext will delete the loose writer, hence naked new above:
 	FSavePackageContext SaveContext(TargetPlatform, LooseWriter); 
 	FSavePackageArgs SaveArgs;
@@ -250,6 +273,8 @@ void UCookFunctionLibrary::CookAsset(UObject* Object, const FString& ForPlatform
 		// persist cook dependencies along side the loose files we wrote above..
 		const FString DepsFilename = UE::Private::GetDepsFilename(Object, DestinationSubfolder + "_" + ForPlatform);
 		UE::Private::SaveDepsToFile(Deps, DepsFilename);
+
+		UPackage::WaitForAsyncFileWrites();
 	}
 
 	if (bWasFilterEditorOnly)

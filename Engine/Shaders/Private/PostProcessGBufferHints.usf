@@ -166,12 +166,12 @@ void PrintBackgroundRect(inout FShaderPrintContext Ctx, float2 StartRect, float2
 [numthreads(1, 1, 1)]
 void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 {
-#if (!SUBSTRATE_ENABLED || SUBTRATE_GBUFFER_FORMAT==0) && SUPPORT_GBUFFER_FETCH
+#if (!SUBSTRATE_ENABLED || SUBSTRATE_GBUFFER_FORMAT==0) && SUPPORT_GBUFFER_FETCH
 	// Draw stats
 	if (all(DispatchThreadId == 0))
 	{
 		FShaderPrintContext Ctx = InitShaderPrintContext(true, uint2(50, 50));
-		const FScreenSpaceData ScreenSpaceData = GetScreenSpaceDataUint(ShaderPrintData.CursorCoord, true);
+		const FScreenSpaceData ScreenSpaceData = GetScreenSpaceDataUint(ShaderPrintData.CursorCoord * View.ViewResolutionFraction, true);
 		const FGBufferData Data = ScreenSpaceData.GBuffer;
 
 		float2 RectMin = Ctx.Pos;
@@ -179,6 +179,7 @@ void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 
 		RectMin = Ctx.Pos;
 		Print(Ctx, TEXT("Global"), FontOrange);Newline(Ctx, RectMax);
+		Print(Ctx, TEXT("Scene Depth       : "), FontWhite); Print(Ctx, Data.Depth, FontYellow); Newline(Ctx, RectMax);
 		Print(Ctx, TEXT("Diffuse Color     : "), FontWhite); Print(Ctx, Data.DiffuseColor, FontYellow); Newline(Ctx, RectMax);
 		Print(Ctx, TEXT("Specular Color    : "), FontWhite); Print(Ctx, Data.SpecularColor, FontYellow); Newline(Ctx, RectMax);
 		PrintBackgroundRect(Ctx, RectMin, RectMax);
@@ -208,6 +209,12 @@ void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 		Print(Ctx, TEXT("Ind. Sample Occ.  : "), FontWhite); Print(Ctx, Data.DiffuseIndirectSampleOcclusion, FontYellow); Newline(Ctx, RectMax);
 		Print(Ctx, TEXT("Ind. Irradiance   : "), FontWhite); Print(Ctx, Data.IndirectIrradiance, FontYellow); Newline(Ctx, RectMax);
 		Print(Ctx, TEXT("Prec.Shadow Factor: "), FontWhite); Print(Ctx, Data.PrecomputedShadowFactors, FontYellow); Newline(Ctx, RectMax);
+		Newline(Ctx);
+		Print(Ctx, TEXT("CastContactShadow : "), FontWhite); PrintBool(Ctx, CastContactShadow(Data)); Newline(Ctx, RectMax);
+		Print(Ctx, TEXT("HasDynIndShadCast : "), FontWhite); PrintBool(Ctx, HasDynamicIndirectShadowCasterRepresentation(Data)); Newline(Ctx, RectMax);
+		Print(Ctx, TEXT("IsFirstPerson     : "), FontWhite); PrintBool(Ctx, IsFirstPerson(Data)); Newline(Ctx, RectMax);
+		Print(Ctx, TEXT("HasPrecShadowMask : "), FontWhite); PrintBool(Ctx, HasPrecShadowMask(Data)); Newline(Ctx, RectMax);
+		Print(Ctx, TEXT("HasZeroPrecShadow : "), FontWhite); PrintBool(Ctx, HasZeroPrecShadowMask(Data)); Newline(Ctx, RectMax);
 		PrintBackgroundRect(Ctx, RectMin, RectMax);
 		Newline(Ctx);
 
@@ -250,6 +257,13 @@ void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 		Newline(Ctx);
 		
 		// Draw tangent vector (strands)
+		{
+			const float2 UV = (ShaderPrintData.CursorCoord + 0.5f) * View.BufferSizeAndInvSize.zw;
+			const float3 WorldPosition = ReconstructTranslatedWorldPositionFromDepth(UV, Data.Depth);
+			AddLineTWS(WorldPosition, WorldPosition + Data.WorldNormal, ColorRed, ColorYellow);
+		}
+
+		if (CLEAR_COAT_BOTTOM_NORMAL && Data.Anisotropy != 0)
 		{
 			const float2 UV = (ShaderPrintData.CursorCoord + 0.5f) * View.BufferSizeAndInvSize.zw;
 			const float3 WorldPosition = ReconstructTranslatedWorldPositionFromDepth(UV, Data.Depth);

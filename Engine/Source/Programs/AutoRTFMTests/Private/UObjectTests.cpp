@@ -6,15 +6,13 @@
 #include "GenericPlatform/GenericPlatformMisc.h"
 #include "HAL/MallocLeakDetection.h"
 #include "MyAutoRTFMTestObject.h"
+#include "MyAutoRTFMTestObjectWithSubObjects.h"
 #include "UObject/GCObject.h"
 #include "UObject/ReachabilityAnalysis.h"
 #include "UObject/UObjectAnnotation.h"
 #include "UObject/UObjectThreadContext.h"
 
-THIRD_PARTY_INCLUDES_START
 #include "Catch2Includes.h"
-THIRD_PARTY_INCLUDES_END
-
 
 TEST_CASE("UObject.NewObject")
 {
@@ -383,6 +381,98 @@ TEST_CASE("UObject.MarkAsReachable")
 
 	// Reset it back just incase another test required the original time limit.
 	SetReachabilityAnalysisTimeLimit(Original);
+}
+
+TEST_CASE("UObject")
+{
+	SECTION("MarkAsGarbage")
+	{
+		UMyAutoRTFMTestObject* const Object = NewObject<UMyAutoRTFMTestObject>();
+
+		AutoRTFM::Testing::Commit([&]
+		{
+			Object->MarkAsGarbage();
+		});
+
+		REQUIRE(Object->HasAnyFlags(EObjectFlags::RF_MirroredGarbage));
+		REQUIRE(Object->HasAnyInternalFlags(EInternalObjectFlags::Garbage));
+	}
+	
+	SECTION("ClearGarbage")
+	{
+		UMyAutoRTFMTestObject* const Object = NewObject<UMyAutoRTFMTestObject>();
+		Object->MarkAsGarbage();
+		REQUIRE(Object->HasAnyFlags(EObjectFlags::RF_MirroredGarbage));
+		REQUIRE(Object->HasAnyInternalFlags(EInternalObjectFlags::Garbage));
+
+		AutoRTFM::Testing::Commit([&]
+		{
+			Object->ClearGarbage();
+		});
+		
+		REQUIRE(!Object->HasAnyFlags(EObjectFlags::RF_MirroredGarbage));
+		REQUIRE(!Object->HasAnyInternalFlags(EInternalObjectFlags::Garbage));
+	}
+	
+	SECTION("MarkAsGarbage + ClearGarbage")
+	{
+		UMyAutoRTFMTestObject* const Object = NewObject<UMyAutoRTFMTestObject>();
+
+		AutoRTFM::Testing::Commit([&]
+		{
+			Object->MarkAsGarbage();
+			Object->ClearGarbage();
+		});
+
+		REQUIRE(!Object->HasAnyFlags(EObjectFlags::RF_MirroredGarbage));
+		REQUIRE(!Object->HasAnyInternalFlags(EInternalObjectFlags::Garbage));
+	}
+	
+	SECTION("Originally Garbage -> MarkAsGarbage + Abort")
+	{
+		UMyAutoRTFMTestObject* const Object = NewObject<UMyAutoRTFMTestObject>();
+		Object->MarkAsGarbage();
+
+		// Check that we don't clear something as being garbage that was garbage before the transaction aborted!
+		AutoRTFM::Testing::Abort([&]
+		{
+			Object->MarkAsGarbage();
+			AutoRTFM::AbortTransaction();
+		});
+
+		REQUIRE(Object->HasAnyFlags(EObjectFlags::RF_MirroredGarbage));
+		REQUIRE(Object->HasAnyInternalFlags(EInternalObjectFlags::Garbage));
+	}
+	
+	SECTION("ClearGarbage + Abort")
+	{
+		UMyAutoRTFMTestObject* const Object = NewObject<UMyAutoRTFMTestObject>();
+
+		// Check that we don't mark something as garbage that wasn't garbage before the transaction aborted!
+		AutoRTFM::Testing::Abort([&]
+		{
+			Object->ClearGarbage();
+			AutoRTFM::AbortTransaction();
+		});
+
+		REQUIRE(!Object->HasAnyFlags(EObjectFlags::RF_MirroredGarbage));
+		REQUIRE(!Object->HasAnyInternalFlags(EInternalObjectFlags::Garbage));
+	}
+	
+	SECTION("MarkAsGarbage + Async + Abort")
+	{
+		UMyAutoRTFMTestObject* const Object = NewObject<UMyAutoRTFMTestObject>();
+		Object->SetInternalFlags(EInternalObjectFlags::Async);
+
+		// Check that the async flag is recovered if we abort!
+		AutoRTFM::Testing::Abort([&]
+		{
+			Object->MarkAsGarbage();
+			AutoRTFM::AbortTransaction();
+		});
+
+		REQUIRE(Object->HasAnyInternalFlags(EInternalObjectFlags::Async));
+	}
 }
 
 TEST_CASE("FUObjectAnnotationSparse.AddAnnotation")
@@ -862,7 +952,11 @@ TEST_CASE("UObject.ReleaseRef")
 
 			if (bFirst)
 			{
-				AutoRTFM::CascadingRetryTransaction([&] { bFirst = false; });
+				AutoRTFM::OnComplete([&] 
+				{ 
+					bFirst = false; 
+				});
+				AutoRTFM::CascadingRetryTransaction();
 			}
 		});
 	}
@@ -1280,3 +1374,16 @@ TEST_CASE("FGCObject")
 	}
 }
 
+TEST_CASE("UObject.ObjectWithSubObject")
+{
+	UMyAutoRTFMTestObject* Outer = NewObject<UMyAutoRTFMTestObject>();
+	UMyAutoRTFMTestObjectWithSubObjects* Object = nullptr;
+
+	bool bRetry = true;
+
+	AutoRTFM::Testing::Commit([&]
+	{
+		Object = NewObject<UMyAutoRTFMTestObjectWithSubObjects>(Outer, TEXT("WOWWEE"));
+		REQUIRE(Object);
+	});
+}

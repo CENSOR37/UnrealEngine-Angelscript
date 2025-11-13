@@ -5,6 +5,7 @@
 #include "ChaosVDCollisionDataWrappers.h"
 #include "UObject/ObjectMacros.h"
 #include "HAL/Platform.h"
+#include "StructUtils/InstancedStruct.h"
 
 #include "ChaosVDParticleDataWrapper.generated.h"
 
@@ -38,6 +39,35 @@ enum class EChaosVDObjectStateType: int8
 	Dynamic = 4,
 
 	Count
+};
+
+USTRUCT()
+struct FChaosVDParticleMetadata
+{
+	GENERATED_BODY()
+
+	CHAOSVDRUNTIME_API static FStringView WrapperTypeName;
+
+	UPROPERTY(VisibleAnywhere, Category=ParticleName)
+	FName OwnerName;
+	UPROPERTY(VisibleAnywhere, Category=ParticleName)
+	FName ComponentName;
+	UPROPERTY(VisibleAnywhere, Category=ParticleName)
+	FName BoneName;
+	UPROPERTY(VisibleAnywhere, Category=ParticleName)
+	int32 Index = INDEX_NONE;
+
+	UPROPERTY(VisibleAnywhere, Category=ParticleAssetData)
+	FTopLevelAssetPath MapAssetPath;
+	UPROPERTY(VisibleAnywhere, Category=ParticleAssetData)
+	FTopLevelAssetPath OwnerAssetPath;
+
+	UPROPERTY()
+	uint64 MetadataID = 0;
+
+	CHAOSVDRUNTIME_API bool Serialize(FArchive& Ar);
+
+	CHAOSVDRUNTIME_API FString ToString() const;
 };
 
 /** Base struct that declares the interface to be used for any ParticleData Viewer */
@@ -86,10 +116,8 @@ struct FChaosVDFRigidParticleControlFlags : public FChaosVDWrapperDataBase
 		  bInertiaConditioningEnabled(false), 
 		  GravityGroupIndex(0),
 		  bMACDEnabled(false), 
-		  bGyroscopicTorqueEnabled(false),
-		  PositionSolverIterationCount(8),
-		  VelocitySolverIterationCount(1),
-		  ProjectionSolverIterationCount(1)
+		  bPartialIslandSleepAllowed(true),
+		  bGyroscopicTorqueEnabled(false)
 	{
 	}
 
@@ -104,6 +132,7 @@ struct FChaosVDFRigidParticleControlFlags : public FChaosVDWrapperDataBase
 		bInertiaConditioningEnabled = Other.GetInertiaConditioningEnabled();
 		GravityGroupIndex = Other.GetGravityGroupIndex();
 		bMACDEnabled = Other.GetMACDEnabled();
+		bPartialIslandSleepAllowed = Other.GetPartialIslandSleepAllowed();
 		bGyroscopicTorqueEnabled = Other.GetGyroscopicTorqueEnabled();
 
 		bHasValidData = true;
@@ -118,7 +147,9 @@ struct FChaosVDFRigidParticleControlFlags : public FChaosVDWrapperDataBase
 		Other.SetInertiaConditioningEnabled(bInertiaConditioningEnabled);
 		Other.SetGravityGroupIndex(GravityGroupIndex);
 		Other.SetMACDEnabled(bMACDEnabled);
+		Other.SetPartialIslandSleepAllowed(bPartialIslandSleepAllowed);
 		Other.SetGyroscopicTorqueEnabled(bGyroscopicTorqueEnabled);
+		
 	}
 
 	UPROPERTY(VisibleAnywhere, Category= "Particle Control Flags")
@@ -134,13 +165,9 @@ struct FChaosVDFRigidParticleControlFlags : public FChaosVDWrapperDataBase
 	UPROPERTY(VisibleAnywhere, Category = "Particle Control Flags")
 	bool bMACDEnabled;
 	UPROPERTY(VisibleAnywhere, Category = "Particle Control Flags")
+	bool bPartialIslandSleepAllowed;
+	UPROPERTY(VisibleAnywhere, Category = "Particle Control Flags")
 	bool bGyroscopicTorqueEnabled;
-	UPROPERTY(VisibleAnywhere, Category = "Particle Control Flags")
-	uint8 PositionSolverIterationCount;
-	UPROPERTY(VisibleAnywhere, Category = "Particle Control Flags")
-	uint8 VelocitySolverIterationCount;
-	UPROPERTY(VisibleAnywhere, Category = "Particle Control Flags")
-	uint8 ProjectionSolverIterationCount;
 };
 
 CVD_IMPLEMENT_SERIALIZER(FChaosVDFRigidParticleControlFlags)
@@ -405,7 +432,7 @@ struct FChaosVDParticleDynamicMisc : public FChaosVDWrapperDataBase
 	GENERATED_BODY()
 
 	FChaosVDParticleDynamicMisc(): MLinearEtherDrag(0), MAngularEtherDrag(0), MMaxLinearSpeedSq(0), MMaxAngularSpeedSq(0), MInitialOverlapDepenetrationVelocity(0), MSleepThresholdMultiplier(1),
-	                               MCollisionGroup(0), MObjectState(), MSleepType(), bDisabled(false)
+	                               MCollisionGroup(0), MObjectState(), MSleepType(), bDisabled(false), PositionSolverIterationCount(INDEX_NONE), VelocitySolverIterationCount(INDEX_NONE), ProjectionSolverIterationCount(INDEX_NONE)
 	{
 	}
 
@@ -430,6 +457,10 @@ struct FChaosVDParticleDynamicMisc : public FChaosVDWrapperDataBase
 		bDisabled = Other.Disabled();
 
 		bHasValidData = true;
+
+		PositionSolverIterationCount = static_cast<int8>(Other.IterationSettings().GetNumPositionIterations());
+		VelocitySolverIterationCount = static_cast<int8>(Other.IterationSettings().GetNumVelocityIterations());
+		ProjectionSolverIterationCount = static_cast<int8>(Other.IterationSettings().GetNumProjectionIterations());
 	}
 	
 	template <typename OtherType, typename ControlFlagsType, typename SleepStateType>
@@ -451,6 +482,10 @@ struct FChaosVDParticleDynamicMisc : public FChaosVDWrapperDataBase
 		Other.SetControlFlags(ControlFlags);
 		
 		Other.SetDisabled(bDisabled);
+
+		Other.SetPositionSolverIterations((uint32)PositionSolverIterationCount);
+		Other.SetVelocitySolverIterations((uint32)VelocitySolverIterationCount);
+		Other.SetProjectionSolverIterations((uint32)ProjectionSolverIterationCount);
 	}
 
 	UPROPERTY(VisibleAnywhere, Category= "Particle Dynamic Misc")
@@ -488,6 +523,15 @@ struct FChaosVDParticleDynamicMisc : public FChaosVDWrapperDataBase
 
 	UPROPERTY(VisibleAnywhere, Category= "Particle Dynamic Misc")
 	bool bDisabled;
+
+	UPROPERTY(VisibleAnywhere, Category = "Particle Control Flags")
+	int8 PositionSolverIterationCount;
+
+	UPROPERTY(VisibleAnywhere, Category = "Particle Control Flags")
+	int8 VelocitySolverIterationCount;
+
+	UPROPERTY(VisibleAnywhere, Category = "Particle Control Flags")
+	int8 ProjectionSolverIterationCount;
 };
 
 CVD_IMPLEMENT_SERIALIZER(FChaosVDParticleDynamicMisc)
@@ -701,15 +745,22 @@ CVD_IMPLEMENT_SERIALIZER(FChaosVDVSmooth)
 USTRUCT(DisplayName="Particle Data")
 struct FChaosVDParticleDataWrapper : public FChaosVDWrapperDataBase
 {
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+	FChaosVDParticleDataWrapper(const FChaosVDParticleDataWrapper& Other) = default;
+	FChaosVDParticleDataWrapper(FChaosVDParticleDataWrapper&& Other) noexcept = default;
+	FChaosVDParticleDataWrapper& operator=(const FChaosVDParticleDataWrapper& Other) = default;
+	FChaosVDParticleDataWrapper& operator=(FChaosVDParticleDataWrapper&& Other) noexcept = default;
 	virtual ~FChaosVDParticleDataWrapper() override = default;
-
-	inline static FStringView WrapperTypeName = TEXT("FChaosVDParticleDataWrapper");
-
-	GENERATED_BODY()
-
 	FChaosVDParticleDataWrapper()
 	{
 	}
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	CHAOSVDRUNTIME_API static FStringView WrapperTypeName;
+
+	GENERATED_BODY()
 
 	UPROPERTY()
 	int32 DirtyFlagsBits = 0;
@@ -720,11 +771,23 @@ struct FChaosVDParticleDataWrapper : public FChaosVDWrapperDataBase
 	UPROPERTY(VisibleAnywhere, Category= "General")
 	uint32 GeometryHash = 0;
 
-	UPROPERTY(VisibleAnywhere, Category= "General")
+#if WITH_EDITORONLY_DATA
+	UE_DEPRECATED(5.7, "Please Use the GetDebugName accessor. This property is no longer in use")
+	/** Shows the serialized debug name of the particle. This is only valid in CVD recordings from UE 5.6 and earlier.
+	 * Particles Debug name now is part of the particle metadata
+	* */
+	UPROPERTY(VisibleAnywhere, Category= "General", DisplayName="Legacy Debug Name")
 	FString DebugName;
 
-	/** Hash used during CVD Playback to compare names */
-	uint64 DebugNameHash = 0;
+	/** Serialized boolean used as a flag to know if a particle has the legacy debug name serialized as part of the particle data.
+	 * If false, it means the particle either had no debug name at the time of being traced or it is using the new particle metadata system
+	 */
+	UE_DEPRECATED(5.7, "Please Use the HasLegacyDebugName accessor. This property is no longer in use")
+	bool bHasDebugName = false;
+#endif
+
+	UPROPERTY()
+	uint64 MetadataId = 0;
 
 	UPROPERTY(VisibleAnywhere, Category= "General")
 	int32 ParticleIndex = INDEX_NONE;
@@ -765,13 +828,21 @@ struct FChaosVDParticleDataWrapper : public FChaosVDWrapperDataBase
 	UPROPERTY()
 	TArray<FChaosVDShapeCollisionData> CollisionDataPerShape;
 
-	/** Only used during recording */
-	FString* DebugNamePtr = nullptr;
-	bool bHasDebugName = false;
+	CHAOSVDRUNTIME_API bool HasLegacyDebugName() const;
+	CHAOSVDRUNTIME_API FString GetDebugName() const;
+	CHAOSVDRUNTIME_API void SetMetadataInstance(const TSharedPtr<FChaosVDParticleMetadata>& InMetadataInstance);
+	CHAOSVDRUNTIME_API const TSharedPtr<FChaosVDParticleMetadata>& GetMetadataInstance() const;
 
-	virtual bool HasValidData() const override { return bHasValidData; }
+	virtual bool HasValidData() const override
+	{
+		return bHasValidData;
+	}
 
 	CHAOSVDRUNTIME_API bool Serialize(FArchive& Ar);
+
+private:
+	/** Debug Name instance */
+	TSharedPtr<FChaosVDParticleMetadata> ParticleMetadataInstance;
 };
 
 CVD_IMPLEMENT_SERIALIZER(FChaosVDParticleDataWrapper)

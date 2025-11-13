@@ -23,7 +23,7 @@ class UUIComponentUserWidgetExtension : public UUserWidgetExtension // This Cont
 	GENERATED_BODY()
 
 public:
-	//virtual void Initialize() override;
+	UE_API virtual void Initialize() override;
 	UE_API virtual void PreConstruct(bool bIsDesignTime) override;
 	UE_API virtual void Construct() override;
 	UE_API virtual void Destruct() override;
@@ -32,15 +32,22 @@ public:
 	UE_API UUIComponent* GetComponent(const UClass* ComponentClass, FName OwnerName) const;
 
 	UE_API void InitializeContainer(UUIComponentContainer* InComponentContainer);
+	UE_API bool IsContainerInitialized() const;
 	
 
 #if WITH_EDITOR
+	UE_API virtual void InitializeInEditor() override;
+
 	UE_API void RenameWidget(const FName& OldVarName, const FName& NewVarName);
 	
 	// Used only to create a Component on the PreviewWidget in the editor, based on the Component Archetype object in the WidgetBlueprint.
 	UE_API void CreateAndAddComponent(UUIComponent* ArchetypeComponent, FName OwnerName);
 
 	UE_API void RemoveComponent(const UClass* ComponentClass, FName OwnerName);
+	
+	UE_API void CleanupComponents();
+	
+	UE_API void MoveComponent(FName OwnerName, const UClass* ComponentClass, const UClass* RelativeToComponentClass, bool bMoveAfter);
 
 #endif // WITH_EDITOR
 
@@ -50,6 +57,8 @@ private:
 	// Use a single TArray for the Entire UUserWidget to reduce memory usage.
 	UPROPERTY(Transient, DuplicateTransient)
 	TObjectPtr<UUIComponentContainer> ComponentContainer;
+
+	bool bInitialized = false;
 };
 
 #undef UE_API

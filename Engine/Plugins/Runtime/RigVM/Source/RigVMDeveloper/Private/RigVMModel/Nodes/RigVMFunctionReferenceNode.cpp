@@ -118,11 +118,19 @@ bool URigVMFunctionReferenceNode::RequiresVariableRemappingInternal(TArray<FRigV
 {
 	bool bHostedInDifferencePackage = false;
 	
+	FString ThisPacakgePath = GetPackage()->GetPathName();
+	
+	// avoid function reference related validation for temp assets, a temp asset may get generated during
+	// certain content validation process. It is usually just a simple file-level copy of the source asset
+	// so these references are usually not fixed-up properly. Thus, it is meaningless to validate them.
+	if (ThisPacakgePath.StartsWith(TEXT("/Temp/")))
+	{
+		return false;
+	}
+	
 	FRigVMGraphFunctionIdentifier LibraryPointer = ReferencedFunctionHeader.LibraryPointer;
 	const FString& LibraryPackagePath = LibraryPointer.GetNodeSoftPath().GetLongPackageName();
-	const FString& ThisPacakgePath = GetPackage()->GetPathName();
 	bHostedInDifferencePackage = LibraryPackagePath != ThisPacakgePath;
-		
 	if(bHostedInDifferencePackage)
 	{
 		InnerVariables = GetExternalVariables(false);
@@ -207,10 +215,9 @@ FName URigVMFunctionReferenceNode::GetOuterVariableName(const FName& InInnerVari
 
 uint32 URigVMFunctionReferenceNode::GetStructureHash() const
 {
-	const FRigVMRegistry& Registry = FRigVMRegistry::Get();
-	
 	uint32 Hash = Super::GetStructureHash();
 
+	const FRigVMRegistryWriteLock Registry;
 	Hash = HashCombine(Hash, GetTypeHash(ReferencedFunctionHeader.Name.ToString()));
 	Hash = HashCombine(Hash, GetTypeHash(ReferencedFunctionHeader.NodeTitle));
 	Hash = HashCombine(Hash, GetTypeHash(ReferencedFunctionHeader.LibraryPointer.GetLibraryNodePath()));
@@ -222,8 +229,8 @@ uint32 URigVMFunctionReferenceNode::GetStructureHash() const
 	{
 		Hash = HashCombine(Hash, GetTypeHash(Argument.Name.ToString()));
 		Hash = HashCombine(Hash, GetTypeHash((int32)Argument.Direction));
-		const TRigVMTypeIndex TypeIndex = Registry.GetTypeIndexFromCPPType(Argument.CPPType.ToString());
-		Hash = HashCombine(Hash, Registry.GetHashForType(TypeIndex));
+		const TRigVMTypeIndex TypeIndex = Registry->GetTypeIndexFromCPPType_NoLock(Argument.CPPType.ToString());
+		Hash = HashCombine(Hash, Registry->GetHashForType_NoLock(TypeIndex));
 
 		for(const TPair<FString, FText>& Pair : Argument.PathToTooltip)
 		{
@@ -235,8 +242,8 @@ uint32 URigVMFunctionReferenceNode::GetStructureHash() const
 	for(const FRigVMExternalVariable& ExternalVariable : ReferencedFunctionHeader.ExternalVariables)
 	{
 		Hash = HashCombine(Hash, GetTypeHash(ExternalVariable.Name.ToString()));
-		const TRigVMTypeIndex TypeIndex = Registry.GetTypeIndexFromCPPType(ExternalVariable.TypeName.ToString());
-		Hash = HashCombine(Hash, Registry.GetHashForType(TypeIndex));
+		const TRigVMTypeIndex TypeIndex = Registry->GetTypeIndexFromCPPType_NoLock(ExternalVariable.TypeName.ToString());
+		Hash = HashCombine(Hash, Registry->GetHashForType_NoLock(TypeIndex));
 	}
 
 	return Hash;

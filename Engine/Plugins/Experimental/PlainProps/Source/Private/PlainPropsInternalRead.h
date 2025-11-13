@@ -9,6 +9,11 @@
 
 namespace PlainProps
 {
+	
+inline FUnpackedLeafType	GetType(FLeafRangeView Range)		{ return { Range.Type, Range.Width }; }
+inline const uint8*			GetValues(FLeafRangeView Range)		{ return Range.Values; }
+inline FRangeSchema			GetSchema(FRangeView Range)			{ return Range.Schema; }
+inline FMemoryView			GetValues(FRangeView Range)			{ return Range.Values; }
 
 template<typename MemberType, typename IndexType>
 TConstArrayView<MemberType> GrabInnerRangeTypes(TConstArrayView<MemberType> InnerRangeTypes, IndexType& InOutIdx)
@@ -21,19 +26,19 @@ TConstArrayView<MemberType> GrabInnerRangeTypes(TConstArrayView<MemberType> Inne
 	return MakeArrayView(&InnerRangeTypes[StartIdx], Idx - StartIdx);
 }
 
-inline uint64 GrabRangeNum(ERangeSizeType MaxSize, FByteReader& ByteIt, FBitCacheReader& BitIt)
+inline uint64 GrabRangeNum(ESizeType MaxSize, FByteReader& ByteIt, FBitCacheReader& BitIt)
 {
 	switch(MaxSize)
 	{
-	case ERangeSizeType::Uni:	return BitIt.GrabNext(/* in-out */ ByteIt) ? 1 : 0;
-	case ERangeSizeType::S8:	return IntCastChecked<uint64>(	ByteIt.Grab<int8>());
-	case ERangeSizeType::U8:	return							ByteIt.Grab<uint8>();
-	case ERangeSizeType::S16:	return IntCastChecked<uint64>(	ByteIt.Grab<int16>());
-	case ERangeSizeType::U16:	return							ByteIt.Grab<uint16>();
-	case ERangeSizeType::S32:	return IntCastChecked<uint64>(	ByteIt.Grab<int32>());
-	case ERangeSizeType::U32:	return							ByteIt.Grab<uint32>();
-	case ERangeSizeType::S64:	return IntCastChecked<uint64>(	ByteIt.Grab<int64>());
-	case ERangeSizeType::U64:	return							ByteIt.Grab<uint64>();
+	case ESizeType::Uni:	return BitIt.GrabNext(/* in-out */ ByteIt) ? 1 : 0;
+	case ESizeType::S8:		return IntCastChecked<uint64>(	ByteIt.Grab<int8>());
+	case ESizeType::U8:		return							ByteIt.Grab<uint8>();
+	case ESizeType::S16:	return IntCastChecked<uint64>(	ByteIt.Grab<int16>());
+	case ESizeType::U16:	return							ByteIt.Grab<uint16>();
+	case ESizeType::S32:	return IntCastChecked<uint64>(	ByteIt.Grab<int32>());
+	case ESizeType::U32:	return							ByteIt.Grab<uint32>();
+	case ESizeType::S64:	return IntCastChecked<uint64>(	ByteIt.Grab<int64>());
+	case ESizeType::U64:	return							ByteIt.Grab<uint64>();
 	}
 	check(false);
 	return 0;
@@ -82,10 +87,11 @@ struct TSchemaRange
 		static_assert(bStructSchema ^ std::is_convertible_v<T, FEnumSchema>);
 	}
 	
-	TSchemaIterator<T>				begin() const		{ return { Base, Offsets.begin() }; }
-	TSchemaIterator<T>				end() const			{ return { Base, Offsets.end() }; }
-	T&								First() const		{ return *reinterpret_cast<T*>(Base + Offsets[0]); }
-	T&								Last() const		{ return *reinterpret_cast<T*>(Base + Offsets.Last()); }
+	TSchemaIterator<T>				begin() const					{ return { Base, Offsets.begin() }; }
+	TSchemaIterator<T>				end() const						{ return { Base, Offsets.end() }; }
+	T&								First() const					{ return *reinterpret_cast<T*>(Base + Offsets[0]); }
+	T&								Last() const					{ return *reinterpret_cast<T*>(Base + Offsets.Last()); }
+	T&								operator[](uint32 Idx) const	{ return *reinterpret_cast<T*>(Base + Offsets[Idx]); }
 
 	uintptr_t						Base;
 	TConstArrayView<uint32>			Offsets;
@@ -136,5 +142,14 @@ inline FMemoryView GetSchemaData(const FSchemaBatch& Batch)
 										: CalculateSize(GetStructSchemas(Batch).Last());
 	return FMemoryView(BatchPtr + Offsets[0], Offsets.Last() + LastSchemaSize - Offsets[0]);
 }
+
+//////////////////////////////////////////////////////////////////////////
+
+template<typename T>
+auto GetEnd(T&& Container)
+{
+	return Container.GetData() + Container.Num();
+}
+
 
 } // namespace PlainProps

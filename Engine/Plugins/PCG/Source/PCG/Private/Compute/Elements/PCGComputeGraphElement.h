@@ -22,6 +22,7 @@ enum class EPCGComputeGraphExecutionPhase : uint8
 	None,
 	GetComputeGraph,
 	InitializeDataBindingAndComputeGraph,
+	InitializeKernelParams,
 	PreExecuteReadbacks,
 	PrimeDataDescriptionsAndValidateData,
 	PrepareForExecute,
@@ -30,6 +31,7 @@ enum class EPCGComputeGraphExecutionPhase : uint8
 	WaitForExecutionComplete,
 	PostExecute,
 	DebugAndInspection,
+	Done,
 };
 
 struct FPCGComputeGraphContext : public FPCGContext
@@ -77,8 +79,6 @@ public:
 	*/
 	TSet<TObjectPtr<UComputeDataProvider>> ProvidersWithBufferExports;
 
-	TSet<TObjectPtr<UComputeDataProvider>> ProvidersWithReadbacks;
-
 	EPCGComputeGraphExecutionPhase ExecutionSubPhase = EPCGComputeGraphExecutionPhase::GetComputeGraph;
 
 	std::atomic<bool> bGraphValid = false;
@@ -115,6 +115,7 @@ protected:
 	virtual void PostExecuteInternal(FPCGContext* InContext) const override;
 	virtual void AbortInternal(FPCGContext* InContext) const override;;
 	virtual bool SupportsGPUResidentData(FPCGContext* InContext) const override { return true; }
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 
 	// The calls to initialize the compute graph are not thread safe.
 	virtual bool CanExecuteOnlyOnMainThread(FPCGContext* Context) const override { return true; }

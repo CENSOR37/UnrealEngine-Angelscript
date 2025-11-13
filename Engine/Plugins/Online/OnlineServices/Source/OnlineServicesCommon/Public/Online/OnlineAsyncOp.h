@@ -2,15 +2,17 @@
 
 #pragma once
 
+#include "Async/Async.h"
+#include "Containers/Ticker.h"
 #include "Online/OnlineAsyncOpHandle.h"
 #include "Online/OnlineResult.h"
 #include "Online/OnlineServicesCommonDelegates.h"
 #include "Online/OnlineServicesDelegates.h"
 #include "Online/OnlineServicesLog.h"
+#include "Online/OnlineServices.h"
 #include "Online/OnlineTypeInfo.h"
-#include "Async/Async.h"
-#include "Containers/Ticker.h"
 #include "Traits/ElementType.h"
+#include "Traits/IsContiguousContainer.h"
 
 namespace UE::Online {
 
@@ -391,30 +393,28 @@ public:
 					TPromise<ResultType> Promise;
 					// set promise continuation before calling the callable so that we will complete the step as soon as the value is set
 					Promise.GetFuture()
-						.Next([this, WeakOperation](const ResultType& Value)
+					.Next([this, WeakOperation](const ResultType& Value)
+					{
+						if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin())
 						{
-							TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin();
-							if (PinnedOperation2)
-							{
-								EmplaceResult(Value);
-								PinnedOperation2->ExecuteNextStep();
-							}
-						});
+							EmplaceResult(Value);
+							PinnedOperation2->ExecuteNextStep();
+						}
+					});
 
 					Callable(*PinnedOperation, MoveTempIfPossible(LastResult), MoveTemp(Promise));
 				}
 				else if constexpr (TOnlineAsyncOpCallableTraits<CallableType>::bAsyncResult)
 				{
 					Callable(*PinnedOperation, MoveTempIfPossible(LastResult))
-						.Next([this, WeakOperation](const ResultType& Value)
+					.Next([this, WeakOperation](const ResultType& Value)
+					{
+						if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin())
 						{
-							TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin();
-							if (PinnedOperation2)
-							{
-								EmplaceResult(Value);
-								PinnedOperation2->ExecuteNextStep();
-							}
-						});
+							EmplaceResult(Value);
+							PinnedOperation2->ExecuteNextStep();
+						}
+					});
 				}
 				else
 				{
@@ -438,30 +438,28 @@ public:
 					TPromise<ResultType> Promise;
 					// set promise continuation before calling the callable so that we will complete the step as soon as the value is set
 					Promise.GetFuture()
-						.Next([this, WeakOperation](const ResultType& Value)
+					.Next([this, WeakOperation](ResultType&& Value)
+					{
+						if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin())
 						{
-							TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin();
-							if (PinnedOperation2)
-							{
-								EmplaceResult(Value);
-								PinnedOperation2->ExecuteNextStep();
-							}
-						});
+							EmplaceResult(Forward<ResultType>(Value));
+							PinnedOperation2->ExecuteNextStep();
+						}
+					});
 
 					Callable(*PinnedOperation, MoveTemp(Promise));
 				}
 				else if constexpr (TOnlineAsyncOpCallableTraits<CallableType>::bAsyncResult)
 				{
 					Callable(*PinnedOperation)
-						.Next([this, WeakOperation](const ResultType& Value)
+					.Next([this, WeakOperation](ResultType&& Value)
+					{
+						if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin())
 						{
-							TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin();
-							if (PinnedOperation2)
-							{
-								EmplaceResult(Value);
-								PinnedOperation2->ExecuteNextStep();
-							}
-						});
+							EmplaceResult(Forward<ResultType>(Value));
+							PinnedOperation2->ExecuteNextStep();
+						}
+					});
 				}
 				else
 				{
@@ -525,14 +523,13 @@ public:
 				if constexpr (TOnlineAsyncOpCallableTraits<CallableType>::bAsyncResult)
 				{
 					Callable(*PinnedOperation, MoveTempIfPossible(LastResult))
-						.Next([this, WeakOperation]()
+					.Next([this, WeakOperation]()
+					{
+						if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin())
 						{
-							TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin();
-							if (PinnedOperation2)
-							{
-								PinnedOperation2->ExecuteNextStep();
-							}
-						});
+							PinnedOperation2->ExecuteNextStep();
+						}
+					});
 				}
 				else
 				{
@@ -554,14 +551,13 @@ public:
 				if constexpr (TOnlineAsyncOpCallableTraits<CallableType>::bAsyncResult)
 				{
 					Callable(*PinnedOperation)
-						.Next([this, WeakOperation]()
+					.Next([this, WeakOperation]()
+					{
+						if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin())
 						{
-							TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin();
-							if (PinnedOperation2)
-							{
-								PinnedOperation2->ExecuteNextStep();
-							}
-						});
+							PinnedOperation2->ExecuteNextStep();
+						}
+					});
 				}
 				else
 				{
@@ -618,46 +614,41 @@ class TStep<TContinuationResult<ResultType>> : public IStep
 						TPromise<TContinuationResult<ResultType>> Promise;
 						// set promise continuation before calling the callable so that we will complete the step as soon as the value is set
 						Promise.GetFuture()
-							.Next([this, WeakOperation](const TContinuationResult<ResultType>& Value)
+						.Next([this, WeakOperation](const TContinuationResult<ResultType>& Value)
+						{
+							if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin())
+							{
+								if (!Value.IsComplete())
 								{
-									TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin();
-
-									if (PinnedOperation2)
-									{
-										if (!Value.IsComplete())
-										{
-											PinnedOperation2->ExecuteRepeatStep();
-										}
-										else
-										{
-											EmplaceResult(Value);
-											PinnedOperation2->ExecuteNextStep();
-										}
-									}
-								});
+									PinnedOperation2->ExecuteRepeatStep();
+								}
+								else
+								{
+									EmplaceResult(Value);
+									PinnedOperation2->ExecuteNextStep();
+								}
+							}
+						});
 						Callable(*PinnedOperation, MoveTempIfPossible(LastResult), MoveTemp(Promise));
 					}
 					else if constexpr (TOnlineAsyncOpCallableTraits<CallableType>::bAsyncResult)
 					{
 						Callable(*PinnedOperation, LastResult)
-							.Next([this, WeakOperation](const TContinuationResult<ResultType>& Value)
+						.Next([this, WeakOperation](const TContinuationResult<ResultType>& Value)
+						{
+							if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin())
+							{
+								if (!Value.IsComplete())
 								{
-
-									TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin();
-									if (PinnedOperation2)
-									{
-										if (!Value.IsComplete())
-										{
-											PinnedOperation2->ExecuteRepeatStep();
-										}
-										else
-										{
-											EmplaceResult(Value.GetResult());
-											PinnedOperation2->ExecuteNextStep();
-										}
-									}
-								});
-
+									PinnedOperation2->ExecuteRepeatStep();
+								}
+								else
+								{
+									EmplaceResult(Value.GetResult());
+									PinnedOperation2->ExecuteNextStep();
+								}
+							}
+						});
 					}
 					else
 					{
@@ -689,47 +680,41 @@ class TStep<TContinuationResult<ResultType>> : public IStep
 						TPromise<TContinuationResult<ResultType>> Promise;
 						// set promise continuation before calling the callable so that we will complete the step as soon as the value is set
 						Promise.GetFuture()
-							.Next([this, WeakOperation](const TContinuationResult<ResultType>& Value)
+						.Next([this, WeakOperation](const TContinuationResult<ResultType>& Value)
+						{
+							if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin())
+							{
+								if (!Value.IsComplete())
 								{
-									TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin();
-									if (PinnedOperation2)
-									{
-										if (!Value.IsComplete())
-										{
-											PinnedOperation2->ExecuteRepeatStep();
-										}
-										else
-										{
-											EmplaceResult(Value);
-											PinnedOperation2->ExecuteNextStep();
-										}
-									}
-								});
+									PinnedOperation2->ExecuteRepeatStep();
+								}
+								else
+								{
+									EmplaceResult(Value);
+									PinnedOperation2->ExecuteNextStep();
+								}
+							}
+						});
 						Callable(*PinnedOperation, MoveTemp(Promise));
 					}
 					else if constexpr (TOnlineAsyncOpCallableTraits<CallableType>::bAsyncResult)
 					{
-
 						Callable(*PinnedOperation)
-							.Next([this, WeakOperation](const TContinuationResult<ResultType>& Value)
+						.Next([this, WeakOperation](const TContinuationResult<ResultType>& Value)
+						{
+							if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin())
+							{
+								if (!Value.IsComplete())
 								{
-
-									TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin();
-									if (PinnedOperation2)
-									{
-										if (!Value.IsComplete())
-										{
-											PinnedOperation2->ExecuteRepeatStep();
-										}
-										else
-										{
-											EmplaceResult(Value);
-											PinnedOperation2->ExecuteNextStep();
-										}
-									}
-
-								});
-
+									PinnedOperation2->ExecuteRepeatStep();
+								}
+								else
+								{
+									EmplaceResult(Value);
+									PinnedOperation2->ExecuteNextStep();
+								}
+							}
+						});
 					}
 					else
 					{
@@ -802,23 +787,20 @@ public:
 					if constexpr (TOnlineAsyncOpCallableTraits<CallableType>::bAsyncResult)
 					{
 						Callable(*PinnedOperation, LastResult)
-							.Next([this, WeakOperation](const TContinuationResult<void>& Value)
+						.Next([this, WeakOperation](const TContinuationResult<void>& Value)
+						{
+							if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin())
 							{
-
-								TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin();
-								if (PinnedOperation2)
+								if (!Value.IsComplete())
 								{
-									if (!Value.IsComplete())
-									{
-										PinnedOperation2->ExecuteRepeatStep();
-									}
-									else
-									{
-										PinnedOperation2->ExecuteNextStep();
-									}
+									PinnedOperation2->ExecuteRepeatStep();
 								}
-							});
-
+								else
+								{
+									PinnedOperation2->ExecuteNextStep();
+								}
+							}
+						});
 					}
 					else
 					{
@@ -847,23 +829,21 @@ public:
 					if constexpr (TOnlineAsyncOpCallableTraits<CallableType>::bAsyncResult)
 					{
 						Callable(*PinnedOperation)
-							.Next([this, WeakOperation](const TContinuationResult<void>& Value)
+						.Next([this, WeakOperation](const TContinuationResult<void>& Value)
+						{
+							if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin())
 							{
-
-								TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin();
-								if (PinnedOperation2)
+								if (!Value.IsComplete())
 								{
-									if (!Value.IsComplete())
-									{
-										PinnedOperation2->ExecuteRepeatStep();
-									}
-									else
-									{
-										PinnedOperation2->ExecuteNextStep();
-									}
+									PinnedOperation2->ExecuteRepeatStep();
 								}
+								else
+								{
+									PinnedOperation2->ExecuteNextStep();
+								}
+							}
 
-							});
+						});
 					}
 					else
 					{
@@ -940,7 +920,7 @@ protected:
 	FOnlineAsyncExecutionPolicy ExecutionPolicy;
 	TUniqueFunction<void()> ExecFunction;
 	TTypeCompatibleBytes<ResultType> Result;
-	std::atomic<int> NumResultsSet = 0;
+	std::atomic<int32> NumResultsSet = 0;
 	bool bResultConstructed = false;
 };
 
@@ -963,7 +943,7 @@ public:
 			TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation = WeakOperation.Pin();
 			if (PinnedOperation)
 			{
-				int ResultIndex = 0;
+				int32 ResultIndex = 0;
 				new(this->Result.GetTypedPtr()) ResultType();
 				this->GetResultRef().SetNum(LastResult.Num());
 				this->bResultConstructed = true;
@@ -975,18 +955,17 @@ public:
 						TPromise<ResultElementType> Promise;
 						// set promise continuation before calling the callable so that we will complete the step as soon as the value is set
 						Promise.GetFuture()
-							.Next([this, WeakOperation, ThisResultIndex = ResultIndex++](const ResultElementType& Value)
+						.Next([this, WeakOperation, ThisResultIndex = ResultIndex++](const ResultElementType& Value)
+						{
+							if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin())
+							{
+								this->GetResultRef()[ThisResultIndex] = Value;
+								if (++this->NumResultsSet == this->GetResultRef().Num())
 								{
-									TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin();
-									if (PinnedOperation2)
-									{
-										this->GetResultRef()[ThisResultIndex] = Value;
-										if (++this->NumResultsSet == this->GetResultRef().Num())
-										{
-											PinnedOperation2->ExecuteNextStep();
-										}
-									}
-								});
+									PinnedOperation2->ExecuteNextStep();
+								}
+							}
+						});
 
 						Callable(*PinnedOperation, MoveTempIfPossible(LastResultElement), MoveTemp(Promise));
 					}
@@ -996,18 +975,17 @@ public:
 					for (auto&& LastResultElement : LastResult)
 					{
 						Callable(*PinnedOperation, MoveTempIfPossible(LastResultElement))
-							.Next([this, WeakOperation, ThisResultIndex = ResultIndex++](const ResultElementType& Value)
+						.Next([this, WeakOperation, ThisResultIndex = ResultIndex++](const ResultElementType& Value)
+						{
+							if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin())
+							{
+								this->GetResultRef()[ThisResultIndex] = Value;
+								if (++this->NumResultsSet == this->GetResultRef().Num())
 								{
-									TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin();
-									if (PinnedOperation2)
-									{
-										this->GetResultRef()[ThisResultIndex] = Value;
-										if (++this->NumResultsSet == this->GetResultRef().Num())
-										{
-											PinnedOperation2->ExecuteNextStep();
-										}
-									}
-								});
+									PinnedOperation2->ExecuteNextStep();
+								}
+							}
+						});
 					}
 				}
 				else
@@ -1023,13 +1001,40 @@ public:
 	}
 };
 
-template <typename ResultElementType>
+namespace Private
+{
+// Primary template with a dependent static_assert that only fails when instantiated
+template <typename ResultType, typename = void>
+struct TForEachNResultElementType
+{
+	// Make the static_assert dependent on the template parameter to delay evaluation
+	static_assert(sizeof(ResultType) == 0, "Unsupported result type for TForEachNResultElementType");
+};
+
+template <typename ResultType>
+struct TForEachNResultElementType<ResultType, std::enable_if_t<TIsContiguousContainer<ResultType>::Value, void >>
+{
+	using ResultElementType = TElementType_T<ResultType>;
+};
+
+template <typename ResultType>
+struct TForEachNResultElementType<ResultType, std::enable_if_t<!TIsContiguousContainer<ResultType>::Value, void>>
+{
+	using ResultElementType = ResultType;
+};
+
+template <typename ResultType>
+using TForEachNResultElementType_T = typename TForEachNResultElementType<ResultType>::ResultElementType;
+
+} // Private
+
+template <typename CallableResultType, typename ResultElementType = Private::TForEachNResultElementType_T<CallableResultType>>
 class TForEachNStep : public TForEachStepBase<ResultElementType>
 {
 public:
 	using typename TForEachStepBase<ResultElementType>::ResultType;
 
-	TForEachNStep(int InBatchSize, FOnlineAsyncExecutionPolicy&& InExecutionPolicy)
+	TForEachNStep(int32 InBatchSize, FOnlineAsyncExecutionPolicy&& InExecutionPolicy)
 		: TForEachStepBase<ResultElementType>(MoveTemp(InExecutionPolicy))
 		, BatchSize(InBatchSize)
 	{
@@ -1040,98 +1045,129 @@ public:
 	{
 		this->ExecFunction = [this, WeakOperation = TWeakPtr<TOnlineAsyncOp<OpType>>(InOperation.AsShared()), &LastResult = InLastResult, Callable = MoveTemp(InCallable)]() mutable
 		{
-			TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation = WeakOperation.Pin();
-			if (PinnedOperation)
+			if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation = WeakOperation.Pin())
 			{
-				int ResultIndex = 0;
 				new(this->Result.GetTypedPtr()) ResultType();
-				this->GetResultRef().SetNumUninitialized(LastResult.Num());
+				const int32 ResultArraySize = TIsContiguousContainer<CallableResultType>::Value ? LastResult.Num()
+					: (LastResult.Num() + BatchSize - 1) / BatchSize;
+				const int32 OutputBatchSize = TIsContiguousContainer<CallableResultType>::Value ? BatchSize : 1;
+				this->GetResultRef().SetNumUninitialized(ResultArraySize);
 				this->bResultConstructed = true;
 
 				if constexpr (TOnlineAsyncOpCallableTraits<CallableType>::bRequiresPromise)
 				{
-					for (int Index = 0; Index < LastResult.Num(); Index += BatchSize)
+					for (int32 Index = 0, OutputIndex = 0; Index < LastResult.Num(); Index += BatchSize, OutputIndex += OutputBatchSize)
 					{
-						int NumElementsInBatch = BatchSize;
+						int32 NumElementsInBatch = BatchSize;
+						int32 NumOutputElementsInBatch = BatchSize;
 						if (Index + BatchSize > LastResult.Num())
 						{
 							NumElementsInBatch = LastResult.Num() - Index;
+							if constexpr (TIsContiguousContainer<CallableResultType>::Value)
+							{
+								NumOutputElementsInBatch = NumElementsInBatch;
+							}
 						}
 
-						TPromise<TArray<ResultElementType>> Promise;
+						TPromise<CallableResultType> Promise;
 						// set promise continuation before calling the callable so that we will complete the step as soon as the value is set
 						Promise.GetFuture()
-							.Next([this, WeakOperation, Index, NumElementsInBatch](const TArray<ResultElementType>& BatchResult)
+						.Next([this, WeakOperation, Index, OutputIndex, NumElementsInBatch, NumOutputElementsInBatch](CallableResultType&& BatchResult)
+						{
+							if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin())
+							{
+								if constexpr (TIsContiguousContainer<CallableResultType>::Value)
 								{
-									TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin();
-									if (PinnedOperation2)
+									if (NumElementsInBatch != GetNum(BatchResult))
 									{
-										if (NumElementsInBatch != BatchResult.Num())
-										{
-											PinnedOperation2->SetError(Online::Errors::InvalidResults());
-											return;
-										}
-
-										MoveConstructItems(&this->GetResultRef()[Index], BatchResult.GetData(), BatchResult.Num());
-
-										if ((this->NumResultsSet += NumElementsInBatch) == this->GetResultRef().Num())
-										{
-											PinnedOperation2->ExecuteNextStep();
-										}
+										PinnedOperation2->SetError(Online::Errors::InvalidResults());
+										return;
 									}
-								});
+
+									MoveConstructItems(&this->GetResultRef()[Index], GetData(BatchResult), GetNum(BatchResult));
+								}
+								else
+								{
+									::new (&this->GetResultRef()[OutputIndex]) CallableResultType(MoveTemp(BatchResult));
+								}
+
+								if ((this->NumResultsSet += NumOutputElementsInBatch) == this->GetResultRef().Num())
+								{
+									PinnedOperation2->ExecuteNextStep();
+								}
+							}
+						});
 
 						Callable(*PinnedOperation, MakeArrayView(&LastResult[Index], NumElementsInBatch), MoveTemp(Promise));
 					}
 				}
 				else if constexpr (TOnlineAsyncOpCallableTraits<CallableType>::bAsyncResult)
 				{
-					for (int Index = 0; Index < LastResult.Num(); Index += BatchSize)
+					for (int32 Index = 0, OutputIndex = 0; Index < LastResult.Num(); Index += BatchSize, OutputIndex += OutputBatchSize)
 					{
-						int NumElementsInBatch = BatchSize;
+						int32 NumElementsInBatch = BatchSize;
+						int32 NumOutputElementsInBatch = OutputBatchSize;
 						if (Index + BatchSize > LastResult.Num())
 						{
 							NumElementsInBatch = LastResult.Num() - Index;
+							if constexpr (TIsContiguousContainer<CallableResultType>::Value)
+							{
+								NumOutputElementsInBatch = NumElementsInBatch;
+							}
 						}
 
 						Callable(*PinnedOperation, MakeArrayView(&LastResult[Index], NumElementsInBatch))
-							.Next([this, WeakOperation, Index, NumElementsInBatch](const TArray<ResultElementType>& BatchResult)
+						.Next([this, WeakOperation, Index, OutputIndex, NumElementsInBatch, NumOutputElementsInBatch](CallableResultType&& BatchResult)
+						{
+							if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin())
+							{
+								if constexpr (TIsContiguousContainer<CallableResultType>::Value)
 								{
-									TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOperation2 = WeakOperation.Pin();
-									if (PinnedOperation2)
+									if (NumElementsInBatch != GetNum(BatchResult))
 									{
-										if (NumElementsInBatch != BatchResult.Num())
-										{
-											PinnedOperation2->SetError(Online::Errors::InvalidResults());
-											return;
-										}
-
-										MoveConstructItems(&this->GetResultRef()[Index], BatchResult.GetData(), BatchResult.Num());
-
-										if ((this->NumResultsSet += NumElementsInBatch) == this->GetResultRef().Num())
-										{
-											PinnedOperation2->ExecuteNextStep();
-										}
+										PinnedOperation2->SetError(Online::Errors::InvalidResults());
+										return;
 									}
-								});
+
+									MoveConstructItems(&this->GetResultRef()[OutputIndex], GetData(BatchResult), GetNum(BatchResult));
+								}
+								else
+								{
+									::new (&this->GetResultRef()[OutputIndex]) CallableResultType(MoveTemp(BatchResult));
+								}
+
+								if ((this->NumResultsSet += NumOutputElementsInBatch) == this->GetResultRef().Num())
+								{
+									PinnedOperation2->ExecuteNextStep();
+								}
+							}
+						});
 					}
 				}
 				else
 				{
-					for (int Index = 0; Index < LastResult.Num(); Index += BatchSize)
+					for (int32 Index = 0, OutputIndex = 0; Index < LastResult.Num(); Index += BatchSize, OutputIndex += OutputBatchSize)
 					{
-						int NumElementsInBatch = BatchSize;
+						int32 NumElementsInBatch = BatchSize;
 						if (Index + BatchSize > LastResult.Num())
 						{
 							NumElementsInBatch = LastResult.Num() - Index;
 						}
-						TArray<ResultElementType> BatchResult = Callable(*PinnedOperation, MakeArrayView(&LastResult[Index], NumElementsInBatch));
-						if (NumElementsInBatch != BatchResult.Num())
+
+						if constexpr (TIsContiguousContainer<CallableResultType>::Value)
 						{
-							PinnedOperation->SetError(Online::Errors::InvalidResults());
-							break;
+							CallableResultType BatchResult = Callable(*PinnedOperation, MakeArrayView(&LastResult[Index], NumElementsInBatch));
+							if (NumElementsInBatch != GetNum(BatchResult))
+							{
+								PinnedOperation->SetError(Online::Errors::InvalidResults());
+								break;
+							}
+							MoveConstructItems(&this->GetResultRef()[OutputIndex], GetData(BatchResult), GetNum(BatchResult));
 						}
-						MoveConstructItems(&this->GetResultRef()[Index], BatchResult.GetData(), BatchResult.Num());
+						else
+						{
+							::new (&this->GetResultRef()[OutputIndex]) CallableResultType(Callable(*PinnedOperation, MakeArrayView(&LastResult[Index], NumElementsInBatch)));
+						}
 					}
 					PinnedOperation->ExecuteNextStep();
 				}
@@ -1140,7 +1176,7 @@ public:
 	}
 
 private:
-	int BatchSize;
+	int32 BatchSize;
 };
 
 // Provides Then continuation for both TOnlineAsyncOp and TOnlineChainableAsyncOp
@@ -1200,7 +1236,7 @@ public:
 	//     LastResultElements is a TArray<LastResultElementType> or const TArray<LastResultElementType>&
 	//     ResultType is any non-void type
 	template <typename CallableType> // previous value was TArray
-	auto ForEachN(int BatchSize, CallableType&& Callable, FOnlineAsyncExecutionPolicy ExecutionPolicy = FOnlineAsyncExecutionPolicy::RunOnGameThread());
+	auto ForEachN(int32 BatchSize, CallableType&& Callable, FOnlineAsyncExecutionPolicy ExecutionPolicy = FOnlineAsyncExecutionPolicy::RunOnGameThread());
 
 protected:
 	LastResultType& LastResult;
@@ -1253,10 +1289,10 @@ public:
 	}
 
 	template <typename QueueType>
-	void Enqueue(QueueType& Queue)
+	void Enqueue(QueueType& Queue, double DelayInSeconds = 0.0)
 	{
 		static_assert(std::is_same_v<T, void>, "Continuation result discarded. Continuation prior to calling Enqueue must have a void or TFuture<void> return type.");
-		OwningOperation.Enqueue(Queue);
+		OwningOperation.Enqueue(Queue, DelayInSeconds);
 	}
 
 	TOnlineAsyncOp<OpType>& GetOwningOperation()
@@ -1293,9 +1329,9 @@ public:
 	}
 
 	template <typename QueueType>
-	void Enqueue(QueueType& Queue)
+	void Enqueue(QueueType& Queue, double DelayInSeconds = 0.0)
 	{
-		OwningOperation.Enqueue(Queue);
+		OwningOperation.Enqueue(Queue, DelayInSeconds);
 	}
 
 	TOnlineAsyncOp<OpType>& GetOwningOperation()
@@ -1331,7 +1367,7 @@ public:
 	using ParamsType = typename OpType::Params;
 	using ResultType = typename OpType::Result;
 
-	TOnlineAsyncOp(FOnlineServicesCommon& InServices, ParamsType&& Params)
+	TOnlineAsyncOp(IOnlineServices& InServices, ParamsType&& Params)
 		: Services(InServices)
 		, SharedState(MakeShared<FAsyncOpSharedState>(MoveTemp(Params)))
 		, OpStartTimeAbsoluteSeconds(FPlatformTime::Seconds())
@@ -1374,6 +1410,12 @@ public:
 		return TOnlineAsyncOpHandle<OpType>(CreateSharedState());
 	}
 
+	template<typename OtherOpType>
+	TOnlineAsyncOpHandle<OtherOpType> GetWrappedHandle(TFunction<TOnlineResult<OtherOpType>(const TOnlineResult<OpType>&)> ResultConversionFunction)
+	{
+		return TOnlineAsyncOpHandle<OtherOpType>(WrapSharedState<OtherOpType>(MoveTemp(ResultConversionFunction)));
+	}
+
 	virtual void ClearCallback() override
 	{
 		UE_LOG(LogOnlineServices, Log, TEXT("%p %s clear complete callbacks while in state %s"), this, OpType::Name, LexToString(SharedState->State));
@@ -1403,7 +1445,7 @@ public:
 		}
 	}
 
-	virtual void SetError(FOnlineError&& Error)
+	virtual void SetError(FOnlineError&& Error) override
 	{
 		if (SharedState->State < EAsyncOpState::Complete)
 		{
@@ -1411,15 +1453,21 @@ public:
 		}
 	}
 
-	FOnlineServicesCommon& GetServices() { return Services; }
+	UE_DEPRECATED(5.6, "GetServices has been deprecated and we will no longer return FOnlineServicesCommon, use GetOnlineServices() instead and convert to FOnlineServicesCommon when needed")
+	FOnlineServicesCommon& GetServices() const
+	{ 
+		return *reinterpret_cast<FOnlineServicesCommon*>(&Services); 
+	}
+
+	IOnlineServices& GetOnlineServices() const { return Services; }
 
 	template <typename QueueType>
-	void Enqueue(QueueType& Queue)
+	void Enqueue(QueueType& Queue, double DelayInSeconds = 0.0)
 	{
 		check(SharedState->State < EAsyncOpState::Queued);
 		SharedState->State = EAsyncOpState::Queued;
 		UE_LOG(LogOnlineServices, Verbose, TEXT("%p %s op state set to: %s"), this, OpType::Name, LexToString(SharedState->State));
-		Queue.Enqueue(*this);
+		Queue.Enqueue(*this, DelayInSeconds);
 	}
 
 	void Start()
@@ -1434,15 +1482,14 @@ public:
 	{
 		if (!IsComplete())
 		{
-			const int StepToExecute = NextStep;
+			const int32 StepToExecute = NextStep;
 			++NextStep;
 			if (StepToExecute < Steps.Num())
 			{
 				Execute(Steps[StepToExecute]->GetExecutionPolicy(),
 					[this, StepToExecute, WeakThis = TWeakPtr<TOnlineAsyncOp<OpType>>(this->AsShared())]()
 					{
-						TSharedPtr<TOnlineAsyncOp<OpType>> PinnedThis = WeakThis.Pin();
-						if (PinnedThis)
+						if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedThis = WeakThis.Pin())
 						{
 							Steps[StepToExecute]->Execute();
 						}
@@ -1455,14 +1502,13 @@ public:
 	{
 		if (!IsComplete())
 		{
-			const int StepToExecute = NextStep == 0 ? 0 : NextStep - 1;
+			const int32 StepToExecute = NextStep == 0 ? 0 : NextStep - 1;
 			if (StepToExecute < Steps.Num())
 			{
 				Execute(Steps[StepToExecute]->GetExecutionPolicy(),
 					[this, StepToExecute, WeakThis = TWeakPtr<TOnlineAsyncOp<OpType>>(this->AsShared())]()
 					{
-						TSharedPtr<TOnlineAsyncOp<OpType>> PinnedThis = WeakThis.Pin();
-						if (PinnedThis)
+						if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedThis = WeakThis.Pin())
 						{
 							Steps[StepToExecute]->Execute();
 						}
@@ -1517,10 +1563,11 @@ public:
 	TOnlineEvent<void(const TOnlineAsyncOp<OpType>&)> OnStart() { return OnStartEvent; }
 	TOnlineEvent<void(const TOnlineAsyncOp<OpType>&, const TOnlineResult<OpType>&)> OnComplete() { return OnCompleteEvent; }
 
+	const FString& GetInterfaceName() { return InterfaceName; }
 	void SetInterfaceName(FStringView InName) { InterfaceName = InName; }
 
 protected:
-	FOnlineServicesCommon& Services;
+	IOnlineServices& Services;
 
 	void SetResultAndState(TOnlineResult<OpType>&& Result, EAsyncOpState State)
 	{
@@ -1542,8 +1589,7 @@ protected:
 			Execute(FOnlineAsyncExecutionPolicy::RunOnGameThread(),
 				[State, LambdaResult = MoveTemp(Result), WeakThis = TWeakPtr<TOnlineAsyncOp<OpType>>(this->AsShared())]() mutable
 				{
-					TSharedPtr<TOnlineAsyncOp<OpType>> PinnedThis = WeakThis.Pin();
-					if (PinnedThis)
+					if (TSharedPtr<TOnlineAsyncOp<OpType>> PinnedThis = WeakThis.Pin())
 					{
 						PinnedThis->SetResultAndState(MoveTemp(LambdaResult), State);
 					}
@@ -1559,9 +1605,9 @@ protected:
 			SharedHandleState->TriggerOnComplete(Result);
 		}
 
-		// The general callback OnOnlineAsyncOpCompletedV2 needs to be called before OnCompleteEvent, because 
+		// The general callback OnAsyncOpCompleted needs to be called before OnCompleteEvent, because 
 		// user code triggered by OnCompleteEvent could potentially remove the last reference of OnlineServices
-		// instance and destroy it, which will make it invalid for OnOnlineAsyncOpCompletedV2 callback
+		// instance and destroy it, which will make it invalid for OnAsyncOpCompleted callback
 		double DurationInSeconds = FPlatformTime::Seconds() - OpStartTimeAbsoluteSeconds;
 		TOptional<FOnlineError> ErrorValue;
 		if (Result.IsError())
@@ -1570,14 +1616,20 @@ protected:
 		}
 
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		OnOnlineAsyncOpCompleted.Broadcast(OpType::Name, Services, ErrorValue.Get(FOnlineError(Errors::ErrorCode::Common::Success)), DurationInSeconds);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-		FOnOnlineAsyncOpCompletedParams Params(Services, ErrorValue);
+		FOnOnlineAsyncOpCompletedParams Params(GetServices(), ErrorValue);
 		Params.DurationInSeconds = DurationInSeconds;
 		Params.InterfaceName = InterfaceName;
 		Params.OpName = OpType::Name;
 		OnOnlineAsyncOpCompletedV2.Broadcast(Params);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+		FOnAsyncOpCompletedParams OnAsyncOpCompletedParams;
+		OnAsyncOpCompletedParams.OnlineServices = Services.AsWeak();
+		OnAsyncOpCompletedParams.OnlineError = ErrorValue;
+		OnAsyncOpCompletedParams.DurationInSeconds = DurationInSeconds;
+		OnAsyncOpCompletedParams.InterfaceName = InterfaceName;
+		OnAsyncOpCompletedParams.OpName = OpType::Name;
+		OnAsyncOpCompleted.Broadcast(OnAsyncOpCompletedParams);
 
 		OnCompleteEvent.Broadcast(*this, Result);
 	}
@@ -1658,6 +1710,20 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			}
 		}
 
+		void TriggerOnProgress(const FAsyncProgress& Progress)
+		{
+			OnProgressFn.ExecuteIfBound(Progress);
+		}
+
+		void TriggerOnWillRetry(const FWillRetry& RetryDetails)
+		{
+			if (OnWillRetryFn.IsBound())
+			{
+				TSharedRef<TOnlineAsyncOpHandle<OpType>> Handle = TOnlineAsyncOpHandle<OpType>(StaticCastSharedRef<Private::IOnlineAsyncOpSharedState<OpType>>(this->AsShared()));
+				OnWillRetryFn.ExecuteIfBound(Handle, RetryDetails);
+			}
+		}
+
 		void TriggerOnComplete(const TOnlineResult<OpType>& Result)
 		{
 			// TODO: Execute OnCompleteFn next tick on game thread
@@ -1689,6 +1755,35 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		TWeakPtr<TOnlineAsyncOp<OpType>> AsyncOp;
 	};
 
+	template <typename OtherOpType>	class TWrappedAsyncOpSharedHandleStateContainer;
+
+	template <typename OtherOpType>
+	class TWrappedAsyncOpSharedHandleState : public Private::IOnlineAsyncOpSharedState<OtherOpType>
+	{
+	public:
+		TWrappedAsyncOpSharedHandleState(TWrappedAsyncOpSharedHandleStateContainer<OtherOpType>& InSharedHandleState, TFunction<TOnlineResult<OtherOpType>(const TOnlineResult<OpType>&)>&& InResultConversionFunction);
+		virtual void Cancel(const FOnlineError& Reason) override;
+		virtual EAsyncOpState GetState() const override;
+		virtual void SetOnProgress(TDelegate<void(const FAsyncProgress&)>&& Function) override;
+		virtual void SetOnWillRetry(TDelegate<void(TOnlineAsyncOpHandle<OtherOpType>&, const FWillRetry&)>&& WillRetryFunction) override;
+		virtual void SetOnComplete(TDelegate<void(const TOnlineResult<OtherOpType>&)>&& OnCompleteFunction) override;
+
+	protected:
+		TWrappedAsyncOpSharedHandleStateContainer<OtherOpType>& SharedHandleState;
+		TFunction<TOnlineResult<OtherOpType>(const TOnlineResult<OpType>&)> ResultConversionFunction;
+	};
+
+	template <typename OtherOpType>
+	class TWrappedAsyncOpSharedHandleStateContainer : public FAsyncOpSharedHandleState
+	{
+	public:
+		TWrappedAsyncOpSharedHandleStateContainer(const TSharedRef<TOnlineAsyncOp<OpType>>& InAsyncOp, TFunction<TOnlineResult<OtherOpType>(const TOnlineResult<OpType>&)>&& InResultConversionFunction);
+		TSharedRef<TWrappedAsyncOpSharedHandleState<OtherOpType>> GetWrappedState();
+
+	private:
+		TWrappedAsyncOpSharedHandleState<OtherOpType> WrappedState;
+	};
+
 	void Detach(const TSharedRef<FAsyncOpSharedHandleState>& SharedHandleState)
 	{
 		SharedHandleStates.Remove(SharedHandleState);
@@ -1701,18 +1796,102 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return StaticCastSharedRef<Private::IOnlineAsyncOpSharedState<OpType>>(SharedHandleState);
 	}
 
+	template <typename OtherOpType>
+	TSharedRef<Private::IOnlineAsyncOpSharedState<OtherOpType>> WrapSharedState(TFunction<TOnlineResult<OtherOpType>(const TOnlineResult<OpType>&)>&& ResultConversionFunction)
+	{
+		TSharedRef<TWrappedAsyncOpSharedHandleStateContainer<OtherOpType>> SharedHandleState = MakeShared<TWrappedAsyncOpSharedHandleStateContainer<OtherOpType>>(this->AsShared(), MoveTemp(ResultConversionFunction));
+		SharedHandleStates.Add(SharedHandleState);
+		return SharedHandleState->GetWrappedState();
+	}
+
 	TSharedRef<FAsyncOpSharedState> SharedState;
 	TArray<TSharedRef<FAsyncOpSharedHandleState>> SharedHandleStates;
 	TArray<TUniquePtr<Private::IStep>> Steps;
 	TOnlineEventCallable<void(const TOnlineAsyncOp<OpType>&)> OnStartEvent;
 	TOnlineEventCallable<void(const TOnlineAsyncOp<OpType>&, const TOnlineResult<OpType>&)> OnCompleteEvent;
-	int NextStep = 0;
+	int32 NextStep = 0;
 	double OpStartTimeAbsoluteSeconds;
 
 	friend class FOnlineAsyncOpCache;
 	FOnlineEventDelegateHandle OpCacheHandle; // Delegate handle for FOnlineAsyncOpCache internal usage
 	FString InterfaceName;
 };
+
+template <typename OpType>
+template <typename OtherOpType>
+TOnlineAsyncOp<OpType>::TWrappedAsyncOpSharedHandleState<OtherOpType>::TWrappedAsyncOpSharedHandleState(TOnlineAsyncOp<OpType>::TWrappedAsyncOpSharedHandleStateContainer<OtherOpType>& InSharedHandleState, TFunction<TOnlineResult<OtherOpType>(const TOnlineResult<OpType>&)>&& InResultConversionFunction)
+	: SharedHandleState(InSharedHandleState)
+	, ResultConversionFunction(MoveTemp(InResultConversionFunction))
+{
+	check(ResultConversionFunction.IsSet())
+}
+
+template <typename OpType>
+template <typename OtherOpType>
+void TOnlineAsyncOp<OpType>::TWrappedAsyncOpSharedHandleState<OtherOpType>::Cancel(const FOnlineError& Reason)
+{
+	SharedHandleState.Cancel(Reason);
+}
+
+template <typename OpType>
+template <typename OtherOpType>
+EAsyncOpState TOnlineAsyncOp<OpType>::TWrappedAsyncOpSharedHandleState<OtherOpType>::GetState() const
+{
+	return SharedHandleState.GetState();
+}
+
+template <typename OpType>
+template <typename OtherOpType>
+void TOnlineAsyncOp<OpType>::TWrappedAsyncOpSharedHandleState<OtherOpType>::SetOnProgress(TDelegate<void(const FAsyncProgress&)>&& Function)
+{
+	SharedHandleState.SetOnProgress(MoveTemp(Function));
+}
+
+template <typename OpType>
+template <typename OtherOpType>
+void TOnlineAsyncOp<OpType>::TWrappedAsyncOpSharedHandleState<OtherOpType>::SetOnWillRetry(TDelegate<void(TOnlineAsyncOpHandle<OtherOpType>&, const FWillRetry&)>&& WillRetryFunction)
+{
+	SharedHandleState.SetOnWillRetry(TDelegate<void(TOnlineAsyncOpHandle<OpType>&, const FWillRetry&)>::CreateLambda(
+		[this, WillRetryFunction](TOnlineAsyncOpHandle<OpType>& Handle, const FWillRetry& RetryDetails)
+		{
+			if (WillRetryFunction.IsBound())
+			{
+				TOnlineAsyncOpHandle<OtherOpType> WrappedHandle = TOnlineAsyncOpHandle<OtherOpType>(StaticCastSharedRef<Private::IOnlineAsyncOpSharedState<OtherOpType>>(SharedHandleState.GetWrappedState()));
+				WillRetryFunction.Execute(WrappedHandle, RetryDetails);
+			}
+		}));
+}
+
+template <typename OpType>
+template <typename OtherOpType>
+void TOnlineAsyncOp<OpType>::TWrappedAsyncOpSharedHandleState<OtherOpType>::SetOnComplete(TDelegate<void(const TOnlineResult<OtherOpType>&)>&& OnCompleteFunction)
+{
+	SharedHandleState.SetOnComplete(TDelegate<void(const TOnlineResult<OpType>&)>::CreateLambda(
+		[this, OnCompleteFunction](const TOnlineResult<OpType>& Result)
+		{
+			if (OnCompleteFunction.IsBound())
+			{
+				TOnlineResult<OtherOpType> ConvertedResult = ResultConversionFunction(Result);
+				OnCompleteFunction.Execute(ConvertedResult);
+			}
+		}));
+}
+
+template <typename OpType>
+template <typename OtherOpType>
+TOnlineAsyncOp<OpType>::TWrappedAsyncOpSharedHandleStateContainer<OtherOpType>::TWrappedAsyncOpSharedHandleStateContainer(const TSharedRef<TOnlineAsyncOp<OpType>>& InAsyncOp, TFunction<TOnlineResult<OtherOpType>(const TOnlineResult<OpType>&)>&& InResultConversionFunction)
+	: FAsyncOpSharedHandleState(InAsyncOp)
+	, WrappedState(*this, MoveTemp(InResultConversionFunction))
+{
+}
+
+template <typename OpType>
+template <typename OtherOpType>
+TSharedRef<typename TOnlineAsyncOp<OpType>::template TWrappedAsyncOpSharedHandleState<OtherOpType>> TOnlineAsyncOp<OpType>::TWrappedAsyncOpSharedHandleStateContainer<OtherOpType>::GetWrappedState()
+{
+	// Use the aliasing constructor so the lifetime of the shared handle state is tied to the container's lifetime
+	return TSharedPtr<TWrappedAsyncOpSharedHandleState<OtherOpType>>(this->AsShared(), &WrappedState).ToSharedRef();
+}
 
 template <typename OpType>
 using TOnlineAsyncOpRef = TSharedRef<TOnlineAsyncOp<OpType>>;
@@ -1764,19 +1943,19 @@ auto TOnlineAsyncOpBase<Outer, OpType, LastResultType>::ForEach(CallableType&& I
 
 template <typename Outer, typename OpType, typename LastResultType>
 template <typename CallableType>
-auto TOnlineAsyncOpBase<Outer, OpType, LastResultType>::ForEachN(int BatchSize, CallableType&& InCallable, FOnlineAsyncExecutionPolicy ExecutionPolicy)
+auto TOnlineAsyncOpBase<Outer, OpType, LastResultType>::ForEachN(int32 BatchSize, CallableType&& InCallable, FOnlineAsyncExecutionPolicy ExecutionPolicy)
 {
-	using ResultTypeElement = TElementType_T<typename TOnlineAsyncOpCallableTraits<CallableType>::ResultType>;
+	using CallableResultType = typename TOnlineAsyncOpCallableTraits<CallableType>::ResultType;
 
 	TOnlineAsyncOp<OpType>& Op = static_cast<Outer*>(this)->GetOwningOperation();
 
-	TForEachNStep<ResultTypeElement>* Step = new TForEachNStep<ResultTypeElement>(BatchSize, MoveTemp(ExecutionPolicy));
+	TForEachNStep<CallableResultType>* Step = new TForEachNStep<CallableResultType>(BatchSize, MoveTemp(ExecutionPolicy));
 	TUniquePtr<IStep> StepPtr(Step);
 	Step->SetExecFunction(Op, LastResult, MoveTemp(InCallable));
 
 	Op.AddStep(MoveTemp(StepPtr));
 
-	return TOnlineChainableAsyncOp<OpType, TArray<ResultTypeElement>>(Op, Step->GetResultRef());
+	return TOnlineChainableAsyncOp<OpType, typename TForEachNStep<CallableResultType>::ResultType>(Op, Step->GetResultRef());
 }
 
 

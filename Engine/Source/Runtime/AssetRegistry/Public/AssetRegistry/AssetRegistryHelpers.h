@@ -42,6 +42,20 @@ enum class EAssetRegistrySortOrder : uint8
 	Descending
 };
 
+enum class EAssetsWithOuterForPathsFlags
+{
+	None					= 0,
+	// If we should scan recursively or not
+	RecursivePaths			= (1 << 0),
+	// If we should only include on disk assets
+	IncludeOnlyOnDiskAsset	= (1 << 1),
+	// If we should only return assets directly outered to the provided outer
+	ExactOuter				= (1 << 2),
+	// Scan the AssetRegistry for each path passed in
+	ScanPaths				= (1 << 3)
+};
+ENUM_CLASS_FLAGS(EAssetsWithOuterForPathsFlags);
+
 UCLASS(transient)
 class UAssetRegistryHelpers : public UObject
 {
@@ -119,6 +133,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Asset Registry", meta=(ScriptMethod))
 	static ASSETREGISTRY_API void GetBlueprintAssets(const FARFilter& InFilter, TArray<FAssetData>& OutAssetData);
 
+	/** 
+	 * Gets a list of FAssetData for all child classes, loaded or unloaded, if you have a native UClass* convert it
+	 * to a FTopLevelAssetPath using UClass::GetClassPathName. The list of derived types can be quite large, but
+	 * this function attempts to be as efficient as possible for large asset sets.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Asset Registry")
+	static ASSETREGISTRY_API void GetDerivedClassAssetData(const TArray<FTopLevelAssetPath>& InBaseClasses, TArray<FAssetData>& OutDerivedClassAssetData);
+
 	/**
 	 * Returns the first native class of the asset type that can be found.  Normally this is just the FAssetData::GetClass(),
 	 * however if the class is a blueprint generated class it may not be loaded.  In which case GetAncestorClassNames will
@@ -191,6 +213,15 @@ public:
 	 * @param	bInIncludeOnlyOnDiskAsset If we should only include on disk assets.
 	 * @param	bInExactOuter If we should only return assets directly outered to the provided outer.
 	 */
-	 static ASSETREGISTRY_API TArray<FAssetData> GetAssetsWithOuterForPaths(const TArray<FName>& InPackagePaths, FName InOuterPath, bool bInRecursivePaths = false, bool bInIncludeOnlyOnDiskAsset = false, bool bInExactOuter = true);
+	UE_DEPRECATED(5.7, "Please use GetAssetsWithOuterForPaths with enum flags")
+	static ASSETREGISTRY_API TArray<FAssetData> GetAssetsWithOuterForPaths(const TArray<FName>& InPackagePaths, FName InOuterPath, bool bInRecursivePaths = false, bool bInIncludeOnlyOnDiskAsset = false, bool bInExactOuter = true);
+
+	/**
+	 * Returns all the corresponding assets from the provided paths that are outered to the provided outer name.
+	 * @param	InPackagePaths List of package paths to scan for assets.
+	 * @param	InOuterPath The outer path to filter asset with.
+	 * @param	InFlags The flags to control the behavior of this function, see EAssetsWithOuterForPathsFlags
+	 */
+	static ASSETREGISTRY_API TArray<FAssetData> GetAssetsWithOuterForPaths(const TArray<FName>& InPackagePaths, FName InOuterPath, EAssetsWithOuterForPathsFlags InFlags = (EAssetsWithOuterForPathsFlags::ExactOuter | EAssetsWithOuterForPathsFlags::ScanPaths));
 #endif
 };

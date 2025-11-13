@@ -43,12 +43,16 @@ struct FAssemblyMetadataDesc
 
 	/** The default value for this metadata field */
 	TVariant<FString, bool, int32, float> DefaultValue;
+
+	/** If string field types should be evaluated as template token strings. */
+	UPROPERTY(EditAnywhere, Category = "Metadata", meta = (EditCondition = "Type == ECineAssemblyMetadataType::String", EditConditionHides))
+	bool bEvaluateTokens = false;
 };
 
 /**
  * A template object for building different Cine Assembly types
  */
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, BlueprintType)
 class UCineAssemblySchema : public UObject
 {
 	GENERATED_BODY()
@@ -61,17 +65,10 @@ public:
 	virtual void PostInitProperties() override;
 	virtual void PostDuplicate(bool bDuplicateForPIE) override;
 	virtual void PostLoad() override;
-
-#if WITH_EDITOR
-	virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
-#endif
 	//~ End UObject overrides
 
 	/** Get the unique ID of this schema */
 	CINEASSEMBLYTOOLS_API FGuid GetSchemaGuid() const;
-
-	/** Returns the thumbnail brush used by this schema */
-	CINEASSEMBLYTOOLS_API const FSlateBrush* GetThumbnailBrush() const;
 
 	/** Whether or not this schema can be renamed */
 	CINEASSEMBLYTOOLS_API bool SupportsRename() const;
@@ -80,10 +77,6 @@ public:
 	/** Renames the underlying schema asset */
 	CINEASSEMBLYTOOLS_API void RenameAsset(const FString& InNewName);
 #endif
-
-private:
-	/** Updates the thumbnail brush resource */
-	void UpdateThumbnailBrush();
 
 public:
 	/** The schema name, which will be used by assemblies made from this schema as their "assembly type" */
@@ -125,6 +118,18 @@ public:
 	UPROPERTY()
 	TArray<FString> FoldersToCreate;
 
+	/** Template to use when creating the assembly as a starting point. */
+	UPROPERTY()
+	FSoftObjectPath Template;
+
+	/** Templates to use for subassemblies that are created as part of this assembly. */
+	UPROPERTY()
+	TMap<FString, FSoftObjectPath> SubsequenceTemplates;
+
+	/** Mark this Schema as Data-Only. Assemblies made from this Schema will have their Data-Only defaulted to this value. */
+	UPROPERTY(AssetRegistrySearchable, BlueprintReadWrite, EditAnywhere, Category = "Default", AdvancedDisplay, meta = (DisplayName = "Data-Only"))
+	bool bIsDataOnly = false;
+
 	static CINEASSEMBLYTOOLS_API const FName SchemaGuidPropertyName;
 
 private:
@@ -132,15 +137,6 @@ private:
 	UPROPERTY(AssetRegistrySearchable, meta = (IgnoreForMemberInitializationTest))
 	FGuid SchemaGuid;
 
-	/** Slate brush used to actually render the thumbnail image */
-	TSharedPtr<FSlateBrush> ThumbnailBrush;
-
-	/** Whether the thumbnail brush needs to be updated */
-	bool bThumbnailPendingReset = false;
-
 	/** Whether the schema asset supports renaming */
 	bool bSupportsRename = false;
-
-	/** Asset path of the default thumbnail to use for schema assets */
-	static const FSoftObjectPath DefaultThumbnailPath;
 };

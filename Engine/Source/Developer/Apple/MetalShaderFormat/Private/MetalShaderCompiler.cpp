@@ -283,7 +283,7 @@ void BuildMetalShaderOutput(
 	}
 	
 	const EShaderFrequency Frequency = ShaderOutput.Target.GetFrequency();
-	const bool bBindlessEnabled = (ShaderInput.Environment.CompilerFlags.Contains(CFLAG_BindlessResources) || ShaderInput.Environment.CompilerFlags.Contains(CFLAG_BindlessSamplers));
+	const bool bBindlessEnabled = ShaderInput.IsBindlessEnabled();
 
 	//TODO read from toolchain
 	const bool bIsMobile = (ShaderInput.Target.Platform == SP_METAL_ES3_1_IOS || ShaderInput.Target.Platform == SP_METAL_SM5_IOS || ShaderInput.Target.Platform == SP_METAL_ES3_1_TVOS || ShaderInput.Target.Platform == SP_METAL_SM5_TVOS || ShaderInput.Target.Platform == SP_METAL_SIM);
@@ -418,7 +418,7 @@ void BuildMetalShaderOutput(
 
 	bool bUseMetalShaderConverter = false;
 #if UE_METAL_USE_METAL_SHADER_CONVERTER
-	bUseMetalShaderConverter = ShaderInput.Target.GetPlatform() == EShaderPlatform::SP_METAL_SM6 && bBindlessEnabled;
+	bUseMetalShaderConverter = bBindlessEnabled;
 #endif
 	
 	// Packed Uniform Buffers
@@ -1097,9 +1097,7 @@ void CompileMetalShader(const FShaderCompilerInput& Input, const FShaderPreproce
 
 
 #if UE_METAL_USE_METAL_SHADER_CONVERTER
-	const bool bBindlessEnabled = (Input.Environment.CompilerFlags.Contains(CFLAG_BindlessResources) || Input.Environment.CompilerFlags.Contains(CFLAG_BindlessSamplers));
-	
-	if(bBindlessEnabled && Input.ShaderFormat == NAME_SF_METAL_SM6)
+	if (Input.IsBindlessEnabled())
 	{
 		FMetalCompileShaderMSC::DoCompileMetalShader(Input, Output, PreprocessedSource, VersionEnum, Semantics, MaxUnrollLoops, (EShaderFrequency)Input.Target.Frequency, bDumpDebugInfo, Standard, MinOSVersion);
 	}
@@ -1109,11 +1107,6 @@ void CompileMetalShader(const FShaderCompilerInput& Input, const FShaderPreproce
 		FMetalCompileShaderSPIRV::DoCompileMetalShader(Input, Output, PreprocessedSource, VersionEnum, Semantics, MaxUnrollLoops, (EShaderFrequency)Input.Target.Frequency, bDumpDebugInfo, Standard, MinOSVersion);
 	}
 	ShaderParameterParser.ValidateShaderParameterTypes(Input, bIsMobile, Output);
-}
-
-void OutputMetalDebugData(const FShaderCompilerInput& Input, const FShaderPreprocessOutput& PreprocessOutput, const FShaderCompilerOutput& Output)
-{
-	UE::ShaderCompilerCommon::DumpExtendedDebugShaderData(Input, PreprocessOutput, Output);
 }
 
 bool StripShader_Metal(TArray<uint8>& Code, class FString const& DebugPath, bool const bNative)
@@ -1332,7 +1325,7 @@ uint64 AppendShader_Metal(FString const& WorkingDir, const FSHAHash& Hash, TArra
 	return Id;
 }
 
-bool FinalizeLibrary_Metal(FName const& Format, FString const& WorkingDir, FString const& LibraryPath, TSet<uint64> const& Shaders, class FString const& DebugOutputDir)
+bool FinalizeLibrary_Metal(FName const& Format, FString const& WorkingDir, FString const& LibraryPath, TSet<uint64> const& Shaders, class FString const& DebugOutputDir, bool bStripLibs)
 {
 	bool bOK = false;
 
@@ -1342,7 +1335,8 @@ bool FinalizeLibrary_Metal(FName const& Format, FString const& WorkingDir, FStri
 	const bool bCompilerAvailable = Toolchain->IsCompilerAvailable();
 	EShaderPlatform Platform = FMetalCompilerToolchain::MetalShaderFormatToLegacyShaderPlatform(Format);
 	const EAppleSDKType SDK = FMetalCompilerToolchain::MetalShaderPlatformToSDK(Platform);
-    bool bCompiledWithMetalShaderConverter = Platform == EShaderPlatform::SP_METAL_SM6 && RHIGetBindlessSupport(EShaderPlatform::SP_METAL_SM6) != ERHIBindlessSupport::Unsupported;
+    bool bCompiledWithMetalShaderConverter = FDataDrivenShaderPlatformInfo::GetSupportsBindless(Platform) &&
+											 UE::ShaderCompiler::GetBindlessConfiguration(Platform) != ERHIBindlessConfiguration::Disabled;
     
 	if (bCompilerAvailable)
 	{
@@ -1367,8 +1361,8 @@ bool FinalizeLibrary_Metal(FName const& Format, FString const& WorkingDir, FStri
             // Number of air per batch (limited by PlatformProcessLimits::MaxArgvParameters).
             static constexpr int32 NumArgcPerBatch = 96;
     
-            TArray<FString> AirPackArgsBatches;
-            FString AirPackArgs;
+            TArray<FString> MetalPackArgsBatches;
+            FString MetalPackArgs;
             uint32 CurPackArgsArgc = 0;
     
             uint32 Index = 0;
@@ -1383,91 +1377,92 @@ bool FinalizeLibrary_Metal(FName const& Format, FString const& WorkingDir, FStri
 
                 FString SourceFilePath = FString::Printf(TEXT("\"%s/%s\""), *FullyQualifiedWorkingDir, *FileName);
 
-                AirPackArgs += FString::Printf(TEXT("%s "), *SourceFilePath);
+				MetalPackArgs += FString::Printf(TEXT("%s "), *SourceFilePath);
                 CurPackArgsArgc++;
 
                 if (CurPackArgsArgc > NumArgcPerBatch)
                 {
-                    AirPackArgsBatches.Add(AirPackArgs);
-                    AirPackArgs.Empty(); // TODO: Might switch to SetNum(0); as Empty() implicitly reallocs (IIRC)
+					MetalPackArgsBatches.Add(MetalPackArgs);
+					MetalPackArgs.Empty(); // TODO: Might switch to SetNum(0); as Empty() implicitly reallocs (IIRC)
                     CurPackArgsArgc = 0;
                 }
             }
 
             // Add pending batch to the list.
-            if (AirPackArgs.Len() > 0)
+            if (MetalPackArgs.Len() > 0)
             {
-                AirPackArgsBatches.Add(AirPackArgs);
+				MetalPackArgsBatches.Add(MetalPackArgs);
             }
             bArchiveFileValid = (Shaders.Num() > 0);
 
             {
                 // handle compile error
-                if (ReturnCode == 0 && bArchiveFileValid)
-                {
-                    // AirPack each batch.
-                    FString BatchMergeArgs;
-                    for (int32 BatchIdx = 0; BatchIdx < AirPackArgsBatches.Num(); BatchIdx++)
-                    {
-                        FString BatchOutputFile = FString::Printf(TEXT("AirPackBatch_%d_"), BatchIdx);
-                        FString BatchOutputPath = FPaths::CreateTempFilename(*FullyQualifiedWorkingDir, *BatchOutputFile);
+                if (ReturnCode != 0 || !bArchiveFileValid)
+				{
+					UE_LOG(LogShaders, Error, TEXT("Archiving failed: no valid input for metal-pack."));
+					return false;
+				}
+				
+				// MetalPack each batch.
+				FString BatchMergeArgs;
+				for (int32 BatchIdx = 0; BatchIdx < MetalPackArgsBatches.Num(); BatchIdx++)
+				{
+					FString BatchOutputFile = FString::Printf(TEXT("MetalPackBatch_%d_"), BatchIdx);
+					FString BatchOutputPath = FPaths::CreateTempFilename(*FullyQualifiedWorkingDir, *BatchOutputFile);
 
-                        BatchMergeArgs += FString::Printf(TEXT("\"%s\" "), *BatchOutputPath);
+					BatchMergeArgs += FString::Printf(TEXT("\"%s\" "), *BatchOutputPath);
 
-                        UE_LOG(LogMetalShaderCompiler, Display, TEXT("[%d/%d] %s"), (BatchIdx + 1), AirPackArgsBatches.Num(), *BatchOutputPath);
+                    UE_LOG(LogMetalShaderCompiler, Display, TEXT("[%d/%d] %s"), (BatchIdx + 1), MetalPackArgsBatches.Num(), *BatchOutputPath);
 
-                        FString AirPackParams = FString::Printf(TEXT("-pack-metallibs internal -pack-descriptors internal -pack-reflections internal %s -o \"%s\""), *AirPackArgsBatches[BatchIdx], *BatchOutputPath);
-                        ReturnCode = 0;
-                        Results.Empty();
-                        Errors.Empty();
+					FString MetalPackParams = FString::Printf(TEXT("-pack-metallibs internal -pack-descriptors internal -pack-reflections internal %s -o \"%s\""), *MetalPackArgsBatches[BatchIdx], *BatchOutputPath);
+					ReturnCode = 0;
+					Results.Empty();
+					Errors.Empty();
 
-                        bool bSuccess = Toolchain->ExecAirPack(SDK, *AirPackParams, &ReturnCode, &Results, &Errors);
+					bool bSuccess = Toolchain->ExecMetalPack(SDK, *MetalPackParams, &ReturnCode, &Results, &Errors);
 
-                        // handle compile error
-                        if (!bSuccess || ReturnCode != 0)
-                        {
-                            UE_LOG(LogShaders, Error, TEXT("Archiving failed: air-pack failed with code %d: %s %s"), ReturnCode, *Results, *Errors);
-                        }
-                    }
+					// handle compile error
+					if (!bSuccess || ReturnCode != 0)
+					{
+						UE_LOG(LogShaders, Error, TEXT("Archiving failed: metal-pack failed with code %d: %s %s"), ReturnCode, *Results, *Errors);
+					}
+				}
 
-                    // Final pass: merge all batches into a single lib.
-                    UE_LOG(LogMetalShaderCompiler, Display, TEXT("Post-processing archive for shader platform: %s"), *Format.GetPlainNameString());
+				// Final pass: merge all batches into a single lib.
+				UE_LOG(LogMetalShaderCompiler, Display, TEXT("Post-processing archive for shader platform: %s"), *Format.GetPlainNameString());
 
-                    FString LocalMetalLibPath = LibraryPath;
+				FString LocalMetalLibPath = LibraryPath;
 
-                    if (FPaths::FileExists(LocalMetalLibPath))
-                    {
-                        UE_LOG(LogMetalShaderCompiler, Warning, TEXT("Archiving warning: target metallib already exists and will be overwritten: %s"), *LocalMetalLibPath);
-                    }
+				if (FPaths::FileExists(LocalMetalLibPath))
+				{
+					UE_LOG(LogMetalShaderCompiler, Warning, TEXT("Archiving warning: target metallib already exists and will be overwritten: %s"), *LocalMetalLibPath);
+				}
 
-                    FString AirPackParams = FString::Printf(TEXT("-pack-metallibs internal -pack-descriptors internal -pack-reflections internal %s -o \"%s\""), *BatchMergeArgs, *LocalMetalLibPath);
-                    ReturnCode = 0;
-                    Results.Empty();
-                    Errors.Empty();
+				FString MetalPackParams = FString::Printf(TEXT("-pack-metallibs internal -pack-descriptors internal -pack-reflections internal %s -o \"%s\""), *BatchMergeArgs, *LocalMetalLibPath);
+				ReturnCode = 0;
+				Results.Empty();
+				Errors.Empty();
 
-                    bool bSuccess = Toolchain->ExecAirPack(SDK, *AirPackParams, &ReturnCode, &Results, &Errors);
+				bool bSuccess = Toolchain->ExecMetalPack(SDK, *MetalPackParams, &ReturnCode, &Results, &Errors);
 
-                    // handle compile error
-                    if (bSuccess && ReturnCode == 0)
-                    {
-                        check(LocalMetalLibPath == LibraryPath);
-
-                        bOK = (IFileManager::Get().FileSize(*LibraryPath) > 0);
-
-                        if (!bOK)
-                        {
-                            UE_LOG(LogShaders, Error, TEXT("Archiving failed: failed to copy to local destination: %s"), *LibraryPath);
-                        }
-                    }
-                    else
-                    {
-                        UE_LOG(LogShaders, Error, TEXT("Archiving failed: air-pack failed with code %d: %s %s"), ReturnCode, *Results, *Errors);
-                    }
-                }
-                else
-                {
-                    UE_LOG(LogShaders, Error, TEXT("Archiving failed: no valid input for air-pack."));
-                }
+				// handle compile error
+				if (bSuccess && ReturnCode == 0)
+				{
+					check(LocalMetalLibPath == LibraryPath);
+					
+					bOK = (IFileManager::Get().FileSize(*LibraryPath) > 0);
+					
+					if (!bOK)
+					{
+						UE_LOG(LogShaders, Error, TEXT("Archiving failed: failed to copy to local destination: %s"), *LibraryPath);
+						return bOK;
+					}
+				}
+				else
+				{
+					UE_LOG(LogShaders, Error, TEXT("Archiving failed: metal-pack failed with code %d: %s %s"), ReturnCode, *Results, *Errors);
+					return bOK;
+				}
             }
         }
         else
@@ -1531,44 +1526,71 @@ bool FinalizeLibrary_Metal(FName const& Format, FString const& WorkingDir, FStri
 #endif
 		{
 			// handle compile error
-			if (ReturnCode == 0 && bArchiveFileValid)
-			{
-				UE_LOG(LogMetalShaderCompiler, Display, TEXT("Post-processing archive for shader platform: %s"), *Format.GetPlainNameString());
-
-				FString LocalMetalLibPath = LibraryPath;
-
-				if (FPaths::FileExists(LocalMetalLibPath))
-				{
-					UE_LOG(LogMetalShaderCompiler, Warning, TEXT("Archiving warning: target metallib already exists and will be overwritten: %s"), *LocalMetalLibPath);
-				}
-			
-				FString MetallibParams = FString::Printf(TEXT("-o \"%s\" \"%s\""), *LocalMetalLibPath, *LocalArchivePath);
-				ReturnCode = 0;
-				Results.Empty();
-				Errors.Empty();
-				
-				bool bSuccess = Toolchain->ExecMetalLib(SDK, *MetallibParams, &ReturnCode, &Results, &Errors);
-	
-				// handle compile error
-				if (bSuccess && ReturnCode == 0)
-				{
-					check(LocalMetalLibPath == LibraryPath);
-
-					bOK = (IFileManager::Get().FileSize(*LibraryPath) > 0);
-
-					if (!bOK)
-					{
-						UE_LOG(LogShaders, Error, TEXT("Archiving failed: failed to copy to local destination: %s"), *LibraryPath);
-					}
-				}
-				else
-				{
-					UE_LOG(LogShaders, Error, TEXT("Archiving failed: metallib failed with code %d: %s %s"), ReturnCode, *Results, *Errors);
-				}
-			}
-			else
+			if (ReturnCode != 0 || !bArchiveFileValid)
 			{
 				UE_LOG(LogShaders, Error, TEXT("Archiving failed: no valid input for metallib."));
+				return false;
+			}
+			
+			UE_LOG(LogMetalShaderCompiler, Display, TEXT("Post-processing archive for shader platform: %s"), *Format.GetPlainNameString());
+
+			FString LocalMetalLibPath = LibraryPath;
+
+			if (FPaths::FileExists(LocalMetalLibPath))
+			{
+				UE_LOG(LogMetalShaderCompiler, Warning, TEXT("Archiving warning: target metallib already exists and will be overwritten: %s"), *LocalMetalLibPath);
+			}
+		
+			FString MetallibParams = FString::Printf(TEXT("-o \"%s\" \"%s\""), *LocalMetalLibPath, *LocalArchivePath);
+			ReturnCode = 0;
+			Results.Empty();
+			Errors.Empty();
+			
+			bool bSuccess = Toolchain->ExecMetalLib(SDK, *MetallibParams, &ReturnCode, &Results, &Errors);
+
+			// handle compile error
+			if (!bSuccess || ReturnCode != 0)
+			{
+				UE_LOG(LogShaders, Error, TEXT("Archiving failed: metallib failed with code %d: %s %s"), ReturnCode, *Results, *Errors);
+				return false;
+			}
+			
+			check(LocalMetalLibPath == LibraryPath);
+
+			bOK = (IFileManager::Get().FileSize(*LibraryPath) > 0);
+
+			if (!bOK)
+			{
+				UE_LOG(LogShaders, Error, TEXT("Archiving failed: failed to copy to local destination: %s"), *LibraryPath);
+				return false;
+			}
+			
+			if(bStripLibs)
+			{
+				// Archive build phase - like unix ar, build metal archive from all the object files
+				UE_LOG(LogMetalShaderCompiler, Display, TEXT("Stripping lib %s Size: %d"), *LibraryPath, IFileManager::Get().FileSize(*LibraryPath));
+				
+                FString MetalStripParams = FString::Printf(TEXT("-S -T -o=\"%s\" \"%s\""), *LibraryPath, *LibraryPath);
+				
+				bSuccess = Toolchain->ExecMetalStrip(SDK, *MetalStripParams, &ReturnCode, &Results, &Errors);
+				
+				if (!bSuccess || ReturnCode != 0)
+				{
+					UE_LOG(LogShaders, Error, TEXT("Stripping failed: metallib failed with code %d: %s %s"), ReturnCode, *Results, *Errors);
+					return false;
+				}
+				
+				UE_LOG(LogMetalShaderCompiler, Display, TEXT("Stripped size of %s Size: %d"), *LibraryPath, IFileManager::Get().FileSize(*LibraryPath));
+				
+				check(LocalMetalLibPath == LibraryPath);
+				
+				bOK = (IFileManager::Get().FileSize(*LibraryPath) > 0);
+				
+				if (!bOK)
+				{
+					UE_LOG(LogShaders, Error, TEXT("Stripping failed: failed to copy to local destination: %s"), *LibraryPath);
+					return bOK;
+				}
 			}
 		}
 	}

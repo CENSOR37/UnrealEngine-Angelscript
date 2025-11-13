@@ -8,6 +8,8 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTable.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeMeshMorphStackDefinition)
+
 class UCustomizableObjectNodeRemapPins;
 
 
@@ -46,8 +48,7 @@ FText UCustomizableObjectNodeMeshMorphStackDefinition::GetNodeTitle(ENodeTitleTy
 
 FLinearColor UCustomizableObjectNodeMeshMorphStackDefinition::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Stack);
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(UEdGraphSchema_CustomizableObject::PC_Stack);
 }
 
 
@@ -91,20 +92,24 @@ void UCustomizableObjectNodeMeshMorphStackDefinition::UpdateMorphList()
 	{
 		return;
 	}
-
+	
 	const UEdGraphPin* MeshNodePin = FindMeshBaseSource(*OutputMeshPin, false);
 
 	if (MeshNodePin && MeshNodePin->GetOwningNode())
 	{
 		USkeletalMesh* SkeletalMesh = nullptr;
 
-		if (const UCustomizableObjectNodeSkeletalMesh* SkeletalMeshNode = Cast< UCustomizableObjectNodeSkeletalMesh >(MeshNodePin->GetOwningNode()))
+		if (const ICustomizableObjectNodeMeshInterface* MeshNode = Cast<ICustomizableObjectNodeMeshInterface>(MeshNodePin->GetOwningNode()))
 		{
-			SkeletalMesh = MutablePrivate::LoadObject(SkeletalMeshNode->SkeletalMesh);
+			SkeletalMesh = Cast<USkeletalMesh>(UE::Mutable::Private::LoadObject(MeshNode->GetMesh()));
 		}
-		else if (const UCustomizableObjectNodeTable* TableNode = Cast< UCustomizableObjectNodeTable >(MeshNodePin->GetOwningNode()))
+		else if (const UCustomizableObjectNodeTable* TableNode = Cast<UCustomizableObjectNodeTable>(MeshNodePin->GetOwningNode()))
 		{
 			SkeletalMesh = TableNode->GetColumnDefaultAssetByType<USkeletalMesh>(MeshNodePin);
+		}
+		else
+		{
+			unimplemented();
 		}
 
 		if (SkeletalMesh)
@@ -189,7 +194,7 @@ bool UCustomizableObjectNodeMeshMorphStackDefinition::IsNodeOutDatedAndNeedsRefr
 
 		if (const UCustomizableObjectNodeSkeletalMesh* SkeletalMeshNode = Cast< UCustomizableObjectNodeSkeletalMesh >(MeshNodePin->GetOwningNode()))
 		{
-			SkeletalMesh = MutablePrivate::LoadObject(SkeletalMeshNode->SkeletalMesh);
+			SkeletalMesh = UE::Mutable::Private::LoadObject(SkeletalMeshNode->SkeletalMesh);
 		}
 		else if (const UCustomizableObjectNodeTable* TableNode = Cast< UCustomizableObjectNodeTable >(MeshNodePin->GetOwningNode()))
 		{

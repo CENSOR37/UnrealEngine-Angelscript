@@ -11,6 +11,12 @@
 #include "Internationalization/Regex.h"
 #include "UObject/Package.h"
 
+#if WITH_EDITOR
+#include "Editor.h"
+#endif
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NamingTokens)
+
 #define LOCTEXT_NAMESPACE "NamingTokens"
 
 UNamingTokens::UNamingTokens()
@@ -21,6 +27,36 @@ void UNamingTokens::PostInitProperties()
 {
 	UObject::PostInitProperties();
 	CreateDefaultTokens();
+}
+
+UWorld* UNamingTokens::GetWorld() const
+{
+#if WITH_EDITOR
+	if (GEditor)
+	{
+		if (const FWorldContext* PIEWorldContext = GEditor->GetPIEWorldContext())
+		{
+			return PIEWorldContext->World();
+		}
+
+		return GEditor->GetEditorWorldContext(false).World();
+	}
+
+	if (IsValid(GWorld))
+	{
+		return GWorld;
+	}
+#endif
+
+	for (const FWorldContext& WorldContext : GEngine->GetWorldContexts())
+	{
+		if (WorldContext.WorldType == EWorldType::Game)
+		{
+			return WorldContext.World();
+		}
+	}
+
+	return nullptr;
 }
 
 void UNamingTokens::Validate() const
@@ -78,6 +114,7 @@ void UNamingTokens::OnCreateDefaultTokens(TArray<FNamingTokenData>& Tokens)
 FNamingTokenResultData UNamingTokens::EvaluateTokenText(const FText& InTokenText, const TArray<UObject*>& InContexts)
 {
 	FNamingTokensEvaluationData EvaluationData;
+	EvaluationData.Initialize();
 	EvaluationData.Contexts = InContexts;
 	return EvaluateTokenText(InTokenText, EvaluationData);
 }
@@ -181,7 +218,10 @@ FNamingTokenResultData UNamingTokens::EvaluateTokenText(const FText& InTokenText
 			
 			if (SelectedToken)
 			{
-				TokenValue = ProcessToken(*SelectedToken, TokenKey, FormattedText);
+				// If case-sensitive is set, provide an empty string so ProcessToken will look up the exact namespace for this token. Otherwise,
+				// we use what the user provided.
+				const FString NamespaceToCheck = InEvaluationData.bForceCaseSensitive ? FString() : TokenNamespace;
+				TokenValue = ProcessToken(*SelectedToken, NamespaceToCheck, TokenKey, FormattedText);
 				ValueData.bWasEvaluated = true;
 			}
 			else
@@ -190,8 +230,8 @@ FNamingTokenResultData UNamingTokens::EvaluateTokenText(const FText& InTokenText
 			}
 			
 			ValueData.TokenKey = SelectedToken ? SelectedToken->TokenKey : TokenKey;
+			ValueData.TokenNamespace = Namespace;
 			ValueData.TokenValue = TokenValue;
-			ValueData.ProvidedNamespace = TokenNamespace;
 			Result.TokenValues.Add(MoveTemp(ValueData));
 		}
 	}
@@ -293,7 +333,7 @@ void UNamingTokens::OnPostEvaluate_Implementation()
 {
 }
 
-FText UNamingTokens::ProcessToken(const FNamingTokenData& InToken, const FString& InUserTokenString, FText& InOutFormattedText)
+FText UNamingTokens::ProcessToken(const FNamingTokenData& InToken, const FString& InUserProvidedNamespace, const FString& InUserTokenString, FText& InOutFormattedText)
 {
 	const FString FormattedToken = *UE::NamingTokens::Utils::CreateFormattedToken(InToken);
 
@@ -317,10 +357,12 @@ FText UNamingTokens::ProcessToken(const FNamingTokenData& InToken, const FString
 		UE_LOG(LogNamingTokens, Error, TEXT("Could not find function process for token %s"), *FormattedToken);
 		return ProcessedToken;
 	}
-		
+
+	// Replace both {token} and {namespace:token} in the formatted text.
 	FFormatNamedArguments Args;
 	Args.Add(InUserTokenString, ProcessedToken);
-	Args.Add(FString::Printf(TEXT("%s%s%s"), *GetNamespace(), *UE::NamingTokens::Utils::GetNamespaceDelimiter(), *InUserTokenString), ProcessedToken);
+	Args.Add(UE::NamingTokens::Utils::CombineNamespaceAndTokenKey(InUserProvidedNamespace.IsEmpty()
+		? *GetNamespace() : *InUserProvidedNamespace, *InUserTokenString), ProcessedToken);
 
 	InOutFormattedText = FText::Format(InOutFormattedText, Args);
 	return ProcessedToken;

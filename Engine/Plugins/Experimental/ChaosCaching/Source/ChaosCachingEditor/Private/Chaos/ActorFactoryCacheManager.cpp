@@ -8,6 +8,8 @@
 #include "GeometryCollection/GeometryCollectionComponent.h"
 #include "GeometryCollection/GeometryCollectionSimulationTypes.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ActorFactoryCacheManager)
+
 #define LOCTEXT_NAMESPACE "CacheManagerActorFactory"
 
 UActorFactoryCacheManager::UActorFactoryCacheManager()
@@ -19,7 +21,7 @@ UActorFactoryCacheManager::UActorFactoryCacheManager()
 
 bool UActorFactoryCacheManager::CanCreateActorFrom(const FAssetData& AssetData, FText& OutErrorMsg)
 {
-	if(!AssetData.IsValid() || !AssetData.GetClass()->IsChildOf(UChaosCacheCollection::StaticClass()))
+	if (!AssetData.IsValid() || !AssetData.IsInstanceOf(UChaosCacheCollection::StaticClass()))
 	{
 		OutErrorMsg = LOCTEXT("NoCollection", "A valid cache collection must be specified.");
 		return false;

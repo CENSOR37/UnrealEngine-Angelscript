@@ -147,6 +147,8 @@ namespace PCGMetadata
 
 void FPCGMetadataDomain::Serialize(FArchive& InArchive)
 {
+	LLM_SCOPE_BYTAG(PCG);
+
 	int32 NumAttributes = (InArchive.IsLoading() ? 0 : Attributes.Num());
 	// We need to keep track of the max attribute Id, since it won't necessary be equal to the number of attributes + 1.
 	int64 MaxAttributeId = -1;
@@ -404,6 +406,12 @@ void FPCGMetadataDomain::InitializeAsCopy(const FPCGMetadataDomainInitializePara
 			}
 		}
 	}
+}
+
+bool FPCGMetadataDomain::AddAttributes(const FPCGMetadataDomain* InOther)
+{
+	FPCGMetadataDomainInitializeParams Params{InOther};
+	return AddAttributes(Params);
 }
 
 bool FPCGMetadataDomain::AddAttributes(const FPCGMetadataDomainInitializeParams& InParams)
@@ -1446,6 +1454,8 @@ void FPCGMetadataDomain::SetAttributes(const TArrayView<const PCGMetadataEntryKe
 		const int32 AttributeCountInCurrentDispatch = FMath::Min(AttributesPerDispatch, Attributes.Num() - AttributeOffset);
 		ParallelFor(AttributeCountInCurrentDispatch, [this, OptionalContext, AttributeOffset, InMetadata, &AttributeNames, &InKeys, &OutKeys](int32 WorkerIndex)
 		{
+			LLM_SCOPE_BYTAG(PCG);
+
 			const FName AttributeName = AttributeNames[AttributeOffset + WorkerIndex];
 			FPCGMetadataAttributeBase* Attribute = Attributes[AttributeName];
 

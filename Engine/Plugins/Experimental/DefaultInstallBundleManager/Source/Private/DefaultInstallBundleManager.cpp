@@ -11,6 +11,7 @@
 #include "Misc/ConfigContext.h"
 #include "Misc/CommandLine.h"
 #include "IO/IoStoreOnDemand.h"
+#include "Misc/EnumClassFlags.h"
 #include "PatchCheck.h"
 #include "Templates/Greater.h"
 #include "ShaderPipelineCache.h"
@@ -189,6 +190,7 @@ FDefaultInstallBundleManager::FContentRequest::~FContentRequest() = default;
 FDefaultInstallBundleManager::FDefaultInstallBundleManager(FInstallBundleSourceFactoryFunction InInstallBundleSourceFactory)
 	: InstallBundleSourceFactory(InInstallBundleSourceFactory ? MoveTemp(InInstallBundleSourceFactory) : InstallBundleManagerUtil::MakeBundleSource )
 	, PersistentStats(MakeShared<InstallBundleManagerUtil::FPersistentStatContainer>())
+	, PersistentStateCache(AsyncIOTasks)
 	, AnalyticsProvider(nullptr)
 	, StatsMap(MakeShared<InstallBundleUtil::FContentRequestStatsMap>())
 {
@@ -206,15 +208,21 @@ FDefaultInstallBundleManager::FDefaultInstallBundleManager(FInstallBundleSourceF
 
 FDefaultInstallBundleManager::~FDefaultInstallBundleManager()
 {
-	FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
+	FTSTicker::RemoveTicker(TickHandle);
 	TickHandle.Reset();
 
-	InstallBundleUtil::CleanupInstallBundleAsyncIOTasks(AsyncMountTasks);
+	FTSTicker::RemoveTicker(ReportingHandle);
+	ReportingHandle.Reset();
+
+	InstallBundleUtil::CleanupInstallBundleAsyncIOTasks(AsyncIOTasks);
+	
+	IInstallBundleManager::InstallBundleChunkDownloadMetricsDelegate.RemoveAll(this);
 }
 
 void FDefaultInstallBundleManager::Initialize()
 {
 	TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(this, &FDefaultInstallBundleManager::Tick));
+	ReportingHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(this, &FDefaultInstallBundleManager::TickReporting), 2.0f);
 
 	InitErrorHandlerStack.Push(FInstallBundleManagerInitErrorHandler::CreateLambda(
 		[](EInstallBundleManagerInitResult Error)
@@ -231,6 +239,10 @@ void FDefaultInstallBundleManager::Initialize()
 	{
 		LOG_INSTALL_BUNDLE_MAN(Warning, TEXT("Unrecoverable Initialization Failure - %s"), LexToString(InitResult));
 		bUnrecoverableInitError = true;
+	}
+	else
+	{
+		IInstallBundleManager::InstallBundleChunkDownloadMetricsDelegate.AddSP(this, &FDefaultInstallBundleManager::OnChunkDownloadMetrics);
 	}
 }
 
@@ -262,7 +274,7 @@ bool FDefaultInstallBundleManager::Tick(float dt)
 
 	TickPauseStatus(false);
 
-	TickAsyncMountTasks();
+	TickAsyncIOTasks();
 
 	TickReleaseRequests();
 
@@ -421,6 +433,10 @@ void FDefaultInstallBundleManager::TickInit()
 			InitResult = EInstallBundleManagerInitResult::OK;
 			AsyncInit_InitBundleCaches();
 			break;
+		case EAsyncInitStep::InitPersisentReportCache:
+			InitResult = EInstallBundleManagerInitResult::OK;
+			AsyncInit_InitPersistentReportCache();
+			break;
 		case EAsyncInitStep::QueryBundleInfo:
 			InitResult = EInstallBundleManagerInitResult::OK;
 			AsyncInit_QueryBundleInfo();
@@ -500,7 +516,6 @@ void FDefaultInstallBundleManager::TickGetContentState()
 
 			FInstallBundleCombinedContentState State;
 			State.FreeSpace = 0;
-			State.BackgroundDownloadContentSize = FInstallBundleContentSize{}; // it's optional for individual sources, but we always have a value
 			
 			for (const TPair<FInstallBundleSourceType, FInstallBundleCombinedContentState>& SourcePair : Request->BundleSourceContentStates)
 			{
@@ -537,8 +552,15 @@ void FDefaultInstallBundleManager::TickGetContentState()
 				}
 
 				State.ContentSize += SourceState.ContentSize;
-				State.BackgroundDownloadContentSize.GetValue() += SourceState.BackgroundDownloadContentSize.Get(SourceState.ContentSize);
-				State.FreeSpace = State.FreeSpace ? FMath::Min(State.FreeSpace, SourceState.FreeSpace) : SourceState.FreeSpace;
+				
+				if (SourceState.IndividualBundleStates.Num()) // FreeSpace is only valid if there's content.
+				{
+					// Free space should be usually be roughly the same, but Apple platforms can dynamically resize the partition
+					// on demand, so we use Max() to ensure we catch the larger size if they've moved on us. It's possible we got
+					// less due to another app writing to disk, but in such a case we're already going to be reliant on the in-progress
+					// out of disk space checks.
+					State.FreeSpace = FMath::Max(State.FreeSpace, SourceState.FreeSpace);
+				}
 			}
 
 			for (const TPair<FName, FInstallBundleContentState>& Pair : State.IndividualBundleStates)
@@ -909,7 +931,7 @@ void FDefaultInstallBundleManager::AddRequestToInitialBatch(FContentRequestRef R
 
 void FDefaultInstallBundleManager::ReserveCache(FContentRequestRef Request)
 {
-	StatsBegin(Request->BundleName, EContentRequestState::ReservingCache);
+	StatsBegin(Request->GetStatsKey(), EContentRequestState::ReservingCache);
 
 	TryReserveCache(Request);
 }
@@ -1001,7 +1023,7 @@ void FDefaultInstallBundleManager::TryReserveCache(FContentRequestRef Request)
 
 		Request->LastCacheReserveResult = EInstallBundleCacheReserveResult::Fail_CacheFull;
 
-		StatsEnd(Request->BundleName, EContentRequestState::ReservingCache);
+		StatsEnd(Request->GetStatsKey(), EContentRequestState::ReservingCache);
 		Request->Result = EInstallBundleResult::FailedCacheReserve;
 		Request->StepResult = EContentRequestStepResult::Done;
 		return;
@@ -1016,7 +1038,7 @@ void FDefaultInstallBundleManager::TryReserveCache(FContentRequestRef Request)
 
 	if (Request->BundlesToEvictFromSourcesMap.Num() == 0)
 	{
-		StatsEnd(Request->BundleName, EContentRequestState::ReservingCache);
+		StatsEnd(Request->GetStatsKey(), EContentRequestState::ReservingCache);
 		Request->StepResult = EContentRequestStepResult::Done;
 		return;
 	}
@@ -1162,7 +1184,7 @@ void FDefaultInstallBundleManager::CacheEvictionComplete(TSharedRef<IInstallBund
 		FContentRequestRef ContentRequest = StaticCastSharedRef<FContentRequest>(Requestor);
 		if (ContentRequest->bIsCanceled) // If canceled don't keep trying to reserve, just finish so we can release any reserves that succeeded ASAP
 		{
-			StatsEnd(ContentRequest->BundleName, EContentRequestState::ReservingCache);
+			StatsEnd(ContentRequest->GetStatsKey(), EContentRequestState::ReservingCache);
 			ContentRequest->StepResult = EContentRequestStepResult::Done;
 		}
 		else
@@ -1198,7 +1220,7 @@ TArray<TSharedPtr<IInstallBundleSource>> FDefaultInstallBundleManager::GetEnable
 
 void FDefaultInstallBundleManager::UpdateBundleSources(FContentRequestRef Request)
 {
-	StatsBegin(Request->BundleName, EContentRequestState::UpdatingBundleSources);
+	StatsBegin(Request->GetStatsKey(), EContentRequestState::UpdatingBundleSources);
 
 	Request->StepResult = EContentRequestStepResult::Waiting;
 	TArray<TSharedPtr<IInstallBundleSource>> EnabledBundleSources = GetEnabledBundleSourcesForRequest(Request);
@@ -1214,6 +1236,7 @@ void FDefaultInstallBundleManager::UpdateBundleSources(FContentRequestRef Reques
 		Context.PausedCallback.BindRaw(this, &FDefaultInstallBundleManager::UpdateBundleSourcePause, Request);
 		Context.CompleteCallback.BindRaw(this, &FDefaultInstallBundleManager::UpdateBundleSourceComplete, Request);
 		Context.RequestSharedContext = Request->RequestSharedContext;
+		Context.StatsCookie = Request->GetStatsCookie();
 
 		Source->RequestUpdateContent(MoveTemp(Context));
 	}
@@ -1333,8 +1356,16 @@ void FDefaultInstallBundleManager::UpdateBundleSourceComplete(TSharedRef<IInstal
 		return A.Key > B.Key;
 	});
 
-	ensureMsgf(!Request->OnDemandMountArgs.IsEmpty() == BundleInfo.bContainsIoStoreOnDemandTocs,
-		TEXT("OnDemandMountArgs should only be provided by bundle sources that set bContainsIoStoreOnDemandTocs"));
+	if (BundleInfo.bContainsIoStoreOnDemandTocs)
+	{
+		ensureMsgf(!Request->OnDemandMountArgs.IsEmpty(),
+			TEXT("Expected OnDemandMountArgs for bundle %s, check that your bundles sources are configured to match the data being installed. This could also be caused by improper ini settings or CVars."), *Request->BundleName.ToString());
+	}
+	else
+	{
+		ensureMsgf(Request->OnDemandMountArgs.IsEmpty(),
+			TEXT("Unexpected OnDemandMountArgs for bundle %s, check that your bundles sources are configured to match the data being installed. This could also be caused by improper ini settings or CVars."), *Request->BundleName.ToString());
+	}
 
 	// If there are no content paths, its likely this is a chunk that doesn't exist on the current platfrom, so set bContainsChunks true.
 	// This is a corner case but as far as I know there is no other situation that would allow for an empty bundle that was not chunked.
@@ -1362,7 +1393,7 @@ void FDefaultInstallBundleManager::UpdateBundleSourceComplete(TSharedRef<IInstal
 
 	Request->StepResult = EContentRequestStepResult::Done;
 
-	StatsEnd(Request->BundleName, EContentRequestState::UpdatingBundleSources);
+	StatsEnd(Request->GetStatsKey(), EContentRequestState::UpdatingBundleSources);
 
 	PersistentStats->UpdateForBundleSource(InResultInfo, SourceType, Request->BundleName.ToString());
 }
@@ -1555,11 +1586,11 @@ void FDefaultInstallBundleManager::UpdateBundleSourceReleaseComplete(TSharedRef<
 	Request->StepResult = EContentRequestStepResult::Done;
 }
 
-void FDefaultInstallBundleManager::TickAsyncMountTasks()
+void FDefaultInstallBundleManager::TickAsyncIOTasks()
 {
 	CSV_SCOPED_TIMING_STAT(InstallBundleManager, InstallBundleManager_TickAsyncMountTasks);
 
-	InstallBundleUtil::FinishInstallBundleAsyncIOTasks(AsyncMountTasks);
+	InstallBundleUtil::FinishInstallBundleAsyncIOTasks(AsyncIOTasks);
 }
 
 void FDefaultInstallBundleManager::MountPaks(FContentRequestRef Request)
@@ -1611,7 +1642,7 @@ void FDefaultInstallBundleManager::MountPaks(FContentRequestRef Request)
 			Request->OptionalErrorText = MountResult.GetError().GetErrorMessage(); 
 			Request->StepResult = EContentRequestStepResult::Done;
 
-			StatsEnd(Request->BundleName, EContentRequestState::Mounting);
+			StatsEnd(Request->GetStatsKey(), EContentRequestState::Mounting);
 			TRACE_BOOKMARK(TEXT("Finished Mount Bundle %s"), *Request->BundleName.ToString());
 			return;
 		}
@@ -1626,20 +1657,33 @@ void FDefaultInstallBundleManager::MountPaks(FContentRequestRef Request)
 		// Update bundle status
 		SetBundleStatus(BundleInfoLambda, EBundleState::Mounted);
 
-		StatsEnd(Request->BundleName, EContentRequestState::Mounting);
+		StatsEnd(Request->GetStatsKey(), EContentRequestState::Mounting);
 		TRACE_BOOKMARK(TEXT("Finished Mount Bundle %s"), *Request->BundleName.ToString());
 		Request->StepResult = EContentRequestStepResult::Done;
+	};
+
+	auto OnPakMountingFunc = [this, WeakThis = AsWeak(), Request]() mutable
+	{
+		TSharedPtr<IInstallBundleManager> PinnedThis = WeakThis.Pin();
+		if (!PinnedThis)
+		{
+			return;
+		}
+		FBundleInfo& BundleInfoLambda = BundleInfoMap.FindChecked(Request->BundleName);
+		OnPaksMountingInternal(Request, BundleInfoLambda);
 	};
 
 	const bool bIsAsyncMount = EnumHasAnyFlags(Request->Flags, EInstallBundleRequestFlags::AsyncMount);
 	TUniqueFunction<void()> StartMountPaksFunc = 
 		[MountPaksWorkFunc = MoveTemp(MountPaksWorkFunc)
 		, OnPakMountCompleteFunc = MoveTemp(OnPakMountCompleteFunc)
+		, OnPakMountingFunc = MoveTemp(OnPakMountingFunc)
 		, bIsAsyncMount]() mutable
 	{
 		if (!bIsAsyncMount)
 		{
 			TValueOrError<void, UE::UnifiedError::FError> MountResult = MakeValue();
+			OnPakMountingFunc();
 			const bool bMountedPaks = MountPaksWorkFunc(MountResult);
 			OnPakMountCompleteFunc(bMountedPaks, MountResult);
 		}
@@ -1647,9 +1691,11 @@ void FDefaultInstallBundleManager::MountPaks(FContentRequestRef Request)
 		{
 			InstallBundleUtil::StartInstallBundleAsyncIOTask(
 				[MountPaksWorkFunc = MoveTemp(MountPaksWorkFunc)
-				, OnPakMountCompleteFunc = MoveTemp(OnPakMountCompleteFunc)]() mutable
+				, OnPakMountCompleteFunc = MoveTemp(OnPakMountCompleteFunc)
+				, OnPakMountingFunc = MoveTemp(OnPakMountingFunc)]() mutable
 			{
 				TValueOrError<void, UE::UnifiedError::FError> MountResult = MakeValue();
+				OnPakMountingFunc();
 				const bool bMountedPaks = MountPaksWorkFunc(MountResult);
 				ExecuteOnGameThread(UE_SOURCE_LOCATION, 
 					[OnPakMountCompleteFunc = MoveTemp(OnPakMountCompleteFunc)
@@ -1670,7 +1716,7 @@ void FDefaultInstallBundleManager::MountPaks(FContentRequestRef Request)
 	if (Request->OnDemandMountArgs.IsEmpty() || BundleInfo.bMountedOnDemandTocs || !AllowIoStoreOnDemandMount(Request, BundleInfo))
 	{
 		LOG_INSTALL_BUNDLE_MAN_OVERRIDE(Request->LogVerbosityOverride, Display, TEXT("Mounting Paks for Request %s"), *BundleInfo.BundleNameString);
-		StatsBegin(Request->BundleName, EContentRequestState::Mounting);
+		StatsBegin(Request->GetStatsKey(), EContentRequestState::Mounting);
 		StartMountPaksFunc();
 		return;
 	}
@@ -1688,7 +1734,7 @@ void FDefaultInstallBundleManager::MountPaks(FContentRequestRef Request)
 	}
 
 	LOG_INSTALL_BUNDLE_MAN_OVERRIDE(Request->LogVerbosityOverride, Display, TEXT("Mounting OnDemand Tocs for Request %s"), *BundleInfo.BundleNameString);
-	StatsBegin(Request->BundleName, EContentRequestState::Mounting);
+	StatsBegin(Request->GetStatsKey(), EContentRequestState::Mounting);
 
 	struct FOnDemandMountContext
 	{
@@ -1722,7 +1768,7 @@ void FDefaultInstallBundleManager::MountPaks(FContentRequestRef Request)
 						FString ErrorCode = GetIoErrorText(MountResult.Status.GetErrorCode());
 						ErrorCode.ReplaceCharInline(TEXT(' '), TEXT('_'), ESearchCase::CaseSensitive);
 
-						PinnedThis->StatsEnd(Request->BundleName, EContentRequestState::Mounting);
+						PinnedThis->StatsEnd(Request->GetStatsKey(), EContentRequestState::Mounting);
 						TRACE_BOOKMARK(TEXT("Finished Mount Bundle %s"), *Request->BundleName.ToString());
 
 						Request->Result = EInstallBundleResult::InstallError;
@@ -1740,7 +1786,7 @@ void FDefaultInstallBundleManager::MountPaks(FContentRequestRef Request)
 				{
 					LOG_INSTALL_BUNDLE_MAN_OVERRIDE(Request->LogVerbosityOverride, Display, TEXT("Skipping Mounting Paks for Request %s"), *Request->BundleName.ToString());
 
-					PinnedThis->StatsEnd(Request->BundleName, EContentRequestState::Mounting);
+					PinnedThis->StatsEnd(Request->GetStatsKey(), EContentRequestState::Mounting);
 					TRACE_BOOKMARK(TEXT("Finished Mount Bundle %s"), *Request->BundleName.ToString());
 					Request->StepResult = EContentRequestStepResult::Done;
 					return;
@@ -1883,7 +1929,7 @@ void FDefaultInstallBundleManager::WaitForShaderCache(FContentRequestRef Request
 		return;
 	}
 
-	StatsBegin(Request->BundleName, EContentRequestState::WaitingForShaderCache);
+	StatsBegin(Request->GetStatsKey(), EContentRequestState::WaitingForShaderCache);
 	PersistentTimingStatsBegin(Request, InstallBundleUtil::PersistentStats::ETimingStatNames::PSOTime_Real);
 
 	int32 NumPrecompilesRemaining = FShaderPipelineCache::NumPrecompilesRemaining();
@@ -1905,7 +1951,7 @@ void FDefaultInstallBundleManager::WaitForShaderCache(FContentRequestRef Request
 
 		SetMustWaitForPSOCache(BundleInfo, 0); // Make sure we pass 0 to flag that there are no more shaders to wait on
 
-		StatsEnd(Request->BundleName, EContentRequestState::WaitingForShaderCache);
+		StatsEnd(Request->GetStatsKey(), EContentRequestState::WaitingForShaderCache);
 		PersistentTimingStatsEnd(Request, InstallBundleUtil::PersistentStats::ETimingStatNames::PSOTime_Real);
 		Request->StepResult = EContentRequestStepResult::Done;
 	}
@@ -1913,7 +1959,7 @@ void FDefaultInstallBundleManager::WaitForShaderCache(FContentRequestRef Request
 
 void FDefaultInstallBundleManager::FinishRequest(FContentRequestRef Request)
 {
-	StatsBegin(Request->BundleName, EContentRequestState::Finishing);
+	StatsBegin(Request->GetStatsKey(), EContentRequestState::Finishing);
 
 	if (Request->Result == EInstallBundleResult::OK || Request->Result == EInstallBundleResult::UserCancelledError)
 	{
@@ -1956,7 +2002,7 @@ void FDefaultInstallBundleManager::FinishRequest(FContentRequestRef Request)
 		InstallBundleCompleteDelegate.Broadcast(MoveTemp(ResultInfo));
 	}
 
-	StatsEnd(Request->BundleName, EContentRequestState::Finishing);
+	StatsEnd(Request->GetStatsKey(), EContentRequestState::Finishing);
 	PersistentTimingStatsEnd(Request, InstallBundleUtil::PersistentStats::ETimingStatNames::TotalTime_Real);
 	StopBundlePersistentStatTracking(Request);
 
@@ -2085,7 +2131,7 @@ void FDefaultInstallBundleManager::TickContentRequests()
 		{
 			if (Request->iPrereq == INDEX_NONE)
 			{
-				StatsBegin(Request->BundleName);
+				StatsBegin(Request->GetStatsKey());
 				LOG_INSTALL_BUNDLE_MAN_OVERRIDE(Request->LogVerbosityOverride, Display, TEXT("Starting Request %s"), *Request->BundleName.ToString());
 			}
 
@@ -2132,8 +2178,18 @@ void FDefaultInstallBundleManager::TickContentRequests()
 			break;
 
 		AddRequestToInitialBatch(Request);
-
-		if (Request->bShouldSendAnalytics)
+		
+		// If the source supports BundleRequestStartedDelegate (most likely BPS), will skip analytics here, will do it during delegate callback
+		bool bSupportsBundleRequestStartedDelegate = false;
+		TArray<TSharedPtr<IInstallBundleSource>> EnabledBundleSources = GetEnabledBundleSourcesForRequest(Request);
+		for (const TSharedPtr<IInstallBundleSource>& Source : EnabledBundleSources)
+		{
+			if (Source->SupportsBundleRequestEventDelegates())
+			{
+				bSupportsBundleRequestStartedDelegate = true;
+			}
+		}
+		if (!bSupportsBundleRequestStartedDelegate)
 		{
 			InstallBundleManagerAnalytics::FireEvent_BundleRequestStarted(AnalyticsProvider.Get(), Request->BundleName.ToString());
 		}
@@ -2235,22 +2291,39 @@ void FDefaultInstallBundleManager::TickContentRequests()
 				FinishRequest(Request);
 				break;
 			case EContentRequestState::CleaningUp:
-				StatsEnd(Request->BundleName);
-				LogStats(Request->BundleName, Request->LogVerbosityOverride);
+				StatsEnd(Request->GetStatsKey());
+				LogStats(Request->GetStatsKey(), Request->LogVerbosityOverride);
 
 				CacheHintRequested(Request, false);
 
 				if (Request->bShouldSendAnalytics || Request->Result != EInstallBundleResult::OK)
 				{
-					InstallBundleManagerAnalytics::FireEvent_BundleRequestComplete(AnalyticsProvider.Get(),
-						Request->BundleName.ToString(),
-						Request->bContentWasInstalled,
-						LexToString(Request->Result),
-						StatsMap->GetMap().FindChecked(Request->BundleName));
+					// check if source delegate has provided data from BPS, if so send a combined event
+					auto Data = BundleRequestCompleteInfoMap.Find(Request->BundleName);
+					if (Data)
+					{
+						InstallBundleManagerAnalytics::FireEvent_BundleRequestCompleteDetailed(AnalyticsProvider.Get(),
+							Request->BundleName.ToString(),
+							Request->bContentWasInstalled,
+							LexToString(Request->Result),
+							StatsMap->FindStatsChecked(Request->GetStatsKey()),
+							*Data,
+							ChunkDownloadInfoMap.Find(Request->BundleName));
+						BundleRequestCompleteInfoMap.Remove(Request->BundleName);
+						ChunkDownloadInfoMap.Remove(Request->BundleName);
+					}
+					else
+					{
+						InstallBundleManagerAnalytics::FireEvent_BundleRequestComplete(AnalyticsProvider.Get(),
+							Request->BundleName.ToString(),
+							Request->bContentWasInstalled,
+							LexToString(Request->Result),
+							StatsMap->FindStatsChecked(Request->GetStatsKey()));
+					}
 				}
 
 				LOG_INSTALL_BUNDLE_MAN_OVERRIDE(Request->LogVerbosityOverride, Display, TEXT("Removing Request %s"), *Request->BundleName.ToString());
-				StatsMap->StatsReset(Request->BundleName);
+				StatsMap->StatsReset(Request->GetStatsKey());
 				ContentRequests[EContentRequestBatch::Install].RemoveAtSwap(i); //Invalidates Request
 				bRequestComplete = true;
 				break;
@@ -2523,6 +2596,28 @@ void FDefaultInstallBundleManager::TickPruneBundleInfo()
 	}
 }
 
+bool FDefaultInstallBundleManager::TickReporting(float dt)
+{
+	// If it it hasn't changed, don't do anything
+	if (bPersistentStateDirty)
+	{
+		bPersistentStateDirty = false;
+
+		// Update the cache now (so it's saved to disk), and broadcast to listeners
+		PersistentStateCache.SetReport(PersistentState);
+		ReportingDelegate.Broadcast(PersistentState);
+		//FPlatformMisc::LowLevelOutputDebugStringf(TEXT("InstallBundleManager: %s"), *PersistentState.GetLongProgressString());
+
+		// If at any point the "total amount of bytes to download" exceeds 1k, we say we've updated content.
+		// Some platforms do a miniature 30-ish byte update after they've been patched from the outside (e.g. EGL), we don't want to count those as "has updated anything".
+		if (!bHasEverUpdatedContent && PersistentState.TotalDownloadSize() > 1024)
+		{
+			bHasEverUpdatedContent = true;
+		}
+	}
+	return true;
+}
+
 void FDefaultInstallBundleManager::IterateContentRequests(TFunctionRef<bool(const FContentRequestRef& QueuedRequest)> OnFound)
 {
 	bool bContinue = true;
@@ -2785,7 +2880,7 @@ void FDefaultInstallBundleManager::TickWaitForShaderCache()
 			if (Request->bIsCanceled)
 			{
 				LOG_INSTALL_BUNDLE_MAN_OVERRIDE(Request->LogVerbosityOverride, Display, TEXT("Canceled Waiting for PSO cache for %s"), *BundleInfo.BundleNameString);
-				StatsEnd(Request->BundleName, EContentRequestState::WaitingForShaderCache);
+				StatsEnd(Request->GetStatsKey(), EContentRequestState::WaitingForShaderCache);
 				PersistentTimingStatsEnd(Request, InstallBundleUtil::PersistentStats::ETimingStatNames::PSOTime_Real);
 				Request->StepResult = EContentRequestStepResult::Done;
 			}
@@ -2802,7 +2897,7 @@ void FDefaultInstallBundleManager::TickWaitForShaderCache()
 
 				SetMustWaitForPSOCache(BundleInfo, 0); // Make sure we pass 0 to flag that there are no more shaders to wait on
 
-				StatsEnd(Request->BundleName, EContentRequestState::WaitingForShaderCache);
+				StatsEnd(Request->GetStatsKey(), EContentRequestState::WaitingForShaderCache);
 				PersistentTimingStatsEnd(Request, InstallBundleUtil::PersistentStats::ETimingStatNames::PSOTime_Real);
 				Request->StepResult = EContentRequestStepResult::Done;
 			}
@@ -3336,7 +3431,15 @@ TValueOrError<FInstallBundleRequestInfo, EInstallBundleResult> FDefaultInstallBu
 		return MakeError(EInstallBundleResult::InitializationPending);
 	}
 
-	TSet<FName> BundlesToLoad = GatherBundlesForRequest(InBundleNames, RetInfo.InfoFlags);
+	TSet<FName> BundlesToLoad;
+	if (EnumHasAnyFlags(Flags, EInstallBundleRequestFlags::ExplicitUpdateList))
+	{
+		BundlesToLoad.Append(InBundleNames);
+	}
+	else
+	{
+		BundlesToLoad = GatherBundlesForRequest(InBundleNames, RetInfo.InfoFlags);
+	}
 	for (const FName& BundleName : BundlesToLoad)
 	{
 		const FBundleInfo* BundleInfo = BundleInfoMap.Find(BundleName);
@@ -3477,12 +3580,6 @@ TValueOrError<FInstallBundleRequestInfo, EInstallBundleResult> FDefaultInstallBu
 				RequestSharedContext = MakeShared<InstallBundleUtil::FContentRequestSharedContext>();
 			}
 			NewRequest->RequestSharedContext = RequestSharedContext;
-
-			const EBundleState BundleState = GetBundleStatus(*BundleInfo);
-			if (BundleState == EBundleState::NeedsUpdate || BundleState == EBundleState::NotInstalled)
-			{
-				bHasEverUpdatedContent = true;
-			}
 		}
 
 		RetInfo.InfoFlags |= EInstallBundleRequestInfoFlags::EnqueuedBundles;
@@ -4549,6 +4646,83 @@ EInstallBundleManagerInitResult FDefaultInstallBundleManager::Init_TryCreateBund
 			{
 				check(SourceType == Source->GetSourceType());
 				Source->SetErrorSimulationCommands(FCommandLine::Get());
+				if (Source->SupportsReportingDelegate())
+				{
+					Source->SetReportingDelegate(FInstallBundleReportingDelegate::CreateLambda([this, WeakSource = Source.ToWeakPtr()](FInstallBundleReport BundleReport)
+						{
+							checkf(IsInGameThread(), TEXT("ReportingDelegate may only be called on game thread"));
+							TSharedPtr<IInstallBundleSource> PinnedSource = WeakSource.Pin();
+							if (PinnedSource.IsValid())
+							{
+								FInstallBundleSourceReport& PersistentSourceReport = PersistentState.FindOrAddBundleSourceReport(PinnedSource->GetSourceType());
+								FInstallBundleReport& PersistentReport = PersistentSourceReport.FindOrAddBundleReport(BundleReport.BundleName);
+
+								const int32 PersistentIndex = PersistentReport.State.IsSet() ? PersistentReport.State->GetIndex() : -1;
+								const int32 NewIndex = BundleReport.State.IsSet() ? BundleReport.State->GetIndex() : -1;
+
+								if (PersistentIndex != NewIndex)
+								{
+									LOG_INSTALL_BUNDLE_MAN(Verbose, TEXT("InstallBundleManager: bundle %s changed type index from %d to %d"), *BundleReport.BundleName.ToString(), PersistentIndex, NewIndex);
+								}
+
+								// We blindly copy what comes in if there is no state set yet in the persistent data
+								if (!PersistentReport.State.IsSet())
+								{
+									PersistentReport = BundleReport;
+									bPersistentStateDirty = true;
+								}
+								// Otherwise, if the persistent state is not set to FStateUpdated, we take whatever came in, but we add the difference
+								// in total to compensate for a source potentially reporting less than what was truly needed
+								else if (!PersistentReport.State->IsType<FInstallBundleReport::FStateUpdated>())
+								{
+									const uint64 TotalPersistent = PersistentReport.TotalDownloadSize();
+									const uint64 TotalNew = BundleReport.TotalDownloadSize();
+									if (ensureMsgf(TotalNew <= TotalPersistent, TEXT("Bundle %s has TotalPersistent=%" UINT64_FMT ", and TotalNew=%" UINT64_FMT ", which is not expected"), *BundleReport.BundleName.ToString(), TotalPersistent, TotalNew))
+									{
+										if (const uint64 Discrepancy = TotalPersistent - TotalNew)
+										{
+											BundleReport.AddDiscrepancy(Discrepancy);
+										}
+									}
+									PersistentReport = BundleReport;
+									bPersistentStateDirty = true;
+								}
+
+							}
+						}));
+				}
+				if (Source->SupportsBundleRequestEventDelegates())
+				{
+					Source->SetBundleRequestStartedDelegate(FInstallBundleRequestStartedDelegate::CreateLambda([this, WeakSource = Source.ToWeakPtr()]
+																											   (const FName& BundleName,
+																												const FString& ManifestName,
+																												const FString& ManifestPath,
+																												const FString& ManifestVersion)
+					{
+						for (EContentRequestBatch b : TEnumRange<EContentRequestBatch>())
+						{
+							for (const FContentRequestRef& Request : ContentRequests[b])
+							{
+								if (Request->bShouldSendAnalytics && Request->BundleName.IsEqual(BundleName))
+								{
+									InstallBundleManagerAnalytics::FireEvent_BundleRequestStartedDetailed(AnalyticsProvider.Get(),
+										Request->BundleName.ToString(),
+										ManifestName,
+										ManifestPath,
+										ManifestVersion);
+									return;
+								}
+							}
+						}
+					}));
+					Source->SetBundleRequestCompletedDelegate(FInstallBundleRequestCompletedDelegate::CreateLambda([this, WeakSource = Source.ToWeakPtr()]
+																												   (const FName& BundleName,
+																													const FBundleRequestCompleteInfo& AnalyticInfo)
+					{
+						// Save for later complete event firing
+						BundleRequestCompleteInfoMap.Emplace(BundleName, AnalyticInfo);
+					}));
+				}
 				BundleSources.Add(SourceType, Source);
 				if (OutNewSources)
 				{
@@ -4582,6 +4756,18 @@ EInstallBundleManagerInitResult FDefaultInstallBundleManager::Init_TryCreateBund
 	}
 
 	return EInstallBundleManagerInitResult::OK;
+}
+
+void FDefaultInstallBundleManager::OnChunkDownloadMetrics(FInstallBundleChunkDownloadInfo ChunkDownloadInfo)
+{
+	if (auto ChunkDownloadInfos = ChunkDownloadInfoMap.Find(ChunkDownloadInfo.BundleName))
+	{
+		ChunkDownloadInfos->Add(ChunkDownloadInfo);
+	}
+	else
+	{
+		ChunkDownloadInfoMap.Add(ChunkDownloadInfo.BundleName, TArray<FInstallBundleChunkDownloadInfo>{ChunkDownloadInfo});
+	}
 }
 
 FInstallBundleSourceType FDefaultInstallBundleManager::FindFallbackSource(FInstallBundleSourceType SourceType)
@@ -4895,6 +5081,17 @@ void FDefaultInstallBundleManager::AsyncInit_InitBundleCaches()
 	InitStepResult = EAsyncInitStepResult::Done;
 }
 
+void FDefaultInstallBundleManager::AsyncInit_InitPersistentReportCache()
+{
+	LOG_INSTALL_BUNDLE_MAN(Display, TEXT("Initializing persistent report cache..."));
+	InitStepResult = EAsyncInitStepResult::Waiting;
+	PersistentStateCache.Load(FInstallManagerBundleReportCacheDoneLoadingDelegate::CreateLambda([this]() {
+		LOG_INSTALL_BUNDLE_MAN(Display, TEXT("Persistent report cache context set to [%s]"), *PersistentState.ContextName.ToString());
+		PersistentState = PersistentStateCache.GetReport();
+		InitStepResult = EAsyncInitStepResult::Done;
+	}));
+}
+
 void FDefaultInstallBundleManager::AsyncInit_QueryBundleInfo()
 {
 	LOG_INSTALL_BUNDLE_MAN(Display, TEXT("Querying bundle sources for bundle info..."));
@@ -5074,36 +5271,9 @@ void FDefaultInstallBundleManager::AsyncInit_SetUpdateBundleInfoCallback()
 
 void FDefaultInstallBundleManager::AsyncInit_CreateAnalyticsSession()
 {
-	LOG_INSTALL_BUNDLE_MAN(Display, TEXT("Setting up analytics"));
-
-	if (AnalyticsProvider)
-	{
-		// Pick the latest content version from all sources
-		FString ContentVersion;
-		int64 MaxVersionCL = -1;
-		for (const TPair<FInstallBundleSourceType, TSharedPtr<IInstallBundleSource>>& Pair : BundleSources)
-		{
-			const TSharedPtr<IInstallBundleSource>& Source = Pair.Value;
-			FString SourceContentVersion = Source->GetContentVersion();
-			int64 SourceContentVersionCL = -1;
-
-			FString CLString;
-			if (SourceContentVersion.Split(TEXT("CL-"), nullptr, &CLString, ESearchCase::CaseSensitive))
-			{
-				CLString.Split(TEXT("-"), &CLString, nullptr, ESearchCase::CaseSensitive);
-				LexTryParseString(SourceContentVersionCL, *CLString);
-			}
-
-			if (MaxVersionCL == -1 || MaxVersionCL < SourceContentVersionCL)
-			{
-				MaxVersionCL = SourceContentVersionCL;
-				ContentVersion = SourceContentVersion;
-			}
-		}
-		ensureAlways(MaxVersionCL != -1);
-
-		AnalyticsProvider->SetSessionID(FString(TEXT("IBMInstallSession-")) + FGuid::NewGuid().ToString() + TEXT("-") + ContentVersion);
-	}
+	// no longer do this. We use a default SessionID GUID now when creating this analytics provider, 
+	// and no longer need to wait until we have bundle sources to set the session id.
+	// We could remove this step, but it would make a more disruptive change.
 	InitStepResult = EAsyncInitStepResult::Done;
 }
 
@@ -5127,35 +5297,89 @@ void FDefaultInstallBundleManager::AsyncInit_FireInitAnlaytic(bool bCanRetry)
 	InitStepResult = EAsyncInitStepResult::Done;
 }
 
-void FDefaultInstallBundleManager::StatsBegin(FName BundleName)
+void FDefaultInstallBundleManager::StatsBegin(const InstallBundleUtil::FContentRequestStatsKey& Key)
 {
-	StatsMap->StatsBegin(BundleName);
+	StatsMap->StatsBegin(Key);
 }
 
-void FDefaultInstallBundleManager::StatsEnd(FName BundleName)
+void FDefaultInstallBundleManager::StatsEnd(const InstallBundleUtil::FContentRequestStatsKey& Key)
 {
-	StatsMap->StatsEnd(BundleName);
+	StatsMap->StatsEnd(Key);
 }
 
-void FDefaultInstallBundleManager::StatsBegin(FName BundleName, EContentRequestState State)
+void FDefaultInstallBundleManager::StatsBegin(const InstallBundleUtil::FContentRequestStatsKey& Key, EContentRequestState State)
 {
-	StatsMap->StatsBegin(BundleName, LexToString(State));
+	StatsMap->StatsBegin(Key, LexToString(State));
 }
 
-void FDefaultInstallBundleManager::StatsEnd(FName BundleName, EContentRequestState State, uint64 DataSize /*= 0*/)
+void FDefaultInstallBundleManager::StatsEnd(const InstallBundleUtil::FContentRequestStatsKey& Key, EContentRequestState State, uint64 DataSize /*= 0*/)
 {
-	StatsMap->StatsEnd(BundleName, LexToString(State), DataSize);
+	StatsMap->StatsEnd(Key, LexToString(State), DataSize);
 }
 
-void FDefaultInstallBundleManager::LogStats(FName BundleName, ELogVerbosity::Type LogVerbosityOverride)
+void FDefaultInstallBundleManager::LogStats(const InstallBundleUtil::FContentRequestStatsKey& Key, ELogVerbosity::Type LogVerbosityOverride)
 {
-	const InstallBundleUtil::FContentRequestStats& RequestStats = StatsMap->GetMap().FindChecked(BundleName);
+	const InstallBundleUtil::FContentRequestStats& RequestStats = StatsMap->FindStatsChecked(Key);
 	check(!RequestStats.bOpen);
 
-	InstallBundleManagerUtil::LogBundleRequestStats(*BundleName.ToString(), RequestStats, LogVerbosityOverride);
+	InstallBundleManagerUtil::LogBundleRequestStats(Key, RequestStats, LogVerbosityOverride);
 }
 
+void FDefaultInstallBundleManager::SetContext(FName NewContextName) {
+	LOG_INSTALL_BUNDLE_MAN(Display, TEXT("Changing context to [%s]"), *NewContextName.ToString());
 
+	// Check prerequisites
+	checkf(InitState == EInstallBundleManagerInitState::Succeeded, TEXT("Init state must be set to Succeeded when setting a new context"));
+	checkf(ContextName == FName() || NewContextName == FName(), TEXT("Cannot have active context when setting a new context"));
+	ContextName = NewContextName;
+
+	// If we have the same context as the last time, check if any of our sources are planning to update to a different version 
+	if (PersistentState.ContextName == ContextName)
+	{
+		bool bFoundTargetVersionMismatch = false;
+		for (const TPair<FInstallBundleSourceType, TSharedPtr<IInstallBundleSource>>& Pair : BundleSources)
+		{
+			if (Pair.Value->SupportsReportingDelegate())
+			{
+				FInstallBundleSourceReport* BundleSourceReport = PersistentState.TryFindBundleSourceReport(Pair.Key);
+				if (!BundleSourceReport || !BundleSourceReport->TargetVersion.IsSet() || BundleSourceReport->TargetVersion.GetValue() != Pair.Value->GetContentVersion())
+				{
+					bFoundTargetVersionMismatch = true;
+					break;
+				}
+			}
+		}
+
+		// The context name is the same as last time, and all bundles still updating to the same version, we can continue
+		// with this persistent state.
+		if (!bFoundTargetVersionMismatch)
+		{
+			LOG_INSTALL_BUNDLE_MAN(Display, TEXT("Keep persistent state for context [%s]"), *ContextName.ToString());
+			return;
+		}
+	}
+
+	// Rebuild the persistent state from scratch
+	LOG_INSTALL_BUNDLE_MAN(Display, TEXT("Resetting persistent state to context [%s]"), *ContextName.ToString());
+	PersistentState = {};
+	PersistentState.ContextName = ContextName;
+	PersistentState.SessionId = FGuid::NewGuid().ToString();
+	for (const TPair<FInstallBundleSourceType, TSharedPtr<IInstallBundleSource>>& Pair : BundleSources)
+	{
+		if (Pair.Value->SupportsReportingDelegate())
+		{
+			PersistentState.FindOrAddBundleSourceReport(Pair.Key).TargetVersion = Pair.Value->GetContentVersion();
+		}
+	}
+
+	// NOTE: we don't call FPersistentStateCache::SetReport, so that we don't store the XML file if the system isn't otherwise used
+}
+
+bool FDefaultInstallBundleManager::CopyReportTo(FInstallManagerBundleReport& Report)
+{
+	Report = PersistentState;
+	return true;
+}
 
 const TCHAR* LexToString(FDefaultInstallBundleManager::EContentRequestBatch Val)
 {
@@ -5180,9 +5404,6 @@ const TCHAR* LexToString(FDefaultInstallBundleManager::EContentReleaseRequestBat
 	return InstallBundleUtil::TLexToString(Val, Strings);
 }
 
-
-
-
 class FDefaultInstallBundleManagerModule : public TInstallBundleManagerModule<FDefaultInstallBundleManager>
 {
 public:
@@ -5193,4 +5414,3 @@ public:
 };
 
 IMPLEMENT_GAME_MODULE(FDefaultInstallBundleManagerModule, DefaultInstallBundleManager)
-

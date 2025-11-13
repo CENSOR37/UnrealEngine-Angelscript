@@ -3,7 +3,9 @@
 #pragma once
 
 #include "Containers/StringView.h"
+#include "Containers/SharedString.h"
 #include "Containers/UnrealString.h"
+#include "Misc/StringBuilder.h"
 
 template <typename CharType> class TStringBuilderBase;
 
@@ -36,6 +38,13 @@ enum class EIoErrorCode
 	NotInstalled,
 	PendingHostGroup,
 	Timeout,
+	DeleteError,
+	OutOfDiskSpace,
+	FileSeekFailed,
+	FileFlushFailed,
+	FileMoveFailed,
+	FileCloseFailed,
+	FileCorrupt,
 	Last
 };
 
@@ -45,7 +54,7 @@ CORE_API const TCHAR* GetIoErrorText(EIoErrorCode ErrorCode);
 ///////////////////////////////////////////////////////////////////////////////
 
 /**
- * I/O status with error code and message.
+ * I/O status with error code, error message and an optional system error code.
  */
 class FIoStatus
 {
@@ -53,10 +62,12 @@ public:
 	CORE_API			FIoStatus();
 	CORE_API			~FIoStatus();
 
-	CORE_API			FIoStatus(EIoErrorCode Code, const FStringView& InErrorMessage);
-	CORE_API			FIoStatus(EIoErrorCode Code);
+	CORE_API			FIoStatus(EIoErrorCode ErrorCode, const FStringView& ErrorMessage);
+	CORE_API			FIoStatus(EIoErrorCode ErrorCode, uint32 SystemErrorCode, const FStringView& ErrorMessage);
+	CORE_API			FIoStatus(EIoErrorCode ErrorCode, uint32 SystemErrorCode);
+	CORE_API			FIoStatus(EIoErrorCode ErrorCode);
 	CORE_API FIoStatus&	operator=(const FIoStatus& Other);
-	CORE_API FIoStatus&	operator=(const EIoErrorCode InErrorCode);
+	CORE_API FIoStatus&	operator=(const EIoErrorCode ErrorCode);
 
 	CORE_API bool		operator==(const FIoStatus& Other) const;
 			 bool		operator!=(const FIoStatus& Other) const { return !operator==(Other); }
@@ -64,43 +75,23 @@ public:
 	inline bool			IsOk() const { return ErrorCode == EIoErrorCode::Ok; }
 	inline bool			IsCompleted() const { return ErrorCode != EIoErrorCode::Unknown; }
 	inline EIoErrorCode	GetErrorCode() const { return ErrorCode; }
+	inline uint32		GetSystemErrorCode() const { return SystemErrorCode; }
+	const TCHAR*		GetErrorMessage() const { return ErrorMessage.IsEmpty() ? nullptr : *ErrorMessage; }
 	CORE_API FString	ToString() const;
+
+	CORE_API friend void SerializeForLog(FCbWriter& Writer, const FIoStatus& Value);
 
 	CORE_API static const FIoStatus Ok;
 	CORE_API static const FIoStatus Unknown;
 	CORE_API static const FIoStatus Invalid;
 
-	static constexpr int32 MaxErrorMessageLength = 128;
-	using FErrorMessage = TCHAR[MaxErrorMessageLength];
-
-	const FErrorMessage& GetErrorMessage() const { return ErrorMessage; }
 private:
-	EIoErrorCode	ErrorCode = EIoErrorCode::Ok;
-	FErrorMessage	ErrorMessage;
+	UE::FSharedString	ErrorMessage;
+	EIoErrorCode		ErrorCode = EIoErrorCode::Ok;
+	uint32				SystemErrorCode = 0;
 
 	friend class FIoStatusBuilder;
 };
-
-///////////////////////////////////////////////////////////////////////////////
-
-/**
- * Helper to make it easier to generate meaningful error messages.
- */
-class FIoStatusBuilder
-{
-	EIoErrorCode		StatusCode;
-	FString				Message;
-public:
-	CORE_API explicit	FIoStatusBuilder(EIoErrorCode StatusCode);
-	CORE_API			FIoStatusBuilder(const FIoStatus& InStatus, FStringView String);
-	CORE_API			~FIoStatusBuilder();
-
-	CORE_API			operator FIoStatus();
-
-	CORE_API FIoStatusBuilder& operator<<(FStringView String);
-};
-
-CORE_API FIoStatusBuilder operator<<(const FIoStatus& Status, FStringView String);
 
 /**
  * Optional I/O result or error status.
@@ -111,7 +102,7 @@ class TIoStatusOr
 	template<typename U> friend class TIoStatusOr;
 
 public:
-	TIoStatusOr() : StatusValue(FIoStatus::Unknown) { }
+	TIoStatusOr() : StatusValue(FIoStatus::Unknown) {}
 	TIoStatusOr(const TIoStatusOr& Other);
 	TIoStatusOr(TIoStatusOr&& Other);
 
@@ -147,6 +138,59 @@ public:
 private:
 	FIoStatus				StatusValue;
 	TTypeCompatibleBytes<T>	Value;
+};
+
+///////////////////////////////////////////////////////////////////////////////
+
+/**
+ * Helper to make it easier to generate meaningful error messages.
+ */
+class FIoStatusBuilder
+{
+protected:
+	EIoErrorCode		StatusCode;
+	uint32				SystemErrorCode;
+	TStringBuilder<256> Message;
+public:
+	CORE_API explicit	FIoStatusBuilder(EIoErrorCode StatusCode);
+	CORE_API explicit	FIoStatusBuilder(EIoErrorCode StatusCode, uint32 SystemErrorCode);
+
+	CORE_API			FIoStatusBuilder(const TCHAR* NamespaceStr, EIoErrorCode StatusCode, 
+							const uint_least32_t Line = __builtin_LINE(),
+							const uint_least32_t Column = __builtin_COLUMN());
+
+	CORE_API			~FIoStatusBuilder();
+
+	CORE_API			operator FIoStatus();
+
+	template<typename T>
+	operator TIoStatusOr<T>()
+	{
+		return FIoStatus(StatusCode, SystemErrorCode, Message);
+	}
+
+	CORE_API FIoStatusBuilder& operator<<(FStringView String);
+};
+
+/**
+ * Creates an FIoStatusBuilder that generates unique messages by prepending a namespace and source location.
+ * Yes, this is in fact a builder builder - deal with it!
+ */
+class FNamespacedIoStatusBuilderBuilder
+{
+private:
+	const TCHAR* NamespaceStr = nullptr;
+public:
+	FNamespacedIoStatusBuilderBuilder(const TCHAR* InNamespaceStr) : NamespaceStr(InNamespaceStr)
+	{
+	}
+
+	FIoStatusBuilder operator()(EIoErrorCode StatusCode, 
+		const uint_least32_t Line = __builtin_LINE(),
+		const uint_least32_t Column = __builtin_COLUMN()) const
+	{
+		return FIoStatusBuilder(NamespaceStr, StatusCode, Line, Column);
+	}
 };
 
 CORE_API void StatusOrCrash(const FIoStatus& Status);

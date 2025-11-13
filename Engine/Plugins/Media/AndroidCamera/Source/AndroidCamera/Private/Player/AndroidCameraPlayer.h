@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include <pthread.h>
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
 #include "Misc/Guid.h"
@@ -30,6 +31,7 @@ class FAndroidCameraPlayer
 	, protected IMediaControls
 	, protected IMediaTracks
 	, protected IMediaView
+	, public TSharedFromThis<FAndroidCameraPlayer>
 {
 public:
 	
@@ -127,7 +129,7 @@ private:
 private:
 
 	/** Current player state. */
-	EMediaState CurrentState;
+	TAtomic<EMediaState> CurrentState;
 
 	/** The current time of the playback. */
 	FTimespan CurrentTime;
@@ -173,4 +175,21 @@ private:
 
 	/** Whether or not the current open request should send events on completion. */
 	bool bOpenWithoutEvents;
+
+	/** Identify the game is in background */
+	bool IsInBackground;
+
+private:
+	/** The struct to pass a shared pointer of this object to DeferredSetRateThread */
+	struct SetRateThreadArg
+	{
+		TSharedPtr<FAndroidCameraPlayer> ThisPtr;
+	};
+
+	/** The thread of delaying the SetRate until the camera is prepared */
+	pthread_t DeferredSetRateThread;
+	TAtomic<bool> IsSetRateThreadRunning;
+	
+	/** The flag for exiting the SetRate thread */
+	TAtomic<bool> StopSetRateThread;
 };

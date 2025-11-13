@@ -25,7 +25,7 @@ public:
 
 	typedef  TFunction<void(const TCHAR*, ELogVerbosity::Type)> TReportFunction;
 
-	UE_API FControlRigOverrideValueErrorPipe( ELogVerbosity::Type InMaxVerbosity = ELogVerbosity::Warning, TReportFunction InReportFunction = nullptr )
+	FControlRigOverrideValueErrorPipe( ELogVerbosity::Type InMaxVerbosity = ELogVerbosity::Warning, TReportFunction InReportFunction = nullptr )
 		: FOutputDevice()
 		, NumErrors(0)
 		, MaxVerbosity(InMaxVerbosity)
@@ -33,7 +33,7 @@ public:
 	{
 	}
 
-	UE_API virtual void Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity, const class FName& Category) override
+	virtual void Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity, const class FName& Category) override
 	{
 		if(Verbosity <= MaxVerbosity)
 		{
@@ -45,8 +45,8 @@ public:
 		}
 	}
 
-	UE_API ELogVerbosity::Type GetMaxVerbosity() const { return MaxVerbosity; }
-	UE_API int32 GetNumErrors() const { return NumErrors; }
+	ELogVerbosity::Type GetMaxVerbosity() const { return MaxVerbosity; }
+	int32 GetNumErrors() const { return NumErrors; }
 
 private:
 	int32 NumErrors;
@@ -194,15 +194,21 @@ public:
 
 	UE_API friend uint32 GetTypeHash(const FControlRigOverrideValue& InOverride);
 
+	void AddStructReferencedObjects(FReferenceCollector& Collector) const;
+
 private:
 
 	UE_API bool SetPropertiesFromPath(const FString& InPath, const UStruct* InOwnerStruct);
 	UE_API void* AllocateDataIfRequired();
 	UE_API void FreeDataIfRequired();
-	UE_API void* AllocateDataIfRequired(TArray<uint8, TAlignedHeapAllocator<16>>& InOutDataArray) const;
-	UE_API void FreeDataIfRequired(TArray<uint8, TAlignedHeapAllocator<16>>& InOutDataArray) const;
+	UE_API void* AllocateDataIfRequired(TArray<uint8, TAlignedHeapAllocator<16>>& InOutDataArray, uint32& InOutPropertyHash) const;
+	UE_API void FreeDataIfRequired(TArray<uint8, TAlignedHeapAllocator<16>>& InOutDataArray, uint32& InOutPropertyHash) const;
 	UE_API void CopyValue(void* InDestPtr, const void* InSourcePtr) const;
 	UE_API void UpdateHash();
+	UE_API bool IsDataValid() const;
+	UE_API bool IsDataValid(const TArray<uint8, TAlignedHeapAllocator<16>>& InDataArray, const uint32& InOutPropertyHash) const;
+	UE_API uint32 GetPropertyHash() const;
+	UE_API static uint32 GetPropertyHash(const FProperty* InProperty);
 
 	template<typename T>
 	bool InitFromLegacyString(const FString& InLegacyString, const T& InDefault)
@@ -232,6 +238,7 @@ private:
 
 	TArray<FPropertyInfo> Properties;
 	TArray<uint8, TAlignedHeapAllocator<16>> DataArray;
+	uint32 DataPropertyHash;
 	
 	friend class UModularRigController;
 };
@@ -361,12 +368,11 @@ private:
 	UE_API void RebuildLookup();
 	UE_API void InvalidateCache() const;
 	
-	FORCEINLINE uint32 GetLookupHash(const FString& InPath, const FName& InSubjectKey) const
+	inline uint32 GetLookupHash(const FString& InPath, const FName& InSubjectKey) const
 	{
 		const uint32 PathHash = CityHash32(
-				(const char*)InPath.GetCharArray().GetData(),
-				InPath.GetCharArray().GetTypeSize() *
-				InPath.GetCharArray().Num());
+			(const char*)InPath.GetCharArray().GetData(),
+			sizeof(InPath[0]) * InPath.GetCharArray().Num());
 		return HashCombineFast(GetTypeHash(InSubjectKey), PathHash);
 	}
 

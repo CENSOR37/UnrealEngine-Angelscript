@@ -94,7 +94,7 @@ FSlateEditableTextLayout::FSlateEditableTextLayout(ISlateEditableTextWidget& InO
 
 	SearchCase = ESearchCase::IgnoreCase;
 
-	GraphemeBreakIterator = FBreakIterator::CreateCharacterBoundaryIterator();
+	GraphemeBreakIterator = GSlateUseSharedBreakIterator ? FBreakIterator::GetCharacterBoundaryIterator() : FBreakIterator::CreateCharacterBoundaryIterator();
 
 	BoundText = InInitialText;
 
@@ -882,6 +882,7 @@ bool FSlateEditableTextLayout::HandleFocusReceived(const FFocusEvent& InFocusEve
 	// Force update of last cursor interaction time to ensure the caret blinks at the correct frequency regardless of how focus is set.
 	CursorInfo.UpdateLastCursorInteractionTime();
 
+	OwnerWidget->OnBeginTextEdit(BoundText.Get(FText::GetEmpty()));
 	return true;
 }
 
@@ -1099,7 +1100,7 @@ FReply FSlateEditableTextLayout::HandleKeyDown(const FKeyEvent& InKeyEvent)
 	else if (Key == EKeys::Enter && !OwnerWidget->IsTextReadOnly())
 	{
 		FScopedEditableTextTransaction TextTransaction(*this);
-		HandleCarriageReturn(InKeyEvent.IsRepeat());
+		HandleCarriageReturn(InKeyEvent.IsRepeat(), InKeyEvent.GetUserIndex());
 		Reply = FReply::Handled();
 	}
 	else if (Key == EKeys::Tab && OwnerWidget->CanTypeCharacter(TEXT('\t')))
@@ -1225,6 +1226,13 @@ FReply FSlateEditableTextLayout::HandleKeyDown(const FKeyEvent& InKeyEvent)
 	else if (!InKeyEvent.IsAltDown() && !InKeyEvent.IsControlDown() && InKeyEvent.GetKey() != EKeys::Tab && InKeyEvent.GetCharacter() != 0)
 	{
 		// Shift and a character was pressed or a single character was pressed.  We will type something in an upcoming OnKeyChar event.  
+		// Absorb this event so it is not bubbled and handled by other widgets that could have something bound to the key press.
+		Reply = FReply::Handled();
+	}
+
+	else if (InKeyEvent.IsRightAltDown() && InKeyEvent.GetCharacter() != 0)
+	{
+		// Alt Gr button and a single character was pressed. We will type something in an upcoming OnKeyChar event.  
 		// Absorb this event so it is not bubbled and handled by other widgets that could have something bound to the key press.
 		Reply = FReply::Handled();
 	}
@@ -1630,7 +1638,7 @@ bool FSlateEditableTextLayout::HandleTypeChar(const TCHAR InChar)
 	return false;
 }
 
-bool FSlateEditableTextLayout::HandleCarriageReturn(bool isRepeat)
+bool FSlateEditableTextLayout::HandleCarriageReturn(bool isRepeat, int32 UserIndex)
 {
 	if (OwnerWidget->IsTextReadOnly())
 	{
@@ -1672,7 +1680,11 @@ bool FSlateEditableTextLayout::HandleCarriageReturn(bool isRepeat)
 		// Release input focus?
 		if (OwnerWidget->ShouldClearKeyboardFocusOnCommit())
 		{
-			FSlateApplication::Get().ClearKeyboardFocus(EFocusCause::Cleared);
+			TSharedPtr<SWidget> OwnerSlateWidget = OwnerWidget->GetSlateWidgetPtr();
+			if (OwnerSlateWidget && OwnerSlateWidget->HasUserFocus(UserIndex))
+			{
+				FSlateApplication::Get().ClearKeyboardFocus(EFocusCause::Cleared);
+			}
 		}
 	}
 
@@ -4176,5 +4188,13 @@ void FSlateEditableTextLayout::FTextInputMethodContext::EndComposition()
 		OwnerLayout->UpdateCursorHighlight();
 
 		bIsComposing = false;
+	}
+}
+
+void FSlateEditableTextLayout::ToggleVirtualKeyboard(bool bShow, const int32 UserIndex)
+{
+	if (FSlateApplication::IsInitialized() && FPlatformApplicationMisc::RequiresVirtualKeyboard())
+	{
+		FSlateApplication::Get().ShowVirtualKeyboard(bShow, UserIndex, VirtualKeyboardEntry);
 	}
 }

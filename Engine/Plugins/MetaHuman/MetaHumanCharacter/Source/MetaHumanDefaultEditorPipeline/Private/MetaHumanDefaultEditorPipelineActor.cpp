@@ -2,6 +2,7 @@
 
 #include "MetaHumanDefaultEditorPipelineActor.h"
 
+#include "MetaHumanCharacter.h"
 #include "MetaHumanCharacterInstance.h"
 #include "MetaHumanDefaultPipeline.h"
 #include "MetaHumanDefaultEditorPipelineLog.h"
@@ -10,8 +11,10 @@
 
 #include "Algo/Find.h"
 #include "ChaosClothAsset/ClothComponent.h"
-#include "GroomComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Animation/DebugSkelMeshComponent.h"
+#include "GroomComponent.h"
+#include "Logging/StructuredLog.h"
 
 namespace UE::MetaHuman::Private
 {
@@ -247,7 +250,6 @@ void AMetaHumanDefaultEditorPipelineActor::OnInstanceUpdated()
 
 	const FMetaHumanDefaultAssemblyOutput& AssemblyOutput = CharacterInstance->GetAssemblyOutput().Get<FMetaHumanDefaultAssemblyOutput>();
 
-	// If cards are forced, temporary disable cards to load strands data when adding groom asset.
 	UMetaHumanGroomPipeline::ApplyGroomAssemblyOutputToGroomComponent(AssemblyOutput.Hair, HairComponent);
 	UMetaHumanGroomPipeline::ApplyGroomAssemblyOutputToGroomComponent(AssemblyOutput.Eyebrows, EyebrowsComponent);
 	UMetaHumanGroomPipeline::ApplyGroomAssemblyOutputToGroomComponent(AssemblyOutput.Beard, BeardComponent);

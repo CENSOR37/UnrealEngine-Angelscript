@@ -10,6 +10,7 @@
 #include "Containers/RingBuffer.h"
 #include "Containers/StringConv.h"
 #include "Containers/Ticker.h"
+#include "DebugCommands.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/LowLevelMemTracker.h"
@@ -17,12 +18,14 @@
 #include "HAL/PlatformFileManager.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
+#include "IndexedCacheStorageManager.h"
 #include "IO/IoChunkEncoding.h"
 #include "IO/IoContainerHeader.h"
 #include "IO/IoStatus.h"
 #include "IO/IoStoreOnDemand.h"
-#include "IO/PackageStore.h"
+#include "Serialization/PackageStore.h"
 #include "IasCache.h"
+#include "Logging/StructuredLog.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/CoreDelegates.h"
@@ -31,8 +34,11 @@
 #include "Misc/Guid.h"
 #include "Misc/PathViews.h"
 #include "Misc/Paths.h"
+#include "Modules/ModuleManager.h"
 #include "OnDemandConfig.h"
 #include "OnDemandHttpClient.h"
+#include "OnDemandHttpIoDispatcher.h"
+#include "OnDemandHttpIoDispatcherBackend.h"
 #include "OnDemandHttpThread.h"
 #include "OnDemandInstallCache.h"
 #include "OnDemandContentInstaller.h"
@@ -40,42 +46,20 @@
 #include "OnDemandPackageStoreBackend.h"
 #include "ProfilingDebugging/AssetMetadataTrace.h"
 #include "Serialization/MemoryReader.h"
+#include "Statistics.h"
 
 #if !(UE_BUILD_SHIPPING|UE_BUILD_TEST)
 #include "String/LexFromString.h"
 #endif
 
 ///////////////////////////////////////////////////////////////////////////////
-bool GIoStoreOnDemandTreatMissingChunksAsError = true;
-static FAutoConsoleVariableRef CVar_IoStoreOnDemandTreatMissingChunksAsError(
-	TEXT("iostore.TreatMissingOnDemandChunksAsError"),
-	GIoStoreOnDemandTreatMissingChunksAsError,
-	TEXT("Whether to treat missing chunks as error when installing on-demand content."),
-	ECVF_ReadOnly
+bool GHttpIoDispatcherEnabled = false;
+static FAutoConsoleVariableRef CVar_HttpIoDispatcherEnabled(
+	TEXT("iax.HttpIoDispatcherEnabled"),
+	GHttpIoDispatcherEnabled,
+	TEXT("Whether the HTTP I/O dispatcher should be enabled."),
+	ECVF_SaveForNextBoot
 );
-
-#if !UE_BUILD_SHIPPING
-float GIoStoreOnDemandMinInstallDurationSeconds = 0.0f;
-static FAutoConsoleVariableRef CVar_IoStoreOnDemandMinInstallDurationSeconds(
-	TEXT("iostore.MinInstallDurationSeconds"),
-	GIoStoreOnDemandMinInstallDurationSeconds,
-	TEXT("Sets the minimum install duration in seconds.")
-);
-
-float GIoStoreOnDemandRestrictKibsPerSecond = 0.0f;
-static FAutoConsoleVariableRef CVar_IoStoreOnDemandRestrictKibsPerSecond(
-	TEXT("iostore.InstallRestrictedToKibs"),
-	GIoStoreOnDemandRestrictKibsPerSecond,
-	TEXT("After install delay to simulate a restricted throughput rate.")
-);
-
-
-FString GIoStoreBreakOnRequest = "";
-static FAutoConsoleVariableRef CVar_IoStoreDebugBreakOnRequest(
-		TEXT("iostore.DebugBreakOnRequest"),
-		GIoStoreBreakOnRequest,
-		TEXT("Debug break when we detect this package name."));
-#endif
 
 ///////////////////////////////////////////////////////////////////////////////
 namespace UE::IoStore
@@ -212,8 +196,10 @@ FString FOnDemandContainer::UniqueName() const
 ///////////////////////////////////////////////////////////////////////////////
 FOnDemandIoStore::FOnDemandIoStore()
 {
-	HttpClient = MakeUnique<FOnDemandHttpThread>();
-	Installer = MakeUnique<FOnDemandContentInstaller>(*this, *HttpClient);
+#if !UE_BUILD_SHIPPING
+	DebugCommands = MakeUnique<FOnDemandDebugCommands>(this);
+#endif // !UE_BUILD_SHIPPING
+
 	FEncryptionKeyManager::Get().OnKeyAdded().AddRaw(this, &FOnDemandIoStore::OnEncryptionKeyAdded);
 }
 
@@ -238,6 +224,12 @@ FOnDemandIoStore::~FOnDemandIoStore()
 
 	Installer.Reset();
 	HttpClient.Reset();
+
+	if (FHttpIoDispatcher::IsInitialized())
+	{
+		FHttpIoDispatcher::OnHostGroupRegistered().RemoveAll(this);
+		FHttpIoDispatcher::Shutdown();
+	}
 }
 
 FIoStatus FOnDemandIoStore::Initialize()
@@ -351,6 +343,59 @@ FIoStatus FOnDemandIoStore::Initialize()
 		UE_LOG(LogIoStoreOnDemand, Log, TEXT("Install cache disabled"));
 	}
 
+	const bool bHttpIoDispatcherEnabled = (GHttpIoDispatcherEnabled || FParse::Param(FCommandLine::Get(), TEXT("HttpIoDispatcher")))
+		&& !FParse::Param(FCommandLine::Get(), TEXT("NoHttpIoDispatcher"));
+	FOnDemandIoBackendStats::Get()->SetHttpIoDispatcherEnabled(bHttpIoDispatcherEnabled);
+
+	if (bHttpIoDispatcherEnabled)
+	{
+		TUniquePtr<IIasCache> HttpCache;
+		FIasCacheConfig CacheConfig = Config::GetStreamingCacheConfig(FCommandLine::Get());
+
+		if (CacheConfig.DiskQuota > 0)
+		{
+			if (FPaths::HasProjectPersistentDownloadDir())
+			{
+				FString CacheDir = FPaths::ProjectPersistentDownloadDir();
+				HttpCache = MakeIasCache(*CacheDir, CacheConfig, DiskCacheGovernor);
+
+				UE_CLOG(!HttpCache.IsValid(), LogIoStoreOnDemand, Warning, TEXT("HTTP cache disabled"));
+			}
+			else
+			{
+				UE_LOG(LogIoStoreOnDemand, Warning, TEXT("HTTP cache disabled - streaming only (project has no persistent download dir enabled for this platform)"));
+			}
+		}
+		else
+		{
+			UE_LOG(LogIoStoreOnDemand, Log, TEXT("HTTP cache disabled - streaming only (zero-quota)"));
+		}
+
+		TSharedPtr<IOnDemandHttpIoDispatcher> HttpDispatcher = MakeOnDemanHttpIoDispatcher(MoveTemp(HttpCache));
+		if (FIoStatus Status = FHttpIoDispatcher::Initialize(HttpDispatcher); !Status.IsOk())
+		{
+			UE_LOG(LogIoStoreOnDemand, Error, TEXT("Failed to initialize HTTP I/O dispatcher"));
+		}
+		
+		int32 HttpBackendPriority = -10;
+#if !UE_BUILD_SHIPPING
+		if (FParse::Param(FCommandLine::Get(), TEXT("Ias")))
+		{
+			UE_LOG(LogIoStoreOnDemand, Log, TEXT("Setting HTTP backend priority higher than file system backend"));
+			HttpBackendPriority = 10;
+		}
+#endif
+		HttpIoBackend = MakeOnDemandHttpIoDispatcherBackend(*this);
+		FIoDispatcher::Get().Mount(HttpIoBackend.ToSharedRef(), HttpBackendPriority);
+		FHttpIoDispatcher::OnHostGroupRegistered().AddRaw(this, &FOnDemandIoStore::OnHostGroupRegistered);
+	}
+	else
+	{
+		HttpClient = MakeUnique<FOnDemandHttpThread>();
+	}
+
+	Installer = MakeUnique<FOnDemandContentInstaller>(*this, HttpClient.Get());
+
 	return InstallCacheStatus;
 }
 
@@ -395,9 +440,12 @@ FIoStatus FOnDemandIoStore::InitializePostHotfix()
 		}
 	}
 
-	if (FIoStatus Status = InitializeStreamingBackend(EndpointConfig); Status.IsOk() == false)
+	if (FHttpIoDispatcher::IsInitialized() == false)
 	{
-		return Status;
+		if (FIoStatus Status = InitializeStreamingBackend(EndpointConfig); Status.IsOk() == false)
+		{
+			return Status;
+		}
 	}
 
 	bool bUsePerContainerTocsConfigValue = false;
@@ -418,12 +466,23 @@ FIoStatus FOnDemandIoStore::InitializePostHotfix()
 	TOptional<FOnDemandMountArgs> MountArgs;
 	if (EndpointConfig.TocFilePath.IsEmpty() == false)
 	{
+		FOnDemandHostGroup HostGroup;
+		if (EndpointConfig.ServiceUrls.IsEmpty() == false)
+		{
+			TIoStatusOr<FOnDemandHostGroup> HostGroupStatus = FOnDemandHostGroup::Create(EndpointConfig.ServiceUrls);
+			if (HostGroupStatus.IsOk())
+			{
+				HostGroup = HostGroupStatus.ConsumeValueOrDie();
+			}
+		}
+		
 		if (bUsePerContainerTocs == false)
 		{
 			MountArgs.Emplace(FOnDemandMountArgs
 			{
 				.MountId = EndpointConfig.TocFilePath,
 				.FilePath = EndpointConfig.TocFilePath,
+				.HostGroup = HostGroup,
 				.Options = EOnDemandMountOptions::StreamOnDemand
 			});
 		}
@@ -469,8 +528,7 @@ FIoStatus FOnDemandIoStore::InitializePostHotfix()
 	{
 		Mount(MoveTemp(MountArgs.GetValue()), [](FOnDemandMountResult MountResult)
 		{
-			UE_CLOG(!MountResult.Status.IsOk(), LogIas, Error,
-				TEXT("Failed to mount TOC for '%s', reason '%s'"), *MountResult.MountId, *MountResult.Status.ToString());
+			MountResult.LogResult();
 		});
 #if !UE_BUILD_SHIPPING
 		if (InstallArgs)
@@ -478,8 +536,8 @@ FIoStatus FOnDemandIoStore::InitializePostHotfix()
 			FEventRef InstallDone;
 			Install(MoveTemp(InstallArgs.GetValue()), [&InstallDone](FOnDemandInstallResult InstallResult)
 			{
-				UE_CLOG(!InstallResult.Status.IsOk(), LogIoStoreOnDemand, Error,
-					TEXT("Failed to install content, reason '%s'"), *InstallResult.Status.ToString());
+				UE_CLOG(!InstallResult.IsOk(), LogIoStoreOnDemand, Error,
+					TEXT("Failed to install content, reason '%s'"), *LexToString(InstallResult.Error.GetValue()));
 				InstallDone->Trigger();
 			});
 			InstallDone->Wait();
@@ -500,7 +558,7 @@ FIoStatus FOnDemandIoStore::InitializeStreamingBackend(const FOnDemandEndpointCo
 		if (FPaths::HasProjectPersistentDownloadDir())
 		{
 			FString CacheDir = FPaths::ProjectPersistentDownloadDir();
-			StreamingCache = MakeIasCache(*CacheDir, CacheConfig);
+			StreamingCache = MakeIasCache(*CacheDir, CacheConfig, DiskCacheGovernor);
 
 			UE_CLOG(!StreamingCache.IsValid(), LogIas, Warning, TEXT("File cache disabled - streaming only (init-fail)"));
 		}
@@ -514,6 +572,7 @@ FIoStatus FOnDemandIoStore::InitializeStreamingBackend(const FOnDemandEndpointCo
 		UE_LOG(LogIas, Log, TEXT("File cache disabled - streaming only (zero-quota)"));
 	}
 
+	check(HttpClient.IsValid());
 	StreamingBackend = MakeOnDemandIoDispatcherBackend(EndpointConfig, *this, *HttpClient, MoveTemp(StreamingCache));
 	if (StreamingBackend.IsValid() == false)
 	{
@@ -533,6 +592,84 @@ FIoStatus FOnDemandIoStore::InitializeStreamingBackend(const FOnDemandEndpointCo
 	FIoDispatcher::Get().Mount(StreamingBackend.ToSharedRef(), BackendPriority);
 
 	return FIoStatus::Ok;
+}
+
+FOnDemandRegisterHostGroupResult FOnDemandIoStore::RegisterHostGroup(FOnDemandRegisterHostGroupArgs&& Args)
+{
+	using namespace UE::UnifiedError::Core;
+
+	auto SanitizeHostNames = [bUseSecureHttp = Args.bUseSecureHttp](TArrayView<FString> HostNames) -> TArray<FAnsiString>
+	{
+		TArray<FAnsiString> OutHostNames;
+		for (FString& HostName : HostNames)
+		{
+			if (HostName.StartsWith(TEXT("http")) == false)
+			{
+				HostName = TEXT("https://") + HostName;
+			}
+			if (bUseSecureHttp == false)
+			{
+				HostName.ReplaceInline(TEXT("https"), TEXT("http"));
+			}
+			HostName.RemoveFromEnd(TEXT("/"));
+			OutHostNames.Add(FAnsiString(StringCast<ANSICHAR>(*HostName)));
+		}
+
+		return OutHostNames;
+	};
+
+	if (Args.HostGroupName.IsNone())
+	{
+		return FOnDemandRegisterHostGroupResult
+		{
+			.Error = ArgumentError::MakeError(TEXT("HostGroupName"), TEXT("Host group name cannot be empty"))
+		};
+	}
+
+	if (Args.HostNames.IsEmpty())
+	{
+		return FOnDemandRegisterHostGroupResult
+		{
+			.Error = ArgumentError::MakeError(TEXT("HostNames"), TEXT("No host name(s) specified"))
+		};
+	}
+
+	TArray<FAnsiString> HostNames	= SanitizeHostNames(Args.HostNames);
+	FAnsiString AnsiTestUrl			= FAnsiString(StringCast<ANSICHAR>(*Args.TestUrl));
+
+	FIoStatus Status = FIoStatus::Invalid;
+	FIASHostGroup RegisteredHostGroup;
+
+	if (FHttpIoDispatcher::IsInitialized())
+	{
+		Status				= FHttpIoDispatcher::RegisterHostGroup(Args.HostGroupName, HostNames, AnsiTestUrl); 
+		RegisteredHostGroup = FHostGroupManager::Get().Find(Args.HostGroupName); // The HTTP I/O dispatcher currenlty uses the host group manager
+	}
+	else
+	{
+		if (TIoStatusOr<FIASHostGroup> RegisterStatus = FHostGroupManager::Get().Register(Args.HostGroupName, AnsiTestUrl); RegisterStatus.IsOk())
+		{
+			RegisteredHostGroup = RegisterStatus.ConsumeValueOrDie();
+			Status				= RegisteredHostGroup.Resolve(HostNames);
+		}
+		else
+		{
+			Status = RegisterStatus.Status();
+		}
+	}
+
+	if (Status.IsOk() == false)
+	{
+		return FOnDemandRegisterHostGroupResult
+		{
+			.Error = ArgumentError::MakeError(TEXT("Args"), Status.ToString())
+		};
+	}
+
+	return FOnDemandRegisterHostGroupResult
+	{
+		.HostGroup = RegisteredHostGroup.GetUnderlyingHostGroup()
+	};
 }
 
 void FOnDemandIoStore::Mount(FOnDemandMountArgs&& Args, FOnDemandMountCompleted&& OnCompleted)
@@ -627,7 +764,7 @@ FIoStatus FOnDemandIoStore::Unmount(FStringView MountId)
 			return false;
 		}));
 
-		if (bRemoved)
+		if (bRemoved && ensureMsgf(PackageStoreBackend, TEXT("PackageStoreBackend is null, is this a prefork server?")))
 		{
 			PackageStoreBackend->NeedsUpdate();
 		}
@@ -636,7 +773,7 @@ FIoStatus FOnDemandIoStore::Unmount(FStringView MountId)
 	return EIoErrorCode::Ok;
 }
 
-TIoStatusOr<uint64> FOnDemandIoStore::GetInstallSize(const FOnDemandGetInstallSizeArgs& Args) const
+TIoStatusOr<FOnDemandInstallSizeResult> FOnDemandIoStore::GetInstallSize(const FOnDemandGetInstallSizeArgs& Args) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FOnDemandIoStore::GetInstallSize);
 
@@ -655,7 +792,8 @@ TIoStatusOr<uint64> FOnDemandIoStore::GetInstallSize(const FOnDemandGetInstallSi
 		return Status;
 	}
 
-	const bool bIncludeSoftReferences = EnumHasAnyFlags(Args.Options, EOnDemandGetInstallSizeOptions::IncludeSoftReferences);
+	const bool bIncludeSoftReferences	= EnumHasAnyFlags(Args.Options, EOnDemandGetInstallSizeOptions::IncludeSoftReferences);
+	const bool bIncludeOptionalBulkData = EnumHasAnyFlags(Args.Options, EOnDemandGetInstallSizeOptions::IncludeOptionalBulkData);
 	TArray<FResolvedContainerChunks> ResolvedChunks;
 	TSet<FPackageId> Missing;
 
@@ -663,15 +801,64 @@ TIoStatusOr<uint64> FOnDemandIoStore::GetInstallSize(const FOnDemandGetInstallSi
 		ContainersForInstallation,
 		PackageIdsToInstall,
 		bIncludeSoftReferences,
+		bIncludeOptionalBulkData,
 		ResolvedChunks,
 		Missing);
+	
+	FOnDemandInstallSizeResult Result;
 
-	const uint64 InstallSize = Algo::TransformAccumulate(
-		ResolvedChunks,
-		[](const FResolvedContainerChunks& R) { return R.TotalSize; },
-		uint64(0));
+	const bool bPin = Args.ContentHandle.IsValid();
+	if (bPin == false)
+	{
+		Result.InstallSize = Algo::TransformAccumulate(
+			ResolvedChunks,
+			[](const FResolvedContainerChunks& R) { return R.TotalSize; },
+			uint64(0));
 
-	return InstallSize;
+		return Result;
+	}
+
+	TArray<int32>						Uncached;
+	TArray<int32, TInlineAllocator<64>> Unreferenced;
+
+	Result.DownloadSize.Emplace(0);
+	for (const FResolvedContainerChunks& Resolved : ResolvedChunks)
+	{
+		Result.InstallSize += Resolved.TotalSize;
+
+		Uncached.Reset();
+		Unreferenced.Reset();
+		{
+			TUniqueLock Lock(ContainerMutex);
+			FOnDemandChunkEntryReferences& Refs = Resolved.Container->FindOrAddChunkEntryReferences(*Args.ContentHandle.Handle);
+			for (int32 EntryIndex : Resolved.EntryIndices)
+			{
+				const bool bReferenced = Refs.Indices[EntryIndex];
+				if (bReferenced == false)
+				{
+					Unreferenced.Add(EntryIndex);
+				}
+			}
+		}
+
+		if (Unreferenced.IsEmpty() == false)
+		{
+			const bool bOk = InstallCache->TryPinChunks(
+					Resolved.Container.ToSharedRef(),
+					Unreferenced,
+					Args.ContentHandle,
+					Uncached);
+			UE_CLOG(!bOk, LogIoStoreOnDemand, Log, TEXT("Failed to pin install cache chunks due to purging/defragging"))
+
+			for (int32 EntryIndex : Uncached)
+			{
+				const FOnDemandChunkEntry& Entry = Resolved.Container->ChunkEntries[EntryIndex];
+				Result.DownloadSize.GetValue() += Entry.GetDiskSize(); 
+			}
+		}
+	}
+
+	return Result;
 }
 
 FIoStatus FOnDemandIoStore::GetInstallSizesByMountId(const FOnDemandGetInstallSizeArgs& Args, TMap<FString, uint64>& OutSizesByMountId) const
@@ -693,7 +880,8 @@ FIoStatus FOnDemandIoStore::GetInstallSizesByMountId(const FOnDemandGetInstallSi
 		return Status;
 	}
 
-	const bool bIncludeSoftReferences = EnumHasAnyFlags(Args.Options, EOnDemandGetInstallSizeOptions::IncludeSoftReferences);
+	const bool bIncludeSoftReferences	= EnumHasAnyFlags(Args.Options, EOnDemandGetInstallSizeOptions::IncludeSoftReferences);
+	const bool bIncludeOptionalBulkData = EnumHasAnyFlags(Args.Options, EOnDemandGetInstallSizeOptions::IncludeOptionalBulkData);
 	TArray<FResolvedContainerChunks> ResolvedChunks;
 	TSet<FPackageId> Missing;
 
@@ -701,6 +889,7 @@ FIoStatus FOnDemandIoStore::GetInstallSizesByMountId(const FOnDemandGetInstallSi
 		ContainersForInstallation,
 		PackageIdsToInstall,
 		bIncludeSoftReferences,
+		bIncludeOptionalBulkData,
 		ResolvedChunks,
 		Missing);
 
@@ -806,7 +995,61 @@ FIoStatus FOnDemandIoStore::InitializeInstallCache()
 		return CacheConfig.Status();
 	}
 
-	InstallCache = MakeOnDemandInstallCache(*this, CacheConfig.ConsumeValueOrDie());
+	FOnDemandInstallCacheConfig OnDemandInstallCacheConfig = CacheConfig.ConsumeValueOrDie();
+
+	// Check if we use ICS for IAD and update the RootDirectory accordingly
+	int32 SelectedCacheIndex = 0;
+	{
+		// OnDemandInstallCacheConfig.DiskQuota is the quota to store the data, but we also need some room for metadata, see GetJournalFilename/GetSnapshotFilename
+		uint64 MetaDataSize = 2 * OnDemandInstallCacheConfig.JournalMaxSize + 2 * 32;
+		uint64 OnDemandInstallRequestedSize = OnDemandInstallCacheConfig.DiskQuota + MetaDataSize;
+
+		if (OnDemandInstallRequestedSize > 0)
+		{
+			FModuleManager::Get().LoadModule(TEXT("IndexedCacheStorage"));
+
+			const FString IADStorageName(TEXT("IAD"));
+			SelectedCacheIndex = Experimental::FIndexedCacheStorageManager::Get().GetStorageIndex(IADStorageName);
+
+			if (SelectedCacheIndex > 0)
+			{
+				uint64 EarlyStartupSize = Experimental::FIndexedCacheStorageManager::Get().GetCacheEarlyStartupSize(SelectedCacheIndex);
+				if (EarlyStartupSize > 0)
+				{
+					OnDemandInstallRequestedSize = EarlyStartupSize;
+
+					uint64 MinimumDiskQuota = 4 << 20;
+					check(EarlyStartupSize > MetaDataSize + MinimumDiskQuota);
+
+					// Update DiskQuota so that EarlyStartupSize can contain the whole request;
+					OnDemandInstallCacheConfig.DiskQuota = EarlyStartupSize - MetaDataSize;
+				}
+
+				// When IAD is assigned to an indexed cache, we *have* to get enough disk space.
+				while (true)
+				{
+					if (!Experimental::FIndexedCacheStorageManager::Get().CreateCacheStorage(OnDemandInstallRequestedSize, SelectedCacheIndex))
+					{
+						continue;
+					}
+
+					FString MountPath = Experimental::FIndexedCacheStorageManager::Get().MountCacheStorage(SelectedCacheIndex);
+					if (MountPath.IsEmpty())
+					{
+						UE_LOG(LogIoStoreOnDemand, Error, TEXT("Failed to mount indexed cache storage %d (%s) even though it was created"), SelectedCacheIndex, *IADStorageName);
+						Experimental::FIndexedCacheStorageManager::Get().DestroyCacheStorage(SelectedCacheIndex);
+						continue;
+					}
+
+					FString RelativeDir(MountPath / OnDemandInstallCacheConfig.RootDirectory.Replace(*FPaths::ProjectPersistentDownloadDir(), TEXT("")));
+					OnDemandInstallCacheConfig.RootDirectory = RelativeDir;
+					break;
+				}
+			}
+		}
+	}
+
+	InstallCache = MakeOnDemandInstallCache(*this, OnDemandInstallCacheConfig, DiskCacheGovernor);
 	if (InstallCache.IsValid())
 	{
 		int32 BackendPriority = -5; // Lower than file (zero) but higher than streaming backend (-10)
@@ -824,6 +1067,12 @@ FIoStatus FOnDemandIoStore::InitializeInstallCache()
 	else
 	{
 		UE_LOG(LogIoStoreOnDemand, Error, TEXT("Failed to initialize install cache"));
+
+		if (SelectedCacheIndex > 0)
+		{
+			Experimental::FIndexedCacheStorageManager::Get().DestroyCacheStorage(SelectedCacheIndex);
+		}
+
 		return FIoStatusBuilder(EIoErrorCode::InvalidParameter) << TEXT("Failed to initialize install cache");
 	}
 
@@ -848,9 +1097,9 @@ FIoStatus FOnDemandIoStore::InitializeInstallCache()
 
 			UE_LOG(LogIoStoreOnDemand, Log, TEXT("Filling install cache with %.2lf MiB of dummy data"), double(FillSize) / 1024.0 / 1024.0);
 
-			FIoStatus	Status = FIoStatus::Ok;
+			FResult		Result = MakeValue();
 			uint64		Seed = 1;
-			while (FillSize >= 0 && Status.IsOk())
+			while (FillSize >= 0 && Result.HasError() == false)
 			{
 				const uint64		ChunkSize = 256 << 10;
 				FIoBuffer			Chunk(ChunkSize);
@@ -862,17 +1111,17 @@ FIoStatus FOnDemandIoStore::InitializeInstallCache()
 				}
 
 				const FIoHash ChunkHash = FIoHash::HashBuffer(Chunk.GetView());
-				Status = InstallCache->PutChunk(MoveTemp(Chunk), ChunkHash);
+				Result = InstallCache->PutChunk(MoveTemp(Chunk), ChunkHash);
 				Seed++;
 				FillSize -= ChunkSize;
 			}
 
-			if (Status.IsOk())
+			if (Result.HasError() == false)
 			{
-				Status = InstallCache->Flush();
+				Result = InstallCache->Flush();
 			}
 
-			UE_CLOG(!Status.IsOk(), LogIoStoreOnDemand, Warning, TEXT("Failed to fill install cache with dummy data"));
+			UE_CLOG(Result.HasError(), LogIoStoreOnDemand, Warning, TEXT("Failed to fill install cache with dummy data, reason '%s'"), *LexToString(Result.GetError()));
 		}
 	}
 #endif
@@ -1083,79 +1332,28 @@ FIoStatus FOnDemandIoStore::TickMountRequest(FMountRequest& MountRequest)
 
 	for (const FSharedOnDemandContainer& Container : RequestedContainers)
 	{
-		if (EnumHasAnyFlags(Args.Options, EOnDemandMountOptions::StreamOnDemand))
+		if (EnumHasAnyFlags(Container->Flags, EOnDemandContainerFlags::StreamOnDemand | EOnDemandContainerFlags::InstallOnDemand) == false)
 		{
-			if (!EnumHasAnyFlags(Container->Flags, EOnDemandContainerFlags::StreamOnDemand))
-			{
-				UE_LOG(LogIoStoreOnDemand, Log, TEXT("Overriding container flag 'StreamOnDemand' from mount option"));
-				EnumAddFlags(Container->Flags, EOnDemandContainerFlags::StreamOnDemand);
-			}
-
-			//TODO: Remove this special case for streaming containers
-			Container->HostGroupName	= FName("DefaultOnDemand");
-			Container->HostGroup		= FHostGroupManager::Get().Find(Container->HostGroupName);
+			return FIoStatusBuilder(EIoErrorCode::InvalidParameter) << TEXT("Does not have either a 'StreamOnDemand' or 'InstallOnDemand' EOnDemandContainerFlags flag");
 		}
-		else if (EnumHasAnyFlags(Args.Options, EOnDemandMountOptions::InstallOnDemand))
+
+		if (EnumHasAnyFlags(Args.Options, EOnDemandMountOptions::WithSoftReferences))
 		{
-			if (!EnumHasAnyFlags(Container->Flags, EOnDemandContainerFlags::InstallOnDemand))
+			EnumAddFlags(Container->Flags, EOnDemandContainerFlags::WithSoftReferences);
+		}
+
+		if (const FIoStatus Status = SetupHostGroup(Container, Args); !Status.IsOk())
+		{
+			if (Status.GetErrorCode() == EIoErrorCode::PendingHostGroup)
 			{
-				UE_LOG(LogIoStoreOnDemand, Log, TEXT("Overriding container flag 'InstallOnDemand' from mount option"));
-				EnumAddFlags(Container->Flags, EOnDemandContainerFlags::InstallOnDemand);
-			}
-
-			if (EnumHasAnyFlags(Args.Options, EOnDemandMountOptions::WithSoftReferences))
-			{
-				EnumAddFlags(Container->Flags, EOnDemandContainerFlags::WithSoftReferences);
-			}
-
-			UE_CLOG(Container->HostGroupName != Args.HostGroupName, LogIoStoreOnDemand, Log, TEXT("Overriding container host group '%s' with '%s' from mount option"),
-				*Container->HostGroupName.ToString(), *Args.HostGroupName.ToString());
-
-			Container->HostGroupName	= Args.HostGroupName;
-			Container->HostGroup		= FHostGroupManager::Get().Find(Container->HostGroupName);
-
-			if (Container->HostGroup.IsResolved() == false && Args.HostGroup.IsEmpty() == false)
-			{
-				TIoStatusOr<FIASHostGroup> NewHostGroup = FHostGroupManager::Get().Register(Container->HostGroupName, Container->GetTestUrl());
-				if (NewHostGroup.IsOk())
-				{
-					Container->HostGroup = NewHostGroup.ConsumeValueOrDie();
-					if (FIoStatus Status = Container->HostGroup.Resolve(Args.HostGroup.Hosts()); !Status.IsOk())
-					{
-						return Status;
-					}
-
-					{
-						const FOnDemandHostGroup& HostGroup = Container->HostGroup.GetUnderlyingHostGroup();
-						TConstArrayView<FAnsiString> Hosts	= HostGroup.Hosts();
-						TStringBuilder<128> Sb;
-
-						UE_LOG(LogIoStoreOnDemand, Log, TEXT("Created new host group '%s'"), *Container->HostGroupName.ToString());
-						for (int32 HostIndex = 0; HostIndex < Hosts.Num(); ++HostIndex) 
-						{
-							Sb.Reset();
-							Sb << Hosts[HostIndex];
-							if (HostIndex == HostGroup.PrimaryHostIndex())
-							{
-								Sb << TEXT(" (primary)");
-							}
-							UE_LOG(LogIoStoreOnDemand, Log, TEXT("\t%s"), Sb.ToString()); 
-						}
-					}
-				}
-				else
-				{
-					return NewHostGroup.Status();
-				}
-			}
-
-			if (Container->HostGroup.IsResolved() == false)
-			{
-				//TODO: Handle new host group being registered
 				EnumAddFlags(Container->Flags, EOnDemandContainerFlags::PendingHostGroup);
 				MountResult = EIoErrorCode::PendingHostGroup;
 				UE_LOG(LogIoStoreOnDemand, Log, TEXT("Deferring container '%s' until host group '%s' becomes available"),
 					*Container->Name, *Container->HostGroupName.ToString());
+			}
+			else
+			{
+				return Status;
 			}
 		}
 
@@ -1260,7 +1458,10 @@ FIoStatus FOnDemandIoStore::TickMountRequest(FMountRequest& MountRequest)
 		PendingContainerHeaders.Append(MoveTemp(RequestedContainerHeaders));
 	}
 
-	PackageStoreBackend->NeedsUpdate();
+	if (ensureMsgf(PackageStoreBackend, TEXT("PackageStoreBackend is null, is this a prefork server?")))
+	{
+		PackageStoreBackend->NeedsUpdate();
+	}
 
 	return MountResult; 
 }
@@ -1315,6 +1516,7 @@ void FOnDemandIoStore::OnEncryptionKeyAdded(const FGuid& Id, const FAES::FAESKey
 				*Container->Name, Container->ChunkEntries.Num(), *LexToString(Container->Flags));
 
 		EnumRemoveFlags(Container->Flags, EOnDemandContainerFlags::PendingEncryptionKey);
+		EnumAddFlags(Container->Flags, EOnDemandContainerFlags::Mounted);
 		
 		Container->EncryptionKeyGuid.Empty();
 
@@ -1340,6 +1542,7 @@ void FOnDemandIoStore::OnEncryptionKeyAdded(const FGuid& Id, const FAES::FAESKey
 				}
 				else
 				{
+					EnumRemoveFlags(Container->Flags, EOnDemandContainerFlags::Mounted);
 					UE_LOG(LogIoStoreOnDemand, Error, TEXT("Failed to deserialize header when mounting container '%s', Entries=%d, Flags='%s'"),
 						*Container->Name, Container->ChunkEntries.Num(), *LexToString(Container->Flags));
 				}
@@ -1349,9 +1552,26 @@ void FOnDemandIoStore::OnEncryptionKeyAdded(const FGuid& Id, const FAES::FAESKey
 		}
 	}
 
-	if (bAddedContainerHeaders)
+	if (bAddedContainerHeaders && ensureMsgf(PackageStoreBackend, TEXT("PackageStoreBackend is null, is this a prefork server?")))
 	{
 		PackageStoreBackend->NeedsUpdate();
+	}
+}
+
+void FOnDemandIoStore::OnHostGroupRegistered(const FName& HostGroup)
+{
+	TUniqueLock Lock(ContainerMutex);
+	for (FSharedOnDemandContainer& Container : Containers)
+	{
+		if (!EnumHasAnyFlags(Container->Flags, EOnDemandContainerFlags::PendingHostGroup) || Container->HostGroupName != HostGroup)
+		{
+			continue;
+		}
+
+		EnumRemoveFlags(Container->Flags, EOnDemandContainerFlags::PendingHostGroup);
+		EnumAddFlags(Container->Flags, EOnDemandContainerFlags::Mounted);
+		UE_LOG(LogIoStoreOnDemand, Log, TEXT("Mounting container '%s', Entries=%d, Flags='%s', HostGroup='%s'"),
+			*Container->Name, Container->ChunkEntries.Num(), *LexToString(Container->Flags), *HostGroup.ToString());
 	}
 }
 
@@ -1364,10 +1584,8 @@ void FOnDemandIoStore::CreateContainersFromToc(
 {
 	static FName AssetClassName(TEXT("OnDemandIoStore"));
 	LLM_SCOPE_BYNAME(TEXT("FileSystem/OnDemandIoStore"));
-#if LLM_ALLOW_ASSETS_TAGS
 	LLM_TAGSET_SCOPE(FName(MountId), ELLMTagSet::Assets);
 	LLM_TAGSET_SCOPE(AssetClassName, ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 	UE_TRACE_METADATA_SCOPE_ASSET_FNAME(FName(MountId), AssetClassName, FName(TocPath));
 	const FOnDemandTocHeader& Header = Toc.Header;
 	const FName CompressionFormat(Header.CompressionFormat);
@@ -1416,6 +1634,7 @@ void FOnDemandIoStore::CreateContainersFromToc(
 		Container->BlockHashes			= MoveTemp(ContainerEntry.BlockHashes);
 		Container->ContainerId			= ContainerEntry.ContainerId;
 		Container->HostGroupName		= Toc.Header.HostGroupName.IsEmpty() ? FOnDemandHostGroup::DefaultName : FName(Toc.Header.HostGroupName);
+		Container->RelativeUrl			= UE::FIoRelativeUrl::From(Container->ChunksDirectory);
 
 		Container->CompressionFormats.Reserve(1);
 		Container->CompressionFormats.Add(CompressionFormat);
@@ -1479,13 +1698,132 @@ void FOnDemandIoStore::CreateContainersFromToc(
 		}
 
 		// Do not count output container memory as being allocated for utocs
-#if LLM_ALLOW_ASSETS_TAGS
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 		UE_TRACE_METADATA_CLEAR_SCOPE();
 		Out.Add(MoveTemp(Container));
 	}
+}
+
+FIoStatus FOnDemandIoStore::SetupHostGroup(const FSharedOnDemandContainer& Container, const FOnDemandMountArgs& MountArgs)
+{
+	auto SanitizeHostNames = [MountOptions = MountArgs.Options](TConstArrayView<FAnsiString> HostNames) -> TArray<FAnsiString>
+	{
+		TArray<FAnsiString> OutHostNames;
+		for (const FAnsiString& HostName : HostNames)
+		{
+			FAnsiString Tmp = HostName;
+			Tmp.ToLowerInline();
+			if (EnumHasAnyFlags(MountOptions, EOnDemandMountOptions::ForceNonSecureHttp))
+			{
+				Tmp.ReplaceInline("https", "http");
+			}
+			OutHostNames.Add(Tmp);
+		}
+
+		return OutHostNames;
+	};
+
+	if (FHttpIoDispatcher::IsInitialized())
+	{
+		UE_CLOG(Container->HostGroupName != MountArgs.HostGroupName, LogIoStoreOnDemand, Log,
+			TEXT("Overriding container host group '%s' with '%s' from mount option"),
+			*Container->HostGroupName.ToString(), *MountArgs.HostGroupName.ToString());
+
+		Container->HostGroupName = MountArgs.HostGroupName;
+		if (FHttpIoDispatcher::IsHostGroupRegistered(Container->HostGroupName))
+		{
+			return FIoStatus::Ok;
+		}
+
+		if (MountArgs.HostGroup.IsEmpty() == false)
+		{
+			TArray<FAnsiString> HostNames = SanitizeHostNames(MountArgs.HostGroup.Hosts());
+			return FHttpIoDispatcher::RegisterHostGroup(Container->HostGroupName, HostNames, Container->GetTestUrl());
+		}
+
+		return FIoStatus(EIoErrorCode::PendingHostGroup); 
+	}
+
+	// This path will be removed once the HTTP I/O dispatcher is on by default
+	// StreamOnDemand (IAS) uses a different default hostgroup in this code path so if the MountArgs are requesting 'Default' we need
+	// to route that to the IAS default instead.
+	if (EnumHasAnyFlags(Container->Flags, EOnDemandContainerFlags::StreamOnDemand) && MountArgs.HostGroupName == TEXT("Default"))
+	{
+		//TODO: Remove this special case for streaming containers
+		Container->HostGroupName	= FName("DefaultOnDemand");
+		Container->HostGroup		= FHostGroupManager::Get().Find(Container->HostGroupName);
+
+		return FIoStatus::Ok;
+	}
+
+	UE_CLOG(Container->HostGroupName != MountArgs.HostGroupName, LogIoStoreOnDemand, Log,
+		TEXT("Overriding container host group '%s' with '%s' from mount option"),
+		*Container->HostGroupName.ToString(), *MountArgs.HostGroupName.ToString());
+
+	Container->HostGroupName	= MountArgs.HostGroupName;
+	Container->HostGroup		= FHostGroupManager::Get().Find(Container->HostGroupName);
+
+	if (Container->HostGroup.IsResolved())
+	{
+		return FIoStatus::Ok;
+	}
+
+	if (MountArgs.HostGroup.IsEmpty())
+	{
+		return FIoStatus(EIoErrorCode::PendingHostGroup);
+	}
+	
+	TIoStatusOr<FIASHostGroup> NewHostGroup = FHostGroupManager::Get().Register(Container->HostGroupName, Container->GetTestUrl());
+	if (NewHostGroup.IsOk() == false)
+	{
+		return NewHostGroup.Status();
+	}
+
+	Container->HostGroup = NewHostGroup.ConsumeValueOrDie();
+
+	TArray<FAnsiString> HostNames = SanitizeHostNames(MountArgs.HostGroup.Hosts());
+#if !UE_BUILD_SHIPPING
+	if (Container->HostGroupName == FOnDemandHostGroup::DefaultName)
+	{
+		FString HostValue;
+		if (FParse::Value(FCommandLine::Get(), TEXT("Iax.DefaultHostGroup="), HostValue))
+		{
+			HostNames.Reset();
+			TArray<FString> HostArray;
+			HostValue.ParseIntoArray(HostArray, TEXT(","), true);
+			for (FString& Host : HostArray)
+			{
+				Host.TrimStartAndEndInline();
+				HostNames.Add(FAnsiString(*Host));
+			}
+		}
+	}
+#endif
+	if (FIoStatus Status = Container->HostGroup.Resolve(HostNames); Status.IsOk() == false)
+	{
+		return Status;
+	}
+
+	{
+		const FOnDemandHostGroup& HostGroup = Container->HostGroup.GetUnderlyingHostGroup();
+		TConstArrayView<FAnsiString> Hosts	= HostGroup.Hosts();
+		TStringBuilder<128> Sb;
+
+		UE_LOG(LogIoStoreOnDemand, Log, TEXT("Created new host group '%s'"), *Container->HostGroupName.ToString());
+		for (int32 HostIndex = 0; HostIndex < Hosts.Num(); ++HostIndex) 
+		{
+			Sb.Reset();
+			Sb << Hosts[HostIndex];
+			if (HostIndex == HostGroup.PrimaryHostIndex())
+			{
+				Sb << TEXT(" (primary)");
+			}
+			UE_LOG(LogIoStoreOnDemand, Log, TEXT("\t%s"), Sb.ToString()); 
+		}
+	}
+
+	return FIoStatus::Ok;
 }
 
 TArray<FSharedOnDemandContainer> FOnDemandIoStore::GetContainers(EOnDemandContainerFlags ContainerFlags) const
@@ -1504,6 +1842,12 @@ TArray<FSharedOnDemandContainer> FOnDemandIoStore::GetContainers(EOnDemandContai
 	}
 
 	return Out;
+}
+
+void FOnDemandIoStore::FlushLastAccess(FOnDemandFlushLastAccessCompleted&& OnCompleted)
+{
+	LLM_SCOPE_BYNAME(TEXT("FileSystem/OnDemandIoStore"));
+	Installer->EnqueueFlushLastAccessRequest(MoveTemp(OnCompleted));
 }
 
 FIoStatus FOnDemandIoStore::GetContainersAndPackagesForInstall(
@@ -1612,28 +1956,62 @@ FIoStatus FOnDemandIoStore::GetContainersAndPackagesForInstall(
 void FOnDemandIoStore::ReleaseContent(FOnDemandInternalContentHandle& ContentHandle)
 {
 	LLM_SCOPE_BYNAME(TEXT("FileSystem/OnDemandIoStore"));
-	UE_LOG(LogIoStoreOnDemand, Log, TEXT("Releasing content handle, %s"), *LexToString(ContentHandle));
+	UE_LOG(LogIoStoreOnDemand, Verbose, TEXT("Releasing content handle, %s"), *LexToString(ContentHandle));
 
-	UE::TUniqueLock Lock(ContainerMutex);
+	TArray<FIoHash> ReleasedChunks;
 
-	for (FSharedOnDemandContainer& Container : Containers)
 	{
-		if (EnumHasAnyFlags(Container->Flags, EOnDemandContainerFlags::StreamOnDemand))
-		{
-			continue;
-		}
+		UE::TUniqueLock Lock(ContainerMutex);
 
-		Container->ChunkEntryReferences.SetNum(
-			Algo::RemoveIf(
-				Container->ChunkEntryReferences,
+		for (FSharedOnDemandContainer& Container : Containers)
+		{
+			if (EnumHasAnyFlags(Container->Flags, EOnDemandContainerFlags::StreamOnDemand))
+			{
+				continue;
+			}
+
+			const int32 RemoveIndex = Container->ChunkEntryReferences.IndexOfByPredicate(
 				[ContentHandleId = ContentHandle.HandleId()](const FOnDemandChunkEntryReferences& Refs)
-				{ 
+				{
 					return Refs.ContentHandleId == ContentHandleId;
-				}));
+				}
+			);
+
+			if (RemoveIndex == INDEX_NONE)
+			{
+				continue;
+			}
+
+			// Note: A referencer is only added to the first container found that has a chunk, and the
+			// referencer is not added the same container more than once. So once the refrencer is removed,
+			// we only need to inspect the current container for unreffed chunks.
+
+			FOnDemandChunkEntryReferences RemovedRefs = MoveTemp(Container->ChunkEntryReferences[RemoveIndex]);
+			Container->ChunkEntryReferences.RemoveAtSwap(RemoveIndex);
+			check(RemovedRefs.Indices.Num() == Container->ChunkEntries.Num());
+
+			TBitArray<> ReffedChunks = Container->GetReferencedChunkEntries();
+
+			for (int32 i = 0; i < RemovedRefs.Indices.Num(); ++i)
+			{
+				if (RemovedRefs.Indices[i] && (ReffedChunks.IsEmpty() || !ReffedChunks[i]))
+				{
+					ReleasedChunks.Add(Container->ChunkEntries[i].Hash);
+				}
+			}
+		}
 	}
 
 	// Package store needs to be aware of install state
-	PackageStoreBackend->NeedsUpdate(EOnDemandPackageStoreUpdateMode::ReferencedPackages);
+	if (ensureMsgf(PackageStoreBackend, TEXT("PackageStoreBackend is null, is this a prefork server?")))
+	{
+		PackageStoreBackend->NeedsUpdate(EOnDemandPackageStoreUpdateMode::ReferencedPackages);
+	}
+
+	if (ensureMsgf(InstallCache, TEXT("InstallCache is null, is this a prefork server?")))
+	{
+		InstallCache->UpdateLastAccess(ReleasedChunks);
+	}
 }
 
 void FOnDemandIoStore::GetReferencedContent(TArray<FSharedOnDemandContainer>& OutContainers, TArray<TBitArray<>>& OutChunkEntryIndices, bool bPackageStore)
@@ -1672,6 +2050,12 @@ void FOnDemandIoStore::GetReferencedContent(TArray<FSharedOnDemandContainer>& Ou
 	}
 }
 
+TBitArray<> FOnDemandIoStore::GetReferencedContent(const FSharedOnDemandContainer& Container)
+{
+	UE::TUniqueLock Lock(ContainerMutex);
+	return Container->GetReferencedChunkEntries();
+}
+
 void FOnDemandIoStore::GetReferencedContentByHandle(TMap<FOnDemandWeakContentHandle, TArray<FOnDemandContainerChunkEntryReferences>>& OutReferencesByHandle) const
 {
 	UE::TUniqueLock Lock(ContainerMutex);
@@ -1688,6 +2072,13 @@ void FOnDemandIoStore::GetReferencedContentByHandle(TMap<FOnDemandWeakContentHan
 			});
 		}
 	}
+}
+
+void FOnDemandIoStore::AddReference(const FSharedOnDemandContainer& Container, int32 EntryIndex, FOnDemandContentHandle ContentHandle)
+{
+	UE::TUniqueLock Lock(ContainerMutex);
+	FOnDemandChunkEntryReferences& Refs = Container->FindOrAddChunkEntryReferences(*ContentHandle.Handle);
+	Refs.Indices[EntryIndex] = true;
 }
 
 void FOnDemandIoStore::CancelInstallRequest(FSharedInternalInstallRequest InstallRequest)
@@ -1731,7 +2122,7 @@ FOnDemandCacheUsage FOnDemandIoStore::GetCacheUsage(const FOnDemandGetCacheUsage
 					{
 						if (Refs.Indices[EntryIndex])
 						{
-							ReferencedBytesByHandle += ChunkEntry.EncodedSize;
+							ReferencedBytesByHandle += ChunkEntry.GetDiskSize();
 						}
 						EntryIndex++;
 					}
@@ -1741,7 +2132,7 @@ FOnDemandCacheUsage FOnDemandIoStore::GetCacheUsage(const FOnDemandGetCacheUsage
 				{
 					if (EnumHasAnyFlags(Args.Options, EOnDemandGetCacheUsageOptions::DumpHandlesToLog))
 					{
-						UE_LOG(LogIoStoreOnDemand, Log, TEXT("HandleId=0x%llX, DebugName='%s', ReferencedBytes=%.2lf KiB"),
+						UE_LOG(LogIoStoreOnDemand, Display, TEXT("HandleId=0x%llX, DebugName='%s', ReferencedBytes=%.2lf KiB"),
 							WeakHandle.HandleId, *WeakHandle.DebugName, double(ReferencedBytesByHandle) / 1024.0);
 					}
 
@@ -1769,6 +2160,68 @@ FOnDemandCacheUsage FOnDemandIoStore::GetCacheUsage(const FOnDemandGetCacheUsage
 	return CacheUsage;
 }
 
+void FOnDemandIoStore::DumpMountedContainersToLog() const
+{
+	TStringBuilder<128> FlagsSb;
+
+	TUniqueLock Lock(ContainerMutex);
+
+	UE_LOG(LogIoStoreOnDemand, Display, TEXT("Containers:"));
+	for (const FSharedOnDemandContainer& Container : Containers)
+	{
+		FlagsSb.Reset();
+		bool bFirst = true;
+
+		if (EnumHasAnyFlags(Container->Flags, EOnDemandContainerFlags::StreamOnDemand))
+		{
+			FlagsSb << TEXT("StreamOnDemand");
+			bFirst = false;
+		}
+		if (EnumHasAnyFlags(Container->Flags, EOnDemandContainerFlags::InstallOnDemand))
+		{
+			if (!bFirst)
+			{
+				FlagsSb << TEXT(", ");
+			}
+
+			FlagsSb << TEXT("InstallOnDemand");
+			bFirst = false;
+		}
+		if (EnumHasAnyFlags(Container->Flags, EOnDemandContainerFlags::Mounted))
+		{
+			if (!bFirst)
+			{
+				FlagsSb << TEXT(", ");
+			}
+
+			FlagsSb << TEXT("Mounted");
+			bFirst = false;
+		}
+		if (EnumHasAnyFlags(Container->Flags, EOnDemandContainerFlags::PendingEncryptionKey))
+		{
+			if (!bFirst)
+			{
+				FlagsSb << TEXT(", ");
+			}
+
+			FlagsSb << TEXT("PendingEncryptionKey");
+			bFirst = false;
+		}
+		if (EnumHasAnyFlags(Container->Flags, EOnDemandContainerFlags::PendingHostGroup))
+		{
+			if (!bFirst)
+			{
+				FlagsSb << TEXT(", ");
+			}
+
+			FlagsSb << TEXT("PendingHostGroup");
+			bFirst = false;
+		}
+
+		UE_LOGFMT(LogIoStoreOnDemand, Display, "\t Container: {Name}, Flags: {Flags}", *Container->UniqueName(), FlagsSb);
+	}
+}
+
 bool FOnDemandIoStore::IsOnDemandStreamingEnabled() const
 {
 	return StreamingBackend != nullptr;
@@ -1780,6 +2233,11 @@ void FOnDemandIoStore::SetStreamingOptions(EOnDemandStreamingOptions Options)
 	if (StreamingBackend.IsValid())
 	{
 		StreamingBackend->SetBulkOptionalEnabled(EnumHasAnyFlags(Options, EOnDemandStreamingOptions::OptionalBulkDataDisabled) == false);
+	}
+
+	if (HttpIoBackend.IsValid())
+	{
+		HttpIoBackend->SetOptionalBulkDataEnabled(EnumHasAnyFlags(Options, EOnDemandStreamingOptions::OptionalBulkDataDisabled) == false);
 	}
 }
 
@@ -1794,6 +2252,11 @@ void FOnDemandIoStore::ReportAnalytics(TArray<FAnalyticsEventAttribute>& OutAnal
 	{
 		return StreamingBackend->ReportAnalytics(OutAnalyticsArray);
 	}
+
+	if (HttpIoBackend.IsValid())
+	{
+		HttpIoBackend->ReportAnalytics(OutAnalyticsArray);
+	}
 }
 
 TUniquePtr<IAnalyticsRecording> FOnDemandIoStore::StartAnalyticsRecording() const
@@ -1804,6 +2267,11 @@ TUniquePtr<IAnalyticsRecording> FOnDemandIoStore::StartAnalyticsRecording() cons
 	}
 
 	return TUniquePtr<IAnalyticsRecording>();
+}
+
+void FOnDemandIoStore::OnImmediateAnalytic(FOnDemandImmediateAnalyticHandler EventHandler)
+{
+	OnDemandSetImmediateAnalyticHandler(MoveTemp(EventHandler));
 }
 
 } // namespace UE::IoStore
@@ -1831,7 +2299,7 @@ FStringBuilderBase& operator<<(FStringBuilderBase& Sb, UE::IoStore::EOnDemandCon
 		return Sb;
 	}
 
-	constexpr uint32 BitCount = 1 + FMath::CountTrailingZerosConstExpr(
+	constexpr uint32 BitCount = 1 + FMath::CountTrailingZeros(
 		static_cast<std::underlying_type_t<EOnDemandContainerFlags>>(EOnDemandContainerFlags::Last));
 	static_assert(UE_ARRAY_COUNT(Names) == BitCount + 1, "Please update names list");
 
@@ -1857,4 +2325,3 @@ FString LexToString(UE::IoStore::EOnDemandContainerFlags Flags)
 	Sb << Flags;
 	return FString::ConstructFromPtrSize(Sb.ToString(), Sb.Len());
 }
-

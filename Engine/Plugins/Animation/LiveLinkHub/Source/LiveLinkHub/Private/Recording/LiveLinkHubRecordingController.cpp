@@ -39,6 +39,12 @@ void FLiveLinkHubRecordingController::StopRecording()
 	ILiveLinkRecordingSessionInfo::Get().OnRecordingStopped().Broadcast();
 
 	RecorderImplementation->StopRecording();
+
+	if (GetDefault<ULiveLinkHubSettings>()->bIncrementTakeOnRecordingEnd)
+	{
+		ILiveLinkRecordingSessionInfo& SessionInfo = ILiveLinkRecordingSessionInfo::Get();
+		SessionInfo.SetTakeNumber(SessionInfo.GetTakeNumber() + 1);
+	}
 }
 
 bool FLiveLinkHubRecordingController::IsRecording() const
@@ -71,6 +77,17 @@ void FLiveLinkHubRecordingController::RecordStaticData(const FLiveLinkSubjectKey
 void FLiveLinkHubRecordingController::RecordFrameData(const FLiveLinkSubjectKey& SubjectKey, const FLiveLinkFrameDataStruct& FrameData)
 {
 	RecorderImplementation->RecordFrameData(SubjectKey, FrameData);
+}
+
+void FLiveLinkHubRecordingController::RecordFromExistingAndSave(const ULiveLinkUAssetRecording* InRecording, const FString& InFilePath)
+{
+	RecorderImplementation->SaveFromExistingRecording(InRecording, InFilePath);
+}
+
+bool FLiveLinkHubRecordingController::OpenSaveAsPrompt(FString& OutName, const FString& InInitialName) const
+{
+	constexpr bool bOpenSaveAs = true;
+	return RecorderImplementation->GetSavePresetPackageName(OutName, InInitialName, bOpenSaveAs);
 }
 
 #undef LOCTEXT_NAMESPACE

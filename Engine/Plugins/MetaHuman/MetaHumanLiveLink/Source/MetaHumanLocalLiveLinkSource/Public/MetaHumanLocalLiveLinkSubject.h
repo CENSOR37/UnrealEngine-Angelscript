@@ -28,6 +28,7 @@ public:
 	void SendLatestUpdate();
 
 	void RemoveSubject();
+	void ReloadSubject();
 
 	enum class ETimeSource : uint8
 	{
@@ -53,7 +54,7 @@ protected:
 
 	FFrameAnimationData Animation;
 	bool bIsNeutralFrame = false;
-	int32 HeadPoseMode = 0;
+	EMetaHumanLiveLinkHeadPoseMode HeadPoseMode = EMetaHumanLiveLinkHeadPoseMode::None;
 	TMap<FName, double> Timestamps;
 	FQualifiedFrameTime SceneTime;
 	float HeadControlSwitch = 0;

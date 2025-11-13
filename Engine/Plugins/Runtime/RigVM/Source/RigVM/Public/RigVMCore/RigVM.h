@@ -15,6 +15,7 @@
 #include "Math/Vector2D.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/MTTransactionallySafeAccessDetector.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #include "RigVMByteCode.h"
 #include "RigVMCore/RigVMExternalVariable.h"
 #include "RigVMCore/RigVMFunction.h"
@@ -156,13 +157,6 @@ class URigVM : public UObject
 	GENERATED_BODY()
 
 public:
-
-	/** Bindable event for external objects to be notified when the VM reaches an Exit Operation */
-	DECLARE_EVENT_OneParam(URigVM, FExecutionReachedExitEvent, const FName&);
-#if WITH_EDITOR
-	DECLARE_EVENT_ThreeParams(URigVM, FExecutionHaltedEvent, int32, UObject*, const FName&);
-#endif
-
 	RIGVM_API URigVM();
 	RIGVM_API virtual ~URigVM();
 
@@ -527,16 +521,8 @@ public:
 		return TArray<int32>();
 	}
 
+	UE_DEPRECATED(5.7, "ResumeExecution is no longer supported.")
 	RIGVM_API bool ResumeExecution(FRigVMExtendedExecuteContext& Context, const FName& InEntryName = NAME_None);
-
-	UE_DEPRECATED(5.3, "Please, use ResumeExecution with Context param")
-	bool ResumeExecution() { return false; }
-	UE_DEPRECATED(5.3, "Please, use ResumeExecution with Context param")
-	bool ResumeExecution(TArrayView<URigVMMemoryStorage*> Memory, const FName& InEntryName = NAME_None) { return false; }
-	UE_DEPRECATED(5.4, "Please, use ResumeExecution with Context param and entry name")
-	bool ResumeExecution(FRigVMExtendedExecuteContext& Context, TArrayView<URigVMMemoryStorage*> Memory, const FName& InEntryName = NAME_None) { return false; }
-	UE_DEPRECATED(5.4, "Please, use ResumeExecution in the Host RigVMDebugInfo")
-	bool ResumeExecution(FRigVMExtendedExecuteContext& Context) { return false; }
 
 #endif // WITH_EDITOR
 
@@ -889,6 +875,17 @@ public:
 		return Statistics;
 	}
 
+	// Returns the localized registry this VM uses or nullptr
+	RIGVM_API FRigVMRegistry_NoLock* GetLocalizedRegistry() const;
+
+	// Creates a localized registry for this VM
+	RIGVM_API bool CreateLocalizedRegistryIfRequired(bool bForce = false);
+
+private:
+	//  The local registry to use by the VM
+	TSharedPtr<FRigVMRegistry_NoLock> LocalizedRegistry;
+
+public:
 
 #if WITH_EDITOR
 	UE_DEPRECATED(5.4, "Please use DumpByteCodeAsTextArray with ExtendedExecuteContext parameter.")
@@ -911,30 +908,9 @@ public:
 	RIGVM_API FString GetOperandLabel(FRigVMExtendedExecuteContext& Context, const FRigVMOperand & InOperand, TFunction<FString(const FString& RegisterName, const FString& RegisterOffsetName)> FormatFunction = nullptr);
 #endif
 
-	UE_DEPRECATED(5.3, "Please use ExecutionReachedExit in the ExtendedExecuteContext.")
-	FExecutionReachedExitEvent& ExecutionReachedExit() 
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return OnExecutionReachedExit;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
 #if WITH_EDITOR
-	UE_DEPRECATED(5.3, "Please use ExecutionHalted in the ExtendedExecuteContext.")
-	FExecutionHaltedEvent& ExecutionHalted()
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return OnExecutionHalted;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
 	UE_DEPRECATED(5.3, "Please use SetDebugInfo in the ExtendedExecuteContext.")
 	void SetDebugInfo(FRigVMDebugInfo* InDebugInfo) { }
-
-	UE_DEPRECATED(5.3, "Please use GetHaltedAtBreakpoint in the RigVMHost.")
-	const FRigVMBreakpoint& GetHaltedAtBreakpoint() const { static FRigVMBreakpoint Dummy; return Dummy; }
-
-	UE_DEPRECATED(5.3, "Please use SetBreakpointAction in the RigVMHost.")
-	void SetBreakpointAction(const ERigVMBreakpointAction& Action) { }
 #endif
 
 	UE_DEPRECATED(5.3, "Please use GetNumExecutions() in the ExtendedExecuteContext.")
@@ -986,7 +962,18 @@ public:
 	RIGVM_API void InvalidateCachedMemory(FRigVMExtendedExecuteContext& Context);
 
 private:
-	RIGVM_API void InstructionOpEval(FRigVMExtendedExecuteContext& Context, int32 InstructionIndex, int32 InHandleBaseIndex, const TFunctionRef<void(FRigVMExtendedExecuteContext& Context, int32 InHandleIndex, const FRigVMBranchInfoKey& InBranchInfoKey, const FRigVMOperand& InArg)>& InOpFunc);
+	RIGVM_API void InstructionOpEval(
+		FRigVMExtendedExecuteContext& Context,
+		FRigVMRegistryHandle& RegistryHandle,
+		int32 InstructionIndex,
+		int32 InHandleBaseIndex,
+		const TFunctionRef<void(
+			FRigVMExtendedExecuteContext& /*Context*/,
+			FRigVMRegistryHandle& /*RegistryHandle*/,
+			int32 /*InHandleIndex*/,
+			const FRigVMBranchInfoKey& /*InBranchInfoKey*/,
+			const FRigVMOperand& /*InArg*/
+		)>& InOpFunc);
 	RIGVM_API void PrepareMemoryForExecution(FRigVMExtendedExecuteContext& Context);
 	RIGVM_API void CacheMemoryHandlesIfRequired(FRigVMExtendedExecuteContext& Context);
 	RIGVM_API void RebuildByteCodeOnLoad();
@@ -1008,12 +995,9 @@ protected:
 public:
 	RIGVM_API bool ValidateBytecode();
 	RIGVM_API void RefreshArgumentNameCaches();
+	RIGVM_API TArray<const UObject*> GetUserDefinedDependencies(const TArray<const FRigVMMemoryStorageStruct*> InMemory);
 
 private:
-
-#if WITH_EDITOR
-	RIGVM_API bool ShouldHaltAtInstruction(FRigVMExtendedExecuteContext& Context, const FName& InEventName, const int32 InstructionIndex);
-#endif
 
 	UPROPERTY()
 	TArray<FName> FunctionNamesStorage;
@@ -1063,7 +1047,7 @@ private:
 	// debug watch register memory needs to be cleared for each execution
 	RIGVM_API void ClearDebugMemory(FRigVMExtendedExecuteContext& Context);
 
-	RIGVM_API void CacheSingleMemoryHandle(FRigVMExtendedExecuteContext& Context, int32 InHandleIndex, const FRigVMBranchInfoKey& InBranchInfoKey, const FRigVMOperand& InArg, bool bForExecute = false);
+	RIGVM_API void CacheSingleMemoryHandle(FRigVMExtendedExecuteContext& Context, const FRigVMRegistryHandle& InRegistry, int32 InHandleIndex, const FRigVMBranchInfoKey& InBranchInfoKey, const FRigVMOperand& InArg, bool bForExecute = false);
 
 	void CopyOperandForDebuggingIfNeeded(FRigVMExtendedExecuteContext& Context, const FRigVMOperand& InArg, const FRigVMMemoryHandle& InHandle)
 	{
@@ -1145,14 +1129,6 @@ private:
 
 	mutable TArray<FName> EntryNames;
 
-	UE_DEPRECATED(5.3, "Please use OnExecutionReachedExit in the ExtendedExecuteContext.")
-	FExecutionReachedExitEvent OnExecutionReachedExit;
-
-#if WITH_EDITOR
-	UE_DEPRECATED(5.3, "Please use OnExecutionHalted in the ExtendedExecuteContext.")
-	FExecutionHaltedEvent OnExecutionHalted;
-#endif
-
 protected:
 	RIGVM_API const URigVMHost* GetHostCDO() const;
 
@@ -1164,7 +1140,8 @@ protected:
 	RIGVM_API void StartProfiling(FRigVMExtendedExecuteContext& Context);
 	RIGVM_API void StopProfiling(FRigVMExtendedExecuteContext& Context);
 
-	FCriticalSection ResolveFunctionsMutex;
+	FTransactionallySafeCriticalSection ResolveFunctionsMutex;
+	mutable FTransactionallySafeCriticalSection CreateLocalizedRegistryMutex;
 
 	friend class URigVMCompiler;
 	friend struct FRigVMCompilerWorkData;

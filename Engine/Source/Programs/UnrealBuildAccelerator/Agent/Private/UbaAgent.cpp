@@ -80,6 +80,7 @@ namespace uba
 		logger.Info(TC("  -proxyaddr=<addr>       Which address that agent will use if being assigned to be proxy for other agents. If not set it will automatically fetch"));
 		logger.Info(TC("  -maxcpu=<number>        Max number of processes that can be started. Defaults to \"%u\" on this machine"), DefaultProcessorCount);
 		logger.Info(TC("  -mulcpu=<number>        This value multiplies with number of cpu to figure out max cpu. Defaults to 1.0"));
+		logger.Info(TC("  -mincon=<number>        Min number of connections for agent. Defaults to 1 (amount up to max will depend on ping)"));
 		logger.Info(TC("  -maxcon=<number>        Max number of connections that can be started by agent. Defaults to \"%u\" (amount up to max will depend on ping)"), DefaultMaxConnectionCount);
 		logger.Info(TC("  -maxworkers=<number>    Max number of workers is started by agent. Defaults to \"%u\""), DefaultProcessorCount);
 		logger.Info(TC("  -capacity=<gigaby>      Capacity of local store. Defaults to %u gigabytes"), DefaultCapacityGb);
@@ -108,6 +109,7 @@ namespace uba
 		logger.Info(TC("  -noproxy                Does not allow this agent to be a storage proxy for other agents"));
 		logger.Info(TC("  -proxyuselocalstorage   Storage proxy will use local storage to see if files exist"));
 		logger.Info(TC("  -nocloud                Will not try to connect to cloud meta data server (this can take time during first startup)"));
+		logger.Info(TC("  -notips                 Disable printing of tips at startup"));
 		logger.Info(TC("  -killrandom             Kills random process and exit session"));
 		logger.Info(TC("  -memwait=<percent>      The amount of memory needed to spawn a process. Set this to 100 to disable. Defaults to 80%%"));
 		logger.Info(TC("  -memkill=<percent>      The amount of memory needed before processes starts to be killed. Set this to 100 to disable. Defaults to 90%%"));
@@ -344,6 +346,7 @@ namespace uba
 		u32 maxProcessCount = DefaultProcessorCount;
 		u32 maxWorkerCount = DefaultProcessorCount;
 		float mulProcessValue = 1.0f;
+		u32 minConnectionCount = 1;
 		u32 maxConnectionCount = DefaultMaxConnectionCount;
 		u32 storageCapacityGb = DefaultCapacityGb;
 		StringBuffer<256> host;
@@ -367,6 +370,7 @@ namespace uba
 		bool allowProxy = true;
 		bool proxyUseLocalStorage = false;
 		bool couldBeCloud = true;
+		bool printTips = true;
 		bool useStorage = true;
 		bool resetStore = false;
 		bool quiet = false;
@@ -448,6 +452,13 @@ namespace uba
 			{
 				if (!parseValue(mulProcessValue))
 					return false;
+			}
+			else if (name.Equals(TCV("-mincon")))
+			{
+				if (!parseValue(minConnectionCount))
+					return false;
+				if (minConnectionCount == 0)
+					return PrintHelp(TC("Invalid value for -mincon"));
 			}
 			else if (name.Equals(TCV("-maxcon")) || name.Equals(TCV("-maxtcp")))
 			{
@@ -709,6 +720,10 @@ namespace uba
 			{
 				couldBeCloud = false;
 			}
+			else if (name.Equals(TCV("-notips")))
+			{
+				printTips = false;
+			}
 			else if (name.Equals(TCV("-command")))
 			{
 				if (!parseValue(command))
@@ -744,6 +759,8 @@ namespace uba
 		if (memKillLoadPercent < memWaitLoadPercent)
 			memKillLoadPercent = memWaitLoadPercent;
 
+		if (maxConnectionCount < minConnectionCount)
+			maxConnectionCount = minConnectionCount;
 
 		FilteredLogWriter logWriter(g_consoleLogWriter, verbose ? LogEntryType_Debug : LogEntryType_Detail);
 		LoggerWithWriter logger(logWriter, TC(""));
@@ -839,6 +856,9 @@ namespace uba
 		if constexpr (!IsArmBinary)
 			if (IsRunningArm())
 				logger.Warning(TC("  Running x64 binary on arm64 system. Use arm binaries instead"));
+
+		if (!NetworkBackendTcp::CheckEnvironment(logger, printTips))
+			return false;
 
 		logger.Info(TC(""));
 
@@ -1182,7 +1202,7 @@ namespace uba
 				continue;
 
 			Event wakeupSessionWait(false);
-			Atomic<u32> targetConnectionCount = 1;
+			Atomic<u32> targetConnectionCount = minConnectionCount;
 			StorageClient* storageClient = nullptr;
 
 
@@ -1239,7 +1259,6 @@ namespace uba
 				};
 
 			StorageClientCreateInfo storageInfo(*client, g_rootDir.data);
-			storageInfo.Apply(config);
 			storageInfo.rootDir = g_rootDir.data;
 			storageInfo.casCapacityBytes = storageCapacity;
 			storageInfo.storeCompressed = storeCompressed;
@@ -1254,6 +1273,7 @@ namespace uba
 			storageInfo.proxyPort = proxyPort;
 			storageInfo.proxyAddress = proxyAddr.c_str();
 			storageInfo.writeToDisk = useStorage;
+			storageInfo.Apply(config);
 
 			storageClient = new StorageClient(storageInfo);
 			auto bscsg = MakeGuard([&]() { delete storageClient; });
@@ -1467,7 +1487,7 @@ namespace uba
 				// For every 15ms latency on "best ping") we increase targetConnectionCount up to maxConnectionCount
 				if (!storageClient->IsUsingProxy())
 					if (u64 bestPing = sessionClient->GetBestPing())
-						targetConnectionCount = Min(u32(TimeToMs(bestPing) / 15), maxConnectionCount);
+						targetConnectionCount = Max(minConnectionCount, Min(u32(TimeToMs(bestPing) / 15), maxConnectionCount));
 
 				if (!isTerminating)
 				{

@@ -19,8 +19,9 @@ using HordeServer.Agents;
 using HordeServer.Agents.Pools;
 using HordeServer.Artifacts;
 using HordeServer.Commits;
+using HordeServer.Configuration;
 using HordeServer.Devices;
-using HordeServer.Perforce;
+using HordeServer.VersionControl.Perforce;
 using HordeServer.Plugins;
 using HordeServer.Projects;
 using HordeServer.Streams;
@@ -92,7 +93,7 @@ namespace HordeServer
 		private readonly Dictionary<StreamId, StreamConfig> _streamLookup = new Dictionary<StreamId, StreamConfig>();
 
 		/// <inheritdoc/>
-		public Task PostLoadAsync(PluginConfigOptions configOptions)
+		public void PostLoad(PluginConfigOptions configOptions)
 		{
 			Acl = configOptions.ParentAcl;
 			Streams = Projects.SelectMany(x => x.Streams).ToList();
@@ -102,7 +103,7 @@ namespace HordeServer
 			foreach (ProjectConfig project in Projects)
 			{
 				_projectLookup.Add(project.Id, project);
-				project.PostLoad(project.Id, configOptions.ParentAcl, ArtifactTypes);
+				project.PostLoad(project.Id, configOptions.ParentAcl, ArtifactTypes, configOptions.Logger);
 
 				foreach (StreamConfig stream in project.Streams)
 				{
@@ -116,8 +117,6 @@ namespace HordeServer
 			}
 
 			UpdateWorkspacesForPools(configOptions.Plugins);
-
-			return Task.CompletedTask;
 		}
 
 		void UpdateWorkspacesForPools(IEnumerable<IPluginConfig> plugins)
@@ -427,11 +426,13 @@ namespace HordeServer
 		/// <summary>
 		/// Password for the user
 		/// </summary>
+		[ResolveSecret]
 		public string? Password { get; set; } = String.Empty;
 
 		/// <summary>
 		/// Login ticket for the user (will be used instead of password if set)
 		/// </summary>
+		[ResolveSecret]
 		public string? Ticket { get; set; } = String.Empty;
 	}
 
@@ -465,7 +466,7 @@ namespace HordeServer
 		/// <summary>
 		/// Whether to use partitioned workspaces on this server
 		/// </summary>
-		public bool SupportsPartitionedWorkspaces { get; set; } = true;
+		public bool SupportsPartitionedWorkspaces { get; set; } = false;
 
 		/// <summary>
 		/// List of servers

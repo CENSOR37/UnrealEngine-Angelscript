@@ -1,11 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "AESGCMHandlerComponent.h"
+#include "HAL/ConsoleManager.h"
 
 #include "PlatformCryptoTypes.h"
 
 IMPLEMENT_MODULE( FAESGCMHandlerComponentModule, AESGCMHandlerComponent )
-
 
 const int32 FAESGCMHandlerComponent::KeySizeInBytes;
 const int32 FAESGCMHandlerComponent::BlockSizeInBytes;
@@ -88,7 +88,7 @@ bool FAESGCMHandlerComponent::IsValid() const
 }
 
 
-// Incoming & Outgoing pakcets will always operate on byte level. No bit-aligned stuff is supported here for efficiency reasons.
+// Incoming & Outgoing packets will always operate on byte level. No bit-aligned stuff is supported here for efficiency reasons.
 
 // Encrypted packed layout: 
 // [iv:12] [auth:16] [ciphertext:N]
@@ -176,7 +176,6 @@ void FAESGCMHandlerComponent::Incoming(FIncomingPacketRef PacketRef)
 			TArrayView<uint8> CipherText { PacketData, static_cast<int32>(PacketBytes) };
 
 			UE_LOG(PacketHandlerLog, VeryVerbose, TEXT("AESGCM packet handler received %d bytes before decryption."), CipherText.Num());
-
 			uint8 PlainText[MAX_PACKET_SIZE];
 
 			// Decrypt payload and verify AuthTag
@@ -237,7 +236,7 @@ void FAESGCMHandlerComponent::Outgoing(FBitWriter& Packet, FOutPacketTraits& Tra
 				Packet.SetError();
 				return;
 			}
-			 
+
 			// Make sure there is enough space allocated for outgoing packet memory
 			int64 NewPacketByteCount = IVSizeInBytes + AuthTagSizeInBytes + PlainText.Num();
 			if (NewPacketByteCount * 8 > Packet.GetMaxBits())
@@ -255,7 +254,7 @@ void FAESGCMHandlerComponent::Outgoing(FBitWriter& Packet, FOutPacketTraits& Tra
 
 			FPlatformMemory::Memcpy(NewPacketData, AuthTag.GetData(), AuthTag.Num());
 			NewPacketData += AuthTag.Num();
-			
+
 			FPlatformMemory::Memcpy(NewPacketData, CipherText, PlainText.Num());
 
 			// Set how many valid bits there are in the new packet
@@ -301,7 +300,7 @@ EPlatformCryptoResult FAESGCMHandlerComponent::Decrypt(TArrayView<uint8> OutPlai
 		return Result;
 	}
 
-	if (OutPlaintext.Num() < Decryptor->GetUpdateBufferSizeBytes(InCiphertext) + Decryptor->GetFinalizeBufferSizeBytes())
+	if (OutPlaintext.Num() < InCiphertext.Num())
 	{
 		// not enough space in plaintext output array
 		return EPlatformCryptoResult::Failure;
@@ -339,7 +338,7 @@ EPlatformCryptoResult FAESGCMHandlerComponent::Encrypt(TArrayView<uint8> OutCiph
 		return Result;
 	}
 
-	if (OutCipherText.Num() < Encryptor->GetUpdateBufferSizeBytes(InPlaintext) + Encryptor->GetFinalizeBufferSizeBytes())
+	if (OutCipherText.Num() < InPlaintext.Num())
 	{
 		// not enough space in ciphertext output array
 		return EPlatformCryptoResult::Failure;
@@ -377,9 +376,9 @@ EPlatformCryptoResult FAESGCMHandlerComponent::Encrypt(TArrayView<uint8> OutCiph
 
 int32 FAESGCMHandlerComponent::GetReservedPacketBits() const
 {
-	// Worst case includes the IV and AuthTag
-	// For unencrypted packets it is just an extra one byte, which is smaller
-	return (IVSizeInBytes + AuthTagSizeInBytes) * 8;
+	// Worst case includes padding up to the next whole byte and the IV and AuthTag
+	// For unencrypted packets it is padding plus an extra one byte, which is smaller
+	return 7 + (IVSizeInBytes + AuthTagSizeInBytes) * 8;
 }
 
 void FAESGCMHandlerComponent::CountBytes(FArchive& Ar) const

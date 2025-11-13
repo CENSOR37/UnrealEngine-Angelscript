@@ -8,6 +8,7 @@
 #include "Apple/ApplePlatformMisc.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "Apple/ApplePlatformCrashContext.h"
+#include "Delegates/Delegate.h"
 #include "HAL/ExceptionHandling.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformOutputDevices.h"
@@ -34,7 +35,9 @@
 #include "Misc/SecureHash.h"
 #include "Modules/ModuleManager.h"
 #include "Templates/Function.h"
+#include "Templates/UniquePtr.h"
 #include "Containers/StringConv.h"
+#include "Containers/StringView.h"
 #include "Apple/PreAppleSystemHeaders.h"
 
 #if !PLATFORM_TVOS && !PLATFORM_VISIONOS
@@ -91,9 +94,30 @@ namespace UE::FIOSPlatformMisc
 {
 	// Used to monitor network state. Replaces the deprecated SCNetworkReachability API.
 	// Note: defined here to not force objcisims into the header which is included on non-objc platforms
-	nw_path_monitor_t PathMonitor = nullptr;
-	nw_path_t CachedNetworkPath = nullptr;
-	ENetworkConnectionType LastReportedNetworkType = ENetworkConnectionType::Unknown;
+	static nw_path_monitor_t PathMonitor = nullptr;
+	static nw_path_t CachedNetworkPath = nullptr;
+	static ENetworkConnectionType LastReportedNetworkType = ENetworkConnectionType::Unknown;
+
+	static TMulticastDelegate<void(::FIOSPlatformMisc::FNetworkConnectionCharacteristics), FDefaultTSDelegateUserPolicy> OnNetworkConnectionCharacteristicsChanged;
+
+	// This is called from a whatever task graph thread picks.
+	static void NotifyAboutNetworkConnectionCharacteristicsChange(nw_path_t InPath)
+	{
+		::FIOSPlatformMisc::FNetworkConnectionCharacteristics Details;
+		
+		Details.bSupportsDNS   = nw_path_has_dns(InPath);
+		Details.bSupportsIPv4  = nw_path_has_ipv4(InPath);
+		Details.bSupportsIPv6  = nw_path_has_ipv6(InPath);
+		Details.bIsConstrained = nw_path_is_constrained(InPath);
+		Details.bIsExpensive   = nw_path_is_expensive(InPath);
+		
+		// Path's reference count was increased to guarantee it lives
+		// til this moment of time. Refer to nw_path_monitor_set_update_handler
+		// callback below. However, we just used it, so:
+		nw_release(InPath);
+
+		OnNetworkConnectionCharacteristicsChanged.Broadcast(Details);
+	}
 
 	static ENetworkConnectionType CheckNetworkConnectionType()
 	{
@@ -157,7 +181,7 @@ namespace UE::FIOSPlatformMisc
 			}
 		}
 	}
-}
+} // UE::FIOSPlatformMisc
 
 void FIOSPlatformMisc::PlatformInit()
 {
@@ -249,7 +273,10 @@ void FIOSPlatformMisc::PlatformInit()
 		UE::FIOSPlatformMisc::PathMonitor, 
 		^(nw_path_t InPath)
 		{
-			UE_LOG(LogInit, Log, TEXT("Network path changed"));
+			bool bIsConstrained = nw_path_is_constrained(InPath);
+			bool bIsExpensive   = nw_path_is_expensive(InPath);
+
+			UE_LOG(LogInit, Log, TEXT("Network path changed (IsConstrained=%d, IsExpensive=%d)"), bIsConstrained, bIsExpensive);
 			
 			// cache the path we get
 			if (UE::FIOSPlatformMisc::PathMonitor != nullptr)
@@ -266,14 +293,28 @@ void FIOSPlatformMisc::PlatformInit()
 					UE::FIOSPlatformMisc::LastReportedNetworkType = ConnectionType;
 					FFunctionGraphTask::CreateAndDispatchWhenReady([ConnectionType]() {
 						FCoreDelegates::OnNetworkConnectionChanged.Broadcast(ConnectionType);
-					}, TStatId(), NULL, ENamedThreads::GameThread);
+					}, TStatId(), nullptr, ENamedThreads::GameThread);
 				}
+				
+				// Adding a reference, so path survives to the task body.
+				nw_retain(InPath);
+				FFunctionGraphTask::CreateAndDispatchWhenReady(
+				// nw_path_t is actually a pointer, so captured by value.
+				[InPath] ()
+				{
+					UE::FIOSPlatformMisc::NotifyAboutNetworkConnectionCharacteristicsChange(InPath);
+				}, TStatId());
 			}
 		}
 	);
 	
 	nw_path_monitor_set_queue(UE::FIOSPlatformMisc::PathMonitor, dispatch_get_main_queue());
 	nw_path_monitor_start(UE::FIOSPlatformMisc::PathMonitor);
+}
+
+TMulticastDelegateRegistration<void(FIOSPlatformMisc::FNetworkConnectionCharacteristics), FDefaultTSDelegateUserPolicy>& FIOSPlatformMisc::OnNetworkConnectionCharacteristicsChanged()
+{
+	return UE::FIOSPlatformMisc::OnNetworkConnectionCharacteristicsChanged;
 }
 
 // Defines the PlatformFeatures module name for iOS, used by PlatformFeatures.h.
@@ -410,6 +451,26 @@ bool FIOSPlatformMisc::IsInLowPowerMode()
     return false;
 }
 
+bool FIOSPlatformMisc::IsDesignedForIpadOnVisionOS()
+{
+	static BOOL bIsVision;
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		bIsVision = (NSClassFromString(@"UIWindowSceneGeometryPreferencesVision") != nil);
+	});
+	return bIsVision;
+}
+
+bool FIOSPlatformMisc:: IsDesignedForIpadOnMacOS()
+{
+	static BOOL bIsMac;
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		bIsMac = (NSClassFromString(@"UIWindowSceneGeometryPreferencesMac") != nil);
+	});
+	return bIsMac;
+}
+
 
 #if !PLATFORM_TVOS && !PLATFORM_VISIONOS
 UIInterfaceOrientationMask GetUIInterfaceOrientationMask(EDeviceScreenOrientation ScreenOrientation)
@@ -477,30 +538,16 @@ void FIOSPlatformMisc::SetAllowedDeviceOrientation(EDeviceScreenOrientation NewA
 	AllowedDeviceOrientation = NewAllowedDeviceOrientation;
 	
 #if !PLATFORM_TVOS && !PLATFORM_VISIONOS
-	[IOSAppDelegate GetDelegate].IOSView->SupportedInterfaceOrientations = GetUIInterfaceOrientationMask(NewAllowedDeviceOrientation);
-#endif
-	
-	// Notify the view controller about a change in supported interface orientations.
-	
-#if !PLATFORM_TVOS
-	dispatch_async(dispatch_get_main_queue(),
-		^{
-			if (@available(iOS 16.0, visionOS 1.0, *))
-			{
-				[[IOSAppDelegate GetDelegate].IOSController setNeedsUpdateOfSupportedInterfaceOrientations];
-			}
-#if !PLATFORM_VISIONOS
-			else
-			{
-// Deprecated iOS16 - suppress warning if deployment target	>= iOS16
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-				[UIViewController attemptRotationToDeviceOrientation];
-#pragma clang diagnostic pop
-			}
-#endif
-		}
-	);
+	IOSAppDelegate* AppDelegate = [IOSAppDelegate GetDelegate];
+	AppDelegate.IOSView->SupportedInterfaceOrientations = GetUIInterfaceOrientationMask(NewAllowedDeviceOrientation);
+
+	FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] SetAllowedDeviceOrientation mask %d\n"), (int)GetUIInterfaceOrientationMask(NewAllowedDeviceOrientation));
+
+	// Check rotation state
+	[AppDelegate didRotate:nil];
+
+	// Attempt to rotate to desired orientation
+	[IOSAppDelegate UpdateSupportedInterfaceOrientations];
 #endif
 }
 
@@ -964,9 +1011,23 @@ bool FIOSPlatformMisc::HasMemoryWarningHandler()
 
 void FIOSPlatformMisc::HandleLowMemoryWarning()
 {
+#if UE_BUILD_SHIPPING || UE_BUILD_TEST
+	static double LastPrintTime = 0;
+	const double CurrentTime = FPlatformTime::Seconds();
+	const double CheckInterval = 0.05; // Wait at least 50ms before re-printing information
+
+	if (CurrentTime >= LastPrintTime + CheckInterval)
+	{
+		LastPrintTime = CurrentTime;
+#endif
+
 	UE_LOG(LogInit, Log, TEXT("Low Memory Warning Triggered"));
 	UE_LOG(LogInit, Log, TEXT("Free Memory at Startup: %d MB"), GStartupFreeMemoryMB);
 	UE_LOG(LogInit, Log, TEXT("Free Memory Now       : %d MB"), GetFreeMemoryMB());
+
+#if UE_BUILD_SHIPPING || UE_BUILD_TEST
+	}
+#endif
 
 	if(GMemoryWarningHandler != NULL)
 	{
@@ -1014,7 +1075,7 @@ FString FIOSPlatformMisc::GetOSVersion()
 	return FString([[UIDevice currentDevice] systemVersion]);
 }
 
-bool FIOSPlatformMisc::GetDiskTotalAndFreeSpace(const FString& InPath, uint64& TotalNumberOfBytes, uint64& NumberOfFreeBytes)
+bool FIOSPlatformMisc::GetDiskTotalAndFreeSpace(const FString& InPath, uint64& OutTotalNumberOfBytes, uint64& OutNumberOfFreeBytes, bool bInIncludeFreeable)
 {
     SCOPED_AUTORELEASE_POOL;
 
@@ -1022,24 +1083,28 @@ bool FIOSPlatformMisc::GetDiskTotalAndFreeSpace(const FString& InPath, uint64& T
 #if !PLATFORM_TVOS
     bool GetValueSuccess = false;
     
+	// NSURLVolumeAvailableCapacityForImportantUsageKey
+	// This key is more reliable because of how much free space can be "on demand" on iOS - on devices we've seen as much as 100gb
+	// difference between the "ImportantUsage" and "Capacity" keys. Capacity is almost certainly not what you want. However, because "ImportantUsage" involves
+	// accumulating all the data that could be freed if needed, it can be very slow (upwards of 100ms).
     NSNumber *FreeBytes = nil;
     NSURL *URL = [NSURL fileURLWithPath : NSHomeDirectory()];
-    GetValueSuccess = [URL getResourceValue : &FreeBytes forKey : NSURLVolumeAvailableCapacityForImportantUsageKey error : nil];
+    GetValueSuccess = [URL getResourceValue : &FreeBytes forKey : (bInIncludeFreeable ? NSURLVolumeAvailableCapacityForImportantUsageKey : NSURLVolumeAvailableCapacityKey) error : nil];
     if (FreeBytes)
     {
-        NumberOfFreeBytes = [FreeBytes longLongValue];
+        OutNumberOfFreeBytes = [FreeBytes longLongValue];
     }
     
     NSNumber *TotalBytes = nil;
     GetValueSuccess = GetValueSuccess &&[URL getResourceValue : &TotalBytes forKey : NSURLVolumeTotalCapacityKey error : nil];
     if (TotalBytes)
     {
-        TotalNumberOfBytes = [TotalBytes longLongValue];
+        OutTotalNumberOfBytes = [TotalBytes longLongValue];
     }
     
     if (GetValueSuccess
-        && (NumberOfFreeBytes > 0)
-        && (TotalNumberOfBytes > 0))
+        && (OutNumberOfFreeBytes > 0)
+        && (OutTotalNumberOfBytes > 0))
     {
         return true;
     }
@@ -1050,12 +1115,15 @@ bool FIOSPlatformMisc::GetDiskTotalAndFreeSpace(const FString& InPath, uint64& T
         NSDictionary<NSFileAttributeKey, id>* FSStat = [[NSFileManager defaultManager] attributesOfFileSystemForPath:NSHomeDirectory() error : nil];
         if (FSStat)
         {
-            NumberOfFreeBytes = [[FSStat objectForKey : NSFileSystemFreeSize] longLongValue];
-            TotalNumberOfBytes = [[FSStat objectForKey : NSFileSystemSize] longLongValue];
+            OutNumberOfFreeBytes = [[FSStat objectForKey : NSFileSystemFreeSize] longLongValue];
+            OutTotalNumberOfBytes = [[FSStat objectForKey : NSFileSystemSize] longLongValue];
 
             return true;
         }
 
+		// This should almost never happen to make sure to leave a breadcrumb if it does since
+		// callers are probably not checking results.
+		UE_LOG(LogInit, Warning, TEXT("Call to GetDiskTotalAndFreeSpace failed."));
         return false;
     }
 }
@@ -1256,7 +1324,9 @@ void FIOSPlatformMisc::ShareURL(const FString& URL, const FText& Description, in
 {
 	NSString* SharedString = [NSString stringWithFString:Description.ToString()];
 	NSURL* SharedURL = [NSURL URLWithString:[NSString stringWithFString:URL]];
-	CGRect PopoverLocation = CGRectMake(LocationHintX, LocationHintY, 1, 1);
+    
+    float ScaleFactor = (float)[IOSAppDelegate GetDelegate].IOSView.contentScaleFactor;
+    __block CGRect PopoverLocation = CGRectMake(LocationHintX/ScaleFactor, LocationHintY/ScaleFactor, 10, 10);
 
 	dispatch_async(dispatch_get_main_queue(),^ {
 		NSArray* ObjectsToShare = @[SharedString, SharedURL];
@@ -1482,216 +1552,287 @@ FString FIOSPlatformMisc::GetPendingActivationProtocol()
 	return FString(ActivationProtocol);
 }
 
+namespace UE::FIOSPlatformMisc::Entitlements
+{
+
 // See for more information about the Blobs
 // https://opensource.apple.com/source/xnu/xnu-4570.61.1/osfmk/kern/cs_blobs.h.auto.html
 
 typedef struct __Blob {
-    uint32_t magic;
-    uint32_t length;
-    char data[];
+	uint32_t magic;
+	uint32_t length;
+	char data[];
 } CS_GenericBlob;
 
 typedef struct __BlobIndex {
-    uint32_t type;
-    uint32_t offset;
+	uint32_t type;
+	uint32_t offset;
 } CS_BlobIndex;
 
 typedef struct __MultiBlob {
-    uint32_t magic;
-    uint32_t length;
-    uint32_t count;
-    CS_BlobIndex index[];
+	uint32_t magic;
+	uint32_t length;
+	uint32_t count;
+	CS_BlobIndex index[];
 } CS_MultiBlob;
 
-extern NSString *EntitlementsData(void)
+struct FEntitlementsData
 {
-    // iterate through the headers to find the executable, since only the executable has the entitlements
-    const struct mach_header_64* executableHeader = nullptr;
-    char* ImageName = nullptr;
-    for (uint32_t i = 0; i < _dyld_image_count() && executableHeader == nullptr; i++)
-    {
-        const struct mach_header_64 *header = (struct mach_header_64 *)_dyld_get_image_header(i);
-        if (header->filetype == MH_EXECUTE)
-        {
-            ImageName = (char *)_dyld_get_image_name(i);
-            executableHeader = header;
-        }
-    }
+	FEntitlementsData() = default;
+	
+	FEntitlementsData(void* InData, uint32 InByteSize)
+		: Data(InData)
+		, ByteSize(InByteSize)
+	{
+	}
+	
+	struct FDeleteByFree
+	{
+		void operator()(void* Ptr) const
+		{
+			free(Ptr);
+		}
+	};
+	
+	TUniquePtr<void, FDeleteByFree> Data;
+	uint32 ByteSize = 0;
+};
 
-    if (executableHeader == nullptr)
-    {
-        return nil;
-    }
+static FEntitlementsData TryFindEntitlementsData()
+{
+	// iterate through the headers to find the executable, since only the executable has the entitlements
+	const struct mach_header_64* executableHeader = nullptr;
+	char* ImageName = nullptr;
+	for (uint32_t i = 0; i < _dyld_image_count() && executableHeader == nullptr; i++)
+	{
+		const struct mach_header_64 *header = (struct mach_header_64 *)_dyld_get_image_header(i);
+		if (header->filetype == MH_EXECUTE)
+		{
+			ImageName = (char *)_dyld_get_image_name(i);
+			executableHeader = header;
+		}
+	}
 
-    // verify that it's a 64bit app
-    if (executableHeader->magic != MH_MAGIC_64)
-    {
+	if (executableHeader == nullptr)
+	{
+		return {};
+	}
+
+	// verify that it's a 64bit app
+	if (executableHeader->magic != MH_MAGIC_64)
+	{
 		FPlatformMisc::LowLevelOutputDebugString(TEXT("Executable is NOT 64bit. Entitlement retrieval not supported.\n"));
-        return nil;
-    }
-    uintptr_t cursor = (uintptr_t)executableHeader + sizeof(struct mach_header_64);
-    const struct linkedit_data_command *segmentCommand = NULL;
+		return {};
+	}
+	uintptr_t cursor = (uintptr_t)executableHeader + sizeof(struct mach_header_64);
+	const struct linkedit_data_command *segmentCommand = NULL;
 
-    for (uint32_t i = 0; i < executableHeader->ncmds; i++, cursor += segmentCommand->cmdsize)
-    {
-        segmentCommand = (struct linkedit_data_command *)cursor;
-    
-        switch (segmentCommand->cmd)
-        {
-            case LC_CODE_SIGNATURE:
+	for (uint32_t i = 0; i < executableHeader->ncmds; i++, cursor += segmentCommand->cmdsize)
+	{
+		segmentCommand = (struct linkedit_data_command *)cursor;
+	
+		switch (segmentCommand->cmd)
+		{
+			case LC_CODE_SIGNATURE:
 				FPlatformMisc::LowLevelOutputDebugString(TEXT("LC_CODE_SIGNATURE found\n"));
-                break;
-            default:
-                continue;
-        }
+				break;
+			default:
+				continue;
+		}
 
-        const struct linkedit_data_command *dataCommand = (const struct linkedit_data_command *)segmentCommand;
+		const struct linkedit_data_command *dataCommand = (const struct linkedit_data_command *)segmentCommand;
 
-        FILE* file = fopen(ImageName, "rb");
-        if (file == NULL)
-        {
+		FILE* file = fopen(ImageName, "rb");
+		if (file == nullptr)
+		{
 			FPlatformMisc::LowLevelOutputDebugString(TEXT("Could not open binary file\n"));
-            return nil;
-        }
-        CS_MultiBlob multiBlob;
-        int isSuccess = fseek(file, UInt64(dataCommand->dataoff), SEEK_SET);
-        size_t Count = fread(&multiBlob, sizeof(CS_MultiBlob), 1, file);
-        uint32 multiBlobCount = ntohl(multiBlob.count);
-        CS_BlobIndex multiBlobIndex[multiBlobCount];
-        fread(&multiBlobIndex[0], sizeof(CS_BlobIndex) * multiBlobCount, 1, file);
-        
-        if (__builtin_bswap32(multiBlob.magic) != 0xfade0cc0)
-        {
-            fclose(file);
-            return nil;
-        }
-        
-        uint32 multiBlobSize = sizeof(multiBlob);
-        uint32 blobSize = sizeof(CS_GenericBlob);
+			return {};
+		}
+		CS_MultiBlob multiBlob;
+		int isSuccess = fseek(file, UInt64(dataCommand->dataoff), SEEK_SET);
+		size_t Count = fread(&multiBlob, sizeof(CS_MultiBlob), 1, file);
+		uint32 multiBlobCount = ntohl(multiBlob.count);
+		CS_BlobIndex multiBlobIndex[multiBlobCount];
+		fread(&multiBlobIndex[0], sizeof(CS_BlobIndex) * multiBlobCount, 1, file);
+		
+		if (__builtin_bswap32(multiBlob.magic) != 0xfade0cc0)
+		{
+			fclose(file);
+			return {};
+		}
+		
+		uint32 multiBlobSize = sizeof(multiBlob);
+		uint32 blobSize = sizeof(CS_GenericBlob);
 
-        for (int j = 0; j < multiBlobCount; j++)
-        {
-            uint32_t currentOffset = dataCommand->dataoff;
-            uint32_t blobOffset = ntohl(multiBlobIndex[j].offset);
-            CS_GenericBlob blob;
-            isSuccess = fseek(file, currentOffset + blobOffset, SEEK_SET);
-            Count = fread(&blob, sizeof(CS_GenericBlob), 1, file);
-            
+		for (int j = 0; j < multiBlobCount; j++)
+		{
+			uint32_t currentOffset = dataCommand->dataoff;
+			uint32_t blobOffset = ntohl(multiBlobIndex[j].offset);
+			CS_GenericBlob blob;
+			isSuccess = fseek(file, currentOffset + blobOffset, SEEK_SET);
+			Count = fread(&blob, sizeof(CS_GenericBlob), 1, file);
 
-            if (__builtin_bswap32(blob.magic) == 0xfade7171)
-            {
-                uint32 blobLength = ntohl(blob.length);
-                char data[blobLength];
-                fread(&data[0], sizeof(char) * blobLength, 1, file);
-                NSString *stringFromData = [NSString stringWithFormat: @"%s", data];
-                NSLog(@"%@", stringFromData);
-                fclose(file);
-                return stringFromData;
-            }
-            else
-            {
-                continue;
-            }
-        }
-        fclose(file);
-    }
-    return nil;
+			if (__builtin_bswap32(blob.magic) == 0xfade7171)
+			{
+				// Blob's length is magic+length+data
+				uint32 dataLength = ntohl(blob.length) - sizeof(uint32_t) * 2;
+				char* data = (char*)malloc(dataLength);
+				fread(&data[0], sizeof(char) * dataLength, 1, file);
+				NSLog(@"%s", data);
+				fclose(file);
+				return FEntitlementsData(data, dataLength);
+			}
+			else
+			{
+				continue;
+			}
+		}
+		fclose(file);
+	}
+	return {};
 }
 
-extern bool IsEntitlementPresentInEmbeddedProvision(const char *EntitlementsToFind)
+static bool IsPresentInEmbeddedProvision(const char *EntitlementsToFind)
 {
-    NSString* mobileprovisionPath = [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"embedded.mobileprovision"];
+	NSString* mobileprovisionPath = [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"embedded.mobileprovision"];
   
-    FILE* file = fopen([mobileprovisionPath cStringUsingEncoding:1],"rb");
+	FILE* file = fopen([mobileprovisionPath cStringUsingEncoding:1],"rb");
 
-    size_t entitlements_len = strlen(EntitlementsToFind);
-    
-    if (file == NULL)
-    {
-        NSLog(@"Mobile Provision not found");
-        return false;
-    }
+	size_t entitlements_len = strlen(EntitlementsToFind);
+	
+	if (file == NULL)
+	{
+		NSLog(@"Mobile Provision not found");
+		return false;
+	}
 
-    size_t readcount;
-    char buffer[1025]; //room for null
-    while(true)
-    {
-        readcount = fread(buffer, 1, 1024, file);
-        if (readcount <= 0)
-        {
-            break;
-        }
-        for(size_t i = 0; i < readcount; i++)
-        {
-            if(buffer[i] == 0)
-            {
-                buffer[i] = ' ';  // replace any null terminators that might be in the binary data
-            }
-        }
-        
-        buffer[readcount] = 0; // null terminate buffer!
-        char* entitlementskeyptr = strstr(buffer, EntitlementsToFind);
-        
-        if(entitlementskeyptr)
-        {
-            fseek(file, -readcount + entitlementskeyptr - buffer, SEEK_CUR); // seek to immediately after the entitlements key
-            readcount = fread(buffer, 1, 1024, file); // read 1024 bytes immediately after the entitlements key so we definitely get the value untruncated
-            // we don't expect any \0 characters between the key and the value, so we don't do the replace thing.
-            buffer[readcount] = 0; // null terminate buffer!
-            
-            // there could be keys following our one with their own true or false values that we could accidentally match if we just look for 'true' and return immediately.
-            char* trueptr = strstr(buffer, "true");
-            char* falseptr = strstr(buffer, "false");
-            
-            if(trueptr == NULL && falseptr == NULL)
-            {
+	size_t readcount;
+	char buffer[1025]; //room for null
+	while(true)
+	{
+		readcount = fread(buffer, 1, 1024, file);
+		if (readcount <= 0)
+		{
+			break;
+		}
+		for(size_t i = 0; i < readcount; i++)
+		{
+			if(buffer[i] == 0)
+			{
+				buffer[i] = ' ';  // replace any null terminators that might be in the binary data
+			}
+		}
+		
+		buffer[readcount] = 0; // null terminate buffer!
+		char* entitlementskeyptr = strstr(buffer, EntitlementsToFind);
+		
+		if(entitlementskeyptr)
+		{
+			fseek(file, -readcount + entitlementskeyptr - buffer, SEEK_CUR); // seek to immediately after the entitlements key
+			readcount = fread(buffer, 1, 1024, file); // read 1024 bytes immediately after the entitlements key so we definitely get the value untruncated
+			// we don't expect any \0 characters between the key and the value, so we don't do the replace thing.
+			buffer[readcount] = 0; // null terminate buffer!
+			
+			// there could be keys following our one with their own true or false values that we could accidentally match if we just look for 'true' and return immediately.
+			char* trueptr = strstr(buffer, "true");
+			char* falseptr = strstr(buffer, "false");
+			
+			if(trueptr == NULL && falseptr == NULL)
+			{
 				FPlatformMisc::LowLevelOutputDebugString(TEXT("Unexpected Behaviour. The entitlement key is found but its value is not set.\n"));
-                return false;
-            }
-            if(trueptr && falseptr == NULL)  // only true
-            {
+				return false;
+			}
+			if(trueptr && falseptr == NULL)  // only true
+			{
 				FPlatformMisc::LowLevelOutputDebugString(TEXT("Entitlements found in embedded mobile provision file.\n"));
-                return true;
-            }
-            if(trueptr == NULL && falseptr) // only false
-            {
+				return true;
+			}
+			if(trueptr == NULL && falseptr) // only false
+			{
 				FPlatformMisc::LowLevelOutputDebugString(TEXT("Entitlements found but set to false.\n"));
-                return false;
-            }
-            return (trueptr < falseptr); // return true if true comes before false
-        }
-        
-        if(readcount < 1024)
-        {
-            break; // end of file
-        }
-        
-        // seek back in case the entitlements was truncated.
-        fseek(file, -entitlements_len, SEEK_CUR);
-    }
-    fclose(file);
-    return false;
+				return false;
+			}
+			return (trueptr < falseptr); // return true if true comes before false
+		}
+		
+		if(readcount < 1024)
+		{
+			break; // end of file
+		}
+		
+		// seek back in case the entitlements was truncated.
+		fseek(file, -entitlements_len, SEEK_CUR);
+	}
+	fclose(file);
+	return false;
 }
 
-bool FIOSPlatformMisc::IsEntitlementEnabled(const char * EntitlementToCheck)
+static uint32 StripWhitespaceInline(ANSICHAR* Data, uint32 Length)
 {
-    NSString* TrueFlag = @"</key><true/>";
-    NSString* EntitlementsToFind = [NSString stringWithFormat: @"%s%@" , EntitlementToCheck, TrueFlag];
-    
-    NSString* CleanedEntitlementData = [EntitlementsData() stringByReplacingOccurrencesOfString: @"\\s+" withString: @"" options: NSRegularExpressionSearch range: NSMakeRange(0, EntitlementsToFind.length)];
+	check(Data);
 
-    CleanedEntitlementData = [[CleanedEntitlementData componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\t"]] componentsJoinedByString:@""];
-    CleanedEntitlementData = [[CleanedEntitlementData componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] componentsJoinedByString:@""];
+	ANSICHAR* Write = Data;
+	const ANSICHAR* Read    = Data;
+	const ANSICHAR* ReadEnd = Read + Length;
+	
+	while (Read != ReadEnd)
+	{
+		if (!TChar<ANSICHAR>::IsWhitespace(*Read))
+		{
+			*Write++ = *Read;
+		}
+		++Read;
+	}
+	
+	check(Read >= Write);
+	uint32 NewLength = Length - (Read - Write);
+	
+	return NewLength;
+}
 
-    if ([CleanedEntitlementData rangeOfString: (@"%s", EntitlementsToFind)].location == NSNotFound)
+static bool IsPresentInCodeSignature(const char* EntitlementToCheck)
+{
+	check(EntitlementToCheck);
+	
+	FEntitlementsData RawEntitlements = TryFindEntitlementsData();
+	
+	bool bFound = false;
+
+	if (RawEntitlements.Data)
+	{
+		ANSICHAR* Data = reinterpret_cast<ANSICHAR*>(RawEntitlements.Data.Get());
+		uint32 Length = StripWhitespaceInline(Data, RawEntitlements.ByteSize);
+		
+		static_assert(sizeof(ANSICHAR) == sizeof(UTF8CHAR));
+		FUtf8StringView Entitlements = FUtf8StringView(reinterpret_cast<UTF8CHAR*>(Data), Length);
+		
+		const FUtf8StringView Needle = EntitlementToCheck;
+		const int32 Index = Entitlements.Find(Needle);
+		if (Index != INDEX_NONE)
+		{
+			Entitlements.RemovePrefix(Index + Needle.Len());
+			bFound = Entitlements.StartsWith("</key><true/>");
+		}
+	}
+	
+	return bFound;
+}
+
+} // namespace UE::FIOSPlatformMisc::Entitlements
+
+bool FIOSPlatformMisc::IsEntitlementEnabled(const char* EntitlementToCheck)
+{
+	check(EntitlementToCheck);
+	
+	bool bFound = UE::FIOSPlatformMisc::Entitlements::IsPresentInCodeSignature(EntitlementToCheck);
+	
+    if (!bFound)
     {
 		FPlatformMisc::LowLevelOutputDebugString(TEXT("Entitlements not found in binary Mach-O header. Looking at the embedded mobile provision file.\n"));
-        return IsEntitlementPresentInEmbeddedProvision(EntitlementToCheck);
+        return UE::FIOSPlatformMisc::Entitlements::IsPresentInEmbeddedProvision(EntitlementToCheck);
     }
-    else
-    {
-        return true;
-    }
+
+	return true;
 }
 
 void FIOSPlatformMisc::GetValidTargetPlatforms(TArray<FString>& TargetPlatformNames)

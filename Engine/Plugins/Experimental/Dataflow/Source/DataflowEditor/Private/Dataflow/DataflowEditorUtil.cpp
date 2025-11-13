@@ -14,14 +14,20 @@
 #include "DynamicMesh/MeshNormals.h"
 #include "Engine/SkeletalMesh.h"
 #include "Animation/Skeleton.h"
+#include "Misc/SlowTask.h"
 #include "GeometryCollection/Facades/CollectionRenderingFacade.h"
 #include "Materials/Material.h"
-
 
 using namespace UE::Geometry;
 
 namespace UE::Dataflow::Private
 {
+	// disable slow task for the progress tracking as this keep on stealing focus from other operation 
+	// we need to shift to a true asynchronous model for the Dataflow editor so that the game thread is free to update progress toast notification
+	static bool bUseSlowTaskForProgressNotification = false;
+	static FAutoConsoleVariableRef CVarUseSlowTaskForProgressNotification(TEXT("p.Dataflow.UseSlowTaskForProgressNotification"), bUseSlowTaskForProgressNotification, TEXT("When enabled the progress notification class will use the SlowTask system to diaply progress"));
+
+
 	bool HasSkeletalMesh(UObject* InObject)
 	{
 		if (UClass* Class = InObject->GetClass())
@@ -148,7 +154,7 @@ namespace UE::Dataflow
 		const IDataflowConstructionViewMode* ConstructionViewMode = EditorContent.GetConstructionViewMode();
 		const TSharedPtr<FEngineContext>& DataflowContext = EditorContent.GetDataflowContext();
 
-		bool bHasPrimitives = false;
+		bool bHasRenderCollectionPrimitives = false;
 		if (DataflowAsset && DataflowContext && ConstructionViewMode)
 		{
 			if (FRenderingFactory* const Factory = FRenderingFactory::GetInstance())
@@ -160,13 +166,13 @@ namespace UE::Dataflow
 						if (TSharedPtr<const FDataflowNode> NodeTarget = Graph->FindBaseNode(FName(Node.GetName())))
 						{
 							Factory->RenderNodeOutput(RenderingFacade, FGraphRenderingState{ Node.GetDataflowNodeGuid(), NodeTarget.Get(), Parameter, *DataflowContext, *ConstructionViewMode, bEvaluateOutputs });
-							bHasPrimitives = bHasPrimitives || NodeTarget->HasPrimitives();
+							bHasRenderCollectionPrimitives = bHasRenderCollectionPrimitives || NodeTarget->HasRenderCollectionPrimitives();
 						}
 					}
 				}
 			}
 		}
-		return bHasPrimitives;
+		return bHasRenderCollectionPrimitives;
 	}
 
 
@@ -187,4 +193,56 @@ namespace UE::Dataflow
 		}
 	}
 
+	FScopedProgressNotification::FScopedProgressNotification(const FText& Title, int32 InMaxProgress, float DelayInSeconds)
+		: MaxProgress(InMaxProgress)
+	{
+		if (Private::bUseSlowTaskForProgressNotification)
+		{
+			SlowTask = MakeUnique<FSlowTask>(static_cast<float>(MaxProgress), Title);
+			SlowTask->Initialize();
+			if (DelayInSeconds != 0)
+			{
+				SlowTask->MakeDialogDelayed(DelayInSeconds);
+			}
+			else
+			{
+				SlowTask->MakeDialog(false);
+			}
+		}
+	}
+
+	FScopedProgressNotification::~FScopedProgressNotification()
+	{
+		if (SlowTask)
+		{
+			SlowTask->Destroy();
+		}
+	}
+
+	void FScopedProgressNotification::SetProgress(float InProgress, const FText& Message)
+	{
+		const float ClampedProgress = FMath::Clamp(InProgress, 0.f, MaxProgress);
+
+		const float DeltaProgressSinceLastUpdate = FMath::Max(0, (ClampedProgress - LastUpdateProgress));
+		if (UpdateSteps <= 0 || DeltaProgressSinceLastUpdate > UpdateSteps)
+		{
+			const float DeltaProgress = FMath::Max(0, InProgress - CurrentProgress);
+			if (SlowTask)
+			{
+				SlowTask->EnterProgressFrame(DeltaProgress, Message);
+			}
+			LastUpdateProgress = ClampedProgress;
+		}
+		CurrentProgress = ClampedProgress;
+	}
+
+	void FScopedProgressNotification::AddProgress(float InDeltaProgress, const FText& Message)
+	{
+		SetProgress((CurrentProgress + InDeltaProgress), Message);
+	}
+
+	void FScopedProgressNotification::SetUpdateSteps(float InUpdateSteps)
+	{
+		UpdateSteps = InUpdateSteps;
+	}
 }

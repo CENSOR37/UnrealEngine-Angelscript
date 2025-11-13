@@ -146,15 +146,6 @@ void FIKRetargetEditor::BindCommands()
 			return EditorController->IsObjectInDetailsView(Asset);	
 		}));
 
-	// add default ops to the stack
-	ToolkitCommands->MapAction(
-		Commands.AddDefaultOps,
-		FExecuteAction::CreateLambda([this]()
-		{
-			EditorController->AssetController->AddDefaultOps();
-		}),
-		FCanExecuteAction(), FIsActionChecked());
-
 	//
 	// Edit pose commands
 	//
@@ -279,14 +270,6 @@ void FIKRetargetEditor::FillToolbar(FToolBarBuilder& ToolbarBuilder)
 			TAttribute<FText>(), 
 			TAttribute<FSlateIcon>::Create(TAttribute<FSlateIcon>::FGetter::CreateSP(EditorController, &FIKRetargetEditorController::GetCurrentRetargetModeIcon))
 		);
-		
-	ToolbarBuilder.AddComboButton(
-		FUIAction(),
-		FOnGetContent::CreateSP(this, &FIKRetargetEditor::GenerateRetargetModesMenu),
-		LOCTEXT("RetargetMode_Label", "UI Modes"),
-		LOCTEXT("RetargetMode_ToolTip", "Choose which mode to display in the viewport."),
-		FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.Recompile"),
-		true);
 
 	ToolbarBuilder.EndSection();
 	
@@ -300,27 +283,8 @@ void FIKRetargetEditor::FillToolbar(FToolBarBuilder& ToolbarBuilder)
 		TAttribute<FText>(),
 		TAttribute<FText>(),
 		FSlateIcon(FIKRetargetEditorStyle::Get().GetStyleSetName(),"IKRetarget.AssetSettings"));
-
-		ToolbarBuilder.AddToolBarButton(
-		FIKRetargetCommands::Get().AddDefaultOps,
-		NAME_None,
-		TAttribute<FText>(),
-		TAttribute<FText>(),
-		FSlateIcon(FIKRetargetEditorStyle::Get().GetStyleSetName(),"IKRetarget.PostSettings"));
 	}
 	ToolbarBuilder.EndSection();
-}
-
-TSharedRef<SWidget> FIKRetargetEditor::GenerateRetargetModesMenu()
-{
-	FMenuBuilder MenuBuilder(true, GetToolkitCommands());
-	
-	MenuBuilder.BeginSection(TEXT("Retarget Modes"));
-	MenuBuilder.AddMenuEntry(FIKRetargetCommands::Get().RunRetargeter, TEXT("Run Retargeter"), TAttribute<FText>(), TAttribute<FText>(),  EditorController->GetRetargeterModeIcon(ERetargeterOutputMode::RunRetarget));
-	MenuBuilder.AddMenuEntry(FIKRetargetCommands::Get().EditRetargetPose, TEXT("Edit Retarget Pose"), TAttribute<FText>(), TAttribute<FText>(), EditorController->GetRetargeterModeIcon(ERetargeterOutputMode::EditRetargetPose));
-	MenuBuilder.EndSection();
-	
-	return MenuBuilder.MakeWidget();
 }
 
 FName FIKRetargetEditor::GetToolkitFName() const
@@ -364,6 +328,11 @@ void FIKRetargetEditor::Tick(float DeltaTime)
 	
 	// forces viewport to always update, even when mouse pressed down in other tabs
 	GetPersonaToolkit()->GetPreviewScene()->InvalidateViews();
+
+	// copy the LOD from the source to ensure they are always in-sync for previewing LOD'd ops
+	const int32 SourceLOD = EditorController->SourceSkelMeshComponent->GetForcedLOD();
+	EditorController->TargetSkelMeshComponent->SetDebugForcedLOD(SourceLOD);
+	EditorController->TargetSkelMeshComponent->bTrackAttachedInstanceLOD = false;
 }
 
 TStatId FIKRetargetEditor::GetStatId() const

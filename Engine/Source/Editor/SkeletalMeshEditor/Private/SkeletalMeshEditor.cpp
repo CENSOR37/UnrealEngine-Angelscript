@@ -67,6 +67,7 @@
 #include "Styling/AppStyle.h"
 #include "InterchangeAssetImportData.h"
 #include "InterchangeManager.h"
+#include "SkeletalMeshEditorModeUILayer.h"
 
 const FName SkeletalMeshEditorAppIdentifier = FName(TEXT("SkeletalMeshEditorApp"));
 
@@ -215,9 +216,23 @@ bool FSkeletalMeshEditor::OnRequestClose(EAssetEditorCloseReason InCloseReason)
 	return bAllowClose;
 }
 
+void FSkeletalMeshEditor::SaveAsset_Execute()
+{
+	OnPreSaveAssetDelegate.Broadcast();
+	ISkeletalMeshEditor::SaveAsset_Execute();
+}
+
+void FSkeletalMeshEditor::SaveAssetAs_Execute()
+{
+	OnPreSaveAssetAsDelegate.Broadcast();
+	ISkeletalMeshEditor::SaveAssetAs_Execute();
+}
+
 void FSkeletalMeshEditor::RegisterTabSpawners(const TSharedRef<class FTabManager>& InTabManager)
 {
 	FAssetEditorToolkit::RegisterTabSpawners(InTabManager);
+
+	SkeletalMeshEditorMenuCategory = InTabManager->AddLocalWorkspaceMenuCategory(LOCTEXT("WorkspaceMenu_SkeletalMeshEditor", "SkeletalMeshEditor"));
 }
 
 void FSkeletalMeshEditor::UnregisterTabSpawners(const TSharedRef<class FTabManager>& InTabManager)
@@ -254,7 +269,12 @@ void FSkeletalMeshEditor::InitSkeletalMeshEditor(const EToolkitMode::Type Mode, 
 	const bool bCreateDefaultStandaloneMenu = true;
 	const bool bCreateDefaultToolbar = true;
 	FAssetEditorToolkit::InitAssetEditor(Mode, InitToolkitHost, SkeletalMeshEditorAppIdentifier, FTabManager::FLayout::NullLayout, bCreateDefaultStandaloneMenu, bCreateDefaultToolbar, InSkeletalMesh);
-
+	
+	TSharedPtr<class IToolkitHost> PinnedToolkitHost = ToolkitHost.Pin();
+	check(PinnedToolkitHost.IsValid());
+	ModeUILayer = MakeShareable(new FSkeletalMeshEditorModeUILayer(PinnedToolkitHost.Get()));
+	ModeUILayer->SetModeMenuCategory(SkeletalMeshEditorMenuCategory);
+	
 	BindCommands();
 
 	AddApplicationMode(
@@ -278,6 +298,27 @@ void FSkeletalMeshEditor::InitSkeletalMeshEditor(const EToolkitMode::Type Mode, 
 	{
 		PostInitDelegate.ExecuteIfBound(SharedThis<ISkeletalMeshEditor>(this));
 	}
+}
+
+void FSkeletalMeshEditor::OnToolkitHostingStarted(const TSharedRef<IToolkit>& Toolkit)
+{
+	ISkeletalMeshEditor::OnToolkitHostingStarted(Toolkit);
+
+	ModeUILayer->OnToolkitHostingStarted(Toolkit);
+}
+
+void FSkeletalMeshEditor::OnToolkitHostingFinished(const TSharedRef<IToolkit>& Toolkit)
+{
+	ISkeletalMeshEditor::OnToolkitHostingFinished(Toolkit);
+	
+	ModeUILayer->OnToolkitHostingFinished(Toolkit);
+}
+
+void FSkeletalMeshEditor::PostInitAssetEditor()
+{
+	ISkeletalMeshEditor::PostInitAssetEditor();
+
+	
 }
 
 FName FSkeletalMeshEditor::GetToolkitFName() const
@@ -703,38 +744,47 @@ void FSkeletalMeshEditor::OnRemoveSectionFromLodAndBelowMenuItemClicked(int32 Lo
 
 void FSkeletalMeshEditor::FillApplyClothingAssetMenu(FMenuBuilder& MenuBuilder, int32 InLodIndex, int32 InSectionIndex)
 {
-	USkeletalMesh* Mesh = GetPersonaToolkit()->GetPreviewMesh();
-
-	// Nothing to fill
-	if(!Mesh)
+	if (const USkeletalMesh* const Mesh = GetPersonaToolkit()->GetPreviewMesh())
 	{
-		return;
-	}
-
-	MenuBuilder.BeginSection(TEXT("ApplyClothingMenu"), LOCTEXT("ApplyClothingMenuHeader", "Available Assets"));
-	{
-		for(UClothingAssetBase* BaseAsset : Mesh->GetMeshClothingAssets())
+		MenuBuilder.BeginSection(TEXT("ApplyClothingMenu"), LOCTEXT("ApplyClothingMenuHeader", "Available Assets"));
 		{
-			UClothingAssetCommon* ClothAsset = CastChecked<UClothingAssetCommon>(BaseAsset);
-
-			FUIAction Action;
-			Action.CanExecuteAction = FCanExecuteAction::CreateSP(this, &FSkeletalMeshEditor::CanApplyClothing, InLodIndex, InSectionIndex);
-
-			const int32 NumClothLods = ClothAsset->GetNumLods();
-			for(int32 ClothLodIndex = 0; ClothLodIndex < NumClothLods; ++ClothLodIndex)
+			for (UClothingAssetBase* const Asset : Mesh->GetMeshClothingAssets())
 			{
-				Action.ExecuteAction = FExecuteAction::CreateSP(this, &FSkeletalMeshEditor::OnApplyClothingAssetClicked, BaseAsset, InLodIndex, InSectionIndex, ClothLodIndex);
+				if (Asset)  // Asset could be null if the relevant plugin isn't loaded
+				{
+					FUIAction Action;
+					Action.CanExecuteAction = FCanExecuteAction::CreateSP(this, &FSkeletalMeshEditor::CanApplyClothing, InLodIndex, InSectionIndex);
 
-				MenuBuilder.AddMenuEntry(
-					FText::Format(LOCTEXT("ApplyClothingMenuItem", "{0} - LOD{1}"), FText::FromString(ClothAsset->GetName()), FText::AsNumber(ClothLodIndex)),
-					LOCTEXT("ApplyClothingMenuItem_ToolTip", "Apply this clothing asset to the selected mesh LOD and section"),
-					FSlateIcon(),
-					Action
-					);
+					if (const UClothingAssetCommon* const AssetCommon = Cast<UClothingAssetCommon>(Asset))
+					{
+						const int32 NumClothLods = AssetCommon->GetNumLods();
+						for (int32 ClothLodIndex = 0; ClothLodIndex < NumClothLods; ++ClothLodIndex)
+						{
+							Action.ExecuteAction = FExecuteAction::CreateSP(this, &FSkeletalMeshEditor::OnApplyClothingAssetClicked, Asset, InLodIndex, InSectionIndex, ClothLodIndex);
+
+							MenuBuilder.AddMenuEntry(
+								FText::Format(LOCTEXT("ApplyClothingMenuItem", "{0} - LOD{1}"), FText::FromString(Asset->GetName()), FText::AsNumber(ClothLodIndex)),
+								LOCTEXT("ApplyClothingMenuItem_ToolTip", "Apply this clothing data to the selected mesh LOD and section"),
+								FSlateIcon(),
+								Action);
+						}
+					}
+					else
+					{
+						const int32 ClothLodIndex = InLodIndex;  // Use the same LOD as the cloth for all other types of clothing data
+						Action.ExecuteAction = FExecuteAction::CreateSP(this, &FSkeletalMeshEditor::OnApplyClothingAssetClicked, Asset, InLodIndex, InSectionIndex, ClothLodIndex);
+
+						MenuBuilder.AddMenuEntry(
+							FText::FromString(Asset->GetName()),
+							LOCTEXT("ApplyClothingMenuItem_ToolTip", "Apply this clothing data to the selected mesh LOD and section"),
+							FSlateIcon(),
+							Action);
+					}
+				}
 			}
 		}
+		MenuBuilder.EndSection();
 	}
-	MenuBuilder.EndSection();
 }
 
 void FSkeletalMeshEditor::FillCreateClothingMenu(FMenuBuilder& MenuBuilder, int32 InLodIndex, int32 InSectionIndex)
@@ -966,9 +1016,9 @@ void FSkeletalMeshEditor::ApplyClothing(UClothingAssetBase* InAsset, int32 InLod
 			OriginalSectionData.ClothingData.AssetGuid = FGuid();
 			OriginalSectionData.ClothingData.AssetLodIndex = INDEX_NONE;
 		};
-		if (UClothingAssetCommon* ClothingAsset = Cast<UClothingAssetCommon>(InAsset))
+		if (InAsset)
 		{
-			ClothingAsset->Modify();
+			InAsset->Modify();
 
 			// Look for a currently bound asset an unbind it if necessary first
 			if (UClothingAssetBase* CurrentAsset = Mesh->GetSectionClothingAsset(InLodIndex, InSectionIndex))
@@ -978,13 +1028,13 @@ void FSkeletalMeshEditor::ApplyClothing(UClothingAssetBase* InAsset, int32 InLod
 				ClearOriginalSectionUserData();
 			}
 
-			if (ClothingAsset->BindToSkeletalMesh(Mesh, InLodIndex, InSectionIndex, InClothingLod))
+			if (InAsset->BindToSkeletalMesh(Mesh, InLodIndex, InSectionIndex, InClothingLod))
 			{
 				//Successful bind so set the SectionUserData
 				int32 AssetIndex = INDEX_NONE;
-				check(Mesh->GetMeshClothingAssets().Find(ClothingAsset, AssetIndex));
+				verify(Mesh->GetMeshClothingAssets().Find(InAsset, AssetIndex));
 				OriginalSectionData.CorrespondClothAssetIndex = static_cast<int16>(AssetIndex);
-				OriginalSectionData.ClothingData.AssetGuid = ClothingAsset->GetAssetGuid();
+				OriginalSectionData.ClothingData.AssetGuid = InAsset->GetAssetGuid();
 				OriginalSectionData.ClothingData.AssetLodIndex = InClothingLod;
 			}
 		}
@@ -1237,7 +1287,7 @@ void FSkeletalMeshEditor::HandleSelectionChanged(const TArrayView<TSharedPtr<ISk
 					return bIsBoneType && bIsNotNone;
 				},
 				[](const TSharedPtr<ISkeletonTreeItem>& InItem){ return InItem->GetRowItemName(); });
-			Binding->GetNotifier().Notify(BoneSelection, ESkeletalMeshNotifyType::BonesSelected);
+			Binding->GetNotifier()->Notify(BoneSelection, ESkeletalMeshNotifyType::BonesSelected);
 		}
 	}
 }
@@ -1286,7 +1336,7 @@ void FSkeletalMeshEditor::HandleViewportCreated(const TSharedRef<IPersonaViewpor
 			if (InSkeletalMesh)
 			{
 				InSkeletalMesh->Modify();
-				InSkeletalMesh->BoneDrawSize = InBoneSize;
+				InSkeletalMesh->SetBoneDrawSize(InBoneSize);
 			}
 		});
 		
@@ -1294,7 +1344,7 @@ void FSkeletalMeshEditor::HandleViewportCreated(const TSharedRef<IPersonaViewpor
 		{
 			if (InSkeletalMesh)
 			{
-				return InSkeletalMesh->BoneDrawSize;
+				return InSkeletalMesh->GetBoneDrawSize();
 			}
 
 			return 1.0f;
@@ -1537,13 +1587,38 @@ TSharedPtr<ISkeletalMeshEditorBinding> FSkeletalMeshEditor::GetBinding()
 	return Binding;
 }
 
+FSimpleMulticastDelegate& FSkeletalMeshEditor::OnPreSaveAsset()
+{
+	return OnPreSaveAssetDelegate;
+}
+
+FSimpleMulticastDelegate& FSkeletalMeshEditor::OnPreSaveAssetAs()
+{
+	return OnPreSaveAssetAsDelegate;
+}
+
+TSharedPtr<FUICommandInfo> FSkeletalMeshEditor::GetResetBoneTransformsCommand()
+{
+	const FSkeletalMeshEditorCommands Commands = FSkeletalMeshEditorCommands::Get();
+	return Commands.ResetBoneTransforms;
+}
+
+TSharedPtr<FUICommandInfo> FSkeletalMeshEditor::GetResetAllBonesTransformsCommand()
+{
+	const FSkeletalMeshEditorCommands Commands = FSkeletalMeshEditorCommands::Get();
+	return Commands.ResetAllBonesTransforms;
+}
+
 FSkeletalMeshEditorBinding::FSkeletalMeshEditorBinding(TSharedRef<FSkeletalMeshEditor> InEditor)
 	: Editor(InEditor)
-	, Notifier(InEditor)
 {}
 
-ISkeletalMeshNotifier& FSkeletalMeshEditorBinding::GetNotifier()
+TSharedPtr<ISkeletalMeshNotifier> FSkeletalMeshEditorBinding::GetNotifier()
 {
+	if (!Notifier)
+	{
+		Notifier = MakeShared<FSkeletalMeshEditorNotifier>(Editor.Pin().ToSharedRef());
+	}
 	return Notifier;	
 }
 
@@ -1577,18 +1652,6 @@ TArray<FName> FSkeletalMeshEditorBinding::GetSelectedBones() const
 	[](const TSharedPtr<ISkeletonTreeItem>& InItem) { return InItem->GetRowItemName(); });
 	
 	return Selection;
-}
-
-TArray<FName> FSkeletalMeshEditorBinding::GetSelectedMorphTargets() const
-{
-	TArray<FName> Selection;
-
-	if (!Editor.IsValid())
-	{
-		return Selection;
-	}
-
-	return Editor.Pin()->GetMorphTargetViewer()->GetSelectedMorphTargetNames();
 }
 
 FSkeletalMeshEditorNotifier::FSkeletalMeshEditorNotifier(TSharedRef<FSkeletalMeshEditor> InEditor)

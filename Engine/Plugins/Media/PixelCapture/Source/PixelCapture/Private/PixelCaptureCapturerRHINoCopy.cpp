@@ -8,13 +8,13 @@
 
 #include "Async/Async.h"
 
-TSharedPtr<FPixelCaptureCapturerRHINoCopy> FPixelCaptureCapturerRHINoCopy::Create(float InScale)
+TSharedPtr<FPixelCaptureCapturerRHINoCopy> FPixelCaptureCapturerRHINoCopy::Create(FPixelCaptureCapturerConfig Config)
 {
-	return TSharedPtr<FPixelCaptureCapturerRHINoCopy>(new FPixelCaptureCapturerRHINoCopy(InScale));
+	return TSharedPtr<FPixelCaptureCapturerRHINoCopy>(new FPixelCaptureCapturerRHINoCopy(Config));
 }
 
-FPixelCaptureCapturerRHINoCopy::FPixelCaptureCapturerRHINoCopy(float InScale)
-	: Scale(InScale)
+FPixelCaptureCapturerRHINoCopy::FPixelCaptureCapturerRHINoCopy(FPixelCaptureCapturerConfig& Config)
+	: FPixelCaptureCapturer(Config)
 {
 }
 
@@ -29,11 +29,14 @@ void FPixelCaptureCapturerRHINoCopy::BeginProcess(const IPixelCaptureInputFrame&
 
 	UE::PixelCapture::MarkCPUWorkStart(OutputBuffer);
 
-	const FPixelCaptureInputFrameRHI& RHISourceFrame = StaticCast<const FPixelCaptureInputFrameRHI&>(InputFrame);
+	const FPixelCaptureInputFrameRHI&		RHISourceFrame = StaticCast<const FPixelCaptureInputFrameRHI&>(InputFrame);
 	TSharedPtr<FPixelCaptureOutputFrameRHI> OutputH264Buffer = StaticCastSharedPtr<FPixelCaptureOutputFrameRHI>(OutputBuffer);
 	OutputH264Buffer->SetFrameTexture(RHISourceFrame.FrameTexture);
 
 	UE::PixelCapture::MarkCPUWorkEnd(OutputBuffer);
+
+	UE::PixelCapture::MarkGPUWorkStart(OutputBuffer);
+	UE::PixelCapture::MarkGPUWorkEnd(OutputBuffer);
 
 	EndProcess(OutputBuffer);
 }

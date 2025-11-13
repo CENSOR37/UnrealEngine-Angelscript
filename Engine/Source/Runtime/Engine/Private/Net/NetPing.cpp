@@ -6,6 +6,8 @@
 #include "Net/DataChannel.h"
 #include "Stats/StatsTrace.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NetPing)
+
 
 #if STATS
 DECLARE_STATS_GROUP(TEXT("Ping"), STATGROUP_Ping, STATCAT_Advanced)
@@ -307,7 +309,7 @@ FNetPing::~FNetPing()
 
 TPimplPtr<FNetPing> FNetPing::CreateNetPing(UNetConnection* InOwner)
 {
-	if (const UNetDriver* Driver = InOwner != nullptr ? InOwner->Driver : nullptr)
+	if (const UNetDriver* Driver = InOwner != nullptr ? InOwner->Driver.Get() : nullptr)
 	{
 		const int32 EnabledVal = CVarNetPingEnabled.GetValueOnAnyThread();
 		const bool bEnabledForClient = EnabledVal == 1 || EnabledVal == 2;

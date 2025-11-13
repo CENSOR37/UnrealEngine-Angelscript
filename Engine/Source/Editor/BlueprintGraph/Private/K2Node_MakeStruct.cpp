@@ -32,6 +32,8 @@
 #include "UObject/UnrealType.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(K2Node_MakeStruct)
+
 class FKismetCompilerContext;
 
 #define LOCTEXT_NAMESPACE "K2Node_MakeStruct"
@@ -457,7 +459,7 @@ void UK2Node_MakeStruct::ConvertDeprecatedNode(UEdGraph* Graph, bool bOnlySafeCh
 		else
 		{
 			const FString& MetaData = StructType->GetMetaData(FBlueprintMetadata::MD_NativeMakeFunction);
-			MakeNodeFunction = FindObject<UFunction>(nullptr, *MetaData, true);
+			MakeNodeFunction = FindObject<UFunction>(nullptr, *MetaData, EFindObjectFlags::ExactClass);
 
 			if (MakeNodeFunction)
 			{

@@ -231,8 +231,7 @@ void UpsampleScreenSpaceShadows(
 	const FVector2f ShadowsTextureViewportMax(ShadowsTexture.ViewRect.Max);
 
 	FScreenSpaceShadowsUpsample* PassParameters = GraphBuilder.AllocParameters<FScreenSpaceShadowsUpsample>();
-	PassParameters->RenderTargets[0] = FRenderTargetBinding(ScreenShadowMaskTexture, ERenderTargetLoadAction::ELoad);
-	PassParameters->RenderTargets.DepthStencil = FDepthStencilBinding(SceneTextures.Depth.Target, ERenderTargetLoadAction::ELoad, ERenderTargetLoadAction::ELoad, FExclusiveDepthStencil::DepthRead_StencilRead);
+	PassParameters->RenderTargets[0] = FRenderTargetBinding(ScreenShadowMaskTexture, GetLoadActionIfProduced(ScreenShadowMaskTexture, ERenderTargetLoadAction::EClear));
 
 	PassParameters->PS.View = GetShaderBinding(View.ViewUniformBuffer);
 	PassParameters->PS.SceneTextures = SceneTextures.GetSceneTextureShaderParameters(View.GetFeatureLevel());
@@ -469,7 +468,7 @@ void RenderScreenSpaceShadows(
 {
 	static auto* ContactShadowsCVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.ContactShadows"));
 
-	if (ContactShadowsCVar && ContactShadowsCVar->GetValueOnRenderThread() == 0)
+	if (ScreenShadowMaskTexture == nullptr || (ContactShadowsCVar && ContactShadowsCVar->GetValueOnRenderThread() == 0))
 	{
 		return;
 	}

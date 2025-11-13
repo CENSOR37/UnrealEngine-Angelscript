@@ -20,9 +20,11 @@
 
 #include "PCGEditor.h"
 #include "PCGEditorGraph.h"
+#include "PCGEditorSettings.h"
 #include "PCGEditorStyle.h"
 #include "PCGEditorUtils.h"
 #include "DataVisualizations/PCGDataVisualizationHelpers.h"
+#include "Managers/PCGEditorInspectionDataManager.h"
 #include "Nodes/PCGEditorGraphNodeBase.h"
 #include "Widgets/AssetEditorViewport/SPCGEditorViewport.h"
 
@@ -140,13 +142,15 @@ TSharedRef<SWidget> SPCGListViewItemRow::GenerateWidgetForColumn(const FName& Co
 	// Make the text clickable for soft object paths
 	bool bIsClickable = false;
 
+	ETextOverflowPolicy OverflowPolicy = GetDefault<UPCGEditorSettings>()->AttributeListViewSettings.GeneralOverflowPolicy;
+
 	if (FPCGColumnData* PCGColumnData = SharedAttributeListView->PCGColumnData.Find(ColumnId))
 	{
 		// We have to make sure the data is still valid otherwise this will crash.
 		if (ensure(SharedAttributeListView->DataPtr) && PCGColumnData->DataAccessor.IsValid() && PCGColumnData->DataKeys.IsValid())
 		{
 			const int32 Index = InternalItem->Index;
-			auto Callback = [&PCGColumnData, Index, &RowText, &bShouldComputeCellWidth, &bIsClickable, ColumnId] (auto Dummy)
+			auto Callback = [&PCGColumnData, Index, &RowText, &bShouldComputeCellWidth, &bIsClickable, &OverflowPolicy, ColumnId] (auto Dummy)
 			{
 				using ValueType = decltype(Dummy);
 				ValueType Value = PCG::Private::MetadataTraits<ValueType>::ZeroValue();
@@ -168,27 +172,24 @@ TSharedRef<SWidget> SPCGListViewItemRow::GenerateWidgetForColumn(const FName& Co
 					{
 						RowText = FText::FromString(Value);
 						bShouldComputeCellWidth = true;
+						OverflowPolicy = GetDefault<UPCGEditorSettings>()->AttributeListViewSettings.StringOverflowPolicy;
 					}
 					else if constexpr (PCG::Private::IsOfTypes<ValueType, FName>())
 					{
 						RowText = FText::FromName(Value);
 						bShouldComputeCellWidth = true;
+						OverflowPolicy = GetDefault<UPCGEditorSettings>()->AttributeListViewSettings.NameOverflowPolicy;
 					}
 					else if constexpr (FTextAsNumberIsValid<ValueType>::value)
 					{
 						RowText = FText::AsNumber(Value);
 					}
-					else if constexpr (PCG::Private::IsOfTypes<ValueType, FSoftObjectPath>())
+					else if constexpr (PCG::Private::IsOfTypes<ValueType, FSoftObjectPath, FSoftClassPath>())
 					{
 						RowText = FText::FromString(Value.ToString());
 						bShouldComputeCellWidth = true;
 						bIsClickable = true;
-					}
-					else if constexpr (PCG::Private::IsOfTypes<ValueType, FSoftClassPath>())
-					{
-						RowText = FText::FromString(Value.ToString());
-						bShouldComputeCellWidth = true;
-						bIsClickable = true;
+						OverflowPolicy = GetDefault<UPCGEditorSettings>()->AttributeListViewSettings.HyperLinkOverflowPolicy;
 					}
 					else
 					{
@@ -213,7 +214,6 @@ TSharedRef<SWidget> SPCGListViewItemRow::GenerateWidgetForColumn(const FName& Co
 	}
 
 	const FMargin Margin = FMargin(2.0f, 0.0f);
-	const ETextOverflowPolicy OverflowPolicy = ETextOverflowPolicy::Ellipsis;
 
 	// TextStyles are pointers so they need to stay alive. Create 2 static copies for each of our style: Normal and Italic.
 	static const FTextBlockStyle NormalTextStyle = FCoreStyle::Get().GetWidgetStyle<FTextBlockStyle>("NormalText");
@@ -225,13 +225,14 @@ TSharedRef<SWidget> SPCGListViewItemRow::GenerateWidgetForColumn(const FName& Co
 
 	if (bIsClickable)
 	{
-		// @todo_pcg: We're missing Margin and Overflow policy with this widget, maybe something we can re-add in the future.
 		TSharedPtr<SHyperlink> Hyperlink;
 		SAssignNew(Hyperlink, SHyperlink)
 			.Text(RowText)
 			.ToolTipText(LOCTEXT("Hyperlink", "Ctrl + Click to jump to the asset."))
 			.Style(FAppStyle::Get(), "HoverOnlyHyperlink")
 			.TextStyle(TextStyle)
+			.Padding(Margin)
+			.OverflowPolicy(OverflowPolicy)
 			.OnNavigate(FSimpleDelegate::CreateLambda([Text = std::move(RowText)](){ SPCGListViewItemRow::OnSoftObjectPathHyperlinkClicked(Text); }));
 
 		return Hyperlink.ToSharedRef();
@@ -331,7 +332,7 @@ SPCGEditorGraphAttributeListView::~SPCGEditorGraphAttributeListView()
 {
 	if (PCGEditorPtr.IsValid())
 	{
-		PCGEditorPtr.Pin()->OnInspectedStackChangedDelegate.RemoveAll(this);
+		PCGEditorPtr.Pin()->GetInspectionDataManager().OnInspectedStackChangedDelegate.RemoveAll(this);
 	}
 
 	DataPtr = nullptr;
@@ -339,8 +340,12 @@ SPCGEditorGraphAttributeListView::~SPCGEditorGraphAttributeListView()
 
 void SPCGEditorGraphAttributeListView::Construct(const FArguments& InArgs, TSharedPtr<FPCGEditor> InPCGEditor)
 {
+	WidgetEntryNumber = InArgs._WidgetEntryNumber;
+
+	check(InPCGEditor.IsValid());
+	
 	PCGEditorPtr = InPCGEditor;
-	PCGEditorPtr.Pin()->OnInspectedStackChangedDelegate.AddSP(this, &SPCGEditorGraphAttributeListView::OnInspectedStackChanged);
+	PCGEditorPtr.Pin()->GetInspectionDataManager().OnInspectedStackChangedDelegate.AddSP(this, &SPCGEditorGraphAttributeListView::OnInspectedStackChanged);
 
 	TextFilter = MakeShareable(new FTextFilterExpressionEvaluator(ETextFilterExpressionEvaluatorMode::Complex));
 
@@ -393,6 +398,7 @@ void SPCGEditorGraphAttributeListView::Construct(const FArguments& InArgs, TShar
 		.OnSelectionChanged(this, &SPCGEditorGraphAttributeListView::OnSelectionChanged)
 		[
 			SNew(STextBlock)
+			.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
 			.Text(this, &SPCGEditorGraphAttributeListView::OnGenerateSelectedDataText)
 		];
 
@@ -534,7 +540,8 @@ void SPCGEditorGraphAttributeListView::Construct(const FArguments& InArgs, TShar
 				PinComboBox->AsShared()
 			]
 			+SHorizontalBox::Slot()
-			.AutoWidth()
+			.MinWidth(100.0)
+			.FillWidth(1.0)
 			.Padding(1.0f, 0.0f)
 			[
 				DataComboBox->AsShared()
@@ -631,6 +638,11 @@ void SPCGEditorGraphAttributeListView::Tick(const FGeometry& AllottedGeometry, c
 {
 	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
 
+	OnTick();
+}
+
+void SPCGEditorGraphAttributeListView::OnTick()
+{
 	if (bNeedsRefresh)
 	{
 		bNeedsRefresh = false;
@@ -702,6 +714,14 @@ void SPCGEditorGraphAttributeListView::RequestRefresh()
 	bNeedsRefresh = true;
 	// When we ask for refresh, we should also release the hold on the visualized data
 	DataPtr = nullptr;
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (!IsOpen() && PCGEditorPtr.IsValid() && PCGEditorPtr.Pin()->bForceRefreshAttributeEvenIfClosed)
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	{
+		RequestViewportRefresh();
+		OnTick();
+	}
 }
 
 void SPCGEditorGraphAttributeListView::RequestViewportRefresh()
@@ -715,9 +735,9 @@ TSharedRef<SHeaderRow> SPCGEditorGraphAttributeListView::CreateHeaderRowWidget()
 	return SNew(SHeaderRow);
 }
 
-TWeakObjectPtr<UPCGComponent> SPCGEditorGraphAttributeListView::GetPCGComponent() const
+TWeakInterfacePtr<IPCGGraphExecutionSource> SPCGEditorGraphAttributeListView::GetExecutionSource() const
 {
-	return PCGEditorPtr.IsValid() ? PCGEditorPtr.Pin()->GetPCGComponentBeingInspected() : nullptr;
+	return PCGEditorPtr.IsValid() ? PCGEditorPtr.Pin()->GetPCGSourceBeingInspected() : nullptr;
 }
 
 void SPCGEditorGraphAttributeListView::OnInspectedStackChanged(const FPCGStack& InPCGStack)
@@ -780,71 +800,37 @@ void SPCGEditorGraphAttributeListView::AddReferencedObjects(FReferenceCollector&
 	}
 }
 
-void SPCGEditorGraphAttributeListView::OnGenerateUpdated(UPCGComponent* /*InPCGComponent*/)
-{
-	RequestRefresh();
-}
-
 const FPCGDataCollection* SPCGEditorGraphAttributeListView::GetInspectionData(const TSharedPtr<FPinComboBoxItem>& EditorPin) const
 {
-	TWeakObjectPtr<UPCGComponent> PCGComponent = GetPCGComponent();
-	if (!PCGComponent.IsValid())
+	if (!EditorPin)
 	{
 		return nullptr;
 	}
 
-	const UPCGNode* PCGNode = PCGEditorGraphNode.IsValid() ? PCGEditorGraphNode->GetPCGNode() : nullptr;
-	if (!PCGNode)
-	{
-		return nullptr;
-	}
+	const FPCGEditorInspectionDataEntrySetupParams Params{WidgetEntryNumber, PCGEditorGraphNode.Get(), EditorPin->PinIndex, EditorPin->bIsOutputPin};
 
-	const UPCGPin* Pin = nullptr;
-	if (EditorPin)
-	{
-		const TArray<TObjectPtr<UPCGPin>>& Pins = EditorPin->bIsOutputPin ? PCGNode->GetOutputPins() : PCGNode->GetInputPins();
-		if (Pins.IsValidIndex(EditorPin->PinIndex))
-		{
-			Pin = Pins[EditorPin->PinIndex];
-		}
-	}
-
-	if (!Pin)
-	{
-		return nullptr;
-	}
-
-	PCGEditorGraphUtils::GetInspectablePin(PCGNode, Pin, PCGNode, Pin);
-
-	if (!PCGNode || !Pin)
-	{
-		return nullptr;
-	}
-
-	const TSharedPtr<FPCGEditor> PCGEditor = PCGEditorPtr.Pin();
-	const FPCGStack* PCGStack = PCGEditor->GetStackBeingInspected();
-	if (!PCGStack)
-	{
-		return nullptr;
-	}
-
-	// Create a temporary stack with Node+Pin to query the exact DataCollection we are inspecting
-	FPCGStack Stack = *PCGStack;
-	TArray<FPCGStackFrame>& StackFrames = Stack.GetStackFramesMutable();
-	StackFrames.Reserve(StackFrames.Num() + 2);
-	StackFrames.Emplace(PCGNode);
-	StackFrames.Emplace(Pin);
-
-	return PCGComponent->GetExecutionState().GetInspection().GetInspectionData(Stack);
+	return PCGEditorPtr.IsValid() ? PCGEditorPtr.Pin()->GetInspectionDataManager().GetInspectionData(Params) : nullptr;
 }
 
 const FPCGDataCollection* SPCGEditorGraphAttributeListView::GetInspectionData() const
 {
-	return GetInspectionData(PinComboBox->GetSelectedItem());
+	if (!PCGEditorPtr.IsValid())
+	{
+		return nullptr;
+	}
+
+	const FPCGEditorInspectionDataEntry& Entry = PCGEditorPtr.Pin()->GetInspectionDataManager().GetInspectionEntry(WidgetEntryNumber);
+	return &Entry.InspectionData;
 }
 
 void SPCGEditorGraphAttributeListView::RefreshAttributeList()
 {
+	// Don't refresh the list if we are not opened
+	if (!IsOpen())
+	{
+		return;
+	}
+
 	CacheColumnWidthVisibility();
 
 	HiddenAttributes = ListViewHeader->GetHiddenColumnIds();
@@ -922,7 +908,7 @@ void SPCGEditorGraphAttributeListView::RefreshAttributeList()
 
 		for (const FPCGTableVisualizerColumnInfo& ColumnInfo : TableVisualizerInfo.ColumnInfos)
 		{
-			AddColumn(DataToVisualize, ColumnInfo);
+			AddColumn(ColumnInfo);
 			NumEntries = FMath::Max(NumEntries, ColumnInfo.AccessorKeys.IsValid() ? ColumnInfo.AccessorKeys->GetNum() : 0);
 		}
 
@@ -1251,7 +1237,10 @@ void SPCGEditorGraphAttributeListView::RefreshViewport()
 		return;
 	}
 
-	ViewportWidget->SetupScene(LoadedResources, DataVisualization->GetViewportSetupFunc(Data));
+	const UPCGNode* PCGNode = PCGEditorGraphNode.IsValid() ? PCGEditorGraphNode->GetPCGNode() : nullptr;
+	const UPCGSettingsInterface* Settings = PCGNode ? PCGNode->GetSettingsInterface() : nullptr;
+
+	ViewportWidget->SetupScene(LoadedResources, DataVisualization->GetViewportSetupFunc(Settings, Data));
 }
 
 void SPCGEditorGraphAttributeListView::LaunchUpdateTask()
@@ -1410,10 +1399,9 @@ FPCGDataCollection SPCGEditorGraphAttributeListView::BuildDataCollectionForSave(
 			{
 				Collection = *PinInspectionData;
 			}
-			else
+			else if(int SelectedIndex = GetSelectedDataIndex(); PinInspectionData->TaggedData.IsValidIndex(SelectedIndex))
 			{
-
-				Collection.TaggedData.Add(PinInspectionData->TaggedData[GetSelectedDataIndex()]);
+				Collection.TaggedData.Add(PinInspectionData->TaggedData[SelectedIndex]);
 			}
 		}
 	}
@@ -1457,6 +1445,16 @@ FText SPCGEditorGraphAttributeListView::OnGenerateSelectedPinText() const
 
 void SPCGEditorGraphAttributeListView::OnSelectionChangedPin(TSharedPtr<FPinComboBoxItem> InItem, ESelectInfo::Type InSelectInfo)
 {
+	TSharedPtr<FPinComboBoxItem> SelectedPin = PinComboBox->GetSelectedItem();
+
+	// If the pin is invalid, it will still refresh to clean up.
+	const FPCGEditorInspectionDataEntrySetupParams Params{WidgetEntryNumber, PCGEditorGraphNode.Get(), SelectedPin ? SelectedPin->PinIndex : INDEX_NONE, SelectedPin ? SelectedPin->bIsOutputPin : false};
+
+	if (PCGEditorPtr.IsValid())
+	{
+		PCGEditorPtr.Pin()->GetInspectionDataManager().SetupInspectionEntry(Params);
+	}
+
 	RefreshDataComboBox(/*bKeepSelection=*/InSelectInfo == ESelectInfo::Direct);
 
 	if (InSelectInfo != ESelectInfo::Direct)
@@ -1472,7 +1470,7 @@ TSharedRef<SWidget> SPCGEditorGraphAttributeListView::OnGeneratePinWidget(TShare
 
 TSharedRef<SWidget> SPCGEditorGraphAttributeListView::OnGenerateDataWidget(TSharedPtr<FString> InItem) const
 {
-	return SNew(STextBlock).Text(InItem.IsValid() ? FText::FromString(*InItem) : FText());
+	return SNew(STextBlock).Text(InItem.IsValid() ? FText::FromString(*InItem) : FText()).OverflowPolicy(ETextOverflowPolicy::Ellipsis);
 }
 
 void SPCGEditorGraphAttributeListView::OnSelectionChanged(TSharedPtr<FString> Item, ESelectInfo::Type SelectInfo)
@@ -1683,7 +1681,7 @@ FReply SPCGEditorGraphAttributeListView::OnListViewKeyDown(const FGeometry& /*In
 	return FReply::Unhandled();
 }
 
-void SPCGEditorGraphAttributeListView::AddColumn(const UPCGData* InPCGData, const FPCGTableVisualizerColumnInfo& InColumnInfo)
+void SPCGEditorGraphAttributeListView::AddColumn(const FPCGTableVisualizerColumnInfo& InColumnInfo)
 {
 	FPCGColumnData& ColumnData = PCGColumnData.Add(InColumnInfo.Id);
 	ColumnData.DataAccessor = InColumnInfo.Accessor;
@@ -1701,7 +1699,7 @@ void SPCGEditorGraphAttributeListView::AddColumn(const UPCGData* InPCGData, cons
 	Arguments.HAlignCell((EHorizontalAlignment)InColumnInfo.CellAlignment);
 	Arguments.SortMode(this, &SPCGEditorGraphAttributeListView::GetColumnSortMode, InColumnInfo.Id);
 	Arguments.OnSort(this, &SPCGEditorGraphAttributeListView::OnColumnSortModeChanged);
-	Arguments.OverflowPolicy(ETextOverflowPolicy::Ellipsis);
+	Arguments.OverflowPolicy(GetDefault<UPCGEditorSettings>()->AttributeListViewSettings.ColumnNameOverflowPolicy);
 	Arguments.HeaderComboVisibility(EHeaderComboVisibility::Never);
 	Arguments.MenuContent()
 	[
@@ -1990,6 +1988,12 @@ bool SPCGEditorGraphAttributeListView::CanFocusOnSelection() const
 bool SPCGEditorGraphAttributeListView::IsViewportOpen() const
 {
 	return PCGEditorPtr.IsValid() && PCGEditorPtr.Pin()->IsPanelCurrentlyOpen(ViewportEditorPanel);
+}
+
+bool SPCGEditorGraphAttributeListView::IsOpen() const
+{
+	const int AttributeEditorPanel = static_cast<int>(EPCGEditorPanel::Attributes1) + WidgetEntryNumber;
+	return PCGEditorPtr.IsValid() && PCGEditorPtr.Pin()->IsPanelCurrentlyOpen(static_cast<EPCGEditorPanel>(AttributeEditorPanel));
 }
 
 

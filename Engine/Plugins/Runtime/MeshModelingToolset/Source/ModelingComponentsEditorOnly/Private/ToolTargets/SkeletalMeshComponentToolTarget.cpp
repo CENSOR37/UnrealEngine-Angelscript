@@ -12,6 +12,7 @@
 #include "Framework/Notifications/NotificationManager.h"
 #include "UObject/Package.h"
 #include "Widgets/Notifications/SNotificationList.h"
+#include "SkeletalMeshModifiers/Public/SkeletonModifier.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(SkeletalMeshComponentToolTarget)
 
@@ -123,8 +124,9 @@ const FMeshDescription* USkeletalMeshComponentReadOnlyToolTarget::GetMeshDescrip
 {
 	if (ensure(IsValid()))
 	{
-		const USkeletalMesh* SkeletalMesh = GetSkeletalMesh(); 
-		const int32 LODIndex = USkeletalMeshReadOnlyToolTarget::GetValidEditingLOD(SkeletalMesh, DefaultEditingLOD, GetMeshParams.bHaveRequestLOD, GetMeshParams.RequestLOD);
+		const USkeletalMesh* SkeletalMesh = GetSkeletalMesh();
+		EMeshLODIdentifier UseLOD = GetMeshParams.bHaveRequestLOD ? GetMeshParams.RequestLOD : EditingLOD;
+		const int32 LODIndex = USkeletalMeshReadOnlyToolTarget::GetValidEditingLOD(SkeletalMesh, UseLOD);
 	
 		return SkeletalMesh->GetMeshDescription(LODIndex);
 	}
@@ -162,6 +164,11 @@ USkeletalMesh* USkeletalMeshComponentReadOnlyToolTarget::GetSkeletalMesh() const
 	return IsValid() ? Cast<USkeletalMeshComponent>(Component)->GetSkeletalMeshAsset() : nullptr;
 }
 
+FReferenceSkeleton USkeletalMeshComponentReadOnlyToolTarget::GetSkeleton() const
+{
+	return IsValid() ? GetSkeletalMesh()->GetRefSkeleton() : FReferenceSkeleton();
+}
+
 
 //
 // USkeletalMeshComponentToolTarget
@@ -173,8 +180,8 @@ void USkeletalMeshComponentToolTarget::CommitMeshDescription(const FCommitter& C
 	if (ensure(IsValid()))
 	{
 		USkeletalMesh* SkeletalMesh = GetSkeletalMesh();
-		
-		const int32 LODIndex = USkeletalMeshReadOnlyToolTarget::GetValidEditingLOD(SkeletalMesh, DefaultEditingLOD, CommitMeshParams.bHaveTargetLOD, CommitMeshParams.TargetLOD);
+		EMeshLODIdentifier UseLOD = CommitMeshParams.bHaveTargetLOD ? CommitMeshParams.TargetLOD : EditingLOD;
+		const int32 LODIndex = USkeletalMeshReadOnlyToolTarget::GetValidEditingLOD(SkeletalMesh, UseLOD);
 
 		// Unregister the component while we update its skeletal mesh
 		FComponentReregisterContext ComponentReregisterContext(Component.Get());
@@ -195,6 +202,16 @@ void USkeletalMeshComponentToolTarget::CommitDynamicMesh(const FDynamicMesh3& Me
 	{
 		CommitDynamicMeshViaMeshDescription(FMeshDescription(*CurrentMeshDescription), *this, Mesh, CommitInfo);
 	}
+}
+
+void USkeletalMeshComponentToolTarget::SetupSkeletonModifier(USkeletonModifier* InModifier)
+{
+	InModifier->SetSkeletalMesh(GetSkeletalMesh());
+}
+
+void USkeletalMeshComponentToolTarget::CommitSkeletonModifier(USkeletonModifier* InModifier)
+{
+	InModifier->CommitSkeletonToSkeletalMesh();
 }
 
 
@@ -263,6 +280,7 @@ UToolTarget* USkeletalMeshComponentToolTargetFactory::BuildTarget(UObject* Sourc
 		Target = NewObject<USkeletalMeshComponentReadOnlyToolTarget>();
 	}	
 	Target->InitializeComponent(Cast<USkeletalMeshComponent>(SourceObject));
+	Target->EditingLOD = EditingLOD;
 	checkSlow(Target->Component.IsValid() && Requirements.AreSatisfiedBy(Target));
 
 	return Target;
@@ -278,6 +296,11 @@ bool USkeletalMeshComponentToolTargetFactory::CanWriteToSource(const UObject* So
 		}
 	}
 	return false;
+}
+
+void USkeletalMeshComponentToolTargetFactory::SetActiveEditingLOD(EMeshLODIdentifier NewEditingLOD)
+{
+	EditingLOD = NewEditingLOD;
 }
 
 #undef LOCTEXT_NAMESPACE

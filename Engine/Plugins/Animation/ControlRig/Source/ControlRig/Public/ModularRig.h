@@ -3,6 +3,7 @@
 #pragma once
 #include "ControlRig.h"
 #include "ModularRigModel.h"
+#include "Misc/ScopeRWLock.h"
 #include "ModularRig.generated.h"
 
 #define UE_API CONTROLRIG_API
@@ -57,11 +58,16 @@ public:
 	, RigPtr(nullptr)
 	, ParentModuleName(NAME_None)
 	, CachedParentModule(nullptr)
+	, ConstructionSpawnStartIndex(INDEX_NONE)
+	, PostConstructionSpawnStartIndex(INDEX_NONE)
 	{
 	}
 
 	UPROPERTY()
 	FName Name;
+
+	UPROPERTY()
+	TSubclassOf<UControlRig> RigClass;
 
 private:
 
@@ -82,6 +88,8 @@ public:
 	FRigModuleInstance* CachedParentModule;
 	TArray<FRigModuleInstance*> CachedChildren;
 	mutable FCachedRigElement PrimaryConnector;
+	int32 ConstructionSpawnStartIndex;
+	int32 PostConstructionSpawnStartIndex;
 
 	UE_API UControlRig* GetRig() const;
 	UE_API void SetRig(UControlRig* InRig);
@@ -107,13 +115,15 @@ struct FRigModuleExecutionElement
 		, ModuleInstance(nullptr)
 		, EventName(NAME_None)
 		, bExecuted(false)
+		, DurationInMicroSeconds(0.0)
 	{}
 
-	FRigModuleExecutionElement(FRigModuleInstance* InModule, FName InEvent)
+	FRigModuleExecutionElement(FRigModuleInstance* InModule, FName InEvent, double InDurationMicroSeconds = 0.0)
 		: ModuleName(InModule->Name)
 		, ModuleInstance(InModule)
 		, EventName(InEvent)
 		, bExecuted(false)
+		, DurationInMicroSeconds(InDurationMicroSeconds)
 	{}
 
 	UPROPERTY()
@@ -125,6 +135,22 @@ struct FRigModuleExecutionElement
 
 	UPROPERTY()
 	bool bExecuted;
+
+	UPROPERTY()
+	double DurationInMicroSeconds;
+
+	UE_API friend uint32 GetTypeHash(const FRigModuleExecutionElement& InElement);
+};
+
+USTRUCT(BlueprintType)
+struct FRigModuleExecutionQueue
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	TArray<FRigModuleExecutionElement> Elements;
+
+	UE_API friend uint32 GetTypeHash(const FRigModuleExecutionQueue& InQueue);
 };
 
 /** Runs logic for mapping input data to transforms (the "Rig") */
@@ -142,8 +168,10 @@ class UModularRig : public UControlRig
 public:
 
 	UE_API virtual void PostInitProperties() override;
+	virtual void GetPreloadDependencies(TArray<UObject*>& OutDeps) override;
 
 	// BEGIN ControlRig
+	UE_API virtual void PostInitInstance(URigVMHost* InCDO) override;
 	UE_API virtual void Serialize(FArchive& Ar) override;
 	UE_API virtual void PostLoad() override;
 	UE_API virtual void InitializeVMs(bool bRequestInit = true) override;
@@ -174,6 +202,10 @@ public:
 	int32 ExecutionQueueFront = 0;
 	UE_API void ExecuteQueue();
 	UE_API void ResetExecutionQueue();
+
+#if WITH_EDITOR
+	UE_API FRigModuleExecutionQueue GetLastExecutionQueue() const;
+#endif
 
 	// BEGIN UObject
 	UE_API virtual void BeginDestroy() override;
@@ -243,8 +275,8 @@ public:
 	UE_API FName GetParentModuleNameForBP(FName InModuleName) const;
 	UE_API FName GetParentModuleName(const FName& InModuleName) const;
 
-	UE_API void ForEachModule(TFunctionRef<bool(FRigModuleInstance*)> PerModuleFunction);
-	UE_API void ForEachModule(TFunctionRef<bool(const FRigModuleInstance*)> PerModuleFunction) const;
+	UE_API void ForEachModule(TFunctionRef<bool(FRigModuleInstance*)> PerModuleFunction, bool bDepthFirst = true);
+	UE_API void ForEachModule(TFunctionRef<bool(const FRigModuleInstance*)> PerModuleFunction, bool bDepthFirst = true) const;
 
 	UE_API void ExecuteConnectorEvent(const FRigElementKey& InConnector, const FRigModuleInstance* InModuleInstance, const FRigElementKeyRedirector* InRedirector, TArray<FRigElementResolveResult>& InOutCandidates);
 
@@ -320,7 +352,13 @@ private:
 	/** Destroys / discards a module instance rig */
 	static UE_API void DiscardModuleRig(UControlRig* InControlRig);
 
+	static bool TraverseModules(FRigModuleInstance* InModuleInstance, TFunctionRef<bool(FRigModuleInstance*)> PerModule);
+
 	TMap<FName, UControlRig*> PreviousModuleRigs;
+
+	TArray<FRigModuleExecutionElement> LastExecutedElements;
+	FRigModuleExecutionQueue LastExecutionQueue;
+	mutable FRWLock LastExecutionQueueLock;
 
 	friend struct FRigModuleInstance;
 };

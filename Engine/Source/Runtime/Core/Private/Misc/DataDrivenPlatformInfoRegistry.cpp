@@ -19,6 +19,7 @@ namespace
 	TArray<FName> SortedPlatformNames;
 	TArray<const FDataDrivenPlatformInfo*> SortedPlatformInfos;
 #if DDPI_HAS_EXTENDED_PLATFORMINFO_DATA
+	TMap<FName, TArray<FPreviewPlatformMenuItem>> ShaderPlatformNameToMenuItem;
 	TArray<struct FPreviewPlatformMenuItem> PreviewPlatformMenuItems;
 	TSet<FName> PlatformsHiddenFromUI;
 #endif
@@ -265,24 +266,32 @@ static void ParsePreviewPlatforms(const FConfigFile& IniFile)
 			if (Section.Key.StartsWith(TEXT("PreviewPlatform ")))
 			{
 				const FString& SectionName = Section.Key;
-				FName PreviewPlatformName = *(SectionName.Mid(16) + TEXT("_Preview"));
 
-				// Early-out if enabled cvar is specified and not set
-				TArray<FString> Tokens;
-				GetSectionString(Section.Value, FName("EnabledCVar")).ParseIntoArray(Tokens, TEXT(":"));
-				if (Tokens.Num() == 5)
-				{
-					// now load a local version of the ini hierarchy
-					FConfigFile LocalIni;
-					FConfigCacheIni::LoadLocalIniFile(LocalIni, *Tokens[1], true, *Tokens[2]);
-
-					// and get the enabled cvar's value
-					bool bEnabled = false;
-					LocalIni.GetBool(*Tokens[3], *Tokens[4], bEnabled);
-					if (!bEnabled)
+				// Early-out if enabled / disabled cvar is specified and not set (or the other way around)
+				auto ShouldEarlyOut = [&](const FName& KeyName, bool bValueToEarlyOut) -> bool
 					{
-						continue;
-					}
+						TArray<FString> Tokens;
+						GetSectionString(Section.Value, KeyName).ParseIntoArray(Tokens, TEXT(":"));
+						if (Tokens.Num() == 5)
+						{
+							// now load a local version of the ini hierarchy
+							FConfigFile LocalIni;
+							FConfigCacheIni::LoadLocalIniFile(LocalIni, *Tokens[1], true, *Tokens[2]);
+
+							// and get the enabled cvar's value
+							bool bEnabled = false;
+							LocalIni.GetBool(*Tokens[3], *Tokens[4], bEnabled);
+							if (bEnabled == bValueToEarlyOut)
+							{
+								return true;
+							}
+						}
+						return false;
+					};
+					
+				if (ShouldEarlyOut(FName("EnabledCVar"), false) || ShouldEarlyOut(FName("DisabledCVar"), true))
+				{
+					continue;
 				}
 
 				FName PlatformName = *GetSectionString(Section.Value, FName("PlatformName"));
@@ -290,6 +299,10 @@ static void ParsePreviewPlatforms(const FConfigFile& IniFile)
 				
 				FPreviewPlatformMenuItem Item;
 				Item.PlatformName = PlatformName;
+				Item.ShaderPlatformToPreview = *GetSectionString(Section.Value, FName("ShaderPlatform"));
+				checkf(Item.ShaderPlatformToPreview != NAME_None, TEXT("DataDrivenPlatformInfo section [PreviewPlatform %s] must specify a ShaderPlatformToPreview"), *SectionName);
+
+				FName PreviewPlatformName = FName(Item.ShaderPlatformToPreview.ToString() + TEXT("_Preview"));
 				Item.PreviewShaderPlatformName = GetSectionString(Section.Value, FName("PreviewShaderPlatform"), PreviewPlatformName);
 				Item.ShaderFormat = *GetSectionString(Section.Value, FName("ShaderFormat"));
 				checkf(Item.ShaderFormat != NAME_None, TEXT("DataDrivenPlatformInfo section [PreviewPlatform %s] must specify a ShaderFormat"), *SectionName);
@@ -297,10 +310,10 @@ static void ParsePreviewPlatforms(const FConfigFile& IniFile)
 				Item.ActiveIconName = *GetSectionString(Section.Value, FName("ActiveIconName"));
 				Item.InactiveIconPath = GetSectionString(Section.Value, FName("InactiveIconPath"));
 				Item.InactiveIconName = *GetSectionString(Section.Value, FName("InactiveIconName"));
-				Item.ShaderPlatformToPreview = *GetSectionString(Section.Value, FName("ShaderPlatform"));
+				
 				Item.PreviewFeatureLevelName = *GetSectionString(Section.Value, FName("PreviewFeatureLevel"));
 
-				checkf(Item.ShaderPlatformToPreview != NAME_None, TEXT("DataDrivenPlatformInfo section [PreviewPlatform %s] must specify a ShaderPlatformToPreview"), *SectionName);
+				
 				FTextStringHelper::ReadFromBuffer(*GetSectionString(Section.Value, FName("MenuTooltip")), Item.MenuTooltip);
 				FTextStringHelper::ReadFromBuffer(*GetSectionString(Section.Value, FName("IconText")), Item.IconText);
 
@@ -329,6 +342,7 @@ static void ParsePreviewPlatforms(const FConfigFile& IniFile)
 						Item.OptionalFriendlyNameOverride = FText::FromString(Item.DeviceProfileName.ToString());
 					}
 									
+					ShaderPlatformNameToMenuItem.FindOrAdd(Item.ShaderPlatformToPreview).Add(Item);
 					PreviewPlatformMenuItems.Add(Item);
 				}
 			}
@@ -656,6 +670,11 @@ bool FDataDrivenPlatformInfoRegistry::HasCompiledSupportForPlatform(FName Platfo
 const TArray<struct FPreviewPlatformMenuItem>& FDataDrivenPlatformInfoRegistry::GetAllPreviewPlatformMenuItems()
 {
 	return PreviewPlatformMenuItems;
+}
+
+const TArray<struct FPreviewPlatformMenuItem>* FDataDrivenPlatformInfoRegistry::GetMenuItemForShaderPlatformName(FName ShaderPlatformName)
+{
+	return ShaderPlatformNameToMenuItem.Find(ShaderPlatformName);
 }
 
 bool FDataDrivenPlatformInfoRegistry::IsPlatformHiddenFromUI(FName PlatformName)

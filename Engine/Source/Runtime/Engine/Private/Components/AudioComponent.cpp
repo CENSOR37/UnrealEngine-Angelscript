@@ -2,6 +2,7 @@
 
 #include "Components/AudioComponent.h"
 #include "Audio/ActorSoundParameterInterface.h"
+#include "Audio/AudioTraceUtil.h"
 #include "AudioDevice.h"
 #include "Components/BillboardComponent.h"
 #include "Engine/Engine.h"
@@ -99,6 +100,9 @@ UAudioComponent::UAudioComponent(const FObjectInitializer& ObjectInitializer)
 	bCanPlayMultipleInstances = false;
 	bDisableParameterUpdatesWhilePlaying = false;
 	bIsPreviewSound = false;
+#if WITH_EDITORONLY_DATA
+	bIsDryPreviewPlayback = false;
+#endif //WITH_EDITORONLY_DATA
 	bIsPaused = false;
 
 	Priority = 1.f;
@@ -717,7 +721,8 @@ void UAudioComponent::PlayInternal(const PlayInternalRequestData& InPlayRequestD
 
 	AudioDevice->GetMaxDistanceAndFocusFactor(SoundToPlay, World, Location, AttenuationSettingsToApply, MaxDistance, FocusFactor);
 
-	FActiveSound NewActiveSound;
+	TSharedRef<FActiveSound> NewSharedActiveSound = MakeShared<FActiveSound>();
+	FActiveSound& NewActiveSound = NewSharedActiveSound.Get();
 	NewActiveSound.SetAudioComponent(*this);
 	NewActiveSound.SetWorld(World);
 	NewActiveSound.SetSound(SoundToPlay);
@@ -770,6 +775,9 @@ void UAudioComponent::PlayInternal(const PlayInternalRequestData& InPlayRequestD
 	NewActiveSound.bReverb = bReverb;
 	NewActiveSound.bCenterChannelOnly = bCenterChannelOnly;
 	NewActiveSound.bIsPreviewSound = bIsPreviewSound;
+#if WITH_EDITORONLY_DATA
+	NewActiveSound.bIsDryPreviewPlayback = bIsDryPreviewPlayback;
+#endif //WITH_EDITORONLY_DATA
 	NewActiveSound.bLocationDefined = !bPreviewComponent;
 	NewActiveSound.bIsPaused = bIsPaused;
 
@@ -862,12 +870,20 @@ void UAudioComponent::PlayInternal(const PlayInternalRequestData& InPlayRequestD
 		TArray<FAudioParameter> ActorParams;
 		UActorSoundParameterInterface::Fill(Owner, ActorParams);
 		FAudioParameter::Merge(MoveTemp(ActorParams), SoundParams);
+
+		NewActiveSound.SetOwner(Owner);
 	}
 
 	TArray<FAudioParameter> InstanceParamsCopy = InstanceParameters;
 	FAudioParameter::Merge(MoveTemp(InstanceParamsCopy), SoundParams);
 
-	AudioDevice->AddNewActiveSound(NewActiveSound, MoveTemp(SoundParams));
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	const FString* EventLogID = &Audio::Trace::EventLog::ID::PlayRequestAudioComponent;
+#else
+	const FString* EventLogID = nullptr;
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
+	AudioDevice->AddNewActiveSound(NewSharedActiveSound, MoveTemp(SoundParams), EventLogID);
 
 	LastSoundPlayOrder = NewActiveSound.GetPlayOrder();
 
@@ -1040,7 +1056,13 @@ void UAudioComponent::Stop()
 
 	UE_LOG(LogAudio, Verbose, TEXT("%g: Stopping AudioComponent : '%s' with Sound: '%s'"), GetAudioTimeSeconds(), *GetFullName(), Sound ? *Sound->GetName() : TEXT("nullptr"));
 
-	AudioDevice->StopActiveSound(AudioComponentID);
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	const FString* EventLogID = &Audio::Trace::EventLog::ID::StopRequestAudioComponent;
+#else
+	const FString* EventLogID = nullptr;
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
+	AudioDevice->StopActiveSound(AudioComponentID, EventLogID);
 
 	BroadcastPlayState();
 }

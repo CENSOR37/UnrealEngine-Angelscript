@@ -4,6 +4,7 @@
 
 #include "Animation/AnimBlueprint.h"
 #include "AssetToolsModule.h"
+#include "CustomizableObjectProjectSettings.h"
 #include "GameFramework/Pawn.h"
 #include "ISettingsModule.h"
 #include "ISettingsSection.h"
@@ -31,6 +32,7 @@
 #include "MuCOE/CustomizableObjectMacroLibrary/CustomizableObjectMacroDetails.h"
 #include "MuCOE/CustomizableObjectVersionBridge.h"
 #include "MuCOE/CustomizableObjectNodeObjectGroupDetails.h"
+#include "MuCOE/Nodes/CONodeMaterialBreak.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeCopyMaterial.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeExternalPin.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeExternalPinDetails.h"
@@ -38,6 +40,7 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeMacroInstance.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMacroInstanceDetails.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMaterial.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeMaterialParameter.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshSectionDetails.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierEditMeshSection.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierEditMeshSectionDetails.h"
@@ -56,7 +59,10 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierClipWithUVMask.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierClipDeform.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierTransformInMesh.h"
-#include "MuCOE/Nodes/CustomizableObjectNodeMeshParameter.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeModifierTransformInMeshDetails.h"
+#include "MuCOE/Nodes/CONodeModifierTransformWithBone.h"
+#include "MuCOE/Nodes/CONodeModifierTransformWithBoneDetails.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMeshParameter.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshMorph.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshMorphDetails.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshReshapeCommon.h"
@@ -70,8 +76,8 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMeshDetails.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeStaticMesh.h"
-#include "MuCOE/Nodes/CustomizableObjectNodeMeshParameter.h"
-#include "MuCOE/Nodes/CustomizableObjectNodeMeshParameterDetails.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMeshParameter.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMeshParameterDetails.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTable.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTableDetails.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTunnel.h"
@@ -86,6 +92,7 @@
 #include "MuCOE/Widgets/CustomizableObjectVariationCustomization.h"
 #include "MuCOE/Widgets/CustomizableObjectLODReductionSettings.h"
 #include "MuCOE/Widgets/CustomizableObjectNodeTableCompilationFilterEditor.h"
+#include "MuCOE/COVariable.h"
 #include "PropertyEditorModule.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "MuCO/CustomizableObjectInstance.h"
@@ -102,8 +109,8 @@
 #include "MuCOE/CompileRequest.h"
 #include "MuCOE/CustomizableObjectGraph.h"
 #include "Nodes/CustomizableObjectNodeComponentMeshDetails.h"
-#include "Nodes/CustomizableObjectNodeModifierTransformInMeshDetails.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceTable.h"
+#include "Nodes/CustomizableObjectNodeTextureParameter.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 
 
@@ -201,7 +208,7 @@ TMap<FString, FString> GetCompileOnlySelectedParameters(const UCustomizableObjec
 {
 	TMap<FString, FString> Parameters;
 	
-	const TArray<FCustomizableObjectIntParameterValue>& IntParameters = Instance.GetPrivate()->GetDescriptor().GetIntParameters();
+	const TArray<FCustomizableObjectIntParameterValue>& IntParameters = Instance.GetPrivate()->GetDescriptor().IntParameters;
 	Parameters.Reserve(IntParameters.Num());
 
 	for (const FCustomizableObjectIntParameterValue& IntParam : IntParameters)
@@ -240,10 +247,6 @@ void FCustomizableObjectEditorModule::StartupModule()
 {
 	// Delete unused local compiled data
 	DeleteUnusedMutableStreamedDataEditorFiles();
-
-	// Register the thumbnail renderers
-	//UThumbnailManager::Get().RegisterCustomRenderer(UCustomizableObject::StaticClass(), UCustomizableObjectThumbnailRenderer::StaticClass());
-	//UThumbnailManager::Get().RegisterCustomRenderer(UCustomizableObjectInstance::StaticClass(), UCustomizableObjectInstanceThumbnailRenderer::StaticClass());
 	
 	// Property views
 	// Nodes
@@ -258,6 +261,7 @@ void FCustomizableObjectEditorModule::StartupModule()
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeModifierClipWithUVMask::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeModifierBaseDetails::MakeInstance));
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeModifierClipDeform::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeModifierBaseDetails::MakeInstance));
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeModifierTransformInMesh::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeModifierTransformInMeshDetails::MakeInstance));
+	RegisterCustomDetails(PropertyModule, UCONodeModifierTransformWithBone::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCONodeModifierTransformWithBoneDetails::MakeInstance));
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeObject::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeObjectDetails::MakeInstance));
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeObjectGroup::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeObjectGroupDetails::MakeInstance));
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeProjectorParameter::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeProjectorParameterDetails::MakeInstance));
@@ -267,11 +271,12 @@ void FCustomizableObjectEditorModule::StartupModule()
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeMaterial::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeMeshSectionDetails::MakeInstance));
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeSkeletalMesh::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeSkeletalMeshDetails::MakeInstance));
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeStaticMesh::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeDetails::MakeInstance));
-	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeMeshParameter::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeMeshParameterDetails::MakeInstance));
+	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeSkeletalMeshParameter::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeSkeletalMeshParameterDetails::MakeInstance));
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeTable::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeTableDetails::MakeInstance));
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeComponentMesh::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeComponentMeshDetails::MakeInstance));
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeMacroInstance::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeMacroInstanceDetails::MakeInstance));
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeParameter::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeParameterDetails::MakeInstance));
+	RegisterCustomDetails(PropertyModule, UCONodeMaterialBreak::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeDetails::MakeInstance));
 
 	// Other Objects
 	RegisterCustomDetails(PropertyModule, UCustomizableObject::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectDetails::MakeInstance));
@@ -282,6 +287,7 @@ void FCustomizableObjectEditorModule::StartupModule()
 	// We need to cache those two FNames as if we want to get them on "ShutdownModule" we get "None" FNames and an ASAN error in Linux.
 	MeshReshapeBoneReferenceUStructName = FMeshReshapeBoneReference::StaticStruct()->GetFName();
 	BoneToRemoveUStructName = FBoneToRemove::StaticStruct()->GetFName();
+	COVariableUStructName = FCOVariable::StaticStruct()->GetFName();
 
 	// Custom properties
 	PropertyModule.RegisterCustomPropertyTypeLayout("CustomizableObjectIdentifier", FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FCustomizableObjectIdentifierCustomization::MakeInstance));
@@ -291,6 +297,7 @@ void FCustomizableObjectEditorModule::StartupModule()
 	PropertyModule.RegisterCustomPropertyTypeLayout(FCustomizableObjectVariation::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FCustomizableObjectVariationCustomization::MakeInstance));
 	PropertyModule.RegisterCustomPropertyTypeLayout(FCustomizableObjectTextureVariation::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FCustomizableObjectVariationCustomization::MakeInstance));
 	PropertyModule.RegisterCustomPropertyTypeLayout(FTableNodeCompilationFilter::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FCustomizableObjectNodeTableCompilationFilterEditor::MakeInstance));
+	PropertyModule.RegisterCustomPropertyTypeLayout(COVariableUStructName, FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FCOVariableCustomzation::MakeInstance));
 
 	PropertyModule.NotifyCustomizationModuleChanged();
 
@@ -337,6 +344,7 @@ void FCustomizableObjectEditorModule::ShutdownModule()
 		PropertyModule.UnregisterCustomPropertyTypeLayout(MeshReshapeBoneReferenceUStructName);
 		PropertyModule.UnregisterCustomPropertyTypeLayout(BoneToRemoveUStructName);
 		PropertyModule.UnregisterCustomPropertyTypeLayout(NAME_StrProperty);
+		PropertyModule.UnregisterCustomPropertyTypeLayout(COVariableUStructName);
 
 		PropertyModule.NotifyCustomizationModuleChanged();
 	}
@@ -385,33 +393,38 @@ void FCustomizableObjectEditorModule::RegisterSettings()
 
 	if (SettingsModule != nullptr)
     {
-        ISettingsSectionPtr SettingsSectionPtr = SettingsModule->RegisterSettings("Project", "Plugins", "CustomizableObjectSettings",
-            LOCTEXT("MutableSettings_Setting", "Mutable"),
-            LOCTEXT("MutableSettings_Setting_Desc", "Mutable Settings"),
-            GetMutableDefault<UCustomizableObjectEditorSettings>()
-        );
+		UCustomizableObjectEditorSettings* EditorSettings = GetMutableDefault<UCustomizableObjectEditorSettings>();
 
-        if (SettingsSectionPtr.IsValid())
-        {
-            SettingsSectionPtr->OnModified().BindRaw(this, &FCustomizableObjectEditorModule::HandleSettingsSaved);
-        }
+        ISettingsSectionPtr SettingsSectionPtr = SettingsModule->RegisterSettings("Editor", "Plugins", "CustomizableObjectSettings",
+            LOCTEXT("MutableEditorSettings_Setting", "Mutable"),
+            LOCTEXT("MutableEditorSettings_Setting_Desc", "Mutable Settings"),
+            EditorSettings);
 
+		if (SettingsSectionPtr.IsValid())
+		{
+			SettingsSectionPtr->OnModified().BindRaw(this, &FCustomizableObjectEditorModule::HandleSettingsSaved);
+		}
+		
 		if (UCustomizableObjectSystem::GetInstance() != nullptr)
 		{
-			UCustomizableObjectEditorSettings* CustomizableObjectSettings = GetMutableDefault<UCustomizableObjectEditorSettings>();
-			if (CustomizableObjectSettings != nullptr)
+			if (EditorSettings != nullptr)
 			{
 				FEditorCompileSettings CompileSettings;
-				CompileSettings.bIsMutableEnabled = !CustomizableObjectSettings->bDisableMutableCompileInEditor;
-				CompileSettings.bEnableAutomaticCompilation = CustomizableObjectSettings->bEnableAutomaticCompilation;
-				CompileSettings.bCompileObjectsSynchronously = CustomizableObjectSettings->bCompileObjectsSynchronously;
-				CompileSettings.bCompileRootObjectsOnStartPIE = CustomizableObjectSettings->bCompileRootObjectsOnStartPIE;
-				CompileSettings.EditorDerivedDataCachePolicy = CustomizableObjectSettings->EditorDerivedDataCachePolicy;
-				CompileSettings.CookDerivedDataCachePolicy = CustomizableObjectSettings->CookDerivedDataCachePolicy;
+				CompileSettings.bIsMutableEnabled = !EditorSettings->bDisableMutableCompileInEditor;
+				CompileSettings.bEnableAutomaticCompilation = EditorSettings->bEnableAutomaticCompilation;
+				CompileSettings.bCompileObjectsSynchronously = EditorSettings->bCompileObjectsSynchronously;
+				CompileSettings.bCompileRootObjectsOnStartPIE = EditorSettings->bCompileRootObjectsOnStartPIE;
+				CompileSettings.EditorDerivedDataCachePolicy = EditorSettings->EditorDerivedDataCachePolicy;
+				CompileSettings.CookDerivedDataCachePolicy = EditorSettings->CookDerivedDataCachePolicy;
 
 				UCustomizableObjectSystem::GetInstance()->EditorSettingsChanged(CompileSettings);
 			}
 		}
+		
+		SettingsModule->RegisterSettings("Project", "Plugins", "CustomizableObjectSettings",
+			LOCTEXT("MutableProjectSettings_Setting", "Mutable"),
+			LOCTEXT("MutableProjectSettings_Setting_Desc", "Mutable Settings"),
+			GetMutableDefault<UCustomizableObjectProjectSettings>());
     }
 }
 
@@ -510,6 +523,7 @@ void GetReferencingCustomizableObjects(FName CustomizableObjectName, TArray<FNam
 
 	FARFilter Filter;
 	Filter.PackageNames = MoveTemp(ReferencedObjectNames);
+	Filter.bIncludeOnlyOnDiskAssets = IsRunningCookCommandlet();	// When cooking, only search on-disk packages (ensures deterministic results)
 
 	AssetRegistryModule.Get().GetAssets(Filter, AssetDataArray);
 
@@ -545,7 +559,7 @@ void GetReferencingPackages(const UCustomizableObject& Object, TArray<FAssetData
 	{
 		const TSoftObjectPtr SoftObjectPtr(ReferencingCustomizableObject.ToSoftObjectPath());
 
-		const UCustomizableObject* ChildCustomizableObject = Cast<UCustomizableObject>(MutablePrivate::LoadObject(SoftObjectPtr));
+		const UCustomizableObject* ChildCustomizableObject = Cast<UCustomizableObject>(UE::Mutable::Private::LoadObject(SoftObjectPtr));
 		if (!ChildCustomizableObject)
 		{
 			continue;
@@ -553,9 +567,6 @@ void GetReferencingPackages(const UCustomizableObject& Object, TArray<FAssetData
 
 		TArray<UCustomizableObjectNodeTable*> TableNodes;
 		ChildCustomizableObject->GetPrivate()->GetSource()->GetNodesOfClass(TableNodes);
-
-		FARFilter Filter;
-		Filter.ClassPaths.Add(FTopLevelAssetPath(UDataTable::StaticClass()));
 
 		for (const UCustomizableObjectNodeTable* TableNode : TableNodes)
 		{
@@ -842,16 +853,17 @@ void FCustomizableObjectEditorModule::BakeCustomizableObjectInstance(UCustomizab
 
 USkeletalMesh* FCustomizableObjectEditorModule::GetReferenceSkeletalMesh(const UCustomizableObject& Object, const FName& ComponentName) const
 {
-	UCustomizableObject* RootObject = GetRootObject(const_cast<UCustomizableObject*>(&Object));
-
 	TSet<UCustomizableObject*> Objects;
-	GetAllObjectsInGraph(RootObject, Objects);
+	GetAllObjectsInGraph(const_cast<UCustomizableObject*>(&Object), Objects);
 	
 	for (const UCustomizableObject* CurrentObject : Objects)
 	{
-		for (UEdGraphNode* Node : CurrentObject->GetPrivate()->GetSource()->Nodes)
+		TObjectPtr<UEdGraph> Source = CurrentObject->GetPrivate()->GetSource();
+		check(Source)
+		
+		for (TObjectPtr<UEdGraphNode> Node : CurrentObject->GetPrivate()->GetSource()->Nodes)
 		{
-			if (UCustomizableObjectNodeComponentMesh* NodeComponentMesh = Cast<UCustomizableObjectNodeComponentMesh>(Node))
+			if (const UCustomizableObjectNodeComponentMesh* NodeComponentMesh = Cast<UCustomizableObjectNodeComponentMesh>(Node))
 			{
 				if (NodeComponentMesh->GetComponentName() == ComponentName)
 				{
@@ -870,7 +882,7 @@ TMap<FName, FGuid> FCustomizableObjectEditorModule::GetParticipatingObjects(cons
 	MUTABLE_CPUPROFILER_SCOPE(FCustomizableObjectEditorModule::GetParticipatingObjects);
 
 	FCompilationOptions Options = InOptions ? *InOptions : Object->GetPrivate()->GetCompileOptions();
-	FMutableCompilationContext CompilationContext(Object, nullptr, Options);
+	TSharedPtr<FMutableCompilationContext> CompilationContext = MakeShared<FMutableCompilationContext>(Object, nullptr, Options);
 	FMutableGraphGenerationContext Context(CompilationContext);
 
 	IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
@@ -999,9 +1011,22 @@ TMap<FName, FGuid> FCustomizableObjectEditorModule::GetParticipatingObjects(cons
 			AddObjectSoft(TransformNode->ReferenceTexture);
 		}
 
-		else if (UCustomizableObjectNodeMeshParameter* MeshParamNode = Cast<UCustomizableObjectNodeMeshParameter>(&Node))
+		else if (UCustomizableObjectNodeSkeletalMeshParameter* MeshParamNode = Cast<UCustomizableObjectNodeSkeletalMeshParameter>(&Node))
 		{
 			AddObjectSoft(MeshParamNode->DefaultValue.ToSoftObjectPath());
+			AddObjectSoft(MeshParamNode->ReferenceValue.ToSoftObjectPath());
+		}
+
+		else if (UCustomizableObjectNodeTextureParameter* TextureParameterNode = Cast<UCustomizableObjectNodeTextureParameter>(&Node))
+		{
+			AddObjectSoft(TextureParameterNode->DefaultValue);
+			AddObjectSoft(TextureParameterNode->ReferenceValue);
+		}
+
+		else if (UCustomizableObjectNodeMaterialParameter* MaterialParamNode = Cast<UCustomizableObjectNodeMaterialParameter>(&Node))
+		{
+			AddObjectSoft(MaterialParamNode->DefaultValue.ToSoftObjectPath());
+			AddObjectSoft(MaterialParamNode->ReferenceValue.ToSoftObjectPath());
 		}
 
 		else if (UCustomizableObjectNodeMaterial* MatNode = Cast<UCustomizableObjectNodeMaterial>(&Node))
@@ -1024,7 +1049,7 @@ TMap<FName, FGuid> FCustomizableObjectEditorModule::GetParticipatingObjects(cons
 			}
 			else
 			{
-				DataTable = MutablePrivate::LoadObject(TableNode->Table);
+				DataTable = UE::Mutable::Private::LoadObject(TableNode->Table);
 			}
 
 			if (DataTable)
@@ -1124,9 +1149,9 @@ void FCustomizableObjectEditorModule::CompileCustomizableObject(UCustomizableObj
 	{
 		CompileRequest->bAsync = Params->bAsync;
 		CompileRequest->bSkipIfCompiled = Params->bSkipIfCompiled;
-		CompileRequest->bSkipIfOutOfDate = Params->bSkipIfOutOfDate;
+		CompileRequest->bSkipIfNotOutOfDate = Params->bSkipIfNotOutOfDate;
 		CompileRequest->Options.TextureCompression = Params->TextureCompression;
-		CompileRequest->Options.bGatherReferences = Params->bGatherReferneces;
+		CompileRequest->Options.bGatherReferences = Params->bGatherReferences;
 		CompileRequest->Callback = Params->Callback;
 		CompileRequest->CallbackNative = Params->CallbackNative;
 
@@ -1285,7 +1310,7 @@ void FCustomizableObjectEditorModule::OnPreBeginPIE(const bool bIsSimulatingInEd
 			continue;
 		}
 
-		UCustomizableObject* Object = Cast<UCustomizableObject>(MutablePrivate::LoadObject(Asset));
+		UCustomizableObject* Object = Cast<UCustomizableObject>(UE::Mutable::Private::LoadObject(Asset));
 		if (!Object || Object->IsCompiled() || Object->GetPrivate()->IsLocked())
 		{
 			continue;

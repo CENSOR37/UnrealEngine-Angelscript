@@ -370,6 +370,7 @@ FBodyInstance::FBodyInstance()
 	, bShapeCollisionEnabledIsSet(false)
 	, bShapeCollisionResponsesIsSet(false)
 	, bUseMACD(false)
+	, bAllowPartialIslandSleep(true)
 	, bIgnoreAnalyticCollisions(false)
 	, bNotifyRigidBodyCollision(false)
 	, bContactModification(false)
@@ -385,6 +386,7 @@ FBodyInstance::FBodyInstance()
 	, bOverrideMaxAngularVelocity(false)
 	, bOverrideMaxDepenetrationVelocity(false)
 	, bOverrideWalkableSlopeOnInstance(false)
+	, bOverrideIterationCounts(false)
 	, bInterpolateWhenSubStepping(true)
 	, bPendingCollisionProfileSetup(false)
 	, bInertiaConditioning(true)	
@@ -760,7 +762,7 @@ void FBodyInstance::SetCollisionEnabled(ECollisionEnabled::Type NewType, bool bU
 		{
 			if(UPrimitiveComponent* PrimComponent = OwnerComponent.Get())
 			{
-				PrimComponent->RecreatePhysicsState();
+				PrimComponent->RecreateInstanceBody(InstanceBodyIndex);
 			}
 
 		}
@@ -1104,8 +1106,9 @@ void FBodyInstance::UpdatePhysicsFilterData()
 				}
 
 				// Apply new collision settings to this shape
-				FPhysicsInterface::SetSimulationFilter(InnerShape, FilterData.SimFilter);
-				FPhysicsInterface::SetQueryFilter(InnerShape, bIsTrimesh ? FilterData.QueryComplexFilter : FilterData.QuerySimpleFilter);
+				const FCollisionFilterData& QueryFilter = bIsTrimesh ? FilterData.QueryComplexFilter : FilterData.QuerySimpleFilter;
+				Chaos::Filter::FCombinedShapeFilterData CombinedShapeFilter = Chaos::Filter::FShapeFilterBuilder::BuildFromLegacyShapeFilter(QueryFilter, FilterData.SimFilter);
+				FPhysicsInterface::SetCombinedShapeFilterData(InnerShape, CombinedShapeFilter);
 			});
 		}
 
@@ -1139,6 +1142,12 @@ TSharedPtr<TArray<ANSICHAR>> GetDebugDebugName(const UPrimitiveComponent* Primit
 	if (PrimitiveComp)
 	{
 		DebugName += FString::Printf(TEXT("%s %s "), *AActor::GetDebugName(PrimitiveComp->GetOwner()), *PrimitiveComp->GetPathName());
+		AActor* PrimitiveCompOwner = PrimitiveComp->GetOwner();
+		UPackage* ExternalPackage = PrimitiveCompOwner ? PrimitiveCompOwner->GetExternalPackage() : nullptr;
+		if (ExternalPackage)
+		{
+			DebugName += FString::Printf(TEXT("%s "), *ExternalPackage->GetName());
+		}
 	}
 	else if (SourceObject && SourceObject->GetOuter())
 	{
@@ -1305,15 +1314,16 @@ void TInitBodiesHelperBase<InAllocatorType>::CreateActor_AssumesLocked(FBodyInst
 	{
 		FPhysicsInterface::SetCcdEnabled_AssumesLocked(ActorHandle, Instance->bUseCCD);
 		FPhysicsInterface::SetMACDEnabled_AssumesLocked(ActorHandle, Instance->IsUsingMACD());
+		FPhysicsInterface::SetPartialIslandSleepAllowed_AssumesLocked(ActorHandle, Instance->IsPartialIslandSleepAllowed());
 		FPhysicsInterface::SetIsKinematic_AssumesLocked(ActorHandle, !Instance->ShouldInstanceSimulatingPhysics());
 
 		FPhysicsInterface::SetMaxLinearVelocity_AssumesLocked(ActorHandle, TNumericLimits<float>::Max());
 		FPhysicsInterface::SetSmoothEdgeCollisionsEnabled_AssumesLocked(ActorHandle, Instance->bSmoothEdgeCollisions);
 		FPhysicsInterface::SetInertiaConditioningEnabled_AssumesLocked(ActorHandle, Instance->IsInertiaConditioningEnabled());
 		FPhysicsInterface::SetGyroscopicTorqueEnabled_AssumesLocked(ActorHandle, Instance->bGyroscopicTorqueEnabled);
-		FPhysicsInterface::SetPositionSolverIterationCount_AssumesLocked(ActorHandle, Instance->PositionSolverIterationCount);
-		FPhysicsInterface::SetVelocitySolverIterationCount_AssumesLocked(ActorHandle, Instance->VelocitySolverIterationCount);
-		FPhysicsInterface::SetProjectionSolverIterationCount_AssumesLocked(ActorHandle, Instance->ProjectionSolverIterationCount);
+		FPhysicsInterface::SetPositionSolverIterationCount_AssumesLocked(ActorHandle, Instance->GetPositionSolverIterationCount());
+		FPhysicsInterface::SetVelocitySolverIterationCount_AssumesLocked(ActorHandle, Instance->GetVelocitySolverIterationCount());
+		FPhysicsInterface::SetProjectionSolverIterationCount_AssumesLocked(ActorHandle, Instance->GetProjectionSolverIterationCount());
 		FPhysicsInterface::SetGravityGroupIndex_AssumesLocked(ActorHandle, Instance->GravityGroupIndex);
 
 		// Set sleep event notification
@@ -1847,9 +1857,9 @@ void FBodyInstance::TermBody(bool bNeverDeferRelease)
 	{
 		TStringBuilder<256> Builder;
 		int32 BodyIndex = 0;
-		for (TMap<FPhysicsShapeHandle, FWeldInfo>::TRangedForIterator It = ShapeToBodiesMap->begin(); It; ++It)
+		for (const TPair<FPhysicsShapeHandle, FWeldInfo>& It : *ShapeToBodiesMap)
 		{
-			const FBodyInstance* ChildBody = It->Value.ChildBI;
+			const FBodyInstance* ChildBody = It.Value.ChildBI;
 			const FString Name = ChildBody != nullptr ? ChildBody->GetBodyDebugName() : FString("null");
 			Builder.Appendf(TEXT("\tBody[%d]: \'%s'\n"), BodyIndex, *Name);
 			++BodyIndex;
@@ -2555,10 +2565,11 @@ void FBodyInstance::UpdateInstanceSimulatePhysics()
 		FPhysicsInterface::SetIsKinematic_AssumesLocked(Actor, !bUseSimulate);
 		FPhysicsInterface::SetCcdEnabled_AssumesLocked(Actor, bUseCCD);
 		FPhysicsInterface::SetMACDEnabled_AssumesLocked(Actor, bUseMACD);
+		FPhysicsInterface::SetPartialIslandSleepAllowed_AssumesLocked(Actor, bAllowPartialIslandSleep);
 		FPhysicsInterface::SetOneWayInteraction_AssumesLocked(Actor, bOneWayInteraction);
-		FPhysicsInterface::SetPositionSolverIterationCount_AssumesLocked(Actor, PositionSolverIterationCount);
-		FPhysicsInterface::SetVelocitySolverIterationCount_AssumesLocked(Actor, VelocitySolverIterationCount);
-		FPhysicsInterface::SetProjectionSolverIterationCount_AssumesLocked(Actor, ProjectionSolverIterationCount);
+		FPhysicsInterface::SetPositionSolverIterationCount_AssumesLocked(Actor, GetPositionSolverIterationCount());
+		FPhysicsInterface::SetVelocitySolverIterationCount_AssumesLocked(Actor, GetVelocitySolverIterationCount());
+		FPhysicsInterface::SetProjectionSolverIterationCount_AssumesLocked(Actor, GetProjectionSolverIterationCount());
 
 		if(bSimulatePhysics)
 		{
@@ -4001,17 +4012,57 @@ void FBodyInstance::SetUseMACD(bool bInUseMACD)
 	}
 }
 
+void FBodyInstance::SetAllowPartialIslandSleep(bool bInAllowPartialIslandSleep)
+{
+	if (bAllowPartialIslandSleep != bInAllowPartialIslandSleep)
+	{
+		bAllowPartialIslandSleep = bInAllowPartialIslandSleep;
+
+		FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [this, bInAllowPartialIslandSleep](const FPhysicsActorHandle& Actor)
+			{
+				if (FPhysicsInterface::IsValid(Actor) && FPhysicsInterface::IsRigidBody(Actor))
+				{
+					FPhysicsInterface::SetPartialIslandSleepAllowed_AssumesLocked(Actor, bInAllowPartialIslandSleep);
+				}
+			});
+	}
+}
+
+void FBodyInstance::SetOverrideIterationCounts(bool bOverride)
+{
+	if (bOverride != bOverrideIterationCounts)
+	{
+		bOverrideIterationCounts = bOverride;
+
+		int32 PosCount = GetPositionSolverIterationCount();
+		int32 VelCount = GetVelocitySolverIterationCount();
+		int32 ProjCount = GetProjectionSolverIterationCount();
+
+		FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [this, PosCount, VelCount, ProjCount](const FPhysicsActorHandle& Actor)
+			{
+				if (FPhysicsInterface::IsValid(Actor) && FPhysicsInterface::IsRigidBody(Actor))
+				{
+					FPhysicsInterface::SetPositionSolverIterationCount_AssumesLocked(Actor, PosCount);
+					FPhysicsInterface::SetVelocitySolverIterationCount_AssumesLocked(Actor, VelCount);
+					FPhysicsInterface::SetProjectionSolverIterationCount_AssumesLocked(Actor, ProjCount);
+				}
+			});
+	}
+}
+
 void FBodyInstance::SetPositionSolverIterationCount(uint8 PositionSolverIterationCountIn)
 {
 	if (PositionSolverIterationCount != PositionSolverIterationCountIn)
 	{
 		PositionSolverIterationCount = PositionSolverIterationCountIn;
 
-		FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [this, PositionSolverIterationCountIn](const FPhysicsActorHandle& Actor)
+		int32 PosCount = GetPositionSolverIterationCount();
+
+		FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [this, PosCount](const FPhysicsActorHandle& Actor)
 			{
 				if (FPhysicsInterface::IsValid(Actor) && FPhysicsInterface::IsRigidBody(Actor))
 				{
-					FPhysicsInterface::SetPositionSolverIterationCount_AssumesLocked(Actor, PositionSolverIterationCount);
+					FPhysicsInterface::SetPositionSolverIterationCount_AssumesLocked(Actor, PosCount);
 				}
 			});
 	}
@@ -4023,11 +4074,13 @@ void FBodyInstance::SetVelocitySolverIterationCount(uint8 VelocitySolverIteratio
 	{
 		VelocitySolverIterationCount = VelocitySolverIterationCountIn;
 
-		FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [this, VelocitySolverIterationCountIn](const FPhysicsActorHandle& Actor)
+		int32 VelCount = GetVelocitySolverIterationCount();
+
+		FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [this, VelCount](const FPhysicsActorHandle& Actor)
 			{
 				if (FPhysicsInterface::IsValid(Actor) && FPhysicsInterface::IsRigidBody(Actor))
 				{
-					FPhysicsInterface::SetVelocitySolverIterationCount_AssumesLocked(Actor, VelocitySolverIterationCount);
+					FPhysicsInterface::SetVelocitySolverIterationCount_AssumesLocked(Actor, VelCount);
 				}
 			});
 	}
@@ -4039,11 +4092,13 @@ void FBodyInstance::SetProjectionSolverIterationCount(uint8 ProjectionSolverIter
 	{
 		ProjectionSolverIterationCount = ProjectionSolverIterationCountIn;
 
-		FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [this, ProjectionSolverIterationCountIn](const FPhysicsActorHandle& Actor)
+		int32 ProjCount = GetProjectionSolverIterationCount();
+
+		FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [this, ProjCount](const FPhysicsActorHandle& Actor)
 			{
 				if (FPhysicsInterface::IsValid(Actor) && FPhysicsInterface::IsRigidBody(Actor))
 				{
-					FPhysicsInterface::SetProjectionSolverIterationCount_AssumesLocked(Actor, ProjectionSolverIterationCount);
+					FPhysicsInterface::SetProjectionSolverIterationCount_AssumesLocked(Actor, ProjCount);
 				}
 			});
 	}
@@ -4575,12 +4630,9 @@ void FBodyInstance::InitDynamicProperties_AssumesLocked()
 		StabilizationThreshold *= StabilizationThresholdMultiplier;
 		FPhysicsInterface::SetStabilizationEnergyThreshold_AssumesLocked(GetPhysicsActor(), StabilizationThreshold);
 
-		uint32 PositionIterCount = FMath::Clamp<uint8>(PositionSolverIterationCount, 1, 255);
-		uint32 VelocityIterCount = FMath::Clamp<uint8>(VelocitySolverIterationCount, 1, 255);
-		uint32 ProjectionIterCount = FMath::Clamp<uint8>(ProjectionSolverIterationCount, 1, 255);
-		FPhysicsInterface::SetSolverPositionIterationCount_AssumesLocked(GetPhysicsActor(), PositionIterCount);
-		FPhysicsInterface::SetSolverVelocityIterationCount_AssumesLocked(GetPhysicsActor(), VelocityIterCount);
-		FPhysicsInterface::SetSolverProjectionIterationCount_AssumesLocked(GetPhysicsActor(), ProjectionIterCount);
+		FPhysicsInterface::SetSolverPositionIterationCount_AssumesLocked(GetPhysicsActor(), GetPositionSolverIterationCount());
+		FPhysicsInterface::SetSolverVelocityIterationCount_AssumesLocked(GetPhysicsActor(), GetVelocitySolverIterationCount());
+		FPhysicsInterface::SetSolverProjectionIterationCount_AssumesLocked(GetPhysicsActor(), GetProjectionSolverIterationCount());
 
 		CreateDOFLock();
 		if(FPhysicsInterface::IsInScene(GetPhysicsActor()) && !IsRigidBodyKinematic_AssumesLocked(GetPhysicsActor()))

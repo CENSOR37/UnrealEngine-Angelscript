@@ -3,6 +3,7 @@
 #pragma once
 
 #include "MassProcessor.h"
+#include "MassEntityQuery.h"
 #include "MassEntityTypes.h"
 #include "MassEntityManager.h"
 #include "AITestsCommon.h"
@@ -80,6 +81,15 @@ struct FTestFragment_Array : public FMassFragment
 	}
 };
 
+template<>
+struct TMassFragmentTraits<FTestFragment_Array> final
+{
+	enum
+	{
+		AuthorAcceptsItsNotTriviallyCopyable = true
+	};
+};
+
 USTRUCT()
 struct FFragmentWithSharedPtr : public FMassFragment
 {
@@ -90,6 +100,15 @@ struct FFragmentWithSharedPtr : public FMassFragment
 	FFragmentWithSharedPtr(TSharedPtr<int32>& InData)
 		: Data(InData)
 	{}
+};
+
+template<>
+struct TMassFragmentTraits<FFragmentWithSharedPtr> final
+{
+	enum
+	{
+		AuthorAcceptsItsNotTriviallyCopyable = true
+	};
 };
 
 USTRUCT()
@@ -121,6 +140,20 @@ struct FTestSharedFragment_Int : public FMassSharedFragment
 	int32 Value = 0;
 
 	FTestSharedFragment_Int(const int32 InValue = 0) : Value(InValue) {}
+};
+
+USTRUCT()
+struct FTestSharedFragment_Array : public FMassSharedFragment
+{
+	using FValueType = TArray<int32>;
+
+	GENERATED_BODY()
+
+	UPROPERTY()
+	TArray<int32> Value;
+
+	FTestSharedFragment_Array() = default;
+	FTestSharedFragment_Array(const TArray<int32>&& InValue) : Value(InValue) {}
 };
 
 template<>
@@ -363,9 +396,10 @@ public:
 struct FExecutionTestBase : FAITestBase
 {
 	TSharedPtr<FMassEntityManager> EntityManager;
-	bool bMakeWorldEntityManagersOwner = false;
+	bool bMakeWorldEntityManagersOwner = true;
 
 	UE_API virtual bool SetUp() override;
+	UE_API virtual void TearDown() override;
 };
 
 struct FEntityTestBase : FExecutionTestBase

@@ -95,26 +95,21 @@ struct FLandscapeInfoLayerSettings
 	}
 
 	LANDSCAPE_API FLandscapeInfoLayerSettings(ULandscapeLayerInfoObject* InLayerInfo, ALandscapeProxy* InProxy);
-
 	LANDSCAPE_API FLandscapeInfoLayerSettings(FName InPlaceholderLayerName, ALandscapeProxy* InProxy);
 
 	LANDSCAPE_API FName GetLayerName() const;
 
 #if WITH_EDITORONLY_DATA
-PRAGMA_DISABLE_DEPRECATION_WARNINGS	
-	UE_DEPRECATED(5.5, "This property has been deprecated, please use the GetTargetLayerSettings instead")
-	LANDSCAPE_API FLandscapeEditorLayerSettings& GetEditorSettings() const;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	
 	LANDSCAPE_API const FLandscapeTargetLayerSettings& GetTargetLayerSettings() const;
-
-#endif
+#endif // WITH_EDITORONLY_DATA
 };
 
 UCLASS(Transient)
 class ULandscapeInfo : public UObject
 {
 	GENERATED_UCLASS_BODY()
+
+	friend class ALandscapeProxy;
 
 	UPROPERTY()
 	TWeakObjectPtr<ALandscape> LandscapeActor;
@@ -158,8 +153,9 @@ public:
 	TMap<FIntPoint, FLandscapeAddCollision> XYtoAddCollisionMap;
 #endif // WITH_EDITORONLY_DATA
 
+	UE_DEPRECATED(5.7, "StreamingProxies rely on a sorted state and should not be modified outside of ULandscapeInfo. Use GetSortedStreamingProxies instead.")
 	UPROPERTY()
-	TArray<TWeakObjectPtr<ALandscapeStreamingProxy>> StreamingProxies;
+	TArray<TWeakObjectPtr<ALandscapeStreamingProxy>> StreamingProxies_DEPRECATED;
 
 private:
 #if WITH_EDITORONLY_DATA
@@ -199,6 +195,8 @@ public:
 	// @todo document 
 	// all below.
 	LANDSCAPE_API bool SupportsLandscapeEditing() const;
+	// False if landscape editing not supported, in PIE world, or in a Commandlet
+	LANDSCAPE_API bool IsLandscapeEditableWorld() const;
 
 	LANDSCAPE_API bool AreAllComponentsRegistered() const;
 	LANDSCAPE_API void GetComponentsInRegion(int32 X1, int32 Y1, int32 X2, int32 Y2, TSet<ULandscapeComponent*>& OutComponents, bool bOverlap = true) const;
@@ -213,7 +211,9 @@ public:
 	LANDSCAPE_API void ExportHeightmap(const FString& Filename, const FIntRect& ExportRegion);
 	LANDSCAPE_API void ExportLayer(ULandscapeLayerInfoObject* LayerInfo, const FString& Filename);
 	LANDSCAPE_API void ExportLayer(ULandscapeLayerInfoObject* LayerInfo, const FString& Filename, const FIntRect& ExportRegion);
+	UE_DEPRECATED(5.7, "Use ApplySplines without bOnlySelected. Edit layer landscapes update all splines regardless of selection state")
 	LANDSCAPE_API bool ApplySplines(bool bOnlySelected, TSet<TObjectPtr<ULandscapeComponent>>* OutModifiedComponents = nullptr, bool bMarkPackageDirty = true);
+	LANDSCAPE_API bool ApplySplines(TSet<TObjectPtr<ULandscapeComponent>>* OutModifiedComponents = nullptr, bool bMarkPackageDirty = true);
 
 	LANDSCAPE_API bool GetSelectedExtent(int32& MinX, int32& MinY, int32& MaxX, int32& MaxY) const;
 	FVector GetLandscapeCenterPos(float& LengthZ, int32 MinX = MAX_int32, int32 MinY = MAX_int32, int32 MaxX = MIN_int32, int32 MaxY = MIN_int32);
@@ -233,14 +233,8 @@ public:
 	LANDSCAPE_API void UpdateAllAddCollisions();
 	LANDSCAPE_API void UpdateAddCollision(FIntPoint LandscapeKey);
 
-	UE_DEPRECATED(5.5, "This property has been deprecated, please use the GetTargetLayerSettings(ULandscapeLayerInfoObject* LayerInfo) instead")
-	LANDSCAPE_API FLandscapeTargetLayerSettings& GetLayerEditorSettings(ULandscapeLayerInfoObject* LayerInfo) const;
-	
 	LANDSCAPE_API const FLandscapeTargetLayerSettings& GetTargetLayerSettings(ULandscapeLayerInfoObject* LayerInfo) const;
 
-	UE_DEPRECATED(5.5, "This property has been deprecated, please use the CreateTargetLayerSettingsFor instead")
-	void CreateLayerEditorSettingsFor(ULandscapeLayerInfoObject* LayerInfo) {}
-	
 	LANDSCAPE_API void CreateTargetLayerSettingsFor(ULandscapeLayerInfoObject* LayerInfo);
 
 	LANDSCAPE_API ULandscapeLayerInfoObject* GetLayerInfoByName(FName LayerName, ALandscapeProxy* Owner = nullptr) const;
@@ -344,6 +338,7 @@ public:
 	LANDSCAPE_API void RemoveXYOffsets();
 
 	/** Will tell if the landscape actor can have some content related to the layer system */
+	UE_DEPRECATED(5.7, "Non-edit layer landscapes are deprecated, all landscapes use the edit layer system now.")
 	LANDSCAPE_API bool CanHaveLayersContent() const;
 
 	/** Will clear all component dirty data */
@@ -384,12 +379,16 @@ public:
 #endif
 	LANDSCAPE_API static ULandscapeInfo* Find(UWorld* InWorld, const FGuid& LandscapeGuid);
 	LANDSCAPE_API static ULandscapeInfo* FindOrCreate(UWorld* InWorld, const FGuid& LandscapeGuid);
+	LANDSCAPE_API static int32 RemoveLandscapeInfo(UWorld* InWorld, const FGuid& LandscapeGuid);
 
 	/** Called after creating object so that it can initialize its state */
 	void Initialize(UWorld* InWorld, const FGuid& InLandscapeGuid);
 
+	/** Returns a const reference to the sorted registered streaming proxies */
+	LANDSCAPE_API const TArray<TWeakObjectPtr<ALandscapeStreamingProxy>>& GetSortedStreamingProxies() const;
+
 	/**
-	 * Runs the given function on the root landscape actor and all streaming proxies, with the posibility of early exit
+	 * Runs the given function on the root landscape actor and all streaming proxies, with the possibility of early exit
 	 * Most easily used with a lambda as follows:
 	 * ForEachLandscapeProxy([](ALandscapeProxy* Proxy) -> bool
 	 * {
@@ -461,7 +460,7 @@ public:
 private:
 	inline static bool bForceNonSpatiallyLoadedByDefault = false;
 
-	bool ApplySplinesInternal(bool bOnlySelected, TScriptInterface<ILandscapeSplineInterface> SplineOwner, TSet<TObjectPtr<ULandscapeComponent>>* OutModifiedComponents, bool bMarkPackageDirty, int32 LandscapeMinX, int32 LandscapeMinY, int32 LandscapeMaxX, int32 LandscapeMaxY, TFunctionRef<TSharedPtr<FModulateAlpha>(ULandscapeLayerInfoObject*)> GetOrCreateModulate);
+	bool ApplySplinesInternal(TScriptInterface<ILandscapeSplineInterface> SplineOwner, TSet<TObjectPtr<ULandscapeComponent>>* OutModifiedComponents, bool bMarkPackageDirty, int32 LandscapeMinX, int32 LandscapeMinY, int32 LandscapeMaxX, int32 LandscapeMaxY, TFunctionRef<TSharedPtr<FModulateAlpha>(ULandscapeLayerInfoObject*)> GetOrCreateModulate);
 	void MoveSegment(ULandscapeSplineSegment* InSegment, TScriptInterface<ILandscapeSplineInterface> From, TScriptInterface<ILandscapeSplineInterface> To);
 	void MoveControlPoint(ULandscapeSplineControlPoint* InControlPoint, TScriptInterface<ILandscapeSplineInterface> From, TScriptInterface<ILandscapeSplineInterface> To);
 	bool UpdateLayerInfoMapInternal(ALandscapeProxy* Proxy);
@@ -473,4 +472,10 @@ private:
 
 private:
 	void RegisterLandscapeActorWithProxyInternal(ALandscapeProxy* Proxy, bool bMapCheck);
+
+	/** Sorts registered streaming proxies by their section base offset */
+	void SortStreamingProxies();
+
+	UPROPERTY()
+	TArray<TWeakObjectPtr<ALandscapeStreamingProxy>> SortedStreamingProxies;
 };

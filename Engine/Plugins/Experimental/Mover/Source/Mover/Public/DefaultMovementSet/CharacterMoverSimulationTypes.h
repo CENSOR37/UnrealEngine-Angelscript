@@ -12,7 +12,7 @@ struct FLandedEventData : public FMoverSimulationEventData
 {
 	GENERATED_BODY()
 
-	FLandedEventData(float InEventTimeMs, const FHitResult& InHitResult, const FName InNewModeName)
+	FLandedEventData(double InEventTimeMs, const FHitResult& InHitResult, const FName InNewModeName)
 		: FMoverSimulationEventData(InEventTimeMs)
 		, HitResult(InHitResult)
 		, NewModeName(InNewModeName)
@@ -27,6 +27,26 @@ struct FLandedEventData : public FMoverSimulationEventData
 
 	FHitResult HitResult;
 	FName NewModeName = NAME_None;
+};
+
+USTRUCT()
+struct FJumpedEventData : public FMoverSimulationEventData
+{
+	GENERATED_BODY()
+
+	FJumpedEventData(double InEventTimeMs, float InJumpStartHeight)
+		: FMoverSimulationEventData(InEventTimeMs)
+		, JumpStartHeight(InJumpStartHeight)
+	{
+	}
+	FJumpedEventData() {}
+
+	virtual UScriptStruct* GetScriptStruct() const override
+	{
+		return FJumpedEventData::StaticStruct();
+	}
+
+	float JumpStartHeight = 0.0f;
 };
 
 USTRUCT(BlueprintType)

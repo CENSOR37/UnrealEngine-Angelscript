@@ -4,8 +4,6 @@
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
-#include "Async/ExternalMutex.h"
-#include "Async/UniqueLock.h"
 #include "VerseVM/VVMWeakCellMap.h"
 
 namespace Verse
@@ -14,9 +12,7 @@ namespace Verse
 template <typename FunctorType>
 void VWeakCellMap::ForEach(FunctorType&& F)
 {
-	UE::FExternalMutex ExternalMutex(Mutex);
-	UE::TUniqueLock Lock(ExternalMutex);
-
+	FCellUniqueLock Lock(Mutex);
 	for (const TPair<VCell*, VCell*>& Pair : Map)
 	{
 		F(Pair.Key, Pair.Value);

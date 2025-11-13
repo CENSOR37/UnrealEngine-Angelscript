@@ -6,6 +6,8 @@
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 #include "MuCOE/GraphTraversal.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeComponentMesh)
+
 
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
 
@@ -58,10 +60,12 @@ void UCustomizableObjectNodeComponentMesh::BackwardsCompatibleFixup(int32 Custom
 
 void UCustomizableObjectNodeComponentMesh::AllocateDefaultPins(UCustomizableObjectNodeRemapPins* RemapPins)
 {
+	Super::AllocateDefaultPins(RemapPins);
+
 	// Mesh Component Pins
 	const FString PinFriendlyName = TEXT("Overlay Material");
 	const FString PinName = PinFriendlyName + FString(TEXT("_Input_Pin"));
-	UEdGraphPin* OverlayMaterialPin = CustomCreatePin(EGPD_Input, UEdGraphSchema_CustomizableObject::PC_MaterialAsset, FName(*PinName));
+	UEdGraphPin* OverlayMaterialPin = CustomCreatePin(EGPD_Input, UEdGraphSchema_CustomizableObject::PC_Material, FName(*PinName));
 	OverlayMaterialPin->PinFriendlyName = FText::FromString(PinFriendlyName);
 	OverlayMaterialPin->bDefaultValueIsIgnored = true;
 	OverlayMaterialPin->PinToolTip = "Pin for an Overlay Material from a Table Node";
@@ -72,34 +76,15 @@ void UCustomizableObjectNodeComponentMesh::AllocateDefaultPins(UCustomizableObje
 	{
 		FString LODName = FString::Printf(TEXT("LOD %d"), LODIndex);
 
-		UEdGraphPin* Pin = CustomCreatePin(EGPD_Input, UEdGraphSchema_CustomizableObject::PC_Material, FName(*LODName), true);
+		UEdGraphPin* Pin = CustomCreatePin(EGPD_Input, UEdGraphSchema_CustomizableObject::PC_MeshSection, FName(*LODName), true);
 		LODPins.Add(Pin);
 	}
-
-	Super::AllocateDefaultPins(RemapPins);
 }
 
 
 FText UCustomizableObjectNodeComponentMesh::GetNodeTitle(ENodeTitleType::Type TitleType) const
 {
-	FText NodeTitle;
-	FFormatNamedArguments Args;
-	Args.Add(TEXT("ComponentName"), FText::FromName(ComponentName));
-
-	if (TitleType == ENodeTitleType::ListView || (GetComponentNamePin() && GetComponentNamePin()->LinkedTo.Num()))
-	{
-		NodeTitle = LOCTEXT("Component_Mesh", "Mesh Component");
-	}
-	else if (TitleType == ENodeTitleType::EditableTitle)
-	{
-		NodeTitle = LOCTEXT("ComponentMesh_Edit", "{ComponentName}");
-	}
-	else
-	{
-		NodeTitle = LOCTEXT("ComponentMesh_Title", "{ComponentName}\nMesh Component");
-	}
-
-	return FText::Format(NodeTitle, Args);
+	return LOCTEXT("Component_Mesh", "Skeletal Mesh Component");
 }
 
 

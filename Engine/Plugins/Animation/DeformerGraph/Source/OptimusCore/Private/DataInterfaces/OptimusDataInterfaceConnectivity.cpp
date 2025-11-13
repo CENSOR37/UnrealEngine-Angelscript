@@ -229,7 +229,7 @@ UComputeDataProvider* UOptimusConnectivityDataInterface::CreateDataProvider(TObj
 
 FComputeDataProviderRenderProxy* UOptimusConnectivityDataProvider::GetRenderProxy()
 {
-	return new FOptimusConnectivityDataProviderProxy(SkinnedMesh, AdjacencyBufferPerLod);
+	return new FOptimusConnectivityDataProviderProxy(SkinnedMesh.Get(), AdjacencyBufferPerLod);
 }
 
 
@@ -253,7 +253,7 @@ bool FOptimusConnectivityDataProviderProxy::IsValid(FValidationData const& InVal
 	return true;
 }
 
-void FOptimusConnectivityDataProviderProxy::AllocateResources(FRDGBuilder& GraphBuilder)
+void FOptimusConnectivityDataProviderProxy::AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData)
 {
 	const int32 LodIndex = SkeletalMeshObject->GetLOD();
 	TArray<uint32> const& ConnectivityData = AdjacencyBufferPerLod[LodIndex];

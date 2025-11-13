@@ -4,6 +4,7 @@
 
 #include "Algo/Contains.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "AssetViewUtils.h"
 #include "CineAssemblySchema.h"
 #include "DetailLayoutBuilder.h"
 #include "PropertyCustomizationHelpers.h"
@@ -40,13 +41,13 @@ void FCineAssemblySchemaCustomization::CustomizeDetails(IDetailLayoutBuilder& De
 	IDetailPropertyRow& DefaultAssemblyNamePropertyRow = DefaultCategory.AddProperty(DefaultAssemblyNamePropertyHandle);
 
 	// Customize the widget for the SchemaName property to add additional validation on the user input text
-	FString ExistingSchemaName;
-	SchemaNamePropertyHandle->GetValue(ExistingSchemaName);
+	SchemaNamePropertyHandle->GetValue(OriginalSchemaName);
 
 	// If the key name is not yet set, assign it a unique default key name
-	if (ExistingSchemaName.IsEmpty())
+	if (OriginalSchemaName.IsEmpty())
 	{
-		SchemaNamePropertyHandle->SetValue(MakeUniqueSchemaName());
+		OriginalSchemaName = MakeUniqueSchemaName();
+		SchemaNamePropertyHandle->SetValue(OriginalSchemaName);
 	}
 
 	SchemaNamePropertyRow.CustomWidget()
@@ -64,10 +65,21 @@ void FCineAssemblySchemaCustomization::CustomizeDetails(IDetailLayoutBuilder& De
 					})
 				.OnTextCommitted_Lambda([this](const FText& InText, ETextCommit::Type InCommitType)
 					{
-						CustomizedSchema->RenameAsset(InText.ToString());
+						if (InCommitType != ETextCommit::Default)
+						{
+							if (!CustomizedSchema->SchemaName.Equals(InText.ToString()))
+							{
+								CustomizedSchema->RenameAsset(InText.ToString());
+							}
+						}
 					})
 				.OnVerifyTextChanged_Raw(this, &FCineAssemblySchemaCustomization::ValidateSchemaName)
 		];
+
+	SchemaNamePropertyRow.OverrideResetToDefault(
+		FResetToDefaultOverride::Create(
+			FIsResetToDefaultVisible::CreateRaw(this, &FCineAssemblySchemaCustomization::IsSchemaNameResetToDefaultVisible),
+			FResetToDefaultHandler::CreateRaw(this, &FCineAssemblySchemaCustomization::OnSchemaNameResetToDefault)));
 
 	// Customize the widget for the DefaultAssemblyName property to add additional validation on the user input text
 	DefaultAssemblyNamePropertyRow.CustomWidget()
@@ -136,6 +148,19 @@ bool FCineAssemblySchemaCustomization::ValidateSchemaName(const FText& InText, F
 		return false;
 	}
 
+	/* Check the resulting package name would not fail validation if we have enough information. If not transient,
+	*  check the new name with the existing path name.
+	*  This is typically transient for schemas being created and non-transient for ones being edited.
+	*/
+	if (CustomizedSchema->GetPackage() != GetTransientPackage())
+	{
+		const FString PackageParentName = FPackageName::GetLongPackagePath(CustomizedSchema->GetPackage()->GetPathName());
+		if (!AssetViewUtils::IsValidPackageForCooking(PackageParentName / InText.ToString(), OutErrorMessage))
+		{
+			return false;
+		}
+	}
+
 	return FName::IsValidXName(InText.ToString(), INVALID_OBJECTNAME_CHARACTERS INVALID_LONGPACKAGE_CHARACTERS, &OutErrorMessage);
 }
 
@@ -163,6 +188,22 @@ bool FCineAssemblySchemaCustomization::ValidateDefaultAssemblyName(const FText& 
 	}
 
 	return true;
+}
+
+bool FCineAssemblySchemaCustomization::IsSchemaNameResetToDefaultVisible(TSharedPtr<IPropertyHandle> SchemaNamePropertyHandle) const
+{
+	// The "default" name of the schema is defined as follows:
+	// For new schemas, this will be the default (unique) name that was assigned to the schema
+	// For existing schemas, this will be the name of the schema when its asset editor window was opened
+	FString CurrentSchemaName;
+	SchemaNamePropertyHandle->GetValue(CurrentSchemaName);
+
+	return !CurrentSchemaName.Equals(OriginalSchemaName);
+};
+
+void FCineAssemblySchemaCustomization::OnSchemaNameResetToDefault(TSharedPtr<IPropertyHandle> SchemaNamePropertyHandle)
+{
+	CustomizedSchema->RenameAsset(OriginalSchemaName);
 }
 
 #undef LOCTEXT_NAMESPACE

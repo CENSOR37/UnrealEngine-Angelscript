@@ -8,6 +8,7 @@
 
 #include "UEWorkManagerNativeWrapper.h"
 #include "PlatformBackgroundHttp.h"
+#include "AndroidJniDownloadUEDownloadWorker.h"
 #include "AndroidPlatformBackgroundHttpRequest.h"
 
 #include "Interfaces/IHttpResponse.h"
@@ -31,15 +32,12 @@
 #define CHECK_JNI_RESULT(Id)								\
 	if (Id == 0)											\
 	{														\
-		if (bIsOptional)									\
-		{													\
-			Env->ExceptionClear();							\
-		}													\
-		else												\
+		if (!bIsOptional)									\
 		{													\
 			Env->ExceptionDescribe();						\
 			checkf(Id != 0, TEXT("Failed to find " #Id));	\
 		}													\
+		Env->ExceptionClear();								\
 	}
 #endif // UE_BUILD_SHIPPING
 
@@ -58,7 +56,7 @@ namespace FAndroidBackgroundDownloadDelegates
 	DECLARE_DELEGATE_TwoParams(FAndroidBackgroundDownload_OnWorkerStop, FString /*WorkID*/, jobject /*UnderlyingWorker*/);
 	DECLARE_DELEGATE_FourParams(FAndroidBackgroundDownload_OnProgress, jobject /*UnderlyingWorker*/, FString /*RequestID*/, int64_t /*BytesWrittenSinceLastCall*/, int64_t /*TotalBytesWritten*/);
 	DECLARE_DELEGATE_FourParams(FAndroidBackgroundDownload_OnComplete, jobject /*UnderlyingWorker*/, FString /*RequestID*/, FString /*CompleteLocation*/, bool /*bWasSuccess*/);
-	DECLARE_DELEGATE_FourParams(FAndroidBackgroundDownload_OnMetrics, jobject /*UnderlyingWorker*/, FString /*RequestID*/, int64_t /*TotalBytesDownloaded*/, int64_t /*DownloadDuration*/);
+	DECLARE_DELEGATE_SixParams(FAndroidBackgroundDownload_OnMetrics, jobject /*UnderlyingWorker*/, FString /*RequestID*/, int64_t /*TotalBytesDownloaded*/, int64_t /*DownloadDuration*/, int64_t /*DownloadStartTimeUTC*/, int64_t /*DownloadEndTimeUTC*/);
 	DECLARE_DELEGATE_TwoParams(FAndroidBackgroundDownload_OnAllComplete, jobject /*UnderlyingWorker*/, bool /*bDidAllRequestsSucceed*/);
 	DECLARE_DELEGATE_TwoParams(FAndroidBackgroundDownload_OnTickWorkerThread, JNIEnv*, jobject /*UnderlyingWorker*/);
 
@@ -696,16 +694,21 @@ void FAndroidPlatformBackgroundHttpManager::Java_OnDownloadComplete(jobject Unde
 	}
 }
 
-void FAndroidPlatformBackgroundHttpManager::Java_OnDownloadMetrics(jobject UnderlyingWorker, FString RequestID, int64_t TotalBytesDownloaded, int64_t DownloadDuration)
+void FAndroidPlatformBackgroundHttpManager::Java_OnDownloadMetrics(jobject UnderlyingWorker, FString RequestID, int64_t TotalBytesDownloaded, int64_t DownloadDuration, int64_t DownloadStartTimeUTC, int64_t DownloadEndTimeUTC)
 {
 	UE_LOG(LogBackgroundHttpManager, Log, TEXT("DownloadMetrics... RequestID:%s TotalBytesDownloaded:%ld DownloadDuration:%ld"), *RequestID, TotalBytesDownloaded, DownloadDuration);
 
 	FAndroidBackgroundHttpRequestPtr CompletedRequest = FindRequestByID(RequestID);
 	if (CompletedRequest.IsValid())
 	{
-		float DownloadDurationInSeconds = (float)((double)DownloadDuration / 1000.0f);
+		FBackgroundHttpRequestMetricsExtended MetricsExtended;
 
-		CompletedRequest->NotifyRequestMetricsAvailable((int32)TotalBytesDownloaded, DownloadDurationInSeconds);
+		MetricsExtended.TotalBytesDownloaded = TotalBytesDownloaded;
+		MetricsExtended.DownloadDuration = (float)((double)DownloadDuration / 1000.0f);
+		MetricsExtended.FetchStartTimeUTC = FDateTime::FromUnixTimestampDecimal((double)DownloadStartTimeUTC / 1000.0f);
+		MetricsExtended.FetchEndTimeUTC = FDateTime::FromUnixTimestampDecimal((double)DownloadEndTimeUTC / 1000.0f);
+
+		CompletedRequest->NotifyRequestMetricsExtendedAvailable(MetricsExtended);
 	}
 }
 
@@ -842,6 +845,8 @@ void FAndroidPlatformBackgroundHttpManager::Java_OnTick(JNIEnv* Env, jobject Und
 
 		if (ensureAlwaysMsgf((nullptr != Env), TEXT("Invalid JNIEnv for Java_OnTick!")))
 		{
+			check(UnderlyingWorker);
+
 			//Get worker class so we can query for java methods we need to call
 			jclass UnderlyingWorkerClass = Env->GetObjectClass(UnderlyingWorker);
 			CHECK_JNI_RESULT(UnderlyingWorkerClass);
@@ -953,30 +958,26 @@ void FAndroidPlatformBackgroundHttpManager::FJavaClassInfo::Initialize()
 
 			//Find jclass information
 			{
-				UEDownloadWorkerClass = FAndroidApplication::FindJavaClassGlobalRef("com/epicgames/unreal/download/UEDownloadWorker");
-				CHECK_JNI_RESULT(UEDownloadWorkerClass);
+				UEDownloadWorkerClass = UE::Jni::Class<UE::Jni::Download::FUEDownloadWorker>;
+				check(UEDownloadWorkerClass);
 
 				DownloadDescriptionClass = FAndroidApplication::FindJavaClassGlobalRef("com/epicgames/unreal/download/datastructs/DownloadDescription");
-				CHECK_JNI_RESULT(DownloadDescriptionClass);
+				check(DownloadDescriptionClass);
 			}
 
 			//find jmethodID for checking if the worker was created using the Android WorkManager
 			{
 				GameThreadIsActive = FJavaWrapper::FindStaticMethod(Env, UEDownloadWorkerClass, "AndroidThunkJava_GameThreadIsActive",  "()V", bIsOptional);
-				CHECK_JNI_RESULT(GameThreadIsActive);
 			}
 
 			//find jmethodID for DownloadDescription methods
 			{
 				//Grab a bunch of necessary JNI methods we will need to create our DownloadDescriptions
 				CreateArrayStaticMethod = FJavaWrapper::FindStaticMethod(Env, DownloadDescriptionClass, "BuildDescriptionArray", "()Ljava/util/ArrayList;", bIsOptional);
-				CHECK_JNI_RESULT(CreateArrayStaticMethod);
 				
 				WriteDownloadDescriptionListToFileMethod = FJavaWrapper::FindStaticMethod(Env, DownloadDescriptionClass, "WriteDownloadDescriptionListToFile", "(Ljava/lang/String;Ljava/util/ArrayList;)Z", bIsOptional);
-				CHECK_JNI_RESULT(WriteDownloadDescriptionListToFileMethod);
 
 				CreateDownloadDescriptionFromJsonMethod = FJavaWrapper::FindStaticMethod(Env, DownloadDescriptionClass, "FromJSON", "(Ljava/lang/String;)Lcom/epicgames/unreal/download/datastructs/DownloadDescription;", bIsOptional);
-				CHECK_JNI_RESULT(CreateDownloadDescriptionFromJsonMethod);
 			}
 		}
 	}
@@ -1214,7 +1215,7 @@ void FAndroidPlatformBackgroundHttpManager::OnNetworkConnectionChanged(ENetworkC
 //JNI methods coming from UEDownloadWorker
 //
 
-JNI_METHOD void Java_com_epicgames_unreal_download_UEDownloadWorker_nativeAndroidBackgroundDownloadOnWorkerStart(JNIEnv* jenv, jobject thiz, jstring WorkID)
+void JNICALL UE::Jni::Download::FUEDownloadWorker::nativeAndroidBackgroundDownloadOnWorkerStart(JNIEnv* jenv, jobject thiz, jstring WorkID)
 {
 	const FString UEWorkID = FJavaHelper::FStringFromParam(jenv, WorkID);
 
@@ -1226,7 +1227,7 @@ JNI_METHOD void Java_com_epicgames_unreal_download_UEDownloadWorker_nativeAndroi
 	}
 }
 
-JNI_METHOD void Java_com_epicgames_unreal_download_UEDownloadWorker_nativeAndroidBackgroundDownloadOnWorkerStop(JNIEnv* jenv, jobject thiz, jstring WorkID)
+void JNICALL UE::Jni::Download::FUEDownloadWorker::nativeAndroidBackgroundDownloadOnWorkerStop(JNIEnv* jenv, jobject thiz, jstring WorkID)
 {
 	FString UEWorkID = FJavaHelper::FStringFromParam(jenv, WorkID);
 
@@ -1238,7 +1239,7 @@ JNI_METHOD void Java_com_epicgames_unreal_download_UEDownloadWorker_nativeAndroi
 	}
 }
 
-JNI_METHOD void Java_com_epicgames_unreal_download_UEDownloadWorker_nativeAndroidBackgroundDownloadOnProgress(JNIEnv* jenv, jobject thiz, jstring TaskID, jlong BytesWrittenSinceLastCall, jlong TotalBytesWritten)
+void JNICALL UE::Jni::Download::FUEDownloadWorker::nativeAndroidBackgroundDownloadOnProgress(JNIEnv* jenv, jobject thiz, jstring TaskID, jlong BytesWrittenSinceLastCall, jlong TotalBytesWritten)
 {
 	FString RequestID = FJavaHelper::FStringFromParam(jenv, TaskID);
 	int64_t ConvertedBytesWrittenSinceLastCall = static_cast<uint64_t>(BytesWrittenSinceLastCall);
@@ -1247,7 +1248,7 @@ JNI_METHOD void Java_com_epicgames_unreal_download_UEDownloadWorker_nativeAndroi
 	FAndroidBackgroundDownloadDelegates::AndroidBackgroundDownload_OnProgress.ExecuteIfBound(thiz, RequestID, ConvertedBytesWrittenSinceLastCall, ConvertedTotalBytesWritten);
 }
 
-JNI_METHOD void Java_com_epicgames_unreal_download_UEDownloadWorker_nativeAndroidBackgroundDownloadOnComplete(JNIEnv* jenv, jobject thiz, jstring TaskID, jstring CompleteLocation, jboolean bWasSuccess)
+void JNICALL UE::Jni::Download::FUEDownloadWorker::nativeAndroidBackgroundDownloadOnComplete(JNIEnv* jenv, jobject thiz, jstring TaskID, jstring CompleteLocation, jboolean bWasSuccess)
 {
 	FString RequestID = FJavaHelper::FStringFromParam(jenv, TaskID);
 	FString ConvertedCompleteLocation = FJavaHelper::FStringFromParam(jenv, CompleteLocation);
@@ -1256,22 +1257,24 @@ JNI_METHOD void Java_com_epicgames_unreal_download_UEDownloadWorker_nativeAndroi
 	FAndroidBackgroundDownloadDelegates::AndroidBackgroundDownload_OnComplete.ExecuteIfBound(thiz, RequestID, ConvertedCompleteLocation, ConvertedbWasSuccess);
 }
 
-JNI_METHOD void Java_com_epicgames_unreal_download_UEDownloadWorker_nativeAndroidBackgroundDownloadOnMetrics(JNIEnv* jenv, jobject thiz, jstring TaskID, jlong TotalBytesDownloaded, jlong DownloadDuration)
+void JNICALL UE::Jni::Download::FUEDownloadWorker::nativeAndroidBackgroundDownloadOnMetrics(JNIEnv* jenv, jobject thiz, jstring TaskID, jlong TotalBytesDownloaded, jlong DownloadDuration, jlong DownloadStartTimeUTC, jlong DownloadEndTimeUTC)
 {
 	FString RequestID = FJavaHelper::FStringFromParam(jenv, TaskID);
 	int64_t ConvertedTotalBytesDownloaded = static_cast<uint64_t>(TotalBytesDownloaded);
 	int64_t ConvertedDownloadDuration = static_cast<uint64_t>(DownloadDuration);
+	int64_t ConvertedDownloadStartTimeUTC = static_cast<uint64_t>(DownloadStartTimeUTC);
+	int64_t ConvertedDownloadEndTimeUTC = static_cast<uint64_t>(DownloadEndTimeUTC);
 
-	FAndroidBackgroundDownloadDelegates::AndroidBackgroundDownload_OnMetrics.ExecuteIfBound(thiz, RequestID, ConvertedTotalBytesDownloaded, ConvertedDownloadDuration);
+	FAndroidBackgroundDownloadDelegates::AndroidBackgroundDownload_OnMetrics.ExecuteIfBound(thiz, RequestID, ConvertedTotalBytesDownloaded, ConvertedDownloadDuration, ConvertedDownloadStartTimeUTC, ConvertedDownloadEndTimeUTC);
 }
 
-JNI_METHOD void Java_com_epicgames_unreal_download_UEDownloadWorker_nativeAndroidBackgroundDownloadOnAllComplete(JNIEnv* jenv, jobject thiz, jboolean bDidAllRequestsSucceed)
+void JNICALL UE::Jni::Download::FUEDownloadWorker::nativeAndroidBackgroundDownloadOnAllComplete(JNIEnv* jenv, jobject thiz, jboolean bDidAllRequestsSucceed)
 {
 	bool ConvertedbDidAllRequestsSucceed = static_cast<bool>(bDidAllRequestsSucceed);
 	FAndroidBackgroundDownloadDelegates::AndroidBackgroundDownload_OnAllComplete.ExecuteIfBound(thiz, bDidAllRequestsSucceed);
 }
 
-JNI_METHOD void Java_com_epicgames_unreal_download_UEDownloadWorker_nativeAndroidBackgroundDownloadOnTick(JNIEnv* jenv, jobject thiz)
+void JNICALL UE::Jni::Download::FUEDownloadWorker::nativeAndroidBackgroundDownloadOnTick(JNIEnv* jenv, jobject thiz)
 {
 	FAndroidBackgroundDownloadDelegates::AndroidBackgroundDownload_OnTickWorkerThread.ExecuteIfBound(jenv, thiz);
 }

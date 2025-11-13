@@ -123,7 +123,7 @@ struct FNiagaraParameterStoreToDataSetBinding
 		}
 	}
 
-	FORCEINLINE_DEBUGGABLE void DataSetToParameterStore(FNiagaraParameterStore& ParameterStore, FNiagaraDataSet& DataSet, int32 DataSetInstanceIndex)
+	inline void DataSetToParameterStore(FNiagaraParameterStore& ParameterStore, FNiagaraDataSet& DataSet, int32 DataSetInstanceIndex)
 	{
 #if NIAGARA_NAN_CHECKING
 		DataSet.CheckForNaNs();
@@ -161,7 +161,7 @@ struct FNiagaraParameterStoreToDataSetBinding
 		ParameterStore.OnParameterChange();
 	}
 
-	FORCEINLINE_DEBUGGABLE void ParameterStoreToDataSet(const FNiagaraParameterStore& ParameterStore, FNiagaraDataSet& DataSet, int32 DataSetInstanceIndex)
+	inline void ParameterStoreToDataSet(const FNiagaraParameterStore& ParameterStore, FNiagaraDataSet& DataSet, int32 DataSetInstanceIndex)
 	{
 		FNiagaraDataBuffer& CurrBuffer = DataSet.GetDestinationDataChecked();
 		const uint8* ParameterData = ParameterStore.GetParameterDataArray().GetData();
@@ -265,7 +265,7 @@ public:
 	void Tick_Concurrent(FNiagaraSystemSimulationTickContext& Context);
 
 	/** Processes multiple ticks at once on the game thread. */
-	void MultiTick_GameThread(int32 TicksToProcess, float DeltaSecondsPerTick, float MaxSimTime, const FGraphEventRef& MyCompletionGraphEvent);
+	bool MultiTick_GameThread(int32 TicksToProcess, float DeltaSecondsPerTick, float MaxSimTime, const FGraphEventRef& MyCompletionGraphEvent);
 
 	/** Update TickGroups for pending instances and execute tick group promotions. */
 	void UpdateTickGroups_GameThread();
@@ -274,8 +274,10 @@ public:
 	/** Spawn any pending instances */
 	void Spawn_Concurrent(FNiagaraSystemSimulationTickContext& Context);
 
-	/** Called after the sim cache has been read. */
-	void SimCachePostTick_Concurrent(float DeltaSeconds, const FGraphEventRef& MyCompletionGraphEvent);
+	/** Game thread portion of sim cache tick.  Must run on GameThread. */
+	void SimCacheTick_GameThread(UNiagaraSimCache* SimCache, float DeltaSeconds, const FGraphEventRef& MyCompletionGraphEvent);
+	/** Concurrent portion of sim cache tick, can run on any thread. */
+	void SimCacheTick_Concurrent(UNiagaraSimCache* SimCache, float DeltaSeconds);
 
 	/** Wait for system simulation concurrent tick to complete.  If bEnsureComplete is true we will trigger an ensure if it is not complete. */
 	void WaitForConcurrentTickComplete(bool bEnsureComplete = false);
@@ -288,7 +290,7 @@ public:
 	void PauseInstance(FNiagaraSystemInstance* Instance);
 	void UnpauseInstance(FNiagaraSystemInstance* Instance);
 
-	FORCEINLINE UNiagaraSystem* GetSystem() const { return System; }
+	inline UNiagaraSystem* GetSystem() const { return System; }
 
 	UNiagaraParameterCollectionInstance* GetParameterCollectionInstance(UNiagaraParameterCollection* Collection);
 
@@ -315,11 +317,11 @@ public:
 
 	ETickingGroup GetTickGroup() const { return SystemTickGroup; }
 
-	FORCEINLINE FNiagaraGpuComputeDispatchInterface* GetDispatchInterface() const { return DispatchInterface; }
+	inline FNiagaraGpuComputeDispatchInterface* GetDispatchInterface() const { return DispatchInterface; }
 
 	ENiagaraGPUTickHandlingMode GetGPUTickHandlingMode() const;
 
-	FORCEINLINE UWorld* GetWorld()const{return World;}
+	inline UWorld* GetWorld()const{return World;}
 
 	const FNiagaraTickInfo& GetTickInfo() { return TickInfo; }
 

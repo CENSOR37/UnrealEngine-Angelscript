@@ -2,23 +2,23 @@
 
 #pragma once
 
-#include "Delegates/DelegateCombinations.h"
 #include "IPixelStreaming2VideoProducer.h"
 #include "MediaCapture.h"
-#include "Templates/SharedPointer.h"
+
+#define UE_API PIXELSTREAMING2_API
 
 namespace UE::PixelStreaming2
 {
 	namespace VideoProducerIdentifiers
 	{
-		PIXELSTREAMING2_API extern const FString FVideoProducer;
+		PIXELSTREAMING2_API extern const FString FVideoProducerBase;
 		PIXELSTREAMING2_API extern const FString FVideoProducerBackBuffer;
 		PIXELSTREAMING2_API extern const FString FVideoProducerMediaCapture;
 		PIXELSTREAMING2_API extern const FString FVideoProducerPIEViewport;
 		PIXELSTREAMING2_API extern const FString FVideoProducerRenderTarget;
 	} // namespace VideoProducerIdentifiers
 
-	class PIXELSTREAMING2_API FVideoProducerUserData : public FMediaCaptureUserData, public FPixelCaptureUserData
+	class FVideoProducerUserData : public FMediaCaptureUserData, public FPixelCaptureUserData
 	{
 	public:
 		FVideoProducerUserData() = default;
@@ -28,23 +28,25 @@ namespace UE::PixelStreaming2
 		FString ProducerName = TEXT("");
 	};
 
-	class PIXELSTREAMING2_API FVideoProducer : public IPixelStreaming2VideoProducer
+	/**
+	 * The base video producer implementation used by all other PS2 video producers as well as in tests.
+	 */
+	class FVideoProducerBase : public IPixelStreaming2VideoProducer
 	{
 	public:
-		static TSharedPtr<FVideoProducer> Create();
-		virtual ~FVideoProducer() = default;
+		static UE_API TSharedPtr<FVideoProducerBase> Create();
+		virtual ~FVideoProducerBase() = default;
 
-		DECLARE_EVENT_OneParam(FVideoProducer, FOnFramePushed, const IPixelCaptureInputFrame&);
-		FOnFramePushed OnFramePushed;
+		UE_API virtual FString ToString() override;
 
-		virtual void PushFrame(const IPixelCaptureInputFrame& InputFrame) override;
-
-		virtual FString ToString() override;
-
-		virtual bool IsFrameAlreadyCopied() { return false; }
+		virtual EVideoProducerCapabilities GetCapabilities() { return EVideoProducerCapabilities::Default; }
 
 	protected:
-		FVideoProducer() = default;
+		FVideoProducerBase() = default;
+
+		UE_API virtual ETextureCreateFlags GetTexCreateFlags();
 	};
 
 } // namespace UE::PixelStreaming2
+
+#undef UE_API

@@ -6,15 +6,17 @@
 #include "UObject/ObjectMacros.h"
 #include "UObject/Object.h"
 #include "LandscapeProxy.h"
-#include "Editor/LandscapeEditor/Private/LandscapeEdMode.h"
 #include "LandscapeFileFormatInterface.h"
 #include "LandscapeBlueprintBrushBase.h"
 #include "LandscapeImportHelper.h"
 
 #include "LandscapeEditorObject.generated.h"
 
+class ALandscapeGizmoActiveActor;
+class FEdModeLandscape;
 class ULandscapeMaterialInstanceConstant;
 class UTexture2D;
+enum class ELandscapeGizmoSnapType;
 
 UENUM()
 enum class ELandscapeToolFlattenMode : int8
@@ -320,7 +322,7 @@ class ULandscapeEditorObject : public UObject
 	float MaximumValueRadius;
 
 	// Use the combined result of the underlying layers as input to the operation.  When not checked, it will use only the data in the currently selected layer as input.
-	UPROPERTY(Category="Tool Settings", EditAnywhere, NonTransactional, meta=(ShowForTools="Flatten,Smooth,Erosion,HydraErosion,Ramp", ShowForTargetTypes="Heightmap", ShowForLandscapeLayerSystem))
+	UPROPERTY(Category="Tool Settings", EditAnywhere, NonTransactional, meta=(ShowForTools="Flatten,Smooth,Erosion,HydraErosion,Ramp", ShowForTargetTypes="Heightmap"))
 	bool bCombinedLayersOperation;
 
 	// Flatten Tool:
@@ -480,6 +482,10 @@ class ULandscapeEditorObject : public UObject
 	UPROPERTY(Category="Tool Settings", EditAnywhere, NonTransactional, meta=(DisplayName="Gizmo copy/paste all layers", ShowForTools="CopyPaste"))
 	bool bApplyToAllTargets;
 
+	// The current gizmo actor. Only the gizmo location is revealed to the user interface
+	UPROPERTY(Category="Tool Settings", EditAnywhere, NonTransactional, Transient, meta=(ShowForTools="ImportExport,CopyPaste"))
+	TWeakObjectPtr<ALandscapeGizmoActiveActor> CurrentGizmoActor;
+
 	UPROPERTY(Category="Tool Settings", EditAnywhere, NonTransactional, meta=(DisplayName="Snap Gizmo to Landscape grid", ShowForTools="CopyPaste,ImportExport"))
 	ELandscapeGizmoSnapType SnapMode;
 
@@ -495,8 +501,6 @@ class ULandscapeEditorObject : public UObject
 
 	UPROPERTY(Category="Tool Settings", EditAnywhere, NonTransactional, AdvancedDisplay, meta=(DisplayName="Layers", ShowForTools="CopyPaste"))
 	TArray<FGizmoImportLayer> GizmoImportLayers;
-
-	TArray<FGizmoHistory> GizmoHistories;
 
 	// Mirror Tool
 
@@ -618,8 +622,9 @@ private:
 	UPROPERTY(NonTransactional)
 	TArray<uint16> ImportLandscape_Data;
 public:
-	UPROPERTY(Category = "New Landscape", EditAnywhere, NonTransactional, meta = (DisplayName= "Enable Edit Layers", ToolTip="Enable support for landscape edit layers.", ShowForTools= "NewLandscape"))
-	bool bCanHaveLayersContent = true;
+	UE_DEPRECATED(5.7, "Non-edit layer landscapes are deprecated, all landscapes use the edit layer system now.")
+	UPROPERTY(NonTransactional)
+	bool bCanHaveLayersContent_DEPRECATED = true;
 
 	UPROPERTY(Category = "New Landscape", EditAnywhere, NonTransactional, meta = (DisplayName = "Flip Y Axis", ToolTip = "Whether to flip Y coordinate of imported files.", ShowForTools = "NewLandscape,ImportExport"))
 	bool bFlipYAxis = false;
@@ -743,6 +748,9 @@ public:
 	UPROPERTY(Category = "Target Layers", EditAnywhere)
 	ELandscapeLayerDisplayMode TargetDisplayOrder;
 
+	UPROPERTY(Category = "Target Layers", EditAnywhere)
+	bool bTargetDisplayOrdersAscending;
+
 	// Show layers that are not currently being painted anywhere
 	UPROPERTY(Category = "Target Layers", EditAnywhere)
 	bool ShowUnusedLayers;	
@@ -856,11 +864,7 @@ public:
 
 private:
 
-	bool IsWeightmapTarget() const
-	{
-		check(ParentMode);
-		return !(ParentMode->CurrentToolTarget.TargetType == ELandscapeToolTargetType::Heightmap || ParentMode->CurrentToolTarget.TargetType == ELandscapeToolTargetType::Visibility);
-	}
+	bool IsWeightmapTarget() const;
 
 	static bool LoadAlphaTextureSourceData(UTexture2D* InTexture, TArray<uint8>& OutSourceData, int32& OutSourceDataSizeX, int32& OutSourceDataSizeY, ELandscapeTextureColorChannel& InOutTextureChannel);
 };

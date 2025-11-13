@@ -23,15 +23,6 @@ DECLARE_STATS_GROUP(TEXT("Gameplay Tags"), STATGROUP_GameplayTags, STATCAT_Advan
 
 DECLARE_CYCLE_STAT_EXTERN(TEXT("FGameplayTagContainer::DoesTagContainerMatch"), STAT_FGameplayTagContainer_DoesTagContainerMatch, STATGROUP_GameplayTags, GAMEPLAYTAGS_API);
 
-namespace UE_DEPRECATED(5.0, "Deprecated in favor of HasExact and related functions") EGameplayTagMatchType
-{
-	enum Type
-	{
-		Explicit,			// This will check for a match against just this tag
-		IncludeParentTags,	// This will also check for matches against all parent tags
-	};
-}
-
 UENUM(BlueprintType)
 enum class EGameplayContainerMatchType : uint8
 {
@@ -78,17 +69,17 @@ struct FGameplayTag
 	static GAMEPLAYTAGS_API bool IsValidGameplayTagString(const FString& TagString, FText* OutError = nullptr, FString* OutFixedString = nullptr);
 
 	/** Operators */
-	FORCEINLINE bool operator==(FGameplayTag const& Other) const
+	inline bool operator==(FGameplayTag const& Other) const
 	{
 		return TagName == Other.TagName;
 	}
 
-	FORCEINLINE bool operator!=(FGameplayTag const& Other) const
+	inline bool operator!=(FGameplayTag const& Other) const
 	{
 		return TagName != Other.TagName;
 	}
 
-	FORCEINLINE bool operator<(FGameplayTag const& Other) const
+	inline bool operator<(FGameplayTag const& Other) const
 	{
 		return UE::ComparisonUtility::CompareWithNumericSuffix(TagName, Other.TagName) < 0;
 	}
@@ -109,7 +100,7 @@ struct FGameplayTag
 	 * 
 	 * @return True if TagToCheck is Valid and is exactly this tag
 	 */
-	FORCEINLINE bool MatchesTagExact(const FGameplayTag& TagToCheck) const
+	inline bool MatchesTagExact(const FGameplayTag& TagToCheck) const
 	{
 		if (!TagToCheck.IsValid())
 		{
@@ -147,7 +138,7 @@ struct FGameplayTag
 	bool MatchesAnyExact(const FGameplayTagContainer& ContainerToCheck) const;
 
 	/** Returns whether the tag is valid or not; Invalid tags are set to NAME_None and do not exist in the game-specific global dictionary */
-	FORCEINLINE bool IsValid() const
+	inline bool IsValid() const
 	{
 		return (TagName != NAME_None);
 	}
@@ -177,19 +168,19 @@ struct FGameplayTag
 	GAMEPLAYTAGS_API FName GetTagLeafName() const;
 
 	/** Used so we can have a TMap of this struct */
-	FORCEINLINE friend uint32 GetTypeHash(const FGameplayTag& Tag)
+	inline friend uint32 GetTypeHash(const FGameplayTag& Tag)
 	{
 		return GetTypeHash(Tag.TagName);
 	}
 
 	/** Displays gameplay tag as a string for blueprint graph usage */
-	FORCEINLINE FString ToString() const
+	inline FString ToString() const
 	{
 		return TagName.ToString();
 	}
 
 	/** Get the tag represented as a name */
-	FORCEINLINE FName GetTagName() const
+	inline FName GetTagName() const
 	{
 		return TagName;
 	}
@@ -310,7 +301,7 @@ struct FGameplayTagContainer
 	 * 
 	 * @return True if TagToCheck is in this container, false if it is not
 	 */
-	FORCEINLINE_DEBUGGABLE bool HasTag(const FGameplayTag& TagToCheck) const
+	inline bool HasTag(const FGameplayTag& TagToCheck) const
 	{
 		if (!TagToCheck.IsValid())
 		{
@@ -327,7 +318,7 @@ struct FGameplayTagContainer
 	 * 
 	 * @return True if TagToCheck is in this container, false if it is not
 	 */
-	FORCEINLINE_DEBUGGABLE bool HasTagExact(const FGameplayTag& TagToCheck) const
+	inline bool HasTagExact(const FGameplayTag& TagToCheck) const
 	{
 		if (!TagToCheck.IsValid())
 		{
@@ -344,7 +335,7 @@ struct FGameplayTagContainer
 	 *
 	 * @return True if this container has ANY of the tags of in ContainerToCheck
 	 */
-	FORCEINLINE_DEBUGGABLE bool HasAny(const FGameplayTagContainer& ContainerToCheck) const
+	inline bool HasAny(const FGameplayTagContainer& ContainerToCheck) const
 	{
 		if (ContainerToCheck.IsEmpty())
 		{
@@ -367,7 +358,7 @@ struct FGameplayTagContainer
 	 *
 	 * @return True if this container has ANY of the tags of in ContainerToCheck
 	 */
-	FORCEINLINE_DEBUGGABLE bool HasAnyExact(const FGameplayTagContainer& ContainerToCheck) const
+	inline bool HasAnyExact(const FGameplayTagContainer& ContainerToCheck) const
 	{
 		if (ContainerToCheck.IsEmpty())
 		{
@@ -390,7 +381,7 @@ struct FGameplayTagContainer
 	 *
 	 * @return True if this container has ALL of the tags of in ContainerToCheck, including if ContainerToCheck is empty
 	 */
-	FORCEINLINE_DEBUGGABLE bool HasAll(const FGameplayTagContainer& ContainerToCheck) const
+	inline bool HasAll(const FGameplayTagContainer& ContainerToCheck) const
 	{
 		if (ContainerToCheck.IsEmpty())
 		{
@@ -413,7 +404,7 @@ struct FGameplayTagContainer
 	 *
 	 * @return True if this container has ALL of the tags of in ContainerToCheck, including if ContainerToCheck is empty
 	 */
-	FORCEINLINE_DEBUGGABLE bool HasAllExact(const FGameplayTagContainer& ContainerToCheck) const
+	inline bool HasAllExact(const FGameplayTagContainer& ContainerToCheck) const
 	{
 		if (ContainerToCheck.IsEmpty())
 		{
@@ -430,19 +421,19 @@ struct FGameplayTagContainer
 	}
 
 	/** Returns the number of explicitly added tags */
-	FORCEINLINE int32 Num() const
+	inline int32 Num() const
 	{
 		return GameplayTags.Num();
 	}
 
 	/** Returns whether the container has any valid tags */
-	FORCEINLINE bool IsValid() const
+	inline bool IsValid() const
 	{
 		return GameplayTags.Num() > 0;
 	}
 
 	/** Returns true if container is empty */
-	FORCEINLINE bool IsEmpty() const
+	inline bool IsEmpty() const
 	{
 		return GameplayTags.Num() == 0;
 	}
@@ -615,69 +606,6 @@ struct FGameplayTagContainer
 	/** An empty Gameplay Tag Container */
 	static GAMEPLAYTAGS_API const FGameplayTagContainer EmptyContainer;
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-
-	UE_DEPRECATED(5.0, "Deprecated in favor of HasTag or HasTagExact")
-	FORCEINLINE_DEBUGGABLE bool HasTagFast(FGameplayTag const& TagToCheck, TEnumAsByte<EGameplayTagMatchType::Type> TagMatchType, TEnumAsByte<EGameplayTagMatchType::Type> TagToCheckMatchType) const
-	{
-		bool bResult;
-		if (TagToCheckMatchType == EGameplayTagMatchType::Explicit)
-		{
-			// Always check explicit
-			bResult = GameplayTags.Contains(TagToCheck);
-
-			if (!bResult && TagMatchType == EGameplayTagMatchType::IncludeParentTags)
-			{
-				// Check parent tags as well
-				bResult = ParentTags.Contains(TagToCheck);
-			}
-		}
-		else
-		{
-			bResult = ComplexHasTag(TagToCheck, TagMatchType, TagToCheckMatchType);
-		}
-		return bResult;
-	}
-
-	UE_DEPRECATED(5.0, "Deprecated in favor of HasTag or HasTagExact")
-	GAMEPLAYTAGS_API bool ComplexHasTag(FGameplayTag const& TagToCheck, TEnumAsByte<EGameplayTagMatchType::Type> TagMatchType, TEnumAsByte<EGameplayTagMatchType::Type> TagToCheckMatchType) const;
-
-	UE_DEPRECATED(5.0, "Deprecated in favor of HasAll and related functions")
-	FORCEINLINE_DEBUGGABLE bool DoesTagContainerMatch(const FGameplayTagContainer& OtherContainer, TEnumAsByte<EGameplayTagMatchType::Type> TagMatchType, TEnumAsByte<EGameplayTagMatchType::Type> OtherTagMatchType, EGameplayContainerMatchType ContainerMatchType) const
-	{
-		SCOPE_CYCLE_COUNTER(STAT_FGameplayTagContainer_DoesTagContainerMatch);
-		bool bResult;
-		if (OtherTagMatchType == EGameplayTagMatchType::Explicit)
-		{
-			// Start true for all, start false for any
-			bResult = (ContainerMatchType == EGameplayContainerMatchType::All);
-			for (const FGameplayTag& OtherTag : OtherContainer.GameplayTags)
-			{
-				if (HasTagFast(OtherTag, TagMatchType, OtherTagMatchType))
-				{
-					if (ContainerMatchType == EGameplayContainerMatchType::Any)
-					{
-						bResult = true;
-						break;
-					}
-				}
-				else if (ContainerMatchType == EGameplayContainerMatchType::All)
-				{
-					bResult = false;
-					break;
-				}
-			}			
-		}
-		else
-		{
-			FGameplayTagContainer OtherExpanded = OtherContainer.GetGameplayTagParents();
-			return DoesTagContainerMatch(OtherExpanded, TagMatchType, EGameplayTagMatchType::Explicit, ContainerMatchType);
-		}
-		return bResult;
-	}
-
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
 protected:
 
 	/**
@@ -714,11 +642,11 @@ private:
 	 * STL-like iterators to enable range-based for loop support.
 	 */
 	
-	FORCEINLINE friend TArray<FGameplayTag>::TConstIterator begin(const FGameplayTagContainer& Array) { return Array.CreateConstIterator(); }
-	FORCEINLINE friend TArray<FGameplayTag>::TConstIterator end(const FGameplayTagContainer& Array) { return TArray<FGameplayTag>::TConstIterator(Array.GameplayTags, Array.GameplayTags.Num()); }
+	inline friend TArray<FGameplayTag>::TConstIterator begin(const FGameplayTagContainer& Array) { return Array.CreateConstIterator(); }
+	inline friend TArray<FGameplayTag>::TConstIterator end(const FGameplayTagContainer& Array) { return TArray<FGameplayTag>::TConstIterator(Array.GameplayTags, Array.GameplayTags.Num()); }
 };
 
-FORCEINLINE bool FGameplayTag::MatchesAnyExact(const FGameplayTagContainer& ContainerToCheck) const
+inline bool FGameplayTag::MatchesAnyExact(const FGameplayTagContainer& ContainerToCheck) const
 {
 	if (ContainerToCheck.IsEmpty())
 	{
@@ -768,7 +696,9 @@ enum class EGameplayTagQueryExprType : uint8
 	NoTagsMatch,
 	AnyExprMatch,
 	AllExprMatch,
-	NoExprMatch
+	NoExprMatch,
+	AnyTagsExactMatch,
+	AllTagsExactMatch
 };
 
 namespace EGameplayTagQueryStreamVersion
@@ -925,6 +855,8 @@ public:
 	static GAMEPLAYTAGS_API FGameplayTagQuery MakeQuery_MatchAnyTags(FGameplayTagContainer const& InTags);
 	static GAMEPLAYTAGS_API FGameplayTagQuery MakeQuery_MatchAllTags(FGameplayTagContainer const& InTags);
 	static GAMEPLAYTAGS_API FGameplayTagQuery MakeQuery_MatchNoTags(FGameplayTagContainer const& InTags);
+	static GAMEPLAYTAGS_API FGameplayTagQuery MakeQuery_ExactMatchAnyTags(FGameplayTagContainer const& InTags);
+	static GAMEPLAYTAGS_API FGameplayTagQuery MakeQuery_ExactMatchAllTags(FGameplayTagContainer const& InTags);
 
 	static GAMEPLAYTAGS_API FGameplayTagQuery MakeQuery_MatchTag(FGameplayTag const& InTag);
 
@@ -952,6 +884,18 @@ struct FGameplayTagQueryExpression
 	FGameplayTagQueryExpression& NoTagsMatch()
 	{
 		ExprType = EGameplayTagQueryExprType::NoTagsMatch;
+		return *this;
+	}
+
+	FGameplayTagQueryExpression& AnyTagsExactMatch()
+	{
+		ExprType = EGameplayTagQueryExprType::AnyTagsExactMatch;
+		return *this;
+	}
+
+	FGameplayTagQueryExpression& AllTagsExactMatch()
+	{
+		ExprType = EGameplayTagQueryExprType::AllTagsExactMatch;
 		return *this;
 	}
 
@@ -1012,12 +956,12 @@ struct FGameplayTagQueryExpression
 	TArray<FGameplayTag> TagSet;
 
 	/** Returns true if this expression uses the tag data. */
-	FORCEINLINE bool UsesTagSet() const
+	inline bool UsesTagSet() const
 	{
-		return (ExprType == EGameplayTagQueryExprType::AllTagsMatch) || (ExprType == EGameplayTagQueryExprType::AnyTagsMatch) || (ExprType == EGameplayTagQueryExprType::NoTagsMatch);
+		return (ExprType == EGameplayTagQueryExprType::AllTagsMatch) || (ExprType == EGameplayTagQueryExprType::AnyTagsMatch) || (ExprType == EGameplayTagQueryExprType::NoTagsMatch) || (ExprType == EGameplayTagQueryExprType::AnyTagsExactMatch) || (ExprType == EGameplayTagQueryExprType::AllTagsExactMatch);
 	}
 	/** Returns true if this expression uses the expression list data. */
-	FORCEINLINE bool UsesExprSet() const
+	inline bool UsesExprSet() const
 	{
 		return (ExprType == EGameplayTagQueryExprType::AllExprMatch) || (ExprType == EGameplayTagQueryExprType::AnyExprMatch) || (ExprType == EGameplayTagQueryExprType::NoExprMatch);
 	}
@@ -1121,6 +1065,32 @@ public:
 
 UCLASS(BlueprintType, editinlinenew, collapseCategories, meta = (DisplayName = "No Tags Match"))
 class UEditableGameplayTagQueryExpression_NoTagsMatch : public UEditableGameplayTagQueryExpression
+{
+	GENERATED_BODY()
+public:
+	UPROPERTY(EditDefaultsOnly, Category = Expr)
+	FGameplayTagContainer Tags;
+
+#if WITH_EDITOR
+	virtual void EmitTokens(TArray<uint8>& TokenStream, TArray<FGameplayTag>& TagDictionary, FString* DebugString = nullptr) const override;
+#endif  // WITH_EDITOR
+};
+
+UCLASS(BlueprintType, editinlinenew, collapseCategories, meta = (DisplayName = "Any Tags Exact Match"))
+class UEditableGameplayTagQueryExpression_AnyTagsExactMatch : public UEditableGameplayTagQueryExpression
+{
+	GENERATED_BODY()
+public:
+	UPROPERTY(EditDefaultsOnly, Category = Expr)
+	FGameplayTagContainer Tags;
+
+#if WITH_EDITOR
+	virtual void EmitTokens(TArray<uint8>& TokenStream, TArray<FGameplayTag>& TagDictionary, FString* DebugString = nullptr) const override;
+#endif  // WITH_EDITOR
+};
+
+UCLASS(BlueprintType, editinlinenew, collapseCategories, meta = (DisplayName = "All Tags Exact Match"))
+class UEditableGameplayTagQueryExpression_AllTagsExactMatch : public UEditableGameplayTagQueryExpression
 {
 	GENERATED_BODY()
 public:

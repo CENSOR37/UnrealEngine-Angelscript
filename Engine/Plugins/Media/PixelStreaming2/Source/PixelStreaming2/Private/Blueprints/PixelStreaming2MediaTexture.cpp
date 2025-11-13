@@ -8,6 +8,8 @@
 #include "RenderUtils.h"
 #include "TextureResource.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PixelStreaming2MediaTexture)
+
 constexpr int32 DEFAULT_WIDTH = 1920;
 constexpr int32 DEFAULT_HEIGHT = 1080;
 
@@ -49,7 +51,7 @@ namespace UE::PixelStreaming2
 			TStrongObjectPtr<UPixelStreaming2MediaTexture> PinnedMediaTexture = MediaTexture.Pin();
 			if (PinnedMediaTexture.IsValid())
 			{
-				RHIUpdateTextureReference(PinnedMediaTexture->TextureReference.TextureReferenceRHI, nullptr);
+				RHIClearTextureReference(PinnedMediaTexture->TextureReference.TextureReferenceRHI);
 			}
 		}
 

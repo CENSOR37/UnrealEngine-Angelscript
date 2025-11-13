@@ -16,10 +16,11 @@
 #include "IElectraDecoderFeaturesAndOptions.h"
 #include "IElectraDecoder.h"
 #include "IElectraDecoderOutputVideo.h"
-#include "IElectraDecoderResourceDelegate.h"
 #include "ElectraDecodersUtils.h"
 #include "Utils/ElectraBitstreamProcessorDefault.h"
-#include COMPILED_PLATFORM_HEADER(ElectraDecoderGPUBufferHelpers.h)
+
+#include "ElectraDecodersPlatformResources.h"
+#include COMPILED_PLATFORM_HEADER(ElectraTextureSampleGPUBufferHelper.h)
 
 #include "AvidDNxCodec.h"
 //#include "dnx_uncompressed_sdk.h"
@@ -33,15 +34,6 @@
 /*********************************************************************************************************************/
 
 class FVideoDecoderAvidDNxHDElectra;
-
-
-class FDecoderDefaultVideoOutputFormatAvidDNxHDElectra : public IElectraDecoderDefaultVideoOutputFormat
-{
-public:
-	virtual ~FDecoderDefaultVideoOutputFormatAvidDNxHDElectra()
-	{ }
-
-};
 
 
 class FVideoDecoderOutputAvidDNxHDElectra : public IElectraDecoderVideoOutput, public IElectraDecoderVideoOutputImageBuffers
@@ -117,10 +109,6 @@ public:
 		}
 		return nullptr;
 	}
-	IElectraDecoderVideoOutputTransferHandle* GetTransferHandle() const override
-	{
-		return nullptr;
-	}
 	IElectraDecoderVideoOutput::EImageCopyResult CopyPlatformImage(IElectraDecoderVideoOutputCopyResources* InCopyResources) const override
 	{
 		return IElectraDecoderVideoOutput::EImageCopyResult::NotSupported;
@@ -135,7 +123,7 @@ public:
 	{
 		return 1;
 	}
-	TSharedPtr<TArray<uint8>, ESPMode::ThreadSafe> GetBufferDataByIndex(int32 InBufferIndex) const override
+	TSharedPtr<TArray64<uint8>, ESPMode::ThreadSafe> GetBufferDataByIndex(int32 InBufferIndex) const override
 	{
 		if (InBufferIndex == 0)
 		{
@@ -164,21 +152,21 @@ public:
 #endif
 	return false;
 	}
-	EElectraDecoderPlatformPixelFormat GetBufferFormatByIndex(int32 InBufferIndex) const override
+	EPixelFormat GetBufferFormatByIndex(int32 InBufferIndex) const override
 	{
 		if (InBufferIndex == 0)
 		{
 			return BufferFormat;
 		}
-		return EElectraDecoderPlatformPixelFormat::INVALID;
+		return EPixelFormat::PF_Unknown;
 	}
-	EElectraDecoderPlatformPixelEncoding GetBufferEncodingByIndex(int32 InBufferIndex) const override
+	EElectraTextureSamplePixelEncoding GetBufferEncodingByIndex(int32 InBufferIndex) const override
 	{
 		if (InBufferIndex == 0)
 		{
 			return BufferEncoding;
 		}
-		return EElectraDecoderPlatformPixelEncoding::Native;
+		return EElectraTextureSamplePixelEncoding::Native;
 	}
 	int32 GetBufferPitchByIndex(int32 InBufferIndex) const override
 	{
@@ -208,12 +196,12 @@ public:
 	TMap<FString, FVariant> ExtraValues;
 
 	uint32 Codec4CC = 0;
-	TSharedPtr<TArray<uint8>, ESPMode::ThreadSafe> Buffer;
-	EElectraDecoderPlatformPixelFormat BufferFormat = EElectraDecoderPlatformPixelFormat::INVALID;
-	EElectraDecoderPlatformPixelEncoding BufferEncoding = EElectraDecoderPlatformPixelEncoding::Native;
+	TSharedPtr<TArray64<uint8>, ESPMode::ThreadSafe> Buffer;
+	EPixelFormat BufferFormat = EPixelFormat::PF_Unknown;
+	EElectraTextureSamplePixelEncoding BufferEncoding = EElectraTextureSamplePixelEncoding::Native;
 #if ELECTRA_MEDIAGPUBUFFER_DX12
 	FElectraMediaDecoderOutputBufferPool_DX12::FOutputData GPUBuffer;
-	TSharedPtr<IElectraDecoderResourceDelegateBase::IAsyncConsecutiveTaskSync> GPUBuffer_TaskSync;
+	TSharedPtr<FElectraDecodersPlatformResources::FAsyncConsecutiveTaskSync, ESPMode::ThreadSafe> GPUBuffer_TaskSync;
 #endif
 };
 
@@ -228,7 +216,7 @@ public:
 		OutOptions.Emplace(IElectraDecoderFeature::IsAdaptive, FVariant(true));
 	}
 
-	FVideoDecoderAvidDNxHDElectra(const TMap<FString, FVariant>& InOptions, TSharedPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> InResourceDelegate);
+	FVideoDecoderAvidDNxHDElectra(const TMap<FString, FVariant>& InOptions);
 
 	virtual ~FVideoDecoderAvidDNxHDElectra();
 
@@ -244,8 +232,6 @@ public:
 	void Close() override;
 	IElectraDecoder::ECSDCompatibility IsCompatibleWith(const TMap<FString, FVariant>& CSDAndAdditionalOptions) override;
 	bool ResetToCleanStart() override;
-
-	TSharedPtr<IElectraDecoderDefaultOutputFormat, ESPMode::ThreadSafe> GetDefaultOutputFormatFromCSD(const TMap<FString, FVariant>& CSDAndAdditionalOptions) override;
 
 	EDecoderError DecodeAccessUnit(const FInputAccessUnit& InInputAccessUnit, const TMap<FString, FVariant>& InAdditionalOptions) override;
 	EDecoderError SendEndOfData() override;
@@ -297,12 +283,10 @@ private:
 	TSharedPtr<FVideoDecoderOutputAvidDNxHDElectra, ESPMode::ThreadSafe> CurrentOutput;
 	bool bFlushPending = false;
 
-	TWeakPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> ResourceDelegate;
-
 	uint32 MaxOutputBuffers;
 #if ELECTRA_MEDIAGPUBUFFER_DX12
-	mutable TSharedPtr<FElectraMediaDecoderOutputBufferPool_DX12> D3D12ResourcePool;
-	mutable TSharedPtr<IElectraDecoderResourceDelegateBase::IAsyncConsecutiveTaskSync> TaskSync;
+	mutable TSharedPtr<FElectraMediaDecoderOutputBufferPool_DX12, ESPMode::ThreadSafe> D3D12ResourcePool;
+	mutable TSharedPtr<FElectraDecodersPlatformResources::FAsyncConsecutiveTaskSync, ESPMode::ThreadSafe> TaskSync;
 #endif
 };
 
@@ -354,9 +338,9 @@ public:
 		FVideoDecoderAvidDNxHDElectra::GetConfigurationOptions(OutOptions);
 	}
 
-	TSharedPtr<IElectraDecoder, ESPMode::ThreadSafe> CreateDecoderForFormat(const FString& InCodecFormat, const TMap<FString, FVariant>& InOptions, TSharedPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> InResourceDelegate) override
+	TSharedPtr<IElectraDecoder, ESPMode::ThreadSafe> CreateDecoderForFormat(const FString& InCodecFormat, const TMap<FString, FVariant>& InOptions) override
 	{
-		return MakeShared<FVideoDecoderAvidDNxHDElectra, ESPMode::ThreadSafe>(InOptions, InResourceDelegate);
+		return MakeShared<FVideoDecoderAvidDNxHDElectra, ESPMode::ThreadSafe>(InOptions);
 	}
 
 	static TSharedPtr<FAvidDNxHDVideoDecoderElectraFactory, ESPMode::ThreadSafe> Self;
@@ -437,10 +421,8 @@ void FElectraMediaAvidDNxHDDecoder::Shutdown()
 /*********************************************************************************************************************/
 /*********************************************************************************************************************/
 
-FVideoDecoderAvidDNxHDElectra::FVideoDecoderAvidDNxHDElectra(const TMap<FString, FVariant>& InOptions, TSharedPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> InResourceDelegate)
+FVideoDecoderAvidDNxHDElectra::FVideoDecoderAvidDNxHDElectra(const TMap<FString, FVariant>& InOptions)
 {
-	ResourceDelegate = InResourceDelegate;
-
 	DisplayWidth = (int32)ElectraDecodersUtil::GetVariantValueSafeI64(InOptions, TEXT("width"), 0);
 	DisplayHeight = (int32)ElectraDecodersUtil::GetVariantValueSafeI64(InOptions, TEXT("height"), 0);
 
@@ -506,11 +488,6 @@ bool FVideoDecoderAvidDNxHDElectra::ResetToCleanStart()
 	return true;
 }
 
-TSharedPtr<IElectraDecoderDefaultOutputFormat, ESPMode::ThreadSafe> FVideoDecoderAvidDNxHDElectra::GetDefaultOutputFormatFromCSD(const TMap<FString, FVariant>& CSDAndAdditionalOptions)
-{
-	return nullptr;
-}
-
 static void CopyData(TRefCountPtr<ID3D12Resource> BufferResource, uint32 BufferPitch, const uint8* TempBuffer, uint32 TempBufferPitch, uint32 Height)
 {
 	uint8* ResourceAddr = nullptr;
@@ -566,13 +543,9 @@ IElectraDecoder::EDecoderError FVideoDecoderAvidDNxHDElectra::DecodeAccessUnit(c
 		void* PlatformDevice = nullptr;
 		int32 PlatformDeviceVersion = 0;
 		bool bUseGPUBuffers = false;
-		auto PinnedResourceDelegate = ResourceDelegate.Pin();
 #if ELECTRA_MEDIAGPUBUFFER_DX12
-		if (PinnedResourceDelegate.IsValid())
-		{
-			PinnedResourceDelegate->GetD3DDevice(&PlatformDevice, &PlatformDeviceVersion);
-			bUseGPUBuffers = (PlatformDevice && PlatformDeviceVersion >= 12000);
-		}
+		FElectraDecodersPlatformResources::GetD3DDeviceAndVersion(&PlatformDevice, &PlatformDeviceVersion);
+		bUseGPUBuffers = (PlatformDevice && PlatformDeviceVersion >= 12000);
 #endif
 
 		TSharedPtr<FVideoDecoderOutputAvidDNxHDElectra, ESPMode::ThreadSafe> NewOutput = MakeShared<FVideoDecoderOutputAvidDNxHDElectra>();
@@ -598,46 +571,46 @@ IElectraDecoder::EDecoderError FVideoDecoderAvidDNxHDElectra::DecodeAccessUnit(c
 		NewOutput->PixelFormat = (int32) Decoder.CurrentUncompressedParams.compType;
 
 		bool bIsPlanar = false;
-		switch (Decoder.CurrentUncompressedParams.compType)
+		switch(Decoder.CurrentUncompressedParams.compType)
 		{
-			case	DNX_CT_UCHAR:
+			case DNX_CT_UCHAR:
 			{
-				switch (Decoder.CurrentUncompressedParams.compOrder)
+				switch(Decoder.CurrentUncompressedParams.compOrder)
 				{
-					case	DNX_CCO_YCbYCr_NoA:
-					case	DNX_CCO_CbYCrY_NoA:
+					case DNX_CCO_YCbYCr_NoA:
+					case DNX_CCO_CbYCrY_NoA:
 					{
-						NewOutput->BufferFormat = EElectraDecoderPlatformPixelFormat::B8G8R8A8;
-						NewOutput->BufferEncoding = (Decoder.CurrentUncompressedParams.compOrder  == DNX_CCO_CbYCrY_NoA) ?  EElectraDecoderPlatformPixelEncoding::CbY0CrY1 : EElectraDecoderPlatformPixelEncoding::Y0CbY1Cr;
+						NewOutput->BufferFormat = EPixelFormat::PF_B8G8R8A8;
+						NewOutput->BufferEncoding = (Decoder.CurrentUncompressedParams.compOrder == DNX_CCO_CbYCrY_NoA) ?  EElectraTextureSamplePixelEncoding::CbY0CrY1 : EElectraTextureSamplePixelEncoding::Y0CbY1Cr;
 						NewOutput->Width /= 2;
 						NewOutput->Pitch *= 2;
 						break;
 					}
-					case	DNX_CCO_ARGB_Interleaved:
+					case DNX_CCO_ARGB_Interleaved:
 					{
-						NewOutput->BufferFormat = EElectraDecoderPlatformPixelFormat::A8R8G8B8;
-						NewOutput->BufferEncoding = EElectraDecoderPlatformPixelEncoding::Native;
+						NewOutput->BufferFormat = EPixelFormat::PF_A8R8G8B8;
+						NewOutput->BufferEncoding = EElectraTextureSamplePixelEncoding::Native;
 						NewOutput->Pitch *= 4;
 						break;
 					}
-					case	DNX_CCO_RGBA_Interleaved:
+					case DNX_CCO_RGBA_Interleaved:
 					{
-						NewOutput->BufferFormat = EElectraDecoderPlatformPixelFormat::R8G8B8A8;
-						NewOutput->BufferEncoding = EElectraDecoderPlatformPixelEncoding::Native;
+						NewOutput->BufferFormat = EPixelFormat::PF_R8G8B8A8;
+						NewOutput->BufferEncoding = EElectraTextureSamplePixelEncoding::Native;
 						NewOutput->Pitch *= 4;
 						break;
 					}
-					case	DNX_CCO_CbYCrA_Interleaved:
+					case DNX_CCO_CbYCrA_Interleaved:
 					{
-						NewOutput->BufferFormat = EElectraDecoderPlatformPixelFormat::B8G8R8A8;
-						NewOutput->BufferEncoding = EElectraDecoderPlatformPixelEncoding::YCbCr_Alpha;
+						NewOutput->BufferFormat = EPixelFormat::PF_B8G8R8A8;
+						NewOutput->BufferEncoding = EElectraTextureSamplePixelEncoding::YCbCr_Alpha;
 						NewOutput->Pitch *= 4;
 						break;
 					}
-					case	DNX_CCO_YCbCr_Planar:
+					case DNX_CCO_YCbCr_Planar:
 					{
-						NewOutput->BufferFormat = EElectraDecoderPlatformPixelFormat::NV12;
-						NewOutput->BufferEncoding = EElectraDecoderPlatformPixelEncoding::Native;
+						NewOutput->BufferFormat = EPixelFormat::PF_NV12;
+						NewOutput->BufferEncoding = EElectraTextureSamplePixelEncoding::Native;
 						if (!bUseGPUBuffers)
 						{
 							NewOutput->Height = (NewOutput->Height * 3) / 2;
@@ -647,52 +620,52 @@ IElectraDecoder::EDecoderError FVideoDecoderAvidDNxHDElectra::DecodeAccessUnit(c
 					}
 					default:
 					{
-						NewOutput->BufferFormat = EElectraDecoderPlatformPixelFormat::INVALID;
-						NewOutput->BufferEncoding = EElectraDecoderPlatformPixelEncoding::Native;
+						NewOutput->BufferFormat = EPixelFormat::PF_Unknown;
+						NewOutput->BufferEncoding = EElectraTextureSamplePixelEncoding::Native;
 					}
 				}
 				break;
 			}
-			case	DNX_CT_SHORT:
-			case	DNX_CT_USHORT_10_6:
-			case	DNX_CT_USHORT_12_4:
+			case DNX_CT_SHORT:
+			case DNX_CT_USHORT_10_6:
+			case DNX_CT_USHORT_12_4:
 			{
-				switch (Decoder.CurrentUncompressedParams.compOrder)
+				switch(Decoder.CurrentUncompressedParams.compOrder)
 				{
-					case	DNX_CCO_YCbYCr_NoA:
-					case	DNX_CCO_CbYCrY_NoA:
+					case DNX_CCO_YCbYCr_NoA:
+					case DNX_CCO_CbYCrY_NoA:
 					{
-						NewOutput->BufferFormat = EElectraDecoderPlatformPixelFormat::A16B16G16R16;
-						NewOutput->BufferEncoding = (Decoder.CurrentUncompressedParams.compOrder == DNX_CCO_CbYCrY_NoA) ? EElectraDecoderPlatformPixelEncoding::CbY0CrY1 : EElectraDecoderPlatformPixelEncoding::Y0CbY1Cr;
+						NewOutput->BufferFormat = EPixelFormat::PF_A16B16G16R16;
+						NewOutput->BufferEncoding = (Decoder.CurrentUncompressedParams.compOrder == DNX_CCO_CbYCrY_NoA) ? EElectraTextureSamplePixelEncoding::CbY0CrY1 : EElectraTextureSamplePixelEncoding::Y0CbY1Cr;
 						NewOutput->Width /= 2;
 						NewOutput->Pitch *= 4;
 						break;
 					}
-					case	DNX_CCO_RGBA_Interleaved:
+					case DNX_CCO_RGBA_Interleaved:
 					{
-						NewOutput->BufferFormat = EElectraDecoderPlatformPixelFormat::R16G16B16A16;
-						NewOutput->BufferEncoding = EElectraDecoderPlatformPixelEncoding::Native;
+						NewOutput->BufferFormat = EPixelFormat::PF_R16G16B16A16_UNORM;
+						NewOutput->BufferEncoding = EElectraTextureSamplePixelEncoding::Native;
 						NewOutput->Pitch *= 8;
 						break;
 					}
-					case	DNX_CCO_ABGR_Interleaved:
+					case DNX_CCO_ABGR_Interleaved:
 					{
-						NewOutput->BufferFormat = EElectraDecoderPlatformPixelFormat::A16B16G16R16;
-						NewOutput->BufferEncoding = EElectraDecoderPlatformPixelEncoding::Native;
+						NewOutput->BufferFormat = EPixelFormat::PF_A16B16G16R16;
+						NewOutput->BufferEncoding = EElectraTextureSamplePixelEncoding::Native;
 						NewOutput->Pitch *= 8;
 						break;
 					}
-					case	DNX_CCO_CbYCrA_Interleaved:
+					case DNX_CCO_CbYCrA_Interleaved:
 					{
-						NewOutput->BufferFormat = EElectraDecoderPlatformPixelFormat::A16B16G16R16;
-						NewOutput->BufferEncoding = EElectraDecoderPlatformPixelEncoding::YCbCr_Alpha;
+						NewOutput->BufferFormat = EPixelFormat::PF_A16B16G16R16;
+						NewOutput->BufferEncoding = EElectraTextureSamplePixelEncoding::YCbCr_Alpha;
 						NewOutput->Pitch *= 8;
 						break;
 					}
-					case	DNX_CCO_YCbCr_Planar:
+					case DNX_CCO_YCbCr_Planar:
 					{
-						NewOutput->BufferFormat = EElectraDecoderPlatformPixelFormat::P010;
-						NewOutput->BufferEncoding = EElectraDecoderPlatformPixelEncoding::Native;
+						NewOutput->BufferFormat = EPixelFormat::PF_P010;
+						NewOutput->BufferEncoding = EElectraTextureSamplePixelEncoding::Native;
 						if (!bUseGPUBuffers)
 						{
 							NewOutput->Height = (NewOutput->Height * 3) / 2;
@@ -702,22 +675,22 @@ IElectraDecoder::EDecoderError FVideoDecoderAvidDNxHDElectra::DecodeAccessUnit(c
 					}
 					default:
 					{
-						NewOutput->BufferFormat = EElectraDecoderPlatformPixelFormat::INVALID;
-						NewOutput->BufferEncoding = EElectraDecoderPlatformPixelEncoding::Native;
+						NewOutput->BufferFormat = EPixelFormat::PF_Unknown;
+						NewOutput->BufferEncoding = EElectraTextureSamplePixelEncoding::Native;
 					}
 				}
 				break;
 			}
-			case	DNX_CT_V210:
+			case DNX_CT_V210:
 			{
-				NewOutput->BufferFormat = EElectraDecoderPlatformPixelFormat::A2B10G10R10;
-				NewOutput->BufferEncoding = EElectraDecoderPlatformPixelEncoding::CbY0CrY1;
+				NewOutput->BufferFormat = EPixelFormat::PF_A2B10G10R10;
+				NewOutput->BufferEncoding = EElectraTextureSamplePixelEncoding::CbY0CrY1;
 				break;
 			}
 			default:
 			{
-				NewOutput->BufferFormat = EElectraDecoderPlatformPixelFormat::INVALID;
-				NewOutput->BufferEncoding = EElectraDecoderPlatformPixelEncoding::Native;
+				NewOutput->BufferFormat = EPixelFormat::PF_Unknown;
+				NewOutput->BufferEncoding = EElectraTextureSamplePixelEncoding::Native;
 			}
 		}
 
@@ -728,8 +701,8 @@ IElectraDecoder::EDecoderError FVideoDecoderAvidDNxHDElectra::DecodeAccessUnit(c
 
 		uint32 BPP = NewOutput->Pitch / NewOutput->Width;
 
-		uint8* OutBufferData;
-		uint32 OutBufferSize;
+		uint8* OutBufferData = nullptr;
+		uint32 OutBufferSize = 0;
 		TArray<uint8> TempBuffer;
 
 #if ELECTRA_MEDIAGPUBUFFER_DX12
@@ -737,6 +710,8 @@ IElectraDecoder::EDecoderError FVideoDecoderAvidDNxHDElectra::DecodeAccessUnit(c
 		if (bUseGPUBuffers)
 		{
 			TRefCountPtr D3D12Device(static_cast<ID3D12Device*>(PlatformDevice));
+			HRESULT HResult;
+			FString HResultMsg;
 
 			uint32 AllocHeight = bIsPlanar ? (NewOutput->Height * 3 / 2) : NewOutput->Height;
 
@@ -750,39 +725,49 @@ IElectraDecoder::EDecoderError FVideoDecoderAvidDNxHDElectra::DecodeAccessUnit(c
 			// Create a tasksync instance so we can have our own async jobs run in consecutive order
 			if (!TaskSync.IsValid())
 			{
-				TaskSync = PinnedResourceDelegate->CreateAsyncConsecutiveTaskSync();
+				TaskSync = FElectraDecodersPlatformResources::CreateAsyncConsecutiveTaskSync();
 			}
 
 			// Request resource and fence...
-			D3D12ResourcePool->AllocateOutputDataAsBuffer(NewOutput->GPUBuffer, ResourcePitch);
-
-			NewOutput->Pitch = ResourcePitch;
-
-			uint32 OutputPitch = BPP * NewOutput->Width;
-
-			// Pitch compatible with DX12 resource?
-			if (OutputPitch != ResourcePitch)
+			if (D3D12ResourcePool->AllocateOutputDataAsBuffer(HResult, HResultMsg, NewOutput->GPUBuffer, ResourcePitch))
 			{
-				// No, decode to temp buffer...
-				TempBuffer.AddUninitialized(OutputPitch * AllocHeight);
+				NewOutput->Pitch = ResourcePitch;
 
-				OutBufferData = TempBuffer.GetData();
-				OutBufferSize = TempBuffer.Num();
+				uint32 OutputPitch = BPP * NewOutput->Width;
 
-				check(OutBufferSize <= AllocHeight * ResourcePitch);
+				// Pitch compatible with DX12 resource?
+				if (OutputPitch != ResourcePitch)
+				{
+					// No, decode to temp buffer...
+					TempBuffer.AddUninitialized(OutputPitch * AllocHeight);
+
+					OutBufferData = TempBuffer.GetData();
+					OutBufferSize = TempBuffer.Num();
+
+					check(OutBufferSize <= AllocHeight * ResourcePitch);
+				}
+				else
+				{
+					// Yes, decode directly into the DX12 resource...
+					HResult = NewOutput->GPUBuffer.Resource->Map(0, nullptr, (void**)&OutBufferData);
+					if (FAILED(HResult))
+					{
+						PostError((int32)HResult, FString::Printf(TEXT("Failed to map D3D12 buffer")), ERRCODE_INTERNAL_FAILED_TO_DECODE_INPUT);
+						return IElectraDecoder::EDecoderError::Error;
+					}
+					OutBufferSize = ResourcePitch * AllocHeight;
+				}
 			}
 			else
 			{
-				// Yes, decode directly into the DX12 resource...
-				HRESULT Res = NewOutput->GPUBuffer.Resource->Map(0, nullptr, (void**)&OutBufferData);
-				check(SUCCEEDED(Res));
-				OutBufferSize = ResourcePitch * AllocHeight;
+				PostError((int32)HResult, FString::Printf(TEXT("Failed to allocate D3D12 buffer (%s)"), *HResultMsg), ERRCODE_INTERNAL_FAILED_TO_DECODE_INPUT);
+				return IElectraDecoder::EDecoderError::Error;
 			}
 		}
 		else
 #endif
 		{
-			NewOutput->Buffer = MakeShared<TArray<uint8>, ESPMode::ThreadSafe>();
+			NewOutput->Buffer = MakeShared<TArray64<uint8>, ESPMode::ThreadSafe>();
 			NewOutput->Buffer->AddUninitialized(BPP * NewOutput->Width * NewOutput->Height);
 
 			OutBufferData = NewOutput->Buffer->GetData();
@@ -799,11 +784,11 @@ IElectraDecoder::EDecoderError FVideoDecoderAvidDNxHDElectra::DecodeAccessUnit(c
 				// If we have a temp buffer, we need to copy the data first...
 				if (!TempBuffer.IsEmpty())
 				{
-					if (PinnedResourceDelegate->RunCodeAsync([BufferResource = NewOutput->GPUBuffer.Resource, Width = NewOutput->Width, Height = NewOutput->Height, ResourcePitch, BPP, TempBuffer, BufferFence = NewOutput->GPUBuffer.Fence, BufferFenceValue = NewOutput->GPUBuffer.FenceValue]()
+					if (FElectraDecodersPlatformResources::RunCodeAsync([BufferResource = NewOutput->GPUBuffer.Resource, Width = NewOutput->Width, Height = NewOutput->Height, ResourcePitch, BPP, TempBuffer, BufferFence = NewOutput->GPUBuffer.Fence, BufferFenceValue = NewOutput->GPUBuffer.FenceValue]()
 						{
 							CopyData(BufferResource, ResourcePitch, TempBuffer.GetData(), Width * BPP, Height);
 							BufferFence->Signal(BufferFenceValue);
-						}, TaskSync.Get()))
+						}, TaskSync))
 					{
 						NewOutput->GPUBuffer_TaskSync = TaskSync;
 					}
@@ -980,6 +965,18 @@ bool FVideoDecoderAvidDNxHDElectra::FDecoderHandle::SetupDecompressStruct()
 			case 8:
 			{
 				CurrentUncompressedParams.compType = DNX_ComponentType_t::DNX_CT_UCHAR;
+				// FIXME: What output format would the alpha channel require us to use?
+				if (DecodeOperationParams.decodeAlpha)
+				{
+					UE_LOG(LogAvidDNxHDElectraDecoder, Log, TEXT("Compressed alpha with YCbYCr is not currently handled"));
+					return false;
+				}
+				CurrentUncompressedParams.compOrder = DecodeOperationParams.decodeAlpha ? DNX_ColorComponentOrder_t::DNX_CCO_CbYCrY_A : DNX_ColorComponentOrder_t::DNX_CCO_YCbYCr_NoA;
+				break;
+			}
+			case 12:
+			{
+				CurrentUncompressedParams.compType = DNX_ComponentType_t::DNX_CT_USHORT_12_4;
 				// FIXME: What output format would the alpha channel require us to use?
 				if (DecodeOperationParams.decodeAlpha)
 				{

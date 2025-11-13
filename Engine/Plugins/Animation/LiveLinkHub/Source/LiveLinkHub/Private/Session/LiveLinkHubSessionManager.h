@@ -15,10 +15,21 @@
 #include "LiveLinkHubLog.h"
 #include "LiveLinkHubSessionExtraData.h"
 #include "LiveLinkSourceSettings.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Recording/LiveLinkHubRecordingController.h"
 #include "Settings/LiveLinkHubSettings.h"
 
 #define LOCTEXT_NAMESPACE "LiveLinkHub.SessionManager"
+
+namespace UE::Private::SessionManagerUtils
+{
+	/** Returns whether the give filepath is pointing to a LiveLinkHub autosave file. */
+	inline static bool IsAutosave(const FString& FilePath)
+	{
+		return FPaths::GetExtension(FilePath) == TEXT("autosave");
+	}
+}
+
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnActiveSessionChanged, const TSharedRef<ILiveLinkHubSession>& /**Active Session*/);
 
@@ -36,6 +47,9 @@ public:
 	/** Delegate called when the active session changes, which will change the list of sources, subjects and clients. */
 	virtual FOnActiveSessionChanged& OnActiveSessionChanged() = 0;
 
+	/** Delegate called when the active session is saved. (Not triggered for autosaves) */
+	virtual FSimpleMulticastDelegate& OnSessionSaved() = 0;
+
 	/** Get the current session, which holds information about which sources, subjects and clients that should be enabled in the hub at the moment. */
 	virtual TSharedPtr<ILiveLinkHubSession> GetCurrentSession() const = 0;
 
@@ -48,8 +62,14 @@ public:
 	/** Restore a session from file. If not provided, will prompt the user to browse for the file. */
 	virtual void RestoreSession(FStringView InSessionPath = {}) = 0;
 
+	/** Restore a session from an object in memory. */
+	virtual void RestoreSession(ULiveLinkHubSessionData* RestoreSession) = 0;
+
+	/** Read a session file and deserialize it to a UObject. */
+	virtual TStrongObjectPtr<ULiveLinkHubSessionData> ReadSessionFile(FStringView InSessionPath) = 0;
+
 	/** Save the current session. If not path is specified, the last save path will be used. */
-	virtual void SaveCurrentSession(const FString& SavePath = TEXT("")) = 0;
+	virtual void SaveCurrentSession(FString SavePath = TEXT("")) = 0;
 
 	/** Returns whether the current session has as already been saved to disk before. */
 	virtual bool CanSaveCurrentSession() const = 0;
@@ -94,6 +114,12 @@ public:
 		return OnActiveSessionChangedDelegate;
 	}
 
+	virtual FSimpleMulticastDelegate& OnSessionSaved() override
+	{
+		check(IsInGameThread());
+		return OnSessionSavedDelegate;
+	}
+
 	virtual void NewSession() override
 	{
 		ClearSession();
@@ -134,7 +160,7 @@ public:
 		return CurrentSession;
 	}
 
-	virtual void SaveCurrentSession(const FString& SavePath = TEXT("")) override
+	virtual void SaveCurrentSession(FString SavePath = TEXT("")) override
 	{
 		if (SavePath.IsEmpty() && LastConfigPath.IsEmpty())
 		{
@@ -193,14 +219,23 @@ public:
 			Handler->OnExtraDataSessionSaving(ExtraData);
 		}
 
-		if (!SavePath.IsEmpty())
+		LiveLinkHubSessionData->ProcessId = FPlatformProcess::GetCurrentProcessId();
+
+		if (SavePath.IsEmpty())
 		{
-			LastConfigPath = SavePath;
-			GetMutableDefault<ULiveLinkHubUserSettings>()->LastConfigDirectory = FPaths::GetPath(LastConfigPath);
-			GetMutableDefault<ULiveLinkHubUserSettings>()->SaveConfig();
+			// This means we're saving the current session.
+			SavePath = LastConfigPath;
 		}
 
-		UE::LiveLinkHub::FileUtilities::Private::SaveConfig(LiveLinkHubSessionData, LastConfigPath);
+		UE::LiveLinkHub::FileUtilities::Private::SaveConfig(LiveLinkHubSessionData, SavePath);
+
+		if (!UE::Private::SessionManagerUtils::IsAutosave(SavePath))
+		{
+			// Don't cache the last config path for autosaves since we don't really want the user to save in that folder.
+			LastConfigPath = SavePath;
+			GetMutableDefault<ULiveLinkHubUserSettings>()->CacheRecentConfig(SavePath);
+			OnSessionSavedDelegate.Broadcast();
+		}
 	}
 
 	virtual void RestoreSession(FStringView InSessionPath /* = {} */) override
@@ -235,20 +270,123 @@ public:
 
 			if (bFileSelected && OpenFileNames.Num() > 0)
 			{
-				InSessionPath = OpenFileNames[0];
-				GetMutableDefault<ULiveLinkHubUserSettings>()->LastConfigDirectory = FPaths::GetPath(OpenFileNames[0]);
-				GetMutableDefault<ULiveLinkHubUserSettings>()->SaveConfig();
+				const FString& FilePath = OpenFileNames[0];
+				InSessionPath = FilePath;
+
+				if (!UE::Private::SessionManagerUtils::IsAutosave(FilePath))
+				{
+					GetMutableDefault<ULiveLinkHubUserSettings>()->CacheRecentConfig(FilePath);
+				}
 			}
 		}
 
 		if (!InSessionPath.IsEmpty())
 		{
+			if (!UE::Private::SessionManagerUtils::IsAutosave(FString{ InSessionPath }))
+			{
+				GetMutableDefault<ULiveLinkHubUserSettings>()->CacheRecentConfig(FString{ InSessionPath });
+			}
+
 			// Certain sources may take time to clean up. If they don't complete in time then the new config being loaded may not create
 			// duplicate sources correctly. There should be errors in the logs of the sources that failed to remove or were unable to be added.
 			constexpr bool bWaitForSourceRemoval = true;
 			ClearSession(bWaitForSourceRemoval);
-			InternalRestoreSession(InSessionPath);
+
+			if (ULiveLinkHubSessionData* SessionData = UE::LiveLinkHub::FileUtilities::Private::LoadConfig(FString{ InSessionPath }))
+			{
+				LastConfigPath = InSessionPath;
+				RestoreSession(SessionData);
+			}
 		}
+	}
+
+	virtual void RestoreSession(ULiveLinkHubSessionData* SessionData)
+	{
+		IModularFeatures& ModularFeatures = IModularFeatures::Get();
+		FLiveLinkHubClient* LiveLinkHubClient = static_cast<FLiveLinkHubClient*>(&ModularFeatures.GetModularFeature<ILiveLinkClient>(ILiveLinkClient::ModularFeatureName));
+
+		const FLiveLinkHubModule& LiveLinkHubModule = FModuleManager::Get().GetModuleChecked<FLiveLinkHubModule>("LiveLinkHub");
+		const TSharedPtr<FLiveLinkHubProvider> LiveLinkProvider = LiveLinkHubModule.GetLiveLinkProvider();
+
+		check(LiveLinkHubClient);
+		check(LiveLinkProvider);
+
+		if (SessionData)
+		{
+			for (const FLiveLinkSourcePreset& SourcePreset : SessionData->Sources)
+			{
+				LiveLinkHubClient->CreateSource(SourcePreset);
+				// Ensure stored source settings persist. CreateSource will call Source->InitializeSettings, which passes in
+				// a mutable settings object. Some sources may set "default" values on the settings object overriding the
+				// saved values from the config. We want to prevent that behavior, but we still have to call InitializeSettings, because
+				// other sources may set internal values based on the current settings' values, which is behavior we want to keep.
+				if (ULiveLinkSourceSettings* PresetSettings = SourcePreset.Settings.Get())
+				{
+					if (ULiveLinkSourceSettings* CreatedSettings = LiveLinkHubClient->GetSourceSettings(SourcePreset.Guid))
+					{
+						UEngine::FCopyPropertiesForUnrelatedObjectsParams CopyParams;
+						CopyParams.bDoDelta = false;
+						UEngine::CopyPropertiesForUnrelatedObjects(PresetSettings, CreatedSettings, CopyParams);
+					}
+				}
+			}
+
+			for (const FLiveLinkSubjectPreset& SubjectPreset : SessionData->Subjects)
+			{
+				LiveLinkHubClient->CreateSubject(SubjectPreset);
+			}
+		}
+
+		TSharedPtr<FLiveLinkHubSession> CurrentSessionPtr;
+		{
+			FScopeLock Lock(&CurrentSessionCS);
+			CurrentSessionPtr = CurrentSession = MakeShared<FLiveLinkHubSession>(SessionData, OnClientAddedToSessionDelegate, OnClientRemovedFromSessionDelegate);
+		}
+
+		for (FLiveLinkHubUEClientInfo& Client : SessionData->Clients)
+		{
+			CurrentSessionPtr->AddRestoredClient(Client);
+		}
+
+		// Restore extra data
+		TArray<ILiveLinkHubSessionExtraDataHandler*> ExtraDataHandlers =
+			ILiveLinkHubSessionExtraDataHandler::GetRegisteredHandlers();
+		for (ILiveLinkHubSessionExtraDataHandler* Handler : ExtraDataHandlers)
+		{
+			TSubclassOf<ULiveLinkHubSessionExtraData> ExtraDataClass = Handler->GetExtraDataClass();
+			ULiveLinkHubSessionExtraData* ExtraData = SessionData->GetExtraData(ExtraDataClass);
+			// Might be null.
+			Handler->OnExtraDataSessionLoaded(ExtraData);
+		}
+
+		OnActiveSessionChangedDelegate.Broadcast(CurrentSessionPtr.ToSharedRef());
+
+		LiveLinkProvider->UpdateTimecodeSettings(GetDefault<ULiveLinkHubTimeAndSyncSettings>()->TimecodeSettings);
+		LiveLinkProvider->UpdateCustomTimeStepSettings(GetDefault<ULiveLinkHubTimeAndSyncSettings>()->CustomTimeStepSettings);
+
+		if (GetDefault<ULiveLinkHubSettings>()->bRemoveInvalidSubjectsAfterLoadingSession)
+		{
+			constexpr double ActualWaitTime = 1.5;
+
+			// This is odd, but since we're blocking the game thread for a while to choose a session file, the internal time of the TimerManager hasn't been updated yet.
+			// In order for our timer to have the correct start time, we need to offset our time correctly so that it matches the internal time, else our timer would execute immediately.
+			double AdjustedWaitTime = FPlatformTime::Seconds() - OpenSessionTimestampsSeconds + ActualWaitTime;
+
+			FTimerHandle Handle;
+			GEditor->GetTimerManager()->SetTimer(Handle, FTimerDelegate::CreateRaw(this, &FLiveLinkHubSessionManager::CullUnresponsiveSubjects), AdjustedWaitTime, false);
+		}
+	}
+
+	virtual TStrongObjectPtr<ULiveLinkHubSessionData> ReadSessionFile(FStringView InSessionPath) override
+	{
+		// Return a StrongObjectPtr since this object lives in the transient package.
+		TStrongObjectPtr<ULiveLinkHubSessionData> SessionData;
+		if (ULiveLinkHubSessionData* DataPtr = UE::LiveLinkHub::FileUtilities::Private::LoadConfig(FString{ InSessionPath }))
+		{
+			SessionData = TStrongObjectPtr{ DataPtr };
+		}
+
+		return SessionData;
 	}
 
 	virtual bool CanSaveCurrentSession() const override
@@ -262,7 +400,7 @@ public:
 	}	
 	//~ End LiveLinkHubSessionManager
 
-	//~ Begin ILiveLinkRecordingSessionInfo interface
+	//~ Begin ILiveLinkRecordingSession interface
 	virtual FString GetSessionName() const override
 	{
 		FScopeLock Lock(&CurrentSessionCS);
@@ -372,92 +510,50 @@ public:
 	{
 		return OnRecordingStoppedDelegate;
 	}
-	//~ End ILiveLinkRecordingSessionInfo interface
 
-private:
-	/** Load a session from disk and restore its content. */
-	void InternalRestoreSession(FStringView Path)
+	virtual bool CanRecord() const override
 	{
-		LastConfigPath = Path;
+		const FLiveLinkHubModule& HubModule = FModuleManager::Get().GetModuleChecked<FLiveLinkHubModule>("LiveLinkHub");
 
-		if (ULiveLinkHubSessionData* SessionData = UE::LiveLinkHub::FileUtilities::Private::LoadConfig(LastConfigPath))
+		if (TSharedPtr<FLiveLinkHubRecordingController> RecordingController = HubModule.GetRecordingController())
 		{
-			IModularFeatures& ModularFeatures = IModularFeatures::Get();
-			FLiveLinkHubClient* LiveLinkHubClient = static_cast<FLiveLinkHubClient*>(&ModularFeatures.GetModularFeature<ILiveLinkClient>(ILiveLinkClient::ModularFeatureName));
-
-			const FLiveLinkHubModule& LiveLinkHubModule = FModuleManager::Get().GetModuleChecked<FLiveLinkHubModule>("LiveLinkHub");
-			const TSharedPtr<FLiveLinkHubProvider> LiveLinkProvider = LiveLinkHubModule.GetLiveLinkProvider();
-
-			check(LiveLinkHubClient);
-			check(LiveLinkProvider);
-
-			if (SessionData)
-			{
-				for (const FLiveLinkSourcePreset& SourcePreset : SessionData->Sources)
-				{
-					LiveLinkHubClient->CreateSource(SourcePreset);
-					// Ensure stored source settings persist. CreateSource will call Source->InitializeSettings, which passes in
-					// a mutable settings object. Some sources may set "default" values on the settings object overriding the
-					// saved values from the config. We want to prevent that behavior, but we still have to call InitializeSettings, because
-					// other sources may set internal values based on the current settings' values, which is behavior we want to keep.
-					if (ULiveLinkSourceSettings* PresetSettings = SourcePreset.Settings.Get())
-					{
-						if (ULiveLinkSourceSettings* CreatedSettings = LiveLinkHubClient->GetSourceSettings(SourcePreset.Guid))
-						{
-							UEngine::FCopyPropertiesForUnrelatedObjectsParams CopyParams;
-							CopyParams.bDoDelta = false;
-							UEngine::CopyPropertiesForUnrelatedObjects(PresetSettings, CreatedSettings, CopyParams);
-						}
-					}
-				}
-
-				for (const FLiveLinkSubjectPreset& SubjectPreset : SessionData->Subjects)
-				{
-					LiveLinkHubClient->CreateSubject(SubjectPreset);
-				}
-			}
-
-			TSharedPtr<FLiveLinkHubSession> CurrentSessionPtr;
-			{
-				FScopeLock Lock(&CurrentSessionCS);
-				CurrentSessionPtr = CurrentSession = MakeShared<FLiveLinkHubSession>(SessionData, OnClientAddedToSessionDelegate, OnClientRemovedFromSessionDelegate);
-			}
-
-			for (FLiveLinkHubUEClientInfo& Client : SessionData->Clients)
-			{
-				CurrentSessionPtr->AddRestoredClient(Client);
-			}
-
-			// Restore extra data
-			TArray<ILiveLinkHubSessionExtraDataHandler*> ExtraDataHandlers =
-				ILiveLinkHubSessionExtraDataHandler::GetRegisteredHandlers();
-			for (ILiveLinkHubSessionExtraDataHandler* Handler : ExtraDataHandlers)
-			{
-				TSubclassOf<ULiveLinkHubSessionExtraData> ExtraDataClass = Handler->GetExtraDataClass();
-				ULiveLinkHubSessionExtraData* ExtraData = SessionData->GetExtraData(ExtraDataClass);
-				// Might be null.
-				Handler->OnExtraDataSessionLoaded(ExtraData);
-			}
-
-			OnActiveSessionChangedDelegate.Broadcast(CurrentSessionPtr.ToSharedRef());
-
-			LiveLinkProvider->UpdateTimecodeSettings(GetDefault<ULiveLinkHubTimeAndSyncSettings>()->TimecodeSettings);
-			LiveLinkProvider->UpdateCustomTimeStepSettings(GetDefault<ULiveLinkHubTimeAndSyncSettings>()->CustomTimeStepSettings);
-
-			if (GetDefault<ULiveLinkHubSettings>()->bRemoveInvalidSubjectsAfterLoadingSession)
-			{
-				constexpr double ActualWaitTime = 1.5;
-
-				// This is odd, but since we're blocking the game thread for a while to choose a session file, the internal time of the TimerManager hasn't been updated yet.
-				// In order for our timer to have the correct start time, we need to offset our time correctly so that it matches the internal time, else our timer would execute immediately.
-				double AdjustedWaitTime = FPlatformTime::Seconds() - OpenSessionTimestampsSeconds + ActualWaitTime;
-
-				FTimerHandle Handle;
-				GEditor->GetTimerManager()->SetTimer(Handle, FTimerDelegate::CreateRaw(this, &FLiveLinkHubSessionManager::CullUnresponsiveSubjects), AdjustedWaitTime, false);
-			}
+			return RecordingController->CanRecord();
 		}
+
+		return false;
 	}
 
+	virtual bool StartRecording() override
+	{
+		const FLiveLinkHubModule& HubModule = FModuleManager::Get().GetModuleChecked<FLiveLinkHubModule>("LiveLinkHub");
+
+		if (TSharedPtr<FLiveLinkHubRecordingController> RecordingController = HubModule.GetRecordingController())
+		{
+			RecordingController->StartRecording();
+			return RecordingController->IsRecording();
+		}
+
+		return false;
+	}
+
+	virtual bool StopRecording() override
+	{
+		const FLiveLinkHubModule& HubModule = FModuleManager::Get().GetModuleChecked<FLiveLinkHubModule>("LiveLinkHub");
+
+		if (TSharedPtr<FLiveLinkHubRecordingController> RecordingController = HubModule.GetRecordingController())
+		{
+			if (RecordingController->IsRecording())
+			{
+				RecordingController->StopRecording();
+				return !RecordingController->IsRecording();
+			}
+		}
+
+		return false;
+	}
+	//~ End ILiveLinkRecordingSession interface
+
+private:
 	/** Clear the hub data contained in the current session, resetting the hub to its default state. */
 	void ClearSession(bool bWaitForSourceRemoval = false)
 	{
@@ -465,6 +561,12 @@ private:
 		check(LiveLinkHubClient);
 		
 		const float TimeToWaitForRemoval = bWaitForSourceRemoval ? GetDefault<ULiveLinkHubSettings>()->SourceMaxCleanupTime : 0.f;
+		for (const FLiveLinkSubjectKey& Subject : LiveLinkHubClient->GetSubjects(true, true))
+		{
+			// Make sure we clear all subjects (including virtual subjects).
+			LiveLinkHubClient->RemoveVirtualSubject(Subject);
+		}
+
 		const bool bRemovedAllSources = LiveLinkHubClient->RemoveAllSourcesWithTimeout(TimeToWaitForRemoval);
 		
 		if (!bRemovedAllSources && bWaitForSourceRemoval)
@@ -525,6 +627,9 @@ private:
 
 	/** Delegate triggered when the current session is changed. */
 	FOnActiveSessionChanged OnActiveSessionChangedDelegate;
+
+	/** Delegate called when the session is saved. */
+	FSimpleMulticastDelegate OnSessionSavedDelegate;
 
 	/** Delegate triggered when the recording session name is changed. */
 	FOnSessionStringChanged OnSessionNameChangedDelegate;

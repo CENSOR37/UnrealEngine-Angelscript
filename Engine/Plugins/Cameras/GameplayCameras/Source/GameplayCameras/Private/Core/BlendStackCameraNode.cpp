@@ -2,21 +2,28 @@
 
 #include "Core/BlendStackCameraNode.h"
 
+#include "Build/CameraRigAssetBuilder.h"
+#include "Build/CameraBuildLog.h"
 #include "Core/BlendStackCameraRigEvent.h"
 #include "Core/BlendStackRootCameraNode.h"
 #include "Core/CameraAsset.h"
 #include "Core/CameraEvaluationContext.h"
+#include "Core/CameraOperation.h"
 #include "Core/CameraRigAsset.h"
 #include "Core/CameraRigAssetReference.h"
 #include "Core/CameraSystemEvaluator.h"
 #include "Core/PersistentBlendStackCameraNode.h"
 #include "Core/TransientBlendStackCameraNode.h"
 #include "Debug/CameraDebugBlockBuilder.h"
+#include "Debug/CameraDebugColors.h"
 #include "Debug/CameraDebugRenderer.h"
 #include "Debug/CameraNodeEvaluationResultDebugBlock.h"
 #include "Debug/CameraPoseDebugBlock.h"
 #include "Debug/CameraPoseLocationTrailDebugBlock.h"
+#include "Debug/ContextDataTableDebugBlock.h"
 #include "Debug/VariableTableDebugBlock.h"
+#include "Engine/World.h"
+#include "GameplayCamerasSettings.h"
 #include "HAL/IConsoleManager.h"
 #include "Helpers/CameraObjectInterfaceParameterOverrideHelper.h"
 #include "IGameplayCamerasLiveEditManager.h"
@@ -56,6 +63,12 @@ bool GGameplayCamerasDebugBlendStackShowVariableIDs = false;
 static FAutoConsoleVariableRef CVarGameplayCamerasDebugBlendStackShowVariableIDs(
 	TEXT("GameplayCameras.Debug.BlendStack.ShowVariableIDs"),
 	GGameplayCamerasDebugBlendStackShowVariableIDs,
+	TEXT(""));
+
+bool GGameplayCamerasDebugBlendStackShowDataIDs = false;
+static FAutoConsoleVariableRef CVarGameplayCamerasDebugBlendStackShowDataIDs(
+	TEXT("GameplayCameras.Debug.BlendStack.ShowDataIDs"),
+	GGameplayCamerasDebugBlendStackShowDataIDs,
 	TEXT(""));
 
 UE_DEFINE_CAMERA_NODE_EVALUATOR(FBlendStackCameraNodeEvaluator)
@@ -120,6 +133,7 @@ void FBlendStackCameraNodeEvaluator::InitializeEntry(
 		InitParams.Evaluator = OwningEvaluator;
 		InitParams.EvaluationContext = EvaluationContext;
 		InitParams.LastActiveCameraRigInfo = GetActiveCameraRigEvaluationInfo();
+		InitParams.Layer = Layer;
 		RootEvaluator->Initialize(InitParams, NewEntry.ContextResult);  // Initializing with the context result here.
 	}
 
@@ -152,18 +166,37 @@ int32 FBlendStackCameraNodeEvaluator::IndexOfEntry(const FBlendStackEntryID Entr
 
 void FBlendStackCameraNodeEvaluator::FreezeEntry(FCameraRigEntry& Entry)
 {
-	// Deallocate our node evaluators and clear any pointers we kept to them.
-	Entry.EvaluatorStorage.DestroyEvaluatorTree(true);
-	Entry.RootEvaluator = nullptr;
+	if (Entry.RootEvaluator)
+	{
+		// Freeze the blend.
+		FBlendCameraNodeEvaluator* BlendEvaluator = Entry.RootEvaluator->GetBlendEvaluator();
+		if (BlendEvaluator)
+		{
+			BlendEvaluator->Freeze();
+		}
+
+		// Teardown and destroy the evaluation tree.
+		FCameraNodeEvaluator* RootEvaluator = Entry.RootEvaluator->GetRootEvaluator();
+		if (RootEvaluator)
+		{
+			FCameraNodeEvaluatorTeardownParams TeardownParams;
+			TeardownParams.Evaluator = this->OwningEvaluator;
+			TeardownParams.EvaluationContext = Entry.EvaluationContext.Pin();
+			TeardownParams.Layer = Layer;
+
+			RootEvaluator->Teardown(TeardownParams);
+
+			Entry.EvaluatorStorage.DestroyEvaluatorTree(RootEvaluator, true);
+
+			Entry.RootEvaluator->SetRootEvaluator(nullptr);
+		}
+	}
+
 	Entry.EvaluatorHierarchy.Reset();
 
 	Entry.RootNode = nullptr;
 
 	Entry.EvaluationContext.Reset();
-
-#if WITH_EDITOR
-	RemoveListenedPackages(Entry);
-#endif
 	
 	Entry.Flags.bIsFrozen = true;
 }
@@ -234,7 +267,26 @@ void FBlendStackCameraNodeEvaluator::OnInitialize(const FCameraNodeEvaluatorInit
 	Layer = BlendStack->Layer;
 }
 
-void FBlendStackCameraNodeEvaluator::ResolveEntries(TArray<FResolvedEntry>& OutResolvedEntries)
+void FBlendStackCameraNodeEvaluator::OnExecuteOperation(const FCameraOperationParams& Params, FCameraOperation& Operation)
+{
+	ensure(Params.Evaluator == OwningEvaluator);
+
+	// Execute operations from top to bottom.
+	for (int32 Index = Entries.Num() - 1; Index >= 0; --Index)
+	{
+		FCameraRigEntry& Entry(Entries[Index]);
+		TSharedPtr<const FCameraEvaluationContext> CurContext = Entry.EvaluationContext.Pin();
+
+		if (!Entry.Flags.bIsFrozen)
+		{
+			FCameraOperationParams CurParams(Params);
+			CurParams.EvaluationContext = CurContext;
+			Entry.EvaluatorHierarchy.CallExecuteOperation(CurParams, Operation);
+		}
+	}
+}
+
+void FBlendStackCameraNodeEvaluator::ResolveEntries(const FCameraNodeEvaluationParams& Params, TArray<FResolvedEntry>& OutResolvedEntries)
 {
 	constexpr ECameraVariableTableFilter VariableTableFilter = ECameraVariableTableFilter::ChangedOnly;
 	constexpr ECameraContextDataTableFilter ContextDataTableFilter = ECameraContextDataTableFilter::ChangedOnly;
@@ -257,20 +309,25 @@ void FBlendStackCameraNodeEvaluator::ResolveEntries(TArray<FResolvedEntry>& OutR
 		if (!Entry.Flags.bIsFrozen)
 		{
 			// Check that we still have a valid context. If not, let's freeze the entry, since
-			// we won't be able to evaluate it anymore.
+			// we won't be able to evaluate it anymore... unless we are in a stateless evaluation,
+			// in which case we're not supposed to change the structure of the camera node 
+			// evaluator tree.
 			if (UNLIKELY(!CurContext.IsValid()))
 			{
-				FreezeEntry(Entry);
+				if (!Params.IsStatelessEvaluation())
+				{
+					FreezeEntry(Entry);
 
 #if UE_GAMEPLAY_CAMERAS_TRACE
-				if (Entry.Flags.bLogWarnings)
-				{
-					UE_LOG(LogCameraSystem, Warning,
+					if (Entry.Flags.bLogWarnings)
+					{
+						UE_LOG(LogCameraSystem, Warning,
 							TEXT("Freezing camera rig '%s' because its evaluation context isn't valid anymore."),
 							*GetNameSafe(Entry.CameraRig));
-					Entry.Flags.bLogWarnings = false;
-				}
+						Entry.Flags.bLogWarnings = false;
+					}
 #endif  // UE_GAMEPLAY_CAMERAS_TRACE
+				}
 
 				continue;
 			}
@@ -392,6 +449,16 @@ void FBlendStackCameraNodeEvaluator::PopEntries(int32 FirstIndexToKeep)
 	for (int32 Index = 0; Index < FirstIndexToKeep; ++Index)
 	{
 		FCameraRigEntry& FirstEntry = Entries[0];
+
+		if (FirstEntry.RootEvaluator)
+		{
+			FCameraNodeEvaluatorTeardownParams TeardownParams;
+			TeardownParams.Evaluator = this->OwningEvaluator;
+			TeardownParams.EvaluationContext = FirstEntry.EvaluationContext.Pin();
+			TeardownParams.Layer = Layer;
+
+			FirstEntry.RootEvaluator->Teardown(TeardownParams);
+		}
 
 #if WITH_EDITOR
 		RemoveListenedPackages(LiveEditManager, FirstEntry);
@@ -539,8 +606,14 @@ void FBlendStackCameraNodeEvaluator::OnPostBuildAsset(const FGameplayCameraAsset
 	{
 		FCameraRigEntry& Entry(Entries[Index]);
 		const bool bRebuildEntry = Entry.ListenedPackages.Contains(BuildEvent.AssetPackage);
-		if (bRebuildEntry)
+		if (!bRebuildEntry)
 		{
+			continue;
+		}
+
+		if (!Entry.Flags.bIsFrozen)
+		{
+			// Destroy the existing entry evaluators.
 			Entry.EvaluatorStorage.DestroyEvaluatorTree();
 			Entry.EvaluatorHierarchy.Reset();
 
@@ -559,15 +632,32 @@ void FBlendStackCameraNodeEvaluator::OnPostBuildAsset(const FGameplayCameraAsset
 					Entry.EvaluationContext.Pin(),
 					Entry.RootNode,
 					Index == Entries.Num() - 1);
-
-			OnEntryReinitialized(Index);
 		}
+		else
+		{
+			// Leave things frozen, but also remove all the frozen data, in case the new data
+			// has different types or names for the same variables, because the user changed them.
+			Entry.Result.VariableTable.UnsetAllValues();
+			Entry.Result.ContextDataTable.UnsetAllValues();
+		}
+
+		OnEntryReinitialized(Index);
 	}
 }
 
 #endif  // WITH_EDITOR
 
 #if UE_GAMEPLAY_CAMERAS_DEBUG
+
+UE_DECLARE_CAMERA_DEBUG_BLOCK_START(GAMEPLAYCAMERAS_API, FBlendStackEntryCameraDebugBlock)
+	UE_DECLARE_CAMERA_DEBUG_BLOCK_FIELD(int32, EntryIndex)
+	UE_DECLARE_CAMERA_DEBUG_BLOCK_FIELD(FLinearColor, EntryColor)
+	UE_DECLARE_CAMERA_DEBUG_BLOCK_FIELD(FBlendStackEntryID, EntryID)
+	UE_DECLARE_CAMERA_DEBUG_BLOCK_FIELD(FString, CameraRigName)
+	UE_DECLARE_CAMERA_DEBUG_BLOCK_FIELD(bool, bIsFrozen)
+UE_DECLARE_CAMERA_DEBUG_BLOCK_END()
+
+UE_DEFINE_CAMERA_DEBUG_BLOCK_WITH_FIELDS(FBlendStackEntryCameraDebugBlock)
 
 void FBlendStackCameraNodeEvaluator::OnBuildDebugBlocks(const FCameraDebugBlockBuildParams& Params, FCameraDebugBlockBuilder& Builder)
 {
@@ -578,15 +668,28 @@ void FBlendStackCameraNodeEvaluator::OnBuildDebugBlocks(const FCameraDebugBlockB
 	}
 }
 
-FBlendStackCameraDebugBlock* FBlendStackCameraNodeEvaluator::BuildDetailedDebugBlock(const FCameraDebugBlockBuildParams& Params, FCameraDebugBlockBuilder& Builder)
+FBlendStackCameraDebugBlock* FBlendStackCameraNodeEvaluator::BuildDetailedDebugBlock(
+		const FCameraDebugBlockBuildParams& Params, 
+		const FLinearColor& StartColor, const FLinearColor& EndColor,
+		FCameraDebugBlockBuilder& Builder)
 {
-	FBlendStackCameraDebugBlock& StackDebugBlock = Builder.BuildDebugBlock<FBlendStackCameraDebugBlock>(*this);
-	for (const FCameraRigEntry& Entry : Entries)
+	FBlendStackCameraDebugBlock& StackDebugBlock = Builder.BuildDebugBlock<FBlendStackCameraDebugBlock>();
+	for (int32 Index = 0; Index < Entries.Num(); ++Index)
 	{
+		const FCameraRigEntry& Entry(Entries[Index]);
+
+		const FLinearColor EntryColor = LerpLinearColorUsingHSV(
+				StartColor, EndColor, Index, Entries.Num());
+
 		// Each entry has a wrapper debug block with 2 children blocks:
 		// - block for the blend
 		// - block for the result
-		FCameraDebugBlock& EntryDebugBlock = Builder.BuildDebugBlock<FCameraDebugBlock>();
+		FBlendStackEntryCameraDebugBlock& EntryDebugBlock = Builder.BuildDebugBlock<FBlendStackEntryCameraDebugBlock>();
+		EntryDebugBlock.EntryIndex = Index;
+		EntryDebugBlock.EntryColor = EntryColor;
+		EntryDebugBlock.EntryID = Entry.EntryID;
+		EntryDebugBlock.CameraRigName = GetNameSafe(Entry.CameraRig);
+		EntryDebugBlock.bIsFrozen = Entry.Flags.bIsFrozen;
 		StackDebugBlock.AddChild(&EntryDebugBlock);
 		{
 			FCameraNodeEvaluator* BlendEvaluator = Entry.RootEvaluator ? Entry.RootEvaluator->GetBlendEvaluator() : nullptr;
@@ -610,6 +713,7 @@ FBlendStackCameraDebugBlock* FBlendStackCameraNodeEvaluator::BuildDetailedDebugB
 				ResultDebugBlock.Initialize(Entry.Result, Builder);
 				ResultDebugBlock.GetCameraPoseDebugBlock()->WithShowUnchangedCVar(TEXT("GameplayCameras.Debug.BlendStack.ShowUnchanged"));
 				ResultDebugBlock.GetVariableTableDebugBlock()->WithShowVariableIDsCVar(TEXT("GameplayCameras.Debug.BlendStack.ShowVariableIDs"));
+				ResultDebugBlock.GetContextDataTableDebugBlock()->WithShowDataIDsCVar(TEXT("GameplayCameras.Debug.BlendStack.ShowDataIDs"));
 			}
 		}
 	}
@@ -624,12 +728,20 @@ FBlendStackSummaryCameraDebugBlock::FBlendStackSummaryCameraDebugBlock()
 
 FBlendStackSummaryCameraDebugBlock::FBlendStackSummaryCameraDebugBlock(const FBlendStackCameraNodeEvaluator& InEvaluator)
 {
+	const UBlendStackCameraNode* BlendStack = InEvaluator.GetCameraNodeAs<UBlendStackCameraNode>();
+
 	NumEntries = InEvaluator.Entries.Num();
-	BlendStackType = InEvaluator.GetCameraNodeAs<UBlendStackCameraNode>()->BlendStackType;
+	BlendStackType = BlendStack->BlendStackType;
+	BlendStackLayer = BlendStack->Layer;
 }
 
 void FBlendStackSummaryCameraDebugBlock::OnDebugDraw(const FCameraDebugBlockDrawParams& Params, FCameraDebugRenderer& Renderer)
 {
+	if (BlendStackLayer != ECameraRigLayer::None)
+	{
+		UEnum* LayerEnum = StaticEnum<ECameraRigLayer>();
+		Renderer.AddText(TEXT("(%s) "), *LayerEnum->GetDisplayNameTextByValue((int64)BlendStackLayer).ToString());
+	}
 	Renderer.AddText(TEXT("%d entries"), NumEntries);
 }
 
@@ -637,55 +749,39 @@ void FBlendStackSummaryCameraDebugBlock::OnSerialize(FArchive& Ar)
 {
 	Ar << NumEntries;
 	Ar << BlendStackType;
+	Ar << BlendStackLayer;
+}
+
+void FBlendStackEntryCameraDebugBlock::OnDebugDraw(const FCameraDebugBlockDrawParams& Params, FCameraDebugRenderer& Renderer)
+{
+	Renderer.AddText(
+			TEXT("{cam_passive}[%d ID=%s] {cam_notice}%s{cam_default}"),
+			EntryIndex + 1, *LexToString(EntryID), *CameraRigName);
+	if (bIsFrozen)
+	{
+		Renderer.AddText(" {cam_notice2}FROZEN{cam_default}");
+	}
+	Renderer.NewLine();
+
+	// Render children with some color/label override for the entry's result pose.
+	{
+		FScopedGlobalCameraPoseRenderingParams ScopedParams(*LexToString(EntryIndex + 1), EntryColor);
+
+		TArrayView<FCameraDebugBlock*> ChildrenBlocks(GetChildren());
+		for (FCameraDebugBlock* ChildBlock : ChildrenBlocks)
+		{
+			ChildBlock->DebugDraw(Params, Renderer);
+		}
+
+		Renderer.SkipChildrenBlocks();
+	}
 }
 
 UE_DEFINE_CAMERA_DEBUG_BLOCK(FBlendStackCameraDebugBlock);
 
-FBlendStackCameraDebugBlock::FBlendStackCameraDebugBlock()
-{
-}
-
-FBlendStackCameraDebugBlock::FBlendStackCameraDebugBlock(const FBlendStackCameraNodeEvaluator& InEvaluator)
-{
-	for (const FBlendStackCameraNodeEvaluator::FCameraRigEntry& Entry : InEvaluator.Entries)
-	{
-		FEntryDebugInfo EntryDebugInfo;
-		EntryDebugInfo.CameraRigName = Entry.CameraRig ? Entry.CameraRig->GetName() : FString("<None>");
-		Entries.Add(EntryDebugInfo);
-	}
-}
-
-void FBlendStackCameraDebugBlock::OnDebugDraw(const FCameraDebugBlockDrawParams& Params, FCameraDebugRenderer& Renderer)
-{
-	TArrayView<FCameraDebugBlock*> ChildrenView(GetChildren());
-
-	for (int32 Index = 0; Index < Entries.Num(); ++Index)
-	{
-		const FEntryDebugInfo& Entry(Entries[Index]);
-
-		Renderer.AddText(TEXT("{cam_passive}[%d] {cam_notice}%s{cam_default}\n"), Index + 1, *Entry.CameraRigName);
-
-		if (ChildrenView.IsValidIndex(Index))
-		{
-			Renderer.AddIndent();
-			ChildrenView[Index]->DebugDraw(Params, Renderer);
-			Renderer.RemoveIndent();
-		}
-	}
-
-	// We've already manually renderered our children blocks.
-	Renderer.SkipAllBlocks();
-}
-
 void FBlendStackCameraDebugBlock::OnSerialize(FArchive& Ar)
 {
-	Ar << Entries;
-}
-
-FArchive& operator<< (FArchive& Ar, FBlendStackCameraDebugBlock::FEntryDebugInfo& EntryDebugInfo)
-{
-	Ar << EntryDebugInfo.CameraRigName;
-	return Ar;
+	Ar << StartEndColors;
 }
 
 #endif  // UE_GAMEPLAY_CAMERAS_DEBUG

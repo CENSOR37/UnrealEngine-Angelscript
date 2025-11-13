@@ -39,6 +39,10 @@ void UGeometryCacheComponent::BeginDestroy()
 {
 	Super::BeginDestroy();
 	ReleaseResources();
+	// Make sure to remove the component from the streaming manager
+	// There are some flows with Sequencer and PIE where it is removed in OnUnregister but
+	// re-added through SetGeometryCache
+	IGeometryCacheStreamingManager::Get().RemoveStreamingComponent(this);
 }
 
 void UGeometryCacheComponent::FinishDestroy()
@@ -49,6 +53,9 @@ void UGeometryCacheComponent::FinishDestroy()
 void UGeometryCacheComponent::PostLoad()
 {
 	Super::PostLoad();
+	
+	// Precache PSOs for the used materials
+	PrecachePSOs();
 }
 
 void UGeometryCacheComponent::OnRegister()
@@ -255,6 +262,27 @@ void UGeometryCacheComponent::UpdateLocalBounds()
 
 	// This calls CalcBounds above and finally stores the world bounds in the "Bounds" member variable
 	UpdateBounds();
+}
+
+void UGeometryCacheComponent::CollectPSOPrecacheData(const FPSOPrecacheParams& BasePrecachePSOParams, FMaterialInterfacePSOPrecacheParamsList& OutParams)
+{	
+	FGeometryCacheVertexVertexFactory::FDataType Data;
+	FGeomCacheVertexFactory::InitDummyComponentVF(Data);
+
+	FVertexDeclarationElementList Elements;
+	FGeometryCacheVertexVertexFactory::GetVertexElements(GMaxRHIFeatureLevel, EVertexInputStreamType::Default, Data, Elements);
+	
+	for (UMaterialInterface* Material : GetMaterials())
+	{
+		if (Material != nullptr && Material->CheckMaterialUsage_Concurrent(EMaterialUsage::MATUSAGE_GeometryCache))
+		{
+			FMaterialInterfacePSOPrecacheParams& ComponentParams = OutParams[OutParams.AddDefaulted()];
+			ComponentParams.Priority = EPSOPrecachePriority::Medium;
+			ComponentParams.MaterialInterface = Material;
+			ComponentParams.VertexFactoryDataList.Add(FPSOPrecacheVertexFactoryData(&FGeometryCacheVertexVertexFactory::StaticType, Elements));
+			ComponentParams.PSOPrecacheParams = BasePrecachePSOParams;
+		}
+	}
 }
 
 FPrimitiveSceneProxy* UGeometryCacheComponent::CreateSceneProxy()

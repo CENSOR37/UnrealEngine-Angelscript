@@ -100,7 +100,7 @@ namespace UnrealBuildTool
 	/// <summary>
 	/// ModuleRules is a data structure that contains the rules for defining a module
 	/// </summary>
-	public class ModuleRules
+	public partial class ModuleRules
 	{
 		/// <summary>
 		/// Type of module
@@ -362,7 +362,7 @@ namespace UnrealBuildTool
 			/// <summary>
 			/// Inner list of runtime dependencies
 			/// </summary>
-			readonly List<RuntimeDependency> _inner = new();
+			readonly List<RuntimeDependency> _inner = [];
 
 			/// <summary>
 			/// Readonly access of inner list of runtime dependencies
@@ -416,7 +416,7 @@ namespace UnrealBuildTool
 			/// <summary>
 			/// Inner list of runtime dependencies
 			/// </summary>
-			readonly List<ReceiptProperty> _inner = new();
+			readonly List<ReceiptProperty> _inner = [];
 
 			/// <summary>
 			/// Readonly access of inner list of runtime dependencies
@@ -639,7 +639,7 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Additional directories that contribute to this module but are not based on a subclass (NotForLicensees, etc)
 		/// </summary>
-		private List<DirectoryReference> AdditionalModuleDirectories = new();
+		private List<DirectoryReference> AdditionalModuleDirectories { get; } = [];
 
 		/// <summary>
 		/// The rules assembly to use when searching for modules
@@ -785,7 +785,7 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Header files that should be force included for every source file in this module.
 		/// </summary>
-		public List<string> ForceIncludeFiles { get; } = new List<string>();
+		public List<string> ForceIncludeFiles { get; } = [];
 
 		/// <summary>
 		/// Explicit private PCH for this module. Implies that this module will not use a shared PCH.
@@ -819,9 +819,9 @@ namespace UnrealBuildTool
 				{
 					return PCHUsageMode.NoPCHs;
 				}
-				else if (Target.bIWYU || DefaultBuildSettings >= BuildSettingsVersion.V2)
+				else if (DefaultBuildSettings >= BuildSettingsVersion.V2)
 				{
-					// Use shared or explicit PCHs, and enable IWYU
+					// Use shared or explicit PCHs
 					return PCHUsageMode.UseExplicitOrSharedPCHs;
 				}
 				else if (Plugin != null)
@@ -846,9 +846,14 @@ namespace UnrealBuildTool
 		public bool bTreatAsEngineModule { get; set; }
 
 		/// <summary>
+		/// List of files that will be generated for this module. Entries in list are (FileName, FileContent)
+		/// </summary>
+		public Dictionary<string, IEnumerable<string>> FilesToGenerate { get; } = [];
+
+		/// <summary>
 		/// If this contains a platform and the project has had it's SDK version overriden from default, this module will be compiled as a project module, instead of shared engine module
 		/// </summary>
-		public List<UnrealTargetPlatform> SDKVersionRelevantPlatforms { get; } = new();
+		public List<UnrealTargetPlatform> SDKVersionRelevantPlatforms { get; } = [];
 
 		/// <summary>
 		/// Emits compilation errors for incorrect UE_LOG format strings.
@@ -920,23 +925,17 @@ namespace UnrealBuildTool
 		/// Whether to direct MSVC to remove unreferenced COMDAT functions and data.
 		/// </summary>
 		/// <seealso href="https://learn.microsoft.com/en-us/cpp/build/reference/zc-inline-remove-unreferenced-comdat">zc-inline-remove-unreferenced-comdat</seealso>
-		public bool bVcRemoveUnreferencedComdat { get; set; } = true;
+		public bool bVcRemoveUnreferencedComdat
+		{
+			get => bVcRemoveUnreferencedComdatPrivate ?? Target.WindowsPlatform.bStrictInlineConformance;
+			set => bVcRemoveUnreferencedComdatPrivate = value;
+		}
+		private bool? bVcRemoveUnreferencedComdatPrivate;
 
 		/// <summary>
 		/// Enable code coverage compilation/linking support.
 		/// </summary>
 		public bool bCodeCoverage { get; set; }
-
-		/// <summary>
-		/// Obsolete: Direct the compiler to generate AVX instructions wherever SSE or AVX intrinsics are used, on the platforms that support it.
-		/// Note that by enabling this you are changing the minspec for the PC platform, and the resultant executable will crash on machines without AVX support.
-		/// </summary>
-		[Obsolete("bUseAVX is obsolete and will be removed in UE5.4, please replace with MinCpuArchX64")]
-		public bool bUseAVX
-		{
-			get => MinCpuArchX64 >= MinimumCpuArchitectureX64.AVX;
-			set => MinCpuArchX64 = value ? MinimumCpuArchitectureX64.AVX : MinimumCpuArchitectureX64.None;
-		}
 
 		/// <summary>
 		/// Direct the compiler to generate AVX instructions wherever SSE or AVX intrinsics are used, on the x64 platforms that support it.
@@ -967,91 +966,14 @@ namespace UnrealBuildTool
 		public bool bEnableObjCAutomaticReferenceCounting { get; set; }
 
 		/// <summary>
-		/// How to treat deterministic warnings (experimental).
-		/// </summary>
-		[Obsolete("Deprecated in UE5.6 - Replace with ModuleRules.CppCompileWarningSettings.DeterministicWarningLevel")]
-		public WarningLevel DeterministicWarningLevel
-		{
-			get => CppCompileWarningSettings.DeterministicWarningLevel;
-			set => CppCompileWarningSettings.DeterministicWarningLevel = value;
-		}
-
-		/// <summary>
 		/// Settings object used by the module.
 		/// </summary>
 		public CppCompileWarnings CppCompileWarningSettings { get; init; }
 
 		/// <summary>
-		/// How to treat shadow variable warnings
-		/// </summary>
-		[Obsolete("Deprecated in UE5.6 - Replace with ModuleRules.CppCompileWarningSettings.ShadowVariableWarningLevel")]
-		public WarningLevel ShadowVariableWarningLevel
-		{
-			get => CppCompileWarningSettings.ShadowVariableWarningLevel;
-			set => CppCompileWarningSettings.ShadowVariableWarningLevel = value;
-		}
-
-		/// <summary>
 		/// Whether to enable all warnings as errors. UE enables most warnings as errors already, but disables a few (such as deprecation warnings).
 		/// </summary>`
 		public bool bWarningsAsErrors { get; set; }
-
-		/// <summary>
-		/// How to treat unsafe implicit type cast warnings (e.g., double->float or int64->int32)
-		/// </summary>
-		[Obsolete("Deprecated in UE5.6 - Replace with ModuleRules.CppCompileWarningSettings.UnsafeTypeCastWarningLevel")]
-		public WarningLevel UnsafeTypeCastWarningLevel
-		{
-			get => CppCompileWarningSettings.UnsafeTypeCastWarningLevel;
-			set => CppCompileWarningSettings.UnsafeTypeCastWarningLevel = value;
-		}
-
-
-		/// <summary>
-		/// Indicates what warning/error level to treat undefined identifiers in conditional expressions.
-		/// </summary>
-		[Obsolete("Deprecated in UE5.6 - Replace with ModuleRules.CppCompileWarningSettings.UndefinedIdentifierWarningLevel")]
-		public WarningLevel UndefinedIdentifierWarningLevel
-		{
-			get => CppCompileWarningSettings.UndefinedIdentifierWarningLevel;
-			set => CppCompileWarningSettings.UndefinedIdentifierWarningLevel = value;
-		}
-
-		/// <summary>
-		/// Enable warnings for using undefined identifiers in #if expressions
-		/// </summary>
-		[Obsolete("Deprecated in UE5.5 - Replace with ModuleRules.UndefinedIdentifierWarningLevel")]
-		public bool bEnableUndefinedIdentifierWarnings { get; set; } = true;
-
-		/// <summary>
-		/// How to treat general module include path validation messages
-		/// </summary>
-		[Obsolete("Deprecated in UE5.6 - Replace with ModuleRules.CppCompileWarningSettings.ModuleIncludePathWarningLevel")]
-		public WarningLevel ModuleIncludePathWarningLevel
-		{
-			get => CppCompileWarningSettings.ModuleIncludePathWarningLevel;
-			set => CppCompileWarningSettings.ModuleIncludePathWarningLevel = value;
-		}
-
-		/// <summary>
-		/// How to treat private module include path validation messages, where a module is adding an include path that exposes private headers
-		/// </summary>
-		[Obsolete("Deprecated in UE5.6 - Replace with ModuleRules.CppCompileWarningSettings.ModuleIncludePrivateWarningLevel")]
-		public WarningLevel ModuleIncludePrivateWarningLevel
-		{
-			get => CppCompileWarningSettings.ModuleIncludePrivateWarningLevel;
-			set => CppCompileWarningSettings.ModuleIncludePrivateWarningLevel = value;
-		}
-
-		/// <summary>
-		/// How to treat unnecessary module sub-directory include path validation messages
-		/// </summary>
-		[Obsolete("Deprecated in UE5.6 - Replace with ModuleRules.CppCompileWarningSettings.ModuleIncludeSubdirectoryWarningLevel")]
-		public WarningLevel ModuleIncludeSubdirectoryWarningLevel
-		{
-			get => CppCompileWarningSettings.ModuleIncludeSubdirectoryWarningLevel;
-			set => CppCompileWarningSettings.ModuleIncludeSubdirectoryWarningLevel = value;
-		}
 
 		/// <summary>
 		/// Disable all static analysis - clang, msvc, pvs-studio.
@@ -1069,7 +991,7 @@ namespace UnrealBuildTool
 		/// The static analyzer rulesets that should be used to filter warnings. This is only supported for MSVC.
 		/// See https://learn.microsoft.com/en-us/cpp/code-quality/using-rule-sets-to-specify-the-cpp-rules-to-run
 		/// </summary>
-		public HashSet<FileReference> StaticAnalyzerRulesets = new();
+		public HashSet<FileReference> StaticAnalyzerRulesets = [];
 
 		/// <summary>
 		/// The static analyzer checkers that should be enabled rather than the defaults. This is only supported for Clang.
@@ -1079,7 +1001,7 @@ namespace UnrealBuildTool
 		///    'clang -Xclang -analyzer-checker-help-alpha' 
 		/// for the list of experimental checkers.
 		/// </summary>
-		public HashSet<string> StaticAnalyzerCheckers { get; } = new();
+		public HashSet<string> StaticAnalyzerCheckers { get; } = [];
 
 		/// <summary>
 		/// The static analyzer default checkers that should be disabled. Unused if StaticAnalyzerCheckers is populated. This is only supported for Clang.
@@ -1089,7 +1011,7 @@ namespace UnrealBuildTool
 		///    'clang -Xclang -analyzer-checker-help-alpha' 
 		/// for the list of experimental checkers.
 		/// </summary>
-		public HashSet<string> StaticAnalyzerDisabledCheckers { get; } = new() {
+		public HashSet<string> StaticAnalyzerDisabledCheckers { get; } = [
 			// Work in progress, remove disabled checkers as all warnings are fixed
 			"core.BitwiseShift",
 			"core.CallAndMessage",
@@ -1107,7 +1029,7 @@ namespace UnrealBuildTool
 
 			// Needs evaluation
 			"deadcode.DeadStores",
-		};
+		];
 
 		/// <summary>
 		/// The static analyzer non-default checkers that should be enabled. Unused if StaticAnalyzerCheckers is populated. This is only supported for Clang.
@@ -1117,12 +1039,12 @@ namespace UnrealBuildTool
 		///    'clang -Xclang -analyzer-checker-help-alpha' 
 		/// for the list of experimental checkers.
 		/// </summary>
-		public HashSet<string> StaticAnalyzerAdditionalCheckers { get; } = new();
+		public HashSet<string> StaticAnalyzerAdditionalCheckers { get; } = [];
 
 		/// <summary>
 		/// The PVS Studio analysis errors that should be disabled.
 		/// </summary>
-		public HashSet<string> StaticAnalyzerPVSDisabledErrors { get; } = new();
+		public HashSet<string> StaticAnalyzerPVSDisabledErrors { get; } = [];
 
 		private bool? bUseUnityOverride;
 		/// <summary>
@@ -1143,7 +1065,7 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Source file types that will be placed into unity files when enabled.
 		/// </summary>
-		public UnityFileType UnityFileTypes { get; set;  } = UnityFileType.Cpp;
+		public UnityFileType UnityFileTypes { get; set; } = UnityFileType.Cpp;
 
 		/// <summary>
 		/// The number of source files in this module before unity build will be activated for that module.  If set to
@@ -1172,12 +1094,6 @@ namespace UnrealBuildTool
 		public bool bBuildLocallyWithSNDBS { get; set; }
 
 		/// <summary>
-		/// Enable warnings for when there are .gen.cpp files that could be inlined in a matching handwritten cpp file
-		/// </summary>
-		[Obsolete("Deprecated in UE5.6 - Replace with ModuleRules.CppCompileWarningSettings.NonInlinedGenCppWarningLevel")]
-		public bool bEnableNonInlinedGenCppWarnings { get; set; }
-
-		/// <summary>
 		/// Redistribution override flag for this module.
 		/// </summary>
 		public bool? IsRedistributableOverride { get; set; } = null;
@@ -1192,28 +1108,12 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// List of folders which are allowed to be referenced when compiling this binary, without propagating restricted folder names
 		/// </summary>
-		public List<string> AllowedRestrictedFolders = new();
+		public List<string> AllowedRestrictedFolders = [];
 
 		/// <summary>
 		/// Set of aliased restricted folder references
 		/// </summary>
-		public Dictionary<string, string> AliasRestrictedFolders = new();
-
-		/// <summary>
-		/// Enforce "include what you use" rules when PCHUsage is set to ExplicitOrSharedPCH; warns when monolithic headers (Engine.h, UnrealEd.h, etc...) 
-		/// are used, and checks that source files include their matching header first.
-		/// </summary>
-		[Obsolete("Deprecated in UE5.2 - Use IWYUSupport instead.")]
-		public bool bEnforceIWYU
-		{
-			set
-			{
-				if (!value)
-				{
-					IWYUSupport = IWYUSupport.None;
-				}
-			}
-		}
+		public Dictionary<string, string> AliasRestrictedFolders = [];
 
 		/// <summary>
 		/// Allows "include what you use" to modify the source code when run. bEnforceIWYU must be true for this variable to matter.
@@ -1251,7 +1151,13 @@ namespace UnrealBuildTool
 		/// Disables AutoRTFM instrumentation to this module only when AutoRTFMCompiler is enabled
 		/// </summary>
 		public bool bDisableAutoRTFMInstrumentation { get; set; }
-		
+
+		/// <summary>
+		/// If `bDisableAutoRTFMInstrumentation` is true, will make the modules `*_API` define contain `AUTORTFM_DISABLE` to let us enable errors for code
+		/// that uses transactionally-disabled code in places that are transactionally-enabled.
+		/// </summary>
+		public bool bInjectAutoRTFMAttributeDisables { get; set; }
+
 		/// <summary>
 		/// If true, autogenerated functions of USTRUCTS are always exported
 		/// </summary>
@@ -1261,83 +1167,93 @@ namespace UnrealBuildTool
 		/// If true, autogenerated functions of UENUMS are always exported
 		/// </summary>
 		public bool bAlwaysExportEnums = true;
-		
+
+		/// <summary>
+		/// If true, this module can contain UE types (i.e. UCLASS) in namespaces
+		/// </summary>
+		public bool bAllowUETypesInNamespaces = false;
+
+		/// <summary>
+		/// If true, minimizes the amount of header files included in .generated.h files, which may require more headers from CoreUObject to be explicitly included.
+		/// </summary>
+		public bool bMinimizeGeneratedIncludes = false;
+
 		/// <summary>
 		/// List of modules names (no path needed) with header files that our module's public headers needs access to, but we don't need to "import" or link against.
 		/// </summary>
-		public List<string> PublicIncludePathModuleNames = new();
+		public List<string> PublicIncludePathModuleNames = [];
 
 		/// <summary>
 		/// List of public dependency module names (no path needed) (automatically does the private/public include). These are modules that are required by our public source files.
 		/// </summary>
-		public List<string> PublicDependencyModuleNames = new();
+		public List<string> PublicDependencyModuleNames = [];
 
 		/// <summary>
 		/// List of modules name (no path needed) with header files that our module's private code files needs access to, but we don't need to "import" or link against.
 		/// </summary>
-		public List<string> PrivateIncludePathModuleNames = new();
+		public List<string> PrivateIncludePathModuleNames = [];
 
 		/// <summary>
 		/// List of private dependency module names.  These are modules that our private code depends on but nothing in our public
 		/// include files depend on.
 		/// </summary>
-		public List<string> PrivateDependencyModuleNames = new();
+		public List<string> PrivateDependencyModuleNames = [];
 
 		/// <summary>
 		/// Only for legacy reason, should not be used in new code. List of module dependencies that should be treated as circular references.  This modules must have already been added to
 		/// either the public or private dependent module list.
 		/// </summary>
-		public List<string> CircularlyReferencedDependentModules = new();
+		public List<string> CircularlyReferencedDependentModules = [];
 
 		/// <summary>
 		/// List of system/library include paths - typically used for External (third party) modules.  These are public stable header file directories that are not checked when resolving header dependencies.
 		/// </summary>
-		public List<string> PublicSystemIncludePaths = new();
+		public List<string> PublicSystemIncludePaths = [];
 
 		/// <summary>
 		/// (This setting is currently not need as we discover all files from the 'Public' folder) List of all paths to include files that are exposed to other modules
 		/// </summary>
-		public List<string> PublicIncludePaths = new();
+		public List<string> PublicIncludePaths = [];
 
 		/// <summary>
 		/// (This setting is currently not need as we discover all files from the 'Internal' folder) List of all paths to include files that are exposed to other internal modules
 		/// </summary>
-		public List<string> InternalIncludePaths = new();
+		public List<string> InternalIncludePaths = [];
 
 		/// <summary>
 		/// List of all paths to this module's internal include files, not exposed to other modules (at least one include to the 'Private' path, more if we want to avoid relative paths)
 		/// </summary>
-		public List<string> PrivateIncludePaths = new();
+		public List<string> PrivateIncludePaths = [];
 
 		/// <summary>
 		/// List of system library paths (directory of .lib files) - for External (third party) modules please use the PublicAdditionalLibaries instead
 		/// </summary>
-		public List<string> PublicSystemLibraryPaths = new();
+		public List<string> PublicSystemLibraryPaths = [];
 
 		/// <summary>
 		/// List of search paths for libraries at runtime (eg. .so files)
 		/// </summary>
-		public List<string> PrivateRuntimeLibraryPaths = new();
+		public List<string> PrivateRuntimeLibraryPaths = [];
 
 		/// <summary>
 		/// List of search paths for libraries at runtime (eg. .so files)
 		/// </summary>
-		public List<string> PublicRuntimeLibraryPaths = new();
+		public List<string> PublicRuntimeLibraryPaths = [];
 
 		/// <summary>
 		/// List of additional libraries (names of the .lib files including extension) - typically used for External (third party) modules
 		/// </summary>
-		public List<string> PublicAdditionalLibraries = new();
+		public List<string> PublicAdditionalLibraries = [];
 
 		/// <summary>
 		/// List of additional debug visualizers (.natvis, .natstepfilter, and .natjmc) exposed to other modules - typically used for External (third party) modules
 		/// </summary>
-		public List<string> PublicDebugVisualizerPaths = new();
+		public List<string> PublicDebugVisualizerPaths = [];
 
 		/// <summary>
 		/// Per-architecture lists of dependencies for linking to ignore (useful when building for multiple architectures, and a lib only is needed for one architecture), it's up to the Toolchain to use this
 		/// </summary>
-		public Dictionary<string, List<UnrealArch>> DependenciesToSkipPerArchitecture = new();
+		public Dictionary<string, List<UnrealArch>> DependenciesToSkipPerArchitecture = [];
 
 		/// <summary>
 		/// Returns the directory of where the passed in module name lives.
@@ -1354,52 +1270,57 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// List of additional pre-build libraries (names of the .lib files including extension) - typically used for additional targets which are still built, but using either TargetRules.PreBuildSteps or TargetRules.PreBuildTargets.
 		/// </summary>
-		public List<string> PublicPreBuildLibraries = new();
+		public List<string> PublicPreBuildLibraries = [];
 
 		/// <summary>
 		/// List of system libraries to use - these are typically referenced via name and then found via the system paths. If you need to reference a .lib file use the PublicAdditionalLibraries instead
 		/// </summary>
-		public List<string> PublicSystemLibraries = new();
+		public List<string> PublicSystemLibraries = [];
 
 		/// <summary>
 		/// List of XCode frameworks (iOS and MacOS)
 		/// </summary>
-		public List<string> PublicFrameworks = new();
+		public List<string> PublicFrameworks = [];
 
 		/// <summary>
 		/// List of weak frameworks (for OS version transitions)
 		/// </summary>
-		public List<string> PublicWeakFrameworks = new();
+		public List<string> PublicWeakFrameworks = [];
 
 		/// <summary>
 		/// List of addition frameworks - typically used for External (third party) modules on Mac and iOS
 		/// </summary>
-		public List<Framework> PublicAdditionalFrameworks = new();
+		public List<Framework> PublicAdditionalFrameworks = [];
 
 		/// <summary>
 		/// List of addition resources that should be copied to the app bundle for Mac or iOS
 		/// </summary>
-		public List<BundleResource> AdditionalBundleResources = new();
+		public List<BundleResource> AdditionalBundleResources = [];
 
 		/// <summary>
 		/// List of type libraries that we need to generate headers for (Windows only)
 		/// </summary>
-		public List<TypeLibrary> TypeLibraries = new();
+		public List<TypeLibrary> TypeLibraries = [];
 
 		/// <summary>
 		/// List of delay load DLLs - typically used for External (third party) modules
 		/// </summary>
-		public List<string> PublicDelayLoadDLLs = new();
+		public List<string> PublicDelayLoadDLLs = [];
 
 		/// <summary>
 		/// Private compiler definitions for this module
 		/// </summary>
-		public List<string> PrivateDefinitions = new();
+		public List<string> PrivateDefinitions = [];
 
 		/// <summary>
 		/// Public compiler definitions for this module
 		/// </summary>
-		public List<string> PublicDefinitions = new();
+		public List<string> PublicDefinitions = [];
+
+		/// <summary>
+		/// AutoRTFM external open -> closed mapping files
+		/// </summary>
+		public List<string> AutoRTFMExternalMappingFiles = [];
 
 		/// <summary>
 		/// Append (or create)
@@ -1425,7 +1346,7 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Addition modules this module may require at run-time 
 		/// </summary>
-		public List<string> DynamicallyLoadedModuleNames = new();
+		public List<string> DynamicallyLoadedModuleNames = [];
 
 		/// <summary>
 		/// List of files which this module depends on at runtime. These files will be staged along with the target.
@@ -1445,7 +1366,7 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// External files which invalidate the makefile if modified. Relative paths are resolved relative to the .build.cs file.
 		/// </summary>
-		public List<string> ExternalDependencies = new();
+		public List<string> ExternalDependencies = [];
 
 		/// <summary>
 		/// Subclass rules files which invalidate the makefile if modified.
@@ -1519,7 +1440,7 @@ namespace UnrealBuildTool
 		/// The subdirectory name is appended to the generated code directory to form a new directory
 		/// that headers are generated inside.
 		/// </summary>
-		public List<(string, Action<ILogger, DirectoryReference>)> GenerateHeaderFuncs = new();
+		public List<(string, Action<ILogger, DirectoryReference>)> GenerateHeaderFuncs = [];
 
 		/// <summary>
 		///  Control visibility of symbols
@@ -1573,7 +1494,7 @@ namespace UnrealBuildTool
 		/// A List of files to be used as a LLVM FPass-Plugins for all clang compilation units of the current module.
 		///    'clang -fpass-plugin=[FPassPlugin]' 
 		/// </summary>
-		public List<string> FPassPlugins = new();
+		public List<string> FPassPlugins = [];
 
 #nullable disable
 		/// <summary>
@@ -1626,14 +1547,14 @@ namespace UnrealBuildTool
 		/// </summary>
 		public void SetupVerse()
 		{
+			bAllowUETypesInNamespaces = true;
 			if (Target.bUseVerseVM)
 			{
 				PublicDependencyModuleNames.AddRange(
-					new string[]
-					{
+					[
 						"libpas",
 						"CorePreciseFP",
-					}
+					]
 				);
 			}
 		}
@@ -1702,33 +1623,18 @@ namespace UnrealBuildTool
 		/// </summary>
 		public void SetupIrisSupport(ReadOnlyTargetRules target, bool bAddAsPublicDependency = false)
 		{
-			if (target.bUseIris == true)
-			{
-				PublicDefinitions.Add("UE_WITH_IRIS=1");
-				PrivateDefinitions.Add("UE_NET_HAS_IRIS_FASTARRAY_BINDING=1");
+			PrivateDefinitions.Add("UE_NET_HAS_IRIS_FASTARRAY_BINDING=1");
 
-				if (bAddAsPublicDependency)
-				{
-					PublicDependencyModuleNames.Add("IrisCore");
-				}
-				else
-				{
-					PrivateDependencyModuleNames.Add("IrisCore");
-				}
+			// To be removed once UE_WITH_IRIS has been removed in code.
+			PublicDefinitions.Add("UE_WITH_IRIS=1");
+
+			if (bAddAsPublicDependency)
+			{
+				PublicDependencyModuleNames.Add("IrisCore");
 			}
 			else
 			{
-				PublicDefinitions.Add("UE_WITH_IRIS=0");
-
-				// If we compile without Iris we have a stub Iris module for UHT dependencies
-				if (bAddAsPublicDependency)
-				{
-					PublicDependencyModuleNames.Add("IrisStub");
-				}
-				else
-				{
-					PrivateDependencyModuleNames.Add("IrisStub");
-				}
+				PrivateDependencyModuleNames.Add("IrisCore");
 			}
 		}
 
@@ -1737,7 +1643,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		protected bool IsChaosVisualDebuggerSupported(ReadOnlyTargetRules target)
 		{
-			return target.bCompileChaosVisualDebuggerSupport && target.Configuration != UnrealTargetConfiguration.Shipping && target.bEnableTrace;
+			return target.bCompileChaosVisualDebuggerSupport;
 		}
 
 		/// <summary>
@@ -1764,19 +1670,19 @@ namespace UnrealBuildTool
 		public void SetupModulePhysicsSupport(ReadOnlyTargetRules target)
 		{
 			PublicIncludePathModuleNames.AddRange(
-					new string[] {
+				[
 					"Chaos",
-					}
-				);
+				]
+			);
 
 			PublicDependencyModuleNames.AddRange(
-				new string[] {
+				[
 					"PhysicsCore",
 					"ChaosCore",
 					"Chaos",
 					"NNE",
-					}
-				);
+				]
+			);
 
 			PublicDefinitions.Add("WITH_CLOTH_COLLISION_DETECTION=1");
 
@@ -1876,7 +1782,7 @@ namespace UnrealBuildTool
 		public IEnumerable<string> GetModulesInGroup(string moduleGroup, bool bOnlyValid = true)
 		{
 			// figure out what platforms/groups aren't allowed with this opted in list
-			List<string>? disallowedPlatformsAndGroups = (bOnlyValid && Target.OptedInModulePlatforms != null) ? Utils.MakeListOfUnsupportedPlatforms(Target.OptedInModulePlatforms.ToList(), false, Logger) : null;
+			List<string>? disallowedPlatformsAndGroups = (bOnlyValid && Target.OptedInModulePlatforms != null) ? Utils.MakeListOfUnsupportedPlatforms([.. Target.OptedInModulePlatforms], false, Logger) : null;
 
 			foreach (Type moduleType in RulesAssembly.GetTypes()
 				.Where(t => t.IsSubclassOf(typeof(ModuleRules)) && t.IsDefined(typeof(ModuleGroupsAttribute), true))
@@ -1946,12 +1852,7 @@ namespace UnrealBuildTool
 		/// Returns the directories for all subclasses of this module, as well as any additional directories specified by the rules
 		/// </summary>
 		/// <returns>List of directories, or null if none were added</returns>
-		public DirectoryReference[] GetAllModuleDirectories()
-		{
-			List<DirectoryReference> allDirectories = new List<DirectoryReference>(DirectoriesForModuleSubClasses.Values);
-			allDirectories.AddRange(AdditionalModuleDirectories);
-			return allDirectories.ToArray();
-		}
+		public DirectoryReference[] GetAllModuleDirectories() => [.. DirectoriesForModuleSubClasses.Values, .. AdditionalModuleDirectories];
 
 		/// <summary>
 		/// Adds an additional module directory, if it exists (useful for NotForLicensees/NoRedist)

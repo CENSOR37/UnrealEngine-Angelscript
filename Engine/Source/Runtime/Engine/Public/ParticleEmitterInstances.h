@@ -539,7 +539,7 @@ public:
 		bHaltSpawningExternal = bInHaltSpawning;
 	}
 
-	FORCEINLINE void SetFakeBurstWhenSpawningSupressed(bool bInFakeBurstsWhenSpawningSupressed)
+	inline void SetFakeBurstWhenSpawningSupressed(bool bInFakeBurstsWhenSpawningSupressed)
 	{
 		bFakeBurstsWhenSpawningSupressed = bInFakeBurstsWhenSpawningSupressed;
 	}
@@ -559,7 +559,7 @@ public:
 	 *
 	 *	@return	int32				The direct index of the particle
 	 */
-	FORCEINLINE int32 GetParticleDirectIndex(int32 InIndex)
+	inline int32 GetParticleDirectIndex(int32 InIndex)
 	{
 		if (InIndex < MaxActiveParticles)
 		{
@@ -674,7 +674,9 @@ public:
 	 * @param OutMaterialRelevance - Pointer to where material relevance flags will be stored.
 	 * @param LODLevel - The LOD level for which to compute material relevance flags.
 	 */
+	UE_DEPRECATED(5.7, "Please use GatherMaterialRelevance with EShaderPlatform argument and not ERHIFeatureLevel::Type")
 	ENGINE_API virtual void GatherMaterialRelevance( FMaterialRelevance* OutMaterialRelevance, const UParticleLODLevel* LODLevel, ERHIFeatureLevel::Type InFeatureLevel ) const;
+	ENGINE_API virtual void GatherMaterialRelevance( FMaterialRelevance* OutMaterialRelevance, const UParticleLODLevel* LODLevel, EShaderPlatform InShaderPlatform ) const;
 
 	/**
 	 * When an emitter is killed, this will check other emitters and clean up anything pointing to this one
@@ -784,7 +786,7 @@ struct FScopeCycleCounterEmitter : public FCycleCounter
 	* Constructor, starts timing
 	*/
 	template<class T>
-	FORCEINLINE_STATS FScopeCycleCounterEmitter(const T *Object)
+	inline FScopeCycleCounterEmitter(const T *Object)
 	{
 		if (Object)
 		{
@@ -799,7 +801,7 @@ struct FScopeCycleCounterEmitter : public FCycleCounter
 	* Constructor, starts timing with an alternate enable stat to use high performance disable for only SOME UObject stats
 	*/
 	template<class T>
-	FORCEINLINE_STATS FScopeCycleCounterEmitter(const T *Object, TStatId OtherStat)
+	inline FScopeCycleCounterEmitter(const T *Object, TStatId OtherStat)
 	{
 		if (FThreadStats::IsCollectingData(OtherStat) && Object)
 		{
@@ -813,7 +815,7 @@ struct FScopeCycleCounterEmitter : public FCycleCounter
 	/**
 	* Updates the stat with the time spent
 	*/
-	FORCEINLINE_STATS ~FScopeCycleCounterEmitter()
+	inline ~FScopeCycleCounterEmitter()
 	{
 		Stop();
 	}
@@ -821,10 +823,10 @@ struct FScopeCycleCounterEmitter : public FCycleCounter
 #else
 struct FScopeCycleCounterEmitter
 {
-	FORCEINLINE_STATS FScopeCycleCounterEmitter(const FParticleEmitterInstance *Object)
+	inline FScopeCycleCounterEmitter(const FParticleEmitterInstance *Object)
 	{
 	}
-	FORCEINLINE_STATS FScopeCycleCounterEmitter(const FParticleEmitterInstance *Object, TStatId OtherStat)
+	inline FScopeCycleCounterEmitter(const FParticleEmitterInstance *Object, TStatId OtherStat)
 	{
 	}
 };
@@ -960,12 +962,16 @@ struct FParticleMeshEmitterInstance : public FParticleEmitterInstance
 	 * @param OutMaterialRelevance - Pointer to where material relevance flags will be stored.
 	 * @param LODLevel - The LOD level for which to compute material relevance flags.
 	 */
+	UE_DEPRECATED(5.7, "Please use GatherMaterialRelevance with EShaderPlatform argument and not ERHIFeatureLevel::Type")
 	ENGINE_API virtual void GatherMaterialRelevance(FMaterialRelevance* OutMaterialRelevance, const UParticleLODLevel* LODLevel, ERHIFeatureLevel::Type InFeatureLevel) const override;
+	ENGINE_API virtual void GatherMaterialRelevance(FMaterialRelevance* OutMaterialRelevance, const UParticleLODLevel* LODLevel, EShaderPlatform InShaderPlatform) const override;
 
 	/**
 	 * Gets the materials applied to each section of a mesh.
 	 */
+	UE_DEPRECATED(5.7, "Please use GatherMaterialRelevance without ERHIFeatureLevel::Type")
 	ENGINE_API void GetMeshMaterials(TArray<UMaterialInterface*,TInlineAllocator<2> >& OutMaterials, const UParticleLODLevel* LODLevel, ERHIFeatureLevel::Type InFeatureLevel, bool bLogWarnings = false) const;
+	ENGINE_API void GetMeshMaterials(TArray<UMaterialInterface*,TInlineAllocator<2> >& OutMaterials, const UParticleLODLevel* LODLevel, bool bLogWarnings = false) const;
 
 protected:
 

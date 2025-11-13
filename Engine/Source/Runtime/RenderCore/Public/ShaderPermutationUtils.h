@@ -43,7 +43,7 @@ namespace UE::ShaderPermutationUtils
 	template <typename TDimension>
 	void FormatPermutationParameter(const typename TDimension::Type& E, FString& OutString, bool bFullNames, const TCHAR* Prefix);
 	
-	FORCEINLINE void FormatPermutationDomain(const TShaderPermutationDomain<>& InShaderPermutationDomain, FString& OutString, bool bFullNames, const TCHAR* Prefix)
+	inline void FormatPermutationDomain(const TShaderPermutationDomain<>& InShaderPermutationDomain, FString& OutString, bool bFullNames, const TCHAR* Prefix)
 	{
 		// Dummy
 	}
@@ -120,5 +120,18 @@ namespace UE::ShaderPermutationUtils
 				OutString.Appendf(TEXT("%d"), static_cast<int32>(TDimension::ToDefineValue(E)));
 			}
 		}
+	}
+
+	template <typename DimensionType>
+	bool DoesDimensionContainValue(const typename DimensionType::Type& Value)
+	{
+		for (int32 PermutationId = 0; PermutationId < DimensionType::PermutationCount; ++PermutationId)
+		{
+			if (Value == DimensionType::FromDimensionValueId(PermutationId))
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 }

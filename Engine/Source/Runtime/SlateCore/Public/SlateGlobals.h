@@ -38,6 +38,11 @@
 	#define UE_SLATE_WITH_WIDGET_UNIQUE_IDENTIFIER UE_SLATE_TRACE_ENABLED || WITH_SLATE_DEBUGGING
 #endif
 
+/** Enables Dynamic Invalidation for SInvalidationPanels. Currently Editor Only  */
+#ifndef UE_SLATE_WITH_DYNAMIC_INVALIDATION
+	#define UE_SLATE_WITH_DYNAMIC_INVALIDATION WITH_EDITOR
+#endif
+
 // HOW TO GET AN IN-DEPTH PERFORMANCE ANALYSIS OF SLATE
 //
 // Step 1)
@@ -88,12 +93,14 @@ extern SLATECORE_API bool GSlateCheckUObjectShapedGlyphSequence;
 
 #if WITH_SLATE_DEBUGGING
 extern SLATECORE_API bool GSlateHitTestGridDebugging;
+extern SLATECORE_API bool GSlateNavigationDebugging;
 #endif
 /* Forward declarations
 *****************************************************************************/
 class FActiveTimerHandle;
 enum class EActiveTimerReturnType : uint8;
 
+extern SLATECORE_API bool GSlateUseSharedBreakIterator;
 
 /** Used to guard access across slate to specific threads */
 #define SLATE_CROSS_THREAD_CHECK() checkf(IsInGameThread() || IsInSlateThread(), TEXT("Slate can only be accessed from the GameThread or the SlateLoadingThread!"));

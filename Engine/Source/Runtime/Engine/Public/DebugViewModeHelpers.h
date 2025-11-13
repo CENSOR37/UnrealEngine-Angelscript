@@ -34,6 +34,7 @@ enum EDebugViewShaderMode
 	DVSM_LODColoration,				// Visualize primitive LOD .
 	DVSM_VisualizeGPUSkinCache,		// Visualize various properties of Skin Cache.
 	DVSM_LWCComplexity,				// Visualize usage of LWC functions in materials.
+	DVSM_ShadowCasters,				// Visualize shadow casters
 	DVSM_MAX
 };
 
@@ -42,14 +43,17 @@ ENGINE_API const TCHAR* DebugViewShaderModeToString(EDebugViewShaderMode InShade
 #if WITH_DEBUG_VIEW_MODES
 /** Returns true if debug view shaders are only ODSC compiled (in editor or cooked builds). Returns false if they are can also be compiled for editor only shader maps as well as ODSC. */
 ENGINE_API bool IsDebugViewShaderModeODSCOnly();
+/** Returns true if any debug view rendering is supported. Can be used as input for shader cooking. */
+ENGINE_API bool SupportDebugViewModes();
 /** Returns true if a specific debug view supported for a platform. Can be used as input for shader cooking. */
 ENGINE_API bool SupportDebugViewShaderMode(EDebugViewShaderMode ShaderMode, EShaderPlatform Platform);
 /** Returns true if a specific debug view can be displayed at runtime. */
 ENGINE_API bool AllowDebugViewShaderMode(EDebugViewShaderMode ShaderMode, EShaderPlatform Platform, ERHIFeatureLevel::Type FeatureLevel);
 #else
-FORCEINLINE bool IsDebugViewShaderModeODSCOnly() { return false; }
-FORCEINLINE bool SupportDebugViewShaderMode(EDebugViewShaderMode ShaderMode, EShaderPlatform Platform) { return false; }
-FORCEINLINE bool AllowDebugViewShaderMode(EDebugViewShaderMode ShaderMode, EShaderPlatform Platform, ERHIFeatureLevel::Type FeatureLevel) { return false; }
+inline bool IsDebugViewShaderModeODSCOnly() { return false; }
+inline bool SupportDebugViewModes() { return false; }
+inline bool SupportDebugViewShaderMode(EDebugViewShaderMode ShaderMode, EShaderPlatform Platform) { return false; }
+inline bool AllowDebugViewShaderMode(EDebugViewShaderMode ShaderMode, EShaderPlatform Platform, ERHIFeatureLevel::Type FeatureLevel) { return false; }
 #endif
 
 ENGINE_API int32 GetNumActorsInWorld(UWorld* InWorld);

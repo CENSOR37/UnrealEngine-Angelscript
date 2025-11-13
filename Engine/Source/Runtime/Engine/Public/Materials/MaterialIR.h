@@ -2,14 +2,33 @@
 #pragma once
 
 #include "Materials/MaterialIRCommon.h"
-#include "MaterialTypes.h"
+#include "Materials/MaterialIRTypes.h"
+#include "Materials/MaterialParameters.h"
+#include "Materials/MaterialExpressionDBufferTexture.h"
+#include "MaterialSceneTextureId.h"
+#include "Engine/TextureDefines.h"
+#include "Shader/Preshader.h"
 
 #if WITH_EDITOR
 
 struct FMaterialExternalCodeDeclaration;
 
+class URuntimeVirtualTexture;
+
 namespace MIR
 {
+
+// A simple string view without constructors, to be used inside FValues.
+struct FSimpleStringView
+{
+	const TCHAR* Ptr; // The string characters
+	int32        Len; // The string length (excluding null byte)
+
+	FStringView ToView() const { return { Ptr, Len }; }
+	FString ToString() const { return FString{ ToView() }; }
+	operator FStringView() const { return ToView(); }
+	FSimpleStringView& operator=(FStringView View) { Ptr = View.GetData(); Len = View.Len(); return *this; }
+};
 
 // Identifies the block of execution in which an instruction runs.
 // Note: If you introduce a new stage, make sure you update EValueFlags accordingly.
@@ -23,9 +42,6 @@ enum EStage
 
 // Returns the string representation of given stage.
 const TCHAR* LexToString(EStage Stage);
-
-// Returns whether specified property is evaluated in specified stage.
-bool MaterialOutputEvaluatesInStage(EMaterialProperty Property, EStage Stage);
 
 // A collection of bit flags for a specific Value instance.
 enum class EValueFlags : uint8
@@ -41,25 +57,23 @@ enum class EValueFlags : uint8
 	// Value has been analyzed for the compute stage.
 	AnalyzedForStageCompute = 1 << 2,
 
-	// Mask that includes all "analyzed in stage" flags.
-	AnalyzedInAnyStageMask = AnalyzedForStageVertex | AnalyzedForStagePixel | AnalyzedForStageCompute,
+	// Value has been analyzed in some stage.
+	AnalyzedInAnyStage = 1 << 3,
 
-	// Whether to skip substution of abstract tokens like "<PREV>". Only true for custom nodes.
-	SubstituteTagsInInlineHLSL = 1 << 3,
+	// Whether to substitute abstract tokens like "<PREV>" in code expressions of InlineHLSL instructions.
+	SubstituteTags = 1 << 4,
 
 	// Whether 'FInlineHLSL::Code' field is used. Otherwise, 'ExternalCodeDeclaration' is used.
-	HasDynamicHLSLCode = 1 << 4, 
+	HasDynamicHLSLCode = 1 << 5, 
 
 	// External code declaration must emit the secondary definition for the DDX derivative.
-	DerivativeDDX = 1 << 5,
+	DerivativeDDX = 1 << 6,
 
 	// External code declaration must emit the secondary definition for the DDY derivative.
-	DerivativeDDY = 1 << 6,
+	DerivativeDDY = 1 << 7,
 };
 
 ENUM_CLASS_FLAGS(EValueFlags);
-
-static_assert(uint32(1 << NumStages) - 1 == uint32(EValueFlags::AnalyzedInAnyStageMask), "Discrepancy between the number of stages in NumStages and the flags in EValueFlags.");
 
 // A collection of graph properties used by a value.
 //
@@ -87,7 +101,11 @@ enum EValueKind
 	VK_Poison,
 	VK_Constant,
 	VK_ExternalInput,
+	VK_MaterialParameterCollection,
+	VK_ScreenTexture,
+	VK_ShadingModel,
 	VK_TextureObject,
+	VK_RuntimeVirtualTextureObject,
 	VK_UniformParameter,
 
 	// Instructions
@@ -95,15 +113,21 @@ enum EValueKind
 	VK_InstructionBegin,
 
 	VK_SetMaterialOutput,
-	VK_Dimensional,
+	VK_Composite,
 	VK_Operator,
 	VK_Branch,
 	VK_Subscript,
-	VK_Cast,
+	VK_Scalar,
 	VK_TextureRead,
+	VK_VTPageTableRead,
 	VK_InlineHLSL,
+	VK_PromoteSubstrateParameter,
 	VK_StageSwitch,
 	VK_HardwarePartialDerivative,
+	VK_Nop,
+	VK_Call,
+	VK_CallParameterOutput,
+	VK_PreshaderParameter,
 
 	VK_InstructionEnd,
 };
@@ -136,6 +160,9 @@ const TCHAR* LexToString(EValueKind Kind);
 //   derive from FInstruction).
 struct FValue
 {
+	// The runtime type this value has.
+	FType Type;
+
 	// Used to discern the concrete C++ type of this value (e.g. Subscript)
 	EValueKind Kind : 8;
 
@@ -146,9 +173,6 @@ struct FValue
 	// set but some upstream dependency leading to this value and not this value directly.
 	// See `EGraphProperties` for more information.
 	EGraphProperties GraphProperties;
-
-	// The runtime type this value has.
-	const FType* Type;
 
 	// Returns whether this value has been analyzed for specified stage.
 	bool IsAnalyzed(EStage State) const;
@@ -171,9 +195,6 @@ struct FValue
 	// Returns the size in bytes of this value instance.
 	uint32 GetSizeInBytes() const;
 
-	// Returns whether this value is of specified kind.
-	bool IsA(EValueKind InKind) const;
-
 	// Gets the immutable array of all this value uses.
 	// An use is another value referenced by this one (e.g. the operands of a binary expression).
 	// Returns the immutable array of uses.
@@ -184,17 +205,11 @@ struct FValue
 	// Returns the immutable array of uses.
 	TConstArrayView<FValue*> GetUsesForStage(MIR::EStage Stage) const;
 
+	// Returns whether this value is of specified kind.
+	bool IsA(EValueKind InKind) const { return Kind == InKind; }
+
 	// Returns whether this value is poison.
-	bool IsPoison() const;
-
-	// Returns whether this value exactly equals Other.
-	bool Equals(const FValue* Other) const;
-
-	// Returns whether this value is a scalar (its type is Primitive with exactly 1 component).
-	bool IsScalar() const;
-
-	// Returns whether this value is a vector (tis type is Primitive with 1-4 rows and exactly 1 column).
-	bool IsVector() const;
+	bool IsPoison() const { return Kind == VK_Poison; }
 
 	// Returns whether this value is a constant boolean with value true.
 	bool IsTrue() const;
@@ -219,6 +234,21 @@ struct FValue
 
 	// Returns whether this value is arithmetic and all components are approximately one.
 	bool AreAllNearlyOne() const;
+	
+	// Returns whether this value exactly equals Other.
+	bool Equals(const FValue* Other) const;
+
+	// Returns whether this value equals the given constant scalar.
+	bool EqualsConstant(float Value) const;
+
+	// Returns whether this value equals the given constant vector.
+	bool EqualsConstant(FVector4f Value) const;
+
+	// Returns the UTexture or URuntimeVirtualTexture object if this value is of type FTextureObject or FRuntimeVirtualTextureObject. Returns null otherwise.
+	UObject* GetTextureObject() const;
+
+	// Returns the uniform parameter index if this value is of type FTextureObject, FRuntimeVirtualTextureObject, or FUniformParameter. Returns INDEX_NONE otherwise.
+	int32 GetUniformParameterIndex() const;
 
 	// Tries to cast this value to specified type T and returns the casted pointer, if possible (nullptr otherwise).
 	template <typename T>
@@ -276,6 +306,9 @@ using TInteger = int64_t;
 // The floating point type used inside MIR.
 using TFloat = float;
 
+// The double precision / LWC floating point type used inside MIR.
+using TDouble = double;
+
 // A constant value.
 //
 // A constant represents a translation-time known scalar primitive value. Operations on
@@ -288,16 +321,8 @@ struct FConstant : TValue<VK_Constant>
 		bool  		Boolean;
 		TInteger	Integer;
 		TFloat 		Float;
+		TDouble		Double;
 	};
-
-	// Returns whether this constant is a boolean.
-	bool IsBool() const;
-
-	// Returns whether this constant is an integer.
-	bool IsInteger() const;
-
-	// Returns whether this constant is a float.
-	bool IsFloat() const;
 
 	// Returns the constant value of given type T. The type must be bool, integral or floating point.
 	template <typename T>
@@ -322,6 +347,26 @@ struct FConstant : TValue<VK_Constant>
 	}
 };
 
+// Specifies the axis for computing screen-space derivatives.
+//
+// This enum is used to indicate whether a partial derivative should be taken
+// along the X or Y screen-space direction, corresponding to HLSL's ddx and ddy
+// functions.
+enum class EDerivativeAxis
+{
+	X, // Corresponding to d/dx
+	Y, // Corresponding to d/dy
+};
+
+// Specify the source expression type of a derivative, useful for generating actionable user facing errors if derivatives
+// are used where not allowed (vertex shader).
+enum class EDerivativeSource
+{
+	Derivative,				// DDX or DDY expression
+	TextureSampleBias,		// TextureSample expression with MipBias option selected
+	AnalyticDerivative,		// Generated during calculation of an analytic derivative
+};
+
 // Enumeration of all supported material external inputs.
 enum class EExternalInput
 {
@@ -335,6 +380,14 @@ enum class EExternalInput
 	TexCoord5,
 	TexCoord6,
 	TexCoord7,
+	WorldPosition_Absolute,					// (LWC)	WPT_Default						Absolute World Position, including Material Shader Offsets
+	WorldPosition_AbsoluteNoOffsets,		// (LWC)	WPT_ExcludeAllShaderOffsets		Absolute World Position, excluding Material Shader Offsets
+	WorldPosition_CameraRelative,			// (float)	WPT_CameraRelative				Camera Relative World Position, including Material Shader Offsets
+	WorldPosition_CameraRelativeNoOffsets,	// (float)	WPT_CameraRelativeNoOffsets		Camera Relative World Position, excluding Material Shader Offsets
+	LocalPosition_Instance,
+	LocalPosition_InstanceNoOffsets,
+	LocalPosition_Primitive,
+	LocalPosition_PrimitiveNoOffsets,
 
 	TexCoord0_Ddx,
 	TexCoord1_Ddx,
@@ -344,6 +397,14 @@ enum class EExternalInput
 	TexCoord5_Ddx,
 	TexCoord6_Ddx,
 	TexCoord7_Ddx,
+	WorldPosition_Absolute_Ddx,				// LWC (cast from float on load)
+	WorldPosition_AbsoluteNoOffsets_Ddx,	// LWC (cast from float on load)
+	WorldPosition_CameraRelative_Ddx,
+	WorldPosition_CameraRelativeNoOffsets_Ddx,
+	LocalPosition_Instance_Ddx,
+	LocalPosition_InstanceNoOffsets_Ddx,
+	LocalPosition_Primitive_Ddx,
+	LocalPosition_PrimitiveNoOffsets_Ddx,
 
 	TexCoord0_Ddy,
 	TexCoord1_Ddy,
@@ -353,24 +414,56 @@ enum class EExternalInput
 	TexCoord5_Ddy,
 	TexCoord6_Ddy,
 	TexCoord7_Ddy,
+	WorldPosition_Absolute_Ddy,				// LWC (cast from float on load)
+	WorldPosition_AbsoluteNoOffsets_Ddy,	// LWC (cast from float on load)
+	WorldPosition_CameraRelative_Ddy,
+	WorldPosition_CameraRelativeNoOffsets_Ddy,
+	LocalPosition_Instance_Ddy,
+	LocalPosition_InstanceNoOffsets_Ddy,
+	LocalPosition_Primitive_Ddy,
+	LocalPosition_PrimitiveNoOffsets_Ddy,
 
+	// Ranges of External inputs with derivatives.  There must be an equal number of value, ddx, and ddy variations.  TexCoord0 must remain first,
+	// as code that translates texture coordinate indices to external input ID and back assumes this.
+	WithDerivatives_First = TexCoord0,
+	WithDerivatives_LastVal = LocalPosition_PrimitiveNoOffsets,
+	WithDerivatives_LastDdx = LocalPosition_PrimitiveNoOffsets_Ddx,
+	WithDerivatives_LastDdy = LocalPosition_PrimitiveNoOffsets_Ddy,
+	WithDerivatives_Last = WithDerivatives_LastDdy,
+
+	ActorPosition_Absolute,					// LWC
+	ActorPosition_CameraRelative,
+	ObjectPosition_Absolute,				// LWC
+	ObjectPosition_CameraRelative,
 	ViewMaterialTextureMipBias,
 	ViewMaterialTextureDerivativeMultiply,
+	GlobalDistanceField,					// Flag to mark that global distance fields are used, for value analyzer step.  Doesn't generate code.
+	DynamicParticleParameterIndex,			// UserData stores the parameter index.
+	CompilingPreviousFrame,					// Boolean value bCompilingPreviousFrame, set when compiling the vertex shader WorldPositionOffsets for the previous frame.
 
 	Count,
 };
 
-// The number of texcoord external input groups (uv, ddx, ddy).
-static constexpr int32 TexCoordGroups = 3;
+// The number of external input derivative groups (value, ddx, ddy).
+static constexpr int32 ExternalInputWithDerivativesGroups = 3;
+
+// Number of external inputs with derivatives
+static constexpr int32 ExternalInputWithDerivativesNum = (int32)EExternalInput::WithDerivatives_LastVal - (int32)EExternalInput::WithDerivatives_First + 1;
 
 // Maximum number of supported texture coordinates.
 static constexpr int32 TexCoordMaxNum = 8;
 
-// Returns the string representation of given given external input.
+// Returns the string representation of given external input.
 const TCHAR* LexToString(EExternalInput Input);
 
 // Returns the given external input type.
-const FType* GetExternalInputType(EExternalInput Id);
+FType GetExternalInputType(EExternalInput Id);
+
+// Returns whether the given external input needs to generate non-trivial derivative expressions.
+bool IsExternalInputWithDerivatives(EExternalInput Id);
+
+// Translate an input ID to a derivative variation
+EExternalInput GetExternalInputDerivative(EExternalInput Id, EDerivativeAxis Axis);
 
 // Converts the given texture coordinate index to its corresponding external input mapping.
 MIR::EExternalInput TexCoordIndexToExternalInput(int32 TexCoordIndex);
@@ -390,10 +483,24 @@ bool IsExternalInputTexCoordDdy(EExternalInput Id);
 // Returns whether the given external is a texture coordinate, a ddx or ddy.
 bool IsExternalInputTexCoordOrPartialDerivative(EExternalInput Id);
 
+// Returns whether the given external is a world position, including a ddx or ddy.
+bool IsExternalInputWorldPosition(EExternalInput Id);
+
 // It represents an external input (like texture coordinates) value.
 struct FExternalInput : TValue<VK_ExternalInput>
 {
 	EExternalInput Id;
+	uint32 UserData;				// Optional user data for certain external input types
+};
+
+// It represents a Material Parameter Collection object value.
+struct FMaterialParameterCollection : TValue<VK_MaterialParameterCollection>
+{
+	UMaterialParameterCollection* Collection;
+
+	// Index of this collection in the list of collections referenced by the material.
+	// Note: This field is automatically set by the builder.
+	uint32 Analysis_CollectionIndex;
 };
 
 // It represents a texture object value.
@@ -407,7 +514,27 @@ struct FTextureObject : TValue<VK_TextureObject>
 
 	// Index of this parameter in the uniform expression set.
 	// Note: This field is automatically set by the builder.
-	uint32 Analysis_UniformParameterIndex;
+	int32 Analysis_UniformParameterIndex;
+};
+
+// It represents a runtime virtual texture (RVT) object value. Those *do not* extend UTexture so they have their own MIR value.
+struct FRuntimeVirtualTextureObject : TValue<VK_RuntimeVirtualTextureObject>
+{
+	// The runtime virtual texture object.
+	URuntimeVirtualTexture* RVTexture;
+
+	// The sampler type associated to this RVT object.
+	EMaterialSamplerType SamplerType;
+
+	// Field to explicitly assign a VT stack layer index (INDEX_NONE if unset). Regular VTs are assigned these indices automatically.
+	int32 VTLayerIndex : 16;
+
+	// Field to explicitly assign a VT page table index. Regular VTs are assigned these indices automatically.
+	int32 VTPageTableIndex : 16;
+
+	// Index of this parameter in the uniform expression set.
+	// Note: This field is automatically set by the builder.
+	int32 Analysis_UniformParameterIndex;
 };
 
 // It represents a material uniform parameter.
@@ -416,12 +543,47 @@ struct FUniformParameter: TValue<VK_UniformParameter>
 	// Index of the parameter as registered in the module.
 	uint32 ParameterIdInModule;
 
-	// Eventual sampler type to use to sample this parameter's texture (if it is one)
+	// Eventual sampler type to use to sample this parameter's texture (if it is one).
 	EMaterialSamplerType SamplerType;
+
+	// Field to explicitly assign a VT stack layer index (INDEX_NONE if unset). Regular VTs are assigned these indices automatically.
+	int32 VTLayerIndex : 16;
+
+	// Field to explicitly assign a VT page table index. Regular VTs are assigned these indices automatically.
+	int32 VTPageTableIndex : 16;
 
 	// Index of this parameter in the uniform expression set
 	// Note: This field is automatically set by the builder.
-	uint32 Analysis_UniformParameterIndex;
+	int32 Analysis_UniformParameterIndex;
+};
+
+enum class EScreenTexture : uint8
+{
+	SceneTexture,
+	UserSceneTexture,
+	SceneColor,
+	SceneDepth,
+	SceneDepthWithoutWater,
+	DBufferTexture,
+};
+
+// Reference to various types of full screen textures accessible by expressions.  These
+// generally involve custom code to set data in the compilation output, extensive validation
+// logic, and HLSL generation deferred to the analyzer for the case of UserSceneTextures.
+struct FScreenTexture : TValue<VK_ScreenTexture>
+{
+	EScreenTexture TextureKind;
+	union
+	{
+		ESceneTextureId Id;
+		EDBufferTextureId DBufferId;
+	};
+	FName UserSceneTexture;
+};
+
+struct FShadingModel : TValue<VK_ShadingModel>
+{
+	EMaterialShadingModel Id;
 };
 
 /*------------------------------------ Instructions ------------------------------------*/
@@ -448,6 +610,24 @@ struct FBlock
 	FBlock* FindCommonParentWith(MIR::FBlock* Other);
 };
 
+//
+struct FInstructionLinkage
+{
+	// The next instruction executing after this one.
+	FInstruction* Next;
+
+	// This instruction parent block.
+	FBlock* Block;
+
+	// How many users (i.e., dependencies) this instruction has.
+	uint32 NumUsers;
+
+	// The number of users processed during instruction graph linking in each entry point.
+	// Note: This information combined with NumUsers is used by the builder to push instructions
+	//      in the appropriate block automatically.
+	uint32 NumProcessedUsers;
+};
+
 // Base struct of an instruction value.
 //
 // An instruction is a value in a well defined order of evaluation.
@@ -461,25 +641,25 @@ struct FBlock
 //      an instruction, and are instead automatically populated by the builder.
 struct FInstruction : FValue
 {
-	// The next instruction executing after this one in all stages of execution.
-	FInstruction* Next[NumStages];
-
-	// This instruction parent block in all stages of execution.
-	FBlock* Block[NumStages];
-
-	// How many users (i.e., dependencies) this instruction has in each stage of execution.
-	uint32 NumUsers[NumStages];
-
-	// The number of users processed during instruction graph linking in each stage of execution.
-	// Note: This information combined with NumUsers is used by the builder to push instructions
-	//      in the appropriate block automatically.
-	uint32 NumProcessedUsers[NumStages];
+	// Array of linkage information (how this instruction is connected inside the IR graph)
+	// for each entry point registered in the module.
+	TArrayView<FInstructionLinkage> Linkage;
 
 	// Returns the block in which the dependency with specified index should execute.
-	FBlock* GetDesiredBlockForUse(EStage Stage, int32 UseIndex);
+	FBlock* GetTargetBlockForUse(int32 EntryPointIndex, int32 UseIndex);
+
+	// Returns the next instruction in specified entry point. 
+	FInstruction* GetNext(int32 EntryPointIndex) const { return Linkage[EntryPointIndex].Next; }
+
+	// Returns the number of user sin specified entry point.
+	uint32 GetNumUsers(int32 EntryPointIndex) const { return Linkage[EntryPointIndex].NumUsers; }
+
+	// Returns the block this instruction belongs to in specified entry point.
+	const FBlock* GetBlock(int32 EntryPointIndex) const { return Linkage[EntryPointIndex].Block; }
+
 };
 
-template <EValueKind TTypeKind, uint32 TNumStaticUses>
+template <EValueKind TTypeKind, uint32 TNumStaticUses = 0>
 struct TInstruction : FInstruction
 {
 	// The kind of this instruction.
@@ -493,7 +673,7 @@ struct TInstruction : FInstruction
 // An aggregate of other values.
 //
 // A dimensional is a fixed array of other values. This value is used to model vectors and matrices.
-struct FDimensional : TInstruction<VK_Dimensional, 0>
+struct FComposite : TInstruction<VK_Composite, 0>
 {
 	// Returns the constant array of component values.
 	TConstArrayView<FValue*> GetComponents() const;
@@ -505,10 +685,10 @@ struct FDimensional : TInstruction<VK_Dimensional, 0>
 	bool AreComponentsConstant() const;
 };
 
-template <int TDimension>
-struct TDimensional : FDimensional
+template <int TSize>
+struct TComposite : FComposite
 {
-	FValue* Components[TDimension];
+	FValue* Components[TSize];
 };
 
 // Instruction that sets material attribute (i.e., "BaseColor") to its value.
@@ -542,8 +722,21 @@ struct FInlineHLSL : TInstruction<VK_InlineHLSL, 0>
 		const FMaterialExternalCodeDeclaration* ExternalCodeDeclaration;
 
 		// The arbitrary inlined HLSL code snippet
-		const TCHAR* Code;
+		FSimpleStringView Code;
 	};
+};
+
+// Material IR representation of the FSubstrateData shader parameter to transition legacy materials into Substrate.
+struct FPromoteSubstrateParameter : TInstruction<VK_PromoteSubstrateParameter, 4>
+{
+	// Extra IR values for tangent and normal vectors that are transformed into world-space specifically for Substrate conversion.
+	FValue* WorldSpaceTangentsAndNormals[4];
+
+	// IR values for all property arguments that forwarded to the Substrate conversion function.
+	FValue* PropertyArgs[MP_MAX];
+
+	// Specifies what Substrate BSDF to select, default or unlit.
+	bool bIsUnlit;
 };
 
 // Operator enumeration.
@@ -564,10 +757,13 @@ enum EOperator
 	// Unary intrinsics
 	UO_Abs,
 	UO_ACos,
+	UO_ACosFast,
 	UO_ACosh,
 	UO_ASin,
+	UO_ASinFast,
 	UO_ASinh,
 	UO_ATan,
+	UO_ATanFast,
 	UO_ATanh,
 	UO_Ceil,
 	UO_Cos,
@@ -583,7 +779,10 @@ enum EOperator
 	UO_Logarithm,
 	UO_Logarithm10,
 	UO_Logarithm2,
+	UO_LWCTile,
+	UO_Reciprocal,
 	UO_Round,
+	UO_Rsqrt,
 	UO_Saturate,
 	UO_Sign,
 	UO_Sin,
@@ -591,8 +790,9 @@ enum EOperator
 	UO_Sqrt,
 	UO_Tan,
 	UO_Tanh,
+	UO_Transpose,
 	UO_Truncate,
-
+	
 	BO_FirstBinaryOperator,
 
 	// Binary comparisons
@@ -611,6 +811,7 @@ enum EOperator
 	BO_Add,
 	BO_Subtract,
 	BO_Multiply,
+	BO_MatrixMultiply,
 	BO_Divide,
 	BO_Modulo,
 	BO_BitwiseAnd,
@@ -619,6 +820,8 @@ enum EOperator
 	BO_BitShiftRight,
 	
 	// Binary intrinsics
+	BO_ATan2,
+	BO_ATan2Fast,
 	BO_Cross,
 	BO_Distance,
 	BO_Dot,
@@ -693,11 +896,11 @@ struct FBranch : TInstruction<VK_Branch, 3>
 	// Value this branch evaluates to when the condition is false.
 	FValue* FalseArg;
 
-	// The inner block (in each execution stage) the subgraph evaluating `TrueArg` should be placed in.
-	FBlock TrueBlock[NumStages];
+	// The inner block (in each module entry point) the subgraph evaluating `TrueArg` should be placed in.
+	TArrayView<FBlock> TrueBlock;
 
-	// The inner block (in each execution stage) the subgraph evaluating `FalseArg` should be placed in.
-	FBlock FalseBlock[NumStages];
+	// The inner block (in each module entry point) the subgraph evaluating `FalseArg` should be placed in.
+	TArrayView<FBlock> FalseBlock;
 };
 
 // A subscript instruction.
@@ -710,15 +913,15 @@ struct FSubscript : TInstruction<VK_Subscript, 1>
 	FValue* Arg;
 
 	// The subscript index, i.e. the index of the component to extract.
-	int Index;
+	int32 Index;
 };
 
-// A type cast instruction.
+// A scalar construction instruction.
 //
-// This instruction casts an argument value to a different type.
-struct FCast : TInstruction<VK_Cast, 1>
+// This instruction constructs a scalar from another (of possibly a different scalar kind).
+struct FScalar : TInstruction<VK_Scalar, 1>
 {
-	// The argument value to cast.
+	// The initializing argument value.
 	FValue* Arg;
 };
 
@@ -754,9 +957,9 @@ enum class ETextureReadMode
 const TCHAR* LexToString(ETextureReadMode Mode);
 
 // This instruction performs texture read operaation (sample or gather).
-struct FTextureRead : TInstruction<VK_TextureRead, 5>
+struct FTextureRead : TInstruction<VK_TextureRead, 6>
 {
-	// The texture object to sample.
+	// The texture object to sample. Can be FTextureObject or FUniformParameter.
 	FValue* TextureObject;
 
 	// The texture coordinate at which to sample.
@@ -771,6 +974,9 @@ struct FTextureRead : TInstruction<VK_TextureRead, 5>
 	// Optional. The analytical partial derivative of the coordinates along the Y axis.
 	FValue* TexCoordDdy;
 
+	// Only required for virtual textures. Must point to FVTPageTableRead value.
+	FValue* VTPageTable;
+
 	// The mip value mode to use for sampling.
 	ETextureReadMode Mode : 8;
 
@@ -779,28 +985,60 @@ struct FTextureRead : TInstruction<VK_TextureRead, 5>
 
 	// The sampler type to use for sampling.
 	EMaterialSamplerType SamplerType : 8;
+
+	// Used for VTs whether anisotropic filtering is used or not.
+	bool bUseAnisoSampler : 1;
+};
+
+// This instruction reads a virtual texture (VT) page table and is allocated alongside VT sampling instructions.
+struct FVTPageTableRead : TInstruction<VK_VTPageTableRead, 5>
+{
+	// The texture object to load the page table for.
+	FValue* TextureObject;
+
+	// The texture coordinate at which to sample.
+	FValue* TexCoord;
+
+	// Optional. The analytical partial derivative of the coordinates along the X axis.
+	FValue* TexCoordDdx;
+
+	// Optional. The analytical partial derivative of the coordinates along the Y axis.
+	FValue* TexCoordDdy;
+
+	// Used with TMVM_MipBias and TMVM_MipLevel.
+	FValue* MipValue;
+
+	// Index of the virtual texture slot. This is determined in the analysis stage.
+	int32 VTStackIndex : 16;
+
+	// Index of the VT page table. This is determined in the analysis stage.
+	int32 VTPageTableIndex : 16;
+
+	// Texture address mode for U axis.
+	TextureAddress AddressU : 8;
+
+	// Texture address mode for V axis.
+	TextureAddress AddressV : 8;
+
+	// Specifies the sampler function to read the page table, i.e. TextureLoadVirtualPageTable(), TextureLoadVirtualPageTableGrad(), or TextureLoadVirtualPageTableLevel().
+	ETextureMipValueMode MipValueMode : 4;
+
+	// Enables VT texture sampling feedback
+	bool bEnableFeedback : 1;
+
+	// Determines whether adaptive or regular VT page table loads will be emitted, i.e. TextureLoadVirtualPageTable*() or TextureLoadVirtualPageTableAdaptive*().
+	bool bIsAdaptive : 1;
 };
 
 // Utility value for selecting a different value based on the execution stage.
 struct FStageSwitch : TInstruction<VK_StageSwitch, 1>
 {
-	// The argument for to be bypassed in each stage. e
+	// The argument for to be bypassed in each stage.
 	FValue* Args[NumStages];
 
 	// Use the specified value argument in the pixel stage, and another specified
 	// argument for other stages.
 	void SetArgs(FValue* PixelStageArg, FValue* OtherStagesArg);
-};
-
-// Specifies the axis for computing screen-space derivatives.
-//
-// This enum is used to indicate whether a partial derivative should be taken
-// along the X or Y screen-space direction, corresponding to HLSL's ddx and ddy
-// functions.
-enum class EDerivativeAxis
-{
-	X, // Corresponding to d/dx
-	Y, // Corresponding to d/dy
 };
 
 // Instruction that maps to hardware ddx()/ddy().
@@ -813,6 +1051,152 @@ struct FHardwarePartialDerivative : TInstruction<VK_HardwarePartialDerivative, 1
 
 	// The direction of partial derivative
 	EDerivativeAxis Axis;
+
+	// The source expression that generated this partial derivative (for error reporting)
+	EDerivativeSource Source;
+};
+
+// A "no operation" instruction is a dummy instruction used to perform analysis on a value (and its dependencies)
+// but not push it to the list of instructions in a block.
+// A NOP instructions should effectively bahave as the default value of Arg type.
+struct FNop : TInstruction<VK_Nop, 1>
+{
+	FValue* Arg;
+};
+
+// Kind of user-specified function.
+enum class FFunctionKind
+{
+	HLSL,
+};
+
+// Describes a function parameter.
+struct FFunctionParameter
+{
+	// The parameter name (used as identifier).
+	FName Name;
+	
+	// The parameter type.
+	FType Type;
+};
+
+// Maximum number of parameters a user function can have.
+constexpr uint32 MaxNumFunctionParameters = 32;
+
+// Defines a user-specified function.
+struct FFunction
+{
+	// The kind of function this is.
+	FFunctionKind Kind;
+
+	// This function's name (could be used as identifier).
+	FStringView Name;
+
+	// The function return value type
+	FType ReturnType;
+
+	// Number of input-only parameters.
+	uint16 NumInputOnlyParams;
+
+	// Number of input-output parameters.
+	uint16 NumInputAndOutputParams;
+
+	// Total number of parameters (input-only + input-output + output-only)
+	uint16 NumParameters;
+
+	// A module-unique id assigned to this function to disambiguate it with other functions with identical name.
+	uint16 UniqueId;
+
+	// The parameters this function has (in order: input-only, then input-output, finally output-only).
+	FFunctionParameter Parameters[MaxNumFunctionParameters];
+
+	// Returns the number of output parameters (input-output + output-only).
+	uint32 GetNumOutputParameters() const { return NumParameters - NumInputOnlyParams; }
+
+	// Returns the input-output/output-only parameter with given index.
+	const FFunctionParameter& GetOutputParameter(uint32 Index) const { return Parameters[Index + NumInputOnlyParams]; }
+
+	// Returns whether parameter with specified index is input.
+	bool IsInputParameter(uint32 Index) const { return Index < NumInputAndOutputParams; }
+	
+	// Returns whether parameter with specified index is output.
+	bool IsOutputParameter(uint32 Index) const { return Index >= NumInputOnlyParams; }
+
+	// Whether this function equals specified (they have the same data).
+	bool Equals(const FFunction* Other) const;
+};
+
+// Describes an HLSL preprocessor define, .e.g "#define MyDefine 123"
+struct FFunctionHLSLDefine
+{
+	// The define name.
+	FStringView Name;
+	
+	// The define value.
+	FStringView Value;
+};
+
+// A user-function defined with user-provided HLSL code.
+struct FFunctionHLSL : FFunction
+{
+	// The HLSL code of the body of this function.
+	FStringView Code;
+
+	// Array of #defines to declare in the material shader.
+	TConstArrayView<FFunctionHLSLDefine> Defines;
+
+	// Array of include directives to declare in the material shader.
+	TConstArrayView<FStringView> Includes;
+
+	// Whether this function equals specified (they have the same data).
+	bool Equals(const FFunctionHLSL* Other) const;
+};
+
+// A call instruction to a user-function.
+struct FCall : TInstruction<VK_Call, 0>
+{
+	// The user-function to call.
+	const FFunction* Function;
+
+	// The arguments to pass to the function parameters.
+	FValue* Arguments[MaxNumFunctionParameters];
+	
+	// The number of arguments.
+	int NumArguments;
+};
+
+// Instruction that evaluates some user-function call output parameter result.
+struct FCallParameterOutput : TInstruction<VK_CallParameterOutput, 1>
+{
+	// The function call.
+	FValue* Call;
+	
+	// The index of the output parameter to fetch the value from.
+	int32 	Index;
+};
+
+struct FPreshaderParameterPayload
+{
+	// Uniform index for RVTs. Only used for UE::Shader::EPreshaderOpcode::RuntimeVirtualTextureUniform.
+	int32 UniformIndex;
+};
+
+struct FPreshaderParameter : TInstruction<VK_PreshaderParameter, 1>
+{
+	// Argument that points to the source parameter this dynamic parameter depends on.
+	FValue* SourceParameter;
+
+	// Specifies the opcode that needs to be encoded for this parameter. For now, only a small subset of opcodes are supported for material preshader parameters.
+	UE::Shader::EPreshaderOpcode Opcode;
+
+	// Index into UMaterialInterface::GetReferencedTextures() pointing to the source parameter's texture.
+	int32 TextureIndex;
+
+	// Payload data that depends on the opcode.
+	FPreshaderParameterPayload Payload;
+
+	// Offset into the preshader buffer of the material resource.
+	uint32 Analysis_PreshaderOffset;
 };
 
 } // namespace MIR

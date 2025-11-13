@@ -6,6 +6,7 @@
 #include "Templates/TypeHash.h"
 #include "UObject/VerseValueProperty.h"
 #include "VerseVM/Inline/VVMValueInline.h"
+#include "VerseVM/VVMAccessor.h"
 #include "VerseVM/VVMShape.h"
 #include "VerseVM/VVMUniqueString.h"
 #include "VerseVM/VVMUnreachable.h"
@@ -32,13 +33,18 @@ inline VShape::VEntry::VEntry(const VShape::VEntry& Other)
 	}
 }
 
+inline bool VShape::VEntry::IsAccessor() const
+{
+	return Type == EFieldType::Constant && Value.Get().IsCellOfType<VAccessor>();
+}
+
 inline VShape::VEntry::VEntry()
 	: Index(0)
 	, Type(EFieldType::Offset) {}
 
 inline VShape::VEntry::VEntry(FProperty* InProperty, EFieldType InType)
 	: UProperty(InProperty)
-	, Type(InProperty->IsA<FVRestValueProperty>() ? EFieldType::FVerseProperty : InType) {}
+	, Type(InType) {}
 
 inline VShape::VEntry::VEntry(FAccessContext Context, VValue InConstant)
 	: Value(Context, InConstant)
@@ -93,6 +99,11 @@ inline uint32 VShape::FFieldsMapKeyFuncs::GetKeyHash(const VUniqueString& Key)
 inline const VShape::VEntry* VShape::GetField(const VUniqueString& Name) const
 {
 	return Fields.FindByHash(GetTypeHash(Name), Name);
+}
+
+inline const VShape::VEntry& VShape::GetField(int32 FieldIndex) const
+{
+	return Fields.Get(FSetElementId::FromInteger(FieldIndex)).Value;
 }
 
 inline uint64 VShape::GetNumFields() const

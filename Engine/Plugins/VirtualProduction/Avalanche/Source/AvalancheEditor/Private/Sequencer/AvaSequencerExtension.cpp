@@ -4,7 +4,6 @@
 #include "AvaEditorModule.h"
 #include "AvaSequencerSubsystem.h"
 #include "AvaSequencerTabSpawner.h"
-#include "BlueprintActionDatabase.h"
 #include "EditorModeManager.h"
 #include "Framework/Docking/LayoutExtender.h"
 #include "IAssetTools.h"
@@ -15,6 +14,8 @@
 #include "LevelEditor.h"
 #include "Misc/PackageName.h"
 #include "MovieScene.h"
+#include "Settings/AvaSequencerSettings.h"
+#include "Settings/AvaTransitionEditorSettings.h"
 #include "StatusBarSubsystem.h"
 #include "UObject/Package.h"
 #include "Viewport/AvaViewportExtension.h"
@@ -36,17 +37,17 @@ FAvaSequencerExtension::FAvaSequencerExtension(FName InSequencerTabId, bool bInS
 
 TSharedPtr<ISequencer> FAvaSequencerExtension::GetSequencer() const
 {
-	return AvaSequencer.IsValid() ? AvaSequencer->GetSequencer() : TSharedPtr<ISequencer>();
+	return AvaSequencer.IsValid() ? AvaSequencer->GetSequencerPtr() : TSharedPtr<ISequencer>();
 }
 
 void FAvaSequencerExtension::OnObjectRenamed(UObject* InRenamedObject, const FText& InDisplayNameText)
 {
-	if (!IsValid(InRenamedObject) || !AvaSequencer.IsValid())
+	if (!InRenamedObject || !AvaSequencer.IsValid())
 	{
 		return;
 	}
 
-	if (const TSharedPtr<ISequencer> Sequencer = AvaSequencer->GetSequencer())
+	if (const TSharedPtr<ISequencer> Sequencer = AvaSequencer->GetSequencerPtr())
 	{
 		const FGuid ObjectGuid = Sequencer->FindObjectId(*InRenamedObject, Sequencer->GetFocusedTemplateID());
 		if (ObjectGuid.IsValid())
@@ -68,6 +69,7 @@ void FAvaSequencerExtension::Activate()
 		if (UAvaSequencerSubsystem* SequencerSubsystem = World->GetSubsystem<UAvaSequencerSubsystem>())
 		{
 			AvaSequencer = SequencerSubsystem->GetOrCreateSequencer(*this, MakeSequencerArgs());
+			ConditionallyCreateDefaultSequences();
 			ValidateDirectorBlueprints();
 		}
 		else
@@ -98,21 +100,19 @@ void FAvaSequencerExtension::Cleanup()
 		return;
 	}
 
-	FBlueprintActionDatabase& BlueprintActionDatabase = FBlueprintActionDatabase::Get();
-
 	// Clear the Asset Actions for each Director Blueprint so that the World gets properly GC'd
 	for (UAvaSequence* Sequence : SequenceProvider->GetSequences())
 	{
-		if (!Sequence)
+		if (Sequence)
 		{
-			continue;;
-		}
-
-		if (UBlueprint* DirectorBlueprint = Sequence->GetDirectorBlueprint())
-		{
-			BlueprintActionDatabase.ClearAssetActions(DirectorBlueprint);
+			Sequence->Cleanup();
 		}
 	}
+}
+
+void FAvaSequencerExtension::OnSceneObjectCreated(UObject* InSceneObject)
+{
+	bCreateDefaultSequences = true;
 }
 
 void FAvaSequencerExtension::OnSceneObjectChanged(UObject* InOldSceneObject, UObject* InNewSceneObject)
@@ -312,6 +312,30 @@ void FAvaSequencerExtension::UnregisterSequenceDrawerWidget()
 			StatusBarSubsystem->UnregisterDrawer(ToolkitHost->GetStatusBarName(), GetSequencerTabId());
 		}
 	}
+}
+
+void FAvaSequencerExtension::ConditionallyCreateDefaultSequences()
+{
+	if (!bCreateDefaultSequences || !AvaSequencer.IsValid())
+	{
+		return;
+	}
+
+	const UAvaSequencerSettings* const SequencerSettings = GetDefault<UAvaSequencerSettings>();
+	if (!SequencerSettings)
+	{
+		return;
+	}
+
+	// Transition Logic Default Sequences
+	const UAvaTransitionEditorSettings* TransitionEditorSettings = GetDefault<UAvaTransitionEditorSettings>();
+	if (TransitionEditorSettings && TransitionEditorSettings->ShouldCreateTransitionLogicDefaultScene())
+	{
+		const TArray<const FAvaSequencePreset*> SequencePresets = SequencerSettings->GatherPresetsFromGroup(UAvaSequencerSettings::TransitionLogicStarterGroup);
+		AvaSequencer->AddSequenceFromPresets(SequencePresets);
+	}
+
+	bCreateDefaultSequences = false;
 }
 
 void FAvaSequencerExtension::ValidateDirectorBlueprints()

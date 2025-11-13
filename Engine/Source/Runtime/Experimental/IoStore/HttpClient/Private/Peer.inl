@@ -152,7 +152,7 @@ static int32 Ssl_BioWrite(BIO* Bio, const char* Data, size_t Size, size_t* Bytes
 	BIO_clear_retry_flags(Bio);
 
 	auto* Peer = (FPeer*)BIO_get_data(Bio);
-	FOutcome Outcome = Peer->Send(Data, Size);
+	FOutcome Outcome = Peer->Send(Data, int32(Size));
 	if (Outcome.IsWaiting())
 	{
 		BIO_set_retry_write(Bio);
@@ -175,7 +175,7 @@ static int32 Ssl_BioRead(BIO* Bio, char* Data, size_t Size, size_t* BytesRead)
 	BIO_clear_retry_flags(Bio);
 
 	auto* Peer = (FPeer*)BIO_get_data(Bio);
-	FOutcome Outcome = Peer->Recv(Data, Size);
+	FOutcome Outcome = Peer->Recv(Data, int32(Size));
 	if (Outcome.IsWaiting())
 	{
 		BIO_set_retry_read(Bio);
@@ -252,19 +252,24 @@ static void Ssl_AssociatePeer(SSL* Ssl, FPeer* Peer)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-static void Ssl_SetupAlpn(SSL* Ssl, int32 /*MaxHttpVersion*/)
+static void Ssl_SetupAlpn(SSL* Ssl, int32 HttpVersion)
 {
-	static const uint8 AlpnProtos[] =
-		"\x08" "http/1.1"
-	//	"\x02" "h2"
-		;
-	SSL_set_alpn_protos(Ssl, AlpnProtos, sizeof(AlpnProtos) - 1);
+	FAnsiStringView AlpnProtos;
+	switch (HttpVersion)
+	{
+	case 1:		AlpnProtos = "\x08" "http/1.1";	break;
+	case 2:		AlpnProtos = "\x02" "h2";		break;
+	default:	break;
+	}
+
+	check(!AlpnProtos.IsEmpty());
+	SSL_set_alpn_protos(Ssl, (uint8*)(AlpnProtos.GetData()), int32(AlpnProtos.Len()));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 static int32 Ssl_GetProtocolVersion(SSL* Ssl)
 {
-	int32 Proto = -1;
+	int32 Proto = 1;
 
 	const char* AlpnProto = nullptr;
 	uint32 AlpnProtoLen;
@@ -277,12 +282,12 @@ static int32 Ssl_GetProtocolVersion(SSL* Ssl)
 	FAnsiStringView Needle(AlpnProto, AlpnProtoLen);
 	FAnsiStringView Candidates[] = {
 		"http/1.1",
-	//	"h2",
+		"h2",
 	};
-	for (int32 i = 0; i < UE_ARRAY_COUNT(Candidates); ++i)
+	for (uint32 i = 0; i < UE_ARRAY_COUNT(Candidates); ++i)
 	{
 		const FAnsiStringView& Candidate = Candidates[i];
-		if (AlpnProtoLen != Candidate.Len())
+		if (AlpnProtoLen != uint32(Candidate.Len()))
 		{
 			continue;
 		}
@@ -345,15 +350,11 @@ struct SSL;
 static void		Ssl_ContextDestroy(...)		{}
 static UPTRINT	Ssl_ContextCreate(...)		{ return 0; }
 static int32	Ssl_ContextCertNum(...)		{ return 0; }
-static int32	Ssl_BioWrite(...)			{ return -1; }
-static int32	Ssl_BioRead(...)			{ return -1; }
-static long		Ssl_BioControl(...)			{ return 0; }
 static SSL*		Ssl_Create(...)				{ return nullptr; }
 static void		Ssl_Destroy(...)			{}
 static void		Ssl_AssociatePeer(...)		{}
 static void		Ssl_SetupAlpn(...)			{}
-static int32	Ssl_GetProtocolVersion(...)	{ return -1; }
-static FOutcome	Ssl_GetOutcome(...)			{ return FOutcome::Error("!impl"); }
+static int32	Ssl_GetProtocolVersion(...)	{ return 1; }
 static FOutcome	Ssl_Handshake(...)			{ return FOutcome::Error("!impl"); }
 static FOutcome	Ssl_Write(...)				{ return FOutcome::Error("!impl"); }
 static FOutcome	Ssl_Read(...)				{ return FOutcome::Error("!impl"); }
@@ -426,6 +427,7 @@ public:
 				FTlsPeer(FTlsPeer&& Rhs)				{ Move(MoveTemp(Rhs)); }
 				FTlsPeer& operator = (FTlsPeer&& Rhs)	{ return Move(MoveTemp(Rhs)); }
 				FTlsPeer(FSocket InSocket, FCertRootsRef Certs=ECertRootsRefType::None, const char* HostName=nullptr);
+	bool		IsUsingTls() const;
 	FOutcome	Handshake();
 	FOutcome	Send(const char* Data, int32 Size);
 	FOutcome	Recv(char* Out, int32 MaxSize);
@@ -458,13 +460,19 @@ FTlsPeer::~FTlsPeer()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+bool FTlsPeer::IsUsingTls() const
+{
+	return (Ssl != nullptr);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 FTlsPeer& FTlsPeer::Move(FTlsPeer&& Rhs)
 {
-	FPeer::operator = (MoveTemp(Rhs));
-
 	Swap(Ssl, Rhs.Ssl);
 	if (Ssl != nullptr)		Ssl_AssociatePeer(Ssl, this);
 	if (Rhs.Ssl != nullptr) Ssl_AssociatePeer(Rhs.Ssl, &Rhs);
+
+	FPeer::operator = (MoveTemp(Rhs));
 
 	return *this;
 }
@@ -502,57 +510,141 @@ FOutcome FTlsPeer::Recv(char* Out, int32 MaxSize)
 	return Ssl_Read(Ssl, Out, MaxSize);
 }
 
+} // namespace UE::IoStore::HTTP
 
+
+
+////////////////////////////////////////////////////////////////////////////////
+#include "TransactionTwo.inl"
+#include "TransactionOne.inl"
+
+namespace UE::IoStore::HTTP
+{
 
 ////////////////////////////////////////////////////////////////////////////////
 class FHttpPeer
 	: public FTlsPeer
 {
 public:
-				FHttpPeer() = default;
-				FHttpPeer(FSocket InSocket, FCertRootsRef Certs=ECertRootsRefType::None, const char* HostName=nullptr);
-	FOutcome	Handshake();
+	struct FParams
+	{
+		FSocket			Socket;
+		FCertRootsRef 	Certs = ECertRootsRefType::None;
+		const char* 	HostName = nullptr;
+		EHttpVersion	HttpVersion = EHttpVersion::One;
+	};
+
+					FHttpPeer() = default;
+					~FHttpPeer();
+					FHttpPeer(FHttpPeer&& Rhs) = delete;
+					FHttpPeer(const FHttpPeer& Rhs) = delete;
+	FHttpPeer&		operator = (FHttpPeer&& Rhs);
+	FHttpPeer&		operator = (const FHttpPeer& Rhs) = delete;
+					FHttpPeer(FParams&& Params);
+	uint32			GetVersion() const;
+	FOutcome		Handshake();
+	FTransactRef	Transact();
+	FOutcome		GetPendingTransactId();
 
 private:
-	void		AssignProto();
-	int32		Proto = 0;
+	void*			PeerData = nullptr;
+	uint8			Proto = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
-FHttpPeer::FHttpPeer(FSocket InSocket, FCertRootsRef Certs, const char* HostName)
-: FTlsPeer(MoveTemp(InSocket), Certs, HostName)
+FHttpPeer::FHttpPeer(FParams&& Params)
+: FTlsPeer(MoveTemp(Params.Socket), Params.Certs, Params.HostName)
+, Proto(uint8(Params.HttpVersion))
 {
 	if (Ssl != nullptr)
 	{
-		Ssl_SetupAlpn(Ssl, 1);
+		Ssl_SetupAlpn(Ssl, Proto);
 	}
+}
+
+////////////////////////////////////////////////////////////////////////////////
+FHttpPeer::~FHttpPeer()
+{
+	switch (Proto)
+	{
+	case 1:		GoAwayOne(*this, PeerData); break;
+	case 2:		GoAwayTwo(*this, PeerData); break;
+	default:	break;
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////
+FHttpPeer& FHttpPeer::operator = (FHttpPeer&& Rhs)
+{
+	Swap(PeerData, Rhs.PeerData);
+	Swap(Proto, Rhs.Proto);
+
+	FTlsPeer::operator = (MoveTemp(Rhs));
+
+	return *this;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+uint32 FHttpPeer::GetVersion() const
+{
+	return Proto;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 FOutcome FHttpPeer::Handshake()
 {
-	FOutcome Outcome = FTlsPeer::Handshake();
-	if (Outcome.IsOk())
+	if (Ssl != nullptr)
 	{
-		AssignProto();
+		if (FOutcome Outcome = FTlsPeer::Handshake(); !Outcome.IsOk())
+		{
+			return Outcome;
+		}
+
+		int32 Negotiated = Ssl_GetProtocolVersion(Ssl);
+		if (Negotiated != 1 && Negotiated != 2)
+		{
+			return FOutcome::Error("Unexpected negotiated protocol version", Negotiated);
+		}
+		Proto = uint8(Negotiated);
+
+		/* intentional fallthrough */
 	}
 
-	return Outcome;
+	FOutcome Outcome = FOutcome::None();
+	switch (Proto)
+	{
+	case 1:		Outcome = HandshakeOne(*this, PeerData); break;
+	case 2:		Outcome = HandshakeTwo(*this, PeerData); break;
+	default:	return FOutcome::Error("Unsupported");
+	}
+
+	if (!Outcome.IsOk())
+	{
+		return Outcome;
+	}
+
+	return FOutcome::Ok(Proto);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void FHttpPeer::AssignProto()
+FTransactRef FHttpPeer::Transact()
 {
-	Proto = 1;
-
-	if (Ssl == nullptr)
+	switch (Proto)
 	{
-		return;
+	case 1:		return CreateTransactOne(PeerData);
+	case 2:		return CreateTransactTwo(PeerData);
+	default:	return FTransactRef();
 	}
+}
 
-	if (int32 Negotiated = Ssl_GetProtocolVersion(Ssl); Negotiated > 0)
+////////////////////////////////////////////////////////////////////////////////
+FOutcome FHttpPeer::GetPendingTransactId()
+{
+	switch (Proto)
 	{
-		Proto = Negotiated;
+	case 1:		return TickOne(*this, PeerData);
+	case 2:		return TickTwo(*this, PeerData);
+	default:	return FOutcome::Error("Unsupported");
 	}
 }
 

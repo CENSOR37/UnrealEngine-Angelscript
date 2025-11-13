@@ -495,14 +495,14 @@ FORCEINLINE FStridedReferenceView ToView(FStridedReferenceArray In)
 	return { reinterpret_cast<UObject**>(In.Array->GetData()) + In.Layout.WordOffset,  In.Array->Num(), In.Layout.WordStride };
 }
 
-FORCEINLINE uint8* GetSparseData(FScriptSparseArray& Array)
+FORCEINLINE uint8* GetSetData(FScriptSet& Set)
 {
-	return reinterpret_cast<uint8*>(Array.GetData(0, FScriptSparseArrayLayout{})); 
+	return reinterpret_cast<uint8*>(Set.GetData(0, FScriptSetLayout{})); 
 }
 
-FORCEINLINE const uint8* GetSparseData(const FScriptSparseArray& Array)
+FORCEINLINE const uint8* GetSetData(const FScriptSet& Set)
 {
-	return reinterpret_cast<const uint8*>(Array.GetData(0, FScriptSparseArrayLayout{})); 
+	return reinterpret_cast<const uint8*>(Set.GetData(0, FScriptSetLayout{})); 
 }
 
 template<class DispatcherType>
@@ -534,20 +534,20 @@ FORCEINLINE_DEBUGGABLE void VisitStructArray(DispatcherType& Dispatcher, FSchema
 }
 
 template<class DispatcherType>
-FORCEINLINE_DEBUGGABLE void VisitSparseStructArray(DispatcherType& Dispatcher, FSchemaView StructSchema, FScriptSparseArray& Array)
+FORCEINLINE_DEBUGGABLE void VisitStructSet(DispatcherType& Dispatcher, FSchemaView StructSchema, FScriptSet& Set)
 {
 	check(!StructSchema.IsEmpty());
 	if constexpr (DispatcherType::bBatching)
 	{
-		Dispatcher.QueueSparseStructArray(StructSchema, Array);
+		Dispatcher.QueueSparseStructArray(StructSchema, Set);
 	}
-	else if (int32 Num = Array.Num())
+	else if (int32 Num = Set.Num())
 	{
-		uint8* It = GetSparseData(Array);
+		uint8* It = GetSetData(Set);
 		const uint32 Stride = StructSchema.GetStructStride();
-		for (int32 Idx = 0, MaxIdx = Array.GetMaxIndex(); Idx < MaxIdx; ++Idx, It += Stride)
+		for (int32 Idx = 0, MaxIdx = Set.GetMaxIndex(); Idx < MaxIdx; ++Idx, It += Stride)
 		{
-			if (Array.IsAllocated(Idx))
+			if (Set.IsValidIndex(Idx))
 			{
 				typename DispatcherType::SchemaStackScopeType SchemaStack(Dispatcher.Context, StructSchema);
 				VisitNestedStructMembers(Dispatcher, StructSchema, It);
@@ -608,6 +608,13 @@ COREUOBJECT_API bool& CalledSuperARO();
 template<class DispatcherType>
 FORCEINLINE_DEBUGGABLE void CallARO(DispatcherType& Dispatcher, UObject* Instance, FMemberWord Word)
 {
+	if (Instance->HasAnyInternalFlags(EInternalObjectFlags::AutoRTFMConstructionAborted))
+	{
+		// Object was constructed in a transaction that was aborted.
+		// The object is in a pre-construction state and won't have any valid subreferences.
+		return;
+	}
+
 #if WITH_EDITORONLY_DATA
 	bool& bCalledSuperARO = CalledSuperARO();
 	TGuardValue<bool> CalledSuperAROScope(bCalledSuperARO, false);
@@ -659,12 +666,27 @@ FORCEINLINE void CallSlowARO(DispatcherType&, uint32 SlowAROIdx, uint8* Instance
 	LogIllegalTypeFatal(EMemberType::SlowARO, MemberIdx, Instance);
 }
 
+template <typename ObjectType>
+FORCEINLINE EOrigin GetSchemaOrigin(FSchemaView Schema, ObjectType* Instance)
+{
+	return Schema.GetOrigin();
+}
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+template <>
+FORCEINLINE EOrigin GetSchemaOrigin(FSchemaView Schema, UObject* Instance)
+{
+	FUObjectItem* Item = GUObjectArray.ObjectToObjectItem(Instance);
+	// Consider borrowed objects to always be non-BP to prevent garbage elimination from mutating these objects
+	return !Item->HasAnyFlags(EInternalObjectFlags::Borrowed) ? Schema.GetOrigin() : EOrigin::Other;
+}
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
+
 template<class DispatcherType, typename ObjectType>
 FORCEINLINE_DEBUGGABLE void VisitMembers(DispatcherType& Dispatcher, FSchemaView Schema, ObjectType* Instance)
 {
 	check(!Schema.IsEmpty());
 
-	const EOrigin Origin = Schema.GetOrigin();
+	const EOrigin Origin = GetSchemaOrigin(Schema, Instance);
 	uint64* InstanceCursor = (uint64*)Instance;	// Advanced via Jump to reach far members
 	uint32 DebugIdx = 0;
 	for (const FMemberWord* WordIt = Schema.GetWords(); true; ++WordIt)
@@ -687,7 +709,7 @@ FORCEINLINE_DEBUGGABLE void VisitMembers(DispatcherType& Dispatcher, FSchemaView
 			break;
 			case EMemberType::StructArray:				VisitStructArray(			Dispatcher, FSchemaView((++WordIt)->InnerSchema, Origin), *(FScriptArray*)MemberPtr);
 			break;
-			case EMemberType::SparseStructArray:		VisitSparseStructArray(		Dispatcher, FSchemaView((++WordIt)->InnerSchema, Origin), *(FScriptSparseArray*)MemberPtr);
+			case EMemberType::StructSet:				VisitStructSet(				Dispatcher, FSchemaView((++WordIt)->InnerSchema, Origin), *(FScriptSet*)MemberPtr);
 			break;
 			case EMemberType::FreezableStructArray:		VisitStructArray(			Dispatcher, FSchemaView((++WordIt)->InnerSchema, Origin), *(FFreezableScriptArray*)MemberPtr);
 			break;

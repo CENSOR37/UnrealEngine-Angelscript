@@ -5,9 +5,9 @@
 #include "MuR/ImagePrivate.h"
 #include "MuR/Platform.h"
 
-#include "Async/ParallelFor.h"
+#include "MuR/ParallelExecutionUtils.h"
 
-namespace mu
+namespace UE::Mutable::Private
 {
 
     inline void ImageInterpolate(FImage* DestImage, const FImage* BImage, float Factor)
@@ -31,7 +31,10 @@ namespace mu
 		check(BImage->DataStorage.GetNumBatches(NumBatchElems, BytesPerElem) == NumBatches);
 
 		// Generic implementation	
-		auto ProcessBatch = [DestImage, BImage, NumBatchElems, BytesPerElem, FactorUNorm](int32 BatchId)
+		ParallelExecutionUtils::InvokeBatchParallelFor(NumBatches,
+		[
+			DestImage, BImage, NumBatchElems, BytesPerElem, FactorUNorm
+		](int32 BatchId)
 		{
 			TArrayView<uint8> DestView = DestImage->DataStorage.GetBatch(BatchId, NumBatchElems, BytesPerElem);
 			TArrayView<const uint8> BView = BImage->DataStorage.GetBatch(BatchId, NumBatchElems, BytesPerElem);
@@ -60,17 +63,7 @@ namespace mu
 			default:
 				check(false);
 			}
-		};
-
-		if (NumBatches == 1)
-		{
-			ProcessBatch(0);
-		}
-		else if (NumBatches > 1)
-		{
-			ParallelFor(NumBatches, ProcessBatch);
-		}
-
+		});
 	}
 
 }

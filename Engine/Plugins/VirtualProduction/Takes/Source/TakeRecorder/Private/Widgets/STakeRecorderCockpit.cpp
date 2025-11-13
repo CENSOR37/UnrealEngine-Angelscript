@@ -77,6 +77,8 @@
 #include "NamingTokensEngineSubsystem.h"
 #include "NamingTokensSpecifiers.h"
 #include "TakeRecorderNamingTokensData.h"
+#include "Timecode/HitchProtectionFrameRateModel.h"
+#include "Widgets/Layout/SScaleBox.h"
 
 extern UNREALED_API UEditorEngine* GEditor;
 
@@ -392,6 +394,15 @@ void STakeRecorderCockpit::Construct(const FArguments& InArgs)
 
 					+ SHorizontalBox::Slot()
 					.AutoWidth()
+					.Padding(0, 0, 4, 0)
+					.HAlign(HAlign_Center)
+					.VAlign(VAlign_Center)
+					[
+						MakeHitchProtectionMismatchedFrameRateWarningIcon()
+					]
+
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
 					[
 						SNew(SComboButton)
 						.ButtonStyle(FAppStyle::Get(), "NoBorder")
@@ -526,13 +537,19 @@ void STakeRecorderCockpit::UpdateRecordError()
 		return;
 	}
 
-	UTakeRecorderSources*                  SourcesContainer = Sequence->FindMetaData<UTakeRecorderSources>();
-	TArrayView<UTakeRecorderSource* const> SourcesArray     = SourcesContainer ? SourcesContainer->GetSources() : TArrayView<UTakeRecorderSource* const>();
-	UTakeRecorderSource* const* Source = Algo::FindByPredicate(SourcesArray, [](const UTakeRecorderSource* Source)
+	UTakeRecorderSources* SourcesContainer = Sequence->FindMetaData<UTakeRecorderSources>();
+	bool bValidSources = false;
+	if (SourcesContainer)
 	{
-		return Source->bEnabled && Source->IsValid();
-	});
-	if (!Source)
+		TArrayView<UTakeRecorderSource* const> SourcesArray = SourcesContainer->GetSources();
+		UTakeRecorderSource* const* Source = Algo::FindByPredicate(SourcesArray, [](const UTakeRecorderSource* Source)
+		{
+			return Source && Source->bEnabled && Source->IsValid();
+		});
+		bValidSources = Source != nullptr;
+	}
+
+	if (!bValidSources)
 	{
 		RecordErrorText = LOCTEXT("ErrorWidget_NoSources", "There are no currently enabled or valid sources to record from. Please add some above before recording.");
 		return;
@@ -665,6 +682,21 @@ void STakeRecorderCockpit::Tick(const FGeometry& AllottedGeometry, const double 
 void STakeRecorderCockpit::PostUndoRedo()
 {
 	RefreshUndefinedTokens();
+}
+
+TSharedRef<SWidget> STakeRecorderCockpit::MakeHitchProtectionMismatchedFrameRateWarningIcon()
+{
+	return SNew(SScaleBox)
+	[
+		SNew(SImage)
+		.Image(FTakeRecorderStyle::Get().GetBrush("Hitching.MismatchedFrameRate.Icon"))
+		.ColorAndOpacity(FTakeRecorderStyle::Get().GetColor("Hitching.MismatchedFrameRate.Normal"))
+		.Visibility_Lambda([]
+		{
+			return UE::TakeRecorder::HitchProtectionFrameRateModel::ShouldShowFrameRateWarning() ? EVisibility::Visible : EVisibility::Hidden;
+		})
+		.ToolTipText_Lambda([]{ return UE::TakeRecorder::HitchProtectionFrameRateModel::GetMismatchedFrameRateWarningTooltipText(); })
+	];
 }
 
 void STakeRecorderCockpit::Refresh()

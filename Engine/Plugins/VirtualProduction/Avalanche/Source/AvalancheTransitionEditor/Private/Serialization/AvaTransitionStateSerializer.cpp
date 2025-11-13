@@ -4,6 +4,7 @@
 #include "AvaTransitionStateExportData.h"
 #include "AvaTransitionTreeEditorData.h"
 #include "Exporters/Exporter.h"
+#include "Misc/StringOutputDevice.h"
 #include "Factories.h"
 #include "StateTreeState.h"
 #include "UnrealExporter.h"
@@ -149,7 +150,7 @@ bool FAvaTransitionStateSerializer::ImportText(const FString& InText
 	TArray<TObjectPtr<UStateTreeState>>* Children;
 
 	UStateTreeState* const ParentState = InState
-		? InState->Parent
+		? InState->Parent.Get()
 		: nullptr;
 
 	if (ParentState)

@@ -9,8 +9,18 @@
 #include "Engine/RendererSettings.h"
 #include "Fbx/InterchangeFbxTranslator.h"
 #include "Gltf/InterchangeGltfTranslator.h"
+#include "Groom/InterchangeGroomFactory.h"
+#include "Groom/InterchangeGroomCacheFactory.h"
 #include "InterchangeImportLog.h"
 #include "InterchangeManager.h"
+#include "Audio/InterchangeAudioSoundWaveFactory.h"
+#include "Audio/Formats/InterchangeAudioTranslator_AIF.h"
+#include "Audio/Formats/InterchangeAudioTranslator_AIFF.h"
+#include "Audio/Formats/InterchangeAudioTranslator_OGG.h"
+#include "Audio/Formats/InterchangeAudioTranslator_FLAC.h"
+#include "Audio/Formats/InterchangeAudioTranslator_OPUS.h"
+#include "Audio/Formats/InterchangeAudioTranslator_MP3.h"
+#include "Audio/Formats/InterchangeAudioTranslator_WAV.h"
 #include "Material/InterchangeMaterialFactory.h"
 #include "MaterialX/InterchangeMaterialXTranslator.h"
 #include "Mesh/InterchangeGeometryCacheFactory.h"
@@ -31,6 +41,7 @@
 #include "Scene/InterchangeSceneImportAssetFactory.h"
 #include "Scene/InterchangeSceneVariantSetsFactory.h"
 #include "Scene/InterchangeSkeletalMeshActorFactory.h"
+#include "Scene/InterchangeSkyLightActorFactory.h"
 #include "Scene/InterchangeStaticMeshActorFactory.h"
 #include "SpecularProfile/InterchangeSpecularProfileFactory.h"
 #include "Texture/InterchangeDDSTranslator.h"
@@ -60,10 +71,15 @@ class FInterchangeImportModule : public IInterchangeImportModule
 	{
 		return bIsSubstrateEnabled && GInterchangeEnableSubstrate;
 	}
+	virtual bool IsSubstrateAdaptiveGBufferEnabled() const override
+	{
+		return bIsSubstrateAdaptiveGBufferEnabled;
+	}
 
 private:
 
 	bool bIsSubstrateEnabled = false;
+	bool bIsSubstrateAdaptiveGBufferEnabled = false;
 };
 
 IMPLEMENT_MODULE(FInterchangeImportModule, InterchangeImport)
@@ -72,7 +88,11 @@ IMPLEMENT_MODULE(FInterchangeImportModule, InterchangeImport)
 
 void FInterchangeImportModule::StartupModule()
 {
-	bIsSubstrateEnabled = GetDefault<URendererSettings>() ? GetDefault<URendererSettings>()->bEnableSubstrate : false;
+	if (const URendererSettings* RendererSettings = GetDefault<URendererSettings>())
+	{
+		bIsSubstrateEnabled = RendererSettings->bEnableSubstrate;
+		bIsSubstrateAdaptiveGBufferEnabled = RendererSettings->SubstrateGBufferFormat == ESubstrateStorageFormat::Type::AdaptiveBuffer;
+	}
 
 	FInterchangeImportMaterialAsyncHelper& InterchangeMaterialAsyncHelper = FInterchangeImportMaterialAsyncHelper::GetInstance();
 
@@ -88,6 +108,15 @@ void FInterchangeImportModule::StartupModule()
 #endif
 		InterchangeManager.RegisterTranslator(UInterchangeGLTFTranslator::StaticClass());
 		InterchangeManager.RegisterTranslator(UInterchangeOBJTranslator::StaticClass());
+
+		// Audio
+		InterchangeManager.RegisterTranslator(UInterchangeAudioTranslator_AIF::StaticClass());
+		InterchangeManager.RegisterTranslator(UInterchangeAudioTranslator_AIFF::StaticClass());
+		InterchangeManager.RegisterTranslator(UInterchangeAudioTranslator_OGG::StaticClass());
+		InterchangeManager.RegisterTranslator(UInterchangeAudioTranslator_FLAC::StaticClass());
+		InterchangeManager.RegisterTranslator(UInterchangeAudioTranslator_OPUS::StaticClass());
+		InterchangeManager.RegisterTranslator(UInterchangeAudioTranslator_MP3::StaticClass());
+		InterchangeManager.RegisterTranslator(UInterchangeAudioTranslator_WAV::StaticClass());
 
 		//Materials
 		InterchangeManager.RegisterTranslator(UInterchangeMaterialXTranslator::StaticClass());
@@ -108,6 +137,8 @@ void FInterchangeImportModule::StartupModule()
 		InterchangeManager.RegisterFactory(UInterchangeSkeletalMeshFactory::StaticClass());
 		InterchangeManager.RegisterFactory(UInterchangeStaticMeshFactory::StaticClass());
 		InterchangeManager.RegisterFactory(UInterchangeGeometryCacheFactory::StaticClass());
+		InterchangeManager.RegisterFactory(UInterchangeGroomFactory::StaticClass());
+		InterchangeManager.RegisterFactory(UInterchangeGroomCacheFactory::StaticClass());
 		InterchangeManager.RegisterFactory(UInterchangePhysicsAssetFactory::StaticClass());
 		InterchangeManager.RegisterFactory(UInterchangeActorFactory::StaticClass());
 		InterchangeManager.RegisterFactory(UInterchangeLevelFactory::StaticClass());
@@ -121,9 +152,11 @@ void FInterchangeImportModule::StartupModule()
 		InterchangeManager.RegisterFactory(UInterchangeSkeletalMeshActorFactory::StaticClass());
 		InterchangeManager.RegisterFactory(UInterchangeSceneVariantSetsFactory::StaticClass());
 		InterchangeManager.RegisterFactory(UInterchangeLightActorFactory::StaticClass());
+		InterchangeManager.RegisterFactory(UInterchangeSkyLightActorFactory::StaticClass());
 		InterchangeManager.RegisterFactory(UInterchangeSceneImportAssetFactory::StaticClass());
 		InterchangeManager.RegisterFactory(UInterchangeSpecularProfileFactory::StaticClass());
 		InterchangeManager.RegisterFactory(UInterchangeHeterogeneousVolumeActorFactory::StaticClass());
+		InterchangeManager.RegisterFactory(UInterchangeAudioSoundWaveFactory::StaticClass());
 #if WITH_EDITOR
 		// Editor-only because SVT internals like UStreamableSparseVolumeTexture::AppendFrame are editor-only
 		InterchangeManager.RegisterFactory(UInterchangeSparseVolumeTextureFactory::StaticClass());

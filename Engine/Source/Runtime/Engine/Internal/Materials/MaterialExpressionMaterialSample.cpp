@@ -1,11 +1,13 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Materials/MaterialExpressionMaterialSample.h"
-#include "MaterialTypes.h"
+#include "Materials/MaterialParameters.h"
 #include "MaterialDomain.h"
 #include "MaterialShared.h"
 #include "MaterialCompiler.h"
 #include "Materials/Material.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionMaterialSample)
 
 UMaterialExpressionMaterialSample::UMaterialExpressionMaterialSample(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)

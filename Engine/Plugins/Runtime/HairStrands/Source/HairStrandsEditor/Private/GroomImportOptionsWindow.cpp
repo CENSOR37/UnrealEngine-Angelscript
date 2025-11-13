@@ -17,6 +17,8 @@
 #include "Widgets/Text/STextBlock.h"
 #include "GroomAsset.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(GroomImportOptionsWindow)
+
 #define LOCTEXT_NAMESPACE "GroomImportOptionsWindow"
 
 FGroomImportStatus GetGroomImportStatus(UGroomHairGroupsPreview* InDescription, UGroomCacheImportOptions* InGroomCacheImportOptions, UGroomHairGroupsMapping* InGroupMapping)
@@ -145,6 +147,13 @@ FGroomImportStatus GetGroomImportStatus(UGroomHairGroupsPreview* InDescription, 
 void SGroomImportOptionsWindow::UpdateStatus(UGroomHairGroupsPreview* Description) const
 {
 	ImportStatus = GetGroomImportStatus(Description, GroomCacheImportOptions, GroupsMapping);
+	// If a groom is a groom guide-cache and has groom cache compatible asset, remove the 'NoCurve' flags 
+	// which would cause the asset to be reported as invalid
+	if (EnumHasAnyFlags(ImportStatus.Status, EHairDescriptionStatus::NoCurve) &&
+		EnumHasAnyFlags(ImportStatus.Status, EHairDescriptionStatus::GuidesOnlyCompatible))
+	{
+		EnumRemoveFlags(ImportStatus.Status, EHairDescriptionStatus::NoCurve);
+	}
 }
 
 FText GetGroomImportStatusText(FGroomImportStatus In, bool bAddPrefix)

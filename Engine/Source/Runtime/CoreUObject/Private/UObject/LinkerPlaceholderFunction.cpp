@@ -3,13 +3,10 @@
 #include "UObject/LinkerPlaceholderFunction.h"
 
 //------------------------------------------------------------------------------
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(LinkerPlaceholderFunction)
 ULinkerPlaceholderFunction::ULinkerPlaceholderFunction(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
 }
 
-//------------------------------------------------------------------------------
-IMPLEMENT_CORE_INTRINSIC_CLASS(ULinkerPlaceholderFunction, UFunction,
-	{
-	}
-);

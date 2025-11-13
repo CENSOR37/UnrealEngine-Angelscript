@@ -11,6 +11,8 @@
 #include "Widgets/Input/SSpinBox.h"
 #include "Widgets/SOverlay.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeColorConstant)
+
 class UCustomizableObjectNodeRemapPins;
 struct FGeometry;
 struct FPropertyChangedEvent;
@@ -47,8 +49,7 @@ FText UCustomizableObjectNodeColorConstant::GetNodeTitle(ENodeTitleType::Type Ti
 
 FLinearColor UCustomizableObjectNodeColorConstant::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Color);
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(UEdGraphSchema_CustomizableObject::PC_Color);
 }
 
 

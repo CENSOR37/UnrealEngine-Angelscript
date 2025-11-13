@@ -29,6 +29,8 @@
 #include "HAL/LowLevelMemStats.h"
 #include "ProfilingDebugging/MetadataTrace.h"
 #include "Streaming/SimpleStreamableAssetManager.h"
+#include "SceneInterface.h"
+#include "Engine/Engine.h"
 
 #if !STATS
 #include "Async/ParallelFor.h"
@@ -315,10 +317,8 @@ void FRenderAssetStreamingManager::MarkMountedStateDirty(FIoFilenameHash Filenam
 	if (!bRecacheAllFiles && FilenameHash != INVALID_IO_FILENAME_HASH)
 	{
 		LLM_SCOPE(ELLMTag::StreamingManager);
-#if LLM_ALLOW_ASSETS_TAGS
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 		UE_TRACE_METADATA_CLEAR_SCOPE();
 		FScopeLock ScopeLock(&MountedStateDirtyFilesCS);
 		MountedStateDirtyFiles.Emplace(FilenameHash);
@@ -382,10 +382,8 @@ bool FRenderAssetStreamingManager::StreamOutRenderAssetData( int64 RequiredMemor
 {
 	FScopeLock ScopeLock(&CriticalSection);
 	LLM_SCOPE(ELLMTag::StreamingManager);
-#if LLM_ALLOW_ASSETS_TAGS
 	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 	UE_TRACE_METADATA_CLEAR_SCOPE();
 
 	const int64 MaxTempMemoryAllowed = static_cast<int64>(Settings.MaxTempMemoryAllowed) * 1024 * 1024;
@@ -612,7 +610,7 @@ void FRenderAssetStreamingManager::ProcessAddedRenderAssets()
 			Asset->StreamingIndex = StreamingRenderAssets.Num();
 			const int32* NumStreamedMips = nullptr;
 			const int32 NumLODGroups = GetNumStreamedMipsArray(Asset->GetRenderAssetType(), NumStreamedMips);
-			new (StreamingRenderAssets) FStreamingRenderAsset(Asset, NumStreamedMips, NumLODGroups, Settings);
+			new (StreamingRenderAssets) FStreamingRenderAsset(Asset, Asset->SimpleStreamableAssetManagerIndex, NumStreamedMips, NumLODGroups, Settings);
 		}
 	}
 	PendingStreamingRenderAssets.Reset();
@@ -879,10 +877,8 @@ void FRenderAssetStreamingManager::AddLevel( ULevel* Level )
 
 	FScopeLock ScopeLock(&CriticalSection);
 	LLM_SCOPE(ELLMTag::StreamingManager);
-#if LLM_ALLOW_ASSETS_TAGS
 	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 	UE_TRACE_METADATA_CLEAR_SCOPE();
 
 	check(Level);
@@ -1004,10 +1000,8 @@ void FRenderAssetStreamingManager::AddStreamingRenderAsset(UStreamableRenderAsse
 {
 	FScopeLock ScopeLock(&CriticalSection);
 	LLM_SCOPE(ELLMTag::StreamingManager);
-#if LLM_ALLOW_ASSETS_TAGS
 	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 	UE_TRACE_METADATA_CLEAR_SCOPE();
 
 	STAT(GatheredStats.CallbacksCycles = -(int32)FPlatformTime::Cycles();)
@@ -1035,10 +1029,8 @@ void FRenderAssetStreamingManager::RemoveStreamingRenderAsset( UStreamableRender
 	
 	FScopeLock ScopeLock(&CriticalSection);
 	LLM_SCOPE(ELLMTag::StreamingManager);
-#if LLM_ALLOW_ASSETS_TAGS
 	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 	UE_TRACE_METADATA_CLEAR_SCOPE();
 	TArray<FStreamingRenderAsset>& StreamingRenderAssets = GetStreamingRenderAssetsAsyncSafe();
 
@@ -1292,7 +1284,7 @@ void FRenderAssetStreamingManager::NotifyPrimitiveUpdated( const UPrimitiveCompo
 
 		if (bUpdatePrimitive)
 		{
-			FStreamingTextureLevelContext LevelContext(EMaterialQualityLevel::Num, Primitive);
+			FStreamingTextureLevelContext LevelContext(GetCurrentMaterialQualityLevelChecked(), Primitive);
 			DynamicComponentManager.Add(Primitive, LevelContext);
 		}
 	}
@@ -1318,7 +1310,7 @@ void FRenderAssetStreamingManager::NotifyPrimitiveUpdated_Concurrent( const UPri
 	if (bUseDynamicStreaming && Primitive)
 	{
 		FScopeLock ScopeLock(&CriticalSection);
-		FStreamingTextureLevelContext LevelContext(EMaterialQualityLevel::Num);
+		FStreamingTextureLevelContext LevelContext(GetCurrentMaterialQualityLevelChecked());
 		if (DynamicComponentManager.Add(Primitive, LevelContext) == EAddComponentResult::Success)
 		{
 			if (GRenderAssetStreamingEnableStrippingDuplicatePrimitiveComponent>0)
@@ -1771,30 +1763,37 @@ void FRenderAssetStreamingManager::CheckUserSettings()
 
 void FRenderAssetStreamingManager::SetLastUpdateTime()
 {
-	if (FSimpleStreamableAssetManager::IsEnabled())
-	{
-		return;
-	}
-	
 	// Update the last update time.
 	float WorldTime = 0;
 
-	for (int32 LevelIndex = 0; LevelIndex < LevelRenderAssetManagers.Num(); ++LevelIndex)
+	if (FSimpleStreamableAssetManager::IsEnabled())
 	{
-		if (LevelRenderAssetManagers[LevelIndex] == nullptr)
+		if (FSimpleStreamableAssetManager::ShouldConsiderVisibility())
 		{
-			continue;
+			for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			{
+				WorldTime = FRenderAssetStreamingManagerHelper::GetWorldTime(Context.World());
+				if (WorldTime > 0)
+				{
+					break;
+				}
+			}
 		}
-
-		// Update last update time only if there is a reasonable threshold to define visibility.
-		WorldTime = LevelRenderAssetManagers[LevelIndex]->GetWorldTime();
-		if (WorldTime > 0)
+	}
+	else
+	{
+		for (FLevelRenderAssetManager* LevelRenderAssetManager : LevelRenderAssetManagers)
 		{
-			break;
+			// Update last update time only if there is a reasonable threshold to define visibility.
+			WorldTime = LevelRenderAssetManager ? LevelRenderAssetManager->GetWorldTime() : 0.f;
+			if (WorldTime > 0)
+			{
+				break;
+			}
 		}
 	}
 
-	if (WorldTime> 0)
+	if (WorldTime > 0)
 	{
 		LastWorldUpdateTime = WorldTime - .5f;
 	}
@@ -1953,7 +1952,7 @@ void FRenderAssetStreamingManager::UpdateResourceStreaming( float DeltaTime, boo
 		STAT(GatheredStats.CallbacksCycles = 0);
 #if STATS
 		UpdateStats();
-#elif UE_BUILD_TEST
+#elif UE_WITH_RENDER_ASSET_STREAMING_CSV_STATS
 		UpdateCSVOnlyStats();
 #endif // STATS
 	}
@@ -2054,9 +2053,9 @@ void FRenderAssetStreamingManager::UpdateResourceStreaming( float DeltaTime, boo
 
 		STAT(GatheredStats.StreamRenderAssetsCycles += FPlatformTime::Cycles();)
 #if STATS
-			UpdateStats();
-#elif UE_BUILD_TEST
-			UpdateCSVOnlyStats();
+		UpdateStats();
+#elif UE_WITH_RENDER_ASSET_STREAMING_CSV_STATS
+		UpdateCSVOnlyStats();
 #endif // STATS
 	}
 
@@ -2066,6 +2065,11 @@ void FRenderAssetStreamingManager::UpdateResourceStreaming( float DeltaTime, boo
 	}
 
 	TickDeferredMipLevelChangeCallbacks();
+
+	if (GEnableAssetUpdateAbandons && GTickAbandonedRenderAssetUpdatesOnStreamingUpdate)
+	{
+		AbandonedRenderAssetUpdateManager.TickAbandoned();
+	}
 
 	if (bUseThreadingForPerf)
 	{
@@ -2294,6 +2298,12 @@ void FRenderAssetStreamingManager::AddRenderedTextureStats(TMap<FString, FRender
 	}
 }
 
+void FRenderAssetStreamingManager::OnRenderAssetUpdateAbandoned(UStreamableRenderAsset* OwningRenderAsset, TRefCountPtr<class FRenderAssetUpdate>& RenderAssetUpdate)
+{
+	check(GEnableAssetUpdateAbandons);
+	AbandonedRenderAssetUpdateManager.OnAbandoned(OwningRenderAsset, RenderAssetUpdate);
+}
+
 #if !UE_BUILD_SHIPPING
 
 bool FRenderAssetStreamingManager::HandleDumpTextureStreamingStatsCommand( const TCHAR* Cmd, FOutputDevice& Ar )
@@ -2437,7 +2447,7 @@ bool FRenderAssetStreamingManager::HandleListStreamingRenderAssetsCommand( const
 #if WITH_EDITORONLY_DATA
 			if (StaticMesh)
 			{
-				LODGroupName = StaticMesh->LODGroup.ToString();
+				LODGroupName = StaticMesh->GetLODGroup().ToString();
 			}
 #endif
 			UE_LOG(LogContentStreaming, Log, TEXT("    CurrentLOD=%d WantedLOD=%d MaxAllowedLOD=%d NumLODs=%d NumForcedLODs=%d LastRenderTime=%s BudgetBias=%d Group=%s"),
@@ -2870,11 +2880,29 @@ bool FRenderAssetStreamingManager::HandleInvestigateRenderAssetCommand(const TCH
 		StreamingData.ComputeViewInfoExtras(Settings);
 		StreamingData.UpdateBoundSizes_Async(Settings);
 
+		const bool bInvestigateAll = InvestigateAssetName == TEXT("*");
+		TArray<int32> AssetIndices;
+		AssetIndices.Reserve(StreamingRenderAssets.Num());
 		for (int32 AssetIndex = 0; AssetIndex < StreamingRenderAssets.Num(); ++AssetIndex)
 		{
+			AssetIndices.Add(AssetIndex);
+		}
+
+		// When investigating all assets, sort render asset based on their full name to facilitate diffing
+		if (bInvestigateAll)
+		{
+			AssetIndices.Sort([&StreamingRenderAssets](const int32& A, const int32& B)
+			{
+				return StreamingRenderAssets[A].RenderAsset->GetFullName() < StreamingRenderAssets[B].RenderAsset->GetFullName();
+			});
+		}
+
+		for (int32 i = 0; i < AssetIndices.Num(); ++i)
+		{
+			int32 AssetIndex = AssetIndices[i];
 			FStreamingRenderAsset& StreamingRenderAsset = StreamingRenderAssets[AssetIndex];
 			FString AssetName = StreamingRenderAsset.RenderAsset->GetFullName();
-			if (AssetName.Contains(InvestigateAssetName))
+			if (bInvestigateAll || AssetName.Contains(InvestigateAssetName))
 			{
 				UStreamableRenderAsset* RenderAsset = StreamingRenderAsset.RenderAsset;
 				if (!RenderAsset) continue;
@@ -2891,7 +2919,7 @@ bool FRenderAssetStreamingManager::HandleInvestigateRenderAssetCommand(const TCH
 #if WITH_EDITORONLY_DATA
 				if (StaticMesh)
 				{
-					LODGroupName = StaticMesh->LODGroup.ToString();
+					LODGroupName = StaticMesh->GetLODGroup().ToString();
 				}
 #endif
 				// put this up in some shared code somewhere in FGenericPlatformMemory
@@ -3188,24 +3216,17 @@ bool FRenderAssetStreamingManager::Exec( UWorld* InWorld, const TCHAR* Cmd, FOut
 	return false;
 }
 
-void FRenderAssetStreamingManager::AddReferencedObjects(FReferenceCollector& Collector)
+float FRenderAssetStreamingManagerHelper::GetWorldTime(UWorld* InWorld)
 {
-	/* [Note] UStreamableRenderAsset is registering/unregistering from manager
-	 * during the creation/destruction - providing reference to GC will prevent
-	 * Asset destruction -> unregistration but in rare case of background task
-	 * FRenderAssetStreamingMipCalcTask::DoWork when in spans for more than one frame
-	 * it might try touch Asset that just has been removed so to prevent this
-	 * we provide GC with referenced assets only if there is a background task running
-	 */
-	if(!AsyncWork->IsDone())
+	// When paused, updating the world time sometimes break visibility logic.
+	if (InWorld && !InWorld->IsPaused())
 	{
-		for (TObjectPtr<UStreamableRenderAsset>& ReferencedRenderAsset : ReferencedRenderAssets)
+		// In the editor, we only return a time for the PIE world.
+		if (!GIsEditor || (InWorld->IsPlayInEditor() && InWorld->Scene && InWorld->Scene->GetFrameNumber()))
 		{
-			Collector.AddReferencedObject(ReferencedRenderAsset);
+			return InWorld->GetTimeSeconds();
 		}
 	}
-}
-FString FRenderAssetStreamingManager::GetReferencerName() const
-{
-	return FString(TEXT("FRenderAssetStreamingManager"));
+
+	return 0.f;
 }

@@ -3,10 +3,11 @@
 #pragma once
 
 #include "IWaveformTransformation.h"
+#include "InputCore.h"
 
 #include "WaveformTransformationMarkers.generated.h"
 
-DECLARE_LOG_CATEGORY_EXTERN(LogWaveformTransformationMarkers, Log, All);
+#define UE_API WAVEFORMTRANSFORMATIONS_API
 
 class USoundWave;
 
@@ -21,32 +22,48 @@ enum class ELoopModificationControls : uint8
 	DecreaseIncrement,
 	SelectNextLoop,
 	SelectPreviousLoop,
+	LeftHandleNextZeroCrossing,
+	LeftHandlePreviousZeroCrossing,
+	RightHandleNextZeroCrossing,
+	RightHandlePreviousZeroCrossing,
 };
 
 //Used to make CuePoints work with PropertyHandles
-UCLASS(BlueprintType, DefaultToInstanced)
-class WAVEFORMTRANSFORMATIONS_API UWaveCueArray : public UObject
+UCLASS(MinimalAPI, BlueprintType, DefaultToInstanced)
+class UWaveCueArray : public UObject
 {
 	GENERATED_BODY()
 public:
-	void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent);
-	
-	//If uninitialized, init Marker array
-	void InitMarkersIfNotSet(const TArray<FSoundWaveCuePoint>& InMarkers);
-	//Uninitialize and empty Marker array
-	void Reset();
+#if WITH_EDITOR
+	UE_API void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 
-	void EnableLoopRegion(FSoundWaveCuePoint* OutSoundWaveCue);
+	UE_API void PostEditChangeChainProperty(struct FPropertyChangedChainEvent& PropertyChangedEvent) override;
+#endif // WITH_EDITOR
+
+	//If uninitialized, init Marker array
+	UE_API void InitMarkersIfNotSet(const TArray<FSoundWaveCuePoint>& InMarkers);
+	//Uninitialize and empty Marker array
+	UE_API void Reset();
+
+	UE_API void EnableLoopRegion(FSoundWaveCuePoint* OutSoundWaveCue, bool bSetLoopRegion = true);
 
 	UPROPERTY(EditAnywhere, Category = "Markers")
 	TArray<FSoundWaveCuePoint> CuesAndLoops;
 	int32 SelectedCue = INDEX_NONE;
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+	UE_DEPRECATED(5.7, "ModifyMarkerLoopRegionDelegate has been deprecated.")
 	DECLARE_DELEGATE_OneParam(ModifyMarkerLoopRegionDelegate, ELoopModificationControls);
+	UE_DEPRECATED(5.7, "ModifyMarkerLoop has been deprecated.")
 	ModifyMarkerLoopRegionDelegate ModifyMarkerLoop;
 
+	UE_DEPRECATED(5.7, "CycleMarkerLoopRegionDelegate has been deprecated.")
 	DECLARE_DELEGATE_OneParam(CycleMarkerLoopRegionDelegate, ELoopModificationControls);
+	UE_DEPRECATED(5.7, "CycleMarkerLoop has been deprecated.")
 	CycleMarkerLoopRegionDelegate CycleMarkerLoop;
+
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	// To minimize complexity while supporting all common editing cases, loops have a min length of 10 frames
 	static constexpr int64 MinLoopSize = 10;
@@ -59,11 +76,11 @@ private:
 	bool bIsInitialized = false;
 };
 
-class WAVEFORMTRANSFORMATIONS_API FWaveTransformationMarkers : public Audio::IWaveTransformation
+class FWaveTransformationMarkers : public Audio::IWaveTransformation
 {
 public:
-	explicit FWaveTransformationMarkers(double InStartLoopTime, double InEndLoopTime);
-	virtual void ProcessAudio(Audio::FWaveformTransformationWaveInfo& InOutWaveInfo) const override;
+	UE_API explicit FWaveTransformationMarkers(double InStartLoopTime, double InEndLoopTime);
+	UE_API virtual void ProcessAudio(Audio::FWaveformTransformationWaveInfo& InOutWaveInfo) const override;
 
 	virtual constexpr Audio::ETransformationPriority FileChangeLengthPriority() const override { return Audio::ETransformationPriority::Low; }
 
@@ -72,15 +89,17 @@ private:
 	double EndLoopTime = 0.0;
 };
 
-UCLASS()
-class WAVEFORMTRANSFORMATIONS_API UWaveformTransformationMarkers : public UWaveformTransformationBase
+UCLASS(MinimalAPI)
+class UWaveformTransformationMarkers : public UWaveformTransformationBase
 {
 	GENERATED_BODY()
 public:
-	UWaveformTransformationMarkers(const FObjectInitializer& ObjectInitializer);
+	UE_API UWaveformTransformationMarkers(const FObjectInitializer& ObjectInitializer);
 
 #if WITH_EDITOR
-	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	
+	virtual void PostEditUndo() override;
 #endif // WITH_EDITOR
 
 	UPROPERTY(VisibleAnywhere, Category = "Markers")
@@ -92,37 +111,64 @@ public:
 	// When EndLoopTime is < 0 it skips processing the audio in FWaveTransformationMarkers::ProcessAudio 
 	UPROPERTY(EditAnywhere, Category = "Loop Preview")
 	double EndLoopTime = -1.0;
+protected:
 	UPROPERTY(EditAnywhere, Category = "Loop Preview")
 	bool bIsPreviewingLoopRegion = false;
+public:
+	UE_API virtual Audio::FTransformationPtr CreateTransformation() const override;
 
-	
-	virtual Audio::FTransformationPtr CreateTransformation() const override;
+	UE_API void UpdateConfiguration(FWaveTransformUObjectConfiguration& InOutConfiguration) override;
+	UE_API void OverwriteTransformation() override;
 
-	void UpdateConfiguration(FWaveTransformUObjectConfiguration& InOutConfiguration) override;
-	void OverwriteTransformation() override;
-	virtual constexpr Audio::ETransformationPriority GetTransformationPriority() const { return Audio::ETransformationPriority::Low; }
+	UE_DEPRECATED(5.7, "ModifyMarkerLoopRegion const has been deprecated, use the non-const version")
+	UE_API void ModifyMarkerLoopRegion(ELoopModificationControls Modification) const;
+	UE_DEPRECATED(5.7, "CycleMarkerLoopRegion const has been deprecated, use the non-const version")
+	UE_API void CycleMarkerLoopRegion(ELoopModificationControls Modification) const;
 
-	void ModifyMarkerLoopRegion(ELoopModificationControls Modification) const;
-	void CycleMarkerLoopRegion(ELoopModificationControls Modification) const;
+	// Shift marker and loop region bounds with toolkit commands bound in the waveform editor
+	UE_API void ModifyMarkerLoopRegion(ELoopModificationControls Modification, const TArray<float> &PCMArray, float NoiseThreshold = 0.01f);
+	// Set SelectedCue by cycling through cues and loops with toolkit commands bound in the waveform editor
+	UE_API void CycleMarkerLoopRegion(ELoopModificationControls Modification);
 
-	void ResetLoopPreviewing();
+	UE_API int64 GetFramesToNextZeroCrossing(int64 StartFrame, int64 EndFrame, const TArray<float>& PCMArray, bool bCheckIncrementing, float NoiseThreshold) const;
+	UE_API int64 CheckZeroCrossingFrame(int64 CurrentFrame, const TArray<float>& PCMArray, bool& bAllFramesPositiveLastFrame, bool& bAllFramesNegativeLastFrame, bool& bAllFramesLowNoiseLastFrame, float NoiseThreshold) const;
+
+	UE_API bool IsLoopRegionActive() const;
+	UE_API void SetLoopPreviewing();
+
+	// Returns true if reset
+	UE_API bool ResetLoopPreviewing();
+	// Returns true if reset
+	UE_API bool AdjustLoopPreviewIfNotAligned();
 
 #if WITH_EDITOR
-	void OverwriteSoundWaveData(USoundWave& InOutSoundWave) override;
-	void GetTransformationInfo(FWaveformTransformationInfo& InOutTransformationInfo) const override;
+	UE_API void OverwriteSoundWaveData(USoundWave& InOutSoundWave) override;
+	UE_API void GetTransformationInfo(FWaveformTransformationInfo& InOutTransformationInfo) const override;
 #endif //WITH_EDITOR
 
+	UE_API FSoundWaveCuePoint* GetSelectedMarker() const;
+
 private:
+	
+	UE_API void PreviewSelectedLoop();
+	UE_API void SetIsPreviewingLoopRegion(double InStartTime, double InEndTime, bool bIsPreviewing);
+	UE_API void SelectLoopRegionByKeyboard(const FKey& PressedKey);
+	
+	int32 SelectedIncrement = 2;
+
 	float SampleRate = 0.f;
 	float AvailableWaveformDuration = -1.f;
+	int32 NumChannels = 0;
+	int64 NumAvailableSamples = 0;
 
-	/* Made a UPROPERTY so that it is captured when the soundwave is duplicated during export
-	 * Given these specifiers to prevent a crash in the property handle caching system used for transformations
-	 * Note: hidden in the details panel by the IPropertyTypeCustomization
-	 */
-	UPROPERTY(VisibleAnywhere, Category = "Markers")
+	// Made a UPROPERTY so that it is captured when the soundwave is duplicated during export
+	UPROPERTY()
 	int64 StartFrameOffset = 0;
 
 	bool bCachedIsPreviewingLoopRegion = false;
 	bool bCachedSoundWaveLoopState = false;
+
+	bool bHasLoggedCutByLoop = false;
 };
+
+#undef UE_API

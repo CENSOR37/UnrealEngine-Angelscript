@@ -13,6 +13,7 @@ namespace UnrealBuildTool.Rules
 					"Core",
 					"CoreUObject",
 					"Engine",
+					"HairStrandsCore",
 					"InterchangeCore",
 					"InterchangeCommon",
 					"InterchangeDispatcher",
@@ -31,6 +32,7 @@ namespace UnrealBuildTool.Rules
 				new string[]
 				{
 					"AssetRegistry",
+					"AudioMixer",
 					"CinematicCamera",
 					"ClothingSystemRuntimeCommon",
 					"GeometryCache",
@@ -53,13 +55,22 @@ namespace UnrealBuildTool.Rules
 				bEnableExceptions = true;
 				bDisableAutoRTFMInstrumentation = true;
 
+				// Public because MaterialX headers are #include'd in
+				// public InterchangeImport headers.
+				PublicDependencyModuleNames.AddRange(
+					new string[]
+					{
+						"MaterialX"
+					}
+				);
+
 				PrivateDependencyModuleNames.AddRange(
 					new string[]
 					{
 						"BSPUtils",
+						"HairStrandsEditor",
 						"InterchangeFbxParser",
 						"MaterialEditor",
-						"MaterialX",
 						"SkeletalMeshUtilitiesCommon",
 						"UnrealEd",
 						"VariantManager",

@@ -3,13 +3,16 @@
 #include "Columns/NavigationToolTakeColumn.h"
 #include "Items/NavigationToolSequence.h"
 #include "INavigationToolView.h"
-#include "Items/INavigationToolItem.h"
 #include "Widgets/Columns/SNavigationToolTake.h"
+#include "Widgets/SNavigationToolTreeRow.h"
+#include "Widgets/Views/SHeaderRow.h"
 
 #define LOCTEXT_NAMESPACE "NavigationToolTakeColumn"
 
 namespace UE::SequenceNavigator
 {
+
+UE_SEQUENCER_DEFINE_CASTABLE(FNavigationToolTakeColumn)
 
 FText FNavigationToolTakeColumn::GetColumnDisplayNameText() const
 {
@@ -36,16 +39,11 @@ SHeaderRow::FColumn::FArguments FNavigationToolTakeColumn::ConstructHeaderRowCol
 		.OnGetMenuContent(InView, &INavigationToolView::GetColumnMenuContent, ColumnId);
 }
 
-TSharedRef<SWidget> FNavigationToolTakeColumn::ConstructRowWidget(const FNavigationToolItemRef& InItem
+TSharedRef<SWidget> FNavigationToolTakeColumn::ConstructRowWidget(const FNavigationToolViewModelPtr& InItem
 	, const TSharedRef<INavigationToolView>& InView
 	, const TSharedRef<SNavigationToolTreeRow>& InRow)
 {
-	if (!InItem->IsA<FNavigationToolSequence>())
-	{
-		return SNullWidget::NullWidget;
-	}
-
-	return SNew(SNavigationToolTake, InItem, InView, InRow);
+	return SNew(SNavigationToolTake, InItem.ImplicitCast(), InView, InRow);
 }
 
 } // namespace UE::SequenceNavigator

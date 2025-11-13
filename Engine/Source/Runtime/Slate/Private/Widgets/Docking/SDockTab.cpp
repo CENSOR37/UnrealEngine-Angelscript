@@ -75,6 +75,11 @@ FReply SDockTab::OnMouseButtonDoubleClick( const FGeometry& MyGeometry, const FP
 
 FReply SDockTab::OnDragDetected( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent  )
 {
+	if (IsTabLocked())
+	{
+		return FReply::Unhandled();
+	}
+
 	// Need to remember where within a tab we grabbed
 	const FVector2D TabGrabOffset = MyGeometry.AbsoluteToLocal( MouseEvent.GetScreenSpacePosition() );
 	const FVector2D TabSize = MyGeometry.GetLocalSize();
@@ -275,9 +280,10 @@ ETabRole SDockTab::GetVisualTabRole() const
 		{
 			bNomadMajorStyle = GetParent()->GetDockArea()->GetTabManager() == FGlobalTabmanager::Get();
 		}
-		else
+		// If we have a parent docking area but no docking tab well. We are in drawer. In this case we will not use the major style.
+		else if (!GetParent().IsValid() && !ParentDockingAreaPtr.IsValid())
 		{
-			// We are dragging or have no parent, but we are not dragging over anything, assume major
+			// We are dragging, but we are not dragging over anything, assume major
 			bNomadMajorStyle = true;
 		}
 
@@ -338,7 +344,13 @@ const FTabId SDockTab::GetLayoutIdentifier() const
 void SDockTab::SetParent(TSharedPtr<SDockingTabWell> Parent)
 {
 	ParentPtr = Parent;
+	ParentDockingAreaPtr = nullptr;
 	OnParentSet();
+}
+
+void SDockTab::SetParentDockingArea(TSharedPtr<SDockingArea> Parent)
+{
+	ParentDockingAreaPtr = Parent;
 }
 
 TSharedPtr<SDockingTabWell> SDockTab::GetParent() const
@@ -359,15 +371,22 @@ TSharedPtr<SDockingTabStack> SDockTab::GetParentDockTabStack() const
 void SDockTab::RemoveTabFromParent()
 {
 	OnTabClosed.ExecuteIfBound(SharedThis(this));
-	if (ParentPtr.IsValid())
-	{
-		ParentPtr.Pin()->RemoveAndDestroyTab(SharedThis(this), SDockingNode::TabRemoval_Closed);
-	}
+	RemoveTabFromParent_Internal();
 }
 
 TSharedPtr<SDockingArea> SDockTab::GetDockArea() const
 {
-	return ParentPtr.IsValid() ? ParentPtr.Pin()->GetDockArea() : TSharedPtr<SDockingArea>();
+	if (TSharedPtr<SDockingArea> DockingArea = ParentDockingAreaPtr.Pin())
+	{
+		return DockingArea;
+	}
+
+	if (TSharedPtr<SDockingTabWell> Parent = ParentPtr.Pin())
+	{
+		return Parent->GetDockArea();
+	}
+
+	return {};
 }
 
 TSharedPtr<SWindow> SDockTab::GetParentWindow() const
@@ -405,6 +424,13 @@ void SDockTab::ActivateInParent(ETabActivationCause InActivationCause)
 	}
 
 	OnTabActivated.ExecuteIfBound(SharedThis(this), InActivationCause);
+
+	if (InActivationCause != UserClickedOnTab || !GetContent()->SupportsKeyboardFocus())
+	{
+		return;
+	}
+
+	FSlateApplication::Get().SetKeyboardFocus(GetContent(), EFocusCause::SetDirectly);
 }
 
 void SDockTab::SetTabManager( const TSharedPtr<FTabManager>& InTabManager)
@@ -566,6 +592,7 @@ void SDockTab::Construct( const FArguments& InArgs )
 	this->TabWellContentRight = InArgs._TabWellContentRight.Widget;
 	this->TabRole = InArgs._TabRole;
 	this->OnTabClosed = InArgs._OnTabClosed;
+	this->OnTabActivated = InArgs._OnTabActivated;
 	this->OnCanCloseTab = InArgs._OnCanCloseTab;
 	this->bCanEverClose = InArgs._CanEverClose;
 	this->OnPersistVisualState = InArgs._OnPersistVisualState;
@@ -643,7 +670,7 @@ void SDockTab::Construct( const FArguments& InArgs )
 				+ SHorizontalBox::Slot()
 				.AutoWidth()
 				.VAlign(VAlign_Center)
-				.Padding(0, 0, 5, 0)
+				.Padding(IsTabNameHidden() ? FMargin(0) : FMargin(0, 0, 5, 0))
 				[
 					SNew(SBorder)
 					// Don't allow active tab overlay to absorb mouse clicks
@@ -698,7 +725,7 @@ void SDockTab::Construct( const FArguments& InArgs )
 
 				+ SHorizontalBox::Slot()
 				.AutoWidth()
-				.HAlign(HAlign_Right)
+				.HAlign(IsTabNameHidden() ? HAlign_Left : HAlign_Right)
 				.VAlign(VAlign_Center)
 				[
 					SNew(SButton)
@@ -779,6 +806,25 @@ void SDockTab::CheckTabAllowed()
 			}
 		}
 	}
+}
+
+void SDockTab::RemoveTabFromParent_Internal()
+{
+	// Keep this object alive until the end of this method since it may die by the time RemoveAndDestroyTab returns
+	TSharedRef<SDockTab> This = SharedThis(this);
+	if (ParentPtr.IsValid())
+	{
+		ParentPtr.Pin()->RemoveAndDestroyTab(This, SDockingNode::TabRemoval_Closed);
+	}
+	else if (TSharedPtr<SDockingArea> DockingArea = ParentDockingAreaPtr.Pin())
+	{
+		// Tab is hosted in a panel drawer
+		DockingArea->ClosePanelDrawerForTransfer();
+		DockingArea->RemoveHiddenInactivePanelDrawerTab(This);
+	}
+
+	ParentPtr.Reset();
+	ParentDockingAreaPtr.Reset();
 }
 
 const FDockTabStyle& SDockTab::GetCurrentStyle() const
@@ -912,7 +958,7 @@ void SDockTab::SetTabLabelSuffix(const TAttribute<FText>& InTabLabelSuffix)
 	TabLabelSuffix = InTabLabelSuffix;
 }
 
-void SDockTab::SetTabLabelOverflowPolicy(ETextOverflowPolicy InOverflowPolicy) const
+void SDockTab::SetTabLabelOverflowPolicy(TOptional<ETextOverflowPolicy> InOverflowPolicy) const
 {
 	if (LabelWidget.IsValid())
 	{
@@ -980,7 +1026,7 @@ EVisibility SDockTab::HandleIsCloseButtonVisible() const
 	TSharedPtr<FTabManager> Manager = MyTabManager.Pin();
 	const bool bIsVisibled = IsHovered() || IsForeground();
 	const bool bIsTabCloseable = Manager == nullptr || Manager->IsTabCloseable(SharedThis(this));
-	return bCanEverClose && bIsVisibled && bIsTabCloseable ? EVisibility::Visible : EVisibility::Hidden;
+	return bCanEverClose && !IsTabLocked() && bIsVisibled && bIsTabCloseable ? EVisibility::Visible : EVisibility::Hidden;
 }
 
 TOptional<FVector2D> SDockTab::GetTabIconSize() const
@@ -989,6 +1035,11 @@ TOptional<FVector2D> SDockTab::GetTabIconSize() const
 }
 
 bool SDockTab::CanCloseTab() const
+{
+	return CanCloseTab(false);
+}
+
+bool SDockTab::CanCloseTab(bool bIgnoreLockedTabs) const
 {
 	// Check the below conditions separately and early out to prevent the OnCanCloseTab delegate
 	// from being called if we already know we cannot close the tab.
@@ -1003,7 +1054,15 @@ bool SDockTab::CanCloseTab() const
 	{
 		return false;
 	}
-	
+
+	if (!bIgnoreLockedTabs)
+	{
+		if (IsTabLocked())
+		{
+			return false;
+		}
+	}
+
 	if (OnCanCloseTab.IsBound() && !OnCanCloseTab.Execute())
 	{
 		return false;
@@ -1035,6 +1094,12 @@ bool SDockTab::RequestCloseTab()
 	}
 
 	return bCanCloseTabNow;
+}
+
+bool SDockTab::IsTabLocked() const
+{
+	const TSharedPtr<SDockingTabStack>& StackTab = GetParentDockTabStack();
+	return StackTab.IsValid() ? StackTab->IsTabLocked(SharedThis(this)) : false;
 }
 
 void SDockTab::PersistVisualState()
@@ -1075,4 +1140,14 @@ void SDockTab::SetParentDockTabStackTabWellHidden(bool bIsTabWellHidden)
 			ParentStack->SetTabWellHidden(false);
 		}
 	}
+}
+
+bool SDockTab::IsTabNameHidden() const
+{
+	return bIsTabNameHidden;
+}
+
+void SDockTab::SetIsTabNameHidden(bool bInIsTabNameHidden)
+{
+	bIsTabNameHidden = bInIsTabNameHidden;
 }

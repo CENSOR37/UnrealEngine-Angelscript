@@ -2,8 +2,6 @@
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "VerseVM/VVMWeakCellMap.h"
-#include "Async/ExternalMutex.h"
-#include "Async/UniqueLock.h"
 #include "VerseVM/Inline/VVMCellInline.h"
 #include "VerseVM/VVMNativeAllocationGuard.h"
 #include "VerseVM/VVMWriteBarrier.h"
@@ -17,8 +15,7 @@ TGlobalTrivialEmergentTypePtr<&VWeakCellMap::StaticCppClassInfo> VWeakCellMap::G
 VCell* VWeakCellMap::Find(FAccessContext Context, VCell* Key)
 {
 	V_DIE_UNLESS(Key);
-	UE::FExternalMutex ExternalMutex(Mutex);
-	UE::TUniqueLock Lock(ExternalMutex);
+	FCellUniqueLock Lock(Mutex);
 	VCell** Result = Map.Find(Key);
 	if (Result)
 	{
@@ -34,8 +31,7 @@ void VWeakCellMap::Add(FAccessContext Context, VCell* Key, VCell* Value)
 {
 	V_DIE_UNLESS(Key);
 	V_DIE_UNLESS(Value);
-	UE::FExternalMutex ExternalMutex(Mutex);
-	UE::TUniqueLock Lock(ExternalMutex);
+	FCellUniqueLock Lock(Mutex);
 	TNativeAllocationGuard NativeAllocationGuard(this);
 	Context.RunWriteBarrierNonNull(Value);
 	Key->AddWeakMapping(this, Value);
@@ -45,8 +41,7 @@ void VWeakCellMap::Add(FAccessContext Context, VCell* Key, VCell* Value)
 void VWeakCellMap::Remove(VCell* Key)
 {
 	V_DIE_UNLESS(Key);
-	UE::FExternalMutex ExternalMutex(Mutex);
-	UE::TUniqueLock Lock(ExternalMutex);
+	FCellUniqueLock Lock(Mutex);
 	TNativeAllocationGuard NativeAllocationGuard(this);
 	Key->RemoveWeakMapping(this);
 	Map.Remove(Key);
@@ -55,8 +50,7 @@ void VWeakCellMap::Remove(VCell* Key)
 template <typename TVisitor>
 void VWeakCellMap::VisitReferencesImpl(TVisitor& Visitor)
 {
-	UE::FExternalMutex ExternalMutex(Mutex);
-	UE::TUniqueLock Lock(ExternalMutex);
+	FCellUniqueLock Lock(Mutex);
 	for (auto It = Map.CreateIterator(); It; ++It)
 	{
 		if (Visitor.IsMarked(It->Key, TEXT("Key")))
@@ -69,8 +63,7 @@ void VWeakCellMap::VisitReferencesImpl(TVisitor& Visitor)
 
 void VWeakCellMap::ConductCensusImpl()
 {
-	UE::FExternalMutex ExternalMutex(Mutex);
-	UE::TUniqueLock Lock(ExternalMutex);
+	FCellUniqueLock Lock(Mutex);
 	TNativeAllocationGuard NativeAllocationGuard(this);
 	V_DIE_UNLESS(FHeap::IsMarked(this));
 	for (auto It = Map.CreateIterator(); It; ++It)

@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Retargeter/RetargetOps/IKChainsOp.h"
 
@@ -6,7 +6,7 @@
 #include "Retargeter/RetargetOps/FKChainsOp.h"
 #include "Retargeter/RetargetOps/PelvisMotionOp.h"
 #include "Retargeter/RetargetOps/RunIKRigOp.h"
-#include "Retargeter/RetargetOps/StrideWarpingOp.h"
+#include "IKRigObjectVersion.h"
 
 #if WITH_EDITOR
 #include "PrimitiveDrawInterface.h"
@@ -15,65 +15,9 @@
 #include "IKRigDebugRendering.h"
 #endif
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(IKChainsOp)
+
 #define LOCTEXT_NAMESPACE "IKChainsOp"
-
-
-bool FSourceChainIK::Initialize(const FResolvedBoneChain& InSourceBoneChain, FIKRigLogger& InLog)
-{
-	if (InSourceBoneChain.BoneIndices.Num() < 2)
-	{
-		InLog.LogWarning(LOCTEXT("SourceChainLessThanThree", "IK Chains Op: trying to retarget source bone chain with IK but it has less than 2 joints."));
-		return false;
-	}
-
-	SourceBoneChain = &InSourceBoneChain;
-	StartBoneIndex = InSourceBoneChain.BoneIndices[0];
-	EndBoneIndex = InSourceBoneChain.BoneIndices.Last();
-	
-	const FTransform& End = InSourceBoneChain.RefPoseGlobalTransforms.Last();
-	PreviousEndPosition = End.GetTranslation();
-	InitialEndPosition = End.GetTranslation();
-	InitialEndRotation = End.GetRotation();
-
-	const FTransform& Start = InSourceBoneChain.RefPoseGlobalTransforms[0];
-	const float Length = static_cast<float>((Start.GetTranslation() - InitialEndPosition).Size());
-
-	if (Length <= UE_KINDA_SMALL_NUMBER)
-	{
-		InLog.LogWarning(LOCTEXT("SourceZeroLengthIK", "IK Chains Op: found zero-length source bone chain."));
-		return false;
-	}
-
-	InvInitialLength = 1.0f / Length;
-
-	return true;
-}
-
-bool FTargetChainIK::Initialize(const FResolvedBoneChain& InTargetBoneChain, FIKRigLogger& InLog)
-{
-	if (InTargetBoneChain.BoneIndices.Num() < 3)
-	{
-		InLog.LogWarning(LOCTEXT("TargetChainLessThanThree", "IK Chains Op: trying to retarget target bone chain with IK but it has less than 3 joints."));
-		return false;
-	}
-
-	TargetBoneChain = &InTargetBoneChain;
-	BoneIndexA = InTargetBoneChain.BoneIndices[0];
-	BoneIndexC = InTargetBoneChain.BoneIndices.Last();
-	const FTransform& Last = InTargetBoneChain.RefPoseGlobalTransforms.Last();
-	PrevEndPosition = Last.GetLocation();
-	InitialEndPosition = Last.GetTranslation();
-	InitialEndRotation = Last.GetRotation();
-	InitialLength = static_cast<float>((InTargetBoneChain.RefPoseGlobalTransforms[0].GetTranslation() - Last.GetTranslation()).Size());
-
-	if (InitialLength <= UE_KINDA_SMALL_NUMBER)
-	{
-		InLog.LogWarning(LOCTEXT("TargetZeroLengthIK", "IK Retargeter trying to retarget target bone chain with IK, but it is zero length!"));
-		return false;
-	}
-	
-	return true;
-}
 
 bool FIKChainRetargeter::Initialize(
 	const FResolvedBoneChain& InSourceBoneChain,
@@ -81,74 +25,124 @@ bool FIKChainRetargeter::Initialize(
 	const FRetargetIKChainSettings& InSettings,
 	FIKRigLogger& InLog)
 {
-	bool bIsInitialized = true;
+	if (InSourceBoneChain.BoneIndices.Num() < 2)
+	{
+		InLog.LogWarning(LOCTEXT("SourceChainLessThanThree", "IK Chains Op: trying to retarget source bone chain with IK but it has less than 2 joints."));
+		return false;
+	}
+
+	// store pointers to required data
+	SourceBoneChain = &InSourceBoneChain;
+	TargetBoneChain = &InTargetBoneChain;
 	Settings = &InSettings;
-	bIsInitialized &= Source.Initialize(InSourceBoneChain, InLog);
-	bIsInitialized &= Target.Initialize(InTargetBoneChain, InLog);
-	return bIsInitialized;
+	
+	// cache initial length of SOURCE chain
+	const FTransform& InitialSourceStartGlobal = InSourceBoneChain.RefPoseGlobalTransforms[0];
+	const FTransform& InitialSourceEndGlobal = InSourceBoneChain.RefPoseGlobalTransforms.Last();
+	const float InitialStartLength = static_cast<float>((InitialSourceStartGlobal.GetLocation() - InitialSourceEndGlobal.GetLocation()).Size());
+	if (InitialStartLength <= UE_KINDA_SMALL_NUMBER)
+	{
+		InLog.LogWarning(LOCTEXT("SourceZeroLengthIK", "IK Chains Op: found zero-length source bone chain."));
+		return false;
+	}
+	InvInitialLengthSource = 1.0f / InitialStartLength;
+
+	// cache initial length of TARGET chain
+	const FTransform& InitialTargetStartGlobal = InTargetBoneChain.RefPoseGlobalTransforms[0];
+	const FTransform& InitialTargetEndGlobal = InTargetBoneChain.RefPoseGlobalTransforms.Last();
+	InitialTargetChainLength = static_cast<float>((InitialTargetStartGlobal.GetTranslation() - InitialTargetEndGlobal.GetTranslation()).Size());
+	if (InitialTargetChainLength <= UE_KINDA_SMALL_NUMBER)
+	{
+		InLog.LogWarning(LOCTEXT("TargetZeroLengthIK", "IK Retargeter trying to retarget target bone chain with IK, but it is zero length!"));
+		return false;
+	}
+
+	// TODO
+	InitialTargetEndRelativeToSourceEnd = InitialTargetEndGlobal.GetRelativeTransform(InitialSourceEndGlobal);
+
+	return true;
 }
 
-void FIKChainRetargeter::EncodePose(const TArray<FTransform>& InSourceGlobalPose)
+const FTransform& FIKChainRetargeter::GenerateGoalTransform(
+	const FIKRetargetPelvisMotionOp* InPelvisMotionOp,
+	const TArray<FTransform>& InSourceGlobalPose,
+	const TArray<FTransform>& InTargetGlobalPose,
+	const FRetargetSkeleton& InSourceSkeleton,
+	const FRetargetSkeleton& InTargetSkeleton)
 {
-	const FVector Start = InSourceGlobalPose[Source.StartBoneIndex].GetTranslation();
-	const FVector End = InSourceGlobalPose[Source.EndBoneIndex].GetTranslation();
-
-    // get the normalized direction / length of the IK limb (how extended it is as percentage of original length)
-    const FVector ChainVector = End - Start;
-	double ChainLength;
-	FVector ChainDirection;
-	ChainVector.ToDirectionAndLength(ChainDirection, ChainLength);
-	const double NormalizedLimbLength = ChainLength * Source.InvInitialLength;
-
-	Source.PreviousEndPosition = Source.CurrentEndPosition;
-	Source.CurrentEndPosition = End;
-	Source.CurrentEndDirectionNormalized = ChainDirection * NormalizedLimbLength;
-	Source.CurrentEndRotation = InSourceGlobalPose[Source.EndBoneIndex].GetRotation();
-	Source.CurrentHeightFromGroundNormalized = static_cast<float>(End.Z - Source.InitialEndPosition.Z)  * Source.InvInitialLength;
+	// calculate ROTATION of IK goal
+	GoalOutput.SetRotation( CalculateGoalRotation(InSourceGlobalPose) );
+	// calculate POSITION of IK goal ...
+	GoalOutput.SetTranslation( CalculateGoalPosition(InPelvisMotionOp, InSourceGlobalPose, InTargetGlobalPose, InSourceSkeleton, InTargetSkeleton) );
+	return GoalOutput;
 }
-	
-void FIKChainRetargeter::DecodePose(
-	const FIKRetargetPelvisMotionOp* PelvisMotionOp,
-    const TArray<FTransform>& InGlobalPose)
+
+FQuat FIKChainRetargeter::CalculateGoalRotation(const TArray<FTransform>& InSourceGlobalPose) const
 {
-	//
-	// calculate ROTATION of IK goal ...
-	//
+	// get relevant bone transforms
+	const int32 SourceEndBoneIndex = SourceBoneChain->BoneIndices.Last();
+	const FTransform& InitialSourceEndGlobal = SourceBoneChain->RefPoseGlobalTransforms.Last();
+	const FTransform& InitialTargetEndGlobal = TargetBoneChain->RefPoseGlobalTransforms.Last();
+	const FTransform& CurrentSourceEndGlobal = InSourceGlobalPose[SourceEndBoneIndex];
 	
-	// apply delta rotation from input
-	const FQuat DeltaRotation = Source.CurrentEndRotation * Source.InitialEndRotation.Inverse();
-	FQuat GoalRotation = DeltaRotation * Target.InitialEndRotation;
+	// apply delta rotation from source input
+	const FQuat CurrentSourceEndRotation = CurrentSourceEndGlobal.GetRotation();
+	const FQuat SourceDeltaRotation = CurrentSourceEndRotation * InitialSourceEndGlobal.GetRotation().Inverse();
+	FQuat GoalRotation = SourceDeltaRotation * InitialTargetEndGlobal.GetRotation();
 
 	// blend to source rotation
 	const double BlendToSourceRotation = Settings->BlendToSource * Settings->BlendToSourceRotation;
 	if (BlendToSourceRotation > UE_KINDA_SMALL_NUMBER)
 	{
-		GoalRotation = FQuat::FastLerp(GoalRotation, Source.CurrentEndRotation, BlendToSourceRotation);
+		GoalRotation = FQuat::FastLerp(GoalRotation, CurrentSourceEndRotation, BlendToSourceRotation);
 		GoalRotation.Normalize();
 	}
 
-	// apply static rotation offset in the local space of the foot
+	// apply static rotation offset in the local space of the foot (AFTER blend to source)
 	GoalRotation = GoalRotation * Settings->StaticRotationOffset.Quaternion();
+	
+	return MoveTemp(GoalRotation);
+}
 
-	//
-	// calculate POSITION of IK goal ...
-	//
+FVector FIKChainRetargeter::CalculateGoalPosition(
+	const FIKRetargetPelvisMotionOp* InPelvisMotionOp,
+	const TArray<FTransform>& InSourceGlobalPose,
+	const TArray<FTransform>& InTargetGlobalPose,
+	const FRetargetSkeleton& InSourceSkeleton,
+	const FRetargetSkeleton& InTargetSkeleton) const
+{
+	const int32 SourceStartBoneIndex = SourceBoneChain->BoneIndices[0];
+	const int32 SourceEndBoneIndex = SourceBoneChain->BoneIndices.Last();
+	const FTransform& CurrentSourceStartGlobal = InSourceGlobalPose[SourceStartBoneIndex];
+	const FTransform& CurrentSourceEndGlobal = InSourceGlobalPose[SourceEndBoneIndex];
+	
+	// get the current normalized direction / length of the IK limb (how extended it is as percentage of original length)
+	const FVector CurrentSourceChainVector = CurrentSourceEndGlobal.GetLocation() - CurrentSourceStartGlobal.GetLocation();
+	double CurrentSourceChainLength;
+	FVector CurrentSourceChainDirection;
+	CurrentSourceChainVector.ToDirectionAndLength(CurrentSourceChainDirection, CurrentSourceChainLength);
+	const double NormalizedLimbLength = CurrentSourceChainLength * InvInitialLengthSource;
+	const FVector CurrentSourceEndDirectionNormalized = CurrentSourceChainDirection * NormalizedLimbLength;
 	
 	// set position to length-scaled direction from source limb
-	const FVector PelvisTranslationDelta = PelvisMotionOp ? PelvisMotionOp->GetPelvisTranslationOffset() : FVector::ZeroVector;
-	const FVector AffectIKWeights = PelvisMotionOp ? PelvisMotionOp->GetAffectIKWeightAsVector() : FVector::ZeroVector;
+	const FVector PelvisTranslationDelta = InPelvisMotionOp ? InPelvisMotionOp->GetPelvisTranslationOffset() : FVector::ZeroVector;
+	const FVector AffectIKWeights = InPelvisMotionOp ? InPelvisMotionOp->GetAffectIKWeightAsVector() : FVector::ZeroVector;
 	const FVector InvAffectIKWeights = FVector::OneVector - AffectIKWeights;
 	const FVector InvRootModification = PelvisTranslationDelta * InvAffectIKWeights;
-	const FVector Start = InGlobalPose[Target.BoneIndexA].GetTranslation() - InvRootModification;
-	FVector GoalPosition = Start + (Source.CurrentEndDirectionNormalized * Target.InitialLength);
+	const int32 TargetStartBoneIndex = TargetBoneChain->BoneIndices[0];
+	const FVector CurrentTargetStartLocation = InTargetGlobalPose[TargetStartBoneIndex].GetTranslation() - InvRootModification;
+	FVector GoalPosition = CurrentTargetStartLocation + (CurrentSourceEndDirectionNormalized * InitialTargetChainLength);
 
 	// blend to source location
 	const double BlendToSourceTranslation = Settings->BlendToSource * Settings->BlendToSourceTranslation;
 	if (BlendToSourceTranslation > UE_KINDA_SMALL_NUMBER)
 	{
-		const FVector RootModification = PelvisTranslationDelta * AffectIKWeights;
 		const FVector Weight = BlendToSourceTranslation * Settings->BlendToSourceWeights;
-		const FVector SourceLocation = Source.CurrentEndPosition + RootModification;
+		FVector SourceLocation = CurrentSourceEndGlobal.GetLocation();
+		if (Settings->ApplyPelvisOffsetToSourceGoals)
+		{
+			SourceLocation += PelvisTranslationDelta * AffectIKWeights;
+		}
 		GoalPosition.X = FMath::Lerp(GoalPosition.X, SourceLocation.X, Weight.X);
 		GoalPosition.Y = FMath::Lerp(GoalPosition.Y, SourceLocation.Y, Weight.Y);
 		GoalPosition.Z = FMath::Lerp(GoalPosition.Z, SourceLocation.Z, Weight.Z);
@@ -158,7 +152,7 @@ void FIKChainRetargeter::DecodePose(
 	GoalPosition += Settings->StaticOffset;
 
 	// apply local static offset
-	GoalPosition += GoalRotation.RotateVector(Settings->StaticLocalOffset);
+	GoalPosition += GoalOutput.GetRotation().RotateVector(Settings->StaticLocalOffset);
 
 	// apply vertical scale
 	GoalPosition.Z *= Settings->ScaleVertical;
@@ -166,13 +160,10 @@ void FIKChainRetargeter::DecodePose(
 	// apply extension
 	if (!FMath::IsNearlyEqual(Settings->Extension, 1.0f))
 	{
-		GoalPosition = Start + (GoalPosition - Start) * Settings->Extension;	
+		GoalPosition = CurrentTargetStartLocation + (GoalPosition - CurrentTargetStartLocation) * Settings->Extension;	
 	}
-	
-	// output transform
-	Results.EndEffectorPosition = GoalPosition;
-	Results.EndEffectorRotation = GoalRotation;
-	Target.PrevEndPosition = GoalPosition;
+
+	return MoveTemp(GoalPosition);
 }
 
 bool FRetargetIKChainSettings::operator==(const FRetargetIKChainSettings& Other) const
@@ -180,11 +171,28 @@ bool FRetargetIKChainSettings::operator==(const FRetargetIKChainSettings& Other)
 	return EnableIK == Other.EnableIK
 		&& FMath::IsNearlyEqualByULP(BlendToSource, Other.BlendToSource)
 		&& BlendToSourceWeights.Equals(Other.BlendToSourceWeights)
+		&& ApplyPelvisOffsetToSourceGoals == Other.ApplyPelvisOffsetToSourceGoals
 		&& StaticOffset.Equals(Other.StaticOffset)
 		&& StaticLocalOffset.Equals(Other.StaticLocalOffset)
 		&& StaticRotationOffset.Equals(Other.StaticRotationOffset)
 		&& FMath::IsNearlyEqualByULP(ScaleVertical, Other.ScaleVertical)
 		&& FMath::IsNearlyEqualByULP(Extension, Other.Extension);
+}
+
+bool FRetargetIKChainSettings::Serialize(FArchive& Ar)
+{
+	Ar.UsingCustomVersion(FIKRigObjectVersion::GUID);
+	StaticStruct()->SerializeTaggedProperties(Ar, reinterpret_cast<uint8*>(this), StaticStruct(), nullptr, nullptr);
+
+	if (Ar.IsLoading())
+	{
+		if (Ar.CustomVer(FIKRigObjectVersion::GUID) < FIKRigObjectVersion::RemovedPelvisMotionFromSourceGoals)
+		{
+			ApplyPelvisOffsetToSourceGoals = true;
+		}
+	}
+		
+	return true;
 }
 
 const UClass* FIKRetargetIKChainsOpSettings::GetControllerType() const
@@ -214,6 +222,24 @@ void FIKRetargetIKChainsOpSettings::CopySettingsAtRuntime(const FIKRetargetOpSet
 			}
 		}
 	}
+}
+
+void FIKRetargetIKChainsOpSettings::PostLoad(const FIKRigObjectVersion::Type InVersion)
+{
+	FIKRetargetOpSettingsBase::PostLoad(InVersion);
+	
+	if (InVersion < FIKRigObjectVersion::RemovedPelvisMotionFromSourceGoals)
+	{
+		for (FRetargetIKChainSettings& ChainSettings : ChainsToRetarget)
+		{
+			ChainSettings.ApplyPelvisOffsetToSourceGoals = true;
+		}
+	}
+}
+
+bool FIKRetargetIKChainsOpSettings::Serialize(FArchive& Ar)
+{
+	return SerializeOpWithVersion(Ar, *this);
 }
 
 bool FIKRetargetIKChainsOp::Initialize(
@@ -323,34 +349,36 @@ void FIKRetargetIKChainsOp::Run(
 	const TArray<FTransform>& InSourceGlobalPose,
 	TArray<FTransform>& OutTargetGlobalPose)
 {
+	SCOPE_CYCLE_COUNTER(STAT_IKRetargetGoals);
+	
 	if (InProcessor.IsIKForcedOff())
 	{
 		return; // skip this op when IK is off
 	}
-	
-	const FIKRetargetPelvisMotionOp* PelvisMotionOp = InProcessor.GetFirstRetargetOpOfType<FIKRetargetPelvisMotionOp>();
-	
-	// retarget the IK goals to their new locations based on input pose
-	for (FIKChainRetargeter& IKChainRetargeter : IKChainRetargeters)
-	{
-		// encode them all using the input pose
-		IKChainRetargeter.EncodePose(InSourceGlobalPose);
-		// decode the IK goal and apply to IKRig
-		IKChainRetargeter.DecodePose(PelvisMotionOp, OutTargetGlobalPose);
-	}
 
-	// set the goal transform on the IK Rig
+	// used to optionally apply pelvis offsets to the goals
+	const FIKRetargetPelvisMotionOp* PelvisMotionOp = InProcessor.GetFirstRetargetOpOfType<FIKRetargetPelvisMotionOp>();
+
+	// retarget the IK goals to their new locations based on input pose 
 	FIKRigGoalContainer& GoalContainer = InProcessor.GetIKRigGoalContainer();
-	for (const FIKChainRetargeter& IKChain : IKChainRetargeters)
+	for (FIKChainRetargeter& IKChain : IKChainRetargeters)
 	{
+		// generate the new goal transform for the chain
+		const FTransform& GoalTransform = IKChain.GenerateGoalTransform(
+			PelvisMotionOp,
+			InSourceGlobalPose,
+			OutTargetGlobalPose,
+			InProcessor.GetSkeleton(ERetargetSourceOrTarget::Source),
+			InProcessor.GetSkeleton(ERetargetSourceOrTarget::Target));
+
+		// set the goal transform on the IK Rig
 		constexpr double PositionAlpha = 1.0;
 		constexpr double RotationAlpha = 1.0;
-		
 		FIKRigGoal Goal = FIKRigGoal(
 			IKChain.GetTargetChain().IKGoalName,
 			IKChain.GetTargetChain().EndBone,
-			IKChain.GetResults().EndEffectorPosition,
-			IKChain.GetResults().EndEffectorRotation,
+			GoalTransform.GetLocation(),
+			GoalTransform.GetRotation(),
 			PositionAlpha,
 			RotationAlpha,
 			EIKRigGoalSpace::Component,
@@ -366,6 +394,14 @@ void FIKRetargetIKChainsOp::Run(
 }
 
 void FIKRetargetIKChainsOp::OnAddedToStack(const UIKRetargeter* InRetargetAsset, const FIKRetargetOpBase* InParentOp)
+{
+	RegenerateChainSettings(InParentOp);
+}
+
+void FIKRetargetIKChainsOp::OnAssignIKRig(
+	const ERetargetSourceOrTarget SourceOrTarget,
+	const UIKRigDefinition* InIKRig,
+	const FIKRetargetOpBase* InParentOp)
 {
 	RegenerateChainSettings(InParentOp);
 }
@@ -435,6 +471,7 @@ FCriticalSection FIKRetargetIKChainsOp::DebugDataMutex;
 
 void FIKRetargetIKChainsOp::DebugDraw(
 	FPrimitiveDrawInterface* InPDI,
+	const FTransform& InSourceTransform,
 	const FTransform& InComponentTransform,
 	const double InComponentScale,
 	const FIKRetargetDebugDrawState& InEditorState) const
@@ -472,7 +509,7 @@ void FIKRetargetIKChainsOp::DebugDraw(
 		if (Settings.bDrawSourceLocations)
 		{
 			FTransform SourceGoalTransform;
-			SourceGoalTransform.SetTranslation(ChainDebugData.SourceTransformEnd.GetLocation() + DebugRootModification);
+			SourceGoalTransform.SetTranslation(ChainDebugData.SourceTransformEnd.GetLocation());
 			SourceGoalTransform.SetRotation(ChainDebugData.SourceTransformEnd.GetRotation());
 			SourceGoalTransform *= InComponentTransform;
 
@@ -482,7 +519,7 @@ void FIKRetargetIKChainsOp::DebugDraw(
 				InPDI,
 				SourceGoalTransform,
 				Color,
-				Settings.GoalDrawThickness,
+				Settings.GoalDrawSize,
 				12,
 				SDPG_World,
 				0.0f,
@@ -513,26 +550,27 @@ void FIKRetargetIKChainsOp::SaveDebugData(
 {
 	FScopeLock ScopeLock(&DebugDataMutex);
 	
-	AllChainsDebugData.Reset();
-	for (const FIKChainRetargeter& IKChainPair : IKChainRetargeters)
-	{
-		FChainDebugData NewChainData;
-		const FSourceChainIK& Source = IKChainPair.GetSource();
-		const FTargetChainIK& Target = IKChainPair.GetTarget();
-		const FDecodedIKChain& Results = IKChainPair.GetResults();
-		NewChainData.TargetChainName = IKChainPair.GetSettings()->TargetChainName;
-		NewChainData.InputTransformStart = OutTargetGlobalPose[Target.BoneIndexA];
-		NewChainData.InputTransformEnd = OutTargetGlobalPose[Target.BoneIndexC];
-		NewChainData.OutputTransformEnd = FTransform(Results.EndEffectorRotation, Results.EndEffectorPosition);
-		NewChainData.SourceTransformEnd = InSourceGlobalPose[Source.EndBoneIndex];
-		AllChainsDebugData.Add(NewChainData);
-	}
-
 	// get the root modification
 	DebugRootModification = FVector::ZeroVector;
 	if (const FIKRetargetPelvisMotionOp* PelvisMotionOp = InProcessor.GetFirstRetargetOpOfType<FIKRetargetPelvisMotionOp>())
 	{
 		DebugRootModification = PelvisMotionOp->GetPelvisTranslationOffset() * PelvisMotionOp->GetAffectIKWeightAsVector();
+	}
+	
+	AllChainsDebugData.Reset();
+	for (const FIKChainRetargeter& IKChainPair : IKChainRetargeters)
+	{
+		FChainDebugData NewChainData;
+		const FResolvedBoneChain& SourceChain = IKChainPair.GetSourceChain();
+		const FResolvedBoneChain& TargetChain = IKChainPair.GetTargetChain();
+		NewChainData.TargetChainName = IKChainPair.GetSettings()->TargetChainName;
+		NewChainData.InputTransformStart = OutTargetGlobalPose[TargetChain.BoneIndices[0]];
+		NewChainData.InputTransformEnd = OutTargetGlobalPose[TargetChain.BoneIndices.Last()];
+		NewChainData.OutputTransformEnd = IKChainPair.GetGoalTransform();
+		NewChainData.SourceTransformEnd = InSourceGlobalPose[SourceChain.BoneIndices.Last()];
+		const FVector RootModification = IKChainPair.GetSettings()->ApplyPelvisOffsetToSourceGoals ? DebugRootModification : FVector::ZeroVector;
+		NewChainData.SourceTransformEnd.AddToTranslation(RootModification);
+		AllChainsDebugData.Add(NewChainData);
 	}
 }
 

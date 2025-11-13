@@ -39,9 +39,16 @@ private:
 	virtual FOnRegisterTabs& OnRegisterTabsForEditor() override { return RegisterTabsForEditor; }
 	virtual FOnExtendTabs& OnExtendTabs() override { return ExtendTabsForEditor; }
 	virtual FOnExtendToolMenuContext& OnExtendToolMenuContext() override { return ExtendToolMenuContext; }
+	virtual TSharedPtr<IWorkspacePicker> CreateWorkspacePicker(const IWorkspacePicker::FConfig& Config) const override;
+	virtual void RegisterViewportControllerFactory(const UClass* InClassPath, const FWorkspaceViewportControllerFactory InControllerFactory) override;
+	virtual void UnregisterViewportControllerFactory(const UClass* InClassPath) override;
+
+	// Create a new viewport controller for a given asset class if a controller has been registered
+	// * Can return nullptr
+	TUniquePtr<IWorkspaceViewportController> CreateViewportController(const UClass* InClassPath) const;
 
 	// Find an existing registered object document type. Note this redirects based on FObjectDocumentArgs::OnRedirectWorkspaceContext
-	const FObjectDocumentArgs* FindObjectDocumentType(const UObject* InObject) const;
+	const FObjectDocumentArgs* FindObjectDocumentType(const FWorkspaceDocument& Document) const;
 
 	// Find an existing registered document sub-object type.
 	const FDocumentSubObjectArgs* FindDocumentSubObjectType(const UObject* InObject) const;
@@ -57,6 +64,8 @@ private:
 
 	TMap<FTopLevelAssetPath, FObjectDocumentArgs> ObjectDocumentArgs;
 
+	TMap<FName, FWorkspaceViewportControllerFactory> ViewportControllerFactories;
+	
 	TMap<FName, TSet<FTopLevelAssetPath>> DocumentAreaMap;
 
 	TMap<FTopLevelAssetPath, FDocumentSubObjectArgs> DocumentSubObjectArgs; 
@@ -78,7 +87,7 @@ private:
 
 	friend struct FAssetDocumentSummoner;
 	friend struct FWorkspaceOutlinerTreeItem;
-	friend class SWorkspaceOutlinerTreelabel;
+	friend class SWorkspaceOutlinerTreeLabel;
 	friend class FWorkspaceEditor;
 	friend class FWorkspaceOutlinerMode;
 	friend class FWorkspaceOutlinerSourceControlColumn;
@@ -88,5 +97,5 @@ private:
 	friend SWorkspaceTabWrapper;
 	friend FWorkspaceEditorContext;
 };
-
+	
 }

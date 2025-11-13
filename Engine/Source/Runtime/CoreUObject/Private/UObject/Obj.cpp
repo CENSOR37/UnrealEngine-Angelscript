@@ -41,6 +41,7 @@
 #include "UObject/PropertyPortFlags.h"
 #include "UObject/PropertyStateTracking.h"
 #include "UObject/UnrealType.h"
+#include "UObject/ObjectInstancingGraph.h"
 #include "UObject/ObjectRedirector.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/UObjectAnnotation.h"
@@ -92,6 +93,12 @@ namespace
 		TEXT("obj.PrematureConfigLoadErrorLevel"),
 		GPrematureConfigLoadErrorLevel,
 		TEXT("Determines the level of warning issued if LoadConfig is called on an object that is not yet sufficiently initialized. 0=Display, 1=Warning, 2=Ensure, 3=Check"));
+
+	static int32 GUseNewPropertySaving = 0;
+	static FAutoConsoleVariableRef CVarUseNewPropertySaving(
+		TEXT("ini.UseNewPropertySaving"),
+		GUseNewPropertySaving,
+		TEXT("Determines if UObject property saving should use the Config APIs that can set a property (including arrays) directly in a static layer."));
 
 	// Enable additional (slow) checks in CheckDefaultSubobjects.
 	static constexpr bool bDoCheckSubobjects = false;
@@ -276,7 +283,30 @@ bool UObject::Rename(const TCHAR* InName, UObject* NewOuter, ERenameFlags Flags)
 			// have a linker (in which case we don't want to clear the existing linker)
 			if (NewOuterLinker || GetPackage() != NewOuter->GetPackage())
 			{
-				SetLinker(nullptr, INDEX_NONE);
+				if (Linker && HasAnyFlags(RF_NeedLoad | RF_NeedPostLoad))
+				{
+					const bool bIsPreloading = HasAnyFlags(RF_NeedLoad);
+					const TCHAR* PreloadingGuidance =
+						TEXT("Ensure the target package has completed loading before renaming to correct this error. ") 
+						TEXT("Renaming before an object has been serialized will leave the object uninitialized.");
+					const TCHAR* PostloadingGuidance =
+						TEXT("If this object is no longer valid / is being discarded, call FLinkerLoad::InvalidateExport(ObjectToRename) ")
+						TEXT("before calling Rename, otherwise ensure this object has been postloaded by waiting for the target package's load to complete, or explicitly calling ConditionalPostload(ObjectToRename).");
+
+					UE_LOG(LogObj, Error,
+						TEXT("Rename is moving object '%s' to a new package (%s) or a new linker while the object is still being loaded (it hasn't been %s yet). ")
+						TEXT("%s ")
+						TEXT("Renaming a partially loaded object without first calling FLinkerLoad::InvalidateExport(ObjectToRename) ")
+						TEXT("will result in a partially loaded package likely leading to crashes and/or corrupt data."),
+						*GetFullName(),
+						*NewOuter->GetPackage()->GetFullName(),
+						(HasAnyFlags(RF_NeedLoad) ? TEXT("serialized") : TEXT("postloaded")),
+						(bIsPreloading ? PreloadingGuidance : PostloadingGuidance)
+					);
+					FDebug::DumpStackTraceToLog(ELogVerbosity::Display);
+				}
+
+				SetLinker(nullptr, INDEX_NONE, true /*bShouldDetachExisting*/, true /*bSilenceLogs*/);
 			}
 		}
 	}
@@ -289,7 +319,7 @@ bool UObject::Rename(const TCHAR* InName, UObject* NewOuter, ERenameFlags Flags)
 		
 		if (!(Flags & REN_ForceGlobalUnique))
 		{
-			ExistingObject = StaticFindObject(/*Class=*/ nullptr, NewOuter ? NewOuter : GetOuter(), InName, true);
+			ExistingObject = StaticFindObject(/*Class=*/ nullptr, NewOuter ? NewOuter : GetOuter(), InName, EFindObjectFlags::ExactClass);
 		}
 		else
 		{
@@ -388,11 +418,16 @@ bool UObject::Rename(const TCHAR* InName, UObject* NewOuter, ERenameFlags Flags)
 		{
 			const bool bUniquePathChanged = ((NewOuter != NULL && OldOuter != NewOuter) || (OldName != NewName));
 			const bool bRootPackage = GetClass() == UPackage::StaticClass() && OldOuter == NULL;
-			const bool bRedirectionAllowed = !FApp::IsGame() && ((Flags & REN_DontCreateRedirectors) == 0);
+			const bool bRedirectionAllowed = ((Flags & REN_DontCreateRedirectors) == 0) && GIsEditor && !IsRunningGame();
+			auto IsGameObject =
+				[this]() -> bool
+				{
+					return GetPackage()->HasAnyPackageFlags(PKG_PlayInEditor);
+				};
 
 			// We need to create a redirector if we changed the Outer or Name of an object that can be referenced from other packages
 			// [i.e. has the RF_Public flag] so that references to this object are not broken.
-			bCreateRedirector = bRootPackage == false && bUniquePathChanged == true && bRedirectionAllowed == true && bIsCaseOnlyChange == false;
+			bCreateRedirector = bRootPackage == false && bUniquePathChanged == true && bRedirectionAllowed == true && bIsCaseOnlyChange == false && IsGameObject() == false;
 		}
 
 #if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE
@@ -405,7 +440,7 @@ bool UObject::Rename(const TCHAR* InName, UObject* NewOuter, ERenameFlags Flags)
 	if (bCreateRedirector)
 	{
 		// Look for an existing redirector with the same name/class/outer in the old package.
-		UObjectRedirector* Redirector = FindObject<UObjectRedirector>(OldOuter, *OldName.ToString(), /*bExactClass=*/ true);
+		UObjectRedirector* Redirector = FindObject<UObjectRedirector>(OldOuter, *OldName.ToString(), EFindObjectFlags::ExactClass);
 
 		// If it does not exist, create it.
 		if ( Redirector == NULL )
@@ -534,8 +569,6 @@ void UObject::PreEditChange( FEditPropertyChain& PropertyAboutToChange )
 		GetArchetypeInstances(Objects);
 		PropagatePreEditChange(Objects, PropertyAboutToChange);
 	}
-
-	FOverridableManager::Get().PreOverrideProperty(this, PropertyAboutToChange);
 }
 
 
@@ -609,8 +642,7 @@ void UObject::PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyCh
 
 	PostEditChangeProperty(PropertyEvent);
 
-	FOverridableManager::Get().PostOverrideProperty(this, PropertyChangedEvent, PropertyChangedEvent.PropertyChain);
-	UE::FPropertyBagRepository::PostEditChangeChainProperty(this, PropertyChangedEvent);
+	FCoreUObjectDelegates::OnPostObjectPropertyChanged.Broadcast(this, PropertyChangedEvent);
 }
 
 bool UObject::CanEditChange( const FProperty* InProperty ) const
@@ -1379,6 +1411,20 @@ void UObject::ConditionalPostLoad()
 	}
 }
 
+void UObject::ConditionalPreload()
+{
+	// The check for EInternalObjectFlags::AsyncLoadingPhase1 is important here to make sure we go
+	// through the Preload function to get rid of any potential race condition that might happen
+	// with the parallel loader threads when going wide.
+	if (HasAnyFlags(RF_NeedLoad) || HasAnyInternalFlags(EInternalObjectFlags::AsyncLoadingPhase1))
+	{
+		if (FLinkerLoad* LinkerLoad = GetLinker())
+		{
+			LinkerLoad->Preload(this);
+		}
+	}
+}
+
 void UObject::PostLoadSubobjects( FObjectInstancingGraph* OuterInstanceGraph/*=NULL*/ )
 {
 	// if this class contains instanced object properties and a new object property has been added since this object was saved,
@@ -1482,9 +1528,6 @@ void UObject::PreSave(FObjectPreSaveContext SaveContext)
 {
 	SaveContext.Data.bBaseClassCalled = true;
 #if WITH_EDITOR
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	FCoreUObjectDelegates::OnObjectSaved.Broadcast(this);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	FCoreUObjectDelegates::OnObjectPreSave.Broadcast(this, SaveContext);
 
 	// Validate ClassWithin before save, matches code in StaticAllocateObjectErrorTests
@@ -1942,7 +1985,7 @@ void UObject::SerializeScriptProperties( FStructuredArchive::FSlot Slot ) const
 
 		// When migrating remote objects the only instance where we serialize a CDO is when resetting an object to its archetype state in which case
 		// we want to serialize against the actual object class to get the right delta
-		UStruct* DiffClass = (HasAnyFlags(RF_ClassDefaultObject) && !UnderlyingArchive.HasAnyPortFlags(PPF_AvoidRemoteObjectMigration)) ? ObjClass->GetSuperClass() : ObjClass;
+		UClass* DiffClass = (HasAnyFlags(RF_ClassDefaultObject) && !UnderlyingArchive.HasAnyPortFlags(PPF_AvoidRemoteObjectMigration)) ? ObjClass->GetSuperClass() : ObjClass;
 
 		// Query if this object data is being impersonated 
 		const UObject* ThisObject = this;
@@ -1952,14 +1995,15 @@ void UObject::SerializeScriptProperties( FStructuredArchive::FSlot Slot ) const
 			ThisObject = Impersonator;
 			ObjClass = ThisObject->GetClass();
 
-			//@todo FH: Support for Default Object needs to be added when using impersonators
-			const UObject* DiffImpersonator = nullptr; //UE::Private::GetDataImpersonator(DiffObject);
-			DiffObject = DiffImpersonator ? const_cast<UObject*>(DiffImpersonator) : ObjClass->GetDefaultObject(false);
-			if (DiffObject)
+			// Find (or create) an impersonator for the archetype that matches the same class so it's serializable
+			DiffObject = UE::GetTemplateForInstanceDataObject(this, DiffObject, Impersonator->GetClass());
+			if (!DiffObject || !ThisObject->IsA(DiffObject->GetClass()))
 			{
-				DiffClass = DiffObject->GetClass();
+				DiffObject = ObjClass->GetDefaultObject();
 			}
-			ensureAlwaysMsgf(DiffClass == ObjClass, TEXT("Impersonation of '%s' using a different default class not appropriately supported at the moment. Class: '%s', DefaultClass: '%s'")
+			DiffClass = DiffObject ? DiffObject->GetClass() : nullptr;
+
+			ensureAlwaysMsgf(ThisObject->IsA(DiffClass), TEXT("Impersonation of '%s' using a different default class not appropriately supported at the moment. Class: '%s', DefaultClass: '%s'")
 				, *ThisObject->GetPathName(), *ObjClass->GetPathName(), *DiffClass->GetPathName());
 		}
 #endif
@@ -2010,16 +2054,24 @@ void UObject::BuildSubobjectMapping(UObject* OtherObject, TMap<UObject*, UObject
 	UPackage* ThisPackage = GetOutermost();
 	UPackage* OtherPackage = OtherObject->GetOutermost();
 
+	// ForEachObjectWithOuter is taking a hash lock, and we can't load new objects inside a hash lock
+	// so gather objects first, and process them after the hash lock is released.
+	TArray<UObject*> ObjectsToProcess;
 	ForEachObjectWithOuter(this, [&](UObject* InSubObject)
 	{
-		if (ObjectMapping.Contains(InSubObject))
+		ObjectsToProcess.Add(InSubObject);
+	}, false, RF_NoFlags, EInternalObjectFlags::Garbage);
+
+	for (UObject* SubObject : ObjectsToProcess)
+	{
+		if (ObjectMapping.Contains(SubObject))
 		{
 			return;
 		}
 
-		FString NewSubObjectName = InSubObject->GetName();
+		FString NewSubObjectName = SubObject->GetName();
 
-		UClass* OtherSubObjectClass = InSubObject->GetClass();
+		UClass* OtherSubObjectClass = SubObject->GetClass();
 #if WITH_EDITORONLY_DATA
 		if (OtherSubObjectClass->ClassGeneratedBy && OtherSubObjectClass->ClassGeneratedBy->GetOutermost() == ThisPackage)
 		{
@@ -2032,13 +2084,13 @@ void UObject::BuildSubobjectMapping(UObject* OtherObject, TMap<UObject*, UObject
 #endif
 
 		UObject* OtherSubObject = StaticFindObjectFast(OtherSubObjectClass, OtherObject, *NewSubObjectName);
-		ObjectMapping.Emplace(InSubObject, OtherSubObject);
+		ObjectMapping.Emplace(SubObject, OtherSubObject);
 
 		if (OtherSubObject)
 		{
-			InSubObject->BuildSubobjectMapping(OtherSubObject, ObjectMapping);
+			SubObject->BuildSubobjectMapping(OtherSubObject, ObjectMapping);
 		}
-	}, false, RF_NoFlags, EInternalObjectFlags::Garbage);
+	};
 }
 
 
@@ -2247,6 +2299,7 @@ static void GetAssetRegistryTagFromProperty(const void* BaseMemoryLocation, cons
 		else
 		{
 			FString PropertyStr;
+			PropertyStr.Reserve(8192);
 			Prop->ExportTextItem_Direct(PropertyStr, Bundles, Bundles, nullptr, PPF_None);
 			Context.AddTag(UObject::FAssetRegistryTag(GAssetBundleDataName, MoveTemp(PropertyStr), UObject::FAssetRegistryTag::ETagType::TT_Alphabetical));
 		}
@@ -2295,8 +2348,10 @@ static void GetAssetRegistryTagFromProperty(const void* BaseMemoryLocation, cons
 		}
 		else
 		{
+			PropertyStr.Reserve(8192);
 			const uint8* PropertyAddr = Prop->ContainerPtrToValuePtr<uint8>(BaseMemoryLocation);
 			Prop->ExportTextItem_Direct(PropertyStr, PropertyAddr, PropertyAddr, nullptr, PPF_None);
+			PropertyStr.Shrink();
 		}
 
 		Context.AddTag(UObject::FAssetRegistryTag(Prop->GetFName(), MoveTemp(PropertyStr), TagType));
@@ -2561,19 +2616,37 @@ void UObject::ThreadedPostLoadAssetRegistryTags(FPostLoadAssetRegistryTagsContex
 	ensureMsgf(GetClass()->HasAnyClassFlags(CLASS_Native), TEXT("ThreadedPostLoadAssetRegistryTags should not be called on non-native types. Detected a call on type '%s'"),
 		*GetClass()->GetName());
 
+	// Before executing any postloads, check whether we will be able to complete.
+	bool bHasAssetRegistrySearchableProperties = GetClass()->HasAssetRegistrySearchableProperties();
+	UScriptStruct* SparseClassDataStruct = nullptr;
+	const void* SparseClassData = nullptr;
+	if (bHasAssetRegistrySearchableProperties)
+	{
+		SparseClassDataStruct = GetClass()->GetSparseClassDataStruct();
+		if (SparseClassDataStruct)
+		{
+			SparseClassData = GetClass()->GetSparseClassData(
+				Context.CanCreateObjects() ? EGetSparseClassDataMethod::ArchetypeIfNull
+				: EGetSparseClassDataMethod::DeferIfNull);
+			if (!SparseClassData)
+			{
+				Context.SetPostLoadCouldComplete(false);
+				return;
+			}
+		}
+	}
+
 	ThreadedPostLoadAssetRegistryTagsOverride(Context);
 
-	if (GetClass()->HasAssetRegistrySearchableProperties())
+	if (bHasAssetRegistrySearchableProperties)
 	{
 		for (TFieldIterator<FProperty> PropertyIt(GetClass()); PropertyIt; ++PropertyIt)
 		{
 			PostLoadAssetRegistryTagProperty(*PropertyIt, Context);
 		}
 
-		UScriptStruct* SparseClassDataStruct = GetClass()->GetSparseClassDataStruct();
 		if (SparseClassDataStruct)
 		{
-			const void* SparseClassData = GetClass()->GetSparseClassData(EGetSparseClassDataMethod::ArchetypeIfNull);
 			for (TFieldIterator<FProperty> PropertyIt(SparseClassDataStruct); PropertyIt; ++PropertyIt)
 			{
 				PostLoadAssetRegistryTagProperty(*PropertyIt, Context);
@@ -2873,9 +2946,9 @@ void UObject::LoadConfig(UClass* ConfigClass/*=nullptr*/, const TCHAR* InFilenam
 	// because ProcessNewlyLoadedUObjects hasn't happened yet
 	checkf(ConfigClass->PropertyLink != nullptr
 		|| (ConfigClass->GetSuperStruct() && HaveSameProperties(ConfigClass, ConfigClass->GetSuperStruct()))
-		|| ConfigClass->PropertiesSize == 0
+		|| (UE_WITH_CONSTINIT_UOBJECT ? !ConfigClass->HasAnyClassFlags(CLASS_Constructed) : ConfigClass->PropertiesSize == 0)
 		|| IsEngineExitRequested(), // Ignore this check when exiting as we may have requested exit during init when not everything is initialized
-		TEXT("class %s has uninitialized properties. Accessed too early?"), *ConfigClass->GetName());
+		TEXT("class %s has uninitialized properties. Accessed too early?"), *ConfigClass->GetPathName());
 #endif
 
 	UClass* ParentClass = ConfigClass->GetSuperClass();
@@ -3434,8 +3507,18 @@ void UObject::LoadConfig(UClass* ConfigClass/*=nullptr*/, const TCHAR* InFilenam
 	}
 }
 
-void UObject::SaveConfig(uint64 RequiredPropertyFlags, const TCHAR* InFilename, FConfigCacheIni* Config/*=GConfig*/,
-	bool bAllowCopyToDefaultObject/*=true*/)
+void UObject::SaveConfig(uint64 RequiredPropertyFlags, const TCHAR* InFilename, FConfigCacheIni* Config/*=GConfig*/, bool bAllowCopyToDefaultObject/*=true*/)
+{
+	FSaveConfigContext Context;
+	Context.RequiredPropertyFlags = (EPropertyFlags)RequiredPropertyFlags;
+	Context.Filename = InFilename;
+	Context.ConfigSystem = Config;
+	Context.bAllowCopyToDefaultObject = bAllowCopyToDefaultObject;
+
+	SaveConfig(Context);
+}
+
+void UObject::SaveConfig(const FSaveConfigContext& Context)
 {
 	if (!GetClass()->HasAnyClassFlags(CLASS_Config))
 	{
@@ -3443,7 +3526,9 @@ void UObject::SaveConfig(uint64 RequiredPropertyFlags, const TCHAR* InFilename, 
 	}
 
 	// if a filename was specified, save all properties to that file no matter which class they come from
-	const FString Filename = InFilename ? InFilename : GetConfigFilename(this);
+	const FString Filename = Context.Filename.Len() > 0 ? Context.Filename : GetConfigFilename(this);
+	
+	FConfigCacheIni* Config = Context.ConfigSystem;
 
 	// If there is no existing branch for the filename and file operations are enabled, then add a new temporary branch and remove it after the flush.
 	const bool bIsTemporaryBranch = Config->FindBranch(*Filename, Filename) == nullptr && !Config->AreFileOperationsDisabled();
@@ -3452,11 +3537,11 @@ void UObject::SaveConfig(uint64 RequiredPropertyFlags, const TCHAR* InFilename, 
 		Config->AddNewBranch(Filename);
 	}
 
-	// Determine whether the file we are writing is a default file config.
-	const bool bIsADefaultIniWrite = Filename == GetDefaultConfigFilename() || Filename == GetGlobalUserConfigFilename();
+	// Determine whether the file we are writing to is a layer in the hierarchy, as opposed to the final Saved file
+	const bool bIsLayerWrite = Filename == GetDefaultConfigFilename() || Filename == GetGlobalUserConfigFilename() || Context.bSaveToLayer;
 
 	const bool bPerObject = UsesPerObjectConfig(this);
-	FString Section;
+	FString Section = Context.OverrideConfigSectionName;
 
 	if (bPerObject == true)
 	{
@@ -3473,24 +3558,33 @@ void UObject::SaveConfig(uint64 RequiredPropertyFlags, const TCHAR* InFilename, 
 		}
 
 		//RobM: we need to update this to use GetClass()->GetPathName() after we fix all places that format section names
-		Section = PathNameString + TEXT(" ") + GetClass()->GetName();
+		if (Context.OverrideConfigSectionName.IsEmpty())
+		{
+			Section = PathNameString + TEXT(" ") + GetClass()->GetName();
 
-		OverridePerObjectConfigSection(Section);
+			OverridePerObjectConfigSection(Section);
+		}
 	}
 
 	UObject* CDO = GetClass()->GetDefaultObject();
 
 	// only copy the values to the CDO if this is GConfig and we're not saving the CDO
-	const bool bCopyValues = (bAllowCopyToDefaultObject && this != CDO && Config == GConfig);
+	const bool bCopyValues = (Context.bAllowCopyToDefaultObject && this != CDO && Context.ConfigSystem == GConfig);
 
 	for (FProperty* Property = GetClass()->PropertyLink; Property; Property = Property->PropertyLinkNext)
 	{
+		// we just check names, in case this property is a duplicated but same property as this object's class
+		if (!Context.PropertyNames.IsEmpty() && !Context.PropertyNames.Contains(Property->GetFName()))
+		{
+			continue;
+		}
+
 		if (!Property->HasAnyPropertyFlags(CPF_Config))
 		{
 			continue;
 		}
 
-		if ((Property->PropertyFlags & RequiredPropertyFlags) == RequiredPropertyFlags)
+		if ((Property->PropertyFlags & Context.RequiredPropertyFlags) == Context.RequiredPropertyFlags)
 		{
 			UClass* BaseClass = GetClass();
 
@@ -3512,7 +3606,7 @@ void UObject::SaveConfig(uint64 RequiredPropertyFlags, const TCHAR* InFilename, 
 			}
 #endif // #if WITH_EDITOR
 
-			if (!bPerObject)
+			if (!bPerObject && Context.OverrideConfigSectionName.IsEmpty())
 			{
 				Section = BaseClass->GetPathName();
 				// allow the class to override the expected section name
@@ -3521,7 +3615,7 @@ void UObject::SaveConfig(uint64 RequiredPropertyFlags, const TCHAR* InFilename, 
 
 			// globalconfig properties should always use the owning class's config file
 			// specifying a value for InFilename will override this behavior (as it does with normal properties)
-			const FString& PropFileName = ((Property->PropertyFlags & CPF_GlobalConfig) && InFilename == nullptr) ? Property->GetOwnerClass()->GetConfigName() : Filename;
+			const FString& PropFileName = ((Property->PropertyFlags & CPF_GlobalConfig) && Context.Filename.Len() == 0) ? Property->GetOwnerClass()->GetConfigName() : Filename;
 
 			// Properties that are the same as the parent class' defaults should not be saved to ini
 			// Before modifying any key in the section, first check to see if it is different from the parent.
@@ -3543,48 +3637,85 @@ void UObject::SaveConfig(uint64 RequiredPropertyFlags, const TCHAR* InFilename, 
 			FSetProperty* SetProperty = CastField<FSetProperty>(Property);
 			if (Array || SetProperty)
 			{
-				const FConfigSection* Sec = Config->GetSection(*Section, 1, PropFileName);
-				// Default ini's require the array syntax to be applied to the property name
-				FString CompleteKey = FString::Printf(TEXT("%s%s"), bIsADefaultIniWrite ? TEXT("+") : TEXT(""), *Key);
-				if (Sec)
+				// write a property to a specific layer (with new path, for now the old way of writing to defaults is still below)
+				if (Context.bSaveToLayer)
 				{
-					// Delete the old value for the property in the ConfigCache before (conditionally) adding in the new value
-					Config->ResetKeyInSection(*Section, *CompleteKey, PropFileName);
-				}
-
-				if (!bPropDeprecated && (!bShouldCheckIfIdenticalBeforeAdding || !Property->Identical_InContainer(this, SuperClassDefaultObject)))
-				{
+					TArray<FString> ExportedValues;
 					if (Array)
 					{
 						FScriptArrayHelper_InContainer ArrayHelper(Array, this);
-						for (int32 i=0; i<ArrayHelper.Num(); i++)
+						ExportedValues.AddDefaulted(ArrayHelper.Num());
+						for (int32 i = 0; i < ArrayHelper.Num(); i++)
 						{
-							FString	Buffer;
-							Array->Inner->ExportTextItem_Direct(Buffer, ArrayHelper.GetRawPtr(i), ArrayHelper.GetRawPtr(i), this, PortFlags);
-							Config->AddToSection(*Section, *CompleteKey, *Buffer, PropFileName);
+							Array->Inner->ExportTextItem_Direct(ExportedValues[i], ArrayHelper.GetRawPtr(i), ArrayHelper.GetRawPtr(i), this, PortFlags);
 						}
-						if (ArrayHelper.Num() == 0 && bIsADefaultIniWrite)
-						{
-							const FString EmptyKey = FString::Printf(TEXT("!%s"), *Key);
-							Config->AddToSection(*Section, *EmptyKey, TEXT("__ClearArray__"), PropFileName);
-						}
+						Config->SetArrayInSectionOfStaticLayer(*Section, *Key, ExportedValues, false, Property->GetOwnerClass()->GetConfigName(), Filename, true);
 						bProcessedProperty = true;
 					}
 					else if (SetProperty)
 					{
 						FScriptSetHelper_InContainer SetHelper(SetProperty, this);
-
 						// If we have one or fewer elements, fall back to the old export method so we match what we do
 						// on import
 						if (SetHelper.Num() > 1)
 						{
-							for (FScriptSetHelper::FIterator It = SetHelper.CreateIterator(); It; ++It)
+							ExportedValues.AddDefaulted(SetHelper.Num());
+							int Index = 0;
+							for (FScriptSetHelper::FIterator It = SetHelper.CreateIterator(); It; ++It, Index++)
+							{
+								SetProperty->ElementProp->ExportTextItem_Direct(ExportedValues[Index], SetHelper.GetElementPtr(It), SetHelper.GetElementPtr(It), this, PortFlags);
+							}
+							Config->SetArrayInSectionOfStaticLayer(*Section, *Key, ExportedValues, false, Property->GetOwnerClass()->GetConfigName(), Filename, true);
+							bProcessedProperty = true;
+						}
+					}
+				}
+				else
+				{
+
+					const FConfigSection* Sec = Config->GetSection(*Section, 1, PropFileName);
+					// Layer ini's require the array syntax to be applied to the property name
+					FString CompleteKey = FString::Printf(TEXT("%s%s"), bIsLayerWrite ? TEXT("+") : TEXT(""), *Key);
+					if (Sec)
+					{
+						// Delete the old value for the property in the ConfigCache before (conditionally) adding in the new value
+						Config->ResetKeyInSection(*Section, *CompleteKey, PropFileName);
+					}
+
+					if (!bPropDeprecated && (!bShouldCheckIfIdenticalBeforeAdding || !Property->Identical_InContainer(this, SuperClassDefaultObject)))
+					{
+						if (Array)
+						{
+							FScriptArrayHelper_InContainer ArrayHelper(Array, this);
+							for (int32 i = 0; i < ArrayHelper.Num(); i++)
 							{
 								FString	Buffer;
-								SetProperty->ElementProp->ExportTextItem_Direct(Buffer, SetHelper.GetElementPtr(It), SetHelper.GetElementPtr(It), this, PortFlags);
+								Array->Inner->ExportTextItem_Direct(Buffer, ArrayHelper.GetRawPtr(i), ArrayHelper.GetRawPtr(i), this, PortFlags);
 								Config->AddToSection(*Section, *CompleteKey, *Buffer, PropFileName);
 							}
+							if (ArrayHelper.Num() == 0 && bIsLayerWrite)
+							{
+								const FString EmptyKey = FString::Printf(TEXT("!%s"), *Key);
+								Config->AddToSection(*Section, *EmptyKey, TEXT("__ClearArray__"), PropFileName);
+							}
 							bProcessedProperty = true;
+						}
+						else if (SetProperty)
+						{
+							FScriptSetHelper_InContainer SetHelper(SetProperty, this);
+
+							// If we have one or fewer elements, fall back to the old export method so we match what we do
+							// on import
+							if (SetHelper.Num() > 1)
+							{
+								for (FScriptSetHelper::FIterator It = SetHelper.CreateIterator(); It; ++It)
+								{
+									FString	Buffer;
+									SetProperty->ElementProp->ExportTextItem_Direct(Buffer, SetHelper.GetElementPtr(It), SetHelper.GetElementPtr(It), this, PortFlags);
+									Config->AddToSection(*Section, *CompleteKey, *Buffer, PropFileName);
+								}
+								bProcessedProperty = true;
+							}
 						}
 					}
 				}
@@ -3605,12 +3736,26 @@ void UObject::SaveConfig(uint64 RequiredPropertyFlags, const TCHAR* InFilename, 
 					{
 						FString	Value;
 						Property->ExportText_InContainer(Index, Value, this, this, this, PortFlags);
-						Config->SetString(*Section, *Key, *Value, PropFileName);
+						if (Context.bSaveToLayer)
+						{
+							Config->SetInSectionOfStaticLayer(*Section, *Key, *Value, Property->GetOwnerClass()->GetConfigName(), Filename, true);
+						}
+						else
+						{
+							Config->SetString(*Section, *Key, *Value, PropFileName);
+						}
 					}
 					else
 					{
-						// If we are not writing it to config above, we should make sure that this property isn't stagnant in the cache.
-						Config->ResetKeyInSection(*Section, *Key, PropFileName);
+						if (Context.bSaveToLayer)
+						{
+							Config->ResetKeyInSectionOfStaticLayer(*Section, *Key, Property->GetOwnerClass()->GetConfigName(), Filename, true);
+						}
+						else
+						{
+							// If we are not writing it to config above, we should make sure that this property isn't stagnant in the cache.
+							Config->ResetKeyInSection(*Section, *Key, PropFileName);
+						}
 					}
 				}
 			}
@@ -3626,7 +3771,7 @@ void UObject::SaveConfig(uint64 RequiredPropertyFlags, const TCHAR* InFilename, 
 	}
 
 	// Only write out the config file if this is GConfig or if we are saving a temporary branch.
-	if (Config == GConfig || bIsTemporaryBranch)
+	if (Context.ConfigSystem == GConfig || bIsTemporaryBranch)
 	{
 		Config->Flush(bIsTemporaryBranch/*bRemoveFromCache*/, *Filename);
 	}
@@ -3757,6 +3902,18 @@ void UObject::UpdateProjectUserConfigFile()
 
 void UObject::UpdateSinglePropertyInConfigFile(const FProperty* InProperty, const FString& InConfigIniName)
 {
+	if (GUseNewPropertySaving > 0)
+	{
+		// run SaveConfig, which has some logic to for diffing against parent class, and now has logic to also
+		// directly update a single config property, including arrays, via FConfigCacheIni functions
+		FSaveConfigContext Context;
+		Context.Filename = InConfigIniName;
+		Context.bSaveToLayer = true;
+		Context.PropertyNames = { InProperty->GetFName() };
+		SaveConfig(Context);
+		return;
+	}
+
 	// Arrays and ini files are a mine field, for now we don't support this.
 	if (!InProperty->IsA(FArrayProperty::StaticClass()))
 	{
@@ -5576,21 +5733,40 @@ void StaticUObjectInit()
 	GObjTransientPkg = NewObject<UPackage>(nullptr, TEXT("/Engine/Transient"), RF_Transient);
 	GObjTransientPkg->AddToRoot();
 
+	// Force GC verification on or off based on command line parameters.
+	bool bCommandLineForcesVerifyGC = FParse::Param(FCommandLine::Get(), TEXT("VERIFYGC"));
+	bool bCommandLineForcesNoVerifyGC = FParse::Param(FCommandLine::Get(), TEXT("NOVERIFYGC"));
 	if (IConsoleVariable* CVarVerifyGCAssumptions = IConsoleManager::Get().FindConsoleVariable(TEXT("gc.VerifyAssumptions")))
 	{
-	if( FParse::Param( FCommandLine::Get(), TEXT("VERIFYGC") ) )
-	{
+		if (bCommandLineForcesVerifyGC)
+		{
 			CVarVerifyGCAssumptions->Set(true, ECVF_SetByCommandline);
-	}
-	if( FParse::Param( FCommandLine::Get(), TEXT("NOVERIFYGC") ) )
-	{
+		}
+		else if (bCommandLineForcesNoVerifyGC)
+		{
 			CVarVerifyGCAssumptions->Set(false, ECVF_SetByCommandline);
 		}
 	}
+	if (IConsoleVariable* CVarVerifyGCAssumptionsOnFullPurge = IConsoleManager::Get().FindConsoleVariable(TEXT("gc.VerifyAssumptionsOnFullPurge")))
+	{
+		if (bCommandLineForcesVerifyGC)
+		{
+			CVarVerifyGCAssumptionsOnFullPurge->Set(true, ECVF_SetByCommandline);
+		}
+		else if (bCommandLineForcesNoVerifyGC)
+		{
+			CVarVerifyGCAssumptionsOnFullPurge->Set(false, ECVF_SetByCommandline);
+		}
+	}
+	if (IConsoleVariable* CVarVerifyGCChance = IConsoleManager::Get().FindConsoleVariable(TEXT("gc.VerifyAssumptionsChance")))
+	{
+		if (bCommandLineForcesNoVerifyGC)
+		{
+			CVarVerifyGCChance->Set(0.0f, ECVF_SetByCommandline);
+		}
+	}
 
-#if UE_WITH_REMOTE_OBJECT_HANDLE
 	UE::RemoteObject::Private::InitRemoteObjects();
-#endif // UE_WITH_REMOTE_OBJECT_HANDLE
 
 	UE_LOG(LogInit, Log, TEXT("Object subsystem initialized") );
 }
@@ -5630,6 +5806,7 @@ void StaticExit()
 	FDeferredMessageLog::Cleanup();	
 	CleanupLinkerAnnotations();
 	CleanupCachedArchetypes();
+	UE::RemoteObject::Private::ShutdownRemoteObjects();
 
 	UE_LOG(LogExit, Log, TEXT("Object subsystem successfully closed.") );
 }
@@ -5640,6 +5817,11 @@ void StaticExit()
 -----------------------------------------------------------------------------*/
 
 UPackage* GetTransientPackage()
+{
+	return GObjTransientPkg;
+}
+
+UObject* GetTransientPackageAsObject()
 {
 	return GObjTransientPkg;
 }
@@ -5700,11 +5882,9 @@ void UObject::GetReplicatedCustomConditionState(FCustomPropertyConditionState& O
 
 }
 
-#if UE_WITH_IRIS
 void UObject::RegisterReplicationFragments(UE::Net::FFragmentRegistrationContext& Context, UE::Net::EFragmentRegistrationFlags RegistrationFlags)
 {
 }
-#endif // UE_WITH_IRIS
 
 /** Called right before receiving a bunch */
 void UObject::PreNetReceive()
@@ -5761,6 +5941,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 /** IsNameStableForNetworking means an object can be referred to its path name (relative to outer) over the network */
 bool UObject::IsNameStableForNetworking() const
 {
+	//TODO: This should test for RF_ArchetypeObject too
 	return HasAnyFlags(RF_WasLoaded | RF_DefaultSubObject | RF_ClassDefaultObject) || IsNative() || IsDefaultSubobject();
 }
 
@@ -5769,10 +5950,11 @@ bool UObject::IsFullNameStableForNetworking() const
 {
 	if ( GetOuter() != NULL && !GetOuter()->IsFullNameStableForNetworking() )
 	{
-		return false;	// If any outer isn't stable, we can't consider the full name stable
+		return false; // If any outer isn't stable, we can't consider the full name stable
 	}
 
-	return IsNameStableForNetworking();
+	// Consider templates to always be stable
+	return IsTemplate() || IsNameStableForNetworking();
 }
 
 /** IsSupportedForNetworking means an object can be referenced over the network */

@@ -20,14 +20,39 @@ namespace UE::RemoteObject::Private
 	void InitRemoteObjects();
 
 	/**
+	* Frees memory associated with remote objects subsystems
+	*/
+	void ShutdownRemoteObjects();
+
+	/**
 	* Marks object memory as remote and creates its stub
 	*/
 	void MarkAsRemote(UObject* Object, FRemoteServerId DestinationServerId);
 
 	/**
+	* Marks object as referenced by a remote object
+	*/
+	void MarkAsRemoteReference(UObject* Object);
+
+	/**
+	* @return true if object is marked as remote reference
+	*/
+	bool IsRemoteReference(const UObject* Object);
+
+	/**
 	* Marks object memory as local
 	*/
 	void MarkAsLocal(UObject* Object);
+
+	/**
+	* Marks object as borrowed
+	*/
+	void MarkAsBorrowed(UObject* Object);
+
+	/**
+	* Returns true if the specified object is marked as borrowed
+	*/
+	bool IsBorrowed(const UObject* Object);
 
 	/**
 	* Registers a stub for a remote object that is known to be resident on a specific server
@@ -63,6 +88,26 @@ namespace UE::RemoteObject::Private
 	{
 		FUnsafeToMigrateScope();
 		~FUnsafeToMigrateScope();
+	};
+
+	struct FRemoteIdLocalizationHelper
+	{
+		inline static FRemoteServerId GetLocalized(FRemoteServerId InId)
+		{
+			return InId.GetLocalized();
+		}
+		inline static FRemoteServerId GetGlobalized(FRemoteServerId InId)
+		{
+			return InId.GetGlobalized();
+		}
+		inline static FRemoteObjectId GetLocalized(FRemoteObjectId InId)
+		{
+			return InId.GetLocalized();
+		}
+		inline static FRemoteObjectId GetGlobalized(FRemoteObjectId InId)
+		{
+			return InId.GetGlobalized();
+		}
 	};
 }
 

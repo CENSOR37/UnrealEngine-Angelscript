@@ -304,17 +304,8 @@ void FCameraSystemEvaluator::UpdateCameraDirector(float DeltaTime, FCameraDirect
 
 	for (FCameraRigActivationDeactivationRequest& Request : DirectorResult.Requests)
 	{
-		if (!ensure(Request.EvaluationContext))
-		{
-			continue;
-		}
-
-		// Resolve camera rig proxies if needed.
-		if (Request.CameraRig == nullptr && Request.CameraRigProxy)
-		{
-			Request.CameraRig = CameraDirectorEvaluator->FindCameraRigByProxy(Request.CameraRigProxy);
-		}
-		if (!ensure(Request.CameraRig))
+		Request.ResolveCameraRigProxyIfNeeded(CameraDirectorEvaluator);
+		if (!Request.IsValid())
 		{
 			continue;
 		}
@@ -508,6 +499,13 @@ void FCameraSystemEvaluator::GetEvaluatedCameraView(FMinimalViewInfo& DesiredVie
 	DesiredView.ApplyOverscan(CameraPose.GetOverscan());
 }
 
+void FCameraSystemEvaluator::ExecuteOperation(FCameraOperation& Operation)
+{
+	FCameraOperationParams Params;
+	Params.Evaluator = this;
+	RootEvaluator->ExecuteOperation(Params, Operation);
+}
+
 #if WITH_EDITOR
 
 void FCameraSystemEvaluator::EditorPreviewUpdate(const FCameraSystemEvaluationParams& Params)
@@ -527,7 +525,8 @@ void FCameraSystemEvaluator::DrawEditorPreview(const FCameraSystemEditorPreviewP
 
 	if (RootDebugBlock)
 	{
-		RootDebugBlock->RootDebugDraw(Renderer);
+		FRootCameraDebugDrawParams RootParams;
+		RootDebugBlock->RootDebugDraw(RootParams, Renderer);
 	}
 	else
 	{
@@ -602,8 +601,11 @@ void FCameraSystemEvaluator::DebugUpdate(const FCameraSystemDebugUpdateParams& P
 	}
 #endif
 
+	FRootCameraDebugDrawParams RootParams;
+	RootParams.bIsCameraManagerOrViewTarget = Params.bIsCameraManagerOrViewTarget;
+	RootParams.bForceDraw = Params.bForceDraw;
 	FCameraDebugRenderer Renderer(OwnerWorld, Params.CanvasObject, Params.bIsDebugCameraEnabled);
-	RootDebugBlock->RootDebugDraw(Renderer, Params.bForceDraw);
+	RootDebugBlock->RootDebugDraw(RootParams, Renderer);
 }
 
 #endif  // UE_GAMEPLAY_CAMERAS_DEBUG

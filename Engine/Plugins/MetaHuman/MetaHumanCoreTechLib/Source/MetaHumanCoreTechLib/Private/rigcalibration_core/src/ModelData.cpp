@@ -58,8 +58,8 @@ std::shared_ptr<IdentityBlendModel<float, -1>> ConcatenateModels(const std::shar
 }
 
 bool LoadSkinningModelBinary(const std::string& filename,
-                             std::map<std::string, SkinningRegionData>& skinningModel,
-                             std::vector<std::string>& regionsIncluded)
+    std::map<std::string, SkinningRegionData>& skinningModel,
+    std::vector<std::string>& regionsIncluded)
 {
     if (filename.empty())
     {
@@ -68,12 +68,7 @@ bool LoadSkinningModelBinary(const std::string& filename,
     skinningModel.clear();
     regionsIncluded.clear();
 
-    FILE* pFile = nullptr;
-    #ifdef _MSC_VER
-    fopen_s(&pFile, filename.c_str(), "rb");
-    #else
-    pFile = fopen(filename.c_str(), "rb");
-    #endif
+    auto pFile = OpenUtf8File(filename, "rb");
     if (pFile)
     {
         int readNumOfRegions = 0;
@@ -90,8 +85,9 @@ bool LoadSkinningModelBinary(const std::string& filename,
             fileRead &= io::FromBinaryFile(pFile, regionData.name);
             fileRead &= io::FromBinaryFile(pFile, regionData.mean);
             fileRead &= io::FromBinaryFile(pFile, regionData.modes);
-            fileRead &= io::FromBinaryFile(pFile, regionData.jointMapping);
+            fileRead &= io::FromBinaryFile(pFile, regionData.weights);
             fileRead &= io::FromBinaryFile(pFile, regionData.combinedVertexMapping);
+            fileRead &= io::FromBinaryFile(pFile, regionData.jointsMapping);
 
             skinningModel[regionData.name] = regionData;
             regionsIncluded.push_back(regionData.name);
@@ -106,11 +102,11 @@ bool LoadSkinningModelBinary(const std::string& filename,
 }
 
 bool LoadGeneCodeBinary(const std::string& filename,
-                        std::map<std::string, std::pair<Eigen::VectorXf, Eigen::MatrixXf>>& geneCodeMatrix,
-                        std::map<std::string,
-                        std::map<std::string,
-                        std::pair<int,
-                        int>>>& expressionRanges)
+    std::map<std::string, std::pair<Eigen::VectorXf, Eigen::MatrixXf>>& geneCodeMatrix,
+    std::map<std::string,
+        std::map<std::string,
+            std::pair<int,
+                int>>>& expressionRanges)
 {
     expressionRanges.clear();
     if (filename.empty())
@@ -118,12 +114,7 @@ bool LoadGeneCodeBinary(const std::string& filename,
         CARBON_CRITICAL("Missing file {}. Check your database.", filename);
     }
 
-    FILE* pFile = nullptr;
-    #ifdef _MSC_VER
-    fopen_s(&pFile, filename.c_str(), "rb");
-    #else
-    pFile = fopen(filename.c_str(), "rb");
-    #endif
+    auto pFile = OpenUtf8File(filename, "rb");
     if (pFile)
     {
         int readNumOfRegions = 0;
@@ -190,7 +181,7 @@ struct ModelData::Private
 
     std::shared_ptr<TITAN_NAMESPACE::TaskThreadPool> taskThreadPool = TITAN_NAMESPACE::TaskThreadPool::GlobalInstance(true);
 
-    //! wait for initalization to finish i.e. all dnas have been loaded (can be slow)
+    //! wait for initialization to finish i.e. all dnas have been loaded (can be slow)
     void WaitForInitialization() const
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -200,7 +191,8 @@ struct ModelData::Private
 
 ModelData::ModelData()
     : m(new Private)
-{}
+{
+}
 
 ModelData::~ModelData()
 {
@@ -209,12 +201,12 @@ ModelData::~ModelData()
 }
 
 void ModelData::Set(const std::map<std::string, std::shared_ptr<IdentityBlendModel<float, -1>>>& models,
-                    const std::string& neutralName,
-                    const std::string& skinningName,
-                    const std::map<std::string, std::pair<Eigen::VectorXf, Eigen::MatrixXf>>& geneCode,
-                    const std::map<std::string, std::map<std::string, std::pair<int, int>>>& geneCodeExprRange,
-                    const std::map<std::string, SkinningRegionData>& skinningModel,
-                    const std::shared_ptr<IdentityBlendModel<float>>& stabilizationModel)
+    const std::string& neutralName,
+    const std::string& skinningName,
+    const std::map<std::string, std::pair<Eigen::VectorXf, Eigen::MatrixXf>>& geneCode,
+    const std::map<std::string, std::map<std::string, std::pair<int, int>>>& geneCodeExprRange,
+    const std::map<std::string, SkinningRegionData>& skinningModel,
+    const std::shared_ptr<IdentityBlendModel<float>>& stabilizationModel)
 {
     m->models = models;
     m->neutralName = neutralName;
@@ -225,7 +217,7 @@ void ModelData::Set(const std::map<std::string, std::shared_ptr<IdentityBlendMod
         m->stabilizationModel = stabilizationModel;
     }
 
-    for (const auto &[name, model] : models)
+    for (const auto& [name, model] : models)
     {
         m->expressionNames.push_back(name);
     }
@@ -237,7 +229,7 @@ void ModelData::Set(const std::map<std::string, std::shared_ptr<IdentityBlendMod
     m->initializationFirstPhaseCompleted = true;
 }
 
-bool ModelData::Load(const RigCalibrationDatabaseDescription &pcaDatabaseModelHandler, bool loadBlendshapes)
+bool ModelData::Load(const RigCalibrationDatabaseDescription& pcaDatabaseModelHandler, bool loadBlendshapes)
 {
     std::vector<std::string> expressionNames = pcaDatabaseModelHandler.GetExpressionModelNames();
 
@@ -369,9 +361,9 @@ bool ModelData::Load(const RigCalibrationDatabaseDescription &pcaDatabaseModelHa
         if (m->models[m->expressionNames[i]]->NumRegions() != m->models[m->expressionNames[0]]->NumRegions())
         {
             CARBON_CRITICAL("Expression \"{}\" has different number of regions: {} vs {}",
-                            m->expressionNames[i],
-                            m->models[m->expressionNames[i]]->NumRegions(),
-                            m->models[m->expressionNames[0]]->NumRegions());
+                m->expressionNames[i],
+                m->models[m->expressionNames[i]]->NumRegions(),
+                m->models[m->expressionNames[0]]->NumRegions());
         }
     }
 
@@ -526,7 +518,7 @@ std::vector<std::pair<Eigen::VectorXf, Eigen::MatrixXf>> ModelData::GetExpressio
 
     for (int r = 0; r < numRegions; ++r)
     {
-        const auto &regionName = neutralModel->RegionName(r);
+        const auto& regionName = neutralModel->RegionName(r);
         const auto regionGeneCodeMatrixIt = geneCodeMatrices.find(regionName);
         if (regionGeneCodeMatrixIt == geneCodeMatrices.end())
         {
@@ -539,7 +531,7 @@ std::vector<std::pair<Eigen::VectorXf, Eigen::MatrixXf>> ModelData::GetExpressio
             CARBON_CRITICAL("No region {} in the character code matrix.", regionName);
         }
 
-        const auto &expressionRangesForRegion = expressionRegionRangeIt->second;
+        const auto& expressionRangesForRegion = expressionRegionRangeIt->second;
         const auto expressionRangeForRegionIt = expressionRangesForRegion.find(expressionName);
         if (expressionRangeForRegionIt == expressionRangesForRegion.end())
         {
@@ -547,7 +539,7 @@ std::vector<std::pair<Eigen::VectorXf, Eigen::MatrixXf>> ModelData::GetExpressio
         }
 
         const auto [start, end] = expressionRangeForRegionIt->second;
-        const auto &[regionMean, regionModes] = regionGeneCodeMatrixIt->second;
+        const auto& [regionMean, regionModes] = regionGeneCodeMatrixIt->second;
 
         // extract modes and mean from gene code that corresponds to the expressions
         const int numRows = end - start;

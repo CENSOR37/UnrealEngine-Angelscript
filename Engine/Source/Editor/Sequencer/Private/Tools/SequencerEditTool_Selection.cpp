@@ -1,8 +1,10 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Tools/SequencerEditTool_Selection.h"
+#include "Application/ThrottleManager.h"
 #include "Styling/AppStyle.h"
 #include "SequencerCommonHelpers.h"
+#include "SequencerTimeSliderController.h"
 #include "SSequencer.h"
 #include "ISequencerEditTool.h"
 #include "ISequencerSection.h"
@@ -34,7 +36,7 @@ struct FSelectionPreviewVisitor final
 		, SetStateTo(InSetStateTo)
 		, bPinned(bInPinned)
 	{
-		bIsControlDown = FSlateApplication::Get().GetModifierKeys().IsControlDown();
+		ModifierKeys = FSlateApplication::Get().GetModifierKeys();
 	}
 
 	virtual void VisitKeys(const UE::Sequencer::TViewModelPtr<UE::Sequencer::FChannelModel>& Channel, const TRange<FFrameNumber>& VisitRangeFrames) const override
@@ -57,15 +59,22 @@ struct FSelectionPreviewVisitor final
 		{
 			// Under default behavior keys have priority, so if a key is changing selection state then we remove any sections from the selection. The user can bypass this
 			// by holding down the control key which will allow selecting both keys and sections.
-			bool bKeySelectionHasPriority = !bIsControlDown;
-			bool bKeyIsSelected = ExistingSelection.Contains(KeyHandlesScratch[Index]);
+			const bool bPrioritizeLayerBars = ModifierKeys.IsControlDown() && ModifierKeys.IsAltDown();
+			const bool bPrioritizeKeys = !bPrioritizeLayerBars && !ModifierKeys.IsControlDown();
+			const bool bKeyIsSelected = ExistingSelection.Contains(KeyHandlesScratch[Index]);
 
-			if (bKeySelectionHasPriority && 
-				((bKeyIsSelected && SetStateTo == ESelectionPreviewState::NotSelected) ||
+			// Clear selected models
+			if (((bKeyIsSelected && SetStateTo == ESelectionPreviewState::NotSelected) ||
 				(!bKeyIsSelected && SetStateTo == ESelectionPreviewState::Selected)))
 			{
-				// Clear selected models
-				SelectionPreview.EmptyDefinedModelStates();
+				if (bPrioritizeKeys)
+				{
+					SelectionPreview.EmptyDefinedModelStates();
+				}
+				else if (bPrioritizeLayerBars)
+				{
+					SelectionPreview.EmptyDefinedKeyStates();
+				}
 			}
 
 			SelectionPreview.SetSelectionState(Channel, KeyHandlesScratch[Index], SetStateTo);
@@ -84,8 +93,9 @@ struct FSelectionPreviewVisitor final
 
 		// If key selection has priority then we check to see if there are any keys selected. If there are key selected, we don't add this section.
 		// Otherwise, we bypass this check
-		bool bKeySelectionHasPriority = !FSlateApplication::Get().GetModifierKeys().IsControlDown();
-		bool bKeyStateCheck = bKeySelectionHasPriority ? SelectionPreview.GetDefinedKeyStates().Num() == 0 : true;
+		const bool bPrioritizeLayerBars = ModifierKeys.IsControlDown() && ModifierKeys.IsAltDown();
+		const bool bPrioritizeKeys = !bPrioritizeLayerBars && !ModifierKeys.IsControlDown();
+		const bool bKeyStateCheck = bPrioritizeKeys ? SelectionPreview.GetDefinedKeyStates().Num() == 0 : true;
 
 		if (bKeyStateCheck)
 		{
@@ -100,7 +110,7 @@ private:
 	mutable TArray<FKeyHandle> KeyHandlesScratch;
 	ESelectionPreviewState SetStateTo;
 	bool bPinned;
-	bool bIsControlDown;
+	FModifierKeysState ModifierKeys;
 };
 
 class FScrubTimeDragOperation
@@ -109,7 +119,7 @@ class FScrubTimeDragOperation
 public:
 
 	FScrubTimeDragOperation(FSequencer& InSequencer, UE::Sequencer::STrackAreaView& InTrackArea)
-		: Sequencer(InSequencer)
+		: Sequencer(InSequencer), NextPlayerStatus(EMovieScenePlayerStatus::Stopped)
 	{}
 
 public:
@@ -123,10 +133,14 @@ public:
 
 	virtual void OnBeginDrag(const FPointerEvent& MouseEvent, FVector2D LocalMousePos, const UE::Sequencer::FVirtualTrackArea& VirtualTrackArea) override
 	{
+		FSlateThrottleManager::Get().DisableThrottle(true);
+
 		// Start a new marquee selection
 		InitialPosition = CurrentPosition = VirtualTrackArea.PhysicalToVirtual(LocalMousePos);
 		CurrentMousePos = LocalMousePos;
-
+		NextPlayerStatus = (Sequencer.GetPlaybackStatus() == EMovieScenePlayerStatus::Playing) ? EMovieScenePlayerStatus::Playing :
+			 EMovieScenePlayerStatus::Stopped;
+		
 		Sequencer.SetPlaybackStatus(EMovieScenePlayerStatus::Scrubbing);
 		SequencerStartTime = Sequencer.GetLocalTime();
 		InitialTime = VirtualTrackArea.PixelToSeconds(LocalMousePos.X);
@@ -143,7 +157,8 @@ public:
 
 	virtual void OnEndDrag(const FPointerEvent& MouseEvent, FVector2D LocalMousePos, const UE::Sequencer::FVirtualTrackArea& VirtualTrackArea) override
 	{
-		Sequencer.SetPlaybackStatus(EMovieScenePlayerStatus::Stopped);
+		FSlateThrottleManager::Get().DisableThrottle(false);
+		Sequencer.SetPlaybackStatus(NextPlayerStatus);
 	}
 
 	virtual int32 OnPaint(const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId) const override
@@ -171,6 +186,8 @@ private:
 	FQualifiedFrameTime SequencerStartTime;
 	double InitialTime;
 	double CurrentTime;
+
+	EMovieScenePlayerStatus::Type NextPlayerStatus; //reset on end drag, make sure to keep playing if it was
 };
 
 class FMarqueeDragOperation
@@ -206,7 +223,7 @@ public:
 		{
 			PreviewState = ESelectionPreviewState::Selected;
 		}
-		else if (MouseEvent.IsAltDown())
+		else if (!MouseEvent.IsControlDown() && MouseEvent.IsAltDown())
 		{
 			PreviewState = ESelectionPreviewState::NotSelected;
 		}
@@ -437,10 +454,29 @@ int32 FSequencerEditTool_Selection::OnPaint(const FGeometry& AllottedGeometry, c
 	return LayerId;
 }
 
+static FFrameTime ComputeFrameTimeFromMouse(const FSequencer& Sequencer, const FGeometry& Geometry, const FVector2D& ScreenSpacePosition, const FSequencerTimeSliderController::FScrubRangeToScreen& RangeToScreen, bool  bCheckSnapping)
+{
+	FVector2D CursorPos = Geometry.AbsoluteToLocal(ScreenSpacePosition);
+	double    MouseValue = RangeToScreen.LocalXToInput(CursorPos.X);
+
+	if (bCheckSnapping && Sequencer.GetSequencerSettings()->GetForceWholeFrames())
+	{
+		FFrameNumber        SnappedFrameNumber = (MouseValue * Sequencer.GetFocusedDisplayRate()).FloorToFrame();
+		FQualifiedFrameTime RoundedPlayFrame = FQualifiedFrameTime(SnappedFrameNumber, Sequencer.GetFocusedDisplayRate());
+		return RoundedPlayFrame.ConvertTo(Sequencer.GetFocusedTickResolution());
+	}
+	else
+	{
+		return MouseValue * Sequencer.GetFocusedTickResolution();
+	}
+}
 
 FReply FSequencerEditTool_Selection::OnMouseButtonDown(SWidget& OwnerWidget, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
 	using namespace UE::Sequencer;
+
+	++ThrottleSlateCounter;
+	FSlateThrottleManager::Get().DisableThrottle(true);
 
 	UpdateCursor(MyGeometry, MouseEvent);
 
@@ -448,6 +484,23 @@ FReply FSequencerEditTool_Selection::OnMouseButtonDown(SWidget& OwnerWidget, con
 
 	if (MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)
 	{
+		if (bIsScrubbingTime && Sequencer.GetSequencerSettings()->GetScrubTimeStartFromCursor())
+		{
+
+			FSequencerTimeSliderController::FScrubRangeToScreen RangeToScreen = FSequencerTimeSliderController::FScrubRangeToScreen(Sequencer.GetViewRange(), MyGeometry.Size);
+			FFrameTime FrameTime = ComputeFrameTimeFromMouse(Sequencer, MyGeometry, MouseEvent.GetScreenSpacePosition(), RangeToScreen, true);
+
+			if (Sequencer.GetPlaybackStatus() == EMovieScenePlayerStatus::Playing)
+			{
+				Sequencer.SetPlaybackStatus(EMovieScenePlayerStatus::Paused);
+				Sequencer.SetLocalTimeLooped(FrameTime);
+				Sequencer.SetPlaybackStatus(EMovieScenePlayerStatus::Playing);
+			}
+			else
+			{
+				Sequencer.SetLocalTimeLooped(FrameTime);
+			}
+		}
 		TSharedPtr<FSequencerEditorViewModel> SequencerViewModel = Sequencer.GetViewModel()->CastThisShared<FSequencerEditorViewModel>();
 		TSharedPtr<ITrackAreaHotspot> Hotspot = SequencerViewModel->GetHotspot();
 		DelayedDrag = FDelayedDrag_Hotspot(MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition()), EKeys::LeftMouseButton, Hotspot);
@@ -512,9 +565,14 @@ FReply FSequencerEditTool_Selection::OnMouseMove(SWidget& OwnerWidget, const FGe
 	return FReply::Unhandled();
 }
 
-
 FReply FSequencerEditTool_Selection::OnMouseButtonUp(SWidget& OwnerWidget, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
+	if (ThrottleSlateCounter > 0)
+	{
+		--ThrottleSlateCounter;
+		FSlateThrottleManager::Get().DisableThrottle(false);
+	}
+
 	UpdateCursor(MyGeometry, MouseEvent);
 
 	DelayedDrag.Reset();

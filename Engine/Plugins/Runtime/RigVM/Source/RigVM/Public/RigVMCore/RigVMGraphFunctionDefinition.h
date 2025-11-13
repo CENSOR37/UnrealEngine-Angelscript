@@ -264,6 +264,9 @@ struct FRigVMGraphFunctionArgument
 
 	UE_API FRigVMExternalVariable GetExternalVariable() const;
 
+	// True if CPP Type or obj type is valid. May potentially load the CPP Type Object
+	UE_API bool IsValid() const;
+
 	// validates and potentially loads the CPP Type Object
 	UE_API bool IsCPPTypeObjectValid() const;
 
@@ -499,6 +502,15 @@ protected:
 
 	friend class URigVMBuildData;
 	friend struct FRigVMGraphFunctionData;
+};
+
+USTRUCT()
+struct FRigVMGraphFunctionHeaderArray
+{
+	GENERATED_BODY()
+	
+	UPROPERTY()
+	TArray<FRigVMGraphFunctionHeader> Headers;
 };
 
 USTRUCT(BlueprintType)

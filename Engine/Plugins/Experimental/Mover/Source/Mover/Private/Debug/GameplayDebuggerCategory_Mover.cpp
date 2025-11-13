@@ -125,16 +125,16 @@ void FGameplayDebuggerCategory_Mover::CollectData(APlayerController* OwnerPC, AA
 		DataPack.MoveIntent = MyMoverComponent->GetMovementIntent();
 		DataPack.Velocity = MyMoverComponent->GetVelocity();
 
-		for (auto ModeIter = MyMoverComponent->MovementModes.begin(); ModeIter; ++ModeIter)
+		for (const TPair<FName, TObjectPtr<UBaseMovementMode>>& ModeIter : MyMoverComponent->MovementModes)
 		{
-			UBaseMovementMode* MappedMode = ModeIter->Value;
-			DataPack.ModeMap.Add(FString::Printf(TEXT("%s => %s"), *ModeIter->Key.ToString(), (MappedMode ? *MappedMode->GetClass()->GetName() : TEXT("null"))));
+			UBaseMovementMode* MappedMode = ModeIter.Value;
+			DataPack.ModeMap.Add(FString::Printf(TEXT("%s => %s"), *ModeIter.Key.ToString(), (MappedMode ? *MappedMode->GetClass()->GetName() : TEXT("null"))));
 
-			if (ModeIter->Key == MyMoverComponent->GetMovementModeName())
+			if (ModeIter.Key == MyMoverComponent->GetMovementModeName())
 			{
-				for (UBaseMovementModeTransition* Transition : MyMoverComponent->MovementModes[ModeIter->Key]->Transitions)
+				for (UBaseMovementModeTransition* Transition : MyMoverComponent->MovementModes[ModeIter.Key]->Transitions)
 				{
-					DataPack.ActiveTransitions.Add(FString::Printf(TEXT("%s (%s)"), (Transition ? *Transition->GetClass()->GetName() : TEXT("null")), *ModeIter->Key.ToString()));
+					DataPack.ActiveTransitions.Add(FString::Printf(TEXT("%s (%s)"), (Transition ? *Transition->GetClass()->GetName() : TEXT("null")), *ModeIter.Key.ToString()));
 				}
 			}
 		}
@@ -210,7 +210,7 @@ void FGameplayDebuggerCategory_Mover::DrawData(APlayerController* OwnerPC, FGame
 		*FString::JoinBy(DataPack.ActiveModifiers, TEXT("\n"), [](FString ModifierAsString) { return ModifierAsString; }),
 		*FString::JoinBy(DataPack.ModeMap, TEXT("\n"), [](FString ModeMappingAsString) { return ModeMappingAsString; }),
 		*FString::JoinBy(DataPack.ActiveTransitions, TEXT("\n"), [](FString TransitionAsString) { return TransitionAsString; }),
-		*FString::JoinBy(DataPack.SyncStateDataTypes, TEXT(","), [](FString SyncStateTypeAsString) { return SyncStateTypeAsString; })
+		*FString::JoinBy(DataPack.SyncStateDataTypes, TEXT("  "), [](FString SyncStateTypeAsString) { return SyncStateTypeAsString; })
 		);
 }
 

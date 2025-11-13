@@ -21,6 +21,7 @@
 #include "Polygon2.h"
 #include "Intersection/IntrLine2Line2.h"
 #include "Intersection/IntrSegment2Segment2.h"
+#include "BaseBehaviors/TwoAxisPropertyEditBehavior.h"
 
 #include "Changes/MeshVertexChange.h"
 #include "Changes/BasicChanges.h"
@@ -106,6 +107,31 @@ void UClothEditorMeshWeightMapPaintToolShowHideProperties::PostAction(EClothEdit
 /*
  * Tool
  */
+
+void UClothEditorWeightMapPaintTool::SetupBrushEditBehaviorSetup(ULocalTwoAxisPropertyEditInputBehavior& OutBehavior)
+{
+	// map the horizontal behavior to change the brush size
+	UMeshSculptToolBase::MapHorizontalBrushEditBehaviorToBrushSize(OutBehavior);
+
+	// map the vertical ehavior to change the attribiute value
+	OutBehavior.VerticalProperty.GetValueFunc = [this]()
+		{
+			return FilterProperties->AttributeValue;
+		};
+
+	OutBehavior.VerticalProperty.SetValueFunc = [this](float NewValue)
+		{
+			FilterProperties->AttributeValue = FMath::Min(1.0f, FMath::Max(NewValue, 0.f));
+#if WITH_EDITOR
+			FPropertyChangedEvent PropertyChangedEvent(UBrushBaseProperties::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UClothEditorWeightMapPaintBrushFilterProperties, AttributeValue)));
+			FilterProperties->PostEditChangeProperty(PropertyChangedEvent);
+#endif
+		};
+	OutBehavior.VerticalProperty.Name = LOCTEXT("AttributeValue", "Attribute Value");
+	OutBehavior.VerticalProperty.EditRate = 0.005f;
+	OutBehavior.VerticalProperty.bEnabled = true;
+}
+
 
 void UClothEditorWeightMapPaintTool::Setup()
 {
@@ -380,7 +406,7 @@ void UClothEditorWeightMapPaintTool::InitializeSculptMeshFromTarget()
 	FDynamicMesh3* Mesh = GetSculptMesh();
 	Mesh->EnableVertexColors(FVector3f::One());
 	Mesh->Attributes()->EnablePrimaryColors();
-	Mesh->Attributes()->PrimaryColors()->CreateFromPredicate([](int ParentVID, int TriIDA, int TriIDB) {return true; }, 0.f);
+	Mesh->Attributes()->PrimaryColors()->CreatePerVertex(0.f);
 	FAxisAlignedBox3d Bounds = Mesh->GetBounds(true);
 
 	TFuture<void> PrecomputeFuture = Async(UE::Chaos::ClothAsset::Private::WeightPaintToolAsyncExecTarget, [this]()
@@ -454,8 +480,7 @@ void UClothEditorWeightMapPaintTool::InitializeSculptMeshFromTarget()
 				WeightToDynamicMesh = Cloth.GetSimVertex2DLookup();
 			}
 
-			const EClothPatternVertexType ViewMode = UE::Chaos::ClothAsset::DataflowViewModeToClothViewMode(DataflowContextObject->GetConstructionViewMode());
-			const bool bIsRenderMode = ViewMode == EClothPatternVertexType::Render;
+			const bool bIsRenderMode = (WeightMapNodeToUpdate->MeshTarget == EChaosClothAssetWeightMapMeshTarget::Render);
 
 			// Find the map if it exists.
 			if (TSharedPtr<UE::Dataflow::FEngineContext> DataflowContext = DataflowContextObject->GetDataflowContext())
@@ -509,8 +534,9 @@ void UClothEditorWeightMapPaintTool::UpdateShowHideProperties()
 			FCollectionClothConstFacade Cloth(ClothCollection.ToSharedRef());
 			check(Cloth.IsValid());
 
-			const EClothPatternVertexType ViewMode = UE::Chaos::ClothAsset::DataflowViewModeToClothViewMode(DataflowContextObject->GetConstructionViewMode());
-			const bool bIsRenderMode = ViewMode == EClothPatternVertexType::Render;
+			const bool bIsRenderMode = WeightMapNodeToUpdate
+				? (WeightMapNodeToUpdate->MeshTarget == EChaosClothAssetWeightMapMeshTarget::Render)
+				: true;
 
 			const int32 NumPatterns = bIsRenderMode ? Cloth.GetNumRenderPatterns() : Cloth.GetNumSimPatterns();
 
@@ -1698,10 +1724,8 @@ void UClothEditorWeightMapPaintTool::ApplyVisibilityFilter(const TArray<int32>& 
 
 
 
-int32 UClothEditorWeightMapPaintTool::FindHitSculptMeshTriangle(const FRay3d& LocalRay)
+int32 UClothEditorWeightMapPaintTool::FindHitSculptMeshTriangleConst(const FRay3d& LocalRay) const
 {
-	CurrentBaryCentricCoords = FVector3d::Zero();
-
 	if (!IsInBrushSubMode())
 	{
 		return IndexConstants::InvalidID;
@@ -1741,24 +1765,31 @@ int32 UClothEditorWeightMapPaintTool::FindHitSculptMeshTriangle(const FRay3d& Lo
 			});
 	}
 
-	if (Mesh->IsTriangle(HitTID))
-	{
-		FTriangle3d Triangle;
-		Mesh->GetTriVertices(HitTID, Triangle.V[0], Triangle.V[1], Triangle.V[2]);
-		FIntrRay3Triangle3d Query(LocalRay, Triangle);
-		Query.Find();
-		CurrentBaryCentricCoords = Query.TriangleBaryCoords;
-	}
-
 	return HitTID;
 }
 
-int32 UClothEditorWeightMapPaintTool::FindHitTargetMeshTriangle(const FRay3d& LocalRay)
+int32 UClothEditorWeightMapPaintTool::FindHitTargetMeshTriangleConst(const FRay3d& LocalRay) const
 {
 	check(false);
 	return IndexConstants::InvalidID;
 }
 
+void UClothEditorWeightMapPaintTool::UpdateHitSculptMeshTriangle(int32 TriangleID, const FRay3d& LocalRay)
+{
+	CurrentBaryCentricCoords = FVector3d::Zero();
+
+	const FDynamicMesh3* const Mesh = GetSculptMesh();
+
+	if (Mesh->IsTriangle(TriangleID))
+	{
+		FTriangle3d Triangle;
+		Mesh->GetTriVertices(TriangleID, Triangle.V[0], Triangle.V[1], Triangle.V[2]);
+		FIntrRay3Triangle3d Query(LocalRay, Triangle);
+		Query.Find();
+		CurrentBaryCentricCoords = Query.TriangleBaryCoords;
+	}
+
+}
 
 
 bool UClothEditorWeightMapPaintTool::UpdateBrushPosition(const FRay& WorldRay)
@@ -1873,12 +1904,6 @@ void UClothEditorWeightMapPaintTool::UpdateMaterialMode(EMeshEditingMaterialMode
 	}
 }
 
-void UClothEditorWeightMapPaintTool::UpdateStampPendingState()
-{
-	if (InStroke() == false) return;
-	bIsStampPending = true;
-}
-
 void UClothEditorWeightMapPaintTool::OnTick(float DeltaTime)
 {
 	UMeshSculptToolBase::OnTick(DeltaTime);
@@ -1908,7 +1933,7 @@ void UClothEditorWeightMapPaintTool::OnTick(float DeltaTime)
 	if (bUndoUpdatePending)
 	{
 		// wait for updates
-		WaitForPendingUndoRedo();
+		WaitForPendingUndoRedoUpdate();
 
 		// post rendering update
 		DynamicMeshComponent->FastNotifyTriangleVerticesUpdated(AccumulatedTriangleROI, EMeshRenderAttributeFlags::VertexColors);
@@ -1948,23 +1973,9 @@ void UClothEditorWeightMapPaintTool::OnTick(float DeltaTime)
 		bPendingPickWeight = false;
 	}
 
-
-	if (IsInBrushSubMode())
-	{
-		if (InStroke())
+	auto ExecuteStampOperation = [this](int StampIndex, const FRay& StampRay)
 		{
 			SCOPE_CYCLE_COUNTER(WeightMapPaintTool_Tick_ApplyStampBlock);
-
-			// update brush position
-			if (UpdateStampPosition(GetPendingStampRayWorld()) == false)
-			{
-				return;
-			}
-			UpdateStampPendingState();
-			if (IsStampPending() == false)
-			{
-				return;
-			}
 
 			// update sculpt ROI
 			UpdateROI(CurrentStamp);
@@ -1972,9 +1983,9 @@ void UClothEditorWeightMapPaintTool::OnTick(float DeltaTime)
 			// append updated ROI to modified region (async)
 			FDynamicMesh3* Mesh = GetSculptMesh();
 			TFuture<void> AccumulateROI = Async(UE::Chaos::ClothAsset::Private::WeightPaintToolAsyncExecTarget, [&]()
-			{
-				UE::Geometry::VertexToTriangleOneRing(Mesh, VertexROI, AccumulatedTriangleROI);
-			});
+				{
+					UE::Geometry::VertexToTriangleOneRing(Mesh, VertexROI, AccumulatedTriangleROI);
+				});
 
 			// apply the stamp
 			bool bWeightsModified = ApplyStamp();
@@ -1989,7 +2000,14 @@ void UClothEditorWeightMapPaintTool::OnTick(float DeltaTime)
 
 			// we don't really need to wait for these to happen to end Tick()...
 			AccumulateROI.Wait();
-		}
+		};
+
+	if (IsInBrushSubMode())
+	{
+		ProcessPerTickStamps(
+			[this](const FRay& StampRay) -> bool {
+				return UpdateStampPosition(StampRay);
+			}, ExecuteStampOperation);
 	}
 
 }
@@ -2323,7 +2341,7 @@ void UClothEditorWeightMapPaintTool::EndChange()
 	NewChange->WrappedChange = MoveTemp(EditResult);
 	NewChange->BeforeModify = [this](bool bRevert)
 	{
-		this->WaitForPendingUndoRedo();
+		this->WaitForPendingUndoRedoUpdate();
 	};
 	NewChange->AfterModify = [this](bool bRevert)
 	{
@@ -2337,7 +2355,7 @@ void UClothEditorWeightMapPaintTool::EndChange()
 }
 
 
-void UClothEditorWeightMapPaintTool::WaitForPendingUndoRedo()
+void UClothEditorWeightMapPaintTool::WaitForPendingUndoRedoUpdate()
 {
 	if (bUndoUpdatePending)
 	{
@@ -2353,8 +2371,8 @@ void UClothEditorWeightMapPaintTool::OnDynamicMeshComponentChanged(UDynamicMeshC
 	// make sure any previous async computations are done, and update the undo ROI
 	if (bUndoUpdatePending)
 	{
-		// we should never hit this anymore, because of pre-change calling WaitForPendingUndoRedo()
-		WaitForPendingUndoRedo();
+		// we should never hit this anymore, because of pre-change calling WaitForPendingUndoRedoUpdate()
+		WaitForPendingUndoRedoUpdate();
 
 		// this is not right because now we are going to do extra recomputation, but it's very messy otherwise...
 		UE::Geometry::VertexToTriangleOneRing(Mesh, Change->Vertices, AccumulatedTriangleROI);

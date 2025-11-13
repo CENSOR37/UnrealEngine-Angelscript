@@ -48,5 +48,11 @@ FORTNITE_SEASON_VERSION(ChaosImplicitObjectUnionLeafObjectsToInt32, 12)
 // Chaos Visual Debugger : Adding serialization for properties that were being recorded, but not serialized
 FORTNITE_SEASON_VERSION(CVDSerializationFixMissingSerializationProperties, 13)
 
+// Updated Enhanceed Input Mapping Contexts to support adding "Profile override" mappings.
+FORTNITE_SEASON_VERSION(EnhancedInputMappingContextProfileMappingsUpdate, 14)
+
+// Introduce per entity support for external owned entities
+FORTNITE_SEASON_VERSION(SceneGraphExternalOwnedEntities, 15)
+
 // -----<new versions can be added above this line>-------------------------------------------------
 #undef FORTNITE_SEASON_VERSION

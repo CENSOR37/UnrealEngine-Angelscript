@@ -23,6 +23,7 @@ public class MetaHumanDefaultEditorPipeline : ModuleRules
 			"MetaHumanCharacterPaletteEditor",
 			"MetaHumanDefaultPipeline",
 			"MetaHumanSDKRuntime",
+			"MetaHumanCoreTech",
 			"TextureGraph",
 		});
 
@@ -30,6 +31,8 @@ public class MetaHumanDefaultEditorPipeline : ModuleRules
 		{
 			"MetaHumanCoreTechLib",
 			"UnrealEd",
+			"SlateCore",
+			"Slate",
 			"Kismet",
 			"SubobjectDataInterface",
 			"DataflowEngine",
@@ -50,6 +53,7 @@ public class MetaHumanDefaultEditorPipeline : ModuleRules
 			"Blutility",
 			"GeometryScriptingCore",
 			"SkeletalMeshUtilitiesCommon",
+			"ImageCore",
 		});
 	}
 }

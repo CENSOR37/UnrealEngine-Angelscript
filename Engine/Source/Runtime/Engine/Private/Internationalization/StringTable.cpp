@@ -76,6 +76,14 @@ namespace UE::StringTable
 		}
 	}
 #endif	// WITH_EDITORONLY_DATA
+
+	namespace Private
+	{
+		bool ShouldAutoRegister(const FName InTableId)
+		{
+			return !FPackageName::IsTempPackage(FNameBuilder(InTableId).ToView());
+		}
+	}
 }
 
 class FStringTableEngineBridge : public IStringTableEngineBridge, public FGCObject
@@ -102,6 +110,27 @@ public:
 	{
 		FScopeLock KeepAliveStringTablesLock(&KeepAliveStringTablesCS);
 		KeepAliveStringTables.RemoveSwap(InStringTableAsset);
+	}
+
+	void UnregisterForGCUnderPath(FStringView PluginPackageRoot)
+	{
+		KeepAliveStringTables.RemoveAllSwap(
+			[&PluginPackageRoot](const TObjectPtr<UStringTable>& InStringTableAsset)
+			{
+				if (!InStringTableAsset || InStringTableAsset->HasAnyFlags(RF_MirroredGarbage | RF_NewerVersionExists))
+				{
+					return true;
+				}
+
+				const FNameBuilder PackageName(InStringTableAsset->GetPackage()->GetFName());
+				if (PackageName.ToView().StartsWith(PluginPackageRoot))
+				{
+					UE_LOG(LogStringTable, Log, TEXT("Removing string table '%s' from keep-alive list"), *InStringTableAsset->GetName());
+					return true;
+				}
+
+				return false;
+			});
 	}
 
 private:
@@ -280,6 +309,20 @@ private:
 		}
 	}
 
+	virtual void CollectStringTableAssetSearchableNameImpl(const FName InTableId, const FTextKey InKey, const FArchive& Ar) override
+	{
+		if (Ar.IsSaving() && !InTableId.IsNone() && !InKey.IsEmpty())
+		{
+			if (UStringTable* StringTableAsset = FStringTableRegistry::Get().FindStringTableAsset(InTableId))
+			{
+				// Note which key we are pointing to for later searching
+				FNameBuilder KeyStr;
+				InKey.ToString(KeyStr);
+				Ar.MarkSearchableName(StringTableAsset, FName(KeyStr));
+			}
+		}
+	}
+
 	virtual bool IsStringTableFromAssetImpl(const FName InTableId) override
 	{
 		const FSoftObjectPath StringTableAssetReference = GetAssetReference(InTableId);
@@ -317,6 +360,7 @@ private:
 	virtual void AddReferencedObjects(FReferenceCollector& Collector) override
 	{
 		FScopeLock KeepAliveStringTablesLock(&KeepAliveStringTablesCS);
+		KeepAliveStringTables.RemoveAllSwap([](const TObjectPtr<UStringTable>& InStringTableAsset) { return !InStringTableAsset || InStringTableAsset->HasAnyFlags(RF_MirroredGarbage | RF_NewerVersionExists); });
 		Collector.AddReferencedObjects(KeepAliveStringTables);
 	}
 
@@ -353,7 +397,7 @@ UStringTable::UStringTable()
 
 	StringTable->SetNamespace(GetName());
 
-	if (!HasAnyFlags(RF_ClassDefaultObject))
+	if (IsAsset() && UE::StringTable::Private::ShouldAutoRegister(GetStringTableId()))
 	{
 		FStringTableEngineBridge::Get().RegisterForGC(this);
 		FStringTableRegistry::Get().RegisterStringTable(GetStringTableId(), StringTable.ToSharedRef());
@@ -371,11 +415,15 @@ void UStringTable::InitializeEngineBridge()
 
 void UStringTable::FinishDestroy()
 {
-	if (!HasAnyFlags(RF_ClassDefaultObject))
+	if (!HasAnyFlags(RF_ClassDefaultObject)) // Needed to avoid a crash during shutdown for programs that don't call RequestEngineExit
 	{
 		FStringTableEngineBridge::Get().UnregisterForGC(this);
-		FStringTableRegistry::Get().UnregisterStringTable(GetStringTableId());
+		if (!HasAnyFlags(RF_NewerVersionExists))
+		{
+			FStringTableRegistry::Get().UnregisterStringTable(GetStringTableId());
+		}
 	}
+
 	StringTable.Reset();
 
 	Super::FinishDestroy();
@@ -404,13 +452,25 @@ void UStringTable::PostLoad()
 bool UStringTable::Rename(const TCHAR* NewName, UObject* NewOuter, ERenameFlags Flags)
 {
 	const bool bRenamed = Super::Rename(NewName, NewOuter, Flags);
-	if (bRenamed && !HasAnyFlags(RF_ClassDefaultObject))
+	if (bRenamed)
 	{
-		FStringTableRegistry::Get().UnregisterStringTable(GetStringTableId());
+		const bool bWasRegistered = FStringTableRegistry::Get().UnregisterStringTable(GetStringTableId());
+		const bool bWasManuallyRegistered = bWasRegistered && !UE::StringTable::Private::ShouldAutoRegister(GetStringTableId());
+
 		StringTableId = *GetPathName();
-		FStringTableRegistry::Get().RegisterStringTable(GetStringTableId(), StringTable.ToSharedRef());
+		
+		if (bWasRegistered && (bWasManuallyRegistered || UE::StringTable::Private::ShouldAutoRegister(GetStringTableId())))
+		{
+			FStringTableRegistry::Get().RegisterStringTable(GetStringTableId(), StringTable.ToSharedRef());
+		}
 	}
 	return bRenamed;
+}
+
+void UStringTable::OnPluginUnloaded(FStringView PluginName)
+{
+	auto PackageNameBasis = WriteToString<256>(TEXT("/"), PluginName, TEXT("/"));
+	FStringTableEngineBridge::Get().UnregisterForGCUnderPath(PackageNameBasis);
 }
 
 FName UStringTable::GetStringTableId() const

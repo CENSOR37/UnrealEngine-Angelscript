@@ -88,7 +88,7 @@ void FAnimNode_IKRig::CopyInputPoseToSolver(FCompactPose& InputPose)
 			// bones that were recorded with rig indices == -1 were not in the
 			// Reference Skeleton that the IK Rig was initialized with and therefore
 			// are not considered as part of the solve.
-			if (*Index != -1)
+			if (IKRigSkeleton.CurrentPoseLocal.IsValidIndex(*Index))
 			{
 				IKRigSkeleton.CurrentPoseLocal[*Index] = InputPose[CPIndex];	
 			}
@@ -276,10 +276,12 @@ void FAnimNode_IKRig::PreUpdate(const UAnimInstance* InAnimInstance)
 	// this is done on the main thread because we're talking to actor components here
 	GoalsFromGoalCreators.Reset();
 	for (UActorComponent* GoalCreatorComponent : GoalCreators)
-	{
-		IIKGoalCreatorInterface* GoalCreator = Cast<IIKGoalCreatorInterface>(GoalCreatorComponent);
-		GoalCreator->AddIKGoals_Implementation(GoalsFromGoalCreators);
-	}
+    {
+    	if (IIKGoalCreatorInterface* GoalCreator = Cast<IIKGoalCreatorInterface>(GoalCreatorComponent))
+    	{
+    		GoalCreator->AddIKGoals_Implementation(GoalsFromGoalCreators);
+    	}
+    }
 }
 
 void FAnimNode_IKRig::OnInitializeAnimInstance(const FAnimInstanceProxy* InProxy, const UAnimInstance* InAnimInstance)

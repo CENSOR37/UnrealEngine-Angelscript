@@ -2,7 +2,6 @@
 
 #pragma once
 
-#if WITH_VERSE_BPVM
 #include "Containers/ContainersFwd.h"
 #include "Containers/StringFwd.h"
 #include "CoreMinimal.h"
@@ -147,6 +146,10 @@ struct FRuntimeTypeDynamic : FRuntimeType
 	COREUOBJECT_API virtual void InitializeValueFromCopy(void* DestData, const void* SourceData) const override;
 	COREUOBJECT_API virtual void DestroyValue(void* Data) const override;
 
+#if WITH_VERSE_VM
+	AUTORTFM_DISABLE COREUOBJECT_API virtual ::Verse::VValue ToVValue(::Verse::FAllocationContext Context, const void* Data) const override;
+#endif
+
 	COREUOBJECT_API virtual void SerializeValue(FStructuredArchive::FSlot Slot, void* Data, const void* DefaultData) const override;
 
 	COREUOBJECT_API virtual void ExportValueToText(FString& OutputString, const void* Data, const void* DefaultData, UObject* Parent, UObject* ExportRootScope) const override;
@@ -173,4 +176,3 @@ private:
 VERSE_DEFINE_NONPARAMETRIC_RUNTIME_TYPE(FRuntimeTypeDynamic, FDynamicallyTypedValue)
 
 } // namespace UE::Verse
-#endif // WITH_VERSE_BPVM

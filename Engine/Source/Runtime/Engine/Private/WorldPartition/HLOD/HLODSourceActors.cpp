@@ -1,34 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "WorldPartition/HLOD/HLODSourceActors.h"
+#include "WorldPartition/HLOD/HLODHashBuilder.h"
 
 #if WITH_EDITOR
 #include "WorldPartition/HLOD/HLODActor.h"
 #include "WorldPartition/HLOD/HLODLayer.h"
 #endif
 
-
-#if WITH_EDITOR
-
-static uint32 GetHLODHash(const UHLODLayer* InHLODLayer)
-{
-	UHLODLayer& HLODLayer = *const_cast<UHLODLayer*>(InHLODLayer);
-
-	uint32 HLODHash;
-
-	HLODHash = static_cast<uint8>(HLODLayer.GetLayerType());
-	UE_LOG(LogHLODHash, VeryVerbose, TEXT(" - LayerType = %d"), HLODHash);
-	
-	HLODHash = HashCombineFast(HLODLayer.GetHLODBuilderSettings()->GetCRC(), HLODHash);
-	UE_LOG(LogHLODHash, VeryVerbose, TEXT(" - HLODBuilderSettings = %d"), HLODHash);
-
-	HLODHash = HashCombineFast(HLODLayer.GetCellSize(), HLODHash);
-	UE_LOG(LogHLODHash, VeryVerbose, TEXT(" - CellSize = %d"), HLODHash);
-	
-	return HLODHash;
-}
-
-#endif // #if WITH_EDITOR
+#include UE_INLINE_GENERATED_CPP_BY_NAME(HLODSourceActors)
 
 UWorldPartitionHLODSourceActors::UWorldPartitionHLODSourceActors(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -37,16 +17,12 @@ UWorldPartitionHLODSourceActors::UWorldPartitionHLODSourceActors(const FObjectIn
 
 #if WITH_EDITOR
 
-uint32 UWorldPartitionHLODSourceActors::GetHLODHash() const
+void UWorldPartitionHLODSourceActors::ComputeHLODHash(FHLODHashBuilder& InHashBuilder) const
 {
-	uint32 HLODHash = 0;
 	if (HLODLayer)
 	{
-		// HLOD Layer
-		HLODHash = ::GetHLODHash(HLODLayer);
-		UE_LOG(LogHLODHash, VeryVerbose, TEXT(" - HLOD Layer (%s) = %x"), *HLODLayer->GetName(), HLODHash);
+		HLODLayer->ComputeHLODHash(InHashBuilder);
 	}
-	return HLODHash;
 }
 
 void UWorldPartitionHLODSourceActors::SetHLODLayer(const UHLODLayer* InHLODLayer)

@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Mac/MacErrorOutputDevice.h"
+#include "Logging/StructuredLog.h"
 #include "Misc/App.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/ConfigCacheIni.h"
@@ -27,12 +28,12 @@ void FMacErrorOutputDevice::Serialize( const TCHAR* Msg, ELogVerbosity::Type Ver
 		// pop up a crash window if we are not in unattended mode
 		if( FApp::IsUnattended() == false )
 		{ 
-			UE_LOG(LogMac, Error, TEXT("appError called: %s"), Msg );
+			UE_LOGFMT(LogMac, Error, "appError called: {Msg}", Msg );
 		} 
 		// log the warnings to the log
 		else
 		{
-			UE_LOG(LogMac, Error, TEXT("appError called: %s"), Msg );
+			UE_LOGFMT(LogMac, Error, "appError called: {Msg}", Msg );
 		}
 
 		// CheckVerifyFailedImpl writes GErrorHist including a callstack and then calls GError->Logf with only the

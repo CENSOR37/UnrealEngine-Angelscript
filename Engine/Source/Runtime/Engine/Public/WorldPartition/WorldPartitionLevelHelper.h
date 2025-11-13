@@ -52,6 +52,7 @@ public:
 			, DestLevel(nullptr)
 			, PackageReferencer(nullptr)
 			, bLoadAsync(false)
+			, bSilenceLoadFailures(false)
 			, AsyncRequestIDs(nullptr)
 		{}
 
@@ -61,6 +62,7 @@ public:
 		FPackageReferencer* PackageReferencer;
 		TFunction<void(bool)> CompletionCallback;
 		bool bLoadAsync;
+		bool bSilenceLoadFailures;
 		TArray<int32>* AsyncRequestIDs;
 		mutable FLinkerInstancingContext InstancingContext;
 
@@ -75,6 +77,7 @@ public:
 			AsyncRequestIDs = OutAsyncRequestIDs;
 			return *this;
 		}
+		FLoadActorsParams& SetSilenceLoadFailures(bool bInSilenceLoadFailures) { bSilenceLoadFailures = bInSilenceLoadFailures; return *this; }
 		FLoadActorsParams& SetInstancingContext(FLinkerInstancingContext InInstancingContext) { InstancingContext = InInstancingContext; return *this; }
 	};
 
@@ -120,6 +123,7 @@ private:
 	friend class UWorldPartitionLevelStreamingDynamic;
 	friend class UWorldPartitionSubsystem;
 	friend class UWorldPartitionRuntimeLevelStreamingCell;
+	friend class UWorldPartitionHLODSourceActorsFromCell;
 	// Cache of Property Overrides to apply after ReRunConstructionScript
 	// In PIE this will  be done when Streaming state changes to Visible on the UWorldPartitionLevelStreamingDynamic
 	// In Cook this will be done on save of the Level cell
@@ -131,7 +135,7 @@ private:
 
 		TArray<FActorPropertyOverride> ActorPropertyOverrides;
 		FTransform ContainerTransform;
-		FORCEINLINE bool IsDefault()
+		inline bool IsDefault()
 		{
 			return ActorPropertyOverrides.IsEmpty();
 		}

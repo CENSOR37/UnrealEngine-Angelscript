@@ -327,6 +327,15 @@ struct TStructOpsTypeTraits<FGeometryCollectionSizeSpecificData> : public TStruc
 };
 
 USTRUCT(BlueprintType)
+struct FGeometryCollectionProxyMeshMaterials
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials")
+	TArray<TObjectPtr<UMaterialInterface>> Materials;
+};
+
+USTRUCT(BlueprintType)
 struct FGeometryCollectionProxyMeshData
 {
 	GENERATED_BODY()
@@ -343,7 +352,16 @@ struct FGeometryCollectionProxyMeshData
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering")
 	TArray<FTransform3f> MeshTransforms;
 
+	/**
+	* Optional arrays of override material matching each proxy Mesh
+	* if an entry is missing or if the arary is empty , then no material will be assigned
+	*/
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering")
+	TArray<FGeometryCollectionProxyMeshMaterials> MeshOverrideMaterials;
+
 	GEOMETRYCOLLECTIONENGINE_API const FTransform3f& GetMeshTransform(int32 MeshIndex) const;
+
+	GEOMETRYCOLLECTIONENGINE_API void Reset();
 };
 
 USTRUCT()
@@ -394,6 +412,7 @@ public:
 	GEOMETRYCOLLECTIONENGINE_API void Serialize(FArchive& Ar);
 
 #if WITH_EDITOR
+	GEOMETRYCOLLECTIONENGINE_API static void AppendToClassSchema(FAppendToClassSchemaContext& Context);
 	GEOMETRYCOLLECTIONENGINE_API void EnsureDataIsCooked(bool bInitResources, bool bIsTransacting, bool bIsPersistant, bool bAllowCopyFromDDC = true);
 #endif
 
@@ -633,6 +652,12 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, Category = "Nanite", Meta = (EditCondition = "EnableNanite"))
 	bool bEnableNaniteFallback;
+
+	/**
+	 * How much of the nanite resource should always be resident (In KB). Approximate due to paging. 0: Minimum size (single page). MAX_uint32: Entire mesh.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Nanite", Meta = (EditCondition = "EnableNanite", DisplayName = "Nanite Minimum Residency"))
+	uint32 NaniteMinimumResidencyInKB;
 
 	UFUNCTION(BlueprintCallable, Category = "Rendering")
 	GEOMETRYCOLLECTIONENGINE_API void SetConvertVertexColorsToSRGB(bool bValue);

@@ -1,13 +1,13 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "IO/Http/Client.h"
+#include "IO/Http/LaneTrace.h"
 
 #if !defined(NO_UE_INCLUDES)
 #include <Containers/Array.h>
 #include <HAL/CriticalSection.h>
 #include <HAL/IConsoleManager.h>
 #include <IO/IoBuffer.h>
-#include <IO/Http/LaneTrace.h>
 #include <Math/UnrealMathUtility.h>
 #include <Memory/MemoryView.h>
 #include <Misc/ByteSwap.h>
@@ -27,6 +27,6 @@
 #include "Socks.inl"
 #include "ConnectionPool.inl"
 #include "Activity.inl"
-#include "Api.inl"
 #include "Loop.inl"
+#include "Api.inl"
 #include "Test.inl"

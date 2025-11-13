@@ -735,67 +735,179 @@ bool IsViewModeSupported(EViewModeIndex InViewModeIndex)
 	}
 }
 
-void SetCameraSpeed(const TSharedRef<SEditorViewport>& InEditorViewport, float NewValue)
+class SOrthographicViewPlaneSlider : public SCompoundWidget
 {
-	const int32 OldSpeedSetting = InEditorViewport->GetViewportClient()->GetCameraSpeedSetting();
-	const int32 NewSpeedSetting = NewValue * ((float)FEditorViewportClient::MaxCameraSpeeds - 1) + 1;
-
-	if (OldSpeedSetting != NewSpeedSetting)
+public:
+	enum class EMode
 	{
-		InEditorViewport->GetViewportClient()->SetCameraSpeedSetting(NewSpeedSetting);
-		UE::UnrealEd::OnViewportClientCamSpeedChanged().ExecuteIfBound(InEditorViewport, NewSpeedSetting);
-	}
-}
+		Near,
+		Far
+	};
 
-float GetCamSpeedSliderPosition(const TSharedRef<SEditorViewport>& InEditorViewport)
-{
-	float SliderPos = 0.0f;
-
-	if (InEditorViewport->GetViewportClient().IsValid())
+	SLATE_BEGIN_ARGS(SOrthographicViewPlaneSlider) {}
+	SLATE_END_ARGS()
+	
+	void Construct(const FArguments& InArgs, TWeakPtr<FEditorViewportClient> InClient, EMode InMode)
 	{
-		SliderPos = (InEditorViewport->GetViewportClient()->GetCameraSpeedSetting() - 1)
-				  / ((float)FEditorViewportClient::MaxCameraSpeeds - 1);
+		WeakClient = InClient;
+		Mode = InMode;
+		
+		ChildSlot
+		[
+			SNew(SBox)
+			.Padding(FMargin(4.0f, 0.0f, 0.0f, 0.0f))
+			.HAlign(HAlign_Right)
+			[
+				SNew(SBorder)
+				.BorderImage(FAppStyle::Get().GetBrush("Menu.WidgetBorder"))
+				.Padding(FMargin(1.0f))
+				[
+					SNew(SSpinBox<float>)
+					.Style(&FAppStyle::Get(), "Menu.SpinBox")
+					.Font(FAppStyle::GetFontStyle(TEXT("MenuItem.Font")))
+					.MinValue(this, &SOrthographicViewPlaneSlider::GetMin)
+					.MaxValue(this, &SOrthographicViewPlaneSlider::GetMax)
+					.OnGetDisplayValue(this, &SOrthographicViewPlaneSlider::GetDisplayValue)
+					.Value(this, &SOrthographicViewPlaneSlider::GetValue)
+					.OnValueChanged(this, &SOrthographicViewPlaneSlider::OnValueChanged)
+					.MaxFractionalDigits(2)
+					.MinDesiredWidth(100)
+				]
+			]
+		];
 	}
-
-	return SliderPos;
-}
-
-FText GetCameraSpeedLabel(const TSharedRef<SEditorViewport>& InEditorViewport)
-{
-	if (InEditorViewport->GetViewportClient().IsValid())
+	
+	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override
 	{
-		float CameraSpeed = InEditorViewport->GetViewportClient()->GetCameraSpeed();
-		FNumberFormattingOptions FormattingOptions = FNumberFormattingOptions::DefaultNoGrouping();
-		FormattingOptions.MaximumFractionalDigits = CameraSpeed > 1 ? 1 : 3;
-		return FText::AsNumber(CameraSpeed, &FormattingOptions);
+		if (TSharedPtr<FEditorViewportClient> Client = WeakClient.Pin())
+		{
+			const FBox Bounds = Client->GetWorldBounds();
+			if (Bounds.IsValid)
+			{
+				const SDepthBar::FDepthSpace DepthSpace = GetDepthSpace();
+				const double BoundsMin = DepthSpace.RelativeToBoundsPosition(0.0f);
+				const double BoundsMax = DepthSpace.RelativeToBoundsPosition(1.0f);
+				
+				Min = BoundsMin;
+				Max = BoundsMax;
+			}
+		}
+	
+		SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
 	}
-
-	return FText();
-}
-
-void SetCameraSpeedScalarValue(const TSharedRef<SEditorViewport>& InEditorViewport, float NewValue)
-{
-	if (InEditorViewport->GetViewportClient().IsValid())
+	
+private:
+	TOptional<float> GetMin() const
 	{
-		InEditorViewport->GetViewportClient()->SetCameraSpeedScalar(NewValue);
-		UE::UnrealEd::OnViewportClientCamSpeedScalarChanged().ExecuteIfBound(InEditorViewport, NewValue);
+		return Min < Max ? Min : Max;
 	}
-}
-
-float GetCamSpeedScalarSliderPosition(const TSharedRef<SEditorViewport>& InEditorViewport)
-{
-	float CamSpeedScalar = 1.0f;
-
-	if (InEditorViewport->GetViewportClient().IsValid())
+	
+	TOptional<float> GetMax() const
 	{
-		CamSpeedScalar = (InEditorViewport->GetViewportClient()->GetCameraSpeedScalar());
+		return Min < Max ? Max : Min;
+	}
+	
+	TOptional<double> GetRawValue() const
+	{
+		if (TSharedPtr<FEditorViewportClient> Client = WeakClient.Pin())
+		{
+			if (Mode == EMode::Far)
+			{
+				return Client->GetOrthographicFarPlaneOverride();
+			}
+			return Client->GetOrthographicNearPlaneOverride();
+		}
+	
+		return TOptional<double>();
+	}
+	
+	float GetValue() const
+	{
+		TOptional<double> ValueD = GetRawValue();
+		if (const double* Value = ValueD.GetPtrOrNull())
+		{
+			// The overrides are "aligned" offsets relative to the camera position
+			// we want to present them as world coordinates.
+			const SDepthBar::FDepthSpace DepthSpace = GetDepthSpace();
+			const double RelativePosition = DepthSpace.AlignedToRelativePosition(*Value);
+			return static_cast<float>(DepthSpace.RelativeToBoundsPosition(RelativePosition));
+		}
+		return Mode == EMode::Far ? Max : Min;
+	}
+	
+	void OnValueChanged(float NewValue)
+	{
+		if (TSharedPtr<FEditorViewportClient> Client = WeakClient.Pin())
+		{
+			const SDepthBar::FDepthSpace DepthSpace = GetDepthSpace();
+			const double RelativePosition = DepthSpace.BoundsToRelativePosition(NewValue);
+			
+			if (Mode == EMode::Near && FMath::IsNearlyEqual(RelativePosition, 0.0))
+			{
+				Client->SetOrthographicNearPlaneOverride(TOptional<double>());
+			}
+			else if (Mode == EMode::Far && FMath::IsNearlyEqual(RelativePosition, 1.0f))
+			{
+				Client->SetOrthographicFarPlaneOverride(TOptional<double>());
+			}
+			else
+			{
+				const double AlignedPosition = DepthSpace.RelativeToAlignedPosition(RelativePosition);
+			
+				if (Mode == EMode::Far)
+				{
+					Client->SetOrthographicFarPlaneOverride(AlignedPosition);
+					if (const double* NearPlane = Client->GetOrthographicNearPlaneOverride().GetPtrOrNull())
+					{
+						if (*NearPlane >= AlignedPosition)
+						{
+							Client->SetOrthographicNearPlaneOverride(AlignedPosition - 1.0f);
+						}
+					}
+				}
+				else
+				{
+					Client->SetOrthographicNearPlaneOverride(AlignedPosition);
+					if (const double* FarPlane = Client->GetOrthographicFarPlaneOverride().GetPtrOrNull())
+					{
+						if (*FarPlane <= AlignedPosition)
+						{
+							Client->SetOrthographicFarPlaneOverride(AlignedPosition + 1.0f);
+						}
+					}
+				}
+			}
+			
+			Client->Invalidate();
+		}
+	}
+	
+	SDepthBar::FDepthSpace GetDepthSpace() const
+	{
+		TSharedPtr<FEditorViewportClient> Client = WeakClient.Pin();
+		
+		return SDepthBar::FDepthSpace(Client->GetViewLocation(), Client->GetForwardVector(), Client->GetWorldBounds());
+	}
+	
+	TOptional<FText> GetDisplayValue(float Value) const
+	{
+		if (!GetRawValue().IsSet())
+		{
+			return TOptional<FText>(LOCTEXT("Infinity", "Infinity"));
+		}
+		return TOptional<FText>();
 	}
 
-	return CamSpeedScalar;
-}
+	TWeakPtr<FEditorViewportClient> WeakClient;
+	EMode Mode = EMode::Near;
+	
+	float Min = -10000.0f;
+	float Max = 10000.0f;
+};
 
 } // namespace UE::UnrealEd::Private
 
+// The accessor functions are deprecated, but the functionality remains so that licensee implementers can swap back and forth easily while transitioning.
 static FAutoConsoleVariableRef CVarToolMenusViewportToolbars(
 	TEXT("ToolMenusViewportToolbars"),
 	UE::UnrealEd::Private::CVarToolMenusViewportToolbarsValue,
@@ -2024,6 +2136,145 @@ void PopulateViewModesMenu(UToolMenu* InMenu)
 				);
 			}
 		}
+		
+		{
+			struct Local
+			{
+				static void BuildGeometryInspectionMenu(UToolMenu* Menu,
+					IsViewModeSupportedDelegate IsViewModeSupported, 
+					const TWeakPtr<SEditorViewport> EditorViewportWeakPtr)
+				{
+					{
+						FToolMenuSection& Section = Menu->AddSection(
+							"GeometryInspection", LOCTEXT("GeometryInspectionModesHeader", "Geometry Inspection")
+						);
+
+						UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
+							IsViewModeSupported, Section, FEditorViewportCommands::Get().GeometryInspectionClayMode, VMI_Clay
+						);
+
+						FUIAction MenuAction;
+						MenuAction.GetActionCheckState = BuildParentCheckStateForCommands(Menu->Context, {
+							FEditorViewportCommands::Get().GeometryInspectionZebraHorizontalMode,
+							FEditorViewportCommands::Get().GeometryInspectionZebraVerticalMode
+						});
+
+						Section.AddSubMenu(
+							"Zebra",
+							LOCTEXT("GeometryInspectionZebraDisplayName", "Zebra"),
+							LOCTEXT("GeometryInspectionZebra_ToolTip", "Geometry Inspection Zebra View Modes"),
+							FNewToolMenuDelegate::CreateStatic(&BuildZebraMenu, IsViewModeSupported, EditorViewportWeakPtr),
+							MenuAction,
+							EUserInterfaceActionType::RadioButton,
+							/* bInOpenSubMenuOnClick = */ false,
+							FSlateIcon()
+						);
+
+						UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
+							IsViewModeSupported, Section, FEditorViewportCommands::Get().GeometryInspectionFrontBackFaceMode, VMI_FrontBackFace
+						);
+
+						UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
+							IsViewModeSupported, Section, FEditorViewportCommands::Get().GeometryInspectionRandomColorMode, VMI_RandomColor
+						);
+					}
+
+					{
+						FToolMenuSection& Section = Menu->AddSection(
+							"GeometryInspectionWireframe", LOCTEXT("GeometryInspectionWireframeHeader", "Wireframe")
+						);
+
+						Section.AddMenuEntry(FEditorViewportCommands::Get().GeometryInspectionShowWireframe);
+
+						if (TSharedPtr<SEditorViewport> EditorViewport = EditorViewportWeakPtr.Pin())
+						{
+							Section.AddEntry(FToolMenuEntry::InitWidget(
+						"WireframeOpacity", EditorViewport->BuildWireframeMenu(), LOCTEXT("WireframeOpacity", "Opacity")
+							));
+						}
+					}
+				}
+
+				static void BuildZebraMenu(UToolMenu* Menu, IsViewModeSupportedDelegate IsViewModeSupported, const TWeakPtr<SEditorViewport> EditorViewportWeakPtr)
+				{
+					FToolMenuSection& Section = Menu->AddSection(
+						"GeometryInspectionZebra", LOCTEXT("GeometryInspectionZebraModesHeader", "Zebra Mode")
+					);
+
+					Section.AddMenuEntry(FEditorViewportCommands::Get().GeometryInspectionZebraHorizontalMode);
+					Section.AddMenuEntry(FEditorViewportCommands::Get().GeometryInspectionZebraVerticalMode);
+
+					Menu->AddMenuEntry(TEXT("Zebra Configuration"), 
+						FToolMenuEntry::InitWidget(
+						"StripeCount",
+						BuildZebraStripeCountWidget(Menu, EditorViewportWeakPtr),
+					LOCTEXT("GeometryInspectionStripeCountLabel", "Stripe Count")));
+				}
+
+				static TSharedRef<SWidget> BuildZebraStripeCountWidget(UToolMenu* Menu, const TWeakPtr<SEditorViewport>& EditorViewportWeakPtr)
+				{
+					return SNew( SBox )
+					.HAlign( HAlign_Right )
+					[
+						SNew( SBox )
+						.Padding( FMargin(0.0f, 0.0f, 0.0f, 0.0f) )
+						.WidthOverride( 100.0f )
+						[
+							SNew ( SBorder )
+							.BorderImage(FAppStyle::Get().GetBrush("Menu.WidgetBorder"))
+							.Padding(FMargin(1.0f))
+							[
+								SNew(SSpinBox<uint8>)
+								.Style(&FAppStyle::Get(), "Menu.SpinBox")
+								.Font( FAppStyle::GetFontStyle( TEXT( "MenuItem.Font" ) ) )
+								.MinValue(1.f)
+								.MaxValue(32.f)
+								.SupportDynamicSliderMaxValue(false)
+								.Value_Static ( &FEditorViewportClient::GetZebraViewModeStripeCount )
+								.OnValueChanged_Lambda( [EditorViewportWeakPtr](uint16 NewValue)
+								{
+									if (TSharedPtr<SEditorViewport> EditorViewport = EditorViewportWeakPtr.Pin())
+									{
+										if (TSharedPtr<FEditorViewportClient> Client = StaticCastSharedPtr<FEditorViewportClient>(
+											EditorViewport->GetViewportClient()))
+										{
+											Client->SetZebraViewModeStripeCount(NewValue);
+										}
+									}
+								})
+								.ToolTipText(LOCTEXT("WireframeOpacity_ToolTip", "Adjust number of the stripes in zebra mode."))
+							]
+						]
+					];
+				}
+
+			};
+
+			if (!IsViewModeSupported.IsBound()
+				|| (IsViewModeSupported.Execute(VMI_Clay) || IsViewModeSupported.Execute(VMI_Zebra)
+				|| (IsViewModeSupported.Execute(VMI_FrontBackFace) || IsViewModeSupported.Execute(VMI_RandomColor))))
+			{
+				FUIAction MenuAction;
+				MenuAction.GetActionCheckState = BuildParentCheckStateForCommands(InMenu->Context, {
+					FEditorViewportCommands::Get().GeometryInspectionClayMode,
+					FEditorViewportCommands::Get().GeometryInspectionFrontBackFaceMode,
+					FEditorViewportCommands::Get().GeometryInspectionRandomColorMode,
+					FEditorViewportCommands::Get().GeometryInspectionZebraHorizontalMode,
+					FEditorViewportCommands::Get().GeometryInspectionZebraVerticalMode
+				});
+
+				Section.AddSubMenu(
+					"GeometryInspection",
+					LOCTEXT("GeometryInspectionDisplayName", "Geometry Inspection"),
+					LOCTEXT("GeometryInspection_ToolTip", "Geometry Inspection View Modes"),
+					FNewToolMenuDelegate::CreateStatic(&Local::BuildGeometryInspectionMenu, IsViewModeSupported, EditorViewport.ToWeakPtr()),
+					MenuAction,
+					EUserInterfaceActionType::RadioButton,
+					/* bInOpenSubMenuOnClick = */ false,
+					FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorViewport.GeometryInspection")
+				);
+			}
+		}
 
 		if (GEnableGPUSkinCache
 			&& UE::UnrealEd::Private::ViewModesSubmenu::IsMenuSectionAvailable(
@@ -2852,19 +3103,147 @@ TSharedRef<SWidget> CreateFarViewPlaneMenuWidget(const TSharedRef<SEditorViewpor
 	// clang-format on
 }
 
+TSharedRef<SWidget> CreateCameraSpeedWidget(const TWeakPtr<SEditorViewport>& WeakViewport)
+{
+	if (TSharedPtr<SEditorViewport> Viewport = WeakViewport.Pin())
+	{
+		return CreateCameraSpeedWidget(Viewport->GetViewportClient());
+	}
+	return SNullWidget::NullWidget;
+}
+
+TSharedRef<SWidget> CreateCameraSpeedWidget(const TSharedPtr<FEditorViewportClient>& ViewportClient)
+{
+	TWeakPtr<FEditorViewportClient> WeakClient = ViewportClient.ToWeakPtr();
+
+	// clang-format off
+	return
+		SNew(SVerticalBox)
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		.Padding(24.0f, 0.0f, 4.0f, 0.0f)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.VAlign(VAlign_Center)
+			.AutoWidth()
+			.Padding(0.0f, 0.0f, 4.0f, 0.0f)
+			[
+				SNew(STextBlock)
+				.ColorAndOpacity(FLinearColor::White)
+				.Text(LOCTEXT("CameraSpeedWidgetLabel", "Speed"))
+				.TextStyle(FAppStyle::Get(), "Menu.Label")
+			]
+			+ SHorizontalBox::Slot()
+			.Padding(4.0f, 0.0f)
+			.FillWidth(1.0f)
+			[
+				SNew(SNumericEntryBox<float>)
+				.AllowSpin(true)
+				.MinValue_Lambda([WeakClient]
+				{
+					if (TSharedPtr<FEditorViewportClient> Client = WeakClient.Pin())
+					{
+						return Client->GetCameraSpeedSettings().GetAbsoluteMinSpeed();
+					}
+					return 0.0f;
+				})
+				.MaxValue_Lambda([WeakClient]
+				{
+					if (TSharedPtr<FEditorViewportClient> Client = WeakClient.Pin())
+					{
+						return Client->GetCameraSpeedSettings().GetAbsoluteMaxSpeed();
+					}
+					return 1000.0f;
+				})
+				.MinSliderValue_Lambda([WeakClient]
+				{
+					if (TSharedPtr<FEditorViewportClient> Client = WeakClient.Pin())
+					{
+						return Client->GetCameraSpeedSettings().GetMinUISpeed();
+					}
+					return 0.0f;
+				})
+				.MaxSliderValue_Lambda([WeakClient]
+				{
+					if (TSharedPtr<FEditorViewportClient> Client = WeakClient.Pin())
+					{
+						return Client->GetCameraSpeedSettings().GetMaxUISpeed();
+					}
+					return 32.0f;
+				})
+				.SliderExponent(3.0f)
+				.MaxFractionalDigits_Lambda([WeakClient]
+				{
+					if (TSharedPtr<FEditorViewportClient> Client = WeakClient.Pin())
+					{
+						const float Speed = Client->GetCameraSpeedSettings().GetCurrentSpeed();
+						if (Speed > 10.0f)
+						{
+							return 0;
+						}
+						if (Speed > 1.0f)
+						{
+							return 1;
+						}
+						if (Speed > .1f)
+						{
+							return 2;
+						}
+					}
+					return 3;
+				})
+				.Value_Lambda([WeakClient]()
+				{
+					if (TSharedPtr<FEditorViewportClient> Client = WeakClient.Pin())
+					{
+						return Client->GetCameraSpeedSettings().GetCurrentSpeed();
+					}
+					return 0.0f;
+				})
+				.OnValueChanged_Lambda([WeakClient](float NewValue)
+				{
+					if (TSharedPtr<FEditorViewportClient> Client = WeakClient.Pin())
+					{
+						FEditorViewportCameraSpeedSettings Settings = Client->GetCameraSpeedSettings();
+						Settings.SetCurrentSpeed(NewValue);
+						Client->SetCameraSpeedSettings(Settings);
+					}
+				})
+			]
+		]
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		.Padding(24.0f, 4.0f, 8.0f, 4.0f)
+		[
+			SNew(STextBlock)
+			.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+			.Text(LOCTEXT("CameraSpeedSliderDescription", "Hold either mouse button and use the scroll wheel to adjust the speed on the fly."))
+			.WrapTextAt(260.f)
+		]
+		;
+	// clang-format on
+}
+
 FText GetCameraSpeedLabel(const TWeakPtr<SEditorViewport>& WeakViewport)
 {
 	if (const TSharedPtr<SEditorViewport> Viewport = WeakViewport.Pin())
 	{
-		if (Viewport->GetViewportClient())
-		{
-			const float CameraSpeed = Viewport->GetViewportClient()->GetCameraSpeed();
-			FNumberFormattingOptions FormattingOptions = FNumberFormattingOptions::DefaultNoGrouping();
-			FormattingOptions.MaximumFractionalDigits = CameraSpeed > 1 ? 1 : 3;
-			return FText::AsNumber(CameraSpeed, &FormattingOptions);
-		}
+		return GetCameraSpeedLabel(Viewport->GetViewportClient());
 	}
 
+	return FText();
+}
+
+FText GetCameraSpeedLabel(const TSharedPtr<FEditorViewportClient>& ViewportClient)
+{
+	if (ViewportClient)
+	{
+		const float CameraSpeed = ViewportClient->GetCameraSpeed();
+		FNumberFormattingOptions FormattingOptions = FNumberFormattingOptions::DefaultNoGrouping();
+		FormattingOptions.MaximumFractionalDigits = CameraSpeed > 1 ? 1 : 3;
+		return FText::AsNumber(CameraSpeed, &FormattingOptions);
+	}
 	return FText();
 }
 
@@ -2955,71 +3334,6 @@ FName GetCameraSubmenuIconFNameFromViewportType(const ELevelViewportType Viewpor
 	}
 
 	return Icon;
-}
-
-TSharedRef<SWidget> CreateCameraSpeedSliderWidget(const TWeakPtr<SEditorViewport>& InEditorViewportWeak)
-{
-	const FMargin WidgetsMargin(2.0f, 0.0f, 3.0f, 0.0f);
-
-	// clang-format off
-	return
-		SNew(SHorizontalBox)
-		+ SHorizontalBox::Slot()
-		.VAlign(VAlign_Center)
-		.HAlign(HAlign_Left)
-		.Padding(WidgetsMargin)
-		.AutoWidth()
-		[
-			SNew(STextBlock)
-			.Text(LOCTEXT("CameraSpeedLabel", "Camera Speed"))
-		]
-		+ SHorizontalBox::Slot()
-		.Padding(FMargin(0.0f, 2.0f, 3.0f, 2.0f))
-		.FillWidth(1.0f)
-		[
-			SNew(SVerticalBox)
-			+ SVerticalBox::Slot()
-			.HAlign(HAlign_Center)
-			.AutoHeight()
-			[
-				SNew(STextBlock)
-				.Text_Lambda([InEditorViewportWeak]()
-				{
-					if (TSharedPtr<SEditorViewport> LevelViewport = InEditorViewportWeak.Pin())
-					{
-						return UE::UnrealEd::Private::GetCameraSpeedLabel(LevelViewport.ToSharedRef());
-					}
-					return FText();
-				})
-				.Font(FAppStyle::GetFontStyle(TEXT("MenuItem.Font")))
-			]
-			+ SVerticalBox::Slot()
-			.Padding(WidgetsMargin)
-			.HAlign(HAlign_Fill)
-			[
-				SNew(SBox)
-				.MinDesiredWidth(80.0f)
-				[
-					SNew(SSlider)
-					.Value_Lambda([InEditorViewportWeak]()
-					{
-						if (TSharedPtr<SEditorViewport> LevelViewport = InEditorViewportWeak.Pin())
-						{
-							return UE::UnrealEd::Private::GetCamSpeedSliderPosition(LevelViewport.ToSharedRef());
-						}
-						return 0.0f;
-					})
-					.OnValueChanged_Lambda([InEditorViewportWeak](float InNewValue)
-					{
-						if (TSharedPtr<SEditorViewport> LevelViewport = InEditorViewportWeak.Pin())
-						{
-							UE::UnrealEd::Private::SetCameraSpeed(LevelViewport.ToSharedRef(), InNewValue);
-						}
-					})
-				]
-			]
-		];
-	// clang-format on
 }
 
 FToolMenuEntry CreateViewportToolbarCameraSubmenu()
@@ -3404,14 +3718,16 @@ void PopulateCameraMenu(UToolMenu* InMenu, const FViewportCameraMenuOptions& InO
 
 			FToolMenuEntry& FrameEntry = MovementSection.AddMenuEntry(FEditorViewportCommands::Get().FocusViewportToSelection);
 			FrameEntry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.FrameActor");
+			
+			FToolMenuEntry& FrameAndClip = MovementSection.AddMenuEntry(FEditorViewportCommands::Get().FocusAndClipViewportToSelection);
+			FrameAndClip.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.FrameActor");
 		}
-
-		MovementSection.Visibility = UE::UnrealEd::GetIsPerspectiveAttribute(EditorViewport->GetViewportClient());
 	}
 
 	// View
 	{
 		FToolMenuSection& ViewSection = InMenu->FindOrAddSection("View", LOCTEXT("CameraViewSectionLabel", "View"));
+		const TAttribute<bool> IsPerspectiveAttribute = UE::UnrealEd::GetIsPerspectiveAttribute(EditorViewport->GetViewportClient());  
 
 		if (InOptions.bShowFieldOfView)
 		{
@@ -3422,10 +3738,9 @@ void PopulateCameraMenu(UToolMenu* InMenu, const FViewportCameraMenuOptions& InO
 			);
 			CameraFOV.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.FieldOfView");
 			CameraFOV.ToolTip = LOCTEXT("CameraMovementTooltip", "Sets the field of view of the viewport's camera.");
+			CameraFOV.Visibility = IsPerspectiveAttribute;
 			ViewSection.AddEntry(CameraFOV);
 		}
-
-		ViewSection.Visibility = UE::UnrealEd::GetIsPerspectiveAttribute(EditorViewport->GetViewportClient());
 
 		if (InOptions.bShowNearAndFarPlanes)
 		{
@@ -3435,6 +3750,7 @@ void PopulateCameraMenu(UToolMenu* InMenu, const FViewportCameraMenuOptions& InO
 				LOCTEXT("CameraSubmenu_NearViewPlaneLabel", "Near View Plane")
 			);
 			CameraNearViewPlane.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.NearViewPlane");
+			CameraNearViewPlane.Visibility = IsPerspectiveAttribute;
 			ViewSection.AddEntry(CameraNearViewPlane);
 
 			FToolMenuEntry CameraFarViewPlane = FToolMenuEntry::InitWidget(
@@ -3443,10 +3759,14 @@ void PopulateCameraMenu(UToolMenu* InMenu, const FViewportCameraMenuOptions& InO
 				LOCTEXT("CameraSubmenu_FarViewPlaneLabel", "Far View Plane")
 			);
 			CameraFarViewPlane.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.FarViewPlane");
+			CameraFarViewPlane.Visibility = IsPerspectiveAttribute;
 			ViewSection.AddEntry(CameraFarViewPlane);
+					
+			FToolMenuEntry& OrthoSubmenu = ViewSection.AddEntry(CreateOrthographicClippingPlanesSubmenu());
+			OrthoSubmenu.Visibility = UE::UnrealEd::GetIsOrthographicAttribute(EditorViewport->GetViewportClient());
 		}
 	}
-
+	
 	// Auto Exposure
 	{
 		if (UE::UnrealEd::Private::ViewModesSubmenu::IsMenuSectionAvailable(
@@ -4023,6 +4343,69 @@ FText GetCameraSpeedTooltip()
 	return LOCTEXT("CameraSpeedSubMenu_ToolTip", "Set the camera speed.\nShortcut: Hold either mouse button and use the scroll wheel.");
 }
 
+FToolMenuEntry CreateOrthographicClippingPlanesSubmenu(const FOrthographicClippingPlanesSubmenuOptions& InOptions)
+{
+	FToolUIAction Action;
+
+	if (InOptions.bDisplayAsToggle)
+	{
+		Action.ExecuteAction.BindLambda([](const FToolMenuContext& Context)
+		{
+			if (const FUIAction* Action = Context.GetActionForCommand(FEditorViewportCommands::Get().UseOrthographicClippingPlanes))
+			{
+				Action->Execute();
+			}
+		});
+		
+		Action.GetActionCheckState.BindLambda([](const FToolMenuContext& Context)
+		{
+			if (const FUIAction* Action = Context.GetActionForCommand(FEditorViewportCommands::Get().UseOrthographicClippingPlanes))
+			{
+				return Action->GetCheckState();
+			}
+			return ECheckBoxState::Unchecked;
+		});
+	}
+
+	return FToolMenuEntry::InitSubMenu(
+		"OrthographicClippingPlanes",
+		LOCTEXT("OrthographicClippingPlanesSubMenuLabel", "Ortho Clipping Planes"),
+		LOCTEXT("OrthographicClippingPlanesSubMenuTooltip", "Control the Orthographic Clipping Planes"),
+		FNewToolMenuDelegate::CreateLambda([](UToolMenu* Menu)
+		{
+			TSharedPtr<SEditorViewport> Viewport = UUnrealEdViewportToolbarContext::GetEditorViewport(Menu->Context);
+			if (!Viewport || !Viewport->GetViewportClient())
+			{
+				return;
+			}
+			
+			FToolMenuSection& ClippingSection = Menu->AddSection("ClippingPlanes", LOCTEXT("OrthographicClippingPlanesSectionLabel", "Ortho Clipping Planes"));
+			
+			TSharedRef<UE::UnrealEd::Private::SOrthographicViewPlaneSlider> FarSlider = SNew(
+				UE::UnrealEd::Private::SOrthographicViewPlaneSlider,
+				Viewport->GetViewportClient(),
+				UE::UnrealEd::Private::SOrthographicViewPlaneSlider::EMode::Far
+			);
+			
+			TSharedRef<UE::UnrealEd::Private::SOrthographicViewPlaneSlider> NearSlider = SNew(
+				UE::UnrealEd::Private::SOrthographicViewPlaneSlider,
+				Viewport->GetViewportClient(),
+				UE::UnrealEd::Private::SOrthographicViewPlaneSlider::EMode::Near
+			);
+				
+			FToolMenuEntry& FarPlaneEntry = ClippingSection.AddEntry(FToolMenuEntry::InitWidget("FarPlane", FarSlider, LOCTEXT("OrthoFarPlaneLabel", "Far Clip Location")));
+			FarPlaneEntry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.FarViewPlane");
+			
+			FToolMenuEntry& NearPlaneEntry = ClippingSection.AddEntry(FToolMenuEntry::InitWidget("NearPlane", NearSlider, LOCTEXT("OrthoNearPlaneLabel", "Near Clip Location")));
+			NearPlaneEntry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.NearViewPlane");
+		}),
+		Action,
+		InOptions.bDisplayAsToggle ? EUserInterfaceActionType::ToggleButton : EUserInterfaceActionType::None,
+		false,
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorViewport.OrthographicClippingSettings")	
+	);
+}
+
 bool ShouldShowViewportRealtimeWarning(const FEditorViewportClient& ViewportClient)
 {
 	// Almost all usages of viewport realtime overrides are for overriding realtime to be true.
@@ -4355,51 +4738,17 @@ FOnViewportClientCamSpeedScalarChanged& OnViewportClientCamSpeedScalarChanged()
 	return OnViewportClientCamSpeedScalarChangedDelegate;
 }
 
-FToolMenuEntry CreateCameraSpeedSlider(const TWeakPtr<::SEditorViewport>& InEditorViewportWeak)
+FToolMenuEntry CreateCameraSpeedEntry(const TWeakPtr<::SEditorViewport>& InEditorViewportWeak)
 {
-	FToolMenuEntry CameraSpeedSliderEntry = FToolMenuEntry::InitMenuEntry(
-		"CameraSpeed", FUIAction(FExecuteAction()), CreateCameraSpeedSliderWidget(InEditorViewportWeak)
+	FToolMenuEntry CameraSpeedSliderEntry = FToolMenuEntry::InitWidget(
+		"CameraSpeed",
+		CreateCameraSpeedWidget(InEditorViewportWeak),
+		FText::GetEmpty()
 	);
 	
-	CameraSpeedSliderEntry.ToolTip = LOCTEXT("CameraSpeedSliderTooltip", "Sets the speed of the camera in FPS mode.\n\nCan be changed on the fly by scrolling the mouse wheel\nwhile holding the left or right mouse button.");
+	CameraSpeedSliderEntry.ToolTip = LOCTEXT("CameraSpeedSliderTooltip", "The speed of the camera when moving around using the keyboard (WASD).");
 
 	return CameraSpeedSliderEntry;
-}
-
-FToolMenuEntry CreateCameraSpeedScalarSlider(TWeakPtr<::SEditorViewport> InEditorViewportWeak)
-{
-	constexpr float MinSpeed = 1.0f;
-	constexpr float MaxSpeed = 128.0f;
-
-	return UE::UnrealEd::CreateNumericEntry(
-		"CameraSpeedScalar",
-		LOCTEXT("CameraSpeedScalarLabel", "Speed Scalar"),
-		LOCTEXT("CameraSpeedScalarTooltip", "Multiplies the effective value of the camera slider.\n\nEffectively changes how quickly changing the slider changes camera speed."),
-		FCanExecuteAction(),
-		UE::UnrealEd::FNumericEntryExecuteActionDelegate::CreateLambda(
-			[InEditorViewportWeak](float InValue)
-			{
-				if (TSharedPtr<::SEditorViewport> LevelViewport = InEditorViewportWeak.Pin())
-				{
-					UE::UnrealEd::Private::SetCameraSpeedScalarValue(LevelViewport.ToSharedRef(), InValue);
-				}
-			}
-		),
-		TAttribute<float>::CreateLambda(
-			[InEditorViewportWeak]()
-			{
-				if (TSharedPtr<::SEditorViewport> Viewport = InEditorViewportWeak.Pin())
-				{
-					return UE::UnrealEd::Private::GetCamSpeedScalarSliderPosition(Viewport.ToSharedRef());
-				}
-
-				return MinSpeed;
-			}
-		),
-		MinSpeed,
-		MaxSpeed,
-		1
-	);
 }
 
 FToolMenuEntry CreateCameraSpeedMenu()
@@ -4422,10 +4771,11 @@ FToolMenuEntry CreateCameraSpeedMenu()
 							if (UUnrealEdViewportToolbarContext* const Context =
 									InMenu->FindContext<UUnrealEdViewportToolbarContext>())
 							{
-								CameraSpeedSection.AddEntry(CreateCameraSpeedSlider(Context->Viewport));
-								CameraSpeedSection.AddEntry(CreateCameraSpeedScalarSlider(Context->Viewport));
-								CameraSpeedSection.AddMenuEntry(FEditorViewportCommands::Get().ToggleDistanceBasedCameraSpeed);
+								CameraSpeedSection.AddEntry(CreateCameraSpeedEntry(Context->Viewport));
 							}
+							
+							FToolMenuSection& SettingsSection = InMenu->AddSection("Settings", LOCTEXT("CameraSpeedSettingsSectionLabel", "Settings"));
+							SettingsSection.AddMenuEntry(FEditorViewportCommands::Get().ToggleDistanceBasedCameraSpeed);
 						}
 					),
 					false,
@@ -4442,24 +4792,25 @@ FToolMenuEntry CreateCameraSpeedMenu()
 						}
 					);
 
-					// Don't show camera speed raised entry if viewport is orthographic (or missing)
-					Entry.SetShowInToolbarTopLevel(
-						TAttribute<bool>::CreateLambda(
-							[WeakViewport = Context->Viewport]() -> bool
+					TAttribute<bool> IsPerspectiveLambda = TAttribute<bool>::CreateLambda(
+						[WeakViewport = Context->Viewport]() -> bool
+						{
+							if (const TSharedPtr<SEditorViewport>& ViewportPinned = WeakViewport.Pin())
 							{
-								if (const TSharedPtr<SEditorViewport>& ViewportPinned = WeakViewport.Pin())
+								if (const TSharedPtr<FEditorViewportClient>& ViewportClient =
+										ViewportPinned->GetViewportClient())
 								{
-									if (const TSharedPtr<FEditorViewportClient>& ViewportClient =
-											ViewportPinned->GetViewportClient())
-									{
-										return ViewportClient->IsPerspective();
-									}
+									return ViewportClient->IsPerspective();
 								}
-
-								return false;
 							}
-						)
+
+							return false;
+						}
 					);
+
+					// Don't show camera speed entries (in-menu and raised) if viewport is orthographic (or missing)
+					Entry.SetShowInToolbarTopLevel(true);
+					Entry.Visibility = IsPerspectiveLambda;
 				}
 
 				Entry.ToolBarData.PlacementOverride = MenuPlacement_BelowRightAnchor;
@@ -4489,6 +4840,25 @@ TAttribute<bool> GetIsPerspectiveAttribute(const TSharedPtr<FEditorViewportClien
 			if (const TSharedPtr<FEditorViewportClient>& ViewportClient = WeakViewport.Pin())
 			{
 				return ViewportClient->IsPerspective();
+			}
+			return false;
+		}
+	);
+}
+
+TAttribute<bool> GetIsOrthographicAttribute(const TSharedPtr<FEditorViewportClient>& InViewportClient)
+{
+	if (!InViewportClient.IsValid())
+	{
+		return false;
+	}
+
+	return TAttribute<bool>::CreateLambda(
+		[WeakViewport = InViewportClient.ToWeakPtr()]
+		{
+			if (const TSharedPtr<FEditorViewportClient>& ViewportClient = WeakViewport.Pin())
+			{
+				return ViewportClient->IsOrtho();
 			}
 			return false;
 		}

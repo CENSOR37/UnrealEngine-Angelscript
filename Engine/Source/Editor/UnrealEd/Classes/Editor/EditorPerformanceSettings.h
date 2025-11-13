@@ -35,15 +35,19 @@ class UEditorPerformanceSettings : public UDeveloperSettings
 
 	/** Whether to enable Editor Perf Tool Completely */
 	UPROPERTY(EditAnywhere, config, Category = EditorPerformanceTool, meta = (DisplayName = "Enable Tool", ConfigRestartRequired = true))
-	bool bEnableEditorPeformanceTool = false;
+	bool bEnableEditorPeformanceTool = true;
 
 	/** Whether to enable Editor Perf Warnings */
-	UPROPERTY(EditAnywhere, config, Category = EditorPerformanceTool, meta = (DisplayName = "Enable Notifcations", ConfigRestartRequired = false, EditCondition = "bEnableEditorPeformanceTool"))
+	UPROPERTY(EditAnywhere, config, Category = EditorPerformanceTool, meta = (DisplayName = "Enable Notifications", ConfigRestartRequired = false, EditCondition = "bEnableEditorPeformanceTool"))
 	bool bEnableNotifications = false;
 
 	/** Specific measurements to notify */
-	UPROPERTY(EditAnywhere, config, Category = EditorPerformanceTool, meta = (DisplayName = "Notification List", ConfigRestartRequired = false, EditCondition = "bEnableEditorPeformanceTool"))
-	TArray<FName> NotificationList;
+	UPROPERTY(EditAnywhere, config, Category = EditorPerformanceTool, meta = (ConfigRestartRequired = false, EditCondition = "bEnableEditorPeformanceTool"))
+	TArray<FName> NotifyList;
+
+	/** Specific measurements to notify */
+	UPROPERTY(config, meta = (DisplayName = "Notification List", ConfigRestartRequired = false))
+	TArray<FName> NotificationList_DEPRECATED;
 
 	/** Whether to enable Telemetry */
 	UPROPERTY(EditAnywhere, config, Category = EditorPerformanceTool, meta = (DisplayName = "Enable Telemetry", ConfigRestartRequired = false, EditCondition = "bEnableEditorPeformanceTool"))
@@ -58,7 +62,7 @@ class UEditorPerformanceSettings : public UDeveloperSettings
 	bool bShowWarningsOnly = false;
 
 	/** Whether to enable Editor Perf Tool Experimental Features */
-	UPROPERTY(EditAnywhere, config, Category = EditorPerformanceTool, meta = (DisplayName = "Experiemntal Features", ConfigRestartRequired = true, EditCondition = "bEnableEditorPeformanceTool"))
+	UPROPERTY(EditAnywhere, config, Category = EditorPerformanceTool, meta = (DisplayName = "Experimental Features", ConfigRestartRequired = true, EditCondition = "bEnableEditorPeformanceTool"))
 	bool bEnableExperimentalFeatures = false;
 
 	/** When enabled, the application frame rate, memory and Unreal object count will be displayed in the main editor UI */

@@ -31,7 +31,7 @@ private:
 	friend class FConstPawnIterator;
 };
 
-template< class T > FORCEINLINE T* Cast(const FPawnIteratorObject& Src) { return Cast<T>(Src.Get()); }
+template< class T > inline T* Cast(const FPawnIteratorObject& Src) { return Cast<T>(Src.Get()); }
 
 /**
  * Imitation iterator class that attempts to provide the basic interface that FConstPawnIterator previously did when a typedef of TArray<TWeakObjectPtr<APawn>>::Iterator.
@@ -55,10 +55,6 @@ public:
 
 	ENGINE_API FConstPawnIterator& operator++();
 	ENGINE_API FConstPawnIterator& operator++(int);
-	UE_DEPRECATED(4.23, "Decrement operator no longer means anything on a pawn iterator")
-		FConstPawnIterator& operator--() { return *this; }
-	UE_DEPRECATED(4.23, "Decrement operator no longer means anything on a pawn iterator")
-		FConstPawnIterator& operator--(int) { return *this; }
 
 private:
 	TUniquePtr<TActorIterator<APawn>> Iterator;

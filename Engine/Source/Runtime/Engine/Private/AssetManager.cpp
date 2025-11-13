@@ -17,6 +17,7 @@
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Engine/GameInstance.h"
 #include "Engine/StreamableManager.h"
+#include "Engine/Experimental/StreamableManagerError.h"
 #include "HAL/PlatformApplicationMisc.h"
 #include "HAL/PlatformFileManager.h"
 #include "Interfaces/IPluginManager.h"
@@ -30,6 +31,7 @@
 #include "Misc/ScopedSlowTask.h"
 #include "Misc/PackageName.h"
 #include "Misc/PathViews.h"
+#include "Misc/Launder.h"
 #include "MoviePlayerProxy.h"
 #include "Modules/ModuleManager.h"
 #include "Stats/StatsMisc.h"
@@ -57,31 +59,300 @@ LLM_DEFINE_TAG(AssetManager);
 
 DEFINE_LOG_CATEGORY(LogAssetManager);
 
-// Temp hack to claw back memory. Proper fix to come later
-// TODO: FIXME: JMarcus
-#define UE_ASSETMANAGER_DOWNLOADPARMS_IN_LOADSTATE 0
+#define UE_ASSETMANAGER_SMALL_LOADSTATE 1
+
+#if UE_ASSETMANAGER_SMALL_LOADSTATE
 
 /** Structure defining the current loading state of an asset */
 struct FPrimaryAssetLoadState
 {
+private:
+	// Note: this implementation reduces memory by moving as much of the state as possible into a single buffer.
+	// If the state is empty, this buffer is not allocated so we don't pay the memory for it.
+	// Layout is [ (TSharedPtr<FStreamableHandle>) | (NumBundleNames * sizeof(FName)) | (optional FAssetManagerDownloadParams)]
+
+	/** The storage buffer */
+	uint8* Storage = nullptr;
+	/** Number of bundles in the storage buffer */
+	uint16 NumBundleNames = 0;
+	/** If true, the buffer contains download params */
+	bool bWithDownloadParams = 0;
+
+	constexpr static SIZE_T GetBundleNamesOffset()
+	{ 
+		return Align(sizeof(TSharedPtr<FStreamableHandle>), alignof(FName));
+	}
+
+	static SIZE_T GetDownloadParamsOffset(uint16 InNumBundles)
+	{
+		return Align(GetBundleNamesOffset() + sizeof(FName) * InNumBundles, alignof(FAssetManagerDownloadParams));
+	}
+
+	void ReallocStorage(uint16 InNumBundles, bool bInWithDownloadParams)
+	{
+		FMemory::Free(Storage);
+
+		const SIZE_T StorageSize = bInWithDownloadParams
+			? (GetDownloadParamsOffset(InNumBundles) + sizeof(FAssetManagerDownloadParams))
+			: (GetBundleNamesOffset() + sizeof(FName) * InNumBundles);
+
+		Storage = reinterpret_cast<uint8*>(FMemory::Malloc(StorageSize));
+	}
+
+	bool NeedsRealloc(uint16 InNumBundles, bool bInWithDownloadParams) const
+	{
+		return !Storage || InNumBundles != NumBundleNames || bInWithDownloadParams != bWithDownloadParams;
+	}
+
+	void DestroyStoredItems()
+	{
+		check(Storage);
+		DestructItem(GetHandleInternal());
+		DestructItems(GetBundleNamesInternal(), NumBundleNames);
+		if (FAssetManagerDownloadParams* DownloadParams = GetDownloadParamsInternal())
+		{
+			DestructItem(DownloadParams);
+		}
+	}
+
+	/** The handle to the streamable state for this asset, this keeps the objects in memory. If handle is invalid, not in memory at all */
+	TSharedPtr<FStreamableHandle>* GetHandleInternal()
+	{
+		check(Storage);
+		return UE_LAUNDER(reinterpret_cast<TSharedPtr<FStreamableHandle>*>(Storage));
+	}
+
+	const TSharedPtr<FStreamableHandle>* GetHandleInternal() const
+	{
+		return const_cast<FPrimaryAssetLoadState*>(this)->GetHandleInternal();
+	}
+
+	/** The set of bundles to be loaded by the handle */
+	FName* GetBundleNamesInternal()
+	{
+		check(Storage);
+		return UE_LAUNDER(reinterpret_cast<FName*>(Storage + GetBundleNamesOffset()));
+	}
+
+	const FName* GetBundleNamesInternal() const
+	{
+		return const_cast<FPrimaryAssetLoadState*>(this)->GetBundleNamesInternal();
+	}
+
+	/** Params for installing assets before loading */
+	FAssetManagerDownloadParams* GetDownloadParamsInternal()
+	{
+		if (bWithDownloadParams)
+		{
+			check(Storage);
+			return UE_LAUNDER(reinterpret_cast<FAssetManagerDownloadParams*>(Storage + GetDownloadParamsOffset(NumBundleNames)));
+		}
+
+		return nullptr;
+	}
+
+	const FAssetManagerDownloadParams* GetDownloadParamsInternal() const
+	{
+		return const_cast<FPrimaryAssetLoadState*>(this)->GetDownloadParamsInternal();
+	}
+
+	inline static const TSharedPtr<FStreamableHandle> InvalidHandle = {};
+
+public:
+	FPrimaryAssetLoadState() = default;
+	FPrimaryAssetLoadState(const FPrimaryAssetLoadState&) = delete;
+
+	FPrimaryAssetLoadState(FPrimaryAssetLoadState&& Other) 
+		: Storage(Other.Storage)
+		, NumBundleNames(Other.NumBundleNames)
+		, bWithDownloadParams(Other.bWithDownloadParams)
+	{
+		Other.Storage = nullptr;
+		Other.NumBundleNames = 0;
+		Other.bWithDownloadParams = false;
+	}
+
+	FPrimaryAssetLoadState& operator=(const FPrimaryAssetLoadState&) = delete;
+
+	FPrimaryAssetLoadState& operator=(FPrimaryAssetLoadState&& Other)
+	{
+		if (Storage)
+		{
+			DestroyStoredItems();
+			FMemory::Free(Storage);
+		}
+
+		Storage = Other.Storage;
+		NumBundleNames = Other.NumBundleNames;
+		bWithDownloadParams = Other.bWithDownloadParams;
+
+		Other.Storage = nullptr;
+		Other.NumBundleNames = 0;
+		Other.bWithDownloadParams = false;
+
+		return *this;
+	}
+
+	~FPrimaryAssetLoadState()
+	{
+		if (Storage)
+		{
+			DestroyStoredItems();
+			FMemory::Free(Storage);
+			Storage = nullptr;
+		}
+	}
+
+	bool IsSame(TConstArrayView<FName> InBundleNames, const TOptional<FAssetManagerDownloadParams>& InDownloadParams) const
+	{
+		if (NumBundleNames == InBundleNames.Num() && bWithDownloadParams == InDownloadParams.IsSet())
+		{
+			// bWithDownloadParams can only be true if storage is allocated
+			if (bWithDownloadParams && *GetDownloadParamsInternal() != InDownloadParams)
+			{
+				return false;
+			}
+
+			return Algo::Compare(InBundleNames, GetBundleNames());
+		}
+
+		return false;
+	}
+
+	void SetState(TSharedPtr<FStreamableHandle> InHandle, TConstArrayView<FName> InBundleNames, TOptional<FAssetManagerDownloadParams> InDownloadParams)
+	{
+		const uint16 InNumBundleNames = IntCastChecked<uint16>(InBundleNames.Num());
+
+		if (NeedsRealloc(InNumBundleNames, InDownloadParams.IsSet()))
+		{
+			if (Storage)
+			{
+				DestroyStoredItems();
+			}
+			ReallocStorage(InNumBundleNames, InDownloadParams.IsSet());
+			NumBundleNames = InNumBundleNames;
+			bWithDownloadParams = InDownloadParams.IsSet();
+
+			new(Storage) TSharedPtr<FStreamableHandle>(MoveTemp(InHandle));
+
+			ConstructItems<FName>(GetBundleNamesInternal(), InBundleNames.GetData(), InNumBundleNames);
+
+			if (InDownloadParams)
+			{
+				new(GetDownloadParamsInternal()) FAssetManagerDownloadParams(MoveTemp(*InDownloadParams));
+			}
+		}
+		else
+		{
+			*GetHandleInternal() = MoveTemp(InHandle);
+
+			CopyAssignItems(GetBundleNamesInternal(), InBundleNames.GetData(), InNumBundleNames);
+
+			if (InDownloadParams)
+			{
+				*GetDownloadParamsInternal() = MoveTemp(*InDownloadParams);
+			}
+		}
+	}
+
+	void MoveStateFrom(TSharedPtr<FStreamableHandle> InHandle, FPrimaryAssetLoadState&& InOther)
+	{
+		*this = MoveTemp(InOther);
+		if (Storage)
+		{
+			*GetHandleInternal() = MoveTemp(InHandle);
+		}
+	}
+
+	const TSharedPtr<FStreamableHandle>& GetHandle() const UE_LIFETIMEBOUND
+	{
+		if (Storage)
+		{
+			return *GetHandleInternal();
+		}
+		return InvalidHandle;
+	}
+
+	TConstArrayView<FName> GetBundleNames() const UE_LIFETIMEBOUND
+	{ 
+		if (Storage)
+		{
+			return MakeArrayView(GetBundleNamesInternal(), NumBundleNames);
+		}
+		return {};
+	}
+
+	/** If this state is keeping things in memory */
+	bool IsValid() const 
+	{
+		const TSharedPtr<FStreamableHandle>& Handle = GetHandle();
+		return Handle.IsValid() && Handle->IsActive();
+	}
+
+	/** Reset this state */
+	void Reset(bool bCancelHandle)
+	{
+		const TSharedPtr<FStreamableHandle>& Handle = GetHandle();
+		if (Handle.IsValid())
+		{
+			if (Handle->IsActive() && bCancelHandle)
+			{
+				// This will call the cancel callback if set
+				Handle->CancelHandle();
+			}
+		}
+		
+		if (Storage)
+		{
+			DestroyStoredItems();
+			FMemory::Free(Storage);
+			Storage = nullptr;
+		}
+
+		NumBundleNames = 0;
+		bWithDownloadParams = false;
+	}
+};
+
+#else
+
+/** Structure defining the current loading state of an asset */
+struct FPrimaryAssetLoadState
+{
+private:
 	/** The handle to the streamable state for this asset, this keeps the objects in memory. If handle is invalid, not in memory at all */
 	TSharedPtr<FStreamableHandle> Handle;
 
 	/** The set of bundles to be loaded by the handle */
 	TArray<FName> BundleNames;
-#if UE_ASSETMANAGER_DOWNLOADPARMS_IN_LOADSTATE
+
+	/** Params for installing assets before loading */
 	TOptional<FAssetManagerDownloadParams> DownloadParams;
 
+public:
 	bool IsSame(TConstArrayView<FName> InBundleNames, const TOptional<FAssetManagerDownloadParams>& InDownloadParams) const
 	{
 		return Algo::Compare(InBundleNames, BundleNames) && (InDownloadParams == DownloadParams);
 	}
-#else
-	bool IsSame(TConstArrayView<FName> InBundleNames, const TOptional<FAssetManagerDownloadParams>& InDownloadParams) const
+
+	void SetState(TSharedPtr<FStreamableHandle> InHandle, TConstArrayView<FName> InBundleNames, TOptional<FAssetManagerDownloadParams> InDownloadParams)
 	{
-		return Algo::Compare(InBundleNames, BundleNames);
+		Handle = MoveTemp(InHandle);
+		BundleNames = InBundleNames;
+		DownloadParams = MoveTemp(InDownloadParams);
 	}
-#endif // UE_ASSETMANAGER_DOWNLOADPARMS_IN_LOADSTATE
+
+	void MoveStateFrom(TSharedPtr<FStreamableHandle> InHandle, FPrimaryAssetLoadState&& InOther)
+	{
+		Handle = MoveTemp(InHandle);
+		BundleNames = MoveTemp(InOther.BundleNames);
+		DownloadParams = MoveTemp(InOther.DownloadParams);
+	}
+
+	const TSharedPtr<FStreamableHandle>& GetHandle() const { return Handle; }
+
+	const TArray<FName>& GetBundleNames() const { return BundleNames; }
+
 
 	/** If this state is keeping things in memory */
 	bool IsValid() const { return Handle.IsValid() && Handle->IsActive(); }
@@ -100,11 +371,11 @@ struct FPrimaryAssetLoadState
 			Handle = nullptr;
 		}
 		BundleNames.Reset();
-#if UE_ASSETMANAGER_DOWNLOADPARMS_IN_LOADSTATE
 		DownloadParams.Reset();
-#endif // UE_ASSETMANAGER_DOWNLOADPARMS_IN_LOADSTATE
 	}
 };
+
+#endif // UE_ASSETMANAGER_SMALL_LOADSTATE
 
 struct FPrimaryAssetTypeData;
 
@@ -815,7 +1086,7 @@ int32 UAssetManager::SearchAssetRegistryPaths(TArray<FAssetData>& OutAssetDataLi
 	}
 
 	ARFilter.bRecursivePaths = true;
-	ARFilter.bIncludeOnlyOnDiskAssets = !GIsEditor; // In editor check in memory, otherwise don't
+	ARFilter.bIncludeOnlyOnDiskAssets = !GIsEditor || IsRunningCookCommandlet(); // In editor check in memory, otherwise don't
 
 	auto FilterLambda = [this, &OutAssetDataList, &CompiledRules](const FAssetData& AssetData)
 	{
@@ -1021,6 +1292,11 @@ int32 UAssetManager::ScanPathsForPrimaryAssets(FPrimaryAssetType PrimaryAssetTyp
 
 	if (!FoundType)
 	{
+		UE_LOG(LogAssetManager, VeryVerbose, TEXT("UAssetManager::ScanPathsForPrimaryAssets adding TypeData to AssetTypeMap: '%s', (Paths=%s%s)"),
+			*PrimaryAssetType.ToString(),
+			*FString::Join(TArrayView<const FString>(Paths).Left(FMath::Min(Paths.Num(), 3)), TEXT(", ")),
+			(Paths.Num() > 3) ? TEXT(", ...") : TEXT(""));
+
 		TSharedPtr<FPrimaryAssetTypeData> NewAsset = MakeShareable(new FPrimaryAssetTypeData(PrimaryAssetType, BaseClass, bHasBlueprintClasses, bIsEditorOnly));
 
 		FoundType = &AssetTypeMap.Add(PrimaryAssetType, NewAsset.ToSharedRef());
@@ -1032,8 +1308,40 @@ int32 UAssetManager::ScanPathsForPrimaryAssets(FPrimaryAssetType PrimaryAssetTyp
 	FPrimaryAssetTypeData& TypeData = FoundType->Get();
 
 	// Make sure types match
-	if (!ensureMsgf(TypeData.Info.AssetBaseClassLoaded == BaseClass && TypeData.Info.bHasBlueprintClasses == bHasBlueprintClasses && TypeData.Info.bIsEditorOnly == bIsEditorOnly, TEXT("UAssetManager::ScanPathsForPrimaryAssets TypeData parameters did not match for type '%s'"), *TypeData.Info.PrimaryAssetType.ToString()))
+	if (TypeData.Info.AssetBaseClassLoaded != BaseClass || TypeData.Info.bHasBlueprintClasses != bHasBlueprintClasses || TypeData.Info.bIsEditorOnly != bIsEditorOnly)
 	{
+		auto CalculateEnsureMessage = [&TypeData, &Paths, BaseClass, bHasBlueprintClasses, bIsEditorOnly]()
+		{
+			FString Message;
+			if (TypeData.Info.AssetBaseClassLoaded != BaseClass)
+			{
+				Message += FString::Printf(TEXT(", (BaseClass: '%s' != expected: '%s')"), *GetNameSafe(BaseClass), *GetNameSafe(TypeData.Info.AssetBaseClassLoaded.Get()));
+			}
+
+			if (TypeData.Info.bHasBlueprintClasses != bHasBlueprintClasses)
+			{
+				Message += FString::Printf(TEXT(", (bHasBlueprintClasses: '%d' != expected: '%d')"), bHasBlueprintClasses, TypeData.Info.bHasBlueprintClasses);
+			}
+
+			if (TypeData.Info.bIsEditorOnly != bIsEditorOnly)
+			{
+				Message += FString::Printf(TEXT(", (bIsEditorOnly: '%d' != expected: '%d')"), bIsEditorOnly, TypeData.Info.bIsEditorOnly);
+			}
+
+			if (Paths.Num() > 0)
+			{
+				// Context about where first PrimaryAssetType was set
+				Message += FString::Printf(TEXT(", (Paths=%s%s)"),
+					*FString::Join(TArrayView<const FString>(Paths).Left(FMath::Min(Paths.Num(), 3)), TEXT(", ")),
+					(Paths.Num() > 3) ? TEXT(", ...") : TEXT(""));
+			}
+
+			Message += TEXT(". Another plugin, ini, or system has different parameters for this PrimaryAssetType name. Run with -LogCmds=\"LogAssetManager VeryVerbose\" to log more information.");
+
+			return Message;
+		};
+
+		ensureMsgf(false, TEXT("UAssetManager::ScanPathsForPrimaryAssets TypeData parameters did not match PrimaryAssetType '%s'%s"), *TypeData.Info.PrimaryAssetType.ToString(), *CalculateEnsureMessage());
 		return 0;
 	}
 
@@ -1788,7 +2096,7 @@ bool UAssetManager::GetPrimaryAssetIdList(FPrimaryAssetType PrimaryAssetType, TA
 
 		for (const TPair<FName, FPrimaryAssetData>& Pair : TypeData.GetAssets())
 		{
-			if ((!(Filter & EAssetManagerFilter::UnloadedOnly)) || ((Pair.Value.CurrentState.BundleNames.Num() == 0) && (Pair.Value.PendingState.BundleNames.Num() == 0)))
+			if ((!(Filter & EAssetManagerFilter::UnloadedOnly)) || ((Pair.Value.CurrentState.GetBundleNames().Num() == 0) && (Pair.Value.PendingState.GetBundleNames().Num() == 0)))
 			{
 				PrimaryAssetIdList.Add(FPrimaryAssetId(PrimaryAssetType, Pair.Key));
 			}
@@ -1839,7 +2147,6 @@ TSharedPtr<FStreamableHandle> UAssetManager::ChangeBundleStateForPrimaryAssets(
 		if (MoviePlayerNumAssets >= 500)
 		{
 			MoviePlayerNumAssets = 0;
-			//UE_LOG(LogTemp, Warning, TEXT("pooo %d"), MoviePlayerNumAssets);
 			FMoviePlayerProxy::BlockingTick();
 		}
 
@@ -1856,7 +2163,7 @@ TSharedPtr<FStreamableHandle> UAssetManager::ChangeBundleStateForPrimaryAssets(
 
 			if (!bRemoveAllBundles)
 			{
-				NewBundleState = NameData->PendingState.IsValid() ? NameData->PendingState.BundleNames : NameData->CurrentState.BundleNames;
+				NewBundleState = NameData->PendingState.IsValid() ? NameData->PendingState.GetBundleNames() : NameData->CurrentState.GetBundleNames();
 
 				for (const FName& RemoveBundle : RemoveBundles)
 				{
@@ -1877,12 +2184,13 @@ TSharedPtr<FStreamableHandle> UAssetManager::ChangeBundleStateForPrimaryAssets(
 				if (NameData->PendingState.IsSame(NewBundleState, LoadParams.DownloadParams))
 				{
 					// This will wait on any existing handles to finish
-					AllHandles.Add(NameData->PendingState.Handle);
+					AllHandles.Add(NameData->PendingState.GetHandle());
 					continue;
 				}
 
 				// Clear pending state
-				NameData->PendingState.Reset(true);
+				constexpr const bool bCancelHandle = true;
+				NameData->PendingState.Reset(bCancelHandle);
 			}
 			else if (NameData->CurrentState.IsValid() && NameData->CurrentState.IsSame(NewBundleState, LoadParams.DownloadParams))
 			{
@@ -1921,15 +2229,9 @@ TSharedPtr<FStreamableHandle> UAssetManager::ChangeBundleStateForPrimaryAssets(
 			if (PathsToLoad.Num() == 0)
 			{
 				// New state has no assets to load. Set the CurrentState's bundles and clear the handle
-				NameData->CurrentState.BundleNames = NewBundleState;
-#if UE_ASSETMANAGER_DOWNLOADPARMS_IN_LOADSTATE
-				NameData->CurrentState.DownloadParams = CopyTemp(*LoadParams.DownloadParams);
-#endif // UE_ASSETMANAGER_DOWNLOADPARMS_IN_LOADSTATE
-				NameData->CurrentState.Handle.Reset();
+				NameData->CurrentState.SetState({}, NewBundleState, LoadParams.DownloadParams);
 				continue;
 			}
-
-			TSharedPtr<FStreamableHandle> NewHandle;
 
 			TStringBuilder<1024> DebugName;
 			PrimaryAssetId.AppendString(DebugName);
@@ -1950,28 +2252,27 @@ TSharedPtr<FStreamableHandle> UAssetManager::ChangeBundleStateForPrimaryAssets(
 				DebugName << TEXT(")");
 			}
 
-			// Set pending bundle state before issuing the request, because it can be resolved immediately.
-			// OnAssetStateChangeCompleted requires this data to handle state transition correctly.
-			NameData->PendingState.BundleNames = NewBundleState;
-#if UE_ASSETMANAGER_DOWNLOADPARMS_IN_LOADSTATE
-			NameData->PendingState.DownloadParams = CopyTemp(LoadParams.DownloadParams);
-#endif // UE_ASSETMANAGER_DOWNLOADPARMS_IN_LOADSTATE
-
 			FAssetManagerLoadParams AssetListLoadParams;
 			AssetListLoadParams.Priority = LoadParams.Priority;
 			AssetListLoadParams.DownloadParams = CopyTemp(LoadParams.DownloadParams);
 			
-			NewHandle = LoadAssetList(MoveTemp(PathsToLoad), MoveTemp(AssetListLoadParams), FString(DebugName), CopyTemp(Location));
+			TSharedPtr<FStreamableHandle> NewHandle = LoadAssetList(MoveTemp(PathsToLoad), MoveTemp(AssetListLoadParams), FString(DebugName), CopyTemp(Location));
 			if (NewHandle && !NewHandle->HasLoadCompleted())
 			{
 				// save handle so possible duplicate requests will not override this one
 				// set only if loading is not completed yet because completion callback might already reset the PendingState
-				NameData->PendingState.Handle = NewHandle;
+
+				// OnAssetStateChangeCompleted requires this data to handle state transition correctly.
+				NameData->PendingState.SetState(NewHandle, NewBundleState, LoadParams.DownloadParams);
+
 				NewHandle->BindCompleteDelegate(FStreamableDelegateWithHandle::CreateUObject(this, &UAssetManager::OnAssetStateChangeCompleted, PrimaryAssetId));
 				NewHandle->BindCancelDelegate(FStreamableDelegateWithHandle::CreateUObject(this, &UAssetManager::OnAssetStateChangeCompleted, PrimaryAssetId));
 			}
 			else
 			{
+				// OnAssetStateChangeCompleted requires this data to handle state transition correctly.
+				NameData->PendingState.SetState({}, NewBundleState, LoadParams.DownloadParams);
+
 				OnAssetStateChangeCompleted(NewHandle, PrimaryAssetId);
 			}
 
@@ -2125,20 +2426,20 @@ void UAssetManager::OnAssetStateChangeCompleted(TSharedPtr<FStreamableHandle> Bo
 			return;
 		}
 
-		if (!NameData->PendingState.Handle.IsValid() || NameData->PendingState.Handle == BoundHandle)
+		if (!NameData->PendingState.GetHandle().IsValid() || NameData->PendingState.GetHandle() == BoundHandle)
 		{
 			// If an error occured, don't update the current state with a bad state
 			if (BoundHandle->HasError())
 			{
-				TRefCountPtr<const UE::UnifiedError::StreamableManager::FStreamableManagerErrorDetails> ErrorDetails = BoundHandle->GetError()->GetErrorDetails<UE::UnifiedError::StreamableManager::FStreamableManagerErrorDetails>();
+				const UE::UnifiedError::StreamableManager::FStreamableManagerAdditionalContext* AdditionalContext = BoundHandle->GetError()->GetErrorContext<UE::UnifiedError::StreamableManager::FStreamableManagerAdditionalContext>();
 
-				if (ErrorDetails.IsValid())
+				if (AdditionalContext)
 				{
-					UE_LOG(LogAssetManager, Warning, TEXT("OnAssetStateChangeCompleted: Received error (%s) loading asset! Primary asset id: (%s) erroring asset:%s"), *LexToString(*BoundHandle->GetError()), *PrimaryAssetId.ToString(), *ErrorDetails->GetSoftObjectPath());
+					UE_LOG(LogAssetManager, Warning, TEXT("OnAssetStateChangeCompleted: Received error (%s) loading asset! Primary asset id:(%s) erroring asset:%s"), *BoundHandle->GetError()->GetErrorMessage(true).ToString(), *PrimaryAssetId.ToString(), *AdditionalContext->MissingObject);
 				}
 				else
 				{
-					UE_LOG(LogAssetManager, Warning, TEXT("OnAssetStateChangeCompleted: Received error (%s) loading asset! Primary asset id:(%s)"), *LexToString(*BoundHandle->GetError()), *PrimaryAssetId.ToString());
+					UE_LOG(LogAssetManager, Warning, TEXT("OnAssetStateChangeCompleted: Received error (%s) loading asset! Primary asset id:(%s)"), *BoundHandle->GetError()->GetErrorMessage(true).ToString(), *PrimaryAssetId.ToString());
 				}
 				//UE_LOGFMT(LogAssetManager, Warning, "OnAssetStateChangeCompleted: Received error {Error} loading asset! Primary asset id:({PrimaryAssetId})", ("Error", BoundHandle->GetError()), ("PrimaryAssetId", *PrimaryAssetId.ToString()));
 			}
@@ -2148,18 +2449,14 @@ void UAssetManager::OnAssetStateChangeCompleted(TSharedPtr<FStreamableHandle> Bo
 			}
 			else
 			{
-				NameData->CurrentState.Handle = BoundHandle;
-#if UE_ASSETMANAGER_DOWNLOADPARMS_IN_LOADSTATE
-				NameData->CurrentState.DownloadParams = NameData->PendingState.DownloadParams;
-#endif // UE_ASSETMANAGER_DOWNLOADPARMS_IN_LOADSTATE
-				NameData->CurrentState.BundleNames = NameData->PendingState.BundleNames;
+				NameData->CurrentState.MoveStateFrom(BoundHandle, MoveTemp(NameData->PendingState));
 				
 				NotifyOnAssetStateChangeCompleted(PrimaryAssetId);
 			}
 
 			NameData->PendingState.Reset(false);
 		}
-		else if (NameData->PendingState.Handle.IsValid())
+		else if (NameData->PendingState.GetHandle().IsValid())
 		{
 			UE_LOG(LogAssetManager, Verbose, TEXT("OnAssetStateChangeCompleted: Received after pending data changed, ignoring (%s)"), *PrimaryAssetId.ToString());
 		}
@@ -2200,9 +2497,9 @@ TSharedPtr<FStreamableHandle> UAssetManager::GetPrimaryAssetHandle(const FPrimar
 
 	if (Bundles)
 	{
-		*Bundles = LoadState.BundleNames;
+		*Bundles = LoadState.GetBundleNames();
 	}
-	return LoadState.Handle;
+	return LoadState.GetHandle();
 }
 
 bool UAssetManager::GetPrimaryAssetsWithBundleState(TArray<FPrimaryAssetId>& PrimaryAssetList, const TArray<FPrimaryAssetType>& ValidTypes, const TArray<FName>& RequiredBundles, const TArray<FName>& ExcludedBundles, bool bForceCurrent) const
@@ -2236,7 +2533,7 @@ bool UAssetManager::GetPrimaryAssetsWithBundleState(TArray<FPrimaryAssetId>& Pri
 			// Check bundle requirements
 			for (const FName& RequiredName : RequiredBundles)
 			{
-				if (!LoadState.BundleNames.Contains(RequiredName))
+				if (!LoadState.GetBundleNames().Contains(RequiredName))
 				{
 					bFailedTest = true;
 					break;
@@ -2245,7 +2542,7 @@ bool UAssetManager::GetPrimaryAssetsWithBundleState(TArray<FPrimaryAssetId>& Pri
 
 			for (const FName& ExcludedName : ExcludedBundles)
 			{
-				if (LoadState.BundleNames.Contains(ExcludedName))
+				if (LoadState.GetBundleNames().Contains(ExcludedName))
 				{
 					bFailedTest = true;
 					break;
@@ -2284,7 +2581,7 @@ void UAssetManager::GetPrimaryAssetBundleStateMap(TMap<FPrimaryAssetId, TArray<F
 
 			FPrimaryAssetId AssetID(TypePair.Key, NamePair.Key);
 
-			BundleStateMap.Add(AssetID, LoadState.BundleNames);
+			BundleStateMap.Add(AssetID, TArray<FName>(LoadState.GetBundleNames()));
 		}
 	}
 }
@@ -3296,7 +3593,7 @@ void UAssetManager::DumpLoadedAssetState()
 
 				FString BundleString;
 
-				for (const FName& BundleName : LoadState.BundleNames)
+				for (const FName& BundleName : LoadState.GetBundleNames())
 				{
 					if (!BundleString.IsEmpty())
 					{
@@ -3748,7 +4045,15 @@ bool UAssetManager::GetManagedPackageList(FPrimaryAssetId PrimaryAssetId, TArray
 	return bFoundAny;
 }
 
-bool UAssetManager::GetPackageManagers(FName PackageName, bool bRecurseToParents, TSet<FPrimaryAssetId>& ManagerSet) const
+bool UAssetManager::GetPackageCookRuleManagers(FName PackageName, bool bRecurseToParents,
+	TMap<FPrimaryAssetId, UE::AssetRegistry::EDependencyProperty>& Managers) const
+{
+	return GetPackageManagersInternal(PackageName, true /* bUseCookRuleReferences */,
+		bRecurseToParents, Managers);
+}
+
+bool UAssetManager::GetPackageManagers(FName PackageName, bool bRecurseToParents,
+	TSet<FPrimaryAssetId>& ManagerSet) const
 {
 	TMap<FPrimaryAssetId, UE::AssetRegistry::EDependencyProperty> Managers;
 	bool bFoundAny = GetPackageManagers(PackageName, bRecurseToParents, Managers);
@@ -3762,17 +4067,35 @@ bool UAssetManager::GetPackageManagers(FName PackageName, bool bRecurseToParents
 bool UAssetManager::GetPackageManagers(FName PackageName, bool bRecurseToParents,
 	TMap<FPrimaryAssetId, UE::AssetRegistry::EDependencyProperty>& Managers) const
 {
+	return GetPackageManagersInternal(PackageName, false /* bUseCookRuleReferences */,
+		bRecurseToParents, Managers);
+}
+
+bool UAssetManager::GetPackageManagersInternal(FName PackageName,
+	bool bUseCookRuleReferences, bool bRecurseToParents,
+	TMap<FPrimaryAssetId, UE::AssetRegistry::EDependencyProperty>& Managers) const
+{
 	IAssetRegistry& AssetRegistry = GetAssetRegistry();
 	auto UnionManageProperties = [](UE::AssetRegistry::EDependencyProperty A, UE::AssetRegistry::EDependencyProperty B)
 	{
 		return A | B;
 	};
 
+	// We have two ManagementParentMaps that are calculated using the two kinds of dependencies we track:
+	// CookRule or Chunking. Pick the corresponding map based on bUseCookRuleReferencess.
+	const TMap<FPrimaryAssetId, TArray<FPrimaryAssetId>>& UsedParentMap = bUseCookRuleReferences ?
+		CookRuleManagementParentMap : ManagementParentMap;
+	UE::AssetRegistry::EDependencyProperty RequiredProperties = bUseCookRuleReferences ?
+		UE::AssetRegistry::EDependencyProperty::CookRule : UE::AssetRegistry::EDependencyProperty::None;
+
 	bool bFoundAny = false;
 	TArray<FAssetDependency> ReferencingPrimaryAssets;
 	ReferencingPrimaryAssets.Reserve(128);
 
-	AssetRegistry.GetReferencers(PackageName, ReferencingPrimaryAssets, UE::AssetRegistry::EDependencyCategory::Manage);
+	UE::AssetRegistry::FDependencyQuery RequiredPropertiesQuery;
+	RequiredPropertiesQuery.Required = RequiredProperties;
+	AssetRegistry.GetReferencers(PackageName, ReferencingPrimaryAssets,
+		UE::AssetRegistry::EDependencyCategory::Manage, RequiredPropertiesQuery);
 
 	for (int32 IdentifierIndex = 0; IdentifierIndex < ReferencingPrimaryAssets.Num(); IdentifierIndex++)
 	{
@@ -3783,15 +4106,17 @@ bool UAssetManager::GetPackageManagers(FName PackageName, bool bRecurseToParents
 			continue;
 		}
 		bFoundAny = true;
-		UE::AssetRegistry::EDependencyProperty& ExistingProperties = Managers.FindOrAdd(PrimaryAssetId, UE::AssetRegistry::EDependencyProperty::None);
+		UE::AssetRegistry::EDependencyProperty& ExistingProperties = Managers.FindOrAdd(
+			PrimaryAssetId, UE::AssetRegistry::EDependencyProperty::None);
 		ExistingProperties = UnionManageProperties(ExistingProperties, AssetDependency.Properties);
 
 		if (bRecurseToParents)
 		{
-			const TArray<FPrimaryAssetId>* ManagementParents = ManagementParentMap.Find(PrimaryAssetId);
+			const TArray<FPrimaryAssetId>* ManagementParents = UsedParentMap.Find(PrimaryAssetId);
 			if (ManagementParents)
 			{
-				// AssetDependency can be invalidated because we are modifying the array it is in. Copy its data now before we modify the array.
+				// AssetDependency can be invalidated because we are modifying the array it is in.
+				// Copy its data now before we modify the array.
 				UE::AssetRegistry::EDependencyCategory IndirectCategory = AssetDependency.Category;
 				UE::AssetRegistry::EDependencyProperty IndirectProperties = AssetDependency.Properties;
 				EnumRemoveFlags(IndirectProperties, UE::AssetRegistry::EDependencyProperty::Direct);
@@ -4098,6 +4423,7 @@ void UAssetManager::UpdateManagementDatabase(EUpdateManagementDatabaseFlags InFl
 	}
 	LLM_SCOPE_BYTAG(AssetManager);
 
+	CookRuleManagementParentMap.Reset();
 	ManagementParentMap.Reset();
 
 	// Make sure the asset labels are up to date 
@@ -4250,7 +4576,9 @@ void UAssetManager::UpdateManagementDatabase(EUpdateManagementDatabaseFlags InFl
 			FPrimaryAssetId PrimaryAssetId(TypePair.Key, NamePair.Key);
 			const FSoftObjectPath& AssetRef = NameData.GetAssetPtr().ToSoftObjectPath();
 
-			TSet<FPrimaryAssetId> Managers;
+			// ChunkManagers are a superset of CookRuleManagers; we rely on that to avoid the need
+			// for querying CookRuleManagers when Managers is empty.
+			TMap<FPrimaryAssetId, UE::AssetRegistry::EDependencyProperty> Managers;
 
 			if (AssetRef.IsValid())
 			{
@@ -4259,26 +4587,33 @@ void UAssetManager::UpdateManagementDatabase(EUpdateManagementDatabaseFlags InFl
 				if (GetPackageManagers(PackageName, false, Managers) && Managers.Num() > 1)
 				{
 					// Find all managers that aren't this specific asset
-					for (const FPrimaryAssetId& Manager : Managers)
+					for (const TPair<FPrimaryAssetId, UE::AssetRegistry::EDependencyProperty>& ManagerPair : Managers)
 					{
-						if (Manager != PrimaryAssetId)
+						if (ManagerPair.Key != PrimaryAssetId)
 						{
 							// Update the cached version and the version in registry
-							ManagementParentMap.FindOrAdd(PrimaryAssetId).AddUnique(Manager);
+							if (EnumHasAnyFlags(ManagerPair.Value, UE::AssetRegistry::EDependencyProperty::CookRule))
+							{
+								CookRuleManagementParentMap.FindOrAdd(PrimaryAssetId).AddUnique(ManagerPair.Key);
+							}
+							ManagementParentMap.FindOrAdd(PrimaryAssetId).AddUnique(ManagerPair.Key);
 
-							PrimaryAssetIdManagementMap.Add(Manager, PrimaryAssetId);
+							PrimaryAssetIdManagementMap.Add(ManagerPair.Key, PrimaryAssetId);
 						}
 					}
 				}
 			}
 			else
 			{
-				Managers.Add(PrimaryAssetId);
+				Managers.Add(PrimaryAssetId, UE::AssetRegistry::EDependencyProperty::ManageMask);
 			}
 
-			// Compute chunk assignment and store those as manager references
+			// Compute chunk assignments for the PrimaryAsset and record them as manage references from a
+			// PrimaryAssetId we create for each chunk
 			ChunkList.Reset();
-			GetPrimaryAssetSetChunkIds(Managers, nullptr, ExistingChunkList, ChunkList);
+			TSet<FPrimaryAssetId> ManagersSet;
+			Managers.GetKeys(ManagersSet);
+			GetPrimaryAssetSetChunkIds(ManagersSet, nullptr, ExistingChunkList, ChunkList);
 
 			for (int32 ChunkId : ChunkList)
 			{
@@ -4483,20 +4818,24 @@ void UAssetManager::GatherPublicAssetsForPackage(FName PackagePath, TSet<FSoftOb
 
 	GetAssetRegistry().EnumerateAssets(Filter, [&AssetsToCook](const FAssetData& AssetData)
 	{
-		// this package can be externally referenced; include it in the cook
-		if (!AssetData.PackageName.IsNone())
+		// Only TopLevelAssets can be API exposed
+		if (AssetData.IsTopLevelAsset())
 		{
-			UE_LOG(LogAssetManager, Verbose,
-				TEXT("GatherPublicAssetsForPackage: Adding public package [%s] (instigator: [%s]"),
-				*AssetData.PackageName.ToString(),
-				*AssetData.AssetName.ToString());
-			AssetsToCook.Add(AssetData.GetSoftObjectPath());
-		}
-		else
-		{
-			UE_LOG(LogAssetManager, Error,
-				TEXT("GatherPublicAssetsForPackage: Failed to resolve package for asset [%s]"),
-				*AssetData.AssetName.ToString());
+			// this package can be externally referenced; include it in the cook
+			if (!AssetData.PackageName.IsNone())
+			{
+				UE_LOG(LogAssetManager, Verbose,
+					TEXT("GatherPublicAssetsForPackage: Adding public package [%s] (instigator: [%s]"),
+					*AssetData.PackageName.ToString(),
+					*AssetData.AssetName.ToString());
+				AssetsToCook.Add(AssetData.GetSoftObjectPath());
+			}
+			else
+			{
+				UE_LOG(LogAssetManager, Error,
+					TEXT("GatherPublicAssetsForPackage: Failed to resolve package for asset [%s]"),
+					*AssetData.AssetName.ToString());
+			}
 		}
 
 		return true;
@@ -4538,7 +4877,7 @@ EPrimaryAssetCookRule UAssetManager::GetPackageCookRule(FName PackageName) const
 	TRACE_CPUPROFILER_EVENT_SCOPE(UAssetManager::GetPackageCookRule);
 
 	TMap<FPrimaryAssetId, UE::AssetRegistry::EDependencyProperty> Managers;
-	GetPackageManagers(PackageName, true, Managers);
+	GetPackageCookRuleManagers(PackageName, true, Managers);
 
 	TOptional<TTuple<FPrimaryAssetId, FPrimaryAssetId>> ConflictIds;
 	EPrimaryAssetCookRule CookRule = CalculateCookRuleUnion(Managers, &ConflictIds);
@@ -4733,12 +5072,12 @@ bool UAssetManager::VerifyCanCookPackage(UE::Cook::ICookInfo* CookInfo, FName Pa
 
 	if (!bRetVal && bLogError)
 	{
-		TSet<FPrimaryAssetId> Managers;
-		GetPackageManagers(PackageName, true, Managers);
+		TMap<FPrimaryAssetId, UE::AssetRegistry::EDependencyProperty> Managers;
+		GetPackageCookRuleManagers(PackageName, true, Managers);
 		UE_LOG(LogAssetManager, Display, TEXT("Listing Managers... (Count:%d)"), Managers.Num());
-		for (const FPrimaryAssetId& PrimaryAssetId : Managers)
+		for (const TPair<FPrimaryAssetId, UE::AssetRegistry::EDependencyProperty>& PrimaryAssetPair : Managers)
 		{
-			UE_LOG(LogAssetManager, Display, TEXT("  %s"), *PrimaryAssetId.ToString());
+			UE_LOG(LogAssetManager, Display, TEXT("  %s"), *PrimaryAssetPair.Key.ToString());
 		}
 
 		TArray<FName> PackageReferencers;
@@ -4774,11 +5113,13 @@ bool UAssetManager::GetPackageChunkIds(FName PackageName, const ITargetPlatform*
 	}
 
 	// Add all chunk ids from the asset rules of managers. By default priority will not override other chunks
-	TSet<FPrimaryAssetId> Managers;
+	TMap<FPrimaryAssetId, UE::AssetRegistry::EDependencyProperty> Managers;
 	Managers.Reserve(128);
 
 	GetPackageManagers(PackageName, true, Managers);
-	return GetPrimaryAssetSetChunkIds(Managers, TargetPlatform, ExistingChunkList, OutChunkList);
+	TSet<FPrimaryAssetId> ManagersSet;
+	Managers.GetKeys(ManagersSet);
+	return GetPrimaryAssetSetChunkIds(ManagersSet, TargetPlatform, ExistingChunkList, OutChunkList);
 }
 
 void UAssetManager::UpdateCachedChunkMapAfterCook(const TSet<FName>& AllCookedPackages, const TSet<FName>& StartupPackages)
@@ -4786,11 +5127,18 @@ void UAssetManager::UpdateCachedChunkMapAfterCook(const TSet<FName>& AllCookedPa
 	CachedChunkMap = BuildChunkMap(AllCookedPackages, StartupPackages, AllCookedPackages);
 }
 
-bool UAssetManager::GetPrimaryAssetSetChunkIds(const TSet<FPrimaryAssetId>& PrimaryAssetSet, const class ITargetPlatform* TargetPlatform, TArrayView<const int32> ExistingChunkList, TArray<int32>& OutChunkList) const
+bool UAssetManager::GetPrimaryAssetSetChunkIds(const TSet<FPrimaryAssetId>& PrimaryAssetSet, const class ITargetPlatform* TargetPlatform,
+	TArrayView<const int32> ExistingChunkList, TArray<int32>& OutChunkList) const
+{
+	return GetPrimaryAssetSetChunkIds(PrimaryAssetSet.Array(), TargetPlatform, ExistingChunkList, OutChunkList);
+}
+
+bool UAssetManager::GetPrimaryAssetSetChunkIds(TConstArrayView<FPrimaryAssetId> PrimaryAssets, const class ITargetPlatform* TargetPlatform,
+	TArrayView<const int32> ExistingChunkList, TArray<int32>& OutChunkList) const
 {
 	bool bFoundAny = false;
 	int32 HighestChunk = 0;
-	for (const FPrimaryAssetId& PrimaryAssetId : PrimaryAssetSet)
+	for (const FPrimaryAssetId& PrimaryAssetId : PrimaryAssets)
 	{
 		FPrimaryAssetRules Rules = GetPrimaryAssetRules(PrimaryAssetId);
 
@@ -4895,7 +5243,9 @@ TMap<int32, FAssetManagerChunkInfo> UAssetManager::BuildChunkMap(const TSet<FNam
 			if (AssetRef.IsValid())
 			{
 				FName PackageName = FName(*AssetRef.GetLongPackageName());
-				GetPackageManagers(PackageName, false, Managers);
+				TMap<FPrimaryAssetId, UE::AssetRegistry::EDependencyProperty> ManagersMap;
+				GetPackageManagers(PackageName, false, ManagersMap);
+				ManagersMap.GetKeys(Managers);
 			}
 			else
 			{
@@ -4953,6 +5303,7 @@ void UAssetManager::ReinitializeFromConfig()
 		}
 	}
 	check(AssetPathMap.IsEmpty()); // Should have been emptied by the ResetAssets calls
+	CookRuleManagementParentMap.Reset();
 	ManagementParentMap.Reset();
 	CachedAssetBundles.Reset();
 	AlreadyScannedDirectories.Reset();

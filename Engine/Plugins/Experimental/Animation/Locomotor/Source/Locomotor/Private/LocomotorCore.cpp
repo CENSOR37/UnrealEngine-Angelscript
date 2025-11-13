@@ -18,6 +18,7 @@ FLocomotorFoot::FLocomotorFoot(
 	CurrentPhase = 1.0f;
 	FootPhaseWhenSwingEnds = 0.5f;
 	InitialRelativeToRootGoal = InitialWorldFoot.GetRelativeTransform(InitialWorldRootGoal);
+	InitialRelativeToRootGoal.NormalizeRotation();
 	InitialRelativeToBody = FTransform::Identity; // this is initialized after Pelvis calculates initial body transform
 	InitialWorld = InitialWorldFoot;
 	CurrentWorld = InitialWorld;
@@ -266,6 +267,15 @@ void FLocomotor::UpdateFeetTargets()
 		
 		// continuously update the final foot target
 		Foot.FinalTargetWorld = Foot.InitialRelativeToRootGoal * Settings.CurrentWorldRootGoal;
+		
+		if (Settings.Movement.bTeleport)
+		{
+			Foot.CurrentWorld = Foot.PlantedWorld = Foot.CurrentTargetWorld = Foot.FinalTargetWorld;
+			Foot.bAtRest = true;
+			Foot.bInSwingPhase = Foot.bUnplantingThisTick = Foot.bWantsToStep = false;
+			continue;
+		}
+		
 		if (Settings.Stepping.bEnableGroundCollision)
 		{
 			ProjectToGroundWithSphereCast(Foot, Foot.FinalTargetWorld);	
@@ -275,6 +285,11 @@ void FLocomotor::UpdateFeetTargets()
 		Foot.PrevToFinalTargetNorm = Foot.FinalTargetWorld.GetLocation() - Foot.PlantedWorld.GetLocation();
 		Foot.PrevToFinalTargetDistance = Foot.PrevToFinalTargetNorm.Length();
 		Foot.PrevToFinalTargetNorm.Normalize();
+	}
+
+	if (Settings.Movement.bTeleport)
+	{
+		return;
 	}
 
 	// continuously update "bWantsToStep"
@@ -708,6 +723,17 @@ void FLocomotor::UpdateBody()
 	// update body based on current feet
 	{
 		Pelvis.CalculateBodyTransform(AllFeet, Settings.CurrentWorldRootGoal, Pelvis.CurrentBodyTargetWorld);	
+	}
+
+	if (Settings.Movement.bTeleport)
+	{
+		Pelvis.CurrentBodyWorld = Pelvis.PreviousBodyTargetWorld = Pelvis.CurrentBodyTargetWorld;
+		Pelvis.CurrentBodyLead = FVector::ZeroVector;
+		Pelvis.BobOffsetSpring.Reset(0);
+		Pelvis.BodyLeadDamper.Reset(FVector::ZeroVector);
+		Pelvis.BodyRotationSpring.Reset(Pelvis.CurrentBodyWorld.GetRotation());
+		Pelvis.CurrentHeightOffset = Pelvis.CurrentBodyTargetWorld.GetLocation().Z;
+		return;
 	}
 
 	// pitch/roll the body target based on the slope of the ground

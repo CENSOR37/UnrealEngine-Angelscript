@@ -4,9 +4,12 @@
 
 #include "Dataflow/DataflowEditorPreviewSceneBase.h"
 #include "Dataflow/DataflowSimulationGenerator.h"
+#include "Dataflow/DataflowEditor.h"
 #include "Chaos/CacheCollection.h"
 
 #include "DataflowSimulationScene.generated.h"
+
+#define UE_API DATAFLOWEDITOR_API
 
 class UDataflowEditor;
 class UDeformableTetrahedralComponent;
@@ -17,8 +20,27 @@ class FFleshCollection;
 
 DECLARE_EVENT(UDataflowSimulationSceneDescription, FDataflowSimulationSceneDescriptionChanged)
 
-UCLASS()
-class DATAFLOWEDITOR_API UDataflowSimulationSceneDescription : public UObject
+UCLASS(MinimalAPI)
+class UDataflowSimulationSettings : public UDataflowEditorSettings
+{
+public:
+	GENERATED_BODY()
+
+	UPROPERTY()
+	bool bIsSimulationPlayingByDefault = false;
+
+	UPROPERTY()
+	bool bIsAsyncCachingSupported = false;
+
+	UPROPERTY()
+	bool bIsAsyncCachingEnabledByDefault = false;
+
+	UPROPERTY()
+	bool bIsGeometryCacheOutputSupported = false;
+};
+
+UCLASS(MinimalAPI)
+class UDataflowSimulationSceneDescription : public UObject
 {
 public:
 	GENERATED_BODY()
@@ -31,15 +53,21 @@ public:
 	}
 
 	/** Set the simulation scene */
-	void SetSimulationScene(class FDataflowSimulationScene* SimulationScene);
+	UE_API void SetSimulationScene(class FDataflowSimulationScene* SimulationScene);
 
 	/** Caching blueprint actor class to spawn */
 	UPROPERTY(EditAnywhere, Category = "Scene")
-	TSubclassOf<AActor> BlueprintClass = nullptr;
+	TSubclassOf<AActor> BlueprintClass;
 
 	/** Blueprint actor transform */
 	UPROPERTY(EditAnywhere, Category = "Scene")
 	FTransform BlueprintTransform = FTransform::Identity;
+
+	UPROPERTY(EditAnywhere, Category = "Viewport")
+	bool bPauseSimulationViewportWhenPlayingInEditor = true;
+
+	UPROPERTY(EditAnywhere, Category = "Viewport")
+	bool bPauseSimulationViewportWhenNotFocused = true;
 
 	/** Caching asset to be used to record the simulation  */
 	UPROPERTY(EditAnywhere, Category="Caching", DisplayName="Cache Collection")
@@ -49,25 +77,28 @@ public:
 	UPROPERTY(EditAnywhere, Category="Caching")
 	FDataflowPreviewCacheParams CacheParams;
 
+	UPROPERTY()
+	bool bIsGeometryCacheOutputSupported = false;
+
 	/** Geometry cache asset used to extract skeletal mesh results from simulation */
-	UPROPERTY(EditAnywhere, Category = "Geometry Cache", DisplayName="Geometry Cache", meta=(EditCondition = "CacheAsset != nullptr"))
+	UPROPERTY(EditAnywhere, Category = "Geometry Cache", DisplayName="Geometry Cache", meta=(EditCondition = "bIsGeometryCacheOutputSupported && CacheAsset != nullptr", EditConditionHides))
 	TObjectPtr<UGeometryCache> GeometryCacheAsset = nullptr;
 
 	/** Skeletal mesh interpolated from simulation. This should match the SkeletalMesh used in GenerateSurfaceBindings node */
-	UPROPERTY(EditAnywhere, Category = "Geometry Cache", meta = (EditCondition = "CacheAsset != nullptr && EmbeddedStaticMesh == nullptr"))
+	UPROPERTY(EditAnywhere, Category = "Geometry Cache", meta = (EditCondition = "bIsGeometryCacheOutputSupported && CacheAsset != nullptr && EmbeddedStaticMesh == nullptr", EditConditionHides))
 	TObjectPtr<USkeletalMesh> EmbeddedSkeletalMesh = nullptr;
 
 	/** Static mesh interpolated from simulation. This should match the Static mesh used in GenerateSurfaceBindings node */
-	UPROPERTY(EditAnywhere, Category = "Geometry Cache", meta = (EditCondition = "CacheAsset != nullptr && EmbeddedSkeletalMesh == nullptr"))
+	UPROPERTY(EditAnywhere, Category = "Geometry Cache", meta = (EditCondition = "bIsGeometryCacheOutputSupported && CacheAsset != nullptr && EmbeddedSkeletalMesh == nullptr", EditConditionHides))
 	TObjectPtr<UStaticMesh> EmbeddedStaticMesh = nullptr;
 
 	/** Interpolates and saves geometry cache from Chaos cache */
 	UFUNCTION(CallInEditor, Category = "Geometry Cache")
-	void GenerateGeometryCache();
+	UE_API void GenerateGeometryCache();
 
 	/** Creates a new geometry cache file */
 	UFUNCTION(CallInEditor, Category = "Geometry Cache")
-	void NewGeometryCache();
+	UE_API void NewGeometryCache();
 
 	/** Visibility of the skeletal mesh */
 	UPROPERTY(EditAnywhere, Category = "Skeletal Mesh")
@@ -75,8 +106,8 @@ public:
 private:
 
 	//~ UObject Interface
-	virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
-	virtual void PostTransacted(const FTransactionObjectEvent& TransactionEvent) override;
+	UE_API virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostTransacted(const FTransactionObjectEvent& TransactionEvent) override;
 	
 	/** Simulation scene linked to that descriptor */
 	class FDataflowSimulationScene* SimulationScene;
@@ -88,64 +119,76 @@ private:
 /**
  * Dataflow simulation scene holding all the dataflow content components
  */
-class DATAFLOWEDITOR_API FDataflowSimulationScene : public FDataflowPreviewSceneBase
+class FDataflowSimulationScene : public FDataflowPreviewSceneBase
 {
 public:
 
-	FDataflowSimulationScene(FPreviewScene::ConstructionValues ConstructionValues, UDataflowEditor* Editor);
+	UE_API FDataflowSimulationScene(FPreviewScene::ConstructionValues ConstructionValues, UDataflowEditor* Editor);
 	
 	// FGCObject interface
-	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
+	UE_API virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
 	
-	virtual ~FDataflowSimulationScene();
+	UE_API virtual ~FDataflowSimulationScene();
 
 	/** Functions that will be triggered when objects will be reinstanced (BP compilation) */
-	void OnObjectsReinstanced(const TMap<UObject*, UObject*>& ObjectsMap);
+	UE_API void OnObjectsReinstanced(const TMap<UObject*, UObject*>& ObjectsMap);
 
 	/** Tick data flow scene */
-	virtual void TickDataflowScene(const float DeltaSeconds) override;
+	UE_API virtual void TickDataflowScene(const float DeltaSeconds) override;
 	
 	/** Check if the preview scene can run simulation */
 	virtual bool CanRunSimulation() const { return true; }
 
 	/** Get the bounding box for the selected components or the entire sim scene */
-	virtual FBox GetBoundingBox() const override;
+	UE_API virtual FBox GetBoundingBox() const override;
 
 	/** Get the scene description used in the preview scene widget */
 	UDataflowSimulationSceneDescription* GetPreviewSceneDescription() const { return SceneDescription; }
 
 	/** Create all the simulation world components and instances */
-	void CreateSimulationScene();
+	UE_API void CreateSimulationScene();
 
 	/** Reset all the simulation world components and instances */
-	void ResetSimulationScene();
+	UE_API void ResetSimulationScene();
 
 	/** Pause the simulation */
-	void PauseSimulationScene() const;
+	UE_API void PauseSimulationScene() const;
 
 	/** Start the simulation */
-	void StartSimulationScene() const;
+	UE_API void StartSimulationScene() const;
 
 	/** Step the simulation */
-	void StepSimulationScene() const;
+	UE_API void StepSimulationScene() const;
 	
 	/** Gets whether the simulation is running */
-	bool IsSimulationEnabled() const;
+	UE_API bool IsSimulationEnabled() const;
+
+	/** Sets whether the simulation should be enabled or not */
+	UE_API void SetSimulationEnabled(bool bEnable) const;
+
+	/** Check if caching is enabled or not */
+	UE_API bool HasCachingEnabled() const;
 
 	/** Rebuild the simulation scene */
-	void RebuildSimulationScene(const bool bIsSimulationEnabled);
+	UE_API void RebuildSimulationScene();
 
 	/** Check if there is something to render */
 	bool HasRenderableGeometry() { return true; }
 
 	/** Update Scene in response to the SceneDescription changing */
-	void SceneDescriptionPropertyChanged(const FName& PropertyName);
+	UE_API void SceneDescriptionPropertyChanged(const FName& PropertyName);
 
 	/** Record the simulation cache */
-	void RecordSimulationCache();
+	UE_API void RecordSimulationCache();
+
+	/** Update the simulation cache */
+	UE_API void UpdateSimulationCache();
 
 	/** Get the simulation time range */
 	const FVector2f& GetTimeRange() const {return TimeRange;}
+
+	/** Set the simulation time range */
+	void SetTimeRange(const FVector2f& NewTimeRange);
 
 	/** Get the number of frames */
 	const int32& GetNumFrames() const {return NumFrames;}
@@ -160,26 +203,32 @@ public:
 	float GetDeltaTime() const { return DeltaTime; }
 
 	/** Simulation time used to drive the cache loading */
-	float SimulationTime;
+	float SimulationTime = 0.0f;
+
+	/** Previous simulation time */
+	float PreviousTime = 0.0f;
 	
 	/** Preview actor accessors */
 	TObjectPtr<AActor> GetPreviewActor() { return PreviewActor; }
 	const TObjectPtr<AActor> GetPreviewActor() const { return PreviewActor; }
 
 	/** LOD for preview actor components */
-	void SetPreviewLOD(int32 InLOD);
-	int32 GetPreviewLOD() const;
+	UE_API void SetPreviewLOD(int32 InLOD);
+	UE_API int32 GetPreviewLOD() const;
+
+	/** Check if the simulation is locked or not */
+	bool IsSimulationLocked() const  {return bIsSimulationLocked;}
+
+	/** Set the locked simulation flag */
+	void SetSimulationLocked(const bool bSimulationLocked, const bool bIsPlaying);
 
 private:
 
-	/** Update the simulation cache at some point in time (loading/recording)*/
-	void UpdateSimulationCache(float& DeltaSeconds);
-
 	/** Bind the scene selection to the components */
-	void BindSceneSelection();
+	UE_API void BindSceneSelection();
 
 	/** Unbind the scene selection from the components */
-	void UnbindSceneSelection();
+	UE_API void UnbindSceneSelection();
 	
 	/** Simulation scene description */
 	TObjectPtr<UDataflowSimulationSceneDescription> SceneDescription;
@@ -210,8 +259,12 @@ private:
 
 	/** Boolean to check if we are recording the cache or not */
 	bool bIsRecordingCache = false;
+
+	/** Boolean to check if the simulation is locked onto the timeline */
+	bool bIsSimulationLocked = false;
 };
 
 
 
 
+#undef UE_API

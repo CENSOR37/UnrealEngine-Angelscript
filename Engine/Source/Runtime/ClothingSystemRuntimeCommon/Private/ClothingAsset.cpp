@@ -19,6 +19,7 @@
 
 #include "Components/SkeletalMeshComponent.h"
 
+#include "ClothingSimulationFactory.h"
 #include "ClothingSimulationInteractor.h"
 #include "ComponentReregisterContext.h"
 #include "UObject/UObjectIterator.h"
@@ -33,7 +34,6 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ClothingAsset)
 
-DEFINE_LOG_CATEGORY(LogClothingAsset)
 #define LOCTEXT_NAMESPACE "ClothingAsset"
 
 //==============================================================================
@@ -41,6 +41,120 @@ DEFINE_LOG_CATEGORY(LogClothingAsset)
 //==============================================================================
 
 #if WITH_EDITOR
+void ClothingAssetUtils::UnbindFromSkeletalMesh(const UClothingAssetBase& Asset, USkeletalMesh& SkeletalMesh)
+{
+	if (HasAnyMeshClothingAssetBindings(&SkeletalMesh))
+	{
+		FScopedSkeletalMeshPostEditChange SkeletalMeshPostEditChange(&SkeletalMesh);
+
+		if (const FSkeletalMeshModel* const Mesh = SkeletalMesh.GetImportedModel())
+		{
+			const int32 NumLods = Mesh->LODModels.Num();
+			for (int32 LodIndex = 0; LodIndex < NumLods; ++LodIndex)
+			{
+				UnbindFromSkeletalMesh(Asset, SkeletalMesh, LodIndex);
+			}
+		}
+	}
+}
+
+void ClothingAssetUtils::UnbindFromSkeletalMesh(const UClothingAssetBase& Asset, USkeletalMesh& SkeletalMesh, const int32 MeshLodIndex)
+{
+	if (HasAnyLodMeshClothingAssetBindings(&SkeletalMesh, MeshLodIndex))
+	{
+		FSkeletalMeshModel* const Mesh = SkeletalMesh.GetImportedModel();
+		if (!Mesh || !Mesh->LODModels.IsValidIndex(MeshLodIndex))
+		{
+			UE_LOG(LogClothingAsset, Warning, TEXT("Failed to remove clothing asset [%s] from mesh LOD%d as that LOD doesn't exist."),
+				*Asset.GetName(),
+				MeshLodIndex);
+			return;
+		}
+
+		bool bChangedMesh = false;
+		FSkeletalMeshLODModel& LodModel = Mesh->LODModels[MeshLodIndex];
+
+		for (int32 SectionIdx = LodModel.Sections.Num() - 1; SectionIdx >= 0; --SectionIdx)
+		{
+			FSkelMeshSection& Section = LodModel.Sections[SectionIdx];
+			if (Section.HasClothingData() && Section.ClothingData.AssetGuid == Asset.GetAssetGuid())
+			{
+				// Don't do this when in async task, this should have been done before initiating the build
+				if (IsInGameThread())
+				{
+					SkeletalMesh.PreEditChange(nullptr);
+				}
+
+				// Log the LOD bias mapping data that will be removed
+				for (int32 LodIndex = 0; LodIndex < MeshLodIndex; ++LodIndex)
+				{
+					const int32 LODBias = MeshLodIndex - LodIndex;
+
+					UE_CLOG(Section.ClothMappingDataLODs.IsValidIndex(LODBias) && Section.ClothMappingDataLODs[LODBias].Num(),
+						LogClothingAsset, Verbose, TEXT("Removed deformer data for [%s/%s], section %d LODBias = %d, render mesh LOD = %d, sim mesh LOD = %d"),
+						*SkeletalMesh.GetName(),
+						*Asset.GetName(),
+						SectionIdx,
+						LODBias,
+						MeshLodIndex,
+						LodIndex);
+				}
+
+				Section.ClothingData.AssetGuid = FGuid();
+				Section.ClothingData.AssetLodIndex = INDEX_NONE;
+				Section.CorrespondClothAssetIndex = INDEX_NONE;
+				Section.ClothMappingDataLODs.Empty();
+
+				if (FSkelMeshSourceSectionUserData* const UserSectionData = LodModel.UserSectionsData.Find(Section.OriginalDataSectionIndex))
+				{
+					UserSectionData->CorrespondClothAssetIndex = INDEX_NONE;
+					UserSectionData->ClothingData.AssetLodIndex = INDEX_NONE;
+					UserSectionData->ClothingData.AssetGuid = FGuid();
+				}
+
+				// Clear all remaining LOD bias mapping data from other LODs that relied on this section
+				ClothingAssetUtils::ClearLODBiasMappings(SkeletalMesh, MeshLodIndex, SectionIdx);
+
+				bChangedMesh = true;
+			}
+		}
+
+		// If the mesh changed we need to re-register any components that use it to reflect the changes
+		if (bChangedMesh)
+		{
+			//Register the scope post edit change
+			FScopedSkeletalMeshPostEditChange SkeletalMeshPostEditChange(&SkeletalMesh);
+		}
+	}
+}
+
+bool ClothingAssetUtils::HasAnyMeshClothingAssetBindings(const USkeletalMesh* SkeletalMesh)
+{
+	if (const FSkeletalMeshModel* const MeshModel = SkeletalMesh ? SkeletalMesh->GetImportedModel() : nullptr)
+	{
+		for (int32 LodIndex = 0; LodIndex < MeshModel->LODModels.Num(); ++LodIndex)
+		{
+			if (MeshModel->LODModels[LodIndex].HasClothData())
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+bool ClothingAssetUtils::HasAnyLodMeshClothingAssetBindings(const USkeletalMesh* SkeletalMesh, int32 LodIndex)
+{
+	if (const FSkeletalMeshModel* const MeshModel = SkeletalMesh ? SkeletalMesh->GetImportedModel() : nullptr)
+	{
+		if (MeshModel->LODModels.IsValidIndex(LodIndex) && MeshModel->LODModels[LodIndex].HasClothData())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 void ClothingAssetUtils::GetAllMeshClothingAssetBindings(const USkeletalMesh* SkeletalMesh, TArray<FClothingAssetMeshBinding>& OutBindings)
 {
 	OutBindings.Empty();
@@ -87,10 +201,9 @@ void ClothingAssetUtils::GetAllLodMeshClothingAssetBindings(const USkeletalMesh*
 			const FSkelMeshSection& Section = MeshLODModel.Sections[SectionIndex];
 			if (Section.HasClothingData())
 			{
-				UClothingAssetBase* ClothingAsset = SkeletalMesh->GetClothingAsset(Section.ClothingData.AssetGuid);
 				FClothingAssetMeshBinding ClothBinding;
-				ClothBinding.Asset = Cast<UClothingAssetCommon>(ClothingAsset);
-				ClothBinding.AssetInternalLodIndex = Section.ClothingData.AssetLodIndex;// InSkelMesh->GetClothingAssetIndex(Section.ClothingData.AssetGuid);
+				ClothBinding.Asset = SkeletalMesh->GetClothingAsset(Section.ClothingData.AssetGuid);
+				ClothBinding.AssetInternalLodIndex = Section.ClothingData.AssetLodIndex;
 				check(ClothBinding.AssetInternalLodIndex == Section.ClothingData.AssetLodIndex);
 				ClothBinding.LODIndex = InLodIndex;
 				ClothBinding.SectionIndex = SectionIndex;
@@ -100,13 +213,48 @@ void ClothingAssetUtils::GetAllLodMeshClothingAssetBindings(const USkeletalMesh*
 	}
 }
 
-void ClothingAssetUtils::ClearSectionClothingData(FSkelMeshSection& InSection)
+// UE_DEPRECATED(5.7, "Unused low level function, will be removed or re-added as a member to FSkelMeshSection.")
+void ClothingAssetUtils::ClearSectionClothingData(FSkelMeshSection& Section)
 {
-	InSection.ClothingData.AssetGuid = FGuid();
-	InSection.ClothingData.AssetLodIndex = INDEX_NONE;
-	InSection.CorrespondClothAssetIndex = INDEX_NONE;
+	Section.ClothingData.AssetGuid = FGuid();
+	Section.ClothingData.AssetLodIndex = INDEX_NONE;
+	Section.CorrespondClothAssetIndex = INDEX_NONE;
 
-	InSection.ClothMappingDataLODs.Empty();
+	Section.ClothMappingDataLODs.Empty();
+}
+
+void ClothingAssetUtils::ClearLODBiasMappings(USkeletalMesh& SkeletalMesh, const int32 UpdatedLodIndex, const int32 SectionIndex)
+{
+	if (FSkeletalMeshModel* const SkeletalMeshModel = SkeletalMesh.GetImportedModel())
+	{
+		if (SkeletalMeshModel->LODModels.IsValidIndex(UpdatedLodIndex))
+		{
+			for (int32 LODIndex = UpdatedLodIndex + 1; LODIndex < SkeletalMeshModel->LODModels.Num(); ++LODIndex)
+			{
+				FSkeletalMeshLODModel& BiasLodModel = SkeletalMeshModel->LODModels[LODIndex];
+				if (BiasLodModel.Sections.IsValidIndex(SectionIndex))
+				{
+					FSkelMeshSection& BiasSection = BiasLodModel.Sections[SectionIndex];
+					const int32 LODBias = LODIndex - UpdatedLodIndex;
+
+					if (BiasSection.ClothMappingDataLODs.IsValidIndex(LODBias))
+					{
+						BiasSection.ClothMappingDataLODs[LODBias].Empty();
+
+						const UClothingAssetBase* const Asset = SkeletalMesh.GetClothingAsset(BiasSection.ClothingData.AssetGuid);
+
+						UE_LOG(LogClothingAsset, Verbose, TEXT("Removed deformer data for [%s/%s], section %d LODBias = %d, render mesh LOD = %d, sim mesh LOD = %d"),
+							*SkeletalMesh.GetName(),
+							Asset ? *Asset->GetName() : TEXT("?"),
+							SectionIndex,
+							LODBias,
+							LODIndex,
+							UpdatedLodIndex);
+					}
+				}
+			}
+		}
+	}
 }
 #endif
 
@@ -126,16 +274,6 @@ UClothingAssetCommon::UClothingAssetCommon(const FObjectInitializer& ObjectIniti
 }
 
 #if WITH_EDITOR
-
-void Warn(const FText& Error)
-{
-	FNotificationInfo* const NotificationInfo = new FNotificationInfo(Error);
-	NotificationInfo->ExpireDuration = 5.0f;
-	FSlateNotificationManager::Get().QueueNotification(NotificationInfo);
-
-	UE_LOG(LogClothingAsset, Warning, TEXT("%s"), *Error.ToString());
-}
-
 bool UClothingAssetCommon::BindToSkeletalMesh(
 	USkeletalMesh* InSkelMesh, 
 	const int32 InMeshLodIndex, 
@@ -158,43 +296,43 @@ bool UClothingAssetCommon::BindToSkeletalMesh(
 	// If we've been added to the wrong mesh
 	if(InSkelMesh != GetOuter())
 	{
-		FText Error = FText::Format(
+		const FText Error = FText::Format(
 			LOCTEXT("Error_WrongMesh", "Failed to bind clothing asset {0} as the provided mesh is not the owner of this asset."), 
 			FText::FromString(GetName()));
-		Warn(Error);
+		WarningNotification(Error);
 		return false;
 	}
 
 	// If we don't have clothing data
 	if(!LodData.IsValidIndex(InAssetLodIndex))
 	{
-		FText Error = FText::Format(
+		const FText Error = FText::Format(
 			LOCTEXT("Error_NoClothingLod", "Failed to bind clothing asset {0} LOD{1} as LOD{2} does not exist."), 
 			FText::FromString(GetName()), 
 			InAssetLodIndex,
 			InAssetLodIndex);
-		Warn(Error);
+		WarningNotification(Error);
 		return false;
 	}
 
 	// If we don't have a mesh
 	if(!InSkelMesh)
 	{
-		FText Error = FText::Format(
+		const FText Error = FText::Format(
 			LOCTEXT("Error_NoMesh", "Failed to bind clothing asset {0} as provided skel mesh does not exist."), 
 			FText::FromString(GetName()));
-		Warn(Error);
+		WarningNotification(Error);
 		return false;
 	}
 
 	// If the mesh LOD index is invalid
 	if(!InSkelMesh->GetImportedModel()->LODModels.IsValidIndex(InMeshLodIndex))
 	{
-		FText Error = FText::Format(
+		const FText Error = FText::Format(
 			LOCTEXT("Error_InvalidMeshLOD", "Failed to bind clothing asset {0} as mesh LOD{1} does not exist."), 
 			FText::FromString(GetName()), 
 			InMeshLodIndex);
-		Warn(Error);
+		WarningNotification(Error);
 		return false;
 	}
 
@@ -204,13 +342,13 @@ bool UClothingAssetCommon::BindToSkeletalMesh(
 		const int32& MappedLod = LodMap[MapIndex];
 		if(MappedLod == InAssetLodIndex)
 		{
-			FText Error = FText::Format(
+			const FText Error = FText::Format(
 				LOCTEXT("Error_LodMapped", "Failed to bind clothing asset {0} LOD{1} as LOD{2} is already mapped to mesh LOD{3}."), 
 				FText::FromString(GetName()), 
 				InAssetLodIndex, 
 				InAssetLodIndex, 
 				MapIndex);
-			Warn(Error);
+			WarningNotification(Error);
 			return false;
 		}
 	}
@@ -284,13 +422,13 @@ bool UClothingAssetCommon::BindToSkeletalMesh(
 	if(TempBoneMap.Num() > FGPUBaseSkinVertexFactory::GetMaxGPUSkinBones())
 	{
 		// Failed to apply as we've exceeded the number of bones we can skin
-		FText Error = FText::Format(
+		const FText Error = FText::Format(
 			LOCTEXT("Error_TooManyBones", "Failed to bind clothing asset {0} LOD{1} as this causes the section to require {2} bones. The maximum per section is currently {3}."), 
 			FText::FromString(GetName()), 
 			InAssetLodIndex, 
 			TempBoneMap.Num(), 
 			FGPUBaseSkinVertexFactory::GetMaxGPUSkinBones());
-		Warn(Error);
+		WarningNotification(Error);
 		return false;
 	}
 
@@ -537,7 +675,7 @@ void UClothingAssetCommon::UpdateLODBiasMappings(const USkeletalMesh* SkeletalMe
 					SectionIndex,
 					UpdatedLODIndex, 
 					LODIndex);
-				Warn(Error);
+				WarningNotification(Error);
 				continue;
 			}
 
@@ -570,126 +708,32 @@ void UClothingAssetCommon::UpdateLODBiasMappings(const USkeletalMesh* SkeletalMe
 	}
 }
 
-void UClothingAssetCommon::ClearLODBiasMappings(const USkeletalMesh* SkeletalMesh, int32 UpdatedLODIndex, int32 SectionIndex)
+void UClothingAssetCommon::UnbindFromSkeletalMesh(USkeletalMesh* SkeletalMesh)
 {
-	check(SkeletalMesh);
-	check(UpdatedLODIndex >= 0);
-
-	FSkeletalMeshModel* const SkeletalMeshModel = SkeletalMesh->GetImportedModel();
-	check(SkeletalMeshModel);
-
-	for (int32 LODIndex = UpdatedLODIndex + 1; LODIndex < SkeletalMeshModel->LODModels.Num(); ++LODIndex)
+	// Clear the entire LOD map to allow for rebinding a new asset
+	for (int32& LodMapIndex : LodMap)
 	{
-		FSkeletalMeshLODModel& BiasLodModel = SkeletalMeshModel->LODModels[LODIndex];
-		if (BiasLodModel.Sections.IsValidIndex(SectionIndex))
-		{
-			FSkelMeshSection& BiasSection = BiasLodModel.Sections[SectionIndex];
-			const int32 LODBias = LODIndex - UpdatedLODIndex;
+		LodMapIndex = INDEX_NONE;  // Note: This must be done prior calling UnbindFromSkeletalMesh(), so that the info is correct when rebuilding the mesh
+	}
 
-			if (BiasSection.ClothMappingDataLODs.IsValidIndex(LODBias))
-			{
-				BiasSection.ClothMappingDataLODs[LODBias].Empty();
-
-				UE_LOG(LogClothingAsset, Verbose, TEXT("Removed deformer data for [%s/%s], section %d LODBias = %d, render mesh LOD = %d, sim mesh LOD = %d"),
-					*SkeletalMesh->GetName(),
-					*GetName(),
-					SectionIndex,
-					LODBias,
-					LODIndex,
-					UpdatedLODIndex);
-			}
-		}
+	// Unbind from the Skeletal Mesh
+	if (SkeletalMesh)
+	{
+		ClothingAssetUtils::UnbindFromSkeletalMesh(*this, *SkeletalMesh);
 	}
 }
 
-void UClothingAssetCommon::UnbindFromSkeletalMesh(USkeletalMesh* InSkelMesh)
+void UClothingAssetCommon::UnbindFromSkeletalMesh(USkeletalMesh* SkeletalMesh, const int32 MeshLodIndex)
 {
-	if(FSkeletalMeshModel* Mesh = InSkelMesh->GetImportedModel())
+	// Clear the LOD map entry to allow for rebinding a new asset
+	if (LodMap.IsValidIndex(MeshLodIndex))
 	{
-		const int32 NumLods = Mesh->LODModels.Num();
-		for(int32 LodIndex = 0; LodIndex < NumLods; ++LodIndex)
-		{
-			UnbindFromSkeletalMesh(InSkelMesh, LodIndex);
-		}
+		LodMap[MeshLodIndex] = INDEX_NONE;  // Note: This must be done prior calling UnbindFromSkeletalMesh(), so that the info is correct when rebuilding the mesh
 	}
-}
-
-void UClothingAssetCommon::UnbindFromSkeletalMesh(
-	USkeletalMesh* InSkelMesh, 
-	const int32 InMeshLodIndex)
-{
-	bool bChangedMesh = false;
-
-	// Find the chunk(s) we created
-	if(FSkeletalMeshModel* Mesh = InSkelMesh->GetImportedModel())
+	// Unbind from the Skeletal Mesh
+	if (SkeletalMesh)
 	{
-		if(!Mesh->LODModels.IsValidIndex(InMeshLodIndex))
-		{
-			FText Error = FText::Format(
-				LOCTEXT("Error_UnbindNoMeshLod", "Failed to remove clothing asset {0} from mesh LOD{1} as that LOD doesn't exist."), 
-				FText::FromString(GetName()), 
-				InMeshLodIndex);
-			Warn(Error);
-
-			return;
-		}
-
-		FSkeletalMeshLODModel& LodModel = Mesh->LODModels[InMeshLodIndex];
-
-		for(int32 SectionIdx = LodModel.Sections.Num() - 1; SectionIdx >= 0; --SectionIdx)
-		{
-			FSkelMeshSection& Section = LodModel.Sections[SectionIdx];
-			if(Section.HasClothingData() && Section.ClothingData.AssetGuid == AssetGuid)
-			{
-				// Don't do this when in async task, this should have been done before initiating the build
-				if (IsInGameThread())
-				{
-					InSkelMesh->PreEditChange(nullptr);
-				}
-
-				// Log the LOD bias mapping data that will be removed through the call to ClearSectionClothingData
-				for (int32 LodIndex = 0; LodIndex < InMeshLodIndex; ++LodIndex)
-				{
-					const int32 LODBias = InMeshLodIndex - LodIndex;
-
-					UE_CLOG(Section.ClothMappingDataLODs.IsValidIndex(LODBias) && Section.ClothMappingDataLODs[LODBias].Num(),
-						LogClothingAsset, Verbose, TEXT("Removed deformer data for [%s/%s], section %d LODBias = %d, render mesh LOD = %d, sim mesh LOD = %d"),
-						*InSkelMesh->GetName(),
-						*GetName(),
-						SectionIdx,
-						LODBias,
-						InMeshLodIndex,
-						LodIndex);
-				}
-
-				ClothingAssetUtils::ClearSectionClothingData(Section);
-				if (FSkelMeshSourceSectionUserData* UserSectionData = LodModel.UserSectionsData.Find(Section.OriginalDataSectionIndex))
-				{
-					UserSectionData->CorrespondClothAssetIndex = INDEX_NONE;
-					UserSectionData->ClothingData.AssetLodIndex = INDEX_NONE;
-					UserSectionData->ClothingData.AssetGuid = FGuid();
-				}
-				
-				// Clear all remaining LOD bias mapping data from other LODs that relied on this section
-				ClearLODBiasMappings(InSkelMesh, InMeshLodIndex, SectionIdx);
-
-				bChangedMesh = true;
-			}
-		}
-
-		// Clear the LOD map entry for this asset LOD, after a unbind we must be able to bind any asset
-		if (LodMap.IsValidIndex(InMeshLodIndex))
-		{
-			LodMap[InMeshLodIndex] = INDEX_NONE;
-			bChangedMesh = true;
-		}
-	}
-
-	// If the mesh changed we need to re-register any components that use it to reflect the changes
-	if(bChangedMesh)
-	{
-		//Register the scope post edit change
-		FScopedSkeletalMeshPostEditChange SkeletalMeshPostEditChange(InSkelMesh);
+		ClothingAssetUtils::UnbindFromSkeletalMesh(*this, *SkeletalMesh, MeshLodIndex);
 	}
 }
 
@@ -721,7 +765,7 @@ void UClothingAssetCommon::ForEachInteractorUsingClothing(TFunction<void(UClothi
 			{
 				if(Component->GetSkeletalMeshAsset() == OwnerMesh)
 				{
-					if(UClothingSimulationInteractor* CurInteractor = Component->GetClothingSimulationInteractor())
+					if(UClothingSimulationInteractor* CurInteractor = Component->GetClothingSimulationInteractor(GetFName()))
 					{
 						Func(CurInteractor);
 					}
@@ -1077,6 +1121,17 @@ void UClothingAssetCommon::PostLoad()
 	}
 
 	EClothingCachedDataFlagsCommon ClothingCachedDataFlags = EClothingCachedDataFlagsCommon::None;
+
+	if (USkeletalMesh* const SkeletalMesh = Cast<USkeletalMesh>(GetOuter()))
+	{
+		// Use the skeletal mesh version here to prevent a circular dependency between ClothingAssetCommon and Engine/SkeletalMesh
+		// and to unify all cached data invalidations, while the InvalidateCachedData method is also deprecated from ClothingAssetBase.
+		if (SkeletalMesh->GetLinkerCustomVersion(FSkeletalMeshCustomVersion::GUID) < FSkeletalMeshCustomVersion::CachedClothInverseMasses)
+		{
+			ClothingCachedDataFlags |= EClothingCachedDataFlagsCommon::All;
+		}
+	}
+
 	if (AnimPhysCustomVersion < FAnimPhysObjectVersion::CacheClothMeshInfluences)
 	{
 		ClothingCachedDataFlags |= EClothingCachedDataFlagsCommon::NumInfluences;
@@ -1228,8 +1283,6 @@ void UClothingAssetCommon::DeclareConstructClasses(TArray<FTopLevelAssetPath>& O
 			}
 		}
 	}
-	// OutConstructClasses.Add(FTopLevelAssetPath(UChaosClothSharedSimConfig::StaticClass()));
-	//OutConstructClasses.Add(FTopLevelAssetPath(UChaosClothConfig::StaticClass()));
 }
 #endif
 
@@ -1256,6 +1309,10 @@ bool UClothingAssetCommon::AddClothConfigs()
 		if (UClass* const ClothingSimulationFactoryClass = *TSubclassOf<class UClothingSimulationFactory>(Provider->GetClothingSimulationFactoryClass()))
 		{
 			const UClothingSimulationFactory* const ClothingSimulationFactory = ClothingSimulationFactoryClass->GetDefaultObject<UClothingSimulationFactory>();
+			if (!ClothingSimulationFactory || !ClothingSimulationFactory->SupportsAsset(this))
+			{
+				continue;  // No need to add configs for simulations that don't support this asset
+			}
 			for (TSubclassOf<UClothConfigBase> ClothConfigClass : ClothingSimulationFactory->GetClothConfigClasses())
 			{
 				const FName ClothConfigName = ClothConfigClass->GetFName();
@@ -1264,7 +1321,7 @@ bool UClothingAssetCommon::AddClothConfigs()
 				if (!ClothConfigPtr || !*ClothConfigPtr)
 				{
 					// Create new config object
-					checkf(!StaticFindObject(ClothConfigClass, this, *ClothConfigClass->GetName(), true), TEXT("Found an existing instance of ClothConfigClass in %s. Class:%s"), *GetPathNameSafe(this), *ClothConfigClass->GetName());
+					checkf(!StaticFindObject(ClothConfigClass, this, *ClothConfigClass->GetName(), EFindObjectFlags::ExactClass), TEXT("Found an existing instance of ClothConfigClass in %s. Class:%s"), *GetPathNameSafe(this), *ClothConfigClass->GetName());
 					UClothConfigBase* const ClothConfig = NewObject<UClothConfigBase>(this, ClothConfigClass, ClothConfigClass->GetFName(), RF_Transactional);
 
 					// Use the legacy config struct to try find a common config as an acceptable migration source

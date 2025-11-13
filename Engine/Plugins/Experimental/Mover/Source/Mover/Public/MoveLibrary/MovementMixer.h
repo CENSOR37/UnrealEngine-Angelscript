@@ -8,6 +8,7 @@
 #define UE_API MOVER_API
 
 struct FLayeredMoveBase;
+struct FLayeredMoveInstance;
 struct FProposedMove;
 
 /**
@@ -24,6 +25,9 @@ public:
 	/** In charge of mixing Layered Move proposed moves into a cumulative proposed move based on mix mode and priority.*/
 	UE_API virtual void MixLayeredMove(const FLayeredMoveBase& ActiveMove, const FProposedMove& MoveStep, FProposedMove& OutCumulativeMove);
 
+	/** In charge of mixing Layered Move proposed moves into a cumulative proposed move based on mix mode and priority.*/
+	UE_API virtual void MixLayeredMove(const FLayeredMoveInstance& ActiveMove, const FProposedMove& MoveStep, FProposedMove& OutCumulativeMove);
+
 	/** In charge of mixing proposed moves together. Is similar to MixLayeredMove but is only responsible for mixing proposed moves instead of layered moves. */
 	UE_API virtual void MixProposedMoves(const FProposedMove& MoveToMix, FVector UpDirection, FProposedMove& OutCumulativeMove);
 
@@ -35,13 +39,14 @@ protected:
 	uint8 CurrentHighestPriority;
 
 	// Earliest start time of the layered move with highest priority. Used to help break ties of moves with same priority. Note: Currently only used for mixing layered moves
-	float CurrentLayeredMoveStartTime;
+	double CurrentLayeredMoveStartTime;
 	
 	/**
 	 * Helper function for layered move mixing to check priority and start time if priority is the same.
 	 * Returns true if this layered move should take priority given current HighestPriority and CurrentLayeredMoveStartTimeMs
 	 */
-	static UE_API bool CheckPriority(const FLayeredMoveBase* LayeredMove, uint8& InOutHighestPriority, float& InOutCurrentLayeredMoveStartTimeMs);
+	static UE_API bool CheckPriority(const FLayeredMoveBase* LayeredMove, uint8& InOutHighestPriority, double& InOutCurrentLayeredMoveStartTimeMs);
+	static UE_API bool CheckPriority(uint8 LayeredMovePriority, double LayeredMoveStartTimeMs, uint8& InOutHighestPriority, double& InOutCurrentLayeredMoveStartTimeMs);
 };
 
 #undef UE_API

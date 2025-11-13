@@ -20,20 +20,24 @@ namespace uLang
 {
 
 // Forward declarations
-class CEnumeration;
 class CAstNode;
 class CAstCompilationUnit;
+class CCaptureScope;
+class CControlScope;
+class CEnumeration;
+class CEnumerator;
 class CExpressionBase;
 class CExprCodeBlock;
+class CExprIdentifierBase;
 class CSemanticProgram;
 class CSnippet;
 class CModule;
 class CModulePart;
 class CModuleAlias;
-class CControlScope;
+class CSemanticProgram;
+class CSnippet;
 class CTypeAlias;
 class CTypeVariable;
-class CEnumerator;
 
 // NOTE: (YiLiangSiew) Currently, Visual Verse relies on the numerical values of these enumerations. If you
 // change this, be sure to update `BaseVisualVerseSettings.ini` as well.
@@ -139,6 +143,9 @@ class CEnumerator;
     v(Concurrent_RaceIterated, CExprRaceIterated)  /* race(Item:Container) {Item.Coro1(); Coro2(Item)} */ \
     v(Concurrent_Branch, CExprBranch)              /* branch {Coro1(); Coro2()} */ \
     v(Concurrent_Spawn, CExprSpawn)                /* spawn {Coro()} */ \
+    v(Concurrent_Await, CExprAwait)                /* await {E} */ \
+    v(Concurrent_Upon, CExprUpon)                  /* upon(E1) {E2} */ \
+    v(Concurrent_When, CExprWhen)                  /* when(E1) {E2} */ \
     \
     /* Definitions */ \
     v(Definition_Module, CExprModuleDefinition) \
@@ -153,6 +160,7 @@ class CEnumerator;
     v(Definition_Import, CExprImport) \
     v(Definition_Where, CExprWhere) \
     v(Definition_Var, CExprVar) \
+    v(Definition_Live, CExprLive) \
     v(Definition_ScopedAccessLevel, CExprScopedAccessLevelDefinition) \
     v(Invoke_MakeNamed, CExprMakeNamed)        /* ?ParamName:=Value pair - or default value placeholder (value not set) */ \
     \
@@ -296,6 +304,7 @@ public:
     virtual const CExpressionBase* AsExpression() const { return nullptr; }
     virtual CExpressionBase* AsExpression() { return nullptr; }
     virtual bool MayHaveAttributes() const { return true; }
+    virtual const CExprIdentifierBase* AsIdentifierBase() const { return nullptr; }
 
     /**
      * Iterates over this AST node's immediate fields, calling Visitor.VisitImmediate for each immediate field.
@@ -435,8 +444,8 @@ public:
     static bool IsSubExprEqual(const CExpressionBase& Lhs, const CExpressionBase& Rhs);
     static bool IsSubExprEqual(const TSPtr<CExpressionBase>& Lhs, const TSPtr<CExpressionBase>& Rhs);
     static bool IsSubExprEqual(const TSRef<CExpressionBase>& Lhs, const TSRef<CExpressionBase>& Rhs);
-    static bool AreSubExprsEqual(const TSPtrArray<CExpressionBase>& Lhs, const TSPtrArray<CExpressionBase>& Rhs);
-    static bool AreSubExprsEqual(const TArray<TSPtr<CExpressionBase>>& Lhs, const TArray<TSPtr<CExpressionBase>>& Rhs);
+    template <typename TRange1, typename TRange2>
+    static bool AreSubExprsEqual(const TRange1&, const TRange2&);
 
     const CTypeBase* IrGetResultType() const { return _Report ? _Report->ResultType : nullptr; }
     void IrSetResultType(const CTypeBase* TypeBase)
@@ -467,7 +476,7 @@ protected:
 
 /**
  * Base for expressions that have an array of subexpressions
- * Subclasses: CExprMakeArray, CExprMakeMap, CExprMakeTuple, CExprCodeBlock, CExprConcurrentBlockBase
+ * Subclasses: CExprMakeArray, CExprMakeMap, CExprMakeTuple, CExprCodeBlock, CExprConcurrentBlockBase, CExprAwait
  */
 class CExprCompoundBase : public CExpressionBase
 {
@@ -797,6 +806,15 @@ public:
         Visitor.Visit("Context", _Context);
     }
 
+    /// This is specifically named as such to avoid shadowing other virtual methods (such as on `CNominalType`).
+    virtual const CDefinition* IdentifierDefinition() const
+    {
+        return nullptr;
+    }
+
+    /// This node contains an identifier
+    virtual const CExprIdentifierBase* AsIdentifierBase() const override { return this; }
+
 private:
     TSPtr<CExpressionBase> _Context;
     TSPtr<CExpressionBase> _Qualifier;
@@ -822,6 +840,7 @@ public:
     UE_API virtual const CTypeBase* GetResultType(const CSemanticProgram& Program) const override;
     virtual bool operator==(const CExpressionBase& Other) const override { return CExprIdentifierBase::operator==(Other) && _Enumerator == static_cast<const CExprEnumLiteral&>(Other)._Enumerator; }
     UE_API virtual void VisitImmediates(SAstVisitor& Visitor) const override;
+    virtual const CDefinition* IdentifierDefinition() const override;
 };
 
 /**
@@ -903,6 +922,11 @@ public:
 
     virtual EAstNodeType GetNodeType() const override   { return EAstNodeType::Identifier_Self; }
     virtual CUTF8String  GetErrorDesc() const override  { return "'Self'"; }
+    virtual const CDefinition* IdentifierDefinition() const override
+    {
+        // TODO: (yiliang.siew) Implement this.
+        return nullptr;
+    }
 };
 
 /// Represents the `(local:) qualifier`.
@@ -1091,7 +1115,7 @@ public:
     // The variable this expression is referring to
     const CDataDefinition& _DataDefinition;
 
-    UE_API CExprIdentifierData(const CSemanticProgram& Program, const CDataDefinition& DataDefinition, TSPtr<CExpressionBase>&& Context = nullptr, TSPtr<CExpressionBase>&& Qualifier = nullptr);
+    UE_API CExprIdentifierData(const CSemanticProgram& Program, const CDataDefinition& DataDefinition, TSPtr<CExpressionBase> Context = nullptr, TSPtr<CExpressionBase>&& Qualifier = nullptr);
 
     virtual const CSymbol&   GetName() const                { return _DataDefinition.GetName(); }
 
@@ -1150,6 +1174,7 @@ public:
     // `CFlowType`s created as part of instantiating `_Function`.
     TArray<SInstantiatedTypeVariable> _InstantiatedTypeVariables;
     const CTypeBase* _ConstructorNegativeReturnType;
+    const CCaptureScope* _ConstructorCaptureScope = nullptr;
     const bool _bSuperQualified;
 
     CExprIdentifierFunction(
@@ -1157,7 +1182,7 @@ public:
         const CTypeBase* ResultType,
         TSPtr<CExpressionBase>&& Context = nullptr,
         TSPtr<CExpressionBase>&& Qualifier = nullptr)
-        : CExprIdentifierFunction(Function, {}, ResultType, nullptr, Move(Context), Move(Qualifier), false)
+        : CExprIdentifierFunction(Function, {}, ResultType, nullptr, nullptr, Move(Context), Move(Qualifier), false)
     {}
 
     UE_API CExprIdentifierFunction(
@@ -1165,6 +1190,7 @@ public:
         TArray<SInstantiatedTypeVariable> InstTypeVariables,
         const CTypeBase* ResultType,
         const CTypeBase* ConstructorNegativeReturnType,
+        const CCaptureScope* ConstructorCaptureScope,
         TSPtr<CExpressionBase>&& Context,
         TSPtr<CExpressionBase>&& Qualifier,
         bool bSuperQualified);
@@ -1449,7 +1475,7 @@ public:
                     TArgument&& Argument,
                     const CFunctionType* ResolvedCalleeType,
                     const CTypeBase* ResultType)
-     : CExprInvocation(CallsiteBracketStyle, ForwardArg<TCallee>(Callee), ForwardArg<TArgument>(Argument))
+        : CExprInvocation(CallsiteBracketStyle, ForwardArg<TCallee>(Callee), ForwardArg<TArgument>(Argument))
     {
         SetResolvedCalleeType(ResolvedCalleeType);
         SetResultType(ResultType);
@@ -1607,7 +1633,6 @@ VERSECOMPILER_API bool IsClassMemberAccess(const CExprIdentifierData* Expr /* ca
 class CExprUnaryOp : public CExpressionBase
 {
 public:
-
     explicit CExprUnaryOp(TSPtr<CExpressionBase>&& Operand, EVstMappingType VstMappingType = EVstMappingType::Ast)
         : CExpressionBase(VstMappingType)
     {
@@ -1968,7 +1993,11 @@ public:
 class CExprPointerToReference : public CExprUnaryOp
 {
 public:
-    CExprPointerToReference(TSRef<CExpressionBase>&& Variable) : CExprUnaryOp(Move(Variable)) {}
+    CExprPointerToReference(TSRef<CExpressionBase>&& Variable, bool bWritable = true)
+        : CExprUnaryOp(Move(Variable))
+        , _bWritable(bWritable)
+    {
+    }
 
     //~ Begin CExpressionBase interface
     virtual bool CanFail(const CAstPackage* Package) const override { return Operand()->CanFail(Package); }
@@ -1977,6 +2006,9 @@ public:
     UE_API virtual bool operator==(const CExpressionBase& Other) const override;
     UE_API virtual const CTypeBase* GetResultType(const CSemanticProgram& Program) const override;
     //~ End CExpressionBase interface
+
+private:
+    bool _bWritable;
 };
 
 /**
@@ -1984,12 +2016,26 @@ public:
  */
 class CExprSet : public CExprUnaryOp
 {
-    using CExprUnaryOp::CExprUnaryOp;
+public:
+    CExprSet(bool bIsLive, TSPtr<CExpressionBase> Operand, EVstMappingType VstMappingType = EVstMappingType::Ast)
+        : CExprSet{bIsLive, nullptr, Move(Operand), VstMappingType}
+    {
+    }
+
+    CExprSet(bool bIsLive, const CCaptureControlScope* LiveScope, TSPtr<CExpressionBase> Operand, EVstMappingType VstMappingType = EVstMappingType::Ast)
+        : CExprUnaryOp{Move(Operand), VstMappingType}
+        , _bIsLive{bIsLive}
+        , _LiveScope{LiveScope}
+    {
+    }
 
     virtual EAstNodeType GetNodeType() const override { return EAstNodeType::Invoke_Set; }
     virtual bool CanFail(const CAstPackage* Package) const override { return Operand()->CanFail(Package); }
     virtual CUTF8String GetErrorDesc() const override { return "set"; }
     UE_API virtual bool operator==(const CExpressionBase& Other) const override;
+
+    bool _bIsLive;
+    const CCaptureControlScope* _LiveScope = nullptr;
 };
 
 /**
@@ -1998,12 +2044,15 @@ class CExprSet : public CExprUnaryOp
 class CExprNewPointer : public CExpressionBase
 {
 public:
+    const CCaptureControlScope* _LiveScope;
     const TSRef<CExpressionBase> _Value;
     
-    CExprNewPointer(const CPointerType* PointerType, TSRef<CExpressionBase>&& Value)
+    CExprNewPointer(const CPointerType* PointerType, const CCaptureControlScope* LiveScope, TSRef<CExpressionBase> Value)
         : CExpressionBase(PointerType)
+        , _LiveScope(LiveScope)
         , _Value(Move(Value))
-    {}
+    {
+    }
 
     //~ Begin CExpressionBase interface
     virtual bool CanFail(const CAstPackage* Package) const override { return _Value->CanFail(Package); }
@@ -2020,7 +2069,7 @@ public:
 class CExprReferenceToValue : public CExprUnaryOp
 {
 public:
-    UE_API CExprReferenceToValue(TSPtr<CExpressionBase>&& Operand);
+    UE_API explicit CExprReferenceToValue(TSPtr<CExpressionBase> Operand);
 
     //~ Begin CExpressionBase interface
     virtual bool CanFail(const CAstPackage* Package) const override { return Operand()->CanFail(Package); }
@@ -2336,21 +2385,19 @@ public:
     }
 };
 
-
 class CExprSubtype : public CExprUnaryTypeFormer
 {
 public:
-
     /// Construct an expression that takes the `ValueType` and forms an option of `ValueType`.
     CExprSubtype(TSRef<CExpressionBase>&& InnerTypeAst): CExprUnaryTypeFormer(Move(InnerTypeAst)) {}
 
     virtual EAstNodeType GetNodeType() const override { return EAstNodeType::Invoke_Subtype; }
-    virtual CUTF8String GetErrorDesc() const override { return _bRequiresCastable ? "castable_subtype(..)" : "subtype(..)"; }
+    virtual CUTF8String GetErrorDesc() const override;
     virtual bool operator==(const CExpressionBase& Other) const override { return false; }
     
     UE_API const CTypeType& GetSubtypeType() const;
 
-    bool _bRequiresCastable = false;
+    ETypeConstraintFlags _SubtypeConstraint = ETypeConstraintFlags::None;
 };
 
 // Get or create a tuple based on `tuple(type1, type2, ...)`
@@ -2431,9 +2478,9 @@ private:
 class CExprArchetypeInstantiation : public CExpressionBase
 {
 public:
-    UE_API CExprArchetypeInstantiation(TSRef<CExpressionBase>&& ClassAst, CExprMacroCall::CClause&& BodyAst, const CTypeBase* ResultType);
+    UE_API CExprArchetypeInstantiation(TSRef<CExpressionBase>&& ClassAst, CExprMacroCall::CClause&& BodyAst, const CTypeBase* ResultType, const bool bIsDynamicConcreteType);
 
-    UE_API const CClass* GetClass(const CSemanticProgram& Program) const;
+    UE_API const CNominalType* GetClassOrInterface(const CSemanticProgram& Program) const;
 
     const TSRefArray<CExpressionBase>& Arguments() const { return _Arguments; }
 
@@ -2481,6 +2528,7 @@ public:
 
     TSRef<CExpressionBase> _ClassAst;
     CExprMacroCall::CClause _BodyAst;
+    const bool _bIsDynamicConcreteType;
 
 private:
     TSRefArray<CExpressionBase> _Arguments;
@@ -2561,7 +2609,10 @@ public:
 
     virtual const CExpressionBase* FindFirstAsyncSubExpr(const CSemanticProgram& Program) const override { return nullptr; }
     virtual void VisitChildren(SAstVisitor& Visitor) const override { Visitor.Visit("BlockExpr", _BlockExpr); }
-    virtual bool operator==(const CExpressionBase& Other) const override                      { return (Other.GetNodeType() == GetNodeType()) && IsSubExprEqual(_BlockExpr, static_cast<const CExprSubBlockBase&>(Other)._BlockExpr); }
+    virtual bool operator==(const CExpressionBase& Other) const override
+    {
+        return (Other.GetNodeType() == GetNodeType()) && IsSubExprEqual(_BlockExpr, static_cast<const CExprSubBlockBase&>(Other)._BlockExpr);
+    }
 };
 
 
@@ -2594,6 +2645,110 @@ public:
     virtual CUTF8String      GetErrorDesc() const override { return "spawn"; }
 };
 
+class CExprAwait : public CExprCompoundBase
+{
+public:
+    explicit CExprAwait(int32_t ReserveSubExprNum)
+        : CExprCompoundBase(ReserveSubExprNum)
+    {
+    }
+
+    virtual EAstNodeType GetNodeType() const override { return EAstNodeType::Concurrent_Await; }
+
+    virtual CUTF8String  GetErrorDesc() const override { return "await"; }
+
+    virtual bool MayHaveAttributes() const override { return false; }
+
+    virtual bool CanFail(const CAstPackage* Package) const override { return false; }
+
+    virtual const CExpressionBase* FindFirstAsyncSubExpr(const CSemanticProgram& Program) const override { return this; }
+};
+
+class CExprBinaryAwaitOp : public CExpressionBase
+{
+public:
+    CExprBinaryAwaitOp(TSRefArray<CExpressionBase> DomainExprs, TSRefArray<CExpressionBase> RangeExprs)
+        : _DomainExprs(Move(DomainExprs))
+        , _RangeExprs(Move(RangeExprs))
+    {
+    }
+
+    CExprBinaryAwaitOp(int32_t NumReservedDomainExprs, int32_t NumReservedRangeExprs)
+    {
+        _DomainExprs.Reserve(NumReservedDomainExprs);
+        _RangeExprs.Reserve(NumReservedRangeExprs);
+    }
+
+    virtual bool MayHaveAttributes() const override { return false; }
+
+    virtual bool CanFail(const CAstPackage* Package) const override { return false; }
+
+    virtual const CExpressionBase* FindFirstAsyncSubExpr(const CSemanticProgram& Program) const override
+    {
+        for (const auto& RangeExpr : _RangeExprs)
+        {
+            if (const CExpressionBase* FirstAyncSubExpr = RangeExpr->FindFirstAsyncSubExpr(Program))
+            {
+                return FirstAyncSubExpr;
+            }
+        }
+        return nullptr;
+    }
+
+    virtual bool operator==(const CExpressionBase& Other) const override
+    {
+        return
+            Other.GetNodeType() == GetNodeType() &&
+            AreSubExprsEqual(_DomainExprs, static_cast<const CExprBinaryAwaitOp&>(Other)._DomainExprs) &&
+            AreSubExprsEqual(_RangeExprs, static_cast<const CExprBinaryAwaitOp&>(Other)._RangeExprs);
+    }
+
+    const TSRefArray<CExpressionBase>& GetDomainExprs() const
+    {
+        return _DomainExprs;
+    }
+
+    const TSRefArray<CExpressionBase>& GetRangeExprs() const
+    {
+        return _RangeExprs;
+    }
+
+    void AppendDomainExpr(TSRef<CExpressionBase> Expr)
+    {
+        _DomainExprs.Add(Move(Expr));
+    }
+
+    void AppendRangeExpr(TSRef<CExpressionBase> Expr)
+    {
+        _RangeExprs.Add(Move(Expr));
+    }
+
+private:
+    TSRefArray<CExpressionBase> _DomainExprs;
+    TSRefArray<CExpressionBase> _RangeExprs;
+};
+
+class CExprUpon : public CExprBinaryAwaitOp
+{
+public:
+    using CExprBinaryAwaitOp::CExprBinaryAwaitOp;
+
+    virtual EAstNodeType GetNodeType() const override { return EAstNodeType::Concurrent_Upon; }
+
+    virtual CUTF8String  GetErrorDesc() const override { return "upon"; }
+};
+
+class CExprWhen : public CExprBinaryAwaitOp
+{
+public:
+    using CExprBinaryAwaitOp::CExprBinaryAwaitOp;
+
+    virtual EAstNodeType GetNodeType() const override { return EAstNodeType::Concurrent_When; }
+
+    virtual CUTF8String  GetErrorDesc() const override { return "when"; }
+
+    const CCaptureControlScope* _DomainScope{nullptr};
+};
 
 /**
  * Loop flow/concurrency primitive/macro - loop {Expr1; Expr2}
@@ -2659,6 +2814,7 @@ public:
     const TArray<TSRef<CExpressionBase>>& Members() const { return _Members; }
     void SetMembers(TArray<TSRef<CExpressionBase>>&& Members) { _Members = Move(Members); }
     void AppendMember(TSRef<CExpressionBase>&& Member) { _Members.Add(Move(Member)); }
+    void PrependMember(TSRef<CExpressionBase>&& Member) { _Members.Insert(Move(Member), 0); }
     void SetMember(TSRef<CExpressionBase>&& Member, int32_t Index) { _Members[Index] = Move(Member); }
 
     void VisitMembers(SAstVisitor& Visitor) const { Visitor.VisitArray("Members", _Members); }
@@ -3230,11 +3386,33 @@ private:
 
 class CExprVar : public CExprUnaryOp
 {
-    using CExprUnaryOp::CExprUnaryOp;
+public:
+    CExprVar(bool bIsLive, TSPtr<CExpressionBase> Operand, EVstMappingType VstMappingType = EVstMappingType::Ast)
+        : CExprUnaryOp{Move(Operand), VstMappingType}
+        , _bIsLive{bIsLive}
+    {
+    }
 
     virtual EAstNodeType GetNodeType() const override { return EAstNodeType::Definition_Var; }
     virtual bool CanFail(const CAstPackage* Package) const override { return Operand()->CanFail(Package); }
     virtual CUTF8String GetErrorDesc() const override { return "var"; }
+    UE_API virtual bool operator==(const CExpressionBase& Other) const override;
+
+    bool _bIsLive;
+};
+
+
+class CExprLive : public CExprUnaryOp
+{
+public:
+    explicit CExprLive(TSPtr<CExpressionBase> Operand, EVstMappingType VstMappingType = EVstMappingType::Ast)
+        : CExprUnaryOp{Move(Operand), VstMappingType}
+    {
+    }
+
+    virtual EAstNodeType GetNodeType() const override { return EAstNodeType::Definition_Live; }
+    virtual bool CanFail(const CAstPackage* Package) const override { return Operand()->CanFail(Package); }
+    virtual CUTF8String GetErrorDesc() const override { return "live"; }
     UE_API virtual bool operator==(const CExpressionBase& Other) const override;
 };
 
@@ -3244,18 +3422,21 @@ class CExprVar : public CExprUnaryOp
 class CExprMakeNamed : public CExpressionBase
 {
 public:
-    explicit CExprMakeNamed(CSymbol Name)
+    explicit CExprMakeNamed(const CSymbol Name)
         : _Name(Name)
     {
     }
 
-    CExprMakeNamed(CSymbol Name, TSPtr<CExpressionBase>&& Argument)
+    CExprMakeNamed(const CSymbol Name, TSPtr<CExpressionBase>&& NameIdentifier, TSPtr<CExpressionBase>&& Argument)
         : _Name(Name)
+        , _NameIdentifier(Move(NameIdentifier))
         , _Value(Move(Argument))
     {
     }
 
     const CSymbol& GetName() const                     { return _Name; }
+    const TSPtr<CExpressionBase>& GetNameIdentifier() const      { return _NameIdentifier; }
+    void SetNameIdentifier(TSPtr<CExpressionBase> NameIdentifier) { _NameIdentifier = Move(NameIdentifier); }
     const TSPtr<CExpressionBase>& GetValue() const     { return _Value; }
     void SetValue(TSPtr<CExpressionBase> Value)        { _Value = Move(Value); }
     virtual EAstNodeType GetNodeType() const override  { return EAstNodeType::Invoke_MakeNamed; }
@@ -3270,6 +3451,7 @@ public:
         const CExprMakeNamed& RightNamedArgument = static_cast<const CExprMakeNamed&>(Right);
         return
             _Name == RightNamedArgument._Name &&
+            _NameIdentifier == RightNamedArgument._NameIdentifier &&
             IsSubExprEqual(_Value, RightNamedArgument._Value);
     }
 
@@ -3297,7 +3479,12 @@ public:
 
 private:
     CSymbol _Name;
-    TSPtr<CExpressionBase> _Value;
+
+    /// Optional pointer to the original identifier for the name. This can be used to preserve the AST
+    /// information about the original source text from where the identifier came from and provide context.
+    /// (i.e. for qualifying purposes).
+    TSPtr<CExpressionBase> _NameIdentifier;
+    TSPtr<CExpressionBase> _Value;	
 };
 
 /**
@@ -3467,26 +3654,8 @@ ULANG_FORCEINLINE bool CExpressionBase::IsSubExprEqual(const TSRef<CExpressionBa
 }
 
 //---------------------------------------------------------------------------------------
-ULANG_FORCEINLINE bool CExpressionBase::AreSubExprsEqual(const TSPtrArray<CExpressionBase>& Lhs, const TSPtrArray<CExpressionBase>& Rhs)
-{
-    if (Lhs.Num() != Rhs.Num())
-    {
-        return false;
-    }
-
-    for (int32_t i = 0; i < Lhs.Num(); ++i)
-    {
-        if (!IsSubExprEqual(Lhs[i], Rhs[i]))
-        {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-//---------------------------------------------------------------------------------------
-ULANG_FORCEINLINE bool CExpressionBase::AreSubExprsEqual(const TArray<TSPtr<CExpressionBase>>& Lhs, const TArray<TSPtr<CExpressionBase>>& Rhs)
+template <typename TRange1, typename TRange2>
+ULANG_FORCEINLINE bool CExpressionBase::AreSubExprsEqual(const TRange1& Lhs, const TRange2& Rhs)
 {
     if (Lhs.Num() != Rhs.Num())
     {
@@ -3554,6 +3723,25 @@ typename Traits::TResult AsNullable(TIn Expr)
 #undef VISIT_AST_NODE_TYPE
     return nullptr;
 }
+
+inline const char* AsStringLiteral(EAstNodeType Node)
+{
+#define VISIT_AST_NODE_TYPE(Name, Class) if (Node == EAstNodeType::Name) { return #Name; }
+    VERSE_VISIT_AST_NODE_TYPES(VISIT_AST_NODE_TYPE)
+#undef VISIT_AST_NODE_TYPE
+        ULANG_UNREACHABLE();
+}
+
+// if Expr is a CallOp like X[A][B]...[Z] then return Expr as a CExprInvocation, otherwise return
+// nullptr
+UE_API const CExprInvocation* AsSubscriptCall(
+    const CExpressionBase* Expr /* can be null */,
+    const CSemanticProgram& Program);
+
+// if Expr is X[A][B]...[Z] then return X, otherwise return Expr
+UE_API const CExpressionBase* RemoveSubscripts(
+    const CExpressionBase* Expr /* can be null */,
+    const CSemanticProgram& Program);
 
 }  // namespace uLang
 

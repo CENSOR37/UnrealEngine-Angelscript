@@ -3,22 +3,21 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "HAL/PlatformMutex.h"
 #include "LowLevelMemTrackerDefines.h" // LLM_ENABLED_IN_CONFIG
 #include "ProfilingDebugging/TagTrace.h"
 #include "AutoRTFM.h"
 
 #ifndef PLATFORM_SUPPORTS_LLM
-#define PLATFORM_SUPPORTS_LLM 1
+	#define PLATFORM_SUPPORTS_LLM 1
 #endif
 
-// LLM is currently incompatible with PLATFORM_USES_FIXED_GMalloc_CLASS, because LLM is activated way too early
-// This is not a problem, because fixed GMalloc is only used in Test/Shipping builds
-#define LLM_ENABLED_ON_PLATFORM (PLATFORM_SUPPORTS_LLM && !PLATFORM_USES_FIXED_GMalloc_CLASS)
+#define LLM_ENABLED_ON_PLATFORM UE_DEPRECATED_MACRO(5.7, "Use PLATFORM_SUPPORTS_LLM instead") (PLATFORM_SUPPORTS_LLM)
 
 #ifdef ENABLE_LOW_LEVEL_MEM_TRACKER
-#error ENABLE_LOW_LEVEL_MEM_TRACKER is now a derived define that should not be defined separately. Define LLM_ENABLED_IN_CONFIG (build environment only) or LLM_ENABLED_ON_PLATFORM (build environment or c++ header) instead.
+	#error ENABLE_LOW_LEVEL_MEM_TRACKER is now a derived define that should not be defined separately. Define LLM_ENABLED_IN_CONFIG (build environment only) or PLATFORM_SUPPORTS_LLM (build environment or c++ header) instead.
 #endif
-#define ENABLE_LOW_LEVEL_MEM_TRACKER (LLM_ENABLED_IN_CONFIG && LLM_ENABLED_ON_PLATFORM)
+#define ENABLE_LOW_LEVEL_MEM_TRACKER (LLM_ENABLED_IN_CONFIG && PLATFORM_SUPPORTS_LLM)
 
 #if ENABLE_LOW_LEVEL_MEM_TRACKER
 
@@ -131,12 +130,9 @@ enum class ELLMTracker : uint8
 enum class ELLMTagSet : uint8
 {
 	None,
-#if LLM_ALLOW_ASSETS_TAGS
 	Assets,
 	AssetClasses,
-#elif LLM_ALLOW_UOBJECTCLASSES_TAGS
 	UObjectClasses,
-#endif // LLM_ALLOW_UOBJECTCLASSES_TAGS
 	
 	Max, // note: see FLowLevelMemTracker::ShouldReduceThreads and IsAssetTagForAssets if you add any asset-style tagsets
 };
@@ -543,7 +539,7 @@ private:
 	void FreePages(void* Ptr, size_t Size);
 	int32 GetBinIndex(size_t Size) const;
 
-	FCriticalSection CriticalSection;
+	UE::FPlatformRecursiveMutex Mutex;
 	LLMAllocFunction PlatformAlloc;
 	LLMFreeFunction PlatformFree;
 	AllocatorPrivate::FBin* Bins;
@@ -773,12 +769,12 @@ public:
 
 	CORE_API void OnPreFork();
 
-	FORCEINLINE bool IsInitialized() const
+	UE_FORCEINLINE_HINT bool IsInitialized() const
 	{
 		return bFullyInitialised;
 	}
 
-	FORCEINLINE bool IsConfigured() const
+	UE_FORCEINLINE_HINT bool IsConfigured() const
 	{
 		return bConfigurationComplete;
 	}
@@ -882,9 +878,9 @@ private:
 
 	UE::LLMPrivate::FLLMTracker* Trackers[static_cast<int32>(ELLMTracker::Max)];
 
-	mutable FRWLock TagDataLock;
-	FCriticalSection UpdateLock;
-	FCriticalSection BootstrapLock;
+	mutable UE::FPlatformSharedMutex TagDataMutex;
+	UE::FPlatformRecursiveMutex UpdateMutex;
+	UE::FPlatformRecursiveMutex BootstrapMutex;
 
 	uint64 ProgramSize;
 	int64 MemoryUsageCurrentOverhead;

@@ -96,21 +96,21 @@ TArray<FPCGPinProperties> UPCGMatchAndSetAttributesSettings::InputPinProperties(
 	FPCGPinProperties& InputPinProperty = PinProperties.Emplace_GetRef(PCGPinConstants::DefaultInputLabel, EPCGDataType::PointOrParam);
 	InputPinProperty.SetRequiredPin();
 
-	PinProperties.Emplace(PCGMatchAndSetAttributesConstants::MatchDataLabel, 
-		EPCGDataType::Param, 
+	PinProperties.Emplace_GetRef(PCGMatchAndSetAttributesConstants::MatchDataLabel,
+		EPCGDataType::Param,
 		/*bAllowMultipleConnection=*/true,
 		/*bAllowMultipleData=*/true,
 		LOCTEXT("MatchDataTooltip", "Input containing the data to match to, then copy the accompanying attribute values")
-	);
+	).SetRequiredPin();
 
 	if (bFindNearest && MaxDistanceMode == EPCGMatchMaxDistanceMode::AttributeMaxDistance)
 	{
-		PinProperties.Emplace(PCGMatchAndSetAttributesConstants::MaxDistanceLabel,
+		PinProperties.Emplace_GetRef(PCGMatchAndSetAttributesConstants::MaxDistanceLabel,
 			EPCGDataType::PointOrParam,
 			/*bAllowMultipleConnections=*/true,
 			/*bAllowMultipleData=*/true,
 			LOCTEXT("MaxDistanceTooltip", "Input containing the maximum distance allowed for nearest search, selected by the Max Distance Attribute.")
-		);
+		).SetRequiredPin();
 	}
 
 	return PinProperties;
@@ -123,6 +123,21 @@ TArray<FPCGPinProperties> UPCGMatchAndSetAttributesSettings::OutputPinProperties
 
 	return PinProperties;
 }
+
+#if WITH_EDITOR
+EPCGChangeType UPCGMatchAndSetAttributesSettings::GetChangeTypeForProperty(const FName& InPropertyName) const
+{
+	EPCGChangeType ChangeType = Super::GetChangeTypeForProperty(InPropertyName);
+
+	if (InPropertyName == GET_MEMBER_NAME_CHECKED(UPCGMatchAndSetAttributesSettings, bFindNearest) ||
+		InPropertyName == GET_MEMBER_NAME_CHECKED(UPCGMatchAndSetAttributesSettings, MaxDistanceMode))
+	{
+		ChangeType |= EPCGChangeType::Structural;
+	}
+
+	return ChangeType;
+}
+#endif // WITH_EDITOR
 
 FPCGElementPtr UPCGMatchAndSetAttributesSettings::CreateElement() const
 {
@@ -864,7 +879,7 @@ public:
 				else
 				{
 					NewEntry = OutMetadata->AddEntry();
-					OutMetadata->SetAttributes(NewEntry, InMetadata, PreviousKey);
+					OutMetadata->SetAttributes(PreviousKey, InMetadata, NewEntry);
 				}
 
 				if (AttributeSetKey != PCGInvalidEntryKey)
@@ -1105,7 +1120,7 @@ bool FPCGMatchAndSetAttributesElement::PrepareDataInternal(FPCGContext* InContex
 		else if (const UPCGParamData* InParamData = Cast<const UPCGParamData>(OutState.InData))
 		{
 			UPCGParamData* OutParamData = FPCGContext::NewObject_AnyThread<UPCGParamData>(InContext);
-			OutParamData->Metadata->AddAttributes(InParamData->Metadata);
+			PCGMetadataHelpers::InitializeMetadataWithDataDomainCopyAndElementsNoCopy(InParamData, OutParamData);
 
 			OutState.OutData = OutParamData;
 		}

@@ -943,16 +943,23 @@ void FTextLocalizationManager::RegisterPolyglotTextData(TArrayView<const FPolygl
 			// Work out which culture to use - this is typically the current language unless we're in the 
 			// editor where the game localization preview affects the language we use for game text
 			FString CultureName;
-			if (PolyglotTextData.GetCategory() != ELocalizedTextSourceCategory::Game || !GIsEditor)
+#if WITH_EDITOR
+			if (PolyglotTextData.GetCategory() == ELocalizedTextSourceCategory::Game)
+			{
+				if (bIsGameLocalizationPreviewEnabled)
+				{
+					CultureName = GetConfiguredGameLocalizationPreviewLanguage();
+				}
+				else if (!GIsEditor || ShouldForceLoadGameLocalization())
+				{
+					CultureName = FInternationalization::Get().GetCurrentLanguage()->GetName();
+				}
+			}
+			else
+#endif
 			{
 				CultureName = FInternationalization::Get().GetCurrentLanguage()->GetName();
 			}
-#if WITH_EDITOR
-			else if (bIsGameLocalizationPreviewEnabled)
-			{
-				CultureName = GetConfiguredGameLocalizationPreviewLanguage();
-			}
-#endif
 
 			if (!CultureName.IsEmpty())
 			{
@@ -1262,12 +1269,33 @@ void FTextLocalizationManager::HandleLocalizationTargetsMounted(TArrayView<const
 	LocLoadFlags |= (FApp::IsGame() ? ELocalizationLoadFlags::Game : ELocalizationLoadFlags::None);
 	LocLoadFlags |= ELocalizationLoadFlags::Engine;
 	LocLoadFlags |= ELocalizationLoadFlags::Native;
-	// We don't allow dynamically loaded additional data to replace any existing data, as additional localization is lower priority when performing a full update, so this flag emulates that behavior
-	LocLoadFlags |= ELocalizationLoadFlags::SkipExisting;
 
 	const TArray<FString> PrioritizedCultureNames = FInternationalization::Get().GetPrioritizedCultureNames(FInternationalization::Get().GetCurrentLanguage()->GetName());
 
-	LoadLocalizationTargetsForPrioritizedCultures_Async(LocalizationTargetPaths, PrioritizedCultureNames, LocLoadFlags, MoveTemp(Notification));
+	QueueAsyncTask([AvailableTextSources = LocalizedTextSources, LocalizationTargetPaths = TArray<FString>(LocalizationTargetPaths), PrioritizedCultureNames = TArray<FString>(PrioritizedCultureNames), LocLoadFlags, Notification = MoveTemp(Notification)]()
+	{
+		for (const FString& LocalizationTargetPath : LocalizationTargetPaths)
+		{
+			if (!IFileManager::Get().DirectoryExists(*LocalizationTargetPath))
+			{
+				continue;
+			}
+
+			FTextLocalizationMetaDataResource LocMetaResource;
+			{
+				const FString LocMetaFilename = FPaths::GetBaseFilename(LocalizationTargetPath) + TEXT(".locmeta");
+				LocMetaResource.LoadFromFile(LocalizationTargetPath / LocMetaFilename);
+			}
+
+			// We don't allow dynamically loaded UGC localization data to replace any existing data
+			const ELocalizationLoadFlags FinalLocLoadFlags = LocLoadFlags | (LocMetaResource.bIsUGC ? ELocalizationLoadFlags::SkipExisting : ELocalizationLoadFlags::None);
+			FTextLocalizationManager::Get().LoadLocalizationTargetsForPrioritizedCultures_Sync(AvailableTextSources, MakeArrayView(&LocalizationTargetPath, 1), PrioritizedCultureNames, FinalLocLoadFlags);
+		}
+		if (Notification)
+		{
+			Notification();
+		}
+	});
 }
 
 void FTextLocalizationManager::HandleLocalizationTargetsUnmounted(TArrayView<const FString> LocalizationTargetPaths, TUniqueFunction<void()>&& Notification)

@@ -4,6 +4,7 @@
 
 #include "UObject/UObjectIterator.h"
 #include "SPositiveActionButton.h"
+#include "RetargetEditor/IKRetargetAnimInstance.h"
 #include "RetargetEditor/IKRetargetEditorController.h"
 #include "RetargetEditor/IKRetargetEditorStyle.h"
 #include "Retargeter/IKRetargetOps.h"
@@ -12,8 +13,8 @@
 
 #define LOCTEXT_NAMESPACE "SRetargetOpStack"
 
-float SRetargetOpItem::OpHorizontalPadding = 6.0f;;
-float SRetargetOpItem::OpVerticalPadding = 3.0f;
+float SRetargetOpItem::OpHorizontalPadding = 3.0f;;
+float SRetargetOpItem::OpVerticalPadding = 2.0f;
 
 TSharedRef<ITableRow> FRetargetOpStackElement::MakeListRowWidget(
 	const TSharedRef<STableViewBase>& InOwnerTable,
@@ -53,6 +54,13 @@ void SRetargetOpItem::Construct(const FArguments& InArgs)
     ChildSlot
     [
         SNew(SHorizontalBox)
+    	.ToolTipText(TAttribute<FText>::CreateLambda([this]()
+		{
+    		return FText::Format(
+			FText::FromString(TEXT("Op Type: {0} \nIndex in Stack: {1}\n")),
+			FText::FromString(Element.Pin()->GetType()->GetStructCPPName()),
+			FText::AsNumber(Element.Pin()->GetIndexInStack()) );
+		}))
 	    
         // drag Icon
         + SHorizontalBox::Slot()
@@ -89,15 +97,54 @@ void SRetargetOpItem::Construct(const FArguments& InArgs)
             })
         ]
 
-    	// display index
-		+ SHorizontalBox::Slot()
+	    // toggle debug draw button
+    	+ SHorizontalBox::Slot()
 		.AutoWidth()
 		.HAlign(HAlign_Left)
 		.VAlign(VAlign_Center)
-		.Padding(0, OpVerticalPadding)
+		.Padding(FMargin(OpHorizontalPadding, OpVerticalPadding))
 		[
-			SNew(STextBlock)
-			.Text(this, &SRetargetOpItem::GetIndexAsText)
+			SNew(SButton)
+			.NormalPaddingOverride(FMargin(2, 2))
+			.PressedPaddingOverride(FMargin(2, 2))
+			.ToolTipText(LOCTEXT("ToggleOpDebugDraw", "Toggle this Ops debug drawing in the viewport."))
+			.Visibility_Lambda([this]()
+			{
+				FIKRetargetEditorController* EditorController = ListView.Pin()->EditorController.Pin().Get();
+				FIKRetargetOpBase* Op = EditorController->AssetController->GetRetargetOpByIndex(Element.Pin()->GetIndexInStack());
+				if (!ensure(Op))
+				{
+					return EVisibility::Collapsed;
+				}
+				return Op->HasDebugDrawing() ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			.OnClicked_Lambda([this]() -> FReply
+			{
+				FIKRetargetEditorController* EditorController = ListView.Pin()->EditorController.Pin().Get();
+				FIKRetargetOpBase* Op = EditorController->AssetController->GetRetargetOpByIndex(Element.Pin()->GetIndexInStack());
+				if (!ensure(Op))
+				{
+					return FReply::Handled();
+				}
+
+				Op->GetSettings()->bDebugDraw = !Op->GetSettings()->bDebugDraw;
+				return FReply::Handled();
+			})
+			.Content()
+			[
+				SNew(SImage)
+				.Image(FIKRetargetEditorStyle::Get().GetBrush("IKRetarget.Debug"))
+				.ColorAndOpacity_Lambda([this]()
+				{
+					FIKRetargetEditorController* EditorController = ListView.Pin()->EditorController.Pin().Get();
+					FIKRetargetOpBase* Op = EditorController->AssetController->GetRetargetOpByIndex(Element.Pin()->GetIndexInStack());
+					if (!Op)
+					{
+						return FLinearColor::White;
+					}
+					return Op->GetSettings()->bDebugDraw ?FLinearColor(0,1,0,1.0) : FLinearColor::White;
+				})
+			]
 		]
 
         // display Name
@@ -127,6 +174,30 @@ void SRetargetOpItem::Construct(const FArguments& InArgs)
             .Size(FVector2D(0.0f, 1.0f))
         ]
 
+    	// profiling
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.HAlign(HAlign_Right)
+		.VAlign(VAlign_Center)
+		.Padding(FMargin(OpHorizontalPadding, OpVerticalPadding))
+		[
+			SNew(STextBlock)
+			.Text_Lambda([this]() -> FText
+			{
+				FIKRetargetEditorController* EditorController = ListView.Pin()->EditorController.Pin().Get();
+				FIKRetargetOpBase* Op = EditorController->AssetController->GetRetargetOpByIndex(Element.Pin()->GetIndexInStack());
+				const double Milliseconds = (Op && Op->EditorInstance ? Op->EditorInstance->GetAverageExecutionTime() : 0.0f) * 1000.0;
+				FString Formatted = FString::Printf(TEXT("%.3f ms"), Milliseconds);
+				return FText::FromString(Formatted);
+			})
+			.IsEnabled(false)
+			.Visibility_Lambda([this]()
+			{
+				const bool Enabled = ListView.Pin()->EditorController.Pin()->AssetController->GetAsset()->bProfileOps;
+				return Enabled ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+		]
+
     	// add sub-op button
 		+ SHorizontalBox::Slot()
 		.AutoWidth()
@@ -154,9 +225,10 @@ void SRetargetOpItem::Construct(const FArguments& InArgs)
             SNew(SSpinBox<double>)
 	        .Value_Lambda([this]() -> double
 	        {
-		        return 1.0f; // TODO add support for alpha value on op
+		        return 1.0f;							// TODO add support for alpha value on op
 	        })
-	        .IsEnabled(false) // TODO enable this once alpha is supported
+	        .IsEnabled(false)					// TODO enable this once alpha is supported
+	        .Visibility(EVisibility::Collapsed)	// TODO enable this once alpha is supported
             .MinValue(TOptional<double>())
             .MaxValue(TOptional<double>())
             .Style(&FAppStyle::Get().GetWidgetStyle<FSpinBoxStyle>("Sequencer.HyperlinkSpinBox"))
@@ -170,7 +242,8 @@ void SRetargetOpItem::Construct(const FArguments& InArgs)
         .Padding(FMargin(OpHorizontalPadding, OpVerticalPadding))
         [
             SNew(SButton)
-            .ContentPadding(FMargin(0,0))
+        	.NormalPaddingOverride(FMargin(2, 2))
+			.PressedPaddingOverride(FMargin(2, 2))
             .ToolTipText(LOCTEXT("DeleteOp", "Delete retarget op and remove from stack."))
             .OnClicked_Lambda([this]() -> FReply
             {
@@ -179,9 +252,9 @@ void SRetargetOpItem::Construct(const FArguments& InArgs)
             })
             .Content()
             [
-                SNew(SImage)
-                .Image(FAppStyle::Get().GetBrush("Icons.Delete"))
-                .ColorAndOpacity(FSlateColor::UseForeground())
+            	SNew(SImage)
+					.Image(FAppStyle::Get().GetBrush("Icons.Delete"))
+					.ColorAndOpacity(FSlateColor::UseForeground())
             ]
         ]
     ];
@@ -201,11 +274,6 @@ FText SRetargetOpItem::GetName() const
 {
 	FName OpName = ListView.Pin()->EditorController.Pin()->AssetController->GetOpName(Element.Pin()->GetIndexInStack());
 	return FText::FromName(OpName);
-}
-
-FText SRetargetOpItem::GetIndexAsText() const
-{
-	return FText::Format(FText::FromString(TEXT("{0}: ")), Element.Pin()->GetIndexInStack() + 1);
 }
 
 bool SRetargetOpItem::IsOpEnabled() const
@@ -508,7 +576,7 @@ TSharedRef<SWidget> SRetargetOpList::CreateAddNewOpMenu()
 	constexpr bool bCloseMenuAfterSelection = true;
 	FMenuBuilder MenuBuilder(bCloseMenuAfterSelection, nullptr);
 
-	MenuBuilder.BeginSection("AddNewRetargetOp", LOCTEXT("AddOperations", "Add New Retarget Op"));
+	MenuBuilder.BeginSection("AddNewRetargetOp", LOCTEXT("AddOperations", "Add New Op"));
 
 	// add menu option to create each retarget op type
 	const TObjectPtr<UIKRetargeterController> AssetController = EditorController.Pin()->AssetController;
@@ -827,21 +895,72 @@ void SRetargetOpStack::Construct(
 				+ SVerticalBox::Slot()
 				.AutoHeight()
 				.VAlign(VAlign_Top)
+				.HAlign(HAlign_Fill)
 				[
 					SNew(SHorizontalBox)
+					
 					+ SHorizontalBox::Slot()
+					.AutoWidth()
 					.VAlign(VAlign_Center)
 					.HAlign(HAlign_Left)
-					.FillWidth(1.f)
-					.Padding(6.0f, 4.0f)
+					.Padding(2.0f, 4.0f)
 					[
 						SNew(SPositiveActionButton)
 						.Icon(FAppStyle::Get().GetBrush("Icons.Plus"))
-						.Text(LOCTEXT("AddNewRetargetOpLabel", "Add New Retarget Op"))
+						.Text(LOCTEXT("AddNewRetargetOpLabel", "Add New Op"))
 						.ToolTipText(LOCTEXT("AddNewToolTip", "Add a new operation to run as part of the retargeter."))
 						.OnGetMenuContent_Lambda([this]()
 						{
 							return ListView->CreateAddNewOpMenu();	
+						})
+					]
+
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					.HAlign(HAlign_Left)
+					.Padding(2.0f, 4.0f)
+					[
+						SNew(SPositiveActionButton)
+						.Icon(FIKRetargetEditorStyle::Get().GetBrush("IKRetarget.PostSettingsSmall"))
+						.Text(LOCTEXT("AddDefaultOpsLabel", "Add Default Ops"))
+						.ToolTipText(LOCTEXT("AddDefaultToolTip", "Add Pelvis Motion, IK/FK Chains and Root Motion Ops. Runs auto-setup on each op."))
+						.OnClicked_Lambda([this]()
+						{
+							EditorController.Pin()->AssetController->AddDefaultOps();
+							return FReply::Handled();
+						})
+					]
+
+					// spacer
+					+ SHorizontalBox::Slot()
+					.HAlign(HAlign_Fill)
+					.FillWidth(1.0f)
+					[
+						SNew(SSpacer).Size(FVector2D(0.0f, 1.0f))
+					]
+
+					// profiling
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.HAlign(HAlign_Right)
+					.VAlign(VAlign_Center)
+					.Padding(FMargin(2.0f, 4.0f))
+					[
+						SNew(STextBlock)
+						.Text_Lambda([this]() -> FText
+						{
+							UIKRetargetAnimInstance* AnimInstance = EditorController.Pin()->GetAnimInstance(ERetargetSourceOrTarget::Target);
+							const FAnimNode_RetargetPoseFromMesh& AnimNode = AnimInstance->GetRetargetAnimNode();
+							const double Milliseconds = AnimNode.GetAverageExecutionTime() * 1000.0;
+							FString Formatted = FString::Printf(TEXT("Total: %.3f ms"), Milliseconds);
+							return FText::FromString(Formatted);
+						})
+						.IsEnabled(false)
+						.Visibility_Lambda([this]()
+						{
+							const bool Enabled = EditorController.Pin()->AssetController->GetAsset()->bProfileOps;
+							return Enabled ? EVisibility::Visible : EVisibility::Collapsed;
 						})
 					]
 				]

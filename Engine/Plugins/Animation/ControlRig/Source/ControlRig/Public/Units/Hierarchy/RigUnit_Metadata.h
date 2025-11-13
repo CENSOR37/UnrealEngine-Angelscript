@@ -4,6 +4,8 @@
 
 #include "Units/RigDispatchFactory.h"
 #include "Units/RigUnit.h"
+#include "ModularRig.h"
+#include "Rigs/RigDependencyRecords.h"
 #include "RigUnit_Metadata.generated.h"
 
 #define UE_API CONTROLRIG_API
@@ -45,7 +47,7 @@ struct FRigDispatch_MetadataBase : public FRigDispatchFactory
 	UE_API virtual FString GetNodeTitle(const FRigVMTemplateTypeMap& InTypes) const override;;
 	virtual FString GetNodeTitlePrefix() const { return FString(); }
 #endif
-	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos() const override;
+	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const override;
 	virtual bool IsSetMetadata() const { return false; }
 
 #if WITH_EDITOR
@@ -56,10 +58,8 @@ struct FRigDispatch_MetadataBase : public FRigDispatchFactory
 
 protected:
 
-	UE_API const TArray<TRigVMTypeIndex>& GetValueTypes() const;
+	UE_API const TArray<TRigVMTypeIndex>& GetValueTypes(const FRigVMRegistryHandle& InRegistry) const;
 
-	mutable TArray<FRigVMTemplateArgumentInfo> Infos;
-	
 	mutable int32 ItemArgIndex = INDEX_NONE;
 	mutable int32 NameArgIndex = INDEX_NONE;
 	mutable int32 NameSpaceArgIndex = INDEX_NONE;
@@ -68,6 +68,7 @@ protected:
 	mutable int32 ValueArgIndex = INDEX_NONE;
 	mutable int32 FoundArgIndex = INDEX_NONE;
 	mutable int32 SuccessArgIndex = INDEX_NONE;
+	mutable TArray<TRigVMTypeIndex> ValueTypes;
 
 	static inline const FLazyName ItemArgName = FLazyName(TEXT("Item"));
 	static inline const FLazyName NameArgName = FLazyName(TEXT("Name"));
@@ -189,12 +190,12 @@ struct FRigDispatch_GetMetadata : public FRigDispatch_MetadataBase
 {
 	GENERATED_BODY()
 
-	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos() const override;
+	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const override;
 
 protected:
 
 	static UE_API FRigBaseMetadata* FindMetadata(const FRigVMExtendedExecuteContext& InContext, const FRigElementKey& InKey, const FName& InName, ERigMetadataType InType, ERigMetaDataNameSpace InNameSpace, FCachedRigElement& Cache);
-	UE_API virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes) const override;
+	UE_API virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const override;
 
 #if WITH_EDITOR
 	template<typename ValueType>
@@ -223,19 +224,29 @@ protected:
 #endif
 
 		// unpack the memory
-		const FRigElementKey& Item = *reinterpret_cast<const FRigElementKey*>(Handles[Factory->ItemArgIndex].GetData());
-		const FName& Name = *reinterpret_cast<const FName*>(Handles[Factory->NameArgIndex].GetData());
-		const ERigMetaDataNameSpace NameSpace = *reinterpret_cast<const ERigMetaDataNameSpace*>(Handles[Factory->NameSpaceArgIndex].GetData());
-		FCachedRigElement& Cache = *reinterpret_cast<FCachedRigElement*>(Handles[Factory->CacheArgIndex].GetData(false, InContext.GetSlice().GetIndex()));
-		const ValueType& Default = *reinterpret_cast<const ValueType*>(Handles[Factory->DefaultArgIndex].GetData());
-		ValueType& Value = *reinterpret_cast<ValueType*>(Handles[Factory->ValueArgIndex].GetData());
-		bool& Found = *reinterpret_cast<bool*>(Handles[Factory->FoundArgIndex].GetData());
+		const FRigElementKey& Item = *reinterpret_cast<const FRigElementKey*>(Handles[Factory->ItemArgIndex].GetInputData());
+		const FName& Name = *reinterpret_cast<const FName*>(Handles[Factory->NameArgIndex].GetInputData());
+		const ERigMetaDataNameSpace NameSpace = *reinterpret_cast<const ERigMetaDataNameSpace*>(Handles[Factory->NameSpaceArgIndex].GetInputData());
+		FCachedRigElement& Cache = *reinterpret_cast<FCachedRigElement*>(Handles[Factory->CacheArgIndex].GetPrivateData(InContext.GetSlice().GetIndex()));
+		const ValueType& Default = *reinterpret_cast<const ValueType*>(Handles[Factory->DefaultArgIndex].GetInputData());
+		ValueType& Value = *reinterpret_cast<ValueType*>(Handles[Factory->ValueArgIndex].GetOutputData());
+		bool& Found = *reinterpret_cast<bool*>(Handles[Factory->FoundArgIndex].GetOutputData());
 
 		// extract the metadata
 		if (const MetadataType* Md = Cast<MetadataType>(FindMetadata(InContext, Item, Name, EnumValue, NameSpace, Cache)))
 		{
 			Value = Md->GetValue();
 			Found = true;
+
+#if WITH_EDITOR
+			const FControlRigExecuteContext& ExecuteContext = InContext.GetPublicData<FControlRigExecuteContext>();
+			if (ExecuteContext.Hierarchy->bRecordInstructionsAtRuntime)
+			{
+				const FName VMName = ExecuteContext.GetRigModuleInstance() ? ExecuteContext.GetRigModuleInstance()->Name : NAME_None;
+				const FInstructionRecord Record(ExecuteContext.GetInstructionIndex(), InContext.GetSlice().GetIndex(), Cache.GetIndex(), VMName, Md->GetName());
+				ExecuteContext.AddReadInstructionRecord(Record);
+			}
+#endif			
 		}
 		else
 		{
@@ -253,14 +264,14 @@ struct FRigDispatch_SetMetadata : public FRigDispatch_MetadataBase
 {
 	GENERATED_BODY()
 
-	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos() const override;
+	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const override;
 	UE_API virtual const TArray<FRigVMExecuteArgument>& GetExecuteArguments_Impl(const FRigVMDispatchContext& InContext) const override;
 	virtual bool IsSetMetadata() const override { return true; }
 
 protected:
 
 	static UE_API FRigBaseMetadata* FindOrAddMetadata(const FControlRigExecuteContext& InContext, const FRigElementKey& InKey, const FName& InName, ERigMetadataType InType, ERigMetaDataNameSpace InNameSpace, FCachedRigElement& Cache);
-	UE_API virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes) const override;
+	UE_API virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const override;
 
 #if WITH_EDITOR
 	template<typename ValueType>
@@ -289,16 +300,25 @@ protected:
 
 		// unpack the memory
 		FControlRigExecuteContext& ExecuteContext = InContext.GetPublicData<FControlRigExecuteContext>();
-		const FRigElementKey& Item = *(const FRigElementKey*)Handles[Factory->ItemArgIndex].GetData();
-		const FName& Name = *(const FName*)Handles[Factory->NameArgIndex].GetData();
-		const ERigMetaDataNameSpace NameSpace = *(const ERigMetaDataNameSpace*)Handles[Factory->NameSpaceArgIndex].GetData();
-		FCachedRigElement& Cache = *(FCachedRigElement*)Handles[Factory->CacheArgIndex].GetData(false, InContext.GetSlice().GetIndex());
-		ValueType& Value = *(ValueType*)Handles[Factory->ValueArgIndex].GetData();
-		bool& Success = *(bool*)Handles[Factory->SuccessArgIndex].GetData();
+		const FRigElementKey& Item = *(const FRigElementKey*)Handles[Factory->ItemArgIndex].GetInputData();
+		const FName& Name = *(const FName*)Handles[Factory->NameArgIndex].GetInputData();
+		const ERigMetaDataNameSpace NameSpace = *(const ERigMetaDataNameSpace*)Handles[Factory->NameSpaceArgIndex].GetInputData();
+		FCachedRigElement& Cache = *(FCachedRigElement*)Handles[Factory->CacheArgIndex].GetPrivateData(InContext.GetSlice().GetIndex());
+		ValueType& Value = *(ValueType*)Handles[Factory->ValueArgIndex].GetOutputData();
+		bool& Success = *(bool*)Handles[Factory->SuccessArgIndex].GetOutputData();
 
 		// extract the metadata
 		if (MetadataType* Md = Cast<MetadataType>(FindOrAddMetadata(ExecuteContext, Item, Name, EnumValue, NameSpace, Cache)))
 		{
+#if WITH_EDITOR
+			if (ExecuteContext.Hierarchy->bRecordInstructionsAtRuntime)
+			{
+				const FName VMName = ExecuteContext.GetRigModuleInstance() ? ExecuteContext.GetRigModuleInstance()->Name : NAME_None;
+				const FInstructionRecord Record(ExecuteContext.GetInstructionIndex(), InContext.GetSlice().GetIndex(), Cache.GetIndex(), VMName, Md->GetName());
+				ExecuteContext.AddWrittenInstructionRecord(Record);
+			}
+#endif
+
 			if(!Equals<ValueType>(Md->GetValue(), Value))
 			{
 				Md->GetValue() = Value;
@@ -875,7 +895,7 @@ struct FRigDispatch_GetModuleMetadata : public FRigDispatch_GetMetadata
 {
 	GENERATED_BODY()
 
-	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos() const override;
+	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const override;
 #if WITH_EDITOR
 	virtual FString GetNodeTitlePrefix() const override { return TEXT("Module "); }
 #endif
@@ -883,7 +903,7 @@ struct FRigDispatch_GetModuleMetadata : public FRigDispatch_GetMetadata
 protected:
 
 	static UE_API FRigBaseMetadata* FindMetadata(const FRigVMExtendedExecuteContext& InContext, const FName& InName, ERigMetadataType InType, ERigMetaDataNameSpace InNameSpace);
-	UE_API virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes) const override;
+	UE_API virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const override;
 
 #if WITH_EDITOR
 	template<typename ValueType>
@@ -910,11 +930,11 @@ protected:
 #endif
 
 		// unpack the memory
-		const FName& Name = *reinterpret_cast<const FName*>(Handles[Factory->NameArgIndex].GetData());
-		const ERigMetaDataNameSpace NameSpace = *reinterpret_cast<const ERigMetaDataNameSpace*>(Handles[Factory->NameSpaceArgIndex].GetData());
-		const ValueType& Default = *reinterpret_cast<const ValueType*>(Handles[Factory->DefaultArgIndex].GetData());
-		ValueType& Value = *reinterpret_cast<ValueType*>(Handles[Factory->ValueArgIndex].GetData());
-		bool& Found = *reinterpret_cast<bool*>(Handles[Factory->FoundArgIndex].GetData());
+		const FName& Name = *reinterpret_cast<const FName*>(Handles[Factory->NameArgIndex].GetInputData());
+		const ERigMetaDataNameSpace NameSpace = *reinterpret_cast<const ERigMetaDataNameSpace*>(Handles[Factory->NameSpaceArgIndex].GetInputData());
+		const ValueType& Default = *reinterpret_cast<const ValueType*>(Handles[Factory->DefaultArgIndex].GetInputData());
+		ValueType& Value = *reinterpret_cast<ValueType*>(Handles[Factory->ValueArgIndex].GetOutputData());
+		bool& Found = *reinterpret_cast<bool*>(Handles[Factory->FoundArgIndex].GetOutputData());
 
 		// extract the metadata
 		if (const MetadataType* Md = Cast<MetadataType>(FindMetadata(InContext, Name, EnumValue, NameSpace)))
@@ -938,7 +958,7 @@ struct FRigDispatch_SetModuleMetadata : public FRigDispatch_SetMetadata
 {
 	GENERATED_BODY()
 
-	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos() const override;
+	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const override;
 #if WITH_EDITOR
 	virtual FString GetNodeTitlePrefix() const override { return TEXT("Module "); }
 #endif
@@ -946,7 +966,7 @@ struct FRigDispatch_SetModuleMetadata : public FRigDispatch_SetMetadata
 protected:
 
 	static UE_API FRigBaseMetadata* FindOrAddMetadata(const FControlRigExecuteContext& InContext, const FName& InName, ERigMetadataType InType, ERigMetaDataNameSpace InNameSpace);
-	UE_API virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes) const override;
+	UE_API virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const override;
 
 #if WITH_EDITOR
 	template<typename ValueType>
@@ -973,10 +993,10 @@ protected:
 
 		// unpack the memory
 		FControlRigExecuteContext& ExecuteContext = InContext.GetPublicData<FControlRigExecuteContext>();
-		const FName& Name = *(const FName*)Handles[Factory->NameArgIndex].GetData();
-		const ERigMetaDataNameSpace NameSpace = *(const ERigMetaDataNameSpace*)Handles[Factory->NameSpaceArgIndex].GetData();
-		ValueType& Value = *(ValueType*)Handles[Factory->ValueArgIndex].GetData();
-		bool& Success = *(bool*)Handles[Factory->SuccessArgIndex].GetData();
+		const FName& Name = *(const FName*)Handles[Factory->NameArgIndex].GetInputData();
+		const ERigMetaDataNameSpace NameSpace = *(const ERigMetaDataNameSpace*)Handles[Factory->NameSpaceArgIndex].GetInputData();
+		ValueType& Value = *(ValueType*)Handles[Factory->ValueArgIndex].GetOutputData();
+		bool& Success = *(bool*)Handles[Factory->SuccessArgIndex].GetOutputData();
 
 		// extract the metadata
 		if (MetadataType* Md = Cast<MetadataType>(FindOrAddMetadata(ExecuteContext, Name, EnumValue, NameSpace)))

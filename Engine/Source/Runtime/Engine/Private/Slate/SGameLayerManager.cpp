@@ -10,6 +10,7 @@
 #include "Engine/GameEngine.h"
 #include "Engine/UserInterfaceSettings.h"
 #include "GeneralProjectSettings.h"
+#include "GameMapsSettings.h"
 #include "Input/HittestGrid.h"
 #include "Widgets/LayerManager/STooltipPresenter.h"
 #include "Widgets/Layout/SBox.h"
@@ -19,6 +20,8 @@
 #include "Slate/DebugCanvas.h"
 #include "Types/InvisibleToWidgetReflectorMetaData.h"
 #include "Framework/Application/SlateApplication.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SGameLayerManager)
 
 #ifndef UE_SLATE_WITH_GAMELAYER_CANVAS_VISIBILITY_COMMANDS
 	#define UE_SLATE_WITH_GAMELAYER_CANVAS_VISIBILITY_COMMANDS !(UE_BUILD_SHIPPING || UE_BUILD_TEST) && WITH_SLATE_DEBUGGING
@@ -361,6 +364,16 @@ void SGameLayerManager::ClearWidgets()
 {
 	PlayerCanvas->ClearChildren();
 
+	for (const TWeakPtr<SWidget>& GameLayerWeak : GameLayers)
+	{
+		if (const TSharedPtr<SWidget>& GameLayer = GameLayerWeak.Pin())
+		{
+			WindowOverlay->RemoveSlot(GameLayer.ToSharedRef());
+		}
+	}
+
+	GameLayers.Empty();
+
 	// Potential for removed layers to impact the map, so need to
 	// remove & delete as separate steps
 	while (PlayerLayers.Num())
@@ -381,6 +394,8 @@ void SGameLayerManager::ClearWidgets()
 
 void SGameLayerManager::AddGameLayer(TSharedRef<SWidget> ViewportContent, int32 ZOrder)
 {
+	GameLayers.Add(ViewportContent);
+
 	ensure(!WindowOverlay->HasSlotWithZOrder(ZOrder));
 
 	WindowOverlay->AddSlot(ZOrder)
@@ -624,16 +639,26 @@ void SGameLayerManager::AddOrUpdatePlayerLayers(const FGeometry& AllottedGeometr
 	{
 		ULocalPlayer* Player = GamePlayers[PlayerIndex];
 
-		if ( SplitType < SplitInfo.Num() && PlayerIndex < SplitInfo[SplitType].PlayerData.Num() )
+		if ( SplitType < SplitInfo.Num() )
 		{
-			TSharedPtr<FPlayerLayer> PlayerLayer = FindOrCreatePlayerLayer(Player);
-			FPerPlayerSplitscreenData& SplitData = SplitInfo[SplitType].PlayerData[PlayerIndex];
-
 			// Viewport Sizes
 			FVector2D Position(0.0, 0.0);
-			FVector2D Size(SplitData.SizeX, SplitData.SizeY);
-			GetNormalizeRect(Player, Position, Size);
+			FVector2D Size(0.0, 0.0);
 
+			TSharedPtr<FPlayerLayer> PlayerLayer = FindOrCreatePlayerLayer(Player);
+			if (PlayerIndex < SplitInfo[SplitType].PlayerData.Num())
+			{
+				FPerPlayerSplitscreenData& SplitData = SplitInfo[SplitType].PlayerData[PlayerIndex];
+				Size = FVector2D(SplitData.SizeX, SplitData.SizeY);
+			}
+			else if (SplitType == ESplitScreenType::None && GetDefault<UGameMapsSettings>()->bShowAllPlayerWidgetsWhenSplitscreenDisabled )
+			{
+				// If splitscreen is disabled, we should overlay all of the player layers in the viewport
+				FPerPlayerSplitscreenData& SplitData = SplitInfo[SplitType].PlayerData[0];
+				Size = FVector2D(SplitData.SizeX, SplitData.SizeY);
+			}		
+
+			GetNormalizeRect(Player, Position, Size);
 			Size = Size * AllottedGeometry.GetLocalSize() * InverseDPIScale;
 			Position = Position * AllottedGeometry.GetLocalSize() * InverseDPIScale;
 

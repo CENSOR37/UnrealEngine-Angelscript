@@ -3,48 +3,32 @@
 #include "RewindDebugger.h"
 
 #include "DesktopPlatformModule.h"
-#include "Animation/AnimBlueprintGeneratedClass.h"
-#include "Animation/AnimTrace.h"
-#include "Components/SkeletalMeshComponent.h"
 #include "Editor.h"
-#include "Engine/World.h"
-#include "EngineUtils.h"
-#include "GameFramework/Controller.h"
-#include "GameFramework/Pawn.h"
+#include "Editor/UnrealEdEngine.h"
+#include "Framework/Application/SlateApplication.h"
 #include "HAL/PlatformFileManager.h"
-#include "IAnimationProvider.h"
 #include "IDesktopPlatform.h"
-#include "IGameplayProvider.h"
-#include "IRewindDebuggerDoubleClickHandler.h"
-#include "IRewindDebuggerExtension.h"
 #include "Insights/IUnrealInsightsModule.h"
+#include "IRewindDebuggerExtension.h"
+#include "Kismet2/DebuggerCommands.h"
 #include "LevelEditor.h"
+#include "Misc/MessageDialog.h"
 #include "Modules/ModuleManager.h"
 #include "ObjectTrace.h"
-#include "ProfilingDebugging/TraceAuxiliary.h"
 #include "RewindDebuggerCommands.h"
 #include "RewindDebuggerModule.h"
 #include "RewindDebuggerObjectTrack.h"
 #include "RewindDebuggerPlaceholderTrack.h"
-#include "RewindDebuggerSettings.h"
-#include "SLevelViewport.h"
-#include "SModalSessionBrowser.h"
-#include "ToolMenus.h"
-#include "Trace/StoreClient.h"
-#include "TraceServices/Model/Frames.h"
-#include "UObject/UObjectIterator.h"
-#include "Widgets/Docking/SDockTab.h"
-#include "Widgets/Layout/SSpacer.h"
-#include "RewindDebuggerCommands.h"
-#include "RewindDebuggerTrackCreators.h"
-#include "UnrealEdGlobals.h"
-#include "Editor/UnrealEdEngine.h"
-#include "Kismet2/DebuggerCommands.h"
 #include "RewindDebuggerRuntime/RewindDebuggerRuntime.h"
-#include "TraceServices/AnalysisService.h"
-#include "TraceServices/ITraceServicesModule.h"
+#include "RewindDebuggerSettings.h"
+#include "RewindDebuggerTrackCreators.h"
+#include "SModalSessionBrowser.h"
+#include "ToolMenuDelegates.h"
+#include "ToolMenus.h"
+#include "UnrealEdGlobals.h"
+#include "Widgets/Docking/SDockTab.h"
 #include "Widgets/Input/SNumericEntryBox.h"
-#include "Misc/MessageDialog.h"
+#include "Widgets/Layout/SSpacer.h"
 
 #define LOCTEXT_NAMESPACE "RewindDebugger"
 
@@ -61,11 +45,11 @@ static void IterateExtensions(TFunction<void(IRewindDebuggerExtension* Extension
 	}
 }
 
-static void TraceSubobjects(UObject* OuterObject)
+static void TraceSubobjects(const UObject* OuterObject)
 {
 	TArray<UObject*> Subobjects;
 	GetObjectsWithOuter(OuterObject, Subobjects, true);
-	for (UObject* Subobject : Subobjects)
+	for (const UObject* Subobject : Subobjects)
 	{
 		TRACE_OBJECT_LIFETIME_BEGIN(Subobject);
 	}
@@ -82,31 +66,26 @@ FRewindDebugger::FRewindDebugger()
 	{
 		Runtime->ClearRecording.AddRaw(this, &FRewindDebugger::OnClearRecording);
 		Runtime->RecordingStarted.AddRaw(this, &FRewindDebugger::OnRecordingStarted);
-		Runtime->RecordingStarted.AddRaw(this, &FRewindDebugger::OnRecordingStopped);
+		Runtime->RecordingStopped.AddRaw(this, &FRewindDebugger::OnRecordingStopped);
 	}
-	
+
 	RewindDebugger::FRewindDebuggerTrackCreators::EnumerateCreators([this](const RewindDebugger::IRewindDebuggerTrackCreator* Creator)
-    {
-		Creator->GetTrackTypes(TrackTypes);
-    });
-	
+		{
+			Creator->GetTrackTypes(TrackTypes);
+		});
+
 	RecordingDuration.Set(0);
-	
+
 	UnrealInsightsModule = &FModuleManager::LoadModuleChecked<IUnrealInsightsModule>("TraceInsights");
 
-	if (GEditor->bIsSimulatingInEditor || GEditor->PlayWorld)
-	{
-		OnPIEStarted(true);
-	}
+	PreBeginPIEHandle = FEditorDelegates::PreBeginPIE.AddRaw(this, &FRewindDebugger::OnPIEStarted);
+	PausePIEHandle = FEditorDelegates::PausePIE.AddRaw(this, &FRewindDebugger::OnPIEPaused);
+	ResumePIEHandle = FEditorDelegates::ResumePIE.AddRaw(this, &FRewindDebugger::OnPIEResumed);
+	SingleStepPIEHandle = FEditorDelegates::SingleStepPIE.AddRaw(this, &FRewindDebugger::OnPIESingleStepped);
+	// Using ShutdownPIE instead of EndPIE to make sure all traces emitted during world EndPlay get processed before disabling channels
+	ShutdownPIEHandle = FEditorDelegates::ShutdownPIE.AddRaw(this, &FRewindDebugger::OnPIEStopped);
 
-	FEditorDelegates::PreBeginPIE.AddRaw(this, &FRewindDebugger::OnPIEStarted);
-	FEditorDelegates::PausePIE.AddRaw(this, &FRewindDebugger::OnPIEPaused);
-	FEditorDelegates::ResumePIE.AddRaw(this, &FRewindDebugger::OnPIEResumed);
-	FEditorDelegates::EndPIE.AddRaw(this, &FRewindDebugger::OnPIEStopped);
-	FEditorDelegates::SingleStepPIE.AddRaw(this, &FRewindDebugger::OnPIESingleStepped);
-
-	
-	DebugTargetActor.OnPropertyChanged = DebugTargetActor.OnPropertyChanged.CreateLambda([this](FString Target)
+	RootObjectName.OnPropertyChanged = RootObjectName.OnPropertyChanged.CreateLambda([this](FString Target)
 		{
 			URewindDebuggerSettings& Settings = URewindDebuggerSettings::Get();
 			if (Settings.DebugTargetActor != Target)
@@ -115,14 +94,14 @@ FRewindDebugger::FRewindDebugger()
 				Settings.Modify();
 				Settings.SaveConfig();
 			}
-		
-			TargetObjectIds.SetNum(0);
-			GetTargetObjectIds(TargetObjectIds);
-			// make sure all the SubObjects of the target actor have been traced
+
+			CandidateIds.SetNum(0);
+			GetTargetObjectIds(CandidateIds);
+			// make sure all the SubObjects of the root object have been traced
 #if OBJECT_TRACE_ENABLED
-			for (uint64 TargetObjectId : TargetObjectIds)
+			for (const RewindDebugger::FObjectId& TargetObjectId : CandidateIds)
 			{
-				if (UObject* TargetObject = FObjectTrace::GetObjectFromId(TargetObjectId))
+				if (const UObject* TargetObject = FObjectTrace::GetObjectFromId(TargetObjectId.GetMainId()))
 				{
 					TraceSubobjects(TargetObject);
 				}
@@ -133,47 +112,55 @@ FRewindDebugger::FRewindDebugger()
 		});
 
 	TickerHandle = FTSTicker::GetCoreTicker().AddTicker(TEXT("RewindDebugger"), 0.0f, [this](float DeltaTime)
-	{
-		QUICK_SCOPE_CYCLE_COUNTER(STAT_FRewindDebuggerModule_Tick);
+		{
+			QUICK_SCOPE_CYCLE_COUNTER(STAT_FRewindDebuggerModule_Tick);
 
-		Tick(DeltaTime);
+			Tick(DeltaTime);
 
-		return true;
-	});
+			return true;
+		});
 }
 
-FRewindDebugger::~FRewindDebugger() 
+FRewindDebugger::~FRewindDebugger()
 {
-	FEditorDelegates::PostPIEStarted.RemoveAll(this);
-	FEditorDelegates::PausePIE.RemoveAll(this);
-	FEditorDelegates::ResumePIE.RemoveAll(this);
-	FEditorDelegates::EndPIE.RemoveAll(this);
-	FEditorDelegates::SingleStepPIE.RemoveAll(this);
+	FEditorDelegates::PreBeginPIE.Remove(PreBeginPIEHandle);
+	FEditorDelegates::PausePIE.Remove(PausePIEHandle);
+	FEditorDelegates::ResumePIE.Remove(ResumePIEHandle);
+	FEditorDelegates::SingleStepPIE.Remove(SingleStepPIEHandle);
+	FEditorDelegates::ShutdownPIE.Remove(ShutdownPIEHandle);
 
-	FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
-	
+	FTSTicker::RemoveTicker(TickerHandle);
+
 	if (RewindDebugger::FRewindDebuggerRuntime* Runtime = RewindDebugger::FRewindDebuggerRuntime::Instance())
 	{
 		Runtime->RecordingStarted.RemoveAll(this);
 	}
 }
 
-void FRewindDebugger::Initialize() 
+void FRewindDebugger::Initialize()
 {
-	InternalInstance = new FRewindDebugger;
+	FRewindDebugger* Instance = new FRewindDebugger;
+	InternalInstance = Instance;
+
+	// Triggering callbacks after assigning the global instance
+	// so code called from the callback don't track to initialize the instance again.
+	if (GEditor->bIsSimulatingInEditor || GEditor->PlayWorld)
+	{
+		Instance->OnPIEStarted(true);
+	}
 }
 
-void FRewindDebugger::Shutdown() 
+void FRewindDebugger::Shutdown()
 {
 	delete InternalInstance;
 }
 
-void FRewindDebugger::OnComponentListChanged(const FOnComponentListChanged& InComponentListChangedDelegate)
+void FRewindDebugger::SetTrackListChangedDelegate(const FOnTrackListChanged& InTrackListChangedDelegate)
 {
-	ComponentListChangedDelegate = InComponentListChangedDelegate;
+	TrackListChangedDelegate = InTrackListChangedDelegate;
 }
 
-void FRewindDebugger::OnTrackCursor(const FOnTrackCursor& InTrackCursorDelegate)
+void FRewindDebugger::SetTrackCursorDelegate(const FOnTrackCursor& InTrackCursorDelegate)
 {
 	TrackCursorDelegate = InTrackCursorDelegate;
 }
@@ -185,7 +172,7 @@ void FRewindDebugger::OnPIEStarted(bool bSimulating)
 
 	if (ShouldAutoRecordOnPIE())
 	{
-		bQueueStartRecording = true;
+		StartRecording();
 	}
 }
 
@@ -193,18 +180,18 @@ void FRewindDebugger::OnPIEPaused(bool bSimulating)
 {
 	bPIESimulating = false;
 	ControlState = EControlState::Pause;
-	
+
+#if OBJECT_TRACE_ENABLED
 	if (IsRecording())
 	{
-    #if OBJECT_TRACE_ENABLED
-		UWorld* World = GetWorldToVisualize();
+		const UWorld* World = GetWorldToVisualize();
 		SetCurrentScrubTime(FObjectTrace::GetWorldElapsedTime(World));
-    #endif // OBJECT_TRACE_ENABLED
 	}
-	
+#endif // OBJECT_TRACE_ENABLED
+
 	if (ShouldAutoEject() && FPlayWorldCommandCallbacks::IsInPIE())
 	{
-		bool CanEject= false;
+		bool CanEject = false;
 		for (auto It = GUnrealEd->SlatePlayInEditorMap.CreateIterator(); It; ++It)
 		{
 			CanEject = CanEject || It.Value().DestinationSlateViewport.IsValid();
@@ -229,13 +216,13 @@ void FRewindDebugger::OnPIEResumed(bool bSimulating)
 
 void FRewindDebugger::OnPIESingleStepped(bool bSimulating)
 {
+#if OBJECT_TRACE_ENABLED
 	if (IsRecording())
 	{
-    #if OBJECT_TRACE_ENABLED
-		UWorld* World = GetWorldToVisualize();
+		const UWorld* World = GetWorldToVisualize();
 		SetCurrentScrubTime(FObjectTrace::GetWorldElapsedTime(World));
-    #endif // OBJECT_TRACE_ENABLED
 	}
+#endif // OBJECT_TRACE_ENABLED
 }
 
 
@@ -244,57 +231,35 @@ void FRewindDebugger::OnPIEStopped(bool bSimulating)
 	if (IsRecording() && bPIESimulating)
 	{
 #if OBJECT_TRACE_ENABLED
-		UWorld* World = GetWorldToVisualize();
+		const UWorld* World = GetWorldToVisualize();
 		SetCurrentScrubTime(FObjectTrace::GetWorldElapsedTime(World));
 #endif // OBJECT_TRACE_ENABLED
 	}
-	
+
 	bPIEStarted = false;
 	bPIESimulating = false;
 
 	StopRecording();
-	
+
 	bDisplayWorldIdValid = false;
 }
 
-bool FRewindDebugger::GetTargetActorPosition(FVector& OutPosition) const
+bool FRewindDebugger::GetRootObjectPosition(FVector& OutPosition) const
 {
-	OutPosition = TargetActorPosition;
-	return bTargetActorPositionValid;
+	OutPosition = RootObjectPosition.Get(FVector::ZeroVector);
+	return RootObjectPosition.IsSet();
 }
 
-uint64 FRewindDebugger::GetTargetActorId() const
+void FRewindDebugger::SetRootObjectPosition(const TOptional<FVector>& InPosition)
 {
-	if (DebugTargetActor.Get() == "")
-	{
-		return 0;
-	}
-
-	uint64 TargetActorId = 0;
-
-	if (const TraceServices::IAnalysisSession* Session = GetAnalysisSession())
-	{
-		if (const IGameplayProvider* GameplayProvider = Session->ReadProvider<IGameplayProvider>("GameplayProvider"))
-		{
-			GameplayProvider->EnumerateObjects(CurrentTraceRange.GetLowerBoundValue(), CurrentTraceRange.GetUpperBoundValue(), [this, &TargetActorId](const FObjectInfo& InObjectInfo)
-			{
-				if (DebugTargetActor.Get() == InObjectInfo.Name)
-				{
-					TargetActorId = InObjectInfo.Id;
-				}
-			});
-		}
-	}
-
-	return TargetActorId;
+	RootObjectPosition = InPosition;
 }
 
-
-void FRewindDebugger::GetTargetObjectIds(TArray<uint64>& OutTargetObjectIds) const
+void FRewindDebugger::GetTargetObjectIds(TArray<RewindDebugger::FObjectId>& OutTargetObjectIds) const
 {
 	OutTargetObjectIds.Empty(2);
 
-	if (DebugTargetActor.Get() == "")
+	if (RootObjectName.Get() == "")
 	{
 		return;
 	}
@@ -307,21 +272,21 @@ void FRewindDebugger::GetTargetObjectIds(TArray<uint64>& OutTargetObjectIds) con
 		{
 			GameplayProvider->EnumerateObjects(CurrentTraceRange.GetLowerBoundValue(), CurrentTraceRange.GetUpperBoundValue(), [this, &OutTargetObjectIds](const FObjectInfo& InObjectInfo)
 				{
-					if (DebugTargetActor.Get() == InObjectInfo.Name)
+					if (RootObjectName.Get() == InObjectInfo.Name)
 					{
-						OutTargetObjectIds.Add(InObjectInfo.Id);
+						OutTargetObjectIds.Add(InObjectInfo.GetId());
 					}
 				});
 		}
 	}
 
-	// make sure all the SubObjects of the target actor have been traced
+	// make sure all the SubObjects of the root object have been traced
 #if OBJECT_TRACE_ENABLED
 	if (IsRecording())
 	{
-		for (uint64 OutTargetObjectId : TargetObjectIds)
+		for (const RewindDebugger::FObjectId& CandidateId : CandidateIds)
 		{
-			if (UObject* TargetObject = FObjectTrace::GetObjectFromId(OutTargetObjectId))
+			if (const UObject* TargetObject = FObjectTrace::GetObjectFromId(CandidateId.GetMainId()))
 			{
 				TraceSubobjects(TargetObject);
 			}
@@ -330,22 +295,21 @@ void FRewindDebugger::GetTargetObjectIds(TArray<uint64>& OutTargetObjectIds) con
 #endif
 }
 
-
 void FRewindDebugger::RefreshDebugTracks()
 {
 	static const FName DebugMessageTrackName = "DebugMessageDummyTrack";
 	TRACE_CPUPROFILER_EVENT_SCOPE(FRewindDebugger::RefreshDebugTracks);
 
-	if (TargetObjectIds.Num() == 0)
+	if (CandidateIds.Num() == 0)
 	{
-		GetTargetObjectIds(TargetObjectIds);
+		GetTargetObjectIds(CandidateIds);
 	}
-	
-	FString DebugTargetActorName = DebugTargetActor.Get();
-	
-	if (TargetObjectIds.Num() == 0 && !DebugTargetActorName.IsEmpty())
+
+	const FString SelectionName = RootObjectName.Get();
+
+	if (CandidateIds.Num() == 0 && !SelectionName.IsEmpty())
 	{
-		// fallback codepath for when the target object is not found
+		// fallback code path for when the target object is not found
 
 		if (DebugTracks.Num() != 2)
 		{
@@ -354,79 +318,56 @@ void FRewindDebugger::RefreshDebugTracks()
 			DebugTracks.SetNum(2);
 		}
 
-		if (DebugTracks[1] == nullptr || DebugTracks[0] == nullptr || DebugTracks[0]->GetName().ToString() != DebugTargetActor.Get() )
+		if (DebugTracks[1] == nullptr || DebugTracks[0] == nullptr || DebugTracks[0]->GetName().ToString() != SelectionName)
 		{
-			DebugTracks[0] = MakeShared<FRewindDebuggerPlaceholderTrack>(FName(DebugTargetActorName), FText::FromString(DebugTargetActorName)); 
+			DebugTracks[0] = MakeShared<FRewindDebuggerPlaceholderTrack>(FName(SelectionName), FText::FromString(SelectionName));
 			DebugTracks[1] = MakeShared<FRewindDebuggerPlaceholderTrack>(DebugMessageTrackName, NSLOCTEXT("RewindDebugger", "No Debug Data", " - Start a recording to debug"));
-			ComponentListChangedDelegate.ExecuteIfBound();
+			OnTrackListChanged();
 		}
 	}
-	else
+	else if (DebugTracks.Num() || CandidateIds.Num())
 	{
-		if (const TraceServices::IAnalysisSession* Session = GetAnalysisSession())
-    	{
-    		TraceServices::FAnalysisSessionReadScope SessionReadScope(*Session);
-    
-    		UWorld* World = GetWorldToVisualize();
-    
-    		if (const IGameplayProvider* GameplayProvider = Session->ReadProvider<IGameplayProvider>("GameplayProvider"))
-    		{
-    
-    			bool bChanged = false;
-    
-    			// remove any existing tracks that don't match the current list of object ids
-    			for (int TrackIndex = DebugTracks.Num()-1; TrackIndex>=0; TrackIndex--)
-    			{
-    				uint64 TrackId = DebugTracks[TrackIndex]->GetObjectId();
-    				if (!TargetObjectIds.Contains(TrackId))
-    				{
-    					DebugTracks.RemoveAt(TrackIndex);
-    				}
-    			}
-    
-    			// add new tracks for current list of object ids if they don't already exist
-    			for (uint64 TargetObjectId : TargetObjectIds)
-    			{
-    				TSharedPtr<RewindDebugger::FRewindDebuggerTrack>* FoundTrack = DebugTracks.FindByPredicate([TargetObjectId](const TSharedPtr<RewindDebugger::FRewindDebuggerTrack>& Track) { return Track->GetObjectId() == TargetObjectId; });
-    
-    				if (!FoundTrack)
-    				{
-    					DebugTracks.Add(MakeShared<RewindDebugger::FRewindDebuggerObjectTrack>(TargetObjectId, DebugTargetActor.Get(), true));
-    					bChanged = true;
-    				}
-    			}
-    
-    			// update all tracks
-    			for (TSharedPtr<RewindDebugger::FRewindDebuggerTrack>& DebugTrack : DebugTracks )
-    			{
-    				if (DebugTrack->Update())
-    				{
-    					bChanged = true;
-    				}
-    			}
-    
-    			if (bChanged)
-    			{
-    				ComponentListChangedDelegate.ExecuteIfBound();
-    			}
-    		}
-    	}	
-	}
-}
+		bool bChanged = false;
 
-namespace
-{
-	static void DisableAllTraceChannels()
-	{
-		UE::Trace::EnumerateChannels([](const ANSICHAR* ChannelName, bool bEnabled, void*)
-						{
-							if (bEnabled)
-							{
-								FString ChannelNameFString(ChannelName);
-								UE::Trace::ToggleChannel(ChannelNameFString.GetCharArray().GetData(), false);
-							}
-						}
-						, nullptr);
+		// remove any existing tracks that don't match the current list of object ids
+		for (int TrackIndex = DebugTracks.Num() - 1; TrackIndex >= 0; TrackIndex--)
+		{
+			if (!CandidateIds.Contains(DebugTracks[TrackIndex]->GetAssociatedObjectId()))
+			{
+				DebugTracks.RemoveAt(TrackIndex);
+			}
+		}
+
+		// add new tracks for current list of object identifiers if they don't already exist
+		for (const RewindDebugger::FObjectId& CandidateIdentifier : CandidateIds)
+		{
+			const TSharedPtr<RewindDebugger::FRewindDebuggerTrack>* FoundTrack = DebugTracks.FindByPredicate(
+				[CandidateIdentifier](const TSharedPtr<RewindDebugger::FRewindDebuggerTrack>& Track)
+				{
+					return Track->GetAssociatedObjectId() == CandidateIdentifier;
+				});
+
+			if (!FoundTrack)
+			{
+				DebugTracks.Add(MakeShared<RewindDebugger::FRewindDebuggerObjectTrack>(CandidateIdentifier, RootObjectName.Get(), true));
+				bChanged = true;
+			}
+		}
+
+		// update all tracks
+		for (const TSharedPtr<RewindDebugger::FRewindDebuggerTrack>& DebugTrack : DebugTracks)
+		{
+			if (DebugTrack->Update())
+			{
+				UE_LOG(LogRewindDebugger, Verbose, TEXT("List changed by: '%s'"), *DebugTrack->GetDisplayName().ToString());
+				bChanged = true;
+			}
+		}
+
+		if (bChanged)
+		{
+			OnTrackListChanged();
+		}
 	}
 }
 
@@ -437,7 +378,12 @@ void FRewindDebugger::OnConnection()
 	FTraceAuxiliary::OnConnection.RemoveAll(this);
 }
 
-void FRewindDebugger::StartRecording()
+bool FRewindDebugger::CanStartRecording() const
+{
+	return !IsRecording() && bPIESimulating;
+}
+
+void FRewindDebugger::StartRecording() const
 {
 	if (!CanStartRecording())
 	{
@@ -454,33 +400,33 @@ void FRewindDebugger::OnClearRecording()
 {
 	ClearTrace();
 	RecordingDuration.Set(0);
-	TargetObjectIds.Empty(2);
-	bTargetActorPositionValid = false;
+	CandidateIds.Empty(2);
+	RootObjectPosition.Reset();
 
 	IterateExtensions([this](IRewindDebuggerExtension* Extension)
-	{
-		Extension->Clear(this);
-	}
+		{
+			Extension->Clear(this);
+		}
 	);
 }
 
 void FRewindDebugger::OnRecordingStarted()
 {
 	IterateExtensions([this](IRewindDebuggerExtension* Extension)
-	{
-		Extension->RecordingStarted(this);
-	}
+		{
+			Extension->RecordingStarted(this);
+		}
 	);
-	
+
 	UnrealInsightsModule->StartAnalysisForLastLiveSession(5.0);
 }
 
 void FRewindDebugger::OnRecordingStopped()
 {
 	IterateExtensions([this](IRewindDebuggerExtension* Extension)
-	{
-		Extension->RecordingStopped(this);
-	}
+		{
+			Extension->RecordingStopped(this);
+		}
 	);
 }
 
@@ -491,11 +437,11 @@ bool FRewindDebugger::CanOpenTrace() const
 
 
 void FRewindDebugger::OpenTrace(const FString& FilePath)
-{ 
+{
 	ClearTrace();
 
 	bDisplayWorldIdValid = false;
-	
+
 	IUnrealInsightsModule& TraceInsightsModule = FModuleManager::LoadModuleChecked<IUnrealInsightsModule>("TraceInsights");
 	TraceInsightsModule.StartAnalysisForTraceFile(*FilePath);
 
@@ -504,14 +450,14 @@ void FRewindDebugger::OpenTrace(const FString& FilePath)
 
 void FRewindDebugger::OpenTrace()
 {
-	FString FolderPath = "";
-	
+	const FString FolderPath = "";
+
 	TArray<FString> OutOpenFilenames;
 	if (IDesktopPlatform* DesktopPlatform = FDesktopPlatformModule::Get())
 	{
 		FString ExtensionStr;
 		ExtensionStr += TEXT("Unreal Trace|*.utrace|");
-	
+
 		DesktopPlatform->OpenFileDialog(
 			FSlateApplication::Get().FindBestParentWindowHandleForDialogs(nullptr),
 			LOCTEXT("OpenDialogTitle", "Open Rewind Debugger Recording").ToString(),
@@ -552,7 +498,7 @@ void FRewindDebugger::AttachToSession()
 
 		if (!bSuccess)
 		{
-			FMessageDialog::Open(EAppMsgType::Ok, LOCTEXT("FailedToConnectToSessionMessage", "Failed to connect to session"));	
+			FMessageDialog::Open(EAppMsgType::Ok, LOCTEXT("FailedToConnectToSessionMessage", "Failed to connect to session"));
 		}
 	}
 }
@@ -566,22 +512,22 @@ void FRewindDebugger::ClearTrace()
 {
 	StopRecording();
 	RecordingDuration.Set(0);
-	
-	TargetObjectIds.Empty();
+
+	CandidateIds.Empty();
 	CurrentTraceRange.SetLowerBoundValue(0);
 	CurrentTraceRange.SetUpperBoundValue(0);
 	RecordingDuration.Set(0.0);
 	SetCurrentScrubTime(0.0);
 
-	ComponentSelectionChanged(nullptr);
-	
+	TrackSelectionChanged(nullptr);
+
 	// update extensions
 	IterateExtensions([this](IRewindDebuggerExtension* Extension)
 		{
 			Extension->Clear(this);
 		}
 	);
-	
+
 	IUnrealInsightsModule& TraceInsightsModule = FModuleManager::LoadModuleChecked<IUnrealInsightsModule>("TraceInsights");
 	// only way I can find to clear the session is trying to load a name that doesn't exist.
 	TraceInsightsModule.StartAnalysisForTraceFile(TEXT("0"));
@@ -597,32 +543,31 @@ bool FRewindDebugger::CanSaveTrace() const
 
 void FRewindDebugger::SaveTrace(FString FileName)
 {
-
 	if (const TraceServices::IAnalysisSession* Session = GetAnalysisSession())
 	{
 		if (Session->IsAnalysisComplete())
 		{
-			FString SourceFileName = Session->GetName();
+			const FString SourceFileName = Session->GetName();
 
 			FPlatformFileManager& FileManager = FPlatformFileManager::Get();
 			IPlatformFile& PlatformFile = FileManager.GetPlatformFile();
 
 			PlatformFile.CopyFile(*FileName, *SourceFileName);
 		}
-		
+
 	}
 }
 
 void FRewindDebugger::SaveTrace()
 {
-	FString FolderPath = "";
-	
+	const FString FolderPath = "";
+
 	TArray<FString> OutFilenames;
 	if (IDesktopPlatform* DesktopPlatform = FDesktopPlatformModule::Get())
 	{
 		FString ExtensionStr;
 		ExtensionStr += TEXT("Rewind Debugger Recording |*.utrace|");
-	
+
 		DesktopPlatform->SaveFileDialog(
 			FSlateApplication::Get().FindBestParentWindowHandleForDialogs(nullptr),
 			LOCTEXT("SaveDialogTitle", "Save Rewind Debugger Recording").ToString(),
@@ -697,12 +642,12 @@ void FRewindDebugger::Pause()
 
 bool FRewindDebugger::IsPlaying() const
 {
-	return ControlState==EControlState::Play && !bPIESimulating;
+	return ControlState == EControlState::Play && !bPIESimulating;
 }
 
 bool FRewindDebugger::CanPlay() const
 {
-	return ControlState!=EControlState::Play && !bPIESimulating && RecordingDuration.Get() > 0;
+	return ControlState != EControlState::Play && !bPIESimulating && RecordingDuration.Get() > 0;
 }
 
 void FRewindDebugger::Play()
@@ -720,7 +665,7 @@ void FRewindDebugger::Play()
 
 bool FRewindDebugger::CanPlayReverse() const
 {
-	return ControlState!=EControlState::PlayReverse && !bPIESimulating && RecordingDuration.Get() > 0;
+	return ControlState != EControlState::PlayReverse && !bPIESimulating && RecordingDuration.Get() > 0;
 }
 
 void FRewindDebugger::PlayReverse()
@@ -761,30 +706,45 @@ void FRewindDebugger::ScrubToEnd()
 	}
 }
 
-void FRewindDebugger::Step(int frames)
+void FRewindDebugger::Step(const int32 InNumberOfFrames)
 {
 	if (CanScrub())
 	{
 		Pause();
 
+		if (FMath::Abs(InNumberOfFrames) == 1
+			&& SelectedTrack)
+		{
+			const TOptional<double> NewScrubTime = SelectedTrack->GetStepFrameTime(
+				InNumberOfFrames == 1
+					? RewindDebugger::EStepMode::Forward
+					: RewindDebugger::EStepMode::Backward
+				, CurrentScrubTime);
+
+			if (NewScrubTime.IsSet())
+			{
+				SetCurrentScrubTime(NewScrubTime.GetValue());
+				TrackCursorDelegate.ExecuteIfBound(false);
+				return;
+			}
+		}
+
 		if (const TraceServices::IAnalysisSession* Session = GetAnalysisSession())
 		{
 			TraceServices::FAnalysisSessionReadScope SessionReadScope(*Session);
-			UWorld* World = GetWorldToVisualize();
-
 			if (const IGameplayProvider* GameplayProvider = Session->ReadProvider<IGameplayProvider>("GameplayProvider"))
 			{
 				if (const IGameplayProvider::RecordingInfoTimeline* Recording = GameplayProvider->GetRecordingInfo(RecordingIndex))
 				{
-					uint64 EventCount = Recording->GetEventCount();
+					const uint64 EventCount = Recording->GetEventCount();
 
 					if (EventCount > 0)
 					{
-						ScrubTimeInformation.FrameIndex = FMath::Clamp<int64>(ScrubTimeInformation.FrameIndex + frames, 0, (int64)EventCount - 1);
+						ScrubTimeInformation.FrameIndex = FMath::Clamp<int64>(ScrubTimeInformation.FrameIndex + InNumberOfFrames, 0, (int64)EventCount - 1);
 						const FRecordingInfoMessage& Event = Recording->GetEvent(ScrubTimeInformation.FrameIndex);
 
 						SetCurrentScrubTime(Event.ElapsedTime);
-						
+
 						TrackCursorDelegate.ExecuteIfBound(false);
 					}
 				}
@@ -802,7 +762,6 @@ void FRewindDebugger::StepBackward()
 {
 	Step(-1);
 }
-
 
 void FRewindDebugger::ScrubToTime(double ScrubTime, bool bIsScrubbing)
 {
@@ -822,7 +781,7 @@ UWorld* FRewindDebugger::GetWorldToVisualize() const
 	UEditorEngine* EditorEngine = Cast<UEditorEngine>(GEngine);
 	if (GIsEditor && EditorEngine != nullptr && World == nullptr)
 	{
-		// lets use PlayWorld during PIE/Simulate and regular world from editor otherwise, to draw debug information
+		// let's use PlayWorld during PIE/Simulate and regular world from editor otherwise, to draw debug information
 		World = EditorEngine->PlayWorld != nullptr ? ToRawPtr(EditorEngine->PlayWorld) : EditorEngine->GetEditorWorldContext().World();
 	}
 
@@ -831,7 +790,7 @@ UWorld* FRewindDebugger::GetWorldToVisualize() const
 
 bool FRewindDebugger::IsRecording() const
 {
-	if (RewindDebugger::FRewindDebuggerRuntime* Runtime = RewindDebugger::FRewindDebuggerRuntime::Instance())
+	if (const RewindDebugger::FRewindDebuggerRuntime* Runtime = RewindDebugger::FRewindDebuggerRuntime::Instance())
 	{
 		return Runtime->IsRecording();
 	}
@@ -840,7 +799,7 @@ bool FRewindDebugger::IsRecording() const
 
 bool FRewindDebugger::IsTraceFileLoaded() const
 {
-	return GetAnalysisSession()!=nullptr && !bPIEStarted;
+	return GetAnalysisSession() != nullptr && !bPIEStarted;
 }
 
 void FRewindDebugger::SetCurrentViewRange(const TRange<double>& Range)
@@ -850,7 +809,7 @@ void FRewindDebugger::SetCurrentViewRange(const TRange<double>& Range)
 	{
 		GetScrubTimeInformation(CurrentViewRange.GetLowerBoundValue(), LowerBoundViewTimeInformation, RecordingIndex, Session);
 		GetScrubTimeInformation(CurrentViewRange.GetUpperBoundValue(), UpperBoundViewTimeInformation, RecordingIndex, Session);
-		
+
 		CurrentTraceRange.SetLowerBoundValue(LowerBoundViewTimeInformation.ProfileTime);
 		CurrentTraceRange.SetUpperBoundValue(UpperBoundViewTimeInformation.ProfileTime);
 	}
@@ -863,20 +822,20 @@ void FRewindDebugger::SetCurrentScrubTime(double Time)
 	if (const TraceServices::IAnalysisSession* Session = GetAnalysisSession())
 	{
 		GetScrubTimeInformation(CurrentScrubTime, ScrubTimeInformation, RecordingIndex, Session);
-		
+
 		TraceTime.Set(ScrubTimeInformation.ProfileTime);
 	}
 }
 
-void FRewindDebugger::GetScrubTimeInformation(double InDebugTime, FScrubTimeInformation & InOutTimeInformation, uint16 InRecordingIndex, const TraceServices::IAnalysisSession* AnalysisSession)
+void FRewindDebugger::GetScrubTimeInformation(double InDebugTime, FScrubTimeInformation& InOutTimeInformation, uint16 InRecordingIndex, const TraceServices::IAnalysisSession* AnalysisSession)
 {
 	const IGameplayProvider* GameplayProvider = AnalysisSession->ReadProvider<IGameplayProvider>("GameplayProvider");
 	const IAnimationProvider* AnimationProvider = AnalysisSession->ReadProvider<IAnimationProvider>("AnimationProvider");
-	
+
 	if (GameplayProvider && AnimationProvider)
 	{
 		TraceServices::FAnalysisSessionReadScope SessionReadScope(*AnalysisSession);
-		
+
 		if (const IGameplayProvider::RecordingInfoTimeline* Recording = GameplayProvider->GetRecordingInfo(InRecordingIndex))
 		{
 			const uint64 EventCount = Recording->GetEventCount();
@@ -887,7 +846,7 @@ void FRewindDebugger::GetScrubTimeInformation(double InDebugTime, FScrubTimeInfo
 				const FRecordingInfoMessage& FirstEvent = Recording->GetEvent(0);
 				const FRecordingInfoMessage& LastEvent = Recording->GetEvent(EventCount - 1);
 
-				// Check if we are outside of the recorded range, and apply the first or last frame
+				// Check if we are outside the recorded range, and apply the first or last frame
 				if (InDebugTime <= FirstEvent.ElapsedTime)
 				{
 					ScrubFrameIndex = FMath::Min<uint64>(1, EventCount - 1);
@@ -901,7 +860,7 @@ void FRewindDebugger::GetScrubTimeInformation(double InDebugTime, FScrubTimeInfo
 				{
 					const FRecordingInfoMessage& ScrubEvent = Recording->GetEvent(ScrubFrameIndex);
 					constexpr float MaxTimeDifferenceInSeconds = 15.0f / 60.0f;
-					
+
 					// Use linear search on smaller time differences
 					if (FMath::Abs(InDebugTime - ScrubEvent.ElapsedTime) <= MaxTimeDifferenceInSeconds)
 					{
@@ -950,8 +909,8 @@ void FRewindDebugger::GetScrubTimeInformation(double InDebugTime, FScrubTimeInfo
 					else
 					{
 						uint64 StartEventIndex = 0;
-						uint64 EndEventIndex = EventCount -1;
-						
+						uint64 EndEventIndex = EventCount - 1;
+
 						while (EndEventIndex - StartEventIndex > 1)
 						{
 							const uint64 MiddleEventIndex = ((StartEventIndex + EndEventIndex) / 2);
@@ -967,13 +926,13 @@ void FRewindDebugger::GetScrubTimeInformation(double InDebugTime, FScrubTimeInfo
 						}
 
 						// Ensure there is not frames between start and end index
-						check(EndEventIndex == StartEventIndex + 1)
+						check(EndEventIndex == StartEventIndex + 1);
 
 						const FRecordingInfoMessage& Event = Recording->GetEvent(StartEventIndex);
 						const FRecordingInfoMessage& NextEvent = Recording->GetEvent(EndEventIndex);
 
 						// Ensure debug time is between both frames time range
-						check (Event.ElapsedTime <= InDebugTime && NextEvent.ElapsedTime >= InDebugTime)
+						check(Event.ElapsedTime <= InDebugTime && NextEvent.ElapsedTime >= InDebugTime);
 
 						// Choose frame that is nearest to the debug time
 						if (InDebugTime - Event.ElapsedTime < NextEvent.ElapsedTime - InDebugTime)
@@ -986,7 +945,7 @@ void FRewindDebugger::GetScrubTimeInformation(double InDebugTime, FScrubTimeInfo
 						}
 					}
 				}
-				
+
 				const FRecordingInfoMessage& Event = Recording->GetEvent(ScrubFrameIndex);
 				InOutTimeInformation.FrameIndex = ScrubFrameIndex;
 				InOutTimeInformation.ProfileTime = Event.ProfileTime;
@@ -1005,28 +964,30 @@ const TraceServices::IAnalysisSession* FRewindDebugger::GetAnalysisSession() con
 	return UnrealInsightsModule ? UnrealInsightsModule->GetAnalysisSession().Get() : nullptr;
 }
 
-const FObjectInfo* FRewindDebugger::FindOwningActorInfo(const IGameplayProvider* GameplayProvider, uint64 ObjectId) const
+uint64 FRewindDebugger::GetRootObjectId() const
 {
-	const FClassInfo* ActorClassInfo = GameplayProvider->FindClassInfo(*AActor::StaticClass()->GetPathName());
-	
-	while(true)
+	return DebuggedObjects.Num() ? DebuggedObjects[0]->GetUObjectId() : RewindDebugger::FObjectId::InvalidId;
+}
+
+const FObjectInfo* FRewindDebugger::FindTypedOuterInfo(TNotNull<const UStruct*> InType, TNotNull<const IGameplayProvider*> InGameplayProvider, const uint64 InObjectId) const
+{
+	const FClassInfo* TypeInfo = InGameplayProvider->FindClassInfo(*InType->GetPathName());
+
+	uint64 ObjectId(InObjectId);
+	while (true)
 	{
-		const FObjectInfo& ObjectInfo = GameplayProvider->GetObjectInfo(ObjectId);
-		if (GameplayProvider->IsSubClassOf(ObjectInfo.ClassId, ActorClassInfo->Id))
+		const FObjectInfo& ObjectInfo = InGameplayProvider->GetObjectInfo(ObjectId);
+		if (InGameplayProvider->IsSubClassOf(ObjectInfo.ClassId, TypeInfo->Id))
 		{
 			return &ObjectInfo;
 		}
-		else
+
+		if (!ObjectInfo.GetOuterId().IsSet())
 		{
-			if (ObjectInfo.OuterId != 0)
-			{
-				ObjectId = ObjectInfo.OuterId;
-			}
-			else
-			{
-				return nullptr;
-			}
+			return nullptr;
 		}
+
+		ObjectId = ObjectInfo.GetOuterUObjectId();
 	}
 }
 
@@ -1034,18 +995,9 @@ void FRewindDebugger::Tick(float DeltaTime)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FRewindDebugger::Tick);
 
-	if (bQueueStartRecording)
-	{
-		StartRecording();
-		bQueueStartRecording = false;
-	}
-
 	if (const TraceServices::IAnalysisSession* Session = GetAnalysisSession())
 	{
-		const IAnimationProvider* AnimationProvider = Session->ReadProvider<IAnimationProvider>("AnimationProvider");
-		const IGameplayProvider* GameplayProvider = Session->ReadProvider<IGameplayProvider>("GameplayProvider");
-		
-		if (AnimationProvider && GameplayProvider)
+		if (const IGameplayProvider* GameplayProvider = Session->ReadProvider<IGameplayProvider>("GameplayProvider"))
 		{
 			TraceServices::FAnalysisSessionReadScope SessionReadScope(*Session);
 
@@ -1053,39 +1005,37 @@ void FRewindDebugger::Tick(float DeltaTime)
 			if (IsTraceFileLoaded() && !bDisplayWorldIdValid)
 			{
 				GameplayProvider->EnumerateWorlds([this](const FWorldInfo& WorldInfo)
-           		{
-					if (WorldInfo.Type == FWorldInfo::EType::PIE)
 					{
-						if(WorldInfo.NetMode == FWorldInfo::ENetMode::Client && WorldInfo.PIEInstanceId == 1)
+						if (WorldInfo.Type == FWorldInfo::EType::PIE)
+						{
+							if (WorldInfo.NetMode == FWorldInfo::ENetMode::Client && WorldInfo.PIEInstanceId == 1)
+							{
+								DisplayWorldId = WorldInfo.Id;
+								bDisplayWorldIdValid = true;
+							}
+							if (WorldInfo.NetMode == FWorldInfo::ENetMode::Standalone && WorldInfo.PIEInstanceId == 0)
+							{
+								DisplayWorldId = WorldInfo.Id;
+								bDisplayWorldIdValid = true;
+							}
+						}
+						else if (WorldInfo.Type == FWorldInfo::EType::Game)
 						{
 							DisplayWorldId = WorldInfo.Id;
 							bDisplayWorldIdValid = true;
 						}
-						if(WorldInfo.NetMode == FWorldInfo::ENetMode::Standalone && WorldInfo.PIEInstanceId == 0)
-						{
-							DisplayWorldId = WorldInfo.Id;
-							bDisplayWorldIdValid = true;
-						}
-					}
-					else if (WorldInfo.Type == FWorldInfo::EType::Game)
-					{
-						DisplayWorldId = WorldInfo.Id;
-						bDisplayWorldIdValid = true;
-					}
-           		});
+					});
 			}
 
-			double RecordingDurationValue = GameplayProvider->GetRecordingDuration();
+			const double RecordingDurationValue = GameplayProvider->GetRecordingDuration();
 			if (IsTraceFileLoaded() && RecordingDurationValue > RecordingDuration.Get())
 			{
 				// while trace file is loading up, force the trace range to update.
 				SetCurrentViewRange(GetCurrentViewRange());
 			}
 			RecordingDuration.Set(RecordingDurationValue);
-			
+
 			RefreshDebugTracks();
-			
-			UWorld* World = GetWorldToVisualize();
 
 			if (bPIESimulating)
 			{
@@ -1095,19 +1045,21 @@ void FRewindDebugger::Tick(float DeltaTime)
 					SetCurrentScrubTime(RecordingDurationValue);
 					TrackCursorDelegate.ExecuteIfBound(false);
 				}
-				bTargetActorPositionValid = false;
+
+				// The debug position is only expected to be set outside of PIE
+				RootObjectPosition.Reset();
 			}
 			else
 			{
-				if (RecordingDuration.Get() > 0 && CurrentScrubTime <= RecordingDuration.Get()) 
+				if (RecordingDuration.Get() > 0 && CurrentScrubTime <= RecordingDuration.Get())
 				{
 					if (ControlState == EControlState::Play || ControlState == EControlState::PlayReverse)
 					{
-						float PlaybackRate = URewindDebuggerSettings::Get().PlaybackRate;
+						const float PlaybackRate = URewindDebuggerSettings::Get().PlaybackRate;
 						TRACE_CPUPROFILER_EVENT_SCOPE(FRewindDebugger::Tick_UpdatePlayback);
-						float Rate = PlaybackRate * (ControlState == EControlState::Play ? 1 : -1);
+						const float Rate = PlaybackRate * (ControlState == EControlState::Play ? 1 : -1);
 						SetCurrentScrubTime(FMath::Clamp(CurrentScrubTime + Rate * DeltaTime, 0.0f, RecordingDuration.Get()));
-						TrackCursorDelegate.ExecuteIfBound(Rate<0);
+						TrackCursorDelegate.ExecuteIfBound(Rate < 0);
 
 						if (CurrentScrubTime == 0 || CurrentScrubTime == RecordingDuration.Get())
 						{
@@ -1116,66 +1068,8 @@ void FRewindDebugger::Tick(float DeltaTime)
 						}
 					}
 
-					SetCurrentScrubTime(CurrentScrubTime);// update trace time
-					
-					const double CurrentTraceTime = TraceTime.Get();
-					if (CurrentTraceTime != PreviousTraceTime)
-					{
-						TRACE_CPUPROFILER_EVENT_SCOPE(FRewindDebugger::Tick_UpdateActorPosition);
-						PreviousTraceTime = CurrentTraceTime;
-
-						const TraceServices::IFrameProvider& FrameProvider = TraceServices::ReadFrameProvider(*Session);
-						TraceServices::FFrame Frame;
-						if (FrameProvider.GetFrameFromTime(ETraceFrameType::TraceFrameType_Game, CurrentTraceTime, Frame))
-						{
-							bool bNewActor = false;
-							if (!TargetObjectIds.Contains(TargetActorIdForMesh))
-							{
-								AnimationProvider->EnumerateSkeletalMeshPoseTimelines([this, &bNewActor, GameplayProvider](uint64 ObjectId, const IAnimationProvider::SkeletalMeshPoseTimeline& TimelineData)
-								{
-									// until we have actor transforms traced out, the first (from a non-server) skeletal mesh component transform on the target actor be used as as the actor position
-
-									if (const FWorldInfo* WorldInfo = GameplayProvider->FindWorldInfoFromObject(ObjectId))
-									{
-										if (WorldInfo->NetMode != FWorldInfo::ENetMode::DedicatedServer)
-										{
-											if (const FObjectInfo* ActorInfo = FindOwningActorInfo(GameplayProvider, ObjectId))
-											{
-												if (TargetObjectIds.Contains(ActorInfo->Id))
-												{
-													bNewActor = true;
-													TargetActorIdForMesh = ActorInfo->Id;
-													TargetActorMeshId = ObjectId;
-												}
-											}
-										}
-									}
-								});
-							}
-						
-						
-							AnimationProvider->ReadSkeletalMeshPoseTimeline(TargetActorMeshId, [this, &Frame, bNewActor](const IAnimationProvider::SkeletalMeshPoseTimeline& TimelineData, bool bHasCurves)
-							{
-								const FSkeletalMeshPoseMessage * PoseMessage = nullptr;
-
-								// Get last pose in frame
-								TimelineData.EnumerateEvents(Frame.StartTime, Frame.EndTime,
-									[&PoseMessage](double InStartTime, double InEndTime, uint32 InDepth, const FSkeletalMeshPoseMessage& InPoseMessage)
-									{
-										PoseMessage = &InPoseMessage;
-										return TraceServices::EEventEnumerate::Continue;
-									});
-
-								// Update position based on pose
-								if (PoseMessage)
-								{
-									// mark the target position as invalid for a frame when the actor changes, so it will be treated as a teleport by the camera system
-									bTargetActorPositionValid = !bNewActor;
-									TargetActorPosition = PoseMessage->ComponentToWorld.GetTranslation();
-								}
-							});
-						}
-					}
+					// update trace time
+					SetCurrentScrubTime(CurrentScrubTime);
 				}
 			}
 		}
@@ -1190,24 +1084,36 @@ void FRewindDebugger::Tick(float DeltaTime)
 	}
 }
 
+void FRewindDebugger::OnTrackListChanged()
+{
+	TrackListChangedDelegate.ExecuteIfBound();
+
+	IterateExtensions([this](IRewindDebuggerExtension* Extension)
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*Extension->GetName());
+			Extension->OnTrackListChanged(this);
+		}
+	);
+}
+
 void FRewindDebugger::OpenDetailsPanel()
 {
 	bIsDetailsPanelOpen = true;
-	ComponentSelectionChanged(SelectedTrack);
+	TrackSelectionChanged(SelectedTrack);
 }
 
-void FRewindDebugger::ComponentSelectionChanged(TSharedPtr<RewindDebugger::FRewindDebuggerTrack> SelectedObject)
+void FRewindDebugger::TrackSelectionChanged(const TSharedPtr<RewindDebugger::FRewindDebuggerTrack> InSelectedTrack)
 {
-	SelectedTrack = SelectedObject;
+	SelectedTrack = InSelectedTrack;
 
 	if (bIsDetailsPanelOpen)
 	{
-		FLevelEditorModule& LevelEditorModule = FModuleManager::GetModuleChecked<FLevelEditorModule>("LevelEditor");
-		TSharedPtr<FTabManager> LevelEditorTabManager = LevelEditorModule.GetLevelEditorTabManager();
-		
-		 // if we now have no selection, don't force the tab into focus - this happens when tracks disappear and can cause PIE to lose focus while playing
-		bool bInvokeAsInactive = !SelectedTrack.IsValid();
-		TSharedPtr<SDockTab> DetailsTab = LevelEditorTabManager->TryInvokeTab(FRewindDebuggerModule::DetailsTabName, bInvokeAsInactive);
+		const FLevelEditorModule& LevelEditorModule = FModuleManager::GetModuleChecked<FLevelEditorModule>("LevelEditor");
+		const TSharedPtr<FTabManager> LevelEditorTabManager = LevelEditorModule.GetLevelEditorTabManager();
+
+		// if we now have no selection, don't force the tab into focus - this happens when tracks disappear and can cause PIE to lose focus while playing
+		const bool bInvokeAsInactive = !SelectedTrack.IsValid();
+		const TSharedPtr<SDockTab> DetailsTab = LevelEditorTabManager->TryInvokeTab(FRewindDebuggerModule::DetailsTabName, bInvokeAsInactive);
 
 		if (DetailsTab.IsValid())
 		{
@@ -1243,27 +1149,26 @@ void FRewindDebugger::UpdateDetailsPanel(TSharedRef<SDockTab> DetailsTab)
 	}
 }
 
-void FRewindDebugger::RegisterComponentContextMenu()
+void FRewindDebugger::RegisterTrackContextMenu()
 {
-	UToolMenu* Menu = UToolMenus::Get()->FindMenu("RewindDebugger.ComponentContextMenu");
-	
-	FToolMenuSection& Section = Menu->FindOrAddSection("SelectedTrack");
-	
-	FToolMenuEntry& Entry = Section.AddDynamicEntry(NAME_None, FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& InSection)
-	{
-		const UComponentContextMenuContext* Context = InSection.FindContext<UComponentContextMenuContext>();
+	UToolMenu* Menu = UToolMenus::Get()->FindMenu(FRewindDebuggerModule::TrackContextMenuName);
 
-		if (Context && Context->SelectedTrack.IsValid())
+	FToolMenuSection& Section = Menu->FindOrAddSection("SelectedTrack");
+
+	Section.AddDynamicEntry(NAME_None, FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& InSection)
 		{
-			Context->SelectedTrack->BuildContextMenu(InSection);
-		}
-	}));
+			const URewindDebuggerTrackContextMenuContext* Context = InSection.FindContext<URewindDebuggerTrackContextMenuContext>();
+			if (Context && Context->SelectedTrack.IsValid())
+			{
+				Context->SelectedTrack->BuildContextMenu(InSection);
+			}
+		}));
 }
 
 void FRewindDebugger::MakeOtherWorldsMenu(UToolMenu* Menu)
 {
-	FRewindDebugger* RewindDebugger = FRewindDebugger::Instance();
-	
+	const FRewindDebugger* RewindDebugger = Instance();
+
 	FToolMenuSection& Section = Menu->AddSection("Other Worlds", LOCTEXT("Other Worlds", "Other Worlds"));
 
 	if (const TraceServices::IAnalysisSession* Session = RewindDebugger->GetAnalysisSession())
@@ -1272,76 +1177,76 @@ void FRewindDebugger::MakeOtherWorldsMenu(UToolMenu* Menu)
 		const IGameplayProvider* GameplayProvider = Session->ReadProvider<IGameplayProvider>("GameplayProvider");
 
 		GameplayProvider->EnumerateWorlds([GameplayProvider, &Section](const FWorldInfo& WorldInfo)
-		{
-			const FObjectInfo* ObjectInfo = GameplayProvider->FindObjectInfo(WorldInfo.Id);
-			FString Name = ObjectInfo->Name;
+			{
+				const FObjectInfo* ObjectInfo = GameplayProvider->FindObjectInfo(WorldInfo.Id);
+				FString Name = ObjectInfo->Name;
 
-			if(WorldInfo.NetMode == FWorldInfo::ENetMode::DedicatedServer)
-			{
-				return;
-			}
-			else if (WorldInfo.Type == FWorldInfo::EType::Game || WorldInfo.Type == FWorldInfo::EType::PIE)
-			{
-				return;
-			}
-			else
-			{
-				if (WorldInfo.Type == FWorldInfo::EType::Editor)
+				if (WorldInfo.NetMode == FWorldInfo::ENetMode::DedicatedServer)
 				{
-					Name = Name + " (Editor)";
+					return;
 				}
-				else if (WorldInfo.Type == FWorldInfo::EType::Inactive)
+				else if (WorldInfo.Type == FWorldInfo::EType::Game || WorldInfo.Type == FWorldInfo::EType::PIE)
 				{
-					Name = Name + " (Editor)";
+					return;
 				}
-				else if (WorldInfo.Type == FWorldInfo::EType::EditorPreview)
+				else
 				{
-					Name = Name + " (Editor Preview)";
+					if (WorldInfo.Type == FWorldInfo::EType::Editor)
+					{
+						Name = Name + " (Editor)";
+					}
+					else if (WorldInfo.Type == FWorldInfo::EType::Inactive)
+					{
+						Name = Name + " (Editor)";
+					}
+					else if (WorldInfo.Type == FWorldInfo::EType::EditorPreview)
+					{
+						Name = Name + " (Editor Preview)";
+					}
+					else if (WorldInfo.Type == FWorldInfo::EType::GamePreview)
+					{
+						Name = Name + " (Game Preview)";
+					}
+					else if (WorldInfo.Type == FWorldInfo::EType::GameRPC)
+					{
+						Name = Name + " (Game RPC)";
+					}
 				}
-				else if (WorldInfo.Type == FWorldInfo::EType::GamePreview)
-				{
-					Name = Name + " (Game Preview)";
-				}
-				else if (WorldInfo.Type == FWorldInfo::EType::GameRPC)
-				{
-					Name = Name + " (Game RPC)";
-				}
-			}
-		
-			Section.AddMenuEntry(FName(ObjectInfo->Name,WorldInfo.Id),
-								FText::FromString(Name),
-								FText(),
-								FSlateIcon(),
-								FUIAction( FExecuteAction::CreateLambda([World = WorldInfo.Id]()
-								{
-									FRewindDebugger::Instance()->SetDisplayWorld(World);
-								}),
-								FCanExecuteAction(),
-								FIsActionChecked::CreateLambda([World = WorldInfo.Id]()
-								{
-									return FRewindDebugger::Instance()->DisplayWorldId == World;
-								})),
-								EUserInterfaceActionType::Check
-							);
-		
-		});
+
+				Section.AddMenuEntry(FName(ObjectInfo->Name, WorldInfo.Id),
+					FText::FromString(Name),
+					FText(),
+					FSlateIcon(),
+					FUIAction(FExecuteAction::CreateLambda([World = WorldInfo.Id]()
+						{
+							Instance()->SetDisplayWorld(World);
+						}),
+						FCanExecuteAction(),
+						FIsActionChecked::CreateLambda([World = WorldInfo.Id]()
+							{
+								return Instance()->DisplayWorldId == World;
+							})),
+					EUserInterfaceActionType::Check
+				);
+
+			});
 	}
 }
 
 void FRewindDebugger::SetDisplayWorld(uint64 WorldId)
 {
 	DisplayWorldId = WorldId;
-	
+
 	IterateExtensions([this](IRewindDebuggerExtension* Extension)
-	{
-		Extension->Clear(this);
-		Extension->Update(0.0,this);
-	});
+		{
+			Extension->Clear(this);
+			Extension->Update(0.0, this);
+		});
 }
 void FRewindDebugger::MakeWorldsMenu(UToolMenu* Menu)
 {
-	FRewindDebugger* RewindDebugger = FRewindDebugger::Instance();
-	
+	const FRewindDebugger* RewindDebugger = Instance();
+
 	FToolMenuSection& ServerWorldsSection = Menu->AddSection("Server Worlds", LOCTEXT("Server", "Server"));
 	FToolMenuSection& GameWorldsSection = Menu->AddSection("Game Worlds", LOCTEXT("Game Worlds", "Game Worlds"));
 	FToolMenuSection& OtherWorldsSection = Menu->AddSection("Other Worlds", LOCTEXT("Other Worlds", "Other Worlds"));
@@ -1350,204 +1255,213 @@ void FRewindDebugger::MakeWorldsMenu(UToolMenu* Menu)
 		LOCTEXT("Other Worlds", "Other Worlds"),
 		LOCTEXT("Other Worlds Tooltip", "Additional worlds such as  Editor Preview worlds"),
 		FNewToolMenuChoice(
-			FNewToolMenuDelegate::CreateStatic(FRewindDebugger::MakeOtherWorldsMenu)
-			));
-	
+			FNewToolMenuDelegate::CreateStatic(MakeOtherWorldsMenu)
+		));
+
 	if (const TraceServices::IAnalysisSession* Session = RewindDebugger->GetAnalysisSession())
 	{
 		TraceServices::FAnalysisSessionReadScope SessionReadScope(*Session);
 		const IGameplayProvider* GameplayProvider = Session->ReadProvider<IGameplayProvider>("GameplayProvider");
 
-		GameplayProvider->EnumerateWorlds([GameplayProvider,&GameWorldsSection, &OtherWorldsSection, &ServerWorldsSection](const FWorldInfo& WorldInfo)
-		{
-			const FObjectInfo* ObjectInfo = GameplayProvider->FindObjectInfo(WorldInfo.Id);
-			FString Name = ObjectInfo->Name;
+		GameplayProvider->EnumerateWorlds([GameplayProvider, &GameWorldsSection, &OtherWorldsSection, &ServerWorldsSection](const FWorldInfo& WorldInfo)
+			{
+				const FObjectInfo* ObjectInfo = GameplayProvider->FindObjectInfo(WorldInfo.Id);
+				FString Name = ObjectInfo->Name;
 
-			FToolMenuSection* Section = &OtherWorldsSection;
+				FToolMenuSection* Section = &OtherWorldsSection;
 
-			if(WorldInfo.NetMode == FWorldInfo::ENetMode::DedicatedServer)
-			{
-				Section = &ServerWorldsSection;
-				Name = Name + " (Server)";
-			}
-			else if (WorldInfo.Type == FWorldInfo::EType::Game || WorldInfo.Type == FWorldInfo::EType::PIE)
-			{
-				Section = &GameWorldsSection;
-				if(WorldInfo.NetMode == FWorldInfo::ENetMode::Client && WorldInfo.PIEInstanceId >= 0)
+				if (WorldInfo.NetMode == FWorldInfo::ENetMode::DedicatedServer)
 				{
-					Name = Name + " (Client " + FString::FromInt(WorldInfo.PIEInstanceId) + ")";
+					Section = &ServerWorldsSection;
+					Name = Name + " (Server)";
 				}
-				if(WorldInfo.NetMode == FWorldInfo::ENetMode::Standalone && WorldInfo.PIEInstanceId >= 0)
+				else if (WorldInfo.Type == FWorldInfo::EType::Game || WorldInfo.Type == FWorldInfo::EType::PIE)
 				{
-					Name = Name + " (Standalone " + FString::FromInt(WorldInfo.PIEInstanceId) + ")";
+					Section = &GameWorldsSection;
+					if (WorldInfo.NetMode == FWorldInfo::ENetMode::Client && WorldInfo.PIEInstanceId >= 0)
+					{
+						Name = Name + " (Client " + FString::FromInt(WorldInfo.PIEInstanceId) + ")";
+					}
+					if (WorldInfo.NetMode == FWorldInfo::ENetMode::Standalone && WorldInfo.PIEInstanceId >= 0)
+					{
+						Name = Name + " (Standalone " + FString::FromInt(WorldInfo.PIEInstanceId) + ")";
+					}
 				}
-			}
-			else
-			{
-				return;
-			}
-			
-			Section->AddMenuEntry(FName(ObjectInfo->Name,WorldInfo.Id),
-								FText::FromString(Name),
-								FText(),
-								FSlateIcon(),
-								FUIAction( FExecuteAction::CreateLambda([World = WorldInfo.Id]()
-								{
-									FRewindDebugger::Instance()->SetDisplayWorld(World);
-								}),
-								FCanExecuteAction(),
-								FIsActionChecked::CreateLambda([World = WorldInfo.Id]()
-								{
-									return FRewindDebugger::Instance()->DisplayWorldId == World;
-								})),
-								EUserInterfaceActionType::Check
-							);
-		});
+				else
+				{
+					return;
+				}
+
+				Section->AddMenuEntry(FName(ObjectInfo->Name, WorldInfo.Id),
+					FText::FromString(Name),
+					FText(),
+					FSlateIcon(),
+					FUIAction(FExecuteAction::CreateLambda([World = WorldInfo.Id]()
+						{
+							Instance()->SetDisplayWorld(World);
+						}),
+						FCanExecuteAction(),
+						FIsActionChecked::CreateLambda([World = WorldInfo.Id]()
+							{
+								return Instance()->DisplayWorldId == World;
+							})),
+					EUserInterfaceActionType::Check
+				);
+			});
 	}
 }
 
 void FRewindDebugger::RegisterToolBar()
 {
 	UToolMenu* Menu = UToolMenus::Get()->RegisterMenu("RewindDebugger.ToolBar", NAME_None, EMultiBoxType::ToolBar);
-	
+
 	FToolMenuSection& Section = Menu->FindOrAddSection("VCRControls");
 	const FRewindDebuggerCommands& Commands = FRewindDebuggerCommands::Get();
 	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
-			Commands.FirstFrame,
-			FText(),
-			TAttribute<FText>(),
-			FSlateIcon("RewindDebuggerStyle", "RewindDebugger.FirstFrame.small")));
-	
+		Commands.FirstFrame,
+		FText(),
+		TAttribute<FText>(),
+		FSlateIcon("RewindDebuggerStyle", "RewindDebugger.FirstFrame.small")));
+
 	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
-			Commands.PreviousFrame,
-			FText(),
-			TAttribute<FText>(),
-			FSlateIcon("RewindDebuggerStyle", "RewindDebugger.PreviousFrame.small")));
-			
+		Commands.PreviousFrame,
+		FText(),
+		TAttribute<FText>::CreateLambda([]()
+			{
+				FText Override;
+				if (Instance()->SelectedTrack.IsValid())
+				{
+					Override = Instance()->SelectedTrack->GetStepCommandTooltip(RewindDebugger::EStepMode::Backward);
+				}
+
+				return Override.IsEmpty() ? FRewindDebuggerCommands::Get().PreviousFrame->GetDescription() : Override;
+			}),
+		FSlateIcon("RewindDebuggerStyle", "RewindDebugger.PreviousFrame.small")));
+
 	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
-				Commands.ReversePlay,
-				FText(),
-				TAttribute<FText>(),
-				FSlateIcon("RewindDebuggerStyle", "RewindDebugger.ReversePlay.small")));
-	
+		Commands.ReversePlay,
+		FText(),
+		TAttribute<FText>(),
+		FSlateIcon("RewindDebuggerStyle", "RewindDebugger.ReversePlay.small")));
+
 	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
-				Commands.Pause,
-				FText(),
-				FText::Format(LOCTEXT("PauseButtonTooltip", "{0} ({1})"), Commands.Pause->GetDescription(), Commands.PauseOrPlay->GetInputText()),
-				FSlateIcon("RewindDebuggerStyle", "RewindDebugger.Pause.small")));
-	
+		Commands.Pause,
+		FText(),
+		FText::Format(LOCTEXT("PauseButtonTooltip", "{0} ({1})"), Commands.Pause->GetDescription(), Commands.PauseOrPlay->GetInputText()),
+		FSlateIcon("RewindDebuggerStyle", "RewindDebugger.Pause.small")));
+
 	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
-				Commands.Play,
-				FText(),
-				FText::Format(LOCTEXT("PlayButtonTooltip", "{0} ({1})"), Commands.Play->GetDescription(), Commands.PauseOrPlay->GetInputText()),
-				FSlateIcon("RewindDebuggerStyle", "RewindDebugger.Play.small")));
+		Commands.Play,
+		FText(),
+		FText::Format(LOCTEXT("PlayButtonTooltip", "{0} ({1})"), Commands.Play->GetDescription(), Commands.PauseOrPlay->GetInputText()),
+		FSlateIcon("RewindDebuggerStyle", "RewindDebugger.Play.small")));
 
 	Section.AddEntry(
-    		FToolMenuEntry::InitComboButton(
-    			"PlaybackRate",
-    			FToolUIActionChoice(),
-    			FNewToolMenuChoice(
-    				FNewToolMenuDelegate::CreateLambda([](UToolMenu* InNewToolMenu)
-    				{
-    					FToolMenuSection& Section = InNewToolMenu->AddSection("PlaybackSpeed", LOCTEXT("Playback Speed", "Playback Speed"));
-    					
+		FToolMenuEntry::InitComboButton(
+			"PlaybackRate",
+			FToolUIActionChoice(),
+			FNewToolMenuChoice(
+				FNewToolMenuDelegate::CreateLambda([](UToolMenu* InNewToolMenu)
+					{
+						FToolMenuSection& Section = InNewToolMenu->AddSection("PlaybackSpeed", LOCTEXT("Playback Speed", "Playback Speed"));
+
 						Section.AddEntry(
 							FToolMenuEntry::InitMenuEntry(
-								"001",LOCTEXT("0.1","0.1"), LOCTEXT("Set playback speed to 0.1", "Set playback speed to 0.1"), FSlateIcon(),
+								"001", LOCTEXT("0.1", "0.1"), LOCTEXT("Set playback speed to 0.1", "Set playback speed to 0.1"), FSlateIcon(),
 								FUIAction(
-								FExecuteAction::CreateLambda([]()
-									{ 
-										URewindDebuggerSettings::Get().PlaybackRate = 0.1;
-									}),
+									FExecuteAction::CreateLambda([]()
+										{
+											URewindDebuggerSettings::Get().PlaybackRate = 0.1;
+										}),
 									FCanExecuteAction(),
 									FIsActionChecked::CreateLambda([]
-									{
-										return FMath::IsNearlyEqual(URewindDebuggerSettings::Get().PlaybackRate, 0.1);
-									})
-									)
-									, EUserInterfaceActionType::RadioButton
+										{
+											return FMath::IsNearlyEqual(URewindDebuggerSettings::Get().PlaybackRate, 0.1);
+										})
 								)
-    					);
+								, EUserInterfaceActionType::RadioButton
+							)
+						);
 						Section.AddEntry(
 							FToolMenuEntry::InitMenuEntry(
-								"025",LOCTEXT("0.25","0.25"), LOCTEXT("Set playback speed to 0.25", "Set playback speed to 0.25"), FSlateIcon(),
+								"025", LOCTEXT("0.25", "0.25"), LOCTEXT("Set playback speed to 0.25", "Set playback speed to 0.25"), FSlateIcon(),
 								FUIAction(
-								FExecuteAction::CreateLambda([]()
-									{ 
-										URewindDebuggerSettings::Get().PlaybackRate = 0.25;
-									}),
+									FExecuteAction::CreateLambda([]()
+										{
+											URewindDebuggerSettings::Get().PlaybackRate = 0.25;
+										}),
 									FCanExecuteAction(),
 									FIsActionChecked::CreateLambda([]
-									{
-										return FMath::IsNearlyEqual(URewindDebuggerSettings::Get().PlaybackRate, 0.25);
-									})
-									)
-									, EUserInterfaceActionType::RadioButton
+										{
+											return FMath::IsNearlyEqual(URewindDebuggerSettings::Get().PlaybackRate, 0.25);
+										})
+								)
+								, EUserInterfaceActionType::RadioButton
 							)
-    					);
-    					Section.AddEntry(
+						);
+						Section.AddEntry(
 							FToolMenuEntry::InitMenuEntry(
-								"05",LOCTEXT("0.5","0.5"), LOCTEXT("Set playback speed to 0.5", "Set playback speed to 0.5"), FSlateIcon(),
+								"05", LOCTEXT("0.5", "0.5"), LOCTEXT("Set playback speed to 0.5", "Set playback speed to 0.5"), FSlateIcon(),
 								FUIAction(
-								FExecuteAction::CreateLambda([]()
-									{ 
-										URewindDebuggerSettings::Get().PlaybackRate = 0.5;
-									}),
+									FExecuteAction::CreateLambda([]()
+										{
+											URewindDebuggerSettings::Get().PlaybackRate = 0.5;
+										}),
 									FCanExecuteAction(),
 									FIsActionChecked::CreateLambda([]
-									{
-										return FMath::IsNearlyEqual(URewindDebuggerSettings::Get().PlaybackRate, 0.5);
-									})
-									)
-									, EUserInterfaceActionType::RadioButton
+										{
+											return FMath::IsNearlyEqual(URewindDebuggerSettings::Get().PlaybackRate, 0.5);
+										})
+								)
+								, EUserInterfaceActionType::RadioButton
 							)
 						);
 
 						Section.AddEntry(
 							FToolMenuEntry::InitMenuEntry(
-								"1",LOCTEXT("1","1"), LOCTEXT("Set playback speed to 1", "Set playback speed to 1"), FSlateIcon(),
+								"1", LOCTEXT("1", "1"), LOCTEXT("Set playback speed to 1", "Set playback speed to 1"), FSlateIcon(),
 								FUIAction(
-								FExecuteAction::CreateLambda([]()
-									{ 
-										URewindDebuggerSettings::Get().PlaybackRate = 1;
-									}),
+									FExecuteAction::CreateLambda([]()
+										{
+											URewindDebuggerSettings::Get().PlaybackRate = 1;
+										}),
 									FCanExecuteAction(),
 									FIsActionChecked::CreateLambda([]
-									{
-										return FMath::IsNearlyEqual(URewindDebuggerSettings::Get().PlaybackRate, 1);
-									})
-									)
-									, EUserInterfaceActionType::RadioButton
+										{
+											return FMath::IsNearlyEqual(URewindDebuggerSettings::Get().PlaybackRate, 1);
+										})
+								)
+								, EUserInterfaceActionType::RadioButton
 							)
 						);
-    					
-    					Section.AddEntry(
+
+						Section.AddEntry(
 							FToolMenuEntry::InitMenuEntry(
-								"2",LOCTEXT("2","2"), LOCTEXT("Set playback speed to 2", "Set playback speed to 2"), FSlateIcon(),
+								"2", LOCTEXT("2", "2"), LOCTEXT("Set playback speed to 2", "Set playback speed to 2"), FSlateIcon(),
 								FUIAction(
-								FExecuteAction::CreateLambda([]()
-									{ 
-										URewindDebuggerSettings::Get().PlaybackRate = 2;
-									}),
+									FExecuteAction::CreateLambda([]()
+										{
+											URewindDebuggerSettings::Get().PlaybackRate = 2;
+										}),
 									FCanExecuteAction(),
 									FIsActionChecked::CreateLambda([]
-									{
-										return FMath::IsNearlyEqual(URewindDebuggerSettings::Get().PlaybackRate, 2);
-									})
-									)
-									, EUserInterfaceActionType::RadioButton
+										{
+											return FMath::IsNearlyEqual(URewindDebuggerSettings::Get().PlaybackRate, 2);
+										})
+								)
+								, EUserInterfaceActionType::RadioButton
 							)
 						);
 
 						Section.AddEntry(
 							FToolMenuEntry::InitWidget(
-								"EditInSequencerMenu", 
+								"EditInSequencerMenu",
 								SNew(SNumericEntryBox<float>)
-									.Value_Lambda([]()
+								.Value_Lambda([]()
 									{
 										return URewindDebuggerSettings::Get().PlaybackRate;
 									})
-									.OnValueChanged_Lambda([](float Value)
+								.OnValueChanged_Lambda([](float Value)
 									{
 										URewindDebuggerSettings::Get().PlaybackRate = Value;
 									}),
@@ -1555,124 +1469,132 @@ void FRewindDebugger::RegisterToolBar()
 								true, false, true
 							)
 						);
-    				})
-    			),
-				FText(),
-    			LOCTEXT("PlaybackRate_Tooltip", "Playback Options"),
-				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Sequencer.PlaybackOptions")
-    		)
-    	);
+					})
+			),
+			FText(),
+			LOCTEXT("PlaybackRate_Tooltip", "Playback Options"),
+			FSlateIcon(FAppStyle::GetAppStyleSetName(), "Sequencer.PlaybackOptions")
+		)
+	);
 
 	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
-				Commands.NextFrame,
-				FText(),
-				TAttribute<FText>(),
-				FSlateIcon("RewindDebuggerStyle", "RewindDebugger.NextFrame.small")));
-	
-	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
-				Commands.LastFrame,
-				FText(),
-				TAttribute<FText>(),
-				FSlateIcon("RewindDebuggerStyle", "RewindDebugger.LastFrame.small")));
+		Commands.NextFrame,
+		FText(),
+		TAttribute<FText>::CreateLambda([]()
+			{
+				FText Override;
+				if (Instance()->SelectedTrack.IsValid())
+				{
+					Override = Instance()->SelectedTrack->GetStepCommandTooltip(RewindDebugger::EStepMode::Forward);
+				}
+
+				return Override.IsEmpty() ? FRewindDebuggerCommands::Get().NextFrame->GetDescription() : Override;
+			}),
+		FSlateIcon("RewindDebuggerStyle", "RewindDebugger.NextFrame.small")));
 
 	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
-				Commands.StartRecording,
-				FText(),
-				TAttribute<FText>(),
-				FSlateIcon("RewindDebuggerStyle", "RewindDebugger.StartRecording.small")));
-				
+		Commands.LastFrame,
+		FText(),
+		TAttribute<FText>(),
+		FSlateIcon("RewindDebuggerStyle", "RewindDebugger.LastFrame.small")));
 
 	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
-				Commands.StopRecording,
-				FText(),
-				TAttribute<FText>(),
-				FSlateIcon("RewindDebuggerStyle", "RewindDebugger.StopRecording.small")));
+		Commands.StartRecording,
+		FText(),
+		TAttribute<FText>(),
+		FSlateIcon("RewindDebuggerStyle", "RewindDebugger.StartRecording.small")));
+
+
+	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
+		Commands.StopRecording,
+		FText(),
+		TAttribute<FText>(),
+		FSlateIcon("RewindDebuggerStyle", "RewindDebugger.StopRecording.small")));
 
 	Section.AddSeparator(NAME_None);
 
+	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
+		Commands.AttachToSession,
+		FText(),
+		TAttribute<FText>(),
+		FSlateIcon("RewindDebuggerStyle", "RewindDebugger.ConnectToSession")));
 
 	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
-				Commands.AttachToSession,
-				FText(),
-				TAttribute<FText>(),
-				FSlateIcon("RewindDebuggerStyle", "RewindDebugger.ConnectToSession")));
-				
-	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
-				Commands.OpenTrace,
-				FText(),
-				TAttribute<FText>(),
-				 FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.FolderOpen")));
-	
-	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
-    			Commands.SaveTrace,
-				FText(),
-    			TAttribute<FText>(),
-    			 FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Save")));
-				 
-	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
-				Commands.ClearTrace,
-				FText(),
-				TAttribute<FText>(),
-				 FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Delete")));
+		Commands.OpenTrace,
+		FText(),
+		TAttribute<FText>(),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.FolderOpen")));
 
-	
 	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
-				Commands.AutoEject,
-				FText(),
-				TAttribute<FText>(),
-				FSlateIcon("RewindDebuggerStyle", "RewindDebugger.AutoEject")));
-					Section.AddSeparator(NAME_None);
-                				
+		Commands.SaveTrace,
+		FText(),
+		TAttribute<FText>(),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Save")));
+
 	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
-				Commands.AutoRecord,
-				FText(),
-				TAttribute<FText>(),
-				FSlateIcon("RewindDebuggerStyle", "RewindDebugger.AutoRecord")));
-	
+		Commands.ClearTrace,
+		FText(),
+		TAttribute<FText>(),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Delete")));
+
+	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
+		Commands.AutoEject,
+		FText(),
+		TAttribute<FText>(),
+		FSlateIcon("RewindDebuggerStyle", "RewindDebugger.AutoEject")));
+
+	Section.AddSeparator(NAME_None);
+
+	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
+		Commands.AutoRecord,
+		FText(),
+		TAttribute<FText>(),
+		FSlateIcon("RewindDebuggerStyle", "RewindDebugger.AutoRecord")));
+
 	Section.AddSeparator("NAME_None");
 
 	Section.AddEntry(FToolMenuEntry::InitComboButton(
 		"Display World",
 		FUIAction(
 			FExecuteAction(),
-			FCanExecuteAction::CreateLambda([](){ return FRewindDebugger::Instance()->IsTraceFileLoaded(); })
-			),
+			FCanExecuteAction::CreateLambda([]() { return Instance()->IsTraceFileLoaded(); })
+		),
 		FNewToolMenuDelegate::CreateStatic(&FRewindDebugger::MakeWorldsMenu),
 		LOCTEXT("Display World", "Display World"),
 		LOCTEXT("Display World Tooltip", "When loading trace files, only the objects (Such as Skeletal Meshes) from the world selected here will be spawned for preview")
-		));
-	
+	));
+
 	Menu->SetStyleSet(&FAppStyle::Get());
 	Menu->StyleName = "PaletteToolBar";
 }
 
 
-void FRewindDebugger::ComponentDoubleClicked(TSharedPtr<RewindDebugger::FRewindDebuggerTrack> SelectedObject)
+void FRewindDebugger::TrackDoubleClicked(TSharedPtr<RewindDebugger::FRewindDebuggerTrack> InSelectedTrack)
 {
-	if (!SelectedObject.IsValid())
+	if (!InSelectedTrack.IsValid())
 	{
 		return;
 	}
-	
-	SelectedTrack = SelectedObject;
+
+	SelectedTrack = InSelectedTrack;
 	SelectedTrack->HandleDoubleClick();
 }
 
-TSharedPtr<SWidget> FRewindDebugger::BuildComponentContextMenu() const
+TSharedPtr<SWidget> FRewindDebugger::BuildTrackContextMenu() const
 {
-	UComponentContextMenuContext* MenuContext = NewObject<UComponentContextMenuContext>();
-	MenuContext->SelectedObject = GetSelectedComponent();
+	URewindDebuggerTrackContextMenuContext* MenuContext = NewObject<URewindDebuggerTrackContextMenuContext>();
+	MenuContext->SelectedObject = GetSelectedObject();
 	MenuContext->SelectedTrack = SelectedTrack;
-	
+
 	if (SelectedTrack.IsValid())
 	{
 		// build a list of class hierarchy names to make it easier for extensions to enable menu entries by type
 		if (const TraceServices::IAnalysisSession* Session = GetAnalysisSession())
 		{
 			TraceServices::FAnalysisSessionReadScope SessionReadScope(*Session);
-	
+
 			const IGameplayProvider* GameplayProvider = Session->ReadProvider<IGameplayProvider>("GameplayProvider");
-			const FObjectInfo& ObjectInfo = GameplayProvider->GetObjectInfo(SelectedTrack->GetObjectId());
+			const FObjectInfo& ObjectInfo = GameplayProvider->GetObjectInfo(SelectedTrack->GetAssociatedObjectId());
 			uint64 ClassId = ObjectInfo.ClassId;
 			while (ClassId != 0)
 			{
@@ -1683,27 +1605,44 @@ TSharedPtr<SWidget> FRewindDebugger::BuildComponentContextMenu() const
 		}
 	}
 
-	return UToolMenus::Get()->GenerateWidget("RewindDebugger.ComponentContextMenu", FToolMenuContext(MenuContext));
- }
+	return UToolMenus::Get()->GenerateWidget(FRewindDebuggerModule::TrackContextMenuName, FToolMenuContext(MenuContext));
+}
 
 
-TSharedPtr<FDebugObjectInfo> FRewindDebugger::GetSelectedComponent() const
+TSharedPtr<FDebugObjectInfo> FRewindDebugger::GetSelectedObject() const
 {
-	if (!SelectedComponent.IsValid())
-	{
-		SelectedComponent = MakeShared<FDebugObjectInfo>(0, "");
-	}
-	
 	if (SelectedTrack.IsValid())
 	{
-		SelectedComponent->ObjectId = SelectedTrack->GetObjectId();
-		SelectedComponent->ObjectName = SelectedTrack->GetDisplayName().ToString();
-		return SelectedComponent;
+		if (!SelectedObject.IsValid())
+		{
+			SelectedObject = MakeShared<FDebugObjectInfo>();
+		}
+
+		SelectedObject->Id = SelectedTrack->GetAssociatedObjectId();
+		SelectedObject->ObjectName = SelectedTrack->GetDisplayName().ToString();
+		return SelectedObject;
 	}
-	else
+
+	return TSharedPtr<FDebugObjectInfo>();
+}
+
+void FRewindDebugger::SetObjectToDebug(const RewindDebugger::FObjectId ObjectId)
+{
+	if (IsObjectCurrentlyDebugged(ObjectId.GetMainId()))
 	{
-		return TSharedPtr<FDebugObjectInfo>();
+		return;
 	}
+
+	if (GetAnalysisSession() == nullptr)
+	{
+		UE_LOG(LogRewindDebugger, Log, TEXT("Unable to set the object to debug since there is no active session"));
+		return;
+	}
+
+	CandidateIds.Reset(1);
+	CandidateIds.Push(ObjectId);
+
+	RefreshDebugTracks();
 }
 
 TSharedPtr<RewindDebugger::FRewindDebuggerTrack> FRewindDebugger::GetSelectedTrack() const
@@ -1711,50 +1650,68 @@ TSharedPtr<RewindDebugger::FRewindDebuggerTrack> FRewindDebugger::GetSelectedTra
 	return SelectedTrack;
 }
 
-// build a component tree that's compatible with the public api from 5.0 for GetDebugComponents.
-void FRewindDebugger::RefreshDebugComponents(TArray<TSharedPtr<RewindDebugger::FRewindDebuggerTrack>>& InTracks, TArray<TSharedPtr<FDebugObjectInfo>>& OutComponents)
+void FRewindDebugger::SelectTrack(RewindDebugger::FObjectId ObjectId)
 {
-	OutComponents.SetNum(0, EAllowShrinking::No);
-	for(TSharedPtr<RewindDebugger::FRewindDebuggerTrack>& Track : InTracks)
+	using namespace RewindDebugger;
+	for (const TSharedPtr<FRewindDebuggerTrack>& Track : DebugTracks)
 	{
-		int Index = OutComponents.Num();
-		OutComponents.Add(MakeShared<FDebugObjectInfo>(Track->GetObjectId(), Track->GetDisplayName().ToString()));
-		TArray<TSharedPtr<RewindDebugger::FRewindDebuggerTrack>> TrackChildren;
-		Track->IterateSubTracks([&TrackChildren](TSharedPtr<RewindDebugger::FRewindDebuggerTrack> Child) { TrackChildren.Add(Child); });
-		RefreshDebugComponents(TrackChildren, OutComponents[Index]->Children);
-	}
-}
-
-TArray<TSharedPtr<FDebugObjectInfo>>& FRewindDebugger::GetDebugComponents()
-{
-	RefreshDebugComponents(DebugTracks, DebugComponents);
-	return DebugComponents;
-}
-
-bool FRewindDebugger::IsContainedByDebugComponent(uint64 ObjectId) const
-{
-	for(auto Track : DebugTracks)
-	{
-		if (Track->GetObjectId() == ObjectId)
-		{
-			return true;
-		}
-
-		bool Found = false;
-		Track->IterateSubTracks( [ObjectId, &Found] (TSharedPtr<RewindDebugger::FRewindDebuggerTrack> Child)
-		{
-			if (Child->GetObjectId() == ObjectId)
+		if (FRewindDebuggerTrack::Visit(Track, [this, ObjectId](const TSharedPtr<FRewindDebuggerTrack>& Track)
 			{
-				Found = true;
-				// Todo: want to stop iteration here
-			}
-		});
+				if (Track->GetAssociatedObjectId() == ObjectId)
+				{
+					TrackSelectionChanged(Track);
+					return FRewindDebuggerTrack::EVisitResult::Break;
+				}
 
-		if (Found)
+				return FRewindDebuggerTrack::EVisitResult::Continue;
+			}) == FRewindDebuggerTrack::EVisitResult::Break)
+		{
+			break;
+		}
+	}
+}
+
+// build a tree that's compatible with the public api from 5.0 for GetDebuggedObjects.
+void FRewindDebugger::RefreshDebuggedObjects(TArray<TSharedPtr<RewindDebugger::FRewindDebuggerTrack>>& InTracks, TArray<TSharedPtr<FDebugObjectInfo>>& OutObjects)
+{
+	using namespace RewindDebugger;
+
+	OutObjects.SetNum(0, EAllowShrinking::No);
+	for (const TSharedPtr<FRewindDebuggerTrack>& Track : InTracks)
+	{
+		FRewindDebuggerTrack::Visit(Track, [&OutObjects](const TSharedPtr<FRewindDebuggerTrack>& Track)
+		{
+			OutObjects.Add(MakeShared<FDebugObjectInfo>(Track->GetAssociatedObjectId(), Track->GetDisplayName().ToString()));
+			return FRewindDebuggerTrack::EVisitResult::Continue;
+		});
+	}
+}
+
+TArray<TSharedPtr<FDebugObjectInfo>>& FRewindDebugger::GetDebuggedObjects()
+{
+	RefreshDebuggedObjects(DebugTracks, DebuggedObjects);
+	return DebuggedObjects;
+}
+
+bool FRewindDebugger::IsObjectCurrentlyDebugged(uint64 InObjectId) const
+{
+	using namespace RewindDebugger;
+	for (const TSharedPtr<FRewindDebuggerTrack>& Track : DebugTracks)
+	{
+		if (FRewindDebuggerTrack::Visit(Track, [InObjectId](TSharedPtr<FRewindDebuggerTrack> Track)
+			{
+				if (Track->GetUObjectId() == InObjectId)
+				{
+					return FRewindDebuggerTrack::EVisitResult::Break;
+				}
+
+				return FRewindDebuggerTrack::EVisitResult::Continue;
+			}) == FRewindDebuggerTrack::EVisitResult::Break)
 		{
 			return true;
 		}
 	}
+
 	return false;
 }
 

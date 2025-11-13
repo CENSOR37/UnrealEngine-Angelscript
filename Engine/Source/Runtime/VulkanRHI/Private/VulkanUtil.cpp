@@ -31,6 +31,28 @@ FVulkanDynamicRHI*	GVulkanRHI = nullptr;
 
 extern CORE_API bool GIsGPUCrashed;
 
+void SetVulkanResourceName(FVulkanDevice* Device, FVulkanTexture* Texture, const TCHAR* Name)
+{
+#if VULKAN_ENABLE_IMAGE_TRACKING_LAYER
+	VulkanRHI::BindDebugLabelName(Texture->Image, Name);
+#endif
+
+#if VULKAN_ENABLE_DUMP_LAYER
+// TODO: this dies in the printf on android. Needs investigation.
+#if !PLATFORM_ANDROID
+	VulkanRHI::PrintfBegin(*FString::Printf(TEXT("vkDebugMarkerSetObjectNameEXT(0x%p=%s)\n"), Texture->Image, Name));
+#endif
+#endif
+
+#if VULKAN_ENABLE_DRAW_MARKERS
+	if (PFN_vkSetDebugUtilsObjectNameEXT SetDebugName = Device->GetSetDebugName())
+	{
+		FAnsiString AnsiName(Name);
+		VulkanRHI::SetDebugName(SetDebugName, Device->GetHandle(), Texture->Image, GetData(AnsiName));
+	}
+#endif
+}
+
 #if (RHI_NEW_GPU_PROFILER == 0)
 
 static FString		EventDeepString(TEXT("EventTooDeep"));
@@ -392,11 +414,22 @@ void FVulkanGPUProfiler::EndFrame()
 #endif // (RHI_NEW_GPU_PROFILER == 0)
 
 #if NV_AFTERMATH
-void ConditionallyAddShader(const FVulkanShader* Value, TArray<const FVulkanShader*>& Shaders, TSet<const FVulkanShader*>& ShaderSet)
+struct FShaderPair
+{
+	const FRHIShader*    RHIShader = nullptr;
+	const FVulkanShader* VulkanShader = nullptr;
+};
+
+template<typename T>
+void ConditionallyAddShader(const T* Value, TArray<FShaderPair>& Shaders, TSet<const FRHIShader*>& ShaderSet)
 {
 	if (Value && !ShaderSet.Contains(Value))
 	{
-		Shaders.Add(Value);
+		Shaders.Add(FShaderPair {
+			static_cast<const FRHIShader*>(Value),
+			static_cast<const FVulkanShader*>(Value),
+		});
+		
 		ShaderSet.Add(Value);
 	}
 }
@@ -414,8 +447,8 @@ void AftermathLateAssociate(float TimeLimitSeconds, uint32 FrameLimit)
 
 	UE_LOG(LogVulkanRHI, Log, TEXT("Starting late shader associations..."));
 
-	TArray<const FVulkanShader*> Shaders;
-	TSet<const FVulkanShader*>   ShaderSet;
+	TArray<FShaderPair>     Shaders;
+	TSet<const FRHIShader*> ShaderSet;
 
 	uint32_t IgnoredPipelines = 0;
 
@@ -437,7 +470,7 @@ void AftermathLateAssociate(float TimeLimitSeconds, uint32 FrameLimit)
 				checkNoEntry();
 			case RRT_GraphicsPipelineState:
 			{
-				auto* Pipeline = static_cast<FVulkanRHIGraphicsPipelineState*>(Resource);
+				auto* Pipeline = static_cast<FVulkanGraphicsPipelineState*>(Resource);
 					
 				if (IsPipelineUnused(Pipeline->FrameCounter, FrameLimit))
 				{
@@ -510,26 +543,35 @@ void AftermathLateAssociate(float TimeLimitSeconds, uint32 FrameLimit)
 		{
 			UE_CALL_ONCE([Elapsed]
 			{
-				UE_LOG(LogVulkanRHI, Warning, TEXT("Late shader associations timed out at %f.5ms"), Elapsed);
+				UE_LOG(LogVulkanRHI, Warning, TEXT("Late shader associations timed out at %.0fs"), Elapsed);
 			});
 			return;
 		}
 
-		const FVulkanShader*      Shader = Shaders[Index];
-		FVulkanShader::FSpirvCode Code   = Shader->GetSpirvCode();
+		FShaderPair               Shader = Shaders[Index];
+		FVulkanShader::FSpirvCode Code   = Shader.VulkanShader->GetSpirvCode();
 
-		ANSICHAR EntryPointName[1024];
-		Shader->GetEntryPoint(EntryPointName, 1024);
-
+		FString DebugName;
+		if (Shader.RHIShader->HasShaderName())
+		{
+			DebugName = Shader.RHIShader->GetShaderName();	
+		}
+		else
+		{
+			ANSICHAR AnsiName[1024];
+			Shader.VulkanShader->GetEntryPoint(AnsiName, 1024);
+			DebugName = AnsiName;
+		}
+		
 		UE::RHICore::Nvidia::Aftermath::RegisterShaderBinary(
 			Code.GetCodeView().GetData(),
 			Code.GetCodeView().Num() * sizeof(uint32_t),
-			FString(EntryPointName)
+			DebugName
 		);
 	});
 	
 	double TimeMS = FPlatformTime::ToMilliseconds64(FPlatformTime::Cycles64() - CycleStart);
-	UE_LOG(LogVulkanRHI, Log, TEXT("Created late shader associations, took %f.5ms"), TimeMS);
+	UE_LOG(LogVulkanRHI, Log, TEXT("Created late shader associations, took %.0fms"), TimeMS);
 }
 #endif // NV_AFTERMATH
 
@@ -588,8 +630,8 @@ FVulkanGPUFence::FVulkanGPUFence(FVulkanDevice& InDevice, FName InName)
 	{
 		VkEventCreateInfo EventCreateInfo;
 		ZeroVulkanStruct(EventCreateInfo, VK_STRUCTURE_TYPE_EVENT_CREATE_INFO);
-		VERIFYVULKANRESULT(VulkanRHI::vkCreateEvent(InDevice.GetInstanceHandle(), &EventCreateInfo, VULKAN_CPU_ALLOCATOR, &Event));
-		VERIFYVULKANRESULT(VulkanRHI::vkResetEvent(InDevice.GetInstanceHandle(), Event));
+		VERIFYVULKANRESULT(VulkanRHI::vkCreateEvent(InDevice.GetHandle(), &EventCreateInfo, VULKAN_CPU_ALLOCATOR, &Event));
+		VERIFYVULKANRESULT(VulkanRHI::vkResetEvent(InDevice.GetHandle(), Event));
 	}
 }
 
@@ -608,7 +650,7 @@ void FVulkanGPUFence::Clear()
 
 	if (Event)
 	{
-		VERIFYVULKANRESULT(VulkanRHI::vkResetEvent(Device.GetInstanceHandle(), Event));
+		VERIFYVULKANRESULT(VulkanRHI::vkResetEvent(Device.GetHandle(), Event));
 		SubmittedSyncPoint = nullptr;
 	}
 }
@@ -622,7 +664,7 @@ bool FVulkanGPUFence::Poll() const
 
 	if (Event && SubmittedSyncPoint.IsValid() && SubmittedSyncPoint->IsComplete())
 	{
-		return (VulkanRHI::vkGetEventStatus(Device.GetInstanceHandle(), Event) == VK_EVENT_SET);
+		return (VulkanRHI::vkGetEventStatus(Device.GetHandle(), Event) == VK_EVENT_SET);
 	}
 
 	return false;
@@ -648,7 +690,10 @@ void FVulkanDynamicRHI::RHIWriteGPUFence_TopOfPipe(FRHICommandListBase& RHICmdLi
 	check(Fence);
 
 	checkf(!Fence->SubmittedSyncPoint.IsValid() && !Fence->CompletedSyncPoint.IsValid(), TEXT("The fence for the current GPU node has already been issued."));
-	Fence->CompletedSyncPoint = CreateVulkanSyncPoint();
+
+	// When using minimal submits, the simple threading scheme means we can push back when fence results are communicated
+	const EVulkanSyncPointType SyncPointType = Device->UseMinimalSubmits() ? EVulkanSyncPointType::Context : EVulkanSyncPointType::GPUAndCPU;
+	Fence->CompletedSyncPoint = FVulkanSyncPoint::Create(SyncPointType, TEXT("GPUFence"));
 
 	if (Fence->Event)
 	{
@@ -656,22 +701,22 @@ void FVulkanDynamicRHI::RHIWriteGPUFence_TopOfPipe(FRHICommandListBase& RHICmdLi
 	}
 
 	Fence->NumPendingWriteCommands.Increment();
-	RHICmdList.EnqueueLambda([Fence](FRHICommandListBase& CmdList)
+	RHICmdList.EnqueueLambda([FenceRef=TRefCountPtr<FVulkanGPUFence>(Fence), CompletedSyncPoint=Fence->CompletedSyncPoint, SubmittedSyncPoint=Fence->SubmittedSyncPoint](FRHICommandListBase& CmdList)
 	{
 		FVulkanCommandListContext& Context = FVulkanCommandListContext::Get(CmdList);
 
-		if (Fence->Event)
+		if (FenceRef->Event)
 		{
-			VulkanRHI::vkCmdSetEvent(Context.GetCommandBuffer().GetHandle(), Fence->Event, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
-			Context.AddSubmissionEvent(Fence->SubmittedSyncPoint);
-			Context.AddPendingSyncPoint(Fence->CompletedSyncPoint);
+			VulkanRHI::vkCmdSetEvent(Context.GetCommandBuffer().GetHandle(), FenceRef->Event, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+			Context.AddSubmissionEvent(SubmittedSyncPoint);
+			Context.AddPendingSyncPoint(CompletedSyncPoint);
 		}
 		else
 		{
-			Context.SignalSyncPoint(Fence->CompletedSyncPoint);
+			Context.SignalSyncPoint(CompletedSyncPoint);
 		}
 
-		Fence->NumPendingWriteCommands.Decrement();
+		FenceRef->NumPendingWriteCommands.Decrement();
 	});
 }
 
@@ -679,7 +724,7 @@ namespace VulkanRHI
 {
 	VkBuffer CreateBuffer(FVulkanDevice* InDevice, VkDeviceSize Size, VkBufferUsageFlags BufferUsageFlags, VkMemoryRequirements& OutMemoryRequirements)
 	{
-		VkDevice Device = InDevice->GetInstanceHandle();
+		VkDevice Device = InDevice->GetHandle();
 		VkBuffer Buffer = VK_NULL_HANDLE;
 
 		VkBufferCreateInfo BufferCreateInfo;
@@ -750,7 +795,8 @@ namespace VulkanRHI
 			break;
 		}
 
-#define VULKAN_PRINT_ERROR_MSG(Verbosity) UE_LOG(LogVulkanRHI, Error, TEXT("%s failed, VkResult=%d\n at %s:%u \n with error %s"), ANSI_TO_TCHAR(VkFunction), (int32)Result, ANSI_TO_TCHAR(Filename), Line, *ErrorString)
+		FString Message = FString::Printf(TEXT("%s failed, VkResult=%d\n at %s:%u \n with error %s"), ANSI_TO_TCHAR(VkFunction), (int32)Result, ANSI_TO_TCHAR(Filename), Line, *ErrorString);
+#define VULKAN_PRINT_ERROR_MSG(Verbosity) UE_LOG(LogVulkanRHI, Verbosity, TEXT("%s"), *Message)
 
 		if (GIsGPUCrashed)
 		{
@@ -769,7 +815,7 @@ namespace VulkanRHI
 				}
 
 				// This function does not return.
-				GVulkanRHI->TerminateOnGPUCrash();
+				GVulkanRHI->TerminateOnGPUCrash(*Message);
 			}
 			else
 			{
@@ -837,7 +883,7 @@ void FVulkanDynamicRHI::DumpCrashMarkers()
 
 	if (Device->GetOptionalExtensions().HasEXTDeviceFault)
 	{
-		const VkDevice DeviceHandle = Device->GetInstanceHandle();
+		const VkDevice DeviceHandle = Device->GetHandle();
 			VkResult Result;
 
 			VkDeviceFaultCountsEXT FaultCounts;
@@ -1002,7 +1048,7 @@ void FVulkanDynamicRHI::DumpCrashMarkers()
 
 
 
-void FVulkanDynamicRHI::TerminateOnGPUCrash()
+void FVulkanDynamicRHI::TerminateOnGPUCrash(const TCHAR* Message)
 {
 	DumpCrashMarkers();
 
@@ -1024,13 +1070,15 @@ void FVulkanDynamicRHI::TerminateOnGPUCrash()
 		UE_DEBUG_BREAK();
 	}
 
-		// Force shutdown, we can't do anything useful anymore.
+	FVulkanPlatform::OnGPUCrash(Message);
+
+	// Force shutdown, we can't do anything useful anymore.
 	FPlatformMisc::RequestExit(true, TEXT("FVulkanDynamicRHI.TerminateOnGPUCrash"));
 }
 
 
 
-
+// PSO Stats
 DEFINE_STAT(STAT_VulkanNumPSOs);
 DEFINE_STAT(STAT_VulkanNumGraphicsPSOs);
 DEFINE_STAT(STAT_VulkanNumPSOLRU);
@@ -1043,6 +1091,18 @@ DEFINE_STAT(STAT_VulkanNumComputePSOs);
 DEFINE_STAT(STAT_VulkanPSOKeyMemory);
 
 
+// Graphic pipeline library stats
+DEFINE_STAT(STAT_VulkanRegPSOCompileCount);
+DEFINE_STAT(STAT_VulkanLibPSOCompileCount);
+DEFINE_STAT(STAT_VulkanNumVertexInputLibs);
+DEFINE_STAT(STAT_VulkanNumVSLibs);
+DEFINE_STAT(STAT_VulkanNumMSLibs);
+DEFINE_STAT(STAT_VulkanNumPSLibs);
+DEFINE_STAT(STAT_VulkanNumFragOutputStateLibs);
+DEFINE_STAT(STAT_VulkanNumShaderModule);
+
+
+// General Stats
 DEFINE_STAT(STAT_VulkanDrawCallTime);
 DEFINE_STAT(STAT_VulkanDispatchCallTime);
 DEFINE_STAT(STAT_VulkanDrawCallPrepareTime);
@@ -1057,16 +1117,8 @@ DEFINE_STAT(STAT_VulkanNumFrameBuffers);
 DEFINE_STAT(STAT_VulkanNumBufferViews);
 DEFINE_STAT(STAT_VulkanNumImageViews);
 DEFINE_STAT(STAT_VulkanNumPhysicalMemAllocations);
-DEFINE_STAT(STAT_VulkanTempFrameAllocationBuffer);
-DEFINE_STAT(STAT_VulkanDynamicVBSize);
-DEFINE_STAT(STAT_VulkanDynamicIBSize);
-DEFINE_STAT(STAT_VulkanDynamicVBLockTime);
-DEFINE_STAT(STAT_VulkanDynamicIBLockTime);
-DEFINE_STAT(STAT_VulkanUPPrepTime);
 DEFINE_STAT(STAT_VulkanUniformBufferCreateTime);
-DEFINE_STAT(STAT_VulkanApplyDSUniformBuffers);
 DEFINE_STAT(STAT_VulkanApplyPackedUniformBuffers);
-DEFINE_STAT(STAT_VulkanBarrierTime);
 DEFINE_STAT(STAT_VulkanSRVUpdateTime);
 DEFINE_STAT(STAT_VulkanUAVUpdateTime);
 DEFINE_STAT(STAT_VulkanDeletionQueue);
@@ -1074,9 +1126,7 @@ DEFINE_STAT(STAT_VulkanQueueSubmit);
 DEFINE_STAT(STAT_VulkanQueuePresent);
 DEFINE_STAT(STAT_VulkanNumQueries);
 DEFINE_STAT(STAT_VulkanNumQueryPools);
-DEFINE_STAT(STAT_VulkanWaitQuery);
 DEFINE_STAT(STAT_VulkanWaitFence);
-DEFINE_STAT(STAT_VulkanResetQuery);
 DEFINE_STAT(STAT_VulkanWaitSwapchain);
 DEFINE_STAT(STAT_VulkanAcquireBackBuffer);
 DEFINE_STAT(STAT_VulkanStagingBuffer);
@@ -1085,6 +1135,7 @@ DEFINE_STAT(STAT_VulkanNumDescPools);
 DEFINE_STAT(STAT_VulkanUpdateUniformBuffers);
 DEFINE_STAT(STAT_VulkanUpdateUniformBuffersRename);
 #if VULKAN_ENABLE_AGGRESSIVE_STATS
+DEFINE_STAT(STAT_VulkanBarrierTime);
 DEFINE_STAT(STAT_VulkanUpdateDescriptorSets);
 DEFINE_STAT(STAT_VulkanNumUpdateDescriptors);
 DEFINE_STAT(STAT_VulkanNumDescSets);

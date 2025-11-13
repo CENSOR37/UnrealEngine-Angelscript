@@ -22,7 +22,7 @@
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "PropertyPathHelpers.h"
 #include "UObject/PropertyPortFlags.h"
-#include "RigVMBlueprint.h"
+#include "RigVMBlueprintLegacy.h"
 #include "RigVMCore/RigVM.h"
 #include "RigVMModel/RigVMController.h"
 #include "RigVMModel/RigVMNode.h"
@@ -30,6 +30,7 @@
 #include "RigVMCompiler/RigVMCompiler.h"
 #include "IDocumentation.h"
 #include "DetailLayoutBuilder.h"
+#include "RigVMBlueprintUtils.h"
 #include "Styling/AppStyle.h"
 #include "Widgets/SRigVMGraphPinVariableBinding.h"
 #include "RigVMModel/Nodes/RigVMAggregateNode.h"
@@ -53,6 +54,234 @@
 
 const FSlateBrush* SRigVMGraphNode::CachedImg_CR_Pin_Connected = nullptr;
 const FSlateBrush* SRigVMGraphNode::CachedImg_CR_Pin_Disconnected = nullptr;
+
+class FRigVMGraphPinReorderDragDropOperation : public FDragDropOperation
+{
+public:
+	DRAG_DROP_OPERATOR_TYPE(FRigVMGraphPinReorderDragDropOperation, FDragDropOperation)
+
+	TWeakObjectPtr<URigVMPin> Pin;
+
+	virtual TSharedPtr<SWidget> GetDefaultDecorator() const override
+	{
+		return SNullWidget::NullWidget;
+	}
+};
+
+void SRigVMGraphPinReorderHandle::Construct(const FArguments& InArgs)
+{
+	bIsInput = InArgs._bIsInput;
+	Pin = InArgs._Pin;
+	LineExtension = InArgs._LineExtension;
+	CanReorderDelegate = InArgs._CanReorder;
+	ReorderDelegate = InArgs._OnReorder;
+	WeakClientHost = InArgs._WeakClientHost;
+
+	SetCursor(EMouseCursor::GrabHand);
+
+	ChildSlot
+	[
+		SNew(SBox)
+		.Padding(0.0f)
+		.HAlign(bIsInput ? HAlign_Left : HAlign_Right)
+		.VAlign(VAlign_Center)
+		.WidthOverride(InArgs._Width)
+		.HeightOverride(InArgs._Height)
+		[
+			SNew(SImage)
+			.Image(FCoreStyle::Get().GetBrush("VerticalBoxDragIndicatorShort"))
+		]
+	];
+}
+
+FReply SRigVMGraphPinReorderHandle::OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	return FReply::Handled().DetectDrag(SharedThis(this), EKeys::LeftMouseButton);
+}
+
+FReply SRigVMGraphPinReorderHandle::OnDragDetected(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	if (IsEnabled() && MouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton) && Pin.IsValid())
+	{
+		if (Pin->IsExecuteContext())
+		{
+			return FReply::Unhandled();
+		}
+		
+		TSharedPtr<FRigVMGraphPinReorderDragDropOperation> DragDropOp = MakeShared<FRigVMGraphPinReorderDragDropOperation>();
+		if (DragDropOp.IsValid())
+		{
+			DragDropOp->Pin = Pin;
+			return FReply::Handled().BeginDragDrop(DragDropOp.ToSharedRef());
+		}
+	}
+
+	return FReply::Unhandled();
+}
+
+FReply SRigVMGraphPinReorderHandle::OnDragOver(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent)
+{
+	UE::Slate::FDeprecateVector2DResult LocalPosition = MyGeometry.AbsoluteToLocal(DragDropEvent.GetScreenSpacePosition());
+	const bool bIsAboveItem = LocalPosition.Y < MyGeometry.Size.Y * 0.5f;
+	const EItemDropZone DesiredDropZone = bIsAboveItem ? EItemDropZone::AboveItem : EItemDropZone::BelowItem;
+
+	if (TSharedPtr<FRigVMGraphPinReorderDragDropOperation> ReorderDragDropOp = DragDropEvent.GetOperationAs<FRigVMGraphPinReorderDragDropOperation>())
+	{
+		// only allow drag & drop of pins on the same node
+		if (Pin.IsValid() && ReorderDragDropOp->Pin.IsValid() && Pin->GetNode() == ReorderDragDropOp->Pin->GetNode())
+		{
+			DropZone = DesiredDropZone;
+
+			if (CanReorderDelegate.IsBound())
+			{
+				if (CanReorderDelegate.Execute(ReorderDragDropOp->Pin.Get(), Pin.Get(), DropZone.GetValue()) == INDEX_NONE)
+				{
+					DropZone.Reset();
+				}
+			}
+
+			
+			if (DropZone.IsSet())
+			{
+				return FReply::Handled();
+			}
+		}
+	}
+	else if (TSharedPtr<FGraphEditorDragDropAction> PinDragDropOp = DragDropEvent.GetOperationAs<FGraphEditorDragDropAction>())
+	{
+		if (PinDragDropOp->IsOfTypeImpl(TEXT("FDragConnection")))
+		{
+			DropZone = DesiredDropZone;
+		}
+	}
+	return SCompoundWidget::OnDragOver(MyGeometry, DragDropEvent);
+}
+
+void SRigVMGraphPinReorderHandle::OnDragLeave(const FDragDropEvent& DragDropEvent)
+{
+	SCompoundWidget::OnDragLeave(DragDropEvent);
+	DropZone.Reset();
+}
+
+FReply SRigVMGraphPinReorderHandle::OnDrop(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent)
+{
+	if (DropZone.IsSet())
+	{
+		if (TSharedPtr<FRigVMGraphPinReorderDragDropOperation> ReorderDragDropOp = DragDropEvent.GetOperationAs<FRigVMGraphPinReorderDragDropOperation>())
+		{
+			// only allow drag & drop of pins on the same node
+			if (Pin.IsValid() && ReorderDragDropOp->Pin.IsValid() && Pin->GetNode() == ReorderDragDropOp->Pin->GetNode())
+			{
+				if (ReorderDelegate.IsBound())
+				{
+					ReorderDelegate.Execute(ReorderDragDropOp->Pin.Get(), Pin.Get(), DropZone.GetValue());
+				}
+			}
+		}
+		else if (TSharedPtr<FGraphEditorDragDropAction> PinDragDropOp = DragDropEvent.GetOperationAs<FGraphEditorDragDropAction>())
+		{
+			if (PinDragDropOp->IsOfTypeImpl(TEXT("FDragConnection")) && Pin.IsValid() && WeakClientHost.IsValid())
+			{
+				int32 NewIndex = Pin->GetPinIndex();
+				if (DropZone.GetValue() == EItemDropZone::BelowItem)
+				{
+					NewIndex++;
+				}
+
+				if (URigVMController* Controller = WeakClientHost.Get()->GetOrCreateController(Pin->GetGraph()))
+				{
+					FName ExposedPinName = NAME_None;
+
+					// attach a listener here to determine the exposed pin being added.
+					// the code path to access the pins dragged etc is closed down within private
+					// code in GraphEditor - so relying on listening to changes coming from RigVM here instead.
+					const FDelegateHandle Handle = Controller->OnModified().AddLambda(
+						[Controller, &ExposedPinName](ERigVMGraphNotifType InNotification, URigVMGraph* InGraph, UObject* InSubject)
+						{
+							if (InGraph != Controller->GetGraph())
+							{
+								return;
+							}
+
+							if (InNotification == ERigVMGraphNotifType::PinAdded)
+							{
+								if (const URigVMPin* Pin = Cast<URigVMPin>(InSubject))
+								{
+									if (Pin->IsRootPin())
+									{
+										ExposedPinName = Pin->GetFName();
+									}
+								}
+							}
+						}
+					);
+					
+					FReply Reply = PinDragDropOp->DroppedOnNode(DragDropEvent.GetScreenSpacePosition(), FVector2f::ZeroVector);
+
+					// remove the handle immediately to clean up the listener
+					Controller->OnModified().Remove(Handle);
+					
+					if (Reply.IsEventHandled())
+					{
+						// now since we have a new exposed pin let's move it to the right spot
+						Controller->SetExposedPinIndex(ExposedPinName, NewIndex);
+						return Reply;
+					}
+				}
+			}
+		}
+
+		DropZone.Reset();
+		return FReply::Handled();
+	}
+	return SCompoundWidget::OnDrop(MyGeometry, DragDropEvent);
+}
+
+int32 SRigVMGraphPinReorderHandle::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
+	FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
+{
+	int32 LastLayerId = LayerId;
+
+	if (IsHovered())
+	{
+		LastLayerId = SCompoundWidget::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
+	}
+
+	if (DropZone.IsSet())
+	{
+		TArray<FVector2D> ClampLine;
+		ClampLine.Emplace(0, DropZone.GetValue() == EItemDropZone::AboveItem ? 0 : AllottedGeometry.Size.Y - 1.f);
+		ClampLine.Emplace(AllottedGeometry.Size.X, ClampLine.Last().Y);
+
+		if (LineExtension.IsSet() || LineExtension.IsBound())
+		{
+			const float Extension = LineExtension.Get();
+			if (bIsInput)
+			{
+				ClampLine[0].X -= Extension;
+				ClampLine[1].X -= Extension;
+			}
+			else
+			{
+				ClampLine[0].X += Extension;
+				ClampLine[1].X += Extension;
+			}
+		}
+
+		FSlateDrawElement::MakeLines(
+			OutDrawElements,
+			++LayerId,
+			AllottedGeometry.ToPaintGeometry(),
+			ClampLine,
+			ESlateDrawEffect::None,
+			FSlateColor(EStyleColor::AccentBlue).GetSpecifiedColor(),
+			false,
+			3
+		);
+	}
+	
+	return LastLayerId;
+}
 
 void SRigVMGraphNode::Construct( const FArguments& InArgs )
 {
@@ -80,11 +309,13 @@ void SRigVMGraphNode::Construct( const FArguments& InArgs )
 		return;
 	}
 
-	Blueprint = Cast<URigVMBlueprint>(FBlueprintEditorUtils::FindBlueprintForNode(this->GraphNode));
+	Blueprint = FRigVMBlueprintUtils::FindAssetForNode(this->GraphNode);
 
 	NodeErrorType = int32(EMessageSeverity::Info) + 1;
 	this->UpdateGraphNode();
 
+	bPreviewHereIndicatorHovered = false;
+	
 	SetIsEditable(false);
 
 	Controller->OnModified().AddSP(this, &SRigVMGraphNode::HandleModifiedEvent);
@@ -93,6 +324,51 @@ void SRigVMGraphNode::Construct( const FArguments& InArgs )
 
 	const FSlateBrush* ImageBrush = FSlateIcon(TEXT("RigVMEditorStyle"), TEXT("RigVM.Bug.Dot")).GetIcon();
 
+	if (const URigVMEdGraphSchema* Schema = Cast<URigVMEdGraphSchema>(EdGraphNode->GetSchema()))
+	{
+		if (Schema->SupportsPreviewFromHereOnNode(EdGraphNode))
+		{
+			PreviewHereIndicatorWidget =
+				SNew(SButton)
+				.Visibility(EVisibility::Visible)
+				.ButtonStyle( FAppStyle::Get(), "SimpleButton" )
+				.ToolTipText(LOCTEXT("PreviewHereTooltip", "Run the graph up to this node [F9]"))
+				.ContentPadding(0.0f)
+				.OnHovered_Lambda([this]
+				{
+					bPreviewHereIndicatorHovered = true;
+				})
+				.OnUnhovered_Lambda([this]
+				{
+					bPreviewHereIndicatorHovered = false;
+				})
+				.OnClicked_Lambda([this, EdGraphNode]() -> FReply
+				{
+					if (ModelNode.IsValid() && Blueprint.IsValid())
+					{
+						if (ModelNode->HasEarlyExitMarker())
+						{
+							Blueprint->ResetEarlyExitInstruction();
+						}
+						else
+						{
+							Blueprint->SetEarlyExitInstruction(ModelNode.Get());
+						}
+						EdGraphNode->InvalidateNodeTitle();
+						return FReply::Handled();
+					}
+					return FReply::Unhandled();
+				})
+				.Content()
+				[
+					SNew(SImage)
+					.Image(FAppStyle::GetBrush(TEXT("Icons.Preview")))
+					.DesiredSizeOverride(FVector2D(10, 10))
+					.ColorAndOpacity(this, &SRigVMGraphNode::GetPreviewHereColor)
+					.Visibility(EVisibility::Visible)
+				];
+		}
+	}
 	VisualDebugIndicatorWidget =
 		SNew(SImage)
 		.Image(ImageBrush)
@@ -128,6 +404,20 @@ void SRigVMGraphNode::Construct( const FArguments& InArgs )
 	EdGraphNode->OnNodeBeginRemoval().AddSP(this, &SRigVMGraphNode::HandleNodeBeginRemoval);
 
 	LastHighDetailSize = FVector2D::ZeroVector;
+	
+	EdGraphNode->RequestRenameDelegate.BindSP(this, &SRigVMGraphNode::RequestRename);
+
+	if(EdGraphNode->bRenameIsPending)
+	{
+		TWeakObjectPtr<URigVMEdGraphNode> WeakNode = EdGraphNode;
+		FFunctionGraphTask::CreateAndDispatchWhenReady([WeakNode]()
+		{
+			if(WeakNode.IsValid())
+			{
+				(void)WeakNode->RequestRename();
+			}
+		}, TStatId(), NULL, ENamedThreads::GameThread);
+	}
 }
 
 TSharedRef<SWidget> SRigVMGraphNode::CreateNodeContentArea()
@@ -257,6 +547,60 @@ void SRigVMGraphNode::UpdateCompactNode()
 	}
 
 	CreatePinWidgets();
+}
+
+TOptional<FSlateColor> SRigVMGraphNode::GetPinTextColor(const SGraphPin* InGraphPin) const
+{
+	TOptional<FSlateColor> Result = SGraphNode::GetPinTextColor(InGraphPin); 
+
+	const UEdGraphPin* PinObj = InGraphPin->GetPinObj();
+	if (PinObj == nullptr)
+	{
+		return Result;
+	}
+	
+	if (!ModelNode.IsValid())
+	{
+		return Result;
+	}
+
+	const URigVMFunctionInterfaceNode* FunctionInterfaceNode = Cast<URigVMFunctionInterfaceNode>(ModelNode);
+	if (!FunctionInterfaceNode)
+	{
+		return Result;
+	}
+
+	FString NodeName, PinPath;
+	if (!URigVMPin::SplitPinPathAtStart(PinObj->GetName(), NodeName, PinPath))
+	{
+		return Result;
+	}
+
+	if (const URigVMPin* ModelPin = ModelNode->FindPin(PinPath))
+	{
+		if (!ModelPin->IsLinked() &&
+			!FunctionInterfaceNode->IsInterfacePinUsed(ModelPin->GetRootPin()->GetFName()))
+		{
+			// we are other an output argument without any links to it
+			// or an input argument without links and without being bound within the graph
+			return FSlateColor::UseSubduedForeground();
+		}
+	}
+
+	return Result;
+}
+
+int32 SRigVMGraphNode::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
+	FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
+{
+	FWidgetStyle WidgetStyle = InWidgetStyle;
+	
+	if (const URigVMEdGraphNode* RigVMEdGraphNode = Cast<URigVMEdGraphNode>(GraphNode))
+	{
+		WidgetStyle.BlendOpacity(RigVMEdGraphNode->GetFadedOutState());
+	}
+		
+	return SGraphNode::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, WidgetStyle, bParentEnabled);
 }
 
 void SRigVMGraphNode::CreateAddPinButton()
@@ -639,14 +983,18 @@ void SRigVMGraphNode::CreateStandardPinWidget(UEdGraphPin* CurPin)
 
 const FSlateBrush * SRigVMGraphNode::GetNodeBodyBrush() const
 {
-	if(URigVMEdGraphNode* RigNode = Cast<URigVMEdGraphNode>(GetNodeObj()))
+	static const FSlateBrush* Brush = FAppStyle::GetBrush("Graph.Node.Body");
+	static const FSlateBrush* TintedBrush = FAppStyle::GetBrush("Graph.Node.TintedBody");
+	
+	if(const URigVMEdGraphNode* RigNode = Cast<URigVMEdGraphNode>(GetNodeObj()))
 	{
-		if(RigNode->bEnableProfiling)
+		if(RigNode->ProfilingColor.IsSet() ||
+			RigNode->HighlightingColor.IsSet())
 		{
-			return FAppStyle::GetBrush("Graph.Node.TintedBody");
+			return TintedBrush;
 		}
 	}
-	return FAppStyle::GetBrush("Graph.Node.Body");
+	return Brush;
 }
 
 FReply SRigVMGraphNode::OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
@@ -657,7 +1005,7 @@ FReply SRigVMGraphNode::OnMouseButtonDown(const FGeometry& MyGeometry, const FPo
 	{
 		if (URigVMEdGraph* RigGraph = Cast<URigVMEdGraph>(RigNode->GetGraph()))
 		{
-			RigGraph->OnGraphNodeClicked.Broadcast(RigNode);
+			RigGraph->OnGraphNodeClicked.Broadcast(RigNode, MyGeometry, MouseEvent);
 		}
 	}
 
@@ -756,19 +1104,19 @@ FSlateColor SRigVMGraphNode::GetVariableLabelTextColor(
 	return FLinearColor::White;
 }
 
-FText SRigVMGraphNode::GetVariableLabelTooltipText(TWeakObjectPtr<URigVMBlueprint> InBlueprint,
+FText SRigVMGraphNode::GetVariableLabelTooltipText(TWeakInterfacePtr<IRigVMAssetInterface> InBlueprint,
 	FName InVariableName) const
 {
 	if(InBlueprint.IsValid())
 	{
-		for(const FBPVariableDescription& Variable : InBlueprint->NewVariables)
+		for(const FRigVMGraphVariableDescription& Variable : InBlueprint->GetAssetVariables())
 		{
-			if(Variable.VarName == InVariableName)
+			if(Variable.Name == InVariableName)
 			{
-				FString Message = FString::Printf(TEXT("Variable from %s"), *InBlueprint->GetPathName()); 
-				if(Variable.HasMetaData(FBlueprintMetadata::MD_Tooltip))
+				FString Message = FString::Printf(TEXT("Variable from %s"), *InBlueprint->GetObject()->GetPathName()); 
+				if(Variable.Tooltip.IsEmpty())
 				{
-					const FString Tooltip = Variable.GetMetaData(FBlueprintMetadata::MD_Tooltip);
+					const FString Tooltip = Variable.Tooltip.ToString();
 					Message = FString::Printf(TEXT("%s\n%s"), *Message, *Tooltip);
 				}
 				return FText::FromString(Message);
@@ -790,48 +1138,6 @@ FReply SRigVMGraphNode::HandleAddArrayElement(FString InModelPinPath)
 	return FReply::Handled();
 }
 
-/** Populate the brushes array with any overlay brushes to render */
-void SRigVMGraphNode::GetOverlayBrushes(bool bSelected, const FVector2f& WidgetSize, TArray<FOverlayBrushInfo>& Brushes) const
-{
-	URigVMEdGraphNode* RigGraphNode = Cast<URigVMEdGraphNode>(GraphNode);
-
-	if (const URigVMNode* VMNode = RigGraphNode->GetModelNode())
-	{
-		const bool bHasBreakpoint = VMNode->HasBreakpoint();
-		if (bHasBreakpoint)
-		{
-			FOverlayBrushInfo BreakpointOverlayInfo;
-
-			BreakpointOverlayInfo.Brush = FAppStyle::GetBrush(TEXT("Kismet.DebuggerOverlay.Breakpoint.EnabledAndValid"));
-			if (BreakpointOverlayInfo.Brush != NULL)
-			{
-				BreakpointOverlayInfo.OverlayOffset -= BreakpointOverlayInfo.Brush->ImageSize / 2.f;
-			}
-
-			Brushes.Add(BreakpointOverlayInfo);
-		}
-
-		// Paint red arrow pointing at breakpoint node that caused a halt in execution
-		{
-			FOverlayBrushInfo IPOverlayInfo;
-			if (VMNode->ExecutionIsHaltedAtThisNode())
-			{
-				IPOverlayInfo.Brush = FAppStyle::GetBrush( TEXT("Kismet.DebuggerOverlay.InstructionPointerBreakpoint") );
-				if (IPOverlayInfo.Brush != NULL)
-				{
-					float Overlap = 10.f;
-					IPOverlayInfo.OverlayOffset.X = (WidgetSize.X/2.f) - (IPOverlayInfo.Brush->ImageSize.X/2.f);
-					IPOverlayInfo.OverlayOffset.Y = (Overlap - IPOverlayInfo.Brush->ImageSize.Y);
-				}
-
-				IPOverlayInfo.AnimationEnvelope = FVector2f(0.f, 10.f);
-
-				Brushes.Add(IPOverlayInfo);
-			}
-		}
-	}
-}
-
 void SRigVMGraphNode::GetNodeInfoPopups(FNodeInfoContext* Context, TArray<FGraphInformationPopupInfo>& Popups) const
 {
 	FKismetNodeInfoContext* K2Context = (FKismetNodeInfoContext*)Context;
@@ -841,7 +1147,7 @@ void SRigVMGraphNode::GetNodeInfoPopups(FNodeInfoContext* Context, TArray<FGraph
 
 	URigVMHost* ActiveObject = Cast<URigVMHost>(K2Context->ActiveObjectBeingDebugged);
 	URigVMEdGraphNode* RigGraphNode = Cast<URigVMEdGraphNode>(GraphNode);
-	URigVMBlueprint* RigBlueprint = Cast<URigVMBlueprint>(K2Context->SourceBlueprint);
+	FRigVMAssetInterfacePtr RigBlueprint = K2Context->SourceBlueprint;
 
 	// Display any pending latent actions
 	if (ActiveObject && RigBlueprint && RigGraphNode)
@@ -979,6 +1285,18 @@ TArray<FOverlayWidgetInfo> SRigVMGraphNode::GetOverlayWidgets(bool bSelected, co
 	if (ModelNode.IsValid())
 	{
 		float HorizontalOffset = 0;
+
+		if (ModelNode->IsMutable() && PreviewHereIndicatorWidget.IsValid())
+		{
+			const FVector2f ImageSize = PreviewHereIndicatorWidget->GetDesiredSize();
+
+			FOverlayWidgetInfo Info;
+			Info.OverlayOffset = FVector2f(WidgetSize.X - ImageSize.X - 6.f - HorizontalOffset, 8.f);
+			HorizontalOffset += ImageSize.X + 6.f;
+			Info.Widget = PreviewHereIndicatorWidget;
+
+			Widgets.Add(Info);
+		}
 		
 		if(CVarRigVMEnablePinOverrides.GetValueOnAnyThread())
 		{
@@ -1051,9 +1369,9 @@ TArray<FOverlayWidgetInfo> SRigVMGraphNode::GetOverlayWidgets(bool bSelected, co
 
 		if(Blueprint.IsValid())
 		{
-			const bool bShowInstructionIndex = Blueprint->RigGraphDisplaySettings.bShowNodeInstructionIndex;
-			const bool bShowNodeCounts = Blueprint->RigGraphDisplaySettings.bShowNodeRunCounts;
-			const bool bEnableProfiling = Blueprint->VMRuntimeSettings.bEnableProfiling;
+			const bool bShowInstructionIndex = Blueprint->GetRigGraphDisplaySettings().bShowNodeInstructionIndex;
+			const bool bShowNodeCounts = Blueprint->GetRigGraphDisplaySettings().bShowNodeRunCounts;
+			const bool bEnableProfiling = Blueprint->GetVMRuntimeSettings().bEnableProfiling;
 			
 			if(bShowNodeCounts || bShowInstructionIndex || bEnableProfiling)
 			{
@@ -1062,7 +1380,7 @@ TArray<FOverlayWidgetInfo> SRigVMGraphNode::GetOverlayWidgets(bool bSelected, co
 					if(bShowNodeCounts || bShowInstructionIndex)
 					{
 						const int32 Count = ModelNode->GetInstructionVisitedCount(DebuggedHost->GetRigVMExtendedExecuteContext(), DebuggedHost->GetVM(), FRigVMASTProxy());
-						if((Count > Blueprint->RigGraphDisplaySettings.NodeRunLowerBound) || bShowInstructionIndex)
+						if((Count > Blueprint->GetRigGraphDisplaySettings().NodeRunLowerBound) || bShowInstructionIndex)
 						{
 							const float VOffset = bSelected ? -2.f : 2.f;
 							const FVector2f TextSize = InstructionCountTextBlockWidget->GetDesiredSize();
@@ -1093,6 +1411,12 @@ TArray<FOverlayWidgetInfo> SRigVMGraphNode::GetOverlayWidgets(bool bSelected, co
 	}
 
 	return Widgets;
+}
+
+void SRigVMGraphNode::OnFocusLost(const FFocusEvent& InFocusEvent)
+{
+	SGraphNode::OnFocusLost(InFocusEvent);
+	CancelRename();
 }
 
 void SRigVMGraphNode::RefreshErrorInfo()
@@ -1172,6 +1496,11 @@ void SRigVMGraphNode::Tick(const FGeometry& AllottedGeometry, const double InCur
 			PinToDelete->MarkAsGarbage();
 		}
 		PinsToDelete.Reset();
+
+		if (URigVMEdGraphNode* RigVMEdGraphNode = Cast<URigVMEdGraphNode>(GraphNode))
+		{
+			RigVMEdGraphNode->UpdateVisualSettings();
+		}
 	}
 
 	if((!UseLowDetailNodeContent()) && (LeftNodeBox != nullptr))
@@ -1325,8 +1654,8 @@ FText SRigVMGraphNode::GetInstructionCountText() const
 {
 	if(Blueprint.IsValid())
 	{
-		bool bShowInstructionIndex = Blueprint->RigGraphDisplaySettings.bShowNodeInstructionIndex;
-		bool bShowNodeRunCount = Blueprint->RigGraphDisplaySettings.bShowNodeRunCounts;
+		bool bShowInstructionIndex = Blueprint->GetRigGraphDisplaySettings().bShowNodeInstructionIndex;
+		bool bShowNodeRunCount = Blueprint->GetRigGraphDisplaySettings().bShowNodeRunCounts;
 		if(bShowInstructionIndex || bShowNodeRunCount)
 		{
 			if (ModelNode.IsValid())
@@ -1338,7 +1667,7 @@ FText SRigVMGraphNode::GetInstructionCountText() const
 					if(bShowNodeRunCount)
 					{
 						RunCount = ModelNode->GetInstructionVisitedCount(DebuggedHost->GetRigVMExtendedExecuteContext(), DebuggedHost->GetVM(), FRigVMASTProxy());
-						bShowNodeRunCount = RunCount > Blueprint->RigGraphDisplaySettings.NodeRunLowerBound;
+						bShowNodeRunCount = RunCount > Blueprint->GetRigGraphDisplaySettings().NodeRunLowerBound;
 
 						// toodoo here we want to differentiate between primary and secondary instructions. (call extern vs copy).
 						// const TArray<int32>& Instructions = ModelNode->GetInstructionsForVM(DebuggedHost->GetRigVMExtendedExecuteContext(), DebuggedHost->GetVM());
@@ -1389,11 +1718,11 @@ FText SRigVMGraphNode::GetInstructionDurationText() const
 {
 	if(Blueprint.IsValid())
 	{
-		if(Blueprint->VMRuntimeSettings.bEnableProfiling)
+		if(Blueprint->GetVMRuntimeSettings().bEnableProfiling)
 		{
 			if(const URigVMEdGraphNode* RigGraphNode = Cast<URigVMEdGraphNode>(GraphNode))
 			{
-				const double MicroSeconds = RigGraphNode->MicroSeconds;
+				const double MicroSeconds = RigGraphNode->MicroSeconds.Get(0);
 				if(MicroSeconds >= 0)
 				{
 					if (const SGraphPanel* MyOwnerPanel = GetOwnerPanel().Get())
@@ -1406,7 +1735,7 @@ FText SRigVMGraphNode::GetInstructionDurationText() const
 							{
 								if(const URigVMEdGraphNode* SelectedRigGraphNode = Cast<URigVMEdGraphNode>(SelectedNode))
 								{
-									OverallMicroSeconds += SelectedRigGraphNode->MicroSeconds;
+									OverallMicroSeconds += SelectedRigGraphNode->MicroSeconds.Get(0);
 								}
 							}
 							
@@ -1618,7 +1947,7 @@ FReply SRigVMGraphNode::OnExpanderArrowClicked(int32 InPinInfoIndex)
 				Algo::Reverse(PinInfoIndicesToModify);
 			}
 
-			FGuardSkipDirtyBlueprintStatus GuardDirtyBlueprintStatus(Blueprint, true);
+			FGuardSkipDirtyBlueprintStatus GuardDirtyBlueprintStatus(Blueprint.GetObject(), true);
 
 			Controller->OpenUndoBracket(PinInfo.bExpanded ? TEXT("Collapsing Pin") : TEXT("Expanding Pin"));
 			for(const int32& PinInfoIndexToModify : PinInfoIndicesToModify)
@@ -2236,7 +2565,7 @@ void SRigVMGraphNode::UpdatePinTreeView()
 	ERigVMTagDisplayMode TagDisplayMode = ERigVMTagDisplayMode::All;
 	if(Blueprint.IsValid())
 	{
-		TagDisplayMode = Blueprint->RigGraphDisplaySettings.TagDisplayMode;
+		TagDisplayMode = Blueprint->GetRigGraphDisplaySettings().TagDisplayMode;
 	}
 	if(ModelNode.IsValid() && TagDisplayMode != ERigVMTagDisplayMode::None)
 	{
@@ -2397,12 +2726,20 @@ void SRigVMGraphNode::UpdatePinTreeView()
 			}
 		}
 	}
-	
+
 	for(const FPinRowInfo& Row : Rows)
 	{
 		const FPinInfo& InputPinInfo = PinInfos[Row.InputPinInfo == INDEX_NONE ? Row.OutputPinInfo : Row.InputPinInfo];
 		const FPinInfo& OutputPinInfo = PinInfos[Row.OutputPinInfo == INDEX_NONE ? Row.InputPinInfo : Row.OutputPinInfo];
 
+		const bool bIsRootPin =
+			InputPinInfo.InputPinWidget.IsValid() ?
+			InputPinInfo.ParentIndex == INDEX_NONE :
+			OutputPinInfo.ParentIndex == INDEX_NONE;
+		const bool bUsesReorderWidget = bIsRootPin && ModelNode->IsA<URigVMFunctionInterfaceNode>();
+
+		TSharedPtr<SHorizontalBox> SlotLayout;
+		
 		if(InputPinInfo.InputPinWidget.IsValid())
 		{
 			if(InputPinInfo.bHideInputWidget)
@@ -2416,10 +2753,11 @@ void SRigVMGraphNode::UpdatePinTreeView()
 			// input pins
 			if(!OutputPinInfo.OutputPinWidget.IsValid())
 			{
-				TSharedPtr<SHorizontalBox> SlotLayout;
 				SHorizontalBox::FSlot* FirstSlot = nullptr;
 
-				const float MyEmptySidePadding = InputPinInfo.bHideInputWidget ? EmptySidePadding : 0.f; 
+				const float MyEmptySidePadding =
+					(InputPinInfo.bHideInputWidget && !bUsesReorderWidget)
+					? EmptySidePadding : 0.f; 
 				
 				LeftNodeBox->AddSlot()
                 .HAlign(HAlign_Fill)
@@ -2454,7 +2792,6 @@ void SRigVMGraphNode::UpdatePinTreeView()
 			// io pins
 			else
 			{
-				TSharedPtr<SHorizontalBox> SlotLayout;
 				SHorizontalBox::FSlot* FirstSlot = nullptr;
 
 				OutputPinInfo.OutputPinWidget->SetShowLabel(false);
@@ -2503,31 +2840,55 @@ void SRigVMGraphNode::UpdatePinTreeView()
 		// output pins
 		else if(OutputPinInfo.OutputPinWidget.IsValid())
 		{
+			const float MyEmptySidePadding = bUsesReorderWidget ? 0.f : EmptySidePadding;
+			
 			LeftNodeBox->AddSlot()
             .HAlign(HAlign_Fill)
 			.VAlign(VAlign_Center)
             .AutoHeight()
 			.MaxHeight(OutputPinInfo.bAutoHeight ? TAttribute<float>() : MaxHeight)
             [
-            	SNew(SHorizontalBox)
+				SAssignNew(SlotLayout, SHorizontalBox)
 	            .Visibility(this, &SRigVMGraphNode::GetPinVisibility, OutputPinInfo.Index, false)
 	            
 				+SHorizontalBox::Slot()
 				.FillWidth(1.f)
 				.HAlign(HAlign_Right)
 				.VAlign(VAlign_Center)
-	            .Padding(EmptySidePadding, TopPadding, PinWidgetSidePadding, 0.f)
+	            .Padding(MyEmptySidePadding, TopPadding, PinWidgetSidePadding, 0.f)
 				[
 	                OutputPinInfo.OutputPinWidget.ToSharedRef()
 				]
             ];
+		}
+
+		if (bUsesReorderWidget)
+		{
+			const bool bIsInput = ModelNode->IsA<URigVMFunctionReturnNode>();
+			IRigVMClientHost* Host = RigGraphNode->GetImplementingOuter<IRigVMClientHost>();
+			URigVMPin* ModelPin = ModelNode->GetGraph()->FindPin(bIsInput ? InputPinInfo.Identifier : OutputPinInfo.Identifier);
+
+			SlotLayout->InsertSlot(bIsInput ? SlotLayout->NumSlots() : 0)
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(0)
+			[
+				SNew(SRigVMGraphPinReorderHandle)
+				.bIsInput(bIsInput)
+				.Width(EmptySidePadding)
+				.Pin(ModelPin)
+				.LineExtension(44.f)
+				.CanReorder(this, &SRigVMGraphNode::CanReorderExposedPin)
+				.OnReorder(this, &SRigVMGraphNode::OnReorderExposedPin)
+				.WeakClientHost(Host)
+			];
 		}
 	}
 
 	if(URigVMFunctionReferenceNode* FunctionReferenceNode = Cast<URigVMFunctionReferenceNode>(ModelNode))
 	{
 		TWeakObjectPtr<URigVMFunctionReferenceNode> WeakFunctionReferenceNode = FunctionReferenceNode;
-		TWeakObjectPtr<URigVMBlueprint> WeakRigVMBlueprint = Blueprint;
+		TWeakInterfacePtr<IRigVMAssetInterface> WeakRigVMBlueprint = Blueprint;
 
 		// add the entries for the variable remapping
 		for(const TSharedPtr<FRigVMExternalVariable>& ExternalVariable : RigGraphNode->ExternalVariables)
@@ -2560,7 +2921,7 @@ void SRigVMGraphNode::UpdatePinTreeView()
 				.Padding(PinWidgetSidePadding, TopPadding, PinWidgetSidePadding, 0.f)
 				[
 					SNew(SRigVMGraphVariableBinding)
-					.Blueprint(Blueprint.Get())
+					.Asset(Blueprint.GetObject())
 					.FunctionReferenceNode(FunctionReferenceNode)
 					.InnerVariableName(ExternalVariable->Name)
 				]
@@ -2622,6 +2983,108 @@ EOverrideWidgetStatus::Type SRigVMGraphNode::GetOverrideStatus() const
 	}
 	
 	return EOverrideWidgetStatus::ChangedHere;
+}
+
+FSlateColor SRigVMGraphNode::GetPreviewHereColor() const
+{
+	if (const URigVMNode* CurrentModelNode = ModelNode.Get())
+	{
+		if (CurrentModelNode->HasEarlyExitMarker())
+		{
+			return FSlateColor(EStyleColor::AccentOrange);
+		}
+		else if (CurrentModelNode->IsExcludedByEarlyExit())
+		{
+			return FSlateColor(EStyleColor::SelectInactive);
+		}
+	}
+	if (bPreviewHereIndicatorHovered)
+	{
+		return FSlateColor(EStyleColor::Hover);
+	}
+	return FSlateColor::UseForeground();
+}
+
+int32 SRigVMGraphNode::CanReorderExposedPin(const URigVMPin* InPinToReorder, const URigVMPin* InTargetPin, EItemDropZone InDropZone)
+{
+	if (!InPinToReorder || !InTargetPin || InPinToReorder == InTargetPin)
+	{
+		return INDEX_NONE;
+	}
+
+	check(InPinToReorder->IsRootPin());
+	check(InTargetPin->IsRootPin());
+	check(InPinToReorder->GetNode() == InTargetPin->GetNode());
+
+	const URigVMFunctionInterfaceNode* InterfaceNode = Cast<URigVMFunctionInterfaceNode>(InPinToReorder->GetNode());
+	if (InterfaceNode == nullptr)
+	{
+		return INDEX_NONE;
+	}
+
+	const URigVMPin* PinToReorder = InterfaceNode->FindReferencedPin(InPinToReorder);
+	const URigVMPin* TargetPin = InterfaceNode->FindReferencedPin(InTargetPin);
+	if (PinToReorder == nullptr || TargetPin == nullptr)
+	{
+		return INDEX_NONE;
+	}
+	
+	if (InDropZone == EItemDropZone::OntoItem)
+	{
+		InDropZone = EItemDropZone::BelowItem;
+	}
+
+	int32 NewPinIndex = TargetPin->GetPinIndex();
+	if (InDropZone == EItemDropZone::BelowItem)
+	{
+		if (NewPinIndex < PinToReorder->GetPinIndex())
+		{
+			NewPinIndex++;
+		}
+	}
+	else if (InDropZone == EItemDropZone::AboveItem)
+	{
+		if (NewPinIndex > PinToReorder->GetPinIndex())
+		{
+			NewPinIndex--;
+		}
+	}
+
+	if (PinToReorder->GetPinIndex() == NewPinIndex)
+	{
+		return INDEX_NONE;
+	}
+
+	return NewPinIndex;
+}
+
+void SRigVMGraphNode::OnReorderExposedPin(const URigVMPin* InPinToReorder, const URigVMPin* InTargetPin, EItemDropZone InDropZone)
+{
+	const int32 NewPinIndex = CanReorderExposedPin(InPinToReorder, InTargetPin, InDropZone);
+	if (NewPinIndex == INDEX_NONE)
+	{
+		return;
+	}
+
+	const URigVMNode* InterfaceNode = ModelNode.Get();
+	if (!InterfaceNode)
+	{
+		return;
+	}
+
+	URigVMEdGraphNode* RigVMEdGraphNode = Cast<URigVMEdGraphNode>(GraphNode);
+	if (RigVMEdGraphNode == nullptr)
+	{
+		return;
+	}
+
+	URigVMController* Controller = RigVMEdGraphNode->GetController();
+	if (Controller == nullptr)
+	{
+		return;
+	}
+
+	(void)Controller->SetExposedPinIndex(InPinToReorder->GetFName(), NewPinIndex);
 }
 
 #undef LOCTEXT_NAMESPACE

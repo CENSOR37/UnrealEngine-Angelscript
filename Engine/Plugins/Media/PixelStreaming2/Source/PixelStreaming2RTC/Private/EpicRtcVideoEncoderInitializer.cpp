@@ -9,7 +9,6 @@
 #include "PixelStreaming2Delegates.h"
 #include "PixelStreaming2PluginSettings.h"
 #include "UtilsAsync.h"
-#include "UtilsCommon.h"
 #include "UtilsString.h"
 #include "UtilsCodecs.h"
 #include "Video/Encoders/Configs/VideoEncoderConfigAV1.h"
@@ -97,7 +96,7 @@ namespace UE::PixelStreaming2
 		// static so we dont create the list every time this is called since the list will not change during runtime.
 		static const TMap<EVideoCodec, TArray<TRefCountPtr<EpicRtcVideoCodecInfoInterface>>> SupportedCodecMap = CreateSupportedEncoderMap();
 
-		EVideoCodec SelectedCodec = UE::PixelStreaming2::GetEnumFromCVar<EVideoCodec>(UPixelStreaming2PluginSettings::CVarEncoderCodec);
+		EVideoCodec SelectedCodec = UE::PixelStreaming2::GetEnumFromString<EVideoCodec>(GSelectedCodec);
 		const bool	bNegotiateCodecs = UPixelStreaming2PluginSettings::CVarWebRTCNegotiateCodecs.GetValueOnAnyThread();
 
 		// This array of support codecs gets built up and returned in our preference order
@@ -136,6 +135,7 @@ namespace UE::PixelStreaming2
 					}
 				});
 				// Also update our local SelectedCodec to reflect what the state will be
+				GSelectedCodec = TEXT("VP8");
 				SelectedCodec = EVideoCodec::VP8;
 				UE_LOG(LogPixelStreaming2RTC, Warning, TEXT("No more HW encoders available. Falling back to software encoding"));
 				DenyListedCodecs.Add(EVideoCodec::H264);
@@ -195,9 +195,9 @@ namespace UE::PixelStreaming2
 		{
 			Codecs[EVideoCodec::VP8].Add(TRefCountPtr<EpicRtcVideoCodecInfoInterface>(new FEpicRtcVideoCodecInfo(
 				EpicRtcVideoCodec::VP8,
-				UE::PixelStreaming2::IsHardwareEncoderSupported<FVideoEncoderConfigVP8>(),
 				nullptr,
-				new FEpicRtcScalabilityModeArray({ EScalabilityMode::L1T1 }))));
+				new FEpicRtcScalabilityModeArray({ EScalabilityMode::L1T1 })
+			)));
 		}
 
 		if (UE::PixelStreaming2::IsEncoderSupported<FVideoEncoderConfigVP9>())
@@ -205,16 +205,15 @@ namespace UE::PixelStreaming2
 			using namespace UE::AVCodecCore::VP9;
 			Codecs[EVideoCodec::VP9].Add(TRefCountPtr<EpicRtcVideoCodecInfoInterface>(new FEpicRtcVideoCodecInfo(
 				EpicRtcVideoCodec::VP9,
-				UE::PixelStreaming2::IsHardwareEncoderSupported<FVideoEncoderConfigVP9>(),
 				UE::PixelStreaming2::CreateVP9Format(EProfile::Profile0),
-				new FEpicRtcScalabilityModeArray(UE::PixelStreaming2::AllScalabilityModes))));
+				new FEpicRtcScalabilityModeArray(UE::PixelStreaming2::AllScalabilityModes)
+			)));
 
 			/**
 			 * Only advertise profile 0 until EpicRtc provides us with a way to extract the negotiated profile in the encoder config
 			 * 
 			 * Codecs[EVideoCodec::VP9].Add(TRefCountPtr<EpicRtcVideoCodecInfoInterface>(new FEpicRtcVideoCodecInfo(
 			 *	EpicRtcVideoCodec::VP9,
-			 *	UE::PixelStreaming2::IsHardwareEncoderSupported<FVideoEncoderConfigVP9>(),
 			 *	UE::PixelStreaming2::CreateVP9Format(EProfile::Profile2),
 			 *	new FEpicRtcScalabilityModeArray(AllScalabilityModes))));
 			 */
@@ -225,23 +224,23 @@ namespace UE::PixelStreaming2
 			using namespace UE::AVCodecCore::H264;
 			Codecs[EVideoCodec::H264].Add(TRefCountPtr<EpicRtcVideoCodecInfoInterface>(new FEpicRtcVideoCodecInfo(
 				EpicRtcVideoCodec::H264,
-				UE::PixelStreaming2::IsHardwareEncoderSupported<FVideoEncoderConfigH264>(),
 				UE::PixelStreaming2::CreateH264Format(EH264Profile::ConstrainedBaseline, EH264Level::Level_3_1),
-				new FEpicRtcScalabilityModeArray({ EScalabilityMode::L1T1 }))));
+				new FEpicRtcScalabilityModeArray({ EScalabilityMode::L1T1 })
+			)));
 			Codecs[EVideoCodec::H264].Add(TRefCountPtr<EpicRtcVideoCodecInfoInterface>(new FEpicRtcVideoCodecInfo(
 				EpicRtcVideoCodec::H264,
-				UE::PixelStreaming2::IsHardwareEncoderSupported<FVideoEncoderConfigH264>(),
 				UE::PixelStreaming2::CreateH264Format(EH264Profile::Baseline, EH264Level::Level_3_1),
-				new FEpicRtcScalabilityModeArray({ EScalabilityMode::L1T1 }))));
+				new FEpicRtcScalabilityModeArray({ EScalabilityMode::L1T1 })
+			)));
 		}
 
 		if (UE::PixelStreaming2::IsEncoderSupported<FVideoEncoderConfigAV1>())
 		{
 			Codecs[EVideoCodec::AV1].Add(TRefCountPtr<EpicRtcVideoCodecInfoInterface>(new FEpicRtcVideoCodecInfo(
 				EpicRtcVideoCodec::AV1,
-				UE::PixelStreaming2::IsHardwareEncoderSupported<FVideoEncoderConfigAV1>(),
 				nullptr,
-				new FEpicRtcScalabilityModeArray({ EScalabilityMode::L1T1 }))));
+				new FEpicRtcScalabilityModeArray({ EScalabilityMode::L1T1 })
+			)));
 		}
 
 		return Codecs;

@@ -216,9 +216,9 @@ namespace Chaos
 			const Private::FCollisionParticlePairKey& InKey,
 			const FCollisionContext& Context);
 
-		inline FGeometryParticleHandle* GetParticle0() { return Particle0; }
+		inline FGeometryParticleHandle* GetParticle0() const { return Particle0; }
 
-		inline FGeometryParticleHandle* GetParticle1() { return Particle1; }
+		inline FGeometryParticleHandle* GetParticle1() const { return Particle1; }
 
 		inline const Private::FCollisionParticlePairKey& GetKey() const { return ParticlePairKey; }
 
@@ -365,7 +365,7 @@ namespace Chaos
 		 * NOTE: when this setting is changed, collisions will be destroyed so any external systems referencing them will need to 
 		 * drop their references.
 		 */
-		CHAOS_API virtual void SetConvexOptimizationIsActive(bool bSetConvexOptimizationIsActive, TFunctionRef<void(FPBDCollisionConstraint*)> OnDestroyingCollision) {}
+		virtual void SetConvexOptimizationIsActive(bool bSetConvexOptimizationIsActive, TFunctionRef<void(FPBDCollisionConstraint*)> OnDestroyingCollision) {}
 
 		/*
 		 * True if CCD is supported by either particle

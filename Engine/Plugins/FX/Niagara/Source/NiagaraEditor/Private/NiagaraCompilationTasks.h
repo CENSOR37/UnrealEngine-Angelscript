@@ -11,8 +11,16 @@
 
 struct FNiagaraSystemCompilationTask : public TSharedFromThis<FNiagaraSystemCompilationTask, ESPMode::ThreadSafe>
 {
+	struct FDataCacheRequestBase
+	{
+		FDataCacheRequestBase();
+
+	protected:
+		UE::DerivedData::FRequestOwner RequestOwner;
+	};
+
 	// helper for script DDC get requests
-	struct FDispatchAndProcessDataCacheGetRequests
+	struct FDispatchAndProcessDataCacheGetRequests : public FDataCacheRequestBase
 	{
 		void Launch(FNiagaraSystemCompilationTask* SystemCompileTask);
 
@@ -21,7 +29,7 @@ struct FNiagaraSystemCompilationTask : public TSharedFromThis<FNiagaraSystemComp
 	};
 
 	// helper for script DDC put requests
-	struct FDispatchDataCachePutRequests
+	struct FDispatchDataCachePutRequests : public FDataCacheRequestBase
 	{
 		void Launch(FNiagaraSystemCompilationTask* SystemCompileTask);
 
@@ -89,11 +97,11 @@ struct FNiagaraSystemCompilationTask : public TSharedFromThis<FNiagaraSystemComp
 		TArray<TObjectKey<UNiagaraScript>> OwnedScriptKeys;
 
 		// Index into the EmitterHandles[] of the owning System
-		int32 SourceEmitterIndex;
+		int32 SourceEmitterIndex = INDEX_NONE;
 
 		// Index of the this in FSystemInfo::EmitterInfo
-		int32 DigestedEmitterIndex;
-		bool Enabled;
+		int32 DigestedEmitterIndex = INDEX_NONE;
+		bool Enabled = false;
 	};
 
 	struct FSystemInfo
@@ -109,8 +117,8 @@ struct FNiagaraSystemCompilationTask : public TSharedFromThis<FNiagaraSystemComp
 		FNiagaraFixedConstantResolver ConstantResolver;
 		TArray<TObjectKey<UNiagaraScript>> OwnedScriptKeys;
 
-		bool bUseRapidIterationParams;
-		bool bDisableDebugSwitches;
+		bool bUseRapidIterationParams = false;
+		bool bDisableDebugSwitches = false;
 
 		const FEmitterInfo* EmitterInfoBySourceEmitter(int32 InSourceEmitterIndex) const;
 		FEmitterInfo* EmitterInfoBySourceEmitter(int32 InSourceEmitterIndex);
@@ -257,8 +265,6 @@ struct FNiagaraSystemCompilationTask : public TSharedFromThis<FNiagaraSystemComp
 
 	bool GenerateCompileMetaData() const;
 	const FGuid& GetCompilationTaskId() const;
-
-	UE::DerivedData::FRequestOwner DDCRequestOwner;
 
 private:
 	FNiagaraSystemCompilationTask() = delete;

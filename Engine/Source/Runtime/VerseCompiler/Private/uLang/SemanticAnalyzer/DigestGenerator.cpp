@@ -1,9 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "uLang/SemanticAnalyzer/DigestGenerator.h"
+
 #include "uLang/Common/Algo/Cases.h"
 #include "uLang/CompilerPasses/CompilerTypes.h"
 #include "uLang/Semantics/Attributable.h"
+#include "uLang/Semantics/AccessibilityScope.h"
 #include "uLang/Semantics/Expression.h"
 #include "uLang/Semantics/ModuleAlias.h"
 #include "uLang/Semantics/ScopedAccessLevelType.h"
@@ -14,6 +16,7 @@
 #include "uLang/Semantics/SmallDefinitionArray.h"
 #include "uLang/Semantics/TypeAlias.h"
 #include "uLang/Semantics/TypeVariable.h"
+#include "uLang/SourceProject/UploadedAtFNVersion.h"
 #include "uLang/Syntax/VstNode.h"
 #include "uLang/Syntax/vsyntax_types.h"
 
@@ -30,7 +33,7 @@ class CDigestGeneratorImpl
 public:
 
     CDigestGeneratorImpl(
-        const CSemanticProgram& Program,
+        CSemanticProgram& Program,
         const CAstPackage& Package,
         const TSRef<CDiagnostics>& Diagnostics,
         const CUTF8String* Notes,
@@ -47,31 +50,23 @@ public:
         , _Underscore(Program.GetSymbols()->AddChecked("_"))
         , _Notes(Notes)
     {
-        BuildSymbolMap();
     }
 
     bool Generate(CUTF8String& OutDigestCode, TArray<const CAstPackage*>& OutDigestPackageDependencies) const
     {
         using namespace Verse::Vst;
         TSRef<Snippet> DigestSnippet = TSRef<Snippet>::New(_Package._Name);
-        _Usings.Reset();
+
+        TGuardValue UsingsGuard{_Usings, {}};
 
         // Do the actual generation work
         GenerateForScope(*_Package._RootModule->GetModule(), DigestSnippet);
 
+        SetLastChildNewLinesAfter(*DigestSnippet);
+
         // Prepend a list of required using declarations
-        for (const CUTF8String& UsingPath : _Usings)
-        {
-            TSRef<Macro> UsingMacro = TSRef<Macro>::New(
-                NullWhence(),
-                GenerateUseOfIntrinsic("using"),
-                ClauseArray{ TSRef<Clause>::New(
-                    TSRef<PathLiteral>::New(UsingPath, NullWhence()).As<Node>(),
-                    NullWhence(),
-                    Clause::EForm::NoSemicolonOrNewline) });
-            UsingMacro->SetNewLineAfter(true);
-            DigestSnippet->AppendChildAt(UsingMacro, 0);
-        }
+        PrependUsings(*DigestSnippet);
+
         // Finally, generate the code
         OutDigestCode = Verse::PrettyPrintVst(DigestSnippet);
 
@@ -95,7 +90,6 @@ public:
     }
 
 private:
-
     bool GenerateForScope(const CLogicalScope& Scope, const TSRef<Verse::Vst::Node>& Parent) const
     {
         TGuardValue<const CScope*> CurrentScopeGuard(_CurrentScope, &Scope);
@@ -130,15 +124,6 @@ private:
             default: ULANG_UNREACHABLE();
             }
         }
-        // NOTE: (yiliang.siew) So that things appear nicely in digests, we do not set extra newlines
-        // on the last definition so that the parent definition can handle adding the newline instead
-        // of "doubling up" on newlines - since we want to have consistent spacing between definitions.
-        if (bGeneratedAnything)
-        {
-            const TSRef<Verse::Vst::Node>& GeneratedDefinition = Parent->AccessChildren().Last();
-            const int32_t NumNewLinesAfter = GeneratedDefinition->NumNewLinesAfter() - NumNewLinesForSpacing;
-            GeneratedDefinition->SetNumNewLinesAfter(NumNewLinesAfter < 0 ? 0 : NumNewLinesAfter);
-        }
 
         return bGeneratedAnything;
     }
@@ -156,20 +141,31 @@ private:
 
         TSRef<Clause> InnerClause = TSRef<Clause>::New(NullWhence(), Clause::EForm::HasSemicolonOrNewline);
 
-        if (!GenerateForScope(Module, InnerClause))
         {
-            // TODO: (yiliang.siew) This hack is so that we don't produce module definitions for modules whose clauses
-            // are empty. We should probably just always prune modules that have no significant children (i.e. comments, empty modules, etc.).
-            // This flag is always set for the asset manifest.
-            if (_Package._bTreatModulesAsImplicit)
+            TGuardValue UsingsGuard{_Usings, {}};
+
+            if (GenerateForScope(Module, InnerClause))
             {
-                return false;
+                SetLastChildNewLinesAfter(*InnerClause);
             }
-            const bool bModuleHasPartInThisPackage = Module.GetParts().ContainsByPredicate([this](const CModulePart* ModulePart){return ModulePart->GetIrPackage() == &_Package;});
-            if (!bModuleHasPartInThisPackage)
+            else
             {
-                return false;
+                // TODO: (yiliang.siew) This hack is so that we don't produce module definitions for modules whose clauses
+                // are empty. We should probably just always prune modules that have no significant children (i.e. comments, empty modules, etc.).
+                // This flag is always set for the asset manifest.
+                if (_Package._bTreatModulesAsImplicit)
+                {
+                    return false;
+                }
+                const bool bModuleHasPartInThisPackage = Module.GetParts().ContainsByPredicate([this](const CModulePart* ModulePart){return ModulePart->GetIrPackage() == &_Package;});
+                if (!bModuleHasPartInThisPackage)
+                {
+                    return false;
+                }
             }
+
+            // Prepend a list of required using declarations
+            PrependUsings(*InnerClause);
         }
 
         // Generate definition for this module
@@ -202,6 +198,22 @@ private:
         Parent->AppendChild(DefinitionVst);
 
         return true;
+    }
+
+    void PrependUsings(Verse::Vst::Node& Node) const
+    {
+        for (const CUTF8String& UsingPath : _Usings)
+        {
+            TSRef<Verse::Vst::Macro> UsingMacro = TSRef<Verse::Vst::Macro>::New(
+                NullWhence(),
+                GenerateUseOfIntrinsic("using"),
+                Verse::Vst::ClauseArray{TSRef<Verse::Vst::Clause>::New(
+                    TSRef<Verse::Vst::PathLiteral>::New(UsingPath, NullWhence()).As<Verse::Vst::Node>(),
+                    NullWhence(),
+                    Verse::Vst::Clause::EForm::NoSemicolonOrNewline)});
+            UsingMacro->SetNewLineAfter(true);
+            Node.AppendChildAt(UsingMacro, 0);
+        }
     }
 
     bool GenerateForModuleAlias(const CModuleAlias& ModuleAlias, const TSRef<Verse::Vst::Node>& Parent) const
@@ -263,6 +275,7 @@ private:
         {
             const CExprIdentifierClass& SuperClassIdentifier = static_cast<const CExprIdentifierClass&>(SuperType);
             const CClass* SuperClass = SuperClassIdentifier.GetClass(_Program);
+            // TODO: (yiliang.siew) This has to take `scoped` into account. See: https://jira.it.epicgames.com/browse/FORT-941451
             TArray<const CNominalType*> PublicSuperTypes = PublifyType(SuperClass, VisitedPublicSuperInterfaces);
 
             if (PublicSuperTypes.Num())
@@ -286,6 +299,7 @@ private:
         {
             const CExprInterfaceType& SuperInterfaceIdentifier = static_cast<const CExprInterfaceType&>(SuperType);
             const CInterface* SuperInterface = SuperInterfaceIdentifier.GetInterface(_Program);
+            // TODO: (yiliang.siew) This has to take `scoped` into account. https://jira.it.epicgames.com/browse/FORT-941451
             TArray<const CNominalType*> PublicSuperTypes = PublifyType(SuperInterface, VisitedPublicSuperInterfaces);
 
             if (PublicSuperTypes.Num())
@@ -332,6 +346,8 @@ private:
     }
 
     TSRef<Verse::Vst::Macro> GenerateMacroForClassOrInterface(
+        const CNominalType& NominalType,
+        const TArray<const CTypeVariable*>& TypeVariables,
         const CUTF8StringView& MacroName,
         const CLogicalScope& MemberScope,
         const TArray<TSRef<CExpressionBase>>& SuperTypes,
@@ -377,14 +393,118 @@ private:
         {
             GenerateForAttributes(*EffectsAttributable, ConstructorAccessLevel, ClassId);
         }
+        
+        // Add `Variance` field as needed
+        GenerateVariance(NominalType, TypeVariables, MemberScope, *InnerClause);
 
-        // And process its members
+        // Process its members
         GenerateForScope(MemberScope, InnerClause);
+
+        SetLastChildNewLinesAfter(*InnerClause);
 
         return ClassMacro;
     }
 
+    void SetLastChildNewLinesAfter(Verse::Vst::Node& Parent) const
+    {
+        // NOTE: (yiliang.siew) So that things appear nicely in digests, we do not set extra newlines
+        // on the last definition so that the parent definition can handle adding the newline instead
+        // of "doubling up" on newlines - since we want to have consistent spacing between definitions.
+        if (Parent.IsEmpty())
+        {
+            return;
+        }
+        const TSRef<Verse::Vst::Node>& LastChild = Parent.AccessChildren().Last();
+        int32_t NumNewLinesAfter = LastChild->NumNewLinesAfter() - NumNewLinesForSpacing;
+        LastChild->SetNumNewLinesAfter(NumNewLinesAfter < 0 ? 0 : NumNewLinesAfter);
+    }
+
+    bool GenerateVariance(
+        const CNominalType& NominalType,
+        const TArray<const CTypeVariable*>& TypeVariables,
+        const CLogicalScope& MemberScope,
+        Verse::Vst::Node& Parent) const
+    {
+        using namespace Verse;
+
+        if (TypeVariables.IsEmpty())
+        {
+            return false;
+        }
+
+        STypeVariablePolarities TypeVariablePolarities;
+        TArray<SNormalTypePolarity> VisitedTypes;
+        for (const TSRef<CDefinition>& MemberDefinition : MemberScope.GetDefinitions())
+        {
+            const CTypeBase* MemberDefinitionType;
+            if (MemberDefinition->GetKind() == CDefinition::EKind::Data)
+            {
+                MemberDefinitionType = MemberDefinition->AsChecked<CDataDefinition>().GetType();
+            }
+            else if (MemberDefinition->GetKind() == CDefinition::EKind::Function)
+            {
+                MemberDefinitionType = MemberDefinition->AsChecked<CFunction>()._Signature.GetFunctionType();
+            }
+            else
+            {
+                ULANG_UNREACHABLE();
+            }
+            SemanticTypeUtils::FillTypeVariablePolaritiesImpl(
+                MemberDefinitionType,
+                ETypePolarity::Positive,
+                TypeVariablePolarities,
+                VisitedTypes);
+        }
+        CTupleType::ElementArray NegativeTypes;
+        CTupleType::ElementArray PositiveTypes;
+        for (auto [TypeVariable, Polarity] : TypeVariablePolarities)
+        {
+            if (Polarity == ETypePolarity::Negative)
+            {
+                NegativeTypes.Add(TypeVariable);
+            }
+            else
+            {
+                PositiveTypes.Add(TypeVariable);
+            }
+        }
+        CTupleType& NegativeType = _Program.GetOrCreateTupleType(Move(NegativeTypes));
+        CTupleType& PositiveType = _Program.GetOrCreateTupleType(Move(PositiveTypes));
+        COptionType& VarianceType = _Program.GetOrCreateOptionType(&_Program.GetOrCreateFunctionType(NegativeType, PositiveType));
+        TSRef<Vst::Identifier> Identifier = TSRef<Vst::Identifier>::New(GetVarianceName(NominalType, MemberScope), NullWhence());
+        CUTF8String MemberScopePath = MemberScope.GetScopePath('/', CScope::EPathMode::PrefixSeparator);
+        Identifier->AppendChild(TSRef<Vst::PathLiteral>::New(MemberScopePath, NullWhence()));
+        GenerateForAttributeGeneric(_Program._privateClass, {}, [&](const CClass*) { return Identifier; });
+        TSRef<Vst::TypeSpec> TypeSpec = TSRef<Vst::TypeSpec>::New(NullWhence(), Move(Identifier), GenerateForType(VarianceType));
+        TSRef<Vst::Definition> Definition = TSRef<Vst::Definition>::New(
+            NullWhence(),
+            Move(TypeSpec),
+            GenerateExternalMacro());
+        Definition->SetNumNewLinesAfter(NumNewLinesForSpacing);
+        Parent.AppendChild(Move(Definition));
+        return true;
+    }
+
+    CUTF8String GetVarianceName(const CNominalType& NominalType, const CLogicalScope& LogicalScope) const
+    {
+        const TSPtr<CSymbolTable>& Symbols = _Program.GetSymbols();
+        // Data qualification is currently not accounted for, so instead add the name of the enclosing scope as a prefix.
+        CUTF8String VarianceBaseName = LogicalScope.GetScopePath('_', EPathMode::PackageRelativeWithRoot) + "_Variance";
+        CUTF8String VarianceName = VarianceBaseName;
+        for (uint32_t I = 0;; ++I)
+        {
+            CSymbol VarianceSymbol = Symbols->AddChecked(VarianceName);
+            if (NominalType.FindInstanceMember(VarianceSymbol, EMemberOrigin::Inherited, SQualifier::Unknown()).IsEmpty() &&
+                LogicalScope.ResolveDefinition(VarianceSymbol).IsEmpty())
+            {
+                return VarianceName;
+            }
+            VarianceName = CUTF8String("%s%u", *VarianceBaseName, I);
+        }
+    }
+
     bool GenerateDefinitionForClassOrInterface(
+        const CNominalType& NominalType,
         const CUTF8StringView& MacroName,
         const CLogicalScope& MemberScope,
         const CDefinition& DefinitionAst,
@@ -399,7 +519,14 @@ private:
 
         // Create the class/interface definition.
         TSRef<Identifier> Name = GenerateDefinitionIdentifier(DefinitionAst);
-        TSRef<Macro> ClassMacro = GenerateMacroForClassOrInterface(MacroName, MemberScope, SuperTypes, EffectsAttributable, ConstructorAccessLevel);
+        TSRef<Macro> ClassMacro = GenerateMacroForClassOrInterface(
+            NominalType,
+            {},
+            MacroName,
+            MemberScope,
+            SuperTypes,
+            EffectsAttributable,
+            ConstructorAccessLevel);
         TSRef<Definition> DefinitionVst = TSRef<Definition>::New(NullWhence(), Name, ClassMacro);
         DefinitionVst->SetNumNewLinesAfter(NumNewLinesForSpacing);
         GenerateForAttributes(DefinitionAst, Name, DefinitionVst);
@@ -416,6 +543,7 @@ private:
             return false;
         }
         return GenerateDefinitionForClassOrInterface(
+            Class,
             Class.IsStruct()? "struct" : "class",
             Class,
             Class,
@@ -425,10 +553,13 @@ private:
             Class._ConstructorAccessLevel);
     }
 
-    TSRef<Verse::Vst::Macro> GenerateMacroForClass(const CClassDefinition& Class) const
+    TSRef<Verse::Vst::Macro> GenerateMacroForClass(const CClassDefinition& Class, const TArray<const CTypeVariable*>& TypeVariables) const
     {
         TGuardValue<const CAstNode*> GlitchAstGuard(_CurrentGlitchAst, Class.GetAstNode());
         return GenerateMacroForClassOrInterface(
+            Class,
+            // Structs have not need for, nor the ability to hide, a `Variance` field.
+            Class.IsStruct()? TArray<const CTypeVariable*>{} : TypeVariables,
             Class.IsStruct()? "struct" : "class",
             Class,
             Class.GetIrNode()->SuperTypes(),
@@ -444,6 +575,7 @@ private:
             return false;
         }
         return GenerateDefinitionForClassOrInterface(
+            Interface,
             "interface",
             Interface,
             Interface,
@@ -453,10 +585,12 @@ private:
             Interface._ConstructorAccessLevel);
     }
 
-    TSRef<Verse::Vst::Macro> GenerateMacroForInterface(const CInterface& Interface) const
+    TSRef<Verse::Vst::Macro> GenerateMacroForInterface(const CInterface& Interface, const TArray<const CTypeVariable*>& TypeVariables) const
     {
         TGuardValue<const CAstNode*> GlitchAstGuard(_CurrentGlitchAst, Interface.GetAstNode());
         return GenerateMacroForClassOrInterface(
+            Interface,
+            TypeVariables,
             "interface",
             Interface,
             Interface.GetIrNode()->SuperInterfaces(),
@@ -497,6 +631,7 @@ private:
         TSRef<Clause> InnerClause = TSRef<Clause>::New(NullWhence(), Clause::EForm::HasSemicolonOrNewline);
         InnerClause->SetNewLineAfter(true); // If to use vertical format
         GenerateForScope(Enumeration, InnerClause);
+        SetLastChildNewLinesAfter(*InnerClause);
         TSRef<Identifier> Name = GenerateDefinitionIdentifier(Enumeration);
         TSRef<Identifier> EnumIdentifierVst = GenerateUseOfIntrinsic("enum");
         GenerateForAttributes(
@@ -525,7 +660,7 @@ private:
         for (const CScope* Scope : ScopedAccessLevel._Scopes)
         {
             CUTF8String PathString = Scope->GetScopePath('/', CScope::EPathMode::PrefixSeparator);
-			
+
             TSRef<PathLiteral> NewPathLiteral = TSRef<PathLiteral>::New(Move(PathString), NullWhence());
             // The syntax should be something like `scoped {/Verse.org`}, we don't want any newlines after the
             // path literal.
@@ -657,7 +792,9 @@ private:
                 TSRef<Definition> DefinitionVst = TSRef<Definition>::New(
                     NullWhence(),
                     Call,
-                    GenerateMacroForClass(*Class._Definition));
+                    GenerateMacroForClass(
+                        *Class._Definition,
+                        Function._Signature.GetFunctionType()->GetTypeVariables()));
                 DefinitionVst->SetNumNewLinesAfter(NumNewLinesForSpacing);
 
                 TArray<SAttribute> Attributes = Function._Attributes;
@@ -673,7 +810,9 @@ private:
                 TSRef<Definition> DefinitionVst = TSRef<Definition>::New(
                     NullWhence(),
                     Call,
-                    GenerateMacroForInterface(static_cast<const CExprInterfaceDefinition&>(*Body)._Interface));
+                    GenerateMacroForInterface(
+                        static_cast<const CExprInterfaceDefinition&>(*Body)._Interface,
+                        Function._Signature.GetFunctionType()->GetTypeVariables()));
                 DefinitionVst->SetNumNewLinesAfter(NumNewLinesForSpacing);
                 GenerateForAttributes(Function, FunctionName, DefinitionVst);
                 Parent->AppendChild(DefinitionVst);
@@ -720,7 +859,8 @@ private:
             TypedCall->SetNumNewLinesAfter(NumNewLinesForSpacing);
             GenerateForAttributes(Function, FunctionName, TypedCall);
             Parent->AppendChild(TypedCall);
-	        GenerateForEffectAttributes(Function._Signature.GetFunctionType()->GetEffects(), EffectSets::FunctionDefault, *Call);
+            GenerateForEffectAttributes(
+                Function._Signature.GetFunctionType()->GetEffects(), EffectSets::FunctionDefault, *Call);
         }
 
         return true;
@@ -745,8 +885,14 @@ private:
         const CTypeBase* Type = DataDefinition.GetType();
         if (DataDefinition.IsVar())
         {
-            DecoratedNode = TSRef<Mutation>::New(NullWhence(), NameNode, Mutation::EKeyword::Var);
+            DecoratedNode = TSRef<Mutation>::New(NullWhence(), NameNode, Mutation::EKeyword::Var, DataDefinition.IsLive());
             GenerateForAttributesGeneric({ }, DataDefinition.SelfVarAccessLevel(), [&DecoratedNode] (const CClass*) { return DecoratedNode.AsRef(); });
+            Type = Type->GetNormalType().AsChecked<CPointerType>().PositiveValueType();
+        }
+        else if (DataDefinition.IsLive())
+        {
+            DecoratedNode = TSRef<Mutation>::New(NullWhence(), NameNode, Mutation::EKeyword::Live, DataDefinition.IsLive());
+            GenerateForAttributesGeneric({ }, DataDefinition.SelfVarAccessLevel(), [&DecoratedNode](const CClass*) { return DecoratedNode.AsRef(); });
             Type = Type->GetNormalType().AsChecked<CPointerType>().PositiveValueType();
         }
         else
@@ -762,7 +908,7 @@ private:
             TSRef<Definition> DefinitionVst = TSRef<Definition>::New(
                 NullWhence(),
                 TypeSpecNode,
-                TSRef<Macro>::New(NullWhence(), GenerateUseOfIntrinsic("external"), ClauseArray{ TSRef<Clause>::New(NullWhence(), Clause::EForm::NoSemicolonOrNewline) }));
+                GenerateExternalMacro());
             DefinitionVst->SetNumNewLinesAfter(NumNewLinesForSpacing);
             GenerateForAttributes(DataDefinition, NameNode, DefinitionVst);
             Parent->AppendChild(DefinitionVst);
@@ -795,7 +941,10 @@ private:
             {
                 continue;
             }
-            TypeVariableDefinition.Add(TSRef<TypeSpec>::New(NullWhence(), GenerateDefinitionIdentifier(*TypeVariable->Definition()), GenerateForType(TypeVariable->GetType())));
+            TypeVariableDefinition.Add(TSRef<TypeSpec>::New(
+                NullWhence(),
+                GenerateDefinitionIdentifier(*TypeVariable->Definition()),
+                GenerateForType(TypeVariable->GetPositiveType())));
         }
         return AsClause(TypeVariableDefinition.IsEmpty()?
             Move(Parameter) :
@@ -841,7 +990,7 @@ private:
             if (const CTypeVariable* ImplicitParam = ParamDefinition->_ImplicitParam)
             {
                 IdentifierNode = GenerateDefinitionIdentifier(*ImplicitParam, bNeverQualify);
-                Type = ImplicitParam->GetType();
+                Type = ImplicitParam->GetPositiveType();
             }
             else
             {
@@ -963,9 +1112,11 @@ private:
                 Clause::EForm::NoSemicolonOrNewline));
     }
 
-    TSRef<Verse::Vst::Node> GenerateForSubtypeType(const CTypeBase* NegativeType, bool bRequiresCastable) const
+    TSRef<Verse::Vst::Node> GenerateForSubtypeType(const CTypeBase* NegativeType, ETypeConstraintFlags SubtypeConstraints) const
     {
-        return GenerateForIntrinsicTypeInvocation(bRequiresCastable ? "castable_subtype" : "subtype", NegativeType);
+        const char* const DescriptionText = GetConstraintTypeAsCString(SubtypeConstraints, true);
+
+        return GenerateForIntrinsicTypeInvocation(DescriptionText, NegativeType);
     }
 
     TSRef<Verse::Vst::Node> GenerateForSupertypeType(const CTypeBase* PositiveType) const
@@ -1086,7 +1237,21 @@ private:
                 {
                     return GenerateUseOfIntrinsic("type");
                 }
-                return GenerateForSubtypeType(TypeType.PositiveType(), TypeType.RequiresCastable());
+                const CTypeBase* SuperType = &PositiveType;
+                ETypeConstraintFlags SubtypeConstraints = ETypeConstraintFlags::None;
+                if (const CCastableType* CastablePositiveType = PositiveType.AsNullable<CCastableType>())
+                {
+                    SuperType = &CastablePositiveType->SuperType();
+                    SubtypeConstraints |= ETypeConstraintFlags::Castable;
+                }
+                
+                if (const CConcreteType* ConcretePositiveType = PositiveType.AsNullable<CConcreteType>())
+                {
+                    SuperType = &ConcretePositiveType->SuperType();
+                    SubtypeConstraints |= ETypeConstraintFlags::Concrete;
+                }
+
+                return GenerateForSubtypeType(SuperType, SubtypeConstraints);
             }
             if (PositiveType.IsA<CAnyType>())
             {
@@ -1154,6 +1319,8 @@ private:
         case ETypeKind::Reference:
         case ETypeKind::Named:
         case ETypeKind::Persistable:
+        case ETypeKind::Castable:
+        case ETypeKind::Concrete:
         default:
             ULANG_ERRORF("Digest generation for %s '%s' is unimplemented.", TypeKindAsCString(Type.GetKind()), Type.AsCode().AsCString());
         };
@@ -1274,16 +1441,14 @@ private:
     const CClass* GetClassForExpression(TSPtr<CExpressionBase> Expression) const
     {
         const CNormalType& ExpressionResultType = Expression->GetResultType(_Program)->GetNormalType();
-
         if (const CClass* Class = ExpressionResultType.AsNullable<CClass>())
         {
             return Class;
         }
-        else if (const CTypeType* TypeType = ExpressionResultType.AsNullable<CTypeType>())
+        if (const CTypeType* TypeType = ExpressionResultType.AsNullable<CTypeType>())
         {
             return TypeType->PositiveType()->GetNormalType().AsNullable<CClass>();
         }
-
         return nullptr;
     }
 
@@ -1589,6 +1754,9 @@ private:
         case EAstNodeType::Concurrent_RaceIterated:
         case EAstNodeType::Concurrent_Branch:
         case EAstNodeType::Concurrent_Spawn:
+        case EAstNodeType::Concurrent_Await:
+        case EAstNodeType::Concurrent_Upon:
+        case EAstNodeType::Concurrent_When:
         case EAstNodeType::Definition_Module:
         case EAstNodeType::Definition_Enum:
         case EAstNodeType::Definition_Interface:
@@ -1601,6 +1769,7 @@ private:
         case EAstNodeType::Definition_Import:
         case EAstNodeType::Definition_Where:
         case EAstNodeType::Definition_Var:
+        case EAstNodeType::Definition_Live:
         case EAstNodeType::Definition_ScopedAccessLevel:
         case EAstNodeType::Invoke_MakeNamed:
         case EAstNodeType::Context_Project:
@@ -1630,6 +1799,8 @@ private:
             // Filter out Epic-internal attributes from public-only digests.
             return;
         }
+
+        DeclareDependencyOnScope(*AttributeClass);
 
         TSRef<Node> MacroInst = GenerateForExpression(AttributeExpr);
         MacroInst->SetNewLineAfter(true);  // For digest purposes, we force newlines after so that it looks neater.
@@ -1670,6 +1841,8 @@ private:
         }
 
         const CDefinition* AttributeDefinition = AttributeClass->Definition();
+
+        DeclareDependencyOnScope(*AttributeClass);
 
         // SOL-972 & SOL-2577: Some attributes are implemented as a function and a class, and they can't have the same name.
         // The function has the same name as the attribute, and is what we need here.
@@ -1978,70 +2151,32 @@ private:
         return false;
     }
 
-    bool ShouldGenerate(const CDefinition& Definition, bool bCheckPackage = true) const
+    bool ShouldGenerate(const CDefinition& Definition, const bool bCheckPackage = true) const
     {
-        /*
-         * We have this check here because if we have the code:
-         * ```
-         * foothis<epic_internal> := interface:
-         *     bar<public>():string
-         *
-         * baz<public> := class(foothis):
-         *     bar<override>():string=
-         *     return "test"
-         * ```
-         *
-         * We still want to generate the following in the digest:
-         *
-         * ```
-         * foothis<epic_internal> := interface:
-         *    bar<public>():[]char
+        // We generate the digest for the current user access context - for a "general" public digest, this would be
+        // equivalent to stripping out anything that isn't universally accessible.
 
-         * baz<public> := class:
-         *     bar<override>():[]char = external {}
-         * ```
-         *
-         * Since `baz.bar` is public and marked as `<override>`, digest compilation would fail otherwise if `foothis.bar` was not present.
-         */
-        auto IsOrHasPubliclyOverriddenAbstractMethod = [](const CDefinition& Definition, auto&& IsPubliclyOverriddenAbstractMethod) -> bool
+        // NOTE: (yiliang.siew) Don't generate for definitions that are auto-generated and are not meant to be
+        // user-visible.  E.g. the special data definitions we create in the IR for interface fields with default values
+        // (members that get a special `_def` suffix appended to their names).
+        if (Definition.GetName().IsGenerated())
         {
-            if (Definition.IsA<CInterface>())
-            {
-                for (const auto& ChildDefinition : Definition.AsChecked<CInterface>().GetDefinitions())
-                {
-                    if (IsPubliclyOverriddenAbstractMethod(*ChildDefinition, IsPubliclyOverriddenAbstractMethod))
-                    {
-                        return true;
-                    }
-                }
-                return false;
-            }
-            const CDefinition* EnclosingDefinition = Definition._EnclosingScope.ScopeAsDefinition();
-            if (EnclosingDefinition && EnclosingDefinition->IsA<CInterface>())
-            {
-                const SResolvedDefinitionArray OtherDefinitions = Definition._EnclosingScope.ResolveDefinition(Definition.GetName(), Definition._Qualifier);
-                // The other definitions being looked up would include the original one within the current enclosing scope in the first place.
-                for (const SResolvedDefinition& ResolvedDefn : OtherDefinitions)
-                {
-                    if (ResolvedDefn._Definition != &Definition && ResolvedDefn._Definition->DerivedAccessLevel()._Kind == SAccessLevel::EKind::Public)
-                    {
-                        // Also walk up enclosing scopes to ensure that this is actually a public-ly accessible symbol.
-                        const CScope* CurrentScope = &ResolvedDefn._Definition->_EnclosingScope;
-                        while (CurrentScope)
-                        {
-                            if (CurrentScope->IsAuthoredByEpic())
-                            {
-                                return false;
-                            }
-                            CurrentScope = CurrentScope->GetParentScope();
-                        }
-                        return true;
-                    }
-                }
-            }
-
             return false;
-        };
+        }
+
+        // Don't generate field overrides if their base field wouldn't be generated due to being in an inaccessible
+        // class/interface.
+        if (&Definition.GetBaseOverriddenDefinition() != &Definition)
+        {
+            if (const CDefinition* BaseOverrideEnclosingDefinition =
+                    Definition.GetBaseClassOverriddenDefinition().GetEnclosingDefinition())
+            {
+                if (!ShouldGenerate(*BaseOverrideEnclosingDefinition, false))
+                {
+                    return false;
+                }
+            }
+        }
 
         if (Definition._EnclosingScope.GetKind() == CScope::EKind::Function)
         {
@@ -2066,19 +2201,29 @@ private:
         // is epic_internal and needs to be visible to user code
         bSpecialException |= IsEpicInternalLocalizationDefinition(Definition);
 
+        // @HACK: https://jira.it.epicgames.com/browse/SOL-8201 These fields were accidentally marked <public> in 36.00 but should have been <private>.
+        if (VerseFN::UploadedAtFNVersion::ForcePublicInternalTransformsOnTransformComponent(_Package._UploadedAtFNVersion))
+        {
+            if (Definition._EnclosingScope.GetScopePath('/', EPathMode::Default) == "Verse.org/SceneGraph/transform_component")
+            {
+                const CUTF8StringView DefString = Definition.GetName().AsStringView();
+                if (DefString == "GlobalTransformInternal" || DefString == "LocalTransformInternal" || DefString == "OriginInternal")
+                {
+                    bSpecialException = true;
+                }
+            }
+        }
+
         // If this definition is living under a scoped access level, then we can't be sure it's not being accessed from elsewhere
-        bool bWithinAScopedScope = DefinitionSubjectToScopedAccess(Definition);
+        // TODO: (yiliang.siew) This is not-quite correct; we should be emitting only these definitions based on the actual accessibility context.
+        const bool bWithinAScopedScope = DefinitionSubjectToScopedAccess(Definition);
 
-        const SAccessLevel& AccessLevel = Definition.DerivedAccessLevel();
-
-        return AccessLevel._Kind == Cases<SAccessLevel::EKind::Public, SAccessLevel::EKind::Protected>
-            || (_bIncludeInternalDefinitions && AccessLevel._Kind == SAccessLevel::EKind::Internal)
-            || (_bIncludeEpicInternalDefinitions && AccessLevel._Kind == SAccessLevel::EKind::EpicInternal)
+        const SAccessLevel& DefinitionAccessLevel = Definition.DerivedAccessLevel();
+        return DefinitionAccessLevel._Kind == Cases<SAccessLevel::EKind::Public, SAccessLevel::EKind::Protected>
+            || (_bIncludeInternalDefinitions && DefinitionAccessLevel._Kind == SAccessLevel::EKind::Internal)
+            || (_bIncludeEpicInternalDefinitions && DefinitionAccessLevel._Kind == SAccessLevel::EKind::EpicInternal)
             || bSpecialException
-            || (bWithinAScopedScope && AccessLevel._Kind != SAccessLevel::EKind::EpicInternal)
-            // If the definition is an abstract method that is being overriden by something that is public,
-            // the abstract method itself must be visible in the digest too regardless of its access level.
-            || IsOrHasPubliclyOverriddenAbstractMethod(Definition, IsOrHasPubliclyOverriddenAbstractMethod);
+            || (bWithinAScopedScope && DefinitionAccessLevel._Kind != SAccessLevel::EKind::EpicInternal);
     }
 
     void DeclareDependencyOnScope(const CScope& Scope) const
@@ -2097,8 +2242,12 @@ private:
                 if (!_bIncludeEpicInternalDefinitions && UsingPackage->_VerseScope == EVerseScope::InternalAPI)
                 {
                     _Diagnostics->AppendGlitch(
-                        SGlitchResult(EDiagnostic::ErrDigest_DisallowedUsing, uLang::CUTF8String("Package `%s` is publicly visible but its public interface depends on package `%s` which is not publicly visible.",
-                            *_Package._Name, *UsingPackage->_Name)),
+                        SGlitchResult(
+                            EDiagnostic::ErrDigest_DisallowedUsing,
+                            uLang::CUTF8String("Package `%s` is publicly visible but its public interface depends on `%s` from package `%s` which is not publicly visible.",
+                            *_Package._Name,
+                            *Scope.GetScopePath('/', CScope::EPathMode::PrefixSeparator),
+                            *UsingPackage->_Name)),
                         _CurrentGlitchAst);
                 }
                 else
@@ -2121,43 +2270,23 @@ private:
         {
             return GenerateUseOfIntrinsic("local");
         }
-        // Use GenerateForType, but handle module "types" as a reference to the module value.
-        else if (Qualifier._Type == SQualifier::EType::NominalType && Qualifier.GetNominalType()->GetKind() == ETypeKind::Module)
-        {
-            const CModule& Module = Qualifier.GetNominalType()->AsChecked<CModule>();
-            const CUTF8String UsingVersePath = Module.GetScopePath('/', CScope::EPathMode::PrefixSeparator);
-            return TSRef<Verse::Vst::PathLiteral>::New(UsingVersePath, NullWhence());
-        }
-        else
+        const CLogicalScope* LogicalScope;
+        if (Qualifier._Type == SQualifier::EType::NominalType)
         {
             ULANG_ASSERTF(Qualifier.GetNominalType(), "Invalid qualifier state encountered.");
             // TODO: (yiliang.siew) For now we are always using the full path for the qualifier in this case until we implement
             // logic to use the minimum qualification path possible.
             const CDefinition* Definition = Qualifier.GetNominalType()->Definition();
-            if (ULANG_ENSUREF(Definition, "Invalid qualifier; no valid definition exists for it."))
-            {
-                const CLogicalScope* LogicalScope = Definition->DefinitionAsLogicalScopeNullable();
-                if (ULANG_ENSUREF(LogicalScope, "Invalid qualifier; definition for it is not a logical scope."))
-                {
-                    const CUTF8String QualifierPath = LogicalScope->GetScopePath('/', CScope::EPathMode::PrefixSeparator);
-                    return TSRef<Verse::Vst::PathLiteral>::New(QualifierPath, NullWhence());
-                }
-            }
-            ULANG_UNREACHABLE();
+            LogicalScope = Definition->DefinitionAsLogicalScopeNullable();
         }
-    }
-
-    void BuildSymbolMap()
-    {
-        _Program.IterateRecurseLogicalScopes([this](const CLogicalScope& LogicalScope)
+        else
         {
-            for (CDefinition* Definition : LogicalScope.GetDefinitions())
-            {
-                SGlobalSymbolOccurrences& Occurrences = _SymbolMap.FindOrInsert(CSymbol(Definition->GetName()))._Value;
-                Occurrences.Add(Definition);
-            }
-            return EVisitResult::Continue;
-        });
+            ULANG_ASSERT(Qualifier._Type == SQualifier::EType::LogicalScope);
+            LogicalScope = Qualifier.GetLogicalScope();
+        }
+        ULANG_ASSERT(LogicalScope);
+        CUTF8String QualifierPath = LogicalScope->GetScopePath('/', CScope::EPathMode::PrefixSeparator);
+        return TSRef<Verse::Vst::PathLiteral>::New(QualifierPath, NullWhence());
     }
 
     static const CClass* ScopeAsClass(const CScope& Scope)
@@ -2172,10 +2301,10 @@ private:
 
     bool NeedsQualification(CSymbol Symbol, const CScope* Scope) const
     {
-        if (const SGlobalSymbolOccurrences* Occurrences = _SymbolMap.Find(Symbol))
+        if (const SSymbolDefinitionArray* Definitions = _Program.GetDefinitionsBySymbol(Symbol))
         {
             const CDefinition* UnambiguousResolution = nullptr;
-            for (const CDefinition* Definition : *Occurrences)
+            for (const CDefinition* Definition : *Definitions)
             {
                 if (Definition->_EnclosingScope.IsModuleOrSnippet()
                     || Scope->IsSameOrChildOf(&Definition->_EnclosingScope)
@@ -2260,7 +2389,7 @@ private:
         return Result;
     }
 
-    const CSemanticProgram& _Program;
+    CSemanticProgram& _Program;
     const CAstPackage& _Package;
     TSRef<CDiagnostics> _Diagnostics;
     bool _bIncludeInternalDefinitions;
@@ -2272,9 +2401,6 @@ private:
     mutable const CAstNode* _CurrentGlitchAst;
     CSymbol _Underscore;
     const CUTF8String* _Notes;
-
-    using SGlobalSymbolOccurrences = TArrayG<CDefinition*, TInlineElementAllocator<1>>;
-    TMap<CSymbol, SGlobalSymbolOccurrences> _SymbolMap;
 };
 
 //====================================================================================
@@ -2285,7 +2411,7 @@ namespace DigestGenerator
 {
 
 bool Generate(
-    const CSemanticProgram& Program, 
+    CSemanticProgram& Program, 
     const CAstPackage& Package,
     bool bIncludeInternalDefinitions,
     bool bIncludeEpicInternalDefinitions,

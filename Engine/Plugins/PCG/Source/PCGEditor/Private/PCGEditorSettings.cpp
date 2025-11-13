@@ -2,9 +2,12 @@
 
 #include "PCGEditorSettings.h"
 #include "PCGEditorCommon.h"
+#include "PCGModule.h"
 
 #include "EdGraph/EdGraphPin.h"
 #include "PCGSettings.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGEditorSettings)
 
 UPCGEditorProjectSettings::UPCGEditorProjectSettings(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -40,6 +43,7 @@ UPCGEditorSettings::UPCGEditorSettings(const FObjectInitializer& ObjectInitializ
 	ConcreteDataPinColor = FLinearColor(0.45f, 0.38f, 0.96f);
 	PointDataPinColor = FLinearColor(0.05f, 0.25f, 1.0f);
 	PolyLineDataPinColor = FLinearColor(0.05f, 0.75f, 0.82f);
+	Polygon2DDataPinColor = FLinearColor(0.055f, 0.65f, 0.515f);
 	SurfaceDataPinColor = FLinearColor(0.06f, 0.55f, 0.21f);
 	LandscapeDataPinColor = FLinearColor(0.66f, 0.66f, 0.07f);
 	BaseTextureDataPinColor = FLinearColor(0.81f, 0.28f, 0.22f);
@@ -100,7 +104,11 @@ FLinearColor UPCGEditorSettings::GetColor(UPCGSettings* Settings) const
 		case EPCGSettingsType::PointOps:
 			return PointOpsNodeColor;
 		case EPCGSettingsType::GraphParameters:
-			return GraphParametersNodeColor;
+		{
+			// For graph parameters, use the output pin
+			const TArray<FPCGPinProperties> Properties = Settings->OutputPinProperties();
+			return !Properties.IsEmpty() ? FPCGModule::GetConstDataTypeRegistry().GetPinColor(Properties[0].AllowedTypes) : GraphParametersNodeColor;
+		}
 		case EPCGSettingsType::Reroute:
 			return RerouteNodeColor;
 		case EPCGSettingsType::DynamicMesh:

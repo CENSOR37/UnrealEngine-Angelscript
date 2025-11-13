@@ -21,7 +21,7 @@ struct FManagedArrayCollection;
 struct SCollectionInfo
 {
 //	FString OutputType;
-	const FManagedArrayCollection Collection;
+	TSharedPtr<const FManagedArrayCollection> Collection;
 };
 
 
@@ -131,10 +131,10 @@ public:
 	* @param InArgs - Arguments passed from Slate
 	*
 	*/
-	void Construct(const FArguments& InArgs);
+	void DATAFLOWEDITOR_API  Construct(const FArguments& InArgs);
 
-	void SetData(const FString& InNodeName);
-	void RefreshWidget();
+	void DATAFLOWEDITOR_API SetData(const FString& InNodeName);
+	void DATAFLOWEDITOR_API RefreshWidget();
 	TSharedPtr<SCollectionSpreadSheet> GetCollectionTable() { return CollectionTable; }
 	void SetStatusText();
 
@@ -180,6 +180,10 @@ public:
 	FText GetNoGroupText();
 
 private:
+	void UpdateTransformOutliner();
+	void UpdateVertexOutliner();
+	void UpdateFaceOutliner();
+
 	TSharedPtr<STextBlock> NodeNameTextBlock;
 	TSharedPtr<SComboBox<FName>> NodeOutputsComboBox;
 	TSharedPtr<STextBlock> NodeOutputsComboBoxLabel;

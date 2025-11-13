@@ -8,6 +8,7 @@
 
 #include "Containers/Map.h"
 #include "Misc/ScopeRWLock.h"
+#include "Templates/RefCounting.h"
 #include "VulkanConfiguration.h"
 #include "VulkanThirdParty.h"
 
@@ -33,7 +34,9 @@ class FVulkanQueue;
 class FVulkanCommandBuffer;
 class FVulkanTexture;
 
-using FVulkanSyncPoint = FGraphEvent;
+struct FVulkanContextArray;
+
+class FVulkanSyncPoint;
 using FVulkanSyncPointRef = TRefCountPtr<FVulkanSyncPoint>;
 
 #if !VULKAN_OBJECT_TRACKING
@@ -102,8 +105,8 @@ class FVulkanEvictable
 public:
 	virtual bool CanMove() const { return false; }
 	virtual bool CanEvict() const { return false; }
-	virtual void Evict(FVulkanDevice& Device, FVulkanCommandListContext& Context) { checkNoEntry(); }
-	virtual void Move(FVulkanDevice& Device, FVulkanCommandListContext& Context, VulkanRHI::FVulkanAllocation& Allocation) { checkNoEntry(); }
+	virtual void Evict(FVulkanDevice& Device, const FVulkanContextArray& Contexts) { checkNoEntry(); }
+	virtual void Move(FVulkanDevice& Device, const FVulkanContextArray& Contexts, VulkanRHI::FVulkanAllocation& Allocation) { checkNoEntry(); }
 	virtual FVulkanTexture* GetEvictableTexture() { return nullptr; }
 };
 
@@ -167,63 +170,6 @@ namespace VulkanRHI
 		Buffer,
 	};
 
-
-	// Custom ref counting
-	class FRefCount
-	{
-	public:
-		FRefCount() {}
-		virtual ~FRefCount()
-		{
-			check(NumRefs.GetValue() == 0);
-		}
-
-		inline uint32 AddRef()
-		{
-			int32 NewValue = NumRefs.Increment();
-			check(NewValue > 0);
-			return (uint32)NewValue;
-		}
-
-		inline uint32 Release()
-		{
-			int32 NewValue = NumRefs.Decrement();
-			if (NewValue == 0)
-			{
-				delete this;
-			}
-			check(NewValue >= 0);
-			return (uint32)NewValue;
-		}
-
-		inline uint32 GetRefCount() const
-		{
-			int32 Value = NumRefs.GetValue();
-			check(Value >= 0);
-			return (uint32)Value;
-		}
-
-	private:
-		FThreadSafeCounter NumRefs;
-	};
-
-	class FDeviceChild
-	{
-	public:
-		FDeviceChild(FVulkanDevice* InDevice)
-			: Device(InDevice)
-		{}
-
-		FVulkanDevice* GetParent() const
-		{
-			// Has to have one if we are asking for it...
-			check(Device);
-			return Device;
-		}
-
-	protected:
-		FVulkanDevice* const Device;
-	};
 
 	// An Allocation off a Device Heap. Lowest level of allocations and bounded by VkPhysicalDeviceLimits::maxMemoryAllocationCount.
 	class FDeviceMemoryAllocation
@@ -490,8 +436,9 @@ namespace VulkanRHI
 		uint32 AllocationIndex = 0;
 		uint16 AllocatorIndex = 0;
 		EVulkanAllocationMetaType MetaType = EVulkanAllocationMetaUnknown;
-		uint8 Type : 7;
+		uint8 Type : 6;
 		uint8 bHasOwnership : 1;
+		uint8 bTransient : 1;
 
 		static_assert(EVulkanAllocationSize < 128, "Not enough bits to hold EVulkanAllocationType");
 		inline EVulkanAllocationType GetType() const
@@ -615,9 +562,9 @@ namespace VulkanRHI
 	protected:
 		void SetIsDefragging(bool bInIsDefragging){ bIsDefragging = bInIsDefragging; }
 		void DumpFullHeap();
-		int32 DefragTick(FVulkanDevice& Device, FVulkanCommandListContext& Context, FVulkanResourceHeap* Heap, uint32 Count);
+		int32 DefragTick(FVulkanDevice& Device, const FVulkanContextArray& Contexts, FVulkanResourceHeap* Heap, uint32 Count);
 		bool CanDefrag();
-		uint64 EvictToHost(FVulkanDevice& Device, FVulkanCommandListContext& Context);
+		uint64 EvictToHost(FVulkanDevice& Device, const FVulkanContextArray& Contexts);
 		void SetFreePending(FVulkanAllocation& Allocation);
 		void FreeInternalData(int32 Index);
 		int32 AllocateInternalData();
@@ -700,8 +647,8 @@ namespace VulkanRHI
 			return MemoryTypeIndex;
 		}
 
-		uint64 EvictOne(FVulkanDevice& Device, FVulkanCommandListContext& Context);
-		void DefragTick(FVulkanDevice& Device, FVulkanCommandListContext& Context, uint32 Count);
+		uint64 EvictOne(FVulkanDevice& Device, const FVulkanContextArray& Contexts);
+		void DefragTick(FVulkanDevice& Device, const FVulkanContextArray& Contexts, uint32 Count);
 		void DumpMemory(FResourceHeapStats& Stats);
 
 		void SetDefragging(FVulkanSubresourceAllocator* Allocator);
@@ -766,16 +713,21 @@ namespace VulkanRHI
 	ENUM_CLASS_FLAGS(EVulkanAllocationFlags);
 
 	// Manages heaps and their interactions
-	class FMemoryManager : public FDeviceChild
+	class FMemoryManager
 	{
 		friend class FVulkanAllocation;
 	public:
 
-		FMemoryManager(FVulkanDevice* InDevice);
+		FMemoryManager(FVulkanDevice& InDevice);
 		~FMemoryManager();
 
 		void Init();
 		void Deinit();
+
+		FVulkanDevice& GetDevice()
+		{
+			return Device;
+		}
 
 		static uint32 CalculateBufferAlignment(FVulkanDevice& InDevice, EBufferUsageFlags InUEUsage, bool bZeroSize);
 		static float CalculateBufferPriority(const VkBufferUsageFlags BufferUsageFlags);
@@ -802,7 +754,7 @@ namespace VulkanRHI
 		bool ReleaseSubresourceAllocator(FVulkanSubresourceAllocator* SubresourceAllocator);
 
 
-		void ReleaseFreedPages(FVulkanCommandListContext& Context);
+		void ReleaseFreedPages(const FVulkanContextArray& Contexts);
 		void DumpMemory(bool bFullDump = true);
 
 
@@ -813,6 +765,7 @@ namespace VulkanRHI
 		bool UpdateEvictThreshold(bool bLog);
 
 	protected:
+		FVulkanDevice& Device;
 		FDeviceMemoryManager* DeviceMemoryManager;
 		TArray<FVulkanResourceHeap*> ResourceTypeHeaps;
 
@@ -920,7 +873,7 @@ namespace VulkanRHI
 		void ProcessPendingUBFrees(bool bForce);
 	};
 
-	class FStagingBuffer : public FRefCount
+	class FStagingBuffer : public FThreadSafeRefCountedObject
 	{
 	public:
 		FStagingBuffer(FVulkanDevice* InDevice);
@@ -955,12 +908,7 @@ namespace VulkanRHI
 	class FStagingManager
 	{
 	public:
-		FStagingManager() :
-			PeakUsedMemory(0),
-			UsedMemory(0),
-			Device(nullptr)
-		{
-		}
+		FStagingManager();
 		~FStagingManager();
 
 		void Init(FVulkanDevice* InDevice)
@@ -976,7 +924,6 @@ namespace VulkanRHI
 		void ReleaseBuffer(FVulkanContextCommon* Context, FStagingBuffer*& StagingBuffer);
 
 		void ProcessPendingFree(bool bImmediately, bool bFreeToOS);
-
 
 		void GetMemoryDump(FResourceHeapStats& Stats);
 		void DumpMemory();
@@ -995,121 +942,16 @@ namespace VulkanRHI
 		};
 		TArray<FFreeEntry> FreeStagingBuffers;
 
-		uint64 PeakUsedMemory;
-		uint64 UsedMemory;
+		uint64 PeakUsedMemory = 0;
+		uint64 UsedMemory = 0;
 
 		void ProcessPendingFreeNoLock(bool bImmediately, bool bFreeToOS);
 
-		FVulkanDevice* Device;
+		FVulkanDevice* Device = nullptr;
 	};
-
-	class FFence
-	{
-	public:
-		FFence(FVulkanDevice* InDevice, FFenceManager* InOwner, bool bCreateSignaled);
-
-		inline VkFence GetHandle() const
-		{
-			return Handle;
-		}
-
-		inline bool IsSignaled() const
-		{
-			return State == EState::Signaled;
-		}
-
-		FFenceManager* GetOwner()
-		{
-			return Owner;
-		}
-
-	protected:
-		VkFence Handle;
-
-		enum class EState
-		{
-			// Initial state
-			NotReady,
-
-			// After GPU processed it
-			Signaled,
-		};
-
-		EState State;
-
-		FFenceManager* Owner;
-
-		// Only owner can delete!
-		~FFence();
-		friend class FFenceManager;
-	};
-
-	class FFenceManager
-	{
-	public:
-		FFenceManager()
-			: Device(nullptr)
-		{
-		}
-		~FFenceManager();
-
-		void Init(FVulkanDevice* InDevice);
-		void Deinit();
-
-		FFence* AllocateFence(bool bCreateSignaled = false);
-
-		inline bool IsFenceSignaled(FFence* Fence)
-		{
-			if (Fence->IsSignaled())
-			{
-				return true;
-			}
-
-			return CheckFenceState(Fence);
-		}
-
-		// Returns false if it timed out
-		bool WaitForAnyFence(TArrayView<FFence*> Fences, uint64 TimeInNanoseconds);
-		bool WaitForFence(FFence* Fence, uint64 TimeInNanoseconds);
-
-		void ResetFence(FFence* Fence);
-
-		// Sets it to nullptr
-		void ReleaseFence(FFence*& Fence);
-
-		// Sets it to nullptr
-		void WaitAndReleaseFence(FFence*& Fence, uint64 TimeInNanoseconds);
-
-	protected:
-		FVulkanDevice* Device;
-		FCriticalSection FenceLock;
-		TArray<FFence*> FreeFences;
-		TArray<FFence*> UsedFences;
-
-		// Returns true if signaled
-		bool CheckFenceState(FFence* Fence);
-
-		void DestroyFence(FFence* Fence);
-	};
-
-	class FGPUEvent : public FDeviceChild, public FRefCount
-	{
-	public:
-		FGPUEvent(FVulkanDevice* InDevice);
-		virtual ~FGPUEvent();
-
-		inline VkEvent GetHandle() const
-		{
-			return Handle;
-		}
-
-	protected:
-		VkEvent Handle;
-	};
-
 
 	// Simple temp allocation blocks used for volatile allocations
-	class FTempBlockAllocator : public FDeviceChild
+	class FTempBlockAllocator
 	{
 	public:
 		struct FTempMemoryBlock
@@ -1130,7 +972,7 @@ namespace VulkanRHI
 			uint32 Offset = 0;
 		};
 
-		FTempBlockAllocator(FVulkanDevice* InDevice, uint32 InBlockSize, uint32 InBlockAlignment, VkBufferUsageFlags InBufferUsage);
+		FTempBlockAllocator(FVulkanDevice& InDevice, uint32 InBlockSize, uint32 InBlockAlignment, VkBufferUsageFlags InBufferUsage);
 		virtual ~FTempBlockAllocator();
 
 		uint8* Alloc(uint32 InSize, FVulkanContextCommon& Context, VkDescriptorBufferBindingInfoEXT& OutBindingInfo, VkDeviceSize& OutOffset);
@@ -1143,6 +985,8 @@ namespace VulkanRHI
 		FTempMemoryBlock* AllocBlock();
 		FInternalAlloc InternalAlloc(uint32 InSize, FVulkanContextCommon& Context);
 
+		FVulkanDevice& Device;
+
 		const uint32 BlockSize;
 		const uint32 BlockAlignment;
 		const VkBufferUsageFlags BufferUsage;
@@ -1153,61 +997,8 @@ namespace VulkanRHI
 		FRWLock RWLock;
 	};
 
-	enum class EVulkanSemaphoreFlags : uint8
-	{
-		None = 0,
 
-		// Will not delete handle on destruction
-		ExternallyOwned    = 1 << 1,    
-
-		// Inform submission pipeline that the signal will not come from a payload (acquired image semaphore for example)
-		ExternallySignaled = 1 << 2,
-
-		// Create a timeline semaphore (must be supported)
-		Timeline           = 1 << 3,
-
-		// Will not be queued for deferred deletion
-		ImmediateDeletion  = 1 << 4
-	};
-	ENUM_CLASS_FLAGS(EVulkanSemaphoreFlags);
-
-	class FSemaphore : public FRefCount
-	{
-	public:
-		UE_API FSemaphore(FVulkanDevice& InDevice, EVulkanSemaphoreFlags InFlags=EVulkanSemaphoreFlags::None, uint64 InInitialTimelineValue=0);
-		UE_API FSemaphore(FVulkanDevice& InDevice, const VkSemaphore& InExternalSemaphore);
-		UE_API virtual ~FSemaphore();
-
-		VkSemaphore GetHandle() const
-		{
-			return SemaphoreHandle;
-		}
-
-		bool IsExternallyOwned() const
-		{
-			return EnumHasAnyFlags(Flags, EVulkanSemaphoreFlags::ExternallyOwned);
-		}
-
-		bool IsExternallySignaled() const
-		{
-			return EnumHasAnyFlags(Flags, EVulkanSemaphoreFlags::ExternallySignaled);
-		}
-
-		bool IsTimeline() const
-		{
-			return EnumHasAnyFlags(Flags, EVulkanSemaphoreFlags::Timeline);
-		}
-
-		UE_API uint64 GetTimelineSemaphoreValue();
-		UE_API bool WaitForTimelineSemaphoreValue(uint64 Value, uint64 Timeout);
-
-	private:
-		FVulkanDevice& Device;
-		VkSemaphore SemaphoreHandle;
-		const EVulkanSemaphoreFlags Flags;
-	};
 }
-
 
 #if VULKAN_CUSTOM_MEMORY_MANAGER_ENABLED
 struct FVulkanCustomMemManager

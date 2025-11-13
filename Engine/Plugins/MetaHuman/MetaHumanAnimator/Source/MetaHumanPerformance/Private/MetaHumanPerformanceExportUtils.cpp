@@ -22,7 +22,7 @@
 #include "Factories/AnimSequenceFactory.h"
 #include "UObject/SavePackage.h"
 #include "ControlRig.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "ControlRigObjectBinding.h"
 #include "ControlRigSequencerEditorLibrary.h"
 #include "ControlRigBlueprintGeneratedClass.h"
@@ -142,6 +142,39 @@ static void AddFloatTrackToBinding(UMovieScene* InMovieScene, FGuid InBinding, F
 	Section->SectionRange.Value.SetUpperBound(TRangeBound<FFrameNumber>());
 	FloatTrack->AddSection(*Section);
 }
+
+/** Utility function to check if all keys in a rich curve are zero */
+static bool AreAllRichCurveKeysZero(const FRichCurve& InRichCurve) 
+{
+	for (const FRichCurveKey& Key : InRichCurve.Keys)
+	{
+		if (!FMath::IsNearlyZero(Key.Value))
+		{
+			return false;
+		}
+	}
+	return true;
+};
+
+/** Utility function to check if all keys in a float channel are default */
+static bool AreAllFloatChannelKeysDefault(const FMovieSceneFloatChannel* InFloatChannel)
+{
+	check(InFloatChannel);
+
+	if (!InFloatChannel->GetDefault().IsSet())
+	{
+		return false;
+	}
+						
+	for (const FMovieSceneFloatValue& KeyValue : InFloatChannel->GetValues())
+	{
+		if (!FMath::IsNearlyEqual(KeyValue.Value, InFloatChannel->GetDefault().GetValue()))
+		{
+			return false;
+		}
+	}
+	return true;
+};
 
 template<typename T>
 static FGuid BindActorComponentToParentActorInLevelSequence(ULevelSequence* InLevelSequence, T& InActorComponent, const FGuid& InParentActorBinding, UObject* ParentContext)
@@ -772,6 +805,78 @@ void UMetaHumanPerformanceExportUtils::BakeControlRigTrack(const FBakeControlRig
 			if (InParams.ExportSettings->ExportRange == EPerformanceExportRange::ProcessingRange && !InParams.ExportSettings->bKeepFrameRange)
 			{
 				ControlRigSection->MoveSection(-InParams.ProcessingRange.GetLowerBoundValue());
+			}
+
+			if (InParams.ExportSettings->bRemoveRedundantKeys)
+			{
+				FKeyDataOptimizationParams OptimizationParams;
+				OptimizationParams.Tolerance = UE_KINDA_SMALL_NUMBER;
+				
+				TArray<FRigControlElement*> Controls;
+				ControlRig->GetControlsInOrder(Controls);
+				URigHierarchy* RigHierarchy = ControlRig->GetHierarchy();
+				check(RigHierarchy);
+
+				auto OptimizeFloatChannels = [&ControlRigSection, &OptimizationParams](int32 InStartChannelIndex, int32 InNumChannels)
+				{
+					for (int32 ChannelIndex = InStartChannelIndex; ChannelIndex < InStartChannelIndex + InNumChannels; ++ChannelIndex)
+					{
+						if (FMovieSceneFloatChannel* FloatChannel = ControlRigSection->GetChannelProxy().GetChannel<FMovieSceneFloatChannel>(ChannelIndex))
+						{
+							FloatChannel->Optimize(OptimizationParams);
+
+							if (AreAllFloatChannelKeysDefault(FloatChannel))
+							{
+								// Redundant keys - remove all keys and just keep default
+								float DefaultValue = FloatChannel->GetDefault().GetValue();
+								FloatChannel->Reset();
+								FloatChannel->SetDefault(DefaultValue);
+							}
+						}
+					}
+				};
+				
+				for (FRigControlElement* ControlElement : Controls)
+				{
+					if (RigHierarchy->IsAnimatable(ControlElement))
+					{
+						if (FChannelMapInfo* ChannelIndexInfo = ControlRigSection->ControlChannelMap.Find(ControlElement->GetFName()))
+						{
+							int32 ChannelIndex = ChannelIndexInfo->ChannelIndex;
+							switch (ControlElement->Settings.ControlType)
+							{
+							case ERigControlType::Float:
+								{
+									OptimizeFloatChannels(ChannelIndex, 1);
+									break;
+								}
+							case ERigControlType::Vector2D:
+								{
+									OptimizeFloatChannels(ChannelIndex, 2);
+									break;
+								}
+							case ERigControlType::Position:
+							case ERigControlType::Scale:
+							case ERigControlType::Rotator:
+								{
+									OptimizeFloatChannels(ChannelIndex, 3);
+									break;
+								}
+							case ERigControlType::TransformNoScale:
+								{
+									OptimizeFloatChannels(ChannelIndex, 6);
+									break;
+								}
+							case ERigControlType::Transform:
+							case ERigControlType::EulerTransform:
+								{
+									OptimizeFloatChannels(ChannelIndex, 9);
+									break;
+								}
+							}
+						}
+					}
+				}
 			}
 		}
 		else
@@ -1484,14 +1589,13 @@ ULevelSequence* UMetaHumanPerformanceExportUtils::ExportLevelSequence(UMetaHuman
 
 		Add3DTransformTrackToBinding(NewMovieScene, CameraComponentGuid, InverseCameraExtrinsics * OffsetTransform);
 
-		if (FootageCaptureData)
+		if (FootageCaptureData && TempFootageComponent)
 		{
 			// Calculate the field of view to set in the camera component based on the camera sensor size so we can fit the footage in the viewport when viewed through the camera
 			const FVector2D ViewportSize{ CameraComponent->Filmback.SensorWidth, CameraComponent->Filmback.SensorHeight };
 			float FieldOfView = 0.0f;
 			FBox2D ScreenRect;
 			FTransform Transform;
-			check(TempFootageComponent);
 			TempFootageComponent->GetFootageScreenRect(ViewportSize, FieldOfView, ScreenRect, Transform);
 			CameraComponent->SetFieldOfView(FieldOfView);
 		}
@@ -2187,6 +2291,23 @@ bool UMetaHumanPerformanceExportUtils::RecordAnimationSequence(const TArray<UObj
 				const FAnimationCurveIdentifier MetaDataCurveId(MetaDataName, ERawCurveTrackTypes::RCT_Float);
 				AnimationController.AddCurve(MetaDataCurveId, AACF_Metadata, bShouldTransact);
 				AnimationController.SetCurveKeys(MetaDataCurveId, { FRichCurveKey(0.f, 1.f) }, bShouldTransact);
+			}
+		}
+
+		if (InExportSettings->bRemoveRedundantKeys)
+		{
+			if (const IAnimationDataModel* DataModel = AnimSequence->GetDataModel())
+			{
+				for (TPair<FAnimationCurveIdentifier, TArray<FRichCurveKey>>& CurveKeysPair : AnimationCurveKeys)
+				{
+					FRichCurve CurveToReduce = DataModel->GetRichCurve(CurveKeysPair.Key);
+					CurveToReduce.RemoveRedundantAutoTangentKeys(UE_KINDA_SMALL_NUMBER);
+					if (AreAllRichCurveKeysZero(CurveToReduce))
+					{
+						CurveToReduce.Reset();
+					}
+					AnimationController.SetCurveKeys(CurveKeysPair.Key, CurveToReduce.GetConstRefOfKeys(), bShouldTransact);
+				}
 			}
 		}
 

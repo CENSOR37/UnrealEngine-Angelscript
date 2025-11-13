@@ -5,12 +5,14 @@
 #include "DetailLayoutBuilder.h"
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
+#include "HAL/PlatformApplicationMisc.h"
 #include "IDetailChildrenBuilder.h"
 #include "IDetailGroup.h"
 #include "IPropertyUtilities.h"
 #include "UObject/Package.h"
 #include "Widgets/Images/SImage.h"
 #include "Modules/ModuleManager.h"
+#include "ScopedTransaction.h"
 #include "StructUtils/UserDefinedStruct.h"
 #include "StructUtils/InstancedStruct.h"
 #include "IStructureDataProvider.h"
@@ -22,139 +24,122 @@
 
 ////////////////////////////////////
 
-class FInstancedStructProvider : public IStructureDataProvider
+void FInstancedStructProvider::Reset()
 {
-public:
-	FInstancedStructProvider() = default;
-	
-	explicit FInstancedStructProvider(const TSharedPtr<IPropertyHandle>& InStructProperty)
-		: StructProperty(InStructProperty)
-	{
-	}
-	
-	virtual ~FInstancedStructProvider() override {}
+	StructProperty = nullptr;
+}
 
-	void Reset()
+bool FInstancedStructProvider::IsValid() const
+{
+	bool bHasValidData = false;
+	EnumerateInstances([&bHasValidData](const UScriptStruct* ScriptStruct, uint8* Memory, UPackage* Package)
 	{
-		StructProperty = nullptr;
-	}
-	
-	virtual bool IsValid() const override
-	{
-		bool bHasValidData = false;
-		EnumerateInstances([&bHasValidData](const UScriptStruct* ScriptStruct, uint8* Memory, UPackage* Package)
+		if (ScriptStruct && Memory)
 		{
-			if (ScriptStruct && Memory)
-			{
-				bHasValidData = true;
-				return false; // Stop
-			}
-			return true; // Continue
-		});
-
-		return bHasValidData;
-	}
-	
-	virtual const UStruct* GetBaseStructure() const override
-	{
-		// Taken from UClass::FindCommonBase
-		auto FindCommonBaseStruct = [](const UScriptStruct* StructA, const UScriptStruct* StructB)
-		{
-			const UScriptStruct* CommonBaseStruct = StructA;
-			while (CommonBaseStruct && StructB && !StructB->IsChildOf(CommonBaseStruct))
-			{
-				CommonBaseStruct = Cast<UScriptStruct>(CommonBaseStruct->GetSuperStruct());
-			}
-			return CommonBaseStruct;
-		};
-
-		const UScriptStruct* CommonStruct = nullptr;
-		EnumerateInstances([&CommonStruct, &FindCommonBaseStruct](const UScriptStruct* ScriptStruct, uint8* Memory, UPackage* Package)
-		{
-			if (ScriptStruct)
-			{
-				CommonStruct = FindCommonBaseStruct(ScriptStruct, CommonStruct);
-			}
-			return true; // Continue
-		});
-
-		return CommonStruct;
-	}
-
-	virtual void GetInstances(TArray<TSharedPtr<FStructOnScope>>& OutInstances, const UStruct* ExpectedBaseStructure) const override
-	{
-		// The returned instances need to be compatible with base structure.
-		// This function returns empty instances in case they are not compatible, with the idea that we have as many instances as we have outer objects.
-		EnumerateInstances([&OutInstances, ExpectedBaseStructure](const UScriptStruct* ScriptStruct, uint8* Memory, UPackage* Package)
-		{
-			TSharedPtr<FStructOnScope> Result;
-			
-			if (ExpectedBaseStructure && ScriptStruct && ScriptStruct->IsChildOf(ExpectedBaseStructure))
-			{
-				Result = MakeShared<FStructOnScope>(ScriptStruct, Memory);
-				Result->SetPackage(Package);
-			}
-
-			OutInstances.Add(Result);
-
-			return true; // Continue
-		});
-	}
-
-	virtual bool IsPropertyIndirection() const override
-	{
-		return true;
-	}
-
-	virtual uint8* GetValueBaseAddress(uint8* ParentValueAddress, const UStruct* ExpectedBaseStructure) const override
-	{
-		if (!ParentValueAddress)
-		{
-			return nullptr;
+			bHasValidData = true;
+			return false; // Stop
 		}
+		return true; // Continue
+	});
 
-		FInstancedStruct& InstancedStruct = *reinterpret_cast<FInstancedStruct*>(ParentValueAddress);
-		if (ExpectedBaseStructure && InstancedStruct.GetScriptStruct() && InstancedStruct.GetScriptStruct()->IsChildOf(ExpectedBaseStructure))
+	return bHasValidData;
+}
+
+const UStruct* FInstancedStructProvider::GetBaseStructure() const
+{
+	// Taken from UClass::FindCommonBase
+	auto FindCommonBaseStruct = [](const UScriptStruct* StructA, const UScriptStruct* StructB)
+	{
+		const UScriptStruct* CommonBaseStruct = StructA;
+		while (CommonBaseStruct && StructB && !StructB->IsChildOf(CommonBaseStruct))
 		{
-			return InstancedStruct.GetMutableMemory();
+			CommonBaseStruct = Cast<UScriptStruct>(CommonBaseStruct->GetSuperStruct());
 		}
+		return CommonBaseStruct;
+	};
+
+	const UScriptStruct* CommonStruct = nullptr;
+	EnumerateInstances([&CommonStruct, &FindCommonBaseStruct](const UScriptStruct* ScriptStruct, uint8* Memory, UPackage* Package)
+	{
+		if (ScriptStruct)
+		{
+			CommonStruct = FindCommonBaseStruct(ScriptStruct, CommonStruct);
+		}
+		return true; // Continue
+	});
+
+	return CommonStruct;
+}
+
+void FInstancedStructProvider::GetInstances(TArray<TSharedPtr<FStructOnScope>>& OutInstances, const UStruct* ExpectedBaseStructure) const
+{
+	// The returned instances need to be compatible with base structure.
+	// This function returns empty instances in case they are not compatible, with the idea that we have as many instances as we have outer objects.
+	EnumerateInstances([&OutInstances, ExpectedBaseStructure](const UScriptStruct* ScriptStruct, uint8* Memory, UPackage* Package)
+	{
+		TSharedPtr<FStructOnScope> Result;
 		
+		if (ExpectedBaseStructure && ScriptStruct && ScriptStruct->IsChildOf(ExpectedBaseStructure))
+		{
+			Result = MakeShared<FStructOnScope>(ScriptStruct, Memory);
+			Result->SetPackage(Package);
+		}
+
+		OutInstances.Add(Result);
+
+		return true; // Continue
+	});
+}
+
+bool FInstancedStructProvider::IsPropertyIndirection() const
+{
+	return true;
+}
+
+uint8* FInstancedStructProvider::GetValueBaseAddress(uint8* ParentValueAddress, const UStruct* ExpectedBaseStructure) const
+{
+	if (!ParentValueAddress)
+	{
 		return nullptr;
 	}
-	
-protected:
 
-	void EnumerateInstances(TFunctionRef<bool(const UScriptStruct* ScriptStruct, uint8* Memory, UPackage* Package)> InFunc) const
+	FInstancedStruct& InstancedStruct = *reinterpret_cast<FInstancedStruct*>(ParentValueAddress);
+	if (ExpectedBaseStructure && InstancedStruct.GetScriptStruct() && InstancedStruct.GetScriptStruct()->IsChildOf(ExpectedBaseStructure))
 	{
-		if (!StructProperty.IsValid())
-		{
-			return;
-		}
-		
-		TArray<UPackage*> Packages;
-		StructProperty->GetOuterPackages(Packages);
-
-		StructProperty->EnumerateRawData([&InFunc, &Packages](void* RawData, const int32 DataIndex, const int32 /*NumDatas*/)
-		{
-			const UScriptStruct* ScriptStruct = nullptr;
-			uint8* Memory = nullptr;
-			UPackage* Package = nullptr;
-			if (FInstancedStruct* InstancedStruct = static_cast<FInstancedStruct*>(RawData))
-			{
-				ScriptStruct = InstancedStruct->GetScriptStruct();
-				Memory = InstancedStruct->GetMutableMemory();
-				if (ensureMsgf(Packages.IsValidIndex(DataIndex), TEXT("Expecting packges and raw data to match.")))
-				{
-					Package = Packages[DataIndex];
-				}
-			}
-
-			return InFunc(ScriptStruct, Memory, Package);
-		});
+		return InstancedStruct.GetMutableMemory();
 	}
 	
-	TSharedPtr<IPropertyHandle> StructProperty;
-};
+	return nullptr;
+}
+
+void FInstancedStructProvider::EnumerateInstances(TFunctionRef<bool(const UScriptStruct* ScriptStruct, uint8* Memory, UPackage* Package)> InFunc) const
+{
+	if (!StructProperty.IsValid() || !StructProperty->IsValidHandle())
+	{
+		return;
+	}
+	
+	TArray<UPackage*> Packages;
+	StructProperty->GetOuterPackages(Packages);
+
+	StructProperty->EnumerateRawData([&InFunc, &Packages](void* RawData, const int32 DataIndex, const int32 /*NumDatas*/)
+	{
+		const UScriptStruct* ScriptStruct = nullptr;
+		uint8* Memory = nullptr;
+		UPackage* Package = nullptr;
+		if (FInstancedStruct* InstancedStruct = static_cast<FInstancedStruct*>(RawData))
+		{
+			ScriptStruct = InstancedStruct->GetScriptStruct();
+			Memory = InstancedStruct->GetMutableMemory();
+			if (ensureMsgf(Packages.IsValidIndex(DataIndex), TEXT("Expecting packges and raw data to match.")))
+			{
+				Package = Packages[DataIndex];
+			}
+		}
+
+		return InFunc(ScriptStruct, Memory, Package);
+	});
+}
 
 ////////////////////////////////////
 
@@ -172,6 +157,40 @@ FInstancedStructDataDetails::FInstancedStructDataDetails(TSharedPtr<IPropertyHan
 FInstancedStructDataDetails::~FInstancedStructDataDetails()
 {
 	UE::StructUtils::Delegates::OnUserDefinedStructReinstanced.Remove(UserDefinedStructReinstancedHandle);
+}
+
+TArray<FString> FInstancedStructDataDetails::GetPropertyCategories(TSharedPtr<IPropertyHandle> PropertyHandle)
+{
+	static const FName CategoryName = FName(TEXT("Category"));
+	static const FName EnableCategoriesName = FName(TEXT("EnableCategories"));
+
+	// The property needs the "EnableCategories" metadata in order to be added under a group. Grouping is opt-in.
+	if (!PropertyHandle->HasMetaData(EnableCategoriesName))
+	{
+		return { };
+	}
+
+	const FString& PropertyCategory = PropertyHandle->GetMetaData(CategoryName).TrimStartAndEnd();
+	if (PropertyCategory.IsEmpty())
+	{
+		return { };
+	}
+
+	constexpr bool bCullEmpty = true;
+	TArray<FString> CategoriesToAdd;
+	PropertyCategory.ParseIntoArray(CategoriesToAdd, TEXT("|"), bCullEmpty);
+
+	// Clean up categories
+	for (int32 Index = 0; Index < CategoriesToAdd.Num(); ++Index)
+	{
+		FString& CategoryToAdd = CategoriesToAdd[Index];
+		CategoryToAdd.TrimStartAndEndInline();
+
+		// Cover the edge case where there's a category like "Foo|", which is invalid
+		CategoryToAdd.TrimCharInline(TEXT('|'), nullptr);
+	}
+
+	return CategoriesToAdd;
 }
 
 void FInstancedStructDataDetails::OnUserDefinedStructReinstancedHandle(const UUserDefinedStruct& Struct)
@@ -210,30 +229,12 @@ void FInstancedStructDataDetails::GetPropertyGroups(
 	IDetailChildrenBuilder& InChildBuilder,
 	TMap<TSharedPtr<IPropertyHandle>, IDetailGroup*>& OutPropertyToGroup) const
 {
-	static const FName CategoryName = FName(TEXT("Category"));
-	static const FName EnableCategoriesName = FName(TEXT("EnableCategories"));
-
 	// Temporarily store a mapping of category -> group while groups are being built
 	TMap<FString, IDetailGroup*> CategoryToGroup;
 	
 	for (const TSharedPtr<IPropertyHandle>& PropertyHandle : InProperties)
 	{
-		// The property needs the "EnableCategories" metadata in order to be added under a group. Grouping is opt-in.
-		if (!PropertyHandle->HasMetaData(EnableCategoriesName))
-		{
-			continue;
-		}
-		
-		const FString& PropertyCategory = PropertyHandle->GetMetaData(CategoryName).TrimStartAndEnd();
-		if (PropertyCategory.IsEmpty())
-		{
-			continue;
-		}
-
-		constexpr bool bCullEmpty = true;
-		TArray<FString> CategoriesToAdd;
-		PropertyCategory.ParseIntoArray(CategoriesToAdd, TEXT("|"), bCullEmpty);
-
+		TArray<FString> CategoriesToAdd = GetPropertyCategories(PropertyHandle);
 		if (CategoriesToAdd.IsEmpty())
 		{
 			continue;
@@ -247,11 +248,6 @@ void FInstancedStructDataDetails::GetPropertyGroups(
 		for (int32 Index = 0; Index < CategoriesToAdd.Num(); ++Index)
 		{
 			FString& CategoryToAdd = CategoriesToAdd[Index];
-			CategoryToAdd.TrimStartAndEndInline();
-
-			// Cover the edge case where there's a category like "Foo|", which is invalid
-			CategoryToAdd.TrimCharInline(TEXT('|'), nullptr);
-
 			CompleteCategory = CompleteCategory.IsEmpty()
 				? CategoryToAdd
 				: FString::Join(TArray({CompleteCategory, CategoryToAdd}), TEXT("|"));
@@ -347,31 +343,36 @@ void FInstancedStructDataDetails::GenerateChildContent(IDetailChildrenBuilder& C
 	{
 		StructProperty->RemoveChildren();
 		TArray<TSharedPtr<IPropertyHandle>> ChildProperties = StructProperty->AddChildStructure(NewStructProvider);
-
-		// Properties may have Category metadata. If that's the case, they should be added under groups.
-		TMap<TSharedPtr<IPropertyHandle>, IDetailGroup*> PropertyToGroup;
-		GetPropertyGroups(ChildProperties, ChildBuilder, PropertyToGroup);
-		
-		for (TSharedPtr<IPropertyHandle> ChildHandle : ChildProperties)
-		{
-			// If the property has a group, add it under the group. Otherwise, just add it normally via the builder.
-			IDetailGroup** PropertyGroup = PropertyToGroup.Find(ChildHandle);
-			if (PropertyGroup && *PropertyGroup)
-			{
-				IDetailPropertyRow& Row = (*PropertyGroup)->AddPropertyRow(ChildHandle.ToSharedRef());
-				OnChildRowAdded(Row);
-			}
-			else
-			{
-				IDetailPropertyRow& Row = ChildBuilder.AddProperty(ChildHandle.ToSharedRef());
-				OnChildRowAdded(Row);
-			}
-		}
+		AddChildRows(ChildBuilder, ChildProperties);
 	}
 
 	bCanHandleStructValuePostChange = true;
 
 	CachedInstanceTypes = GetInstanceTypes();
+}
+
+void FInstancedStructDataDetails::AddChildRows(IDetailChildrenBuilder& ChildBuilder,
+	const TArray<TSharedPtr<IPropertyHandle>>& ChildProperties)
+{
+	// Properties may have Category metadata. If that's the case, they should be added under groups.
+	TMap<TSharedPtr<IPropertyHandle>, IDetailGroup*> PropertyToGroup;
+	GetPropertyGroups(ChildProperties, ChildBuilder, PropertyToGroup);
+
+	for (TSharedPtr<IPropertyHandle> ChildHandle : ChildProperties)
+	{
+		// If the property has a group, add it under the group. Otherwise, just add it normally via the builder.
+		IDetailGroup** PropertyGroup = PropertyToGroup.Find(ChildHandle);
+		if (PropertyGroup && *PropertyGroup)
+		{
+			IDetailPropertyRow& Row = (*PropertyGroup)->AddPropertyRow(ChildHandle.ToSharedRef());
+			OnChildRowAdded(Row);
+		}
+		else
+		{
+			IDetailPropertyRow& Row = ChildBuilder.AddProperty(ChildHandle.ToSharedRef());
+			OnChildRowAdded(Row);
+		}
+	}
 }
 
 void FInstancedStructDataDetails::Tick(float DeltaTime)
@@ -414,6 +415,8 @@ void FInstancedStructDetails::CustomizeHeader(TSharedRef<class IPropertyHandle> 
 	OnObjectsReinstancedHandle = FCoreUObjectDelegates::OnObjectsReinstanced.AddSP(this, &FInstancedStructDetails::OnObjectsReinstanced);
 
 	HeaderRow
+		.CopyAction(FUIAction(FExecuteAction::CreateSP(this, &FInstancedStructDetails::OnCopyInstancedStruct)))
+		.PasteAction(FUIAction(FExecuteAction::CreateSP(this, &FInstancedStructDetails::OnPasteInstancedStruct), FCanExecuteAction::CreateSP(this, &FInstancedStructDetails::CanPasteInstancedStruct)))
 		.NameContent()
 		[
 			StructPropertyHandle->CreatePropertyNameWidget()
@@ -427,6 +430,68 @@ void FInstancedStructDetails::CustomizeHeader(TSharedRef<class IPropertyHandle> 
 		.IsEnabled(StructProperty->IsEditable());
 }
 
+void FInstancedStructDetails::OnCopyInstancedStruct() const
+{
+	FString Value;
+	StructProperty->GetValueAsFormattedString(Value, PPF_Copy);
+
+	FPlatformApplicationMisc::ClipboardCopy(*Value);
+}
+
+bool FInstancedStructDetails::CanPasteInstancedStruct() const
+{
+	FString Value;
+	FPlatformApplicationMisc::ClipboardPaste(Value);
+
+	if (StructProperty && StructPicker && !Value.IsEmpty())
+	{
+		bool bCanPasteValue = true;
+		FInstancedStruct TempInstancedStructValue;
+
+		// This value actually a valid instanced struct?
+		{
+			const TCHAR* Buffer = *Value;
+			bCanPasteValue = TempInstancedStructValue.ImportTextItem(Buffer, PPF_Copy, nullptr, nullptr);
+		}
+
+		// Is this value compatible with our property type?
+		if (bCanPasteValue)
+		{
+			if (!StructPicker->CanChangeStructType())
+			{
+				// Can only apply the value if the new struct type matches the existing struct type of every instance
+				StructProperty->EnumerateConstRawData([&bCanPasteValue, &TempInstancedStructValue](const void* RawData, const int32 /*DataIndex*/, const int32 /*NumDatas*/)
+				{
+					const FInstancedStruct* InstancedStruct = static_cast<const FInstancedStruct*>(RawData);
+					bCanPasteValue = InstancedStruct && InstancedStruct->GetScriptStruct() == TempInstancedStructValue.GetScriptStruct();
+					return bCanPasteValue;
+				});
+			}
+			else if (const UScriptStruct* BaseScriptStruct = StructPicker->GetBaseScriptStruct())
+			{
+				// Can only apply the value if the new struct type is compatible with our base struct type, or the new struct type is null
+				if (const UScriptStruct* TempInstancedScriptStruct = TempInstancedStructValue.GetScriptStruct())
+				{
+					bCanPasteValue = TempInstancedScriptStruct->IsChildOf(BaseScriptStruct);
+				}
+			}
+		}
+
+		return bCanPasteValue;
+	}
+
+	return false;
+}
+
+void FInstancedStructDetails::OnPasteInstancedStruct()
+{
+	FString Value;
+	FPlatformApplicationMisc::ClipboardPaste(Value);
+
+	FScopedTransaction Transaction(LOCTEXT("Paste", "Paste Property"));
+	StructProperty->SetValueFromFormattedString(*Value, PPF_Copy);
+}
+
 void FInstancedStructDetails::OnObjectsReinstanced(const FReplacementObjectMap& ObjectMap)
 {
 	// Force update the details when BP is compiled, since we may cached hold references to the old object or class.
@@ -438,7 +503,7 @@ void FInstancedStructDetails::OnObjectsReinstanced(const FReplacementObjectMap& 
 
 void FInstancedStructDetails::CustomizeChildren(TSharedRef<class IPropertyHandle> StructPropertyHandle, class IDetailChildrenBuilder& StructBuilder, IPropertyTypeCustomizationUtils& StructCustomizationUtils)
 {
-	TSharedRef<FInstancedStructDataDetails> DataDetails = MakeShared<FInstancedStructDataDetails>(StructProperty);
+	TSharedRef<FInstancedStructDataDetails> DataDetails = MakeShared<FInstancedStructDataDetails>(StructPropertyHandle);
 	StructBuilder.AddCustomBuilder(DataDetails);
 }
 

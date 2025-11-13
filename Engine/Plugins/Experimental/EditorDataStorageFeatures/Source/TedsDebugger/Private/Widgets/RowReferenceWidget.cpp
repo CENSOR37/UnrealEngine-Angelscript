@@ -3,10 +3,10 @@
 #include "Widgets/RowReferenceWidget.h"
 
 #include "Columns/TedsOutlinerColumns.h"
+#include "DataStorage/Features.h"
 #include "Elements/Columns/TypedElementHiearchyColumns.h"
 #include "Elements/Columns/TypedElementLabelColumns.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "ISceneOutliner.h"
 #include "Modules/ModuleManager.h"
@@ -15,6 +15,8 @@
 #include "Elements/Framework/TypedElementAttributeBinding.h"
 #include "Widgets/Input/SHyperlink.h"
 #include "Widgets/Layout/SBox.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(RowReferenceWidget)
 
 #define LOCTEXT_NAMESPACE "RowReferenceWidget"
 

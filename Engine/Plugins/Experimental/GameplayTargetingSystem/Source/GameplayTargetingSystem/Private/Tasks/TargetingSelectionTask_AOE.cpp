@@ -17,6 +17,8 @@
 #include "Engine/Canvas.h"
 #endif // ENABLE_DRAW_DEBUG
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(TargetingSelectionTask_AOE)
+
 namespace TargetingSystemCVars
 {
 	static bool bEnableComplexTracingAOE = true;
@@ -64,7 +66,7 @@ void UTargetingSelectionTask_AOE::ExecuteImmediateTrace(const FTargetingRequestH
 	if (World && TargetingHandle.IsValid())
 	{
 		const FVector SourceLocation = GetSourceLocation(TargetingHandle) + GetSourceOffset(TargetingHandle);
-		const FQuat SourceRotation = GetSourceRotation(TargetingHandle);
+		const FQuat SourceRotation = GetSourceRotation(TargetingHandle) * GetSourceRotationOffset(TargetingHandle).Quaternion();
 
 		TArray<FOverlapResult> OverlapResults;
 		if (ShapeType == ETargetingAOEShape::SourceComponent)
@@ -125,7 +127,7 @@ void UTargetingSelectionTask_AOE::DebugDrawBoundingVolume(const FTargetingReques
 #if ENABLE_DRAW_DEBUG
 	const UWorld* World = GetSourceContextWorld(TargetingHandle);
 	const FVector SourceLocation = OverlapDatum ? OverlapDatum->Pos : GetSourceLocation(TargetingHandle) + GetSourceOffset(TargetingHandle);
-	const FQuat SourceRotation = OverlapDatum ? OverlapDatum->Rot : GetSourceRotation(TargetingHandle);
+	const FQuat SourceRotation = OverlapDatum ? OverlapDatum->Rot : GetSourceRotation(TargetingHandle) * GetSourceRotationOffset(TargetingHandle).Quaternion();
 	const FCollisionShape CollisionShape = GetCollisionShape();
 
 	const bool bPersistentLines = false;
@@ -184,7 +186,7 @@ void UTargetingSelectionTask_AOE::ExecuteAsyncTrace(const FTargetingRequestHandl
 	if (World && TargetingHandle.IsValid())
 	{
 		const FVector SourceLocation = GetSourceLocation(TargetingHandle) + GetSourceOffset(TargetingHandle);
-		const FQuat SourceRotation = GetSourceRotation(TargetingHandle);
+		const FQuat SourceRotation = GetSourceRotation(TargetingHandle) * GetSourceRotationOffset(TargetingHandle).Quaternion();
 
 		FCollisionShape CollisionShape = GetCollisionShape();
 		FCollisionQueryParams OverlapParams(TEXT("UTargetingSelectionTask_AOE"), SCENE_QUERY_STAT_ONLY(UTargetingSelectionTask_AOE_Shape), false);
@@ -281,7 +283,7 @@ void UTargetingSelectionTask_AOE::ProcessOverlapResults(const FTargetingRequestH
 				ResultData->HitResult.Location = OverlapResult.GetActor()->GetActorLocation();
 				ResultData->HitResult.bBlockingHit = OverlapResult.bBlockingHit;
 				ResultData->HitResult.TraceStart = SourceLocation;
-				ResultData->HitResult.Item = OverlapResult.ItemIndex;
+				ResultData->HitResult.Item = OverlapResult.GetItemIndex();
 				ResultData->HitResult.Distance = FVector::Distance(OverlapResult.GetActor()->GetActorLocation(), SourceLocation);
 			}
 		}
@@ -312,12 +314,14 @@ FVector UTargetingSelectionTask_AOE::GetSourceOffset_Implementation(const FTarge
 	// If we want to apply a relative offset, we offset the different base vectors of the local space of the source actor with the values provided
 	if(bUseRelativeOffset)
 	{
-		const FTargetingSourceContext* SourceContext = FTargetingSourceContext::Find(TargetingHandle);
-		if (const AActor* SourceActor = SourceContext ? SourceContext->SourceActor : nullptr)
+		if (const FTargetingSourceContext* SourceContext = FTargetingSourceContext::Find(TargetingHandle))
 		{
-			return	SourceActor->GetActorForwardVector() * DefaultSourceOffset.X +
-					SourceActor->GetActorRightVector() * DefaultSourceOffset.Y +
-					SourceActor->GetActorUpVector() * DefaultSourceOffset.Z;
+			if (const AActor* SourceActor = SourceContext->SourceActor)
+			{
+				return	SourceActor->GetActorForwardVector() * DefaultSourceOffset.X +
+						SourceActor->GetActorRightVector() * DefaultSourceOffset.Y +
+						SourceActor->GetActorUpVector() * DefaultSourceOffset.Z;
+			}
 		}
 	}
 
@@ -335,6 +339,11 @@ FQuat UTargetingSelectionTask_AOE::GetSourceRotation_Implementation(const FTarge
 	}
 
 	return FQuat::Identity;
+}
+
+FRotator UTargetingSelectionTask_AOE::GetSourceRotationOffset_Implementation(const FTargetingRequestHandle& TargetingHandle) const
+{
+	return DefaultSourceRotationOffset;
 }
 
 FCollisionShape UTargetingSelectionTask_AOE::GetCollisionShape() const

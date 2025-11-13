@@ -4,6 +4,9 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Logging/LogMacros.h"
 #include "Misc/StringBuilder.h"
+#include "UObject/Package.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ProxyTable)
 
 DEFINE_LOG_CATEGORY_STATIC(LogProxyTable,Log,All);
 
@@ -162,29 +165,41 @@ void UProxyTable::PostLoad()
 {
 	Super::PostLoad();
 #if WITH_EDITORONLY_DATA
-	BuildRuntimeData();
+	if (!GetPackage()->HasAnyPackageFlags(PKG_Cooked))
+	{
+		BuildRuntimeData();
+	}
 #endif
 
 	// compilation for property accesses
-	for(FRuntimeProxyValue& Entry : RuntimeValues) 
+	for (FRuntimeProxyValue& Entry : RuntimeValues)
 	{
-		if (FObjectChooserBase* Result = Entry.Value.GetMutablePtr<FObjectChooserBase>())
+
+		if (Entry.ProxyAsset)
 		{
-			// need to compile results in case one is a LookupProxy
-			Result->Compile(Entry.ProxyAsset, false);
-		}
-		
-		/// compile any struct output property references
-		for(FProxyStructOutput& StructOutput : Entry.OutputStructData)
-		{
-			StructOutput.Binding.Compile(Entry.ProxyAsset);
-#if WITH_EDITORONLY_DATA
-			if (!StructOutput.Binding.CompileMessage.IsEmpty())
+			if (FObjectChooserBase* Result = Entry.Value.GetMutablePtr<FObjectChooserBase>())
 			{
-				UE_LOG(LogChooser, Error, TEXT("ProxyTable Struct Output Compile Error (%s - %s): %s."),  *GetName(), *Entry.ProxyAsset.GetName(), *StructOutput.Binding.CompileMessage.ToString());
+				// need to compile results in case one is a LookupProxy
+				Result->Compile(Entry.ProxyAsset, false);
 			}
-#endif
+
+			/// compile any struct output property references
+			for (FProxyStructOutput& StructOutput : Entry.OutputStructData)
+			{
+				StructOutput.Binding.Compile(Entry.ProxyAsset);
+	#if WITH_EDITORONLY_DATA
+				if (!StructOutput.Binding.CompileMessage.IsEmpty())
+				{
+					UE_LOG(LogChooser, Error, TEXT("ProxyTable Struct Output Compile Error (%s - %s): %s."), *GetName(), *Entry.ProxyAsset.GetName(), *StructOutput.Binding.CompileMessage.ToString());
+				}
+	#endif
+			}
 		}
+		else
+		{
+			UE_LOG(LogChooser, Display, TEXT("ProxyTable has an entry with no ProxyAsset assigned (%s)"), *GetName());
+		}
+
 	}
 }
 
@@ -258,7 +273,7 @@ FObjectChooserBase::EIteratorStatus UProxyTable::FindProxyObjectMulti(const FGui
     return FObjectChooserBase::EIteratorStatus::Continue;
 }
 
-FObjectChooserBase::EIteratorStatus UProxyTable::IterateProxyObjects(const FGuid& Key, FObjectChooserBase::FObjectChooserIteratorCallback Callback) const
+FObjectChooserBase::EIteratorStatus UProxyTable::IterateProxyObjects(const FGuid& Key, FChooserEvaluationContext& Context, FObjectChooserBase::FObjectChooserIteratorCallback Callback) const
 {
 	const int FoundIndex = Algo::BinarySearch(Keys, Key);
 	if (FoundIndex != INDEX_NONE)
@@ -266,11 +281,17 @@ FObjectChooserBase::EIteratorStatus UProxyTable::IterateProxyObjects(const FGuid
 		const FRuntimeProxyValue& EntryValueData = RuntimeValues[FoundIndex];
 		const FObjectChooserBase& EntryValue = EntryValueData.Value.Get<const FObjectChooserBase>();
 
-		FObjectChooserBase::EIteratorStatus Result = EntryValue.IterateObjects(Callback);
+		FObjectChooserBase::EIteratorStatus Result = EntryValue.IterateObjects(Context, Callback);
 		return Result;
 	}
 
 	return FObjectChooserBase::EIteratorStatus::Continue;
+}
+
+FObjectChooserBase::EIteratorStatus UProxyTable::IterateProxyObjects(const FGuid& Key, FObjectChooserBase::FObjectChooserIteratorCallback Callback) const
+{
+	FChooserEvaluationContext Context;
+	return IterateProxyObjects(Key, Context, Callback);
 }
 
 UProxyTable::UProxyTable(const FObjectInitializer& Initializer)

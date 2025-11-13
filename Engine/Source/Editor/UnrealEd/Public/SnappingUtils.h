@@ -50,6 +50,15 @@ public:
 	static UNREALED_API bool SnapActorsToNearestActor( FVector& DragDelta, FLevelEditorViewportClient* ViewportClient );
 
 	/**
+	 * Attempts to snap the selected actors to the nearest other actor
+	 *
+	 * @param DragDelta			The current world space drag amount
+	 * @param InWorld			The world the user is dragging in
+	 * @return the location delta to the nearest actor, if any
+	 */
+	static UNREALED_API TOptional<FVector> GetDeltaToNearestActor( FVector& DragDelta, const UWorld* InWorld );
+
+	/**
 	 * Snaps actors to the nearest vertex on another actor
 	 *
 	 * @param DragDelta			The current world space drag amount that will be modified to account for snapping to a vertex
@@ -86,6 +95,14 @@ public:
 	 * @param GridBase	Base grid offset
 	 */
 	static UNREALED_API void SnapScale( FVector& Point, const FVector& GridBase );
+
+	/**
+	 * Adjusts the given scale value for percentage based scaling, if enabled
+	 * The input should be 0-100, and the output will be adjusted to be 0-1
+	 *
+	 * @param InOutScale	The scale value to adjust
+	 */
+	static UNREALED_API void AdjustPercentageBasedScale( FVector& InOutScale );
 
 	/**
 	 * Snaps a point value to the positional grid

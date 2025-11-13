@@ -4,15 +4,22 @@
 
 #include "Containers/Ticker.h"
 #include "Delegates/Delegate.h"
-#include "Elements/Common/TypedElementHandles.h"
+#include "DataStorage/Handles.h"
+#include "Elements/Interfaces/TypedElementDataStorageUiInterface.h"
+#include "TedsQueryStackInterfaces.h"
 #include "Templates/SharedPointer.h"
 #include "TypedElementUITypes.h"
-#include "TedsQueryStackInterfaces.h"
-#include "Elements/Interfaces/TypedElementDataStorageUiInterface.h"
 #include "UObject/NameTypes.h"
+#include "Widgets/Views/SHeaderRow.h"
 
 namespace UE::Editor::DataStorage
 {
+	namespace QueryStack
+	{
+		class FRowOrderInversionNode;
+		class FRowSortNode;
+		class IRowNode;
+	}
 	class FTedsTableViewerColumn;
 	class ICompatibilityProvider;
 	class IUiProvider;
@@ -30,8 +37,12 @@ namespace UE::Editor::DataStorage
 		DECLARE_DELEGATE_RetVal_OneParam(bool, FIsItemVisible, TableViewerItemPtr);
 		DECLARE_MULTICAST_DELEGATE(FOnModelChanged);
 
-		TEDSTABLEVIEWER_API FTedsTableViewerModel(const TSharedPtr<QueryStack::IRowNode>& RowQueryStack, const TArray<TWeakObjectPtr<const UScriptStruct>>& RequestedColumns,
-			const IUiProvider::FPurposeID& CellWidgetPurpose, const IUiProvider::FPurposeID& HeaderWidgetPurpose, const FIsItemVisible& InIsItemVisibleDelegate);
+		TEDSTABLEVIEWER_API FTedsTableViewerModel(
+			const TSharedPtr<QueryStack::IRowNode>& RowQueryStack,
+			const TArray<TWeakObjectPtr<const UScriptStruct>>& RequestedColumns,
+			const IUiProvider::FPurposeID& CellWidgetPurpose, 
+			const IUiProvider::FPurposeID& HeaderWidgetPurpose, 
+			const FIsItemVisible& InIsItemVisibleDelegate);
 
 		~FTedsTableViewerModel();
 
@@ -55,12 +66,15 @@ namespace UE::Editor::DataStorage
 
 		// Delegate when the item list changes
 		TEDSTABLEVIEWER_API FOnModelChanged& GetOnModelChanged();
+
+		// Clear the current QueryStack being displayed, set it to the given node, and recreate the sorting nodes 
+		TEDSTABLEVIEWER_API void SetQueryStack(const TSharedPtr<QueryStack::IRowNode>& InRowQueryStack);
 		
 		// Clear the current list of columns being displayed and set it to the given list
 		TEDSTABLEVIEWER_API void SetColumns(const TArray<TWeakObjectPtr<const UScriptStruct>>& InColumns);
 
-		// Add a custom column to display in the table viewer, that doesn't necessarily map to a Teds column
-		TEDSTABLEVIEWER_API void AddCustomColumn(const TSharedRef<FTedsTableViewerColumn>& InColumn);
+		// Add a custom row widget to display in the table viewer, that doesn't necessarily map to a Teds column
+		TEDSTABLEVIEWER_API void AddCustomRowWidget(const TSharedRef<FTedsTableViewerColumn>& InColumn);
 
 		TEDSTABLEVIEWER_API ICoreProvider* GetDataStorageInterface() const;
 
@@ -69,6 +83,9 @@ namespace UE::Editor::DataStorage
 		// Check whether a row is allowed to be displayed in the table viewer
 		TEDSTABLEVIEWER_API bool IsRowDisplayable(RowHandle InRowHandle) const;
 
+		// Get the bottom-most row node used in the query stack for this model
+		TEDSTABLEVIEWER_API TSharedPtr<QueryStack::IRowNode> GetRowNode() const;
+		
 	protected:
 
 		// Generate the actual columns to display in the UI using TEDS UI
@@ -77,6 +94,10 @@ namespace UE::Editor::DataStorage
 		// Check if the given row is currently visible in the UI
 		bool IsRowVisible(RowHandle InRowHandle) const;
 
+		void OnSort(FName ColumnName, TSharedPtr<const FColumnSorterInterface> ColumnSorter, EColumnSortMode::Type Direction, 
+			EColumnSortPriority::Type Priority);
+		bool IsSorting() const;
+		
 		bool Tick(float DeltaTime);
 
 		void Refresh();
@@ -88,6 +109,22 @@ namespace UE::Editor::DataStorage
 		// The row query stack used to supply the rows to display
 		TSharedPtr<QueryStack::IRowNode> RowQueryStack;
 
+		// Row node used to sort the rows in the query stack.
+		TSharedPtr<QueryStack::FRowSortNode> RowPrimarySortingNode;
+		// Row node used as a backup to sort the rows in the query stack. Users can hold down shift to setup a secondary sort. As a result
+		// any duplicates from the the primary sorting node will be sorted by the secondary sort.
+		TSharedPtr<QueryStack::FRowSortNode> RowSecondarySortingNode;
+
+		// Inverts the rows from the query stack when needed by the primary sort.
+		TSharedPtr<QueryStack::FRowOrderInversionNode> RowPrimaryInversionNode;
+		// Inverts the rows from the query stack when needed by the primary sort.
+		TSharedPtr<QueryStack::FRowOrderInversionNode> RowSecondaryInversionNode;
+
+		// The name of the active primary sort column or none if not set.
+		FName PrimarySortColumnName;
+		// The name of the active secondary sort column or none if not set.
+		FName SecondarySortColumnName;
+		
 		// The cached list of rows we are currently displaying
 		TArray<TableViewerItemPtr> Items;
 
@@ -115,6 +152,5 @@ namespace UE::Editor::DataStorage
 		// Teds Constructs
 		ICoreProvider* Storage = nullptr;
 		IUiProvider* StorageUi = nullptr;
-		ICompatibilityProvider* StorageCompatibility = nullptr;
 	};
 } // namespace UE::Editor::DataStorage

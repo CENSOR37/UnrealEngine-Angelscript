@@ -339,7 +339,8 @@ namespace HordeServer.Experimental.Notifications
 
 			// From this point forward the current job/step will be handled as a spawned job
 
-			string branch = GetBranchFromStream(_buildConfig.CurrentValue, parentJob.StreamId);
+			StreamConfig? streamConfig = GetStreamConfig(_buildConfig.CurrentValue, parentJob.StreamId);
+			string branch = GetBranchFromStream(streamConfig);
 
 			// Check if the Setup step failed to notify that the job can't be executed
 			bool wasSetupSuccess = (step.Outcome == JobStepOutcome.Success || step.Outcome == JobStepOutcome.Warnings);
@@ -360,12 +361,19 @@ namespace HordeServer.Experimental.Notifications
 			// Fetch our notification configurations for the parent job to append our current job's steps
 			ExperimentalConfig currentExperimentalConfig = _experimentalConfig.CurrentValue;
 
-			HashSet<JobNotificationConfig>? jobNotificationConfigs;
-			if (!currentExperimentalConfig.TryGetJobNofications(parentJob.StreamId, parentJob.TemplateId, out jobNotificationConfigs))
+			string streamInformation = $"'{parentJob.StreamId}'";
+			if (streamConfig is not null && streamConfig.StreamTags.Count > 0)
 			{
-				_logger.LogInformation("Parent configurations not found for parent step '{ParentJobStep}' in parent job '{ParentJob}' for '{JobId}' in stream '{StreamId}' and for template '{TemplateId}'", job.ParentJobStepId, job.ParentJobId, job.Id, parentJob.StreamId, parentJob.TemplateId);
+				streamInformation += $" or with stream tags {String.Join(',', streamConfig.StreamTags)}";
+			}
+
+			HashSet<JobNotificationConfig>? jobNotificationConfigs;
+			if (!currentExperimentalConfig.TryGetJobNofications(parentJob.StreamId, parentJob.TemplateId, out jobNotificationConfigs, streamConfig?.StreamTags ?? null))
+			{
+				_logger.LogInformation("Parent configurations not found for parent step '{ParentJobStep}' in parent job '{ParentJob}' for '{JobId}' in stream {StreamInformation} and for template '{TemplateId}'", job.ParentJobStepId, job.ParentJobId, job.Id, streamInformation, parentJob.TemplateId);
 				return true;
 			}
+			_logger.LogInformation("{NumConfigurations} parent configurations found for parent step '{ParentJobStep}' in parent job '{ParentJob}' for '{JobId}' in stream {StreamInformation} and for template '{TemplateId}'", jobNotificationConfigs.Count, job.ParentJobStepId, job.ParentJobId, job.Id, streamInformation, parentJob.TemplateId);
 
 			foreach (JobNotificationConfig config in jobNotificationConfigs)
 			{
@@ -393,15 +401,25 @@ namespace HordeServer.Experimental.Notifications
 		/// <param name="cancellationToken">Cancellation token for the operation</param>
 		async Task ProcessJobSetupNotificationAsync(IJob job, IJobStep step, List<LogData> jobStepEventData, CancellationToken cancellationToken = default)
 		{
+			StreamConfig? streamConfig = GetStreamConfig(_buildConfig.CurrentValue, job.StreamId);
+
 			// Fetch our notification configurations for the parent job to append our current job's steps
 			ExperimentalConfig currentExperimentalConfig = _experimentalConfig.CurrentValue;
 
-			HashSet<JobNotificationConfig>? jobNotificationConfigs;
-			if (!currentExperimentalConfig.TryGetJobNofications(job.StreamId, job.TemplateId, out jobNotificationConfigs))
+			string streamInformation = $"'{job.StreamId}'";
+			if (streamConfig is not null && streamConfig.StreamTags.Count > 0)
 			{
-				_logger.LogInformation("No configurations found for '{JobId}' in stream '{StreamId}' and for template '{TemplateId}'", job.Id, job.StreamId, job.TemplateId);
+				streamInformation += $" or with stream tags {String.Join(',', streamConfig.StreamTags)}";
+			}
+
+			HashSet<JobNotificationConfig>? jobNotificationConfigs;
+			if (!currentExperimentalConfig.TryGetJobNofications(job.StreamId, job.TemplateId, out jobNotificationConfigs, streamConfig?.StreamTags ?? null))
+			{
+				_logger.LogInformation("No configurations found for '{JobId}' in stream '{StreamInformation}' and for template '{TemplateId}'", job.Id, streamInformation, job.TemplateId);
 				return;
 			}
+
+			_logger.LogInformation("{NumConfigurations} configurations found for '{JobId}' in stream '{StreamInformation}' and for template '{TemplateId}'", jobNotificationConfigs.Count, job.Id, streamInformation, job.TemplateId);
 
 			string branch = GetBranchFromStream(_buildConfig.CurrentValue, job.StreamId);
 
@@ -734,6 +752,28 @@ namespace HordeServer.Experimental.Notifications
 		}
 
 		/// <summary>
+		/// Fetch the latest stream config
+		/// </summary>
+		/// <param name="buildConfig">Build plugin's global config</param>
+		/// <param name="streamId">Identifier of the stream</param>
+		/// <returns>Latest <see cref="StreamConfig"/> or null if one is not found</returns>
+		static StreamConfig? GetStreamConfig(BuildConfig buildConfig, StreamId streamId)
+		{
+			buildConfig.TryGetStream(streamId, out StreamConfig? streamConfig);
+			return streamConfig;
+		}
+
+		/// <summary>
+		/// Fetch the branch name from the stream
+		/// </summary>
+		/// <param name="streamConfig">Config for the current stream</param>
+		/// <returns>Name of the corresponding branch or 'Unknown Branch' if no stream was found</returns>
+		static string GetBranchFromStream(StreamConfig? streamConfig)
+		{
+			return streamConfig?.Name ?? "Unknown Branch";
+		}
+
+		/// <summary>
 		/// Fetch the branch name from the stream
 		/// </summary>
 		/// <param name="buildConfig">Build plugin's global config</param>
@@ -741,12 +781,9 @@ namespace HordeServer.Experimental.Notifications
 		/// <returns>Name of the corresponding branch or 'Unknown Branch' if no stream was found</returns>
 		static string GetBranchFromStream(BuildConfig buildConfig, StreamId streamId)
 		{
-			if (buildConfig.TryGetStream(streamId, out StreamConfig? streamConfig))
-			{
-				return streamConfig.Name;
-			}
+			StreamConfig? streamConfig = GetStreamConfig(buildConfig, streamId);
 
-			return "Unknown Branch";
+			return GetBranchFromStream(streamConfig);
 		}
 
 		/// <summary>

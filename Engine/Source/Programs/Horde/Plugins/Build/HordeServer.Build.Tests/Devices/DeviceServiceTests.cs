@@ -240,7 +240,7 @@ namespace HordeServer.Tests.Devices
 			return job;
 		}
 
-		static LegacyCreateReservationRequest SetupReservationTestAsync(IJob job, string poolId = "TestDevicePool1", string deviceType = "TestDevicePlatform1", JobStepId? stepId = null, string? modelId = null, string? deviceName = null)
+		static LegacyCreateReservationRequest SetupReservationTestAsync(IJob job, string poolId = "TestDevicePool1", string deviceType = "TestDevicePlatform1", JobStepId? stepId = null, string? modelId = null, string? deviceName = null, DeviceTagsRequest? tags = null)
 		{
 			if (stepId == null)
 			{
@@ -261,6 +261,7 @@ namespace HordeServer.Tests.Devices
 			request.JobId = job.Id.ToString();
 			request.StepId = stepId.ToString();
 			request.DeviceName = deviceName;
+			request.Tags = tags;
 
 			return request;
 		}
@@ -585,6 +586,234 @@ namespace HordeServer.Tests.Devices
 		}
 
 		[TestMethod]
+		public async Task TestReservationDeviceTagExpectedErrorsAsync()
+		{
+			await CreateFixtureAsync();
+
+			DeviceConfig devices = new DeviceConfig();
+
+			// Create a pool
+			string poolName = "TestDevicePool";
+			DevicePoolConfig devicePool = new DevicePoolConfig() { Id = new DevicePoolId(poolName), Name = poolName, PoolType = DevicePoolType.Automation, ProjectIds = new List<ProjectId>() { new ProjectId("ue5") } };
+			devices.Pools.Add(devicePool);
+
+			// Create a single platform
+			string platformName = "TestDevicePlatform";
+			DevicePlatformConfig platform = new DevicePlatformConfig() { Id = new DevicePlatformId(platformName), Name = platformName };
+			devices.Platforms.Add(platform);
+
+			await UpdateConfigAsync(x => x.Plugins.GetBuildConfig().Devices = devices);
+
+			// Create a device with a single blocked tag
+			CreateDeviceRequest testDevice = new CreateDeviceRequest()
+			{
+				Name = "TestDevice",
+				PoolId = poolName,
+				Address = "10.0.0.1",
+				PlatformId = platformName,
+				Tags = new List<string> { "BlockedTag" }
+			};
+
+			await DeviceController.CreateDeviceAsync(testDevice);
+			await DeviceService.TickForTestingAsync();
+
+			IJob job = await SetupJobAsync();
+
+			// Now test the three expected failure conditions
+
+			// Bad request - should error because of duplicates in tag request
+			DeviceTagsRequest duplicateTags = new DeviceTagsRequest() { RequiredTags = ["DuplicateEntry"], BlockedTags = ["DuplicateEntry"] };
+			LegacyCreateReservationRequest duplicateRequest = SetupReservationTestAsync(job, poolName, platformName, null, null, null, duplicateTags);
+
+			// Missing required - should error because no devices exist with the required tag
+			DeviceTagsRequest requiredTag = new DeviceTagsRequest() { RequiredTags = ["RequiredTag"] };
+			LegacyCreateReservationRequest requiredRequest = SetupReservationTestAsync(job, poolName, platformName, null, null, null, requiredTag);
+
+			// Only blocked - should error because no devices exist without the blocked tag
+			DeviceTagsRequest blockedTag = new DeviceTagsRequest() { BlockedTags = ["BlockedTag"] };
+			LegacyCreateReservationRequest blockedRequest = SetupReservationTestAsync(job, poolName, platformName, null, null, null, blockedTag);
+
+			ActionResult? duplicateResponse = (await DeviceController!.CreateDeviceReservationV1Async(duplicateRequest)).Result;
+			ActionResult? requiredResponse = (await DeviceController!.CreateDeviceReservationV1Async(requiredRequest)).Result;
+			ActionResult? blockedResponse = (await DeviceController!.CreateDeviceReservationV1Async(blockedRequest)).Result;
+
+			Assert.IsInstanceOfType(duplicateResponse, typeof(BadRequestObjectResult));
+			Assert.IsInstanceOfType(requiredResponse, typeof(ConflictObjectResult));
+			Assert.IsInstanceOfType(blockedResponse, typeof(ConflictObjectResult));
+		}
+
+		[TestMethod]
+		public async Task TestReservationDeviceTagRequirementsAsync()
+		{
+			await CreateFixtureAsync();
+
+			DeviceConfig devices = new DeviceConfig();
+
+			// Create a pool
+			string poolName = "TestDevicePool";
+			DevicePoolConfig devicePool = new DevicePoolConfig() { Id = new DevicePoolId(poolName), Name = poolName, PoolType = DevicePoolType.Automation, ProjectIds = new List<ProjectId>() { new ProjectId("ue5") } };
+			devices.Pools.Add(devicePool);
+
+			// Create a single platform
+			string platformName = "TestDevicePlatform";
+			DevicePlatformConfig platform = new DevicePlatformConfig() { Id = new DevicePlatformId(platformName), Name = platformName };
+			devices.Platforms.Add(platform);
+
+			await UpdateConfigAsync(x => x.Plugins.GetBuildConfig().Devices = devices);
+
+			// Create 10 devices
+			string expectedDeviceName = "ExpectedDevice";
+			for (int i = 0; i < 10; ++i)
+			{
+				CreateDeviceRequest testDevice;
+				if (i == 5)
+				{
+					// 6th device has a required tag
+					testDevice = new CreateDeviceRequest()
+					{
+						Name = expectedDeviceName,
+						PoolId = poolName,
+						Address = "10.0.0.1",
+						PlatformId = platformName,
+						Tags = new List<string> { "RequiredTag" }
+					};
+				}
+				else
+				{
+					// rest have a blocked tag
+					testDevice = new CreateDeviceRequest()
+					{
+						Name = "TestDevice_" + (i + 1),
+						PoolId = poolName,
+						Address = "10.0.0.1",
+						PlatformId = platformName,
+						Tags = new List<string> { "BlockedTag" }
+					};
+				}
+
+				await DeviceController.CreateDeviceAsync(testDevice);
+			}
+			
+			await DeviceService.TickForTestingAsync();
+
+			IJob job = await SetupJobAsync();
+
+			// Request a device with a required tag
+			DeviceTagsRequest requiredTag = new DeviceTagsRequest() { RequiredTags = ["RequiredTag"] };
+			LegacyCreateReservationRequest requiredRequest = SetupReservationTestAsync(job, poolName, platformName, null, null, null, requiredTag);
+
+			// Request a device ignoring blocked tags
+			DeviceTagsRequest blockedTag = new DeviceTagsRequest() { BlockedTags = ["BlockedTag"] };
+			LegacyCreateReservationRequest blockedRequest = SetupReservationTestAsync(job, poolName, platformName, null, null, null, blockedTag);
+
+			// Ensure we get the required device
+			GetLegacyReservationResponse requiredReservation = ResultToValue(await DeviceController!.CreateDeviceReservationV1Async(requiredRequest));
+			Assert.AreEqual(1, requiredReservation.DeviceNames.Length);
+			Assert.AreEqual(expectedDeviceName, requiredReservation.DeviceNames[0], StringComparer.OrdinalIgnoreCase);
+
+			// Delete the reservation
+			await DeviceController.DeleteReservationV1Async(requiredReservation.Guid);
+			await DeviceService.TickForTestingAsync();
+
+			// Attempt to reserve a device that is not blocked, which should give us the same device
+			GetLegacyReservationResponse blockedReservation = ResultToValue(await DeviceController!.CreateDeviceReservationV1Async(blockedRequest));
+			Assert.AreEqual(1, blockedReservation.DeviceNames.Length);
+			Assert.AreEqual(expectedDeviceName, blockedReservation.DeviceNames[0], StringComparer.OrdinalIgnoreCase);
+		}
+
+		[TestMethod]
+		public async Task TestReservationDeviceTagPreferencesAsync()
+		{
+			await CreateFixtureAsync();
+
+			DeviceConfig devices = new DeviceConfig();
+
+			// Create a pool
+			string poolName = "TestDevicePool";
+			DevicePoolConfig devicePool = new DevicePoolConfig() { Id = new DevicePoolId(poolName), Name = poolName, PoolType = DevicePoolType.Automation, ProjectIds = new List<ProjectId>() { new ProjectId("ue5") } };
+			devices.Pools.Add(devicePool);
+
+			// Create a single platform
+			string platformName = "TestDevicePlatform";
+			DevicePlatformConfig platform = new DevicePlatformConfig() { Id = new DevicePlatformId(platformName), Name = platformName };
+			devices.Platforms.Add(platform);
+
+			await UpdateConfigAsync(x => x.Plugins.GetBuildConfig().Devices = devices);
+
+			// Create 10 devices
+			string expectedDeviceName = "ExpectedDevice";
+			for (int i = 0; i < 10; ++i)
+			{
+				CreateDeviceRequest testDevice;
+				if (i == 5)
+				{
+					// 6th device has a preferred tag
+					testDevice = new CreateDeviceRequest()
+					{
+						Name = expectedDeviceName,
+						PoolId = poolName,
+						Address = "10.0.0.1",
+						PlatformId = platformName,
+						Tags = new List<string> { "PreferredTag" }
+					};
+				}
+				else
+				{
+					// rest have an undesired tag
+					testDevice = new CreateDeviceRequest()
+					{
+						Name = "TestDevice_" + (i + 1),
+						PoolId = poolName,
+						Address = "10.0.0.1",
+						PlatformId = platformName,
+						Tags = new List<string> { "UndesiredTag" }
+					};
+				}
+
+				await DeviceController.CreateDeviceAsync(testDevice);
+			}
+
+			await DeviceService.TickForTestingAsync();
+
+			IJob job = await SetupJobAsync();
+
+			// Request a device with a preferred tag
+			DeviceTagsRequest preferredTag = new DeviceTagsRequest() { PreferredTags = ["PreferredTag"] };
+			LegacyCreateReservationRequest preferredRequest = SetupReservationTestAsync(job, poolName, platformName, null, null, null, preferredTag);
+
+			// Request a device ignoring blocked tags
+			DeviceTagsRequest undesiredTag = new DeviceTagsRequest() { UndesiredTags = ["UndesiredTag"] };
+			LegacyCreateReservationRequest undesiredRequest = SetupReservationTestAsync(job, poolName, platformName, null, null, null, undesiredTag);
+
+			// Ensure we get the preferred device
+			GetLegacyReservationResponse preferredReservation = ResultToValue(await DeviceController!.CreateDeviceReservationV1Async(preferredRequest));
+			Assert.AreEqual(1, preferredReservation.DeviceNames.Length);
+			Assert.AreEqual(expectedDeviceName, preferredReservation.DeviceNames[0], StringComparer.OrdinalIgnoreCase);
+
+			// Now, while the preferred device is reserved, attempt to reserve it again. 
+			// Preferences aren't hard requirements, so we should get a device, just not one that has the preferred tag
+			GetLegacyReservationResponse anotherPreferredReservation = ResultToValue(await DeviceController!.CreateDeviceReservationV1Async(preferredRequest));
+			Assert.AreEqual(1, anotherPreferredReservation.DeviceNames.Length);
+			Assert.AreNotEqual(expectedDeviceName, anotherPreferredReservation.DeviceNames[0], StringComparer.OrdinalIgnoreCase);
+
+			// Delete the reservations
+			await DeviceController.DeleteReservationV1Async(preferredReservation.Guid);
+			await DeviceController.DeleteReservationV1Async(anotherPreferredReservation.Guid);
+			await DeviceService.TickForTestingAsync();
+
+			// Attempt to reserve a device that is not undesired, which should give us the same device
+			GetLegacyReservationResponse undesiredReservation = ResultToValue(await DeviceController!.CreateDeviceReservationV1Async(undesiredRequest));
+			Assert.AreEqual(1, undesiredReservation.DeviceNames.Length);
+			Assert.AreEqual(expectedDeviceName, undesiredReservation.DeviceNames[0], StringComparer.OrdinalIgnoreCase);
+
+			// Now, while the non-undesired device is reserved, attempt to reserve it again. 
+			// Preferences aren't hard requirements, so we should get a device, just not one that has is missing the undesired tag
+			GetLegacyReservationResponse anotherUndesiredReservation = ResultToValue(await DeviceController!.CreateDeviceReservationV1Async(undesiredRequest));
+			Assert.AreEqual(1, anotherUndesiredReservation.DeviceNames.Length);
+			Assert.AreNotEqual(expectedDeviceName, anotherUndesiredReservation.DeviceNames[0], StringComparer.OrdinalIgnoreCase);
+		}
+
+		[TestMethod]
 		public async Task TestProblemDeviceAsync()
 		{
 			await SetupDevicesAsync();
@@ -763,6 +992,10 @@ namespace HordeServer.Tests.Devices
 			referencePoint = referencePoint.AddHours(1);
 			AddProblemSpikes(telemetry, devices, pools[0].Id, platforms[0].Id, ref referencePoint, 40, TimeSpan.FromMinutes(3));
 
+			string deviceToClean = devices.Last().Id.ToString();
+			await DeviceController.CleanDeviceAsync(deviceToClean, new CleanDeviceRequest() { Clean = true });
+			devices = (await DeviceService!.GetDevicesAsync()).OrderBy(d => d.PoolId.ToString()).ThenBy(d => d.PlatformId.ToString()).ToList();
+
 			DeviceReportData deviceData = new DeviceReportData()
 			{
 				Pools = pools,
@@ -776,19 +1009,48 @@ namespace HordeServer.Tests.Devices
 				ReportMinutes = 3 * 60,
 				DeviceProblemCoolDownMinutes = 5,
 				DeviceSaturationSpikeThresholdMinutes = 1,
+				DeviceCleaningThresholdHours = 0,
 				ServerUrl = new Uri("https://testserver")
 			};
 
 			DeviceIssueReport issueReport = DeviceReportService.CreateDeviceReport(deviceData, settings);
 
-			Assert.AreEqual(issueReport.PoolReports.Count, 2);
-			Assert.AreEqual(issueReport.PoolReports[0].Metrics.Count, 3);
-			Assert.AreEqual(issueReport.PoolReports[0].Metrics[0].AverageLoadPercentage, 6);
-			Assert.AreEqual(issueReport.PoolReports[0].Metrics[0].SaturationSpikes, 3);
-			Assert.AreEqual(issueReport.PoolReports[0].Metrics[0].SpikeDurationAverage.ToString(@"hh\:mm"), "00:02");
-			Assert.AreEqual(issueReport.PoolReports[0].Metrics[0].SpikeDurationPercentage, 4);
-			Assert.AreEqual(issueReport.PoolReports[0].Metrics[0].MaxConcurrentProblemsPercentage, 37);
-			Assert.AreEqual(issueReport.PoolReports[0].Metrics[0].MaxConcurrentProblems, 3);
+			Assert.AreEqual(2, issueReport.PlatformReports.Count);
+			Assert.AreEqual(3, issueReport.PlatformReports[0].DeviceReports.Count);
+			Assert.AreNotEqual(null, issueReport.PlatformReports[0].DeviceReports[0].DevicePoolURL);
+			Assert.AreNotEqual(null, issueReport.PlatformReports[0].DeviceReports[1].DevicePoolURL);
+			Assert.AreNotEqual(null, issueReport.PlatformReports[0].DeviceReports[2].DevicePoolURL);
+			Assert.AreEqual(1, issueReport.PlatformReports[1].DeviceReports.Count);
+			Assert.AreNotEqual(null, issueReport.PlatformReports[1].DeviceReports[0].DevicePoolURL);
+			Assert.AreNotEqual(null, issueReport.PlatformReports[1].DeviceReports[0].CleaningTime);
+			Assert.AreEqual(deviceToClean, issueReport.PlatformReports[1].DeviceReports[0].DeviceId);
+
+			Assert.AreEqual(2, issueReport.PoolReports.Count);
+			Assert.AreEqual(3, issueReport.PoolReports[0].Metrics.Count);
+			Assert.AreEqual(6, issueReport.PoolReports[0].Metrics[0].AverageLoadPercentage);
+			Assert.AreEqual(3, issueReport.PoolReports[0].Metrics[0].SaturationSpikes);
+			Assert.AreEqual("00:02", issueReport.PoolReports[0].Metrics[0].SpikeDurationAverage.ToString(@"hh\:mm"));
+			Assert.AreEqual(4, issueReport.PoolReports[0].Metrics[0].SpikeDurationPercentage);
+			Assert.AreEqual(37, issueReport.PoolReports[0].Metrics[0].MaxConcurrentProblemsPercentage);
+			Assert.AreEqual(3, issueReport.PoolReports[0].Metrics[0].MaxConcurrentProblems);
+		}
+
+		[TestMethod]
+		public async Task TestReservationV2Async()
+		{
+			await SetupDevicesAsync();
+			
+			CreateDeviceReservationRequest request = new CreateDeviceReservationRequest { PoolId = "TestDevicePool1", Devices = new List<DeviceReservationRequest> { new DeviceReservationRequest { PlatformId = "testdeviceplatform1" } } };
+
+			// create a reservation
+			CreateDeviceReservationResponse reservation = (await DeviceController!.CreateDeviceReservationAsync(request)).Value!;
+			Assert.AreEqual(1, reservation.Devices.Count);
+			Assert.AreEqual("testdeviceplatform1", reservation.Devices[0].PlatformId);
+
+			// delete the reservation, would be nice to also test reservation expiration
+			ActionResult deleted = (await DeviceController!.DeleteReservationAsync(reservation.Id));
+
+			Assert.AreEqual((deleted as OkResult)!.StatusCode, 200);
 		}
 	}
 }

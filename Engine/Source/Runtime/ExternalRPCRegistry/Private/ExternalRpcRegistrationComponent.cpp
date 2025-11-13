@@ -8,6 +8,8 @@
 
 #include "Interfaces/IHttpRequest.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ExternalRpcRegistrationComponent)
+
 
 #ifndef WITH_RPC_REGISTRY
 #define WITH_RPC_REGISTRY (USE_RPC_REGISTRY_IN_SHIPPING || !UE_BUILD_SHIPPING )
@@ -81,13 +83,14 @@ void UExternalRpcRegistrationComponent::BroadcastRpcListChanged()
 	HttpSendMessageToListener(TEXT("RpcRegistry"), TEXT("RpcListUpdated"));
 #endif
 }
-TUniquePtr<FHttpServerResponse> UExternalRpcRegistrationComponent::CreateSimpleResponse(bool bInWasSuccessful, FString InValue /*= ""*/)
+TUniquePtr<FHttpServerResponse> UExternalRpcRegistrationComponent::CreateSimpleResponse(bool bInWasSuccessful, FString InValue /*= ""*/, bool bInFatal /* = false*/)
 {
 	FString ResponseStr;
 	TSharedRef<TJsonWriter<>> JsonWriter = TJsonWriterFactory<>::Create(&ResponseStr);
 	JsonWriter->WriteObjectStart();
 	JsonWriter->WriteValue(TEXT("succeeded"), bInWasSuccessful);
 	JsonWriter->WriteValue(TEXT("value"), InValue);
+	JsonWriter->WriteValue(TEXT("fatal"), bInFatal);
 	JsonWriter->WriteObjectEnd();
 	JsonWriter->Close();
 	return FHttpServerResponse::Create(ResponseStr, TEXT("application/json"));

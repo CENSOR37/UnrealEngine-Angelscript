@@ -3,16 +3,33 @@
 #include "TedsAlertWidget.h"
 
 #include "Columns/SlateHeaderColumns.h"
+#include "DataStorage/Features.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
 #include "Elements/Columns/TypedElementSlateWidgetColumns.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
 #include "TedsAlertColumns.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/Text/STextBlock.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(TedsAlertWidget)
+
 #define LOCTEXT_NAMESPACE "TedsAlertWidget"
+
+namespace UE::Editor::DataStorage
+{
+	using namespace UE::Editor::DataStorage::Columns;
+
+	FText FAlertWidgetSorter::GetShortName() const
+	{
+		return LOCTEXT("AlertWidgetSorter", "Alert Sorter");
+	}
+
+	FPrefixInfo FAlertWidgetSorter::CalculatePrefix(const FAlertColumn& Column, uint32 ByteIndex) const
+	{
+		return CreateSortPrefix(ByteIndex, -static_cast<int32>(Column.AlertType), Column.Priority);
+	}
+}
 
 namespace UE::Editor::DataStorage::Widgets::Private
 {
@@ -158,13 +175,6 @@ void UAlertWidgetFactory::RegisterWidgetConstructors(
 	DataStorageUi.RegisterWidgetFactory<FAlertWidgetConstructor>(DataStorageUi.FindPurpose(DataStorageUi.GetGeneralWidgetPurposeID()),
 		TColumn<FAlertColumn>() || TColumn<FChildAlertColumn>());
 
-	// We are also explicitly registering the widget for the outliner purpose, because the outliner can be registered before TEDS has a chance
-	// to resolve the Outliner.Cell -> General.Cell parenting info - which means the alert widget can sometimes not get created on startup depending
-	// on init order
-	DataStorageUi.RegisterWidgetFactory<FAlertWidgetConstructor>(
-		DataStorageUi.FindPurpose(IUiProvider::FPurposeInfo("SceneOutliner", "Cell", NAME_None).GeneratePurposeID()),
-		TColumn<FAlertColumn>() || TColumn<FChildAlertColumn>());
-	
 	DataStorageUi.RegisterWidgetFactory<FAlertHeaderWidgetConstructor>(
 		DataStorageUi.FindPurpose(IUiProvider::FPurposeInfo("General", "Header", NAME_None).GeneratePurposeID()),
 		TColumn<FAlertColumn>() || TColumn<FChildAlertColumn>());
@@ -404,6 +414,18 @@ bool FAlertWidgetConstructor::FinalizeWidget(UE::Editor::DataStorage::ICoreProvi
 		DataStorage->HasColumns<FAlertActionColumn>(TargetRow) ? TargetRow : InvalidRowHandle);
 
 	return true;
+}
+
+TArray<TSharedPtr<const UE::Editor::DataStorage::FColumnSorterInterface>> FAlertWidgetConstructor::ConstructColumnSorters(
+	UE::Editor::DataStorage::ICoreProvider* DataStorage,
+	UE::Editor::DataStorage::IUiProvider* DataStorageUi,
+	const UE::Editor::DataStorage::FMetaDataView& Arguments)
+{
+	using namespace UE::Editor::DataStorage;
+	return TArray<TSharedPtr<const FColumnSorterInterface>>(
+		{
+			MakeShared<FAlertWidgetSorter>()
+		});
 }
 
 

@@ -15,6 +15,7 @@ FControlCommunication::FControlCommunication()
 {
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 TProtocolResult<void> FControlCommunication::Init()
 {
     return Client.Init();
@@ -159,3 +160,4 @@ void FControlCommunication::FCommunicationRunnable::Join()
 {
 	DoneEvent->Wait();
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

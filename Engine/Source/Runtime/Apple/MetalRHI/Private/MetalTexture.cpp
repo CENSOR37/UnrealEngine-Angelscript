@@ -14,13 +14,12 @@
 #include "MetalLLM.h"
 #include "RHILockTracker.h"
 #include "RHICoreStats.h"
+#include "RHICoreTextureInitializer.h"
 #include "MetalBindlessDescriptors.h"
 #include "HAL/LowLevelMemStats.h"
 #include "ProfilingDebugging/AssetMetadataTrace.h"
 #include "RHICoreTexture.h"
 #include <CoreVideo/CVMetalTexture.h>
-
-volatile int64 FMetalSurface::ActiveUploads = 0;
 
 int32 GMetalMaxOutstandingAsyncTexUploads = 100 * 1024 * 1024;
 FAutoConsoleVariableRef CVarMetalMaxOutstandingAsyncTexUploads(
@@ -76,19 +75,24 @@ static bool IsRenderTarget(ETextureCreateFlags Flags)
 	return EnumHasAnyFlags(Flags, TexCreate_RenderTargetable | TexCreate_ResolveTargetable | TexCreate_DepthStencilTargetable | TexCreate_DepthStencilResolveTarget);
 }
 
-static MTL::TextureUsage ConvertFlagsToUsage(ETextureCreateFlags Flags)
+static MTL::TextureUsage ConvertDescToUsage(const FRHITextureCreateDesc & InDesc)
 {
+	ETextureCreateFlags Flags = InDesc.Flags;
+
 	NS::UInteger Usage = MTL::TextureUsageUnknown;
-    if (EnumHasAnyFlags(Flags, TexCreate_ShaderResource|TexCreate_ResolveTargetable|TexCreate_DepthStencilTargetable))
+	if (EnumHasAnyFlags(Flags, TexCreate_ShaderResource | TexCreate_ResolveTargetable | TexCreate_DepthStencilTargetable))
 	{
 		Usage |= MTL::TextureUsageShaderRead;
-		Usage |= MTL::TextureUsagePixelFormatView;
 	}
-	
+
 	if (EnumHasAnyFlags(Flags, TexCreate_UAV))
 	{
 		Usage |= MTL::TextureUsageShaderRead;
 		Usage |= MTL::TextureUsageShaderWrite;
+	}
+
+	if (InDesc.AliasableFormats.Num() > 0)
+	{
 		Usage |= MTL::TextureUsagePixelFormatView;
 	}
 	
@@ -115,6 +119,13 @@ static MTL::TextureUsage ConvertFlagsToUsage(ETextureCreateFlags Flags)
 		Usage |= MTL::TextureUsageRenderTarget;
 		Usage |= MTL::TextureUsageShaderRead;
 	}
+	
+	// If we haven't specified any usage then default to read.
+	if(Usage == MTL::TextureUsageUnknown)
+	{
+		Usage |= MTL::TextureUsageShaderRead;
+	}
+	
 	return (MTL::TextureUsage)Usage;
 }
 
@@ -260,8 +271,6 @@ MTLTexturePtr FMetalSurface::Reallocate(MTLTexturePtr InTexture, MTL::TextureUsa
 
 void FMetalSurface::MakeAliasable(void)
 {
-	check(ImageSurfaceRef == nullptr);
-	
 	static bool bSupportsHeaps = Device.SupportsFeature(EMetalFeaturesHeaps);
 	if (bSupportsHeaps && Texture->storageMode() == MTL::StorageModePrivate && Texture->heap())
 	{
@@ -312,7 +321,6 @@ uint8 GetMetalPixelFormatKey(MTL::PixelFormat Format)
 		{
 			// Add depth stencil formats first, so we don't have to use 6 bits for them in the pipeline hash
 			Get(MTL::PixelFormatDepth32Float);
-			Get(MTL::PixelFormatStencil8);
 			Get(MTL::PixelFormatDepth32Float_Stencil8);
 	#if PLATFORM_MAC
 			Get(MTL::PixelFormatDepth24Unorm_Stencil8);
@@ -387,15 +395,7 @@ FMetalTextureCreateDesc::FMetalTextureCreateDesc(FMetalDevice& Device, FRHITextu
 		{
 			if (InDesc.IsTexture2D())
 			{
-				if (InDesc.NumSamples > 1)
-				{
-					Desc->setTextureType(MTL::TextureType2DMultisampleArray);
-				}
-				else
-				{
-					Desc->setTextureType(MTL::TextureType2DArray);
-				}
-				
+				Desc->setTextureType(MTL::TextureType2DArray);
 				Desc->setArrayLength(1);
 			}
 			else if (InDesc.IsTextureCube())
@@ -406,7 +406,7 @@ FMetalTextureCreateDesc::FMetalTextureCreateDesc(FMetalDevice& Device, FRHITextu
 	}
 
 	{
-		Desc->setUsage(ConvertFlagsToUsage(InDesc.Flags));
+		Desc->setUsage(ConvertDescToUsage(InDesc));
 		
 #if WITH_IOS_SIMULATOR
 		const bool bAppleGPU = false;
@@ -539,15 +539,13 @@ FMetalTextureCreateDesc& FMetalTextureCreateDesc::operator =(FMetalTextureCreate
     return *this;
 }
 
-FMetalSurface::FMetalSurface(FMetalDevice& MetalDevice, FRHICommandListBase* RHICmdList, FMetalTextureCreateDesc const& CreateDesc)
+FMetalSurface::FMetalSurface(FMetalDevice& MetalDevice, FMetalTextureCreateDesc const& CreateDesc)
 	: FRHITexture       (CreateDesc)
 	, Device			(MetalDevice)
 	, FormatKey         (CreateDesc.FormatKey)
-	, TotalTextureSize  (0)
 	, Viewport          (nullptr)
-	, ImageSurfaceRef   (nullptr)
+	, TotalTextureSize  (0)
 {
-	FPlatformAtomics::InterlockedExchange(&Written, 0);
 	check(CreateDesc.Extent.X > 0 && CreateDesc.Extent.Y > 0 && CreateDesc.NumMips > 0);
     
 	// the special back buffer surface will be updated in BeginDrawingViewport - no need to set the texture here
@@ -557,54 +555,11 @@ FMetalSurface::FMetalSurface(FMetalDevice& MetalDevice, FRHICommandListBase* RHI
 	}
     
     bool bIsMSAARequired = CreateDesc.NumSamples > 1 && AllowMSAA();
+	bool bIsBindless = IsMetalBindlessEnabled();
 
-	FResourceBulkDataInterface* BulkData = CreateDesc.BulkData;
-
-	// The bulk data interface can be used to create external textures for VR and media player.
-	// Handle these first.
-	if (BulkData != nullptr)
-	{
-		switch (BulkData->GetResourceType())
-		{
-		case FResourceBulkDataInterface::EBulkDataType::MediaTexture:
-			{
-				checkf(CreateDesc.NumMips == 1 && CreateDesc.ArraySize == 1, TEXT("Only handling bulk data with 1 mip and 1 array length"));
-				ImageSurfaceRef = (CFTypeRef)BulkData->GetResourceBulkData();
-				CFRetain(ImageSurfaceRef);
-				
-#if !COREVIDEO_SUPPORTS_METAL
-                Texture = Device.GetDevice()->newTexture(CreateDesc.Desc, CVPixelBufferGetIOSurface((CVPixelBufferRef)ImageSurfaceRef));
-#else
-				Texture = NS::RetainPtr((__bridge MTL::Texture*)CVMetalTextureGetTexture((CVPixelBufferRef)ImageSurfaceRef));
+#if RHI_USE_RESOURCE_DEBUG_NAME
+    NS::String* DebugName = FStringToNSString(CreateDesc.DebugName);
 #endif
-				METAL_FATAL_ASSERT(Texture, TEXT("Failed to create texture, desc %s"), *NSStringToFString(CreateDesc.Desc->description()));
-
-				BulkData->Discard();
-				BulkData = nullptr;
-			}
-			break;
-
-#if PLATFORM_MAC
-		case FResourceBulkDataInterface::EBulkDataType::VREyeBuffer:
-			{
-				ImageSurfaceRef = (CFTypeRef)BulkData->GetResourceBulkData();
-				CFRetain(ImageSurfaceRef);
-
-				MTLTextureDescriptorPtr DescCopy = NS::TransferPtr(CreateDesc.Desc->copy());
-				DescCopy->setStorageMode(MTL::StorageModeManaged);
-				DescCopy->setResourceOptions((MTL::ResourceOptions)((DescCopy->resourceOptions() & ~(MTL::ResourceStorageModeMask)) | MTL::ResourceStorageModeManaged));
-
-				Texture = NS::TransferPtr(Device.GetDevice()->newTexture(DescCopy.get(), (IOSurfaceRef)ImageSurfaceRef, 0));
-
-				METAL_FATAL_ASSERT(Texture, TEXT("Failed to create texture, desc %s"), *NSStringToFString(DescCopy->description()));
-
-				BulkData->Discard();
-				BulkData = nullptr;
-			}
-			break;
-#endif
-		}
-	}
 
 	if (!Texture)
 	{
@@ -616,7 +571,7 @@ FMetalSurface::FMetalSurface(FMetalDevice& MetalDevice, FRHICommandListBase* RHI
         FMetalTextureCreateDesc NewCreateDesc = CreateDesc;
         
         // If we are attempting to create an MSAA texture the texture cannot be memoryless unless we are creating a depth texture
-        if(ShouldUseMemoryless(CreateDesc.Flags) && bIsMSAARequired && CreateDesc.Format != PF_DepthStencil)
+        if(ShouldUseMemoryless(CreateDesc.Flags) && bIsMSAARequired && CreateDesc.Format != PF_DepthStencil && CreateDesc.Format != PF_R32_FLOAT)
         {
             NewCreateDesc.Flags &= ~TexCreate_Memoryless;
             
@@ -633,8 +588,6 @@ FMetalSurface::FMetalSurface(FMetalDevice& MetalDevice, FRHICommandListBase* RHI
         }
 
 		const bool bAtomicCompatible = EnumHasAllFlags(CreateDesc.Flags, TexCreate_AtomicCompatible) || EnumHasAllFlags(CreateDesc.Flags, ETextureCreateFlags::Atomic64Compatible);
-		
-		bool bIsBindless = IsMetalBindlessEnabled();
 		
 		bool bBufferBacked = EnumHasAllFlags(CreateDesc.Flags, TexCreate_UAV | TexCreate_NoTiling);
 		if (bIsBindless)
@@ -688,32 +641,15 @@ FMetalSurface::FMetalSurface(FMetalDevice& MetalDevice, FRHICommandListBase* RHI
 				checkf(!EnumHasAllFlags(CreateDesc.Flags, TexCreate_AtomicCompatible), TEXT("Requested buffer backed texture that breaks Metal linear texture limitations: %s"), *NSStringToFString(NewCreateDesc.Desc->description()));
 			}
 
+			NewCreateDesc.Desc->setUsage(ConvertDescToUsage(CreateDesc));
 			Texture = Device.CreateTexture(this, NewCreateDesc.Desc.get());
 		}
 		
 		METAL_FATAL_ASSERT(Texture, TEXT("Failed to create texture, desc %s"), *NSStringToFString(CreateDesc.Desc->description()));
-	}
 
-	if (BulkData)
-	{
-		// Regular texture has some bulk data to handle
-		UE_LOG(LogMetal, Display, TEXT("Got a bulk data texture, with %d mips"), CreateDesc.NumMips);
-		checkf(CreateDesc.NumMips == 1, TEXT("Only handling bulk data with 1 mip and 1 array length"));
-		check(RHICmdList);
-
-		FRHICommandListImmediate& RHICmdListImmediate = RHICmdList->GetAsImmediate();
-
-		// lock, copy, unlock
-		const FRHILockTextureArgs LockArgs = FRHILockTextureArgs::Lock2D(this, 0, RLM_WriteOnly, false);
-
-		FRHILockTextureResult LockResult = RHICmdListImmediate.LockTexture(LockArgs);
-		check(LockResult.Data);
-		FMemory::Memcpy(LockResult.Data, BulkData->GetResourceBulkData(), BulkData->GetResourceBulkDataSize());
-		RHICmdListImmediate.UnlockTexture(LockArgs);
-
-		// bulk data can be unloaded now
-		BulkData->Discard();
-		BulkData = nullptr;
+#if RHI_USE_RESOURCE_DEBUG_NAME
+		Texture->setLabel(DebugName);
+#endif
 	}
 
 	// calculate size of the texture
@@ -723,7 +659,9 @@ FMetalSurface::FMetalSurface(FMetalDevice& MetalDevice, FRHICommandListBase* RHI
 	{
 		MTLTextureDescriptorPtr Desc = CreateDesc.Desc;
 		check(CreateDesc.bIsRenderTarget);
-		Desc->setTextureType(MTL::TextureType2DMultisample);
+		
+		// In bindless texture types need to be converted to Array Types to match the generated AIR
+		Desc->setTextureType(bIsBindless ? MTL::TextureType2DMultisampleArray : MTL::TextureType2DMultisample);
 
 		// allow commandline to override
 		uint32 NewNumSamples;
@@ -791,6 +729,10 @@ FMetalSurface::FMetalSurface(FMetalDevice& MetalDevice, FRHICommandListBase* RHI
 		{
             UE_LOG(LogMetal, Fatal, TEXT("Failed to create MSAA texture"));
 		}
+
+#if RHI_USE_RESOURCE_DEBUG_NAME
+		MSAATexture->setLabel(DebugName);
+#endif
 	}
 	
 	// create a stencil buffer if needed
@@ -804,27 +746,80 @@ FMetalSurface::FMetalSurface(FMetalDevice& MetalDevice, FRHICommandListBase* RHI
 	const bool bOnlyStreamableTexturesInTexturePool = false;
 	UE::RHICore::UpdateGlobalTextureStats(GetDesc(), TotalTextureSize, bOnlyStreamableTexturesInTexturePool, true);
 
-	if (Texture && EnumHasAnyFlags(CreateDesc.Flags, TexCreate_ShaderResource | TexCreate_UAV) &&
-		!(Texture->usage() & MTL::TextureUsagePixelFormatView))
-	{
-		// If the texture was created without PixelFormatView delete the resources
-		// unless we definitely use this feature or we are throwing ~4% performance vs. Windows on the floor.
-		check(0);
-	}
-
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-	FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
-	check(BindlessDescriptorManager);
-	
-	if(IsMetalBindlessEnabled())
+	if (IsMetalBindlessEnabled())
 	{
-		BindlessHandle = BindlessDescriptorManager->ReserveDescriptor(ERHIDescriptorHeapType::Standard);
+		FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
+		check(BindlessDescriptorManager);
+
+		BindlessHandle = BindlessDescriptorManager->AllocateDescriptor(ERHIDescriptorType::TextureSRV);
+	}
+#endif
+}
+
+FMetalExternalSurface::FMetalExternalSurface(FMetalDevice& MetalDevice, MTLTexturePtr InTexture, FRHITextureCreateDesc const& CreateDesc, TUniqueFunction<void()>&& InOnDeleteFunction)
+	: 	FMetalSurface	(MetalDevice, InTexture, CreateDesc),
+		OnDeleteFunction(MoveTemp(InOnDeleteFunction))
+{
+	check(CreateDesc.Extent.X > 0 && CreateDesc.Extent.Y > 0 && CreateDesc.NumMips > 0);
+	
+	FormatKey = GetMetalPixelFormatKey(Texture->pixelFormat());
+	
+	// calculate size of the texture
+	TotalTextureSize = GetMemorySize();
+	
+	const bool bOnlyStreamableTexturesInTexturePool = false;
+	UE::RHICore::UpdateGlobalTextureStats(GetDesc(), TotalTextureSize, bOnlyStreamableTexturesInTexturePool, true);
+	
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+	if (IsMetalBindlessEnabled())
+	{
+		FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
+		check(BindlessDescriptorManager);
+
+		BindlessHandle = BindlessDescriptorManager->AllocateDescriptor(ERHIDescriptorType::TextureSRV);
+	}
+#endif
+}
+
+FMetalExternalSurface::~FMetalExternalSurface()
+{
+	FMetalDynamicRHI::Get().DeferredDelete([DeleteFunction=MoveTemp(OnDeleteFunction), InTexture=Texture]{
+		DeleteFunction();
+	});
+	
+	// Reset the texture so the parent doesn't free it as well
+	Texture.reset();
+}
+
+FTextureRHIRef FMetalDynamicRHI::RHICreateTexture2DFromCVMetalTexture(EPixelFormat Format, ETextureCreateFlags TexCreateFlags, const FClearValueBinding& ClearValueBinding, CVMetalTextureRef Resource)
+{
+	CFRetain(Resource);
+	
+	MTLTexturePtr MetalTexture = NS::RetainPtr((__bridge MTL::Texture*)CVMetalTextureGetTexture((CVPixelBufferRef)Resource));
+	
+	const FRHITextureCreateDesc Desc =
+		FRHITextureCreateDesc::Create2D(TEXT("MetalTexture2DFromResource"), MetalTexture->width(), MetalTexture->height(), Format)
+		.SetClearValue(ClearValueBinding)
+		.SetFlags(TexCreateFlags)
+		.SetNumMips(MetalTexture->mipmapLevelCount())
+		.SetNumSamples(MetalTexture->sampleCount())
+		.DetermineInititialState();
+
+	return new FMetalExternalSurface(*Device, MetalTexture, Desc, [Resource]() {
+		CFRelease(Resource);
+	});
+}
+
+void FMetalSurface::Initialize(FRHICommandListBase& RHICmdList)
+{
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+	if (BindlessHandle.IsValid())
+	{
+		FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
+		check(BindlessDescriptorManager);
 		
-		// NOTE: Might be updated later (using RHIUpdateTextureReference).
-		if (Texture)
-		{
-			BindlessDescriptorManager->BindTexture(RHICmdList, BindlessHandle, Texture.get(), EDescriptorUpdateType_Immediate);
-		}
+		BindlessDescriptorManager->UpdateDescriptor(RHICmdList, BindlessHandle, Texture.get(), EMetalDescriptorUpdateType::Immediate);
 	}
 #endif
 }
@@ -886,16 +881,6 @@ FMetalSurface::~FMetalSurface()
 	FMetalDynamicRHI::Get().DeferredDelete([DeferredStats]() {
         delete DeferredStats;
     });
-	
-	if(ImageSurfaceRef)
-	{
-		// CFArray can contain CFType objects and is toll-free bridged with NSArray
-		CFArrayRef Temp = CFArrayCreate(kCFAllocatorSystemDefault, &ImageSurfaceRef, 1, &kCFTypeArrayCallBacks);
-		FMetalDynamicRHI::Get().DeferredDelete((__bridge NS::Array*)Temp);
-		CFRelease(ImageSurfaceRef);
-	}
-	
-	ImageSurfaceRef = nullptr;
 
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
 	if(IsMetalBindlessEnabled())
@@ -1018,10 +1003,6 @@ void FMetalSurface::UpdateSurfaceAndDestroySourceBuffer(FMetalRHICommandContext*
 		
 		int64 Size = BytesPerImage * Region.size.depth * FMath::Max(1u, ArrayIndex);
 		
-		int64 Count = FPlatformAtomics::InterlockedAdd(&ActiveUploads, Size);
-		
-		bool const bWait = GMetalMaxOutstandingAsyncTexUploads > 0 && Count >= GMetalMaxOutstandingAsyncTexUploads;
-		
 		MTL::BlitOption Options = MTL::BlitOptionNone;
 #if !PLATFORM_MAC
 		if (Texture->pixelFormat() >= MTL::PixelFormatPVRTC_RGB_2BPP && Texture->pixelFormat() <= MTL::PixelFormatPVRTC_RGBA_4BPP_sRGB)
@@ -1030,11 +1011,6 @@ void FMetalSurface::UpdateSurfaceAndDestroySourceBuffer(FMetalRHICommandContext*
 		}
 #endif
 		Context->CopyFromBufferToTexture(Source, 0, Stride, BytesPerImage, Region.size, Texture.get(), ArrayIndex, MipIndex, Region.origin, Options);
-		
-		Context->GetContextSyncPoint()->OnCompletionCallback([Size]()
-		{
-			FPlatformAtomics::InterlockedAdd(&ActiveUploads, -Size);
-		});
 		
 		INC_DWORD_STAT_BY(STAT_MetalTextureMemUpdate, Size);
 	}
@@ -1055,8 +1031,6 @@ void FMetalSurface::UpdateSurfaceAndDestroySourceBuffer(FMetalRHICommandContext*
 	}
 	
 	FMetalDynamicRHI::Get().DeferredDelete(Source);
-	
-	FPlatformAtomics::InterlockedExchange(&Written, 1);
 	
 #if STATS
 	GMetalTexturePageOnTime += (FPlatformTime::Cycles64() - Start);
@@ -1318,15 +1292,14 @@ MTLTexturePtr FMetalSurface::GetDrawableTexture()
 	{
 		check(Viewport);
 		Texture = NS::RetainPtr(Viewport->GetDrawableTexture(EMetalViewportAccessRHI));
+
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
 		if(IsMetalBindlessEnabled())
 		{
 			FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
 			check(BindlessDescriptorManager);
 			
-			BindlessHandle = BindlessDescriptorManager->ReserveDescriptor(ERHIDescriptorHeapType::Standard);
-
-			BindlessDescriptorManager->BindTexture(nullptr, BindlessHandle, Texture.get(), EDescriptorUpdateType_Immediate);
+			BindlessHandle = BindlessDescriptorManager->AllocateDescriptor(ERHIDescriptorType::TextureSRV, Texture.get());
 		}
 #endif
 	}
@@ -1336,13 +1309,10 @@ MTLTexturePtr FMetalSurface::GetDrawableTexture()
 void FMetalSurface::ReleaseDrawableTexture()
 {
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-	if(IsMetalBindlessEnabled())
+	if (BindlessHandle.IsValid())
 	{
-		if(BindlessHandle.IsValid())
-		{
-			FMetalDynamicRHI::Get().DeferredDelete(BindlessHandle);
-			BindlessHandle = {};
-		}
+		FMetalDynamicRHI::Get().DeferredDelete(BindlessHandle);
+		BindlessHandle = {};
 	}
 #endif
 
@@ -1401,13 +1371,185 @@ uint32 FMetalDynamicRHI::RHIComputeMemorySize(FRHITexture* TextureRHI)
  2D texture support.
  -----------------------------------------------------------------------------*/
 
-FTextureRHIRef FMetalDynamicRHI::RHICreateTexture(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc)
+struct FMetalInitializerMemory
+{
+	FMetalInitializerMemory(MTL::Buffer* InMemory)
+		: Memory(InMemory)
+	{
+	}
+	FMetalInitializerMemory(FMetalInitializerMemory&& Other)
+		: Memory(Other.Memory)
+	{
+		Other.Memory = nullptr;
+	}
+
+	~FMetalInitializerMemory()
+	{
+		if (Memory)
+		{
+			Memory->release();
+		}
+	}
+
+	MTL::Buffer* Relinquish()
+	{
+		if (Memory)
+		{
+			MTL::Buffer* Result = Memory;
+			Memory = nullptr;
+			return Result;
+		}
+
+		return nullptr;
+	}
+
+	MTL::Buffer* Memory{};
+};
+
+static bool IsMetalTextureInitializingPVRTC(MTL::Texture* Texture)
+{
+#if !PLATFORM_MAC
+	return (Texture->pixelFormat() >= MTL::PixelFormatPVRTC_RGB_2BPP && Texture->pixelFormat() <= MTL::PixelFormatPVRTC_RGBA_4BPP_sRGB);
+#else
+	return false;
+#endif
+}
+
+static UE::RHICore::FDefaultLayoutTextureInitializer CreateWritableTextureInitializer(FRHICommandListBase& RHICmdList, FMetalSurface* Texture, const FRHITextureCreateDesc& CreateDesc)
+{
+	const uint64 WritableMemorySize = UE::RHITextureUtils::CalculateTextureSize(CreateDesc);
+	
+	MTL::Buffer* WritableBuffer = Texture->Device.GetDevice()->newBuffer(WritableMemorySize, MTL::ResourceStorageModeShared);
+	WritableBuffer->setLabel(NS::String::string("Texture Initializer Scratch", NS::UTF8StringEncoding));
+
+	return UE::RHICore::FDefaultLayoutTextureInitializer(RHICmdList, Texture, WritableBuffer->contents(), WritableMemorySize,
+		[Texture = TRefCountPtr<FMetalSurface>(Texture), WritableBuffer = FMetalInitializerMemory(WritableBuffer), WritableMemorySize](FRHICommandListBase& RHICmdList) mutable
+		{
+			Texture->Initialize(RHICmdList);
+
+			RHICmdList.EnqueueLambda(
+				[Texture, WritableBuffer = MoveTemp(WritableBuffer), WritableMemorySize](FRHICommandListBase& RHICmdList) mutable
+				{
+					FMetalRHICommandContext& Context = FMetalRHICommandContext::Get(RHICmdList);
+
+					MTL::Texture* const MetalTexture = Texture->Texture.get();
+
+					const bool bPrivateStorage = MetalTexture->storageMode() == MTL::StorageModePrivate;
+					const bool bPVRTC = IsMetalTextureInitializingPVRTC(MetalTexture);
+					const MTL::BlitOption CopyOptions =  bPVRTC ? MTL::BlitOptionRowLinearPVRTC : MTL::BlitOptionNone;
+
+					FMetalBufferPtr SourceBuffer = FMetalBufferPtr(new FMetalBuffer(WritableBuffer.Relinquish(), FMetalBuffer::FreePolicy::Owner));
+
+					const FRHITextureDesc& TextureDesc = Texture->GetDesc();
+					const uint32 FaceCount = TextureDesc.IsTextureCube() ? 6 : 1;
+
+					for (uint32 FaceIndex = 0; FaceIndex < FaceCount; FaceIndex++)
+					{
+						for (uint32 ArrayIndex = 0; ArrayIndex < TextureDesc.ArraySize; ArrayIndex++)
+						{
+							for (uint32 MipIndex = 0; MipIndex < TextureDesc.NumMips; MipIndex++)
+							{
+								uint64 SubresourceStride = 0;
+								uint64 SubresourceSize = 0;
+								const uint64 Offset = UE::RHITextureUtils::CalculateSubresourceOffset(TextureDesc, FaceIndex, ArrayIndex, MipIndex, SubresourceStride, SubresourceSize);
+
+								// The number of bytes between each 2D image of a 3D texture. This should be 0 for 2D textures.
+								uint64 SourceBytesPerImage = 0;
+								if (TextureDesc.IsTexture3D())
+								{
+									SourceBytesPerImage = Texture->GetMipSize(MipIndex, nullptr, true);
+								}
+
+								check((Offset + SubresourceSize) <= WritableMemorySize);
+
+								const uint32 FullArrayIndex = FaceIndex + ArrayIndex * FaceCount;
+
+								const FUintVector3 Extents = UE::RHITextureUtils::CalculateMipExtents(TextureDesc, MipIndex);
+								const MTL::Region Region = MTL::Region(0, 0, 0, Extents.X, Extents.Y, Extents.Z);
+
+								if (bPrivateStorage)
+								{
+									Context.CopyFromBufferToTexture(
+										SourceBuffer,
+										Offset,
+										SubresourceStride,
+										SourceBytesPerImage,
+										Region.size,
+										MetalTexture,
+										FullArrayIndex,
+										MipIndex,
+										Region.origin,
+										CopyOptions
+									);
+								}
+								else
+								{
+									// @todo Calculate correct strides and byte-counts
+									const uint64 UsedStride = bPVRTC ? 0 : SubresourceStride;
+									const uint64 UsedSize = bPVRTC ? 0 : SourceBytesPerImage;
+
+									MetalTexture->replaceRegion(
+										Region,
+										MipIndex,
+										FullArrayIndex,
+										SourceBuffer->Contents(),
+										UsedStride,
+										UsedSize
+									);
+								}
+							}
+						}
+					}
+
+					FMetalDynamicRHI::Get().DeferredDelete(SourceBuffer);
+				}
+			);
+
+			return TRefCountPtr<FRHITexture>(MoveTemp(Texture));
+		}
+	);
+}
+
+FRHITextureInitializer FMetalDynamicRHI::RHICreateTextureInitializer(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc)
 {
     MTL_SCOPED_AUTORELEASE_POOL;
 	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.OwnerName, ELLMTagSet::Assets);
 	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.GetTraceClassName(), ELLMTagSet::AssetClasses);
 	UE_TRACE_METADATA_SCOPE_ASSET_FNAME(CreateDesc.DebugName, CreateDesc.GetTraceClassName(), CreateDesc.OwnerName);
-    return new FMetalSurface(*Device, &RHICmdList, FMetalTextureCreateDesc(*Device, CreateDesc));
+
+	FMetalSurface* Texture = new FMetalSurface(*Device, FMetalTextureCreateDesc(*Device, CreateDesc));
+
+	if (CreateDesc.InitAction == ERHITextureInitAction::Default)
+	{
+		return UE::RHICore::FBaseTextureInitializerImplementation(RHICmdList, Texture,
+			[Texture = TRefCountPtr<FMetalSurface>(Texture)](FRHICommandListBase& RHICmdList) mutable
+			{
+				Texture->Initialize(RHICmdList);
+				return TRefCountPtr<FRHITexture>(MoveTemp(Texture));
+			}
+		);
+	}
+
+	if (CreateDesc.InitAction == ERHITextureInitAction::BulkData)
+	{
+		check(CreateDesc.BulkData);
+
+		UE::RHICore::FDefaultLayoutTextureInitializer Initializer = CreateWritableTextureInitializer(RHICmdList, Texture, CreateDesc);
+		check(CreateDesc.BulkData->GetResourceBulkDataSize() <= Initializer.GetWritableSize());
+
+		FMemory::Memcpy(Initializer.GetWritableData(), CreateDesc.BulkData->GetResourceBulkData(), CreateDesc.BulkData->GetResourceBulkDataSize());
+
+		CreateDesc.BulkData->Discard();
+
+		return MoveTemp(Initializer);
+	}
+
+	if (CreateDesc.InitAction == ERHITextureInitAction::Initializer)
+	{
+		return CreateWritableTextureInitializer(RHICmdList, Texture, CreateDesc);
+	}
+
+	return UE::RHICore::HandleUnknownTextureInitializerInitAction(RHICmdList, CreateDesc);
 }
 
 FTextureRHIRef FMetalDynamicRHI::RHIAsyncCreateTexture2D(uint32 SizeX, uint32 SizeY, uint8 Format, uint32 NumMips, ETextureCreateFlags Flags, ERHIAccess InResourceState, void** InitialMipData, uint32 NumInitialMips, const TCHAR* DebugName, FGraphEventRef& OutCompletionEvent)
@@ -1444,7 +1586,8 @@ FTextureRHIRef FMetalDynamicRHI::RHIAsyncReallocateTexture2D(FRHITexture* OldTex
 	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.GetTraceClassName(), ELLMTagSet::AssetClasses);
 	UE_TRACE_METADATA_SCOPE_ASSET_FNAME(CreateDesc.DebugName, CreateDesc.GetTraceClassName(), CreateDesc.OwnerName);
 
-    FMetalSurface* NewTexture = new FMetalSurface(*Device, &RHICmdList, FMetalTextureCreateDesc(*Device, CreateDesc));
+	FMetalSurface* NewTexture = new FMetalSurface(*Device, FMetalTextureCreateDesc(*Device, CreateDesc));
+	NewTexture->Initialize(RHICmdList);
 
     // Copy shared mips
     RHICmdList.EnqueueLambda([this, OldTexture, NewSizeX, NewSizeY, NewTexture, RequestStatus](FRHICommandListImmediate& RHICmdList)
@@ -1642,8 +1785,6 @@ static void InternalUpdateTexture2D(FMetalRHICommandContext& Context, FRHITextur
 	{
         Tex->replaceRegion(Region, MipIndex, 0, Buffer->Contents(), SourcePitch, 0);
 	}
-
-	FPlatformAtomics::InterlockedExchange(&Texture->Written, 1);
 }
 
 void FMetalDynamicRHI::RHIUpdateTexture2D(FRHICommandListBase& RHICmdList, FRHITexture* TextureRHI, uint32 MipIndex, const struct FUpdateTextureRegion2D& UpdateRegion, uint32 SourcePitch, const uint8* SourceData)
@@ -1748,8 +1889,6 @@ static void InternalUpdateTexture3D(FMetalRHICommandContext& Context, FRHITextur
 	{
         Tex->replaceRegion(Region, MipIndex, 0, (uint8*)Buffer->Contents(), SourceRowPitch, SourceDepthPitch);
 	}
-
-	FPlatformAtomics::InterlockedExchange(&Texture->Written, 1);
 }
 
 FUpdateTexture3DData FMetalDynamicRHI::RHIBeginUpdateTexture3D(FRHICommandListBase& RHICmdList, FRHITexture* Texture, uint32 MipIndex, const struct FUpdateTextureRegion3D& UpdateRegion)
@@ -1794,18 +1933,23 @@ void FMetalDynamicRHI::RHIUpdateTexture3D(FRHICommandListBase& RHICmdList, FRHIT
 
 void FMetalDynamicRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHITexture* TextureRHI, const TCHAR* Name)
 {
+#if RHI_USE_RESOURCE_DEBUG_NAME
 	MTL_SCOPED_AUTORELEASE_POOL;
-    FMetalSurface* Surf = GetMetalSurfaceFromRHITexture(TextureRHI);   
-	
-    NS::String* LabelString = FStringToNSString(Name);
-    if(Surf->Texture)
-    {
-        Surf->Texture->setLabel(LabelString);
-    }
-    if(Surf->MSAATexture)
-    {
-        Surf->MSAATexture->setLabel(LabelString);
-    }
+
+	TextureRHI->SetName(Name);
+
+	FMetalSurface* Surface = GetMetalSurfaceFromRHITexture(TextureRHI);
+
+	NS::String* LabelString = FStringToNSString(Name);
+	if (Surface->Texture)
+	{
+		Surface->Texture->setLabel(LabelString);
+	}
+	if (Surface->MSAATexture)
+	{
+		Surface->MSAATexture->setLabel(LabelString);
+	}
+#endif
 }
 
 inline bool MetalRHICopyTexutre_IsTextureFormatCompatible(EPixelFormat SrcFmt, EPixelFormat DstFmt)
@@ -1830,6 +1974,10 @@ void FMetalRHICommandContext::RHICopyTexture(FRHITexture* SourceTextureRHI, FRHI
     FMetalSurface* MetalSrcTexture = GetMetalSurfaceFromRHITexture(SourceTextureRHI);
     FMetalSurface* MetalDestTexture = GetMetalSurfaceFromRHITexture(DestTextureRHI);
     
+	// Need to ensure that the src/dest texture are available if they are presentable
+	StateCache.ConditionalUpdateBackBuffer(*MetalSrcTexture);
+	StateCache.ConditionalUpdateBackBuffer(*MetalDestTexture);
+	
     const bool TextureFormatExactMatch = (SourceTextureRHI->GetFormat() == DestTextureRHI->GetFormat());
     const bool TextureFormatCompatible = MetalRHICopyTexutre_IsTextureFormatCompatible(SourceTextureRHI->GetFormat(), DestTextureRHI->GetFormat());
     
@@ -1945,7 +2093,6 @@ void FMetalRHICommandContext::RHICopyBufferRegion(FRHIBuffer* DstBufferRHI, uint
     FMetalRHIBuffer* SrcBuffer = ResourceCast(SrcBufferRHI);
 
     check(DstBuffer && SrcBuffer);
-    check(!DstBuffer->Data && !SrcBuffer->Data);
     check(DstOffset + NumBytes <= DstBufferRHI->GetSize() && SrcOffset + NumBytes <= SrcBufferRHI->GetSize());
 
     CopyFromBufferToBuffer(SrcBuffer->GetCurrentBuffer(), SrcOffset, DstBuffer->GetCurrentBuffer(), DstOffset, NumBytes);

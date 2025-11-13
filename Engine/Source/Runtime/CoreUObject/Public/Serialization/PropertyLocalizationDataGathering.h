@@ -59,9 +59,20 @@ enum class EPropertyLocalizationGathererTextFlags : uint8
 	ForceIsDefaultValue = 1<<3,
 
 	/**
+	 * Don't process text gathered from object properties.
+	 * @note Does not apply to properties gathered from script data (see SkipScriptData).
+	 */
+	SkipProperties = 1<<4,
+
+	/**
+	 * Don't process text gathered from script data.
+	 */
+	SkipScriptData = 1<<5,
+
+	/**
 	 * Don't process any sub-objects (either inner objects or object pointers).
 	 */
-	SkipSubObjects = 1<<4,
+	SkipSubObjects = 1<<6,
 };
 ENUM_CLASS_FLAGS(EPropertyLocalizationGathererTextFlags);
 
@@ -86,6 +97,11 @@ enum class EPropertyLocalizationGathererResultFlags : uint8
 	 * The call resulted in text with an invalid package localization ID being added to the array.
 	 */
 	HasTextWithInvalidPackageLocalizationID = 1<<2,
+	
+	/**
+	* The call resulted in text initialized from a string being detected. The text is NOT added to the array.
+	*/
+	HasTextInitializedFromString = 1 << 3,
 };
 ENUM_CLASS_FLAGS(EPropertyLocalizationGathererResultFlags);
 
@@ -141,17 +157,19 @@ public:
 
 	COREUOBJECT_API const FGatherableFieldsForType& GetGatherableFieldsForType(const UStruct* InType);
 
+	static COREUOBJECT_API bool IsEditorOnlyProperty(const FProperty* Property);
+
 	static COREUOBJECT_API bool ExtractTextIdentity(const FText& Text, FString& OutNamespace, FString& OutKey, const bool bCleanNamespace);
 
 	static COREUOBJECT_API FLocalizationDataObjectGatheringCallbackMap& GetTypeSpecificLocalizationDataObjectGatheringCallbacks();
 	static COREUOBJECT_API FLocalizationDataStructGatheringCallbackMap& GetTypeSpecificLocalizationDataStructGatheringCallbacks();
 
-	FORCEINLINE TArray<FGatherableTextData>& GetGatherableTextDataArray() const
+	UE_FORCEINLINE_HINT TArray<FGatherableTextData>& GetGatherableTextDataArray() const
 	{
 		return GatherableTextDataArray;
 	}
 
-	FORCEINLINE bool IsObjectValidForGather(const UObject* Object) const
+	UE_FORCEINLINE_HINT bool IsObjectValidForGather(const UObject* Object) const
 	{
 		return AllObjectsInPackage.Contains(Object);
 	}
@@ -171,13 +189,13 @@ private:
 			KeyHash = HashCombine(KeyHash, GetTypeHash(GatherTextFlags));
 		}
 
-		FORCEINLINE bool operator==(const FObjectAndGatherFlags& Other) const
+		inline bool operator==(const FObjectAndGatherFlags& Other) const
 		{
 			return Object == Other.Object 
 				&& GatherTextFlags == Other.GatherTextFlags;
 		}
 
-		FORCEINLINE bool operator!=(const FObjectAndGatherFlags& Other) const
+		UE_FORCEINLINE_HINT bool operator!=(const FObjectAndGatherFlags& Other) const
 		{
 			return !(*this == Other);
 		}
@@ -206,12 +224,12 @@ private:
 /** Struct to automatically register a callback when it's constructed */
 struct FAutoRegisterLocalizationDataGatheringCallback
 {
-	FORCEINLINE FAutoRegisterLocalizationDataGatheringCallback(const UClass* InClass, const FPropertyLocalizationDataGatherer::FLocalizationDataObjectGatheringCallback& InCallback)
+	UE_FORCEINLINE_HINT FAutoRegisterLocalizationDataGatheringCallback(const UClass* InClass, const FPropertyLocalizationDataGatherer::FLocalizationDataObjectGatheringCallback& InCallback)
 	{
 		FPropertyLocalizationDataGatherer::GetTypeSpecificLocalizationDataObjectGatheringCallbacks().Add(InClass, InCallback);
 	}
 
-	FORCEINLINE FAutoRegisterLocalizationDataGatheringCallback(const UScriptStruct* InStruct, const FPropertyLocalizationDataGatherer::FLocalizationDataStructGatheringCallback& InCallback)
+	UE_FORCEINLINE_HINT FAutoRegisterLocalizationDataGatheringCallback(const UScriptStruct* InStruct, const FPropertyLocalizationDataGatherer::FLocalizationDataStructGatheringCallback& InCallback)
 	{
 		FPropertyLocalizationDataGatherer::GetTypeSpecificLocalizationDataStructGatheringCallbacks().Add(InStruct, InCallback);
 	}

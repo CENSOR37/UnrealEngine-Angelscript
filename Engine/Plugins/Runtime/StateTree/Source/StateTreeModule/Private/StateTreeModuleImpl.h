@@ -5,6 +5,7 @@
 #include "StateTreeModule.h"
 #include "Debugger/StateTreeTraceModule.h"
 #include "HAL/IConsoleManager.h"
+#include "StateTreeTypes.h"
 #include "UObject/UObjectGlobals.h"
 
 #if WITH_EDITOR
@@ -30,23 +31,16 @@ public:
 	virtual bool IsTracing() const override;
 	virtual void StopTraces() override;
 
-#if WITH_EDITOR
-	using FReplacementObjectMap = FCoreUObjectDelegates::FReplacementObjectMap;
-	DECLARE_TS_MULTICAST_DELEGATE_OneParam(FOnObjectsReinstanced, const FReplacementObjectMap&);
-	static FOnObjectsReinstanced OnObjectsReinstanced;
-
-	DECLARE_TS_MULTICAST_DELEGATE_OneParam(FOnPIEEvent, bool);
-	static FOnPIEEvent OnPreBeginPIE;
-
-	DECLARE_TS_MULTICAST_DELEGATE_OneParam(FOnUserDefinedStructReinstanced, const UUserDefinedStruct& /*UserDefinedStruct*/);
-	static FOnUserDefinedStructReinstanced OnUserDefinedStructReinstanced;
+#if WITH_STATETREE_DEBUG
+	static FTSSimpleMulticastDelegate OnPreRuntimeValidationInstanceData;
+	static FTSSimpleMulticastDelegate OnPostRuntimeValidationInstanceData;
 #endif
 
 private:
-#if WITH_EDITOR
-	void HandleObjectsReinstanced(const FReplacementObjectMap& ObjectMap);
-	void HandlePreBeginPIE(const bool bIsSimulating);
-	void HandleUserDefinedStructReinstanced(const UUserDefinedStruct& UserDefinedStruct);
+
+#if WITH_STATETREE_DEBUG
+	void HandlePreGC();
+	void HandlePostGC();
 #endif
 
 #if WITH_STATETREE_TRACE_DEBUGGER
@@ -67,17 +61,12 @@ private:
 #if WITH_STATETREE_TRACE
 	TArray<const FString> ChannelsToRestore;
 
-	/** Keep track if StartTraces was explicitly called. */
-	bool bIsTracing = false;
-
 	FAutoConsoleCommand StartDebuggerTracesCommand;
-
 	FAutoConsoleCommand StopDebuggerTracesCommand;
 #endif // WITH_STATETREE_TRACE
 
-#if WITH_EDITOR
-	FDelegateHandle OnObjectsReinstancedHandle;
-	FDelegateHandle OnUserDefinedStructReinstancedHandle;
-	FDelegateHandle OnPreBeginPIEHandle;
-#endif 
+#if WITH_STATETREE_DEBUG
+	FDelegateHandle PreGCHandle;
+	FDelegateHandle PostGCHandle;
+#endif
 };

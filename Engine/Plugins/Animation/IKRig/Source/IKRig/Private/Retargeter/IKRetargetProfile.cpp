@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Retargeter/IKRetargetProfile.h"
 
@@ -12,6 +12,8 @@
 #include "Retargeter/RetargetOps/PelvisMotionOp.h"
 #include "Retargeter/RetargetOps/SpeedPlantingOp.h"
 #include "Retargeter/RetargetOps/StrideWarpingOp.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(IKRetargetProfile)
 
 
 FRetargetOpProfile::FRetargetOpProfile(
@@ -158,8 +160,8 @@ void FRetargetProfile::MergeWithOtherProfile(const FRetargetProfile& OtherProfil
 				SettingsInProfile->BlendToSourceTranslationWeights = OtherProfile.RootSettings.BlendToSourceWeights;
 				SettingsInProfile->ScaleHorizontal = OtherProfile.RootSettings.ScaleHorizontal;
 				SettingsInProfile->ScaleVertical = OtherProfile.RootSettings.ScaleVertical;
-				SettingsInProfile->TranslationOffset = OtherProfile.RootSettings.TranslationOffset;
-				SettingsInProfile->RotationOffset = OtherProfile.RootSettings.RotationOffset;
+				SettingsInProfile->TranslationOffsetGlobal = OtherProfile.RootSettings.TranslationOffset;
+				SettingsInProfile->RotationOffsetLocal = OtherProfile.RootSettings.RotationOffset;
 				SettingsInProfile->AffectIKHorizontal = OtherProfile.RootSettings.AffectIKHorizontal;
 				SettingsInProfile->AffectIKVertical = OtherProfile.RootSettings.AffectIKVertical;
 			}

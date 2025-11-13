@@ -4,6 +4,7 @@
 #include "ChaosClothAsset/ClothCollection.h"
 #include "ChaosClothAsset/ClothCollectionGroup.h"
 #include "ChaosClothAsset/ClothGeometryTools.h"
+#include "UObject/SoftObjectPath.h"
 
 namespace UE::Chaos::ClothAsset
 {
@@ -13,11 +14,11 @@ namespace UE::Chaos::ClothAsset
 			(*ClothCollection->GetRenderDeformerNumInfluences())[GetElementIndex()] : 0;
 	}
 
-	const FString& FCollectionClothRenderPatternConstFacade::GetRenderMaterialPathName() const
+	const FSoftObjectPath& FCollectionClothRenderPatternConstFacade::GetRenderMaterialSoftObjectPathName() const
 	{
-		static const FString EmptyString;
-		return ClothCollection->GetRenderMaterialPathName() && ClothCollection->GetNumElements(ClothCollectionGroup::RenderPatterns) > GetElementIndex() ?
-			(*ClothCollection->GetRenderMaterialPathName())[GetElementIndex()] : EmptyString;
+		static const FSoftObjectPath EmptyString;
+		return ClothCollection->GetRenderMaterialSoftObjectPathName() && ClothCollection->GetNumElements(ClothCollectionGroup::RenderPatterns) > GetElementIndex() ?
+			(*ClothCollection->GetRenderMaterialSoftObjectPathName())[GetElementIndex()] : EmptyString;
 	}
 
 	int32 FCollectionClothRenderPatternConstFacade::GetNumRenderVertices() const
@@ -201,7 +202,7 @@ namespace UE::Chaos::ClothAsset
 		return GetNumRenderVertices() == 0 && GetNumRenderFaces() == 0;
 	}
 
-	FCollectionClothRenderPatternConstFacade::FCollectionClothRenderPatternConstFacade(const TSharedRef<const FClothCollection>& ClothCollection, int32 InPatternIndex)
+	FCollectionClothRenderPatternConstFacade::FCollectionClothRenderPatternConstFacade(const TSharedRef<const FConstClothCollection>& ClothCollection, int32 InPatternIndex)
 		: ClothCollection(ClothCollection)
 		, PatternIndex(InPatternIndex)
 	{
@@ -222,7 +223,7 @@ namespace UE::Chaos::ClothAsset
 
 		//~ Render Patterns Group
 		SetRenderDeformerNumInfluences(Other.GetRenderDeformerNumInfluences());  // Must be called prior to copying the Render Deformer as it also sets the optional RenderDeformer schema
-		SetRenderMaterialPathName(Other.GetRenderMaterialPathName());
+		SetRenderMaterialSoftObjectPathName(Other.GetRenderMaterialSoftObjectPathName());
 
 		//~ Render Vertices Group
 		SetNumRenderVertices(Other.GetNumRenderVertices());
@@ -270,9 +271,9 @@ namespace UE::Chaos::ClothAsset
 		(*GetClothCollection()->GetRenderDeformerNumInfluences())[GetElementIndex()] = NumInfluences;
 	}
 
-	void FCollectionClothRenderPatternFacade::SetRenderMaterialPathName(const FString& PathName)
+	void FCollectionClothRenderPatternFacade::SetRenderMaterialSoftObjectPathName(const FSoftObjectPath& PathName)
 	{
-		(*GetClothCollection()->GetRenderMaterialPathName())[GetElementIndex()] = PathName;
+		(*GetClothCollection()->GetRenderMaterialSoftObjectPathName())[GetElementIndex()] = PathName;
 	}
 
 	void FCollectionClothRenderPatternFacade::SetNumRenderVertices(int32 NumRenderVertices)
@@ -488,5 +489,10 @@ namespace UE::Chaos::ClothAsset
 		(*GetClothCollection()->GetRenderVerticesEnd())[ElementIndex] = INDEX_NONE;
 		(*GetClothCollection()->GetRenderFacesStart())[ElementIndex] = INDEX_NONE;
 		(*GetClothCollection()->GetRenderFacesEnd())[ElementIndex] = INDEX_NONE;
+	}
+
+	TSharedRef<class FClothCollection> FCollectionClothRenderPatternFacade::GetClothCollection()
+	{
+		return StaticCastSharedRef<class FClothCollection>(ConstCastSharedRef<class FConstClothCollection>(ClothCollection));
 	}
 }  // End namespace UE::Chaos::ClothAsset

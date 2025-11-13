@@ -2,13 +2,13 @@
 #pragma once
 
 #include "Components/ActorComponent.h"
-#include "Delegates/DelegateCombinations.h"
 #include "Evaluation/IMovieSceneCustomClockSource.h"
 #include "Harmonix/MusicalTimebase.h"
 #include "HarmonixMidi/MidiSongPos.h"
 #include "HarmonixMidi/SongMaps.h"
 #include "MusicEnvironmentClockSource.h"
-#include "Templates/UniquePtr.h"
+#include "MusicClockTypes.h"
+#include "StructUtils/InstancedStruct.h"
 
 #include "MusicClockComponent.generated.h"
 
@@ -19,7 +19,7 @@ DECLARE_LOG_CATEGORY_EXTERN(LogMusicClock, Log, All)
 namespace Metasound { class FMetasoundGenerator; }
 struct FMusicalTimeSpan;
 class UAudioComponent;
-struct FMusicClockDriverBase;
+class FMusicClockDriverBase;
 
 UENUM(BlueprintType)
 enum class EMusicClockState : uint8
@@ -34,6 +34,7 @@ enum class EMusicClockDriveMethod : uint8
 {
 	WallClock,
 	MetaSound,
+	Custom
 };
 
 UENUM(BlueprintType)
@@ -82,14 +83,17 @@ public:
 	UPROPERTY(EditAnywhere, Category = "MusicClock")
 	EMusicClockDriveMethod DriveMethod = EMusicClockDriveMethod::MetaSound;
 
-	UPROPERTY(EditAnywhere, Category = "MusicClock", meta = (EditCondition = "DriveMethod == EMusicClockDriveMethod::MetaSound"))
+	UPROPERTY(EditAnywhere, Category = "MusicClock", meta = (EditCondition = "DriveMethod == EMusicClockDriveMethod::MetaSound", EditConditionHides))
 	FName MetasoundOutputName = "MIDI Clock";
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "MusicClock", meta = (EditCondition = "DriveMethod == EMusicClockDriveMethod::MetaSound"))
+	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "MusicClock", meta = (EditCondition = "DriveMethod == EMusicClockDriveMethod::MetaSound", EditConditionHides))
 	TObjectPtr<UAudioComponent> MetasoundsAudioComponent;
 
-	UPROPERTY(EditAnywhere, Category = "MusicClock", meta = (EditCondition = "DriveMethod == EMusicClockDriveMethod::WallClock"))
+	UPROPERTY(EditAnywhere, Category = "MusicClock", meta = (EditCondition = "DriveMethod == EMusicClockDriveMethod::WallClock", EditConditionHides))
 	TObjectPtr<UMidiFile> TempoMap;
+
+	UPROPERTY(EditAnywhere, Category = "MusicClock", NoClear, meta = (EditCondition = "DriveMethod == EMusicClockDriveMethod::Custom"))
+	TInstancedStruct<FMusicClockSettingsBase> MusicClockSettings = TInstancedStruct<FMetasoundMusicClockSettings>::Make();
 
 	/**
 	 * Start the clock ticking and tracking music time
@@ -118,11 +122,24 @@ public:
 	UE_API void Stop();
 
 	/**
-	 * Get The Current Tempo (BPM) of the runnig clock
+	 * Get The Current Tempo of the running clock
 	 * 0 if the clock is stopped
+	 * This is Midi Tempo, which is QuarterNotesPerMinute. 
+	 * This does not consider the advance rate,
+	 * if you want that, use GetBeats|BarsPerSecond.
 	 */
 	UFUNCTION(BlueprintPure, Category = "MusicClock")
 	UE_API float GetCurrentTempo() const;
+
+	/**
+	 * Get The Current BPM of the running clock
+	 * 0 if the clock is stopped
+	 * This is in units of our Beats, not Quarter notes.
+	 * This does not consider the advance rate,
+	 * if you want that, use GetBeats|BarsPerSecond.
+	 */
+	UFUNCTION(BlueprintPure, Category = "MusicClock")
+	UE_API float GetCurrentBeatsPerMinute() const;
 
 	/**
 	 * Get The Current Time Signature
@@ -133,22 +150,44 @@ public:
 	UE_API void GetCurrentTimeSignature(int& OutNumerator, int& OutDenominator) const;
 
 	/**
-	 * Get The Current Bar Duration in Seconds
+	 * Get The Current Bars per Second.
 	 * Based on the current tempo, advance rate and time signature
 	 * 
-	 * 0 if the clock is stopped
+	 * 0 if the clock is stopped.
 	 */
 	UFUNCTION(BlueprintPure, Category = "MusicClock")
-	UE_API float GetCurrentBarDurationSeconds() const;
+	UE_API float GetCurrentBarsPerSecond() const;
 
 	/**
-	 * Get The Current Beat Duration in Seconds
+	 * Get The Current Seconds per Bar
 	 * Based on the current tempo, advance rate and time signature
 	 * 
 	 * 0 if the clock is stopped
+	 * Don't use this method, use GetCurrentBarsPerSecond instead if possible because this method
+	 * returns zero when the clock is stopped rather than inf, which is what it should be.
 	 */
 	UFUNCTION(BlueprintPure, Category = "MusicClock")
-	UE_API float GetCurrentBeatDurationSeconds() const;
+	UE_API float GetCurrentSecondsPerBar() const;
+	
+	/**
+	 * Get The Current Beats per Second.
+	 * Based on the current tempo, advance rate and time signature
+	 * 
+	 * 0 if the clock is stopped.
+	 */
+	UFUNCTION(BlueprintPure, Category = "MusicClock")
+	UE_API float GetCurrentBeatsPerSecond() const;
+
+	/**
+	 * Get The Current Seconds per Beat
+	 * Based on the current tempo, advance rate and time signature
+	 * 
+	 * 0 if the clock is stopped.
+	 * Don't use this method, use GetCurrentBeatsPerSecond instead if possible because this method
+	 * returns zero when the clock is stopped rather than inf, which is what it should be.
+	 */
+	UFUNCTION(BlueprintPure, Category = "MusicClock")
+	UE_API float GetCurrentSecondsPerBeat() const;
 	
 	/**
      * Get The Current Clock advance rate
@@ -360,8 +399,6 @@ public:
 	// Set the default time signature denominator, only call when there's no tempo map.
 	UE_API void SetDefaultTimeSignatureDenom(int Denom);
 
-	static UE_API void CalculateBarAndBeatDurations(float Tempo, float AdvanceRate, int32 TimeSigNum, int32 TimeSigDenom, float& OutBarDuration, float& OutBeatDuration);
-
 protected:
 
 	/**
@@ -401,28 +438,9 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MusicClock|Defaults")
 	int DefaultTimeSignatureDenom = 4;
 
-	UPROPERTY(Transient, BlueprintGetter=GetCurrentBeatDurationSeconds, Category = "MusicClock")
-	float CurrentBeatDurationSec = 0.0f;
-
-	UPROPERTY(Transient, BlueprintGetter=GetCurrentBarDurationSeconds, Category = "MusicClock")
-	float CurrentBarDurationSec = 0.0f;
-
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MusicClock")
 	bool RunPastMusicEnd = false;
 
-private:
-	// Don't let C++ access these directly! They are a blueprint convenience and only work because 
-	// they specify getter functions!
-	// NOTE These only have getters because a future refactor will get rid of them. -jwf + jake burga.
-	UPROPERTY(BlueprintGetter = GetCurrentSmoothedAudioRenderSongPos, Category = "MusicClock")
-	FMidiSongPos CurrentSmoothedAudioRenderSongPos;
-	UPROPERTY(BlueprintGetter = GetCurrentVideoRenderSongPos, Category = "MusicClock")
-	FMidiSongPos CurrentVideoRenderSongPos;
-	UPROPERTY(BlueprintGetter = GetCurrentPlayerExperiencedSongPos, Category = "MusicClock")
-	FMidiSongPos CurrentPlayerExperiencedSongPos;
-	UPROPERTY(BlueprintGetter = GetCurrentRawAudioRenderSongPos, Category = "MusicClock")
-	FMidiSongPos CurrentRawAudioRenderSongPos;
-	
 public:
 	// Getter functions for the Blueprint properties exposed above...
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "MusicClock")
@@ -455,21 +473,39 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Audio|MusicClock", meta = (WorldContext = "WorldContextObject", DefaultToSelf = "WorldContextObject"))
 	static UE_API UMusicClockComponent* CreateWallClockDrivenMusicClock(UObject* WorldContextObject, UMidiFile* WithTempoMap, bool Start = true);
 
+	static UE_API UMusicClockComponent* CreateMusicClockWithSettings(UObject* WorldContextObject, TInstancedStruct<FMusicClockSettingsBase> MusicClockSettings, bool Start = true);
+
+	template<typename MusicClockSettingsType = FMusicClockSettingsBase>
+	static UMusicClockComponent* CreateMusicClockWithSettings(UObject* WorldContextObject, const MusicClockSettingsType& InMusicClockSettings, bool Start = true)
+	{
+		return CreateMusicClockWithSettings(WorldContextObject, TInstancedStruct<FMusicClockSettingsBase>::Make(InMusicClockSettings), Start);
+	}
+
 	UFUNCTION(BlueprintCallable, Category = "MusicClock")
 	UE_API bool ConnectToMetasoundOnAudioComponent(UAudioComponent* InAudioComponent);
 
 	UFUNCTION(BlueprintCallable, Category = "MusicClock")
 	UE_API void ConnectToWallClockForMidi(UMidiFile* InTempoMap);
 
+	UFUNCTION(BlueprintCallable, Category = "MusicClock")
+	UE_API void ConnectToCustomClockWithSettings(TInstancedStruct<FMusicClockSettingsBase> InMusicClockSettings);
+	
+	template<typename MusicClockSettingsType = FMusicClockSettingsBase>
+	void ConnectToCustomClockWithSettings(const MusicClockSettingsType& InMusicClockSettings)
+	{
+		ConnectToCustomClockWithSettings(TInstancedStruct<FMusicClockSettingsBase>::Make(InMusicClockSettings));
+	}
+
 	UE_API FMidiSongPos CalculateSongPosWithOffset(float MsOffset, ECalibratedMusicTimebase Timebase = ECalibratedMusicTimebase::VideoRenderTime) const;
 
 	UE_API const FMidiSongPos& GetRawUnsmoothedAudioRenderPos() const;
 
 	// vvv BEGIN  IMusicEnvironmentClockSource Implementation vvv
-	UE_API virtual FMusicalTime GetMusicalTime() const override;
-	UE_API virtual int32 GetAbsoluteTickPosition() const override;
-	UE_API virtual FMusicalTime GetMusicalTimeWithSourceSpaceOffset(const FMusicalTime& Offset) const override;
-	UE_API virtual int32 GetAbsoluteTickPositionWithSourceSpaceOffset(const FMusicalTime& Offset) const override;
+	UE_API virtual float GetPositionSeconds() const override;
+	UE_API virtual FMusicalTime GetPositionMusicalTime() const override;
+	UE_API virtual FMusicalTime GetPositionMusicalTime(const FMusicalTime& SourceSpaceOOffset) const override;
+	UE_API virtual int32 GetPositionAbsoluteTick() const override;
+	UE_API virtual int32 GetPositionAbsoluteTick(const FMusicalTime& SourceSpaceOffset) const override;
 	UE_API virtual FMusicalTime Quantize(const FMusicalTime& MusicalTime, int32 QuantizationInterval, UFrameBasedMusicMap::EQuantizeDirection Direction = UFrameBasedMusicMap::EQuantizeDirection::Nearest) const;
 	virtual bool CanAuditionInEditor() const override { return false; }
 	// ^^^ END IMusicEnvironmentClockSource Implementation ^^^
@@ -496,6 +532,7 @@ private:
 	UE_API void MakeDefaultSongMap();
 	UE_API bool ConnectToMetasound();
 	UE_API void ConnectToWallClock();
+	UE_API void ConnectToCustomClock();
 	UE_API void DisconnectFromClockDriver();
 	
 	UE_API void EnsureClockIsValidForGameFrameFromSubsystem();

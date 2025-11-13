@@ -289,6 +289,26 @@ void FIKRetargetEditorController::ReinitializeRetargeterNoUIRefresh() const
 
 void FIKRetargetEditorController::HandleIKRigReplaced(ERetargetSourceOrTarget SourceOrTarget)
 {
+	const FText SourceOrTargetText = SourceOrTarget == ERetargetSourceOrTarget::Source ? FText::FromString("Source") : FText::FromString("Target");
+
+	TSharedRef<SCustomDialog> Dialog = SNew(SCustomDialog)
+		.Title(FText(LOCTEXT("AssignIKRigTitle", "Assign IK Rig to All Ops?")))
+		.Content()
+		[
+			SNew(STextBlock)
+			.Text(FText::Format(LOCTEXT("AssignToAllOpsLabel", "Assign new {0} IK Rig to all Ops?"), SourceOrTargetText))
+		]
+		.Buttons({
+			SCustomDialog::FButton(LOCTEXT("AssignLabel", "Assign")),
+			SCustomDialog::FButton(LOCTEXT("NoLabel", "No"))
+	});
+
+	if (Dialog->ShowModal() == 0)
+	{
+		const UIKRigDefinition* IKRig = AssetController->GetIKRig(SourceOrTarget);
+		AssetController->AssignIKRigToAllOps(SourceOrTarget, IKRig);
+	}
+
 	BindToIKRigAssets();
 	RefreshAllViews();
 }
@@ -350,21 +370,43 @@ void FIKRetargetEditorController::UpdateSkeletalMeshComponents() const
 			return;
 		}
 		
-		USceneComponent* Component = GetSkeletalMeshComponent(SourceOrTarget);
-		if (!Component)
+		UDebugSkelMeshComponent* SkelMeshComponent = GetSkeletalMeshComponent(SourceOrTarget);
+		if (!SkelMeshComponent)
 		{
 			return;
 		}
 
-		const bool bIsSource  = SourceOrTarget == ERetargetSourceOrTarget::Source;
-		const FVector Position = bIsSource ? Asset->SourceMeshOffset : Asset->TargetMeshOffset;
-		const double SourceScaleFactor = GetRetargetProcessor()->GetSourceScaleFactor();
-		const double Scale = bIsSource ? SourceScaleFactor : Asset->TargetMeshScale;
+		// generate component transform
+		FTransform ComponentTransform = FTransform::Identity;
+		if (SourceOrTarget == ERetargetSourceOrTarget::Source)
+		{
+			// compose a delta FTransform that scales the source component about the scale pivot
+			FIKRetargetProcessor* Processor = GetRetargetProcessor();
+			const FRetargetPoseScaleWithPivot& PoseScale = Processor->GetPoseScale(ERetargetSourceOrTarget::Source);
+			const FVector TranslationDelta = (1.0 - PoseScale.Factor) * PoseScale.Pivot;
+			const FVector Scale(PoseScale.Factor,PoseScale.Factor,PoseScale.Factor);
+			FTransform Delta(FQuat::Identity, TranslationDelta, Scale);
+
+			// apply delta to the source component
+			ComponentTransform = FTransform(FQuat::Identity, Asset->SourceMeshOffset, FVector::OneVector);
+			ComponentTransform = Delta * ComponentTransform;
+		}
+		else
+		{
+			const double Scale = Asset->TargetMeshScale;
+			ComponentTransform.SetTranslation(Asset->TargetMeshOffset);
+			ComponentTransform.SetScale3D(FVector(Scale,Scale,Scale));
+		}
+			
+		// apply component transform
 		constexpr bool bSweep = false;
 		constexpr FHitResult* OutSweepHitResult = nullptr;
 		constexpr ETeleportType Teleport = ETeleportType::TeleportPhysics;
-		Component->SetWorldLocation(Position, bSweep, OutSweepHitResult, Teleport);
-		Component->SetWorldScale3D(FVector(Scale,Scale,Scale));
+		SkelMeshComponent->SetWorldTransform(ComponentTransform, bSweep, OutSweepHitResult, Teleport);
+			
+		// toggle mesh visibility
+		const bool bIsVisible = SourceOrTarget == ERetargetSourceOrTarget::Source ? Asset->bShowSourceMesh : Asset->bShowTargetMesh;
+		SkelMeshComponent->SetVisibility(bIsVisible);	
 	};
 
 	UpdateMeshComponent(ERetargetSourceOrTarget::Source);
@@ -513,7 +555,7 @@ FName FIKRetargetEditorController::GetChainNameFromBone(const FName& BoneName, E
 {
 	// get an initialized processor
 	const FIKRetargetProcessor* Processor = GetRetargetProcessor();
-	if (!(Processor && Processor->IsInitialized()))
+	if (!Processor)
 	{
 		return NAME_None;
 	}
@@ -1458,6 +1500,16 @@ void FIKRetargetEditorController::RenderSkeleton(FPrimitiveDrawInterface* PDI, E
 	{
 		return;
 	}
+
+	const UIKRetargeter* Asset = AssetController->GetAsset();
+
+	// toggle skeleton visibility
+	const bool bIsSource = InSourceOrTarget == ERetargetSourceOrTarget::Source;
+	const bool bIsSkeletonVisible = bIsSource ? Asset->bShowSourceSkeleton : Asset->bShowTargetSkeleton;
+	if (!bIsSkeletonVisible)
+	{
+		return;
+	}
 	
 	const FTransform ComponentTransform = MeshComponent->GetComponentTransform();
 	const FReferenceSkeleton& RefSkeleton = MeshComponent->GetReferenceSkeleton();
@@ -1474,7 +1526,7 @@ void FIKRetargetEditorController::RenderSkeleton(FPrimitiveDrawInterface* PDI, E
 		WorldTransforms[Index] = MeshComponent->GetBoneTransform(Index, ComponentTransform);
 	}
 	
-	const UIKRetargeter* Asset = AssetController->GetAsset();
+	
 	const float BoneDrawSize = Asset->BoneDrawSize;
 	const float MaxDrawRadius = static_cast<float>(MeshComponent->Bounds.SphereRadius * 0.01f);
 	const float BoneRadius = FMath::Min(1.0f, MaxDrawRadius) * BoneDrawSize;
@@ -1568,6 +1620,14 @@ void FIKRetargetEditorController::RenderSkeleton(FPrimitiveDrawInterface* PDI, E
 		}
 	}
 
+	// override skeleton color
+	const bool bOverrideSkeletonColor = bIsSource ? Asset->bOverrideSourceSkeletonColor : Asset->bOverrideTargetSkeletonColor;
+	if (bOverrideSkeletonColor)
+	{
+		const FLinearColor OverrideColor = bIsSource ? Asset->SourceOverideColor : Asset->TargetOverideColor;
+		BoneColors.Init(OverrideColor, RefSkeleton.GetNum());
+	}
+
 	SkeletalDebugRendering::DrawBones(
 		PDI,
 		ComponentTransform.GetLocation(),
@@ -1640,15 +1700,14 @@ void FIKRetargetEditorController::FixZeroHeightRetargetRoot(ERetargetSourceOrTar
 		return;
 	}
 
-	const double SourceScaleFactor = GetRetargetProcessor()->GetSourceScaleFactor();
-	const double ScaleFactor = SourceOrTarget == ERetargetSourceOrTarget::Source ? SourceScaleFactor : 1.0;
+	const FRetargetPoseScaleWithPivot& PoseScale = GetRetargetProcessor()->GetPoseScale(SourceOrTarget);
 	FRetargetSkeleton DummySkeleton;
 	DummySkeleton.Initialize(
 		SkeletalMesh,
 		SourceOrTarget,
 		AssetController->GetAsset(),
 		RetargetRootBoneName,
-		ScaleFactor);
+		PoseScale);
 
 	const int32 RootBoneIndex = DummySkeleton.FindBoneIndexByName(RetargetRootBoneName);
 	if (RootBoneIndex == INDEX_NONE)

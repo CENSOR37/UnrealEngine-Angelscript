@@ -613,10 +613,10 @@ void UNiagaraMeshRendererProperties::InitBindings()
 		Meshes.AddDefaulted();
 	}
 
-	SetPreviousBindings(FVersionedNiagaraEmitter(), SourceMode);
+	SetPreviousBindings(FVersionedNiagaraEmitterBase(), SourceMode);
 }
 
-void UNiagaraMeshRendererProperties::SetPreviousBindings(const FVersionedNiagaraEmitter& SrcEmitter, ENiagaraRendererSourceDataMode InSourceMode)
+void UNiagaraMeshRendererProperties::SetPreviousBindings(const FVersionedNiagaraEmitterBase& SrcEmitter, ENiagaraRendererSourceDataMode InSourceMode)
 {
 	PrevPositionBinding.SetAsPreviousValue(PositionBinding, SrcEmitter, InSourceMode);
 	PrevScaleBinding.SetAsPreviousValue(ScaleBinding, SrcEmitter, InSourceMode);
@@ -629,7 +629,7 @@ void UNiagaraMeshRendererProperties::UpdateSourceModeDerivates(ENiagaraRendererS
 {
 	Super::UpdateSourceModeDerivates(InSourceMode, bFromPropertyEdit);
 
-	FVersionedNiagaraEmitter SrcEmitter = GetOuterEmitter();
+	FVersionedNiagaraEmitterBase SrcEmitter = GetOuterEmitterBase();
 	if (SrcEmitter.Emitter)
 	{
 	#if WITH_EDITORONLY_DATA
@@ -1034,6 +1034,8 @@ void UNiagaraMeshRendererProperties::PostLoad()
 	Super::PostLoad();
 
 #if WITH_EDITORONLY_DATA
+	SourceMode = ValidateSourceMode(SourceMode);
+
 	if (Meshes.Num() == 1 && Meshes[0].Mesh == nullptr && ParticleMesh_DEPRECATED != nullptr)
 	{
 		// Likely predates the mesh array ... just add ParticleMesh to the list of Meshes
@@ -1075,7 +1077,7 @@ void UNiagaraMeshRendererProperties::PostLoad()
 	PostLoadBindings(SourceMode);
 	
 	// Fix up these bindings from their loaded source bindings
-	SetPreviousBindings(FVersionedNiagaraEmitter(), SourceMode);
+	SetPreviousBindings(FVersionedNiagaraEmitterBase(), SourceMode);
 
 	for ( const FNiagaraMeshMaterialOverride& OverrideMaterial : OverrideMaterials )
 	{
@@ -1210,8 +1212,6 @@ void UNiagaraMeshRendererProperties::GetRendererFeedback(const FVersionedNiagara
 {
 	Super::GetRendererFeedback(InEmitter, OutErrors, OutWarnings, OutInfo);
 
-	GetMaterialUsageFeedback(MATUSAGE_NiagaraMeshParticles, { MD_Volume }, OutWarnings);
-
 	if (MaterialParameters.HasAnyBindings())
 	{
 		TArray<UMaterialInterface*> Materials;
@@ -1220,6 +1220,12 @@ void UNiagaraMeshRendererProperties::GetRendererFeedback(const FVersionedNiagara
 	}
 
 	// TODO: Check if Nanite fallback mesh was generated
+}
+
+void UNiagaraMeshRendererProperties::GetRendererMaterialUsageFeedback(TArray<FNiagaraRendererFeedback>& OutFeedback) const
+{
+	Super::GetRendererMaterialUsageFeedback(OutFeedback);
+	GetMaterialUsageFeedback(MATUSAGE_NiagaraMeshParticles, { MD_Volume }, OutFeedback);
 }
 
 void UNiagaraMeshRendererProperties::BeginDestroy()
@@ -1381,7 +1387,7 @@ void UNiagaraMeshRendererProperties::PostEditChangeProperty(FPropertyChangedEven
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 }
 
-void UNiagaraMeshRendererProperties::RenameVariable(const FNiagaraVariableBase& OldVariable, const FNiagaraVariableBase& NewVariable, const FVersionedNiagaraEmitter& InEmitter)
+void UNiagaraMeshRendererProperties::RenameVariable(const FNiagaraVariableBase& OldVariable, const FNiagaraVariableBase& NewVariable, const FVersionedNiagaraEmitterBase& InEmitter)
 {
 	Super::RenameVariable(OldVariable, NewVariable, InEmitter);
 #if WITH_EDITORONLY_DATA
@@ -1396,7 +1402,7 @@ void UNiagaraMeshRendererProperties::RenameVariable(const FNiagaraVariableBase& 
 #endif
 }
 
-void UNiagaraMeshRendererProperties::RemoveVariable(const FNiagaraVariableBase& OldVariable, const FVersionedNiagaraEmitter& InEmitter)
+void UNiagaraMeshRendererProperties::RemoveVariable(const FNiagaraVariableBase& OldVariable, const FVersionedNiagaraEmitterBase& InEmitter)
 {
 	Super::RemoveVariable(OldVariable, InEmitter);
 #if WITH_EDITORONLY_DATA

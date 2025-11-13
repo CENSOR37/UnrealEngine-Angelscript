@@ -18,7 +18,7 @@
 #define MUTABLE_MAX_RUNTIME_PARAMETERS_PER_STATE	65
 #define MUTABLE_GROW_BORDER_VALUE					2
 
-namespace mu
+namespace UE::Mutable::Private
 {
 
 	/** Used to debug and log. */
@@ -35,7 +35,7 @@ namespace mu
 	};
 	static_assert(sizeof(FConstantResourceIndex) == 4);
 	MUTABLE_DEFINE_POD_SERIALISABLE(FConstantResourceIndex);
-	MUTABLE_DEFINE_POD_VECTOR_SERIALISABLE(FConstantResourceIndex);
+	//MUTABLE_DEFINE_POD_VECTOR_SERIALISABLE(FConstantResourceIndex);
 
 	/** This is encoded with minimal bits. Make sure to review all uses if extended. */
 	enum class ERomDataType : uint32
@@ -49,7 +49,7 @@ namespace mu
 	*/
     struct FRomDataRuntime
     {
-		//! Size of the rom
+		/** Size of the rom */
 		uint32 Size : 30;
 
 		/** Index of the resource in its type-specific array. See ERomDataType. */
@@ -59,7 +59,7 @@ namespace mu
 		uint32 IsHighRes : 1;
 
 		// TODO: Store the offset here and delete the FModelStreamableBlock map?
-		//! Offset in file
+		/** Offset in file */
 		// uint32 Offset = 0;
     };
 
@@ -86,11 +86,12 @@ namespace mu
 	//!
 	struct FImageLODRange
 	{
-		int32 FirstIndex = 0;
-		uint16 ImageSizeX = 0;
-		uint16 ImageSizeY = 0;
-		uint16 _Padding = 0;
-		uint8 LODCount = 0;
+		int32 FirstIndex    = 0;
+		uint16 ImageSizeX   = 0;
+		uint16 ImageSizeY   = 0;
+		uint8 LODCount      = 0;
+		uint8 NumLODsInTail = 0; 
+		uint8 Flags         = 0;
 		EImageFormat ImageFormat = EImageFormat::None;
 	};
 	MUTABLE_DEFINE_POD_SERIALISABLE(FImageLODRange);
@@ -185,26 +186,30 @@ namespace mu
 
         struct FState
         {
-            //! Name of the state
+            /** Name of the state */
             FString Name;
 
-            //! First instruction of the full build of an instance in this state
+            /** First instruction of the full build of an instance in this state */
             OP::ADDRESS Root = 0;
 
-            //! List of parameters index (to FProgram::Parameters) of the runtime parameters of
-            //! this state.
+            /** 
+			 * List of parameters index (to FProgram::Parameters) of the runtime parameters of
+             * this state.
+			 */
 			TArray<int> m_runtimeParameters;
 
-            //! List of instructions that need to be cached to efficiently update this state
+            /** List of instructions that need to be cached to efficiently update this state */
 			TArray<OP::ADDRESS> m_updateCache;
 
-            //! List of root instructions for the dynamic resources that depend on the runtime
-            //! parameters of this state, with a mask of relevant runtime parameters.
-            //! The mask has a bit on for every runtime parameter in the m_runtimeParameters array.
-			//! The uint64 is linked to MUTABLE_MAX_RUNTIME_PARAMETERS_PER_STATE
+            /** 
+			 * List of root instructions for the dynamic resources that depend on the runtime
+			 * parameters of this state, with a mask of relevant runtime parameters.
+             * The mask has a bit on for every runtime parameter in the m_runtimeParameters array.
+			 * The uint64 is linked to MUTABLE_MAX_RUNTIME_PARAMETERS_PER_STATE
+			 */
 			TArray< TPair<OP::ADDRESS,uint64> > m_dynamicResources;
 
-            //!
+            /** */
             inline void Serialise( FOutputArchive& arch ) const
             {
                 arch << Name;
@@ -214,7 +219,7 @@ namespace mu
                 arch << m_dynamicResources;
             }
 
-            //!
+            /** */
             inline void Unserialise( FInputArchive& arch )
             {
                 arch >> Name;
@@ -243,7 +248,7 @@ namespace mu
                 return res;
             }
 
-            //!
+            /** */
             bool IsUpdateCache( OP::ADDRESS at ) const
             {
                 bool res = false;
@@ -259,7 +264,7 @@ namespace mu
                 return res;
             }
 
-            //!
+            /** */ 
             void AddUpdateCache( OP::ADDRESS at )
             {
                 if ( !IsUpdateCache(at) )
@@ -269,13 +274,13 @@ namespace mu
             }
         };
 
-        //! Location in the ByteCode of the beginning of each operation
+        /** Location in the ByteCode of the beginning of each operation */
 		TArray<uint32> OpAddress;
 
-        //! Byte-coded representation of the program, using variable-sized op data.
+        /** Byte-coded representation of the program, using variable-sized op data. */
 		TArray<uint8> ByteCode;
 
-        //!
+        /** */
 		TArray<FState> States;
 
 		/** Data for every rom required in-game. */
@@ -298,10 +303,10 @@ namespace mu
 		*/
 		TMap<uint32, TSharedPtr<const FImage>> ConstantImageLODsStreamed;
 
-		//! Constant image mip chain indices: ranges in this array are defined in FImageLODRange and the indices here refer to ConstantImageLODs.
+		/** Constant image mip chain indices: ranges in this array are defined in FImageLODRange and the indices here refer to ConstantImageLODs. */
 		TArray<FConstantResourceIndex> ConstantImageLODIndices;
 
-		//! Constant image data.
+		/** Constant image data. */
 		TArray<FImageLODRange> ConstantImages;
 
 		/** Constant mesh content indices: ranges in this array are defined in FMeshContentRange and the indices here refer to ConstantMeshes. */
@@ -321,113 +326,130 @@ namespace mu
 		*/
 		TMap<uint32, TSharedPtr<const FMesh>> ConstantMeshesStreamed;
 
-		//! Constant FExtensionData
+		/** Constant FExtensionData */
 		TArray<FExtensionDataConstant> ConstantExtensionData;
 
-        //! Constant string data
+        /** Constant string data */
 		TArray<FString> ConstantStrings;
 
-        //! Constant layout data
+		/** */
+		TArray<TArray<uint32>> ConstantUInt32Lists;
+
+		/** */
+		TArray<TArray<uint64>> ConstantUInt64Lists;
+
+        /** Constant layout data */
 		TArray<TSharedPtr<const FLayout>> ConstantLayouts;
 
-        //! Constant projectors
+        /** Constant projectors */
 		TArray<FProjector> ConstantProjectors;
 
-        //! Constant matrices, usually used for transforms
+        /** Constant matrices, usually used for transforms */
 		TArray<FMatrix44f> ConstantMatrices;
 
-		//! Constant shapes
+		/** Constant shapes */
 		TArray<FShape> ConstantShapes;
 
-        //! Constant curves
+        /** Constant curves */
 		TArray<FRichCurve> ConstantCurves;
 
-        //! Constant skeletons
+        /** Constant skeletons */
 		TArray<TSharedPtr<const FSkeleton>> ConstantSkeletons;
 
-		//! Constant Physics Bodies
+		/** Constant Physics Bodies */
 		TArray<TSharedPtr<const FPhysicsBody>> ConstantPhysicsBodies;
 
-        //! FParameters of the model.
-        //! The value stored here is the default value.
+        /** FParameters of the model. */
+        /** The value stored here is the default value. */
 		TArray<FParameterDesc> Parameters;
 
-        //! Ranges for iteration of the model operations.
+        /** Ranges for iteration of the model operations. */
 		TArray<FRangeDesc> Ranges;
 
-        //! List of parameter lists. These are used in several places, like storing the
-        //! pregenerated list of parameters influencing a resource.
-        //! The parameter lists are sorted.
+        /** 
+		 * List of parameter lists. These are used in several places, like storing the
+         * pregenerated list of parameters influencing a resource.
+         * The parameter lists are sorted. 
+		 */
 		TArray<TArray<uint16>> ParameterLists;
 
+		/** Constant Material Data */
+		TArray<TSharedPtr<const FMaterial>> ConstantMaterials;
+
 #if WITH_EDITOR
-		//! State of the program. True unless the streamed resources were destroyed,
-		//! which could happen in the editor after recompiling the CO.
+		/** 
+		 * State of the program. True unless the streamed resources were destroyed,
+		 * which could happen in the editor after recompiling the CO. 
+		 */
 		bool bIsValid = true;
 #endif
-        //!
-        void Serialise( FOutputArchive& arch ) const
+        /** */
+        void Serialise(FOutputArchive& Arch) const
         {
-            arch << OpAddress;
-            arch << ByteCode;
-            arch << States;
-			arch << Roms;
-			arch << RomsCompileData;
-			arch << ConstantImageLODsPermanent;
-			arch << ConstantImageLODIndices;
-			arch << ConstantImages;
-			arch << ConstantMeshesPermanent;
-			arch << ConstantMeshContentIndices;
-			arch << ConstantMeshes;
-			arch << ConstantExtensionData;
-			arch << ConstantStrings;
-            arch << ConstantLayouts;
-            arch << ConstantProjectors;
-			arch << ConstantMatrices;
-			arch << ConstantShapes;
-            arch << ConstantCurves;
-            arch << ConstantSkeletons;
-			arch << ConstantPhysicsBodies;
-            arch << Parameters;
-            arch << Ranges;
-            arch << ParameterLists;
+            Arch << OpAddress;
+            Arch << ByteCode;
+            Arch << States;
+			Arch << Roms;
+			Arch << RomsCompileData;
+			Arch << ConstantImageLODsPermanent;
+			Arch << ConstantImageLODIndices;
+			Arch << ConstantImages;
+			Arch << ConstantMeshesPermanent;
+			Arch << ConstantMeshContentIndices;
+			Arch << ConstantMeshes;
+			Arch << ConstantExtensionData;
+			Arch << ConstantStrings;
+			Arch << ConstantUInt32Lists;
+			Arch << ConstantUInt64Lists;
+            Arch << ConstantLayouts;
+            Arch << ConstantProjectors;
+			Arch << ConstantMatrices;
+			Arch << ConstantShapes;
+            Arch << ConstantCurves;
+            Arch << ConstantSkeletons;
+            Arch << Parameters;
+            Arch << Ranges;
+            Arch << ParameterLists;
+			Arch << ConstantMaterials;
         }
 
-        //!
-        void Unserialise( FInputArchive& arch )
+        /** */
+        void Unserialise(FInputArchive& Arch)
         {
-            arch >> OpAddress;
-            arch >> ByteCode;
-            arch >> States;
-			arch >> Roms;
-			arch >> RomsCompileData;
-			arch >> ConstantImageLODsPermanent;
-			arch >> ConstantImageLODIndices;
-			arch >> ConstantImages;
-			arch >> ConstantMeshesPermanent;
-			arch >> ConstantMeshContentIndices;
-			arch >> ConstantMeshes;
-			arch >> ConstantExtensionData;
-			arch >> ConstantStrings;
-            arch >> ConstantLayouts;
-            arch >> ConstantProjectors;
-			arch >> ConstantMatrices;
-			arch >> ConstantShapes;
-            arch >> ConstantCurves;
-            arch >> ConstantSkeletons;
-			arch >> ConstantPhysicsBodies;
-            arch >> Parameters;
-            arch >> Ranges;
-            arch >> ParameterLists;
+            Arch >> OpAddress;
+            Arch >> ByteCode;
+            Arch >> States;
+			Arch >> Roms;
+			Arch >> RomsCompileData;
+			Arch >> ConstantImageLODsPermanent;
+			Arch >> ConstantImageLODIndices;
+			Arch >> ConstantImages;
+			Arch >> ConstantMeshesPermanent;
+			Arch >> ConstantMeshContentIndices;
+			Arch >> ConstantMeshes;
+			Arch >> ConstantExtensionData;
+			Arch >> ConstantStrings;
+			Arch >> ConstantUInt32Lists;
+			Arch >> ConstantUInt64Lists;
+            Arch >> ConstantLayouts;
+            Arch >> ConstantProjectors;
+			Arch >> ConstantMatrices;
+			Arch >> ConstantShapes;
+            Arch >> ConstantCurves;
+            Arch >> ConstantSkeletons;
+            Arch >> Parameters;
+            Arch >> Ranges;
+            Arch >> ParameterLists;
+            Arch >> ConstantMaterials;
         }
 
-        //! Debug method that sanity-checks the program with a variety of tests.
+        /** Debug method that sanity-checks the program with a variety of tests. */
         void Check();
 
-        //! Debug method that logs the top used instruction types.
+        /** Debug method that logs the top used instruction types. */
         void LogHistogram() const;
 
-		//! Return true if the given ROM is loaded.
+		/** Return true if the given ROM is loaded. */
 		FORCEINLINE bool IsRomLoaded(int32 RomIndex) const
 		{
 			switch (Roms[RomIndex].ResourceType)
@@ -436,6 +458,7 @@ namespace mu
 					return ConstantImageLODsStreamed.Contains(RomIndex);
 				case uint32(ERomDataType::Mesh):
 					return ConstantMeshesStreamed.Contains(RomIndex);
+				//TODO(Max): Make materials loadable and unloadable from a rom
 				default:
 					check(false);
 					break;
@@ -479,6 +502,7 @@ namespace mu
 				}
 				break;
 			}
+			//TODO(Max): Make materials loadable and unloadable from a rom
 			default:
 				check(false);
 				break;
@@ -575,21 +599,35 @@ namespace mu
             return index;
         }
 
-        OP::ADDRESS AddConstant( const FString& str )
-        {            
-            // Ensure unique
-            for (int32 i=0; i<ConstantStrings.Num(); ++i)
-            {
-                if (ConstantStrings[i]==str)
-                {
-                    return (OP::ADDRESS)i;
-                }
-            }
-
-            OP::ADDRESS index = OP::ADDRESS( ConstantStrings.Num() );
-            ConstantStrings.Add( str );
-            return index;
+        OP::ADDRESS AddConstant(const FString& Str)
+        {     
+			return (OP::ADDRESS)ConstantStrings.AddUnique(Str);
         }
+		
+		OP::ADDRESS AddConstant(const TArray<uint32>& UInt32List)
+		{
+			return (OP::ADDRESS)ConstantUInt32Lists.AddUnique(UInt32List);
+		}
+
+		OP::ADDRESS AddConstant(const TArray<uint64>& UInt64List)
+		{
+			return (OP::ADDRESS)ConstantUInt64Lists.AddUnique(UInt64List);
+		}
+
+		OP::ADDRESS AddConstant(const TArray<FString>& StringList)
+		{
+			const int32 NumStrings = StringList.Num();
+
+			TArray<uint32> StringAddrs;
+			StringAddrs.SetNum(NumStrings);
+
+			for (int32 StringIndex = 0; StringIndex < NumStrings; ++StringIndex)
+			{
+				StringAddrs[StringIndex] = AddConstant(StringList[StringIndex]);
+			}
+
+			return (OP::ADDRESS)AddConstant(StringAddrs);
+		}
 
         OP::ADDRESS AddConstant( const FMatrix44f& m )
         {
@@ -645,6 +683,11 @@ namespace mu
             return index;
         }
 
+		OP::ADDRESS AddConstant(TSharedPtr<const FMaterial> Material)
+		{
+			OP::ADDRESS index = OP::ADDRESS(ConstantMaterials.AddUnique(Material));
+			return index;
+		}
 
 		inline TSharedPtr<const FImage> GetImageLOD(FConstantResourceIndex Index) const
 		{
@@ -668,107 +711,156 @@ namespace mu
 			return Mip;
 		}
 
-
-        //! Get a constant image, assuming at least some mips are loaded. The image constant will be composed with lodaded mips if necessary.
+        /** Get a constant image, assuming at least some mips are loaded. The image constant will be composed with lodaded mips if necessary. */
 		template <typename CreateImageFunc>
-        void GetConstant( uint32 ConstantIndex, TSharedPtr<const FImage>& res, int32 MipsToSkip, const CreateImageFunc& CreateImage) const
+        void GetConstant(uint32 ConstantIndex, TSharedPtr<const FImage>& Result, int32 MipsToSkip, const CreateImageFunc& CreateImage) const
         {
-			int32 ReallySkippedLODs = FMath::Min(ConstantImages[ConstantIndex].LODCount - 1, MipsToSkip);
-			int32 FirstLODIndexIndex = ConstantImages[ConstantIndex].FirstIndex;
+			const int32 NumLODs = ConstantImages[ConstantIndex].LODCount;
 
-			// Get the first mip
-			int32 ResultLODIndexIndex = FirstLODIndexIndex + ReallySkippedLODs;
-			FConstantResourceIndex ResultLODIndex = ConstantImageLODIndices[ResultLODIndexIndex];
-			TSharedPtr<const FImage> CurrentMip = GetImageLOD(ResultLODIndex);
-
-			// We may need to skip more LODs if they are not loaded
-			while (!CurrentMip)
-			{
-				++ReallySkippedLODs;
-				
-				if (ReallySkippedLODs >= ConstantImages[ConstantIndex].LODCount)
-				{
-					// We don't have a single mip loaded for the image that was requested
-					ensure(false);
-					break;
-				}
-
-				++ResultLODIndexIndex;
-				ResultLODIndex = ConstantImageLODIndices[ResultLODIndexIndex];
-				CurrentMip = GetImageLOD(ResultLODIndex);
-			}
-
-			int32 FinalLODs = ConstantImages[ConstantIndex].LODCount - ReallySkippedLODs;
-			check(FinalLODs > 0);
-
-			// Shortcut if we only want one mip
-			if (FinalLODs == 1)
-			{
-				res = CurrentMip;
-				return;
-			}
+			check(NumLODs > 0);
+			const int32 ReallySkippedLODs = FMath::Min(NumLODs - 1, MipsToSkip);
+			const int32 FirstLODIndexIndex = ConstantImages[ConstantIndex].FirstIndex;
+			const int32 FirstTailLOD = ConstantImages[ConstantIndex].LODCount - ConstantImages[ConstantIndex].NumLODsInTail;
 
 			// Compose the result image
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ComposeConstantImage);
 
-				TSharedPtr<FImage> Result = CreateImage(CurrentMip->GetSizeX(), CurrentMip->GetSizeY(), FinalLODs, CurrentMip->GetFormat(), EInitializationType::NotInitialized);
-				Result->Flags = CurrentMip->Flags;
+				TSharedPtr<FImage> ResultImage = nullptr;
 
-				// Some non-block pixel formats require separate memory size calculation
-				if (Result->DataStorage.IsEmpty())
+				int32 LOD = ReallySkippedLODs;
+
+				// Find first availabe LOD.
+				for (; LOD <= FirstTailLOD; ++LOD)
 				{
-					for (int32 LOD = 0; LOD < FinalLODs; ++LOD)
-					{
-						FConstantResourceIndex LODIndex = ConstantImageLODIndices[ResultLODIndexIndex + LOD];
-
-						TSharedPtr<const FImage> Image = GetImageLOD(LODIndex);
-
-						// This could happen in the case of missing data files
-						if (!Image)
-						{
-							break;
-						}
-
-						int32 MipSizeBytes = Image->GetLODDataSize(0);
-						Result->DataStorage.ResizeLOD(LOD, MipSizeBytes);
-					}
-				}
-
-				for (int32 LOD = 0; LOD < FinalLODs; ++LOD)
-				{
-					check(CurrentMip->GetLODCount() == 1);
-					check(CurrentMip->GetFormat() == Result->GetFormat());
-
-					TArrayView<uint8> ResultLODView = Result->DataStorage.GetLOD(LOD);
-					TArrayView<const uint8> CurrentMipView = CurrentMip->DataStorage.GetLOD(0);
+					MUTABLE_CPUPROFILER_SCOPE(Search_FisrtValid);
+					 TSharedPtr<const FImage> FirstValidLODImage = GetImageLOD(ConstantImageLODIndices[FirstLODIndexIndex + LOD]);
 					
-					check(CurrentMipView.Num() == ResultLODView.Num());
-
-					FMemory::Memcpy(ResultLODView.GetData(), CurrentMipView.GetData(), ResultLODView.Num());
-
-					if (LOD + 1 < FinalLODs)
+					if (FirstValidLODImage)
 					{
-						ResultLODIndex = ConstantImageLODIndices[ResultLODIndexIndex + LOD + 1];
-						CurrentMip = GetImageLOD(ResultLODIndex);
-
-						// This could only happen if missing or corrupted data.
-						if (!CurrentMip)
-						{
-							break;
-						}
+						break;
 					}
 				}
+			
+				if (LOD < NumLODs)
+				{						
+					int32 SizeX = ConstantImages[ConstantIndex].ImageSizeX; 
+					int32 SizeY = ConstantImages[ConstantIndex].ImageSizeY; 
 
-				res = Result;
+					for (int32 I = 0; I < LOD; ++I)
+					{
+						SizeX = FMath::DivideAndRoundUp(SizeX, 2);
+						SizeY = FMath::DivideAndRoundUp(SizeY, 2);
+					}
+					 
+					EImageFormat Format = ConstantImages[ConstantIndex].ImageFormat; 
+
+					ResultImage = CreateImage(SizeX, SizeY, NumLODs - LOD, Format, EInitializationType::NotInitialized);
+					ResultImage->Flags = ConstantImages[ConstantIndex].Flags;
+				}
+	
+				check(ResultImage);
+
+				// Some non-block pixel formats require manual resize.
+				const bool bFormatNeedsDataResize = ResultImage->DataStorage.IsEmpty();
+				
+				int32 DestLOD = 0;
+				// Process hi-res separeted mips.
+				for (; LOD < FirstTailLOD; ++LOD, ++DestLOD)
+				{
+					MUTABLE_CPUPROFILER_SCOPE(NonTailLODs);
+					TSharedPtr<const FImage> Image = GetImageLOD(ConstantImageLODIndices[FirstLODIndexIndex + LOD]);
+
+					if (bFormatNeedsDataResize)
+					{
+						ResultImage->DataStorage.ResizeLOD(DestLOD, Image->DataStorage.GetLOD(0).Num());
+					}
+
+					TArrayView<uint8> ResultLODView = ResultImage->DataStorage.GetLOD(DestLOD);
+					TArrayView<const uint8> ImageLODView = Image->DataStorage.GetLOD(0);
+
+					check(ResultLODView.Num() == ImageLODView.Num())
+					FMemory::Memcpy(ResultLODView.GetData(), ImageLODView.GetData(), ResultLODView.Num());
+				}
+
+				// Process compacted tail.
+				// NOTE: The rom tail data storage can have multiple image buffers.
+				if (LOD < NumLODs)
+				{
+					MUTABLE_CPUPROFILER_SCOPE(TailLODs);
+					TSharedPtr<const FImage> TailLODsImage = GetImageLOD(ConstantImageLODIndices[FirstLODIndexIndex + FirstTailLOD]);
+
+					if (!ensureAlwaysMsgf(TailLODsImage, TEXT("Missing tail image rom, setting image to black.")))
+					{
+						ResultImage->InitToBlack();
+						Result = ResultImage;
+						return;
+					}
+
+					check(TailLODsImage->DataStorage.GetNumLODs() >= NumLODs - LOD);		
+	
+					int32 FirstTailImageTailLOD = FMath::Min(
+							TailLODsImage->DataStorage.ComputeFirstCompactedTailLOD(),
+							TailLODsImage->DataStorage.GetNumLODs());
+
+					int32 TailImageLOD = FMath::Max(0, ReallySkippedLODs - FirstTailLOD);
+					for (; TailImageLOD < FirstTailImageTailLOD; ++TailImageLOD, ++LOD, ++DestLOD)
+					{
+						MUTABLE_CPUPROFILER_SCOPE(TailLODCopy);
+						if (bFormatNeedsDataResize)
+						{
+							ResultImage->DataStorage.ResizeLOD(DestLOD, TailLODsImage->DataStorage.GetLOD(TailImageLOD).Num());
+						}
+
+						TArrayView<uint8> ResultLODView = ResultImage->DataStorage.GetLOD(DestLOD);
+						TArrayView<const uint8> ImageLODView = TailLODsImage->DataStorage.GetLOD(TailImageLOD);
+
+						check(ResultLODView.Num() == ImageLODView.Num());
+						FMemory::Memcpy(ResultLODView.GetData(), ImageLODView.GetData(), ResultLODView.Num());
+					}	
+
+					if (LOD < NumLODs)
+					{
+						MUTABLE_CPUPROFILER_SCOPE(TailTailCopy);
+						check(DestLOD >= ResultImage->DataStorage.ComputeFirstCompactedTailLOD());
+						check(TailImageLOD >= TailLODsImage->DataStorage.ComputeFirstCompactedTailLOD());
+
+						TArrayView<const uint8> FirstTailLODView = TailLODsImage->DataStorage.GetLOD(TailImageLOD);
+						TArrayView<const uint8> LastTailLODView  = TailLODsImage->DataStorage.GetLOD(TailLODsImage->DataStorage.GetNumLODs() - 1);
+					
+						// The tail is stored compacted in memory.
+						int64 NumBytesInTail = LastTailLODView.GetData() + LastTailLODView.Num() - FirstTailLODView.GetData();
+						check(NumBytesInTail >= 0);
+						
+						if (bFormatNeedsDataResize)
+						{
+							const int32 NumLODsToResize = ResultImage->DataStorage.GetNumLODs() - DestLOD;
+							check(NumLODsToResize == TailLODsImage->DataStorage.GetNumLODs() - TailImageLOD);
+
+							ResultImage->DataStorage.GetInternalArray(DestLOD).Reserve(NumBytesInTail);
+
+							for (int32 LODOffset = 0; LODOffset < NumLODsToResize; ++LODOffset)
+							{
+								int32 TailLODSizeInBytes = TailLODsImage->DataStorage.GetLOD(LODOffset + TailImageLOD).Num();
+								ResultImage->DataStorage.ResizeLOD(LODOffset + DestLOD, TailLODSizeInBytes);
+							}
+						}
+
+						TArrayView<uint8> ResultLODView = ResultImage->DataStorage.GetLOD(DestLOD);
+
+						check((int64)ResultImage->DataStorage.GetInternalArray(DestLOD).Num() >= NumBytesInTail);
+						FMemory::Memcpy(ResultLODView.GetData(), FirstTailLODView.GetData(), NumBytesInTail);
+					}
+				}
+	
+				Result = ResultImage;
 			}
-		}
-		
+		}		
+
 		template<class CreateMeshFunc>
         void GetConstant(
 				uint32 MeshConstantIndex, 
 				int32 SkeletonConstantIndex, 
-				int32 PhysicsConstantIndex, 
 				TSharedPtr<const FMesh>& OutMesh, 
 				EMeshContentFlags FilterContentFlags, 
 				CreateMeshFunc&& CreateMesh) const
@@ -906,6 +998,8 @@ namespace mu
 				}
 				else
 				{
+					Result->PhysicsBody = PhysicsMesh->PhysicsBody;
+
 					for (const TPair<EMeshBufferType, FMeshBufferSet>& AdditionalBuffer : PhysicsMesh->AdditionalBuffers)
 					{
 						const bool bIsPhysicsBufferType = 
@@ -958,12 +1052,6 @@ namespace mu
 				Result->Skeleton = ConstantSkeletons[SkeletonConstantIndex];
 			}
 
-			check(ConstantPhysicsBodies.Num() > PhysicsConstantIndex);
-			if (ConstantPhysicsBodies.IsValidIndex(PhysicsConstantIndex))
-			{
-				Result->PhysicsBody = ConstantPhysicsBodies[PhysicsConstantIndex];
-			}
-
 			OutMesh = Result;
 		}
 
@@ -976,7 +1064,7 @@ namespace mu
 			Result = Constant.Data;
 		}
 
-        inline EOpType GetOpType( OP::ADDRESS at ) const
+        FORCEINLINE EOpType GetOpType( OP::ADDRESS at ) const
         {
             if (at>=OP::ADDRESS(OpAddress.Num())) return EOpType::NONE;
 
@@ -1028,7 +1116,7 @@ namespace mu
     {
     public:
 
-		mu::FProgram Program;
+		UE::Mutable::Private::FProgram Program;
 
     	UE_API void UnloadRoms();
 
@@ -1045,5 +1133,4 @@ namespace mu
     };
 
 }
-
 #undef UE_API

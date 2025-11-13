@@ -81,6 +81,12 @@ public:
 	UE_API UDataflowBaseContent();
 	UE_API ~UDataflowBaseContent();
 
+	/** Notification when content data changed */
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnContentDataChanged, TObjectPtr<AActor>& SimulationActor);
+
+	/** Delegate member to be called when data is changed */
+	FOnContentDataChanged OnContentDataChanged;
+
 	/** 
 	*	Dirty - State Invalidation
 	*   Check if non-graph specific data has been changed, this usually requires a re-render 
@@ -171,7 +177,7 @@ protected:
 	bool bIsSaved = false;
 
 	/** Preview actor class that could be used to visualize the result */
-	TSubclassOf<AActor> PreviewClass = nullptr;
+	TSubclassOf<AActor> PreviewClass;
 
 	/** override actor properties from BP */
 	static UE_API void OverrideActorProperty(const TObjectPtr<AActor>& PreviewActor, TObjectPtr<UObject> PropertyValue, const FName& PropertyName);

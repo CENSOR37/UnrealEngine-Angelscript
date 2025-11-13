@@ -5,7 +5,11 @@
 
 const TArray<uint8> FExportHeader::Header = { 'C', 'P', 'S', 'E', 'X', 'P', 'O', 'R', 'T', '\0' };
 
-#define CPS_CHECK_RESULT_RET_ERROR(Result) if (Result.IsError()) { return Result.ClaimError(); }
+#define CPS_CHECK_RESULT_RET_ERROR(Result) \
+if (Result.IsError())                      \
+{                                          \
+	return Result.ClaimError();            \
+}
 
 FExportHeader::FExportHeader(uint16 InVersion, uint32 InTransactionId)
 	: Version(InVersion)
@@ -13,6 +17,7 @@ FExportHeader::FExportHeader(uint16 InVersion, uint32 InTransactionId)
 {
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 TProtocolResult<FExportHeader> FExportHeader::Deserialize(ITcpSocketReader& InReader)
 {
 	FExportHeader ExportHeader;
@@ -56,6 +61,7 @@ TProtocolResult<void> FExportHeader::Serialize(const FExportHeader& InHeader, IT
 
 	return InWriter.SendMessage(Data);
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 uint16 FExportHeader::GetVersion() const
 {

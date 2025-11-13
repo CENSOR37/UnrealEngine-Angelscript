@@ -12,7 +12,22 @@ FCriticalSection FRigVMDispatchFactory::GetTemplateMutex;
 
 FName FRigVMDispatchFactory::GetFactoryName() const
 {
-	return *(DispatchPrefix + GetScriptStruct()->GetName());
+#if WITH_EDITOR
+	// for unit testing we create factories temporarily and they don't
+	// have the factory name / nor factoryname string set
+	if (FactoryName.IsNone())
+	{
+		FactoryName = GetFactoryName(GetScriptStruct());
+	}
+#endif
+	return FactoryName;
+}
+
+FName FRigVMDispatchFactory::GetFactoryName(const UScriptStruct* InFactoryStruct)
+{
+	check(InFactoryStruct);
+	check(InFactoryStruct->IsChildOf(FRigVMDispatchFactory::StaticStruct()));
+	return *(DispatchPrefix + InFactoryStruct->GetName());
 }
 
 #if WITH_EDITOR
@@ -151,10 +166,10 @@ bool FRigVMDispatchFactory::IsLazyInputArgument(const FName& InArgumentName) con
 
 #endif
 
-FName FRigVMDispatchFactory::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const
+FName FRigVMDispatchFactory::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const
 {
-	check(GetArgumentInfos().Num() == InTotalOperands);
-	return GetArgumentInfos()[InOperandIndex].Name;
+	check(GetArgumentInfos(InRegistry).Num() == InTotalOperands);
+	return GetArgumentInfos(InRegistry)[InOperandIndex].Name;
 }
 
 const TArray<FName>& FRigVMDispatchFactory::GetControlFlowBlocks(const FRigVMDispatchContext& InContext) const
@@ -177,14 +192,16 @@ const TArray<FName>& FRigVMDispatchFactory::GetControlFlowBlocks_Impl(const FRig
 	return EmptyArray;
 }
 
-const TArray<FName>* FRigVMDispatchFactory::UpdateArgumentNameCache(int32 InNumberOperands) const
+const TArray<FName>* FRigVMDispatchFactory::UpdateArgumentNameCache(int32 InNumberOperands, FRigVMRegistryHandle& InRegistry) const
 {
 	FScopeLock ArgumentNamesLock(ArgumentNamesMutex);
-	return UpdateArgumentNameCache_NoLock(InNumberOperands);
+	return UpdateArgumentNameCache_NoLock(InNumberOperands, InRegistry);
 }
 
-const TArray<FName>* FRigVMDispatchFactory::UpdateArgumentNameCache_NoLock(int32 InNumberOperands) const
+const TArray<FName>* FRigVMDispatchFactory::UpdateArgumentNameCache_NoLock(int32 InNumberOperands, FRigVMRegistryHandle& InRegistry) const
 {
+	check(InRegistry.GetRegistry() == OwnerRegistry);			
+
 	TSharedPtr<TArray<FName>>& ArgumentNames = ArgumentNamesMap.FindOrAdd(InNumberOperands);
 	if(!ArgumentNames.IsValid())
 	{
@@ -192,24 +209,26 @@ const TArray<FName>* FRigVMDispatchFactory::UpdateArgumentNameCache_NoLock(int32
 		ArgumentNames->Reserve(InNumberOperands);
 		for(int32 OperandIndex = 0; OperandIndex < InNumberOperands; OperandIndex++)
 		{
-			ArgumentNames->Add(GetArgumentNameForOperandIndex(OperandIndex, InNumberOperands));
+			ArgumentNames->Add(GetArgumentNameForOperandIndex(OperandIndex, InNumberOperands, InRegistry));
 		}
 	}
 	return ArgumentNames.Get();
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatchFactory::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatchFactory::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
 	static const TArray<FRigVMTemplateArgumentInfo> EmptyArguments;
 	return EmptyArguments;
 }
 
-TArray<FRigVMExecuteArgument> FRigVMDispatchFactory::GetExecuteArguments_NoLock(const FRigVMDispatchContext& InContext) const
+TArray<FRigVMExecuteArgument> FRigVMDispatchFactory::GetExecuteArguments_NoLock(const FRigVMDispatchContext& InContext, const FRigVMRegistryHandle& InRegistry) const
 {
+	check(InRegistry.GetRegistry() == OwnerRegistry);
+	
 	TArray<FRigVMExecuteArgument> Arguments = GetExecuteArguments_Impl(InContext);
 	for(FRigVMExecuteArgument& Argument : Arguments)
 	{
-		if(Argument.TypeIndex != INDEX_NONE && FRigVMRegistry_NoLock::GetForRead().IsArrayType_NoLock(Argument.TypeIndex))
+		if(Argument.TypeIndex != INDEX_NONE && InRegistry->IsArrayType_NoLock(Argument.TypeIndex))
 		{
 			Argument.TypeIndex = RigVMTypeUtils::TypeIndex::ExecuteArray;
 		}
@@ -230,47 +249,78 @@ const TArray<FRigVMExecuteArgument>& FRigVMDispatchFactory::GetExecuteArguments_
 
 FRigVMFunctionPtr FRigVMDispatchFactory::GetOrCreateDispatchFunction(const FRigVMTemplateTypeMap& InTypes) const
 {
-	const FRigVMRegistryWriteLock _;
-	return GetOrCreateDispatchFunction_NoLock(InTypes);
+	return GetOrCreateDispatchFunction_NoLock(InTypes, FRigVMRegistryReadLock());
 }
 
-FRigVMFunctionPtr FRigVMDispatchFactory::GetOrCreateDispatchFunction_NoLock(const FRigVMTemplateTypeMap& InTypes) const
+const FRigVMTemplate* FRigVMDispatchFactory::CreateTemplateForArgumentInfos_NoLock(const TArray<FRigVMTemplateArgumentInfo>& InArguments, FRigVMRegistryHandle& InRegistry)
 {
-	const FString PermutationName = GetPermutationNameImpl(InTypes, false);
-	if(const FRigVMFunction* ExistingFunction = FRigVMRegistry_NoLock::GetForRead().FindFunction_NoLock(*PermutationName))
+	check(InRegistry.GetRegistry() == OwnerRegistry);
+	check(CachedTemplate == nullptr);
+
+	const FName CopyOfFactoryName = GetFactoryName();
+	FRigVMTemplateDelegates Delegates;
+	Delegates.GetDispatchFactoryDelegate = FRigVMTemplate_GetDispatchFactoryDelegate::CreateLambda(
+	[CopyOfFactoryName](const FRigVMRegistryHandle& InRegistry)
+	{
+		return InRegistry->FindDispatchFactory_NoLock(CopyOfFactoryName);
+	});
+	
+	CachedTemplate = InRegistry->AddTemplateFromArguments_NoLock(GetFactoryName(), InArguments, Delegates);
+	(void)UpdateArgumentNameCache_NoLock(InArguments.Num(), OwnerRegistry->ThisHandle);
+
+	CachedArgumentInfos = InArguments;
+	
+	return CachedTemplate;
+}
+
+FRigVMFunctionPtr FRigVMDispatchFactory::GetOrCreateDispatchFunction_NoLock(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const
+{
+	check(InRegistry.GetRegistry() == OwnerRegistry);
+
+	const FString PermutationName = GetPermutationNameImpl(InTypes, InRegistry);
+	if(const FRigVMFunction* ExistingFunction = InRegistry->FindFunction_NoLock(*PermutationName))
 	{
 		return ExistingFunction->FunctionPtr;
 	}
 	
-	return CreateDispatchFunction_NoLock(InTypes);
+	return CreateDispatchFunction_NoLock(InTypes, InRegistry);
 }
 
-FRigVMFunctionPtr FRigVMDispatchFactory::CreateDispatchFunction_NoLock(const FRigVMTemplateTypeMap& InTypes) const
+FRigVMFunctionPtr FRigVMDispatchFactory::CreateDispatchFunction_NoLock(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const
 {
-	return GetDispatchFunctionImpl(InTypes);
+	check(InRegistry.GetRegistry() == OwnerRegistry);
+	return GetDispatchFunctionImpl(InTypes, InRegistry);
 }
 
-TArray<FRigVMFunction> FRigVMDispatchFactory::CreateDispatchPredicates_NoLock(const FRigVMTemplateTypeMap& InTypes) const
+TArray<FRigVMFunction> FRigVMDispatchFactory::CreateDispatchPredicates_NoLock(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const
 {
-	return GetDispatchPredicatesImpl(InTypes);
+	check(InRegistry.GetRegistry() == OwnerRegistry);
+	return GetDispatchPredicatesImpl(InTypes, InRegistry);
 }
 
-FString FRigVMDispatchFactory::GetPermutationName(const FRigVMTemplateTypeMap& InTypes, const bool bLockRegistry) const
+FString FRigVMDispatchFactory::GetPermutationName(const FRigVMTemplateTypeMap& InTypes) const
 {
+	FRigVMRegistryReadLock ReadLock;
+	return GetPermutationName_NoLock(InTypes, ReadLock);
+}
+
+FString FRigVMDispatchFactory::GetPermutationName_NoLock(const FRigVMTemplateTypeMap& InTypes, FRigVMRegistryHandle& InRegistry) const
+{
+	check(InRegistry.GetRegistry() == OwnerRegistry);
 #if WITH_EDITOR
-	const TArray<FRigVMTemplateArgumentInfo>& Arguments = GetArgumentInfos();
+	const TArray<FRigVMTemplateArgumentInfo>& Arguments = GetArgumentInfos(InRegistry);
 	
-	checkf(InTypes.Num() == Arguments.Num(), TEXT("Failed getting permutation names for '%s' "), *GetFactoryName().ToString());
+	checkf(InTypes.Num() == Arguments.Num(), TEXT("Failed getting permutation names for '%s' "), *FactoryNameString);
 	
 	for(const FRigVMTemplateArgumentInfo& Argument : Arguments)
 	{
 		check(InTypes.Contains(Argument.Name));
 	}
 #endif
-	return GetPermutationNameImpl(InTypes, bLockRegistry);
+	return GetPermutationNameImpl(InTypes, InRegistry);
 }
 
-TArray<FRigVMTemplateArgumentInfo> FRigVMDispatchFactory::BuildArgumentListFromPrimaryArgument(const TArray<FRigVMTemplateArgumentInfo>& InInfos, const FName& InPrimaryArgumentName) const
+TArray<FRigVMTemplateArgumentInfo> FRigVMDispatchFactory::BuildArgumentListFromPrimaryArgument(const TArray<FRigVMTemplateArgumentInfo>& InInfos, const FName& InPrimaryArgumentName, FRigVMRegistryHandle& InRegistry) const
 {
 	TArray<FRigVMTemplateArgumentInfo> NewInfos;
 	
@@ -288,14 +338,14 @@ TArray<FRigVMTemplateArgumentInfo> FRigVMDispatchFactory::BuildArgumentListFromP
 	TArray< TArray<TRigVMTypeIndex> > TypeIndicesArray;
 	TypeIndicesArray.SetNum(NumInfos);
 
-	const FRigVMTemplateArgument PrimaryArgument = PrimaryInfo->GetArgument();
+	const FRigVMTemplateArgument PrimaryArgument = PrimaryInfo->GetArgument_NoLock(InRegistry);
 	bool bFoundArg = true;
 	PrimaryArgument.ForEachType([&](const TRigVMTypeIndex Type)
 	{
 		if (bFoundArg)
 		{
 			TArray<FRigVMTemplateTypeMap, TInlineAllocator<1>> Permutations;
-			GetPermutationsFromArgumentType(InPrimaryArgumentName, Type, Permutations);
+			GetPermutationsFromArgumentType(InPrimaryArgumentName, Type, Permutations, InRegistry);
 			for (const FRigVMTemplateTypeMap& Permutation : Permutations)
 			{
 				for (int32 Index=0; Index < InInfos.Num(); ++Index)
@@ -317,7 +367,7 @@ TArray<FRigVMTemplateArgumentInfo> FRigVMDispatchFactory::BuildArgumentListFromP
 			}
 		}
 		return true;
-	});
+	}, InRegistry);
 
 	if (!bFoundArg)
 	{
@@ -327,11 +377,11 @@ TArray<FRigVMTemplateArgumentInfo> FRigVMDispatchFactory::BuildArgumentListFromP
 	NewInfos.Reserve(NumInfos);
 	for (int32 Index=0; Index < NumInfos; ++Index)
 	{
-		const FRigVMTemplateArgument Argument = InInfos[Index].GetArgument();
+		const FRigVMTemplateArgument Argument = InInfos[Index].GetArgument_NoLock(InRegistry);
 		const TArray<TRigVMTypeIndex>& TypeIndices = TypeIndicesArray[Index];
 		if (TypeIndices.IsEmpty())
 		{
-			NewInfos.Emplace(InInfos[Index].Name, Argument.Direction, Argument.TypeCategories);
+			NewInfos.Emplace(InInfos[Index].Name, Argument.Direction, Argument.TypeCategories, nullptr);
 		}
 		else
 		{
@@ -342,10 +392,10 @@ TArray<FRigVMTemplateArgumentInfo> FRigVMDispatchFactory::BuildArgumentListFromP
 	return NewInfos;
 }
 
-FString FRigVMDispatchFactory::GetPermutationNameImpl(const FRigVMTemplateTypeMap& InTypes, const bool bLockRegistry) const
+FString FRigVMDispatchFactory::GetPermutationNameImpl(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const
 {
-	const FString TypePairStrings = FRigVMTemplate::GetStringFromArgumentTypes(InTypes, bLockRegistry);
-	return RigVMStringUtils::JoinStrings(GetFactoryName().ToString(), TypePairStrings, TEXT("::"));
+	const FString TypePairStrings = FRigVMTemplate::GetStringFromArgumentTypes(InTypes, InRegistry);
+	return RigVMStringUtils::JoinStrings(FactoryNameString, TypePairStrings, TEXT("::"));
 }
 
 bool FRigVMDispatchFactory::CopyProperty(const FProperty* InTargetProperty, uint8* InTargetPtr,
@@ -354,62 +404,73 @@ bool FRigVMDispatchFactory::CopyProperty(const FProperty* InTargetProperty, uint
 	return URigVMMemoryStorage::CopyProperty(InTargetProperty, InTargetPtr, InSourceProperty, InSourcePtr);
 }
 
-const FRigVMTemplate* FRigVMDispatchFactory::GetTemplate_RWLock() const
+const FRigVMTemplate* FRigVMDispatchFactory::GetTemplate() const
 {
-	const FRigVMRegistryWriteLock _;
-	return GetTemplate_NoLock();
+	FRigVMRegistryReadLock Lock;
+	return GetTemplate_NoLock(Lock);
 }
 
-const FRigVMTemplate* FRigVMDispatchFactory::GetTemplate_NoLock() const
+const FRigVMTemplate* FRigVMDispatchFactory::GetTemplate_NoLock(FRigVMRegistryHandle& InRegistry) const
 {
 	// make sure to rely on the instance of this factory that's stored under the registry
-	FRigVMRegistry_NoLock& Registry = FRigVMRegistry_NoLock::GetForWrite();
-	const FName FactoryName = GetFactoryName();
-	const FRigVMDispatchFactory* ThisFactory = Registry.FindDispatchFactory_NoLock(FactoryName);
+	const FRigVMDispatchFactory* ThisFactory = InRegistry->FindDispatchFactory_NoLock(GetFactoryName());
 	if(ThisFactory != this)
 	{
-		return ThisFactory->GetTemplate_NoLock();
+		return ThisFactory->GetTemplate_NoLock(InRegistry);
 	}
+
+	check(InRegistry.GetRegistry() == OwnerRegistry);
 
 	FScopeLock GetTemplateScopeLock(&GetTemplateMutex);
 	
 	if(CachedTemplate)
 	{
+		if (!CachedTemplate->IsValid())
+		{
+			return nullptr;
+		}
 		return CachedTemplate;
 	}
 	
 	// we don't allow execute types on arguments	
-	const TArray<FRigVMTemplateArgumentInfo>& Infos = GetArgumentInfos();
+	const TArray<FRigVMTemplateArgumentInfo>& Infos = GetArgumentInfos(InRegistry);
 	for (const FRigVMTemplateArgumentInfo& Info : Infos)
 	{
-		const FRigVMTemplateArgument Argument = Info.GetArgument();
+		const FRigVMTemplateArgument Argument = Info.GetArgument_NoLock(InRegistry);
 		const int32 Index = Argument.IndexOfByPredicate([&](const TRigVMTypeIndex TypeIndex)
 		{
-			return Registry.IsExecuteType_NoLock(TypeIndex);
-		});
+			return InRegistry->IsExecuteType_NoLock(TypeIndex);
+		}, InRegistry);
 		
 		if (Index != INDEX_NONE)
 		{
 			UE_LOG(LogRigVM, Error, TEXT("Failed to add template for dispatch '%s'. Argument '%s' is an execute type."),
-				*FactoryName.ToString(), *Info.Name.ToString());
+				*FactoryNameString, *Info.Name.ToString());
 			return nullptr;			
 		}
 	}
 
+	const FName CopyOfFactoryName = GetFactoryName();
 	FRigVMTemplateDelegates Delegates;
 	Delegates.GetDispatchFactoryDelegate = FRigVMTemplate_GetDispatchFactoryDelegate::CreateLambda(
-	[FactoryName]()
+	[CopyOfFactoryName](const FRigVMRegistryHandle& InRegistry)
 	{
-		return FRigVMRegistry_NoLock::GetForRead().FindDispatchFactory_NoLock(FactoryName);
+		return InRegistry->FindDispatchFactory_NoLock(CopyOfFactoryName);
 	});
 
-	CachedTemplate = Registry.AddTemplateFromArguments_NoLock(GetFactoryName(), Infos, Delegates); 
+	CachedTemplate = InRegistry->AddTemplateFromArguments_NoLock(GetFactoryName(), Infos, Delegates); 
 	return CachedTemplate;
 }
 
 FName FRigVMDispatchFactory::GetTemplateNotation() const
 {
-	if(const FRigVMTemplate* Template = GetTemplate_RWLock())
+	FRigVMRegistryWriteLock Lock;
+	return GetTemplateNotation_NoLock(Lock);
+}
+
+FName FRigVMDispatchFactory::GetTemplateNotation_NoLock(FRigVMRegistryHandle& InRegistry) const
+{
+	if(const FRigVMTemplate* Template = GetTemplate_NoLock(InRegistry))
 	{
 		return Template->GetNotation();
 	}

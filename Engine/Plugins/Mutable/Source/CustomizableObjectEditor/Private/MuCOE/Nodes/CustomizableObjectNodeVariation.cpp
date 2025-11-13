@@ -8,6 +8,8 @@
 #include "MuCOE/GraphTraversal.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeStaticString.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeVariation)
+
 class UCustomizableObjectNodeRemapPins;
 
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
@@ -57,6 +59,40 @@ void UCustomizableObjectNodeVariation::AllocateDefaultPins(UCustomizableObjectNo
 	}
 
 	CustomCreatePin(EGPD_Input, Category, FName(TEXT("Default")), bIsInputPinArray);
+}
+
+
+bool UCustomizableObjectNodeVariation::CanRenamePin(const UEdGraphPin& Pin) const
+{
+	return Pin.PinType.PinCategory == UEdGraphSchema_CustomizableObject::PC_String;
+}
+
+
+FText UCustomizableObjectNodeVariation::GetPinEditableName(const UEdGraphPin& Pin) const
+{
+	for (int32 VariationIndex = 0; VariationIndex < GetNumVariations(); ++VariationIndex)
+	{
+		if (VariationTagPin(VariationIndex) == &Pin)
+		{
+			return FText::FromString(GetVariationTag(VariationIndex));
+		}
+	}
+
+	return {};
+}
+
+
+void UCustomizableObjectNodeVariation::SetPinEditableName(const UEdGraphPin& Pin, const FText& InValue)
+{
+	for (int32 VariationIndex = 0; VariationIndex < GetNumVariations(); ++VariationIndex)
+	{
+		if (VariationTagPin(VariationIndex) == &Pin && VariationsData.IsValidIndex(VariationIndex))
+		{
+			VariationsData[VariationIndex].Tag = InValue.ToString();
+
+			break;
+		}
+	}
 }
 
 
@@ -136,8 +172,7 @@ FText UCustomizableObjectNodeVariation::GetNodeTitle(ENodeTitleType::Type TitleT
 
 FLinearColor UCustomizableObjectNodeVariation::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(GetCategory());
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(GetCategory());
 }
 
 

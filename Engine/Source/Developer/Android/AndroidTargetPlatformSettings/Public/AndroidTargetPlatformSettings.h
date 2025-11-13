@@ -133,19 +133,10 @@ public:
 	ANDROIDTARGETPLATFORMSETTINGS_API bool SupportsES31() const;
 	ANDROIDTARGETPLATFORMSETTINGS_API bool SupportsVulkan() const;
 	ANDROIDTARGETPLATFORMSETTINGS_API bool SupportsVulkanSM5() const;
+
+	virtual bool UsesDistanceFields() const override;
+
 protected:
-
-	
-
-	// r.Mobile.ShadingPath value
-	int32 MobileShadingPath;
-
-	// true if DistanceField is enabled
-	bool bDistanceField;
-
-	// r.Mobile.Forward.EnableClusteredReflections value
-	bool bMobileForwardEnableClusteredReflections;
-
 #if WITH_ENGINE
 	// Holds a cache of the target LOD settings.
 	const UTextureLODSettings* TextureLODSettings;
@@ -153,6 +144,10 @@ protected:
 	// Holds the static mesh LOD settings.
 	FStaticMeshLODSettings StaticMeshLODSettings;
 #endif
+private:
+	bool GetIsDistanceField() const;
+	int32 GetMobileShadingPath() const;
+	bool GetIsMobileForwardEnableClusteredReflections() const;
 };
 
 class FAndroid_DXTTargetPlatformSettings : public FAndroidTargetPlatformSettings

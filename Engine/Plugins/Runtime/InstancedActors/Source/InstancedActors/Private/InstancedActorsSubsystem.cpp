@@ -10,6 +10,7 @@
 #include "InstancedActorsSettings.h"
 #include "ActorPartition/ActorPartitionSubsystem.h"
 #include "Algo/Find.h"
+#include "Algo/IndexOf.h"
 #include "DataRegistry.h"
 #include "DataRegistrySubsystem.h"
 #include "Engine/Engine.h"
@@ -26,6 +27,8 @@
 #include "Misc/UObjectToken.h"
 #include "UObject/UObjectIterator.h"
 #endif // WITH_EDITOR
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(InstancedActorsSubsystem)
 
 
 namespace InstancedActorsCVars

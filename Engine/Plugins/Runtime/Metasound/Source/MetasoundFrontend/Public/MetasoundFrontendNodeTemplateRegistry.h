@@ -4,11 +4,10 @@
 
 #include "MetasoundFrontendDocument.h"
 #include "MetasoundFrontendRegistryKey.h"
+#include "MetasoundFrontendTemplateNodeConfiguration.h"
 #include "MetasoundVertex.h"
-#include "Templates/SharedPointer.h"
 #include "Templates/UniquePtr.h"
 #include "UObject/NoExportTypes.h"
-#include "UObject/ScriptInterface.h"
 
 #include "MetasoundFrontendNodeTemplateRegistry.generated.h"
 
@@ -17,6 +16,15 @@
 // Forward Declarations
 class IMetaSoundDocumentInterface;
 struct FMetaSoundFrontendDocumentBuilder;
+
+namespace Metasound
+{
+	namespace DynamicGraph
+	{
+		class FDynamicOperatorTransactor;
+	} // DynamicGraph
+} // namespace Metasound
+
 
 USTRUCT()
 struct FNodeTemplateGenerateInterfaceParams
@@ -43,6 +51,57 @@ namespace Metasound::Frontend
 	class IOutputController;
 
 	using FConstNodeHandle = TSharedRef<const INodeController>;
+
+	struct FTemplateNodeTransactionContext
+	{
+		// Builder executing the transaction
+		const FMetaSoundFrontendDocumentBuilder& Builder;
+
+		// PageID of node being acted on
+		const FGuid& PageID;
+
+		// Node being transacted on
+		const FMetasoundFrontendNode* Node = nullptr;
+	};
+
+	struct FTemplateNodeEdgeTransactionContext
+	{
+		// Builder executing the transaction
+		const FMetaSoundFrontendDocumentBuilder& Builder;
+
+		// PageID of node being acted on
+		const FGuid& PageID;
+
+		// From node being transacted on
+		const FMetasoundFrontendNode* FromNode = nullptr;
+
+		// Node Output being transacted on
+		const FMetasoundFrontendVertex* FromOutput = nullptr;
+
+		// To Node being transacted on
+		const FMetasoundFrontendNode* ToNode = nullptr;
+
+		// Node Input being transacted on
+		const FMetasoundFrontendVertex* ToInput = nullptr;
+	};
+
+	// Removal requires re-instating an input default, which must be selected based
+	// on page context.  Selection of page context is engine-level behavior.  Thus,
+	// a function ref is provided for default selection should the node template be
+	// providing a graph topology reduction that requires look-up of a separate node's
+	// input on intercepting the given edge removal transaction.
+	struct FTemplateNodeEdgeRemoveTransactionContext : public FTemplateNodeEdgeTransactionContext
+	{
+		using FResolveActiveInputDefaultFunctionRef = TFunctionRef<const FMetasoundFrontendLiteral*(
+			const FGuid& /* NodeID */,
+			const FName /* VertexName */
+			)>;
+
+		// Reference to function used to determine preferred page input default for a given
+		// node's vertex. If default is set directly on paged node, uses that value.
+		// Otherwise, uses the default provided by the node's class interface.
+		const FResolveActiveInputDefaultFunctionRef ResolveActiveNodeInputDefault;
+	};
 #endif // WITH_EDITOR
 
 	class INodeTemplateTransform
@@ -75,16 +134,13 @@ namespace Metasound::Frontend
 		// Returns note template class name.
 		virtual const FMetasoundFrontendClassName& GetClassName() const = 0;
 
+		// Create a node configuration for the node template.
+		virtual TInstancedStruct<FMetaSoundFrontendTemplateNodeConfiguration> CreateFrontendTemplateNodeConfiguration() const = 0;
+
 #if WITH_EDITOR
 		virtual FText GetNodeDisplayName(const IMetaSoundDocumentInterface& Interface, const FGuid& InPageID, const FGuid& InNodeID) const = 0;
 
-		UE_DEPRECATED(5.5, "Use overload GetOutputVertexDisplayName with supplied builder & pageID instead")
-		virtual FText GetInputPinDisplayName(const Frontend::IInputController& InInput) const { return FText(); }
-
 		virtual FText GetInputVertexDisplayName(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InPageID, const FGuid& InNodeID, FName InputName) const = 0;
-
-		UE_DEPRECATED(5.5, "Use overload GetOutputVertexDisplayName with supplied builder & pageID instead")
-		virtual FText GetOutputPinDisplayName(const Frontend::IOutputController& InOutput) const { return FText(); };
 
 		virtual FText GetOutputVertexDisplayName(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InPageID, const FGuid& InNodeID, FName OutputName) const = 0;
 
@@ -107,9 +163,6 @@ namespace Metasound::Frontend
 		virtual const FMetasoundFrontendVersionNumber& GetVersionNumber() const = 0;
 
 #if WITH_EDITOR
-		UE_DEPRECATED(5.5, "Use version that takes a Frontend PageID, NodeID and builder instead")
-		virtual bool HasRequiredConnections(FConstNodeHandle InNodeHandle, FString* OutMessage = nullptr) const { return false; }
-
 		// Returns whether or not the given node template has the necessary
 		// required connections to be preprocessed (editor only).
 		virtual bool HasRequiredConnections(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InPageID, const FGuid& InNodeID, FString* OutMessage = nullptr) const = 0;
@@ -130,6 +183,28 @@ namespace Metasound::Frontend
 		// Given the provided node interface, returns whether or not it conforms to an expected format
 		// that can be successfully manipulated by a generated node template transform.
 		virtual bool IsValidNodeInterface(const FMetasoundFrontendNodeInterface& InNodeInterface) const = 0;
+
+#if WITH_EDITOR
+		// Provided a Frontend transaction context, apply adding edge transaction to the given dynamic core transactor.
+		// Returns whether or not Frontend operation was handled and applied to the given transactor.
+		virtual bool OnEdgeAdded(const FTemplateNodeEdgeTransactionContext& TransactionContext, DynamicGraph::FDynamicOperatorTransactor& OutTransactor) const = 0;
+
+		// Provided a Frontend transaction context, apply adding node transaction to the given dynamic core transactor.
+		// Returns whether or not Frontend operation was handled and applied to the given transactor.
+		virtual bool OnNodeAdded(const FTemplateNodeTransactionContext& TransactionContext, DynamicGraph::FDynamicOperatorTransactor& OutTransactor) const = 0;
+
+		// Provided a Frontend transaction context, apply updating node config transaction to the given dynamic core transactor.
+		// Returns whether or not Frontend operation was handled and applied to the given transactor.
+		virtual bool OnNodeConfigurationUpdated(const FTemplateNodeTransactionContext& TransactionContext, DynamicGraph::FDynamicOperatorTransactor& OutTransactor) const = 0;
+
+		// Provided a Frontend transaction context, apply removing edge transaction to the given dynamic core transactor.
+		// Returns whether or not Frontend operation was handled and applied to the given transactor.
+		virtual bool OnRemoveSwappingEdge(const FTemplateNodeEdgeRemoveTransactionContext& TransactionContext, DynamicGraph::FDynamicOperatorTransactor& OutTransactor) const = 0;
+
+		// Provided a Frontend transaction context, apply removing node transaction to the given dynamic core transactor.
+		// Returns whether or not Frontend operation was handled and applied to the given transactor.
+		virtual bool OnRemoveSwappingNode(const FTemplateNodeTransactionContext& TransactionContext, DynamicGraph::FDynamicOperatorTransactor& OutTransactor) const = 0;
+#endif // WITH_EDITOR
 	};
 
 	class INodeTemplateRegistry
@@ -151,12 +226,19 @@ namespace Metasound::Frontend
 	{
 	public:
 		UE_API virtual const TArray<FMetasoundFrontendClassInputDefault>* FindNodeClassInputDefaults(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InPageID, const FGuid& InNodeID, FName VertexName) const override;
+		UE_API virtual TInstancedStruct<FMetaSoundFrontendTemplateNodeConfiguration> CreateFrontendTemplateNodeConfiguration() const override;
 
 #if WITH_EDITOR
 		UE_API virtual FText GetNodeDisplayName(const IMetaSoundDocumentInterface& Interface, const FGuid& InPageID, const FGuid& InNodeID) const override;
 		UE_API virtual FText GetInputVertexDisplayName(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InPageID, const FGuid& InNodeID, FName InputName) const override;
 		UE_API virtual FText GetOutputVertexDisplayName(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InPageID, const FGuid& InNodeID, FName OutputName) const override;
 		UE_API virtual bool HasRequiredConnections(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InPageID, const FGuid& InNodeID, FString* OutMessage = nullptr) const override;
+
+		UE_API virtual bool OnEdgeAdded(const FTemplateNodeEdgeTransactionContext& TransactionContext, DynamicGraph::FDynamicOperatorTransactor& OutTransactor) const override;
+		UE_API virtual bool OnNodeAdded(const FTemplateNodeTransactionContext& TransactionContext, DynamicGraph::FDynamicOperatorTransactor& OutTransactor) const override;
+		UE_API virtual bool OnNodeConfigurationUpdated(const FTemplateNodeTransactionContext& TransactionContext, DynamicGraph::FDynamicOperatorTransactor& OutTransactor) const override;
+		UE_API virtual bool OnRemoveSwappingEdge(const FTemplateNodeEdgeRemoveTransactionContext& TransactionContext, DynamicGraph::FDynamicOperatorTransactor& OutTransactor) const override;
+		UE_API virtual bool OnRemoveSwappingNode(const FTemplateNodeTransactionContext& TransactionContext, DynamicGraph::FDynamicOperatorTransactor& OutTransactor) const override;
 #endif // WITH_EDITOR
 	};
 

@@ -2,11 +2,19 @@
 
 #pragma once
 
-#include "PCGSpatialData.h"
+#include "Data/PCGSpatialData.h"
 
 #include "PCGPolyLineData.generated.h"
 
 #define UE_API PCG_API
+
+USTRUCT()
+struct FPCGDataTypeInfoPolyline : public FPCGDataTypeInfoConcrete
+{
+	GENERATED_BODY()
+
+	PCG_DECLARE_LEGACY_TYPE_INFO(EPCGDataType::PolyLine)
+};
 
 UCLASS(MinimalAPI, Abstract, BlueprintType, ClassGroup = (Procedural))
 class UPCGPolyLineData : public UPCGSpatialDataWithPointCache
@@ -15,7 +23,7 @@ class UPCGPolyLineData : public UPCGSpatialDataWithPointCache
 
 public:
 	// ~Begin UPCGData interface
-	virtual EPCGDataType GetDataType() const override { return EPCGDataType::PolyLine; }
+	PCG_ASSIGN_DEFAULT_TYPE_INFO(FPCGDataTypeInfoPolyline)
 	// ~End UPCGData interface
 
 	//~Begin UPCGSpatialData interface
@@ -29,26 +37,29 @@ public:
 
 	/** Get the number of segments in this line. If the line is closed, this will be the same as the number of control points in the line. */
 	UFUNCTION(BlueprintCallable, Category = "PolylineData")
-	UE_API virtual int GetNumSegments() const PURE_VIRTUAL(UPCGPolyLineData::GetNumSegments, return 0;);
+	virtual int GetNumSegments() const PURE_VIRTUAL(UPCGPolyLineData::GetNumSegments, return 0;);
+
+	UFUNCTION(BlueprintCallable, Category = "PolylineData")
+	UE_API virtual int GetNumVertices() const;
 
 	/** Get the length of a specific segment of the line. */
 	UFUNCTION(BlueprintCallable, Category = "PolylineData")
-	UE_API virtual double GetSegmentLength(int SegmentIndex) const PURE_VIRTUAL(UPCGPolyLineData::GetSegmentLength, return 0;);
+	virtual double GetSegmentLength(int SegmentIndex) const PURE_VIRTUAL(UPCGPolyLineData::GetSegmentLength, return 0;);
 
 	/** Get the location of the point at the normalized [0, 1] parameter across the entire the poly line. */
 	UFUNCTION(BlueprintCallable, Category = "PolylineData")
-	UE_API virtual FVector GetLocationAtAlpha(float Alpha) const PURE_VIRTUAL(UPCGPolyLine::GetLocationAtAlpha, return FVector::ZeroVector;)
+	virtual FVector GetLocationAtAlpha(float Alpha) const PURE_VIRTUAL(UPCGPolyLine::GetLocationAtAlpha, return FVector::ZeroVector;)
 
 	/** Get the full transform at the normalized [0, 1] parameter across the entire the poly line. */
 	UFUNCTION(BlueprintCallable, Category = "PolylineData")
-	UE_API virtual FTransform GetTransformAtAlpha(float Alpha) const PURE_VIRTUAL(UPCGPolyLine::GetTransformAtAlpha, return FTransform::Identity;)
+	virtual FTransform GetTransformAtAlpha(float Alpha) const PURE_VIRTUAL(UPCGPolyLine::GetTransformAtAlpha, return FTransform::Identity;)
 
 	/** Get the total length of the line. */
 	UFUNCTION(BlueprintCallable, Category = "PolylineData")
 	UE_API virtual double GetLength() const;
 
 	/** Get the location at a distance along the line. */
-	UE_API virtual FTransform GetTransformAtDistance(int SegmentIndex, double Distance, bool bWorldSpace = true, FBox* OutBounds = nullptr) const PURE_VIRTUAL(UPCGPolyLine::GetTransformAtDistance, return FTransform(););
+	virtual FTransform GetTransformAtDistance(int SegmentIndex, double Distance, bool bWorldSpace = true, FBox* OutBounds = nullptr) const PURE_VIRTUAL(UPCGPolyLine::GetTransformAtDistance, return FTransform(););
 
 	/** Get the location at a distance along the line. */
 	UFUNCTION(BlueprintCallable, Category = "PolylineData", meta = (DisplayName = "Get Transform At Distance", AutoCreateRefTerm = "OutBounds"))
@@ -96,6 +107,8 @@ public:
 	virtual void WriteMetadataToPoint(float InputKey, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata) const {}
 
 	virtual TConstArrayView<PCGMetadataEntryKey> GetConstVerticesEntryKeys() const { return {}; }
+	virtual void AllocateMetadataEntries() {}
+	virtual TArrayView<PCGMetadataEntryKey> GetMutableVerticesEntryKeys() { return {}; }
 };
 
 #undef UE_API

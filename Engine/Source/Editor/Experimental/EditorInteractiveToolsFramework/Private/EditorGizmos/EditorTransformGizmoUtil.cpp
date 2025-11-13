@@ -13,7 +13,8 @@
 #include "EditorGizmos/EditorTransformGizmoDataBinder.h"
 #include "EditorViewportClient.h"
 #include "EditorModes.h"
-#include "LevelEditor.h"
+#include "Editor.h"
+#include "LevelEditorViewport.h"
 #include "Modules/ModuleManager.h"
 #include "Tools/DefaultEdMode.h"
 
@@ -263,8 +264,20 @@ void UEditorTransformGizmoContextObject::UpdateGizmo(const TArray<FEditorViewpor
 	const UModeManagerInteractiveToolsContext* ToolsContext = ModeTools->GetInteractiveToolsContext();
 	const TObjectPtr<UInteractiveToolManager> ToolManager = ToolsContext->ToolManager;
 
-	// swap default mode
-	const bool Swapped = SwapDefaultMode(FBuiltinEditorModes::EM_Default, FAssetEdModes::EM_AssetDefault);
+	// swap default mode if not dealing with the level editor mode manager
+	const bool bIsLevelViewportClient = [&ViewportClients]()
+	{
+		if (GEditor)
+		{
+			return GEditor->GetLevelViewportClients().ContainsByPredicate([&ViewportClients](const FEditorViewportClient* LevelViewportClient)
+			{
+				return ViewportClients.Contains(LevelViewportClient);
+			});
+		}
+		return false;
+	}();
+	
+	const bool Swapped = !bIsLevelViewportClient ? SwapDefaultMode(FBuiltinEditorModes::EM_Default, FAssetEdModes::EM_AssetDefault) : false;
 	
 	if (UE::EditorTransformGizmoUtil::FindDefaultTransformGizmo(ToolManager))
 	{
@@ -363,6 +376,39 @@ void UEditorTransformGizmoContextObject::InitializeViewportsBinding()
     
 		// initialize
         OnViewportClientsChanged();
+
+		auto OnLevelViewportClientsChanged = [this]()
+		{
+			if (!ModeTools)
+			{
+				return;
+			}
+
+			const bool bIsLevelViewportClient =
+			GEditor->GetLevelViewportClients().ContainsByPredicate([this](const FLevelEditorViewportClient* ViewportClient)
+			{
+				return ViewportClient && ViewportClient->GetModeTools() == ModeTools;
+			});
+
+			if (bIsLevelViewportClient)
+			{
+				// ensure level default mode
+				ModeTools->RemoveDefaultMode(FAssetEdModes::EM_AssetDefault);
+				ModeTools->AddDefaultMode(FBuiltinEditorModes::EM_Default);
+
+				if (ModeTools->IsModeActive(FAssetEdModes::EM_AssetDefault))
+				{
+					ModeTools->DeactivateMode(FAssetEdModes::EM_AssetDefault);
+					ModeTools->ActivateMode(FBuiltinEditorModes::EM_Default);
+				}
+			}
+		};
+
+		if (!LevelViewportClientsChangedHandle.IsValid())
+		{
+			LevelViewportClientsChangedHandle = GEditor->OnLevelViewportClientListChanged().AddLambda(OnLevelViewportClientsChanged);
+		}
+		OnLevelViewportClientsChanged();
 	}
 }
 
@@ -391,6 +437,15 @@ void UEditorTransformGizmoContextObject::RemoveViewportsBinding()
 		}
 		ViewportClientsChangedHandle.Reset();
 	}
+
+	if (LevelViewportClientsChangedHandle.IsValid())
+	{
+		if (ensure(GEditor))
+		{
+			GEditor->OnLevelViewportClientListChanged().Remove(LevelViewportClientsChangedHandle);
+		}
+		LevelViewportClientsChangedHandle.Reset();
+	}
 }
 
 bool UEditorTransformGizmoContextObject::SwapDefaultMode(const FEditorModeID InCurrentDefaultMode, const FEditorModeID InNewDefaultMode) const
@@ -401,18 +456,6 @@ bool UEditorTransformGizmoContextObject::SwapDefaultMode(const FEditorModeID InC
 		return false;
 	}
 
-	auto IsLevelEditorModeManager = [this]()
-	{
-		const FLevelEditorModule& LevelEditorModule = FModuleManager::GetModuleChecked<FLevelEditorModule>("LevelEditor");
-		const TSharedPtr<ILevelEditor> FirstLevelEditor = LevelEditorModule.GetFirstLevelEditor();
-		return FirstLevelEditor.IsValid() ? ModeTools == &FirstLevelEditor->GetEditorModeManager() : false;
-	};
-	
-	if (IsLevelEditorModeManager())
-	{
-		return false;
-	}
-	
 	// replace default mode
 	ModeTools->RemoveDefaultMode(InCurrentDefaultMode);
 	ModeTools->AddDefaultMode(InNewDefaultMode);

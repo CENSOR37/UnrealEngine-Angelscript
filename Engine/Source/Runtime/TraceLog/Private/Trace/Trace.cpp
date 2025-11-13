@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Trace/Trace.inl" // should be Config.h :(
+#include "Trace/Detail/Atomic.h"
 
 #if TRACE_PRIVATE_MINIMAL_ENABLED
 
@@ -42,7 +43,7 @@ UE_TRACE_MINIMAL_EVENT_END()
 
 void LogStall(uint64 Start, uint64 End)
 {
-	UE_TRACE_LOG($Trace, TraceStall, true)
+	UE_TRACE_MINIMAL_LOG($Trace, TraceStall, true)
 		<< TraceStall.StartCycle(Start)
 		<< TraceStall.EndCycle(End);
 }
@@ -125,6 +126,8 @@ void GetStatistics(FStatistics& Out)
 	Out.BytesEmitted = Private::AtomicLoadRelaxed(&Private::GTraceStatistics.BytesEmitted);
 	Out.MemoryUsed = Private::AtomicLoadRelaxed(&Private::GTraceStatistics.MemoryUsed);
 	Out.BlockPoolAllocated = Private::AtomicLoadRelaxed(&Private::GTraceStatistics.BlockPoolAllocated);
+	Out.BlockPoolFreeBlocks = Private::AtomicLoadRelaxed(&Private::GTraceStatistics.BlockPoolFreeBlocks);
+	Out.BlockPoolAllocatedBlocks = Private::AtomicLoadRelaxed(&Private::GTraceStatistics.BlockPoolAllocatedBlocks);
 	Out.SharedBufferAllocated = Private::AtomicLoadRelaxed(&Private::GTraceStatistics.SharedBufferAllocated);
 	Out.FixedBufferAllocated = Private::AtomicLoadRelaxed(&Private::GTraceStatistics.FixedBufferAllocated);
 	Out.CacheAllocated = Private::AtomicLoadRelaxed(&Private::GTraceStatistics.CacheAllocated);

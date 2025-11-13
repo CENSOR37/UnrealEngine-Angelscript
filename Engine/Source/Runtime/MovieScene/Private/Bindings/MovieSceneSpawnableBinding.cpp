@@ -16,6 +16,8 @@
 #include "Sections/MovieSceneBoolSection.h"
 #include "MovieSceneSequence.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MovieSceneSpawnableBinding)
+
 #define LOCTEXT_NAMESPACE "FPossessableModel"
 
 static TAutoConsoleVariable<int32> CVarEnableReadableActorLabelsForSpawnables(
@@ -196,7 +198,8 @@ FMovieSceneBindingResolveResult UMovieSceneSpawnableBindingBase::ResolveBinding(
 	UObject* SpawnedObject = SpawnRegister ? SpawnRegister->FindSpawnedObject(ResolveParams.ObjectBindingID, ResolveParams.SequenceID, BindingIndex).Get() : nullptr;
 	if (SpawnedObject)
 	{
-		Result.Object = SpawnedObject;
+		Result.Objects.Add(SpawnedObject);
+		Result.Object = SpawnedObject; // Object deprecated 5.7
 	}
 	return Result;
 }

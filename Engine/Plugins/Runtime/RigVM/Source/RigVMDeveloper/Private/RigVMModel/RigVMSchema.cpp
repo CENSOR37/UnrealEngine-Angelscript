@@ -4,6 +4,9 @@
 #include "RigVMStringUtils.h"
 #include "RigVMModel/RigVMClient.h"
 #include "RigVMModel/RigVMController.h"
+#include "RigVMFunctions/RigVMDispatch_Constant.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(RigVMSchema)
 
 TAutoConsoleVariable<bool> CVarRigVMEnableNodeLayouts(TEXT("RigVM.EnableNodeLayouts"), false, TEXT("Set to true to turn on support for node layouts"));
 
@@ -346,9 +349,10 @@ bool URigVMSchema::CanAddNode(URigVMController* InController, const URigVMNode* 
 	}
 	else if(const URigVMCollapseNode* CollapseNode = Cast<URigVMCollapseNode>(InNode))
 	{
-		const URigVMGraph* ContainedGraph = CollapseNode->GetContainedGraph();
+		URigVMGraph* ContainedGraph = CollapseNode->GetContainedGraph();
 		const TArray<URigVMNode*> ContainedNodes = CollapseNode->GetContainedNodes();
 		URigVMController* ContainedController = InController->GetControllerForGraph(ContainedGraph);
+		TGuardValue<bool> GuardEditGraph(ContainedGraph->bEditable, true);
 		for(const URigVMNode* ContainedNode : ContainedNodes)
 		{
 			if(!CanAddNode(ContainedController, ContainedNode))
@@ -473,6 +477,17 @@ bool URigVMSchema::CanSetNodeTitle(URigVMController* InController, const URigVMN
 {
 	RIGVMSCHEMA_DEFAULT_FUNCTION_BODY
 
+	if(const URigVMTemplateNode* TemplateNode = Cast<URigVMTemplateNode>(InNode))
+	{
+		if(const FRigVMTemplate* Template = TemplateNode->GetTemplate())
+		{
+			if(const FRigVMDispatchFactory* Factory = Template->GetDispatchFactory())
+			{
+				return Factory->SupportsRenaming();
+			}
+		}
+	}
+	
 	return false;
 }
 

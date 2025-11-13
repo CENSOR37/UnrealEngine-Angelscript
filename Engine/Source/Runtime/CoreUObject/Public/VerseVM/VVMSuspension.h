@@ -25,11 +25,16 @@ struct VSuspension : VCell
 	TWriteBarrier<VFailureContext> FailureContext;
 	TWriteBarrier<VTask> Task;
 	TWriteBarrier<VSuspension> Next;
+
+	// This field is only needed during cooking.
 #if WITH_EDITORONLY_DATA
 	TWriteBarrier<VPackage> CurrentPackage;
 #endif
+	// TODO: These fields are needed for CVarForceCompileFramework, but should otherwise be WITH_EDITORONLY_DATA.
+	TWriteBarrier<VValue> CurrentOuter;
+	EObjectFlags CurrentFlags;
 
-	VSuspension& Tail()
+	VSuspension& Last()
 	{
 		VSuspension* Current = this;
 		while (Current->Next)
@@ -40,15 +45,7 @@ struct VSuspension : VCell
 	}
 
 protected:
-	VSuspension(FAllocationContext Context, VEmergentType* EmergentType, VFailureContext* FailureContext, VTask* Task)
-		: VCell(Context, EmergentType)
-		, FailureContext(Context, FailureContext)
-		, Task(Context, Task)
-#if WITH_EDITORONLY_DATA
-		, CurrentPackage(Context, Context.GetCurrentPackage())
-#endif
-	{
-	}
+	VSuspension(FAllocationContext Context, VEmergentType* EmergentType, VFailureContext* FailureContext, VTask* Task);
 };
 
 struct VBytecodeSuspension : public VSuspension
@@ -57,15 +54,16 @@ struct VBytecodeSuspension : public VSuspension
 	COREUOBJECT_API static TGlobalTrivialEmergentTypePtr<&StaticCppClassInfo> GlobalTrivialEmergentType;
 
 	template <typename Captures>
-	static VBytecodeSuspension& New(FAllocationContext Context, VFailureContext& FailureContext, VTask& Task, VProcedure& Procedure, FOp* PC, const Captures& TheCaptures)
+	static VBytecodeSuspension& New(FAllocationContext Context, VFailureContext& FailureContext, VTask& Task, FOp* AwaitPC, VProcedure& Procedure, FOp* PC, const Captures& TheCaptures)
 	{
 		static_assert(std::is_same_v<Captures, std::decay_t<Captures>>);
 		std::byte* Allocation = std::is_trivially_destructible_v<Captures>
 								  ? Context.AllocateFastCell(CapturesOffset<Captures>() + sizeof(Captures))
 								  : Context.Allocate(FHeap::DestructorSpace, CapturesOffset<Captures>() + sizeof(Captures));
-		return *new (Allocation) VBytecodeSuspension(Context, FailureContext, Task, Procedure, PC, TheCaptures);
+		return *new (Allocation) VBytecodeSuspension(Context, FailureContext, Task, AwaitPC, Procedure, PC, TheCaptures);
 	}
 
+	FOp* AwaitPC;
 	TWriteBarrier<VProcedure> Procedure;
 	const EOpcode Opcode;
 	const uint32 BytecodeOffset;
@@ -88,8 +86,9 @@ private:
 	}
 
 	template <typename Captures>
-	VBytecodeSuspension(FAllocationContext Context, VFailureContext& FailureContext, VTask& Task, VProcedure& Procedure, FOp* PC, const Captures& TheCaptures)
+	VBytecodeSuspension(FAllocationContext Context, VFailureContext& FailureContext, VTask& Task, FOp* AwaitPC, VProcedure& Procedure, FOp* PC, const Captures& TheCaptures)
 		: VSuspension(Context, &GlobalTrivialEmergentType.Get(Context), &FailureContext, &Task)
+		, AwaitPC(AwaitPC)
 		, Procedure(Context, &Procedure)
 		, Opcode(PC->Opcode)
 		, BytecodeOffset(Procedure.BytecodeOffset(*PC))

@@ -3,14 +3,19 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Framework/SlateDelegates.h"
+#include "Framework/Commands/UICommandList.h"
 #include "Styling/AppStyle.h"
 #include "Widgets/SWindow.h"
 
 #define UE_API TOOLWIDGETS_API
 
+/** Delegate for functions to get the appropriate widget to focus on activation */
+DECLARE_DELEGATE_RetVal(TSharedPtr<SWidget>, FGetFocusWidget);
+
 /**
  * This is a custom dialog class, which allows any Slate widget to be used as the contents,
- * with any number of buttons that have any text. 
+ * with any number of auto-generated buttons that have any text. 
  * It also supports adding a custom icon to the dialog.
  * 
  * Usage:
@@ -33,13 +38,23 @@
 class SCustomDialog : public SWindow
 {
 public:
-	
+
+	/** Determines whether a button is triggered via the Cancel or Confirm hotkeys.
+	 * If more than one button is assigned the same role, the last with that role will be used. */
+	enum class EButtonRole
+	{
+		Custom,
+		Cancel,
+		Confirm
+	};
+
 	struct FButton
 	{
-		FButton(TAttribute<FText> InButtonText, FSimpleDelegate InOnClicked = FSimpleDelegate())
+		FButton(TAttribute<FText> InButtonText, FSimpleDelegate InOnClicked = FSimpleDelegate(), const EButtonRole InButtonRole = EButtonRole::Custom)
 			: ButtonText(MoveTemp(InButtonText))
 			, ButtonIsEnabled(true)
 			, OnClicked(MoveTemp(InOnClicked))
+			, ButtonRole(InButtonRole)
 		{}
 
 		/** Set whether this button enabled */
@@ -54,10 +69,15 @@ public:
 		/** Called when the button is clicked */
 		FButton& SetOnClicked(FSimpleDelegate InOnClicked) { OnClicked = MoveTemp(InOnClicked); return *this; }
 
+		/** Button role is used to determine whether the button should be triggered via the Cancel and Confirm hotkeys.
+		 * The Cancel and Confirm roles should each only be used on a single button. */
+		FButton& SetButtonRole(const EButtonRole InButtonRole) { ButtonRole = InButtonRole; return *this; }
+
 		/**
 		 * Whether to focus this button. Focus rules:
 		 *  1: If a button has SetFocus(), use the last one
 		 *  2: If a button is marked primary, use the last one
+		 *  3: If a button has the Confirm role, use the last one
 		 *  3: Otherwise, use the last button
 		 */
 		FButton& SetFocus() { bShouldFocus = true; return *this; }
@@ -66,6 +86,7 @@ public:
 		TAttribute<FText> ButtonToolTipText;
 		TAttribute<bool> ButtonIsEnabled;
 		FSimpleDelegate OnClicked;
+		EButtonRole ButtonRole;
 		bool bIsPrimary = false;
 		bool bShouldFocus = false;
 	};
@@ -75,12 +96,15 @@ public:
 		, _Icon(nullptr)
 		, _HAlignIcon(HAlign_Left)
 		, _VAlignIcon(VAlign_Center)
+		, _HAlignButtonBox(HAlign_Fill)
+		, _VAlignButtonBox(VAlign_Fill)
 		, _RootPadding(FMargin(4.f))
 		, _ButtonAreaPadding(FMargin(20.f, 16.f, 0.f, 0.f))
 		, _UseScrollBox(true)
 		, _ScrollBoxMaxHeight(300.f)
 		, _HAlignContent(HAlign_Left)
 		, _VAlignContent(VAlign_Center)
+		, _ClientSize(FVector2f::ZeroVector)
 	{
 		_AccessibleParams = FAccessibleWidgetData(EAccessibleBehavior::Auto);
 	}
@@ -102,7 +126,7 @@ public:
 		/** Provides default values for SWindow::FArguments not overriden by SCustomDialog. */
 		SLATE_ARGUMENT(SWindow::FArguments, WindowArguments)
 
-		/** Whether to automatically close this window when any button is pressed (default: true) */
+		/** Whether to automatically close this window when any auto-generated button is pressed (default: true) */
 		SLATE_ARGUMENT(bool, AutoCloseOnButtonPress)
 
 		/*********** Cosmetic ***********/
@@ -120,14 +144,13 @@ public:
 		SLATE_ARGUMENT(EVerticalAlignment, VAlignIcon)
 	
 	
-		/** Custom widget placed before the buttons */
+		/** Custom widget placed before the auto-generated buttons */
 		SLATE_NAMED_SLOT(FArguments, BeforeButtons)
 
-		/** HAlign to use for Button Box slot (default: HAlign_Left) */
+		/** HAlign to use for Button Box slot (default: HAlign_Fill) */
 		SLATE_ARGUMENT(EHorizontalAlignment, HAlignButtonBox)
 
-		/** VAlign to use for Button Box  slot (default: VAlign_Center) */
-		SLATE_ARGUMENT(EVerticalAlignment, VAlignButtonBox)
+		SLATE_ARGUMENT_DEPRECATED(EVerticalAlignment, VAlignButtonBox, 5.8, "The VAlignButtonBox argument is deprecated and not in use anymore")
 
 		/** Padding to apply to the widget embedded in the window, i.e. to all widgets contained in the window (default: {4,4,4,4} )*/
 		SLATE_ATTRIBUTE(FMargin, RootPadding)
@@ -152,6 +175,17 @@ public:
 		/** VAlign to use for Content slot (default: VAlign_Center) */
 		SLATE_ARGUMENT(EVerticalAlignment, VAlignContent)
 
+		/** What the initial size of the window should be. If left at Zero, the window will be AutoSized. */
+		SLATE_ARGUMENT(FVector2D, ClientSize)
+
+		/** Function to call when the Cancel hotkey (Escape) is pressed */
+		SLATE_ARGUMENT(FSimpleDelegate, OnCancelHotkeyPressed)
+
+		/** Function to call when the Confirm hotkey (Enter) is pressed */
+		SLATE_ARGUMENT(FSimpleDelegate, OnConfirmHotkeyPressed)
+
+		/** Function to call when activating to get the widget to focus, for use when the widget needed is dynamic */
+		SLATE_ARGUMENT(FGetFocusWidget, GetWidgetToFocusOnActivate)
 
 		/********** Legacy - do not use **********/
 		
@@ -176,19 +210,58 @@ public:
 	 */
 	UE_API int32 ShowModal();
 
+	/** Assigns a function to the Cancel hotkey */
+	UE_API void SetOnCancelHotkeyPressed(const FSimpleDelegate& InOnCancelHotkeyPressed);
+
+	/** Assigns a function to the Confirm hotkey */
+	UE_API void SetOnConfirmHotkeyPressed(const FSimpleDelegate& InOnConfirmHotkeyPressed);
+
+	/** Sets the function to call when activating to get the widget to focus */
+	UE_API void SetGetWidgetToFocusOnActivate(const FGetFocusWidget& InGetWidgetToFocusOnActivate);
+
+	UE_API virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
+
+	UE_API virtual bool OnIsActiveChanged(const FWindowActivateEvent& ActivateEvent) override;
+
 private:
 
 	TSharedRef<SWidget> CreateContentBox(const FArguments& InArgs);
 	TSharedRef<SWidget> CreateButtonBox(const FArguments& InArgs);
 	
 	FReply OnButtonClicked(FSimpleDelegate OnClicked, int32 ButtonIndex);
+	void OnHotkeyPressed(FSimpleDelegate OnClicked, int32 ButtonIndex);
+
+	bool CanExecuteCancel() const;
+	void ExecuteCancel();
+
+	bool CanExecuteConfirm() const;
+	void ExecuteConfirm();
 	
 	/** The index of the button that was pressed last. */
 	int32 LastPressedButton = -1;
 
 	FSimpleDelegate OnClosed;
 
-	bool bAutoCloseOnButtonPress;
+	// Whether to close the window when any button is pressed or triggered via hotkey
+	bool bAutoCloseOnButtonPress = true;
+
+	// Whether a Cancel button has been generated
+	bool bGeneratedCancelButton = false;
+
+	// Whether a Confirm button has been generated
+	bool bGeneratedConfirmButton = false;
+
+	// Function to call when the Cancel hotkey (Escape) is pressed 
+	FSimpleDelegate OnCancelHotkeyPressed;
+
+	// Function to call when the Confirm hotkey (Enter) is pressed 
+	FSimpleDelegate OnConfirmHotkeyPressed;
+
+	/** Function to call when activating to get the widget to focus */
+	FGetFocusWidget GetWidgetToFocusOnActivate;
+
+	/** Command list for the dialog */
+	TSharedPtr<FUICommandList> CommandList;
 };
 
 #undef UE_API

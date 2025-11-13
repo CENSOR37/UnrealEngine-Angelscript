@@ -679,6 +679,9 @@ enum class EGameplayEffectStackingDurationPolicy : uint8
 
 	/** The duration of the effect will never be refreshed */
 	NeverRefresh,
+
+	/** New stacks will add their GE spec's duration onto current remaining time */
+	ExtendDuration,
 };
 
 /** Enumeration of policies for dealing with the period of a gameplay effect while stacking */
@@ -1044,6 +1047,15 @@ struct FGameplayEffectSpec
 	 */
 	UE_API bool AttemptCalculateDurationFromDef(OUT float& OutDefDuration) const;
 
+	/**
+	 * Helper function to attempt to calculate the maximum duration of the spec from its GE definition
+	 *
+	 * @param OutDefMaxDuration	Computed max duration of the spec from its GE definition
+	 *
+	 * @return True if the calculation was successful, false if it was not
+	 */
+	UE_API bool AttemptCalculateMaxDurationFromDef(OUT float& OutDefMaxDuration) const;
+
 	/** Sets duration. This should only be called as the GameplayEffect is being created and applied; Ignores calls after attribute capture */
 	UE_API void SetDuration(float NewDuration, bool bLockDuration);
 
@@ -1161,6 +1173,9 @@ struct FGameplayEffectSpec
 private:
 
 	UE_API void CaptureDataFromSource(bool bSkipRecaptureSourceActorTags = false);
+
+	/** Attempts to calculate a duration-related magnitude. Helper function to allow reuse between Duration and MaxDuration. */
+	UE_API bool AttemptCalculateDurationRelatedMagnitude(const FGameplayEffectModifierMagnitude& MagnitudeDef, OUT float& OutDurationValue) const;
 
 public:
 
@@ -1335,7 +1350,7 @@ struct FActiveGameplayEffect : public FFastArraySerializerItem
 
 	float GetTimeRemaining(float WorldTime) const
 	{
-		float Duration = GetDuration();		
+		float Duration = GetDuration();
 		return (Duration == FGameplayEffectConstants::INFINITE_DURATION ? -1.f : Duration - (WorldTime - StartWorldTime));
 	}
 	
@@ -1430,6 +1445,9 @@ struct FActiveGameplayEffect : public FFastArraySerializerItem
 	
 	/** All the bindable events for this active effect (bundled to allow easier non-const access to these events via the ASC) */
 	FActiveGameplayEffectEvents EventSet;
+
+	/** Signifies an active effect that was predicted and has now been replicated back to the client */
+	bool bPostPredictObject = false;
 };
 
 DECLARE_DELEGATE_RetVal_OneParam(bool, FActiveGameplayEffectQueryCustomMatch, const FActiveGameplayEffect&);
@@ -1679,7 +1697,7 @@ struct FActiveGameplayEffectsContainer : public FFastArraySerializer
 	
 	UE_API void ExecutePeriodicGameplayEffect(FActiveGameplayEffectHandle Handle);	// This should not be outward facing to the skill system API, should only be called by the owning AbilitySystemComponent
 
-	UE_API bool RemoveActiveGameplayEffect(FActiveGameplayEffectHandle Handle, int32 StacksToRemove);
+	UE_API bool RemoveActiveGameplayEffect(FActiveGameplayEffectHandle Handle, int32 StacksToRemove, bool bPredictionRejected = false);
 
 	UE_API void GetGameplayEffectStartTimeAndDuration(FActiveGameplayEffectHandle Handle, float& EffectStartTime, float& EffectDuration) const;
 
@@ -1745,7 +1763,7 @@ struct FActiveGameplayEffectsContainer : public FFastArraySerializer
 	 *	NOTE this does include GameplayEffects that pending removal.
 	 *	Any pending remove gameplay effects are deleted at the end of their scope lock
 	 */
-	FORCEINLINE int32 GetNumGameplayEffects() const
+	inline int32 GetNumGameplayEffects() const
 	{
 		int32 NumPending = 0;
 		FActiveGameplayEffect* PendingGameplayEffect = PendingGameplayEffectHead;
@@ -1838,8 +1856,8 @@ struct FActiveGameplayEffectsContainer : public FFastArraySerializer
 	UE_API void IncrementLock();
 	UE_API void DecrementLock();
 	
-	FORCEINLINE ConstIterator CreateConstIterator() const { return ConstIterator(*this);	}
-	FORCEINLINE Iterator CreateIterator() { return Iterator(*this);	}
+	inline ConstIterator CreateConstIterator() const { return ConstIterator(*this);	}
+	inline Iterator CreateIterator() { return Iterator(*this);	}
 
 	/** Recomputes the start time for all active abilities */
 	UE_API void RecomputeStartWorldTimes(const float WorldTime, const float ServerWorldTime);
@@ -1856,12 +1874,12 @@ private:
 	 *	
 	 *	To iterate over all 'valid' gameplay effects, use the CreateConstIterator/CreateIterator or the stl style range iterator
 	 */
-	FORCEINLINE const FActiveGameplayEffect* GetActiveGameplayEffect(int32 idx) const
+	inline const FActiveGameplayEffect* GetActiveGameplayEffect(int32 idx) const
 	{
 		return const_cast<FActiveGameplayEffectsContainer*>(this)->GetActiveGameplayEffect(idx);
 	}
 
-	FORCEINLINE FActiveGameplayEffect* GetActiveGameplayEffect(int32 idx)
+	inline FActiveGameplayEffect* GetActiveGameplayEffect(int32 idx)
 	{
 		if (idx < GameplayEffects_Internal.Num())
 		{
@@ -1909,13 +1927,13 @@ private:
 	UE_API void InternalExecutePeriodicGameplayEffect(FActiveGameplayEffect& ActiveEffect);
 
 	/** Called internally to actually remove a GameplayEffect or to reduce its StackCount. Returns true if we resized our internal GameplayEffect array. */
-	UE_API bool InternalRemoveActiveGameplayEffect(int32 Idx, int32 StacksToRemove, bool bPrematureRemoval);
+	UE_API bool InternalRemoveActiveGameplayEffect(int32 Idx, int32 StacksToRemove, bool bPrematureRemoval, bool bPredictionRejected = false);
 	
 	/** Called both in server side creation and replication creation/deletion */
 	UE_API void InternalOnActiveGameplayEffectAdded(FActiveGameplayEffect& Effect, bool bInvokeGameplayCueEvents);
 	UE_API void InternalOnActiveGameplayEffectRemoved(FActiveGameplayEffect& Effect, bool bInvokeGameplayCueEvents, const FGameplayEffectRemovalInfo& GameplayEffectRemovalInfo);
 
-	UE_API void RemoveActiveGameplayEffectGrantedTagsAndModifiers(const FActiveGameplayEffect& Effect, bool bInvokeGameplayCueEvents);
+	UE_API void RemoveActiveGameplayEffectGrantedTagsAndModifiers(const FActiveGameplayEffect& Effect, bool bInvokeGameplayCueEvents, bool bPredictionRejected = false);
 	UE_API void AddActiveGameplayEffectGrantedTagsAndModifiers(FActiveGameplayEffect& Effect, bool bInvokeGameplayCueEvents);
 
 	/** Updates tag dependency map when a GameplayEffect is removed */
@@ -1930,6 +1948,11 @@ private:
 	/** Internal callback fired as a result of a custom modifier magnitude external dependency delegate firing; Updates affected active gameplay effects as necessary */
 	UE_API void OnCustomMagnitudeExternalDependencyFired(TSubclassOf<UGameplayModMagnitudeCalculation> MagnitudeCalculationClass);
 
+	/** 
+	 * Updates the active GE's start time to current world time. Despite what the function name suggests, duration is not refreshed or re-calculated here.
+	 * Only queries to the active effect's remaining time are affected. Call-sites should update duration on the GE spec if relevant, and should ensure that 
+	 * a new expiration timer is set in the world timer manager that fires at T = (new) start time + (new) duration.
+	 */
 	UE_API void RestartActiveGameplayEffectDuration(FActiveGameplayEffect& ActiveGameplayEffect);
 
 	// -------------------------------------------------------------------------------------------
@@ -1957,6 +1980,8 @@ private:
 
 	UE_API void OnStackCountChange(FActiveGameplayEffect& ActiveEffect, int32 OldStackCount, int32 NewStackCount);
 
+	UE_API void OnPredictiveGameplayEffectStackCaughtUp(FActiveGameplayEffectHandle Handle);
+
 	UE_API void OnDurationChange(FActiveGameplayEffect& ActiveEffect);
 
 	UE_API void UpdateAllAggregatorModMagnitudes(FActiveGameplayEffect& ActiveEffect);
@@ -1967,7 +1992,7 @@ private:
 	UE_API FActiveGameplayEffect* FindStackableActiveGameplayEffect(const FGameplayEffectSpec& Spec);
 	
 	/** Helper function to handle the case of same-effect stacking overflow; Returns true if the overflow application should apply, false if it should not */
-	UE_API bool HandleActiveGameplayEffectStackOverflow(const FActiveGameplayEffect& ActiveStackableGE, const FGameplayEffectSpec& OldSpec, const FGameplayEffectSpec& OverflowingSpec);
+	UE_API bool HandleActiveGameplayEffectStackOverflow(const FActiveGameplayEffect& ActiveStackableGE, const FGameplayEffectSpec& OldSpec, const FGameplayEffectSpec& OverflowingSpec, FPredictionKey PredictionKey = {});
 
 	UE_API bool ShouldUseMinimalReplication();
 
@@ -1985,11 +2010,11 @@ private:
 	 * STL-like iterators to enable range-based for loop support.
 	 */
 
-	FORCEINLINE friend Iterator begin(FActiveGameplayEffectsContainer* Container) { return Container->CreateIterator(); }
-	FORCEINLINE friend Iterator end(FActiveGameplayEffectsContainer* Container) { return Iterator(*Container, -1); }
+	inline friend Iterator begin(FActiveGameplayEffectsContainer* Container) { return Container->CreateIterator(); }
+	inline friend Iterator end(FActiveGameplayEffectsContainer* Container) { return Iterator(*Container, -1); }
 
-	FORCEINLINE friend ConstIterator begin(const FActiveGameplayEffectsContainer* Container) { return Container->CreateConstIterator(); }
-	FORCEINLINE friend ConstIterator end(const FActiveGameplayEffectsContainer* Container) { return ConstIterator(*Container, -1); }
+	inline friend ConstIterator begin(const FActiveGameplayEffectsContainer* Container) { return Container->CreateConstIterator(); }
+	inline friend ConstIterator end(const FActiveGameplayEffectsContainer* Container) { return ConstIterator(*Container, -1); }
 };
 
 template<>
@@ -2077,7 +2102,7 @@ public:
 	// These are deprecated but remain for backwards compat, please use FGameplayEffectConstants:: instead.
 	static UE_API const float INFINITE_DURATION;
 	static UE_API const float INSTANT_APPLICATION;
-	static UE_API const float NO_PERIOD;	
+	static UE_API const float NO_PERIOD;
 	static UE_API const float INVALID_LEVEL;
 
 	UE_DEPRECATED(5.3, "The implementation and method name did not match.  Use GetGrantedTags() to get the tags Granted to the Actor this GameplayEffect is applied to.")
@@ -2226,9 +2251,13 @@ public:
 	UPROPERTY(EditDefaultsOnly, Category=Duration)
 	EGameplayEffectDurationType DurationPolicy;
 
-	/** Duration in seconds. 0.0 for instantaneous effects; -1.0 for infinite duration. */
+	/** Duration in seconds. 0.0 for instantaneous effects; -1.0 for infinite duration. When applying stacks onto an existing active effect, the new spec's Duration is considered. */
 	UPROPERTY(EditDefaultsOnly, Category=Duration, meta=(EditCondition="DurationPolicy == EGameplayEffectDurationType::HasDuration", EditConditionHides))
 	FGameplayEffectModifierMagnitude DurationMagnitude;
+
+	/** MaxDuration in seconds. <= 0.0 for unlimited. When applying stacks onto an existing active effect, the new spec's MaxDuration is considered. */
+	UPROPERTY(EditDefaultsOnly, Category = Duration, meta = (EditCondition = "DurationPolicy == EGameplayEffectDurationType::HasDuration", EditConditionHides))
+	FGameplayEffectModifierMagnitude MaxDurationMagnitude;
 
 	/** Period in seconds. 0.0 for non-periodic effects */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Duration|Period", meta=(EditCondition="DurationPolicy != EGameplayEffectDurationType::Instant", EditConditionHides))
@@ -2264,7 +2293,7 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "Deprecated|GameplayEffect", meta = (DeprecatedProperty))
 	TArray<FConditionalGameplayEffect> ConditionalGameplayEffects;
 
-	/** Effects to apply when a stacking effect "overflows" its stack count through another attempted application. Added whether the overflow application succeeds or not. */
+	/** Effects to apply when a stacking effect "overflows" its stack count through another attempted application. Added whether the overflow application succeeds or not. Overflow occurs for each added stack if stack count limit is infinite (0 or -1)*/
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Stacking|Overflow", meta = (EditConditionHides, EditCondition = "StackingType != EGameplayEffectStackingType::None"))
 	TArray<TSubclassOf<UGameplayEffect>> OverflowEffects;
 
@@ -2369,11 +2398,13 @@ public:
 	//	Stacking
 	// ----------------------------------------------------------------------
 
+	// TODO: 5.11 Add EditCondition DurationPolicy to Stacking rules
 	/** How this GameplayEffect stacks with other instances of this same GameplayEffect */
+	UE_DEPRECATED(5.7, "Stacking Type will be made private, Please use GetStackingType.")
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = Stacking)
 	EGameplayEffectStackingType	StackingType;
 
-	/** Stack limit for StackingType */
+	/** Stack limit for StackingType. A value of -1 or 0 means no limit. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = Stacking, meta = (EditConditionHides, EditCondition = "StackingType != EGameplayEffectStackingType::None"))
 	int32 StackLimitCount;
 
@@ -2393,10 +2424,18 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = Stacking, meta = (EditConditionHides, EditCondition = "StackingType != EGameplayEffectStackingType::None"))
 	bool bFactorInStackCount;
 
+	/** return the stacking type defined from the data asset */
+	EGameplayEffectStackingType GetStackingType() const;
+
+#if WITH_EDITOR
+	/** Set stacking type */
+	void SetStackingType(EGameplayEffectStackingType InType);
+#endif
+
 	// ----------------------------------------------------------------------
 	//	Granted abilities
 	// ----------------------------------------------------------------------
-	
+
 	/** Policy for what abilities this GE will grant. */
 	UE_DEPRECATED(5.3, "GrantedAbilities are deprecated in favor of AbilitiesGameplayEffectComponent")
 	UPROPERTY(BlueprintReadOnly, Category = "Granted Abilities")

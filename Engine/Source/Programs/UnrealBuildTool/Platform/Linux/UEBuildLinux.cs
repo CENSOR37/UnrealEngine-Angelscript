@@ -103,6 +103,13 @@ namespace UnrealBuildTool
 		public bool bDisableDumpSyms = false;
 
 		/// <summary>
+		/// Whether to globally skip symbol stripping
+		/// </summary>
+		[CommandLine("-NoStripSymbols")]
+		[XmlConfigFile(Category = "BuildConfiguration", Name = "bDisableStripSymbols")]
+		public bool bDisableStripSymbols = false;
+
+		/// <summary>
 		/// Enables runtime ray tracing support.
 		/// </summary>
 		[ConfigFile(ConfigHierarchyType.Engine, "/Script/LinuxTargetPlatform.LinuxTargetSettings")]
@@ -149,6 +156,7 @@ namespace UnrealBuildTool
 
 		public bool bEnableRayTracing => Inner.bEnableRayTracing;
 
+		public bool bDisableStripSymbols => Inner.bDisableStripSymbols;
 #pragma warning restore CS1591
 		#endregion
 	}
@@ -606,11 +614,6 @@ namespace UnrealBuildTool
 		/// <returns>New toolchain instance.</returns>
 		public override UEToolChain CreateToolChain(ReadOnlyTargetRules Target)
 		{
-			if (Target.bIWYU)
-			{
-				return new IWYUToolChain(Target, Logger);
-			}
-
 			ClangToolChainOptions Options = ClangToolChainOptions.None;
 
 			if (Target.LinuxPlatform.bEnableAddressSanitizer)
@@ -653,6 +656,10 @@ namespace UnrealBuildTool
 			{
 				Options |= ClangToolChainOptions.DisableDumpSyms;
 			}
+			if (Target.LinuxPlatform.bDisableStripSymbols)
+			{
+				Options |= ClangToolChainOptions.DisableStripSymbols;
+			}
 			if (Target.LinuxPlatform.bEnableLibFuzzer)
 			{
 				Options |= ClangToolChainOptions.EnableLibFuzzer;
@@ -672,11 +679,6 @@ namespace UnrealBuildTool
 				{
 					Options |= ClangToolChainOptions.EnableThinLTO;
 				}
-			}
-			else if (Target.bPreferThinLTO)
-			{
-				// warn about ThinLTO not being useful on its own
-				Logger.LogWarning("Warning: bPreferThinLTO is set, but LTO is disabled. Flag will have no effect");
 			}
 
 			if (Target.bUseAutoRTFMCompiler)
@@ -705,7 +707,14 @@ namespace UnrealBuildTool
 				Log.ColorConsoleOutput = false;
 			}
 
-			return new LinuxToolChain(Target.Architecture, SDK, Options, Logger);
+			LinuxToolChain toolChain = new LinuxToolChain(Target.Architecture, SDK, Options, Logger);
+
+			if (Target.bIWYU)
+			{
+				return new IWYUToolChain(Target, toolChain, Logger);
+			}
+
+			return toolChain;
 		}
 
 		/// <inheritdoc/>

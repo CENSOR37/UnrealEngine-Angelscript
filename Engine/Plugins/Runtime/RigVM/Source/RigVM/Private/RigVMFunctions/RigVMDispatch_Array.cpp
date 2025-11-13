@@ -5,6 +5,7 @@
 #include "RigVMCore/RigVMStruct.h"
 #include "RigVMStringUtils.h"
 #include "Math/GuardedInt.h"
+#include "AutoRTFM.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RigVMDispatch_Array)
 #define LOCTEXT_NAMESPACE "RigVMDispatch_Array"
@@ -192,18 +193,17 @@ const TArray<FRigVMExecuteArgument>& FRigVMDispatch_ArrayBaseMutable::GetExecute
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayMake::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayMake::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if (Infos.IsEmpty())
+	if (CachedArgumentInfos.IsEmpty())
 	{
-		Infos.Emplace(CreateArgumentInfo(ValuesName, ERigVMPinDirection::Input));
-		Infos.Emplace(CreateArgumentInfo(ArrayName, ERigVMPinDirection::Output));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(ValuesName, ERigVMPinDirection::Input));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(ArrayName, ERigVMPinDirection::Output));
 	}
-	return Infos;
+	return CachedArgumentInfos;
 }
 
-FRigVMTemplateTypeMap FRigVMDispatch_ArrayMake::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex) const
+FRigVMTemplateTypeMap FRigVMDispatch_ArrayMake::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const
 {
 	check(InArgumentName == ValuesName || InArgumentName == ArrayName);
 	return {
@@ -263,7 +263,7 @@ FString FRigVMDispatch_ArrayMake::GetArgumentDefaultValue(const FName& InArgumen
 
 #endif
 
-FName FRigVMDispatch_ArrayMake::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const
+FName FRigVMDispatch_ArrayMake::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const
 {
 	if(InOperandIndex < InTotalOperands - 1)
 	{
@@ -276,7 +276,7 @@ FName FRigVMDispatch_ArrayMake::GetArgumentNameForOperandIndex(int32 InOperandIn
 void FRigVMDispatch_ArrayMake::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates)
 {
 	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles.Last().GetProperty());
-	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles.Last().GetData());
+	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles.Last().GetOutputData());
 
 	const int32 Num = Handles.Num() - 1;
 	if(InContext.IsValidArraySize(Num))
@@ -285,9 +285,9 @@ void FRigVMDispatch_ArrayMake::Execute(FRigVMExtendedExecuteContext& InContext, 
 
 		for(int32 Index = 0; Index < Num; Index++)
 		{
-			const uint8* SourceMemory = Handles[Index].GetData();
+			const uint8* SourceMemory = Handles[Index].GetInputData();
 			uint8* TargetMemory = ArrayHelper.GetRawPtr(Index);
-			URigVMMemoryStorage::CopyProperty(ArrayProperty->Inner, TargetMemory, Handles[Index].GetProperty(), SourceMemory);
+			URigVMMemoryStorage::CopyProperty(ArrayProperty->Inner, TargetMemory, Handles[Index].GetResolvedProperty(), SourceMemory);
 		}
 	}
 	else
@@ -298,23 +298,22 @@ void FRigVMDispatch_ArrayMake::Execute(FRigVMExtendedExecuteContext& InContext, 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FName FRigVMDispatch_ArrayReset::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const
+FName FRigVMDispatch_ArrayReset::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const
 {
 	check(InTotalOperands == 1);
 	return ArrayName;
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayReset::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayReset::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if(Infos.IsEmpty())
+	if(CachedArgumentInfos.IsEmpty())
 	{
-		Infos.Emplace(CreateArgumentInfo(ArrayName, ERigVMPinDirection::IO));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(ArrayName, ERigVMPinDirection::IO));
 	}
-	return Infos;
+	return CachedArgumentInfos;
 }
 
-FRigVMTemplateTypeMap FRigVMDispatch_ArrayReset::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex) const
+FRigVMTemplateTypeMap FRigVMDispatch_ArrayReset::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const
 {
 	check(InArgumentName == ArrayName);
 	return {
@@ -325,7 +324,7 @@ FRigVMTemplateTypeMap FRigVMDispatch_ArrayReset::OnNewArgumentType(const FName& 
 void FRigVMDispatch_ArrayReset::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates)
 {
 	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetProperty());
-	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetData());
+	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetOutputData());
 	ArrayHelper.Resize(0);
 }
 
@@ -349,7 +348,7 @@ FText FRigVMDispatch_ArrayReset::GetArgumentTooltip(const FName& InArgumentName,
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FName FRigVMDispatch_ArrayGetNum::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const
+FName FRigVMDispatch_ArrayGetNum::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const
 {
 	static const FLazyName ArgumentNames[] = {
 		ArrayName,
@@ -359,18 +358,17 @@ FName FRigVMDispatch_ArrayGetNum::GetArgumentNameForOperandIndex(int32 InOperand
 	return ArgumentNames[InOperandIndex];
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayGetNum::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayGetNum::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if(Infos.IsEmpty())
+	if(CachedArgumentInfos.IsEmpty())
 	{
-		Infos.Emplace( CreateArgumentInfo(ArrayName, ERigVMPinDirection::Input) );
-		Infos.Emplace( CreateArgumentInfo(NumName, ERigVMPinDirection::Output) );
+		CachedArgumentInfos.Emplace( CreateArgumentInfo(ArrayName, ERigVMPinDirection::Input) );
+		CachedArgumentInfos.Emplace( CreateArgumentInfo(NumName, ERigVMPinDirection::Output) );
 	}
-	return Infos;
+	return CachedArgumentInfos;
 }
 
-FRigVMTemplateTypeMap FRigVMDispatch_ArrayGetNum::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex) const
+FRigVMTemplateTypeMap FRigVMDispatch_ArrayGetNum::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const
 {
 	check(InArgumentName == ArrayName);
 	return {
@@ -381,9 +379,9 @@ FRigVMTemplateTypeMap FRigVMDispatch_ArrayGetNum::OnNewArgumentType(const FName&
 
 void FRigVMDispatch_ArrayGetNum::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates)
 {
-	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetProperty());
-	const FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetData());
-	int32* Num = (int32*)Handles[1].GetData();
+	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetResolvedProperty());
+	const FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetInputData());
+	int32* Num = (int32*)Handles[1].GetOutputData();
 	*Num = ArrayHelper.Num();
 }
 
@@ -411,7 +409,7 @@ FText FRigVMDispatch_ArrayGetNum::GetArgumentTooltip(const FName& InArgumentName
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FName FRigVMDispatch_ArraySetNum::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const
+FName FRigVMDispatch_ArraySetNum::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const
 {
 	static const FLazyName ArgumentNames[] = {
 		ArrayName,
@@ -421,18 +419,17 @@ FName FRigVMDispatch_ArraySetNum::GetArgumentNameForOperandIndex(int32 InOperand
 	return ArgumentNames[InOperandIndex];
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArraySetNum::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArraySetNum::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if (Infos.IsEmpty())
+	if (CachedArgumentInfos.IsEmpty())
 	{
-		Infos.Emplace(CreateArgumentInfo(ArrayName, ERigVMPinDirection::IO));
-		Infos.Emplace(CreateArgumentInfo(NumName, ERigVMPinDirection::Input));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(ArrayName, ERigVMPinDirection::IO));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(NumName, ERigVMPinDirection::Input));
 	};
-	return Infos;
+	return CachedArgumentInfos;
 }
 
-FRigVMTemplateTypeMap FRigVMDispatch_ArraySetNum::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex) const
+FRigVMTemplateTypeMap FRigVMDispatch_ArraySetNum::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const
 {
 	check(InArgumentName == ArrayName);
 	return {
@@ -444,8 +441,8 @@ FRigVMTemplateTypeMap FRigVMDispatch_ArraySetNum::OnNewArgumentType(const FName&
 void FRigVMDispatch_ArraySetNum::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates)
 {
 	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetProperty());
-	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetData());
-	const int32* Num = (int32*)Handles[1].GetData();
+	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetOutputData());
+	const int32* Num = (const int32*)Handles[1].GetInputData();
 	if(InContext.IsValidArraySize(*Num))
 	{
 		ArrayHelper.Resize(*Num);
@@ -476,7 +473,7 @@ FText FRigVMDispatch_ArraySetNum::GetArgumentTooltip(const FName& InArgumentName
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FName FRigVMDispatch_ArrayInit::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const
+FName FRigVMDispatch_ArrayInit::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const
 {
 	static const FLazyName ArgumentNames[] = {
 		ArrayName,
@@ -487,35 +484,34 @@ FName FRigVMDispatch_ArrayInit::GetArgumentNameForOperandIndex(int32 InOperandIn
 	return ArgumentNames[InOperandIndex];
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayInit::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayInit::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if (Infos.IsEmpty())
+	if (CachedArgumentInfos.IsEmpty())
 	{
-		Infos.Emplace(CreateArgumentInfo(ArrayName, ERigVMPinDirection::IO));
-		Infos.Emplace(CreateArgumentInfo(NumName, ERigVMPinDirection::Input));
-		Infos.Emplace(CreateArgumentInfo(ElementName, ERigVMPinDirection::Input));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(ArrayName, ERigVMPinDirection::IO));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(NumName, ERigVMPinDirection::Input));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(ElementName, ERigVMPinDirection::Input));
 	};
-	return Infos;
+	return CachedArgumentInfos;
 }
 
-FRigVMTemplateTypeMap FRigVMDispatch_ArrayInit::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex) const
+FRigVMTemplateTypeMap FRigVMDispatch_ArrayInit::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const
 {
 	check(InArgumentName == ArrayName);
 	return {
 		{ArrayName, InTypeIndex},
 		{NumName, RigVMTypeUtils::TypeIndex::Int32},
-		{ElementName, FRigVMRegistry_NoLock::GetForRead().GetBaseTypeFromArrayTypeIndex_NoLock(InTypeIndex)}
+		{ElementName, InRegistry->GetBaseTypeFromArrayTypeIndex_NoLock(InTypeIndex)}
 	};
 }
 
 void FRigVMDispatch_ArrayInit::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates)
 {
 	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetProperty());
-	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetData());
-	const int32* Num = (int32*)Handles[1].GetData();
-	const FProperty* ValueProperty = Handles[2].GetProperty();
-	const uint8* ValueData = Handles[2].GetData();
+	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetOutputData());
+	const int32* Num = (const int32*)Handles[1].GetInputData();
+	const FProperty* ValueProperty = Handles[2].GetResolvedProperty();
+	const uint8* ValueData = Handles[2].GetInputData();
 
 	if(InContext.IsValidArraySize(*Num))
 	{
@@ -555,7 +551,7 @@ FText FRigVMDispatch_ArrayInit::GetArgumentTooltip(const FName& InArgumentName, 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FName FRigVMDispatch_ArrayGetAtIndex::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const
+FName FRigVMDispatch_ArrayGetAtIndex::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const
 {
 	static const FLazyName ArgumentNames[] = {
 		ArrayName,
@@ -566,19 +562,18 @@ FName FRigVMDispatch_ArrayGetAtIndex::GetArgumentNameForOperandIndex(int32 InOpe
 	return ArgumentNames[InOperandIndex];
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayGetAtIndex::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayGetAtIndex::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if (Infos.IsEmpty())
+	if (CachedArgumentInfos.IsEmpty())
 	{
-		Infos.Emplace( CreateArgumentInfo(ArrayName, ERigVMPinDirection::Input) );
-		Infos.Emplace( CreateArgumentInfo(IndexName, ERigVMPinDirection::Input) );
-		Infos.Emplace( CreateArgumentInfo(ElementName, ERigVMPinDirection::Output) );
+		CachedArgumentInfos.Emplace( CreateArgumentInfo(ArrayName, ERigVMPinDirection::Input) );
+		CachedArgumentInfos.Emplace( CreateArgumentInfo(IndexName, ERigVMPinDirection::Input) );
+		CachedArgumentInfos.Emplace( CreateArgumentInfo(ElementName, ERigVMPinDirection::Output) );
 	}
-	return Infos;
+	return CachedArgumentInfos;
 }
 
-FRigVMTemplateTypeMap FRigVMDispatch_ArrayGetAtIndex::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex) const
+FRigVMTemplateTypeMap FRigVMDispatch_ArrayGetAtIndex::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const
 {
 	check(InArgumentName == ArrayName || InArgumentName == ElementName);
 
@@ -587,12 +582,12 @@ FRigVMTemplateTypeMap FRigVMDispatch_ArrayGetAtIndex::OnNewArgumentType(const FN
 		return {
 			{ArrayName, InTypeIndex},
 			{IndexName, RigVMTypeUtils::TypeIndex::Int32},
-			{ElementName, FRigVMRegistry_NoLock::GetForRead().GetBaseTypeFromArrayTypeIndex_NoLock(InTypeIndex)}
+			{ElementName, InRegistry->GetBaseTypeFromArrayTypeIndex_NoLock(InTypeIndex)}
 		};
 	}
 
 	return {
-		{ArrayName, FRigVMRegistry_NoLock::GetForRead().GetArrayTypeFromBaseTypeIndex_NoLock(InTypeIndex)},
+		{ArrayName, InRegistry->GetArrayTypeFromBaseTypeIndex_NoLock(InTypeIndex)},
 		{IndexName, RigVMTypeUtils::TypeIndex::Int32},
 		{ElementName, InTypeIndex}
 	};
@@ -600,14 +595,15 @@ FRigVMTemplateTypeMap FRigVMDispatch_ArrayGetAtIndex::OnNewArgumentType(const FN
 
 void FRigVMDispatch_ArrayGetAtIndex::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates)
 {
-	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetProperty());
-	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetData());
-	int32 Index = *(int32*)Handles[1].GetData();
-	uint8* TargetMemory = Handles[2].GetData();
+	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetResolvedProperty());
+	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetInputData());
+	const int32 Index = *(const int32*)Handles[1].GetInputData();
+	int32 OutIndex = Index;
+	uint8* TargetMemory = Handles[2].GetOutputData();
 
-	if(InContext.IsValidArrayIndex(Index, ArrayHelper))
+	if(InContext.IsValidArrayIndex(OutIndex, ArrayHelper))
 	{
-		const uint8* SourceMemory = ArrayHelper.GetRawPtr(Index);
+		const uint8* SourceMemory = ArrayHelper.GetRawPtr(OutIndex);
 		URigVMMemoryStorage::CopyProperty(Handles[2].GetProperty(), TargetMemory, ArrayProperty->Inner, SourceMemory);
 	}
 }
@@ -640,7 +636,7 @@ FText FRigVMDispatch_ArrayGetAtIndex::GetArgumentTooltip(const FName& InArgument
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FName FRigVMDispatch_ArraySetAtIndex::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const
+FName FRigVMDispatch_ArraySetAtIndex::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const
 {
 	static const FLazyName ArgumentNames[] = {
 		ArrayName,
@@ -651,19 +647,18 @@ FName FRigVMDispatch_ArraySetAtIndex::GetArgumentNameForOperandIndex(int32 InOpe
 	return ArgumentNames[InOperandIndex];
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArraySetAtIndex::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArraySetAtIndex::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if (Infos.IsEmpty())
+	if (CachedArgumentInfos.IsEmpty())
 	{
-		Infos.Emplace( CreateArgumentInfo(ArrayName, ERigVMPinDirection::IO) );
-		Infos.Emplace( CreateArgumentInfo(IndexName, ERigVMPinDirection::Input) );
-		Infos.Emplace( CreateArgumentInfo(ElementName, ERigVMPinDirection::Input) );
+		CachedArgumentInfos.Emplace( CreateArgumentInfo(ArrayName, ERigVMPinDirection::IO) );
+		CachedArgumentInfos.Emplace( CreateArgumentInfo(IndexName, ERigVMPinDirection::Input) );
+		CachedArgumentInfos.Emplace( CreateArgumentInfo(ElementName, ERigVMPinDirection::Input) );
 	}
-	return Infos;
+	return CachedArgumentInfos;
 }
 
-FRigVMTemplateTypeMap FRigVMDispatch_ArraySetAtIndex::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex) const
+FRigVMTemplateTypeMap FRigVMDispatch_ArraySetAtIndex::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const
 {
 	check(InArgumentName == ArrayName || InArgumentName == ElementName);
 
@@ -672,12 +667,12 @@ FRigVMTemplateTypeMap FRigVMDispatch_ArraySetAtIndex::OnNewArgumentType(const FN
 		return {
 			{ArrayName, InTypeIndex},
 			{IndexName, RigVMTypeUtils::TypeIndex::Int32},
-			{ElementName, FRigVMRegistry_NoLock::GetForRead().GetBaseTypeFromArrayTypeIndex_NoLock(InTypeIndex)}
+			{ElementName, InRegistry->GetBaseTypeFromArrayTypeIndex_NoLock(InTypeIndex)}
 		};
 	}
 
 	return {
-		{ArrayName, FRigVMRegistry_NoLock::GetForRead().GetArrayTypeFromBaseTypeIndex_NoLock(InTypeIndex)},
+		{ArrayName, InRegistry->GetArrayTypeFromBaseTypeIndex_NoLock(InTypeIndex)},
 		{IndexName, RigVMTypeUtils::TypeIndex::Int32},
 		{ElementName, InTypeIndex}
 	};
@@ -686,14 +681,15 @@ FRigVMTemplateTypeMap FRigVMDispatch_ArraySetAtIndex::OnNewArgumentType(const FN
 void FRigVMDispatch_ArraySetAtIndex::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates)
 {
 	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetProperty());
-	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetData());
-	int32 Index = *(int32*)Handles[1].GetData();
-	const uint8* SourceMemory = Handles[2].GetData();
+	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetOutputData());
+	const int32 Index = *(const int32*)Handles[1].GetInputData();
+	int32 OutIndex = Index;
+	const uint8* SourceMemory = Handles[2].GetInputData();
 
-	if(InContext.IsValidArrayIndex(Index, ArrayHelper))
+	if(InContext.IsValidArrayIndex(OutIndex, ArrayHelper))
 	{
-		uint8* TargetMemory = ArrayHelper.GetRawPtr(Index);
-		URigVMMemoryStorage::CopyProperty(ArrayProperty->Inner, TargetMemory, Handles[2].GetProperty(), SourceMemory);
+		uint8* TargetMemory = ArrayHelper.GetRawPtr(OutIndex);
+		URigVMMemoryStorage::CopyProperty(ArrayProperty->Inner, TargetMemory, Handles[2].GetResolvedProperty(), SourceMemory);
 	}
 }
 
@@ -725,7 +721,7 @@ FText FRigVMDispatch_ArraySetAtIndex::GetArgumentTooltip(const FName& InArgument
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FName FRigVMDispatch_ArrayAdd::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const
+FName FRigVMDispatch_ArrayAdd::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const
 {
 	static const FLazyName ArgumentNames[] = {
 		ArrayName,
@@ -736,30 +732,29 @@ FName FRigVMDispatch_ArrayAdd::GetArgumentNameForOperandIndex(int32 InOperandInd
 	return ArgumentNames[InOperandIndex];
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayAdd::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayAdd::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if (Infos.IsEmpty())
+	if (CachedArgumentInfos.IsEmpty())
 	{
-		Infos.Emplace( CreateArgumentInfo(ArrayName, ERigVMPinDirection::IO) );
-		Infos.Emplace( CreateArgumentInfo(ElementName, ERigVMPinDirection::Input) );
-		Infos.Emplace( CreateArgumentInfo(IndexName, ERigVMPinDirection::Output) );
+		CachedArgumentInfos.Emplace( CreateArgumentInfo(ArrayName, ERigVMPinDirection::IO) );
+		CachedArgumentInfos.Emplace( CreateArgumentInfo(ElementName, ERigVMPinDirection::Input) );
+		CachedArgumentInfos.Emplace( CreateArgumentInfo(IndexName, ERigVMPinDirection::Output) );
 	}
-	return Infos;
+	return CachedArgumentInfos;
 }
 
 void FRigVMDispatch_ArrayAdd::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates)
 {
 	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetProperty());
-	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetData());
-	const uint8* SourceMemory = Handles[1].GetData();
-	int32& Index = *(int32*)Handles[2].GetData();
+	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetOutputData());
+	const uint8* SourceMemory = Handles[1].GetInputData();
+	int32& Index = *(int32*)Handles[2].GetOutputData();
 
 	if(InContext.IsValidArraySize(ArrayHelper.Num() + 1))
 	{
 		Index = ArrayHelper.AddValue();
 		uint8* TargetMemory = ArrayHelper.GetRawPtr(Index);
-		URigVMMemoryStorage::CopyProperty(ArrayProperty->Inner, TargetMemory, Handles[1].GetProperty(), SourceMemory);
+		URigVMMemoryStorage::CopyProperty(ArrayProperty->Inner, TargetMemory, Handles[1].GetResolvedProperty(), SourceMemory);
 	}
 	else
 	{
@@ -798,9 +793,9 @@ FText FRigVMDispatch_ArrayAdd::GetArgumentTooltip(const FName& InArgumentName, T
 void FRigVMDispatch_ArrayInsert::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates)
 {
 	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetProperty());
-	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetData());
-	int32 Index = *(int32*)Handles[1].GetData();
-	const uint8* SourceMemory = Handles[2].GetData();
+	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetOutputData());
+	int32 Index = *(int32*)Handles[1].GetOutputData();
+	const uint8* SourceMemory = Handles[2].GetInputData();
 
 	if(InContext.IsValidArraySize(ArrayHelper.Num() + 1))
 	{
@@ -814,7 +809,7 @@ void FRigVMDispatch_ArrayInsert::Execute(FRigVMExtendedExecuteContext& InContext
 		ArrayHelper.InsertValues(Index, 1);
 
 		uint8* TargetMemory = ArrayHelper.GetRawPtr(Index);
-		URigVMMemoryStorage::CopyProperty(ArrayProperty->Inner, TargetMemory, Handles[2].GetProperty(), SourceMemory);
+		URigVMMemoryStorage::CopyProperty(ArrayProperty->Inner, TargetMemory, Handles[2].GetResolvedProperty(), SourceMemory);
 	}
 }
 
@@ -846,7 +841,7 @@ FText FRigVMDispatch_ArrayInsert::GetArgumentTooltip(const FName& InArgumentName
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FName FRigVMDispatch_ArrayRemove::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const
+FName FRigVMDispatch_ArrayRemove::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const
 {
 	static const FLazyName ArgumentNames[] = {
 		ArrayName,
@@ -856,18 +851,17 @@ FName FRigVMDispatch_ArrayRemove::GetArgumentNameForOperandIndex(int32 InOperand
 	return ArgumentNames[InOperandIndex];
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayRemove::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayRemove::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if (Infos.IsEmpty())
+	if (CachedArgumentInfos.IsEmpty())
 	{
-		Infos.Emplace( CreateArgumentInfo(ArrayName, ERigVMPinDirection::IO) );
-		Infos.Emplace( CreateArgumentInfo(IndexName, ERigVMPinDirection::Input) );
+		CachedArgumentInfos.Emplace( CreateArgumentInfo(ArrayName, ERigVMPinDirection::IO) );
+		CachedArgumentInfos.Emplace( CreateArgumentInfo(IndexName, ERigVMPinDirection::Input) );
 	}
-	return Infos;
+	return CachedArgumentInfos;
 }
 
-FRigVMTemplateTypeMap FRigVMDispatch_ArrayRemove::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex) const
+FRigVMTemplateTypeMap FRigVMDispatch_ArrayRemove::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const
 {
 	check(InArgumentName == ArrayName);
 
@@ -880,12 +874,13 @@ FRigVMTemplateTypeMap FRigVMDispatch_ArrayRemove::OnNewArgumentType(const FName&
 void FRigVMDispatch_ArrayRemove::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates)
 {
 	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetProperty());
-	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetData());
-	int32 Index = *(int32*)Handles[1].GetData();
+	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetOutputData());
+	const int32 Index = *(const int32*)Handles[1].GetInputData();
+	int32 OutIndex = Index;
 
-	if(InContext.IsValidArrayIndex(Index, ArrayHelper))
+	if(InContext.IsValidArrayIndex(OutIndex, ArrayHelper))
 	{
-		ArrayHelper.RemoveValues(Index, 1);
+		ArrayHelper.RemoveValues(OutIndex, 1);
 	}
 }
 
@@ -916,7 +911,7 @@ FText FRigVMDispatch_ArrayRemove::GetArgumentTooltip(const FName& InArgumentName
 void FRigVMDispatch_ArrayReverse::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates)
 {
 	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetProperty());
-	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetData());
+	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetOutputData());
 	for(int32 A=0, B=ArrayHelper.Num()-1; A<B; A++, B--)
 	{
 		ArrayHelper.SwapValues(A, B);
@@ -943,7 +938,7 @@ FText FRigVMDispatch_ArrayReverse::GetArgumentTooltip(const FName& InArgumentNam
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FName FRigVMDispatch_ArrayFind::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const
+FName FRigVMDispatch_ArrayFind::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const
 {
 	static const FLazyName ArgumentNames[] = {
 		ArrayName,
@@ -955,20 +950,19 @@ FName FRigVMDispatch_ArrayFind::GetArgumentNameForOperandIndex(int32 InOperandIn
 	return ArgumentNames[InOperandIndex];
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayFind::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayFind::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if (Infos.IsEmpty())
+	if (CachedArgumentInfos.IsEmpty())
 	{
-		Infos.Emplace(CreateArgumentInfo(ArrayName, ERigVMPinDirection::Input));
-		Infos.Emplace(CreateArgumentInfo(ElementName, ERigVMPinDirection::Input));
-		Infos.Emplace(CreateArgumentInfo(IndexName, ERigVMPinDirection::Output));
-		Infos.Emplace(CreateArgumentInfo(SuccessName, ERigVMPinDirection::Output));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(ArrayName, ERigVMPinDirection::Input));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(ElementName, ERigVMPinDirection::Input));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(IndexName, ERigVMPinDirection::Output));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(SuccessName, ERigVMPinDirection::Output));
 	}
-	return Infos;
+	return CachedArgumentInfos;
 }
 
-FRigVMTemplateTypeMap FRigVMDispatch_ArrayFind::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex) const
+FRigVMTemplateTypeMap FRigVMDispatch_ArrayFind::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const
 {
 	check(InArgumentName == ArrayName || InArgumentName == ElementName);
 
@@ -976,14 +970,14 @@ FRigVMTemplateTypeMap FRigVMDispatch_ArrayFind::OnNewArgumentType(const FName& I
 	{
 		return {
 			{ArrayName, InTypeIndex},
-			{ElementName, FRigVMRegistry_NoLock::GetForRead().GetBaseTypeFromArrayTypeIndex_NoLock(InTypeIndex)},
+			{ElementName, InRegistry->GetBaseTypeFromArrayTypeIndex_NoLock(InTypeIndex)},
 			{IndexName, RigVMTypeUtils::TypeIndex::Int32},
 			{SuccessName, RigVMTypeUtils::TypeIndex::Bool}
 		};
 	}
 
 	return {
-		{ArrayName, FRigVMRegistry_NoLock::GetForRead().GetArrayTypeFromBaseTypeIndex_NoLock(InTypeIndex)},
+		{ArrayName, InRegistry->GetArrayTypeFromBaseTypeIndex_NoLock(InTypeIndex)},
 		{ElementName, InTypeIndex},
 		{IndexName, RigVMTypeUtils::TypeIndex::Int32},
 		{SuccessName, RigVMTypeUtils::TypeIndex::Bool}
@@ -992,20 +986,20 @@ FRigVMTemplateTypeMap FRigVMDispatch_ArrayFind::OnNewArgumentType(const FName& I
 
 void FRigVMDispatch_ArrayFind::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates)
 {
-	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetProperty());
-	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetData());
-	int32& Index = *(int32*)Handles[2].GetData();
-	bool& bSuccess = *(bool*)Handles[3].GetData();
+	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetResolvedProperty());
+	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetInputData());
+	int32& Index = *(int32*)Handles[2].GetOutputData();
+	bool& bSuccess = *(bool*)Handles[3].GetOutputData();
 
 	Index = INDEX_NONE;
 	bSuccess = false;
 
-	const FProperty* PropertyA = Handles[1].GetProperty();
+	const FProperty* PropertyA = Handles[1].GetResolvedProperty();
 	const FProperty* PropertyB = ArrayProperty->Inner;
 
 	if(PropertyA->SameType(PropertyB))
 	{
-		const uint8* MemoryA = Handles[1].GetData();
+		const uint8* MemoryA = Handles[1].GetInputData();
 
 		for(int32 ElementIndex = 0; ElementIndex < ArrayHelper.Num(); ElementIndex++)
 		{
@@ -1057,7 +1051,7 @@ FText FRigVMDispatch_ArrayFind::GetArgumentTooltip(const FName& InArgumentName, 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FName FRigVMDispatch_ArrayAppend::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const
+FName FRigVMDispatch_ArrayAppend::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const
 {
 	static const FLazyName ArgumentNames[] = {
 		ArrayName,
@@ -1067,19 +1061,18 @@ FName FRigVMDispatch_ArrayAppend::GetArgumentNameForOperandIndex(int32 InOperand
 	return ArgumentNames[InOperandIndex];
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayAppend::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayAppend::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if (Infos.IsEmpty())
+	if (CachedArgumentInfos.IsEmpty())
 	{
-		Infos.Emplace(CreateArgumentInfo(ArrayName, ERigVMPinDirection::IO));
-		Infos.Emplace(CreateArgumentInfo(OtherName, ERigVMPinDirection::Input));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(ArrayName, ERigVMPinDirection::IO));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(OtherName, ERigVMPinDirection::Input));
 	}
-	return Infos;
+	return CachedArgumentInfos;
 }
 
 
-FRigVMTemplateTypeMap FRigVMDispatch_ArrayAppend::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex) const
+FRigVMTemplateTypeMap FRigVMDispatch_ArrayAppend::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const
 {
 	check(InArgumentName == ArrayName || InArgumentName == OtherName);
 
@@ -1091,13 +1084,13 @@ FRigVMTemplateTypeMap FRigVMDispatch_ArrayAppend::OnNewArgumentType(const FName&
 
 void FRigVMDispatch_ArrayAppend::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates)
 {
-	const FArrayProperty* SourceArrayProperty = CastFieldChecked<FArrayProperty>(Handles[1].GetProperty());
-	FScriptArrayHelper SourceArrayHelper(SourceArrayProperty, Handles[1].GetData());
+	const FArrayProperty* SourceArrayProperty = CastFieldChecked<FArrayProperty>(Handles[1].GetResolvedProperty());
+	FScriptArrayHelper SourceArrayHelper(SourceArrayProperty, Handles[1].GetInputData());
 
 	if(SourceArrayHelper.Num() > 0)
 	{
 		const FArrayProperty* TargetArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetProperty());
-		FScriptArrayHelper TargetArrayHelper(TargetArrayProperty, Handles[0].GetData());
+		FScriptArrayHelper TargetArrayHelper(TargetArrayProperty, Handles[0].GetOutputData());
 
 		if(InContext.IsValidArraySize(TargetArrayHelper.Num() + SourceArrayHelper.Num()))
 		{
@@ -1140,7 +1133,7 @@ FText FRigVMDispatch_ArrayAppend::GetArgumentTooltip(const FName& InArgumentName
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FName FRigVMDispatch_ArrayClone::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const
+FName FRigVMDispatch_ArrayClone::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const
 {
 	static const FLazyName ArgumentNames[] = {
 		ArrayName,
@@ -1150,18 +1143,17 @@ FName FRigVMDispatch_ArrayClone::GetArgumentNameForOperandIndex(int32 InOperandI
 	return ArgumentNames[InOperandIndex];
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayClone::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayClone::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if (Infos.IsEmpty())
+	if (CachedArgumentInfos.IsEmpty())
 	{
-		Infos.Emplace(CreateArgumentInfo(ArrayName, ERigVMPinDirection::Input));
-		Infos.Emplace(CreateArgumentInfo(CloneName, ERigVMPinDirection::Output));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(ArrayName, ERigVMPinDirection::Input));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(CloneName, ERigVMPinDirection::Output));
 	}
-	return Infos;
+	return CachedArgumentInfos;
 }
 
-FRigVMTemplateTypeMap FRigVMDispatch_ArrayClone::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex) const
+FRigVMTemplateTypeMap FRigVMDispatch_ArrayClone::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const
 {
 	check(InArgumentName == ArrayName || InArgumentName == CloneName);
 
@@ -1173,10 +1165,10 @@ FRigVMTemplateTypeMap FRigVMDispatch_ArrayClone::OnNewArgumentType(const FName& 
 
 void FRigVMDispatch_ArrayClone::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates)
 {
-	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetProperty());
-	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetData());
+	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetResolvedProperty());
+	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetInputData());
 	const FArrayProperty* CloneProperty = CastFieldChecked<FArrayProperty>(Handles[1].GetProperty());
-	FScriptArrayHelper CloneHelper(CloneProperty, Handles[1].GetData());
+	FScriptArrayHelper CloneHelper(CloneProperty, Handles[1].GetOutputData());
 
 	CloneHelper.Resize(ArrayHelper.Num());
 	if(ArrayHelper.Num() > 0)
@@ -1218,13 +1210,13 @@ FText FRigVMDispatch_ArrayClone::GetArgumentTooltip(const FName& InArgumentName,
 
 void FRigVMDispatch_ArrayUnion::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates)
 {
-	const FArrayProperty* OtherProperty = CastFieldChecked<FArrayProperty>(Handles[1].GetProperty());
-	FScriptArrayHelper OtherHelper(OtherProperty, Handles[1].GetData());
+	const FArrayProperty* OtherProperty = CastFieldChecked<FArrayProperty>(Handles[1].GetResolvedProperty());
+	FScriptArrayHelper OtherHelper(OtherProperty, Handles[1].GetInputData());
 
 	if(OtherHelper.Num() > 0)
 	{
 		const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetProperty());
-		FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetData());
+		FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetOutputData());
 
 		const FProperty* ArrayElementProperty = ArrayProperty->Inner;
 		const FProperty* OtherElementProperty = OtherProperty->Inner;
@@ -1325,7 +1317,7 @@ FText FRigVMDispatch_ArrayUnion::GetArgumentTooltip(const FName& InArgumentName,
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FName FRigVMDispatch_ArrayDifference::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const
+FName FRigVMDispatch_ArrayDifference::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const
 {
 	static const FLazyName ArgumentNames[] = {
 		ArrayName,
@@ -1336,19 +1328,18 @@ FName FRigVMDispatch_ArrayDifference::GetArgumentNameForOperandIndex(int32 InOpe
 	return ArgumentNames[InOperandIndex];
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayDifference::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayDifference::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if (Infos.IsEmpty())
+	if (CachedArgumentInfos.IsEmpty())
 	{
-		Infos.Emplace(CreateArgumentInfo(ArrayName, ERigVMPinDirection::Input));
-		Infos.Emplace(CreateArgumentInfo(OtherName, ERigVMPinDirection::Input));
-		Infos.Emplace(CreateArgumentInfo(ResultName, ERigVMPinDirection::Output));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(ArrayName, ERigVMPinDirection::Input));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(OtherName, ERigVMPinDirection::Input));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(ResultName, ERigVMPinDirection::Output));
 	}
-	return Infos;
+	return CachedArgumentInfos;
 }
 
-FRigVMTemplateTypeMap FRigVMDispatch_ArrayDifference::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex) const
+FRigVMTemplateTypeMap FRigVMDispatch_ArrayDifference::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const
 {
 	check(InArgumentName == ArrayName || InArgumentName == OtherName || InArgumentName == ResultName);
 
@@ -1361,12 +1352,12 @@ FRigVMTemplateTypeMap FRigVMDispatch_ArrayDifference::OnNewArgumentType(const FN
 
 void FRigVMDispatch_ArrayDifference::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates)
 {
-	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetProperty());
-	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetData());
-	const FArrayProperty* OtherProperty = CastFieldChecked<FArrayProperty>(Handles[1].GetProperty());
-	FScriptArrayHelper OtherHelper(OtherProperty, Handles[1].GetData());
+	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetResolvedProperty());
+	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetInputData());
+	const FArrayProperty* OtherProperty = CastFieldChecked<FArrayProperty>(Handles[1].GetResolvedProperty());
+	FScriptArrayHelper OtherHelper(OtherProperty, Handles[1].GetInputData());
 	const FArrayProperty* ResultProperty = CastFieldChecked<FArrayProperty>(Handles[2].GetProperty());
-	FScriptArrayHelper ResultHelper(ResultProperty, Handles[2].GetData());
+	FScriptArrayHelper ResultHelper(ResultProperty, Handles[2].GetOutputData());
 
 	const FProperty* ArrayElementProperty = ArrayProperty->Inner;
 	const FProperty* OtherElementProperty = OtherProperty->Inner;
@@ -1435,12 +1426,12 @@ FText FRigVMDispatch_ArrayDifference::GetArgumentTooltip(const FName& InArgument
 
 void FRigVMDispatch_ArrayIntersection::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates)
 {
-	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetProperty());
-	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetData());
-	const FArrayProperty* OtherProperty = CastFieldChecked<FArrayProperty>(Handles[1].GetProperty());
-	FScriptArrayHelper OtherHelper(OtherProperty, Handles[1].GetData());
+	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetResolvedProperty());
+	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetInputData());
+	const FArrayProperty* OtherProperty = CastFieldChecked<FArrayProperty>(Handles[1].GetResolvedProperty());
+	FScriptArrayHelper OtherHelper(OtherProperty, Handles[1].GetInputData());
 	const FArrayProperty* ResultProperty = CastFieldChecked<FArrayProperty>(Handles[2].GetProperty());
-	FScriptArrayHelper ResultHelper(ResultProperty, Handles[2].GetData());
+	FScriptArrayHelper ResultHelper(ResultProperty, Handles[2].GetOutputData());
 
 	const FProperty* ArrayElementProperty = ArrayProperty->Inner;
 	const FProperty* ResultElementProperty = ResultProperty->Inner;
@@ -1493,7 +1484,7 @@ FText FRigVMDispatch_ArrayIntersection::GetArgumentTooltip(const FName& InArgume
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FName FRigVMDispatch_ArrayIterator::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const
+FName FRigVMDispatch_ArrayIterator::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const
 {
 	static const FLazyName ArgumentNames[] = {
 		ArrayName,
@@ -1507,25 +1498,25 @@ FName FRigVMDispatch_ArrayIterator::GetArgumentNameForOperandIndex(int32 InOpera
 	return ArgumentNames[InOperandIndex];
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayIterator::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_ArrayIterator::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if (Infos.IsEmpty())
+	if (CachedArgumentInfos.IsEmpty())
 	{
-		Infos.Emplace(CreateArgumentInfo(ArrayName, ERigVMPinDirection::Input));
-		Infos.Emplace(CreateArgumentInfo(ElementName, ERigVMPinDirection::Output));
-		Infos.Emplace(CreateArgumentInfo(IndexName, ERigVMPinDirection::Output));
-		Infos.Emplace(CreateArgumentInfo(CountName, ERigVMPinDirection::Output));
-		Infos.Emplace(CreateArgumentInfo(RatioName, ERigVMPinDirection::Output));
-		Infos.Emplace(FRigVMStruct::ControlFlowBlockToRunName, ERigVMPinDirection::Hidden, RigVMTypeUtils::TypeIndex::FName);
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(ArrayName, ERigVMPinDirection::Input));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(ElementName, ERigVMPinDirection::Output));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(IndexName, ERigVMPinDirection::Output));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(CountName, ERigVMPinDirection::Output));
+		CachedArgumentInfos.Emplace(CreateArgumentInfo(RatioName, ERigVMPinDirection::Output));
+		CachedArgumentInfos.Emplace(FRigVMStruct::ControlFlowBlockToRunName, ERigVMPinDirection::Hidden, RigVMTypeUtils::TypeIndex::FName);
 	}
-	return Infos;
+	return CachedArgumentInfos;
 }
 
 const TArray<FRigVMExecuteArgument>& FRigVMDispatch_ArrayIterator::GetExecuteArguments_Impl(
 	const FRigVMDispatchContext& InContext) const
 {
-	static TArray<FRigVMExecuteArgument> ExecuteArguments;
+	UE_AUTORTFM_DECLARE_THREAD_LOCAL_VAR(TArray<FRigVMExecuteArgument>, ExecuteArguments);
+
 	if(ExecuteArguments.IsEmpty())
 	{
 		ExecuteArguments = FRigVMDispatch_ArrayBaseMutable::GetExecuteArguments_Impl(InContext);
@@ -1547,7 +1538,7 @@ const bool FRigVMDispatch_ArrayIterator::IsControlFlowBlockSliced(const FName& I
 }
 
 FRigVMTemplateTypeMap FRigVMDispatch_ArrayIterator::OnNewArgumentType(const FName& InArgumentName,
-	TRigVMTypeIndex InTypeIndex) const
+	TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const
 {
 	check(InArgumentName == ArrayName || InArgumentName == ElementName);
 
@@ -1555,7 +1546,7 @@ FRigVMTemplateTypeMap FRigVMDispatch_ArrayIterator::OnNewArgumentType(const FNam
 	{
 		return {
 			{ArrayName, InTypeIndex},
-			{ElementName, FRigVMRegistry_NoLock::GetForRead().GetBaseTypeFromArrayTypeIndex_NoLock(InTypeIndex)},
+			{ElementName, InRegistry->GetBaseTypeFromArrayTypeIndex_NoLock(InTypeIndex)},
 			{IndexName, RigVMTypeUtils::TypeIndex::Int32},
 			{CountName, RigVMTypeUtils::TypeIndex::Int32},
 			{RatioName, RigVMTypeUtils::TypeIndex::Float},
@@ -1564,7 +1555,7 @@ FRigVMTemplateTypeMap FRigVMDispatch_ArrayIterator::OnNewArgumentType(const FNam
 	}
 
 	return {
-		{ArrayName, FRigVMRegistry_NoLock::GetForRead().GetArrayTypeFromBaseTypeIndex_NoLock(InTypeIndex)},
+		{ArrayName, InRegistry->GetArrayTypeFromBaseTypeIndex_NoLock(InTypeIndex)},
 		{ElementName, InTypeIndex},
 		{IndexName, RigVMTypeUtils::TypeIndex::Int32},
 		{CountName, RigVMTypeUtils::TypeIndex::Int32},
@@ -1574,12 +1565,12 @@ FRigVMTemplateTypeMap FRigVMDispatch_ArrayIterator::OnNewArgumentType(const FNam
 
 void FRigVMDispatch_ArrayIterator::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates)
 {
-	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetProperty());
-	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetData());
-	int32& Index = *(int32*)Handles[2].GetData();
-	int32& Count = *(int32*)Handles[3].GetData();
-	float& Ratio = *(float*)Handles[4].GetData();
-	FName& Block = *(FName*)Handles[5].GetData();
+	const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Handles[0].GetResolvedProperty());
+	FScriptArrayHelper ArrayHelper(ArrayProperty, Handles[0].GetInputData());
+	int32& Index = *(int32*)Handles[2].GetOutputData();
+	int32& Count = *(int32*)Handles[3].GetOutputData();
+	float& Ratio = *(float*)Handles[4].GetOutputData();
+	FName& Block = *(FName*)Handles[5].GetOutputData();
 
 	if(Block.IsNone())
 	{
@@ -1601,7 +1592,7 @@ void FRigVMDispatch_ArrayIterator::Execute(FRigVMExtendedExecuteContext& InConte
 		return;
 	}
 	
-	uint8* TargetMemory = Handles[1].GetData();
+	uint8* TargetMemory = Handles[1].GetOutputData();
 	const uint8* SourceMemory = ArrayHelper.GetRawPtr(Index);
 	URigVMMemoryStorage::CopyProperty(Handles[1].GetProperty(), TargetMemory, ArrayProperty->Inner, SourceMemory);
 }

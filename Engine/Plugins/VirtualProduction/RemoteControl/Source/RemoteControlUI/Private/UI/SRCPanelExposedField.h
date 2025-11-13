@@ -110,6 +110,12 @@ private:
 	/** Handles committing a property id label. */
 	void OnPropertyIdTextCommitted(const FText& InText, ETextCommit::Type InCommitInfo);
 
+	/** Creates a widget which says whether this field is bound to a controller. */
+	TSharedRef<SWidget> CreateInUseWidget();
+
+	/** Returns the number of behaviors bound to this field. */
+	int32 GetBoundCount() const;
+
 private:
 	/** Weak pointer to the underlying RC Field. */
 	TWeakPtr<FRemoteControlField> WeakField;

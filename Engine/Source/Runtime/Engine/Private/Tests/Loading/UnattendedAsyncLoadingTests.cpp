@@ -112,7 +112,7 @@ namespace UnattendedLoadTestImpl
 				UE_LOG(LogTemp, Display, TEXT("Loading %s (Remaining: %d)"), *PackageName.ToString(), PackagesToLoad.Num());
 				LoadPackageAsync(PackageName.ToString(),
 					{
-						.ProgressDelegate = MakeUnique<FLoadPackageAsyncProgressDelegate>(
+						.ProgressDelegate = MakeShared<FLoadPackageAsyncProgressDelegate>(
 							FLoadPackageAsyncProgressDelegate::DelegateType::CreateLambda(
 								[this, ExecutionCheck = FExecutionCheck()](FLoadPackageAsyncProgressParams& Params) mutable
 								{
@@ -135,8 +135,6 @@ namespace UnattendedLoadTestImpl
 										// LoadNextPackage is thread-safe when using zenloader, so we can run directly from the
 										// callback even if it comes from the ALT thread.
 										case EAsyncLoadingProgress::Failed:
-											[[fallthrough]];
-										case EAsyncLoadingProgress::Canceled:
 											[[fallthrough]];
 										case EAsyncLoadingProgress::FullyLoaded:
 											[[fallthrough]];

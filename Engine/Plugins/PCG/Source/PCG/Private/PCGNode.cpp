@@ -87,7 +87,35 @@ void UPCGNode::ApplyDeprecationBeforeUpdatePins()
 	{
 		const int VersionBefore = Settings->DataVersion;
 
+		// Give the chance to the settings to rename the pins
 		Settings->ApplyDeprecationBeforeUpdatePins(this, InputPins, OutputPins);
+
+		// Then make sure the pin properties are up to date on their types. We won't break edges here, it will be done in the update pins.
+		// But all the nodes need to have their pins types up-to-date to know if an edge should be broken or not. Otherwise, the first node gets
+		// its pin updated, check the other side of the edge, finds that the (old) type is not matching and break the edge, even if the new type would have been
+		// compatible.
+		auto UpdatePinTypes = [](const TArray<FPCGPinProperties>& PinProperties, UPCGPin* Pin)
+		{
+			if (const FPCGPinProperties* MatchingProperties = PinProperties.FindByPredicate([Pin](const FPCGPinProperties& Prop) { return Prop.Label == Pin->Properties.Label; }))
+			{
+				if (!(Pin->Properties == *MatchingProperties))
+				{
+					Pin->Modify();
+					Pin->Properties = *MatchingProperties;
+					Pin->bPropertiesHaveChangedOnDeprecation = true;
+				}
+			}
+		};
+
+		for (UPCGPin* InputPin : InputPins)
+		{
+			UpdatePinTypes(Settings->AllInputPinProperties(), InputPin);
+		}
+
+		for (UPCGPin* OutputPin : OutputPins)
+		{
+			UpdatePinTypes(Settings->AllOutputPinProperties(), OutputPin);
+		}
 
 		// Version number should not be bumped in this before-update-pins migration, if it does
 		// we risk deprecation code not running in post-update-pins because version number is latest.
@@ -440,6 +468,39 @@ FText UPCGNode::GetNodeTooltipText() const
 		return FText::GetEmpty();
 	}
 }
+
+bool UPCGNode::SetNodeTitle(FName NewTitle, bool bApplySanitization)
+{	
+	if (NewTitle == NodeTitle)
+	{
+		return false;
+	}
+
+	if (bApplySanitization)
+	{
+		// Ask the graph and the settings to do sanitization if needed.
+		if (const UPCGGraph* Graph = GetGraph())
+		{
+			Graph->SanitizeNodeTitle(NewTitle, this);
+		}
+
+		if (const UPCGSettings* Settings = GetSettings())
+		{
+			Settings->SanitizeNodeTitle(NewTitle);
+		}
+	}
+
+	// Re-check if after the sanitization the name is the same or not.
+	if (NewTitle == NodeTitle)
+	{
+		return false;
+	}
+
+	Modify();
+	NodeTitle = NewTitle;
+
+	return true;
+}
 #endif
 
 bool UPCGNode::IsInstance() const
@@ -623,8 +684,8 @@ const UPCGPin* UPCGNode::GetPassThroughInputPin() const
 	if (const TObjectPtr<UPCGPin>* FirstPassThroughPin = Algo::FindByPredicate(AllInputPins, FindFirstPassThrough))
 	{
 		// Finally in order to be a candidate for passing through, data must be compatible.
-		const EPCGDataType InputType = FirstPassThroughPin->Get()->GetCurrentTypes();
-		const EPCGDataType OutputType = PassThroughOutput->GetCurrentTypes();
+		const FPCGDataTypeIdentifier InputType = FirstPassThroughPin->Get()->GetCurrentTypesID();
+		const FPCGDataTypeIdentifier OutputType = PassThroughOutput->GetCurrentTypesID();
 
 		// Misc note - it would be nice if we could be stricter, like line below this comment. However it would mean it will stop an Any
 		// input being passed through to a Point output, even if the incoming edge will be receiving points dynamically/during execution. If a
@@ -947,6 +1008,13 @@ EPCGChangeType UPCGNode::UpdatePins(TFunctionRef<UPCGPin*(UPCGNode*)> PinAllocat
 					bChangedTooltips = true;
 				}
 #endif // WITH_EDITOR
+				
+				// Make sure that if the pin type changed in the ApplyDeprecationBeforeUpdatePins to break incompatible edges.
+				if (Pin->bPropertiesHaveChangedOnDeprecation)
+				{
+					bAppliedEdgeChanges |= Pin->BreakAllIncompatibleEdges(&TouchedNodes);
+					Pin->bPropertiesHaveChangedOnDeprecation = false;
+				}
 			}
 			else
 			{

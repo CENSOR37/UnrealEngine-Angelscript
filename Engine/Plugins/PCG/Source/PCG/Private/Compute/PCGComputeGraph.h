@@ -3,7 +3,7 @@
 #pragma once
 
 #include "Compute/PCGComputeCommon.h"
-#include "Compute/PCGDataForGPU.h"
+#include "Compute/PCGDataDescription.h"
 
 #include "ComputeFramework/ComputeGraph.h"
 #include "ComputeFramework/ComputeKernel.h"
@@ -18,37 +18,6 @@ class UPCGDataBinding;
 class UPCGNode;
 class UPCGPin;
 class UPCGStaticMeshSpawnerKernel;
-
-/** An input or output pin of a kernel. Compute graph does not internally have 'pins' so this is useful for mapping between kernel data and PCG pins. */
-USTRUCT()
-struct FPCGKernelPin
-{
-	GENERATED_BODY()
-
-public:
-	FPCGKernelPin() = default;
-
-	explicit FPCGKernelPin(int32 InKernelIndex, FName InPinLabel, bool bInIsInput)
-		: KernelIndex(InKernelIndex)
-		, PinLabel(InPinLabel)
-		, bIsInput(bInIsInput)
-	{
-	}
-
-	bool operator==(const FPCGKernelPin& Other) const = default;
-
-public:
-	UPROPERTY()
-	int32 KernelIndex = INDEX_NONE;
-
-	UPROPERTY()
-	FName PinLabel = NAME_None;
-
-	UPROPERTY()
-	bool bIsInput = false;
-
-	friend uint32 GetTypeHash(const FPCGKernelPin& In);
-};
 
 UCLASS()
 class UPCGComputeGraph : public UComputeGraph
@@ -77,7 +46,7 @@ public:
 	 *
 	 * A pin will have many bindings, but we arbitrarily use the first binding index to uniquely represent a pin.
 	 */
-	bool ComputeKernelBindingDataDesc(int32 InBindingIndex, UPCGDataBinding* InBinding, FPCGDataCollectionDesc& OutDataDesc) const;
+	TSharedPtr<const FPCGDataCollectionDesc> ComputeKernelBindingDataDesc(int32 InBindingIndex, UPCGDataBinding* InBinding) const;
 
 	/** Get the first binding index, which uniquely identifies a kernel pin to the compute graph. */
 	int32 GetBindingIndex(const FPCGKernelPin& InKernelPin) const;
@@ -85,8 +54,14 @@ public:
 	/** Get the virtual label associated with a binding index/kernel pin. This only exists if the kernel pin is an input pin on the border of the compute graph. */
 	const FName* GetVirtualPinLabelFromBindingIndex(int32 InBindingIndex) const { return CPUDataBindingToVirtualPinLabel.Find(InBindingIndex); }
 
+	/** Get the PCG data type associated with the virtual input pin label. */
+	const FPCGDataTypeIdentifier* GetVirtualInputPinType(FName InVirtualInputPinLabel) const { return VirtualInputPinToType.Find(InVirtualInputPinLabel); }
+
 	/** Populates an array with all of the kernel pins in the compute graph. */
 	void GetKernelPins(TArray<FPCGKernelPin>& OutKernelPins) const;
+
+	int32 GetNumKernels() const;
+	const UComputeKernel* GetKernel(int32 InKernelIndex) const;
 
 	/** Validates and logs information about the graph known at compile time. */
 	bool AreGraphSettingsValid(FPCGContext* InContext) const;
@@ -97,9 +72,16 @@ public:
 	/** Logs detailed data descriptions for all the kernels in the compute graph. */
 	void DebugLogDataDescriptions(const UPCGDataBinding* InBinding) const;
 
+	const UPCGNode* GetKernelNode(const UComputeKernel* InKernel) const;
+
+#ifdef PCG_GPU_KERNEL_PROFILING
+	/** Whether to repeatedly dispatch every frame. Helpful for profiling. */
+	bool ShouldRepeatDispatch() const;
+#endif
+
 private:
 	/** Compute the data description on a pin external to the compute graph. */
-	void ComputeExternalPinDesc(FName InVirtualLabel, UPCGDataBinding* InBinding, FPCGDataCollectionDesc& OutDataDesc) const;
+	TSharedPtr<const FPCGDataCollectionDesc> ComputeExternalPinDesc(FName InVirtualLabel, UPCGDataBinding* InBinding) const;
 
 	/** Compute the data description of a tagged data. */
 	bool ComputeTaggedDataPinDesc(const FPCGTaggedData& InTaggedData, const UPCGDataBinding* InBinding, FPCGDataDesc& OutDescription) const;
@@ -117,6 +99,11 @@ public:
 
 	UPROPERTY()
 	bool bLogDataDescriptions = false;
+
+#if WITH_EDITORONLY_DATA
+	UPROPERTY(Transient)
+	bool bBreakDebugger = false;
+#endif
 
 protected:
 	UPROPERTY()
@@ -144,6 +131,10 @@ protected:
 	/** Binding index to virtual label for bindings that are that receive data from external nodes (executing on the CPU or in separate compute graphs). */
 	UPROPERTY()
 	TMap</*BindingIndex*/int32, /*VirtualPinLabel*/FName> CPUDataBindingToVirtualPinLabel;
+
+	/** Maps virtual input pins to their PCG data type. */
+	UPROPERTY()
+	TMap</*VirtualPinLabel*/FName, FPCGDataTypeIdentifier> VirtualInputPinToType;
 
 	friend class FPCGGraphCompilerGPU;
 };

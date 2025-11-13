@@ -144,13 +144,20 @@ def _set_scheme(scheme):
     bg = scheme.get_bg()
     _send_osc(fg, 10)
     _send_osc(bg, 11)
-    _send_osc(fg, 12)
+
+    cursor = _Colour(0xff, 0x00, 0xff) if True else fg
+    _send_osc(cursor, 12)
+
     if not _is_winterm():
         swatches[0] = bg
         swatches[7] = fg
 
     for i, swatch in enumerate(swatches):
         _send_osc(swatch, 4, i)
+
+    # Selection background
+    sel_bg = bg + (fg - bg).scaled(0.5)
+    _send_osc(sel_bg, 17)
 
 #-------------------------------------------------------------------------------
 def _showcase_scheme(name, scheme):

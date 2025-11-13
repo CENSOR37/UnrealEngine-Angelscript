@@ -11,6 +11,8 @@
 #include "Misc/DataValidation.h"
 #include "Widgets/Input/SComboBox.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(EditorValidator_Material)
+
 #define LOCTEXT_NAMESPACE "MaterialValidator"
 
 static TAutoConsoleVariable<bool> bCVarEdAllowMaterialValidator(
@@ -128,28 +130,29 @@ EDataValidationResult UEditorValidator_Material::ValidateLoadedAsset_Implementat
 	}
 
 	const bool bAllowCompilingShaders = GetDefault<UDataValidationSettings>()->bMaterialValidationAllowCompilingShaders;
+	const bool bShowWarningsWhenNotCompilingShaders = GetDefault<UDataValidationSettings>()->bMaterialValidationShowWarningsWhenNotCompilingShaders;
 
 	bool bTranslationFailed = false;
 	TArray<int32> RetryWithCompilation;
+	TMap<FString, TArray<FName>> TranslationErrorMap;
 
 	TArray<FMaterialResource*> TranslationResources;
 	for (int32 ValidationPlatformIndex = 0; ValidationPlatformIndex < ValidationPlatforms.Num(); ++ValidationPlatformIndex)
 	{
 		const FShaderValidationPlatform& ValidationPlatform = ValidationPlatforms[ValidationPlatformIndex];
 
-		FMaterialResource* MaterialResource = FindOrCreateMaterialResource(TranslationResources, OriginalMaterial, OriginalMaterialInstance, ValidationPlatform.FeatureLevel, ValidationPlatform.MaterialQualityLevel);
+		FMaterialResource* MaterialResource = FindOrCreateMaterialResource(TranslationResources, OriginalMaterial, OriginalMaterialInstance, ValidationPlatform.ShaderPlatform, ValidationPlatform.MaterialQualityLevel);
 
 		FMaterialAnalysisResult Result;
-		OriginalMaterial->AnalyzeMaterialTranslationOutput(MaterialResource, ValidationPlatform.ShaderPlatform, Result);
+		// Translate in validation mode only when not allowing compiling shaders, otherwise the estimates can be higher and trigger unnecessary compilations.
+		const bool bValidationMode = !bAllowCompilingShaders;
+		OriginalMaterial->AnalyzeMaterialTranslationOutput(MaterialResource, ValidationPlatform.ShaderPlatform, bValidationMode, Result);
 
 		if (!Result.bTranslationSuccess) // translation failed, report errors and early out
 		{
 			for (const FString& ErrorText: MaterialResource->GetCompileErrors())
 			{
-				AssetFails(InAsset, FText::Format(
-					LOCTEXT("MaterialValidator_TranslationError", "Failed to translate Material for platform {0} due to '{1}'."),
-					FText::FromName(ValidationPlatform.ShaderPlatformName), FText::FromString(ErrorText)
-				));
+				TranslationErrorMap.FindOrAdd(ErrorText).AddUnique(ValidationPlatform.ShaderPlatformName);
 			}
 
 			if (MaterialResource->GetCompileErrors().IsEmpty())
@@ -169,7 +172,7 @@ EDataValidationResult UEditorValidator_Material::ValidateLoadedAsset_Implementat
 			{
 				RetryWithCompilation.Add(ValidationPlatformIndex);
 			}
-			else
+			else if (bShowWarningsWhenNotCompilingShaders)
 			{
 				// We want to show these to users only as warnings. Because they are based on estimated numbers and can generate false positive errors.
 
@@ -192,6 +195,26 @@ EDataValidationResult UEditorValidator_Material::ValidateLoadedAsset_Implementat
 		}
 	}
 
+	if (!TranslationErrorMap.IsEmpty())
+	{
+		for (const TPair<FString, TArray<FName>>& ErrorAndPlatforms: TranslationErrorMap)
+		{
+			TStringBuilder<128> PlatformsString;
+			for (const FName& Platform: ErrorAndPlatforms.Value)
+			{
+				if (PlatformsString.Len() != 0)
+				{
+					PlatformsString += TEXT(", ");
+				}
+				PlatformsString += Platform.ToString();
+			}
+			AssetFails(InAsset, FText::Format(
+				LOCTEXT("MaterialValidator_TranslationError", "Failed to translate Material for platform(s) {0} due to '{1}'."),
+				FText::FromStringView(PlatformsString.ToView()), FText::FromString(ErrorAndPlatforms.Key)
+			));
+		}
+	}
+	
 	FMaterial::DeferredDeleteArray(TranslationResources);
 
 	if (bTranslationFailed) // early out if translation failed
@@ -219,11 +242,11 @@ EDataValidationResult UEditorValidator_Material::ValidateLoadedAsset_Implementat
 	for (const int32 ValidationPlatformIndex: RetryWithCompilation)
 	{
 		const FShaderValidationPlatform& ValidationPlatform = ValidationPlatforms[ValidationPlatformIndex];
-		FMaterialResource* CurrentResource = FindOrCreateMaterialResource(CompilationResources, Material, MaterialInstance, ValidationPlatform.FeatureLevel, ValidationPlatform.MaterialQualityLevel);
+		FMaterialResource* CurrentResource = FindOrCreateMaterialResource(CompilationResources, Material, MaterialInstance, ValidationPlatform.ShaderPlatform, ValidationPlatform.MaterialQualityLevel);
 
 		if (ensure(CurrentResource))
 		{
-			CurrentResource->CacheShaders(ValidationPlatform.ShaderPlatform);
+			CurrentResource->CacheShaders();
 			ResourceToShaderPlatformNames.FindOrAdd(CurrentResource).Add(ValidationPlatform.ShaderPlatformName);
 		}
 	}

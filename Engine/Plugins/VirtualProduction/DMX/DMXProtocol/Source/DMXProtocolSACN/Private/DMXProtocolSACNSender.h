@@ -54,7 +54,7 @@ public:
 	 * @param SACNProtocol			The protocol instance that wants to create the sender
 	 * @param InNetworkInterfaceIP		The IP address of the network interface that is used to send data
 	 */
-	static TSharedPtr<FDMXProtocolSACNSender> TryCreateMulticastSender(const TSharedPtr<FDMXProtocolSACN, ESPMode::ThreadSafe>& SACNProtocol, const FString& InNetworkInterfaceIP);
+	static TSharedPtr<FDMXProtocolSACNSender> TryCreateMulticastSender(const TSharedPtr<FDMXProtocolSACN, ESPMode::ThreadSafe>& SACNProtocol, const FString& InNetworkInterfaceIP, const uint8 TTL);
 
 	// ~Begin IDMXSender Interface
 	virtual void SendDMXSignal(const FDMXSignalSharedRef& DMXSignal) override;
@@ -80,7 +80,7 @@ public:
 	int32 GetNumAssignedOutputPorts() const { return AssignedOutputPorts.Num(); }
 
 	/** Returns the output ports assigned to the sender */
-	FORCEINLINE const TSet<TSharedPtr<FDMXOutputPort, ESPMode::ThreadSafe>>& GetAssignedOutputPorts() const { return AssignedOutputPorts; }
+	const TSet<TSharedPtr<FDMXOutputPort, ESPMode::ThreadSafe>>& GetAssignedOutputPorts() const { return AssignedOutputPorts; }
 
 private:
 	/** The Output ports the receiver uses */

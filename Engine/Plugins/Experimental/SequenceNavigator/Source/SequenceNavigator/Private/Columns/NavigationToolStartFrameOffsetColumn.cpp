@@ -3,11 +3,15 @@
 #include "Columns/NavigationToolStartFrameOffsetColumn.h"
 #include "INavigationToolView.h"
 #include "Widgets/Columns/SNavigationToolStartFrameOffset.h"
+#include "Widgets/SNavigationToolTreeRow.h"
+#include "Widgets/Views/SHeaderRow.h"
 
 #define LOCTEXT_NAMESPACE "NavigationToolStartFrameOffsetColumn"
 
 namespace UE::SequenceNavigator
 {
+
+UE_SEQUENCER_DEFINE_CASTABLE(FNavigationToolStartFrameOffsetColumn)
 
 FText FNavigationToolStartFrameOffsetColumn::GetColumnDisplayNameText() const
 {
@@ -34,11 +38,11 @@ SHeaderRow::FColumn::FArguments FNavigationToolStartFrameOffsetColumn::Construct
 		.OnGetMenuContent(InView, &INavigationToolView::GetColumnMenuContent, ColumnId);
 }
 
-TSharedRef<SWidget> FNavigationToolStartFrameOffsetColumn::ConstructRowWidget(const FNavigationToolItemRef& InItem
+TSharedRef<SWidget> FNavigationToolStartFrameOffsetColumn::ConstructRowWidget(const FNavigationToolViewModelPtr& InItem
 	, const TSharedRef<INavigationToolView>& InView
 	, const TSharedRef<SNavigationToolTreeRow>& InRow)
 {
-	return SNew(SNavigationToolStartFrameOffset, InItem, InView, InRow);
+	return SNew(SNavigationToolStartFrameOffset, InItem.ImplicitCast(), InView, InRow);
 }
 
 } // namespace UE::SequenceNavigator

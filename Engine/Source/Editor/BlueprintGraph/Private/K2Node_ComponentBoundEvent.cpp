@@ -30,6 +30,8 @@
 #include "UObject/ObjectVersion.h"
 #include "UObject/UnrealType.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(K2Node_ComponentBoundEvent)
+
 #define LOCTEXT_NAMESPACE "K2Node"
 
 static TAutoConsoleVariable<bool> CVarBPEnableDeprecatedWarningForComponentDelegateNodes(
@@ -291,7 +293,7 @@ void UK2Node_ComponentBoundEvent::Serialize(FArchive& Ar)
 		{
 			// Search for a component property on the owning class, this should work in most cases
 			UBlueprint* ParentBlueprint = GetBlueprint();
-			UClass* ParentClass = ParentBlueprint ? ParentBlueprint->GeneratedClass : NULL;
+			UClass* ParentClass = ParentBlueprint ? *ParentBlueprint->GeneratedClass : NULL;
 			if (!ParentClass && ParentBlueprint)
 			{
 				// Try the skeleton class

@@ -8,11 +8,16 @@
 #include "UObject/Class.h"
 #include "Serialization/ArchiveUObjectFromStructuredArchive.h"
 
-IMPLEMENT_CORE_INTRINSIC_CLASS(UTextBuffer, UObject, { });
+#include UE_INLINE_GENERATED_CPP_BY_NAME(TextBuffer)
 
 
 /* UTextBuffer constructors
  *****************************************************************************/
+
+UTextBuffer::UTextBuffer(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+}
 
 UTextBuffer::UTextBuffer(const TCHAR* InText)
 	: UObject(FObjectInitializer::Get())

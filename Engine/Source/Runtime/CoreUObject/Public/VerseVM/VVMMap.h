@@ -6,17 +6,19 @@
 
 #include "Containers/Map.h"
 #include "CoreTypes.h"
-#include "Inline/VVMValueInline.h"
-#include "VVMCell.h"
-#include "VVMContext.h"
-#include "VVMGlobalTrivialEmergentTypePtr.h"
-#include "VVMHeap.h"
-#include "VVMValue.h"
-#include "VVMWriteBarrier.h"
 #include "VerseVM/Inline/VVMValueInline.h"
+#include "VerseVM/VVMCell.h"
+#include "VerseVM/VVMContext.h"
+#include "VerseVM/VVMGlobalTrivialEmergentTypePtr.h"
+#include "VerseVM/VVMHeap.h"
+#include "VerseVM/VVMPersistence.h"
+#include "VerseVM/VVMValue.h"
+#include "VerseVM/VVMWriteBarrier.h"
 
 namespace Verse
 {
+struct FOp;
+struct VTask;
 
 /*
  * The following types can be used as keys:
@@ -32,7 +34,6 @@ namespace Verse
  * A map if both the key and the value types are comparable
  * A tuple if all elements in the tuple are comparable
  */
-
 struct VMapBase : VHeapValue
 {
 	DECLARE_DERIVED_VCPPCLASSINFO(COREUOBJECT_API, VHeapValue);
@@ -48,9 +49,8 @@ struct VMapBase : VHeapValue
 			, Index(Index) {}
 		TPair<VValue, VValue> operator*() const
 		{
-			const PairType* PairTable = Map->GetPairTable();
-			const SequenceType* SequenceTable = Map->GetSequenceTable();
-			return {PairTable[SequenceTable[Index]].Key.Get(), PairTable[SequenceTable[Index]].Value.Get()};
+			const PairType& Pair = Map->GetPairTable()[Map->GetSequenceTable()[Index]];
+			return {Pair.Key.Get().Follow(), Pair.Value.Get().Follow()};
 		}
 		bool operator==(const RangedForIterator& Rhs) const { return Index == Rhs.Index; }
 		bool operator!=(const RangedForIterator& Rhs) const { return Index != Rhs.Index; }
@@ -113,8 +113,11 @@ public:
 		SequenceType* SequenceTable = GetSequenceTable();
 		return PairTable[SequenceTable[Index]].Value.Follow();
 	}
+
 	void Add(FAllocationContext Context, VValue Key, VValue Value);
+
 	void AddTransactionally(FAllocationContext Context, VValue Key, VValue Value);
+
 	COREUOBJECT_API void Reserve(FAllocationContext Context, uint32 InCapacity);
 
 	size_t GetPairTableSizeForCapacity(uint32 InCapacity) const
@@ -160,14 +163,23 @@ public:
 	{
 		std::byte* Cell = Context.AllocateFastCell(sizeof(MapType));
 		VEmergentType& EmergentType = MapType::GlobalTrivialEmergentType.Get(Context);
-		return (new (Cell) VMapBase{Context, InitialCapacity, &EmergentType})->StaticCast<MapType>();
+		return *new (Cell) MapType{Context, InitialCapacity, &EmergentType};
 	}
 
 	template <typename MapType, typename GetEntryByIndex>
-	static VMapBase& New(FAllocationContext Context, uint32 MaxNumEntries, const GetEntryByIndex& GetEntry);
+	static MapType& New(FAllocationContext Context, uint32 MaxNumEntries, const GetEntryByIndex& GetEntry);
 
-	template <typename MapType, typename TranslationFunc>
-	VValue FreezeMeltImpl(FAllocationContext Context, TranslationFunc&& Func);
+	template <typename FunctionType>
+	void ForEachImpl(FunctionType);
+
+	template <typename FunctionType>
+	void ForEach(FunctionType);
+
+	template <typename MapType, typename FunctionType>
+	MapType& TraverseImpl(FAllocationContext, FunctionType);
+
+	template <typename MapType, typename FunctionType>
+	MapType& Traverse(FAllocationContext, FunctionType);
 
 	COREUOBJECT_API VValue MeltImpl(FAllocationContext Context);
 
@@ -177,7 +189,8 @@ public:
 
 	void VisitMembersImpl(FAllocationContext Context, FDebuggerVisitor& Visitor);
 
-	COREUOBJECT_API void AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth);
+	COREUOBJECT_API void AppendToStringImpl(FAllocationContext Context, FUtf8StringBuilderBase& Builder, EValueStringFormat Format, TSet<const void*>& VisitedObjects, uint32 RecursionDepth);
+	COREUOBJECT_API TSharedPtr<FJsonValue> ToJSONImpl(FRunningContext Context, EValueJSONFormat Format, TMap<const void*, EVisitState>& VisitedObjects, const VerseVMToJsonCallback& Callback, uint32 RecursionDepth, FJsonObject* Defs);
 
 	template <typename MapType>
 	static void SerializeLayoutImpl(FAllocationContext Context, MapType*& This, FStructuredArchiveVisitor& Visitor);
@@ -207,6 +220,8 @@ struct VMap : VMapBase
 	DECLARE_DERIVED_VCPPCLASSINFO(COREUOBJECT_API, VMapBase);
 	COREUOBJECT_API static TGlobalTrivialEmergentTypePtr<&StaticCppClassInfo> GlobalTrivialEmergentType;
 
+	using VMapBase::VMapBase;
+
 	static void SerializeLayout(FAllocationContext Context, VMap*& This, FStructuredArchiveVisitor& Visitor) { SerializeLayoutImpl<VMap>(Context, This, Visitor); }
 };
 
@@ -215,9 +230,41 @@ struct VMutableMap : VMapBase
 	DECLARE_DERIVED_VCPPCLASSINFO(COREUOBJECT_API, VMapBase);
 	COREUOBJECT_API static TGlobalTrivialEmergentTypePtr<&StaticCppClassInfo> GlobalTrivialEmergentType;
 
-	FOpResult FreezeImpl(FAllocationContext Context);
+	using VMapBase::VMapBase;
+
+	FOpResult FreezeImpl(FAllocationContext Context, VTask*, FOp* AwaitPC);
 
 	static void SerializeLayout(FAllocationContext Context, VMutableMap*& This, FStructuredArchiveVisitor& Visitor) { SerializeLayoutImpl<VMutableMap>(Context, This, Visitor); }
+};
+
+struct VPersistentMap : VMutableMap
+{
+	DECLARE_DERIVED_VCPPCLASSINFO(COREUOBJECT_API, VMutableMap);
+	COREUOBJECT_API static TGlobalTrivialEmergentTypePtr<&StaticCppClassInfo> GlobalTrivialEmergentType;
+
+	static VPersistentMap& New(FAllocationContext Context, FString Path, VValue ValueType);
+
+	static void SerializeLayout(FAllocationContext Context, VPersistentMap*& This, FStructuredArchiveVisitor& Visitor);
+
+	void SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor);
+
+	VType& GetValueType() const { return ValueType.Get().StaticCast<VType>(); }
+
+	void NotifyKeyUpdate(FAllocationContext Context, VValue Key, VValue Value);
+
+	FString Path;
+	TWriteBarrier<VValue> ValueType;
+	TMap<VValue, VValue> UpdatedPairs;
+
+private:
+	static VPersistentMap& New(FAllocationContext Context);
+
+	VPersistentMap(FAllocationContext Context)
+		: VMutableMap(Context, 0, &GlobalTrivialEmergentType.Get(Context))
+	{
+	}
+
+	void RegisterWithSaveService();
 };
 
 } // namespace Verse

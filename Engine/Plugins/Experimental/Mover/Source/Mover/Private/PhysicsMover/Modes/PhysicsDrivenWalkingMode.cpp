@@ -163,10 +163,16 @@ void UPhysicsDrivenWalkingMode::FloorCheck(const FMoverDefaultSyncState& SyncSta
 	const float StepBlockedHeight = TargetHeight - PawnHalfHeight + PawnRadius;
 	const float StepHeight = TargetHeight - OutFloorResult.FloorDist;
 
-	if (StepHeight > StepBlockedHeight)
+	bool bIsDynamicSurface = false;
+	if (const Chaos::FPBDRigidParticleHandle* GroundParticle = UPhysicsMovementUtils::GetRigidParticleHandleFromHitResult(OutFloorResult.HitResult))
+	{
+		bIsDynamicSurface = GroundParticle->IsDynamic();
+	}
+
+	if ((StepHeight > StepBlockedHeight) || bIsDynamicSurface)
 	{
 		// Collision should prevent movement. Just try to find ground at start of movement
-		const float ShrinkMultiplier = 0.75f;
+		const float ShrinkMultiplier = 0.5f;
 		UPhysicsMovementUtils::FloorSweep_Internal(SyncState.GetLocation_WorldSpace(), FVector::ZeroVector, UpdatedPrimitive, UpDir,
 			ShrinkMultiplier * QueryRadius, FloorSweepDistance, CommonLegacySettings->MaxWalkSlopeCosine, TargetHeight, OutFloorResult, OutWaterResult);
 
@@ -359,7 +365,7 @@ void UPhysicsDrivenWalkingMode::SimulationTick_Implementation(const FSimulationT
 
 		TargetVelocity = StartingSyncState->GetVelocity_WorldSpace();
 		FVector TargetPosition = StartingSyncState->GetLocation_WorldSpace();
-		if (FloorResult.FloorDist > TargetHeight + UE_KINDA_SMALL_NUMBER)
+		if (!bIsGroundMoving)
 		{
 			TargetPosition += UpDir * (TargetHeight - FloorResult.FloorDist);
 		}
@@ -441,11 +447,7 @@ void UPhysicsDrivenWalkingMode::SimulationTick_Implementation(const FSimulationT
 
 		// Target orientation
 		// This is always applied regardless of whether the character is supported
-		FRotator TargetOrientation = StartingSyncState->GetOrientation_WorldSpace();
-		if (!UMovementUtils::IsAngularVelocityZero(ProposedMove.AngularVelocity)) 
-		{
-			TargetOrientation += (ProposedMove.AngularVelocity * DeltaSeconds);
-		}
+		const FRotator TargetOrientation = UMovementUtils::ApplyAngularVelocityToRotator(StartingSyncState->GetOrientation_WorldSpace(), ProposedMove.AngularVelocityDegrees, DeltaSeconds);
 
 		if (bIsSupported)
 		{
@@ -455,6 +457,7 @@ void UPhysicsDrivenWalkingMode::SimulationTick_Implementation(const FSimulationT
 				TargetPosition,
 				TargetOrientation,
 				TargetVelocity,
+				ProposedMove.AngularVelocityDegrees,
 				nullptr);
 		}
 		else
@@ -488,6 +491,7 @@ void UPhysicsDrivenWalkingMode::SwitchToState(const FName& StateName, const FSim
 		StartingSyncState->GetLocation_WorldSpace(),
 		StartingSyncState->GetOrientation_WorldSpace(),
 		StartingSyncState->GetVelocity_WorldSpace(),
+		StartingSyncState->GetAngularVelocityDegrees_WorldSpace(),
 		nullptr);
 }
 

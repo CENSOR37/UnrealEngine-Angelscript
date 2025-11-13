@@ -28,11 +28,9 @@
 #include "PBDRigidsSolver.h"
 #include "Engine/NetworkObjectList.h"
 #include "Net/PerfCountersHelpers.h"
-#if UE_WITH_IRIS
 #include "Net/Iris/ReplicationSystem/ReplicationSystemUtil.h"
 #include "Net/Iris/ReplicationSystem/EngineReplicationBridge.h"
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
-#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CharacterMovementComponent)
 
@@ -1571,6 +1569,32 @@ void UCharacterMovementComponent::Serialize(FArchive& Archive)
 		// Since UpdatedComponent is transient, we'll have to wait until we're registered.
 		bNeedsSweepWhileWalkingUpdate = true;
 	}
+	
+	if (Archive.IsMigratingRemoteObjects())
+	{
+		bool bHasServerPredictionData = false;
+
+		if (Archive.IsSaving())
+		{
+			bHasServerPredictionData = (ServerPredictionData != nullptr);
+			Archive << bHasServerPredictionData;
+		}
+		else if (Archive.IsLoading())
+		{
+			Archive << bHasServerPredictionData;
+			if (bHasServerPredictionData && ServerPredictionData == nullptr)
+			{
+				ServerPredictionData = new FNetworkPredictionData_Server_Character(*this);
+			}
+		}
+
+		if (bHasServerPredictionData)
+		{
+			ensure(ServerPredictionData);
+
+			ServerPredictionData->Serialize(Archive);
+		}
+	}
 }
 
 void UCharacterMovementComponent::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)
@@ -2928,6 +2952,9 @@ void UCharacterMovementComponent::PerformMovement(float DeltaSeconds)
 		CharacterOwner->ClearJumpInput(DeltaSeconds);
 		NumJumpApexAttempts = 0;
 
+		// Give one final chance to update the velocity right before doing the actual position change.
+		UpdateVelocityBeforeMovement(DeltaSeconds);
+		
 		// change position
 		StartNewPhysics(DeltaSeconds, 0);
 
@@ -5564,6 +5591,12 @@ void UCharacterMovementComponent::PhysWalking(float deltaTime, int32 Iterations)
 		const float timeTick = GetSimulationTimeStep(remainingTime, Iterations);
 		remainingTime -= timeTick;
 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		//Scale down impact force if CharacterMoveComponent is taking multiple substeps.
+		const float LastFrameDt = GetWorld()->GetDeltaSeconds();
+		PhysicsForceSubsteppingFactor = timeTick / LastFrameDt;
+#endif
+		
 		// Save current values
 		UPrimitiveComponent * const OldBase = GetMovementBase();
 		const FVector PreviousBaseLocation = (OldBase != NULL) ? OldBase->GetComponentLocation() : FVector::ZeroVector;
@@ -5857,9 +5890,51 @@ void UCharacterMovementComponent::PhysNavWalking(float deltaTime, int32 Iteratio
 			SetGravitySpaceZ(AdjustedDest, GetGravitySpaceZ(CachedNavLocation.Location));
 		}
 
-		// Find the point on the NavMesh
-		const bool bHasNavigationData = FindNavFloor(AdjustedDest, DestNavLocation);
-		if (!bHasNavigationData)
+		bool bFoundPointOnNavMesh = false;
+		if (bSlideAlongNavMeshEdge)
+		{
+			if (const INavigationDataInterface* NavDataInterface = GetNavData())
+			{
+				const IPathFollowingAgentInterface* PathFollowingAgent = GetPathFollowingAgent();
+				const bool bIsOnNavLink = PathFollowingAgent && PathFollowingAgent->IsFollowingNavLink();
+
+				if (!bIsOnNavLink)
+				{
+					FNavLocation StartingNavFloorLocation;
+					bool bHasValidCachedNavLocation = NavDataInterface->IsNodeRefValid(CachedNavLocation.NodeRef);
+
+					// If we don't have a valid CachedNavLocation lets try finding the NavFloor where we're currently at and use that
+					if (!bHasValidCachedNavLocation)
+					{
+						bHasValidCachedNavLocation = FindNavFloor(OldLocation, OUT StartingNavFloorLocation);
+					}
+					else
+					{
+						StartingNavFloorLocation = CachedNavLocation;
+					}
+
+					if (bHasValidCachedNavLocation)
+					{
+						bFoundPointOnNavMesh = NavDataInterface->FindMoveAlongSurface(StartingNavFloorLocation, AdjustedDest, OUT DestNavLocation);
+
+						if (bFoundPointOnNavMesh)
+						{
+							AdjustedDest = ProjectToGravityFloor(DestNavLocation.Location) + GetGravitySpaceComponentZ(AdjustedDest);
+						}
+					}
+				}
+				else
+				{
+					bFoundPointOnNavMesh = FindNavFloor(AdjustedDest, DestNavLocation);
+				}
+			}
+		}
+		else
+		{
+			bFoundPointOnNavMesh = FindNavFloor(AdjustedDest, DestNavLocation);
+		}
+		
+		if (!bFoundPointOnNavMesh)
 		{
 			SetMovementMode(MOVE_Walking);
 			return;
@@ -7691,6 +7766,10 @@ void UCharacterMovementComponent::ApplyImpactPhysicsForces(const FHitResult& Imp
 					PushForceModificator *= BodyMass;
 				}
 				const bool bClientAuthScheduledPushForces = CharacterMovementCVars::bEnableClientAuthScheduledPushForces && Chaos::FPhysicsSolverBase::IsNetworkPhysicsPredictionEnabled();
+	
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+				PushForceModificator *= PhysicsForceSubsteppingFactor;
+#endif
 
 				Force *= PushForceModificator;
 				const float ZeroVelocityTolerance = 1.0f;
@@ -8563,7 +8642,7 @@ bool UCharacterMovementComponent::ForcePositionUpdate(float DeltaTime)
 	const bool bServerMoveHasOccurred = (ServerData->ServerTimeStampLastServerMove != 0.f);
 	if (bServerMoveHasOccurred)
 	{
-		UE_LOG(LogNetPlayerMovement, Log, TEXT("ForcePositionUpdate: %s (DeltaTime %.2f -> ServerTimeStamp %.2f)"), *GetNameSafe(CharacterOwner), DeltaTime, ServerData->CurrentClientTimeStamp);
+		UE_LOG(LogNetPlayerMovement, Log, TEXT("ForcePositionUpdate: %s (DeltaTime %.2f -> ServerTimeStamp %.2f) Pawn: %s"), *GetNameSafe(CharacterOwner), DeltaTime, ServerData->CurrentClientTimeStamp, *GetNameSafe(CharacterOwner));
 	}
 
 	// Force movement update.
@@ -8897,7 +8976,6 @@ void UCharacterMovementComponent::ReplicateMoveToServer(float DeltaTime, const F
 	ClientData->PendingMove = NULL;
 }
 
-#if UE_WITH_IRIS
 namespace UE::Private
 {
 
@@ -8936,7 +9014,6 @@ static UIrisObjectReferencePackageMap* GetIrisPackageMapToReadReferences(const U
 }
 
 }
-#endif
 
 void UCharacterMovementComponent::CallServerMovePacked(const FSavedMove_Character* NewMove, const FSavedMove_Character* PendingMove, const FSavedMove_Character* OldMove)
 {
@@ -8952,13 +9029,11 @@ void UCharacterMovementComponent::CallServerMovePacked(const FSavedMove_Characte
 	static FCharacterServerMovePackedBits PackedBits;
 	UNetConnection* NetConnection = CharacterOwner->GetNetConnection();	
 
-#if UE_WITH_IRIS
 	if (UPackageMap* PackageMap = UE::Private::GetIrisPackageMapToCaptureReferences(NetConnection, PackedBits))
 	{
 		ServerMoveBitWriter.PackageMap = PackageMap;
 	}
 	else
-#endif
 	{
 		// Extract the net package map used for serializing object references.
 		ServerMoveBitWriter.PackageMap = NetConnection ? ToRawPtr(NetConnection->PackageMap) : nullptr;
@@ -9209,7 +9284,7 @@ bool UCharacterMovementComponent::VerifyClientTimeStamp(float TimeStamp, FNetwor
 			// Let's sync up to this TimeStamp in order to resolve movement desyncs ASAP
 			// This will result in this move having a zero DeltaTime (TimeStamp - CurrentClientTimeStamp), so it will perform no movement but it will send a correction,
 			// and we should be able to process the next move that arrives, which will advance ServerTimeStamp and unlock the forced updates (see 'APlayerController::TickActor()').
-			UE_LOG(LogNetPlayerMovement, Log, TEXT("Received a new move after performing ForcedUpdates. Updating CurrentClientTimeStamp from %f to %f"), ServerData.CurrentClientTimeStamp, TimeStamp);
+			UE_LOG(LogNetPlayerMovement, Log, TEXT("Received a new move after performing ForcedUpdates. Updating CurrentClientTimeStamp from %f to %f Pawn: %s"), ServerData.CurrentClientTimeStamp, TimeStamp, *GetNameSafe(CharacterOwner));
 			ServerData.CurrentClientTimeStamp = TimeStamp;
 			if (World != nullptr)
 			{
@@ -9218,7 +9293,7 @@ bool UCharacterMovementComponent::VerifyClientTimeStamp(float TimeStamp, FNetwor
 		}
 		else if (!bTimeStampResetDetected)
 		{
-			UE_LOG(LogNetPlayerMovement, VeryVerbose, TEXT("TimeStamp %f Accepted! CurrentTimeStamp: %f"), TimeStamp, ServerData.CurrentClientTimeStamp);
+			UE_LOG(LogNetPlayerMovement, VeryVerbose, TEXT("TimeStamp %f Accepted! CurrentTimeStamp: %f Pawn: %s"), TimeStamp, ServerData.CurrentClientTimeStamp, *GetNameSafe(CharacterOwner));
 			ProcessClientTimeStampForTimeDiscrepancy(TimeStamp, ServerData);
 		}
 	}
@@ -9226,7 +9301,7 @@ bool UCharacterMovementComponent::VerifyClientTimeStamp(float TimeStamp, FNetwor
 	{
 		if (bTimeStampResetDetected)
 		{
-			UE_LOG(LogNetPlayerMovement, Log, TEXT("TimeStamp expired. Before TimeStamp Reset. CurrentTimeStamp: %f, TimeStamp: %f"), ServerData.CurrentClientTimeStamp, TimeStamp);
+			UE_LOG(LogNetPlayerMovement, Log, TEXT("TimeStamp expired. Before TimeStamp Reset. CurrentTimeStamp: %f, TimeStamp: %f Pawn: %s"), ServerData.CurrentClientTimeStamp, TimeStamp, *GetNameSafe(CharacterOwner));
 		}
 		else
 		{
@@ -9696,13 +9771,11 @@ void UCharacterMovementComponent::ServerMovePacked_ServerReceive(const FCharacte
 	// Reuse bit reader to avoid allocating memory each time.
 	ServerMoveBitReader.SetData((uint8*)PackedBits.DataBits.GetData(), NumBits);
 
-#if UE_WITH_IRIS
 	if (UIrisObjectReferencePackageMap* PackageMap = UE::Private::GetIrisPackageMapToReadReferences(CharacterOwner->GetNetConnection(), PackedBits))
 	{
 		ServerMoveBitReader.PackageMap = PackageMap;
 	}
 	else
-#endif
 	{
 		ServerMoveBitReader.PackageMap = PackedBits.GetPackageMap();
 	}
@@ -10566,13 +10639,11 @@ void UCharacterMovementComponent::MoveResponsePacked_ClientReceive(const FCharac
 	// Reuse bit reader to avoid allocating memory each time.
 	MoveResponseBitReader.SetData((uint8*)PackedBits.DataBits.GetData(), NumBits);
 
-#if UE_WITH_IRIS
 	if (UPackageMap* PackageMap = UE::Private::GetIrisPackageMapToReadReferences(CharacterOwner->GetNetConnection(), PackedBits))
 	{
 		MoveResponseBitReader.PackageMap = PackageMap;
 	}
 	else
-#endif
 	{
 		MoveResponseBitReader.PackageMap = PackedBits.GetPackageMap();
 	}
@@ -10611,13 +10682,11 @@ void UCharacterMovementComponent::ServerSendMoveResponse(const FClientAdjustment
 	UNetConnection* NetConnection = CharacterOwner->GetNetConnection();	
 
 	// Extract the net package map used for serializing object references.
-#if UE_WITH_IRIS
 	if (UPackageMap* PackageMap = UE::Private::GetIrisPackageMapToCaptureReferences(NetConnection, PackedBits))	
 	{
 		MoveResponseBitWriter.PackageMap = PackageMap;
 	}
 	else
-#endif
 	{
 		MoveResponseBitWriter.PackageMap = NetConnection ? ToRawPtr(NetConnection->PackageMap) : nullptr;
 	}
@@ -10709,7 +10778,11 @@ bool FCharacterMoveResponseDataContainer::Serialize(UCharacterMovementComponent&
 			ClientAdjustment.NewRot = FRotator::ZeroRotator;
 		}
 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		SerializeOptionalValue<TObjectPtr<UPrimitiveComponent>>(bIsSaving, Ar, ClientAdjustment.NewBase, nullptr);
+#else
 		SerializeOptionalValue<UPrimitiveComponent*>(bIsSaving, Ar, ClientAdjustment.NewBase, nullptr);
+#endif
 		SerializeOptionalValue<FName>(bIsSaving, Ar, ClientAdjustment.NewBaseBoneName, NAME_None);
 		SerializeOptionalValue<uint8>(bIsSaving, Ar, ClientAdjustment.MovementMode, MOVE_Walking);
 		Ar.SerializeBits(&ClientAdjustment.bBaseRelativePosition, 1);
@@ -12315,6 +12388,34 @@ float FNetworkPredictionData_Server_Character::GetBaseServerMoveDeltaTime(float 
 	const float DeltaTime = FMath::Min(ServerScalar * MaxMoveDeltaTime * ActorTimeDilation, ClientTimeStamp - CurrentClientTimeStamp);
 	return DeltaTime;
 }
+
+void FNetworkPredictionData_Server_Character::Serialize(FArchive& Archive)
+{
+	if (Archive.IsMigratingRemoteObjects())
+	{
+		FNetworkPredictionData_Server::Serialize(Archive);
+
+		PendingAdjustment.Serialize(Archive);
+
+		Archive << CurrentClientTimeStamp;
+		Archive << LastReceivedClientTimeStamp;
+		Archive << ServerAccumulatedClientTimeStamp;
+		Archive << LastUpdateTime;
+		Archive << ServerTimeStampLastServerMove;
+		Archive << MaxMoveDeltaTime;
+		
+		bool bTempForceClientUpdate = bForceClientUpdate;
+		Archive.SerializeBits(&bTempForceClientUpdate, 1);
+		bForceClientUpdate = bTempForceClientUpdate;
+
+		Archive << LifetimeRawTimeDiscrepancy;
+		Archive << TimeDiscrepancy;
+		Archive.SerializeBits(&bResolvingTimeDiscrepancy, 1);
+		Archive << TimeDiscrepancyResolutionMoveDeltaOverride;
+		Archive << TimeDiscrepancyAccumulatedClientDeltasSinceLastServerTick;
+		Archive << WorldCreationTime;
+	}
+};
 
 
 FSavedMove_Character::FSavedMove_Character()

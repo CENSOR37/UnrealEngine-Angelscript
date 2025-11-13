@@ -120,7 +120,7 @@ void FShaderDiagnosticRemapper::Remap(FShaderCompilerError& Diagnostic) const
 		// Parse the line number from the message and record start and end indices
 		// Code assumes that the next integral number found in the message string after the filename is always line number
 		int32 LineNumberStart = FilenameIndex + GetPreprocessConstants().FilenameSentinel.Len();
-		while (!FChar::IsDigit(OriginalMessage[LineNumberStart]))
+		while (LineNumberStart < OriginalMessage.Len() && !FChar::IsDigit(OriginalMessage[LineNumberStart]))
 		{
 			++LineNumberStart;
 		}
@@ -188,6 +188,12 @@ void FShaderDiagnosticRemapper::AddStrippedLine(int32 StrippedLineNum, int32 Off
 {
 	check(StrippedLineOffsets.Num() == (StrippedLineNum - 1));
 	StrippedLineOffsets.Add(Offset);
+}
+
+void FShaderDiagnosticRemapper::Shrink()
+{
+	Blocks.Shrink();
+	StrippedLineOffsets.Shrink();
 }
 
 FShaderDiagnosticRemapper::FRemapData FShaderDiagnosticRemapper::GetRemapData(int32 StrippedLineNum) const
@@ -368,6 +374,7 @@ void FShaderPreprocessOutput::StripCode(bool bCopyOriginalPreprocessdSource)
 	check(OutStripped <= OutStrippedData + PreprocessedSourceStripped.Len());
 	// ShrinkToLen null terminates for us by virtue of adding zero'd SIMD padding
 	PreprocessedSourceStripped.ShrinkToLen((int32)(OutStripped - OutStrippedData));
+	Remapper.Shrink();
 
 	if (bCopyOriginalPreprocessdSource)
 	{

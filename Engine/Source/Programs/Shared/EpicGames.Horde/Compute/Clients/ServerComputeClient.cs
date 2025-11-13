@@ -121,6 +121,7 @@ namespace EpicGames.Horde.Compute.Clients
 			IReadOnlyDictionary<string, int> AssignedResources,
 			RemoteComputeSocket Socket,
 			string Ip,
+			UbaConfig? Uba,
 			ConnectionMode ConnectionMode,
 			IReadOnlyDictionary<string, ConnectionMetadataPort> Ports);
 
@@ -131,6 +132,7 @@ namespace EpicGames.Horde.Compute.Clients
 			public IReadOnlyDictionary<string, int> AssignedResources => _source.Current.AssignedResources;
 			public RemoteComputeSocket Socket => _source.Current.Socket;
 			public string Ip => _source.Current.Ip;
+			public UbaConfig? Uba => _source.Current.Uba;
 			public ConnectionMode ConnectionMode => _source.Current.ConnectionMode;
 			public IReadOnlyDictionary<string, ConnectionMetadataPort> Ports => _source.Current.Ports;
 
@@ -182,7 +184,6 @@ namespace EpicGames.Horde.Compute.Clients
 		readonly CancellationTokenSource _cancellationSource = new CancellationTokenSource();
 		readonly string _sessionId;
 		readonly ILogger _logger;
-		readonly ExternalIpResolver _externalIpResolver;
 
 		/// <summary>
 		/// Constructor
@@ -204,7 +205,6 @@ namespace EpicGames.Horde.Compute.Clients
 			_httpClient = httpClient;
 			_sessionId = sessionId ?? Guid.NewGuid().ToString();
 			_logger = logger;
-			_externalIpResolver = new ExternalIpResolver(_httpClient);
 		}
 
 		/// <inheritdoc/>
@@ -241,11 +241,11 @@ namespace EpicGames.Horde.Compute.Clients
 		}
 		
 		/// <inheritdoc/>
-		public async Task<IComputeLease?> TryAssignWorkerAsync(ClusterId? clusterId, Requirements? requirements, string? requestId, ConnectionMetadataRequest? connection, ILogger logger, CancellationToken cancellationToken)
+		public async Task<IComputeLease?> TryAssignWorkerAsync(ClusterId? clusterId, Requirements? requirements, string? requestId, ConnectionMetadataRequest? connection, bool? useUbaCache, ILogger logger, CancellationToken cancellationToken)
 		{
 			try
 			{
-				IAsyncEnumerator<LeaseInfo> source = ConnectAsync(clusterId, requirements, requestId, connection, logger, cancellationToken).GetAsyncEnumerator(cancellationToken);
+				IAsyncEnumerator<LeaseInfo> source = ConnectAsync(clusterId, requirements, requestId, connection, useUbaCache, logger, cancellationToken).GetAsyncEnumerator(cancellationToken);
 				if (!await source.MoveNextAsync())
 				{
 					await source.DisposeAsync();
@@ -267,22 +267,49 @@ namespace EpicGames.Horde.Compute.Clients
 			using HttpResponseMessage response = await HordeHttpRequest.PostAsync(_httpClient, $"api/v2/compute/{clusterId}/resource-needs", request, _cancellationSource.Token);
 			response.EnsureSuccessStatusCode();
 		}
-
-		async IAsyncEnumerable<LeaseInfo> ConnectAsync(ClusterId? clusterId, Requirements? requirements, string? requestId, ConnectionMetadataRequest? connection, ILogger workerLogger, [EnumeratorCancellation] CancellationToken cancellationToken)
+		
+		/// <inheritdoc/>
+		public async Task<UbaConfig> AllocateUbaCacheServerAsync(ClusterId clusterId, CancellationToken cancellationToken = default)
+		{
+			AllocateUbaCacheServerRequest request = new();
+			using HttpResponseMessage httpResponse = await HordeHttpRequest.PostAsync(_httpClient, $"api/v2/compute/{clusterId}/uba-cache", request, _cancellationSource.Token);
+			if (httpResponse.StatusCode == HttpStatusCode.InternalServerError)
+			{
+				string? content;
+				try
+				{
+					content = await httpResponse.Content.ReadAsStringAsync(cancellationToken);
+				}
+				catch
+				{
+					content = "None";
+				}
+				throw new ComputeClientException($"InternalServerError requesting compute resources: \"{content}\"");
+			}
+			
+			httpResponse.EnsureSuccessStatusCode();
+			UbaConfig? response = await httpResponse.Content.ReadFromJsonAsync<UbaConfig>(HordeHttpClient.JsonSerializerOptions, cancellationToken);
+			if (response == null)
+			{
+				throw new InvalidOperationException();
+			}
+			
+			return response;
+		}
+		
+		async IAsyncEnumerable<LeaseInfo> ConnectAsync(ClusterId? clusterId, Requirements? requirements, string? requestId, ConnectionMetadataRequest? connection, bool? useUbaCache, ILogger workerLogger, [EnumeratorCancellation] CancellationToken cancellationToken)
 		{
 			_logger.LogDebug("Requesting compute resource");
 
 			// Assign a compute worker
-			AssignComputeRequest request = new AssignComputeRequest();
-			request.Requirements = requirements;
-			request.RequestId = requestId;
-			request.Connection = connection;
-			request.Protocol = (int)ComputeProtocol.Latest;
-
-			if (connection is { ModePreference: ConnectionMode.Relay })
+			AssignComputeRequest request = new()
 			{
-				connection.ClientPublicIp = (await _externalIpResolver.GetExternalIpAddressAsync(cancellationToken)).ToString();
-			}
+				Requirements = requirements,
+				RequestId = requestId,
+				Connection = connection,
+				UseUbaCache = useUbaCache,
+				Protocol = (int)ComputeProtocol.Latest
+			};
 
 			AssignComputeResponse? response;
 			string path = clusterId == null ? "api/v2/compute" : $"api/v2/compute/{clusterId}";
@@ -408,7 +435,7 @@ namespace EpicGames.Horde.Compute.Clients
 			response.Properties = [..response.Properties, $"{KnownPropertyNames.LeaseId}={response.LeaseId}"];
 			await using ComputeTransport transport = await CreateTransportAsync(socket, response, cancellationToken);
 			await using RemoteComputeSocket computeSocket = new(transport, (ComputeProtocol)response.Protocol, workerLogger);
-			yield return new LeaseInfo(response.ClusterId, response.Properties, response.AssignedResources, computeSocket, response.Ip, response.ConnectionMode, response.Ports);
+			yield return new LeaseInfo(response.ClusterId, response.Properties, response.AssignedResources, computeSocket, response.Ip, response.Uba, response.ConnectionMode, response.Ports);
 		}
 		
 		private async Task ConnectWithRetryAsync(Socket socket, string host, int port, TimeSpan timeout, int maxRetries, CancellationToken cancellationToken)

@@ -143,24 +143,29 @@ void FTexture2DMipAllocator_Virtual::DoConvertToVirtualWithNewMips(const FTextur
 		// If the texture is not virtual, then make it virtual immediately.
 		if (!Context.Resource->GetTexture2DRHI() || (Context.Resource->GetTexture2DRHI()->GetFlags() & ETextureCreateFlags::Virtual) != ETextureCreateFlags::Virtual)
 		{
+			FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
+
 			const FTexture2DMipMap& MipMap0 = *Context.MipsView[0];
 
 			FTexture2DResource* Resource2D = Context.Resource->GetTexture2DResource();
 
 			// Create a copy of the texture that is a virtual texture.
-			const FRHITextureCreateDesc Desc =
+			FRHITextureCreateDesc CreateDesc =
 				FRHITextureCreateDesc::Create2D(TEXT("FTexture2DUpdate"), MipMap0.SizeX, MipMap0.SizeY, Context.Resource->GetPixelFormat())
 				.SetNumMips(ResourceState.MaxNumLODs)
-				.SetFlags(Context.Resource->GetCreationFlags() | ETextureCreateFlags::Virtual)
-				.SetBulkData(Resource2D->ResourceMem);
+				.SetFlags(Context.Resource->GetCreationFlags() | ETextureCreateFlags::Virtual);
+			if (Resource2D->ResourceMem)
+			{
+				CreateDesc.SetInitActionBulkData(Resource2D->ResourceMem);
+			}
 
-			IntermediateTextureRHI = RHICreateTexture(Desc);
+			IntermediateTextureRHI = RHICmdList.CreateTexture(CreateDesc);
 
-			RHIVirtualTextureSetFirstMipInMemory(IntermediateTextureRHI, CurrentFirstLODIdx);
-			RHIVirtualTextureSetFirstMipVisible(IntermediateTextureRHI, CurrentFirstLODIdx);
+			RHICmdList.VirtualTextureSetFirstMipInMemory(IntermediateTextureRHI, CurrentFirstLODIdx);
+			RHICmdList.VirtualTextureSetFirstMipVisible(IntermediateTextureRHI, CurrentFirstLODIdx);
 
 			UE::RHI::CopySharedMips_AssumeSRVMaskState(
-				FRHICommandListExecutor::GetImmediateCommandList(),
+				RHICmdList,
 				Context.Resource->GetTexture2DRHI(),
 				IntermediateTextureRHI);
 		}

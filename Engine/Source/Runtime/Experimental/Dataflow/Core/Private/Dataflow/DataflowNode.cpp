@@ -17,6 +17,7 @@ const FName FDataflowNode::DataflowInput = TEXT("DataflowInput");
 const FName FDataflowNode::DataflowOutput = TEXT("DataflowOutput");
 const FName FDataflowNode::DataflowPassthrough = TEXT("DataflowPassthrough");
 const FName FDataflowNode::DataflowIntrinsic = TEXT("DataflowIntrinsic");
+const FName FDataflowNode::DataflowSkipConnection = TEXT("DataflowSkipConnection");
 
 const FLinearColor FDataflowNode::DefaultNodeTitleColor = FLinearColor(1.f, 1.f, 0.8f);
 const FLinearColor FDataflowNode::DefaultNodeBodyTintColor = FLinearColor(0.f, 0.f, 0.f, 0.5f);
@@ -679,9 +680,7 @@ void FDataflowNode::Unfreeze(UE::Dataflow::FContext& Context)
 
 bool FDataflowNode::IsActive(bool bCheckFlagOnly) const
 {
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	return bActive && (bCheckFlagOnly || bDataflowEnableGraphEval);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 void FDataflowNode::Invalidate(const UE::Dataflow::FTimestamp& InModifiedTimestamp)
@@ -694,7 +693,6 @@ void FDataflowNode::Invalidate(const UE::Dataflow::FTimestamp& InModifiedTimesta
 		}
 		return;
 	}
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until LastModifiedTimestamp becomes private
 	if (LastModifiedTimestamp < InModifiedTimestamp)
 	{
 		LastModifiedTimestamp = InModifiedTimestamp;
@@ -705,7 +703,6 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until LastModifiedTimestamp becomes priv
 		}
 
 		// propagate to downstream
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		for (TPair<UE::Dataflow::FConnectionKey, FDataflowOutput*>& Elem : ExpandedOutputs)
 		{
 			FDataflowOutput* const Con = Elem.Value;
@@ -1036,7 +1033,7 @@ FDataflowOutput& FDataflowNode::RegisterOutputArrayConnectionInternal(const UE::
 	OutputParams.Name = GetPropertyFullName(PropertyChain, Reference.Index);
 	OutputParams.InnerOffset = UE::Dataflow::Private::GetArrayElementOffsetFromReference(OutputParams.ArrayProperty, Reference);
 
-	InputArrayProperties.Emplace(OutputParams.Offset, OutputParams.ArrayProperty);
+	OutputArrayProperties.Emplace(OutputParams.Offset, OutputParams.ArrayProperty);
 
 	FDataflowOutput* const Output = new FDataflowArrayOutput(Reference.Index, OutputParams);
 	AddOutput(Output);
@@ -1046,7 +1043,7 @@ FDataflowOutput& FDataflowNode::RegisterOutputArrayConnectionInternal(const UE::
 
 void FDataflowNode::UnregisterInputConnection(const UE::Dataflow::FConnectionKey& Key)
 {
-	if (ExpandedInputs.Remove(Key))
+	if (ExpandedInputs.RemoveStable(Key))
 	{
 		// Invalidate graph as this input might have had connections
 		Invalidate();
@@ -1055,7 +1052,7 @@ void FDataflowNode::UnregisterInputConnection(const UE::Dataflow::FConnectionKey
 
 void FDataflowNode::UnregisterOutputConnection(const UE::Dataflow::FConnectionKey& Key)
 {
-	if (ExpandedOutputs.Remove(Key))
+	if (ExpandedOutputs.RemoveStable(Key))
 	{
 		// Invalidate graph as this output might have had connections
 		Invalidate();
@@ -1169,6 +1166,20 @@ bool FDataflowNode::ValidateConnections()
 				TArray<const FProperty*> PropertyChain;
 				PropertyIt.GetPropertyChain(PropertyChain);
 				const FName PropName(GetPropertyFullName(PropertyChain));
+				bool bSkipConnectionCheck = false;
+				for (const FProperty* const PropertyChainProperty : PropertyChain)
+				{
+					if (PropertyChainProperty && PropertyChainProperty->HasMetaData(FDataflowNode::DataflowSkipConnection))
+					{
+						bSkipConnectionCheck = true;
+						continue;
+					}
+				}
+
+				if (bSkipConnectionCheck)
+				{
+					continue;
+				}
 
 				if (Property->HasMetaData(FDataflowNode::DataflowInput))
 				{
@@ -1260,9 +1271,7 @@ bool FDataflowNode::ValidateConnections()
 				}
 			}
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
 			for (const TPair<UE::Dataflow::FConnectionKey, FDataflowOutput*>& Output : ExpandedOutputs)
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			{
 				FDataflowOutput* OutputVal = Output.Value;
 
@@ -1280,6 +1289,14 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 #endif
 	return bHasValidConnections;
+}
+
+bool FDataflowNode::ShouldInvalidateOnPropertyChanged(const FPropertyChangedEvent& InPropertyChangedEvent) const
+{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS  // UE_DEPRECATED(5.7, "Will be made private in 5.9, use IsColorOverriden() instead.")
+	return InPropertyChangedEvent.GetPropertyName() != GET_MEMBER_NAME_CHECKED(FDataflowNode, bOverrideColor) &&
+	InPropertyChangedEvent.GetPropertyName() != GET_MEMBER_NAME_CHECKED(FDataflowNode, OverrideColor);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 TUniquePtr<const FStructOnScope> FDataflowNode::NewStructOnScopeConst() const
@@ -1443,6 +1460,7 @@ void FDataflowNode::ForwardInput(UE::Dataflow::FContext& Context, const UE::Data
 	}
 }
 
+// DEPRECATED 5.7
 void FDataflowNode::SetArraySizeFromInput(UE::Dataflow::FContext& Context, const UE::Dataflow::FConnectionReference& InputReference, const int32* OutputReference) const
 {
 	int32 OutSize = 0;
@@ -1453,12 +1471,15 @@ void FDataflowNode::SetArraySizeFromInput(UE::Dataflow::FContext& Context, const
 			// Pull the value to populate the cache
 			ArrayInput->PullValue(Context);
 
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			OutSize = Context.GetArraySizeFromData(ArrayInput->GetConnection()->CacheKey());
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 	}
 	SetValue(Context, OutSize, OutputReference);
 }
 
+// DEPRECATED 5.7
 void FDataflowNode::SetArrayElementFromInput(UE::Dataflow::FContext& Context, const UE::Dataflow::FConnectionReference& InputReference, int32 Index, const void* OutputReference) const
 {
 	if (const FDataflowOutput* Output = FindOutput(OutputReference))
@@ -1473,7 +1494,9 @@ void FDataflowNode::SetArrayElementFromInput(UE::Dataflow::FContext& Context, co
 				const UE::Dataflow::FContextCacheKey ArrayKey = ArrayInput->GetConnection()->CacheKey();
 				const UE::Dataflow::FContextCacheKey ElementKey = Output->CacheKey();
 
+				PRAGMA_DISABLE_DEPRECATION_WARNINGS
 				Context.SetArrayElementFromData(ArrayKey, Index, ElementKey, Output->GetProperty(), Output->GetOwningNodeGuid(), Output->GetOwningNodeValueHash(), Output->GetOwningNodeTimestamp());
+				PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				return;
 			}
 		}

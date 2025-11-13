@@ -20,6 +20,7 @@
 #include "TestMacros/Assertions.h"
 #include "Serialization/JsonSerializerMacros.h"
 #include "catch2/generators/catch_generators.hpp"
+#include "Ssl.h"
 
 /**
  *  HTTP Tests
@@ -42,7 +43,7 @@
 extern TAutoConsoleVariable<bool> CVarHttpInsecureProtocolEnabled;
 extern TAutoConsoleVariable<int32> CVarHttpMaxConcurrentRequests;
 extern TAutoConsoleVariable<int32> CVarHttpEventLoopEnableChance;
-extern TAutoConsoleVariable<FString> CVarHttpUrlPatternsToMockFailure;
+extern TAutoConsoleVariable<FString> CVarHttpUrlPatternsToMockResponse;
 extern TAutoConsoleVariable<FString> CVarHttpUrlPatternsToDisableFailedLog;
 
 class FMockHttpModule : public FHttpModule
@@ -63,6 +64,7 @@ public:
 		if (bVeryVerbose)
 		{
 			LogHttp.SetVerbosity(ELogVerbosity::VeryVerbose);
+			LogSsl.SetVerbosity(ELogVerbosity::VeryVerbose);
 		}
 	}
 
@@ -76,6 +78,7 @@ public:
 		if (!bVeryVerbose)
 		{
 			LogHttp.SetVerbosity(ELogVerbosity::Error);
+			LogSsl.SetVerbosity(ELogVerbosity::Error);
 		}
 	}
 
@@ -84,6 +87,7 @@ public:
 		if (OldVerbosity != LogHttp.GetVerbosity())
 		{
 			LogHttp.SetVerbosity(OldVerbosity);
+			LogSsl.SetVerbosity(OldVerbosity);
 		}
 	}
 
@@ -389,22 +393,76 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Http method use Get by default"
 	HttpRequest->ProcessRequest();
 }
 
-TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Http Methods", HTTP_TAG)
+TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Http methods without payloads", HTTP_TAG)
 {
 	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
-	CHECK(HttpRequest->GetVerb() == TEXT("GET"));
-
 	HttpRequest->SetURL(UrlToTestMethods());
 
 #if UE_HTTP_SUPPORT_VERB_CONNECT
-	const ANSICHAR* Method = GENERATE("GET", "POST", "DELETE", "PUT", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT");
+	const ANSICHAR* Method = GENERATE("GET", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT");
 #else // Can't use macro UE_HTTP_SUPPORT_VERB_CONNECT inside GENERATE macro, so define it here again
-	const ANSICHAR* Method = GENERATE("GET", "POST", "DELETE", "PUT", "PATCH", "HEAD", "OPTIONS", "TRACE");
+	const ANSICHAR* Method = GENERATE("GET", "DELETE", "HEAD", "OPTIONS", "TRACE");
 #endif
 
-	DYNAMIC_SECTION("Test methods with " << Method << " request")
+	const TCHAR* Version = GENERATE(FHttpConstants::VERSION_2TLS, FHttpConstants::VERSION_1_1);
+
+	DYNAMIC_SECTION("Test methods with " << Method << " request on version " << Version)
 	{
-		HttpRequest->SetVerb(FString(Method));
+		FString MethodStr = FString(Method);
+		HttpRequest->SetVerb(MethodStr);
+		HttpRequest->SetOption(HttpRequestOptions::HttpVersion, Version);
+	}
+
+	HttpRequest->OnProcessRequestComplete().BindLambda([](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+		CHECK(bSucceeded);
+		REQUIRE(HttpResponse != nullptr);
+		CHECK(HttpResponse->GetResponseCode() == 200);
+	});
+	HttpRequest->ProcessRequest();
+}
+
+TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Http methods with payloads", HTTP_TAG)
+{
+	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
+	HttpRequest->SetURL(UrlToTestMethods());
+
+	const ANSICHAR* Method = GENERATE("POST", "PUT", "PATCH");
+	const TCHAR* Version = GENERATE(FHttpConstants::VERSION_2TLS, FHttpConstants::VERSION_1_1);
+
+	DYNAMIC_SECTION("Test methods with " << Method << " request on version " << Version)
+	{
+		FString MethodStr = FString(Method);
+		HttpRequest->SetVerb(MethodStr);
+		HttpRequest->SetOption(HttpRequestOptions::HttpVersion, Version);
+	}
+
+	uint32 ChunkSize = 1024 * 1024;
+	TArray<uint8> DataChunk;
+	DataChunk.SetNum(ChunkSize);
+	FMemory::Memset(DataChunk.GetData(), 'd', ChunkSize);
+	HttpRequest->SetContent(MoveTemp(DataChunk));
+
+	HttpRequest->OnProcessRequestComplete().BindLambda([](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+		CHECK(bSucceeded);
+		REQUIRE(HttpResponse != nullptr);
+		CHECK(HttpResponse->GetResponseCode() == 200);
+	});
+	HttpRequest->ProcessRequest();
+}
+
+TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Http methods which support to upload payload can work well without any payload", HTTP_TAG)
+{
+	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
+	HttpRequest->SetURL(UrlToTestMethods());
+
+	const ANSICHAR* Method = GENERATE("POST", "PUT", "PATCH");
+	const TCHAR* Version = GENERATE(FHttpConstants::VERSION_2TLS, FHttpConstants::VERSION_1_1);
+
+	DYNAMIC_SECTION("Test methods with " << Method << " request on version " << Version)
+	{
+		FString MethodStr = FString(Method);
+		HttpRequest->SetVerb(MethodStr);
+		HttpRequest->SetOption(HttpRequestOptions::HttpVersion, Version);
 	}
 
 	HttpRequest->OnProcessRequestComplete().BindLambda([](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
@@ -427,11 +485,60 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can process https request", HTT
 	HttpRequest->ProcessRequest();
 }
 
+TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can process multiple https requests", HTTP_TAG)
+{
+	TArray<FString> Urls{
+		TEXT("https://www.unrealengine.com/"),
+		TEXT("https://www.epicgames.com/"),
+		TEXT("https://www.fortnite.com/"),
+		TEXT("https://www.fallguys.com/"),
+		TEXT("https://www.rocketleague.com/"),
+		TEXT("https://www.fab.com/"),
+		TEXT("https://www.google.com/"),
+		TEXT("https://www.amazon.com/"),
+		TEXT("https://www.microsoft.com/")
+	};
+
+	for (int i = 0; i < 3; ++i)
+	{
+		for (const FString& Url : Urls)
+		{
+			TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
+			HttpRequest->SetVerb(TEXT("GET"));
+			HttpRequest->SetURL(Url);
+
+			//HttpRequest->SetOption(HttpRequestOptions::HttpVersion, FHttpConstants::VERSION_2TLS);
+
+			HttpRequest->OnProcessRequestComplete().BindLambda([](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+				CHECK(bSucceeded);
+			});
+			HttpRequest->ProcessRequest();
+		}
+	}
+
+	for (const FString& Url : Urls)
+	{
+		for (int i = 0; i < 3; ++i)
+		{
+			TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
+			HttpRequest->SetVerb(TEXT("GET"));
+			HttpRequest->SetURL(Url);
+
+			//HttpRequest->SetOption(HttpRequestOptions::HttpVersion, FHttpConstants::VERSION_2TLS);
+
+			HttpRequest->OnProcessRequestComplete().BindLambda([](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+				CHECK(bSucceeded);
+			});
+			HttpRequest->ProcessRequest();
+		}
+	}
+}
+
 TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can mock connection error through CVar", HTTP_TAG)
 {
 	DisableWarningsInThisTest();
 
-	CVarHttpUrlPatternsToMockFailure->Set(TEXT("epicgames.com->0 unrealengine.com->503"));
+	CVarHttpUrlPatternsToMockResponse->Set(TEXT("epicgames.com->0 unrealengine.com->503"));
 
 	float ExpectedTimeoutDuration = 2.0f;
 	HttpModule->HttpConnectionTimeout = ExpectedTimeoutDuration;
@@ -445,14 +552,14 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can mock connection error throu
 		CHECK(HttpRequest->GetFailureReason() == EHttpFailureReason::ConnectionError);
 		const double DurationInSeconds  = FPlatformTime::Seconds() - StartTime;
 		CHECK(FMath::IsNearlyEqual(DurationInSeconds, ExpectedTimeoutDuration, HTTP_TIME_DIFF_TOLERANCE_OF_REQUEST));
-		CVarHttpUrlPatternsToMockFailure->Set(TEXT(""));
+		CVarHttpUrlPatternsToMockResponse->Set(TEXT(""));
 	});
 	HttpRequest->ProcessRequest();
 }
 
 TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can mock response failure through CVar", HTTP_TAG)
 {
-	CVarHttpUrlPatternsToMockFailure->Set(TEXT("epicgames.com->0 unrealengine.com->503"));
+	CVarHttpUrlPatternsToMockResponse->Set(TEXT("epicgames.com->0 unrealengine.com->503"));
 
 	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
 	HttpRequest->SetVerb(TEXT("GET"));
@@ -461,7 +568,51 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can mock response failure throu
 		CHECK(bSucceeded);
 		REQUIRE(HttpResponse != nullptr);
 		CHECK(HttpResponse->GetResponseCode() == 503);
-		CVarHttpUrlPatternsToMockFailure->Set(TEXT(""));
+		CVarHttpUrlPatternsToMockResponse->Set(TEXT(""));
+	});
+	HttpRequest->ProcessRequest();
+}
+
+TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can mock different responses for different verbs", HTTP_TAG)
+{
+	CVarHttpUrlPatternsToMockResponse->Set(TEXT("epicgames.com++GET->500 epicgames.com++POST->503"));
+
+	TSharedRef<IHttpRequest> HttpRequestGet = CreateRequest();
+	HttpRequestGet->SetVerb(FHttpConstants::VERB_GET);
+	HttpRequestGet->SetURL(TEXT("https://www.epicgames.com/"));
+	HttpRequestGet->OnProcessRequestComplete().BindLambda([](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+		CHECK(bSucceeded);
+		REQUIRE(HttpResponse != nullptr);
+		CHECK(HttpResponse->GetResponseCode() == 500);
+	});
+	HttpRequestGet->ProcessRequest();
+
+	TSharedRef<IHttpRequest> HttpRequestPost = CreateRequest();
+	HttpRequestPost->SetVerb(FHttpConstants::VERB_POST);
+	HttpRequestPost->SetURL(TEXT("https://www.epicgames.com/"));
+	HttpRequestPost->OnProcessRequestComplete().BindLambda([](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+		CHECK(bSucceeded);
+		REQUIRE(HttpResponse != nullptr);
+		CHECK(HttpResponse->GetResponseCode() == 503);
+		CVarHttpUrlPatternsToMockResponse->Set(TEXT(""));
+	});
+	HttpRequestPost->ProcessRequest();
+}
+
+TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can mock successful response through CVar", HTTP_TAG)
+{
+	CVarHttpUrlPatternsToMockResponse->Set(TEXT("epicgames.com->200 unrealengine_wrong_domain.com->200++{\"var_str\":\"abcd\",\"var_int\":20}++Content-Type:application/json"));
+
+	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
+	HttpRequest->SetVerb(FHttpConstants::VERB_GET);
+	HttpRequest->SetURL(TEXT("https://www.unrealengine_wrong_domain.com/"));
+	HttpRequest->OnProcessRequestComplete().BindLambda([](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+		CHECK(bSucceeded);
+		REQUIRE(HttpResponse != nullptr);
+		CHECK(HttpResponse->GetResponseCode() == 200);
+		CHECK(HttpResponse->GetHeader(FHttpConstants::HEADER_CONTENT_TYPE) == FHttpConstants::MEDIATYPE_JSON);
+		CHECK(HttpResponse->GetContentAsUtf8StringView() == "{\"var_str\":\"abcd\",\"var_int\":20}");
+		CVarHttpUrlPatternsToMockResponse->Set(TEXT(""));
 	});
 	HttpRequest->ProcessRequest();
 }
@@ -523,7 +674,7 @@ TEST_CASE_METHOD(FEarlyCompleteHttpFixture, "Can delete failed request during co
 
 	DisableWarningsInThisTest();
 
-	CVarHttpUrlPatternsToMockFailure->Set(TEXT("epicgames.com->0 unrealengine.com->503"));
+	CVarHttpUrlPatternsToMockResponse->Set(TEXT("epicgames.com->0 unrealengine.com->503"));
 
 	HttpRequest = CreateRequest();
 
@@ -538,7 +689,7 @@ TEST_CASE_METHOD(FEarlyCompleteHttpFixture, "Can delete failed request during co
 	}
 
 	HttpRequest->OnProcessRequestComplete().BindLambda([this](FHttpRequestPtr InHttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
-		CVarHttpUrlPatternsToMockFailure->Set(TEXT(""));
+		CVarHttpUrlPatternsToMockResponse->Set(TEXT(""));
 		HttpRequest.Reset();
 	});
 
@@ -1485,7 +1636,6 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Redirect enabled by default and
 	HttpRequest->ProcessRequest();
 }
 
-
 class FWaitUntilQuitFromTestFixture : public FWaitUntilCompleteHttpFixture
 {
 public:
@@ -2094,6 +2244,78 @@ TEST_CASE_METHOD(FWaitThreadedHttpFixture, "Cancel http request with ProcessRequ
 	ThreadedHttpRunnable.StartTestHttpThread(true/*bBlockGameThread*/);
 }
 
+TEST_CASE_METHOD(FWaitThreadedHttpFixture, "Requests with different priorities will be inserted to correct position in the queue", HTTP_TAG)
+{
+	CVarHttpMaxConcurrentRequests->Set(1);
+
+	std::atomic<bool> bRunningRequestCompleted = false;
+	std::atomic<bool> bHttpRequestWithNormalPriorityCompleted = false;
+	std::atomic<bool> bHttpRequestWithHighPriorityCompleted = false;
+	std::atomic<bool> bHttpRequestWithLowPriorityCompleted = false;
+
+	// Use thread here so we can check local bool flags in the complete delegates
+	ThreadedHttpRunnable.OnRunFromThread().BindLambda([this, &bRunningRequestCompleted, &bHttpRequestWithNormalPriorityCompleted, &bHttpRequestWithHighPriorityCompleted, &bHttpRequestWithLowPriorityCompleted]() {
+		TSharedRef<IHttpRequest> HttpRequestRunning = CreateRequest();
+		HttpRequestRunning->SetURL(UrlStreamDownload(3/*Chunks*/, HTTP_TEST_TIMEOUT_CHUNK_SIZE, 1/*ChunkLatency*/));
+		HttpRequestRunning->SetDelegateThreadPolicy(EHttpRequestDelegateThreadPolicy::CompleteOnHttpThread);
+		HttpRequestRunning->OnProcessRequestComplete().BindLambda([this, &bRunningRequestCompleted, &bHttpRequestWithNormalPriorityCompleted, &bHttpRequestWithHighPriorityCompleted, &bHttpRequestWithLowPriorityCompleted](FHttpRequestPtr HttpRequestQueuing, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+			CHECK(bSucceeded);
+			bRunningRequestCompleted = true;
+			CHECK(!bHttpRequestWithNormalPriorityCompleted);
+			CHECK(!bHttpRequestWithHighPriorityCompleted);
+			CHECK(!bHttpRequestWithLowPriorityCompleted);
+		});
+		HttpRequestRunning->ProcessRequest();
+
+		TSharedRef<IHttpRequest> HttpRequestWithNormalPriority = CreateRequest();
+		HttpRequestWithNormalPriority->SetURL(UrlToTestMethods());
+		HttpRequestWithNormalPriority->SetDelegateThreadPolicy(EHttpRequestDelegateThreadPolicy::CompleteOnHttpThread);
+		HttpRequestWithNormalPriority->OnProcessRequestComplete().BindLambda([this, &bRunningRequestCompleted, &bHttpRequestWithNormalPriorityCompleted, &bHttpRequestWithHighPriorityCompleted, &bHttpRequestWithLowPriorityCompleted](FHttpRequestPtr HttpRequestNormal, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+			CHECK(bSucceeded);
+			CHECK(bRunningRequestCompleted);
+			bHttpRequestWithNormalPriorityCompleted = true;
+			CHECK(bHttpRequestWithHighPriorityCompleted);
+			CHECK(!bHttpRequestWithLowPriorityCompleted);
+		});
+		HttpRequestWithNormalPriority->ProcessRequest();
+
+		TSharedRef<IHttpRequest> HttpRequestWithHighPriority = CreateRequest();
+		HttpRequestWithHighPriority->SetURL(UrlToTestMethods());
+		HttpRequestWithHighPriority->SetPriority(EHttpRequestPriority::High);
+		HttpRequestWithHighPriority->SetDelegateThreadPolicy(EHttpRequestDelegateThreadPolicy::CompleteOnHttpThread);
+		HttpRequestWithHighPriority->OnProcessRequestComplete().BindLambda([this, &bRunningRequestCompleted, &bHttpRequestWithNormalPriorityCompleted, &bHttpRequestWithHighPriorityCompleted, &bHttpRequestWithLowPriorityCompleted](FHttpRequestPtr HttpRequestNormal, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+			CHECK(bSucceeded);
+			CHECK(bRunningRequestCompleted);
+			CHECK(!bHttpRequestWithNormalPriorityCompleted);
+			bHttpRequestWithHighPriorityCompleted = true;
+			CHECK(!bHttpRequestWithLowPriorityCompleted);
+		});
+		HttpRequestWithHighPriority->ProcessRequest();
+
+		TSharedRef<IHttpRequest> HttpRequestWithLowPriority = CreateRequest();
+		HttpRequestWithLowPriority->SetURL(UrlToTestMethods());
+		HttpRequestWithLowPriority->SetPriority(EHttpRequestPriority::Low);
+		HttpRequestWithLowPriority->SetDelegateThreadPolicy(EHttpRequestDelegateThreadPolicy::CompleteOnHttpThread);
+		HttpRequestWithLowPriority->OnProcessRequestComplete().BindLambda([this, &bRunningRequestCompleted, &bHttpRequestWithNormalPriorityCompleted, &bHttpRequestWithHighPriorityCompleted, &bHttpRequestWithLowPriorityCompleted](FHttpRequestPtr HttpRequestNormal, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+			CHECK(bSucceeded);
+			CHECK(bRunningRequestCompleted);
+			CHECK(bHttpRequestWithNormalPriorityCompleted);
+			CHECK(bHttpRequestWithHighPriorityCompleted);
+			bHttpRequestWithLowPriorityCompleted = true;
+
+			ThreadedHttpRunnable.UnblockGameThread();
+		});
+		HttpRequestWithLowPriority->ProcessRequest();
+
+		FPlatformProcess::Sleep(1); // Make sure the first request started
+
+		FHttpStats HttpStats = HttpModule->GetHttpManager().GetHttpStats();
+		CHECK(HttpStats.RequestsInQueue == 3);
+	});
+
+	ThreadedHttpRunnable.StartTestHttpThread(true/*bBlockGameThread*/);
+}
+
 TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Cancel http request connect before timeout", HTTP_TAG)
 {
 	DisableWarningsInThisTest();
@@ -2359,7 +2581,7 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Retry request with CompleteOnHt
 	}
 	SECTION("With mock connection failure for valid domain")
 	{
-		CVarHttpUrlPatternsToMockFailure->Set(TEXT("www.epicgames.com->0"));
+		CVarHttpUrlPatternsToMockResponse->Set(TEXT("www.epicgames.com->0"));
 		OriginalUrl = UrlToTestMethods();
 		OriginalUrl = OriginalUrl.Replace(*UrlDomain(), TEXT("www.epicgames.com"));
 	}
@@ -2389,14 +2611,14 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Retry request with CompleteOnHt
 	});
 	HttpRequest->ProcessRequest();
 
-	CVarHttpUrlPatternsToMockFailure->Set(TEXT(""));
+	CVarHttpUrlPatternsToMockResponse->Set(TEXT(""));
 }
 
 TEST_CASE_METHOD(FWaitUntilQuitFromTestFixture, "Will keep request reference with mock connection failure which using CompleteOnHttpThread policy until mocked connection timeout", HTTP_TAG)
 {
 	DisableWarningsInThisTest();
 
-	CVarHttpUrlPatternsToMockFailure->Set(TEXT("www.epicgames.com->0"));
+	CVarHttpUrlPatternsToMockResponse->Set(TEXT("www.epicgames.com->0"));
 	HttpModule->HttpConnectionTimeout = 1.0f;
 
 	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
@@ -2410,7 +2632,7 @@ TEST_CASE_METHOD(FWaitUntilQuitFromTestFixture, "Will keep request reference wit
 		bQuitRequested = true;
 	});
 	HttpRequest->ProcessRequest();
-	CVarHttpUrlPatternsToMockFailure->Set(TEXT(""));
+	CVarHttpUrlPatternsToMockResponse->Set(TEXT(""));
 }
 
 TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Retry will add default domain to alt domains", HTTP_TAG)
@@ -2422,7 +2644,7 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Retry will add default domain t
 
 	DisableWarningsInThisTest();
 
-	CVarHttpUrlPatternsToMockFailure->Set(TEXT("fakedomain->0"));
+	CVarHttpUrlPatternsToMockResponse->Set(TEXT("fakedomain->0"));
 
 	HttpModule->HttpConnectionTimeout = 0.1f;
 
@@ -2481,7 +2703,7 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Retry will add default domain t
 	HttpRequest->OnProcessRequestComplete().BindLambda([ExpectedDomainsOrderInRetry](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
 		CHECK(ExpectedDomainsOrderInRetry->IsEmpty());
 		delete ExpectedDomainsOrderInRetry;
-		CVarHttpUrlPatternsToMockFailure->Set(TEXT(""));
+		CVarHttpUrlPatternsToMockResponse->Set(TEXT(""));
 
 		CHECK(!bSucceeded);
 		REQUIRE(HttpResponse == nullptr);
@@ -2990,15 +3212,3 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Http Methods over Unix Domain S
 
 #endif //UE_HTTP_SUPPORT_UNIX_SOCKET
 
-TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Http Methods over http2", HTTP_TAG)
-{
-	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
-	HttpRequest->SetURL(UrlToTestMethods());
-	HttpRequest->SetOption(HttpRequestOptions::HttpVersion, FHttpConstants::VERSION_2TLS);
-	HttpRequest->OnProcessRequestComplete().BindLambda([](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
-		CHECK(bSucceeded);
-		REQUIRE(HttpResponse != nullptr);
-		CHECK(HttpResponse->GetResponseCode() == 200);
-	});
-	HttpRequest->ProcessRequest();
-}

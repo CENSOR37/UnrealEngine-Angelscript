@@ -31,6 +31,7 @@ protected:
 	static FString DefaultOutput;
 
 	friend class FMaterialXSurfaceMaterial;
+	friend class FMaterialXVolumeMaterial;
 
 	struct FConnectNode
 	{
@@ -43,7 +44,9 @@ protected:
 		// The input of the ParentShaderNode to connect to.
 		FString InputChannelName;
 
-		// The output name of the MaterialX node. The default name is 'out' as stated by the standard library.
+		// The output name of the MaterialX node that we need to connect to.
+		// This is the active output (e.g: the output given by an input connecting 2 nodes)
+		// The default name is 'out' as stated by the standard library. (not necessarily always the case though)
 		FString OutputName{ DefaultOutput };
 	};
 		
@@ -57,10 +60,11 @@ protected:
 	 * @param Input - The MaterialX input to retrieve and add the value from. Must be of type float/color/vector.
 	 * @param InputChannelName - The name of the shader node's input to add the attribute.
 	 * @param ShaderNode - The shader node to which we want to add the attribute.
+	 * @param bBoolAsScalar - Create a scalar instead of a static bool parameter when applicable.
 	 *
 	 * @return true if the attribute was successfully added.
 	 */
-	bool AddAttribute(MaterialX::InputPtr Input, const FString& InputChannelName, UInterchangeShaderNode* ShaderNode, int32 OutputIndex = 0);
+	bool AddAttribute(MaterialX::InputPtr Input, const FString& InputChannelName, UInterchangeShaderNode* ShaderNode, int32 OutputIndex = 0, bool bBoolAsScalar = false);
 
 	/**
 	 * Add an attribute to a shader node from the given MaterialX input if that input has either a value or an interface name.
@@ -68,10 +72,11 @@ protected:
 	 * @param Input - The MaterialX input to retrieve and add the value from. Must be of type float/color/vector.
 	 * @param InputChannelName - The name of the shader node's input to add the attribute.
 	 * @param ShaderNode - The shader node to which we want to add the attribute.
+	 * @param bBoolAsScalar - Create a scalar instead of a static bool parameter when applicable.
 	 *
 	 * @return true if the attribute was successfully added.
 	 */
-	bool AddAttributeFromValueOrInterface(MaterialX::InputPtr Input, const FString& InputChannelName, UInterchangeShaderNode* ShaderNode, int32 OutputIndex = 0);
+	bool AddAttributeFromValueOrInterface(MaterialX::InputPtr Input, const FString& InputChannelName, UInterchangeShaderNode* ShaderNode, int32 OutputIndex = 0, bool bBoolAsScalar = false);
 
 	/**
 	 * Add a bool attribute to a shader node only if its value taken from the input is not equal to its default value. Return false if the attribute does not exist or if we cannot add it
@@ -80,10 +85,11 @@ protected:
 	 * @param InputChannelName - The name of the shader node's input to add the attribute
 	 * @param ShaderNode - The shader node to which we want to add the attribute
 	 * @param DefaultValue - the default value to test the input against
+	 * @param bAsScalar - Create a scalar value instead of a static bool parameter
 	 *
 	 * @return true if the attribute was successfully added
 	 */
-	bool AddBooleanAttribute(MaterialX::InputPtr Input, const FString& InputChannelName, UInterchangeShaderNode* ShaderNode);
+	bool AddBooleanAttribute(MaterialX::InputPtr Input, const FString& InputChannelName, UInterchangeShaderNode* ShaderNode, bool bAsScalar = false);
 
 	/**
 	 * Add a float attribute to a shader node only if its value taken from the input is not equal to its default value. Return false if the attribute does not exist or if we cannot add it
@@ -252,9 +258,6 @@ protected:
 	/** <image> */
 	void ConnectImageInputToOutput(const FConnectNode& Connect);
 
-	/** <convert> */
-	void ConnectConvertInputToOutput(const FConnectNode& Connect);
-
 	/** <ifgreater> */
 	void ConnectIfGreaterInputToOutput(const FConnectNode& Connect);
 
@@ -309,14 +312,8 @@ protected:
 	/** <texcoord> */
 	void ConnectTexCoordInputToOutput(const FConnectNode& Connect);
 
-	/** <separate2/3/4> */
-	void ConnectSeparateInputToOutput(const FConnectNode& Connect);
-
 	/** <switch> */
 	void ConnectSwitchInputToOutput(const FConnectNode& Connect);
-
-	/** <swizzle> */
-	void ConnectSwizzleInputToOutput(const FConnectNode& Connect);
 
 	/** <normalmap> */
 	void ConnectNormalMapInputToOutput(const FConnectNode& Connect);
@@ -326,6 +323,21 @@ protected:
 
 	/** <viewdirection> */
 	void ConnectViewDirectionInputToOutput(const FConnectNode& Connect);
+
+	/** <and> */
+	void ConnectAndInputToOutput(const FConnectNode& Connect);
+
+	/** <or> */
+	void ConnectOrInputToOutput(const FConnectNode& Connect);
+
+	/** <xor> */
+	void ConnectXorInputToOutput(const FConnectNode& Connect);
+
+	/** <not> */
+	void ConnectNotInputToOutput(const FConnectNode& Connect);
+
+	/** <sparse_volume> is define in Engine/Binaries/ThirdParty/MaterialX/libraries/Interchange */
+	void ConnectSparseVolumeInputToOutput(const FConnectNode& Connect);
 
 	/** End Connect MaterialX nodes*/
 
@@ -394,6 +406,7 @@ protected:
 				else
 				{
 					Filepath = InputFile->hasValue() ? InputFile->getValueString().c_str() : InputFile->getInterfaceInput()->getValueString().c_str();
+					Filepath.ReplaceInline(TEXT(".<UDIM>."), TEXT(".1001."));
 					const FString FilePrefix = GetFilePrefix(InputFile);
 					Filepath = FPaths::Combine(FilePrefix, Filepath);
 				}
@@ -565,6 +578,7 @@ private:
 	
 	UInterchangeShaderNode* ConnectGeometryInputToOutput(const FConnectNode& Connect, const FString& ShaderType, const FString& TransformShaderType, const FString& TransformInput, const FString& TransformSourceType, int32 TransformSource, const FString& TransformType, int32 TransformSDestination, bool bIsVector = true);
 	UInterchangeShaderNode* ConnectNoise2DInputToOutput(const FConnectNode& Connect, const FString& ShaderType, EVectorNoiseFunction NoiseFunction, uint8 Mask);
+	void ConnectLogicalInputToOutput(const FConnectNode& Connect, const FString& LogicalMaterialFunction);
 protected:
 
 	/** 

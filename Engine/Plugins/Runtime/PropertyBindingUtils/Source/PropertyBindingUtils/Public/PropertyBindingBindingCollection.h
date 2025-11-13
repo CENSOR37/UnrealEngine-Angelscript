@@ -14,6 +14,7 @@ struct FPropertyBindingDataView;
 struct FPropertyBindingPath;
 class IPropertyBindingBindingCollectionOwner;
 
+// @todo: Should have a common interface for binding iterator that supports removal op to remove the need of Internal virtual functions
 /**
  * Base structure to inherit from to facilitate operations on property bindings.
  * @see FPropertyBindingExtension, IPropertyBindingBindingCollectionOwner
@@ -130,6 +131,9 @@ protected:
 
 	/** Copies property bindings from an existing struct to another. */
 	PROPERTYBINDINGUTILS_API void CopyBindingsImplementation(const FGuid InFromStructID, const FGuid InToStructID, TFunctionRef<bool(const FPropertyBindingBinding& Binding)> CanCopy);
+
+	/** Update newly added binding's segments from struct value so that the segments are up to date. */
+	PROPERTYBINDINGUTILS_API void UpdateSegmentsForNewlyAddedBinding(FPropertyBindingBinding& AddedBinding);
 #endif // WITH_EDITOR
 	const UObject* GetLogOwner() const;
 
@@ -155,12 +159,12 @@ public:
 	}
 
 	/** @return Number of bindable struct descriptors available in the collection. */
-	PROPERTYBINDINGUTILS_API virtual int32 GetNumBindableStructDescriptors() const PURE_VIRTUAL(FPropertyBindingBindingCollection::GetNumBindableStructDescriptors, return INDEX_NONE;);
+	virtual int32 GetNumBindableStructDescriptors() const PURE_VIRTUAL(FPropertyBindingBindingCollection::GetNumBindableStructDescriptors, return INDEX_NONE;);
 
-	PROPERTYBINDINGUTILS_API virtual const FPropertyBindingBindableStructDescriptor* GetBindableStructDescriptorFromHandle(FConstStructView InSourceHandleView) const PURE_VIRTUAL(FPropertyBindingBindingCollection::GetBindableStructDescriptorFromHandle, return nullptr; );
+	virtual const FPropertyBindingBindableStructDescriptor* GetBindableStructDescriptorFromHandle(FConstStructView InSourceHandleView) const PURE_VIRTUAL(FPropertyBindingBindingCollection::GetBindableStructDescriptorFromHandle, return nullptr; );
 
 	/** @return The amount of registered bindings. */
-	PROPERTYBINDINGUTILS_API virtual int32 GetNumBindings() const PURE_VIRTUAL(FPropertyBindingBindingCollection::GetNumBindings, return INDEX_NONE;);
+	virtual int32 GetNumBindings() const PURE_VIRTUAL(FPropertyBindingBindingCollection::GetNumBindings, return INDEX_NONE;);
 
 	/**
 	 * Iterates through all bindings and calls the provided function on each non-mutable binding.
@@ -169,7 +173,7 @@ public:
 	 * @note To be able to break iteration, use VisitBindings or VisitMutableBindings
 	 * @see ForEachMutableBinding, VisitBindings, VisitMutableBindings
 	 */
-	PROPERTYBINDINGUTILS_API virtual void ForEachBinding(TFunctionRef<void(const FPropertyBindingBinding& Binding)> InFunction) const PURE_VIRTUAL(FPropertyBindingBindingCollection::ForEachBinding, );
+	virtual void ForEachBinding(TFunctionRef<void(const FPropertyBindingBinding& Binding)> InFunction) const PURE_VIRTUAL(FPropertyBindingBindingCollection::ForEachBinding, );
 
 	/**
 	 * Iterates through all bindings between indices [Begin, End[ and calls the provided function on each non-mutable binding.
@@ -180,7 +184,7 @@ public:
 	 * @note To be able to break iteration, use VisitBindings or VisitMutableBindings
 	 * @see ForEachMutableBinding, VisitBindings, VisitMutableBindings
 	 */
-	PROPERTYBINDINGUTILS_API virtual void ForEachBinding(FPropertyBindingIndex16 InBegin, FPropertyBindingIndex16 InEnd, TFunctionRef<void(const FPropertyBindingBinding& Binding, const int32 BindingIndex)> InFunction) const PURE_VIRTUAL(FPropertyBindingBindingCollection::ForEachBinding, );
+	virtual void ForEachBinding(FPropertyBindingIndex16 InBegin, FPropertyBindingIndex16 InEnd, TFunctionRef<void(const FPropertyBindingBinding& Binding, const int32 BindingIndex)> InFunction) const PURE_VIRTUAL(FPropertyBindingBindingCollection::ForEachBinding, );
 
 	/**
 	 * Iterates through all bindings and calls the provided function on each mutable binding.
@@ -189,7 +193,7 @@ public:
 	 * @note To be able to break iteration, use VisitBindings or VisitMutableBindings
 	 * @see ForEachBinding, VisitBindings, VisitMutableBindings
 	 */
-	PROPERTYBINDINGUTILS_API virtual void ForEachMutableBinding(TFunctionRef<void(FPropertyBindingBinding& Binding)> InFunction) PURE_VIRTUAL(FPropertyBindingBindingCollection::ForEachMutableBinding, );
+	virtual void ForEachMutableBinding(TFunctionRef<void(FPropertyBindingBinding& Binding)> InFunction) PURE_VIRTUAL(FPropertyBindingBindingCollection::ForEachMutableBinding, );
 
 	/**
 	 * Iterates through all bindings and calls the provided function on each non-mutable binding.
@@ -199,7 +203,7 @@ public:
 	 * @note If breaking the iteration is not required, consider using ForEachBinding or ForEachMutableBinding
 	 * @see VisitMutableBindings, ForEachBinding, ForEachMutableBinding
 	 */
-	PROPERTYBINDINGUTILS_API virtual void VisitBindings(TFunctionRef<EVisitResult(const FPropertyBindingBinding& Binding)> InFunction) const PURE_VIRTUAL(FPropertyBindingBindingCollection::VisitBindings, );
+	virtual void VisitBindings(TFunctionRef<EVisitResult(const FPropertyBindingBinding& Binding)> InFunction) const PURE_VIRTUAL(FPropertyBindingBindingCollection::VisitBindings, );
 
 	/**
 	 * Iterates through all bindings and calls the provided function on each mutable binding.
@@ -209,7 +213,7 @@ public:
 	 * @note If breaking the iteration is not required, consider using ForEachBinding or ForEachMutableBinding
 	 * @see VisitBindings, ForEachBinding, ForEachMutableBinding
 	 */
-	PROPERTYBINDINGUTILS_API virtual void VisitMutableBindings(TFunctionRef<EVisitResult(FPropertyBindingBinding& Binding)> InFunction) PURE_VIRTUAL(FPropertyBindingBindingCollection::VisitMutableBindings, );
+	virtual void VisitMutableBindings(TFunctionRef<EVisitResult(FPropertyBindingBinding& Binding)> InFunction) PURE_VIRTUAL(FPropertyBindingBindingCollection::VisitMutableBindings, );
 
 	/**
 	 * Clears all bindings and related data.
@@ -293,14 +297,21 @@ public:
 	PROPERTYBINDINGUTILS_API bool ContainsAnyStruct(const TSet<const UStruct*>& InStructs) const;
 
 	/**
-	 * Resolves what kind of copy type to use between specified property indirections.
-	 * @param SourceIndirection Property path indirections of the copy source,
-	 * @param TargetIndirection Property path indirections of the copy target.
-	 * @param OutCopy Resulting copy type.
-	 * @param StructReferenceType Optional parameters to provide the type of struct that is used for struct reference (i.e., EPropertyCopyType::StructReference)
-	 * @return true if copy was resolved, or false if no copy could be resolved between paths.
+	 * Resolves copy info for a resolved binding.
+	 * Will resolve CopyType, CopySize and Leaf Properties. The other information has already been set in ResolvePaths.
+	 * @param InResolvedBinding Resolved Binding corresponding to the resulting copy type,
+	 * @param InBindingSourceLeafIndirection Property path indirections of the leaf property of binding source,
+	 * @param InBindingTargetLeafIndirection Property path indirections of the leaf property of binding target.
+	 * @param OutCopyInfo Resulting copy type.
+	 * @return true if copy was resolved, or false if no copy could be resolved.
 	 */
-	[[nodiscard]] PROPERTYBINDINGUTILS_API static bool ResolveCopyType(const FPropertyBindingPathIndirection& SourceIndirection, const FPropertyBindingPathIndirection& TargetIndirection, FPropertyBindingCopyInfo& OutCopy, const UScriptStruct* StructReferenceType = nullptr);
+	[[nodiscard]] PROPERTYBINDINGUTILS_API virtual bool ResolveBindingCopyInfo(const FPropertyBindingBinding& InResolvedBinding, const FPropertyBindingPathIndirection& InBindingSourceLeafIndirection, const FPropertyBindingPathIndirection& InBindingTargetLeafIndirection, FPropertyBindingCopyInfo& OutCopyInfo);
+
+	UE_DEPRECATED(5.7, "ResolveCopyType is deprecated. Use ResolveBindingCopyInfo instead.")
+	[[nodiscard]] static bool ResolveCopyType(const FPropertyBindingPathIndirection& SourceIndirection, const FPropertyBindingPathIndirection& TargetIndirection, FPropertyBindingCopyInfo& OutCopy, const UScriptStruct* StructReferenceType = nullptr)
+	{
+		return false;
+	}
 
 protected:
 #if WITH_EDITOR || WITH_PROPERTYBINDINGUTILS_DEBUG
@@ -309,6 +320,15 @@ protected:
 
 	[[nodiscard]] PROPERTYBINDINGUTILS_API bool ResolvePath(const UStruct* Struct, const FPropertyBindingPath& Path, FPropertyBindingPropertyIndirection& OutFirstIndirection, FPropertyBindingPathIndirection& OutLeafIndirection);
 	[[nodiscard]] PROPERTYBINDINGUTILS_API bool ResolvePath(const FPropertyBindingDataView DataView, const FPropertyBindingPath& Path, FPropertyBindingPropertyIndirection& OutFirstIndirection, FPropertyBindingPathIndirection& OutLeafIndirection);
+
+	/**
+	 * Resolves what kind of copy type to use between specified property indirections and what should be the correct copy size.
+	 * @param InSourceIndirection Leaf path indirection of the copy source,
+	 * @param InTargetIndirection Leaf path indirection of the copy target.
+	 * @param OutCopyInfo copy info to resolve
+	 * @return true if it was resolved, or false if it cannot be resolved between paths.
+	 */
+	[[nodiscard]] PROPERTYBINDINGUTILS_API bool ResolveCopyInfoBetweenIndirections(const FPropertyBindingPathIndirection& InSourceIndirection, const FPropertyBindingPathIndirection& InTargetIndirection, FPropertyBindingCopyInfo& OutCopyInfo) const;
 
 	PROPERTYBINDINGUTILS_API bool PerformCopy(const FPropertyBindingCopyInfo& Copy, uint8* SourceAddress, uint8* TargetAddress) const;
 	PROPERTYBINDINGUTILS_API void PerformResetObjects(const FPropertyBindingCopyInfo& Copy, uint8* TargetAddress) const;

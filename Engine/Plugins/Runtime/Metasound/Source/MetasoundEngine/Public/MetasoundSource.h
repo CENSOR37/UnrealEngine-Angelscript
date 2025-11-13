@@ -41,7 +41,6 @@ namespace Audio
 
 namespace Metasound
 {
-	struct FMetasoundGeneratorInitParams;
 	class FMetasoundGenerator;
 
 	namespace DynamicGraph
@@ -270,7 +269,11 @@ public:
 	UE_API virtual void InitParameters(TArray<FAudioParameter>& ParametersToInit, FName InFeatureName) override;
 
 	UE_API virtual void InitResources() override;
-	UE_API virtual void UpdateAndRegisterForExecution(Metasound::Frontend::FMetaSoundAssetRegistrationOptions InRegistrationOptions = Metasound::Frontend::FMetaSoundAssetRegistrationOptions()) override;
+
+	UE_API virtual TSharedPtr<Audio::IProxyData> CreateProxyData(const Audio::FProxyDataInitParams& InitParams) override;
+
+	using FMetasoundAssetBase::UpdateAndRegisterForExecution;
+	UE_API virtual void UpdateAndRegisterForExecution(const Metasound::Frontend::FMetaSoundAssetRegistrationOptions& InRegistrationOptions) override;
 
 	UE_API virtual bool IsPlayable() const override;
 	UE_API virtual float GetDuration() const override;
@@ -281,7 +284,7 @@ public:
 	UE_API virtual bool IsParameterValid(const FAudioParameter& InParameter) const override;
 	UE_API virtual bool IsLooping() const override;
 	UE_API virtual bool IsOneShot() const override;
-	virtual bool EnableSubmixSendsOnPreview() const override { return true; }
+	UE_DEPRECATED(5.7, "This is no longer used.") virtual bool EnableSubmixSendsOnPreview() const override { return true; }
 
 	/**
 	 * Attempt to get a generator for a given AudioComponentID.
@@ -316,6 +319,7 @@ public:
 
 	UE_API virtual const UClass& GetBaseMetaSoundUClass() const final override;
 	UE_API virtual const UClass& GetBuilderUClass() const final override;
+	UE_API virtual EMetasoundFrontendClassAccessFlags GetDefaultAccessFlags() const final override;
 
 protected:
 	UE_DEPRECATED(5.6, "AccessPtrs are actively being deprecated. Writable access outside of the builder API "
@@ -372,9 +376,9 @@ private:
 	UE_API void TrackGenerator(Metasound::FGeneratorInstanceInfo&& GeneratorInfo);
 	UE_API void ForgetGenerator(ISoundGeneratorPtr Generator);
 
-	static UE_API FRuntimeInput CreateRuntimeInput(const Metasound::Frontend::IDataTypeRegistry& Registry, const FMetasoundFrontendClassInput& Input, bool bCreateUObjectProxies);
-	UE_API Metasound::TSortedVertexNameMap<FRuntimeInput> CreateRuntimeInputMap(bool bCreateUObjectProxies) const;
-	UE_API void CacheRuntimeInputData();
+	static UE_API FRuntimeInput CreateRuntimeInput(const Metasound::Frontend::IDataTypeRegistry& Registry, const FMetasoundFrontendClassInput& Input, bool bCreateUObjectProxies, TArrayView<const FGuid> InPageOrder);
+	UE_API Metasound::TSortedVertexNameMap<FRuntimeInput> CreateRuntimeInputMap(bool bCreateUObjectProxies, TArrayView<const FGuid> InPageOrder) const;
+	UE_API void CacheRuntimeInputData(TArrayView<const FGuid> InPageOrder);
 	UE_API void InvalidateCachedRuntimeInputData();
 
 	FRuntimeInputData RuntimeInputData;

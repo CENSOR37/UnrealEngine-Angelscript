@@ -23,7 +23,7 @@ static FAutoConsoleVariableRef CVarD3DUseAllowTearing(
 	ECVF_RenderThreadSafe | ECVF_ReadOnly
 );
 
-FD3D12Viewport::FD3D12Viewport(class FD3D12Adapter* InParent, HWND InWindowHandle, uint32 InSizeX, uint32 InSizeY, bool bInIsFullscreen, EPixelFormat InPreferredPixelFormat)
+FD3D12Viewport::FD3D12Viewport(class FD3D12Adapter* InParent, HWND InWindowHandle, uint32 InSizeX, uint32 InSizeY, bool bInIsFullscreen, EPixelFormat InPreferredPixelFormat, uint32 InNumBackBuffers)
 	: FD3D12AdapterChild(InParent)
 	, WindowHandle(InWindowHandle)
 	, SizeX(InSizeX)
@@ -31,7 +31,10 @@ FD3D12Viewport::FD3D12Viewport(class FD3D12Adapter* InParent, HWND InWindowHandl
 	, PixelFormat(InPreferredPixelFormat)
 	, bIsFullscreen(bInIsFullscreen)
 	, bNeedSwapChain(!FParse::Param(FCommandLine::Get(), TEXT("RenderOffScreen")))
+	, NumBackBuffers(InNumBackBuffers)
 {
+	check(NumBackBuffers > 0);
+	BackBuffers.SetNum(NumBackBuffers);
 	check(IsInGameThread());
 	GetParentAdapter()->GetViewports().Add(this);
 }
@@ -40,6 +43,11 @@ FD3D12Viewport::FD3D12Viewport(class FD3D12Adapter* InParent, HWND InWindowHandl
 void FD3D12Viewport::Init()
 {
 	FD3D12Adapter* Adapter = GetParentAdapter();
+
+	// Make sure we flush any pending GPU work that uses existing swapchains before we start using a potentially recycled HWND.
+	FlushRenderingCommands();
+	Adapter->BlockUntilIdle();
+
 	IDXGIFactory2* Factory2 = Adapter->GetDXGIFactory2();
 
 	TArray<IDXGISwapchainProvider*> DXGISwapchainProviderModules = IModularFeatures::Get().GetModularFeatureImplementations<IDXGISwapchainProvider>(IDXGISwapchainProvider::GetModularFeatureName());
@@ -238,8 +246,12 @@ void FD3D12Viewport::ConditionalResetSwapChain(bool bIgnoreFocus)
 */
 FD3D12Texture* FD3D12Viewport::CreateDummyBackBufferTextures(FD3D12Adapter* InAdapter, EPixelFormat InPixelFormat, uint32 InSizeX, uint32 InSizeY)
 {
+	// active stereoscopy uses RHI resources with 2DArray type
+	bool const bQuadBufferStereo = FD3D12DynamicRHI::GetD3DRHI()->IsQuadBufferStereoEnabled();
 	FRHITextureCreateDesc CreateDesc =
-		FRHITextureCreateDesc::Create2D(TEXT("BackBufferReference"))
+		FRHITextureCreateDesc::Create(TEXT("BackBufferReference"),
+			bQuadBufferStereo ? ETextureDimension::Texture2DArray : ETextureDimension::Texture2D)
+		.SetArraySize(bQuadBufferStereo ? 2 : 1)
 		.SetExtent(FIntPoint(InSizeX, InSizeY))
 		.SetFormat(InPixelFormat)
 		.SetFlags(ETextureCreateFlags::RenderTargetable | ETextureCreateFlags::Presentable | ETextureCreateFlags::ResolveTargetable)

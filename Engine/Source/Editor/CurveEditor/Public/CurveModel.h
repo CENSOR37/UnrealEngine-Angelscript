@@ -20,6 +20,8 @@
 #include "Templates/UniquePtr.h"
 #include "UObject/UnrealType.h"
 
+#define UE_API CURVEEDITOR_API
+
 class FCurveEditor;
 class FCurveEditorAxis;
 class FName;
@@ -40,17 +42,16 @@ struct FKeyPosition;
 enum class ECurveEditorAxisOrientation : uint8;
 enum class ECurvePointType : uint8;
 
-namespace UE::CurveEditor 
-{ 
-	class ICurveEditorCurveCachePool;
-	struct FCurveDrawParamsHandle;
-}
+namespace UE::CurveEditor { class ICurveEditorCurveCachePool; }
+namespace UE::CurveEditor { struct FCurveDrawParamsHandle; }
+namespace UE::CurveEditor { class FScopedCurveChange; }
 
 /**
  * Class that models an underlying curve data structure through a generic abstraction that the curve editor understands.
  */
-class CURVEEDITOR_API FCurveModel
+class FCurveModel
 {
+	friend UE::CurveEditor::FScopedCurveChange; // For EnterChangeScope & ExitChangeScope.
 public:
 
 	FCurveModel()
@@ -60,7 +61,9 @@ public:
 	{}
 
 	virtual ~FCurveModel()
-	{}
+	{
+		ensureMsgf(!IsInChangeScope(), TEXT("Change scope was not closed"));
+	}
 
 	/**
 	 * Access the raw pointer of the curve data
@@ -116,6 +119,17 @@ public:
 	virtual void GetKeys(double MinTime, double MaxTime, double MinValue, double MaxValue, TArray<FKeyHandle>& OutKeyHandles) const = 0;
 
 	/**
+	 * Gets all keys in the curve.
+	 * Prefer this function over GetKeys because it has the potential to be much faster (GetValueRange evaluation can be slow for bezier curves).
+	 */
+	UE_API virtual void GetAllKeys(TArray<FKeyHandle>& OutKeyHandles) const;
+	/**
+	 * Gets all keys in the curve.
+	 * Prefer this function over GetKeys because it has the potential to be much faster (GetValueRange evaluation can be slow for bezier curves).
+	 */
+	TArray<FKeyHandle> GetAllKeys() const { TArray<FKeyHandle> Result; GetAllKeys(Result); return Result; }
+
+	/**
 	 * Add keys to this curve
 	 *
 	 * @param InPositions             Key positions for the new keys
@@ -137,6 +151,28 @@ public:
 	 */
 	virtual void RemoveKeys(TArrayView<const FKeyHandle> InKeys, double InCurrentTime) = 0;
 
+	/** Adds the given keys if they are not yet present, or overwrites their current data if already present. */
+	UE_API virtual void PutKeys(TConstArrayView<FKeyHandle> InKeys, TConstArrayView<FKeyPosition> InKeyPositions, TConstArrayView<FKeyAttributes> InAttributes);
+
+	/**
+	 * Remaps InNewHandles to reference the keys that InCurrentHandles reference.
+	 * After this function concludes, the FKeyHandle InCurrentHandles no longer reference any keys in this curve.
+	 *
+	 * This operation is needed if you have to add keys that are mapped to specific FKeyHandle instances.
+	 * A use case for this is undo / redo. Suppose the following user action sequence: 1. Move FKeyHandle(42), 2. Delete FKeyHandle(42), 3. Undo.
+	 * In step 3, we must add the key back. Calling FCurveEditor::AddKeys generates a new FKeyHandle, but we need to add it back as FKeyHandle(42);
+	 * otherwise step 1's reference to FKeyHandle(42) breaks and undoing the movement action would not work.
+	 *
+	 * FKeyHandle in InNewHandles that are already mapped to a key are skipped..
+	 * The corresponding InCurrentHandles is left unchanged and continues to reference the same key as before the call.
+	 * 
+	 * FKeyHandles in InCurrentHandles that reference no keys are skipped.
+	 *
+	 * @param InCurrentHandles Key handles that are currentl in the curve model
+	 * @param InNewHandles The key handles to remap to. Each index corresponds to the same index in InCurrentHandles.
+	 */
+	virtual void ReplaceKeyHandles(TConstArrayView<FKeyHandle> InCurrentHandles, TConstArrayView<FKeyHandle> InNewHandles) {}
+
 	/**
 	 * Retrieve all key positions that pertain to the specified input key handles
 	 *
@@ -152,7 +188,7 @@ public:
 	 * @param InKeyPositions         Array of desired key positions to be applied to each of the corresponding key handles
 	 */
 	virtual void SetKeyPositions(TArrayView<const FKeyHandle> InKeys, TArrayView<const FKeyPosition> InKeyPositions, EPropertyChangeType::Type ChangeType = EPropertyChangeType::Unspecified) = 0;
-
+	
 	/**
 	 * Populate the specified draw info structure with data describing how to draw the specified point type
 	 *
@@ -209,7 +245,7 @@ public:
 	 * @param OutPreviousKeyHandle The key with time <= InTime that is closest to InTime. Unset if there is no such key.
 	 * @param OutNextKeyHandle The key with time >= InTime that is closest to InTime. Unset if there is no such key.
 	 */
-	virtual void GetClosestKeysTo(double InTime, TOptional<FKeyHandle>& OutPreviousKeyHandle, TOptional<FKeyHandle>& OutNextKeyHandle) const;
+	UE_API virtual void GetClosestKeysTo(double InTime, TOptional<FKeyHandle>& OutPreviousKeyHandle, TOptional<FKeyHandle>& OutNextKeyHandle) const;
 
 	/**
 	 * Get the interpolation mode to use at a specified time
@@ -323,9 +359,15 @@ public:
 	/**
 	 * Create key proxy objects for the specified key handles. One object should be assigned to OutObjects per index within InKeyHandles
 	 *
+	 * @param InWeakCurveEditor      The curve editor
+	 * @param InCurveModelID         The curve model id for these key handles
 	 * @param InKeyHandles           Array of key handles to create edit objects for
 	 * @param OutObjects             (Out) Array to receive objects that should be used to edit each of the input key handles.
 	 */
+	virtual void CreateKeyProxies(TWeakPtr<FCurveEditor> InWeakCurveEditor, FCurveModelID InCurveModelID, TArrayView<const FKeyHandle> InKeyHandles, TArrayView<UObject*> OutObjects)
+	{}
+
+	UE_DEPRECATED(5.7, "Implement the version that takes a curve editor and curve model ID")
 	virtual void CreateKeyProxies(TArrayView<const FKeyHandle> InKeyHandles, TArrayView<UObject*> OutObjects)
 	{}
 
@@ -396,20 +438,24 @@ public:
 	/**
 	 * Helper function for assigning a the same attributes to a number of keys
 	 */
-	void SetKeyAttributes(TArrayView<const FKeyHandle> InKeys, const FKeyAttributes& InAttributes, EPropertyChangeType::Type ChangeType = EPropertyChangeType::Unspecified);
+	UE_API void SetKeyAttributes(TArrayView<const FKeyHandle> InKeys, const FKeyAttributes& InAttributes, EPropertyChangeType::Type ChangeType = EPropertyChangeType::Unspecified);
 
 	/**
 	 * Helper function for adding a single key to this curve
 	 */
-	TOptional<FKeyHandle> AddKey(const FKeyPosition& NewKeyPosition, const FKeyAttributes& InAttributes);
+	UE_API TOptional<FKeyHandle> AddKey(const FKeyPosition& NewKeyPosition, const FKeyAttributes& InAttributes);
 
 
-	/**
-	 * Get a multicast delegate, fired when modifications are made to this curve
-	 */
+	/** Get a multicast delegate, fired when modifications are made to this curve */
 	FORCEINLINE FSimpleMulticastDelegate& OnCurveModified()
 	{
 		return CurveModifiedDelegate;
+	}
+
+	/** @return Multicast delegate invoked after the color is changed. */
+	FORCEINLINE FSimpleMulticastDelegate& OnPostColorChanged()
+	{
+		return PostColorChangedDelegate;
 	}
 
 	/**
@@ -517,15 +563,10 @@ public:
 		return ChannelName;
 	}
 
-	/**
-	 */
-	FORCEINLINE void SetColor(const FLinearColor& InColor, bool bInModify = true)
+	FORCEINLINE void SetColor(const FLinearColor& InColor)
 	{
 		Color = InColor;
-		if (bInModify)
-		{
-			Modify(); //will make sure the cache get's recreated
-		}
+		PostColorChangedDelegate.Broadcast();
 	}
 
 	/**
@@ -646,6 +687,27 @@ protected:
 	/** Multicast delegate broadcast on curve modification */
 	FSimpleMulticastDelegate CurveModifiedDelegate;
 
+	/** Invokes by SetColor */
+	FSimpleMulticastDelegate PostColorChangedDelegate;
+
+	/** @return Whether this curve model is currently in a change scope. */
+	bool IsInChangeScope() const { return ChangeScopeCounter > 0; }
+
+	/**
+	 * Starts a scope of related changes.
+	 *
+	 * The curve model will receive a matching OnCloseRootChangeScope call when the scope ends.
+	 * The curve model implementation should use this to defer any post-change type of delegates until OnCloseRootChangeScope is invoked.
+	 *
+	 * The primary use case is recording changes using FScopedCurveChange. Do not call Modify() on the FCurveObject::GetOwningObject().
+	 * In the future, this may be extended so the curve model can append internal FChange commands as well, which are to be ordered correctly with
+	 * the changes made to the curve model. An example may be that SetKeyPositions should cause a call to UMovieSceneSection::ExpandToFrame.
+	 * @see FScopedCurveChange "Interaction with Modify()-based undo" section
+	 */
+	virtual void OnOpenRootChangeScope() {}
+	/** Closes the scope of related changes. The curve model can now call any callbacks it had deferred during the change scope. */
+	virtual void OnCloseRootChangeScope() {}
+	
 private:
 
 	/**
@@ -654,4 +716,32 @@ private:
 	 * The ID can only be set once during the lifetime of the FCurveModel to inconsistencies, e.g. TMap<FCurveModelId, TUniquePtr<FCurveModel>>.
 	 */
 	TOptional<FCurveModelID> CurveId;
+
+	/**
+	 * When positive, we're in a change scope. Otherwise, in no change scope.
+	 *
+	 * It is valid to mutate the curve model outside a change scope. The changes are just not considered to be related.
+	 */
+	int32 ChangeScopeCounter = 0;
+
+	/**
+	 * Starts a scope of related changes.
+	 * This is used by the new undo system to avoid Modify call on the FCurveModel::GetOwningObject().
+	 *
+	 * Every call must be matched by CloseChangeScope.
+	 * It's ok to call this multiple times after the scope has been started already.
+	 * @see OnOpenRootChangeScope, which is called when the scope is initially started.
+	 */
+	void OpenChangeScope();
+	/**
+	 * Closes a scope of related changes.
+	 * This is used by the new undo system.
+	 *
+	 * Every call matches a previous call to OpenChangeScope.
+	 * It's ok to call this multiple times after the scope has been started already.
+	 * @see OnCloseRootChangeScope, which is called when the scope outermost scope is closed.
+	 */
+	void CloseChangeScope();
 };
+
+#undef UE_API

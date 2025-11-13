@@ -8,6 +8,18 @@ using EpicGames.Core;
 
 public class Launch : ModuleRules
 {
+	[ConfigFile(ConfigHierarchyType.Engine, "/Script/IOSRuntimeSettings.IOSRuntimeSettings")]
+	bool bEnableIOSCrashDump = false;
+
+	protected virtual bool EnableIOSCrashDump
+	{
+		get
+		{
+			ConfigCache.ReadSettings(DirectoryReference.FromFile(Target.ProjectFile), Target.Platform, this);
+			return bEnableIOSCrashDump;
+		}
+	}
+	
 	protected virtual bool bAllowSwiftMain => Target.IsInPlatformGroup(UnrealPlatformGroup.Apple) && Target.Type != TargetType.Editor;
 	
 	public Launch(ReadOnlyTargetRules Target) : base(Target)
@@ -65,6 +77,8 @@ public class Launch : ModuleRules
 		{
 			PublicDefinitions.Add("WITH_LAUNCHERCHECK=0");
 		}
+		
+		PublicDefinitions.Add("UE_ENABLE_IOS_CRASHDUMP=" + (EnableIOSCrashDump ? "1" : "0"));
 
 		if (Target.Type != TargetType.Server)
 		{
@@ -87,6 +101,7 @@ public class Launch : ModuleRules
 
 			if (Target.Platform.IsInGroup(UnrealPlatformGroup.Windows))
 			{
+				PrivateDependencyModuleNames.Add("AgilitySDK");
 				DynamicallyLoadedModuleNames.AddRange(new string[] {
 					"AudioMixerXAudio2",
 					"AudioMixerWasapi",
@@ -174,12 +189,6 @@ public class Launch : ModuleRules
 			DynamicallyLoadedModuleNames.AddRange(new string[] {
 				"ProfileVisualizer",
 			});
-
-			if (Target.GlobalDefinitions.Contains("UE_DEPRECATED_PROFILER_ENABLED=1"))
-			{
-				PublicIncludePathModuleNames.Add("ProfilerService");
-				DynamicallyLoadedModuleNames.Add("ProfilerService");
-			}
 		}
 
 		// The engine can use AutomationController in any connfiguration besides shipping.  This module is loaded
@@ -191,12 +200,6 @@ public class Launch : ModuleRules
 
 		if (Target.bBuildEditor == true)
 		{
-			if (Target.GlobalDefinitions.Contains("UE_DEPRECATED_PROFILER_ENABLED=1"))
-			{
-				PublicIncludePathModuleNames.Add("ProfilerClient");
-				DynamicallyLoadedModuleNames.Add("ProfilerClient");
-			}
-
 			PrivateDependencyModuleNames.AddRange(new string[] {
 					"SourceControl",
 					"EditorFramework",
@@ -274,11 +277,6 @@ public class Launch : ModuleRules
 			PrivateDefinitions.Add(string.Format("COMPILED_IN_CL={0}", Target.Version.Changelist));
 			PrivateDefinitions.Add(string.Format("COMPILED_IN_COMPATIBLE_CL={0}", Target.Version.EffectiveCompatibleChangelist));
 			PrivateDefinitions.Add(string.Format("COMPILED_IN_BRANCH_NAME={0}", (Target.Version.BranchName == null || Target.Version.BranchName.Length == 0) ? "UE" : Target.Version.BranchName));
-		}
-
-		if (Target.bMergeModules)
-		{
-			PrivateDefinitions.Add("UE_MERGED_MODULES=1");
 		}
 	}
 }

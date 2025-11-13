@@ -16,10 +16,6 @@ ParticleVertexFactory.h: Particle vertex factory definitions.
 #include "UniformBuffer.h"
 #include "VertexFactory.h"
 
-// Disable this define to test disabling the use of GPU Scene with Niagara mesh renderer
-// NOTE: Changing this will also require you to make a trivial change to the mesh factory shader, or it may use cached shaders
-#define NIAGARA_ENABLE_GPU_SCENE_MESHES 1
-
 class FMaterial;
 class FVertexBuffer;
 struct FDynamicReadBuffer;
@@ -163,7 +159,7 @@ public:
 	/**
 	* Set the uniform buffer for this vertex factory.
 	*/
-	FORCEINLINE void SetUniformBuffer(const FNiagaraMeshUniformBufferRef& InMeshParticleUniformBuffer)
+	inline void SetUniformBuffer(const FNiagaraMeshUniformBufferRef& InMeshParticleUniformBuffer)
 	{
 		MeshParticleUniformBuffer = InMeshParticleUniformBuffer;
 	}
@@ -171,32 +167,32 @@ public:
 	/**
 	* Retrieve the uniform buffer for this vertex factory.
 	*/
-	FORCEINLINE FRHIUniformBuffer* GetUniformBuffer() const
+	inline FRHIUniformBuffer* GetUniformBuffer() const
 	{
 		return MeshParticleUniformBuffer;
 	}
 
-	FORCEINLINE FRHIShaderResourceView* GetTangentsSRV() const
+	inline FRHIShaderResourceView* GetTangentsSRV() const
 	{
 		return Data.TangentsSRV;
 	}
 
-	FORCEINLINE FRHIShaderResourceView* GetTextureCoordinatesSRV() const
+	inline FRHIShaderResourceView* GetTextureCoordinatesSRV() const
 	{
 		return Data.TextureCoordinatesSRV;
 	}
 
-	FORCEINLINE FRHIShaderResourceView* GetColorComponentsSRV() const
+	inline FRHIShaderResourceView* GetColorComponentsSRV() const
 	{
 		return Data.ColorComponentsSRV;
 	}
 
-	FORCEINLINE uint32 GetColorIndexMask() const
+	inline uint32 GetColorIndexMask() const
 	{
 		return Data.ColorIndexMask;
 	}
 
-	FORCEINLINE int GetNumTexcoords() const
+	inline int GetNumTexcoords() const
 	{
 		return Data.NumTexCoords;
 	}
@@ -211,6 +207,9 @@ public:
 	{
 		FNiagaraVertexFactoryBase::SetFeatureLevel(InFeatureLevel);
 	}
+
+	NIAGARAVERTEXFACTORIES_API static bool IsGPUSceneEnabled(const FStaticShaderPlatform Platform, const FStaticFeatureLevel FeatureLevel);
+
 protected:
 	static NIAGARAVERTEXFACTORIES_API void GetVertexElements(ERHIFeatureLevel::Type FeatureLevel, bool bSupportsManualVertexFetch, FStaticMeshDataType& Data, FVertexDeclarationElementList& Elements, FVertexStreamList& InOutStreams);
 

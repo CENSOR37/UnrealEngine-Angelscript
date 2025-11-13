@@ -22,10 +22,12 @@ class UEdGraph;
 struct FEdGraphSchemaAction;
 struct FInputChord;
 
+UE_DECLARE_TCOMMANDS(class FMaterialEditorCommands, MATERIALEDITOR_API)
+
 /**
  * Unreal material editor actions
  */
-class MATERIALEDITOR_API FMaterialEditorCommands : public TCommands<FMaterialEditorCommands>
+class FMaterialEditorCommands : public TCommands<FMaterialEditorCommands>
 {
 
 public:
@@ -87,6 +89,9 @@ public:
 	
 	/** Removes any unused nodes */
 	TSharedPtr< FUICommandInfo > CleanUnusedExpressions;
+
+	/** Fixes up broken sampler nodes */
+	TSharedPtr<FUICommandInfo> FixupMismatchedSamplers;
 	
 	/** Shows or hides unused connectors */
 	TSharedPtr< FUICommandInfo > ShowHideConnectors;
@@ -229,7 +234,7 @@ public:
 	/**
 	 * Initialize commands
 	 */
-	virtual void RegisterCommands() override;
+	MATERIALEDITOR_API virtual void RegisterCommands() override;
 
 public:
 };

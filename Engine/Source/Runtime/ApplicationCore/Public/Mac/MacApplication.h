@@ -8,6 +8,8 @@
 #include "Mac/MacTextInputMethodSystem.h"
 #include "GenericPlatform/IInputInterface.h"
 
+class IModularFeature;
+
 struct FDeferredMacEvent
 {
 	FDeferredMacEvent()
@@ -198,6 +200,7 @@ public:
 #endif
 
 public:
+	void ResendLastEvent();
 
 	void CloseWindow(TSharedRef<FMacWindow> Window);
 
@@ -330,6 +333,8 @@ private:
 	void OnAccessibleEventRaised(const FAccessibleEventArgs& Args);
 	#endif
 
+	void OnInputDeviceModuleRegistered(const FName& Type, IModularFeature* ModularFeature);
+
 private:
 
 	bool bUsingHighPrecisionMouseInput;
@@ -416,6 +421,8 @@ private:
 	
 	NSTimer* AccessibilityAnnouncementDelayTimer;
 #endif
+	
+	NSEvent* LastNativeEvent;
 	
 	bool bDisplayReconfiguring;
 

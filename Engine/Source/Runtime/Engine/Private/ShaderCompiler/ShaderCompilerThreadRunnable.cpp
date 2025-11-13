@@ -6,7 +6,6 @@
 =============================================================================*/
 
 #include "ShaderCompilerPrivate.h"
-#include "ShaderCompilerMemoryLimit.h"
 
 #include "Async/ParallelFor.h"
 #include "HAL/PlatformFile.h"
@@ -18,6 +17,8 @@
 #include "ProfilingDebugging/LoadTimeTracker.h"
 #include "ProfilingDebugging/ScopedTimers.h"
 #include "ProfilingDebugging/StallDetector.h"
+#include "ShaderCompilerMemoryLimit.h"
+#include "ShaderCompileWorkerUtil.h"
 
 
 float GShaderCompilerTooLongIOThresholdSeconds = 0.3;
@@ -28,10 +29,11 @@ static FAutoConsoleVariableRef CVarShaderCompilerTooLongIOThresholdSeconds(
 	TEXT("We don't default to parallel writes as it increases the CPU overhead from the shader compiler."),
 	ECVF_Default);
 
-int32 GShaderCompilerMemoryLimit = 0;
+int32 GShaderCompilerCurrentMemoryLimitInMiB = -1;
+int32 GShaderCompilerConfiguredMemoryLimitInMiB = 0;
 static FAutoConsoleVariableRef CVarShaderCompilerMemoryLimit(
 	TEXT("r.ShaderCompiler.MemoryLimit"),
-	GShaderCompilerMemoryLimit,
+	GShaderCompilerConfiguredMemoryLimitInMiB,
 	TEXT("Specifies a memory limit (in MiB) for all ShaderCompileWorker (SCW) processes.") \
 	TEXT("If the total memory consumption of all SCW processes exceeds this limit, the editor will start to suspend workers and reschedule compile jobs.") \
 	TEXT("By default 0, effectively disabling the limitation. If this is non-zero, it must be greater than or equal to 1024 since shader compilation must be granted at least 1024 MiB of memory in total."),
@@ -54,25 +56,30 @@ static constexpr int32 GSingleThreadedRunsMaxCount = (1 << 24);
 static const TCHAR* GWorkerInputFilename = TEXT("WorkerInputOnly.in");
 static const TCHAR* GWorkerOutputFilename = TEXT("WorkerOutputOnly.out");
 
+TRACE_DECLARE_MEMORY_COUNTER(AsyncCompilationSCWMemory, TEXT("AsyncCompilation/SCWMemory"));
 
-static FResourceRestrictedJobObject GSCWResourceRestrictedJobObject(TEXT("UE.ShaderCompileWorker.JobGroup"));
-
-// Apply memory limits (see CVar r.ShaderCompiler.MemoryLimit) to by assigning input process to resource restricted job object
-// and initialize this job object here, since we can't guarantee execution order of static global object (i.e. global cvar and the job object).
-static void ApplyWorkerProcessMemoryLimits(const FProcHandle& Process)
+void GetShaderCompilerCurrentMemoryLimits(FShaderCompilerMemoryLimits& Limits)
 {
-	if (GShaderCompilerMemoryLimit > 0)
-	{
-		static bool bIsJobObjectLimitInitialized;
-		if (!bIsJobObjectLimitInitialized)
-		{
-			GSCWResourceRestrictedJobObject.SetMemoryLimit(GShaderCompilerMemoryLimit);
-			bIsJobObjectLimitInitialized = true;
-		}
-		GSCWResourceRestrictedJobObject.AssignProcess(Process);
-	}
+	Limits = {0};
+
+	Limits.CurrentLimit = GShaderCompilerCurrentMemoryLimitInMiB;
+	Limits.BaseLimit = GShaderCompilerConfiguredMemoryLimitInMiB;
 }
 
+void SetShaderCompilerTargetMemoryLimitInMiB(int32 NewLimit)
+{
+	GShaderCompilerCurrentMemoryLimitInMiB = NewLimit;
+}
+
+/** Output structure for polling shader process memory violation status. See FShaderCompileThreadRunnable::QueryMemoryLimitViolationStatus(). */
+struct FShaderCompilerJobMemoryLimitInfo
+{
+	/** Size (in bytes) of the shader process memory limitation. */
+	int64 MemoryLimit = 0;
+
+	/** Size (in bytes) of the shader process memory usage. When QueryMemoryLimitViolationStatus() returns true, this will be greater than JobMemoryLimit, since the process violated the limitation requirements. */
+	int64 MemoryUsed = 0;
+};
 
 /** Information tracked for each shader compile worker process instance. */
 struct FShaderCompileWorkerInfo
@@ -129,7 +136,7 @@ struct FShaderCompileWorkerInfo
 	{
 		if (WorkerProcess.IsValid())
 		{
-			FPlatformProcess::TerminateProc(WorkerProcess);
+			FPlatformProcess::TerminateProc(WorkerProcess, true);
 			if (!bAsynchronous)
 			{
 				while (FPlatformProcess::IsProcRunning(WorkerProcess))
@@ -164,6 +171,8 @@ FShaderCompileThreadRunnableBase::FShaderCompileThreadRunnableBase(FShaderCompil
 	, MaxPriorityIndex(NumShaderCompileJobPriorities - 1)
 	, bForceFinish(false)
 {
+	if (GShaderCompilerCurrentMemoryLimitInMiB == -1)
+		GShaderCompilerCurrentMemoryLimitInMiB = GShaderCompilerConfiguredMemoryLimitInMiB;
 }
 
 bool FShaderCompileThreadRunnableBase::WorkerStateHeartbeat(uint64 InWorkerStateHash)
@@ -205,11 +214,6 @@ void FShaderCompileThreadRunnableBase::SetPriorityRange(EShaderCompileJobPriorit
 
 FShaderCompileThreadRunnable::FShaderCompileThreadRunnable(FShaderCompilingManager* InManager)
 	: FShaderCompileThreadRunnableBase(InManager)
-#if PLATFORM_WINDOWS
-	, bEstimateCommittedMemory(FPlatformMisc::IsWine()) // Use alternative code path to estimate memory when we're running on POSIX/Wine instead of a real Windows host system
-#else
-	, bEstimateCommittedMemory(true) // Use alternative code path to estimate memory when we're running on POSIX
-#endif
 {
 	for (uint32 WorkerIndex = 0; WorkerIndex < Manager->NumShaderCompilingThreads; WorkerIndex++)
 	{
@@ -294,6 +298,21 @@ void FShaderCompileThreadRunnable::OnMachineResourcesChanged()
 	}
 }
 
+void FShaderCompileThreadRunnable::ForEachPendingJob(const FShaderCompileJobCallback& PendingJobCallback) const
+{
+	FScopeLock WorkerScopeLock(&WorkerInfosLock);
+	for (const TUniquePtr<FShaderCompileWorkerInfo>& WorkerInfo : WorkerInfos)
+	{
+		for (const FShaderCommonCompileJobPtr& Job : WorkerInfo->QueuedJobs)
+		{
+			if (!PendingJobCallback(Job.GetReference()))
+			{
+				return;
+			}
+		}
+	}
+}
+
 /** Entry point for the shader compiling thread. */
 uint32 FShaderCompileThreadRunnableBase::Run()
 {
@@ -335,7 +354,7 @@ int32 FShaderCompileThreadRunnable::PullTasksFromQueue()
 		};
 
 	// Check if memory limitations has been violated and suspend workers as needed
-	if (GShaderCompilerMemoryLimit > 0)
+	if (GShaderCompilerCurrentMemoryLimitInMiB > 0)
 	{
 		CheckMemoryLimitViolation();
 	}
@@ -569,7 +588,7 @@ void FShaderCompileThreadRunnable::WriteNewTasks()
 			check(TransferFile);
 
 			GShaderCompilerStats->RegisterJobBatch(CurrentWorkerInfo.QueuedJobs.Num(), FShaderCompilerStats::EExecutionType::Local);
-			if (!FShaderCompileUtilities::DoWriteTasks(CurrentWorkerInfo.QueuedJobs, *TransferFile))
+			if (!FShaderCompileWorkerUtil::WriteTasks(CurrentWorkerInfo.QueuedJobs, *TransferFile))
 			{
 				uint64 TotalDiskSpace = 0;
 				uint64 FreeDiskSpace = 0;
@@ -684,7 +703,7 @@ bool FShaderCompileThreadRunnable::LaunchWorkersIfNeeded()
 					else
 					{
 						UE_LOG(LogShaderCompilers, Error, TEXT("ShaderCompileWorker terminated unexpectedly, return code %d! Falling back to directly compiling which will be very slow.  Thread %u."), ReturnCode, WorkerIndex);
-						LogQueuedCompileJobs(CurrentWorkerInfo.QueuedJobs, -1);
+						FShaderCompileWorkerUtil::LogQueuedCompileJobs(CurrentWorkerInfo.QueuedJobs, -1);
 
 						bAbandonWorkers = true;
 						break;
@@ -700,12 +719,6 @@ bool FShaderCompileThreadRunnable::LaunchWorkersIfNeeded()
 				// Store the handle with this thread so that we will know not to launch it again
 				CurrentWorkerInfo.WorkerProcess = Manager->LaunchWorker(WorkingDirectory, Manager->ProcessId, WorkerIndex, GWorkerInputFilename, GWorkerOutputFilename, &CurrentWorkerInfo.WorkerProcessId);
 				CurrentWorkerInfo.bLaunchedWorker = true;
-
-				// Assign process to job object to monitor the total memory consumption of all SCW processes. Ignore if we only estimate the memory due to partial support in POSIX/Wine.
-				if (!bEstimateCommittedMemory)
-				{
-					ApplyWorkerProcessMemoryLimits(CurrentWorkerInfo.WorkerProcess);
-				}
 
 				NumberLaunched++;
 			}
@@ -767,7 +780,7 @@ int32 FShaderCompileThreadRunnable::ReadAvailableResults()
 					check(!CurrentWorkerInfo.bComplete);
 					FShaderCompileWorkerDiagnostics WorkerDiagnostics;
 
-					FShaderCompileUtilities::DoReadTaskResults(CurrentWorkerInfo.QueuedJobs, *OutputFile, GShaderCompilerDumpWorkerDiagnostics ? &WorkerDiagnostics : nullptr);
+					FShaderCompileWorkerUtil::ReadTasks(CurrentWorkerInfo.QueuedJobs, *OutputFile, GShaderCompilerDumpWorkerDiagnostics ? &WorkerDiagnostics : nullptr);
 
 					if (GShaderCompilerDumpWorkerDiagnostics)
 					{
@@ -835,8 +848,6 @@ void FShaderCompileThreadRunnable::CompileDirectlyThroughDll()
 
 		if (CurrentWorkerInfo.QueuedJobs.Num() > 0)
 		{
-			DumpWorkerInputs(CurrentWorkerInfo.QueuedJobs);
-
 			for (int32 JobIndex = 0; JobIndex < CurrentWorkerInfo.QueuedJobs.Num(); JobIndex++)
 			{
 				FShaderCommonCompileJob& CurrentJob = *CurrentWorkerInfo.QueuedJobs[JobIndex];
@@ -883,7 +894,7 @@ void FShaderCompileThreadRunnable::PrintWorkerMemoryUsageWithLockTaken()
 			TotalMemoryStats.UsedVirtual += MemoryStats.PeakUsedVirtual;
 			TotalMemoryStats.PeakUsedVirtual += MemoryStats.PeakUsedVirtual;
 		}
-		LogQueuedCompileJobs(WorkerInfo->QueuedJobs, -1);
+		FShaderCompileWorkerUtil::LogQueuedCompileJobs(WorkerInfo->QueuedJobs, -1);
 	}
 
 	if (NumValidWorkers > 0)
@@ -1052,7 +1063,7 @@ void FShaderCompileThreadRunnable::CheckMemoryLimitViolation()
 		MemoryMonitoringState.LastTimeOfMemoryLimitPoll = CurrentTime;
 
 		// Check if memory limit has been exceeded
-		FJobObjectLimitationInfo LimitInfo;
+		FShaderCompilerJobMemoryLimitInfo LimitInfo;
 		if (QueryMemoryLimitViolationStatus(LimitInfo))
 		{
 			MemoryMonitoringState.LastTimeOfSuspeningOrResumingWorkers = CurrentTime;
@@ -1091,6 +1102,7 @@ void FShaderCompileThreadRunnable::CheckMemoryLimitViolation()
 				MemoryMonitoringState.bHasFailedToSuspendWorkers = true; // Don't show this warning again unless we were able to suspend workers again
 			}
 		}
+		TRACE_COUNTER_SET(AsyncCompilationSCWMemory, LimitInfo.MemoryUsed);
 	}
 
 	// Check if we can resume previously suspended workers periodically
@@ -1098,7 +1110,7 @@ void FShaderCompileThreadRunnable::CheckMemoryLimitViolation()
 	{
 		MemoryMonitoringState.LastTimeOfSuspeningOrResumingWorkers = CurrentTime;
 
-		FJobObjectLimitationInfo LimitInfo;
+		FShaderCompilerJobMemoryLimitInfo LimitInfo;
 		if (QueryMemoryStatus(LimitInfo))
 		{
 			// If we are below half of our memory limit, resume 50% of available workers.
@@ -1132,43 +1144,25 @@ void FShaderCompileThreadRunnable::CheckMemoryLimitViolation()
 	}
 }
 
-bool FShaderCompileThreadRunnable::QueryMemoryStatus(FJobObjectLimitationInfo& OutInfo)
+bool FShaderCompileThreadRunnable::QueryMemoryStatus(FShaderCompilerJobMemoryLimitInfo& OutInfo)
 {
-	if (bEstimateCommittedMemory)
-	{
-		const FShaderCompileMemoryUsage MemoryUsage = GetExternalWorkerMemoryUsage();
-		if (MemoryUsage.VirtualMemory > 0)
-		{
-			OutInfo.MemoryLimit = static_cast<int64>(GShaderCompilerMemoryLimit) * 1024 * 1024;
-			OutInfo.MemoryUsed = MemoryUsage.VirtualMemory;
-			return true;
-		}
-		return false;
-	}
-	else
-	{
-		return GSCWResourceRestrictedJobObject.QueryStatus(OutInfo);
-	}
+	const FShaderCompileMemoryUsage MemoryUsage = GetExternalWorkerMemoryUsage();
+	
+	OutInfo.MemoryLimit = static_cast<int64>(GShaderCompilerCurrentMemoryLimitInMiB) * 1024 * 1024;
+	OutInfo.MemoryUsed = MemoryUsage.VirtualMemory;
+
+	return MemoryUsage.VirtualMemory > 0;
 }
 
-bool FShaderCompileThreadRunnable::QueryMemoryLimitViolationStatus(FJobObjectLimitationInfo& OutInfo)
+bool FShaderCompileThreadRunnable::QueryMemoryLimitViolationStatus(FShaderCompilerJobMemoryLimitInfo& OutInfo)
 {
-	if (bEstimateCommittedMemory)
-	{
-		const FShaderCompileMemoryUsage MemoryUsage = GetExternalWorkerMemoryUsage();
-		const int64 MemoryLimitInBytes = static_cast<int64>(GShaderCompilerMemoryLimit) * 1024 * 1024;
-		if (MemoryUsage.VirtualMemory >= static_cast<uint64>(MemoryLimitInBytes))
-		{
-			OutInfo.MemoryLimit = MemoryLimitInBytes;
-			OutInfo.MemoryUsed = MemoryUsage.VirtualMemory;
-			return true;
-		}
-		return false;
-	}
-	else
-	{
-		return GSCWResourceRestrictedJobObject.QueryLimitViolationStatus(OutInfo);
-	}
+	const FShaderCompileMemoryUsage MemoryUsage = GetExternalWorkerMemoryUsage();
+	const int64 MemoryLimitInBytes = static_cast<int64>(GShaderCompilerCurrentMemoryLimitInMiB) * 1024 * 1024;
+
+	OutInfo.MemoryLimit = MemoryLimitInBytes;
+	OutInfo.MemoryUsed = MemoryUsage.VirtualMemory;
+
+	return MemoryUsage.VirtualMemory >= static_cast<uint64>(MemoryLimitInBytes);
 }
 
 bool FShaderCompileThreadRunnable::PrintWorkerMemoryUsage(bool bAllowToWaitForLock)
@@ -1193,23 +1187,27 @@ bool FShaderCompileThreadRunnable::PrintWorkerMemoryUsage(bool bAllowToWaitForLo
 
 FShaderCompileMemoryUsage FShaderCompileThreadRunnable::GetExternalWorkerMemoryUsage()
 {
-	FScopeLock WorkerScopeLock(&WorkerInfosLock);
 	FShaderCompileMemoryUsage MemoryUsage{};
+	FScopeLock WorkerScopeLock(&WorkerInfosLock);
+
+	FResourceProcessTreeMemory ProcessTreeMemory;
+
 	for (const TUniquePtr<FShaderCompileWorkerInfo>& WorkerInfo : WorkerInfos)
 	{
-		FProcHandle ProcHandle = WorkerInfo->WorkerProcess;
-		if (!ProcHandle.IsValid())
+		if (WorkerInfo->WorkerProcess.IsValid() && WorkerInfo->WorkerProcessId != 0)
 		{
-			continue;
-		}
-		FPlatformProcessMemoryStats MemoryStats;
-		if (FPlatformProcess::TryGetMemoryUsage(ProcHandle, MemoryStats))
-		{
-			// Virtual memory is committed memory on Windows.
-			MemoryUsage.VirtualMemory += MemoryStats.UsedVirtual;
-			MemoryUsage.PhysicalMemory += MemoryStats.UsedPhysical;
+			ProcessTreeMemory.AddRootProcessId(WorkerInfo->WorkerProcessId);
 		}
 	}
+
+	FPlatformProcessMemoryStats MemoryStats;
+	if (ProcessTreeMemory.TryGetMemoryUsage(MemoryStats))
+	{
+		// Virtual memory is committed memory on Windows.
+		MemoryUsage.VirtualMemory = MemoryStats.UsedVirtual;
+		MemoryUsage.PhysicalMemory = MemoryStats.UsedPhysical;
+	}
+
 	return MemoryUsage;
 }
 

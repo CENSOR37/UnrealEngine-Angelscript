@@ -254,7 +254,7 @@ public:
 	SIZE_T ProxySize;
 
 	/** Returns the render instance buffer index. */
-	FORCEINLINE int32 GetRenderIndex(int32 InInstanceIndex) const { return InstanceReorderTable.IsValidIndex(InInstanceIndex) ? InstanceReorderTable[InInstanceIndex] : InInstanceIndex; }
+	inline int32 GetRenderIndex(int32 InInstanceIndex) const { return InstanceReorderTable.IsValidIndex(InInstanceIndex) ? InstanceReorderTable[InInstanceIndex] : InInstanceIndex; }
 
 	/** Add an instance to this component. Transform is given in local space of this component unless bWorldSpace is set. */
 	UFUNCTION(BlueprintCallable, Category="Components|InstancedStaticMesh")
@@ -304,7 +304,7 @@ public:
 	ENGINE_API bool IsValidId(FPrimitiveInstanceId InstanceId);
 	
 	/** Fetches current instance index for a given InstanceId */
-	FORCEINLINE int32 GetInstanceIndexForId(FPrimitiveInstanceId InstanceId) const { return PrimitiveInstanceDataManager.IdToIndex(InstanceId); }
+	inline int32 GetInstanceIndexForId(FPrimitiveInstanceId InstanceId) const { return PrimitiveInstanceDataManager.IdToIndex(InstanceId); }
 
 	ENGINE_API void SetHasPerInstancePrevTransforms(bool bInHasPreviousTransforms);
 
@@ -519,6 +519,7 @@ public:
 	ENGINE_API virtual FPrimitiveSceneProxy* CreateSceneProxy() override;
 	ENGINE_API virtual FMatrix GetRenderMatrix() const override;
 	ENGINE_API virtual FBodyInstance* GetBodyInstance(FName BoneName = NAME_None, bool bGetWelded = true, int32 Index = INDEX_NONE) const override;
+	ENGINE_API virtual void RecreateInstanceBody(int32 InstanceBodyIndex) override;
 protected:
 	ENGINE_API virtual void OnCreatePhysicsState() override;
 	ENGINE_API virtual void OnDestroyPhysicsState() override;
@@ -650,12 +651,19 @@ public:
 	 */
 	ENGINE_API void InvalidateInstanceDataTracking();
 
+	// Deprecated in 5.7
+	inline FPrimitiveMaterialPropertyDescriptor GetUsedMaterialPropertyDesc(EShaderPlatform ShaderPlatform) const
+	{
+		return UPrimitiveComponent::GetUsedMaterialPropertyDesc(ShaderPlatform);
+	}
+
 	/** wrapper which is public so we can implement the LIST ISM command */
+	UE_DEPRECATED(5.7, "Please use GetUsedMaterialPropertyDesc with EShaderPlatform argument and not ERHIFeatureLevel::Type")
 	inline FPrimitiveMaterialPropertyDescriptor GetUsedMaterialPropertyDesc(ERHIFeatureLevel::Type FeatureLevel) const
 	{
-		return UPrimitiveComponent::GetUsedMaterialPropertyDesc(FeatureLevel);
+		return GetUsedMaterialPropertyDesc(GetFeatureLevelShaderPlatform(FeatureLevel));
 	}
-	
+
 private:
 	ENGINE_API void ApplyInheritedPerInstanceData(const UInstancedStaticMeshComponent* InArchetype);
 	ENGINE_API bool ShouldInheritPerInstanceData(const UInstancedStaticMeshComponent* InArchetype) const;
@@ -737,6 +745,8 @@ protected:
 	/** Initializes the body instance for the specified instance of the static mesh. */
 	ENGINE_API void InitInstanceBody(int32 InstanceIdx, FBodyInstance* InBodyInstance);
 
+	ENGINE_API void InitInstanceBody(int32 InstanceIdx, FBodyInstance* InstanceBodyInstance, FBodyInstance* ReferenceBodyInstance, bool bRuntimeBodyInstance, UBodySetup* BodySetup);
+
 	/** The mappings for all the instances of this component. */
 	UPROPERTY(Transient, DuplicateTransient, TextExportTransient)
 	TArray<FInstancedStaticMeshMappingInfo> CachedMappings;
@@ -755,7 +765,10 @@ protected:
 
 	// Helper to collect the base delta data from the ISM *notably not transforms*
 	ENGINE_API void BuildInstanceDataDeltaChangeSetCommon(FISMInstanceUpdateChangeSet &ChangeSet);
+
+	UE_DEPRECATED(5.7, "Please use BuildComponentInstanceData with EShaderPlatform argument and not ERHIFeatureLevel::Type")
 	ENGINE_API virtual void BuildComponentInstanceData(ERHIFeatureLevel::Type FeatureLevel, FInstanceUpdateComponentDesc& OutData);
+	ENGINE_API virtual void BuildComponentInstanceData(EShaderPlatform InShaderPlatform, FInstanceUpdateComponentDesc& OutData);
 
 	//~ ISMInstanceManager interface
 	ENGINE_API virtual bool CanEditSMInstance(const FSMInstanceId& InstanceId) const override;
@@ -769,7 +782,7 @@ protected:
 	ENGINE_API virtual bool DeleteSMInstances(TArrayView<const FSMInstanceId> InstanceIds) override;
 	ENGINE_API virtual bool DuplicateSMInstances(TArrayView<const FSMInstanceId> InstanceIds, TArray<FSMInstanceId>& OutNewInstanceIds) override;
 
-	void InitializeInstancingRandomSeed();
+	void InitializeInstancingRandomSeed(const bool bAllowRandomSeedValue = false);
 
 	friend FStaticLightingTextureMapping_InstancedStaticMesh;
 	friend FInstancedLightMap2D;
@@ -786,6 +799,10 @@ private:
 
 	UPROPERTY()
 	mutable FBoundsCacheElement CachedBounds[(int)EBoundsCacheType::Count];
+
+	/** Temporary flag used to skip Navigation CachedBounds invalidation.
+	 * This member was added to avoid deprecating the virtual PartialNavigationUpdates() (which can't be deprecated nicely). */ 
+	bool bNavigationCachedBoundsUpdated = false;
 };
 
 /** InstancedStaticMeshInstance hit proxy */

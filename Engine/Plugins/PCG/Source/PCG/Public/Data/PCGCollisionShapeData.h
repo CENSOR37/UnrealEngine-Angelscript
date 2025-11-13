@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "PCGPrimitiveData.h"
 #include "PCGSpatialData.h"
 
 #include "CollisionShape.h"
@@ -24,7 +25,7 @@ public:
 	PCG_API static bool IsSupported(UShapeComponent* InShape);
 
 	// ~Begin UPCGData interface
-	virtual EPCGDataType GetDataType() const override { return EPCGDataType::Primitive; }
+	PCG_ASSIGN_DEFAULT_TYPE_INFO(FPCGDataTypeInfoPrimitive)
 	virtual void AddToCrc(FArchiveCrc32& Ar, bool bFullDataCrc) const override;
 	// ~End UPCGData interface
 
@@ -44,6 +45,9 @@ public:
 	virtual const UPCGPointData* CreatePointData(FPCGContext* Context) const override;
 	virtual const UPCGPointArrayData* CreatePointArrayData(FPCGContext* Context, const FBox& InBounds) const override;
 	// ~End UPCGSpatialDataWithPointCache implementation
+
+	const FTransform& GetTransform() const { return Transform; }
+	const FCollisionShape& GetCollisionShape() const { return Shape; }
 
 private:
 	virtual const UPCGBasePointData* CreateBasePointData(FPCGContext* Context, TSubclassOf<UPCGBasePointData> PointDataClass) const;

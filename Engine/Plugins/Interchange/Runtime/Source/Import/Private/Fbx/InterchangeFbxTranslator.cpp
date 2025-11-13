@@ -2,25 +2,30 @@
 
 #include "Fbx/InterchangeFbxTranslator.h"
 
-#include "Dom/JsonValue.h"
+#include "AnalyticsEventAttribute.h"
 #include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
 #include "HAL/PlatformFileManager.h"
+#include "InterchangeAnalyticsHelper.h"
 #include "InterchangeCommonAnimationPayload.h"
 #include "InterchangeDispatcher.h"
-#include "InterchangeDispatcherTask.h"
-#include "InterchangeManager.h"
+#include "FBX/InterchangeDispatcherFBXTasks.h"
 #include "InterchangeImportLog.h"
+#include "InterchangeManager.h"
 #include "InterchangeTranslatorHelper.h"
 #include "Mesh/InterchangeMeshPayload.h"
+#include "Misc/AxisDisplayInfo.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
 #include "Nodes/InterchangeBaseNodeContainer.h"
-#include "Serialization/JsonWriter.h"
+#include "Nodes/InterchangeSourceNode.h"
 #include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
 #include "Serialization/LargeMemoryReader.h"
 #include "StaticMeshOperations.h"
+#include "Texture/InterchangeImageWrapperTranslator.h"
 #include "Texture/InterchangeTexturePayloadData.h"
 #include "UObject/GCObjectScopeGuard.h"
 
@@ -33,7 +38,7 @@ static FAutoConsoleVariableRef CCvarInterchangeEnableFBXImport(
 	TEXT("Whether FBX support is enabled."),
 	ECVF_Default);
 
-static bool GInterchangeEnableFBXLevelImport = false;
+static bool GInterchangeEnableFBXLevelImport = true;
 static FAutoConsoleVariableRef CCvarInterchangeEnableFBXLevelImport(
 	TEXT("Interchange.FeatureFlags.Import.FBX.ToLevel"),
 	GInterchangeEnableFBXLevelImport,
@@ -49,10 +54,85 @@ static FAutoConsoleVariableRef CCvarInterchangeFBXTranslatorUseWorker(
 
 namespace UE::Interchange::Private
 {
+	static const FString FBXAnalyticsIdentifier = TEXT("Interchange.Usage.Import.FBX");
+	
+	enum EFBXTranslatorAnalyticsResult : uint8
+	{
+		Successful,
+		InputFileNotFound,
+		TranslatorFailed,
+		FBXParserFailed,
+		InterchangeDispatcherFailed,
+		InterchangeWorkerFailed,
+	};
+
+	enum EFBXParserType : uint8
+	{
+		Unspecified,
+		FBX_SDK,
+		uFBX,
+	};
+
+	void  AddAnalytics (const EFBXTranslatorAnalyticsResult& TranslatorAnalyticsResult, TSharedPtr<UE::Interchange::FAnalyticsHelper> FBXAnalyticsHelper, bool bIsUsingInterchangeWorker = false, EFBXParserType FBXParser = EFBXParserType::Unspecified)
+	{
+		if (!FBXAnalyticsHelper.IsValid())
+		{
+			return;
+		}
+
+		TArray<FAnalyticsEventAttribute> FBXAnalyticsAttribs;
+
+		if (bIsUsingInterchangeWorker)
+		{
+			FBXParser = EFBXParserType::FBX_SDK;
+		}
+
+		FBXAnalyticsAttribs.Add(FAnalyticsEventAttribute(TEXT("InterchangeWorkerUsed"), bIsUsingInterchangeWorker));
+
+		switch (FBXParser)
+		{
+		case FBX_SDK:
+			FBXAnalyticsAttribs.Add(FAnalyticsEventAttribute(TEXT("FBXParser"), "FBX SDK"));
+			break;
+		case uFBX:
+			FBXAnalyticsAttribs.Add(FAnalyticsEventAttribute(TEXT("FBXParser"), "uFBX"));
+			break;
+		case Unspecified:
+			// Falls through...
+		default:
+			break;
+		}
+
+		switch (TranslatorAnalyticsResult)
+		{
+		case Successful:
+			FBXAnalyticsAttribs.Add(FAnalyticsEventAttribute(TEXT("TranslationStatus"), "Successful."));
+			break;
+		case InputFileNotFound:
+			FBXAnalyticsAttribs.Add(FAnalyticsEventAttribute(TEXT("TranslationStatus"), "[Failed] Input File Not Found."));
+			break;
+		case TranslatorFailed:
+			FBXAnalyticsAttribs.Add(FAnalyticsEventAttribute(TEXT("TranslationStatus"), "[Failed] Interchange Translator Failed."));
+			break;
+		case FBXParserFailed:
+			FBXAnalyticsAttribs.Add(FAnalyticsEventAttribute(TEXT("TranslationStatus"), "[Failed] Parsing Failed."));
+			break;
+		case InterchangeDispatcherFailed:
+			FBXAnalyticsAttribs.Add(FAnalyticsEventAttribute(TEXT("TranslationStatus"), "[Failed] Interchange Dispatcher Failed."));
+			break;
+		case InterchangeWorkerFailed:
+			FBXAnalyticsAttribs.Add(FAnalyticsEventAttribute(TEXT("TranslationStatus"), "[Failed] Interchange Worker Failed."));
+			break;
+		default:
+			break;
+		}
+
+		FBXAnalyticsHelper->AppendThreadSafe(FBXAnalyticsIdentifier, FBXAnalyticsAttribs);
+	}
+
 	void ApplyTranslatorMessage(const UInterchangeFbxTranslator* Translator, const FString& JsonMessage)
 	{
-		UInterchangeResult* InterchangeResult = UInterchangeResult::FromJson(JsonMessage);
-		if (InterchangeResult)
+		if (UInterchangeResult* InterchangeResult = UInterchangeResult::FromJson(JsonMessage))
 		{
 			//Downgrade warning message to display log when we are in automation
 			if (GIsAutomationTesting && InterchangeResult->IsA(UInterchangeResultWarning::StaticClass()))
@@ -66,6 +146,31 @@ namespace UE::Interchange::Private
 		}
 	}
 } //ns UE::Interchange::Private
+
+void UInterchangeFbxTranslatorSettings::PostDuplicate(bool bDuplicateForPIE)
+{
+	Super::PostDuplicate(bDuplicateForPIE);
+
+	bUsingLUFCoordinateSystem = AxisDisplayInfo::GetAxisDisplayCoordinateSystem() == EAxisList::LeftUpForward;
+	CoordinateSystemPolicy = bConvertScene ? (bForceFrontXAxis ? EInterchangeCoordinateSystemPolicy::MatchUpForwardAxes : EInterchangeCoordinateSystemPolicy::MatchUpAxis) : EInterchangeCoordinateSystemPolicy::KeepXYZAxes;
+
+	bDisplayUfbxParser = !bUsingLUFCoordinateSystem;
+}
+
+#if WITH_EDITOR
+void UInterchangeFbxTranslatorSettings::PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent)
+{
+	FName PropertyName = (PropertyChangedEvent.Property != nullptr) ? PropertyChangedEvent.Property->GetFName() : NAME_None;
+
+	if (PropertyName == GET_MEMBER_NAME_CHECKED(UInterchangeFbxTranslatorSettings, CoordinateSystemPolicy))
+	{
+		bConvertScene = CoordinateSystemPolicy != EInterchangeCoordinateSystemPolicy::KeepXYZAxes;
+		bForceFrontXAxis = CoordinateSystemPolicy == EInterchangeCoordinateSystemPolicy::MatchUpForwardAxes;
+	}
+
+	Super::PostEditChangeProperty(PropertyChangedEvent);
+}
+#endif
 
 #define INTERCHANGE_FBX_PATH TEXT("Interchange/Fbx")
 UInterchangeFbxTranslator::UInterchangeFbxTranslator()
@@ -102,14 +207,14 @@ UInterchangeFbxTranslator::UInterchangeFbxTranslator()
 	if (GInterchangeFBXTranslatorUseWorker)
 	{
 		//Create the dispatcher
-		Dispatcher = MakeUnique<UE::Interchange::FInterchangeDispatcher>(ResultFolder);
+		Dispatcher = MakeUnique<UE::Interchange::FInterchangeDispatcher>(ResultFolder, 1);
 
 		if (ensure(Dispatcher.IsValid()))
 		{
 			Dispatcher->StartProcess();
 		}
 
-		if (Dispatcher->IsInterchangeWorkerRunning())
+		if (Dispatcher->IsValid())
 		{
 			bUseWorkerImport = true;
 		}
@@ -140,7 +245,7 @@ void UInterchangeFbxTranslator::CleanUpTemporaryFolder()
 
 bool UInterchangeFbxTranslator::IsThreadSafe() const
 {
-	return bUseWorkerImport;
+	return bUseWorkerImport || (CacheFbxTranslatorSettings ? CacheFbxTranslatorSettings->bUseUfbxParser : false);
 }
 
 EInterchangeTranslatorType UInterchangeFbxTranslator::GetTranslatorType() const
@@ -169,6 +274,15 @@ TArray<FString> UInterchangeFbxTranslator::GetSupportedFormats() const
 bool UInterchangeFbxTranslator::Translate(UInterchangeBaseNodeContainer& BaseNodeContainer) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UInterchangeFbxTranslator::Translate);
+	using namespace UE::Interchange::Private;
+
+	if (AnalyticsHelper)
+	{
+		// This is to ensure that the keys are not duplicated when the Analytics Event is actually sent.
+		// Changing the Translator Settings in the import dialog will call the Translate function on the Translators again.
+		AnalyticsHelper->ClearAnalyticsEventData(FBXAnalyticsIdentifier);
+	}
+
 	if (HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
 	{
 		//Class default should never be use has an active translator
@@ -176,14 +290,16 @@ bool UInterchangeFbxTranslator::Translate(UInterchangeBaseNodeContainer& BaseNod
 		UInterchangeResultError_Generic* ErrorResult = AddMessage<UInterchangeResultError_Generic>();
 		ErrorResult->SourceAssetName = SourceData ? SourceData->GetFilename() : FString();
 		ErrorResult->Text = NSLOCTEXT("UInterchangeFbxTranslator", "Translate_DoNotUseClassDefault", "Class default should not be use has an active translator.");
+		AddAnalytics(EFBXTranslatorAnalyticsResult::TranslatorFailed, AnalyticsHelper, bUseWorkerImport);
 		return false;
 	}
 
 	//Make sure the hash is compute here in asynchronous mode
 	GetSourceData()->GetFileContentHash();
-	FString Filename = GetSourceData()->GetFilename();
-	if (!FPaths::FileExists(Filename))
+	FString FilePath = GetSourceData()->GetFilename();
+	if (!FPaths::FileExists(FilePath))
 	{
+		AddAnalytics(EFBXTranslatorAnalyticsResult::InputFileNotFound, AnalyticsHelper, bUseWorkerImport);
 		return false;
 	}
 
@@ -193,15 +309,28 @@ bool UInterchangeFbxTranslator::Translate(UInterchangeBaseNodeContainer& BaseNod
 	const bool bForceFrontXAxis = CacheFbxTranslatorSettings ? CacheFbxTranslatorSettings->bForceFrontXAxis : false;
 	const bool bConvertSceneUnit = CacheFbxTranslatorSettings ? CacheFbxTranslatorSettings->bConvertSceneUnit : true;
 	const bool bKeepFbxNamespace = CacheFbxTranslatorSettings ? CacheFbxTranslatorSettings->bKeepFbxNamespace : false;
+	const bool bUseUfbxParser = CacheFbxTranslatorSettings ? CacheFbxTranslatorSettings->bUseUfbxParser : false;
 
+	if(CacheFbxTranslatorSettings)
+	{
+		UInterchangeSourceNode* SourceNode = UInterchangeSourceNode::FindOrCreateUniqueInstance(&BaseNodeContainer);
+
+		// Store requested front axis direction in source node. It will be used by the factory.
+		// If neither bConvertScene nor bForceFrontXAxis, the front axis is set by default to EAxis::Y as the actual orientation is unknown.
+		SourceNode->SetCustomSkeletalMeshFrontAxis(int8(CacheFbxTranslatorSettings->bConvertScene ? (CacheFbxTranslatorSettings->bForceFrontXAxis ? EAxis::X : EAxis::Y) : EAxis::Y));
+	}
+
+	StartTime = FPlatformTime::Cycles64();
+	bool bEncounteredParserErrors = false;
 	if (bUseWorkerImport)
 	{
 		if (!Dispatcher.IsValid())
 		{
+			AddAnalytics(InterchangeDispatcherFailed, AnalyticsHelper, bUseWorkerImport);
 			return false;
 		}
 		//Create a json command to read the fbx file
-		FString JsonCommand = CreateLoadFbxFileCommand(Filename, bConvertScene, bForceFrontXAxis, bConvertSceneUnit, bKeepFbxNamespace);
+		FString JsonCommand = CreateLoadFbxFileCommand(FilePath, bConvertScene, bForceFrontXAxis, bConvertSceneUnit, bKeepFbxNamespace);
 		int32 TaskIndex = Dispatcher->AddTask(JsonCommand);
 
 		//Blocking call until all tasks are executed
@@ -211,6 +340,7 @@ bool UInterchangeFbxTranslator::Translate(UInterchangeBaseNodeContainer& BaseNod
 		if (!WorkerFatalError.IsEmpty())
 		{
 			AddMessage(UInterchangeResult::FromJson(WorkerFatalError));
+			AddAnalytics(EFBXTranslatorAnalyticsResult::InterchangeWorkerFailed, AnalyticsHelper, bUseWorkerImport);
 		}
 
 		UE::Interchange::ETaskState TaskState;
@@ -221,11 +351,29 @@ bool UInterchangeFbxTranslator::Translate(UInterchangeBaseNodeContainer& BaseNod
 		// Parse the Json messages into UInterchangeResults
 		for (const FString& JsonMessage : JsonMessages)
 		{
-			UE::Interchange::Private::ApplyTranslatorMessage(this, JsonMessage);
+			if (UInterchangeResult* InterchangeResult = UInterchangeResult::FromJson(JsonMessage))
+			{
+				
+				if (GIsAutomationTesting && InterchangeResult->GetResultType() == EInterchangeResultType::Warning)
+				{
+					UE_LOG(LogInterchangeImport, Display, TEXT("%s"), *InterchangeResult->GetText().ToString());
+				}
+				else
+				{
+					AddMessage(InterchangeResult);
+				}
+
+				if (!bEncounteredParserErrors && InterchangeResult->GetResultType() == EInterchangeResultType::Error)
+				{
+					AddAnalytics(EFBXTranslatorAnalyticsResult::FBXParserFailed, AnalyticsHelper, bUseWorkerImport);
+					bEncounteredParserErrors = true;
+				}
+			}
 		}
 
 		if (TaskState != UE::Interchange::ETaskState::ProcessOk)
 		{
+			AddAnalytics(EFBXTranslatorAnalyticsResult::InterchangeWorkerFailed, AnalyticsHelper, bUseWorkerImport);
 			return false;
 		}
 		//Grab the result file and fill the BaseNodeContainer
@@ -239,12 +387,52 @@ bool UInterchangeFbxTranslator::Translate(UInterchangeBaseNodeContainer& BaseNod
 	else
 	{
 #if WITH_EDITOR
-		FbxParser.Reset();
+		FbxParser.Reset(bUseUfbxParser);
 		FbxParser.SetResultContainer(Results);
 		FbxParser.SetConvertSettings(bConvertScene, bForceFrontXAxis, bConvertSceneUnit, bKeepFbxNamespace);
-		FbxParser.LoadFbxFile(Filename, BaseNodeContainer);
+		FbxParser.LoadFbxFile(FilePath, BaseNodeContainer);
+
+		TArray<UInterchangeResult*> TranslatorResults = Results->GetResults();
+		if (!TranslatorResults.IsEmpty())
+		{
+			for (const UInterchangeResult* InterchangeResult : TranslatorResults)
+			{
+				if (InterchangeResult->GetResultType() == EInterchangeResultType::Error)
+				{
+					AddAnalytics(
+						EFBXTranslatorAnalyticsResult::FBXParserFailed, 
+						AnalyticsHelper, 
+						bUseWorkerImport, 
+						bUseUfbxParser ? EFBXParserType::uFBX : EFBXParserType::FBX_SDK
+					);
+					bEncounteredParserErrors = true;
+					break;
+				}
+			}
+		}
 #endif
 	}
+
+	// Log time spent to import incoming file in minutes and seconds
+	double ElapsedSeconds = FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - StartTime);
+
+	int ElapsedMin = int(ElapsedSeconds / 60.0);
+	ElapsedSeconds -= 60.0 * (double)ElapsedMin;
+	FileName = FPaths::GetCleanFilename(FilePath);
+#if WITH_EDITOR
+	UE_LOG(LogInterchangeImport, Log, TEXT("Translation (%s) of %s in [%d min %.3f s]"), FbxParser.GetName(), *FileName, ElapsedMin, ElapsedSeconds);
+#endif
+	
+	if (!bEncounteredParserErrors)
+	{
+		AddAnalytics(
+			EFBXTranslatorAnalyticsResult::Successful, 
+			AnalyticsHelper, 
+			bUseWorkerImport, 
+			bUseUfbxParser ? EFBXParserType::uFBX : EFBXParserType::FBX_SDK
+		);
+	}
+
 	return true;
 }
 
@@ -256,6 +444,23 @@ void UInterchangeFbxTranslator::ReleaseSource()
 		Dispatcher->StopProcess(!IsInGameThread());
 	}
 #if WITH_EDITOR
+
+	// #interchange_debug
+	if (StartTime > 0)
+	{
+		double ElapsedSeconds = FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - StartTime);
+
+		int ElapsedMin = int(ElapsedSeconds / 60.0);
+		ElapsedSeconds -= 60.0 * (double)ElapsedMin;
+
+		UE_LOG(LogInterchangeImport, Log, TEXT("Imported (%s) of %s in [%d min %.3f s]"), FbxParser.GetName(), *FileName, ElapsedMin, ElapsedSeconds);
+
+		ElapsedSeconds = FPlatformTime::ToSeconds64(MeshPayloadTime);
+		ElapsedMin = int(ElapsedSeconds / 60.0);
+		ElapsedSeconds -= 60.0 * (double)ElapsedMin;
+		UE_LOG(LogInterchangeImport, Log, TEXT("MeshPayload (%s) of %s, [%d %d %d], in [%d min %.3f s]"), FbxParser.GetName(), *FileName, MeshMeshCount, MeshTriangleCount, MeshVertexCount, ElapsedMin, ElapsedSeconds);
+	}
+
 	FbxParser.ReleaseResources();
 #endif
 	//Delete the result folder if we are not running with the worker, in the other case the dispatcher will delete the folder on TerminateProcess.
@@ -289,6 +494,7 @@ UInterchangeTranslatorSettings* UInterchangeFbxTranslator::GetSettings() const
 	{
 		CacheFbxTranslatorSettings = DuplicateObject<UInterchangeFbxTranslatorSettings>(UInterchangeFbxTranslatorSettings::StaticClass()->GetDefaultObject<UInterchangeFbxTranslatorSettings>(), GetTransientPackage());
 		CacheFbxTranslatorSettings->LoadSettings();
+		CacheFbxTranslatorSettings->PostDuplicate(false);
 		//Since we duplicate the CDO we want to remove the archetype flag
 		CacheFbxTranslatorSettings->ClearFlags(RF_ArchetypeObject);
 		CacheFbxTranslatorSettings->SetFlags(RF_Standalone);
@@ -310,6 +516,8 @@ void UInterchangeFbxTranslator::SetSettings(const UInterchangeTranslatorSettings
 		CacheFbxTranslatorSettings = DuplicateObject<UInterchangeFbxTranslatorSettings>(InterchangeFbxTranslatorSettings, GetTransientPackage());
 		CacheFbxTranslatorSettings->ClearInternalFlags(EInternalObjectFlags::Async);
 		CacheFbxTranslatorSettings->SetFlags(RF_Standalone);
+		// #interchange_debug
+		GetMutableDefault<UInterchangeFbxTranslatorSettings>()->bUseUfbxParser = InterchangeFbxTranslatorSettings->bUseUfbxParser;
 	}
 }
 
@@ -319,6 +527,20 @@ TOptional<UE::Interchange::FImportImage> UInterchangeFbxTranslator::GetTexturePa
 	{
 		return TOptional<UE::Interchange::FImportImage>();
 	}
+#if WITH_EDITOR
+	TOptional<TArray64<uint8>> ImageData = TOptional<TArray64<uint8>>();
+	if (FbxParser.FetchTexturePayload(PayLoadKey, ImageData))
+	{
+		UInterchangeImageWrapperTranslator* ImageWrapperTranslator = NewObject<UInterchangeImageWrapperTranslator>(GetTransientPackage(), NAME_None);
+		ImageWrapperTranslator->SetResultsContainer(Results);
+		TOptional<UE::Interchange::FImportImage> TexturePayloadData = ImageWrapperTranslator->GetTexturePayloadDataFromBuffer(*ImageData);
+		ImageWrapperTranslator->ClearInternalFlags(EInternalObjectFlags::Async);
+
+		// todo: TexturePayloadData.GetValue().CompressionSettings = TextureUsedAsNormal ? TC_Normalmap : TC_Default;
+		return TexturePayloadData;
+	}
+#endif
+
 	UE::Interchange::Private::FScopedTranslator ScopedTranslator(PayLoadKey, Results, AnalyticsHelper);
 	const IInterchangeTexturePayloadInterface* TextureTranslator = ScopedTranslator.GetPayLoadInterface<IInterchangeTexturePayloadInterface>();
 	if (!ensure(TextureTranslator))
@@ -406,16 +628,30 @@ TOptional<UE::Interchange::FMeshPayloadData> UInterchangeFbxTranslator::GetMeshP
 	if (!bUseWorkerImport)
 	{
 #if WITH_EDITOR
+		int64 PayloadStartTime = FPlatformTime::Cycles64();
+
 		UE::Interchange::FMeshPayloadData MeshPayloadData;
 		MeshPayloadData.MeshDescription.Empty();
-		FbxParser.FetchMeshPayload(PayLoadKey.UniqueId, MeshGlobalTransform, MeshPayloadData);
-		if (!FStaticMeshOperations::ValidateAndFixData(MeshPayloadData.MeshDescription, PayLoadKey.UniqueId))
+		if (FbxParser.FetchMeshPayload(PayLoadKey.UniqueId, MeshGlobalTransform, MeshPayloadData))
 		{
-			UInterchangeResultError_Generic* ErrorResult = AddMessage<UInterchangeResultError_Generic>();
-			ErrorResult->SourceAssetName = SourceData ? SourceData->GetFilename() : FString();
-			ErrorResult->Text = NSLOCTEXT("UInterchangeFbxTranslator", "GetMeshPayloadData_ValidateMeshDescriptionFail", "Invalid mesh data (NAN) was found and fix to zero. Mesh render can be bad.");
+			if (!FStaticMeshOperations::ValidateAndFixData(MeshPayloadData.MeshDescription, PayLoadKey.UniqueId))
+			{
+				UInterchangeResultError_Generic* ErrorResult = AddMessage<UInterchangeResultError_Generic>();
+				ErrorResult->SourceAssetName = SourceData ? SourceData->GetFilename() : FString();
+				ErrorResult->Text = NSLOCTEXT("UInterchangeFbxTranslator", "GetMeshPayloadData_ValidateMeshDescriptionFail", "Invalid mesh data (NAN) was found and fix to zero. Mesh render can be bad.");
+			}
 		}
+		else
+		{
+			// ensure(false);
+		}
+
 		Promise->SetValue(MoveTemp(MeshPayloadData));
+
+		MeshPayloadTime += FPlatformTime::Cycles64() - PayloadStartTime;
+		MeshMeshCount++;
+		MeshTriangleCount += MeshPayloadData.MeshDescription.Triangles().Num();
+		MeshVertexCount += MeshPayloadData.MeshDescription.Vertices().Num();
 #endif
 	}
 	else
@@ -461,6 +697,7 @@ TOptional<UE::Interchange::FMeshPayloadData> UInterchangeFbxTranslator::GetMeshP
 			Promise->SetValue(TOptional<UE::Interchange::FMeshPayloadData>{});
 		}
 	}
+
 	//We must stall since the payload async is now control by the interchange task system
 	return Promise->GetFuture().Get();
 }
@@ -707,7 +944,8 @@ TArray<UE::Interchange::FAnimationPayloadData> UInterchangeFbxTranslator::GetAni
 
 FString UInterchangeFbxTranslator::CreateLoadFbxFileCommand(const FString& FbxFilePath, const bool bConvertScene, const bool bForceFrontXAxis, const bool bConvertSceneUnit, const bool bKeepFbxNamespace) const
 {
-	UE::Interchange::FJsonLoadSourceCmd LoadSourceCommand(TEXT("FBX"), FbxFilePath, bConvertScene, bForceFrontXAxis, bConvertSceneUnit, bKeepFbxNamespace);
+	using namespace UE::Interchange;
+	FJsonFBXLoadSourceCmd LoadSourceCommand(FJsonFBXLoadSourceCmd::TaskName, FbxFilePath, bConvertScene, bForceFrontXAxis, bConvertSceneUnit, bKeepFbxNamespace);
 	return LoadSourceCommand.ToJson();
 }
 

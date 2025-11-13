@@ -190,11 +190,11 @@ struct FMovieSceneTimecodeSource
 		: Timecode(FTimecode())
 	{}
 
-	FORCEINLINE bool operator==(const FMovieSceneTimecodeSource& Other) const
+	inline bool operator==(const FMovieSceneTimecodeSource& Other) const
 	{
 		return Timecode == Other.Timecode;
 	}
-	FORCEINLINE bool operator!=(const FMovieSceneTimecodeSource& Other) const
+	inline bool operator!=(const FMovieSceneTimecodeSource& Other) const
 	{
 		return Timecode != Other.Timecode;
 	}
@@ -317,6 +317,11 @@ public:
 	 */
 	virtual void SetRange(const TRange<FFrameNumber>& NewRange)
 	{
+		const bool bHasChanged = NewRange != SectionRange.Value; 
+		if (IsReadOnly() || !bHasChanged)
+		{
+			return;
+		}
 		
 		// Skip TryModify for objects that still need initialization (i.e. we're in the object's constructor), because modifying objects in their constructor can lead to non-deterministic cook issues.
 		bool bCanSetRange = true;
@@ -325,9 +330,12 @@ public:
 			bCanSetRange = TryModify();
 		}
 
-		if (bCanSetRange)
+		const bool bInvariants = ensure(
+			NewRange.GetLowerBound().IsOpen() || NewRange.GetUpperBound().IsOpen()
+			|| NewRange.GetLowerBoundValue() <= NewRange.GetUpperBoundValue()
+			);
+		if (bCanSetRange && bInvariants)
 		{
-			check(NewRange.GetLowerBound().IsOpen() || NewRange.GetUpperBound().IsOpen() || NewRange.GetLowerBoundValue() <= NewRange.GetUpperBoundValue());
 			SectionRange.Value = NewRange;
 		}
 	}
@@ -592,13 +600,13 @@ public:
 
 	/** Gets the number of frames to prepare this section for evaluation before it actually starts. */
 	UFUNCTION(BlueprintCallable, Category = "Sequencer|Section")
-	void SetPreRollFrames(int32 InPreRollFrames) { if (TryModify()) { PreRollFrames = InPreRollFrames; } }
+	void SetPreRollFrames(int32 InPreRollFrames) { PreRollFrames = InPreRollFrames; }
 	UFUNCTION(BlueprintPure, Category = "Sequencer|Section")
 	int32 GetPreRollFrames() const { return PreRollFrames.Value; }
 
 	/** Gets/sets the number of frames to continue 'postrolling' this section for after evaluation has ended. */
 	UFUNCTION(BlueprintCallable, Category = "Sequencer|Section")
-	void SetPostRollFrames(int32 InPostRollFrames) { if (TryModify()) { PostRollFrames = InPostRollFrames; } }
+	void SetPostRollFrames(int32 InPostRollFrames) { PostRollFrames = InPostRollFrames; }
 	UFUNCTION(BlueprintPure, Category = "Sequencer|Section")
 	int32 GetPostRollFrames() const { return PostRollFrames.Value; }
 

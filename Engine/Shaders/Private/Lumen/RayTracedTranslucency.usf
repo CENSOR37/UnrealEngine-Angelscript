@@ -1,15 +1,15 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "/Engine/Shared/RayTracingTypes.h"
-#include "../Common.ush"
-#include "../MonteCarlo.ush"
-#include "../SceneTextureParameters.ush"
-
 // Ensure that DiffuseAlbedo is not overridden on SSS material (as we don't split lighting with the Lumen/RT integrator)
 #define SUBSTRATE_SSS_MATERIAL_OVERRIDE 0
 #define SUBSTRATE_COMPLEXSPECIALPATH 1
 #define SUBSTRATE_GLINTS_ALLOWED 0
 #define SUBSTREATE_SIMPLEVOLUME_ENVALBEDO_LUT_JITTERING 1
+
+#include "/Engine/Shared/RayTracingTypes.h"
+#include "../Common.ush"
+#include "../MonteCarlo.ush"
+#include "../SceneTextureParameters.ush"
 
 // When tracing from compute, SUBSTRATE_MATERIALCONTAINER_IS_VIEWRESOURCE=0 is not automatically detected, so we notify the use of raytracing here.
 #define SUBSTRATE_MATERIALCONTAINER_IS_VIEWRESOURCE 0 
@@ -160,7 +160,7 @@ FRayTracedLightingResult TraceRayLighting_Internal(
 	RaytracingAccelerationStructure FarFieldTLAS,
 	FRayDesc Ray,
 	FRayTracedLightingContext Context,
-	RandomSequence RandSequence,
+	FRandomSequence RandSequence,
 	inout FLumenRayHitBookmark Bookmark)
 {
 	FRayTracedLightingResult Result = CreateRayTracedLightingResult(Ray);
@@ -204,7 +204,7 @@ FRayTracedLightingResult TraceRayLighting_Internal(
 			FPackedMaterialClosestHitPayload Payload = (FPackedMaterialClosestHitPayload)0;
 			Payload.SetLumenPayload();
 			// Used for stochastic quantization when Substrate is enabled
-			Payload.SetRandom(RandomSequence_GenerateSample1D(RandSequence));
+			Payload.SetRandom(RandSequence.Get1D());
 
 			if (!IsPrimaryRay(SecondaryPathIndex))
 			{
@@ -277,7 +277,9 @@ FRayTracedLightingResult TraceRayLighting_Internal(
 				if (bHitTranslucent)
 				{
 					float3 NextPathVertexThroughput = 1.0f - SurfaceCoverage;
-				#if SUBSTRATE_ENABLED
+					// RefractedThroughputPreCoverage is only setup correctly with Format=1
+					// For now  enable this only with Substrate's Format=1 to minimize visual differences in EngineTest. 
+				#if SUBSTRATE_ENABLED && SUBSTRATE_GBUFFER_FORMAT==1
 					NextPathVertexThroughput += LumenMaterial.RefractedThroughputPreCoverage * SurfaceCoverage;
 				#endif
 					SecondaryPathThroughput *= NextPathVertexThroughput;
@@ -297,7 +299,7 @@ FRayTracedLightingResult TraceRayLighting_Internal(
 				if (LumenMaterial.TopLayerRoughness > 0.0f && (bSampleReflection || (LumenMaterial.Ior > 1.0f && any(SecondaryPathThroughput > PathThroughputThreshold))))
 				{
 					float GGXSamplingBias = 0.1f;
-					float2 E = RandomSequence_GenerateSample2D(RandSequence);
+					float2 E = RandSequence.Get2D();
 					E.y *= 1.0f - GGXSamplingBias;
 
 					float3x3 TangentBasis = GetTangentBasis(Payload.GetWorldNormal());
@@ -335,7 +337,7 @@ FRayTracedLightingResult TraceRayLighting_Internal(
 								float RefractionWeight = Luminance(SecondaryPathThroughput) * Fresnel;
 								float ReflectionWeight = Luminance(ReflectionPathThroughput) * (1.0f - Fresnel);
 								float RefractionThreshold = RefractionWeight / max(RefractionWeight + ReflectionWeight, 1e-5f);
-								float E = RandomSequence_GenerateSample1D(RandSequence);
+								float E = RandSequence.Get1D();
 								bPickRefractionRay = E < RefractionThreshold;
 							}
 
@@ -374,7 +376,7 @@ FRayTracedLightingResult TraceRayLighting_Internal(
 								float RefractionWeight = Luminance(SecondaryPathThroughput);
 								float ReflectionWeight = Luminance(ReflectionPathThroughput);
 								float RefractionThreshold = RefractionWeight / max(RefractionWeight + ReflectionWeight, 1e-5f);
-								float E = RandomSequence_GenerateSample1D(RandSequence);
+								float E = RandSequence.Get1D();
 								bPickRefractionRay = E < RefractionThreshold;
 							}
 
@@ -591,8 +593,8 @@ LUMEN_HARDWARE_RAY_TRACING_ENTRY(RayTracedTranslucencyHardwareRayTracing)
 		Context.HitLightingShadowTranslucencyMode = HitLightingShadowTranslucencyMode;
 		Context.HitLightingShadowMaxTraceDistance = NearFieldMaxTraceDistance;
 
-		RandomSequence RandSequence;
-		RandomSequence_Initialize(RandSequence, Context.LinearCoord, ReflectionsStateFrameIndex);
+		// TODO: Investigate improved stratification in image space by retrieving the actual pixel coordinate and sample index
+		FRandomSequence RandSequence = RandomSequenceCreate(Context.LinearCoord, ReflectionsStateFrameIndex);
 
 		Context.bUseBookmark = false;
 		FLumenRayHitBookmark Bookmark;

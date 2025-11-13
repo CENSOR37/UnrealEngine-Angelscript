@@ -5,585 +5,6 @@
 namespace UE::IoStore::HTTP
 {
 
-// {{{1 event-loop-int .........................................................
-
-////////////////////////////////////////////////////////////////////////////////
-static FOutcome DoSend(FActivity* Activity, FHttpPeer& Peer)
-{
-
-#if IAS_HTTP_WITH_PERF
-	Activity->Stopwatch.SendStart();
-#endif
-
-	TRACE_CPUPROFILER_EVENT_SCOPE(IasHttp::DoSend);
-
-	FBuffer& Buffer = Activity->Buffer;
-	const char* SendData = Buffer.GetData();
-	int32 SendSize = Buffer.GetSize();
-
-	uint32 AlreadySent = Activity->StateParam;
-	SendData += AlreadySent;
-	SendSize -= AlreadySent;
-	check(SendSize > 0);
-
-	FOutcome Outcome = Peer.Send(SendData, SendSize);
-
-	if (Outcome.IsError())
-	{
-		Activity_SetError(Activity, Outcome);
-		return Outcome;
-	}
-
-	if (Outcome.IsWaiting())
-	{
-		return Outcome;
-	}
-
-	check(Outcome.IsOk());
-
-	int32 Result = Outcome.GetResult();
-	Activity->StateParam += Result;
-	if (Activity->StateParam < Buffer.GetSize())
-	{
-		return DoSend(Activity, Peer);
-	}
-
-#if IAS_HTTP_WITH_PERF
-	Activity->Stopwatch.SendEnd();
-#endif
-
-	Activity_ChangeState(Activity, FActivity::EState::RecvMessage, Buffer.GetSize());
-	return FOutcome::Ok(Result);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-static FOutcome DoRecvPeer(FActivity* Activity, FHttpPeer& Peer, int32& MaxRecvSize, int32 Size)
-{
-	Size = FMath::Min(Size, MaxRecvSize);
-	check(Size >= 0);
-	if (Size == 0)
-	{
-		return FOutcome::Waiting();
-	}
-
-
-	FMutableMemoryView DestView = Activity->Dest->GetMutableView();
-	char* Cursor = (char*)(DestView.GetData()) + Activity->StateParam;
-	check(Size + Activity->StateParam <= DestView.GetSize());
-
-	FOutcome Outcome = Peer.Recv(Cursor, Size);
-
-	if (Outcome.IsWaiting())
-	{
-		return Outcome;
-	}
-
-	if (Outcome.IsError())
-	{
-		Activity_SetError(Activity, Outcome);
-		return Outcome;
-	}
-
-	check(Outcome.IsOk());
-
-	int32 Result = Outcome.GetResult();
-	Activity->StateParam += Result;
-	MaxRecvSize = FMath::Max(MaxRecvSize - Result, 0);
-
-	return Outcome;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-static FOutcome DoRecvMessage(FActivity* Activity, FHttpPeer& Peer)
-{
-	TRACE_CPUPROFILER_EVENT_SCOPE(IasHttp::DoRecvMessage);
-
-	static const uint32 PageSize = 256;
-
-	FBuffer& Buffer = Activity->Buffer;
-
-	const char* MessageRight;
-	while (true)
-	{
-		Trace(Activity, ETrace::StateChange, uint32(Activity->State));
-
-#if IAS_HTTP_WITH_PERF
-		Activity->Stopwatch.RecvStart();
-#endif
-
-		auto [Dest, DestSize] = Buffer.GetMutableFree(0, PageSize);
-		FOutcome Outcome = Peer.Recv(Dest, DestSize);
-
-		if (Outcome.IsError())
-		{
-			Activity_SetError(Activity, Outcome);
-			return Outcome;
-		}
-
-		if (Outcome.IsWaiting())
-		{
-			return Outcome;
-		}
-
-		check(Outcome.IsOk());
-
-		int32 Result = Outcome.GetResult();
-		Buffer.AdvanceUsed(Result);
-
-		// Rewind a little to cover cases where the terminal is fragmented across
-		// recv() calls
-		uint32 DestBias = 0;
-		if (Dest - 3 >= Buffer.GetData() + Activity->StateParam)
-		{
-			Dest -= (DestBias = 3);
-		}
-
-		int32 MessageEnd = FindMessageTerminal(Dest, Result + DestBias);
-		if (MessageEnd < 0)
-		{
-			if (Buffer.GetSize() > (8 << 10))
-			{
-				Activity_SetError(Activity, "Headers have grown larger than expected");
-				return FOutcome::Error(Activity->ErrorReason);
-			}
-
-			continue;
-		}
-
-		MessageRight = Dest + MessageEnd;
-		break;
-	}
-
-	// Fill out the internal response object
-	FResponseInternal& Internal = Activity->Response;
-	const char* MessageData = Buffer.GetData() + Activity->StateParam;
-	Internal.MessageLength = uint16(ptrdiff_t(MessageRight - MessageData));
-
-	FAnsiStringView ResponseView(MessageData, Internal.MessageLength);
-	if (ParseMessage(ResponseView, Internal.Offsets) < 0)
-	{
-		Activity_SetError(Activity, "Failed to parse message status");
-		return FOutcome::Error(Activity->ErrorReason);
-	}
-
-	// Parse headers
-	FAnsiStringView Headers = ResponseView.Mid(
-		Internal.Offsets.Headers,
-		Internal.MessageLength - Internal.Offsets.Headers - 2 // "-2" trims off '\r\n' that signals end of headers
-	);
-
-	int32 Count = 3;
-	bool bChunked = false;
-	bool IsKeepAlive = true;
-	int32 ContentLength = -1;
-	EnumerateHeaders(
-		Headers,
-		[&ContentLength, &bChunked, &IsKeepAlive, &Count] (FAnsiStringView Name, FAnsiStringView Value)
-		{
-			// todo; may need smarter value handling; ;/, separated options & key-value pairs (ex. in rfc2068)
-
-			if (Name.Equals("Content-Length", ESearchCase::IgnoreCase))
-			{
-				ContentLength = int32(CrudeToInt(Value));
-				Count--;
-			}
-
-			else if (Name.Equals("Transfer-Encoding", ESearchCase::IgnoreCase))
-			{
-				bChunked = Value.Equals("chunked", ESearchCase::IgnoreCase);
-				Count--;
-			}
-
-			else if (Name.Equals("Connection", ESearchCase::IgnoreCase))
-			{
-				IsKeepAlive = !Value.Equals("close");
-				Count--;
-			}
-
-			return Count > 0;
-		}
-	);
-
-	Activity->IsKeepAlive &= IsKeepAlive;
-
-	// Validate that the server's told us how and how much it will transmit
-	if (bChunked)
-	{
-		if (Activity->bAllowChunked == 0)
-		{
-			Activity_SetError(Activity, "Chunked transfer encoding disabled (ERRNOCHUNK)");
-			return FOutcome::Error(Activity->ErrorReason);
-		}
-
-		ContentLength = -1;
-	}
-	else if (ContentLength < 0)
-	{
-		Activity_SetError(Activity, "Missing/invalid Content-Length header");
-		return FOutcome::Error(Activity->ErrorReason);
-	}
-
-	// Call out to the sink to get a content destination
-	FIoBuffer* PriorDest = Activity->Dest; // to retain unioned Host ptr (redirect uses it in sink)
-	Internal.Code = -1;
-	Internal.ContentLength = ContentLength;
-	Activity_CallSink(Activity);
-	Activity->NoContent |= (ContentLength == 0);
-
-	// Check the user gave us a destination for content
-	FIoBuffer& Dest = *(Activity->Dest);
-	if (Activity->NoContent == 0)
-	{
-		if (&Dest == PriorDest)
-		{
-			Activity_SetError(Activity, "User did not provide a destination buffer");
-			return FOutcome::Error(Activity->ErrorReason);
-		}
-
-		// The user seems to have forgotten something. Let's help them along
-		if (int32 DestSize = int32(Dest.GetSize()); DestSize == 0)
-		{
-			static const uint32 DefaultChunkSize = 4 << 10;
-			uint32 Size = bChunked ? DefaultChunkSize : ContentLength;
-			Dest = FIoBuffer(Size);
-		}
-		else if (!bChunked && DestSize < ContentLength)
-		{
-			// todo: support piece-wise transfer of content (a la chunked).
-			Activity_SetError(Activity, "Destination buffer too small");
-			return FOutcome::Error(Activity->ErrorReason);
-		}
-		else if (enum { MinStreamBuf = 256 }; bChunked && DestSize < MinStreamBuf)
-		{
-			Dest = FIoBuffer(MinStreamBuf);
-		}
-	}
-
-	// Perhaps we have some of the content already?
-	const char* BufferRight = Buffer.GetData() + Buffer.GetSize();
-	uint32 AlreadyReceived = uint32(ptrdiff_t(BufferRight - MessageRight));
-	if (AlreadyReceived > uint32(ContentLength))
-	{
-		Activity_SetError(Activity, "More data received that expected");
-		return FOutcome::Error(Activity->ErrorReason);
-	}
-
-	// HEAD methods
-	if (Activity->NoContent == 1)
-	{
-		if (AlreadyReceived)
-		{
-			Activity_SetError(Activity, "Received content when none was expected");
-			return FOutcome::Error(Activity->ErrorReason);
-		}
-		Activity_ChangeState(Activity, FActivity::EState::RecvDone);
-		return FOutcome::Ok();
-	}
-
-	// We're all set to go and get content
-	check(Activity->Dest != nullptr);
-
-	auto NextState = bChunked ? FActivity::EState::RecvStream : FActivity::EState::RecvContent;
-	Activity_ChangeState(Activity, NextState, AlreadyReceived);
-
-	// Copy any of the content we may have already received.
-	if (AlreadyReceived == 0)
-	{
-		return FOutcome::Ok();
-	}
-
-	// This ordinarily doesn't happen due to the way higher levels pipeline
-	// requests. It can however occur with chunked transfers.
-	if (AlreadyReceived > Dest.GetSize())
-	{
-		Dest = FIoBuffer(AlreadyReceived);
-	}
-
-	FMutableMemoryView DestView = Dest.GetMutableView();
-	const char* Cursor = BufferRight - AlreadyReceived;
-	::memcpy(DestView.GetData(), Cursor, AlreadyReceived);
-
-	return FOutcome::Ok();
-}
-
-////////////////////////////////////////////////////////////////////////////////
-static FOutcome DoRecvContent(FActivity* Activity, FHttpPeer& Peer, int32& MaxRecvSize)
-{
-	TRACE_CPUPROFILER_EVENT_SCOPE(IasHttp::DoRecvContent);
-
-	while (true)
-	{
-		const FResponseInternal& Response = Activity->Response;
-		int32 Size = (Response.ContentLength - Activity->StateParam);
-		if (Size == 0)
-		{
-			break;
-		}
-
-		FOutcome Outcome = DoRecvPeer(Activity, Peer, MaxRecvSize, Size);
-		if (!Outcome.IsOk())
-		{
-			return Outcome;
-		}
-	}
-
-#if IAS_HTTP_WITH_PERF
-	Activity->Stopwatch.RecvEnd();
-#endif
-
-	Activity_ChangeState(Activity, FActivity::EState::RecvDone);
-	return FOutcome::Ok();
-}
-
-////////////////////////////////////////////////////////////////////////////////
-static FOutcome DoRecvStream(FActivity* Activity, FHttpPeer& Peer, int32& MaxRecvSize)
-{
-	auto RaiseCrLfError = [Activity] ()
-	{
-		if (Activity->NoContent)
-		{
-			Activity_SetError(Activity, "Trailing headers are not supported (ERRTRAIL)");
-			return FOutcome::Error(Activity->ErrorReason);
-		}
-
-		Activity_SetError(Activity, "Expected CRLF chunk terminal");
-		return FOutcome::Error(Activity->ErrorReason);
-	};
-
-	auto SinkData = [Activity] (FMemoryView View)
-	{
-		if (View.GetSize() == 0)
-		{
-			return;
-		}
-
-		// Temporarily clamp IoBuffer so if the sink does GetView/GetSize() it
-		// represents actual content and not the underlying working buffer.
-		FIoBuffer& Dest = *(Activity->Dest);
-		FIoBuffer Slice(View, Dest);
-		Swap(Dest, Slice);
-		
-		Activity_CallSink(Activity);
-
-		Swap(Dest, Slice);
-	};
-
-	auto Done = [Activity] ()
-	{
-#if IAS_HTTP_WITH_PERF
-			Activity->Stopwatch.RecvEnd();
-#endif
-			*(Activity->Dest) = FIoBuffer();
-			Activity_ChangeState(Activity, FActivity::EState::RecvDone);
-			return FOutcome::Ok();
-	};
-
-	enum { CrLfLength = 2 };
-
-	int32 Size = int32(Activity->StateParam);
-
-	// Trailing chunk data.
-	while (Size < 0)
-	{
-		Activity->StateParam = 0;
-		Size = -Size;
-
-		int32 RefillSize = FMath::Min<int32>(Size, int32(Activity->Dest->GetSize()));
-		FOutcome Outcome = DoRecvPeer(Activity, Peer, MaxRecvSize, RefillSize);
-		if (!Outcome.IsOk())
-		{
-			Activity->StateParam = 0 - Size;
-			return Outcome;
-		}
-
-		int32 Result = Outcome.GetResult();
-		check(Result > 0);
-
-		FMemoryView View = Activity->Dest->GetView();
-		if (Size > CrLfLength)
-		{
-			int32 SinkSize = Size - CrLfLength;
-			SinkSize = FMath::Min(Result, SinkSize);
-			SinkData(View.Left(SinkSize));
-			View = View.Mid(SinkSize);
-			Size -= SinkSize;
-			Result -= SinkSize;
-		}
-
-		const char* Cursor = (char*)View.GetData();
-		int32 CrLfError = 0;
-		if (int32 n = CrLfLength; Size == n && Result >= n)
-		{
-			CrLfError |= (Cursor[0] != '\r');
-			--Size; --Result;
-			++Cursor;
-		}
-		if (int32 n = CrLfLength - 1; Size == n && Result >= n)
-		{
-			CrLfError |= (Cursor[0] != '\n');
-			--Size; --Result;
-		}
-		if (CrLfError)
-		{
-			return RaiseCrLfError();
-		}
-
-		Size = Result - Size;
-		Activity->StateParam = Size;
-		check(Size <= 0);
-
-		// Have we found the trailer-section that follows last-chunk?
-		if (Size == 0 && Activity->NoContent)
-		{
-			return Done();
-		}
-	}
-
-	// Peel off chunks
-	for (FMemoryView View = Activity->Dest->GetView(); Size > 0;)
-	{
-		const char* Cursor = (char*)(View.GetData());
-
-		// Isolate chunk size
- 		int32 ChunkSize = -1;
-		uint32 HeaderLength = 0;
-		for (; HeaderLength < uint32(Size - 1); ++HeaderLength)
-		{
-			// Detect CRLF.
-			if (Cursor[HeaderLength + 1] != '\n')
-			{
-				continue;
-			}
-
-			++HeaderLength;
-			if (Cursor[HeaderLength - 1] != '\r')
-			{
-				continue;
-			}
-			++HeaderLength;
-
-			ChunkSize = int32(CrudeToInt<16>(Cursor));
-			if (ChunkSize < 0)
-			{
-				Activity_SetError(Activity, "Unparsable chunk size");
-				return FOutcome::Error(Activity->ErrorReason);
-			}
-
-			break;
-		}
-
-		// Maybe we were not able to find a CRLF terminator and need more data
-		if (ChunkSize < 0)
-		{
-			FMutableMemoryView WriteView = Activity->Dest->GetMutableView();
-			std::memmove(WriteView.GetData(), Cursor, Size);
-			Activity->StateParam = Size;
-			break;
-		}
-
-		check(ChunkSize >= 0);
-		Size -= HeaderLength;
-
-		// Dispatch as much data as we can.
-		uint32 SinkSize = FMath::Min<uint32>(ChunkSize, uint32(Size));
-		SinkData(View.Mid(HeaderLength, SinkSize));
-		View = View.Mid(HeaderLength + SinkSize);
-
-		Activity->StateParam = (Size -= ChunkSize);
-		Activity->NoContent = (ChunkSize == 0);
-
-		// A CRLF follows a chunk's data
-		Cursor = (char*)View.GetData();
-		int32 CrLfError = 0;
-		CrLfError |= (Size >= (CrLfLength - 1)) && Cursor[0] != '\r';
-		CrLfError |= (Size >= (CrLfLength - 0)) && Cursor[1] != '\n';
-		if (CrLfError != 0)
-		{
-			return RaiseCrLfError();
-		}
-
-		// Can we do CRLF now?
-		if (Size >= CrLfLength)
-		{
-			// Have we found the trailer-section that follows last-chunk?
-			if (Activity->NoContent)
-			{
-				return Done();
-			}
-
-			Activity->StateParam = (Size -= CrLfLength);
-			View = View.Mid(CrLfLength);
-			continue;
-		}
-
-		Activity->StateParam -= CrLfLength;
-		check(int32(Activity->StateParam) < 0);
-		break;
-	}
-
-	// Refill
-	if (int32(Activity->StateParam) >= 0)
-	{
-		uint32 RefillSize = uint32(Activity->Dest->GetSize()) - Activity->StateParam;
-		FOutcome Outcome = DoRecvPeer(Activity, Peer, MaxRecvSize, RefillSize);
-		if (!Outcome.IsOk())
-		{
-			return Outcome;
-		}
-	}
-
-	return DoRecvStream(Activity, Peer, MaxRecvSize);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-static FOutcome DoRecv(FActivity* Activity, FHttpPeer& Peer, int32& MaxRecvSize)
-{
-	using EState = FActivity::EState;
-
-	EState State = Activity->State; 
-	check(State >= EState::RecvMessage && State < EState::RecvDone);
-
-	if (State == EState::RecvMessage)	return DoRecvMessage(Activity, Peer);
-	if (State == EState::RecvContent)	return DoRecvContent(Activity, Peer, MaxRecvSize);
-	if (State == EState::RecvStream)	return DoRecvStream(Activity, Peer, MaxRecvSize); //-V547
-	
-	check(false); // it is not expected that we'll get here
-	return FOutcome::Error("unreachable");
-}
-
-////////////////////////////////////////////////////////////////////////////////
-static void DoRecvDone(FActivity* Activity)
-{
-	// Notify the user we've received everything
-	Activity_CallSink(Activity);
-
-	Activity_ChangeState(Activity, FActivity::EState::Completed);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-static void DoCancel(FActivity* Activity)
-{
-	if (Activity->State >= FActivity::EState::Completed)
-	{
-		return;
-	}
-
-	Activity_ChangeState(Activity, FActivity::EState::Cancelled);
-
-	Activity_CallSink(Activity);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-static void DoFail(FActivity* Activity)
-{
-	check(Activity->State == FActivity::EState::Failed);
-
-	// Notify the user we've received everything
-	Activity_CallSink(Activity);
-}
-
-
-
 // {{{1 work-queue .............................................................
 
 /*
@@ -604,9 +25,297 @@ static void DoFail(FActivity* Activity)
  */
 
 ////////////////////////////////////////////////////////////////////////////////
+struct FActivityNode
+	: public FActivity
+{
+	struct FParams
+		: public FActivity::FParams
+	{
+		bool				bFollow30x = false;
+		EHttpVersion		HttpVersion = EHttpVersion::Default;
+	};
+
+	static FActivityNode*	Create(FParams& Params, FAnsiStringView Url={}, FCertRootsRef VerifyCert={});
+	static void				Destroy(FActivityNode* Activity);
+	FActivityNode*			Next = nullptr;
+	int8					Slot = -1;
+	bool					bFollow30x;
+
+private:
+							FActivityNode(const FParams& Params);
+							~FActivityNode() = default;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+FActivityNode::FActivityNode(const FParams& Params)
+: FActivity(Params)
+, bFollow30x(Params.bFollow30x)
+{
+}
+
+////////////////////////////////////////////////////////////////////////////////
+FActivityNode* FActivityNode::Create(FParams& Params, FAnsiStringView Url, FCertRootsRef VerifyCert)
+{
+	static_assert(alignof(FActivityNode) <= 16);
+	static_assert(alignof(FHost) <= alignof(FActivityNode));
+
+	check(!Params.Method.IsEmpty());
+
+	if (Url.IsEmpty())
+	{
+		uint32 BufferSize = Params.BufferSize;
+		BufferSize = (BufferSize >= 128) ? BufferSize : 128;
+		BufferSize = (BufferSize + 15) & ~15;
+
+		uint32 AllocSize = sizeof(FActivityNode) + BufferSize;
+		auto* Ptr = (FActivityNode*)FMemory::Malloc(AllocSize, alignof(FActivityNode));
+
+		check(Params.Host != nullptr);
+		check(Params.Host->IsPooled());
+
+		Params.Buffer = (char*)(Ptr + 1);
+		Params.BufferSize = uint16(BufferSize);
+		Params.bIsKeepAlive = true;
+		return new (Ptr) FActivityNode(Params);
+	}
+
+	// Parse the URL into its components
+	FUrlOffsets UrlOffsets;
+	if (ParseUrl(Url, UrlOffsets) < 0)
+	{
+		return nullptr;
+	}
+
+	FAnsiStringView HostName = UrlOffsets.HostName.Get(Url);
+
+	uint32 Port = 0;
+	if (UrlOffsets.Port)
+	{
+		FAnsiStringView PortView = UrlOffsets.Port.Get(Url);
+		Port = uint32(CrudeToInt(PortView));
+	}
+
+	FAnsiStringView Path;
+	if (UrlOffsets.Path > 0)
+	{
+		Path = Url.Mid(UrlOffsets.Path);
+	}
+
+	uint32 BufferSize = Params.BufferSize;
+	BufferSize = (BufferSize >= 128) ? BufferSize : 128;
+	BufferSize += sizeof(FHost);
+	BufferSize += HostName.Len() + 1;
+	BufferSize = (BufferSize + 15) & ~15;
+
+	uint32 AllocSize = sizeof(FActivityNode) + BufferSize;
+	auto* Ptr = (FActivityNode*)FMemory::Malloc(AllocSize, alignof(FActivityNode));
+
+	// Create an emphemeral host
+	if (UrlOffsets.SchemeLength == 5)
+	{
+		if (VerifyCert == ECertRootsRefType::None)
+		{
+			VerifyCert = FCertRoots::Default();
+		}
+		check(VerifyCert != ECertRootsRefType::None);
+	}
+	else
+	{
+		VerifyCert = FCertRoots::NoTls();
+	}
+
+	FHost* Host = (FHost*)(Ptr + 1);
+
+	char* HostNamePtr = (char*)(Host + 1);
+	uint32 HostNameLength = HostName.Len();
+	memcpy(HostNamePtr, HostName.GetData(), HostNameLength);
+	HostNamePtr[HostNameLength] = '\0';
+
+	EHttpVersion Version = Params.HttpVersion;
+	Version = (Version != EHttpVersion::Two) ? EHttpVersion::One : Version;
+
+	new (Host) FHost({
+		.HostName	= HostNamePtr,
+		.Port		= Port,
+		.HttpVersion= Version,
+		.VerifyCert = VerifyCert,
+	});
+
+	HostNameLength = (HostNameLength + 8) & ~7;
+
+	check(Params.Host == nullptr);
+	Params.Path = Path;
+	Params.Host = Host;
+	Params.Buffer = HostNamePtr + HostNameLength;
+	Params.BufferSize = uint16(AllocSize - ptrdiff_t(Params.Buffer - (char*)Ptr));
+	Params.bIsKeepAlive = false;
+	return new (Ptr) (FActivityNode)(Params);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void FActivityNode::Destroy(FActivityNode* Ptr)
+{
+	Trace(Ptr, ETrace::ActivityDestroy, 0);
+	Ptr->~FActivityNode();
+	FMemory::Free(Ptr);
+}
+
+
+
+////////////////////////////////////////////////////////////////////////////////
+class FActivityList
+{
+public:
+					FActivityList()							= default;
+					~FActivityList();
+					FActivityList(FActivityList&& Rhs)		{ Swap(Head, Rhs.Head); }
+	void			operator = (FActivityList&& Rhs)		{ Swap(Head, Rhs.Head); }
+					FActivityList(const FActivityList&)		= delete;
+	void			operator = (const FActivityList&)		= delete;
+	int32			IsEmpty() const							{ return Head == nullptr; }
+	FActivityNode*	GetHead() const							{ return Head; }
+	FActivityNode*	Detach()								{ FActivityNode* Ret = Head; Head = nullptr; return Ret; }
+	void			Reverse();
+	void			Join(FActivityList& Rhs);
+	void			Prepend(FActivityNode* Node);
+	void			Append(FActivityNode* Node);
+	FActivityNode*	Pop();
+	void			PopPrepend(FActivityList& ToList);
+	void			PopAppend(FActivityList& ToList);
+
+	template <typename LAMBDA>
+	FActivityNode*	MoveToHead(LAMBDA&& Predicate);
+
+private:
+	FActivityNode*	PopImpl();
+	FActivityNode*	Head = nullptr;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+FActivityList::~FActivityList()
+{
+	check(Head == nullptr);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+template <typename LAMBDA>
+FActivityNode* FActivityList::MoveToHead(LAMBDA&& Predicate)
+{
+	FActivityNode* Node = Head;
+	FActivityNode* Prev = nullptr;
+	for (; Node != nullptr; Prev = Node, Node = Node->Next)
+	{
+		if (!Predicate(Node))
+		{
+			continue;
+		}
+
+		if (Prev == nullptr)
+		{
+			check(Head == Node);
+			return Node;
+		}
+
+		Prev->Next = Node->Next;
+		Node->Next = Head;
+		Head = Node;
+		return Node;
+	}
+
+	return nullptr;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void FActivityList::Reverse()
+{
+	FActivityNode* Reverse = nullptr;
+	for (FActivityNode* Next; Head != nullptr; Head = Next)
+	{
+		Next = Head->Next;
+		Head->Next = Reverse;
+		Reverse = Head;
+	}
+	Head = Reverse;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void FActivityList::Join(FActivityList& Rhs)
+{
+	if (Head == nullptr)
+	{
+		Swap(Head, Rhs.Head);
+		return;
+	}
+
+	FActivityNode* Tail = Head;
+	for (; Tail->Next != nullptr; Tail = Tail->Next);
+	Swap(Tail->Next, Rhs.Head);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void FActivityList::Prepend(FActivityNode* Node)
+{
+	check(Node->Next == nullptr);
+	Node->Next = Head;
+	Head = Node;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void FActivityList::Append(FActivityNode* Node)
+{
+	check(Node->Next == nullptr);
+	if (Head == nullptr)
+	{
+		Head = Node;
+		return;
+	}
+
+	FActivityNode* Tail = Head;
+	for (; Tail->Next != nullptr; Tail = Tail->Next);
+	Tail->Next = Node;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+FActivityNode* FActivityList::Pop()
+{
+	if (Head == nullptr)
+	{
+		return Head;
+	}
+	return PopImpl();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+FActivityNode* FActivityList::PopImpl()
+{
+	FActivityNode* Node = Head;
+	Head = Node->Next;
+	Node->Next = nullptr;
+	return Node;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void FActivityList::PopPrepend(FActivityList& ToList)
+{
+	check(Head != nullptr);
+	FActivityNode* Node = PopImpl();
+	ToList.Prepend(Node);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void FActivityList::PopAppend(FActivityList& ToList)
+{
+	check(Head != nullptr);
+	FActivityNode* Node = PopImpl();
+	ToList.Append(Node);
+}
+
+
+
+////////////////////////////////////////////////////////////////////////////////
 struct FTickState
 {
-	FActivity*					DoneList;
+	FActivityList				DoneList;
 	uint64						Cancels;
 	int32&						RecvAllowance;
 	int32						PollTimeoutMs;
@@ -622,62 +331,43 @@ class FWorkQueue
 {
 public:
 						FWorkQueue() = default;
-						~FWorkQueue();
-	bool				HasWork() const { return List != nullptr; }
-	void				AddActivity(FActivity* Activity);
-	FActivity*			PopActivity();
+	bool				HasWork() const { return !List.IsEmpty(); }
+	void				AddActivity(FActivityNode* Activity);
+	FActivityNode*		PopActivity();
 	void				TickCancels(FTickState& State);
 
 private:
-	FActivity*			List = nullptr;
-	FActivity*			ListTail = nullptr;
+	FActivityList		List;
 	uint64				ActiveSlots = 0;
 
 	UE_NONCOPYABLE(FWorkQueue);
 };
 
 ////////////////////////////////////////////////////////////////////////////////
-FWorkQueue::~FWorkQueue()
+void FWorkQueue::AddActivity(FActivityNode* Activity)
 {
-	check(List == nullptr);
-	check(ListTail == nullptr);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-void FWorkQueue::AddActivity(FActivity* Activity)
-{
-	// We use a tail pointer here to maintain order that requests were made
+	// This prepends and thus reverses order. It is assumed this this is working
+	// in conjunction with the loop, negating the reversal what happens there.
 
 	check(Activity->Next == nullptr);
-
-	if (ListTail != nullptr)
-	{
-		ListTail->Next = Activity;
-	}
-	List = (List == nullptr) ? Activity : List;
-	ListTail = Activity;
+	List.Prepend(Activity);
 
 	ActiveSlots |= (1ull << Activity->Slot);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-FActivity* FWorkQueue::PopActivity()
+FActivityNode* FWorkQueue::PopActivity()
 {
-	if (List == nullptr)
+	FActivityNode* Activity = List.Pop();
+	if (Activity == nullptr)
 	{
 		return nullptr;
-	}
-
-	FActivity* Activity = List;
-	if ((List = List->Next) == nullptr)
-	{
-		ListTail = nullptr;
 	}
 
 	check(ActiveSlots & (1ull << Activity->Slot));
 	ActiveSlots ^= (1ull << Activity->Slot);
 
-	Activity->Next = nullptr;
+	check(Activity->Next == nullptr);
 	return Activity;
 }
 
@@ -692,26 +382,26 @@ void FWorkQueue::TickCancels(FTickState& State)
 	// We are going to rebuild the list of activities to maintain order as the
 	// activity list is singular.
 
-	check(List != nullptr);
-	FActivity* Activity = List;
-	List = ListTail = nullptr;
+	check(!List.IsEmpty());
 	ActiveSlots = 0;
 
-	for (FActivity* Next; Activity != nullptr; Activity = Next)
+	List.Reverse();
+	FActivityNode* Activity = List.Detach();
+
+	for (FActivityNode* Next; Activity != nullptr; Activity = Next)
 	{
 		Next = Activity->Next;
+		Activity->Next = nullptr;
 
 		if (uint64 Slot = (1ull << Activity->Slot); (State.Cancels & Slot) == 0)
 		{
-			Activity->Next = nullptr;
 			AddActivity(Activity);
 			continue;
 		}
 
-		DoCancel(Activity);
+		Activity->Cancel();
 
-		Activity->Next = State.DoneList;
-		State.DoneList = Activity;
+		State.DoneList.Prepend(Activity);
 	}
 }
 
@@ -724,22 +414,25 @@ class FPeerGroup
 {
 public:
 						FPeerGroup() = default;
-						~FPeerGroup();
+	void				SetMaxInflight(uint32 Maximum);
 	void				Unwait()			{ check(bWaiting); bWaiting = false; }
 	FWaiter				GetWaiter() const;
 	bool				Tick(FTickState& State);
 	void				TickSend(FTickState& State, FHost& Host, FPoller& Poller);
-	void				Fail(FTickState& State, const char* Reason);
+	void				Fail(FTickState& State, FOutcome Reason);
 
 private:
+	bool				MaybeStartNewWork(FTickState& State);
 	void				Negotiate(FTickState& State);
 	void				RecvInternal(FTickState& State);
 	void				SendInternal(FTickState& State);
-	FActivity*			Send = nullptr;
-	FActivity*			Recv = nullptr;
+	FActivityList		Send;
+	FActivityList		Recv;
 	FHttpPeer			Peer;
 	uint32				LastUseMs = 0;
 	uint8				IsKeepAlive = 0;
+	uint8				InflightNum = 0;
+	uint8				InflightMax = 1;
 	bool				bNegotiating = false;
 	bool				bWaiting = false;
 
@@ -747,10 +440,9 @@ private:
 };
 
 ////////////////////////////////////////////////////////////////////////////////
-FPeerGroup::~FPeerGroup()
+void FPeerGroup::SetMaxInflight(uint32 Maximum)
 {
-	check(Send == nullptr);
-	check(Recv == nullptr);
+	InflightMax = uint8(FMath::Min(uint32(Maximum), 127u));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -764,54 +456,72 @@ FWaiter FPeerGroup::GetWaiter() const
 	FWaitable Waitable = Peer.GetWaitable();
 
 	FWaiter Waiter(MoveTemp(Waitable));
-	Waiter.WaitFor((Recv != nullptr) ? FWaiter::EWhat::Recv : FWaiter::EWhat::Send);
+	Waiter.WaitFor((!Recv.IsEmpty()) ? FWaiter::EWhat::Recv : FWaiter::EWhat::Send);
 	return Waiter;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void FPeerGroup::Fail(FTickState& State, const char* Reason)
+void FPeerGroup::Fail(FTickState& State, FOutcome Reason)
 {
-	// Any send left at this point is unrecoverable
-	if (Send != nullptr)
-	{
-		Send->Next = Recv;
-		Recv = Send;
-	}
+	// Any send left at this point is unrecoverable. Send is likely shorter.
+	Send.Join(Recv);
+	Recv = MoveTemp(Send);
 
 	// Failure is quite terminal and we need to abort everything
-	for (FActivity* Activity = Recv; Activity != nullptr;)
+	while (FActivityNode* Activity = Recv.Pop())
 	{
-		if (Activity->State != FActivity::EState::Failed)
-		{
-			Activity_SetError(Activity, Reason);
-		}
-
-		DoFail(Activity);
-
-		FActivity* Next = Activity->Next;
-		Activity->Next = State.DoneList;
-		State.DoneList = Activity;
-		Activity = Next;
+		Activity->Fail(Reason);
+		State.DoneList.Prepend(Activity);
 	}
 
 	Peer = FHttpPeer();
-	Send = Recv = nullptr;
+	Send = FActivityList();
+	Recv = FActivityList();
 	bWaiting = false;
 	IsKeepAlive = 0;
+	InflightNum = 0;
 	bNegotiating = false;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+bool FPeerGroup::MaybeStartNewWork(FTickState& State)
+{
+	if (InflightNum >= InflightMax)		return false;
+	if (IsKeepAlive == 0)				return false;
+	if (!State.Work->HasWork())			return false;
+
+	FActivityNode* Activity = State.Work->PopActivity();
+	do
+	{
+		Trace(Activity, ETrace::StartWork);
+
+		check(Activity->GetHost()->IsPooled());
+
+		Send.Append(Activity);
+		InflightNum++;
+		if (InflightNum == InflightMax)
+		{
+			break;
+		}
+
+		Activity = State.Work->PopActivity();
+	}
+	while (Activity != nullptr);
+
+	return true;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 void FPeerGroup::Negotiate(FTickState& State)
 {
 	check(bNegotiating);
-	check(Send != nullptr);
+	check(!Send.IsEmpty());
 	check(Peer.IsValid());
 
 	FOutcome Outcome = Peer.Handshake();
 	if (Outcome.IsError())
 	{
-		Fail(State, Outcome.GetMessage().GetData());
+		Fail(State, Outcome);
 		return;
 	}
 
@@ -829,51 +539,54 @@ void FPeerGroup::Negotiate(FTickState& State)
 void FPeerGroup::RecvInternal(FTickState& State)
 {
 	check(bNegotiating == false);
-	check(Recv != nullptr);
+	check(!Recv.IsEmpty());
 
-	// Another helper lambda
-	auto IsReceiving = [] (const FActivity* Act)
+	FActivityNode* Activity = nullptr;
+
+	FOutcome Outcome = Peer.GetPendingTransactId();
+	if (Outcome.IsWaiting())
 	{
-		using EState = FActivity::EState;
-		return (Act->State >= EState::RecvMessage) & (Act->State < EState::RecvDone);
-	};
+		bWaiting |= true;
+		return;
+	}
 
-	FActivity* Activity = Recv;
-	check(IsReceiving(Activity));
+	while (Outcome.IsOk())
+	{
+		uint32 TransactId = Outcome.GetResult();
+		Activity = Recv.MoveToHead(
+			[TransactId] (FActivityNode* Activity)
+			{
+				return Activity->GetTransactId() == TransactId;
+			}
+		);
 
-	FOutcome Outcome = DoRecv(Activity, Peer, State.RecvAllowance);
+		if (Activity == nullptr)
+		{
+			Outcome = FOutcome::Error("could not find work for transact id", TransactId);
+			break;
+		}
+
+		Outcome = Activity->Tick(Peer, &State.RecvAllowance);
+		break;
+	}
 
 	// Any sort of error here is unrecoverable
 	if (Outcome.IsError())
 	{
-		Fail(State, Outcome.GetMessage().GetData());
+		Fail(State, Outcome);
 		return;
 	}
 
-	IsKeepAlive &= Activity->IsKeepAlive;
+	check(Activity != nullptr);
+
+	IsKeepAlive &= uint8(Activity->GetTransaction()->IsKeepAlive() == true);
 	LastUseMs = State.NowMs;
-	bWaiting |= Outcome.IsWaiting();
+	bWaiting |= (Outcome.IsWaiting() && Outcome.IsWaitData());
 
-	// If we've only a small amount left to receive we can start more work
-	if (IsKeepAlive & (Recv->Next == nullptr) & (Send == nullptr))
+	// New work may have fell foul of peer issues
+	if (!Peer.IsValid())
 	{
-		uint32 Remaining = Activity_RemainingKiB(Activity);
-		if (Remaining < uint32(GRecvWorkThresholdKiB))
-		{
-			if (FActivity* Next = State.Work->PopActivity(); Next != nullptr)
-			{
-				Trace(Activity, ETrace::StartWork);
-	
-				check(Send == nullptr);
-				Send = Next;
-				SendInternal(State);
-
-				if (!Peer.IsValid())
-				{
-					return;
-				}
-			}
-		}
+		return;
 	}
 
 	// If there was no data available this is far as receiving can go
@@ -882,32 +595,29 @@ void FPeerGroup::RecvInternal(FTickState& State)
 		return;
 	}
 
-	// If we're still in a receiving state we will just try again otherwise it
-	// is finished and we will let DoneList recipient finish it off.
-	if (IsReceiving(Activity))
+	// If an okay result is -1, then message recv is done and content is next
+	// and it is likely that we have it.
+	if (Outcome.GetResult() == uint32(FActivity::EStage::Response))
 	{
-		return;
+		return RecvInternal(State);
 	}
 
-	DoRecvDone(Activity);
+	check(Outcome.GetResult() == uint32(FActivity::EStage::Content));
 
-	Recv = Activity->Next;
-	Activity->Next = State.DoneList;
-	State.DoneList = Activity;
+	check(Recv.GetHead() == Activity);
+	Recv.PopPrepend(State.DoneList);
+	InflightNum--;
 
-	// If the server wants to close the socket we need to rewind the send
-	if (IsKeepAlive != 0)
+	if (MaybeStartNewWork(State))
 	{
-		return;
+		SendInternal(State);
 	}
 
-	if (Send != nullptr && Activity_Rewind(Send) < 0)
+	// If the server wants the connection closed then we can drop our peer
+	if (IsKeepAlive == 0)
 	{
-		Fail(State, "Unable to rewind on keep-alive close");
-		return;
+		Peer = FHttpPeer();
 	}
-
-	Peer = FHttpPeer();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -915,11 +625,11 @@ void FPeerGroup::SendInternal(FTickState& State)
 {
 	check(bNegotiating == false);
 	check(IsKeepAlive == 1);
-	check(Send != nullptr);
+	check(!Send.IsEmpty());
 
-	FActivity* Activity = Send;
+	FActivityNode* Activity = Send.GetHead();
 
-	FOutcome Outcome = DoSend(Activity, Peer);
+	FOutcome Outcome = Activity->Tick(Peer);
 
 	if (Outcome.IsWaiting())
 	{
@@ -929,21 +639,18 @@ void FPeerGroup::SendInternal(FTickState& State)
 
 	if (Outcome.IsError())
 	{
-		Fail(State, Outcome.GetMessage().GetData());
+		Fail(State, Outcome);
 		return;
 	}
 
-	Send = nullptr;
+	check(Outcome.GetResult() == uint32(FActivity::EStage::Request));
 
-	// Pass along this send to be received
-	if (Recv == nullptr)
+	Send.PopAppend(Recv);
+
+	if (!Send.IsEmpty())
 	{
-		Recv = Activity;
-		return;
+		return SendInternal(State);
 	}
-
-	check(Recv->Next == nullptr);
-	Recv->Next = Activity;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -954,30 +661,30 @@ bool FPeerGroup::Tick(FTickState& State)
 		Negotiate(State);
 	}
 
-	else if (Send != nullptr)
+	else if (!Send.IsEmpty())
 	{
 		SendInternal(State);
 	}
 
-	if (Recv != nullptr && State.RecvAllowance)
+	if (!Recv.IsEmpty() && State.RecvAllowance)
 	{
 		RecvInternal(State);
 	}
 
-	return !!IsKeepAlive | !!(UPTRINT(Send) | UPTRINT(Recv));
+	return !!IsKeepAlive | !(Send.IsEmpty() & Recv.IsEmpty());
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 void FPeerGroup::TickSend(FTickState& State, FHost& Host, FPoller& Poller)
 {
-	// This path is only for those that are idle and have nothing to do
-	if (Send != nullptr || Recv != nullptr)
+	// This path is only for those that have spare capacity
+	if (InflightNum >= InflightMax)
 	{
 		return;
 	}
 
 	// Failing will try and recover work which we don't want to happen yet
-	FActivity* Pending = State.Work->PopActivity();
+	FActivityNode* Pending = State.Work->PopActivity();
 	check(Pending != nullptr);
 
 	// Close idle sockets
@@ -1010,22 +717,29 @@ void FPeerGroup::TickSend(FTickState& State, FHost& Host, FPoller& Poller)
 		if (Outcome.IsError())
 		{
 			// We failed to connect, let's bail.
-			Pending->Next = Recv;
-			Recv = Pending;
-			Fail(State, Outcome.GetMessage().GetData());
+			Recv.Prepend(Pending);
+			Fail(State, Outcome);
 			return;
 		}
 
 		IsKeepAlive = 1;
 		bNegotiating = true;
 		bWillBlock = Outcome.IsWaiting();
+		InflightNum = 0;
 
-		FCertRootsRef VerifyCert = Host.GetVerifyCert();
-		const char* HostName = Host.GetHostName().GetData();
-		Peer = FHttpPeer(MoveTemp(Socket), VerifyCert, HostName);
+		FHttpPeer::FParams Params = {
+			.Socket = MoveTemp(Socket),
+			.Certs = Host.GetVerifyCert(),
+			.HostName = Host.GetHostName().GetData(),
+			.HttpVersion = Host.GetHttpVersion(),
+		};
+		Peer = FHttpPeer(MoveTemp(Params));
 	}
 
-	Send = Pending;
+	Send.Append(Pending);
+	InflightNum++;
+
+	MaybeStartNewWork(State);
 
 	if (!bWillBlock)
 	{
@@ -1052,7 +766,7 @@ public:
 	bool						IsBusy() const	{ return BusyCount != 0; }
 	const FHost&				GetHost() const	{ return Host; }
 	void						Tick(FTickState& State);
-	void						AddActivity(FActivity* Activity);
+	void						AddActivity(FActivityNode* Activity);
 
 private:
 	int32						Wait(const FTickState& State);
@@ -1072,6 +786,11 @@ FHostGroup::FHostGroup(FHost& InHost)
 {
 	uint32 Num = InHost.GetMaxConnections();
 	PeerGroups.SetNum(Num);
+
+	for (uint32 Inflight = Host.GetMaxInflight(); FPeerGroup& Group : PeerGroups)
+	{
+		Group.SetMaxInflight(Inflight);
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1170,9 +889,9 @@ void FHostGroup::Tick(FTickState& State)
 	// Wait on the groups that are
 	if (int32 Result = Wait(State); Result < 0)
 	{
-		const char* Reason = (Result == MIN_int32)
-			? "FailTimeout hit"
-			: "poll() returned an unexpected error";
+		FOutcome Reason = (Result == MIN_int32)
+			? FOutcome::Error("FailTimeout hit")
+			: FOutcome::Error("poll() returned an unexpected error");
 
 		for (FPeerGroup& Group : PeerGroups)
 		{
@@ -1190,7 +909,7 @@ void FHostGroup::Tick(FTickState& State)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void FHostGroup::AddActivity(FActivity* Activity)
+void FHostGroup::AddActivity(FActivityNode* Activity)
 {
 	Work.AddActivity(Activity);
 }
@@ -1212,8 +931,8 @@ public:
 	void					Throttle(uint32 KiBPerSec);
 	void					SetFailTimeout(int32 TimeoutMs);
 	void					Cancel(FTicket Ticket);
-	FRequest				Request(FAnsiStringView Method, FAnsiStringView Path, FActivity* Activity);
-	FTicket					Send(FActivity* Activity);
+	FRequest				Request(FActivityNode* Activity);
+	FTicket					Send(FActivityNode* Activity);
 
 private:
 	void					ReceiveWork();
@@ -1221,7 +940,7 @@ private:
 	std::atomic<uint64>		FreeSlots		= ~0ull;
 	std::atomic<uint64>		Cancels			= 0;
 	uint64					PrevFreeSlots	= ~0ull;
-	FActivity*				Pending			= nullptr;
+	FActivityList			Pending;
 	FThrottler				Throttler;
 	TArray<FHostGroup>		Groups;
 	int32					FailTimeoutMs	= GIdleMs;
@@ -1235,31 +954,9 @@ FEventLoop::FImpl::~FImpl()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-FRequest FEventLoop::FImpl::Request(
-	FAnsiStringView Method,
-	FAnsiStringView Path,
-	FActivity* Activity)
+FRequest FEventLoop::FImpl::Request(FActivityNode* Activity)
 {
 	Trace(Activity, ETrace::ActivityCreate, 0);
-	Activity_ChangeState(Activity, FActivity::EState::Build);
-
-	if (Path.Len() == 0)
-	{
-		Path = "/";
-	}
-
-	Activity->NoContent = (Method == "HEAD");
-
-	FMessageBuilder Builder(Activity->Buffer);
-
-	Builder << Method << " " << Path << " HTTP/1.1" "\r\n"
-		"Host: " << Activity->Host->GetHostName() << "\r\n";
-
-	// HTTP/1.1 is persistent by default thus "Connection" header isn't required
-	if (!Activity->IsKeepAlive)
-	{
-		Builder << "Connection: close\r\n";
-	}
 
 	FRequest Ret;
 	Ret.Ptr = Activity;
@@ -1267,12 +964,9 @@ FRequest FEventLoop::FImpl::Request(
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-FTicket FEventLoop::FImpl::Send(FActivity* Activity)
+FTicket FEventLoop::FImpl::Send(FActivityNode* Activity)
 {
 	Trace(Activity, ETrace::RequestBegin);
-
-	FMessageBuilder(Activity->Buffer) << "\r\n";
-	Activity_ChangeState(Activity, FActivity::EState::Send);
 
 	uint64 Slot;
 	{
@@ -1296,9 +990,8 @@ FTicket FEventLoop::FImpl::Send(FActivity* Activity)
 		Activity->Slot = int8(63 - FMath::CountLeadingZeros64(Slot));
 
 		// This puts pending requests in reverse order of when they were made
-		// but this will be undone when ReceiveWork() traverses the list
-		Activity->Next = Pending;
-		Pending = Activity;
+		// but this will be undone when ReceiveWork() adds work to the queue
+		Pending.Prepend(Activity);
 	}
 
 	return Slot;
@@ -1346,29 +1039,23 @@ void FEventLoop::FImpl::ReceiveWork()
 	PrevFreeSlots = FreeSlotsLoad;
 
 	// Fetch the pending activities from out in the wild
-	FActivity* Activity = nullptr;
+	FActivityList Collected;
 	{
 		FScopeLock _(&Lock);
-		Swap(Activity, Pending);
+		Swap(Collected, Pending);
 	}
 
-	// Pending is in the reverse of the order that requests were made
-	FActivity* Reverse = nullptr;
-	for (FActivity* Next; Activity != nullptr; Activity = Next)
-	{
-		Next = Activity->Next;
-		Activity->Next = Reverse;
-		Reverse = Activity;
-	}
-	Activity = Reverse;
+	// Pending is in the reverse of the order that requests were made. Adding
+	// activities to their corresponding group will reverse this reversal.
 
 	// Group activities by their host.
-	for (FActivity* Next; Activity != nullptr; Activity = Next)
+	FActivityNode* Activity = Collected.Detach();
+	for (FActivityNode* Next; Activity != nullptr; Activity = Next)
 	{
 		Next = Activity->Next;
 		Activity->Next = nullptr;
 
-		FHost& Host = *(Activity->Host);
+		FHost& Host = *(Activity->GetHost());
 		auto Pred = [&Host] (const FHostGroup& Lhs) { return &Lhs.GetHost() == &Host; };
 		FHostGroup* Group = Groups.FindByPredicate(Pred);
 		if (Group == nullptr)
@@ -1430,7 +1117,6 @@ uint32 FEventLoop::FImpl::Tick(int32 PollTimeoutMs)
 
 	// Tick groups and then remove ones that are idle
 	FTickState TickState = {
-		.DoneList = nullptr,
 		.Cancels = CancelsLoad,
 		.RecvAllowance = RecvAllowance,
 		.PollTimeoutMs = PollTimeoutMs,
@@ -1457,11 +1143,13 @@ uint32 FEventLoop::FImpl::Tick(int32 PollTimeoutMs)
 	Throttler.ReturnUnused(RecvAllowance);
 
 	uint64 ReturnedSlots = 0;
-	for (FActivity* Activity = TickState.DoneList; Activity != nullptr;)
+	for (FActivityNode* Activity = TickState.DoneList.Detach(); Activity != nullptr;)
 	{
-		FActivity* Next = Activity->Next;
+		FActivityNode* Next = Activity->Next;
 		ReturnedSlots |= (1ull << Activity->Slot);
-		Activity_Free(Activity);
+
+		FActivityNode::Destroy(Activity);
+
 		--BusyCount;
 		Activity = Next;
 	}
@@ -1474,9 +1162,9 @@ uint32 FEventLoop::FImpl::Tick(int32 PollTimeoutMs)
 		PrevFreeSlots += ReturnedSlots;
 	}
 
-	if (CancelsLoad)
+	if (uint64 Mask = CancelsLoad | ReturnedSlots; Mask)
 	{
-		Cancels.fetch_and(~CancelsLoad, std::memory_order_relaxed);
+		Cancels.fetch_and(~Mask, std::memory_order_relaxed);
 	}
 
 	return BusyCount + BusyBias;
@@ -1499,69 +1187,23 @@ FRequest FEventLoop::Request(
 	FAnsiStringView Url,
 	const FRequestParams* Params)
 {
-	// Parse the URL into its components
-	FUrlOffsets UrlOffsets;
-	if (ParseUrl(Url, UrlOffsets) < 0)
+	Params = (Params != nullptr) ? Params : &GDefaultParams;
+
+	FActivityNode::FParams ActivityParams;
+	ActivityParams.Method = Method;
+	ActivityParams.BufferSize = Params->BufferSize;
+	ActivityParams.bFollow30x = (Params->bAutoRedirect == true);
+	ActivityParams.bAllowChunked = (Params->bAllowChunked == true);
+	ActivityParams.ContentSizeEst = Params->ContentSizeEst;
+	ActivityParams.HttpVersion = Params->HttpVersion;
+
+	FActivityNode* Activity = FActivityNode::Create(ActivityParams, Url, Params->VerifyCert);
+	if (Activity == nullptr)
 	{
 		return FRequest();
 	}
 
-	FAnsiStringView HostName = UrlOffsets.HostName.Get(Url);
-
-	uint32 Port = 0;
-	if (UrlOffsets.Port)
-	{
-		FAnsiStringView PortView = UrlOffsets.Port.Get(Url);
-		Port = uint32(CrudeToInt(PortView));
-	}
-
-	FAnsiStringView Path;
-	if (UrlOffsets.Path > 0)
-	{
-		Path = Url.Mid(UrlOffsets.Path);
-	}
-
-	// Create an activity and an emphemeral host
-	Params = (Params != nullptr) ? Params : &GDefaultParams;
-
-	FCertRootsRef VerifyCert = FCertRoots::NoTls();
-	if (UrlOffsets.SchemeLength == 5)
-	{
-		if (VerifyCert = Params->VerifyCert; VerifyCert == ECertRootsRefType::None)
-		{
-			VerifyCert = FCertRoots::Default();
-		}
-		check(VerifyCert != ECertRootsRefType::None);
-	}
-
-	uint32 BufferSize = Params->BufferSize;
-	BufferSize = (BufferSize >= 128) ? BufferSize : 128;
-	BufferSize += sizeof(FHost) + HostName.Len();
-	FActivity* Activity = Activity_Alloc(BufferSize);
-
-	FBuffer& Buffer = Activity->Buffer;
-
-	FHost* Host = Activity->Host = Buffer.Alloc<FHost>();
-	Activity->IsKeepAlive = 0;
-	Activity->bFollow30x = (Params->bAutoRedirect == true);
-	Activity->bAllowChunked = (Params->bAllowChunked == true);
-
-	uint32 HostNameLength = HostName.Len();
-	char* HostNamePtr = Buffer.Alloc<char>(HostNameLength + 1);
-
-	Buffer.Fix();
-
-	Activity_SetScore(Activity, Params->ContentSizeEst);
-
-	memcpy(HostNamePtr, HostName.GetData(), HostNameLength);
-	HostNamePtr[HostNameLength] = '\0';
-	new (Host) FHost({
-		.HostName	= HostNamePtr,
-		.Port		= Port,
-		.VerifyCert = VerifyCert,
-	});
-
-	return Impl->Request(Method, Path, Activity);
+	return Impl->Request(Activity);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1573,22 +1215,21 @@ FRequest FEventLoop::Request(
 {
 	check(Pool.Ptr != nullptr);
 	check(Params == nullptr || Params->VerifyCert == ECertRootsRefType::None); // add cert to FConPool instead
+	check(Params == nullptr || Params->HttpVersion == EHttpVersion::Default); // set protocol version via FConPool
 
 	Params = (Params != nullptr) ? Params : &GDefaultParams;
 
-	uint32 BufferSize = Params->BufferSize;
-	BufferSize = (BufferSize >= 128) ? BufferSize : 128;
-	FActivity* Activity = Activity_Alloc(BufferSize);
+	FActivityNode::FParams ActivityParams;
+	ActivityParams.Method = Method;
+	ActivityParams.Path = Path;
+	ActivityParams.Host = Pool.Ptr;
+	ActivityParams.bFollow30x = (Params->bAutoRedirect == true);
+	ActivityParams.bAllowChunked = (Params->bAllowChunked == true);
+	ActivityParams.ContentSizeEst = Params->ContentSizeEst;
+	FActivityNode* Activity = FActivityNode::Create(ActivityParams);
+	check(Activity != nullptr);
 
-	Activity->Host = Pool.Ptr;
-	Activity->IsKeepAlive = 1;
-	Activity->bFollow30x = (Params->bAutoRedirect == true);
-	Activity->bAllowChunked = (Params->bAllowChunked == true);
-	Activity->LengthScore = 0;
-
-	Activity_SetScore(Activity, Params->ContentSizeEst);
-
-	return Impl->Request(Method, Path, Activity);
+	return Impl->Request(Activity);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1612,22 +1253,18 @@ bool FEventLoop::Redirect(const FTicketStatus& Status, FTicketSink& OuterSink)
 		return false;
 	}
 
-	check(Response.GetContentLength() == 0); // should we ever hit this, we'll fix it
-
 	const auto& Activity = (FActivity&)Response; // todo: yuk
 
+	// should we ever hit this, we'll fix it
+	check(Activity.GetMethod().Equals("HEAD", ESearchCase::IgnoreCase) || Response.GetContentLength() == 0);
+
 	// Original method should remain unchanged
-	const char* Data = Activity.Buffer.GetData();
-	FAnsiStringView Method;
-	for (uint32 i = 0; i < 5; ++i)
-	{
-		if (Data[i] <= ' ')
-		{
-			Method = FAnsiStringView(Data, i);
-			break;
-		}
-	}
+	FAnsiStringView Method = Activity.GetMethod();
 	check(!Method.IsEmpty());
+
+	FRequestParams RequestParams = {
+		.bAutoRedirect = true,
+	};
 
 	FRequest ForwardRequest;
 	if (!Location.StartsWith("http://") && !Location.StartsWith("https://"))
@@ -1637,7 +1274,7 @@ bool FEventLoop::Redirect(const FTicketStatus& Status, FTicketSink& OuterSink)
 			return false;
 		}
 
-		FHost& Host = *(Activity.Host);
+		const FHost& Host = *(Activity.GetHost());
 
 		TAnsiStringBuilder<256> Url;
 		Url << ((Host.GetVerifyCert() != ECertRootsRefType::None) ? "https" : "http");
@@ -1646,38 +1283,18 @@ bool FEventLoop::Redirect(const FTicketStatus& Status, FTicketSink& OuterSink)
 		Url << ":" << Host.GetPort();
 		Url << Location;
 
-		FRequestParams RequestParams = {
-			.VerifyCert = Host.GetVerifyCert(),
-		};
+		RequestParams.VerifyCert = Host.GetVerifyCert();
 		new (&ForwardRequest) FRequest(Request(Method, Url, &RequestParams));
 	}
 	else
 	{
-		new (&ForwardRequest) FRequest(Request(Method, Location));
+		new (&ForwardRequest) FRequest(Request(Method, Location, &RequestParams));
 	}
 
 	// Transfer original request headers
-	check(Activity.State == FActivity::EState::RecvMessage);
-	uint32 Length = 0;
-	for (const char* End = Data + Activity.StateParam; Data + Length < End; ++Length)
+	Activity.EnumerateHeaders([&ForwardRequest] (FAnsiStringView Name, FAnsiStringView Value)
 	{
-		if (Data[Length] != '\n')
-		{
-			continue;
-		}
-
-		Data = Data + Length + 1;
-		Length = uint32(ptrdiff_t(End - Data));
-		break;
-	}
-
-	FAnsiStringView OriginalHeaders(Data, Length);
-	EnumerateHeaders(OriginalHeaders, [&ForwardRequest] (FAnsiStringView Name, FAnsiStringView Value)
-	{
-		if (Name != "Host" && Name != "Connection")
-		{
-			ForwardRequest.Header(Name, Value);
-		}
+		ForwardRequest.Header(Name, Value);
 		return true;
 	});
 
@@ -1692,17 +1309,15 @@ bool FEventLoop::Redirect(const FTicketStatus& Status, FTicketSink& OuterSink)
 ////////////////////////////////////////////////////////////////////////////////
 FTicket FEventLoop::Send(FRequest&& Request, FTicketSink Sink, UPTRINT SinkParam)
 {
-	FActivity* Activity = nullptr;
+	FActivityNode* Activity = nullptr;
 	Swap(Activity, Request.Ptr);
-	Activity->SinkParam = SinkParam;
-	Activity->Sink = MoveTemp(Sink);
 
 	// Intercept sink calls to catch 30x status codes and follow them
 	if (Activity->bFollow30x)
 	{
 		auto RedirectSink = [
 				this,
-				OuterSink=MoveTemp(Activity->Sink)
+				OuterSink=MoveTemp(Sink)
 			] (const FTicketStatus& Status) mutable
 		{
 			if (Status.GetId() == FTicketStatus::EId::Response)
@@ -1718,9 +1333,10 @@ FTicket FEventLoop::Send(FRequest&& Request, FTicketSink Sink, UPTRINT SinkParam
 				return OuterSink(Status);
 			}
 		};
-		Activity->Sink = RedirectSink;
+		Sink = MoveTemp(RedirectSink);
 	}
 
+	Activity->SetSink(MoveTemp(Sink), SinkParam);
 	return Impl->Send(Activity);
 }
 

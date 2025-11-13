@@ -7,15 +7,7 @@
 #include "Containers/Map.h"
 #include "Misc/CoreMiscDefines.h"	// For FInputDeviceId/FPlatformUserId
 #include "GenericPlatform/GenericApplicationMessageHandler.h"
-
-#if GAME_INPUT_SUPPORT
-THIRD_PARTY_INCLUDES_START
-#include "Microsoft/AllowMicrosoftPlatformTypes.h"
-#include <GameInput.h>
-#include "Microsoft/HideMicrosoftPlatformTypes.h"
-THIRD_PARTY_INCLUDES_END
-#include "Microsoft/COMPointer.h"
-#endif	// GAME_INPUT_SUPPORT
+#include "GameInputBaseIncludes.h"
 
 #if GAME_INPUT_SUPPORT
 
@@ -262,7 +254,7 @@ protected:
 	GAMEINPUTBASE_API virtual void ClearState(const FGameInputEventParams& Params) override;
 	GAMEINPUTBASE_API virtual GameInputKind GetSupportedReadingKind() const override;
 
-	GAMEINPUTBASE_API void UpdateUnifiedKeyboardState(const FGameInputEventParams& Params, TSet<uint8>& CurrentPressedKeys);
+	GAMEINPUTBASE_API virtual void UpdateUnifiedKeyboardState(const FGameInputEventParams& Params, TSet<uint8>& CurrentPressedKeys);
 	
 	inline bool IsKeyPressed(uint8 VirtualKeyCode) const { return LastPressedKeys.Contains(VirtualKeyCode); }
 
@@ -305,6 +297,8 @@ protected:
 };
 
 
+#if UE_GAMEINPUT_SUPPORTS_TOUCH
+
 /**
 * Processor for touch inputs
 */
@@ -339,6 +333,9 @@ protected:
 	int32 MaxTouchX = 1920;
 	int32 MaxTouchY = 1080;
 };
+#endif	// #if UE_GAMEINPUT_SUPPORTS_TOUCH
+
+#if UE_GAMEINPUT_SUPPORTS_RAW
 
 struct FGameInputDeviceConfiguration;
 struct FGameInputRawDeviceReportData;
@@ -451,6 +448,8 @@ protected:
 	*/
 	int32 NumReadingsProcessedThisFrame = 0;
 };
+
+#endif	// UE_GAMEINPUT_SUPPORTS_RAW
 
 /**
 * Processor for racing wheel types (GameInputKindRacingWheel)

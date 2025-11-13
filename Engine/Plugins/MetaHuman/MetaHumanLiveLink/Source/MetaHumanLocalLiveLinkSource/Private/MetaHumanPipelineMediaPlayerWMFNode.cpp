@@ -63,9 +63,24 @@ public:
 	HRESULT OnClockSetRate(MFTIME, float) { return S_OK; }
 
 	// IMFSampleGrabberSinkCallback methods
-	HRESULT OnSetPresentationClock(IMFPresentationClock* InPresentationClock) { PresentationClock = InPresentationClock; return S_OK; }
+	HRESULT OnSetPresentationClock(IMFPresentationClock* InPresentationClock) 
+	{ 
+		if (PresentationClock)
+		{
+			PresentationClock->Release();
+		}
+
+		PresentationClock = InPresentationClock;
+		
+		if (PresentationClock)
+		{
+			PresentationClock->AddRef();
+		}
+
+		return S_OK; 
+	}
 	HRESULT OnProcessSample(REFGUID, DWORD, LONGLONG InSampleTime, LONGLONG, const BYTE* InSampleBuffer, DWORD InSampleSize);
-	HRESULT OnShutdown() { return S_OK; }
+	HRESULT OnShutdown() { return OnSetPresentationClock(nullptr); }
 
 	FCriticalSection VideoSampleMutex;
 	TArray<FVideoSample> VideoSamples;
@@ -165,7 +180,7 @@ bool FMediaPlayerWMFNode::Process(const TSharedPtr<FPipelineData>& InPipelineDat
 	FMetaHumanLocalLiveLinkSubject::ETimeSource ImageSampleTimeSource = FMetaHumanLocalLiveLinkSubject::ETimeSource::NotSet;
 	FMetaHumanLocalLiveLinkSubject::ETimeSource AudioSampleTimeSource = FMetaHumanLocalLiveLinkSubject::ETimeSource::NotSet;
 
-	bool bDroppedFrame = false;
+	int32 NumDropped = 0;
 
 	int32 Frame = InPipelineData->GetFrameNumber();
 
@@ -176,7 +191,7 @@ bool FMediaPlayerWMFNode::Process(const TSharedPtr<FPipelineData>& InPipelineDat
 			return false;
 		}
 
-		if (bIsFirstFrame && FPlatformTime::Seconds() > Start + SampleTimeout) // Only timeout on first frame - sample may not be delivered if game thread is blocked
+		if (bIsFirstVideoFrame && FPlatformTime::Seconds() > Start + SampleTimeout) // Only timeout on first frame - sample may not be delivered if game thread is blocked
 		{
 			InPipelineData->SetErrorNodeCode(ErrorCode::VideoTimeout);
 			InPipelineData->SetErrorNodeMessage(TEXT("Timeout sampling video"));
@@ -195,7 +210,7 @@ bool FMediaPlayerWMFNode::Process(const TSharedPtr<FPipelineData>& InPipelineDat
 				ImageSampleTime = VideoSample.SampleTime;
 				ImageSampleTimeSource = VideoSample.SampleTimeSource;
 
-				bDroppedFrame = NumVideoSamples > 1;
+				NumDropped = NumVideoSamples - 1;
 
 				if (FixedFPS == 0)
 				{
@@ -212,7 +227,7 @@ bool FMediaPlayerWMFNode::Process(const TSharedPtr<FPipelineData>& InPipelineDat
 		FPlatformProcess::Sleep(SampleWaitTime);
 	}
 
-	bIsFirstFrame = false;
+	bIsFirstVideoFrame = false;
 
 	ConvertSample(FIntPoint(Width, Height), Stride, Format, VideoSample.Data.GetData(), Image);
 
@@ -229,7 +244,7 @@ bool FMediaPlayerWMFNode::Process(const TSharedPtr<FPipelineData>& InPipelineDat
 	InPipelineData->SetData<FAudioDataType>(Pins[1], MoveTemp(Audio));
 	InPipelineData->SetData<FQualifiedFrameTime>(Pins[2], ImageSampleTime);
 	InPipelineData->SetData<FQualifiedFrameTime>(Pins[3], AudioSampleTime);
-	InPipelineData->SetData<bool>(Pins[4], bDroppedFrame);
+	InPipelineData->SetData<int32>(Pins[4], NumDropped);
 	InPipelineData->SetData<int32>(Pins[5], static_cast<uint8>(ImageSampleTimeSource));
 	InPipelineData->SetData<int32>(Pins[6], static_cast<uint8>(AudioSampleTimeSource));
 
@@ -298,7 +313,10 @@ bool FMediaPlayerWMFNode::Play(const FString& InVideoURL, int32 InVideoTrack, in
 			goto done;
 		}
 
-		if (InVideoURL == FString("vidcap://") + DeviceLink)
+		const FString DeviceUrl = FString("vidcap://") + DeviceLink;
+		CoTaskMemFree(DeviceLink);
+
+		if (InVideoURL == DeviceUrl)
 		{
 			Result = Devices[Index]->ActivateObject(IID_PPV_ARGS(&Source));
 			if (FAILED(Result))
@@ -491,6 +509,8 @@ bool FMediaPlayerWMFNode::Play(const FString& InVideoURL, int32 InVideoTrack, in
 				goto done;
 			}
 
+			bIsFirstVideoFrame = true;
+
 			break;
 		}
 	}
@@ -575,6 +595,8 @@ bool FMediaPlayerWMFNode::Close()
 
 	SafeRelease(&SampleGrabber);
 	SafeRelease(&Impl->Session);
+
+	MFShutdown();
 
 	return true;
 }

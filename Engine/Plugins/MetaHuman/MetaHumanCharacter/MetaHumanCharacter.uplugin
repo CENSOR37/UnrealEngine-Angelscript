@@ -19,10 +19,7 @@
 		{
 			"Name": "MetaHumanCharacterEditor",
 			"Type": "Editor",
-			"LoadingPhase": "Default",
-			"PlatformAllowList": [
-				"Win64"
-			]
+			"LoadingPhase": "Default"
 		},
 		{
 			"Name": "MetaHumanCharacter",
@@ -47,26 +44,12 @@
 		{
 			"Name": "MetaHumanDefaultEditorPipeline",
 			"Type": "Editor",
-			"LoadingPhase": "Default",
-			"PlatformAllowList": [
-				"Win64"
-			]
+			"LoadingPhase": "Default"
 		},
 		{
 			"Name": "MetaHumanCharacterMigrationEditor",
 			"Type": "Editor",
-			"LoadingPhase": "Default",
-			"PlatformAllowList": [
-				"Win64"
-			]
-		},
-		{
-			"Name": "InterchangeDNA",
-			"Type": "Editor",
-			"LoadingPhase": "Default",
-			"PlatformAllowList": [
-				"Win64"
-			]
+			"LoadingPhase": "Default"
 		}
 	],
 	"Plugins": [
@@ -166,6 +149,16 @@
 		{
 			"Name": "MetaHumanCharacter",
 			"LoadingPolicy": "Editor",
+			"ConfigGenerationPolicy": "Auto"
+		},
+		{
+			"Name": "MetaHumanCharacter_Properties",
+			"LoadingPolicy": "PropertyNames",
+			"ConfigGenerationPolicy": "Auto"
+		},
+		{
+			"Name": "MetaHumanCharacter_Tooltips",
+			"LoadingPolicy": "ToolTips",
 			"ConfigGenerationPolicy": "Auto"
 		}
 	]

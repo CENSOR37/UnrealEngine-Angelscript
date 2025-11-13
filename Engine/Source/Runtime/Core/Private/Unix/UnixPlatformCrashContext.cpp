@@ -619,6 +619,9 @@ void FUnixCrashContext::GenerateCrashInfoAndLaunchReporter() const
 		FString CrashInfoAbsolute = FPaths::ConvertRelativePathToFull(CrashInfoFolder);
 		if (IFileManager::Get().MakeDirectory(*CrashInfoAbsolute, true))
 		{
+			// generate additional files from providers.
+			DumpAdditionalContext(*CrashInfoFolder);
+
 			// generate "minidump"
 			GenerateReport(FPaths::Combine(*CrashInfoAbsolute, TEXT("Diagnostics.txt")));
 
@@ -642,7 +645,7 @@ void FUnixCrashContext::GenerateCrashInfoAndLaunchReporter() const
 
 #if !NO_LOGGING
 			bool bMemoryOnly = FPlatformOutputDevices::GetLog()->IsMemoryOnly();
-			bool bBacklogEnabled = FOutputDeviceRedirector::Get()->IsBacklogEnabled();
+			bool bBacklogEnabled = FOutputDeviceRedirector::Get()->HasBacklogForCrash();
 
 			// The minimum free space on drive for saving a crash log
 			const uint64 MinDriveSpaceForCrashLog = 250 * 1024 * 1024;
@@ -675,7 +678,7 @@ void FUnixCrashContext::GenerateCrashInfoAndLaunchReporter() const
 						else
 						{
 							FOutputDeviceArchiveWrapper Wrapper(LogFile);
-							GLog->SerializeBacklog(&Wrapper);
+							GLog->SerializeBacklogForCrash(&Wrapper);
 						}
 
 						LogFile->Flush();

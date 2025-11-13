@@ -100,7 +100,7 @@ void SMemTagTreeView::ConstructHeaderArea(TSharedRef<SVerticalBox> InHostBox)
 				TagSetAndViewPresetWidget.ToSharedRef()
 			];
 	}
-	
+
 	TSharedPtr<SWidget> TimeMarkersWidget = ConstructTimeMarkers();
 	if (TimeMarkersWidget.IsValid())
 	{
@@ -206,19 +206,6 @@ END_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
 TSharedPtr<SWidget> SMemTagTreeView::ConstructTagSetAndViewPreset()
 {
-	TagSetsSegmentedControl = SNew(SSegmentedControl<FMemoryTagSetId>)
-		.SupportsMultiSelection(false)
-		.OnValueChanged_Lambda([this](FMemoryTagSetId InValue)
-			{
-				TagSetFilter = InValue;
-				OnNodeFilteringChanged();
-				bShouldUpdateStats = true;
-				bShouldUpdateBudgets = true;
-			})
-		.Value_Lambda([this]
-			{
-				return TagSetFilter;
-			});
 	UpdateAvailableTagSets();
 
 	TSharedPtr<SHorizontalBox> Widget = SNew(SHorizontalBox)
@@ -243,10 +230,25 @@ TSharedPtr<SWidget> SMemTagTreeView::ConstructTagSetAndViewPreset()
 
 void SMemTagTreeView::UpdateAvailableTagSets()
 {
-	if (TagSetsSegmentedControl->NumSlots() != 0)
+	TSharedPtr<SHorizontalBox> ParentBox;
+	if (TagSetsSegmentedControl.IsValid())
 	{
-		return;
+		ParentBox = StaticCastSharedPtr<SHorizontalBox>(TagSetsSegmentedControl->GetParentWidget());
 	}
+
+	TagSetsSegmentedControl = SNew(SSegmentedControl<FMemoryTagSetId>)
+		.SupportsMultiSelection(false)
+		.OnValueChanged_Lambda([this](FMemoryTagSetId InValue)
+			{
+				TagSetFilter = InValue;
+				OnNodeFilteringChanged();
+				bShouldUpdateStats = true;
+				bShouldUpdateBudgets = true;
+			})
+		.Value_Lambda([this]
+			{
+				return TagSetFilter;
+			});
 
 	for (TSharedPtr<FMemoryTagSetId> TagSetPtr : AvailableTagSets)
 	{
@@ -308,6 +310,11 @@ void SMemTagTreeView::UpdateAvailableTagSets()
 		TagSetsSegmentedControl->AddSlot(TagSet)
 			.ToolTip(TagSetToolTip)
 			.AttachWidget(Widget);
+	}
+
+	if (ParentBox.IsValid())
+	{
+		ParentBox->GetSlot(0).AttachWidget(TagSetsSegmentedControl.ToSharedRef());
 	}
 }
 
@@ -946,6 +953,33 @@ void SMemTagTreeView::InternalCreateGroupings()
 {
 	STableTreeView::InternalCreateGroupings();
 
+	AvailableGroupings.RemoveAll(
+		[](TSharedPtr<FTreeNodeGrouping>& Grouping)
+		{
+			if (Grouping->Is<FTreeNodeGroupingByUniqueValue>())
+			{
+				const FName ColumnId = Grouping->As<FTreeNodeGroupingByUniqueValue>().GetColumnId();
+				return (ColumnId != FMemTagTableColumns::SampleCountColumnId &&
+						ColumnId != FMemTagTableColumns::TrackerColumnId);
+			}
+			else if (Grouping->Is<FTreeNodeGroupingByPathBreakdown>())
+			{
+				const FName ColumnId = Grouping->As<FTreeNodeGroupingByPathBreakdown>().GetColumnId();
+				return (ColumnId != FMemTagTableColumns::TagNameColumnId);
+			}
+			return false;
+		});
+
+	TSharedPtr<FTreeNodeGrouping>* BySampleCountUnique = AvailableGroupings.FindByPredicate([](TSharedPtr<FTreeNodeGrouping>& Grouping)
+		{
+			return Grouping->Is<FTreeNodeGroupingByUniqueValue>() &&
+				   Grouping->As<FTreeNodeGroupingByUniqueValue>().GetColumnId() == FMemTagTableColumns::SampleCountColumnId;
+		});
+	if (BySampleCountUnique != nullptr)
+	{
+		(*BySampleCountUnique)->SetColor(FLinearColor(0.6f, 0.5f, 0.1f, 1.0f));
+	}
+
 	int32 Index = 1; // after the Flat ("All") grouping
 
 	AvailableGroupings.Insert(MakeShared<FMemTagBudgetNodeGrouping>(SharedThis(this)), Index++);
@@ -1437,8 +1471,8 @@ void SMemTagTreeView::ExtendMenuBeforeMisc(FMenuBuilder& MenuBuilder)
 		MenuBuilder.AddMenuEntry
 		(
 			LOCTEXT("ContextMenu_GenerateColorForSelectedMemTags", "Generate New Color"),
-			LOCTEXT("ContextMenu_GenerateColorForSelectedMemTags_Desc", "Generates new color for the selected memory tags."),
-			FSlateIcon(),
+			LOCTEXT("ContextMenu_GenerateColorForSelectedMemTags_Desc", "Generates a new random color for the selected memory tags."),
+			FSlateIcon(FAppStyle::Get().GetStyleSetName(), "Icons.Refresh"),
 			Action_GenerateColorForSelectedMemTags,
 			NAME_None,
 			EUserInterfaceActionType::Button
@@ -1453,7 +1487,7 @@ void SMemTagTreeView::ExtendMenuBeforeMisc(FMenuBuilder& MenuBuilder)
 		(
 			LOCTEXT("ContextMenu_EditColorForSelectedMemTags", "Edit Color..."),
 			LOCTEXT("ContextMenu_EditColorForSelectedMemTags_Desc", "Changes color for the selected memory tags."),
-			FSlateIcon(),
+			FSlateIcon(FAppStyle::Get().GetStyleSetName(), "Icons.EyeDropper"),
 			Action_EditColorForSelectedMemTags,
 			NAME_None,
 			EUserInterfaceActionType::Button
@@ -1925,8 +1959,7 @@ void SMemTagTreeView::GenerateColorForSelectedMemTags() const
 			if (SelectedNode->Is<FMemTagNode>())
 			{
 				FMemTagNode& MemTagNode = SelectedNode->As<FMemTagNode>();
-				constexpr bool bSetRandomColor = true;
-				SetColorToNode(MemTagNode, FLinearColor(), bSetRandomColor);
+				SetRandomColorToNode(MemTagNode);
 			}
 		}
 	}
@@ -1934,7 +1967,7 @@ void SMemTagTreeView::GenerateColorForSelectedMemTags() const
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void SMemTagTreeView::SetColorToNode(FMemTagNode& MemTagNode, FLinearColor Color, bool bSetRandomColor) const
+void SMemTagTreeView::SetColorToNode(FMemTagNode& MemTagNode, FLinearColor Color) const
 {
 	if (MemTagNode.IsGroup())
 	{
@@ -1944,7 +1977,7 @@ void SMemTagTreeView::SetColorToNode(FMemTagNode& MemTagNode, FLinearColor Color
 			if (Child->Is<FMemTagNode>())
 			{
 				FMemTagNode& ChildMemTagNode = Child->As<FMemTagNode>();
-				SetColorToNode(ChildMemTagNode, Color, bSetRandomColor);
+				SetColorToNode(ChildMemTagNode, Color);
 			}
 		}
 		return;
@@ -1956,15 +1989,64 @@ void SMemTagTreeView::SetColorToNode(FMemTagNode& MemTagNode, FLinearColor Color
 		return;
 	}
 
-	if (bSetRandomColor)
+	MemTag->SetColor(Color);
+	const FLinearColor BorderColor(FMath::Min(Color.R + 0.4f, 1.0f), FMath::Min(Color.G + 0.4f, 1.0f), FMath::Min(Color.B + 0.4f, 1.0f), 1.0f);
+
+	const FMemoryTrackerId MemTrackerId = MemTagNode.GetMemTrackerId();
+	const FMemoryTagSetId MemTagSetId = MemTagNode.GetMemTagSetId();
+	const FMemoryTagId MemTagId = MemTagNode.GetMemTagId();
+
+	TSharedPtr<FMemoryGraphTrack> MainGraphTrack;
+	TSharedPtr<SMemoryProfilerWindow> ProfilerWindow = GetProfilerWindow();
+	if (ProfilerWindow.IsValid())
 	{
-		MemTag->SetRandomColor();
-		Color = MemTag->GetColor();
+		FMemorySharedState& SharedState = ProfilerWindow->GetSharedState();
+		MainGraphTrack = SharedState.GetMainGraphTrack();
 	}
-	else
+
+	for (const TSharedPtr<FMemoryGraphTrack>& GraphTrack : MemTag->GetGraphTracks())
 	{
-		MemTag->SetColor(Color);
+		TSharedPtr<FMemTagGraphSeries> MemTagSeries = GraphTrack->GetMemTagSeries(MemTrackerId, MemTagSetId, MemTagId);
+		if (MemTagSeries)
+		{
+			if (GraphTrack == MainGraphTrack)
+			{
+				MemTagSeries->SetColor(Color, BorderColor, Color.CopyWithNewOpacity(0.1f));
+			}
+			else
+			{
+				MemTagSeries->SetColor(Color, BorderColor);
+			}
+		}
 	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SMemTagTreeView::SetRandomColorToNode(FMemTagNode& MemTagNode) const
+{
+	if (MemTagNode.IsGroup())
+	{
+		const TArray<FBaseTreeNodePtr>& Children = MemTagNode.GetFilteredChildren();
+		for (const FBaseTreeNodePtr& Child : Children)
+		{
+			if (Child->Is<FMemTagNode>())
+			{
+				FMemTagNode& ChildMemTagNode = Child->As<FMemTagNode>();
+				SetRandomColorToNode(ChildMemTagNode);
+			}
+		}
+		return;
+	}
+
+	FMemoryTag* MemTag = MemTagNode.GetMemTag();
+	if (!MemTag)
+	{
+		return;
+	}
+
+	MemTag->SetRandomColor();
+	FLinearColor Color = MemTag->GetColor();
 
 	const FLinearColor BorderColor(FMath::Min(Color.R + 0.4f, 1.0f), FMath::Min(Color.G + 0.4f, 1.0f), FMath::Min(Color.B + 0.4f, 1.0f), 1.0f);
 
@@ -2021,7 +2103,7 @@ void SMemTagTreeView::EditColorForSelectedMemTags()
 			if (SelectedNode->Is<FMemTagNode>())
 			{
 				FMemTagNode& MemTagNode = SelectedNode->As<FMemTagNode>();
-				EditableColorValue = MemTagNode.GetColor();
+				EditableColorValue = MemTagNode.GetMemTag()->GetColor();
 				break;
 			}
 		}
@@ -2065,8 +2147,7 @@ void SMemTagTreeView::SetEditableColor(FLinearColor NewColor)
 		if (SelectedNode->Is<FMemTagNode>())
 		{
 			FMemTagNode& MemTagNode = SelectedNode->As<FMemTagNode>();
-			constexpr bool bSetRandomColor = false;
-			SetColorToNode(MemTagNode, EditableColorValue, bSetRandomColor);
+			SetColorToNode(MemTagNode, EditableColorValue);
 		}
 	}
 }

@@ -41,114 +41,14 @@
 #include "BakingAnimationKeySettings.h"
 #include "Algo/Accumulate.h"
 #include "MovieSceneToolHelpers.h"
+#include "Tools/EvaluateSequencerTools.h"
+#include "LevelEditorViewport.h"
+
+#include "EulerTransform.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AnimLayers)
 #define LOCTEXT_NAMESPACE "AnimLayers"
 
-
-static TArray<FGuid> GetSelectedOutlinerGuids(ISequencer* SequencerPtr)
-{
-	using namespace UE::Sequencer;
-	TArray<FGuid> SelectedObjects;// = SequencerPtr->GetViewModel()->GetSelection()->GetBoundObjectsGuids(); //this is not exposed :(
-
-	for (TViewModelPtr<FObjectBindingModel> ObjectBindingNode : SequencerPtr->GetViewModel()->GetSelection()->Outliner.Filter<FObjectBindingModel>())
-	{
-		FGuid Guid = ObjectBindingNode->GetObjectGuid();
-		SelectedObjects.Add(Guid);
-	}
-	return SelectedObjects;
-}
-
-struct FControlRigAndControlsAndTrack
-{
-	UMovieSceneControlRigParameterTrack* Track;
-	UControlRig* ControlRig;
-	TArray<FName> Controls;
-};
-
-struct FObjectAndTrack
-{
-	UMovieScenePropertyTrack* Track;
-	UObject* BoundObject;
-	FGuid SequencerGuid;
-};
-
-static void GetSelectedControlRigsAndBoundObjects(ISequencer* SequencerPtr, TArray<FControlRigAndControlsAndTrack>& OutSelectedCRs, TArray<FObjectAndTrack>& OutBoundObjects)
-{
-	if (SequencerPtr == nullptr || SequencerPtr->GetViewModel() == nullptr)
-	{
-		return;
-	}
-	ULevelSequence* LevelSequence = Cast<ULevelSequence>(SequencerPtr->GetFocusedMovieSceneSequence());
-	if (LevelSequence == nullptr)
-	{
-		return;
-	}
-
-	using namespace UE::Sequencer;
-	TArray<FGuid> SelectedObjects = GetSelectedOutlinerGuids(SequencerPtr);;// = SequencerPtr->GetViewModel()->GetSelection()->GetBoundObjectsGuids();
-
-	UMovieScene* MovieScene = LevelSequence->GetMovieScene();
-	if (MovieScene)
-	{
-		const TArray<FMovieSceneBinding>& Bindings = MovieScene->GetBindings();
-		for (const FMovieSceneBinding& Binding : Bindings)
-		{
-			bool bHaveControlRig = false;
-			TArray<UMovieSceneTrack*> CRTracks = MovieScene->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Binding.GetObjectGuid(), NAME_None);
-			for (UMovieSceneTrack* AnyOleTrack : CRTracks)
-			{
-				if (UMovieSceneControlRigParameterTrack* Track = Cast<UMovieSceneControlRigParameterTrack>(AnyOleTrack))
-				{
-					if (UControlRig* ControlRig = Track->GetControlRig())
-					{
-						FControlRigAndControlsAndTrack CRControls;
-						CRControls.ControlRig = ControlRig;
-						CRControls.Track = Track;
-						CRControls.Controls = ControlRig->CurrentControlSelection();
-						if (CRControls.Controls.Num() > 0)
-						{
-							bHaveControlRig = true;
-							OutSelectedCRs.Add(CRControls);
-						}
-					}
-				}
-			}
-			//if we have control rig controls don't add the base skel mesh for now
-			if (bHaveControlRig == false && SelectedObjects.Contains(Binding.GetObjectGuid()))
-			{
-				TArray<UMovieSceneTrack*> Tracks = MovieScene->FindTracks(UMovieScenePropertyTrack::StaticClass(), Binding.GetObjectGuid(), NAME_None);
-				if (Tracks.Num() < 1)
-				{
-					continue;
-				}
-				const FMovieSceneSequenceID& SequenceID = SequencerPtr->GetEvaluationState()->FindSequenceId(LevelSequence);
-
-				for (UMovieSceneTrack* AnyOleTrack : Tracks)
-				{
-					if (UMovieScenePropertyTrack* Track = Cast<UMovieScenePropertyTrack>(AnyOleTrack))
-					{
-						const FMovieSceneBlendTypeField SupportedBlendTypes = Track->GetSupportedBlendTypes();
-						if (SupportedBlendTypes.Num() == 0)
-						{
-							continue;
-						}
-						const TArrayView<TWeakObjectPtr<UObject>>& BoundObjects = SequencerPtr->FindBoundObjects(Binding.GetObjectGuid(), SequenceID);
-						for (const TWeakObjectPtr<UObject> CurrentBoundObject : BoundObjects)
-						{
-							if (UObject* BoundObject = CurrentBoundObject.Get())
-							{
-								FObjectAndTrack ObjectAndTrack;
-								ObjectAndTrack.BoundObject = BoundObject;
-								ObjectAndTrack.Track = Track;
-								ObjectAndTrack.SequencerGuid = Binding.GetObjectGuid();
-								OutBoundObjects.Add(ObjectAndTrack);
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-}
 
 bool FAnimLayerSelectionSet::MergeWithAnotherSelection(const FAnimLayerSelectionSet& Selection)
 {
@@ -563,6 +463,8 @@ void UAnimLayer::SetActive(bool bInActive)
 
 bool UAnimLayer::AddSelectedInSequencer() 
 {
+	using namespace UE::AIE;
+
 	TSharedPtr<ISequencer> SequencerPtr = UAnimLayers::GetSequencerFromAsset();
 	if (SequencerPtr.IsValid() == false)
 	{
@@ -570,7 +472,7 @@ bool UAnimLayer::AddSelectedInSequencer()
 	}
 	TArray<FControlRigAndControlsAndTrack> SelectedCRs;
 	TArray<FObjectAndTrack> SelectedBoundObjects;
-	GetSelectedControlRigsAndBoundObjects(SequencerPtr.Get(), SelectedCRs, SelectedBoundObjects);
+	FSequencerSelected::GetSelectedControlRigsAndBoundObjects(SequencerPtr.Get(), SelectedCRs, SelectedBoundObjects);
 	if (SelectedCRs.Num() <= 0 && SelectedBoundObjects.Num() <= 0)
 	{
 		return false;
@@ -696,70 +598,83 @@ void UAnimLayer::GetSections(TArray<UMovieSceneSection*>& OutSections) const
 	}
 }
 
-void UAnimLayer::SetSelectedInList(bool bInValue) 
+void UAnimLayer::SetSelectedInList(const FAnimLayersScopedSelection& ScopedSelection, bool bInValue)
 {
-	bIsSelectedInList = bInValue;
-	if (TSharedPtr<ISequencer> SequencerPtr = UAnimLayers::GetSequencerFromAsset())
+	if (bIsSelectedInList != bInValue)
 	{
-		using namespace UE::Sequencer;
-		FOutlinerSelection& SelectedOutlinerItems = SequencerPtr->GetViewModel()->GetSelection()->Outliner;
-
-		FTrackRowModelStorageExtension* TrackRowModelStorage = SequencerPtr->GetViewModel()->GetRootModel()->CastDynamic<FTrackRowModelStorageExtension>();
-		check(TrackRowModelStorage);
-		for (const TPair<TWeakObjectPtr<UObject>, FAnimLayerItem>& Pair : AnimLayerItems)
+		bIsSelectedInList = bInValue;
+		if (TSharedPtr<ISequencer> SequencerPtr = UAnimLayers::GetSequencerFromAsset())
 		{
-			if (Pair.Key != nullptr)
+			using namespace UE::Sequencer;
+			FOutlinerSelection& SelectedOutlinerItems = SequencerPtr->GetViewModel()->GetSelection()->Outliner;
+
+			FTrackRowModelStorageExtension* TrackRowModelStorage = SequencerPtr->GetViewModel()->GetRootModel()->CastDynamic<FTrackRowModelStorageExtension>();
+			check(TrackRowModelStorage);
+			for (const TPair<TWeakObjectPtr<UObject>, FAnimLayerItem>& Pair : AnimLayerItems)
 			{
-				for (const FAnimLayerSectionItem& SectionItem : Pair.Value.SectionItems)
+				if (Pair.Key != nullptr)
 				{
-					if (SectionItem.Section.IsValid())
+					for (const FAnimLayerSectionItem& SectionItem : Pair.Value.SectionItems)
 					{
-						const UControlRig* ControlRig = Cast<UControlRig>(Pair.Key.Get());
-						if (ControlRig)
+						if (SectionItem.Section.IsValid())
 						{
-							if (UMovieSceneControlRigParameterSection* CRSection = Cast<UMovieSceneControlRigParameterSection>(SectionItem.Section.Get()))
+							const UControlRig* ControlRig = Cast<UControlRig>(Pair.Key.Get());
+							if (ControlRig)
 							{
-								for (const TPair<FName, FAnimLayerPropertyAndChannels>& ControlName : SectionItem.AnimLayerSet.Names)
+								if (UMovieSceneControlRigParameterSection* CRSection = Cast<UMovieSceneControlRigParameterSection>(SectionItem.Section.Get()))
 								{
-									if (bIsSelectedInList && ControlRig->IsControlSelected(ControlName.Key) == false)
+									for (const TPair<FName, FAnimLayerPropertyAndChannels>& ControlName : SectionItem.AnimLayerSet.Names)
 									{
-										continue; //don't select it if not selected
-									}
-									FChannelMapInfo* pChannelIndex = CRSection->ControlChannelMap.Find(ControlName.Key);
-									if (pChannelIndex != nullptr)
-									{
-										if (pChannelIndex->ParentControlIndex == INDEX_NONE)
+										if (bIsSelectedInList && ControlRig->IsControlSelected(ControlName.Key) == false)
 										{
-											int32 CategoryIndex = CRSection->GetActiveCategoryIndex(ControlName.Key);
-											if (CategoryIndex != INDEX_NONE)
+											continue; //don't select it if not selected
+										}
+										FChannelMapInfo* pChannelIndex = CRSection->ControlChannelMap.Find(ControlName.Key);
+										if (pChannelIndex != nullptr)
+										{
+											if (pChannelIndex->ParentControlIndex == INDEX_NONE)
 											{
-												SequencerPtr->SelectByNthCategoryNode(CRSection, CategoryIndex, bIsSelectedInList);
+												int32 CategoryIndex = CRSection->GetActiveCategoryIndex(ControlName.Key);
+												if (CategoryIndex != INDEX_NONE)
+												{
+													SequencerPtr->SelectByNthCategoryNode(CRSection, CategoryIndex, bIsSelectedInList);
+												}
 											}
 										}
 									}
 								}
 							}
-						}
-						if(bIsSelectedInList == false || ControlRig == nullptr) //if not a control rig we select the whole trackrow, always make sure to deselect it
-						{
-							if (UMovieSceneTrack* Track = SectionItem.Section->GetTypedOuter<UMovieSceneTrack>())
+							if (bIsSelectedInList == false || ControlRig == nullptr) //if not a control rig we select the whole trackrow, always make sure to deselect it
 							{
-								const int32 RowIndex = SectionItem.Section->GetRowIndex();
-								TSharedPtr<FTrackRowModel> TrackRowModel = TrackRowModelStorage->FindModelForTrackRow(Track, RowIndex);
-								if (bIsSelectedInList)
+								if (UMovieSceneTrack* Track = SectionItem.Section->GetTypedOuter<UMovieSceneTrack>())
 								{
-									SelectedOutlinerItems.Select(TrackRowModel);
-								}
-								else
-								{
-									SelectedOutlinerItems.Deselect(TrackRowModel);
+									const int32 RowIndex = SectionItem.Section->GetRowIndex();
+									if (TSharedPtr<FTrackRowModel> TrackRowModel = TrackRowModelStorage->FindModelForTrackRow(Track, RowIndex))
+									{
+										if (bIsSelectedInList)
+										{
+											if (ControlRig == nullptr && RowIndex != 0) //first deselect the 0th track row model which is the parent, yes this will deselect the actor but that is okay for now
+											{
+												if (TSharedPtr<FTrackRowModel> ParentTrackRwtModel = TrackRowModelStorage->FindModelForTrackRow(Track, 0))
+												{
+													SelectedOutlinerItems.Deselect(ParentTrackRwtModel);
+												}
+											}
+											SelectedOutlinerItems.Select(TrackRowModel);
+
+										}
+										else
+										{
+											SelectedOutlinerItems.Deselect(TrackRowModel);
+										}
+									}
 								}
 							}
 						}
 					}
 				}
 			}
-		}	
+		}
 	}
 }
 
@@ -789,6 +704,8 @@ bool UAnimLayer::RemoveAnimLayerItem(UObject* InObject)
 }
 bool UAnimLayer::RemoveSelectedInSequencer() 
 {
+	using namespace UE::AIE;
+
 	TSharedPtr<ISequencer> SequencerPtr = UAnimLayers::GetSequencerFromAsset();
 	if (SequencerPtr.IsValid() == false)
 	{
@@ -805,7 +722,7 @@ bool UAnimLayer::RemoveSelectedInSequencer()
 
 	TArray<FControlRigAndControlsAndTrack> SelectedCRs;
 	TArray<FObjectAndTrack> SelectedBoundObjects;
-	GetSelectedControlRigsAndBoundObjects(SequencerPtr.Get(), SelectedCRs, SelectedBoundObjects);
+	FSequencerSelected::GetSelectedControlRigsAndBoundObjects(SequencerPtr.Get(), SelectedCRs, SelectedBoundObjects);
 	if (SelectedCRs.Num() <= 0 && SelectedBoundObjects.Num() < 0)
 	{
 		return false;
@@ -1573,17 +1490,17 @@ bool UAnimLayers::HasAnimLayers(ISequencer* InSequencer)
 	return false;
 }
 
-UAnimLayers* UAnimLayers::GetAnimLayers(ISequencer* SequencerPtr)
+UAnimLayers* UAnimLayers::GetAnimLayers(ISequencer* SequencerPtr, bool bAddIfDoesNotExist)
 {
 	if (!SequencerPtr)
 	{
 		return nullptr;
 	}
 	ULevelSequence* LevelSequence = Cast<ULevelSequence>(SequencerPtr->GetFocusedMovieSceneSequence());
-	return UAnimLayers::GetAnimLayers(LevelSequence);
+	return UAnimLayers::GetAnimLayers(LevelSequence,bAddIfDoesNotExist);
 }
 
-UAnimLayers* UAnimLayers::GetAnimLayers(ULevelSequence* LevelSequence)
+UAnimLayers* UAnimLayers::GetAnimLayers(ULevelSequence* LevelSequence, bool bAddIfDoesNotExist)
 {
 	if(!LevelSequence)
 	{
@@ -1594,7 +1511,7 @@ UAnimLayers* UAnimLayers::GetAnimLayers(ULevelSequence* LevelSequence)
 		if (IInterface_AssetUserData* AssetUserDataInterface = Cast< IInterface_AssetUserData >(LevelSequence))
 		{
 			UAnimLayers* AnimLayers = AssetUserDataInterface->GetAssetUserData< UAnimLayers >();
-			if (!AnimLayers)
+			if (!AnimLayers && bAddIfDoesNotExist)
 			{
 				AnimLayers = NewObject<UAnimLayers>(LevelSequence, NAME_None, RF_Public | RF_Transactional);
 				AssetUserDataInterface->AddAssetUserData(AnimLayers);
@@ -1695,8 +1612,493 @@ static void CopySectionIntoAnother(UMovieSceneSection* ToSection, UMovieSceneSec
 	}
 }
 
+//get the set of sections active, or with this control name in it
+static void GetValidCRSections(UMovieSceneSection* InSection, const FName& ControlName, TArray<UMovieSceneSection*>& OutSections)
+{
+	if (UMovieSceneTrack* OwnerTrack = InSection->GetTypedOuter<UMovieSceneTrack>())
+	{
+		TArray<UMovieSceneSection*> TrackSections = OwnerTrack->GetAllSections();
+		for (UMovieSceneSection* Section : TrackSections)
+		{
+			if (UMovieSceneControlRigParameterSection* CRSection = Cast<UMovieSceneControlRigParameterSection>(Section))
+			{
+				if (Section && (Section->IsActive() || Section == InSection) &&
+					CRSection->GetControlNameMask(ControlName))
+				{
+					OutSections.Add(Section);
+				}
+			}
+		}
+	}
+}
+
+static void GetValidSections(UMovieSceneSection* InSection, TArray<UMovieSceneSection*>& OutSections)
+{
+	if (UMovieSceneTrack* OwnerTrack = InSection->GetTypedOuter<UMovieSceneTrack>())
+	{
+		TArray<UMovieSceneSection*> TrackSections = OwnerTrack->GetAllSections();
+		for (UMovieSceneSection* Section : TrackSections)
+		{
+			if (Section && (Section->IsActive() || Section == InSection))
+			{
+				OutSections.Add(Section);
+			}
+		}
+	}
+}
+static void RevertWeightChannelToOne(FMovieSceneFloatChannel* FloatChannel, const TRange<FFrameNumber>& FrameRange)
+{
+	if (FloatChannel)
+	{
+		//don't add key if there!
+		TArray<FFrameNumber> KeyTimes;
+		TArray<FKeyHandle> KeyHandles;
+		FloatChannel->GetKeys(FrameRange, &KeyTimes, &KeyHandles);
+		if (KeyTimes.Num() > 0)
+		{
+			FloatChannel->DeleteKeys(KeyHandles);
+			if (FloatChannel->GetNumKeys() > 0) //if it still has keys see if the weight is not one 
+			{
+				float StartValue = 0.0, EndValue = 0.0;
+				FFrameTime StartFrameTime = FrameRange.HasLowerBound() ? FrameRange.GetLowerBoundValue() : FFrameTime(KeyTimes[0]);
+				FFrameTime EndFrameTime = FrameRange.HasUpperBound() ? FrameRange.GetUpperBoundValue() : FFrameTime(KeyTimes[KeyTimes.Num() -1]);
+				FloatChannel->Evaluate(StartFrameTime, StartValue);
+				FloatChannel->Evaluate(EndFrameTime, EndValue);
+				//if not zero at boundaries set one keys there
+				if (FMath::IsNearlyEqual(StartValue, 1.0f) == false ||
+					FMath::IsNearlyEqual(EndValue, 1.0f) == false)
+				{
+					FloatChannel->AddCubicKey(StartFrameTime.FrameNumber, 1.0f, ERichCurveTangentMode::RCTM_SmartAuto);
+					FloatChannel->AddCubicKey(EndFrameTime.FrameNumber, 1.0f, ERichCurveTangentMode::RCTM_SmartAuto);
+				}
+			}
+			else
+			{
+				FloatChannel->SetDefault(1.0f);
+			}
+		}
+	}
+}
+
+namespace UE::AIE
+{ 
+// disable section if no control in the section and override, need to make sure we skip it's eval or it will incorrectly
+//override when merging
+static bool ShouldDisableSection(UMovieSceneControlRigParameterSection* CRSection, FRigControlElement* ControlElement)
+{
+	return (CRSection->GetControlNameMask(ControlElement->GetFName()) == false &&
+		CRSection->GetBlendType().IsValid() && CRSection->GetBlendType() == EMovieSceneBlendType::Override);
+}
+
+static void MergeControlRigSections(UMovieSceneControlRigParameterSection* BaseSection, UMovieSceneControlRigParameterSection* Section, const TRange<FFrameNumber>& Range,
+	const int32* Increment)
+{
+
+	if (!BaseSection || !Section)
+	{
+		return;
+	}
+	TArrayView<FMovieSceneFloatChannel*> BaseFloatChannels = BaseSection->GetChannelProxy().GetChannels<FMovieSceneFloatChannel>();
+	if (BaseFloatChannels.Num() > 0)
+	{
+		//need to go through each control and merge that
+		TArray<FRigControlElement*> Controls;
+		UControlRig* ControlRig = BaseSection->GetControlRig();
+		if (ControlRig == nullptr)
+		{
+			return;
+		}
+		ControlRig->GetControlsInOrder(Controls);
+		URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+		if (Hierarchy == nullptr)
+		{
+			return;
+		}
+
+		BaseSection->Modify();
+
+		const bool bIsOverride = (Section->GetBlendType().IsValid() && Section->GetBlendType() == EMovieSceneBlendType::Override) ||
+			(BaseSection->GetBlendType().IsValid() && BaseSection->GetBlendType() == EMovieSceneBlendType::Override);
+
+
+		for (int32 LocalControlIndex = 0; LocalControlIndex < Controls.Num(); ++LocalControlIndex)
+		{
+			FRigControlElement* ControlElement = Controls[LocalControlIndex];
+			check(ControlElement);
+			if (!Hierarchy->IsAnimatable(ControlElement))
+			{
+				continue;
+			}
+
+			const FName& ControlName = ControlElement->GetFName();
+
+			FChannelMapInfo* pTopChannelIndex = Section->ControlChannelMap.Find(ControlName);
+			if (!pTopChannelIndex)
+			{
+				continue;
+			}
+			if (FChannelMapInfo* pChannelIndex = BaseSection->ControlChannelMap.Find(ControlName))
+			{
+				//these may be different due to rig changes
+				const int32 ChannelIndex = pChannelIndex->ChannelIndex;
+				const int32 TopChannelIndex = pTopChannelIndex->ChannelIndex;
+
+				//if override we mask out if both are masked out, if not override we mask out if the top section is masked out
+				const bool bMaskedOutOfBase = BaseSection->GetControlNameMask(ControlName) == false;
+				const bool bMaskedOutOfSection = Section->GetControlNameMask(ControlName) == false;
+				const bool bMaskKeyOut = bIsOverride ? (bMaskedOutOfBase && bMaskedOutOfSection)
+					: bMaskedOutOfSection;
+				if (bMaskKeyOut)
+				{
+					continue;
+				}
+				TArray<UMovieSceneSection*> TrackSections;
+				GetValidCRSections(BaseSection, ControlName, TrackSections);
+
+				TOptional<bool> bBaseSectionResetActive;
+				TOptional<bool> bSectionResetActive;
+				if (ShouldDisableSection(BaseSection, ControlElement))
+				{
+					bBaseSectionResetActive = BaseSection->IsActive();
+					BaseSection->SetIsActive(false);
+				}
+
+				if (ShouldDisableSection(Section, ControlElement))
+				{
+					bSectionResetActive = Section->IsActive();
+					Section->SetIsActive(false);
+				}
+
+
+				switch (ControlElement->Settings.ControlType)
+				{
+
+				case ERigControlType::Float:
+				case ERigControlType::ScaleFloat:
+				{
+					int32 StartIndex = ChannelIndex;
+					int32 EndIndex = ChannelIndex;
+					int32 TopEndIndex = TopChannelIndex;
+					MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+						Section, StartIndex, EndIndex, TopChannelIndex, TopEndIndex);
+					MovieSceneToolHelpers::MergeTwoSections<FMovieSceneFloatChannel>(BT, Range, TrackSections, Increment);
+					break;
+				}
+				case ERigControlType::Vector2D:
+				{
+					int32 StartIndex = ChannelIndex;
+					int32 EndIndex = ChannelIndex + 1;
+					int32 TopEndIndex = TopChannelIndex + 1;
+					MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+						Section, StartIndex, EndIndex, TopChannelIndex, TopEndIndex);
+					MovieSceneToolHelpers::MergeTwoSections<FMovieSceneFloatChannel>(BT, Range, TrackSections, Increment);
+
+					break;
+				}
+				case ERigControlType::Position:
+				case ERigControlType::Scale:
+				case ERigControlType::Rotator:
+				{
+					int32 StartIndex = ChannelIndex;
+					int32 EndIndex = ChannelIndex + 2;
+					int32 TopEndIndex = TopChannelIndex + 2;
+					MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+						Section, StartIndex, EndIndex, TopChannelIndex, TopEndIndex);
+					MovieSceneToolHelpers::MergeTwoSections<FMovieSceneFloatChannel>(BT, Range, TrackSections, Increment);
+
+					break;
+				}
+
+				case ERigControlType::Transform:
+				case ERigControlType::TransformNoScale:
+				case ERigControlType::EulerTransform:
+				{
+					EMovieSceneTransformChannel BaseChannelMask = BaseSection->GetTransformMask().GetChannels();
+					EMovieSceneTransformChannel ChannelMask = Section->GetTransformMask().GetChannels();
+
+					const bool bDoAllTransform = EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::AllTransform);
+					if (bDoAllTransform)
+					{
+						if (ControlElement->Settings.ControlType == ERigControlType::TransformNoScale)
+						{
+							int32 StartIndex = ChannelIndex;
+							int32 EndIndex = ChannelIndex + 5;
+							int32 TopEndIndex = TopChannelIndex + 5;
+							MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+								Section, StartIndex, EndIndex, TopChannelIndex, TopEndIndex);
+							MovieSceneToolHelpers::MergeTwoSections<FMovieSceneFloatChannel>(BT, Range, TrackSections, Increment);
+						}
+						else
+						{
+							int32 StartIndex = ChannelIndex;
+							int32 EndIndex = ChannelIndex + 8;
+							int32 TopEndIndex = TopChannelIndex + 8;
+							MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+								Section, StartIndex, EndIndex, TopChannelIndex, TopEndIndex);
+							MovieSceneToolHelpers::MergeTwoSections<FMovieSceneFloatChannel>(BT, Range, TrackSections, Increment);
+						}
+					}
+					else
+					{
+						if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::TranslationX)
+							&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::TranslationX))
+						{
+							int32 StartIndex = ChannelIndex;
+							int32 EndIndex = StartIndex;
+							int32 TopStartIndex = TopChannelIndex;
+							int32 TopEndIndex = TopStartIndex;
+							MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+								Section, StartIndex, EndIndex, TopStartIndex, TopEndIndex);
+							MovieSceneToolHelpers::MergeTwoSections<FMovieSceneFloatChannel>(BT, Range, TrackSections, Increment);
+
+						}
+						if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::TranslationY)
+							&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::TranslationY))
+						{
+							int32 StartIndex = ChannelIndex + 1;
+							int32 EndIndex = StartIndex;
+							int32 TopStartIndex = TopChannelIndex + 1;
+							int32 TopEndIndex = TopStartIndex;
+							MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+								Section, StartIndex, EndIndex, TopStartIndex, TopEndIndex);
+							MovieSceneToolHelpers::MergeTwoSections<FMovieSceneFloatChannel>(BT, Range, TrackSections, Increment);
+
+						}
+						if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::TranslationZ)
+							&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::TranslationZ))
+						{
+							int32 StartIndex = ChannelIndex + 2;
+							int32 EndIndex = StartIndex;
+							int32 TopStartIndex = TopChannelIndex + 2;
+							int32 TopEndIndex = TopStartIndex;
+							MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+								Section, StartIndex, EndIndex, TopStartIndex, TopEndIndex);
+							MovieSceneToolHelpers::MergeTwoSections<FMovieSceneFloatChannel>(BT, Range, TrackSections, Increment);
+
+						}
+						if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::RotationX)
+							&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::RotationX))
+						{
+							int32 StartIndex = ChannelIndex + 3;
+							int32 EndIndex = StartIndex;
+							int32 TopStartIndex = TopChannelIndex + 3;
+							int32 TopEndIndex = TopStartIndex;
+							MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+								Section, StartIndex, EndIndex, TopStartIndex, TopEndIndex);
+							MovieSceneToolHelpers::MergeTwoSections<FMovieSceneFloatChannel>(BT, Range, TrackSections, Increment);
+
+						}
+						if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::RotationY)
+							&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::RotationY))
+						{
+							int32 StartIndex = ChannelIndex + 4;
+							int32 EndIndex = StartIndex;
+							int32 TopStartIndex = TopChannelIndex + 4;
+							int32 TopEndIndex = TopStartIndex;
+							MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+								Section, StartIndex, EndIndex, TopStartIndex, TopEndIndex);
+							MovieSceneToolHelpers::MergeTwoSections<FMovieSceneFloatChannel>(BT, Range, TrackSections, Increment);
+
+						}
+						if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::RotationZ)
+							&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::RotationZ))
+						{
+							int32 StartIndex = ChannelIndex + 5;
+							int32 EndIndex = StartIndex;
+							int32 TopStartIndex = TopChannelIndex + 5;
+							int32 TopEndIndex = TopStartIndex;
+							MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+								Section, StartIndex, EndIndex, TopStartIndex, TopEndIndex);
+							MovieSceneToolHelpers::MergeTwoSections<FMovieSceneFloatChannel>(BT, Range, TrackSections, Increment);
+
+						}
+						if (ControlElement->Settings.ControlType != ERigControlType::TransformNoScale)
+						{
+							if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::ScaleX)
+								&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::ScaleX))
+							{
+								int32 StartIndex = ChannelIndex + 6;
+								int32 EndIndex = StartIndex;
+								int32 TopStartIndex = TopChannelIndex + 6;
+								int32 TopEndIndex = TopStartIndex;
+								MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+									Section, StartIndex, EndIndex, TopStartIndex, TopEndIndex);
+								MovieSceneToolHelpers::MergeTwoSections<FMovieSceneFloatChannel>(BT, Range, TrackSections, Increment);
+
+							}
+							if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::ScaleY)
+								&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::ScaleY))
+							{
+								int32 StartIndex = ChannelIndex + 7;
+								int32 EndIndex = StartIndex;
+								int32 TopStartIndex = TopChannelIndex + 7;
+								int32 TopEndIndex = TopStartIndex;
+								MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+									Section, StartIndex, EndIndex, TopStartIndex, TopEndIndex);
+								MovieSceneToolHelpers::MergeTwoSections<FMovieSceneFloatChannel>(BT, Range, TrackSections, Increment);
+
+							}
+							if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::ScaleZ)
+								&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::ScaleZ))
+							{
+								int32 StartIndex = ChannelIndex + 8;
+								int32 EndIndex = StartIndex;
+								int32 TopStartIndex = TopChannelIndex + 8;
+								int32 TopEndIndex = TopStartIndex;
+								MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+									Section, StartIndex, EndIndex, TopStartIndex, TopEndIndex);
+								MovieSceneToolHelpers::MergeTwoSections<FMovieSceneFloatChannel>(BT, Range, TrackSections, Increment);
+
+							}
+						}
+					}
+					break;
+				}
+				default:
+					break;
+				}
+				if (bBaseSectionResetActive.IsSet())
+				{
+					BaseSection->SetIsActive(bBaseSectionResetActive.GetValue());
+				}
+				if (bSectionResetActive.IsSet())
+				{
+					Section->SetIsActive(bSectionResetActive.GetValue());
+				}
+			}
+		}
+		if (BaseSection && BaseSection->GetBlendType() == EMovieSceneBlendType::Override)
+		{
+			if (FMovieSceneFloatChannel* FloatChannel = &BaseSection->Weight)
+			{
+				RevertWeightChannelToOne(FloatChannel, Range);
+			}
+		}
+	}
+}
+
+static void MergeTransformSections(UMovieScene3DTransformSection* BaseSection, UMovieScene3DTransformSection* Section, const TRange<FFrameNumber>& Range, const int32* Increment)
+{
+	if (!BaseSection || !Section)
+	{
+		return;
+	}
+	TArrayView<FMovieSceneDoubleChannel*> BaseDoubleChannels = BaseSection->GetChannelProxy().GetChannels<FMovieSceneDoubleChannel>();
+	if (BaseDoubleChannels.Num() > 0)
+	{
+		EMovieSceneTransformChannel BaseChannelMask = BaseSection->GetMask().GetChannels();
+		EMovieSceneTransformChannel ChannelMask = Section->GetMask().GetChannels();
+		BaseSection->Modify();
+		TArray<UMovieSceneSection*> TrackSections;
+		GetValidSections(BaseSection, TrackSections);
+		const bool bDoAllTransform = EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::AllTransform);
+		if (bDoAllTransform)
+		{
+			int32 StartIndex = 0;
+			int32 EndIndex = BaseDoubleChannels.Num() - 1;
+			MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+				Section, StartIndex, EndIndex, StartIndex, EndIndex);
+			MovieSceneToolHelpers::MergeTwoSections<FMovieSceneDoubleChannel>(BT, Range, TrackSections, Increment);
+		}
+		else
+		{
+			const int32 ChannelIndex = 0;
+			if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::TranslationX)
+				&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::TranslationX))
+			{
+				int32 StartIndex = ChannelIndex;
+				int32 EndIndex = StartIndex;
+				MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+					Section, StartIndex, EndIndex, StartIndex, EndIndex);
+				MovieSceneToolHelpers::MergeTwoSections<FMovieSceneDoubleChannel>(BT, Range, TrackSections, Increment);
+			}
+			if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::TranslationY)
+				&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::TranslationY))
+			{
+				int32 StartIndex = ChannelIndex + 1;
+				int32 EndIndex = StartIndex;
+				MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+					Section, StartIndex, EndIndex, StartIndex, EndIndex);
+				MovieSceneToolHelpers::MergeTwoSections<FMovieSceneDoubleChannel>(BT, Range, TrackSections, Increment);
+			}
+			if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::TranslationZ)
+				&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::TranslationZ))
+			{
+				int32 StartIndex = ChannelIndex + 2;
+				int32 EndIndex = StartIndex;
+				MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+					Section, StartIndex, EndIndex, StartIndex, EndIndex);
+				MovieSceneToolHelpers::MergeTwoSections<FMovieSceneDoubleChannel>(BT, Range, TrackSections, Increment);
+			}
+			if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::RotationX)
+				&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::RotationX))
+			{
+				int32 StartIndex = ChannelIndex + 3;
+				int32 EndIndex = StartIndex;
+				MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+					Section, StartIndex, EndIndex, StartIndex, EndIndex);
+				MovieSceneToolHelpers::MergeTwoSections<FMovieSceneDoubleChannel>(BT, Range, TrackSections, Increment);
+			}
+			if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::RotationY)
+				&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::RotationY))
+			{
+				int32 StartIndex = ChannelIndex + 4;
+				int32 EndIndex = StartIndex;
+				MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+					Section, StartIndex, EndIndex, StartIndex, EndIndex);
+				MovieSceneToolHelpers::MergeTwoSections<FMovieSceneDoubleChannel>(BT, Range, TrackSections, Increment);
+			}
+			if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::RotationZ)
+				&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::RotationZ))
+			{
+				int32 StartIndex = ChannelIndex + 5;
+				int32 EndIndex = StartIndex;
+				MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+					Section, StartIndex, EndIndex, StartIndex, EndIndex);
+				MovieSceneToolHelpers::MergeTwoSections<FMovieSceneDoubleChannel>(BT, Range, TrackSections, Increment);
+			}
+			if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::ScaleX)
+				&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::ScaleX))
+			{
+				int32 StartIndex = ChannelIndex + 6;
+				int32 EndIndex = StartIndex;
+				MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+					Section, StartIndex, EndIndex, StartIndex, EndIndex);
+				MovieSceneToolHelpers::MergeTwoSections<FMovieSceneDoubleChannel>(BT, Range, TrackSections, Increment);
+			}
+			if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::ScaleY)
+				&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::ScaleY))
+			{
+				int32 StartIndex = ChannelIndex + 7;
+				int32 EndIndex = StartIndex;
+				MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+					Section, StartIndex, EndIndex, StartIndex, EndIndex);
+				MovieSceneToolHelpers::MergeTwoSections<FMovieSceneDoubleChannel>(BT, Range, TrackSections, Increment);
+			}
+			if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::ScaleZ)
+				&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::ScaleZ))
+			{
+				int32 StartIndex = ChannelIndex + 8;
+				int32 EndIndex = StartIndex;
+				MovieSceneToolHelpers::FBaseTopSections BT(BaseSection,
+					Section, StartIndex, EndIndex, StartIndex, EndIndex);
+				MovieSceneToolHelpers::MergeTwoSections<FMovieSceneDoubleChannel>(BT, Range, TrackSections, Increment);
+			}
+		}
+		if (BaseSection && BaseSection->GetBlendType() == EMovieSceneBlendType::Override)
+		{
+			if (FMovieSceneFloatChannel* FloatChannel = BaseSection->GetWeightChannel())
+			{
+				RevertWeightChannelToOne(FloatChannel, Range);
+			}
+		}
+	}
+}
+}
+
 int32 UAnimLayers::DuplicateAnimLayer(ISequencer* SequencerPtr, int32 Index)
 {
+	using namespace UE::AIE;
 	int32 NewIndex = INDEX_NONE;
 	if (Index >= 1 && Index < AnimLayers.Num()) //don't duplicate base
 	{
@@ -1707,6 +2109,9 @@ int32 UAnimLayers::DuplicateAnimLayer(ISequencer* SequencerPtr, int32 Index)
 				UE_LOG(LogControlRig, Error, TEXT("Anim Layers: Can not duplicate empty layer"));
 				return INDEX_NONE;
 			}
+			TRangeBound<FFrameNumber> OpenBound;
+			TRange<FFrameNumber> InfiniteRange(OpenBound, OpenBound);
+
 			const FScopedTransaction Transaction(LOCTEXT("DuplicateAnimLayer_Transaction", "Duplicate Anim Layer"), !GIsTransacting);
 			Modify();
 			UAnimLayer* NewAnimLayer = NewObject<UAnimLayer>(this, NAME_None, RF_Transactional);
@@ -1756,7 +2161,8 @@ int32 UAnimLayers::DuplicateAnimLayer(ISequencer* SequencerPtr, int32 Index)
 												NewSectionItem.AnimLayerSet.Names.GetKeys(ControlNames);
 												SetUpControlRigSection(NewSection, ControlNames);
 												//current copy keys
-												CopySectionIntoAnother(NewSection, Section);
+												int32* Increment = nullptr;
+												MergeControlRigSections(NewSection, Section, InfiniteRange, Increment);
 											}
 										}
 									}
@@ -1835,6 +2241,17 @@ static void AddNamesToMask(FAnimLayerSectionItem* Owner, UMovieSceneControlRigPa
 	}
 }
 
+void FAnimLayerItem::SetSectionsActive(bool bIsActive)
+{
+	for (FAnimLayerSectionItem& SectionItem : SectionItems)
+	{
+		if (SectionItem.Section.IsValid())
+		{
+			SectionItem.Section->SetIsActive(bIsActive);
+		}
+	}
+}
+
 FAnimLayerSectionItem* FAnimLayerItem::FindMatchingSectionItem(UMovieSceneSection* InMovieSceneSection)
 {
 	if (InMovieSceneSection)
@@ -1855,145 +2272,41 @@ FAnimLayerSectionItem* FAnimLayerItem::FindMatchingSectionItem(UMovieSceneSectio
 	return nullptr;
 }
 
-
-template<typename ChannelType, typename ValueType>
-void AddKeyToChannel(ChannelType* Channel, EMovieSceneKeyInterpolation DefaultInterpolation, const FFrameNumber& FrameNumber, ValueType Value)
+namespace UE::AIE 
 {
-	switch (DefaultInterpolation)
+	template<typename ChannelType, typename ValueType>
+	void SetPassthroughKeys(TArrayView<ChannelType*> Channels, int32 StartIndex, int32 EndIndex, EAnimLayerType BlendType, const TArray<UMovieSceneSection*>& Sections, const TArray<UMovieSceneSection*>& AbsoluteSections,
+		EMovieSceneKeyInterpolation DefaultInterpolation, const FFrameNumber& FrameNumber)
 	{
-	case EMovieSceneKeyInterpolation::Linear:
-		Channel->AddLinearKey(FrameNumber, Value);
-		break;
-	case EMovieSceneKeyInterpolation::Constant:
-		Channel->AddConstantKey(FrameNumber, Value);
-		break;
-	case  EMovieSceneKeyInterpolation::Auto:
-		Channel->AddCubicKey(FrameNumber, Value, ERichCurveTangentMode::RCTM_Auto);
-		break;
-	case  EMovieSceneKeyInterpolation::SmartAuto:
-	default:
-		Channel->AddCubicKey(FrameNumber, Value, ERichCurveTangentMode::RCTM_SmartAuto);
-		break;
-	}
-}
-static bool GetStartEndIndicesForControl(UMovieSceneControlRigParameterSection* BaseSection, const FRigControlElement* ControlElement, int& OutStartIndex, int& OutEndIndex)
-{
-	if (FChannelMapInfo* pChannelIndex = BaseSection->ControlChannelMap.Find(ControlElement->GetFName()))
-	{
-		const int32 ChannelIndex = pChannelIndex->ChannelIndex;
-		switch (ControlElement->Settings.ControlType)
+		switch (BlendType)
 		{
-
-		case ERigControlType::Float:
-		case ERigControlType::ScaleFloat:
+		case EAnimLayerType::Override:
 		{
-			OutStartIndex = ChannelIndex;
-			OutEndIndex = ChannelIndex;
-			break;
-		}
-		case ERigControlType::Vector2D:
-		{
-			OutStartIndex = ChannelIndex;
-			OutEndIndex = ChannelIndex + 1;
-			break;
-		}
-		case ERigControlType::Position:
-		case ERigControlType::Scale:
-		case ERigControlType::Rotator:
-		{
-			OutStartIndex = ChannelIndex;
-			OutEndIndex = ChannelIndex + 2;
-			break;
-		}
-
-		case ERigControlType::Transform:
-		case ERigControlType::TransformNoScale:
-		case ERigControlType::EulerTransform:
-		{
-			if (ControlElement->Settings.ControlType == ERigControlType::TransformNoScale)
+			TArray<ValueType> ChannelValues = MovieSceneToolHelpers::GetChannelValues<ChannelType,
+				ValueType>(StartIndex, EndIndex, Sections, AbsoluteSections, FrameNumber);
+			int32  ChannelValueIndex = 0;
+			for (int32 Index = StartIndex; Index <= EndIndex; ++Index)
 			{
-				OutStartIndex = ChannelIndex;
-				OutEndIndex = ChannelIndex + 5;
-
+				ChannelType* Channel = Channels[Index];
+				ValueType Value = ChannelValues[ChannelValueIndex];
+				++ChannelValueIndex;
+				AssigneOrSetValue(Channel, Value, FrameNumber, DefaultInterpolation);
 			}
-			else
+		}
+		break;
+		case EAnimLayerType::Additive:
+		{
+			const ValueType Value = 0.0;
+			for (int32 Index = StartIndex; Index <= EndIndex; ++Index)
 			{
-				OutStartIndex = ChannelIndex;
-				OutEndIndex = ChannelIndex + 8;
+				ChannelType* Channel = Channels[Index];
+				AssigneOrSetValue(Channel, Value, FrameNumber, DefaultInterpolation);
 			}
-			break;
 		}
-		default:
-			break;
-		}
-		return true;
-	}
-	return false;
-}
-template<typename ChannelType, typename ValueType>
-void AssigneOrSetValue(ChannelType* Channel, ValueType Value, const FFrameNumber& FrameNumber, EMovieSceneKeyInterpolation DefaultInterpolation)
-{
-	TArray<FKeyHandle> KeysAtCurrentTime;
-	Channel->GetKeys(TRange<FFrameNumber>(FrameNumber), nullptr, &KeysAtCurrentTime);
-	if (KeysAtCurrentTime.Num() > 0)
-	{
-		AssignValue(Channel, KeysAtCurrentTime[0], Value);
-	}
-	else
-	{
-		EMovieSceneKeyInterpolation Interpolation = GetInterpolationMode(Channel, FrameNumber, DefaultInterpolation);
-		AddKeyToChannel(Channel, FrameNumber, Value, Interpolation);
-	}
-}
-
-template<typename ChannelType,typename ValueType>
-void SetPassthroughKeys(TArrayView<ChannelType*> Channels,int32 StartIndex, int32 EndIndex, EAnimLayerType BlendType, const TArray<UMovieSceneSection*>& Sections, const TArray<UMovieSceneSection*>& AbsoluteSections,
-	EMovieSceneKeyInterpolation DefaultInterpolation, const FFrameNumber& FrameNumber)
-{
-	switch (BlendType)
-	{
-	case EAnimLayerType::Override:
-	{
-		TArray<ValueType> ChannelValues = MovieSceneToolHelpers::GetChannelValues<ChannelType,
-			ValueType>(StartIndex, EndIndex, Sections,AbsoluteSections,FrameNumber);
-		int32  ChannelValueIndex = 0;
-		for (int32 Index = StartIndex; Index <= EndIndex; ++Index)
-		{
-			ChannelType* Channel = Channels[Index];
-			ValueType Value = ChannelValues[ChannelValueIndex];
-			++ChannelValueIndex;
-			AssigneOrSetValue(Channel, Value, FrameNumber, DefaultInterpolation);
-		}
-	}
-	break;
-	case EAnimLayerType::Additive:
-	{
-		const ValueType Value = 0.0;
-		for (int32 Index = StartIndex; Index <= EndIndex; ++Index)
-		{
-			ChannelType* Channel = Channels[Index];
-			AssigneOrSetValue(Channel, Value, FrameNumber, DefaultInterpolation);
-		}
-	}
-	break;
-	}
-}
-
-template<typename ChannelType, typename ValueType>
-void SetCurrentKeys(TArrayView<ChannelType*> Channels, int32 StartIndex, int32 EndIndex ,EMovieSceneKeyInterpolation DefaultInterpolation, const FFrameNumber& FrameNumber)
-{
-	ValueType Value = 0.0;
-	FFrameTime FrameTime(FrameNumber);
-	for (int32 Index = StartIndex; Index <= EndIndex; ++Index)
-	{
-		ChannelType* Channel = Channels[Index];
-		if (Channel->Evaluate(FrameTime, Value))
-		{
-			AssigneOrSetValue(Channel, Value, FrameNumber, DefaultInterpolation);
+		break;
 		}
 	}
 }
-
 bool UAnimLayers::SetPassthroughKey(ISequencer* InSequencer, int32 InIndex)
 {
 	return SetKeyValueOrPassthrough(InSequencer, InIndex, false /*IsValue*/);
@@ -2008,6 +2321,7 @@ bool UAnimLayers::SetKey(ISequencer* InSequencer, int32 InIndex)
 
 bool UAnimLayers::SetKeyValueOrPassthrough(ISequencer* InSequencer, int32 InIndex, bool bJustValue)
 {
+	using namespace UE::AIE;
 	auto GetSelectedRigElements = [](UControlRig* ControlRig, TArray<FRigElementKey>& OutSelectedKeys) 
 	{
 		if (ControlRig)
@@ -2093,7 +2407,7 @@ bool UAnimLayers::SetKeyValueOrPassthrough(ISequencer* InSequencer, int32 InInde
 													if (FRigControlElement* Control = CRSection->GetControlRig()->FindControl(ControlName))
 													{
 														int32 StartIndex = 0, EndIndex = 0;
-														if (GetStartEndIndicesForControl(CRSection, Control, StartIndex, EndIndex))
+														if (FControlRigKeys::GetStartEndIndicesForControl(CRSection, Control, StartIndex, EndIndex))
 														{
 															if (bJustValue)
 															{
@@ -2159,7 +2473,7 @@ bool UAnimLayers::SetKeyValueOrPassthrough(ISequencer* InSequencer, int32 InInde
 															if (FRigControlElement* Control = ControlPair.Key->FindControl(ControlName))
 															{
 																int32 StartIndex = 0, EndIndex = 0;
-																if (GetStartEndIndicesForControl(CRSection, Control, StartIndex, EndIndex))
+																if (FControlRigKeys::GetStartEndIndicesForControl(CRSection, Control, StartIndex, EndIndex))
 																{
 																	if (bJustValue)
 																	{
@@ -2222,424 +2536,12 @@ bool UAnimLayers::SetKeyValueOrPassthrough(ISequencer* InSequencer, int32 InInde
 	return true;
 }
 
-//get the set of sections active, or with this control name in it
-static void GetValidCRSections(UMovieSceneSection* InSection, const FName& ControlName, TArray<UMovieSceneSection*>& OutSections)
-{
-	if (UMovieSceneTrack* OwnerTrack = InSection->GetTypedOuter<UMovieSceneTrack>())
-	{
-		TArray<UMovieSceneSection*> TrackSections = OwnerTrack->GetAllSections();
-		for (UMovieSceneSection* Section : TrackSections)
-		{
-			if (UMovieSceneControlRigParameterSection* CRSection = Cast<UMovieSceneControlRigParameterSection>(Section))
-			{
-				if (Section && (Section->IsActive() || Section == InSection) &&
-					CRSection->GetControlNameMask(ControlName))
-				{
-					OutSections.Add(Section);
-				}
-			}
-		}
-	}
-}
 
-
-static void GetValidSections(UMovieSceneSection* InSection, TArray<UMovieSceneSection*>& OutSections)
-{
-	if (UMovieSceneTrack* OwnerTrack = InSection->GetTypedOuter<UMovieSceneTrack>())
-	{
-		TArray<UMovieSceneSection*> TrackSections = OwnerTrack->GetAllSections();
-		for (UMovieSceneSection* Section : TrackSections)
-		{
-			if (Section && (Section->IsActive() || Section == InSection))
-			{
-				OutSections.Add(Section);
-			}
-		}
-	}
-}
-static void RevertWeightChannelToOne(FMovieSceneFloatChannel* FloatChannel, const TRange<FFrameNumber>& FrameRange)
-{
-	if (FloatChannel)
-	{
-		//don't add key if there!
-		TArray<FFrameNumber> KeyTimes;
-		TArray<FKeyHandle> KeyHandles;
-		FloatChannel->GetKeys(FrameRange, &KeyTimes, &KeyHandles);
-		if (KeyTimes.Num() > 0)
-		{
-			FloatChannel->DeleteKeys(KeyHandles);
-			if (FloatChannel->GetNumKeys() > 0) //if it still has keys see if the weight is not one 
-			{
-				float StartValue = 0.0, EndValue = 0.0;
-				FFrameTime StartFrameTime(FrameRange.GetLowerBoundValue());
-				FFrameTime EndFrameTime(FrameRange.GetUpperBoundValue());
-				FloatChannel->Evaluate(StartFrameTime, StartValue);
-				FloatChannel->Evaluate(EndFrameTime, EndValue);
-				//if not zero at boundaries set one keys there
-				if (FMath::IsNearlyEqual(StartValue, 1.0f) == false ||
-					FMath::IsNearlyEqual(EndValue, 1.0f) == false)
-				{
-					FloatChannel->AddCubicKey(StartFrameTime.FrameNumber, 1.0f, ERichCurveTangentMode::RCTM_SmartAuto);
-					FloatChannel->AddCubicKey(EndFrameTime.FrameNumber, 1.0f, ERichCurveTangentMode::RCTM_SmartAuto);
-				}
-			}
-			else
-			{
-				FloatChannel->SetDefault(1.0f);
-			}
-		}
-	}
-}
-
-
-// disable section if no control in the section and override, need to make sure we skip it's eval or it will incorrectly
-//override when merging
-static bool ShouldDisableSection(UMovieSceneControlRigParameterSection* CRSection, FRigControlElement* ControlElement)
-{
-	return (CRSection->GetControlNameMask(ControlElement->GetFName()) == false &&
-		CRSection->GetBlendType().IsValid() && CRSection->GetBlendType() == EMovieSceneBlendType::Override);
-}
-
-static void MergeControlRigSections(UMovieSceneControlRigParameterSection* BaseSection, UMovieSceneControlRigParameterSection* Section, const TRange<FFrameNumber>& Range,
-	const int32* Increment)
-{
-
-	if (!BaseSection || !Section)
-	{
-		return;
-	}
-	TArrayView<FMovieSceneFloatChannel*> BaseFloatChannels = BaseSection->GetChannelProxy().GetChannels<FMovieSceneFloatChannel>();
-	if (BaseFloatChannels.Num() > 0)
-	{
-		//need to go through each control and merge that
-		TArray<FRigControlElement*> Controls;
-		UControlRig* ControlRig = BaseSection->GetControlRig();
-		if (ControlRig == nullptr)
-		{
-			return;
-		}
-		ControlRig->GetControlsInOrder(Controls);
-		URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
-		if (Hierarchy == nullptr)
-		{
-			return;
-		}
-
-		BaseSection->Modify();
-
-		const bool bIsOverride = (Section->GetBlendType().IsValid() && Section->GetBlendType() == EMovieSceneBlendType::Override) ||
-			(BaseSection->GetBlendType().IsValid() && BaseSection->GetBlendType() == EMovieSceneBlendType::Override);
-
-
-		for (int32 LocalControlIndex = 0; LocalControlIndex < Controls.Num(); ++LocalControlIndex)
-		{
-			FRigControlElement* ControlElement = Controls[LocalControlIndex];
-			check(ControlElement);
-			if (!Hierarchy->IsAnimatable(ControlElement))
-			{
-				continue;
-			}
-
-			const FName& ControlName = ControlElement->GetFName();
-			if (FChannelMapInfo* pChannelIndex = BaseSection->ControlChannelMap.Find(ControlName))
-			{
-				const int32 ChannelIndex = pChannelIndex->ChannelIndex;			
-				//if override we mask out if both are masked out, if not override we mask out if the top section is masked out
-				const bool bMaskedOutOfBase = BaseSection->GetControlNameMask(ControlName) == false;
-				const bool bMaskedOutOfSection = Section->GetControlNameMask(ControlName) == false;
-				const bool bMaskKeyOut = bIsOverride ? (bMaskedOutOfBase && bMaskedOutOfSection)
-					: bMaskedOutOfSection;
-				if (bMaskKeyOut)
-				{
-					continue;
-				}
-				TArray<UMovieSceneSection*> TrackSections;
-				GetValidCRSections(BaseSection, ControlName, TrackSections);
-
-				TOptional<bool> bBaseSectionResetActive;
-				TOptional<bool> bSectionResetActive;
-				if (ShouldDisableSection(BaseSection, ControlElement))
-				{
-					bBaseSectionResetActive = BaseSection->IsActive();
-					BaseSection->SetIsActive(false);
-				}
-
-				if (ShouldDisableSection(Section, ControlElement))				
-				{
-					bSectionResetActive = Section->IsActive();
-					Section->SetIsActive(false);
-				}
-
-			
-				switch (ControlElement->Settings.ControlType)
-				{
-
-					case ERigControlType::Float:
-					case ERigControlType::ScaleFloat:
-					{
-						int32 StartIndex = ChannelIndex;
-						int32 EndIndex = ChannelIndex;
-						MovieSceneToolHelpers::MergeSections<FMovieSceneFloatChannel>(BaseSection,
-							Section, StartIndex, EndIndex, Range, TrackSections,  Increment);
-						break;
-					}
-					case ERigControlType::Vector2D:
-					{
-						int32 StartIndex = ChannelIndex;
-						int32 EndIndex = ChannelIndex + 1;
-						MovieSceneToolHelpers::MergeSections<FMovieSceneFloatChannel>(BaseSection,
-							Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-						break;
-					}
-					case ERigControlType::Position:
-					case ERigControlType::Scale:
-					case ERigControlType::Rotator:
-					{
-						int32 StartIndex = ChannelIndex;
-						int32 EndIndex = ChannelIndex + 2;
-						MovieSceneToolHelpers::MergeSections<FMovieSceneFloatChannel>(BaseSection,
-							Section, StartIndex, EndIndex, Range, TrackSections,  Increment);
-						break;
-					}
-
-					case ERigControlType::Transform:
-					case ERigControlType::TransformNoScale:
-					case ERigControlType::EulerTransform:
-					{
-						EMovieSceneTransformChannel BaseChannelMask = BaseSection->GetTransformMask().GetChannels();
-						EMovieSceneTransformChannel ChannelMask = Section->GetTransformMask().GetChannels();
-
-						const bool bDoAllTransform = EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::AllTransform);
-						if (bDoAllTransform)
-						{
-							if (ControlElement->Settings.ControlType == ERigControlType::TransformNoScale)
-							{
-								int32 StartIndex = ChannelIndex;
-								int32 EndIndex = ChannelIndex + 5;
-								MovieSceneToolHelpers::MergeSections<FMovieSceneFloatChannel>(BaseSection,
-									Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-							}
-							else
-							{
-								int32 StartIndex = ChannelIndex;
-								int32 EndIndex = ChannelIndex + 8;
-								MovieSceneToolHelpers::MergeSections<FMovieSceneFloatChannel>(BaseSection,
-									Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-							}
-						}
-						else
-						{
-							if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::TranslationX)
-								 && EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::TranslationX))
-							{
-								int32 StartIndex = ChannelIndex;
-								int32 EndIndex = StartIndex;
-								MovieSceneToolHelpers::MergeSections<FMovieSceneFloatChannel>(BaseSection,
-									Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-							}
-							if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::TranslationY)
-								&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::TranslationY))
-							{
-								int32 StartIndex = ChannelIndex + 1;
-								int32 EndIndex = StartIndex;
-								MovieSceneToolHelpers::MergeSections<FMovieSceneFloatChannel>(BaseSection,
-									Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-							}
-							if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::TranslationZ)
-								&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::TranslationZ))
-							{
-								int32 StartIndex = ChannelIndex + 2;
-								int32 EndIndex = StartIndex;
-								MovieSceneToolHelpers::MergeSections<FMovieSceneFloatChannel>(BaseSection,
-									Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-							}
-							if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::RotationX)
-								&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::RotationX))
-							{
-								int32 StartIndex = ChannelIndex + 3;
-								int32 EndIndex = StartIndex;
-								MovieSceneToolHelpers::MergeSections<FMovieSceneFloatChannel>(BaseSection,
-									Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-							}
-							if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::RotationY)
-								&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::RotationY))
-							{
-								int32 StartIndex = ChannelIndex + 4;
-								int32 EndIndex = StartIndex;
-								MovieSceneToolHelpers::MergeSections<FMovieSceneFloatChannel>(BaseSection,
-									Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-							}
-							if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::RotationZ)
-								&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::RotationZ))
-							{
-								int32 StartIndex = ChannelIndex + 5;
-								int32 EndIndex = StartIndex;
-								MovieSceneToolHelpers::MergeSections<FMovieSceneFloatChannel>(BaseSection,
-									Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-							}
-							if (ControlElement->Settings.ControlType != ERigControlType::TransformNoScale)
-							{
-								if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::ScaleX)
-									&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::ScaleX))
-								{
-									int32 StartIndex = ChannelIndex + 6;
-									int32 EndIndex = StartIndex;
-									MovieSceneToolHelpers::MergeSections<FMovieSceneFloatChannel>(BaseSection,
-										Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-								}
-								if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::ScaleY)
-									&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::ScaleY))
-								{
-									int32 StartIndex = ChannelIndex + 7;
-									int32 EndIndex = StartIndex;
-									MovieSceneToolHelpers::MergeSections<FMovieSceneFloatChannel>(BaseSection,
-										Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-								}
-								if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::ScaleZ)
-									&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::ScaleZ))
-								{
-									int32 StartIndex = ChannelIndex + 8;
-									int32 EndIndex = StartIndex;
-									MovieSceneToolHelpers::MergeSections<FMovieSceneFloatChannel>(BaseSection,
-										Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-								}
-							}
-						}
-						break;
-					}
-					default:
-						break;
-				}
-				if (bBaseSectionResetActive.IsSet())
-				{
-					BaseSection->SetIsActive(bBaseSectionResetActive.GetValue());
-				}
-				if (bSectionResetActive.IsSet())
-				{
-					Section->SetIsActive(bSectionResetActive.GetValue());
-				} 
-			}
-		}
-		if (BaseSection && BaseSection->GetBlendType() == EMovieSceneBlendType::Override)
-		{
-			if (FMovieSceneFloatChannel * FloatChannel = &BaseSection->Weight)
-			{
-				RevertWeightChannelToOne(FloatChannel,Range);
-			}
-		}
-	}
-}
-
-static void MergeTransformSections(UMovieScene3DTransformSection* BaseSection, UMovieScene3DTransformSection* Section, const TRange<FFrameNumber>& Range, const int32* Increment)
-{
-	if (!BaseSection || !Section)
-	{
-		return;
-	}
-	TArrayView<FMovieSceneDoubleChannel*> BaseDoubleChannels = BaseSection->GetChannelProxy().GetChannels<FMovieSceneDoubleChannel>();
-	if (BaseDoubleChannels.Num() > 0)
-	{
-		EMovieSceneTransformChannel BaseChannelMask = BaseSection->GetMask().GetChannels();
-		EMovieSceneTransformChannel ChannelMask = Section->GetMask().GetChannels();
-		BaseSection->Modify();
-		TArray<UMovieSceneSection*> TrackSections;
-		GetValidSections(BaseSection, TrackSections);
-		const bool bDoAllTransform = EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::AllTransform);
-		if (bDoAllTransform)
-		{
-			int32 StartIndex = 0;
-			int32 EndIndex = BaseDoubleChannels.Num() - 1;
-			MovieSceneToolHelpers::MergeSections<FMovieSceneDoubleChannel>(BaseSection,
-				Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-		}
-		else
-		{
-			const int32 ChannelIndex = 0;
-			if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::TranslationX)
-				&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::TranslationX))
-			{
-				int32 StartIndex = ChannelIndex;
-				int32 EndIndex = StartIndex;
-				MovieSceneToolHelpers::MergeSections<FMovieSceneDoubleChannel>(BaseSection,
-					Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-			}
-			if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::TranslationY)
-				&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::TranslationY))
-			{
-				int32 StartIndex = ChannelIndex + 1;
-				int32 EndIndex = StartIndex;
-				MovieSceneToolHelpers::MergeSections<FMovieSceneDoubleChannel>(BaseSection,
-					Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-			}
-			if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::TranslationZ)
-				&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::TranslationZ))
-			{
-				int32 StartIndex = ChannelIndex + 2;
-				int32 EndIndex = StartIndex;
-				MovieSceneToolHelpers::MergeSections<FMovieSceneDoubleChannel>(BaseSection,
-					Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-			}
-			if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::RotationX)
-				&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::RotationX))
-			{
-				int32 StartIndex = ChannelIndex + 3;
-				int32 EndIndex = StartIndex;
-				MovieSceneToolHelpers::MergeSections<FMovieSceneDoubleChannel>(BaseSection,
-					Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-			}
-			if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::RotationY)
-				&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::RotationY))
-			{
-				int32 StartIndex = ChannelIndex + 4;
-				int32 EndIndex = StartIndex;
-				MovieSceneToolHelpers::MergeSections<FMovieSceneDoubleChannel>(BaseSection,
-					Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-			}
-			if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::RotationZ)
-				&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::RotationZ))
-			{
-				int32 StartIndex = ChannelIndex +  5;
-				int32 EndIndex = StartIndex;
-				MovieSceneToolHelpers::MergeSections<FMovieSceneDoubleChannel>(BaseSection,
-					Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-			}
-			if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::ScaleX)
-				&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::ScaleX))
-			{
-				int32 StartIndex = ChannelIndex + 6;
-				int32 EndIndex = StartIndex;
-				MovieSceneToolHelpers::MergeSections<FMovieSceneFloatChannel>(BaseSection,
-					Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-			}
-			if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::ScaleY)
-				&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::ScaleY))
-			{
-				int32 StartIndex = ChannelIndex + 7;
-				int32 EndIndex = StartIndex;
-				MovieSceneToolHelpers::MergeSections<FMovieSceneDoubleChannel>(BaseSection,
-					Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-			}
-			if (EnumHasAllFlags(BaseChannelMask, EMovieSceneTransformChannel::ScaleZ)
-				&& EnumHasAllFlags(ChannelMask, EMovieSceneTransformChannel::ScaleZ))
-			{
-				int32 StartIndex = ChannelIndex + 8;
-				int32 EndIndex = StartIndex;
-				MovieSceneToolHelpers::MergeSections<FMovieSceneFloatChannel>(BaseSection,
-					Section, StartIndex, EndIndex, Range, TrackSections, Increment);
-			}
-		}
-		if (BaseSection && BaseSection->GetBlendType() == EMovieSceneBlendType::Override)
-		{
-			if (FMovieSceneFloatChannel* FloatChannel = BaseSection->GetWeightChannel())
-			{
-				RevertWeightChannelToOne(FloatChannel,Range);
-			}
-		}
-	}
-}
 
 bool UAnimLayers::MergeAnimLayers(TSharedPtr<ISequencer>& InSequencerPtr, const TArray<int32>& Indices, const FMergeAnimLayerSettings* InSettings)
 {
+	using namespace UE::AIE;
+
 	if (InSequencerPtr.IsValid() == false)
 	{
 		return false;
@@ -2725,16 +2627,19 @@ bool UAnimLayers::MergeAnimLayers(TSharedPtr<ISequencer>& InSequencerPtr, const 
 									{
 										int32 StartIndex = 0;
 										int32 EndIndex = BaseDoubleChannels.Num() - 1;
-										MovieSceneToolHelpers::MergeSections<FMovieSceneDoubleChannel>(BaseSectionItem->Section.Get(),
-											SectionItem.Section.Get(), StartIndex, EndIndex, Range, TrackSections, Increment);
+
+										MovieSceneToolHelpers::FBaseTopSections BT(BaseSectionItem->Section.Get(),
+											SectionItem.Section.Get(), StartIndex, EndIndex, StartIndex,EndIndex);
+										MovieSceneToolHelpers::MergeTwoSections<FMovieSceneDoubleChannel>(BT, Range, TrackSections, Increment);
 
 									}
 									else if (BaseFloatChannels.Num() > 0)
 									{
 										int32 StartIndex = 0;
 										int32 EndIndex = BaseFloatChannels.Num() - 1;
-										MovieSceneToolHelpers::MergeSections<FMovieSceneFloatChannel>(BaseSectionItem->Section.Get(),
-											SectionItem.Section.Get(), StartIndex, EndIndex, Range, TrackSections, Increment);
+										MovieSceneToolHelpers::FBaseTopSections BT(BaseSectionItem->Section.Get(),
+											SectionItem.Section.Get(), StartIndex, EndIndex,StartIndex, EndIndex);
+										MovieSceneToolHelpers::MergeTwoSections<FMovieSceneFloatChannel>(BT, Range, TrackSections, Increment);
 									}
 								}
 							}
@@ -2882,6 +2787,8 @@ bool UAnimLayers::IsTrackOnSelectedLayer(const UMovieSceneTrack* InTrack)const
 
 int32 UAnimLayers::AddAnimLayerFromSelection(ISequencer* SequencerPtr)
 {
+	using namespace UE::AIE;
+
 	int32 NewIndex = INDEX_NONE;
 	//wrap scoped transaction since it can deselect control rigs
 	TArray<FControlRigAndControlsAndTrack> SelectedCRs;
@@ -2895,7 +2802,7 @@ int32 UAnimLayers::AddAnimLayerFromSelection(ISequencer* SequencerPtr)
 		}
 		UAnimLayer* AnimLayer = NewObject<UAnimLayer>(this, NAME_None, RF_Transactional);
 
-		GetSelectedControlRigsAndBoundObjects(SequencerPtr, SelectedCRs, SelectedBoundObjects);
+		FSequencerSelected::GetSelectedControlRigsAndBoundObjects(SequencerPtr, SelectedCRs, SelectedBoundObjects);
 
 		if (SelectedCRs.Num() <= 0 && SelectedBoundObjects.Num() <= 0)
 		{
@@ -3207,9 +3114,15 @@ void UAnimLayers::SetUpControlRigSection(UMovieSceneControlRigParameterSection* 
 			{
 				ParameterSection->SetControlNameMask(RigName, true);
 			}
+			ParameterSection->CacheChannelProxy();
 		}
 	}
 }
+
+namespace UE
+{
+namespace AIE
+{
 
 struct FKeyInterval
 {
@@ -3236,6 +3149,19 @@ void GetPairs(ChannelType* Channel, TArray<FKeyInterval>& OutKeyIntervals)
 		KeyInterval.EndFrame = Times[Index + 1];
 		KeyInterval.EndValue = Values[Index + 1].Value;
 		OutKeyIntervals.Add(KeyInterval);
+	}
+}
+
+template<typename ChannelType>
+void GetFrames(ChannelType* Channel, TSet<FFrameNumber>& OutKeyTimes)
+{
+	using ChannelValueType = typename ChannelType::ChannelValueType;
+	TMovieSceneChannelData<ChannelValueType> ChannelData = Channel->GetData();
+
+	TArrayView<FFrameNumber> Times = ChannelData.GetTimes();
+	for (int32 Index = 0; Index < Times.Num(); ++Index)
+	{
+		OutKeyTimes.Add(Times[Index]);
 	}
 }
 
@@ -3288,6 +3214,7 @@ template<typename ChannelType>
 void AdjustmentBlend(UMovieSceneSection* Section, TArrayView<ChannelType*>& BaseChannels, 
 	TArrayView<ChannelType*>& LayerChannels,ISequencer* InSequencer)
 {
+	using namespace UE::AIE;
 	if (BaseChannels.Num() != LayerChannels.Num())
 	{
 		return;
@@ -3327,8 +3254,497 @@ void AdjustmentBlend(UMovieSceneSection* Section, TArrayView<ChannelType*>& Base
 	}
 }
 
+UMovieSceneSection* GetSectionFromAnimLayerItem(const FAnimLayerItem& AnimLayerItem, UControlRig* OptionalControlRig)
+{
+	for (const FAnimLayerSectionItem& SectionItem : AnimLayerItem.SectionItems)
+	{
+		if (SectionItem.Section.IsValid())
+		{
+			if (OptionalControlRig)
+			{
+				if (UMovieSceneControlRigParameterSection* CRSection = Cast<UMovieSceneControlRigParameterSection>(SectionItem.Section.Get()))
+				{
+					if (OptionalControlRig == CRSection->GetControlRig())
+					{
+						return CRSection;
+					}
+				}
+			}
+			else
+			{
+				return SectionItem.Section.Get();
+			}
+		}
+	}
+	return nullptr;
+}
+
+void GetEvaluatingItemsFromLayer(const FAnimLayerItem& AnimLayerItem, int32 NumOfTransforms, TArray<UE::AIE::FActorAndWorldTransforms>& OutEvaluatingActors, TMap<UControlRig*, UE::AIE::FControlRigAndWorldTransforms>& OutEvaluatingControlRigs)
+{
+	for (const FAnimLayerSectionItem& SectionItem : AnimLayerItem.SectionItems)
+	{
+		if (SectionItem.Section.IsValid())
+		{
+			if (UMovieSceneControlRigParameterSection* CRSection = Cast<UMovieSceneControlRigParameterSection>(SectionItem.Section.Get()))
+			{
+				if (UControlRig* ControlRig = CRSection->GetControlRig())
+				{
+					FControlRigAndWorldTransforms ControlRigAndWorldTransforms;
+					ControlRigAndWorldTransforms.ControlRig = ControlRig;
+					ControlRigAndWorldTransforms.ParentTransforms =  MakeShared<FArrayOfTransforms>();
+					ControlRigAndWorldTransforms.ParentTransforms->SetNum(NumOfTransforms);
+
+					for (const TPair<FName, FAnimLayerPropertyAndChannels>& ControlName : SectionItem.AnimLayerSet.Names)
+					{
+						TSharedPtr<FArrayOfTransforms> WorldTransforms = MakeShared<FArrayOfTransforms>();
+						WorldTransforms->SetNum(NumOfTransforms);
+						ControlRigAndWorldTransforms.ControlAndWorldTransforms.Add(ControlName.Key, WorldTransforms);
+
+					}
+					OutEvaluatingControlRigs.Add(ControlRig, ControlRigAndWorldTransforms);		
+				}
+			}
+			else if (UMovieScene3DTransformSection* LayerSection = Cast<UMovieScene3DTransformSection>(SectionItem.Section.Get()))
+			{
+				//tbd if we do actors or not yet currently will use curve based adjustment blending that only works for world space curves
+			}
+		}
+	}
+}
+
+
+void CalculateTransformDiff(TSharedPtr<UE::AIE::FArrayOfTransforms>& Base, TSharedPtr<UE::AIE::FArrayOfTransforms> Layer, TSharedPtr<UE::AIE::FArrayOfTransforms>& OutDiff)
+{
+	if (Base->Num() > 0 && (Base->Num() == Layer->Num()))
+	{
+		OutDiff->SetNum(Base->Num());
+		for (int32 Index = 0; Index < Base->Num(); ++Index)
+		{
+
+			OutDiff->Transforms[Index] = Layer->Transforms[Index].GetRelativeTransform(Base->Transforms[Index]);
+		}
+
+	}
+}
+
+struct FTransformAsArray
+{
+	double Values[9];
+	FTransformAsArray()
+	{
+		for (int32 Index = 0; Index < 3; ++Index)
+		{
+			const int32 RealIndex = Index * 3;
+			const int32 RealIndex1 = RealIndex + 1;
+			const int32 RealIndex2 = RealIndex + 2;
+			Values[RealIndex] = 0;
+			Values[RealIndex1] = 0;
+			Values[RealIndex2] = 0;
+		}
+	}
+	FTransformAsArray(const FTransformAsArray&) = default;
+	FTransformAsArray(const FTransform& Transform)
+	{
+		const FVector& Location = Transform.GetLocation();
+		const FVector& EulerAngles = Transform.GetRotation().Euler();
+		const FVector& Scale = Transform.GetScale3D();
+		Values[0] = Location.X;
+		Values[1] = Location.Y;
+		Values[2] = Location.Z;
+		Values[3] = EulerAngles.X;
+		Values[4] = EulerAngles.Y;
+		Values[5] = EulerAngles.Z;
+		Values[6] = Scale.X;
+		Values[7] = Scale.Y;
+		Values[8] = Scale.Z;
+
+	}
+
+	FEulerTransform AsEulerTransform() const
+	{
+		FVector Location(Values[0], Values[1], Values[2]);
+		FRotator Rotator(Values[4], Values[5], Values[3]);
+		FVector Scale(Values[6], Values[7], Values[8]);
+
+		return FEulerTransform(Location, Rotator, Scale);
+	}
+
+	FTransform AsTransform() const
+	{
+		FVector Location(Values[0], Values[1], Values[2]);
+		FRotator Rotator(Values[4], Values[5], Values[3]);
+		FVector Scale(Values[6], Values[7], Values[8]);
+
+		return FTransform(Rotator, Location, Scale);
+	}
+
+	double& operator[](int32 Index)
+	{
+		return Values[Index];
+	}
+
+	const double& operator[](int32 Index)const
+	{
+		return Values[Index];
+	}
+
+	FTransformAsArray Abs() const
+	{
+		FTransformAsArray Val;
+		for (int32 Index = 0; Index < 3; ++Index)
+		{
+			const int32 RealIndex = Index * 3;
+			const int32 RealIndex1 = RealIndex + 1;
+			const int32 RealIndex2 = RealIndex + 2;
+
+			Val.Values[RealIndex]  = FMath::Abs(Values[RealIndex]);
+			Val.Values[RealIndex1] = FMath::Abs(Values[RealIndex1]);
+			Val.Values[RealIndex2] = FMath::Abs(Values[RealIndex2]);
+		}
+		return Val;
+	}
+
+	FTransformAsArray operator+=(const FTransformAsArray& RHS)
+	{
+		for (int32 Index = 0; Index < 3; ++Index)
+		{
+			const int32 RealIndex = Index * 3;
+			const int32 RealIndex1 = RealIndex + 1;
+			const int32 RealIndex2 = RealIndex + 2;
+
+			Values[RealIndex]  +=  RHS[RealIndex];
+			Values[RealIndex1] += RHS[RealIndex1];
+			Values[RealIndex2] += RHS[RealIndex2];
+		}
+		return *this;
+	}
+};
+
+FTransformAsArray operator-(const FTransformAsArray& LHS, const FTransformAsArray& RHS) {
+	FTransformAsArray ReturnVal;
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		const int32 RealIndex = Index * 3;
+		const int32 RealIndex1 = RealIndex + 1;
+		const int32 RealIndex2 = RealIndex + 2;
+
+		ReturnVal[RealIndex] = LHS[RealIndex] - RHS[RealIndex];
+		ReturnVal[RealIndex1] = LHS[RealIndex1] - RHS[RealIndex1];
+		ReturnVal[RealIndex2] = LHS[RealIndex2] - RHS[RealIndex2];
+	}
+	return ReturnVal;
+}
+
+FTransformAsArray operator+(const FTransformAsArray& LHS, const FTransformAsArray& RHS) {
+	FTransformAsArray ReturnVal;
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		const int32 RealIndex = Index * 3;
+		const int32 RealIndex1 = RealIndex + 1;
+		const int32 RealIndex2 = RealIndex + 2;
+
+		ReturnVal[RealIndex] = LHS[RealIndex] + RHS[RealIndex];
+		ReturnVal[RealIndex1] = LHS[RealIndex1] + RHS[RealIndex1];
+		ReturnVal[RealIndex2] = LHS[RealIndex2] + RHS[RealIndex2];
+	}
+	return ReturnVal;
+}
+
+void GetWorldTransformPercentageOfChange(int32 FrameStartIndex, int32 FrameEndIndex, const TSharedPtr<UE::AIE::FArrayOfTransforms>& ArrayOfTransforms, TArray<FTransformAsArray>& ValueDifferences, TArray<TArray<double>>& PercentageDifferences)
+{
+	const int32 NumKeys = FrameEndIndex - FrameStartIndex + 1;
+	FTransformAsArray CurrentArray;
+	FTransformAsArray NextArray(FTransformAsArray(ArrayOfTransforms->Transforms[FrameStartIndex]));
+	FTransformAsArray TotalDifferences,TotalChange;
+	for (int32 Index = FrameStartIndex; Index < FrameEndIndex; ++Index)
+	{
+		CurrentArray = NextArray;
+		FTransform& NextTransform = (ArrayOfTransforms->Transforms)[Index + 1];
+		NextArray = FTransformAsArray(NextTransform);
+		ValueDifferences[Index] = (NextArray - CurrentArray).Abs();
+		TotalChange += ValueDifferences[Index];
+	}
+	PercentageDifferences.Reset(0);
+	PercentageDifferences.SetNum(9); //one per channel
+	for (int32 ChannelIndex = 0; ChannelIndex < 9; ++ChannelIndex)
+	{
+		TArray<double>& PercentageDiffs = PercentageDifferences[ChannelIndex];
+		if (FMath::IsNearlyZero(TotalChange[ChannelIndex]) == false)
+		{
+			const double TotalChangePercentage = (100.0 / TotalChange[ChannelIndex]);
+			PercentageDiffs.SetNum(ValueDifferences.Num());
+			for (int32 Index = FrameStartIndex; Index <= FrameEndIndex; ++Index)
+			{
+				PercentageDiffs[Index] = TotalChangePercentage * ValueDifferences[Index][ChannelIndex];
+			}
+		}
+		else
+		{
+			PercentageDiffs.SetNum(0);
+		}
+	}
+
+}
+//get evaluating rigs and actors for the layer we will adjust
+//make a copy for the base
+//mute adjustment , calculate base curves
+//unmet adjustment, calculate modified curves
+
+bool ControlTypeValidForAdjustment(const FRigControlElement* ControlElement)
+{
+	switch (ControlElement->Settings.ControlType)
+	{
+		case ERigControlType::Position:
+		case ERigControlType::Rotator:
+		case ERigControlType::Transform:
+		case ERigControlType::TransformNoScale:
+		case ERigControlType::EulerTransform:
+			return true;
+	}
+	return false;
+}
+
+void AdjustmentBlendWorldSpace(ISequencer* Sequencer,  FAnimLayerItem& BaseAnimLayerItem,  FAnimLayerItem& AnimLayerItem)
+{
+	if (!Sequencer)
+	{
+		return;
+	}
+
+	TRange<FFrameNumber> Range = Sequencer->GetFocusedMovieSceneSequence()->GetMovieScene()->GetPlaybackRange();
+	TOptional<TRange<FFrameNumber>> OptionalRange = Sequencer->GetSubSequenceRange();
+	if (OptionalRange.IsSet())
+	{
+		Range = TRange<FFrameNumber>(OptionalRange.GetValue().GetLowerBoundValue(), OptionalRange.GetValue().GetUpperBoundValue());
+	}
+
+	FFrameNumber FramesPerTick = FFrameRate::TransformTime(FFrameNumber(1), Sequencer->GetFocusedDisplayRate(),
+		Sequencer->GetFocusedTickResolution()).RoundToFrame();
+
+	FFrameTimeByIndex CurrentFrameTimes;
+	CurrentFrameTimes = FFrameTimeByIndex(Range.GetLowerBoundValue(), Range.GetUpperBoundValue(), FramesPerTick);
+
+	UWorld* World = GCurrentLevelEditingViewportClient ? GCurrentLevelEditingViewportClient->GetWorld() : nullptr;
+
+	TArray<FActorAndWorldTransforms> EvaluatingActors, BaseEvaluatingActors;
+	TMap<UControlRig*, FControlRigAndWorldTransforms> EvaluatingControlRigs, BaseEvaluatingControlRigs;
+
+	GetEvaluatingItemsFromLayer(AnimLayerItem, CurrentFrameTimes.NumFrames, EvaluatingActors, EvaluatingControlRigs);
+
+	//make copy and get times
+	TSet<FFrameNumber> Frames;
+	for (const FActorAndWorldTransforms& ActorAndWorld : EvaluatingActors)
+	{
+		FActorAndWorldTransforms Copy;
+		ActorAndWorld.MakeCopy(Copy);
+		BaseEvaluatingActors.Add(ActorAndWorld);
+		if (UMovieSceneSection* Section = GetSectionFromAnimLayerItem(AnimLayerItem, nullptr))
+		{
+			TArrayView<FMovieSceneDoubleChannel*> LayerDoubleChannels = Section->GetChannelProxy().GetChannels<FMovieSceneDoubleChannel>();
+			for (FMovieSceneDoubleChannel* Channel : LayerDoubleChannels)
+			{
+				GetFrames(Channel, Frames);
+			}
+		}
+	}
+	for (const TPair< UControlRig*, FControlRigAndWorldTransforms>& ControlRigAndWorld : EvaluatingControlRigs)
+	{
+		FControlRigAndWorldTransforms Copy;
+		ControlRigAndWorld.Value.MakeCopy(Copy);
+		BaseEvaluatingControlRigs.Add(ControlRigAndWorld.Key, Copy);
+
+		if (UMovieSceneSection* Section = GetSectionFromAnimLayerItem(AnimLayerItem, ControlRigAndWorld.Key))
+		{
+			TArrayView<FMovieSceneFloatChannel*> LayerFloatChannels = Section->GetChannelProxy().GetChannels<FMovieSceneFloatChannel>();
+			for (FMovieSceneFloatChannel* Channel : LayerFloatChannels)
+			{
+				GetFrames(Channel, Frames);
+			}
+		}
+	}
+	//get base world space for every frame
+	AnimLayerItem.SetSectionsActive(false);
+	FEvalHelpers::CalculateWorldTransforms(World, Sequencer, CurrentFrameTimes,
+		CurrentFrameTimes.GetFullIndexArray(), BaseEvaluatingActors, BaseEvaluatingControlRigs);
+	//get the values from the additive, just from it's frames...
+	TArray<FFrameNumber> FrameArray = Frames.Array();
+	FrameArray.Sort([](const FFrameNumber& A, const FFrameNumber& B) {
+		return A < B;
+		});
+	TArray<int32> AdditiveKeyIndices;
+	for (int32 Index = 0; Index < FrameArray.Num(); ++Index)
+	{
+		int32 NewIndex = CurrentFrameTimes.CalculateIndex(FrameArray[Index]);
+		if (NewIndex != INDEX_NONE)
+		{
+			AdditiveKeyIndices.Add(NewIndex);
+		}
+	}
+	AnimLayerItem.SetSectionsActive(true);
+	FEvalHelpers::CalculateWorldTransforms(World, Sequencer, CurrentFrameTimes,
+		CurrentFrameTimes.GetFullIndexArray(),
+		EvaluatingActors, EvaluatingControlRigs);
+	
+	
+	FFrameRate TickResolution = Sequencer->GetFocusedTickResolution();
+	FMovieSceneSequenceTransform RootToLocalTransform = Sequencer->GetFocusedMovieSceneSequenceTransform();
+	constexpr ERigTransformType::Type TransformType = ERigTransformType::CurrentGlobal;
+	FMovieSceneInverseSequenceTransform LocalToRootTransform = RootToLocalTransform.Inverse();
+
+	FRigControlModifiedContext Context;
+	Context.SetKey = EControlRigSetKey::Always;
+	Context.KeyMask = (uint32)EControlRigContextChannelToKey::AllTransform;
+
+	TArray <TPair<FFrameNumber, FTransformAsArray>> Keys;
+	TArray<FTransformAsArray> ValueDifferences;
+	ValueDifferences.SetNum(CurrentFrameTimes.NumFrames);
+	TArray<TArray<double>> PercentageDifferences;
+	FTransformAsArray StartValue, EndValue;
+
+
+	for (const TPair< UControlRig*, FControlRigAndWorldTransforms>& BaseControlRigAndWorld : BaseEvaluatingControlRigs)
+	{
+		UControlRig* ControlRig = BaseControlRigAndWorld.Key;
+		if (FControlRigAndWorldTransforms* EvalCRandWT = EvaluatingControlRigs.Find(ControlRig))
+		{
+			URigHierarchy* RigHierarchy = ControlRig->GetHierarchy();
+			if (!RigHierarchy)
+			{
+				continue;
+			}
+			for (int32 KeyIndex = 0; KeyIndex < AdditiveKeyIndices.Num() - 1; ++KeyIndex)
+			{
+				int32 FrameStartIndex = AdditiveKeyIndices[KeyIndex];
+				int32 FrameEndIndex = AdditiveKeyIndices[KeyIndex + 1];
+				if (FrameStartIndex == FrameEndIndex)
+				{
+					continue;  //should never happen
+				}
+				//needed controls sorted from root to leaves since we are setting things in global/world space
+				TArray <FName> ControlNames;
+				BaseControlRigAndWorld.Value.ControlAndWorldTransforms.GenerateKeyArray(ControlNames);
+				TArray<FRigElementKey> ControlKeys;
+				for (const FName& ControlName : ControlNames)
+				{
+					ControlKeys.Add(FRigElementKey(ControlName, ERigElementType::Control));
+				}
+				ControlKeys = RigHierarchy->SortKeys(ControlKeys);
+
+				//for (const TPair<FName, TSharedPtr<FArrayOfTransforms>>& BasePair : BaseControlRigAndWorld.Value.ControlAndWorldTransforms)
+				for(const FRigElementKey& Key: ControlKeys)
+				{
+					if (const TSharedPtr<FArrayOfTransforms>* Transforms = BaseControlRigAndWorld.Value.ControlAndWorldTransforms.Find(Key.Name))
+					{
+						if (FRigControlElement* ControlElement = ControlRig->FindControl(Key.Name))
+						{
+							if (ControlTypeValidForAdjustment(ControlElement) == false)
+							{
+								continue;
+							}
+							if (TSharedPtr<FArrayOfTransforms>* EvalTransforms = EvalCRandWT->ControlAndWorldTransforms.Find(Key.Name))
+							{
+								ValueDifferences.Reset();
+								ValueDifferences.SetNum(CurrentFrameTimes.NumFrames);
+								//get base layer values as diffs and percentages
+								GetWorldTransformPercentageOfChange(FrameStartIndex, FrameEndIndex, *Transforms, ValueDifferences, PercentageDifferences);
+								//get new layer change
+								FTransform STBase = (*Transforms)->Transforms[FrameStartIndex];
+								FTransformAsArray StartTransformBase(STBase);
+								FTransformAsArray StartTransformSubtractBase((*EvalTransforms)->Transforms[FrameStartIndex]);
+								StartTransformSubtractBase = StartTransformSubtractBase - StartTransformBase;
+
+								FTransform ETBase = (*Transforms)->Transforms[FrameEndIndex];
+								FTransformAsArray EndTransformBase(ETBase);
+								FTransformAsArray EndTransformSubtractBase((*EvalTransforms)->Transforms[FrameEndIndex]);
+								EndTransformSubtractBase = EndTransformSubtractBase - EndTransformBase;
+
+								FTransformAsArray CurrentValue;
+								FTransformAsArray PreviousValue;
+								FTransformAsArray TotalPoseLayerChange;
+
+								for (int32 ChannelIndex = 0; ChannelIndex < 9; ++ChannelIndex)
+								{
+									TotalPoseLayerChange[ChannelIndex] = FMath::Abs(StartTransformSubtractBase[ChannelIndex] - EndTransformSubtractBase[ChannelIndex]);
+									PreviousValue[ChannelIndex] = StartTransformSubtractBase[ChannelIndex];
+								}
+								FTransform CT, NT;
+								FTransformAsArray CurrentTransform, NewTransform;
+								for (int32 FrameIndex = FrameStartIndex + 1; FrameIndex <= FrameEndIndex; ++FrameIndex)
+								{
+
+									const FFrameNumber FrameNumber = CurrentFrameTimes.CalculateFrame(FrameIndex);
+									FFrameTime GlobalTime(FrameNumber);
+									GlobalTime = LocalToRootTransform.TryTransformTime(GlobalTime).Get(GlobalTime); //player evals in root time so need to go back to it.
+
+									FMovieSceneContext MovieSceneContext = FMovieSceneContext(FMovieSceneEvaluationRange(GlobalTime, TickResolution), Sequencer->GetPlaybackStatus()).SetHasJumped(true);
+									Sequencer->GetEvaluationTemplate().EvaluateSynchronousBlocking(MovieSceneContext);
+									ControlRig->Evaluate_AnyThread();
+									for (int32 ChannelIndex = 0; ChannelIndex < 9; ++ChannelIndex)
+									{
+										if (FMath::IsNearlyZero(TotalPoseLayerChange[ChannelIndex], (1.e-4f)))
+										{
+											CurrentValue[ChannelIndex] = PreviousValue[ChannelIndex];
+										}
+										else if (FrameIndex < PercentageDifferences[ChannelIndex].Num())
+										{
+											double Value = PercentageDifferences[ChannelIndex][FrameIndex - 1];
+											const double ValueDelta = (TotalPoseLayerChange[ChannelIndex] / 100.0) * Value;
+											CurrentValue[ChannelIndex] = (EndTransformSubtractBase[ChannelIndex] > StartTransformSubtractBase[ChannelIndex]) ?
+												PreviousValue[ChannelIndex] + ValueDelta : PreviousValue[ChannelIndex] - ValueDelta;
+										}
+										else
+										{
+											CurrentValue[ChannelIndex] = StartTransformSubtractBase[ChannelIndex] + (EndTransformSubtractBase[ChannelIndex] - StartTransformSubtractBase[ChannelIndex]) * (FrameIndex - FrameStartIndex) / (FrameEndIndex - FrameStartIndex);
+										}
+										PreviousValue[ChannelIndex] = CurrentValue[ChannelIndex];
+
+									}
+									//get current transform of the base
+									CT = (*Transforms)->Transforms[FrameIndex];
+									CT = CT.GetRelativeTransform((*EvalCRandWT->ParentTransforms)[FrameIndex]);
+									CurrentTransform = FTransformAsArray(CT);
+									NewTransform = CurrentTransform + CurrentValue;
+									NT = NewTransform.AsTransform();;
+									Context.LocalTime = TickResolution.AsSeconds(FFrameTime(FrameNumber));
+									FRigControlValue Value = ControlRig->GetControlValueFromGlobalTransform(ControlElement->GetKey().Name, NT, TransformType);
+									NT = Value.GetAsTransform(ControlElement->Settings.ControlType, ControlElement->Settings.PrimaryAxis);
+									FEulerTransform EulerTransform(NT);;
+									UE::AIE::FSetTransformHelpers::SetControlTransform(EulerTransform, ControlRig, ControlElement, Context);
+
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	
+	//make sure to reset things
+	Sequencer->ForceEvaluate();
+	//we now need to make sure the control rigs are back up to date.
+	//we do this by going through the control rig tracks that the actors/rigs are dependent up
+
+	for (const TPair< UControlRig*, FControlRigAndWorldTransforms>& ControlRigAndWorldAgain : EvaluatingControlRigs)
+	{
+		if (UControlRig * ControlRig = ControlRigAndWorldAgain.Key)
+		{
+			ControlRig->Evaluate_AnyThread();
+			if (ControlRig->GetObjectBinding())
+			{
+				ControlRig->EvaluateSkeletalMeshComponent(0.0);
+			}
+		}
+	}
+}
+
+} //AIE
+} //UE
+
+
 bool UAnimLayers::AdjustmentBlendLayers(ISequencer* InSequencer, int32 LayerIndex)
 {
+	using namespace UE::AIE;
 	if (InSequencer == nullptr)
 	{
 		return false;
@@ -3339,11 +3755,11 @@ bool UAnimLayers::AdjustmentBlendLayers(ISequencer* InSequencer, int32 LayerInde
 	}
 	UAnimLayer* BaseLayer = AnimLayers[0];
 	UAnimLayer* AnimLayer = AnimLayers[LayerIndex];
-	const FFrameNumber Min =  TNumericLimits<FFrameNumber>::Lowest();
-	const FFrameNumber Max =  TNumericLimits<FFrameNumber>::Max();
+	const FFrameNumber Min = TNumericLimits<FFrameNumber>::Lowest();
+	const FFrameNumber Max = TNumericLimits<FFrameNumber>::Max();
 	TRange<FFrameNumber> Range(Min, Max);
 	FScopedTransaction Transaction(LOCTEXT("AdjustmentBlendLayer", "Adjustment Blend layer"), !GIsTransacting);
-	
+
 	Modify();
 	AnimLayer->Modify();
 
@@ -3352,35 +3768,46 @@ bool UAnimLayers::AdjustmentBlendLayers(ISequencer* InSequencer, int32 LayerInde
 	{
 		if (Pair.Key != nullptr)
 		{
-			for (FAnimLayerSectionItem& SectionItem : Pair.Value.SectionItems)
+			if (Pair.Key->IsA<UControlRig>())
 			{
-				if (SectionItem.Section.IsValid())
+				if (FAnimLayerItem* BaseLayerItem = BaseLayer->AnimLayerItems.Find(Pair.Key))
 				{
-					FAnimLayerSectionItem* BaseSectionItem = nullptr;
-					if (FAnimLayerItem* Owner = BaseLayer->AnimLayerItems.Find(Pair.Key))
-					{
-						BaseSectionItem = Owner->FindMatchingSectionItem(SectionItem.Section.Get());
+					AdjustmentBlendWorldSpace(InSequencer, *BaseLayerItem, Pair.Value);
+				}
+			}
+			else
+			{
 
-					}
-					if (BaseSectionItem && BaseSectionItem->Section.IsValid())
+				for (FAnimLayerSectionItem& SectionItem : Pair.Value.SectionItems)
+				{
+					if (SectionItem.Section.IsValid())
 					{
-						if (SectionItem.Section->IsActive())//active sections merge them
+						FAnimLayerSectionItem* BaseSectionItem = nullptr;
+						if (FAnimLayerItem* Owner = BaseLayer->AnimLayerItems.Find(Pair.Key))
 						{
-							TArrayView<FMovieSceneFloatChannel*> BaseFloatChannels = BaseSectionItem->Section->GetChannelProxy().GetChannels<FMovieSceneFloatChannel>();
-							TArrayView<FMovieSceneDoubleChannel*> BaseDoubleChannels = BaseSectionItem->Section->GetChannelProxy().GetChannels<FMovieSceneDoubleChannel>();
-							TArrayView<FMovieSceneFloatChannel*> LayerFloatChannels = SectionItem.Section->GetChannelProxy().GetChannels<FMovieSceneFloatChannel>();
-							TArrayView<FMovieSceneDoubleChannel*> LayerDoubleChannels = SectionItem.Section->GetChannelProxy().GetChannels<FMovieSceneDoubleChannel>();
-							SectionItem.Section->Modify();
-							
-							if (BaseDoubleChannels.Num() > 0)
+							BaseSectionItem = Owner->FindMatchingSectionItem(SectionItem.Section.Get());
+
+						}
+						if (BaseSectionItem && BaseSectionItem->Section.IsValid())
+						{
+							if (SectionItem.Section->IsActive())//active sections merge them
 							{
-								AdjustmentBlend<FMovieSceneDoubleChannel>(SectionItem.Section.Get(), BaseDoubleChannels,LayerDoubleChannels,  InSequencer);
+								TArrayView<FMovieSceneFloatChannel*> BaseFloatChannels = BaseSectionItem->Section->GetChannelProxy().GetChannels<FMovieSceneFloatChannel>();
+								TArrayView<FMovieSceneDoubleChannel*> BaseDoubleChannels = BaseSectionItem->Section->GetChannelProxy().GetChannels<FMovieSceneDoubleChannel>();
+								TArrayView<FMovieSceneFloatChannel*> LayerFloatChannels = SectionItem.Section->GetChannelProxy().GetChannels<FMovieSceneFloatChannel>();
+								TArrayView<FMovieSceneDoubleChannel*> LayerDoubleChannels = SectionItem.Section->GetChannelProxy().GetChannels<FMovieSceneDoubleChannel>();
+								SectionItem.Section->Modify();
+
+								if (BaseDoubleChannels.Num() > 0)
+								{
+									AdjustmentBlend<FMovieSceneDoubleChannel>(SectionItem.Section.Get(), BaseDoubleChannels, LayerDoubleChannels, InSequencer);
+								}
+								else if (BaseFloatChannels.Num() > 0)
+								{
+									AdjustmentBlend<FMovieSceneFloatChannel>(SectionItem.Section.Get(), BaseFloatChannels, LayerFloatChannels, InSequencer);
+								}
 							}
-							else if (BaseFloatChannels.Num() > 0)
-							{
-								AdjustmentBlend<FMovieSceneFloatChannel>(SectionItem.Section.Get(), BaseFloatChannels,LayerFloatChannels, InSequencer);
-							}
-						}	
+						}
 					}
 				}
 			}
@@ -3390,7 +3817,6 @@ bool UAnimLayers::AdjustmentBlendLayers(ISequencer* InSequencer, int32 LayerInde
 	InSequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
 	return true;
 }
-
 #undef LOCTEXT_NAMESPACE
 
 

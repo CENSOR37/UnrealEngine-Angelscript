@@ -90,6 +90,38 @@ FAutoConsoleVariableRef CVarThreadBlockTime(
 		TEXT("How long to block main IOS thread to make sure gamethread gets time.\n"),
 		ECVF_Default);
 
+FString GNotificationActivationProtocolKey = "activationProtocol";
+FAutoConsoleVariableRef CVarNotificationActivationProtocolKey(
+		TEXT("ios.notification.activationProtocolKey"),
+		GNotificationActivationProtocolKey,
+		TEXT("Notification data payload key that's associated with the activation protocol"),
+		ECVF_Default
+);
+
+#if !PLATFORM_TVOS
+bool GIOSDelayRotationUntilPresent = 1;
+FAutoConsoleVariableRef CVarDelayRotationUntilPresent(
+		TEXT("ios.DelayRotationUntilPresent"),
+		GIOSDelayRotationUntilPresent,
+		TEXT("Whether to delay device rotation handling until we have a frame available at the new orientation (default=1).\n"),
+		ECVF_Default);
+
+#if !UE_BUILD_SHIPPING
+static FAutoConsoleCommand CForceRotation(
+	TEXT("ios.ForceRotation"),
+	TEXT("Force a rotation with the integer representing a EDeviceScreenOrientation value passed as a parameter."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		if (Args.Num() > 0)
+		{
+			int32 RequestRotation = (int32)FCString::Atod(*Args[0]);
+			FPlatformMisc::SetAllowedDeviceOrientation((EDeviceScreenOrientation)RequestRotation);
+		}
+	}),
+	ECVF_Default);
+#endif
+#endif
+
 
 static void SignalHandler(int32 Signal, struct __siginfo* Info, void* Context)
 {
@@ -202,6 +234,10 @@ bool FIOSCoreDelegates::PassesPushNotificationFilters(NSDictionary* Payload)
 	});
 }
 
+@interface IOSNotificationHandler : NSObject
++(void)handleWhenReady:(UNNotification*)notification withCompletionHandler:(void (^)()) completionHandler;
+@end
+
 @interface IOSAppDelegate()
 
 // move private things from header to here
@@ -219,11 +255,11 @@ bool FIOSCoreDelegates::PassesPushNotificationFilters(NSDictionary* Payload)
 @synthesize AlertResponse;
 @synthesize bDeviceInPortraitMode;
 @synthesize bEngineInit;
+@synthesize bPlatformInit;
 @synthesize OSVersion;
 
 @synthesize Window;
 @synthesize IOSView;
-@synthesize SlateController;
 @synthesize timer;
 @synthesize IdleTimerEnableTimer;
 @synthesize IdleTimerEnablePeriod;
@@ -231,7 +267,6 @@ bool FIOSCoreDelegates::PassesPushNotificationFilters(NSDictionary* Payload)
 @synthesize AccessibilityCacheTimer;
 #endif
 @synthesize savedOpenUrlParameters;
-@synthesize BackgroundSessionEventCompleteDelegate;
 
 
 static IOSAppDelegate* CachedDelegate = nil;
@@ -291,7 +326,6 @@ static IOSAppDelegate* CachedDelegate = nil;
 #endif
 	[Window release];
 	[IOSView release];
-	[SlateController release];
 	[timer release];
 #if WITH_ACCESSIBILITY
 	if (AccessibilityCacheTimer != nil)
@@ -324,6 +358,11 @@ static IOSAppDelegate* CachedDelegate = nil;
 
     FTaskTagScope Scope(ETaskTag::EGameThread);
 
+	while(self.bIsSuspended || [UIApplication sharedApplication].applicationState != UIApplicationStateActive)
+	{
+		usleep(100);
+	}
+	
 	FAppEntry::Init();
 
 	// check for update on app store if cvar is enabled
@@ -350,6 +389,14 @@ static IOSAppDelegate* CachedDelegate = nil;
 #endif
 
 	self.bEngineInit = true;
+
+#if !PLATFORM_TVOS && !PLATFORM_VISIONOS
+	// Ask iOS to re-evaluate allowed orientations if we change the ios.DelayRotationUntilPresent
+	CVarDelayRotationUntilPresent->OnChangedDelegate().AddLambda([](IConsoleVariable* Variable)
+	{
+		[IOSAppDelegate UpdateSupportedInterfaceOrientations];
+	});
+#endif
 
 	// put a render thread job to turn off the splash screen after the first render flip
 	if (GShowSplashScreen)
@@ -454,7 +501,7 @@ static IOSAppDelegate* CachedDelegate = nil;
         }
 
         // drain the async task queue from the game thread
-        [FIOSAsyncTask ProcessAsyncTasks];
+        [FAppleAsyncTask ProcessAsyncTasks];
 	}
 
     dispatch_sync(dispatch_get_main_queue(),^
@@ -564,7 +611,7 @@ static IOSAppDelegate* CachedDelegate = nil;
 		UE_CLOG(InterruptionType == AVAudioSessionInterruptionTypeBegan, LogIOSAudioSession, Log, TEXT("AudioSession interruption notification: Began"));
 		UE_CLOG(InterruptionType == AVAudioSessionInterruptionTypeEnded, LogIOSAudioSession, Log, TEXT("AudioSession interruption notification: Ended"));
 
-		[FIOSAsyncTask CreateTaskWithBlock : ^ bool(void)
+		[FAppleAsyncTask CreateTaskWithBlock : ^ bool(void)
 		{
 			// the audio context should resume immediately after interrupt, if suspended
 			FAppEntry::ResetAudioContextResumeTime();
@@ -592,8 +639,10 @@ static IOSAppDelegate* CachedDelegate = nil;
 
 	[[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionRouteChangeNotification object : nil queue : nil usingBlock : ^ (NSNotification *notification)
 	{
+		UE_LOG(LogIOSAudioSession, Log, TEXT("AVAudioSessionRouteChange: UserInfo: [%s] CurrentRoute: [%s]"), *FString([[notification userInfo]description]), *FString([[[AVAudioSession sharedInstance] currentRoute] description]));
+
 		NSUInteger RouteChangeReason = [[[notification userInfo] objectForKey:AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue];
-		[FIOSAsyncTask CreateTaskWithBlock : ^ bool(void)
+		[FAppleAsyncTask CreateTaskWithBlock : ^ bool(void)
 		{
 			switch (RouteChangeReason)
 			{
@@ -958,23 +1007,43 @@ static IOSAppDelegate* CachedDelegate = nil;
 	return self.PendingActivationProtocol;
 }
 
+-(void)SetPendingActivationProtocol:(NSString *)NewProtocol
+{
+	static FTSTicker::FDelegateHandle ProtocolActivationTickerHandle;
+	self.PendingActivationProtocol = NewProtocol;
+
+	if ([self.PendingActivationProtocol length] != 0)
+	{
+		if (!ProtocolActivationTickerHandle.IsValid())
+		{
+			ProtocolActivationTickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
+				[self](float)
+				{
+					if (FCoreDelegates::OnActivatedByProtocol.IsBound())
+					{
+						FCoreDelegates::OnActivatedByProtocol.Broadcast(FString([[IOSAppDelegate GetDelegate] PendingActivationProtocol]), PLATFORMUSERID_NONE);
+
+						self.PendingActivationProtocol = @"";
+						ProtocolActivationTickerHandle.Reset();
+						return false; // remove from ticker
+					}
+
+					return true; // try again next tick
+				}
+			));
+		}
+	}
+	else if (ProtocolActivationTickerHandle.IsValid())
+	{
+		FTSTicker::RemoveTicker(ProtocolActivationTickerHandle);
+		ProtocolActivationTickerHandle.Reset();
+	}
+}
 
 - (NSProcessInfoThermalState)GetThermalState
 {
     return self.ThermalState;
 }
-
-- (UIViewController*) IOSController
-{
-	// walk the responder chain until we get to a VC
-	UIResponder *Responder = IOSView;
-	while (Responder != nil && ![Responder isKindOfClass:[UIViewController class]])
-	{
-		Responder = [Responder nextResponder];
-	}
-	return (UIViewController*)Responder;
-}
-
 
 bool GIsSuspended = 0;
 - (void)ToggleSuspend:(bool)bSuspend
@@ -991,6 +1060,9 @@ bool GIsSuspended = 0;
 	{
         FIOSPlatformRHIFramePacer::Resume();
 		FAppEntry::Resume();
+
+		// Check rotation state after returning from background
+		[self didRotate:nil];
 	}
     
 	if (IOSView && IOSView->bIsInitialized)
@@ -1019,6 +1091,7 @@ bool GIsSuspended = 0;
 {
 	self.bDeviceInPortraitMode = false;
 	self.bEngineInit = false;
+	self.bPlatformInit = false;
 
 	return YES;
 }
@@ -1042,6 +1115,12 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 	self.InterfaceOrientation = [self.Window.windowScene interfaceOrientation];
 	self.bDeviceInPortraitMode = UIInterfaceOrientationIsPortrait(self.InterfaceOrientation);
 	printf("========= This app is in %s mode\n", self.bDeviceInPortraitMode ? "PORTRAIT" : "LANDSCAPE");
+
+#if !PLATFORM_VISIONOS
+	// Register for device orientation changes
+	[[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(didRotate:) name:UIDeviceOrientationDidChangeNotification object:nil];
+#endif
 #endif
 
 	// check OS version to make sure we have the API
@@ -1076,6 +1155,8 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
         [self.Window addSubview: self.viewController.view];
         GShowSplashScreen = true;
     }
+#else
+	GShowSplashScreen = false;
 #endif
 
     timer = [NSTimer scheduledTimerWithTimeInterval: 0.05f target:self selector:@selector(timerForSplashScreen) userInfo:nil repeats:YES];
@@ -1089,9 +1170,6 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 #if !PLATFORM_TVOS && !PLATFORM_VISIONOS
 	UNUserNotificationCenter *Center = [UNUserNotificationCenter currentNotificationCenter];
 	Center.delegate = self;
-	// Register for device orientation changes
-	[[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(didRotate:) name:UIDeviceOrientationDidChangeNotification object:nil];
 
 #if !UE_BUILD_SHIPPING
 	// make a history buffer
@@ -1165,39 +1243,9 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 #if WITH_IOS_UNIVERSAL_LINKS
 -(BOOL)application:(UIApplication*)application continueUserActivity:(NSUserActivity*)userActivity restorationHandler:(void(^)(NSArray<id<UIUserActivityRestoring>>* _Nullable)) restorationHandler 
 {
-	static FTSTicker::FDelegateHandle ProtocolActivationTickerHandle;
-	
 	if ([userActivity.activityType isEqualToString:NSUserActivityTypeBrowsingWeb])
 	{
-		self.PendingActivationProtocol = userActivity.webpageURL.absoluteString;
-
-		if ([self.PendingActivationProtocol length] != 0)
-		{
-			if (!ProtocolActivationTickerHandle.IsValid())
-			{
-				ProtocolActivationTickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
-					[self](float)
-					{
-						if (FCoreDelegates::OnActivatedByProtocol.IsBound())
-						{
-							FCoreDelegates::OnActivatedByProtocol.Broadcast(FString([[IOSAppDelegate GetDelegate] PendingActivationProtocol]), PLATFORMUSERID_NONE);
-
-							self.PendingActivationProtocol = @"";
-							ProtocolActivationTickerHandle.Reset();
-							return false; // remove from ticker
-						}
-
-						return true; // try again next tick
-					}
-				));
-			}
-		}
-		else if (ProtocolActivationTickerHandle.IsValid())
-		{
-			FTSTicker::GetCoreTicker().RemoveTicker(ProtocolActivationTickerHandle);
-			ProtocolActivationTickerHandle.Reset();
-		}
-		
+		[self SetPendingActivationProtocol:userActivity.webpageURL.absoluteString];
 		return YES;
 	}
 	return NO;
@@ -1417,43 +1465,113 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 
 - (void) didRotate:(NSNotification *)notification
 {   
-#if !PLATFORM_TVOS &&!PLATFORM_VISIONOS
+#if !PLATFORM_TVOS && !PLATFORM_VISIONOS
 	// get the interface orientation
 	
 	if(GIsSuspended)
 	{
 		return;
 	}
-	
-	NSLog(@"didRotate orientation = %d", (int)[self.Window.windowScene interfaceOrientation]);
-	
-    UIInterfaceOrientation Orientation = [self.Window.windowScene interfaceOrientation];
-	self.InterfaceOrientation = Orientation;
-	
-    if (self.bEngineInit)
-    {
-		FFunctionGraphTask::CreateAndDispatchWhenReady([Orientation]()
-		{
-			FIOSApplication* Application = [IOSAppDelegate GetDelegate].IOSApplication;
-			Application->OrientationChanged(Orientation);
-			FCoreDelegates::ApplicationReceivedScreenOrientationChangedNotificationDelegate.Broadcast((int32)[IOSAppDelegate ConvertFromUIInterfaceOrientation:Orientation]);
 
-			//we also want to fire off the safe frame event
-			FCoreDelegates::OnSafeFrameChangedEvent.Broadcast();
-		}, TStatId(), NULL, ENamedThreads::GameThread);
+	if(!self.bPlatformInit)
+	{
+		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] didRotate ignoring call before bPlatformInit self.InterfaceOrientation=%d windowScene=%d device=%d\n"), self.InterfaceOrientation, (int)[self.Window.windowScene interfaceOrientation], (int)[UIDevice currentDevice].orientation);
+		return;
+	}
+
+	FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] didRotate self.InterfaceOrientation=%d windowScene=%d device=%d\n"), self.InterfaceOrientation, (int)[self.Window.windowScene interfaceOrientation], (int)[UIDevice currentDevice].orientation);
+	
+	UIInterfaceOrientationMask PotentialMask;
+	UIInterfaceOrientation NewOrientation = self.InterfaceOrientation;
+	bool bForceUpdate = false;
+	if (GIOSDelayRotationUntilPresent)
+	{
+		// Force a refresh if the current and cached orientations are not the same. This can happen at startup.
+		bForceUpdate = [self.Window.windowScene interfaceOrientation] != self.InterfaceOrientation;
+
+		UIInterfaceOrientationMask AllowedMask = [self.IOSController supportedInterfaceOrientations_Internal];
+
+		// See if we support the current device orientation
+		UIInterfaceOrientation PotentialOrientation = [IOSAppDelegate GetUIInterfaceOrientationFromUIDeviceOrientation: [UIDevice currentDevice].orientation];	
+		PotentialMask = [IOSAppDelegate GetMaskFromUIInterfaceOrientation: PotentialOrientation];
+		if (PotentialOrientation != UIInterfaceOrientationUnknown && (PotentialMask & AllowedMask) != 0)
+		{
+			FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] didRotate: using device orientation\n"));
+			NewOrientation = PotentialOrientation;
+		}
+		else
+		{
+			// If not, check if we support the current windowScene interfaceOrientation. It could have been programmatically set.
+			PotentialOrientation = [self.Window.windowScene interfaceOrientation];
+			PotentialMask = [IOSAppDelegate GetMaskFromUIInterfaceOrientation: PotentialOrientation];
+			if ((PotentialMask & AllowedMask) != 0)
+			{
+				NewOrientation = PotentialOrientation;
+				FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] didRotate: using windowScene interfaceOrientation\n"));
+			}
+			else
+			{			
+				// Force rotation to the first allowed orientation
+				if ((AllowedMask & UIInterfaceOrientationMaskLandscape) == UIInterfaceOrientationMaskLandscape)
+				{
+					FString PreferredLandscapeOrientation;
+					GConfig->GetString(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("PreferredLandscapeOrientation"), PreferredLandscapeOrientation, GEngineIni);
+					
+					// Preferred default is LandscapeRight as per 
+					if (PreferredLandscapeOrientation.Equals("LandscapeLeft"))
+					{
+						NewOrientation =  UIInterfaceOrientationLandscapeLeft;
+						PotentialMask = UIInterfaceOrientationMaskLandscapeLeft;
+					}
+					else
+					{
+						NewOrientation =  UIInterfaceOrientationLandscapeRight;
+						PotentialMask = UIInterfaceOrientationMaskLandscapeRight;
+					}
+				}
+				else if (AllowedMask & UIInterfaceOrientationMaskLandscapeRight)
+				{
+					NewOrientation =  UIInterfaceOrientationLandscapeRight;
+					PotentialMask = UIInterfaceOrientationMaskLandscapeRight;
+				}
+				else if (AllowedMask & UIInterfaceOrientationMaskLandscapeLeft)
+				{
+					NewOrientation =  UIInterfaceOrientationLandscapeLeft;
+					PotentialMask = UIInterfaceOrientationMaskLandscapeLeft;
+				}
+				else if (AllowedMask & UIInterfaceOrientationMaskPortrait)
+				{
+					NewOrientation = UIInterfaceOrientationPortrait;
+					PotentialMask = UIInterfaceOrientationMaskPortrait;
+				}
+				else if (AllowedMask & UIInterfaceOrientationMaskPortraitUpsideDown)
+				{
+					NewOrientation = UIInterfaceOrientationPortraitUpsideDown;
+					PotentialMask = UIInterfaceOrientationMaskPortraitUpsideDown;
+				}
+				FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] didRotate: using first allowed orientation %d mask %d (AllowedMask was %d)\n"), NewOrientation, PotentialMask, AllowedMask);
+			}
+		}
 	}
 	else
 	{
-		[FIOSAsyncTask CreateTaskWithBlock : ^ bool(void)
-		{
-			FIOSApplication* Application = [IOSAppDelegate GetDelegate].IOSApplication;
-			Application->OrientationChanged(Orientation);
-			FCoreDelegates::ApplicationReceivedScreenOrientationChangedNotificationDelegate.Broadcast((int32)[IOSAppDelegate ConvertFromUIInterfaceOrientation:Orientation]);
+		NewOrientation = [self.Window.windowScene interfaceOrientation];
+	}
 
-			//we also want to fire off the safe frame event
-			FCoreDelegates::OnSafeFrameChangedEvent.Broadcast();
-			return true;
-		}];
+	if (self.InterfaceOrientation != NewOrientation || bForceUpdate)
+	{
+		static int32 Count=0;
+		int LocalCount = ++Count;
+		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] didRotate: rotating to new orientation %d, count %d\n"), (int32)NewOrientation, LocalCount);
+
+		self.InterfaceOrientation = NewOrientation;
+		FIOSApplication* Application = self.IOSApplication;
+		
+		FFunctionGraphTask::CreateAndDispatchWhenReady([NewOrientation, Application, LocalCount]()
+		{
+			FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] didRotate: calling OrientationChanged(%d) from GT, count %d"), (int32)NewOrientation, LocalCount);
+			Application->OrientationChanged(NewOrientation);
+		}, TStatId(), NULL, ENamedThreads::GameThread);
 	}
 #endif
 }
@@ -1486,7 +1604,7 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 		self.CommandLineParseTimer = nil;
 	}
 	
-	//    Save openurl infomation before engine initialize.
+	//    Save openurl information before engine initialize.
 	//    When engine is done ready, running like previous. ( if OnOpenUrl is bound on game source. )
 	if (self.bEngineInit)
 	{
@@ -1624,7 +1742,13 @@ FCriticalSection RenderSuspend;
 
 	FEmbeddedCommunication::KeepAwake(TEXT("Background"), false);
 
-	[FIOSAsyncTask CreateTaskWithBlock : ^ bool(void)
+	__block UIBackgroundTaskIdentifier BackgroundTaskId = UIBackgroundTaskInvalid;	
+	BackgroundTaskId = [[UIApplication sharedApplication] beginBackgroundTaskWithExpirationHandler:^{
+		UE_LOG(LogIOS, Warning, TEXT("Background task expired before completing FCoreDelegates::ApplicationWillEnterBackgroundDelegate broadcast"));
+        [[UIApplication sharedApplication] endBackgroundTask: BackgroundTaskId];
+    }];
+	
+	[FAppleAsyncTask CreateTaskWithBlock : ^ bool(void)
 	{
 		// the audio context should resume immediately after interrupt, if suspended
 		FAppEntry::ResetAudioContextResumeTime();
@@ -1632,6 +1756,7 @@ FCriticalSection RenderSuspend;
 		FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Broadcast();
 	
 		FEmbeddedCommunication::AllowSleep(TEXT("Background"));
+        [[UIApplication sharedApplication] endBackgroundTask: BackgroundTaskId];
 		return true;
 	}];
 }
@@ -1644,7 +1769,7 @@ FCriticalSection RenderSuspend;
 	/*
 	 Called as part of the transition from the background to the inactive state; here you can undo many of the changes made on entering the background.
 	 */
-	[FIOSAsyncTask CreateTaskWithBlock : ^ bool(void)
+	[FAppleAsyncTask CreateTaskWithBlock : ^ bool(void)
 	{
 		// the audio context should resume immediately after interrupt, if suspended
 		FAppEntry::ResetAudioContextResumeTime();
@@ -1659,6 +1784,19 @@ FCriticalSection RenderSuspend;
 extern double GCStartTime;
 - (void)applicationDidBecomeActive:(UIApplication *)application
 {
+#if !UE_BUILD_SHIPPING
+	if (FParse::Param(FCommandLine::Get(), TEXT("metalshadervalidation")))
+	{
+		FPlatformMisc::SetEnvironmentVar(TEXT("MTL_SHADER_VALIDATION"), TEXT("1"));
+		FPlatformMisc::SetEnvironmentVar(TEXT("MTL_SHADER_VALIDATION_DEFAULT_STATE"), TEXT("none"));
+	}
+	
+	if (FParse::Param(FCommandLine::Get(), TEXT("metalapivalidation")))
+	{
+		FPlatformMisc::SetEnvironmentVar(TEXT("MTL_DEBUG_LAYER"), TEXT("1"));
+	}
+#endif
+	
 	FIOSCoreDelegates::OnDidBecomeActive.Broadcast();
 	
 	UE::GC::Private::SetSkipDestroy(false);
@@ -1707,11 +1845,10 @@ extern double GCStartTime;
 	 Save data if appropriate.
 	 See also applicationDidEnterBackground:.
 	 */
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	FCoreDelegates::ApplicationWillTerminateDelegate.Broadcast();
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	
-	FCoreDelegates::GetApplicationWillTerminateDelegate().Broadcast();
+	if (!UE::IsGCLocked())
+	{
+		FCoreDelegates::GetApplicationWillTerminateDelegate().Broadcast();
+	}
     
     // note that we are shutting down
     // TODO: fix the reason why we are hanging when asked to shutdown
@@ -1754,7 +1891,7 @@ extern double GCStartTime;
 - (void)application:(UIApplication *)application handleEventsForBackgroundURLSession:(NSString *)identifier completionHandler:(void(^)(void))completionHandler
 {
     //Save off completionHandler so that a future call to FCoreDelegates::ApplicationBackgroundSessionEventsAllSentDelegate can execute it
-    self.BackgroundSessionEventCompleteDelegate = completionHandler;
+	[FBackgroundURLSessionHandler::BackgroundSessionEventCompleteDelegateMap setObject:completionHandler forKey:identifier];
     
     // Invoke background session with this identifier if needed to handle these events
 	FString Id(identifier);
@@ -1826,11 +1963,71 @@ extern double GCStartTime;
 	}
 }
 
-void HandleReceivedNotification(UNNotification* notification)
++(UIInterfaceOrientation) GetUIInterfaceOrientationFromUIDeviceOrientation:(UIDeviceOrientation)Orientation
+{
+	switch(Orientation)
+	{
+		default:
+		case UIDeviceOrientationUnknown : return UIInterfaceOrientationUnknown; break;
+		case UIDeviceOrientationPortrait : return UIInterfaceOrientationPortrait; break;
+		case UIDeviceOrientationPortraitUpsideDown : return UIInterfaceOrientationPortraitUpsideDown; break;
+		// Note UIDeviceOrientation and UIInterfaceOrientation have have lansdcape left and right switched
+		// https://developer.apple.com/documentation/uikit/uiinterfaceorientation
+		case UIDeviceOrientationLandscapeLeft : return UIInterfaceOrientationLandscapeRight; break;
+		case UIDeviceOrientationLandscapeRight : return UIInterfaceOrientationLandscapeLeft; break;
+	}
+}
+
++(UIInterfaceOrientationMask) GetMaskFromUIInterfaceOrientation:(UIInterfaceOrientation)Orientation
+{
+	switch(Orientation)
+	{
+		default:
+		case UIInterfaceOrientationUnknown : return UIInterfaceOrientationMaskAll; break;
+		case UIInterfaceOrientationPortrait : return UIInterfaceOrientationMaskPortrait; break;
+		case UIInterfaceOrientationPortraitUpsideDown : return UIInterfaceOrientationMaskPortraitUpsideDown; break;
+		case UIInterfaceOrientationLandscapeLeft : return UIInterfaceOrientationMaskLandscapeLeft; break;
+		case UIInterfaceOrientationLandscapeRight : return UIInterfaceOrientationMaskLandscapeRight; break;
+	}
+}
+
++(UIInterfaceOrientationMask) GetMaskFromEDeviceScreenOrientation:(EDeviceScreenOrientation)Orientation
+{
+	switch(Orientation)
+	{
+		default:
+		case EDeviceScreenOrientation::Unknown : return UIInterfaceOrientationMaskAll; break;
+		case EDeviceScreenOrientation::Portrait : return UIInterfaceOrientationMaskPortrait; break;
+		case EDeviceScreenOrientation::PortraitUpsideDown : return UIInterfaceOrientationMaskPortraitUpsideDown; break;
+		case EDeviceScreenOrientation::LandscapeLeft : return UIInterfaceOrientationMaskLandscapeLeft; break;
+		case EDeviceScreenOrientation::LandscapeRight : return UIInterfaceOrientationMaskLandscapeRight; break;
+	}
+}
+
++(void)UpdateSupportedInterfaceOrientations;
+{
+	dispatch_async(dispatch_get_main_queue(),
+	^{
+		if (@available(iOS 16.0, visionOS 1.0, *))
+		{
+			[[IOSAppDelegate GetDelegate].IOSController setNeedsUpdateOfSupportedInterfaceOrientations];
+		}
+		else
+		{
+// Deprecated iOS16 - suppress warning if deployment target	>= iOS16
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+			[UIViewController attemptRotationToDeviceOrientation];
+#pragma clang diagnostic pop
+		}
+	});
+}
+
+static bool HandleReceivedNotification(UNNotification* notification)
 {
 	bool IsLocal = false;
-	
-	if ([IOSAppDelegate GetDelegate].bEngineInit)
+	bool IsReadyToHandle = [IOSAppDelegate GetDelegate].bEngineInit;
+	if (IsReadyToHandle)
 	{
 		NSString* NotificationType = (NSString*)[notification.request.content.userInfo objectForKey: @"NotificationType"];
 		if(NotificationType != nullptr)
@@ -1891,6 +2088,7 @@ void HandleReceivedNotification(UNNotification* notification)
 														   }, TStatId(), NULL, ENamedThreads::GameThread);
 		}
 	}
+	return IsReadyToHandle;
 }
 
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
@@ -1898,9 +2096,7 @@ void HandleReceivedNotification(UNNotification* notification)
 		 withCompletionHandler:(void (^)(UNNotificationPresentationOptions options))completionHandler
 {
 	// Received notification while app is in the foreground
-	HandleReceivedNotification(notification);
-	
-	completionHandler(UNNotificationPresentationOptionNone);
+	[IOSNotificationHandler handleWhenReady:notification withCompletionHandler:^{ completionHandler(UNNotificationPresentationOptionNone); }];
 }
 
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
@@ -1921,13 +2117,21 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
 			FAppEntry::gLaunchLocalNotificationActivationEvent = FString(activationEvent);
 			FAppEntry::gLaunchLocalNotificationFireDate = FMath::TruncToInt([response.notification.date timeIntervalSince1970]);
 		}
+		
+		// Try to find the activation protocol
+		id ActivationProtocolId = userInfo[(NSString*)FPlatformString::TCHARToCFString(*GNotificationActivationProtocolKey)];
+		if ([ActivationProtocolId isKindOfClass:[NSString class]])
+		{
+			NSString* ActivationProtocol = ActivationProtocolId;
+			[self SetPendingActivationProtocol:ActivationProtocol];
+		}
 	}
 	
-	HandleReceivedNotification(response.notification);
-	
-	completionHandler();
+	[IOSNotificationHandler handleWhenReady:response.notification withCompletionHandler:completionHandler];
 }
 
+#else
+static bool HandleReceivedNotification(UNNotification* notification) { return true; }
 #endif
 
 /**
@@ -2062,7 +2266,7 @@ CORE_API bool IOSShowDashboardUI()
     
     // Battery level is from 0.0 to 1.0, get it in terms of 0-100
     self.BatteryLevel = ((int)([Device batteryLevel] * 100));
-	[FIOSAsyncTask CreateTaskWithBlock : ^ bool(void)
+	[FAppleAsyncTask CreateTaskWithBlock : ^ bool(void)
 	{
 		UE_LOG(LogIOS, Display, TEXT("Battery Level Changed: %d"), self.BatteryLevel);
 		return true;
@@ -2076,7 +2280,7 @@ CORE_API bool IOSShowDashboardUI()
     UIDevice* Device = [UIDevice currentDevice];
     UIDeviceBatteryState State = Device.batteryState;
     self.bBatteryState = State == UIDeviceBatteryStateUnplugged || State == UIDeviceBatteryStateUnknown;
-	[FIOSAsyncTask CreateTaskWithBlock : ^ bool(void)
+	[FAppleAsyncTask CreateTaskWithBlock : ^ bool(void)
 	{
 		UE_LOG(LogIOS, Display, TEXT("Battery State Changed: %d"), self.bBatteryState);
 		return true;
@@ -2099,7 +2303,7 @@ CORE_API bool IOSShowDashboardUI()
         case NSProcessInfoThermalStateCritical:	Severity = FCoreDelegates::ETemperatureSeverity::Critical; Level = TEXT("Critical"); break;
     }
     
-    [FIOSAsyncTask CreateTaskWithBlock : ^ bool(void)
+    [FAppleAsyncTask CreateTaskWithBlock : ^ bool(void)
      {
         UE_LOG(LogIOS, Display, TEXT("Temperature Changed: %s"), *Level);
         FCoreDelegates::OnTemperatureChange.Broadcast(Severity);
@@ -2111,7 +2315,7 @@ CORE_API bool IOSShowDashboardUI()
 -(void)lowPowerModeChanged:(NSNotification *)notification
 {
 #if !PLATFORM_TVOS
-    [FIOSAsyncTask CreateTaskWithBlock : ^ bool(void)
+    [FAppleAsyncTask CreateTaskWithBlock : ^ bool(void)
      {
         bool bInLowPowerMode = [[NSProcessInfo processInfo] isLowPowerModeEnabled];
         UE_LOG(LogIOS, Display, TEXT("Low Power Mode Changed: %d"), bInLowPowerMode);
@@ -2126,4 +2330,54 @@ CORE_API bool IOSShowDashboardUI()
 	return Window;
 }
 
+@end
+
+@implementation IOSNotificationHandler
+{
+	UNNotification* notification;
+	void (^completionHandler)();
+	int retryCount;
+}
+
++(void)handleWhenReady:(UNNotification*)notification withCompletionHandler:(void (^)()) completionHandler
+{
+	[[[[IOSNotificationHandler alloc] initWithNotification:notification andCompletionHandler:completionHandler] autorelease] handle];
+}
+
+-(id)initWithNotification:(UNNotification*)_notification andCompletionHandler:(void (^)()) _completionHandler
+{
+	self = [super init];
+	if(self)
+	{
+		completionHandler = [_completionHandler copy];
+		notification = [_notification retain];
+		retryCount = 0;
+	}
+	return self;
+}
+
+-(void)dealloc
+{
+	[completionHandler release];
+	[notification release];
+	[super dealloc];
+}
+
+-(void)handle
+{
+	if (HandleReceivedNotification(notification))
+	{
+		completionHandler();
+	}
+	// retry for up to 10s
+	else if(++retryCount <= 100)
+	{
+		[self performSelector:@selector(handle) withObject:nil afterDelay:0.1];
+	}
+	else
+	{
+		UE_LOG(LogIOS, Warning, TEXT("Failed to deliver notification after retrying for 10 seconds."));
+
+	}
+}
 @end

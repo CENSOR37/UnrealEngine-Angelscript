@@ -24,7 +24,7 @@ public:
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs
-		, const FNavigationToolItemRef& InItem
+		, const FNavigationToolViewModelPtr& InItem
 		, const TSharedRef<SNavigationToolTreeRow>& InRowWidget);
 
 	bool IsReadOnly() const;
@@ -45,10 +45,8 @@ public:
 
 	virtual const FInlineEditableTextBlockStyle* GetTextBlockStyle() const;
 
-	virtual FSlateColor GetForegroundColor() const;
-
 protected:
-	FNavigationToolItemWeakPtr WeakItem;
+	FNavigationToolViewModelWeakPtr WeakItem;
 
 	TWeakPtr<INavigationToolView> WeakView;
 

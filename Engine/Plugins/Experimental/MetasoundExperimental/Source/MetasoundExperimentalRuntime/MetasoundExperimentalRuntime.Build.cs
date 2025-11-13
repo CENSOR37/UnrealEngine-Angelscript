@@ -8,6 +8,10 @@ public class MetasoundExperimentalRuntime : ModuleRules
 	{
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
 
+		// PLEASE DO NOT ADD AN ENGINE DEPENDENCY HERE!
+		// HORDE DOES NOT CATCH IT EITHER
+		// RUN: .build program AudioUnitTests
+		// RUN (ushell): .build program AudioUnitTests OR build in VS
 		PublicDependencyModuleNames.AddRange(
 			new string[]
 			{
@@ -25,14 +29,25 @@ public class MetasoundExperimentalRuntime : ModuleRules
 			PublicDependencyModuleNames.Add("CoreUObject");
 		}
 		
+		// PLEASE DO NOT ADD AN ENGINE DEPENDENCY HERE!
+		// HORDE DOES NOT CATCH IT EITHER
+		// RUN (ushell): .build program AudioUnitTests OR build in VS
 		PrivateDependencyModuleNames.AddRange(
 			new string[]
 			{
 				"Core",
 				"MetasoundGraphCore",
 				"MetasoundFrontend",
-				"MetasoundStandardNodes"
+				"MetasoundStandardNodes",
+				"SignalProcessing"
 			}
 		);
+
+		PrivateDefinitions.AddRange(
+			new string[]
+			{
+				"METASOUND_PLUGIN=MetasoundExperimental",
+				"METASOUND_MODULE=MetasoundExperimentalRuntime"
+			});
 	}
 }

@@ -9,6 +9,8 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeMacroInstance.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeStaticString.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeParameter)
+
 class UCustomizableObjectNodeRemapPins;
 
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
@@ -28,6 +30,12 @@ void UCustomizableObjectNodeParameter::AllocateDefaultPins(UCustomizableObjectNo
 }
 
 
+bool UCustomizableObjectNodeParameter::IsAffectedByLOD() const
+{
+	return false;
+}
+
+
 void UCustomizableObjectNodeParameter::BackwardsCompatibleFixup(int32 CustomizableObjectCustomVersion)
 {
 	Super::BackwardsCompatibleFixup(CustomizableObjectCustomVersion);
@@ -42,28 +50,30 @@ void UCustomizableObjectNodeParameter::BackwardsCompatibleFixup(int32 Customizab
 }
 
 
+bool UCustomizableObjectNodeParameter::CanRenamePin(const UEdGraphPin& Pin) const
+{
+	return Pin.PinType.PinCategory == UEdGraphSchema_CustomizableObject::PC_String;
+}
+
+
+FText UCustomizableObjectNodeParameter::GetPinEditableName(const UEdGraphPin& Pin) const
+{
+	return FText::FromString(GetParameterName());
+}
+
+
+void UCustomizableObjectNodeParameter::SetPinEditableName(const UEdGraphPin& Pin, const FText& InValue)
+{
+	SetParameterName(InValue.ToString());
+}
+
+
 FText UCustomizableObjectNodeParameter::GetNodeTitle(ENodeTitleType::Type TitleType) const
 {
-	FText NodeTitle;
-	const UEdGraphPin* ParamNamePin = NamePin.Get();
 	FFormatNamedArguments Args;
-	Args.Add(TEXT("ParameterName"), FText::FromString(ParameterName));
 	Args.Add(TEXT("Type"), UEdGraphSchema_CustomizableObject::GetPinCategoryFriendlyName(GetCategory()));
 
-	if (TitleType == ENodeTitleType::ListView || (ParamNamePin && ParamNamePin->LinkedTo.Num()))
-	{
-		NodeTitle = LOCTEXT("ParameterTitle_ListView", "{Type} Parameter");
-	}
-	else if (TitleType == ENodeTitleType::EditableTitle)
-	{
-		NodeTitle = LOCTEXT("ParameterTitle_EditableTitle", "{ParameterName}");
-	}
-	else
-	{
-		NodeTitle = LOCTEXT("ParameterTitle_Title", "{ParameterName}\n{Type} Parameter");
-	}
-
-	return FText::Format(NodeTitle, Args);
+	return FText::Format(LOCTEXT("ParameterTitle_ListView", "{Type} Parameter"), Args);
 }
 
 
@@ -88,22 +98,9 @@ void UCustomizableObjectNodeParameter::OnRenameNode(const FString& NewName)
 }
 
 
-bool UCustomizableObjectNodeParameter::GetCanRenameNode() const
-{
-	const UEdGraphPin* ParamNamePin = NamePin.Get();
-
-	if (ParamNamePin && ParamNamePin->LinkedTo.Num())
-	{
-		return false;
-	}
-
-	return true;
-}
-
-
 void UCustomizableObjectNodeParameter::PinConnectionListChanged(UEdGraphPin* Pin)
 {
-	if (Pin == NamePin)
+	if (Pin == NamePin.Get())
 	{
 		GetGraph()->NotifyGraphChanged();
 	}

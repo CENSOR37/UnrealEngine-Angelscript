@@ -32,8 +32,6 @@
 #include "ChaosDebugDraw/ChaosDDScene.h"
 #include "ChaosDebugDraw/ChaosDDTimeline.h"
 
-//UE_DISABLE_OPTIMIZATION
-
 namespace Chaos
 {
 #if !UE_BUILD_SHIPPING
@@ -105,21 +103,62 @@ namespace Chaos
 		bool DoFinalProbeNarrowPhase = true;
 		FAutoConsoleVariableRef CVarDoFinalProbeNarrowPhase(TEXT("p.Chaos.Solver.DoFinalProbeNarrowPhase"), DoFinalProbeNarrowPhase, TEXT(""));
 
+		// Gets incremented when one of the Inertia Conditioning CVars changes so we can refresh the system.
+		// Uses a change counter rather than a boolean to handle multiple Evolutions (e.g., Client+Server PIE)
+		int32 ChaosSolverInertiaConditioningEpoch = 0;
+		FConsoleVariableDelegate OnInertiaConditioningCVarChangedDelegate = FConsoleVariableDelegate::CreateLambda([](IConsoleVariable*) { ++ChaosSolverInertiaConditioningEpoch; });
+
 		// Enable inertia conditioning for joint and collisions stabilization for small and thin objects
 		bool bChaosSolverInertiaConditioningEnabled = true;
-		FAutoConsoleVariableRef  CVarChaosSolverInertiaConditioningEnabled(TEXT("p.Chaos.Solver.InertiaConditioning.Enabled"), bChaosSolverInertiaConditioningEnabled, TEXT("Enable/Disable constraint stabilization through inertia conditioning"));
+		FAutoConsoleVariableRef  CVarChaosSolverInertiaConditioningEnabled(
+			TEXT("p.Chaos.Solver.InertiaConditioning.Enabled"), 
+			bChaosSolverInertiaConditioningEnabled, 
+			TEXT("Enable/Disable constraint stabilization through inertia conditioning"), 
+			OnInertiaConditioningCVarChangedDelegate);
 
 		// The largest joint error we expect to resolve in a moderately stable way
 		FRealSingle ChaosSolverInertiaConditioningDistance = 20;
-		FAutoConsoleVariableRef  CVarChaosSolverInertiaConditioningDistance(TEXT("p.Chaos.Solver.InertiaConditioning.Distance"), ChaosSolverInertiaConditioningDistance, TEXT("An input to inertia conditioning system. The joint distance error which needs to be stable (generate a low rotation)."));
+		FAutoConsoleVariableRef  CVarChaosSolverInertiaConditioningDistance(
+			TEXT("p.Chaos.Solver.InertiaConditioning.Distance"), 
+			ChaosSolverInertiaConditioningDistance, 
+			TEXT("An input to inertia conditioning system. The joint distance error which needs to be stable (generate a low rotation)."), 
+			OnInertiaConditioningCVarChangedDelegate);
 
-		// The ratio of joint error correction that comes from particle rotation versus translation
-		FRealSingle ChaosSolverInertiaConditioningRotationRatio = 2;
-		FAutoConsoleVariableRef  CVarChaosSolverInertiaConditioningRotationRatio(TEXT("p.Chaos.Solver.InertiaConditioning.RotationRatio"), ChaosSolverInertiaConditioningRotationRatio, TEXT("An input to inertia conditioning system. The maximum ratio of joint correction from rotation versus translation"));
+		// The ratio of joint error correction that comes from particle rotation versus translation.
+		// NOTE: A value of 2.5 means that spheres (and cubes) are not effected by inertia conditioning (unless they have constraints outside their bounds).
+		FRealSingle ChaosSolverInertiaConditioningRotationRatio = 2.5f;
+		FAutoConsoleVariableRef  CVarChaosSolverInertiaConditioningRotationRatio(
+			TEXT("p.Chaos.Solver.InertiaConditioning.RotationRatio"), 
+			ChaosSolverInertiaConditioningRotationRatio, 
+			TEXT("An input to inertia conditioning system. The maximum ratio of joint correction from rotation versus translation"), 
+			OnInertiaConditioningCVarChangedDelegate);
 
 		// If > 1, limits the inverse inertia components to be mo more than this multiple of the smallest component. Makes the objects more round. Set to 0 to disable.
 		FRealSingle ChaosSolverMaxInvInertiaComponentRatio = 0;
-		FAutoConsoleVariableRef  CVarChaosSolverInertiaConditioningMaxInvInertiaComponentRatio(TEXT("p.Chaos.Solver.InertiaConditioning.MaxInvInertiaComponentRatio"), ChaosSolverMaxInvInertiaComponentRatio, TEXT("An input to inertia conditioning system. The largest inertia component must be at least least multiple of the smallest component"));
+		FAutoConsoleVariableRef  CVarChaosSolverInertiaConditioningMaxInvInertiaComponentRatio(
+			TEXT("p.Chaos.Solver.InertiaConditioning.MaxInvInertiaComponentRatio"),
+			ChaosSolverMaxInvInertiaComponentRatio,
+			TEXT("An input to inertia conditioning system. The largest inertia component must be at least least multiple of the smallest component"), 
+			OnInertiaConditioningCVarChangedDelegate);
+
+		// NOTE: ChaosInertiaConditioningInvInertiaTolerance of 1e-4 effectively disables inertia conditioning for medium and larger object.
+		// If you want inertia conditioning on large objects, make ChaosInertiaConditioningInvInertiaTolerance very small (say, 1e-30).
+		FInertiaConditioningTolerances ChaosInertiaConditioningTolerances = FInertiaConditioningTolerances();
+		FAutoConsoleVariableRef  CVarChaosInertiaConditioningInvMassTolerance(
+			TEXT("p.Chaos.InertiaConditioning.InvMassTolerance"),
+			ChaosInertiaConditioningTolerances.InvMassTolerance,
+			TEXT("Inertia conditioning is disabled for objects with inverse mass less than this."),
+			OnInertiaConditioningCVarChangedDelegate);
+		FAutoConsoleVariableRef  CVarChaosInertiaConditioningInvInertiaTolerance(
+			TEXT("p.Chaos.InertiaConditioning.InvInertiaTolerance"),
+			ChaosInertiaConditioningTolerances.InvInertiaTolerance,
+			TEXT("Inertia conditioning is disabled for objects with inverse inertia less than this. The default value disables Inertia Conditioing for mediums to large objects."),
+			OnInertiaConditioningCVarChangedDelegate);
+		FAutoConsoleVariableRef  CVarChaosInertiaConditioningExtentTolerance(
+			TEXT("p.Chaos.InertiaConditioning.ExtentTolerance"),
+			ChaosInertiaConditioningTolerances.ExtentTolerance,
+			TEXT("Inertia conditioning is disabled for objects with dimensions smaller than this."),
+			OnInertiaConditioningCVarChangedDelegate);
 
 		// Collision modifiers are run after the CCD rewind and manifold regeneration because the CCD "contact" data is only used to rewind the particle 
 		// and we regenerate the manifold at that new position. Running the modifier callback before CCD rewind would mean that the user does not have 
@@ -488,6 +527,7 @@ void FPBDRigidsEvolutionGBF::UpdateCollisionSolverType()
 
 void FPBDRigidsEvolutionGBF::AdvanceOneTimeStepImpl(const FReal Dt, const FSubStepInfo& SubStepInfo)
 {
+	CSV_SCOPED_TIMING_STAT(PhysicsVerbose, StepSolver_AdvanceOneTimeStepImpl);
 	SCOPE_CYCLE_COUNTER(STAT_Evolution_AdvanceOneTimeStep);
 
 	//for now we never allow solver to schedule more than two tasks back to back
@@ -524,45 +564,60 @@ void FPBDRigidsEvolutionGBF::AdvanceOneTimeStepImpl(const FReal Dt, const FSubSt
 	}
 #endif
 
-	if (PreIntegrateCallback != nullptr)
+	
 	{
-		SCOPE_CYCLE_COUNTER(STAT_Evolution_PreIntegrateCallback);
-		PreIntegrateCallback(Dt);
+		QUICK_SCOPE_CYCLE_COUNTER(STAT_Evolution_StepSolver_IntegrateKinematicSpatial);
+		CSV_SCOPED_TIMING_STAT(PhysicsVerbose, StepSolver_IntegrateKinematicSpatial);
+		if (PreIntegrateCallback != nullptr)
+		{
+			SCOPE_CYCLE_COUNTER(STAT_Evolution_PreIntegrateCallback);
+			PreIntegrateCallback(Dt);
+		}
+
+		{
+			SCOPE_CYCLE_COUNTER(STAT_Evolution_Integrate);
+			CSV_SCOPED_TIMING_STAT(PhysicsVerbose, StepSolver_Integrate);
+			Integrate(Dt);
+		}
+
+		{
+			if (CaptureRewindKinematicTarget)
+			{
+				CaptureRewindKinematicTarget(Particles.GetActiveMovingKinematicParticlesView());
+			}
+
+			SCOPE_CYCLE_COUNTER(STAT_Evolution_KinematicTargets);
+			CSV_SCOPED_TIMING_STAT(PhysicsVerbose, StepSolver_KinematicTargets);
+			ApplyKinematicTargets(Dt, SubStepInfo.PseudoFraction);
+		}
+
+		if (PostIntegrateCallback != nullptr)
+		{
+			SCOPE_CYCLE_COUNTER(STAT_Evolution_PostIntegrateCallback);
+			PostIntegrateCallback(Dt);
+		}
+
+		{
+			SCOPE_CYCLE_COUNTER(STAT_Evolution_UpdateConstraintPositionBasedState);
+			CSV_SCOPED_TIMING_STAT(PhysicsVerbose, StepSolver_UpdateConstraintPositionBasedState);
+			UpdateConstraintPositionBasedState(Dt);
+		}
+		{
+			SCOPE_CYCLE_COUNTER(STAT_Evolution_ComputeIntermediateSpatialAcceleration);
+			CSV_SCOPED_TIMING_STAT(PhysicsVerbose, StepSolver_ComputeIntermediateSpatialAcceleration);
+			Base::ComputeIntermediateSpatialAcceleration();
+		}
+		TaskDispatcher.WaitTaskEndSpatial(); 
 	}
 
-	{
-		SCOPE_CYCLE_COUNTER(STAT_Evolution_Integrate);
-		CSV_SCOPED_TIMING_STAT(PhysicsVerbose, StepSolver_Integrate);
-		Integrate(Dt);
-	}
-
-	{
-		SCOPE_CYCLE_COUNTER(STAT_Evolution_KinematicTargets);
-		CSV_SCOPED_TIMING_STAT(PhysicsVerbose, StepSolver_KinematicTargets);
-		ApplyKinematicTargets(Dt, SubStepInfo.PseudoFraction);
-	}
-
-	{
-		CVD_SCOPE_TRACE_SOLVER_STEP(CVDDC_PostIntegrate, TEXT("Post Integrate"));
-		CVD_TRACE_PARTICLES_SOA(Particles, &Clustering);
-	}
-
-	if (PostIntegrateCallback != nullptr)
-	{
-		SCOPE_CYCLE_COUNTER(STAT_Evolution_PostIntegrateCallback);
-		PostIntegrateCallback(Dt);
-	}
-
-	{
-		SCOPE_CYCLE_COUNTER(STAT_Evolution_UpdateConstraintPositionBasedState);
-		CSV_SCOPED_TIMING_STAT(PhysicsVerbose, StepSolver_UpdateConstraintPositionBasedState);
-		UpdateConstraintPositionBasedState(Dt);
-	}
-	{
-		SCOPE_CYCLE_COUNTER(STAT_Evolution_ComputeIntermediateSpatialAcceleration);
-		CSV_SCOPED_TIMING_STAT(PhysicsVerbose, StepSolver_ComputeIntermediateSpatialAcceleration);
-		Base::ComputeIntermediateSpatialAcceleration();
-	}
+#if WITH_CHAOS_VISUAL_DEBUGGER
+		if (FChaosVisualDebuggerTrace::IsTracing())
+		{
+			WaitIntegrationComplete();
+			CVD_SCOPE_TRACE_SOLVER_STEP(CVDDC_PostIntegrate, TEXT("Post Integrate"));
+			CVD_TRACE_PARTICLES_SOA(Particles, &Clustering);
+		}
+#endif
 
 	// Collision detection is sensitive to duplication bugs in the particle views
 	// so this is here to help us track them down when they happen
@@ -668,13 +723,12 @@ void FPBDRigidsEvolutionGBF::AdvanceOneTimeStepImpl(const FReal Dt, const FSubSt
 	}
 
 	// Assign all islands to a set of groups. Each group is solved in parallel with the others.
-	int32 NumGroups = 0;
 	{
 		SCOPE_CYCLE_COUNTER(STAT_Evolution_BuildGroups);
 		CSV_SCOPED_TIMING_STAT(PhysicsVerbose, StepSolver_BuildGroups);
 
 		// If we are resimulating, only build island groups for islands that require to be simulated based of particles sync state and resim type
-		NumGroups = IslandGroupManager.BuildGroups(bIsResim);
+		IslandGroupManager.BuildGroups(bIsResim);
 	}
 
 
@@ -746,7 +800,7 @@ void FPBDRigidsEvolutionGBF::AdvanceOneTimeStepImpl(const FReal Dt, const FSubSt
 
 	Clustering.AdvanceClustering(Dt, GetCollisionConstraints());
 
-	if(CaptureRewindData)
+	if (CaptureRewindData)
 	{
 		CaptureRewindData(Particles.GetDirtyParticlesView());
 	}
@@ -801,9 +855,6 @@ void FPBDRigidsEvolutionGBF::AdvanceOneTimeStepImpl(const FReal Dt, const FSubSt
 
 void FPBDRigidsEvolutionGBF::Integrate(FReal Dt)
 {
-	TParticleView<FPBDRigidParticles>& ParticlesView = Particles.GetActiveParticlesView();
-
-	//SCOPE_CYCLE_COUNTER(STAT_Integrate);
 	CHAOS_SCOPED_TIMER(Integrate);
 
 	const FReal BoundsThickness = GetCollisionConstraints().GetDetectorSettings().BoundsExpansion;
@@ -816,148 +867,194 @@ void FPBDRigidsEvolutionGBF::Integrate(FReal Dt)
 	const bool bAllowMACD = CVars::bChaosUseMACD;
 	const bool bForceMACD = CVars::bChaosForceMACD;
 
-	ParticlesView.ParallelFor([&](auto& GeomParticle, int32 Index)
+	const TArray<FPBDRigidParticleHandle*>& ParticlesArray = Particles.GetActiveParticlesArray();
+
+	auto IntegrateWork = [this, &ParticlesArray,
+		Dt, HackMaxAngularSpeedSq, HackMaxLinearSpeedSq, bAllowMACD, bForceMACD, VelocityBoundsMultiplierMACD, MaxVelocityBoundsExpansionMACD,
+		VelocityBoundsMultiplier, MaxVelocityBoundsExpansion, BoundsThickness](int32 BatchIndex, int32 StartIndex, int32 EndIndex)
+	{
+		for (int32 Index = StartIndex; Index < EndIndex; Index++)
 		{
 			//question: can we enforce this at the API layer? Right now islands contain non dynamic which makes this hard
-			auto PBDParticle = GeomParticle.CastToRigidParticle();
-			if (PBDParticle && PBDParticle->ObjectState() == EObjectStateType::Dynamic)
+			if (FPBDRigidParticleHandle* PBDParticle = ParticlesArray[Index]->CastToRigidParticle();  PBDParticle)
 			{
-				auto& Particle = *PBDParticle;
-
-				FVec3 V = Particle.GetV();
-				FVec3 W = Particle.GetW();
-
-				//save off previous velocities
-				Particle.SetPreV(V);
-				Particle.SetPreW(W);
-
-				for (FForceRule ForceRule : ForceRules)
+				if (PBDParticle->ObjectState() == EObjectStateType::Dynamic)
 				{
-					ForceRule(Particle, Dt);
-				}
+					FPBDRigidParticleHandle& Particle = *PBDParticle;
 
-				//EulerStepVelocityRule.Apply(Particle, Dt);
-				V += Particle.Acceleration() * Dt;
-				W += Particle.AngularAcceleration() * Dt;
+					FVec3 V = Particle.GetV();
+					FVec3 W = Particle.GetW();
 
-				//AddImpulsesRule.Apply(Particle, Dt);
-				V += Particle.LinearImpulseVelocity();
-				W += Particle.AngularImpulseVelocity();
-				Particle.LinearImpulseVelocity() = FVec3(0);
-				Particle.AngularImpulseVelocity() = FVec3(0);
+					//save off previous velocities
+					Particle.SetPreV(V);
+					Particle.SetPreW(W);
 
-				//EtherDragRule.Apply(Particle, Dt);
-
-				const FReal LinearDrag = LinearEtherDragOverride >= 0 ? LinearEtherDragOverride : Particle.LinearEtherDrag() * Dt;
-				const FReal LinearMultiplier = FMath::Max(FReal(0), FReal(1) - LinearDrag);
-				V *= LinearMultiplier;
-
-				const FReal AngularDrag = AngularEtherDragOverride >= 0 ? AngularEtherDragOverride : Particle.AngularEtherDrag() * Dt;
-				const FReal AngularMultiplier = FMath::Max(FReal(0), FReal(1) - AngularDrag);
-				W *= AngularMultiplier;
-
-				// Apply gyroscopic as a velocity change. This could be applied before the clamps, or after,
-				// but the user might be surprised to see an angular velocity that exceeds the clamp
-				// so do it before.
-				if (Particle.GyroscopicTorqueEnabled())
-				{
-					W = Utilities::GetAngularVelocityAdjustedForGyroscopicTorques(Particle.RCom(), Particle.I(), W, Dt);
-				}
-
-				FReal LinearSpeedSq = V.SizeSquared();
-				if (LinearSpeedSq > Particle.MaxLinearSpeedSq())
-				{
-					V *= FMath::Sqrt(Particle.MaxLinearSpeedSq() / LinearSpeedSq);
-				}
-
-				FReal AngularSpeedSq = W.SizeSquared();
-				if (AngularSpeedSq > Particle.MaxAngularSpeedSq())
-				{
-					W *= FMath::Sqrt(Particle.MaxAngularSpeedSq() / AngularSpeedSq);
-				}
-
-				if (CVars::HackMaxAngularVelocity >= 0.f)
-				{
-					AngularSpeedSq = W.SizeSquared();
-					if (AngularSpeedSq > HackMaxAngularSpeedSq)
+					for (FForceRule ForceRule : ForceRules)
 					{
-						W = W * (CVars::HackMaxAngularVelocity / FMath::Sqrt(AngularSpeedSq));
+						ForceRule(Particle, Dt);
 					}
-				}
 
-				if (CVars::HackMaxVelocity >= 0.f)
-				{
-					LinearSpeedSq = V.SizeSquared();
-					if (LinearSpeedSq > HackMaxLinearSpeedSq)
+					//EulerStepVelocityRule.Apply(Particle, Dt);
+					V += Particle.Acceleration() * Dt;
+					W += Particle.AngularAcceleration() * Dt;
+
+					//AddImpulsesRule.Apply(Particle, Dt);
+					V += Particle.LinearImpulseVelocity();
+					W += Particle.AngularImpulseVelocity();
+					Particle.LinearImpulseVelocity() = FVec3(0);
+					Particle.AngularImpulseVelocity() = FVec3(0);
+
+					//EtherDragRule.Apply(Particle, Dt);
+
+					const FReal LinearDrag = LinearEtherDragOverride >= 0 ? LinearEtherDragOverride : Particle.LinearEtherDrag() * Dt;
+					const FReal LinearMultiplier = FMath::Max(FReal(0), FReal(1) - LinearDrag);
+					V *= LinearMultiplier;
+
+					const FReal AngularDrag = AngularEtherDragOverride >= 0 ? AngularEtherDragOverride : Particle.AngularEtherDrag() * Dt;
+					const FReal AngularMultiplier = FMath::Max(FReal(0), FReal(1) - AngularDrag);
+					W *= AngularMultiplier;
+
+					// Apply gyroscopic as a velocity change. This could be applied before the clamps, or after,
+					// but the user might be surprised to see an angular velocity that exceeds the clamp
+					// so do it before.
+					if (Particle.GyroscopicTorqueEnabled())
 					{
-						V = V * (CVars::HackMaxVelocity / FMath::Sqrt(LinearSpeedSq));
+						W = Utilities::GetAngularVelocityAdjustedForGyroscopicTorques(Particle.RCom(), Particle.I(), W, Dt);
 					}
-				}
 
-				FVec3 PCoM = Particle.XCom();
-				FRotation3 QCoM = Particle.RCom();
-
-				PCoM = PCoM + V * Dt;
-				QCoM = FRotation3::IntegrateRotationWithAngularVelocity(QCoM, W, Dt);
-
-				Particle.SetTransformPQCom(PCoM, QCoM);
-				Particle.SetV(V);
-				Particle.SetW(W);
-
-				// We need to expand the bounds back along velocity otherwise we can miss collisions when a box
-				// lands on another box, imparting velocity to the lower box and causing the boxes to be
-				// separated by more than Cull Distance at collision detection time.
-				// NOTE: We use a different (larger) max bounds expansion when MACD is enabled.
-				FVec3 VelocityBoundsDelta = FVec3(0);
-				const bool bIsMACD = bForceMACD || (bAllowMACD && Particle.MACDEnabled());
-				const FReal ParticleVelocityBoundsMultiplier = bIsMACD ? VelocityBoundsMultiplierMACD : VelocityBoundsMultiplier;
-				const FReal ParticleMaxVelocityBoundsExpansion = bIsMACD ? MaxVelocityBoundsExpansionMACD : MaxVelocityBoundsExpansion;
-				if ((ParticleVelocityBoundsMultiplier > 0) && (ParticleMaxVelocityBoundsExpansion > 0))
-				{
-					VelocityBoundsDelta = (-ParticleVelocityBoundsMultiplier * Dt) * V;
-					VelocityBoundsDelta = VelocityBoundsDelta.BoundToCube(ParticleMaxVelocityBoundsExpansion);
-				}
-
-				if (!Particle.CCDEnabled())
-				{
-					// Expand bounds about P/Q by a small amount. This can still result in missed collisions, especially
-					// when we have joints that pull the body back to X/R, if P-X is greater than the BoundsThickness
-					Particle.UpdateWorldSpaceStateSwept(FRigidTransform3(Particle.GetP(), Particle.GetQ()), FVec3(BoundsThickness), VelocityBoundsDelta);
-				}
-				else
-				{
-
-#if CHAOS_DEBUG_DRAW
-					if (CVars::ChaosSolverDrawCCDThresholds)
+					FReal LinearSpeedSq = V.SizeSquared();
+					if (LinearSpeedSq > Particle.MaxLinearSpeedSq())
 					{
-						DebugDraw::DrawCCDAxisThreshold(Particle.GetX(), Particle.CCDAxisThreshold(), Particle.GetP() - Particle.GetX(), Particle.GetQ());
+						V *= FMath::Sqrt(Particle.MaxLinearSpeedSq() / LinearSpeedSq);
 					}
-#endif
 
-					if (FCCDHelpers::DeltaExceedsThreshold(Particle.CCDAxisThreshold(), Particle.GetP() - Particle.GetX(), Particle.GetQ()))
+					FReal AngularSpeedSq = W.SizeSquared();
+					if (AngularSpeedSq > Particle.MaxAngularSpeedSq())
 					{
-						// We sweep the bounds from P back along the velocity and expand by a small amount.
-						// If not using tight bounds we also expand the bounds in all directions by Velocity. This is necessary only for secondary CCD collisions
-						// @todo(chaos): expanding the bounds by velocity is very expensive - revisit this
-						const FVec3 VDt = V * Dt;
-						FReal CCDBoundsExpansion = BoundsThickness;
-						if (!CVars::bChaosCollisionCCDUseTightBoundingBox && (CVars::ChaosCollisionCCDConstraintMaxProcessCount > 1))
+						W *= FMath::Sqrt(Particle.MaxAngularSpeedSq() / AngularSpeedSq);
+					}
+
+					if (CVars::HackMaxAngularVelocity >= 0.f)
+					{
+						AngularSpeedSq = W.SizeSquared();
+						if (AngularSpeedSq > HackMaxAngularSpeedSq)
 						{
-							CCDBoundsExpansion += VDt.GetAbsMax();
+							W = W * (CVars::HackMaxAngularVelocity / FMath::Sqrt(AngularSpeedSq));
 						}
-						Particle.UpdateWorldSpaceStateSwept(FRigidTransform3(Particle.GetP(), Particle.GetQ()), FVec3(CCDBoundsExpansion), -VDt);
+					}
+
+					if (CVars::HackMaxVelocity >= 0.f)
+					{
+						LinearSpeedSq = V.SizeSquared();
+						if (LinearSpeedSq > HackMaxLinearSpeedSq)
+						{
+							V = V * (CVars::HackMaxVelocity / FMath::Sqrt(LinearSpeedSq));
+						}
+					}
+
+					FVec3 PCoM = Particle.XCom();
+					FRotation3 QCoM = Particle.RCom();
+
+					PCoM = PCoM + V * Dt;
+					QCoM = FRotation3::IntegrateRotationWithAngularVelocity(QCoM, W, Dt);
+
+					Particle.SetTransformPQCom(PCoM, QCoM);
+					Particle.SetV(V);
+					Particle.SetW(W);
+
+					// We need to expand the bounds back along velocity otherwise we can miss collisions when a box
+					// lands on another box, imparting velocity to the lower box and causing the boxes to be
+					// separated by more than Cull Distance at collision detection time.
+					// NOTE: We use a different (larger) max bounds expansion when MACD is enabled.
+					FVec3 VelocityBoundsDelta = FVec3(0);
+					const bool bIsMACD = bForceMACD || (bAllowMACD && Particle.MACDEnabled());
+					const FReal ParticleVelocityBoundsMultiplier = bIsMACD ? VelocityBoundsMultiplierMACD : VelocityBoundsMultiplier;
+					const FReal ParticleMaxVelocityBoundsExpansion = bIsMACD ? MaxVelocityBoundsExpansionMACD : MaxVelocityBoundsExpansion;
+					if ((ParticleVelocityBoundsMultiplier > 0) && (ParticleMaxVelocityBoundsExpansion > 0))
+					{
+						VelocityBoundsDelta = (-ParticleVelocityBoundsMultiplier * Dt) * V;
+						VelocityBoundsDelta = VelocityBoundsDelta.BoundToCube(ParticleMaxVelocityBoundsExpansion);
+					}
+
+					if (!Particle.CCDEnabled())
+					{
+						// Expand bounds about P/Q by a small amount. This can still result in missed collisions, especially
+						// when we have joints that pull the body back to X/R, if P-X is greater than the BoundsThickness
+						Particle.UpdateWorldSpaceStateSwept(FRigidTransform3(Particle.GetP(), Particle.GetQ()), FVec3(BoundsThickness), VelocityBoundsDelta);
 					}
 					else
 					{
-						Particle.UpdateWorldSpaceStateSwept(FRigidTransform3(Particle.GetP(), Particle.GetQ()), FVec3(BoundsThickness), VelocityBoundsDelta);
+
+#if CHAOS_DEBUG_DRAW
+						if (CVars::ChaosSolverDrawCCDThresholds)
+						{
+							DebugDraw::DrawCCDAxisThreshold(Particle.GetX(), Particle.CCDAxisThreshold(), Particle.GetP() - Particle.GetX(), Particle.GetQ());
+						}
+#endif
+
+						if (FCCDHelpers::DeltaExceedsThreshold(Particle.CCDAxisThreshold(), Particle.GetP() - Particle.GetX(), Particle.GetQ()))
+						{
+							// We sweep the bounds from P back along the velocity and expand by a small amount.
+							// If not using tight bounds we also expand the bounds in all directions by Velocity. This is necessary only for secondary CCD collisions
+							// @todo(chaos): expanding the bounds by velocity is very expensive - revisit this
+							const FVec3 VDt = V * Dt;
+							FReal CCDBoundsExpansion = BoundsThickness;
+							if (!CVars::bChaosCollisionCCDUseTightBoundingBox && (CVars::ChaosCollisionCCDConstraintMaxProcessCount > 1))
+							{
+								CCDBoundsExpansion += VDt.GetAbsMax();
+							}
+							Particle.UpdateWorldSpaceStateSwept(FRigidTransform3(Particle.GetP(), Particle.GetQ()), FVec3(CCDBoundsExpansion), -VDt);
+						}
+						else
+						{
+							Particle.UpdateWorldSpaceStateSwept(FRigidTransform3(Particle.GetP(), Particle.GetQ()), FVec3(BoundsThickness), VelocityBoundsDelta);
+						}
 					}
 				}
-			}
-		});
 
-	for (auto& Particle : ParticlesView)
+				if (!Base::IsADisableCluster(*PBDParticle) && (PBDParticle->HasCollision() || ForceNoCollisionIntoSQ))
+				{
+					const FUniqueIdx UniqueIdx = PBDParticle->UniqueIdx();
+					FPendingSpatialData& PendingData = InternalAccelerationQueue.Add(BatchIndex + 1, UniqueIdx);
+					PendingData.Operation = EPendingSpatialDataOperation::Update;
+					PendingData.AccelerationHandle = FAccelerationStructureHandle(*PBDParticle);
+					PendingData.SpatialIdx = PBDParticle->SpatialIdx();
+				}
+			}
+		}
+	};
+
+	auto DirtyAsync = [this, &ParticlesArray]()
 	{
-		Base::DirtyParticle(Particle);
+		// The async data structure is for the static particle. Here we update the dynamic particles.
+		// We need to update them only if dynamic and static particles are sharing the same spatial structure
+		// If the dynamic tree is not used we need to update the static one.
+		if (AccelerationStructureSplitStaticAndDynamic != 1 || AccelerationStructureUseDynamicTree == 0)
+		{
+			for (FPBDRigidParticleHandle* Particle : ParticlesArray)
+			{
+				Base::DirtyParticleAsync(*Particle);
+			}
+		}
+	};
+	
+
+	if (GSingleThreadedPhysics)
+	{
+		// In single threaded mode keep same logic with three batches inside PendingDataArrays: 
+		// 0 Dirty particles from the PushData
+		// 1 Dynamic particles added in Integrate
+		// 2 Kinematic particles added in Apply Kinematic Target
+		InternalAccelerationQueue.PendingDataArrays.SetNum(3);
+		InternalAccelerationQueue.KinematicBatchStartIndex = 2;
+		const int32 NumDynParticles = ParticlesArray.Num();
+		IntegrateWork(0, 0, NumDynParticles);
+		DirtyAsync();
+	}
+	else
+	{
+		TaskDispatcher.DispatchIntegrate(IntegrateWork);
+		TaskDispatcher.DispatchDynAsyncDirty(DirtyAsync);
 	}
 }
 
@@ -966,130 +1063,215 @@ void FPBDRigidsEvolutionGBF::ApplyKinematicTargets(const FReal Dt, const FReal S
 	check(StepFraction > (FReal)0);
 	check(StepFraction <= (FReal)1);
 
-	const bool IsLastStep = (FMath::IsNearlyEqual(StepFraction, (FReal)1, (FReal)UE_KINDA_SMALL_NUMBER));
+	const bool bIsLastStep = (FMath::IsNearlyEqual(StepFraction, (FReal)1, (FReal)UE_KINDA_SMALL_NUMBER));
 
-	// NOTE: ApplyKinematicTargetForParticle is run in a parallel-for. We only write to particle state
-	const auto& ApplyParticleKinematicTarget =
-	[Dt, StepFraction, IsLastStep](FTransientPBDRigidParticleHandle& Particle, const int32 ParticleIndex) -> void
+	TParticleView<FPBDRigidParticles>& KienamticParticles = Particles.GetActiveMovingKinematicParticlesView();
+	using TSOA = typename TParticleView<FPBDRigidParticles>::TSOA;
+	using THandle = typename TSOA::THandleType;
+	using THandleBase = typename THandle::THandleBase;
+	using TTransientHandle = typename THandle::TTransientHandle;
+	int32 DispatchBatchIndex = 0;
+	for (int32 ViewIndex = 0; ViewIndex < KienamticParticles.SOAViews.Num(); ++ViewIndex)
 	{
-		FKinematicTarget& KinematicTarget = Particle.KinematicTarget();
-		const FVec3 CurrentX = Particle.GetX();
-		const FRotation3f CurrentR = Particle.GetRf();
-		constexpr FReal MinDt = 1e-6f;
-
-		bool bMoved = false;
-		switch (KinematicTarget.GetMode())
+		const TSOAView<TSOA>& SOAView = KienamticParticles.SOAViews[ViewIndex];
+		const int32 NumParticles = SOAView.Size();
+		if (NumParticles == 0)
 		{
-		case EKinematicTargetMode::None:
-			// Nothing to do
-			break;
-
-		case EKinematicTargetMode::Reset:
-		{
-			// Reset velocity and then switch to do-nothing mode
-			Particle.SetVf(FVec3f(0.0f, 0.0f, 0.0f));
-			Particle.SetWf(FVec3f(0.0f, 0.0f, 0.0f));
-			Particle.ClearIsMovingKinematic();
-			KinematicTarget.SetMode(EKinematicTargetMode::None);
-			break;
+			continue;
 		}
-
-		case EKinematicTargetMode::Position:
+		// Dispatch tasks according if it is an array of handles or a SOA
+		if (const TArray<THandle*>* CurHandlesArray = SOAView.HandlesArray)
 		{
-			// Move to kinematic target and update velocities to match
-			// Target positions only need to be processed once, and we reset the velocity next frame (if no new target is set)
-			FVec3 NewX;
-			FRotation3f NewR;
-			if (IsLastStep)
-			{
-				NewX = KinematicTarget.GetPosition();
-				NewR = KinematicTarget.GetRotation();
-				KinematicTarget.SetMode(EKinematicTargetMode::Reset);
-			}
-			else
-			{
-				// as a reminder, stepfraction is the remaing fraction of the step from the remaining steps
-				// for total of 4 steps and current step of 2, this will be 1/3 ( 1 step passed, 3 steps remains )
-				NewX = FVec3::Lerp(CurrentX, KinematicTarget.GetPosition(), StepFraction);
-				NewR = FRotation3f::Slerp(CurrentR, KinematicTarget.GetRotation(), decltype(FQuat4f::X)(StepFraction));
-			}
-
-			const bool bPositionChanged = !FVec3::IsNearlyEqual(NewX, CurrentX, UE_SMALL_NUMBER);
-			const bool bRotationChanged = !FRotation3::IsNearlyEqual(NewR, CurrentR, UE_KINDA_SMALL_NUMBER);
-			bMoved = bPositionChanged || bRotationChanged;
-			FVec3 NewV = FVec3(0);
-			FVec3f NewW = FVec3f(0);
-			if (Dt > MinDt)
-			{
-				if (bPositionChanged)
+			auto ReturnHandle = [CurHandlesArray](int32 Index) -> TParticleView<FPBDRigidParticles>::THandle::THandleBase
 				{
-					NewV = FVec3::CalculateVelocity(CurrentX, NewX, Dt);
-				}
-				if (bRotationChanged)
-				{
-					NewW = FRotation3f::CalculateAngularVelocity(CurrentR, NewR, static_cast<FRealSingle>(Dt));
-				}
-			}
-			Particle.SetX(NewX);
-			Particle.SetRf(NewR);
-			Particle.SetV(NewV);
-			Particle.SetWf(NewW);
-			Particle.SetIsMovingKinematic();
-
-			break;
+					THandle* HandlePtr = (*CurHandlesArray)[Index];
+					return THandleBase(HandlePtr->GeometryParticles, HandlePtr->ParticleIdx);
+				};
+			using LambdaType = decltype(ReturnHandle);
+			const int32 NumHandles = CurHandlesArray->Num();
+			DispatchKinematicTargetsTasks<LambdaType>(DispatchBatchIndex++, NumHandles, Dt, StepFraction, bIsLastStep, ReturnHandle);
 		}
-
-		case EKinematicTargetMode::Velocity:
+		else if (TSOA* Soa = SOAView.SOA)
 		{
-			// Move based on velocity
-			bMoved = true;
-			Particle.SetX(Particle.GetX() + Particle.GetV() * Dt);
-			Particle.SetRf(FRotation3f::IntegrateRotationWithAngularVelocity(Particle.GetRf(), Particle.GetWf(), FRealSingle(Dt)));
-			Particle.SetIsMovingKinematic();
-
-			break;
+			auto ReturnHandle = [Soa](int32 Index) { return THandleBase(Soa, Index); };
+			using LambdaType = decltype(ReturnHandle);
+			DispatchKinematicTargetsTasks<LambdaType>(DispatchBatchIndex++, NumParticles, Dt, StepFraction, bIsLastStep, ReturnHandle);
 		}
-		}
+	}
 
-		// Set positions and previous velocities if we can
-		// Note: At present kinematics are in fact rigid bodies
-		Particle.SetP(Particle.GetX());
-		Particle.SetQf(Particle.GetRf());
-		Particle.SetPreVf(Particle.GetVf());
-		Particle.SetPreWf(Particle.GetWf());
-
-		if (bMoved)
+	auto DirtyKinAsync = [this]()
+	{
+		// The async data structure is for the static particle. Here we update the kinematic particles.
+		// We need to update them only if kinematic and static particles are sharing the same spatial structure
+		// If the dynamic tree is not used we need to update the static one.
+		if (AccelerationStructureSplitStaticAndDynamic != 1 || AccelerationStructureUseDynamicTree == 0)
 		{
-			if (!Particle.CCDEnabled())
+			for (FTransientPBDRigidParticleHandle& Particle : Particles.GetActiveMovingKinematicParticlesView())
 			{
-				Particle.UpdateWorldSpaceState(FRigidTransform3(Particle.GetP(), Particle.GetQ()), FVec3(0));
-			}
-			else
-			{
-				Particle.UpdateWorldSpaceStateSwept(FRigidTransform3(Particle.GetP(), Particle.GetQ()), FVec3(0), -Particle.GetV() * Dt);
+				// Moving kinematics need to have SQ updates queued to apply substepped movement to the
+				// physics thread acceleration structure in order to get correct kinematic collisions
+				// and pass a correct structure back to the external thread
+				DirtyParticleAsync(Particle);
 			}
 		}
 	};
 
-	// Apply kinematic targets in parallel
-	Particles.GetActiveMovingKinematicParticlesView().ParallelFor(ApplyParticleKinematicTarget);
-
-	for(FTransientPBDRigidParticleHandle& Particle : Particles.GetActiveMovingKinematicParticlesView())
+	if (GSingleThreadedPhysics)
 	{
-		// Moving kinematics need to have SQ updates queued to apply substepped movement to the
-		// physics thread acceleration structure in order to get correct kinematic collisions
-		// and pass a correct structure back to the external thread
-		DirtyParticle(Particle);
+		DirtyKinAsync();
+		// done with update, let's clear the tracking structures
+		if (bIsLastStep)
+		{
+			constexpr bool bUpdateView = false;
+			Particles.UpdateAllMovingKinematic(bUpdateView);
+		}
+		Particles.UpdateDirtyViews();
 	}
-
-	// done with update, let's clear the tracking structures
-	if (IsLastStep)
+	else
 	{
-		Particles.UpdateAllMovingKinematic();
+		TaskDispatcher.DispatchKinAsyncDirtyAndUpdateKinematic(DirtyKinAsync, bIsLastStep);
 	}
+}
 
-	// If we changed any particle state, the views need to be refreshed
-	Particles.UpdateDirtyViews();
+void FPBDRigidsEvolutionGBF::WaitIntegrationComplete()
+{
+	TaskDispatcher.WaitIntegrationComplete();
+}
+
+template <typename LambdaType>
+void FPBDRigidsEvolutionGBF::DispatchKinematicTargetsTasks(int32 DispatchBatchIndex, int32 NumParticles, FReal Dt, FReal StepFraction, bool bIsLastStep, LambdaType ReturnHandle)
+{
+	using TSOA = typename TParticleView<FPBDRigidParticles>::TSOA;
+	using THandle = typename TSOA::THandleType;
+	using THandleBase = typename THandle::THandleBase;
+
+	auto KinematicTargetsLambda = [this, ReturnHandle, Dt, StepFraction, bIsLastStep](int32 StartIndex, int32 EndIndex, int32 BatchIndex)
+	{
+		InternalAccelerationQueue.PendingDataArrays[InternalAccelerationQueue.KinematicBatchStartIndex + BatchIndex].Reserve(EndIndex- StartIndex);
+		for (int32 Index = StartIndex; Index < EndIndex; Index++)
+		{
+			THandleBase Handle = ReturnHandle(Index);
+			FTransientPBDRigidParticleHandle& Particle = static_cast<FTransientPBDRigidParticleHandle&>(Handle);
+			if (!Particle.LightWeightDisabled())
+			{
+
+				FKinematicTarget& KinematicTarget = Particle.KinematicTarget();
+				const FVec3 CurrentX = Particle.GetX();
+				const FRotation3f CurrentR = Particle.GetRf();
+				constexpr FReal MinDt = 1e-6f;
+
+				bool bMoved = false;
+				switch (KinematicTarget.GetMode())
+				{
+				case EKinematicTargetMode::None:
+					// Nothing to do
+					break;
+
+				case EKinematicTargetMode::Reset:
+				{
+					// Reset velocity and then switch to do-nothing mode
+					Particle.SetVf(FVec3f(0.0f, 0.0f, 0.0f));
+					Particle.SetWf(FVec3f(0.0f, 0.0f, 0.0f));
+					Particle.ClearIsMovingKinematic();
+					KinematicTarget.SetMode(EKinematicTargetMode::None);
+					break;
+				}
+
+				case EKinematicTargetMode::Position:
+				{
+					// Move to kinematic target and update velocities to match
+					// Target positions only need to be processed once, and we reset the velocity next frame (if no new target is set)
+					FVec3 NewX;
+					FRotation3f NewR;
+					if (bIsLastStep)
+					{
+						NewX = KinematicTarget.GetPosition();
+						NewR = KinematicTarget.GetRotation();
+						KinematicTarget.SetMode(EKinematicTargetMode::Reset);
+					}
+					else
+					{
+						// as a reminder, stepfraction is the remaing fraction of the step from the remaining steps
+						// for total of 4 steps and current step of 2, this will be 1/3 ( 1 step passed, 3 steps remains )
+						NewX = FVec3::Lerp(CurrentX, KinematicTarget.GetPosition(), StepFraction);
+						NewR = FRotation3f::Slerp(CurrentR, KinematicTarget.GetRotation(), decltype(FQuat4f::X)(StepFraction));
+					}
+
+					const bool bPositionChanged = !FVec3::IsNearlyEqual(NewX, CurrentX, UE_SMALL_NUMBER);
+					const bool bRotationChanged = !FRotation3::IsNearlyEqual(NewR, CurrentR, UE_KINDA_SMALL_NUMBER);
+					bMoved = bPositionChanged || bRotationChanged;
+					FVec3 NewV = FVec3(0);
+					FVec3f NewW = FVec3f(0);
+					if (Dt > MinDt)
+					{
+						if (bPositionChanged)
+						{
+							NewV = FVec3::CalculateVelocity(CurrentX, NewX, Dt);
+						}
+						if (bRotationChanged)
+						{
+							NewW = FRotation3f::CalculateAngularVelocity(CurrentR, NewR, static_cast<FRealSingle>(Dt));
+						}
+					}
+					Particle.SetX(NewX);
+					Particle.SetRf(NewR);
+					Particle.SetV(NewV);
+					Particle.SetWf(NewW);
+					Particle.SetIsMovingKinematic();
+
+					break;
+				}
+
+				case EKinematicTargetMode::Velocity:
+				{
+					// Move based on velocity
+					bMoved = true;
+					Particle.SetX(Particle.GetX() + Particle.GetV() * Dt);
+					Particle.SetRf(FRotation3f::IntegrateRotationWithAngularVelocity(Particle.GetRf(), Particle.GetWf(), FRealSingle(Dt)));
+					Particle.SetIsMovingKinematic();
+
+					break;
+				}
+				}
+
+				// Set positions and previous velocities if we can
+				// Note: At present kinematics are in fact rigid bodies
+				Particle.SetP(Particle.GetX());
+				Particle.SetQf(Particle.GetRf());
+				Particle.SetPreVf(Particle.GetVf());
+				Particle.SetPreWf(Particle.GetWf());
+
+				if (bMoved)
+				{
+					if (!Particle.CCDEnabled())
+					{
+						Particle.UpdateWorldSpaceState(FRigidTransform3(Particle.GetP(), Particle.GetQ()), FVec3(0));
+					}
+					else
+					{
+						Particle.UpdateWorldSpaceStateSwept(FRigidTransform3(Particle.GetP(), Particle.GetQ()), FVec3(0), -Particle.GetV() * Dt);
+					}
+				}
+			}
+			if (!Base::IsADisableCluster(Particle) && (Particle.HasCollision() || ForceNoCollisionIntoSQ))
+			{
+				const FUniqueIdx UniqueIdx = Particle.UniqueIdx();
+				FPendingSpatialData& PendingData = InternalAccelerationQueue.Add(InternalAccelerationQueue.KinematicBatchStartIndex + BatchIndex, UniqueIdx);
+				PendingData.Operation = EPendingSpatialDataOperation::Update;
+				PendingData.AccelerationHandle = FAccelerationStructureHandle(Particle);
+				PendingData.SpatialIdx = Particle.SpatialIdx();
+			}
+		}
+	};
+
+	if (GSingleThreadedPhysics)
+	{
+		KinematicTargetsLambda(0, NumParticles, 0);
+	}
+	else
+	{
+		TaskDispatcher.DispatchKinematicsTarget(KinematicTargetsLambda, NumParticles, DispatchBatchIndex); 
+	}
 }
 
 void FPBDRigidsEvolutionGBF::ApplyMidPhaseModifier(FReal Dt)
@@ -1166,6 +1348,7 @@ FPBDRigidsEvolutionGBF::FPBDRigidsEvolutionGBF(
 	, CollisionModifiers(InCollisionModifiers)
 	, CCDManager()
 	, bIsDeterministic(false)
+	, InertiaConditioningEpoch(-1)
 {
 	SetNumPositionIterations(DefaultNumPositionIterations);
 	SetNumVelocityIterations(DefaultNumVelocityIterations);
@@ -1227,6 +1410,109 @@ TUniquePtr<IResimCacheBase> FPBDRigidsEvolutionGBF::CreateExternalResimCache() c
 void FPBDRigidsEvolutionGBF::SetCurrentStepResimCache(IResimCacheBase* InCurrentStepResimCache)
 {
 	CurrentStepResimCacheImp = static_cast<FEvolutionResimCache*>(InCurrentStepResimCache);
+}
+
+FPBDJointConstraintHandle* FPBDRigidsEvolutionGBF::CreateJointConstraint(const FParticlePair& InConstrainedParticles, const FPBDJointSettings& InJointSettings)
+{
+	FPBDJointConstraintHandle* JointHandle = nullptr;
+
+	if (InJointSettings.bUseLinearSolver)
+	{
+		JointHandle = JointConstraints.LinearConstraints.AddConstraint(InConstrainedParticles, InJointSettings.ConnectorTransforms);
+	}
+	else
+	{
+		JointHandle = JointConstraints.NonLinearConstraints.AddConstraint(InConstrainedParticles, InJointSettings.ConnectorTransforms);
+	}
+
+	if (!InJointSettings.bCollisionEnabled)
+	{
+		GetBroadPhase().GetIgnoreCollisionManager().AddIgnoreCollisions(InConstrainedParticles[0], InConstrainedParticles[1]);
+	}
+
+	JointHandle->SetSettings(InJointSettings);
+
+	// Register the constraint with each particle
+	InConstrainedParticles[0]->AddConstraintHandle(JointHandle);
+	InConstrainedParticles[1]->AddConstraintHandle(JointHandle);
+
+	// We added a joint to the particles, so we need to modify the inertia (See UpdateInertiaConditioning)
+	FGenericParticleHandle(InConstrainedParticles[0])->SetInertiaConditioningDirty();
+	FGenericParticleHandle(InConstrainedParticles[1])->SetInertiaConditioningDirty();
+
+	return JointHandle;
+}
+
+void FPBDRigidsEvolutionGBF::DestroyJointConstraint(FPBDJointConstraintHandle* InJointHandle)
+{
+	FParticlePair ConstrainedParticles = InJointHandle->GetConstrainedParticles();
+
+	const FPBDJointSettings& Settings = InJointHandle->GetSettings();
+	const bool bValidPair = ConstrainedParticles[0] && ConstrainedParticles[1];
+
+	// If this constraint disables collisions - need to restore the collisions after we destroy the constraint
+	if (bValidPair && !Settings.bCollisionEnabled)
+	{
+		GetBroadPhase().GetIgnoreCollisionManager().RemoveIgnoreCollisions(ConstrainedParticles[0], ConstrainedParticles[1]);
+	}
+
+	// Unegister the constraint from each particle
+	if (ConstrainedParticles[0])
+	{
+		ConstrainedParticles[0]->RemoveConstraintHandle(InJointHandle);
+	}
+	if (ConstrainedParticles[1])
+	{
+		ConstrainedParticles[1]->RemoveConstraintHandle(InJointHandle);
+	}
+
+	// Remove from the constraint graph
+	if (InJointHandle->IsInConstraintGraph())
+	{
+		RemoveConstraintFromConstraintGraph(InJointHandle);
+	}
+
+	// Destroy the constraint
+	if (Settings.bUseLinearSolver)
+	{
+		JointConstraints.LinearConstraints.RemoveConstraint(InJointHandle->GetConstraintIndex());
+	}
+	else
+	{
+		JointConstraints.NonLinearConstraints.RemoveConstraint(InJointHandle->GetConstraintIndex());
+	}
+}
+
+FPBDJointConstraintHandle* FPBDRigidsEvolutionGBF::SetJointConstraintSettings(FPBDJointConstraintHandle* InJointHandle, const FPBDJointSettings& InJointSettings)
+{
+	const FPBDJointSettings& CurrentJointSettings = InJointHandle->GetSettings();
+	FParticlePair ConstrainedParticles = InJointHandle->GetConstrainedParticles();
+
+	// Handle changes to the CollisionEnabled flag
+	if (CurrentJointSettings.bCollisionEnabled != InJointSettings.bCollisionEnabled)
+	{
+		if (InJointSettings.bCollisionEnabled)
+		{
+			GetBroadPhase().GetIgnoreCollisionManager().RemoveIgnoreCollisions(ConstrainedParticles[0], ConstrainedParticles[1]);
+		}
+		else
+		{
+			GetBroadPhase().GetIgnoreCollisionManager().AddIgnoreCollisions(ConstrainedParticles[0], ConstrainedParticles[1]);
+		}
+	}
+
+	// NOTE: Changing the solver type requires us to destroy and recreate the joint, which results in
+	// relocating the joint handle. This also resets any state in the joint, e.g., whether it is broken.
+	// @todo(chaos): Improve suport for this feature, but for now, just make it not crash!
+	if (CurrentJointSettings.bUseLinearSolver != InJointSettings.bUseLinearSolver)
+	{
+		DestroyJointConstraint(InJointHandle);
+		return CreateJointConstraint(ConstrainedParticles, InJointSettings);
+	}
+
+	// Update the joint settings
+	InJointHandle->SetSettings(InJointSettings);
+	return InJointHandle;
 }
 
 void FPBDRigidsEvolutionGBF::TransferJointConstraintCollisions()
@@ -1437,6 +1723,15 @@ void FPBDRigidsEvolutionGBF::SetParticleTransform(FGeometryParticleHandle* InPar
 
 	FGenericParticleHandle(InParticle)->SetTransform(InPos, InRot);
 
+	// We only want to set the IsParticleTransformSetExplicitly flag if the particle will be woken up and this is a teleport.
+	// Since only then we want to estimate an overlap velocity based on penetration.
+	// (see @FPBDCollisionConstraints::AddConstraintsToGraph)
+	if (bWakeUp && bIsTeleport)
+	{
+		GetIslandManager().FlagParticleTransformSetExplicitly(InParticle);
+	}
+	GetIslandManager().FlagParticleUpdated(InParticle);
+
 	OnParticleMoved(InParticle, PrevX, PrevR, bIsTeleport, bWakeUp);
 
 	// This is a bit overkill, if this becomes an issue we will need to look into adding support
@@ -1533,7 +1828,9 @@ void FPBDRigidsEvolutionGBF::OnParticleMoved(FGeometryParticleHandle* InParticle
 	// If this is a teleport, we assume other state has been set separately (V, W, etc) if required, which 
 	// would include resetting any sleep-related state. If this is not a teleport, we want to prevent 
 	// sleeping if the user keeps moving the body without changing the velocity.
-	if (!bIsTeleport)
+	// If the particle transform was set explicitly (contains check for partial island sleep), 
+	// we also want to manually set VSmooth to make use of momentum propagation in FPBDIslandManager::UpdateExplicitSleep.
+	if (!bIsTeleport || GetIslandManager().WasParticleTransformSetExplicitly(InParticle))
 	{
 		if (FPBDRigidParticleHandle* Rigid = InParticle->CastToRigidParticle())
 		{
@@ -1553,6 +1850,19 @@ void FPBDRigidsEvolutionGBF::OnParticleMoved(FGeometryParticleHandle* InParticle
 			}
 		}
 	}
+}
+
+void FPBDRigidsEvolutionGBF::SetParticleDynamics(FPBDRigidParticleHandle* Rigid, const FParticleDynamics& Dynamics)
+{
+	Rigid->SetDynamics(Dynamics);
+	ResetVSmoothFromForces(*Rigid);
+	GetIslandManager().FlagParticleUpdated(Rigid->Handle());
+}
+
+void FPBDRigidsEvolutionGBF::SetParticleMassProps(FPBDRigidParticleHandle* Rigid, const FParticleMassProps& MassProperties)
+{
+	Rigid->SetMassProps(MassProperties);
+	GetIslandManager().FlagParticleUpdated(Rigid->Handle());
 }
 
 void FPBDRigidsEvolutionGBF::ApplyParticleTransformCorrectionDelta(FGeometryParticleHandle* InParticle, const FVec3& InPosDelta, const FVec3& InRotDelta, const bool bApplyToConnectedBodies, const bool bInRecalculateFrictionOnConnectedBodies, const TArray<FParticleID>& ExcludeConnections)
@@ -1711,6 +2021,8 @@ void FPBDRigidsEvolutionGBF::SetParticleVelocities(FGeometryParticleHandle* InPa
 				WakeParticle(Rigid);
 			}
 
+			GetIslandManager().FlagParticleUpdated(Rigid->Handle());
+
 			// @todo(chaos): do we want to reset static friction an any existing contacts as well?
 		}
 	}
@@ -1775,15 +2087,23 @@ void FPBDRigidsEvolutionGBF::UpdateInertiaConditioning()
 	// A limit on the relative sizes of the inertia components (inverse)
 	const FRealSingle MaxInvInertiaComponentRatio = ChaosSolverMaxInvInertiaComponentRatio;
 
+	// Tolerances (currently controlled by cvar)
+	const FInertiaConditioningTolerances& Tolerances = ChaosInertiaConditioningTolerances;
+
+	// Did the settings change?
+	const bool bSettingsChanged = (InertiaConditioningEpoch != ChaosSolverInertiaConditioningEpoch);
+	InertiaConditioningEpoch = ChaosSolverInertiaConditioningEpoch;
+
 	// @todo(chaos): we should only visit particles that are dirty
 	for (auto& Rigid : Particles.GetNonDisabledDynamicView())
 	{
-		if (Rigid.InertiaConditioningDirty())
+		// Update the inertia conditioning if some property of the body, or the system settings have changed
+		if (Rigid.InertiaConditioningDirty() || (bSettingsChanged && Rigid.InertiaConditioningEnabled()))
 		{
 			const bool bWantInertiaConditioning = Rigid.IsDynamic() && Rigid.InertiaConditioningEnabled() && bChaosSolverInertiaConditioningEnabled;
 			if (bWantInertiaConditioning)
 			{
-				const FVec3f InvInertiaScale = CalculateParticleInertiaConditioning(Rigid.Handle(), MaxDistance, MaxRotationRatio, MaxInvInertiaComponentRatio);
+				const FVec3f InvInertiaScale = CalculateParticleInertiaConditioning(Rigid.Handle(), MaxDistance, MaxRotationRatio, MaxInvInertiaComponentRatio, Tolerances);
 				Rigid.SetInvIConditioning(InvInertiaScale);
 			}
 			else

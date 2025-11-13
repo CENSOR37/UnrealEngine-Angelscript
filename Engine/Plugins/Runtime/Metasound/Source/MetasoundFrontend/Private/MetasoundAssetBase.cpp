@@ -25,6 +25,7 @@
 #include "MetasoundFrontendNodeClassRegistry.h"
 #include "MetasoundFrontendNodeClassRegistryPrivate.h"
 #include "MetasoundFrontendNodeTemplateRegistry.h"
+#include "MetasoundFrontendPages.h"
 #include "MetasoundFrontendProxyDataCache.h"
 #include "MetasoundFrontendRegistries.h"
 #include "MetasoundFrontendSearchEngine.h"
@@ -123,6 +124,12 @@ namespace Metasound
 					return TInstancedStruct<FMetaSoundFrontendNodeConfiguration>();
 				}
 
+				virtual bool IsCompatibleNodeConfiguration(TConstStructView<FMetaSoundFrontendNodeConfiguration> InNodeConfiguration) const override
+				{
+					// No node configuration supported for this node type, so only compatible if setting to invalid (null) configuration
+					return !InNodeConfiguration.IsValid();
+				}
+
 			private:
 				TSet<FMetasoundFrontendVersion> Interfaces;
 				FMetasoundFrontendClass FrontendClass;
@@ -160,14 +167,14 @@ namespace Metasound
 				}
 			}
 
-			bool UpdateDocumentInterface(const TArray<const IInterfaceRegistryEntry*>& InUpgradePath, const FMetasoundFrontendVersion& InterfaceVersion, FDocumentHandle InDocument)
+			bool UpdateDocumentInterface(const TArray<const IInterfaceRegistryEntry*>& InUpgradePath, const FMetasoundFrontendVersion& InterfaceVersion, FMetaSoundFrontendDocumentBuilder& Builder)
 			{
 				const FMetasoundFrontendVersionNumber* LastVersionUpdated = nullptr;
 				for (const IInterfaceRegistryEntry* Entry : InUpgradePath)
 				{
 					if (ensure(nullptr != Entry))
 					{
-						if (Entry->UpdateRootGraphInterface(InDocument))
+						if (Entry->UpdateRootGraphInterface(Builder))
 						{
 							LastVersionUpdated = &Entry->GetInterface().Metadata.Version.Number;
 						}
@@ -176,10 +183,11 @@ namespace Metasound
 
 				if (LastVersionUpdated)
 				{
+					const FMetasoundFrontendClassMetadata& Metadata = Builder.GetMetasoundAsset().GetDocumentChecked().RootGraph.Metadata;
 #if WITH_EDITOR
-					const FString AssetName = *InDocument->GetRootGraphClass().Metadata.GetDisplayName().ToString();
+					const FString AssetName = *Metadata.GetDisplayName().ToString();
 #else
-					const FString AssetName = *InDocument->GetRootGraphClass().Metadata.GetClassName().ToString();
+					const FString AssetName = *Metadata.GetClassName().ToString();
 #endif // !WITH_EDITOR
 					UE_LOG(LogMetaSound, Display, TEXT("Asset '%s' interface '%s' updated: '%s' --> '%s'"),
 						*AssetName,
@@ -260,32 +268,74 @@ namespace Metasound
 
 const FString FMetasoundAssetBase::FileExtension(TEXT(".metasound"));
 
-bool FMetasoundAssetBase::ConformObjectDataToInterfaces()
-{
-	return false;
-}
-
 TSharedPtr<Audio::IProxyData> FMetasoundAssetBase::CreateProxyData(const Audio::FProxyDataInitParams& InitParams)
 {
 	using namespace Metasound::Frontend;
-	TScriptInterface<const IMetaSoundDocumentInterface> DocInterface = GetOwningAsset();
-	const FGraphRegistryKey& Key = GetGraphRegistryKey();
-	FMetasoundAssetProxy::FParameters Args;
-	Args.Interfaces = DocInterface->GetConstDocument().Interfaces;
-	Args.Graph = FMetasoundFrontendRegistryContainer::Get()->GetGraph(Key);
-	if (Args.Graph.IsValid())
+	
+	if (!IsRegistered())
 	{
-		return MakeShared<FMetasoundAssetProxy>(Args);
+		UE_LOG(LogMetaSound, Error, TEXT("Cannot make proxy for MetaSound %s. Derived classes should ensure that they are registered before calling into FMetasoundAssetBase::CreateProxyData"), *GetOwningAssetName());
+		return nullptr;
 	}
-	return nullptr;
+
+	const FGraphRegistryKey& Key = GetGraphRegistryKey();
+	TScriptInterface<const IMetaSoundDocumentInterface> DocInterface = GetOwningAsset();
+
+	// check if graph key has changed
+	if (Proxy)
+	{
+		if (Proxy->GetGraphRegistryKey() != Key)
+		{
+			Proxy = nullptr;
+		}
+	}
+
+	// check interfaces have changed
+	if (Proxy)
+	{
+		int32 Num = Proxy->GetInterfaces().Num();
+		if (Num != Proxy->GetInterfaces().Union(DocInterface->GetConstDocument().Interfaces).Num())
+		{
+			Proxy = nullptr;
+		}
+	}
+
+	// recreate the proxy if necessary
+	if (!Proxy)
+	{
+		if (ensure(Key.IsValid()))
+		{
+			FMetasoundAssetProxy::FParameters Args;
+			Args.Interfaces = DocInterface->GetConstDocument().Interfaces;
+			Args.GraphRegistryKey = Key;
+			Proxy = MakeShared<FMetasoundAssetProxy>(Args);
+		}
+		else
+		{
+			UObject* Owner = GetOwningAsset();
+			check(Owner);
+			const UClass* Class = Owner->GetClass();
+			check(Class);
+			const FString ClassName = Class->GetName();
+			UE_LOG(LogMetaSound, Error, TEXT("Unable to create proxy data. Failed for MetaSound node class '%s' of UObject class '%s'"), *GetOwningAssetName(), *ClassName);
+		}
+	}
+
+	return Proxy;
 }
 
-void FMetasoundAssetBase::RegisterGraphWithFrontend(Metasound::Frontend::FMetaSoundAssetRegistrationOptions InRegistrationOptions)
+void FMetasoundAssetBase::UpdateAndRegisterForExecution()
 {
-	UpdateAndRegisterForExecution(MoveTemp(InRegistrationOptions));
+	// This is handling the case of a call where no registration options have been
+	// explicitly set. As a fallback, use the default page ID. 
+	Metasound::Frontend::FMetaSoundAssetRegistrationOptions RegOptions;
+	TArray<FGuid> PageOrder({Metasound::Frontend::DefaultPageID});
+	RegOptions.PageOrder = PageOrder;
+	
+	UpdateAndRegisterForExecution(RegOptions);
 }
 
-void FMetasoundAssetBase::UpdateAndRegisterForExecution(Metasound::Frontend::FMetaSoundAssetRegistrationOptions InRegistrationOptions)
+void FMetasoundAssetBase::UpdateAndRegisterForExecution(const Metasound::Frontend::FMetaSoundAssetRegistrationOptions& InRegistrationOptions)
 {
 	using namespace Metasound;
 	using namespace Metasound::Frontend;
@@ -361,10 +411,13 @@ void FMetasoundAssetBase::UpdateAndRegisterForExecution(Metasound::Frontend::FMe
 #if WITH_EDITOR
 	// Must be completed after auto-update to ensure all non-transient referenced dependency data is up-to-date (ex.
 	// class version), which is required for most accurately caching current registry metadata.
-	CacheRegistryMetadata();
+	if (DocBuilder)
+	{
+		DocBuilder->CacheRegistryMetadata();
+	}
 #endif // WITH_EDITOR
 
-	GraphRegistryKey = FNodeClassRegistry::Get().RegisterGraph(Owner);
+	GraphRegistryKey = FNodeClassRegistry::Get().RegisterGraph(Owner, InRegistrationOptions.PageOrder);
 	if (!GraphRegistryKey.IsValid())
 	{
 		UClass* Class = Owner->GetClass();
@@ -375,15 +428,26 @@ void FMetasoundAssetBase::UpdateAndRegisterForExecution(Metasound::Frontend::FMe
 	}
 }
 
-void FMetasoundAssetBase::CookMetaSound()
-{
-#if WITH_EDITORONLY_DATA
-	UpdateAndRegisterForSerialization();
-#endif // WITH_EDITORONLY_DATA
-}
 
 #if WITH_EDITORONLY_DATA
-void FMetasoundAssetBase::UpdateAndRegisterForSerialization(FName CookPlatformName)
+void FMetasoundAssetBase::UpdateAndRegisterForSerialization(FName InCookPlatformName)
+{
+	using namespace Metasound::Frontend;
+	FMetaSoundAssetCookOptions CookOptions{ .bStripUnusedPages = !InCookPlatformName.IsNone() };
+
+	if (CookOptions.bStripUnusedPages)
+	{
+		const IDocumentBuilderRegistry& DocBuilderRegistry = IDocumentBuilderRegistry::GetChecked();
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		CookOptions.PagesToTarget = DocBuilderRegistry.GetCookedTargetPages(InCookPlatformName);
+		CookOptions.PageOrder = DocBuilderRegistry.GetCookedPageOrder(InCookPlatformName);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+	UpdateAndRegisterForSerialization(CookOptions);
+			
+}
+void FMetasoundAssetBase::UpdateAndRegisterForSerialization(const Metasound::Frontend::FMetaSoundAssetCookOptions& InCookOptions)
 {
 	using namespace Metasound;
 	using namespace Metasound::Frontend;
@@ -396,7 +460,7 @@ void FMetasoundAssetBase::UpdateAndRegisterForSerialization(FName CookPlatformNa
 		return;
 	}
 
-	UpdateAndRegisterReferencesForSerialization(CookPlatformName);
+	UpdateAndRegisterReferencesForSerialization(InCookOptions);
 
 	UObject* Owner = GetOwningAsset();
 	check(Owner);
@@ -405,9 +469,10 @@ void FMetasoundAssetBase::UpdateAndRegisterForSerialization(FName CookPlatformNa
 	bool bDidUpdate = false;
 
 	FMetaSoundFrontendDocumentBuilder& DocBuilder = IDocumentBuilderRegistry::GetChecked().FindOrBeginBuilding(Owner);
-	if (CookPlatformName.IsValid())
+
+	if (InCookOptions.bStripUnusedPages)
 	{
-		bDidUpdate |= IDocumentBuilderRegistry::GetChecked().CookPages(CookPlatformName, DocBuilder);
+		bDidUpdate |= StripUnusedPages(DocBuilder, InCookOptions.PagesToTarget, InCookOptions.PageOrder);
 	}
 
 	// Auto update must be done after all referenced asset classes are registered
@@ -422,7 +487,7 @@ void FMetasoundAssetBase::UpdateAndRegisterForSerialization(FName CookPlatformNa
 #if WITH_EDITOR
 	// Must be completed after auto-update to ensure all non-transient referenced dependency data is up-to-date (ex.
 	// class version), which is required for most accurately caching current registry metadata.
-	CacheRegistryMetadata();
+	DocBuilder.CacheRegistryMetadata();
 #endif // WITH_EDITOR
 
 	{
@@ -448,7 +513,7 @@ void FMetasoundAssetBase::UpdateAndRegisterForSerialization(FName CookPlatformNa
 		TUniquePtr<INodeClassRegistryEntry> RegistryEntry = MakeUnique<AssetBasePrivate::FDocumentNodeRegistryEntryForSerialization>(Document, AssetPath);
 
 		const FNodeClassRegistryKey NodeKey = FNodeClassRegistry::Get().RegisterNode(MoveTemp(RegistryEntry));
-		GraphRegistryKey = FGraphRegistryKey { NodeKey, AssetPath };
+		GraphRegistryKey = FGraphRegistryKey { NodeKey, AssetPath, Owner->GetUniqueID()};
 	}
 
 	if (!GraphRegistryKey.IsValid())
@@ -522,21 +587,6 @@ bool FMetasoundAssetBase::IsInterfaceDeclared(const FMetasoundFrontendVersion& I
 	return DocInterface->GetConstDocument().Interfaces.Contains(InVersion);
 }
 
-void FMetasoundAssetBase::SetDocument(FMetasoundFrontendDocument InDocument, bool bMarkDirty)
-{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	FMetasoundFrontendDocument* Document = GetDocumentAccessPtr().Get();
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-	*Document = MoveTemp(InDocument);
-	if (bMarkDirty)
-	{
-		UObject* OwningAsset = GetOwningAsset();
-		check(OwningAsset);
-		OwningAsset->MarkPackageDirty();
-	}
-}
-
 #if WITH_EDITORONLY_DATA
 bool FMetasoundAssetBase::VersionAsset(FMetaSoundFrontendDocumentBuilder& Builder)
 {
@@ -563,7 +613,7 @@ bool FMetasoundAssetBase::VersionAsset(FMetaSoundFrontendDocumentBuilder& Builde
 
 			for (const FMetasoundFrontendVersion& Version : Versions)
 			{
-				bPassUpdated |= TryUpdateInterfaceFromVersion(Version);
+				bPassUpdated |= TryUpdateInterfaceFromVersion(Version, Builder);
 			}
 
 			bInterfaceUpdated |= bPassUpdated;
@@ -588,119 +638,10 @@ void FMetasoundAssetBase::CacheRegistryMetadata()
 
 	using namespace Metasound::Frontend;
 
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	FMetasoundFrontendDocument* Document = GetDocumentAccessPtr().Get();
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-	if (!ensure(Document))
-	{
-		return;
-	}
-
-	using FNameDataTypePair = TPair<FName, FName>;
-	const TSet<FMetasoundFrontendVersion>& InterfaceVersions = Document->Interfaces;
-	FMetasoundFrontendClassInterface& RootGraphClassInterface = Document->RootGraph.GetDefaultInterface();
-
-	// 1. Gather inputs/outputs managed by interfaces
-	TMap<FNameDataTypePair, FMetasoundFrontendClassInput*> Inputs;
-	for (FMetasoundFrontendClassInput& Input : RootGraphClassInterface.Inputs)
-	{
-		FNameDataTypePair NameDataTypePair = FNameDataTypePair(Input.Name, Input.TypeName);
-		Inputs.Add(MoveTemp(NameDataTypePair), &Input);
-	}
-
-	TMap<FNameDataTypePair, FMetasoundFrontendClassOutput*> Outputs;
-	for (FMetasoundFrontendClassOutput& Output : RootGraphClassInterface.Outputs)
-	{
-		FNameDataTypePair NameDataTypePair = FNameDataTypePair(Output.Name, Output.TypeName);
-		Outputs.Add(MoveTemp(NameDataTypePair), &Output);
-	}
-
-	// 2. Copy metadata for inputs/outputs managed by interfaces, removing them from maps generated
-	auto CacheInterfaceMetadata = [](const FMetasoundFrontendVertexMetadata& InRegistryMetadata, FMetasoundFrontendVertexMetadata& OutMetadata)
-	{
-		const int32 CachedSortOrderIndex = OutMetadata.SortOrderIndex;
-		OutMetadata = InRegistryMetadata;
-		OutMetadata.SortOrderIndex = CachedSortOrderIndex;
-	};
-
-	for (const FMetasoundFrontendVersion& Version : InterfaceVersions)
-	{
-		const FInterfaceRegistryKey InterfaceKey = GetInterfaceRegistryKey(Version);
-		const IInterfaceRegistryEntry* Entry = IInterfaceRegistry::Get().FindInterfaceRegistryEntry(InterfaceKey);
-
-		UE_CLOG(nullptr == Entry, LogMetaSound, Error, TEXT("Failed to find interface (%s) when caching registry data for %s. MetaSound inputs and outputs for asset may not function correctly."), *Version.ToString(), *GetOwningAssetName());
-
-		if (Entry)
-		{
-			for (const FMetasoundFrontendClassInput& InterfaceInput : Entry->GetInterface().Inputs)
-			{
-				const FNameDataTypePair NameDataTypePair = FNameDataTypePair(InterfaceInput.Name, InterfaceInput.TypeName);
-				if (FMetasoundFrontendClassInput* Input = Inputs.FindRef(NameDataTypePair))
-				{
-					CacheInterfaceMetadata(InterfaceInput.Metadata, Input->Metadata);
-					Inputs.Remove(NameDataTypePair);
-				}
-			}
-
-			for (const FMetasoundFrontendClassOutput& InterfaceOutput : Entry->GetInterface().Outputs)
-			{
-				const FNameDataTypePair NameDataTypePair = FNameDataTypePair(InterfaceOutput.Name, InterfaceOutput.TypeName);
-				if (FMetasoundFrontendClassOutput* Output = Outputs.FindRef(NameDataTypePair))
-				{
-					CacheInterfaceMetadata(InterfaceOutput.Metadata, Output->Metadata);
-					Outputs.Remove(NameDataTypePair);
-				}
-			}
-		}
-	}
-
-	// 3. Iterate remaining inputs/outputs not managed by interfaces and set to serialize text
-	// (in case they were orphaned by an interface no longer being implemented).
-	for (TPair<FNameDataTypePair, FMetasoundFrontendClassInput*>& Pair : Inputs)
-	{
-		Pair.Value->Metadata.SetSerializeText(true);
-	}
-
-	for (TPair<FNameDataTypePair, FMetasoundFrontendClassOutput*>& Pair : Outputs)
-	{
-		Pair.Value->Metadata.SetSerializeText(true);
-	}
-
-	// 4. Refresh style as order of members could've changed
-	{
-		FMetasoundFrontendInterfaceStyle InputStyle;
-		Algo::ForEach(RootGraphClassInterface.Inputs, [&InputStyle](const FMetasoundFrontendClassInput& Input)
-		{
-			InputStyle.DefaultSortOrder.Add(Input.Metadata.SortOrderIndex);
-		});
-		RootGraphClassInterface.SetInputStyle(InputStyle);
-	}
-
-	{
-		FMetasoundFrontendInterfaceStyle OutputStyle;
-		Algo::ForEach(RootGraphClassInterface.Outputs, [&OutputStyle](const FMetasoundFrontendClassOutput& Output)
-		{
-			OutputStyle.DefaultSortOrder.Add(Output.Metadata.SortOrderIndex);
-		});
-		RootGraphClassInterface.SetOutputStyle(OutputStyle);
-	}
-
-	// 5. Cache registry data on document dependencies
-	for (FMetasoundFrontendClass& Dependency : Document->Dependencies)
-	{
-		if (!FMetasoundFrontendClass::CacheGraphDependencyMetadataFromRegistry(Dependency))
-		{
-			UE_LOG(LogMetaSound, Warning,
-				TEXT("'%s' failed to cache dependency registry data: Registry missing class with key '%s'"),
-				*GetOwningAssetName(),
-				*Dependency.Metadata.GetClassName().ToString());
-			UE_LOG(LogMetaSound, Warning,
-				TEXT("Asset '%s' may fail to build runtime graph unless re-registered after dependency with given key is loaded."),
-				*GetOwningAssetName());
-		}
-	}
+	UObject* Owner = GetOwningAsset();
+	check(Owner);
+	FMetaSoundFrontendDocumentBuilder& DocBuilder = IDocumentBuilderRegistry::GetChecked().FindOrBeginBuilding(Owner);
+	DocBuilder.CacheRegistryMetadata();
 }
 
 FMetasoundFrontendDocumentModifyContext& FMetasoundAssetBase::GetModifyContext()
@@ -719,12 +660,6 @@ const FMetasoundFrontendDocumentModifyContext& FMetasoundAssetBase::GetConstModi
 	return DocInterface->GetConstDocument().Metadata.ModifyContext;
 }
 
-const FMetasoundFrontendDocumentModifyContext& FMetasoundAssetBase::GetModifyContext() const
-{
-	TScriptInterface<const IMetaSoundDocumentInterface> DocInterface = GetOwningAsset();
-	check(DocInterface.GetObject());
-	return DocInterface->GetConstDocument().Metadata.ModifyContext;
-}
 #endif // WITH_EDITOR
 
 bool FMetasoundAssetBase::IsRegistered() const
@@ -779,24 +714,6 @@ bool FMetasoundAssetBase::AddingReferenceCausesLoop(const FMetasoundAssetBase& I
 	});
 
 	return bCausesLoop;
-}
-
-bool FMetasoundAssetBase::AddingReferenceCausesLoop(const FSoftObjectPath& InReferencePath) const
-{
-	using namespace Metasound::Frontend;
-
-	const FMetasoundAssetBase* ReferenceAsset = IMetaSoundAssetManager::GetChecked().TryLoadAsset(InReferencePath);
-	if (!ensureAlways(ReferenceAsset))
-	{
-		return false;
-	}
-
-	return AddingReferenceCausesLoop(*ReferenceAsset);
-}
-
-TArray<FMetasoundAssetBase::FSendInfoAndVertexName> FMetasoundAssetBase::GetSendInfos(uint64 InInstanceID) const
-{
-	return TArray<FSendInfoAndVertexName>();
 }
 
 #if WITH_EDITOR
@@ -913,13 +830,6 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	return *Document;
 }
 
-const FMetasoundFrontendDocument& FMetasoundAssetBase::GetDocumentChecked() const
-{
-	TScriptInterface<const IMetaSoundDocumentInterface> DocInterface = GetOwningAsset();
-	check(DocInterface.GetObject());
-	return DocInterface->GetConstDocument();
-}
-
 const Metasound::Frontend::FGraphRegistryKey& FMetasoundAssetBase::GetGraphRegistryKey() const
 {
 	return GraphRegistryKey;
@@ -960,15 +870,25 @@ void FMetasoundAssetBase::RegisterAssetDependencies(const Metasound::Frontend::F
 	}
 }
 
-void FMetasoundAssetBase::CookReferencedMetaSounds()
-{
 #if WITH_EDITORONLY_DATA
-	UpdateAndRegisterReferencesForSerialization({ });
-#endif // WITH_EDITORONLY_DATA
+void FMetasoundAssetBase::UpdateAndRegisterReferencesForSerialization(FName InCookPlatformName)
+{
+	using namespace Metasound::Frontend;
+	Metasound::Frontend::FMetaSoundAssetCookOptions CookOptions{ .bStripUnusedPages = !InCookPlatformName.IsNone() };
+
+	if (CookOptions.bStripUnusedPages)
+	{
+		const IDocumentBuilderRegistry& DocBuilderRegistry = IDocumentBuilderRegistry::GetChecked();
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		CookOptions.PagesToTarget = DocBuilderRegistry.GetCookedTargetPages(InCookPlatformName);
+		CookOptions.PageOrder = DocBuilderRegistry.GetCookedPageOrder(InCookPlatformName);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+	UpdateAndRegisterReferencesForSerialization(CookOptions);
 }
 
-#if WITH_EDITORONLY_DATA
-void FMetasoundAssetBase::UpdateAndRegisterReferencesForSerialization(FName CookPlatformName)
+void FMetasoundAssetBase::UpdateAndRegisterReferencesForSerialization(const Metasound::Frontend::FMetaSoundAssetCookOptions& InCookOptions)
 {
 	using namespace Metasound::Frontend;
 
@@ -977,28 +897,13 @@ void FMetasoundAssetBase::UpdateAndRegisterReferencesForSerialization(FName Cook
 	{
 		if (!Reference->IsRegistered())
 		{
-			Reference->UpdateAndRegisterForSerialization(CookPlatformName);
+			Reference->UpdateAndRegisterForSerialization(InCookOptions);
 		}
 	}
 }
 #endif // WITH_EDITORONLY_DATA
 
-bool FMetasoundAssetBase::AutoUpdate(bool bInLogWarningsOnDroppedConnection)
-{
-	using namespace Metasound::Frontend;
-
-	UObject* Owner = GetOwningAsset();
-	check(Owner);
-
-#if WITH_EDITORONLY_DATA
-	FMetaSoundFrontendDocumentBuilder& DocBuilder = IDocumentBuilderRegistry::GetChecked().FindOrBeginBuilding(Owner);
-	return VersionDependencies(DocBuilder, bInLogWarningsOnDroppedConnection);
-#else // !WITH_EDITORONLY_DATA
-	return false;
-#endif // !WITH_EDITORONLY_DATA
-}
-
-bool FMetasoundAssetBase::TryUpdateInterfaceFromVersion(const FMetasoundFrontendVersion& Version)
+bool FMetasoundAssetBase::TryUpdateInterfaceFromVersion(const FMetasoundFrontendVersion& Version, FMetaSoundFrontendDocumentBuilder& Builder)
 {
 	using namespace Metasound::Frontend;
 	using namespace AssetBasePrivate;
@@ -1008,7 +913,7 @@ bool FMetasoundAssetBase::TryUpdateInterfaceFromVersion(const FMetasoundFrontend
 	{
 		TArray<const IInterfaceRegistryEntry*> UpgradePath;
 		GetUpdatePathForDocument(Version, TargetInterface.Metadata.Version, UpgradePath);
-		const bool bUpdated = UpdateDocumentInterface(UpgradePath, Version, GetDocumentHandle());
+		const bool bUpdated = UpdateDocumentInterface(UpgradePath, Version, Builder);
 		ensureMsgf(bUpdated, TEXT("Target interface '%s' was out-of-date but interface failed to be updated"), *TargetInterface.Metadata.Version.ToString());
 		return bUpdated;
 	}
@@ -1023,20 +928,8 @@ bool FMetasoundAssetBase::VersionDependencies(FMetaSoundFrontendDocumentBuilder&
 	bool bDocumentModified = false;
 
 #if WITH_EDITORONLY_DATA
-	const FGuid InitBuildPageID = Builder.GetBuildPageID();
-	Metasound::Frontend::FDocumentHandle DocHandle = GetDocumentHandle();
-	const FMetasoundFrontendGraphClass& RootGraph = Builder.GetConstDocumentChecked().RootGraph;
-	constexpr bool bBroadcastPageIDDelegate = false;
-
 	FAutoUpdateRootGraph AutoUpdateTransform(GetOwningAssetName(), bInLogWarningsOnDroppedConnection);
-	RootGraph.IterateGraphPages([&](const FMetasoundFrontendGraph& Graph)
-	{
-		// Set the build page ID to this graph as a hack to apply dependency versioning logic using
-		// the controller/handle API until auto-update is renamed & moved to use document builder API.
-		Builder.SetBuildPageID(Graph.PageID, bBroadcastPageIDDelegate);
-		bDocumentModified |= AutoUpdateTransform.Transform(DocHandle);
-	});
-	Builder.SetBuildPageID(InitBuildPageID, bBroadcastPageIDDelegate);
+	bDocumentModified |= AutoUpdateTransform.Transform(Builder);
 #endif // WITH_EDITORONLY_DATA
 
 	return bDocumentModified;
@@ -1087,13 +980,33 @@ void FMetasoundAssetBase::SetVersionedOnLoad()
 FMetasoundAssetProxy::FMetasoundAssetProxy(const FParameters& InParams)
 {
 	Interfaces = InParams.Interfaces;
-	Graph = InParams.Graph;
+	GraphRegistryKey = InParams.GraphRegistryKey;
 }
 
 FMetasoundAssetProxy::FMetasoundAssetProxy(const FMetasoundAssetProxy& Other)
 {
 	Interfaces = Other.Interfaces;
-	Graph = Other.Graph;
+	GraphRegistryKey = Other.GraphRegistryKey;
+}
+
+const Metasound::Frontend::FGraphRegistryKey& FMetasoundAssetProxy::GetGraphRegistryKey() const
+{
+	return GraphRegistryKey;
+}
+
+const Metasound::IGraph* FMetasoundAssetProxy::GetGraph() const
+{
+	using namespace Metasound::Frontend;
+	if (GraphRegistryKey.IsValid())
+	{
+		return INodeClassRegistry::Get()->GetGraph(GraphRegistryKey).Get();
+	}
+	return nullptr;
+}
+
+const TSet<FMetasoundFrontendVersion>& FMetasoundAssetProxy::GetInterfaces() const
+{
+	return Interfaces;
 }
 
 #undef LOCTEXT_NAMESPACE // "MetaSound"

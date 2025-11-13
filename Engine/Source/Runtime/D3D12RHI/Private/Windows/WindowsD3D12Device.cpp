@@ -411,9 +411,8 @@ static bool CheckDeviceForEmulatedAtomic64Support(IDXGIAdapter* Adapter, ID3D12D
 
 inline bool ShouldCheckBindlessSupport(EShaderPlatform ShaderPlatform)
 {
-	// Note: only checking against AllShaders allows the RayTracingOnly configuration to not raise the requirements for projects that aren't using RayTracing.
-	return RHIGetRuntimeBindlessResourcesConfiguration(ShaderPlatform) == ERHIBindlessConfiguration::AllShaders
-		|| RHIGetRuntimeBindlessSamplersConfiguration(ShaderPlatform) == ERHIBindlessConfiguration::AllShaders;
+	// Note: only checking against All allows the RayTracingOnly configuration to not raise the requirements for projects that aren't using RayTracing.
+	return RHIGetRuntimeBindlessConfiguration(ShaderPlatform) > ERHIBindlessConfiguration::RayTracing;
 }
 
 inline ERHIFeatureLevel::Type FindMaxRHIFeatureLevel(D3D_FEATURE_LEVEL InMaxFeatureLevel, D3D_SHADER_MODEL InMaxShaderModel, D3D12_RESOURCE_BINDING_TIER ResourceBindingTier, bool bSupportsWaveOps, bool bSupportsAtomic64)
@@ -918,6 +917,20 @@ void FD3D12DynamicRHIModule::FindAdapter()
 					UE_LOG(LogD3D12RHI, Log, TEXT("  Driver Version: %s (internal:%s, unified:%s)"), *GPUDriverInfo.UserDriverVersion, *GPUDriverInfo.InternalDriverVersion, *GPUDriverInfo.GetUnifiedDriverVersion());
 					UE_LOG(LogD3D12RHI, Log, TEXT("     Driver Date: %s"), *GPUDriverInfo.DriverDate);
 				}
+				else
+				{
+					const TCHAR* WarpDllName = TEXT("d3d10warp.dll");
+					void* WarpDllHandle = FPlatformProcess::GetDllHandle(WarpDllName);
+					if(WarpDllHandle)
+					{
+						const uint64 WarpVersion = FPlatformMisc::GetFileVersion(WarpDllName);
+						const uint64 Major = ((WarpVersion >> 48) & 0xffff);
+						const uint64 Minor = ((WarpVersion >> 32) & 0xffff);
+						const uint64 Build = ((WarpVersion >> 16) & 0xffff);
+						const uint64 Revision = (WarpVersion & 0xffff);
+						UE_LOG(LogD3D12RHI, Log, TEXT("  D3D10Warp Version: %d.%d.%d.%d"), Major, Minor, Build, Revision);
+					}
+				}
 
 				FD3D12AdapterDesc CurrentAdapter(AdapterDesc, AdapterIndex, DeviceInfo);
 
@@ -1117,9 +1130,9 @@ FDynamicRHI* FD3D12DynamicRHIModule::CreateRHI(ERHIFeatureLevel::Type RequestedF
 void FD3D12DynamicRHIModule::StartupModule()
 {
 #if D3D12RHI_SUPPORTS_WIN_PIX
-#if PLATFORM_CPU_ARM_FAMILY
+#if PLATFORM_CPU_ARM_FAMILY && !PLATFORM_WINDOWS_ARM64EC
 	static FString WindowsPixDllRelativePath = FPaths::Combine(FPaths::EngineDir(), TEXT("Binaries/ThirdParty/Windows/WinPixEventRuntime/arm64"));
-	static const TCHAR* WindowsPixDll = TEXT("WinPixEventRuntime_UAP.dll");
+	static const TCHAR* WindowsPixDll = TEXT("WinPixEventRuntime.dll");
 #else
 	static FString WindowsPixDllRelativePath = FPaths::Combine(FPaths::EngineDir(), TEXT("Binaries/ThirdParty/Windows/WinPixEventRuntime/x64"));
 	static const TCHAR* WindowsPixDll = TEXT("WinPixEventRuntime.dll");
@@ -1286,6 +1299,11 @@ static void ClearPSODriverCache()
 	FString LocalAppDataFolder = FPlatformMisc::GetEnvironmentVariable(TEXT("LOCALAPPDATA"));
 	if (!LocalAppDataFolder.IsEmpty())
 	{
+		auto DeleteFolder = [](const FString& PSOFolderPath) {
+			IFileManager& FileManager = IFileManager::Get();
+			FileManager.DeleteDirectory(*PSOFolderPath, /*RequireExists*/ false, /*Tree*/ true);
+		};
+
 		auto ClearFolder = [](const FString& PSOPath, const TCHAR* Extension)
 		{
 			TArray<FString> Files;
@@ -1326,6 +1344,12 @@ static void ClearPSODriverCache()
 			// Intel stores the cache in LocalLow.
 			FString PSOPath = FPaths::Combine(*LocalAppDataFolder, TEXT(".."), TEXT("LocalLow"), TEXT("Intel"), TEXT("ShaderCache"));
 			ClearFolder(PSOPath, nullptr);
+		}
+		else if (IsRHIDeviceQualcomm())
+		{
+			// Qualcomm uses D3DSCache. The folder contains sub-folders for each application's cache entry so it needs recursive deletion.
+			FString PSOPath = FPaths::Combine(*LocalAppDataFolder, TEXT("D3DSCache"));
+			DeleteFolder(PSOPath);
 		}
 	}
 	else
@@ -1473,6 +1497,24 @@ void FD3D12DynamicRHI::Init()
 	if (IsRHIDeviceNVIDIA() && UE::RHICore::AllowVendorDevice())
 	{
 		const NvAPI_Status NvStatus = NvAPI_Initialize();
+
+		NvU32 PipelineFlags = NVAPI_D3D12_PIPELINE_CREATION_STATE_FLAGS_NONE;
+
+		// Helper to allow all pipeline state capabilities to test and accumulate their support, so all can be applied atomically
+		auto CheckPipelineStateCap = [&](NVAPI_D3D12_PIPELINE_CREATION_STATE_FLAGS Flag) -> bool
+			{
+				NVAPI_D3D12_SET_CREATE_PIPELINE_STATE_OPTIONS_PARAMS PipelineStateOptions;
+				PipelineStateOptions.version = NVAPI_D3D12_SET_CREATE_PIPELINE_STATE_OPTIONS_PARAMS_VER;
+				PipelineStateOptions.flags = Flag;
+
+				if (NvAPI_D3D12_SetCreatePipelineStateOptions(GetAdapter().GetD3DDevice5(), &PipelineStateOptions) == NVAPI_OK)
+				{
+					PipelineFlags |= Flag;
+					return true;
+				}
+				return false;
+			};
+
 		if (NvStatus == NVAPI_OK)
 		{
 			NvAPI_Status NvStatusAtomicU64 = NvAPI_D3D12_IsNvShaderExtnOpCodeSupported(GetAdapter().GetD3DDevice(), NV_EXTN_OP_UINT64_ATOMIC, &bHasVendorSupportForAtomic64);
@@ -1504,6 +1546,30 @@ void FD3D12DynamicRHI::Init()
 			else
 			{
 				UE_LOG(LogD3D12RHI, Log, TEXT("NVIDIA Shader Execution Reordering NOT supported!"));
+			}
+
+			// Ray Tracing Cluster Ops
+			{
+				GRHIGlobals.RayTracing.SupportsClusterOps = false;
+
+				NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAPS ClusterOpsCaps = {};
+				NvAPI_Status NvStatusRayTracingClusterOps = NvAPI_D3D12_GetRaytracingCaps(GetAdapter().GetD3DDevice5(), NVAPI_D3D12_RAYTRACING_CAPS_TYPE_CLUSTER_OPERATIONS, &ClusterOpsCaps, sizeof(NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAPS));
+
+				if (NvStatusRayTracingClusterOps == NVAPI_OK && ClusterOpsCaps == NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAP_STANDARD)
+				{
+					GRHIGlobals.RayTracing.SupportsClusterOps = CheckPipelineStateCap(NVAPI_D3D12_PIPELINE_CREATION_STATE_FLAGS_ENABLE_CLUSTER_SUPPORT);
+				}
+
+				if (GRHIGlobals.RayTracing.SupportsClusterOps)
+				{
+					GRHIGlobals.RayTracing.ClusterAccelerationStructureAlignment = NVAPI_D3D12_RAYTRACING_CLAS_BYTE_ALIGNMENT;
+					GRHIGlobals.RayTracing.ClusterAccelerationStructureTemplateAlignment = NVAPI_D3D12_RAYTRACING_CLUSTER_TEMPLATE_BYTE_ALIGNMENT;
+					UE_LOG(LogD3D12RHI, Log, TEXT("NVIDIA Ray Tracing Cluster Operations supported and enabled"));
+				}
+				else
+				{
+					UE_LOG(LogD3D12RHI, Log, TEXT("NVIDIA Ray Tracing Cluster Operations not supported on this device"));
+				}
 			}
 		}
 		else
@@ -1546,6 +1612,25 @@ void FD3D12DynamicRHI::Init()
 		{
 			DisableRayTracingSupport();
 			UE_LOG(LogD3D12RHI, Warning, TEXT("Ray tracing is disabled for NVIDIA cards with the Pascal architecture."));
+		}
+
+		if (GRHISupportsRayTracing
+			&& PipelineFlags != NVAPI_D3D12_PIPELINE_CREATION_STATE_FLAGS_NONE)
+		{
+			// Set the accumulated feature flags for pipeline creation
+			NVAPI_D3D12_SET_CREATE_PIPELINE_STATE_OPTIONS_PARAMS PipelineStateOptions;
+			PipelineStateOptions.version = NVAPI_D3D12_SET_CREATE_PIPELINE_STATE_OPTIONS_PARAMS_VER;
+			PipelineStateOptions.flags = PipelineFlags;
+
+			NvAPI_Status Status = NvAPI_D3D12_SetCreatePipelineStateOptions(GetAdapter().GetD3DDevice5(), &PipelineStateOptions);
+			if (Status == NVAPI_OK)
+			{
+				UE_LOG(LogD3D12RHI, Log, TEXT("NVIDIA Extended ray tracing pipeline state applied."));
+			}
+			else
+			{
+				checkf(0, TEXT("NvAPI SetCreatePipelineStateOptions failed, incompatible feature flags are enabled"));
+			}
 		}
 
 	} // if NVIDIA
@@ -1617,12 +1702,6 @@ void FD3D12DynamicRHI::Init()
 		// Create a new Intel Extensions Device Extension Context to support DX12 extension calls
 		INTCExtensionInfo INTCExtensionInfo{};
 		IntelExtensionContext = CreateIntelExtensionsContext(GetAdapter().GetD3DDevice(), INTCExtensionInfo);
-
-		if (GRHISupportsMeshShadersTier0 || GRHISupportsMeshShadersTier1)
-		{
-			GRHISupportsMeshShadersTier0 = GRHISupportsMeshShadersTier1 = false;
-			UE_LOG(LogD3D12RHI, Warning, TEXT("Mesh shaders are disabled due to a known driver issue."));
-		}
 	}
 #endif // INTEL_EXTENSIONS
 
@@ -2122,6 +2201,13 @@ FD3D12DiagnosticBuffer::FD3D12DiagnosticBuffer(FD3D12Queue& Queue)
 		return;
 	}
 
+	D3D12_FEATURE_DATA_EXISTING_HEAPS ExistingHeapSupport{};
+	if (FAILED(D3D12Device3->CheckFeatureSupport(D3D12_FEATURE_EXISTING_HEAPS, &ExistingHeapSupport, sizeof(ExistingHeapSupport))) || !ExistingHeapSupport.Supported)
+	{
+		UE_LOG(LogD3D12RHI, Warning, TEXT("[GPUBreadCrumb] D3D12_FEATURE_EXISTING_HEAPS is not supported."));
+		return;
+	}
+
 	// Allocate persistent CPU readable memory which will still be valid after a device lost and wrap this data in a placed resource so the GPU command list can write to it
 	Data = static_cast<FQueue*>(VirtualAlloc(nullptr, Desc.Width, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
 	if (!Data)
@@ -2146,7 +2232,16 @@ FD3D12DiagnosticBuffer::FD3D12DiagnosticBuffer(FD3D12Queue& Queue)
 	Heap = new FD3D12Heap(Queue.Device, Queue.Device->GetGPUMask());
 	Heap->SetHeap(D3D12Heap, TEXT("DiagnosticBuffer"));
 
-	hr = Queue.Device->GetParentAdapter()->CreatePlacedResource(Desc, Heap.GetReference(), 0, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, Resource.GetInitReference(), *Name, false);
+	hr = Queue.Device->GetParentAdapter()->CreatePlacedResource(
+		Desc,
+		Heap.GetReference(),
+		0,
+		ED3D12Access::CopyDest,
+		nullptr,
+		Resource.GetInitReference(),
+		*Name,
+		false);
+
 	if (FAILED(hr))
 	{
 		Heap.SafeRelease();

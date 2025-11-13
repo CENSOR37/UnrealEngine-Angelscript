@@ -14,6 +14,13 @@
 class FPaintArgs;
 class FSlateWindowElementList;
 
+template <>
+struct TWidgetTypeTraits<class SImage>
+{
+	static constexpr bool SupportsInvalidation() { return true; }
+};
+
+
 /**
  * Implements a widget that displays an image with a desired width and height.
  */

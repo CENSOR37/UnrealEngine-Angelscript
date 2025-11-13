@@ -12,6 +12,8 @@
 #endif
 
 class FLiveLinkHubConnectionManager;
+class FLiveLinkHubMessageBusSource;
+
 
 class FLiveLinkHubMessagingModule : public ILiveLinkHubMessagingModule
 {
@@ -32,7 +34,12 @@ public:
 	virtual FLiveLinkHubInstanceId GetInstanceId() const override;
 	virtual void SetInstanceId(const FLiveLinkHubInstanceId& Id) override;
 	virtual ELiveLinkTopologyMode GetHostTopologyMode() const override;
+	virtual bool RegisterAuxChannelRequestHandler(UScriptStruct* InRequestTypeStruct, FAuxChannelRequestHandlerFunc&& InHandlerFunc) override;
+	virtual bool UnregisterAuxChannelRequestHandler(UScriptStruct* InRequestTypeStruct) override;
 	//~ End ILiveLinkHubMessagingModule interface
+
+	/** Used by the LiveLinkHubMessageBusSource to acquire a control channel when it's created. */
+	TSharedPtr<class FLiveLinkHubControlChannel> GetControlChannel();
 
 private:
 	/**
@@ -41,8 +48,17 @@ private:
 	 */
 	bool OnFilterMessageBusSource(UClass* FactoryClass, TSharedPtr<struct FProviderPollResult, ESPMode::ThreadSafe> PollResult);
 
-	/** Handle a message telling this host to connect to a provider if the topology mode is compatible. */
-	void HandleDiscoveryMessage(const FLiveLinkHubDiscoveryMessage& Message, const TSharedRef<class IMessageContext, ESPMode::ThreadSafe>& Context);
+	/** Handle a discovery request from LLH to populate its address book with the ControlEndpoint's address. */
+	void OnDiscoveryRequest(const struct FMessageAddress& RemoteAddress) const;
+
+	/** Handle aux channel request messages. */
+	bool OnAuxRequest(const FLiveLinkHubAuxChannelRequestMessage& InMessage, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& InContext);
+
+	/** Register settings related to LiveLinkHub messaging. */
+	void RegisterSettings();
+
+	/** Unregister settings related to LiveLinkHub messaging. */
+	void UnregisterSettings();
 
 private:
 	bool bUseConnectionManager;
@@ -69,13 +85,9 @@ private:
 		FLiveLinkHubInstanceId Id = FLiveLinkHubInstanceId(FGuid());
 	} InstanceInfo;
 
-	/** Critical section to protect access to the disconnected clients list. */
-	FCriticalSection DisconnectedClientsLock;
+	/** Control channel used to communicate with LLH Providers built on 5.7+. */
+	TSharedPtr<class FLiveLinkHubControlChannel> ControlChannel;
 
-	/** List of clients that were explicitly disconnected and shouldn't reconnect automatically. */
-	TMap<FString, double> RecentlyDisconnectedClients;
-
-	/** Simple endpoint meant to respond to LLH discovery messages. */
-	TSharedPtr<class FMessageEndpoint> GameThreadEndpoint;
+	TMap<const UScriptStruct*, FAuxChannelRequestHandlerFunc> AuxChannelRequestHandlers;
 };
 

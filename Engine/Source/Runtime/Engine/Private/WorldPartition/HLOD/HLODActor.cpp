@@ -18,13 +18,19 @@
 #include "WorldPartition/WorldPartitionHelpers.h"
 
 #if WITH_EDITOR
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "Components/StaticMeshComponent.h"
 #include "Editor.h"
+#include "Engine/StaticMeshSocket.h"
+#include "Engine/Texture.h"
 #include "HAL/FileManager.h"
-#include "Modules/ModuleManager.h"
+#include "MeshDescription.h"
 #include "Misc/ArchiveMD5.h"
+#include "Modules/ModuleManager.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "Serialization/ArchiveReplaceObjectRef.h"
 #include "Subsystems/AssetEditorSubsystem.h"
+#include "Subsystems/EditorAssetSubsystem.h"
 #include "UObject/FortniteMainBranchObjectVersion.h"
 #include "WorldPartition/HLOD/HLODActorDesc.h"
 #include "WorldPartition/HLOD/HLODLayer.h"
@@ -42,6 +48,11 @@ static FAutoConsoleVariableRef CVarWorldPartitionHLODForceDisableShadows(
 	GWorldPartitionHLODForceDisableShadows,
 	TEXT("Force disable CastShadow flag on World Partition HLOD actors"),
 	ECVF_Scalability);
+
+#if WITH_EDITOR
+const FName AWorldPartitionHLOD::NAME_HLODHash_AssetTag(TEXT("HLODActor_HLODHash"));
+FWorldPartitionHLODBuildEventDelegate AWorldPartitionHLOD::HLODBuildEventDelegate;
+#endif
 
 AWorldPartitionHLOD::AWorldPartitionHLOD(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -101,6 +112,17 @@ bool AWorldPartitionHLOD::IsStandalone() const
 const FGuid& AWorldPartitionHLOD::GetStandaloneHLODGuid() const
 {
 	return StandaloneHLODGuid;
+}
+
+bool AWorldPartitionHLOD::IsCustomHLOD() const
+{
+	return false;
+}
+
+const FGuid& AWorldPartitionHLOD::GetCustomHLODGuid() const
+{
+	static const FGuid InvalidGuid;
+	return InvalidGuid;
 }
 
 void AWorldPartitionHLOD::SetVisibility(bool bInVisible)
@@ -306,6 +328,11 @@ void AWorldPartitionHLOD::PostLoad()
 void AWorldPartitionHLOD::PreSave(FObjectPreSaveContext ObjectSaveContext)
 {
 	Super::PreSave(ObjectSaveContext);
+
+	if (ObjectSaveContext.IsFromAutoSave())
+	{
+		return;
+	}
 
 	// Always disable collisions on HLODs
 	SetActorEnableCollision(false);
@@ -556,8 +583,16 @@ uint32 AWorldPartitionHLOD::GetHLODHash() const
 	return HLODHash;
 }
 
+void AWorldPartitionHLOD::SetHLODHash(uint32 InHLODHash, const FString& InHLODBuildReportContent)
+{
+	HLODHash = InHLODHash;
+	UpdateHLODBuildReportContent(InHLODBuildReportContent);
+}
+
 void AWorldPartitionHLOD::BuildHLOD(bool bForceBuild)
 {
+	GetHLODBuildEventDelegate().Broadcast({ FWorldPartitionHLODBuildEvent::EEventType::BeginBuild, this });
+
 	IWorldPartitionHLODUtilitiesModule* WPHLODUtilitiesModule = FModuleManager::Get().LoadModulePtr<IWorldPartitionHLODUtilitiesModule>("WorldPartitionHLODUtilities");
 	if (IWorldPartitionHLODUtilities* WPHLODUtilities = WPHLODUtilitiesModule != nullptr ? WPHLODUtilitiesModule->GetUtilities() : nullptr)
 	{
@@ -566,7 +601,7 @@ void AWorldPartitionHLOD::BuildHLOD(bool bForceBuild)
 			HLODHash = 0;
 		}
 
-		HLODHash = WPHLODUtilities->BuildHLOD(this);
+		WPHLODUtilities->BuildHLOD(this);
 	}
 
 	// When generating WorldPartition HLODs, we have the renderer initialized.
@@ -574,6 +609,380 @@ void AWorldPartitionHLOD::BuildHLOD(bool bForceBuild)
 	// This built data will be used by the cooking (it will convert it to level texture streaming built data).
 	// Use same quality level and feature level as FEditorBuildUtils::EditorBuildTextureStreaming
 	BuildActorTextureStreamingData(this, EMaterialQualityLevel::High, GMaxRHIFeatureLevel);
+
+	GetHLODBuildEventDelegate().Broadcast({ FWorldPartitionHLODBuildEvent::EEventType::EndBuild, this });
+}
+
+uint32 AWorldPartitionHLOD::ComputeHLODHash() const
+{
+	uint32 ComputedHLODHash = 0;
+	IWorldPartitionHLODUtilitiesModule* WPHLODUtilitiesModule = FModuleManager::Get().LoadModulePtr<IWorldPartitionHLODUtilitiesModule>("WorldPartitionHLODUtilities");
+	if (IWorldPartitionHLODUtilities* WPHLODUtilities = WPHLODUtilitiesModule != nullptr ? WPHLODUtilitiesModule->GetUtilities() : nullptr)
+	{
+		ComputedHLODHash = WPHLODUtilities->ComputeHLODHash(this);
+	}
+	return ComputedHLODHash;
+}
+
+FWorldPartitionHLODBuildEventDelegate& AWorldPartitionHLOD::GetHLODBuildEventDelegate()
+{
+	return HLODBuildEventDelegate;
+}
+
+void AWorldPartitionHLOD::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
+{
+	Super::GetAssetRegistryTags(Context);
+	Context.AddTag(UObject::FAssetRegistryTag(NAME_HLODHash_AssetTag, LexToString(HLODHash), UObject::FAssetRegistryTag::TT_Hidden));
+}
+
+const TCHAR* HLOD_REPORT_BEGIN = TEXT("### HLOD_REPORT_BEGIN ###");
+const TCHAR* HLODLastBuildInfoSectionHeader = TEXT("### Last Build Info ###");
+const TCHAR* HLODActorDetailsSectionHeader = TEXT("### HLOD Actor Details ###");
+const TCHAR* HLODBuildDetailsSectionHeader = TEXT("### HLOD Build Details ###");
+const TCHAR* HLOD_REPORT_END = TEXT("### HLOD_REPORT_END ###");
+
+FString AWorldPartitionHLOD::GenerateHLODBuildReportHeaderString() const
+{
+	TStringBuilder<1024> BuildReportHeader;
+
+	// add constant metadata
+	FString BuildVersion = FApp::GetBuildVersion();
+	FString EngineVersion = FEngineVersion::Current().ToString();
+	FString ExecutingJobURL = FApp::GetExecutingJobURL();
+	FString Platform = ANSI_TO_TCHAR(FPlatformProperties::IniPlatformName());
+	FString BuildConfiguration = LexToString(FApp::GetBuildConfiguration());
+	FString CommandLine = FCommandLine::Get();
+	CommandLine.TrimStartAndEndInline();
+	CommandLine.ReplaceInline(TEXT("\n"), TEXT(""));
+	CommandLine.ReplaceInline(TEXT("\r"), TEXT(""));
+	FString EngineMode = FGenericPlatformMisc::GetEngineMode();
+	FString GraphicsRHI = !FApp::GetGraphicsRHI().IsEmpty() ? FApp::GetGraphicsRHI() : TEXT("NullRHI");
+	FString DateTimeUTC = FDateTime::UtcNow().ToString(TEXT("%Y-%m-%d %H:%M:%S"));
+
+	BuildReportHeader << HLODLastBuildInfoSectionHeader << LINE_TERMINATOR;
+	BuildReportHeader << TEXT(" * BuildVersion:       ") << BuildVersion       << LINE_TERMINATOR;
+	BuildReportHeader << TEXT(" * EngineVersion:      ") << EngineVersion      << LINE_TERMINATOR;
+	BuildReportHeader << TEXT(" * ExecutingJobURL:    ") << ExecutingJobURL    << LINE_TERMINATOR;
+	BuildReportHeader << TEXT(" * Platform:           ") << Platform           << LINE_TERMINATOR;
+	BuildReportHeader << TEXT(" * BuildConfiguration: ") << BuildConfiguration << LINE_TERMINATOR;
+	BuildReportHeader << TEXT(" * CommandLine:        ") << CommandLine        << LINE_TERMINATOR;
+	BuildReportHeader << TEXT(" * EngineMode:         ") << EngineMode         << LINE_TERMINATOR;
+	BuildReportHeader << TEXT(" * GraphicsRHI:        ") << GraphicsRHI        << LINE_TERMINATOR;
+	BuildReportHeader << TEXT(" * DateTimeUTC:        ") << DateTimeUTC        << LINE_TERMINATOR;
+	BuildReportHeader << LINE_TERMINATOR;
+	// Actor Details
+	FString ActorDesc = CreateActorDesc()->ToString(FWorldPartitionActorDesc::EToStringMode::ForDiff).TrimEnd();
+
+	BuildReportHeader << HLODActorDetailsSectionHeader << LINE_TERMINATOR;
+	BuildReportHeader << TEXT(" * HLOD Actor Descriptor:   ") << LINE_TERMINATOR << TEXT("\t") << ActorDesc << LINE_TERMINATOR; // Will log on multiple lines
+	BuildReportHeader << TEXT(" * HLOD Actor Build Hash:   ") << FString::Printf(TEXT("%08X"), HLODHash) << LINE_TERMINATOR;
+	BuildReportHeader << TEXT(" * HLOD Actor IsStandalone: ") << (IsStandalone() ? TEXT("1") : TEXT("0")) << LINE_TERMINATOR;
+
+	return FString(BuildReportHeader);
+}
+
+void AWorldPartitionHLOD::UpdateHLODBuildReportHeader()
+{
+	// The HLOD report is formatted as such:
+	//
+	// ### HLOD_REPORT_BEGIN ###
+	// ### Last Build Info ###
+	// * Info1:
+	// * Info2:
+	// * Info3:
+	// * ...
+	// 
+	// ### HLOD Actor Details ###
+	// * Detail1:
+	// * Detail2:
+	// 
+	// ### HLOD Build Details ###
+	// >> HLODBuildReportContent <<
+	// ### HLOD_REPORT_END ###
+
+	// Extract existing content section
+	FString BuildReportContent;
+	int32 Pos = HLODBuildReport.Find(HLODBuildDetailsSectionHeader);
+	if (Pos != INDEX_NONE)
+	{
+		HLODBuildReport.RightChopInline(Pos, EAllowShrinking::No);
+		BuildReportContent = MoveTemp(HLODBuildReport);
+	}
+	else
+	{
+		// No report content was ever written, so create an empty one
+		BuildReportContent = LINE_TERMINATOR;
+		BuildReportContent += HLODBuildDetailsSectionHeader;
+		BuildReportContent += LINE_TERMINATOR;
+		BuildReportContent += HLOD_REPORT_END;
+		BuildReportContent += LINE_TERMINATOR;
+	}
+
+	HLODBuildReport.Reset();
+
+	HLODBuildReport += LINE_TERMINATOR;
+	HLODBuildReport += HLOD_REPORT_BEGIN;
+	HLODBuildReport += LINE_TERMINATOR;
+	HLODBuildReport += GenerateHLODBuildReportHeaderString();
+	HLODBuildReport += LINE_TERMINATOR;
+	HLODBuildReport += BuildReportContent;
+}
+
+void AWorldPartitionHLOD::UpdateHLODBuildReportContent(const FString& InHLODBuildReportContent)
+{
+	HLODBuildReport.Reset();
+
+	HLODBuildReport += LINE_TERMINATOR;
+	HLODBuildReport += HLOD_REPORT_BEGIN;
+	HLODBuildReport += LINE_TERMINATOR;
+	HLODBuildReport += GenerateHLODBuildReportHeaderString();
+	HLODBuildReport += LINE_TERMINATOR;
+	HLODBuildReport += HLODBuildDetailsSectionHeader;
+	HLODBuildReport += LINE_TERMINATOR;
+	HLODBuildReport += InHLODBuildReportContent.TrimEnd();
+	HLODBuildReport += LINE_TERMINATOR;
+	HLODBuildReport += HLOD_REPORT_END;
+	HLODBuildReport += LINE_TERMINATOR;
+}
+
+TArray<UObject*> AWorldPartitionHLOD::ExportHLODAssets(const FExportHLODAssetsParams& ExportHLODAssetsParams, FString& OutErrorMessage) const
+{
+	TArray<UObject*> ExportedAssets;
+	OutErrorMessage = TEXT("");
+		
+	auto ShouldExportAsset = [ActorPackage = GetPackage()](const UObject* InAsset)
+	{
+		// Skip null entries and assets that are not in the HLOD package (no need for export)
+		return InAsset && InAsset->IsInPackage(ActorPackage);
+	};
+
+	// Unbuilt HLODs will have no static mesh components, we can ignore them
+	UStaticMeshComponent* MeshComp = FindComponentByClass<UStaticMeshComponent>();
+	if (!MeshComp)
+	{
+		return ExportedAssets;
+	}
+
+	UStaticMesh* StaticMesh = MeshComp->GetStaticMesh();
+	if (!ShouldExportAsset(StaticMesh))
+	{
+		return ExportedAssets;
+	}
+
+	FString ExportRootPath = ExportHLODAssetsParams.ExportRootPath.Path;
+	FPaths::NormalizeDirectoryName(ExportRootPath);
+
+	if (ExportRootPath.IsEmpty() || !FPackageName::IsValidLongPackageName(ExportRootPath))
+	{
+		OutErrorMessage = FString::Printf(TEXT("Invalid export path: %s"), *ExportRootPath);
+		return ExportedAssets;
+	}	
+
+	UEditorAssetSubsystem* EditorAssetSubsystem = GEditor->GetEditorSubsystem<UEditorAssetSubsystem>();
+
+	FString MeshPackagePath = ExportRootPath / GetActorLabel();
+	FString MeshAssetName = FPackageName::GetLongPackageAssetName(MeshPackagePath);
+	FString AssetsRootPath = FPackageName::GetLongPackagePath(MeshPackagePath);
+
+	if (EditorAssetSubsystem->DoesAssetExist(MeshPackagePath))
+	{
+		OutErrorMessage = FString::Printf(TEXT("Mesh asset already exists at %s"), *MeshPackagePath);
+		return ExportedAssets;
+	}
+
+
+	for (int32 MatIndex = 0; MatIndex < StaticMesh->GetStaticMaterials().Num(); ++MatIndex)
+	{
+		UMaterialInterface* Mat = MeshComp->GetMaterial(MatIndex);
+
+		// Skip null entries and materials that are not in the HLOD package (no need for export)
+		if (!ShouldExportAsset(Mat))
+		{
+			continue;
+		}
+
+		FString MatPath = AssetsRootPath / Mat->GetName();
+		if (EditorAssetSubsystem->DoesAssetExist(MatPath))
+		{
+			OutErrorMessage = FString::Printf(TEXT("Material asset already exists at %s"), *MatPath);
+			return ExportedAssets;
+		}
+
+		TArray<UTexture*> UsedTextures;
+		Mat->GetUsedTextures(UsedTextures);
+		for (UTexture* Tex : UsedTextures)
+		{
+			// Skip null entries and textures that are not in the HLOD package (no need for export)
+			if (!ShouldExportAsset(Tex))
+			{
+				continue;
+			}
+
+			FString TexPath = AssetsRootPath / Tex->GetName();
+			if (EditorAssetSubsystem->DoesAssetExist(TexPath))
+			{
+				OutErrorMessage = FString::Printf(TEXT("Texture asset already exists at %s"), *TexPath);
+				return ExportedAssets;
+			}
+		}
+	}
+
+	if (ExportHLODAssetsParams.bTestExportOnly)
+	{
+		OutErrorMessage = TEXT("");
+		return ExportedAssets;
+	}
+
+	// Duplicate mesh
+	UPackage* MeshPackage = CreatePackage(*MeshPackagePath);
+	UStaticMesh* NewMesh = DuplicateObject<UStaticMesh>(StaticMesh, MeshPackage, *MeshAssetName);
+	if (!NewMesh)
+	{
+		OutErrorMessage = TEXT("Failed to duplicate static mesh.");
+		return ExportedAssets;
+	}
+
+	// Offset calculation	
+	if (ExportHLODAssetsParams.MeshOrigin == EExportHLODMeshOrigin::Actor)
+	{
+		FVector Offset = -GetActorLocation();
+
+		// Offset vertex positions
+		if (NewMesh->IsMeshDescriptionValid(0))
+		{
+			FMeshDescription* MeshDesc = NewMesh->GetMeshDescription(0);
+			if (MeshDesc)
+			{
+				TVertexAttributesRef<FVector3f> VertexPositions = MeshDesc->GetVertexPositions();
+				for (const FVertexID VertexID : MeshDesc->Vertices().GetElementIDs())
+				{
+					VertexPositions[VertexID] += (FVector3f)Offset;
+				}
+				NewMesh->CommitMeshDescription(0);
+			}
+		}
+
+		// Offset sockets
+		for (UStaticMeshSocket* Socket : NewMesh->Sockets)
+		{
+			if (Socket)
+			{
+				Socket->RelativeLocation += Offset;
+			}
+		}
+
+		// Offset collision data
+		if (NewMesh->GetBodySetup())
+		{
+			UBodySetup* Body = NewMesh->GetBodySetup();
+
+			for (FKConvexElem& Convex : Body->AggGeom.ConvexElems)
+			{
+				for (FVector& V : Convex.VertexData)
+				{
+					V += Offset;
+				}
+				Convex.UpdateElemBox();
+			}
+			for (FKBoxElem& Elem : Body->AggGeom.BoxElems)
+			{
+				Elem.Center += Offset;
+			}
+
+			for (FKSphereElem& Elem : Body->AggGeom.SphereElems)
+			{
+				Elem.Center += Offset;
+			}
+
+			for (FKSphylElem& Elem : Body->AggGeom.SphylElems)
+			{
+				Elem.Center += Offset;
+			}
+
+			Body->InvalidatePhysicsData();
+			Body->CreatePhysicsMeshes();
+		}
+	}
+
+	// Helper to finalize asset export
+	auto OnAssetExported = [&ExportedAssets](UObject* InAsset)
+	{
+		InAsset->SetFlags(RF_Public | RF_Standalone);
+		FAssetRegistryModule::AssetCreated(InAsset);
+		InAsset->MarkPackageDirty();
+		InAsset->PostEditChange();
+		ExportedAssets.Add(InAsset);
+	};
+
+	// Duplicate materials and textures
+	TMap<UMaterialInterface*, UMaterialInterface*> DuplicatedMaterials;
+	TMap<UTexture*, UTexture*> DuplicatedTextures;
+	for (int32 MatIndex = 0; MatIndex < StaticMesh->GetStaticMaterials().Num(); ++MatIndex)
+	{
+		UMaterialInterface* Mat = MeshComp->GetMaterial(MatIndex);
+
+		// Skip null entries and materials that are not in the HLOD package (no need for export)
+		if (!ShouldExportAsset(Mat))
+		{
+			continue;
+		}
+
+		// Skip materials that were already exported
+		if (DuplicatedMaterials.Contains(Mat))
+		{
+			continue;
+		}
+
+		FString MatPath = AssetsRootPath / Mat->GetName();
+		UPackage* MatPackage = CreatePackage(*MatPath);
+		UMaterialInterface* NewMat = DuplicateObject<UMaterialInterface>(Mat, MatPackage, *Mat->GetName());
+
+		if (NewMat)
+		{
+			DuplicatedMaterials.Emplace(Mat, NewMat);
+
+			TArray<UTexture*> UsedTextures;
+			NewMat->GetUsedTextures(UsedTextures);
+
+			for (UTexture* Tex : UsedTextures)
+			{
+				// Skip null entries and textures that are not in the HLOD package (no need for export)
+				if (!ShouldExportAsset(Tex))
+				{
+					continue;
+				}
+
+				// Skip textures that were already exported
+				if (DuplicatedTextures.Contains(Tex))
+				{
+					continue;
+				}
+
+				FString TexPath = AssetsRootPath / Tex->GetName();
+				UPackage* TexPackage = CreatePackage(*TexPath);
+				UTexture* NewTex = DuplicateObject<UTexture>(Tex, TexPackage, *Tex->GetName());
+				if (NewTex)
+				{
+					DuplicatedTextures.Emplace(Tex, NewTex);
+					OnAssetExported(NewTex);
+				}
+			}
+
+			// Replace all the original textures by their duplicate in the new material
+			FArchiveReplaceObjectRef<UTexture> MeshReplacer(NewMat, DuplicatedTextures);
+
+			OnAssetExported(NewMat);
+		}
+	}
+
+	// Replace all the original materials by their duplicate in the new mesh
+	FArchiveReplaceObjectRef<UMaterialInterface> MeshReplacer(NewMesh, DuplicatedMaterials);
+
+	OnAssetExported(NewMesh);
+
+	OutErrorMessage = TEXT("");
+
+	return ExportedAssets;
 }
 
 #endif // WITH_EDITOR

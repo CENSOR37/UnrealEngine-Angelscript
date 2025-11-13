@@ -9,6 +9,8 @@
 #include "Engine/World.h"
 #include "Tasks/AITask.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(StateTreeComponent)
+
 #define STATETREE_LOG(Verbosity, Format, ...) UE_VLOG_UELOG(GetOwner(), LogStateTree, Verbosity, Format, ##__VA_ARGS__)
 #define STATETREE_CLOG(Condition, Verbosity, Format, ...) UE_CVLOG_UELOG((Condition), GetOwner(), LogStateTree, Verbosity, Format, ##__VA_ARGS__)
 
@@ -25,7 +27,7 @@ namespace UE::GameplayStateTree::Private
 //////////////////////////////////////////////////////////////////////////
 // UStateTreeComponent
 
-void FStateTreeComponentExecutionExtension::ScheduleNextTick(const FContextParameters& Context)
+void FStateTreeComponentExecutionExtension::ScheduleNextTick(const FContextParameters& Context, const FNextTickArguments& Args)
 {
 	if (ensure(Component))
 	{
@@ -49,7 +51,11 @@ void UStateTreeComponent::InitializeComponent()
 {
 	// Skipping UBrainComponent
 	UActorComponent::InitializeComponent();
-	ValidateStateTreeReference();
+
+	if (bStartLogicAutomatically)
+	{
+		ValidateStateTreeReference();
+	}
 }
 
 #if WITH_EDITOR
@@ -83,7 +89,7 @@ bool UStateTreeComponent::SetContextRequirements(FStateTreeExecutionContext& Con
 {
 	Context.SetLinkedStateTreeOverrides(LinkedStateTreeOverrides);
 	Context.SetCollectExternalDataCallback(FOnCollectStateTreeExternalData::CreateUObject(this, &UStateTreeComponent::CollectExternalData));
-	return UStateTreeComponentSchema::SetContextRequirements(*this, Context);
+	return UStateTreeComponentSchema::SetContextRequirements(*this, Context, bLogErrors);
 }
 
 void UStateTreeComponent::BeginPlay()
@@ -117,14 +123,22 @@ void UStateTreeComponent::TickComponent(float DeltaTime, enum ELevelTick TickTyp
 	if (!StateTreeRef.IsValid())
 	{
 		STATETREE_LOG(Warning, TEXT("%hs: Trying to tick State Tree component with invalid asset."), __FUNCTION__);
+		bIsRunning = false;
 		DisableTick();
 		return;
 	}
 
+	if (CurrentlyRunningExecContext)
+	{
+		STATETREE_LOG(Error, TEXT("Reentrant call to %hs is not allowed."), __FUNCTION__);
+		return;
+	}
+
 	FStateTreeExecutionContext Context(*GetOwner(), *StateTreeRef.GetStateTree(), InstanceData);
+	TGuardValue<FStateTreeExecutionContext*> ReentrantExecutionContextGuard(CurrentlyRunningExecContext, &Context);
+
 	const bool bValidContextRequirements = SetContextRequirements(Context);
-	ensureMsgf(bValidContextRequirements, TEXT("The tree started with a valid context and it's now invalid."));
-	if (bValidContextRequirements)
+	if (ensureMsgf(bValidContextRequirements, TEXT("The tree started with a valid context and it's now invalid.")))
 	{
 		const EStateTreeRunStatus PreviousRunStatus = Context.GetStateTreeRunStatus();
 		const EStateTreeRunStatus CurrentRunStatus = Context.Tick(DeltaTime);
@@ -138,6 +152,7 @@ void UStateTreeComponent::TickComponent(float DeltaTime, enum ELevelTick TickTyp
 	}
 	else
 	{
+		STATETREE_LOG(Warning, TEXT("Context Requirements in %hs failed. Component tick is disabled."), __FUNCTION__);
 		DisableTick();
 	}
 }
@@ -156,16 +171,22 @@ void UStateTreeComponent::RestartLogic()
 
 void UStateTreeComponent::StartTree()
 {
-	bIsRunning = false;
-
 	if (HasValidStateTreeReference().HasError())
 	{
+		bIsRunning = false;
 		DisableTick();
 		return;
 	}
 
+	if (CurrentlyRunningExecContext)
+	{
+		STATETREE_LOG(Error, TEXT("Reentrant call to %hs is not allowed."), __FUNCTION__);
+		return;
+	}
+
 	FStateTreeExecutionContext Context(*GetOwner(), *StateTreeRef.GetStateTree(), InstanceData);
-	if (SetContextRequirements(Context))
+	TGuardValue<FStateTreeExecutionContext*> ReentrantExecutionContextGuard(CurrentlyRunningExecContext, &Context);
+	if (SetContextRequirements(Context, /*bLogErrors*/true))
 	{
 		const EStateTreeRunStatus PreviousRunStatus = Context.GetStateTreeRunStatus();
 
@@ -186,6 +207,7 @@ void UStateTreeComponent::StartTree()
 	}
 	else
 	{
+		STATETREE_LOG(Warning, TEXT("Context Requirements in %hs failed. Component tick is disabled."), __FUNCTION__);
 		DisableTick();
 	}
 }
@@ -194,23 +216,9 @@ void UStateTreeComponent::StopLogic(const FString& Reason)
 {
 	STATETREE_LOG(Log, TEXT("%hs: Stopping, reason: \'%s\'"), __FUNCTION__, *Reason);
 
-	if (!bIsRunning)
+	auto StopTree = [this](FStateTreeExecutionContext& Context)
 	{
-		return;
-	}
-
-	bIsRunning = false;
-	DisableTick();
-
-	if (!StateTreeRef.IsValid())
-	{
-		STATETREE_LOG(Warning, TEXT("%hs: Trying to stop State Tree component with invalid asset."), __FUNCTION__);
-		return;
-	}
-
-	FStateTreeExecutionContext Context(*GetOwner(), *StateTreeRef.GetStateTree(), InstanceData);
-	if (SetContextRequirements(Context))
-	{
+		bIsRunning = false;
 		const EStateTreeRunStatus PreviousRunStatus = Context.GetStateTreeRunStatus();
 		const EStateTreeRunStatus CurrentRunStatus = Context.Stop();
 
@@ -218,6 +226,38 @@ void UStateTreeComponent::StopLogic(const FString& Reason)
 		if (CurrentRunStatus != PreviousRunStatus)
 		{
 			OnStateTreeRunStatusChanged.Broadcast(CurrentRunStatus);
+		}
+	};
+
+	if (!bIsRunning)
+	{
+		return;
+	}
+
+	DisableTick();
+
+	if (HasValidStateTreeReference().HasError())
+	{
+		bIsRunning = false;
+		STATETREE_LOG(Warning, TEXT("%hs: Trying to stop State Tree component with invalid asset."), __FUNCTION__);
+		return;
+	}
+
+	if (CurrentlyRunningExecContext)
+	{
+		// Tree Stop will be delayed to the end of the frame in a reentrant call, but we need to use the existing execution context
+		StopTree(*CurrentlyRunningExecContext);
+	}
+	else
+	{
+		FStateTreeExecutionContext Context(*GetOwner(), *StateTreeRef.GetStateTree(), InstanceData);
+		if (SetContextRequirements(Context))
+		{
+			StopTree(Context);
+		}
+		else
+		{
+			STATETREE_LOG(Warning, TEXT("Context Requirements in %hs failed. Component tick is disabled."), __FUNCTION__);
 		}
 	}
 }
@@ -261,7 +301,7 @@ void UStateTreeComponent::ScheduleTickFrame(const FStateTreeScheduledTick& NextT
 	{
 		if (!UE::GameplayStateTree::Private::bScheduledTickAllowed)
 		{
-			// Make sure the component tick is enabled. It ticks every frames.
+			// Make sure the component tick is enabled. It ticks every frame.
 			if (!IsComponentTickEnabled())
 			{
 				SetComponentTickEnabled(true);
@@ -290,7 +330,7 @@ void UStateTreeComponent::ScheduleTickFrame(const FStateTreeScheduledTick& NextT
 			else
 			{
 				// We need to force a small dt to tell the TickTaskManager we might not want to be tick every frame.
-				const float FORCE_TICK_INTERVAL_DT = UE_KINDA_SMALL_NUMBER;
+				constexpr float FORCE_TICK_INTERVAL_DT = UE_KINDA_SMALL_NUMBER;
 				const float NextTickDeltaTime = !NextTick.ShouldTickOnceNextFrame() ? NextTick.GetTickRate() : FORCE_TICK_INTERVAL_DT;
 				if (!FMath::IsNearlyEqual(GetComponentTickInterval(), NextTickDeltaTime))
 				{
@@ -342,8 +382,7 @@ AActor* UStateTreeComponent::GetGameplayTaskOwner(const UGameplayTask* Task) con
 		return GetAIOwner();
 	}
 
-	const UAITask* AITask = Cast<const UAITask>(Task);
-	if (AITask)
+	if (const UAITask* AITask = Cast<const UAITask>(Task))
 	{
 		return AITask->GetAIController();
 	}
@@ -359,8 +398,7 @@ AActor* UStateTreeComponent::GetGameplayTaskAvatar(const UGameplayTask* Task) co
 		return GetAIOwner() ? GetAIOwner()->GetPawn() : nullptr;
 	}
 
-	const UAITask* AITask = Cast<const UAITask>(Task);
-	if (AITask)
+	if (const UAITask* AITask = Cast<const UAITask>(Task))
 	{
 		return AITask->GetAIController() ? AITask->GetAIController()->GetPawn() : nullptr;
 	}
@@ -380,7 +418,7 @@ void UStateTreeComponent::OnGameplayTaskInitialized(UGameplayTask& Task)
 	if (AITask && (AITask->GetAIController() == nullptr))
 	{
 		// this means that the task has either been created without specifying 
-		// UAITAsk::OwnerController's value (like via BP's Construct Object node)
+		// UAITask::OwnerController's value (like via BP's Construct Object node)
 		// or it has been created in C++ with inappropriate function
 		UE_LOG(LogStateTree, Error, TEXT("Missing AIController in AITask %s"), *AITask->GetName());
 	}
@@ -400,7 +438,7 @@ void UStateTreeComponent::ValidateStateTreeReference()
  	 	return;
  	}
 
-	const FStateTreeExecutionContext Context(*GetOwner(), *StateTreeRef.GetStateTree(), InstanceData);
+	FStateTreeReadOnlyExecutionContext Context(GetOwner(), StateTreeRef.GetStateTree(), InstanceData);
 	if (!Context.IsValid())
 	{
 		STATETREE_LOG(Error, TEXT("%hs: Failed to init StateTreeContext."), __FUNCTION__);
@@ -408,7 +446,7 @@ void UStateTreeComponent::ValidateStateTreeReference()
 	}
 }
 
- TValueOrError<void, FString> UStateTreeComponent::HasValidStateTreeReference() const
+TValueOrError<void, FString> UStateTreeComponent::HasValidStateTreeReference() const
 {
 	if (!StateTreeRef.IsValid())
 	{
@@ -441,17 +479,13 @@ void UStateTreeComponent::SetStateTree(UStateTree* InStateTree)
 
 	if (StateTreeRef.GetStateTree() != nullptr)
 	{
-		TValueOrError<void, FString> ValidResult = HasValidStateTreeReference();
-		if (ValidResult.HasError())
-		{
-			STATETREE_LOG(Warning, TEXT("%hs: %s."), __FUNCTION__, *ValidResult.GetError());
-			StateTreeRef = FStateTreeReference();
-		}
+		ValidateStateTreeReference();
 	}
 }
 
 void UStateTreeComponent::SetStateTreeReference(FStateTreeReference InStateTreeReference)
 {
+	if (const UStateTree* const ActiveStateTree = StateTreeRef.GetStateTree())
 	{
 		// Can't change the StateTreeRef on a running tree. It might change the instance data while running tasks.
 		FStateTreeReadOnlyExecutionContext Context(GetOwner(), StateTreeRef.GetStateTree(), InstanceData);
@@ -466,24 +500,25 @@ void UStateTreeComponent::SetStateTreeReference(FStateTreeReference InStateTreeR
 
 	if (StateTreeRef.GetStateTree() != nullptr)
 	{
-		TValueOrError<void, FString> ValidResult = HasValidStateTreeReference();
-		if (ValidResult.HasError())
-		{
-			STATETREE_LOG(Warning, TEXT("%hs: %s."), __FUNCTION__, *ValidResult.GetError());
-			StateTreeRef = FStateTreeReference();
-		}
+		ValidateStateTreeReference();
 	}
 }
 
 void UStateTreeComponent::SetLinkedStateTreeOverrides(FStateTreeReferenceOverrides Overrides)
 {
 	// Validate the schema
+	TSubclassOf<UStateTreeComponentSchema> BaseSchema = UStateTreeComponentSchema::StaticClass();
+	if (StateTreeRef.GetStateTree() && StateTreeRef.GetStateTree()->GetSchema())
+	{
+		BaseSchema = StateTreeRef.GetStateTree()->GetSchema()->GetClass();
+	}
+
 	for (const FStateTreeReferenceOverrideItem& Item : Overrides.GetOverrideItems())
 	{
 		if (const UStateTree* ItemStateTree = Item.GetStateTreeReference().GetStateTree())
 		{
 			if (ItemStateTree->GetSchema() == nullptr
-				|| ItemStateTree->GetSchema()->GetClass()->IsChildOf(UStateTreeComponentSchema::StaticClass()))
+				|| !ItemStateTree->GetSchema()->GetClass()->IsChildOf(BaseSchema.Get()))
 			{
 				STATETREE_LOG(Warning, TEXT("%hs: Trying to set the linked overrides '%s' with a wrong schema. %s."),
 					__FUNCTION__,
@@ -503,8 +538,14 @@ void UStateTreeComponent::AddLinkedStateTreeOverrides(const FGameplayTag StateTa
 	// Validate the schema
 	if (const UStateTree* ItemStateTree = StateTreeReference.GetStateTree())
 	{
+		TSubclassOf<UStateTreeComponentSchema> BaseSchema = UStateTreeComponentSchema::StaticClass();
+		if (StateTreeRef.GetStateTree() && StateTreeRef.GetStateTree()->GetSchema())
+		{
+			BaseSchema = StateTreeRef.GetStateTree()->GetSchema()->GetClass();
+		}
+
 		if (ItemStateTree->GetSchema() == nullptr
-			|| ItemStateTree->GetSchema()->GetClass()->IsChildOf(UStateTreeComponentSchema::StaticClass()))
+			|| !ItemStateTree->GetSchema()->GetClass()->IsChildOf(BaseSchema.Get()))
 		{
 			STATETREE_LOG(Warning, TEXT("%hs: Trying to set the linked overrides with the wrong schema. %s."), __FUNCTION__, *ItemStateTree->GetFullName());
 			return;

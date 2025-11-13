@@ -694,7 +694,7 @@ struct FBeamParticleModifierPayloadData
 	float	Strength;
 
 	// Helper functions
-	FORCEINLINE void UpdatePosition(FVector& Value)
+	inline void UpdatePosition(FVector& Value)
 	{
 		if (bModifyPosition == true)
 		{
@@ -709,7 +709,7 @@ struct FBeamParticleModifierPayloadData
 		}
 	}
 
-	FORCEINLINE void UpdateTangent(FVector& Value, bool bAbsolute)
+	inline void UpdateTangent(FVector& Value, bool bAbsolute)
 	{
 		if (bModifyTangent == true)
 		{
@@ -736,7 +736,7 @@ struct FBeamParticleModifierPayloadData
 		}
 	}
 
-	FORCEINLINE void UpdateStrength(float& Value)
+	inline void UpdateStrength(float& Value)
 	{
 		if (bModifyStrength == true)
 		{
@@ -871,14 +871,14 @@ public:
 	{}
 
 	/** Accesses the identified element's value. */
-	FORCEINLINE ElementType& operator[]( int32 Index )
+	inline ElementType& operator[]( int32 Index )
 	{
 		check((Index >= 0) & ((Index < ArrayMax) | ((Index == 0) & (ArrayMax == 0)))); // & and | for one branch
 		return Array[Index];
 	}
 
 	/** Accesses the identified element's value. */
-	FORCEINLINE const ElementType& operator[]( int32 Index ) const
+	inline const ElementType& operator[]( int32 Index ) const
 	{
 		check((Index >= 0) & ((Index < ArrayMax) | ((Index == 0) & (ArrayMax == 0)))); // & and | for one branch
 		return Array[Index];
@@ -1012,7 +1012,7 @@ struct FEmitterDynamicParameterPayload
  *	@param	InParticle					The particle being processed
  *	@param	OutDynamicData				The dynamic data from the particle
  */
-FORCEINLINE void GetDynamicValueFromPayload(int32 InDynamicPayloadOffset, const FBaseParticle& InParticle, FVector4f& OutDynamicData)
+inline void GetDynamicValueFromPayload(int32 InDynamicPayloadOffset, const FBaseParticle& InParticle, FVector4f& OutDynamicData)
 {
 	checkSlow(InDynamicPayloadOffset > 0);
 	const FEmitterDynamicParameterPayload* DynPayload = ((const FEmitterDynamicParameterPayload*)((uint8*)(&InParticle) + InDynamicPayloadOffset));
@@ -1160,7 +1160,7 @@ struct FMacroUVOverride
 	float   Radius;
 	FVector3f Position;
 
-	friend FORCEINLINE FArchive& operator<<(FArchive& Ar, FMacroUVOverride& O)
+	friend inline FArchive& operator<<(FArchive& Ar, FMacroUVOverride& O)
 	{
 		Ar << O.bOverride;
 		Ar << O.Radius;
@@ -1557,22 +1557,6 @@ struct FDynamicSpriteEmitterData : public FDynamicSpriteEmitterDataBase
 	 *	@return	bool			true if successful, false if failed
 	 */
 	bool GetVertexAndIndexData(void* VertexData, void* DynamicParameterVertexData, void* FillIndexData, FParticleOrder* ParticleOrder, const FVector& InCameraPosition, const FMatrix& InLocalToWorld, uint32 InstanceFactor) const;
-
-	/**
-	 *	Retrieve the vertex and (optional) index required to render this emitter.
-	 *  This version for non-instanced platforms.
-	 *	Render-thread only
-	 *
-	 *	@param	VertexData			The memory to fill the vertex data into
-	 *	@param	FillIndexData		The index data to fill in
-	 *	@param	ParticleOrder		The (optional) particle ordering to use
-	 *	@param	InCameraPosition	The position of the camera in world space.
-	 *	@param	InLocalToWorld		Transform from local to world space.
-	 *
-	 *	@return	bool			true if successful, false if failed
-	 */
-	UE_DEPRECATED(4.25, "Non-instanced path is being removed")
-	bool GetVertexAndIndexDataNonInstanced(void* VertexData, void* DynamicParameterVertexData, void* FillIndexData, FParticleOrder* ParticleOrder, const FVector& InCameraPosition, const FMatrix& InLocalToWorld, int32 NumVerticesPerParticle) const;
 
 	/** Gathers simple lights for this emitter. */
 	virtual void GatherSimpleLights(const FParticleSystemSceneProxy* Proxy, const FSceneViewFamily& ViewFamily, FSimpleLightArray& OutParticleLights) const override;
@@ -2395,12 +2379,12 @@ public:
 /** The global null color vertex buffer, which is set with a stride of 0 on meshes without a color component. */
 extern ENGINE_API TGlobalResource<FNullDynamicParameterVertexBuffer> GNullDynamicParameterVertexBuffer;
 
-FORCEINLINE FVector3f GetParticleBaseSize(const FBaseParticle& Particle, bool bKeepFlipScale = false)
+inline FVector3f GetParticleBaseSize(const FBaseParticle& Particle, bool bKeepFlipScale = false)
 {
 	return bKeepFlipScale ? Particle.BaseSize : FVector3f(FMath::Abs(Particle.BaseSize.X), FMath::Abs(Particle.BaseSize.Y), FMath::Abs(Particle.BaseSize.Z));
 }
 
-FORCEINLINE FVector2D GetParticleSizeWithUVFlipInSign(const FBaseParticle& Particle, const FVector2D& ScaledSize)
+inline FVector2D GetParticleSizeWithUVFlipInSign(const FBaseParticle& Particle, const FVector2D& ScaledSize)
 {
 	return FVector2D(
 		Particle.BaseSize.X >= 0.0f ? ScaledSize.X : -ScaledSize.X,

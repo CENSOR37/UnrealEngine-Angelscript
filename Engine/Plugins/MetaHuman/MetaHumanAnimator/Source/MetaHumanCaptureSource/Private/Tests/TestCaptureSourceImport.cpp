@@ -7,8 +7,9 @@
 #include "ImgMediaSource.h"
 #include "UObject/Package.h"
 
-
 #if WITH_DEV_AUTOMATION_TESTS
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 
 IMPLEMENT_COMPLEX_AUTOMATION_TEST(FCaptureSourceImportTest, "MetaHuman.FileSize.Capture", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -58,7 +59,7 @@ bool FCaptureSourceImportTest::RunTest(const FString& InTestCommand)
 
 	if (InTestCommand == TEXT("CheckHMCImport"))
 	{
-		UMetaHumanCaptureSourceSync* SyncSource = NewObject<UMetaHumanCaptureSourceSync>(GetTransientPackage());
+		TStrongObjectPtr<UMetaHumanCaptureSourceSync> SyncSource(NewObject<UMetaHumanCaptureSourceSync>(GetTransientPackage()));
 
 		SyncSource->CaptureSourceType = EMetaHumanCaptureSourceType::HMCArchives;		
 		FPropertyChangedEvent CaptureSourceChanged(UMetaHumanCaptureSourceSync::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMetaHumanCaptureSourceSync, CaptureSourceType)));
@@ -114,7 +115,7 @@ bool FCaptureSourceImportTest::RunTest(const FString& InTestCommand)
 	}
 	else if (InTestCommand == TEXT("CheckLLFArchiveImport"))
 	{
-		UMetaHumanCaptureSourceSync* SyncSource = NewObject<UMetaHumanCaptureSourceSync>(GetTransientPackage());
+		TStrongObjectPtr<UMetaHumanCaptureSourceSync> SyncSource(NewObject<UMetaHumanCaptureSourceSync>(GetTransientPackage()));
 
 		SyncSource->CaptureSourceType = EMetaHumanCaptureSourceType::LiveLinkFaceArchives;
 		FPropertyChangedEvent CaptureSourceChanged(UMetaHumanCaptureSourceSync::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMetaHumanCaptureSourceSync, CaptureSourceType)));
@@ -168,5 +169,7 @@ bool FCaptureSourceImportTest::RunTest(const FString& InTestCommand)
 
 	return bIsOK;
 }
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 #endif

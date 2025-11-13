@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "DeformerGroomSolverRead.h"
 
@@ -18,7 +18,10 @@
 #include "OptimusDataTypeRegistry.h"
 #include "OptimusDeformerInstance.h"
 #include "OptimusValueContainerStruct.h"
+#include "ScenePrivate.h"
 #include "SystemTextures.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DeformerGroomSolverRead)
 
 FString UOptimusGroomSolverReadDataInterface::GetDisplayName() const
 {
@@ -63,6 +66,8 @@ TArray<FOptimusCDIPinDefinition> UOptimusGroomSolverReadDataInterface::GetPinDef
 	Defs.Add({ "NumDynamicCurves",  "ReadNumDynamicCurves", true, "NumDynamicCurves" });
 	Defs.Add({ "NumKinematicPoints",  "ReadNumKinematicPoints", true, "NumKinematicPoints" });
 	Defs.Add({ "NumKinematicCurves",  "ReadNumKinematicCurves", true, "NumKinematicCurves" });
+	Defs.Add({ "BoundingBoxMin",  "ReadBoundingBoxMin", true, "BoundingBoxMin" });
+	Defs.Add({ "BoundingBoxMax",  "ReadBoundingBoxMax", true, "BoundingBoxMax" });
 	Defs.Add({ "ObjectPointOffset", "ReadObjectPointOffset", SolverObjects,          "ReadNumSolverObjects", true, "ObjectPointOffset"  });
 	Defs.Add({ "ObjectNumPoints", "ReadObjectNumPoints", SolverObjects,          "ReadNumSolverObjects", true, "ObjectNumPoints"  });
 	Defs.Add({ "ObjectCurveOffset", "ReadObjectCurveOffset", SolverObjects,          "ReadNumSolverObjects", true, "ObjectCurveOffset"  });
@@ -75,7 +80,25 @@ TArray<FOptimusCDIPinDefinition> UOptimusGroomSolverReadDataInterface::GetPinDef
 	Defs.Add({ "KinematicCurveIndex", "ReadKinematicCurveIndex", KinematicCurves,          "ReadNumKinematicCurves", true, "KinematicCurveIndex"  });
 	Defs.Add({ "ObjectDistanceLod", "ReadObjectDistanceLod", SolverObjects,          "ReadObjectDistanceLod", true, "ObjectDistanceLod"  });
 
+#ifdef RAYTRACING_SOLVER_BINDING
+	Defs.Add({ "WorldAccelerationStructure", "ReadWorldAccelerationStructure", false, "WorldAccelerationStructure"  });
+#endif
+
 	return Defs;
+}
+
+void UOptimusGroomSolverReadDataInterface::RegisterTypes() 
+{
+#ifdef RAYTRACING_SOLVER_BINDING
+	FOptimusDataTypeRegistry::Get().RegisterType(  
+		FName("FAccelerationStructure"),
+		FText::FromString(TEXT("FAccelerationStructure")),
+		FShaderValueType::Get(FName("FAccelerationStructure"), { FShaderValueType::FStructElement(FName("ValidTLAS"), FShaderValueType::Get(EShaderFundamentalType::Int)) }),
+		FName("FAccelerationStructure"),
+		nullptr,
+		FLinearColor(0.3f, 0.7f, 0.4f, 1.0f),
+		EOptimusDataTypeUsageFlags::DataInterfaceOutput | EOptimusDataTypeUsageFlags::PinType);
+#endif
 }
  
 TSubclassOf<UActorComponent> UOptimusGroomSolverReadDataInterface::GetRequiredComponentClass() const
@@ -116,6 +139,14 @@ void UOptimusGroomSolverReadDataInterface::GetSupportedInputs(TArray<FShaderFunc
 	OutFunctions.AddDefaulted_GetRef()
 		.SetName(TEXT("ReadNumKinematicCurves"))
 		.AddReturnType(EShaderFundamentalType::Uint);
+
+	OutFunctions.AddDefaulted_GetRef()
+		.SetName(TEXT("ReadBoundingBoxMin"))
+		.AddReturnType(EShaderFundamentalType::Float,3);
+
+	OutFunctions.AddDefaulted_GetRef()
+		.SetName(TEXT("ReadBoundingBoxMax"))
+		.AddReturnType(EShaderFundamentalType::Float,3);
 
 	OutFunctions.AddDefaulted_GetRef()
 		.SetName(TEXT("ReadObjectPointOffset"))
@@ -171,6 +202,18 @@ void UOptimusGroomSolverReadDataInterface::GetSupportedInputs(TArray<FShaderFunc
 		.SetName(TEXT("ReadObjectDistanceLod"))
 		.AddReturnType(EShaderFundamentalType::Uint)
 		.AddParam(EShaderFundamentalType::Uint);
+
+#ifdef RAYTRACING_SOLVER_BINDING
+	if(FOptimusDataTypeHandle DataType = FOptimusDataTypeRegistry::Get().FindType(FName("FAccelerationStructure")))
+	{
+		FShaderValueTypeHandle AccelerationStructureType = DataType->ShaderValueType;
+
+		OutFunctions.AddDefaulted_GetRef()
+			.SetName(TEXT("ReadWorldAccelerationStructure"))
+			.AddReturnType(AccelerationStructureType);
+	}
+
+#endif
 }
 
 BEGIN_SHADER_PARAMETER_STRUCT(FOptimusGroomSolverReadParameters, )
@@ -181,17 +224,22 @@ BEGIN_SHADER_PARAMETER_STRUCT(FOptimusGroomSolverReadParameters, )
 	SHADER_PARAMETER(uint32, NumDynamicCurves)
 	SHADER_PARAMETER(uint32, NumKinematicPoints)
 	SHADER_PARAMETER(uint32, NumKinematicCurves)
-	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, ObjectPointOffsets)
-	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, ObjectCurveOffsets)
-	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, ObjectNumPoints)
-	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, ObjectNumCurves)
-	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<int>, PointObjectIndices)
-	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<int>, CurveObjectIndices)
-	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<int>, DynamicPointIndices)
-	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<int>, DynamicCurveIndices)
-	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<int>, KinematicPointIndices)
-	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<int>, KinematicCurveIndices)
-	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, ObjectDistanceLods)
+	SHADER_PARAMETER(FVector3f, BoundingBoxMin)
+	SHADER_PARAMETER(FVector3f, BoundingBoxMax)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, ObjectPointOffsets)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, ObjectCurveOffsets)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, ObjectNumPoints)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, ObjectNumCurves)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<int>, PointObjectIndices)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<int>, CurveObjectIndices)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<int>, DynamicPointIndices)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<int>, DynamicCurveIndices)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<int>, KinematicPointIndices)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<int>, KinematicCurveIndices)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, ObjectDistanceLods)
+#ifdef RAYTRACING_SOLVER_BINDING
+	SHADER_PARAMETER_SRV(RaytracingAccelerationStructure, WorldAccelerationStructure)
+#endif
 END_SHADER_PARAMETER_STRUCT()
 
 void UOptimusGroomSolverReadDataInterface::GetShaderParameters(TCHAR const* UID, FShaderParametersMetadataBuilder& InOutBuilder, FShaderParametersMetadataAllocations& InOutAllocations) const
@@ -273,7 +321,7 @@ FComputeDataProviderRenderProxy* UOptimusGroomSolverReadDataProvider::GetRenderP
 				{
 					bResetSimulationCount = 0;
 				}
-			}
+			} 
 			bResetSimulationTrigger = (bResetSimulationCount < MaxResetCount);
 			if(bResetSimulationTrigger)
 			{
@@ -296,13 +344,14 @@ FOptimusGroomSolverReadDataProviderProxy::FOptimusGroomSolverReadDataProviderPro
 		UOptimusGroomAssetComponentSource::FGuidesExecutionDomains::Points, PointsCounts);
 
 	UE::Groom::Private::GetGroomInvocationElementCounts(GroomComponents,
-		UOptimusGroomAssetComponentSource::FGuidesExecutionDomains::Points, AlignedPoints, UOptimusGroomSolverComponentSource::GroupSize);
-
-	UE::Groom::Private::GetGroomInvocationElementCounts(GroomComponents,
 		UOptimusGroomAssetComponentSource::FGuidesExecutionDomains::Curves, CurvesCounts);
 	
 	SolverSettings = SolverComponent->GetSolverSettings();
 	bResetSimulationTrigger = bResetSimulation;
+
+#ifdef RAYTRACING_SOLVER_BINDING
+	SceneInterface = SolverComponent->GetScene();
+#endif
 }
 
 bool FOptimusGroomSolverReadDataProviderProxy::IsValid(FValidationData const& InValidationData) const
@@ -327,7 +376,7 @@ void FOptimusGroomSolverReadDataProviderProxy::GatherPermutations(FPermutationDa
 {
 }
 
-FORCEINLINE void FillElementsData(const TArray<int32>& ElementsCounts, const TArray<int32>& AlignedCounts,
+FORCEINLINE void FillElementsData(const TArray<int32>& ElementsCounts, 
 	TArray<uint32>& ObjectOffsets, TArray<uint32>& ObjectCounts, TArray<int32>& ElementObjects, int32& NumElements)
 {
 	const uint32 NumObjects = ElementsCounts.Num();
@@ -339,7 +388,7 @@ FORCEINLINE void FillElementsData(const TArray<int32>& ElementsCounts, const TAr
 	{
 		ObjectCounts[ObjectIndex] = static_cast<uint32>(ElementsCounts[ObjectIndex]);
 		ObjectOffsets[ObjectIndex] = ElementOffset;
-		ElementOffset += AlignedCounts[ObjectIndex];
+		ElementOffset += ElementsCounts[ObjectIndex];
 	}
 	
 	ObjectOffsets[NumObjects] = ElementOffset;
@@ -362,7 +411,7 @@ void FOptimusGroomSolverReadDataProviderProxy::CreateInternalBuffers(FRDGBuilder
 	TArray<uint32> ObjectNumPoints;
 	TArray<int32> PointObjectIndices;
 
-	FillElementsData(PointsCounts, AlignedPoints, ObjectPointOffsets,  ObjectNumPoints,
+	FillElementsData(PointsCounts, ObjectPointOffsets,  ObjectNumPoints,
 		PointObjectIndices, NumPoints);
 
 	FString BufferName = FString("Hair.Deformer.ObjectPointOffsets");
@@ -394,7 +443,7 @@ void FOptimusGroomSolverReadDataProviderProxy::CreateInternalBuffers(FRDGBuilder
 	TArray<uint32> ObjectNumCurves;
 	TArray<int32> CurveObjectIndices;
 	
-	FillElementsData(CurvesCounts, CurvesCounts, ObjectCurveOffsets,  ObjectNumCurves,
+	FillElementsData(CurvesCounts, ObjectCurveOffsets,  ObjectNumCurves,
 	CurveObjectIndices, NumCurves);
 
 	BufferName = FString("Hair.Deformer.ObjectCurveOffsets");
@@ -432,12 +481,28 @@ void FOptimusGroomSolverReadDataProviderProxy::CreateInternalBuffers(FRDGBuilder
 void FOptimusGroomSolverReadDataProviderProxy::AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData)
 {
 	CreateInternalBuffers(GraphBuilder);
+
+#ifdef RAYTRACING_SOLVER_BINDING
+	if(SceneInterface)
+	{
+		if (const FScene* RenderScene = SceneInterface->GetRenderScene())
+		{
+			AccelerationStructure = RenderScene->RayTracingScene.CreateLayerViewRHI(GraphBuilder.RHICmdList, ERayTracingSceneLayer::Base);
+		}
+	}
+#endif
 }
 
 void FOptimusGroomSolverReadDataProviderProxy::GatherDispatchData(FDispatchData const& InDispatchData)
 { 
 	const TStridedView<FParameters> ParameterArray = MakeStridedParameterView<FParameters>(InDispatchData);
 	check(!ParameterArray.IsEmpty());
+
+	FBox BoundingBox(ForceInitToZero);
+	for(const FHairGroupInstance* GroupInstance : GroupInstances)
+	{
+		BoundingBox += GroupInstance->GetBounds().GetBox();
+	}
 
 	for (int32 InvocationIndex = 0; InvocationIndex < ParameterArray.Num(); ++InvocationIndex)
 	{
@@ -446,6 +511,9 @@ void FOptimusGroomSolverReadDataProviderProxy::GatherDispatchData(FDispatchData 
 		Parameters.NumSolverPoints = NumPoints;
 		Parameters.NumSolverCurves = NumCurves;
 		Parameters.NumSolverObjects = GroupInstances.Num();
+
+		Parameters.BoundingBoxMin = FVector3f(BoundingBox.Min);
+		Parameters.BoundingBoxMax = FVector3f(BoundingBox.Max);
 
 		Parameters.NumDynamicPoints = SolverSettings.PointDynamicIndices.Num();
 		Parameters.NumDynamicCurves = SolverSettings.CurveDynamicIndices.Num();
@@ -468,9 +536,10 @@ void FOptimusGroomSolverReadDataProviderProxy::GatherDispatchData(FDispatchData 
 		Parameters.KinematicCurveIndices = KinematicCurveIndicesResource;
 
 		Parameters.ObjectDistanceLods = ObjectDistanceLodsResource;
+
+#ifdef RAYTRACING_SOLVER_BINDING
+		Parameters.WorldAccelerationStructure = AccelerationStructure;
+#endif
 	}
 }
 
-void FOptimusGroomSolverReadDataProviderProxy::PostGraphDispatch(FRDGBuilder& GraphBuilder) const
-{
-}

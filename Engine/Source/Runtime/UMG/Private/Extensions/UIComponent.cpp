@@ -7,16 +7,23 @@
 #include "Blueprint/UserWidget.h"
 #include "Engine/BlueprintGeneratedClass.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(UIComponent)
+
 void UUIComponent::Initialize(UWidget* Target)
 {
+	ensure(!bInitialized);
+	ensure(!Target->IsConstructed());
 	ensure(Target);
 	ensure(Owner.IsExplicitlyNull());
 	Owner = Target;
+	Owner->bWrappedByComponent = true;
 	OnInitialize();
+	bInitialized = true;
 }
 
 void UUIComponent::PreConstruct(bool bIsDesignTime)
 {
+	ensure(bInitialized);
 	OnPreConstruct(bIsDesignTime);
 }
 
@@ -29,6 +36,11 @@ void UUIComponent::Construct()
 void UUIComponent::Destruct()
 {
 	OnDestruct();
+}
+
+void UUIComponent::GraphRenamed(UEdGraph* Graph, const FName& OldName, const FName& NewName)
+{
+	OnGraphRenamed(Graph, OldName, NewName);
 }
 
 TWeakObjectPtr<UWidget> UUIComponent::GetOwner() const
@@ -54,6 +66,16 @@ void UUIComponent::OnConstruct()
 void UUIComponent::OnDestruct()
 {
 
+}
+
+void UUIComponent::OnGraphRenamed(UEdGraph* Graph, const FName& OldName, const FName& NewName)
+{
+
+}
+
+TSharedRef<SWidget> UUIComponent::RebuildWidgetWithContent(TSharedRef<SWidget> Content)
+{
+	return Content;
 }
 
 void UUIComponent::FFieldNotificationClassDescriptor::ForEachField(const UClass* Class, TFunctionRef<bool(::UE::FieldNotification::FFieldId FieldId)> Callback) const

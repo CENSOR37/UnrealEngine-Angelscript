@@ -653,6 +653,18 @@ FString FGenericPlatformMisc::GetCPUBrand()
 	return FString( TEXT( "GenericCPUBrand" ) );
 }
 
+uint32 FGenericPlatformMisc::GetCPUModelID()
+{
+	// Not implemented cross-platform. Each platform may or may not choose to implement this.
+	return 0;
+}
+
+uint32 FGenericPlatformMisc::GetCPUMicrocodeRevision()
+{
+	// Not implemented cross-platform. Each platform may or may not choose to implement this.
+	return 0;
+}
+
 FString FGenericPlatformMisc::GetCPUChipset()
 {
 	return FString( TEXT( "Unknown" ) );
@@ -1511,6 +1523,12 @@ const TCHAR* FGenericPlatformMisc::GetUBTTarget()
 {
 	return TEXT(PREPROCESSOR_TO_STRING(UBT_COMPILED_TARGET));
 }
+
+const TCHAR* FGenericPlatformMisc::GetUBTArchitecture()
+{
+	return TEXT(PREPROCESSOR_TO_STRING(UBT_COMPILED_ARCHITECTURE));
+}
+
 
 using FUBTTargetNameArrayType = TCHAR[128];
 

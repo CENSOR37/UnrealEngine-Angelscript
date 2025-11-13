@@ -17,7 +17,6 @@
 #include "PipelineStateCache.h"
 #include "RHI.h"
 #include "RHIFwd.h"
-#include "TextureProfiler.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "RHICommandList.h"
 #include "RHIImmutableSamplerState.h"
@@ -176,6 +175,11 @@ void RHIDetectAndWarnOfBadDrivers(bool bHasEditorToken)
 			{
 				VendorString = TEXT("Intel");
 				HyperlinkText = NSLOCTEXT("MessageDialog", "DriverDownloadLinkIntel", "https://downloadcenter.intel.com/product/80939/Graphics");
+			}
+			else if (DriverInfo.IsQualcomm())
+			{
+				VendorString = TEXT("Qualcomm");
+				HyperlinkText = NSLOCTEXT("MessageDialog", "DriverDownloadLinkQualcomm", "https://softwarecenter.qualcomm.com/catalog/item/Windows_Graphics_Driver");
 			}
 
 			FFormatNamedArguments Args;
@@ -347,10 +351,6 @@ void RHIInit(bool bHasEditorToken)
 				FGenericCrashContext::SetEngineData(TEXT("RHI.FeatureLevel"), FeatureLevelString);
 				FGenericCrashContext::SetEngineData(TEXT("RHI.GPUVendor"), RHIVendorIdToString());
 				FGenericCrashContext::SetEngineData(TEXT("RHI.DeviceId"), FString::Printf(TEXT("%04X"), GRHIDeviceId));
-
-#if TEXTURE_PROFILER_ENABLED
-				FTextureProfiler::Get()->Init();
-#endif
 			}
 #if PLATFORM_ALLOW_NULL_RHI
 			else
@@ -895,4 +895,32 @@ RHI_API FShaderResourceViewInitializer::FShaderResourceViewInitializer(FRHIBuffe
 	, Buffer(InBuffer)
 {
 	SetTypeFromBuffer(InBuffer);
+}
+
+void FDynamicRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHITexture* Texture, const TCHAR* Name)
+{
+#if RHI_USE_RESOURCE_DEBUG_NAME
+	Texture->SetName(Name);
+#endif
+}
+
+void FDynamicRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHIBuffer* Buffer, const TCHAR* Name)
+{
+#if RHI_USE_RESOURCE_DEBUG_NAME
+	Buffer->SetName(Name);
+#endif
+}
+
+void FDynamicRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHIUnorderedAccessView* UnorderedAccessViewRHI, const TCHAR* Name)
+{
+#if RHI_USE_RESOURCE_DEBUG_NAME
+	if (UnorderedAccessViewRHI->IsTexture())
+	{
+		RHICmdList.BindDebugLabelName(UnorderedAccessViewRHI->GetTexture(), Name);
+	}
+	else
+	{
+		RHICmdList.BindDebugLabelName(UnorderedAccessViewRHI->GetBuffer(), Name);
+	}
+#endif
 }

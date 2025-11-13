@@ -8,12 +8,14 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Mime;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using EpicGames.AspNet;
 using EpicGames.Horde.Storage;
 using EpicGames.Serialization;
 using Jupiter.Implementation;
 using Jupiter.Implementation.Blob;
+using Jupiter.Tests.Functional;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
@@ -82,13 +84,42 @@ namespace Jupiter.FunctionalTests.Storage
 			requestContent.Headers.ContentType = new MediaTypeHeaderValue(MediaTypeNames.Application.Octet);
 			BlobId contentHash = BlobId.FromBlob(payload);
 			HttpResponseMessage response = await _httpClient!.PutAsync(new Uri($"api/v1/s/{_testNamespaceName}/{contentHash}", UriKind.Relative), requestContent);
-			response.EnsureSuccessStatusCode();
+			await response.EnsureSuccessStatusCodeWithMessageAsync();
 
 			IBlobIndex? index = _server!.Services.GetService<IBlobIndex>();
 			Assert.IsNotNull(index);
 			List<string> regions = await index.GetBlobRegionsAsync(_testNamespaceName, contentHash);
 
 			Assert.IsTrue(regions.Contains("test"));
+		}
+
+		[TestMethod]
+		public async Task RunConsistencyCheckAsync()
+		{
+			CbWriter writer = new CbWriter();
+			writer.BeginObject();
+			writer.WriteString("stringField", nameof(RunConsistencyCheckAsync));
+			writer.EndObject();
+
+			byte[] objectData = writer.ToByteArray();
+			BlobId objectHash = BlobId.FromBlob(objectData);
+
+			using HttpContent requestContent = new ByteArrayContent(objectData);
+			requestContent.Headers.ContentType = new MediaTypeHeaderValue(CustomMediaTypeNames.UnrealCompactBinary);
+			requestContent.Headers.Add(CommonHeaders.HashHeaderName, objectHash.ToString());
+			RefId putKey = RefId.FromName("newReferenceUploadObject2");
+			HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{_testNamespaceName}/bucket/{putKey}.uecb", UriKind.Relative), requestContent);
+			await result.EnsureSuccessStatusCodeWithMessageAsync();
+
+			IBlobIndex? index = _server!.Services.GetService<IBlobIndex>();
+			Assert.IsNotNull(index);
+			Assert.IsTrue(await index.BlobExistsInRegionAsync(_testNamespaceName, objectHash, "test"));
+
+			BlobIndexConsistencyCheckService? consistencyCheckService = _server!.Services.GetService<BlobIndexConsistencyCheckService>();
+			Assert.IsNotNull(consistencyCheckService);
+
+			// manually invoke the consistency check
+			await consistencyCheckService.RunConsistencyCheckBlobReferencesAsync(CancellationToken.None);
 		}
 
 		[TestMethod]
@@ -107,7 +138,7 @@ namespace Jupiter.FunctionalTests.Storage
 			requestContent.Headers.Add(CommonHeaders.HashHeaderName, objectHash.ToString());
 			RefId putKey = RefId.FromName("newReferenceUploadObject");
 			HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{_testNamespaceName}/bucket/{putKey}.uecb", UriKind.Relative), requestContent);
-			result.EnsureSuccessStatusCode();
+			await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 			IBlobIndex? index = _server!.Services.GetService<IBlobIndex>();
 			Assert.IsNotNull(index);
@@ -134,7 +165,7 @@ namespace Jupiter.FunctionalTests.Storage
 				using ByteArrayContent requestContent = new ByteArrayContent(payload);
 				requestContent.Headers.ContentType = new MediaTypeHeaderValue(MediaTypeNames.Application.Octet);
 				HttpResponseMessage response = await _httpClient!.PutAsync(new Uri($"api/v1/s/{_testNamespaceName}/{contentHash}", UriKind.Relative), requestContent);
-				response.EnsureSuccessStatusCode();
+				await response.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 			// verify its present in the blob index
 			IBlobIndex? index = _server!.Services.GetService<IBlobIndex>();
@@ -144,7 +175,7 @@ namespace Jupiter.FunctionalTests.Storage
 			// delete the blob
 			{
 				HttpResponseMessage response = await _httpClient!.DeleteAsync(new Uri($"api/v1/s/{_testNamespaceName}/{contentHash}", UriKind.Relative));
-				response.EnsureSuccessStatusCode();
+				await response.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			// verify that the blob can no longer be found
@@ -170,7 +201,7 @@ namespace Jupiter.FunctionalTests.Storage
 					using ByteArrayContent requestContent = new ByteArrayContent(payload);
 					requestContent.Headers.ContentType = new MediaTypeHeaderValue(MediaTypeNames.Application.Octet);
 					HttpResponseMessage response = await _httpClient!.PutAsync(new Uri($"api/v1/blobs/{_testNamespaceListName}/{contentHash}", UriKind.Relative), requestContent);
-					response.EnsureSuccessStatusCode();
+					await response.EnsureSuccessStatusCodeWithMessageAsync();
 				}
 			}
 
@@ -184,7 +215,7 @@ namespace Jupiter.FunctionalTests.Storage
 				using ByteArrayContent content = new ByteArrayContent(texturePayload);
 				content.Headers.ContentType = new MediaTypeHeaderValue(CustomMediaTypeNames.UnrealCompressedBuffer);
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/compressed-blobs/{_testNamespaceListName}/{uncompressedPayloadIdentifier}", UriKind.Relative), content);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{

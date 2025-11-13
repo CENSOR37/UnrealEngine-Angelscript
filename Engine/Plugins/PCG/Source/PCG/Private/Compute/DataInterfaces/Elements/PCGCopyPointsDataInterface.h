@@ -3,16 +3,15 @@
 #pragma once
 
 #include "Compute/DataInterfaces/PCGComputeDataInterface.h"
-#include "ComputeFramework/ComputeDataProvider.h"
 
 #include "PCGCopyPointsDataInterface.generated.h"
 
 class FPCGCopyPointsDataInterfaceParameters;
-class UPCGCopyPointsSettings;
+struct FPCGKernelParams;
 
 /** Data Interface to marshal Copy Points settings to the GPU. */
 UCLASS(ClassGroup = (Procedural))
-class UPCGCopyPointsDataInterface : public UPCGComputeDataInterface
+class UPCGCopyPointsDataInterface : public UPCGKernelParamsDataInterface
 {
 	GENERATED_BODY()
 
@@ -22,13 +21,14 @@ public:
 	void GetSupportedInputs(TArray<FShaderFunctionDefinition>& OutFunctions) const override;
 	void GetShaderParameters(TCHAR const* UID, FShaderParametersMetadataBuilder& InOutBuilder, FShaderParametersMetadataAllocations& InOutAllocations) const override;
 	void GetPermutations(FComputeKernelPermutationVector& OutPermutationVector) const override;
+	void GetDefines(FComputeKernelDefinitionSet& OutDefinitionSet) const override;
 	void GetHLSL(FString& OutHLSL, FString const& InDataInterfaceName) const override;
 	UComputeDataProvider* CreateDataProvider() const override;
 	//~ End UComputeDataInterface Interface
 };
 
 UCLASS()
-class UPCGCopyPointsDataProvider : public UPCGComputeDataProvider
+class UPCGCopyPointsDataProvider : public UPCGKernelParamsDataProvider
 {
 	GENERATED_BODY()
 
@@ -44,7 +44,9 @@ public:
 	//~ End UComputeDataProvider Interface
 
 public:
-	UPROPERTY()
+	/** The kernel params are owned by the KernelParamsCache, so we are not responsible for its lifetime. */
+	const FPCGKernelParams* KernelParams = nullptr;
+
 	TArray<FUintVector2> SourceAndTargetDataIndices;
 };
 

@@ -7,12 +7,15 @@
 #include "MuCO/CustomizableObjectInstancePrivate.h"
 #include "MuCOE/CustomizableObjectCompiler.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceLayout.h"
+#include "MuCOE/GenerateMutableSource/GenerateMutableSourceMesh.h"
 #include "MuCOE/GraphTraversal.h"
 #include "MuCOE/MutableUtils.h"
 #include "MuCOE/CustomizableObjectEditor.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMesh.h"
-#include "MuCOE/Nodes/CustomizableObjectNodeMesh.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeMeshInterface.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTable.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectLayout)
 
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
 
@@ -36,23 +39,49 @@ void UCustomizableObjectLayout::SetLayout(int32 LODIndex, int32 MatIndex, int32 
 	UVChannel = UVIndex;
 }
 
-
-mu::EPackStrategy ConvertLayoutStrategy(const ECustomizableObjectTextureLayoutPackingStrategy LayoutPackStrategy)
+UE::Mutable::Private::EAutoBlocksStrategy ConvertAutomaticBlocksStrategy(const ECustomizableObjectLayoutAutomaticBlocksStrategy InAutomaticBlockStrategy)
 {
-	mu::EPackStrategy PackStrategy = mu::EPackStrategy::Fixed;
+	UE::Mutable::Private::EAutoBlocksStrategy AutoBlockStrategy = UE::Mutable::Private::EAutoBlocksStrategy::Rectangles;
+
+	switch (InAutomaticBlockStrategy)
+	{
+	case ECustomizableObjectLayoutAutomaticBlocksStrategy::Rectangles:
+		AutoBlockStrategy = UE::Mutable::Private::EAutoBlocksStrategy::Rectangles;
+		break;
+
+	case ECustomizableObjectLayoutAutomaticBlocksStrategy::UVIslands:
+		AutoBlockStrategy = UE::Mutable::Private::EAutoBlocksStrategy::UVIslands;
+		break;
+
+	case ECustomizableObjectLayoutAutomaticBlocksStrategy::Ignore:
+		AutoBlockStrategy = UE::Mutable::Private::EAutoBlocksStrategy::Ignore;
+		break;
+
+	default:
+		checkNoEntry();
+	}
+
+	return AutoBlockStrategy;
+}
+
+
+
+UE::Mutable::Private::EPackStrategy ConvertLayoutStrategy(const ECustomizableObjectTextureLayoutPackingStrategy LayoutPackStrategy)
+{
+	UE::Mutable::Private::EPackStrategy PackStrategy = UE::Mutable::Private::EPackStrategy::Fixed;
 
 	switch (LayoutPackStrategy)
 	{
 	case ECustomizableObjectTextureLayoutPackingStrategy::Fixed:
-		PackStrategy = mu::EPackStrategy::Fixed;
+		PackStrategy = UE::Mutable::Private::EPackStrategy::Fixed;
 		break;
 
 	case ECustomizableObjectTextureLayoutPackingStrategy::Resizable:
-		PackStrategy = mu::EPackStrategy::Resizeable;
+		PackStrategy = UE::Mutable::Private::EPackStrategy::Resizeable;
 		break;
 
 	case ECustomizableObjectTextureLayoutPackingStrategy::Overlay:
-		PackStrategy = mu::EPackStrategy::Overlay;
+		PackStrategy = UE::Mutable::Private::EPackStrategy::Overlay;
 		break;
 
 	default:
@@ -104,64 +133,121 @@ void UCustomizableObjectLayout::GenerateAutomaticBlocksFromUVs()
 	check(Object);
 
 	FCompilationOptions Options = Object->GetPrivate()->GetCompileOptions();
-	
-	FMutableCompilationContext CompilationContext(Object, Compiler, Options);
+
+	TSharedPtr<FMutableCompilationContext> CompilationContext = MakeShared<FMutableCompilationContext>(Object, Compiler, Options);
 	FMutableGraphGenerationContext GenerationContext(CompilationContext);
 
-	bool bOutWasEmpty = false;
-	mu::Ptr<mu::NodeLayout> LayoutNode = CreateMutableLayoutNode(GenerationContext, this, false, bOutWasEmpty );
+	UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeLayout> LayoutNode = CreateMutableLayoutNode(this, false);
+	check(LayoutNode);
 
-	if (LayoutNode)
-	{
-		AutomaticBlocks.Empty();
-
-		// Generate the editor layout blocks from the mutable layout
-		for (int32 i = 0; i < LayoutNode->Blocks.Num(); ++i)
+	if (PackingStrategy == ECustomizableObjectTextureLayoutPackingStrategy::Overlay)
 		{
-			FIntPoint Min = FIntPoint(LayoutNode->Blocks[i].Min.X, LayoutNode->Blocks[i].Min.Y);
-			FIntPoint Size = FIntPoint(LayoutNode->Blocks[i].Size.X, LayoutNode->Blocks[i].Size.Y);
-
-			// Ignore blocks contained inside any block in the initial block set.
-			bool bContainedInInitialSet = false;
-			for (const FCustomizableObjectLayoutBlock& Block : Blocks)
+			// Legacy behavior
+			if (Blocks.IsEmpty())
 			{
-				FInt32Rect ExistingRect(Block.Min, Block.Max + FIntPoint(1));
-				if (ExistingRect.Contains(Min) && ExistingRect.Contains(Min + Size))
-				{
-					bContainedInInitialSet = true;
-					break;
-				}
+				LayoutNode->Blocks.SetNum(1);
+				LayoutNode->Blocks[0].Min = { 0,0 };
+				LayoutNode->Blocks[0].Size = LayoutNode->Size;
+				LayoutNode->Blocks[0].Priority = 0;
+				LayoutNode->Blocks[0].bReduceBothAxes = false;
+				LayoutNode->Blocks[0].bReduceByTwo = false;
 			}
-			if (bContainedInInitialSet)
-			{
-				continue;
-			}
+		}
+	else // Convert Mesh and generate blocks
+	{
+		TSharedPtr<UE::Mutable::Private::FMesh> MutableMesh;
 
-			FCustomizableObjectLayoutBlock Block(FIntPoint(Min.X, Min.Y), FIntPoint(Min.X + Size.X, Min.Y + Size.Y));
-			Block.bIsAutomatic = true;
-			Block.Id = FGuid::NewGuid();
+		if (USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(GenerationContext.LoadObject(GetMesh())))
+		{
+			// We don't need all the data to generate the blocks
+			const EMutableMeshConversionFlags ShapeFlags =
+				EMutableMeshConversionFlags::IgnoreSkinning |
+				EMutableMeshConversionFlags::IgnorePhysics |
+				EMutableMeshConversionFlags::IgnoreMorphs |
+				EMutableMeshConversionFlags::IgnoreAUD |
+				EMutableMeshConversionFlags::DoNotCreateMeshMetadata;
 
-			TSharedPtr<mu::FImage> Mask = LayoutNode->Blocks[i].Mask;
-			if (Mask)
-			{
-				UTexture2D* UnrealImage = NewObject<UTexture2D>(UTexture2D::StaticClass());
+			GenerationContext.MeshGenerationFlags.Push(ShapeFlags);
 
-				FMutableModelImageProperties Props;
-				Props.Filter = TF_Nearest;
-				Props.SRGB = true;
-				Props.LODBias = 0;
-				ConvertImage(UnrealImage, Mask, Props );
-				UnrealImage->NeverStream = true;
-				UnrealImage->UpdateResource();
+			bool bForceImmediateConversion = true;
+			FMutableSourceMeshData Source;
+			Source.Mesh = SkeletalMesh;
+			MutableMesh = ConvertSkeletalMeshToMutable(Source, GetLOD(), GetMaterial(), GenerationContext, nullptr, bForceImmediateConversion);
 
-				Block.Mask = UnrealImage;
-			}
-			AutomaticBlocks.Add(Block);
+			GenerationContext.MeshGenerationFlags.Pop();
+		}
+		else if (UStaticMesh* StaticMesh = Cast<UStaticMesh>(GenerationContext.LoadObject(GetMesh())))
+		{
+			MutableMesh = ConvertStaticMeshToMutable(StaticMesh, GetLOD(), GetMaterial(), GenerationContext, nullptr);
 		}
 
-		Node->PostEditChange();
-		Node->GetGraph()->MarkPackageDirty();
+		if (MutableMesh)
+		{
+			// Generating blocks with the mutable mesh
+			if (AutomaticBlocksStrategy == ECustomizableObjectLayoutAutomaticBlocksStrategy::Rectangles)
+			{
+				LayoutNode->GenerateLayoutBlocks(MutableMesh, GetUVChannel());
+			}
+			else if (AutomaticBlocksStrategy == ECustomizableObjectLayoutAutomaticBlocksStrategy::UVIslands)
+			{
+				LayoutNode->GenerateLayoutBlocksFromUVIslands(MutableMesh, GetUVChannel());
+			}
+			else
+			{
+				// Unimplemented
+				check(false);
+			}
+		}
 	}
+
+	AutomaticBlocks.Empty();
+
+	// Generate the editor layout blocks from the mutable layout
+	for (int32 i = 0; i < LayoutNode->Blocks.Num(); ++i)
+	{
+		FIntPoint Min = FIntPoint(LayoutNode->Blocks[i].Min.X, LayoutNode->Blocks[i].Min.Y);
+		FIntPoint Size = FIntPoint(LayoutNode->Blocks[i].Size.X, LayoutNode->Blocks[i].Size.Y);
+
+		// Ignore blocks contained inside any block in the initial block set.
+		bool bContainedInInitialSet = false;
+		for (const FCustomizableObjectLayoutBlock& Block : Blocks)
+		{
+			FInt32Rect ExistingRect(Block.Min, Block.Max + FIntPoint(1));
+			if (ExistingRect.Contains(Min) && ExistingRect.Contains(Min + Size))
+			{
+				bContainedInInitialSet = true;
+				break;
+			}
+		}
+		if (bContainedInInitialSet)
+		{
+			continue;
+		}
+
+		FCustomizableObjectLayoutBlock Block(FIntPoint(Min.X, Min.Y), FIntPoint(Min.X + Size.X, Min.Y + Size.Y));
+		Block.bIsAutomatic = true;
+		Block.Id = FGuid::NewGuid();
+
+		TSharedPtr<UE::Mutable::Private::FImage> Mask = LayoutNode->Blocks[i].Mask;
+		if (Mask)
+		{
+			UTexture2D* UnrealImage = NewObject<UTexture2D>(UTexture2D::StaticClass());
+
+			FMutableModelImageProperties Props;
+			Props.Filter = TF_Nearest;
+			Props.SRGB = true;
+			Props.LODBias = 0;
+			ConvertImage(UnrealImage, Mask, Props);
+			UnrealImage->NeverStream = true;
+			UnrealImage->UpdateResource();
+
+			Block.Mask = UnrealImage;
+		}
+		AutomaticBlocks.Add(Block);
+	}
+
+	Node->PostEditChange();
+	Node->GetGraph()->MarkPackageDirty();
 }
 
 
@@ -179,7 +265,7 @@ void UCustomizableObjectLayout::ConsolidateAutomaticBlocks()
 
 void UCustomizableObjectLayout::GetUVs(TArray<FVector2f>& UVs) const
 {
-	if (const UObject* Mesh = MutablePrivate::LoadObject(GetMesh()))
+	if (const UObject* Mesh = UE::Mutable::Private::LoadObject(GetMesh()))
 	{
 		if (const USkeletalMesh* SkeletalMesh = Cast<const USkeletalMesh>(Mesh))
 		{
@@ -219,11 +305,11 @@ void UCustomizableObjectLayout::SetIgnoreWarningsLOD(int32 LODValue)
 }
 
 
-TSoftObjectPtr<UObject> UCustomizableObjectLayout::GetMesh() const
+TSoftObjectPtr<UStreamableRenderAsset> UCustomizableObjectLayout::GetMesh() const
 {
 	if (UObject* Node = GetOuter())
 	{
-		if (const UCustomizableObjectNodeMesh* TypedNodeSkeletalMesh = Cast<UCustomizableObjectNodeMesh>(Node))
+		if (const ICustomizableObjectNodeMeshInterface* TypedNodeSkeletalMesh = Cast<ICustomizableObjectNodeMeshInterface>(Node))
 		{
 			return TypedNodeSkeletalMesh->GetMesh();
 		}

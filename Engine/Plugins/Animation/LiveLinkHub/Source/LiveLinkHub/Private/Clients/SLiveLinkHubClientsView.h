@@ -13,22 +13,30 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Framework/Commands/UIAction.h"
-#include "Misc/Guid.h"
+#include "ILiveLinkHubClientsModel.h"
 #include "LiveLinkClient.h"
-#include "LiveLinkHubClientsModel.h"
 #include "LiveLinkHubUEClientInfo.h"
+#include "Misc/Guid.h"
+#include "Misc/TextFilter.h"
+#include "Dialog/SCustomDialog.h"
 #include "Session/LiveLinkHubSessionManager.h"
+#include "Settings/LiveLinkHubSettings.h"
+#include "SLiveLinkFilterSearchBox.h"
+#include "SLiveLinkHubClientFilters.h"
 #include "SPositiveActionButton.h"
 #include "Styling/SlateStyleMacros.h"
 #include "Styling/SlateTypes.h"
 #include "Textures/SlateIcon.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Layout/SScaleBox.h"
 #include "Widgets/Layout/SWidgetSwitcher.h"
 #include "Widgets/Input/SComboButton.h"
+#include "Widgets/SNullWidget.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Views/STreeView.h"
+
 
 struct FGuid;
 class FLiveLinkHub;
@@ -40,12 +48,21 @@ DECLARE_DELEGATE_OneParam(FOnDiscoveredClientPicked, FLiveLinkHubClientId/*Clien
 DECLARE_DELEGATE_OneParam(FOnRemoveClientFromSession, FLiveLinkHubClientId/*ClientIdentifier*/);
 
 
-static const FName NameColumnId = "Name";
-static const FName StatusColumnId = "Status";
-static const FName EnabledIconColumnId = "EnabledIcon";
-static const FName DisabledIconName = "LiveLinkHub.AutoConnect.Disabled";
-static const FName GlobalIconName = "LiveLinkHub.AutoConnect.Global";
-static const FName LocalOnlyIconName = "LiveLinkHub.AutoConnect.Local";
+namespace ClientsView
+{
+	static const FName NameColumnId = "Name";
+	static const FName StatusColumnId = "Status";
+	static const FName EnabledIconColumnId = "EnabledIcon";
+	static const FName DisabledIconName = "LiveLinkHub.AutoConnect.Disabled";
+	static const FName GlobalIconName = "LiveLinkHub.AutoConnect.Global";
+	static const FName LocalOnlyIconName = "LiveLinkHub.AutoConnect.Local";
+
+	static const FName TopologyModeColumnId = "ModeIcon";
+	static const FName HostnameColumnId = "Hostname";
+	static const FName IPColumnId = "IP";
+	static const FName ProjectNameColumnId = "Project";
+	static const FName LevelNameColumnId = "Level";
+}
 
 namespace LiveLinkHubClientsViewUtils
 {
@@ -56,15 +73,15 @@ namespace LiveLinkHubClientsViewUtils
 		switch (Mode)
 		{
 			case ELiveLinkHubAutoConnectMode::Disabled:
-				IconName = DisabledIconName;
+				IconName = ClientsView::DisabledIconName;
 				break;
 			
 			case ELiveLinkHubAutoConnectMode::All:
-				IconName = GlobalIconName;
+				IconName = ClientsView::GlobalIconName;
 				break;
 
 			case ELiveLinkHubAutoConnectMode::LocalOnly:
-				IconName = LocalOnlyIconName;
+				IconName = ClientsView::LocalOnlyIconName;
 				break;
 			default:
 				checkNoEntry();
@@ -73,7 +90,6 @@ namespace LiveLinkHubClientsViewUtils
 		return FSlateIcon("LiveLinkStyle", IconName);
 	}
 }
-
 
 /** Tree view item that represents either a client or a livelink subject. */
 struct FClientTreeViewItem
@@ -110,6 +126,18 @@ struct FClientTreeViewItem
 
 	/** Get status text for the row. */
 	virtual FText GetStatusText() const = 0;
+
+	/** Transform the client item ptr to a string for filtering purpose. */
+	void GetFilterText(TArray<FString>& OutStrings) const
+	{
+		OutStrings.Add(Name.ToString());
+	}
+
+	/** Get level name for this client. */
+	virtual FText GetLevelName() const
+	{
+		return FText::GetEmpty();
+	}
 	
 public:
 	/** This item's children, in the case of client rows, these represent the livelink subjects. */
@@ -170,6 +198,18 @@ struct FClientTreeViewClientItem : public FClientTreeViewItem
 
 		return LOCTEXT("InvalidStatus", "Disconnected");
 	}
+
+	virtual FText GetLevelName() const override
+	{
+		if (const TSharedPtr<ILiveLinkHubClientsModel> ClientsModelPtr = ClientsModel.Pin())
+		{
+			if (TOptional<FLiveLinkHubUEClientInfo> Info = ClientsModelPtr->GetClientInfo(ClientId))
+			{
+				return FText::FromString(Info->CurrentLevel);
+			}
+		}
+		return FText::GetEmpty();
+	}
 	//~ End FClientTreeViewItem interface
 };
 
@@ -229,6 +269,73 @@ struct FClientTreeViewSubjectItem : public FClientTreeViewItem
 	FLiveLinkSubjectKey LiveLinkSubjectKey;
 };
 
+
+/** Holds a discovered client row's data. */
+class SLiveLinkHubDiscoveredClientRow : public SMultiColumnTableRow<TSharedPtr<FLiveLinkHubClientId>>
+{
+public:
+	SLATE_BEGIN_ARGS(SLiveLinkHubDiscoveredClientRow) {}
+		/** The list item for this row */
+		SLATE_ARGUMENT(TSharedPtr<FLiveLinkHubClientId>, Item)
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs, const TSharedRef<STableViewBase>& InOwnerTableView, TSharedRef<ILiveLinkHubClientsModel> InClientsModel)
+	{
+		if (InArgs._Item)
+		{
+			TOptional<FLiveLinkHubDiscoveredClientInfo> Info = InClientsModel->GetDiscoveredClientInfo(*InArgs._Item);
+			if (ensure(Info))
+			{
+				DiscoveredClientInfo = *Info;
+			}
+		}
+
+		SMultiColumnTableRow<TSharedPtr<FLiveLinkHubClientId>>::Construct(
+			FSuperRowType::FArguments()
+			.Style(&FAppStyle().GetWidgetStyle<FTableRowStyle>("TableView.AlternatingRow"))
+			.Padding(FMargin(5.0f, 7.0f)),
+			InOwnerTableView
+		);
+	}
+
+	//~ Begin SMultiColumnTableRow interface
+	virtual TSharedRef<SWidget> GenerateWidgetForColumn(const FName& ColumnName) override
+	{
+		if (ColumnName == ClientsView::TopologyModeColumnId)
+		{
+			/** Intentionally No-Op for now, but we might display a LLH or UE icon in the future. */
+			return SNullWidget::NullWidget;
+		}
+		else if (ColumnName == ClientsView::HostnameColumnId)
+		{
+			return SNew(STextBlock)
+				.Text_Lambda([this]() { return FText::FromString(DiscoveredClientInfo.Hostname); });
+		}
+		else if (ColumnName == ClientsView::IPColumnId)
+		{
+			return SNew(STextBlock)
+				.Text_Lambda([this]() { return FText::FromString(DiscoveredClientInfo.IP); });
+		}
+		else if (ColumnName == ClientsView::ProjectNameColumnId)
+		{
+			return SNew(STextBlock)
+				.Text_Lambda([this]() { return FText::FromString(DiscoveredClientInfo.ProjectName); });
+		}
+		else if (ColumnName == ClientsView::LevelNameColumnId)
+		{
+			return SNew(STextBlock)
+				.Text_Lambda([this]() { return FText::FromString(DiscoveredClientInfo.LevelName); });
+		}
+
+		return SNullWidget::NullWidget;
+	}
+	//~ End SMultiColumnTableRow interface
+
+private:
+	/** Information about this client. */
+	FLiveLinkHubDiscoveredClientInfo DiscoveredClientInfo;
+};
+
 /** Holds a client row's data. */
 class SLiveLinkHubClientsRow : public SMultiColumnTableRow<TSharedPtr<FClientTreeViewItem>>
 {
@@ -253,7 +360,7 @@ public:
 	//~ Begin SMultiColumnTableRow interface
 	virtual TSharedRef<SWidget> GenerateWidgetForColumn(const FName& ColumnName) override
 	{
-		if (ColumnName == NameColumnId)
+		if (ColumnName == ClientsView::NameColumnId)
 		{
 			return SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot()
@@ -270,12 +377,17 @@ public:
 					.Text(TreeItem->Name)
 				];
 		}
-		else if (ColumnName == StatusColumnId)
+		else if (ColumnName == ClientsView::LevelNameColumnId)
+		{
+			return SNew(STextBlock)
+				.Text(this, &SLiveLinkHubClientsRow::GetLevelName);
+		}
+		else if (ColumnName == ClientsView::StatusColumnId)
 		{
 			return SNew(STextBlock)
 				.Text(this, &SLiveLinkHubClientsRow::GetStatusText);
 		}
-		else if (ColumnName == EnabledIconColumnId)
+		else if (ColumnName == ClientsView::EnabledIconColumnId)
 		{
 			return SNew(SCheckBox)
 				.IsChecked(MakeAttributeSP(this, &SLiveLinkHubClientsRow::IsItemEnabled))
@@ -310,6 +422,11 @@ private:
 	FText GetStatusText() const
 	{
 		return TreeItem->GetStatusText();
+	}
+
+	FText GetLevelName() const
+	{
+		return TreeItem->GetLevelName();
 	}
 
 private:
@@ -355,26 +472,24 @@ public:
 		[
 			SNew(SVerticalBox)
 			+ SVerticalBox::Slot()
-			.Padding(FMargin(10.0, 7.0))
+			.Padding(FMargin(7.0, 10.0, 7.0, 7.0))
 			.AutoHeight()
 			[
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.Padding(0.f, 5.f, 0.f, 5.f)
-				[
-					SNew(SImage)
-					.ColorAndOpacity(FSlateColor::UseForeground())
-					.Image(FSlateIcon("LiveLinkStyle", "LiveLinkHub.Clients.Icon").GetIcon())
-				]
-				+ SHorizontalBox::Slot()
-				.HAlign(HAlign_Left)
 				.FillWidth(1.0f)
-				.Padding(FMargin(4.0, 2.0))
 				[
-					SNew(STextBlock)
-					.Font( DEFAULT_FONT( "Regular", 14 ) )
-					.Text(LOCTEXT("ClientsHeaderText", "Clients"))
+					SAssignNew(FilterSearchBox, SLiveLinkFilterSearchBox<FClientTreeItemPtr>)
+					.ItemSource(&Clients)
+					.OnGatherItems_Lambda([this](TArray<FClientTreeItemPtr>& Items)
+						{
+							Items.Append(Clients);
+						})
+					.OnUpdateFilteredList_Lambda([this](const TArray<FClientTreeItemPtr>& FilteredItems)
+						{
+							FilteredList = FilteredItems;
+							TreeView->RequestListRefresh();
+						})
 				]
 				+ SHorizontalBox::Slot()
 				.HAlign(HAlign_Right)
@@ -388,7 +503,7 @@ public:
 					.ToolTipText_Lambda([]() 
 						{
 							const UEnum* Enum = StaticEnum<ELiveLinkHubAutoConnectMode>();
-							const int32 Index = Enum->GetIndexByValue(static_cast<int64>(GetDefault<ULiveLinkHubSettings>()->AutoConnectClients));
+							const int32 Index = Enum->GetIndexByValue(static_cast<int64>(GetDefault<ULiveLinkHubUserSettings>()->GetAutoConnectMode()));
 							return Enum->GetToolTipTextByIndex(Index);
 						})
 					.OnGetMenuContent_Raw(this, &SLiveLinkHubClientsView::GetAutoConnectMenuContent)
@@ -406,25 +521,14 @@ public:
                 	.Icon(FAppStyle::Get().GetBrush("Icons.Plus"))
                 	.Text(LOCTEXT("AddClientLabel", "Add Client"))
                 	.ToolTipText(LOCTEXT("AddClient_Tooltip", "Connect to an unreal editor instance."))
-					.MenuContent()
-					[
-						SNew(SBox)
-						.HeightOverride(200.0)
-						.WidthOverride(200.0)
-						[
-							SAssignNew(DiscoveredClientsListView, SListView<TSharedPtr<FLiveLinkHubClientId>>)
-							.ListItemsSource(&DiscoveredClients)
-							.OnSelectionChanged(this, &SLiveLinkHubClientsView::OnDiscoveredClientPicked)
-							.OnGenerateRow(this, &SLiveLinkHubClientsView::OnGenerateDiscoveredClientsRow)
-						]
-					]
+					.OnGetMenuContent(this, &SLiveLinkHubClientsView::OnGetDiscoveredClientsContent)
 				]
 			]
 			+ SVerticalBox::Slot()
 			.VAlign(VAlign_Fill)
 			[
 				SAssignNew(TreeView, STreeView<FClientTreeItemPtr>)
-				.TreeItemsSource(&Clients)
+				.TreeItemsSource(&FilteredList)
 				.OnSelectionChanged(this, &SLiveLinkHubClientsView::OnSelectionChanged)
 				.OnGenerateRow(this, &SLiveLinkHubClientsView::OnGenerateClientRow)
 				.OnContextMenuOpening(this, &SLiveLinkHubClientsView::OnContextMenuOpening)
@@ -433,13 +537,16 @@ public:
 				.HeaderRow
 				(
 					SNew(SHeaderRow)
-					+ SHeaderRow::Column(NameColumnId)
-					.FillWidth(0.75f)
+					+ SHeaderRow::Column(ClientsView::NameColumnId)
+					.FillWidth(0.5f)
 					.DefaultLabel(LOCTEXT("ItemName", "Name"))
-					+ SHeaderRow::Column(StatusColumnId)
+					+ SHeaderRow::Column(ClientsView::LevelNameColumnId)
+					.FillWidth(0.5f)
+					.DefaultLabel(LOCTEXT("LevelName", "Level"))
+					+ SHeaderRow::Column(ClientsView::StatusColumnId)
 					.DefaultLabel(LOCTEXT("Status", "Status"))
 					.FillWidth(0.25f)
-					+ SHeaderRow::Column(EnabledIconColumnId)
+					+ SHeaderRow::Column(ClientsView::EnabledIconColumnId)
 					.ManualWidth(20.f)
 					.DefaultLabel(FText())
 				)
@@ -479,11 +586,7 @@ public:
 	void Reinitialize()
 	{
 		PopulateClients();
-		TreeView->RequestTreeRefresh();
-		if (DiscoveredClientsListView)
-		{
-			DiscoveredClientsListView->RequestListRefresh();
-		}
+		FilterSearchBox->Update();
 	}
 
 	/** Get the currently selected clients. */
@@ -500,20 +603,48 @@ public:
 	}
 
 private:
+	/** Populates a list widget with the discovered clients. */
+	TSharedRef<SWidget> OnGetDiscoveredClientsContent()
+	{
+		TArray<FLiveLinkHubClientId> DiscoveredClientList = ClientsModel->GetDiscoveredClients();
+		DiscoveredClients.Reset(DiscoveredClientList.Num());
+
+		Algo::Transform(DiscoveredClientList, DiscoveredClients, [](const FLiveLinkHubClientId& Client) { return MakeShared<FLiveLinkHubClientId>(Client); });
+
+		return SNew(SBox)
+			.MinDesiredHeight(200.0)
+			.MinDesiredWidth(500.0)
+			[
+				SNew(SListView<TSharedPtr<FLiveLinkHubClientId>>)
+					.ListItemsSource(&DiscoveredClients)
+					.OnSelectionChanged(this, &SLiveLinkHubClientsView::OnDiscoveredClientPicked)
+					.OnGenerateRow(this, &SLiveLinkHubClientsView::OnGenerateDiscoveredClientsRow)
+					.HeaderRow
+					(
+						SNew(SHeaderRow)
+						/*  todo: Implement topology mode column to show UE, LLH, UEFN icon
+						+ SHeaderRow::Column(ClientsView::TopologyModeColumnId)
+						.FixedWidth(32.f)
+						.DefaultLabel(FText::GetEmpty())
+						*/
+						+ SHeaderRow::Column(ClientsView::HostnameColumnId)
+						.DefaultLabel(LOCTEXT("Hostname", "Hostname"))
+						//.ManualWidth(40.f)
+						+ SHeaderRow::Column(ClientsView::IPColumnId)
+						.DefaultLabel(LOCTEXT("IP", "IP"))
+						+ SHeaderRow::Column(ClientsView::ProjectNameColumnId)
+						.DefaultLabel(LOCTEXT("ProjectName", "Project"))
+						+ SHeaderRow::Column(ClientsView::LevelNameColumnId)
+						.DefaultLabel(LOCTEXT("LevelName", "Level"))
+					)
+			];
+	}
+
 	/** Handler used to generate a widget for a given client row. */
 	TSharedRef<ITableRow> OnGenerateDiscoveredClientsRow(TSharedPtr<FLiveLinkHubClientId> Item, const TSharedRef<STableViewBase>& OwnerTable)
 	{
-		FText ClientName = LOCTEXT("InvalidClient", "Invalid Client");
-		if (ClientsModel && Item)
-		{
-			ClientName = ClientsModel->GetClientDisplayName(*Item);
-		}
-
-		return SNew(STableRow<TSharedPtr<FLiveLinkHubClientId>>, OwnerTable)
-		[
-			SNew(STextBlock)
-			.Text(ClientName)
-		];
+		return SNew(SLiveLinkHubDiscoveredClientRow, OwnerTable, ClientsModel.ToSharedRef())
+			.Item(Item);
 	}
 
 	/** Handler used to generate a widget for a given client row. */
@@ -621,102 +752,32 @@ private:
 	{
 		switch (EventType)
 		{
-		case ILiveLinkHubClientsModel::EClientEventType::Discovered:
-		{
-			if (!DiscoveredClients.ContainsByPredicate([ClientId](const TSharedPtr<FLiveLinkHubClientId>& InClient) { return *InClient == ClientId; }))
-			{
-				DiscoveredClients.Add(MakeShared<FLiveLinkHubClientId>(MoveTemp(ClientId)));
-
-				TWeakPtr<SListView<TSharedPtr<FLiveLinkHubClientId>>> WeakList = DiscoveredClientsListView;
-				AsyncTask(ENamedThreads::GameThread, [WeakList]() 
-				{
-					if (TSharedPtr<SListView<TSharedPtr<FLiveLinkHubClientId>>> List = WeakList.Pin())
-					{
-						List->RequestListRefresh();
-					}
-				});
-			}
-			break;
-		}
-		case ILiveLinkHubClientsModel::EClientEventType::Disconnected:
-		{
-			int32 ClientIndex = DiscoveredClients.IndexOfByPredicate([ClientId](const TSharedPtr<FLiveLinkHubClientId>& InClient) { return *InClient == ClientId; });
-			if (ClientIndex != INDEX_NONE)
-			{
-				DiscoveredClients.RemoveAt(ClientIndex);
-
-				TWeakPtr<SListView<TSharedPtr<FLiveLinkHubClientId>>> WeakList = DiscoveredClientsListView;
-				AsyncTask(ENamedThreads::GameThread, [WeakList]()
-					{
-						if (TSharedPtr<SListView<TSharedPtr<FLiveLinkHubClientId>>> List = WeakList.Pin())
-						{
-							List->RequestListRefresh();
-						}
-					});
-			}
-			break;
-		}
 		case ILiveLinkHubClientsModel::EClientEventType::Reestablished:
 		{
-
-			if (FLiveLinkHubModule* LiveLinkHubModule = FModuleManager::Get().GetModulePtr<FLiveLinkHubModule>("LiveLinkHub"))
+			if (TSharedPtr<ILiveLinkHubSessionManager> SessionManager = FLiveLinkHub::Get()->GetSessionManager())
 			{
-				if (TSharedPtr<ILiveLinkHubSessionManager> SessionManager = LiveLinkHubModule->GetSessionManager())
+				if (SessionManager->GetCurrentSession()->IsClientInSession(ClientId))
 				{
-					if (SessionManager->GetCurrentSession()->IsClientInSession(ClientId))
+					int32 ClientIndex = Clients.IndexOfByPredicate([ClientId](const FClientTreeItemPtr& InClient) { return InClient->ClientId == ClientId; });
+					if (ClientIndex == INDEX_NONE)
 					{
-						// Client is in session, add it to the clients, remove from discovered list
-						int32 DiscoveredClientIndex = DiscoveredClients.IndexOfByPredicate([ClientId](const TSharedPtr<FLiveLinkHubClientId>& InClient) { return *InClient == ClientId; });
-						if (DiscoveredClientIndex != INDEX_NONE)
-						{
-							DiscoveredClients.RemoveAt(DiscoveredClientIndex);
-						}
-
-						int32 ClientIndex = Clients.IndexOfByPredicate([ClientId](const FClientTreeItemPtr& InClient) { return InClient->ClientId == ClientId; });
-						if (ClientIndex == INDEX_NONE)
-						{
-							TSharedPtr<FClientTreeViewClientItem> ClientItem = MakeShared<FClientTreeViewClientItem>(ClientId, ClientsModel.ToSharedRef());
-							ClientItem->ClientId = ClientId;
-							InitializeClientItem(*ClientItem);
-							Clients.Add(ClientItem);
-						}
-					}
-					else
-					{
-						// Client is not in session, add it to discovered clients if not already there
-						int32 ClientIndex = DiscoveredClients.IndexOfByPredicate([ClientId](const TSharedPtr<FLiveLinkHubClientId>& InClient) { return *InClient == ClientId; });
-						if (ClientIndex == INDEX_NONE)
-						{
-							DiscoveredClients.Add(MakeShared<FLiveLinkHubClientId>(ClientId));
-						}
+						TSharedPtr<FClientTreeViewClientItem> ClientItem = MakeShared<FClientTreeViewClientItem>(ClientId, ClientsModel.ToSharedRef());
+						ClientItem->ClientId = ClientId;
+						InitializeClientItem(*ClientItem);
+						Clients.Add(ClientItem);
 					}
 				}
 			}
 
-
-			TWeakPtr<SListView<TSharedPtr<FLiveLinkHubClientId>>> WeakDiscoveredList = DiscoveredClientsListView;
 			TWeakPtr<STreeView<FClientTreeItemPtr>> WeakClients = TreeView;
-			AsyncTask(ENamedThreads::GameThread, [WeakDiscoveredList, WeakClients]()
+			AsyncTask(ENamedThreads::GameThread, [WeakClients]()
 			{
-				if (TSharedPtr<SListView<TSharedPtr<FLiveLinkHubClientId>>> List = WeakDiscoveredList.Pin())
-				{
-					List->RequestListRefresh();
-				}
-
 				if (TSharedPtr<STreeView<FClientTreeItemPtr>> ClientsList = WeakClients.Pin())
 				{
 					ClientsList->RequestTreeRefresh();
 				}
 			});
 			break;
-		}
-		case ILiveLinkHubClientsModel::EClientEventType::Modified:
-		{
-			break;
-		}
-		default:
-		{
-			checkNoEntry();
 		}
 		}
 	}
@@ -730,13 +791,15 @@ private:
 			DiscoveredClients.RemoveAt(ClientIndex);
 		}
 
-		TSharedPtr<FClientTreeViewClientItem> ClientItem = MakeShared<FClientTreeViewClientItem>(ClientId, ClientsModel.ToSharedRef());
-		ClientItem->ClientId = ClientId;
-		InitializeClientItem(*ClientItem);
-		Clients.Add(ClientItem);
+		if (!Clients.ContainsByPredicate([ClientId](const FClientTreeItemPtr& Item) { return Item && Item->ClientId == ClientId; }))
+		{
+			TSharedPtr<FClientTreeViewClientItem> ClientItem = MakeShared<FClientTreeViewClientItem>(ClientId, ClientsModel.ToSharedRef());
+			ClientItem->ClientId = ClientId;
+			InitializeClientItem(*ClientItem);
+			Clients.Add(ClientItem);
+		}
 
-		TreeView->RequestTreeRefresh();
-		DiscoveredClientsListView->RequestListRefresh();
+		FilterSearchBox->Update();
 	}
 
 	/** Handler called when a client is removed from a session. */
@@ -751,10 +814,13 @@ private:
 		if (ClientsModel->IsClientConnected(ClientId))
 		{
 			DiscoveredClients.Add(MakeShared<FLiveLinkHubClientId>(ClientId));
-			DiscoveredClientsListView->RequestListRefresh();
 		}
 
-		TreeView->RequestTreeRefresh();
+		FilterSearchBox->Update();
+		if (TreeView)
+		{
+			TreeView->RequestListRefresh();
+		}
 	}
 
 	/** Refreshes the data when the current session changes. */
@@ -810,7 +876,7 @@ private:
 			}
 		}
 
-		TreeView->RequestTreeRefresh();
+		FilterSearchBox->Update();
 	}
 
 	/** AnyThread handler for the SubjectRemoved delegate, dispatches handling on the game thread to avoid asserts in Slate. */
@@ -838,7 +904,7 @@ private:
 			}
 		}
 
-		TreeView->RequestTreeRefresh();
+		FilterSearchBox->Update();
 	}
 
 	/** Build the client list. */
@@ -846,14 +912,6 @@ private:
 	{
 		TArray<FLiveLinkHubClientId> ClientList = ClientsModel->GetSessionClients();
 		Clients.Reset(ClientList.Num());
-
-		TArray<FLiveLinkHubClientId> DiscoveredClientList = ClientsModel->GetDiscoveredClients();
-		DiscoveredClients.Reset(DiscoveredClientList.Num());
-
-		for (const FLiveLinkHubClientId& Client : DiscoveredClientList)
-		{
-			DiscoveredClients.Add(MakeShared<FLiveLinkHubClientId>(Client));
-		}
 
 		for (const FLiveLinkHubClientId& Client : ClientList)
 		{
@@ -882,6 +940,41 @@ private:
 			}
 
 			MenuBuilder.EndSection();
+
+			MenuBuilder.BeginSection(NAME_None, LOCTEXT("FiltersLabel", "Filters"));
+
+			FString CurrentPresetName = GetDefault<ULiveLinkHubUserSettings>()->CurrentPreset.PresetName;
+
+			MenuBuilder.AddMenuEntry(LOCTEXT("FiltersLabel", "Filters"), LOCTEXT("FiltersToolTip", "Open the filters menu."), FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Filter"), FExecuteAction::CreateRaw(this, &SLiveLinkHubClientsView::OpenFiltersMenu));
+
+			FUIAction UIAction(
+				FExecuteAction::CreateLambda([]() {}),
+				FCanExecuteAction::CreateStatic([]()
+					{
+						return GetDefault<ULiveLinkHubUserSettings>()->GetFilterPresets().Num() > 0;
+					})
+			);
+
+			MenuBuilder.AddSubMenu(LOCTEXT("LoadPresetLabel", "Load Preset"), LOCTEXT("LoadPresetToolTip", "Load a set of filters from a saved preset."), FNewMenuDelegate::CreateRaw(this, &SLiveLinkHubClientsView::CreateLoadPresetSubMenu), UIAction, NAME_None, EUserInterfaceActionType::Button);
+
+			if (!CurrentPresetName.IsEmpty())
+			{
+				FUIAction CurrentPresetUIAction(
+					FExecuteAction::CreateLambda([]() {}),
+					FCanExecuteAction::CreateLambda([]()
+						{
+							return false;
+						})
+				);
+				MenuBuilder.AddMenuEntry(FText::Format(LOCTEXT("CurrentPresetLabel", "Current Preset: {0}"), FText::FromString(CurrentPresetName)), LOCTEXT("CurrentFilterPresetToolTip", "What filter preset is currently in use."), FSlateIcon(), CurrentPresetUIAction);
+				MenuBuilder.AddMenuEntry(LOCTEXT("SaveCurrentPresetLabel", "Save Current Preset"), LOCTEXT("SaveCurrentPreset", "Save the connected clients as filters to the current preset."), FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Save"), FExecuteAction::CreateRaw(this, &SLiveLinkHubClientsView::HandleSaveCurrentPreset));
+			}
+
+			MenuBuilder.AddMenuEntry(LOCTEXT("SaveNewPresetLabel", "Save Preset As"), LOCTEXT("SavePresetToolTip", "Save connected clients as a new preset."), FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Save"), FExecuteAction::CreateRaw(this, &SLiveLinkHubClientsView::HandleSavePreset));
+
+			MenuBuilder.AddSubMenu(LOCTEXT("DeletePresetLabel", "Delete Preset"), LOCTEXT("DeletePresetToolTip", "Delete a saved filter preset."), FNewMenuDelegate::CreateRaw(this, &SLiveLinkHubClientsView::CreateDeletePresetSubMenu), UIAction, NAME_None, EUserInterfaceActionType::Button);
+
+			MenuBuilder.EndSection();
 		}
 
 		return MenuBuilder.MakeWidget();
@@ -890,8 +983,7 @@ private:
 	/** Configure UE client AutoConnect mode. */
 	void SetAutoConnectMode(ELiveLinkHubAutoConnectMode AutoConnectMode)
 	{
-		GetMutableDefault<ULiveLinkHubSettings>()->AutoConnectClients = AutoConnectMode;
-		GetMutableDefault<ULiveLinkHubSettings>()->TryUpdateDefaultConfigFile();
+		GetMutableDefault<ULiveLinkHubUserSettings>()->SetAutoConnectMode(AutoConnectMode);
 	}
 
 	/** Create the widget for switching autoconnect mode. */
@@ -901,7 +993,7 @@ private:
 			SNew(SWidgetSwitcher)
 			.WidgetIndex_Lambda([]()
 			{
-				return StaticEnum<ELiveLinkHubAutoConnectMode>()->GetIndexByValue(static_cast<int64>(GetDefault<ULiveLinkHubSettings>()->AutoConnectClients));
+				return StaticEnum<ELiveLinkHubAutoConnectMode>()->GetIndexByValue(static_cast<int64>(GetDefault<ULiveLinkHubUserSettings>()->GetAutoConnectMode()));
 			});
 
 		const UEnum* Enum = StaticEnum<ELiveLinkHubAutoConnectMode>();
@@ -921,6 +1013,118 @@ private:
 		return Switcher;
 	}
 
+	/** Open a window that hosts the filters menu. */
+	void OpenFiltersMenu()
+	{
+		SAssignNew(FiltersMenuWindow, SWindow)
+			.Title(LOCTEXT("EditAutoConnect", "Edit AutoConnect Filters"))
+			.ClientSize(FVector2D(600, 300))
+			.SizingRule(ESizingRule::UserSized)
+			[
+				SNew(SLiveLinkHubClientFilters)
+			];
+
+
+		FSlateApplication::Get().AddWindow(FiltersMenuWindow.ToSharedRef());
+	}
+
+	/** Saves the current preset to disk. */
+	void HandleSaveCurrentPreset()
+	{
+		ULiveLinkHubUserSettings* Settings = GetMutableDefault<ULiveLinkHubUserSettings>();
+		Settings->SaveCurrentPreset();
+	}
+
+	/** Open a window that hosts the filters menu. */
+	void HandleSavePreset()
+	{
+		FString PresetName;
+
+		TSharedPtr<SWidget> TextBoxWidget;
+		FText CurrentText;
+
+		TSharedPtr<SCustomDialog> SaveFilterDialog;
+
+		bool bConfirmedPresetName = false;
+
+		SaveFilterDialog = SNew(SCustomDialog)
+			.Title(FText(LOCTEXT("SaveFilters", "Save Filter Preset")))
+			.RootPadding(FMargin(2.0))
+			.ButtonAreaPadding(FMargin(2.0, 5.0))
+			.AutoCloseOnButtonPress(true)
+			.GetWidgetToFocusOnActivate(FGetFocusWidget::CreateLambda([&TextBoxWidget]() { return TextBoxWidget; }))
+			.Content()
+			[
+				SNew(SBox)
+				.MinDesiredWidth(150)
+				[
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot()
+					.HAlign(HAlign_Center)
+					[
+						SAssignNew(TextBoxWidget, SEditableTextBox)
+							.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
+							.Justification(ETextJustify::Left)
+							.MinDesiredWidth(60.f)
+							.SelectAllTextWhenFocused(true)
+							.OnTextChanged_Lambda([&CurrentText](const FText& NewText) { CurrentText = NewText; })
+							.HintText(LOCTEXT("PresetNameHint", "Preset Name"))
+							.OnTextCommitted_Lambda([&PresetName, &SaveFilterDialog, &bConfirmedPresetName](const FText& NewText, ETextCommit::Type InTextCommit)
+							{
+								PresetName = NewText.ToString();
+
+								// Make sure hitting escape is not considered 'confirming'.
+								bConfirmedPresetName |= InTextCommit == ETextCommit::OnEnter;
+
+								bool bDestroyWindow = InTextCommit == ETextCommit::OnCleared && !bConfirmedPresetName;
+
+								if (bConfirmedPresetName)
+								{
+									// Prevent destroying window if text is empty when confirming.
+									bDestroyWindow = !PresetName.IsEmpty();
+								}
+
+								if (bDestroyWindow)
+								{
+									SaveFilterDialog->RequestDestroyWindow();
+								}
+							})
+					]
+				]
+			]
+			.Buttons({
+				SCustomDialog::FButton(LOCTEXT("OK", "OK"), FSimpleDelegate(), SCustomDialog::EButtonRole::Confirm)
+					.SetIsEnabled(TAttribute<bool>::CreateLambda([&CurrentText]() { return !CurrentText.IsEmpty(); })),
+				SCustomDialog::FButton(LOCTEXT("Cancel", "Cancel"), FSimpleDelegate(), SCustomDialog::EButtonRole::Cancel)
+			})
+			.HAlignButtonBox(HAlign_Center);
+
+		
+
+		// returns 0 when OK is pressed, 1 when Cancel is pressed, -1 if the window is closed
+		const int NamePickerResult = SaveFilterDialog->ShowModal();
+		
+		if ((NamePickerResult == 0 || bConfirmedPresetName) && !PresetName.IsEmpty())
+		{
+			GetMutableDefault<ULiveLinkHubUserSettings>()->SavePresetAs(PresetName);
+		}
+	}
+
+	void CreateLoadPresetSubMenu(FMenuBuilder& MenuBuilder)
+	{
+		for (const FLiveLinkHubClientFilterPreset& Preset : GetDefault<ULiveLinkHubUserSettings>()->GetFilterPresets())
+		{
+			MenuBuilder.AddMenuEntry(FText::FromString(Preset.PresetName), FText::GetEmpty(), FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Load"), FExecuteAction::CreateLambda([PresetName = Preset.PresetName]() { GetMutableDefault<ULiveLinkHubUserSettings>()->LoadFilterPreset(PresetName); }));
+		}
+	}
+
+	void CreateDeletePresetSubMenu(FMenuBuilder& MenuBuilder)
+	{
+		for (const FLiveLinkHubClientFilterPreset& Preset : GetDefault<ULiveLinkHubUserSettings>()->GetFilterPresets())
+		{
+			MenuBuilder.AddMenuEntry(FText::FromString(Preset.PresetName), FText::GetEmpty(), FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Load"), FExecuteAction::CreateLambda([PresetName = Preset.PresetName]() { GetMutableDefault<ULiveLinkHubUserSettings>()->DeleteFilterPreset(PresetName); }));
+		}
+	}
 
 private:
 	/** Delegate called when a client is selected. */
@@ -931,14 +1135,18 @@ private:
 	FOnRemoveClientFromSession OnRemoveClientFromSessionDelegate;
 	/** TreeView widget that displays the clients. */
 	TSharedPtr<STreeView<FClientTreeItemPtr>> TreeView;
-	/** ListView widget that displays clients discovered by the hub that aren't in the current session. */
-	TSharedPtr<SListView<TSharedPtr<FLiveLinkHubClientId>>> DiscoveredClientsListView;
 	/** List of clients in the current session. */
 	TArray<FClientTreeItemPtr> Clients;
 	/** Clients discovered by the hub. */
 	TArray<TSharedPtr<FLiveLinkHubClientId>> DiscoveredClients;
 	/** Model that holds the client data we are displaying. */
 	TSharedPtr<ILiveLinkHubClientsModel> ClientsModel;
+	/** Filtered list resulting from applying the text filter. */
+	TArray<FClientTreeItemPtr> FilteredList;
+	/** Filter search box responsible for keeping the filtered list up to date. */
+	TSharedPtr<SLiveLinkFilterSearchBox<FClientTreeItemPtr>> FilterSearchBox;
+	/** Hosts the filter menu that allows better control over which sources should auto-connect. */
+	TSharedPtr<SWindow> FiltersMenuWindow;
 };
 
 #undef LOCTEXT_NAMESPACE /* LiveLinkHub.ClientsView */

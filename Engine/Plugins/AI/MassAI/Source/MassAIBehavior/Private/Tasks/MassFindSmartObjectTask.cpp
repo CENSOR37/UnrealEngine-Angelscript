@@ -14,6 +14,8 @@
 #include "ZoneGraphAnnotationSubsystem.h"
 #include "MassStateTreeDependency.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MassFindSmartObjectTask)
+
 FMassFindSmartObjectTask::FMassFindSmartObjectTask()
 {
 	// Do not clear the request on sustained transitions.
@@ -28,6 +30,7 @@ bool FMassFindSmartObjectTask::Link(FStateTreeLinker& Linker)
 	Linker.LinkExternalData(MassSignalSubsystemHandle);
 	Linker.LinkExternalData(EntityTransformHandle);
 	Linker.LinkExternalData(SmartObjectUserHandle);
+	Linker.LinkExternalData(SmartObjectMRUSlotsHandle);
 	Linker.LinkExternalData(LocationHandle);
 
 	return true;
@@ -42,6 +45,7 @@ void FMassFindSmartObjectTask::GetDependencies(UE::MassBehavior::FStateTreeDepen
 	Builder.AddReadWrite(MassSignalSubsystemHandle);
 	Builder.AddReadOnly(EntityTransformHandle);
 	Builder.AddReadWrite(SmartObjectUserHandle);
+	Builder.AddReadOnly(SmartObjectMRUSlotsHandle);
 	Builder.AddReadOnly(LocationHandle);
 }
 
@@ -100,7 +104,9 @@ EStateTreeRunStatus FMassFindSmartObjectTask::Tick(FStateTreeExecutionContext& C
 		SmartObjectSubsystem,
 		SignalSubsystem);
 
+	using namespace UE::Mass::SmartObject;
 	FMassSmartObjectUserFragment& SOUser = Context.GetExternalData(SmartObjectUserHandle);
+	FMRUSlotsFragment* MRUSlots = Context.GetExternalDataPtr(SmartObjectMRUSlotsHandle);
 
 	FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
 	
@@ -140,13 +146,29 @@ EStateTreeRunStatus FMassFindSmartObjectTask::Tick(FStateTreeExecutionContext& C
 						*LexToString(LaneLocation->LaneLength));
 
 					InstanceData.LastLane = LaneLocation->LaneHandle;
-					InstanceData.SearchRequestID = MassSmartObjectHandler.FindCandidatesAsync(RequestingEntity, SOUser.UserTags, ActivityRequirements, { LaneLocation->LaneHandle, LaneLocation->DistanceAlongLane });
+
+					FFindCandidatesParameters Parameters
+					{
+						.UserTags = SOUser.UserTags,
+						.ActivityRequirements = ActivityRequirements,
+						.LaneLocation = { LaneLocation->LaneHandle, LaneLocation->DistanceAlongLane },
+						.MRUSlots = MRUSlots != nullptr ? MRUSlots->Slots : FMRUSlots{}
+					};
+
+					InstanceData.SearchRequestID = MassSmartObjectHandler.FindCandidatesAsync(RequestingEntity, MoveTemp(Parameters));
 				}
 			}
 			else
 			{
-				const FTransformFragment& TransformFragment = Context.GetExternalData(EntityTransformHandle);
-				InstanceData.SearchRequestID = MassSmartObjectHandler.FindCandidatesAsync(RequestingEntity, SOUser.UserTags, ActivityRequirements, TransformFragment.GetTransform().GetLocation());
+				FFindCandidatesParameters Parameters
+				{
+					.UserTags = SOUser.UserTags,
+					.ActivityRequirements = ActivityRequirements,
+					.Location = Context.GetExternalData(EntityTransformHandle).GetTransform().GetLocation(),
+					.MRUSlots = MRUSlots != nullptr ? MRUSlots->Slots : FMRUSlots{}
+				};
+
+				InstanceData.SearchRequestID = MassSmartObjectHandler.FindCandidatesAsync(RequestingEntity, MoveTemp(Parameters));
 			}
 		}
 	}

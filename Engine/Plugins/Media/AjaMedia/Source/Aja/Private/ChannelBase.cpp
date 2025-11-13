@@ -28,9 +28,10 @@ namespace AJA
 
 		/* IOChannelUninitialize_DeviceCommand implementation
 		*****************************************************************************/
-		IOChannelUninitialize_DeviceCommand::IOChannelUninitialize_DeviceCommand(const std::shared_ptr<DeviceConnection>& InConnection, const std::weak_ptr<ChannelThreadBase>& InChannel)
+		IOChannelUninitialize_DeviceCommand::IOChannelUninitialize_DeviceCommand(const std::shared_ptr<DeviceConnection>& InConnection, const std::weak_ptr<ChannelThreadBase>& InChannel, TPromise<void> InCompletionPromise)
 			: DeviceCommand(InConnection)
 			, ChannelThread(InChannel)
+			, CompletionPromise(MoveTemp(InCompletionPromise))
 		{}
 
 		void IOChannelUninitialize_DeviceCommand::Execute(DeviceConnection::CommandList& InCommandList)
@@ -41,6 +42,7 @@ namespace AJA
 			ChannelThread->FrameThread.Stop();
 			ChannelThread->DeviceThread_Destroy(InCommandList);
 			ChannelThread.reset();
+			CompletionPromise.SetValue();
 		}
 
 		/* ChannelThreadBase implementation
@@ -739,6 +741,27 @@ namespace AJA
 
 				char* pVideoBuffer = reinterpret_cast<char*>(InVideoBuffer + FormatDescriptor.firstActiveLine * FormatDescriptor.linePitch * 4);
 				TimecodeBurner->BurnTimeCode(pVideoBuffer, TimeCodeString.c_str(), GetOptions().BurnTimecodePercentY);
+			}
+		}
+
+		void ChannelThreadBase::BurnTimecode(const AJA::FTimecode& InTimecode, const AJA::FTimecode& InTimecode2, uint8_t* InVideoBuffer)
+		{
+			if (TimecodeBurner)
+			{
+				const TimecodeFormat TcFormat = Helpers::ConvertToTimecodeFormat(VideoFormat);
+				CRP188 FrameRP188Info(InTimecode.Frames, InTimecode.Seconds, InTimecode.Minutes, InTimecode.Hours, TcFormat);
+
+				CRP188 FrameRP188Info2(InTimecode2.Frames, InTimecode2.Seconds, InTimecode2.Minutes, InTimecode2.Hours, TcFormat);
+
+				std::string TimeCodeString;
+				FrameRP188Info.GetRP188Str(TimeCodeString);
+				std::string TimeCodeString2;
+				FrameRP188Info2.GetRP188Str(TimeCodeString2);
+
+				char* pVideoBuffer = reinterpret_cast<char*>(InVideoBuffer + FormatDescriptor.firstActiveLine * FormatDescriptor.linePitch * 4);
+				TimecodeBurner->BurnTimeCode(pVideoBuffer, TimeCodeString, GetOptions().BurnTimecodePercentY);
+
+				TimecodeBurner->BurnTimeCode(pVideoBuffer, TimeCodeString2, 20);
 			}
 		}
 	}

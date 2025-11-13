@@ -424,6 +424,10 @@ export class ResolveResult {
 		}
 	}
 
+	getHasUnknownConflicts() {
+		return this.hasUnknownConflicts		
+	}
+	
 	hasConflict() {
 		return this.remainingConflicts.length > 0 || this.hasUnknownConflicts
 	}
@@ -509,6 +513,12 @@ export class PerforceContext {
 		const serverAddress = serverDetails && serverDetails.port
 
 		let opts: ExecOpts = { serverAddress }
+
+		if (serverAddress?.startsWith("ssl:")) {
+			const trustArgs = ["trust", '-y']
+			await PerforceContext.execAndParse(logger, null, trustArgs, opts)
+		}
+
 		let loginArgs = ["login"]
 		if (serverDetails && serverDetails.user) {
 			loginArgs = ["-u", serverDetails.user, ...loginArgs]
@@ -763,6 +773,16 @@ export class PerforceContext {
 		}
 		catch {
 			return null
+		}
+	}
+
+	async streamView(streamName: string) {
+		if (await this.stream(streamName)) {
+			const streamResult = (await this.execAndParseArray(null, ['stream', '-ov', streamName]))[0]
+			return streamResult.entries.filter((result: any) => result.View).map((result: any) => result.View)
+		}
+		else {
+			return []
 		}
 	}
 
@@ -1066,7 +1086,36 @@ export class PerforceContext {
 
 		const p4quiet = !PerforceContext.devMode
 		const sourceStreamLength = source.stream!.length
-		const targetFilter = `${target.stream!}/...` == target.path_to ? null : makeRegexFromPerforcePath(target.path_to)
+
+		const buildFilter = (view: string[]) => {
+			if (view.length == 0) return null
+			return view.map(v => {
+				let path = v.split(' ')[0]
+				const exclude = path[0] == '-'
+				if (exclude) {
+					path = path.slice(1)
+				}
+				return {exclude, path: makeRegexFromPerforcePath(path) }
+			})
+		}
+
+		const evaluateFilter = (filter: any[], path: string) => {
+			let exclude = true
+			for (const f of filter) {
+				if (exclude != f.exclude && path.match(f.path)) {
+					exclude = !exclude
+				}
+			}
+			return exclude
+		}
+
+		let targetFilter: any = null
+		if (`${target.stream!}/...` == target.path_to) {
+			targetFilter = buildFilter(await targetP4.streamView(target.stream!))
+		}
+		else {
+			targetFilter = buildFilter([target.path_to])
+		}
 
 		let sortedFiles = new Map<string, any[]>()
 		const addSortedFile = (key: string, file: any) => {
@@ -1078,7 +1127,7 @@ export class PerforceContext {
 
 		files.forEach(file => {
 			const targetDepotFile = target.stream! + file.depotFile.substring(sourceStreamLength)
-			if (targetFilter && !targetDepotFile.match(targetFilter)) {
+			if (targetFilter && evaluateFilter(targetFilter, targetDepotFile)) {
 				// filter out files that don't match the target.path_to
 				return
 			}
@@ -1117,6 +1166,7 @@ export class PerforceContext {
 		const HandleCaughtError = (reason: any, filterOut?: (s: string) => boolean) => {
 			if (!isExecP4Error(reason)) {
 				failures.push(reason)
+				return
 			}
 
 			const [_, output] = reason
@@ -1578,22 +1628,9 @@ export class PerforceContext {
 		return this.execAndParse(roboWorkspace, args) as Promise<OpenedFileRecord[]>
 	}
 
-	async revertFile(file: string) {
-		let opened = await this.opened(null, file, true)
-		if (opened.length == 0) {
-			opened = await this.opened(null, file)
-			if (opened.length == 0) {
-				this.logger.warn(`${file} does not appear to be open, cannot revert`)
-				return null
-			}
-		}
-		const client = opened[0].client
-		return this.revertFiles([file],client)
-	}
-
-	async revertFiles(files: string[], client: string) {
+	async revertFiles(files: string[], client: string, opts?: string[]) {
 		const edgeServer = await this.getWorkspaceEdgeServer(client)
-		const args = ['revert', '-C', client, ...files]
+		const args = ['revert', ...(opts||[]), '-C', client, ...files]
 		try {
 			const results = await this.execAndParse(null, args, {serverAddress: edgeServer?.address})
 
@@ -1627,13 +1664,10 @@ export class PerforceContext {
 
 	// revert a CL deleting any files marked for add
 	// output format is just error or not
-	async revert(roboWorkspace: RoboWorkspace, changelist: number, opts?: string[], edgeServerAddress?: string) {
+	private async _revert(roboWorkspace: RoboWorkspace, revertArgs: string[], edgeServerAddress?: string) {
 		const workspace = coercePerforceWorkspace(roboWorkspace);
-		const path = workspace && workspace.name ? `//${workspace.name}/...` : ''
 		try {
-			await this._execP4(workspace, ['revert',
-				/*"-w", seems to cause ENOENT occasionally*/ ...(opts || []), '-c', changelist.toString(), path],
-				{serverAddress: edgeServerAddress});
+			await this._execP4(workspace, revertArgs, {serverAddress: edgeServerAddress});
 		}
 		catch (reason) {
 			if (!isExecP4Error(reason)) {
@@ -1647,6 +1681,18 @@ export class PerforceContext {
 				throw err;
 			}
 		}
+	}
+
+	revertFile(roboWorkspace: RoboWorkspace, file: string, opts?: string[], edgeServerAddress?: string) {
+		return this._revert(roboWorkspace, ['revert', ...(opts || []), file], edgeServerAddress)
+	}
+
+	// revert a CL deleting any files marked for add
+	// output format is just error or not
+	revert(roboWorkspace: RoboWorkspace, changelist: number, opts?: string[], edgeServerAddress?: string) {
+		const workspace = coercePerforceWorkspace(roboWorkspace);
+		const path = workspace && workspace.name ? `//${workspace.name}/...` : ''
+		return this._revert(roboWorkspace, ['revert', ...(opts || []), '-c', changelist.toString(), path], edgeServerAddress)
 	}
 
 	revertAndDelete(roboWorkspace: string, cl: number, edgeServerAddress?: string) {
@@ -1834,7 +1880,8 @@ export class PerforceContext {
 
 			let [_, output] = reason
 			// If perforce doesn't detect revisions in the given range, return an empty set of revisions
-			if (output.trim().endsWith("no such file(s).")) {
+			if (output.trim().endsWith("no such file(s).") ||
+			    output.trim().endsWith("no file(s) at that changelist number.")) {
 				return []
 			}
 			throw reason		
@@ -2240,7 +2287,7 @@ export class PerforceContext {
 			const parsedResult = JSON.parse(rawResult.slice(startIndex, endIndex != -1 ? endIndex+1 : undefined), reviver)
 			for (const expected in ((parseOptions && parseOptions.expected) || []))
 			{
-				if (!parsedResult[expected])
+				if (!(expected in parsedResult))
 				{
 					throw new Error(`Expected field ${expected} not present in ${JSON.stringify(parsedResult)}`)
 				}

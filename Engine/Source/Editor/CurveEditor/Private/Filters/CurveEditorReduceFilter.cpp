@@ -24,6 +24,8 @@
 #include "Templates/Tuple.h"
 #include "Templates/UnrealTemplate.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CurveEditorReduceFilter)
+
 static float EvalForTwoKeys(const FKeyPosition& Key1Pos, const FKeyAttributes& Key1Attrib,
 	const FKeyPosition& Key2Pos, const FKeyAttributes& Key2Attrib,
 	const float InTime)
@@ -178,7 +180,6 @@ void UCurveEditorReduceFilter::ApplyFilter_Impl(TSharedRef<FCurveEditor> InCurve
 					OutHandleSet.Remove(KeyHandles[TestIndex], ECurvePointType::Key);
 				}
 			}
-			Curve->Modify();
 			Curve->RemoveKeys(KeysToRemove,0.0);
 		}
 	}

@@ -18,12 +18,14 @@
 #include "Helpers/PCGAsync.h"
 #include "Helpers/PCGHelpers.h"
 #include "Metadata/PCGMetadata.h"
+#include "Subsystems/PCGEngineSubsystem.h"
 #include "Utils/PCGGraphExecutionLogging.h"
 
 #include "Algo/AnyOf.h"
 #include "Algo/ForEach.h"
 #include "Engine/Engine.h"
 #include "GameFramework/Actor.h"
+#include "Misc/Crc.h"
 #include "Misc/ScopeExit.h"
 #include "Tasks/Task.h"
 
@@ -90,11 +92,6 @@ namespace PCGGraphExecutor
 		TEXT("pcg.Graph.DynamicTaskCulling"),
 		true,
 		TEXT("Controls whether tasks are culled at execution time, for example in response to an deactivated dynamic branch pin"));
-
-	TAutoConsoleVariable<bool> CVarPassGPUDataThroughGridLinks(
-		TEXT("pcg.Graph.GPU.PassGPUDataThroughGridLinks"),
-		true,
-		TEXT("Whether proxies for GPU data are cached in per pin output data and passed through grid links. If false data is read back to CPU."));
 
 #if WITH_EDITOR
 	TAutoConsoleVariable<int> CVarCacheEditorCleanupBehavior(
@@ -218,10 +215,9 @@ FPCGGraphExecutor::FPCGGraphExecutor()
 }
 
 FPCGGraphExecutor::FPCGGraphExecutor(UWorld* InWorld)
-	: World(InWorld)
+	: GraphCache(InWorld && InWorld->IsGameWorld())
+	, World(InWorld)
 {
-	static_assert((int8)(EExecutionCacheDataType::Count) == ExecutionCacheSize);
-
 	GameThreadHandler = MakeShared<FGameThreadHandler>(this);
 }
 
@@ -307,7 +303,7 @@ FPCGTaskId FPCGGraphExecutor::ScheduleGraph(const FPCGScheduleGraphParams& InPar
 		PCGEditorModule->OnScheduleGraph(*StackContextPtr);
 	}
 
-	if (UPCGSubsystem* Subsystem = UWorld::GetSubsystem<UPCGSubsystem>(InParams.ExecutionSource->GetExecutionState().GetWorld()))
+	if (IPCGBaseSubsystem* Subsystem = InParams.ExecutionSource->GetExecutionState().GetSubsystem())
 	{
 		Subsystem->OnScheduleGraph(*StackContextPtr);
 	}
@@ -696,28 +692,15 @@ int32 FPCGGraphExecutor::GetNonScheduledRemainingTaskCount() const
 	return NewReadyTaskCount + Tasks.Num() + ReadyTasks.Num() + ActiveTasks.Num() + ActiveTasksGameThreadOnly.Num() + PausedTasks.Num();
 }
 
-UPCGData* FPCGGraphExecutor::GetExecutionCacheData(FPCGTaskId InGraphExecutionTaskId, EExecutionCacheDataType InExecutionCacheDataType)
+IPCGBaseSubsystem* FPCGGraphExecutor::GetSubsystem() const
 {
-	if (InGraphExecutionTaskId != InvalidPCGTaskId)
+	if (World)
 	{
-		PCGGraphExecutor::TScopeLock ScopeLock(GraphExecutionCachesLock);
-		if (FGraphExecutionCache* GraphExecutionCache = GraphExecutionCaches.Find(InGraphExecutionTaskId))
-		{
-			return GraphExecutionCache->Data[(int8)InExecutionCacheDataType];
-		}
+		return UPCGSubsystem::GetInstance(World);
 	}
-
-	return nullptr;
-}
-
-void FPCGGraphExecutor::SetExecutionCacheData(FPCGTaskId InGraphExecutionTaskId, EExecutionCacheDataType InExecutionCacheDataType, UPCGData* InData)
-{
-	if (InGraphExecutionTaskId != InvalidPCGTaskId)
+	else
 	{
-		PCGGraphExecutor::TScopeLock ScopeLock(GraphExecutionCachesLock);
-		FGraphExecutionCache& GraphExecutionCache = GraphExecutionCaches.FindOrAdd(InGraphExecutionTaskId);
-		check(!GraphExecutionCache.Data[(int8)InExecutionCacheDataType]);
-		GraphExecutionCache.Data[(int8)InExecutionCacheDataType] = InData;
+		return UPCGEngineSubsystem::Get();
 	}
 }
 
@@ -867,25 +850,51 @@ void FPCGGraphExecutor::ClearOutputData(FPCGTaskId TaskId)
 
 void FPCGGraphExecutor::CheckState(bool bIsInGameThread)
 {
-	if (bIsInGameThread)
+	// Only check state on game thread
+	if (!bIsInGameThread)
 	{
-		// Check every second to avoid locking too often for an error that shouldn't happen
-		double TimeInSeconds = FPlatformTime::Seconds();
-		if (TimeInSeconds - LastSchedulingErrorCheck > 1.0)
-		{
-			LastSchedulingErrorCheck = TimeInSeconds;
+		return;
+	}
 
-			PCGGraphExecutor::TScopeLock ScopeLock(TasksLock);
-			PCGGraphExecutor::TScopeLock ChildScopeLock(LiveTasksLock);
-			PCGGraphExecutor::TScopeLock PausedLock(PausedTaskSuccessorsLock);
-			PCGGraphExecutor::TScopeLock CachingResultsScopeLock(CachingResultsLock);
-			// This is a safeguard to check if we're in a stuck state
-			if (CachingResultsForGC.Num() == 0 && ReadyTasks.Num() == 0 && ActiveTasks.Num() == 0 && ActiveTasksGameThreadOnly.Num() == 0 && PausedTasks.Num() == 0 && Tasks.Num() > 0)
-			{
-				UE_LOG(LogPCG, Error, TEXT("PCG Graph executor error: tasks are in a deadlocked state. Will drop all tasks."));
-				ClearAllTasks();
-			}
-		}
+	// ScheduledTasks needs to be empty, check without a lock to early out if that is not the case
+	if (!ScheduledTasks.IsEmpty())
+	{
+		return;
+	}
+
+	// Check every second to avoid locking too often for an error that shouldn't happen
+	const double TimeInSeconds = FPlatformTime::Seconds();
+	const double ElapsedTimeSinceLastCheck = TimeInSeconds - LastSchedulingErrorCheck;
+	if (ElapsedTimeSinceLastCheck < 1.0)
+	{
+		return;
+	}
+
+	// Since this is for an error case avoid locking if lock is already taken, we can comeback later but if we haven't checked in more than 3 seconds actually lock
+	PCGGraphExecutor::TScopeLock ScheduleScopeLock(ScheduleLock, /*bTryLock=*/ ElapsedTimeSinceLastCheck < 3.0);
+	if (!ScheduleScopeLock.IsLocked())
+	{
+		return;
+	}
+	
+	LastSchedulingErrorCheck = TimeInSeconds;
+
+	// Check again now with lock
+	if (!ScheduledTasks.IsEmpty())
+	{
+		return;
+	}
+		
+	PCGGraphExecutor::TScopeLock ScopeLock(TasksLock);
+	PCGGraphExecutor::TScopeLock ChildScopeLock(LiveTasksLock);
+	PCGGraphExecutor::TScopeLock PausedLock(PausedTaskSuccessorsLock);
+	PCGGraphExecutor::TScopeLock CachingResultsScopeLock(CachingResultsLock);
+
+	// This is a safeguard to check if we're in a stuck state
+	if (CachingResultsForGC.Num() == 0 && ReadyTasks.Num() == 0 && ActiveTasks.Num() == 0 && ActiveTasksGameThreadOnly.Num() == 0 && PausedTasks.Num() == 0 && Tasks.Num() > 0)
+	{
+		UE_LOG(LogPCG, Error, TEXT("PCG Graph executor error: tasks are in a deadlocked state. Will drop all tasks."));
+		ClearAllTasks();
 	}
 }
 
@@ -895,13 +904,6 @@ bool FPCGGraphExecutor::ProcessScheduledTasks(double EndTime)
 	bool bProcessedNewTasks = false;
 	const bool bIsInGameThread = IsInGameThread();
 	TArray<FCachedResult*> CachedResults;
-
-	// Avoid locking if empty
-	if (ScheduledTasks.IsEmpty())
-	{
-		CheckState(bIsInGameThread);
-		return bProcessedNewTasks;
-	}
 
 	{
 		// Process any newly scheduled graphs to execute
@@ -1102,10 +1104,17 @@ void FPCGGraphExecutor::PostTaskExecute(TSharedPtr<FPCGGraphActiveTask> ActiveTa
 			check(TaskRemoveIndex != INDEX_NONE && ActiveTaskArrayToRemove[TaskRemoveIndex] == ActiveTaskPtr);
 
 			const bool bHasPausedDependencies = !ActiveTask.Context->DynamicDependencies.IsEmpty();
-			if (ActiveTask.Context->bIsPaused || bHasPausedDependencies)
+
+			// We have dynamic dependencies bIsPaused flag might not have been set by the element
+			// It is safe to set bIsPaused here because tasks with DynamicDependencies can't be unpaused by another task (race-condition)
+			if (bHasPausedDependencies)
 			{
 				ActiveTask.Context->bIsPaused = true;
-								
+			}
+
+			// Still paused (because of multithreading it is possible that we were unpaused before processing the paused state)
+			if (ActiveTask.Context->bIsPaused)
+			{
 				bool bMoveFromActiveToPaused = !bHasPausedDependencies;
 
 				// When using DynamicDependencies the task will be un-paused  (bIsPaused will toggle back to false) after completion of those dependency tasks.
@@ -1141,7 +1150,7 @@ void FPCGGraphExecutor::PostTaskExecute(TSharedPtr<FPCGGraphActiveTask> ActiveTa
 				{
 					// All the paused dependencies have completed
 					ActiveTask.Context->bIsPaused = false;
-				}							
+				}
 			}
 			else if (ActiveTask.bIsGameThreadOnly != ActiveTask.CanExecuteOnlyOnMainThread())
 			{
@@ -1201,6 +1210,8 @@ void FPCGGraphExecutor::PostTaskExecute(TSharedPtr<FPCGGraphActiveTask> ActiveTa
 
 			PCGHelpers::ExecuteOnGameThread(UE_SOURCE_LOCATION, [WeakHandler = GameThreadHandler->AsWeak(), ActiveTaskPtr]()
 			{
+				LLM_SCOPE_BYTAG(PCG);
+
 				DebugDisplayTask(WeakHandler, ActiveTaskPtr);
 			});
 		}
@@ -1732,6 +1743,7 @@ bool FPCGGraphExecutor::ExecuteScheduling(double EndTime, TSharedPtr<FPCGGraphAc
 						ActiveTask->ExecutingTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [this, ActiveTask, SchedulingBudgetInSeconds]() -> bool
 						{
 							TRACE_CPUPROFILER_EVENT_SCOPE(FPCGGraphExecutor::ExecuteAsyncTask);
+							LLM_SCOPE_BYTAG(PCG);
 
 							// Set Out Of tick budget time (minimum 1ms)
 							const float OutOfTickBudgetInSeconds = FMath::Max(1.0f, FPCGAsync::ConsoleVar::CVarAsyncOutOfTickBudgetInMilliseconds.GetValueOnAnyThread()) / 1000.f;
@@ -1885,6 +1897,14 @@ void FPCGGraphExecutor::Execute(double& InOutEndTime)
 	bool bContinueExecute = GetNonScheduledRemainingTaskCount() > 0;
 	bool bFirstLoop = true;
 
+#if WITH_EDITOR
+	bool bOnWorldGenerationProcessBroadcasted = bContinueExecute && World;
+	if (bOnWorldGenerationProcessBroadcasted)
+	{
+		FEditorDelegates::OnPreWorldGenerationProcess.Broadcast(World);
+	}
+#endif // WITH_EDITOR
+
 	while ((bFirstLoop || (FPlatformTime::Seconds() < InOutEndTime)) && bContinueExecute)
 	{
 		TSharedPtr<FPCGGraphActiveTask> MainThreadTask;
@@ -1904,6 +1924,13 @@ void FPCGGraphExecutor::Execute(double& InOutEndTime)
 	}
 
 	ExecuteTasksEnded();
+
+#if WITH_EDITOR
+	if (bOnWorldGenerationProcessBroadcasted)
+	{
+		FEditorDelegates::OnPostWorldGenerationProcess.Broadcast(World);
+	}
+#endif // WITH_EDITOR
 }
 
 void FPCGGraphExecutor::ClearAllTasks()
@@ -2206,13 +2233,13 @@ void FPCGGraphExecutor::BuildTaskInput(FPCGGraphTask& Task, TArray<FPCGTaskId>& 
 			}
 
 			// If the input does not provide any data, don't add it to the task input.
-			if (!Input.bProvideData)
+			if (!Input.bProvideData || (Input.DownstreamPin.IsSet() && Input.DownstreamPin.GetValue().IsDatalessPin()))
 			{
 				continue;
 			}
 
 			const bool bAllowMultipleData = Input.DownstreamPin.IsSet() ? Input.DownstreamPin.GetValue().bAllowMultipleData : true;
-			const uint32 InputPinLabelCrc = Input.DownstreamPin.IsSet() ? GetTypeHash(Input.DownstreamPin.GetValue().Label) : DefaultHashForNoOutputPin;
+			const uint32 InputPinLabelCrc = Input.DownstreamPin.IsSet() ? FCrc::StrCrc32(*Input.DownstreamPin.GetValue().Label.ToString()) : DefaultHashForNoOutputPin;
 
 			// Enforce single data - if already have input for this pin, don't add more. Early check before other side effects below.
 			if (Input.DownstreamPin.IsSet() && !bAllowMultipleData && Task.TaskInput.GetInputCountByPin(Input.DownstreamPin.GetValue().Label) > 0)
@@ -2395,8 +2422,7 @@ void FPCGGraphExecutor::ClearResults()
 		{
 			NextTaskId = 0;
 
-			PCGGraphExecutor::TScopeLock ChildScopeLock(GraphExecutionCachesLock);
-			GraphExecutionCaches.Empty();
+			PerExecutionCache.Clear();
 		}
 	}
 
@@ -2565,10 +2591,10 @@ void FPCGGraphExecutor::CullInactiveDownstreamNodes(FPCGTaskId InCompletedTaskId
 #if WITH_EDITOR
 void FPCGGraphExecutor::SendInactivePinNotification(const UPCGNode* InNode, const FPCGStack* InStack, uint64 InactiveOutputPinBitmask)
 {
-	const UPCGComponent* Component = InStack ? InStack->GetRootComponent() : nullptr;
-	if (Component && InNode)
+	const IPCGGraphExecutionSource* ExecutionSource = InStack ? InStack->GetRootSource() : nullptr;
+	if (ExecutionSource && InNode)
 	{
-		Component->NotifyNodeDynamicInactivePins(InNode, InStack, InactiveOutputPinBitmask);
+		ExecutionSource->GetExecutionState().GetInspection().NotifyNodeDynamicInactivePins(InNode, InStack, InactiveOutputPinBitmask);
 	}
 }
 #endif
@@ -2656,13 +2682,7 @@ void FPCGGraphExecutor::AddReferencedObjects(FReferenceCollector& Collector)
 		});
 	}
 
-	{
-		PCGGraphExecutor::TScopeLock ScopeLock(GraphExecutionCachesLock);
-		for (TMap<FPCGTaskId, FGraphExecutionCache>::TIterator It = GraphExecutionCaches.CreateIterator(); It; ++It)
-		{
-			It.Value().AddStructReferencedObjects(Collector);
-		}
-	}
+	PerExecutionCache.AddStructReferencedObjects(Collector);
 
 	{
 		PCGGraphExecutor::TScopeLock ScopeLock(ReleasedContextLock);
@@ -2676,22 +2696,6 @@ void FPCGGraphExecutor::AddReferencedObjects(FReferenceCollector& Collector)
 	}
 
 	GraphCompiler.AddReferencedObjects(Collector);
-}
-
-FPCGGraphExecutor::FGraphExecutionCache::FGraphExecutionCache()
-{
-	for (int32 i = 0; i < (int32)EExecutionCacheDataType::Count; ++i)
-	{
-		Data[i] = nullptr;
-	}
-}
-
-void FPCGGraphExecutor::FGraphExecutionCache::AddStructReferencedObjects(FReferenceCollector& Collector)
-{
-	for (int32 i = 0; i < (int32)EExecutionCacheDataType::Count; ++i)
-	{
-		Collector.AddReferencedObject(Data[i]);
-	}
 }
 
 FPCGElementPtr FPCGGraphExecutor::GetFetchInputElement()
@@ -2776,8 +2780,14 @@ void FPCGGraphExecutor::NotifyGraphChanged(UPCGGraph* InGraph, EPCGChangeType Ch
 
 void FPCGGraphExecutor::UpdateGenerationNotification()
 {
-	// Avoid Notifications for test executors / commandlets / non simulating game world executors
-	if (!World || IsRunningCommandlet() || (World->IsGameWorld() && GEditor && !GEditor->IsSimulateInEditorInProgress()))
+	// Avoid notifications for commandlets
+	if (IsRunningCommandlet())
+	{
+		return;
+	}
+
+	// Avoid notifications for non world / non simulating game world executors unless they are standalone executors
+	if (!bIsStandaloneGraphExecutor && (!World || (World->IsGameWorld() && GEditor && !GEditor->IsSimulateInEditorInProgress())))
 	{
 		return;
 	}
@@ -2860,7 +2870,7 @@ void FPCGGraphExecutor::OnNotificationCancel()
 {
 	ReleaseGenerationNotification();
 
-	if (UPCGSubsystem* PCGSubsystem = UWorld::GetSubsystem<UPCGSubsystem>(World))
+	if (IPCGBaseSubsystem* PCGSubsystem = GetSubsystem())
 	{
 		PCGSubsystem->CancelAllGeneration();
 	}
@@ -2878,29 +2888,19 @@ bool FPCGPreGraphElement::ExecuteInternal(FPCGContext* Context) const
 	check(Context);
 
 	check(IsInGameThread());
-	UPCGComponent* Component = Cast<UPCGComponent>(Context->ExecutionSource.Get());
+	const bool bIsValid = Context->ExecutionSource.IsValid();
+	IPCGGraphExecutionSource* ExecutionSource = Context->ExecutionSource.Get();
 
-	// Early out if the component has been deleted/is invalid
-	if (!Component)
+	// Early out if the execution source has been deleted/is invalid
+	if (!ExecutionSource)
 	{
-		// If the component should exist but it doesn't (which is all the time here, previously we checked for it), then this should be cancelled
-		Context->OutputData.bCancelExecution = true;
+		// If the execution source should exist but it doesn't (which is all the time here, previously we checked for it), then this should be cancelled
+		Context->OutputData.bCancelExecution = !bIsValid;
 		return true;
 	}
 
-#if WITH_EDITOR
-	Component->StartGenerationInProgress();
-#endif
+	ExecutionSource->GetExecutionState().ExecutePreGraph(Context);
 
-	ensureMsgf(Component->GetGenerationTaskId() != InvalidPCGTaskId, TEXT("Component was Scheduled for generation without having its CurrentGenerationTask assigned"));
-
-	{
-		PCG_EXECUTION_CACHE_VALIDATION_CREATE_SCOPE(Component);
-		
-		// Call getters which will create the data and cache it
-		Component->GetActorPCGData();
-		Component->GetOriginalActorPCGData();
-	}
 	return true;
 }
 
@@ -2911,13 +2911,14 @@ bool FPCGFetchInputElement::ExecuteInternal(FPCGContext* Context) const
 	Context->OutputData = Context->InputData;
 
 	// Second: fetch the inputs provided by the component
+	const bool bIsValid = Context->ExecutionSource.IsValid();
 	UPCGComponent* Component = Cast<UPCGComponent>(Context->ExecutionSource.Get());
 	
 	// Early out if the component has been deleted/is invalid
 	if (!Component)
 	{
 		// If the component should exist but it doesn't (which is all the time here, previously we checked for it), then this should be cancelled
-		Context->OutputData.bCancelExecution = true;
+		Context->OutputData.bCancelExecution = !bIsValid;
 		return true;
 	}
 
@@ -2926,6 +2927,15 @@ bool FPCGFetchInputElement::ExecuteInternal(FPCGContext* Context) const
 #endif
 
 	check(Context->Node);
+
+	// Skip retrieval if the graph is marked as not providing default inputs
+	if (const UPCGGraph* Graph = Context->Node->GetGraph())
+	{
+		if (!Graph->HasDefaultConstructedInputs())
+		{
+			return true;
+		}
+	}
 
 	if (Context->Node->IsOutputPinConnected(PCGPinConstants::DefaultInputLabel))
 	{
@@ -3055,7 +3065,7 @@ namespace PCGGraphExecutor
 
 	bool FPCGGridLinkageElement::SupportsGPUResidentData(FPCGContext* InContext) const
 	{
-		return CVarPassGPUDataThroughGridLinks.GetValueOnAnyThread();
+		return PCGSystemSwitches::CVarPassGPUDataThroughGridLinks.GetValueOnAnyThread();
 	}
 
 	bool ExecuteGridLinkage(
@@ -3069,15 +3079,17 @@ namespace PCGGraphExecutor
 		check(InContext);
 		TRACE_CPUPROFILER_EVENT_SCOPE(PCGGraphExecutor::ExecuteGridLinkage);
 
-		UPCGComponent* SourceComponent = Cast<UPCGComponent>(InContext->ExecutionSource.Get());
-		if (!SourceComponent)
+		const IPCGGraphExecutionSource* ExecutionSource = InContext->ExecutionSource.Get();
+		if (!ExecutionSource)
 		{
 			// Source no longer exists, nothing to be done.
 			return true;
 		}
 
+		const IPCGGraphExecutionState& ExecutionState = InContext->ExecutionSource->GetExecutionState();
+
 		// Non-hierarchical generation - no linkage required - data should just pass through.
-		if (!InContext->ExecutionSource->GetExecutionState().GetGraph()->IsHierarchicalGenerationEnabled()
+		if (!ExecutionState.GetGraph()->IsHierarchicalGenerationEnabled()
 			|| !ensure(PCGHiGenGrid::IsValidGrid(InFromGrid) || InFromGrid == EPCGHiGenGrid::Unbounded))
 		{
 			InContext->OutputData = InContext->InputData;
@@ -3130,58 +3142,49 @@ namespace PCGGraphExecutor
 
 			PCGGraphExecutionLogging::LogGridLinkageTaskExecuteStore(InContext, InGenerationGrid, FromGridSize, ToGridSize, InResourceKey, Data.TaggedData.Num());
 			
-			SourceComponent->StoreOutputDataForPin(InResourceKey, Data);
+			ExecutionState.StoreOutputDataForPin(InResourceKey, Data);
 		}
 		else if (InToGrid == InGenerationGrid && FromGridSize != ToGridSize)
 		{
 			PCGGraphExecutionLogging::LogGridLinkageTaskExecuteRetrieve(InContext, InGenerationGrid, FromGridSize, ToGridSize, InResourceKey);
 
-			UPCGSubsystem* Subsystem = UPCGSubsystem::GetInstance(SourceComponent->GetWorld());
-			if (!ensure(Subsystem))
-			{
-				return false;
-			}
+			IPCGGraphExecutionSource* ExecSourceWithData = nullptr;
+			bool bExecSourceWithDataIsOriginal = false;
 
-			UPCGComponent* ComponentWithData = nullptr;
-			bool bComponentWithDataIsOriginalComponent = false;
 			if (FromGridSize == PCGHiGenGrid::UnboundedGridSize())
 			{
-				ComponentWithData = SourceComponent->GetOriginalComponent();
-				bComponentWithDataIsOriginalComponent = true;
+				ExecSourceWithData = ExecutionState.GetOriginalSource();
+				bExecSourceWithDataIsOriginal = true;
 			}
 			else
 			{
-				const AActor* ComponentActor = SourceComponent->GetOwner();
-				if (ComponentActor)
+				const IPCGGraphExecutionSource* OriginalSource = ExecutionState.GetOriginalSource();
+				if (!ensure(OriginalSource))
 				{
-					const UPCGComponent* OriginalComponent = SourceComponent->GetOriginalComponent();
-					if (!ensure(OriginalComponent))
-					{
-						return false;
-					}
-
-					const FPCGGridDescriptor GridDescriptor = OriginalComponent->GetGridDescriptor(FromGridSize);
-
-					// Get grid coords using the parent grid (FromGridSize).
-					const FIntVector CellCoords = UPCGActorHelpers::GetCellCoord(ComponentActor->GetActorLocation(), GridDescriptor.GetGridSize(), GridDescriptor.Is2DGrid());
-
-					ComponentWithData = Subsystem->GetLocalComponent(GridDescriptor, CellCoords, OriginalComponent);
+					return false;
 				}
+
+				const FPCGGridDescriptor GridDescriptor = OriginalSource->GetExecutionState().GetGridDescriptor(FromGridSize);
+
+				// Get grid coords using the parent grid (FromGridSize).
+				const FIntVector CellCoords = UPCGActorHelpers::GetCellCoord(ExecutionState.GetTransform().GetLocation(), GridDescriptor.GetGridSize(), GridDescriptor.Is2DGrid());
+
+				ExecSourceWithData = ExecutionState.GetLocalSource(GridDescriptor, CellCoords);
 			}
 
-			if (!ComponentWithData)
+			if (!ExecSourceWithData)
 			{
-				// Nothing we can do currently if PCG component not present. One idea is to schedule an artifact-less execution but that
+				// Nothing we can do currently if execution source is not present. One idea is to schedule an artifact-less execution but that
 				// comes with complications - artifacts/side effects are an integral part of execution. Most likely we'll do a cleanup
-				// pass of any unwanted artifacts/local-components later.
+				// pass of any unwanted artifacts/local-execution sources later.
 				PCGGraphExecutionLogging::LogGridLinkageTaskExecuteRetrieveNoLocalSource(InContext, InResourceKey);
 				return true;
 			}
 
-			// Once we've found our component, try to retrieve the data.
-			if (const FPCGDataCollection* Data = ComponentWithData->RetrieveOutputDataForPin(InResourceKey))
+			// Once we've found our execution source, try to retrieve the data.
+			if (const FPCGDataCollection* Data = ExecSourceWithData->GetExecutionState().RetrieveOutputDataForPin(InResourceKey))
 			{
-				PCGGraphExecutionLogging::LogGridLinkageTaskExecuteRetrieveSuccess(InContext, ComponentWithData, InResourceKey, Data->TaggedData.Num());
+				PCGGraphExecutionLogging::LogGridLinkageTaskExecuteRetrieveSuccess(InContext, ExecSourceWithData, InResourceKey, Data->TaggedData.Num());
 				InContext->OutputData = *Data;
 
 				// Grid Linkages have a single virtual output pin which forwards the same label as the upstream output pin. Apply the label now.
@@ -3196,52 +3199,36 @@ namespace PCGGraphExecutor
 			}
 
 			// At this point we could not get to the data, so we'll try executing the graph if we did not do that already.
-
-			auto WakeUpLambda = [ComponentWithData, ContextHandle=InContext->GetOrCreateHandle()](FPCGContext* InContext)
-			{
-				TSharedPtr<FPCGContextHandle> SharedHandle = ContextHandle.Pin();
-				if (FPCGContext* ContextPtr = SharedHandle ? SharedHandle->GetContext() : nullptr)
-				{
-					PCGGraphExecutionLogging::LogGridLinkageTaskExecuteRetrieveWakeUp(ContextPtr, ComponentWithData);
-					ContextPtr->bIsPaused = false;
-				}
-
-				return true;
-			};
-
-			// If we need data from a local component but the local component is still generating, then we'll wait for it. On the other hand
-			// if we need data from the original component we assume the generation has already happened because it is always scheduled before
-			// the local components.
-			const bool bWaitForGeneration = bComponentWithDataIsOriginalComponent ? false : ComponentWithData->IsGenerating();
+			// If we need data from a local execution source but the local execution source is still generating, then we'll wait for it. On the other hand
+			// if we need data from the original execution source we assume the generation has already happened because it is always scheduled before
+			// the local execution source.
+			const bool bWaitForGeneration = bExecSourceWithDataIsOriginal ? false : ExecSourceWithData->GetExecutionState().IsGenerating();
 			if (bWaitForGeneration)
 			{
-				PCGGraphExecutionLogging::LogGridLinkageTaskExecuteRetrieveWaitOnScheduledGraph(InContext, ComponentWithData, InResourceKey);
+				PCGGraphExecutionLogging::LogGridLinkageTaskExecuteRetrieveWaitOnScheduledGraph(InContext, ExecSourceWithData, InResourceKey);
 
-				// The component was already generating, but we were not paused. Not really clear what's happening here,
+				// The execution source was already generating, but we were not paused. Not really clear what's happening here,
 				// but in any case go to paused and unpause when it's done.
 				InContext->bIsPaused = true;
 
 				// Wake up this task after graph has generated.
-				FPCGTaskId GenerationTask = ComponentWithData->GetGenerationTaskId();
+				FPCGTaskId GenerationTask = ExecSourceWithData->GetExecutionState().GetGenerationTaskId();
 				if (ensure(GenerationTask != InvalidPCGTaskId))
 				{
-					InContext->DynamicDependencies.Add(ComponentWithData->GetGenerationTaskId());
+					InContext->DynamicDependencies.Add(GenerationTask);
 				}
 
 				return false;
 			}
 
 			// Graph is not currently generating. If we have not already tried generating, try it once now.
-			// But don't do this for the original component as this will always be scheduled before the local components.
-			if (!InContext->bScheduledGraph && !bComponentWithDataIsOriginalComponent)
+			// But don't do this for the original execution source as this will always be scheduled before the local execution source.
+			if (!InContext->bScheduledGraph && !bExecSourceWithDataIsOriginal)
 			{
-				PCGGraphExecutionLogging::LogGridLinkageTaskExecuteRetrieveScheduleGraph(InContext, ComponentWithData, InResourceKey);
-
-				EPCGComponentGenerationTrigger GenTrigger = PCGHelpers::IsRuntimeGeneration(InContext->ExecutionSource.Get()) ?
-					EPCGComponentGenerationTrigger::GenerateAtRuntime : EPCGComponentGenerationTrigger::GenerateOnDemand;
+				PCGGraphExecutionLogging::LogGridLinkageTaskExecuteRetrieveScheduleGraph(InContext, ExecSourceWithData, InResourceKey);
 
 				// Wake up this task after graph has generated.
-				const FPCGTaskId GraphTaskId = ComponentWithData->GenerateLocalGetTaskId(GenTrigger, /*bForce=*/true);
+				const FPCGTaskId GraphTaskId = ExecSourceWithData->GetExecutionState().GenerateLocalGetTaskId();
 
 				// Update state and go to paused.
 				InContext->DynamicDependencies.Add(GraphTaskId);
@@ -3252,7 +3239,7 @@ namespace PCGGraphExecutor
 			else
 			{
 				// We tried generating but no luck, at this point give up.
-				PCGGraphExecutionLogging::LogGridLinkageTaskExecuteRetrieveNoData(InContext, ComponentWithData, InResourceKey);
+				PCGGraphExecutionLogging::LogGridLinkageTaskExecuteRetrieveNoData(InContext, ExecSourceWithData, InResourceKey);
 				return true;
 			}
 		}

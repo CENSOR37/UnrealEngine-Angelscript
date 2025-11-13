@@ -4,6 +4,7 @@
 
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/StringOutputDevice.h"
 
 #include "CommandLine/CmdLineParameters.h"
 
@@ -212,7 +213,7 @@ bool FUBTValidator::Validate(const FString& InCLDescription, const TArray<FSourc
 
 	const FString AbsoluteExecutablePath = FConfiguration::SubstituteAndNormalizeFilename(ExecutablePath);
 
-	return StartProcess(AbsoluteExecutablePath, FinalArgs);
+	return QueueProcess(TEXT("#1"), AbsoluteExecutablePath, FinalArgs);
 }
 
 bool FUBTValidator::Activate()

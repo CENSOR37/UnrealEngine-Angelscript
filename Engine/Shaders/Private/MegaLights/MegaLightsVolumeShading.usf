@@ -27,6 +27,7 @@ RWTexture3D<float3> RWVolumeResolvedLighting;
 
 float VolumeMaxShadingWeight;
 uint DebugLightId;
+uint ShadingPassIndex;
 
 void LoadPackedLightSamples(inout uint PackedLightSamples[NUM_SAMPLES_PER_VOXEL_1D], int3 DownsampledVolumeCoord)
 {
@@ -46,6 +47,15 @@ void AccumulateLightSample(uint PackedLightSamples[NUM_SAMPLES_PER_VOXEL_1D], in
 	for (uint SampleIndex = 0; SampleIndex < NUM_SAMPLES_PER_VOXEL_1D; ++SampleIndex)
 	{
 		FLightSample LightSample = UnpackLightSample(PackedLightSamples[SampleIndex]);
+
+#if !TRANSLUCENCY_LIGHTING_VOLUME
+		// Temporarily reuse bGuidedAsVisible as bCastVolumetricShadow since it's not currently used for volumes
+		if (!LightSample.bGuidedAsVisible)
+		{
+			LightSample.bVisible = true;
+		}
+#endif
+
 		if (LightSample.bVisible)
 		{
 			NextLocalLightIndex = min(NextLocalLightIndex, LightSample.LocalLightIndex);
@@ -58,6 +68,15 @@ void AccumulateLightSample(uint PackedLightSamples[NUM_SAMPLES_PER_VOXEL_1D], ui
 	for (uint SampleIndex = 0; SampleIndex < NUM_SAMPLES_PER_VOXEL_1D; ++SampleIndex)
 	{
 		FLightSample LightSample = UnpackLightSample(PackedLightSamples[SampleIndex]);
+
+#if !TRANSLUCENCY_LIGHTING_VOLUME
+		// Temporarily reuse bGuidedAsVisible as bCastVolumetricShadow since it's not currently used for volumes
+		if (!LightSample.bGuidedAsVisible)
+		{
+			LightSample.bVisible = true;
+		}
+#endif
+
 		if (LightSample.bVisible)
 		{
 			if (LightSample.LocalLightIndex == LocalLightIndex)
@@ -87,6 +106,8 @@ void VolumeShadeLightSamplesCS(
 	{
 		FShaderPrintContext DebugContext = InitVolumeDebugContext(VolumeCoord, /*bDownsampled*/ false, float2(0.5, 0.05));
 
+		const uint3 OutputVolumeCoord = VolumeCoord;
+
 		float SceneDepth = 0.0f;
 		const float3 TranslatedWorldPosition = ComputeCellTranslatedWorldPosition(VolumeCoord, VolumeFrameJitterOffset, SceneDepth);
 		const float3 CameraVector = normalize(TranslatedWorldPosition - View.TranslatedWorldCameraOrigin);
@@ -104,9 +125,6 @@ void VolumeShadeLightSamplesCS(
 			Print(DebugContext, TEXT("TWS      : "));
 			Print(DebugContext, TranslatedWorldPosition, FontValue);
 			AddCrossTWS(DebugContext, TranslatedWorldPosition, 5.0f, float4(0, 0, 1, 1));
-
-			Newline(DebugContext);
-			Print(DebugContext, TEXT("LightId   | Weight    | Lighting"), FontSilver);
 		}
 
 #if TRANSLUCENCY_LIGHTING_VOLUME
@@ -121,6 +139,16 @@ void VolumeShadeLightSamplesCS(
 		// Bias the inverse squared light falloff based on voxel size to prevent aliasing near the light source
 		float DistanceBiasSqr = max(CellRadius * VolumeInverseSquaredLightDistanceBiasScale, 1);
 		DistanceBiasSqr *= DistanceBiasSqr;
+#endif
+
+#if RESAMPLE_VOLUME
+		{
+			float4 NDCPosition = mul(float4(TranslatedWorldPosition, 1), UnjitteredTranslatedWorldToClip);
+			NDCPosition.xy /= NDCPosition.w;
+
+			float3 ResampleUV = float3(NDCPosition.xy * float2(.5f, -.5f) + .5f, ComputeNormalizedZSliceFromDepth(ResampleVolumeZParams, ResampleVolumeInvBufferSize.z, NDCPosition.w));
+			VolumeCoord = floor(saturate(ResampleUV) * ResampleVolumeViewSize);
+		}
 #endif
 
 #if VOLUME_DOWNSAMPLE_FACTOR == 2
@@ -141,6 +169,7 @@ void VolumeShadeLightSamplesCS(
 		InterpolationWeights0.y = (2.0f - abs(SampleOffset100.x)) * (2.0f - abs(SampleOffset100.y)) * (2.0f - abs(SampleOffset100.z));
 		InterpolationWeights0.z = (2.0f - abs(SampleOffset010.x)) * (2.0f - abs(SampleOffset010.y)) * (2.0f - abs(SampleOffset010.z));
 		InterpolationWeights0.w = (2.0f - abs(SampleOffset110.x)) * (2.0f - abs(SampleOffset110.y)) * (2.0f - abs(SampleOffset110.z));
+
 		float4 InterpolationWeights1;
 		InterpolationWeights1.x = (2.0f - abs(SampleOffset001.x)) * (2.0f - abs(SampleOffset001.y)) * (2.0f - abs(SampleOffset001.z));
 		InterpolationWeights1.y = (2.0f - abs(SampleOffset101.x)) * (2.0f - abs(SampleOffset101.y)) * (2.0f - abs(SampleOffset101.z));
@@ -159,7 +188,7 @@ void VolumeShadeLightSamplesCS(
 
 #if !TRANSLUCENCY_LIGHTING_VOLUME
 		const float FroxelFootprintMargin = 0.5f; // trilinear interpolation
-		if (IsFroxelVisible(VolumeCoord, FroxelFootprintMargin))
+		if (IsFroxelVisible(OutputVolumeCoord, FroxelFootprintMargin))
 #endif
 		{
 #if VOLUME_DOWNSAMPLE_FACTOR == 2
@@ -171,10 +200,19 @@ void VolumeShadeLightSamplesCS(
 			if (DebugContext.bIsActive)
 			{
 				Newline(DebugContext);
-				Print(DebugContext, StochasticTrilinearOffset0, FontValue);
-				Print(DebugContext, StochasticTrilinearOffset1, FontValue);
+				Print(DebugContext, TEXT("StOffset0: "));
+				Print(DebugContext, StochasticTrilinearOffset0, FontValue, 4, 1);
+				Newline(DebugContext);
+				Print(DebugContext, TEXT("StOffset1: "));
+				Print(DebugContext, StochasticTrilinearOffset1, FontValue, 4, 1);
 			}
 #endif
+
+			if (DebugContext.bIsActive)
+			{
+				Newline(DebugContext);
+				Print(DebugContext, TEXT("LightId   | Weight    | Lighting"), FontSilver);
+			}
 
 #if VOLUME_DOWNSAMPLE_FACTOR == 2
 			uint PackedLightSamples0[NUM_SAMPLES_PER_VOXEL_1D];
@@ -211,6 +249,13 @@ void VolumeShadeLightSamplesCS(
 					const FForwardLightData ForwardLightData = GetForwardLightData(LocalLightIndex, 0);
 					const FDeferredLightData LightData = ConvertToDeferredLight(ForwardLightData);
 
+#if TRANSLUCENCY_LIGHTING_VOLUME
+					if (UnpackAffectsTranslucentLighting(ForwardLightData) == 0)
+					{
+						SampleWeight = 0.0f;
+					}
+#endif // TRANSLUCENCY_LIGHTING_VOLUME
+
 					if (DebugContext.bIsActive)
 					{
 						Newline(DebugContext);
@@ -222,21 +267,12 @@ void VolumeShadeLightSamplesCS(
 					{
 						float3 L;
 						const float VolumetricScatteringIntensity = UnpackVolumetricScatteringIntensity(ForwardLightData);
-						float3 Lighting = GetMegaLightsVolumeLighting(TranslatedWorldPosition, CameraVector, DistanceBiasSqr, LightVolumetricSoftFadeDistance, LightData, VolumetricScatteringIntensity, L) * SampleWeight;
+						const bool bUnifiedVolumeSampling = false;
+						float3 Lighting = GetMegaLightsVolumeLighting(TranslatedWorldPosition, CameraVector, DistanceBiasSqr, LightVolumetricSoftFadeDistance, LightData, VolumetricScatteringIntensity, bUnifiedVolumeSampling, L) * SampleWeight;
 						LightScattering += Lighting;
 
-						{
-							FTwoBandSHVectorRGB SHLighting = MulSH(SHBasisFunction(L), Lighting);
-
-							// Directional light contribution in w
-							LightAmbient += float4(SHLighting.R.V.x, SHLighting.G.V.x, SHLighting.B.V.x, 0.0f);
-
-							float3 LuminanceWeights = LuminanceFactors();
-							float3 Coefficient0 = float3(SHLighting.R.V.y, SHLighting.G.V.y, SHLighting.B.V.y);
-							float3 Coefficient1 = float3(SHLighting.R.V.z, SHLighting.G.V.z, SHLighting.B.V.z);
-							float3 Coefficient2 = float3(SHLighting.R.V.w, SHLighting.G.V.w, SHLighting.B.V.w);
-							LightDirectional += float4(dot(Coefficient0, LuminanceWeights), dot(Coefficient1, LuminanceWeights), dot(Coefficient2, LuminanceWeights), 0);
-						}
+						const float DirectionalLightContribution = 0.0f;
+						AccumulateSHLighting(L, Lighting, DirectionalLightContribution, LightAmbient, LightDirectional);
 
 						if (DebugContext.bIsActive)
 						{
@@ -252,13 +288,67 @@ void VolumeShadeLightSamplesCS(
 			Newline(DebugContext);
 			Print(DebugContext, TEXT("Lighting: "));
 			Print(DebugContext, LightScattering, FontValue);
+			AddTextBackground(DebugContext, FontBackground);
 		}
 
+		#if REFERENCE_MODE
+		//This is not the first shading pass, hence we try to accumulate from previous one
+		if (ShadingPassIndex > 0)
+		{
+			float BlendFactor = 1.0f / float(ShadingPassIndex + 1.0f); //True as all pass have the same number of samples
+
+			#if TRANSLUCENCY_LIGHTING_VOLUME
+				const float4 PrevLightingAmbient = RWTranslucencyVolumeResolvedLightingAmbient[OutputVolumeCoord];
+				const float4 PrevLightingDirectional = RWTranslucencyVolumeResolvedLightingDirectional[OutputVolumeCoord];
+				LightAmbient = PrevLightingAmbient * (1.0f - BlendFactor) + LightAmbient * BlendFactor;
+				LightDirectional = PrevLightingDirectional * (1.0f - BlendFactor) + LightDirectional * BlendFactor;
+			#else
+				const float3 PrevLightScattering = RWVolumeResolvedLighting[OutputVolumeCoord] / View.PreExposure;
+				LightScattering = PrevLightScattering * (1.0f - BlendFactor) + LightScattering * BlendFactor;
+			#endif
+		}
+		#endif
+
 #if TRANSLUCENCY_LIGHTING_VOLUME
-		RWTranslucencyVolumeResolvedLightingAmbient[VolumeCoord] = LightAmbient;
-		RWTranslucencyVolumeResolvedLightingDirectional[VolumeCoord] = LightDirectional;
-#else
-		RWVolumeResolvedLighting[VolumeCoord] = LightScattering * View.PreExposure;
-#endif
+		if (TranslucencyVolumeCascadeIndex == 1)
+		{
+			float FinalLerpFactor = GetBorderLerpFactor(OutputVolumeCoord, TranslucencyVolumeCascadeIndex);
+
+			if (FinalLerpFactor < 1)
+			{
+				float4 FallbackAmbient = 0;
+				float4 FallbackDirectional = 0;
+
+				for (uint DirectionalLightIndex = ForwardLightStruct.DirectionalMegaLightsSupportedStartIndex; DirectionalLightIndex < ForwardLightStruct.NumDirectionalLights; ++DirectionalLightIndex)
+				{
+					uint LightIndex = ForwardLightStruct.DirectionalLightIndices[DirectionalLightIndex];
+					FForwardLightData ForwardLightData = GetForwardLightData(LightIndex, 0);
+					checkSlow(UnpackIsHandledByMegaLights(ForwardLightData));
+	
+					if (!UnpackAffectsTranslucentLighting(ForwardLightData))
+					{
+						continue;
+					}
+
+					FDeferredLightData LightData = ConvertToDeferredLight(ForwardLightData);
+					LightData.bRadialLight = false;
+					LightData.bInverseSquared = false;
+
+					float3 Lighting = LightData.Color / PI;
+
+					const float DirectionalLightContribution = 1.0f;
+					AccumulateSHLighting(LightData.Direction, Lighting, DirectionalLightContribution, FallbackAmbient, FallbackDirectional);
+				}			
+
+				LightAmbient = lerp(FallbackAmbient, LightAmbient, FinalLerpFactor);
+				LightDirectional = lerp(FallbackDirectional, LightDirectional, FinalLerpFactor);
+			}
+		}
+
+		RWTranslucencyVolumeResolvedLightingAmbient[OutputVolumeCoord] = LightAmbient;
+		RWTranslucencyVolumeResolvedLightingDirectional[OutputVolumeCoord] = LightDirectional;
+#else // !TRANSLUCENCY_LIGHTING_VOLUME
+		RWVolumeResolvedLighting[OutputVolumeCoord] = LightScattering * View.PreExposure;
+#endif // !TRANSLUCENCY_LIGHTING_VOLUME
 	}
 }

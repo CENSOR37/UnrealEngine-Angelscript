@@ -8,6 +8,7 @@
 #include "NiagaraEmitterHandle.generated.h"
 
 struct FNiagaraPlatformSet;
+class UNiagaraEmitterBase;
 class UNiagaraSystem;
 class UNiagaraStatelessEmitter;
 
@@ -78,10 +79,13 @@ public:
 #endif
 
 	/** Gets the copied instance of the emitter this handle references. */
-	NIAGARA_API FVersionedNiagaraEmitter GetInstance() const;
-	NIAGARA_API FVersionedNiagaraEmitter& GetInstance();
+	[[nodiscard]] NIAGARA_API const FVersionedNiagaraEmitter GetInstance() const;
+	NIAGARA_API void SetInstance(const FVersionedNiagaraEmitter& VersionedData);
+	NIAGARA_API void SetInstanceVersion(const FGuid& InVersion);
 
 	NIAGARA_API FVersionedNiagaraEmitterData* GetEmitterData() const;
+
+	NIAGARA_API UNiagaraEmitterBase* GetEmitterBase() const;
 
 	//-TODO:Stateless: Should we return a bass class here / have a factory method to generate the runtime instance?
 	UNiagaraStatelessEmitter* GetStatelessEmitter() const { return StatelessEmitter; }
@@ -93,6 +97,9 @@ public:
 	NIAGARA_API void SetEmitterMode(UNiagaraSystem& InOwningSystem, ENiagaraEmitterMode InEmitterMode);
 	FSimpleMulticastDelegate& OnEmitterModeChanged() { return OnEmitterModeChangedDelegate; }
 #endif
+
+	/** Iterate over all the enabled renderers on the emitter */
+	NIAGARA_API void ForEachEnabledRendererWithIndex(TFunction<void(const class UNiagaraRendererProperties*, int32)> Delegate) const;
 
 	/** Gets a unique name for this emitter instance for use in scripts and parameter stores etc.*/
 	NIAGARA_API FString GetUniqueInstanceName()const;
@@ -106,7 +113,8 @@ public:
 
 	/** Whether or not this handle uses the supplied emitter. */
 	NIAGARA_API bool UsesEmitter(const FVersionedNiagaraEmitter& InEmitter) const;
-	NIAGARA_API bool UsesEmitter(const UNiagaraEmitter& InEmitter) const;
+	NIAGARA_API bool UsesEmitter(const FVersionedNiagaraEmitterBase& InEmitter) const;
+	NIAGARA_API bool UsesEmitter(const UNiagaraEmitterBase& InEmitter) const;
 
 	NIAGARA_API void ClearEmitter();
 

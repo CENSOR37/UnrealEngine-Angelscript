@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "Factories/Factory.h"
+#include "TransformProviderFactory.h"
 #include "AnimBankFactory.generated.h"
 
 struct FAssetData;
@@ -33,4 +34,13 @@ private:
 
 private:
 	TSharedPtr<SWindow> PickerWindow;
+};
+
+UCLASS(MinimalAPI)
+class UAnimBankDataFactory : public UTransformProviderDataFactory
+{
+	GENERATED_UCLASS_BODY()
+
+	virtual bool ConfigureProperties() override;
+	virtual bool ShouldShowInNewMenu() const override { return false; }
 };

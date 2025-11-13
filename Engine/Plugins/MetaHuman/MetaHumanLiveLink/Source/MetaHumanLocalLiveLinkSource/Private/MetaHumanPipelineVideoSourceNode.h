@@ -31,6 +31,7 @@ public:
 		FUEImageDataType Image;
 		FQualifiedFrameTime Time;
 		FMetaHumanLocalLiveLinkSubject::ETimeSource TimeSource = FMetaHumanLocalLiveLinkSubject::ETimeSource::NotSet;
+		int32 NumDropped = 0;
 	};
 
 	void AddVideoSample(FVideoSample&& InVideoSample);
@@ -41,6 +42,10 @@ private:
 	FCriticalSection Mutex;
 	TArray<FVideoSample> VideoSamples;
 	FString ErrorMessage;
+
+	float FPS = -1;
+	int32 FPSCount = 0;
+	double FPSStart = 0;
 };
 
 }

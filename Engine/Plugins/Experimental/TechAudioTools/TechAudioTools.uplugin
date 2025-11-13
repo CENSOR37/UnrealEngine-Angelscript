@@ -16,6 +16,11 @@
 	"Installed": false,
 	"Modules": [
 		{
+			"Name": "TechAudioTools",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		},
+		{
 			"Name": "TechAudioToolsMetaSound",
 			"Type": "Runtime",
 			"LoadingPhase": "Default"

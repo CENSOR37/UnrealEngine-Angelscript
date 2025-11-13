@@ -411,9 +411,16 @@ float SMorphTargetListRow::GetWeight() const
 	}
 	else
 	{
-		USkeletalMeshComponent* SkelComp = PreviewScenePtr.Pin()->GetPreviewMeshComponent();
-		return SkelComp->GetMorphTargetCurves()[Item->Name];
+		if (USkeletalMeshComponent* SkelComp = PreviewScenePtr.Pin()->GetPreviewMeshComponent())
+		{
+			if (const float* Weight = SkelComp->GetMorphTargetCurves().Find(Item->Name))
+			{
+				return *Weight;
+			}
+		}
 	}
+
+	return 0;
 }
 //////////////////////////////////////////////////////////////////////////
 // SMorphTargetViewer
@@ -429,7 +436,7 @@ void SMorphTargetViewer::Construct(const FArguments& InArgs, const TSharedRef<IP
 
 	const FText SkeletalMeshName = SkeletalMesh ? FText::FromString( SkeletalMesh->GetName() ) : LOCTEXT( "MorphTargetMeshNameLabel", "No Skeletal Mesh Present" );
 
-	SkeletalMesh->GetOnMeshChanged().Add(FSimpleDelegate::CreateSP(this, &SMorphTargetViewer::OnMeshChanged));
+	SkeletalMesh->GetOnMeshChanged().AddSP(this, &SMorphTargetViewer::OnMeshChanged);
 
 	ChildSlot
 	[
@@ -525,7 +532,17 @@ TSharedRef<SWidget> SMorphTargetViewer::AsWidget()
 
 void SMorphTargetViewer::OnPreviewMeshChanged(class USkeletalMesh* OldPreviewMesh, class USkeletalMesh* NewPreviewMesh)
 {
+	if (SkeletalMesh)
+	{
+		SkeletalMesh->GetOnMeshChanged().RemoveAll( this );
+	}
+	
 	SkeletalMesh = NewPreviewMesh;
+	
+	if (SkeletalMesh)
+	{
+		SkeletalMesh->GetOnMeshChanged().AddSP(this, &SMorphTargetViewer::OnMeshChanged);
+	}
 	CreateMorphTargetList( NameFilterBox->GetText().ToString() );
 }
 

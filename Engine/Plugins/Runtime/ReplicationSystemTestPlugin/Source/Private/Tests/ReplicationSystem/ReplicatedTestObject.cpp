@@ -8,7 +8,6 @@
 #include "Iris/ReplicationSystem/NetRefHandle.h"
 #include "Iris/ReplicationSystem/RepTag.h"
 #include "Iris/ReplicationSystem/ReplicationProtocol.h"
-#include "Iris/ReplicationSystem/ReplicationBridge.h"
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
 #include "Iris/ReplicationSystem/ReplicationSystemInternal.h"
 #include "Iris/ReplicationState/InternalPropertyReplicationState.h"
@@ -85,7 +84,7 @@ UE::Net::FNetRefHandle UReplicatedTestObjectBridge::BeginReplication(UReplicated
 	return Handle;
 }
 
-UE::Net::FNetRefHandle UReplicatedTestObjectBridge::BeginReplication(FNetRefHandle OwnerHandle, UReplicatedTestObject* SubObjectInstance, FNetRefHandle InsertRelativeToSubObjectHandle, ESubObjectInsertionOrder InsertionOrder)
+UE::Net::FNetRefHandle UReplicatedTestObjectBridge::BeginReplication(FNetRefHandle OwnerHandle, UReplicatedTestObject* SubObjectInstance, FNetRefHandle InsertRelativeToSubObjectHandle, UE::Net::ESubObjectInsertionOrder InsertionOrder)
 {
 	check(OwnerHandle.IsValid());
 
@@ -120,7 +119,7 @@ void UReplicatedTestObjectBridge::SetExternalWorldLocationUpdateFunctor(TFunctio
 	TestFactory->SetWorldUpdateFunctor(LocUpdateFunctor);
 }
 
-void UReplicatedTestObjectBridge::SetExternalPreUpdateFunctor(TFunction<void(TArrayView<UObject*>, const UReplicationBridge*)> PreUpdateFunctor)
+void UReplicatedTestObjectBridge::SetExternalPreUpdateFunctor(TFunction<void(TArrayView<UObject*>, const UObjectReplicationBridge*)> PreUpdateFunctor)
 {
 	SetInstancePreUpdateFunction(PreUpdateFunctor);
 }
@@ -368,6 +367,9 @@ void UTestReplicatedIrisObjectWithObjectReference::GetLifetimeReplicatedProps( T
 	DOREPLIFETIME(ThisClass, RawObjectPtrRef);
 	DOREPLIFETIME(ThisClass, WeakObjectPtrObjectRef);
 	DOREPLIFETIME(ThisClass, SoftObjectPtrRef);
+	DOREPLIFETIME(ThisClass, TypedRawObjectPtrRef);
+	DOREPLIFETIME(ThisClass, TypedWeakObjectPtrObjectRef);
+	DOREPLIFETIME(ThisClass, TypedSoftObjectPtrRef);
 }
 
 UTestReplicatedIrisObjectWithObjectReference::UTestReplicatedIrisObjectWithObjectReference()
@@ -489,6 +491,14 @@ void UTestReplicatedIrisPushModelObject::GetLifetimeReplicatedProps(TArray< clas
 	FDoRepLifetimeParams Params{ .bIsPushBased = true };
 	DOREPLIFETIME_WITH_PARAMS(UTestReplicatedIrisPushModelObject, IntA, Params);
 	DOREPLIFETIME_WITH_PARAMS(UTestReplicatedIrisPushModelObject, IntB, Params);
+
+	// Push based initial only
+	Params.Condition = ELifetimeCondition::COND_InitialOnly;
+	DOREPLIFETIME_WITH_PARAMS(UTestReplicatedIrisPushModelObject, InitialOnlyInt, Params);
+
+	// Push based initial or owner
+	Params.Condition = ELifetimeCondition::COND_InitialOrOwner;
+	DOREPLIFETIME_WITH_PARAMS(UTestReplicatedIrisPushModelObject, InitialOrOwnerInt, Params);
 }
 
 void UTestReplicatedIrisPushModelObject::RegisterReplicationFragments(UE::Net::FFragmentRegistrationContext& Context, UE::Net::EFragmentRegistrationFlags RegistrationFlags)
@@ -500,6 +510,27 @@ void UTestReplicatedIrisPushModelObject::RegisterReplicationFragments(UE::Net::F
 	}
 }
 
+void UTestReplicatedIrisPushModelObject::SetInitialOnlyInt(int32 InValue)
+{
+	InitialOnlyInt = InValue;
+	MARK_PROPERTY_DIRTY_FROM_NAME(UTestReplicatedIrisPushModelObject, InitialOnlyInt, this);
+}
+
+int32 UTestReplicatedIrisPushModelObject::GetInitialOnlyInt() const
+{
+	return InitialOnlyInt;
+}
+
+void UTestReplicatedIrisPushModelObject::SetInitialOrOwnerInt(int32 InValue)
+{
+	InitialOrOwnerInt = InValue;
+	MARK_PROPERTY_DIRTY_FROM_NAME(UTestReplicatedIrisPushModelObject, InitialOrOwnerInt, this);
+}
+
+int32 UTestReplicatedIrisPushModelObject::GetInitialOrOwnerInt() const
+{
+	return InitialOrOwnerInt;
+}
 
 void UTestReplicatedIrisPushModelObject::SetIntA(int32 InValue)
 {

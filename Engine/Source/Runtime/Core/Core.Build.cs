@@ -18,7 +18,8 @@ public class Core : ModuleRules
 		if (Target.Platform == UnrealTargetPlatform.Android)
 		{
 			PrivateDependencyModuleNames.Add("GoogleGameSDK");
-			
+			PrivateDependencyModuleNames.Add("VKQuality");
+
 			PrivateIncludePathModuleNames.Add("VulkanRHI"); 				// Required for AndroidPlatformMisc
 
 			if (Target.Configuration != UnrealTargetConfiguration.Shipping)
@@ -73,13 +74,13 @@ public class Core : ModuleRules
 		if (Target.Platform.IsInGroup(UnrealPlatformGroup.Windows))
 		{
 			AddEngineThirdPartyPrivateStaticDependencies(Target,
+				"IntelTBB",
 				"zlib"
 				);
 
 			if (Target.WindowsPlatform.Architecture != UnrealArch.Arm64)
 			{
 				AddEngineThirdPartyPrivateStaticDependencies(Target,
-					"IntelTBB",
 					"IntelVTune"
 					);
 			}
@@ -93,9 +94,10 @@ public class Core : ModuleRules
 			
 			if (Target.WindowsPlatform.bUseBundledDbgHelp)
 			{
+				string ArchDir = (Target.Architecture == UnrealArch.Arm64) ? "arm64/" : "";
 				PublicDelayLoadDLLs.Add("DBGHELP.DLL");
 				PrivateDefinitions.Add("USE_BUNDLED_DBGHELP=1");
-				RuntimeDependencies.Add("$(EngineDir)/Binaries/ThirdParty/DbgHelp/dbghelp.dll");
+				RuntimeDependencies.Add($"$(EngineDir)/Binaries/ThirdParty/DbgHelp/{ArchDir}dbghelp.dll");
 			}
 			else
 			{
@@ -157,12 +159,6 @@ public class Core : ModuleRules
 				PrivateIncludePathModuleNames.Add("ApplicationCore");
 			}
 
-			bool bSupportAdvertising = Target.Platform == UnrealTargetPlatform.IOS;
-			if (bSupportAdvertising)
-			{
-				PublicFrameworks.AddRange(new string[] { "iAD" });
-			}
-
 			// export Core symbols for embedded Dlls
 			ModuleSymbolVisibility = ModuleRules.SymbolVisibility.VisibileForDll;
 			
@@ -219,6 +215,15 @@ public class Core : ModuleRules
 			}
 		}
 
+		if (Target.IsInPlatformGroup(UnrealPlatformGroup.IOS) || Target.IsInPlatformGroup(UnrealPlatformGroup.Android))
+		{
+			// For MB3 we can reduce memory retained in the allocator by limiting the size of allocations coming from bins
+			// In this case if an allocation is above 14KB - we'll use page cache which is shared with other allocators and is pretty fast to allocate from
+			PrivateDefinitions.Add("UE_MB3_MAX_SMALL_POOL_SIZE=14336");
+			PrivateDefinitions.Add("UE_MBC_MAX_LISTED_SMALL_POOL_SIZE=14336");
+			PrivateDefinitions.Add("UE_MBC_NUM_LISTED_SMALL_POOLS=48");
+		}
+
 		if (Target.bCompileICU == true)
 		{
 			AddEngineThirdPartyPrivateStaticDependencies(Target, "ICU");
@@ -267,14 +272,8 @@ public class Core : ModuleRules
 		}
 
 		// Setup definitions to include / exclude Iris modifications to UObject Note: Only the definition is required as we do not depend on Iris in any way.
-		if (Target.bUseIris == true)
-		{
-			PublicDefinitions.Add("UE_WITH_IRIS=1");
-		}
-		else
-		{
-			PublicDefinitions.Add("UE_WITH_IRIS=0");
-		}
+		// To be removed once UE_WITH_IRIS has been removed in code.
+		PublicDefinitions.Add("UE_WITH_IRIS=1");
 		
 		if (Target.Platform == UnrealTargetPlatform.Win64
 			&& Target.Configuration != UnrealTargetConfiguration.Shipping)
@@ -308,7 +307,7 @@ public class Core : ModuleRules
 			PrivateDependencyModuleNames.Add("Detours");
 		}
 
-		PublicDefinitions.Add("UE_MERGED_MODULES=" + (Target.bMergeModules ? "1" : "0"));
+		PublicDefinitions.Add("UE_DELEGATE_CHECK_LIFETIME=" + (Target.bCheckDelegateLifetime ? "1" : "0"));
 	}
 
 	protected virtual bool SupportsBinaryConfig(ReadOnlyTargetRules Target)

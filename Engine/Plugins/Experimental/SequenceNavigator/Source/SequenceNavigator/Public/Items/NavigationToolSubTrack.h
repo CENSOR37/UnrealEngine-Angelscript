@@ -3,8 +3,11 @@
 #pragma once
 
 #include "Extensions/IMarkerVisibilityExtension.h"
-#include "Extensions/ISequenceInactivableExtension.h"
+#include "MVVM/Extensions/IDeactivatableExtension.h"
+#include "MVVM/ViewModelTypeID.h"
 #include "NavigationToolTrack.h"
+
+#define UE_API SEQUENCENAVIGATOR_API
 
 class UMovieSceneSequence;
 class UMovieSceneSection;
@@ -13,41 +16,43 @@ class UMovieSceneSubTrack;
 namespace UE::SequenceNavigator
 {
 
-class SEQUENCENAVIGATOR_API FNavigationToolSubTrack
+class FNavigationToolSubTrack
 	: public FNavigationToolTrack
-	, public ISequenceInactivableExtension
+	, public Sequencer::IDeactivatableExtension
 	, public IMarkerVisibilityExtension
 {
 public:
-	UE_NAVIGATIONTOOL_INHERITS_WITH_SUPER(FNavigationToolSubTrack
+	UE_SEQUENCER_DECLARE_CASTABLE_API(UE_API, FNavigationToolSubTrack
 		, FNavigationToolTrack
-		, ISequenceInactivableExtension
-		, IMarkerVisibilityExtension);
+		, Sequencer::IDeactivatableExtension
+		, IMarkerVisibilityExtension)
 
-	FNavigationToolSubTrack(INavigationTool& InTool
-		, const FNavigationToolItemPtr& InParentItem
+	UE_API FNavigationToolSubTrack(INavigationTool& InTool
+		, const FNavigationToolViewModelPtr& InParentItem
 		, UMovieSceneSubTrack* const InSubTrack
 		, const TWeakObjectPtr<UMovieSceneSequence>& InSequence
 		, const TWeakObjectPtr<UMovieSceneSection>& InSection
         , const int32 InSubSectionIndex);
 
 	//~ Begin INavigationToolItem
-	virtual void FindChildren(TArray<FNavigationToolItemPtr>& OutChildren, const bool bInRecursive) override;
-	virtual TOptional<EItemDropZone> CanAcceptDrop(const FDragDropEvent& InDragDropEvent, EItemDropZone InDropZone) override;
-	virtual FReply AcceptDrop(const FDragDropEvent& InDragDropEvent, EItemDropZone InDropZone) override;
+	UE_API virtual void FindChildren(TArray<FNavigationToolViewModelWeakPtr>& OutWeakChildren, const bool bInRecursive) override;
+	UE_API virtual TOptional<EItemDropZone> CanAcceptDrop(const FDragDropEvent& InDragDropEvent, EItemDropZone InDropZone) override;
+	UE_API virtual FReply AcceptDrop(const FDragDropEvent& InDragDropEvent, EItemDropZone InDropZone) override;
 	//~ End INavigationToolItem
 
-	UMovieSceneSubTrack* GetSubTrack() const;
+	UE_API UMovieSceneSubTrack* GetSubTrack() const;
 
-	//~ Begin ISequenceDeactivatableExtension
-	virtual EItemSequenceInactiveState GetInactiveState() const override;
-	virtual void SetIsInactive(const bool bInIsInactive) override;
-	//~ End ISequenceDeactivatableExtension
+	//~ Begin Sequencer::IDeactivatableExtension
+	UE_API virtual bool IsDeactivated() const override;
+	UE_API virtual void SetIsDeactivated(const bool bInIsDeactivated) override;
+	//~ End Sequencer::IDeactivatableExtension
 
 	//~ Begin IMarkerVisibilityExtension
-	virtual EItemMarkerVisibility GetMarkerVisibility() const override;
-	virtual void SetMarkerVisibility(const bool bInVisible) override;
+	UE_API virtual EItemMarkerVisibility GetMarkerVisibility() const override;
+	UE_API virtual void SetMarkerVisibility(const bool bInVisible) override;
 	//~ End IMarkerVisibilityExtension
 };
 
 } // namespace UE::SequenceNavigator
+
+#undef UE_API

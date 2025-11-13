@@ -7,6 +7,7 @@
 #include "RHI.h"
 #include "RHITypes.h"
 #include "Async/TaskGraphInterfaces.h"
+#include "RHITextureUtils.h"
 
 struct Rect;
 
@@ -123,13 +124,22 @@ public:
 
 	}
 
+	class FNullBuffer : public FRHIBuffer
+	{
+	public:
+		FNullBuffer(const FRHIBufferCreateDesc& CreateDesc)
+			: FRHIBuffer(CreateDesc)
+		{
+		}
+	};
+
 	struct FNullBufferInitializer : public FRHIBufferInitializer
 	{
-		FNullBufferInitializer(FRHICommandListBase& RHICmdList, FRHIBuffer* Buffer, void* InWritableData, uint64 InWritableDataSize)
+		FNullBufferInitializer(FRHICommandListBase& RHICmdList, FNullBuffer* Buffer, void* InWritableData, uint64 InWritableDataSize)
 			: FRHIBufferInitializer(RHICmdList, Buffer, InWritableData, InWritableDataSize,
-				[Buffer = TRefCountPtr<FRHIBuffer>(Buffer)](FRHICommandListBase&) mutable
+				[Buffer = TRefCountPtr<FNullBuffer>(Buffer)](FRHICommandListBase&) mutable
 				{
-					return MoveTemp(Buffer);
+					return TRefCountPtr<FRHIBuffer>(MoveTemp(Buffer));
 				}
 			)
 		{
@@ -153,7 +163,7 @@ public:
 			WritableDataSize = CreateDesc.Size;
 		}
 
-		FRHIBuffer* Buffer = new FRHIBuffer(CreateDesc);
+		FNullBuffer* Buffer = new FNullBuffer(CreateDesc);
 
 		return FNullBufferInitializer(RHICmdList, Buffer, WritableData, WritableDataSize);
 	}
@@ -206,9 +216,54 @@ public:
 		{}
 	};
 
-	virtual FTextureRHIRef RHICreateTexture(FRHICommandListBase&, const FRHITextureCreateDesc& CreateDesc) final override
+	struct FNullTextureInitializer : public FRHITextureInitializer
 	{
-		return new FNullTexture(CreateDesc);
+		FNullTextureInitializer(FRHICommandListBase& RHICmdList, FRHITexture* Texture, void* InWritableData, uint64 InWritableDataSize)
+			: FRHITextureInitializer(RHICmdList, Texture, InWritableData, InWritableDataSize,
+				[Texture = TRefCountPtr<FRHITexture>(Texture)](FRHICommandListBase&) mutable
+				{
+					return MoveTemp(Texture);
+				},
+				[Texture = TRefCountPtr<FRHITexture>(Texture), WritableData = InWritableData](FRHITextureInitializer::FSubresourceIndex SubresourceIndex)
+				{
+					const FRHITextureDesc& TextureDesc = Texture->GetDesc();
+
+					uint64 SubresourceStride = 0;
+					uint64 SubresourceSize = 0;
+					const uint64 Offset = UE::RHITextureUtils::CalculateSubresourceOffset(TextureDesc, SubresourceIndex.FaceIndex, SubresourceIndex.ArrayIndex, SubresourceIndex.MipIndex, SubresourceStride, SubresourceSize);
+
+					FRHITextureSubresourceInitializer Result{};
+					Result.Data = reinterpret_cast<uint8*>(WritableData) + Offset;
+					Result.Stride = SubresourceStride;
+					Result.Size = SubresourceSize;
+
+					return Result;
+				}
+			)
+		{
+		}
+	};
+
+	[[nodiscard]]
+	virtual FRHITextureInitializer RHICreateTextureInitializer(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc)
+	{
+		if (CreateDesc.InitAction == ERHITextureInitAction::BulkData && CreateDesc.BulkData)
+		{
+			CreateDesc.BulkData->Discard();
+		}
+
+		void* WritableData = nullptr;
+		uint64 WritableDataSize = 0;
+
+		if (CreateDesc.InitAction == ERHITextureInitAction::Initializer)
+		{
+			WritableDataSize = UE::RHITextureUtils::CalculateTextureSize(CreateDesc);
+			WritableData = GetStaticBuffer(WritableDataSize);
+		}
+
+		FRHITexture* Texture = new FNullTexture(CreateDesc);
+
+		return FNullTextureInitializer(RHICmdList, Texture, WritableData, WritableDataSize);
 	}
 
 	virtual FTextureRHIRef RHIAsyncCreateTexture2D(uint32 SizeX, uint32 SizeY, uint8 Format, uint32 NumMips, ETextureCreateFlags Flags, ERHIAccess InResourceState, void** InitialMipData, uint32 NumInitialMips, const TCHAR* DebugName, FGraphEventRef& OutCompletionEvent) final override
@@ -365,11 +420,6 @@ public:
 		return true; 
 	}
 
-
-	virtual void RHIBeginDrawingViewport(FRHIViewport* Viewport, FRHITexture* RenderTargetRHI) final override
-	{
-	}
-
 	virtual void RHIEndDrawingViewport(FRHIViewport* Viewport, bool bPresent, bool bLockToVsync) final override
 	{
 	}
@@ -389,7 +439,7 @@ public:
 	{
 
 	}
-	virtual void RHIAdvanceFrameForGetViewportBackBuffer(FRHIViewport* Viewport) final override
+	virtual void RHIAdvanceFrameForGetViewportBackBuffer(FRHIViewport* Viewport, bool bPresent) final override
 	{
 
 	}

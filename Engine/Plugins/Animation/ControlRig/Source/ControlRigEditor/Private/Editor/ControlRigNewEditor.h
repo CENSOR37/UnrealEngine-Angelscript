@@ -3,15 +3,18 @@
 #pragma once
 
 #include "ControlRigEditor.h"
+#include "Editor/RigVMEditor.h"
 #include "Editor/SRigVMDetailsInspector.h"
 #include "PreviewScene.h"
+
+struct FToolMenuContext;
 
 class FControlRigEditor : public IControlRigNewEditor, public FControlRigBaseEditor
 {
 public:
 
-	virtual void InitRigVMEditor(const EToolkitMode::Type Mode, const TSharedPtr< class IToolkitHost >& InitToolkitHost, class URigVMBlueprint* InRigVMBlueprint) override { return FControlRigBaseEditor::InitRigVMEditorImpl(Mode, InitToolkitHost, InRigVMBlueprint); }
-	virtual void InitRigVMEditorSuper(const EToolkitMode::Type Mode, const TSharedPtr<class IToolkitHost>& InitToolkitHost, class URigVMBlueprint* InRigVMBlueprint) override { return IControlRigNewEditor::InitRigVMEditor(Mode, InitToolkitHost, InRigVMBlueprint); }
+	virtual void InitRigVMEditor(const EToolkitMode::Type Mode, const TSharedPtr< class IToolkitHost >& InitToolkitHost, FRigVMAssetInterfacePtr InRigVMBlueprint) override { return FControlRigBaseEditor::InitRigVMEditorImpl(Mode, InitToolkitHost, InRigVMBlueprint); }
+	virtual void InitRigVMEditorSuper(const EToolkitMode::Type Mode, const TSharedPtr<class IToolkitHost>& InitToolkitHost, FRigVMAssetInterfacePtr InRigVMBlueprint) override { return IControlRigNewEditor::InitRigVMEditor(Mode, InitToolkitHost, InRigVMBlueprint); }
 
 	virtual const FName GetEditorAppName() const override { return FControlRigBaseEditor::GetEditorAppNameImpl(); }
 	virtual const FName GetEditorModeName() const override { return FControlRigBaseEditor::GetEditorModeNameImpl(); }
@@ -30,8 +33,11 @@ public:
 	virtual TSharedRef<const IRigVMEditor> SharedRigVMEditorRef() const override { return StaticCastSharedRef<const IRigVMEditor>(SharedThis(this)); }
 	
 	virtual bool IsControlRigNewEditor() const { return true; };
-	virtual URigVMBlueprint* GetRigVMBlueprint() const { return IControlRigNewEditor::GetRigVMBlueprint(); }
+	virtual FRigVMAssetInterfacePtr GetRigVMAssetInterface() const override { return IControlRigNewEditor::GetRigVMAssetInterface(); }
+	FControlRigAssetInterfacePtr GetControlRigAssetInterface() { return GetRigVMAssetInterface().GetObject(); }
+	FControlRigAssetInterfacePtr GetControlRigAssetInterface() const { return GetRigVMAssetInterface().GetObject(); }
 	virtual URigVMHost* GetRigVMHost() const { return FRigVMEditorBase::GetRigVMHost(); }
+	virtual bool IsEditorInitialized() const override { return bRigVMEditorInitialized; }
 	virtual TSharedRef<FUICommandList> GetToolkitCommands() { return IControlRigNewEditor::GetToolkitCommands(); }
 	virtual FPreviewScene* GetPreviewScene() { return &PreviewScene; }
 	virtual bool IsDetailsPanelRefreshSuspended() const { return IControlRigNewEditor::IsDetailsPanelRefreshSuspended(); }
@@ -47,7 +53,6 @@ public:
 	virtual URigVMController* GetFocusedController() const { return IControlRigNewEditor::GetFocusedController(); }
 	virtual URigVMGraph* GetFocusedModel() const { return IControlRigNewEditor::GetFocusedModel(); }
 	virtual TArray<FName> GetLastEventQueue() const override { return LastEventQueue; }
-
 
 	// FRigVMEditorBase interface
 	virtual UObject* GetOuterForHost() const override { return GetOuterForHostImpl();}
@@ -113,6 +118,8 @@ protected:
 
 	virtual void BindCommands() override { return FControlRigBaseEditor::BindCommandsImpl(); }
 	virtual void BindCommandsSuper() override { return IControlRigNewEditor::BindCommands(); }
+	virtual void UnbindCommands() override { return FControlRigBaseEditor::UnbindCommandsImpl(); }
+	virtual void UnbindCommandsSuper() override { return IControlRigNewEditor::UnbindCommands(); }
 	virtual FMenuBuilder GenerateBulkEditMenu() override { return FControlRigBaseEditor::GenerateBulkEditMenuImpl(); }
 	virtual FMenuBuilder GenerateBulkEditMenuSuper() override { return IControlRigNewEditor::GenerateBulkEditMenu(); }
 
@@ -126,6 +133,10 @@ protected:
 
 	// FBaseToolKit overrides
 	virtual void CreateEditorModeManager() override { return FControlRigBaseEditor::CreateEditorModeManagerImpl(); }
+
+	//~ Begin IRigVMEditor interface
+	virtual void InitToolMenuContext(FToolMenuContext& MenuContext) override;
+	//~ End IRigVMEditor interface
 
 private:
 	/** Fill the toolbar with content */
@@ -154,8 +165,8 @@ private:
 
 	virtual void GenerateEventQueueMenuContent(FMenuBuilder& MenuBuilder) override { return FControlRigBaseEditor::GenerateEventQueueMenuContentImpl(MenuBuilder); }
 
-	virtual void HandleRefreshEditorFromBlueprint(URigVMBlueprint* InBlueprint) override { return FControlRigBaseEditor::HandleRefreshEditorFromBlueprintImpl(InBlueprint); }
-	virtual void HandleRefreshEditorFromBlueprintSuper(URigVMBlueprint* InBlueprint) override { return IControlRigNewEditor::HandleRefreshEditorFromBlueprint(InBlueprint); }
+	virtual void HandleRefreshEditorFromBlueprint(FRigVMAssetInterfacePtr InBlueprint) override { return FControlRigBaseEditor::HandleRefreshEditorFromBlueprintImpl(InBlueprint); }
+	virtual void HandleRefreshEditorFromBlueprintSuper(FRigVMAssetInterfacePtr InBlueprint) override { return IControlRigNewEditor::HandleRefreshEditorFromBlueprint(InBlueprint); }
 
 	
 	/** delegate for changing property */

@@ -41,7 +41,7 @@
 #include "Tasks/Pipe.h"
 
 
-namespace mu
+namespace UE::Mutable::Private
 {
 	class ASTOpParameter;
 	class FLayout;
@@ -52,16 +52,20 @@ namespace mu
 	class NodeColourSwitch;
 	class NodeColourTable;
 	class NodeColourVariation;
+	class NodeColorToSRGB;
+	class NodeColourMaterialBreak;
 	class NodeImageBinarise;
 	class NodeImageColourMap;
 	class NodeImageConditional;
 	class NodeImageConstant;
 	class NodeImageFormat;
+	class NodeImageFromMaterialParameter;
 	class NodeImageInterpolate;
 	class NodeImageInvert;
 	class NodeImageLayer;
 	class NodeImageLayerColour;
 	class NodeImageLuminance;
+	class NodeImageMaterialBreak;
 	class NodeImageMipmap;
 	class NodeImageMultiLayer;
 	class NodeImageNormalComposite;
@@ -74,6 +78,13 @@ namespace mu
 	class NodeImageTable;
 	class NodeImageTransform;
 	class NodeImageVariation;
+	class NodeMaterial;
+	class NodeMaterialBreak;
+	class NodeMaterialConstant;
+	class NodeMaterialTable;
+	class NodeMaterialSwitch;
+	class NodeMaterialVariation;
+	class NodeMaterialParameter;
 	class NodeMeshApplyPose;
 	class NodeMeshClipDeform;
 	class NodeMeshClipMorphPlane;
@@ -97,15 +108,17 @@ namespace mu
 	class NodeScalarSwitch;
 	class NodeScalarTable;
 	class NodeScalarVariation;
+	class NodeScalarMaterialBreak;
 	class NodeStringConstant;
 	class NodeStringParameter;
 	class NodeMatrix;
 	class NodeMatrixConstant;
 	class NodeMatrixParameter;
+	class NodeMaterialParameter;
 	struct FObjectState;
 	struct FProgram;
 
-    /** Converts mu::Node graphs into ASTOp graphs. */
+    /** Converts UE::Mutable::Private::Node graphs into ASTOp graphs. */
     class CodeGenerator
     {
 		
@@ -445,6 +458,9 @@ namespace mu
 			uint64 LayoutBlockId = FLayoutBlock::InvalidBlockId;
 			TSharedPtr<const FLayout> LayoutToApply;
 
+			/**(Optional) Parameter Descriptor of the material where this image belongs. */
+			FParameterDesc MaterialParameter;
+
 			friend FORCEINLINE uint32 GetTypeHash(const FImageGenerationOptions& InKey)
 			{
 				uint32 KeyHash = GetTypeHash((FGenericGenerationOptions&)InKey);
@@ -464,6 +480,7 @@ namespace mu
 		struct FImageGenerationResult
 		{
 			Ptr<ASTOp> op;
+			bool Parameter = false;
 		};
 
 		/** */
@@ -521,6 +538,10 @@ namespace mu
 		void GenerateImage_Variation(const FImageGenerationOptions&, FImageGenerationResult&, const NodeImageVariation*);
 		void GenerateImage_NormalComposite(const FImageGenerationOptions&, FImageGenerationResult&, const NodeImageNormalComposite*);
 		void GenerateImage_Transform(const FImageGenerationOptions&, FImageGenerationResult&, const NodeImageTransform*);
+		void GenerateImage_MaterialBreak(const FImageGenerationOptions&, FImageGenerationResult&, const NodeImageMaterialBreak*);
+		void GenerateImage_FromMaterialParameter(const FImageGenerationOptions&, FImageGenerationResult&, const NodeImageFromMaterialParameter*);
+
+    	void GenerateCrop(const FImageGenerationOptions& Options, FImageGenerationResult& Result, const NodeImage&);
 
 		/** */
 		TSharedPtr<FImage> GenerateMissingImage(EImageFormat);
@@ -548,6 +569,53 @@ namespace mu
 
 		/** Generate all the operations to apply the block patching on top of the BlockOp, and masking with PatchMask. */
 		Ptr<ASTOp> GenerateImageBlockPatch(Ptr<ASTOp> BlockOp, const NodeModifierSurfaceEdit::FTexture&, TSharedPtr<FImage> PatchMask, Ptr<ASTOp> ConditionOp, const FImageGenerationOptions&);
+
+		//-----------------------------------------------------------------------------------------
+		// Materials	
+
+		/** Options that affect the generation of Materials. It is like list of what required data we want while parsing down the material node graph. */
+		struct FMaterialGenerationOptions : public FGenericGenerationOptions
+		{
+			/** The id of the component that we are currently generating. */
+			int32 ComponentId = -1;
+
+			/** The LOD being generated. */
+			int32 LODIndex = -1;
+
+			/** */
+			CompilerOptions::TextureLayoutStrategy ImageLayoutStrategy = CompilerOptions::TextureLayoutStrategy::None;
+
+			/** If different than {0,0} this is the mandatory size of the image that needs to be generated. */
+			UE::Math::TIntVector2<int32> RectSize = { 0, 0 };
+
+			/** Layout block that we are trying to generate if any. */
+			uint64 LayoutBlockId = FLayoutBlock::InvalidBlockId;
+			TSharedPtr<const FLayout> LayoutToApply;
+		};
+
+		/** */
+		struct FMaterialGenerationResult
+		{
+			Ptr<ASTOp> op;
+		};
+
+		typedef TMap<FGeneratedCacheKey, FMaterialGenerationResult> FGeneratedMaterialsMap;
+		struct FGeneratedMaterials
+		{
+			UE::FMutex Mutex;
+			FGeneratedMaterialsMap Map;
+		};
+		FGeneratedMaterials GeneratedMaterials;
+
+		void GenerateMaterial(const FMaterialGenerationOptions&, FMaterialGenerationResult& result, const Ptr<const NodeMaterial>& node);
+		void GenerateMaterial_Constant(const FMaterialGenerationOptions&, FMaterialGenerationResult& result, const NodeMaterialConstant* node);
+		void GenerateMaterial_Switch(const FMaterialGenerationOptions&, FMaterialGenerationResult& result, const NodeMaterialSwitch* node);
+		void GenerateMaterial_Table(const FMaterialGenerationOptions&, FMaterialGenerationResult& result, const NodeMaterialTable* node);
+		void GenerateMaterial_Variation(const FMaterialGenerationOptions&, FMaterialGenerationResult& result, const NodeMaterialVariation* node);
+		void GenerateMaterial_Parameter(const FMaterialGenerationOptions&, FMaterialGenerationResult& result, const NodeMaterialParameter* node);
+
+		/** */
+		Ptr<ASTOp> GenerateMissingMaterialCode(const TCHAR* strWhere, const void* ErrorContext);
 
         //-----------------------------------------------------------------------------------------
         // Meshes
@@ -588,7 +656,7 @@ namespace mu
 			* layout blocks will be clamped to fit the one with more vertices belonging to the UV island.
 			* Mainly used to keep consistent layouts when reusing textures between LODs. 
 			*/
-			bool bClampUVIslands = false;
+			bool bClampUVIslands = true;
 
 			/** If true, UVs will be normalized. Normalize UVs should be done in cases where we operate with Images and Layouts */
 			bool bNormalizeUVs = false;
@@ -609,21 +677,84 @@ namespace mu
 
 		using FMeshOptionsTask = UE::Tasks::TTask<CodeGenerator::FMeshGenerationDynamicOptions>;
 
-		struct FSharedMeshOptions
+		struct FBaseMeshResultOptions
 		{
-			/** Use this mutex to control acces to the SharedMeshOptionsMap attribute from any thread.
+			/** Use this mutex to control access to the BaseMeshOptions attribute from any thread.
 			* The task dependency will make sure that the actual order for data insert and retrieval is correct, but unrelated data can be added while
 			* unrelated data is being retrieved so we need the mutex.
 			*/
 			UE::FMutex Mutex;
 
-			/** Store the mesh generation data for surfaces that we intend to share across LODs.
-			* The key is the SharedSurfaceId.
+			/** Store the mesh generation data for edits that we intend to share across LODs.
+			* The key is the combination of the SharedSurfaceGuid of the surface.
 			*/
-			TMap<int32, FMeshGenerationResult> Map;
+			TMap<FGuid, FMeshGenerationResult> Map;
+		};
+		FBaseMeshResultOptions BaseMeshOptions;
+
+		struct FExtraLayoutsResultOptions
+		{
+			/** Use this mutex to control access to the ExtraLayoutsOptions attribute from any thread.
+			* The task dependency will make sure that the actual order for data insert and retrieval is correct, but unrelated data can be added while
+			* unrelated data is being retrieved so we need the mutex.
+			*/
+			UE::FMutex Mutex;
+
+			struct FExtraLayoutsKey
+			{
+				FGuid BaseSurfaceGuid;
+				FGuid EditGuid;
+
+				friend FORCEINLINE uint32 GetTypeHash(const FExtraLayoutsKey& InKey)
+				{
+					return HashCombineFast(GetTypeHash(InKey.BaseSurfaceGuid), GetTypeHash(InKey.EditGuid));
+				}
+
+				FORCEINLINE bool operator==(const FExtraLayoutsKey& Other) const = default;
+			};
+
+			/** Store the mesh generation data for edits that we intend to share across LODs.
+			* The key is the combination of the BaseSurfaceGuid and the ModifierGuid.
+			*/
+			TMap<FExtraLayoutsKey, FMeshGenerationResult::FExtraLayouts> Map;
 		};
 
-		FSharedMeshOptions SharedMeshOptions;
+		FExtraLayoutsResultOptions ExtraLayoutsOptions;
+
+		struct FSharedSurfaceResultOptions
+		{
+			/** Use this mutex to control access to the SharedSurfaceOptions attribute from any thread.
+			* The task dependency will make sure that the actual order for data insert and retrieval is correct, but unrelated data can be added while
+			* unrelated data is being retrieved so we need the mutex.
+			*/
+			UE::FMutex Mutex;
+
+			struct FSharedSurfaceResult
+			{
+				TArray<Ptr<ASTOp>> LayoutOps;
+			};
+
+			struct FSharedSurfaceResultKey
+			{
+				FGuid BaseSurfaceGuid;
+				FGuid CombinedGuid;
+
+				friend FORCEINLINE uint32 GetTypeHash(const FSharedSurfaceResultKey& InKey)
+				{
+					return HashCombineFast(GetTypeHash(InKey.BaseSurfaceGuid), GetTypeHash(InKey.CombinedGuid));
+				}
+
+				FORCEINLINE bool operator==(const FSharedSurfaceResultKey& Other) const = default;
+			};
+
+			/** Store the generated layout operations that we intend to share across LODs.
+			* The key is the combination of the BaseSurfaceGuid and the combination of all ModifierGuids 
+			* affecting this surface.
+			*/
+			TMap<FSharedSurfaceResultKey, FSharedSurfaceResult> Map;
+		};
+
+		FSharedSurfaceResultOptions SharedSurfaceOptions;
 
 		/** This struct contains the generation state that can only be accessed when generating constant layouts.
 		* It should only be accessed after locking the included mutex.
@@ -757,6 +888,7 @@ namespace mu
 		void GenerateScalar_Arithmetic(FScalarGenerationResult&, const FGenericGenerationOptions&, const Ptr<const NodeScalarArithmeticOperation>&);
 		void GenerateScalar_Variation(FScalarGenerationResult&, const FGenericGenerationOptions&, const Ptr<const NodeScalarVariation>&);
 		void GenerateScalar_Table(FScalarGenerationResult&, const FGenericGenerationOptions&, const Ptr<const NodeScalarTable>&);
+		void GenerateScalar_MaterialBreak(FScalarGenerationResult&, const FGenericGenerationOptions&, const Ptr<const NodeScalarMaterialBreak>&);
 		Ptr<ASTOp> GenerateMissingScalarCode(const TCHAR* strWhere, float value, const void* errorContext);
 
 		//-----------------------------------------------------------------------------------------
@@ -782,7 +914,9 @@ namespace mu
 		void GenerateColor_FromScalars(FColorGenerationResult&, const FGenericGenerationOptions&, const Ptr<const NodeColourFromScalars>&);
 		void GenerateColor_Arithmetic(FColorGenerationResult&, const FGenericGenerationOptions&, const Ptr<const NodeColourArithmeticOperation>&);
 		void GenerateColor_Variation(FColorGenerationResult&, const FGenericGenerationOptions&, const Ptr<const NodeColourVariation>&);
+		void GenerateColor_ToSRGB(FColorGenerationResult&, const FGenericGenerationOptions&, const Ptr<const NodeColorToSRGB>&);
 		void GenerateColor_Table(FColorGenerationResult&, const FGenericGenerationOptions&, const Ptr<const NodeColourTable>&);
+		void GenerateColor_MaterialBreak(FColorGenerationResult&, const FGenericGenerationOptions&, const Ptr<const NodeColourMaterialBreak>&);
 		Ptr<ASTOp> GenerateMissingColourCode(const TCHAR* strWhere, const void* errorContext);
 
 		//-----------------------------------------------------------------------------------------
@@ -868,9 +1002,9 @@ namespace mu
 			const FMeshGenerationStaticOptions&,
 			FMeshOptionsTask DynamicOptionsTask,
 			FMeshTask BaseTask,
-			int32 SharedSurfaceId,
+			FGuid SharedSurfaceId,
 			const void* ErrorContext,
-			const NodeMeshConstant* OriginalMeshNode);
+			const NodeMesh* OriginalMeshNode);
 
 		Ptr<ASTOp> ApplyImageBlockModifiers(
 			const TArray<FirstPassGenerator::FModifier>&, 
@@ -942,7 +1076,7 @@ namespace mu
 		}
         else if (ColIndex < 0)
         {
-            ErrorLog->Add("Table column not found.", ELMT_ERROR, node.GetMessageContext());
+            ErrorLog->Add("Table column not found.", ELMT_INFO, node.GetMessageContext());
             return nullptr;
         }
 
@@ -1016,7 +1150,7 @@ namespace mu
 		}
         else if (ColIndex < 0)
         {
-            ErrorLog->Add("Table column not found.", ELMT_ERROR, node.GetMessageContext());
+            ErrorLog->Add("Table column not found.", ELMT_INFO, node.GetMessageContext());
             return;
         }
 

@@ -3,7 +3,6 @@
 #include "Graph/MovieGraphDefaultRenderer.h"
 #include "Graph/MovieGraphPipeline.h"
 #include "Graph/MovieGraphConfig.h"
-#include "Graph/Nodes/MovieGraphBurnInNode.h"
 #include "Graph/Nodes/MovieGraphDebugNode.h"
 #include "Graph/Nodes/MovieGraphGlobalGameOverrides.h"
 #include "Graph/Nodes/MovieGraphRenderLayerNode.h"
@@ -11,7 +10,6 @@
 #include "Graph/Nodes/MovieGraphGlobalGameOverrides.h"
 #include "Graph/Nodes/MovieGraphDebugNode.h"
 #include "Graph/Nodes/MovieGraphCameraNode.h"
-#include "Graph/Nodes/MovieGraphUIRendererNode.h"
 #include "MovieRenderPipelineCoreModule.h"
 #include "RenderingThread.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -32,6 +30,8 @@
 #include "Materials/MaterialInterface.h"
 #include "RendererInterface.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MovieGraphDefaultRenderer)
+
 void UMovieGraphDefaultRenderer::SetupRenderingPipelineForShot(UMoviePipelineExecutorShot* InShot)
 {
 
@@ -43,8 +43,11 @@ void UMovieGraphDefaultRenderer::SetupRenderingPipelineForShot(UMoviePipelineExe
 	{
 		TSubclassOf<UMovieGraphRenderPassNode> ClassType;
 
-		/** Maps a named branch to the specific render pass node that is assigned to render it. */
-		TMap<FMovieGraphRenderDataIdentifier, TWeakObjectPtr<UMovieGraphRenderPassNode>> BranchRenderers;
+		/**
+		 * Maps a named branch to the specific render pass nodes that are assigned to render it. Typically there is only one render pass node of a
+		 * given class type in the same branch; however, there are exceptions when node instance names are used (eg, burn-in nodes).
+		 */
+		TMap<FMovieGraphRenderDataIdentifier, TArray<TWeakObjectPtr<UMovieGraphRenderPassNode>>> BranchRenderers;
 	};
 
 	TArray<FMovieGraphPass> OutputPasses;
@@ -101,7 +104,6 @@ void UMovieGraphDefaultRenderer::SetupRenderingPipelineForShot(UMoviePipelineExe
 
 		for (UMovieGraphRenderPassNode* RenderPassNode : Renderers)
 		{
-
 			FMovieGraphPass* ExistingPass = OutputPasses.FindByPredicate([RenderPassNode](const FMovieGraphPass& Pass)
 				{ return Pass.ClassType == RenderPassNode->GetClass(); });
 			
@@ -117,7 +119,7 @@ void UMovieGraphDefaultRenderer::SetupRenderingPipelineForShot(UMoviePipelineExe
 
 			IdentifierToLayerIndex.Add(Identifier, RenderLayerIndex++);
 			
-			ExistingPass->BranchRenderers.Add(Identifier, RenderPassNode);
+			ExistingPass->BranchRenderers.FindOrAdd(Identifier).Add(RenderPassNode);
 		}
 	}
 
@@ -132,26 +134,28 @@ void UMovieGraphDefaultRenderer::SetupRenderingPipelineForShot(UMoviePipelineExe
 		
 		FMovieGraphRenderPassSetupData SetupData;
 		SetupData.Renderer = this;
-		//UE_LOG(LogMovieRenderPipeline, Warning, TEXT("\tRenderer Class: %s"), *Pass.ClassType->GetName());
-		for (const TTuple<FMovieGraphRenderDataIdentifier, TWeakObjectPtr<UMovieGraphRenderPassNode>>& BranchRenderer : Pass.BranchRenderers)
+		
+		for (const TTuple<FMovieGraphRenderDataIdentifier, TArray<TWeakObjectPtr<UMovieGraphRenderPassNode>>>& BranchRenderer : Pass.BranchRenderers)
 		{
-			for (int32 CameraIndex = 0; CameraIndex < CameraIndexes.Num(); CameraIndex++)
+			// Generate setup data for every render node / camera combination
+			for (const TWeakObjectPtr<UMovieGraphRenderPassNode>& RenderNode : BranchRenderer.Value)
 			{
-				FMovieGraphRenderPassLayerData& LayerData = SetupData.Layers.AddDefaulted_GetRef();
-				LayerData.BranchName = BranchRenderer.Key.RootBranchName;
-				LayerData.LayerName = BranchRenderer.Key.LayerName;
-				LayerData.LayerIndex = *IdentifierToLayerIndex.Find(BranchRenderer.Key);
-				LayerData.RenderPassNode = BranchRenderer.Value;
-				// Result could be -1 or 0...n
-				LayerData.CameraIndex = CameraIndexes[CameraIndex]; 
-				LayerData.NumCameras = CameraIndexes.Num();
+				for (int32 CameraIndex = 0; CameraIndex < CameraIndexes.Num(); CameraIndex++)
+				{
+					FMovieGraphRenderPassLayerData& LayerData = SetupData.Layers.AddDefaulted_GetRef();
+					LayerData.BranchName = BranchRenderer.Key.RootBranchName;
+					LayerData.LayerName = BranchRenderer.Key.LayerName;
+					LayerData.LayerIndex = *IdentifierToLayerIndex.Find(BranchRenderer.Key);
+					LayerData.RenderPassNode = RenderNode;
+					// Result could be -1 or 0...n
+					LayerData.CameraIndex = CameraIndexes[CameraIndex]; 
+					LayerData.NumCameras = CameraIndexes.Num();
 				
-				// We provide the name here so that the setup functions of the renderers can create RenderLayerIdentifiers.
-				UE::MovieGraph::DefaultRenderer::FCameraInfo CameraInfo = GetCameraInfo(LayerData.CameraIndex);
-				LayerData.CameraName = CameraInfo.CameraName;
+					// We provide the name here so that the setup functions of the renderers can create RenderLayerIdentifiers.
+					UE::MovieGraph::DefaultRenderer::FCameraInfo CameraInfo = GetCameraInfo(LayerData.CameraIndex);
+					LayerData.CameraName = CameraInfo.CameraName;
+				}
 			}
-				
-			// UE_LOG(LogMovieRenderPipeline, Warning, TEXT("\t\tBranch Name: %s"), *LayerBranchName.ToString());
 		}
 
 		UMovieGraphRenderPassNode* RenderPassCDO = Pass.ClassType->GetDefaultObject<UMovieGraphRenderPassNode>();
@@ -230,6 +234,7 @@ void UMovieGraphDefaultRenderer::AddReferencedObjects(UObject* InThis, FReferenc
 
 void UMovieGraphDefaultRenderer::Render(const FMovieGraphTimeStepData& InTimeStepData)
 {
+	// Flush built-in systems before we render anything. This maximizes the likelihood that the data is prepared for when
 	// the render thread uses it.
 	FlushAsyncEngineSystems(InTimeStepData.EvaluatedConfig);
 
@@ -625,8 +630,8 @@ TArray<FMovieGraphImagePreviewData> UMovieGraphDefaultRenderer::GetPreviewData()
 	{
 		const FString RendererName = RenderTarget.Key.Identifier.RendererName;
 		
-		// Skip the burn-in and widget renderer outputs. They clog up the preview window and seeing them doesn't provide any value.
-		if ((RendererName == UMovieGraphBurnInNode::RendererName) || (RendererName == UMovieGraphUIRendererNode::RendererName))
+		// Skip render targets that have opted out of showing in the preview window.
+		if (!RenderTarget.Key.RenderInitParams.bIncludeInPreviewWindow)
 		{
 			continue;
 		}

@@ -21,6 +21,8 @@ struct FDBufferTextures;
 struct FMinimalSceneTextures;
 struct FScreenPassTexture;
 struct FTextureRenderTargetBinding;
+class FDecalVisibilityTaskData;
+class FInstanceCullingManager;
 
 BEGIN_SHADER_PARAMETER_STRUCT(FSubstrateCommonParameters, )
 	SHADER_PARAMETER(uint32, MaxBytesPerPixel)
@@ -86,23 +88,6 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FSubstratePublicGlobalUniformParameters, RE
 	SHADER_PARAMETER_STRUCT_INCLUDE(FSubstratePublicParameters, Public)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
-// This must map to the SUBSTRATE_TILE_TYPE defines.
-enum ESubstrateTileType : uint32
-{
-	ESimple								= SUBSTRATE_TILE_TYPE_SIMPLE,
-	ESingle								= SUBSTRATE_TILE_TYPE_SINGLE,
-	EComplex							= SUBSTRATE_TILE_TYPE_COMPLEX,
-	EComplexSpecial						= SUBSTRATE_TILE_TYPE_COMPLEX_SPECIAL,
-	EOpaqueRoughRefraction				= SUBSTRATE_TILE_TYPE_ROUGH_REFRACT,
-	EOpaqueRoughRefractionSSSWithout	= SUBSTRATE_TILE_TYPE_ROUGH_REFRACT_SSS_WITHOUT,
-	EDecalSimple						= SUBSTRATE_TILE_TYPE_DECAL_SIMPLE,
-	EDecalSingle						= SUBSTRATE_TILE_TYPE_DECAL_SINGLE,
-	EDecalComplex						= SUBSTRATE_TILE_TYPE_DECAL_COMPLEX,
-	ECount
-};
-
-const TCHAR* ToString(ESubstrateTileType Type);
-
 struct FSubstrateSceneData
 {
 	// Track max BytesPerPixel / ClosurePerPixel amoung all views
@@ -112,7 +97,8 @@ struct FSubstrateSceneData
 	// Track max BytesPerPixel / ClosurePerPixel ever encountered since the scene was created
 	uint32 PersistentMaxBytesPerPixel = 0;
 	uint32 PersistentMaxClosurePerPixel = 0;
-	bool bUsesComplexSpecialRenderPath = false;
+	uint8 UsesTileTypeMask = 0;
+	bool bUsesAnisotropy = false;
 
 	// Current max BytesPerPixel / ClosurePerPixel
 	uint32 EffectiveMaxBytesPerPixel = 0;
@@ -161,8 +147,9 @@ struct FSubstrateViewData
 	uint32 MaxClosurePerPixel = 0;
 	uint32 MaxBytesPerPixel = 0;
 
-	// True if any material requires the complex special path (e.g. glints or SpecularLUT)
-	bool bUsesComplexSpecialRenderPath = 0;
+	// Visible/Active tile type mask (1 bit per tile type)
+	uint8 UsesTileTypeMask = 0;
+	bool bUsesAnisotropy = false;
 
 	FIntPoint TileCount  = FIntPoint(0, 0);
 	uint32    TileEncoding = SUBSTRATE_TILE_ENCODING_16BITS;
@@ -229,8 +216,12 @@ constexpr uint32 StencilBit_ComplexSpecial	= 0x80; // In sync with SceneRenderTa
 
 FIntPoint GetSubstrateTextureResolution(const FViewInfo& View, const FIntPoint& InResolution);
 uint32 GetSubstrateMaxClosureCount(const FViewInfo& View);
+UE_DEPRECATED(5.7, "Please, use the GetSubstrateUsesTileType() function instead")	
 bool GetSubstrateUsesComplexSpecialPath(const FViewInfo& View);
+bool GetSubstrateUsesAnisotropy(const FViewInfo& View);
 bool UsesSubstrateMaterialBuffer(EShaderPlatform In);
+bool UsesStochasticLightingClassification(EShaderPlatform InPlatform);
+bool GetSubstrateUsesTileType(const FViewInfo& View, ESubstrateTileType TileType);
 
 void InitialiseSubstrateFrameSceneData(FRDGBuilder& GraphBuilder, FSceneRenderer& SceneRenderer);
 
@@ -246,10 +237,11 @@ void BindSubstratePublicGlobalUniformParameters(FRDGBuilder& GraphBuilder, const
 TRDGUniformBufferRef<FSubstratePublicGlobalUniformParameters> CreatePublicGlobalUniformBuffer(FRDGBuilder& GraphBuilder, FSubstrateSceneData* SubstrateScene);
 
 void AddSubstrateMaterialClassificationPass(FRDGBuilder& GraphBuilder, const FMinimalSceneTextures& SceneTextures, const FDBufferTextures& DBufferTextures, const TArray<FViewInfo>& Views);
-void AddSubstrateDBufferPass(FRDGBuilder& GraphBuilder, const FMinimalSceneTextures& SceneTextures, const FDBufferTextures& DBufferTextures, const TArray<FViewInfo>& Views);
+void AddSubstrateDBufferPass(FRDGBuilder& GraphBuilder, const FSceneTextures& SceneTextures, const FDBufferTextures& DBufferTextures, const TArray<FViewInfo>& Views);
 
 void AddSubstrateStencilPass(FRDGBuilder& GraphBuilder, const TArray<FViewInfo>& Views, const FMinimalSceneTextures& SceneTextures);
 void AddSubstrateSampleMaterialPass(FRDGBuilder& GraphBuilder, const FScene* Scene, const FMinimalSceneTextures& SceneTextures, const TArray<FViewInfo>& Views);
+void AddSubstrateMaterialClassificationIndirectArgsPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, ERDGPassFlags ComputePassFlags);
 
 void AddSubstrateOpaqueRoughRefractionPasses(
 	FRDGBuilder& GraphBuilder,
@@ -291,5 +283,18 @@ uint32 TileTypeDispatchIndirectArgOffset(const ESubstrateTileType Type);
 bool IsStochasticLightingActive(EShaderPlatform In);
 
 uint32 GetClosureTileIndirectArgsOffset(uint32 InDownsampleFactor);
+
+void AddSubstrateDBufferBasePass(
+	FRDGBuilder& GraphBuilder, 
+	TArray<FViewInfo>& Views, 
+	const FSceneTextures& InSceneTextures,
+	FDBufferTextures& DBufferTextures, 
+	FDecalVisibilityTaskData* DecalVisibility, 
+	FInstanceCullingManager& InstanceCullingManager, 
+	const FSubstrateSceneData& SubstrateSceneData);
+
+
+class FSubstrateTileType : SHADER_PERMUTATION_INT("SUBSTRATE_TILETYPE", 4);
+bool ShouldCompileSubstrateTileTypePermutations(const int32 SubstrateTileType, const EShaderPlatform Platform);
 
 }; // namespace Substrate

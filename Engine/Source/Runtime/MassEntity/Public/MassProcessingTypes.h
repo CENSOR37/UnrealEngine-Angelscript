@@ -5,6 +5,7 @@
 #include "StructUtils/StructUtilsTypes.h"
 #include "StructUtils/InstancedStruct.h"
 #include "Templates/SubclassOf.h"
+#include "MassEntityMacros.h"
 #include "MassProcessingTypes.generated.h"
 
 #define UE_API MASSENTITY_API
@@ -12,10 +13,6 @@
 #ifndef MASS_DO_PARALLEL
 #define MASS_DO_PARALLEL !UE_SERVER
 #endif // MASS_DO_PARALLEL
-
-#ifndef WITH_MASSENTITY_DEBUG
-#define WITH_MASSENTITY_DEBUG (!(UE_BUILD_SHIPPING || UE_BUILD_SHIPPING_WITH_EDITOR || UE_BUILD_TEST) && WITH_STRUCTUTILS_DEBUG && 1)
-#endif
 
 struct FMassEntityManager;
 class UMassProcessor;
@@ -117,6 +114,7 @@ public:
 	/** Adds InProcessor(s) to Processors without any additional checks */
 	UE_API void AppendProcessor(UMassProcessor& InProcessor);
 	UE_API void AppendProcessors(TArrayView<TObjectPtr<UMassProcessor>> InProcessors);
+	UE_API void AppendProcessors(TArray<TObjectPtr<UMassProcessor>>&& InProcessors);
 
 	/** @return true if the given processor has indeed been added, i.e. will return false if Processor was already part of the pipeline. */
 	UE_API bool AppendUniqueProcessor(UMassProcessor& Processor);
@@ -142,6 +140,12 @@ public:
 	TArray<TObjectPtr<UMassProcessor>>&& MoveProcessorsArray();
 
 	UE_API friend uint32 GetTypeHash(const FMassRuntimePipeline& Instance);
+
+	/**
+	 * Sorts processors aggregates in Processors array so that the ones with higher ExecutionPriority are executed first
+	 * The function will also remove nullptrs, if any, before sorting.
+	 */
+	UE_API void SortByExecutionPriority();
 
 	//-----------------------------------------------------------------------------
 	// DEPRECATED

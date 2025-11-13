@@ -463,11 +463,16 @@ RENDERCORE_API bool PlatformGPUSceneUsesUniformBufferView(const FStaticShaderPla
 	return IsMobilePlatform(Platform) && FDataDrivenShaderPlatformInfo::GetSupportsUniformBufferObjects(Platform);
 }
 
+RENDERCORE_API bool MobileAllowFramebufferFetch(const FStaticShaderPlatform Platform)
+{
+	return FReadOnlyCVARCache::MobileAllowFramebufferFetch(Platform);
+}
+
 RENDERCORE_API bool MobileRequiresSceneDepthAux(const FStaticShaderPlatform Platform)
 {
 	const bool bMobileHDR = IsMobileHDR();
 
-	if (!MobileUsesFullDepthPrepass(Platform))
+	if (MobileAllowFramebufferFetch(Platform) && !MobileUsesFullDepthPrepass(Platform))
 	{
 		// SceneDepthAux is used on tiled GPUs (iOS, Android) with forward shading and on iOS only with deferred
 		if (IsMetalMobilePlatform(Platform))
@@ -481,16 +486,6 @@ RENDERCORE_API bool MobileRequiresSceneDepthAux(const FStaticShaderPlatform Plat
 	}
 
 	return false;
-}
-
-RENDERCORE_API bool MobileAllowFramebufferFetch(const FStaticShaderPlatform Platform)
-{
-	if (Platform == SP_OPENGL_ES3_1_ANDROID)
-	{
-		const static IConsoleVariable* CVarAllowFramebufferFetchOpenGL = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Mobile.AllowFramebufferFetchOpenGL"));
-		return CVarAllowFramebufferFetchOpenGL->GetBool();
-	}
-	return true;
 }
 
 RENDERCORE_API bool SupportsTextureCubeArray(ERHIFeatureLevel::Type FeatureLevel)
@@ -528,8 +523,8 @@ RENDERCORE_API bool AllowPerPixelShadingModels(const FStaticShaderPlatform Platf
 {
 	if (IsMobilePlatform(Platform))
 	{
-		static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Mobile.AllowPerPixelShadingModels"));
-		return CVar->GetValueOnAnyThread() != 0;
+		static FShaderPlatformCachedIniValue<int32> CVarAllowPerPixelShadingModels(TEXT("r.Mobile.AllowPerPixelShadingModels"));
+		return CVarAllowPerPixelShadingModels.Get(Platform) != 0;
 	}
 	return true;
 }
@@ -538,21 +533,22 @@ RENDERCORE_API uint32 GetPlatformShadingModelsMask(const FStaticShaderPlatform P
 {
 	if (IsMobilePlatform(Platform))
 	{
-		static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Mobile.ShadingModelsMask"));
-		return CVar->GetValueOnAnyThread();
+		static FShaderPlatformCachedIniValue<int32> CVarMobileShadingModelsMask(TEXT("r.Mobile.ShadingModelsMask"));
+		return static_cast<uint32>(CVarMobileShadingModelsMask.Get(Platform));
 	}
 	return 0xFFFFFFFF;
 }
 
 using ShaderPlatformMaskType = TStaticBitArray<EShaderPlatform::SP_NumPlatforms>;
 
-RENDERCORE_API ShaderPlatformMaskType GMobileAmbientOcclusionPlatformMask;
-
+// Only for a mobile ForwardShading
 RENDERCORE_API bool IsMobileAmbientOcclusionEnabled(const FStaticShaderPlatform Platform)
 {
-	return IsMobilePlatform(Platform) && (GMobileAmbientOcclusionPlatformMask[(int)Platform] || IsMobileDistanceFieldAOEnabled(Platform));
+	static FShaderPlatformCachedIniValue<bool> MobileAmbientOcclusionIniValue(TEXT("r.Mobile.AmbientOcclusion"));
+	return IsMobilePlatform(Platform) && MobileAmbientOcclusionIniValue.Get(Platform);
 }
 
+// Only for a mobile ForwardShading
 RENDERCORE_API bool AreMobileScreenSpaceReflectionsEnabled(const FStaticShaderPlatform Platform)
 {
 	static FShaderPlatformCachedIniValue<bool> MobileScreenSpaceReflectionsIniValue(TEXT("r.Mobile.ScreenSpaceReflections"));
@@ -589,11 +585,13 @@ RENDERCORE_API bool MobileForwardEnableClusteredReflections(const FStaticShaderP
 
 RENDERCORE_API bool MobileUsesShadowMaskTexture(const FStaticShaderPlatform Platform)
 {
-	const bool bMoveablePointOrSpotLightShadowsEnabled = (IsMobileMovableSpotlightShadowsEnabled(Platform) || FReadOnlyCVARCache::EnablePointLightShadows(Platform)) && MobileForwardEnableLocalLights(Platform);
+	const bool bMoveablePointOrSpotLightShadowsEnabledForward = !IsMobileDeferredShadingEnabled(Platform) &&
+		(IsMobileMovableSpotlightShadowsEnabled(Platform) || FReadOnlyCVARCache::EnablePointLightShadows(Platform)) && MobileForwardEnableLocalLights(Platform);
 	const bool bMobileCapsuleShadowsEnabled = IsMobileCapsuleDirectShadowsEnabled(Platform);
-	// Only distance field shadow needs to render shadow mask texture on mobile deferred, normal shadows need to be rendered separately because of handling lighting channels.
-	// Besides distance field shadow, with clustered lighting and shadow of local light enabled, shadows will render to shadow mask texture on mobile forward, lighting channels are handled in base pass shader.
-	return IsMobileDistanceFieldEnabled(Platform) || (!IsMobileDeferredShadingEnabled(Platform) && (bMobileCapsuleShadowsEnabled || bMoveablePointOrSpotLightShadowsEnabled));
+	const bool bMobileDistanceFieldEnabled = IsMobileDistanceFieldEnabled(Platform);
+	const bool bForcedDepthPrepass = FReadOnlyCVARCache::MobileEarlyZPass(Platform) == 1; 
+	// In case any of these feature are used force shadowmask path
+	return (bForcedDepthPrepass || bMobileDistanceFieldEnabled || bMobileCapsuleShadowsEnabled || bMoveablePointOrSpotLightShadowsEnabledForward);
 }
 
 // Whether to support more than 4 color attachments for GBuffer 
@@ -604,7 +602,7 @@ RENDERCORE_API bool MobileUsesExtenedGBuffer(FStaticShaderPlatform ShaderPlatfor
 		// maxDescriptorSetInputAttachments > 4
 		// maxColorAttachments > 4
 	// iOS: A8+
-	return (ShaderPlatform != SP_OPENGL_ES3_1_ANDROID) && false;
+	return (ShaderPlatform != SP_OPENGL_ES3_1_ANDROID) && MobileSupportsSM5MaterialNodes(ShaderPlatform);
 }
 
 // Required for shading models with a custom data
@@ -630,7 +628,23 @@ RENDERCORE_API bool MobileBasePassAlwaysUsesCSM(const FStaticShaderPlatform Plat
 
 RENDERCORE_API bool MobileUsesFullDepthPrepass(const FStaticShaderPlatform Platform)
 {
-	return MobileUsesShadowMaskTexture(Platform) || IsMobileAmbientOcclusionEnabled(Platform) || IsUsingDBuffers(Platform) || FReadOnlyCVARCache::MobileEarlyZPass(Platform) == 1;
+	const bool bForcedDepthPrepass = (FReadOnlyCVARCache::MobileEarlyZPass(Platform) == 1 || IsUsingDBuffers(Platform) || IsStencilForLODDitherEnabled(Platform));
+	if (!bForcedDepthPrepass) 
+	{
+		// Forward or single-pass deferred
+		if (!IsMobileDeferredShadingEnabled(Platform) || MobileAllowFramebufferFetch(Platform))
+		{
+			// Features that require full depth before lighting
+			return MobileUsesShadowMaskTexture(Platform) || IsMobileAmbientOcclusionEnabled(Platform);
+		}
+	}
+	return bForcedDepthPrepass;
+}
+
+RENDERCORE_API bool MobileSupportsSM5MaterialNodes(const FStaticShaderPlatform Platform)
+{
+	static FShaderPlatformCachedIniValue<bool> MobileSupportsSM5MaterialNodesIniValue(TEXT("r.Mobile.SupportsSM5MaterialNodes"));
+	return IsMobilePlatform(Platform) && (MobileSupportsSM5MaterialNodesIniValue.Get(Platform) != 0);
 }
 
 RENDERCORE_API bool ShouldForceFullDepthPass(const FStaticShaderPlatform Platform)
@@ -644,9 +658,7 @@ RENDERCORE_API bool ShouldForceFullDepthPass(const FStaticShaderPlatform Platfor
 		const bool bNaniteEnabled = UseNanite(Platform);
 		const bool bDBufferAllowed = IsUsingDBuffers(Platform);
 		const bool bVirtualTextureEnabled = UseVirtualTexturing(Platform);
-
-		static const auto StencilLODDitherCVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.StencilForLODDither"));
-		const bool bStencilLODDither = StencilLODDitherCVar->GetValueOnAnyThread() != 0;
+		const bool bStencilLODDither = IsStencilForLODDitherEnabled(Platform);
 
 		static const auto AOComputeCVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.AmbientOcclusion.Compute"));
 		const bool bAOCompute = AOComputeCVar->GetValueOnAnyThread() > 0;
@@ -791,9 +803,6 @@ RENDERCORE_API void RenderUtilsInit()
 	GRayTracingPlatformMask.Fill(false);
 	GRayTracingShadersPlatformMask.Fill(false);
 
-	static IConsoleVariable* MobileAmbientOcclusionCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Mobile.AmbientOcclusion"));
-	GMobileAmbientOcclusionPlatformMask.Fill(MobileAmbientOcclusionCVar && MobileAmbientOcclusionCVar->GetInt());
-
 #if WITH_EDITOR
 	ITargetPlatformManagerModule* TargetPlatformManager = GetTargetPlatformManager();
 	if (TargetPlatformManager)
@@ -834,8 +843,6 @@ RENDERCORE_API void RenderUtilsInit()
 					GSimpleSkyDiffusePlatformMask[ShaderPlatformIndex] = TargetPlatformSettings->ForcesSimpleSkyDiffuse();
 
 					GVelocityEncodeDepthPlatformMask[ShaderPlatformIndex] = TargetPlatformSettings->VelocityEncodeDepth();
-
-					GMobileAmbientOcclusionPlatformMask[ShaderPlatformIndex] = TargetPlatformSettings->UsesMobileAmbientOcclusion();
 				}
 			}
 
@@ -1034,6 +1041,15 @@ RENDERCORE_API void RenderUtilsInit()
 	else
 	{
 		UE_LOG(LogRendererCore, Log, TEXT("Ray tracing is disabled. Reason: disabled through project setting (r.RayTracing=0)."));
+	}
+
+	if (!FReadOnlyCVARCache::MobileAllowFramebufferFetch(GMaxRHIShaderPlatform))
+	{
+		GSupportsShaderFramebufferFetch = false;
+		GSupportsShaderMRTFramebufferFetch = false;
+		GSupportsShaderDepthStencilFetch = false;
+		GSupportsPixelLocalStorage = false;
+		GSupportsShaderFramebufferFetchProgrammableBlending = false;
 	}
 }
 
@@ -1243,8 +1259,8 @@ RENDERCORE_API bool PlatformSupportsVelocityRendering(const FStaticShaderPlatfor
 {
 	if (IsMobilePlatform(Platform))
 	{
-		// Enable velocity rendering if desktop Gen4 TAA is supported on mobile.
-		return SupportsGen4TAA(Platform);
+		// Enable velocity rendering if desktop Gen4 TAA is supported on mobile or we're performing direct OpenXR motion vector rendering for frame synthesis.
+		return SupportsGen4TAA(Platform) || PlatformSupportsOpenXRMotionVectors(Platform);
 	}
 
 	return true;
@@ -1331,6 +1347,24 @@ bool NaniteSkinnedMeshesSupported()
 	static const auto AllowSkinnedMeshes = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Nanite.AllowSkinnedMeshes"));
 	static const bool bAllowSkinnedMeshes = (AllowSkinnedMeshes && AllowSkinnedMeshes->GetValueOnAnyThread() != 0);
 	return bAllowSkinnedMeshes;
+}
+
+bool NaniteAssembliesSupported()
+{
+	static const auto NaniteFoliage = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Nanite.Foliage"));
+	static const bool bAllowNaniteFoliage = (NaniteFoliage && NaniteFoliage->GetValueOnAnyThread() != 0);
+	static const auto AllowAssemblies = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Nanite.AllowAssemblies"));
+	static const bool bAllowAssemblies = (AllowAssemblies && AllowAssemblies->GetValueOnAnyThread() != 0);
+	return bAllowNaniteFoliage || bAllowAssemblies;
+}
+
+bool NaniteVoxelsSupported()
+{
+	static const auto NaniteFoliage = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Nanite.Foliage"));
+	static const bool bAllowNaniteFoliage = (NaniteFoliage && NaniteFoliage->GetValueOnAnyThread() != 0);
+	static const auto AllowVoxels = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Nanite.AllowVoxels"));
+	static const bool bAllowVoxels = (AllowVoxels && AllowVoxels->GetValueOnAnyThread() != 0);
+	return bAllowNaniteFoliage || bAllowVoxels;
 }
 
 bool UseNaniteTessellation()
@@ -1472,7 +1506,10 @@ bool IsSingleLayerWaterDepthPrepassEnabled(const FStaticShaderPlatform Platform,
 
 RENDERCORE_API bool IsUsingDBuffers(const FStaticShaderPlatform Platform)
 {
-	return GDBufferPlatformMask[(int)Platform] && (!Substrate::IsSubstrateEnabled() || !Substrate::IsSubstrateBlendableGBufferEnabled(Platform));
+	// Dbuffer is enabled:
+	// * If project enabled it 
+	// * If Substrate is enabled and the platform is not set to BlendableGBuffer. When Substrate uses material buffer, the material data are not blendable and requires DBuffer.
+	return GDBufferPlatformMask[(int)Platform] || (Substrate::IsSubstrateEnabled() && !Substrate::IsSubstrateBlendableGBufferEnabled(Platform));
 }
 
 RENDERCORE_API bool AreSkinCacheShadersEnabled(EShaderPlatform Platform)
@@ -1498,6 +1535,15 @@ RENDERCORE_API bool IsGPUSkinPassThroughSupported(EShaderPlatform Platform)
 	static IMeshDeformerProvider* MeshDeformerProvider = IMeshDeformerProvider::Get();
 	bool bMeshDeformersAvailable = MeshDeformerProvider && MeshDeformerProvider->IsSupported(Platform);
 	return bMeshDeformersAvailable || IsGPUSkinCacheAvailable(Platform);
+}
+
+RENDERCORE_API bool AreBufferSRVsAlwaysCreatedByDefault(EShaderPlatform ShaderPlatform)
+{
+	// If manual Vertex fetch is supported, vertex data is passed in via an SRV instead of using hardware vertex fetch
+	// GPUSkinCache uses GPUSkinPassThrough + Compute shader and thus also needs SRV
+	// Mesh Deformer is not included here because sometimes mesh deformer are only used on specific meshes so
+	// we want to avoid creating SRVs for meshes that never need them.
+	return RHISupportsManualVertexFetch(ShaderPlatform) || IsGPUSkinCacheAvailable(ShaderPlatform);
 }
 
 RENDERCORE_API bool DoesRuntimeSupportOnePassPointLightShadows(EShaderPlatform Platform)
@@ -1571,6 +1617,22 @@ bool IsMobileDistanceFieldAOEnabled(const FStaticShaderPlatform Platform)
 	return MobileDistanceFieldAO.Get(Platform) > 0;
 }
 
+bool IsStencilForLODDitherEnabled(const FStaticShaderPlatform Platform)
+{
+	if (IsMobilePlatform(Platform) && !FReadOnlyCVARCache::MobileAllowDitheredLODTransition(Platform))
+	{
+		return false;
+	}
+	static FShaderPlatformCachedIniValue<bool> StencilForLODDitherIniValue(TEXT("r.StencilForLODDither"));
+	return StencilForLODDitherIniValue.Get(Platform);
+}
+
+int32 GetMaterialShadingPathNodeOverride(const FStaticShaderPlatform Platform)
+{
+	static FShaderPlatformCachedIniValue<int32> MaterialShadingPathNodeOverride(TEXT("r.Material.ShadingPathNodeOverride"));
+	return MaterialShadingPathNodeOverride.Get(Platform);
+}
+
 bool UseGPUScene(const FStaticShaderPlatform Platform, const FStaticFeatureLevel FeatureLevel)
 {
 	if (FeatureLevel == ERHIFeatureLevel::ES3_1)
@@ -1611,9 +1673,44 @@ bool VelocityEncodeHasPixelAnimation(const FStaticShaderPlatform Platform)
 	return !IsMobilePlatform(Platform);
 }
 
+bool VelocitySupportsTemporalResponsiveness(const FStaticShaderPlatform Platform)
+{
+	static FShaderPlatformCachedIniValue<int32> PerPlatformCVar(TEXT("r.Velocity.TemporalResponsiveness.Supported"));
+	return (PerPlatformCVar.Get(Platform) != 0);
+}
+
+bool VelocitySupportsPixelShaderMotionVectorWorldOffset(const FStaticShaderPlatform Platform)
+{
+	static FShaderPlatformCachedIniValue<int32> PerPlatformCVar(TEXT("r.Velocity.PixelShaderMotionVectorWorldOffset.Supported"));
+	return (PerPlatformCVar.Get(Platform) != 0);
+}
+
+bool PlatformSupportsOpenXRMotionVectors(const FStaticShaderPlatform Platform)
+{
+	if (IsVulkanMobilePlatform(Platform) && !IsMobileDeferredShadingEnabled(Platform))
+	{
+		static FShaderPlatformCachedIniValue<bool> PerPlatformCVar(TEXT("r.Velocity.DirectlyRenderOpenXRMotionVectors"));
+		return PerPlatformCVar.Get(Platform);
+	}
+
+	return false;
+}
+
+bool VelocityIncludeStationaryPrimitives(const FStaticShaderPlatform Platform)
+{
+	// Directly rendering OpenXR motion vectors requires including all primitives in the velocity pass, even stationary primitives that would normally be excluded
+	return PlatformSupportsOpenXRMotionVectors(Platform);
+}
+
 RENDERCORE_API bool AllowTranslucencyPerObjectShadows(const FStaticShaderPlatform Platform)
 {
 	return IsFeatureLevelSupported(Platform, ERHIFeatureLevel::SM5) && GAllowTranslucencyShadowsInProject != 0;
+}
+
+RENDERCORE_API bool Allow128BitBasePassPSCompilation(const FStaticShaderPlatform Platform)
+{
+	static FShaderPlatformCachedIniValue<bool> PerPlatformCVar(TEXT("r.128BitBPPSCompilation.Allow"));
+	return PerPlatformCVar.Get(Platform);
 }
 
 RENDERCORE_API bool ShouldGenerateRayTracingProxiesByDefault()
@@ -1843,13 +1940,25 @@ uint32 GetHairStrandsLODMode()
 static TAutoConsoleVariable<int32> CVarSubstrate(
 	TEXT("r.Substrate"),
 	0,
-	TEXT("Enable Substrate materials (Beta)."),
+	TEXT("Enable Substrate materials."),
 	ECVF_ReadOnly | ECVF_RenderThreadSafe);
 
-static TAutoConsoleVariable<int32> CVarSubstrateBlendableGBuffer(
-	TEXT("r.Substrate.BlendableGBuffer"),
-	0,
-	TEXT("Forces Substrate materials to fit into a blendable GBuffer. This is faster and DBuffer decals are no longer required. However, lots of visual effects and fidelity are lost. To be able to cast to blendable GBuffer, this command enforce ClosuresPerPixel=1."),
+// Summary:
+// * Existing project NOT using Substrate will continue to NOT use Substrate.
+// * Existing project using Substrate will continue to use Substrate with Adaptive GBuffer
+// * New project will using Substrate with Blendable GBuffer
+//
+// By default, Substrate uses Adaptive GBUffer. This allows existing project to continue using Adaptive format without updating their settings
+// New projects created with 5.7, will have Substrate enabled automatically:
+//  * With Blendable GBuffer for regular templates.
+//  * With Adaptive Gbuffer for advanced templates.
+// This is handled in GameProjectUtils.cpp.
+static TAutoConsoleVariable<int32> CVarSubstrateProjectGBufferFormat(
+	TEXT("r.Substrate.ProjectGBufferFormat"),
+	1,
+	TEXT("Define GBuffer format used for this project.\n \
+	- 0: Substrate materials are fit into a blendable GBuffer. This is faster and DBuffer decals are no longer required. However, lots of visual effects and fidelity are lost. To be able to cast to blendable GBuffer, this command enforce ClosuresPerPixel=1.\n \
+	- 1: Substrate materials are fit into a bitstream GBuffer. This stores more data to enable complex lighting behavior per pixel. It is more costly than the blendable GBuffer format. This is only support on certain platforms. Non-supported platforms will automatically fallback onto a blendable GBuffer format."),
 	ECVF_ReadOnly | ECVF_RenderThreadSafe | ECVF_Preview);
 
 static TAutoConsoleVariable<int32> CVarSubstrateBytesPerPixel(
@@ -1860,32 +1969,38 @@ static TAutoConsoleVariable<int32> CVarSubstrateBytesPerPixel(
 
 static TAutoConsoleVariable<int32> CVarSubstrateClosuresPerPixel(
 	TEXT("r.Substrate.ClosuresPerPixel"),
-	8,	// Similar to SUBSTRATE_MAX_CLOSURE_COUNT
+	1,	// Substrate 60fps by default. Must be less or equal to SUBSTRATE_MAX_CLOSURE_COUNT. This value is set for each platform
 	TEXT("Substrate closure count per pixel can be constrained. That is usefull to reduce the number of byte written durting the base pass, but also to limit the number of closures in Forward. Higher value means more complex material can be represented."),
 	ECVF_ReadOnly | ECVF_RenderThreadSafe | ECVF_Preview);
 
-static TAutoConsoleVariable<int32> CVarSubstrateBackCompatibility(
-	TEXT("r.SubstrateBackCompatibility"),
-	0,
-	TEXT("Disables Substrate multiple scattering and replaces Chan diffuse by Lambert."),
-	ECVF_ReadOnly | ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> CVarSubstrateProjectClosuresPerPixel(
+	TEXT("r.Substrate.ProjectClosuresPerPixel"),
+	4, // 4 closures by default in order to support advanced use case
+	TEXT("Define the maximum number of closures evaluated per pixel for this project. Materials with a number of closures beyond this limit will be simplified until it fits the requirements. This only applies when Adaptive GBuffer is enabled. On platforms not supporting Adaptive GBuffer, the material will be simplified into a single closure."),
+	ECVF_ReadOnly | ECVF_RenderThreadSafe | ECVF_Preview);
+
+static TAutoConsoleVariable<int32> CVarSubstrateProjectClosuresPerPixelOverride(
+	TEXT("r.Substrate.ProjectClosuresPerPixelOverride"),
+	0,	// By default, use the mininum between the platform's closure count and the project's closure count (i.e., ESubstrateClosureConfig::Type::UseMinProjectAndPlatforClosuresPerPixel)
+	TEXT("Select how the maximum number of closures evaluated per pixel is defined for each platforms.\n - Use Platform Closure Count: Use the mininum between the platform's closure count and the project's closure count.\n - Force Closure Count : Force the project's closure count on platforms supporting Adaptive GBuffer."),
+	ECVF_ReadOnly | ECVF_RenderThreadSafe | ECVF_Preview);
 
 static TAutoConsoleVariable<int32> CVarSubstrateOpaqueMaterialRoughRefraction(
 	TEXT("r.Substrate.OpaqueMaterialRoughRefraction"),
-	0,
+	0, // Substrate 60fps by default
 	TEXT("Enable Substrate opaque material rough refractions effect from top layers over layers below. (Experimental for now since this is not a path validated in production)"),
 	ECVF_ReadOnly | ECVF_RenderThreadSafe);
 
 static TAutoConsoleVariable<int32> CVarSubstrateSheenQuality(
 	TEXT("r.Substrate.SheenQuality"),
-	1,
-	TEXT("Define Substrate sheen quality (1: Disney-based sheen, 2: Charlie-based sheen, ). r.Substrate.ShadingQuality=2 forces SheenQuality to 2. This variable is read-only."),
+	0, // Substrate 60fps by default
+	TEXT("Define Substrate sheen quality (0: Charlie-based sheen, 1: Disney-based sheen). r.Substrate.ShadingQuality=0 forces SheenQuality to 0. This variable is read-only."),
 	ECVF_ReadOnly | ECVF_RenderThreadSafe | ECVF_Preview);
 
 static TAutoConsoleVariable<int32> CVarSubstrateShadingQuality(
 	TEXT("r.Substrate.ShadingQuality"),
-	1,
-	TEXT("Define Substrate shading quality (1: accurate lighting, 2: approximate lighting). This variable is read-only."),
+	0, // Substrate 60fps by default
+	TEXT("Define Substrate shading quality (0: approximate lighting, 1: accurate lighting). This variable is read-only."),
 	ECVF_ReadOnly | ECVF_RenderThreadSafe | ECVF_Preview);
 
 static TAutoConsoleVariable<int32> CVarSubstrateDBufferPass(
@@ -1909,13 +2024,13 @@ static TAutoConsoleVariable<int32> CVarMaterialRoughDiffuse(
 
 static TAutoConsoleVariable<int32> CVarSubstrateRoughDiffuse(
 	TEXT("r.Substrate.RoughDiffuse"),
-	1,
+	0, // Substrate 60fps by default
 	TEXT("Enable Substrate rough diffuse model (works only if r.Material.RoughDiffuse is enabled in the project settings). Togglable at runtime"),
 	ECVF_RenderThreadSafe);
 
 static TAutoConsoleVariable<int32> CVarSubstrateGlints(
 	TEXT("r.Substrate.Glints"),
-	1,
+	0, // Substrate 60fps by default
 	TEXT("Enable Glint support for Substrate slabs. If changed, shaders needs to be recompiled."),
 	ECVF_ReadOnly | ECVF_RenderThreadSafe | ECVF_Preview);
 
@@ -1955,6 +2070,12 @@ static TAutoConsoleVariable<int32> CVarSubstrateStochasticLighting(
 	TEXT("Enable stochastic lighting to get better performance."),
 	ECVF_ReadOnly | ECVF_RenderThreadSafe);
 
+static TAutoConsoleVariable<int32> CVarSubstrateTileLightingPasses(
+	TEXT("r.Substrate.TileLightingPasses"),
+	1,
+	TEXT("Enable tiling of full screen directional light or environment lighting passes. Disabling this can help performance on low end platform not supporting Rect primitives."),
+	ECVF_RenderThreadSafe);
+
 namespace Substrate
 {
 	bool IsSubstrateEnabled()
@@ -1964,9 +2085,11 @@ namespace Substrate
 
 	bool IsSubstrateBlendableGBufferEnabled(EShaderPlatform InPlatform)
 	{
-		static FShaderPlatformCachedIniValue<int32> CVarSubstrateBlendableGBufferPlatform(TEXT("r.Substrate.BlendableGBuffer"));
+		const bool bPlatformSupportsAdaptiveGBuffer = FDataDrivenShaderPlatformInfo::GetSupportsAdaptiveGBuffer(InPlatform);
+		const bool bProjectRequestsAdaptiveGBuffer = CVarSubstrateProjectGBufferFormat.GetValueOnAnyThread() > 0;
+		
 		// Mobile always uses blendable GBuffer, otherwise it is enabled on selected platforms.
-		return (IsMobilePlatform(InPlatform) && IsMobileDeferredShadingEnabled(InPlatform)) || CVarSubstrateBlendableGBufferPlatform.Get(InPlatform) > 0;
+		return (IsMobilePlatform(InPlatform) && IsMobileDeferredShadingEnabled(InPlatform)) || !(bPlatformSupportsAdaptiveGBuffer && bProjectRequestsAdaptiveGBuffer);
 	}
 
 	bool IsStochasticLightingEnabled(EShaderPlatform InPlatform)
@@ -1974,34 +2097,28 @@ namespace Substrate
 		return IsSubstrateEnabled() && CVarSubstrateStochasticLighting.GetValueOnAnyThread() > 0 && !IsSubstrateBlendableGBufferEnabled(InPlatform);
 	}
 
-	static uint32 InternalGetBytePerPixel(uint32 InBytePerPixel)
-	{
-		auto RoundUpValueToUInt = [](uint32 Value)
-		{
-			const uint32 Divisor = sizeof(uint32);
-			return  FMath::DivideAndRoundUp<uint32>(Value, Divisor) * Divisor;
-		};
-
-		// We enforce at least 20 bytes per pixel because this is the minimal Substrate GBuffer footprint of the simplest material.
-		const uint32 MinSubstrateBytePerPixel = 20u;
-		const uint32 MaxSubstrateBytePerPixel = /*IsMobilePlatform(GMaxRHI InPlatform) ? 24u : */256u; // SUBSTRATE_TODO
-		// Align byte per pixel count to 4 because the read/write unit is uint32
-		check(MinSubstrateBytePerPixel == RoundUpValueToUInt(MinSubstrateBytePerPixel));
-		check(MaxSubstrateBytePerPixel == RoundUpValueToUInt(MaxSubstrateBytePerPixel));
-		InBytePerPixel = RoundUpValueToUInt(InBytePerPixel);
-		return FMath::Clamp(InBytePerPixel, MinSubstrateBytePerPixel, MaxSubstrateBytePerPixel);
-	}
-
-	uint32 GetBytePerPixel()
-	{
-		return InternalGetBytePerPixel(CVarSubstrateBytesPerPixel.GetValueOnAnyThread());
-	}
-
 	uint32 GetBytePerPixel(EShaderPlatform InPlatform)
 	{
 		// Variant for shader compilation per platform
 		static FShaderPlatformCachedIniValue<int32> CVarByteBudget(TEXT("r.Substrate.BytesPerPixel"));
-		return InternalGetBytePerPixel(CVarByteBudget.Get(InPlatform));
+		uint32 CvarBytePerPixel = CVarByteBudget.Get(InPlatform);
+
+		auto RoundUpValueToUInt = [](uint32 Value)
+			{
+				const uint32 Divisor = sizeof(uint32);
+				return  FMath::DivideAndRoundUp<uint32>(Value, Divisor) * Divisor;
+			};
+
+		const bool bBlendableGBufferFormat = IsSubstrateBlendableGBufferEnabled(InPlatform);
+
+		// We enforce at least 20 bytes per pixel because this is the minimal Substrate GBuffer footprint of the simplest material.
+		const uint32 MinSubstrateBytePerPixel = 20u;
+		const uint32 MaxSubstrateBytePerPixel = bBlendableGBufferFormat ? 20u : 256u;
+		// Align byte per pixel count to 4 because the read/write unit is uint32
+		check(MinSubstrateBytePerPixel == RoundUpValueToUInt(MinSubstrateBytePerPixel));
+		check(MaxSubstrateBytePerPixel == RoundUpValueToUInt(MaxSubstrateBytePerPixel));
+		CvarBytePerPixel = RoundUpValueToUInt(CvarBytePerPixel);
+		return FMath::Clamp(CvarBytePerPixel, MinSubstrateBytePerPixel, MaxSubstrateBytePerPixel);
 	}
 
 	uint32 GetClosurePerPixel(EShaderPlatform InPlatform)
@@ -2013,20 +2130,19 @@ namespace Substrate
 
 		// Variant for shader compilation per platform
 		const TCHAR* CVarName = TEXT("r.Substrate.ClosuresPerPixel");
-		const TCHAR* ClosureName = TEXT("MaxClosuresPerPixel");
+		const TCHAR* ClosureName = TEXT("SubstrateMaxClosuresPerPixel");
 		static FShaderPlatformCachedIniValue<int32> CVarClosureBudget(CVarName);
 		int32 OutClosurePerPixel = CVarClosureBudget.Get(InPlatform);
 
-		// Override r.Substrate.ClosuresPerPixel with ShaderFormat/MaxClosuresPerPixel for supporting sm5/sm6 differences
+		// Override r.Substrate.ClosuresPerPixel with ShaderFormat/SubstrateMaxClosuresPerPixel for supporting sm5/sm6 differences
 		#if WITH_EDITORONLY_DATA
 		const FName ShaderFormatName = LegacyShaderPlatformToShaderFormat(InPlatform);
 		if (ITargetPlatform* TargetPlatform = GetTargetPlatformManager()->FindTargetPlatformWithSupport(TEXT("ShaderFormat"), ShaderFormatName))
 		{
 			if (FConfigCacheIni* PlatformConfig = TargetPlatform->GetConfigSystem())
 			{
-				const FString ShaderFormatStr = ShaderFormatName.ToString();
 				int32 ConfigClosurePerPixel = 0;
-				if (PlatformConfig->GetInt(*ShaderFormatStr, ClosureName, ConfigClosurePerPixel, GEngineIni))
+				if (RHIGetShaderPlatformConfigurationInt(ConfigClosurePerPixel, PlatformConfig, InPlatform, ClosureName))
 				{
 					OutClosurePerPixel = FMath::Min(OutClosurePerPixel, ConfigClosurePerPixel);
 				}
@@ -2036,12 +2152,24 @@ namespace Substrate
 		static int32 ConfigClosurePerPixel = 0;
 		if (GConfig && ConfigClosurePerPixel == 0)
 		{
-			const FString ShaderFormatStr = LegacyShaderPlatformToShaderFormat(InPlatform).ToString();
-			const bool bExists = GConfig->GetInt(*ShaderFormatStr, ClosureName, ConfigClosurePerPixel, GEngineIni);
+			const bool bExists = RHIGetShaderPlatformConfigurationInt(ConfigClosurePerPixel, GConfig, InPlatform, ClosureName);
 			ConfigClosurePerPixel = bExists ? ConfigClosurePerPixel : OutClosurePerPixel;
 		}		
 		OutClosurePerPixel = FMath::Min(OutClosurePerPixel, ConfigClosurePerPixel);
 		#endif
+
+		// Take min between the platform's settings and the project's settings
+		const int32 ProjectClosurePerPixel = FMath::Clamp(CVarSubstrateProjectClosuresPerPixel.GetValueOnAnyThread(), 1, SUBSTRATE_MAX_CLOSURE_COUNT);
+		OutClosurePerPixel = FMath::Min(ProjectClosurePerPixel, OutClosurePerPixel);
+
+		// Force max closure count if enabled
+		// - ESubstrateClosureConfig::Type::UseMinProjectAndPlatforClosuresPerPixel = 0
+		// - ESubstrateClosureConfig::Type::ForceProjectClosuresPerPixel = 1
+		const uint32 bForceProjectClosureCount = CVarSubstrateProjectClosuresPerPixelOverride.GetValueOnAnyThread() > 0;
+		if (bForceProjectClosureCount)
+		{
+			OutClosurePerPixel = ProjectClosurePerPixel;
+		}
 
 		return uint32(FMath::Max(1, OutClosurePerPixel));
 	}
@@ -2080,15 +2208,12 @@ namespace Substrate
 		}
 		else
 		{
-			PayloadSizeBytes += Substrate::GetBytePerPixel();
+			// Not supported for now. Ray tracing payload size is not scalable this way.
+			// See GetRaytracingMaterialPayloadSizeFullySimplified()
+			check(false);
 		}
 
 		return PayloadSizeBytes;
-	}
-
-	bool IsBackCompatibilityEnabled()
-	{
-		return CVarSubstrateBackCompatibility.GetValueOnAnyThread() > 0 ? 1 : 0;
 	}
 	
 	bool IsRoughDiffuseEnabled()
@@ -2096,9 +2221,16 @@ namespace Substrate
 		return CVarSubstrateRoughDiffuse.GetValueOnAnyThread() > 0;
 	}
 
+	bool IsRoughDiffuseEnabled(EShaderPlatform InPlatform)
+	{
+		// Variant for shader compilation per platform
+		static FShaderPlatformCachedIniValue<int32> CVar(TEXT("r.Substrate.RoughDiffuse"));
+		return CVar.Get(InPlatform) > 0;
+	}
+
 	bool IsGlintEnabled()
 	{
-		return IsSubstrateEnabled() && CVarSubstrateGlints.GetValueOnAnyThread() > 0;
+		return IsGlintEnabled(GMaxRHIShaderPlatform);
 	}
 
 	bool IsGlintEnabled(EShaderPlatform InPlatform)
@@ -2107,7 +2239,8 @@ namespace Substrate
 		// Force disable glint on ES31/SM4 platforms as it causes compilation error (e.g. too large local light unroll in forward shaders).
 		// Usually this effect is explicitly disabled in XXXPlatform.ini files. However when running preview (e.g. -featureleveles31), 
 		// these settings are not taken into account causing compilation issue.
-		const bool bSupported = FDataDrivenShaderPlatformInfo::GetMaxFeatureLevel(InPlatform) >= ERHIFeatureLevel::SM5;
+		// Also disable glint when blendable gbuffer is used as the data can't be stored
+		const bool bSupported = FDataDrivenShaderPlatformInfo::GetMaxFeatureLevel(InPlatform) >= ERHIFeatureLevel::SM5 && !Substrate::IsSubstrateBlendableGBufferEnabled(InPlatform);
 		return IsSubstrateEnabled() && CVar.Get(InPlatform) && bSupported;
 	}
 
@@ -2175,17 +2308,24 @@ namespace Substrate
 
 	bool IsOpaqueRoughRefractionEnabled(EShaderPlatform InPlatform)
 	{
-		return IsSubstrateEnabled() && CVarSubstrateOpaqueMaterialRoughRefraction.GetValueOnAnyThread() > 0 && !IsSubstrateBlendableGBufferEnabled(InPlatform);
+		static FShaderPlatformCachedIniValue<int32> CVar(TEXT("r.Substrate.OpaqueMaterialRoughRefraction"));
+		const bool bManyClosures = GetClosurePerPixel(InPlatform) > 1; // Opaque Rough refraction can only happen when there is at least 2 closures.
+		return IsSubstrateEnabled() && CVar.Get(InPlatform) > 0 && !IsSubstrateBlendableGBufferEnabled(InPlatform) && bManyClosures;
 	}
 
 	bool IsAdvancedVisualizationEnabled()
 	{
-		return CVarSubstrateDebugAdvancedVisualizationShaders.GetValueOnAnyThread() > 0;
+		return IsAdvancedVisualizationEnabled(GMaxRHIShaderPlatform);
+	}
+
+	bool IsAdvancedVisualizationEnabled(EShaderPlatform InPlatform)
+	{
+		return CVarSubstrateDebugAdvancedVisualizationShaders.GetValueOnAnyThread() > 0 && !IsSubstrateBlendableGBufferEnabled(InPlatform);
 	}
 
 	bool IsMaterialLayeringSupportEnabled()
 	{
-		return IsSubstrateEnabled() && CVarSubstrateEnableLayerSupport.GetValueOnAnyThread() > 0;
+		return false;
 	}
 
 	bool IsHiddenMaterialAssetConversionEnabled()
@@ -2194,6 +2334,11 @@ namespace Substrate
 		const bool bSubstrateHiddenMaterialAssetConversion = true;
 
 		return IsSubstrateEnabled() && bSubstrateHiddenMaterialAssetConversion;
+	}
+
+	bool AreLightingPassesTiled()
+	{
+		return CVarSubstrateTileLightingPasses.GetValueOnAnyThread() > 0;
 	}
 }
 

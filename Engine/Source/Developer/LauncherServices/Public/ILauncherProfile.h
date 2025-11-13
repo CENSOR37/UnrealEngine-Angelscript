@@ -7,6 +7,7 @@
 #include "Containers/Map.h"
 #include "ILauncherDeviceGroup.h"
 #include "ILauncherProfileLaunchRole.h"
+#include "ILauncherProfileAutomatedTest.h"
 
 class Error;
 class FJsonObject;
@@ -398,6 +399,10 @@ DECLARE_MULTICAST_DELEGATE(FOnProfileProjectChanged);
 /** Delegate type for a change in build target options */
 DECLARE_MULTICAST_DELEGATE(FOnProfileBuildTargetOptionsChanged);
 
+/** Delegate type for gathering custom profile validation */
+DECLARE_MULTICAST_DELEGATE(FOnProfileCustomValidation);
+
+
 /** Delegate type for detecting if cook is finished
  *	Used when cooking from the editor.  Specific cook task will wait for the cook to be finished by the editor
  */
@@ -465,6 +470,78 @@ public:
 	 * @return true if the error is present, false otherwise.
 	 */
 	virtual bool HasValidationError( ELauncherProfileValidationErrors::Type Error ) const = 0;
+
+
+	/**
+	 * Add a custom error. This will prevent launching
+	 * 
+	 * @param UniqueId Unique identifier for this error
+	 * @param Text Localized string describing this error
+	 */
+	virtual void AddCustomError( const FString& UniqueId, const FText& Text ) = 0;
+
+
+	/**
+	 * Checks whether this profile has the given custom error
+	 *
+	 * @param UniqueId Unique identifier for this error
+	 */
+	virtual bool HasCustomError( const FString& UniqueId ) const = 0;
+
+	/**
+	 * Gets the localized string representation of the given error
+	 * 
+	 * @param UniqueId
+	 * @returns Localized string describing this error, or empty text if we don't have it
+	 */
+	virtual FText GetCustomErrorText( const FString& UniqueId ) const = 0;
+
+	/**
+	 * Gets all custom errors in this profile
+	 * 
+	 * @returns UniqueIds for all custom errors in this profile
+	 */
+	virtual TArray<FString> GetAllCustomErrors() const = 0;
+	
+
+
+	/**
+	 * Add a custom warning. This does not prevent launching.
+	 * 
+	 * @param UniqueId Unique identifier for this warning
+	 * @param Text Localized string describing this warning
+	 */
+	virtual void AddCustomWarning( const FString& UniqueId, const FText& Text ) = 0;
+
+	/**
+	 * Checks whether this profile has the given custom warning
+	 *
+	 * @param UniqueId Unique identifier for this warning
+	 */
+	virtual bool HasCustomWarning( const FString& UniqueId ) const = 0;
+
+	/**
+	 * Gets the localized string representation of the given warning
+	 * 
+	 * @param UniqueId
+	 * @returns Localized string describing this warning, or empty text if we don't have it
+	 */
+	virtual FText GetCustomWarningText( const FString& UniqueId ) const = 0;
+
+	/**
+	 * Gets all custom warnings in this profile
+	 * 
+	 * @returns UniqueIds for all custom warnings in this profile
+	 */
+	virtual TArray<FString> GetAllCustomWarnings() const = 0;
+
+
+	/**
+	 * Refreshes the custom warnings and errors. Resets the lists and triggers the OnValidation callback.
+	 */
+	virtual void RefreshCustomWarningsAndErrors() = 0;
+
+
 
 	/**
 	 * Gets the invalid platform, this is only valid when there is a platform centric validation error.
@@ -804,6 +881,14 @@ public:
 	virtual bool ShouldBuild() = 0;
 
 	/**
+	 * Checks if fast iterate is enabled.
+	 *
+	 * @return true if fast iterate is enabled, false otherwise.
+	 * @see SetFastIterate
+	 */
+	virtual bool IsFastIterate() const = 0;
+	
+	/**
 	 * Checks whether UAT should be built.
 	 *
 	 * @return true if building UAT, false otherwise.
@@ -1056,6 +1141,14 @@ public:
 	 * @see GetBuildMode
 	 */
 	virtual void SetBuildMode(ELauncherProfileBuildModes::Type Mode) = 0;
+
+	/**
+	 * Sets fast iterate.
+	 *
+	 * @param Enable fast iterate.
+	 * @see IsFastIterate
+	 */
+	virtual void SetFastIterate(bool Enable) = 0;
 
 	/**
 	 * Sets whether to build UAT.
@@ -1396,6 +1489,13 @@ public:
 	virtual FOnProfileBuildTargetOptionsChanged& OnBuildTargetOptionsChanged() = 0;
 
 	/**
+	 * Access delegate used when validation changes to gather custom warnings and errors
+	 * 
+	 * @return The delegate.
+	 */
+	virtual FOnProfileCustomValidation& OnCustomValidation() = 0;
+
+	/**
 	 * Sets whether to use I/O store for optimized loading.
 	 * @param bUseIoStore Whether to use I/O store
 	 */
@@ -1420,6 +1520,13 @@ public:
 	 * @return true if using Zen storage server
 	 */
 	virtual bool IsUsingZenStore() const = 0;
+
+	/**
+	 * Get the Zen snapshot build number used for import.
+	 *
+	 * @return Zen snapshot build number
+	 */
+	virtual int32 GetZenSnapshot() = 0;
 
 	/**
 	 * Set whether to import a Zen snapshot before cooking.
@@ -1525,6 +1632,48 @@ public:
 	 * Returns the editor architecture(s) that will be build. empty means the default will be used
 	 */
 	virtual const TArray<FString>& GetEditorArchitectures() const = 0;
+
+
+	/**
+	 * Returns a list of all automated tests in the profile
+	 */
+	virtual const TArray<ILauncherProfileAutomatedTestRef>& GetAutomatedTests() const = 0;
+
+	/**
+	 * Returns an existing automated test by internal name
+	 */
+	virtual ILauncherProfileAutomatedTestPtr GetAutomatedTest( const TCHAR* InternalName ) const = 0;
+
+	/**
+	 * Returns an automated test by internal name, creating it if it doesn't already exist
+	 */
+	virtual ILauncherProfileAutomatedTestRef FindOrAddAutomatedTest( const TCHAR* InternalName ) = 0;
+
+	/**
+	 * Removes an automated test by internal name
+	 */
+	virtual void RemoveAutomatedTest( const TCHAR* InternalName ) = 0;
+
+
+	/**
+	 * Sets the build to use for ALL automated tests, equivalent to the -build parameter on RunUnreal etc. See also SetIsUsingAutomatedTestBuild.
+	 */
+	virtual void SetAutomatedTestBuildPath( const FString& AutomatedTestBuildPath ) = 0;
+
+	/**
+	 * Returns the current automated test build path
+	 */
+	virtual const FString& GetAutomatedTestBuildPath() const = 0;
+
+	/**
+	 * Set whether to use the specified automated test build or the current launch build. Default is to use the current build.
+	 */
+	virtual void SetIsUsingAutomatedTestBuild( bool bWantAutomatedTestBuild ) = 0;
+
+	/**
+	 * Returns whether we are using the specified automated test build or not.
+	 */
+	virtual bool IsUsingAutomatedTestBuild() const = 0;
 
 public:
 	/**

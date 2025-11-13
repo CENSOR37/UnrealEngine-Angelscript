@@ -156,9 +156,9 @@ void FetchDecimateMask(
 		tsr_ushort BitMask = tsr_ushort(DecimateMask.r * tsr_half(255.0));
 
 		VelocityEdge.SetElement(ElementIndex, DecimateMask.g);
-		bIsDisoccluded.SetElement(ElementIndex,     (BitMask & tsr_ushort(0x3)) != tsr_ushort(0));
+		bIsDisoccluded.SetElement(ElementIndex,     (BitMask & tsr_ushort(0x23)) != tsr_ushort(0));
 		bHasPixelAnimation.SetElement(ElementIndex, (BitMask & tsr_ushort(0x4)) != tsr_ushort(0));
-		bIsResurrectionOffScreen.SetElement(ElementIndex, (BitMask & tsr_ushort(0x10)) != tsr_ushort(0));
+		bIsResurrectionOffScreen.SetElement(ElementIndex, (BitMask & tsr_ushort(0x30)) != tsr_ushort(0));
 	}
 } // FetchDecimateMask()
 
@@ -595,8 +595,8 @@ void MainCS(
 			#if CONFIG_ENABLE_STOCASTIC_QUANTIZATION
 				// Banding removal due to loss of precision when saving 16 bit float data into 11_11_10 float.
 				// Adding dithering based on mantissa bits precision stored in SceneColorOutputQuantizationError
-				uint2 Random = Rand3DPCG16(int3(OutputPixelPos.xy, View.StateFrameIndexMod8)).xy;
-				tsr_half E = tsr_half(Hammersley16(0, 1, Random).x);
+				uint Random = Rand3DPCG16(int3(OutputPixelPos.xy, View.StateFrameIndexMod8)).x;
+				tsr_half E = tsr_half(Rand16ToFloat(Random));
 				tsr_halfC DitheredColor = CenterFinalSceneColor.GetElement(ElementIndex);
 				DitheredColor.xyz = (tsr_half3)QuantizeForFloatRenderTarget(DitheredColor.xyz, E, SceneColorOutputQuantizationError);
 
@@ -648,7 +648,7 @@ void MainCS(
 		#endif
 
 		// Convert input to shading LDR
-		tsr_tensor_halfC ExposedInput = LinearToSMCS(Input);
+		tsr_tensor_halfC ExposedInput = LinearToSMCS(Input * tsr_half(ExposureOffsetFactor));
 		tsr_tensor_halfC ExposedHistory = GCSToSMCS(History);
 			
 		// Check whether the history resurrection is closer to input, to discard and no pay the register pressure of OriginalResurrectedHistory
@@ -727,7 +727,7 @@ void MainCS(
 		#endif
 		
 		// Convert input to shading LDR
-		tsr_tensor_halfC ExposedInput = LinearToSMCS(Input);
+		tsr_tensor_halfC ExposedInput = LinearToSMCS(Input * tsr_half(ExposureOffsetFactor));
 		tsr_tensor_halfC ExposedResurrectedHistory = GCSToSMCS(ResurrectedHistory);
 			
 		// Mutual Annihilation
@@ -815,7 +815,7 @@ void MainCS(
 		#endif // CONFIG_HISTORY_RESURRECTION
 
 		// Convert input to same color space as the accumulation
-		tsr_tensor_halfC ExposedInput   = AddPerceptionAdd(Input,                /* DestPerceptionAdd = */ kHistoryAccumulationPreceptionAdd);
+		tsr_tensor_halfC ExposedInput   = AddPerceptionAdd(Input * tsr_half(ExposureOffsetFactor),                /* DestPerceptionAdd = */ kHistoryAccumulationPreceptionAdd);
 		tsr_tensor_halfC ExposedHistory = AddPerceptionAdd(GCSToLinear(History), /* DestPerceptionAdd = */ kHistoryAccumulationPreceptionAdd);
 		
 		tsr_tensor_halfC ExposedFinalGuide = UpdateGuide(ExposedInput, ExposedHistory, bIsDisoccluded, RejectionBlendFinal);
@@ -855,8 +855,8 @@ void MainCS(
 
 			#if CONFIG_ENABLE_STOCASTIC_QUANTIZATION
 			{
-				uint2 Random = Rand3DPCG16(int3(LaneSimdPixelOffset, View.StateFrameIndexMod8)).xy;
-				tsr_half E = tsr_half(Hammersley16(0, 1, Random).x);
+				uint Random = Rand3DPCG16(int3(LaneSimdPixelOffset, View.StateFrameIndexMod8)).x;
+				tsr_half E = tsr_half(Rand16ToFloat(Random));
 		
 				FinalGuideColor.rgb = QuantizeForUNormRenderTarget(FinalGuideColor.rgb, E.x, HistoryGuideQuantizationError);
 			}

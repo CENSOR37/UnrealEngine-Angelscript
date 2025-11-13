@@ -293,6 +293,13 @@ COREONLINE_API const TCHAR* LexToString(EOnlineServices Value);
 COREONLINE_API void LexFromString(EOnlineServices& OutValue, const TCHAR* InStr);
 
 /**
+ * Temporary
+ * Signals that the EOnlineServices::Epic monolithic plugins should not be used, and EOnlineServices::EpicAccount/EpicGame should be used instead.
+ * This is a stepping stone to promoting the EOnlineServices::EpicAccount/EpicGame modular plugins and deprecating the monolithic ones.
+ */
+COREONLINE_API bool TEMP_ShouldUseEpicModularPlugins();
+
+/**
  * A handle to an id which uniquely identifies a persistent or transient online resource, i.e. account/session/party etc, within a given Online Services provider.
  * At most one id, and therefore one handle, exists for any given resource. The id and handle persist until the OnlineServices module is unloaded.
  * Passed to and returned from OnlineServices APIs.
@@ -363,6 +370,7 @@ public:
 	virtual FString ToLogString(const TOnlineId<IdType>& OnlineId) const = 0;
 	virtual TArray<uint8> ToReplicationData(const TOnlineId<IdType>& OnlineId) const = 0;
 	virtual TOnlineId<IdType> FromReplicationData(const TArray<uint8>& ReplicationData) = 0;
+	virtual TOnlineId<IdType> FromStringData(const FString& StringData) = 0;
 };
 
 using IOnlineAccountIdRegistry = IOnlineIdRegistry<OnlineIdHandleTags::FAccount>;
@@ -406,6 +414,7 @@ public:
 	COREONLINE_API FString ToLogString(const FAccountId& AccountId) const;
 	COREONLINE_API TArray<uint8> ToReplicationData(const FAccountId& AccountId) const;
 	COREONLINE_API FAccountId ToAccountId(EOnlineServices Services, const TArray<uint8>& RepData) const;
+	COREONLINE_API FAccountId ToAccountId(EOnlineServices Services, const FString& StringData) const;
 
 	COREONLINE_API IOnlineAccountIdRegistry* GetAccountIdRegistry(EOnlineServices OnlineServices) const;
 

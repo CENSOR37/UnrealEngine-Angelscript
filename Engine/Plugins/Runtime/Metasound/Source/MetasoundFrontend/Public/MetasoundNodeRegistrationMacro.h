@@ -8,6 +8,7 @@
 #include "MetasoundFrontendDocument.h"
 #include "MetasoundFrontendNodeClassRegistry.h"
 #include "MetasoundLog.h"
+#include "MetasoundFrontendModuleRegistrationMacros.h"
 #include "MetasoundNodeInterface.h"
 
 #include "Traits/MetasoundNodeConstructorTraits.h"
@@ -24,13 +25,14 @@
 
 namespace Metasound::Frontend
 {
+
 	namespace NodeRegistrationPrivate
 	{
 		// Utilize base class to reduce template bloat in TNodeRegistryEntry
 		class FNodeRegistryEntryBase : public INodeClassRegistryEntry
 		{
 		public:
-			UE_API FNodeRegistryEntryBase(const Metasound::FNodeClassMetadata& InMetadata);
+			UE_API FNodeRegistryEntryBase(const Metasound::FNodeClassMetadata& InMetadata, const FModuleInfo& InOwningModuleInfo);
 
 			virtual ~FNodeRegistryEntryBase() = default;
 
@@ -49,15 +51,27 @@ namespace Metasound::Frontend
 			UE_API virtual FVertexInterface GetDefaultVertexInterface() const override;
 
 			UE_API virtual TInstancedStruct<FMetaSoundFrontendNodeConfiguration> CreateFrontendNodeConfiguration() const override;
+			UE_API virtual bool IsCompatibleNodeConfiguration(TConstStructView<FMetaSoundFrontendNodeConfiguration> InNodeConfiguration) const override;
+
+#if WITH_EDITORONLY_DATA
+			UE_API virtual FName GetPluginName() const override;
+
+			UE_API virtual FName GetModuleName() const override;
+#endif
 
 		protected:
 
 			UE_API TSharedRef<const FNodeClassMetadata> GetNodeClassMetadata() const;
-		private:
 
+		private:
+			
 			TSharedRef<FNodeClassMetadata> ClassMetadata;
 			FNodeClassInfo ClassInfo;
 			FMetasoundFrontendClass FrontendClass;
+#if WITH_EDITORONLY_DATA
+			FName PluginName;
+			FName ModuleName;
+#endif
 		};
 
 		template<typename TNodeType>
@@ -105,6 +119,10 @@ namespace Metasound::Frontend
 				return TInstancedStruct<FMetaSoundFrontendNodeConfiguration>::Make<ConfigurationType>();
 			}
 
+			virtual bool IsCompatibleNodeConfiguration(TConstStructView<FMetaSoundFrontendNodeConfiguration> InNodeConfiguration) const override 
+			{
+				return InNodeConfiguration.GetScriptStruct() == ConfigurationType::StaticStruct();
+			}
 		};
 
 		// A partial template specialization for scenario where no node extension is provided
@@ -171,35 +189,42 @@ namespace Metasound::Frontend
 				}
 			}
 		};
+
+		UE_API bool RegisterNodeInternal(TUniquePtr<INodeClassRegistryEntry>&& InEntry);
+		UE_API bool UnregisterNodeInternal(const FNodeClassMetadata& InMetadata);
 	} // namespace NodeRegistrationPrivate
 
-
-	template <typename TNodeType, typename ConfigurationType=void>
-	bool RegisterNode(const FNodeClassMetadata& InMetadata)
+	template<typename TNodeType, typename ConfigurationType=void>
+	bool RegisterNode(const FNodeClassMetadata& InMetadata, const FModuleInfo& InOwningModuleInfo)
 	{
 		using namespace NodeRegistrationPrivate;
 		if constexpr (TIsOnlyDeprecatedNodeConstructorProvided<TNodeType>::Value)
 		{
-			return RegisterNode<TDeprecatedNodeAPIAdapter<TNodeType>, ConfigurationType>(InMetadata);
+			return RegisterNode<TDeprecatedNodeAPIAdapter<TNodeType>, ConfigurationType>(InMetadata, InOwningModuleInfo);
 		}
 		else
 		{
-			Frontend::FNodeRegistryKey Key = INodeClassRegistry::Get()->RegisterNode(MakeUnique<TNodeRegistryEntry<TNodeType, ConfigurationType>>(InMetadata));
-			const bool bSuccessfullyRegisteredNode = Key.IsValid();
-			ensureAlwaysMsgf(bSuccessfullyRegisteredNode, TEXT("Registering node class failed. Please check the logs."));
-
-			return bSuccessfullyRegisteredNode;
+			return NodeRegistrationPrivate::RegisterNodeInternal(MakeUnique<TNodeRegistryEntry<TNodeType, ConfigurationType>>(InMetadata, InOwningModuleInfo));
 		}
+
+	}
+ 
+
+	template <typename TNodeType, typename ConfigurationType=void>
+	UE_DEPRECATED(5.7, "Use RegisterNode(...) which provides FModuleInfo")
+	bool RegisterNode(const FNodeClassMetadata& InMetadata)
+	{
+		return RegisterNode<TNodeType, ConfigurationType>(InMetadata, FModuleInfo{});
 	} 
 
 	template <typename TNodeType, typename ConfigurationType=void>
-	bool RegisterNode()
+	bool RegisterNode(const FModuleInfo& InOwningModuleInfo)
 	{
-		 static_assert(::Metasound::TIsNodeConstructorSupported<TNodeType>::Value, "In order to be registered as a MetaSound node, the node needs to implement the following public constructor: Constructor(Metasound::FNodeData InNodeData) or Construct(Metasound::FNodeData InNodeData, TSharedRef<const FNodeClassMetadata> InMetadata)"); 
+		static_assert(::Metasound::TIsNodeConstructorSupported<TNodeType>::Value, "In order to be registered as a MetaSound node, the node needs to implement the following public constructor: Constructor(Metasound::FNodeData InNodeData) or Construct(Metasound::FNodeData InNodeData, TSharedRef<const FNodeClassMetadata> InMetadata)"); 
 
 		if constexpr(TIsCreateNodeClassMetadataDeclared<TNodeType>::Value)
 		{
-			return RegisterNode<TNodeType, ConfigurationType>(TNodeType::CreateNodeClassMetadata());
+			return RegisterNode<TNodeType, ConfigurationType>(TNodeType::CreateNodeClassMetadata(), InOwningModuleInfo);
 		}
 		else
 		{
@@ -208,50 +233,43 @@ namespace Metasound::Frontend
 			// Register a node using a prototype node.
 			FNodeInitData InitData;
 			TUniquePtr<Metasound::INode> Node = MakeUnique<TNodeType>(InitData);
-			return RegisterNode<TNodeType, ConfigurationType>(Node->GetMetadata());
+			return RegisterNode<TNodeType, ConfigurationType>(Node->GetMetadata(), InOwningModuleInfo);
+		}
+	}
+
+	template <typename TNodeType, typename ConfigurationType=void>
+	UE_DEPRECATED(5.7, "Use RegisterNode(...) which provides FModuleInfo")
+	bool RegisterNode()
+	{
+		return RegisterNode<TNodeType, ConfigurationType>(FModuleInfo{});
+	}
+
+
+	template<typename TNodeType>
+	bool UnregisterNode(const FModuleInfo& InOwningModuleInfo)
+	{
+		using namespace NodeRegistrationPrivate;
+		if constexpr(TIsCreateNodeClassMetadataDeclared<TNodeType>::Value)
+		{
+			return UnregisterNodeInternal(TNodeType::CreateNodeClassMetadata());
+		}
+		else
+		{
+			using namespace NodeRegistrationPrivate;
+			TriggerMissingCreateNodeClassMetadataWarning<TNodeType>();
+			// Register a node using a prototype node.
+			FNodeInitData InitData;
+			TUniquePtr<Metasound::INode> Node = MakeUnique<TNodeType>(InitData);
+			return UnregisterNodeInternal(Node->GetMetadata());
 		}
 	}
 
 	template<typename TNodeType>
+	UE_DEPRECATED(5.7, "Use UnregisterNode(...) which provides FModuleInfo")
 	bool UnregisterNode()
 	{
-		FNodeClassRegistryKey RegistryKey;
-		if constexpr(TIsCreateNodeClassMetadataDeclared<TNodeType>::Value)
-		{
-			RegistryKey = FNodeClassRegistryKey(TNodeType::CreateNodeClassMetadata());
-		}
-		else
-		{
-			using namespace NodeRegistrationPrivate;
-			TriggerMissingCreateNodeClassMetadataWarning<TNodeType>();
-			// Register a node using a prototype node.
-			FNodeInitData InitData;
-			TUniquePtr<Metasound::INode> Node = MakeUnique<TNodeType>(InitData);
-			RegistryKey = FNodeClassRegistryKey(Node->GetMetadata());
-		}
-
-		return INodeClassRegistry::Get()->UnregisterNode(RegistryKey);
+		return UnregisterNode<TNodeType>(FModuleInfo{});
 	}
-
-	namespace NodeRegistrationPrivate
-	{
-		template<typename NodeType, typename ConfigurationType=void>
-		bool RegisterNodeUsingMacro()
-		{
-			// if we reenter this code (because METASOUND_REGISTER_NODE was called twice with the same node type),
-			// we catch it here.
-			static bool bAlreadyRegisteredThisDataType = false;
-			if (bAlreadyRegisteredThisDataType)
-			{
-				UE_LOG(LogMetaSound, Display, TEXT("Tried to call METASOUND_REGISTER_NODE twice with the same class. ignoring the second call. Likely because METASOUND_REGISTER_NODE is in a header that's used in multiple modules. Consider moving it to a private header or cpp file."));
-				return false;
-			}
-
-			bAlreadyRegisteredThisDataType = true;
-
-			return RegisterNode<NodeType, ConfigurationType>();
-		}
-	} // namespace NodeRegistrationPrivate
 }
 
 namespace Metasound
@@ -289,9 +307,11 @@ namespace Metasound
 #define METASOUND_REGISTER_NODE_AND_CONFIGURATION(NodeClass, ConfigurationClass) \
 	 static_assert(std::is_base_of<::Metasound::INodeBase, NodeClass>::value, "To be registered as a  Metasound Node," #NodeClass "need to be a derived class from Metasound::INodeBase, Metasound::INode, or Metasound::FNode."); \
 	 static_assert(::Metasound::TIsNodeConstructorSupported<NodeClass>::Value, "In order to be registered as a Metasound Node, " #NodeClass " needs to implement the following public constructor: " #NodeClass "(Metasound::FNodeData InNodeData);"); \
-	 static bool bSuccessfullyRegistered##NodeClass  = ::Metasound::Frontend::INodeClassRegistry::Get()->EnqueueInitCommand([](){ ::Metasound::Frontend::NodeRegistrationPrivate::RegisterNodeUsingMacro<NodeClass, ConfigurationClass>(); }); // This static bool is useful for debugging, but also is the only way the compiler will let us call this function outside of an expression.
+	 METASOUND_IMPLEMENT_REGISTRATION_ACTION(NodeClass, (::Metasound::Frontend::RegisterNode<NodeClass, ConfigurationClass>), (::Metasound::Frontend::UnregisterNode<NodeClass>));
+
 
 #define METASOUND_REGISTER_NODE(NodeClass) METASOUND_REGISTER_NODE_AND_CONFIGURATION(NodeClass, void)
+
 /*
 Macros to help define various FText node fields.
 */
@@ -299,8 +319,8 @@ Macros to help define various FText node fields.
 #define METASOUND_LOCTEXT(KEY, NAME_TEXT) LOCTEXT(KEY, NAME_TEXT)
 #define METASOUND_LOCTEXT_FORMAT(KEY, NAME_TEXT, ...) FText::Format(LOCTEXT(KEY, NAME_TEXT), __VA_ARGS__)
 #else 
-#define METASOUND_LOCTEXT(KEY, NAME_TEXT) FText::GetEmpty()
-#define METASOUND_LOCTEXT_FORMAT(KEY, NAME_TEXT, ...) FText::GetEmpty()
+#define METASOUND_LOCTEXT(KEY, NAME_TEXT) FText{}
+#define METASOUND_LOCTEXT_FORMAT(KEY, NAME_TEXT, ...) FText{}
 #endif // WITH_EDITOR
 
 #undef UE_API

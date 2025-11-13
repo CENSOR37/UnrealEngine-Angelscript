@@ -6,6 +6,7 @@
 #include "Containers/Map.h"
 
 class FComputeGraphTaskWorker;
+class FComputeViewExtension;
 
 /** Implementation of IComputeSystem which manages FComputeGraphTaskWorker objects. */
 class FComputeFrameworkSystem : public IComputeSystem
@@ -20,4 +21,5 @@ public:
 
 private:
 	TMap<FSceneInterface const*, FComputeGraphTaskWorker*> ComputeWorkers;
+	TMap<FSceneInterface const*, TSharedPtr<FComputeViewExtension, ESPMode::ThreadSafe>> ViewExtensions;
 };

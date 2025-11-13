@@ -5,7 +5,7 @@
 
 #include "DetailLayoutBuilder.h"
 #include "EdGraph/RigVMEdGraph.h"
-#include "RigVMBlueprint.h"
+#include "RigVMBlueprintLegacy.h"
 #include "Widgets/Layout/SBox.h"
 #include "ScopedTransaction.h"
 #include "SSearchableComboBox.h"
@@ -51,7 +51,7 @@ TSharedRef<SWidget> SRigVMEnumPicker::OnGetEnumNameWidget(TSharedPtr<FString> In
 {
 	if (InItem.IsValid())
 	{
-		UEnum* Enum = FindObject<UEnum>(nullptr, **InItem.Get(), false);
+		UEnum* Enum = FindObject<UEnum>(nullptr, **InItem.Get(), EFindObjectFlags::None);
 		if (Enum)
 		{
 			return SNew(STextBlock)
@@ -107,7 +107,7 @@ TSharedRef<SWidget>	SRigVMGraphPinEnumPicker::GetDefaultValueWidget()
 		if (ModelPin)
 		{
 			const FString& Path = ModelPin->GetDefaultValue();
-			ControlEnum = FindObject<UEnum>(nullptr, *Path, false);
+			ControlEnum = FindObject<UEnum>(nullptr, *Path, EFindObjectFlags::None);
 		}
 		return ControlEnum;
 	})
@@ -118,7 +118,7 @@ void SRigVMGraphPinEnumPicker::HandleControlEnumChanged(TSharedPtr<FString> InIt
 {
 	if(ModelPin)
 	{
-		if(URigVMBlueprint* Blueprint = ModelPin->GetTypedOuter<URigVMBlueprint>())
+		if(FRigVMAssetInterfacePtr Blueprint = IRigVMAssetInterface::GetInterfaceOuter(ModelPin))
 		{
 			if(URigVMController* Controller = Blueprint->GetOrCreateController(ModelPin->GetGraph()))
 			{

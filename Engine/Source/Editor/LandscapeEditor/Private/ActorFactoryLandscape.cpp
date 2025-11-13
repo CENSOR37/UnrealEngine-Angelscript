@@ -10,7 +10,10 @@
 #include "EditorModes.h"
 #include "LandscapeProxy.h"
 #include "LandscapeEditorObject.h"
+#include "LandscapeEdMode.h"
 #include "Classes/LandscapePlaceholder.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ActorFactoryLandscape)
 
 #define LOCTEXT_NAMESPACE "Landscape"
 

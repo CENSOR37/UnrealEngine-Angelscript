@@ -10,7 +10,7 @@
 #include "MuT/AST.h"
 
 
-namespace mu
+namespace UE::Mutable::Private
 {
 	struct FProgram;
 	struct FProxyFileContext;
@@ -37,6 +37,9 @@ namespace mu
 
 		/** Source data descriptor. */
 		FSourceDataDescriptor SourceDataDescriptor;
+
+		/** Image Parameters are evaluated at runtime. */
+		TMap<FName, ASTChild> ImageOperations;
 
 	public:
 

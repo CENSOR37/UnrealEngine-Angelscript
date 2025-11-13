@@ -45,10 +45,10 @@ struct FUbaHordeConfigParser
 	TParameter<FString> Encryption;
 
 	template <typename T>
-	void SetConfig(TParameter<T>& OutParameter, T InValue)
+	void SetConfig(TParameter<T>& OutParameter, T InValue, const TCHAR* InSource = nullptr)
 	{
 		OutParameter.Value = MoveTemp(InValue);
-		OutParameter.Source = CurrentSource;
+		OutParameter.Source = InSource != nullptr ? InSource : CurrentSource;
 	}
 
 	template <typename T>
@@ -213,16 +213,36 @@ void FUbaHordeConfigParser::ParseConfigFromIniFile()
 	CurrentSource = TEXT("INI");
 
 	// Read array of Horde providers and use default is none is set. Only select the first available since UbaController does not support multiple providers.
-	TArray<FString> HordeProviders;
-	GConfig->GetArray(TEXT("UbaController"), GIsBuildMachine ? TEXT("BuildMachineProviders") : TEXT("Providers"), HordeProviders, GEngineIni);
-	SetConfig(Provider, HordeProviders.Num() > 0 ? HordeProviders[0] : TEXT("Uba.Provider.Horde"));
+	TArray<FString> ProviderList;
+	GConfig->GetArray(TEXT("UbaController"), GIsBuildMachine ? TEXT("BuildMachineProviders") : TEXT("Providers"), ProviderList, GEngineIni);
+
+	// Command line can override the UBA provider from INI settings
+	FString OverrideProviders;
+	if (FParse::Value(FCommandLine::Get(), TEXT("UBAProviders="), OverrideProviders) && OverrideProviders.ParseIntoArray(ProviderList, TEXT("+")) > 0)
+	{
+		SetConfig(Provider, ProviderList[0], TEXT("CMD"));
+	}
+	else if (FParse::Param(FCommandLine::Get(), TEXT("UBARelay")))
+	{
+		// Shortcut arguennt to enable default provider for relay mode
+		SetConfig(Provider, FString(TEXT("Uba.Provider.Horde.Relay")), TEXT("CMD"));
+	}
+	else if (!ProviderList.IsEmpty())
+	{
+		SetConfig(Provider, ProviderList[0]);
+	}
+	else
+	{
+		// Fallback to default provider
+		SetConfig(Provider, FString(TEXT("Uba.Provider.Horde")));
+	}
 
 	GetUbaConfigString(*Provider.Value, TEXT("Enabled"), ProviderEnabled);
 
 	// Also check [UbaController]:Enabled for compatibility
 	if (GetUbaConfigString(TEXT("UbaController"), TEXT("Enabled"), ProviderEnabled))
 	{
-		UE_LOG(LogUbaHorde, Warning, TEXT("Configuration '[UbaController]:Enabled' is deprecated since UE 5.6; Use '[%s]:Enabled' instead"), *Provider.Value);
+		UE_LOG(LogUbaHorde, Warning, TEXT("Configuration '[UbaController]:Enabled' is deprecated since UE 5.6; Add an enabled Horde provider to '[UbaController]:+Providers' instead"));
 	}
 
 	// Read all configurations from provider section
@@ -376,17 +396,25 @@ void FUbaHordeConfig::Initialize()
 		LexFromString(HordeEncryption, *ConfigParser.Encryption.Value);
 	}
 
+	constexpr const TCHAR* kConfigSourceImplied = TEXT("Implied");
+
 	// If connection mode is "realy"-mode, encryption is implied and we use AES since UbaController does not support SSL/TLS yet
 	if (HordeConnectionMode == EUbaHordeConnectionMode::Relay && HordeEncryption == EUbaHordeEncryption::None)
 	{
 		HordeEncryption = EUbaHordeEncryption::AES;
+		ConfigParser.Encryption.Source = kConfigSourceImplied;
 	}
 
 	if (bIsProviderEnabled)
 	{
+		auto GetConfigValue = [](const TCHAR* InValue) -> const TCHAR*
+			{
+				return InValue && *InValue != TEXT('\0') ? InValue : TEXT("<None>");
+			};
+
 		auto GetConfigSource = [](const TCHAR* InSource) -> const TCHAR*
 			{
-				return InSource ? InSource : TEXT("Default");
+				return InSource && *InSource != TEXT('\0') ? InSource : TEXT("Default");
 			};
 
 		UE_LOG(
@@ -402,15 +430,15 @@ void FUbaHordeConfig::Initialize()
 			TEXT("\n  Mode:              %s (%s)")
 			TEXT("\n  Encryption:        %s (%s)")
 			, *Provider
-			, *HordeServer, GetConfigSource(ConfigParser.Server.Source)
-			, *GetHordePool(), GetConfigSource(ConfigParser.Pool.Source)
-			, *HordeCondition, GetConfigSource(ConfigParser.Condition.Source)
-			, *HordeCluster, GetConfigSource(ConfigParser.Cluster.Source)
-			, *HordeHost, GetConfigSource(ConfigParser.Host.Source)
+			, GetConfigValue(*HordeServer), GetConfigSource(ConfigParser.Server.Source)
+			, GetConfigValue(*GetHordePool()), GetConfigSource(ConfigParser.Pool.Source)
+			, GetConfigValue(*HordeCondition), GetConfigSource(ConfigParser.Condition.Source)
+			, GetConfigValue(*HordeCluster), GetConfigSource(ConfigParser.Cluster.Source)
+			, GetConfigValue(*HordeHost), GetConfigSource(ConfigParser.Host.Source)
 			, HordeMaxCores, GetConfigSource(ConfigParser.MaxCores.Source)
 			, bHordeAllowWine ? TEXT("Yes") : TEXT("No"), GetConfigSource(ConfigParser.bAllowWine.Source)
-			, LexToString(HordeConnectionMode), GetConfigSource(ConfigParser.ConnectionMode.Source)
-			, LexToString(HordeEncryption), GetConfigSource(ConfigParser.Encryption.Source)
+			, GetConfigValue(LexToString(HordeConnectionMode)), GetConfigSource(ConfigParser.ConnectionMode.Source)
+			, GetConfigValue(LexToString(HordeEncryption)), GetConfigSource(ConfigParser.Encryption.Source)
 		);
 	}
 	else

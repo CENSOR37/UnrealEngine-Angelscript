@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "DataflowOutlinerFactory.h"
 #include "Dataflow/DataflowOutlinerFactory.h"
@@ -12,6 +12,8 @@
 #include "Elements/Columns/TypedElementTypeInfoColumns.h"
 #include "Elements/Columns/TypedElementVisibilityColumns.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DataflowOutlinerFactory)
 
 namespace UE::Dataflow::Private
 {
@@ -99,7 +101,7 @@ void UDataflowObjectFactory::RegisterHierarchyQueries(UE::Editor::DataStorage::I
 			if(ParentObject)
 			{
 				FMapKeyView IdKey = FMapKeyView(ParentObject);
-				RowHandle ParentHandle = Context.LookupMappedRow(IdKey);
+				RowHandle ParentHandle = Context.LookupMappedRow(ICompatibilityProvider::ObjectMappingDomain, IdKey);
 
 				ParentColumn.Parent = ParentHandle;
 			}
@@ -122,7 +124,7 @@ void UDataflowObjectFactory::RegisterHierarchyQueries(UE::Editor::DataStorage::I
 					if(SceneObject->ParentElement)
 					{
 						FMapKeyView IdKey = FMapKeyView(SceneObject->ParentElement);
-						RowHandle ParentHandle = Context.LookupMappedRow(IdKey);
+						RowHandle ParentHandle = Context.LookupMappedRow(ICompatibilityProvider::ObjectMappingDomain, IdKey);
 
 						ParentColumn.Parent = ParentHandle;
 					}

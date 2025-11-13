@@ -6,6 +6,7 @@
 #include "Containers/StringView.h"
 #include "Containers/UnrealString.h"
 #include "HAL/PreprocessorHelpers.h"
+#include "Hash/Blake3.h"
 #include "Logging/LogVerbosity.h"
 #include "Serialization/CompactBinary.h"
 #include "Templates/Function.h"
@@ -17,6 +18,8 @@ class FCbWriter;
 class UObject;
 namespace UE::ConfigAccessTracking { enum class ELoadType : uint8; }
 namespace UE::ConfigAccessTracking { struct FConfigAccessData; }
+namespace UE::Cook { class FConsoleVariableData; }
+namespace UE::Cook { struct FCookDependencyContext; }
 struct FARFilter;
 #endif
 
@@ -24,89 +27,6 @@ struct FARFilter;
 
 namespace UE::Cook
 {
-
-/** Context passed into UE_COOK_DEPENDENCY_FUNCTION functions to provide calling flags and receive hash output. */
-struct FCookDependencyContext
-{
-public:
-	/** InHasher is void* to mask the implementation details of the hashbuilder. See Update function. */
-	explicit FCookDependencyContext(void* InHasher,
-		TUniqueFunction<void(ELogVerbosity::Type, FString&&)>&& InOnLog,
-		TUniqueFunction<void(ELogVerbosity::Type)>&& InOnInvalidated,
-		FName InPackageName);
-
-	/**
-	 * Update the hashbuilder for the key being constructed (e.g. TargetDomainKey for cooked packages)
-	 * with the given Data of Size bytes.
-	 */
-	COREUOBJECT_API void Update(const void* Data, uint64 Size);
-
-	/**
-	 * Reports that current evaluation of the function is different from all previous evaluations for a reason that
-	 * cannot be reported as data passed into Update. When called while calculating the initial hash this call is
-	 * ignored. When called while testing incrementally skippable the package is marked modified and recooked.
-	 */
-	COREUOBJECT_API void ReportInvalidated();
-
-	/**
-	 * Reports failure to compute the hash (e.g. because a file cannot be read).
-	 * When called while calculating the initial hash the storage of the key fails and the package will be recooked on
-	 * the next cook. When called while testing incrementally skippable the package is marked modified and recooked.
-	 */
-	COREUOBJECT_API void ReportError();
-
-	/**
-	 * Send a message to the cook dependency context with the given severity. The message may be suppressed or
-	 * reduced in verbosity based on the calling context.
-	 */
-	COREUOBJECT_API void Log(ELogVerbosity::Type, FString Message);
-
-	/** Calls Log(Error, Message) and ReportError. */
-	void LogError(FString Message);
-
-	/** Calls Log(Display, Message) and ReportInvalidated. */
-	void LogInvalidated(FString Message);
-
-	/**
-	 * Private implementation struct used for AddErrorHandlerScope. Should only be used via
-	 * FCookDependencyContext::FErrorHandlerScope& Scope = Context.ErrorHandlerScope(<Function>);
-	 */
-	struct FErrorHandlerScope
-	{
-	public:
-		COREUOBJECT_API ~FErrorHandlerScope();
-	private:
-		COREUOBJECT_API FErrorHandlerScope(FCookDependencyContext& InContext);
-		friend FCookDependencyContext;
-		FCookDependencyContext& Context;
-	};
-
-	/**
-	 * Add a function that will be removed when the return value goes out of scope, to modify error strings reported
-	 * inside the scope before passing them on to higher scopes or the error consumer.
-	 * e.g. 
-	 * FCookDependencyContext::FErrorHandlerScope Scope = Context.ErrorHandlerScope([](FString&& Inner)
-	 * { return FString::Printf(TEXT("OuterClass for %s: %s"), *Name, *Inner);});
-	 */
-	[[nodiscard]] COREUOBJECT_API FErrorHandlerScope ErrorHandlerScope(
-		TUniqueFunction<FString(FString&&)>&& ErrorHandler);
-
-	/**
-	 * Get the name of the package being considered
-	 */
-	FName GetPackageName() const { return PackageName; }
-
-	/** Set a new hasher and return the old one. */
-	void* SetHasher(void* NewHasher);
-
-private:
-	TUniqueFunction<void(ELogVerbosity::Type, FString&&)> OnLog;
-	TUniqueFunction<void(ELogVerbosity::Type)> OnInvalidated;
-	TArray<TUniqueFunction<FString(FString&&)>, TInlineAllocator<1>> ErrorHandlers;
-	FName PackageName;
-	void* Hasher; // Type is void* to mask the implementation detail
-};
-
 /**
  * TypeSelector enum for the FCookDependency variable type. Values are serialized into the oplog as integers,
  * so do not change them without changing oplog version.
@@ -127,6 +47,7 @@ enum class ECookDependency : uint8
 
 	Count,
 };
+COREUOBJECT_API const TCHAR* LexToString(ECookDependency CookDependency);
 
 namespace ResultProjection
 {
@@ -228,7 +149,8 @@ public:
 	 * Create a dependency on the value of a cvar. The cvar will be read and its value (as a string) will be hashed into the oplog data
 	 * If the cvar value is changed, the packages that depend on it will be invalidated
 	 */
-	COREUOBJECT_API static FCookDependency ConsoleVariable(FStringView VariableName);
+	COREUOBJECT_API static FCookDependency ConsoleVariable(const FStringView& VariableName);
+	COREUOBJECT_API static FCookDependency ConsoleVariable(const FStringView& VariableName, const ITargetPlatform* TargetPlatform, bool bFallbackToNonPlatform);
 
 	/** Create a dependency on the value of a config variable. */
 	COREUOBJECT_API static FCookDependency Config(UE::ConfigAccessTracking::FConfigAccessData AccessData);
@@ -269,6 +191,9 @@ public:
 	/** FCookDependency is a vararg type. Return the type of this instance. */
 	ECookDependency GetType() const;
 
+	/** Return a string that describes which data is looked up by this CookDependency, within the context of its type. */
+	COREUOBJECT_API FString GetDebugIdentifier() const;
+
 	/** FileName if GetType() == File, else empty. StringView points to null or a null-terminated string. */
 	FStringView GetFileName() const;
 
@@ -306,7 +231,9 @@ public:
 	const FARFilter* GetARFilter() const;
 
 	/** Returns the value of the dependency. It's an array of size FCookDependency::VALUE_MAX_BYTES_SIZE */
-	COREUOBJECT_API const uint8* GetRawValue() const;
+	const uint8* GetRawValue() const;
+	/** Returns the value of the dependency, interpreted as a Blake3Hash. */
+	const FBlake3Hash& GetHashValue() const;
 
 	/**
 	 * Comparison operator for e.g. deterministic ordering of dependencies.
@@ -317,12 +244,15 @@ public:
 	bool operator==(const FCookDependency& Other) const;
 	bool operator!=(const FCookDependency& Other) const;
 
-	/** Calculate the current hash of this CookDependency, and add it into Context. */
-	COREUOBJECT_API void UpdateHash(FCookDependencyContext& Context);
+	/** Calculate the current hash of this CookDependency, add it into Context, and optionally return it. */
+	COREUOBJECT_API void UpdateHash(FCookDependencyContext& Context, FBlake3Hash* OutCurrentValue = nullptr) const;
 
-	COREUOBJECT_API void SetValue(const FIoHash& Hash);
 	COREUOBJECT_API void SetValue(const FBlake3Hash& Hash);
-	COREUOBJECT_API void SetValue(const FUtf8String& String);
+	void SetValue(const FIoHash& Hash);
+	void SetValue(const FUtf8String& String);
+
+	COREUOBJECT_API static FBlake3Hash ConvertToHash(const FIoHash& Hash);
+	COREUOBJECT_API static FBlake3Hash ConvertToHash(const FUtf8String& String);
 
 	static const uint8 ValueSizeInBytes = 32;
 
@@ -338,6 +268,9 @@ private:
 		const UE::ConfigAccessTracking::FConfigAccessData& B);
 	static COREUOBJECT_API bool ARFilterLessThan(const FARFilter& A, const FARFilter& B);
 	static COREUOBJECT_API bool ARFilterEqual(const FARFilter& A, const FARFilter& B);
+
+	COREUOBJECT_API static bool ConsoleVariableDataLessThan(const FConsoleVariableData& A, const FConsoleVariableData& B);
+	COREUOBJECT_API static bool ConsoleVariableDataEqual(const FConsoleVariableData& A, const FConsoleVariableData& B);
 
 	/** Public hidden friend for operator<< into an FCbWriter. */
 	friend FCbWriter& operator<<(FCbWriter& Writer, const FCookDependency& CookDependency)
@@ -372,6 +305,7 @@ private:
 		const UObject* ObjectPtr;
 		TUniquePtr<UE::ConfigAccessTracking::FConfigAccessData> ConfigAccessData;
 		TUniquePtr<FARFilter> ARFilter;
+		TUniquePtr<FConsoleVariableData> ConsoleVariableData;
 	};
 
 	/** 
@@ -459,19 +393,6 @@ struct FCookDependencyFunctionRegistration
 #if WITH_EDITOR
 namespace UE::Cook
 {
-
-inline void FCookDependencyContext::LogError(FString Message)
-{
-	Log(ELogVerbosity::Error, MoveTemp(Message));
-	ReportError();
-}
-
-inline void FCookDependencyContext::LogInvalidated(FString Message)
-{
-	Log(ELogVerbosity::Display, MoveTemp(Message));
-	ReportInvalidated();
-}
-
 inline ECookDependency FCookDependency::GetType() const
 {
 	return Type;
@@ -531,6 +452,16 @@ inline const FARFilter* FCookDependency::GetARFilter() const
 	return Type == ECookDependency::AssetRegistryQuery ? ARFilter.Get() : nullptr;
 }
 
+inline const uint8* FCookDependency::GetRawValue() const
+{
+	return RawValue;
+}
+
+inline const FBlake3Hash& FCookDependency::GetHashValue() const
+{
+	return HashedValue;
+}
+
 inline bool FCookDependency::operator<(const FCookDependency& Other) const
 {
 	if (static_cast<uint8>(Type) != static_cast<uint8>(Other.Type))
@@ -543,9 +474,24 @@ inline bool FCookDependency::operator<(const FCookDependency& Other) const
 	case ECookDependency::None:
 		return false;
 	case ECookDependency::File:
-	case ECookDependency::ConsoleVariable:
 	case ECookDependency::NativeClass:
 		return StringData.Compare(Other.StringData, ESearchCase::IgnoreCase) < 0;
+
+	case ECookDependency::ConsoleVariable:
+	{
+		if (ConsoleVariableData.IsValid() != Other.ConsoleVariableData.IsValid())
+		{
+			return !ConsoleVariableData.IsValid();
+		}
+
+		if (ConsoleVariableData.IsValid())
+		{
+			return ConsoleVariableDataLessThan(*ConsoleVariableData, *Other.ConsoleVariableData);
+		}
+
+		return false; // Both pointers are invalid
+	}
+
 	case ECookDependency::Function:
 	{
 		int32 Compare = FunctionData.Name.Compare(Other.FunctionData.Name);
@@ -619,9 +565,24 @@ inline bool FCookDependency::operator==(const FCookDependency& Other) const
 	case ECookDependency::None:
 		return true;
 	case ECookDependency::File:
-	case ECookDependency::ConsoleVariable:
 	case ECookDependency::NativeClass:
 		return StringData.Compare(Other.StringData, ESearchCase::IgnoreCase) == 0;
+
+	case ECookDependency::ConsoleVariable:
+	{
+		if (ConsoleVariableData.IsValid() != Other.ConsoleVariableData.IsValid())
+		{
+			return false;
+		}
+
+		if (!ConsoleVariableData.IsValid())
+		{
+			return true;
+		}
+
+		return ConsoleVariableDataEqual(*ConsoleVariableData, *Other.ConsoleVariableData);
+	}
+
 	case ECookDependency::Function:
 	{
 		if (FunctionData.Name.Compare(Other.FunctionData.Name) != 0)
@@ -690,15 +651,14 @@ inline bool FCookDependency::operator!=(const FCookDependency& Other) const
 	return !(*this == Other);
 }
 
-inline FCookDependencyContext::FCookDependencyContext(void* InHasher,
-	TUniqueFunction<void(ELogVerbosity::Type, FString&&)>&& InOnLog,
-	TUniqueFunction<void(ELogVerbosity::Type)>&& InOnInvalidated,
-	FName InPackageName)
-	: OnLog(MoveTemp(InOnLog))
-	, OnInvalidated(MoveTemp(InOnInvalidated))
-	, PackageName(InPackageName)
-	, Hasher(InHasher)
+inline void FCookDependency::SetValue(const FIoHash& Hash)
 {
+	SetValue(ConvertToHash(Hash));
+}
+
+inline void FCookDependency::SetValue(const FUtf8String& String)
+{
+	SetValue(ConvertToHash(String));
 }
 
 } // namespace UE::Cook

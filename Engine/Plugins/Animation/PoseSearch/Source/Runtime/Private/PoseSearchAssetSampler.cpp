@@ -8,6 +8,7 @@
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "PoseSearch/PoseSearchAnimNotifies.h"
 #include "PoseSearch/PoseSearchDefines.h"
+#include "UObject/Package.h"
 
 namespace UE::PoseSearch
 {
@@ -238,13 +239,23 @@ static int32 GetHighestWeightSample(const TArray<struct FBlendSampleData>& Sampl
 
 //////////////////////////////////////////////////////////////////////////
 // FAssetSamplerBase
+
+FAnimationAssetSampler::FAnimationAssetSampler()
+{
+	Init(nullptr, FTransform::Identity, FVector::ZeroVector, DefaultRootTransformSamplingRate, true, true);
+}
+
 FAnimationAssetSampler::FAnimationAssetSampler(const UAnimationAsset* InAnimationAsset, const FTransform& InRootTransformOrigin, const FVector& InBlendParameters, int32 InRootTransformSamplingRate, bool bPreProcessRootTransform, bool bInEnforceCompressedDataSampling)
 {
 	Init(InAnimationAsset, InRootTransformOrigin, InBlendParameters, InRootTransformSamplingRate, bPreProcessRootTransform, bInEnforceCompressedDataSampling);
 }
 
+FAnimationAssetSampler::~FAnimationAssetSampler() = default;
+
 void FAnimationAssetSampler::Init(const UAnimationAsset* InAnimationAsset, const FTransform& InRootTransformOrigin, const FVector& InBlendParameters, int32 InRootTransformSamplingRate, bool bPreProcessRootTransform, bool bInEnforceCompressedDataSampling)
 {
+	check(!InAnimationAsset || (InAnimationAsset->GetPackage() && !InAnimationAsset->HasAnyFlags(RF_MirroredGarbage)));
+	
 	AnimationAssetPtr = InAnimationAsset;
 	RootTransformOrigin = InRootTransformOrigin;
 	BlendParameters = InBlendParameters;
@@ -257,7 +268,10 @@ void FAnimationAssetSampler::Init(const UAnimationAsset* InAnimationAsset, const
 	PlatformHash = FIoHash::Zero;
 	if (const UAnimSequence* AnimSequence = Cast<UAnimSequence>(InAnimationAsset))
 	{		
-		PlatformHash = AnimSequence->GetDerivedDataKeyHash(TargetPlatform);
+		if (!AnimationAssetPtr->GetPackage()->HasAnyPackageFlags(PKG_Cooked))
+		{
+			PlatformHash = AnimSequence->GetDerivedDataKeyHash(TargetPlatform);
+		}
 	}
 #endif
 
@@ -421,7 +435,7 @@ void FAnimationAssetSampler::ExtractPose(const FAnimExtractContext& ExtractionCt
 #if WITH_EDITOR
 		if (Cast<UAnimSequence>(SequenceBase))
 		{
-			check(PlatformHash != FIoHash::Zero);
+			check(SequenceBase->GetPackage()->HasAnyPackageFlags(PKG_Cooked) || PlatformHash != FIoHash::Zero);
 			SequenceContext.TargetPlatformHash = PlatformHash;
 		}
 #endif // WITH_EDITOR

@@ -88,6 +88,11 @@ void SDetailsView::Construct(const FArguments& InArgs, const FDetailsViewArgs& I
 	CurrentFilter.bShowLooseProperties = InDetailsViewArgs.bShowLooseProperties;
 	CurrentFilter.ShouldForceHideProperty = InDetailsViewArgs.ShouldForceHideProperty;
 
+	if (DetailsViewArgs.InitialSections.Num() > 0)
+	{
+		CurrentFilter.VisibleSections = DetailsViewArgs.InitialSections;
+	}
+
 	ColumnSizeData.SetValueColumnWidth(DetailsViewArgs.ColumnWidth);
 	ColumnSizeData.SetRightColumnMinWidth(DetailsViewArgs.RightColumnMinWidth);
 
@@ -109,7 +114,9 @@ void SDetailsView::Construct(const FArguments& InArgs, const FDetailsViewArgs& I
 	const TSharedRef<SScrollBar> ExternalScrollbar = InDetailsViewArgs.ExternalScrollbar ? InDetailsViewArgs.ExternalScrollbar.ToSharedRef() : SNew(SScrollBar);
 	ExternalScrollbar->SetVisibility( TAttribute<EVisibility>( this, &SDetailsView::GetScrollBarVisibility ) );
 
-	FMenuBuilder DetailViewOptions( true, nullptr);
+	FMenuBuilder DetailViewOptions(true, nullptr, InDetailsViewArgs.OptionsExtender);
+	const bool bDisplayShowSectionHeadingText = InDetailsViewArgs.OptionsExtender.IsValid() && (InDetailsViewArgs.OptionsExtender->NumExtensions() > 0);
+	DetailViewOptions.BeginSection("DetailsViewShowOptions", (bDisplayShowSectionHeadingText ? LOCTEXT("ShowSectionHeading", "Show") : FText::GetEmpty()));
 
 	if (DetailsViewArgs.bShowModifiedPropertiesOption)
 	{
@@ -248,6 +255,9 @@ void SDetailsView::Construct(const FArguments& InArgs, const FDetailsViewArgs& I
 		EUserInterfaceActionType::Check
 	);		
 
+	DetailViewOptions.EndSection();
+	DetailViewOptions.BeginSection("DetailsViewCategories");
+
 	DetailViewOptions.AddMenuEntry(
 		LOCTEXT("CollapseAll", "Collapse All Categories"),
 		LOCTEXT("CollapseAll_ToolTip", "Collapses all root level categories"),
@@ -262,6 +272,8 @@ void SDetailsView::Construct(const FArguments& InArgs, const FDetailsViewArgs& I
 
 	TSharedRef<SVerticalBox> VerticalBox = SNew(SVerticalBox);
 		
+	DetailViewOptions.EndSection();
+
 	// Create the name area which does not change when selection changes
 	SAssignNew(NameArea, SDetailNameArea, &SelectedObjects)
 		// the name area is only for actors
@@ -1328,7 +1340,7 @@ void SDetailsView::RebuildSectionSelector()
 		return;
 	}
 
-	const TMap<FName, FText> AllSections = GetAllSections();
+	const TMap<FName, SDetailsView::FSection> AllSections = GetAllSections();
 	if (AllSections.IsEmpty())
 	{
 		// we've selected something that has no sections - rather than show just "All", hide the box and clear visible sections
@@ -1354,30 +1366,46 @@ void SDetailsView::RebuildSectionSelector()
 			];
 	};
 
-	TArray<FName> SortedKeys;
-	AllSections.GenerateKeyArray(SortedKeys);
-	SortedKeys.Sort([](FName A, FName B)
+	struct FOrderedSection
+	{
+		FName Name;
+		int32 Order = 0;
+	};
+
+	TArray<FOrderedSection> SortedKeys;
+	SortedKeys.Reserve(AllSections.Num());
+
+	for (const TPair<FName, SDetailsView::FSection>& SectionPair : AllSections)
+	{
+		SortedKeys.Emplace(FOrderedSection{ SectionPair.Key, SectionPair.Value.Order });
+	}
+
+	SortedKeys.Sort([](const FOrderedSection& A, const FOrderedSection& B)
 		{
 			static const FName General("General");
 			static const FName All("All");
 
-			// General first, All last, rest alphabetical
-			if (A.IsEqual(General) || B.IsEqual(All))
+			// General first, All last, rest ordered then alphabetical
+			if (A.Name.IsEqual(General) || B.Name.IsEqual(All))
 			{
 				return true;
 			}
-			if (A.IsEqual(All) || B.IsEqual(General))
+			if (A.Name.IsEqual(All) || B.Name.IsEqual(General))
 			{
 				return false;
 			}
-			return A.LexicalLess(B);
+			if (A.Order != B.Order)
+			{
+				return A.Order < B.Order;
+			}
+			return A.Name.LexicalLess(B.Name);
 		});
 
-	for (const FName& Key : SortedKeys)
+	for (const FOrderedSection& Key : SortedKeys)
 	{
 		SectionSelectorBox->AddSlot()
 		[
-			CreateSection(Key, AllSections[Key])
+			CreateSection(Key.Name, AllSections[Key.Name].DisplayName)
 		];
 	}
 
@@ -1393,8 +1421,7 @@ void SDetailsView::RebuildSectionSelector()
 	for (const TSharedPtr<FComplexPropertyNode>& RootPropertyNode : RootPropertyNodes)
 	{
 		const UStruct* RootBaseStruct = RootPropertyNode->GetBaseStructure();
-		const FDetailsViewConfig* ViewConfig = GetConstViewConfig();
-		if (ViewConfig != nullptr)
+		if (const FDetailsViewConfig* ViewConfig = GetConstViewConfig())
 		{
 			const FDetailsSectionSelection* SectionSelection = ViewConfig->SelectedSections.Find(RootBaseStruct->GetFName());
 			if (SectionSelection != nullptr)
@@ -1472,12 +1499,12 @@ ECheckBoxState SDetailsView::IsSectionChecked(FName Section) const
 	return ECheckBoxState::Unchecked;
 }
 
-TMap<FName, FText> SDetailsView::GetAllSections() const
+TMap<FName, SDetailsView::FSection> SDetailsView::GetAllSections() const
 {
 	static const FName PropertyEditor("PropertyEditor");
 	FPropertyEditorModule& PropertyModule = FModuleManager::GetModuleChecked<FPropertyEditorModule>(PropertyEditor);
 
-	TMap<FName, FText> AllSections;
+	TMap<FName, SDetailsView::FSection> AllSections;
 
 	// for every category, check every base struct and find the associated section
 	// if one exists, add it to the set of valid section names
@@ -1516,12 +1543,38 @@ TMap<FName, FText> SDetailsView::GetAllSections() const
 			TArray<TSharedPtr<FPropertySection>> SectionsForCategory = PropertyModule.FindSectionsForCategory(RootBaseStruct, Category);
 			for (const TSharedPtr<FPropertySection>& Section : SectionsForCategory)
 			{
-				AllSections.Add(Section->GetName(), Section->GetDisplayName());
+				AllSections.Add(Section->GetName(), SDetailsView::FSection{ Section->GetDisplayName(), Section->GetOrder() });
 			}
 		}
 	}
 
 	return MoveTemp(AllSections);
+}
+
+bool SDetailsView::ResetToDefaultSection()
+{
+	if (RootPropertyNodes.IsEmpty())
+	{
+		return false;
+	}
+
+	bool bResetViewConfig = false;
+	CurrentFilter.VisibleSections.Reset();
+	for (const TSharedPtr<FComplexPropertyNode>& RootPropertyNode : RootPropertyNodes)
+	{
+		if (const UStruct* RootBaseStruct = RootPropertyNode->GetBaseStructure())
+		{
+			if (FDetailsViewConfig* MutableViewConfig = GetMutableViewConfig())
+			{
+				FDetailsSectionSelection& SectionSelection = MutableViewConfig->SelectedSections.FindOrAdd(RootBaseStruct->GetFName());
+				SectionSelection.SectionNames = CurrentFilter.VisibleSections;
+				SaveViewConfig();
+				bResetViewConfig |= true;
+			}
+		}
+	}
+
+	return bResetViewConfig;
 }
 
 const FSlateBrush* SDetailsView::GetViewOptionsBadgeIcon() const

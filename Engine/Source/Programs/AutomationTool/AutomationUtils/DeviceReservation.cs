@@ -119,7 +119,7 @@ namespace AutomationTool.DeviceReservation
 					// There was an exception, warn if we've exceeded retry
 					if (RetryCurrent == RenewRetryMax)
 					{
-						Utils.Logger.LogWarning("Reservation renewal returned bad status: {Exception}", Ex.Message);
+						Utils.Logger.LogWarning(KnownLogEvents.Horde_BuildHealth_Ignore, "Reservation renewal returned bad status: {Exception}", Ex.Message);
 					}
 
 					// try again
@@ -135,7 +135,7 @@ namespace AutomationTool.DeviceReservation
 			}
 			catch (Exception Ex)
 			{
-				Utils.Logger.LogWarning("Reservation delete returned bad status: {Exception}", Ex.Message);
+				Utils.Logger.LogWarning(KnownLogEvents.Horde_BuildHealth_Ignore, "Reservation delete returned bad status: {Exception}", Ex.Message);
 			}
 
 		}
@@ -261,6 +261,151 @@ namespace AutomationTool.DeviceReservation
 			public string JobId { get; set; }
 			public string StepId { get; set; }
 			public string DeviceName { get; set; }
+			public Tags Tags { get; set; }
+		}
+
+		public class Tags
+		{
+			public enum Type
+			{
+				Required,
+				Preferred,
+				Undesired,
+				Blocked
+			}
+
+			/// <summary>
+			/// Adds a tag to the request
+			/// </summary>
+			/// <param name="Tag">The name of the requested tag</param>
+			/// <param name="TagType">How the tag request behaves</param>
+			/// <exception cref="NotImplementedException"></exception>
+			public void AddTag(string Tag, Type TagType)
+			{
+				switch (TagType)
+				{
+					case Type.Required:
+						Add(Tag, Required);
+						break;
+					case Type.Preferred:
+						Add(Tag, Preferred);
+						break;
+					case Type.Undesired:
+						Add(Tag, Undesired);
+						break;
+					case Type.Blocked:
+						Add(Tag, Blocked);
+						break;
+					default:
+						throw new NotImplementedException($"Missing AddTag case for {TagType.ToString()}");
+				}
+			}
+
+			/// <summary>
+			/// Adds multiple tags to the request
+			/// </summary>
+			/// <param name="Tags">The names of the requested tags</param>
+			/// <param name="TagType">How the tag request behaves</param>
+			/// <exception cref="NotImplementedException"></exception>
+			public void AddTags(IEnumerable<string> Tags, Type TagType)
+			{
+				foreach(string Tag in Tags)
+				{
+					AddTag(Tag, TagType);
+				}
+			}
+
+			/// <summary>
+			/// Required tags
+			/// </summary>
+			public IReadOnlyList<string> RequiredTags => Required;
+
+			/// <summary>
+			/// Preferred Tags
+			/// </summary>
+			public IReadOnlyList<string> PreferredTags => Preferred;
+
+			/// <summary>
+			/// Undesired Tags
+			/// </summary>
+			public IReadOnlyList<string> UndesiredTags => Undesired;
+
+			/// <summary>
+			/// Blocked Tags
+			/// </summary>
+			public IReadOnlyList<string> BlockedTags => Blocked;
+
+			/// <summary>
+			/// Devices that do not have this tag will not be reserved
+			/// </summary>
+			private List<string> Required { get; set; } = new List<string>();
+
+			/// <summary>
+			/// Devices that have this tag will be selected over devices that do not, provided at least one is available
+			/// </summary>
+			private List<string> Preferred{ get; set; } = new List<string>();
+
+			/// <summary>
+			/// Devices that have this tag will be de-prioritized over devices that do not
+			/// </summary>
+			private List<string> Undesired { get; set; } = new List<string>();
+
+			/// <summary>
+			/// Devices that have this tag will not be reserved
+			/// </summary>
+			private List<string> Blocked { get; set; } = new List<string>();
+
+			public override string ToString()
+			{
+				return $"\n\tRequired: {(RequiredTags == null || !RequiredTags.Any() ? string.Empty : string.Join(", ", RequiredTags))}" +
+				       $"\n\tPreferred: {(PreferredTags == null || !PreferredTags.Any() ? string.Empty : string.Join(", ", PreferredTags))}" +
+				       $"\n\tUndesired: {(UndesiredTags == null || !UndesiredTags.Any() ? string.Empty : string.Join(", ", UndesiredTags))}" +
+				       $"\n\tBlocked: {(BlockedTags == null || !BlockedTags.Any() ? string.Empty : string.Join(", ", BlockedTags))}";
+			}
+
+			public override bool Equals(object OtherObj)
+			{
+				if (ReferenceEquals(OtherObj, null))
+				{
+					return false;
+				}
+
+				if (ReferenceEquals(this, OtherObj))
+				{
+					return true;
+				}
+
+				return OtherObj is Tags Other && Other.ToString().Equals(ToString(), StringComparison.OrdinalIgnoreCase);
+			}
+
+			public override int GetHashCode()
+			{
+				return ToString().GetHashCode();
+			}
+
+			/// <summary>
+			/// Does this Tag request have any tags associated with it
+			/// </summary>
+			/// <returns></returns>
+			public bool Any()
+			{
+				return RequiredTags?.Count > 0 || PreferredTags?.Count > 0 || Undesired?.Count > 0 || BlockedTags?.Count > 0;
+			}
+
+			private void Add(string Tag, List<string> TagList)
+			{
+				if (!string.IsNullOrWhiteSpace(Tag))
+				{
+					TagList.Add(FormatTag(Tag));
+				}
+			}
+
+			private string FormatTag(string Tag)
+			{
+				// Trim whitespaces and capitilaze the first letter of each word. E.g. foo bar => Foo Bar
+				string[] TagWords = Tag.Trim().Split(' ').Select(Word => string.Concat(Word[0].ToString().ToUpper(), Word.AsSpan(1))).ToArray();
+				return string.Join(' ', TagWords);
+			}
 		}
 
 		public sealed class DeviceErrorRequest
@@ -268,7 +413,7 @@ namespace AutomationTool.DeviceReservation
 			public string Message { get; set; }
 		}
 
-		public static Reservation Create(Uri BaseUri, string[] DeviceTypes, TimeSpan Duration, int RetryMax = 5, string PoolID = "", string DeviceName = "")
+		public static Reservation Create(Uri BaseUri, string[] DeviceTypes, TimeSpan Duration, int RetryMax = 5, string PoolID = "", string DeviceName = "", Tags Tags = null)
 		{
 			bool bFirst = true;
 			TimeSpan RetryTime = TimeSpan.FromMinutes(1);
@@ -298,7 +443,8 @@ namespace AutomationTool.DeviceReservation
 						PoolId = PoolID,
 						JobId = Environment.GetEnvironmentVariable("UE_HORDE_JOBID"),
 						StepId = Environment.GetEnvironmentVariable("UE_HORDE_STEPID"),
-						DeviceName = DeviceName
+						DeviceName = DeviceName,
+						Tags = Tags
 					});
 				}
 				catch (WebException WebEx)
@@ -306,7 +452,7 @@ namespace AutomationTool.DeviceReservation
 
 					if (RetryCount == RetryMax)
 					{
-						Utils.Logger.LogWarning("Device reservation unsuccessful");
+						Utils.Logger.LogWarning(KnownLogEvents.Horde_BuildHealth_Ignore, "Device reservation unsuccessful");
 						string PoolName = string.IsNullOrEmpty(PoolID) ? "default" : PoolID;
 						string FinalMessage = $"Device reservation for {string.Join(", ", DeviceTypes)} from {PoolName} pool unsuccessful";
 						string MaxRetryWebExMessage = GetReservationErrorMessage(WebEx);
@@ -331,14 +477,14 @@ namespace AutomationTool.DeviceReservation
 						Message = WebExMessage;
 					}
 
-					Utils.Logger.LogWarning(Message);
+					Utils.Logger.LogWarning(KnownLogEvents.Horde_BuildHealth_Ignore, Message);
 					RetryCount++;
 					UnknownException = WebEx;
 				}
 				catch (Exception Ex)
 				{
 					UnknownException = Ex;
-					Utils.Logger.LogWarning("Device reservation unsuccessful: {Exception}", UnknownException.Message);
+					Utils.Logger.LogWarning(KnownLogEvents.Horde_BuildHealth_Ignore, "Device reservation unsuccessful: {Exception}", UnknownException.Message);
 				}
 			}
 		}
@@ -397,7 +543,7 @@ namespace AutomationTool.DeviceReservation
 			}
 			catch (Exception Ex)
 			{
-				Utils.Logger.LogWarning("Failed to report device {DeviceName}: {Exception}", DeviceId, Ex.Message);
+				Utils.Logger.LogWarning(KnownLogEvents.Horde_BuildHealth_Ignore, "Failed to report device {DeviceName}: {Exception}", DeviceId, Ex.Message);
 			}
 		}
 
@@ -414,6 +560,7 @@ namespace AutomationTool.DeviceReservation
 		public TimeSpan AvailableEndTime { get; set; }
 		public bool Enabled { get; set; }
 		public string DeviceData { get; set; }
+		public List<string> Tags { get; set; }
 
 		public Device Clone() { return (Device)MemberwiseClone(); }
 

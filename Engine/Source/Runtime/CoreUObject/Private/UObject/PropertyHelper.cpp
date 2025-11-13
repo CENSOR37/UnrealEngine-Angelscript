@@ -3,6 +3,8 @@
 #include "UObject/PropertyHelper.h"
 
 #include "Logging/StructuredLog.h"
+#include "Containers/StringView.h"
+#include "Misc/AsciiSet.h"
 #include "String/Find.h"
 #include "String/ParseTokens.h"
 #include "UObject/Class.h"
@@ -16,6 +18,8 @@
 #include "UObject/PropertyPortFlags.h"
 #include "UObject/PropertyTypeName.h"
 #include "UObject/UnrealType.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PropertyHelper)
 
 void SkipWhitespace(const TCHAR*& Str)
 {
@@ -134,48 +138,44 @@ const TCHAR* DelegatePropertyTools::ImportDelegateFromText( FScriptDelegate& Del
 {
 	SkipWhitespace(Buffer);
 
-	TCHAR ObjName[NAME_SIZE];
-	TCHAR FuncName[NAME_SIZE];
+	Delegate.Unbind();
 
 	// Get object name
-	int32 i;
 	while (*Buffer == TEXT('('))
 	{
 		++Buffer;
 	}
-	for( i=0; *Buffer && *Buffer != TCHAR('.') && *Buffer != TCHAR(')') && *Buffer != TCHAR(',') && i < NAME_SIZE; Buffer++ )
+
+	// Find the function name separator before finding the rest of the object name.
+	const TCHAR* DelegatePathEnd = FAsciiSet::FindFirstOrEnd(Buffer, ",)");
+	const TCHAR* NameEnd = FAsciiSet::FindLastOrEnd(Buffer, ".");
+
+	if (NameEnd > DelegatePathEnd || *NameEnd != TEXT('.'))
 	{
-		ObjName[i++] = *Buffer;
-	}
-	if (i == NAME_SIZE)
-	{
+		// Didn't find the separator before the end - probably malformed text
 		return nullptr;
 	}
-	ObjName[i] = TCHAR('\0');
-	UClass* Cls = nullptr;
-	UObject* Object = nullptr;
-	bool bIsNullClass = false;
+
+	FStringView ObjNameView(Buffer, UE_PTRDIFF_TO_INT32(NameEnd - Buffer));
+	Buffer += ObjNameView.Len();
 
 	// Handle (null).None syntax used for empty delegates in ExportText
-	if (*Buffer == TCHAR(')') && FCString::Strcmp(ObjName, TEXT("null")) == 0)
+	bool bIsNullClass = *Buffer == TCHAR(')') && ObjNameView == TEXT("null");
+	if (bIsNullClass)
 	{
 		++Buffer;
-		bIsNullClass = true;
 	}
 
 	// Get function name
+	FStringView FuncNameView;
+	UClass* Cls = nullptr;
+	UObject* Object = nullptr;
 	if (*Buffer == TCHAR('.'))
 	{
-		Buffer++;
-		for( i=0; *Buffer && *Buffer != TCHAR(')') && *Buffer != TCHAR(',') && i < NAME_SIZE; Buffer++ )
-		{
-			FuncName[i++] = *Buffer;
-		}
-		if (i == NAME_SIZE)
-		{
-			return nullptr;
-		}
-		FuncName[i] = TEXT('\0');
+		++Buffer;
+		const TCHAR* FuncNameEnd = FAsciiSet::FindFirstOrEnd(Buffer, "),");
+		FuncNameView = FStringView(Buffer, UE_PTRDIFF_TO_INT32(FuncNameEnd - Buffer));
+		Buffer += FuncNameView.Len();
 	}
 	else
 	{
@@ -191,43 +191,41 @@ const TCHAR* DelegatePropertyTools::ImportDelegateFromText( FScriptDelegate& Del
 				*DelegateString, *SignatureFunctionString);
 			return nullptr;
 		}
+
 		// since we don't support nested components, we only need to check one level deep
-		else if (!Parent->HasAnyFlags(RF_ClassDefaultObject) && Parent->GetOuter()->HasAnyFlags(RF_ClassDefaultObject))
+		if (!Parent->HasAnyFlags(RF_ClassDefaultObject) && Parent->GetOuter() && Parent->GetOuter()->HasAnyFlags(RF_ClassDefaultObject))
 		{
 			Object = Parent->GetOuter();
-			Cls = Parent->GetOuter()->GetClass();
 		}
 		else
 		{
 			Object = Parent;
-			Cls = Parent->GetClass();
 		}
-		FCString::Strncpy(FuncName, ObjName, i + 1);
+
+		Cls = Object->GetClass();
+		FuncNameView = ObjNameView;
 	}
 
 	if (bIsNullClass)
 	{
-		FName ParsedName(FuncName);
+		FName ParsedName(FuncNameView);
 		if (ParsedName == NAME_None)
 		{
 			// Deliberately null
-			Delegate.Unbind();
 			return Buffer;
 		}
-		else
-		{
-			FString DelegateString = Delegate.GetFunctionName().ToString();
-			FString SignatureFunctionString = GetNameSafe(SignatureFunction);
-			ErrorText->Logf(ELogVerbosity::Warning, TEXT("Cannot import delegate with function name %s but null class. Delegate=%s SignatureFunction=%s"),
-				*FuncName, *DelegateString, *SignatureFunctionString);
-			return nullptr;
-		}
+
+		FString DelegateString = Delegate.GetFunctionName().ToString();
+		FString SignatureFunctionString = GetNameSafe(SignatureFunction);
+		ErrorText->Logf(ELogVerbosity::Warning, TEXT("Cannot import delegate with function name %.*s but null class. Delegate=%s SignatureFunction=%s"),
+			FuncNameView.Len(), FuncNameView.GetData(), *DelegateString, *SignatureFunctionString);
+		return nullptr;
 	}
 
-	if (Cls == nullptr)
+	if (!Cls)
 	{
-		Cls = UClass::TryFindTypeSlow<UClass>(ObjName);
-		if (Cls != nullptr)
+		Cls = UClass::TryFindTypeSlow<UClass>(ObjNameView);
+		if (Cls)
 		{
 			Object = Cls->GetDefaultObject();
 		}
@@ -237,57 +235,56 @@ const TCHAR* DelegatePropertyTools::ImportDelegateFromText( FScriptDelegate& Del
 			UObject* OuterToCheck = Parent;
 			while (Object == nullptr && OuterToCheck)
 			{
-				Object = StaticFindObject(UObject::StaticClass(), OuterToCheck, ObjName);
+				Object = StaticFindObject(UObject::StaticClass(), OuterToCheck, ObjNameView);
 				OuterToCheck = OuterToCheck->GetOuter();
 			}
-			
-			if (Object == nullptr)
-			{
-				Object = StaticFindFirstObject(UObject::StaticClass(), ObjName, EFindFirstObjectOptions::NativeFirst | EFindFirstObjectOptions::EnsureIfAmbiguous);
-			}
-			if (Object != nullptr)
-			{
-				Cls = Object->GetClass();
-			}
-		}
-	}
-	UFunction *Func = FindUField<UFunction>( Cls, FuncName );
-	// Check function params.
-	if(Func != nullptr)
-	{
-		// Find the delegate UFunction to check params
-		check(SignatureFunction != nullptr && "Invalid delegate property");
 
-		// check return type and params
-		if(	Func->NumParms == SignatureFunction->NumParms )
-		{
-			int32 Count=0;
-			for( TFieldIterator<FProperty> It1(Func),It2(SignatureFunction); Count<SignatureFunction->NumParms; ++It1,++It2,++Count )
+			if (!Object)
 			{
-				if( It1->GetClass()!=It2->GetClass() || (It1->PropertyFlags&CPF_OutParm)!=(It2->PropertyFlags&CPF_OutParm) )
+				Object = StaticFindFirstObject(UObject::StaticClass(), ObjNameView, EFindFirstObjectOptions::NativeFirst | EFindFirstObjectOptions::EnsureIfAmbiguous);
+				if (!Object)
 				{
-					ErrorText->Logf(ELogVerbosity::Warning,TEXT("Function %s does not match param types with delegate signature %s"), *Func->GetName(), *SignatureFunction->GetName());
-					Func = nullptr;
-					break;
+					ErrorText->Logf(ELogVerbosity::Warning,TEXT("Unable to find object %.*s for delegate"), ObjNameView.Len(), ObjNameView.GetData());
+					return nullptr;
 				}
 			}
-		}
-		else
-		{
-			ErrorText->Logf(ELogVerbosity::Warning,TEXT("Function %s does not match number of params with delegate signature %s"),*Func->GetName(), *SignatureFunction->GetName());
-			Func = nullptr;
+			Cls = Object->GetClass();
 		}
 	}
-	else 
+
+	// Check function params.
+	UFunction* Func = FindUField<UFunction>( Cls, *FString(FuncNameView) );
+	if (!Func)
 	{
-		ErrorText->Logf(ELogVerbosity::Warning,TEXT("Unable to find function %s in object %s for delegate (found class: %s)"),FuncName,ObjName,*GetNameSafe(Cls));
+		ErrorText->Logf(ELogVerbosity::Warning,TEXT("Unable to find function %.*s in object %.*s for delegate (found class: %s)"),FuncNameView.Len(),FuncNameView.GetData(),ObjNameView.Len(),ObjNameView.GetData(),*GetNameSafe(Cls));
+		return nullptr;
 	}
 
-	//UE_LOG(LogProperty, Log, TEXT("... importing delegate FunctionName:'%s'(%s)   Object:'%s'(%s)"),Func != nullptr ? *Func->GetName() : TEXT("nullptr"), FuncName, Object != nullptr ? *Object->GetFullName() : TEXT("nullptr"), ObjName);
+	// Find the delegate UFunction to check params
+	check(SignatureFunction != nullptr && "Invalid delegate property");
 
-	Delegate.BindUFunction( Func ? Object : nullptr, Func ? Func->GetFName() : NAME_None );
+	// check return type and params
+	if (Func->NumParms != SignatureFunction->NumParms)
+	{
+		ErrorText->Logf(ELogVerbosity::Warning,TEXT("Function %s does not match number of params with delegate signature %s"),*Func->GetName(), *SignatureFunction->GetName());
+		return nullptr;
+	}
 
-	return ( Func != nullptr && Object != nullptr ) ? Buffer : nullptr;
+	int32 Count=0;
+	for( TFieldIterator<FProperty> It1(Func),It2(SignatureFunction); Count<SignatureFunction->NumParms; ++It1,++It2,++Count )
+	{
+		if( It1->GetClass()!=It2->GetClass() || (It1->PropertyFlags&CPF_OutParm)!=(It2->PropertyFlags&CPF_OutParm) )
+		{
+			ErrorText->Logf(ELogVerbosity::Warning,TEXT("Function %s does not match param types with delegate signature %s"), *Func->GetName(), *SignatureFunction->GetName());
+			return nullptr;
+		}
+	}
+
+	//UE_LOG(LogProperty, Log, TEXT("... importing delegate FunctionName:'%s'(%.*s)   Object:'%s'(%.*s)"),Func != nullptr ? *Func->GetName() : TEXT("nullptr"), FuncNameView.Len(), FuncNameView.GetData(), Object != nullptr ? *Object->GetFullName() : TEXT("nullptr"), ObjNameView.Len(), ObjNameView.GetData());
+
+	Delegate.BindUFunction(Object, Func->GetFName());
+
+	return Buffer;
 }
 
 namespace UE

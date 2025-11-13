@@ -108,15 +108,6 @@ namespace UE::Anim::Private
 	{
 		return GStripAdditiveRefPose != 0;
 	}
-
-	bool IsAdditiveRefPoseStripped()
-	{
-#if WITH_EDITOR
-		return false;
-#else
-		return ShouldStripAdditiveRefPose();
-#endif
-	}
 } // namespace UE::Anim::Private
 
 #if WITH_EDITOR
@@ -1081,7 +1072,10 @@ public:
 		FCbWriter Writer;
 		Writer.BeginObject();
 		Writer << "DDCKeyHash" << WriteToString<64>(DDCKeyHash);
-		Writer << "DDCKey" << DDCKey;
+		if (Context.FullDDCKeysRequested())
+		{
+			Writer << "DDCKey" << DDCKey;
+		}
 		//Limiting the diagnostic size to the first 1000 chars
 		Writer << "Model" << FStringView(ModelStateString).Left(1000);
 		Writer << "RawDataGuidEqual" << bRawDataGuidEqual;
@@ -1524,7 +1518,8 @@ void UAnimSequence::GetBoneTransform(FTransform& OutAtom, FSkeletonPoseBoneIndex
 {
 	UE_COMPRESSED_DATA_READ_SCOPE(this);
 	FAnimExtractContext ExtractContext(DecompContext.GetEvaluationTime());
-	GetBoneTransform(OutAtom, BoneIndex, ExtractContext, bUseRawData);
+	ExtractContext.InterpolationOverride = DecompContext.Interpolation;
+	GetBoneTransform_Lockless(OutAtom, BoneIndex, ExtractContext, bUseRawData);
 }
 
 void UAnimSequence::HandleAssetPlayerTickedInternal(FAnimAssetTickContext &Context, const float PreviousTime, const float MoveDelta, const FAnimTickRecord &Instance, struct FAnimNotifyQueue& NotifyQueue) const
@@ -1599,6 +1594,11 @@ FTransform UAnimSequence::ExtractRootMotionFromRange(double StartTime, double En
 		{
 			RootTransformRefPose = RefSkeleton.GetRefBonePose()[0];
 		}
+	}
+	else
+	{
+		UE_LOG(LogAnimation, Error, TEXT("ExtractRootMotionFromRange for %s failed, Skeleton == nullptr."), *GetName());
+		return FTransform::Identity;
 	}
 
 	UE_COMPRESSED_DATA_READ_SCOPE(this);
@@ -1739,16 +1739,12 @@ void UAnimSequence::GetBonePose(FAnimationPoseData& OutAnimationPoseData, const 
 	check(!bForceUseRawData || CanEvaluateRawAnimationData());
 
 	UE_COMPRESSED_DATA_READ_SCOPE(this);
-	const bool bUseRawDataForPoseExtraction = (CanEvaluateRawAnimationData() && bForceUseRawData) || ShouldUseRawDataForPoseExtraction_Lockless(RequiredBones, ExtractionContext);
-	const FCompressedAnimSequence& PlatformCompressedData = GetPlatformCompressedData(ExtractionContext);
-#if WITH_EDITOR
-	check(!ExtractionContext.bEnforceCompressedDataSampling || (PlatformCompressedData.IsValid(this) && !bUseRawDataForPoseExtraction));
-#endif // WITH_EDITOR
-
-	const bool bIsBakedAdditive = !bUseRawDataForPoseExtraction && IsValidAdditive();
-
 	const USkeleton* MySkeleton = GetSkeleton();
-	if (!MySkeleton)
+	const bool bInvalidSkeleton = MySkeleton == nullptr;
+	const bool bUseRawDataForPoseExtraction = bInvalidSkeleton || (CanEvaluateRawAnimationData() && bForceUseRawData) || ShouldUseRawDataForPoseExtraction_Lockless(RequiredBones, ExtractionContext);
+
+	const bool bIsBakedAdditive = (!bUseRawDataForPoseExtraction || bInvalidSkeleton) && IsValidAdditive();
+	if (bInvalidSkeleton)
 	{
 		if (bIsBakedAdditive)
 		{
@@ -1760,6 +1756,11 @@ void UAnimSequence::GetBonePose(FAnimationPoseData& OutAnimationPoseData, const 
 		}
 		return;
 	}
+	
+	const FCompressedAnimSequence& PlatformCompressedData = GetPlatformCompressedData(ExtractionContext);
+#if WITH_EDITOR
+	check(!ExtractionContext.bEnforceCompressedDataSampling || (PlatformCompressedData.IsValid(this) && !bUseRawDataForPoseExtraction));
+#endif // WITH_EDITOR
 
 	const bool bDisableRetargeting = RequiredBones.GetDisableRetargeting();
 
@@ -2615,14 +2616,22 @@ bool UAnimSequence::IsValidAdditive() const
 { 
 	if (AdditiveAnimType != AAT_None)
 	{
+		bool bIsAdditiveRefPoseStripped = UE::Anim::Private::ShouldStripAdditiveRefPose();
+#if WITH_EDITOR
+		const bool bIsCookedData = GetPackage()->HasAnyPackageFlags(PKG_Cooked);
+		if (!bIsCookedData)
+		{
+			bIsAdditiveRefPoseStripped = false;
+		}
+#endif
 		switch (RefPoseType)
 		{
 		case ABPT_RefPose:
 			return true;
 		case ABPT_AnimScaled:
-			return UE::Anim::Private::IsAdditiveRefPoseStripped() || (RefPoseSeq != nullptr);
+			return bIsAdditiveRefPoseStripped || (RefPoseSeq != nullptr);
 		case ABPT_AnimFrame:
-			return (UE::Anim::Private::IsAdditiveRefPoseStripped() || RefPoseSeq != nullptr) && (RefFrameIndex >= 0);
+			return (bIsAdditiveRefPoseStripped || RefPoseSeq != nullptr) && (RefFrameIndex >= 0);
 		case ABPT_LocalAnimFrame:
 			return (RefFrameIndex >= 0);
 		default:
@@ -3154,10 +3163,9 @@ bool UAnimSequence::CreateAnimation(UAnimSequence* Sequence)
 
 		CopyDataModel(Sequence->GetDataModelInterface());
 		Controller->SetModel(DataModelInterface);
-		Notifies = Sequence->Notifies;
-		AnimNotifyTracks = Sequence->AnimNotifyTracks;
-
 		Controller->NotifyPopulated();
+
+		UE::Anim::CopyNotifies(Sequence, this, false);
 
 		return true;
 	}
@@ -3318,11 +3326,17 @@ void UAnimSequence::RefreshSyncMarkerDataFromAuthored()
 	check(IsInGameThread());
 
 	// Update blend spaces that may be referencing us
+	TArray<UAnimationAsset*> ReferredAssets;
 	for(TObjectIterator<UBlendSpace> It; It; ++It)
 	{
 		if(!It->HasAnyFlags(RF_NeedLoad | RF_NeedPostLoad))
 		{
-			It->RuntimeValidateMarkerData();
+			ReferredAssets.Reset();
+			It->GetAllAnimationSequencesReferred(ReferredAssets, false);
+			if (ReferredAssets.Contains(this))
+			{
+				It->RuntimeValidateMarkerData();
+			}
 		}
 	}
 #endif
@@ -3685,6 +3699,7 @@ bool UAnimSequence::ShouldUseRawDataForPoseExtraction_Lockless(const FAnimExtrac
 {
 	return CanEvaluateRawAnimationData() &&
 	(
+		GetSkeleton() == nullptr ||
 #if WITH_EDITOR
 		GForceRawData == 1 ||
 		!GetPlatformCompressedData(ExtractionContext).IsValid(this) ||
@@ -3699,6 +3714,7 @@ void UAnimSequence::EvaluateAttributes(FAnimationPoseData& OutAnimationPoseData,
 
 	const FBoneContainer& RequiredBones = OutAnimationPoseData.GetPose().GetBoneContainer();
 	UE::Anim::FStackAttributeContainer& OutAttributes = OutAnimationPoseData.GetAttributes();
+	const FSkeletonRemapping& SkeletonRemapping = UE::Anim::FSkeletonRemappingRegistry::Get().GetRemapping(GetSkeleton(), RequiredBones.GetSkeletonAsset());
 
 #if WITH_EDITOR
 	if (bUseRawData)
@@ -3706,8 +3722,10 @@ void UAnimSequence::EvaluateAttributes(FAnimationPoseData& OutAnimationPoseData,
 		ValidateModel();
 		for (const FAnimatedBoneAttribute& Attribute : DataModelInterface->GetAttributes())
 		{
-			const FCompactPoseBoneIndex PoseBoneIndex = RequiredBones.GetCompactPoseIndexFromSkeletonIndex(Attribute.Identifier.GetBoneIndex());
-			// Only add attribute if the bone its tied to exists in the currently evaluated set of bones
+			const int32 AttributeBoneIndex = Attribute.Identifier.GetBoneIndex();
+			const int32 RemappedSkeletonBoneIndex = SkeletonRemapping.IsValid() ? SkeletonRemapping.GetTargetSkeletonBoneIndex(AttributeBoneIndex) : AttributeBoneIndex;
+			const FCompactPoseBoneIndex PoseBoneIndex = RequiredBones.GetCompactPoseIndexFromSkeletonIndex(RemappedSkeletonBoneIndex);
+			// Only add attribute if the, optionally remapped, bone it is targeting exists in the currently evaluated set of bones
 			if(PoseBoneIndex.IsValid())
 			{
 				UE::Anim::Attributes::GetAttributeValue(OutAttributes, PoseBoneIndex, Attribute, ExtractionContext.CurrentTime);
@@ -3719,8 +3737,10 @@ void UAnimSequence::EvaluateAttributes(FAnimationPoseData& OutAnimationPoseData,
 	{
 		for (const TPair<FAnimationAttributeIdentifier, FAttributeCurve>& BakedAttribute : AttributeCurves)
 		{
-			const FCompactPoseBoneIndex PoseBoneIndex = RequiredBones.GetCompactPoseIndexFromSkeletonIndex(BakedAttribute.Key.GetBoneIndex());
-			// Only add attribute if the bone its tied to exists in the currently evaluated set of bones
+			const int32 AttributeBoneIndex = BakedAttribute.Key.GetBoneIndex();
+			const int32 RemappedSkeletonBoneIndex = SkeletonRemapping.IsValid() ? SkeletonRemapping.GetTargetSkeletonBoneIndex(AttributeBoneIndex) : AttributeBoneIndex;
+			const FCompactPoseBoneIndex PoseBoneIndex = RequiredBones.GetCompactPoseIndexFromSkeletonIndex(RemappedSkeletonBoneIndex);
+			// Only add attribute if , optionally remapped, bone it is targeting exists in the currently evaluated set of bones
 			if(PoseBoneIndex.IsValid())
 			{
 				UE::Anim::FAttributeId Info(BakedAttribute.Key.GetName(), PoseBoneIndex);
@@ -5450,7 +5470,6 @@ void UAnimSequence::FinishAsyncTasks()
 	const ITargetPlatform* RunningPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
 	const FIoHash CurrentPlatformHash = CreateDerivedDataKeyHash(RunningPlatform);
 
-	UE_COMPRESSED_DATA_WRITE_SCOPE(this);
 	const bool bHasInflightTasks = CacheTasksByKeyHash.Num() > 0;
 	if (bHasInflightTasks)
 	{
@@ -5459,10 +5478,12 @@ void UAnimSequence::FinishAsyncTasks()
 		
 		for (auto It = CacheTasksByKeyHash.CreateIterator(); It; ++It)
 		{
+			// Wait has potential to hit FAnimationSequenceAsyncCacheTask::BuildData or FAnimationSequenceAsyncCacheTask::EndCache which requires a write-lock
 			It->Value->Wait();
 
+			UE_COMPRESSED_DATA_WRITE_SCOPE(this);
 			FCompressedAnimSequence* TaskData = It->Value->GetTargetCompressedData();
-			const bool bCompressedRunningPlatform = It->Key == CurrentPlatformHash;
+			const bool bCompressedRunningPlatform = It->Key == CurrentPlatformHash && It->Value->GetTargetPlatform() == RunningPlatform;
 			auto ResetData = [this, TaskData, It]()
 			{
 				if(TaskData != nullptr)

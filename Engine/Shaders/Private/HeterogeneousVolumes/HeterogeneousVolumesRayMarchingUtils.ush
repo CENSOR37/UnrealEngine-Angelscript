@@ -206,6 +206,12 @@ float3 ComputeTransmittance(
 			float3 LightTranslatedWorldPosition = TranslatedWorldPosition + ToLight;
 			Transmittance = AVSM_SampleTransmittance(TranslatedWorldPosition, LightTranslatedWorldPosition);
 		}
+		else if (!BeerShadowMap.bIsEmpty)
+		{
+			float3 TranslatedWorldPosition = DFFastAddDemote(WorldRayOrigin, PrimaryView.PreViewTranslation);
+			float3 LightTranslatedWorldPosition = TranslatedWorldPosition + ToLight;
+			Transmittance = BeerShadowMap_SampleTransmittance(TranslatedWorldPosition, LightTranslatedWorldPosition);
+		}
 		else
 	#endif
 		{
@@ -429,7 +435,7 @@ void RayMarchSingleScattering(
 		if (IsOfflineRender())
 		{
 			float3 FilterWidth = 1.0;
-			float Rand = RandomSequence_GenerateSample1D(RayMarchingContext.RandSequence);
+			float Rand = RayMarchingContext.RandSequence.Get1D();
 			int StochasticFilteringMode = GetStochasticFilteringMode();
 			SampleContext = CreateVolumeSampleContext(LocalPosition, WorldPosition, FilterWidth, RayMarchingContext.MipLevel, Rand, StochasticFilteringMode);
 		}

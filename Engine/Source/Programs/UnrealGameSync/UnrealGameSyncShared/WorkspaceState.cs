@@ -26,6 +26,7 @@ namespace UnrealGameSync
 		public string BranchPath { get; set; } = String.Empty;
 		public string ProjectPath { get; set; } = String.Empty;
 		public string? StreamName { get; set; }
+
 		public string ProjectIdentifier { get; set; } = String.Empty; // Should be fully reset if this changes
 		public bool IsEnterpriseProject { get; set; }
 
@@ -87,6 +88,7 @@ namespace UnrealGameSync
 			BranchPath = other.BranchPath;
 			ProjectPath = other.ProjectPath;
 			StreamName = other.StreamName;
+
 			ProjectIdentifier = other.ProjectIdentifier;
 			IsEnterpriseProject = other.IsEnterpriseProject;
 
@@ -282,6 +284,7 @@ namespace UnrealGameSync
 						stream.SetLength(stream.Position);
 
 						Current = new ReadOnlyWorkspaceState(state);
+
 						return Current;
 					}
 				}

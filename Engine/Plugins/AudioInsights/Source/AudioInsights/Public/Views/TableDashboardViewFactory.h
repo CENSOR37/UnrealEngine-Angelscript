@@ -3,16 +3,39 @@
 
 #include "AudioDefines.h"
 #include "AudioInsightsDataSource.h"
+#include "Delegates/DelegateCombinations.h"
 #include "Templates/SharedPointer.h"
 #include "Views/DashboardViewFactory.h"
 #include "Widgets/Input/SSearchBox.h"
 #include "Widgets/Views/SHeaderRow.h"
 #include "Widgets/Views/SListView.h"
 
+#define UE_API AUDIOINSIGHTS_API
 
 namespace UE::Audio::Insights
 {
-	class AUDIOINSIGHTS_API IObjectDashboardEntry : public IDashboardDataViewEntry
+	
+	template <typename ItemType>
+	class SScrollableListView : public SListView<ItemType>
+	{
+	public:
+		void Construct(const typename SListView<ItemType>::FArguments& InArgs)
+		{
+			SListView<ItemType>::Construct(InArgs);
+		}
+
+		virtual FReply OnMouseWheel(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override
+		{
+			OnMouseWheelDetected.Broadcast();
+
+			return SListView<ItemType>::OnMouseWheel(MyGeometry, MouseEvent);
+		}
+
+		DECLARE_MULTICAST_DELEGATE(FOnMouseWheel);
+		FOnMouseWheel OnMouseWheelDetected;
+	};
+
+	class IObjectDashboardEntry : public IDashboardDataViewEntry
 	{
 	public:
 		virtual ~IObjectDashboardEntry() = default;
@@ -22,14 +45,14 @@ namespace UE::Audio::Insights
 		virtual UObject* GetObject() = 0;
 	};
 
-	struct AUDIOINSIGHTS_API FSoundAssetDashboardEntry : public IObjectDashboardEntry
+	struct FSoundAssetDashboardEntry : public IObjectDashboardEntry
 	{
 		virtual ~FSoundAssetDashboardEntry() = default;
 
-		virtual FText GetDisplayName() const override;
-		virtual const UObject* GetObject() const override;
-		virtual UObject* GetObject() override;
-		virtual bool IsValid() const override;
+		UE_API virtual FText GetDisplayName() const override;
+		UE_API virtual const UObject* GetObject() const override;
+		UE_API virtual UObject* GetObject() override;
+		UE_API virtual bool IsValid() const override;
 
 		::Audio::FDeviceId DeviceId = INDEX_NONE;
 		uint32 PlayOrder = INDEX_NONE;
@@ -38,16 +61,19 @@ namespace UE::Audio::Insights
 		FString Name;
 	};
 
-	class AUDIOINSIGHTS_API FTraceTableDashboardViewFactory : public FTraceDashboardViewFactoryBase, public TSharedFromThis<FTraceTableDashboardViewFactory>
+	class FTraceTableDashboardViewFactory : public FTraceDashboardViewFactoryBase, public TSharedFromThis<FTraceTableDashboardViewFactory>
 	{
 	public:
-		FTraceTableDashboardViewFactory();
-		virtual ~FTraceTableDashboardViewFactory();
+		UE_API FTraceTableDashboardViewFactory();
+		UE_API virtual ~FTraceTableDashboardViewFactory();
 
 	protected:
 		struct SRowWidget : public SMultiColumnTableRow<TSharedPtr<IDashboardDataViewEntry>>
 		{
-			SLATE_BEGIN_ARGS(SRowWidget) { }
+			SLATE_BEGIN_ARGS(SRowWidget)
+				: _Style(nullptr)
+				{}
+				SLATE_STYLE_ARGUMENT(FTableRowStyle, Style)
 			SLATE_END_ARGS()
 
 			void Construct(const FArguments& InArgs, const TSharedRef<STableViewBase>& InOwnerTable, TSharedPtr<IDashboardDataViewEntry> InData, TSharedRef<FTraceTableDashboardViewFactory> InFactory);
@@ -58,10 +84,10 @@ namespace UE::Audio::Insights
 		};
 
 	public:
-		virtual TSharedRef<SWidget> GenerateWidgetForColumn(TSharedRef<IDashboardDataViewEntry> InRowData, const FName& Column);
-		virtual FReply OnDataRowKeyInput(const FGeometry& Geometry, const FKeyEvent& KeyEvent) const;
-		virtual TSharedRef<SWidget> MakeWidget(TSharedRef<SDockTab> OwnerTab, const FSpawnTabArgs& SpawnTabArgs) override;
-		virtual void RefreshFilteredEntriesListView();
+		UE_API virtual TSharedRef<SWidget> GenerateWidgetForColumn(TSharedRef<IDashboardDataViewEntry> InRowData, const FName& Column);
+		UE_API virtual FReply OnDataRowKeyInput(const FGeometry& Geometry, const FKeyEvent& KeyEvent) const;
+		UE_API virtual TSharedRef<SWidget> MakeWidget(TSharedRef<SDockTab> OwnerTab, const FSpawnTabArgs& SpawnTabArgs) override;
+		UE_API virtual void RefreshFilteredEntriesListView();
 
 		enum class EProcessReason : uint8
 		{
@@ -71,7 +97,7 @@ namespace UE::Audio::Insights
 		};
 
 	protected:
-		void Tick(float InElapsed);
+		UE_API void Tick(float InElapsed);
 
 		template<typename TableProviderType>
 		bool FilterEntries(TFunctionRef<bool(const IDashboardDataViewEntry&)> IsFiltered)
@@ -88,7 +114,7 @@ namespace UE::Audio::Insights
 						return StaticCastSharedPtr<IDashboardDataViewEntry>(Pair.Value);
 					};
 
-					if (SearchBoxFilterText.IsEmpty())
+					if (SearchBoxFilterText.IsEmpty() && !FilterBarButton.IsValid())
 					{
 						Algo::Transform(*DeviceData, DataViewEntries, TransformEntry);
 					}
@@ -96,7 +122,7 @@ namespace UE::Audio::Insights
 					{
 						auto FilterEntry = [this, &IsFiltered](const typename TableProviderType::FEntryPair& Pair)
 						{
-							return !IsFiltered((const IDashboardDataViewEntry&)(*Pair.Value));
+							return IsFiltered((const IDashboardDataViewEntry&)(*Pair.Value));
 						};
 						Algo::TransformIf(*DeviceData, DataViewEntries, FilterEntry, TransformEntry);
 					}
@@ -128,21 +154,41 @@ namespace UE::Audio::Insights
 		{
 			const FText DisplayName;
 			const TFunction<FText(const IDashboardDataViewEntry&)> GetDisplayValue;
+			const TFunction<FName(const IDashboardDataViewEntry&)> GetIconName;
 			bool bDefaultHidden = false;
 			const float FillWidth = 1.0f;
 			const EHorizontalAlignment Alignment = HAlign_Left;
+			const TFunction<FLinearColor(const IDashboardDataViewEntry&)> GetIconColor = nullptr;
+			const TFunction<FText(const IDashboardDataViewEntry&)> GetIconTooltip = nullptr;
 		};
 
 		virtual const TMap<FName, FColumnData>& GetColumns() const = 0;
 		virtual void ProcessEntries(EProcessReason Reason) = 0;
 
-		const FText& GetSearchFilterText() const;
+		UE_API const FText& GetSearchFilterText() const;
 
 		virtual void SortTable() = 0;
+		virtual bool IsColumnSortable(const FName& ColumnId) const { return true; }
 
-		virtual TSharedPtr<SWidget> OnConstructContextMenu();
-		virtual void OnSelectionChanged(TSharedPtr<IDashboardDataViewEntry> SelectedItem, ESelectInfo::Type SelectInfo);
-		virtual FSlateColor GetRowColor(const TSharedPtr<IDashboardDataViewEntry>& InRowDataPtr);
+		virtual void OnHiddenColumnsListChanged() { }
+
+		virtual TSharedPtr<SWidget> CreateFilterBarButtonWidget() { return nullptr; }
+		virtual TSharedRef<SWidget> CreateFilterBarWidget() { return SNullWidget::NullWidget; }
+
+		UE_API virtual TSharedRef<SWidget> CreateSettingsButtonWidget();
+		virtual TSharedRef<SWidget> OnGetSettingsMenuContent() { return SNullWidget::NullWidget; }
+		virtual FText OnGetSettingsMenuToolTip() { return FText::GetEmpty(); }
+
+		UE_API virtual TSharedPtr<SWidget> OnConstructContextMenu();
+		UE_API virtual void OnSelectionChanged(TSharedPtr<IDashboardDataViewEntry> SelectedItem, ESelectInfo::Type SelectInfo);
+		virtual bool ClearSelectionOnClick() const { return false; }
+
+		virtual bool EnableHorizontalScrollBox() const { return true; }
+		virtual void OnListViewScrolled(double InScrollOffset) { }
+		virtual void OnFinishedScrolling() {}
+
+		virtual const FTableRowStyle* GetRowStyle() const { return nullptr; }
+		UE_API virtual FSlateColor GetRowColor(const TSharedPtr<IDashboardDataViewEntry>& InRowDataPtr);
 
 		EProcessReason UpdateFilterReason = EProcessReason::None;
 		FTSTicker::FDelegateHandle TickerHandle;
@@ -154,43 +200,45 @@ namespace UE::Audio::Insights
 
 		TSharedPtr<SWidget> DashboardWidget;
 		TSharedPtr<SHeaderRow> HeaderRowWidget;
-		TSharedPtr<SListView<TSharedPtr<IDashboardDataViewEntry>>> FilteredEntriesListView;
+		TSharedPtr<SScrollableListView<TSharedPtr<IDashboardDataViewEntry>>> FilteredEntriesListView;
+		TSharedPtr<SWidget> FilterBarButton;
 
 		FName SortByColumn;
 		EColumnSortMode::Type SortMode = EColumnSortMode::None;
 
 	private:
-		TSharedRef<SHeaderRow> MakeHeaderRowWidget();
-		void SetSearchBoxFilterText(const FText& NewText);
+		UE_API TSharedRef<SHeaderRow> MakeHeaderRowWidget();
+		UE_API void SetSearchBoxFilterText(const FText& NewText);
 
-		EColumnSortMode::Type GetColumnSortMode(const FName InColumnId) const;
-		void RequestSort();
-		void OnColumnSortModeChanged(const EColumnSortPriority::Type InSortPriority, const FName& InColumnId, const EColumnSortMode::Type InSortMode);
+		UE_API EColumnSortMode::Type GetColumnSortMode(const FName InColumnId) const;
+		UE_API void RequestSort();
+		UE_API void OnColumnSortModeChanged(const EColumnSortPriority::Type InSortPriority, const FName& InColumnId, const EColumnSortMode::Type InSortMode);
+
+		TSharedRef<SWidget> CreateHorizontalScrollBox();
 
 		TSharedPtr<SSearchBox> SearchBoxWidget;
 		FText SearchBoxFilterText;
 	};
 
-	class AUDIOINSIGHTS_API FTraceObjectTableDashboardViewFactory : public FTraceTableDashboardViewFactory
+	class FTraceObjectTableDashboardViewFactory : public FTraceTableDashboardViewFactory
 	{
 	public:
 		virtual ~FTraceObjectTableDashboardViewFactory() = default;
 
-		virtual TSharedRef<SWidget> GenerateWidgetForColumn(TSharedRef<IDashboardDataViewEntry> InRowData, const FName& Column) override;
-		virtual FReply OnDataRowKeyInput(const FGeometry& Geometry, const FKeyEvent& KeyEvent) const override;
-		virtual TSharedRef<SWidget> MakeWidget(TSharedRef<SDockTab> OwnerTab, const FSpawnTabArgs& SpawnTabArgs) override;
+		UE_API virtual TSharedRef<SWidget> GenerateWidgetForColumn(TSharedRef<IDashboardDataViewEntry> InRowData, const FName& Column) override;
+		UE_API virtual FReply OnDataRowKeyInput(const FGeometry& Geometry, const FKeyEvent& KeyEvent) const override;
+		UE_API virtual TSharedRef<SWidget> MakeWidget(TSharedRef<SDockTab> OwnerTab, const FSpawnTabArgs& SpawnTabArgs) override;
 
 	protected:
 #if WITH_EDITOR
-		virtual TSharedRef<SWidget> MakeAssetMenuBar() const;
-#endif // WITH_EDITOR
+		UE_API virtual TSharedRef<SWidget> MakeAssetMenuBar() const;
 
-	private:
-#if WITH_EDITOR
-		TArray<UObject*> GetSelectedEditableAssets() const;
+		UE_API TArray<UObject*> GetSelectedEditableAssets() const;
 
-		bool OpenAsset() const;
-		bool BrowseToAsset() const;
+		UE_API bool OpenAsset() const;
+		UE_API bool BrowseToAsset() const;
 #endif // WITH_EDITOR
 	};
 } // namespace UE::Audio::Insights
+
+#undef UE_API

@@ -15,8 +15,9 @@
 #include "Internationalization/TextHistory.h"
 #include "Misc/Guid.h"
 #include "Internationalization/TextCache.h"
-#include "Internationalization/TextFormatter.h"
+#include "Internationalization/TextChar.h"
 #include "Internationalization/TextChronoFormatter.h"
+#include "Internationalization/TextFormatter.h"
 #include "Internationalization/TextTransformer.h"
 #include "Internationalization/TextNamespaceUtil.h"
 #include "Internationalization/FastDecimalFormat.h"
@@ -331,7 +332,7 @@ bool FText::IsEmptyOrWhitespace() const
 
 	for( const TCHAR Character : DisplayString )
 	{
-		if (!IsWhitespace(Character))
+		if (!FTextChar::IsWhitespace(Character))
 		{
 			return false;
 		}
@@ -371,7 +372,7 @@ FText FText::TrimPreceding( const FText& InText )
 	int32 StartPos = 0;
 	while (StartPos < CurrentString.Len())
 	{
-		if (!FText::IsWhitespace(CurrentString[StartPos]))
+		if (!FTextChar::IsWhitespace(CurrentString[StartPos]))
 		{
 			break;
 		}
@@ -397,7 +398,7 @@ FText FText::TrimTrailing( const FText& InText )
 	int32 EndPos = CurrentString.Len() - 1;
 	while (EndPos >= 0)
 	{
-		if (!FText::IsWhitespace(CurrentString[EndPos]))
+		if (!FTextChar::IsWhitespace(CurrentString[EndPos]))
 		{
 			break;
 		}
@@ -423,7 +424,7 @@ FText FText::TrimPrecedingAndTrailing( const FText& InText )
 	int32 StartPos = 0;
 	while (StartPos < CurrentString.Len())
 	{
-		if (!FText::IsWhitespace(CurrentString[StartPos]))
+		if (!FTextChar::IsWhitespace(CurrentString[StartPos]))
 		{
 			break;
 		}
@@ -434,7 +435,7 @@ FText FText::TrimPrecedingAndTrailing( const FText& InText )
 	int32 EndPos = CurrentString.Len() - 1;
 	while (EndPos > StartPos)
 	{
-		if (!FText::IsWhitespace(CurrentString[EndPos]))
+		if (!FTextChar::IsWhitespace(CurrentString[EndPos]))
 		{
 			break;
 		}
@@ -451,6 +452,13 @@ FText FText::TrimPrecedingAndTrailing( const FText& InText )
 	// Trim the string, preserving culture invariance if set
 	FString TrimmedString = CurrentString.Mid(StartPos, EndPos - StartPos + 1);
 	return InText.IsCultureInvariant() ? FText::AsCultureInvariant(MoveTemp(TrimmedString)) : FText::FromString(MoveTemp(TrimmedString));
+}
+
+bool FText::IsWhitespace(const TCHAR Char)
+{
+	// TCHAR should either be UTF-16 or UTF-32, so we should be fine to cast it to a UTF32CHAR for the whitespace
+	// check, since whitespace is never a pair of UTF-16 characters
+	return FTextChar::IsWhitespace(static_cast<UTF32CHAR>(Char));
 }
 
 void FText::GetFormatPatternParameters(const FTextFormat& Fmt, TArray<FString>& ParameterNames)
@@ -1234,6 +1242,11 @@ FText FText::AsLocalizable_Advanced(const FTextKey& Namespace, const FTextKey& K
 		: FTextCache::Get().FindOrCache(MoveTemp(String), FTextId(Namespace, Key));
 }
 
+FText FText::AsLocalizable_Advanced_LocText(const TCHAR* Namespace, const TCHAR* Key, const TCHAR* String)
+{
+	return FText::AsLocalizable_Advanced(Namespace, Key, FStringView(String));
+}
+
 bool FText::FindTextInLiveTable_Advanced(const FTextKey& Namespace, const FTextKey& Key, FText& OutText, const FString* const SourceString)
 {
 	FTextConstDisplayStringPtr FoundString = FTextLocalizationManager::Get().FindDisplayString(Namespace, Key, SourceString);
@@ -1324,7 +1337,7 @@ bool FText::ShouldGatherForLocalization() const
 	{
 		for(int32 i = 0; i < String.Len(); ++i)
 		{
-			if( !FText::IsWhitespace( String[i] ) )
+			if( !FTextChar::IsWhitespace( String[i] ) )
 			{
 				return false;
 			}
@@ -2112,6 +2125,89 @@ void FTextBuilder::BuildAndAppendLine(FText&& Data)
 		IndentedFmtPattern += TEXT("{0}");
 		Lines.Emplace(FText::Format(FText::AsCultureInvariant(MoveTemp(IndentedFmtPattern)), MoveTemp(Data)));
 	}
+}
+
+UTF32CHAR FTextChar::GetCodepoint(const TCHAR* Buffer, int32* OutNumTCHARInCodepoint)
+{
+	static_assert(sizeof(TCHAR) == 2 || sizeof(TCHAR) == 4, "Expected TCHAR to be UTF-16 or UTF-32");
+
+	if (!Buffer || !Buffer[0])
+	{
+		return 0;
+	}
+
+    UTF32CHAR Codepoint = 0;
+
+#if !PLATFORM_TCHAR_IS_4_BYTES
+	const TCHAR NextChar = *(Buffer + 1);
+    if (NextChar && StringConv::IsHighSurrogate(*Buffer) && StringConv::IsLowSurrogate(NextChar))
+    {
+        Codepoint = StringConv::EncodeSurrogate(*Buffer, NextChar);
+        if (OutNumTCHARInCodepoint)
+        {
+            *OutNumTCHARInCodepoint = 2;
+        }
+    }
+    else
+#endif  // !PLATFORM_TCHAR_IS_4_BYTES
+    {
+        Codepoint = *Buffer;
+        if (OutNumTCHARInCodepoint)
+        {
+            *OutNumTCHARInCodepoint = 1;
+        }
+    }
+
+    return Codepoint;
+}
+
+bool FTextChar::ConvertCodepointToString(const UTF32CHAR Codepoint, FString& OutString)
+{
+	OutString.Reset();
+	return FTextChar::AppendCodepointToString(Codepoint, OutString);
+}
+
+bool FTextChar::AppendCodepointToString(const UTF32CHAR Codepoint, FString& OutString)
+{
+	static_assert(sizeof(TCHAR) == 2 || sizeof(TCHAR) == 4, "Expected TCHAR to be UTF-16 or UTF-32");
+
+	if (!StringConv::IsValidCodepoint(Codepoint))
+	{
+		return false;
+	}
+	
+	if (StringConv::IsHighSurrogate(Codepoint) || StringConv::IsLowSurrogate(Codepoint)) // Surrogate pairs range should not be present in UTF-32
+	{
+		return false;
+	}
+
+#if !PLATFORM_TCHAR_IS_4_BYTES
+	if (StringConv::IsEncodedSurrogate(Codepoint))
+	{
+		uint16 HighSurrogate = 0;
+		uint16 LowSurrogate = 0;
+		StringConv::DecodeSurrogate(Codepoint, HighSurrogate, LowSurrogate);
+
+		OutString.AppendChar((TCHAR)HighSurrogate);
+		OutString.AppendChar((TCHAR)LowSurrogate);
+	}
+	else if (Codepoint > ENCODED_SURROGATE_END_CODEPOINT)
+	{
+		// Ignore values higher than the supplementary plane range
+		return false;
+	}
+	else
+#endif	// !PLATFORM_TCHAR_IS_4_BYTES
+	{
+		OutString.AppendChar((TCHAR)Codepoint);
+	}
+
+	return true;
+}
+
+bool FUnicodeChar::CodepointToString(const uint32 InCodepoint, FString& OutString)
+{
+	return FTextChar::ConvertCodepointToString(InCodepoint, OutString);
 }
 
 bool LexTryParseString(ETextGender& OutValue, const TCHAR* Buffer)

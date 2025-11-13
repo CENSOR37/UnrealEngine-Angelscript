@@ -71,7 +71,7 @@ namespace uba
 	{
 		m_client.RegisterOnConnected([this]()
 			{
-				StackBinaryWriter<1024> writer;
+				StackBinaryWriter<2048> writer;
 				NetworkMessage msg(m_client, ServiceId, StorageMessageType_Connect, writer);
 				writer.WriteString(TC("Client"));
 				writer.WriteU32(StorageNetworkVersion);
@@ -102,6 +102,12 @@ namespace uba
 				m_storageServerUid = reader.ReadGuid();
 				m_casCompressor = reader.ReadByte();
 				m_casCompressionLevel = reader.ReadByte();
+				if (reader.GetLeft())
+				{
+					m_resendCas = reader.ReadBool();
+					if (m_resendCas)
+						m_checkExistsOnServer = false;
+				}
 
 			});
 
@@ -999,7 +1005,7 @@ namespace uba
 			{
 				auto& stats = Stats();
 				TimerScope ts(stats.sendCas);
-				if (!SendFile(m_logger, m_client, casKey, fileMem, fileSize, hint))
+				if (!SendFile(m_logger, m_client, &m_workManager, casKey, fileMem, fileSize, hint))
 					return false;
 				stats.sendCasBytesRaw += fileSize;
 				stats.sendCasBytesComp += fileSize;

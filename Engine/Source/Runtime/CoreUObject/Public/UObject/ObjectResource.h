@@ -52,89 +52,89 @@ class FPackageIndex
 	int32 Index;
 
 	/** Internal constructor, sets the index directly **/
-	FORCEINLINE explicit FPackageIndex(int32 InIndex)
+	UE_FORCEINLINE_HINT explicit FPackageIndex(int32 InIndex)
 		: Index(InIndex)
 	{
 
 	}
 public:
 	/** Constructor, sets the value to null **/
-	FORCEINLINE FPackageIndex()
+	UE_FORCEINLINE_HINT FPackageIndex()
 		: Index(0)
 	{
 
 	}
 	/** return true if this is an index into the import map **/
-	FORCEINLINE bool IsImport() const
+	UE_FORCEINLINE_HINT bool IsImport() const
 	{
 		return Index < 0;
 	}
 	/** return true if this is an index into the export map **/
-	FORCEINLINE bool IsExport() const
+	UE_FORCEINLINE_HINT bool IsExport() const
 	{
 		return Index > 0;
 	}
 	/** return true if this null (i.e. neither an import nor an export) **/
-	FORCEINLINE bool IsNull() const
+	UE_FORCEINLINE_HINT bool IsNull() const
 	{
 		return Index == 0;
 	}
 	/** Check that this is an import and return the index into the import map **/
-	FORCEINLINE int32 ToImport() const
+	inline int32 ToImport() const
 	{
 		check(IsImport());
 		return -Index - 1;
 	}
 	/** Check that this is an export and return the index into the export map **/
-	FORCEINLINE int32 ToExport() const
+	inline int32 ToExport() const
 	{
 		check(IsExport());
 		return Index - 1;
 	}
 	/** Return the raw value, for debugging purposes**/
-	FORCEINLINE int32 ForDebugging() const
+	UE_FORCEINLINE_HINT int32 ForDebugging() const
 	{
 		return Index;
 	}
 
 	/** Create a FPackageIndex from an import index **/
-	FORCEINLINE static FPackageIndex FromImport(int32 ImportIndex)
+	inline static FPackageIndex FromImport(int32 ImportIndex)
 	{
 		check(ImportIndex >= 0);
 		return FPackageIndex(-ImportIndex - 1);
 	}
 	/** Create a FPackageIndex from an export index **/
-	FORCEINLINE static FPackageIndex FromExport(int32 ExportIndex)
+	inline static FPackageIndex FromExport(int32 ExportIndex)
 	{
 		check(ExportIndex >= 0);
 		return FPackageIndex(ExportIndex + 1);
 	}
 
 	/** Compare package indecies for equality **/
-	FORCEINLINE bool operator==(const FPackageIndex& Other) const
+	UE_FORCEINLINE_HINT bool operator==(const FPackageIndex& Other) const
 	{
 		return Index == Other.Index;
 	}
 	/** Compare package indecies for inequality **/
-	FORCEINLINE bool operator!=(const FPackageIndex& Other) const
+	UE_FORCEINLINE_HINT bool operator!=(const FPackageIndex& Other) const
 	{
 		return Index != Other.Index;
 	}
 
 	/** Compare package indecies **/
-	FORCEINLINE bool operator<(const FPackageIndex& Other) const
+	UE_FORCEINLINE_HINT bool operator<(const FPackageIndex& Other) const
 	{
 		return Index < Other.Index;
 	}
-	FORCEINLINE bool operator>(const FPackageIndex& Other) const
+	UE_FORCEINLINE_HINT bool operator>(const FPackageIndex& Other) const
 	{
 		return Index > Other.Index;
 	}
-	FORCEINLINE bool operator<=(const FPackageIndex& Other) const
+	UE_FORCEINLINE_HINT bool operator<=(const FPackageIndex& Other) const
 	{
 		return Index <= Other.Index;
 	}
-	FORCEINLINE bool operator>=(const FPackageIndex& Other) const
+	UE_FORCEINLINE_HINT bool operator>=(const FPackageIndex& Other) const
 	{
 		return Index >= Other.Index;
 	}
@@ -144,7 +144,7 @@ public:
 	 * @param Ar - The archive to serialize from or to.
 	 * @param Value - The value to serialize.
 	 */
-	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FPackageIndex& Value)
+	inline friend FArchive& operator<<(FArchive& Ar, FPackageIndex& Value)
 	{
 		FStructuredArchiveFromArchive(Ar).GetSlot() << Value;
 		return Ar;
@@ -156,12 +156,12 @@ public:
 	 * @param Slot - The structured archive slot to serialize from or to.
 	 * @param Value - The value to serialize.
 	 */
-	FORCEINLINE friend void operator<<(FStructuredArchive::FSlot Slot, FPackageIndex& Value)
+	UE_FORCEINLINE_HINT friend void operator<<(FStructuredArchive::FSlot Slot, FPackageIndex& Value)
 	{
 		Slot << Value.Index;
 	}
 
-	[[nodiscard]] FORCEINLINE friend uint32 GetTypeHash(const FPackageIndex& In)
+	[[nodiscard]] UE_FORCEINLINE_HINT friend uint32 GetTypeHash(const FPackageIndex& In)
 	{
 		return uint32(In.Index);
 	}

@@ -47,9 +47,9 @@ public:
 	{
 	}
 
-	virtual ELandscapeToolTargetTypeMask::Type GetSupportedTargetTypes() override
+	virtual ELandscapeToolTargetTypeFlags GetSupportedTargetTypes() override
 	{
-		return ELandscapeToolTargetTypeMask::Heightmap;
+		return ELandscapeToolTargetTypeFlags::Heightmap;
 	}
 };
 
@@ -83,7 +83,7 @@ public:
 		}
 
 		ALandscape* Landscape = this->LandscapeInfo->LandscapeActor.Get();
-		bool bCombinedLayerOperation = UISettings->bCombinedLayersOperation && Landscape && Landscape->HasLayersContent();
+		bool bCombinedLayerOperation = UISettings->bCombinedLayersOperation && Landscape;
 
 		// Get list of verts to update
 		FLandscapeBrushData BrushInfo = Brush->ApplyBrush(InteractorPositions);
@@ -184,7 +184,7 @@ public:
 									if (LayerInfo)
 									{
 										uint8 Weight = WeightDatas[Center*LayerNum + Idx];
-										Softness -= (float)(Weight) / 255.0f * LayerInfo->Hardness;
+										Softness -= (float)(Weight) / 255.0f * LayerInfo->GetHardness();
 									}
 								}
 							}
@@ -340,7 +340,7 @@ public:
 		}
 
 		ALandscape* Landscape = this->LandscapeInfo->LandscapeActor.Get();
-		bool bCombinedLayerOperation = UISettings->bCombinedLayersOperation && Landscape && Landscape->HasLayersContent();
+		bool bCombinedLayerOperation = UISettings->bCombinedLayersOperation && Landscape;
 
 		// Get list of verts to update
 		FLandscapeBrushData BrushInfo = Brush->ApplyBrush(InteractorPositions);

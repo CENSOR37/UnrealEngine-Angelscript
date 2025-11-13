@@ -36,52 +36,6 @@ static TAutoConsoleVariable<int32> CVarLiveLinkCompressAnimData(
 	TEXT("Whether to compress animation data that goes through the provider."),
 	ECVF_RenderThreadSafe);
 
-
-namespace UE::LiveLink::Messaging
-{
-	using enum ELiveLinkTopologyMode;
-
-	/**
-	 * Map of possible connections.
-	 * Left side can receive a connection from right side.
-	 */
-	static const TMultiMap<ELiveLinkTopologyMode, ELiveLinkTopologyMode> CanReceiveFrom_Map =
-	{
-		{ UnrealClient, Hub },
-		{ UnrealClient, UnrealClient },
-		{ UnrealClient, External },
-		{ Spoke, External },
-		{ Hub, External },
-		{ Hub, Spoke },
-	};
-
-	/**
-	 * Map of possible connections.
-	 * Left side can transmit data to a client from right side.
-	 */
-	static const TMultiMap<ELiveLinkTopologyMode, ELiveLinkTopologyMode> CanTransmitTo_Map =
-	{
-		{ Hub, UnrealClient },
-		{ UnrealClient, UnrealClient },
-		{ Spoke, Hub }
-	};
-
-	bool CanReceiveFrom(ELiveLinkTopologyMode LHSMode, ELiveLinkTopologyMode RHSMode)
-	{
-		TArray<ELiveLinkTopologyMode> AllowedConnections;
-		CanReceiveFrom_Map.MultiFind(LHSMode, AllowedConnections);
-		return AllowedConnections.Contains(RHSMode);
-	}
-
-	bool CanTransmitTo(ELiveLinkTopologyMode LHSMode, ELiveLinkTopologyMode RHSMode)
-	{
-		TArray<ELiveLinkTopologyMode> AllowedConnections;
-		CanTransmitTo_Map.MultiFind(LHSMode, AllowedConnections);
-		return AllowedConnections.Contains(RHSMode);
-	}
-}
-
-
 // Address that we have had a connection request from
 struct FTrackedAddress
 {
@@ -546,6 +500,11 @@ FLiveLinkSerializedFrameData FLiveLinkProvider::SerializeAnimationData(FLiveLink
 	return SerializedFrameData;
 }
 
+int32 FLiveLinkProvider::GetSupportedLiveLinkVersion()
+{
+	return LIVELINK_SupportedVersion;
+}
+
 bool FLiveLinkProvider::HasConnection() const
 {
 	FScopeLock Lock(&CriticalSection);
@@ -664,7 +623,9 @@ void FLiveLinkProvider::CreateMessageEndpoint(FMessageEndpointBuilder& EndpointB
 		.ReceivingOnAnyThread()
 		.Handling<FLiveLinkPingMessage>(this, &FLiveLinkProvider::HandlePingMessage)
 		.Handling<FLiveLinkConnectMessage>(this, &FLiveLinkProvider::HandleConnectMessage)
-		.Handling<FLiveLinkHeartbeatMessage>(this, &FLiveLinkProvider::HandleHeartbeat);
+		.Handling<FLiveLinkHeartbeatMessage>(this, &FLiveLinkProvider::HandleHeartbeat)
+		.NotificationHandling(FOnBusNotification::CreateRaw(this, &FLiveLinkProvider::OnMessageBusNotification));
+
 
 	Subscribe<FLiveLinkPingMessage>();
 }

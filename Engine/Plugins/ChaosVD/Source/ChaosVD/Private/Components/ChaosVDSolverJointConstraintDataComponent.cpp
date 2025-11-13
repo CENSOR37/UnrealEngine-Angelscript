@@ -2,7 +2,11 @@
 
 #include "Components/ChaosVDSolverJointConstraintDataComponent.h"
 
+#include "ChaosVDMiscSceneObjectTypeNamesForTesting.h"
 #include "ChaosVDRecording.h"
+#include "ChaosVDSceneCompositionReport.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ChaosVDSolverJointConstraintDataComponent)
 
 void UChaosVDSolverJointConstraintDataComponent::UpdateFromNewSolverStageData(const FChaosVDSolverFrameData& InSolverFrameData, const FChaosVDFrameStageData& InSolverFrameStageData)
 {
@@ -10,4 +14,12 @@ void UChaosVDSolverJointConstraintDataComponent::UpdateFromNewSolverStageData(co
 	{
 		UpdateConstraintData(InSolverFrameStageData.RecordedJointConstraints);
 	}
+}
+
+void UChaosVDSolverJointConstraintDataComponent::AppendSceneCompositionTestData(FChaosVDSceneCompositionTestData& OutStateTestData)
+{
+	Super::AppendSceneCompositionTestData(OutStateTestData);
+
+	int32& CurrentCount = OutStateTestData.ObjectsCountByType.FindOrAdd(Chaos::VD::Test::SceneObjectTypes::JointConstraint);
+	CurrentCount+= AllConstraints.Num();
 }

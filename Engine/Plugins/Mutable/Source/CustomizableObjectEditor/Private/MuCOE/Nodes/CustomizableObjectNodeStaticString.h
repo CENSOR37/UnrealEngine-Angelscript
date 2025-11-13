@@ -6,26 +6,27 @@
 
 #include "CustomizableObjectNodeStaticString.generated.h"
 
+#define UE_API CUSTOMIZABLEOBJECTEDITOR_API
 
-UCLASS()
-class CUSTOMIZABLEOBJECTEDITOR_API UCustomizableObjectNodeStaticString : public UCustomizableObjectNode
+UCLASS(MinimalAPI)
+class UCustomizableObjectNodeStaticString : public UCustomizableObjectNode
 {
-public:
 	GENERATED_BODY()
 
-	/** Macro Library where the macro to instantiate belongs. */
-	UPROPERTY(EditAnywhere, Category = CustomizableObject)
-	FString Value;
-
 public:
-
 	// EdGraphNode interface
-	virtual FText GetNodeTitle(ENodeTitleType::Type TitleType) const override;
-	virtual FText GetTooltipText() const override;
-	virtual FLinearColor GetNodeTitleColor() const override;
-	virtual bool GetCanRenameNode() const override;
-
+	UE_API virtual FText GetNodeTitle(ENodeTitleType::Type TitleType) const override;
+	UE_API virtual FText GetTooltipText() const override;
+	UE_API virtual FLinearColor GetNodeTitleColor() const override;
+	
 	// UCustomizableObjectNode interface
-	void AllocateDefaultPins(UCustomizableObjectNodeRemapPins* RemapPins) override;
-
+	UE_API virtual void AllocateDefaultPins(UCustomizableObjectNodeRemapPins* RemapPins) override;
+	UE_API virtual bool CanRenamePin(const UEdGraphPin& Pin) const override;
+	UE_API virtual FText GetPinEditableName(const UEdGraphPin& Pin) const override;
+	UE_API virtual void SetPinEditableName(const UEdGraphPin& Pin, const FText& Value) override;
+	
+	UPROPERTY()
+	FString Value;
 };
+
+#undef UE_API

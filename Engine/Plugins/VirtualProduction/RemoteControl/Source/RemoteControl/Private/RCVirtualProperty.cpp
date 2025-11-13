@@ -2,6 +2,7 @@
 
 #include "RCVirtualProperty.h"
 
+#include "Containers/Set.h"
 #include "IStructDeserializerBackend.h"
 #include "RCVirtualPropertyContainer.h"
 #include "RemoteControlPreset.h"
@@ -9,6 +10,14 @@
 #include "StructSerializer.h"
 #include "UObject/TextProperty.h"
 #include "UObject/StructOnScope.h"
+
+template<typename T>
+concept CHasMethodGetPropertyValueInContainer = requires(T && InObject, uint8 * InPtr)
+{
+	{
+		InObject.GetPropertyValue_InContainer(InPtr)
+	};
+};
 
 const FProperty* URCVirtualPropertyBase::GetProperty() const
 {
@@ -348,7 +357,19 @@ struct FRCVirtualPropertyCastHelpers
 		
 		if (const TPropertyType* CastProperty = CastField<TPropertyType>(Property))
 		{
-			OutValue = CastProperty->GetPropertyValue_InContainer(ContainerPtr);
+			if constexpr (CHasMethodGetPropertyValueInContainer<TPropertyType>)
+			{
+				OutValue = CastProperty->GetPropertyValue_InContainer(ContainerPtr);
+			}
+			else
+			{
+				FMemory::Memcpy(
+					&OutValue,
+					CastProperty->template ContainerPtrToValuePtr<void>(ContainerPtr),
+					sizeof(OutValue)
+				);
+			}
+
 			return true;
 		}
 
@@ -460,6 +481,11 @@ bool URCVirtualPropertyBase::GetValueInt8(int8& OutInt8) const
 bool URCVirtualPropertyBase::GetValueByte(uint8& OutByte) const
 {
 	return FRCVirtualPropertyCastHelpers::GetPrimitiveValue<FByteProperty, uint8&>(this, OutByte);
+}
+
+bool URCVirtualPropertyBase::GetValueEnum(uint8& OutByte) const
+{
+	return FRCVirtualPropertyCastHelpers::GetPrimitiveValue<FEnumProperty, uint8&>(this, OutByte);
 }
 
 bool URCVirtualPropertyBase::GetValueInt16(int16& OutInt16) const
@@ -637,6 +663,16 @@ FString URCVirtualPropertyBase::GetDisplayValueAsString() const
 			return Object->GetPathName();
 		}
 	}
+	else if (const FEnumProperty* EnumProperty = CastField<FEnumProperty>(Property))
+	{
+		if (UEnum* Enum = EnumProperty->GetEnum())
+		{
+			uint8 Value;
+			GetValueEnum(Value);
+
+			return Enum->GetDisplayNameTextByValue(static_cast<int64>(Value)).ToString();
+		}
+	}
 	else if (IsVectorType())
 	{
 		FVector Vector;
@@ -664,6 +700,19 @@ FString URCVirtualPropertyBase::GetDisplayValueAsString() const
 		GetValueColor(Color);
 
 		return Color.ToString();
+	}
+	else if (const FStructProperty* StructProperty = CastField<FStructProperty>(Property))
+	{
+		FString Value;
+		StructProperty->ExportTextItem_Direct(
+			Value,
+			GetValuePtr(),
+			/* Default value ptr */ nullptr,
+			/* Parent */ nullptr,
+			/* Port flags */ 0
+		);
+
+		return Value;
 	}
 
 	// Unimplemented type!

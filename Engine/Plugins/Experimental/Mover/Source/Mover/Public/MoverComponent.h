@@ -10,6 +10,7 @@
 #include "MovementMode.h"
 #include "MoverTypes.h"
 #include "LayeredMove.h"
+#include "LayeredMoveBase.h"
 #include "MoveLibrary/BasedMovementUtils.h"
 #include "MoveLibrary/ConstrainedMoveUtils.h"
 #if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_4
@@ -18,12 +19,17 @@
 #include "MovementModifier.h"
 #include "Backends/MoverBackendLiaison.h"
 #include "UObject/WeakInterfacePtr.h"
+#include "Templates/SharedPointer.h"
+
 #include "MoverComponent.generated.h"
 
 struct FMoverTimeStep;
 struct FInstantMovementEffect;
+struct FMoverSimulationEventData;
 class UMovementModeStateMachine;
 class UMovementMixer;
+class URollbackBlackboard;
+class URollbackBlackboard_InternalWrapper;
 
 namespace MoverComponentConstants
 {
@@ -49,11 +55,24 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FMover_OnPostSimRollback, const FMo
 // Fired after changing movement modes. First param is the name of the previous movement mode. Second is the name of the new movement mode. 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FMover_OnMovementModeChanged, const FName&, PreviousMovementModeName, const FName&, NewMovementModeName);
 
+// Fired when a teleport has succeeded
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FMover_OnTeleportSucceeded, const FVector&, FromLocation, const FQuat&, FromRotation, const FVector&, ToLocation, const FQuat&, ToRotation);
+
+// Fired when a teleport has failed
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_FiveParams(FMover_OnTeleportFailed, const FVector&, FromLocation, const FQuat&, FromRotation, const FVector&, ToLocation, const FQuat&, ToRotation, ETeleportFailureReason, TeleportFailureReason);
+
+// Fired after a transition has been triggered.
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FMover_OnTransitionTriggered, const UBaseMovementModeTransition*, ModeTransition);
+
 // Fired after a frame has been finalized. This may be a resimulation or not. No changes to state are possible. Guaranteed to be on the game thread.
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FMover_OnPostFinalize, const FMoverSyncState&, SyncState, const FMoverAuxStateContext&, AuxState);
 
 // Fired after proposed movement has been generated (i.e. after movement modes and layered moves have generated movement and mixed together).
 DECLARE_DYNAMIC_DELEGATE_ThreeParams(FMover_ProcessGeneratedMovement, const FMoverTickStartData&, StartState, const FMoverTimeStep&, TimeStep, FProposedMove&, OutProposedMove);
+
+// Fired when a new event has been received from the simulation. This is a C++ only dispatch of the generic event. To dispatch the event to BP, prefer exposing the concrete event
+// via a dedicated dynamic delegate (like OnMovementModeChanged).
+DECLARE_MULTICAST_DELEGATE_OneParam(FMover_OnPostSimEventReceived, const FMoverSimulationEventData&);
 
 /**
  * 
@@ -95,9 +114,26 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = Mover)
 	FMover_OnMovementModeChanged OnMovementModeChanged;
 
+	// Broadcast when a teleport has succeeded
+	UPROPERTY(BlueprintAssignable, Category = Mover)
+	FMover_OnTeleportSucceeded OnTeleportSucceeded;
+
+	// Broadcast when a teleport has failed
+	UPROPERTY(BlueprintAssignable, Category = Mover)
+	FMover_OnTeleportFailed OnTeleportFailed;
+
+	// Broadcast when a Transition has been triggered.
+	UPROPERTY(BlueprintAssignable, Category = Mover)
+	FMover_OnTransitionTriggered OnMovementTransitionTriggered;
+
 	// Broadcast after each finalized simulation frame, after the state is finalized. (Game thread only)
 	UPROPERTY(BlueprintAssignable, Category = Mover)
 	FMover_OnPostFinalize OnPostFinalize;
+
+	// Fired when a new event has been received from the simulation
+	// This happens after the event had been processed at the mover component level, which may
+	// have caused a dedicated delegate, e.g. OnMovementModeChanged, to fire prior to this broadcast.
+	FMover_OnPostSimEventReceived OnPostSimEventReceived;
 
 	/**
 	 * Broadcast after proposed movement has been generated. After movement modes and layered moves have generated movement and mixed together.
@@ -123,11 +159,14 @@ public:
 	// Get latest local input prior to simulation step. Called by backend system on owner's instance (autonomous or authority).
 	MOVER_API virtual void ProduceInput(const int32 DeltaTimeMS, FMoverInputCmdContext* Cmd);
 
-	// Restore a previous frame prior to resimulating. Called by backend system.
-	MOVER_API void RestoreFrame(const FMoverSyncState* SyncState, const FMoverAuxStateContext* AuxState);
+	// Restore a previous frame prior to resimulating. Called by backend system. NewBaseTimeStep represents the current time and frame we'll simulate next.
+	MOVER_API void RestoreFrame(const FMoverSyncState* SyncState, const FMoverAuxStateContext* AuxState, const FMoverTimeStep& NewBaseTimeStep);
 
 	// Take output for simulation. Called by backend system.
 	MOVER_API void FinalizeFrame(const FMoverSyncState* SyncState, const FMoverAuxStateContext* AuxState);
+
+	// Take output for simulation when no simulation state changes have occurred. Called by backend system.
+	MOVER_API void FinalizeUnchangedFrame();
 
 	// Take smoothed simulation state. Called by backend system, if supported.
 	MOVER_API void FinalizeSmoothingFrame(const FMoverSyncState* SyncState, const FMoverAuxStateContext* AuxState);
@@ -160,14 +199,83 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category=Mover)
 	TArray<FMoverDataPersistence> PersistentSyncStateDataTypes;
 
-	/** Optional object for producing input cmds. Typically set at BeginPlay time. If not specified, defaulted input will be used. */
+	/** Optional object for producing input cmds. Typically set at BeginPlay time. If not specified, defaulted input will be used.
+	*   Note that any other actor component implementing MoverInputProducerInterface on this component's owner will also be able
+	*   to produce input commands if bGatherInputFromAllInputProducerComponents is true. @see bGatherInputFromAllInputProducerComponents
+	*/
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover, meta = (ObjectMustImplement = "/Script/Mover.MoverInputProducerInterface"))
 	TObjectPtr<UObject> InputProducer;
+
+	/** If true, any actor component implementing MoverInputProducerInterface on this component's owner will be able to produce input commands */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Mover)
+	bool bGatherInputFromAllInputProducerComponents = true;
+
+	/* All MoverInputProducerInterface objects producing input for this mover component. If bGatherInputFromAllInputProducerComponents
+	*  is true, all components implementing MoverInputProducerInterface on this component's owner will be added to 
+	*  this array at BeginPlay time, and IMoverInputProducerInterface::ProduceInput will be called on each within UMoverComponent::ProduceInput.
+	*  The order shouldn't matter, as this is for input commands independent of each other, driving different movement modes.
+	*  If order is important, set bGatherInputFromAllInputProducerComponents to false and implement a dedicated input component instead,
+	*  gathering input from different sources in a custom order and set it as the InputProducer.
+	*/
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UObject>> InputProducers;
 
 	/** Optional object for mixing proposed moves.Typically set at BeginPlay time. If not specified, UDefaultMovementMixer will be used. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	TObjectPtr<UMovementMixer> MovementMixer;
 
+	const TArray<TObjectPtr<ULayeredMoveLogic>>* GetRegisteredMoves() const;
+	
+	/** Registers layered move logic */
+	template <typename MoveT UE_REQUIRES(std::is_base_of_v<ULayeredMoveLogic, MoveT>)>
+	void RegisterMove(TSubclassOf<MoveT> MoveClass = MoveT::StaticClass())
+	{
+		K2_RegisterMove(MoveClass);
+	}
+
+	/** Registers layered move logic */
+	UFUNCTION(BlueprintCallable, Category = Mover, DisplayName = "Register Move")
+	void K2_RegisterMove(TSubclassOf<ULayeredMoveLogic> MoveClass);
+
+	/** Registers an array of layered move logic classes */
+	UFUNCTION(BlueprintCallable, Category = Mover, DisplayName = "Register Moves")
+	void K2_RegisterMoves(TArray<TSubclassOf<ULayeredMoveLogic>> MoveClasses);
+	
+	/** Unregisters layered move logic */
+	template <typename MoveT UE_REQUIRES(std::is_base_of_v<ULayeredMoveLogic, MoveT>)>
+	void UnregisterMove(TSubclassOf<MoveT> MoveClass = MoveT::StaticClass())
+	{
+		K2_UnregisterMove(MoveClass);
+	}
+
+	/** Unregisters layered move logic */
+	UFUNCTION(BlueprintCallable, Category = Mover, DisplayName = "Unregister Move")
+	void K2_UnregisterMove(TSubclassOf<ULayeredMoveLogic> MoveClass);
+	
+	template <typename MoveT, typename ActivationParamsT UE_REQUIRES(std::is_base_of_v<ULayeredMoveLogic, MoveT> && std::is_base_of_v<typename MoveT::MoveDataType::ActivationParamsType, ActivationParamsT>)>
+	bool QueueLayeredMoveActivationWithContext(const ActivationParamsT& ActivationParams, TSubclassOf<MoveT> MoveClass = MoveT::StaticClass())
+	{
+		return MakeAndQueueLayeredMove(MoveClass, &ActivationParams);
+	}
+	
+	/**
+	 * Queues a layered move for activation.
+	 * Takes a Activation Context which provides context to set Layered Move Data.
+	 * Make sure Activation Context type matches layered Move Data
+	 */
+	UFUNCTION(BlueprintCallable, CustomThunk, Category = Mover, meta = (CustomStructureParam = "MoveAsRawData", AllowAbstract = "false"), DisplayName = "Queue Layered Move Activation With Context")
+	bool K2_QueueLayeredMoveActivationWithContext(TSubclassOf<ULayeredMoveLogic> MoveLogicClass, UPARAM(DisplayName="Layered Move Activation Context") const int32& MoveAsRawData);
+	DECLARE_FUNCTION(execK2_QueueLayeredMoveActivationWithContext);
+
+	/**
+ 	 * Queues a layered move for activation.
+ 	 * Takes NO Activation Context meaning the layered move will be activated using default Move Data.
+ 	 * Note: Changing Move Data is still possible in the layered move logic itself
+ 	 * See QueueLayeredMoveActivationWithContext for activating a layered move with context
+ 	 */
+	UFUNCTION(BlueprintCallable, Category = Mover, meta = (AllowAbstract = "false"))
+	bool QueueLayeredMoveActivation(TSubclassOf<ULayeredMoveLogic> MoveLogicClass);
+	
 	/**
 	 * Queue a layered move to start during the next simulation frame. This will clone whatever move you pass in, so you'll need to fully set it up before queuing.
 	 * @param LayeredMove			The move to queue, which must be a LayeredMoveBase sub-type. 
@@ -196,18 +304,55 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = Mover)
 	MOVER_API void CancelModifierFromHandle(FMovementModifierHandle ModifierHandle);
-	
+
 	/**
-	 * Queue a Instant Movement Effect to start at the end of this frame or start of the next subtick - whichever happens first. This will clone whatever move you pass in, so you'll need to fully set it up before queuing.
+	 * Cancel any active or queued movement features (layered moves, modifiers, etc.) that have a matching gameplay tag. Does not affect the active movement mode.
+	 */
+	UFUNCTION(BlueprintCallable, Category = Mover)
+	MOVER_API void CancelFeaturesWithTag(FGameplayTag TagToCancel, bool bRequireExactMatch=false);
+
+	/**
+	 * Queue an Instant Movement Effect to start at the end of this frame or start of the next subtick - whichever happens first. This will clone whatever move you pass in, so you'll need to fully set it up before queuing.
 	 * @param InstantMovementEffect			The effect to queue, which must be a FInstantMovementEffect sub-type. 
 	 */
 	UFUNCTION(BlueprintCallable, CustomThunk, Category = Mover, meta = (CustomStructureParam = "EffectAsRawData", AllowAbstract = "false", DisplayName = "Queue Instant Movement Effect"))
 	MOVER_API void K2_QueueInstantMovementEffect(UPARAM(DisplayName="Instant Movement Effect") const int32& EffectAsRawData);
 	DECLARE_FUNCTION(execK2_QueueInstantMovementEffect);
 
-	// Queue a Instant Movement Effect to take place at the end of this frame or start of the next subtick - whichever happens first
-	MOVER_API void QueueInstantMovementEffect(TSharedPtr<FInstantMovementEffect> Move);
-	
+	/**
+	 * Schedule an Instant Movement Effect to be applied as early as possible while ensuring it gets executed on the same frame on all networked end points.
+	 * This adds a delay to the application of the effect, tunable in the NetworkPhysicsSettingsComponent. @see UNetworkPhysicsSettingsComponent, @see FNetworkPhysicsSettings, @see EventSchedulingMinDelaySeconds
+	 * This will clone whatever move you pass in, so you'll need to fully set it up before queuing.
+	 * @param InstantMovementEffect			The effect to queue, which must be a FInstantMovementEffect sub-type. 
+	 */
+	UFUNCTION(BlueprintCallable, CustomThunk, Category = Mover, meta = (CustomStructureParam = "EffectAsRawData", AllowAbstract = "false", DisplayName = "Schedule Instant Movement Effect"))
+	MOVER_API void K2_ScheduleInstantMovementEffect(UPARAM(DisplayName="Instant Movement Effect") const int32& EffectAsRawData);
+	DECLARE_FUNCTION(execK2_ScheduleInstantMovementEffect);
+
+	/**
+	 *  Queue a Instant Movement Effect to take place at the end of this frame or start of the next subtick - whichever happens first
+	 *  @param InstantMovementEffect			The effect to queue, which must be a FInstantMovementEffect sub - type.
+	 */ 
+	MOVER_API void QueueInstantMovementEffect(TSharedPtr<FInstantMovementEffect> InstantMovementEffect);
+	/** 
+	 * Queue a scheduled Instant Movement Effect to take place after delay (tunable in the NetworkPhysicsSettingsComponent)
+	 * ensuring it gets executed on the same frame on all networked end points. @see UNetworkPhysicsSettingsComponent, @see FNetworkPhysicsSettings, @see EventSchedulingMinDelaySeconds
+	 * @param InstantMovementEffect			The effect to queue, which must be a FInstantMovementEffect sub - type.
+	 */
+	MOVER_API void ScheduleInstantMovementEffect(TSharedPtr<FInstantMovementEffect> InstantMovementEffect);
+
+	// Get the queued instant movement effects. This is mostly for internal use, general users should abstain from calling it.
+	MOVER_API const TArray<FScheduledInstantMovementEffect>& GetQueuedInstantMovementEffects() const;
+	// Clears the queued instant movement effects. This is mostly for internal use, general users should abstain from calling it.
+	MOVER_API void ClearQueuedInstantMovementEffects();
+	// Queue an instant movement effect in async mode. Do not use on the game thread.
+	void QueueInstantMovementEffect_Internal(const FMoverTimeStep& TimeStep, TSharedPtr<FInstantMovementEffect> InstantMovementEffect);
+
+protected:
+	// Queue a scheduled instant movement effect. Thread safe, can be used outside the game thread.
+	void QueueInstantMovementEffect(const FScheduledInstantMovementEffect& ScheduledInstantMovementEffect);
+
+public:	
 	// Queue a movement mode change to occur during the next simulation frame. If bShouldReenter is true, then a mode change will occur even if already in that mode.
 	UFUNCTION(BlueprintCallable, Category = Mover, DisplayName="Queue Next Movement Mode")
 	MOVER_API void QueueNextMode(FName DesiredModeName, bool bShouldReenter=false);
@@ -238,7 +383,11 @@ public:
 
 	/** Returns a quaternion transforming from gravity to world space. */
 	FQuat GetGravityToWorldTransform() const { return GravityToWorldTransform; }
-	
+
+	// Set UpDirection override. This is a fixed direction that overrides the gravity-derived up direction.
+	UFUNCTION(BlueprintCallable, Category = Mover)
+	MOVER_API void SetUpDirectionOverride(bool bOverrideUpDirection, FVector UpDirection=FVector::UpVector);
+
 	// Get the normalized direction considered "up" in worldspace. Typically aligned with gravity, and typically determines the plane an actor tries to move along.
 	UFUNCTION(BlueprintPure = false, Category = Mover)
 	MOVER_API FVector GetUpDirection() const;
@@ -333,7 +482,8 @@ public:	// Queries
 	UFUNCTION(BlueprintCallable, BlueprintPure = false, Category = Mover)
 	MOVER_API TArray<FTrajectorySampleInfo> GetFutureTrajectory(float FutureSeconds, float SamplesPerSecond);
 
-	/** Get a sampling of where the actor is projected to be in the future, based on a current state. Note that this is projecting ideal movement without doing full simulation and collision. */
+	/** Get a sampling of where the actor is projected to be in the future, based on a current state. Note that this is projecting ideal movement without doing full simulation and collision.
+	 * The first sample info of the returned array corresponds to the current state of the mover. */
 	UFUNCTION(BlueprintCallable, BlueprintPure = false, Category = Mover)
 	MOVER_API TArray<FTrajectorySampleInfo> GetPredictedTrajectory(FMoverPredictTrajectoryParams PredictionParams);	
 
@@ -384,6 +534,10 @@ public:	// Queries
 	MOVER_API const UMoverBlackboard* GetSimBlackboard() const;
 
 	MOVER_API UMoverBlackboard* GetSimBlackboard_Mutable() const;
+
+
+	URollbackBlackboard* GetRollbackBlackboard() const { return RollbackBlackboard.Get(); }
+	URollbackBlackboard_InternalWrapper* GetRollbackBlackboard_Internal() const { return RollbackBlackboard_InternalWrapper.Get(); }
 
 	/** Find settings object by type. Returns null if there is none of that type */
 	const IMovementSettingsInterface* FindSharedSettings(const UClass* ByType) const { return FindSharedSettings_Mutable(ByType); }
@@ -521,6 +675,9 @@ public:	// Queries
 	
 protected:
 
+	// Called before each simulation tick. Broadcasts OnPreSimulationTick delegate.
+	void PreSimulationTick(const FMoverTimeStep& TimeStep, const FMoverInputCmdContext& InputCmd);
+	
 	/** Makes this component and owner actor reflect the state of a particular frame snapshot. This occurs after simulation ticking, as well as during a rollback before we resimulate forward.
 	  @param bRebaseBasedState	If true and the state was using based movement, it will use the current game world base pos/rot instead of the captured one. This is necessary during rollbacks.
 	*/
@@ -540,16 +697,18 @@ protected:
 	MOVER_API void FindDefaultUpdatedComponent();
 	MOVER_API void UpdateTickRegistration();
 
+	MOVER_API virtual void DoQueueNextMode(FName DesiredModeName, bool bShouldReenter=false);
+
 	// Broadcast during the simulation tick after inputs have been processed, but before the actual move is performed.
 	// Note - When async simulating, the delegate would be called on the async thread, and might be broadcast multiple times.
 	UPROPERTY(BlueprintAssignable, Category = Mover)
 	FMover_OnPreMovement OnPreMovement;
 
-	/** Called when a rollback occurs, before the simulation state has been restored */
-	MOVER_API void OnSimulationPreRollback(const FMoverSyncState* InvalidSyncState, const FMoverSyncState* SyncState, const FMoverAuxStateContext* InvalidAuxState, const FMoverAuxStateContext* AuxState);
+	/** Called when a rollback occurs, before the simulation state has been restored. NewBaseTimeStep represents the current time and frame we're about to simulate. */
+	MOVER_API void OnSimulationPreRollback(const FMoverSyncState* InvalidSyncState, const FMoverSyncState* SyncState, const FMoverAuxStateContext* InvalidAuxState, const FMoverAuxStateContext* AuxState, const FMoverTimeStep& NewBaseTimeStep);
 	
-	/** Called when a rollback occurs, after the simulation state has been restored */
-	MOVER_API void OnSimulationRollback(const FMoverSyncState* SyncState, const FMoverAuxStateContext* AuxState);
+	/** Called when a rollback occurs, after the simulation state has been restored. NewBaseTimeStep represents the current time and frame we're about to simulate. */
+	MOVER_API void OnSimulationRollback(const FMoverSyncState* SyncState, const FMoverAuxStateContext* AuxState, const FMoverTimeStep& NewBaseTimeStep);
 
 	MOVER_API void ProcessFirstSimTickAfterRollback(const FMoverTimeStep& TimeStep);
 
@@ -624,6 +783,29 @@ protected:
 	UPROPERTY(Transient)
 	TObjectPtr<UMoverBlackboard> SimBlackboard = nullptr;
 
+	/** Used to store cached data & computations between decoupled systems, that can be referenced by name. Rollback-aware. */
+	UPROPERTY(Transient)
+	TObjectPtr<URollbackBlackboard> RollbackBlackboard = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<URollbackBlackboard_InternalWrapper> RollbackBlackboard_InternalWrapper = nullptr;	// This is a thin layer for use only by in-simulation users
+
+	/**
+	 * Layered moves registered on this component that can be activated regardless of the current mode
+	 * Changes to this array or its contents occur ONLY during PreSimulationTick to ensure threadsafe access during async simulations.
+	 */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<ULayeredMoveLogic>> RegisteredMoves;
+
+	UPROPERTY(Transient)
+	TArray<TSubclassOf<ULayeredMoveLogic>> MovesPendingRegistration;
+
+	UPROPERTY(Transient)
+	TArray<TSubclassOf<ULayeredMoveLogic>> MovesPendingUnregistration;
+	
+	/** Helper function for making Queueing and making Layered Moves */
+	bool MakeAndQueueLayeredMove(const TSubclassOf<ULayeredMoveLogic>& MoveLogicClass, const FLayeredMoveActivationParams* ActivationParams);
+	
 private:
 	/** Collection of settings objects that are shared between movement modes. This list is automatically managed based on the @MovementModes contents. */
 	UPROPERTY(EditDefaultsOnly, EditFixedSize, Instanced, Category = Mover, meta = (NoResetToDefault, ObjectMustImplement = "/Script/Mover.MovementSettingsInterface"))
@@ -633,11 +815,12 @@ private:
 	UPROPERTY(EditDefaultsOnly, Category="Mover|Gravity", meta=(ForceUnits = "cm/s^2"))
 	FVector GravityAccelOverride;
 
-private:
-
 	/** Settings that can lock movement to a particular plane */
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Constraints")
 	FPlanarConstraint PlanarConstraint;
+
+	/** Effects queued to be applied to the simulation at a given frame. If the frame happens to be in the past, the effect will be applied at the earliest occasion */
+	TArray<FScheduledInstantMovementEffect> QueuedInstantMovementEffects;
 
 public:
 
@@ -645,13 +828,37 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mover")
 	EMoverSmoothingMode SmoothingMode = EMoverSmoothingMode::VisualComponentOffset;
 
+	// Whether to warn when we detect that an external system has moved our object, outside of movement simulation control
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mover", AdvancedDisplay)
+	uint8 bWarnOnExternalMovement : 1 = 1;
+
+	// If enabled, we'll accept any movements from an external system in the next simulation state update
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mover", AdvancedDisplay)
+	uint8 bAcceptExternalMovement : 1 = 0;
+
+	// If enabled, we'll send inputs along with to sim proxy via the sync state, and they'll be available via GetLastInputCmd. This may be useful for cases where input is used to hint at object state, such as an anim graph. This option is intended to be temporary until all networking backends allow this.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mover", AdvancedDisplay, Experimental)
+	uint8 bSyncInputsForSimProxy : 1 = 0;
+
 	MOVER_API void SetSimulationOutput(const FMoverTimeStep& TimeStep, const UE::Mover::FSimulationOutputData& OutputData);
+
+	// Dispatch a simulation event. It will be processed immediately.
+	MOVER_API void DispatchSimulationEvent(const FMoverSimulationEventData& EventData);
 
 protected:
 	MOVER_API virtual void ProcessSimulationEvent(const FMoverSimulationEventData& EventData);
 	MOVER_API virtual void SetAdditionalSimulationOutput(const FMoverDataCollection& Data);
+	MOVER_API virtual void CheckForExternalMovement(const FMoverTickStartData& SimStartingData);
 
 private:
+	// Whether to override the up direction with a fixed value instead of using gravity to deduce it
+	UPROPERTY(EditDefaultsOnly, Category="Mover|UpDirection")
+	bool bHasUpDirectionOverride = false;
+
+	// A fixed up direction to use if bHasUpDirectionOverride is true
+	UPROPERTY(EditDefaultsOnly, Category="Mover|UpDirection", meta = (EditCondition = "bHasUpDirectionOverride"))
+	FVector UpDirectionOverride = FVector::UpVector;
+
 	/** Whether or not gravity is overridden on this actor. Otherwise, fall back on world settings. See @SetGravityOverride */
 	UPROPERTY(EditDefaultsOnly, Category="Mover|Gravity")
 	bool bHasGravityOverride = false;
@@ -695,6 +902,10 @@ protected:
 	/** If enabled, this actor will be moved to follow a base actor that it's standing on. Typically disabled for physics-based movement, which handles based movement internally. */
 	UPROPERTY(EditDefaultsOnly, Category = "Mover")
 	bool bSupportsKinematicBasedMovement = true;
+
+	// Delay added to scheduled instant movement effects
+	// This value is cached from the settings found in the network settings component
+	float EventSchedulingMinDelaySeconds = 0.3f;
 
 	FMoverAuxStateContext CachedLastAuxState;
 

@@ -6,6 +6,7 @@
 #include "Async/ParallelFor.h"
 #include "Chaos/ChaosPhysicalMaterial.h"
 #include "Chaos/ChaosScene.h"
+#include "Chaos/PhysicsObjectCollisionInterface.h"
 #include "ChaosSolversModule.h"
 #include "ChaosStats.h"
 #include "ComponentRecreateRenderStateContext.h"
@@ -81,9 +82,7 @@
 #include "Misc/UObjectToken.h"
 #endif //!(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 
-#if UE_WITH_IRIS
 #include "Iris/ReplicationState/PropertyNetSerializerInfoRegistry.h"
-#endif
 
 #if INTEL_ISPC
 
@@ -252,9 +251,7 @@ bool FGeometryCollectionRepData::HasChanged(const FGeometryCollectionRepData& Ba
 	return false;
 }
 
-#if UE_WITH_IRIS
 UE_NET_IMPLEMENT_NAMED_STRUCT_LASTRESORT_NETSERIALIZER_AND_REGISTRY_DELEGATES(GeometryCollectionRepData);
-#endif //  UE_WITH_IRIS
 
 bool FGeometryCollectionRepData::NetSerialize(FArchive& Ar, class UPackageMap* Map, bool& bOutSuccess)
 {
@@ -340,9 +337,7 @@ bool  FGeometryCollectionRepStateData::HasChanged(const FGeometryCollectionRepSt
 	return (Version == 0) || (BrokenState != BaseData.BrokenState) || (bIsRootAnchored != BaseData.bIsRootAnchored);
 }
 
-#if UE_WITH_IRIS
 UE_NET_IMPLEMENT_NAMED_STRUCT_LASTRESORT_NETSERIALIZER_AND_REGISTRY_DELEGATES(GeometryCollectionRepStateData);
-#endif //  UE_WITH_IRIS
 
 bool FGeometryCollectionRepStateData::NetSerialize(FArchive& Ar, class UPackageMap* Map, bool& bOutSuccess)
 {
@@ -439,9 +434,7 @@ bool FGeometryCollectionRepDynamicData::HasChanged(const FGeometryCollectionRepD
 	return false;
 }
 
-#if UE_WITH_IRIS
 UE_NET_IMPLEMENT_NAMED_STRUCT_LASTRESORT_NETSERIALIZER_AND_REGISTRY_DELEGATES(GeometryCollectionRepDynamicData);
-#endif //  UE_WITH_IRIS
 
 bool FGeometryCollectionRepDynamicData::NetSerialize(FArchive& Ar, class UPackageMap* Map, bool& bOutSuccess)
 {
@@ -814,6 +807,17 @@ void UGeometryCollectionComponent::GetLifetimeReplicatedProps(TArray<FLifetimePr
 	Params.RepNotifyCondition = REPNOTIFY_OnChanged;
 	DOREPLIFETIME_WITH_PARAMS_FAST(UGeometryCollectionComponent, RepStateData, Params);
 	DOREPLIFETIME_WITH_PARAMS_FAST(UGeometryCollectionComponent, RepDynamicData, Params);
+}
+
+void UGeometryCollectionComponent::OnComponentDestroyed(bool bDestroyingHierarchy)
+{
+	if (EventDispatcher)
+	{
+		EventDispatcher->DestroyComponent();
+		EventDispatcher = nullptr;
+	}
+
+	Super::OnComponentDestroyed(bDestroyingHierarchy);
 }
 
 namespace
@@ -1408,6 +1412,46 @@ bool UGeometryCollectionComponent::IsFullyDecayed() const
 	return bAlreadyFullyDecayed;
 }
 
+bool UGeometryCollectionComponent::FindLeafTransformByLineTrace(const FVector Start, const FVector End, int32& OutLeafTransformIndex, FName& OutLeafTransformName) const
+{
+	OutLeafTransformIndex = INDEX_NONE;
+	OutLeafTransformName = NAME_None;
+
+	if (!PhysicsProxy)
+	{
+		return false;
+	}
+
+	TArray<Chaos::FPhysicsObjectHandle> Objects = GetAllPhysicsObjects();
+	FLockedReadPhysicsObjectExternalInterface Interface = FPhysicsObjectExternalInterface::LockRead(Objects);
+	Objects = Objects.FilterByPredicate(
+		[&Interface](Chaos::FPhysicsObjectHandle Handle)
+		{
+
+			return !Interface.GetInterface().HasChildren(Handle);
+		}
+	);
+
+	bool bHaveHit = false;
+
+	Chaos::FPhysicsObjectCollisionInterface_External CollisionInterface{ Interface.GetInterface() };
+	ChaosInterface::FRaycastHit BestHit;
+	if (CollisionInterface.LineTrace(Objects, Start, End, /*bTraceComplex*/false, BestHit))
+	{
+		if (BestHit.Actor)
+		{
+			if (const Chaos::FPBDRigidParticle* RigiParticle = BestHit.Actor->CastToRigidParticle())
+			{
+				const FGeometryCollectionItemIndex ItemIndex = PhysicsProxy->GetItemIndexFromGTParticleNoInternalCluster_External(RigiParticle);
+				OutLeafTransformIndex = ItemIndex.GetItemIndex();
+				OutLeafTransformName = PhysicsProxy->GetTransformName_External(ItemIndex);
+				bHaveHit = true;
+			}
+		}
+	}
+	return bHaveHit;
+}
+
 void UGeometryCollectionComponent::DispatchBreakEvent(const FChaosBreakEvent& Event)
 {
 	// native
@@ -1616,7 +1660,7 @@ UPhysicalMaterial* UGeometryCollectionComponent::GetPhysicalMaterial() const
 	// Pull material from first mesh element to grab physical material. Prefer an override if one exists
 	UPhysicalMaterial* PhysMatToUse = BodyInstance.GetSimplePhysicalMaterial();
 
-	if(!PhysMatToUse || PhysMatToUse->GetFName() == "DefaultPhysicalMaterial")
+	if(!PhysMatToUse || PhysMatToUse->GetFName() == "DefaultPhysicalMaterial" || PhysMatToUse == GEngine->DefaultPhysMaterial)
 	{
 		// No override, try render materials
 		const int32 NumMaterials = GetNumMaterials();
@@ -1630,6 +1674,11 @@ UPhysicalMaterial* UGeometryCollectionComponent::GetPhysicalMaterial() const
 				PhysMatToUse = FirstMatInterface->GetPhysicalMaterial();
 			}
 		}
+	}
+
+	if ((!PhysMatToUse || PhysMatToUse == GEngine->DefaultPhysMaterial) && RestCollection)
+	{
+		PhysMatToUse = RestCollection->PhysicsMaterial;
 	}
 
 	if(!PhysMatToUse)
@@ -1879,11 +1928,8 @@ void UGeometryCollectionComponent::PostEditChangeProperty(FPropertyChangedEvent&
 
 	if (PropertyChangedEvent.Property && PropertyChangedEvent.Property->GetFName() == GET_MEMBER_NAME_CHECKED(UGeometryCollectionComponent, ChaosSolverActor))
 	{
-		// Reset the dynamic collection 
-		ResetDynamicCollection();
-
-		// Recreate the dynamic state since the dynamic collection has been reset
-		RecreatePhysicsState();
+		// call the setter method to make sure everything is proeprly reset
+		SetSolverActor(ChaosSolverActor);
 	}
 }
 #endif
@@ -2764,9 +2810,7 @@ namespace
 			}
 #endif
 
-			FPBDRigidParticleHandle* OneOff = PhysicsProxy->GetParticle_Internal(ActivatedCluster.ActivatedIndex);
-
-			if (ensure(OneOff))
+			if (FPBDRigidParticleHandle* OneOff = PhysicsProxy->GetParticle_Internal(ActivatedCluster.ActivatedIndex))
 			{
 				if (FPBDRigidClusteredParticleHandle* ClusterParticle = OneOff->CastToClustered())
 				{
@@ -3891,6 +3935,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		SimulationParameters.UseInertiaConditioning = BodyInstance.IsInertiaConditioningEnabled();
 		SimulationParameters.UseCCD = BodyInstance.bUseCCD;
 		SimulationParameters.UseMACD = BodyInstance.GetUseMACD();
+		SimulationParameters.AllowPartialIslandSleep = BodyInstance.GetAllowPartialIslandSleep();
 		SimulationParameters.PositionSolverIterations = BodyInstance.GetPositionSolverIterationCount();
 		SimulationParameters.VelocitySolverIterations = BodyInstance.GetVelocitySolverIterationCount();
 		SimulationParameters.ProjectionSolverIterations = BodyInstance.GetProjectionSolverIterationCount();
@@ -4399,7 +4444,7 @@ void UGeometryCollectionComponent::UpdateRenderSystemsIfNeeded(bool bDynamicColl
 #if WITH_EDITOR
 	if (IsRegistered() && SceneProxy && RestCollection)
 	{
-		const bool bWantNanite = RestCollection->EnableNanite && GGeometryCollectionNanite != 0;
+		const bool bWantNanite = UseNanite(GMaxRHIShaderPlatform) && RestCollection->EnableNanite && GGeometryCollectionNanite != 0;
 		const bool bHaveNanite = SceneProxy->IsNaniteMesh();
 		bool bRecreateProxy = bWantNanite != bHaveNanite;
 		if (bRecreateProxy)
@@ -4830,7 +4875,7 @@ void UGeometryCollectionComponent::LoadCollisionProfiles()
 
 				// Need to update on the GT too (physics proxy will just enqueue to do it on the PT) or else the changes won't take effect for GT SQ queries.
 				Interface->UpdateShapeCollisionFlags(ParticleView, ParticleData.bSimEnabled, ParticleData.bQueryEnabled);
-				Interface->UpdateShapeFilterData(ParticleView, ParticleData.QueryFilter, ParticleData.SimFilter);
+				Interface->UpdateCombinedShapeFilterData(ParticleView, Chaos::Filter::FShapeFilterBuilder::BuildFromLegacyShapeFilter(ParticleData.QueryFilter, ParticleData.SimFilter));
 			}
 		}
 	}
@@ -4926,7 +4971,7 @@ void UGeometryCollectionComponent::SetCollisionObjectType(ECollisionChannel Chan
 	// Update filters stored on proxy
 	if (PhysicsProxy)
 	{
-		PhysicsProxy->UpdateFilterData_External(InitialSimFilter, InitialQueryFilter);
+		PhysicsProxy->UpdateFilterData_External(Chaos::Filter::FShapeFilterBuilder::BuildFromLegacyShapeFilter(InitialQueryFilter, InitialSimFilter));
 	}
 }
 
@@ -4941,7 +4986,7 @@ void UGeometryCollectionComponent::OnActorEnableCollisionChanged()
 	// Update filters stored on proxy
 	if (PhysicsProxy)
 	{
-		PhysicsProxy->UpdateFilterData_External(InitialSimFilter, InitialQueryFilter);
+		PhysicsProxy->UpdateFilterData_External(Chaos::Filter::FShapeFilterBuilder::BuildFromLegacyShapeFilter(InitialQueryFilter, InitialSimFilter));
 	}
 
 }
@@ -5035,6 +5080,18 @@ void UGeometryCollectionComponent::SetRestCollection(const UGeometryCollection* 
 	}
 }
 
+void UGeometryCollectionComponent::ResetState()
+{
+	// Reset the dynamic collection
+	ResetDynamicCollection();
+
+	// Rebuild the physics state since the dynamic collection has changed
+	RecreatePhysicsState();
+
+	// if we are using a custom render, make sure everything is properly reset 
+	RefreshCustomRenderer();
+}
+
 FString UGeometryCollectionComponent::GetDebugInfo()
 {
 	// print the game thread side of things
@@ -5123,6 +5180,8 @@ FGeometryCollectionEdit::~FGeometryCollectionEdit()
 			{
 				ToProcess->RecreatePhysicsState();
 			}
+
+			ToProcess->RefreshCustomRenderer();
 		};
 
 		if (bPropagateToAllMatchingComponents)
@@ -5927,11 +5986,7 @@ void UGeometryCollectionComponent::SetSolverActor(AChaosSolverActor* InSolverAct
 {
 	ChaosSolverActor = InSolverActor;
 
-	// Reset the dynamic collection
-	ResetDynamicCollection();
-
-	// Rebuild the physics state since the proxy could now be registered to another actor
-	RecreatePhysicsState();
+	ResetState();
 }
 
 bool UGeometryCollectionComponent::CanRunSimulationInEditor() const
@@ -6120,12 +6175,17 @@ void UGeometryCollectionComponent::GetUsedMaterials(TArray<UMaterialInterface*>&
 
 FMaterialRelevance UGeometryCollectionComponent::GetMaterialRelevance(ERHIFeatureLevel::Type InFeatureLevel) const
 {
-	FMaterialRelevance Result = Super::GetMaterialRelevance(InFeatureLevel);
+	return GetMaterialRelevance(GetFeatureLevelShaderPlatform_Checked(InFeatureLevel));
+}
+
+FMaterialRelevance UGeometryCollectionComponent::GetMaterialRelevance(EShaderPlatform InShaderPlatform) const
+{
+	FMaterialRelevance Result = Super::GetMaterialRelevance(InShaderPlatform);
 	if (RestCollection)
 	{
 		if (UMaterialInterface* BoneSelectedMaterial = GetRestCollection()->GetBoneSelectedMaterial())
 		{
-			Result |= BoneSelectedMaterial->GetRelevance_Concurrent(InFeatureLevel);
+			Result |= BoneSelectedMaterial->GetRelevance_Concurrent(InShaderPlatform);
 		}
 	}
 	return Result;
@@ -7232,7 +7292,8 @@ void UGeometryCollectionComponent::CollectPSOPrecacheData(const FPSOPrecachePara
 		VFDataList.Add(FPSOPrecacheVertexFactoryData(&FGeometryCollectionVertexFactory::StaticType));
 	}
 
-	const TManagedArray<FGeometryCollectionSection>& SectionsArray = RestCollection->GetGeometryCollection()->Sections;
+	TSharedPtr<FGeometryCollection, ESPMode::ThreadSafe> RestGeomCollection = RestCollection->GetGeometryCollection();
+	const TManagedArray<FGeometryCollectionSection>& SectionsArray = RestGeomCollection->Sections;
 	for (int32 SectionIndex = 0; SectionIndex < SectionsArray.Num(); ++SectionIndex)
 	{
 		const FGeometryCollectionSection& MeshSection = SectionsArray[SectionIndex];

@@ -69,7 +69,11 @@ struct FBlendStackAnimPlayer
 	UE_API void RestorePoseContext(FPoseContext& PoseContext) const;
 	UE_API void UpdateSourceLinkNode();
 	UE_API bool IsLooping() const;
-	UE_API bool IsActive() const;
+	bool IsPostponed() const { return TimeToActivation > 0.f; };
+
+	// A sample being "Active" is relative to the active branch of the animation update context
+	// i.e. Active branches are NOT blending out.
+	bool IsActive() const { return bIsActive; };
 
 	UE_API FAnimNode_AssetPlayerBase* GetAssetPlayerNode();
 
@@ -99,7 +103,7 @@ private:
 	// NoTe: we don't need a full FCompactHeapPose, since we use StoredBoneContainer to cache the bone container
 	TArray<FTransform> StoredBones;
 	FBlendedHeapCurve StoredCurve;
-	UE::Anim::FHeapAttributeContainer StoredAttributes;
+	UE::Anim::FMeshAttributeContainer StoredAttributes;
 	// We need to store the bone container, in case we have a LOD swap during a blend that uses the stored pose.
 	FBoneContainer StoredBoneContainer;
 
@@ -110,6 +114,7 @@ private:
 	float TotalBlendInTime = 0.f;
 	float CurrentBlendInTime = 0.f;
 	float TimeToActivation = 0.f;
+	bool bIsActive = false;
 
 #if ENABLE_ANIM_DEBUG || ENABLE_VISUAL_LOG 
 	FColor DebugColor = FColor::Black;
@@ -283,7 +288,7 @@ struct FAnimNode_BlendStack : public FAnimNode_BlendStack_Standalone
 	TObjectPtr<UBlendProfile> BlendProfile;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Settings, meta = (PinHiddenByDefault))
-	EAlphaBlendOption BlendOption = EAlphaBlendOption::Linear;
+	EAlphaBlendOption BlendOption = UE::Anim::DefaultBlendOption;
 
 	// How we should update individual blend space parameters. See dropdown options tooltips.
 	UPROPERTY(EditAnywhere, Category = Blendspace)

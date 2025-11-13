@@ -374,12 +374,12 @@ namespace UnrealBuildTool
 				}
 				S.Append("    {}\n\n");
 
-				// Reflection methods 
+				// Reflection methods
 				EmitReflectionMethods(S, Inst, false);
 				S.Append('\n');
 
 				S.Append("    template <typename FunctionType>\n");
-				S.Append("    void ForEachJump(FunctionType&& Function)\n");
+				S.Append("    AUTORTFM_INFER void ForEachJump(FunctionType&& Function)\n");
 				S.Append("    {\n");
 				foreach (Constant Const in Inst.Consts.Where(C => C.IsJump()))
 				{
@@ -591,7 +591,7 @@ namespace UnrealBuildTool
 		void EmitReflectionMethods(StringBuilder S, Instruction Inst, bool bIsSuspensionCapture)
 		{
 			S.Append("    template <typename FunctionType>\n");
-			S.Append("    void ForEachOperand(FunctionType&& Function)\n");
+			S.Append("    AUTORTFM_INFER void ForEachOperand(FunctionType&& Function)\n");
 			S.Append("    {\n");
 			foreach (Argument Arg in Inst.Args)
 			{
@@ -626,8 +626,8 @@ namespace UnrealBuildTool
 				}
 				if (Inst._CreatesNewReturnEffectToken)
 				{
-					S.Append("    VValue ReturnEffectToken = VValue::Placeholder(VPlaceholder::New(Context, 0));\n");
-					S.Append("    EffectToken.Set(Context, ReturnEffectToken);\n");
+					S.Append("    BumpEffectEpoch();\n");
+					S.Append("    VValue ReturnEffectToken = EffectToken.Get(Context);\n");
 				}
 				foreach (Argument Arg in Inst.Args.Where(A => A.Arity == Arity.Variadic))
 				{
@@ -808,8 +808,14 @@ namespace UnrealBuildTool
 				.Arg("Dest", Role.UnifyDef)
 				.Arg("Source", Role.Use);
 
+			// Reset and ResetNonTrailed must have identical layout.  See
+			// AnalyzeAndTransformResets.
 			Inst("Reset")
-				.Arg("Dest", Role.ClobberDef);
+				.Arg("Dest", Role.ClobberDef)
+				.Const("LiveRange", "BytecodeAnalysis::FLiveRange", "{}");
+			Inst("ResetNonTrailed")
+				.Arg("Dest", Role.ClobberDef)
+				.Const("LiveRange", "BytecodeAnalysis::FLiveRange", "{}");
 
 			Inst("Jump")
 				.Jump("JumpOffset");
@@ -822,9 +828,52 @@ namespace UnrealBuildTool
 				.Arg("Which", Role.Use)
 				.Jump("JumpOffsets", Arity.Variadic);
 
-			Inst("JumpIfArchetype")
-				.Arg("Object", Role.Use)
-				.Jump("JumpOffset");
+			string[] FastFailBinaryOps = {
+				"LtFastFail",
+				"LteFastFail",
+				"GtFastFail",
+				"GteFastFail",
+				"EqFastFail",
+				"NeqFastFail",
+			};
+			foreach (string Op in FastFailBinaryOps)
+			{
+				Inst(Op)
+					.Arg("Dest", Role.UnifyDef)
+					.Arg("LeniencyIndicator", Role.UnifyDef)
+					.Arg("Lhs", Role.Use)
+					.Arg("Rhs", Role.Use)
+					.Jump("OnFailure")
+					.Suspends();
+			}
+
+			Inst("ArrayIndexFastFail")
+				.Arg("Dest", Role.UnifyDef)
+				.Arg("LeniencyIndicator", Role.UnifyDef)
+				.Arg("Array", Role.Use)
+				.Arg("Index", Role.Use)
+				.Jump("OnFailure")
+				.Suspends();
+
+			Inst("TypeCastFastFail")
+				.Arg("Dest", Role.UnifyDef)
+				.Arg("LeniencyIndicator", Role.UnifyDef)
+				.Arg("Type", Role.Use)
+				.Arg("Value", Role.Use)
+				.Jump("OnFailure")
+				.Suspends();
+
+			Inst("QueryFastFail")
+				.Arg("Dest", Role.UnifyDef)
+				.Arg("LeniencyIndicator", Role.UnifyDef)
+				.Arg("Source", Role.Use)
+				.Jump("OnFailure")
+				.Suspends();
+
+			Inst("EndFastFailureContext")
+				.Arg("OuterLeniencyIndicator", Role.UnifyDef)
+				.Arg("LeniencyIndicator", Role.Use)
+				.Jump("OnDone");
 
 			// These labels are needed for lenient execution.
 			// On success, EndFailureContext falls through.
@@ -838,14 +887,25 @@ namespace UnrealBuildTool
 				.Jump("Done")
 				.Const("Id", "FFailureContextId");
 
+			Inst("SelfTask")
+				.Arg("Dest", Role.UnifyDef);
+
 			Inst("BeginTask")
 				.Arg("Dest", Role.UnifyDef)
-				.Const("bAttached", "bool")
+				.Arg("Parent", Role.Use)
+				.Const("bAddToTaskGroup", "bool")
 				.Jump("OnYield");
 			Inst("EndTask")
 				.Arg("Write", Role.ClobberDef, Arity.Optional)
 				.Arg("Signal", Role.Use, Arity.Optional)
 				.Arg("Value", Role.Use);
+
+			Inst("BeginAwait");
+			Inst("AwaitSuccess");
+			Inst("EndAwait");
+
+			Inst("Yield")
+				.Jump("ResumeOffset");
 
 			Inst("NewSemaphore")
 				.Arg("Dest", Role.UnifyDef);
@@ -859,6 +919,7 @@ namespace UnrealBuildTool
 				.Arg("Arguments", Role.Use, Arity.Variadic)
 				.Arg("NamedArguments", Role.Immediate, Arity.Variadic, "VUniqueString")
 				.Arg("NamedArgumentValues", Role.Use, Arity.Variadic)
+				.Const("bSuspends", "bool", "true")
 				.CapturesEffectToken()
 				.CreatesNewReturnEffectToken()
 				.Suspends();
@@ -870,6 +931,7 @@ namespace UnrealBuildTool
 				.Arg("Arguments", Role.Use, Arity.Variadic)
 				.Arg("NamedArguments", Role.Immediate, Arity.Variadic, "VUniqueString")
 				.Arg("NamedArgumentValues", Role.Use, Arity.Variadic)
+				.Const("bSuspends", "bool")
 				.CapturesEffectToken()
 				.CreatesNewReturnEffectToken()
 				.Suspends();
@@ -878,29 +940,40 @@ namespace UnrealBuildTool
 				.Arg("Value", Role.Use);
 			Inst("ResumeUnwind");
 
-			Inst("NewVar")
+			Inst("NewRef")
 				.Arg("Dest", Role.UnifyDef);
-			Inst("VarGet")
+
+			Inst("RefGet")
 				.Arg("Dest", Role.UnifyDef)
-				.Arg("Var", Role.Use)
+				.Arg("Ref", Role.Use)
 				.CapturesEffectToken()
 				.Suspends();
-			Inst("VarSet")
-				.Arg("Var", Role.Use)
+
+			Inst("RefSet")
+				.Arg("Ref", Role.Use)
 				.Arg("Value", Role.Use)
 				.CapturesEffectToken()
+				.CreatesNewReturnEffectToken()
+				.Suspends();
+
+			Inst("RefSetLive")
+				.Arg("Ref", Role.Use)
+				.Arg("Value", Role.Use)
+				.Arg("Task", Role.Use)
+				.CapturesEffectToken()
+				.CreatesNewReturnEffectToken()
 				.Suspends();
 
 			Inst("Freeze")
 				.Arg("Dest", Role.UnifyDef)
 				.Arg("Value", Role.Use)
 				.CapturesEffectToken()
+				.CreatesNewReturnEffectToken()
 				.Suspends();
 
 			Inst("Melt")
 				.Arg("Dest", Role.UnifyDef)
 				.Arg("Value", Role.Use)
-				.CapturesEffectToken()
 				.Suspends();
 
 			Inst("Length")
@@ -913,6 +986,16 @@ namespace UnrealBuildTool
 				.Arg("Index", Role.Use)
 				.Arg("ValueToSet", Role.Use)
 				.CapturesEffectToken()
+				.CreatesNewReturnEffectToken()
+				.Suspends();
+
+			Inst("CallSetLive")
+				.Arg("Container", Role.Use)
+				.Arg("Index", Role.Use)
+				.Arg("ValueToSet", Role.Use)
+				.Arg("Task", Role.Use)
+				.CapturesEffectToken()
+				.CreatesNewReturnEffectToken()
 				.Suspends();
 
 			Inst("NewArray")
@@ -991,29 +1074,50 @@ namespace UnrealBuildTool
 
 			Inst("BindNativeClass")
 				.Arg("Class", Role.Use)
+				.Const("bImported", "bool")
+				.CapturesEffectToken()
+				.CreatesNewReturnEffectToken()
 				.Suspends();
-
-			Inst("NewObject")
+			Inst("ConstructNativeDefaultObject")
+				.Arg("Class", Role.Use)
+				.CapturesEffectToken()
+				.CreatesNewReturnEffectToken()
+				.Suspends();
+			Inst("BeginDefaultConstructor")
+				.Arg("Object", Role.Use)
+				.Jump("OnDefaultSubObject");
+			Inst("EndDefaultConstructor")
+				.Arg("Object", Role.Use)
+				.Arg("ConstructedToken", Role.Use)
+				.Suspends();
+			Inst("RequireConcreteDefaultField")
 				.Arg("Dest", Role.UnifyDef)
-				.Arg("Archetype", Role.Use)
+				.Arg("Object", Role.Use)
+				.Arg("FieldInitialized", Role.Use)
+				.Arg("FieldValue", Role.Use)
 				.Suspends();
-
-			Inst("BeginProfileBlock")
+			Inst("MoveConcreteDefaultObject")
 				.Arg("Dest", Role.UnifyDef)
+				.Arg("Outgoing", Role.UnifyDef)
+				.Arg("Incoming", Role.UnifyDef)
+				.Arg("Source", Role.Use)
 				.Suspends();
 
-			Inst("EndProfileBlock")
-				.Arg("WallTimeStart", Role.Use)
-				.Arg("UserTag", Role.Use)
-				// Locus Info
-				.Arg("SnippetPath", Role.Immediate, Arity.Fixed, "VUniqueString")
-				.Arg("BeginRow", Role.Use)
-				.Arg("BeginColumn", Role.Use)
-				.Arg("EndRow", Role.Use)
-				.Arg("EndColumn", Role.Use)
-				.Suspends();
+			string[] NewObjectOps = ["NewObject", "NewObjectICClass"];
+			foreach (string Op in NewObjectOps)
+			{
+				Inst(Op)
+					.Arg("Dest", Role.UnifyDef)
+					.Arg("Archetype", Role.Use)
+					.Arg("Class", Role.Use)
+					.Const("CachedClass", "VClass*", "nullptr")
+					.Const("EmergentTypeOffset", "uint32", "0")
+					.CapturesEffectToken()
+					.CreatesNewReturnEffectToken()
+					.Suspends();
+			}
 
-			string[] LoadFieldOps = ["LoadField", "LoadFieldICOffset", "LoadFieldICConstant", "LoadFieldICFunction", "LoadFieldICNativeFunction"];
+			string[] LoadFieldOps = ["LoadField", "LoadFieldICOffset", "LoadFieldICConstant", "LoadFieldICFunction", "LoadFieldICNativeFunction", "LoadFieldICAccessor"];
 			foreach (string Op in LoadFieldOps)
 			{
 				Inst(Op)
@@ -1027,16 +1131,44 @@ namespace UnrealBuildTool
 
 			Inst("LoadFieldFromSuper")
 				.Arg("Dest", Role.UnifyDef)
-				// This is used to store `(super:)` and in the future, anything else that a generic lambda capture would encompass.
 				.Arg("Scope", Role.Use)
 				.Arg("Self", Role.Use)
 				.Arg("Name", Role.Immediate, Arity.Fixed, "VUniqueString")
 				.Suspends();
 
+			// Creates a field on an object, or fails if it already exists.
+			// Threads through an effect-like token to ensure archetype and subclass CreateFields run before superclass CreateFields.
+			string[] CreateFieldOps = ["CreateField", "CreateFieldICValueObjectConstant", "CreateFieldICValueObjectField", "CreateFieldICNativeStruct", "CreateFieldICUObject"];
+			foreach (string Op in CreateFieldOps)
+			{
+				Inst(Op)
+					.Arg("LeniencyIndicator", Role.UnifyDef)
+					.Arg("Token", Role.Use)
+					.Arg("Object", Role.Use)
+					.Arg("Name", Role.Immediate, Arity.Fixed, "VUniqueString")
+					.Jump("OnFailure")
+					.Const("SourceEmergentTypeOffset", "uint32", "0")
+					.Const("FieldIndex", "uint32", "0")
+					.Const("NextEmergentTypeOffset", "uint32", "0")
+					.Suspends();
+			}
 			Inst("UnifyField")
+				.Arg("Dest", Role.UnifyDef)
 				.Arg("Object", Role.Use)
 				.Arg("Name", Role.Immediate, Arity.Fixed, "VUniqueString")
 				.Arg("Value", Role.Use)
+				.Suspends();
+			Inst("InitializeVar")
+				.Arg("Dest", Role.UnifyDef)
+				.Arg("Object", Role.Use)
+				.Arg("Name", Role.Immediate, Arity.Fixed, "VUniqueString")
+				.Arg("Value", Role.Use)
+				.CapturesEffectToken()
+				.CreatesNewReturnEffectToken()
+				.Suspends();
+			Inst("InitializeAccessor")
+				.Arg("Object", Role.Use)
+				.Arg("Name", Role.Immediate, Arity.Fixed, "VUniqueString")
 				.Suspends();
 
 			Inst("SetField")
@@ -1044,19 +1176,66 @@ namespace UnrealBuildTool
 				.Arg("Name", Role.Immediate, Arity.Fixed, "VUniqueString")
 				.Arg("Value", Role.Use)
 				.CapturesEffectToken()
+				.CreatesNewReturnEffectToken()
 				.Suspends();
 
-			// This creates a field on an object if it does not exist, but does nothing if it has already been initialized prior.
-			// It returns the result of whether the field was successfully added, or skipped.
-			Inst("CreateField")
-				.Arg("Dest", Role.UnifyDef)
+			Inst("SetFieldLive")
 				.Arg("Object", Role.Use)
 				.Arg("Name", Role.Immediate, Arity.Fixed, "VUniqueString")
+				.Arg("Value", Role.Use)
+				.Arg("Task", Role.Use)
+				.CapturesEffectToken()
+				.CreatesNewReturnEffectToken()
 				.Suspends();
 
+			Inst("UnifyNativeObject")
+				.Arg("Token", Role.Use)
+				.Arg("Object", Role.Use)
+				.Suspends();
 			Inst("UnwrapNativeConstructorWrapper")
 				.Arg("Dest", Role.UnifyDef)
 				.Arg("Object", Role.Use)
+				.Suspends();
+
+			Inst("NewScope")
+				.Arg("Dest", Role.UnifyDef)
+				.Arg("Captures", Role.Use, Arity.Variadic)
+				.Suspends();
+
+			Inst("NewFunction")
+				.Arg("Dest", Role.UnifyDef)
+				.Arg("Procedure", Role.Use)
+				.Arg("Self", Role.Use)
+				.Arg("ParentScope", Role.Use)
+				.Suspends();
+
+			Inst("LoadParentScope")
+				.Arg("Dest", Role.UnifyDef)
+				.Arg("Scope", Role.Use)
+				.Suspends();
+
+			Inst("LoadCapture")
+				.Arg("Dest", Role.UnifyDef)
+				.Arg("Scope", Role.Use)
+				.Const("Index", "uint32")
+				.Suspends();
+
+			Inst("BeginProfileBlock")
+				.Arg("Dest", Role.UnifyDef)
+				.Suspends();
+			Inst("EndProfileBlock")
+				.Arg("WallTimeStart", Role.Use)
+				.Arg("UserTag", Role.Use)
+				// Locus Info
+				.Arg("SnippetPath", Role.Immediate, Arity.Fixed, "VUniqueString")
+				.Arg("BeginRow", Role.Use)
+				.Arg("BeginColumn", Role.Use)
+				.Arg("EndRow", Role.Use)
+				.Arg("EndColumn", Role.Use)
+				.Suspends();
+			Inst("LoadConstructor")
+				.Arg("Dest", Role.UnifyDef)
+				.Arg("Class", Role.Use)
 				.Suspends();
 
 			string[] ComparisonOps =
@@ -1074,4 +1253,3 @@ namespace UnrealBuildTool
 		}
 	}
 }
-

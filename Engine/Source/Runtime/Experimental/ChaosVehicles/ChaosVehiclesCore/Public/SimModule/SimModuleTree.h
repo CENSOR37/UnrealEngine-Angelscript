@@ -74,6 +74,9 @@ namespace Chaos
 		const TArray<FPendingModuleAdds>& GetNewModules() const { return NewModules; }
 		const TArray<FPendingModuleDeletions>& GetDeletedModules() const { return DeletedModules; }
 
+		TArray<FPendingModuleAdds>& AccessNewModules() { return NewModules; }
+		TArray<FPendingModuleDeletions>& AccessDeletedModules() { return DeletedModules; }
+
 	private:
 		TArray<FPendingModuleAdds> NewModules;
 		TArray<FPendingModuleDeletions> DeletedModules;
@@ -82,10 +85,13 @@ namespace Chaos
 	struct FVehicleState
 	{
 		float ForwardSpeedKmh;
+		FVector Position;
+		FQuat Rotation;
 		FVector ForwardDir;
 		FVector RightDir;
 		FVector UpDir;
 		FVector AngularVelocityRad;
+		FVector LinearVelocity;
 	};
 
 	class FSimModuleTree
@@ -139,6 +145,7 @@ namespace Chaos
 		int NumActiveNodes() const { return SimulationModuleTree.Num() - FreeList.Num(); }
 		UE_API void GetRootNodes(TArray<int>& RootNodesOut);
 		int GetNumNodes() const { return SimulationModuleTree.Num(); }
+		ESimTreeProcessingOrder GetSimTreeProcessingOrder() const { return SimTreeProcessingOrder; }
 
 		UE_API int AddRoot(ISimulationModuleBase* SimModule);
 
@@ -214,8 +221,8 @@ namespace Chaos
 			return SimBlackboard.Get();
 		}
 
-	protected:
 		UE_API void SimulateNode(float DeltaTime, FAllInputs& Inputs, int NodeIdx, IPhysicsProxyBase* PhysicsProxy, Chaos::FPBDRigidParticleHandle* ParticleHandle);
+	protected:
 
 		UE_API void OnContactModificationInternal(int NodeIndex, FCollisionContactModifier& Modifier, IPhysicsProxyBase* PhysicsProxy);
 

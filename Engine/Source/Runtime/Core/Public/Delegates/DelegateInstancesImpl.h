@@ -16,13 +16,23 @@
 #include "Delegates/IDelegateInstance.h"
 #include "Delegates/DelegateBase.h"
 #include "Misc/AssertionMacros.h"
-#include "Templates/RemoveReference.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/Tuple.h"
 #include "Templates/UnrealTypeTraits.h"
 #include "UObject/NameTypes.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
+#if UE_DELEGATE_CHECK_LIFETIME
+#  ifdef UE_MODULE_NAME
+#    define INSTRUMENT_DELEGATE_MODULE() FTrackedDelegateInstanceExtras::SetModuleName(UE_MODULE_NAME)
+#  else
+#    define INSTRUMENT_DELEGATE_MODULE()
+#  endif // UE_MODULE_NAME
+#  define INSTRUMENT_DELEGATE_FUNCTION(Function) FTrackedDelegateInstanceExtras::SetBoundFunctionName(Function)
+#else
+#  define INSTRUMENT_DELEGATE_MODULE()
+#  define INSTRUMENT_DELEGATE_FUNCTION(Function)
+#endif // UE_DELEGATE_CHECK_LIFETIME
 
 namespace UE::Delegates::Private
 {
@@ -31,7 +41,7 @@ namespace UE::Delegates::Private
 }
 
 template <typename FuncType, typename UserPolicy, typename... VarTypes>
-class TCommonDelegateInstanceState : IBaseDelegateInstance<FuncType, UserPolicy>
+class TCommonDelegateInstanceState : protected IBaseDelegateInstance<FuncType, UserPolicy>
 {
 public:
 	template <typename... InVarTypes>
@@ -74,6 +84,9 @@ public:
 		, UserObjectPtr(InUserObject)
 	{
 		check(InFunctionName != NAME_None);
+
+		INSTRUMENT_DELEGATE_MODULE();
+		INSTRUMENT_DELEGATE_FUNCTION(*UserClass::StaticClass()->GetName());
 
 		if (InUserObject != nullptr)
 		{
@@ -154,7 +167,7 @@ public:
 
 	RetValType Execute(ParamTypes... Params) const final
 	{
-		using FParmsWithPayload = TPayload<RetValType(typename TDecay<ParamTypes>::Type..., typename TDecay<VarTypes> ::Type...)>;
+		using FParmsWithPayload = TPayload<RetValType(std::decay_t<ParamTypes>..., std::decay_t<VarTypes>...)>;
 
 		checkSlow(IsSafeToExecute());
 
@@ -169,7 +182,7 @@ public:
 		TStrongObjectPtr<UserClass> PinnedObject = IsInGameThread() ? nullptr : this->UserObjectPtr.Pin();
 		if (UserClass* ActualUserObject = this->UserObjectPtr.Get())
 		{
-			using FParmsWithPayload = TPayload<RetValType(typename TDecay<ParamTypes>::Type..., typename TDecay<VarTypes> ::Type...)>;
+			using FParmsWithPayload = TPayload<RetValType(std::decay_t<ParamTypes>..., std::decay_t<VarTypes>...)>;
 
 			TPlacementNewer<FParmsWithPayload> PayloadAndParams;
 			this->Payload.ApplyAfter(PayloadAndParams, Forward<ParamTypes>(Params)...);
@@ -212,6 +225,9 @@ public:
 		// NOTE: Shared pointer delegates are allowed to have a null incoming object pointer.  Weak pointers can expire,
 		//       an it is possible for a copy of a delegate instance to end up with a null pointer.
 		checkSlow(MethodPtr != nullptr);
+
+		INSTRUMENT_DELEGATE_MODULE();
+		INSTRUMENT_DELEGATE_FUNCTION(__FUNCTION__);
 	}
 
 	// IDelegateInstance interface
@@ -328,7 +344,7 @@ template <ESPMode SPMode, typename RetValType, typename... ParamTypes, typename 
 class TBaseSPLambdaDelegateInstance<SPMode, RetValType(ParamTypes...), UserPolicy, FunctorType, VarTypes...> : public TCommonDelegateInstanceState<RetValType(ParamTypes...), UserPolicy, VarTypes...>
 {
 private:
-	static_assert(std::is_same_v<FunctorType, typename TRemoveReference<FunctorType>::Type>, "FunctorType cannot be a reference");
+	static_assert(std::is_same_v<FunctorType, std::remove_reference_t<FunctorType>>, "FunctorType cannot be a reference");
 
 	using Super = TCommonDelegateInstanceState<RetValType(ParamTypes...), UserPolicy, VarTypes...>;
 	using DelegateBaseType = typename UserPolicy::FDelegateExtras;
@@ -342,6 +358,8 @@ public:
 		, ContextObject(InContextObject)
 		, Functor(Forward<InFunctorType>(InFunctor))
 	{
+		INSTRUMENT_DELEGATE_MODULE();
+		INSTRUMENT_DELEGATE_FUNCTION(__FUNCTION__);
 	}
 
 	// IDelegateInstance interface
@@ -452,6 +470,9 @@ public:
 	{
 		// Non-expirable delegates must always have a non-null object pointer on creation (otherwise they could never execute.)
 		check(InUserObject != nullptr && MethodPtr != nullptr);
+
+		INSTRUMENT_DELEGATE_MODULE();
+		INSTRUMENT_DELEGATE_FUNCTION(__FUNCTION__);
 	}
 
 	// IDelegateInstance interface
@@ -578,6 +599,9 @@ public:
 		// NOTE: UObject delegates are allowed to have a null incoming object pointer.  UObject weak pointers can expire,
 		//       an it is possible for a copy of a delegate instance to end up with a null pointer.
 		checkSlow(MethodPtr != nullptr);
+
+		INSTRUMENT_DELEGATE_MODULE();
+		INSTRUMENT_DELEGATE_FUNCTION(*UserClass::StaticClass()->GetName());
 	}
 
 	// IDelegateInstance interface
@@ -719,6 +743,8 @@ public:
 		, StaticFuncPtr(InStaticFuncPtr)
 	{
 		check(StaticFuncPtr != nullptr);
+
+		INSTRUMENT_DELEGATE_MODULE();
 	}
 
 	// IDelegateInstance interface
@@ -812,7 +838,7 @@ template <typename RetValType, typename... ParamTypes, typename UserPolicy, type
 class TBaseFunctorDelegateInstance<RetValType(ParamTypes...), UserPolicy, FunctorType, VarTypes...> : public TCommonDelegateInstanceState<RetValType(ParamTypes...), UserPolicy, VarTypes...>
 {
 private:
-	static_assert(std::is_same_v<FunctorType, typename TRemoveReference<FunctorType>::Type>, "FunctorType cannot be a reference");
+	static_assert(std::is_same_v<FunctorType, std::remove_reference_t<FunctorType>>, "FunctorType cannot be a reference");
 
 	using Super            = TCommonDelegateInstanceState<RetValType(ParamTypes...), UserPolicy, VarTypes...>;
 	using DelegateBaseType = typename UserPolicy::FDelegateExtras;
@@ -823,6 +849,7 @@ public:
 		: Super  (Forward<InVarTypes>(Vars)...)
 		, Functor(Forward<InFunctorType>(InFunctor))
 	{
+		INSTRUMENT_DELEGATE_MODULE();
 	}
 
 	// IDelegateInstance interface
@@ -907,7 +934,7 @@ template <typename RetValType, typename... ParamTypes, typename UserPolicy, type
 class TWeakBaseFunctorDelegateInstance<RetValType(ParamTypes...), UserPolicy, FunctorType, VarTypes...> : public TCommonDelegateInstanceState<RetValType(ParamTypes...), UserPolicy, VarTypes...>
 {
 private:
-	static_assert(std::is_same_v<FunctorType, typename TRemoveReference<FunctorType>::Type>, "FunctorType cannot be a reference");
+	static_assert(std::is_same_v<FunctorType, std::remove_reference_t<FunctorType>>, "FunctorType cannot be a reference");
 
 	using Super            = TCommonDelegateInstanceState<RetValType(ParamTypes...), UserPolicy, VarTypes...>;
 	using DelegateBaseType = typename UserPolicy::FDelegateExtras;
@@ -923,6 +950,8 @@ public:
 		, ContextObject(InContextObject)
 		, Functor      (Forward< InFunctorType>(InFunctor))
 	{
+		INSTRUMENT_DELEGATE_MODULE();
+		INSTRUMENT_DELEGATE_FUNCTION(*InContextObject->GetName());
 	}
 
 	// IDelegateInstance interface
@@ -1021,3 +1050,7 @@ private:
 	// const - because the binding doesn't affect the substitutability of a copied delegate.
 	mutable std::remove_const_t<FunctorType> Functor;
 };
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
+#include "Templates/RemoveReference.h"
+#endif

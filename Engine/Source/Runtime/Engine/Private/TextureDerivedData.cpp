@@ -1299,9 +1299,9 @@ static void GetTextureBuildSettings(
 	}
 	if ( Texture.Source.GetNumBlocks() > 1 && !bVirtualTextureStreaming )
 	{
-		UE_LOG(LogTexture, Warning, TEXT("Texture %s has UDIM Blocks, but bVirtualTextureStreaming is off; will build just the first block."), 
-			*Texture.GetPathName()
-			);
+		UE_LOG(LogTexture, Warning, TEXT("Texture '%s' has UDIM Blocks, but Virtual Texturing is off for platform '%s'. Only the first UDIM block will be built for the platform."),
+			*Texture.GetPathName(),
+			*TargetPlatform.IniPlatformName());
 	}
 
 	const FIntPoint SourceSize = Texture.Source.GetLogicalSize();
@@ -1596,7 +1596,7 @@ static void GetBuildSettingsPerFormat(
 			}
 
 			FTexturePlatformData::FTextureEncodeResultMetadata* OutResultMetadata = nullptr;
-			if (OutResultMetadataPerLayer)
+			if (OutResultMetadataPerLayer && SourceResultMetadata)
 			{
 				OutResultMetadata = &OutResultMetadataPerLayer->Add_GetRef(*SourceResultMetadata);			
 			}
@@ -1714,6 +1714,57 @@ int64 PutDerivedDataInCache(FTexturePlatformData* DerivedData, const FString& De
 }
 
 #endif // #if WITH_EDITOR
+
+#if WITH_EDITORONLY_DATA
+
+FGuid UTexture::BuildLightingGuidFromHash()
+{
+#if !WITH_EDITOR
+	return FGuid::NewGuid();
+#else
+	if (!Source.IsValid())
+	{
+		return FGuid::NewDeterministicGuid(GetPathName());
+	}
+
+	// Use the DDC key rather than reading just the texels, because the DDC key includes some lighting settings
+	// that impact lighting on materials using the texture. Those settings are why we need a LightingGuid that is
+	// separate from the texture's Id; the Id depends only on the texels.
+
+	// Use a single TargetPlatform so we get the same LightingSettings in every editor platform, so that we get the
+	// same LightingGuid no matter which platform we're running the editor on. We arbitrarily pick Windows for that
+	// platform since it is the most commonly-used editor platform.
+	ITargetPlatformManagerModule* TPM = GetTargetPlatformManager();
+	if (!TPM)
+	{
+		return FGuid::NewDeterministicGuid(GetPathName());
+	}
+	ITargetPlatform* SettingsPlatform = TPM->FindTargetPlatform(TEXT("Windows"));
+	if (!SettingsPlatform)
+	{
+		return FGuid::NewDeterministicGuid(GetPathName());
+	}
+
+	TArray<FTextureBuildSettings> BuildSettings;
+	GetBuildSettingsForTargetPlatform(*this, SettingsPlatform, ETextureEncodeSpeed::Final,
+		BuildSettings, nullptr /* OutResultMetadataPerLayer */);
+	if (BuildSettings.IsEmpty() || BuildSettings.Num() < Source.GetNumLayers())
+	{
+		return FGuid::NewDeterministicGuid(GetPathName());
+	}
+
+	FString DerivedDataKey;
+	GetTextureDerivedDataKey(*this, BuildSettings.GetData(), DerivedDataKey);
+
+	FXxHash128Builder Hasher;
+	Hasher.Update(*DerivedDataKey, DerivedDataKey.Len() * sizeof(**DerivedDataKey));
+	uint8 Hash[16];
+	Hasher.Finalize().ToByteArray(Hash);
+	return FGuid::NewGuidFromHashBytes(&Hash, sizeof(Hash));
+#endif
+}
+
+#endif // WITH_EDITORONLY_DATA
 
 /*------------------------------------------------------------------------------
 	Derived data.
@@ -1913,14 +1964,16 @@ typedef TArray<uint32> FAsyncVTChunkHandles;
  * so we know what our in-use key is. This might be on the worker immediately
  * after the fetch completes.
  */
-static bool LoadDerivedStreamingMips(FTexturePlatformData& PlatformData, int32 FirstMipToLoad, FStringView DebugContext, TFunctionRef<void (int32 MipIndex, FSharedBuffer MipData)> Callback)
+static bool LoadDerivedStreamingMips(FTexturePlatformData& PlatformData, int32 FirstMipToLoad, int32 MaxMipCount, bool bTouchOnly, FStringView DebugContext, TFunctionRef<void (int32 MipIndex, FSharedBuffer MipData)> Callback)
 {
 	using namespace UE::DerivedData;
 
 	bool bMiss = false;
 
 	TIndirectArray<FTexture2DMipMap>& Mips = PlatformData.Mips;
-	const int32 ReadableMipCount = Mips.Num() - (PlatformData.GetNumMipsInTail() > 0 ? PlatformData.GetNumMipsInTail() - 1 : 0);
+	int32 ReadableMipCount = Mips.Num() - (PlatformData.GetNumMipsInTail() > 0 ? PlatformData.GetNumMipsInTail() - 1 : 0);
+	ReadableMipCount = FMath::Min(MaxMipCount, ReadableMipCount);
+	
 
 	if (PlatformData.DerivedDataKey.IsType<FString>())
 	{
@@ -1937,28 +1990,43 @@ static bool LoadDerivedStreamingMips(FTexturePlatformData& PlatformData, int32 F
 				Request.Name = MipNameBuilder;
 				Request.Key = ConvertLegacyCacheKey(PlatformData.GetDerivedDataMipKeyString(MipIndex, Mip));
 				Request.UserData = MipIndex;
+				if (bTouchOnly)
+				{
+					Request.Policy = ECachePolicy::Query | ECachePolicy::SkipData;
+				}
 			}
 		}
 
 		if (!Requests.IsEmpty())
 		{
-			COOK_STAT(auto Timer = TextureCookStats::StreamingMipUsageStats.TimeSyncWork());
-			uint64 Size = 0;
-			FRequestOwner BlockingOwner(EPriority::Blocking);
-			GetCache().GetValue(Requests, BlockingOwner, [Callback = MoveTemp(Callback), &Size, &bMiss](FCacheGetValueResponse&& Response)
+			if (bTouchOnly)
 			{
-				Size += Response.Value.GetRawSize();
-				if (Response.Status == EStatus::Ok)
-				{
-					Callback(int32(Response.UserData), Response.Value.GetData().Decompress());
-				}
-				else
-				{
-					bMiss = true;
-				}
-			});
-			BlockingOwner.Wait();
-			COOK_STAT(Timer.AddHitOrMiss(!bMiss ? FCookStats::CallStats::EHitOrMiss::Hit : FCookStats::CallStats::EHitOrMiss::Miss, int64(Size)));
+				// We want to fire off the request but we honestly don't care about the results,
+				// this is just to update server referencing timestamps.
+				FRequestOwner Owner(EPriority::Lowest);
+				Owner.KeepAlive();
+				GetCache().GetValue(Requests, Owner, [](FCacheGetValueResponse&&) {} );
+			}
+			else
+			{
+				COOK_STAT(auto Timer = TextureCookStats::StreamingMipUsageStats.TimeSyncWork());
+				uint64 Size = 0;
+				FRequestOwner BlockingOwner(EPriority::Blocking);
+				GetCache().GetValue(Requests, BlockingOwner, [Callback = MoveTemp(Callback), &Size, &bMiss](FCacheGetValueResponse&& Response)
+					{
+						Size += Response.Value.GetRawSize();
+						if (Response.Status == EStatus::Ok)
+						{
+							Callback(int32(Response.UserData), Response.Value.GetData().Decompress());
+						}
+						else
+						{
+							bMiss = true;
+						}
+					});
+				BlockingOwner.Wait();
+				COOK_STAT(Timer.AddHitOrMiss(!bMiss ? FCookStats::CallStats::EHitOrMiss::Hit : FCookStats::CallStats::EHitOrMiss::Miss, int64(Size)));
+			}
 		}
 	}
 	else if (PlatformData.DerivedDataKey.IsType<FCacheKeyProxy>())
@@ -1978,6 +2046,9 @@ static bool LoadDerivedStreamingMips(FTexturePlatformData& PlatformData, int32 F
 				Request.Key = Key;
 				Request.Id = FTexturePlatformData::MakeMipId(MipIndex);
 				Request.UserData = MipIndex;
+
+				// We don't need to handle Touch because GetChunks uses CacheRecords and all mips
+				// are touched if we touch any mip.
 			}
 		}
 
@@ -2092,7 +2163,7 @@ static bool FetchAllTextureDataSynchronous(FTexturePlatformData* PlatformData, F
 	OutMipData.Empty(MipCount);
 	OutMipData.AddDefaulted(MipCount);
 
-	if (!LoadDerivedStreamingMips(*PlatformData, 0, DebugContext, StoreMip))
+	if (!LoadDerivedStreamingMips(*PlatformData, 0, MipCount, false, DebugContext, StoreMip))
 	{
 		return false;
 	}
@@ -2364,6 +2435,11 @@ TFuture<TTuple<uint64, uint64>> FTexturePlatformData::LaunchEstimateOnDiskSizeTa
 	return ResultFuture;
 }
 
+void FTexturePlatformData::TouchStreamingMipDDCData(int32 InMipCount, FStringView DebugContext)
+{
+	LoadDerivedStreamingMips(*this, 0, InMipCount, true, DebugContext, [](int32, FSharedBuffer){});
+}
+
 bool FTexturePlatformData::TryInlineMipData(int32 FirstMipToLoad, FStringView DebugContext)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FTexturePlatformData::TryInlineMipData);
@@ -2377,7 +2453,7 @@ bool FTexturePlatformData::TryInlineMipData(int32 FirstMipToLoad, FStringView De
 		Mip.BulkData.Unlock();
 	};
 
-	if (!LoadDerivedStreamingMips(*this, FirstMipToLoad, DebugContext, StoreMip))
+	if (!LoadDerivedStreamingMips(*this, FirstMipToLoad, Mips.Num(), false, DebugContext, StoreMip))
 	{
 		return false;
 	}
@@ -2482,7 +2558,7 @@ bool FTexturePlatformData::TryLoadMipsWithSizes(int32 FirstMipToLoad, void** Out
 		}
 	};
 
-	if (!LoadDerivedStreamingMips(*this, FirstMipToLoad, DebugContext, StoreMip))
+	if (!LoadDerivedStreamingMips(*this, FirstMipToLoad, Mips.Num(), false, DebugContext, StoreMip))
 	{
 		return false;
 	}
@@ -3377,7 +3453,7 @@ void FTexturePlatformData::SerializeCooked(FArchive& Ar, UTexture* Owner, bool b
 			SizeY = Mips[0].SizeY;
 			
 			// SizeZ is not the same as NumSlices for texture arrays and cubemaps.
-			if (Owner && Owner->IsA(UVolumeTexture::StaticClass()))
+			if (Cast<UVolumeTexture>(Owner))
 			{
 				SetNumSlices(Mips[0].SizeZ);
 			}

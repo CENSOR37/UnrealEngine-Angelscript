@@ -12,6 +12,8 @@
 #include "MassStateTreeProcessors.h"
 #include "MassBehaviorSettings.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MassStateTreeSubsystem)
+
 
 namespace UE::Mass::StateTree
 {
@@ -46,7 +48,8 @@ FMassStateTreeInstanceHandle UMassStateTreeSubsystem::AllocateInstanceData(const
 	{
 		return FMassStateTreeInstanceHandle();
 	}
-	
+
+	UE_MT_SCOPED_WRITE_ACCESS(InstanceDataMTDetector);
 	int32 Index = 0;
 	if (InstanceDataFreelist.Num() > 0)
 	{
@@ -77,6 +80,7 @@ void UMassStateTreeSubsystem::FreeInstanceData(const FMassStateTreeInstanceHandl
 		return;
 	}
 
+	UE_MT_SCOPED_WRITE_ACCESS(InstanceDataMTDetector);
 	FMassStateTreeInstanceDataItem& Item = InstanceDataArray[Handle.GetIndex()];
 	Item.InstanceData.Reset();
 	Item.Generation++;

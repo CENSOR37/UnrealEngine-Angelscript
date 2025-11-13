@@ -14,6 +14,7 @@
 #include "NiagaraRendererLights.h"
 #include "NiagaraCullProxyComponent.h"
 #include "PrimitiveViewRelevance.h"
+#include "PrimitiveSceneInfo.h"
 #include "SceneInterface.h"
 
 #include "Async/Async.h"
@@ -152,18 +153,19 @@ FNiagaraDynamicDataBase* FNiagaraRendererLights::GenerateDynamicData(const FNiag
 	FNiagaraSystemInstance* SystemInstance = Emitter->GetParentSystemInstance();
 	FNiagaraDynamicDataLights* DynamicData = new FNiagaraDynamicDataLights(Emitter);
 
+	USceneComponent* OwnerComponent = SystemInstance->GetAttachComponent();
+	check(OwnerComponent);
 
-	// This used to use Proxy->GetLocalToWorld(), but that's a bad thing to do here, because the proxy gets updated on the render thread,
-	// and this function happens during EndOfFrame updates. So instead, use the most up-to-date transform here (fixes local-space frame-behind issues)
+	// Note: We use the OwnerComponent for local space simulations as disabling requires current frame data means the one inside the simulation is old and causes a mismatch with sprite / mesh renderers
 	const bool bUseLocalSpace = UseLocalSpace(Proxy);
-	const FTransform SimToWorld = SystemInstance->GetLWCSimToWorld(bUseLocalSpace);
-	const FVector3f DefaultSimPos = bUseLocalSpace ? FVector3f::ZeroVector : FVector3f(SystemInstance->GetWorldTransform().GetLocation());
+	const FTransform SimToWorld = bUseLocalSpace ? OwnerComponent->GetComponentTransform() : SystemInstance->GetLWCSimToWorld(false);
+	const FVector3f DefaultSimPos = FVector3f::ZeroVector;
 
 	const FNiagaraParameterStore& ParameterStore = Emitter->GetRendererBoundVariables();
 	const FVector3f DefaultPos = ParameterStore.GetParameterValueOrDefault(Properties->PositionBinding.GetParamMapBindableVariable(), DefaultSimPos);
-	const FLinearColor DefaultColor = ParameterStore.GetParameterValueOrDefault(Properties->ColorBinding.GetParamMapBindableVariable(), Properties->ColorBinding.GetDefaultValue<FLinearColor>());
-	const float DefaultRadius = ParameterStore.GetParameterValueOrDefault(Properties->RadiusBinding.GetParamMapBindableVariable(), Properties->RadiusBinding.GetDefaultValue<float>());
-	const float DefaultScattering = ParameterStore.GetParameterValueOrDefault(Properties->VolumetricScatteringBinding.GetParamMapBindableVariable(), Properties->VolumetricScatteringBinding.GetDefaultValue<float>());
+	const FLinearColor DefaultColor = ParameterStore.GetParameterValueOrDefault(Properties->ColorBinding.GetParamMapBindableVariable(), UNiagaraLightRendererProperties::GetDefaultColor());
+	const float DefaultRadius = ParameterStore.GetParameterValueOrDefault(Properties->RadiusBinding.GetParamMapBindableVariable(), UNiagaraLightRendererProperties::GetDefaultRadius());
+	const float DefaultScattering = ParameterStore.GetParameterValueOrDefault(Properties->VolumetricScatteringBinding.GetParamMapBindableVariable(), UNiagaraLightRendererProperties::GetDefaultVolumetricScattering());
 	const FNiagaraBool DefaultEnabled = ParameterStore.GetParameterValueOrDefault(Properties->LightRenderingEnabledBinding.GetParamMapBindableVariable(), FNiagaraBool(true));
 	const int32 DefaultVisibilityTag = ParameterStore.GetParameterValueOrDefault(Properties->RendererVisibilityTagBinding.GetParamMapBindableVariable(), Properties->RendererVisibility);
 	const float DefaultExponent = ParameterStore.GetParameterValueOrDefault(Properties->LightExponentBinding.GetParamMapBindableVariable(), Properties->DefaultExponent);
@@ -171,6 +173,7 @@ FNiagaraDynamicDataBase* FNiagaraRendererLights::GenerateDynamicData(const FNiag
 	const float DefaultDiffuseScale = ParameterStore.GetParameterValueOrDefault(Properties->DiffuseScaleBinding.GetParamMapBindableVariable(), Properties->DiffuseScale);
 
 	const float InverseExposureBlend = Properties->bOverrideInverseExposureBlend ? Properties->InverseExposureBlend : GetDefault<UNiagaraSettings>()->DefaultLightInverseExposureBlend;
+	const int32 SourcePrimitiveId = Proxy->GetPrimitiveSceneInfo()->GetPersistentIndex().Index;
 
 	// Particles Source mode?
 	if (Properties->SourceMode == ENiagaraRendererSourceDataMode::Particles)
@@ -186,6 +189,7 @@ FNiagaraDynamicDataBase* FNiagaraRendererLights::GenerateDynamicData(const FNiag
 		const auto VisTagReader = Properties->RendererVisibilityTagAccessor.GetReader(Data);
 		const auto SpecularScaleReader = Properties->SpecularScaleAccessor.GetReader(Data);
 		const auto DiffuseScaleReader = Properties->DiffuseScaleAccessor.GetReader(Data);
+		const auto LightIdReader = Properties->LightIdAccessor.GetReader(Data);
 
 		for (uint32 ParticleIndex = 0; ParticleIndex < DataToRender->GetNumInstances(); ParticleIndex++)
 		{
@@ -205,9 +209,12 @@ FNiagaraDynamicDataBase* FNiagaraRendererLights::GenerateDynamicData(const FNiag
 				LightData.LightEntry.Exponent = Properties->bUseInverseSquaredFalloff ? 0 : ExponentReader.GetSafe(ParticleIndex, DefaultExponent);
 				LightData.LightEntry.InverseExposureBlend = InverseExposureBlend;
 				LightData.LightEntry.bAffectTranslucency = Properties->bAffectsTranslucency;
+				LightData.LightEntry.bAllowMegaLights = Properties->bAllowMegaLights;
+				LightData.LightEntry.bMegaLightsCastShadows = Properties->bMegaLightsCastShadows;
 				LightData.LightEntry.VolumetricScatteringIntensity = ScatteringReader.GetSafe(ParticleIndex, DefaultScattering);
 				LightData.LightEntry.SpecularScale = SpecularScaleReader.GetSafe(ParticleIndex, DefaultSpecularScale);
 				LightData.LightEntry.DiffuseScale = DiffuseScaleReader.GetSafe(ParticleIndex, DefaultDiffuseScale);
+				LightData.LightEntry.LightId = FSimpleLightId(LightIdReader.GetSafe(ParticleIndex, INDEX_NONE), SourcePrimitiveId);
 				LightData.PerViewEntry.Position = SimToWorld.TransformPosition(FVector(SimPos));
 			}
 		}
@@ -231,9 +238,12 @@ FNiagaraDynamicDataBase* FNiagaraRendererLights::GenerateDynamicData(const FNiag
 			LightData.LightEntry.Exponent = Properties->bUseInverseSquaredFalloff ? 0 : LightExponent;
 			LightData.LightEntry.InverseExposureBlend = InverseExposureBlend;
 			LightData.LightEntry.bAffectTranslucency = Properties->bAffectsTranslucency;
+			LightData.LightEntry.bAllowMegaLights = Properties->bAllowMegaLights;
+			LightData.LightEntry.bMegaLightsCastShadows = Properties->bMegaLightsCastShadows;
 			LightData.LightEntry.VolumetricScatteringIntensity = LightScattering;
 			LightData.LightEntry.SpecularScale = Properties->SpecularScale;
 			LightData.LightEntry.DiffuseScale = Properties->DiffuseScale;
+			LightData.LightEntry.LightId = FSimpleLightId(0, SourcePrimitiveId);
 
 			LightData.PerViewEntry.Position = SimToWorld.TransformPosition(FVector(SimPos));
 		}

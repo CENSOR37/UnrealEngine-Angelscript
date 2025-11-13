@@ -35,6 +35,7 @@
 #include "StatusBarSubsystem.h"
 #include "ToolMenu.h"
 #include "ToolMenus.h"
+#include "Chaos/ChaosVDEngineEditorBridge.h"
 #include "Components/ChaosVDInstancedStaticMeshComponent.h"
 #include "Components/ChaosVDParticleDataComponent.h"
 #include "Components/ChaosVDSolverCharacterGroundConstraintDataComponent.h"
@@ -43,6 +44,7 @@
 #include "Components/ChaosVDStaticMeshComponent.h"
 #include "DetailsCustomizations/ChaosVDGeometryComponentCustomization.h"
 #include "DetailsCustomizations/ChaosVDParticleDataWrapperCustomization.h"
+#include "DetailsCustomizations/ChaosVDParticleMetadataCustomization.h"
 #include "DetailsCustomizations/ChaosVDQueryDataWrappersCustomizationDetails.h"
 #include "DetailsCustomizations/ChaosVDSelectionMultipleViewCustomization.h"
 #include "DetailsCustomizations/ChaosVDShapeDataCustomization.h"
@@ -68,9 +70,14 @@
 #include "Widgets/Docking/SDockTab.h"
 #include "Widgets/Input/SComboButton.h"
 #include "Widgets/Layout/SSeparator.h"
+#include "Widgets/Notifications/SNotificationList.h"
 #include "Widgets/SToolTip.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SChaosVDMainTab)
+
 #define LOCTEXT_NAMESPACE "ChaosVisualDebugger"
+
+const FName SChaosVDMainTab::MainToolBarName = FName("ChaosVD.MainToolBar");
 
 void SChaosVDMainTab::Construct(const FArguments& InArgs, TSharedPtr<FChaosVDEngine> InChaosVDEngine)
 {
@@ -212,10 +219,20 @@ void SChaosVDMainTab::Construct(const FArguments& InArgs, TSharedPtr<FChaosVDEng
 	TabManager->TryInvokeTab(FChaosVDTabID::DetailsPanel);
 
 	SetUpDisableCPUThrottlingDelegate();
+
+	if (TSharedPtr<FChaosVDRemoteSessionsManager> RemoteSessionManager = FChaosVDEngineEditorBridge::Get().GetRemoteSessionsManager())
+	{
+		RemoteSessionManager->StartSessionDiscovery();
+	}
 }
 
 SChaosVDMainTab::~SChaosVDMainTab()
 {
+	if (TSharedPtr<FChaosVDRemoteSessionsManager> RemoteSessionManager = FChaosVDEngineEditorBridge::Get().GetRemoteSessionsManager())
+	{
+		RemoteSessionManager->StopSessionDiscovery();
+	}
+
 	FChaosVDExtensionsManager::Get().OnExtensionRegistered().RemoveAll(this);
 	CleanUpDisableCPUThrottlingDelegate();
 }
@@ -315,6 +332,96 @@ void SChaosVDMainTab::RegisterComponentVisualizer(FName ClassName, const TShared
 const TSharedPtr<FChaosVDIndependentDetailsPanelManager>& SChaosVDMainTab::GetIndependentDetailsPanelManager()
 {
 	return IndependentDetailsPanelManager;
+}
+
+void SChaosVDMainTab::UpdateTraceProcessingNotificationUpdate()
+{
+	bool bIsTraceAnalysisInProgress = false;
+	TSharedRef<FChaosVDEngine> CVDEngineInstance = GetChaosVDEngineInstance();
+
+	// Live sessions should not show the notification pop up. When CVD is connected in live debugging mode the UI already has feedback to inform the user.
+	if (CVDEngineInstance->GetCurrentSessionDescriptors().Num() > 0 && !CVDEngineInstance->HasAnyLiveSessionActive())
+	{
+		FChaosVDModule::Get().GetTraceManager()->EnumerateActiveSessions([&bIsTraceAnalysisInProgress](const TSharedRef<const TraceServices::IAnalysisSession>& InSession)
+		{
+			// TODO: We should implement a way to gather the actual progress so we can report that in the UI
+			// but the Trace API don't have that data yet.
+			if (!InSession->IsAnalysisComplete())
+			{
+				bIsTraceAnalysisInProgress = true;
+				return false;
+			}
+
+			return true;
+		});
+	}
+
+	if (bIsTraceAnalysisInProgress)
+	{
+		ShowTraceDataProcessingNotification();
+	}
+	else
+	{
+		HideTraceDataProcessingNotification();
+	}
+}
+
+void SChaosVDMainTab::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+{
+	UpdateTraceProcessingNotificationUpdate();
+
+	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+}
+
+TSharedPtr<SNotificationItem> SChaosVDMainTab::CreateProcessingTraceDataNotification()
+{
+	FNotificationInfo Info(LOCTEXT("ProcessingTraceSessionMessage", "Processing Trace Data ..."));
+	Info.bFireAndForget = false;
+	Info.FadeOutDuration = 3.0f;
+	Info.ExpireDuration = 0.0f;
+
+	{
+		TSharedPtr<SDockTab> OwnerTabPtr = OwnerTab.Pin();
+		Info.ForWindow = OwnerTabPtr ? OwnerTabPtr->GetParentWindow() : nullptr;
+	}
+
+	TSharedPtr<SNotificationItem> ProcessingDataNotification = FSlateNotificationManager::Get().AddNotification(Info);
+
+	if (ProcessingDataNotification.IsValid())
+	{
+		ProcessingDataNotification->SetCompletionState(SNotificationItem::CS_Pending);
+		return ProcessingDataNotification;
+	}
+
+	return nullptr;
+}
+
+void SChaosVDMainTab::ShowTraceDataProcessingNotification()
+{
+	if (ActiveProcessingTraceDataNotification)
+	{
+		if (ActiveProcessingTraceDataNotification->GetCompletionState() != SNotificationItem::CS_Pending)
+		{
+			// The existing notification already expired, we need to create a new one
+			ActiveProcessingTraceDataNotification = CreateProcessingTraceDataNotification();
+		}
+	}
+	else
+	{
+		ActiveProcessingTraceDataNotification = CreateProcessingTraceDataNotification();
+	}
+
+	ActiveProcessingTraceDataNotification->SetCompletionState(SNotificationItem::CS_Pending);
+}
+
+void SChaosVDMainTab::HideTraceDataProcessingNotification()
+{
+	if (ActiveProcessingTraceDataNotification)
+	{
+		ActiveProcessingTraceDataNotification->SetCompletionState(SNotificationItem::CS_Success);
+		ActiveProcessingTraceDataNotification->ExpireAndFadeout();
+		ActiveProcessingTraceDataNotification = nullptr;
+	}
 }
 
 void SChaosVDMainTab::HandlePersistLayout(const TSharedRef<FTabManager::FLayout>& InLayoutToSave)
@@ -756,6 +863,7 @@ void SChaosVDMainTab::SetCustomPropertyLayouts(IDetailsView* DetailsView)
 	DetailsView->RegisterInstancedCustomPropertyTypeLayout(TEXT("ChaosVDCollisionObjectQueryParams"), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FChaosVDCollisionObjectParamsCustomization::MakeInstance,StaticCastWeakPtr<SChaosVDMainTab>(AsWeak())));
 	DetailsView->RegisterInstancedCustomPropertyTypeLayout(TEXT("ChaosVDShapeCollisionData"), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FChaosVDShapeDataCustomization::MakeInstance, StaticCastWeakPtr<SChaosVDMainTab>(AsWeak())));
 	DetailsView->RegisterInstancedCustomPropertyTypeLayout(TEXT("ChaosVDQueryVisitStep"), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FChaosVDQueryVisitDataPropertyCustomization::MakeInstance, StaticCastWeakPtr<SChaosVDMainTab>(AsWeak())));
+	DetailsView->RegisterInstancedCustomPropertyTypeLayout(TEXT("ChaosVDParticleMetadata"), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FChaosVDParticleMetadataCustomization::MakeInstance));
 
 	// We don't need to validate properties, and trying to do so seems to be costing between 2-4ms per tick!
 	DetailsView->SetCustomValidatePropertyNodesFunction(FOnValidateDetailsViewPropertyNodes::CreateLambda([](const FRootPropertyNodeList& Root){ return true;}));
@@ -799,6 +907,16 @@ void SChaosVDMainTab::BrowseChaosVDRecordingFromFolder(FStringView FolderPath, E
 bool SChaosVDMainTab::ConnectToLiveSession(int32 SessionID, const FString& InSessionAddress, EChaosVDLoadRecordedDataMode LoadingMode) const
 {
 	return GetChaosVDEngineInstance()->ConnectToLiveSession(SessionID, InSessionAddress, LoadingMode);
+}
+
+bool SChaosVDMainTab::ConnectToLiveSession_Direct(EChaosVDLoadRecordedDataMode LoadingMode) const
+{
+	return GetChaosVDEngineInstance()->ConnectToLiveSession_Direct(LoadingMode);
+}
+
+bool SChaosVDMainTab::ConnectToLiveSession_Relay(FGuid RemoteSessionID, EChaosVDLoadRecordedDataMode LoadingMode) const
+{
+	return GetChaosVDEngineInstance()->ConnectToLiveSession_Relay(RemoteSessionID, LoadingMode);
 }
 
 bool SChaosVDMainTab::IsSupportedFile(const FString& InFilename)

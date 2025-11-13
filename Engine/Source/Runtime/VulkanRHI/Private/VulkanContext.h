@@ -10,6 +10,7 @@
 #include "VulkanRHIPrivate.h"
 #include "VulkanGPUProfiler.h"
 #include "VulkanSubmission.h"
+#include "VulkanSynchronization.h"
 
 class FVulkanDevice;
 class FVulkanDynamicRHI;
@@ -32,10 +33,21 @@ enum class EVulkanFlushFlags
 ENUM_CLASS_FLAGS(EVulkanFlushFlags)
 
 
+struct FVulkanDynamicRenderingInfo
+{
+	TStaticArray<VkRenderingAttachmentInfo, MaxSimultaneousRenderTargets> ColorAttachmentInfos;
+	VkRenderingAttachmentInfo DepthAttachmentInfo;
+	VkRenderingAttachmentInfo StencilAttachmentInfo;
+	VkRenderingFragmentShadingRateAttachmentInfoKHR FragmentShadingRateAttachmentInfo;
+	VkRenderingInfo RenderingInfo;
+};
+
 struct FVulkanParallelRenderPassInfo
 {
 	VkRenderPass RenderPassHandle = VK_NULL_HANDLE;
+	FVulkanDynamicRenderingInfo* DynamicRenderingInfo = nullptr;
 	TArray<FVulkanPayload*> SecondaryPayloads;
+	std::atomic<int32> NumParallelContexts = 0;
 };
 
 
@@ -49,6 +61,7 @@ protected:
 	enum class EPhase
 	{
 		Wait,
+		UpdateReservedResources,
 		Execute,
 		Signal
 	};
@@ -87,11 +100,11 @@ public:
 		return *Payload.CommandBuffers.Last();
 	}
 
-	void AddWaitSemaphore(VkPipelineStageFlags InWaitFlags, VulkanRHI::FSemaphore* InWaitSemaphore)
+	void AddWaitSemaphore(VkPipelineStageFlags InWaitFlags, FVulkanSemaphore* InWaitSemaphore)
 	{
-		AddWaitSemaphores(InWaitFlags, MakeArrayView<VulkanRHI::FSemaphore*>(&InWaitSemaphore, 1));
+		AddWaitSemaphores(InWaitFlags, MakeArrayView<FVulkanSemaphore*>(&InWaitSemaphore, 1));
 	}
-	void AddWaitSemaphores(VkPipelineStageFlags InWaitFlags, TArrayView<VulkanRHI::FSemaphore*> InWaitSemaphores)
+	void AddWaitSemaphores(VkPipelineStageFlags InWaitFlags, TArrayView<FVulkanSemaphore*> InWaitSemaphores)
 	{
 		if (InWaitSemaphores.Num())
 		{
@@ -108,11 +121,11 @@ public:
 		}
 	}
 
-	void AddSignalSemaphore(VulkanRHI::FSemaphore* InSignalSemaphore)
+	void AddSignalSemaphore(FVulkanSemaphore* InSignalSemaphore)
 	{
-		AddSignalSemaphores(MakeArrayView<VulkanRHI::FSemaphore*>(&InSignalSemaphore, 1));
+		AddSignalSemaphores(MakeArrayView<FVulkanSemaphore*>(&InSignalSemaphore, 1));
 	}
-	void AddSignalSemaphores(TArrayView<VulkanRHI::FSemaphore*> InSignalSemaphores)
+	void AddSignalSemaphores(TArrayView<FVulkanSemaphore*> InSignalSemaphores)
 	{
 		if (InSignalSemaphores.Num())
 		{
@@ -153,7 +166,7 @@ public:
 	}
 
 	// Add an event to be signaled with the current payload is submitted (does not alter phase)
-	void AddSubmissionEvent(FGraphEventRef& InEvent)
+	void AddSubmissionEvent(const FGraphEventRef& InEvent)
 	{
 		FVulkanPayload& Payload = GetPayload(CurrentPhase);
 		Payload.SubmissionEvents.Add(InEvent);
@@ -171,11 +184,11 @@ public:
 	}
 
 	// Returns a single sync point for the context that will be inserted when it is finalized
-	FVulkanSyncPoint* GetContextSyncPoint()
+	FVulkanSyncPointRef GetContextSyncPoint()
 	{
 		if (!ContextSyncPoint)
 		{
-			ContextSyncPoint = CreateVulkanSyncPoint();
+			ContextSyncPoint = FVulkanSyncPoint::Create(EVulkanSyncPointType::Context, TEXT("VulkanContextSyncPoint"));
 		}
 		return ContextSyncPoint;
 	}
@@ -196,9 +209,15 @@ public:
 		return nullptr;
 	}
 
-	virtual void FlushProfilerStats() { /* do nothing */ }
+	void HandleReservedResourceCommits(TArrayView<const FRHITransition*> Transitions);
+
+protected:
+
+	// End the current payload, insert the parallel rendering work, and leave context with a valid payload
+	void AppendParallelRenderPayload(FVulkanPayload* ParallelRenderingPayload);
 
 private:
+
 	FVulkanQueryPool* GetCurrentTimestampQueryPool(FVulkanPayload& Payload);
 	void PrepareNewCommandBuffer(FVulkanPayload& Payload);
 	void NewPayload();
@@ -304,7 +323,7 @@ public:
 	virtual void RHIEndRenderQuery(FRHIRenderQuery* RenderQuery) final override;
 
 #if RHI_NEW_GPU_PROFILER
-	virtual void FlushProfilerStats() override
+	void FlushProfilerStats()
 	{
 		// Flush accumulated draw stats (if breadcrumbs are available to attach them to)
 		if (StatEvent && bSupportsBreadcrumbs)
@@ -317,7 +336,8 @@ public:
 	virtual void RHICalibrateTimers(FRHITimestampCalibrationQuery* CalibrationQuery) final override;
 #endif
 
-	virtual void RHIBeginDrawingViewport(FRHIViewport* Viewport, FRHITexture* RenderTargetRHI) final override;
+	virtual void Finalize(TArray<FVulkanPayload*>& OutPayloads) override;
+
 	virtual void RHIEndDrawingViewport(FRHIViewport* Viewport, bool bPresent, bool bLockToVsync) final override;
 
 	virtual void RHIBeginRenderPass(const FRHIRenderPassInfo& InInfo, const TCHAR* InName) final override;
@@ -327,8 +347,6 @@ public:
 	virtual void RHIBeginParallelRenderPass(TSharedPtr<FRHIParallelRenderPassInfo> InInfo, const TCHAR* InName) final override;
 	virtual void RHIEndParallelRenderPass() final override;
 
-	virtual void RHIClearRayTracingBindings(FRHIRayTracingScene* Scene) final override;
-	virtual void RHICommitRayTracingBindings(FRHIRayTracingScene* Scene) final override;
 	virtual void RHIClearShaderBindingTable(FRHIShaderBindingTable* SBT) final override;
 	virtual void RHICommitShaderBindingTable(FRHIShaderBindingTable* SBT, FRHIBuffer* InlineBindingDataBuffer) final override;
 	virtual void RHIBindAccelerationStructureMemory(FRHIRayTracingScene* Scene, FRHIBuffer* Buffer, uint32 BufferOffset) final override;
@@ -357,13 +375,7 @@ public:
 		return PendingComputeState;
 	}
 
-	inline void NotifyDeletedRenderTarget(VkImage Image)
-	{
-		if (CurrentFramebuffer && CurrentFramebuffer->ContainsRenderTarget(Image))
-		{
-			CurrentFramebuffer = nullptr;
-		}
-	}
+	void NotifyDeletedRenderTarget(VkImage Image);
 
 	inline FVulkanRenderPass* GetCurrentRenderPass()
 	{
@@ -401,12 +413,25 @@ public:
 		CurrentParallelRenderPassInfo = ParallelRenderPassInfo;
 	}
 
+	bool AcquirePoolSetAndDescriptorsIfNeeded(const class FVulkanDescriptorSetsLayout& Layout, bool bNeedDescriptors, VkDescriptorSet* OutDescriptors);
+
+	bool IsSwapchainImage(FRHITexture* InTexture) const;
+	FVulkanSwapChain* GetSwapChain() const;
+
+	FVulkanRenderPass* PrepareRenderPassForPSOCreation(const FGraphicsPipelineStateInitializer& Initializer);
+	FVulkanRenderPass* PrepareRenderPassForPSOCreation(const FVulkanRenderTargetLayout& Initializer);
+
+	void ApplyShaderBindingLayout(VkShaderStageFlags ShaderStageFlags);
+
 protected:
+	void ExtractDepthStencilLayouts(const FRHIRenderPassInfo& InInfo, VkImageLayout& OutDepthLayout, VkImageLayout& OutStencilLayout);
+	void FillDynamicRenderingInfo(const FRHIRenderPassInfo& RenderPassInfo, FVulkanDynamicRenderingInfo& OutRenderingInfo);
+
 	FVulkanCommandListContext* Immediate;
 	const ERHIPipeline RHIPipeline;
 	const bool bSupportsBreadcrumbs;
 
-	void BeginOcclusionQueryBatch(uint32 NumQueriesInBatch);
+	void BeginOcclusionQueryBatch(uint32 NumQueriesInBatch, uint32 MultiViewCount);
 
 	TArray<FString> EventStack;
 
@@ -429,13 +454,9 @@ protected:
 
 	void InternalClearMRT(FVulkanCommandBuffer& CommandBuffer, bool bClearColor, int32 NumClearColors, const FLinearColor* ColorArray, bool bClearDepth, float Depth, bool bClearStencil, uint32 Stencil);
 
-public:
-	bool IsSwapchainImage(FRHITexture* InTexture) const;
-	VkFormat GetSwapchainImageFormat() const;
-	FVulkanSwapChain* GetSwapChain() const;
-
-	FVulkanRenderPass* PrepareRenderPassForPSOCreation(const FGraphicsPipelineStateInitializer& Initializer);
-	FVulkanRenderPass* PrepareRenderPassForPSOCreation(const FVulkanRenderTargetLayout& Initializer);
+	FVulkanDescriptorPoolSetContainer* CurrentDescriptorPoolSetContainer = nullptr;
+	TMap<uint32, class FVulkanTypedDescriptorPoolSet*> TypedDescriptorPoolSets;
+	void AcquirePoolSetContainer();
 
 private:
 	void RHIClearMRT(bool bClearColor, int32 NumClearColors, const FLinearColor* ColorArray, bool bClearDepth, float Depth, bool bClearStencil, uint32 Stencil);
@@ -455,6 +476,7 @@ private:
 	void ApplyStaticUniformBuffers(TRHIShader* Shader);
 
 	TArray<FRHIUniformBuffer*> GlobalUniformBuffers;
+	const FRHIShaderBindingLayout* ShaderBindingLayout = nullptr;
 };
 
 class FVulkanCommandListContextImmediate : public FVulkanCommandListContext
@@ -493,6 +515,11 @@ struct TVulkanResourceTraits<IRHIUploadContext>
 
 struct FVulkanContextArray : public TRHIPipelineArray<FVulkanCommandListContext*>
 {
+	FVulkanContextArray()
+		: TRHIPipelineArray(InPlace, nullptr)
+	{
+	}
+
 	FVulkanContextArray(FRHIContextArray const& Contexts)
 		: TRHIPipelineArray(InPlace, nullptr)
 	{

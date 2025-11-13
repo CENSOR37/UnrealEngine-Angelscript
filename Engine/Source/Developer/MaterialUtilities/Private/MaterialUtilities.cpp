@@ -58,6 +58,8 @@
 #include "Tests/AutomationEditorCommon.h"
 #endif // WITH_EDITOR
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialUtilities)
+
 
 IMPLEMENT_MODULE(FMaterialUtilities, MaterialUtilities);
 
@@ -459,7 +461,7 @@ public:
 		: FMaterial()
 		, FMaterialRenderProxy(TEXT("FExportMaterialProxy"))
 	{
-		SetQualityLevelProperties(GMaxRHIFeatureLevel);
+		SetQualityLevelProperties(GMaxRHIShaderPlatform);
 	}
 
 	FExportMaterialProxy(UMaterialInterface* InMaterialInterface, EMaterialProperty InPropertyToCompile)
@@ -468,21 +470,21 @@ public:
 		, MaterialInterface(InMaterialInterface)
 		, PropertyToCompile(InPropertyToCompile)
 	{
-		SetQualityLevelProperties(GMaxRHIFeatureLevel);
+		SetQualityLevelProperties(GMaxRHIShaderPlatform);
 		Material = InMaterialInterface->GetMaterial();
 		ReferencedTextures = InMaterialInterface->GetReferencedTextures();
 		FPlatformMisc::CreateGuid(Id);
 
-		FMaterialResource* Resource = InMaterialInterface->GetMaterialResource(GMaxRHIFeatureLevel);
+		FMaterialResource* Resource = InMaterialInterface->GetMaterialResource(GMaxRHIShaderPlatform);
 
 		FMaterialShaderMapId ResourceId;
-		Resource->GetShaderMapId(GMaxRHIShaderPlatform, nullptr, ResourceId);
+		Resource->BuildShaderMapId(ResourceId, nullptr);
 
 		{
 			TArray<FShaderType*> ShaderTypes;
 			TArray<FVertexFactoryType*> VFTypes;
 			TArray<const FShaderPipelineType*> ShaderPipelineTypes;
-			GetDependentShaderAndVFTypes(GMaxRHIShaderPlatform, ResourceId.LayoutParams, ShaderTypes, ShaderPipelineTypes, VFTypes);
+			GetDependentShaderAndVFTypes(ResourceId.LayoutParams, ShaderTypes, ShaderPipelineTypes, VFTypes);
 
 			// Overwrite the shader map Id's dependencies with ones that came from the FMaterial actually being compiled (this)
 			// This is necessary as we change FMaterial attributes like GetShadingModels(), which factor into the ShouldCache functions that determine dependent shader types
@@ -509,7 +511,7 @@ public:
 			break;
 		};
 		
-		CacheShaders(ResourceId, GMaxRHIShaderPlatform);
+		CacheShaders(ResourceId);
 	}
 
 	virtual bool IsUsedWithStaticLighting() const { return true; }
@@ -521,13 +523,12 @@ public:
 	* Should the shader for this material with the given platform, shader type and vertex 
 	* factory type combination be compiled
 	*
-	* @param Platform		The platform currently being compiled for
 	* @param ShaderType	Which shader is being compiled
 	* @param VertexFactory	Which vertex factory is being compiled (can be NULL)
 	*
 	* @return true if the shader should be compiled
 	*/
-	virtual bool ShouldCache(EShaderPlatform Platform, const FShaderType* ShaderType, const FVertexFactoryType* VertexFactoryType) const override
+	virtual bool ShouldCache(const FShaderType* ShaderType, const FVertexFactoryType* VertexFactoryType) const override
 	{
 		// Always cache - decreases performance but avoids missing shaders during exports.
 		return true;
@@ -727,7 +728,7 @@ public:
 	virtual bool IsMasked() const override									{ return false; }
 	virtual enum EBlendMode GetBlendMode() const override					{ return BLEND_Opaque; }
 	virtual enum ERefractionMode GetRefractionMode() const override			{ return Material ? (ERefractionMode)Material->RefractionMethod : RM_None; }
-	virtual bool GetRootNodeOverridesDefaultRefraction()const override		{ return Material ? Material->bRootNodeOverridesDefaultDistortion : false; }
+	virtual bool GetRootNodeOverridesDefaultRefraction()const override		{ return false; }
 	virtual FMaterialShadingModelField GetShadingModels() const override	{ return MSM_Unlit; }
 	virtual bool IsShadingModelFromMaterialExpression() const override		{ return false; }
 	virtual float GetOpacityMaskClipValue() const override					{ return 0.5f; }
@@ -951,7 +952,7 @@ FIntPoint FMaterialUtilities::FindMaxTextureSize(UMaterialInterface* InMaterialI
 
 	TArray<UTexture*> MaterialTextures;
 
-	InMaterialInterface->GetUsedTextures(MaterialTextures, EMaterialQualityLevel::Num, false, GMaxRHIFeatureLevel, false);
+	InMaterialInterface->GetUsedTextures(MaterialTextures, GetCurrentMaterialQualityLevelChecked(), GetMaxShaderPlatformChecked());
 	FTextureCompilingManager::Get().FinishCompilation(MaterialTextures);
 
 	// find the largest texture in the list (applying it's LOD bias)
@@ -1581,7 +1582,7 @@ bool FMaterialUtilities::ExportBaseColor(ULandscapeComponent* LandscapeComponent
 {
 	ALandscapeProxy* LandscapeProxy = LandscapeComponent->GetLandscapeProxy();
 
-	FIntPoint ComponentOrigin = LandscapeComponent->GetSectionBase() - LandscapeProxy->LandscapeSectionOffset;
+	FIntPoint ComponentOrigin = LandscapeComponent->GetSectionBase() - LandscapeProxy->GetSectionBase();
 	FIntPoint ComponentSize(LandscapeComponent->ComponentSizeQuads, LandscapeComponent->ComponentSizeQuads);
 	FVector MidPoint = FVector(ComponentOrigin, 0.f) + FVector(ComponentSize, 0.f)*0.5f;
 
@@ -2155,7 +2156,7 @@ void FMaterialUtilities::FExportErrorManager::Register(const UMaterialInterface*
 	if (!Material || TextureName == NAME_None) return;
 
 	FError Error;
-	Error.Material = Material->GetMaterialResource(FeatureLevel);
+	Error.Material = Material->GetMaterialResource(ShaderPlatform);
 	if (!Error.Material) return;
 	Error.RegisterIndex = RegisterIndex;
 	Error.ErrorType = ErrorType;
@@ -2230,7 +2231,13 @@ void FMaterialUtilities::FExportErrorManager::OutputToLog()
 	}
 }
 
+// Deprecated in 5.7
 bool FMaterialUtilities::ExportMaterialUVDensities(UMaterialInterface* InMaterial, EMaterialQualityLevel::Type QualityLevel, ERHIFeatureLevel::Type FeatureLevel, FExportErrorManager& OutErrors)
+{
+	return ExportMaterialUVDensities(InMaterial, QualityLevel, GetFeatureLevelShaderPlatform_Checked(FeatureLevel), OutErrors);
+}
+
+bool FMaterialUtilities::ExportMaterialUVDensities(UMaterialInterface* InMaterial, EMaterialQualityLevel::Type QualityLevel, EShaderPlatform InShaderPlatform, FExportErrorManager& OutErrors)
 {
 	check(InMaterial);
 
@@ -2242,7 +2249,7 @@ bool FMaterialUtilities::ExportMaterialUVDensities(UMaterialInterface* InMateria
 
 	TArray<UTexture*> Textures;
 	TArray< TArray<int32> > Indices;
-	InMaterial->GetUsedTexturesAndIndices(Textures, Indices, QualityLevel, FeatureLevel);
+	InMaterial->GetUsedTexturesAndIndices(Textures, Indices, QualityLevel, InShaderPlatform);
 	FTextureCompilingManager::Get().FinishCompilation(Textures);
 
 	check(Textures.Num() >= Indices.Num()); // Can't have indices if no texture.

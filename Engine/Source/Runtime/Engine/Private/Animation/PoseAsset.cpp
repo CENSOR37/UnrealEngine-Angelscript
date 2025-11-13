@@ -941,13 +941,7 @@ void UPoseAsset::PostLoad()
 		if (SourceAnimation)
 		{
 			// Fully load the source animation to ensure its RawDataGUID is populated
-			if(SourceAnimation->HasAnyFlags(RF_NeedLoad))
-			{
-				if (FLinkerLoad* Linker = SourceAnimation->GetLinker())
-				{
-					Linker->Preload(SourceAnimation);
-				}
-			}
+			SourceAnimation->ConditionalPreload();
 			SourceAnimation->ConditionalPostLoad();
 
 			const FGuid DataModelGuid = GetSourceAnimationGuid();
@@ -1188,6 +1182,7 @@ bool UPoseAsset::SetBasePoseName(const FName& NewBasePoseName)
 		if (NewIndex != INDEX_NONE)
 		{
 			BasePoseIndex = NewIndex;
+			return true;
 		}
 		else
 		{

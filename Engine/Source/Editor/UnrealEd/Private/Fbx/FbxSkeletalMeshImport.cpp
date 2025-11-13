@@ -49,7 +49,6 @@
 
 #include "ObjectTools.h"
 
-#include "ApexClothingUtils.h"
 #include "MeshUtilities.h"
 #include "OverlappingCorners.h"
 
@@ -465,6 +464,99 @@ void FFbxImporter::SkinControlPointsToPose(FSkeletalMeshImportData& ImportData, 
 			} 
 		}
 		
+		{
+			FbxAMatrix TotalMatrixForNormal = MeshMatrix.Inverse().Transpose();
+
+			FbxLayer* BaseLayer = FbxMesh->GetLayer(0);
+			FbxLayerElementNormal* LayerElementNormal = BaseLayer->GetNormals();
+			FbxLayerElementTangent* LayerElementTangent = BaseLayer->GetTangents();
+			FbxLayerElementBinormal* LayerElementBinormal = BaseLayer->GetBinormals();
+
+			bool OddNegativeScale = IsOddNegativeScale(MeshMatrix);
+
+			FbxLayerElement::EReferenceMode NormalReferenceMode(LayerElementNormal ? LayerElementNormal->GetReferenceMode() : FbxLayerElement::eDirect);
+			FbxLayerElement::EMappingMode NormalMappingMode(LayerElementNormal ? LayerElementNormal->GetMappingMode() : FbxLayerElement::eByControlPoint);
+			
+			FbxLayerElement::EReferenceMode TangentReferenceMode(LayerElementTangent ? LayerElementTangent->GetReferenceMode() : FbxLayerElement::eDirect);
+			FbxLayerElement::EMappingMode TangentMappingMode(LayerElementTangent ? LayerElementTangent->GetMappingMode() : FbxLayerElement::eByControlPoint);
+
+			FbxLayerElement::EReferenceMode BinormalReferenceMode(LayerElementBinormal ? LayerElementBinormal->GetReferenceMode() : FbxLayerElement::eDirect);
+			FbxLayerElement::EMappingMode BinormalMappingMode(LayerElementBinormal ? LayerElementBinormal->GetMappingMode() : FbxLayerElement::eByControlPoint);
+
+			const int32 TriangleCount = FbxMesh->GetPolygonCount();
+			const int32 ExistingTriangleCount = ImportData.Faces.Num();
+			const int32 StartTriangleIndex = ExistingTriangleCount - TriangleCount;
+			for (int32 TriangleIndex = 0; TriangleIndex < TriangleCount; ++TriangleIndex)
+			{
+				SkeletalMeshImportData::FTriangle& Triangle = ImportData.Faces[StartTriangleIndex + TriangleIndex];
+
+				for (int32 VertexIndex = 0; VertexIndex < 3; ++VertexIndex)
+				{
+					int32 TmpIndex = TriangleIndex * 3 + VertexIndex;
+
+					int32 UnrealVertexIndex = OddNegativeScale ? 2 - VertexIndex : VertexIndex;
+
+					int32 ControlPointIndex = FbxMesh->GetPolygonVertex(TriangleIndex, VertexIndex);
+
+					int32 NormalMapIndex = (NormalMappingMode == FbxLayerElement::eByControlPoint) ? ControlPointIndex : TmpIndex;
+					int32 NormalValueIndex = (NormalReferenceMode == FbxLayerElement::eDirect) ? NormalMapIndex : LayerElementNormal->GetIndexArray().GetAt(NormalMapIndex);
+
+					FbxAMatrix ClusterDeformation = ClusterDeformations[ControlPointIndex].Inverse().Transpose();
+
+					if (ImportData.bHasNormals)
+					{
+						if (ImportData.bHasTangents)
+						{
+							if (LayerElementTangent)
+							{
+								int32 TangentMapIndex = (TangentMappingMode == FbxLayerElement::eByControlPoint) ? ControlPointIndex : TmpIndex;
+								int32 TangentValueIndex = (TangentReferenceMode == FbxLayerElement::eDirect) ? TangentMapIndex : LayerElementTangent->GetIndexArray().GetAt(TangentMapIndex);
+
+								FbxVector4 TangentX = LayerElementTangent->GetDirectArray().GetAt(TangentValueIndex);
+								TangentX = ClusterDeformation.MultT(TangentX);
+								TangentX = TotalMatrixForNormal.MultT(TangentX);
+								Triangle.TangentX[UnrealVertexIndex] = (FVector3f)Converter.ConvertDir(TangentX);
+								Triangle.TangentX[UnrealVertexIndex].Normalize();
+							}
+							else
+							{
+								Triangle.TangentX[UnrealVertexIndex] = FVector3f();
+							}
+
+							if (LayerElementBinormal)
+							{
+								int32 BinormalMapIndex = (BinormalMappingMode == FbxLayerElement::eByControlPoint) ? ControlPointIndex : TmpIndex;
+								int32 BinormalValueIndex = (BinormalReferenceMode == FbxLayerElement::eDirect) ? BinormalMapIndex : LayerElementBinormal->GetIndexArray().GetAt(BinormalMapIndex);
+
+								FbxVector4 TangentY = LayerElementBinormal->GetDirectArray().GetAt(BinormalValueIndex);
+								TangentY = ClusterDeformation.MultT(TangentY);
+								TangentY = TotalMatrixForNormal.MultT(TangentY);
+								Triangle.TangentY[UnrealVertexIndex] = (FVector3f)Converter.ConvertDir(TangentY);
+								Triangle.TangentY[UnrealVertexIndex].Normalize();
+							}
+							else
+							{
+								Triangle.TangentY[UnrealVertexIndex] = FVector3f();
+							}
+						}
+
+						if (LayerElementNormal)
+						{
+							FbxVector4 TangentZ = LayerElementNormal->GetDirectArray().GetAt(NormalValueIndex);
+							TangentZ = ClusterDeformation.MultT(TangentZ);
+							TangentZ = TotalMatrixForNormal.MultT(TangentZ);
+							Triangle.TangentZ[UnrealVertexIndex] = (FVector3f)Converter.ConvertDir(TangentZ);
+							Triangle.TangentZ[UnrealVertexIndex].Normalize();
+						}
+						else
+						{
+							Triangle.TangentZ[UnrealVertexIndex] = FVector3f();
+						}
+					}
+				}
+			}
+		}
+
 		// change the vertex position
 		int32 ExistPointNum = ImportData.Points.Num();
 		int32 StartPointIndex = ExistPointNum - VertexCount;
@@ -1714,7 +1806,7 @@ USkeletalMesh* UnFbx::FFbxImporter::ImportSkeletalMesh(FImportSkeletalMeshArgs &
 	USkeletalMesh* ExistingSkelMesh = nullptr;
 	if ( !ImportSkeletalMeshArgs.FbxShapeArray  )
 	{
-		UObject* ExistingObject = StaticFindObjectFast(UObject::StaticClass(), ImportSkeletalMeshArgs.InParent, ImportSkeletalMeshArgs.Name, false, RF_NoFlags, EInternalObjectFlags::Garbage);
+		UObject* ExistingObject = StaticFindObjectFast(UObject::StaticClass(), ImportSkeletalMeshArgs.InParent, ImportSkeletalMeshArgs.Name, EFindObjectFlags::None, RF_NoFlags, EInternalObjectFlags::Garbage);
 		ExistingSkelMesh = Cast<USkeletalMesh>(ExistingObject);
 
 		if (!ExistingSkelMesh && ExistingObject)
@@ -1881,9 +1973,6 @@ USkeletalMesh* UnFbx::FFbxImporter::ImportSkeletalMesh(FImportSkeletalMeshArgs &
 
 		SkeletalMesh = ExistingSkelMesh;
 
-		int32 PostEditChangeStackCounter = SkeletalMesh->GetPostEditChangeStackCounter();
-		SkeletalMesh->SetPostEditChangeStackCounter(0);
-
 		for (int32 LODIndex = 0, LODCount = SkeletalMesh->GetLODNum(); LODIndex < LODCount; ++LODIndex)
 		{
 			SkeletalMesh->ClearMeshDescriptionAndBulkData(LODIndex);
@@ -1893,7 +1982,7 @@ USkeletalMesh* UnFbx::FFbxImporter::ImportSkeletalMesh(FImportSkeletalMeshArgs &
 		ImportedResource->EmptyOriginalReductionSourceMeshData();
 		ImportedResource->LODModels.Empty();
 
-		SkeletalMesh->ResetLODInfo();
+		SkeletalMesh->SetNumSourceModels(0);
 		SkeletalMesh->GetMaterials().Empty();
 		SkeletalMesh->GetRefSkeleton().Empty();
 		SkeletalMesh->SetSkeleton(nullptr);
@@ -1901,9 +1990,6 @@ USkeletalMesh* UnFbx::FFbxImporter::ImportSkeletalMesh(FImportSkeletalMeshArgs &
 		SkeletalMesh->UnregisterAllMorphTarget();
 
 		SkeletalMesh->ReleaseResources();
-
-		SkeletalMesh->PostEditChange();
-		SkeletalMesh->SetPostEditChangeStackCounter(PostEditChangeStackCounter);
 	}
 
 
@@ -1939,7 +2025,9 @@ USkeletalMesh* UnFbx::FFbxImporter::ImportSkeletalMesh(FImportSkeletalMeshArgs &
 	// process bone influences from import data
 	SkeletalMeshImportUtils::ProcessImportMeshInfluences(*SkelMeshImportDataPtr, SkeletalMesh->GetPathName());
 
-	SkeletalMesh->ResetLODInfo();
+	// Clean out all LODs.
+	SkeletalMesh->SetNumSourceModels(0);
+	
 	FSkeletalMeshLODInfo& NewLODInfo = SkeletalMesh->AddLODInfo();
 	NewLODInfo.ReductionSettings.NumOfTrianglesPercentage = 1.0f;
 	NewLODInfo.ReductionSettings.NumOfVertPercentage = 1.0f;

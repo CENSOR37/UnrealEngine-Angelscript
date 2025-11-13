@@ -6,11 +6,13 @@
 #include "MuCOE/GraphTraversal.h"
 #include "MuCOE/CustomizableObjectPin.h"
 #include "MuCO/CustomizableObjectCustomVersion.h"
-#include "MaterialTypes.h"
+#include "Materials/MaterialParameters.h"
 #include "MaterialCachedData.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTextureSample.h"
 #include "Materials/MaterialInstance.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeModifierWithMaterial)
 
 
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"

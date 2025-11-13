@@ -3,6 +3,7 @@
 #include "SMetaHumanCharacterEditorBlendToolPanel.h"
 
 #include "Algo/RemoveIf.h"
+#include "Algo/Find.h"
 #include "AssetThumbnail.h"
 #include "AssetToolsModule.h"
 #include "ContentBrowserItem.h"
@@ -235,13 +236,15 @@ const FSlateBrush* SMetaHumanCharacterEditorBlendToolThumbnail::GetBorderBrush()
 
 FText SMetaHumanCharacterEditorBlendToolThumbnail::GetThumbnailNameAsText() const
 {
+	const FText InvalidNameText = LOCTEXT("BlendToolPanel_InvalidNameText", "None");
+
 	if (AssetThumbnail.IsValid())
 	{
 		const FAssetData& AssetData = AssetThumbnail->GetAssetData();
-		return IsValid(AssetData.GetAsset()) ? FText::FromName(AssetData.AssetName) : FText::FromString(TEXT("None"));
+		return IsValid(AssetData.GetAsset()) ? FText::FromName(AssetData.AssetName) : InvalidNameText;
 	}
 
-	return FText::FromString(TEXT("None"));
+	return InvalidNameText;
 }
 
 EVisibility SMetaHumanCharacterEditorBlendToolThumbnail::GetDeleteButtonVisibility() const
@@ -426,7 +429,8 @@ TArray<FMetaHumanCharacterAssetViewItem> SMetaHumanCharacterEditorBlendToolPanel
 		}
 
 		const FAssetData AssetData = FAssetData(Item.Get());
-		const FMetaHumanCharacterAssetViewItem AssetItem(AssetData, NAME_None, FMetaHumanPaletteItemKey(), nullptr);
+		const bool bIsItemValid = true;
+		const FMetaHumanCharacterAssetViewItem AssetItem(AssetData, NAME_None, FMetaHumanPaletteItemKey(), nullptr, bIsItemValid);
 		Items.Add(AssetItem);
 	}
 
@@ -526,7 +530,8 @@ TArray<FMetaHumanCharacterAssetViewItem> SMetaHumanCharacterEditorBlendToolPanel
 
 		if (!bFilterAsset)
 		{
-			Items.Add(FMetaHumanCharacterAssetViewItem(Asset, InSection.SlotName, FMetaHumanPaletteItemKey(), nullptr));
+			const bool bIsItemValid = true;
+			Items.Add(FMetaHumanCharacterAssetViewItem(Asset, InSection.SlotName, FMetaHumanPaletteItemKey(), nullptr, bIsItemValid));
 		}
 	}
 

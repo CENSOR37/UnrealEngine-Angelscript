@@ -53,7 +53,7 @@ public:
 	/**
 	 * Access this time's frame number
 	 */
-	FORCEINLINE FFrameNumber GetFrame() const
+	UE_FORCEINLINE_HINT FFrameNumber GetFrame() const
 	{
 		return FrameNumber;
 	}
@@ -61,7 +61,7 @@ public:
 	/**
 	 * Access this time's sub frame
 	 */
-	FORCEINLINE float GetSubFrame() const
+	UE_FORCEINLINE_HINT float GetSubFrame() const
 	{
 		return SubFrame;
 	}
@@ -117,43 +117,43 @@ public:
 		return Ar;
 	}
 
-	friend FORCEINLINE_DEBUGGABLE bool operator==(FFrameTime A, FFrameTime B)
+	friend UE_FORCEINLINE_HINT bool operator==(FFrameTime A, FFrameTime B)
 	{
 		return A.FrameNumber == B.FrameNumber && A.SubFrame == B.SubFrame;
 	}
 
 
-	friend FORCEINLINE_DEBUGGABLE bool operator!=(FFrameTime A, FFrameTime B)
+	friend UE_FORCEINLINE_HINT bool operator!=(FFrameTime A, FFrameTime B)
 	{
 		return A.FrameNumber != B.FrameNumber || A.SubFrame != B.SubFrame;
 	}
 
 
-	friend FORCEINLINE_DEBUGGABLE bool operator> (FFrameTime A, FFrameTime B)
+	friend UE_FORCEINLINE_HINT bool operator> (FFrameTime A, FFrameTime B)
 	{
 		return A.FrameNumber >  B.FrameNumber || ( A.FrameNumber == B.FrameNumber && A.SubFrame > B.SubFrame );
 	}
 
 
-	friend FORCEINLINE_DEBUGGABLE bool operator>=(FFrameTime A, FFrameTime B)
+	friend UE_FORCEINLINE_HINT bool operator>=(FFrameTime A, FFrameTime B)
 	{
 		return A.FrameNumber > B.FrameNumber || ( A.FrameNumber == B.FrameNumber && A.SubFrame >= B.SubFrame );
 	}
 
 
-	friend FORCEINLINE_DEBUGGABLE bool operator< (FFrameTime A, FFrameTime B)
+	friend UE_FORCEINLINE_HINT bool operator< (FFrameTime A, FFrameTime B)
 	{
 		return A.FrameNumber <  B.FrameNumber || ( A.FrameNumber == B.FrameNumber && A.SubFrame < B.SubFrame );
 	}
 
 
-	friend FORCEINLINE_DEBUGGABLE bool operator<=(FFrameTime A, FFrameTime B)
+	friend UE_FORCEINLINE_HINT bool operator<=(FFrameTime A, FFrameTime B)
 	{
 		return A.FrameNumber < B.FrameNumber || ( A.FrameNumber == B.FrameNumber && A.SubFrame <= B.SubFrame );
 	}
 
 
-	friend FORCEINLINE_DEBUGGABLE FFrameTime& operator+=(FFrameTime& LHS, FFrameTime RHS)
+	friend inline FFrameTime& operator+=(FFrameTime& LHS, FFrameTime RHS)
 	{
 		float       NewSubFrame    = LHS.SubFrame + RHS.SubFrame;
 		const int64 NewFrameNumber = int64(LHS.FrameNumber.Value) + int64(RHS.FrameNumber.Value) + FMath::FloorToInt(NewSubFrame);
@@ -165,7 +165,7 @@ public:
 	}
 
 
-	friend FORCEINLINE_DEBUGGABLE FFrameTime operator+(FFrameTime A, FFrameTime B)
+	friend inline FFrameTime operator+(FFrameTime A, FFrameTime B)
 	{
 		const float        NewSubFrame    = A.SubFrame + B.SubFrame;
 		const int64        NewFrameNumber = int64(A.FrameNumber.Value) + int64(B.FrameNumber.Value) + FMath::FloorToInt(NewSubFrame);
@@ -174,7 +174,7 @@ public:
 	}
 
 
-	friend FORCEINLINE_DEBUGGABLE FFrameTime& operator-=(FFrameTime& LHS, FFrameTime RHS)
+	friend inline FFrameTime& operator-=(FFrameTime& LHS, FFrameTime RHS)
 	{
 		// Ensure SubFrame is always between 0 and 1
 		// Note that the difference between frame -1.5 and 1.5 is 2, not 3, since sub frame positions are always positive
@@ -189,7 +189,7 @@ public:
 	}
 
 
-	friend FORCEINLINE_DEBUGGABLE FFrameTime operator-(FFrameTime A, FFrameTime B)
+	friend inline FFrameTime operator-(FFrameTime A, FFrameTime B)
 	{
 		// Ensure SubFrame is always between 0 and 1
 		// Note that the difference between frame -1.5 and 1.5 is 2, not 3, since sub frame positions are always positive
@@ -201,7 +201,7 @@ public:
 	}
 
 
-	friend FORCEINLINE_DEBUGGABLE FFrameTime operator%(FFrameTime A, FFrameTime B)
+	friend inline FFrameTime operator%(FFrameTime A, FFrameTime B)
 	{
 		check(B.FrameNumber.Value != 0 || B.GetSubFrame() != 0.f);
 
@@ -221,7 +221,7 @@ public:
 	}
 
 
-	friend FORCEINLINE_DEBUGGABLE FFrameTime operator-(FFrameTime A)
+	friend inline FFrameTime operator-(FFrameTime A)
 	{
 		return A.GetSubFrame() == 0.f
 			? FFrameTime(-A.FrameNumber)
@@ -229,17 +229,17 @@ public:
 	}
 
 
-	friend FORCEINLINE FFrameTime operator*(FFrameTime A, double Scalar)
+	friend UE_FORCEINLINE_HINT FFrameTime operator*(FFrameTime A, double Scalar)
 	{
 		return FFrameTime::FromDecimal(A.AsDecimal() * Scalar);
 	}
 
-	friend FORCEINLINE FFrameTime operator*(double Scalar, FFrameTime A)
+	friend UE_FORCEINLINE_HINT FFrameTime operator*(double Scalar, FFrameTime A)
 	{
 		return FFrameTime::FromDecimal(A.AsDecimal() * Scalar);
 	}
 
-	friend FORCEINLINE FFrameTime operator/(FFrameTime A, double Scalar)
+	friend UE_FORCEINLINE_HINT FFrameTime operator/(FFrameTime A, double Scalar)
 	{
 		return FFrameTime::FromDecimal(A.AsDecimal() / Scalar);
 	}
@@ -267,7 +267,7 @@ inline FFrameTime::FFrameTime(FFrameNumber InFrameNumber, float InSubFrame)
 {
 	// Hack to ensure that SubFrames are in a sensible range of precision to work around
 	// problems with FloorToXYZ returning the wrong thing for very small negative numbers
-	SubFrame = FMath::Clamp(SubFrame + 0.5f - 0.5f, 0.f, MaxSubframe);
+	SubFrame = FMath::Clamp(InSubFrame + 0.5f - 0.5f, 0.f, MaxSubframe);
 	checkSlow(InSubFrame >= 0.f && InSubFrame < 1.f);
 }
 
@@ -287,30 +287,30 @@ inline FFrameTime& FFrameTime::operator=(FFrameNumber InFrameNumber)
 	return *this;
 }
 
-FORCEINLINE_DEBUGGABLE FFrameNumber FFrameTime::FloorToFrame() const
+UE_FORCEINLINE_HINT FFrameNumber FFrameTime::FloorToFrame() const
 {
 	return FrameNumber;
 }
 
 
-FORCEINLINE_DEBUGGABLE FFrameNumber FFrameTime::CeilToFrame() const
+UE_FORCEINLINE_HINT FFrameNumber FFrameTime::CeilToFrame() const
 {
 	return SubFrame == 0.f ? FrameNumber : FrameNumber+1;
 }
 
 
-FORCEINLINE_DEBUGGABLE FFrameNumber FFrameTime::RoundToFrame() const
+UE_FORCEINLINE_HINT FFrameNumber FFrameTime::RoundToFrame() const
 {
 	return SubFrame < .5f ? FrameNumber : FrameNumber+1;
 }
 
 
-FORCEINLINE_DEBUGGABLE double FFrameTime::AsDecimal() const
+UE_FORCEINLINE_HINT double FFrameTime::AsDecimal() const
 {
 	return double(FrameNumber.Value) + SubFrame;
 }
 
-FORCEINLINE_DEBUGGABLE FFrameTime FFrameTime::FromDecimal(double InDecimalFrame)
+inline FFrameTime FFrameTime::FromDecimal(double InDecimalFrame)
 {
 	int32 NewFrame = static_cast<int32>(FMath::Clamp(FMath::FloorToDouble(InDecimalFrame), (double)TNumericLimits<int32>::Min(), (double)TNumericLimits<int32>::Max()));
 
@@ -324,3 +324,10 @@ inline FString LexToString(const FFrameTime InTime)
 {
 	return FString::Printf(TEXT("Frame: %d Subframe: %f"), InTime.GetFrame().Value, InTime.GetSubFrame());
 }
+
+/** Convert a FFrameTime into a string */
+inline FString LexToShortString(const FFrameTime InTime)
+{
+	return FString::Printf(TEXT("%d.%f"), InTime.GetFrame().Value, InTime.GetSubFrame());
+}
+

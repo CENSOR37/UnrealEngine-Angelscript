@@ -27,8 +27,8 @@ enum class EPCGGeodesicSphereRepresentation : uint8
 UENUM()
 enum class EPCGSpherePointOrientation : uint8
 {
-	Radial UMETA(ToolTip = "Points are aligned outward from the origin (the normal of the sphere's surface)."),
-	Centric UMETA(ToolTip = "Points are aligned inward toward the origin (inverse of the normal)."),
+	Radial UMETA(ToolTip = "Points' Up vector is aligned outward from the origin (the normal of the sphere's surface)."),
+	Centric UMETA(ToolTip = "Points' Up vector is aligned inward toward the origin (inverse of the normal)."),
 	None UMETA(ToolTip = "Points will not be explicitly aligned.")
 };
 
@@ -138,6 +138,10 @@ public:
 	/** Points are removed if they are outside the volume. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (PCG_Overridable))
 	bool bCullPointsOutsideVolume = false;
+
+	/** Adds a graph error and prevents generation if the generated point count would exceed this amount. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, AdvancedDisplay, meta = (ClampMin = 1))
+	int32 PointLimit = 1000000;
 };
 
 class FPCGCreatePointsSphereElement : public IPCGElement

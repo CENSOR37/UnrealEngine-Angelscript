@@ -5,6 +5,7 @@
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
 #include "VerseVM/Inline/VVMValueObjectInline.h"
+#include "VerseVM/Inline/VVMWriteBarrierInline.h"
 #include "VerseVM/VVMCell.h"
 #include "VerseVM/VVMClass.h"
 #include "VerseVM/VVMDebugger.h"
@@ -45,6 +46,9 @@ struct VTask : VValueObject
 		Canceled,
 	};
 	EPhase Phase{EPhase::Active};
+
+	// The task group associated with this task.
+	TWriteBarrier<VTaskGroup> TaskGroup;
 
 	// To be run on resume or unwind. May point back to the resumer.
 	TWriteBarrier<VTaskNativeHook> NativeDefer;
@@ -88,6 +92,19 @@ struct VTask : VValueObject
 		return Result;
 	}
 
+	COREUOBJECT_API void AddToTaskGroup(FAllocationContext Context);
+	COREUOBJECT_API bool RemoveFromTaskGroup(FAllocationContext Context);
+
+	/**
+	 * Terminates this task and all of its child sub-tasks. This immediately sets their phase to canceled.
+	 * This is only safe if we are in the process of unwinding the stack, or the stack is already empty.
+	 * Only a top-level task should be terminated. This is not done transactionally and cannot be rolled back.
+	 */
+	COREUOBJECT_API void Terminate(FAllocationContext Context);
+
+	/** Returns the total number of child tasks beneath this task (including children-of-children). */
+	COREUOBJECT_API int64 GetNumChildrenRecursively() const;
+
 	COREUOBJECT_API FOpResult::EKind Resume(FRunningContext Context, VValue ResumeArgument);
 	COREUOBJECT_API FOpResult::EKind Unwind(FRunningContext Context);
 
@@ -106,67 +123,102 @@ struct VTask : VValueObject
 	COREUOBJECT_API static FOpResult AwaitImpl(FRunningContext Context, VValue Scope, VNativeFunction::Args Arguments);
 	COREUOBJECT_API static FOpResult CancelImpl(FRunningContext Context, VValue Scope, VNativeFunction::Args Arguments);
 
+	FOpResult Cancel(FRunningContext Context);
+
+	void SetPhaseTransactionally(EPhase NewPhase)
+	{
+		AutoRTFM::RecordOpenWrite(&Phase);
+		Phase = NewPhase;
+	}
+
+	void SetResumePCTransactionally(FOp* NewResumePC)
+	{
+		AutoRTFM::RecordOpenWrite(&ResumePC);
+		ResumePC = NewResumePC;
+	}
+
+	void SetYieldPCTransactionally(FOp* NewYieldPC)
+	{
+		AutoRTFM::RecordOpenWrite(&YieldPC);
+		YieldPC = NewYieldPC;
+	}
+
 	bool RequestCancel(FRunningContext Context);
 	bool CancelChildren(FRunningContext Context);
 
 	void Suspend(FAccessContext Context)
 	{
+		AutoRTFM::RecordOpenWrite(&bRunning);
 		bRunning = false;
 	}
 
 	void Resume(FAccessContext Context)
 	{
+		AutoRTFM::RecordOpenWrite(&bRunning);
 		bRunning = true;
 	}
 
-	void Park(FAccessContext Context, TWriteBarrier<VTask>& LastTask)
+	void Park(FAllocationContext Context, TWriteBarrier<VTask>& LastTask)
 	{
 		V_DIE_IF(PrevTask || NextTask);
 		if (LastTask)
 		{
-			PrevTask.Set(Context, LastTask.Get());
-			LastTask->NextTask.Set(Context, this);
+			PrevTask.SetTransactionally(Context, LastTask.Get());
+			LastTask->NextTask.SetTransactionally(Context, this);
 		}
-		LastTask.Set(Context, this);
+		LastTask.SetTransactionally(Context, this);
 	}
 
-	void Unpark(FAccessContext Context, TWriteBarrier<VTask>& LastTask)
+	void Unpark(FAllocationContext Context, TWriteBarrier<VTask>& LastTask)
 	{
 		if (LastTask.Get() == this)
 		{
 			V_DIE_IF(NextTask);
-			LastTask.Set(Context, PrevTask.Get());
+			LastTask.SetTransactionally(Context, PrevTask.Get());
 		}
 		if (PrevTask)
 		{
 			V_DIE_UNLESS(PrevTask->NextTask.Get() == this);
-			PrevTask->NextTask.Set(Context, NextTask.Get());
+			PrevTask->NextTask.SetTransactionally(Context, NextTask.Get());
 		}
 		if (NextTask)
 		{
 			V_DIE_UNLESS(NextTask->PrevTask.Get() == this);
-			NextTask->PrevTask.Set(Context, PrevTask.Get());
+			NextTask->PrevTask.SetTransactionally(Context, PrevTask.Get());
 		}
-		PrevTask.Reset();
-		NextTask.Reset();
+		PrevTask.ResetTransactionally(Context);
+		NextTask.ResetTransactionally(Context);
 	}
 
 	template <
 		typename FunctorType
 			UE_REQUIRES(
-				!TIsTFunction<std::decay_t<FunctorType>>::Value && std::is_invocable_r_v<void, std::decay_t<FunctorType>, FAccessContext, VTask*>)>
+				!TIsTFunction<std::decay_t<FunctorType>>::Value && std::is_invocable_r_v<void, std::decay_t<FunctorType>, FAllocationContext, VTask*>)>
 	void Defer(FAllocationContext Context, FunctorType&& Func)
 	{
 		// This function expects to be run in the open
-		V_DIE_IF(AutoRTFM::IsClosed());
+		AutoRTFM::UnreachableIfClosed("#jira SOL-8415");
 		V_DIE_IF(NativeDefer);
 
-		NativeDefer.Set(Context, VTaskNativeHook::New(Context, Func));
+		NativeDefer.SetTransactionally(Context, VTaskNativeHook::New(Context, Func));
 	}
 
-	void ClearDefer()
+	template <
+		typename FunctorType
+			UE_REQUIRES(
+				!TIsTFunction<std::decay_t<FunctorType>>::Value && std::is_invocable_r_v<void, std::decay_t<FunctorType>, FAllocationContext, VTask*>)>
+	void DeferOpen(FAllocationContext Context, FunctorType&& Func)
 	{
-		NativeDefer.Reset();
+		// This function expects to be run in the open
+		AutoRTFM::UnreachableIfClosed("#jira SOL-8415");
+		V_DIE_IF(NativeDefer);
+
+		NativeDefer.SetTransactionally(Context, VTaskNativeHook::NewOpen(Context, Func));
+	}
+
+	void ClearDefer(FAllocationContext Context)
+	{
+		NativeDefer.ResetTransactionally(Context);
 	}
 
 	template <
@@ -178,8 +230,8 @@ struct VTask : VValueObject
 		Await(Context, VTaskNativeHook::New(Context, Func));
 	}
 
-	COREUOBJECT_API void ExecNativeDefer(FAccessContext Context);
-	COREUOBJECT_API void ExecNativeAwaits(FAccessContext Context);
+	COREUOBJECT_API void ExecNativeDefer(FAllocationContext);
+	COREUOBJECT_API void ExecNativeAwaits(FAllocationContext);
 
 	struct FCallerSpec
 	{
@@ -191,6 +243,7 @@ struct VTask : VValueObject
 
 	COREUOBJECT_API static void InitializeGlobals(FAllocationContext Context);
 
+	void AppendToStringImpl(FAllocationContext Context, FUtf8StringBuilderBase& Builder, EValueStringFormat Format, TSet<const void*>& VisitedObjects, uint32 RecursionDepth = 0);
 	static void SerializeLayout(FAllocationContext Context, VTask*& This, FStructuredArchiveVisitor& Visitor);
 	void SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor);
 
@@ -211,7 +264,9 @@ private:
 	{
 	}
 
-	COREUOBJECT_API void Await(FAccessContext Context, VTaskNativeHook& Hook);
+	COREUOBJECT_API void Await(FAllocationContext Context, VTaskNativeHook& Hook);
+
+	COREUOBJECT_API void TerminateRecursively(FAllocationContext Context);
 };
 
 // A counting semaphore with room for a single waiting task. Used for structured concurrency.
@@ -220,7 +275,6 @@ struct VSemaphore : VCell
 	DECLARE_DERIVED_VCPPCLASSINFO(COREUOBJECT_API, VCell);
 	COREUOBJECT_API static TGlobalTrivialEmergentTypePtr<&StaticCppClassInfo> GlobalTrivialEmergentType;
 
-	int32 Count{0};
 	TWriteBarrier<VTask> Await;
 
 	static VSemaphore& New(FAllocationContext Context)
@@ -228,11 +282,27 @@ struct VSemaphore : VCell
 		return *new (Context.AllocateFastCell(sizeof(VSemaphore))) VSemaphore(Context);
 	}
 
+	int32 IncrementCount(int32 Arg)
+	{
+		AutoRTFM::RecordOpenWrite(&Count);
+		Count += Arg;
+		return Count;
+	}
+
+	int32 DecrementCount(int32 Arg)
+	{
+		AutoRTFM::RecordOpenWrite(&Count);
+		Count -= Arg;
+		return Count;
+	}
+
 private:
 	VSemaphore(FAllocationContext Context)
 		: VCell(Context, &GlobalTrivialEmergentType.Get(Context))
 	{
 	}
+
+	int32 Count{0};
 };
 } // namespace Verse
 

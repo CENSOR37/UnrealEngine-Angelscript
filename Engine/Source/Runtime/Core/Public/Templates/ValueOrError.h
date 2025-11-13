@@ -7,29 +7,38 @@
 #include "Misc/TVariant.h"
 #include "Templates/Tuple.h"
 #include "Templates/UnrealTemplate.h"
+#include <type_traits>
 
 template <typename... ArgTypes>
 struct TValueOrError_ValueProxy
 {
-	TValueOrError_ValueProxy(ArgTypes&&... InArgs) : Args(Forward<ArgTypes>(InArgs)...) {}
+	[[nodiscard]] explicit TValueOrError_ValueProxy(ArgTypes&&... InArgs UE_LIFETIMEBOUND)
+		: Args(Forward<ArgTypes>(InArgs)...)
+	{
+	}
+
 	TTuple<ArgTypes&&...> Args;
 };
 
 template <typename... ArgTypes>
 struct TValueOrError_ErrorProxy
 {
-	TValueOrError_ErrorProxy(ArgTypes&&... InArgs) : Args(Forward<ArgTypes>(InArgs)...) {}
+	[[nodiscard]] explicit TValueOrError_ErrorProxy(ArgTypes&&... InArgs UE_LIFETIMEBOUND)
+		: Args(Forward<ArgTypes>(InArgs)...)
+	{
+	}
+
 	TTuple<ArgTypes&&...> Args;
 };
 
 template <typename... ArgTypes>
-FORCEINLINE TValueOrError_ValueProxy<ArgTypes...> MakeValue(ArgTypes&&... Args)
+[[nodiscard]] UE_REWRITE TValueOrError_ValueProxy<ArgTypes...> MakeValue(ArgTypes&&... Args UE_LIFETIMEBOUND)
 {
 	return TValueOrError_ValueProxy<ArgTypes...>(Forward<ArgTypes>(Args)...);
 }
 
 template <typename... ArgTypes>
-FORCEINLINE TValueOrError_ErrorProxy<ArgTypes...> MakeError(ArgTypes&&... Args)
+[[nodiscard]] UE_REWRITE TValueOrError_ErrorProxy<ArgTypes...> MakeError(ArgTypes&&... Args UE_LIFETIMEBOUND)
 {
 	return TValueOrError_ErrorProxy<ArgTypes...>(Forward<ArgTypes>(Args)...);
 }
@@ -47,6 +56,8 @@ FORCEINLINE TValueOrError_ErrorProxy<ArgTypes...> MakeError(ArgTypes&&... Args)
 template <typename ValueType, typename ErrorType>
 class TValueOrError
 {
+	static_assert(!std::is_reference_v<ValueType> && !std::is_reference_v<ErrorType>, "ValueType and ErrorType cannot be references");
+
 	/** Wrap the error type to allow ValueType and ErrorType to be the same type. */
 	struct FWrapErrorType
 	{
@@ -61,13 +72,13 @@ class TValueOrError
 	};
 
 	template <typename... ArgTypes, uint32... ArgIndices>
-	inline TValueOrError(TValueOrError_ValueProxy<ArgTypes...>&& Proxy, TIntegerSequence<uint32, ArgIndices...>)
+	[[nodiscard]] inline TValueOrError(TValueOrError_ValueProxy<ArgTypes...>&& Proxy, TIntegerSequence<uint32, ArgIndices...>)
 		: Variant(TInPlaceType<ValueType>(), MoveTemp(Proxy.Args).template Get<ArgIndices>()...)
 	{
 	}
 
 	template <typename... ArgTypes, uint32... ArgIndices>
-	inline TValueOrError(TValueOrError_ErrorProxy<ArgTypes...>&& Proxy, TIntegerSequence<uint32, ArgIndices...>)
+	[[nodiscard]] inline TValueOrError(TValueOrError_ErrorProxy<ArgTypes...>&& Proxy, TIntegerSequence<uint32, ArgIndices...>)
 		: Variant(TInPlaceType<FWrapErrorType>(), MoveTemp(Proxy.Args).template Get<ArgIndices>()...)
 	{
 	}
@@ -75,31 +86,46 @@ class TValueOrError
 public:
 	/** Construct the value from a proxy from MakeValue. */
 	template <typename... ArgTypes>
-	inline TValueOrError(TValueOrError_ValueProxy<ArgTypes...>&& Proxy)
+	[[nodiscard]] inline TValueOrError(TValueOrError_ValueProxy<ArgTypes...>&& Proxy)
 		: TValueOrError(MoveTemp(Proxy), TMakeIntegerSequence<uint32, sizeof...(ArgTypes)>())
 	{
 	}
 
 	/** Construct the error from a proxy from MakeError. */
 	template <typename... ArgTypes>
-	inline TValueOrError(TValueOrError_ErrorProxy<ArgTypes...>&& Proxy)
+	[[nodiscard]] inline TValueOrError(TValueOrError_ErrorProxy<ArgTypes...>&& Proxy)
 		: TValueOrError(MoveTemp(Proxy), TMakeIntegerSequence<uint32, sizeof...(ArgTypes)>())
 	{
 	}
 
 	/** Check whether a value is set. Prefer HasValue and HasError to this. !IsValid() does *not* imply HasError(). */
-	inline bool IsValid() const { return Variant.template IsType<ValueType>(); }
+	[[nodiscard]] UE_REWRITE bool IsValid() const
+	{
+		return Variant.template IsType<ValueType>();
+	}
 
 	/** Whether the error is set. An error does imply no value. No error does *not* imply that a value is set. */
-	inline bool HasError() const { return Variant.template IsType<FWrapErrorType>(); }
+	[[nodiscard]] UE_REWRITE bool HasError() const
+	{
+		return Variant.template IsType<FWrapErrorType>();
+	}
 
 	/** Access the error. Asserts if this does not have an error. */
-	inline       ErrorType& GetError()       &  { return Variant.template Get<FWrapErrorType>().Error; }
-	inline const ErrorType& GetError() const &  { return Variant.template Get<FWrapErrorType>().Error; }
-	inline       ErrorType  GetError()       && { return MoveTemp(Variant.template Get<FWrapErrorType>().Error); }
+	[[nodiscard]] inline ErrorType& GetError() & UE_LIFETIMEBOUND
+	{
+		return Variant.template Get<FWrapErrorType>().Error;
+	}
+	[[nodiscard]] UE_REWRITE const ErrorType& GetError() const & UE_LIFETIMEBOUND
+	{
+		return const_cast<TValueOrError*>(this)->GetError();
+	}
+	[[nodiscard]] UE_REWRITE ErrorType&& GetError() && UE_LIFETIMEBOUND
+	{
+		return MoveTempIfPossible(this->GetError());
+	}
 
 	/** Access the error if it is set. */
-	inline       ErrorType* TryGetError()
+	[[nodiscard]] inline ErrorType* TryGetError() UE_LIFETIMEBOUND
 	{
 		if (FWrapErrorType* Wrap = Variant.template TryGet<FWrapErrorType>())
 		{
@@ -107,39 +133,53 @@ public:
 		}
 		return nullptr;
 	}
-	inline const ErrorType* TryGetError() const
+	[[nodiscard]] UE_REWRITE const ErrorType* TryGetError() const UE_LIFETIMEBOUND
 	{
-		if (const FWrapErrorType* Wrap = Variant.template TryGet<FWrapErrorType>())
-		{
-			return &Wrap->Error;
-		}
-		return nullptr;
+		return const_cast<TValueOrError*>(this)->TryGetError();
 	}
 
 	/** Steal the error. Asserts if this does not have an error. This causes the error to be unset. */
-	inline ErrorType StealError()
+	[[nodiscard]] inline ErrorType StealError()
 	{
-		ErrorType Temp = MoveTemp(GetError());
+		ErrorType Temp = MoveTempIfPossible(GetError());
 		Variant.template Emplace<FEmptyType>();
 		return Temp;
 	}
 
 	/** Whether the value is set. A value does imply no error. No value does *not* imply that an error is set. */
-	inline bool HasValue() const { return Variant.template IsType<ValueType>(); }
+	[[nodiscard]] UE_REWRITE bool HasValue() const
+	{
+		return Variant.template IsType<ValueType>();
+	}
 
 	/** Access the value. Asserts if this does not have a value. */
-	inline       ValueType& GetValue()       &  { return Variant.template Get<ValueType>(); }
-	inline const ValueType& GetValue() const &  { return Variant.template Get<ValueType>(); }
-	inline       ValueType  GetValue()       && { return MoveTemp(Variant.template Get<ValueType>()); }
+	[[nodiscard]] inline ValueType& GetValue() & UE_LIFETIMEBOUND
+	{
+		return Variant.template Get<ValueType>();
+	}
+	[[nodiscard]] UE_REWRITE const ValueType& GetValue() const & UE_LIFETIMEBOUND
+	{
+		return const_cast<TValueOrError*>(this)->GetValue();
+	}
+	[[nodiscard]] UE_REWRITE ValueType&& GetValue() && UE_LIFETIMEBOUND
+	{
+		return MoveTempIfPossible(this->GetValue());
+	}
 
 	/** Access the value if it is set. */
-	inline       ValueType* TryGetValue()       { return Variant.template TryGet<ValueType>(); }
-	inline const ValueType* TryGetValue() const { return Variant.template TryGet<ValueType>(); }
+	[[nodiscard]] UE_REWRITE ValueType* TryGetValue() UE_LIFETIMEBOUND
+	{
+		return Variant.template TryGet<ValueType>();
+	}
+	[[nodiscard]] UE_REWRITE const ValueType* TryGetValue() const UE_LIFETIMEBOUND
+	{
+		return const_cast<TValueOrError*>(this)->TryGetValue();
+	}
 
 	/** Steal the value. Asserts if this does not have a value. This causes the value to be unset. */
-	inline ValueType StealValue()
+	[[nodiscard]] inline ValueType StealValue()
 	{
-		ValueType Temp = MoveTemp(GetValue());
+		ValueType Temp = MoveTempIfPossible(GetValue());
 		Variant.template Emplace<FEmptyType>();
 		return Temp;
 	}
@@ -151,8 +191,10 @@ private:
 template <typename ValueType>
 class TValueOrError<ValueType, void>
 {
+	static_assert(!std::is_reference_v<ValueType>, "ValueType cannot be a reference");
+
 	template <typename... ArgTypes, uint32... ArgIndices>
-	inline TValueOrError(TValueOrError_ValueProxy<ArgTypes...>&& Proxy, TIntegerSequence<uint32, ArgIndices...>)
+	[[nodiscard]] inline TValueOrError(TValueOrError_ValueProxy<ArgTypes...>&& Proxy, TIntegerSequence<uint32, ArgIndices...>)
 		: Value(InPlace, MoveTemp(Proxy.Args).template Get<ArgIndices>()...)
 	{
 	}
@@ -160,35 +202,56 @@ class TValueOrError<ValueType, void>
 public:
 	/** Construct the value from a proxy from MakeValue. */
 	template <typename... ArgTypes>
-	inline TValueOrError(TValueOrError_ValueProxy<ArgTypes...>&& Proxy)
+	[[nodiscard]] inline TValueOrError(TValueOrError_ValueProxy<ArgTypes...>&& Proxy)
 		: TValueOrError(MoveTemp(Proxy), TMakeIntegerSequence<uint32, sizeof...(ArgTypes)>())
 	{
 	}
 
 	/** Construct the error from a proxy from MakeError. */
-	inline TValueOrError(TValueOrError_ErrorProxy<>&& Proxy)
+	[[nodiscard]] inline TValueOrError(TValueOrError_ErrorProxy<>&& Proxy)
 	{
 	}
 
 	/** Whether the error is set. An error does imply no value. */
-	inline bool HasError() const { return !Value.IsSet(); }
+	[[nodiscard]] UE_REWRITE bool HasError() const
+	{
+		return !Value.IsSet();
+	}
 
 	/** Whether the value is set. A value does imply no error. */
-	inline bool HasValue() const { return Value.IsSet(); }
+	[[nodiscard]] UE_REWRITE bool HasValue() const
+	{
+		return Value.IsSet();
+	}
 
 	/** Access the value. Asserts if this does not have a value. */
-	inline       ValueType& GetValue()       &  { return Value.GetValue(); }
-	inline const ValueType& GetValue() const &  { return Value.GetValue(); }
-	inline       ValueType  GetValue()       && { return MoveTemp(Value.GetValue()); }
+	[[nodiscard]] inline ValueType& GetValue() & UE_LIFETIMEBOUND
+	{
+		return Value.GetValue();
+	}
+	[[nodiscard]] UE_REWRITE const ValueType& GetValue() const & UE_LIFETIMEBOUND
+	{
+		return const_cast<TValueOrError*>(this)->GetValue();
+	}
+	[[nodiscard]] UE_REWRITE ValueType&& GetValue() && UE_LIFETIMEBOUND
+	{
+		return MoveTempIfPossible(this->GetValue());
+	}
 
 	/** Access the value if it is set. */
-	inline       ValueType* TryGetValue()       { return Value.GetPtrOrNull(); }
-	inline const ValueType* TryGetValue() const { return Value.GetPtrOrNull(); }
+	[[nodiscard]] inline ValueType* TryGetValue() UE_LIFETIMEBOUND
+	{
+		return Value.GetPtrOrNull();
+	}
+	[[nodiscard]] UE_REWRITE const ValueType* TryGetValue() const UE_LIFETIMEBOUND
+	{
+		return const_cast<TValueOrError*>(this)->TryGetValue();
+	}
 
 	/** Steal the value. Asserts if this does not have a value. This causes the value to be unset. */
-	inline ValueType StealValue()
+	[[nodiscard]] inline ValueType StealValue()
 	{
-		ValueType Temp = MoveTemp(GetValue());
+		ValueType Temp = MoveTempIfPossible(GetValue());
 		Value.Reset();
 		return Temp;
 	}
@@ -200,44 +263,67 @@ private:
 template <typename ErrorType>
 class TValueOrError<void, ErrorType>
 {
+	static_assert(!std::is_reference_v<ErrorType>, "ErrorType cannot be a reference");
+
 	template <typename... ArgTypes, uint32... ArgIndices>
-	inline TValueOrError(TValueOrError_ErrorProxy<ArgTypes...>&& Proxy, TIntegerSequence<uint32, ArgIndices...>)
+	[[nodiscard]] inline TValueOrError(TValueOrError_ErrorProxy<ArgTypes...>&& Proxy, TIntegerSequence<uint32, ArgIndices...>)
 		: Error(InPlace, MoveTemp(Proxy.Args).template Get<ArgIndices>()...)
 	{
 	}
 
 public:
 	/** Construct the value from a proxy from MakeValue. */
-	inline TValueOrError(TValueOrError_ValueProxy<>&& Proxy)
+	[[nodiscard]] inline TValueOrError(TValueOrError_ValueProxy<>&& Proxy)
 	{
 	}
 
 	/** Construct the error from a proxy from MakeError. */
 	template <typename... ArgTypes>
-	inline TValueOrError(TValueOrError_ErrorProxy<ArgTypes...>&& Proxy)
+	[[nodiscard]] inline TValueOrError(TValueOrError_ErrorProxy<ArgTypes...>&& Proxy)
 		: TValueOrError(MoveTemp(Proxy), TMakeIntegerSequence<uint32, sizeof...(ArgTypes)>())
 	{
 	}
 
 	/** Whether the value is set. A value does imply no error. */
-	inline bool HasValue() const { return !Error.IsSet(); }
+	[[nodiscard]] UE_REWRITE bool HasValue() const
+	{
+		return !Error.IsSet();
+	}
 
 	/** Whether the error is set. An error does imply no value. */
-	inline bool HasError() const { return Error.IsSet(); }
+	[[nodiscard]] UE_REWRITE bool HasError() const
+	{
+		return Error.IsSet();
+	}
 
 	/** Access the error. Asserts if this does not have an error. */
-	inline       ErrorType& GetError()       &  { return Error.GetValue(); }
-	inline const ErrorType& GetError() const &  { return Error.GetValue(); }
-	inline       ErrorType  GetError()       && { return MoveTemp(Error.GetValue()); }
+	[[nodiscard]] inline ErrorType& GetError() & UE_LIFETIMEBOUND
+	{
+		return Error.GetValue();
+	}
+	[[nodiscard]] UE_REWRITE const ErrorType& GetError() const & UE_LIFETIMEBOUND
+	{
+		return const_cast<TValueOrError*>(this)->GetError();
+	}
+	[[nodiscard]] UE_REWRITE ErrorType&& GetError() && UE_LIFETIMEBOUND
+	{
+		return MoveTempIfPossible(this->GetError());
+	}
 
 	/** Access the error if it is set. */
-	inline       ErrorType* TryGetError()       { return Error.GetPtrOrNull(); }
-	inline const ErrorType* TryGetError() const { return Error.GetPtrOrNull(); }
+	[[nodiscard]] inline ErrorType* TryGetError() UE_LIFETIMEBOUND
+	{
+		return Error.GetPtrOrNull();
+	}
+	[[nodiscard]] UE_REWRITE const ErrorType* TryGetError() const UE_LIFETIMEBOUND
+	{
+		return const_cast<TValueOrError*>(this)->TryGetError();
+	}
 
 	/** Steal the error. Asserts if this does not have an error. This causes the error to be unset. */
-	inline ErrorType StealError()
+	[[nodiscard]] inline ErrorType StealError()
 	{
-		ErrorType Temp = MoveTemp(GetError());
+		ErrorType Temp = MoveTempIfPossible(GetError());
 		Error.Reset();
 		return Temp;
 	}
@@ -251,22 +337,28 @@ class TValueOrError<void, void>
 {
 public:
 	/** Construct the value from a proxy from MakeValue. */
-	inline TValueOrError(TValueOrError_ValueProxy<>&& Proxy)
+	[[nodiscard]] inline TValueOrError(TValueOrError_ValueProxy<>&& Proxy)
 		: bValue(true)
 	{
 	}
 
 	/** Construct the error from a proxy from MakeError. */
-	inline TValueOrError(TValueOrError_ErrorProxy<>&& Proxy)
+	[[nodiscard]] inline TValueOrError(TValueOrError_ErrorProxy<>&& Proxy)
 		: bValue(false)
 	{
 	}
 
 	/** Whether the error is set. An error does imply no value. */
-	inline bool HasError() const { return !bValue; }
+	[[nodiscard]] UE_REWRITE bool HasError() const
+	{
+		return !bValue;
+	}
 
 	/** Whether the value is set. A value does imply no error. */
-	inline bool HasValue() const { return bValue; }
+	[[nodiscard]] UE_REWRITE bool HasValue() const
+	{
+		return bValue;
+	}
 
 private:
 	bool bValue;

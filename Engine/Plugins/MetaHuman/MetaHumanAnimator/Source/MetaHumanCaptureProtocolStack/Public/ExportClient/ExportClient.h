@@ -7,7 +7,9 @@
 
 #include "Containers/Map.h"
 
-class FExportTaskStopToken
+#define UE_API METAHUMANCAPTUREPROTOCOLSTACK_API
+
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module")FExportTaskStopToken
 {
 public:
 
@@ -21,7 +23,8 @@ private:
 	std::atomic_bool bCanceled;
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FExportClient final
+
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module")FExportClient final
 	: public FExportTaskExecutor
 {
 public:
@@ -30,28 +33,28 @@ public:
 
 	using FTakeFileArray = TArray<FTakeFile>;
 
-	FExportClient(FString InServerIp, const uint16 InExportPort);
-	~FExportClient();
+	UE_API FExportClient(FString InServerIp, const uint16 InExportPort);
+	UE_API ~FExportClient();
 
-	FTaskId ExportTakeFiles(FString InTakeName, FTakeFileArray InTakeFileArray, TUniquePtr<FBaseStream> InStream);
-	FTaskId ExportFiles(TMap<FString, FTakeFileArray> InTakesFilesMap, TUniquePtr<FBaseStream> InStream);
+	UE_API FTaskId ExportTakeFiles(FString InTakeName, FTakeFileArray InTakeFileArray, TUniquePtr<FBaseStream> InStream);
+	UE_API FTaskId ExportFiles(TMap<FString, FTakeFileArray> InTakesFilesMap, TUniquePtr<FBaseStream> InStream);
 
-	void AbortExport(const FTaskId InTaskId);
-	void AbortAllExports();
+	UE_API void AbortExport(const FTaskId InTaskId);
+	UE_API void AbortAllExports();
 
 private:
 
-	FTaskId StartExport(FExportTakeTask::FExportContexts InContexts, TUniquePtr<FBaseStream> InStream);
+	UE_API FTaskId StartExport(FExportTakeTask::FExportContexts InContexts, TUniquePtr<FBaseStream> InStream);
 
-	virtual void OnTask(TUniquePtr<FExportTakeTask> InTask) override;
-	bool OnExportTask(TUniquePtr<FExportTakeTask> InTask);
+	UE_API virtual void OnTask(TUniquePtr<FExportTakeTask> InTask) override;
+	UE_API bool OnExportTask(TUniquePtr<FExportTakeTask> InTask);
 
-	TProtocolResult<TMap<uint32, TPair<FString, FTakeFile>>> SendRequests(FExportTakeTask::FExportContexts InContexts);
-	TProtocolResult<void> ReceiveResponses(TMap<uint32, TPair<FString, FTakeFile>> InResponseMap,
+	UE_API TProtocolResult<TMap<uint32, TPair<FString, FTakeFile>>> SendRequests(FExportTakeTask::FExportContexts InContexts);
+	UE_API TProtocolResult<void> ReceiveResponses(TMap<uint32, TPair<FString, FTakeFile>> InResponseMap,
 										   FBaseStream& InBaseStream);
 
-	TProtocolResult<void> Start();
-	TProtocolResult<void> Stop();
+	UE_API TProtocolResult<void> Start();
+	UE_API TProtocolResult<void> Stop();
 
 	FString ServerIp;
 	uint16 ServerPort;
@@ -64,5 +67,9 @@ private:
 
 	uint32 TransactionIdCounter;
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	TUniquePtr<FExportTaskStopToken> CurrentTaskStopToken;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 };
+
+#undef UE_API

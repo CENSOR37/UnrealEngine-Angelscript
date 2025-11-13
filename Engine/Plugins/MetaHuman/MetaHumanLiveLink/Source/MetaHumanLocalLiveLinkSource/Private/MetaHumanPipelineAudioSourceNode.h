@@ -31,9 +31,10 @@ public:
 		FAudioDataType Audio;
 		FQualifiedFrameTime Time;
 		FMetaHumanLocalLiveLinkSubject::ETimeSource TimeSource = FMetaHumanLocalLiveLinkSubject::ETimeSource::NotSet;
+		int32 NumDropped = 0;
 	};
 
-	void AddAudioSample(FAudioSample&& InImageSample);
+	void AddAudioSample(FAudioSample&& InAudioSample);
 	void SetError(const FString& InErrorMessage);
 
 private:
@@ -41,6 +42,10 @@ private:
 	FCriticalSection Mutex;
 	TArray<FAudioSample> AudioSamples;
 	FString ErrorMessage;
+
+	float FPS = -1;
+	int32 FPSCount = 0;
+	double FPSStart = 0;
 };
 
 }

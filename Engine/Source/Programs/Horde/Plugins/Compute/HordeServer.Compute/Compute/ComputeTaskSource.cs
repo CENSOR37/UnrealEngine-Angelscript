@@ -15,6 +15,19 @@ using Microsoft.Extensions.Options;
 
 namespace HordeServer.Compute
 {
+	/// <inheritdoc cref="UbaConfig" />
+	public class UbaComputeResource(string cacheEndpoint, string cacheSessionKey, bool writeAccess)
+	{
+		/// <inheritdoc cref="UbaConfig.CacheEndpoint" />
+		public string CacheEndpoint { get; } = cacheEndpoint;
+		
+		/// <inheritdoc cref="UbaConfig.CacheSessionKey" />
+		public string CacheSessionKey { get; } = cacheSessionKey;
+		
+		/// <inheritdoc cref="UbaConfig.WriteAccess" />
+		public bool WriteAccess { get; } = writeAccess;
+	}
+	
 	/// <summary>
 	/// A TCP/IP port used by a compute resource, and how it is mapped externally -> internally
 	/// </summary>
@@ -78,7 +91,7 @@ namespace HordeServer.Compute
 	}
 
 	/// <summary>
-	/// Information about a compute 
+	/// Information about a compute resource
 	/// </summary>
 	public class ComputeResource
 	{
@@ -95,6 +108,9 @@ namespace HordeServer.Compute
 
 		/// <inheritdoc cref="AssignComputeResponse.Ports" />
 		public IReadOnlyDictionary<string, ComputeResourcePort> Ports { get; }
+		
+		/// <inheritdoc cref="UbaComputeResource" />
+		public UbaComputeResource? Uba { get; set;  }
 
 		/// <summary>
 		/// Information about the compute task

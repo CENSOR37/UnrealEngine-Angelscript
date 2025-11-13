@@ -1,18 +1,22 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ChaosCloth/ChaosClothingSimulationCloth.h"
+#include "ChaosCloth/ChaosClothingAccessoryMeshData.h"
 #include "ChaosCloth/ChaosClothingSimulationSolver.h"
 #include "ChaosCloth/ChaosClothingSimulationMesh.h"
 #include "ChaosCloth/ChaosClothingSimulationCollider.h"
 #include "ChaosCloth/ChaosClothingSimulationConfig.h"
 #include "ChaosCloth/ChaosClothingPatternData.h"
 #include "ChaosCloth/ChaosWeightMapTarget.h"
+#include "ChaosCloth/ChaosClothComplexColliders.h"
 #include "ChaosCloth/ChaosClothPrivate.h"
 #include "Chaos/CollectionPropertyFacade.h"
 #include "Chaos/PBDFlatWeightMap.h"
 #include "Chaos/PBDSoftBodyCollisionConstraint.h"
+#include "Chaos/PBDSphericalConstraint.h"
 #include "Chaos/SoftsExternalForces.h"
 #include "Chaos/SoftsSimulationSpace.h"
+#include "Chaos/VelocityField.h"
 #include "Containers/ArrayView.h"
 #include "GeometryCollection/ManagedArrayCollection.h"
 #include "HAL/IConsoleManager.h"
@@ -30,6 +34,7 @@ namespace ClothingSimulationClothDefault
 	constexpr float CollisionThickness = Softs::FPBDSoftBodyCollisionConstraint::DefaultCollisionThickness;
 	constexpr float FrictionCoefficient = Softs::FPBDSoftBodyCollisionConstraint::DefaultFrictionCoefficient;
 	constexpr float DampingCoefficient = 0.01f;
+	constexpr float LocalDampingCoefficient = 0.0f;
 	constexpr float Drag = 0.035f;
 	constexpr float Lift = 0.035f;
 	constexpr float Pressure = 0.f;
@@ -80,6 +85,8 @@ struct FClothingSimulationCloth::FLODData
 		int32 ParticleRangeId;
 		FTriangleMesh OffsetTriangleMesh; // Only used if using PBD solver
 		int32 MultiResCoarseLODIndex = INDEX_NONE;
+
+		TMap<FName, FClothingAccessoryMeshData> AccessoryMeshData;
 	};
 	TMap<FClothingSimulationSolver*, FSolverData> SolverData;
 
@@ -114,17 +121,18 @@ struct FClothingSimulationCloth::FLODData
 
 	void Enable(FClothingSimulationSolver* Solver, bool bEnable) const;
 
-	void ResetStartPose(FClothingSimulationSolver* Solver) const;
+	void UpdateAccessoryMeshes(FClothingSimulationSolver* Solver);
+	void ResetAccessoryMeshes(FClothingSimulationSolver* Solver);
+	void ResetStartPose(FClothingSimulationSolver* Solver);
+	void ApplyPreSimulationTransformsToAccessoryMeshes(FClothingSimulationSolver* Solver, const Softs::FSolverVec3& DeltaLocalSpaceLocation, const Softs::FSolverRigidTransform3& GroupSpaceTransform, const Softs::FSolverReal DeltaTime);
+	void PreSubstepAccessoryMeshes(FClothingSimulationSolver* Solver, const Softs::FSolverReal InterpolationAlpha);
 
 	void UpdateNormals(FClothingSimulationSolver* Solver) const;
 
 
 	// These are only used in Add, so no need to cache them
-	UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(MaxDistance, float);
-	UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(MassValue, float);
 	UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(MultiResCoarseLODIndex, int32);
 	UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(IsCoarseMultiResLOD, bool);
-	UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(KinematicVertices3D, bool); // Selection set name string property; bool value is not actually used.
 
 	// This can update every frame, so should be cached
 	UE_CHAOS_DECLARE_PROPERTYCOLLECTION_NAME(ActiveMorphTarget, float);
@@ -224,10 +232,22 @@ void FClothingSimulationCloth::FLODData::AddParticles(FClothingSimulationSolver*
 		SolverDatum.OffsetTriangleMesh.GetPointToTriangleMap(); // Builds map for later use by GetPointNormals(), and the velocity fields
 	}
 
+	TConstArrayView<FName> AccessoryMeshes = Cloth->Mesh->GetAllAccessoryMeshNames(InLODIndex);
+	SolverDatum.AccessoryMeshData.Reserve(AccessoryMeshes.Num());
+	for (const FName& AccessoryMeshName : AccessoryMeshes)
+	{
+		if (const FClothingSimulationAccessoryMesh* const AccessoryMesh = Cloth->Mesh->GetAccessoryMesh(InLODIndex, AccessoryMeshName))
+		{
+			FClothingAccessoryMeshData& MeshData = SolverDatum.AccessoryMeshData.Add(AccessoryMeshName, FClothingAccessoryMeshData(NumParticles, *AccessoryMesh));
+			MeshData.AllocateParticles();
+		}
+	}
+
 	const FTriangleMesh& TriangleMesh = Solver->IsLegacySolver() ? SolverDatum.OffsetTriangleMesh : NoOffsetTriangleMesh;
 
 	// Update source mesh for this LOD, this is required prior to reset the start pose
 	Cloth->Mesh->Update(Solver, INDEX_NONE, InLODIndex, 0, SolverDatum.ParticleRangeId);
+	UpdateAccessoryMeshes(Solver);
 
 	// Reset the particles start pose before setting up mass and constraints
 	ResetStartPose(Solver);
@@ -241,11 +261,11 @@ void FClothingSimulationCloth::FLODData::AddParticles(FClothingSimulationSolver*
 
 	// Retrieve MaxDistance information (weight map and Low/High values)
 	const Softs::FPBDFlatWeightMapView MaxDistances(
-		GetWeightedFloatMaxDistance(ConfigProperties, FVector2f(0.f, 1.f)),
-		WeightMaps.FindRef(GetMaxDistanceString(ConfigProperties, MaxDistanceName.ToString())),
+		Softs::FPBDSphericalConstraint::GetWeightedFloatMaxDistance(ConfigProperties, FVector2f(0.f, 1.f)),
+		WeightMaps.FindRef(Softs::FPBDSphericalConstraint::GetMaxDistanceString(ConfigProperties, Softs::FPBDSphericalConstraint::MaxDistanceName.ToString())),
 		NumParticles);
 
-	const TSet<int32>* const KinematicVertices3DSet = VertexSets.FindRef(GetKinematicVertices3DString(ConfigProperties, KinematicVertices3DName.ToString()), nullptr);
+	const TSet<int32>* const KinematicVertices3DSet = VertexSets.FindRef(FClothingSimulationCloth::GetKinematicVertices3DString(ConfigProperties, KinematicVertices3DName.ToString()), nullptr);
 
 	// Set the particle masses
 	static const FRealSingle KinematicDistanceThreshold = 0.1f;  // TODO: This is not the same value as set in the painting UI but we might want to expose this value as parameter
@@ -255,10 +275,10 @@ void FClothingSimulationCloth::FLODData::AddParticles(FClothingSimulationSolver*
 		return MaxDistances.GetValue(Index) < KinematicDistanceThreshold || (KinematicVertices3DSet && KinematicVertices3DSet->Contains(Index));
 	};
 
-	const int32 MassMode = ConfigProperties.GetValue<int32>(TEXT("MassMode"), ClothingSimulationClothDefault::MassMode);
+	const int32 MassMode = FClothingSimulationCloth::GetMassMode(ConfigProperties, ClothingSimulationClothDefault::MassMode);
 
 	constexpr FRealSingle MinPerParticleMassClampMin = UE_SMALL_NUMBER;
-	const FRealSingle MinPerParticleMass = FMath::Max((FRealSingle)ConfigProperties.GetValue<float>(TEXT("MinPerParticleMass"), ClothingSimulationClothDefault::MinPerParticleMass), MinPerParticleMassClampMin);
+	const FRealSingle MinPerParticleMass = FMath::Max((FRealSingle)FClothingSimulationCloth::GetMinPerParticleMass(ConfigProperties, ClothingSimulationClothDefault::MinPerParticleMass), MinPerParticleMassClampMin);
 
 	switch (MassMode)
 	{
@@ -266,21 +286,21 @@ void FClothingSimulationCloth::FLODData::AddParticles(FClothingSimulationSolver*
 		check(false);
 	case EMassMode::UniformMass:
 	{
-		const FVector2f MassValue = GetWeightedFloatMassValue(ConfigProperties, ClothingSimulationClothDefault::MassValue);
-		const TConstArrayView<float> MassValueMultipliers = WeightMaps.FindRef(GetMassValueString(ConfigProperties, MassValueName.ToString()));
+		const FVector2f MassValue = FClothingSimulationCloth::GetWeightedFloatMassValue(ConfigProperties, ClothingSimulationClothDefault::MassValue);
+		const TConstArrayView<float> MassValueMultipliers = WeightMaps.FindRef(FClothingSimulationCloth::GetMassValueString(ConfigProperties, MassValueName.ToString()));
 		Solver->SetParticleMassUniform(SolverDatum.ParticleRangeId, MassValue, MassValueMultipliers, MinPerParticleMass, TriangleMesh, KinematicPredicate);
 	}
 	break;
 	case EMassMode::TotalMass:
 	{
-		const FRealSingle MassValue = GetMassValue(ConfigProperties, ClothingSimulationClothDefault::MassValue);
+		const FRealSingle MassValue = FClothingSimulationCloth::GetMassValue(ConfigProperties, ClothingSimulationClothDefault::MassValue);
 		Solver->SetParticleMassFromTotalMass(SolverDatum.ParticleRangeId, MassValue, MinPerParticleMass, TriangleMesh, KinematicPredicate);
 	}
 	break;
 	case EMassMode::Density:
 	{
-		const FVector2f MassValue = GetWeightedFloatMassValue(ConfigProperties, ClothingSimulationClothDefault::MassValue);
-		const TConstArrayView<float> MassValueMultipliers = WeightMaps.FindRef(GetMassValueString(ConfigProperties, MassValueName.ToString()));
+		const FVector2f MassValue = FClothingSimulationCloth::GetWeightedFloatMassValue(ConfigProperties, ClothingSimulationClothDefault::MassValue);
+		const TConstArrayView<float> MassValueMultipliers = WeightMaps.FindRef(FClothingSimulationCloth::GetMassValueString(ConfigProperties, MassValueName.ToString()));
 		Solver->SetParticleMassFromDensity(SolverDatum.ParticleRangeId, MassValue, MassValueMultipliers, MinPerParticleMass, TriangleMesh, KinematicPredicate);
 	}
 	break;
@@ -373,7 +393,7 @@ void FClothingSimulationCloth::FLODData::Add(FClothingSimulationSolver* Solver, 
 
 	// Create constraints
 	const bool bEnabled = false;  // Set constraint disabled by default
-	ClothConstraints.AddRules(ConfigProperties, TriangleMesh, &PatternData, WeightMaps, VertexSets, FaceSets, FaceIntMaps, Tethers, MeshScale, bEnabled, CoarseLODTriangleMesh, CoarseLODParticleRangeId, FineLODMultiResConstraint, ComplexColliders, ManagedArrayCollection);
+	ClothConstraints.AddRules(ConfigProperties, TriangleMesh, &PatternData, WeightMaps, VertexSets, FaceSets, FaceIntMaps, Tethers, MeshScale, bEnabled, CoarseLODTriangleMesh, CoarseLODParticleRangeId, FineLODMultiResConstraint, ComplexColliders, ManagedArrayCollection, &SolverDatum.AccessoryMeshData);
 
 	// Update LOD stats
 	const TConstArrayView<Softs::FSolverReal> InvMasses(Solver->GetParticleInvMasses(ParticleRangeId), NumParticles);
@@ -404,37 +424,107 @@ void FClothingSimulationCloth::FLODData::Update(FClothingSimulationSolver* Solve
 	const FSolverData& SolverDatum = SolverData.FindChecked(Solver);
 
 	const int32 ParticleRangeId = SolverDatum.ParticleRangeId;
-	check(ParticleRangeId != INDEX_NONE);
 
-	// Update the animatable constraint parameters
-	FClothConstraints& ClothConstraints = Solver->GetClothConstraints(ParticleRangeId);
+	if (ParticleRangeId != INDEX_NONE)
+	{
+		// Update the animatable constraint parameters
+		FClothConstraints& ClothConstraints = Solver->GetClothConstraints(ParticleRangeId);
 
-	check(Cloth->Config);
-	const FReal LocalSpaceScale = Solver->GetLocalSpaceScale();
-	check(LocalSpaceScale > UE_SMALL_NUMBER);
-	const FReal LocalSpaceScaleInv = 1. / LocalSpaceScale;
-	const Softs::FSolverReal MeshScale = Cloth->Mesh->GetScale() * LocalSpaceScaleInv;
-	const Softs::FSolverReal MaxDistancesScale = (Softs::FSolverReal)Cloth->MaxDistancesMultiplier;
-	ClothConstraints.Update(Cloth->Config->GetProperties(SolverDatum.LODIndex), WeightMaps, VertexSets, FaceSets, FaceIntMaps, MeshScale, MaxDistancesScale, Solver->GetLocalSpaceRotation(), Cloth->ReferenceSpaceTransform.GetRotation());
+		check(Cloth->Config);
+		const FReal LocalSpaceScale = Solver->GetLocalSpaceScale();
+		check(LocalSpaceScale > UE_SMALL_NUMBER);
+		const FReal LocalSpaceScaleInv = 1. / LocalSpaceScale;
+		const Softs::FSolverReal MeshScale = Cloth->Mesh->GetScale() * LocalSpaceScaleInv;
+		const Softs::FSolverReal MaxDistancesScale = (Softs::FSolverReal)Cloth->MaxDistancesMultiplier;
+		ClothConstraints.Update(Cloth->Config->GetProperties(SolverDatum.LODIndex), WeightMaps, VertexSets, FaceSets, FaceIntMaps, MeshScale, MaxDistancesScale, Solver->GetLocalSpaceRotation(), Cloth->ReferenceSpaceTransform.GetRotation());
+
+		if (const TSharedPtr<Softs::FPBDSkinnedTriangleMeshCollisionConstraints>& SkinnedTriangleCollisionConstraint = ClothConstraints.GetSkinnedTriangleCollisionsConstraint())
+		{
+			const Softs::FSolverReal MinLODSize = SkinnedTriangleCollisionConstraint->GetCollisionThickness() + SkinnedTriangleCollisionConstraint->GetMaxClothCollisionThickness();
+
+			for (FClothingSimulationCollider* const Collider : Cloth->GetColliders())
+			{
+				check(Collider);
+				for (FClothingSimulationCollider::ECollisionDataType CollisionType : TEnumRange<FClothingSimulationCollider::ECollisionDataType>())
+				{
+					const int32 CollisionRangeId = Collider->GetCollisionRangeId(Solver, Cloth, CollisionType);
+					if (FClothComplexColliders* const ComplexCollider = Solver->GetComplexColliders(CollisionRangeId))
+					{
+						ComplexCollider->SetMinLODSize(MinLODSize);
+					}
+				}
+			}
+		}
+	}
 }
 
 void FClothingSimulationCloth::FLODData::Enable(FClothingSimulationSolver* Solver, bool bEnable) const
 {
 	check(Solver);
 	const int32 ParticleRangeId = SolverData.FindChecked(Solver).ParticleRangeId;
-	check(ParticleRangeId != INDEX_NONE);
-	
-	// Enable particles (and related constraints)
-	Solver->EnableParticles(ParticleRangeId, bEnable);
+
+	if (ParticleRangeId != INDEX_NONE)
+	{
+		// Enable particles (and related constraints)
+		Solver->EnableParticles(ParticleRangeId, bEnable);
+	}
 }
 
-void FClothingSimulationCloth::FLODData::ResetStartPose(FClothingSimulationSolver* Solver) const
+void FClothingSimulationCloth::FLODData::ResetStartPose(FClothingSimulationSolver* Solver)
 {
 	check(Solver);
-	const int32 ParticleRangeId = SolverData.FindChecked(Solver).ParticleRangeId;
-	check(ParticleRangeId != INDEX_NONE);
 
-	Solver->ResetStartPose(ParticleRangeId, NumParticles);
+	FSolverData& SolverDatum = SolverData.FindChecked(Solver);
+	const int32 ParticleRangeId = SolverDatum.ParticleRangeId;
+	if (ParticleRangeId != INDEX_NONE)
+	{
+		Solver->ResetStartPose(ParticleRangeId, NumParticles);
+		ResetAccessoryMeshes(Solver);
+	}
+}
+
+void FClothingSimulationCloth::FLODData::UpdateAccessoryMeshes(FClothingSimulationSolver* Solver)
+{
+	check(Solver);
+
+	FSolverData& SolverDatum = SolverData.FindChecked(Solver);
+	for (TPair<FName, FClothingAccessoryMeshData>& AccessoryMesh : SolverDatum.AccessoryMeshData)
+	{
+		AccessoryMesh.Get<1>().Update(Solver);
+	}
+}
+
+void FClothingSimulationCloth::FLODData::ResetAccessoryMeshes(FClothingSimulationSolver* Solver)
+{
+	check(Solver);
+
+	FSolverData& SolverDatum = SolverData.FindChecked(Solver);
+	for (TPair<FName, FClothingAccessoryMeshData>& AccessoryMesh : SolverDatum.AccessoryMeshData)
+	{
+		AccessoryMesh.Get<1>().ResetStartPose();
+	}
+}
+
+void FClothingSimulationCloth::FLODData::ApplyPreSimulationTransformsToAccessoryMeshes(FClothingSimulationSolver* Solver, const Softs::FSolverVec3& DeltaLocalSpaceLocation, const Softs::FSolverRigidTransform3& GroupSpaceTransform, const Softs::FSolverReal DeltaTime)
+{
+	check(Solver);
+
+	FSolverData& SolverDatum = SolverData.FindChecked(Solver);
+	for (TPair<FName, FClothingAccessoryMeshData>& AccessoryMesh : SolverDatum.AccessoryMeshData)
+	{
+		AccessoryMesh.Get<1>().ApplyPreSimulationTransforms(DeltaLocalSpaceLocation, GroupSpaceTransform, DeltaTime);
+	}
+}
+
+void FClothingSimulationCloth::FLODData::PreSubstepAccessoryMeshes(FClothingSimulationSolver* Solver, const Softs::FSolverReal InterpolationAlpha)
+{
+	check(Solver);
+
+	FSolverData& SolverDatum = SolverData.FindChecked(Solver);
+	for (TPair<FName, FClothingAccessoryMeshData>& AccessoryMesh : SolverDatum.AccessoryMeshData)
+	{
+		AccessoryMesh.Get<1>().PreSubstep(InterpolationAlpha);
+	}
 }
 
 void FClothingSimulationCloth::FLODData::UpdateNormals(FClothingSimulationSolver* Solver) const
@@ -504,7 +594,7 @@ void FClothingSimulationCloth::SetMesh(FClothingSimulationMesh* InMesh)
 		TMap<FString, const TSet<int32>*> FaceSets = Mesh->GetFaceSets(LODIndex);
 		TMap<FString, TConstArrayView<int32>> FaceIntMaps = Mesh->GetFaceIntMaps(LODIndex);
 
-		const bool bUseGeodesicTethers = Config->GetProperties(LODIndex).GetValue<bool>(TEXT("UseGeodesicTethers"), ClothingSimulationClothDefault::bUseGeodesicTethers);
+		const bool bUseGeodesicTethers = GetUseGeodesicTethers(Config->GetProperties(LODIndex), ClothingSimulationClothDefault::bUseGeodesicTethers);
 
 		// Add LOD data
 		LODData.Add(MakeUnique<FLODData>(
@@ -695,7 +785,7 @@ int32 FClothingSimulationCloth::GetNumParticles(int32 InLODIndex) const
 
 int32 FClothingSimulationCloth::GetParticleRangeId(const FClothingSimulationSolver* Solver, int32 InLODIndex) const
 {
-	return LODData.IsValidIndex(InLODIndex) ? LODData[InLODIndex]->SolverData.FindChecked(Solver).ParticleRangeId : 0;
+	return LODData.IsValidIndex(InLODIndex) ? LODData[InLODIndex]->SolverData.FindChecked(Solver).ParticleRangeId : INDEX_NONE;
 }
 
 TVec3<FRealSingle> FClothingSimulationCloth::GetGravity(const FClothingSimulationSolver* Solver) const
@@ -718,9 +808,9 @@ TVec3<FRealSingle> FClothingSimulationCloth::GetGravity(const FClothingSimulatio
 		check(Config);
 		const Softs::FCollectionPropertyFacade& ConfigProperties = Config->GetProperties(GetLODIndex(Solver));
 
-		const bool bUseGravityOverride = ConfigProperties.GetValue<bool>(TEXT("UseGravityOverride"));
-		const TVec3<FRealSingle> GravityOverride = (TVec3<FRealSingle>)ConfigProperties.GetValue<FVector3f>(TEXT("GravityOverride"), FVector3f(0.f, 0.f, ClothingSimulationClothDefault::GravityZOverride));
-		const FRealSingle GravityScale = (FRealSingle)ConfigProperties.GetValue<float>(TEXT("GravityScale"), 1.f);
+		const bool bUseGravityOverride = GetUseGravityOverride(ConfigProperties, false);
+		const TVec3<FRealSingle> GravityOverride = (TVec3<FRealSingle>)GetGravityOverride(ConfigProperties, FVector3f(0.f, 0.f, ClothingSimulationClothDefault::GravityZOverride));
+		const FRealSingle GravityScale = (FRealSingle)GetGravityScale(ConfigProperties, 1.f);
 		const FRealSingle GravityMultiplier = (FRealSingle)ClothingSimulationClothConsoleVariables::CVarGravityMultiplier.GetValueOnAnyThread();
 
 		return (Solver->IsClothGravityOverrideEnabled() && bUseGravityOverride ? GravityOverride : Solver->GetGravity() * GravityScale) * GravityMultiplier;
@@ -770,7 +860,13 @@ TConstArrayView<FRealSingle> FClothingSimulationCloth::GetWeightMapByName(const 
 	return LODData.IsValidIndex(LODIndex) ? LODData[LODIndex]->WeightMaps.FindRef(Name) : TConstArrayView<FRealSingle>();
 }
 
-TConstArrayView<FRealSingle> FClothingSimulationCloth::GetWeightMapByProperty(const FClothingSimulationSolver* Solver, const FString& Property) const
+FString FClothingSimulationCloth::GetPropertyString(const FClothingSimulationSolver* Solver, const FName& Property) const
+{
+	check(Config);
+	return Config->GetProperties(GetLODIndex(Solver)).GetStringValue(Property);
+}
+
+TConstArrayView<FRealSingle> FClothingSimulationCloth::GetWeightMapByProperty(const FClothingSimulationSolver* Solver, const FName& Property) const
 {
 	check(Config);
 	const FString PropertyString = Config->GetProperties(GetLODIndex(Solver)).GetStringValue(Property);
@@ -795,7 +891,7 @@ TConstArrayView<int32> FClothingSimulationCloth::GetFaceIntMapByName(const FClot
 	return LODData.IsValidIndex(LODIndex) ? LODData[LODIndex]->FaceIntMaps.FindRef(Name) : TConstArrayView<int32>();
 }
 
-TConstArrayView<int32> FClothingSimulationCloth::GetFaceIntMapByProperty(const FClothingSimulationSolver* Solver, const FString& Property) const
+TConstArrayView<int32> FClothingSimulationCloth::GetFaceIntMapByProperty(const FClothingSimulationSolver* Solver, const FName& Property) const
 {
 	check(Config);
 	const FString PropertyString = Config->GetProperties(GetLODIndex(Solver)).GetStringValue(Property);
@@ -832,6 +928,16 @@ TSet<FString> FClothingSimulationCloth::GetAllMorphTargetNames() const
 	for (int32 LODIndex = 0; LODIndex < LODData.Num(); ++LODIndex)
 	{
 		Names.Append(Mesh->GetAllMorphTargetNames(LODIndex));
+	}
+	return Names;
+}
+
+TSet<FName> FClothingSimulationCloth::GetAllAccessoryMeshNames() const
+{
+	TSet<FName> Names;
+	for (int32 LODIndex = 0; LODIndex < LODData.Num(); ++LODIndex)
+	{
+		Names.Append(Mesh->GetAllAccessoryMeshNames(LODIndex));
 	}
 	return Names;
 }
@@ -874,7 +980,7 @@ void FClothingSimulationCloth::Update(FClothingSimulationSolver* Solver)
 	LODIndex = bUseLODIndexOverride && LODData.IsValidIndex(LODIndexOverride) ? LODIndexOverride : Mesh->GetLODIndex();
 
 	// Update reference space transform from the mesh's reference bone transform  TODO: Add override in the style of LODIndexOverride
-	const FRigidTransform3 OldReferenceSpaceTransform = ReferenceSpaceTransform;
+	FRigidTransform3 OldReferenceSpaceTransform = ReferenceSpaceTransform; 
 	ReferenceSpaceTransform = Mesh->GetReferenceBoneTransform();
 	ReferenceSpaceTransform.SetScale3D(FVec3(1.f));
 
@@ -891,33 +997,35 @@ void FClothingSimulationCloth::Update(FClothingSimulationSolver* Solver)
 	// Update the source mesh skinned positions
 	const int32 PrevParticleRangeId = GetParticleRangeId(Solver, PrevLODIndex);
 	const int32 ParticleRangeId = GetParticleRangeId(Solver, LODIndex);
-	if (PrevParticleRangeId == INDEX_NONE || ParticleRangeId == INDEX_NONE)
+	if (PrevParticleRangeId == INDEX_NONE && ParticleRangeId == INDEX_NONE)
 	{
 		return;
 	}
 
 	// Retrieve config
 	check(Config);
-	const Softs::FCollectionPropertyFacade& ConfigProperties = Config->GetProperties(LODIndex);
+	const Softs::FCollectionPropertyFacade* const ConfigProperties = LODIndex == INDEX_NONE ? nullptr : &Config->GetProperties(LODIndex);
 	int32 CurrentLODMorphTargetIndex = INDEX_NONE;
 	float CurrentLODMorphTargetWeight = 0.f;
 	if (LODIndex != INDEX_NONE)
 	{
-		LODData[LODIndex]->UpdateCachedProperties(*Mesh, LODIndex, ConfigProperties);
+		LODData[LODIndex]->UpdateCachedProperties(*Mesh, LODIndex, *ConfigProperties);
 		CurrentLODMorphTargetIndex = LODData[LODIndex]->ActiveMorphTarget;
 		CurrentLODMorphTargetWeight = LODData[LODIndex]->ActiveMorphTargetWeight;
+		LODData[LODIndex]->UpdateAccessoryMeshes(Solver);
 	}
 
 	Mesh->Update(Solver, PrevLODIndex, LODIndex, PrevParticleRangeId, ParticleRangeId, CurrentLODMorphTargetIndex, CurrentLODMorphTargetWeight);
 
 	const int32 CoarseLODIndex = LODIndex != INDEX_NONE ? LODData[LODIndex]->SolverData.FindChecked(Solver).MultiResCoarseLODIndex : INDEX_NONE;
 	const int32 CoarseParticleRangeId = CoarseLODIndex != INDEX_NONE ? GetParticleRangeId(Solver, CoarseLODIndex) : INDEX_NONE;
-	if (CoarseLODIndex != INDEX_NONE)
+	if (CoarseParticleRangeId != INDEX_NONE)
 	{
 		LODData[CoarseLODIndex]->UpdateCachedProperties(*Mesh, CoarseLODIndex, Config->GetProperties(CoarseLODIndex));
 		LODData[CoarseLODIndex]->Enable(Solver, true);
 		// TODO: interpolate/ reset when LOD switching to enable multires
 		Mesh->Update(Solver, CoarseLODIndex, CoarseLODIndex, CoarseParticleRangeId, CoarseParticleRangeId, LODData[CoarseLODIndex]->ActiveMorphTarget, LODData[CoarseLODIndex]->ActiveMorphTargetWeight);
+		LODData[CoarseLODIndex]->UpdateAccessoryMeshes(Solver);
 	}
 
 	// LOD Switching
@@ -945,20 +1053,26 @@ void FClothingSimulationCloth::Update(FClothingSimulationSolver* Solver)
 			NumActiveDynamicParticles = LODData[LODIndex]->NumDynamicParticles;
 
 			// Wrap new LOD based on previous LOD if possible (can only do 1 level LOD at a time, and if previous LOD exists)
-			bNeedsReset = bNeedsReset || !Mesh->WrapDeformLOD(
-				PrevLODIndex,
-				LODIndex,
-				Solver->GetNormals(PrevParticleRangeId),
-				Solver->GetParticlePandInvMs(PrevParticleRangeId),
-				Solver->GetParticleVs(PrevParticleRangeId),
-				Solver->GetParticlePandInvMs(ParticleRangeId),
-				Solver->GetParticleXs(ParticleRangeId),
-				Solver->GetParticleVs(ParticleRangeId));
+			bNeedsReset = bNeedsReset || ParticleRangeId == INDEX_NONE || PrevParticleRangeId == INDEX_NONE ||
+				!Mesh->WrapDeformLOD(
+					PrevLODIndex,
+					LODIndex,
+					Solver->GetNormals(PrevParticleRangeId),
+					Solver->GetParticlePandInvMs(PrevParticleRangeId),
+					Solver->GetParticleVs(PrevParticleRangeId),
+					Solver->GetParticlePandInvMs(ParticleRangeId),
+					Solver->GetParticleXs(ParticleRangeId),
+					Solver->GetParticleVs(ParticleRangeId));
 
-			if(Solver->IsLegacySolver())
+			if (!bNeedsReset)
+			{
+				LODData[LODIndex]->ResetAccessoryMeshes(Solver);
+			}
+
+			if (Solver->IsLegacySolver())
 			{
 				// Update the wind velocity field for the new LOD mesh
-				Solver->SetWindAndPressureGeometry(GroupId, GetTriangleMesh(Solver), ConfigProperties, LODData[LODIndex]->WeightMaps);
+				Solver->SetWindAndPressureGeometry(GroupId, GetTriangleMesh(Solver), *ConfigProperties, LODData[LODIndex]->WeightMaps);
 			}
 		}
 		else
@@ -969,7 +1083,7 @@ void FClothingSimulationCloth::Update(FClothingSimulationSolver* Solver)
 	}
 
 	// Update Cloth group parameters  TODO: Cloth groups should exist as their own node object so that they can be used by several cloth objects
-	if (LODIndex != INDEX_NONE)
+	if (LODIndex != INDEX_NONE && ParticleRangeId != INDEX_NONE)
 	{
 		// TODO: Move all groupID updates out of the cloth update to allow to use of the same GroupId with different cloths
 
@@ -986,6 +1100,7 @@ void FClothingSimulationCloth::Update(FClothingSimulationSolver* Solver)
 		if (bNeedsReset)
 		{
 			// Make sure not to do any pre-sim transform just after a reset
+			OldReferenceSpaceTransform = ReferenceSpaceTransform;
 			OutLinearVelocityScale = FVec3f(1.f);
 			OutAngularVelocityScale = 1.f;
 			OutMaxVelocityScale = 1.f;
@@ -1000,7 +1115,7 @@ void FClothingSimulationCloth::Update(FClothingSimulationSolver* Solver)
 				Collider->ResetStartPose(Solver, this);
 			}
 
-			if (CoarseLODIndex != INDEX_NONE)
+			if (CoarseLODIndex != INDEX_NONE && CoarseParticleRangeId != INDEX_NONE)
 			{
 				LODData[CoarseLODIndex]->ResetStartPose(Solver);
 			}
@@ -1020,18 +1135,18 @@ void FClothingSimulationCloth::Update(FClothingSimulationSolver* Solver)
 		else
 		{
 			// Use the cloth config parameters
-			VelocityScaleSpace = (EChaosSoftsSimulationSpace)ConfigProperties.GetValue<int32>(TEXT("VelocityScaleSpace"), (int32)ClothingSimulationClothDefault::VelocityScaleSpace);
-			OutLinearVelocityScale = ConfigProperties.GetValue<FVector3f>(TEXT("LinearVelocityScale"), FVector3f(ClothingSimulationClothDefault::VelocityScale));
-			OutAngularVelocityScale = ConfigProperties.GetValue<float>(TEXT("AngularVelocityScale"), ClothingSimulationClothDefault::VelocityScale);
-			OutMaxVelocityScale = ConfigProperties.GetValue<float>(TEXT("MaxVelocityScale"), ClothingSimulationClothDefault::MaxVelocityScale);
-			MaxLinearVelocity = ConfigProperties.GetValue<FVector3f>(TEXT("MaxLinearVelocity"), MaxLinearVelocity);
-			MaxLinearAcceleration = ConfigProperties.GetValue<FVector3f>(TEXT("MaxLinearAcceleration"), MaxLinearAcceleration);
-			MaxAngularVelocity = ConfigProperties.GetValue<float>(TEXT("MaxAngularVelocity"), MaxAngularVelocity);
-			MaxAngularAcceleration = ConfigProperties.GetValue<float>(TEXT("MaxAngularAcceleration"), MaxAngularAcceleration);
+			VelocityScaleSpace = (EChaosSoftsSimulationSpace)GetVelocityScaleSpace(*ConfigProperties, (int32)ClothingSimulationClothDefault::VelocityScaleSpace);
+			OutLinearVelocityScale = GetLinearVelocityScale(*ConfigProperties, FVector3f(ClothingSimulationClothDefault::VelocityScale));
+			OutAngularVelocityScale = GetAngularVelocityScale(*ConfigProperties, ClothingSimulationClothDefault::VelocityScale);
+			OutMaxVelocityScale = GetMaxVelocityScale(*ConfigProperties, ClothingSimulationClothDefault::MaxVelocityScale);
+			MaxLinearVelocity = GetMaxLinearVelocity(*ConfigProperties, MaxLinearVelocity);
+			MaxLinearAcceleration = GetMaxLinearAcceleration(*ConfigProperties, MaxLinearAcceleration);
+			MaxAngularVelocity = GetMaxAngularVelocity(*ConfigProperties, MaxAngularVelocity);
+			MaxAngularAcceleration = GetMaxAngularAcceleration(*ConfigProperties, MaxAngularAcceleration);
 		}
 
 		// NOTE: Force-based solver doesn't actually use FictitiousAngularScale here. It gets it from the property collection directly.
-		const FRealSingle FictitiousAngularScale = ConfigProperties.GetValue<float>(TEXT("FictitiousAngularScale"), ClothingSimulationClothDefault::FictitiousAngularScale);
+		const FRealSingle FictitiousAngularScale = GetFictitiousAngularScale(*ConfigProperties, ClothingSimulationClothDefault::FictitiousAngularScale);
 		Solver->SetReferenceVelocityScale(
 			GroupId,
 			OldReferenceSpaceTransform,
@@ -1057,8 +1172,8 @@ void FClothingSimulationCloth::Update(FClothingSimulationSolver* Solver)
 		}
 		if (!Solver->IsLegacySolver())
 		{
-			Solver->SetProperties(ParticleRangeId, ConfigProperties, LODData[LODIndex]->WeightMaps);
-			if (CoarseLODIndex != INDEX_NONE)
+			Solver->SetProperties(ParticleRangeId, *ConfigProperties, LODData[LODIndex]->WeightMaps);
+			if (CoarseLODIndex != INDEX_NONE && CoarseParticleRangeId != INDEX_NONE)
 			{
 				Solver->SetProperties(CoarseParticleRangeId, Config->GetProperties(CoarseLODIndex), LODData[CoarseLODIndex]->WeightMaps);
 			}
@@ -1072,15 +1187,15 @@ void FClothingSimulationCloth::Update(FClothingSimulationSolver* Solver)
 			Solver->SetGravity(GroupId, GetGravity(Solver));
 
 			// External forces (legacy wind+field)
-			const bool bUsePointBasedWindModel = ConfigProperties.GetValue<bool>(TEXT("UsePointBasedWindModel"));
+			const bool bUsePointBasedWindModel = GetUsePointBasedWindModel(*ConfigProperties, false);
 			Solver->AddExternalForces(GroupId, bUsePointBasedWindModel);
 
 			const bool bPointBasedWindDisablesAccurateWind = ClothingSimulationClothConsoleVariables::CVarLegacyDisablesAccurateWind.GetValueOnAnyThread();
 			const bool bEnableAerodynamics = !(bUsePointBasedWindModel && bPointBasedWindDisablesAccurateWind);
-			Solver->SetWindAndPressureProperties(GroupId, ConfigProperties, LODData[LODIndex]->WeightMaps, bEnableAerodynamics);
+			Solver->SetWindAndPressureProperties(GroupId, *ConfigProperties, LODData[LODIndex]->WeightMaps, bEnableAerodynamics);
 
 			constexpr float WorldScale = 100.f;  // VelocityField wind is in m/s in the config (same as the wind unit), but cm/s in the solver  TODO: Cleanup the Solver SetWindVelocity functions to be consistent with the unit
-			const FVec3f WindVelocity = ConfigProperties.GetValue<FVector3f>(TEXT("WindVelocity")) * WorldScale;
+			const FVec3f WindVelocity = Softs::FVelocityAndPressureField::GetWindVelocity(*ConfigProperties, FVector3f(0.f)) * WorldScale;
 			Solver->SetWindVelocity(GroupId, WindVelocity + Solver->GetWindVelocity());
 
 			// Update general solver properties
@@ -1089,14 +1204,14 @@ void FClothingSimulationCloth::Update(FClothingSimulationSolver* Solver)
 			const FReal LocalSpaceScaleInv = 1. / LocalSpaceScale;
 			const Softs::FSolverReal MeshScale = Mesh->GetScale() * LocalSpaceScaleInv;
 
-			const FRealSingle DampingCoefficient = ConfigProperties.GetValue<float>(TEXT("DampingCoefficient"), ClothingSimulationClothDefault::DampingCoefficient);
-			const FRealSingle LocalDampingCoefficient = ConfigProperties.GetValue<float>(TEXT("LocalDampingCoefficient"));
-			const FRealSingle CollisionThickness = ConfigProperties.GetValue<float>(TEXT("CollisionThickness"), ClothingSimulationClothDefault::CollisionThickness);
-			const FRealSingle FrictionCoefficient = ConfigProperties.GetValue<float>(TEXT("FrictionCoefficient"), ClothingSimulationClothDefault::FrictionCoefficient);
+			const FRealSingle DampingCoefficient = GetDampingCoefficient(*ConfigProperties, ClothingSimulationClothDefault::DampingCoefficient);
+			const FRealSingle LocalDampingCoefficient = GetLocalDampingCoefficient(*ConfigProperties, ClothingSimulationClothDefault::LocalDampingCoefficient);
+			const FRealSingle CollisionThickness = GetCollisionThickness(*ConfigProperties, ClothingSimulationClothDefault::CollisionThickness);
+			const FRealSingle FrictionCoefficient = GetFrictionCoefficient(*ConfigProperties, ClothingSimulationClothDefault::FrictionCoefficient);
 			Solver->SetProperties(GroupId, DampingCoefficient, LocalDampingCoefficient, CollisionThickness * MeshScale, FrictionCoefficient);
 
 			// Update use of continuous collision detection
-			const bool bUseCCD = ConfigProperties.GetValue<bool>(TEXT("UseCCD"));
+			const bool bUseCCD = GetUseCCD(*ConfigProperties, false);
 			Solver->SetUseCCD(GroupId, bUseCCD);
 		}
 
@@ -1117,6 +1232,24 @@ void FClothingSimulationCloth::Update(FClothingSimulationSolver* Solver)
 		for (TUniquePtr<FLODData>& LODDatum : LODData)
 		{
 			LODDatum->Update(Solver, this);
+		}
+	}
+
+	if (bResetRestLengthsFromMorphTarget)
+	{
+		check(!Solver->IsLegacySolver()); // Otherwise need to handle particle offsets
+		for (int32 Index = 0; Index < LODData.Num(); ++Index)
+		{
+			const int32 CurrParticleRangeId = GetParticleRangeId(Solver, Index);
+			TArray<Softs::FSolverVec3> RestLengthPositions(Mesh->GetPositions(Index));
+			TArray<Softs::FSolverVec3> RestLengthNormals(Mesh->GetNormals(Index));
+			const int32 MorphTargetIndex = Mesh->FindMorphTargetByName(Index, ResetRestLengthsMorphTargetName);
+			if (MorphTargetIndex != INDEX_NONE)
+			{
+				Mesh->ApplyMorphTarget(Index, MorphTargetIndex, 1.f, RestLengthPositions, RestLengthNormals);
+			}
+			FClothConstraints& ClothConstraints = Solver->GetClothConstraints(CurrParticleRangeId);
+			ClothConstraints.ResetRestLengths(RestLengthPositions, Config->GetProperties(Index), LODData[Index]->WeightMaps);
 		}
 	}
 
@@ -1141,6 +1274,7 @@ void FClothingSimulationCloth::Update(FClothingSimulationSolver* Solver)
 #endif
 	bNeedsTeleport = false;
 	bNeedsReset = false;
+	bResetRestLengthsFromMorphTarget = false;
 }
 
 void FClothingSimulationCloth::PostUpdate(FClothingSimulationSolver* Solver)
@@ -1161,6 +1295,24 @@ void FClothingSimulationCloth::UpdateFromCache(const FClothingSimulationCacheDat
 	{
 		ReferenceSpaceTransform = *CachedReferenceSpaceTransform;
 		ReferenceSpaceTransform.SetScale3D(FVec3(1.f));
+	}
+}
+
+void FClothingSimulationCloth::ApplyPreSimulationTransforms(FClothingSimulationSolver* Solver, const Softs::FSolverVec3& DeltaLocalSpaceLocation, const Softs::FSolverRigidTransform3& GroupSpaceTransform, const Softs::FSolverReal DeltaTime)
+{
+	const int32 LODIndex = LODIndices.FindChecked(Solver);
+	if (LODIndex != INDEX_NONE)
+	{
+		LODData[LODIndex]->ApplyPreSimulationTransformsToAccessoryMeshes(Solver, DeltaLocalSpaceLocation, GroupSpaceTransform, DeltaTime);
+	}
+}
+
+void FClothingSimulationCloth::PreSubstep(FClothingSimulationSolver* Solver, const Softs::FSolverReal InterpolationAlpha)
+{
+	const int32 LODIndex = LODIndices.FindChecked(Solver);
+	if (LODIndex != INDEX_NONE)
+	{
+		LODData[LODIndex]->PreSubstepAccessoryMeshes(Solver, InterpolationAlpha);
 	}
 }
 
@@ -1194,6 +1346,78 @@ TConstArrayView<Softs::FSolverVec3> FClothingSimulationCloth::GetAnimationNormal
 	const int32 LODIndex = LODIndices.FindChecked(Solver);
 	check(GetParticleRangeId(Solver, LODIndex) != INDEX_NONE);
 	return TConstArrayView<Softs::FSolverVec3>(Solver->GetAnimationNormals(GetParticleRangeId(Solver, LODIndex)), GetNumParticles(LODIndex));
+}
+
+bool FClothingSimulationCloth::AccessoryMeshExists(const FClothingSimulationSolver* Solver, const FName& AccessoryMeshName) const
+{
+	check(Solver);
+	const int32 LODIndex = LODIndices.FindChecked(Solver);
+	if (LODData.IsValidIndex(LODIndex))
+	{
+		const FLODData::FSolverData& SolverDatum = LODData[LODIndex]->SolverData.FindChecked(Solver);
+		return SolverDatum.AccessoryMeshData.Find(AccessoryMeshName) != nullptr;
+	}
+	return false;
+}
+
+TConstArrayView<Softs::FSolverVec3> FClothingSimulationCloth::GetAccessoryMeshPositions(const FClothingSimulationSolver* Solver, const FName& AccessoryMeshName) const
+{
+	check(Solver);
+	const int32 LODIndex = LODIndices.FindChecked(Solver);
+	if (LODData.IsValidIndex(LODIndex))
+	{
+		const FLODData::FSolverData& SolverDatum = LODData[LODIndex]->SolverData.FindChecked(Solver);
+		if (const FClothingAccessoryMeshData* const AccessoryMesh = SolverDatum.AccessoryMeshData.Find(AccessoryMeshName))
+		{
+			return TConstArrayView<Softs::FSolverVec3>(AccessoryMesh->GetAnimationPositions());
+		}
+	}
+	return TConstArrayView<Softs::FSolverVec3>();
+}
+
+TConstArrayView<Softs::FSolverVec3> FClothingSimulationCloth::GetOldAccessoryMeshPositions(const FClothingSimulationSolver* Solver, const FName& AccessoryMeshName) const
+{
+	check(Solver);
+	const int32 LODIndex = LODIndices.FindChecked(Solver);
+	if (LODData.IsValidIndex(LODIndex))
+	{
+		const FLODData::FSolverData& SolverDatum = LODData[LODIndex]->SolverData.FindChecked(Solver);
+		if (const FClothingAccessoryMeshData* const AccessoryMesh = SolverDatum.AccessoryMeshData.Find(AccessoryMeshName))
+		{
+			return TConstArrayView<Softs::FSolverVec3>(AccessoryMesh->GetOldAnimationPositions());
+		}
+	}
+	return TConstArrayView<Softs::FSolverVec3>();
+}
+
+TConstArrayView<Softs::FSolverVec3> FClothingSimulationCloth::GetAccessoryMeshNormals(const FClothingSimulationSolver* Solver, const FName& AccessoryMeshName) const
+{
+	check(Solver);
+	const int32 LODIndex = LODIndices.FindChecked(Solver);
+	if (LODData.IsValidIndex(LODIndex))
+	{
+		const FLODData::FSolverData& SolverDatum = LODData[LODIndex]->SolverData.FindChecked(Solver);
+		if (const FClothingAccessoryMeshData* const AccessoryMesh = SolverDatum.AccessoryMeshData.Find(AccessoryMeshName))
+		{
+			return TConstArrayView<Softs::FSolverVec3>(AccessoryMesh->GetAnimationNormals());
+		}
+	}
+	return TConstArrayView<Softs::FSolverVec3>();
+}
+
+TConstArrayView<Softs::FSolverVec3> FClothingSimulationCloth::GetAccessoryMeshVelocities(const FClothingSimulationSolver* Solver, const FName& AccessoryMeshName) const
+{
+	check(Solver);
+	const int32 LODIndex = LODIndices.FindChecked(Solver);
+	if (LODData.IsValidIndex(LODIndex))
+	{
+		const FLODData::FSolverData& SolverDatum = LODData[LODIndex]->SolverData.FindChecked(Solver);
+		if (const FClothingAccessoryMeshData* const AccessoryMesh = SolverDatum.AccessoryMeshData.Find(AccessoryMeshName))
+		{
+			return TConstArrayView<Softs::FSolverVec3>(AccessoryMesh->GetAnimationVelocities());
+		}
+	}
+	return TConstArrayView<Softs::FSolverVec3>();
 }
 
 TConstArrayView<Softs::FSolverVec3> FClothingSimulationCloth::GetParticlePositions(const FClothingSimulationSolver* Solver) const

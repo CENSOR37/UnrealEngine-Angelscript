@@ -7,7 +7,7 @@
 *		BIT ID    | USE
 *		[0]       | sandbox bit (bit to be use by any rendering passes, but must be properly reset to 0 after using)
 *		[1]       | unallocated
-*		[2]       | Distance Field Representation
+*		[2]       | Ray Tracing Representation
 *		[3]       | Temporal AA mask for translucent object.
 *		[4]       | Lighting channels
 *		[5]       | Lighting channels
@@ -19,7 +19,7 @@
 */
 #define STENCIL_SANDBOX_BIT_ID							0
 // Must match usf
-#define STENCIL_DISTANCE_FIELD_REPRESENTATION_BIT_ID	2
+#define STENCIL_RAY_TRACING_REPRESENTATION_BIT_ID		2
 #define STENCIL_TEMPORAL_RESPONSIVE_AA_BIT_ID			3
 #define STENCIL_LIGHTING_CHANNELS_BIT_ID				4
 #define STENCIL_RECEIVE_DECAL_BIT_ID					7
@@ -55,8 +55,8 @@
 // [Mobile Deferred only]
 // Store shading model into stencil [1-2] bits
 #define GET_STENCIL_MOBILE_SM_MASK(Value)			uint8(((Value) & 0x3) << 1)
-#define STENCIL_MOBILE_DEFAULTLIT_MASK				uint8(1 << 2)
-#define STENCIL_MOBILE_REFLECTIVE_MASK				uint8(1 << 1)
+#define STENCIL_MOBILE_SHADINGMODELS_BIT_ID			1
+#define STENCIL_MOBILE_DEFAULTLIT_BIT_ID			2
 
 // [Mobile Forward only]
 // Cast contact shadow mask - bit 4 / Must match shader (ScreenSpaceShadows.usf)

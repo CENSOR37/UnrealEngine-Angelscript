@@ -10,23 +10,33 @@
 #include "Templates/TypeCompatibleBytes.h"
 #include "VVMMarkStack.h"
 #include "VerseVM/VVMFloat.h"
+
 #include <cinttypes>
 
 class UObject;
+class FJsonObject;
+class FJsonValue;
 
 namespace Verse
 {
 enum class EValueStringFormat;
+enum class EValueJSONFormat;
+enum class EVisitState;
+struct FAccessContext;
+struct FAllocationContext;
+struct FRunningContext;
+struct FOp;
+struct FOpResult;
 struct FPlaceholder;
 struct VCell;
 struct VContext;
 struct VFrame;
 struct VInt;
-struct FAccessContext;
-struct FAllocationContext;
 struct VPlaceholder;
 struct VSuspension;
-struct FOpResult;
+struct VTask;
+struct VRef;
+using VerseVMToJsonCallback = TFunction<TSharedPtr<FJsonValue>(FRunningContext Context, VValue Value, EValueJSONFormat Format, TMap<const void*, EVisitState>& VisitedObjects, uint32 RecursionDepth, FJsonObject* Defs)>;
 
 enum class ECompares : uint8
 {
@@ -38,7 +48,7 @@ enum class ECompares : uint8
 struct VValue
 {
 	// Default constructor: initializes to an uninitialized sentry value.
-	VValue()
+	constexpr VValue()
 		: EncodedBits(UninitializedValue)
 	{
 	}
@@ -74,12 +84,22 @@ struct VValue
 		return FromInt32(static_cast<int32>(0xeffec7));
 	}
 
+	static VValue CreateFieldMarker()
+	{
+		return FromInt32(static_cast<int32>(0xc2ea7e));
+	}
+
+	static VValue ConstructedMarker()
+	{
+		return FromInt32(static_cast<int32>(0x5e7));
+	}
+
 	// Copy constructor/assignment operator
-	VValue(const VValue& Copyee)
+	constexpr VValue(const VValue& Copyee)
 		: EncodedBits(Copyee.EncodedBits)
 	{
 	}
-	VValue& operator=(const VValue& Copyee)
+	constexpr VValue& operator=(const VValue& Copyee)
 	{
 		EncodedBits = Copyee.EncodedBits;
 		return *this;
@@ -93,13 +113,13 @@ struct VValue
 	// Note: This is what you want if you want a deep equality check.
 	// This will return true if left and/or right are placeholders.
 	template <typename HandlePlaceholderFunction>
-	static ECompares Equal(FAllocationContext Context, VValue Left, VValue Right, HandlePlaceholderFunction HandlePlaceholder);
+	AUTORTFM_INFER static ECompares Equal(FAllocationContext Context, VValue Left, VValue Right, HandlePlaceholderFunction HandlePlaceholder);
 
 	// This may return a placeholder which is suspended upon as a FOpResult::Block result would be.
 	static VValue Melt(FAllocationContext Context, VValue Value);
-	static FOpResult Freeze(FAllocationContext Context, VValue Value);
+	static FOpResult Freeze(FAllocationContext Context, VValue Value, VTask*, FOp* AwaitPC);
 
-	static VValue Decode(uint64 EncodedBits)
+	static constexpr VValue Decode(uint64 EncodedBits)
 	{
 		VValue Result;
 		Result.EncodedBits = EncodedBits;
@@ -131,6 +151,20 @@ struct VValue
 		return *BitCast<VPlaceholder*>(EncodedBits & ~PlaceholderTag);
 	}
 
+	VRef* ExtractTransparentRef() const
+	{
+		if ((EncodedBits & NonCellTagMask) == TransparentRefTag)
+		{
+			return BitCast<VRef*>(EncodedBits & ~TransparentRefTag);
+		}
+		return nullptr;
+	}
+
+	static VValue TransparentRef(VRef& Ref)
+	{
+		return VValue::Decode(BitCast<uint64>(&Ref) | TransparentRefTag);
+	}
+
 	bool IsInt32() const { return (EncodedBits & NumberTagMask) == Int32Tag; }
 	bool IsUint32() const;
 	uint32 AsUint32() const;
@@ -159,10 +193,7 @@ struct VValue
 		{
 			return reinterpret_cast<VCell*>(&AsPlaceholder());
 		}
-		else
-		{
-			return nullptr;
-		}
+		return nullptr;
 	}
 
 	template <typename ObjectType>
@@ -219,8 +250,10 @@ struct VValue
 
 	void EnqueueSuspension(FAccessContext Context, VSuspension& Suspension);
 
-	COREUOBJECT_API void AppendToString(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth = 0) const;
+	COREUOBJECT_API void AppendToString(FAllocationContext Context, FUtf8StringBuilderBase& Builder, EValueStringFormat Format, TSet<const void*>& VisitedObjects, uint32 RecursionDepth = 0) const;
 	COREUOBJECT_API FUtf8String ToString(FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth = 0) const;
+	COREUOBJECT_API TSharedPtr<FJsonValue> ToJSON(FRunningContext Context, EValueJSONFormat Format, TMap<const void*, EVisitState>& VisitedObjects, const VerseVMToJsonCallback& Callback, uint32 RecursionDepth = 0, FJsonObject* Defs = nullptr);
+	COREUOBJECT_API VValue FromJSON(FRunningContext Context, const FJsonValue& JsonValue, EValueJSONFormat Format);
 
 	static VValue Char(uint8 V)
 	{
@@ -249,6 +282,11 @@ struct VValue
 		return static_cast<UTF32CHAR>(EncodedBits >> NumLowerEncodingBits);
 	}
 
+	static void AutoRTFMAssignFromOpenToClosed(VValue& Closed, const VValue& Open)
+	{
+		Closed = Open;
+	}
+
 private:
 	friend struct VRestValue;
 
@@ -264,7 +302,7 @@ private:
 		} Bits;
 	};
 
-	static VValue Root(uint16 SplitDepth)
+	static constexpr VValue Root(uint16 SplitDepth)
 	{
 		VValue Result = VValue::Decode(RootTag | (static_cast<uint64>(SplitDepth) << 32));
 		return Result;
@@ -311,7 +349,7 @@ public:
 	// 0bX011... UObject
 	// 0b0100... char8
 	// 0b0101... char32
-	// 0b0110... unused
+	// 0b0110... transparent VRef
 	// 0b0111... unused
 	// 0b1XXX... unused (except for 0xb1011)
 
@@ -336,6 +374,7 @@ public:
 	static constexpr uint64 UObjectTag = 0x3ull;
 	static constexpr uint64 CharTag = 0x4ull;
 	static constexpr uint64 Char32Tag = 0x5ull;
+	static constexpr uint64 TransparentRefTag = 06ull;
 };
 
 } // namespace Verse

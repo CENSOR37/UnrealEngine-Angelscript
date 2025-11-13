@@ -26,7 +26,12 @@ public:
 	FSharedMutex(const FSharedMutex&) = delete;
 	FSharedMutex& operator=(const FSharedMutex&) = delete;
 
-	inline bool TryLock()
+	[[nodiscard]] inline bool IsLocked() const
+	{
+		return !!(State.load(std::memory_order_relaxed) & IsLockedFlag);
+	}
+
+	[[nodiscard]] inline bool TryLock()
 	{
 		uint32 Expected = State.load(std::memory_order_relaxed);
 		return !(Expected & (IsLockedFlag | SharedLockCountMask)) &&
@@ -56,12 +61,23 @@ public:
 		WakeWaitingThreads(LastState);
 	}
 
-	inline bool TryLockShared()
+	[[nodiscard]] inline bool IsLockShared() const
+	{
+		return !!(State.load(std::memory_order_relaxed) & SharedLockCountMask);
+	}
+
+	[[nodiscard]] inline bool TryLockShared()
 	{
 		uint32 Expected = State.load(std::memory_order_relaxed);
-		return !(Expected & (IsLockedFlag | MayHaveWaitingLockFlag)) &&
-			State.compare_exchange_strong(Expected, Expected + (1 << SharedLockCountShift),
-				std::memory_order_acquire, std::memory_order_relaxed);
+		while (LIKELY(!(Expected & (IsLockedFlag | MayHaveWaitingLockFlag))))
+		{
+			if (LIKELY(State.compare_exchange_weak(Expected, Expected + (1 << SharedLockCountShift),
+					std::memory_order_acquire, std::memory_order_relaxed)))
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	inline void LockShared()
@@ -95,8 +111,9 @@ private:
 	UE_API void WakeWaitingThread();
 	UE_API void WakeWaitingThreads(uint32 LastState);
 
-	const void* GetLockAddress() const;
 	const void* GetSharedLockAddress() const;
+
+	struct FParams;
 
 	static constexpr uint32 IsLockedFlag = 1 << 0;
 	static constexpr uint32 MayHaveWaitingLockFlag = 1 << 1;

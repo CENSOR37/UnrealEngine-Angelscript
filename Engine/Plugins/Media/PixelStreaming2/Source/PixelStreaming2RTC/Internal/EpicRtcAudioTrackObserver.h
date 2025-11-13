@@ -9,37 +9,37 @@
 
 #include "EpicRtcAudioTrackObserver.generated.h"
 
+#define UE_API PIXELSTREAMING2RTC_API
+
 UINTERFACE(MinimalAPI)
 class UPixelStreaming2AudioTrackObserver : public UInterface
 {
 	GENERATED_BODY()
 };
 
-class PIXELSTREAMING2RTC_API IPixelStreaming2AudioTrackObserver
+class IPixelStreaming2AudioTrackObserver
 {
 	GENERATED_BODY()
 
 public:
 	virtual void OnAudioTrackMuted(EpicRtcAudioTrackInterface* AudioTrack, EpicRtcBool bIsMuted) = 0;
 	virtual void OnAudioTrackFrame(EpicRtcAudioTrackInterface* AudioTrack, const EpicRtcAudioFrame& Frame) = 0;
-	virtual void OnAudioTrackRemoved(EpicRtcAudioTrackInterface* AudioTrack) = 0;
 	virtual void OnAudioTrackState(EpicRtcAudioTrackInterface* AudioTrack, const EpicRtcTrackState State) = 0;
 };
 
 namespace UE::PixelStreaming2
 {
-	class PIXELSTREAMING2RTC_API FEpicRtcAudioTrackObserver : public EpicRtcAudioTrackObserverInterface
+	class FEpicRtcAudioTrackObserver : public EpicRtcAudioTrackObserverInterface
 	{
 	public:
-		FEpicRtcAudioTrackObserver(TObserverVariant<IPixelStreaming2AudioTrackObserver> UserObserver);
+		UE_API FEpicRtcAudioTrackObserver(TObserverVariant<IPixelStreaming2AudioTrackObserver> UserObserver);
 		virtual ~FEpicRtcAudioTrackObserver() = default;
 
 	private:
 		// Begin EpicRtcAudioTrackObserverInterface
-		virtual void OnAudioTrackMuted(EpicRtcAudioTrackInterface* AudioTrack, EpicRtcBool bIsMuted) override;
-		virtual void OnAudioTrackFrame(EpicRtcAudioTrackInterface* AudioTrack, const EpicRtcAudioFrame& Frame) override;
-		virtual void OnAudioTrackRemoved(EpicRtcAudioTrackInterface* AudioTrack) override;
-		virtual void OnAudioTrackState(EpicRtcAudioTrackInterface* AudioTrack, const EpicRtcTrackState State) override;
+		UE_API virtual void OnAudioTrackMuted(EpicRtcAudioTrackInterface* AudioTrack, EpicRtcBool bIsMuted) override;
+		UE_API virtual void OnAudioTrackFrame(EpicRtcAudioTrackInterface* AudioTrack, const EpicRtcAudioFrame& Frame) override;
+		UE_API virtual void OnAudioTrackState(EpicRtcAudioTrackInterface* AudioTrack, const EpicRtcTrackState State) override;
 		// End EpicRtcAudioTrackObserverInterface
 
 	public:
@@ -51,3 +51,5 @@ namespace UE::PixelStreaming2
 		TObserverVariant<IPixelStreaming2AudioTrackObserver> UserObserver;
 	};
 } // namespace UE::PixelStreaming2
+
+#undef UE_API

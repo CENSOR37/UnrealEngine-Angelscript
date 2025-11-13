@@ -38,6 +38,8 @@
 #include "UObject/NameTypes.h"
 #include "UObject/UObjectIterator.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DumpMaterialExpressionsCommandlet)
+
 DEFINE_LOG_CATEGORY_STATIC(LogDumpMaterialExpressionsCommandlet, Log, All);
 
 FString GetFormattedText(const FString& InText)
@@ -104,7 +106,7 @@ void WriteOutMaterialExpressions(FDiagnosticTableWriterCSV& CsvFile)
 			{
 				const bool bClassDeprecated = Class->HasAnyClassFlags(CLASS_Deprecated);
 				const bool bControlFlow = Class->HasMetaData("MaterialControlFlow");
-				const bool bNewHLSLGenerator = Class->HasMetaData("MaterialNewHLSLGenerator");
+				const bool bNewHLSLGenerator = Class->HasMetaData("NewMaterialTranslator");
 
 				// If the expression is listed in the material node creation dropdown menu
 				// See class exclusions in:

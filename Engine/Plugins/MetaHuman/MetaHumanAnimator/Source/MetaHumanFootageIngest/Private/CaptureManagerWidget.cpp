@@ -40,6 +40,9 @@
 #include "Features/IModularFeatures.h"
 #include "MetaHumanFaceTrackerInterface.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CaptureManagerWidget)
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 
 namespace
 {
@@ -858,9 +861,10 @@ void SCaptureManagerWidget::GenerateToolbar()
 
 void SCaptureManagerWidget::InitToolMenuContext(struct FToolMenuContext& InMenuContext)
 {
-	UCaptureManagerEditorContext* Context = NewObject<UCaptureManagerEditorContext>();
+	// Keep the object alive until we call AddObject, which will then add it to a UPROPERTY, keeping it alive.
+	TStrongObjectPtr<UCaptureManagerEditorContext> Context(NewObject<UCaptureManagerEditorContext>());
 	Context->CaptureManagerWidget = SharedThis(this);
-	InMenuContext.AddObject(Context);
+	InMenuContext.AddObject(Context.Get());
 }
 
 FName SCaptureManagerWidget::GetToolkitFName() const
@@ -1709,5 +1713,7 @@ ECheckBoxState SCaptureManagerWidget::GetShowOtherDevelopersCheckState() const
 
 	return CheckBoxState;
 }
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 #undef LOCTEXT_NAMESPACE

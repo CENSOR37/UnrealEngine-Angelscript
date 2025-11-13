@@ -35,6 +35,7 @@
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SComboButton.h"
 #include "Widgets/Input/SSearchBox.h"
+#include "Widgets/Input/SSegmentedControl.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Layout/SSpacer.h"
 #include "Widgets/Layout/SSplitter.h"
@@ -45,6 +46,9 @@
 #include "SPositiveActionButton.h"
 
 #define LOCTEXT_NAMESPACE "BindingPanel"
+
+bool CVar_MVVMViewBindingFilterMode_Enable = false;
+FAutoConsoleVariableRef CVar_MVVMViewBindingFilterMode(TEXT("MVVM.ViewBinding.FilterMode.Enable"), CVar_MVVMViewBindingFilterMode_Enable, TEXT(""));
 
 namespace UE::MVVM
 {
@@ -106,6 +110,13 @@ void SBindingsPanel::Construct(const FArguments& InArgs, TSharedPtr<FWidgetBluep
 
 	UWidgetBlueprint* WidgetBlueprint = WidgetBlueprintEditor->GetWidgetBlueprintObj();
 	check(WidgetBlueprint);
+
+	const UMVVMDeveloperProjectSettings* MVVMSettings = GetDefault<UMVVMDeveloperProjectSettings>();
+	const bool NeedToRequestView = MVVMSettings->bAllowBindingEditingWithoutViewModel;
+	if (NeedToRequestView)
+	{	//Make a view available from start without waiting for a view model to be added.
+		GEditor->GetEditorSubsystem<UMVVMEditorSubsystem>()->RequestView(WidgetBlueprint);
+	}
 
 	UMVVMWidgetBlueprintExtension_View* MVVMExtensionPtr = UMVVMWidgetBlueprintExtension_View::GetExtension<UMVVMWidgetBlueprintExtension_View>(WidgetBlueprint);
 	MVVMExtension = MVVMExtensionPtr;
@@ -257,6 +268,11 @@ void SBindingsPanel::OnBindingListSelectionChanged(TConstArrayView<FBindingsSele
 		TUnion<UObject*, TSharedPtr<FStructOnScope>> EmptyObjectOrStruct;
 		SetDetailsView(EmptyObjectOrStruct);
 	}
+}
+
+bool SBindingsPanel::IsFilterModeEnabled() const
+{
+	return CVar_MVVMViewBindingFilterMode_Enable;
 }
 
 void SBindingsPanel::SetDetailsView(TUnion<UObject*, TSharedPtr<FStructOnScope>> ObjectOrStruct, const FText& ErrorMessage)
@@ -444,7 +460,7 @@ FText SBindingsPanel::GetAddBindingText() const
 	if (TSharedPtr<FWidgetBlueprintEditor> WidgetEditor = WeakBlueprintEditor.Pin())
 	{
 		if (AddBindingMode == EAddBindingMode::Selected)
-			{
+		{
 			const TSet<FWidgetReference>& SelectedWidgets = WidgetEditor->GetSelectedWidgets();
 			int32 NumberOfWidgetSelected = SelectedWidgets.Num();
 			if (NumberOfWidgetSelected > 1)
@@ -937,6 +953,30 @@ TSharedRef<SWidget> SBindingsPanel::GenerateEditViewWidget()
 			SearchTextWidget
 		];
 
+	TSharedRef<SWidget> FilterWidget = SNullWidget::NullWidget;
+	if (BindingsList && IsFilterModeEnabled())
+	{
+		FilterWidget = SNew(SSegmentedControl<SBindingsList::EFilterMode>)
+						.Value(BindingsList.ToSharedRef(), &SBindingsList::GetActiveFilterMode)
+						.OnValueChanged(BindingsList.ToSharedRef(), &SBindingsList::OnActiveFilterModeChanged)
+						+ SSegmentedControl<SBindingsList::EFilterMode>::Slot(SBindingsList::EFilterMode::All)
+						.Icon(FAppStyle::GetBrush("Icons.Link"))
+						.ToolTip(LOCTEXT("BindingPanelAllFilterModeToolTip", "All bindings"))
+						+ SSegmentedControl<SBindingsList::EFilterMode>::Slot(SBindingsList::EFilterMode::Viewmodel)
+						.Icon(FMVVMEditorStyle::Get().GetBrush("BlueprintView.TabIcon"))
+						.ToolTip(LOCTEXT("BindingPanelViewModelFilterModeToolTip", "ViewModel bindings"))
+						+ SSegmentedControl<SBindingsList::EFilterMode>::Slot(SBindingsList::EFilterMode::Verse)
+						.Icon(FMVVMEditorStyle::Get().GetBrush("BindingView.VerseBinding"))
+						.ToolTip(LOCTEXT("BindingPanelVerseFilterModeToolTip", "Verse bindings"));
+	}
+
+	BindingPanelToolBar->AddSlot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		[
+			FilterWidget
+		];
+
 	// Reset the toolbar builder and insert widgets to the right of the search bar
 	ToolbarBuilderGlobal = FSlimHorizontalToolBarBuilder(TSharedPtr<const FUICommandList>(), FMultiBoxCustomization::None);
 	ToolbarBuilderGlobal.AddWidget(SNew(SSpacer), NAME_None, true, HAlign_Right);
@@ -1153,6 +1193,13 @@ FReply SBindingsPanel::HandleCreateViewModelClicked()
 
 EVisibility SBindingsPanel::GetViewModelMessageVisibility() const
 {
+	//Don't display the message about requiring viewmodels if viewmodels are actually not necessary.
+	const UMVVMDeveloperProjectSettings* MVVMSettings = GetDefault<UMVVMDeveloperProjectSettings>();
+	if (MVVMSettings->bAllowBindingEditingWithoutViewModel)
+	{
+		return EVisibility::Collapsed;
+	}
+
 	if (UMVVMWidgetBlueprintExtension_View* MVVMExtensionPtr = MVVMExtension.Get())
 	{
 		if (MVVMExtensionPtr->GetBlueprintView() != nullptr &&

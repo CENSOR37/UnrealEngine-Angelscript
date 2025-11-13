@@ -10,7 +10,12 @@ TAutoConsoleVariable<bool> CVarTraceExecution(TEXT("verse.TraceExecution"), fals
 TAutoConsoleVariable<bool> CVarSingleStepTraceExecution(TEXT("verse.SingleStepTraceExecution"), false, TEXT("When true, require input from stdin before continuing to the next bytecode."), ECVF_Default);
 TAutoConsoleVariable<bool> CVarDumpBytecode(TEXT("verse.DumpBytecode"), false, TEXT("When true, dump bytecode of all functions."), ECVF_Default);
 TAutoConsoleVariable<bool> CVarDumpBytecodeAsCFG(TEXT("verse.DumpBytecodeAsCFG"), false, TEXT("When true, bytecode dumps as a CFG with liveness info.\n"), ECVF_Default);
-TAutoConsoleVariable<bool> CVarDoBytecodeRegisterAllocation(TEXT("verse.DoBytecodeRegisterAllocation"), false, TEXT("When true, run register allocation over bytecode.\n"), ECVF_Default);
+TAutoConsoleVariable<int32> CVarHeapMinimumTrigger(TEXT("verse.HeapMinimumTrigger"), 100 * 1024 * 1024, TEXT("Minimum trigger used by FHeap"), ECVF_Default);
+TAutoConsoleVariable<int32> CVarBytecodeRegisterAllocation(
+	TEXT("verse.BytecodeRegisterAllocation"),
+	static_cast<int32>(BytecodeRegisterAllocation::SetLiveRanges),
+	TEXT("When 2, run register allocation over bytecode.  When 1, still set register live ranges based on liveness.  Otherwise, set live ranges to entire procedure.\n"),
+	ECVF_Default);
 TAutoConsoleVariable<float> CVarUObjectProbability(TEXT("verse.UObjectProbablity"), 0.0f, TEXT("Probability (0.0..1.0) that we substitute VObjects with UObjects upon creation (for testing only)."), ECVF_Default);
 FRandomStream RandomUObjectProbability{42}; // Constant seed so sequence is deterministic
 
@@ -22,5 +27,7 @@ TAutoConsoleVariable<bool> CVarEnableAssetClassRedirectors(TEXT("verse.EnableAss
 TAutoConsoleVariable<bool> CVarEditInlineSubobjectProperties(TEXT("verse.EditInlineSubobjectProperties"), true, TEXT("If true, ObjectProperties of Verse classes will all be tagged with EditInline."), ECVF_Default);
 
 TAutoConsoleVariable<bool> CVarForceCompileFramework(TEXT("verse.ForceCompileFramework"), WITH_VERSE_VM, TEXT("When true, compile framework packages from source instead of loading cooked packages."), ECVF_Default);
+
+TAutoConsoleVariable<bool> CVarBreakOnVerseRuntimeError(TEXT("verse.Diagnostics.BreakOnVerseRuntimeError"), false, TEXT("If set to `true`, will break into the debugger on encountering a Verse runtime error."));
 
 } // namespace Verse

@@ -24,7 +24,7 @@ struct FMetaHumanCharacterEyePreset
 	FMetaHumanCharacterEyesSettings EyesSettings;
 
 	UPROPERTY(EditAnywhere, Category = "Thumbnail")
-	TSoftObjectPtr<UTexture> Thumbnail;
+	TSoftObjectPtr<class UTexture> Thumbnail;
 };
 
 /**
@@ -127,4 +127,7 @@ private:
 	/** Properties of the Eyes Tool. These are displayed in the details panel when the tool is activated. */
 	UPROPERTY()
 	TObjectPtr<UMetaHumanCharacterEditorEyesToolProperties> EyesProperties;
+
+	/** Keep track of previously set eyes settings */
+	FMetaHumanCharacterEyesSettings PreviousEyeSettings;
 };

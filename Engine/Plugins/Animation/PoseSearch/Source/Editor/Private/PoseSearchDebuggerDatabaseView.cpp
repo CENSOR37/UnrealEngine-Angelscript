@@ -6,7 +6,9 @@
 #include "Animation/AnimComposite.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
+#include "IGameplayProvider.h"
 #include "Internationalization/Regex.h"
+#include "IRewindDebugger.h"
 #include "PoseSearch/PoseSearchDatabase.h"
 #include "PoseSearch/PoseSearchDerivedData.h"
 #include "PoseSearch/PoseSearchFeatureChannel.h"
@@ -28,6 +30,23 @@
 namespace UE::PoseSearch
 {
 
+UPoseSearchDatabase* ResolveDatabaseFromId(uint64 DatabaseId)
+{
+	UPoseSearchDatabase* Database = nullptr;
+	if (const TraceServices::IAnalysisSession* AnalysisSession = IRewindDebugger::Instance()->GetAnalysisSession())
+	{
+		TraceServices::FAnalysisSessionReadScope SessionReadScope(*AnalysisSession);
+		if (const IGameplayProvider* GameplayProvider = AnalysisSession->ReadProvider<IGameplayProvider>("GameplayProvider"))
+		{
+			if (const FObjectInfo* DatabaseInfo = GameplayProvider->FindObjectInfo(DatabaseId))
+			{
+				Database = TSoftObjectPtr<UPoseSearchDatabase>(FSoftObjectPath(DatabaseInfo->PathName)).LoadSynchronous();
+			}
+		}
+	}
+	return Database;
+}
+
 static FORCEINLINE float ArraySum(TConstArrayView<float> View, int32 StartIndex, int32 Offset)
 {
 	float Sum = 0.f;
@@ -46,10 +65,11 @@ public:
 	{
 		// processing all the DatabaseEntries to collect the LabelToChannels
 		TLabelBuilder LabelBuilder;
+		FAsyncPoseSearchDatabasesManagementCache DatabasesManagementCache;
 		for (const FTraceMotionMatchingStateDatabaseEntry& DbEntry : DatabaseEntries)
 		{
-			const UPoseSearchDatabase* Database = FTraceMotionMatchingStateMessage::GetObjectFromId<UPoseSearchDatabase>(DbEntry.DatabaseId);
-			if (EAsyncBuildIndexResult::Success == FAsyncPoseSearchDatabasesManagement::RequestAsyncBuildIndex(Database, ERequestAsyncBuildFlag::ContinueRequest))
+			const UPoseSearchDatabase* Database = ResolveDatabaseFromId(DbEntry.DatabaseId);
+			if (EAsyncBuildIndexResult::Success == DatabasesManagementCache(Database))
 			{
 				for (const TObjectPtr<UPoseSearchFeatureChannel>& ChannelPtr : Database->Schema->GetChannels())
 				{
@@ -87,7 +107,7 @@ public:
 		}
 	}
 
-	bool AreLabelsEqualTo(const TArray<FText>& OtherLabels) const
+	bool AreLabelsEqualTo(const TConstArrayView<FText> OtherLabels) const
 	{
 		if (LabelToChannels.Num() != OtherLabels.Num())
 		{
@@ -148,8 +168,6 @@ private:
 			}
 		}
 	}
-
-	
 
 	struct FLabelToChannels
 	{
@@ -212,7 +230,7 @@ static void AddUnfilteredDatabaseRow(const UPoseSearchDatabase* Database, TConst
 			}
 		}
 
-		if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAsset = Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(*SearchIndexAsset))
+		if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAsset = Database->GetDatabaseAnimationAsset(*SearchIndexAsset))
 		{
 			const FVector BlendParameters = SearchIndexAsset->GetBlendParameters();
 			const float PlayLength = DatabaseAsset->GetPlayLength(BlendParameters);
@@ -254,18 +272,18 @@ void SDebuggerDatabaseView::Update(const FTraceMotionMatchingStateMessage& State
 	bool bAddPCACost = false;
 	TArray<uint32> PoseToPCAValuesVectorIndexes;
 	TAlignedArray<float> DynamicWeightsSqrtBuffer;
+
+	FAsyncPoseSearchDatabasesManagementCache DatabasesManagementCache;
 	for (const FTraceMotionMatchingStateDatabaseEntry& DbEntry : State.DatabaseEntries)
 	{
-		const UPoseSearchDatabase* Database = FTraceMotionMatchingStateMessage::GetObjectFromId<UPoseSearchDatabase>(DbEntry.DatabaseId);
-		if (EAsyncBuildIndexResult::Success == FAsyncPoseSearchDatabasesManagement::RequestAsyncBuildIndex(Database, ERequestAsyncBuildFlag::ContinueRequest))
+		UPoseSearchDatabase* Database = ResolveDatabaseFromId(DbEntry.DatabaseId);
+		if (EAsyncBuildIndexResult::Success == DatabasesManagementCache(Database))
 		{
 			const FSearchIndex& SearchIndex = Database->GetSearchIndex();
 			SearchIndex.GetPoseToPCAValuesVectorIndexes(PoseToPCAValuesVectorIndexes);
 
 			TSharedRef<FDebuggerDatabaseSharedData> SharedData = MakeShared<FDebuggerDatabaseSharedData>();
 			SharedData->SourceDatabase = Database;
-			SharedData->DatabaseName = Database->GetName();
-			SharedData->DatabasePath = Database->GetPathName();
 			SharedData->QueryVector = DbEntry.QueryVector;
 
 			// checking for DbEntry.QueryVector.Num() == Database->Schema->SchemaCardinality to make sure the stored DbEntry data is still aligned with the Database->Schema
@@ -602,17 +620,60 @@ void SDebuggerDatabaseView::OnUseRegexCheckboxChanged(ECheckBoxState State)
 	PopulateViewRows();
 }
 
-void SDebuggerDatabaseView::OnDatabaseRowSelectionChanged(TSharedPtr<FDebuggerDatabaseRowData> Row, ESelectInfo::Type SelectInfo)
+void SDebuggerDatabaseView::OnViewSelectionChanged(TSharedPtr<FDebuggerDatabaseRowData> Row, SDebuggerDatabaseView::FTable& Table)
 {
+	Table.PreviouslySelectedItems = Table.ListView->GetSelectedItems();
+
 	if (Row.IsValid())
 	{
 		OnPoseSelectionChanged.ExecuteIfBound(Row->SharedData->SourceDatabase.Get(), Row->PoseIdx, Row->AssetTime);
 	}
 }
 
+void SDebuggerDatabaseView::OnActiveViewSelectionChanged(TSharedPtr<FDebuggerDatabaseRowData> Row, ESelectInfo::Type SelectInfo)
+{
+	OnViewSelectionChanged(Row, ActiveView);
+}
+
+void SDebuggerDatabaseView::OnContinuingPoseViewSelectionChanged(TSharedPtr<FDebuggerDatabaseRowData> Row, ESelectInfo::Type SelectInfo)
+{
+	OnViewSelectionChanged(Row, ContinuingPoseView);
+}
+
+void SDebuggerDatabaseView::OnFilteredDatabaseViewSelectionChanged(TSharedPtr<FDebuggerDatabaseRowData> Row, ESelectInfo::Type SelectInfo)
+{
+	OnViewSelectionChanged(Row, FilteredDatabaseView);
+}
+
+void SDebuggerDatabaseView::OnViewMouseButtonClick(const TSharedPtr<FDebuggerDatabaseRowData> Row, SDebuggerDatabaseView::FTable& Table)
+{
+	const TArray<TSharedRef<FDebuggerDatabaseRowData>> CurrentlySelectedItems = Table.ListView->GetSelectedItems();
+
+	if (CurrentlySelectedItems.Num() == 1 && Table.PreviouslySelectedItems.Num() == 1 &&
+		CurrentlySelectedItems[0] == Row && Table.PreviouslySelectedItems[0] == Row)
+	{
+		Table.ListView->ClearSelection();
+	}
+}
+
+void SDebuggerDatabaseView::OnActiveViewMouseButtonClick(const TSharedRef<FDebuggerDatabaseRowData> Row)
+{
+	OnViewMouseButtonClick(Row, ActiveView);
+}
+
+void SDebuggerDatabaseView::OnContinuingPoseViewMouseButtonClick(const TSharedRef<FDebuggerDatabaseRowData> Row)
+{
+	OnViewMouseButtonClick(Row, ContinuingPoseView);
+}
+
+void SDebuggerDatabaseView::OnFilteredDatabaseViewMouseButtonClick(const TSharedRef<FDebuggerDatabaseRowData> Row)
+{
+	OnViewMouseButtonClick(Row, FilteredDatabaseView);
+}
+
 void SDebuggerDatabaseView::SortDatabaseRows()
 {
-	if (!UnfilteredDatabaseRows.IsEmpty())
+	if (!UnfilteredDatabaseRows.IsEmpty() && Columns.Contains(SortColumn))
 	{
 		if (SortMode == EColumnSortMode::Ascending)
 		{
@@ -663,13 +724,14 @@ void SDebuggerDatabaseView::PopulateViewRows()
 
 				if (RowDataA.SharedData->SourceDatabase != RowDataB.SharedData->SourceDatabase)
 				{
-					const int32 DatabasePathCompare = RowDataA.SharedData->DatabasePath.Compare(RowDataB.SharedData->DatabasePath);
-					if (DatabasePathCompare < 0)
+					const int32 DatabaseNameCompare = GetNameSafe(RowDataA.SharedData->SourceDatabase.Get()).Compare(GetNameSafe(RowDataB.SharedData->SourceDatabase.Get()));
+					if (DatabaseNameCompare < 0)
 					{
 						return true;
 					}
-					const int32 DatabaseNameCompare = RowDataA.SharedData->DatabaseName.Compare(RowDataB.SharedData->DatabaseName);
-					return DatabaseNameCompare < 0;
+
+					const int32 DatabasePathCompare = GetPathNameSafe(RowDataA.SharedData->SourceDatabase.Get()).Compare(GetPathNameSafe(RowDataB.SharedData->SourceDatabase.Get()));
+					return DatabasePathCompare < 0;
 				}
 
 				if (RowDataA.DbAssetIdx == RowDataB.DbAssetIdx)
@@ -828,8 +890,8 @@ void SDebuggerDatabaseView::Construct(const FArguments& InArgs)
 		.HeaderRow(ActiveView.HeaderRow.ToSharedRef())
 		.OnGenerateRow(this, &SDebuggerDatabaseView::HandleGenerateActiveRow)
 		.ExternalScrollbar(ActiveView.ScrollBar)
-		.SelectionMode(ESelectionMode::SingleToggle)
-		.ConsumeMouseWheel(EConsumeMouseWheel::Never);
+		.OnSelectionChanged(this, &SDebuggerDatabaseView::OnActiveViewSelectionChanged)
+		.OnMouseButtonClick(this, &SDebuggerDatabaseView::OnActiveViewMouseButtonClick);
 
 	ActiveView.RowStyle = FAppStyle::GetWidgetStyle<FTableRowStyle>("TableView.Row");
 	ActiveView.RowBrush = *FAppStyle::GetBrush("DetailsView.CategoryTop");
@@ -849,8 +911,8 @@ void SDebuggerDatabaseView::Construct(const FArguments& InArgs)
 		.HeaderRow(ContinuingPoseView.HeaderRow.ToSharedRef())
 		.OnGenerateRow(this, &SDebuggerDatabaseView::HandleGenerateContinuingPoseRow)
 		.ExternalScrollbar(ContinuingPoseView.ScrollBar)
-		.SelectionMode(ESelectionMode::SingleToggle)
-		.ConsumeMouseWheel(EConsumeMouseWheel::Never);
+		.OnSelectionChanged(this, &SDebuggerDatabaseView::OnContinuingPoseViewSelectionChanged)
+		.OnMouseButtonClick(this, &SDebuggerDatabaseView::OnContinuingPoseViewMouseButtonClick);
 
 	ContinuingPoseView.RowStyle = FAppStyle::GetWidgetStyle<FTableRowStyle>("TableView.Row");
 	ContinuingPoseView.RowBrush = *FAppStyle::GetBrush("DetailsView.CategoryTop");
@@ -869,9 +931,8 @@ void SDebuggerDatabaseView::Construct(const FArguments& InArgs)
 		.HeaderRow(FilteredDatabaseView.HeaderRow.ToSharedRef())
 		.OnGenerateRow(this, &SDebuggerDatabaseView::HandleGenerateDatabaseRow)
 		.ExternalScrollbar(FilteredDatabaseView.ScrollBar)
-		.SelectionMode(ESelectionMode::Multi)
-		.ConsumeMouseWheel(EConsumeMouseWheel::WhenScrollingPossible)
-		.OnSelectionChanged(this, &SDebuggerDatabaseView::OnDatabaseRowSelectionChanged);
+		.OnSelectionChanged(this, &SDebuggerDatabaseView::OnFilteredDatabaseViewSelectionChanged)
+		.OnMouseButtonClick(this, &SDebuggerDatabaseView::OnFilteredDatabaseViewMouseButtonClick);
 
 	FilteredDatabaseView.RowStyle = FAppStyle::GetWidgetStyle<FTableRowStyle>("TableView.Row");
 	// Set selected color to white to retain visibility when multi-selecting

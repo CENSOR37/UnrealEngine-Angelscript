@@ -9,6 +9,8 @@
 #include "MovieScene.h"
 #include "MovieSceneDynamicBinding.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(USDDynamicBindingResolverLibrary)
+
 FMovieSceneDynamicBindingResolveResult UUsdDynamicBindingResolverLibrary::ResolveWithStageActor(
 	UObject* WorldContextObject,
 	const FMovieSceneDynamicBindingResolveParams& Params,
@@ -55,11 +57,13 @@ FMovieSceneDynamicBindingResolveResult UUsdDynamicBindingResolverLibrary::Resolv
 					{
 						if (bIsActorBinding)
 						{
-							Result.Object = FoundComponent->GetOwner();
+							Result.Objects.Add(FoundComponent->GetOwner());
+							Result.Object = FoundComponent->GetOwner(); // Object deprecated 5.7
 						}
 						else
 						{
-							Result.Object = FoundComponent;
+							Result.Objects.Add(FoundComponent);
+							Result.Object = FoundComponent; // Object deprecated 5.7
 						}
 						break;
 					}

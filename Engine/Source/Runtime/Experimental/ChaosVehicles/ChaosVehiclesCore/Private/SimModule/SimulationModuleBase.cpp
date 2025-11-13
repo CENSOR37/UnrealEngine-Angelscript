@@ -55,9 +55,9 @@ ISimulationModuleBase* ISimulationModuleBase::GetFirstChild()
 	if (SimModuleTree)
 	{
 		const TSet<int32>& Children = SimModuleTree->GetChildren(SimTreeIndex);
-		for (const int ChildIndex : Children)
+		if (const auto It = Children.CreateConstIterator(); It)
 		{ 
-			return SimModuleTree->AccessSimModule(ChildIndex);
+			return SimModuleTree->AccessSimModule(*It);
 		}
 	}
 	return nullptr;
@@ -146,6 +146,7 @@ void FSimOutputData::FillOutputState(const ISimulationModuleBase* SimModule)
 	{
 		AnimationData = SimModule->GetAnimationData();
 		AnimationData.AnimationLocOffset += SimModule->GetAnimationOffset();
+		ModuleGuid = SimModule->GetGuid();
 	}
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
@@ -159,6 +160,9 @@ void FSimOutputData::FillOutputState(const ISimulationModuleBase* SimModule)
 
 void FSimOutputData::Lerp(const FSimOutputData& InCurrent, const FSimOutputData& InNext, float Alpha)
 {
+	bEnabled = InNext.bEnabled;
+	ModuleGuid = InNext.ModuleGuid;
+
 	AnimationData.AnimationSetupIndex = InNext.AnimationData.AnimationSetupIndex;
 	AnimationData.AnimFlags = InNext.AnimationData.AnimFlags;
 	AnimationData.CombinedRotation = InNext.AnimationData.CombinedRotation;

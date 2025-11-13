@@ -6,6 +6,8 @@
 #include "IPixelCaptureOutputFrame.h"
 #include "HAL/ThreadSafeCounter64.h"
 
+#define UE_API PIXELCAPTURE_API
+
 namespace UE::PixelCapture
 {
 	class FOutputFrameBuffer;
@@ -16,6 +18,11 @@ namespace UE::PixelCapture
 	PIXELCAPTURE_API void MarkGPUWorkEnd(TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer);
 } // namespace UE::PixelCapture
 
+struct FPixelCaptureCapturerConfig
+{
+	FIntPoint OutputResolution;
+	bool	  bIsSRGB = false;
+};
 /**
  * The base class for all Capturers in the system.
  * Incoming frames will be user types implementing IPixelCaptureInputFrame.
@@ -30,17 +37,17 @@ namespace UE::PixelCapture
  * While the capture should be async it should only expect to work on one
  * frame at a time.
  */
-class PIXELCAPTURE_API FPixelCaptureCapturer
+class FPixelCaptureCapturer
 {
 public:
-	FPixelCaptureCapturer();
-	virtual ~FPixelCaptureCapturer();
+	UE_API FPixelCaptureCapturer(FPixelCaptureCapturerConfig Config = {});
+	UE_API virtual ~FPixelCaptureCapturer();
 
 	/**
 	 * Called when an input frame needs capturing.
 	 * @param InputFrame The input frame to be captured.
 	 */
-	void Capture(const IPixelCaptureInputFrame& InputFrame);
+	UE_API void Capture(const IPixelCaptureInputFrame& InputFrame);
 
 	/**
 	 * Returns true if Initialize() has been called.
@@ -65,7 +72,7 @@ public:
 	 * Gets the output frame from the output buffer.
 	 * @return The output data of this process.
 	 */
-	TSharedPtr<IPixelCaptureOutputFrame> ReadOutput();
+	UE_API TSharedPtr<IPixelCaptureOutputFrame> ReadOutput();
 
 	/**
 	 * Listen on this to be notified when the capture process completes for each input.
@@ -92,7 +99,7 @@ protected:
 	 * @param InputWidth The pixel count of the input frame width
 	 * @param InputHeight The pixel count of the input frame height
 	 */
-	virtual void Initialize(int32 InputWidth, int32 InputHeight);
+	UE_API virtual void Initialize(int32 InputWidth, int32 InputHeight);
 
 	/**
 	 * Implement this to create a buffer for the output.
@@ -108,7 +115,7 @@ protected:
 	 * @param OutputBuffer The destination buffer for the process. Is guaranteed to be of the type created in CreateOutputBuffer()
 	 */
 	UE_DEPRECATED(5.6, "BeginProcess(const IPixelCaptureInputFrame& InputFrame, IPixelCaptureOutputFrame* OutputBuffer) has been deprecated. Please use BeginProcess(const IPixelCaptureInputFrame& InputFrame, TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer) to ensure memory safety.")
-	void BeginProcess(const IPixelCaptureInputFrame& InputFrame, IPixelCaptureOutputFrame* OutputBuffer) {};
+	void		 BeginProcess(const IPixelCaptureInputFrame& InputFrame, IPixelCaptureOutputFrame* OutputBuffer) {};
 	virtual void BeginProcess(const IPixelCaptureInputFrame& InputFrame, TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer) = 0;
 
 	/**
@@ -140,7 +147,10 @@ protected:
 	 */
 	UE_DEPRECATED(5.6, "EndProcess(void) has been deprecated. Please use EndProcess(TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer) to ensure the metadata is updated for the correct output buffer.")
 	void EndProcess() {}
-	void EndProcess(TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer);
+	UE_API void EndProcess(TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer);
+
+protected:
+	FPixelCaptureCapturerConfig Config;
 
 private:
 	bool bInitialized = false;
@@ -157,6 +167,8 @@ private:
 	mutable FCriticalSection					 OutputBuffersMutex;
 	TArray<TSharedPtr<IPixelCaptureOutputFrame>> OutputBuffers;
 
-	void InitMetadata(FPixelCaptureFrameMetadata InputMetadata, TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer);
-	void FinalizeMetadata(TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer);
+	UE_API void InitMetadata(FPixelCaptureFrameMetadata InputMetadata, TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer);
+	UE_API void FinalizeMetadata(TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer);
 };
+
+#undef UE_API

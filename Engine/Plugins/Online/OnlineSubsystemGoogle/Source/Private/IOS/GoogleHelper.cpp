@@ -79,7 +79,7 @@ bool GetAuthTokenFromSignInResult(GIDGoogleUser* User, NSString* ServerAuthCode,
 
 - (void)ShowLoginUI: (NSArray*) InScopes
 {
-	[GIDSignIn.sharedInstance signInWithPresentingViewController:[IOSAppDelegate GetDelegate].IOSController
+	[GIDSignIn.sharedInstance signInWithPresentingViewController:(UIViewController*)[IOSAppDelegate GetDelegate].IOSController
 							hint:nil
 							additionalScopes:InScopes
 							completion:^(GIDSignInResult* SignInResult, NSError* Error)
@@ -120,7 +120,7 @@ bool GetAuthTokenFromSignInResult(GIDGoogleUser* User, NSString* ServerAuthCode,
 			else
 			{
 				[User addScopes: MissingScopes 
-					 presentingViewController: [IOSAppDelegate GetDelegate].IOSController
+					 presentingViewController: (UIViewController*)[IOSAppDelegate GetDelegate].IOSController
 					 completion: ^(GIDSignInResult* Result, NSError* Error)
 				{
 					[self DidSignIn: Result.user withServerAuthCode: Result.serverAuthCode withError: Error];
@@ -179,7 +179,7 @@ bool GetAuthTokenFromSignInResult(GIDGoogleUser* User, NSString* ServerAuthCode,
 
 	UE_LOG_ONLINE_IDENTITY(Display, TEXT("SignIn: %s"), *SignInData.ToDebugString());
 
-	[FIOSAsyncTask CreateTaskWithBlock : ^ bool(void)
+	[FAppleAsyncTask CreateTaskWithBlock : ^ bool(void)
 	{
 		// Notify on the game thread
 		_OnSignInComplete.Broadcast(SignInData);
@@ -199,7 +199,7 @@ bool GetAuthTokenFromSignInResult(GIDGoogleUser* User, NSString* ServerAuthCode,
 	{
 		SignOutData.Response = EGoogleLoginResponse::RESPONSE_OK;
 	}
-	[FIOSAsyncTask CreateTaskWithBlock : ^ bool(void)
+	[FAppleAsyncTask CreateTaskWithBlock : ^ bool(void)
 	{
 		UE_LOG_ONLINE_IDENTITY(Display, TEXT("didDisconnectWithUser Complete: %s"), *SignOutData.ToDebugString());
 

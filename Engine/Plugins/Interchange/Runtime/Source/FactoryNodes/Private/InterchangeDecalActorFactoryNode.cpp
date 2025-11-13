@@ -7,6 +7,8 @@
 #include "Engine/DecalActor.h"
 #endif
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(InterchangeDecalActorFactoryNode)
+
 UClass* UInterchangeDecalActorFactoryNode::GetObjectClass() const
 {
 #if WITH_ENGINE
@@ -14,6 +16,18 @@ UClass* UInterchangeDecalActorFactoryNode::GetObjectClass() const
 #else
 	return nullptr;
 #endif
+}
+
+void UInterchangeDecalActorFactoryNode::CopyWithObject(const UInterchangeFactoryBaseNode* SourceNode, UObject* Object)
+{
+	Super::CopyWithObject(SourceNode, Object);
+
+	if (const UInterchangeDecalActorFactoryNode* SourceFactoryNode = Cast<UInterchangeDecalActorFactoryNode>(SourceNode))
+	{
+		UClass* Class = UDecalComponent::StaticClass();
+		COPY_NODE_DELEGATES_WITH_CUSTOM_DELEGATE(SourceFactoryNode, UInterchangeDecalActorFactoryNode, SortOrder, int32, Class)
+		COPY_NODE_DELEGATES_WITH_CUSTOM_DELEGATE(SourceFactoryNode, UInterchangeDecalActorFactoryNode, DecalSize, FVector, Class)
+	}
 }
 
 bool UInterchangeDecalActorFactoryNode::GetCustomSortOrder(int32& AttributeValue) const

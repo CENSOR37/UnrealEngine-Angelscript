@@ -69,7 +69,7 @@ void UE::D3D12BindlessDescriptors::DeferredFreeHeap(FD3D12Device* InDevice, FD3D
 FD3D12BindlessSamplerManager::FD3D12BindlessSamplerManager(FD3D12Device* InDevice, FD3D12BindlessDescriptorAllocator& InAllocator)
 	: FD3D12DeviceChild(InDevice)
 	, GpuHeap(UE::D3D12BindlessDescriptors::CreateGpuHeap(InDevice, ERHIDescriptorHeapType::Sampler, InAllocator.GetSamplerCapacity()))
-	, Configuration(InAllocator.GetSamplersConfiguration())
+	, Configuration(InAllocator.GetConfiguration())
 {
 }
 
@@ -80,24 +80,24 @@ void FD3D12BindlessSamplerManager::CleanupResources()
 
 void FD3D12BindlessSamplerManager::InitializeDescriptor(FRHIDescriptorHandle DstHandle, FD3D12SamplerState* SamplerState)
 {
-	check(DstHandle.GetType() == ERHIDescriptorHeapType::Sampler);
+	check(DstHandle.GetType() == ERHIDescriptorType::Sampler);
 
 	UE::D3D12Descriptors::CopyDescriptor(GetParentDevice(), GpuHeap, DstHandle, SamplerState->OfflineDescriptor);
 }
 
 void FD3D12BindlessSamplerManager::OpenCommandList(FD3D12CommandContext& Context)
 {
-	if (GetConfiguration() == ERHIBindlessConfiguration::AllShaders)
+	if (IsBindlessEnabledForAnyGraphics(GetConfiguration()))
 	{
-		Context.StateCache.GetDescriptorCache()->SetBindlessSamplersHeapDirectly(GetHeap());
+		Context.StateCache.SetNewBindlessSamplerHeap(GetHeap());
 	}
 }
 
 void FD3D12BindlessSamplerManager::CloseCommandList(FD3D12CommandContext& Context)
 {
-	if (GetConfiguration() == ERHIBindlessConfiguration::AllShaders)
+	if (IsBindlessEnabledForAnyGraphics(GetConfiguration()))
 	{
-		Context.StateCache.GetDescriptorCache()->SetBindlessSamplersHeapDirectly(nullptr);
+		Context.StateCache.SetNewBindlessSamplerHeap(nullptr);
 	}
 }
 
@@ -118,39 +118,21 @@ void FD3D12BindlessDescriptorAllocator::Init()
 {
 	LLM_SCOPE_BYNAME(TEXT("RHIMisc/BindlessDescriptorAllocator"));
 
-	BindlessResourcesConfiguration = RHIGetRuntimeBindlessResourcesConfiguration(GMaxRHIShaderPlatform);
-	BindlessSamplersConfiguration = RHIGetRuntimeBindlessSamplersConfiguration(GMaxRHIShaderPlatform);
+	BindlessConfiguration = RHIGetRuntimeBindlessConfiguration(GMaxRHIShaderPlatform);
 
 	MaxResourceHeapSize = GetParentAdapter()->GetMaxDescriptorsForHeapType(ERHIDescriptorHeapType::Standard);
 	MaxSamplerHeapSize = GetParentAdapter()->GetMaxDescriptorsForHeapType(ERHIDescriptorHeapType::Sampler);
 
 	check(MaxResourceHeapSize != 0 && MaxSamplerHeapSize != 0);
 
-	if (BindlessResourcesConfiguration != ERHIBindlessConfiguration::Disabled)
+	if (BindlessConfiguration != ERHIBindlessConfiguration::Disabled)
 	{
-		const TStatId Stats[] =
-		{
-			GET_STATID(STAT_ResourceDescriptorsAllocated),
-			GET_STATID(STAT_BindlessResourceDescriptorsAllocated),
-		};
-
-		uint32 NumResourceDescriptors = GBindlessResourceDescriptorHeapSize;
+		uint32 NumResourceDescriptors = FMath::Max<int32>(GBindlessResourceDescriptorHeapSize, 1);
 #if D3D12RHI_USE_CONSTANT_BUFFER_VIEWS
 		NumResourceDescriptors += GBindlessOnlineDescriptorHeapBlockSize;
 #endif
 
-		ResourceAllocator = new FRHIHeapDescriptorAllocator(ERHIDescriptorHeapType::Standard, NumResourceDescriptors, Stats);
-	}
-
-	if (BindlessSamplersConfiguration != ERHIBindlessConfiguration::Disabled)
-	{
-		const TStatId Stats[] =
-		{
-			GET_STATID(STAT_SamplerDescriptorsAllocated),
-			GET_STATID(STAT_BindlessSamplerDescriptorsAllocated),
-		};
-
-		uint32 NumSamplerDescriptors = GBindlessSamplerDescriptorHeapSize;
+		uint32 NumSamplerDescriptors = FMath::Max<int32>(GBindlessSamplerDescriptorHeapSize, 1);
 		if (NumSamplerDescriptors > D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE)
 		{
 			UE_LOG(LogD3D12RHI, Error, TEXT("D3D12.Bindless.SamplerDescriptorHeapSize was set to %d, which is higher than the D3D12 maximum of %d. Adjusting the value to prevent a crash."),
@@ -160,60 +142,52 @@ void FD3D12BindlessDescriptorAllocator::Init()
 			NumSamplerDescriptors = D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE;
 		}
 
-		SamplerAllocator = new FRHIHeapDescriptorAllocator(ERHIDescriptorHeapType::Sampler, NumSamplerDescriptors, Stats);
+		UE_LOG(LogD3D12RHI, Log, TEXT("Bindless is enabled (Configuration=%s). Initializing allocators with %d Resource and %d Sampler descriptors"), GetBindlessConfigurationString(BindlessConfiguration), NumResourceDescriptors, NumSamplerDescriptors);
+
+		const TStatId ResourceStats[] =
+		{
+			GET_STATID(STAT_ResourceDescriptorsAllocated),
+			GET_STATID(STAT_BindlessResourceDescriptorsAllocated),
+		};
+
+		ResourceAllocator = new FRHIHeapDescriptorAllocator(D3D12DescriptorTypeMaskFromHeapType(ERHIDescriptorHeapType::Standard), NumResourceDescriptors, ResourceStats);
+
+		const TStatId SamplerStats[] =
+		{
+			GET_STATID(STAT_SamplerDescriptorsAllocated),
+			GET_STATID(STAT_BindlessSamplerDescriptorsAllocated),
+		};
+
+		SamplerAllocator = new FRHIHeapDescriptorAllocator(D3D12DescriptorTypeMaskFromHeapType(ERHIDescriptorHeapType::Sampler), NumSamplerDescriptors, SamplerStats);
 	}
 }
 
-FRHIDescriptorHandle FD3D12BindlessDescriptorAllocator::AllocateSamplerHandle()
+FRHIDescriptorHandle FD3D12BindlessDescriptorAllocator::AllocateDescriptor(ERHIDescriptorType DescriptorType)
 {
-	FRHIDescriptorHandle Result = SamplerAllocator->Allocate();
-	check(Result.IsValid());
-	return Result;
-}
-
-void FD3D12BindlessDescriptorAllocator::FreeSamplerHandle(FRHIDescriptorHandle InHandle)
-{
-	if (InHandle.IsValid())
+	if (DescriptorType == ERHIDescriptorType::Sampler)
 	{
-		SamplerAllocator->Free(InHandle);
-	}
-}
+		if (!AreSamplersBindless())
+		{
+			return FRHIDescriptorHandle();
+		}
 
-FRHIDescriptorHandle FD3D12BindlessDescriptorAllocator::AllocateResourceHandle()
-{
+		const FRHIDescriptorHandle Result = SamplerAllocator->Allocate(DescriptorType);
+		check(Result.IsValid());
+		return Result;
+	}
+
 	if (!AreResourcesBindless())
 	{
 		return FRHIDescriptorHandle();
 	}
 
-	FRHIDescriptorHandle Result = ResourceAllocator->Allocate();
+	FRHIDescriptorHandle Result = ResourceAllocator->Allocate(DescriptorType);
 
 #if D3D12RHI_BINDLESS_RESOURCE_MANAGER_SUPPORTS_RESIZING
 	if (!Result.IsValid())
 	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(FD3D12Adapter::BindlessResourceAllocateHandle(GrowHeap));
-
-		FScopeLock ScopeLock(&ResourceHeapsCS);
-
-		// Grow the descriptor handle allocator
-		uint32 CurrentNumDescriptors = ResourceAllocator->GetCapacity();
-		uint32 NewNumDescriptors = FMath::Min<uint32>(CurrentNumDescriptors * 2, MaxResourceHeapSize);
-
-		if (CurrentNumDescriptors == NewNumDescriptors)
-		{
-			UE_LOG(LogD3D12RHI, Fatal, TEXT("Hit D3D12 device limits on descriptors when attempting to allocate a larger descriptor heap."));
-		}
-
-		Result = ResourceAllocator->ResizeGrowAndAllocate(NewNumDescriptors, ResourceAllocator->GetType());
-
-		// Grow the CPU heaps for all devices
-		for (FD3D12Device* ParentDevice : GetParentAdapter()->GetDevices())
-		{
-			checkSlow(ParentDevice->GetBindlessDescriptorManager().GetResourceManager() != nullptr);
-			ParentDevice->GetBindlessDescriptorManager().GetResourceManager()->GrowCPUHeap(CurrentNumDescriptors, NewNumDescriptors);
-		}
-
-		return Result;
+		TOptional<FRHIDescriptorAllocation> Allocation = ResizeGrowAndAllocate(1);
+		Result = FRHIDescriptorHandle(DescriptorType, Allocation->StartIndex);
 	}
 #endif
 
@@ -221,11 +195,72 @@ FRHIDescriptorHandle FD3D12BindlessDescriptorAllocator::AllocateResourceHandle()
 	return Result;
 }
 
-void FD3D12BindlessDescriptorAllocator::FreeResourceHandle(FRHIDescriptorHandle InHandle)
+TOptional<FRHIDescriptorAllocation> FD3D12BindlessDescriptorAllocator::AllocateDescriptors(ERHIDescriptorType DescriptorType, uint32 DescriptorCount)
 {
-	if (InHandle.IsValid())
+	if (DescriptorType == ERHIDescriptorType::Sampler)
 	{
-		ResourceAllocator->Free(InHandle);
+		if (!AreSamplersBindless())
+		{
+			return TOptional<FRHIDescriptorAllocation>();
+		}
+
+		return SamplerAllocator->Allocate(DescriptorCount);
+	}
+
+	if (!AreResourcesBindless())
+	{
+		return TOptional<FRHIDescriptorAllocation>();
+	}
+
+	return ResourceAllocator->Allocate(DescriptorCount);
+}
+
+#if D3D12RHI_BINDLESS_RESOURCE_MANAGER_SUPPORTS_RESIZING
+TOptional<FRHIDescriptorAllocation> FD3D12BindlessDescriptorAllocator::ResizeGrowAndAllocate(uint32 NumAllocations)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FD3D12Adapter::BindlessResourceAllocateHandle(GrowHeap));
+
+	FScopeLock ScopeLock(&ResourceHeapsCS);
+
+	// Grow the descriptor handle allocator
+	uint32 CurrentNumDescriptors = ResourceAllocator->GetCapacity();
+	uint32 NewNumDescriptors = FMath::Min<uint32>(CurrentNumDescriptors * 2, MaxResourceHeapSize);
+
+	if (CurrentNumDescriptors == NewNumDescriptors)
+	{
+		UE_LOG(LogD3D12RHI, Fatal, TEXT("Hit D3D12 device limits on descriptors when attempting to allocate larger descriptor heap of size %d."), NewNumDescriptors);
+	}
+
+	TOptional<FRHIDescriptorAllocation> Allocation = ResourceAllocator->ResizeGrowAndAllocate(NewNumDescriptors, NumAllocations);
+
+	// Grow the CPU heaps for all devices
+	for (FD3D12Device* ParentDevice : GetParentAdapter()->GetDevices())
+	{
+		checkSlow(ParentDevice->GetBindlessDescriptorManager().GetResourceManager() != nullptr);
+		ParentDevice->GetBindlessDescriptorManager().GetResourceManager()->GrowCPUHeap(CurrentNumDescriptors, NewNumDescriptors);
+	}
+
+	return Allocation;
+}
+#endif
+
+void FD3D12BindlessDescriptorAllocator::FreeDescriptor(FRHIDescriptorHandle Handle)
+{
+	if (Handle.IsValid())
+	{
+		if (SamplerAllocator && SamplerAllocator->HandlesAllocation(Handle.GetType()))
+		{
+			SamplerAllocator->Free(Handle);
+		}
+		else if (ResourceAllocator && ResourceAllocator->HandlesAllocation(Handle.GetType()))
+		{
+			ResourceAllocator->Free(Handle);
+		}
+		else
+		{
+			// bad configuration?
+			checkNoEntry();
+		}
 	}
 }
 
@@ -238,9 +273,9 @@ FD3D12BindlessResourceManager::FD3D12BindlessResourceManager(FD3D12Device* InDev
 	: FD3D12DeviceChild(InDevice)
 	, HeapsCS(InAllocator.GetResourceHeapsCS())
 	, CpuHeap(UE::D3D12BindlessDescriptors::CreateCpuHeap(InDevice, ERHIDescriptorHeapType::Standard, InAllocator.GetResourceCapacity()))
-	, Configuration(InAllocator.GetResourcesConfiguration())
+	, Configuration(InAllocator.GetConfiguration())
 {	
-	if (GetConfiguration() == ERHIBindlessConfiguration::AllShaders)
+	if (IsBindlessEnabledForAnyGraphics(GetConfiguration()))
 	{
 		// Always allocate a heap when full bindless
 		ActiveGpuHeapIndex = AddActiveGPUHeap();
@@ -254,8 +289,12 @@ void FD3D12BindlessResourceManager::GrowCPUHeap(uint32 OriginalNumDescriptors, u
 	UE::D3D12Descriptors::CopyDescriptors(GetParentDevice(), NewCpuHeap, CpuHeap, 0, OriginalNumDescriptors);
 	CpuHeap = NewCpuHeap;
 
-	bRequestNewActiveGpuHeap = true;
-	bCPUHeapResized = true;
+	// Only request a new active GPU heap if one was already active.
+	if (ActiveGpuHeapIndex >= 0)
+	{
+		bRequestNewActiveGpuHeap = true;
+		bCPUHeapResized = true;
+	}
 }
 
 void FD3D12BindlessResourceManager::CleanupResources()
@@ -349,7 +388,7 @@ void FD3D12BindlessResourceManager::GarbageCollect()
 	FScopeLock ScopeLock(&HeapsCS);
 		
 	// Release all GPU heaps when bindless heaps have not been used for certain amount of time with bindless for RayTracing only (assume RayTracing disabled)
-	if (GetConfiguration() == ERHIBindlessConfiguration::RayTracingShaders && (LastUsedExplicitHeapCycle + GBindlessResourceDescriptorGarbageCollectLatency < GarbageCollectCycle))
+	if (GetConfiguration() == ERHIBindlessConfiguration::RayTracing && (LastUsedExplicitHeapCycle + GBindlessResourceDescriptorGarbageCollectLatency < GarbageCollectCycle))
 	{
 		ReleaseGPUHeaps();
 	}
@@ -508,14 +547,11 @@ void FD3D12BindlessResourceManager::FlushPendingDescriptorUpdates(FD3D12CommandC
 		// Then assign the current heap to the state
 		AssignHeapToState(State);
 
-		if (GetConfiguration() == ERHIBindlessConfiguration::AllShaders && ensure(Context.IsOpen()))
+		if (IsBindlessEnabledForAnyGraphics(GetConfiguration()) && ensure(Context.IsOpen()))
 		{
 			// Finally tell the Context that we're using this heap,
 			// this call also makes sure the heap is set on the d3d command list.
-			if (Context.StateCache.GetDescriptorCache()->SwitchToNewBindlessResourceHeap(State.CurrentGpuHeap))
-			{
-				Context.StateCache.BindlessHeapsInvalidated();
-			}
+			Context.StateCache.SetNewBindlessResourcesHeap(State.CurrentGpuHeap);
 		}
 	}
 }
@@ -527,10 +563,10 @@ void FD3D12BindlessResourceManager::OpenCommandList(FD3D12CommandContext& Contex
 	// Assign the current active Gpu heap to the context
 	AssignHeapToState(State);
 
-	if (GetConfiguration() == ERHIBindlessConfiguration::AllShaders)
+	if (IsBindlessEnabledForAnyGraphics(GetConfiguration()))
 	{
 		// Assign the heap to the descriptor cache
-		Context.StateCache.GetDescriptorCache()->SetBindlessResourcesHeapDirectly(State.CurrentGpuHeap);
+		Context.StateCache.SetNewBindlessResourcesHeap(State.CurrentGpuHeap);
 	}
 }
 
@@ -541,10 +577,10 @@ void FD3D12BindlessResourceManager::CloseCommandList(FD3D12CommandContext& Conte
 	// First finalize the current heap if any was set
 	FinalizeHeapOnState(State);
 
-	if (GetConfiguration() == ERHIBindlessConfiguration::AllShaders)
+	if (IsBindlessEnabledForAnyGraphics(GetConfiguration()))
 	{
 		// Then clear the reference from the state cache
-		Context.StateCache.GetDescriptorCache()->SetBindlessResourcesHeapDirectly(nullptr);
+		Context.StateCache.SetNewBindlessResourcesHeap(nullptr);
 	}
 }
 
@@ -573,7 +609,7 @@ FD3D12DescriptorHeap* FD3D12BindlessResourceManager::GetExplicitHeapForContext(F
 	FD3D12ContextBindlessState& State = Context.GetBindlessState();
 
 	// Assign GPU heap when it's still unassigned (can happen when RT only and not been used yet - will get full copy of updated CPU state)
-	if (State.CurrentGpuHeap == nullptr && GetConfiguration() == ERHIBindlessConfiguration::RayTracingShaders)
+	if (State.CurrentGpuHeap == nullptr && GetConfiguration() == ERHIBindlessConfiguration::RayTracing)
 	{
 		FScopeLock ScopeLock(&HeapsCS);
 		ActiveGpuHeapIndex = AddActiveGPUHeap();
@@ -613,7 +649,7 @@ void FD3D12BindlessResourceManager::AssignHeapToState(FD3D12ContextBindlessState
 	else
 	{
 		// Should always have a heap when running with full bindless
-		check(GetConfiguration() != ERHIBindlessConfiguration::AllShaders);
+		check(GetConfiguration() != ERHIBindlessConfiguration::All);
 	}
 }
 
@@ -727,16 +763,11 @@ FD3D12BindlessDescriptorManager::~FD3D12BindlessDescriptorManager() = default;
 
 void FD3D12BindlessDescriptorManager::Init()
 {
-	ResourcesConfiguration = Allocator.GetResourcesConfiguration();
-	SamplersConfiguration  = Allocator.GetSamplersConfiguration();
+	Configuration = Allocator.GetConfiguration();
 
-	if (ResourcesConfiguration != ERHIBindlessConfiguration::Disabled)
+	if (Configuration != ERHIBindlessConfiguration::Disabled)
 	{
 		ResourceManager = MakeUnique<FD3D12BindlessResourceManager>(GetParentDevice(), Allocator);
-	}
-
-	if (SamplersConfiguration != ERHIBindlessConfiguration::Disabled)
-	{
 		SamplerManager = MakeUnique<FD3D12BindlessSamplerManager>(GetParentDevice(), Allocator);
 	}
 }
@@ -772,20 +803,7 @@ void FD3D12BindlessDescriptorManager::Recycle(FD3D12DescriptorHeap* DescriptorHe
 
 void FD3D12BindlessDescriptorManager::ImmediateFree(FRHIDescriptorHandle InHandle)
 {
-	if (InHandle.GetType() == ERHIDescriptorHeapType::Standard && ResourceManager)
-	{
-		Allocator.FreeResourceHandle(InHandle);
-		return;
-	}
-
-	if (InHandle.GetType() == ERHIDescriptorHeapType::Sampler && SamplerManager)
-	{
-		Allocator.FreeSamplerHandle(InHandle);
-		return;
-	}
-
-	// Bad configuration?
-	checkNoEntry();
+	Allocator.FreeDescriptor(InHandle);
 }
 
 void FD3D12BindlessDescriptorManager::DeferredFreeFromDestructor(FRHIDescriptorHandle InHandle)
@@ -810,7 +828,7 @@ void FD3D12BindlessDescriptorManager::InitializeDescriptor(FRHIDescriptorHandle 
 
 void FD3D12BindlessDescriptorManager::InitializeDescriptor(FRHIDescriptorHandle DstHandle, FD3D12View* View)
 {
-	if (DstHandle.GetType() == ERHIDescriptorHeapType::Standard && ResourceManager)
+	if (ResourceManager && ResourceManager->HandlesAllocation(DstHandle.GetType()))
 	{
 		ResourceManager->InitializeDescriptor(DstHandle, View);
 		return;
@@ -878,13 +896,9 @@ FD3D12DescriptorHeapPair FD3D12BindlessDescriptorManager::GetExplicitHeapsForCon
 {
 	FD3D12DescriptorHeapPair Result{};
 
-	if (AreResourcesBindless(InConfiguration) && ensure(ResourceManager))
+	if (GetConfiguration() != ERHIBindlessConfiguration::Disabled && GetConfiguration() >= InConfiguration)
 	{
 		Result.ResourceHeap = ResourceManager->GetExplicitHeapForContext(Context);
-	}
-
-	if (AreSamplersBindless(InConfiguration) && ensure(SamplerManager))
-	{
 		Result.SamplerHeap = SamplerManager->GetExplicitHeapForContext(Context);
 	}
 

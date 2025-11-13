@@ -18,6 +18,7 @@
 #include "NiagaraDataChannelCommon.h"
 #include "NiagaraDataChannelHandler.h"
 #include "NiagaraDataChannelManager.h"
+#include "NiagaraDataChannelData.h"
 
 #include "NiagaraEmitterInstanceImpl.h"
 
@@ -27,12 +28,16 @@
 #include "NiagaraDataInterfaceUtilities.h"
 #include "NiagaraGpuComputeDispatchInterface.h"
 
+#include "Misc/StringOutputDevice.h"
+
 #if WITH_EDITOR
 #include "INiagaraEditorOnlyDataUtlities.h"
 #include "Modules/ModuleManager.h"
 #endif
 
 //////////////////////////////////////////////////////////////////////////
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraDataInterfaceDataChannelRead)
 
 #define LOCTEXT_NAMESPACE "NiagaraDataInterfaceDataChannelRead"
 
@@ -490,9 +495,26 @@ bool FNDIDataChannelReadInstanceData::Tick(UNiagaraDataInterfaceDataChannelRead*
 			bool bNDCDataIsValid = DataChannelData && DataChannelData->IsLayoutValid(DataChannelPtr);
 			if(!bIsInit && (bNDCDataIsValid == false || Interface->bUpdateSourceDataEveryTick))
 			{
-				//TODO: Automatically modify tick group if we have DIs that require current frame info?
-				FNiagaraDataChannelSearchParameters SearchParams(Instance->GetAttachComponent());
-				SetDataChannelData(DataChannelPtr->FindData(SearchParams, ENiagaraResourceAccess::ReadOnly), Interface);//TODO: Maybe should have two paths, one for system instances and another for SceneComponents...
+				FNDCAccessContextInst& AccessContext = DataChannelPtr->GetTransientAccessContext();
+				if(AccessContext.IsValid() && AccessContext.GetScriptStruct() != FNDCAccessContextLegacy::StaticStruct())
+				{
+					if(!Interface->bAutoLinkToSpawningNDC)
+					{
+						//TODO: Copy over the interface custom AccessContext. If this proves slow we can possibly cache in per instance data.
+						AccessContext = Interface->AccessContext;
+					}
+					
+					FNDCAccessContextBase& ContextTyped = AccessContext.GetChecked<FNDCAccessContextBase>();
+					ContextTyped.OwningComponent = Instance->GetAttachComponent();
+					ContextTyped.bIsAutoLinkingSystem = Interface->bAutoLinkToSpawningNDC;
+					SetDataChannelData(DataChannelPtr->FindData(AccessContext, ENiagaraResourceAccess::ReadOnly), Interface);//TODO: Maybe should have two paths, one for system instances and another for SceneComponents...
+				}
+				else
+				{
+					//Legacy NDC so just use old path.
+					FNiagaraDataChannelSearchParameters SearchParams(Instance->GetAttachComponent());
+					SetDataChannelData(DataChannelPtr->FindData(SearchParams, ENiagaraResourceAccess::ReadOnly), Interface);
+				}
 			}	
 
 			if(const UNiagaraDataChannel* ChannelPtr = DataChannelPtr->GetDataChannel())
@@ -625,6 +647,53 @@ void UNiagaraDataInterfaceDataChannelRead::Serialize(FArchive& Ar)
 	}
 
 	Super::Serialize(Ar);
+}
+
+void UNiagaraDataInterfaceDataChannelRead::PostLoad()
+{
+	Super::PostLoad();
+	
+	if(Channel)
+	{
+		Channel->ConditionalPostLoad();
+	}
+
+	InitAccessContext();
+}
+
+#if WITH_EDITOR
+void UNiagaraDataInterfaceDataChannelRead::PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent)
+{
+	Super::PostEditChangeProperty(PropertyChangedEvent);
+
+	if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UNiagaraDataInterfaceDataChannelRead, Channel) ||
+		PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UNiagaraDataInterfaceDataChannelRead, bAutoLinkToSpawningNDC))
+	{
+		InitAccessContext();
+	}
+}
+#endif
+
+void UNiagaraDataInterfaceDataChannelRead::InitAccessContext()
+{
+	UNiagaraDataChannel* NDC = Channel ? Channel->Get() : nullptr;
+	if (NDC && !bAutoLinkToSpawningNDC)
+	{
+		const UScriptStruct* CtxStruct = NDC->GetAccessContextType().Get();
+		//Special case legacy type. We avoid creating an access context for this type here and just use the old search params path.
+		if (CtxStruct == FNDCAccessContextLegacy::StaticStruct())
+		{
+			AccessContext.Reset();
+		}
+		else if (AccessContext.IsValid() == false || CtxStruct != AccessContext.GetScriptStruct())
+		{
+			AccessContext.Init(NDC->GetAccessContextType());
+		}
+	}
+	else
+	{
+		AccessContext.Reset();
+	}
 }
 
 bool UNiagaraDataInterfaceDataChannelRead::InitPerInstanceData(void* PerInstanceData, FNiagaraSystemInstance* SystemInstance)
@@ -985,10 +1054,9 @@ ETickingGroup UNiagaraDataInterfaceDataChannelRead::CalculateTickGroup(const voi
 
 #if WITH_EDITORONLY_DATA
 
-void UNiagaraDataInterfaceDataChannelRead::PostCompile()
+void UNiagaraDataInterfaceDataChannelRead::PostCompile(const UNiagaraSystem& OwningSystem)
 {
-	UNiagaraSystem* OwnerSystem = GetTypedOuter<UNiagaraSystem>();
-	CompiledData.Init(OwnerSystem, this);
+	CompiledData.Init(&OwningSystem, this);
 }
 
 #endif
@@ -1155,6 +1223,8 @@ bool UNiagaraDataInterfaceDataChannelRead::Equals(const UNiagaraDataInterface* O
 			//Scope == OtherTyped->Scope &&
 			//Source == OtherTyped->Source &&
 			Channel == OtherTyped->Channel &&
+			AccessContext == OtherTyped->AccessContext &&
+			bAutoLinkToSpawningNDC == OtherTyped->bAutoLinkToSpawningNDC &&
 			bReadCurrentFrame == OtherTyped->bReadCurrentFrame &&
 			bUpdateSourceDataEveryTick == OtherTyped->bUpdateSourceDataEveryTick &&
 			bOverrideSpawnGroupToDataChannelIndex == OtherTyped->bOverrideSpawnGroupToDataChannelIndex &&
@@ -1181,6 +1251,8 @@ bool UNiagaraDataInterfaceDataChannelRead::CopyToInternal(UNiagaraDataInterface*
 		//DestTyped->Source = Source;
 		DestTyped->Channel = Channel;
 		DestTyped->CompiledData = CompiledData;
+		DestTyped->AccessContext = AccessContext;
+		DestTyped->bAutoLinkToSpawningNDC = bAutoLinkToSpawningNDC;
 		DestTyped->bReadCurrentFrame = bReadCurrentFrame;
 		DestTyped->bUpdateSourceDataEveryTick = bUpdateSourceDataEveryTick;
 		DestTyped->bOverrideSpawnGroupToDataChannelIndex = bOverrideSpawnGroupToDataChannelIndex;
@@ -1747,7 +1819,7 @@ void UNiagaraDataInterfaceDataChannelRead::SpawnConditional(FVectorVMExternalFun
 	FNiagaraDataChannelData* DataChannelData = InstData->DataChannelData.Get();
 
 	const bool bReadPrevFrame = bReadCurrentFrame == false || GNDCReadForcePrevFrame;
-	FNiagaraDataBuffer* Data = DataChannelData ? DataChannelData->GetCPUData(bReadPrevFrame) : nullptr;
+	FNiagaraDataBuffer* Data = DataChannelData ? DataChannelData->GetCPUData(bReadPrevFrame).GetReference() : nullptr;
 	const FNiagaraTickInfo& TickInfo = SystemInstance->GetSystemSimulation()->GetTickInfo();
 	bool bProcessCurrentTick = bOnlySpawnOnceOnSubticks ? TickInfo.TickNumber == TickInfo.TickCount - 1 : true;
 	
@@ -1877,7 +1949,7 @@ void UNiagaraDataInterfaceDataChannelRead::SpawnDirect(FVectorVMExternalFunction
 	FNiagaraDataChannelData* DataChannelData = InstData->DataChannelData.Get();
 
 	const bool bReadPrevFrame = bReadCurrentFrame == false || GNDCReadForcePrevFrame;
-	FNiagaraDataBuffer* Data = DataChannelData ? DataChannelData->GetCPUData(bReadPrevFrame) : nullptr;
+	FNiagaraDataBuffer* Data = DataChannelData ? DataChannelData->GetCPUData(bReadPrevFrame).GetReference() : nullptr;
 	const FNiagaraTickInfo& TickInfo = SystemInstance->GetSystemSimulation()->GetTickInfo();
 	bool bProcessCurrentTick = bOnlySpawnOnceOnSubticks ? TickInfo.TickNumber == TickInfo.TickCount - 1 : true;
 	
@@ -1954,7 +2026,7 @@ void UNiagaraDataInterfaceDataChannelRead::ScaleSpawnCount(FVectorVMExternalFunc
 	FNiagaraDataChannelData* DataChannelData = InstData->DataChannelData.Get();
 
 	const bool bReadPrevFrame = bReadCurrentFrame == false || GNDCReadForcePrevFrame;
-	FNiagaraDataBuffer* Data = DataChannelData ? DataChannelData->GetCPUData(bReadPrevFrame) : nullptr;
+	FNiagaraDataBuffer* Data = DataChannelData ? DataChannelData->GetCPUData(bReadPrevFrame).GetReference() : nullptr;
 
 	const bool bApplyScale = INiagaraModule::DataChannelsEnabled() && Data && Data->GetNumInstances() > 0 && EmitterInst && EmitterInst->IsActive() && InEnabled.GetAndAdvance();
 	if (bApplyScale)

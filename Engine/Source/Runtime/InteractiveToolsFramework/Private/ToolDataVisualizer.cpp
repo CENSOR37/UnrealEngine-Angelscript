@@ -92,6 +92,59 @@ void FToolDataVisualizer::InternalDrawTransformedLine(const FVector& A, const FV
 		LineThicknessIn * PDISizeScale, DepthBias, true);
 }
 
+void FToolDataVisualizer::InternalDrawDirectionalArrow(const FVector& A, const FVector& B, const FVector& InNormal, const FLinearColor& Color, const float InHeadSize, float InLineThickness, bool bInDepthTested)
+{
+	FVector Direction = B - A;
+	Direction.Normalize();
+
+	FVector Up = FVector::UpVector;
+	FVector Right = Direction ^ Up;
+
+	if (!Right.IsNormalized())
+	{
+		Direction.FindBestAxisVectors(Up, Right);
+	}
+
+	FMatrix Transform = FMatrix::Identity;
+	Transform.SetAxes(&Direction, &Right, &Up, &B);
+	
+	CurrentPDI->DrawLine(
+		A,
+		B,
+		Color,
+		uint8( (bInDepthTested) ? SDPG_World : SDPG_Foreground),
+		InLineThickness * PDISizeScale,
+		DepthBias,
+		true);
+
+	const float ArrowSqrt = FMath::Sqrt(InHeadSize);
+
+	const FVector ArrowPos0 = FVector(-ArrowSqrt, +ArrowSqrt, +ArrowSqrt);
+	const FVector ArrowPos1 = FVector(-ArrowSqrt, +ArrowSqrt, -ArrowSqrt);
+	const FVector ArrowPos2 = FVector(-ArrowSqrt, -ArrowSqrt, +ArrowSqrt);
+	const FVector ArrowPos3 = FVector(-ArrowSqrt, -ArrowSqrt, -ArrowSqrt);
+
+	auto DrawHeadLine = [&](const FVector& InB)
+	{
+		const FVector HeadA = Transform.TransformPosition(FVector::ZeroVector);
+		const FVector HeadB = Transform.TransformPosition(InB);
+		
+		CurrentPDI->DrawLine(
+			HeadA,
+			HeadB,
+			Color,
+			uint8( (bInDepthTested) ? SDPG_World : SDPG_Foreground),
+			InLineThickness * PDISizeScale,
+			DepthBias,
+			true);
+	};
+
+	DrawHeadLine(ArrowPos0);
+	DrawHeadLine(ArrowPos1);
+	DrawHeadLine(ArrowPos2);
+	DrawHeadLine(ArrowPos3);
+}
+
 
 void FToolDataVisualizer::InternalDrawTransformedPoint(const FVector& Position, const FLinearColor& ColorIn, float PointSizeIn, bool bDepthTestedIn)
 {
@@ -164,6 +217,52 @@ void FToolDataVisualizer::InternalDrawSquare(const FVector& Center, const FVecto
 	InternalDrawTransformedLine(C01, C11, Color, LineThicknessIn, bDepthTestedIn);
 	InternalDrawTransformedLine(C10, C11, Color, LineThicknessIn, bDepthTestedIn);
 	InternalDrawTransformedLine(C00, C10, Color, LineThicknessIn, bDepthTestedIn);
+}
+
+// @note: This is taken from MeshDebugDraw::DrawSimpleGrid
+void FToolDataVisualizer::InternalDrawGrid(const FVector& Center, const FVector& Normal, const FVector& Size, const FLinearColor& Color, float LineThicknessIn, bool bDepthTestedIn)
+{
+	FVector Tan1, Tan2;
+	GizmoMath::MakeNormalPlaneBasis(Normal, Tan1, Tan2);
+
+	InternalDrawGrid(Center, Normal, Tan1, Tan2, Size, Color, LineThicknessIn, bDepthTestedIn);
+}
+
+void FToolDataVisualizer::InternalDrawGrid(const FVector& Center, const FVector& Normal, const FVector& Up, const FVector& Side, const FVector& Size, const FLinearColor& Color, float LineThicknessIn, bool bDepthTestedIn)
+{
+	const ESceneDepthPriorityGroup DepthPriority = (bDepthTestedIn) ? SDPG_World : SDPG_Foreground;
+
+	const FVector CC = TransformP(Center);
+	const FVector SA = TransformV(Up);
+	const FVector SB = TransformV(Side);
+
+	// Always odd
+	constexpr int32 NumGridLines = (FMath::DivideAndRoundUp(16, 2) * 2) + 1;
+	const float GridLineSpacing = Size.X / (NumGridLines - 1);
+
+	const double Width = static_cast<double>(NumGridLines - 1) * GridLineSpacing;
+	const double Extent = Width * 0.5;
+
+	constexpr int32 LineSteps = FMath::DivideAndRoundUp(NumGridLines, 2);
+	for (int32 LineIndex = 0; LineIndex < LineSteps; ++LineIndex)
+	{
+		const double DistanceX = static_cast<double>(LineIndex) * GridLineSpacing;
+		FVector3d A = CC - Extent * SB - DistanceX * SA;
+		FVector3d B = CC + Extent * SB - DistanceX * SA;
+		CurrentPDI->DrawLine(A, B, Color, DepthPriority, LineThicknessIn, 0, true);
+
+		A = CC - Extent * SB + DistanceX * SA;
+		B = CC + Extent * SB + DistanceX * SA;
+		CurrentPDI->DrawLine(A, B, Color, DepthPriority, LineThicknessIn, 0, true);
+
+		A = CC - Extent * SA - DistanceX * SB;
+		B = CC + Extent * SA - DistanceX * SB;
+		CurrentPDI->DrawLine(A, B, Color, DepthPriority, LineThicknessIn, 0, true);
+
+		A = CC - Extent * SA + DistanceX * SB;
+		B = CC + Extent * SA + DistanceX * SB;
+		CurrentPDI->DrawLine(A, B, Color, DepthPriority, LineThicknessIn, 0, true);
+	}
 }
 
 void FToolDataVisualizer::InternalDrawWireCylinder(const FVector& Position, const FVector& Normal, float Radius, float Height, int Steps, const FLinearColor& Color, float LineThicknessIn, bool bDepthTestedIn)

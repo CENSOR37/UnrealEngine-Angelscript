@@ -27,7 +27,7 @@ public:
 	/**
 	 * Operator to use this struct as a bool with thread safety
 	 */
-	FORCEINLINE operator bool() const
+	UE_FORCEINLINE_HINT operator bool() const
 	{
 		return GetValue() != 0;
 	}
@@ -35,7 +35,7 @@ public:
 	/**
 	 * Operator to set the bool value with thread safety
 	 */
-	FORCEINLINE bool operator=(bool bNewValue)
+	inline bool operator=(bool bNewValue)
 	{
 		Set(bNewValue ? 1 : 0);
 		return bNewValue;
@@ -47,7 +47,7 @@ public:
 	 * @param bNewValue   Value to set
 	 * @return The old value
 	 */
-	FORCEINLINE bool AtomicSet(bool bNewValue)
+	UE_FORCEINLINE_HINT bool AtomicSet(bool bNewValue)
 	{
 		return Set(bNewValue ? 1 : 0) != 0;
 	}

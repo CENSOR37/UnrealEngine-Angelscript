@@ -4,6 +4,7 @@
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
+#include "Misc/ScopeExit.h"
 #include "VVMContextImpl.h"
 #include "VVMHeap.h"
 #include "VVMSubspace.h"
@@ -456,17 +457,46 @@ struct FAccessContext : FContext
 		GetImpl()->SetCurrentTransaction(Transaction);
 	}
 
-	const FNativeFrame* NativeFrame() const
+	VTaskGroup* CurrentTaskGroup() const
+	{
+		return GetImpl()->CurrentTaskGroup();
+	}
+
+	void SetCurrentTaskGroup(VTaskGroup* TaskGroup) const
+	{
+		GetImpl()->SetCurrentTaskGroup(TaskGroup);
+	}
+
+	FTrail* CurrentTrail() const
+	{
+		return GetImpl()->CurrentTrail();
+	}
+
+	void SetCurrentTrail(FTrail* Trail) const
+	{
+		return GetImpl()->SetCurrentTrail(Trail);
+	}
+
+	FNativeFrame* NativeFrame() const
 	{
 		return GetImpl()->NativeFrame();
 	}
 
 	// Run the functor in the same transaction with the given native context stashed in this context
-	// TFunctor is ()->void
+	// TFunctor is ()->T
 	template <typename TFunctor>
-	void PushNativeFrame(VFailureContext* FailureContext, const VNativeFunction* Callee, const FOp* PC, VFrame* Frame, VTask* Task, const TFunctor& F)
+	auto PushNativeFrame(
+		VFailureContext* FailureContext,
+		VTask* Task,
+		FOp* AwaitPC,
+		VValue& EffectToken,
+		const VNativeFunction* Callee,
+		const FOp* CallerPC,
+		VFrame* CallerFrame,
+		const TFunctor& F)
 	{
-		GetImpl()->PushNativeFrame(FailureContext, Callee, PC, Frame, Task, F);
+		return GetImpl()->PushNativeFrame(
+			FailureContext, Task, AwaitPC, EffectToken, Callee, CallerPC, CallerFrame, F);
 	}
 
 	[[nodiscard]] FPackageScope SetCurrentPackage(VPackage* Package)
@@ -593,26 +623,32 @@ struct FRunningContext : FAccessContext
 	bool IsRuntimeErrorRequested() { return GetImpl()->IsRuntimeErrorRequested(); }
 
 	template <typename TFunctor>
-	bool EnterVM(TFunctor F) { return EnterVM_Internal(F, EEnterVMMode::Auto); }
+	void EnterVM(TFunctor F)
+	{
+		AutoRTFM::UnreachableIfClosed("#jira SOL-8415");
+		EnterVM_Internal(EEnterVMMode::Auto, ::MoveTemp(F));
+	}
 
 	// Creates a new transaction and ensure a new matching failure context is created to match
 	template <typename TFunctor>
-	bool TransactThenEnterVM(TFunctor F)
+	void TransactThenEnterVM(TFunctor F)
 	{
-		bool bResult = false;
 		AutoRTFM::TransactThenOpen([&] {
-			bResult = EnterVM_Internal(F, EEnterVMMode::NewTransaction);
+			EnterVM_Internal(EEnterVMMode::NewTransaction, F);
 		});
-		return bResult;
 	}
+
+	// Called when a native call to C++, via AutoRTFM::Close() returns a status
+	// that is not OnTrack. This function will handle the failure based on the
+	// failure kind.
+	COREUOBJECT_API FOpResult HandleAutoRTFMFailure(AutoRTFM::EContextStatus Status);
 
 private:
 	friend struct FIOContext;
 
 	// The entry point that all `C++` calls into Verse should go through
-	// Returns false if a runtime error occured
 	template <typename TFunctor>
-	bool EnterVM_Internal(TFunctor F, EEnterVMMode Mode);
+	void EnterVM_Internal(EEnterVMMode Mode, TFunctor F);
 
 	FRunningContext(const FIOContext& Other)
 		: FAccessContext(Other.GetImpl(), EIsInHandshake::No)
@@ -829,18 +865,32 @@ inline FRunningContext FIOContext::AcquireAccessForManualStackScanning()
 }
 
 template <typename TFunctor>
-void FContextImpl::PushNativeFrame(VFailureContext* FailureContext, const VNativeFunction* Callee, const FOp* PC, VFrame* Frame, VTask* Task, const TFunctor& F)
+auto FContextImpl::PushNativeFrame(
+	VFailureContext* FailureContext,
+	VTask* Task,
+	FOp* AwaitPC,
+	VValue& EffectToken,
+	const VNativeFunction* Callee,
+	const FOp* CallerPC,
+	VFrame* CallerFrame,
+	const TFunctor& F)
 {
-	check(!AutoRTFM::IsClosed()); // This is meant to be run in the open
+	AutoRTFM::UnreachableIfClosed("#jira SOL-8415"); // This is meant to be run in the open
 	FNativeFrame NativeContext{
 		.FailureContext = FailureContext,
 		.Task = Task,
+		.AwaitPC = AwaitPC,
+		.EffectToken = EffectToken,
 		.Callee = Callee,
-		.CallerPC = PC,
-		.CallerFrame = Frame,
+		.CallerPC = CallerPC,
+		.CallerFrame = CallerFrame,
 		.PreviousNativeFrame = _NativeFrame};
 	TGuardValue<FNativeFrame*> NativeFrameGuard(_NativeFrame, &NativeContext);
-	F();
+	ON_SCOPE_EXIT
+	{
+		EffectToken = NativeContext.EffectToken;
+	};
+	return F();
 }
 
 } // namespace Verse

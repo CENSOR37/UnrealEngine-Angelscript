@@ -38,6 +38,7 @@ namespace Jupiter.Implementation
 		Task<Uri?> GetObjectByRedirectAsync(NamespaceId ns, BlobId blob);
 		Task<BlobMetadata> GetObjectMetadataAsync(NamespaceId ns, BlobId blobId);
 
+		Task CopyBlobAsync(NamespaceId ns, NamespaceId targetNamespace, BlobId blobId);
 	}
 
 	public interface IMultipartBlobStore
@@ -50,6 +51,17 @@ namespace Jupiter.Implementation
 		Task RenameMultipartBlobAsync(NamespaceId ns, string blobName, BlobId blobId);
 		List<MultipartByteRange> GetMultipartRanges(NamespaceId ns, string uploadId, ulong blobLength);
 		MultipartLimits GetMultipartLimits(NamespaceId ns);
+	}
+
+	public interface IRegionalBlobStore
+	{
+		Task<BlobId> PutObjectAsync(NamespaceId ns, byte[] blob, BlobId identifier, string region);
+		Task<BlobId> PutObjectAsync(NamespaceId ns, ReadOnlyMemory<byte> blob, BlobId identifier, string region);
+		Task<BlobId> PutObjectAsync(NamespaceId ns, Stream content, BlobId identifier, string region);
+		
+		Task DeleteObjectAsync(NamespaceId ns, BlobId blobId, string region);
+		
+		Task ImportBlobAsync(NamespaceId ns, string sourceRegion, BlobId blobId);
 	}
 
 	public class MissingMultipartPartsException : Exception

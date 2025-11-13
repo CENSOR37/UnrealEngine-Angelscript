@@ -2,11 +2,11 @@
 
 #pragma once
 
-#include "Templates/UniquePtr.h"
+#include "Templates/SharedPointer.h"
 
 #include "MetaHumanStereoCalibrator.h"
-
-#include "Widgets/MetaHumanCalibrationGeneratorOptions.h"
+#include "MetaHumanCalibrationGeneratorOptions.h"
+#include "MetaHumanCalibrationGeneratorConfig.h"
 
 #include "CaptureData.h"
 
@@ -22,14 +22,23 @@ public:
 	UMetaHumanCalibrationGenerator();
 
 	UFUNCTION(BlueprintCallable, Category = "MetaHuman | Calibration Generator")
+	bool Init(const UMetaHumanCalibrationGeneratorConfig* InConfig);
+
+	UFUNCTION(BlueprintCallable, Category = "MetaHuman | Calibration Generator")
+	bool ConfigureCameras(const UFootageCaptureData* InCaptureData);
+
+	UFUNCTION(BlueprintCallable, Category = "MetaHuman | Calibration Generator")
 	bool Process(UFootageCaptureData* InCaptureData, const UMetaHumanCalibrationGeneratorOptions* InOptions);
 
-	bool Process(UFootageCaptureData* InCaptureData);
+	UFUNCTION(BlueprintCallable, Category = "MetaHuman | Calibration Generator")
+	double GetLastRMSError() const;
+
+	bool Reset(const UMetaHumanCalibrationGeneratorConfig* InConfig, const UFootageCaptureData* InCaptureData);
 
 private:
-	using FDetectedFrames = TArray<TMap<FString, TArray<FVector2D>>>;
-	FDetectedFrames DetectPatterns(const UFootageCaptureData* InCaptureData,
-								   const UMetaHumanCalibrationGeneratorOptions* InOptions);
 
-	TUniquePtr<UE::Wrappers::FMetaHumanStereoCalibrator> StereoCalibrator;
+	TSharedPtr<UE::Wrappers::FMetaHumanStereoCalibrator> StereoCalibrator;
+	double LastRMSError = 0.0f;
+	bool bInitialized = false;
+	bool bCamerasConfigured = false;
 };

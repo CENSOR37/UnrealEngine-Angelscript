@@ -2,7 +2,7 @@
 
 import { ContextualLogger } from '../common/logger';
 import { DescribeResult, isExecP4Error, PerforceContext } from '../common/perforce';
-import { Node } from '../new/graph';
+import { Node } from './graph';
 import { NodeBotInterface } from './bot-interfaces';
 import { RoboMerge } from './robo';
 import { Status } from './status';
@@ -44,6 +44,7 @@ interface GatherOptions {
     parentCL?: TrackedCL,
     lastCL?: TrackedCL,
     initialSubmit?: boolean
+    inSourceChain?: boolean
 }
 
 export async function trackChange(robo: RoboMerge, logger: ContextualLogger, initialCL: TrackedCL, userTags: Set<string>, filters: TrackFilters) {
@@ -71,7 +72,7 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
             const stream = getStreamFromPath(desc.path)
             if (stream) {
                 try {
-                    return graph.findNodeForStream(stream, true)
+                    return graph.findNodeForStream(stream, desc.path)
                 }
                 catch {						
                 }
@@ -101,72 +102,113 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
         // of files, otherwise just get an additional block to evaluate
         if (desc.path.endsWith("/...")) {
             const rootDir = `${desc.path.slice(0,-3)}*@=${clToConsider.cl}`
+            const FILES_PER_DIR = 5
+            const DIRS_PER_SLICE = 5
+            const filesPromises = [p4.files(rootDir, FILES_PER_DIR)]
+            const dirs = await p4.dirs(rootDir)
             let fpIndex = 0
-            let filesPromises = [p4.files(rootDir, 5)]
-            while (desc.entries.length <= 1) {
-                const dirs = await p4.dirs(rootDir)
-                filesPromises.push(...dirs.slice(0, 5).map(dir => p4.files(`${dir}/...@=${clToConsider.cl}`, 5)))
+            let dirSliceBegin = 0
+            while (true) {
+                filesPromises.push(...dirs.slice(dirSliceBegin, dirSliceBegin+DIRS_PER_SLICE).map(dir => p4.files(`${dir}/...@=${clToConsider.cl}`, FILES_PER_DIR)))
                 while (fpIndex < filesPromises.length) {
                     desc.entries.push(...(await filesPromises[fpIndex]))
                     fpIndex++
                 }
                 desc.entries = desc.entries.filter(e => e.action != 'move/delete')
+                dirSliceBegin += DIRS_PER_SLICE
+                if (desc.entries.length > 1 || dirSliceBegin >= dirs.length) {
+                    break
+                }
             }
         }
         else {
-            desc = await p4.describe(clToConsider.cl, 100)
+            desc.entries = (await p4.describe(clToConsider.cl, 100)).entries
         }
     }
 
-    let changes = new Map<string, TrackedChange>()
+    class Changes {
+        private changes = new Map<string, TrackedChange>()
+
+        static changeKey(cl: TrackedCL) {
+            return JSON.stringify({cl: `${cl.cl}`, serverId: cl.serverId || 'default'})
+        }
+
+        public get(cl: TrackedCL) {
+            return this.changes.get(Changes.changeKey(cl))
+        }
+
+        public set(cl: TrackedCL, tc: TrackedChange) {
+            this.changes.set(Changes.changeKey(cl), tc)
+
+        }
+    }
+    const changes = new Changes
+
+    let determineSourceServer = (node: Node) => {
+        let edges = graph.getEdgesForNode(node)
+        const possibleServers = new Set([...edges].filter(e => e.target.stream === node.stream).map(e => e.source.serverID))
+        if (possibleServers.size == 1) {
+            return [...possibleServers][0]
+        } 
+        else {
+            // TODO: figure out which one it is
+        }
+        return undefined
+    }
 
     let sourceChain: TrackedCL[] = []
     let gatherCLInfo = async (cl: TrackedCL, opts?: GatherOptions) => {
 
         if (cl.serverId === undefined && opts?.lastCL) {
-            const lastChange = changes.get(JSON.stringify(opts.lastCL))
+            const lastChange = changes.get(opts.lastCL)
             if (lastChange?.node) {
-                let edges = graph.getEdgesForNode(lastChange.node)
-                const possibleServers = new Set([...edges].filter(e => e.target.stream === lastChange.node!.stream).map(e => e.source.serverID))
-                if (possibleServers.size == 1) {
-                    cl.serverId = [...possibleServers][0]
-                } 
-                else {
-                    // TODO: figure out which one it is
-                }
-            }    
+                cl.serverId = determineSourceServer(lastChange.node)
+            }
         }
 
         let p4 = PerforceContext.getServerContext(robo.roboMergeLogger, cl.serverId)
         try {
             let desc = await p4.describe(cl.cl, 1)
+            const clNode = getNode(desc)
             let initialSubmit = false
             if (!opts?.parentCL) {
                 //TODO: abstract this in to a description parser per stream/branch/server
                 const sourceMatch = desc.description.match(/#ROBOMERGE-SOURCE: (?<RMSource>.*)\n|Merge-CL: (?<MergeCL>\d*)\n/)
                 if (sourceMatch?.groups!.RMSource) {
                     const newSources: TrackedCL[] = Array.from(sourceMatch.groups.RMSource.matchAll(/CL (\d+)/g)).map(m => {return {cl: parseInt(m[1])}}).reverse()
+                    // TODO: this only solves the first step, if the server transfer is 2nd or further back then this will still fail to properly identify it
+                    if (clNode) {
+                        newSources[0].serverId = determineSourceServer(clNode)
+                    }
                     sourceChain.push(...newSources)
                     opts = { ...opts, parentCL: newSources[0] }
                 }
                 else if (sourceMatch?.groups!.MergeCL) {
-                    opts = { ...opts, parentCL: {cl:parseInt(sourceMatch.groups.MergeCL)}}
-                    sourceChain.push(opts.parentCL!)
+                    const parentCL = {
+                        cl: parseInt(sourceMatch.groups.MergeCL),
+                        serverId: clNode ? determineSourceServer(clNode) : undefined
+                    }
+                    opts = { ...opts, parentCL}
+                    sourceChain.push(parentCL)
                 }
                 else {
                     for (const entry of desc.entries) {
                         // integrated for move/delete will point at the paired move/add not where it was merged to in another stream, so not useful to evaluate it
                         if (entry.action != 'move/delete') {
                             // Do an integrated check
-                            const integrated = (await p4.integrated(null, entry.depotFile)).filter(x => x.how.includes('from') && x.toFile == entry.depotFile && x.endToRev == `#${entry.rev}`)
+                            const integrated = (await p4.integrated(null, entry.depotFile))
+                                                        .filter(   x => x.how.includes('from') 
+                                                                && x.toFile == entry.depotFile 
+                                                                && x.endToRev == `#${entry.rev}` 
+                                                                && getStreamFromPath(x.toFile) != getStreamFromPath(x.fromFile))
                             if (integrated.length > 0) {
                                 const fstat = await p4.fstat(null, `${integrated[0].fromFile}${integrated[0].endFromRev}`)
                                 opts = { ...opts, parentCL: {cl: fstat[0].headChange, serverId: p4.serverID } }
                                 sourceChain.push(opts.parentCL!)
+                                break
                             }
-                            break
                         }
-                        else if (desc.entries.length == 1) {
+                        if (desc.entries.length == 1) {
                             await getMoreDescEntries(p4, cl, desc)
                         }
                     }
@@ -174,9 +216,8 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
                 initialSubmit = opts?.parentCL === undefined
             }
             const mergeMethod = getMergeMethod(desc.description, cl, {...opts, initialSubmit} )
-            const clNode = getNode(desc)
-            if (clNode || (RobomergeMethodStrings as readonly string[]).includes(mergeMethod)) {
-                changes.set(JSON.stringify(cl), {desc, mergeMethod, node: clNode, sourceCL: opts?.parentCL, destCLs: (opts && opts.lastCL ? [opts.lastCL] : []) })
+            if (clNode || opts?.inSourceChain || (RobomergeMethodStrings as readonly string[]).includes(mergeMethod)) {
+                changes.set(cl, {desc, mergeMethod, node: clNode, sourceCL: opts?.parentCL, destCLs: (opts && opts.lastCL ? [opts.lastCL] : []) })
             }
         } 
         catch (reason) {
@@ -203,9 +244,9 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
     for (let i=0; i < sourceChain.length; i++) {
         const sourceCL = sourceChain[i]
         const parentCL = sourceChain[i+1]
-        if (await gatherCLInfo(sourceCL, {parentCL, lastCL})) {
+        if (await gatherCLInfo(sourceCL, {parentCL, lastCL, inSourceChain: true})) {
             if (i == 0) {
-                let initialChange = changes.get(JSON.stringify(initialCL))!
+                let initialChange = changes.get(initialCL)!
                 // Fix up the initial changes merge method and source now that we know it is not the initial submit
                 initialChange.mergeMethod = getMergeMethod(initialChange.desc.description, initialCL, {parentCL: sourceCL})
                 initialChange.sourceCL = sourceCL
@@ -223,7 +264,7 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
     let clsToConsider: TrackedCL[] = [data.originalCL]
 
     const considerCL = async (clToConsider: TrackedCL) => {
-        let changeToConsider = changes.get(JSON.stringify(clToConsider))
+        let changeToConsider = changes.get(clToConsider)
         if (!changeToConsider) {
             return
         }
@@ -305,17 +346,21 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
                 if (runIntegrated) {
                     const integrated = await p4.integrated(null, entry.depotFile, {intoOnly: true, startCL: clToConsider.cl})
                     if (integrated.length > 0) {
-                        runIntegrated = false
                         for (let integ of integrated) {
                             const startToRev = integ.startToRev == "#none" ? 0 : parseInt(integ.startToRev.slice(1))
                             const endToRev = parseInt(integ.endToRev.slice(1))
                             if (entry.rev <= endToRev && entry.rev > startToRev)
                             {
-                                const destChange = changes.get(integ.change)
+                                runIntegrated = false
+                                const newChangeToConsider = {cl: integ.change, serverId: clToConsider.serverId}
+                                const destChange = changes.get(newChangeToConsider)
                                 if (destChange) {
+                                    const newChangeKey = Changes.changeKey(newChangeToConsider)
+                                    if (!changeToConsider.destCLs.some(cl => Changes.changeKey(cl) === newChangeKey)) {
+                                        changeToConsider.destCLs.push(newChangeToConsider)
+                                    }
                                     destChange.sourceCL = clToConsider
                                 } else {
-                                    const newChangeToConsider = {cl: integ.change, serverId: clToConsider.serverId}
                                     changeToConsider.destCLs.push(newChangeToConsider)
                                     await gatherCLInfo(newChangeToConsider, {parentCL: clToConsider})
                                 }

@@ -61,7 +61,7 @@ namespace RewindDebugger
 		virtual FName GetNameInternal() const override						{ return "ExternalMorphSet"; }
 		virtual FText GetDisplayNameInternal() const override				{ return NSLOCTEXT("RewindDebugger", "ExternalMorphSetTrackName", "External Morph Set"); }
 		virtual uint64 GetObjectIdInternal() const override					{ return ObjectId; }
-		virtual void IterateSubTracksInternal(TFunction<void(TSharedPtr<FRewindDebuggerTrack> SubTrack)> IteratorFunction) override;
+		virtual TConstArrayView<TSharedPtr<FRewindDebuggerTrack>> GetChildrenInternal(TArray<TSharedPtr<FRewindDebuggerTrack>>& OutTracks) const override;
 		// ~END FRewindDebuggerTrack overrides.
 	
 	protected:
@@ -86,7 +86,7 @@ namespace RewindDebugger
 		virtual FName GetNameInternal() const override						{ return "ExternalMorphSetGroup"; }
 		virtual FText GetDisplayNameInternal() const override				{ return NSLOCTEXT("RewindDebugger", "ExternalMorphSetGroupTrackName", "External Morph Sets"); }
 		virtual uint64 GetObjectIdInternal() const override					{ return ObjectId; }
-		virtual void IterateSubTracksInternal(TFunction<void(TSharedPtr<FRewindDebuggerTrack> SubTrack)> IteratorFunction) override;
+		virtual TConstArrayView<TSharedPtr<FRewindDebuggerTrack>> GetChildrenInternal(TArray<TSharedPtr<FRewindDebuggerTrack>>& OutTracks) const override;
 		// ~END FRewindDebuggerTrack overrides.
 	
 	protected:
@@ -106,8 +106,8 @@ namespace RewindDebugger
 		virtual FName GetTargetTypeNameInternal() const override;
 		virtual FName GetNameInternal() const override;
 		virtual void GetTrackTypesInternal(TArray<FRewindDebuggerTrackType>& Types) const override;
-		virtual TSharedPtr<FRewindDebuggerTrack> CreateTrackInternal(uint64 ObjectId) const override;
-		virtual bool HasDebugInfoInternal(uint64 ObjectId) const override;
+		virtual TSharedPtr<FRewindDebuggerTrack> CreateTrackInternal(const FObjectId& InObjectId) const override;
+		virtual bool HasDebugInfoInternal(const FObjectId& InObjectId) const override;
 		// ~END IRewindDebuggerTrackCreator overrides.
 	};
 

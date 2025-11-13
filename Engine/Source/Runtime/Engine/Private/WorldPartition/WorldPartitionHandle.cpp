@@ -123,7 +123,7 @@ void FWorldPartitionLoadingContext::FImmediate::UnregisterActor(FWorldPartitionA
 	TGuardValueAccessors<bool> IsEditorLoadingPackageGuard(UE::GetIsEditorLoadingPackage, UE::SetIsEditorLoadingPackage, true);
 
 	// When cleaning up worlds, actors are already marked as garbage at this point, so no need to remove them from the world
-	if (AActor* Actor = InActorDescInstance->GetActor(); IsValid(Actor))
+	if (AActor* Actor = InActorDescInstance->GetActor(); IsValid(Actor) && Actor->GetLevel())
 	{
 		UActorDescContainerInstance* Container = InActorDescInstance->GetContainerInstance();
 		check(Container);
@@ -167,7 +167,12 @@ FWorldPartitionLoadingContext::FDeferred::~FDeferred()
 						AllAsyncLoadIds.Add(AsyncLoadId);
 					}
 				}
-				FlushAsyncLoading(AllAsyncLoadIds);
+				
+				//Only flush if there are items in the array. An empty array will result in a complete flush which is not the intended result.
+				if(AllAsyncLoadIds.Num() > 0)
+				{
+					FlushAsyncLoading(AllAsyncLoadIds);
+				}
 
 				ULevel* Level = nullptr;
 				for (FWorldPartitionActorDescInstance* ActorDescInstance : SourceList)

@@ -156,6 +156,9 @@ enum EForceInit
 	ForceInitToZero
 };
 enum ENoInit {NoInit};
+// Used to add an explicitly consteval constructor when the default constructor for a type cannot
+// be made constexpr (e.g. we are attempting to avoid zero-initialization when constructing at runtime)
+enum EConstEval {ConstEval};
 enum EInPlace {InPlace};
 enum EPerElement {PerElement};
 
@@ -299,6 +302,30 @@ enum EPerElement {PerElement};
 	#define UE_DEPRECATED(Version, Message) [[deprecated(Message " - Please update your code to the new API before upgrading to the next release, otherwise your project will no longer compile.")]]
 
 /**
+ * An alternative use of the deprecation feature is to note an API breaking change that could cause data loss or similar, so we use this when 
+ * tagging a property that is a compile error to use (for instance by changing its type to FDeprecationCompileError type, which is incompatible with 
+ * anything), but it can still show the deprecation message telling users how to fix their code. This should only be used when a nice, clean 
+ * deprecation is not possible.
+ * YOU MUST FOLLOW THIS WITH SOMETHING THAT CAUSES AN ERROR - for instance, change the variable type to FDeprecationCompileError so any use will fail,
+ * or use one of the below helpers
+ */
+	struct FDeprecationCompileError {};
+	#define UE_DEPRECATED_ERROR(Version, Message) [[deprecated(Message " - ** This is a compile error so as to avoid data loss, or similar. ** You will need to update your code to get it to compile correctly.")]]
+	
+/** A version of the above that declares a compilation-error type with a message indicating it has moved and you 
+ * need to use accessor functions instead.
+ */
+	#define UE_DEPRECATED_ERROR_WITH_MOVED_MEMBER_MESSAGE(Version, Member, Message) \
+		[[deprecated(Message " ** This is a compile error so as to avoid data loss, or similar. ** You will need to update your code to get it to compile correctly.")]] \
+		FDeprecationCompileError Member;
+	
+/** A version of the above that prints out a premade message with member name */
+	#define UE_DEPRECATED_ERROR_WITH_MOVED_MEMBER(Version, Member) UE_DEPRECATED_ERROR_WITH_MOVED_MEMBER_MESSAGE(Version, Member, "The member " #Member " has moved. Use the Get/Set" #Member " accessors instead.")
+
+/** This version prints out a message for the accessor without the b(SetFoo, not SetbFoo), but as such you need to pass in the bool Member without the b */
+	#define UE_DEPRECATED_ERROR_WITH_MOVED_BOOL_MEMBER(Version, Member) UE_DEPRECATED_ERROR_WITH_MOVED_MEMBER_MESSAGE(Version, b##Member, "The member b" #Member " has moved. Use the Get/Set" #Member " accessors instead.")
+
+ /**
  * Macro for marking up engine-internal code, functions and types. This informs the users that there is no guarantee that the API won't change or be removed in 
  *  future releases and that they should use at their risk. 
  *  Using an API marked as such in a non-engine module will trigger a compilation warning (this relies on the c++ [[deprecated]] attribute internally) that can be suppressed by either : 
@@ -442,43 +469,43 @@ struct TStaticDeprecateExpression
 struct FPlatformUserId
 {
 	/** Sees if this is a valid user */
-	FORCEINLINE bool IsValid() const
+	UE_FORCEINLINE_HINT bool IsValid() const
 	{
 		return InternalId != INDEX_NONE;
 	}
 
 	/** Returns the internal id for debugging/etc */
-	FORCEINLINE int32 GetInternalId() const
+	UE_FORCEINLINE_HINT int32 GetInternalId() const
 	{
 		return InternalId;
 	}
 
 	/** Explicit function to create from an internal id */
-	FORCEINLINE static FPlatformUserId CreateFromInternalId(int32 InInternalId)
+	inline static FPlatformUserId CreateFromInternalId(int32 InInternalId)
 	{
 		FPlatformUserId IdToReturn;
 		IdToReturn.InternalId = InInternalId;
 		return IdToReturn;
 	}
 
-	FORCEINLINE bool operator==(const FPlatformUserId& Other) const
+	UE_FORCEINLINE_HINT bool operator==(const FPlatformUserId& Other) const
 	{
 		return InternalId == Other.InternalId;
 	}
 
-	FORCEINLINE bool operator!=(const FPlatformUserId& Other) const
+	UE_FORCEINLINE_HINT bool operator!=(const FPlatformUserId& Other) const
 	{
 		return InternalId != Other.InternalId;
 	}
 
-	FORCEINLINE friend uint32 GetTypeHash(const FPlatformUserId& UserId)
+	UE_FORCEINLINE_HINT friend uint32 GetTypeHash(const FPlatformUserId& UserId)
 	{
 		return UserId.InternalId;
 	}
 
 	// This should be deprecated when the online code uniformly handles FPlatformUserId */
 	// UE_DEPRECATED(5.x, "Implicit conversion to user index is deprecated, use FPlatformMisc::GetUserIndexForPlatformUser")
-	FORCEINLINE constexpr operator int32() const { return InternalId; }
+	UE_FORCEINLINE_HINT constexpr operator int32() const { return InternalId; }
 
 private:
 	/** Raw id, will be allocated by application layer */
@@ -496,55 +523,55 @@ inline constexpr FPlatformUserId PLATFORMUSERID_NONE;
 struct FInputDeviceId
 {
 	/** Explicit function to create from an internal id */
-	FORCEINLINE static FInputDeviceId CreateFromInternalId(int32 InInternalId)
+	inline static FInputDeviceId CreateFromInternalId(int32 InInternalId)
 	{
 		FInputDeviceId IdToReturn;
 		IdToReturn.InternalId = InInternalId;
 		return IdToReturn;
 	}
 	
-	FORCEINLINE int32 GetId() const
+	UE_FORCEINLINE_HINT int32 GetId() const
 	{
 		return InternalId;
 	}
 
 	/** Sees if this is a valid input device */
-	FORCEINLINE bool IsValid() const
+	UE_FORCEINLINE_HINT bool IsValid() const
 	{
 		return InternalId >= 0;
 	}
 
-	FORCEINLINE bool operator==(const FInputDeviceId& Other) const
+	UE_FORCEINLINE_HINT bool operator==(const FInputDeviceId& Other) const
 	{
 		return InternalId == Other.InternalId;
 	}
 
-	FORCEINLINE bool operator!=(const FInputDeviceId& Other) const
+	UE_FORCEINLINE_HINT bool operator!=(const FInputDeviceId& Other) const
 	{
 		return InternalId != Other.InternalId;
 	}
 	
-	FORCEINLINE bool operator<(const FInputDeviceId& Other) const
+	UE_FORCEINLINE_HINT bool operator<(const FInputDeviceId& Other) const
 	{
 		return InternalId < Other.InternalId;
 	}
 
-	FORCEINLINE bool operator<=(const FInputDeviceId& Other) const
+	UE_FORCEINLINE_HINT bool operator<=(const FInputDeviceId& Other) const
 	{
 		return InternalId <= Other.InternalId;
 	}
 
-	FORCEINLINE bool operator>(const FInputDeviceId& Other) const
+	UE_FORCEINLINE_HINT bool operator>(const FInputDeviceId& Other) const
 	{
 		return InternalId > Other.InternalId;
 	}
 
-	FORCEINLINE bool operator>=(const FInputDeviceId& Other) const
+	UE_FORCEINLINE_HINT bool operator>=(const FInputDeviceId& Other) const
 	{
 		return InternalId >= Other.InternalId;
 	}
 
-	FORCEINLINE friend uint32 GetTypeHash(const FInputDeviceId& InputId)
+	UE_FORCEINLINE_HINT friend uint32 GetTypeHash(const FInputDeviceId& InputId)
 	{
 		return InputId.InternalId;
 	}

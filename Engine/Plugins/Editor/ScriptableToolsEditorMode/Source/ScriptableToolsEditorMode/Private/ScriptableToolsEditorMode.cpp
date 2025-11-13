@@ -13,6 +13,7 @@
 #include "ScriptableToolsEditorModeToolkit.h"
 #include "ScriptableToolsEditorModeManagerCommands.h"
 #include "ScriptableToolsEditorModeSettings.h"
+#include "ScriptableToolsEditorModeStyle.h"
 
 #include "BaseGizmos/TransformGizmoUtil.h"
 #include "Snapping/ModelingSceneSnappingManager.h"
@@ -36,22 +37,15 @@
 #include "Engine/StreamableManager.h"
 #include "Engine/Blueprint.h"
 #include "Kismet2/BlueprintEditorUtils.h"
+#include "Slate/SceneViewport.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ScriptableToolsEditorMode)
 
 
 
 #define LOCTEXT_NAMESPACE "UScriptableToolsEditorMode"
 
 const FEditorModeID UScriptableToolsEditorMode::EM_ScriptableToolsEditorModeId = TEXT("EM_ScriptableToolsEditorMode");
-
-
-namespace
-{
-FString GetToolName(const UInteractiveTool& Tool)
-{
-	const FString* ToolName = FTextInspector::GetSourceString(Tool.GetToolInfo().ToolDisplayName);
-	return ToolName ? *ToolName : FString(TEXT("<Invalid ToolName>"));
-}
-}
 
 UScriptableToolsEditorMode::UScriptableToolsEditorMode()
 {
@@ -133,7 +127,7 @@ void UScriptableToolsEditorMode::Tick(FEditorViewportClient* ViewportClient, flo
 {
 	Super::Tick(ViewportClient, DeltaTime);
 
-	if (Toolkit.IsValid())
+	if (Toolkit.IsValid() && FApp::HasFocus())
 	{
 		FScriptableToolsEditorModeToolkit* ModeToolkit = (FScriptableToolsEditorModeToolkit*)Toolkit.Get();
 		ModeToolkit->EnableShowRealtimeWarning(ViewportClient->IsRealtime() == false);
@@ -179,6 +173,16 @@ void UScriptableToolsEditorMode::Enter()
 
 	// enable realtime viewport override
 	ConfigureRealTimeViewportsOverride(true);
+
+	// Ensure the ModeManager has initialized a focused viewport client otherwise the tool manager will not Tick.
+	FEditorModeTools& ModeManager = GLevelEditorModeTools();
+	if (ModeManager.GetFocusedViewportClient() == nullptr && GEditor)
+	{
+		if (FViewport* ActiveViewport = GEditor->GetActiveViewport())
+		{
+			ModeManager.ReceivedFocus(static_cast<FEditorViewportClient*>(ActiveViewport->GetClient()), ActiveViewport);
+		}
+	}
 
 	ScriptableTools = NewObject<UScriptableToolSet>(this);
 
@@ -245,10 +249,35 @@ void UScriptableToolsEditorMode::RebuildScriptableToolSet()
 
 		// Rebind mode commands.
 		BindCommands();
-		
+
+		auto GetToolIconName = [](const FString& ToolIdentifier)
+		{
+			return FName(ToolIdentifier + ".Icon");
+		};
+
+		// Register tool icons
+		FScriptableToolsEditorModeStyle::FIconTextureMap IconTextureMap;
+		ScriptableTools->ForEachScriptableTool([this, GetToolIconName, &IconTextureMap](UClass* ToolClass, UInteractiveToolBuilder* ToolBuilder)
+		{
+			FString ToolIdentifier;
+			ToolClass->GetClassPathName().ToString(ToolIdentifier);
+
+			if (UScriptableInteractiveTool* ToolCDO = Cast<UScriptableInteractiveTool>(ToolClass->GetDefaultObject()))
+			{
+				if (ToolCDO->ToolIconTexture)
+				{
+					IconTextureMap.Emplace(GetToolIconName(ToolIdentifier), ToolCDO->ToolIconTexture);
+				}
+			}
+		});
+		if (IconTextureMap.Num() > 0) //-V547
+		{
+			FScriptableToolsEditorModeStyle::RegisterIconTextures(IconTextureMap);
+		}
+
+		// Register tools with ToolManager
 		FScriptableToolsEditorModeManagerCommands& ToolManagerCommands = const_cast<FScriptableToolsEditorModeManagerCommands&>(FScriptableToolsEditorModeManagerCommands::Get());
-		// register each of them with ToolManager
-		ScriptableTools->ForEachScriptableTool([this, &ToolManagerCommands](UClass* ToolClass, UInteractiveToolBuilder* ToolBuilder)
+		ScriptableTools->ForEachScriptableTool([this, &ToolManagerCommands, GetToolIconName](UClass* ToolClass, UInteractiveToolBuilder* ToolBuilder)
 		{
 			FString ToolIdentifier;
 			ToolClass->GetClassPathName().ToString(ToolIdentifier);
@@ -261,11 +290,17 @@ void UScriptableToolsEditorMode::RebuildScriptableToolSet()
 				FString ToolNameString = ToolCDO->ToolName.IsEmpty() ? ToolIdentifier : ToolCDO->ToolName.ToString();
 				const FText ToolLabel = ToolCDO->ToolLongName.IsEmpty() ? FText::FromString(ToolNameString) : ToolCDO->ToolLongName;
 				const FText ToolTooltip = ToolCDO->ToolTooltip.IsEmpty() ? ToolLabel : ToolCDO->ToolTooltip;
+				FSlateIcon ToolIcon;
+				if (ToolCDO->ToolIconTexture)
+				{
+					FName ToolIconName = GetToolIconName(ToolIdentifier);
+					ToolIcon = FSlateIcon(FScriptableToolsEditorModeStyle::Get()->GetStyleSetName(), ToolIconName);
+				}
 				TSharedPtr<FUICommandInfo> ToolCommand = ToolManagerCommands.RegisterCommand(
 					FName(ToolIdentifier),
 					ToolLabel,
 					ToolTooltip,
-					FSlateIcon(),
+					ToolIcon,
 					EUserInterfaceActionType::ToggleButton,
 					FInputChord());
 
@@ -371,7 +406,6 @@ void UScriptableToolsEditorMode::InitializeModeContexts()
 	};
 
 	UScriptableToolViewportWidgetAPI* ViewportWidgetAPI = NewObject<UScriptableToolViewportWidgetAPI>();
-	ViewportWidgetAPI = NewObject<UScriptableToolViewportWidgetAPI>();
 	ViewportWidgetAPI->Initialize(
 		[this](TSharedRef<SWidget> InOverlaidWidget) {
 			if (Toolkit.IsValid() && Toolkit->IsHosted())
@@ -388,9 +422,53 @@ void UScriptableToolsEditorMode::InitializeModeContexts()
 		);
 	AddContextObject(ViewportWidgetAPI);
 
+	UScriptableToolViewportFocusAPI* ViewportFocusAPI = NewObject<UScriptableToolViewportFocusAPI>();
+	ViewportFocusAPI->Initialize(
+		[this]() {
+			SetFocusInViewport();
+		}
+		);
+	AddContextObject(ViewportFocusAPI);
 }
 
+void UScriptableToolsEditorMode::SetFocusInViewport()
+{
+	FEditorModeTools& ModeManager = GLevelEditorModeTools();
 
+	const FEditorViewportClient* ViewportClient = ModeManager.GetHoveredViewportClient();
+	if (!ViewportClient)
+	{
+		ViewportClient = ModeManager.GetFocusedViewportClient();
+	}
+	if (!ViewportClient)
+	{
+		return;
+	}
+
+	TSharedPtr<SEditorViewport> EditorViewport = ViewportClient->GetEditorViewportWidget();
+	if (!EditorViewport)
+	{
+		return;
+	}
+
+	TSharedPtr<FSceneViewport> SceneViewport = EditorViewport->GetSceneViewport();
+	if (!SceneViewport)
+	{
+		return;
+	}
+
+	// set focus to viewport so that hotkeys are immediately detected
+	if(const TSharedPtr<SViewport> ViewportWidget = SceneViewport->GetViewportWidget().Pin())
+	{
+		if (TSharedPtr<SWidget> ViewportContents = ViewportWidget->GetContent())
+		{
+			FSlateApplication::Get().ForEachUser([&ViewportContents](FSlateUser& User)
+			{
+				User.SetFocus(ViewportContents.ToSharedRef());
+			});
+		}
+	}
+}
 
 void UScriptableToolsEditorMode::OnBlueprintPreCompile(UBlueprint* Blueprint)
 {
@@ -496,6 +574,10 @@ void UScriptableToolsEditorMode::OnToolPostBuild(
 	UInteractiveToolManager* InToolManager, EToolSide InSide, 
 	UInteractiveTool* InBuiltTool, UInteractiveToolBuilder* InToolBuilder, const FToolBuilderState& ToolState)
 {
+	if (UScriptableInteractiveTool* ScriptTool = Cast<UScriptableInteractiveTool>(InBuiltTool))
+	{
+		ScriptTool->SetTargetWorld(GetInteractiveToolsContext()->GetWorld());
+	}
 }
 
 void UScriptableToolsEditorMode::OnToolStarted(UInteractiveToolManager* Manager, UInteractiveTool* Tool)

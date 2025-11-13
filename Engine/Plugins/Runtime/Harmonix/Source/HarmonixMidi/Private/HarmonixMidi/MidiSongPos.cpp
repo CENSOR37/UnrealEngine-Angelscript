@@ -6,6 +6,8 @@
 #include "HarmonixMidi/SongMaps.h"
 
 // -1 = less than, 1 = greater than, 0 = equal to
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MidiSongPos)
 int32 SongPosCmp(const FMidiSongPos& lhs, const FMidiSongPos& rhs)
 {
 	// can't use bar alone because of floating point. 
@@ -91,6 +93,14 @@ bool FMidiSongPos::operator==(const FMidiSongPos& rhs) const
 {
 	return SongPosCmp(*this, rhs) == 0;
 }
+
+float FMidiSongPos::GetBeatsPerMinute() const
+{
+	// if we have a tempo set, we should have a time signature.
+	ensure(TimeSigDenominator != 0 || Tempo == 0);
+	return Tempo * TimeSigDenominator / 4.0f;
+}
+
 
 void FMidiSongPos::SetByTime(float InElapsedMs, float InBpm, int32 InTimeSigNumerator, int32 InTimeSigDenominator, int32 StartBar)
 {

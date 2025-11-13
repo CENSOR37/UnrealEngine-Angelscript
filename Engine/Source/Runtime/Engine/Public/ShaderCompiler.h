@@ -45,10 +45,9 @@ class FShaderPipelineCompileJob;
 class UMaterialInterface;
 class FJsonObject;
 struct FAnalyticsEventAttribute;
+struct FShaderCompilerMemoryLimits;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogShaderCompilers, Log, All);
-
-#define DEBUG_INFINITESHADERCOMPILE 0
 
 bool AreShaderErrorsFatal();
 bool CreateShadersOnLoad();
@@ -56,13 +55,16 @@ bool CreateShadersOnLoad();
 extern ENGINE_API bool IsShaderJobCacheDDCEnabled();
 extern ENGINE_API bool IsMaterialMapDDCEnabled();
 
+extern ENGINE_API void GetShaderCompilerCurrentMemoryLimits(FShaderCompilerMemoryLimits& limits);
+extern ENGINE_API void SetShaderCompilerTargetMemoryLimitInMiB(int32 NewLimit);
+
 /**
  * Returns true if we should compile shaders that are only compiled in on demand shader compilation
  * modes and not stored in cooked shader maps. This can be useful for debug shaders.
  */
 extern ENGINE_API bool ShouldCompileODSCOnlyShaders();
 
-struct FJobObjectLimitationInfo;
+struct FShaderCompilerJobMemoryLimitInfo;
 
 struct FShaderJobCacheStoredOutput;
 class FShaderJobCache;
@@ -97,6 +99,7 @@ public:
 
 	int32 GetNumPendingJobs() const;
 
+	/** Despite being named a getter, this is drawing entries out of the list of pending compile jobs, i.e. the returned jobs will be removed from the list of pending jobs. */
 	int32 GetPendingJobs(EShaderCompilerWorkerType InWorkerType, EShaderCompileJobPriority InPriority, int32 MinNumJobs, int32 MaxNumJobs, TArray<FShaderCommonCompileJobPtr>& OutJobs);
 
 private:
@@ -140,6 +143,9 @@ struct FShaderCompileMemoryUsage
 	*/
 	uint64 PhysicalMemory;
 };
+
+/** Function signature to iterate over shader compile jobs (single and pipeline jobs). */
+using FShaderCompileJobCallback = TFunction<bool(FShaderCommonCompileJob*)>;
 
 class FShaderCompileThreadRunnableBase : public FRunnable
 {
@@ -211,6 +217,14 @@ public:
 
 	/** Events from the manager */
 	virtual void OnMachineResourcesChanged() {}
+
+	/**
+	 * Invokes the specified callback on each pending job this shader compile thread is processing.
+	 * Use this to find compile jobs that are already sent to a worker, since once a worker processes them,
+	 * they are no longer in the "pending list" of the shader compile manager (i.e. FShaderCompileJobCollection specifically).
+	 * @param PendingJobCallback Function callback that is invoked on each pending job. Returns false to exit the iteration early.
+	 */
+	virtual void ForEachPendingJob(const FShaderCompileJobCallback& PendingJobCallback) const {}
 };
 
 /** 
@@ -221,8 +235,6 @@ class FShaderCompileThreadRunnable : public FShaderCompileThreadRunnableBase
 {
 	friend class FShaderCompilingManager;
 private:
-
-	const bool bEstimateCommittedMemory = false; // Must be true on POSIX/Wine where only a small subset of the Job Object functionality is implemented
 
 	/** Information about the active workers that this thread is tracking. */
 	TArray<TUniquePtr<struct FShaderCompileWorkerInfo>> WorkerInfos;
@@ -289,6 +301,8 @@ private:
 
 	virtual void OnMachineResourcesChanged() override;
 
+	virtual void ForEachPendingJob(const FShaderCompileJobCallback& PendingJobCallback) const override;
+
 	void PrintWorkerMemoryUsageWithLockTaken();
 
 	/** Returns the total number of workers this thread is handling. */
@@ -322,19 +336,16 @@ private:
 	/** Checks it the memory limit for shader compile workers has been exceeded and suspend workers as needed. */
 	void CheckMemoryLimitViolation();
 
-	/** Queries the memory status of all worker processes. Either uses FResourceRestrictedJobObject or QueryEstimatedCommittedMemory() when running on POSIX/Wine. */
-	bool QueryMemoryStatus(FJobObjectLimitationInfo& OutInfo);
+	/** Queries the memory status of all worker processes. Uses FResourceProcessTreeMemory. */
+	bool QueryMemoryStatus(FShaderCompilerJobMemoryLimitInfo& OutInfo);
 
-	/** Queries the status if the job object for all worker processes has violated the memory limitation. Either uses FResourceRestrictedJobObject or QueryEstimatedCommittedMemory() when running on POSIX/Wine. */
-	bool QueryMemoryLimitViolationStatus(FJobObjectLimitationInfo& OutInfo);
+	/** Queries the status if the worker processes have violated the memory limitation. Either uses FResourceProcessTreeMemory. */
+	bool QueryMemoryLimitViolationStatus(FShaderCompilerJobMemoryLimitInfo& OutInfo);
 };
 
 class FShaderCompileUtilities
 {
 public:
-	static bool DoWriteTasks(const TArray<FShaderCommonCompileJobPtr>& QueuedJobs, FArchive& TransferFile, IDistributedBuildController* BuildDistributionController = nullptr, bool bUseRelativePaths = false, bool bCompressTaskFile = false);
-	static FSCWErrorCode::ECode DoReadTaskResults(const TArray<FShaderCommonCompileJobPtr>& QueuedJobs, FArchive& OutputFile, FShaderCompileWorkerDiagnostics* OutWorkerDiagnostics = nullptr);
-
 	/** Execute the specified (single or pipeline) shader compile job. */
 	static void ExecuteShaderCompileJob(FShaderCommonCompileJob& Job);
 
@@ -383,6 +394,8 @@ public:
 	virtual int32 CompilingLoop() override;
 
 	static bool IsSupported();
+
+	virtual void ForEachPendingJob(const FShaderCompileJobCallback& PendingJobCallback) const override;
 
 protected:
 	
@@ -834,7 +847,7 @@ public:
 	void RegisterAssignedJob(FShaderCommonCompileJob& InOutJob);
 
 	/** Marks the job as finished for the stats purpose. Job will be modified to include the current timestamp. */
-	void RegisterFinishedJob(FShaderCommonCompileJob& InOutJob, bool bCompilationSkipped);
+	void RegisterFinishedJob(FShaderCommonCompileJob& InOutJob);
 
 	/** Informs statistics about a new job batch, so we can tally up batches. */
 	void RegisterJobBatch(int32 NumJobs, EExecutionType ExecType);
@@ -867,6 +880,11 @@ private:
 	bool bMultiProcessAggregated = false;
 };
 
+struct FShaderCompilerMemoryLimits
+{
+	uint64 CurrentLimit;
+	uint64 BaseLimit;
+};
 
 /**  
  * Manager of asynchronous and parallel shader compilation.
@@ -1065,6 +1083,9 @@ public:
 
 	ENGINE_API int32 GetNumPendingJobs() const;
 	ENGINE_API int32 GetNumOutstandingJobs() const;
+	
+	ENGINE_API FShaderCompilerMemoryLimits GetCurrentMemoryLimits() const;
+	ENGINE_API void SetTargetMemoryLimitInMiB(int32 NewLimit);
 
 	/** 
 	 * Returns whether to display a notification that shader compiling is happening in the background. 
@@ -1272,6 +1293,9 @@ public:
 
 	/** Version of ProcessAsyncResults that specifies use of ProcessGameThreadTargetTime for the timeslice. */
 	ENGINE_API void ProcessAsyncResults(bool bLimitExecutionTime, bool bBlockOnGlobalShaderCompletion);
+
+	/** Dumps the debug information for each pending job for which PendingJobCallback returns true. */
+	ENGINE_API void DumpDebugInfoForEachPendingJob(const FShaderCompileJobCallback& PendingJobCallback) const;
 
 	/**
 	 * Returns true if the given shader compile worker is still running.
@@ -1529,12 +1553,7 @@ extern ENGINE_API void CompileGlobalShaderMap(EShaderPlatform Platform, bool bRe
 extern ENGINE_API void CompileGlobalShaderMap(EShaderPlatform Platform, const ITargetPlatform* TargetPlatform, bool bRefreshShaderMap);
 extern ENGINE_API void ShutdownGlobalShaderMap();
 
-UE_DEPRECATED(5.5, "Use GetGlobalShaderMapDDCGuid")
-extern ENGINE_API const FString& GetGlobalShaderMapDDCKey();
 extern ENGINE_API const FGuid& GetGlobalShaderMapDDCGuid();
-
-UE_DEPRECATED(5.5, "Use GetMaterialShaderMapDDCGuid")
-extern ENGINE_API const FString& GetMaterialShaderMapDDCKey();
 extern ENGINE_API const FGuid& GetMaterialShaderMapDDCGuid();
 
 extern ENGINE_API bool ShouldDumpShaderDDCKeys();

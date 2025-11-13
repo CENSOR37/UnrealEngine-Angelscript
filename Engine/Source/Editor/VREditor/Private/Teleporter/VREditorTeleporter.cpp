@@ -17,6 +17,10 @@
 #include "VREditorAssetContainer.h"
 #include "VREditorInteractor.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(VREditorTeleporter)
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
 namespace VREd
 {
 	static FAutoConsoleVariable TeleportLerpTime(TEXT("VREd.TeleportLerpTime"), 0.1f, TEXT("The lerp time to teleport"));
@@ -556,3 +560,6 @@ float AVREditorTeleporter::GetSlideDelta_Implementation(UVREditorInteractor* Int
 
 	return Result;
 }
+
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

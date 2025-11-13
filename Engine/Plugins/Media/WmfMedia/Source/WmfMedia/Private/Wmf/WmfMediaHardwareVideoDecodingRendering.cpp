@@ -139,7 +139,7 @@ bool FWmfMediaHardwareVideoDecodingParameters::ConvertTextureFormat_RenderThread
 		GraphicsPSOInit.BoundShaderState.VertexDeclarationRHI = GetVertexDeclarationFVector4();
 
 		// Copy buffer.
-		FTextureRHIRef SampleDestinationTexture = InSample->GetOrCreateDestinationTexture();
+		FTextureRHIRef SampleDestinationTexture = InSample->GetOrCreateDestinationTexture(RHICmdList);
 		if (InSample->IsBufferExternal() || !SampleTexture.IsValid())
 		{
 			const uint8* Data = (const uint8*)InSample->GetBuffer();
@@ -189,7 +189,7 @@ bool FWmfMediaHardwareVideoDecodingParameters::ConvertTextureFormat_RenderThread
 			const FHardwareVideoDecodingShaderParams Parameters = FWmfMediaHardwareVideoDecodingShader::GetParameters(Y_SRV, UV_SRV, InSample->IsOutputSrgb());
 
 			SetShaderParameters(RHICmdList, VertexShader, VertexShader.GetVertexShader(), Parameters);
-			SetShaderParameters(RHICmdList, PixelShader, VertexShader.GetPixelShader(), Parameters);
+			SetShaderParameters(RHICmdList, PixelShader, PixelShader.GetPixelShader(), Parameters);
 		}
 		else if ((InSample->GetFormat() == EMediaTextureSampleFormat::CharBGRA) ||
 			(InSample->GetFormat() == EMediaTextureSampleFormat::DXT1) ||
@@ -265,7 +265,7 @@ bool FWmfMediaHardwareVideoDecodingParameters::ConvertTextureFormat_RenderThread
 		else if (InSample->GetFormat() == EMediaTextureSampleFormat::YCoCg_DXT5_Alpha_BC4)
 		{
 			// Set up alpha texture.
-			FTextureRHIRef SampleDestinationAlphaTexture = InSample->GetOrCreateDestinationAlphaTexture();
+			FTextureRHIRef SampleDestinationAlphaTexture = InSample->GetOrCreateDestinationAlphaTexture(RHICmdList);
 			{
 				const uint8* Data = ((const uint8*)InSample->GetBuffer()) + InSample->GetDim().X * InSample->GetDim().Y;
 

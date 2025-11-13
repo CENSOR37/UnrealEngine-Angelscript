@@ -134,13 +134,13 @@ public:
 	/** Return rate at which the animation is sampled **/
 	ENGINE_API virtual FFrameRate GetSamplingFrameRate() const;
 
+	/** Get the time at the given frame */
+	ENGINE_API virtual float GetTimeAtFrame(const int32 Frame) const;
+
 #if WITH_EDITOR
 	/** Get the frame number for the provided time */
 	ENGINE_API virtual int32 GetFrameAtTime(const float Time) const;
 
-	/** Get the time at the given frame */
-	ENGINE_API virtual float GetTimeAtFrame(const int32 Frame) const;
-	
 	// @todo document
 	ENGINE_API void InitializeNotifyTrack();
 
@@ -182,7 +182,7 @@ public:
 	* @param	OutCurve			Curves to fill
 	* @param	ExtractionContext	Extraction Context (position, looping, root motion, etc.)
 	*/	
-	ENGINE_API virtual void GetAnimationPose(FAnimationPoseData& OutPoseData, const FAnimExtractContext& ExtractionContext) const
+	virtual void GetAnimationPose(FAnimationPoseData& OutPoseData, const FAnimExtractContext& ExtractionContext) const
 		PURE_VIRTUAL(UAnimSequenceBase::GetAnimationPose, );
 	
 	ENGINE_API virtual void HandleAssetPlayerTickedInternal(FAnimAssetTickContext &Context, const float PreviousTime, const float MoveDelta, const FAnimTickRecord &Instance, struct FAnimNotifyQueue& NotifyQueue) const;
@@ -288,7 +288,6 @@ public:
 	{
 		if(ShouldDataModelBeValid())
 		{
-			ValidateModel();
 			return DataModelInterface != nullptr;
 		}
 

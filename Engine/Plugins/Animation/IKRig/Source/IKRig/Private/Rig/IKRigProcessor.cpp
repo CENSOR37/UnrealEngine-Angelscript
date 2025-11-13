@@ -316,7 +316,15 @@ void FIKRigProcessor::SetInputPoseGlobal(const TArray<FTransform>& InGlobalBoneT
 	}
 	check(InGlobalBoneTransforms.Num() == Skeleton.CurrentPoseGlobal.Num());
 	Skeleton.CurrentPoseGlobal = InGlobalBoneTransforms;
-	Skeleton.UpdateAllLocalTransformFromGlobal();
+}
+
+void FIKRigProcessor::SetInputBoneGlobal(const int32& InBoneIndex, const FTransform& InGlobalBoneTransform)
+{
+	if (!ensure(Skeleton.CurrentPoseGlobal.IsValidIndex(InBoneIndex)))
+	{
+		return;
+	}
+	Skeleton.CurrentPoseGlobal[InBoneIndex] = InGlobalBoneTransform;
 }
 
 void FIKRigProcessor::SetInputPoseToRefPose()
@@ -327,7 +335,6 @@ void FIKRigProcessor::SetInputPoseToRefPose()
 	}
 	
 	Skeleton.CurrentPoseGlobal = Skeleton.RefPoseGlobal;
-	Skeleton.UpdateAllLocalTransformFromGlobal();
 }
 
 void FIKRigProcessor::ApplyGoalsFromOtherContainer(const FIKRigGoalContainer& InGoalContainer)
@@ -364,6 +371,8 @@ void FIKRigProcessor::Solve(const FTransform& ComponentToWorld)
 	{
 		return;
 	}
+
+	Skeleton.UpdateAllLocalTransformFromGlobal();
 	
 	// convert goals into component space and blend towards input pose by alpha
 	ResolveFinalGoalTransforms(ComponentToWorld);
@@ -377,9 +386,6 @@ void FIKRigProcessor::Solve(const FTransform& ComponentToWorld)
 			Solver->Solve(Skeleton, GoalContainer);
 		}
 	}
-
-	// make sure rotations are normalized coming out
-	Skeleton.NormalizeRotations(Skeleton.CurrentPoseGlobal);
 }
 
 void FIKRigProcessor::GetOutputPoseGlobal(TArray<FTransform>& OutputPoseGlobal) const
@@ -445,7 +451,13 @@ void FIKRigProcessor::CopyAllSettingsFromAsset(const UIKRigDefinition* SourceAss
 
 const FIKRigGoalContainer& FIKRigProcessor::GetGoalContainer() const
 {
-	check(bInitialized);
+	ensure(bInitialized);
+	return GoalContainer;
+}
+
+FIKRigGoalContainer& FIKRigProcessor::GetGoalContainer()
+{
+	ensure(bInitialized);
 	return GoalContainer;
 }
 

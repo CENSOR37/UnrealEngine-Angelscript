@@ -5,98 +5,101 @@
 #include "ControlResponse.h"
 #include "Misc/Optional.h"
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FControlRequest
+#define UE_API METAHUMANCAPTUREPROTOCOLSTACK_API
+
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FControlRequest
 {
 public:
 
-    FControlRequest(FString InAddressPath);
+    UE_API FControlRequest(FString InAddressPath);
     virtual ~FControlRequest() = default;
 
-    const FString& GetAddressPath() const;
-    virtual TSharedPtr<FJsonObject> GetBody() const;
+    UE_API const FString& GetAddressPath() const;
+    UE_API virtual TSharedPtr<FJsonObject> GetBody() const;
 
 private:
 
     FString AddressPath;
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FKeepAliveRequest final : public FControlRequest
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FKeepAliveRequest final : public FControlRequest
 {
 public:
 
     using ResponseType = FKeepAliveResponse;
 
-    FKeepAliveRequest();
+    UE_API FKeepAliveRequest();
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FStartSessionRequest final : public FControlRequest
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FStartSessionRequest final : public FControlRequest
 {
 public:
 
     using ResponseType = FStartSessionResponse;
 
-    FStartSessionRequest();
+    UE_API FStartSessionRequest();
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FStopSessionRequest final : public FControlRequest
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FStopSessionRequest final : public FControlRequest
 {
 public:
 
     using ResponseType = FStopSessionResponse;
 
-    FStopSessionRequest();
+    UE_API FStopSessionRequest();
 };
 
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FGetServerInformationRequest final : public FControlRequest
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FGetServerInformationRequest final : public FControlRequest
 {
 public:
 
     using ResponseType = FGetServerInformationResponse;
 
-    FGetServerInformationRequest();
+    UE_API FGetServerInformationRequest();
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FSubscribeRequest final : public FControlRequest
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FSubscribeRequest final : public FControlRequest
 {
 public:
 
     using ResponseType = FSubscribeResponse;
 
-    FSubscribeRequest();
+    UE_API FSubscribeRequest();
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FUnsubscribeRequest final : public FControlRequest
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FUnsubscribeRequest final : public FControlRequest
 {
 public:
 
     using ResponseType = FUnsubscribeResponse;
 
-    FUnsubscribeRequest();
+    UE_API FUnsubscribeRequest();
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FGetStateRequest final : public FControlRequest
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FGetStateRequest final : public FControlRequest
 {
 public:
 
     using ResponseType = FGetStateResponse;
 
-    FGetStateRequest();
+    UE_API FGetStateRequest();
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FStartRecordingTakeRequest final : public FControlRequest
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FStartRecordingTakeRequest final : public FControlRequest
 {
 public:
 
     using ResponseType = FStartRecordingTakeResponse;
 
-    FStartRecordingTakeRequest(FString InSlateName, 
+    UE_API FStartRecordingTakeRequest(FString InSlateName, 
                                uint16 InTakeNumber, 
                                TOptional<FString> InSubject = TOptional<FString>(),
 							   TOptional<FString> InScenario = TOptional<FString>(),
                                TOptional<TArray<FString>> InTags = TOptional<TArray<FString>>());
 
-    virtual TSharedPtr<FJsonObject> GetBody() const override;
+    UE_API virtual TSharedPtr<FJsonObject> GetBody() const override;
 
 private:
 
@@ -107,44 +110,47 @@ private:
 	TOptional<TArray<FString>> Tags;
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FStopRecordingTakeRequest final : public FControlRequest
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FStopRecordingTakeRequest final : public FControlRequest
 {
 public:
 
     using ResponseType = FStopRecordingTakeResponse;
 
-    FStopRecordingTakeRequest();
+    UE_API FStopRecordingTakeRequest();
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FAbortRecordingTakeRequest final : public FControlRequest
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FAbortRecordingTakeRequest final : public FControlRequest
 {
 public:
 
 	using ResponseType = FAbortRecordingTakeResponse;
 
-	FAbortRecordingTakeRequest();
+	UE_API FAbortRecordingTakeRequest();
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FGetTakeListRequest final : public FControlRequest
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FGetTakeListRequest final : public FControlRequest
 {
 public:
 
     using ResponseType = FGetTakeListResponse;
 
-    FGetTakeListRequest();
+    UE_API FGetTakeListRequest();
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FGetTakeMetadataRequest final : public FControlRequest
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") FGetTakeMetadataRequest final : public FControlRequest
 {
 public:
 
     using ResponseType = FGetTakeMetadataResponse;
 
-    FGetTakeMetadataRequest(TArray<FString> InNames);
+    UE_API FGetTakeMetadataRequest(TArray<FString> InNames);
 
-    virtual TSharedPtr<FJsonObject> GetBody() const override;
+    UE_API virtual TSharedPtr<FJsonObject> GetBody() const override;
 
 private:
 
     TArray<FString> Names;
 };
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+#undef UE_API

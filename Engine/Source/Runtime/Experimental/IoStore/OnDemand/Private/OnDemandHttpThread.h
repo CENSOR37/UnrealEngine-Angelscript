@@ -4,6 +4,7 @@
 
 #include "Async/Mutex.h"
 #include "Containers/StringFwd.h"
+#include "CVarUtilities.h"
 #include "Delegates/Delegate.h"
 #include "HAL/Event.h"
 #include "HAL/PlatformAffinity.h"
@@ -15,6 +16,8 @@
 #include "Templates/UniquePtr.h"
 #include "ThreadSafeIntrusiveQueue.h"
 
+#define UE_ALLOW_HTTP_PAUSE (1 && !NO_CVARS && !UE_BUILD_SHIPPING)
+
 class FRunnableThread;
 
 namespace UE::IoStore
@@ -23,6 +26,18 @@ namespace UE::IoStore
 class FMultiEndpointHttpClient;
 struct FHttpRequest;
 struct FOnDemandChunkInfo;
+
+extern int32 GIasHttpHealthCheckWaitTime;
+extern int32 GOnDemandBackendThreadPriorityIndex;
+extern int32 GIasHttpConnectionCount;
+extern int32 GIasHttpRecvBufKiB;
+extern int32 GIasHttpSendBufKiB;
+extern int32 GIasHttpRetryCount;
+extern int32 GIasHttpFailTimeOutMs; 
+extern int32 GIasHttpConcurrentRequests; 
+extern int32 GIasHttpRateLimitKiBPerSecond; 
+extern int32 GIasHttpPollTimeoutMs; 
+extern bool GIasHttpAllowChunkedXfer; 
 
 /** Describes the system making the request */
 enum class EHttpRequestType : uint8
@@ -33,6 +48,17 @@ enum class EHttpRequestType : uint8
 	NUM_SOURCES
 };
 
+/** Allows requests to be filtered by type */
+enum class EHttpRequestTypeFilter : uint8
+{
+	None  = 0,
+
+	Streaming = 1 << 0,	/** IAS */
+	Installed = 1 << 1,	/** IAD */
+
+	All = Streaming | Installed
+};
+
 class FOnDemandHttpThread final
 	: public FRunnable
 	, public FSingleThreadRunnable
@@ -40,7 +66,7 @@ class FOnDemandHttpThread final
 public:
 	using FCompletionCallback = TUniqueFunction<void(uint32 /*StatusCode*/ , FStringView/*ErrorReason*/, FIoBuffer&& /*Data*/)>;
 	using FRequestHandle = void*;
-	DECLARE_MULTICAST_DELEGATE(FOnTickIdle);
+	DECLARE_TS_MULTICAST_DELEGATE(FOnTickIdle);
 
 	FOnDemandHttpThread();
 	virtual ~FOnDemandHttpThread();
@@ -103,6 +129,15 @@ private:
 
 	void DestroyRequest(FHttpRequest* Request);
 
+#if UE_ALLOW_HTTP_PAUSE
+	/** Returns true if the request is now paused and has been places in the HttpPausedRequests queue. */
+	bool PauseRequest(FHttpRequest* Request);
+	void OnPauseCommand(bool bPause, const TArray<FString>& Args, FOutputDevice& Ar);
+	void OnTogglePause(bool bPause, EHttpRequestTypeFilter Filter);
+
+	bool IsPaused(EHttpRequestType RequestType) const;
+#endif // UE_ALLOW_HTTP_PAUSE
+
 private:
 	TUniquePtr<FRunnableThread> Thread;
 
@@ -111,11 +146,26 @@ private:
 	FOnTickIdle OnTickIdleDelegate;
 	TUniquePtr<FMultiEndpointHttpClient> HttpClient;
 
+	FDelegateHandle OnRecreateHttpClientHandle;
+	FDelegateHandle OnHostGroupDisconnectedHandle;
+
+	UE::FMutex RecreateMutex;
+
 	TThreadSafeIntrusiveQueue<FHttpRequest> HttpRequests;
+
+#if UE_ALLOW_HTTP_PAUSE
+	TThreadSafeIntrusiveQueue<FHttpRequest> HttpPausedRequests;
+	FConsoleCommandPtr PauseCommand;
+	FConsoleCommandPtr UnpauseCommand;
+
+	UE::FMutex PausedMutex;
+	EHttpRequestTypeFilter  PauseFilter = EHttpRequestTypeFilter::None;
+#endif // UE_ALLOW_HTTP_PAUSE
 
 	EThreadPriority ThreadPriority = EThreadPriority::TPri_Normal;
 
 	std::atomic_bool bStopRequested = false;
+	std::atomic_bool bRecreateHttpClient = false;
 	std::atomic_bool bHttpEnabled = true;
 
 	UE::FMutex AllocatorMutex;
@@ -123,3 +173,5 @@ private:
 };
 
 } //namespace UE::IoStore
+
+//#undef UE_ALLOW_HTTP_PAUSE

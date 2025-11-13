@@ -11,6 +11,12 @@
 
 #include "Windows/WindowsPlatformApplicationMisc.h"
 
+THIRD_PARTY_INCLUDES_START
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include <dxgi.h>
+#include "Windows/HideWindowsPlatformTypes.h"
+THIRD_PARTY_INCLUDES_END
+
 #define LOCTEXT_NAMESPACE "WindowsDynamicRHI"
 
 bool GDynamicRHIFailedToInitializeAdvancedPlatform = false;
@@ -172,6 +178,44 @@ static FString GetRHINameFromWindowsRHI(EWindowsRHI InWindowsRHI, ERHIFeatureLev
 	}
 	case EWindowsRHI::OpenGL: return TEXT("OpenGL");
 	}
+}
+
+static const TCHAR* GetES31ModuleName(ERHIInterfaceType InterfaceType)
+{
+	switch (InterfaceType)
+	{
+	default: check(false);
+	case ERHIInterfaceType::D3D11:  return TEXT("ES31_D3D11RHI");
+	case ERHIInterfaceType::D3D12:  return TEXT("ES31_D3D12RHI");
+	case ERHIInterfaceType::Vulkan: return TEXT("ES31_VulkanRHI");
+	case ERHIInterfaceType::OpenGL: return TEXT("ES31_OpenGLDrv");
+	}
+}
+
+static const TCHAR* GetES31ModuleNameByString(const TCHAR* RHIModuleName)
+{
+	if (FCString::Strcmp(RHIModuleName, ModuleNameFromWindowsRHI(EWindowsRHI::D3D11)) == 0)
+	{
+		return GetES31ModuleName(ERHIInterfaceType::D3D11);
+	}
+
+	if (FCString::Strcmp(RHIModuleName, ModuleNameFromWindowsRHI(EWindowsRHI::D3D12)) == 0)
+	{
+		return GetES31ModuleName(ERHIInterfaceType::D3D12);
+	}
+
+	if (FCString::Strcmp(RHIModuleName, ModuleNameFromWindowsRHI(EWindowsRHI::Vulkan)) == 0)
+	{
+		return GetES31ModuleName(ERHIInterfaceType::Vulkan);
+	}
+
+	if (FCString::Strcmp(RHIModuleName, ModuleNameFromWindowsRHI(EWindowsRHI::OpenGL)) == 0)
+	{
+		return GetES31ModuleName(ERHIInterfaceType::OpenGL);
+	}
+
+	check(false);
+	return RHIModuleName;
 }
 
 static ERHIFeatureLevel::Type GetDefaultFeatureLevelForRHI(EWindowsRHI InWindowsRHI)
@@ -353,6 +397,12 @@ static TArray<EShaderPlatform> ParseShaderPlatformsConfig(const TCHAR* InSetting
 		ShaderPlatforms.AddUnique(ShaderFormatToLegacyShaderPlatform(FName(*ShaderFormat)));
 	}
 
+	ShaderPlatforms.RemoveAll(
+		[](EShaderPlatform ShaderPlatform)
+		{
+			return GIsEditor && (FDataDrivenShaderPlatformInfo::GetMaxFeatureLevel(ShaderPlatform) < ERHIFeatureLevel::SM5);
+		});
+
 	return ShaderPlatforms;
 }
 
@@ -408,92 +458,68 @@ FParsedWindowsDynamicRHIConfig ParseWindowsDynamicRHIConfig()
 	return Config;
 }
 
-// Whether to default to Performance Mode on low-end machines (D3D11 RHI, ES31 feature level).
-// Looks at a few configuration options that control thresholds to enable this as the default.
-static bool ShouldDefaultToPerformanceMode()
+struct FWindowsGPUInfo
 {
-	static TOptional<bool> ForceD3D11_ES31;
-	if (ForceD3D11_ES31.IsSet())
-	{
-		return ForceD3D11_ES31.GetValue();
-	}
+	uint32 VendorId = 0;
+	uint32 DeviceId = 0;
+	uint64 DedicatedVideoMemory = 0;
+	FString AdapterName;
+};
 
-	// Force Performance mode for laptops. We don't have an explicit way to check for laptops
-	// so we use whether we're running on battery as a proxy.
-	bool bIsLaptop = FPlatformMisc::IsRunningOnBattery();
-	if (GConfig->GetBoolOrDefault(TEXT("PerformanceMode"), TEXT("bDefaultOnLaptops"), false, GEngineIni) && bIsLaptop)
+static void GetGPUInfo(FWindowsGPUInfo& Info)
+{
+	DXGI_ADAPTER_DESC BestDesc = {};
+	TRefCountPtr<IDXGIFactory1> DXGIFactory1;
+	if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(DXGIFactory1.GetInitReference()))))
 	{
-		UE_LOG(LogRHI, Log, TEXT("Running on laptop: default feature level to %s"), GetLogName(ERHIFeatureLevel::ES3_1));
-		ForceD3D11_ES31 = true;
-		return true;
-	}
-
-	// Force Performance mode for machines with too few cores including hyperthreads
-	int MinCoreCount = 0;
-	if (GConfig->GetInt(TEXT("PerformanceMode"), TEXT("MinCoreCount"), MinCoreCount, GEngineIni) && FPlatformMisc::NumberOfCoresIncludingHyperthreads() < MinCoreCount)
-	{
-		UE_LOG(LogRHI, Log, TEXT("MinCoreCount found (%d) and user core count (%d): default feature level to %s"), MinCoreCount, FPlatformMisc::NumberOfCoresIncludingHyperthreads(), GetLogName(ERHIFeatureLevel::ES3_1));
-		ForceD3D11_ES31 = true;
-		return true;
-	}
-
-	FWindowsPlatformApplicationMisc::FGPUInfo BestGPUInfo = FWindowsPlatformApplicationMisc::GetBestGPUInfo();
-
-	FString MinMemorySizeBucketString;
-	FString MinIntegratedMemorySizeBucketString;
-	if (GConfig->GetString(TEXT("PerformanceMode"), TEXT("MinMemorySizeBucket"), MinMemorySizeBucketString, GEngineIni) && GConfig->GetString(TEXT("PerformanceMode"), TEXT("MinIntegratedMemorySizeBucket"), MinIntegratedMemorySizeBucketString, GEngineIni))
-	{
-		for (int EnumIndex = int(EPlatformMemorySizeBucket::Largest); EnumIndex <= int(EPlatformMemorySizeBucket::Tiniest); EnumIndex++)
+		TRefCountPtr<IDXGIAdapter> TempAdapter;
+		for (uint32 AdapterIndex = 0; DXGIFactory1->EnumAdapters(AdapterIndex, TempAdapter.GetInitReference()) != DXGI_ERROR_NOT_FOUND; ++AdapterIndex)
 		{
-			const TCHAR* BucketString = LexToString(EPlatformMemorySizeBucket(EnumIndex));
-			// Force Performance mode for machines with too little memory
-			if (MinMemorySizeBucketString == BucketString)
+			if (TempAdapter)
 			{
-				if (FPlatformMemory::GetMemorySizeBucket() >= EPlatformMemorySizeBucket(EnumIndex))
+				DXGI_ADAPTER_DESC Desc;
+				TempAdapter->GetDesc(&Desc);
+
+				if (Desc.DedicatedVideoMemory > BestDesc.DedicatedVideoMemory || AdapterIndex == 0)
 				{
-					UE_LOG(LogRHI, Log, TEXT("MinMemorySizeBucket found (%s) and user memory (%d): default feature level to %s"), *MinMemorySizeBucketString, int32(FPlatformMemory::GetMemorySizeBucket()), GetLogName(ERHIFeatureLevel::ES3_1));
-
-					ForceD3D11_ES31 = true;
-					return true;
-				}
-			}
-
-			// Force Performance mode for machines with too little memory when shared with the GPU
-			if (MinIntegratedMemorySizeBucketString == BucketString)
-			{
-				const int MIN_GPU_MEMORY = 512 * 1024 * 1024;
-				if (FPlatformMemory::GetMemorySizeBucket() >= EPlatformMemorySizeBucket(EnumIndex) && BestGPUInfo.DedicatedVideoMemory < MIN_GPU_MEMORY)
-				{
-					UE_LOG(LogRHI, Log, TEXT("MinMemorySizeBucket found (%s) and user memory (%d): default feature level to %s"), *MinMemorySizeBucketString, int32(FPlatformMemory::GetMemorySizeBucket()), GetLogName(ERHIFeatureLevel::ES3_1));
-
-					ForceD3D11_ES31 = true;
-					return true;
+					BestDesc = Desc;
 				}
 			}
 		}
 	}
 
-	TArray<FString> DeviceDefaultRHIList;
-	GConfig->GetArray(TEXT("Devices"), TEXT("DeviceDefaultRHIList"), DeviceDefaultRHIList, GHardwareIni);
+	Info.VendorId = BestDesc.VendorId;
+	Info.DeviceId = BestDesc.DeviceId;
+	Info.DedicatedVideoMemory = BestDesc.DedicatedVideoMemory;
+	Info.AdapterName = BestDesc.Description;
 
-	FString GPUBrand = FPlatformMisc::GetPrimaryGPUBrand();
-	for (const FString& DeviceDefaultRHIString : DeviceDefaultRHIList)
+	if (Info.AdapterName.IsEmpty())
 	{
-		const TCHAR* Line = *DeviceDefaultRHIString;
+		Info.AdapterName = FPlatformMisc::GetPrimaryGPUBrand();
+	}
+}
+
+static bool IsGPUInHardwareListForD3D11_ES31(const FWindowsGPUInfo& BestGPUInfo, const TCHAR* const ConfigKey)
+{
+	TArray<FString> DeviceRHIList;
+	GConfig->GetArray(TEXT("Devices"), ConfigKey, DeviceRHIList, GHardwareIni);
+
+	const FString& GPUBrand = BestGPUInfo.AdapterName;
+	for (const FString& DeviceRHIString : DeviceRHIList)
+	{
+		const TCHAR* Line = *DeviceRHIString;
 
 		ensure(Line[0] == TCHAR('('));
 
 		FString RHIName;
-		FParse::Value(Line+1, TEXT("RHI="), RHIName);
+		FParse::Value(Line + 1, TEXT("RHI="), RHIName);
 
 		FString DeviceName;
-		FParse::Value(Line+1, TEXT("DeviceName="), DeviceName);
+		FParse::Value(Line + 1, TEXT("DeviceName="), DeviceName);
 
 		if (RHIName.Compare("D3D11_ES31", ESearchCase::IgnoreCase) == 0 && GPUBrand.Compare(DeviceName, ESearchCase::IgnoreCase) == 0)
 		{
-			UE_LOG(LogRHI, Log, TEXT("Found RHIName %s with DeviceName %s: default feature level to %s"), *RHIName, *DeviceName, GetLogName(ERHIFeatureLevel::ES3_1));
-
-			ForceD3D11_ES31 = true;
+			UE_LOG(LogRHI, Log, TEXT("%s: Found RHIName %s with DeviceName %s"), ConfigKey, *RHIName, *DeviceName);
 			return true;
 		}
 
@@ -509,67 +535,190 @@ static bool ShouldDefaultToPerformanceMode()
 			BestGPUInfo.VendorId == VendorIdInt && BestGPUInfo.DeviceId == DeviceIdInt &&
 			RHIName.Compare("D3D11_ES31", ESearchCase::IgnoreCase) == 0)
 		{
-			UE_LOG(LogRHI, Log, TEXT("Found RHIName %s with DeviceName %s, VendorId %s, and DeviceId %s: default feature level to %s"), *RHIName, *DeviceName, *VendorId, *DeviceId, GetLogName(ERHIFeatureLevel::ES3_1));
-
-			ForceD3D11_ES31 = true;
+			UE_LOG(LogRHI, Log, TEXT("%s: Found RHIName %s with DeviceName %s, VendorId %s, and DeviceId %s"), ConfigKey, *RHIName, *DeviceName, *VendorId, *DeviceId);
 			return true;
 		}
 	}
 
-	ForceD3D11_ES31 = false;
 	return false;
 }
 
-static TOptional<ERHIFeatureLevel::Type> GetPreferredFeatureLevel(EWindowsRHI ChosenRHI, const FParsedWindowsDynamicRHIConfig& Config)
+static bool IsForcedToD3D11_ES31()
 {
+	bool bRequireD3D11ES31 = false;
+
+	static TOptional<bool> ForceD3D11_ES31;
+	if (ForceD3D11_ES31.IsSet())
+	{
+		bRequireD3D11ES31 = ForceD3D11_ES31.GetValue();
+	}
+	else
+	{
+		FWindowsGPUInfo BestGPUInfo;
+		GetGPUInfo(BestGPUInfo);
+
+		bRequireD3D11ES31 = IsGPUInHardwareListForD3D11_ES31(BestGPUInfo, TEXT("DeviceForceRHIList"));
+		if (bRequireD3D11ES31)
+		{
+			UE_LOG(LogRHI, Log, TEXT("Forced feature level to D3D11 %s"), GetLogName(ERHIFeatureLevel::ES3_1));
+		}
+
+		ForceD3D11_ES31 = bRequireD3D11ES31;
+	}
+
+	return bRequireD3D11ES31;
+}
+
+// Whether to default to Performance Mode on low-end machines (ES31 feature level).
+// Looks at a few configuration options that control thresholds to enable this as the default.
+static bool ShouldDefaultToPerformanceMode(bool& bOutForceD3D11)
+{
+	static TOptional<bool> ForceES31;
+	static bool bForceD3D11 = false;
+	if (ForceES31.IsSet())
+	{
+		bOutForceD3D11 = bForceD3D11;
+		return ForceES31.GetValue();
+	}
+
+	FWindowsGPUInfo BestGPUInfo;
+	GetGPUInfo(BestGPUInfo);
+
+	if (IsGPUInHardwareListForD3D11_ES31(BestGPUInfo, TEXT("DeviceDefaultRHIList")))
+	{
+		UE_LOG(LogRHI, Log, TEXT("Default feature level to %s"), GetLogName(ERHIFeatureLevel::ES3_1));
+
+		ForceES31 = true;
+		bForceD3D11 = true;
+
+		bOutForceD3D11 = true;
+		return true;
+	}
+
+	// Force Performance mode for laptops. We don't have an explicit way to check for laptops
+	// so we use whether we're running on battery as a proxy.
+	bool bIsLaptop = FPlatformMisc::IsRunningOnBattery();
+	if (GConfig->GetBoolOrDefault(TEXT("PerformanceMode"), TEXT("bDefaultOnLaptops"), false, GEngineIni) && bIsLaptop)
+	{
+		UE_LOG(LogRHI, Log, TEXT("Running on laptop: default feature level to %s"), GetLogName(ERHIFeatureLevel::ES3_1));
+		ForceES31 = true;
+		return true;
+	}
+
+	// Force Performance mode for machines with too few cores including hyperthreads
+	int MinCoreCount = 0;
+	if (GConfig->GetInt(TEXT("PerformanceMode"), TEXT("MinCoreCount"), MinCoreCount, GEngineIni) && FPlatformMisc::NumberOfCoresIncludingHyperthreads() < MinCoreCount)
+	{
+		UE_LOG(LogRHI, Log, TEXT("MinCoreCount found (%d) and user core count (%d): default feature level to %s"), MinCoreCount, FPlatformMisc::NumberOfCoresIncludingHyperthreads(), GetLogName(ERHIFeatureLevel::ES3_1));
+		ForceES31 = true;
+		return true;
+	}
+
+	FString MinMemorySizeBucketString;
+	FString MinIntegratedMemorySizeBucketString;
+	if (GConfig->GetString(TEXT("PerformanceMode"), TEXT("MinMemorySizeBucket"), MinMemorySizeBucketString, GEngineIni) && GConfig->GetString(TEXT("PerformanceMode"), TEXT("MinIntegratedMemorySizeBucket"), MinIntegratedMemorySizeBucketString, GEngineIni))
+	{
+		for (int EnumIndex = int(EPlatformMemorySizeBucket::Largest); EnumIndex <= int(EPlatformMemorySizeBucket::Tiniest); EnumIndex++)
+		{
+			const TCHAR* BucketString = LexToString(EPlatformMemorySizeBucket(EnumIndex));
+			// Force Performance mode for machines with too little memory
+			if (MinMemorySizeBucketString == BucketString)
+			{
+				if (FPlatformMemory::GetMemorySizeBucket() >= EPlatformMemorySizeBucket(EnumIndex))
+				{
+					UE_LOG(LogRHI, Log, TEXT("MinMemorySizeBucket found (%s) and user memory (%d): default feature level to %s"), *MinMemorySizeBucketString, int32(FPlatformMemory::GetMemorySizeBucket()), GetLogName(ERHIFeatureLevel::ES3_1));
+
+					ForceES31 = true;
+					return true;
+				}
+			}
+
+			// Force Performance mode for machines with too little memory when shared with the GPU
+			if (MinIntegratedMemorySizeBucketString == BucketString)
+			{
+				const int MIN_GPU_MEMORY = 512 * 1024 * 1024;
+				if (FPlatformMemory::GetMemorySizeBucket() >= EPlatformMemorySizeBucket(EnumIndex) && BestGPUInfo.DedicatedVideoMemory < MIN_GPU_MEMORY)
+				{
+					UE_LOG(LogRHI, Log, TEXT("MinMemorySizeBucket found (%s) and user memory (%d): default feature level to %s"), *MinMemorySizeBucketString, int32(FPlatformMemory::GetMemorySizeBucket()), GetLogName(ERHIFeatureLevel::ES3_1));
+
+					ForceES31 = true;
+					return true;
+				}
+			}
+		}
+	}
+
+	ForceES31 = false;
+	return false;
+}
+
+static TOptional<ERHIFeatureLevel::Type> GetPreferredFeatureLevel(EWindowsRHI ChosenRHI, const FParsedWindowsDynamicRHIConfig& Config, bool& bOutForceD3D11)
+{
+	bOutForceD3D11 = false;
+
 	TOptional<ERHIFeatureLevel::Type> PreferredFeatureLevel;
 	if (!GIsEditor)
 	{
-		FString PreferredFeatureLevelName;
-		if (GConfig->GetString(TEXT("D3DRHIPreference"), TEXT("PreferredFeatureLevel"), PreferredFeatureLevelName, GGameUserSettingsIni))
+		bool bSetD3D11_ES31 = IsForcedToD3D11_ES31();
+		if (bSetD3D11_ES31)
 		{
-			UE_LOG(LogRHI, Log, TEXT("Found D3DRHIPreference PreferredFeatureLevel: %s"), *PreferredFeatureLevelName);
+			bOutForceD3D11 = true;
+			PreferredFeatureLevel = ERHIFeatureLevel::ES3_1;
+		}
+		else
+		{
+			FString PreferredFeatureLevelName;
+			if (GConfig->GetString(TEXT("D3DRHIPreference"), TEXT("PreferredFeatureLevel"), PreferredFeatureLevelName, GGameUserSettingsIni))
+			{
+				UE_LOG(LogRHI, Log, TEXT("Found D3DRHIPreference PreferredFeatureLevel: %s"), *PreferredFeatureLevelName);
 
-			if (PreferredFeatureLevelName == TEXT("sm5"))
-			{
-				PreferredFeatureLevel = ERHIFeatureLevel::SM5;
+				if (PreferredFeatureLevelName == TEXT("sm5"))
+				{
+					PreferredFeatureLevel = ERHIFeatureLevel::SM5;
+				}
+				else if (PreferredFeatureLevelName == TEXT("sm6"))
+				{
+					PreferredFeatureLevel = ERHIFeatureLevel::SM6;
+				}
+				else if (PreferredFeatureLevelName == TEXT("es31"))
+				{
+					PreferredFeatureLevel = ERHIFeatureLevel::ES3_1;
+				}
+				else
+				{
+					UE_LOG(LogRHI, Error, TEXT("unknown feature level name \"%s\" in game user settings, using default"), *PreferredFeatureLevelName);
+				}
 			}
-			else if (PreferredFeatureLevelName == TEXT("sm6"))
+			else if (Config.IsFeatureLevelTargeted(ChosenRHI, ERHIFeatureLevel::ES3_1))
 			{
-				PreferredFeatureLevel = ERHIFeatureLevel::SM6;
-			}
-			else if (PreferredFeatureLevelName == TEXT("es31"))
-			{
-				PreferredFeatureLevel = ERHIFeatureLevel::ES3_1;
-			}
-			else
-			{
-				UE_LOG(LogRHI, Error, TEXT("unknown feature level name \"%s\" in game user settings, using default"), *PreferredFeatureLevelName);
+				bool bPreferFeatureLevelES31 = false;
+				bool bFoundPreference = GConfig->GetBool(TEXT("D3DRHIPreference"), TEXT("bPreferFeatureLevelES31"), bPreferFeatureLevelES31, GGameUserSettingsIni);
+				if (bFoundPreference)
+				{
+					UE_LOG(LogRHI, Log, TEXT("Found D3DRHIPreference bPreferFeatureLevelES31: %s"), bPreferFeatureLevelES31 ? TEXT("true") : TEXT("false"));
+				}
+
+				// Force low-spec users into performance mode but respect their choice once they have set a preference
+				bool bDefaultES31 = false;
+				if (!bFoundPreference && !CVarIgnorePerformanceModeCheck.GetValueOnAnyThread())
+				{
+					bDefaultES31 = ShouldDefaultToPerformanceMode(bOutForceD3D11);
+				}
+
+				if (bPreferFeatureLevelES31 || bDefaultES31)
+				{
+					bSetD3D11_ES31 = !bFoundPreference;
+					PreferredFeatureLevel = ERHIFeatureLevel::ES3_1;
+				}
 			}
 		}
-		else if (Config.IsFeatureLevelTargeted(ChosenRHI, ERHIFeatureLevel::ES3_1))
+
+		if (bSetD3D11_ES31)
 		{
-			bool bPreferFeatureLevelES31 = false;
-			bool bFoundPreference = GConfig->GetBool(TEXT("D3DRHIPreference"), TEXT("bPreferFeatureLevelES31"), bPreferFeatureLevelES31, GGameUserSettingsIni);
-			if (bFoundPreference)
+			GConfig->SetBool(TEXT("D3DRHIPreference"), TEXT("bPreferFeatureLevelES31"), true, GGameUserSettingsIni);
+			if (bOutForceD3D11)
 			{
-				UE_LOG(LogRHI, Log, TEXT("Found D3DRHIPreference bPreferFeatureLevelES31: %s"), bPreferFeatureLevelES31 ? TEXT("true") : TEXT("false"));
-			}
-
-			// Force low-spec users into performance mode but respect their choice once they have set a preference
-			bool bDefaultES31 = false;
-			if (!bFoundPreference && !CVarIgnorePerformanceModeCheck.GetValueOnAnyThread())
-			{
-				bDefaultES31 = ShouldDefaultToPerformanceMode();
-			}
-
-			if (bPreferFeatureLevelES31 || bDefaultES31)
-			{
-				if (!bFoundPreference)
-				{
-					GConfig->SetBool(TEXT("D3DRHIPreference"), TEXT("bPreferFeatureLevelES31"), true, GGameUserSettingsIni);
-				}
-				PreferredFeatureLevel = ERHIFeatureLevel::ES3_1;
+				GConfig->SetString(TEXT("D3DRHIPreference"), TEXT("PreferredRHI"), TEXT("dx11"), GGameUserSettingsIni);
 			}
 		}
 	}
@@ -675,21 +824,11 @@ static TOptional<ERHIFeatureLevel::Type> ChooseDefaultFeatureLevel(EWindowsRHI I
 }
 
 // Choose the default RHI using this search order:
-//  * Performance mode (D3D11) if the machine is low-end (see ShouldDefaultToPerformanceMode) and if we are not running the editor;
 //  * DefaultGraphicsRHI if specified;
 //  * The first supported RHI from TargetedRHIs, enumerated according to GRHISearchOrder;
 //  * D3D11, if all else fails.
 static EWindowsRHI ChooseDefaultRHI(const FParsedWindowsDynamicRHIConfig& Config)
 {
-	if (!GIsEditor && !CVarIgnorePerformanceModeCheck.GetValueOnAnyThread())
-	{
-		bool bDefaultD3D11PerfMode = ShouldDefaultToPerformanceMode();
-		if (bDefaultD3D11PerfMode)
-		{
-			return EWindowsRHI::D3D11;
-		}
-	}
-
 	// Default graphics RHI is the main project setting that governs the choice, so it takes the priority
 	if (TOptional<EWindowsRHI> ConfigDefault = Config.DefaultRHI)
 	{
@@ -797,9 +936,12 @@ static TOptional<EWindowsRHI> ChooseForcedRHI(TOptional<ERHIFeatureLevel::Type> 
 	}
 
 #if WITH_EDITOR
-	if (!ForcedRHI && GIsEditor && (FParse::Param(FCommandLine::Get(), TEXT("Bindless")) || FParse::Param(FCommandLine::Get(), TEXT("BindlessRT"))))
+	if (!ForcedRHI)
 	{
-		ForcedRHI = EWindowsRHI::D3D12;
+		if (TOptional<ERHIBindlessConfiguration> ForcedConfig = RHIGetForcedBindlessConfiguration(); ForcedConfig && ForcedConfig != ERHIBindlessConfiguration::Disabled)
+		{
+			ForcedRHI = EWindowsRHI::D3D12;
+		}
 	}
 #endif
 
@@ -854,7 +996,7 @@ static TOptional<ERHIFeatureLevel::Type> GetForcedFeatureLevel()
 	}
 
 #if WITH_EDITOR
-	if (GIsEditor && (FParse::Param(FCommandLine::Get(), TEXT("Bindless")) || FParse::Param(FCommandLine::Get(), TEXT("BindlessRT"))))
+	if (TOptional<ERHIBindlessConfiguration> ForcedConfig = RHIGetForcedBindlessConfiguration(); ForcedConfig && ForcedConfig != ERHIBindlessConfiguration::Disabled)
 	{
 		ForcedFeatureLevel = ERHIFeatureLevel::SM6;
 	}
@@ -863,8 +1005,10 @@ static TOptional<ERHIFeatureLevel::Type> GetForcedFeatureLevel()
 	return ForcedFeatureLevel;
 }
 
-static ERHIFeatureLevel::Type ChooseFeatureLevel(EWindowsRHI ChosenRHI, const TOptional<EWindowsRHI> ForcedRHI, const TOptional<ERHIFeatureLevel::Type> ForcedFeatureLevel, const FParsedWindowsDynamicRHIConfig& Config)
+static ERHIFeatureLevel::Type ChooseFeatureLevel(EWindowsRHI ChosenRHI, const TOptional<ERHIFeatureLevel::Type> ForcedFeatureLevel, const FParsedWindowsDynamicRHIConfig& Config, bool& bOutForceD3D11)
 {
+	bOutForceD3D11 = false;
+
 	if (ForcedFeatureLevel)
 	{
 		// Allow the forced feature level if we're in a position to compile its shaders
@@ -882,7 +1026,7 @@ static ERHIFeatureLevel::Type ChooseFeatureLevel(EWindowsRHI ChosenRHI, const TO
 		}
 	}
 
-	TOptional<ERHIFeatureLevel::Type> FeatureLevel = GetPreferredFeatureLevel(ChosenRHI, Config);
+	TOptional<ERHIFeatureLevel::Type> FeatureLevel = GetPreferredFeatureLevel(ChosenRHI, Config, bOutForceD3D11);
 
 	if (!FeatureLevel || (FPlatformProperties::RequiresCookedData() && !Config.IsFeatureLevelTargeted(ChosenRHI, FeatureLevel.GetValue())))
 	{
@@ -1041,7 +1185,13 @@ static IDynamicRHIModule* LoadDynamicRHIModule(ERHIFeatureLevel::Type& DesiredFe
 		UE_LOG(LogRHI, Log, TEXT("Using Default RHI: %s"), GetLogName(ChosenRHI));
 	}
 
-	DesiredFeatureLevel = ChooseFeatureLevel(ChosenRHI, ForcedRHI, ForcedFeatureLevel, Config);
+	bool bOutForceD3D11 = false;
+	DesiredFeatureLevel = ChooseFeatureLevel(ChosenRHI, ForcedFeatureLevel, Config, bOutForceD3D11);
+	if (bOutForceD3D11)
+	{
+		ChosenRHI = EWindowsRHI::D3D11;
+		UE_LOG(LogRHI, Log, TEXT("Using Device RHI: %s"), GetLogName(ChosenRHI));
+	}
 
 	// Load the dynamic RHI module.
 
@@ -1115,7 +1265,7 @@ const TCHAR* GetSelectedDynamicRHIModuleName(bool bCleanup)
 	if (GDynamicRHI)
 	{
 		check(!!GLoadedRHIModuleName);
-		return GMaxRHIFeatureLevel == ERHIFeatureLevel::ES3_1 ? TEXT("ES31") : GLoadedRHIModuleName;
+		return GMaxRHIFeatureLevel == ERHIFeatureLevel::ES3_1 ? GetES31ModuleName(GDynamicRHI->GetInterfaceType()) : GLoadedRHIModuleName;
 	}
 	else
 	{
@@ -1129,7 +1279,7 @@ const TCHAR* GetSelectedDynamicRHIModuleName(bool bCleanup)
 			FModuleManager::Get().UnloadModule(RHIModuleName);
 		}
 
-		return DesiredFeatureLevel == ERHIFeatureLevel::ES3_1 ? TEXT("ES31") : RHIModuleName;
+		return DesiredFeatureLevel == ERHIFeatureLevel::ES3_1 ? GetES31ModuleNameByString(RHIModuleName) : RHIModuleName;
 	}
 }
 

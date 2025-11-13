@@ -295,9 +295,11 @@ private:
         switch (MutationVst._Keyword)
         {
         case Vst::Mutation::EKeyword::Var:
-            return AddMapping(MutationVst, TSRef<CExprVar>::New(DesugarExpressionVst(*MutationVst.Child())));
+            return AddMapping(MutationVst, TSRef<CExprVar>::New(MutationVst._bLive, DesugarExpressionVst(*MutationVst.Child())));
         case Vst::Mutation::EKeyword::Set:
-            return AddMapping(MutationVst, TSRef<CExprSet>::New(DesugarExpressionVst(*MutationVst.Child())));
+            return AddMapping(MutationVst, TSRef<CExprSet>::New(MutationVst._bLive, DesugarExpressionVst(*MutationVst.Child())));
+        case Vst::Mutation::EKeyword::Live:
+            return AddMapping(MutationVst, TSRef<CExprLive>::New(DesugarExpressionVst(*MutationVst.Child())));
         default:
             ULANG_UNREACHABLE();
         }
@@ -448,7 +450,9 @@ private:
                 Move(ArgTuple));
         MakeMessageInvocation->SetNonReciprocalMappedVstNode(&DefinitionVst);
 
-        TSRef<CExpressionBase> MessageKeyIdentifier = AddMapping(MessageKeyVst, TSRef<CExprIdentifierUnresolved>::New(MessageKeySymbol));
+        // We explicitly desugar the identifier because the localizable definition may have an explicit qualifer.
+        // i.e. `(super_class:)MyMessage<localizes><override>:message="B"`
+        TSRef<CExpressionBase> MessageKeyIdentifier = DesugarIdentifier(MessageKeyVst);
 
         if (MessageKeyVst.HasAttributes())
         {
@@ -621,7 +625,9 @@ private:
                 Move(ArgTuple));
         MakeMessageInvocation->SetNonReciprocalMappedVstNode(&DefinitionVst);
 
-        TSRef<CExpressionBase> MessageKeyIdentifier = AddMapping(MessageKeyVst, TSRef<CExprIdentifierUnresolved>::New(MessageKeySymbol));
+        // We explicitly desugar the identifier because the localizable definition may have an explicit qualifer.
+        // i.e. `(super_class:)MyMessage<localizes><override>:message="B"`
+        TSRef<CExpressionBase> MessageKeyIdentifier = DesugarIdentifier(MessageKeyVst);
 
         if (MessageKeyVst.HasAttributes())
         {
@@ -950,7 +956,7 @@ private:
         if (!Name.IsNull() && !ValueDomain)
         {
             // Looks like a named argument - matched `_Parameter` will be set later in semantic analysis
-            return AddMapping(DefinitionVst, TSRef<CExprMakeNamed>::New(Name, Move(Value)));
+            return AddMapping(DefinitionVst, TSRef<CExprMakeNamed>::New(Name, Move(Element), Move(Value)));
         }
         TSRef<CExprDefinition> DefinitionAst = TSRef<CExprDefinition>::New(Move(Element), Move(ValueDomain), Move(Value));
         if (!Name.IsNull())
@@ -1188,8 +1194,9 @@ private:
         if ((VstNode.GetElementType() == Vst::NodeType::PrePostCall) && (VstNode.GetChildCount() >= 2))
         {
             TSRef<Vst::Node> VarChild0 = VstNode.GetChildren()[0];
-            Vst::Node*       VarChild1 = VstNode.GetChildren()[1];
+            Vst::Node* VarChild1 = VstNode.GetChildren()[1];
 
+            // No qualified named parameters yet
             if ((VarChild0->GetTag<Vst::PrePostCall::Op>() == Vst::PrePostCall::Op::Option)
                 && (VarChild0->GetElementType() == Vst::NodeType::Clause)
                 && (VarChild1->GetTag<Vst::PrePostCall::Op>() == Vst::PrePostCall::Op::Expression)
@@ -1214,7 +1221,6 @@ private:
                 return NamedExpr;
             }
         }
-
         return DesugarExpressionVst(VstNode);
     }
 
@@ -1634,20 +1640,23 @@ private:
             }
         }
 
-        const CSymbol ConcatenateSymbol = _Symbols.AddChecked("Concatenate");
-
         if (DesugaredChildren.Num() == 1)
         {
             return DesugaredChildren[0];
         }
         else if (DesugaredChildren.Num())
         {
-            TSRef<CExpressionBase> ConcatenateArgs = TSRef<CExprMakeTuple>::New(Move(DesugaredChildren));
-            TSRef<CExprInvocation> ConcatenateInvocation = TSRef<CExprInvocation>::New(
+            // We are using "Join" instead of "Concatenation" because it is over 40 times faster at this time.
+            const CSymbol JoinSymbol = _Symbols.AddChecked("Join");
+            TSRef<CExpressionBase> DesugaredChildrenTuple = WrapExpressionListInTuple(Move(DesugaredChildren), InterpolatedStringNode, false);
+            TSRef<CExprString> BlankStringLiteral = TSRef<CExprString>::New("");
+            TSRef<CExpressionBase> JoinArgs = TSRef<CExprMakeTuple>::New(DesugaredChildrenTuple, BlankStringLiteral);
+
+            TSRef<CExprInvocation> JoinInvocation = TSRef<CExprInvocation>::New(
                 CExprInvocation::EBracketingStyle::Parentheses,
-                TSRef<CExprIdentifierUnresolved>::New(ConcatenateSymbol),
-                ConcatenateArgs);
-            return AddMapping(InterpolatedStringNode, Move(ConcatenateInvocation));
+                TSRef<CExprIdentifierUnresolved>::New(JoinSymbol),
+                JoinArgs);
+            return AddMapping(InterpolatedStringNode, Move(JoinInvocation));
         }
         else
         {

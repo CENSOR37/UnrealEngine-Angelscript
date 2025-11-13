@@ -10,6 +10,9 @@
 #include "Dataflow/DataflowObject.h"
 #include "Dataflow/DataflowEditorStyle.h"
 #include "Dataflow/DataflowRenderingFactory.h"
+#include "Dataflow/DataflowEditorUtil.h"
+#include "DataflowRendering/DataflowRenderableComponents.h"
+#include "DataflowRendering/DataflowRenderableTypeInstance.h"
 #include "Drawing/MeshElementsVisualizer.h"
 #include "Elements/Framework/EngineElementsLibrary.h"
 #include "Selection.h"
@@ -27,9 +30,7 @@
 
 FDataflowConstructionScene::FDataflowConstructionScene(FPreviewScene::ConstructionValues ConstructionValues, UDataflowEditor* InEditor)
 	: FDataflowPreviewSceneBase(ConstructionValues, InEditor, FName("Construction Components"))
-{
-	RootSceneActor->GetName();
-}
+{}
 
 FDataflowConstructionScene::~FDataflowConstructionScene()
 {
@@ -180,69 +181,13 @@ void FDataflowConstructionScene::UpdateDynamicMeshComponents()
 		{
 			for (TObjectPtr<const UDataflowEdNode> Target : DataflowAsset->GetRenderTargets())
 			{
-				if (Target)
-				{
-					TSharedPtr<FManagedArrayCollection> RenderCollection(new FManagedArrayCollection);
-					GeometryCollection::Facades::FRenderingFacade RenderingFacade(*RenderCollection);
-					RenderingFacade.DefineSchema();
-					
-					const bool bHasPrimitves = UE::Dataflow::RenderNodeOutput(RenderingFacade, *Target, *EditorContent, bEvaluateOutputs);
+				UpdateComponentsFromNode(Target, /*bWireframe*/false);
+			}
 
-					if (Target == EditorContent->GetSelectedNode())
-					{
-						EditorContent->SetRenderCollection(RenderCollection);
-					}
-					if(!bHasPrimitves)
-					{
-						const int32 NumGeometry = RenderingFacade.NumGeometry();
-	
-						DebugMesh.Reset();
-						int32 VertexIndex = 0, FaceIndex = 0;
-
-						const TManagedArray<int32>& VertexStart = RenderingFacade.GetVertexStart();
-						const TManagedArray<int32>& VertexCount = RenderingFacade.GetVertexCount();
-						const TManagedArray<int32>& FaceStart = RenderingFacade.GetIndicesStart();
-						const TManagedArray<int32>& FaceCount = RenderingFacade.GetIndicesCount();
-
-						for (int32 MeshIndex = 0; MeshIndex < NumGeometry; ++MeshIndex)
-						{
-							FDynamicMesh3 DynamicMesh;
-							UE::Dataflow::Conversion::RenderingFacadeToDynamicMesh(RenderingFacade, MeshIndex, DynamicMesh);
-
-							if (DynamicMesh.VertexCount())
-							{
-								const FString MeshName = RenderingFacade.GetGeometryName()[MeshIndex];
-
-								const TManagedArray<FString>& MaterialPaths = RenderingFacade.GetMaterialPaths();
-								const int32 MaterialStart = RenderingFacade.GetMaterialStart()[MeshIndex];
-								const int32 MaterialCount = RenderingFacade.GetMaterialCount()[MeshIndex];
-
-								TArray<UMaterialInterface*> Materials;
-								for (int32 MaterialIndex = MaterialStart; MaterialIndex < MaterialStart + MaterialCount; ++MaterialIndex)
-								{
-									const FString& Path = MaterialPaths[MaterialIndex];
-									UMaterialInterface* const Material = LoadObject<UMaterialInterface>(nullptr, *Path);
-									Materials.Add(Material);
-								}
-
-								AddDynamicMeshComponent({Target, MeshIndex}, MeshName, MoveTemp(DynamicMesh), Materials);
-
-
-								for (int32 Idx = 0; Idx < VertexCount[MeshIndex]; ++Idx)
-								{
-									DebugMesh.VertexMap.Add(VertexIndex, VertexStart[MeshIndex] + Idx);
-									VertexIndex++;
-								}
-
-								for (int32 Idx = 0; Idx < FaceCount[MeshIndex]; ++Idx)
-								{
-									DebugMesh.FaceMap.Add(FaceIndex, FaceStart[MeshIndex] + Idx);
-									FaceIndex++;
-								}
-							}
-						}
-					}
-				}
+			MeshComponentsForWireframeRendering.Reset();
+			for (TObjectPtr<const UDataflowEdNode> Target : DataflowAsset->GetWireframeRenderTargets())
+			{
+				UpdateComponentsFromNode(Target, /*bWireframe*/true);
 			}
 
 			// If we have a single mesh component in the scene, select it
@@ -255,111 +200,19 @@ void FDataflowConstructionScene::UpdateDynamicMeshComponents()
 					DynamicMeshComponent->PushSelectionToProxy();
 				}
 			}
-
-			// Add hidden DynamicMeshComponents for any targets that we want to render in wireframe
-			// 
-			// Note: UMeshElementsVisualizers need source meshes to pull from. We add invisible dynamic mesh components to the existing DynamicMeshComponents collection
-			// for this purpose, but could have instead created a separate collection of meshes for wireframe rendering. We are choosing to keep all the scene DynamicMeshComponents 
-			// in one place and using separate structures to dictate how they are used (MeshComponentsForWireframeRendering in this case), in case visualization requirements 
-			// change in the future.
-			//
-
-			MeshComponentsForWireframeRendering.Reset();
-			for (TObjectPtr<const UDataflowEdNode> Target : DataflowAsset->GetWireframeRenderTargets())
-			{
-				if (Target)
-				{
-					TSharedPtr<FManagedArrayCollection> RenderCollection(new FManagedArrayCollection);
-					GeometryCollection::Facades::FRenderingFacade RenderingFacade(*RenderCollection);
-					RenderingFacade.DefineSchema();
-
-					const bool bHasPrimitves = UE::Dataflow::RenderNodeOutput(RenderingFacade, *Target, *EditorContent, bEvaluateOutputs);
-
-					if (Target == EditorContent->GetSelectedNode())
-
-					{
-						EditorContent->SetRenderCollection(RenderCollection);
-					}
-
-					if(!bHasPrimitves)
-					{
-						const int32 NumGeometry = RenderingFacade.NumGeometry();
-						for (int32 MeshIndex = 0; MeshIndex < NumGeometry; ++MeshIndex)
-						{
-							FDataflowRenderKey WireframeDynamicMeshKey{ Target, MeshIndex };
-
-							if (DynamicMeshComponents.Contains(WireframeDynamicMeshKey))
-							{
-								UDynamicMeshComponent* const ExistingMeshComponent = DynamicMeshComponents[WireframeDynamicMeshKey];
-								MeshComponentsForWireframeRendering.Add(ExistingMeshComponent);
-							}
-							else
-							{
-								FDynamicMesh3 DynamicMesh;
-								UE::Dataflow::Conversion::RenderingFacadeToDynamicMesh(RenderingFacade, MeshIndex, DynamicMesh);
-
-								if (DynamicMesh.VertexCount())
-								{
-									const FString MeshName = RenderingFacade.GetGeometryName()[MeshIndex];
-									const FString UniqueObjectName = MakeUniqueObjectName(RootSceneActor, UDataflowEditorCollectionComponent::StaticClass(), FName(MeshName)).ToString();
-									UDynamicMeshComponent* const NewDynamicMeshComponent = AddDynamicMeshComponent(WireframeDynamicMeshKey, UniqueObjectName, MoveTemp(DynamicMesh), {});
-									NewDynamicMeshComponent->SetVisibility(false);
-									MeshComponentsForWireframeRendering.Add(NewDynamicMeshComponent);
-								}
-							}
-						}
-					}
-				}
-			}
-
-			// Hide the floor in orthographic view modes
-			if (const UE::Dataflow::IDataflowConstructionViewMode* ConstructionViewMode = EditorContent->GetConstructionViewMode())
-			{
-				if (!ConstructionViewMode->IsPerspective())
-				{
-					constexpr bool bDontModifyProfile = true;
-					SetFloorVisibility(false, bDontModifyProfile);
-				}
-				else
-				{
-					// Restore visibility from profile settings
-					const int32 ProfileIndex = GetCurrentProfileIndex();
-					if (DefaultSettings->Profiles.IsValidIndex(ProfileIndex))
-					{
-						const bool bProfileSetting = DefaultSettings->Profiles[CurrentProfileIndex].bShowFloor;
-						constexpr bool bDontModifyProfile = true;
-						SetFloorVisibility(bProfileSetting, bDontModifyProfile);
-					}
-				}
-			}
 		}
 	
 		// Build a single mesh out of all the components
 		DebugMesh.Build(GetDynamicMeshComponents());
 	}
 
+	UpdateFloorVisibility();
+
 	bPreviewSceneDirty = true;
 }
 
 void FDataflowConstructionScene::UpdatePrimitiveComponents()
 {
-	if (const TObjectPtr<UDataflowBaseContent>& EditorContent = GetEditorContent())
-	{
-		if (const TSharedPtr<UE::Dataflow::FEngineContext> DataflowContext = EditorContent->GetDataflowContext())
-		{
-			if (UDataflowEdNode* SelectedNode = EditorContent->GetSelectedNode())
-			{
-				if (TSharedPtr<FDataflowNode> SelectedDataflowNode = SelectedNode->GetDataflowNode())
-				{
-					if(SelectedDataflowNode->IsA(FDataflowPrimitiveNode::StaticType()))
-					{
-						StaticCastSharedPtr<FDataflowPrimitiveNode>(SelectedDataflowNode)->AddPrimitiveComponents( 
-							EditorContent->GetRenderCollection(), DataflowContext->Owner, RootSceneActor, PrimitiveComponents);
-					}
-				}
-			}
-		}
-	}
 	for(TObjectPtr<UPrimitiveComponent> PrimitiveComponent : PrimitiveComponents)
 	{
 		PrimitiveComponent->SelectionOverrideDelegate = UPrimitiveComponent::FSelectionOverride::CreateRaw(this, &FDataflowPreviewSceneBase::IsComponentSelected);
@@ -400,17 +253,16 @@ void FDataflowConstructionScene::ResetSceneComponents()
 	}
 	DynamicMeshComponents.Reset();
 	PrimitiveComponents.Reset();
+	RenderableTypeInstances.Reset();
 	bPreviewSceneDirty = true;
 
 	RemoveSceneObject(RootSceneActor);
 }
 
-TObjectPtr<UDynamicMeshComponent>& FDataflowConstructionScene::AddDynamicMeshComponent(FDataflowRenderKey InKey, const FString& MeshName, UE::Geometry::FDynamicMesh3&& DynamicMesh, const TArray<UMaterialInterface*>& MaterialSet)
+TObjectPtr<UDynamicMeshComponent>& FDataflowConstructionScene::AddDynamicMeshComponent(FDataflowRenderKey InKey, const FString& MeshName, UE::Geometry::FDynamicMesh3&& DynamicMesh, const TArray<UMaterialInterface*>& MaterialSet, const FTransform& InMeshTransform)
 {
-	// Don't use the MakeUniqueObjectName for the component, we need to keep the name aligned with the collection so selection will work in 
-	// other editors. 
-	// const FName UniqueObjectName = MakeUniqueObjectName(RootSceneActor, UDataflowEditorCollectionComponent::StaticClass(), FName(MeshName));
-	TObjectPtr<UDataflowEditorCollectionComponent> DynamicMeshComponent = NewObject<UDataflowEditorCollectionComponent>(RootSceneActor, FName(MeshName));
+	const FName UniqueObjectName = MakeUniqueObjectName(RootSceneActor, UDataflowEditorCollectionComponent::StaticClass(), FName(MeshName));
+	TObjectPtr<UDataflowEditorCollectionComponent> DynamicMeshComponent = NewObject<UDataflowEditorCollectionComponent>(RootSceneActor, UniqueObjectName);
 
 	DynamicMeshComponent->MeshIndex = InKey.Value;
 	DynamicMeshComponent->Node = InKey.Key;
@@ -427,7 +279,7 @@ TObjectPtr<UDynamicMeshComponent>& FDataflowConstructionScene::AddDynamicMeshCom
 		{
 			ensure(FDataflowEditorStyle::Get().DefaultTwoSidedMaterial);
 			DynamicMeshComponent->SetOverrideRenderMaterial(FDataflowEditorStyle::Get().DefaultTwoSidedMaterial);
-			DynamicMeshComponent->SetShadowsEnabled(false);
+			DynamicMeshComponent->SetCastShadow(false);
 		}
 	}
 	else
@@ -454,7 +306,7 @@ TObjectPtr<UDynamicMeshComponent>& FDataflowConstructionScene::AddDynamicMeshCom
 		}
 	}
 
-	AddComponent(DynamicMeshComponent, DynamicMeshComponent->GetRelativeTransform());	
+	AddComponent(DynamicMeshComponent, InMeshTransform);
 	DynamicMeshComponents.Emplace(InKey, DynamicMeshComponent);
 	AddSceneObject(DynamicMeshComponent, true);
 	return DynamicMeshComponents[InKey];
@@ -472,7 +324,7 @@ void FDataflowConstructionScene::AddWireframeMeshElementsVisualizer()
 			TObjectPtr<UMeshElementsVisualizer> WireframeDraw = NewObject<UMeshElementsVisualizer>(RootSceneActor);
 			WireframeElements.Add(DynamicMeshComponent, WireframeDraw);
 
-			WireframeDraw->CreateInWorld(GetWorld(), FTransform::Identity);
+			WireframeDraw->CreateInWorld(GetWorld(), DynamicMeshComponent->GetComponentToWorld());
 			checkf(WireframeDraw->Settings, TEXT("Expected UMeshElementsVisualizer::Settings to exist after CreateInWorld"));
 
 			WireframeDraw->Settings->DepthBias = 2.0;
@@ -526,7 +378,41 @@ bool FDataflowConstructionScene::HasRenderableGeometry()
 			return true;
 		}
 	}
+	for (const UPrimitiveComponent* PrimitiveComponent : PrimitiveComponents)
+	{
+		if (PrimitiveComponent->Bounds.SphereRadius > UE_SMALL_NUMBER)
+		{
+			return true;
+		}
+	}
 	return false;
+}
+
+void FDataflowConstructionScene::UpdateFloorVisibility()
+{
+	// Hide the floor in orthographic view modes
+	if (const TObjectPtr<UDataflowBaseContent>& EditorContent = GetEditorContent())
+	{
+		if (const UE::Dataflow::IDataflowConstructionViewMode* ConstructionViewMode = EditorContent->GetConstructionViewMode())
+		{
+			if (!ConstructionViewMode->IsPerspective())
+			{
+				constexpr bool bDontModifyProfile = true;
+				SetFloorVisibility(false, bDontModifyProfile);
+			}
+			else
+			{
+				// Restore visibility from profile settings
+				const int32 ProfileIndex = GetCurrentProfileIndex();
+				if (DefaultSettings->Profiles.IsValidIndex(ProfileIndex))
+				{
+					const bool bProfileSetting = DefaultSettings->Profiles[CurrentProfileIndex].bShowFloor;
+					constexpr bool bDontModifyProfile = true;
+					SetFloorVisibility(bProfileSetting, bDontModifyProfile);
+				}
+			}
+		}
+	}
 }
 
 void FDataflowConstructionScene::ResetConstructionScene()
@@ -588,6 +474,240 @@ void FDataflowConstructionScene::UpdateConstructionScene()
 	}
 }
 
+void FDataflowConstructionScene::SelectNodeComponents(const UDataflowEdNode* EdNode)
+{
+	TArray<AActor*> FoundActors;
+	if (USelection* SelectedComponents = GetDataflowModeManager()->GetSelectedComponents())
+	{
+		SelectedComponents->Modify();
+		SelectedComponents->BeginBatchSelectOperation();
+
+		TArray<TWeakObjectPtr<UObject>> SelectedObjects;
+		const int32 NumSelected = SelectedComponents->GetSelectedObjects(SelectedObjects);
+		for (TWeakObjectPtr<UObject> WeakObject : SelectedObjects)
+		{
+			if (WeakObject.IsValid())
+			{
+				if (UDataflowEditorCollectionComponent* ActorComponent = Cast< UDataflowEditorCollectionComponent>(WeakObject.Get()))
+				{
+					SelectedComponents->Deselect(ActorComponent);
+					ActorComponent->PushSelectionToProxy();
+				}
+			}
+		}
+
+		if (TObjectPtr<AActor> RootActor = GetRootActor())
+		{
+			for (UActorComponent* ActorComponent : RootActor->GetComponents())
+			{
+				if (UDataflowEditorCollectionComponent* Component = Cast<UDataflowEditorCollectionComponent>(ActorComponent))
+				{
+					if (Component->Node == EdNode)
+					{
+						SelectedComponents->Select(Component);
+						Component->PushSelectionToProxy();
+					}
+				}
+			}
+		}
+		SelectedComponents->EndBatchSelectOperation();
+	}
+}
+
+void FDataflowConstructionScene::UpdateDebugMesh(const GeometryCollection::Facades::FRenderingFacade& RenderingFacade)
+{
+	DebugMesh.Reset();
+
+	int32 VertexIndex = 0;
+	int32 FaceIndex = 0;
+
+	const int32 NumGeometry = RenderingFacade.NumGeometry();
+	for (int32 MeshIndex = 0; MeshIndex < NumGeometry; ++MeshIndex)
+	{
+		// Accumulate in a unified debug mesh for visualization
+		// todo(dataflow) : we should get rid of this eventually as this is costly to build and maintain
+		const TManagedArray<int32>& VertexStart = RenderingFacade.GetVertexStart();
+		const TManagedArray<int32>& VertexCount = RenderingFacade.GetVertexCount();
+		for (int32 Idx = 0; Idx < VertexCount[MeshIndex]; ++Idx)
+		{
+			DebugMesh.VertexMap.Add(VertexIndex, VertexStart[MeshIndex] + Idx);
+			VertexIndex++;
+		}
+
+		const TManagedArray<int32>& FaceStart = RenderingFacade.GetIndicesStart();
+		const TManagedArray<int32>& FaceCount = RenderingFacade.GetIndicesCount();
+		for (int32 Idx = 0; Idx < FaceCount[MeshIndex]; ++Idx)
+		{
+			DebugMesh.FaceMap.Add(FaceIndex, FaceStart[MeshIndex] + Idx);
+			FaceIndex++;
+		}
+	}
+}
+
+
+TArray<UMaterialInterface*> FDataflowConstructionScene::GetMaterialsFromRenderingFacade(const GeometryCollection::Facades::FRenderingFacade& RenderingFacade, int32 MeshIndex)
+{
+	TArray<UMaterialInterface*> Materials;
+
+	if (MeshIndex >= 0 && MeshIndex < RenderingFacade.NumGeometry())
+	{
+		const TManagedArray<FString>& MaterialPaths = RenderingFacade.GetMaterialPaths();
+		const int32 MaterialStart = RenderingFacade.GetMaterialStart()[MeshIndex];
+		const int32 MaterialCount = RenderingFacade.GetMaterialCount()[MeshIndex];
+
+		for (int32 MaterialIndex = MaterialStart; MaterialIndex < MaterialStart + MaterialCount; ++MaterialIndex)
+		{
+			const FString& Path = MaterialPaths[MaterialIndex];
+			UMaterialInterface* const Material = LoadObject<UMaterialInterface>(nullptr, *Path);
+			Materials.Add(Material);
+		}
+	}
+	return Materials;
+}
+
+void FDataflowConstructionScene::UpdateComponentsFromNode(const UDataflowEdNode* EdNode, bool bWireframe)
+{
+	if (EdNode == nullptr)
+	{
+		return;
+	}
+
+	using namespace UE::Geometry;//FDynamicMesh3
+
+	const FDataflowEditorToolkit* EditorToolkit = DataflowEditor ? static_cast<FDataflowEditorToolkit*>(DataflowEditor->GetInstanceInterface()) : nullptr;
+	const bool bEvaluateOutputs = EditorToolkit ? (EditorToolkit->GetEvaluationMode() != EDataflowEditorEvaluationMode::Manual) : true;
+
+	const TObjectPtr<UDataflowBaseContent>& EditorContent = GetEditorContent();
+	const TSharedPtr<UE::Dataflow::FEngineContext> DataflowContext = EditorContent ? EditorContent->GetDataflowContext() : TSharedPtr<UE::Dataflow::FEngineContext>();
+
+	if (EditorContent && DataflowContext)
+	{
+		const int32 TotalWork = 4.f;
+		UE::Dataflow::FScopedProgressNotification ProgressNotification(LOCTEXT("FDataflowConstructionScene_UpdateCOmponentFromNode_Progress", "Generating construction view components..."), TotalWork);
+
+		const UE::Dataflow::IDataflowConstructionViewMode* ConstructionViewMode = EditorContent->GetConstructionViewMode();
+
+		// step 1 : create rendering facade
+		ProgressNotification.SetProgress(0);
+
+		TSharedPtr<FManagedArrayCollection> RenderCollection(new FManagedArrayCollection);
+		GeometryCollection::Facades::FRenderingFacade RenderingFacade(*RenderCollection);
+		RenderingFacade.DefineSchema();
+
+		const bool bCanRenderOutput = (ConstructionViewMode)
+			? UE::Dataflow::CanRenderNodeOutput(*EdNode, *EditorContent, *ConstructionViewMode)
+			: false;
+
+		// step 2 : Render nodes that have explictly specifiy how to be rendered ( Old path )
+		ProgressNotification.AddProgress(1.f);
+		bool bHasRenderCollectionPrimitives = false;
+		if (bCanRenderOutput)
+		{
+			bHasRenderCollectionPrimitives = UE::Dataflow::RenderNodeOutput(RenderingFacade, *EdNode, *EditorContent, bEvaluateOutputs);
+			if (EdNode == EditorContent->GetSelectedNode())
+			{
+				EditorContent->SetRenderCollection(RenderCollection);
+			}
+		}
+
+		// step 3 : Collect primitive from nodes that explicly want to generate them 
+		ProgressNotification.AddProgress(1.f);
+
+		// Dataflow primitive nodes node explicily provide its own components 
+		// We do not check for bHasRenderCollectionPrimitives because some nodes actualy set HasRenderCollectionPrimitives to false while still implementing AddPrimitiveComponents
+		// and we need to support that for the time being 
+		if (TSharedPtr<const FDataflowNode> DataflowNode = EdNode->GetDataflowNode())
+		{
+			// sadly AddPrimitiveComponents is not const , so we need to const_cast the pointer 
+			// this code path should potentially be deprecated if we adopt the new way of rendering where the rendering callback are making components directly
+			if (FDataflowPrimitiveNode* PrimitiveDataflowNode = const_cast<FDataflowPrimitiveNode*>(DataflowNode->AsType<FDataflowPrimitiveNode>()))
+			{
+				PrimitiveDataflowNode->AddPrimitiveComponents(*DataflowContext, EditorContent->GetRenderCollection(), DataflowContext->Owner, RootSceneActor, PrimitiveComponents);
+			}
+		}
+
+		// step 4 : convert render collection results in dynamic meshes or get the components from the new rendering system  
+		ProgressNotification.AddProgress(1.f);
+
+		if (!bHasRenderCollectionPrimitives)
+		{
+			if (bCanRenderOutput) // Path where the node has defined it's way of rendering the output using a MACRO on the node definition itself 
+			{
+				const int32 NumGeometry = RenderingFacade.NumGeometry();
+				const float GeometryProgress = (NumGeometry > 0) ? (1.f / (float)NumGeometry) : 0;
+
+				for (int32 MeshIndex = 0; MeshIndex < NumGeometry; ++MeshIndex)
+				{
+					FDataflowRenderKey DynamicMeshKey{ EdNode, MeshIndex };
+					if (bWireframe && DynamicMeshComponents.Contains(DynamicMeshKey))
+					{
+						UDynamicMeshComponent* const ExistingMeshComponent = DynamicMeshComponents[DynamicMeshKey];
+						MeshComponentsForWireframeRendering.Add(ExistingMeshComponent);
+					}
+					else
+					{
+						FDynamicMesh3 DynamicMesh;
+						UE::Dataflow::Conversion::RenderingFacadeToDynamicMesh(RenderingFacade, MeshIndex, DynamicMesh);
+
+						if (DynamicMesh.VertexCount())
+						{
+							const FString MeshName = RenderingFacade.GetGeometryName()[MeshIndex];
+							const FTransform& MeshTransform = RenderingFacade.GetGeometryTransform()[MeshIndex];
+							if (bWireframe)
+							{
+								// Add hidden DynamicMeshComponents for any targets that we want to render in wireframe
+								// 
+								// Note: UMeshElementsVisualizers need source meshes to pull from. We add invisible dynamic mesh components to the existing DynamicMeshComponents collection
+								// for this purpose, but could have instead created a separate collection of meshes for wireframe rendering. We are choosing to keep all the scene DynamicMeshComponents 
+								// in one place and using separate structures to dictate how they are used (MeshComponentsForWireframeRendering in this case), in case visualization requirements 
+								// change in the future.
+								//
+								const FString UniqueObjectName = MakeUniqueObjectName(RootSceneActor, UDataflowEditorCollectionComponent::StaticClass(), FName(MeshName)).ToString();
+								UDynamicMeshComponent* const NewDynamicMeshComponent = AddDynamicMeshComponent(DynamicMeshKey, UniqueObjectName, MoveTemp(DynamicMesh), {}, MeshTransform);
+								NewDynamicMeshComponent->SetVisibility(false);
+								MeshComponentsForWireframeRendering.Add(NewDynamicMeshComponent);
+							}
+							else
+							{
+								const TArray<UMaterialInterface*> Materials = GetMaterialsFromRenderingFacade(RenderingFacade, MeshIndex);
+								AddDynamicMeshComponent(DynamicMeshKey, MeshName, MoveTemp(DynamicMesh), Materials, MeshTransform);
+							}
+						}
+					}
+
+					ProgressNotification.AddProgress(GeometryProgress);
+				}
+				UpdateDebugMesh(RenderingFacade);
+			}
+			else // New method where rendering callbacks generate primitive components directly by output types
+			{
+				TArray<UE::Dataflow::FRenderableTypeInstance> NodeRenderableTypeInstances;
+				if (ConstructionViewMode)
+				{
+					if (TSharedPtr<const FDataflowNode> DataflowNode = EdNode->GetDataflowNode())
+					{
+						UE::Dataflow::FRenderableTypeInstance::GetRenderableInstancesForNode(*DataflowContext, *ConstructionViewMode, *DataflowNode, NodeRenderableTypeInstances);
+					}
+				}
+				NodeRenderableTypeInstances.Append(RenderableTypeInstances);
+
+				// extract components from instances
+				const float RenderableTypeProgress = (NodeRenderableTypeInstances.Num() > 0) ? (1.f / (float)NodeRenderableTypeInstances.Num()) : 0;
+
+				UE::Dataflow::FRenderableComponents NodeRenderableComponents(RootSceneActor);
+				TArray<UPrimitiveComponent*> ComponentsFromOutputTypes;
+				for (UE::Dataflow::FRenderableTypeInstance& Instance : NodeRenderableTypeInstances)
+				{
+					// todo : filter by option ? - what option should be enmabled by default ?
+					Instance.GetPrimitiveComponents(NodeRenderableComponents);
+
+					ProgressNotification.AddProgress(RenderableTypeProgress);
+				}
+				PrimitiveComponents.Append(NodeRenderableComponents.GetComponents());
+			}
+		}
+	}
+}
 
 #undef LOCTEXT_NAMESPACE
 

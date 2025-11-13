@@ -14,6 +14,7 @@
 #include "Trace/SlateMemoryTags.h"
 #include "Widgets/SNullWidget.h"
 #include "Widgets/Accessibility/SlateWidgetAccessibleTypes.h"
+#include "Widgets/SWidget.h"
 #include "Templates/Identity.h"
 
 class IToolTip;
@@ -131,7 +132,7 @@ template<typename WidgetType> struct TSlateBaseNamedArgs;
 		template< typename... VarTypes > \
 		WidgetArgsType& AttrName##_Static( TIdentity_T< typename TAttribute< AttrType >::FGetter::template TFuncPtr<VarTypes...> > InFunc, VarTypes... Vars )	\
 		{ \
-			_##AttrName = TAttribute< AttrType >::Create( TAttribute< AttrType >::FGetter::CreateStatic( InFunc, Vars... ) ); \
+			_##AttrName.BindStatic( InFunc, Vars... ); \
 			return static_cast<WidgetArgsType*>(this)->Me(); \
 		} \
 		\
@@ -139,7 +140,7 @@ template<typename WidgetType> struct TSlateBaseNamedArgs;
 		 * technically this works for any functor types, but lambdas are the primary use case */ \
 		WidgetArgsType& AttrName##_Lambda(TFunction< AttrType(void) >&& InFunctor) \
 		{ \
-			_##AttrName = TAttribute< AttrType >::Create(Forward<TFunction< AttrType(void) >>(InFunctor)); \
+			_##AttrName.BindLambda(InFunctor); \
 			return static_cast<WidgetArgsType*>(this)->Me(); \
 		} \
 		\
@@ -147,7 +148,7 @@ template<typename WidgetType> struct TSlateBaseNamedArgs;
 		template< class UserClass, typename... VarTypes >	\
 		WidgetArgsType& AttrName##_Raw( UserClass* InUserObject, typename TAttribute< AttrType >::FGetter::template TConstMethodPtr< UserClass, VarTypes... > InFunc, VarTypes... Vars )	\
 		{ \
-			_##AttrName = TAttribute< AttrType >::Create( TAttribute< AttrType >::FGetter::CreateRaw( InUserObject, InFunc, Vars... ) ); \
+			_##AttrName.BindRaw( InUserObject, InFunc, Vars... ); \
 			return static_cast<WidgetArgsType*>(this)->Me(); \
 		} \
 		\
@@ -155,7 +156,7 @@ template<typename WidgetType> struct TSlateBaseNamedArgs;
 		template< class UserClass, typename... VarTypes >	\
 		WidgetArgsType& AttrName( TSharedRef< UserClass > InUserObjectRef, typename TAttribute< AttrType >::FGetter::template TConstMethodPtr< UserClass, VarTypes... > InFunc, VarTypes... Vars )	\
 		{ \
-			_##AttrName = TAttribute< AttrType >::Create( TAttribute< AttrType >::FGetter::CreateSP( InUserObjectRef, InFunc, Vars... ) ); \
+			_##AttrName.Bind( InUserObjectRef, InFunc, Vars... ); \
 			return static_cast<WidgetArgsType*>(this)->Me(); \
 		} \
 		\
@@ -163,7 +164,7 @@ template<typename WidgetType> struct TSlateBaseNamedArgs;
 		template< class UserClass, typename... VarTypes >	\
 		WidgetArgsType& AttrName( UserClass* InUserObject, typename TAttribute< AttrType >::FGetter::template TConstMethodPtr< UserClass, VarTypes... > InFunc, VarTypes... Vars )	\
 		{ \
-			_##AttrName = TAttribute< AttrType >::Create( TAttribute< AttrType >::FGetter::CreateSP( InUserObject, InFunc, Vars... ) ); \
+			_##AttrName.Bind( InUserObject, InFunc, Vars... ); \
 			return static_cast<WidgetArgsType*>(this)->Me(); \
 		} \
 		\
@@ -171,7 +172,7 @@ template<typename WidgetType> struct TSlateBaseNamedArgs;
 		template< class UserClass, typename... VarTypes >	\
 		WidgetArgsType& AttrName##_UObject( UserClass* InUserObject, typename TAttribute< AttrType >::FGetter::template TConstMethodPtr< UserClass, VarTypes... > InFunc, VarTypes... Vars )	\
 		{ \
-			_##AttrName = TAttribute< AttrType >::Create( TAttribute< AttrType >::FGetter::CreateUObject( InUserObject, InFunc, Vars... ) ); \
+			_##AttrName.BindUObject( InUserObject, InFunc, Vars... ); \
 			return static_cast<WidgetArgsType*>(this)->Me(); \
 		} \
 
@@ -474,7 +475,7 @@ struct NamedSlotProperty
 		template< typename StaticFuncPtr, typename... VarTypes > \
 		WidgetArgsType& EventName##_Static( StaticFuncPtr InFunc, VarTypes... Vars )	\
 		{ \
-			_##EventName = DelegateName::CreateStatic( InFunc, Vars... ); \
+			_##EventName.BindStatic( InFunc, Vars... ); \
 			return static_cast<WidgetArgsType*>(this)->Me(); \
 		} \
 		\
@@ -483,7 +484,7 @@ struct NamedSlotProperty
 		template<typename FunctorType, typename... VarTypes> \
 		WidgetArgsType& EventName##_Lambda(FunctorType&& InFunctor, VarTypes... Vars) \
 		{ \
-			_##EventName = DelegateName::CreateLambda( Forward<FunctorType>(InFunctor), Vars... ); \
+			_##EventName.BindLambda( Forward<FunctorType>(InFunctor), Vars... ); \
 			return static_cast<WidgetArgsType*>(this)->Me(); \
 		} \
 		\
@@ -491,13 +492,13 @@ struct NamedSlotProperty
 		template< class UserClass, typename... VarTypes >	\
 		WidgetArgsType& EventName##_Raw( UserClass* InUserObject, typename DelegateName::template TMethodPtr< UserClass, VarTypes... > InFunc, VarTypes... Vars )	\
 		{ \
-			_##EventName = DelegateName::CreateRaw( InUserObject, InFunc, Vars... ); \
+			_##EventName.BindRaw( InUserObject, InFunc, Vars... ); \
 			return static_cast<WidgetArgsType*>(this)->Me(); \
 		} \
 		template< class UserClass, typename... VarTypes >	\
 		WidgetArgsType& EventName##_Raw( UserClass* InUserObject, typename DelegateName::template TConstMethodPtr< UserClass, VarTypes... > InFunc, VarTypes... Vars )	\
 		{ \
-			_##EventName = DelegateName::CreateRaw( InUserObject, InFunc, Vars... ); \
+			_##EventName.BindRaw( InUserObject, InFunc, Vars... ); \
 			return static_cast<WidgetArgsType*>(this)->Me(); \
 		} \
 		\
@@ -505,13 +506,13 @@ struct NamedSlotProperty
 		template< class UserClass, typename... VarTypes >	\
 		WidgetArgsType& EventName( TSharedRef< UserClass > InUserObjectRef, typename DelegateName::template TMethodPtr< UserClass, VarTypes... > InFunc, VarTypes... Vars )	\
 		{ \
-			_##EventName = DelegateName::CreateSP( InUserObjectRef, InFunc, Vars... ); \
+			_##EventName.BindSP( InUserObjectRef, InFunc, Vars... ); \
 			return static_cast<WidgetArgsType*>(this)->Me(); \
 		} \
 		template< class UserClass, typename... VarTypes >	\
 		WidgetArgsType& EventName( TSharedRef< UserClass > InUserObjectRef, typename DelegateName::template TConstMethodPtr< UserClass, VarTypes... > InFunc, VarTypes... Vars )	\
 		{ \
-			_##EventName = DelegateName::CreateSP( InUserObjectRef, InFunc, Vars... ); \
+			_##EventName.BindSP( InUserObjectRef, InFunc, Vars... ); \
 			return static_cast<WidgetArgsType*>(this)->Me(); \
 		} \
 		\
@@ -519,13 +520,13 @@ struct NamedSlotProperty
 		template< class UserClass, typename... VarTypes >	\
 		WidgetArgsType& EventName( UserClass* InUserObject, typename DelegateName::template TMethodPtr< UserClass, VarTypes... > InFunc, VarTypes... Vars )	\
 		{ \
-			_##EventName = DelegateName::CreateSP( InUserObject, InFunc, Vars... ); \
+			_##EventName.BindSP( InUserObject, InFunc, Vars... ); \
 			return static_cast<WidgetArgsType*>(this)->Me(); \
 		} \
 		template< class UserClass, typename... VarTypes >	\
 		WidgetArgsType& EventName( UserClass* InUserObject, typename DelegateName::template TConstMethodPtr< UserClass, VarTypes... > InFunc, VarTypes... Vars )	\
 		{ \
-			_##EventName = DelegateName::CreateSP( InUserObject, InFunc, Vars... ); \
+			_##EventName.BindSP( InUserObject, InFunc, Vars... ); \
 			return static_cast<WidgetArgsType*>(this)->Me(); \
 		} \
 		\
@@ -533,13 +534,13 @@ struct NamedSlotProperty
 		template< class UserClass, typename... VarTypes >	\
 		WidgetArgsType& EventName##_UObject( UserClass* InUserObject, typename DelegateName::template TMethodPtr< UserClass, VarTypes... > InFunc, VarTypes... Vars )	\
 		{ \
-			_##EventName = DelegateName::CreateUObject( InUserObject, InFunc, Vars... ); \
+			_##EventName.BindUObject( InUserObject, InFunc, Vars... ); \
 			return static_cast<WidgetArgsType*>(this)->Me(); \
 		} \
 		template< class UserClass, typename... VarTypes >	\
 		WidgetArgsType& EventName##_UObject( UserClass* InUserObject, typename DelegateName::template TConstMethodPtr< UserClass, VarTypes... > InFunc, VarTypes... Vars )	\
 		{ \
-			_##EventName = DelegateName::CreateUObject( InUserObject, InFunc, Vars... ); \
+			_##EventName.BindUObject( InUserObject, InFunc, Vars... ); \
 			return static_cast<WidgetArgsType*>(this)->Me(); \
 		} \
 		\
@@ -924,6 +925,10 @@ struct TSlateDecl
 		}
 
 		_Widget->SetDebugInfo(InType, InFile, OnLine, sizeof(WidgetType));
+
+#if UE_SLATE_WITH_DYNAMIC_INVALIDATION
+		_Widget->bSupportsInvalidation = TWidgetTypeTraits<WidgetType>::SupportsInvalidation();
+#endif
 	}
 
 	/**

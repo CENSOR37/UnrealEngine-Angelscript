@@ -54,6 +54,10 @@ namespace uba
 		if (iopsOther)
 			logger.Info(TC("  IopsOther                   %9llu"), iopsOther.load());
 
+		if (peakProcessMemory)
+			logger.Info(TC("  PeakProcessMem (Win)        %9s"), BytesToText(peakProcessMemory).str);
+		if (peakJobMemory)
+			logger.Info(TC("  PeakJobMem (Win)            %9s"), BytesToText(peakJobMemory).str);
 		if (peakMemory)
 			logger.Info(TC("  PeakMem                     %9s"), BytesToText(peakMemory).str);
 		if (cpuTime)
@@ -103,6 +107,11 @@ namespace uba
 			exitTime = reader.Read7BitEncoded();
 			wallTime = reader.Read7BitEncoded();
 			cpuTime = reader.Read7BitEncoded();
+			if (version >= 49)
+			{
+				peakProcessMemory = reader.Read7BitEncoded();
+				peakJobMemory = reader.Read7BitEncoded();
+			}
 			detoursMemory = reader.Read7BitEncoded();
 			peakMemory = reader.Read7BitEncoded();
 			if (version >= 39)
@@ -136,8 +145,8 @@ namespace uba
 		exitTime += other.exitTime;
 		wallTime += other.wallTime;
 		cpuTime += other.cpuTime;
-		detoursMemory = Max(detoursMemory, other.detoursMemory);
-		peakMemory = Max(peakMemory, other.peakMemory);
+		//detoursMemory = Max(detoursMemory, other.detoursMemory); // Handled on the outside
+		//peakMemory = Max(peakMemory, other.peakMemory); // Handled on the outside
 		iopsRead += other.iopsRead;
 		iopsWrite += other.iopsWrite;
 		iopsOther += other.iopsOther;
@@ -416,33 +425,62 @@ namespace uba
 		logger.Info(TC(""));
 	}
 
-	void CacheStats::Write(BinaryWriter& writer)
+	void CacheFetchStats::Write(BinaryWriter& writer)
 	{
 		#define UBA_CACHE_STAT(type, var, ver) uba::Write(writer, var);
-		UBA_CACHE_STATS
+		UBA_CACHE_FETCH_STATS
 		#undef UBA_CACHE_STAT
 	}
 
-	void CacheStats::Read(BinaryReader& reader, u32 version)
+	void CacheFetchStats::Read(BinaryReader& reader, u32 version)
 	{
 		#define UBA_CACHE_STAT(type, var, ver) if (ver <= version) uba::Read(reader, var, version);
-		UBA_CACHE_STATS
+		UBA_CACHE_FETCH_STATS
 		#undef UBA_CACHE_STAT
 	}
 
-	void CacheStats::Print(Logger& logger, u64 frequency)
+	void CacheFetchStats::Print(Logger& logger, u64 frequency)
 	{
 		#define UBA_CACHE_STAT(type, var, ver) LogStat(logger, #var, var, frequency);
-		UBA_CACHE_STATS
+		UBA_CACHE_FETCH_STATS
 		#undef UBA_CACHE_STAT
 		if (fetchBytesComp)
 			logger.Info(TC("   Bytes   Raw/Comp %9s %9s"), BytesToText(fetchBytesRaw).str, BytesToText(fetchBytesComp).str);
 	}
 
-	bool CacheStats::IsEmpty()
+	bool CacheFetchStats::IsEmpty()
 	{
 		#define UBA_CACHE_STAT(type, var, ver) if (var != type()) return false;
-		UBA_CACHE_STATS
+		UBA_CACHE_FETCH_STATS
+		#undef UBA_CACHE_STAT
+		return true;
+	}
+
+	void CacheSendStats::Write(BinaryWriter& writer)
+	{
+		#define UBA_CACHE_STAT(type, var, ver) uba::Write(writer, var);
+		UBA_CACHE_SEND_STATS
+		#undef UBA_CACHE_STAT
+	}
+
+	void CacheSendStats::Read(BinaryReader& reader, u32 version)
+	{
+		#define UBA_CACHE_STAT(type, var, ver) if (ver <= version) uba::Read(reader, var, version);
+		UBA_CACHE_SEND_STATS
+		#undef UBA_CACHE_STAT
+	}
+
+	void CacheSendStats::Print(Logger& logger, u64 frequency)
+	{
+		#define UBA_CACHE_STAT(type, var, ver) LogStat(logger, #var, var, frequency);
+		UBA_CACHE_SEND_STATS
+		#undef UBA_CACHE_STAT
+	}
+
+	bool CacheSendStats::IsEmpty()
+	{
+		#define UBA_CACHE_STAT(type, var, ver) if (var != type()) return false;
+		UBA_CACHE_SEND_STATS
 		#undef UBA_CACHE_STAT
 		return true;
 	}

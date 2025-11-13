@@ -8,6 +8,7 @@
 #include "SwitchboardListenerApp.h"
 #include "SwitchboardMessageFuture.h"
 #include "SwitchboardPacket.h"
+#include "SwitchboardProcess.h"
 #include "SwitchboardProtocol.h"
 #include "SwitchboardTasks.h"
 #include "SyncStatus.h"
@@ -38,9 +39,11 @@
 #pragma warning(disable : 4005)	// Disable macro redefinition warning for compatibility with Windows SDK 8+
 
 #include "Windows/AllowWindowsPlatformTypes.h"
+#include <evntrace.h>
+#include <shellapi.h>
+#include <tlhelp32.h>
 #include <Windows.h>
 #include <WinUser.h>
-#include <shellapi.h>
 #include "Windows/HideWindowsPlatformTypes.h"
 
 #include "ScopedNvApi.h"
@@ -150,7 +153,7 @@ namespace
 			{QUIC_STATUS_VER_NEG_ERROR		 , TEXT("A version negotiation error was encountered.")},
 			{QUIC_STATUS_USER_CANCELED		 , TEXT("The peer app/user canceled the connection during the handshake.")},
 			{QUIC_STATUS_ALPN_NEG_FAILURE	 , TEXT("The connection handshake failed to negotiate a common ALPN.")},
-			{QUIC_STATUS_STREAM_LIMIT_REACHED , TEXT("A stream failed to start because the peer doesn't allow any more to be open at this time.")}
+			{QUIC_STATUS_STREAM_LIMIT_REACHED, TEXT("A stream failed to start because the peer doesn't allow any more to be open at this time.")}
 		};
 		if (FString* ErrorString = StatStringMap.Find(InStatus))
 		{
@@ -160,7 +163,6 @@ namespace
 	}
 
 #if PLATFORM_WINDOWS
-
 	/** 
 	 * Manages an instance of FScopedNvApi to keep the library initialized until it doesn't get used for a while.
 	 * The objective is to work around an issue where NvApi can sometimes cause hitches after it has been initialized for 
@@ -247,10 +249,13 @@ struct FRunningProcess
 
 	void* StdoutParentReadPipe = nullptr;
 	void* StdoutChildWritePipe = nullptr;
+	void* StderrParentReadPipe = nullptr;
+	void* StderrChildWritePipe = nullptr;
 	void* StdinChildReadPipe = nullptr;
 	void* StdinParentWritePipe = nullptr;
 
-	TArray<uint8> Output;
+	TArray<uint8> Stdout;
+	TArray<uint8> Stderr;
 
 	FIPv4Endpoint Recipient;
 	FString Path;
@@ -259,7 +264,10 @@ struct FRunningProcess
 
 	std::atomic<bool> bPendingKill = false;
 	bool bUpdateClientsWithStdout = false;
+	bool bCombinedStdoutStderr = true;
 	bool bLockGpuClock = false;
+
+	FTSSimpleMulticastDelegate OnProcessEnded;
 
 	bool CreatePipes()
 	{
@@ -267,6 +275,15 @@ struct FRunningProcess
 		{
 			UE_LOG(LogSwitchboard, Error, TEXT("Could not create pipe to read process output!"));
 			return false;
+		}
+
+		if (!bCombinedStdoutStderr)
+		{
+			if (!FPlatformProcess::CreatePipe(StderrParentReadPipe, StderrChildWritePipe))
+			{
+				UE_LOG(LogSwitchboard, Error, TEXT("Could not create pipe to read process stderr!"));
+				return false;
+			}
 		}
 
 		if (!FPlatformProcess::CreatePipe(StdinChildReadPipe, StdinParentWritePipe, true))
@@ -281,6 +298,7 @@ struct FRunningProcess
 	void ClosePipes()
 	{
 		FPlatformProcess::ClosePipe(StdoutParentReadPipe, StdoutChildWritePipe);
+		FPlatformProcess::ClosePipe(StderrParentReadPipe, StderrChildWritePipe);
 		FPlatformProcess::ClosePipe(StdinChildReadPipe, StdinParentWritePipe);
 	}
 };
@@ -547,6 +565,12 @@ bool FSwitchboardListener::StartListening()
 		UE_LOGFMT(LogSwitchboard, Error, "MsQuic ListenerStart failed with status: {Status}", *GetQuicErrorStr(Status));
 		return false;
 	}
+
+#if PLATFORM_WINDOWS
+	// If we've made it this far, we were able to bind the listen endpoint successfully,
+	// which precludes interfering with any other running instance.
+	HarvestExistingFlipModeSessions();
+#endif
 
 	return true;
 }
@@ -986,6 +1010,7 @@ bool FSwitchboardListener::Task_StartProcess(const FSwitchboardStartTask& InRunT
 	NewProcess->Name = InRunTask.Name;
 	NewProcess->Caller = InRunTask.Caller;
 	NewProcess->bUpdateClientsWithStdout = InRunTask.bUpdateClientsWithStdout;
+	NewProcess->bCombinedStdoutStderr = InRunTask.bCombinedStdoutStderr;
 	NewProcess->bLockGpuClock = InRunTask.bLockGpuClock;
 	NewProcess->UUID = InRunTask.TaskID; // Process ID is the same as the message ID.
 	NewProcess->PID = 0; // default value
@@ -1001,7 +1026,7 @@ bool FSwitchboardListener::Task_StartProcess(const FSwitchboardStartTask& InRunT
 	const int32 PriorityModifier = InRunTask.PriorityModifier;
 	const TCHAR* WorkingDirectory = InRunTask.WorkingDir.IsEmpty() ? nullptr : *InRunTask.WorkingDir;
 
-	NewProcess->Handle = FPlatformProcess::CreateProc(
+	NewProcess->Handle = FSwitchboardProcess::CreateProc(
 		*InRunTask.Command, 
 		*InRunTask.Arguments, 
 		bLaunchDetached, 
@@ -1011,7 +1036,8 @@ bool FSwitchboardListener::Task_StartProcess(const FSwitchboardStartTask& InRunT
 		PriorityModifier, 
 		WorkingDirectory, 
 		NewProcess->StdoutChildWritePipe,
-		NewProcess->StdinChildReadPipe
+		NewProcess->StdinChildReadPipe,
+		InRunTask.bCombinedStdoutStderr ? NewProcess->StdoutChildWritePipe : NewProcess->StderrChildWritePipe
 	);
 
 	if (!NewProcess->Handle.IsValid())
@@ -1135,7 +1161,7 @@ bool FSwitchboardListener::Task_KillProcess(const FSwitchboardKillTask& KillTask
 	MessageFuture.Future = Async(EAsyncExecution::ThreadPool, [this, KillTask, Process, FlipModeMonitor, UUID]() {
 		SWITCHBOARD_TRACE_CPUPROFILER_EVENT_SCOPE_STR("FSwitchboardListener::Task_KillProcess future closure");
 
-		const float SoftKillTimeout = 2.0f;
+		const float SoftKillTimeout = FMath::Max(0.0f, KillTask.SoftKillTimeout);
 
 		const bool bKilledProcess = KillProcessNow(Process.Get(), SoftKillTimeout);
 		KillProcessNow(FlipModeMonitor.Get(), SoftKillTimeout);
@@ -1242,45 +1268,162 @@ bool FSwitchboardListener::Task_FixExeFlags(const FSwitchboardFixExeFlagsTask& T
 }
 
 
+#if PLATFORM_WINDOWS
+
+/**
+ * Recursively collects the PIDs of all child processes of a given root PID.
+ */
+static void WindowsGatherChildPIDs(uint32 RootPID, TArray<uint32>& OutPIDs)
+{
+	const HANDLE SnapshotHandle = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+
+	if (SnapshotHandle == INVALID_HANDLE_VALUE)
+	{
+		return;
+	}
+
+	PROCESSENTRY32 ProcessEntry;
+	ProcessEntry.dwSize = sizeof(ProcessEntry);
+
+	if (Process32First(SnapshotHandle, &ProcessEntry))
+	{
+		do
+		{
+			if (ProcessEntry.th32ParentProcessID == RootPID)
+			{
+				OutPIDs.Add(ProcessEntry.th32ProcessID);
+				WindowsGatherChildPIDs(ProcessEntry.th32ProcessID, OutPIDs); // Recursion
+			}
+		} while (Process32Next(SnapshotHandle, &ProcessEntry));
+	}
+
+	CloseHandle(SnapshotHandle);
+}
+
+
+/** 
+ * Soft-terminates a process by PID, excluding its process tree. 
+ */
+static bool WindowsSoftTerminateByPID(uint32 PID)
+{
+	const FString Params = FString::Printf(TEXT("/PID %u"), PID);
+
+	FString StdOut;
+	int32 ReturnCode = 0;
+
+	FPlatformProcess::ExecProcess(TEXT("TASKKILL"), *Params, &ReturnCode, &StdOut, nullptr);
+
+	return (ReturnCode == 0);
+}
+
+
+/**
+ * Terminate a process tree by first sending individual soft sins to each PID,
+ * waiting for up to SoftKillTimeout seconds, then forcefully terminating survivors.
+ */
+bool WindowsKillProcessNow(FRunningProcess* InProcess, float SoftKillTimeout)
+{
+	check(InProcess && InProcess->Handle.IsValid()); // We expect this was checked before calling this platform specific function.
+
+	// Gather all PIDs to terminate, including the root.
+
+	TArray<uint32> AllPIDs;
+	AllPIDs.Add(InProcess->PID);
+
+	WindowsGatherChildPIDs(InProcess->PID, AllPIDs);
+
+	// Soft terminate each one
+
+	for (uint32 PID : AllPIDs)
+	{
+		WindowsSoftTerminateByPID(PID);
+	}
+
+	// Wait for them to terminate, up to the given timeout
+
+	const double DeadlineTime = FPlatformTime::Seconds() + SoftKillTimeout;
+
+	while (FPlatformTime::Seconds() < DeadlineTime)
+	{
+		bool bAnyStillRunning = false;
+
+		for (uint32 PID : AllPIDs)
+		{
+			const HANDLE ProcessHandle = ::OpenProcess(SYNCHRONIZE, false, PID);
+
+			if (ProcessHandle)
+			{
+				DWORD ExitCode = 0;
+
+				if (::GetExitCodeProcess(ProcessHandle, &ExitCode) && ExitCode == STILL_ACTIVE)
+				{
+					bAnyStillRunning = true;
+				}
+
+				::CloseHandle(ProcessHandle);
+			}
+
+			if (bAnyStillRunning)
+			{
+				break;
+			}
+		}
+
+		if (!bAnyStillRunning)
+		{
+			break;
+		}
+
+		FPlatformProcess::Sleep(0.05f);
+	}
+
+	// Hard‐terminate surviving PIDs
+
+	for (uint32 PID : AllPIDs)
+	{
+		FProcHandle TermHandle = FPlatformProcess::OpenProcess(PID);
+
+		if (TermHandle.IsValid())
+		{
+			if (FPlatformProcess::IsProcRunning(TermHandle))
+			{
+				FPlatformProcess::TerminateProc(TermHandle, false /* bKillTree */);
+			}
+			FPlatformProcess::CloseProc(TermHandle);
+		}
+	}
+
+	return true;
+}
+#endif // PLATFORM_WINDOWS
+
+
 bool FSwitchboardListener::KillProcessNow(FRunningProcess* InProcess, float SoftKillTimeout)
 {
 	SWITCHBOARD_TRACE_CPUPROFILER_EVENT_SCOPE(FSwitchboardListener::KillProcessNow);
 
-	if (InProcess && InProcess->Handle.IsValid() && FPlatformProcess::IsProcRunning(InProcess->Handle))
+	if (!InProcess || !InProcess->Handle.IsValid() || !FPlatformProcess::IsProcRunning(InProcess->Handle))
 	{
-		UE_LOG(LogSwitchboard, Display, TEXT("Killing app with PID %d"), InProcess->PID);
-
-#if PLATFORM_WINDOWS
-		// try a soft kill first
-		if(SoftKillTimeout > 0)
-		{
-			const FString Params = FString::Printf(TEXT("/T /F /PID %d"), InProcess->PID);
-
-			FString OutStdOut;
-
-			FPlatformProcess::ExecProcess(TEXT("TASKKILL"), *Params, nullptr, &OutStdOut, nullptr);
-
-			const double TimeoutTime = FPlatformTime::Seconds() + SoftKillTimeout;
-			const float SleepTime = 0.050f;
-
-			while(FPlatformTime::Seconds() < TimeoutTime && FPlatformProcess::IsProcRunning(InProcess->Handle))
-			{
-				FPlatformProcess::Sleep(SleepTime);
-			}
-		}
-#endif // PLATFORM_WINDOWS
-
-		if (FPlatformProcess::IsProcRunning(InProcess->Handle))
-		{
-			const bool bKillTree = true;
-			FPlatformProcess::TerminateProc(InProcess->Handle, bKillTree);
-		}
-
-		// Pipes will be closed in HandleRunningProcesses
-		return true;
+		return false;
 	}
 
-	return false;
+	UE_LOG(LogSwitchboard, Display, TEXT("Killing app with PID %d"), InProcess->PID);
+
+#if PLATFORM_WINDOWS
+
+	return WindowsKillProcessNow(InProcess, SoftKillTimeout);
+
+#else
+
+	if (FPlatformProcess::IsProcRunning(InProcess->Handle))
+	{
+		FPlatformProcess::TerminateProc(InProcess->Handle, true /* bKillTree */);
+	}
+
+	// Pipes will be closed in HandleRunningProcesses
+	return true;
+
+#endif // PLATFORM_WINDOWS
 }
 
 bool FSwitchboardListener::Task_ReceiveFileFromClient(const FSwitchboardReceiveFileFromClientTask& InReceiveFileFromClientTask)
@@ -1428,7 +1571,7 @@ bool FSwitchboardListener::Task_RedeployListener(const FSwitchboardRedeployListe
 	const int32 PriorityModifier = 0;
 	const TCHAR* WorkingDirectory = nullptr;
 	void* PipeWriteChild = nullptr;
-	FProcHandle RedeployedProcHandle = FPlatformProcess::CreateProc(*TempNewListenerPath, *RedeployArgs, bLaunchDetached, bLaunchHidden, bLaunchReallyHidden, OutProcessId, PriorityModifier, WorkingDirectory, PipeWriteChild);
+	FProcHandle RedeployedProcHandle = FSwitchboardProcess::CreateProc(*TempNewListenerPath, *RedeployArgs, bLaunchDetached, bLaunchHidden, bLaunchReallyHidden, OutProcessId, PriorityModifier, WorkingDirectory, PipeWriteChild);
 	if (!RedeployedProcHandle.IsValid())
 	{
 		const FString ErrorMsg(TEXT("Unable to launch new listener"));
@@ -1866,6 +2009,114 @@ static void FillOutTaskbarAutoHide(FSyncStatus& SyncStatus)
 
 
 #if PLATFORM_WINDOWS
+void FSwitchboardListener::HarvestExistingFlipModeSessions()
+{
+	RunningFlipModeSessions.Reserve(MaxFlipModeMonitorSessions);
+	RunningFlipModeSessions.Reset();
+
+	for (FFlipModeMonitorSessionId SessionId = 0; SessionId < MaxFlipModeMonitorSessions; ++SessionId)
+	{
+		bool bOutStoppedSession = false;
+		if (!EnsureFlipModeSessionAvailable(SessionId, &bOutStoppedSession))
+		{
+			UE_LOGFMT(LogSwitchboard, Error, "Unable to stop existing flip mode session {SessionId}", SessionId);
+			RunningFlipModeSessions.Add(true, 1);
+		}
+		else
+		{
+			if (bOutStoppedSession)
+			{
+				UE_LOGFMT(LogSwitchboard, Warning, "Stopped existing flip mode session {SessionId}", SessionId);
+			}
+
+			RunningFlipModeSessions.Add(false, 1);
+		}
+	}
+}
+
+
+bool FSwitchboardListener::EnsureFlipModeSessionAvailable(FFlipModeMonitorSessionId SessionId, bool* bOutStoppedSession)
+{
+	const FString SessionName = MakeFlipModeMonitorSessionName(SessionId);
+
+	EVENT_TRACE_PROPERTIES TraceProps;
+	FMemory::Memzero(TraceProps);
+	TraceProps.Wnode.BufferSize = sizeof(TraceProps);
+	TraceProps.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+
+	if (bOutStoppedSession != nullptr)
+	{
+		*bOutStoppedSession = false;
+	}
+
+	const uint32 Result = ControlTrace(0, *SessionName, &TraceProps, EVENT_TRACE_CONTROL_STOP);
+	if (Result == ERROR_SUCCESS || Result == ERROR_MORE_DATA)
+	{
+		if (bOutStoppedSession != nullptr)
+		{
+			*bOutStoppedSession = true;
+		}
+		return true;
+	}
+	else if (Result == ERROR_WMI_INSTANCE_NOT_FOUND)
+	{
+		// Didn't exist.
+		return true;
+	}
+
+	UE_LOGFMT(LogSwitchboard, Error, "Failed to stop flip mode session {SessionName} with result {Result}",
+		SessionName, Result);
+
+	return false;
+}
+
+
+FSwitchboardListener::FFlipModeMonitorSessionId FSwitchboardListener::AllocFlipModeMonitorSessionId()
+{
+	check(IsInGameThread());
+
+	const int32 AvailableId = RunningFlipModeSessions.FindAndSetFirstZeroBit();
+	if (AvailableId < 0)
+	{
+		UE_LOGFMT(LogSwitchboard, Error, "Failed to allocate flip mode monitor session ID; too many sessions");
+		return InvalidFlipModeSessionId;
+	}
+
+	UE_LOGFMT(LogSwitchboard, Verbose, "Allocated flip mode monitor session ID {ID}", AvailableId);
+
+	return static_cast<FFlipModeMonitorSessionId>(AvailableId);
+}
+
+
+void FSwitchboardListener::FreeFlipModeMonitorSessionId(FFlipModeMonitorSessionId SessionId)
+{
+	check(IsInGameThread());
+
+	if (!ensure(SessionId < RunningFlipModeSessions.Num() && SessionId < MaxFlipModeMonitorSessions))
+	{
+		UE_LOGFMT(LogSwitchboard, Error, "Attempted to free invalid flip mode monitor session ID {Id}", SessionId);
+		return;
+	}
+
+	if (!ensure(RunningFlipModeSessions[SessionId]))
+	{
+		UE_LOGFMT(LogSwitchboard, Error, "Attempted to free unused flip mode monitor session ID {Id}", SessionId);
+		return;
+	}
+
+	RunningFlipModeSessions[SessionId] = false;
+
+	UE_LOGFMT(LogSwitchboard, Verbose, "Freed flip mode monitor session ID {ID}", SessionId);
+}
+
+
+FString FSwitchboardListener::MakeFlipModeMonitorSessionName(FFlipModeMonitorSessionId SessionId)
+{
+	return FString::Printf(TEXT("switchboard_%s_presentmon_%d"),
+		 *ListenerEndpoint->ToString(), SessionId);
+}
+
+
 FRunningProcess* FSwitchboardListener::FindOrStartFlipModeMonitorForUUID(const FGuid& UUID)
 {
 	SWITCHBOARD_TRACE_CPUPROFILER_EVENT_SCOPE(FSwitchboardListener::FindOrStartFlipModeMonitorForUUID);
@@ -1923,11 +2174,34 @@ FRunningProcess* FSwitchboardListener::FindOrStartFlipModeMonitorForUUID(const F
 
 	MonitorProcess->Path = FPaths::EngineDir() / TEXT("Binaries") / TEXT("ThirdParty") / TEXT("PresentMon") / TEXT("Win64") / TEXT("PresentMon-1.8.0-x64.exe");
 
-	FString Arguments = 
-		FString::Printf(TEXT("-session_name session_%d -output_stdout -terminate_on_proc_exit -stop_existing_session -process_id %d"), 
-		Process->PID, Process->PID);
+	const FFlipModeMonitorSessionId SessionId = AllocFlipModeMonitorSessionId();
+	if (SessionId == InvalidFlipModeSessionId)
+	{
+		UE_LOGFMT(LogSwitchboard, Error, "Failed to allocate flip mode monitor session");
+		return nullptr;
+	}
 
-	MonitorProcess->Handle = FPlatformProcess::CreateProc(
+	MonitorProcess->OnProcessEnded.AddLambda(
+		[this, SessionId]()
+		{
+			if (EnsureFlipModeSessionAvailable(SessionId))
+			{
+				FreeFlipModeMonitorSessionId(SessionId);
+			}
+			else
+			{
+				UE_LOGFMT(LogSwitchboard, Error, "Unable to recover flip mode monitor session {SessionId}", SessionId);
+			}
+		}
+	);
+
+	const FString SessionName = MakeFlipModeMonitorSessionName(SessionId);
+
+	const FString Arguments = FString::Printf(
+		TEXT("-session_name %s -output_stdout -terminate_on_proc_exit -stop_existing_session -process_id %d"), 
+		*SessionName, Process->PID);
+
+	MonitorProcess->Handle = FSwitchboardProcess::CreateProc(
 		*MonitorProcess->Path,
 		*Arguments,
 		bLaunchDetached,
@@ -1949,9 +2223,10 @@ FRunningProcess* FSwitchboardListener::FindOrStartFlipModeMonitorForUUID(const F
 		MonitorProcess->ClosePipes();
 
 		// Log error
-		const FString ErrorMsg = FString::Printf(TEXT("Could not start FlipMode monitor  %s"), *MonitorProcess->Path);
+		const FString ErrorMsg = FString::Printf(TEXT("Could not start FlipMode monitor %s"), *MonitorProcess->Path);
 		UE_LOG(LogSwitchboard, Error, TEXT("%s"), *ErrorMsg);
 
+		FreeFlipModeMonitorSessionId(SessionId);
 		return nullptr;
 	}
 
@@ -1985,11 +2260,11 @@ static void FillOutFlipMode(FSyncStatus& SyncStatus, FRunningProcess* FlipModeMo
 	}
 
 	// Get stdout.
-	FUTF8ToTCHAR StdoutConv(reinterpret_cast<const ANSICHAR*>(FlipModeMonitor->Output.GetData()), FlipModeMonitor->Output.Num());
+	FUTF8ToTCHAR StdoutConv(reinterpret_cast<const ANSICHAR*>(FlipModeMonitor->Stdout.GetData()), FlipModeMonitor->Stdout.Num());
 	const FString StdOut(StdoutConv.Length(), StdoutConv.Get());
 
 	// Clear out the StdOut array.
-	FlipModeMonitor->Output.Empty();
+	FlipModeMonitor->Stdout.Empty();
 
 	// Split into lines
 
@@ -2426,14 +2701,22 @@ void FSwitchboardListener::HandleStdout(const TSharedPtr<FRunningProcess>& Proce
 {
 	SWITCHBOARD_TRACE_CPUPROFILER_EVENT_SCOPE(FSwitchboardListener::HandleStdout);
 
-	TArray<uint8> Output;
-	if (FPlatformProcess::ReadPipeToArray(Process->StdoutParentReadPipe, Output))
+	TArray<uint8> Stdout, Stderr;
+	if (FPlatformProcess::ReadPipeToArray(Process->StdoutParentReadPipe, Stdout))
 	{
-		Process->Output.Append(Output);
+		Process->Stdout.Append(Stdout);
 	}
 
-	// If there was a new stdout, update the clients
-	if (Output.Num() && Process->bUpdateClientsWithStdout)
+	if (!Process->bCombinedStdoutStderr)
+	{
+		if (FPlatformProcess::ReadPipeToArray(Process->StderrParentReadPipe, Stderr))
+		{
+			Process->Stderr.Append(Stderr);
+		}
+	}
+
+	// If there was new output, update the clients
+	if (Process->bUpdateClientsWithStdout && (Stdout.Num() || Stderr.Num()))
 	{
 		FSwitchboardProgramStdout Packet;
 
@@ -2443,7 +2726,15 @@ void FSwitchboardListener::HandleStdout(const TSharedPtr<FRunningProcess>& Proce
 		Packet.Process.Caller = Process->Caller;
 		Packet.Process.Pid = Process->PID;
 
-		Packet.PartialStdoutB64 = FBase64::Encode(Output);
+		if (Stdout.Num())
+		{
+			Packet.PartialStdoutB64 = FBase64::Encode(Stdout);
+		}
+
+		if (Stderr.Num())
+		{
+			Packet.PartialStderrB64 = FBase64::Encode(Stderr);
+		}
 
 		UE::TUniqueLock<UE::FRecursiveMutex> ConnectionsScopeLock(ConnectionsLock);
 		for (const TPair<FIPv4Endpoint, FConnectionRef>& Connection : ConnectionsByEndpoint)
@@ -2484,10 +2775,19 @@ void FSwitchboardListener::HandleRunningProcesses(TArray<TSharedPtr<FRunningProc
 				UE_LOG(LogSwitchboard, Display, TEXT("Process %d (%s) exited with returncode: %d"),
 					Process->PID, *Process->Name, ReturnCode);
 
-				if (ReturnCode != 0 && Process->Output.Num() > 0)
+				if (ReturnCode != 0)
 				{
-					FUTF8ToTCHAR StdoutConv(reinterpret_cast<const ANSICHAR*>(Process->Output.GetData()), Process->Output.Num());
-					UE_LOG(LogSwitchboard, Display, TEXT("Output:\n%.*s"), StdoutConv.Length(), StdoutConv.Get());
+					if (Process->Stdout.Num() > 0)
+					{
+						FUTF8ToTCHAR StdoutConv(reinterpret_cast<const ANSICHAR*>(Process->Stdout.GetData()), Process->Stdout.Num());
+						UE_LOG(LogSwitchboard, Display, TEXT("Stdout:\n%.*s"), StdoutConv.Length(), StdoutConv.Get());
+					}
+
+					if (Process->Stderr.Num() > 0)
+					{
+						FUTF8ToTCHAR StderrConv(reinterpret_cast<const ANSICHAR*>(Process->Stderr.GetData()), Process->Stderr.Num());
+						UE_LOG(LogSwitchboard, Display, TEXT("Stderr:\n%.*s"), StderrConv.Length(), StderrConv.Get());
+					}
 				}
 
 				// Let the clock manager know that the Pid ended.
@@ -2507,7 +2807,8 @@ void FSwitchboardListener::HandleRunningProcesses(TArray<TSharedPtr<FRunningProc
 					Packet.Process.Caller = Process->Caller;
 					Packet.Process.Pid = Process->PID;
 					Packet.Returncode = ReturnCode;
-					Packet.StdoutB64 = FBase64::Encode(Process->Output);
+					Packet.StdoutB64 = FBase64::Encode(Process->Stdout);
+					Packet.StderrB64 = FBase64::Encode(Process->Stderr);
 
 					{
 						UE::TUniqueLock<UE::FRecursiveMutex> ConnectionsScopeLock(ConnectionsLock);
@@ -2535,6 +2836,8 @@ void FSwitchboardListener::HandleRunningProcesses(TArray<TSharedPtr<FRunningProc
 						}
 					}
 				}
+
+				Process->OnProcessEnded.Broadcast();
 
 				FPlatformProcess::CloseProc(Process->Handle);
 				Process->ClosePipes();

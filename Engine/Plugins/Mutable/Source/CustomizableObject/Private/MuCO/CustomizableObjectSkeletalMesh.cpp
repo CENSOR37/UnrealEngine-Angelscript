@@ -11,6 +11,8 @@
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "Animation/SkinWeightProfile.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectSkeletalMesh)
+
 
 
 
@@ -25,11 +27,15 @@ void UCustomizableObjectSkeletalMesh::InitMutableStreamingData(const TSharedRef<
 
 	// Init properties
 	Model = CustomizableObject.GetPrivate()->GetModel();
+	MeshIdRegistry = CustomizableObject.GetPrivate()->MeshIdRegistry;
+	ImageIdRegistry = CustomizableObject.GetPrivate()->ImageIdRegistry;
+	MaterialIdRegistry = CustomizableObject.GetPrivate()->MaterialIdRegistry;
+	ExternalResourceProvider = InOperationData->ExternalResourceProvider;
 
 	Parameters = InOperationData->Parameters;
 	State = InOperationData->GetCapturedDescriptor().GetState();
 
-	MeshIDs.Init(MAX_uint64, MAX_MESH_LOD_COUNT);
+	MeshIDs.Init({}, MAX_MESH_LOD_COUNT);
 	SurfaceIDs.SetNum(MAX_MESH_LOD_COUNT);
 
 	const int32 FirstLOD = InOperationData->bStreamMeshLODs ?
@@ -39,7 +45,7 @@ void UCustomizableObjectSkeletalMesh::InitMutableStreamingData(const TSharedRef<
 	for (int32 LODIndex = FirstLOD; LODIndex < LODCount; ++LODIndex)
 	{
 		const FInstanceUpdateData::FLOD& LOD = InOperationData->InstanceUpdateData.LODs[InstanceUpdateFirstLOD + LODIndex];
-		MeshIDs[LODIndex] = LOD.MeshID;
+		MeshIDs[LODIndex] = LOD.MeshId;
 
 		SurfaceIDs[LODIndex].SetNum(LOD.SurfaceCount);
 		check(LOD.Mesh && LOD.Mesh->GetSurfaceCount() == LOD.SurfaceCount);

@@ -157,9 +157,14 @@ public class DeploymentContext //: ProjectParams
 	public string CustomConfig;
 
 	/// <summary>
-	/// Allows a platform to change how it is packaged, staged and deployed - for example, when packaging for a specific game store
+	/// Allows a platform to change how pak files are generated and how it is staged, packaged and deployed - for example, when packaging for a specific game store
 	/// </summary>
 	public CustomDeploymentHandler CustomDeployment = null;
+
+	/// <summary>
+	/// Support for generating custom packages, for example when targeting a specific game store
+	/// </summary>
+	public List<CustomStagingHandler> CustomStagingHandlers = [];
 
 	/// <summary>
 	/// This is the root directory that contains the engine: d:\a\UE\
@@ -661,6 +666,16 @@ public class DeploymentContext //: ProjectParams
 			"pakfilerules.ini",
 			"sourcecontrolsettings.ini"
 		};
+
+		// Only stage the Insights base settings with the program.
+		if (InProgram)
+		{
+			IniSuffixAllowList.Add("unrealinsightssettings.ini");
+		}
+		else
+		{
+			IniSuffixDenyList.Add("unrealinsightssettings.ini");
+		}
 
 		// If we were configured to use manifests across the whole project, then this platform should use manifests.
 		// Otherwise, read whether we are generating chunks from the ProjectPackagingSettings ini.

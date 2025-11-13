@@ -2,12 +2,5 @@
 
 #include "MorphTargetEditingToolProperties.h"
 
-TArray<FName> UMorphTargetEditingToolProperties::GetMorphTargetNames()
-{
-	return MorphTargetNames;
-}
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MorphTargetEditingToolProperties)
 
-FName UMorphTargetEditingToolProperties::GetEditingMorphTargetName()
-{
-	return Operation == EMorphTargetEditorOperation::New ? NewMorphTargetName : EditMorphTargetName;
-}

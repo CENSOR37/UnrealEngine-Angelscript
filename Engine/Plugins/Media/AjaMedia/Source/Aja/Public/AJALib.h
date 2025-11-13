@@ -7,6 +7,8 @@
 #include <vector>
 
 #include "AjaCoreModule.h"
+#include "Async/Future.h"
+#include "Misc/Timecode.h"
 
 
 class FRHITexture;
@@ -217,6 +219,7 @@ namespace AJA
 		bool bOutput; // port is output
 		bool bWaitForFrameToBeReady; // port is input and we want to wait for the image to be sent to Unreal Engine before ticking
 		bool bAutoDetectFormat;
+		bool bStopOnCardTimeout = true;  // Stop sync channel whenever we timeout while waiting for a vertical interrupt from the card (Default: true)
 	};
 
 	class AJACORE_API AJASyncChannel
@@ -460,6 +463,7 @@ namespace AJA
 				uint32_t bUseKey : 1; // output will also sent the key on OutputKeyPortIndex
 				uint32_t bOutputInterlacedFieldsTimecodeNeedToMatch : 1; // when trying to find the odd field that correspond to the even field, the 2 timecode need to match
 				uint32_t bOutputInterlaceAsProgressive : 1; // whether to treat outgoing interlace frames as progressive.
+				uint32_t bOutputInterlaceOnEvenFrames : 1; // whether to force output interlace on even timecode frames.
 				uint32_t bUseAncillary : 1; // enable ANC system
 				uint32_t bUseAudio : 1; // enable audio input/output
 				uint32_t bUseVideo : 1; // enable video input/output
@@ -470,6 +474,7 @@ namespace AJA
 				uint32_t bUseGPUDMA : 1; // Whether to use GPU Direct when outputting.
 				uint32_t bAutoDetectFormat : 1; // Whether to autodetect format on input.
 				uint32_t bDirectlyWriteAudio : 1; // Experimental mode to set audio from the audio thread directly.
+				uint32_t bStopOnTimeout : 1; // Stop input/output whenever we timeout while waiting for a vertical interrupt from the card.
 			};
 			uint32_t Options;
 		};
@@ -525,7 +530,12 @@ namespace AJA
 
 	public:
 		bool Initialize(const AJADeviceOptions& InDevice, const AJAInputOutputChannelOptions& Options);
-		void Uninitialize();
+	
+		/** 
+		 * Clean up card connections for this channel. (Asynchronous)
+		 * @param Promise Used to inform when the uninitialization is complete.
+		 */
+		void Uninitialize(TPromise<void> Promise = {});
 
 		// Set a new buffer that will be copied to the AJA.
 		bool SetAncillaryFrameData(const AJAOutputFrameBufferData& InFrameData, uint8_t* AncillaryBuffer, uint32_t AncillaryBufferSize);
@@ -533,6 +543,9 @@ namespace AJA
 		bool SetVideoFrameData(const AJAOutputFrameBufferData& InFrameData, uint8_t* VideoBuffer, uint32_t VideoBufferSize);
 		bool SetVideoFrameData(const AJAOutputFrameBufferData& InFrameData, FRHITexture* RHITexture);
 		bool DMAWriteAudio(const uint8* Buffer, int32 BufferSize);
+
+		// Return whether to capture or discard a frame based on its timecode and frame number.
+		bool ShouldCaptureThisFrame(::FTimecode Timecode, uint32 SourceFrameNumber);
 
 		bool GetOutputDimension(uint32_t& OutWidth, uint32_t& OutHeight) const;
 		int32_t GetNumAudioSamplesPerFrame(const AJAOutputFrameBufferData& InFrameData) const;

@@ -74,6 +74,21 @@ static FAutoConsoleVariableRef CVarPreferLocalForNonAssets(
 	ECVF_Default
 );
 
+static bool IsFileInDynamicPath(const FString InFilename)
+{
+	return FPaths::IsUnderDirectory(InFilename, FPaths::ProjectSavedDir()) ||
+		FPaths::IsUnderDirectory(InFilename, FPaths::EngineSavedDir()) ||
+		FPaths::IsUnderDirectory(InFilename, FPaths::GeneratedConfigDir()) ||
+		FPaths::IsUnderDirectory(InFilename, FPaths::GameAgnosticSavedDir()) ||
+		FPaths::IsUnderDirectory(InFilename, FPaths::EngineVersionAgnosticUserDir()) ||
+		FPaths::IsUnderDirectory(InFilename, FPaths::EngineUserDir()) ||
+		FPaths::IsUnderDirectory(InFilename, FPaths::ProjectUserDir()) ||
+		FPaths::IsUnderDirectory(InFilename, FPaths::EngineIntermediateDir()) ||
+		FPaths::IsUnderDirectory(InFilename, FPaths::ProjectIntermediateDir()) ||
+		FPaths::IsUnderDirectory(InFilename, FPaths::CloudDir()) ||
+		FPaths::IsUnderDirectory(InFilename, FPaths::GameDevelopersDir()) ||
+		(FPaths::HasProjectPersistentDownloadDir() && FPaths::IsUnderDirectory(InFilename, FPaths::ProjectPersistentDownloadDir()));
+}
 
 
 FStorageServerFileSystemTOC::~FStorageServerFileSystemTOC()
@@ -105,6 +120,21 @@ FStorageServerFileSystemTOC::FDirectory* FStorageServerFileSystemTOC::AddDirecto
 	}
 	ParentDirectory->Directories.Add(DirectoryPath);
 	return Directory;
+}
+
+void FStorageServerFileSystemTOC::Clear()
+{
+	FWriteScopeLock _(TocLock);
+	for (auto& KV : Directories)
+	{
+		delete KV.Value;
+	}
+
+	Root.Directories.Empty();
+	Root.Files.Empty();
+	Files.Empty();
+	Directories.Empty();
+	FilePathToIndexMap.Empty();
 }
 
 void FStorageServerFileSystemTOC::AddFile(const FIoChunkId& FileChunkId, FStringView PathView, int64 RawSize)
@@ -885,15 +915,21 @@ static FString GetCookedPlatformName()
 	FString PlatformName;
 	if (IsRunningHybridCookedEditor())
 	{
+#if UE_SERVER
+		const TCHAR* Key = TEXT("RuntimeServerPlatform");
+#else
+		const TCHAR* Key = FParse::Param(FCommandLine::Get(), TEXT("server")) ? TEXT("RuntimeServerPlatform") : TEXT("RuntimeTargetPlatform");
+#endif
+
 		// manually look in DefaultEngine.ini, or BaseEngine.ini, for the name of the platform to use to find the ue.projectstore file
 		FConfigFile Default;
 		Default.Read(*(FPaths::ProjectConfigDir() / TEXT("DefaultEngine.ini")));
-		if (!Default.GetString(TEXT("HybridCookedEditor"), TEXT("RuntimeTargetPlatform"), PlatformName))
+		if (!Default.GetString(TEXT("HybridCookedEditor"), Key, PlatformName))
 		{
 			FConfigFile Base;
 			Base.Read(*(FPaths::EngineConfigDir() / TEXT("BaseEngine.ini")));
 			// we expect this to always be found
-			verify(Base.GetString(TEXT("HybridCookedEditor"), TEXT("RuntimeTargetPlatform"), PlatformName));
+			verify(Base.GetString(TEXT("HybridCookedEditor"), Key, PlatformName));
 		}
 		PlatformName.ReplaceInline(TEXT("{Platform}"), ANSI_TO_TCHAR(FPlatformProperties::IniPlatformName()));
 	}
@@ -1390,6 +1426,21 @@ void FStorageServerPlatformFile::InitializeConnection()
 	}
 }
 
+void FStorageServerPlatformFile::UpdateFileList()
+{
+	if (!Connection)
+	{
+		return;
+	}
+
+	ServerToc.Clear();
+	if (!SendGetFileListMessage())
+	{
+		FStringView HostAddr = Connection->GetHostAddr();
+		UE_LOG(LogStorageServerPlatformFile, Fatal, TEXT("Failed to get file list from Zen at '%.*s'"), HostAddr.Len(), HostAddr.GetData());
+	}
+}
+
 bool FStorageServerPlatformFile::FileExists(const TCHAR* Filename)
 {
 	TStringBuilder<1024> StorageServerFilename;
@@ -1615,7 +1666,7 @@ bool FStorageServerPlatformFile::IterateDirectory(const TCHAR* Directory, IPlatf
 	return MergedVisitor.PerformMergedIteration(Directory,
 		[this](const TCHAR* Directory, FDirectoryVisitor& Visitor)
 		{
-			return LowerLevel->IterateDirectory(Directory, Visitor);
+			return LowerLevel ? LowerLevel->IterateDirectory(Directory, Visitor) : true;
 		},
 		[this](const TCHAR* Directory, FDirectoryVisitor& Visitor)
 		{
@@ -1638,7 +1689,7 @@ bool FStorageServerPlatformFile::IterateDirectoryRecursively(const TCHAR* Direct
 	return MergedVisitor.PerformMergedIteration(Directory,
 		[this](const TCHAR* Directory, FDirectoryVisitor& Visitor)
 		{
-			return LowerLevel->IterateDirectoryRecursively(Directory, Visitor);
+			return LowerLevel ? LowerLevel->IterateDirectoryRecursively(Directory, Visitor) : true;
 		},
 		[this](const TCHAR* Directory, FDirectoryVisitor& Visitor)
 		{
@@ -1662,7 +1713,7 @@ bool FStorageServerPlatformFile::IterateDirectoryStat(const TCHAR* Directory, FD
 	return MergedVisitor.PerformMergedIteration(Directory,
 		[this](const TCHAR* Directory, FDirectoryStatVisitor& Visitor)
 		{
-			return LowerLevel->IterateDirectoryStat(Directory, Visitor);
+			return LowerLevel ? LowerLevel->IterateDirectoryStat(Directory, Visitor) : true;
 		},
 		[this](const TCHAR* Directory, FDirectoryStatVisitor& Visitor)
 		{
@@ -1934,6 +1985,16 @@ bool FStorageServerPlatformFile::IsNonServerFilenameAllowed(FStringView InFilena
 		{
 			FName Ext = FName(FPathViews::GetExtension(InFilename));
 			bAllowed = !ExcludedNonServerExtensions.Contains(Ext);
+			if (!bAllowed)
+			{
+				// There are portions of the directory tree we expect to be writable, so we should
+				// allow reads to happen from them via the local filesystem, even for file extensions
+				// that we otherwise consider the storage server to be authoritative for.
+				if (IsFileInDynamicPath(FString(InFilename)))
+				{
+					bAllowed = true;
+				}
+			}
 
 			UE_CLOG(!bAllowed, LogStorageServerPlatformFile, VeryVerbose,
 				TEXT("Access to file '%.*s' is limited to server contents due to file extension being listed in ExcludedNonServerExtensions."),

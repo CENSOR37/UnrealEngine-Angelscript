@@ -268,14 +268,52 @@ void URigVMActionStack::LogAction(const UScriptStruct* InActionStruct, const FRi
 #endif
 
 
+FRigVMBaseAction::FRigVMBaseAction(URigVMController* InController)
+: WeakController(InController)
+, Title(TEXT("Action"))
+{
+	if(InController)
+	{
+		ControllerPath = InController;
+
+		if (IRigVMClientHost* ClientHost = InController->GetClientHost())
+		{
+			if (FRigVMClient* Client = ClientHost->GetRigVMClient())
+			{
+				if (UObject* ClientOuter = Client->GetOuter())
+				{
+					ClientHostPath = ClientOuter;
+					ControllerModelPath = InController->GetGraph()->GetNodePath(); 
+				}
+			}
+		}
+	}
+}
+
 URigVMController* FRigVMBaseAction::GetController() const
 {
 	EnsureControllerValidity();
-	if(!WeakController.IsValid())
+	if (!WeakController.IsValid())
 	{
 		if(URigVMController* Controller = Cast<URigVMController>(ControllerPath.ResolveObject()))
 		{
 			WeakController = Controller;
+		}
+	}
+	if (!WeakController.IsValid())
+	{
+		if(UObject* ClientOuter = ClientHostPath.ResolveObject())
+		{
+			if (IRigVMClientHost* ClientHost = Cast<IRigVMClientHost>(ClientOuter))
+			{
+				if (FRigVMClient* Client = ClientHost->GetRigVMClient())
+				{
+					if (const URigVMGraph* Graph = Client->GetModel(ControllerModelPath))
+					{
+						WeakController = Client->GetOrCreateController(Graph);
+					}
+				}
+			}
 		}
 	}
 	return WeakController.Get();
@@ -1150,6 +1188,7 @@ FRigVMSetPinCategoryAction::FRigVMSetPinCategoryAction()
 : FRigVMBaseAction(nullptr)
 , PinPath()
 , OldCategory()
+, OldPinIndex(INDEX_NONE)
 , NewCategory()
 {
 }
@@ -1158,6 +1197,7 @@ FRigVMSetPinCategoryAction::FRigVMSetPinCategoryAction(URigVMController* InContr
 : FRigVMBaseAction(InController)
 , PinPath(InPin->GetPinPath())
 , OldCategory(InPin->UserDefinedCategory)
+, OldPinIndex(InPin->GetIndexInCategory())
 , NewCategory(InNewCategory)
 {
 }
@@ -1168,7 +1208,14 @@ bool FRigVMSetPinCategoryAction::Undo()
 	{
 		return false;
 	}
-	return GetController()->SetPinCategory(PinPath, OldCategory, false);
+	if(const URigVMGraph* Graph = GetController()->GetGraph())
+	{
+		if(URigVMPin* Pin = Graph->FindPin(PinPath))
+		{
+			return GetController()->SetPinCategory(Pin, OldCategory, OldPinIndex, false);
+		}
+	}
+	return false;
 }
 
 bool FRigVMSetPinCategoryAction::Redo()

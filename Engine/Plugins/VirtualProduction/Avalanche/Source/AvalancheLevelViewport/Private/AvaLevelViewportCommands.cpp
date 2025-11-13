@@ -69,7 +69,7 @@ void FAvaLevelViewportCommands::RegisterViewportCommands()
 		, FInputChord(EKeys::F, EModifierKey::Alt))
 
 	UI_COMMAND(ToggleChildActorLock
-		, "Toggle Child Actor Lock"
+		, "Child Actor Lock"
 		, "Keeps child actors in place when moving parent actors."
 		, EUserInterfaceActionType::ToggleButton
 		, FInputChord(EKeys::P, EModifierKey::Alt | EModifierKey::Shift))
@@ -202,7 +202,7 @@ void FAvaLevelViewportCommands::RegisterGridCommands()
 {
 	UI_COMMAND(ToggleGrid
 		, "Toggle Grid"
-		, "Toggles the grid on and off."
+		, "Toggles the grid on and off.\n\nNote: Grid will only show if Always On is enabled or a snap operation is ongoing."
 		, EUserInterfaceActionType::Check
 		, FInputChord(EKeys::Apostrophe, EModifierKey::Control));
 

@@ -39,6 +39,9 @@
 #include "Components/NamedSlotInterface.h"
 #include "ProfilingDebugging/AssetMetadataTrace.h"
 #include "HAL/LowLevelMemStats.h"
+#include "Extensions/UIComponentContainer.h"
+#include "Extensions/UIComponent.h"
+#include "Extensions/UIComponentUserWidgetExtension.h"
 #include "Types/InvisibleToWidgetReflectorMetaData.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(Widget)
@@ -210,6 +213,7 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 
 	bShouldBroadcastState = true;
 	bWidgetStateInitialized = false;
+	bWrappedByComponent = false;
 
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
@@ -880,6 +884,18 @@ void UWidget::SetAllNavigationRules(EUINavigationRule Rule, FName WidgetToFocus)
 	BuildNavigation();
 }
 
+void UWidget::SetNavigationMethod(const TInstancedStruct<FNavigationMethod>& NavigationMethod)
+{
+	if (Navigation == nullptr)
+	{
+		Navigation = NewObject<UWidgetNavigation>(this);
+	}
+
+	Navigation->NavigationMethod = NavigationMethod;
+	
+	BuildNavigation();
+}
+
 UPanelWidget* UWidget::GetParent() const
 {
 	if ( Slot )
@@ -1022,13 +1038,47 @@ TSharedRef<SWidget> UWidget::TakeWidget_Private(ConstructMethodType ConstructMet
 			PublicWidget = SafeGCWidget;
 		}
 	}
+	if (bWrappedByComponent)
+	{
+		// Now, if the Widget instance is wrapped by a component, add it to the hierarchy
+		const UWidgetTree* WidgetTree = Cast<UWidgetTree>(GetOuter());
+		if (const UUserWidget* UserWidget = WidgetTree ? Cast<UUserWidget>(WidgetTree->GetOuter()) : nullptr)
+		{
+			if (UUIComponentUserWidgetExtension* Extension = UserWidget->GetExtension<UUIComponentUserWidgetExtension>())
+			{
+				for (UUIComponent* Component : Extension->GetComponentsFor(this))
+				{
+					if (bNewlyCreated)
+					{
+						TSharedRef<SWidget> SafeComponentWidget = Component->RebuildWidgetWithContent(PublicWidget.ToSharedRef());
+						// If the Widget is the same of null, we do nothing 
+						if (SafeComponentWidget != PublicWidget)
+						{
+#if WITH_EDITOR
+							if (IsDesignTime())
+							{
+								SafeComponentWidget->SetVisibility(EVisibility::Visible);
+							}
+#endif						
+							ComponentWrapperWidget = SafeComponentWidget;
+							PublicWidget = SafeComponentWidget;
+						}
+					}
+					else if (ComponentWrapperWidget.IsValid())
+					{
+						PublicWidget = ComponentWrapperWidget.Pin();
+					}
+				}			
+			}
+		}
+	}
 
 #if WITH_EDITOR
 	if (IsDesignTime())
 	{
 		if (bNewlyCreated)
 		{
-			TSharedPtr<SWidget> SafeDesignWidget = RebuildDesignWidget(PublicWidget.ToSharedRef());
+			TSharedRef<SWidget> SafeDesignWidget = RebuildDesignWidget(PublicWidget.ToSharedRef());
 			if (SafeDesignWidget != PublicWidget)
 			{
 				DesignWrapperWidget = SafeDesignWidget;
@@ -1064,20 +1114,29 @@ TSharedRef<SWidget> UWidget::TakeWidget_Private(ConstructMethodType ConstructMet
 }
 
 TSharedPtr<SWidget> UWidget::GetCachedWidget() const
-{
-#if WITH_EDITOR
-	if (DesignWrapperWidget.IsValid())
-	{
-		return DesignWrapperWidget.Pin();
-	}
-#endif
-
+{	
 	if (MyGCWidget.IsValid())
 	{
 		return MyGCWidget.Pin();
 	}
 
 	return MyWidget.Pin();
+}
+
+TSharedPtr<SWidget> UWidget::GetCachedWrappedWidget() const
+{	
+#if WITH_EDITOR
+	if (DesignWrapperWidget.IsValid())
+	{
+		return DesignWrapperWidget.Pin();
+	}
+#endif //WITH_EDITOR
+	
+	if (ComponentWrapperWidget.IsValid())
+	{
+		return ComponentWrapperWidget.Pin();
+	}
+	return GetCachedWidget();
 }
 
 bool UWidget::IsConstructed() const
@@ -1096,7 +1155,8 @@ TSharedRef<SWidget> UWidget::RebuildDesignWidget(TSharedRef<SWidget> Content)
 TSharedRef<SWidget> UWidget::CreateDesignerOutline(TSharedRef<SWidget> Content) const
 {
 	return SNew(SOverlay)
-	
+		.Visibility(EVisibility::Visible)
+		.AddMetaData<FInvisibleToWidgetReflectorMetaData>(FInvisibleToWidgetReflectorMetaData())
 		+ SOverlay::Slot()
 		.HAlign(HAlign_Fill)
 		.VAlign(VAlign_Fill)

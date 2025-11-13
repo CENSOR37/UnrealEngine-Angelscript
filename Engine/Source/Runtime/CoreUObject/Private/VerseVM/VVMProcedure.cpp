@@ -41,8 +41,10 @@ void VProcedure::ConductCensusImpl()
 		if constexpr (std::is_same_v<OpType, FOpLoadFieldICOffset>
 					  || std::is_same_v<OpType, FOpLoadFieldICConstant>
 					  || std::is_same_v<OpType, FOpLoadFieldICFunction>
-					  || std::is_same_v<OpType, FOpLoadFieldICNativeFunction>)
+					  || std::is_same_v<OpType, FOpLoadFieldICNativeFunction>
+					  || std::is_same_v<OpType, FOpLoadFieldICAccessor>)
 		{
+			LoadLoadFence();
 			VEmergentType* EmergentType = FHeap::EmergentTypeOffsetToPtr(Op.EmergentTypeOffset);
 			// If we find ourselves here, the mutator cannot possibly get an IC hit. So we don't
 			// need to worry about racing. The only thing that's important is the below opcode
@@ -51,6 +53,32 @@ void VProcedure::ConductCensusImpl()
 			if (!FHeap::IsMarked(EmergentType))
 			{
 				Op.Opcode = EOpcode::LoadField;
+			}
+		}
+		else if constexpr (std::is_same_v<OpType, FOpNewObjectICClass>)
+		{
+			LoadLoadFence();
+			VClass* CachedClass = Op.CachedClass;
+			// If the VClass is not alive, the IC can never be hit.
+			// We need to clear it before some other archetype happens to be allocated with the same pointer.
+			if (!FHeap::IsMarked(CachedClass))
+			{
+				Op.Opcode = EOpcode::NewObject;
+			}
+		}
+		else if constexpr (std::is_same_v<OpType, FOpCreateFieldICUObject>
+						   || std::is_same_v<OpType, FOpCreateFieldICNativeStruct>
+						   || std::is_same_v<OpType, FOpCreateFieldICValueObjectConstant>
+						   || std::is_same_v<OpType, FOpCreateFieldICValueObjectField>)
+		{
+			LoadLoadFence();
+			VEmergentType* SourceEmergentType = FHeap::EmergentTypeOffsetToPtr(Op.SourceEmergentTypeOffset);
+			VEmergentType* NextEmergentType = FHeap::EmergentTypeOffsetToPtr(Op.NextEmergentTypeOffset);
+			// If any one of the emergent types is dead, there's no way to do this field transition,
+			// so we need to clear the IC before another emergent type is allocated with the same pointer.
+			if (!(FHeap::IsMarked(SourceEmergentType) && FHeap::IsMarked(NextEmergentType)))
+			{
+				Op.Opcode = EOpcode::CreateField;
 			}
 		}
 	});
@@ -197,16 +225,35 @@ TArray<uint8> VProcedure::SanitizeOpCodes()
 		});
 
 		using OpType = std::decay_t<decltype(Op)>;
+		OpType* SavedOp = BitCast<OpType*>(&SanitizedOpCodes[BytecodeOffset(&Op)]);
 		if constexpr (std::is_same_v<OpType, FOpLoadFieldICOffset>
 					  || std::is_same_v<OpType, FOpLoadFieldICConstant>
 					  || std::is_same_v<OpType, FOpLoadFieldICFunction>
-					  || std::is_same_v<OpType, FOpLoadFieldICNativeFunction>)
+					  || std::is_same_v<OpType, FOpLoadFieldICNativeFunction>
+					  || std::is_same_v<OpType, FOpLoadFieldICAccessor>)
 		{
-			OpType* SavedOp = BitCast<OpType*>(&SanitizedOpCodes[BytecodeOffset(&Op)]);
 			SavedOp->Opcode = EOpcode::LoadField;
 			// This isn't strictly needed, but it adds an extra bit of sanity.
 			SavedOp->EmergentTypeOffset = 0;
 			SavedOp->ICPayload = 0;
+		}
+		else if constexpr (std::is_same_v<OpType, FOpNewObjectICClass>)
+		{
+			SavedOp->Opcode = EOpcode::NewObject;
+			// This isn't strictly needed, but it adds an extra bit of sanity.
+			SavedOp->CachedClass = nullptr;
+			SavedOp->EmergentTypeOffset = 0;
+		}
+		else if constexpr (std::is_same_v<OpType, FOpCreateFieldICUObject>
+						   || std::is_same_v<OpType, FOpCreateFieldICNativeStruct>
+						   || std::is_same_v<OpType, FOpCreateFieldICValueObjectConstant>
+						   || std::is_same_v<OpType, FOpCreateFieldICValueObjectField>)
+		{
+			SavedOp->Opcode = EOpcode::CreateField;
+			// This isn't strictly needed, but it adds an extra bit of sanity.
+			SavedOp->SourceEmergentTypeOffset = 0;
+			SavedOp->FieldIndex = 0;
+			SavedOp->NextEmergentTypeOffset = 0;
 		}
 	});
 

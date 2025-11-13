@@ -18,9 +18,12 @@
 #include "MuR/RefCounted.h"
 #include "MuR/MutableRuntimeModule.h"
 
+#include "Engine/SkeletalMesh.h"
+#include "UObject/StrongObjectPtr.h"
+
 #include "GPUSkinPublicDefs.h"
 
-namespace mu
+namespace UE::Mutable::Private
 {
 
 	//-------------------------------------------------------------------------------------------------
@@ -267,6 +270,17 @@ namespace mu
 					for (int32 v = 0; v < SourceElementCount; ++v)
 					{
 						FMemory::Memcpy(ResultBuf, SourceBuf, ResultChannelSize);
+						ResultBuf += ResultElemSize;
+						SourceBuf += SourceElemSize;
+					}
+				}
+				else if (ResultChannel.Format == SourceFormat && ResultComponents > SourceComponents)
+				{
+					const int32 ResultFormatSize = GetMeshFormatData(ResultChannel.Format).SizeInBytes;
+					for (int32 v = 0; v < SourceElementCount; ++v)
+					{
+						FMemory::Memzero(ResultBuf, ResultFormatSize * ResultComponents);
+						FMemory::Memcpy(ResultBuf, SourceBuf, ResultFormatSize * SourceComponents);
 						ResultBuf += ResultElemSize;
 						SourceBuf += SourceElemSize;
 					}
@@ -617,11 +631,6 @@ namespace mu
 							BoneIndexFormat = EMeshBufferFormat::UInt16;
 							InOutFormatBufferSet.UpdateOffsets(ResultBuf);
 						}
-						else if (HighestBoneIndexInUse > 0x7f && BoneIndexFormat == EMeshBufferFormat::UInt8)
-						{
-							BoneIndexFormat = EMeshBufferFormat::UInt16;
-							InOutFormatBufferSet.UpdateOffsets(ResultBuf);
-						}
 					}
 				}
 			}
@@ -696,6 +705,7 @@ namespace mu
 
 		Result->Tags = Source->Tags;
 		Result->StreamedResources = Source->StreamedResources;
+		Result->SkeletalMeshes = Source->SkeletalMeshes;
 
 		Result->AdditionalBuffers = Source->AdditionalBuffers;
 

@@ -85,6 +85,16 @@ namespace RHIValidation
 		return Init.Strings;
 	}
 
+	FBufferResource::FBufferResource(const FRHIBufferCreateDesc& CreateDesc)
+	{
+		InitBarrierTracking(CreateDesc);
+	}
+
+	void FBufferResource::InitBarrierTracking(const FRHIBufferCreateDesc& CreateDesc)
+	{
+		FResource::InitBarrierTracking(1, 1, 1, CreateDesc.InitialState, CreateDesc.DebugName);
+	}
+
 	FTextureResource::FTextureResource(FRHITextureCreateDesc const& CreateDesc)
 		: FTextureResource()
 	{
@@ -410,7 +420,7 @@ namespace RHIValidation
 
 			void SetResourceCollection(FRHIResourceCollection* ResourceCollection, uint8 Index)
 			{
-				for (const FRHIResourceCollectionMember& Member : ResourceCollection->Members)
+				for (const FRHIResourceCollectionMember& Member : ResourceCollection->GetMembers())
 				{
 					switch (Member.Type)
 					{
@@ -1189,10 +1199,9 @@ static FString GetBreadcrumbPath()
 // FlushType: Thread safe
 void FValidationRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHITexture* Texture, const TCHAR* Name)
 {
-	FString NameCopyRT = Name;
-	RHICmdList.EnqueueLambda([Texture, NameCopyRHIT = MoveTemp(NameCopyRT)](FRHICommandListBase& RHICmdList)
+	RHICmdList.EnqueueLambda([Texture, Name = FString(Name)](FRHICommandListBase& RHICmdList)
 	{
-		((FValidationContext&)RHICmdList.GetComputeContext()).Tracker->Rename(Texture->GetTrackerResource(), *NameCopyRHIT);
+		((FValidationContext&)RHICmdList.GetComputeContext()).Tracker->Rename(Texture->GetTrackerResource(), *Name);
 	});
 
 	RHI->RHIBindDebugLabelName(RHICmdList, Texture, Name);
@@ -1200,10 +1209,9 @@ void FValidationRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHI
 
 void FValidationRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHIBuffer* Buffer, const TCHAR* Name)
 {
-	FString NameCopyRT = Name;
-	RHICmdList.EnqueueLambda([Buffer, NameCopyRHIT = MoveTemp(NameCopyRT)](FRHICommandListBase& RHICmdList)
+	RHICmdList.EnqueueLambda([Buffer, Name = FString(Name)](FRHICommandListBase& RHICmdList)
 	{
-		((FValidationContext&)RHICmdList.GetComputeContext()).Tracker->Rename(Buffer, *NameCopyRHIT);
+		((FValidationContext&)RHICmdList.GetComputeContext()).Tracker->Rename(Buffer, *Name);
 	});
 
 	RHI->RHIBindDebugLabelName(RHICmdList, Buffer, Name);
@@ -1212,10 +1220,9 @@ void FValidationRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHI
 void FValidationRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHIUnorderedAccessView* UnorderedAccessViewRHI, const TCHAR* Name)
 {
 	RHIValidation::FResource* Resource = UnorderedAccessViewRHI->GetViewIdentity().Resource;
-	FString NameCopyRT = Name;
-	RHICmdList.EnqueueLambda([Resource, NameCopyRHIT = MoveTemp(NameCopyRT)](FRHICommandListBase& RHICmdList)
+	RHICmdList.EnqueueLambda([Resource, Name = FString(Name)](FRHICommandListBase& RHICmdList)
 	{
-		((FValidationContext&)RHICmdList.GetComputeContext()).Tracker->Rename(Resource, *NameCopyRHIT);
+		((FValidationContext&)RHICmdList.GetComputeContext()).Tracker->Rename(Resource, *Name);
 	});
 
 	RHI->RHIBindDebugLabelName(RHICmdList, UnorderedAccessViewRHI, Name);
@@ -3543,7 +3550,11 @@ FRHITransientBuffer* FValidationTransientResourceAllocator::CreateBuffer(const F
 
 	if (!RHIBuffer->IsBarrierTrackingInitialized())
 	{
-		RHIBuffer->InitBarrierTracking(ERHIAccess::Discard, InDebugName);
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::Create(InDebugName, InCreateInfo)
+			.SetInitialState(ERHIAccess::Discard);
+
+		RHIBuffer->InitBarrierTracking(CreateDesc);
 	}
 	else
 	{
@@ -3655,7 +3666,7 @@ void ValidateShaderParameters(FRHIShader* RHIShader, RHIValidation::FTracker* Tr
 		case FRHIShaderParameterResource::EType::ResourceCollection:
 			if (const FRHIResourceCollection* ResourceCollection = static_cast<const FRHIResourceCollection*>(Parameter.Resource))
 			{
-				for (const FRHIResourceCollectionMember& Member : ResourceCollection->Members)
+				for (const FRHIResourceCollectionMember& Member : ResourceCollection->GetMembers())
 				{
 					switch (Member.Type)
 					{

@@ -75,6 +75,11 @@ int32 URCBehaviour::GetNumActions() const
 	return ActionContainer->GetActions().Num();
 }
 
+bool URCBehaviour::HasAction(const URCAction* InAction) const
+{
+	return InAction && ActionContainer->GetActions().Contains(InAction);
+}
+
 bool URCBehaviour::CanHaveActionForField(const TSharedPtr<FRemoteControlField> InRemoteControlField) const
 {
 	if (ActionContainer->FindActionByFieldId(InRemoteControlField->GetId()))
@@ -144,6 +149,21 @@ URCBehaviourNode* URCBehaviour::GetBehaviourNode()
 	return CachedBehaviourNode;
 }
 
+void URCBehaviour::UpdateEntityUsage(const URCController* InController, TMap<FGuid, TSet<UObject*>>& InEntityToBehavior) const
+{
+	URCController* Controller = ControllerWeakPtr.Get();
+
+	if (!Controller || Controller != InController || !Controller->HasBehavior(this))
+	{
+		return;
+	}
+
+	if (ActionContainer)
+	{
+		ActionContainer->UpdateEntityUsage(this, InEntityToBehavior);
+	}	
+}
+
 void URCBehaviour::ExecuteInternal(const TSet<TObjectPtr<URCAction>>& InActionsToExecute)
 {
 	const URCBehaviourNode* BehaviourNode = GetBehaviourNode();
@@ -158,8 +178,7 @@ void URCBehaviour::ExecuteInternal(const TSet<TObjectPtr<URCAction>>& InActionsT
 			Action->Execute();
 		}
 		BehaviourNode->OnPassed(this);
-	}
-	
+	}	
 }
 
 #if WITH_EDITOR

@@ -201,7 +201,7 @@ FComputeDataProviderRenderProxy* UOptimusHalfEdgeDataProvider::GetRenderProxy()
 	}
 #endif
 		
-	return new FOptimusHalfEdgeDataProviderProxy(SkinnedMesh, OnDemandHalfEdgeBuffers);
+	return new FOptimusHalfEdgeDataProviderProxy(SkinnedMesh.Get(), OnDemandHalfEdgeBuffers);
 }
 
 void UOptimusHalfEdgeDataProvider::SetOptimusDeformerAssetPath(const FTopLevelAssetPath& InPath)
@@ -215,6 +215,12 @@ void UOptimusHalfEdgeDataProvider::SetOptimusDeformerAssetPath(const FTopLevelAs
 void UOptimusHalfEdgeDataProvider::ValidateSkinnedAsset()
 {
 	check(IsInGameThread());
+
+	if (!SkinnedMesh.IsValid())
+	{
+		return;
+	}
+	
 	if (USkinnedAsset* Asset = SkinnedMesh->GetSkinnedAsset())
 	{
 		if (!ValidatedAssets.Contains(Asset))
@@ -281,7 +287,7 @@ bool FOptimusHalfEdgeDataProviderProxy::IsValid(FValidationData const& InValidat
 	return true;
 }
 
-void FOptimusHalfEdgeDataProviderProxy::AllocateResources(FRDGBuilder& GraphBuilder)
+void FOptimusHalfEdgeDataProviderProxy::AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData)
 {
 	FallbackSRV = GraphBuilder.CreateSRV(FRDGBufferSRVDesc(GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(int32))));
 	

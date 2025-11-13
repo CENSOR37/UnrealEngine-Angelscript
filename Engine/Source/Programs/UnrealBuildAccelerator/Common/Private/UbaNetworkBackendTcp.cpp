@@ -2,6 +2,7 @@
 
 #include "UbaNetworkBackendTcp.h"
 #include "UbaConfig.h"
+#include "UbaEnvironment.h"
 #include "UbaEvent.h"
 #include "UbaHash.h"
 #include "UbaPlatform.h"
@@ -12,10 +13,13 @@
 #include <iphlpapi.h>
 #include <ipifcons.h>
 #include <Mstcpip.h>
+#include <qos2.h>
 #pragma comment (lib, "Netapi32.lib")
 #pragma comment (lib, "Ws2_32.lib")
 #pragma comment(lib, "IPHLPAPI.lib") // For GetAdaptersInfo
+#pragma comment(lib, "qwave.lib")
 #else
+#include "UbaLinuxNetworkWrappers.h"
 #include <netdb.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
@@ -61,8 +65,9 @@ namespace uba
 	bool SetLinger(Logger& logger, SOCKET socket, u32 lingerSeconds);
 	bool SetRecvBuf(Logger& logger, SOCKET socket, u32 windowSize);
 	bool SetSendBuf(Logger& logger, SOCKET socket, u32 windowSize);
+	bool SetSocketPriority(Logger& logger, SOCKET socket);
 	bool DisableNagle(Logger& logger, SOCKET socket);
-	bool LogTcpInfo(Logger& logger, SOCKET socket);
+	void LogTcpInfo(Logger& logger, SOCKET socket);
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -154,41 +159,76 @@ namespace uba
 		table.GetValueAsBool(useOverlappedSend, TC("UseOverlappedSend"));
 		table.GetValueAsU32(iocpWorkerCount, TC("IocpWorkerCount"));
 		#endif
+
+		table.GetValueAsU32(recvBufferSize, TC("RecvBufferSize"));
+		table.GetValueAsU32(sendBufferSize, TC("SendBufferSize"));
 	}
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 
+	#if PLATFORM_WINDOWS
+	HMODULE g_wineDll;
+	#endif
+
+	bool (*GetCongestionAlgorithm)(SOCKET s, char* out, int outCapacity);
+	bool (*SetCongestionAlgorithm)(SOCKET s, char* value, int valuelen);
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+
+	bool InitNetwork(Logger& logger)
+	{
+#if PLATFORM_WINDOWS
+		WSADATA wsaData;
+		if (int res = WSAStartup(MAKEWORD(2, 2), &wsaData))
+			return logger.Error(TC("WSAStartup failed (%d)"), res);
+
+		if (IsRunningWine())
+		{
+			g_wineDll = LoadLibrary(TC("UbaWine.dll.so"));
+			if (g_wineDll)
+			{
+				GetCongestionAlgorithm = (decltype(GetCongestionAlgorithm))GetProcAddress(g_wineDll, "GetCongestionAlgorithm");
+				SetCongestionAlgorithm = (decltype(SetCongestionAlgorithm))GetProcAddress(g_wineDll, "SetCongestionAlgorithm");
+			}
+		}
+#elif PLATFORM_LINUX
+		struct sigaction sa = { { SIG_IGN } };
+		sigaction(SIGPIPE, &sa, NULL); // Needed for broken pipe that can happen if helpers crash
+		GetCongestionAlgorithm = [](SOCKET s, char* out, int outCapacity) { socklen_t len = outCapacity; return getsockopt(s, IPPROTO_TCP, TCP_CONGESTION, out, &len) == 0; };
+		SetCongestionAlgorithm = [](SOCKET s, char* v, int l) { return setsockopt(s, IPPROTO_TCP, TCP_CONGESTION, v, l) == 0; };
+#endif
+		return true;
+	}
+
+	bool InitNetworkOnce(Logger& logger)
+	{
+		static bool initOnce = [](Logger& logger) { return InitNetwork(logger); }(logger);
+		return initOnce;
+	}
+
 	bool NetworkBackendTcp::EnsureInitialized(Logger& logger)
 	{
+		if (!InitNetworkOnce(logger))
+			return false;
+
 		#if PLATFORM_WINDOWS
-		WSADATA wsaData;
-		if (!m_wsaInitDone)
+		SCOPED_FUTEX(m_initLock, lock);
+		if (m_initDone)
+			return m_initSuccess;
+		m_initDone = true;
+
+		#if UBA_USE_IOCP
+		if (m_iocpWorkerCount)
 		{
-			if (int res = WSAStartup(MAKEWORD(2, 2), &wsaData))
-				return logger.Error(TC("WSAStartup failed (%d)"), res);
+			m_iocpHandle = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0);
 
-			#if UBA_USE_IOCP
-			if (m_iocpWorkerCount)
-			{
-				m_iocpHandle = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0);
-
-				for (u32 i=0; i!=m_iocpWorkerCount; ++i)
-					m_iocpThreads.emplace_back().Start([this]() { ThreadIocp(); return 0; }, TC("UbaIocp"));
-			}
-			#endif
-
-			m_wsaInitDone = true;
+			for (u32 i=0; i!=m_iocpWorkerCount; ++i)
+				m_iocpThreads.emplace_back().Start([this]() { ThreadIocp(); return 0; }, TC("UbaIocp"));
 		}
-		#else
-		static bool initOnce = []()
-			{
-				struct sigaction sa = { { SIG_IGN } };
-				sigaction(SIGPIPE, &sa, NULL); // Needed for broken pipe that can happen if helpers crash
-				return true;
-			}();
-
 		#endif
 
+		m_initSuccess = true;
+		#endif
 		return true;
 	}
 
@@ -201,6 +241,9 @@ namespace uba
 		m_useOverlappedSend = info.useOverlappedSend;
 		m_iocpWorkerCount = u16(info.iocpWorkerCount);
 		#endif
+
+		m_recvBufferSize = info.recvBufferSize;
+		m_sendBufferSize = info.sendBufferSize;
 
 		if (info.statusUpdateSeconds)
 		{
@@ -241,11 +284,6 @@ namespace uba
 
 		m_tcpStatusLoop.Set();
 		m_tcpStatusThread.Wait();
-
-		#if PLATFORM_WINDOWS
-		if (m_wsaInitDone)
-			WSACleanup();
-		#endif
 	}
 
 	void NetworkBackendTcp::Shutdown(void* connection)
@@ -322,6 +360,13 @@ namespace uba
 		auto& conn = *(Connection*)connection;
 		SCOPED_CRITICAL_SECTION(conn.shutdownLock, lock);
 		conn.allowLess = allow;
+	}
+
+	void NetworkBackendTcp::SetPriority(void* connection)
+	{
+		auto& conn = *(Connection*)connection;
+		SCOPED_CRITICAL_SECTION(conn.shutdownLock, lock);
+		SetSocketPriority(m_logger, conn.socket);
 	}
 
 	bool NetworkBackendTcp::StartListen(Logger& logger, u16 port, const tchar* ip, const ListenConnectedFunc& connectedFunc)
@@ -524,9 +569,14 @@ namespace uba
 
 			SetLinger(logger, clientSocket, 10);
 
-			// Hard coding this values disable auto-tuning. Seems like creating multiple sockets is more efficient than playing around with these
-			//SetRecvBuf(logger, clientSocket, 50*1024*1024);
-			//SetSendBuf(logger, clientSocket, 50*1024*1024);
+			// For some reason performance gets destroyed on wine when changing these
+			if (IsWindows && !IsRunningWine())
+			{
+				if (m_recvBufferSize)
+					SetRecvBuf(logger, clientSocket, m_recvBufferSize);
+				if (m_sendBufferSize)
+					SetSendBuf(logger, clientSocket, m_sendBufferSize);
+			}
 
 			SCOPED_FUTEX(m_connectionsLock, lock);
 			auto it = m_connections.emplace(m_connections.end(), logger, clientSocket);
@@ -785,9 +835,12 @@ namespace uba
 
 		SetLinger(logger, socketFd, 10);
 
-		// Hard coding this values disable auto-tuning. Seems like creating multiple sockets is more efficient than playing around with these
-		//SetRecvBuf(logger, socketFd, 50*1024*1024);
-		//SetSendBuf(logger, socketFd, 50*1024*1024);
+		// For some reason performance gets destroyed on wine when changing these
+		if (IsWindows && !IsRunningWine())
+		{
+			SetRecvBuf(logger, socketFd, m_recvBufferSize);
+			SetSendBuf(logger, socketFd, m_sendBufferSize);
+		}
 
 		// Socket is good, cancel the socket close scope and break out of the loop.
 		socketClose.Cancel();
@@ -835,6 +888,20 @@ namespace uba
 			it = m_connections.erase(it);
 			break;
 		}
+	}
+
+	void NetworkBackendTcp::SetSendBufferSize(void* connection, u32 bytes)
+	{
+		auto& conn = *(Connection*)connection;
+		SCOPED_CRITICAL_SECTION(conn.shutdownLock, lock);
+		SetSendBuf(m_logger, conn.socket, bytes);
+	}
+
+	void NetworkBackendTcp::SetRecvBufferSize(void* connection, u32 bytes)
+	{
+		auto& conn = *(Connection*)connection;
+		SCOPED_CRITICAL_SECTION(conn.shutdownLock, lock);
+		SetRecvBuf(m_logger, conn.socket, bytes);
 	}
 
 	void NetworkBackendTcp::GetTotalSendAndRecv(u64& outSend, u64& outRecv)
@@ -1137,7 +1204,7 @@ namespace uba
 				if (res == SOCKET_ERROR)
 				{
 					#if UBA_LOG_SOCKET_ERRORS
-					connection.logger.Info(TC("RecvSocket - WSAPoll returned an error for socket %i and connection %s: %s (%s%s)"), socket, GuidToString(connection.uid).str, LastErrorToText(WSAGetLastError()).data, connection.recvHint, hint);
+					connection.logger.Info(TC("RecvSocket - WSAPoll returned an err-or for socket %i and connection %s: %s (%s%s)"), socket, GuidToString(connection.uid).str, LastErrorToText(WSAGetLastError()).data, connection.recvHint, hint);
 					#endif
 					return false;
 				}
@@ -1146,11 +1213,11 @@ namespace uba
 
 			#if !PLATFORM_WINDOWS
 			if (!isFirstCall && errno != ECONNRESET)
-				return connection.logger.Warning(TC("RecvSocket - recv error on socket %i and connection %s: %s (%s%s)"), socket, GuidToString(connection.uid).str, strerror(errno), connection.recvHint, hint);
+				return connection.logger.Warning(TC("RecvSocket - recv err-or on socket %i and connection %s: %s (%s%s)"), socket, GuidToString(connection.uid).str, strerror(errno), connection.recvHint, hint);
 			#endif
 
 			#if UBA_LOG_SOCKET_ERRORS
-			connection.logger.Info(TC("RecvSocket - read returned an error for socket %i and connection %s: %s (%s%s)"), socket, GuidToString(connection.uid).str, LastErrorToText(WSAGetLastError()).data, connection.recvHint, hint);
+			connection.logger.Info(TC("RecvSocket - read returned an err-or for socket %i and connection %s: %s (%s%s)"), socket, GuidToString(connection.uid).str, LastErrorToText(WSAGetLastError()).data, connection.recvHint, hint);
 			#endif
 			return false;
 		}
@@ -1322,7 +1389,6 @@ namespace uba
 			PrintTcpStatistics(m_logger, statusUpdateSeconds, &prevStats);
 			#endif
 
-			#if 0
 			SCOPED_FUTEX(m_connectionsLock, lock);
 			for (auto& conn : m_connections)
 			{
@@ -1333,10 +1399,86 @@ namespace uba
 				SOCKET s = conn.socket;
 				if (s == INVALID_SOCKET)
 					continue;
-				LogTcpInfo(m_logger, s);
+				//LogTcpInfo(m_logger, s);
+
+				#if 1
+				socklen_t optlen = sizeof(int);
+				int sendBufSize = 0;
+				int recvBufSize = 0;
+				int prio = 0;
+				char alg[16] = { 0 };
+
+				getsockopt(s, SOL_SOCKET, SO_SNDBUF, (char*)&sendBufSize, &optlen);
+				getsockopt(s, SOL_SOCKET, SO_RCVBUF, (char*)&recvBufSize, &optlen);
+
+				if (GetCongestionAlgorithm)
+					GetCongestionAlgorithm(s, alg, sizeof(alg));
+
+				#if PLATFORM_LINUX
+				getsockopt(s, SOL_SOCKET, SO_PRIORITY, (char*)&prio, &optlen);
+				#endif
+
+				m_logger.Info(TC("%i - Send: %s, Recv: %s, Prio %i%hs%hs"), (int)s, BytesToText(sendBufSize).str, BytesToText(recvBufSize).str, prio, *alg ? ", Alg: " : "", alg);
+				#endif
+
 			}
-			#endif
 		}
+	}
+
+	bool NetworkBackendTcp::CheckEnvironment(Logger& logger, bool printTips)
+	{
+		if (!InitNetworkOnce(logger))
+			return false;
+
+		if (!printTips)
+			return true;
+
+		bool (*GetTcpAutoTuning)(int* outReadMin, int* outReadDefault, int* outReadMax, int* outWriteMin, int* outWriteDefault, int* outWriteMax) = nullptr;
+
+		#if PLATFORM_WINDOWS
+		if (!GetTcpAutoTuning && IsRunningWine())
+			GetTcpAutoTuning = (decltype(GetTcpAutoTuning))GetProcAddress(g_wineDll, "GetTcpAutoTuning");
+		#else
+		GetTcpAutoTuning = UnixGetTcpAutoTuning;
+		#endif
+
+		if (GetCongestionAlgorithm)
+		{
+			SOCKET tempSocket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+			char alg[16] = { 0 };
+			GetCongestionAlgorithm(tempSocket, alg, sizeof(alg));
+			::closesocket(tempSocket);
+
+			if (strncmp(alg, "bbr", 3) != 0)
+				logger.Info(TC("  TIP: Enable BBR congestion algorithm and fq (Fair Queue) queuing discipline (Current: %hs)"), alg);
+		}
+
+		if (GetTcpAutoTuning)
+		{
+			int readMin, readDefault, readMax, writeMin, writeDefault, writeMax;
+			if (GetTcpAutoTuning(&readMin, &readDefault, &readMax, &writeMin, &writeDefault, &writeMax))
+			{
+				if (readMax < 1024*1024)
+					logger.Info(TC("  TIP: Increase tcp window auto tuning read max to 4-16 MiB (Current: %s %s %s)"), BytesToText(readMin, true).str, BytesToText(readDefault, true).str, BytesToText(readMax, true).str);
+				if (writeMax < 1024*1024)
+					logger.Info(TC("  TIP: Increase tcp window auto tuning write max to 4-16 MiB (Current: %s %s %s)"), BytesToText(writeMin, true).str, BytesToText(writeDefault, true).str, BytesToText(writeMax, true).str);
+			}
+		}
+
+		// sudo modprobe tcp_bbr
+		// sudo sysctl -w net.core.default_qdisc=fq
+		// sudo sysctl -w net.ipv4.tcp_congestion_control=bbr
+		// sudo sysctl -w net.ipv4.tcp_rmem="4096 131072 16777216"
+		// sudo sysctl -w net.ipv4.tcp_wmem="4096 65536 33554432\"
+
+		// Persist
+		// 
+		// echo "tcp_bbr" | sudo tee /etc/modules-load.d/bbr.conf
+		// echo "net.core.default_qdisc=fq" | sudo tee -a /etc/sysctl.conf
+		// echo "net.ipv4.tcp_congestion_control=bbr" | sudo tee -a /etc/sysctl.conf
+		// sudo sysctl -p
+
+		return true;
 	}
 
 	void NetworkBackendTcp::PrintTcpStatistics(Logger& logger, u32 statusUpdateSeconds, void* prevStatsPtr)
@@ -1481,22 +1623,12 @@ namespace uba
 			LoggerWithWriter logger(g_nullLogWriter);
 			CloseSocket(logger, m_socket, TC("HttpDtor"));
 		}
-
-		#if PLATFORM_WINDOWS
-		if (m_wsaInitDone)
-			WSACleanup();
-		#endif
 	}
 
 	bool HttpConnection::Connect(Logger& logger, const char* host)
 	{
-		#if PLATFORM_WINDOWS
-		WSADATA wsaData;
-		if (!m_wsaInitDone)
-			if (int res = WSAStartup(MAKEWORD(2, 2), &wsaData))
-				return logger.Error(TC("WSAStartup failed (%d)"), res);
-		m_wsaInitDone = true;
-		#endif
+		if (!InitNetworkOnce(logger))
+			return false;
 
 		hostent* hostent = gethostbyname(host);
 		if (hostent == NULL)
@@ -1706,15 +1838,50 @@ namespace uba
 
 	bool SetRecvBuf(Logger& logger, SOCKET socket, u32 windowSize)
 	{
-		if (setsockopt(socket, SOL_SOCKET, SO_RCVBUF, (const char*)&windowSize, sizeof(windowSize)) == SOCKET_ERROR)
+		int optname = SO_RCVBUF;
+		#if PLATFORM_LINUX
+		optname = SO_RCVBUFFORCE;
+		#endif
+		if (setsockopt(socket, SOL_SOCKET, optname, (const char*)&windowSize, sizeof(windowSize)) == SOCKET_ERROR)
 			return logger.Error(TC("setsockopt TCP_NODELAY error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
 		return true;
 	}
 
 	bool SetSendBuf(Logger& logger, SOCKET socket, u32 windowSize)
 	{
-		if (setsockopt(socket, SOL_SOCKET, SO_SNDBUF, (const char*)&windowSize, sizeof(windowSize)) == SOCKET_ERROR)
+		int optname = SO_SNDBUF;
+		#if PLATFORM_LINUX
+		optname = SO_SNDBUFFORCE;
+		#endif
+		if (setsockopt(socket, SOL_SOCKET, optname, (const char*)&windowSize, sizeof(windowSize)) == SOCKET_ERROR)
 			return logger.Error(TC("setsockopt TCP_NODELAY error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+		return true;
+	}
+
+	bool SetSocketPriority(Logger& logger, SOCKET socket)
+	{
+#if PLATFORM_WINDOWS
+		static HANDLE s_qosHandle = [](Logger& logger)
+			{
+				HANDLE h = INVALID_HANDLE_VALUE;
+				QOS_VERSION ver = {1, 0};
+				if (!QOSCreateHandle(&ver, &h))
+					logger.Error(TC("QOSCreateHandle failed"));
+				return h;
+			}(logger);
+		if (s_qosHandle == INVALID_HANDLE_VALUE)
+			return false;
+		QOS_FLOWID flowId = 0;
+		if (!QOSAddSocketToFlow(s_qosHandle, socket, NULL, QOSTrafficTypeExcellentEffort, QOS_NON_ADAPTIVE_FLOW, &flowId))
+			return logger.Error(TC("QOSAddSocketToFlow failed for socket %i (%s)"), socket, LastErrorToText().data);
+#elif PLATFORM_LINUX
+		int prio = 6;
+		if (setsockopt(socket, SOL_SOCKET, SO_PRIORITY, &prio, sizeof(prio)) == -1)
+			return logger.Error(TC("setsockopt SO_PRIORITY failed (%s)"), LastErrorToText(WSAGetLastError()).data);
+		//uint8_t tos = 46 << 2; // EF = 0b101110xx
+		//if (setsockopt(socket, IPPROTO_IP, IP_TOS, &tos, sizeof(tos)) == -1)
+		//	return logger.Error(TC("setsockopt IP_TOS failed (%s)"), LastErrorToText(WSAGetLastError()).data);
+#endif
 		return true;
 	}
 
@@ -1857,9 +2024,10 @@ namespace uba
 #endif
 
 
-	bool LogTcpInfo(Logger& logger, SOCKET socket)
+	void LogTcpInfo(Logger& logger, SOCKET socket)
 	{
 	#if PLATFORM_WINDOWS
+		#if 0
 		if (IsRunningWine())
 		{
 			static HMODULE wineDll = LoadLibrary(TC("UbaWine.dll.so"));
@@ -1879,16 +2047,15 @@ namespace uba
 			logger.Info(TC("%i - RTT=%uus  InFlight=%u  Retrans=%u (Tot %u)  Dupacks=%u  State=%u RcvWnd=%u  RcvScale=%u"), (int)socket, ti.tcpi_rtt, bytes_inflight_est, ti.tcpi_retrans, ti.tcpi_total_retrans, ti.tcpi_snd_cwnd, ti.tcpi_state, ti.tcpi_rcv_space, ti.tcpi_rcv_wscale);
 			return true;
 		}
-
+		#endif
+		
 		//TCP_INFO_v0 ti;
 		//ULONG version = 0; // Specify 0 to retrieve the v0 version of this structure.
 		//ULONG bytesReturned;
 		//if (WSAIoctl(socket, SIO_TCP_INFO, &version, sizeof(ULONG), &ti, sizeof(TCP_INFO_v0), &bytesReturned, NULL, NULL) == SOCKET_ERROR)
 		//	return logger.Error(TC("WSAIoctl SIO_TCP_INFO failed (%s)"), LastErrorToText(WSAGetLastError()).data);
 		//logger.Info(TC("RTT=%uµs  InFlight=%u  Retrans=%u  Dupacks=%u  State=%u RcvWnd=%u  RcvBuf=%u"), ti.RttUs, ti.BytesInFlight, ti.BytesRetrans, ti.DupAcksIn, ti.State, ti.RcvWnd, ti.RcvBuf);
-		return true;
 	#else
-		return false;
 		/*
 		struct tcp_info ti = {};
 		socklen_t len = sizeof(ti);

@@ -8,13 +8,17 @@
 
 #include "IKRetargetBatchOperation.generated.h"
 
+#define UE_API IKRIGEDITOR_API
+
 class UIKRetargeter;
 struct FScopedSlowTask;
 class USkeletalMesh;
 class UAnimationAsset;
 class UAnimBlueprint;
 class UAnimSequence;
-
+class USkeleton;
+class IAnimationDataModel;
+class IAnimationDataController;
 
 struct FAdditiveRetargetSettings
 {
@@ -44,7 +48,7 @@ enum class ERetargetRootLockMode : uint8
 };
 
 /// Data needed to run a batch "duplicate and retarget" operation on a set of animation assets
-struct IKRIGEDITOR_API FIKRetargetBatchOperationContext
+struct FIKRetargetBatchOperationContext
 {
 	
 public:
@@ -104,8 +108,8 @@ public:
 };
 
 // Encapsulate ability to batch duplicate and retarget a set of animation assets
-UCLASS(BlueprintType)
-class IKRIGEDITOR_API UIKRetargetBatchOperation : public UObject
+UCLASS(MinimalAPI, BlueprintType)
+class UIKRetargetBatchOperation : public UObject
 {
 	GENERATED_BODY()
 	
@@ -123,11 +127,12 @@ public:
 	 * @param Replace A string to replace with in the file name
 	 * @param Suffix A string to add at the end of the new file name
 	 * @param Prefix A string to add to the start of the new file name
-	 * @param bRemapReferencedAssets Whether to remap existing references in the animation assets
+	 * @param bIncludeReferencedAssets Whether to retarget animation assets referenced by the AssetsToRetarget
+	 * @param bOverwriteExistingFiles Whether to overwrite any existing output files with the same name, or create new files with a unique name
 	 * 
 	 * Return: list of new animation files created.*/
 	UFUNCTION(BlueprintCallable, Category=IKBatchRetarget)
-	static TArray<FAssetData> DuplicateAndRetarget(
+	static UE_API TArray<FAssetData> DuplicateAndRetarget(
 		const TArray<FAssetData>& AssetsToRetarget,
 		USkeletalMesh* SourceMesh,
 		USkeletalMesh* TargetMesh,
@@ -136,42 +141,48 @@ public:
 		const FString& Replace = "",
 		const FString& Prefix = "",
 		const FString& Suffix = "",
-		const bool bIncludeReferencedAssets=true);
+		const bool bIncludeReferencedAssets=true,
+		const bool bOverwriteExistingFiles=false);
 	
 	// Actually run the process to duplicate and retarget the assets for the given context
-	void RunRetarget(FIKRetargetBatchOperationContext& Context);
+	UE_API void RunRetarget(FIKRetargetBatchOperationContext& Context);
 
 private:
 
-	void Reset();
+	UE_API void Reset();
 
 	// Initialize set of referenced assets to retarget.
 	// @return	Number of assets that need retargeting. 
-	int32 GenerateAssetLists(const FIKRetargetBatchOperationContext& Context);
+	UE_API int32 GenerateAssetLists(const FIKRetargetBatchOperationContext& Context);
 
 	// Duplicate all the assets to retarget
-	void DuplicateRetargetAssets(const FIKRetargetBatchOperationContext& Context, FScopedSlowTask& Progress);
+	UE_API void DuplicateRetargetAssets(const FIKRetargetBatchOperationContext& Context, FScopedSlowTask& Progress);
 
 	// Retarget skeleton and animation on all the duplicates
-	void RetargetAssets(const FIKRetargetBatchOperationContext& Context, FScopedSlowTask& Progress);
+	UE_API void RetargetAssets(const FIKRetargetBatchOperationContext& Context, FScopedSlowTask& Progress);
 
 	// Convert animation on all the duplicates
-	void ConvertAnimation(const FIKRetargetBatchOperationContext& Context, FScopedSlowTask& Progress);
+	UE_API void ConvertAnimation(const FIKRetargetBatchOperationContext& Context, FIKRetargetProcessor& OutProcessor, FScopedSlowTask& Progress);
 
-	// Copy/remap curves on all the duplicates
-	void RemapCurves(const FIKRetargetBatchOperationContext& Context, FScopedSlowTask& Progress);
+	// Apply any curve operations on all the duplicates
+	UE_API void ApplyCurveOps(const FIKRetargetBatchOperationContext& Context, const FIKRetargetProcessor& InProcessor, FScopedSlowTask& Progress);
 
 	// Replace existing assets (optional)
-	void OverwriteExistingAssets(const FIKRetargetBatchOperationContext& Context, FScopedSlowTask& Progress);
+	UE_API void OverwriteExistingAssets(const FIKRetargetBatchOperationContext& Context, FScopedSlowTask& Progress);
 
 	// Output notifications of results
-	void NotifyUserOfResults(const FIKRetargetBatchOperationContext& Context, FScopedSlowTask& Progress) const;
+	UE_API void NotifyUserOfResults(const FIKRetargetBatchOperationContext& Context, FScopedSlowTask& Progress) const;
 
 	// Generate list of newly created assets to report to user
-	void GetNewAssets(TArray<UObject*>& NewAssets) const;
+	UE_API void GetNewAssets(TArray<UObject*>& NewAssets) const;
 
 	// If user cancelled half way, cleanup all the duplicated assets
-	void CleanupIfCancelled(const FScopedSlowTask& Progress) const;
+	UE_API void CleanupIfCancelled(const FScopedSlowTask& Progress) const;
+
+	// Set the processed curve data into the target animation sequence
+	UE_API void AddCurveValuesToAnimSequence(USkeleton* InTargetSkeleton, const FIKRetargetOpBase::FCurveData& InCurveMetaData,
+		const FIKRetargetOpBase::FFrameValues& InCurveValuesPerFrame, const FFrameRate& InFrameRate, const TArray<FFrameTime>& InFrameTimes, bool bInShouldTransact, IAnimationDataController& OutTargetSeqController) const;
+
 	
 	// Lists of assets to retarget. Populated from selection during init
 	TArray<UAnimationAsset*>	AnimationAssetsToRetarget;
@@ -183,3 +194,5 @@ private:
 
 	TMap<UAnimationAsset*, UAnimationAsset*>	RemappedAnimAssets;
 };
+
+#undef UE_API

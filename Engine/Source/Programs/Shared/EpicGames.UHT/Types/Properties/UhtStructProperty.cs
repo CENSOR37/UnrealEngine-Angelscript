@@ -1,11 +1,13 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Serialization;
 using EpicGames.Core;
+using EpicGames.UHT.Exporters.CodeGen;
 using EpicGames.UHT.Tables;
 using EpicGames.UHT.Tokenizer;
 using EpicGames.UHT.Utils;
@@ -46,7 +48,7 @@ namespace EpicGames.UHT.Types
 		{
 			ScriptStruct = scriptStruct;
 			HeaderFile.AddReferencedHeader(scriptStruct);
-			PropertyCaps |= UhtPropertyCaps.SupportsRigVM;
+			PropertyCaps |= UhtPropertyCaps.SupportsRigVM | UhtPropertyCaps.SupportsVerse;
 
 			UpdateCaps();
 		}
@@ -98,19 +100,14 @@ namespace EpicGames.UHT.Types
 		}
 
 		/// <inheritdoc/>
-		public override void CollectReferencesInternal(IUhtReferenceCollector collector, bool templateProperty)
+		public override void CollectReferencesInternal(IUhtReferenceCollector collector, bool addForwardDeclarations, bool isTemplateProperty)
 		{
-			collector.AddCrossModuleReference(ScriptStruct, true);
-		}
-
-		/// <inheritdoc/>
-		public override string? GetForwardDeclarations()
-		{
-			if (ScriptStruct.IsCoreType)
+			base.CollectReferencesInternal(collector, addForwardDeclarations, isTemplateProperty);
+			collector.AddCrossModuleReference(ScriptStruct, UhtSingletonType.Registered);
+			if (addForwardDeclarations && !ScriptStruct.IsCoreType)
 			{
-				return null;
+				collector.AddForwardDeclaration(ScriptStruct);
 			}
-			return $"struct {ScriptStruct.SourceName};";
 		}
 
 		/// <inheritdoc/>
@@ -125,11 +122,11 @@ namespace EpicGames.UHT.Types
 			switch (textType)
 			{
 				case UhtPropertyTextType.VerseMangledType:
-					builder.AppendVersePath(ScriptStruct, UhtVerseFullNameMode.Default);
+					builder.AppendVerseScopeAndName(ScriptStruct, UhtVerseNameMode.Default);
 					break;
 
 				default:
-					builder.Append(ScriptStruct.SourceName);
+					builder.Append(ScriptStruct.FullyQualifiedSourceName);
 					break;
 			}
 			return builder;
@@ -145,8 +142,18 @@ namespace EpicGames.UHT.Types
 		public override StringBuilder AppendMemberDef(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, string? offset, int tabs)
 		{
 			AppendMemberDefStart(builder, context, name, nameSuffix, offset, tabs, "FStructPropertyParams", "UECodeGen_Private::EPropertyGenFlags::Struct");
-			AppendMemberDefRef(builder, context, ScriptStruct, true);
+			AppendMemberDefRef(builder, context, ScriptStruct, UhtSingletonType.Registered);
 			AppendMemberDefEnd(builder, context, name, nameSuffix);
+			return builder;
+		}
+
+		/// <inheritdoc/>
+		public override StringBuilder AppendConstInitMemberDef(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, Action<StringBuilder>? outerFunc, string? offset, int tabs)
+		{
+			AppendConstInitMemberDefStart(builder, context, name, nameSuffix, outerFunc, offset, tabs);
+			builder.Append($"(int32)Align(sizeof({ScriptStruct.Namespace.FullSourceName}{ScriptStruct.SourceName}), alignof({ScriptStruct.Namespace.FullSourceName}{ScriptStruct.SourceName})), ");
+			AppendMemberDefRef(builder, context, ScriptStruct, UhtSingletonType.ConstInit);
+			AppendConstInitMemberDefEnd(builder, context);
 			return builder;
 		}
 
@@ -230,19 +237,31 @@ namespace EpicGames.UHT.Types
 		}
 
 		///<inheritdoc/>
-		public override bool ContainsEditorOnlyProperties()
+		public override bool IsAllowedInOptionalClass([NotNullWhen(false)] out string? propPath)
 		{
 			foreach (UhtType child in ScriptStruct.Children)
 			{
 				if (child is UhtProperty property)
 				{
-					if (property.PropertyFlags.HasAnyFlags(EPropertyFlags.EditorOnly) || property.ContainsEditorOnlyProperties())
+					// if EditorOnly, and not allowed, don't bother going into the children, but if we are allowed,
+					// we still need to go in because a child property may be disallowed, and when saving out, we
+					// don't propagate the ALlowedInOptional flag down to children during serialization
+					bool bPropertyHasAllowed = property.MetaData.ContainsKey("AllowedInOptional") || property.Deprecated;
+					if (property.PropertyFlags.HasAnyFlags(EPropertyFlags.EditorOnly) && !bPropertyHasAllowed)
 					{
-						return true;
+						propPath = SourceName + " / " + property.SourceName;
+						return false;
+					}
+					string? innerPropPath;
+					if (!property.IsAllowedInOptionalClass(out innerPropPath))
+					{
+						propPath = SourceName + " / " + innerPropPath;
+						return false;
 					}
 				}
 			}
-			return false;
+			propPath = null;
+			return true;
 		}
 
 		/// <summary>
@@ -512,13 +531,16 @@ namespace EpicGames.UHT.Types
 		}
 
 		/// <inheritdoc/>
-		public override string? GetForwardDeclarations()
+		public override void CollectReferencesInternal(IUhtReferenceCollector collector, bool addForwardDeclarations, bool isTemplateProperty)
 		{
-			if (TemplateArgumentStruct.IsCoreType)
+			base.CollectReferencesInternal(collector, addForwardDeclarations, isTemplateProperty);
+			if (addForwardDeclarations && !TemplateArgumentStruct.IsCoreType)
 			{
-				return null;
+				if (RootProperty.Outer is UhtField)
+				{
+					collector.AddForwardDeclaration(TemplateArgumentStruct);
+				}
 			}
-			return $"struct {TemplateArgumentStruct.SourceName};\r\ntemplate struct {TemplateWrapperName}<{TemplateArgumentStruct.SourceName}>;";
 		}
 
 		/// <inheritdoc/>
@@ -616,18 +638,21 @@ namespace EpicGames.UHT.Types
 				tokenReader.Require('<');
 			}
 
-			UhtToken identifier = new();
+			UhtTokenList? identifier = null;
 			tokenReader
 				.Optional("struct")
 				.Optional("class")
-				.RequireIdentifier((ref UhtToken token) => { identifier = token; });
-
-			args.Config.RedirectTypeIdentifier(ref identifier);
+				.RequireCppIdentifier(UhtCppIdentifierOptions.None, (UhtTokenList token) => { identifier = token; });
+			if (identifier == null)
+			{
+				throw new UhtIceException("Expected an identifier list");
+			}
+			identifier.RedirectTypeIdentifier(args.Config);
 
 			UhtStructProperty instancedStructProperty = new UhtStructProperty(propertySettings, args.Session.FStateTreePropertyRef!);
 
 			// TStateTreePropertyRef supports UStructs, UClasses, enums and primitive types.
-			UhtType? foundType = propertySettings.Outer.FindType(UhtFindOptions.SourceName | UhtFindOptions.TypesMask, ref identifier);
+			UhtType? foundType = propertySettings.Outer.FindType(UhtFindOptions.SourceName | UhtFindOptions.TypesMask, identifier);
 			if (foundType is UhtStruct foundStruct)
 			{
 				if (foundStruct.IsChildOf(args.Session.UObject))
@@ -646,7 +671,7 @@ namespace EpicGames.UHT.Types
 			else
 			{
 				// It's a primitive or unknown type.
-				rootSettings.MetaData.Add(RefTypeName, identifier.ToString());
+				rootSettings.MetaData.Add(RefTypeName, identifier.Join("::"));
 			}
 
 			if (isRefToArray)

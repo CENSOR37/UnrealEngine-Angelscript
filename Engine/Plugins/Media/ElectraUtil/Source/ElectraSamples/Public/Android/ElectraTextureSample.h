@@ -13,7 +13,6 @@
 #include "Misc/Timespan.h"
 #include "MediaObjectPool.h"
 #include "MediaSamples.h"
-#include "MediaVideoDecoderOutputAndroid.h"
 
 #define UE_API ELECTRASAMPLES_API
 
@@ -30,91 +29,61 @@ class FElectraTextureSample final
 	, public TSharedFromThis<FElectraTextureSample, ESPMode::ThreadSafe>
 {
 public:
-
-	/** Default constructor. */
-	FElectraTextureSample(TSharedPtr<FElectraTextureSampleSupport, ESPMode::ThreadSafe> InSupport)
-	: Support(InSupport)
-	, ImageResources(nullptr)
-	, Texture(nullptr)
-	, Buffer(nullptr)
-	, BufferSize(0)
-	{
-	}
-
-	/** Virtual destructor. */
+	UE_API FElectraTextureSample(TSharedPtr<FElectraTextureSampleSupport, ESPMode::ThreadSafe> InSupport);
 	UE_API virtual ~FElectraTextureSample();
 
-#if !UE_SERVER
-	UE_API virtual bool IsReadyForReuse() override;
-	UE_API virtual void ShutdownPoolable() override;
-#endif
+	UE_API bool Initialize();
 
-	UE_API void Initialize(FVideoDecoderOutput* InVideoDecoderOutput);
+	UE_API bool FinishInitialization() override;
 
 	//~ IMediaTextureSample interface
+	UE_API const void* GetBuffer() override;
+	UE_API uint32 GetStride() const override;
+	UE_API EMediaTextureSampleFormat GetFormat() const override;
+	UE_API FRHITexture* GetTexture() const override;
+	UE_API IMediaTextureSampleConverter* GetMediaTextureSampleConverter() override;
+	UE_API FIntPoint GetDim() const override;
 
-	virtual const void* GetBuffer() override
-	{
-		return Buffer;
-	}
-
-	UE_API virtual EMediaTextureSampleFormat GetFormat() const override;
-
-	UE_API virtual uint32 GetStride() const override;
-
-	virtual FRHITexture* GetTexture() const override
-	{
-		return Texture.GetReference();
-	}
-
-	virtual IMediaTextureSampleConverter* GetMediaTextureSampleConverter() override
-	{
-		return this;
-	}
+	UE_API bool IsReadyForReuse() override;
+	UE_API void ShutdownPoolable() override;
 
 private:
+	UE_API uint32 GetConverterInfoFlags() const override;
+	UE_API bool Convert(FRHICommandListImmediate& RHICmdList, FTextureRHIRef& InDstTexture, const FConversionHints& Hints) override;
+
 	friend class FElectraTextureSampleSupport;
 
 	UE_API FTextureRHIRef InitializeTextureOES(AHardwareBuffer* HardwareBuffer);
 	UE_API FTextureRHIRef InitializeTextureVulkan(AHardwareBuffer* HardwareBuffer);
 
-	UE_API void InitializeTexture(EPixelFormat PixelFormat);
+	UE_API void InitializeTexture(FRHICommandListBase& RHICmdList, EPixelFormat PixelFormat);
 	UE_API void SetupFromBuffer(const void* InBuffer, int32 InBufferSize);
 	UE_API void SetImageResources(jobject InImageResources);
 	UE_API void CleanupImageResources();
 	UE_API void CopyFromExternalTextureOES(FRHICommandListImmediate& RHICmdList, FTextureRHIRef& InDstTexture, FTextureRHIRef& InSrcTexture, const FVector2f& Scale, const FVector2f& Offset);
 	UE_API void CopyFromExternalTextureVulkan(FRHICommandListImmediate& RHICmdList, FTextureRHIRef& InDstTexture, FTextureRHIRef& InSrcTexture, const FVector2f& InScale, const FVector2f& InOffset);
 
-	UE_API virtual bool Convert(FRHICommandListImmediate& RHICmdList, FTextureRHIRef& InDstTexture, const FConversionHints& Hints) override;
 	UE_API bool ConvertCpuOutputPath(FRHICommandListImmediate& RHICmdList, FTextureRHIRef& InDstTexture, const FConversionHints& Hints);
 	UE_API bool ConvertGpuOutputPath(FRHICommandListImmediate& RHICmdList, FTextureRHIRef& InDstTexture, const FConversionHints& Hints);
 
-	virtual uint32 GetConverterInfoFlags() const
-	{
-		return ConverterInfoFlags_Default;
-	}
 
 	TSharedPtr<FElectraTextureSampleSupport, ESPMode::ThreadSafe> Support;
 
-	FVideoDecoderOutputAndroid* VideoDecoderOutputAndroid;
-
-	bool UseGpuOutputPath;
-
-	void* Buffer;
-	int32 BufferSize;
-
-	/** Texture resource. */
 	TRefCountPtr<FRHITexture> Texture;
-
-	jobject ImageResources;
-	bool bQueuedForConversion;
-
 	TRefCountPtr<FRHIGPUFence> Fence;
+
+	void* Buffer = nullptr;
+	int32 BufferSize = 0;
+
+	jobject ImageResources = nullptr;
+	bool bQueuedForConversion = false;
+
+	bool UseGpuOutputPath = false;
 };
 
 
-using FElectraTextureSamplePtr  = TSharedPtr<FElectraTextureSample, ESPMode::ThreadSafe>;
-using FElectraTextureSampleRef  = TSharedRef<FElectraTextureSample, ESPMode::ThreadSafe>;
+using FElectraTextureSamplePtr = TSharedPtr<FElectraTextureSample, ESPMode::ThreadSafe>;
+using FElectraTextureSampleRef = TSharedRef<FElectraTextureSample, ESPMode::ThreadSafe>;
 
 class FElectraTextureSamplePool : public TMediaObjectPool<FElectraTextureSample, FElectraTextureSamplePool>
 {

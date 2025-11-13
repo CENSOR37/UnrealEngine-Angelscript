@@ -17,6 +17,7 @@ VClass& StaticVClass();
 struct VNativeStruct : VObject
 {
 	DECLARE_DERIVED_VCPPCLASSINFO(COREUOBJECT_API, VObject);
+	COREUOBJECT_API static TGlobalTrivialEmergentTypePtr<&StaticCppClassInfo> GlobalTrivialEmergentType;
 
 	template <class CppStructType>
 	CppStructType& GetStruct();
@@ -29,24 +30,27 @@ struct VNativeStruct : VObject
 	static VNativeStruct& New(FAllocationContext Context, VEmergentType& InEmergentType, CppStructType&& InStruct);
 
 	/// Allocate a new blank VNativeStruct
-	static VNativeStruct& NewUninitialized(FAllocationContext Context, VEmergentType& InEmergentType, bool bRunCppConstructor = true);
+	static VNativeStruct& NewUninitialized(FAllocationContext Context, VEmergentType& InEmergentType);
 
 protected:
 	friend class FInterpreter;
 
-	static std::byte* AllocateCell(FAllocationContext Context, VEmergentType& EmergentType);
+	static std::byte* AllocateCell(FAllocationContext Context, size_t Size, bool bHasDestructor);
 
 	template <class CppStructType>
 	VNativeStruct(FAllocationContext Context, VEmergentType& InEmergentType, CppStructType&& InStruct);
-	VNativeStruct(FAllocationContext Context, VEmergentType& InEmergentType, bool bRunCppConstructor);
+	VNativeStruct(FAllocationContext Context, VEmergentType& InEmergentType);
+	VNativeStruct(FAllocationContext Context);
 	~VNativeStruct();
 
 	VNativeStruct& Duplicate(FAllocationContext Context);
 
-	COREUOBJECT_API ECompares EqualImpl(FAllocationContext Context, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder);
-	COREUOBJECT_API uint32 GetTypeHashImpl();
-	COREUOBJECT_API VValue MeltImpl(FAllocationContext Context);
-	COREUOBJECT_API FOpResult FreezeImpl(FAllocationContext Context);
+	ECompares EqualImpl(FAllocationContext Context, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder);
+	uint32 GetTypeHashImpl();
+	VValue MeltImpl(FAllocationContext Context);
+	FOpResult FreezeImpl(FAllocationContext Context, VTask*, FOp* AwaitPC);
+	static void SerializeLayout(FAllocationContext, VNativeStruct*&, FStructuredArchiveVisitor&);
+	void SerializeImpl(FAllocationContext, FStructuredArchiveVisitor&);
 };
 
 } // namespace Verse

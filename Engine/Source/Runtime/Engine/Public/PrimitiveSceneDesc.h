@@ -69,6 +69,7 @@ struct FPrimitiveSceneDesc
 	
 	EComponentMobility::Type GetMobility() { return Mobility; }
 	FMatrix GetRenderMatrix() { return RenderMatrix; }
+	const FMatrix& GetRenderMatrix() const { return RenderMatrix; }
 	FVector GetActorPositionForRenderer() { return AttachmentRootPosition; }
 	
 	#if !WITH_STATE_STREAM
@@ -105,9 +106,6 @@ struct FPrimitiveSceneDesc
 	const IPrimitiveComponent* GetPrimitiveComponentInterface() const { return PrimitiveComponentInterface; }
 
 	UPackage* GetOutermost() const { return PrimitiveUObject->GetOutermost(); }
-
-	UE_DEPRECATED(5.5, "GetRegistrationSerialNumber is no longer used.")
-	int32 GetRegistrationSerialNumber() const { return -1; }
 };
 
 struct FInstancedStaticMeshSceneDesc

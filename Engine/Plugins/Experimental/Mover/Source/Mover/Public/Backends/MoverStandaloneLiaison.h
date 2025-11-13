@@ -103,7 +103,7 @@ public:
 	UE_API UMoverStandaloneLiaisonComponent(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
 
 	// IMoverBackendLiaisonInterface
-	UE_API virtual float GetCurrentSimTimeMs() override;
+	UE_API virtual double GetCurrentSimTimeMs() override;
 	UE_API virtual int32 GetCurrentSimFrame() override;
 	UE_API virtual bool ReadPendingSyncState(OUT FMoverSyncState& OutSyncState) override;
 	UE_API virtual bool WritePendingSyncState(const FMoverSyncState& SyncStateToWrite) override;
@@ -182,6 +182,7 @@ protected:
 
 	FMoverSyncState CachedLastSyncState;
 	FMoverAuxStateContext CachedLastAuxState;
+	bool bIsCachedStateDirty = false;	// If true, we need to propagate the state to our MoverComponent during ApplyState
 
 	FRWLock StateDataLock;	// used when reading/writing to our cached state (sync/aux) data
 

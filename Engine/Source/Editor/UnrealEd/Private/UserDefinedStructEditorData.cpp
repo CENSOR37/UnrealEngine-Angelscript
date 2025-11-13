@@ -12,6 +12,8 @@
 #include "Editor.h"
 #include "EdGraphSchema_K2.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(UserDefinedStructEditorData)
+
 #define LOCTEXT_NAMESPACE "UserDefinedStructEditorData"
 
 const FName FStructVariableMetaData::ClampMin("ClampMin");
@@ -249,7 +251,7 @@ void UUserDefinedStructEditorData::ReinitializeDefaultInstance(FString* OutLog)
 				FStructVariableDescription* VarDesc = VariablesDescriptions.FindByPredicate(FStructureEditorUtils::FFindByGuidHelper<FStructVariableDescription>(VarGuid));
 				if (VarDesc && !VarDesc->CurrentDefaultValue.IsEmpty())
 				{
-					if (!FBlueprintEditorUtils::PropertyValueFromString(Property, VarDesc->CurrentDefaultValue, StructData, ScriptStruct))
+					if (!FBlueprintEditorUtils::PropertyValueFromString(Property, VarDesc->CurrentDefaultValue, StructData, ScriptStruct, PPF_DuplicateVerbatim))
 					{
 						const FString Message = FString::Printf(TEXT("Cannot parse value. Property: %s String: \"%s\" ")
 							, *Property->GetDisplayNameText().ToString()

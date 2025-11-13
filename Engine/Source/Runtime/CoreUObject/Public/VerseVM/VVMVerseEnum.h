@@ -10,10 +10,13 @@
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "VerseVM/VVMEnumeration.h"
 #endif
+#include "UObject/ObjectMacros.h"
+#include "UObject/ScriptMacros.h"
+
 #include "VVMVerseEnum.generated.h"
 
 class UEnumCookedMetaData;
-
+struct FVniTypeDesc;
 namespace uLang
 {
 class CEnumeration;
@@ -35,6 +38,25 @@ class UVerseEnum : public UEnum
 public:
 	COREUOBJECT_API UVerseEnum(const FObjectInitializer& ObjectInitialzer);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	consteval UVerseEnum(
+		UE::CodeGen::ConstInit::FObjectParams ObjectParams,
+		UE::CodeGen::ConstInit::FUFieldParams UFieldParams,
+		UE::CodeGen::ConstInit::FEnumParams EnumParams,
+		UE::CodeGen::ConstInit::FVerseEnumParams InEnumParams)
+		: Super(ObjectParams, UFieldParams, EnumParams)
+		, CompiledInQualifiedName(InEnumParams.QualifiedName)
+		, VerseEnumFlags(EVerseEnumFlags::UHTNative)
+		, QualifiedName(ConstEval)
+	{
+	}
+#endif
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	// CONSTINIT_UOBJECT_TODO: Size increase
+	const UTF8CHAR* CompiledInQualifiedName = nullptr;
+#endif // UE_WITH_CONSTINIT_UOBJECT
+
 	UPROPERTY()
 	EVerseEnumFlags VerseEnumFlags = EVerseEnumFlags::None;
 
@@ -45,25 +67,28 @@ public:
 	COREUOBJECT_API virtual void Serialize(FArchive& Ar) override;
 	COREUOBJECT_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 
-	bool IsUHTNative() const
-	{
-		return EnumHasAnyFlags(VerseEnumFlags, EVerseEnumFlags::UHTNative);
-	}
+	bool IsNativeBound() const { return EnumHasAnyFlags(VerseEnumFlags, EVerseEnumFlags::NativeBound); }
+	bool IsUHTNative() const { return EnumHasAnyFlags(VerseEnumFlags, EVerseEnumFlags::UHTNative); }
 
-	void SetNativeBound()
-	{
-		VerseEnumFlags |= EVerseEnumFlags::NativeBound;
-	}
+	void SetNativeBound() { VerseEnumFlags |= EVerseEnumFlags::NativeBound; }
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 	Verse::TWriteBarrier<Verse::VEnumeration> Enumeration;
 #endif
+
+	const FVniTypeDesc* GetNativeTypeDesc()
+	{
+		return NativeTypeDesc;
+	}
+	void SetNativeTypeDesc(const FVniTypeDesc* InNativeTypeDesc) { NativeTypeDesc = InNativeTypeDesc; }
 
 private:
 #if WITH_EDITORONLY_DATA
 	UPROPERTY()
 	TObjectPtr<UEnumCookedMetaData> CachedCookedMetaDataPtr;
 #endif // WITH_EDITORONLY_DATA
+
+	const FVniTypeDesc* NativeTypeDesc{nullptr};
 };
 
 /** Corresponds to "false" in Verse, a type with no possible values. */

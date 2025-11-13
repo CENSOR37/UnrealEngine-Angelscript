@@ -309,10 +309,10 @@ void FProxyGenerationProcessor::ProcessJob(const FGuid& JobGuid, FProxyGeneratio
 	}
 
 	// Nanite settings
-	StaticMesh->NaniteSettings = Data->MergeData->InProxySettings.NaniteSettings;
+	StaticMesh->SetNaniteSettings(Data->MergeData->InProxySettings.NaniteSettings);
 
 	//Set the Imported version before calling the build
-	StaticMesh->ImportVersion = EImportStaticMeshVersion::LastVersion;
+	StaticMesh->SetImportVersion(EImportStaticMeshVersion::LastVersion);
 
 	// setup section info map
 	TPolygonGroupAttributesConstRef<FName> PolygonGroupImportedMaterialSlotNames = Data->RawMesh.PolygonGroupAttributes().GetAttributesRef<FName>(MeshAttribute::PolygonGroup::ImportedMaterialSlotName);
@@ -364,11 +364,6 @@ void FProxyGenerationProcessor::ProcessJob(const FGuid& JobGuid, FProxyGeneratio
 	BuildParameters.bInSilent = true;
 	BuildParameters.bInRebuildUVChannelData = true;
 	BuildParameters.bInEnforceLightmapRestrictions = true;
-
-	// Nanite meshes can sometime contain smaller triangles that could be discarded in the proxy mesh.
-	// If those are found on the outskirt of a merged mesh, the static mesh build will complain about
-	// the bounds delta being too high.
-	BuildParameters.bIgnoreBoundsDiff = StaticMesh->NaniteSettings.bEnabled;
 
 	StaticMesh->Build(BuildParameters);
 

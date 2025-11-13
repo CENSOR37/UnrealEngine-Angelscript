@@ -3,6 +3,7 @@
 #include "SRCPanelExposedField.h"
 
 #include "Algo/Transform.h"
+#include "Backends/CborStructSerializerBackend.h"
 #include "Components/MeshComponent.h"
 #include "Components/SceneComponent.h"
 #include "DetailTreeNode.h"
@@ -25,9 +26,9 @@
 #include "RemoteControlPreset.h"
 #include "RemoteControlSettings.h"
 #include "RemoteControlUIModule.h"
-#include "ScopedTransaction.h"
 #include "SRCPanelTreeNode.h"
 #include "SResetToDefaultPropertyEditor.h"
+#include "StructSerializer.h"
 #include "Styling/AppStyle.h"
 #include "Styling/RemoteControlStyles.h"
 #include "Styling/SlateBrush.h"
@@ -432,6 +433,24 @@ TSharedRef<SWidget> SRCPanelExposedField::GetWidget(const FName ForColumnName, c
 		{
 			return GetProtocolWidget(ForColumnName, InActiveProtocol);
 		}
+	}
+
+	if (ForColumnName == RemoteControlPresetColumns::Reset)
+	{
+		return SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.VAlign(VAlign_Center)
+			.HAlign(HAlign_Center)
+			[
+				SRCPanelTreeNode::GetWidget(ForColumnName, InActiveProtocol)
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.HAlign(HAlign_Center)
+			[
+				CreateInUseWidget()
+			];
 	}
 
 	return SRCPanelTreeNode::GetWidget(ForColumnName, InActiveProtocol);
@@ -858,9 +877,6 @@ TSharedRef<SWidget> SRCPanelExposedField::ConstructCallFunctionButton(bool bIsEn
 
 FReply SRCPanelExposedField::OnClickFunctionButton()
 {
-	FScopedTransaction FunctionTransaction(LOCTEXT("CallExposedFunction", "Called a function through preset."));
-	FEditorScriptExecutionGuard ScriptGuard;
-
 	if (URemoteControlPreset* RCPreset = Preset.Get())
 	{
 		if (TSharedPtr<FRemoteControlFunction> Function = RCPreset->GetExposedEntity<FRemoteControlFunction>(EntityId).Pin())
@@ -869,8 +885,21 @@ FReply SRCPanelExposedField::OnClickFunctionButton()
 			{
 				if (Function->FunctionArguments && Function->FunctionArguments->IsValid())
 				{
-					Object->Modify();
-					Object->ProcessEvent(Function->GetFunction(), Function->FunctionArguments->GetStructMemory());
+					FRCCallReference CallRef;
+					CallRef.Object = Object;
+					CallRef.Function = Function->GetFunction();
+
+					FRCCall Call;
+					Call.CallRef = MoveTemp(CallRef);
+					Call.TransactionMode = ERCTransactionMode::AUTOMATIC;
+					Call.ParamStruct = FStructOnScope(Function->FunctionArguments->GetStruct(), Function->FunctionArguments->GetStructMemory());
+
+					TArray<uint8> FunctionPayload;
+					FMemoryWriter Writer(FunctionPayload);
+					FCborStructSerializerBackend SerializerBackend{ Writer, EStructSerializerBackendFlags::Default };
+					FStructSerializer::Serialize(Function->FunctionArguments->GetStructMemory(), *const_cast<UStruct*>(Function->FunctionArguments->GetStruct()), SerializerBackend);
+					
+					IRemoteControlModule::Get().InvokeCall(Call, ERCPayloadType::Cbor, FunctionPayload);
 				}
 				else
 				{
@@ -911,6 +940,77 @@ void SRCPanelExposedField::OnPropertyIdTextCommitted(const FText& InText, ETextC
 			}
 		}
 	}
+}
+
+TSharedRef<SWidget> SRCPanelExposedField::CreateInUseWidget()
+{
+	if (const TSharedPtr<FRemoteControlField> RCField = WeakField.Pin())
+	{
+		return SNew(SImage)
+			.DesiredSizeOverride(FVector2D(12.f))
+			.Image_Lambda(
+				[ThisWeak = AsWeak()]
+				{
+					if (TSharedPtr<SRCPanelExposedField> This = StaticCastSharedPtr<SRCPanelExposedField>(ThisWeak.Pin()))
+					{
+						if (This->GetBoundCount() > 1)
+						{
+							return FAppStyle::Get().GetBrush("Icons.WarningWithColor");
+						}
+					}
+
+					return FAppStyle::Get().GetBrush("Icons.Link");
+				}
+			)
+			.ToolTipText_Lambda(
+				[ThisWeak = AsWeak()]
+				{
+					if (TSharedPtr<SRCPanelExposedField> This = StaticCastSharedPtr<SRCPanelExposedField>(ThisWeak.Pin()))
+					{
+						if (This->GetBoundCount() > 1)
+						{
+							return LOCTEXT("PropertyBoundMultiple", "WARNING: Property is bound to multiple behaviors!");
+						}
+					}
+
+					return LOCTEXT("PropertyBound", "Property is bound to a controller.");
+				}
+			)
+			.Visibility_Lambda(
+				[ThisWeak = AsWeak()]
+				{
+					if (TSharedPtr<SRCPanelExposedField> This = StaticCastSharedPtr<SRCPanelExposedField>(ThisWeak.Pin()))
+					{
+						if (This->GetBoundCount() > 0)
+						{
+							return EVisibility::Visible;
+						}
+					}
+
+					return EVisibility::Hidden;
+				}
+			);
+	}
+
+	return SNullWidget::NullWidget;
+}
+
+int32 SRCPanelExposedField::GetBoundCount() const
+{
+	if (TSharedPtr<FRemoteControlField> Field = WeakField.Pin())
+	{
+		if (URemoteControlPreset* NodePreset = Field->GetOwner())
+		{
+			const FGuid Id = Field->GetId();
+
+			if (Id.IsValid())
+			{
+				return NodePreset->GetEntityBoundCount(Id);
+			}
+		}
+	}
+
+	return 0;
 }
 
 void SRCPanelFieldChildNode::Construct(const FArguments& InArgs, const TSharedRef<IDetailTreeNode>& InNode, FRCColumnSizeData InColumnSizeData)

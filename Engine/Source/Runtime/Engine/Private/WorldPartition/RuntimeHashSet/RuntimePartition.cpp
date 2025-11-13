@@ -5,11 +5,16 @@
 #include "WorldPartition/DataLayer/DataLayerInstance.h"
 #include "Algo/AllOf.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(RuntimePartition)
+
 URuntimePartition::URuntimePartition(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
 #if WITH_EDITOR
 	SetDefaultValues();
+	
+	// Keep the original BoundsMethod by default to maintain backward compatibility
+	BoundsMethod = ERuntimePartitionCellBoundsMethod::UseMinContentCellBounds;
 #endif
 }
 
@@ -19,7 +24,7 @@ void URuntimePartition::SetDefaultValues()
 	bBlockOnSlowStreaming = false;
 	bClientOnlyVisible = false;
 	Priority = 0;
-	BoundsMethod = ERuntimePartitionCellBoundsMethod::UseMinContentCellBounds;
+	BoundsMethod = ERuntimePartitionCellBoundsMethod::UseContent;
 	LoadingRange = 25600;
 	DebugColor = FLinearColor::MakeRandomSeededColor(GetTypeHash(GetName()));
 	HLODIndex = INDEX_NONE;

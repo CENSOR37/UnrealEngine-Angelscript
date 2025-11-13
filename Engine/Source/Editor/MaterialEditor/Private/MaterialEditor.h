@@ -78,13 +78,12 @@ public:
 	 * Should the shader for this material with the given platform, shader type and vertex 
 	 * factory type combination be compiled
 	 *
-	 * @param Platform		The platform currently being compiled for
 	 * @param ShaderType	Which shader is being compiled
 	 * @param VertexFactory	Which vertex factory is being compiled (can be NULL)
 	 *
 	 * @return true if the shader should be compiled
 	 */
-	virtual bool ShouldCache(EShaderPlatform Platform, const FShaderType* ShaderType, const FVertexFactoryType* VertexFactoryType) const override;
+	virtual bool ShouldCache(const FShaderType* ShaderType, const FVertexFactoryType* VertexFactoryType) const override;
 
 	virtual TArrayView<const TObjectPtr<UObject>> GetReferencedTextures() const override;
 	virtual TConstArrayView<TObjectPtr<UTextureCollection>> GetReferencedTextureCollections() const override;
@@ -135,7 +134,7 @@ public:
 	virtual bool IsWireframe() const override { return false; }
 	virtual bool IsMasked() const override { return false; }
 	virtual enum EBlendMode GetBlendMode() const override { return BLEND_Translucent; }
-	virtual bool GetRootNodeOverridesDefaultRefraction()const override { return false; } // refraction unused for material preview
+	virtual bool GetRootNodeOverridesDefaultRefraction()const override { return false; } 
 	virtual FMaterialShadingModelField GetShadingModels() const override { return MSM_Unlit; }
 	virtual bool IsShadingModelFromMaterialExpression() const override { return false; }
 	virtual float GetOpacityMaskClipValue() const override { return 0.5f; }
@@ -392,6 +391,7 @@ public:
 	virtual void JumpToExpression(UMaterialExpression* Expression) override;
 	virtual void DeleteSelectedNodes() override;
 	virtual FText GetOriginalObjectName() const override;
+	virtual TSharedPtr<IAssetReferenceFilter> MakeAssetReferenceFilter() const override;
 	virtual void UpdateMaterialAfterGraphChange() override;
 	virtual void MarkMaterialDirty() override;
 	virtual void JumpToHyperlink(const UObject* ObjectReference) override; 
@@ -489,6 +489,25 @@ public:
 
 	/** Factory that spawns graph editors; used to look up all tabs spawned by it. */
 	TWeakPtr<FDocumentTabFactory> GraphEditorTabFactoryPtr;
+	
+protected:
+	/**
+	 * Helper struct used to validate the state of the material after the material editor
+	 * performs an operation, searching for any invalid state.
+	 */
+	struct FScopedMaterialChecker
+	{
+		UE_NONCOPYABLE(FScopedMaterialChecker);
+
+		/** The material editor performing the operation */
+		FMaterialEditor* Editor;
+
+		/** Name of the operation being performed, logged when an issue is reported */
+		const char* DebugEditName;
+		
+		FScopedMaterialChecker(FMaterialEditor* Editor, const char* DebugEditName);
+		~FScopedMaterialChecker();
+	};
 
 protected:
 	//~ FAssetEditorToolkit interface
@@ -595,6 +614,11 @@ protected:
 	void OnExpandNodes();
 	/** Check if node can be expanded */
 	bool CanExpandNodes() const;
+
+	/** Opens collapsed nodes in a new tab */
+	void OnOpenSelectedNodesInNewTab();
+	/** Check if selected nodes can be opened in a new tab*/
+	bool CanOpenSelectedNodesInNewTab() const;
 
 	void OnAlignTop();
 	void OnAlignMiddle();
@@ -886,7 +910,8 @@ private:
 	void OnNumericParameterDefaultChanged(class UMaterialExpression*, EMaterialParameterType Type, FName ParameterName, const UE::Shader::FValue& Value);
 	void OnParameterDefaultChanged();
 
-	void SetNumericParameterDefaultOnDependentMaterials(EMaterialParameterType Type, FName ParameterName, const UE::Shader::FValue& Value, bool bOverride);
+	void SetNumericParameterDefaultOnDependentMaterials(EMaterialParameterType Type, FName ParameterName, const UE::Shader::FValue& Value);
+	void ClearNumericParameterDefaultOnDependentMaterials(EMaterialParameterType Type, FName ParameterName);
 
 	// FEditorUndoClient Interface
 	virtual void PostUndo(bool bSuccess) override;
@@ -935,6 +960,11 @@ private:
 	 * Deletes any disconnected material expressions.
 	 */
 	void CleanUnusedExpressions();
+
+	/**
+	* Fixes up the samplers for all broken texture sample expressions.
+	*/
+	void FixupMismatchedSamplerExpressions();
 
 	/**
 	 * Cleans up any referenced resources.

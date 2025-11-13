@@ -18,7 +18,7 @@
 #include "Kismet2/KismetEditorUtilities.h"
 #include "ClassViewerModule.h"
 #include "ClassViewerFilter.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "ControlRigBlueprintActions.h"
 #include "ControlRigEditorModule.h"
 #include "ModularRig.h"
@@ -297,13 +297,19 @@ UObject* UControlRigBlueprintFactory::FactoryCreateNew(UClass* Class, UObject* I
 	else
 	{
 		UControlRigBlueprint* ControlRigBlueprint = CastChecked<UControlRigBlueprint>(FKismetEditorUtilities::CreateBlueprint(ParentClass, InParent, Name, BPTYPE_Normal, UControlRigBlueprint::StaticClass(), URigVMBlueprintGeneratedClass::StaticClass(), CallingContext));
-		FControlRigEditorModule::Get().CreateRootGraphIfRequired(ControlRigBlueprint);
+		FControlRigEditorModule::Get().CreateRootGraphIfRequired(FRigVMAssetInterfacePtr(ControlRigBlueprint));
 
 		// add the default module
 		if(ParentClass->IsChildOf(UModularRig::StaticClass()))
 		{
-			const FSoftObjectPath DefaultRootModulePath = UControlRigSettings::Get()->DefaultRootModule;
-			if(const UControlRigBlueprint* DefaultRootModule = Cast<UControlRigBlueprint>(DefaultRootModulePath.TryLoad()))
+			FSoftObjectPath DefaultRootModulePath = UControlRigSettings::Get()->DefaultRootModule;
+			UObject* DefaultRootModuleObj = DefaultRootModulePath.TryLoad();
+			if (!DefaultRootModuleObj)
+			{
+				DefaultRootModulePath = FString::Printf(TEXT("%s_C"), *UControlRigSettings::Get()->DefaultRootModule.GetAssetPathString());
+				DefaultRootModuleObj = DefaultRootModulePath.TryLoad();
+			}
+			if(const UControlRigBlueprint* DefaultRootModule = Cast<UControlRigBlueprint>(DefaultRootModuleObj))
 			{
 				if(UClass* DefaultRootModuleClass = Cast<UClass>(DefaultRootModule->GetControlRigClass()))
 				{
@@ -313,6 +319,11 @@ UObject* UControlRigBlueprintFactory::FactoryCreateNew(UClass* Class, UObject* I
 						ControlRigBlueprint->ModularRigModel.GetController()->AddModule(RootName, DefaultRootModuleClass, NAME_None, false);
 					}
 				}
+			}
+			else if(UControlRigBlueprintGeneratedClass* DefaultRootModuleGeneratedClass = Cast<UControlRigBlueprintGeneratedClass>(DefaultRootModuleObj))
+			{
+				static const FName RootName = TEXT("Root");
+				ControlRigBlueprint->ModularRigModel.GetController()->AddModule(RootName, DefaultRootModuleGeneratedClass, NAME_None, false);
 			}
 		}
 		return ControlRigBlueprint;

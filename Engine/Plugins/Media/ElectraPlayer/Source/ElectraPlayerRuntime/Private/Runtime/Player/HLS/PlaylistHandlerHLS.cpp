@@ -6,12 +6,14 @@
 #include "Player/AdaptiveStreamingPlayerABR.h"
 #include "Player/AdaptiveStreamingPlayerResourceRequest.h"
 #include "Player/ContentSteeringHandler.h"
+#include "Player/CMCDHandler.h"
 #include "Utilities/Utilities.h"
 #include "Utilities/URLParser.h"
 #include "Utilities/TimeUtilities.h"
 #include "ElectraPlayerMisc.h"
 #include "StreamTypes.h"
 #include "Misc/SecureHash.h"
+#include "Misc/Base64.h"
 #include "Internationalization/Regex.h"
 
 namespace Electra
@@ -30,7 +32,7 @@ public:
 		static const FString PlaylistType(TEXT("hls"));
 		return PlaylistType;
 	}
-	void LoadAndParse(const FString& URL) override;
+	void LoadAndParse(const FString& InURL, const Playlist::FReplayEventParams& InReplayEventParams) override;
 	FString GetURL() const override;
 	TSharedPtrTS<IManifest> GetManifest() override;
 
@@ -108,6 +110,7 @@ private:
 	IPlayerSessionServices* PlayerSessionServices = nullptr;
 	FString MultiVariantPlaylistEffectiveURL;
 	TArray<FURL_RFC3986::FQueryParam> MultiVariantURLFragmentComponents;
+	Playlist::FReplayEventParams ReplayEventParams;
 
 	TArray<TSharedPtr<FLoadRequestHLSPlaylist, ESPMode::ThreadSafe>> PendingLoadRequests;
 	TArray<TSharedPtr<FLoadRequestHLSPlaylist, ESPMode::ThreadSafe>> RunningLoadRequests;
@@ -238,6 +241,34 @@ void FPlaylistHandlerHLS::HandleOnce()
 	{
 		if (!PendingLoadRequests[i]->ExecuteAtUTC.IsValid() || PendingLoadRequests[i]->ExecuteAtUTC <= Now)
 		{
+			IElectraHttpManager::FParams& Params(PendingLoadRequests[i]->ResourceRequest->GetRequest()->Parameters);
+			FCMCDHandler::FRequestObjectInfo ri;
+			FString RequestedURL(Params.URL);
+			FString PathwayID(PendingLoadRequests[i]->PlaylistInfo.PathwayID);
+			switch(PendingLoadRequests[i]->LoadType)
+			{
+				case FLoadRequestHLSPlaylist::ELoadType::Main:
+				{
+					PlayerSessionServices->GetCMCDHandler()->SetupRequestObject(FCMCDHandler::ERequestType::FirstPlaylist, FCMCDHandler::EObjectType::ManifestOrPlaylist, Params.URL, Params.RequestHeaders, PathwayID, ri);
+					break;
+				}
+				case FLoadRequestHLSPlaylist::ELoadType::InitialVariant:
+				{
+					PlayerSessionServices->GetCMCDHandler()->SetupRequestObject(FCMCDHandler::ERequestType::Playlist, FCMCDHandler::EObjectType::ManifestOrPlaylist, Params.URL, Params.RequestHeaders, PathwayID, ri);
+					break;
+				}
+				case FLoadRequestHLSPlaylist::ELoadType::Variant:
+				{
+					PlayerSessionServices->GetCMCDHandler()->SetupRequestObject(FCMCDHandler::ERequestType::PlaylistUpdate, FCMCDHandler::EObjectType::ManifestOrPlaylist, Params.URL, Params.RequestHeaders, PathwayID, ri);
+					break;
+				}
+				case FLoadRequestHLSPlaylist::ELoadType::Steering:
+				{
+					PlayerSessionServices->GetCMCDHandler()->SetupRequestObject(FCMCDHandler::ERequestType::Steering, FCMCDHandler::EObjectType::Other, Params.URL, Params.RequestHeaders, PathwayID, ri);
+					break;
+				}
+			}
+			PendingLoadRequests[i]->bAddedCMCDParameters = !RequestedURL.Equals(Params.URL);
 			PendingLoadRequests[i]->ResourceRequest->StartGet(PlayerSessionServices);
 			RunningLoadRequests.Add(PendingLoadRequests[i]);
 			PendingLoadRequests.RemoveAt(i);
@@ -263,6 +294,16 @@ void FPlaylistHandlerHLS::HandleOnce()
 		{
 			continue;
 		}
+		// Did we add CMCD query parameters?
+		if (FinishedLoadRequests[i]->bAddedCMCDParameters)
+		{
+			if (FinishedLoadRequests[i]->ResourceRequest->GetRequest())
+			{
+				IElectraHttpManager::FParams& Params(FinishedLoadRequests[i]->ResourceRequest->GetRequest()->Parameters);
+				Params.URL = PlayerSessionServices->GetCMCDHandler()->RemoveParamsFromURL(Params.URL);
+			}
+			const_cast<HTTP::FConnectionInfo*>(FinishedLoadRequests[i]->ResourceRequest->GetConnectionInfo())->EffectiveURL = PlayerSessionServices->GetCMCDHandler()->RemoveParamsFromURL(FinishedLoadRequests[i]->ResourceRequest->GetConnectionInfo()->EffectiveURL);
+		}
 
 		auto MakeVariantMediaPlaylist = [&](const TSharedPtr<FLoadRequestHLSPlaylist, ESPMode::ThreadSafe>& FinishedReq, bool bGotUpdate) -> void
 		{
@@ -272,6 +313,7 @@ void FPlaylistHandlerHLS::HandleOnce()
 				MediaPlaylist = MakeShared<FMediaPlaylistAndStateHLS, ESPMode::ThreadSafe>();
 				MediaPlaylist->URL = FinishedReq->ResourceRequest->GetURL();
 				MediaPlaylist->MultiVariantURLFragmentComponents = MultiVariantURLFragmentComponents;
+				MediaPlaylist->ReplayEventParams = ReplayEventParams;
 				MediaPlaylist->PlaylistState = FMediaPlaylistAndStateHLS::EPlaylistState::Invalid;
 				MediaPlaylist->ResponseDateHeaderTime = FinishedReq->ResponseDateHeaderTime;
 				MediaPlaylist->bIsPrimaryPlaylist = FinishedReq->bIsPrimaryPlaylist;
@@ -699,14 +741,13 @@ void FPlaylistHandlerHLS::PerformContentSteeringCloning(bool bIsPreStartFetch)
 }
 
 
-void FPlaylistHandlerHLS::LoadAndParse(const FString& URL)
+void FPlaylistHandlerHLS::LoadAndParse(const FString& InURL, const Playlist::FReplayEventParams& InReplayEventParams)
 {
 	FURL_RFC3986 UrlParser;
-	UrlParser.Parse(URL);
+	UrlParser.Parse(InURL);
 	MultiVariantPlaylistEffectiveURL = UrlParser.Get(true, false);
-	FString URLFragment = UrlParser.GetFragment();
-	// The fragment is already URL escaped, so no need to do it again.
-	FURL_RFC3986::GetQueryParams(MultiVariantURLFragmentComponents, URLFragment, false);
+	ReplayEventParams = InReplayEventParams;
+	FURL_RFC3986::GetQueryParams(MultiVariantURLFragmentComponents, UrlParser.GetFragment(), false);
 	LoadMainPlaylist(MultiVariantPlaylistEffectiveURL);
 }
 
@@ -2022,12 +2063,24 @@ bool FPlaylistHandlerHLS::BuildMultiVariantPlaylist(TSharedPtr<FMultiVariantPlay
 						return false;
 					}
 
-					// Send this session data property up to registered listeners.
-					IPlayerSessionServices::ECustomPropertyResult Result = PlayerSessionServices->ValidateMainPlaylistCustomProperty(TEXT("hls"), InPlaylist->GetURL(), InPlaylist->GetResponseHeaders(), Prop);
-					if (Result == IPlayerSessionServices::ECustomPropertyResult::Reject)
+					// Check if the DATA-ID is one to configure CMCD with.
+					if (PlayerSessionServices->GetCMCDHandler()->UseParametersFromPlaylist() && PlayerSessionServices->GetCMCDHandler()->UsePlaylistParametersFromKey().Equals(Prop.Tag))
 					{
-						LastError = PostError(FString::Printf(TEXT("Playlist has been rejected by application due to bad EXT-X-SESSION-DATA")), HLS::ERRCODE_PLAYLIST_PARSING_FAILED);
-						return false;
+						FString CMCDConfig;
+						if (FBase64::Decode(Prop.Value, CMCDConfig))
+						{
+							PlayerSessionServices->GetCMCDHandler()->UpdateParameters(CMCDConfig);
+						}
+					}
+					else
+					{
+						// Send this session data property up to registered listeners.
+						IPlayerSessionServices::ECustomPropertyResult Result = PlayerSessionServices->ValidateMainPlaylistCustomProperty(TEXT("hls"), InPlaylist->GetURL(), InPlaylist->GetResponseHeaders(), Prop);
+						if (Result == IPlayerSessionServices::ECustomPropertyResult::Reject)
+						{
+							LastError = PostError(FString::Printf(TEXT("Playlist has been rejected by application due to bad EXT-X-SESSION-DATA")), HLS::ERRCODE_PLAYLIST_PARSING_FAILED);
+							return false;
+						}
 					}
 				}
 			}

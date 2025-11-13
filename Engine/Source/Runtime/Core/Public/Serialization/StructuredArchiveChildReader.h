@@ -38,7 +38,7 @@ public:
 	FStructuredArchiveChildReader& operator=(FStructuredArchiveChildReader&&) = delete;
 	FStructuredArchiveChildReader& operator=(const FStructuredArchiveChildReader&) = delete;
 
-	FORCEINLINE FStructuredArchiveSlot GetRoot() const
+	UE_FORCEINLINE_HINT FStructuredArchiveSlot GetRoot() const
 	{
 		return Root.GetValue();
 	}
@@ -51,7 +51,7 @@ private:
 
 #if !WITH_TEXT_ARCHIVE_SUPPORT
 
-FORCEINLINE FStructuredArchiveChildReader::FStructuredArchiveChildReader(FStructuredArchiveSlot InSlot)
+inline FStructuredArchiveChildReader::FStructuredArchiveChildReader(FStructuredArchiveSlot InSlot)
 	: OwnedFormatter(nullptr)
 	, StructuredArchive(nullptr)
 {
@@ -59,7 +59,7 @@ FORCEINLINE FStructuredArchiveChildReader::FStructuredArchiveChildReader(FStruct
 	Root.Emplace(StructuredArchive->Open());
 }
 
-FORCEINLINE FStructuredArchiveChildReader::~FStructuredArchiveChildReader()
+UE_FORCEINLINE_HINT FStructuredArchiveChildReader::~FStructuredArchiveChildReader()
 {
 	delete StructuredArchive;
 }

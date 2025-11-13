@@ -3,7 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "IO/PackageStore.h"
+#include "Serialization/PackageStore.h"
 
 namespace UE { namespace ZenCookOnTheFly { namespace Messaging
 {
@@ -35,6 +35,13 @@ struct FRecookPackagesRequest
 struct FRecookPackagesResponse
 {
 	COOKONTHEFLY_API friend FArchive& operator<<(FArchive& Ar, FRecookPackagesResponse& Response);
+};
+
+struct FGetAllOnDiskPackagesRequest
+{
+	TArray<FPackageId> PackageIds;
+
+	COOKONTHEFLY_API friend FArchive& operator<<(FArchive& Ar, FGetAllOnDiskPackagesRequest& Request);
 };
 
 }}} // namesapce UE::ZenCookOnTheFly::Messaging

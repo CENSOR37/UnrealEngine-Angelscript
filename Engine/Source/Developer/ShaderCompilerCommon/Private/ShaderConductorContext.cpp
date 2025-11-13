@@ -17,6 +17,21 @@ namespace CrossCompiler
 
 #if PLATFORM_MAC || PLATFORM_WINDOWS || PLATFORM_LINUX
 
+	void FShaderConductorOptions::ApplyCommonCompilerFlags(const FShaderCompilerFlags& InCompilerFlags)
+	{
+		// Treat all warnings as errors
+		bWarningsAsErrors = InCompilerFlags.Contains(CFLAG_WarningsAsErrors);
+
+		// Include shader source code in the shader debug info. This allows source code correlation in shader profiling tools.
+		bEnableDebugInfo = InCompilerFlags.Contains(CFLAG_ForceSpirvDebugInfo);
+
+		// Enable HLSL 2021 if specified
+		if (InCompilerFlags.Contains(CFLAG_HLSL2021))
+		{
+			HlslVersion = 2021;
+		}
+	}
+
 	static void ScRewriteWrapper(
 		const ShaderConductor::Compiler::SourceDesc& InSourceDesc,
 		const ShaderConductor::Compiler::Options& InOptions,
@@ -544,17 +559,10 @@ namespace CrossCompiler
 	// Converts the error blob from ShaderConductor into an array of error reports (of type FShaderCompilerError).
 	static void ConvertScCompileErrors(ShaderConductor::Blob& ErrorBlob, TArray<FShaderCompilerError>& OutErrors)
 	{
-		// Convert blob into FString
-		FString ErrorString;
-		if (ConvertScBlobToFString(&ErrorBlob, ErrorString))
-		{
-			// Convert FString into array of FString (one for each line)
-			TArray<FString> ErrorStringLines;
-			ErrorString.ParseIntoArray(ErrorStringLines, TEXT("\n"));
+		FAnsiStringView ErrorString(static_cast<const ANSICHAR*>(ErrorBlob.Data()), ErrorBlob.Size());
 
-			// Forward parsed array of lines to primary conversion function
-			FShaderConductorContext::ConvertCompileErrors(MoveTemp(ErrorStringLines), OutErrors);
-		}
+		// Forward parsed array of lines to primary conversion function
+		FShaderConductorContext::ConvertCompileErrors(ErrorString, OutErrors);
 	}
 
 	FShaderConductorTarget::FShaderConductorTarget()
@@ -635,12 +643,6 @@ namespace CrossCompiler
 		return true;
 	}
 
-
-	bool FShaderConductorContext::LoadSource(const FString& ShaderSource, const FString& Filename, const FString& EntryPoint, EShaderFrequency ShaderStage, const FShaderCompilerDefinitions* Definitions, const TArray<FString>* ExtraDxcArgs)
-	{
-		return LoadSource(FStringView(ShaderSource), Filename, EntryPoint, ShaderStage, Definitions, ExtraDxcArgs);
-	}
-
 	bool FShaderConductorContext::LoadSource(const ANSICHAR* ShaderSource, const ANSICHAR* Filename, const ANSICHAR* EntryPoint, EShaderFrequency ShaderStage, const FShaderCompilerDefinitions* Definitions, const TArray<FString>* ExtraDxcArgs)
 	{
 		Intermediates->ShaderSource = ShaderSource;
@@ -662,11 +664,6 @@ namespace CrossCompiler
 		Intermediates->Stage = ToShaderConductorShaderStage(ShaderStage);
 
 		return true;
-	}
-
-	bool FShaderConductorContext::RewriteHlsl(const FShaderConductorOptions& Options, FString* OutSource)
-	{
-		return false; // DXC rewriter is no longer supported and this function has been deprecated since UE5.5
 	}
 
     bool FShaderConductorContext::CompileHlslToDxil(const FShaderConductorOptions& Options, TArray<uint32>& OutDxil)
@@ -918,33 +915,57 @@ namespace CrossCompiler
 		return CmdLineArgs;
 	}
 
-	void FShaderConductorContext::ConvertCompileErrors(TArray<FString>&& ErrorStringLines, TArray<FShaderCompilerError>& OutErrors)
+	void FShaderConductorContext::ConvertCompileErrors(FAnsiStringView ErrorsString, TArray<FShaderCompilerError>& OutErrors)
 	{
-		// Returns whether the specified line in the 'ErrorStringLines' array has a line marker.
-		auto HasErrorLineMarker = [&ErrorStringLines](int32 LineIndex)
-		{
-			if (LineIndex + 2 < ErrorStringLines.Num())
+		auto ScanPastDigits = [](const ANSICHAR*& Ptr)
 			{
-				return IsTextLineDxcLineMarker(ErrorStringLines[LineIndex + 2]);
-			}
-			return false;
-		};
+				while (FChar::IsDigit(*(++Ptr))) {}
+			};
 
-		// Iterate over all errors. Most (but not all) contain a highlighted line and line marker.
-		for (int32 LineIndex = 0; LineIndex < ErrorStringLines.Num();)
+		// if the null terminator character is included in the string view, remove it before parsing so whitespace trimming works correctly
+		if (ErrorsString.EndsWith(0))
 		{
-			if (HasErrorLineMarker(LineIndex))
+			ErrorsString.LeftChopInline(1);
+		}
+
+		const ANSICHAR* ErrorBlobAnsiStart = ErrorsString.GetData();
+		const ANSICHAR* ErrorBlobAnsiCur = ErrorBlobAnsiStart;
+		const ANSICHAR* ErrorBlobAnsiEnd = ErrorBlobAnsiCur + ErrorsString.Len();
+		const ANSICHAR* LastLineStart = ErrorBlobAnsiStart;
+		const ANSICHAR* CurErrorStart = nullptr;
+		int32 ColonCount = 0;
+
+		// since DXC doesn't give us a good delimiter for error messages, we look for a line containing 3 colons with digits in between (which will be the case
+		// for a file/line marker, i.e. /My/File/Shader.ush:269:29:) and use the start of that line as the start of a diagnostic message (and the end of the previous)
+		while (ErrorBlobAnsiCur < ErrorBlobAnsiEnd)
+		{
+			if (*ErrorBlobAnsiCur == '\n')
 			{
-				// Add current line as error with highlighted source line (LineIndex+1) and line marker (LineIndex+2)
-				OutErrors.Emplace(MoveTemp(ErrorStringLines[LineIndex]), MoveTemp(ErrorStringLines[LineIndex + 1]), MoveTemp(ErrorStringLines[LineIndex + 2]));
-				LineIndex += 3;
+				LastLineStart = ErrorBlobAnsiCur + 1;
 			}
-			else
+			else if (*ErrorBlobAnsiCur == ':')
 			{
-				// Add current line as single error
-				OutErrors.Emplace(MoveTemp(ErrorStringLines[LineIndex]));
-				LineIndex += 1;
+				ScanPastDigits(ErrorBlobAnsiCur);
+				if (*ErrorBlobAnsiCur++ == ':')
+				{
+					ScanPastDigits(ErrorBlobAnsiCur);
+					if (*ErrorBlobAnsiCur++ == ':')
+					{
+						if (CurErrorStart != nullptr)
+						{
+							OutErrors.Add(FString(FAnsiStringView(CurErrorStart, LastLineStart - CurErrorStart).TrimStartAndEnd()));
+						}
+						CurErrorStart = LastLineStart;
+					}
+				}
 			}
+			ErrorBlobAnsiCur++;
+		}
+		// after the loop above ErrorBlobAnsiCur should be pointing to the end of the error blob, and CurErrorStart should point to the
+		// start of the last error, so we need to add one more error containing the characters between the two
+		if (CurErrorStart != nullptr)
+		{
+			OutErrors.Add(FString(FAnsiStringView(CurErrorStart, ErrorBlobAnsiEnd - CurErrorStart).TrimStartAndEnd()));
 		}
 	}
 

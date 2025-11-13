@@ -17,6 +17,9 @@
 #include "UnrealClient.h"
 #include "PrimitiveDrawingUtils.h"
 
+#include "Materials/MaterialInstance.h"
+#include "Materials/MaterialInstanceDynamic.h"
+
 void DrawPlane10x10(class FPrimitiveDrawInterface* PDI,const FMatrix& ObjectToWorld, float Radii, FVector2D UVMin, FVector2D UVMax, const FMaterialRenderProxy* MaterialRenderProxy, uint8 DepthPriorityGroup)
 {
 	// -> TileCount * TileCount * 2 triangles
@@ -572,8 +575,14 @@ void GetDiscMesh(const FMatrix& ToWorld, const FVector& Center, const FVector& X
 
 void BuildCylinderVerts(const FVector& Base, const FVector& XAxis, const FVector& YAxis, const FVector& ZAxis, double Radius, double HalfHeight, uint32 Sides, TArray<FDynamicMeshVertex>& OutVerts, TArray<uint32>& OutIndices)
 {
+	// Call with equal top and bottom radius values
+	BuildTaperedCylinderVerts(Base, XAxis, YAxis, ZAxis, Radius, Radius, HalfHeight, Sides, OutVerts, OutIndices);
+}
+
+void BuildTaperedCylinderVerts(const FVector& Base, const FVector& XAxis, const FVector& YAxis, const FVector& ZAxis, double BaseRadius, double TopRadius, double HalfHeight, uint32 Sides, TArray<FDynamicMeshVertex>& OutVerts, TArray<uint32>& OutIndices)
+{
 	const float	AngleDelta = 2.0f * UE_PI / Sides;
-	FVector	LastVertex = Base + XAxis * Radius;
+	FVector	LastVertex = Base + XAxis * BaseRadius;
 
 	FVector2D TC = FVector2D(0.0f, 0.0f);
 	float TCStep = 1.0f / Sides;
@@ -585,7 +594,7 @@ void BuildCylinderVerts(const FVector& Base, const FVector& XAxis, const FVector
 	//Compute vertices for base circle.
 	for (uint32 SideIndex = 0; SideIndex < Sides; SideIndex++)
 	{
-		const FVector Vertex = Base + (XAxis * FMath::Cos(AngleDelta * (SideIndex + 1)) + YAxis * FMath::Sin(AngleDelta * (SideIndex + 1))) * Radius;
+		const FVector Vertex = Base + (XAxis * FMath::Cos(AngleDelta * (SideIndex + 1)) + YAxis * FMath::Sin(AngleDelta * (SideIndex + 1))) * BaseRadius;
 		FVector Normal = Vertex - Base;
 		Normal.Normalize();
 
@@ -606,13 +615,13 @@ void BuildCylinderVerts(const FVector& Base, const FVector& XAxis, const FVector
 		TC.X += TCStep;
 	}
 
-	LastVertex = Base + XAxis * Radius;
+	LastVertex = Base + XAxis * BaseRadius;
 	TC = FVector2D(0.0f, 1.0f);
 
 	//Compute vertices for the top circle
 	for (uint32 SideIndex = 0; SideIndex < Sides; SideIndex++)
 	{
-		const FVector Vertex = Base + (XAxis * FMath::Cos(AngleDelta * (SideIndex + 1)) + YAxis * FMath::Sin(AngleDelta * (SideIndex + 1))) * Radius;
+		const FVector Vertex = Base + (XAxis * FMath::Cos(AngleDelta * (SideIndex + 1)) + YAxis * FMath::Sin(AngleDelta * (SideIndex + 1))) * TopRadius;
 		FVector Normal = Vertex - Base;
 		Normal.Normalize();
 
@@ -670,7 +679,6 @@ void BuildCylinderVerts(const FVector& Base, const FVector& XAxis, const FVector
 		OutIndices.Add(V3);
 		OutIndices.Add(V1);
 	}
-
 }
 
 void GetCylinderMesh(const FVector& Start, const FVector& End, double Radius, int32 Sides, const FMaterialRenderProxy* MaterialInstance, uint8 DepthPriority, int32 ViewIndex, FMeshElementCollector& Collector, HHitProxy* HitProxy)
@@ -733,7 +741,6 @@ void GetCapsuleMesh(const FVector& Origin, const FVector& XAxis, const FVector& 
 	GetOrientedHalfSphereMesh(BottomEnd, FRotationMatrix::MakeFromXY(XAxis, YAxis).Rotator(), FVector(Radius), NumSides, NumSides, UE_PI / 2, UE_PI, MaterialRenderProxy, DepthPriority, bDisableBackfaceCulling, ViewIndex, Collector, false, HitProxy);
 }
 
-
 void DrawCylinder(FPrimitiveDrawInterface* PDI,const FVector& Base, const FVector& XAxis, const FVector& YAxis, const FVector& ZAxis,
 	double Radius, double HalfHeight, uint32 Sides, const FMaterialRenderProxy* MaterialRenderProxy, uint8 DepthPriority)
 {
@@ -767,10 +774,14 @@ void DrawCylinder(class FPrimitiveDrawInterface* PDI, const FVector& Start, cons
 
 		DrawCylinder(PDI, FMatrix::Identity, Z * Length*0.5 + Start, X, Y, Z, Radius, Length * 0.5f, Sides, MaterialInstance, DepthPriority);
 	}
-
 }
 
-void DrawTorus(FPrimitiveDrawInterface* PDI, const FMatrix& Transform, const FVector& XAxis, const FVector& YAxis, 
+void DrawTorus(FPrimitiveDrawInterface* PDI, const FMatrix& Transform, const FVector& XAxis, const FVector& YAxis, double OuterRadius, double InnerRadius, int32 OuterSegments, int32 InnerSegments, const FMaterialRenderProxy* MaterialRenderProxy, uint8 DepthPriority, bool bPartial, float Angle, bool bEndCaps)
+{
+	DrawTorus(PDI, Transform, XAxis, YAxis, FColor::White, OuterRadius, InnerRadius, OuterSegments, InnerSegments, MaterialRenderProxy, DepthPriority, bPartial, Angle, bEndCaps);
+}
+
+void DrawTorus(FPrimitiveDrawInterface* PDI, const FMatrix& Transform, const FVector& XAxis, const FVector& YAxis, FColor Color,
 			   double OuterRadius, double InnerRadius, int32 OuterSegments, int32 InnerSegments, const FMaterialRenderProxy* MaterialRenderProxy,
 			   uint8 DepthPriority, bool bPartial, float Angle, bool bEndCaps)
 {
@@ -824,6 +835,7 @@ void DrawTorus(FPrimitiveDrawInterface* PDI, const FMatrix& Transform, const FVe
 			}
 
 			FDynamicMeshVertex MeshVertex;
+			MeshVertex.Color = Color;
 			MeshVertex.Position = FVector3f(Vertex);
 			MeshVertex.TextureCoordinate[0] = TC;
 			MeshVertex.TextureCoordinate[0].X += TCStepX * InnerIndex;
@@ -1722,6 +1734,74 @@ void ApplyViewModeOverrides(
 			Mesh.MaterialRenderProxy = LevelColorationMaterialInstance;
 			Collector.RegisterOneFrameMaterialProxy(LevelColorationMaterialInstance);
 		}
+#if WITH_EDITOR
+		else if (EngineShowFlags.RandomColor)
+		{
+			FRandomStream RandomStream(GetTypeHash(PrimitiveSceneProxy->GetPrimitiveComponentId().PrimIDValue) + GetTypeHash(Mesh.MeshIdInPrimitive));
+
+			const uint8 R = static_cast<uint8>(RandomStream.FRandRange(64, 255));
+			const uint8 G = static_cast<uint8>(RandomStream.FRandRange(64, 255));
+			const uint8 B = static_cast<uint8>(RandomStream.FRandRange(64, 255));
+			FLinearColor RandomColor(FColor(R, G, B, 255));
+			FMaterialRenderProxy* LevelColorationMaterialInstance = nullptr;
+
+			if (TObjectPtr<UMaterialInterface> RandomMaterial = GEngine->RandomColorMaterial)
+			{
+				LevelColorationMaterialInstance = new FColoredMaterialRenderProxy(
+					RandomMaterial->GetRenderProxy(), 
+					GetSelectionColor(RandomColor, bSelected, PrimitiveSceneProxy->IsHovered(), /*bUseOverlayIntensity=*/true), 
+					TEXT("Diffuse"));
+			}
+			else
+			{
+				const UMaterial* LevelColorationMaterial = EngineShowFlags.Lighting ? GEngine->LevelColorationLitMaterial : GEngine->LevelColorationUnlitMaterial;
+				
+				// Draw the mesh with level coloration.
+				LevelColorationMaterialInstance = new FColoredMaterialRenderProxy(
+					LevelColorationMaterial->GetRenderProxy(), 
+					GetSelectionColor(RandomColor, bSelected, PrimitiveSceneProxy->IsHovered(), /*bUseOverlayIntensity=*/true));
+			}
+
+			Mesh.MaterialRenderProxy = LevelColorationMaterialInstance;
+			Collector.RegisterOneFrameMaterialProxy(LevelColorationMaterialInstance);
+		}
+		else if (EngineShowFlags.Clay)
+		{
+			if (TObjectPtr<UMaterialInterface> ClayMaterial = GEngine->ClayMaterial)
+			{
+				FMaterialRenderProxy* LevelColorationMaterialInstance = new FColoredMaterialRenderProxy(
+					ClayMaterial->GetRenderProxy(), 
+					GetSelectionColor(FLinearColor(1, 1, 1, 1), bSelected, PrimitiveSceneProxy->IsHovered(), /*bUseOverlayIntensity=*/true));
+
+				Mesh.MaterialRenderProxy = LevelColorationMaterialInstance;
+				Collector.RegisterOneFrameMaterialProxy(LevelColorationMaterialInstance);
+			}
+		}
+		else if (EngineShowFlags.Zebra)
+		{
+			if (TObjectPtr<UMaterialInstanceDynamic> ZebraMaterial = GEngine->ZebraMaterialInstance)
+			{
+				FMaterialRenderProxy* LevelColorationMaterialInstance = new FColoredMaterialRenderProxy(
+					ZebraMaterial->GetRenderProxy(), 
+					GetSelectionColor(FLinearColor(0, 0, 0, 0), bSelected, PrimitiveSceneProxy->IsHovered(), /*bUseOverlayIntensity=*/true));
+
+				Mesh.MaterialRenderProxy = LevelColorationMaterialInstance;
+				Collector.RegisterOneFrameMaterialProxy(LevelColorationMaterialInstance);
+			}
+		}
+		else if (EngineShowFlags.FrontBackFace)
+		{
+			if (TObjectPtr<UMaterialInterface> FrontBackFaceMaterial = GEngine->FrontBackFaceMaterial)
+			{
+				FMaterialRenderProxy* LevelColorationMaterialInstance = new FColoredMaterialRenderProxy(
+					FrontBackFaceMaterial->GetRenderProxy(),
+					GetSelectionColor(FLinearColor(0, 0, 0, 0), bSelected, PrimitiveSceneProxy->IsHovered(), /*bUseOverlayIntensity=*/false));
+
+				Mesh.MaterialRenderProxy = LevelColorationMaterialInstance;
+				Collector.RegisterOneFrameMaterialProxy(LevelColorationMaterialInstance);
+			}
+		}
+#endif // WITH_EDITOR
 		else if (EngineShowFlags.BSPSplit
 			&& PrimitiveSceneProxy->ShowInBSPSplitViewmode())
 		{

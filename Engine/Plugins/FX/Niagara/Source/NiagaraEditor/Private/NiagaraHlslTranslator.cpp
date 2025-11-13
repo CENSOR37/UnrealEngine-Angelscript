@@ -44,6 +44,8 @@
 #include "NiagaraShader.h"
 #include "HAL/Platform.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraHlslTranslator)
+
 #define LOCTEXT_NAMESPACE "NiagaraCompiler"
 
 DECLARE_CYCLE_STAT(TEXT("Niagara - HlslTranslator - Translate"), STAT_NiagaraEditor_HlslTranslator_Translate, STATGROUP_NiagaraEditor);
@@ -2240,6 +2242,42 @@ FNiagaraTranslateResults TNiagaraHlslTranslator<GraphBridge>::Translate(const FN
 		// that are needed later.
 		TArray<FNiagaraVariable> PrimaryDataSetOutputEntries;
 		FString ParameterMapDefinitionStr = BuildParameterMapHlslDefinitions(PrimaryDataSetOutputEntries);
+
+		// Traverse all the used data interfaces and generate any used structs
+		// This step is for template files that might use structs which need defining via the translator
+		{
+			TSet<FName> InterfaceClasses;
+			for (int32 i = 0; i < CompilationOutput.ScriptData.DataInterfaceInfo.Num(); i++)
+			{
+				FNiagaraScriptDataInterfaceCompileInfo& Info = CompilationOutput.ScriptData.DataInterfaceInfo[i];
+				UNiagaraDataInterface* CDO = CompileDuplicateData->GetDuplicatedDataInterfaceCDOForClass(Info.Type.GetClass());
+				check(CDO != nullptr);
+				if (CDO && CDO->CanExecuteOnTarget(ENiagaraSimTarget::GPUComputeSim))
+				{
+					if (!InterfaceClasses.Contains(Info.Type.GetFName()))
+					{
+						TArray<FNiagaraFunctionSignature> FunctionSigs;
+						CDO->GetFunctionSignatures(FunctionSigs);
+						for (const FNiagaraFunctionSignature& FunctionSig : FunctionSigs)
+						{
+							if (FunctionSig.bSupportsGPU == false)
+							{
+								continue;
+							}
+
+							for (const FNiagaraVariable& Input : FunctionSig.Inputs)
+							{
+								AddStructToDefinitionSet(Input.GetType());
+							}
+							for (const FNiagaraVariableBase& Output : FunctionSig.Outputs)
+							{
+								AddStructToDefinitionSet(Output.GetType());
+							}
+						}
+					}
+				}
+			}
+		}
 
 		// Ensure some structures are always added as we use them in custom HLSL / data interface templates
 		// Remove some structures which we define inside NiagaraEmitterInstanceShader.usf as we want a common set of functions
@@ -7820,9 +7858,8 @@ int32 TNiagaraHlslTranslator<GraphBridge>::RegisterUObjectPath(const FNiagaraVar
 template<typename GraphBridge>
 int32 TNiagaraHlslTranslator<GraphBridge>::RegisterDataInterface(const FNiagaraVariable& Var, const UNiagaraDataInterface* DataInterface, bool bPlaceholder, bool bAddParameterMapRead)
 {
-	FString Id = DataInterface ? *DataInterface->GetMergeId().ToString() : TEXT("??");
-	FString PathName = DataInterface ? *DataInterface->GetPathName() : TEXT("XX");
-	//UE_LOG(LogNiagaraEditor, Log, TEXT("RegisterDataInterface %s %s %s '%s' %s"), *Var.GetName().ToString(), *Var.GetType().GetName(), *Id, *PathName,
+	//FString PathName = DataInterface ? *DataInterface->GetPathName() : TEXT("XX");
+	//UE_LOG(LogNiagaraEditor, Log, TEXT("RegisterDataInterface %s %s %s '%s' %s"), *Var.GetName().ToString(), *Var.GetType().GetName(), *PathName,
 	//	bPlaceholder ? TEXT("bPlaceholder=true") : TEXT("bPlaceholder=false"));
 
 	int32 FuncParam;

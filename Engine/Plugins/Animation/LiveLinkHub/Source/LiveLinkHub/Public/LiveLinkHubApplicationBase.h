@@ -13,6 +13,7 @@ namespace UE::LiveLinkHub
 	static const FName SourcesTabId = "SourcesTabId";
 	static const FName SourceDetailsTabId = "SourceDetailsTabId";
 	static const FName SubjectsTabId = "SubjectsTabId";
+	static const FName SubjectDetailsTabId = "SubjectDetailsTabId";
 	static const FName PlaybackTabId = "PlaybackBottomTabId";
 	static const FName RecordingListTabId = "RecordingListTabId";
 	static const FName ClientsTabId = "ClientsTabId";
@@ -28,10 +29,10 @@ public:
 	virtual ~FLiveLinkHubApplicationBase() {}
 
 	/** Add a LiveLinkHub application mode. */
-	LIVELINKHUB_API virtual void AddLiveLinkHubApplicationMode(FName ModeName, TSharedRef<FLiveLinkHubApplicationMode> Mode) = 0;
+	virtual void AddLiveLinkHubApplicationMode(FName ModeName, TSharedRef<FLiveLinkHubApplicationMode> Mode) = 0;
 
 	/** Push tab factories for the given mode. */
-	LIVELINKHUB_API virtual void PushTabFactories(const class FWorkflowAllowedTabSet& FactorySetToPush, TSharedPtr<FLiveLinkHubApplicationMode> ApplicationMode) = 0;
+	virtual void PushTabFactories(const class FWorkflowAllowedTabSet& FactorySetToPush, TSharedPtr<FLiveLinkHubApplicationMode> ApplicationMode) = 0;
 };
 
 

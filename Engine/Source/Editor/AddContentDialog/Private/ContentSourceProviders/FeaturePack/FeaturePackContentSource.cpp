@@ -38,6 +38,8 @@
 #include "UObject/Object.h"
 #include "UObject/UObjectGlobals.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(FeaturePackContentSource)
+
 class UPackage;
 
 #define LOCTEXT_NAMESPACE "ContentFeaturePacks"
@@ -723,6 +725,14 @@ bool FFeaturePackContentSource::InsertAdditionalResources(TArray<FFeaturePackLev
 					NewContentSource->CopyAdditionalFilesToFolder(InDestinationFolder, FilesCopied, bHasSourceFiles, InAdditionalFeaturePacks[iExtraPack].MountName);
 					PacksInserted++;
 				}
+				else
+				{
+					UE_LOG(LogFeaturePack, Warning, TEXT("Unable to install feature pack: '%s'"), *FullPath);
+				}
+			}
+			else
+			{
+				UE_LOG(LogFeaturePack, Warning, TEXT("Unable to find feature pack: '%s'"), *FullPath);
 			}
 		}
 		// Add to the list of files copied

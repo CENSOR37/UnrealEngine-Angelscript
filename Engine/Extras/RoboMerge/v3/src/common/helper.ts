@@ -72,6 +72,16 @@ export function sortBy<T>(arr: T[], projection: (x: T) => number|string) {
 	return decorated.map(p => p[1])
 }
 
+export function matchPrefix(a: string, b: string) {
+	const len = Math.min(a.length, b.length)
+	for (let i = 0; i < len; ++i) {
+		if (a.charAt(i) !== b.charAt(i)) {
+			return i
+		}
+	}
+	return len
+}
+
 export class Random {
 	static randint(minInc: number, maxInc: number) {
 		return Math.floor(Math.random() * (maxInc - minInc)) + minInc
@@ -80,4 +90,32 @@ export class Random {
 	static choose(container: any[]) {
 		return container[Random.randint(0, container.length - 1)]
 	}
+}
+
+export function setDifference<T>(setA: Set<T>, setB: Set<T>): Set<T> {
+  const result = new Set<T>();
+  for (const item of setA) {
+    if (!setB.has(item)) {
+      result.add(item);
+    }
+  }
+  return result;
+}
+
+export function setIntersection<T>(setA: Set<T>, setB: Set<T>): Set<T> {
+  const result = new Set<T>();
+  for (const item of setA) {
+    if (setB.has(item)) {
+      result.add(item);
+    }
+  }
+  return result;
+}
+
+export function setUnion<T>(setA: Set<T>, setB: Set<T>): Set<T> {
+  const result = new Set<T>(setA); // Start with all elements from setA
+  for (const item of setB) {
+    result.add(item); // Add elements from setB (duplicates automatically skipped)
+  }
+  return result;
 }

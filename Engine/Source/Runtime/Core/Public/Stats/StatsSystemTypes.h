@@ -75,38 +75,38 @@ struct TStatIdData
 
 struct TStatId
 {
-	FORCEINLINE TStatId()
+	UE_FORCEINLINE_HINT TStatId()
 		: StatIdPtr(&TStatId_NAME_None)
 	{
 	}
-	FORCEINLINE TStatId(TStatIdData const* InStatIdPtr)
+	UE_FORCEINLINE_HINT TStatId(TStatIdData const* InStatIdPtr)
 		: StatIdPtr(InStatIdPtr)
 	{
 	}
-	FORCEINLINE bool IsValidStat() const
+	UE_FORCEINLINE_HINT bool IsValidStat() const
 	{
 		return !IsNone();
 	}
-	FORCEINLINE bool IsNone() const
+	UE_FORCEINLINE_HINT bool IsNone() const
 	{
 		return StatIdPtr->IsNone();
 	}
-	FORCEINLINE TStatIdData const* GetRawPointer() const
+	UE_FORCEINLINE_HINT TStatIdData const* GetRawPointer() const
 	{
 		return StatIdPtr;
 	}
 
-	FORCEINLINE FMinimalName GetMinimalName(EMemoryOrder MemoryOrder) const
+	UE_FORCEINLINE_HINT FMinimalName GetMinimalName(EMemoryOrder MemoryOrder) const
 	{
 		return StatIdPtr->Name.Load(MemoryOrder);
 	}
 
-	FORCEINLINE FName GetName() const
+	UE_FORCEINLINE_HINT FName GetName() const
 	{
 		return MinimalNameToName(StatIdPtr->Name);
 	}
 
-	FORCEINLINE static const TStatIdData& GetStatNone()
+	UE_FORCEINLINE_HINT static const TStatIdData& GetStatNone()
 	{
 		return TStatId_NAME_None;
 	}
@@ -116,7 +116,7 @@ struct TStatId
 	 * StatIdPtr must point to a valid FName pointer.
 	 * @see FStatGroupEnableManager::GetHighPerformanceEnableForStat
 	 */
-	FORCEINLINE const ANSICHAR* GetStatDescriptionANSI() const
+	UE_FORCEINLINE_HINT const ANSICHAR* GetStatDescriptionANSI() const
 	{
 		return StatIdPtr->StatDescriptionAnsi.Get();
 	}
@@ -126,17 +126,17 @@ struct TStatId
 	 * StatIdPtr must point to a valid FName pointer.
 	 * @see FStatGroupEnableManager::GetHighPerformanceEnableForStat
 	 */
-	FORCEINLINE const WIDECHAR* GetStatDescriptionWIDE() const
+	UE_FORCEINLINE_HINT const WIDECHAR* GetStatDescriptionWIDE() const
 	{
 		return StatIdPtr->StatDescriptionWide.Get();
 	}
 
-	FORCEINLINE bool operator==(TStatId Other) const
+	UE_FORCEINLINE_HINT bool operator==(TStatId Other) const
 	{
 		return StatIdPtr == Other.StatIdPtr;
 	}
 
-	FORCEINLINE bool operator!=(TStatId Other) const
+	UE_FORCEINLINE_HINT bool operator!=(TStatId Other) const
 	{
 		return StatIdPtr != Other.StatIdPtr;
 	}
@@ -144,6 +144,11 @@ struct TStatId
 	friend uint32 GetTypeHash(TStatId StatId)
 	{
 		return GetTypeHash(StatId.StatIdPtr);
+	}
+
+	static void AutoRTFMAssignFromOpenToClosed(TStatId& Closed, const TStatId& Open)
+	{
+		Closed = Open;
 	}
 
 private:
@@ -332,17 +337,17 @@ namespace EStatAllFields
 
 static_assert(EStatAllFields::StartShift > 0, "Too many stat fields.");
 
-FORCEINLINE int64 ToPackedCallCountDuration(uint32 CallCount, uint32 Duration)
+UE_FORCEINLINE_HINT int64 ToPackedCallCountDuration(uint32 CallCount, uint32 Duration)
 {
 	return (int64(CallCount) << 32) | Duration;
 }
 
-FORCEINLINE uint32 FromPackedCallCountDuration_CallCount(int64 Both)
+UE_FORCEINLINE_HINT uint32 FromPackedCallCountDuration_CallCount(int64 Both)
 {
 	return uint32(Both >> 32);
 }
 
-FORCEINLINE uint32 FromPackedCallCountDuration_Duration(int64 Both)
+UE_FORCEINLINE_HINT uint32 FromPackedCallCountDuration_Duration(int64 Both)
 {
 	return uint32(Both & MAX_uint32);
 }
@@ -361,14 +366,14 @@ class FStatNameAndInfo
 public:
 	static CORE_API const char* GpuStatCategory;
 
-	FORCEINLINE_STATS FStatNameAndInfo()
+	UE_FORCEINLINE_HINT FStatNameAndInfo()
 	{
 	}
 
 	/**
 	 * Build from a raw FName
 	 */
-	FORCEINLINE_STATS FStatNameAndInfo(FName Other, bool bAlreadyHasMeta)
+	inline FStatNameAndInfo(FName Other, bool bAlreadyHasMeta)
 		: Index(Other.GetComparisonIndex())
 		, Number(Other.GetNumber())
 	{
@@ -384,7 +389,7 @@ public:
 	/**
 	 * Build with stat metadata
 	 */
-	FORCEINLINE_STATS FStatNameAndInfo(FName InStatName, char const* InGroup, char const* InCategory, TCHAR const* InDescription, EStatDataType::Type InStatType, bool bShouldClearEveryFrame, bool bCycleStat, bool bSortByName, FPlatformMemory::EMemoryCounterRegion MemoryRegion = FPlatformMemory::MCR_Invalid)
+	inline FStatNameAndInfo(FName InStatName, char const* InGroup, char const* InCategory, TCHAR const* InDescription, EStatDataType::Type InStatType, bool bShouldClearEveryFrame, bool bCycleStat, bool bSortByName, FPlatformMemory::EMemoryCounterRegion MemoryRegion = FPlatformMemory::MCR_Invalid)
 	{
 		FName LongName = ToLongName(InStatName, InGroup, InCategory, InDescription, bSortByName);
 		Index = LongName.GetComparisonIndex();
@@ -414,7 +419,7 @@ public:
 	/**
 	 * Internal use, used by the deserializer
 	 */
-	FORCEINLINE_STATS void SetNumberDirect(int32 InNumber)
+	UE_FORCEINLINE_HINT void SetNumberDirect(int32 InNumber)
 	{
 		Number = InNumber;
 	}
@@ -422,7 +427,7 @@ public:
 	/**
 	* Internal use, used by the serializer
 	 */
-	FORCEINLINE_STATS int32 GetRawNumber() const
+	inline int32 GetRawNumber() const
 	{
 		CheckInvariants();
 		return Number;
@@ -431,7 +436,7 @@ public:
 	/**
 	 * Internal use by FStatsThreadState to force an update to the long name
 	 */
-	FORCEINLINE_STATS void SetRawName(FName RawName)
+	inline void SetRawName(FName RawName)
 	{
 		// ok, you can't have numbered stat FNames too large
 		checkStats(!(RawName.GetNumber() >> EStatAllFields::StartShift));
@@ -446,7 +451,7 @@ public:
 	 * The encoded FName with the correct, original Number
 	 * The original number usually is 0
 	 */
-	FORCEINLINE_STATS FName GetRawName() const
+	inline FName GetRawName() const
 	{
 		CheckInvariants();
 		return FName(Index, Index, Number & ((1 << EStatAllFields::StartShift) - 1));
@@ -456,7 +461,7 @@ public:
 	 * The encoded FName with the encoded, new Number
 	 * The number contains all encoded metadata
 	 */
-	FORCEINLINE_STATS FName GetEncodedName() const
+	inline FName GetEncodedName() const
 	{
 		CheckInvariants();
 		return FName(Index, Index, Number);
@@ -465,7 +470,7 @@ public:
 	/**
 	 * Expensive! Extracts the shortname if this is a long name or just returns the name
 	 */
-	FORCEINLINE_STATS FName GetShortName() const
+	inline FName GetShortName() const
 	{
 		CheckInvariants();
 		return GetShortNameFrom(GetRawName());
@@ -474,7 +479,7 @@ public:
 	/**
 	 * Expensive! Extracts the group name if this is a long name or just returns none
 	 */
-	FORCEINLINE_STATS FName GetGroupName() const
+	inline FName GetGroupName() const
 	{
 		CheckInvariants();
 		return GetGroupNameFrom(GetRawName());
@@ -483,7 +488,7 @@ public:
 	/**
 	 * Expensive! Extracts the group category if this is a long name or just returns none
 	 */
-	FORCEINLINE_STATS FName GetGroupCategory() const
+	inline FName GetGroupCategory() const
 	{
 		CheckInvariants();
 		return GetGroupCategoryFrom(GetRawName());
@@ -492,7 +497,7 @@ public:
 	/**
 	 * Expensive! Extracts the description if this is a long name or just returns the empty string
 	 */
-	FORCEINLINE_STATS FString GetDescription() const
+	inline FString GetDescription() const
 	{
 		CheckInvariants();
 		return GetDescriptionFrom(GetRawName());
@@ -500,7 +505,7 @@ public:
 	/**
 	 * Expensive! Extracts the sort by name flag
 	 */
-	FORCEINLINE_STATS bool GetSortByName() const
+	inline bool GetSortByName() const
 	{
 		CheckInvariants();
 		return GetSortByNameFrom(GetRawName());
@@ -510,7 +515,7 @@ public:
 	/**
 	 * Makes sure this object is in good shape
 	 */
-	FORCEINLINE_STATS void CheckInvariants() const
+	inline void CheckInvariants() const
 	{
 		checkStats((Number & (EStatMetaFlags::DummyAlwaysOne << (EStatAllFields::StartShift + EStatMetaFlags::Shift)))
 			&& Index);
@@ -658,7 +663,7 @@ struct FStatMessage
 		NameAndInfo.SetField<EStatOperation>(EStatOperation::SetLongName);
 	}
 
-	explicit FORCEINLINE_STATS FStatMessage(FStatNameAndInfo InStatName)
+	explicit UE_FORCEINLINE_HINT FStatMessage(FStatNameAndInfo InStatName)
 		: NameAndInfo(InStatName)
 	{
 	}
@@ -666,7 +671,7 @@ struct FStatMessage
 	/**
 	* Clock operation
 	*/
-	FORCEINLINE_STATS FStatMessage(FName InStatName, EStatOperation::Type InStatOperation)
+	inline FStatMessage(FName InStatName, EStatOperation::Type InStatOperation)
 		: NameAndInfo(InStatName, true)
 	{
 		NameAndInfo.SetField<EStatOperation>(InStatOperation);
@@ -687,7 +692,7 @@ struct FStatMessage
 	/**
 	* int64 operation
 	*/
-	FORCEINLINE_STATS FStatMessage(FName InStatName, EStatOperation::Type InStatOperation, int64 Value, bool bIsCycle)
+	inline FStatMessage(FName InStatName, EStatOperation::Type InStatOperation, int64 Value, bool bIsCycle)
 		: NameAndInfo(InStatName, true)
 	{
 		NameAndInfo.SetField<EStatOperation>(InStatOperation);
@@ -699,7 +704,7 @@ struct FStatMessage
 	/**
 	* double operation
 	*/
-	FORCEINLINE_STATS FStatMessage(FName InStatName, EStatOperation::Type InStatOperation, double Value, bool)
+	inline FStatMessage(FName InStatName, EStatOperation::Type InStatOperation, double Value, bool)
 		: NameAndInfo(InStatName, true)
 	{
 		NameAndInfo.SetField<EStatOperation>(InStatOperation);
@@ -711,7 +716,7 @@ struct FStatMessage
 	/**
 	* name operation
 	*/
-	FORCEINLINE_STATS FStatMessage(FName InStatName, EStatOperation::Type InStatOperation, FName Value, bool)
+	inline FStatMessage(FName InStatName, EStatOperation::Type InStatOperation, FName Value, bool)
 		: NameAndInfo(InStatName, true)
 	{
 		NameAndInfo.SetField<EStatOperation>(InStatOperation);
@@ -723,7 +728,7 @@ struct FStatMessage
 	/**
 	 * Ptr operation
 	 */
-	FORCEINLINE_STATS FStatMessage(FName InStatName, EStatOperation::Type InStatOperation, uint64 Value, bool)
+	inline FStatMessage(FName InStatName, EStatOperation::Type InStatOperation, uint64 Value, bool)
 		: NameAndInfo(InStatName, true)
 	{
 		NameAndInfo.SetField<EStatOperation>(InStatOperation);
@@ -735,7 +740,7 @@ struct FStatMessage
 	/**
 	* Clear any data type
 	*/
-	FORCEINLINE_STATS void Clear()
+	inline void Clear()
 	{
 		static_assert(sizeof(uint64) == DATA_SIZE, "Bad clear.");
 		*(int64*)&StatData = 0;
@@ -744,31 +749,31 @@ struct FStatMessage
 	/**
 	* Payload retrieval and setting methods
 	*/
-	FORCEINLINE_STATS int64& GetValue_int64()
+	inline int64& GetValue_int64()
 	{
 		static_assert(sizeof(int64) <= DATA_SIZE && alignof(int64) <= DATA_ALIGN, "Bad data for stat message.");
 		checkStats(NameAndInfo.GetField<EStatDataType>() == EStatDataType::ST_int64);
 		return *(int64*)&StatData;
 	}
-	FORCEINLINE_STATS int64 GetValue_int64() const
+	inline int64 GetValue_int64() const
 	{
 		checkStats(NameAndInfo.GetField<EStatDataType>() == EStatDataType::ST_int64);
 		return *(int64 const*)&StatData;
 	}
 
-	FORCEINLINE_STATS uint64& GetValue_Ptr()
+	inline uint64& GetValue_Ptr()
 	{
 		static_assert(sizeof(uint64) <= DATA_SIZE && alignof(uint64) <= DATA_ALIGN, "Bad data for stat message.");
 		checkStats(NameAndInfo.GetField<EStatDataType>() == EStatDataType::ST_Ptr);
 		return *(uint64*)&StatData;
 	}
-	FORCEINLINE_STATS uint64 GetValue_Ptr() const
+	inline uint64 GetValue_Ptr() const
 	{
 		checkStats(NameAndInfo.GetField<EStatDataType>() == EStatDataType::ST_Ptr);
 		return *(uint64 const*)&StatData;
 	}
 
-	FORCEINLINE_STATS int64 GetValue_Duration() const
+	inline int64 GetValue_Duration() const
 	{
 		checkStats(NameAndInfo.GetFlag(EStatMetaFlags::IsCycle) && NameAndInfo.GetField<EStatDataType>() == EStatDataType::ST_int64);
 		if (NameAndInfo.GetFlag(EStatMetaFlags::IsPackedCCAndDuration))
@@ -778,39 +783,39 @@ struct FStatMessage
 		return *(int64 const*)&StatData;
 	}
 
-	FORCEINLINE_STATS uint32 GetValue_CallCount() const
+	inline uint32 GetValue_CallCount() const
 	{
 		checkStats(NameAndInfo.GetFlag(EStatMetaFlags::IsPackedCCAndDuration) && NameAndInfo.GetFlag(EStatMetaFlags::IsCycle) && NameAndInfo.GetField<EStatDataType>() == EStatDataType::ST_int64);
 		return FromPackedCallCountDuration_CallCount(*(int64 const*)&StatData);
 	}
 
-	FORCEINLINE_STATS double& GetValue_double()
+	inline double& GetValue_double()
 	{
 		static_assert(sizeof(double) <= DATA_SIZE && alignof(double) <= DATA_ALIGN, "Bad data for stat message.");
 		checkStats(NameAndInfo.GetField<EStatDataType>() == EStatDataType::ST_double);
 		return *(double*)&StatData;
 	}
 
-	FORCEINLINE_STATS double GetValue_double() const
+	inline double GetValue_double() const
 	{
 		checkStats(NameAndInfo.GetField<EStatDataType>() == EStatDataType::ST_double);
 		return *(double const*)&StatData;
 	}
 
-	FORCEINLINE_STATS FMinimalName& GetValue_FMinimalName()
+	inline FMinimalName& GetValue_FMinimalName()
 	{
 		static_assert(sizeof(FMinimalName) <= DATA_SIZE && alignof(FMinimalName) <= DATA_ALIGN, "Bad data for stat message.");
 		checkStats(NameAndInfo.GetField<EStatDataType>() == EStatDataType::ST_FName);
 		return *(FMinimalName*)&StatData;
 	}
 
-	FORCEINLINE_STATS FMinimalName GetValue_FMinimalName() const
+	inline FMinimalName GetValue_FMinimalName() const
 	{
 		checkStats(NameAndInfo.GetField<EStatDataType>() == EStatDataType::ST_FName);
 		return *(FMinimalName const*)&StatData;
 	}
 
-	FORCEINLINE_STATS FName GetValue_FName() const
+	inline FName GetValue_FName() const
 	{
 		checkStats(NameAndInfo.GetField<EStatDataType>() == EStatDataType::ST_FName);
 		return MinimalNameToName(*(FMinimalName const*)&StatData);
@@ -857,7 +862,7 @@ struct TStatMessage
 	/**
 	* Copy constructor from FStatMessage
 	*/
-	explicit FORCEINLINE_STATS TStatMessage(const FStatMessage& Other)
+	explicit inline TStatMessage(const FStatMessage& Other)
 		: NameAndInfo(Other.NameAndInfo)
 	{
 		// Reset data type and clear all fields.
@@ -920,7 +925,7 @@ struct TStatMessage
 	/**
 	* Clear any data type
 	*/
-	FORCEINLINE_STATS void Clear()
+	inline void Clear()
 	{
 		static_assert(sizeof(uint64) == DATA_SIZE / EnumCount, "Bad clear.");
 
@@ -933,7 +938,7 @@ struct TStatMessage
 	/**
 	* Payload retrieval and setting methods
 	*/
-	FORCEINLINE_STATS int64& GetValue_int64(typename TEnum::Type Index)
+	inline int64& GetValue_int64(typename TEnum::Type Index)
 	{
 		static_assert(sizeof(int64) <= DATA_SIZE && alignof(int64) <= DATA_ALIGN, "Bad data for stat message.");
 		checkStats(NameAndInfo.GetField<EStatDataType>() == EStatDataType::ST_int64);
@@ -941,7 +946,7 @@ struct TStatMessage
 		int64& Value = *((int64*)&StatData + (uint32)Index);
 		return Value;
 	}
-	FORCEINLINE_STATS int64 GetValue_int64(typename TEnum::Type Index) const
+	inline int64 GetValue_int64(typename TEnum::Type Index) const
 	{
 		checkStats(NameAndInfo.GetField<EStatDataType>() == EStatDataType::ST_int64);
 		checkStats(Index < EnumCount);
@@ -949,7 +954,7 @@ struct TStatMessage
 		return Value;
 	}
 
-	FORCEINLINE_STATS int64 GetValue_Duration(typename TEnum::Type Index) const
+	inline int64 GetValue_Duration(typename TEnum::Type Index) const
 	{
 		checkStats(NameAndInfo.GetFlag(EStatMetaFlags::IsCycle) && NameAndInfo.GetField<EStatDataType>() == EStatDataType::ST_int64);
 		checkStats(Index < EnumCount);
@@ -962,7 +967,7 @@ struct TStatMessage
 		return Value;
 	}
 
-	FORCEINLINE_STATS uint32 GetValue_CallCount(typename TEnum::Type Index) const
+	inline uint32 GetValue_CallCount(typename TEnum::Type Index) const
 	{
 		checkStats(NameAndInfo.GetFlag(EStatMetaFlags::IsPackedCCAndDuration) && NameAndInfo.GetFlag(EStatMetaFlags::IsCycle) && NameAndInfo.GetField<EStatDataType>() == EStatDataType::ST_int64);
 		checkStats(Index < EnumCount);
@@ -970,7 +975,7 @@ struct TStatMessage
 		return Value;
 	}
 
-	FORCEINLINE_STATS double& GetValue_double(typename TEnum::Type Index)
+	inline double& GetValue_double(typename TEnum::Type Index)
 	{
 		static_assert(sizeof(double) <= DATA_SIZE && alignof(double) <= DATA_ALIGN, "Bad data for stat message.");
 		checkStats(Index < EnumCount);
@@ -979,7 +984,7 @@ struct TStatMessage
 		return Value;
 	}
 
-	FORCEINLINE_STATS double GetValue_double(typename TEnum::Type Index) const
+	inline double GetValue_double(typename TEnum::Type Index) const
 	{
 		checkStats(NameAndInfo.GetField<EStatDataType>() == EStatDataType::ST_double);
 		checkStats(Index < EnumCount);
@@ -987,12 +992,12 @@ struct TStatMessage
 		return Value;
 	}
 
-	FORCEINLINE_STATS FName GetShortName() const
+	UE_FORCEINLINE_HINT FName GetShortName() const
 	{
 		return NameAndInfo.GetShortName();
 	}
 
-	FORCEINLINE_STATS FString GetDescription() const
+	UE_FORCEINLINE_HINT FString GetDescription() const
 	{
 		return NameAndInfo.GetDescription();
 	}
@@ -1204,7 +1209,7 @@ protected:
 
 public:
 	/** Checks the TLS for a thread packet and if it isn't found, it makes a new one. **/
-	static FORCEINLINE_STATS FThreadStats* GetThreadStats()
+	static inline FThreadStats* GetThreadStats()
 	{
 		FThreadStats* Stats = (FThreadStats*)FPlatformTLS::GetTlsValue(TlsSlot);
 		if (!Stats)
@@ -1225,7 +1230,7 @@ public:
 	CORE_API bool DetectAndUpdateCurrentGameFrame();
 
 	/** Maintains the explicit flush. */
-	FORCEINLINE_STATS void UpdateExplicitFlush()
+	inline void UpdateExplicitFlush()
 	{
 		if (Packet.ThreadType != EThreadType::Other && bSawExplicitFlush)
 		{
@@ -1247,7 +1252,8 @@ public:
 	/** Checks the command line whether we want to enable collecting startup stats. */
 	static CORE_API void CheckForCollectingStartupStats();
 
-	FORCEINLINE_STATS void AddStatMessage(const FStatMessage& StatMessage)
+	UE_AUTORTFM_ALWAYS_OPEN
+	inline void AddStatMessage(const FStatMessage& StatMessage)
 	{
 		LLM_SCOPE(ELLMTag::Stats);
 		FStatMessageLock MessageLock(MemoryMessageScope);
@@ -1257,7 +1263,7 @@ public:
 protected:
 	/** Any non-clock operation with an ordinary payload. **/
 	template <typename TValue>
-	FORCEINLINE_STATS void AddMessageInner(FName InStatName, EStatOperation::Type InStatOperation, TValue Value, bool bIsCycle = false)
+	inline void AddMessageInner(FName InStatName, EStatOperation::Type InStatOperation, TValue Value, bool bIsCycle = false)
 	{
 		AddStatMessage(FStatMessage(InStatName, InStatOperation, Value, bIsCycle));
 
@@ -1282,7 +1288,8 @@ protected:
 	}
 
 	/** Clock operation. **/
-	FORCEINLINE_STATS void AddMessageInner(FName InStatName, EStatOperation::Type InStatOperation)
+	UE_AUTORTFM_ALWAYS_OPEN
+	inline void AddMessageInner(FName InStatName, EStatOperation::Type InStatOperation)
 	{
 		checkStats((InStatOperation == EStatOperation::CycleScopeStart || InStatOperation == EStatOperation::CycleScopeEnd));
 
@@ -1331,7 +1338,7 @@ public:
 	}
 
 	/** Clock operation. **/
-	static FORCEINLINE_STATS void AddMessage(FName InStatName, EStatOperation::Type InStatOperation)
+	static inline void AddMessage(FName InStatName, EStatOperation::Type InStatOperation)
 	{
 		if (!InStatName.IsNone() && WillEverCollectData() && IsThreadingReady())
 		{
@@ -1341,22 +1348,12 @@ public:
 
 	/** Any non-clock operation with an ordinary payload. **/
 	template<typename TValue>
-	static FORCEINLINE_STATS void AddMessage(FName InStatName, EStatOperation::Type InStatOperation, TValue Value, bool bIsCycle = false)
+	static inline void AddMessage(FName InStatName, EStatOperation::Type InStatOperation, TValue Value, bool bIsCycle = false)
 	{
 		if (!InStatName.IsNone() && WillEverCollectData() && IsThreadingReady())
 		{
 			GetThreadStats()->AddMessageInner(InStatName, InStatOperation, Value, bIsCycle);
 		}
-	}
-
-	/** Pseudo-Memory operation. */
-	template<typename TValue>
-	UE_DEPRECATED(5.3, "Use Trace/MemoryInsights and/or LLM for memory profiling.")
-		FORCEINLINE_STATS void AddMemoryMessage(FName InStatName, TValue Value)
-	{
-#if UE_STATS_MEMORY_PROFILER_ENABLED
-		AddStatMessage(FStatMessage(InStatName, EStatOperation::Memory, Value, false));
-#endif //UE_STATS_MEMORY_PROFILER_ENABLED
 	}
 
 	/**
@@ -1366,51 +1363,51 @@ public:
 	static CORE_API void ExplicitFlush(bool DiscardCallstack = false);
 
 	/** Return true if we are currently collecting data **/
-	static FORCEINLINE_STATS bool IsCollectingData()
+	static UE_FORCEINLINE_HINT bool IsCollectingData()
 	{
 		return bPrimaryEnable;
 	}
-	static FORCEINLINE_STATS bool IsCollectingData(TStatId StatId)
+	static UE_FORCEINLINE_HINT bool IsCollectingData(TStatId StatId)
 	{
 		// we don't test StatId for nullptr here because we assume it is non-null. If it is nullptr, that indicates a problem with higher level code.
 		return !StatId.IsNone() && IsCollectingData();
 	}
 
 	/** Return true if we are currently collecting data **/
-	static FORCEINLINE_STATS bool WillEverCollectData()
+	static UE_FORCEINLINE_HINT bool WillEverCollectData()
 	{
 		return !bPrimaryDisableForever;
 	}
 
 	/** Return true if the threading is ready **/
-	static FORCEINLINE_STATS bool IsThreadingReady()
+	static UE_FORCEINLINE_HINT bool IsThreadingReady()
 	{
 		return FPlatformTLS::IsValidTlsSlot(TlsSlot);
 	}
 
 	/** Indicate that you would like the system to begin collecting data, if it isn't already collecting data. Think reference count. **/
-	static FORCEINLINE_STATS void PrimaryEnableAdd(int32 Value = 1)
+	static inline void PrimaryEnableAdd(int32 Value = 1)
 	{
 		PrimaryEnableCounter.Add(Value);
 		CheckEnable();
 	}
 
 	/** Indicate that you no longer need stat data, if nobody else needs stat data, then no stat data will be collected. Think reference count. **/
-	static FORCEINLINE_STATS void PrimaryEnableSubtract(int32 Value = 1)
+	static inline void PrimaryEnableSubtract(int32 Value = 1)
 	{
 		PrimaryEnableCounter.Subtract(Value);
 		CheckEnable();
 	}
 
 	/** Indicate that you no longer need stat data, forever. **/
-	static FORCEINLINE_STATS void PrimaryDisableForever()
+	static inline void PrimaryDisableForever()
 	{
 		bPrimaryDisableForever = true;
 		CheckEnable();
 	}
 
 	/** This is called before we start to change something that will invalidate. **/
-	static FORCEINLINE_STATS void PrimaryDisableChangeTagLockAdd(int32 Value = 1)
+	static inline void PrimaryDisableChangeTagLockAdd(int32 Value = 1)
 	{
 		PrimaryDisableChangeTagLock.Add(Value);
 		FPlatformMisc::MemoryBarrier();
@@ -1418,7 +1415,7 @@ public:
 	}
 
 	/** Indicate that you no longer need stat data, if nobody else needs stat data, then no stat data will be collected. Think reference count. **/
-	static FORCEINLINE_STATS void PrimaryDisableChangeTagLockSubtract(int32 Value = 1)
+	static inline void PrimaryDisableChangeTagLockSubtract(int32 Value = 1)
 	{
 		FPlatformMisc::MemoryBarrier();
 		PrimaryEnableUpdateNumber.Increment();
@@ -1427,7 +1424,7 @@ public:
 	}
 
 	/** Everytime primary enable changes, this number increases. This is used to determine full frames. **/
-	static FORCEINLINE_STATS int32 PrimaryDisableChangeTag()
+	static inline int32 PrimaryDisableChangeTag()
 	{
 		if (PrimaryDisableChangeTagLock.GetValue())
 		{
@@ -1438,7 +1435,7 @@ public:
 	}
 
 	/** Call this if something disrupts data gathering. For example when the render thread is killed, data is abandoned.**/
-	static FORCEINLINE_STATS void FrameDataIsIncomplete()
+	static inline void FrameDataIsIncomplete()
 	{
 		FPlatformMisc::MemoryBarrier();
 		PrimaryEnableUpdateNumber.Increment();
@@ -1446,14 +1443,14 @@ public:
 	}
 
 	/** Enables the raw stats mode. */
-	static FORCEINLINE_STATS void EnableRawStats() TSAN_SAFE
+	static inline void EnableRawStats() TSAN_SAFE
 	{
 		bIsRawStatsActive = true;
 		FPlatformMisc::MemoryBarrier();
 	}
 
 	/** Disables the raw stats mode. */
-	static FORCEINLINE_STATS void DisableRawStats() TSAN_SAFE
+	static inline void DisableRawStats() TSAN_SAFE
 	{
 		bIsRawStatsActive = false;
 		FPlatformMisc::MemoryBarrier();
@@ -1524,7 +1521,8 @@ public:
 	 * Pushes the specified stat onto the hierarchy for this thread. Starts
 	 * the timing of the cycles used
 	 */
-	FORCEINLINE_STATS void Start(TStatId InStatId, EStatFlags InStatFlags, bool bAlways = false, UE::FSourceLocation SourceLocation = UE::FSourceLocation::Current())
+	UE_AUTORTFM_ALWAYS_OPEN
+	inline void Start(TStatId InStatId, EStatFlags InStatFlags, bool bAlways = false, UE::FSourceLocation SourceLocation = UE::FSourceLocation::Current())
 	{
 		FMinimalName StatMinimalName = InStatId.GetMinimalName(EMemoryOrder::Relaxed);
 		if (StatMinimalName.IsNone())
@@ -1562,12 +1560,14 @@ public:
 		}
 	}
 
-	FORCEINLINE_STATS void Start(TStatId InStatId, bool bAlways = false, UE::FSourceLocation SourceLocation = UE::FSourceLocation::Current())
+	UE_AUTORTFM_ALWAYS_OPEN
+	UE_FORCEINLINE_HINT void Start(TStatId InStatId, bool bAlways = false, UE::FSourceLocation SourceLocation = UE::FSourceLocation::Current())
 	{
 		Start(InStatId, EStatFlags::None, bAlways, SourceLocation);
 	}
 
-	FORCEINLINE_STATS void StartTrace(const FName Name)
+	UE_AUTORTFM_ALWAYS_OPEN
+	inline void StartTrace(const FName Name)
 	{
 #if CPUPROFILERTRACE_ENABLED
 		if (UE_TRACE_CHANNELEXPR_IS_ENABLED(CpuChannel))
@@ -1578,7 +1578,8 @@ public:
 #endif
 	}
 
-	FORCEINLINE_STATS void StartTrace(const FName Name, const TCHAR* Desc)
+	UE_AUTORTFM_ALWAYS_OPEN
+	inline void StartTrace(const FName Name, const TCHAR* Desc)
 	{
 #if CPUPROFILERTRACE_ENABLED
 		if (UE_TRACE_CHANNELEXPR_IS_ENABLED(CpuChannel))
@@ -1592,7 +1593,8 @@ public:
 	/**
 	 * Stops the capturing and stores the result
 	 */
-	FORCEINLINE_STATS void Stop()
+	UE_AUTORTFM_ALWAYS_OPEN
+	inline void Stop()
 	{
 		if (EmittedEvent & NamedEvent)
 		{
@@ -1617,7 +1619,8 @@ public:
 	/**
 	 * Stops the capturing and stores the result and resets the stat id.
 	 */
-	FORCEINLINE_STATS void StopAndResetStatId()
+	UE_AUTORTFM_ALWAYS_OPEN
+	inline void StopAndResetStatId()
 	{
 		Stop();
 		StatId = NAME_None;
@@ -1636,16 +1639,13 @@ public:
 	 * Pushes the specified stat onto the hierarchy for this thread. Starts
 	 * the timing of the cycles used
 	 */
-	FORCEINLINE_STATS FScopeCycleCounter(TStatId StatId, EStatFlags StatFlags, bool bAlways = false, UE::FSourceLocation SourceLocation = UE::FSourceLocation::Current())
+	inline FScopeCycleCounter(TStatId StatId, EStatFlags StatFlags, bool bAlways = false, UE::FSourceLocation SourceLocation = UE::FSourceLocation::Current())
 	{
-		UE_AUTORTFM_OPEN
-		{
-			Start(StatId, StatFlags, bAlways, SourceLocation);
-		};
+		Start(StatId, StatFlags, bAlways, SourceLocation);
 		AutoRTFM::PushOnAbortHandler(this, [this]() { this->Stop(); });
 	}
 
-	FORCEINLINE_STATS FScopeCycleCounter(TStatId StatId, bool bAlways = false, UE::FSourceLocation SourceLocation = UE::FSourceLocation::Current())
+	UE_FORCEINLINE_HINT FScopeCycleCounter(TStatId StatId, bool bAlways = false, UE::FSourceLocation SourceLocation = UE::FSourceLocation::Current())
 		: FScopeCycleCounter(StatId, EStatFlags::None, bAlways, SourceLocation)
 	{
 	}
@@ -1653,22 +1653,19 @@ public:
 	/**
 	 * Updates the stat with the time spent
 	 */
-	FORCEINLINE_STATS ~FScopeCycleCounter()
+	inline ~FScopeCycleCounter()
 	{
 		AutoRTFM::PopOnAbortHandler(this);
-		UE_AUTORTFM_OPEN
-		{
-			Stop();
-		};
+		Stop();
 	}
 
 };
 
-FORCEINLINE void StatsPrimaryEnableAdd(int32 Value = 1)
+UE_FORCEINLINE_HINT void StatsPrimaryEnableAdd(int32 Value = 1)
 {
 	FThreadStats::PrimaryEnableAdd(Value);
 }
-FORCEINLINE void StatsPrimaryEnableSubtract(int32 Value = 1)
+UE_FORCEINLINE_HINT void StatsPrimaryEnableSubtract(int32 Value = 1)
 {
 	FThreadStats::PrimaryEnableSubtract(Value);
 }
@@ -1704,14 +1701,14 @@ class FStartupMessages
 	friend class FStatsThread;
 
 	TArray64<FStatMessage> DelayedMessages;
-	FTransactionallySafeCriticalSection CriticalSection;
+	FCriticalSection CriticalSection;
 
 public:
 	/** Adds a thread metadata. */
-	CORE_API void AddThreadMetadata(const FName InThreadFName, uint32 InThreadID);
+	AUTORTFM_DISABLE CORE_API void AddThreadMetadata(const FName InThreadFName, uint32 InThreadID);
 
 	/** Adds a regular metadata. */
-	CORE_API void AddMetadata(FName InStatName, const TCHAR* InStatDesc, const char* InGroupName, const char* InGroupCategory, const TCHAR* InGroupDesc, bool bShouldClearEveryFrame, EStatDataType::Type InStatType, bool bCycleStat, bool bSortByName, FPlatformMemory::EMemoryCounterRegion InMemoryRegion = FPlatformMemory::MCR_Invalid);
+	AUTORTFM_DISABLE CORE_API void AddMetadata(FName InStatName, const TCHAR* InStatDesc, const char* InGroupName, const char* InGroupCategory, const TCHAR* InGroupDesc, bool bShouldClearEveryFrame, EStatDataType::Type InStatType, bool bCycleStat, bool bSortByName, FPlatformMemory::EMemoryCounterRegion InMemoryRegion = FPlatformMemory::MCR_Invalid);
 
 	/** Access the singleton. */
 	CORE_API static FStartupMessages& Get();
@@ -1781,13 +1778,13 @@ struct FThreadSafeStaticStatBase
 {
 protected:
 	mutable TAtomic<const TStatIdData*> HighPerformanceEnable { nullptr };
-	CORE_API const TStatIdData* DoSetup(FName InStatName, const TCHAR* InStatDesc, const char* InGroupName, const char* InGroupCategory, const TCHAR* InGroupDesc, bool bDefaultEnable, bool bShouldClearEveryFrame, EStatDataType::Type InStatType, bool bCycleStat, bool bSortByName, FPlatformMemory::EMemoryCounterRegion InMemoryRegion) const;
+	AUTORTFM_OPEN CORE_API const TStatIdData* DoSetup(FName InStatName, const TCHAR* InStatDesc, const char* InGroupName, const char* InGroupCategory, const TCHAR* InGroupDesc, bool bDefaultEnable, bool bShouldClearEveryFrame, EStatDataType::Type InStatType, bool bCycleStat, bool bSortByName, FPlatformMemory::EMemoryCounterRegion InMemoryRegion) const;
 };
 
 template<class TStatData, bool TCompiledIn>
 struct FThreadSafeStaticStatInner : public FThreadSafeStaticStatBase
 {
-	FORCEINLINE_STATS TStatId GetStatId() const
+	inline TStatId GetStatId() const
 	{
 		const TStatIdData* LocalHighPerformanceEnable = HighPerformanceEnable.Load(EMemoryOrder::Relaxed);
 		if (!LocalHighPerformanceEnable)
@@ -1809,7 +1806,7 @@ struct FThreadSafeStaticStatInner : public FThreadSafeStaticStatBase
 		return TStatId(LocalHighPerformanceEnable);
 	}
 
-	FORCEINLINE FName GetStatFName() const
+	UE_FORCEINLINE_HINT FName GetStatFName() const
 	{
 		return GetStatId().GetName();
 	}
@@ -1846,12 +1843,12 @@ struct FDynamicStat : public FThreadSafeStaticStatBase
 		);
 	}
 
-	FORCEINLINE_STATS TStatId GetStatId() const
+	UE_FORCEINLINE_HINT TStatId GetStatId() const
 	{
 		return TStatId(HighPerformanceEnable.Load(EMemoryOrder::Relaxed));
 	}
 
-	FORCEINLINE FName GetStatFName() const
+	UE_FORCEINLINE_HINT FName GetStatFName() const
 	{
 		return GetStatId().GetName();
 	}
@@ -1860,11 +1857,11 @@ struct FDynamicStat : public FThreadSafeStaticStatBase
 template<class TStatData>
 struct FThreadSafeStaticStatInner<TStatData, false>
 {
-	FORCEINLINE TStatId GetStatId()
+	UE_FORCEINLINE_HINT TStatId GetStatId()
 	{
 		return TStatId();
 	}
-	FORCEINLINE FName GetStatFName() const
+	UE_FORCEINLINE_HINT FName GetStatFName() const
 	{
 		return FName();
 	}
@@ -1880,7 +1877,7 @@ struct FThreadSafeStaticStat : public FThreadSafeStaticStatInner<TStatData, TSta
 		//Those macros are guarded for the stats collection to be active which prevented the registration of the stat group.
 		//It was not possible to activate the stat group unless another was already active.
 		//Most groups are registered when a FScopeCycleCounter is declared as GetStatId is called as the constructor parameter.
-		FThreadSafeStaticStatInner<TStatData, TStatData::TGroup::CompileTimeEnable>::GetStatId();
+		FThreadSafeStaticStatInner<TStatData, TStatData::TGroup::CompileTimeEnable>::GetStatId(); //-V530
 	}
 };
 

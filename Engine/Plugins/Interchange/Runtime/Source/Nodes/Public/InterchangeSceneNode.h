@@ -31,6 +31,7 @@ namespace UE
 			static UE_API const FString& GetLayerNamesKey();
 			static UE_API const FString& GetTagsKey();
 			static UE_API const FString& GetCurveAnimationTypesKey();
+			static UE_API const FString& GetComponentUidsKey();
 		};
 
 	}//ns Interchange
@@ -288,6 +289,30 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Node | Joint")
 	UE_API bool GetAnimationCurveTypeForCurveName(const FString& CurveName, EInterchangeAnimationPayLoadType& OutCurveAnimationType) const;
 
+	/** Sets the Global Transformation Matrix used for T0 rebinding.*/
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Node | Joint")
+	UE_API bool SetCustomGlobalMatrixForT0Rebinding(const FMatrix& AttributeValue);
+
+	/** Gets the Global Transformation Matrix used for T0 rebinding.*/
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Node | Joint")
+	UE_API bool GetCustomGlobalMatrixForT0Rebinding(FMatrix& AttributeValue) const;
+
+
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Scene | Component")
+	UE_API bool AddComponentUid(const FString& ComponentUid);
+
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Scene | Component")
+	UE_API void GetComponentUids(TArray<FString>& OutComponentUids) const;
+
+
+	/** Sets IsSceneRootNode, which indicates if the SceneNode is a Scene Root Node. */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Scene | Component")
+	UE_API bool SetCustomIsSceneRoot(const bool& IsSceneRoot);
+
+	/** Gets IsSceneRoot, which indicates if the SceneNode is a Scene Root Node. */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Scene | Component")
+	UE_API bool GetCustomIsSceneRoot(bool& IsSceneRoot) const;
+
 private:
 
 	UE_API bool GetGlobalTransformInternal(const UE::Interchange::FAttributeKey LocalTransformKey
@@ -343,8 +368,17 @@ private:
 	//A scene node can have Attributes defining Curves. (Mostly used for tracking Custom Attributes' Animation Types).
 	UE::Interchange::TMapAttributeHelper<FString, EInterchangeAnimationPayLoadType> CurveAnimationTypes;
 
+	//A scene node can represent many special types
+	UE::Interchange::TArrayAttributeHelper<FString> ComponentUids;
+
 	//A scene node can reference an animation asset on top of base asset:
 	const UE::Interchange::FAttributeKey Macro_CustomAnimationAssetUidToPlayKey = UE::Interchange::FAttributeKey(TEXT("AnimationAssetUidToPlay"));
+
+	//Global Transform Matrix specifically used for T0 re-binding.
+	const UE::Interchange::FAttributeKey Macro_CustomGlobalMatrixForT0RebindingKey = UE::Interchange::FAttributeKey(TEXT("GlobalMatrixForT0Rebinding"));
+
+	//For storing flag in case SceneNode is a Scene Root Node.
+	const UE::Interchange::FAttributeKey Macro_CustomIsSceneRootKey = UE::Interchange::FAttributeKey(TEXT("IsSceneRoot"));
 
 	//mutable caches for global transforms
 	mutable TOptional<FTransform> CacheGlobalTransform;

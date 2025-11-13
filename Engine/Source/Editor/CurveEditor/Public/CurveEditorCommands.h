@@ -12,10 +12,12 @@
 
 class FUICommandInfo;
 
+UE_DECLARE_TCOMMANDS(class FCurveEditorCommands, CURVEEDITOR_API)
+
 /**
  * Defines commands for SCurveEditorPanel (and UnrealEd::SCurveEditor)
  */
-class CURVEEDITOR_API FCurveEditorCommands : public TCommands<FCurveEditorCommands>
+class FCurveEditorCommands : public TCommands<FCurveEditorCommands>
 {
 public:
 	FCurveEditorCommands()
@@ -75,6 +77,7 @@ public:
 	TSharedPtr<FUICommandInfo> SetPostInfinityExtrapConstant;
 
 	TSharedPtr<FUICommandInfo> SetAllTangentsVisibility;
+	TSharedPtr<FUICommandInfo> SetUserTangentsVisibility;
 	TSharedPtr<FUICommandInfo> SetSelectedKeysTangentVisibility;
 	TSharedPtr<FUICommandInfo> SetNoTangentsVisibility;
 
@@ -126,12 +129,6 @@ public:
 	TSharedPtr<FUICommandInfo> TranslateSelectedKeysRight;
 
 	// Time Management
-	TSharedPtr<FUICommandInfo> StepToNextKey;
-	TSharedPtr<FUICommandInfo> StepToPreviousKey;
-	TSharedPtr<FUICommandInfo> StepForward;
-	TSharedPtr<FUICommandInfo> StepBackward;
-	TSharedPtr<FUICommandInfo> JumpToStart;
-	TSharedPtr<FUICommandInfo> JumpToEnd;
 	TSharedPtr<FUICommandInfo> ScrubTime;
 
 	// Selection Range
@@ -140,5 +137,5 @@ public:
 	TSharedPtr< FUICommandInfo > ClearSelectionRange;
 
 public:
-	virtual void RegisterCommands() override;
+	CURVEEDITOR_API virtual void RegisterCommands() override;
 };

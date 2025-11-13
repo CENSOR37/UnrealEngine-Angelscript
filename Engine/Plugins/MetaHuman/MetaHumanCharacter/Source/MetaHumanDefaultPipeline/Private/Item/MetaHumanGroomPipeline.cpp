@@ -93,12 +93,24 @@ void UMetaHumanGroomPipeline::AssembleItem(
 	const FMetaHumanGroomPipelineBuildOutput& GroomBuildOutput = BuildOutput.Get<FMetaHumanGroomPipelineBuildOutput>();
 	const FMetaHumanGroomPipelineAssemblyInput& GroomAssemblyInput = AssemblyInput.Get<FMetaHumanGroomPipelineAssemblyInput>();
 
+	FMetaHumanAssemblyOutput AssemblyOutput;
+	FMetaHumanInstanceParameterOutput InstanceParameterOutput;
+
+	FMetaHumanGroomPipelineAssemblyOutput& GroomAssemblyOutput = AssemblyOutput.PipelineAssemblyOutput.InitializeAs<FMetaHumanGroomPipelineAssemblyOutput>();
+
+	if (!GroomBuildOutput.bRequiresBinding)
+	{
+		// This groom is already into the skin material and doesn't need a binding
+		OnComplete.ExecuteIfBound(MoveTemp(AssemblyOutput));
+		return;
+	}
+
 	const TObjectPtr<UGroomBindingAsset>* GroomBindingPtr = GroomBuildOutput.Bindings.FindByPredicate(
-		[TargetMesh = GroomAssemblyInput.TargetMesh](const TObjectPtr<UGroomBindingAsset>& Binding)
-		{
-			return Binding
-				&& TargetMesh == Binding->GetTargetSkeletalMesh();
-		});
+	[TargetMesh = GroomAssemblyInput.TargetMesh](const TObjectPtr<UGroomBindingAsset>& Binding)
+	{
+		return Binding
+			&& TargetMesh == Binding->GetTargetSkeletalMesh();
+	});
 
 	if (!GroomBindingPtr)
 	{
@@ -107,14 +119,12 @@ void UMetaHumanGroomPipeline::AssembleItem(
 		return;
 	}
 
-	FMetaHumanAssemblyOutput AssemblyOutput;
-	FMetaHumanInstanceParameterOutput InstanceParameterOutput;
-
-	FMetaHumanGroomPipelineAssemblyOutput& GroomAssemblyOutput = AssemblyOutput.PipelineAssemblyOutput.InitializeAs<FMetaHumanGroomPipelineAssemblyOutput>();
 	GroomAssemblyOutput.Binding = *GroomBindingPtr;
 
 	// TODO: Could initialise this only if there are parameters
 	FMetaHumanGroomPipelineParameterContext& ParameterContext = InstanceParameterOutput.ParameterContext.InitializeAs<FMetaHumanGroomPipelineParameterContext>();
+
+	TSet<FName> UsedMaterialNames;
 
 	if (GroomAssemblyOutput.Binding)
 	{
@@ -187,7 +197,43 @@ void UMetaHumanGroomPipeline::AssembleItem(
 				
 				if (bNewMaterial)
 				{
-					AssemblyOutput.Metadata.Emplace(AssemblyMaterial, TEXT("Grooms"), AssemblyMaterial->GetName());
+					FString StrippedMaterialName;
+					{
+						StrippedMaterialName = AssemblyMaterial->GetName();
+						
+						constexpr FStringView PrefixMID = TEXTVIEW("MID_");
+						constexpr FStringView PrefixMI = TEXTVIEW("MI_");
+
+						// UMaterialInstanceDynamic::Create, called above, adds "MID_" to the front 
+						// of the parent material name, so a well named Material Instance Constant
+						// will end up as "MID_MI_...".
+						//
+						// This code aims to strip both of these prefixes.
+
+						if (StrippedMaterialName.StartsWith(PrefixMID))
+						{
+							StrippedMaterialName = StrippedMaterialName.RightChop(PrefixMID.Len());
+						}
+
+						if (StrippedMaterialName.StartsWith(PrefixMI))
+						{
+							StrippedMaterialName = StrippedMaterialName.RightChop(PrefixMI.Len());
+						}
+					}
+
+					FName GeneratedName = FName(FString::Format(TEXT("MI_{0}_{1}"), 
+						{ BaseItemPath.GetPathEntry(BaseItemPath.GetNumPathEntries() - 1).ToAssetNameString(), StrippedMaterialName }));
+
+					// Start with no number, then increment if there's a collision
+					GeneratedName.SetNumber(0);
+
+					while (UsedMaterialNames.Contains(GeneratedName))
+					{
+						GeneratedName.SetNumber(GeneratedName.GetNumber() + 1);
+					}
+					UsedMaterialNames.Add(GeneratedName);
+
+					AssemblyOutput.Metadata.Emplace(AssemblyMaterial, TEXT("Grooms"), GeneratedName.ToString());
 					AssemblyMaterial->Rename(nullptr, OuterForGeneratedObjects);
 				}
 				ParameterContext.MaterialSlotToMaterialInstance.Add(GroupMaterial.SlotName, AssemblyMaterialDynamic);
@@ -232,11 +278,6 @@ TNotNull<const UMetaHumanCharacterPipelineSpecification*> UMetaHumanGroomPipelin
 
 void UMetaHumanGroomPipeline::ApplyGroomAssemblyOutputToGroomComponent(const FMetaHumanGroomPipelineAssemblyOutput& GroomAssemblyOutput, UGroomComponent* GroomComponent)
 {
-	const bool bTemporaryEnableStrands = GroomComponent->bUseCards;
-	if (bTemporaryEnableStrands)
-	{
-		GroomComponent->SetUseCards(false);		
-	}
 	GroomComponent->SetGroomAsset(GroomAssemblyOutput.Binding ? GroomAssemblyOutput.Binding->GetGroom() : nullptr, GroomAssemblyOutput.Binding);
 
 	GroomComponent->EmptyOverrideMaterials();
@@ -248,9 +289,5 @@ void UMetaHumanGroomPipeline::ApplyGroomAssemblyOutputToGroomComponent(const FMe
 			GroomComponent->SetMaterial(MaterialIndex, OverrideMaterial.Value);
 		}
 	}
-	if (bTemporaryEnableStrands)
-	{
-		GroomComponent->GetWorld()->SendAllEndOfFrameUpdates();
-		GroomComponent->SetUseCards(true);
-	}
 }
+

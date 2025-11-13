@@ -15,8 +15,12 @@ TSharedPtr<IWaveformTransformationRenderer> FWaveformTransformationRenderLayerFa
 
 	if (Instantiator)
 	{
-		Instantiator->CheckCallable();
 		OutRenderer = (*Instantiator)();
+
+		if (OutRenderer)
+		{
+			OutRenderer->SetWaveformTransformation(InTransformationToRender);
+		}
 	}
 
 	return OutRenderer;
@@ -28,7 +32,9 @@ TSharedPtr<IWaveformTransformationRenderer> FWaveformTransformationRenderLayerFa
 
 	if (OutRenderer)
 	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		OutRenderer->SetPropertyHandles(TransformationsProperties);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	return OutRenderer;

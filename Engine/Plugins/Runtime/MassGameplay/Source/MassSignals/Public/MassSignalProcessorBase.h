@@ -7,6 +7,7 @@
 #include "MassSignalTypes.h"
 #include "Containers/StaticArray.h"
 #include "Misc/TransactionallySafeRWLock.h"
+#include "MassEntityQuery.h"
 #include "MassSignalProcessorBase.generated.h"
 
 #define UE_API MASSSIGNALS_API
@@ -37,7 +38,7 @@ protected:
 	 * @param Context is the execution context to be passed when executing the lambdas
 	 * @param EntitySignals Look up to retrieve for each entities their raised signal via GetSignalsForEntity
 	 */
-	 UE_API virtual void SignalEntities(FMassEntityManager& EntityManager, FMassExecutionContext& Context, FMassSignalNameLookup& EntitySignals) PURE_VIRTUAL(UMassSignalProcessorBase::SignalEntities, );
+	 virtual void SignalEntities(FMassEntityManager& EntityManager, FMassExecutionContext& Context, FMassSignalNameLookup& EntitySignals) PURE_VIRTUAL(UMassSignalProcessorBase::SignalEntities, );
 
 	/**
 	 * Callback that is being called when new signal is raised

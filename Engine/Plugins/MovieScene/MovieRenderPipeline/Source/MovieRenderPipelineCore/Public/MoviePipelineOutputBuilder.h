@@ -5,13 +5,15 @@
 #include "MovieRenderPipelineDataTypes.h"
 #include "Containers/Queue.h"
 
+#define UE_API MOVIERENDERPIPELINECORE_API
+
 // Forward Declares
 struct FImagePixelData;
 class UMoviePipeline;
 
 
 
-class MOVIERENDERPIPELINECORE_API FMoviePipelineOutputMerger : public MoviePipeline::IMoviePipelineOutputMerger
+class FMoviePipelineOutputMerger : public MoviePipeline::IMoviePipelineOutputMerger
 {
 public:
 	FMoviePipelineOutputMerger(UMoviePipeline* InOwningMoviePipeline)
@@ -20,10 +22,10 @@ public:
 	}
 
 public:
-	virtual FMoviePipelineMergerOutputFrame& QueueOutputFrame_GameThread(const FMoviePipelineFrameOutputState& CachedOutputState) override;
-	virtual void OnCompleteRenderPassDataAvailable_AnyThread(TUniquePtr<FImagePixelData>&& InData) override;
-	virtual void OnSingleSampleDataAvailable_AnyThread(TUniquePtr<FImagePixelData>&& InData) override;
-	virtual void AbandonOutstandingWork() override;
+	UE_API virtual FMoviePipelineMergerOutputFrame& QueueOutputFrame_GameThread(const FMoviePipelineFrameOutputState& CachedOutputState) override;
+	UE_API virtual void OnCompleteRenderPassDataAvailable_AnyThread(TUniquePtr<FImagePixelData>&& InData) override;
+	UE_API virtual void OnSingleSampleDataAvailable_AnyThread(TUniquePtr<FImagePixelData>&& InData) override;
+	UE_API virtual void AbandonOutstandingWork() override;
 	virtual int32 GetNumOutstandingFrames() const override { return PendingData.Num(); }
 
 public:
@@ -32,11 +34,12 @@ private:
 	/** The Movie Pipeline that owns us. */
 	TWeakObjectPtr<UMoviePipeline> WeakMoviePipeline;
 
-	/** Data that is expected but not fully available yet. */
-	TMap<FMoviePipelineFrameOutputState, FMoviePipelineMergerOutputFrame> PendingData;
+	/** Data that is expected but not fully available yet. Sorted by frame number. */
+	TSortedMap<FMoviePipelineFrameOutputState, FMoviePipelineMergerOutputFrame> PendingData;
 
 	/** Mutex that protects adding/updating/removing from ActiveData */
 	FCriticalSection ActiveDataMutex;
 };
 
 
+#undef UE_API

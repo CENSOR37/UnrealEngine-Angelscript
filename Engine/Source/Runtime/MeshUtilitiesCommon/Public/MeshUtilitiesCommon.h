@@ -51,7 +51,7 @@ struct FIndexAndZ
 /** Sorting function for vertex Z/index pairs. */
 struct FCompareIndexAndZ
 {
-	FORCEINLINE bool operator()(FIndexAndZ const& A, FIndexAndZ const& B) const { return A.Z < B.Z; }
+	inline bool operator()(FIndexAndZ const& A, FIndexAndZ const& B) const { return A.Z < B.Z; }
 };
 
 /**
@@ -94,4 +94,33 @@ namespace TriangleUtilities
 		float DotProduct = FVector3f::DotProduct(E1, E2);
 		return FMath::Acos(DotProduct);
 	}
+}
+
+/**
+ *	[Frisvad 2012, "Building an Orthonormal Basis from a 3D Unit Vector Without Normalization"]
+ */
+inline FMatrix44f GetTangentBasisFrisvad(FVector3f TangentZ)
+{
+	FVector3f TangentX;
+	FVector3f TangentY;
+
+	if (TangentZ.Z < -0.9999999f)
+	{
+		TangentX = FVector3f(0, -1, 0);
+		TangentY = FVector3f(-1, 0, 0);
+	}
+	else
+	{
+		float A = 1.0f / (1.0f + TangentZ.Z);
+		float B = -TangentZ.X * TangentZ.Y * A;
+		TangentX = FVector3f(1.0f - TangentZ.X * TangentZ.X * A, B, -TangentZ.X);
+		TangentY = FVector3f(B, 1.0f - TangentZ.Y * TangentZ.Y * A, -TangentZ.Y);
+	}
+
+	FMatrix44f LocalBasis;
+	LocalBasis.SetIdentity();
+	LocalBasis.SetAxis(0, TangentX);
+	LocalBasis.SetAxis(1, TangentY);
+	LocalBasis.SetAxis(2, TangentZ);
+	return LocalBasis;
 }

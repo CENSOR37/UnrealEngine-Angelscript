@@ -38,6 +38,8 @@
 #include "MuT/ASTOpImagePlainColor.h"
 #include "MuT/ASTOpImageDisplace.h"
 #include "MuT/ASTOpImageInvert.h"
+#include "MuT/ASTOpMaterialBreak.h"
+#include "MuT/ASTOpMaterialBreakImageParameter.h"
 #include "MuT/ASTOpMeshExtractLayoutBlocks.h"
 #include "MuT/ASTOpMeshFormat.h"
 #include "MuT/ASTOpMeshProject.h"
@@ -59,11 +61,13 @@
 #include "MuT/NodeImageConditional.h"
 #include "MuT/NodeImageConstant.h"
 #include "MuT/NodeImageFormat.h"
+#include "MuT/NodeImageFromMaterialParameter.h"
 #include "MuT/NodeImageInterpolate.h"
 #include "MuT/NodeImageInvert.h"
 #include "MuT/NodeImageLayer.h"
 #include "MuT/NodeImageLayerColour.h"
 #include "MuT/NodeImageLuminance.h"
+#include "MuT/NodeImageMaterialBreak.h"
 #include "MuT/NodeImageMipmap.h"
 #include "MuT/NodeImageMultiLayer.h"
 #include "MuT/NodeImageNormalComposite.h"
@@ -83,7 +87,7 @@
 #include "MuT/TablePrivate.h"
 
 
-namespace mu
+namespace UE::Mutable::Private
 {
 
 	void CodeGenerator::GenerateImage(const FImageGenerationOptions& Options, FImageGenerationResult& Result, const NodeImagePtrConst& Untyped)
@@ -134,6 +138,8 @@ namespace mu
 		case Node::EType::ImageVariation: GenerateImage_Variation(Options, Result, static_cast<const NodeImageVariation*>(Node)); break;
 		case Node::EType::ImageNormalComposite: GenerateImage_NormalComposite(Options, Result, static_cast<const NodeImageNormalComposite*>(Node)); break;
 		case Node::EType::ImageTransform: GenerateImage_Transform(Options, Result, static_cast<const NodeImageTransform*>(Node)); break;
+		case Node::EType::ImageMaterialBreak: GenerateImage_MaterialBreak(Options, Result, static_cast<const NodeImageMaterialBreak*>(Node)); break;
+		case Node::EType::ImageFromMaterialParameter: GenerateImage_FromMaterialParameter(Options, Result, static_cast<const NodeImageFromMaterialParameter*>(Node)); break;
 		default: check(false);
 		}
 
@@ -144,6 +150,68 @@ namespace mu
 		}
 	}
 
+
+	void CodeGenerator::GenerateCrop(const FImageGenerationOptions& Options, FImageGenerationResult& Result, const NodeImage& InNode)
+	{
+		if (Options.ImageLayoutStrategy!= CompilerOptions::TextureLayoutStrategy::None && Options.LayoutToApply)
+		{
+			// We want to generate only a block from the image.
+
+			const FImageDesc ImageDesc = Result.op->GetImageDesc();
+			
+			FIntVector2 SourceImageSize(ImageDesc.m_size[0], ImageDesc.m_size[1]);
+
+			int32 BlockIndex = Options.LayoutToApply->FindBlock(Options.LayoutBlockId);
+			check( BlockIndex>=0 );
+
+			// Block in layout grid units
+			box< FIntVector2 > RectInCells;
+			RectInCells.min = Options.LayoutToApply->Blocks[BlockIndex].Min;
+			RectInCells.size = Options.LayoutToApply->Blocks[BlockIndex].Size;
+
+			FIntPoint grid = Options.LayoutToApply->GetGridSize();
+			grid[0] = FMath::Max(1, grid[0]);
+			grid[1] = FMath::Max(1, grid[1]);
+
+			// Transform to pixels
+			box< FIntVector2 > RectInPixels;
+			RectInPixels.min[0]  = (RectInCells.min[0]  * SourceImageSize[0]) / grid[0];
+			RectInPixels.min[1]  = (RectInCells.min[1]  * SourceImageSize[1]) / grid[1];
+			RectInPixels.size[0] = (RectInCells.size[0] * SourceImageSize[0]) / grid[0];
+			RectInPixels.size[1] = (RectInCells.size[1] * SourceImageSize[1]) / grid[1];
+
+			// Do we need to crop?
+			if (RectInPixels.min[0] != 0 || RectInPixels.min[1] != 0 || SourceImageSize[0] != RectInPixels.size[0] || SourceImageSize[1] != RectInPixels.size[1])
+			{
+				// See if the rect belongs to a single texture tile
+				FIntVector2 TileMin(RectInPixels.min[0] / SourceImageSize[0], RectInPixels.min[1] / SourceImageSize[1]);
+				FIntVector2 TileMax((RectInPixels.min[0]+ RectInPixels.size[0]-1) / SourceImageSize[0], (RectInPixels.min[1]+ RectInPixels.size[1]-1) / SourceImageSize[1]);
+
+				if (TileMin != TileMax)
+				{
+					// Blocks spaning multiple texture tiles are not supported.
+					// To implement them, assemble a series of instructions to crop and compose the necessary rects from each tile into the final image.
+					ensure(false);
+
+					// Log an error message
+					ErrorLog->Add("A layout block goes across different texture tiles. This is not supported yet.", ELMT_ERROR, InNode.GetMessageContext());
+				}
+				else
+				{
+					Ptr<ASTOpImageCrop> CropOp = new ASTOpImageCrop();
+					CropOp->Source = Result.op;
+					
+					// Bring the crop rect to tile 0,0
+					CropOp->Min[0] = RectInPixels.min[0] - TileMin[0] * SourceImageSize[0];
+					CropOp->Min[1] = RectInPixels.min[1] - TileMin[1] * SourceImageSize[1];
+					CropOp->Size[0] = RectInPixels.size[0];
+					CropOp->Size[1] = RectInPixels.size[1];
+					Result.op = CropOp;
+				}
+			}
+		}
+	}
+	
 
    void CodeGenerator::GenerateImage_Constant(const FImageGenerationOptions& Options, FImageGenerationResult& Result, const NodeImageConstant* InNode)
     {
@@ -192,61 +260,7 @@ namespace mu
 			Result.op = op;
 		}
 
-		if (Options.ImageLayoutStrategy!= CompilerOptions::TextureLayoutStrategy::None && Options.LayoutToApply)
-		{
-			// We want to generate only a block from the image.
-
-			FIntVector2 SourceImageSize(pImage->GetSizeX(), pImage->GetSizeY());
-
-			int32 BlockIndex = Options.LayoutToApply->FindBlock(Options.LayoutBlockId);
-			check( BlockIndex>=0 );
-
-			// Block in layout grid units
-			box< FIntVector2 > RectInCells;
-			RectInCells.min = Options.LayoutToApply->Blocks[BlockIndex].Min;
-			RectInCells.size = Options.LayoutToApply->Blocks[BlockIndex].Size;
-
-			FIntPoint grid = Options.LayoutToApply->GetGridSize();
-			grid[0] = FMath::Max(1, grid[0]);
-			grid[1] = FMath::Max(1, grid[1]);
-
-			// Transform to pixels
-			box< FIntVector2 > RectInPixels;
-			RectInPixels.min[0]  = (RectInCells.min[0]  * SourceImageSize[0]) / grid[0];
-			RectInPixels.min[1]  = (RectInCells.min[1]  * SourceImageSize[1]) / grid[1];
-			RectInPixels.size[0] = (RectInCells.size[0] * SourceImageSize[0]) / grid[0];
-			RectInPixels.size[1] = (RectInCells.size[1] * SourceImageSize[1]) / grid[1];
-
-			// Do we need to crop?
-			if (RectInPixels.min[0]!=0 || RectInPixels.min[1]!=0 || pImage->GetSizeX()!=RectInPixels.size[0] || pImage->GetSizeY()!=RectInPixels.size[1])
-			{
-				// See if the rect belongs to a single texture tile
-				FIntVector2 TileMin(RectInPixels.min[0] / SourceImageSize[0], RectInPixels.min[1] / SourceImageSize[1]);
-				FIntVector2 TileMax((RectInPixels.min[0]+ RectInPixels.size[0]-1) / SourceImageSize[0], (RectInPixels.min[1]+ RectInPixels.size[1]-1) / SourceImageSize[1]);
-
-				if (TileMin != TileMax)
-				{
-					// Blocks spaning multiple texture tiles are not supported.
-					// To implement them, assemble a series of instructions to crop and compose the necessary rects from each tile into the final image.
-					ensure(false);
-
-					// Log an error message
-					ErrorLog->Add("A layout block goes across different texture tiles. This is not supported yet.", ELMT_ERROR, InNode->GetMessageContext());
-				}
-				else
-				{
-					Ptr<ASTOpImageCrop> CropOp = new ASTOpImageCrop();
-					CropOp->Source = Result.op;
-					
-					// Bring the crop rect to tile 0,0
-					CropOp->Min[0] = RectInPixels.min[0] - TileMin[0] * SourceImageSize[0];
-					CropOp->Min[1] = RectInPixels.min[1] - TileMin[1] * SourceImageSize[1];
-					CropOp->Size[0] = RectInPixels.size[0];
-					CropOp->Size[1] = RectInPixels.size[1];
-					Result.op = CropOp;
-				}
-			}
-		}
+		GenerateCrop(Options, Result, *InNode);
     }
 
 
@@ -267,7 +281,7 @@ namespace mu
 				bool bParseOk = FGuid::Parse(Node->UID, op->Parameter.UID);
 				check(bParseOk);
 				op->Parameter.Type = EParameterType::Image;
-				op->Parameter.DefaultValue.Set<FParamAssetType>(Node->DefaultValue);
+				op->Parameter.DefaultValue.Set<FParamTextureType>(nullptr);
 
 				FirstPass.ParameterNodes.GenericParametersCache.Add(Node, op);
 			}
@@ -289,6 +303,7 @@ namespace mu
 		}
 
 		Result.op = op;
+		Result.Parameter = true;
     }
 
 
@@ -902,6 +917,7 @@ namespace mu
 			FImageGenerationResult BaseResult;
 			GenerateImage(Options, BaseResult, Node->Source);
 			fop->Source = BaseResult.op;
+			Result.Parameter = BaseResult.Parameter;
 		}
 
         Result.op = fop;
@@ -1079,11 +1095,10 @@ namespace mu
 	void CodeGenerator::GenerateImage_Resize(const FImageGenerationOptions& Options, FImageGenerationResult& Result, const NodeImageResize* Node)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(NodeImageResize);
-
-        Ptr<ASTOp> at;
-
+		
         // Source image
         Ptr<ASTOp> base;
+		bool bParameter = false;
         if (Node->Base )
         {
 			FImageGenerationOptions NewOptions = Options;
@@ -1096,7 +1111,8 @@ namespace mu
 
 			FImageGenerationResult BaseResult;
 			GenerateImage(NewOptions, BaseResult, Node->Base);
-			base = BaseResult.op;
+        	base = BaseResult.op;
+        	bParameter = BaseResult.Parameter;
         }
         else
         {
@@ -1111,13 +1127,13 @@ namespace mu
 			NewOp->Factor[0] = Node->SizeX;
 			NewOp->Factor[1] = Node->SizeY;
 			NewOp->Source = base;
-            at = NewOp;
+	        Result.op = NewOp;
         }
         else
         {
 			// Apply the layout block to the rect size
 			UE::Math::TIntVector2<int32> FinalImageSize = { int32(Node->SizeX), int32(Node->SizeY) };
-			if (Options.LayoutToApply)
+			if (Options.LayoutToApply && !bParameter)
 			{
 				int32 BlockIndex = Options.LayoutToApply->FindBlock(Options.LayoutBlockId);
 				check(BlockIndex >= 0);
@@ -1140,10 +1156,13 @@ namespace mu
 			ResizeOp->Size[0] = (uint16)FinalImageSize[0];
 			ResizeOp->Size[1] = (uint16)FinalImageSize[1];
 			ResizeOp->Source = base;
-            at = ResizeOp;
-        }
+        	Result.op = ResizeOp;
 
-        Result.op = at;
+        	if (bParameter)
+        	{
+        		GenerateCrop(Options, Result, *Node);
+        	}
+        }
     }
 
 
@@ -1863,6 +1882,42 @@ namespace mu
 
 				return ImageOp;
 			});
+	}
+
+
+	void CodeGenerator::GenerateImage_MaterialBreak(const FImageGenerationOptions& InOptions, FImageGenerationResult& Result, const NodeImageMaterialBreak* Node)
+	{
+		Ptr<ASTOpMaterialBreak> MaterialOp = new ASTOpMaterialBreak();
+
+		// Set the parameter name that this break node will generate
+		MaterialOp->ParameterName = Node->ParameterName;
+
+		// Generate Material Source
+		FMaterialGenerationResult MaterialSourceResult;
+		FMaterialGenerationOptions MaterialSourceOptions;
+		// Temporary fix
+		MaterialSourceOptions.ComponentId = InOptions.ComponentId;
+		MaterialSourceOptions.LODIndex = InOptions.LODIndex;
+		MaterialSourceOptions.ImageLayoutStrategy = InOptions.ImageLayoutStrategy;
+		MaterialSourceOptions.RectSize = InOptions.RectSize;
+		MaterialSourceOptions.LayoutBlockId = InOptions.LayoutBlockId;
+		MaterialSourceOptions.LayoutToApply = InOptions.LayoutToApply;
+
+		GenerateMaterial(MaterialSourceOptions, MaterialSourceResult, Node->MaterialSource);
+		MaterialOp->Material = MaterialSourceResult.op;
+		MaterialOp->Type = EOpType::IM_MATERIAL_BREAK;
+
+		Result.op = MaterialOp;
+	}
+
+
+	void CodeGenerator::GenerateImage_FromMaterialParameter(const FImageGenerationOptions& InOptions, FImageGenerationResult& Result, const NodeImageFromMaterialParameter* InNode)
+	{
+		Ptr<ASTOpImageFromMaterialParameter> ImageOp = new ASTOpImageFromMaterialParameter();
+		ImageOp->MaterialParameter = InOptions.MaterialParameter;
+		ImageOp->ParameterName = InNode->ImageParameterName;
+
+		Result.op = ImageOp;
 	}
 
 

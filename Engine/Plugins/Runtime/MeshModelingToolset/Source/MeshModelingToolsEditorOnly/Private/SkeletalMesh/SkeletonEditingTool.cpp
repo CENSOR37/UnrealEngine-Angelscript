@@ -23,8 +23,15 @@
 
 #include "SkeletalMesh/SkeletonTransformProxy.h"
 #include "TargetInterfaces/PrimitiveComponentBackedTarget.h"
+#include "TargetInterfaces/SkeletonProvider.h"
+#include "TargetInterfaces/SkeletonCommitter.h"
+#include "TargetInterfaces/SkeletalMeshBackedTarget.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SkeletonEditingTool)
 
 #define LOCTEXT_NAMESPACE "USkeletonEditingTool"
+
+IMPLEMENT_HIT_PROXY(HBoneHitProxy, HHitProxy)
 
 namespace SkeletonEditingTool
 {
@@ -70,7 +77,11 @@ bool USkeletonEditingToolBuilder::CanBuildTool(const FToolBuilderState& SceneSta
 
 const FToolTargetTypeRequirements& USkeletonEditingToolBuilder::GetTargetRequirements() const
 {
-	static const FToolTargetTypeRequirements TypeRequirements(UPrimitiveComponentBackedTarget::StaticClass());
+	static const FToolTargetTypeRequirements TypeRequirements({
+			UPrimitiveComponentBackedTarget::StaticClass(),
+			USkeletonProvider::StaticClass(),
+			USkeletonCommitter::StaticClass()
+			});
 	return TypeRequirements;
 }
 
@@ -103,18 +114,17 @@ void USkeletonEditingTool::Setup()
 {
 	Super::Setup();
 
-	const IPrimitiveComponentBackedTarget* TargetComponent = Cast<IPrimitiveComponentBackedTarget>(Target);
-	USkeletalMeshComponent* Component = Cast<USkeletalMeshComponent>(TargetComponent->GetOwnerComponent());
+	const IPrimitiveComponentBackedTarget* PrimitiveComponentTarget = Cast<IPrimitiveComponentBackedTarget>(Target);
+	ISkeletonCommitter* SkeletonCommitter = CastChecked<ISkeletonCommitter>(Target);
+	UPrimitiveComponent* Component = Cast<UPrimitiveComponent>(PrimitiveComponentTarget->GetOwnerComponent());
 
-	USkeletalMesh* SkeletalMesh = Component ? Component->GetSkeletalMeshAsset() : nullptr;
-	if (!SkeletalMesh)
+	if (ISkeletalMeshBackedTarget* SkeletalMeshBackedTarget = Cast<ISkeletalMeshBackedTarget>(Target))
 	{
-		return;
+		// Used to get bone draw size, optional
+		WeakMesh = SkeletalMeshBackedTarget->GetSkeletalMesh();
 	}
-
-	WeakMesh = SkeletalMesh;
-
-	SetupModifier(SkeletalMesh);
+	
+	SetupModifier(SkeletonCommitter);
 	SetupPreviewMesh();
 	SetupProperties();
 	SetupBehaviors();
@@ -129,17 +139,10 @@ void USkeletonEditingTool::Setup()
 	}
 }
 
-void USkeletonEditingTool::SetupModifier(USkeletalMesh* InSkeletalMesh)
+void USkeletonEditingTool::SetupModifier(ISkeletonCommitter* InCommitter)
 {
-	if (InSkeletalMesh)
-	{
-		Modifier = NewObject<USkeletonModifier>(this);
-		Modifier->SetSkeletalMesh(InSkeletalMesh);
-	}
-	else
-	{
-		Modifier = nullptr;
-	}
+	Modifier = NewObject<USkeletonModifier>(this);
+	InCommitter->SetupSkeletonModifier(Modifier);
 }
 
 void USkeletonEditingTool::SetupPreviewMesh()
@@ -207,7 +210,12 @@ void USkeletonEditingTool::SetupBehaviors()
 	AddInputBehavior(ClickDragBehavior);
 }
 
-void USkeletonEditingTool::SetupGizmo(USkeletalMeshComponent* InComponent)
+TScriptInterface<ITransformGizmoSource> USkeletonEditingTool::BuildTransformSource() 
+{
+	return nullptr;
+}
+
+void USkeletonEditingTool::SetupGizmo(USceneComponent* InComponent)
 {
 	if (!GizmoContext.IsValid() || !InComponent)
 	{
@@ -241,7 +249,7 @@ void USkeletonEditingTool::SetupGizmo(USkeletalMeshComponent* InComponent)
 	};
 
 	// create gizmo
-	GizmoWrapper = GizmoContext->GetNewWrapper(GetToolManager(), this, NewTarget);
+	GizmoWrapper = GizmoContext->GetNewWrapper(GetToolManager(), this, NewTarget, BuildTransformSource());
 	if (GizmoWrapper)
 	{
 		GizmoWrapper->Component = InComponent;
@@ -276,7 +284,7 @@ void USkeletonEditingTool::SetupWatchers()
 			UpdateGizmo();
 			if (NeedsNotification())
 			{
-				GetNotifier().Notify(InBoneNames, ESkeletalMeshNotifyType::BonesSelected);
+				GetNotifier()->Notify(InBoneNames, ESkeletalMeshNotifyType::BonesSelected);
 			}
 		},
 		this->Selection
@@ -301,9 +309,9 @@ void USkeletonEditingTool::SetupComponentsSelection()
 	SelectionMechanic->SetMarqueeSelectionUpdateType(EMarqueeSelectionUpdateType::OnRelease);
 	SelectionMechanic->Properties->bDisplayPolygroupReliantControls = false;
 
-	SelectionMechanic->Properties->bSelectVertices = true;
+	SelectionMechanic->Properties->bSelectVertices = false;
 	SelectionMechanic->Properties->bSelectEdges = false;
-	SelectionMechanic->Properties->bSelectFaces = false;
+	SelectionMechanic->Properties->bSelectFaces = true;
 	SelectionMechanic->SetShowSelectableCorners(true);
 
 	// adjust selection rendering for this context
@@ -408,13 +416,14 @@ void USkeletonEditingTool::Shutdown(EToolShutdownType ShutdownType)
 	if (ShutdownType == EToolShutdownType::Accept)
 	{
 		GetToolManager()->BeginUndoTransaction(LOCTEXT("SkeletonEditingTool", "Commit Skeleton Editing"));
-		Modifier->CommitSkeletonToSkeletalMesh();
+		ISkeletonCommitter* SkeletonCommitter = CastChecked<ISkeletonCommitter>(Target);
+		SkeletonCommitter->CommitSkeletonModifier(Modifier);
 		GetToolManager()->EndUndoTransaction();
 
 		// to force to refresh the tree
 		if (NeedsNotification())
 		{
-			GetNotifier().Notify({}, ESkeletalMeshNotifyType::BonesAdded);
+			GetNotifier()->Notify({}, ESkeletalMeshNotifyType::BonesAdded);
 		}
 	}
 	
@@ -591,8 +600,8 @@ void USkeletonEditingTool::RegisterPasteAction(FInteractiveToolActionSet& InOutA
 
 				if (NeedsNotification())
 				{
-					GetNotifier().Notify(NewBones, ESkeletalMeshNotifyType::HierarchyChanged);
-					GetNotifier().Notify(NewBones, ESkeletalMeshNotifyType::BonesSelected);
+					GetNotifier()->Notify(NewBones, ESkeletalMeshNotifyType::HierarchyChanged);
+					GetNotifier()->Notify(NewBones, ESkeletalMeshNotifyType::BonesSelected);
 				}
 
 				EndChange();
@@ -632,8 +641,8 @@ void USkeletonEditingTool::RegisterDuplicateAction(FInteractiveToolActionSet& In
 
 				if (NeedsNotification())
 				{
-					GetNotifier().Notify(NewBones, ESkeletalMeshNotifyType::HierarchyChanged);
-					GetNotifier().Notify(NewBones, ESkeletalMeshNotifyType::BonesSelected);
+					GetNotifier()->Notify(NewBones, ESkeletalMeshNotifyType::HierarchyChanged);
+					GetNotifier()->Notify(NewBones, ESkeletalMeshNotifyType::BonesSelected);
 				}
 
 				EndChange();
@@ -768,7 +777,7 @@ void USkeletonEditingTool::CreateNewBone()
 	{
 		if (NeedsNotification())
 		{
-			GetNotifier().Notify({BoneName}, ESkeletalMeshNotifyType::BonesAdded);
+			GetNotifier()->Notify({BoneName}, ESkeletalMeshNotifyType::BonesAdded);
 		}
 	
 		Selection = {BoneName};
@@ -785,12 +794,12 @@ void USkeletonEditingTool::MirrorBones()
 	TGuardValue OperationGuard(Operation, EEditingOperation::Mirror);
 	BeginChange();
 
-	const bool bBonesMirrored = Modifier->MirrorBones(GetSelectedBones(), MirroringProperties->Options);
+	const bool bBonesMirrored = Modifier->MirrorBones(GetSelection(), MirroringProperties->Options);
 	if (bBonesMirrored)
 	{
 		if (NeedsNotification())
 		{
-			GetNotifier().Notify({}, ESkeletalMeshNotifyType::HierarchyChanged);
+			GetNotifier()->Notify({}, ESkeletalMeshNotifyType::HierarchyChanged);
 		}
 	
 		EndChange();
@@ -802,7 +811,7 @@ void USkeletonEditingTool::MirrorBones()
 
 void USkeletonEditingTool::RemoveBones()
 {
-	const TArray<FName> BonesToRemove = GetSelectedBones();
+	const TArray<FName> BonesToRemove = GetSelection();
 	
 	TGuardValue OperationGuard(Operation, EEditingOperation::Remove);
 	BeginChange();
@@ -817,7 +826,7 @@ void USkeletonEditingTool::RemoveBones()
 		
 		if (NeedsNotification())
 		{
-			GetNotifier().Notify(BonesToRemove, ESkeletalMeshNotifyType::BonesRemoved);
+			GetNotifier()->Notify(BonesToRemove, ESkeletalMeshNotifyType::BonesRemoved);
 		}
 		
 		EndChange();
@@ -834,14 +843,14 @@ void USkeletonEditingTool::UnParentBones()
 	TGuardValue OperationGuard(Operation, EEditingOperation::Parent);
 	BeginChange();
 
-	const bool bBonesUnParented = Modifier->ParentBones(GetSelectedBones(), Dummy);
+	const bool bBonesUnParented = Modifier->ParentBones(GetSelection(), Dummy);
 	if (bBonesUnParented)
 	{
 		GetToolManager()->DisplayMessage(LOCTEXT("Unparent", "Selected bones have been unparented."), EToolMessageLevel::UserNotification);
 
 		if (NeedsNotification())
 		{
-			GetNotifier().Notify({}, ESkeletalMeshNotifyType::HierarchyChanged);
+			GetNotifier()->Notify({}, ESkeletalMeshNotifyType::HierarchyChanged);
 		}
 		
 		EndChange();
@@ -860,7 +869,7 @@ void USkeletonEditingTool::SnapBoneToComponentSelection(const bool bCreate)
 	}
 
 	const FReferenceSkeleton& RefSkeleton = Modifier->GetReferenceSkeleton();
-	const TArray<FName> Bones = GetSelectedBones();
+	const TArray<FName> Bones = GetSelection();
 
 	if (!bCreate)
 	{
@@ -896,7 +905,7 @@ void USkeletonEditingTool::SnapBoneToComponentSelection(const bool bCreate)
 		{
 			if (NeedsNotification())
 			{
-				GetNotifier().Notify({BoneName}, ESkeletalMeshNotifyType::BonesAdded);
+				GetNotifier()->Notify({BoneName}, ESkeletalMeshNotifyType::BonesAdded);
 			}
 	
 			Selection = {BoneName};
@@ -936,12 +945,12 @@ void USkeletonEditingTool::ParentBones(const FName& InParentName)
 	}
 
 	BeginChange();
-	const bool bBonesParented = Modifier->ParentBones(GetSelectedBones(), {InParentName});
+	const bool bBonesParented = Modifier->ParentBones(GetSelection(), {InParentName});
 	if (bBonesParented)
 	{
 		if (NeedsNotification())
 		{
-			GetNotifier().Notify({}, ESkeletalMeshNotifyType::HierarchyChanged);
+			GetNotifier()->Notify({}, ESkeletalMeshNotifyType::HierarchyChanged);
 		}
 		
 		EndChange();
@@ -953,11 +962,20 @@ void USkeletonEditingTool::ParentBones(const FName& InParentName)
 	Operation = EEditingOperation::Select;
 }
 
+TOptional<FName> USkeletonEditingTool::GetBoneName(HHitProxy* InHitProxy)
+{
+	if (const HBoneHitProxy* BoneProxy = HitProxyCast<HBoneHitProxy>(InHitProxy))
+	{
+		return BoneProxy->BoneName;
+	}
+	return {};
+}
+
 void USkeletonEditingTool::MoveBones()
 {
 	const FReferenceSkeleton& RefSkeleton = Modifier->GetReferenceSkeleton();
 
-	const TArray<FName> Bones = GetSelectedBones();
+	const TArray<FName> Bones = GetSelection();
 	const bool bHasValidBone = Bones.ContainsByPredicate([&](const FName& InBoneName)
 	{
 		return RefSkeleton.FindRawBoneIndex(InBoneName) > INDEX_NONE;
@@ -976,7 +994,7 @@ void USkeletonEditingTool::MoveBones()
 	{
 		// if (NeedsNotification())
 		// {
-		// 	GetNotifier().Notify(Bones, ESkeletalMeshNotifyType::BonesMoved);
+		// 	GetNotifier()->Notify(Bones, ESkeletalMeshNotifyType::BonesMoved);
 		// }
 		
 		EndChange();
@@ -1027,7 +1045,7 @@ void USkeletonEditingTool::RenameBones()
 		
 		if (NeedsNotification())
 		{
-			GetNotifier().Notify( {NewName}, ESkeletalMeshNotifyType::BonesRenamed);
+			GetNotifier()->Notify( {NewName}, ESkeletalMeshNotifyType::BonesRenamed);
 		}
 		
 		EndChange();
@@ -1366,7 +1384,7 @@ void USkeletonEditingTool::OrientBones()
 {
 	const FReferenceSkeleton& RefSkeleton = Modifier->GetReferenceSkeleton();
 
-	const TArray<FName> Bones = GetSelectedBones();
+	const TArray<FName> Bones = GetSelection();
 	const bool bHasValidBone = Bones.ContainsByPredicate([&](const FName& InBoneName)
 	{
 		return RefSkeleton.FindRawBoneIndex(InBoneName) > INDEX_NONE;
@@ -1386,7 +1404,7 @@ void USkeletonEditingTool::OrientBones()
 		UpdateGizmo();
 		// if (NeedsNotification())
 		// {
-		// 	GetNotifier().Notify(Bones, ESkeletalMeshNotifyType::BonesMoved);
+		// 	GetNotifier()->Notify(Bones, ESkeletalMeshNotifyType::BonesMoved);
 		// }
 		
 		EndChange();
@@ -1543,7 +1561,6 @@ void USkeletonEditingTool::OnClickRelease(const FInputDeviceRay& InReleasePos)
 
 void USkeletonEditingTool::OnTerminateDragSequence()
 {}
-
 void USkeletonEditingTool::OnTick(float DeltaTime)
 {
 	const FViewport* Viewport = GetToolManager()->GetContextQueriesAPI()->GetFocusedViewport();
@@ -1674,7 +1691,7 @@ TWeakObjectPtr<USkeletonModifier> USkeletonEditingTool::GetModifier() const
 
 void USkeletonEditingTool::HandleSkeletalMeshModified(const TArray<FName>& InBoneNames, const ESkeletalMeshNotifyType InNotifyType)
 {
-	if (GetNotifier().Notifying())
+	if (GetNotifier()->Notifying())
 	{
 		return;
 	}
@@ -1740,7 +1757,7 @@ void USkeletonEditingTool::Render(IToolsContextRenderAPI* RenderAPI)
 	static FSkelDebugDrawConfig DrawConfig;
 		DrawConfig.BoneDrawMode = EBoneDrawMode::Type::All;
 #if WITH_EDITORONLY_DATA
-		DrawConfig.BoneDrawSize = WeakMesh.IsValid() ? WeakMesh->BoneDrawSize : 1.f;
+		DrawConfig.BoneDrawSize = WeakMesh.IsValid() ? WeakMesh->GetBoneDrawSize() : 1.f;
 #else
 		DrawConfig.BoneDrawSize = 1.f;
 #endif
@@ -1870,11 +1887,6 @@ FBox USkeletonEditingTool::GetWorldSpaceFocusBox()
 	}
 
 	return USingleSelectionTool::GetWorldSpaceFocusBox();
-}
-
-TArray<FName> USkeletonEditingTool::GetSelectedBones() const
-{
-	return GetSelection();
 }
 
 const TArray<FName>& USkeletonEditingTool::GetSelection() const

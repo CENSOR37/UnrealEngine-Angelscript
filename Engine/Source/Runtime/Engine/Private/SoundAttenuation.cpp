@@ -6,6 +6,8 @@
 #include "UObject/AnimPhysObjectVersion.h"
 #include "UObject/FortniteMainBranchObjectVersion.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SoundAttenuation)
+
 /*-----------------------------------------------------------------------------
 	USoundAttenuation implementation.
 -----------------------------------------------------------------------------*/
@@ -189,7 +191,8 @@ bool FSoundAttenuationSettings::operator==(const FSoundAttenuationSettings& Othe
 			&& DistanceAlgorithm	    == Other.DistanceAlgorithm
 			&& AttenuationShape		    == Other.AttenuationShape
 			&& bAttenuateWithLPF		== Other.bAttenuateWithLPF
-			&& LPFRadiusMin				== Other.LPFRadiusMax
+			&& LPFRadiusMin				== Other.LPFRadiusMin
+			&& LPFRadiusMax				== Other.LPFRadiusMax
 			&& FalloffDistance		    == Other.FalloffDistance
 			&& AttenuationShapeExtents	== Other.AttenuationShapeExtents
 			&& SpatializationAlgorithm == Other.SpatializationAlgorithm

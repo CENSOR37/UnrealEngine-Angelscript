@@ -12,13 +12,14 @@
 #include "InstanceDataSceneProxy.h"
 #include "InstancedStaticMeshSceneProxyDesc.h"
 #include "NaniteSceneProxy.h"
+#include "PrimitiveComponentHelper.h"
 #include "PrimitiveSceneDesc.h"
 #include "PrimitiveSceneProxyDesc.h"
 #include "SceneInterface.h"
 #include "StaticMeshSceneProxyDesc.h"
 #include "Engine/StaticMesh.h"
-#include "Serialization/ArchiveCrc32.h"
-#include "VT/RuntimeVirtualTexture.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGProceduralISMComponent)
 
 UPCGManagedProceduralISMComponent* PCGManagedProceduralISMComponent::GetOrCreateManagedProceduralISMC(AActor* InTargetActor, UPCGComponent* InSourceComponent, uint64 InSettingsUID, const FPCGProceduralISMCBuilderParameters& InParams, FPCGContext* OptionalContext)
 {
@@ -86,7 +87,7 @@ UPCGManagedProceduralISMComponent* PCGManagedProceduralISMComponent::GetOrCreate
 
 	const EObjectFlags ObjectFlags = RF_Transient;
 	UPCGProceduralISMComponent* ISMC = NewObject<UPCGProceduralISMComponent>(InTargetActor, UPCGProceduralISMComponent::StaticClass(), MakeUniqueObjectName(InTargetActor, UPCGProceduralISMComponent::StaticClass(), FName(ComponentName)), ObjectFlags);
-	Descriptor.InitComponent(ISMC);
+	ISMC->InitFromDescriptor(Descriptor);
 
 	ISMC->RegisterComponent();
 	InTargetActor->AddInstanceComponent(ISMC);
@@ -112,194 +113,6 @@ UPCGManagedProceduralISMComponent* PCGManagedProceduralISMComponent::GetOrCreate
 	ISMC->ComponentTags.AddUnique(InSourceComponent->GetFName());
 
 	return Resource;
-}
-
-FPCGProceduralISMComponentDescriptor::FPCGProceduralISMComponentDescriptor()
-	: NumInstances(0)
-	, NumCustomFloats(0)
-{
-	*this = FPCGSoftISMComponentDescriptor();
-}
-
-FPCGProceduralISMComponentDescriptor& FPCGProceduralISMComponentDescriptor::operator=(const FPCGSoftISMComponentDescriptor& Other)
-{
-	InstanceMinDrawDistance = Other.InstanceMinDrawDistance;
-	InstanceStartCullDistance = Other.InstanceStartCullDistance;
-	InstanceEndCullDistance = Other.InstanceEndCullDistance;
-	OverlayMaterial = Other.OverlayMaterial.LoadSynchronous();
-	StaticMesh = Other.StaticMesh;
-	ComponentTags = Other.ComponentTags;
-	Mobility = Other.Mobility;
-	VirtualTextureRenderPassType = Other.VirtualTextureRenderPassType;
-	LightingChannels = Other.LightingChannels;
-	CustomDepthStencilWriteMask = Other.CustomDepthStencilWriteMask;
-	VirtualTextureCullMips = Other.VirtualTextureCullMips;
-	TranslucencySortPriority = Other.TranslucencySortPriority;
-	CustomDepthStencilValue = Other.CustomDepthStencilValue;
-	bCastShadow = Other.bCastShadow;
-	bEmissiveLightSource = Other.bEmissiveLightSource;
-	bCastDynamicShadow = Other.bCastDynamicShadow;
-	bCastStaticShadow = Other.bCastStaticShadow;
-	bCastContactShadow = Other.bCastContactShadow;
-	bCastShadowAsTwoSided = Other.bCastShadowAsTwoSided;
-	bCastHiddenShadow = Other.bCastHiddenShadow;
-	bReceivesDecals = Other.bReceivesDecals;
-	bUseAsOccluder = Other.bUseAsOccluder;
-	bRenderCustomDepth = Other.bRenderCustomDepth;
-	bEvaluateWorldPositionOffset = Other.bEvaluateWorldPositionOffset;
-	bReverseCulling = Other.bReverseCulling;
-	WorldPositionOffsetDisableDistance = Other.WorldPositionOffsetDisableDistance;
-	ShadowCacheInvalidationBehavior = Other.ShadowCacheInvalidationBehavior;
-	DetailMode = Other.DetailMode;
-	bVisibleInRayTracing = Other.bVisibleInRayTracing;
-	RayTracingGroupId = Other.RayTracingGroupId;
-	RayTracingGroupCullingPriority = Other.RayTracingGroupCullingPriority;
-
-	Algo::Transform(Other.OverrideMaterials, OverrideMaterials, [](const TSoftObjectPtr<UMaterialInterface>& OverrideMaterial)
-	{
-		return OverrideMaterial.LoadSynchronous();
-	});
-
-	Algo::Transform(Other.RuntimeVirtualTextures, RuntimeVirtualTextures, [](const TSoftObjectPtr<URuntimeVirtualTexture>& RVT)
-	{
-		return RVT.LoadSynchronous();
-	});
-
-	return *this;
-}
-
-void FPCGProceduralISMComponentDescriptor::InitComponent(UPCGProceduralISMComponent* InProceduralISMComponent) const
-{
-	InProceduralISMComponent->SetStaticMesh(StaticMesh.Get());
-	InProceduralISMComponent->OverrideMaterials = OverrideMaterials;
-	InProceduralISMComponent->OverlayMaterial = OverlayMaterial;
-	InProceduralISMComponent->RuntimeVirtualTextures = RuntimeVirtualTextures;
-	InProceduralISMComponent->SetNumInstances(NumInstances);
-	InProceduralISMComponent->SetNumCustomDataFloats(NumCustomFloats);
-	InProceduralISMComponent->SetBounds(WorldBounds);
-	InProceduralISMComponent->SetMinDrawDistance(InstanceMinDrawDistance);
-	InProceduralISMComponent->SetCullDistances(InstanceStartCullDistance, InstanceEndCullDistance);
-	InProceduralISMComponent->ComponentTags = ComponentTags;
-	InProceduralISMComponent->Mobility = Mobility;
-	InProceduralISMComponent->VirtualTextureRenderPassType = VirtualTextureRenderPassType;
-	InProceduralISMComponent->LightingChannels = LightingChannels;
-	InProceduralISMComponent->CustomDepthStencilWriteMask = CustomDepthStencilWriteMask;
-	InProceduralISMComponent->VirtualTextureCullMips = VirtualTextureCullMips;
-	InProceduralISMComponent->TranslucencySortPriority = TranslucencySortPriority;
-	InProceduralISMComponent->CustomDepthStencilValue = CustomDepthStencilValue;
-	InProceduralISMComponent->CastShadow = bCastShadow;
-	InProceduralISMComponent->bEmissiveLightSource = bEmissiveLightSource;
-	InProceduralISMComponent->bCastDynamicShadow = bCastDynamicShadow;
-	InProceduralISMComponent->bCastStaticShadow = bCastStaticShadow;
-	InProceduralISMComponent->bCastContactShadow = bCastContactShadow;
-	InProceduralISMComponent->bCastShadowAsTwoSided = bCastShadowAsTwoSided;
-	InProceduralISMComponent->bCastHiddenShadow = bCastHiddenShadow;
-	InProceduralISMComponent->bReceivesDecals = bReceivesDecals;
-	InProceduralISMComponent->bUseAsOccluder = bUseAsOccluder;
-	InProceduralISMComponent->bRenderCustomDepth = bRenderCustomDepth;
-	InProceduralISMComponent->bEvaluateWorldPositionOffset = bEvaluateWorldPositionOffset;
-	InProceduralISMComponent->bReverseCulling = bReverseCulling;
-	InProceduralISMComponent->WorldPositionOffsetDisableDistance = WorldPositionOffsetDisableDistance;
-	InProceduralISMComponent->ShadowCacheInvalidationBehavior = ShadowCacheInvalidationBehavior;
-	InProceduralISMComponent->DetailMode = DetailMode;
-	InProceduralISMComponent->bVisibleInRayTracing = bVisibleInRayTracing;
-	InProceduralISMComponent->RayTracingGroupId = RayTracingGroupId;
-	InProceduralISMComponent->RayTracingGroupCullingPriority = RayTracingGroupCullingPriority;
-}
-
-void FPCGProceduralISMComponentDescriptor::InitFrom(UPCGProceduralISMComponent* InProceduralISMComponent)
-{
-	StaticMesh = InProceduralISMComponent->GetStaticMesh();
-	OverrideMaterials = InProceduralISMComponent->OverrideMaterials;
-	OverlayMaterial = InProceduralISMComponent->OverlayMaterial;
-	RuntimeVirtualTextures = InProceduralISMComponent->RuntimeVirtualTextures;
-	NumInstances = InProceduralISMComponent->GetNumInstances();
-	NumCustomFloats = InProceduralISMComponent->GetNumCustomDataFloats();
-	InProceduralISMComponent->GetBounds(WorldBounds);
-	InstanceMinDrawDistance = InProceduralISMComponent->MinDrawDistance;
-	InProceduralISMComponent->GetCullDistances(InstanceStartCullDistance, InstanceEndCullDistance);
-	ComponentTags = InProceduralISMComponent->ComponentTags;
-	Mobility = InProceduralISMComponent->Mobility;
-	VirtualTextureRenderPassType = InProceduralISMComponent->VirtualTextureRenderPassType;
-	LightingChannels = InProceduralISMComponent->LightingChannels;
-	CustomDepthStencilWriteMask = InProceduralISMComponent->CustomDepthStencilWriteMask;
-	VirtualTextureCullMips = InProceduralISMComponent->VirtualTextureCullMips;
-	TranslucencySortPriority = InProceduralISMComponent->TranslucencySortPriority;
-	CustomDepthStencilValue = InProceduralISMComponent->CustomDepthStencilValue;
-	bCastShadow = InProceduralISMComponent->CastShadow;
-	bEmissiveLightSource = InProceduralISMComponent->bEmissiveLightSource;
-	bCastDynamicShadow = InProceduralISMComponent->bCastDynamicShadow;
-	bCastStaticShadow = InProceduralISMComponent->bCastStaticShadow;
-	bCastContactShadow = InProceduralISMComponent->bCastContactShadow;
-	bCastShadowAsTwoSided = InProceduralISMComponent->bCastShadowAsTwoSided;
-	bCastHiddenShadow = InProceduralISMComponent->bCastHiddenShadow;
-	bReceivesDecals = InProceduralISMComponent->bReceivesDecals;
-	bUseAsOccluder = InProceduralISMComponent->bUseAsOccluder;
-	bRenderCustomDepth = InProceduralISMComponent->bRenderCustomDepth;
-	bEvaluateWorldPositionOffset = InProceduralISMComponent->bEvaluateWorldPositionOffset;
-	bReverseCulling = InProceduralISMComponent->bReverseCulling;
-	WorldPositionOffsetDisableDistance = InProceduralISMComponent->WorldPositionOffsetDisableDistance;
-	ShadowCacheInvalidationBehavior = InProceduralISMComponent->ShadowCacheInvalidationBehavior;
-	DetailMode = InProceduralISMComponent->DetailMode;
-	bVisibleInRayTracing = InProceduralISMComponent->bVisibleInRayTracing;
-	RayTracingGroupId = InProceduralISMComponent->RayTracingGroupId;
-	RayTracingGroupCullingPriority = InProceduralISMComponent->RayTracingGroupCullingPriority;
-}
-
-uint32 FPCGProceduralISMComponentDescriptor::ComputeHash() const
-{
-	FArchiveCrc32 CrcArchive;
-
-	Hash = 0; // we don't want the hash to impact the calculation
-	CrcArchive << *this;
-	Hash = CrcArchive.GetCrc();
-
-	return Hash;
-}
-
-bool FPCGProceduralISMComponentDescriptor::operator!=(const FPCGProceduralISMComponentDescriptor& Other) const
-{
-	return !(*this == Other);
-}
-
-bool FPCGProceduralISMComponentDescriptor::operator==(const FPCGProceduralISMComponentDescriptor& Other) const
-{
-	return StaticMesh == Other.StaticMesh
-		&& OverrideMaterials == Other.OverrideMaterials
-		&& OverlayMaterial == Other.OverlayMaterial
-		&& RuntimeVirtualTextures == Other.RuntimeVirtualTextures
-		&& NumInstances == Other.NumInstances
-		&& NumCustomFloats == Other.NumCustomFloats
-		&& WorldBounds == Other.WorldBounds
-		&& InstanceMinDrawDistance == Other.InstanceMinDrawDistance
-		&& InstanceStartCullDistance == Other.InstanceStartCullDistance
-		&& InstanceEndCullDistance == Other.InstanceEndCullDistance
-		&& ComponentTags == Other.ComponentTags
-		&& Mobility == Other.Mobility
-		&& VirtualTextureRenderPassType == Other.VirtualTextureRenderPassType
-		&& GetLightingChannelMaskForStruct(LightingChannels) == GetLightingChannelMaskForStruct(Other.LightingChannels)
-		&& CustomDepthStencilWriteMask == Other.CustomDepthStencilWriteMask
-		&& VirtualTextureCullMips == Other.VirtualTextureCullMips
-		&& TranslucencySortPriority == Other.TranslucencySortPriority
-		&& CustomDepthStencilValue == Other.CustomDepthStencilValue
-		&& bCastShadow == Other.bCastShadow
-		&& bEmissiveLightSource == Other.bEmissiveLightSource
-		&& bCastDynamicShadow == Other.bCastDynamicShadow
-		&& bCastStaticShadow == Other.bCastStaticShadow
-		&& bCastContactShadow == Other.bCastContactShadow
-		&& bCastShadowAsTwoSided == Other.bCastShadowAsTwoSided
-		&& bCastHiddenShadow == Other.bCastHiddenShadow
-		&& bReceivesDecals == Other.bReceivesDecals
-		&& bUseAsOccluder == Other.bUseAsOccluder
-		&& bRenderCustomDepth == Other.bRenderCustomDepth
-		&& bEvaluateWorldPositionOffset == Other.bEvaluateWorldPositionOffset
-		&& bReverseCulling == Other.bReverseCulling
-		&& WorldPositionOffsetDisableDistance == Other.WorldPositionOffsetDisableDistance
-		&& ShadowCacheInvalidationBehavior == Other.ShadowCacheInvalidationBehavior
-		&& DetailMode == Other.DetailMode
-		&& bVisibleInRayTracing == Other.bVisibleInRayTracing
-		&& RayTracingGroupId == Other.RayTracingGroupId
-		&& RayTracingGroupCullingPriority == Other.RayTracingGroupCullingPriority;
 }
 
 UPCGProceduralISMComponent::UPCGProceduralISMComponent(const FObjectInitializer& ObjectInitializer)
@@ -361,6 +174,45 @@ void UPCGProceduralISMComponent::OnUnregister()
 	Super::OnUnregister();
 }
 #endif
+
+void UPCGProceduralISMComponent::InitFromDescriptor(const FPCGProceduralISMComponentDescriptor& InDescriptor)
+{
+	SetStaticMesh(InDescriptor.StaticMesh.Get());
+	OverrideMaterials = InDescriptor.OverrideMaterials;
+	OverlayMaterial = InDescriptor.OverlayMaterial;
+	RuntimeVirtualTextures = InDescriptor.RuntimeVirtualTextures;
+	SetNumInstances(InDescriptor.NumInstances);
+	SetNumCustomDataFloats(InDescriptor.NumCustomFloats);
+	SetBounds(InDescriptor.WorldBounds);
+	SetMinDrawDistance(InDescriptor.InstanceMinDrawDistance);
+	SetCullDistances(InDescriptor.InstanceStartCullDistance, InDescriptor.InstanceEndCullDistance);
+	ComponentTags = InDescriptor.ComponentTags;
+	Mobility = InDescriptor.Mobility;
+	VirtualTextureRenderPassType = InDescriptor.VirtualTextureRenderPassType;
+	LightingChannels = InDescriptor.LightingChannels;
+	CustomDepthStencilWriteMask = InDescriptor.CustomDepthStencilWriteMask;
+	VirtualTextureCullMips = InDescriptor.VirtualTextureCullMips;
+	TranslucencySortPriority = InDescriptor.TranslucencySortPriority;
+	CustomDepthStencilValue = InDescriptor.CustomDepthStencilValue;
+	CastShadow = InDescriptor.bCastShadow;
+	bEmissiveLightSource = InDescriptor.bEmissiveLightSource;
+	bCastDynamicShadow = InDescriptor.bCastDynamicShadow;
+	bCastStaticShadow = InDescriptor.bCastStaticShadow;
+	bCastContactShadow = InDescriptor.bCastContactShadow;
+	bCastShadowAsTwoSided = InDescriptor.bCastShadowAsTwoSided;
+	bCastHiddenShadow = InDescriptor.bCastHiddenShadow;
+	bReceivesDecals = InDescriptor.bReceivesDecals;
+	bUseAsOccluder = InDescriptor.bUseAsOccluder;
+	bRenderCustomDepth = InDescriptor.bRenderCustomDepth;
+	bEvaluateWorldPositionOffset = InDescriptor.bEvaluateWorldPositionOffset;
+	bReverseCulling = InDescriptor.bReverseCulling;
+	WorldPositionOffsetDisableDistance = InDescriptor.WorldPositionOffsetDisableDistance;
+	ShadowCacheInvalidationBehavior = InDescriptor.ShadowCacheInvalidationBehavior;
+	DetailMode = InDescriptor.DetailMode;
+	bVisibleInRayTracing = InDescriptor.bVisibleInRayTracing;
+	RayTracingGroupId = InDescriptor.RayTracingGroupId;
+	RayTracingGroupCullingPriority = InDescriptor.RayTracingGroupCullingPriority;
+}
 
 FPrimitiveSceneProxy* UPCGProceduralISMComponent::CreateStaticMeshSceneProxy(Nanite::FMaterialAudit& NaniteMaterials, bool bCreateNanite)
 {
@@ -487,6 +339,9 @@ void UPCGProceduralISMComponent::SetMinDrawDistance(int32 InMinDrawDistance)
 
 void UPCGProceduralISMComponent::GetSceneProxyDesc(FInstancedStaticMeshSceneProxyDesc& OutSceneProxyDesc) const
 {
+	const UWorld* World = GetWorld();
+	const bool bHasPerInstanceRandom = ensure(World && World->Scene) && FPrimitiveComponentHelper::GetUsedMaterialPropertyDesc(*this, World->Scene->GetShaderPlatform()).bAnyMaterialHasPerInstanceRandom;
+
 	FInstanceSceneDataBuffers InstanceSceneDataBuffers(/*InbInstanceDataIsGPUOnly=*/true);
 	{
 		FInstanceSceneDataBuffers::FAccessTag AccessTag(PointerHash(this));
@@ -500,6 +355,7 @@ void UPCGProceduralISMComponent::GetSceneProxyDesc(FInstancedStaticMeshSceneProx
 		ProxyData.InstanceLocalBounds[0] = GetStaticMesh()->GetBounds();
 
 		ProxyData.Flags.bHasPerInstanceCustomData = ProxyData.NumCustomDataFloats > 0;
+		ProxyData.Flags.bHasPerInstanceRandom = bHasPerInstanceRandom;
 
 		InstanceSceneDataBuffers.EndWriteAccess(AccessTag);
 		InstanceSceneDataBuffers.ValidateData();
@@ -511,20 +367,6 @@ void UPCGProceduralISMComponent::GetSceneProxyDesc(FInstancedStaticMeshSceneProx
 	OutSceneProxyDesc.InstanceStartCullDistance = InstanceStartCullDistance;
 	OutSceneProxyDesc.InstanceEndCullDistance = InstanceEndCullDistance;
 	OutSceneProxyDesc.bUseGpuLodSelection = true;
-}
-
-void UPCGProceduralISMComponent::BuildSceneDesc(FPrimitiveSceneProxyDesc* InSceneProxyDesc, FPrimitiveSceneDesc& OutPrimitiveSceneDesc)
-{
-	check(InSceneProxyDesc);
-
-	OutPrimitiveSceneDesc.SceneProxy = GetSceneProxy();
-	OutPrimitiveSceneDesc.ProxyDesc = InSceneProxyDesc;
-	OutPrimitiveSceneDesc.PrimitiveSceneData = &GetSceneData();
-	OutPrimitiveSceneDesc.RenderMatrix = GetRenderMatrix();
-	OutPrimitiveSceneDesc.AttachmentRootPosition = GetComponentLocation();
-	OutPrimitiveSceneDesc.Bounds = WorldBounds;
-	OutPrimitiveSceneDesc.LocalBounds = GetLocalBounds();
-	OutPrimitiveSceneDesc.Mobility = InSceneProxyDesc->Mobility;
 }
 
 void UPCGProceduralISMComponent::ValidateComponentSetup()

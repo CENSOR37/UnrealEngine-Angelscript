@@ -7,11 +7,9 @@
 #include "Net/OnlineEngineInterface.h"
 #include "GameFramework/GameStateBase.h"
 #include "Net/Core/PushModel/PushModel.h"
-#if UE_WITH_IRIS
 #include "Net/Iris/ReplicationSystem/ReplicationSystemUtil.h"
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
 #include "Iris/ReplicationSystem/Prioritization/NetObjectPrioritizer.h"
-#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PlayerState)
 
@@ -388,8 +386,12 @@ APlayerState* APlayerState::Duplicate()
 
 void APlayerState::SeamlessTravelTo(APlayerState* NewPlayerState)
 {
-	DispatchCopyProperties(NewPlayerState);
-	NewPlayerState->SetIsOnlyASpectator(IsOnlyASpectator());
+	// By default there should always be a player state by the time it calls SeamlessTravelTo, but this can be overridden in subclasses
+	if (ensure(NewPlayerState))
+	{
+		DispatchCopyProperties(NewPlayerState);
+		NewPlayerState->SetIsOnlyASpectator(IsOnlyASpectator());
+	}
 }
 
 void APlayerState::GetLifetimeReplicatedProps(TArray< FLifetimeProperty > & OutLifetimeProps) const

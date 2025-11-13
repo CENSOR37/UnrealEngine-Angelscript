@@ -289,18 +289,6 @@ void ADaySequenceActor::PostLoad()
 		LocalSpriteComponent->SetupAttachment(RootComponent);
 	}
 #endif
-	
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	// Transfer DaySequenceCollection (deprecated) to DaySequenceCollections
-	if (DaySequenceCollection)
-	{
-		// When transferring to DaySequenceCollections, clear the array to preserve
-		// child class override behavior of DaySequenceCollection.
-		DaySequenceCollections.Reset();
-		DaySequenceCollections.Add(DaySequenceCollection);
-		DaySequenceCollection = nullptr;
-	}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 void ADaySequenceActor::BeginDestroy()
@@ -387,6 +375,27 @@ void ADaySequenceActor::Destroyed()
 
 	Super::Destroyed();
 }
+
+void ADaySequenceActor::Serialize(FArchive& Ar)
+{
+	Super::Serialize(Ar);
+	
+	if (Ar.IsLoading())
+	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		// Transfer DaySequenceCollection (deprecated) to DaySequenceCollections
+		if (DaySequenceCollection)
+		{
+			// When transferring to DaySequenceCollections, clear the array to preserve
+			// child class override behavior of DaySequenceCollection.
+			DaySequenceCollections.Reset();
+			DaySequenceCollections.Add(DaySequenceCollection);
+			DaySequenceCollection = nullptr;
+		}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+}
+
 
 bool ADaySequenceActor::RetrieveBindingOverrides(const FGuid& InBindingId, FMovieSceneSequenceID InSequenceID, TArray<UObject*, TInlineAllocator<1>>& OutObjects) const
 {
@@ -484,10 +493,6 @@ void ADaySequenceActor::PostEditChangeProperty(FPropertyChangedEvent& PropertyCh
 		SetInitialTimeOfDay(GetInitialTimeOfDay());
 	}
 	else if (PropertyName == GET_MEMBER_NAME_CHECKED(ADaySequenceActor, DaySequenceCollections))
-	{
-		ReinitializeActor();
-	}
-	else if (PropertyName == GET_MEMBER_NAME_CHECKED(ADaySequenceActor, StaticTimeMode))
 	{
 		ReinitializeActor();
 	}
@@ -1146,7 +1151,7 @@ void ADaySequenceActor::WarpEvaluationRange(FMovieSceneEvaluationRange& InOutRan
 	};
 
 	// Warp with static time if necessary
-	if (HasStaticTimeOfDay() && StaticTimeMode == EDaySequenceStaticTimeMode::RootTimeWarp)
+	if (HasStaticTimeOfDay())
 	{
 		const float StaticTimeInGameHours = GetStaticTimeOfDay();
 
@@ -1334,16 +1339,6 @@ float ADaySequenceActor::GetStaticTimeOfDay() const
 	}
 	
 	return std::numeric_limits<float>::lowest();
-}
-
-void ADaySequenceActor::SetStaticTimeMode(EDaySequenceStaticTimeMode Mode)
-{
-	StaticTimeMode = Mode;
-}
-
-EDaySequenceStaticTimeMode ADaySequenceActor::GetStaticTimeMode() const
-{
-	return StaticTimeMode;
 }
 
 void ADaySequenceActor::RegisterStaticTimeContributor(const UE::DaySequence::FStaticTimeContributor& NewContributor) const

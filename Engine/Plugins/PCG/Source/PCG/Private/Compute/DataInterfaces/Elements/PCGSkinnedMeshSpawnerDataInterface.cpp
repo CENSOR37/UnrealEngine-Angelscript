@@ -11,6 +11,8 @@
 #include "Compute/PCGDataBinding.h"
 #include "Compute/BuiltInKernels/PCGCountUniqueAttributeValuesKernel.h"
 #include "Compute/Data/PCGProxyForGPUData.h"
+#include "Compute/Packing/PCGMeshSpawnerPacking.h"
+#include "Compute/PrimitiveFactories/PCGPrimitiveFactoryISKMC.h"
 #include "Elements/PCGSkinnedMeshSpawner.h"
 #include "Elements/PCGSkinnedMeshSpawnerKernel.h"
 #include "InstanceDataPackers/PCGSkinnedMeshInstanceDataPackerBase.h"
@@ -210,7 +212,7 @@ bool UPCGSkinnedMeshSpawnerDataProvider::PerformPreExecuteReadbacks_GameThread(U
 		return false;
 	}
 
-	const UPCGSkinnedMeshSpawnerSettings* Settings = CastChecked<UPCGSkinnedMeshSpawnerSettings>(ProducerKernel->GetSettings());
+	const UPCGSkinnedMeshSpawnerSettings* Settings = CastChecked<UPCGSkinnedMeshSpawnerSettings>(GetProducerKernel()->GetSettings());
 
 	// Obtain index of analysis data that we need to read back.
 	if (AnalysisDataIndex == INDEX_NONE)
@@ -221,7 +223,7 @@ bool UPCGSkinnedMeshSpawnerDataProvider::PerformPreExecuteReadbacks_GameThread(U
 			return true;
 		}
 
-		AnalysisDataIndex = ProducerKernel ? InBinding->GetFirstInputDataIndex(ProducerKernel, PCGSkinnedMeshSpawnerConstants::InstanceCountsPinLabel) : INDEX_NONE;
+		AnalysisDataIndex = GetProducerKernel() ? InBinding->GetFirstInputDataIndex(GetProducerKernel(), PCGSkinnedMeshSpawnerConstants::InstanceCountsPinLabel) : INDEX_NONE;
 
 		if (AnalysisDataIndex == INDEX_NONE)
 		{
@@ -236,7 +238,7 @@ bool UPCGSkinnedMeshSpawnerDataProvider::PerformPreExecuteReadbacks_GameThread(U
 		return false;
 	}
 
-	const UPCGParamData* AnalysisResultsData = Cast<UPCGParamData>(InBinding->InputDataCollection.TaggedData[AnalysisDataIndex].Data);
+	const UPCGParamData* AnalysisResultsData = Cast<UPCGParamData>(InBinding->GetInputDataCollection().TaggedData[AnalysisDataIndex].Data);
 	const UPCGMetadata* AnalysisMetadata = AnalysisResultsData ? AnalysisResultsData->ConstMetadata() : nullptr;
 
 	const FPCGMetadataAttributeBase* AnalysisValueAttributeBase = AnalysisMetadata ? AnalysisMetadata->GetConstAttribute(PCGCountUniqueAttributeValuesConstants::ValueAttributeName) : nullptr;
@@ -262,7 +264,7 @@ bool UPCGSkinnedMeshSpawnerDataProvider::PerformPreExecuteReadbacks_GameThread(U
 	{
 		UE_LOG(LogPCG, Warning, TEXT("No analysis data received by static mesh spawner kernel, worst case instance allocations will be made."));
 
-		if (InBinding->InputDataCollection.TaggedData[AnalysisDataIndex].Data->IsA<UPCGProxyForGPUData>())
+		if (InBinding->GetInputDataCollection().TaggedData[AnalysisDataIndex].Data->IsA<UPCGProxyForGPUData>())
 		{
 			UE_LOG(LogPCG, Error, TEXT("Data was not read back."));
 		}
@@ -277,7 +279,7 @@ bool UPCGSkinnedMeshSpawnerDataProvider::PrepareForExecute_GameThread(UPCGDataBi
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGSkinnedMeshSpawnerDataProvider::PrepareForExecute_GameThread);
 	check(InBinding);
-	const UPCGSkinnedMeshSpawnerSettings* Settings = CastChecked<UPCGSkinnedMeshSpawnerSettings>(ProducerKernel->GetSettings());
+	const UPCGSkinnedMeshSpawnerSettings* Settings = CastChecked<UPCGSkinnedMeshSpawnerSettings>(GetProducerKernel()->GetSettings());
 
 	if (!Super::PrepareForExecute_GameThread(InBinding))
 	{
@@ -286,52 +288,52 @@ bool UPCGSkinnedMeshSpawnerDataProvider::PrepareForExecute_GameThread(UPCGDataBi
 
 	if (!bRegisteredPrimitives)
 	{
-		InBinding->MeshSpawnersToPrimitives.Add(ProducerKernel, {});
+		InBinding->AddMeshSpawnerPrimitives(GetProducerKernel(), {});
 		bRegisteredPrimitives = true;
 	}
 
-	TSharedPtr<FPCGContextHandle> ContextHandle = InBinding->ContextHandle.Pin();
+	TSharedPtr<FPCGContextHandle> ContextHandle = InBinding->GetContextHandle().Pin();
 	FPCGContext* Context = ContextHandle ? ContextHandle->GetContext() : nullptr;
 	if (!ensure(Context))
 	{
-		InBinding->CompletedMeshSpawners.Add(ProducerKernel);
+		InBinding->AddCompletedMeshSpawnerKernel(GetProducerKernel());
 		return true;
 	}
 
 	UPCGComponent* SourceComponent = Cast<UPCGComponent>(Context->ExecutionSource.Get());
 	if (!ensure(SourceComponent))
 	{
-		InBinding->CompletedMeshSpawners.Add(ProducerKernel);
+		InBinding->AddCompletedMeshSpawnerKernel(GetProducerKernel());
 		return true;
 	}
 
 	if (SelectorAttributeId == INDEX_NONE && ensure(Settings->MeshSelectorParameters))
 	{
 		const FName SelectorName = Settings->MeshSelectorParameters->MeshAttribute.GetName();
-		const FPCGDataCollectionDesc* InputDataDesc = InBinding->GetCachedKernelPinDataDesc(ProducerKernel, PCGPinConstants::DefaultInputLabel, /*bIsInput=*/true);
+		const TSharedPtr<const FPCGDataCollectionDesc> InputDataDesc = InBinding->GetCachedKernelPinDataDesc(GetProducerKernel(), PCGPinConstants::DefaultInputLabel, /*bIsInput=*/true);
 
 		if (!ensure(InputDataDesc))
 		{
-			InBinding->CompletedMeshSpawners.Add(ProducerKernel);
+			InBinding->AddCompletedMeshSpawnerKernel(GetProducerKernel());
 			return true;
 		}
 
 		bool bAnyPointsPresent = false;
 
-		for (const FPCGDataDesc& Desc : InputDataDesc->DataDescs)
+		for (const FPCGDataDesc& Desc : InputDataDesc->GetDataDescriptions())
 		{
-			if (Desc.ElementCount <= 0)
+			if (Desc.GetElementCount().X <= 0)
 			{
 				continue;
 			}
 
 			bAnyPointsPresent = true;
 
-			for (const FPCGKernelAttributeDesc& AttributeDesc : Desc.AttributeDescs)
+			for (const FPCGKernelAttributeDesc& AttributeDesc : Desc.GetAttributeDescriptions())
 			{
-				if (AttributeDesc.AttributeKey.Identifier.Name == SelectorName && AttributeDesc.AttributeKey.Type == EPCGKernelAttributeType::StringKey)
+				if (AttributeDesc.GetAttributeKey().GetIdentifier().Name == SelectorName && AttributeDesc.GetAttributeKey().GetType() == EPCGKernelAttributeType::StringKey)
 				{
-					SelectorAttributeId = AttributeDesc.AttributeId;
+					SelectorAttributeId = AttributeDesc.GetAttributeId();
 					break;
 				}
 			}
@@ -352,7 +354,7 @@ bool UPCGSkinnedMeshSpawnerDataProvider::PrepareForExecute_GameThread(UPCGDataBi
 					FText::FromName(SelectorName)));
 			}
 
-			InBinding->CompletedMeshSpawners.Add(ProducerKernel);
+			InBinding->AddCompletedMeshSpawnerKernel(GetProducerKernel());
 			return true;
 		}
 
@@ -415,12 +417,12 @@ bool UPCGSkinnedMeshSpawnerDataProvider::PrepareForExecute_GameThread(UPCGDataBi
 		else
 		{
 			// No component set up means we have no more work to do.
-			InBinding->CompletedMeshSpawners.Add(ProducerKernel);
+			InBinding->AddCompletedMeshSpawnerKernel(GetProducerKernel());
 			return true;
 		}
 	}
 
-	InBinding->CompletedMeshSpawners.Add(ProducerKernel);
+	InBinding->AddCompletedMeshSpawnerKernel(GetProducerKernel());
 	return true;
 }
 
@@ -445,7 +447,6 @@ void UPCGSkinnedMeshSpawnerDataProvider::Reset()
 	PrimitiveDescriptors.Empty();
 	CustomFloatCount = 0;
 	bPrimitivesSetUp = false;
-	NumPrimitivesProcessed = 0;
 	NumPrimitivesSetup = 0;
 	bRegisteredPrimitives = false;
 	bStaticMeshesLoaded = false;
@@ -455,7 +456,7 @@ void UPCGSkinnedMeshSpawnerDataProvider::CreatePrimitiveDescriptors(FPCGContext*
 {
 	PrimitiveDescriptors.Empty();
 
-	const UPCGSkinnedMeshSpawnerSettings* Settings = CastChecked<UPCGSkinnedMeshSpawnerSettings>(ProducerKernel->GetSettings());
+	const UPCGSkinnedMeshSpawnerSettings* Settings = CastChecked<UPCGSkinnedMeshSpawnerSettings>(GetProducerKernel()->GetSettings());
 
 	AActor* TargetActor = Settings->TargetActor.Get() ? Settings->TargetActor.Get() : InContext->GetTargetActor(nullptr);
 	if (!ensure(Settings->MeshSelectorParameters) || !ensure(TargetActor))
@@ -463,16 +464,22 @@ void UPCGSkinnedMeshSpawnerDataProvider::CreatePrimitiveDescriptors(FPCGContext*
 		return;
 	}
 
-	const FPCGDataCollectionDesc* InputDataDesc = InBinding->GetCachedKernelPinDataDesc(ProducerKernel, PCGPinConstants::DefaultInputLabel, /*bIsInput=*/true);
+	const TSharedPtr<const FPCGDataCollectionDesc> InputDataDesc = InBinding->GetCachedKernelPinDataDesc(GetProducerKernel(), PCGPinConstants::DefaultInputLabel, /*bIsInput=*/true);
 
 	if (!ensure(InputDataDesc))
 	{
 		return;
 	}
 
-	const int32 TotalInputPointCount = InputDataDesc->ComputeDataElementCount(EPCGDataType::Point);
+	const int32 TotalInputPointCount = InputDataDesc->ComputeTotalElementCount();
 	if (TotalInputPointCount == 0)
 	{
+		return;
+	}
+
+	if (TotalInputPointCount >= MAX_INSTANCE_ID)
+	{
+		PCG_KERNEL_VALIDATION_ERR(InContext, Settings, FText::Format(LOCTEXT("TooManyInstances", "Tried to spawn too many instances ({0}), procedural ISM component creation skipped and instances will not be rendered."), TotalInputPointCount));
 		return;
 	}
 
@@ -482,14 +489,21 @@ void UPCGSkinnedMeshSpawnerDataProvider::CreatePrimitiveDescriptors(FPCGContext*
 		return;
 	}
 
-	
-	if (Settings->InstanceDataPackerParameters && Settings->InstanceDataPackerParameters->GetAttributeNames(/*OutNames=*/nullptr))
-	{
-		TArray<FName> AttributeNames;
-		Settings->InstanceDataPackerParameters->GetAttributeNames(&AttributeNames);
+	const TOptional<TConstArrayView<FPCGAttributePropertyInputSelector>> AttributeSelectors = Settings->InstanceDataPackerParameters ? Settings->InstanceDataPackerParameters->GetAttributeSelectors() : TOptional<TConstArrayView<FPCGAttributePropertyInputSelector>>();
 
-		for (FName AttributeName : AttributeNames)
+	if (AttributeSelectors.IsSet())
+	{
+		for (const FPCGAttributePropertyInputSelector& AttributeSelector : AttributeSelectors.GetValue())
 		{
+			const FName AttributeName = AttributeSelector.GetAttributeName();
+
+			if (!AttributeSelector.IsBasicAttribute() || AttributeName == PCGMetadataAttributeConstants::LastAttributeName)
+			{
+				PCG_KERNEL_VALIDATION_ERR(InContext, Settings,
+					FText::Format(LOCTEXT("OnlyBasicAttributesSupported", "Attribute '{0}' is invalid. GPU instance packer implementation currently only supports basic attributes."), AttributeSelector.GetDisplayText()));
+				continue;
+			}
+
 			if (AttributeName == NAME_None)
 			{
 				PCG_KERNEL_VALIDATION_ERR(InContext, Settings,
@@ -507,7 +521,7 @@ void UPCGSkinnedMeshSpawnerDataProvider::CreatePrimitiveDescriptors(FPCGContext*
 			}
 		}
 
-		PCGDataForGPUHelpers::ComputeCustomFloatPacking(InContext, Settings, AttributeNames, InBinding, InputDataDesc, CustomFloatCount, AttributeIdOffsetStrides);
+		PCGMeshSpawnerPackingHelpers::ComputeCustomFloatPacking(InContext, Settings, AttributeSelectors.GetValue(), InputDataDesc, CustomFloatCount, AttributeIdOffsetStrides);
 	}
 
 	if (Settings->MeshSelectorParameters)
@@ -517,24 +531,24 @@ void UPCGSkinnedMeshSpawnerDataProvider::CreatePrimitiveDescriptors(FPCGContext*
 		// Compute how many instances we expect for each mesh, if we do not already have the answer from analysis.
 		if (StringKeyToInstanceCount.IsEmpty())
 		{
-			for (const FPCGDataDesc& Desc : InputDataDesc->DataDescs)
+			for (const FPCGDataDesc& Desc : InputDataDesc->GetDataDescriptions())
 			{
-				if (Desc.ElementCount <= 0)
+				if (Desc.GetElementCount().X <= 0)
 				{
 					continue;
 				}
 
-				for (const FPCGKernelAttributeDesc& AttributeDesc : Desc.AttributeDescs)
+				for (const FPCGKernelAttributeDesc& AttributeDesc : Desc.GetAttributeDescriptions())
 				{
-					if (AttributeDesc.AttributeKey.Identifier.Name == SelectorName)
+					if (AttributeDesc.GetAttributeKey().GetIdentifier().Name == SelectorName)
 					{
-						if (AttributeDesc.AttributeKey.Type == EPCGKernelAttributeType::StringKey)
+						if (AttributeDesc.GetAttributeKey().GetType() == EPCGKernelAttributeType::StringKey)
 						{
 							for (int32 AttributeStringKeyValue : AttributeDesc.GetUniqueStringKeys())
 							{
 								if (AttributeStringKeyValue > 0)
 								{
-									StringKeyToInstanceCount.FindOrAdd(AttributeStringKeyValue, 0) += Desc.ElementCount;
+									StringKeyToInstanceCount.FindOrAdd(AttributeStringKeyValue, 0) += Desc.GetElementCount().X;
 								}
 							}
 
@@ -605,28 +619,11 @@ void UPCGSkinnedMeshSpawnerDataProvider::CreatePrimitiveDescriptors(FPCGContext*
 		PrimitiveSelectionCDF.SetNumZeroed(PrimitiveDescriptors.Num());
 	}
 
-	// Validate instance count is not too large.
-	uint64 TotalInstanceCount = 0;
-	for (const FPCGSoftSkinnedMeshComponentDescriptor& Desc : PrimitiveDescriptors)
-	{
-		TotalInstanceCount += Desc.NumInstancesGPUOnly;
-	}
-
-	if (TotalInstanceCount >= MAX_INSTANCE_ID)
-	{
-		PCG_KERNEL_VALIDATION_ERR(InContext, Settings, FText::Format(
-			LOCTEXT("TooManyInstances", "Tried to spawn too many instances ({0}), procedural ISM component creation skipped and instances will not be rendered."),
-			FText::FromString(FString::FromInt(TotalInstanceCount))));
-
-		return;
-	}
-
-	FPCGSpawnerPrimitives& Primitives = InBinding->MeshSpawnersToPrimitives.FindOrAdd(ProducerKernel);
+	FPCGSpawnerPrimitives& Primitives = InBinding->FindOrAddMeshSpawnerPrimitives(GetProducerKernel());
 	Primitives.NumCustomFloats = CustomFloatCount;
 	Primitives.AttributeIdOffsetStrides = AttributeIdOffsetStrides;
 	Primitives.SelectorAttributeId = SelectorAttributeId;
 	Primitives.SelectionCDF = PrimitiveSelectionCDF;
-	Primitives.PrimitiveStringKeys = PrimitiveStringKeys;
 	Primitives.PrimitiveMeshBounds = PrimitiveMeshBounds;
 
 	// Useful for debugging instance counts.
@@ -635,7 +632,12 @@ void UPCGSkinnedMeshSpawnerDataProvider::CreatePrimitiveDescriptors(FPCGContext*
 
 bool UPCGSkinnedMeshSpawnerDataProvider::SetupPrimitives(FPCGContext* InContext, UPCGDataBinding* InBinding)
 {
-	const UPCGSkinnedMeshSpawnerSettings* Settings = CastChecked<UPCGSkinnedMeshSpawnerSettings>(ProducerKernel->GetSettings());
+	if (PrimitiveDescriptors.IsEmpty())
+	{
+		return true;
+	}
+
+	const UPCGSkinnedMeshSpawnerSettings* Settings = CastChecked<UPCGSkinnedMeshSpawnerSettings>(GetProducerKernel()->GetSettings());
 
 	AActor* TargetActor = Settings->TargetActor.Get() ? Settings->TargetActor.Get() : InContext->GetTargetActor(nullptr);
 	if (!ensure(TargetActor))
@@ -643,63 +645,46 @@ bool UPCGSkinnedMeshSpawnerDataProvider::SetupPrimitives(FPCGContext* InContext,
 		return true;
 	}
 
-	FPCGSpawnerPrimitives* Primitives = InBinding->MeshSpawnersToPrimitives.Find(ProducerKernel);
+	FPCGSpawnerPrimitives* Primitives = InBinding->FindMeshSpawnerPrimitives(GetProducerKernel());
 	if (!Primitives)
 	{
 		return true;
 	}
 
-	while (NumPrimitivesProcessed < PrimitiveDescriptors.Num())
+	TSharedPtr<FPCGPrimitiveFactoryISKMC> Factory;
+
+	if (!Primitives->PrimitiveFactory)
 	{
-		const FPCGSoftSkinnedMeshComponentDescriptor& Desc = PrimitiveDescriptors[NumPrimitivesProcessed];
+		Factory = MakeShared<FPCGPrimitiveFactoryISKMC>();
 
-		FPCGSkinnedMeshComponentBuilderParams Params;
-		Params.Descriptor = Desc;
-		Params.NumCustomDataFloats = 0; // This is the num custom floats allocated in CPU memory.
+		Primitives->PrimitiveFactory = Factory;
 
-		// If the root actor we're binding to is movable, then the component should be movable by default
-		if (USceneComponent* SceneComponent = TargetActor->GetRootComponent())
+		FPCGPrimitiveFactoryISKMC::FParameters Params;
+		Params.Descriptors = PrimitiveDescriptors;
+		Params.TargetActor = TargetActor;
+
+		Factory->Initialize(MoveTemp(Params));
+	}
+	else
+	{
+		Factory = StaticCastSharedPtr<FPCGPrimitiveFactoryISKMC>(Primitives->PrimitiveFactory);
+	}
+
+	if (!Factory->Create(InContext))
+	{
+		// Not finished, continue next tick.
+		return false;
+	}
+
+	if (Settings->bApplyMeshBoundsToPoints)
+	{
+		for (int32 PrimitiveIndex = 0; PrimitiveIndex < Factory->GetNumPrimitives(); ++PrimitiveIndex)
 		{
-			Params.Descriptor.Mobility = SceneComponent->Mobility;
-		}
-
-		Params.SettingsCrc = Settings->GetSettingsCrc();
-		ensure(Params.SettingsCrc.IsValid());
-
-		UPCGComponent* SourceComponent = Cast<UPCGComponent>(InContext->ExecutionSource.Get());
-		check(SourceComponent);
-
-		// TODO - not sure this is a good managed resource object to use, could make procedural variant?
-		UPCGManagedISKMComponent* ManagedComponent = UPCGActorHelpers::GetOrCreateManagedABMC(TargetActor, SourceComponent, Params, InContext);
-
-		if (ManagedComponent)
-		{
-			ManagedComponent->SetCrc(InContext->DependenciesCrc);
-
-			// Don't bother registering the resource change as we're transient anyway.
-			//InContext->TouchedResources.Emplace(MISMC);
-
-			FPCGSpawnerPrimitive Primitive;
-			Primitive.Component = ManagedComponent->GetComponent();
-			Primitive.NumInstances = Desc.NumInstancesGPUOnly;
-
-			Primitives->Primitives.Add(MoveTemp(Primitive));
-
-			if (Settings->bApplyMeshBoundsToPoints)
-			{
-				PrimitiveMeshBounds.Add(Desc.SkinnedAsset->GetBounds().GetBox());
-			}
-
-			++NumPrimitivesSetup;
-		}
-
-		++NumPrimitivesProcessed;
-
-		if (NumPrimitivesProcessed < PrimitiveDescriptors.Num() && InContext->AsyncState.ShouldStop())
-		{
-			return false;
+			PrimitiveMeshBounds.Add(Factory->GetMeshBounds(PrimitiveIndex));
 		}
 	}
+
+	NumPrimitivesSetup = Factory->GetNumPrimitives();
 
 	return true;
 }
@@ -732,6 +717,8 @@ bool FPCGSkinnedMeshSpawnerDataProviderProxy::IsValid(FValidationData const& InV
 
 void FPCGSkinnedMeshSpawnerDataProviderProxy::AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData)
 {
+	LLM_SCOPE_BYTAG(PCG);
+
 	if (!PrimitiveStringKeys.IsEmpty())
 	{
 		const FRDGBufferDesc BufferDesc = FRDGBufferDesc::CreateStructuredDesc(PrimitiveStringKeys.GetTypeSize(), PrimitiveStringKeys.Num());

@@ -39,6 +39,21 @@ public:
 	 **/
 	COREUOBJECT_API FEnumProperty(FFieldVariant InOwner, const UECodeGen_Private::FEnumPropertyParams& Prop);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	consteval FEnumProperty(
+		UE::CodeGen::ConstInit::FPropertyParams InBaseParams,
+		FNumericProperty* InUnderlyingProperty,
+		int32 InUnderlyingSize,
+		UEnum* InEnum
+	)
+		: Super(InBaseParams.SetElementSize(InUnderlyingSize))
+		, UnderlyingProp(InUnderlyingProperty)
+		, Enum(InEnum)
+	{
+	}
+#endif
+
+
 #if WITH_EDITORONLY_DATA
 	COREUOBJECT_API explicit FEnumProperty(UField* InField);
 #endif // WITH_EDITORONLY_DATA
@@ -70,7 +85,7 @@ public:
 	COREUOBJECT_API virtual const TCHAR* ImportText_Internal(const TCHAR* Buffer, void* ContainerOrPropertyPtr, EPropertyPointerType PropertyPointerType, UObject* OwnerObject, int32 PortFlags, FOutputDevice* ErrorText) const override;
 	COREUOBJECT_API virtual int32 GetMinAlignment() const override;
 	COREUOBJECT_API virtual bool SameType(const FProperty* Other) const override;
-	COREUOBJECT_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults) override;
+	COREUOBJECT_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults) override;
 #if WITH_EDITORONLY_DATA
 	COREUOBJECT_API virtual void AppendSchemaHash(FBlake3& Builder, bool bSkipEditorOnly) const override;
 #endif
@@ -83,7 +98,7 @@ public:
 	 * Set the UEnum of this property.
 	 * @note May only be called once to lazily initialize the property when using the default constructor.
 	 */
-	FORCEINLINE void SetEnum(UEnum* InEnum)
+	inline void SetEnum(UEnum* InEnum)
 	{
 		checkf(!Enum, TEXT("FEnumProperty enum may only be set once"));
 		Enum = InEnum;
@@ -93,7 +108,7 @@ public:
 	 * Set the UEnum of this property.
 	 * @note Internal! Used for creation of enums that use impersonation.
 	 */
-	UE_INTERNAL FORCEINLINE void SetEnumForImpersonation(UEnum* InEnum)
+	UE_INTERNAL UE_FORCEINLINE_HINT void SetEnumForImpersonation(UEnum* InEnum)
 	{
 		Enum = InEnum;
 	}
@@ -101,7 +116,7 @@ public:
 	/**
 	 * Returns a pointer to the UEnum of this property.
 	 */
-	FORCEINLINE UEnum* GetEnum() const
+	UE_FORCEINLINE_HINT UEnum* GetEnum() const
 	{
 		return Enum;
 	}
@@ -109,7 +124,7 @@ public:
 	/**
 	 * Returns the numeric property which represents the integral type of the enum.
 	 */
-	FORCEINLINE FNumericProperty* GetUnderlyingProperty() const
+	UE_FORCEINLINE_HINT FNumericProperty* GetUnderlyingProperty() const
 	{
 		return UnderlyingProp;
 	}

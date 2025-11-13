@@ -32,6 +32,10 @@
 #include "Math/SHMath.h"
 #include "GlobalRenderResources.h"
 
+#if RHI_RAYTRACING
+#include "RayTracingInstance.h"
+#endif // RHI_RAYTRACING
+
 class FCanvas;
 class FGlobalDynamicIndexBuffer;
 class FGlobalDynamicReadBuffer;
@@ -128,8 +132,7 @@ class FSceneViewStateInterface
 {
 public:
 	FSceneViewStateInterface()
-		:	bValidEyeAdaptationTexture(0)
-		,	bValidEyeAdaptationBuffer(0)
+		:	bValidEyeAdaptationBuffer(0)
 	{}
 	
 	/** Called in the game thread to destroy the view state. */
@@ -198,25 +201,19 @@ public:
 	 */
 	virtual uint32 GetDistanceFieldTemporalSampleIndex() const = 0;
 
-	UE_DEPRECATED(5.2, "Use HasValidEyeAdaptationBuffer() instead.")
-	bool HasValidEyeAdaptationTexture() const
-	{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return bValidEyeAdaptationTexture;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
 	/** Tells if the eye adaptation buffer exists without attempting to allocate it. */
 	bool HasValidEyeAdaptationBuffer() const { return bValidEyeAdaptationBuffer; }
-
-	UE_DEPRECATED(5.2, "Use GetCurrentEyeAdaptationBuffer() instead.")
-	virtual IPooledRenderTarget* GetCurrentEyeAdaptationTexture() const = 0;
 
 	/** Returns the eye adaptation buffer. */
 	virtual FRDGPooledBuffer* GetCurrentEyeAdaptationBuffer() const = 0;
 
 	/** Returns the eye adaptation exposure. */
 	virtual float GetLastEyeAdaptationExposure() const = 0;
+
+	/** Returns the average scene luminance. */
+	virtual float GetLastAverageSceneLuminance() const = 0;
+
+	virtual void SetExposureCompensationCurve(class UCurveFloat* NewCurve) {}
 
 	virtual void SetSequencerState(ESequencerState InSequencerState) = 0;
 
@@ -279,24 +276,18 @@ protected:
 	// Don't allow direct deletion of the view state, Destroy should be called instead.
 	virtual ~FSceneViewStateInterface() {}
 
-	UE_DEPRECATED(5.2, "Use bValidEyeAdaptationBuffer instead.")
-	uint8 bValidEyeAdaptationTexture : 1;
 	uint8 bValidEyeAdaptationBuffer : 1;
 
 private:
 	friend class FScene;
 };
 
-class FFrozenSceneViewMatricesGuard
+class UE_DEPRECATED(5.7, "FFrozenSceneViewMatricesGuard is no longer used.") FFrozenSceneViewMatricesGuard
 {
 public:
-	ENGINE_API FFrozenSceneViewMatricesGuard(FSceneView& SV);
-	ENGINE_API ~FFrozenSceneViewMatricesGuard();
-
-private:
-	FSceneView& SceneView;
+	FFrozenSceneViewMatricesGuard(FSceneView& SV) {}
+	~FFrozenSceneViewMatricesGuard() {}
 };
-
 
 /**
  * Global working color space shader parameters (color space conversion matrices).
@@ -546,7 +537,7 @@ public:
 	/**
 	* @return true if high quality lightmaps are allowed
 	*/
-	FORCEINLINE bool AllowsHighQualityLightmaps() const
+	inline bool AllowsHighQualityLightmaps() const
 	{
 #if ALLOW_LQ_LIGHTMAPS && ALLOW_HQ_LIGHTMAPS
 		return bAllowHighQualityLightMaps;
@@ -1189,6 +1180,7 @@ BEGIN_SHADER_PARAMETER_STRUCT(FMobileMovableLocalLightShadowParameters,ENGINE_AP
 	SHADER_PARAMETER(FVector4f, LocalLightShadowBufferSize)
 	SHADER_PARAMETER_TEXTURE(Texture2D, LocalLightShadowTexture)
 	SHADER_PARAMETER_SAMPLER(SamplerState, LocalLightShadowSampler)
+	SHADER_PARAMETER(uint32, ShadowedBits)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
 /**
@@ -1399,7 +1391,7 @@ public:
 		return 0;
 	}
 
-	ENGINE_API void DrawBatchedElements(FRHICommandList& RHICmdList, const FMeshPassProcessorRenderState& DrawRenderState, const FSceneView& InView, EBlendModeFilter::Type Filter, ESceneDepthPriorityGroup DPG) const;
+	ENGINE_API void DrawBatchedElements(FRHICommandList& RHICmdList, const FMeshPassProcessorRenderState& DrawRenderState, const FSceneView& InView, EBlendModeFilter::Type Filter, ESceneDepthPriorityGroup DPG, uint32 NumInstances = 1) const;
 
 	class FAllocationInfo
 	{
@@ -1492,24 +1484,6 @@ public:
 };
 
 #if RHI_RAYTRACING
-/**
- * Collector used to gather resources for the material mesh batches.
- * It is also the actual owner of the temporary, per-frame resources created for each mesh batch.
- * Mesh batches shall only weak-reference the resources located in the collector.
- */
-class UE_DEPRECATED(5.5, "Use FRayTracingInstanceCollector instead.") FRayTracingMeshResourceCollector : public FMeshElementCollector
-{
-public:
-	// No MeshBatch should be allocated from an FRayTracingMeshResourceCollector.
-	inline FMeshBatch& AllocateMesh() = delete;
-	void RegisterOneFrameMaterialProxy(FMaterialRenderProxy* Proxy) = delete;
-
-	FRayTracingMeshResourceCollector(
-		ERHIFeatureLevel::Type InFeatureLevel,
-		FSceneRenderingBulkObjectAllocator& InBulkAllocator)
-		: FMeshElementCollector(InFeatureLevel, InBulkAllocator)
-	{}
-};
 
 struct FRayTracingDynamicGeometryUpdateParams
 {
@@ -1534,47 +1508,6 @@ struct FRayTracingDynamicGeometryUpdateParams
 	FBufferRHIRef IndexBuffer = nullptr;
 };
 
-struct UE_DEPRECATED(5.5, "Use FRayTracingInstanceCollector instead.") FRayTracingMaterialGatheringContext
-{
-	const class FScene* Scene;
-	const FSceneView* ReferenceView;
-	const FSceneViewFamily& ReferenceViewFamily;
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	FRDGBuilder& GraphBuilder;
-	FRHICommandList& RHICmdList;
-	FRayTracingMeshResourceCollector& RayTracingMeshResourceCollector;
-	TArray<FRayTracingDynamicGeometryUpdateParams> DynamicRayTracingGeometriesToUpdate;
-	FGlobalDynamicVertexBuffer DynamicVertexBuffer;
-	FGlobalDynamicIndexBuffer DynamicIndexBuffer;
-	FGlobalDynamicReadBuffer& DynamicReadBuffer;
-
-	ENGINE_API FRayTracingMaterialGatheringContext(
-		const FScene* InScene,
-		const FSceneView* InReferenceView,
-		const FSceneViewFamily& InReferenceViewFamily,
-		FRDGBuilder& InGraphBuilder,
-		FRayTracingMeshResourceCollector& InRayTracingMeshResourceCollector,
-		FGPUScenePrimitiveCollector& InDynamicPrimitiveCollector,
-		FGlobalDynamicReadBuffer& InGlobalDynamicReadBuffer);
-
-	ENGINE_API virtual ~FRayTracingMaterialGatheringContext();
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-	ENGINE_API void SetPrimitive(const FPrimitiveSceneProxy* InPrimitiveSceneProxy);
-
-	ENGINE_API void Reset();
-
-	ENGINE_API void AddReferencedGeometryGroup(RayTracing::FGeometryGroupHandle GeometryGroup);
-
-	ENGINE_API const TSet<RayTracing::FGeometryGroupHandle>& GetReferencedGeometryGroups() const;
-
-private:
-	TSet<RayTracing::FGeometryGroupHandle> ReferencedGeometryGroups;
-
-	const bool bUsingReferenceBasedResidency;
-};
-
 namespace RayTracing
 {
 	class FDynamicRayTracingInstancesContext;
@@ -1591,19 +1524,35 @@ public:
 	inline FMeshBatch& AllocateMesh() = delete;
 	void RegisterOneFrameMaterialProxy(FMaterialRenderProxy* Proxy) = delete;
 
-	const FSceneView* GetReferenceView() const { return ReferenceView; }
+	TConstArrayView<const FSceneView*> GetViews() const { return Views; }
+	uint32 GetVisibilityMap() const { return VisibilityMap; }
 
-	ENGINE_API void AddRayTracingInstance(struct FRayTracingInstance Instance);
+	UE_DEPRECATED(5.7, "Use Views array passed directly to GetDynamicRayTracingInstances.")
+	const FSceneView* GetReferenceView() const { return Views[0]; }
+
+	UE_DEPRECATED(5.7, "Please specify ViewIndex.")
+	ENGINE_API void AddRayTracingInstance(FRayTracingInstance Instance);
+
+	ENGINE_API void AddRayTracingInstance(int32 ViewIndex, FRayTracingInstance Instance);
 
 	ENGINE_API void AddReferencedGeometryGroup(RayTracing::FGeometryGroupHandle GeometryGroup);
 
 	ENGINE_API void AddReferencedGeometryGroupForDynamicUpdate(RayTracing::FGeometryGroupHandle GeometryGroup);
 
+	UE_DEPRECATED(5.7, "Please specify ViewIndex.")
 	ENGINE_API void AddRayTracingGeometryUpdate(FRayTracingDynamicGeometryUpdateParams Params);
 
+	ENGINE_API void AddRayTracingGeometryUpdate(int32 ViewIndex, FRayTracingDynamicGeometryUpdateParams Params);
+
+	UE_DEPRECATED(5.7, "Please specify ViewIndex.")
 	void AddRDGPooledBuffer(FRDGPooledBuffer* PooledBuffer)
 	{
-		RDGPooledBuffers.Add(PooledBuffer);
+		AddRDGPooledBuffer(0, PooledBuffer);
+	}
+
+	void AddRDGPooledBuffer(int32 ViewIndex, FRDGPooledBuffer* PooledBuffer)
+	{
+		RDGPooledBuffers[ViewIndex].Add(PooledBuffer);
 	}
 
 private:
@@ -1611,17 +1560,37 @@ private:
 	ENGINE_API FRayTracingInstanceCollector(
 		ERHIFeatureLevel::Type InFeatureLevel,
 		FSceneRenderingBulkObjectAllocator& InBulkAllocator,
-		const FSceneView* InReferenceView,
 		bool bInTrackReferencedGeometryGroups);
 
-	const FSceneView* ReferenceView;
-	TArray<FRayTracingInstance> RayTracingInstances;
-	TArray<FRayTracingDynamicGeometryUpdateParams> RayTracingGeometriesToUpdate;
-	TSet<FRDGPooledBuffer*> RDGPooledBuffers;
+	ENGINE_API void AddViewMeshArrays(
+		const FSceneView* InView,
+		FGPUScenePrimitiveCollector* DynamicPrimitiveCollector
+	);
+
+	ENGINE_API void SetVisibilityMap(uint32 VisibilityMap);
+
+	struct FRayTracingInstanceAndViewIndex
+	{
+		FRayTracingInstance Instance;
+		int32 ViewIndex;
+	};
+
+	struct FRayTracingDynamicGeometryUpdateRequest
+	{
+		FRayTracingDynamicGeometryUpdateParams Params;
+		int32 ViewIndex;
+	};
+
+	TArray<const FSceneView*> Views;
+	TArray<FRayTracingInstanceAndViewIndex, SceneRenderingAllocator> RayTracingInstances;
+	TArray<TSet<FRDGPooledBuffer*>, TInlineAllocator<2, SceneRenderingAllocator> > RDGPooledBuffers;
+	TArray<FRayTracingDynamicGeometryUpdateRequest, SceneRenderingAllocator> RayTracingGeometriesToUpdate;
 	TSet<RayTracing::FGeometryGroupHandle> ReferencedGeometryGroups;
 	TSet<RayTracing::FGeometryGroupHandle> ReferencedGeometryGroupsForDynamicUpdate;
 
 	const bool bTrackReferencedGeometryGroups;
+
+	uint32 VisibilityMap;
 
 	friend RayTracing::FDynamicRayTracingInstancesContext;
 };
@@ -1738,7 +1707,10 @@ public:
 extern ENGINE_API FVector CalcConeVert(float Angle1, float Angle2, float AzimuthAngle);
 extern ENGINE_API void BuildConeVerts(float Angle1, float Angle2, float Scale, float XOffset, uint32 NumSides, TArray<FDynamicMeshVertex>& OutVerts, TArray<uint32>& OutIndices);
 
-void BuildCylinderVerts(const FVector& Base, const FVector& XAxis, const FVector& YAxis, const FVector& ZAxis, double Radius, double HalfHeight, uint32 Sides, TArray<FDynamicMeshVertex>& OutVerts, TArray<uint32>& OutIndices);
+extern ENGINE_API void BuildCylinderVerts(const FVector& Base, const FVector& XAxis, const FVector& YAxis, const FVector& ZAxis, double Radius, double HalfHeight, uint32 Sides, TArray<FDynamicMeshVertex>& OutVerts, TArray<uint32>& OutIndices);
+
+/** Build tapered cylinder vertices with a separate base and top radius. */
+extern ENGINE_API void BuildTaperedCylinderVerts(const FVector& Base, const FVector& XAxis, const FVector& YAxis, const FVector& ZAxis, double BaseRadius, double TopRadius, double HalfHeight, uint32 Sides, TArray<FDynamicMeshVertex>& OutVerts, TArray<uint32>& OutIndices);
 
 
 /**

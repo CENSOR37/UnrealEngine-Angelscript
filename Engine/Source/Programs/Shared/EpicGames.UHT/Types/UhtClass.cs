@@ -3,9 +3,11 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Text;
 using System.Text.Json.Serialization;
 using EpicGames.Core;
+using EpicGames.UHT.Exporters.CodeGen;
 using EpicGames.UHT.Parsers;
 using EpicGames.UHT.Tables;
 using EpicGames.UHT.Tokenizer;
@@ -95,6 +97,11 @@ namespace EpicGames.UHT.Types
 		/// legacy generated body.  If this flag is set, generate the legacy instead of the GENERATED_BODY macros.
 		/// </summary>
 		UsesGeneratedBodyLegacy = 1 << 12,
+
+		/// <summary>
+		/// Class is marked as final
+		/// </summary>
+		Final = 1 << 13,
 	}
 
 	/// <summary>
@@ -158,6 +165,11 @@ namespace EpicGames.UHT.Types
 		/// Class is the native interface for a UINTERFACE
 		/// </summary>
 		NativeInterface,
+
+		/// <summary>
+		/// Class is an implementation detail for a Verse module
+		/// </summary>
+		VModule,
 	}
 
 	/// <summary>
@@ -309,7 +321,9 @@ namespace EpicGames.UHT.Types
 		public UhtClass ClassWithin { get; set; }
 
 		/// <summary>
-		/// Class flags
+		/// Class flags used to populate UMyClass::StaticClassFlags. 
+		/// Note that these may be different to those in the instance field UClass::ClassFlags which
+		/// does not respect removing class flags in a derived class.
 		/// </summary>
 		[JsonConverter(typeof(JsonStringEnumConverter))]
 		public EClassFlags ClassFlags { get; set; } = EClassFlags.None;
@@ -438,6 +452,11 @@ namespace EpicGames.UHT.Types
 		public List<string> ClassGroupNames { get; } = new List<string>();
 
 		/// <summary>
+		/// After functions are fully resolved, points to the first non-delegate function in this class
+		/// </summary>
+		public UhtDefineScopeLink<UhtFunction>? FirstFunction { get; set; }
+
+		/// <summary>
 		/// Add the given class flags
 		/// </summary>
 		/// <param name="flags">Flags to add</param>
@@ -467,19 +486,38 @@ namespace EpicGames.UHT.Types
 				switch (ClassType)
 				{
 					case UhtClassType.Class:
+					case UhtClassType.VModule:
 						return UhtEngineType.Class;
 					case UhtClassType.Interface:
 						return UhtEngineType.Interface;
 					case UhtClassType.NativeInterface:
 						return UhtEngineType.NativeInterface;
 					default:
-						throw new UhtIceException("Unknown class type");
+						throw new UhtIceException($"UhtEngineType: Unknown class type {ClassType}");
 				}
 			}
 		}
 
 		/// <inheritdoc/>
-		public override string EngineClassName => "Class";
+		public override string EngineClassName => IsVerseField ? "VerseClass" : "Class";
+
+		/// <inheritdoc/>
+		public override string EngineLinkClassName => "Class";
+
+		/// <inheritdoc/>
+		public override UhtClass? EngineClass => IsVerseField ? Session.UVerseClass : Session.UClass;
+
+		private string? _nativeFunctionCallName;
+
+		/// <summary>
+		/// The name used to scope native function calls into this type e.g. UClassName or IInterfaceName
+		/// </summary>
+		public string NativeFunctionCallName => _nativeFunctionCallName ??= ClassType switch
+		{
+			UhtClassType.Class or UhtClassType.NativeInterface or UhtClassType.VModule => SourceName,
+			UhtClassType.Interface => $"I{SourceName[1..]}",
+			var unknown => throw new UhtIceException($"NativeFunctionCallName: Unknown class type {unknown}"),
+		};
 
 		///<inheritdoc/>
 		[JsonIgnore]
@@ -499,8 +537,10 @@ namespace EpicGames.UHT.Types
 						return Session.GetSpecifierValidatorTable(UhtTableNames.Interface);
 					case UhtClassType.NativeInterface:
 						return Session.GetSpecifierValidatorTable(UhtTableNames.NativeInterface);
+					case UhtClassType.VModule:
+						return Session.GetSpecifierValidatorTable(UhtTableNames.VModule);
 					default:
-						throw new UhtIceException("Unknown class type");
+						throw new UhtIceException($"SpecifierValidatorTable: Unknown class type {ClassType}");
 				}
 			}
 		}
@@ -515,9 +555,10 @@ namespace EpicGames.UHT.Types
 		/// Construct a new instance of the class
 		/// </summary>
 		/// <param name="headerFile">Header being parsed</param>
+		/// <param name="namespaceObj">Namespace where the field was defined</param>
 		/// <param name="outer">The outer type</param>
 		/// <param name="lineNumber">Line number where class begins</param>
-		public UhtClass(UhtHeaderFile headerFile, UhtType outer, int lineNumber) : base(headerFile, outer, lineNumber)
+		public UhtClass(UhtHeaderFile headerFile, UhtNamespace namespaceObj, UhtType outer, int lineNumber) : base(headerFile, namespaceObj, outer, lineNumber)
 		{
 			ClassWithin = this;
 		}
@@ -556,6 +597,9 @@ namespace EpicGames.UHT.Types
 					case UhtClassType.NativeInterface:
 						return "I";
 
+					case UhtClassType.VModule:
+						return "";
+
 					default:
 						throw new NotImplementedException();
 				}
@@ -584,7 +628,7 @@ namespace EpicGames.UHT.Types
 		/// </summary>
 		[JsonIgnore]
 		[SuppressMessage("Usage", "CA2227:Collection properties should be read only", Justification = "<Pending>")]
-		public List<UhtToken>? VerseInterfaceIdentifiers { get; set; } = null;
+		public List<UhtToken[]>? VerseInterfaceIdentifiers { get; set; } = null;
 
 		private static readonly List<UhtClass> s_emptyVerseInterfaces = new();
 		private List<UhtClass>? _verseInterfaces = null;
@@ -674,7 +718,10 @@ namespace EpicGames.UHT.Types
 		/// <inheritdoc/>
 		public override void BindSuperAndBases()
 		{
-			BindSuper(SuperIdentifier, UhtFindOptions.Class);
+			if (this != Session.UObject) // Don't try to find UObjectBaseUtility
+			{
+				BindSuper(SuperIdentifier, UhtFindOptions.Class);
+			}
 			BindBases(BaseIdentifiers, UhtFindOptions.Class);
 			BindVerseInterfaces();       
 			base.BindSuperAndBases();
@@ -836,6 +883,10 @@ namespace EpicGames.UHT.Types
 							}
 							break;
 
+						case UhtClassType.VModule:
+							ClassWithin = superClass != null ? superClass.ClassWithin : Session.UObject;
+							break;
+
 						default:
 							throw new UhtIceException("Unexpected class type");
 					}
@@ -950,6 +1001,9 @@ namespace EpicGames.UHT.Types
 							}
 							break;
 
+						case UhtClassType.VModule:
+							break;
+
 						default:
 							throw new UhtIceException("Unexpected class type");
 					}
@@ -959,7 +1013,8 @@ namespace EpicGames.UHT.Types
 
 					// Check to see if this class matches an entry in the ClassCastFlags.  If it does, that
 					// becomes our ClassCastFlags.  If not, then we inherit the flags from the super.
-					if (Enum.TryParse<EClassCastFlags>(SourceName, false, out EClassCastFlags found))
+					// Also for legacy UObject-derived property types, try replacing the U with F. e.g. UByteProperty -> FByteProperty
+					if (Enum.TryParse<EClassCastFlags>(SourceName, false, out EClassCastFlags found) || Enum.TryParse($"F{SourceName[1..]}", false, out found))
 					{
 						if (found != EClassCastFlags.None)
 						{
@@ -1129,12 +1184,41 @@ namespace EpicGames.UHT.Types
 			switch (phase)
 			{
 				case UhtResolvePhase.Final:
+					LinkFunctions();
 					if (ScanForInstancedReferenced(false))
 					{
 						ClassFlags |= EClassFlags.HasInstancedReference;
 					}
 					break;
 			}
+		}
+
+		/// <summary>
+		/// Create a linked list of functions across preprocessor definition changes
+		/// </summary>
+		protected void LinkFunctions()
+		{
+			List<UhtFunction> functions = new();
+			foreach (UhtType type in Children)
+			{
+				// Delegates are not linked into class's field list
+				if (type is UhtFunction function && !function.FunctionFlags.HasAnyFlags(EFunctionFlags.Delegate))
+				{
+					functions.Add(function);
+				}
+			}
+			functions.Sort((x, y) => StringComparerUE.OrdinalIgnoreCase.Compare(x.EngineName, y.EngineName));
+
+			using UhtDefineScopeListBuilder<UhtFunction> functionList = new(DefineScope);
+			foreach (UhtFunction function in functions)
+			{
+				if (function.NextFunction is not null) 
+				{ 
+					throw new Exception("Unexpectedly initialized next link on property");
+				}
+				function.NextFunction = functionList.Add(function);
+			}
+			FirstFunction = functionList.Head;
 		}
 
 		/// <inheritdoc/>
@@ -1349,6 +1433,12 @@ namespace EpicGames.UHT.Types
 					}
 				}
 			}
+		}
+
+		/// <inheritdoc/>
+		public override StringBuilder AppendForwardDeclaration(StringBuilder builder)
+		{
+			return builder.Append($"class {SourceName};");
 		}
 
 		/// <summary>
@@ -1647,6 +1737,10 @@ namespace EpicGames.UHT.Types
 				if (ClassType == UhtClassType.Interface)
 				{
 					this.LogError($"Interface '{SourceName}' must derive from an interface or UInterface");
+				}
+				else if (ClassType == UhtClassType.Class && this != Session.UObject)
+				{
+					this.LogError($"UClass '{SourceName}' should derive from UObject or another UClass");
 				}
 			}
 
@@ -2014,12 +2108,11 @@ namespace EpicGames.UHT.Types
 					{
 						if (property.PropertyFlags.HasAnyFlags(EPropertyFlags.EditorOnly))
 						{
-							property.LogError("Cannot specify an editor only property inside an optional class.");
+							property.LogError("Cannot specify an editor only property inside an optional class (adding \"AllowedInOptional\" metadata will not remove this error, as this is a design issue).");
 						}
-						else if (property.ContainsEditorOnlyProperties())
+						else if (!property.IsAllowedInOptionalClass(out string? propPath))
 						{
-							// TODO: this should technically be an error, but some code already relies on this at this time and should hence 
-							property.LogInfo("Do not specify struct property containing editor only properties inside an optional class.");
+							property.LogError($"Do not specify struct property ({propPath}) containing editor only properties inside an optional class. If it's needed, add \"AllowedInOptional\" metadata to the property.");
 						}
 					}
 
@@ -2103,17 +2196,19 @@ namespace EpicGames.UHT.Types
 				return;
 			}
 
+			base.CollectReferences(collector);
+
 			// Add myself as declarations and cross module references
-			collector.AddDeclaration(this, false);
-			collector.AddDeclaration(this, true);
-			collector.AddCrossModuleReference(this, false);
-			collector.AddCrossModuleReference(this, true);
+			collector.AddDeclaration(this, UhtSingletonType.Unregistered);
+			collector.AddDeclaration(this, UhtSingletonType.Registered);
+			collector.AddCrossModuleReference(this, UhtSingletonType.Unregistered);
+			collector.AddCrossModuleReference(this, UhtSingletonType.Registered);
 
 			// Add the super class
 			if (SuperClass != null)
 			{
-				collector.AddDeclaration(SuperClass, true);
-				collector.AddCrossModuleReference(SuperClass, true);
+				collector.AddDeclaration(SuperClass, UhtSingletonType.Registered);
+				collector.AddCrossModuleReference(SuperClass, UhtSingletonType.Registered);
 			}
 
 			// Add any other base classes
@@ -2121,19 +2216,28 @@ namespace EpicGames.UHT.Types
 			{
 				if (baseObj is UhtClass baseClass)
 				{
-					collector.AddCrossModuleReference(baseClass, false);
+					collector.AddCrossModuleReference(baseClass, UhtSingletonType.Unregistered);
 				}
 			}
 
 			// Add any verse interfaces
 			foreach (UhtStruct interfaceObj in FlattenedVerseInterfaces)
 			{
-				collector.AddCrossModuleReference(interfaceObj, false);
+				collector.AddCrossModuleReference(interfaceObj, UhtSingletonType.Unregistered);
 			}
 
 			// Add the package
-			collector.AddDeclaration(Package, true);
-			collector.AddCrossModuleReference(Package, true);
+			collector.AddDeclaration(Package, UhtSingletonType.Registered);
+			collector.AddCrossModuleReference(Package, UhtSingletonType.Registered);
+
+			// Pointers that are needed for constinit only
+			collector.AddCrossModuleReference(Session.UClass, UhtSingletonType.ConstInit);
+			collector.AddCrossModuleReference(ClassWithin, UhtSingletonType.ConstInit);
+			// Add all parents for constinit initializion of bases array 
+			for (UhtClass? super = SuperClass; super is not null; super = super.SuperClass)
+			{
+				collector.AddCrossModuleReference(super, UhtSingletonType.ConstInit);
+			}
 
 			// Collect children references
 			foreach (UhtType child in Children)
@@ -2155,6 +2259,7 @@ namespace EpicGames.UHT.Types
 				case UhtClassType.Interface:
 					break;
 				case UhtClassType.Class:
+				case UhtClassType.VModule:
 					collector.AddExportType(this);
 					break;
 			}
@@ -2179,11 +2284,10 @@ namespace EpicGames.UHT.Types
 		{
 			if (VerseInterfaceIdentifiers != null)
 			{
-				foreach (UhtToken identifier in VerseInterfaceIdentifiers)
+				foreach (UhtToken[] identifier in VerseInterfaceIdentifiers)
 				{
 					// We really only case about interfaces, but we can also handle structs
-					UhtToken scratch = identifier;
-					UhtClass? verseInterface = (UhtClass?)FindType(UhtFindOptions.Class | UhtFindOptions.SourceName | UhtFindOptions.NoSelf, ref scratch);
+					UhtClass? verseInterface = (UhtClass?)FindType(UhtFindOptions.Class | UhtFindOptions.SourceName | UhtFindOptions.NoSelf, identifier);
 					if (verseInterface != null)
 					{
 						_verseInterfaces ??= new List<UhtClass>();
@@ -2191,7 +2295,8 @@ namespace EpicGames.UHT.Types
 					}
 					else
 					{
-						this.LogError($"Verse interface {identifier.Value} not found");
+						string fullIdentifier = String.Join("::", identifier.Select(x => x.Value));
+						this.LogError($"Verse interface {fullIdentifier} not found");
 					}
 				}
 			}

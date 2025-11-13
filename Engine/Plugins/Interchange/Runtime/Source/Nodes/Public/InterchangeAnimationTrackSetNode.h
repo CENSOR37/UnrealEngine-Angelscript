@@ -18,13 +18,14 @@ enum class EInterchangeAnimationPayLoadType : uint8
 	MORPHTARGETCURVE, // Handles/generates the same properties as the CURVE variation, but the way it is acquired might be different (depending on the Translator).
 	STEPCURVE,
 	BAKED,
-	MORPHTARGETCURVEWEIGHTINSTANCE	//Handled within UInterchangeAnimSequenceFactory, contrary to the others which are handled in the Translators
+	MORPHTARGETCURVEWEIGHTINSTANCE,	//Handled within UInterchangeAnimSequenceFactory, contrary to the others which are handled in the Translators
 									// Purpose of this type is to generate a 1 frame long Animation with the Instantiated Morph Target Curve Weights.
 									//		This is needed for the special use cases where the imported 3d file format has a concept of MorphTargetWeight usages on StaticMeshes.
 									//		UE5 does not have support for this particular concept, and the workaround is to create a 1 frame long animation with the desired MorphTargetWeight settings.
 									//		This is also needed for the use cases where the import is a Level import and the 3d file format is instantiating a StaticMesh with a particular MorphTargetWeight settings.
 									//			This is done through the AnimSequnce being used on the SkeletalMeshActor's instance.
 									//		Related Ticket: UE-186102
+	GEOMETRY_CACHE_TRANSFORM // Array of time-sampled local transforms used to build a geometry cache
 };
 
 
@@ -91,9 +92,12 @@ enum class EInterchangeAnimatedProperty : uint8
  */
 enum class EInterchangeAimationCompletionMode : uint8
 {
-	KeepState UMETA(DisplayName = "Keep State", ToolTip = "Keep the animated property at the state set at the end of the animation track."),
-	RestoreState UMETA(DisplayName = "Restore State", ToolTip = "Restore the animated property to its state before the start of the animation track."),
-	ProjectDefault UMETA(DisplayName = "Project Default", ToolTip = "Restore the animated property to the state set in the project for that property."),
+	/** Keep the animated property at the state set at the end of the animation track. */
+	KeepState,
+	/** Restore the animated property to its state before the start of the animation track. */
+	RestoreState,
+	/** Restore the animated property to the state set in the project for that property. */
+	ProjectDefault,
 };
 
 /**

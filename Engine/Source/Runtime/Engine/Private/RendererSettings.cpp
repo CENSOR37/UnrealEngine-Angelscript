@@ -117,9 +117,10 @@ void URendererSettings::PostInitProperties()
 {
 	Super::PostInitProperties();
 	
-	SanatizeReflectionCaptureResolution();
+	SanitizeReflectionCaptureResolution();
 
 	UpdateWorkingColorSpaceAndChromaticities();
+
 
 #if WITH_EDITOR
 	CheckForMissingShaderModels();
@@ -253,7 +254,7 @@ void URendererSettings::PostEditChangeProperty(FPropertyChangedEvent& PropertyCh
 {
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 
-	SanatizeReflectionCaptureResolution();
+	SanitizeReflectionCaptureResolution();
 
 	if (PropertyChangedEvent.Property)
 	{
@@ -352,10 +353,6 @@ void URendererSettings::PostEditChangeProperty(FPropertyChangedEvent& PropertyCh
 
 		if ((PropertyChangedEvent.Property->GetFName() == GET_MEMBER_NAME_CHECKED(URendererSettings, MobileShadingPath)))
 		{
-			if (MobileShadingPath.GetValue() == 0)
-			{
-				bMobileSupportDeferredOnOpenGL = 0;
-			}
 			if(MobileShadingPath.GetValue() == 1)
 			{
 				bMobilePostProcessing = 1;
@@ -367,7 +364,19 @@ void URendererSettings::PostEditChangeProperty(FPropertyChangedEvent& PropertyCh
 		{
 			if (bEnableSubstrate)
 			{
-				FMessageDialog::Open(EAppMsgType::Ok, LOCTEXT("Substrate Beta", "Warning: Substrate is in a Beta state. Be aware that any materials saved when Substrate is enabled won't be rendered correctly if Substrate is disabled later on."));
+				const EAppReturnType::Type Choice = FMessageDialog::Open(EAppMsgType::OkCancel, LOCTEXT("EnableSubstrateWarning", "Warning: Be aware that any materials saved when Substrate is enabled won't be rendered correctly if Substrate is disabled later on."));
+				if (Choice == EAppReturnType::Cancel)
+				{
+					bEnableSubstrate = false;
+				}
+			}
+			else
+			{
+				const EAppReturnType::Type Choice = FMessageDialog::Open(EAppMsgType::OkCancel, LOCTEXT("DisableSubstrateWarning", "Warning: Disabling Substrate will cause all materials authored with Substrate nodes to appear incorrect, as they are not backward compatible with the legacy root node and GBuffer format."));
+				if (Choice == EAppReturnType::Cancel)
+				{
+					bEnableSubstrate = true;
+				}
 			}
 		}
 
@@ -469,11 +478,6 @@ bool URendererSettings::CanEditChange(const FProperty* InProperty) const
 		|| InProperty->GetFName() == GET_MEMBER_NAME_CHECKED(URendererSettings, ShadowMapMethod))
 	{
 		return !bForwardShading;
-	}
-
-	if ((InProperty->GetFName() == GET_MEMBER_NAME_CHECKED(URendererSettings, bMobileSupportDeferredOnOpenGL)))
-	{
-		return MobileShadingPath.GetValue() > 0;
 	}
 
 	if ((InProperty->GetFName() == GET_MEMBER_NAME_CHECKED(URendererSettings, bMobilePostProcessing)))
@@ -674,7 +678,7 @@ void URendererSettings::CheckForMissingShaderModels()
 }
 #endif // #if WITH_EDITOR
 
-void URendererSettings::SanatizeReflectionCaptureResolution()
+void URendererSettings::SanitizeReflectionCaptureResolution()
 {
 	const int32 MaxCubemapResolution = GetMaxCubeTextureDimension();
 	const int32 MinCubemapResolution = 8;

@@ -23,7 +23,7 @@
 #include "HAL/MallocDoubleFreeFinder.h"
 #include "HAL/MallocFrameProfiler.h"
 #include "HAL/MallocStomp2.h"
-#include "Memory/LinearAllocator.h"
+#include "HAL/Memory.h"
 
 #if MALLOC_GT_HOOKS
 
@@ -90,7 +90,7 @@ public:
 	/**
 	* Malloc
 	*/
-	virtual void* Malloc(SIZE_T Size, uint32 Alignment) override
+	 void* Malloc(SIZE_T Size, uint32 Alignment) 
 	{
 		return UsedMalloc->Malloc(Size, Alignment);
 	}
@@ -518,7 +518,7 @@ void FMemory::FreeExternal(void* Original)
 	if (Original)
 	{
 		UE::Private::GMalloc->Free(Original);
-}
+	}
 }
 
 SIZE_T FMemory::GetAllocSizeExternal(void* Original)
@@ -672,22 +672,32 @@ void FUseSystemMallocForNew::operator delete[](void* Ptr)
 	FMemory::SystemFree(Ptr);
 }
 
-void* FMemory::MallocPersistentAuxiliary(SIZE_T InSize, uint32 InAlignment)
+void* FMemory::Malloc(SIZE_T Count, uint32 Alignment)
 {
-	return GetPersistentLinearAllocator().Allocate(InSize, InAlignment);
+	return FMemory_MallocInline(Count, Alignment);
 }
 
-bool FMemory::IsPersistentAuxiliaryActive()
+void* FMemory::Realloc(void* Original, SIZE_T Count, uint32 Alignment)
 {
-	return GPersistentLinearAllocatorExtends.Size != 0;
+	return FMemory_ReallocInline(Original, Count, Alignment);
 }
 
-SIZE_T FMemory::GetUsedPersistentAuxiliary()
+void FMemory::Free(void* Original)
 {
-	return GetPersistentLinearAllocator().GetAllocatedMemorySize();
+	return FMemory_FreeInline(Original);
 }
 
+SIZE_T FMemory::GetAllocSize(void* Original)
+{
+	return FMemory_GetAllocSizeInline(Original);
+}
 
-#if !INLINE_FMEMORY_OPERATION && !PLATFORM_USES_FIXED_GMalloc_CLASS
-#	include "HAL/FMemory.inl"
-#endif
+void* FMemory::MallocZeroed(SIZE_T Count, uint32 Alignment)
+{
+	return FMemory_MallocZeroedInline(Count, Alignment);
+}
+
+SIZE_T FMemory::QuantizeSize(SIZE_T Count, uint32 Alignment)
+{
+	return FMemory_QuantizeSizeInline(Count, Alignment);
+}

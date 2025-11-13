@@ -13,8 +13,10 @@ class UPCGComputeSource;
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnPCGComputeSourceModified, const UPCGComputeSource*);
 #endif // WITH_EDITOR
 
-UCLASS()
-class PCG_API UPCGComputeSource : public UComputeSource, public IPCGNodeSourceTextProvider
+#define UE_API PCG_API
+
+UCLASS(MinimalAPI)
+class UPCGComputeSource : public UComputeSource, public IPCGNodeSourceTextProvider
 {
 	GENERATED_BODY()
 
@@ -27,8 +29,8 @@ public:
 #endif
 
 	//~ Begin UComputeSource Interface.
-	FString GetSource() const override;
-	FString GetVirtualPath() const override;
+	UE_API FString GetSource() const override;
+	UE_API FString GetVirtualPath() const override;
 	//~ End UComputeSource Interface.
 
 #if WITH_EDITOR
@@ -40,6 +42,8 @@ public:
 	void SetShaderText(const FString& NewText) override;
 	bool IsShaderTextReadOnly() const override { return false; }
 	//~End IPCGNodeSourceTextProvider interface
+	
+	UE_API void SetSource(const FString& InSource);
 
 	static FOnPCGComputeSourceModified OnModifiedDelegate;
 #endif
@@ -50,3 +54,5 @@ protected:
 	FString Source;
 #endif
 };
+
+#undef UE_API

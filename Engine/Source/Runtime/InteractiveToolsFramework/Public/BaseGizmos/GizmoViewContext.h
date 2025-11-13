@@ -32,18 +32,21 @@ public:
 			ViewMatrix = SceneView.ViewMatrices.GetViewMatrix();
 			InvViewMatrix = SceneView.ViewMatrices.GetInvViewMatrix();
 			ViewProjectionMatrix = SceneView.ViewMatrices.GetViewProjectionMatrix();
+			InvViewProjectionMatrix = SceneView.ViewMatrices.GetInvViewProjectionMatrix();
 		}
 
 		const FMatrix& GetProjectionMatrix() const { return ProjectionMatrix; }
 		const FMatrix& GetViewMatrix() const { return ViewMatrix; }
 		const FMatrix& GetInvViewMatrix() const { return InvViewMatrix; }
 		const FMatrix& GetViewProjectionMatrix() const { return ViewProjectionMatrix; }
+		const FMatrix& GetInvViewProjectionMatrix() const { return InvViewProjectionMatrix; }
 
 	protected:
-		FMatrix ProjectionMatrix;
-		FMatrix ViewMatrix;
-		FMatrix InvViewMatrix;
-		FMatrix ViewProjectionMatrix;
+		FMatrix ProjectionMatrix = FMatrix::Identity;
+		FMatrix ViewMatrix = FMatrix::Identity;
+		FMatrix InvViewMatrix = FMatrix::Identity;
+		FMatrix ViewProjectionMatrix = FMatrix::Identity;
+		FMatrix InvViewProjectionMatrix = FMatrix::Identity;
 	};
 
 	// Use this to reinitialize the object each frame for the hovered viewport.
@@ -64,10 +67,24 @@ public:
 	const FMatrix& GetProjectionMatrix() const override { return ViewMatrices.GetProjectionMatrix(); }
 	const FMatrix& GetViewMatrix() const override { return ViewMatrices.GetViewMatrix(); }
 	bool IsPerspectiveProjection() const override { return bIsPerspectiveProjection; }
+	virtual double GetDPIScale() const override { return DPIScale; }
+	void SetDPIScale(const double InDPIScale) { DPIScale = InDPIScale; }
 
 	FVector4 WorldToScreen(const FVector& WorldPoint) const override
 	{
 		return ViewMatrices.GetViewProjectionMatrix().TransformFVector4(FVector4(WorldPoint, 1));
+	}
+
+	// WorldToScreen -> ScreenToPixel. A result of (-1, -1) indicates invalid W.
+	FVector2D WorldToPixel(const FVector& WorldPoint) const
+	{
+		FVector2D ScreenPos;
+		if (ScreenToPixel(WorldToScreen(WorldPoint), ScreenPos))
+		{
+			return ScreenPos;
+		}
+
+		return -FVector2D::One();
 	}
 
 	bool ScreenToPixel(const FVector4& ScreenPoint, FVector2D& OutPixelLocation) const
@@ -97,4 +114,5 @@ public:
 
 protected:
 	bool bIsPerspectiveProjection;
+	double DPIScale = 1.0; // Usually set from ViewportClient
 };

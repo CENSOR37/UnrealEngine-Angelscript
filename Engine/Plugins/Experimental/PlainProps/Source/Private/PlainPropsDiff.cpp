@@ -114,9 +114,9 @@ bool DiffMember(/* in-out */ FMemberVisitor& It, const void* A, const void* B, C
 template<typename ContextType>
 bool DiffMembers(FBindId Id, const void* A, const void* B, ContextType& Ctx)
 {
-	const FSchemaBinding& Schema = Ctx.Schemas.GetStruct(Id);
-	const FStructDeclaration& Declaration = Ctx.Declarations.Get(Schema.DeclId);
-	
+	const FStructDeclaration* Declaration;
+	const FSchemaBinding& Schema = Ctx.Schemas.GetStruct(Id, /* out */ Declaration);
+
 	FMemberVisitor It(Schema);
 	if (Schema.HasSuper())
 	{
@@ -126,7 +126,7 @@ bool DiffMembers(FBindId Id, const void* A, const void* B, ContextType& Ctx)
 		}
 	}
 
-	for (FMemberId Name : Declaration.GetMemberOrder())
+	for (FMemberId Name : Declaration->GetMemberOrder())
 	{
 		if (DiffMember(/* in-out */It, A, B, Ctx, Name))
 		{
@@ -255,7 +255,7 @@ static bool DiffStructSchema(const FStructSchema& A, const FStructSchema& B)
 	check(EqualItems(
 		MakeArrayView(A.GetInnerSchemas(), A.NumInnerSchemas),
 		MakeArrayView(B.GetInnerSchemas(), B.NumInnerSchemas)));
-	check(A.GetSuperSchema() == B.GetSuperSchema());
+	check(A.GetSuper() == B.GetSuper());
 	check(A == B);
 #endif
 	return Diff;
@@ -414,7 +414,7 @@ static bool DiffLeaves(FUnpackedLeafType Leaf, FLeafRangeView A, FLeafRangeView 
 }
 
 static bool DiffMembers(FStructView A, FStructView B, FReadDiffPath& Out);
-static bool DiffRange(ERangeSizeType NumType, FRangeView A, FRangeView B, FReadDiffPath& Out);
+static bool DiffRange(ESizeType NumType, FRangeView A, FRangeView B, FReadDiffPath& Out);
 
 static bool DiffStructs(FStructType Struct, FStructRangeView A, FStructRangeView B, FReadDiffPath& Out)
 {
@@ -446,7 +446,7 @@ static bool DiffStructs(FStructType Struct, FStructRangeView A, FStructRangeView
 	return false;
 }
 
-static bool DiffRanges(ERangeSizeType NumType, FNestedRangeView A, FNestedRangeView B, FReadDiffPath& Out)
+static bool DiffRanges(ESizeType NumType, FNestedRangeView A, FNestedRangeView B, FReadDiffPath& Out)
 {
 	uint64 NumA = A.Num();
 	uint64 NumB = B.Num();
@@ -487,7 +487,7 @@ static bool DiffLeaves(FUnpackedLeafType Leaf, FLeafRangeView A, FLeafRangeView 
 	return false;
 }
 
-static bool DiffRange(ERangeSizeType NumType, FRangeView A, FRangeView B, FReadDiffPath& Out)
+static bool DiffRange(ESizeType NumType, FRangeView A, FRangeView B, FReadDiffPath& Out)
 {
 	bool bDiff = A.GetItemType() != B.GetItemType();
 	if (!bDiff)

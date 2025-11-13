@@ -6,6 +6,7 @@
 #include "UObject/ObjectMacros.h"
 #include "UObject/Object.h"
 #include "Engine/EngineTypes.h"
+#include "Settings/EditorViewportSettings.h"
 #include "EditorPerProjectUserSettings.generated.h"
 
 UCLASS(minimalapi, autoexpandcategories=(ViewportControls, ViewportLookAndFeel, LevelEditing, SourceControl, Content, Startup), hidecategories=(Object, Options, Grid, RotationGrid), config=EditorPerProjectUserSettings)
@@ -121,9 +122,13 @@ class UEditorPerProjectUserSettings : public UObject
 	UPROPERTY(EditAnywhere, config, Category = UnrealAutomationTool)
 	bool bAlwaysBuildUAT = true;
 
+	/** Camera Speed settings for the SCS viewport */
+	UPROPERTY(config)
+	FEditorViewportCameraSpeedSettings SCSViewportCameraSpeedSettings;
+
 	/** How fast the SCS viewport camera moves */
 	UPROPERTY(config, meta=(UIMin = "1", UIMax = "8", ClampMin="1", ClampMax="8"))
-	int32 SCSViewportCameraSpeed;
+	int32 SCSViewportCameraSpeed_DEPRECATED;
 
 	// Color curve:
 	//   Release->Attack happens instantly
@@ -182,6 +187,14 @@ public:
 	UPROPERTY(config)
 	FName PreviewShaderPlatformName;
 	
+	/** Constrained Aspect Ratio of the preview platform */
+	UPROPERTY(config)
+	float PreviewConstrainedAspectRatio;
+
+	/** Safe Zones of the preview platform */
+	UPROPERTY(config)
+	FVector4f PreviewSafeZones;
+
 	/** Is feature level preview currently active */
 	UPROPERTY(config)
 	bool bPreviewFeatureLevelActive;

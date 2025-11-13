@@ -9,7 +9,7 @@
 #include "UnrealClient.h"
 #include "IDetailCustomization.h"
 #include "LandscapeEditorDetailCustomization_Base.h"
-#include "LandscapeEditorDetailCustomization_Layers.h"
+#include "LandscapeEditorDetailCustomization_EditLayersStack.h"
 #include "LandscapeEditorDetailCustomization_LayersBrushStack.h"
 
 class FLandscapeEditorDetailCustomization_AlphaBrush;
@@ -46,28 +46,17 @@ public:
 	virtual void CustomizeDetails(IDetailLayoutBuilder& DetailBuilder) override;
 
 protected:
-	static FText GetLocalizedName(FString Name);
-
 	static EVisibility GetTargetLandscapeSelectorVisibility();
 	static FText GetLandscapeDisplayName(ALandscape* InLandscape);
 	static FText GetTargetLandscapeName();
 	static TSharedRef<SWidget> GetTargetLandscapeMenu();
 	static void OnChangeTargetLandscape(TWeakObjectPtr<ULandscapeInfo> LandscapeInfo);
 
-	FText GetCurrentToolName() const;
-	FSlateIcon GetCurrentToolIcon() const;
-	bool GetToolSelectorIsVisible() const;
-	EVisibility GetToolSelectorVisibility() const;
-
 	FName GetCurrentBrushFName() const;
-	FText GetCurrentBrushName() const;
-	FSlateIcon GetCurrentBrushIcon() const;
 	bool GetBrushSelectorIsVisible() const;
 	EVisibility GetBrushSelectorVisibility() const;
 
 	FName GetCurrentBrushFalloffFName() const;
-	FText GetCurrentBrushFalloffName() const;
-	FSlateIcon GetCurrentBrushFalloffIcon() const;
 	bool GetBrushFalloffSelectorIsVisible() const;
 	EVisibility GetBrushFalloffSelectorVisibility() const;
 
@@ -83,6 +72,6 @@ protected:
 	TSharedPtr<FLandscapeEditorDetailCustomization_AlphaBrush> Customization_AlphaBrush;
 	TSharedPtr<FLandscapeEditorDetailCustomization_Blueprint> Customization_Blueprint;
 	TSharedPtr<FLandscapeEditorDetailCustomization_TargetLayers> Customization_TargetLayers;
-	TSharedPtr<FLandscapeEditorDetailCustomization_Layers> Customization_Layers;
+	TSharedPtr<FLandscapeEditorDetailCustomization_EditLayersStack> Customization_EditLayersStack;
 	TSharedPtr<FLandscapeEditorDetailCustomization_LayersBrushStack> Customization_LayersBrushStack;
 };

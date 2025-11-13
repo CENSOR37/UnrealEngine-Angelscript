@@ -7,23 +7,28 @@
 #include "Streaming/TextureInstanceView.h"
 #include "Streaming/TextureInstanceView.inl"
 #include "Streaming/TextureStreamingHelpers.h"
+#include "Streaming/SimpleStreamableAssetManager.h"
 #include "Components/PrimitiveComponent.h"
 #include "ContentStreaming.h"
 
-void FBounds4::Set(int32 Index, const FBoxSphereBounds& Bounds, uint32 InPackedRelativeBox, float InLastRenderTime, const FVector& RangeOrigin, float InMinDistanceSq, float InMinRangeSq, float InMaxRangeSq)
+void FBounds4::Set(int32 Index, const FBoxSphereBounds& InBounds, uint32 InPackedRelativeBox, float InLastRenderTime, const FVector& InRangeOrigin, float InMinDistanceSq, float InMinRangeSq, float InMaxRangeSq)
+{
+	Set(Index, InBounds, InPackedRelativeBox, InBounds.SphereRadius, InLastRenderTime, InRangeOrigin, InMinDistanceSq, InMinRangeSq, InMaxRangeSq);
+}
+void FBounds4::Set(int32 Index, const FBoxSphereBounds& InBounds, uint32 InPackedRelativeBox, float InRadiusOrComponentScale, float InLastRenderTime, const FVector& InRangeOrigin, float InMinDistanceSq, float InMinRangeSq, float InMaxRangeSq)
 {
 	check(Index >= 0 && Index < 4);
 
-	OriginX.Component(Index) = Bounds.Origin.X;
-	OriginY.Component(Index) = Bounds.Origin.Y;
-	OriginZ.Component(Index) = Bounds.Origin.Z;
-	RangeOriginX.Component(Index) = RangeOrigin.X;
-	RangeOriginY.Component(Index) = RangeOrigin.Y;
-	RangeOriginZ.Component(Index) = RangeOrigin.Z;
-	ExtentX.Component(Index) = Bounds.BoxExtent.X;
-	ExtentY.Component(Index) = Bounds.BoxExtent.Y;
-	ExtentZ.Component(Index) = Bounds.BoxExtent.Z;
-	RadiusOrComponentScale.Component(Index) = Bounds.SphereRadius;
+	OriginX.Component(Index) = InBounds.Origin.X;
+	OriginY.Component(Index) = InBounds.Origin.Y;
+	OriginZ.Component(Index) = InBounds.Origin.Z;
+	RangeOriginX.Component(Index) = InRangeOrigin.X;
+	RangeOriginY.Component(Index) = InRangeOrigin.Y;
+	RangeOriginZ.Component(Index) = InRangeOrigin.Z;
+	ExtentX.Component(Index) = InBounds.BoxExtent.X;
+	ExtentY.Component(Index) = InBounds.BoxExtent.Y;
+	ExtentZ.Component(Index) = InBounds.BoxExtent.Z;
+	RadiusOrComponentScale.Component(Index) = InRadiusOrComponentScale;
 	PackedRelativeBox[Index] = InPackedRelativeBox;
 	MinDistanceSq.Component(Index) = InMinDistanceSq;
 	MinRangeSq.Component(Index) = InMinRangeSq;
@@ -121,11 +126,14 @@ FBoxSphereBounds FRenderAssetInstanceView::FRenderAssetLinkConstIterator::GetBou
 void FRenderAssetInstanceView::FRenderAssetLinkConstIterator::OutputToLog(float MaxNormalizedSize, float MaxNormalizedSize_VisibleOnly, const TCHAR* Prefix) const
 {
 #if !UE_BUILD_SHIPPING
-	const UPrimitiveComponent* Component = GetComponent();
 	FBoxSphereBounds Bounds = GetBounds();
-	float TexelFactor = GetTexelFactor();
-	bool bForceLoad = GetForceLoad();
+	FRenderAssetInstanceView::OutputToLog(Bounds, GetBoundsIndex(), State.Bounds4, GetTexelFactor(), GetForceLoad(), MaxNormalizedSize, MaxNormalizedSize_VisibleOnly, Prefix, GetComponent());
+#endif
+}
 
+void FRenderAssetInstanceView::OutputToLog(const FBoxSphereBounds& Bounds, int32 BoundsIndex, const TArray<FBounds4>& Bounds4, float TexelFactor, bool bForceLoad, float MaxNormalizedSize, float MaxNormalizedSize_VisibleOnly, const TCHAR* Prefix, const UPrimitiveComponent* Component)
+{
+#if !UE_BUILD_SHIPPING
 	// Log the component reference.
 	if (Component)
 	{
@@ -145,19 +153,18 @@ void FRenderAssetInstanceView::FRenderAssetLinkConstIterator::OutputToLog(float 
 	{
 		if (GIsEditor) // In editor, visibility information is unreliable and we only consider the max.
 		{
-			UE_LOG(LogContentStreaming, Log, TEXT("    Size=%f, BoundIndex=%d"), TexelFactor * FMath::Max(MaxNormalizedSize, MaxNormalizedSize_VisibleOnly), GetBoundsIndex());
+			UE_LOG(LogContentStreaming, Log, TEXT("    Size=%f, BoundIndex=%d"), TexelFactor * FMath::Max(MaxNormalizedSize, MaxNormalizedSize_VisibleOnly), BoundsIndex);
 		}
 		else if (MaxNormalizedSize_VisibleOnly > 0)
 		{
-			UE_LOG(LogContentStreaming, Log, TEXT("    OnScreenSize=%f, BoundIndex=%d"), TexelFactor * MaxNormalizedSize_VisibleOnly, GetBoundsIndex());
+			UE_LOG(LogContentStreaming, Log, TEXT("    OnScreenSize=%f, BoundIndex=%d"), TexelFactor * MaxNormalizedSize_VisibleOnly, BoundsIndex);
 		}
 		else
 		{
-			const int32 BoundIndex = GetBoundsIndex();
-			if (State.Bounds4.IsValidIndex(BoundIndex / 4))
+			if (Bounds4.IsValidIndex(BoundsIndex / 4))
 			{
-				float LastRenderTime = State.Bounds4[BoundIndex / 4].LastRenderTime[BoundIndex % 4];
-				UE_LOG(LogContentStreaming, Log, TEXT("    OffScreenSize=%f, LastRenderTime= %.3f, BoundIndex=%d"), TexelFactor * MaxNormalizedSize, LastRenderTime, BoundIndex);
+				float LastRenderTime = Bounds4[BoundsIndex / 4].LastRenderTime[BoundsIndex % 4];
+				UE_LOG(LogContentStreaming, Log, TEXT("    OffScreenSize=%f, LastRenderTime= %.3f, BoundIndex=%d"), TexelFactor * MaxNormalizedSize, LastRenderTime, BoundsIndex);
 			}
 			else
 			{
@@ -298,6 +305,7 @@ void FRenderAssetInstanceAsyncView::UpdateBoundSizes(
 	const int32 NumViews = ViewInfos.Num();
 	const int32 NumBounds4 = Bounds4.Num();
 
+	const bool bConsiderVisibility = !FSimpleStreamableAssetManager::IsEnabled() || FSimpleStreamableAssetManager::ShouldConsiderVisibility();
 	const VectorRegister LastUpdateTime4 = VectorSet(LastUpdateTime, LastUpdateTime, LastUpdateTime, LastUpdateTime);
 
 	OutBoundsViewInfos.Empty(NumBounds4 * 4);
@@ -414,7 +422,11 @@ void FRenderAssetInstanceAsyncView::UpdateBoundSizes(
 			// Now mask to zero if not in range, or not seen recently.
 			ScreenSizeOverDistance = VectorMultiply(ScreenSizeOverDistance, ExtraBoostForVisiblePrimitive);
 			ScreenSizeOverDistance = VectorSelect(InRangeMask, ScreenSizeOverDistance, VectorZero());
-			ScreenSizeOverDistance = VectorSelect(VectorCompareGT(LastRenderTime, LastUpdateTime4), ScreenSizeOverDistance, VectorZero());
+			// When using SimpleStreamableAssetManager, LastRenderTime is only valid when FSimpleStreamableAssetManager::ShouldConsiderVisibility() == true
+			if (bConsiderVisibility)
+			{
+				ScreenSizeOverDistance = VectorSelect(VectorCompareGT(LastRenderTime, LastUpdateTime4), ScreenSizeOverDistance, VectorZero());
+			}
 
 			MaxNormalizedSize_VisibleOnly = VectorMax(ScreenSizeOverDistance, MaxNormalizedSize_VisibleOnly);
 		}

@@ -221,12 +221,9 @@ uint64 FObjectTrack::GetObjectIdInternal() const
 	return ObjectId;
 }
 
-void FObjectTrack::IterateSubTracksInternal(TFunction<void(TSharedPtr<FRewindDebuggerTrack> SubTrack)> IteratorFunction)
+TConstArrayView<TSharedPtr<RewindDebugger::FRewindDebuggerTrack>> FObjectTrack::GetChildrenInternal(TArray<TSharedPtr<FRewindDebuggerTrack>>& OutTracks) const
 {
-	for(TSharedPtr<FFieldNotifyTrack>& Track : Children)
-	{
-		IteratorFunction(Track);
-	}
+	return MakeConstArrayView<TSharedPtr<FRewindDebuggerTrack>>(reinterpret_cast<const TSharedPtr<FRewindDebuggerTrack>*>(Children.GetData()), Children.Num());
 }
 
 FName FTracksCreator::GetTargetTypeNameInternal() const
@@ -247,12 +244,12 @@ void FTracksCreator::GetTrackTypesInternal(TArray<RewindDebugger::FRewindDebugge
 	Types.Add({ FieldNotificationName, LOCTEXT("FieldNotification", "Field Notification") });
 }
 
-TSharedPtr<RewindDebugger::FRewindDebuggerTrack> FTracksCreator::CreateTrackInternal(uint64 ObjectId) const
+TSharedPtr<RewindDebugger::FRewindDebuggerTrack> FTracksCreator::CreateTrackInternal(const RewindDebugger::FObjectId& InObjectId) const
 {
-	return MakeShared<FObjectTrack>(ObjectId);
+	return MakeShared<FObjectTrack>(InObjectId.GetMainId());
 }
 
-bool FTracksCreator::HasDebugInfoInternal(uint64 ObjectId) const
+bool FTracksCreator::HasDebugInfoInternal(const RewindDebugger::FObjectId& InObjectId) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FTracks::HasDebugInfoInternal);
 	const TraceServices::IAnalysisSession* AnalysisSession = IRewindDebugger::Instance()->GetAnalysisSession();
@@ -261,7 +258,7 @@ bool FTracksCreator::HasDebugInfoInternal(uint64 ObjectId) const
 	bool bHasData = false;
 	if (const FTraceProvider* Provider = AnalysisSession->ReadProvider<FTraceProvider>(FTraceProvider::ProviderName))
 	{
-		bHasData = Provider->HasData(ObjectId);
+		bHasData = Provider->HasData(InObjectId.GetMainId());
 	}
 	return bHasData;
 }

@@ -54,7 +54,7 @@ public:
 	 * @see GetProxies
 	 */
 	UFUNCTION(BlueprintCallable, Category="Media|MediaSource")
-	MEDIAASSETS_API virtual FString GetUrl() const PURE_VIRTUAL(UMediaSource::GetUrl, return FString(););
+	virtual FString GetUrl() const PURE_VIRTUAL(UMediaSource::GetUrl, return FString(););
 
 	/**
 	 * Validate the media source settings (must be implemented in child classes).
@@ -62,7 +62,7 @@ public:
 	 * @return true if validation passed, false otherwise.
 	 */
 	UFUNCTION(BlueprintCallable, Category="Media|MediaSource")
-	MEDIAASSETS_API virtual bool Validate() const PURE_VIRTUAL(UMediaSource::Validate, return false;);
+	virtual bool Validate() const PURE_VIRTUAL(UMediaSource::Validate, return false;);
 
 #if WITH_EDITOR
 
@@ -81,6 +81,16 @@ public:
 	 */
 	void SetThumbnail(UTexture* InTexture) { ThumbnailImage = InTexture; }
 
+	/** Gets a string that sums up the media source's description for UI purposes */
+	virtual FString GetDescriptionString() const { return GetUrl(); }
+
+	typedef TTuple<FText, FText, FText> FInfoElement;
+	
+	/**
+	 * Gets a list of text containing the media source's configuration and description for UI purposes
+	 * @param OutInfoElements A list of elements, where an element is constructed from a group, a label, and a value
+	 */
+	MEDIAASSETS_API virtual void GetDetailsPanelInfoElements(TArray<FInfoElement>& OutInfoElements) const;
 #endif // WITH_EDITOR
 
 	/**

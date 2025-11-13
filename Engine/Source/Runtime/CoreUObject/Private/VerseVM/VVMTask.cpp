@@ -5,16 +5,41 @@
 #include "VerseVM/Inline/VVMCellInline.h"
 #include "VerseVM/Inline/VVMMarkStackVisitorInline.h"
 #include "VerseVM/Inline/VVMUniqueStringInline.h"
+#include "VerseVM/Inline/VVMWriteBarrierInline.h"
 #include "VerseVM/VVMBytecodeEmitter.h"
 #include "VerseVM/VVMCppClassInfo.h"
 #include "VerseVM/VVMFailureContext.h"
 #include "VerseVM/VVMFrame.h"
+#include "VerseVM/VVMTaskGroup.h"
+#include "VerseVM/VVMValuePrinting.h"
 
 namespace Verse
 {
 
 DEFINE_DERIVED_VCPPCLASSINFO(VTask);
 TGlobalHeapPtr<VEmergentType> VTask::EmergentType;
+
+void VTask::AddToTaskGroup(FAllocationContext Context)
+{
+	if (VTaskGroup* ActiveTaskGroup = Context.CurrentTaskGroup())
+	{
+		if (ActiveTaskGroup->AddTaskTransactionally(Context, *this))
+		{
+			TaskGroup.SetTransactionally(Context, *ActiveTaskGroup);
+		}
+	}
+}
+
+bool VTask::RemoveFromTaskGroup(FAllocationContext Context)
+{
+	bool bDidRemove = false;
+	if (TaskGroup)
+	{
+		bDidRemove = TaskGroup->RemoveTaskTransactionally(Context, *this);
+		TaskGroup.ResetTransactionally(Context);
+	}
+	return bDidRemove;
+}
 
 void VTask::BindStruct(FAllocationContext Context, VClass& TaskClass)
 {
@@ -131,8 +156,8 @@ FOpResult VTask::AwaitImpl(FRunningContext Context, VValue Scope, VNativeFunctio
 		VTask* Task = Context.NativeFrame()->Task;
 
 		Task->Park(Context, Self->LastAwait);
-		Task->Defer(Context, [Self](FAccessContext Context, VTask* Task) {
-			AutoRTFM::Open([&] { Task->Unpark(Context, Self->LastAwait); });
+		Task->DeferOpen(Context, [Self](FAllocationContext Context, VTask* Task) {
+			Task->Unpark(Context, Self->LastAwait);
 		});
 
 		V_YIELD();
@@ -162,25 +187,24 @@ FOpResult VTask::AwaitImpl(FRunningContext Context, VValue Scope, VNativeFunctio
 FOpResult VTask::CancelImpl(FRunningContext Context, VValue Scope, VNativeFunction::Args Arguments)
 {
 	V_DIE_UNLESS(Scope.IsCellOfType<VTask>());
-	VTask* Self = &Scope.StaticCast<VTask>();
+	return Scope.StaticCast<VTask>().Cancel(Context);
+}
 
-	if (Self->Phase < EPhase::Canceled && !Self->Result)
+FOpResult VTask::Cancel(FRunningContext Context)
+{
+	if (Phase < EPhase::Canceled && !Result)
 	{
-		if (!Self->RequestCancel(Context))
+		if (!RequestCancel(Context))
 		{
-			VTask* Task = Context.NativeFrame()->Task;
-
-			Task->Park(Context, Self->LastCancel);
-			Task->Defer(Context, [Self](FAccessContext Context, VTask* Task) {
-				AutoRTFM::Open([&] { Task->Unpark(Context, Self->LastCancel); });
+			VTask* CurrentTask = Context.NativeFrame()->Task;
+			CurrentTask->Park(Context, LastCancel);
+			CurrentTask->DeferOpen(Context, [this](FAllocationContext Context, VTask* CurrentTask) {
+				CurrentTask->Unpark(Context, LastCancel);
 			});
-
 			V_YIELD();
 		}
-
-		Self->Unwind(Context);
+		Unwind(Context);
 	}
-
 	V_RETURN(GlobalFalse());
 }
 
@@ -191,7 +215,7 @@ bool VTask::RequestCancel(FRunningContext Context)
 
 	if (Phase < EPhase::CancelRequested)
 	{
-		Phase = EPhase::CancelRequested;
+		SetPhaseTransactionally(EPhase::CancelRequested);
 	}
 
 	// The task is not yet at a suspension point, or is already unwinding.
@@ -206,7 +230,7 @@ bool VTask::RequestCancel(FRunningContext Context)
 		return false;
 	}
 
-	Phase = EPhase::CancelStarted;
+	SetPhaseTransactionally(EPhase::CancelStarted);
 	return CancelChildren(Context);
 }
 
@@ -230,49 +254,108 @@ bool VTask::CancelChildren(FRunningContext Context)
 	return true;
 }
 
-void VTask::Await(FAccessContext Context, VTaskNativeHook& Hook)
+void VTask::Terminate(FAllocationContext Context)
 {
-	// This function expects to be run in the open
-	V_DIE_IF(AutoRTFM::IsClosed());
+	AutoRTFM::UnreachableIfClosed("#jira SOL-8415");
 
-	if (NativeAwaitsTail)
+	// The logic for unhooking this task from the parent task's list of child tasks is unimplemented.
+	// If we need to support terminating a sub-task in the future, we would need to update the parent
+	// to remove this child task from its list of children.
+	V_DIE_IF(Parent);
+
+	if (TaskGroup)
 	{
-		NativeAwaitsTail->Next.Set(Context, &Hook);
+		TaskGroup->RemoveTask(Context, *this);
+		TaskGroup.Reset();
 	}
-	NativeAwaitsTail.Set(Context, &Hook);
-	if (!NativeAwaitsHead)
-	{
-		NativeAwaitsHead.Set(Context, &Hook);
-	}
+
+	TerminateRecursively(Context);
 }
 
-void VTask::ExecNativeDefer(FAccessContext Context)
+void VTask::TerminateRecursively(FAllocationContext Context)
 {
-	// This function expects to be run in the open
-	V_DIE_IF(AutoRTFM::IsClosed());
+	AutoRTFM::UnreachableIfClosed("#jira SOL-8415");
 
-	if (NativeDefer)
-	{
-		VTaskNativeHook& Hook = *NativeDefer;
-		NativeDefer.Reset();
-		AutoRTFM::EContextStatus Status = AutoRTFM::Close([&] { Hook.Invoke(Context, this); });
-		V_DIE_UNLESS(Status == AutoRTFM::EContextStatus::OnTrack);
-	}
-}
+	V_DIE_IF(TaskGroup); // Only top-level tasks should be associated with a task group.
 
-void VTask::ExecNativeAwaits(FAccessContext Context)
-{
-	// This function expects to be run in the open
-	V_DIE_IF(AutoRTFM::IsClosed());
+	Phase = EPhase::Canceled;
 
+	// If anything was awaiting this task's completion, now is the time!
+	// This loop is structured similarly to ExecNativeAwaits, but the hooks are invoked non-transactionally.
 	while (NativeAwaitsHead)
 	{
 		VTaskNativeHook& Hook = *NativeAwaitsHead;
 		NativeAwaitsHead.Set(Context, Hook.Next.Get());
-		AutoRTFM::EContextStatus Status = AutoRTFM::Close([&] { Hook.Invoke(Context, this); });
-		V_DIE_UNLESS(Status == AutoRTFM::EContextStatus::OnTrack);
+		Hook.Invoke(Context, this);
 	}
 	NativeAwaitsTail.Reset();
+
+	// Resetting the task fields will allow objects associated with the terminated task to be GCed sooner.
+	ResumeFrame.Reset();
+	ResumePC = nullptr;
+	YieldFrame.Reset();
+	YieldPC = nullptr;
+	NativeDefer.Reset();
+	ResumeSlot.Reset();
+	YieldTask.Reset();
+
+	for (VTask* Child = LastChild.Get(); Child; Child = Child->Prev.Get())
+	{
+		Child->TerminateRecursively(Context);
+	}
+}
+
+int64 VTask::GetNumChildrenRecursively() const
+{
+	int64 Num = 0;
+	for (VTask* Child = LastChild.Get(); Child; Child = Child->Prev.Get())
+	{
+		Num += Child->GetNumChildrenRecursively() + 1;
+	}
+	return Num;
+}
+
+void VTask::Await(FAllocationContext Context, VTaskNativeHook& Hook)
+{
+	// This function expects to be run in the open
+	AutoRTFM::UnreachableIfClosed("#jira SOL-8415");
+
+	if (NativeAwaitsTail)
+	{
+		NativeAwaitsTail->Next.SetTransactionally(Context, &Hook);
+	}
+	NativeAwaitsTail.SetTransactionally(Context, &Hook);
+	if (!NativeAwaitsHead)
+	{
+		NativeAwaitsHead.SetTransactionally(Context, &Hook);
+	}
+}
+
+void VTask::ExecNativeDefer(FAllocationContext Context)
+{
+	// This function expects to be run in the open
+	AutoRTFM::UnreachableIfClosed("#jira SOL-8415");
+
+	if (NativeDefer)
+	{
+		VTaskNativeHook& Hook = *NativeDefer;
+		NativeDefer.ResetTransactionally(Context);
+		Hook.InvokeTransactionally(Context, this);
+	}
+}
+
+void VTask::ExecNativeAwaits(FAllocationContext Context)
+{
+	// This function expects to be run in the open
+	AutoRTFM::UnreachableIfClosed("#jira SOL-8415");
+
+	while (NativeAwaitsHead)
+	{
+		VTaskNativeHook& Hook = *NativeAwaitsHead;
+		NativeAwaitsHead.SetTransactionally(Context, Hook.Next.Get());
+		Hook.InvokeTransactionally(Context, this);
+	}
+	NativeAwaitsTail.ResetTransactionally(Context);
 }
 
 namespace
@@ -296,8 +379,8 @@ void VTask::InitializeGlobals(FAllocationContext Context)
 	EndTaskHelper.ResultRegister = Emitter.AllocateRegister(EmptyLocation());
 	FOpEmitter::FLabel EndTasklabel = Emitter.AllocateLabel();
 	Emitter.EnterUnwindRegion(EndTasklabel);
-	Emitter.Err(EmptyLocation());                                                  // There must be at least one bytecode op inside the unwind region
-	Emitter.BeginTask(EmptyLocation(), Emitter.NoRegister(), false, EndTasklabel); // This will never run, but it appeases the static analysis in BytecodeAnalysis.
+	Emitter.Err(EmptyLocation());                                                                                       // There must be at least one bytecode op inside the unwind region
+	Emitter.BeginTask(EmptyLocation(), Emitter.NoRegister(), FValueOperand{}, /*bAddToTaskGroup*/ false, EndTasklabel); // This will never run, but it appeases the static analysis in BytecodeAnalysis.
 	Emitter.Err(EmptyLocation());
 	Emitter.NoteUnwind();
 	Emitter.LeaveUnwindRegion(); // This is inclusive of the EndTask instruction below.
@@ -325,6 +408,8 @@ void VTask::VisitReferencesImpl(TVisitor& Visitor)
 {
 	TIntrusiveTree<VTask>::VisitReferencesImpl(Visitor);
 
+	Visitor.Visit(TaskGroup, TEXT("TaskGroup"));
+
 	Visitor.Visit(NativeDefer, TEXT("NativeDefer"));
 	Visitor.Visit(NativeAwaitsHead, TEXT("NativeAwaitsHead"));
 	Visitor.Visit(NativeAwaitsTail, TEXT("NativeAwaitsTail"));
@@ -341,6 +426,15 @@ void VTask::VisitReferencesImpl(TVisitor& Visitor)
 
 	Visitor.Visit(PrevTask, TEXT("PrevTask"));
 	Visitor.Visit(NextTask, TEXT("NextTask"));
+}
+
+void VTask::AppendToStringImpl(FAllocationContext Context, FUtf8StringBuilderBase& Builder, EValueStringFormat Format, TSet<const void*>& VisitedObjects, uint32 RecursionDepth)
+{
+	// If we're printing it from the VM, don't print the fields to reduce log spam.
+	if (!IsCellFormat(Format))
+	{
+		VValueObject::AppendToString(Context, Builder, Format, VisitedObjects, RecursionDepth);
+	}
 }
 
 void VTask::SerializeLayout(FAllocationContext Context, VTask*& This, FStructuredArchiveVisitor& Visitor)

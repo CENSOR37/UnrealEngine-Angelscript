@@ -53,6 +53,8 @@ struct FAssignPackageExtraData
 {
 	TMap<const ITargetPlatform*, TMap<FName, FAssetPackageData>> GeneratorPerPlatformPreviousGeneratedPackages;
 	TArray<UE::CompactBinaryTCP::FMarshalledMessage> PerPackageCollectorMessages;
+	bool bSkipSaveExistingGenerator = false;
+	bool bQueuedGeneratedPackagesFencePassed = false;
 };
 
 /** Class in a Director process that communicates over a Socket with FCookWorkerClient in a CookWorker process. */
@@ -237,7 +239,7 @@ private:
 	FTickState TickState;
 	uint32 CookWorkerProcessId = 0;
 	int32 ProfileId = 0;
-	int32 LastReceivedHeartbeatNumber = 0;
+	int32 LastReceivedHeartbeatNumber = -1;
 	int32 PackagesAssignedFenceMarker = 0;
 	int32 PackagesRetiredFenceMarker = 0;
 	int32 LastAbortHeartbeatNumber = -1;
@@ -267,6 +269,8 @@ struct FAssignPackageData
 	TArray<UE::CompactBinaryTCP::FMarshalledMessage> PerPackageCollectorMessages;
 	ICookPackageSplitter::EGeneratedRequiresGenerator DoesGeneratedRequireGenerator
 		= ICookPackageSplitter::EGeneratedRequiresGenerator::None;
+	bool bSkipSaveExistingGenerator = false;
+	bool bQueuedGeneratedPackagesFencePassed = false;
 
 private:
 	void Write(FCbWriter& Writer, TConstArrayView<const ITargetPlatform*> OrderedSessionPlatforms) const;
@@ -467,7 +471,12 @@ enum class EGeneratorEvent
 	Invalid,
 	/** Sent from Worker to Director to let the Director know to start waiting for AllSavesCompleted. */
 	QueuedGeneratedPackages,
-	/** Broadcast to Workers so any waiting on the fence to pass before clearing their data can clear their data. */
+	/** Broadcast to Workers to set their value of bSkipSaveExistingGenerator when it is first set. */
+	SkipSaveExistingGenerator,
+	/**
+	 * Broadcast to Workers so any waiting to save or waiting on the fence to pass before clearing their data can save
+	 * or clear their data.
+	 */
 	QueuedGeneratedPackagesFencePassed,
 	/** Broadcast to Workers to unconditionally clear their data. */
 	AllSavesCompleted,
@@ -549,6 +558,26 @@ public:
 
 private:
 	UCookOnTheFlyServer& COTFS;
+	static FGuid MessageType;
+};
+
+/**
+ * Message from CookWorker requesting that a file written from the CookWorker be moved into its target path
+ * in the cook output directory on the CookDirector. Used for extra files specified by
+ * UObject::CookAdditionalFilesOverride. The same file might be specified by multiple packages, so even though
+ * CookWorkers and CookDirector are on the same machine, we need to have them moved to final location by the
+ * CookDirector to avoid the possibility of multiple CookWorkers trying to write the same file at once.
+ */
+struct FFileTransferMessage : public IMPCollectorMessage
+{
+	virtual void Write(FCbWriter& Writer) const override;
+	virtual bool TryRead(FCbObjectView Object) override;
+	virtual FGuid GetMessageType() const override { return MessageType; }
+	virtual const TCHAR* GetDebugName() const override { return TEXT("FileTransferMessage"); }
+
+public:
+	FString TempFileName;
+	FString TargetFileName;
 	static FGuid MessageType;
 };
 

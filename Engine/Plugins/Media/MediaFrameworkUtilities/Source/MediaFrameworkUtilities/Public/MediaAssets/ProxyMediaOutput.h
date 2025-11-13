@@ -77,6 +77,11 @@ public:
 	virtual EPixelFormat GetRequestedPixelFormat() const override;
 	virtual EMediaCaptureConversionOperation GetConversionOperation(EMediaCaptureSourceType InSourceType) const override;
 
+#if WITH_EDITOR
+	virtual FString GetDescriptionString() const override;
+	virtual void GetDetailsPanelInfoElements(TArray<FInfoElement>& OutInfoElements) const override;
+#endif //WITH_EDITOR
+	
 protected:
 
 	virtual UMediaCapture* CreateMediaCaptureImpl() override;
@@ -87,5 +92,7 @@ private:
 	mutable bool bValidateGuard;
 	mutable bool bRequestedSizeGuard;
 	mutable bool bRequestedPixelFormatGuard;
+	mutable bool bConfigurationTextGuard;
+	mutable bool bGetInfoElementsGuard;
 	mutable bool bCreateMediaCaptureImplGuard;
 };

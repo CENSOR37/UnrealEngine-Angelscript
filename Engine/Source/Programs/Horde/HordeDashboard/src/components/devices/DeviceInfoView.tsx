@@ -1,3 +1,5 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
 import { DefaultButton, DetailsList, DetailsRow, IColumn, IconButton, IDetailsListProps, Label, Modal, PrimaryButton, SelectionMode, Spinner, SpinnerSize, Stack, Text, TextField } from "@fluentui/react";
 import moment from "moment";
 import { useState } from "react";
@@ -233,6 +235,7 @@ export const DeviceInfoModal: React.FC<{ handler: DeviceHandler, deviceIn?: GetD
       return <Stack />;
    }
 
+   const tags = deviceIn.tags ? deviceIn.tags.join(',') : '';
    const failureRate = jobState.telemetryItems.length == 0? 0 : Math.floor(jobState.telemetryItems.filter(item => !!item.job.problemTimeUtc).length / jobState.telemetryItems.length * 100);
    const status = handler.getDeviceStatus(deviceIn);
 
@@ -270,6 +273,10 @@ export const DeviceInfoModal: React.FC<{ handler: DeviceHandler, deviceIn?: GetD
 
                      <Stack>
                         <TextField label="Status" value={DeviceStatusLabels.get(status)} disabled={true} readOnly={true} />
+                     </Stack>
+
+                     <Stack>
+                        <TextField label="Tags" value={tags} disabled={true} readOnly={true} />
                      </Stack>
 
                      <Stack>

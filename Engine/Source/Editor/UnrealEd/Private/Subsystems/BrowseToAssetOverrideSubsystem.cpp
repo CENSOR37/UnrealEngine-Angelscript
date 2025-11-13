@@ -5,6 +5,8 @@
 #include "Editor.h"
 #include "GameFramework/Actor.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(BrowseToAssetOverrideSubsystem)
+
 UBrowseToAssetOverrideSubsystem* UBrowseToAssetOverrideSubsystem::Get()
 {
 	if (GEditor)
@@ -20,7 +22,9 @@ FName UBrowseToAssetOverrideSubsystem::GetBrowseToAssetOverride(const UObject* O
 	// If set, that takes priority over any per-class overrides
 	if (const AActor* Actor = Cast<AActor>(Object))
 	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		const FString& ActorBrowseToAssetOverride = Actor->GetBrowseToAssetOverride();
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		if (!ActorBrowseToAssetOverride.IsEmpty())
 		{
 			return *ActorBrowseToAssetOverride;
@@ -46,18 +50,21 @@ FName UBrowseToAssetOverrideSubsystem::GetBrowseToAssetOverride(const UObject* O
 	// Query all the class interfaces to see if there's a valid per-interface override for this instance
 	if (PerInterfaceOverrides.Num() > 0)
 	{
-		UClass* ObjectClass = Object->GetClass();
-		for (const FImplementedInterface& Interface : ObjectClass->Interfaces)
+		for (const UClass* ObjectClass = Object->GetClass(); ObjectClass; ObjectClass = ObjectClass->GetSuperClass())
 		{
-			if (const FBrowseToAssetOverrideDelegate* CallbackPtr = PerInterfaceOverrides.Find(Interface.Class->GetClassPathName()))
+			for (const FImplementedInterface& Interface : ObjectClass->Interfaces)
 			{
-				FName CallbackBrowseToAssetOverride = CallbackPtr->IsBound() ? CallbackPtr->Execute(Object) : FName();
-				if (!CallbackBrowseToAssetOverride.IsNone())
+				if (const FBrowseToAssetOverrideDelegate* CallbackPtr = PerInterfaceOverrides.Find(Interface.Class->GetClassPathName()))
 				{
-					return CallbackBrowseToAssetOverride;
+					FName CallbackBrowseToAssetOverride = CallbackPtr->IsBound() ? CallbackPtr->Execute(Object) : FName();
+					if (!CallbackBrowseToAssetOverride.IsNone())
+					{
+						return CallbackBrowseToAssetOverride;
+					}
 				}
 			}
-		}		
+		}
+				
 	}
 
 

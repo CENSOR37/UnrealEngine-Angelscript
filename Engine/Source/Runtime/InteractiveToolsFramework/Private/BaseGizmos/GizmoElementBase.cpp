@@ -154,6 +154,74 @@ bool UGizmoElementBase::GetViewAlignRot(const FVector& InViewLocation, const FVe
 	return true;
 }
 
+void UGizmoElementBase::ApplyViewDepthOffset(const FSceneView* InView, const double& InViewDepthOffset, FTransform& InOutTransform) const
+{
+	bool bIsPerspectiveView;
+	FVector ViewLocation, ViewDirection, ViewUp;
+	GizmoElementBaseLocals::GetViewInfo<FSceneView>(InView, ViewLocation, ViewDirection, ViewUp, bIsPerspectiveView);
+	ApplyViewDepthOffset(ViewLocation, ViewDirection, bIsPerspectiveView, InViewDepthOffset, InOutTransform);
+}
+
+void UGizmoElementBase::ApplyViewDepthOffset(const FVector& InViewLocation, const FVector& InViewDirection, const bool bInIsPerspectiveView, FTransform& InOutTransform) const
+{
+	ApplyViewDepthOffset(InViewLocation, InViewDirection, bInIsPerspectiveView, ViewDepthOffset, InOutTransform);
+}
+
+void UGizmoElementBase::ApplyViewDepthOffset(const FVector& InViewLocation, const FVector& InViewDirection, const bool bInIsPerspectiveView, const double& InViewDepthOffset, FTransform& InOutTransform) const
+{
+	FVector ViewLocation = InViewLocation;
+	const FVector ObjectLocation = InOutTransform.GetLocation();
+
+	FVector CameraToObject = ObjectLocation - ViewLocation;
+	double DistanceToObject = FVector::DotProduct(CameraToObject, InViewDirection);
+
+	const double ScaledViewDepthOffset = InViewDepthOffset * InOutTransform.GetScale3D().X;
+
+	// Orthographic view
+	if (!bInIsPerspectiveView)
+	{
+		// Back-project the effective view location based solely on the distance to the object along the view direction
+		// So that in screen space they'd overlap exactly
+		ViewLocation = ObjectLocation - InViewDirection * DistanceToObject;
+	}
+	else
+	{
+		DistanceToObject = CameraToObject.Length();
+	}
+
+	// Clamp to camera near plane
+	constexpr double MinDistance = UE_DOUBLE_KINDA_SMALL_NUMBER;
+	if (DistanceToObject < MinDistance)
+	{
+		// Object is at or behind the camera - move along the forward vector without accounting for scale
+		InOutTransform.SetLocation(ViewLocation + InViewDirection * ScaledViewDepthOffset);
+		return;
+	}
+
+	double TargetDistance = DistanceToObject + InViewDepthOffset;
+	if (TargetDistance <= UE_KINDA_SMALL_NUMBER)
+	{
+		// Prevent negative/zero
+		TargetDistance = UE_KINDA_SMALL_NUMBER;
+	}
+
+	if (TargetDistance <= MinDistance)
+	{
+		// Prevent negative/zero
+		TargetDistance = 1;
+	}
+
+	// Calculate scale factor to maintain constant visual size
+	const double ScaleFactor = TargetDistance / DistanceToObject;
+
+	// Calculate the new position that maintains the same apparent position in view
+	CameraToObject.Normalize(); // Normalize the vector to get direction
+
+	// Update the transform with new location and scale
+	InOutTransform.SetLocation(ViewLocation + CameraToObject * TargetDistance);
+	InOutTransform.SetScale3D(InOutTransform.GetScale3D() * ScaleFactor);
+}
+
 bool UGizmoElementBase::VerifyUniformScale(const FVector& Scale) const
 {
 	if (!FMath::IsNearlyEqual(Scale.X, Scale.Y, KINDA_SMALL_NUMBER) || !FMath::IsNearlyEqual(Scale.X, Scale.Z, KINDA_SMALL_NUMBER))
@@ -205,6 +273,12 @@ bool UGizmoElementBase::GetEnabledForInteractionState(const EGizmoElementInterac
 
 		case EGizmoElementInteractionState::Interacting:	
 			return bEnabledForInteractingState;
+
+		case EGizmoElementInteractionState::Selected:	
+			return bEnabledForSelectedState;
+
+		case EGizmoElementInteractionState::Subdued:	
+			return bEnabledForSubduedState;
 		}
 	}
 
@@ -226,6 +300,86 @@ bool UGizmoElementBase::GetEnabledForViewProjection(bool bIsPerspectiveProjectio
 	}
 	
 	return false;
+}
+
+void UGizmoElementBase::ForEachSubElement(const TFunctionRef<void(UGizmoElementBase*)>& InFunc)
+{
+	for (UGizmoElementBase* Element : GetSubElements())
+	{
+		if (Element)
+		{
+			InFunc(Element);
+		}
+	}
+}
+
+void UGizmoElementBase::ForEachSubElementRecursive(const TFunctionRef<void(UGizmoElementBase*)>& InFunc) const
+{
+	TArray<TObjectPtr<UGizmoElementBase>> SubElements;
+	if (GetSubElementsRecursive(SubElements))
+	{
+		for (UGizmoElementBase* Element : SubElements)
+		{
+			if (Element)
+			{
+				InFunc(Element);
+			}
+		}
+	}
+}
+
+void UGizmoElementBase::ForEachSubElementRecursive(const TFunctionRef<void(UGizmoElementBase*)>& InFunc, const uint32 InPartId) const
+{
+	TArray<TObjectPtr<UGizmoElementBase>> SubElements;
+	if (GetSubElementsRecursive(SubElements, InPartId))
+	{
+		for (UGizmoElementBase* Element : SubElements)
+		{
+			if (Element)
+			{
+				InFunc(Element);
+			}
+		}
+	}
+}
+
+TConstArrayView<TObjectPtr<UGizmoElementBase>> UGizmoElementBase::GetSubElements() const
+{
+	// The default element has no sub-elements, so we do nothing and return and empty result
+	return { };
+}
+
+bool UGizmoElementBase::GetSubElementsRecursive(TArray<TObjectPtr<UGizmoElementBase>>& OutElements) const
+{
+	OutElements.Append(GetSubElements());
+
+	for (const TObjectPtr<UGizmoElementBase>& Element : GetSubElements())
+	{
+		if (Element)
+		{
+			Element->GetSubElementsRecursive(OutElements);
+		}
+	}
+
+	return !OutElements.IsEmpty();
+}
+
+bool UGizmoElementBase::GetSubElementsRecursive(TArray<TObjectPtr<UGizmoElementBase>>& OutElements, const uint32 InPartId) const
+{
+	for (const TObjectPtr<UGizmoElementBase>& Element : GetSubElements())
+	{
+		if (Element)
+		{
+			if (Element->GetPartIdentifier() == InPartId)
+			{
+				OutElements.Add(Element);	
+			}
+
+			Element->GetSubElementsRecursive(OutElements, InPartId);
+		}
+	}
+
+	return !OutElements.IsEmpty();
 }
 
 bool UGizmoElementBase::IsVisible(const FSceneView* View, EGizmoElementInteractionState InCurrentInteractionState,
@@ -270,8 +424,18 @@ bool UGizmoElementBase::UpdateRenderState(IToolsContextRenderAPI* RenderAPI, con
 
 	if (IsVisible(View, InOutRenderState.InteractionState, InOutRenderState.LocalToWorldTransform, InLocalCenter))
 	{
-		bOutHasAlignRot = GetViewAlignRot(View, InOutRenderState.LocalToWorldTransform, InLocalCenter, OutAlignRot);
+		bool bIsPerspectiveView;
+		FVector ViewLocation, ViewDirection, ViewUp;
+		GizmoElementBaseLocals::GetViewInfo<FSceneView>(View, ViewLocation, ViewDirection, ViewUp, bIsPerspectiveView);
+		bOutHasAlignRot = GetViewAlignRot(ViewLocation, ViewDirection, ViewUp, bIsPerspectiveView, InOutRenderState.LocalToWorldTransform, InLocalCenter, OutAlignRot);
+
 		InOutRenderState.LocalToWorldTransform = FTransform(OutAlignRot, InLocalCenter) * InOutRenderState.LocalToWorldTransform;
+
+		if (!FMath::IsNearlyZero(ViewDepthOffset))
+		{
+			ApplyViewDepthOffset(ViewLocation, ViewDirection, bIsPerspectiveView, InOutRenderState.LocalToWorldTransform);
+		}
+	
 		return true;
 	}
 
@@ -294,17 +458,49 @@ bool UGizmoElementBase::UpdateLineTraceState(const UGizmoViewContext* ViewContex
 
 	if (IsHittable(ViewContext, InOutLineTraceState.LocalToWorldTransform, InLocalCenter))
 	{
-		bOutHasAlignRot = GetViewAlignRot(ViewContext, InOutLineTraceState.LocalToWorldTransform, InLocalCenter, OutAlignRot);
+		bool bIsPerspectiveView;
+		FVector ViewLocation, ViewDirection, ViewUp;
+		GizmoElementBaseLocals::GetViewInfo<UGizmoViewContext>(ViewContext, ViewLocation, ViewDirection, ViewUp, bIsPerspectiveView);
+		bOutHasAlignRot = GetViewAlignRot(ViewLocation, ViewDirection, ViewUp, bIsPerspectiveView, InOutLineTraceState.LocalToWorldTransform, InLocalCenter, OutAlignRot);
+
 		InOutLineTraceState.LocalToWorldTransform = FTransform(OutAlignRot, InLocalCenter) * InOutLineTraceState.LocalToWorldTransform;
+
+		if (!FMath::IsNearlyZero(ViewDepthOffset))
+		{
+			ApplyViewDepthOffset(ViewLocation, ViewDirection, bIsPerspectiveView, InOutLineTraceState.LocalToWorldTransform);
+		}
+
 		return true;
 	}
 
 	return false;
 }
 
+FInputRayHit UGizmoElementBase::MakeRayHit(const double InHitDepth, FLineTraceOutput& OutLineTraceOutput)
+{
+	FInputRayHit Hit(static_cast<float>(InHitDepth));
+	Hit.SetHitObject(this);
+	Hit.HitIdentifier = PartIdentifier;
+
+	OutLineTraceOutput.HitPriority = HitPriority;
+
+	return Hit;
+}
+
 bool UGizmoElementBase::GetVisibleState() const
 {
 	return (static_cast<uint8>(ElementState) & static_cast<uint8>(EGizmoElementState::Visible));
+}
+
+void UGizmoElementBase::DrawHUD(FCanvas* Canvas, IToolsContextRenderAPI* RenderAPI, const FRenderTraversalState& RenderState)
+{
+	// Empty default implementation
+}
+
+FInputRayHit UGizmoElementBase::LineTrace(const UGizmoViewContext* ViewContext, const FLineTraceTraversalState& LineTraceState, const FVector& RayOrigin, const FVector& RayDirection)
+{
+	FLineTraceOutput Unused;
+	return LineTrace(ViewContext, LineTraceState, RayOrigin, RayDirection, Unused);
 }
 
 void UGizmoElementBase::SetVisibleState(bool bVisible)
@@ -315,6 +511,16 @@ void UGizmoElementBase::SetVisibleState(bool bVisible)
 bool UGizmoElementBase::GetHittableState() const
 {
 	return (static_cast<uint8>(ElementState) & static_cast<uint8>(EGizmoElementState::Hittable));
+}
+
+void UGizmoElementBase::SetHitPriority(const int32 InHitPriority)
+{
+	HitPriority = InHitPriority;
+}
+
+int32 UGizmoElementBase::GetHitPriority() const
+{
+	return HitPriority;
 }
 
 void UGizmoElementBase::SetHittableState(bool bHittable)
@@ -382,6 +588,26 @@ bool UGizmoElementBase::GetEnabledForInteractingState()
 	return bEnabledForInteractingState;
 }
 
+void UGizmoElementBase::SetEnabledForSelectedState(bool bInEnabledForSelectedState)
+{
+	bEnabledForSelectedState = bInEnabledForSelectedState;
+}
+
+bool UGizmoElementBase::GetEnabledForSelectedState()
+{
+	return bEnabledForSelectedState;
+}
+
+void UGizmoElementBase::SetEnabledForSubduedState(bool bInEnabledForSubduedState)
+{
+	bEnabledForSubduedState = bInEnabledForSubduedState;
+}
+
+bool UGizmoElementBase::GetEnabledForSubduedState()
+{
+	return bEnabledForSubduedState;
+}
+
 void UGizmoElementBase::SetPartIdentifier(uint32 InPartIdentifier)
 {
 	PartIdentifier = InPartIdentifier;
@@ -390,6 +616,40 @@ void UGizmoElementBase::SetPartIdentifier(uint32 InPartIdentifier)
 uint32 UGizmoElementBase::GetPartIdentifier()
 {
 	return PartIdentifier;
+}
+
+uint32 UGizmoElementBase::GetPartIdentifier() const
+{
+	return PartIdentifier;
+}
+
+void UGizmoElementBase::SetPartIdentifier(uint32 InPartId, const bool bInOverrideUnsetChildren, const bool bInOverrideSet)
+{
+	if (bInOverrideSet || GetPartIdentifier() == 0)
+	{
+		// The base implementation has no children, so we just call the default Setter
+		SetPartIdentifier(InPartId);	
+	}
+}
+
+UGizmoElementBase* UGizmoElementBase::FindPartElement(const uint32 InPartId)
+{
+	if (GetPartIdentifier() == InPartId)
+	{
+		return this; // Return this element if the identifier matches
+	}
+
+	return nullptr;
+}
+
+const UGizmoElementBase* UGizmoElementBase::FindPartElement(const uint32 InPartId) const
+{
+	if (GetPartIdentifier() == InPartId)
+	{
+		return this; // Return this element if the identifier matches
+	}
+
+	return nullptr;
 }
 
 void UGizmoElementBase::SetElementState(EGizmoElementState InElementState)
@@ -412,7 +672,13 @@ EGizmoElementInteractionState UGizmoElementBase::GetElementInteractionState() co
 	return ElementInteractionState;
 }
 
+
 bool UGizmoElementBase::UpdatePartHittableState(bool bHittable, uint32 InPartIdentifier)
+{
+	return UpdatePartHittableState(bHittable, InPartIdentifier, false);
+}
+
+bool UGizmoElementBase::UpdatePartHittableState(bool bHittable, uint32 InPartIdentifier, bool bInAllowMultipleElements)
 {
 	if (InPartIdentifier != PartIdentifier)
 	{
@@ -430,6 +696,11 @@ TOptional<bool> UGizmoElementBase::GetPartHittableState(uint32 InPartIdentifier)
 
 bool UGizmoElementBase::UpdatePartVisibleState(bool bVisible, uint32 InPartIdentifier)
 {
+	return UpdatePartVisibleState(bVisible, InPartIdentifier, false);
+}
+
+bool UGizmoElementBase::UpdatePartVisibleState(bool bVisible, uint32 InPartIdentifier, bool bInAllowMultipleElements)
+{
 	if (InPartIdentifier != PartIdentifier)
 	{
 		return false;
@@ -445,6 +716,11 @@ TOptional<bool> UGizmoElementBase::GetPartVisibleState(uint32 InPartIdentifier) 
 }
 
 bool UGizmoElementBase::UpdatePartInteractionState(EGizmoElementInteractionState InInteractionState, uint32 InPartIdentifier)
+{
+	return UpdatePartInteractionState(InInteractionState, InPartIdentifier, false);
+}
+
+bool UGizmoElementBase::UpdatePartInteractionState(EGizmoElementInteractionState InInteractionState, uint32 InPartIdentifier, bool bInAllowMultipleElements)
 {
 	if (InPartIdentifier != PartIdentifier)
 	{
@@ -541,6 +817,16 @@ float UGizmoElementBase::GetViewAlignAxialAngleTol() const
 	return ViewAlignAxialAngleTol;
 }
 
+void UGizmoElementBase::SetViewDepthOffset(float InViewDepthOffset)
+{
+	ViewDepthOffset = InViewDepthOffset;
+}
+
+float UGizmoElementBase::GetViewDepthOffset() const
+{
+	return ViewDepthOffset;
+}
+
 void UGizmoElementBase::SetPixelHitDistanceThreshold(float InPixelHitDistanceThreshold)
 {
 	PixelHitDistanceThreshold = InPixelHitDistanceThreshold;
@@ -551,12 +837,27 @@ float UGizmoElementBase::GetPixelHitDistanceThreshold() const
 	return PixelHitDistanceThreshold;
 }
 
+void UGizmoElementBase::SetMinimumPixelHitDistanceThreshold(const float InMinimumPixelHitDistanceThreshold)
+{
+	MinimumPixelHitDistanceThreshold = InMinimumPixelHitDistanceThreshold;
+}
+
+float UGizmoElementBase::GetMinimumPixelHitDistanceThreshold() const
+{
+	return MinimumPixelHitDistanceThreshold;
+}
+
 void UGizmoElementBase::SetMaterial(TWeakObjectPtr<UMaterialInterface> InMaterial, bool InOverridesChildState)
 {
 	MeshRenderAttributes.Material.SetMaterial(InMaterial, InOverridesChildState);
 }
 
 const UMaterialInterface* UGizmoElementBase::GetMaterial() const
+{
+	return MeshRenderAttributes.Material.GetMaterial();
+}
+
+UMaterialInterface* UGizmoElementBase::GetMaterial()
 {
 	return MeshRenderAttributes.Material.GetMaterial();
 }
@@ -581,6 +882,11 @@ const UMaterialInterface* UGizmoElementBase::GetHoverMaterial() const
 	return MeshRenderAttributes.HoverMaterial.GetMaterial();
 }
 
+UMaterialInterface* UGizmoElementBase::GetHoverMaterial()
+{
+	return MeshRenderAttributes.HoverMaterial.GetMaterial();
+}
+
 bool UGizmoElementBase::DoesHoverMaterialOverrideChildState() const
 {
 	return MeshRenderAttributes.HoverMaterial.bOverridesChildState;
@@ -601,6 +907,11 @@ const UMaterialInterface* UGizmoElementBase::GetInteractMaterial() const
 	return MeshRenderAttributes.InteractMaterial.GetMaterial();
 }
 
+UMaterialInterface* UGizmoElementBase::GetInteractMaterial()
+{
+	return MeshRenderAttributes.InteractMaterial.GetMaterial();
+}
+
 bool UGizmoElementBase::DoesInteractMaterialOverrideChildState() const
 {
 	return MeshRenderAttributes.InteractMaterial.bOverridesChildState;
@@ -609,6 +920,56 @@ bool UGizmoElementBase::DoesInteractMaterialOverrideChildState() const
 void UGizmoElementBase::ClearInteractMaterial()
 {
 	MeshRenderAttributes.InteractMaterial.Reset();
+}
+
+void UGizmoElementBase::SetSelectMaterial(TWeakObjectPtr<UMaterialInterface> InSelectMaterial, bool InOverridesChildState)
+{
+	MeshRenderAttributes.SelectMaterial.SetMaterial(InSelectMaterial, InOverridesChildState);
+}
+
+const UMaterialInterface* UGizmoElementBase::GetSelectMaterial() const
+{
+	return MeshRenderAttributes.SelectMaterial.GetMaterial();
+}
+
+UMaterialInterface* UGizmoElementBase::GetSelectMaterial()
+{
+	return MeshRenderAttributes.SelectMaterial.GetMaterial();
+}
+
+bool UGizmoElementBase::DoesSelectMaterialOverrideChildState() const
+{
+	return MeshRenderAttributes.SelectMaterial.bOverridesChildState;
+}
+
+void UGizmoElementBase::ClearSelectMaterial()
+{
+	MeshRenderAttributes.SelectMaterial.Reset();
+}
+
+void UGizmoElementBase::SetSubdueMaterial(TWeakObjectPtr<UMaterialInterface> InSubdueMaterial, bool InOverridesChildState)
+{
+	MeshRenderAttributes.SubdueMaterial.SetMaterial(InSubdueMaterial, InOverridesChildState);
+}
+
+const UMaterialInterface* UGizmoElementBase::GetSubdueMaterial() const
+{
+	return MeshRenderAttributes.SubdueMaterial.GetMaterial();
+}
+
+UMaterialInterface* UGizmoElementBase::GetSubdueMaterial()
+{
+	return MeshRenderAttributes.SubdueMaterial.GetMaterial();
+}
+
+bool UGizmoElementBase::DoesSubdueMaterialOverrideChildState() const
+{
+	return MeshRenderAttributes.SubdueMaterial.bOverridesChildState;
+}
+
+void UGizmoElementBase::ClearSubdueMaterial()
+{
+	MeshRenderAttributes.SubdueMaterial.Reset();
 }
 
 void UGizmoElementBase::SetVertexColor(FLinearColor InVertexColor, bool InOverridesChildState)
@@ -620,6 +981,7 @@ FLinearColor UGizmoElementBase::GetVertexColor() const
 {
 	return MeshRenderAttributes.VertexColor.GetColor();
 }
+
 bool UGizmoElementBase::HasVertexColor() const
 {
 	return MeshRenderAttributes.VertexColor.bHasValue;
@@ -644,6 +1006,7 @@ FLinearColor UGizmoElementBase::GetHoverVertexColor() const
 {
 	return MeshRenderAttributes.HoverVertexColor.GetColor();
 }
+
 bool UGizmoElementBase::HasHoverVertexColor() const
 {
 	return MeshRenderAttributes.HoverVertexColor.bHasValue;
@@ -668,6 +1031,7 @@ FLinearColor UGizmoElementBase::GetInteractVertexColor() const
 {
 	return MeshRenderAttributes.InteractVertexColor.GetColor();
 }
+
 bool UGizmoElementBase::HasInteractVertexColor() const
 {
 	return MeshRenderAttributes.InteractVertexColor.bHasValue;
@@ -683,3 +1047,52 @@ void UGizmoElementBase::ClearInteractVertexColor()
 	MeshRenderAttributes.InteractVertexColor.Reset();
 }
 
+void UGizmoElementBase::SetSelectVertexColor(FLinearColor InVertexColor, bool InOverridesChildState)
+{
+	MeshRenderAttributes.SelectVertexColor.SetColor(InVertexColor, InOverridesChildState);
+}
+
+FLinearColor UGizmoElementBase::GetSelectVertexColor() const
+{
+	return MeshRenderAttributes.SelectVertexColor.GetColor();
+}
+
+bool UGizmoElementBase::HasSelectVertexColor() const
+{
+	return MeshRenderAttributes.SelectVertexColor.bHasValue;
+}
+
+bool UGizmoElementBase::DoesSelectVertexColorOverrideChildState() const
+{
+	return MeshRenderAttributes.SelectVertexColor.bOverridesChildState;
+}
+
+void UGizmoElementBase::ClearSelectVertexColor()
+{
+	MeshRenderAttributes.SelectVertexColor.Reset();
+}
+
+void UGizmoElementBase::SetSubdueVertexColor(FLinearColor InVertexColor, bool InOverridesChildState)
+{
+	MeshRenderAttributes.SubdueVertexColor.SetColor(InVertexColor, InOverridesChildState);
+}
+
+FLinearColor UGizmoElementBase::GetSubdueVertexColor() const
+{
+	return MeshRenderAttributes.SubdueVertexColor.GetColor();
+}
+
+bool UGizmoElementBase::HasSubdueVertexColor() const
+{
+	return MeshRenderAttributes.SubdueVertexColor.bHasValue;
+}
+
+bool UGizmoElementBase::DoesSubdueVertexColorOverrideChildState() const
+{
+	return MeshRenderAttributes.SubdueVertexColor.bOverridesChildState;
+}
+
+void UGizmoElementBase::ClearSubdueVertexColor()
+{
+	MeshRenderAttributes.SubdueVertexColor.Reset();
+}

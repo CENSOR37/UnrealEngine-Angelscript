@@ -72,14 +72,17 @@ public:
 	/* Reset space */
 	TSharedPtr<FUICommandInfo> ResetNull;
 
-	/* Set initial transform from current */
-	TSharedPtr<FUICommandInfo> SetInitialTransformFromCurrentTransform;
+	/* Sets the transform of the control as offset, zeroes the initial and current transform */
+	TSharedPtr<FUICommandInfo> ZeroControls;
 
-	/* set initial transform from closest bone */
-	TSharedPtr<FUICommandInfo> SetInitialTransformFromClosestBone;
+	/* Sets the offset to the transform of the closest bone, zeroes the initial and current transform */
+	TSharedPtr<FUICommandInfo> ZeroControlsFromClosestBone;
 
-	/* set shape transform from the control's current local transform and reset the control's transform */
-	TSharedPtr<FUICommandInfo> SetShapeTransformFromCurrent;
+	/* Sets the current shape relative to the control's offset, zeroes the control's initial and current transform */
+	TSharedPtr<FUICommandInfo> ZeroControlShape;
+
+	/* Set the current transform of selected bone, null or connector as its initial and current transform */
+	TSharedPtr<FUICommandInfo> SetInitialTransformFromCurrent;
 
 	/* frames the selection in the tree */
 	TSharedPtr<FUICommandInfo> FrameSelection;
@@ -104,6 +107,11 @@ public:
 
 	/* Flatten the modules in a modular rig */
 	TSharedPtr< FUICommandInfo > FlattenModules;
+
+	/* Options of outliner reflection mode for multi rigs */
+	TSharedPtr< FUICommandInfo > SetMultiRigMode_All; // show all rigs
+	TSharedPtr< FUICommandInfo > SetMultiRigMode_SelectedRigs; // show only rigs with selected controls
+	TSharedPtr< FUICommandInfo > SetMultiRigMode_SelectedModules; // show only modules with selected controls (for modular rigs)
 
 	/* Show imported bones */
 	TSharedPtr< FUICommandInfo > ShowImportedBones;

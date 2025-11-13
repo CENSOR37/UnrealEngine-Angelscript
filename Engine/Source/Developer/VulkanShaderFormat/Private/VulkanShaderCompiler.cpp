@@ -190,9 +190,9 @@ static uint32 ConvertGlobalsToShaderRecord(const FShaderParameterParser& ShaderP
 
 		HandleReflectedGlobalConstantBufferMember(
 			ParamName,
-			ShaderRecordParamCount++,
-			ShaderRecordGlobalsSize,
-			ParamSize,
+			0 /*ConstantBufferIndex*/,
+			ShaderRecordGlobalsSize /*ReflectionOffset*/,
+			ParamSize /*ReflectionSize*/,
 			Output
 		);
 
@@ -223,7 +223,7 @@ struct FVulkanShaderParameterParserPlatformConfiguration : public FShaderParamet
 		// Create a _RootShaderParameters and bind it in slot 0 like any other uniform buffer
 		if (Input.Target.GetFrequency() == SF_RayGen && Input.RootParametersStructure != nullptr)
 		{
-			ConstantBufferType = TEXTVIEW("cbuffer");
+			StableConstantBufferType = TEXTVIEW("cbuffer");
 			EnumAddFlags(Flags, EShaderParameterParserConfigurationFlags::UseStableConstantBuffer);
 		}
 
@@ -235,6 +235,10 @@ struct FVulkanShaderParameterParserPlatformConfiguration : public FShaderParamet
 	}
 	virtual FString GenerateBindlessAccess(EBindlessConversionType BindlessType, FStringView FullTypeString, FStringView ArrayNameOverride, FStringView IndexString) const final
 	{
+		// GetSRVFromHeap(Type, Index) VULKAN_SRV_HEAP(Type)[VULKAN_HEAP_ACCESS(Index)]
+		// GetUAVFromHeap(Type, Index) VULKAN_UAV_HEAP(Type)[VULKAN_HEAP_ACCESS(Index)]
+		// GetSamplerFromHeap(Type, Index) VULKAN_SAMPLER_HEAP(Type)[VULKAN_HEAP_ACCESS(Index)]
+
 		if (bIsRayTracingShader)
 		{
 			if (BindlessType == EBindlessConversionType::SRV)
@@ -249,7 +253,7 @@ struct FVulkanShaderParameterParserPlatformConfiguration : public FShaderParamet
 					IndexString = TEXTVIEW("VulkanHitGroupSystemParameters.BindlessHitGroupSystemVertexBuffer");
 				}
 			}
-						
+
 			// Raytracing shaders need NonUniformResourceIndex because bindless index can be divergent in hit/miss/callable shaders
 			return FString::Printf(TEXT("%.*s[NonUniformResourceIndex(%.*s)]"),
 				ArrayNameOverride.Len(), ArrayNameOverride.GetData(),
@@ -296,13 +300,25 @@ void CompileVulkanShader(const FShaderCompilerInput& Input, const FShaderPreproc
 
 	FVulkanShaderCompilerInternalState InternalState(Input, &ShaderParameterParser);
 
+	if (InternalState.bUseStaticUniformBufferBindings)
+	{
+		// Match uniform buffers listed in FRaytracingShaderBindingLayout
+		TArray<FString> RayTracingStaticUniformBufferNames;
+		RayTracingStaticUniformBufferNames.Add(TEXT("Scene"));
+		RayTracingStaticUniformBufferNames.Add(TEXT("View"));
+		RayTracingStaticUniformBufferNames.Add(TEXT("NaniteRayTracing"));
+		RayTracingStaticUniformBufferNames.Add(TEXT("LumenHardwareRayTracingUniformBuffer"));
+
+		InternalState.PushConstantUBs = SpirvShaderCompiler::ConvertUBToBindless(PreprocessedSource, SpirvShaderCompiler::EBindlessUniformBufferType::PushConstant, RayTracingStaticUniformBufferNames);
+	}
+
 	if (InternalState.bUseBindlessUniformBuffer)
 	{
 		InternalState.ShaderRecordGlobalsSize = ConvertGlobalsToShaderRecord(ShaderParameterParser, ReplacedGlobals, PreprocessedSource, Output);
-		InternalState.AllBindlessUBs = SpirvShaderCompiler::ConvertUBToBindless(PreprocessedSource);
+		InternalState.AllBindlessUBs = SpirvShaderCompiler::ConvertUBToBindless(PreprocessedSource, SpirvShaderCompiler::EBindlessUniformBufferType::ShaderRecord);
 	}
 
-	if (ShaderParameterParser.DidModifyShader() || InternalState.AllBindlessUBs.Num() || InternalState.ShaderRecordGlobalsSize)
+	if (ShaderParameterParser.DidModifyShader() || InternalState.AllBindlessUBs.Num() || InternalState.ShaderRecordGlobalsSize || InternalState.PushConstantUBs.Num())
 	{
 		Output.ModifiedShaderSource = PreprocessedSource;
 	}
@@ -375,9 +391,4 @@ void CompileVulkanShader(const FShaderCompilerInput& Input, const FShaderPreproc
 		}
 		ensure(bSuccess);
 	}
-}
-
-void OutputVulkanDebugData(const FShaderCompilerInput& Input, const FShaderPreprocessOutput& PreprocessOutput, const FShaderCompilerOutput& Output)
-{
-	UE::ShaderCompilerCommon::DumpExtendedDebugShaderData(Input, PreprocessOutput, Output);
 }

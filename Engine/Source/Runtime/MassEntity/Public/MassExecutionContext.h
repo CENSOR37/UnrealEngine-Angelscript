@@ -7,8 +7,8 @@
 #include "MassEntityTypes.h"
 #if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassExternalSubsystemTraits.h"
-#include "MassEntityQuery.h"
 #endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "MassEntityQuery.h"
 #include "MassArchetypeTypes.h"
 #include "MassSubsystemAccess.h"
 #include "MassProcessor.h"
@@ -172,32 +172,32 @@ public:
 	 */
 	struct FEntityIterator
 	{
-		FORCEINLINE int32 operator*() const
+		inline int32 operator*() const
 		{
 			return EntityIndex;
 		}
 
-		FORCEINLINE bool operator!=(const int& Other) const
+		inline bool operator!=(const int& Other) const
 		{
 			return EntityIndex != Other;
 		}
 
-		FORCEINLINE operator int32() const
+		inline operator int32() const
 		{
 			return EntityIndex;
 		}
 
-		FORCEINLINE operator bool() const
+		inline operator bool() const
 		{
 			return SerialNumber && EntityIndex < NumEntities;
 		}
 
-		FORCEINLINE bool operator<(const int32 Other) const
+		inline bool operator<(const int32 Other) const
 		{
 			return SerialNumber && EntityIndex != INDEX_NONE && EntityIndex < Other;
 		}
 
-		FORCEINLINE FEntityIterator& operator++()
+		inline FEntityIterator& operator++()
 		{
 			++EntityIndex;
 #if WITH_MASSENTITY_DEBUG
@@ -210,7 +210,7 @@ public:
 			return *this;
 		}
 
-		FORCEINLINE void operator++(int)
+		inline void operator++(int)
 		{
 			++(*this);
 		}
@@ -297,26 +297,26 @@ public:
 
 	bool DoesArchetypeHaveFragment(const UScriptStruct& FragmentType) const
 	{
-		return CurrentArchetypeCompositionDescriptor.Fragments.Contains(FragmentType);
+		return CurrentArchetypeCompositionDescriptor.GetFragments().Contains(FragmentType);
 	}
 
 	template<typename T>
 	bool DoesArchetypeHaveFragment() const
 	{
-		static_assert(UE::Mass::CFragment<T>, "Given struct is not of a valid fragment type.");
-		return CurrentArchetypeCompositionDescriptor.Fragments.Contains<T>();
+		static_assert(UE::Mass::CFragment<T>, MASS_INVALID_FRAGMENT_MSG);
+		return CurrentArchetypeCompositionDescriptor.GetFragments().Contains<T>();
 	}
 
 	bool DoesArchetypeHaveTag(const UScriptStruct& TagType) const
 	{
-		return CurrentArchetypeCompositionDescriptor.Tags.Contains(TagType);
+		return CurrentArchetypeCompositionDescriptor.GetTags().Contains(TagType);
 	}
 
 	template<typename T>
 	bool DoesArchetypeHaveTag() const
 	{
 		static_assert(UE::Mass::CTag<T>, "Given struct is not of a valid tag type.");
-		return CurrentArchetypeCompositionDescriptor.Tags.Contains<T>();
+		return CurrentArchetypeCompositionDescriptor.GetTags().Contains<T>();
 	}
 
 #if WITH_MASSENTITY_DEBUG
@@ -591,13 +591,6 @@ protected:
 			View.FragmentView.Reset();
 		}
 	}
-
-public:
-	//-----------------------------------------------------------------------------
-	// DEPRECATED functions
-	//-----------------------------------------------------------------------------
-	UE_DEPRECATED(5.4, "Deprecated in favor of 'SetCurrentArchetypeCompositionDescriptor' as this provides information on the entire archetype.")
-	void SetCurrentArchetypesTagBitSet(const FMassTagBitSet&) {}
 };
 
 //-----------------------------------------------------------------------------

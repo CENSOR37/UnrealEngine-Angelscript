@@ -24,6 +24,8 @@
 #include "SceneQueries/SceneSnappingManager.h"
 #include "ToolDataVisualizer.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(TransformGizmo)
+
 #define LOCTEXT_NAMESPACE "UTransformGizmo"
 
 DEFINE_LOG_CATEGORY_STATIC(LogTransformGizmo, Log, All);
@@ -60,35 +62,6 @@ static FAutoConsoleVariableRef CVarProjectIndirect(
 	ProjectIndirect,
 	TEXT("Project to the nearest point of the curve when handling indirect rotation.")
 	);
-
-//cf. GeometryCore implementation
-void MakePerpVectors(const FVector& Normal, FVector& OutPerp1, FVector& OutPerp2)
-{
-	// Duff et al method, from https://graphics.pixar.com/library/OrthonormalB/paper.pdf
-	if (Normal.Z < 0.0)
-	{
-		double A = 1.0 / (1.0 - Normal.Z);
-		double B = Normal.X * Normal.Y * A;
-		OutPerp1.X = 1.0 - Normal.X * Normal.X * A;
-		OutPerp1.Y = -B;
-		OutPerp1.Z = Normal.X;
-		OutPerp2.X = B;
-		OutPerp2.Y = Normal.Y * Normal.Y * A - 1.0;
-		OutPerp2.Z = -Normal.Y;
-	}
-	else
-	{
-		double A = 1.0 / (1.0 + Normal.Z);
-		double B = -Normal.X * Normal.Y * A;
-		OutPerp1.X = 1.0 - Normal.X * Normal.X * A;
-		OutPerp1.Y = B;
-		OutPerp1.Z = -Normal.X;
-		OutPerp2.X = B;
-		OutPerp2.Y = 1.0 - Normal.Y * Normal.Y * A;
-		OutPerp2.Z = -Normal.Y;
-	}
-}
-	
 }
 
 namespace UE::EditorInteractiveToolsFramework::Private
@@ -510,10 +483,82 @@ void UTransformGizmo::Render(IToolsContextRenderAPI* RenderAPI)
 	{
 		CurrentTransform = ActiveTarget->GetTransform();
 
-		UGizmoElementBase::FRenderTraversalState RenderState;
-		RenderState.Initialize(RenderAPI->GetSceneView(), GetGizmoTransform());
-		GizmoElementRoot->Render(RenderAPI, RenderState);
+		if (IsVisible())
+		{
+			UGizmoElementBase::FRenderTraversalState RenderState;
+			RenderState.Initialize(RenderAPI->GetSceneView(), GetGizmoTransform(), RenderAPI->GetCameraState().DPIScale);
+			GizmoElementRoot->Render(RenderAPI, RenderState);
+		}
+
+
+		// Allow debug rendering regardless of actual gizmo visibility (it can still be interacted with, so we want to visualize it)
+		RenderDebug(RenderAPI);
 	}
+}
+
+void UTransformGizmo::RenderDebug(IToolsContextRenderAPI* RenderAPI)
+{
+	if (!GizmoLocals::bDebugDraw)
+	{
+		return;
+	}
+
+	DebugData.TransformCurrent = CurrentTransform;
+
+	FToolDataVisualizer Draw;
+	Draw.BeginFrame(RenderAPI);
+
+	static constexpr float ScreenSpaceHandleRadius = 15.0f;
+
+	const FVector CameraFacingNormal = -RenderAPI->GetSceneView()->GetViewDirection();
+
+	static const FLinearColor ActorStartColor = FLinearColor::Blue.CopyWithNewOpacity(0.5f);
+	static const FLinearColor ActorCurrentColor = FLinearColor(0.0f, 1.0f, 1.0f).CopyWithNewOpacity(0.5f);
+
+	static const FLinearColor InteractionStartColor = FLinearColor::Red.CopyWithNewOpacity(0.5f);
+	static const FLinearColor InteractionCurrentColor = FLinearColor::Yellow.CopyWithNewOpacity(0.5f);
+
+	// From initial cursor pos to current for drag operation
+	if (DebugData.bIsEditing)
+	{
+		// Actual Object
+		Draw.DrawCircle(DebugData.TransformStart.GetLocation(), CameraFacingNormal, ScreenSpaceHandleRadius, 16, ActorStartColor, 0.0f, false);
+		Draw.DrawCircle(DebugData.TransformCurrent.GetLocation(), CameraFacingNormal, ScreenSpaceHandleRadius, 16, ActorCurrentColor, 0.0f, false);
+		Draw.DrawLine(DebugData.TransformStart.GetLocation(), DebugData.TransformCurrent.GetLocation(), ActorCurrentColor, 0.0f, false);
+
+		// Rotate mode displays as arcs, etc.
+		if (CurrentMode == EGizmoTransformMode::Rotate)
+		{
+			const float InteractionRadius = static_cast<float>(DebugData.InteractionRadius);
+			float ArcAngleMin = static_cast<float>(FMath::RadiansToDegrees(DebugData.InteractionAngleStart));
+			float ArcAngleMax = static_cast<float>(FMath::RadiansToDegrees(DebugData.InteractionAngleCurrent));
+
+			FVector StartNormal = (DebugData.InteractionStart.GetLocation() - DebugData.TransformStart.GetLocation()).GetSafeNormal();
+			FVector InteractionStartOvershoot = DebugData.TransformStart.GetLocation() + (StartNormal * InteractionRadius);
+
+			// Cursor
+			Draw.DrawCircle(DebugData.InteractionStart.GetLocation(), CameraFacingNormal, ScreenSpaceHandleRadius, 16, InteractionStartColor, 0.0f, false);
+			Draw.DrawCircle(InteractionStartOvershoot, CameraFacingNormal, ScreenSpaceHandleRadius, 16, InteractionStartColor, 0.0f, false);
+			Draw.DrawCircle(DebugData.InteractionCurrent.GetLocation(), CameraFacingNormal, ScreenSpaceHandleRadius, 16, InteractionCurrentColor, 0.0f, false);
+
+			Draw.DrawCircle(DebugData.TransformStart.GetLocation(), DebugData.InteractionPlaneNormal, static_cast<float>(DebugData.InteractionRadius), 128, InteractionCurrentColor, 0.0f, false);
+
+			// @todo: min/max angles should be relative (to InteractionPlanarNormal?), also doesn't seem to be centered
+			// Draw.DrawArc(DebugData.TransformStart.GetLocation(), InteractionPlanarNormal, static_cast<float>(DebugData.InteractionRadius * 1.1f), 128, ArcAngleMin, ArcAngleMax, FLinearColor::Green, 0.0f, false);
+
+			Draw.DrawLine(DebugData.TransformStart.GetLocation(), InteractionStartOvershoot, InteractionStartColor.CopyWithNewOpacity(0.5f), 0.0f, false);
+			Draw.DrawLine(DebugData.TransformStart.GetLocation(), DebugData.InteractionCurrent.GetLocation(), InteractionCurrentColor, 0.0f, false);
+		}
+		else
+		{
+			// Cursor
+			Draw.DrawCircle(DebugData.InteractionStart.GetLocation(), CameraFacingNormal, ScreenSpaceHandleRadius, 16, InteractionStartColor, 0.0f, false);
+			Draw.DrawCircle(DebugData.InteractionCurrent.GetLocation(), CameraFacingNormal, ScreenSpaceHandleRadius, 16, InteractionCurrentColor, 0.0f, false);
+			Draw.DrawLine(DebugData.InteractionStart.GetLocation(), DebugData.InteractionCurrent.GetLocation(), InteractionCurrentColor, 0.0f, false);
+		}
+	}
+
+	Draw.EndFrame();
 }
 
 FInputRayHit UTransformGizmo::BeginHoverSequenceHitTest(const FInputDeviceRay& DevicePos)
@@ -1071,7 +1116,7 @@ bool UTransformGizmo::IsVisible(const EViewportContext InViewportContext) const
 	if (TransformGizmoSource)
 	{
 		return bVisible && TransformGizmoSource->GetVisible(InViewportContext);
-	}	
+	}
 	return bVisible;
 }
 
@@ -1242,6 +1287,12 @@ void UTransformGizmo::OnParametersChanged(const FGizmosParameters& InParameters)
 
 	// @note: The clamp values should match the property metadata (ClampMin)
 	Style.AxisSizeMultiplier = FMath::Max(0.01f, InParameters.AxisSizeMultiplier);
+	Style.LineThicknessMultiplier = 1.0f;
+	Style.TranslateAxisLength = 70.0f;
+	Style.RotateArcballSphereRadius = 70.0f;
+	Style.RotateAxisRadius = Style.RotateArcballSphereRadius;
+	Style.RotateCircleRadius =Style. RotateArcballSphereRadius;
+	Style.ScaleAxisLength = 70.0f;
 
 	UpdateElements();
 }
@@ -2295,7 +2346,7 @@ void UTransformGizmo::OnClickDragTranslateAxis(const FInputDeviceRay& DragPos)
 		const FVector2D YAxisDir = GetScreenProjectedAxis(GizmoViewContext, FVector::YAxisVector, CurrentTransform);
 		const FVector2D ZAxisDir = GetScreenProjectedAxis(GizmoViewContext, FVector::ZAxisVector, CurrentTransform);
 
-		const float PixelToWorldRatio = UE::GizmoRenderingUtil::CalculateLocalPixelToWorldScale(GizmoViewContext, CurrentTransform.GetLocation());
+		const float PixelToWorldRatio = UE::GizmoRenderingUtil::CalculateLocalPixelToWorldScale(GizmoViewContext, CurrentTransform.GetLocation(), true);
 		
 		FVector Delta((InteractionAxisList == EAxisList::X) ? PixelToWorldRatio * FVector2D::DotProduct(XAxisDir, DragDir) : 0.0,
 					  (InteractionAxisList == EAxisList::Y) ? PixelToWorldRatio * FVector2D::DotProduct(YAxisDir, DragDir) : 0.0,
@@ -2345,7 +2396,7 @@ void UTransformGizmo::OnClickPressTranslateXYPlanar(const FInputDeviceRay& Press
 	InteractionPlanarAxisX = GetWorldAxis(FVector::XAxisVector);
 	InteractionPlanarAxisY = GetWorldAxis(FVector::YAxisVector);
 	InteractionAxisList = EAxisList::XY;
-	OnClickPressPlanar(PressPos);
+	OnClickPressTranslatePlanar(PressPos);
 }
 
 void UTransformGizmo::OnClickPressTranslateYZPlanar(const FInputDeviceRay& PressPos)
@@ -2355,7 +2406,7 @@ void UTransformGizmo::OnClickPressTranslateYZPlanar(const FInputDeviceRay& Press
 	InteractionPlanarAxisX = GetWorldAxis(FVector::YAxisVector);
 	InteractionPlanarAxisY = GetWorldAxis(FVector::ZAxisVector);
 	InteractionAxisList = EAxisList::YZ;
-	OnClickPressPlanar(PressPos);
+	OnClickPressTranslatePlanar(PressPos);
 }
 
 void UTransformGizmo::OnClickPressTranslateXZPlanar(const FInputDeviceRay& PressPos)
@@ -2365,7 +2416,7 @@ void UTransformGizmo::OnClickPressTranslateXZPlanar(const FInputDeviceRay& Press
 	InteractionPlanarAxisX = GetWorldAxis(FVector::ZAxisVector);
 	InteractionPlanarAxisY = GetWorldAxis(FVector::XAxisVector);
 	InteractionAxisList = EAxisList::XZ;
-	OnClickPressPlanar(PressPos);
+	OnClickPressTranslatePlanar(PressPos);
 }
 
 void UTransformGizmo::OnClickPressPlanar(const FInputDeviceRay& PressPos)
@@ -2388,6 +2439,11 @@ void UTransformGizmo::OnClickPressPlanar(const FInputDeviceRay& PressPos)
 		
 		SetModeLastHitPart(EGizmoTransformMode::Translate, LastHitPart);
 	}
+}
+
+void UTransformGizmo::OnClickPressTranslatePlanar(const FInputDeviceRay& PressPos)
+{
+	OnClickPressPlanar(PressPos);
 }
 
 void UTransformGizmo::OnClickDragTranslatePlanar(const FInputDeviceRay& DragPos)
@@ -2887,6 +2943,7 @@ void UTransformGizmo::OnClickDragRotateAxis(const FInputDeviceRay& DragPos)
 		break;
 	}
 	case EAxisRotateMode::Arc:
+	case EAxisRotateMode::ScreenArc:
 	{
 		FVector::FReal HitDepth;
 		if (GetRayParamIntersectionWithInteractionPlane(DragPos, HitDepth))
@@ -3042,7 +3099,7 @@ void UTransformGizmo::OnClickPressGimbalRotateAxis(const FInputDeviceRay& InPres
 		const FVector WorldPlaneNormal = GetGimbalRotationAxis(RotateID);
 
 		FVector WorldPlaneAxis1, WorldPlaneAxis2;
-		GizmoLocals::MakePerpVectors(WorldPlaneNormal, WorldPlaneAxis1, WorldPlaneAxis2);
+		UE::Geometry::VectorUtil::MakePerpVectors(WorldPlaneNormal, WorldPlaneAxis1, WorldPlaneAxis2);
 		
 		const bool bCanRotateArc = OnClickPressRotateArc(InPressPos, WorldPlaneNormal, WorldPlaneAxis1, WorldPlaneAxis2);
 		if (bCanRotateArc)
@@ -3095,6 +3152,7 @@ void UTransformGizmo::OnClickDragGimbalRotateAxis(const FInputDeviceRay& InDragP
 			break;
 		}
 	case EAxisRotateMode::Arc:
+	case EAxisRotateMode::ScreenArc:
 		{
 			FVector::FReal HitDepth;
 			if (GetRayParamIntersectionWithInteractionPlane(InDragPos, HitDepth))
@@ -3433,7 +3491,7 @@ void UTransformGizmo::OnClickReleaseArcBallRotate(const FInputDeviceRay& Release
 
 float UTransformGizmo::GetWorldRadius(const float InRadius) const
 {
-	const float PixelToWorldScale = UE::GizmoRenderingUtil::CalculateLocalPixelToWorldScale(GizmoViewContext, CurrentTransform.GetLocation());
+	const float PixelToWorldScale = UE::GizmoRenderingUtil::CalculateLocalPixelToWorldScale(GizmoViewContext, CurrentTransform.GetLocation(), true);
 	const float GizmoScale = TransformGizmoSource ? TransformGizmoSource->GetGizmoScale() : 1.0f;
 	return InRadius * GetSizeCoefficient() * PixelToWorldScale * GizmoScale;
 }

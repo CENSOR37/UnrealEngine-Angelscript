@@ -148,9 +148,10 @@ FNiagaraDynamicDataBase* FNiagaraRendererDecals::GenerateDynamicData(const FNiag
 	WeakOwnerComponent = OwnerComponent;
 	const UNiagaraDecalRendererProperties* RendererProperties = CastChecked<const UNiagaraDecalRendererProperties>(InProperties);
 
+	// Note: We use the OwnerComponent for local space simulations as disabling requires current frame data means the one inside the simulation is old and causes a mismatch with sprite / mesh renderers
 	const bool bUseLocalSpace = UseLocalSpace(Proxy);
-	const FTransform SimToWorld = SystemInstance->GetLWCSimToWorld(bUseLocalSpace);
-	const FNiagaraPosition DefaultPos = bUseLocalSpace ? FVector::ZeroVector : SystemInstance->GetWorldTransform().GetLocation();
+	const FTransform SimToWorld = bUseLocalSpace ? OwnerComponent->GetComponentTransform() : SystemInstance->GetLWCSimToWorld(false);
+	const FNiagaraPosition DefaultPos = FVector3f::ZeroVector;
 	const FQuat4f DefaultRot = UNiagaraDecalRendererProperties::GetDefaultOrientation();
 	const FVector3f DefaultSize = UNiagaraDecalRendererProperties::GetDefaultDecalSize();
 	const FNiagaraBool DefaultVisible = UNiagaraDecalRendererProperties::GetDefaultDecalVisible();
@@ -174,7 +175,6 @@ FNiagaraDynamicDataBase* FNiagaraRendererDecals::GenerateDynamicData(const FNiag
 	int NumActiveDecalProxies = 0;
 
 	TArray<FDeferredDecalUpdateParams> DecalUpdates;
-	DecalUpdates.Reserve(DataToRender->GetNumInstances());
 
 	// Get default values which might be none particle parameters
 	const FNiagaraParameterStore& ParameterStore = Emitter->GetRendererBoundVariables();
@@ -190,6 +190,8 @@ FNiagaraDynamicDataBase* FNiagaraRendererDecals::GenerateDynamicData(const FNiag
 	// Particles Source mode?
 	if (RendererProperties->SourceMode == ENiagaraRendererSourceDataMode::Particles)
 	{
+		DecalUpdates.Reserve(DataToRender->GetNumInstances());
+
 		// Create all our data readers
 		const auto PositionReader = RendererProperties->PositionDataSetAccessor.GetReader(DataSet);
 		const auto RotationReader = RendererProperties->DecalOrientationDataSetAccessor.GetReader(DataSet);

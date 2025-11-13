@@ -89,6 +89,13 @@ struct FObservedComponent
 		return *this;
 	}
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	~FObservedComponent()
+	{
+		OnDestroying.ExecuteIfBound(*this);
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 	/** Unique name for the cache, used as a key into the cache collection */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Caching")
 	FName CacheName;
@@ -104,7 +111,7 @@ struct FObservedComponent
 	FSoftComponentReference SoftComponentRef;
 
 	/** Capture of the initial state of the component before cache manager takes control. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Caching")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Caching")
 	bool bIsSimulating;
 
 	/** Whether this component is enabled for playback, this allow a cache to hold many component but only replay some of them. */
@@ -120,6 +127,7 @@ struct FObservedComponent
 	* this is because when recording the cache needs the component to have bNotifyBreaks set on the component 
 	* to be able to properly record when clusters are breaking into smaller pieces
 	*/
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Caching")
 	bool bHasNotifyBreaks;
 
 	/** Post serialize function to transfer datas from the deprecated TObjectPtr -> TSoftObjectPtr */
@@ -153,6 +161,9 @@ private:
 	FPlaybackTickRecord TickRecord;   // Tick record to track where we are in playback
 
 	Chaos::FComponentCacheAdapter* BestFitAdapter; // Cache a pointer to the best adapter, required for cache random access handling.
+
+	DECLARE_DELEGATE_OneParam(FOnDestroying, const FObservedComponent&);
+	FOnDestroying OnDestroying;
 };
 
 struct FPerSolverData
@@ -188,6 +199,12 @@ public:
 	UPROPERTY(EditInstanceOnly, Category = "Caching")
 	TObjectPtr<UChaosCacheCollection> CacheCollection;
 
+	/**
+	* When on, each time the cache starts recording a new asset will be created as an increment of the previous one
+	*/
+	UPROPERTY(EditAnywhere, Category = "Caching", meta = (EditCondition = "CacheCollection != nullptr"))
+	bool bCreateNewCacheCollectionAssetOnRecord = false;
+
 	/** How to use the cache - playback or record */
 	UPROPERTY(EditAnywhere, Category = "Caching")
 	ECacheMode CacheMode;
@@ -207,6 +224,11 @@ public:
 	UPROPERTY(EditAnywhere, Interp, BlueprintReadWrite, Category = "Caching", meta=(SequencerTrackClass="/Script/MovieSceneTracks.MovieSceneFloatTrack"))
 	float StartTime;
 
+	// if true, cache will start automatically on begin play ( playing or recording )
+	// if false, the function Start must be used to tsrat the cache again ( and can be stopped again using Stop )
+	UPROPERTY(EditAnywhere, Category = "Caching")
+	bool bStartOnBeginPlay;
+
 	/** AActor interface */
 	CHAOSCACHING_API void TickActor(float DeltaTime, enum ELevelTick TickType, FActorTickFunction& ThisTickFunction) override;
 	/** end AActor interface */
@@ -223,16 +245,43 @@ public:
 #endif
 
 #if WITH_EDITOR
+	CHAOSCACHING_API virtual void PreEditChange(class FProperty* PropertyAboutToChange) override;
 	CHAOSCACHING_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif
 	/** end UObject interface */
 
-	/** Expose StartTime property to Sequencer. GetStartTime will be called on keys. */
+	CHAOSCACHING_API void SetCacheMode(ECacheMode NewCacheMode);
+
+	UFUNCTION(BlueprintCallable, Category = "Caching")
+	CHAOSCACHING_API bool IsRecording() const;
+
+	/** 
+	* Expose StartTime property to Sequencer. GetStartTime will be called on keys. 
+	* Note this will be ignored for evaluating in Play mode ( for that case, make sure to use Start(time) instead as this will properly stop the physics thread evalution and restert it after setting the time ) 
+	*/
 	UFUNCTION(CallInEditor)
 	CHAOSCACHING_API void SetStartTime(float InStartTime);
 
+	/**
+	* Used to set the start time of the cache from a blueprint 
+	* Note this will be ignored for evaluating in Play mode ( for that case, make sure to use Start(time) instead as this will properly stop the physics thread evalution and restert it after setting the time )
+	*/
 	UFUNCTION(BlueprintCallable, Category = "Caching")
 	void SetCurrentTime(float CurrentTime);
+
+	/* 
+	* Start the cache evaluation at a specific time 
+	* If the cache if already eveluating, stop it, set the time, then re-start 
+	* only works when the cache is in Static Pose or Play mode
+	*/
+	UFUNCTION(BlueprintCallable, Category = "Caching")
+	void Start(float InStartTime = 0);
+
+	/* 
+	* stop the cache from eveluating 
+	*/
+	UFUNCTION(BlueprintCallable, Category = "Caching")
+	void Stop();
 
 	/** 
 	 * Resets all components back to the world space transform they had when the cache for them was originally recorded
@@ -271,15 +320,18 @@ public:
 
 	/** Accessor to the manager observed components (read/write) */
 	TArray<FObservedComponent>& GetObservedComponents() {return ObservedComponents;}
-	
+
 	/** Find or add a primitive component to a cache manager */
+	UFUNCTION(BlueprintCallable, Category = "Caching", meta = (DisplayName = "UpdateOrAddObservedComponent"))
 	CHAOSCACHING_API void FindOrAddObservedComponent(UPrimitiveComponent* InComponent, const FName& CacheName = TEXT(""), const bool bTransferSimulationFlag = false);
 
 	/** Remove a primitive component from the cache manager */
+	UFUNCTION(BlueprintCallable, Category = "Caching")
 	CHAOSCACHING_API void RemoveObservedComponent(UPrimitiveComponent* InComponent);
 	
 	/** Clear all the observed components */
-	CHAOSCACHING_API void ClearObservedComponents();
+	UFUNCTION(BlueprintCallable, Category = "Caching")
+	CHAOSCACHING_API void ClearObservedComponents(bool bDestroyComponents = true);
 	
 #if WITH_EDITOR
 	CHAOSCACHING_API void SetObservedComponentProperties(const ECacheMode& NewCacheMode);
@@ -299,6 +351,7 @@ protected:
 	/** AActor interface */
 	CHAOSCACHING_API void BeginPlay() override;
 	CHAOSCACHING_API void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	CHAOSCACHING_API void Destroyed() override;
 	/** End AActor interface */
 	
 	/**	Handles physics thread pre-solve (push kinematic data for components under playback) */
@@ -381,6 +434,17 @@ private:
 	* Stall on any in flight solver tasks that might call callbacks. Necessary before editing callbacks.
 	*/
 	CHAOSCACHING_API void WaitForObservedComponentSolverTasks();
+
+	/**
+	* this creates a new cache collection asset based on the existing one and set it as the current 
+	* this also find the editor counterpart actor and update the cache collection accordingly
+	*/
+	void CreateAndSetNewCacheAsset();
+
+	void OnObservedComponentDestroyed(const FObservedComponent& Component);
+	void RegisterObservedComponentsNotifiers();
+	void UnregisterObservedComponentsNotifiers();
+	void EnsureObservedComponentsNotifierRegistration();
 
 	/** List of observed objects and their caches */
 	UPROPERTY(EditAnywhere, Category = "Caching")

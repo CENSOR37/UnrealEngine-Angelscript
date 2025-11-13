@@ -84,7 +84,7 @@ namespace UE::RivermaxCore::Private
         FunctionList->rmx_input_detach_flow = reinterpret_cast<PFNRMX_INPUT_DETACH_FLOW>(FPlatformProcess::GetDllExport(LibraryHandle, TEXT("rmx_input_detach_flow_v1")));
         FunctionList->rmx_input_set_completion_moderation = reinterpret_cast<PFNRMX_INPUT_SET_COMPLETION_MODERATION>(FPlatformProcess::GetDllExport(LibraryHandle, TEXT("rmx_input_set_completion_moderation_v1")));
         FunctionList->rmx_input_init_chunk_handle = reinterpret_cast<PFNRMX_INPUT_INIT_CHUNK_HANDLE>(FPlatformProcess::GetDllExport(LibraryHandle, TEXT("rmx_input_init_chunk_handle_v1")));
-        FunctionList->rmx_input_get_next_chunk = reinterpret_cast<PFNRMX_INPUT_GET_NEXT_CHUNK>(FPlatformProcess::GetDllExport(LibraryHandle, TEXT("rmx_input_get_next_chunk_v1")));
+        FunctionList->rmx_input_get_next_chunk = reinterpret_cast<PFNRMX_INPUT_GET_NEXT_CHUNK>(FPlatformProcess::GetDllExport(LibraryHandle, TEXT("rmx_input_get_next_chunk_v2")));
         FunctionList->rmx_input_get_chunk_completion = reinterpret_cast<PFNRMX_INPUT_GET_CHUNK_COMPLETION>(FPlatformProcess::GetDllExport(LibraryHandle, TEXT("rmx_input_get_chunk_completion_v1")));
         FunctionList->rmx_input_get_packet_info = reinterpret_cast<PFNRMX_INPUT_GET_PACKET_INFO>(FPlatformProcess::GetDllExport(LibraryHandle, TEXT("rmx_input_get_packet_info_v1")));
         FunctionList->rmx_output_media_init = reinterpret_cast<PFNRMX_OUTPUT_MEDIA_INIT>(FPlatformProcess::GetDllExport(LibraryHandle, TEXT("rmx_output_media_init_v1")));
@@ -148,7 +148,7 @@ namespace UE::RivermaxCore::Private
         FunctionList->rmx_output_update_dscp = reinterpret_cast<PFNRMX_OUTPUT_UPDATE_DSCP>(FPlatformProcess::GetDllExport(LibraryHandle, TEXT("rmx_output_update_dscp_v1")));
         FunctionList->rmx_output_update_ecn = reinterpret_cast<PFNRMX_OUTPUT_UPDATE_ECN>(FPlatformProcess::GetDllExport(LibraryHandle, TEXT("rmx_output_update_ecn_v1")));
 
-        // Check if all functions were loaded succesfully.
+        // Check if all functions were loaded successfully.
         bool bHasLoadedFunctions = true;
         bHasLoadedFunctions = bHasLoadedFunctions && FunctionList->rmx_get_version_numbers;
         bHasLoadedFunctions = bHasLoadedFunctions && FunctionList->rmx_get_version_string;

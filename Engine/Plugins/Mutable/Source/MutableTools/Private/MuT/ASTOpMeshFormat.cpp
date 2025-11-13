@@ -15,9 +15,10 @@
 #include "MuT/ASTOpConstantResource.h"
 #include "MuT/ASTOpMeshClipMorphPlane.h"
 #include "MuT/ASTOpMeshTransformWithBoundingMesh.h"
+#include "MuT/ASTOpMeshTransformWithBone.h"
 #include "MuT/ASTOpMeshRemoveMask.h"
 #include "MuT/ASTOpMeshMorph.h"
-#include "MuT/ASTOpMeshAddTags.h"
+#include "MuT/ASTOpMeshAddMetadata.h"
 #include "MuT/ASTOpMeshApplyPose.h"
 #include "MuT/ASTOpMeshApplyLayout.h"
 #include "MuT/ASTOpMeshMerge.h"
@@ -26,7 +27,7 @@
 
 #include "GPUSkinPublicDefs.h"
 
-namespace mu
+namespace UE::Mutable::Private
 {
 
 
@@ -64,9 +65,9 @@ uint64 ASTOpMeshFormat::Hash() const
 }
 
 
-mu::Ptr<ASTOp> ASTOpMeshFormat::Clone(MapChildFuncRef mapChild) const
+UE::Mutable::Private::Ptr<ASTOp> ASTOpMeshFormat::Clone(MapChildFuncRef mapChild) const
 {
-	mu::Ptr<ASTOpMeshFormat> n = new ASTOpMeshFormat();
+	UE::Mutable::Private::Ptr<ASTOpMeshFormat> n = new ASTOpMeshFormat();
     n->Source = mapChild(Source.child());
     n->Format = mapChild(Format.child());
 	n->Flags = Flags;
@@ -108,9 +109,9 @@ void ASTOpMeshFormat::Link( FProgram& program, FLinkerOptions* )
 }
 
 
-mu::Ptr<ASTOp> ASTOpMeshFormat::OptimiseSink(const FModelOptimizationOptions& options, FOptimizeSinkContext& context) const
+UE::Mutable::Private::Ptr<ASTOp> ASTOpMeshFormat::OptimiseSink(const FModelOptimizationOptions& options, FOptimizeSinkContext& context) const
 {
-	mu::Ptr<ASTOp> at = context.MeshFormatSinker.Apply(this);
+	UE::Mutable::Private::Ptr<ASTOp> at = context.MeshFormatSinker.Apply(this);
 	return at;
 }
 
@@ -129,14 +130,14 @@ FSourceDataDescriptor ASTOpMeshFormat::GetSourceDataDescriptor(FGetSourceDataDes
 //---------------------------------------------------------------------------------------------
 //---------------------------------------------------------------------------------------------
 //---------------------------------------------------------------------------------------------
-mu::Ptr<ASTOp> Sink_MeshFormatAST::Apply(const ASTOpMeshFormat* root)
+UE::Mutable::Private::Ptr<ASTOp> Sink_MeshFormatAST::Apply(const ASTOpMeshFormat* root)
 {
 	Root = root;
 
 	OldToNew.Reset();
 
 	InitialSource = Root->Source.child();
-	mu::Ptr<ASTOp> newSource = Visit(InitialSource, Root);
+	UE::Mutable::Private::Ptr<ASTOp> newSource = Visit(InitialSource, Root);
 
 	// If there is any change, it is the new root.
 	if (newSource != InitialSource)
@@ -150,7 +151,7 @@ mu::Ptr<ASTOp> Sink_MeshFormatAST::Apply(const ASTOpMeshFormat* root)
 
 namespace
 {
-	TSharedPtr<const FMesh> FindBaseMeshConstant(mu::Ptr<ASTOp> at)
+	TSharedPtr<const FMesh> FindBaseMeshConstant(UE::Mutable::Private::Ptr<ASTOp> at)
 	{
 		TSharedPtr<const FMesh> res;
 
@@ -275,7 +276,7 @@ namespace
 }
 
 
-mu::Ptr<ASTOp> Sink_MeshFormatAST::Visit(const mu::Ptr<ASTOp>& at, const ASTOpMeshFormat* currentFormatOp)
+UE::Mutable::Private::Ptr<ASTOp> Sink_MeshFormatAST::Visit(const UE::Mutable::Private::Ptr<ASTOp>& at, const ASTOpMeshFormat* currentFormatOp)
 {
 	if (!at)
 	{
@@ -289,13 +290,13 @@ mu::Ptr<ASTOp> Sink_MeshFormatAST::Visit(const mu::Ptr<ASTOp>& at, const ASTOpMe
 		return *Cached;
 	}
 
-	mu::Ptr<ASTOp> newAt = at;
+	UE::Mutable::Private::Ptr<ASTOp> newAt = at;
 	switch (at->GetOpType())
 	{
 
 	case EOpType::ME_APPLYLAYOUT:
 	{
-		Ptr<ASTOpMeshApplyLayout> NewOp = mu::Clone<ASTOpMeshApplyLayout>(at);
+		Ptr<ASTOpMeshApplyLayout> NewOp = UE::Mutable::Private::Clone<ASTOpMeshApplyLayout>(at);
 		NewOp->Mesh = Visit(NewOp->Mesh.child(), currentFormatOp);
 		newAt = NewOp;
 		break;
@@ -303,15 +304,15 @@ mu::Ptr<ASTOp> Sink_MeshFormatAST::Visit(const mu::Ptr<ASTOp>& at, const ASTOpMe
 
 	case EOpType::ME_SETSKELETON:
 	{
-		Ptr<ASTOpMeshSetSkeleton> NewOp = mu::Clone<ASTOpMeshSetSkeleton>(at);
+		Ptr<ASTOpMeshSetSkeleton> NewOp = UE::Mutable::Private::Clone<ASTOpMeshSetSkeleton>(at);
 		NewOp->Source = Visit(NewOp->Source.child(), currentFormatOp);
 		newAt = NewOp;
 		break;
 	}
 
-	case EOpType::ME_ADDTAGS:
+	case EOpType::ME_ADDMETADATA:
 	{
-		Ptr<ASTOpMeshAddTags> newOp = mu::Clone<ASTOpMeshAddTags>(at);
+		Ptr<ASTOpMeshAddMetadata> newOp = UE::Mutable::Private::Clone<ASTOpMeshAddMetadata>(at);
 		newOp->Source = Visit(newOp->Source.child(), currentFormatOp);
 		newAt = newOp;
 		break;
@@ -319,7 +320,7 @@ mu::Ptr<ASTOp> Sink_MeshFormatAST::Visit(const mu::Ptr<ASTOp>& at, const ASTOpMe
 
 	case EOpType::ME_CLIPMORPHPLANE:
 	{
-		Ptr<ASTOpMeshClipMorphPlane> newOp = mu::Clone<ASTOpMeshClipMorphPlane>(at);
+		Ptr<ASTOpMeshClipMorphPlane> newOp = UE::Mutable::Private::Clone<ASTOpMeshClipMorphPlane>(at);
 		newOp->Source = Visit(newOp->Source.child(), currentFormatOp);
 		newAt = newOp;
 		break;
@@ -327,7 +328,7 @@ mu::Ptr<ASTOp> Sink_MeshFormatAST::Visit(const mu::Ptr<ASTOp>& at, const ASTOpMe
 
 	case EOpType::ME_TRANSFORMWITHMESH:
 	{
-		Ptr<ASTOpMeshTransformWithBoundingMesh> NewOp = mu::Clone<ASTOpMeshTransformWithBoundingMesh>(at);
+		Ptr<ASTOpMeshTransformWithBoundingMesh> NewOp = UE::Mutable::Private::Clone<ASTOpMeshTransformWithBoundingMesh>(at);
 		NewOp->source = Visit(NewOp->source.child(), currentFormatOp);
 
 		// Don't transform the bounding mesh: it should be optimized with a different specific format elsewhere (TODO).
@@ -337,24 +338,32 @@ mu::Ptr<ASTOp> Sink_MeshFormatAST::Visit(const mu::Ptr<ASTOp>& at, const ASTOpMe
 		break;
 	}
 
+	case EOpType::ME_TRANSFORMWITHBONE:
+	{
+		Ptr<ASTOpMeshTransformWithBone> NewOp = UE::Mutable::Private::Clone<ASTOpMeshTransformWithBone>(at);
+		NewOp->SourceMesh = Visit(NewOp->SourceMesh.child(), currentFormatOp);
+		newAt = NewOp;
+		break;
+	}
+
 	case EOpType::ME_MORPH:
 	{
 		// Move the format down the base of the morph
-		Ptr<ASTOpMeshMorph> NewOp = mu::Clone<ASTOpMeshMorph>(at);
+		Ptr<ASTOpMeshMorph> NewOp = UE::Mutable::Private::Clone<ASTOpMeshMorph>(at);
 		NewOp->Base = Visit(NewOp->Base.child(), currentFormatOp);
 
 		// Reformat the morph targets to match the new format.
 		TSharedPtr<const FMesh> pTargetFormat = FindBaseMeshConstant(currentFormatOp->Format.child());
 		TSharedPtr<const FMesh> pTargetMorphFormat = MakeMorphTargetFormat(pTargetFormat);
 
-		mu::Ptr<ASTOpConstantResource> NewFormatConstant = new ASTOpConstantResource();
+		UE::Mutable::Private::Ptr<ASTOpConstantResource> NewFormatConstant = new ASTOpConstantResource();
 		NewFormatConstant->Type = EOpType::ME_CONSTANT;
 		NewFormatConstant->SetValue(pTargetMorphFormat, nullptr);
 		NewFormatConstant->SourceDataDescriptor = at->GetSourceDataDescriptor();
 
 		if (NewOp->Target)
 		{
-			mu::Ptr<ASTOpMeshFormat> newFormat = mu::Clone<ASTOpMeshFormat>(currentFormatOp);
+			UE::Mutable::Private::Ptr<ASTOpMeshFormat> newFormat = UE::Mutable::Private::Clone<ASTOpMeshFormat>(currentFormatOp);
 			newFormat->Flags = OP::MeshFormatArgs::Vertex | OP::MeshFormatArgs::IgnoreMissing;
 			newFormat->Format = NewFormatConstant;
 
@@ -367,7 +376,7 @@ mu::Ptr<ASTOp> Sink_MeshFormatAST::Visit(const mu::Ptr<ASTOp>& at, const ASTOpMe
 
 	case EOpType::ME_MERGE:
 	{
-		Ptr<ASTOpMeshMerge> NewOp = mu::Clone<ASTOpMeshMerge>(at);
+		Ptr<ASTOpMeshMerge> NewOp = UE::Mutable::Private::Clone<ASTOpMeshMerge>(at);
 		NewOp->Base = Visit(NewOp->Base.child(), currentFormatOp);
 		NewOp->Added = Visit(NewOp->Added.child(), currentFormatOp);
 		newAt = NewOp;
@@ -379,10 +388,10 @@ mu::Ptr<ASTOp> Sink_MeshFormatAST::Visit(const mu::Ptr<ASTOp>& at, const ASTOpMe
 		TSharedPtr<const FMesh> TargetFormat = FindBaseMeshConstant(currentFormatOp->Format.child());
         TargetFormat = EnsureFormatHasSkinningBuffers(TargetFormat);
 
-		Ptr<ASTOpMeshApplyPose> NewOp = mu::Clone<ASTOpMeshApplyPose>(at);
-        mu::Ptr<ASTOpMeshFormat> NewFormat = mu::Clone<ASTOpMeshFormat>(currentFormatOp);
+		Ptr<ASTOpMeshApplyPose> NewOp = UE::Mutable::Private::Clone<ASTOpMeshApplyPose>(at);
+        UE::Mutable::Private::Ptr<ASTOpMeshFormat> NewFormat = UE::Mutable::Private::Clone<ASTOpMeshFormat>(currentFormatOp);
         
-		mu::Ptr<ASTOpConstantResource> NewFormatConstant = new ASTOpConstantResource();
+		UE::Mutable::Private::Ptr<ASTOpConstantResource> NewFormatConstant = new ASTOpConstantResource();
 		NewFormatConstant->Type = EOpType::ME_CONSTANT;
 		NewFormatConstant->SetValue(TargetFormat, nullptr);
 		NewFormatConstant->SourceDataDescriptor = at->GetSourceDataDescriptor();
@@ -402,7 +411,7 @@ mu::Ptr<ASTOp> Sink_MeshFormatAST::Visit(const mu::Ptr<ASTOp>& at, const ASTOpMe
 
 	case EOpType::ME_REMOVEMASK:
 	{
-		Ptr<ASTOpMeshRemoveMask> newOp = mu::Clone<ASTOpMeshRemoveMask>(at);
+		Ptr<ASTOpMeshRemoveMask> newOp = UE::Mutable::Private::Clone<ASTOpMeshRemoveMask>(at);
 		newOp->source = Visit(newOp->source.child(), currentFormatOp);
 		newAt = newOp;
 		break;
@@ -410,7 +419,7 @@ mu::Ptr<ASTOp> Sink_MeshFormatAST::Visit(const mu::Ptr<ASTOp>& at, const ASTOpMe
 
 	case EOpType::ME_CONDITIONAL:
 	{
-		Ptr<ASTOpConditional> newOp = mu::Clone<ASTOpConditional>(at);
+		Ptr<ASTOpConditional> newOp = UE::Mutable::Private::Clone<ASTOpConditional>(at);
 		newOp->yes = Visit(newOp->yes.child(), currentFormatOp);
 		newOp->no = Visit(newOp->no.child(), currentFormatOp);
 		newAt = newOp;
@@ -419,7 +428,7 @@ mu::Ptr<ASTOp> Sink_MeshFormatAST::Visit(const mu::Ptr<ASTOp>& at, const ASTOpMe
 
 	case EOpType::ME_SWITCH:
 	{
-		Ptr<ASTOpSwitch> newOp = mu::Clone<ASTOpSwitch>(at);
+		Ptr<ASTOpSwitch> newOp = UE::Mutable::Private::Clone<ASTOpSwitch>(at);
 		newOp->Default = Visit(newOp->Default.child(), currentFormatOp);
 		for (ASTOpSwitch::FCase& c : newOp->Cases)
 		{
@@ -442,7 +451,7 @@ mu::Ptr<ASTOp> Sink_MeshFormatAST::Visit(const mu::Ptr<ASTOp>& at, const ASTOpMe
 	default:
 		if (at != InitialSource)
 		{
-			mu::Ptr<ASTOpMeshFormat> newOp = mu::Clone<ASTOpMeshFormat>(currentFormatOp);
+			UE::Mutable::Private::Ptr<ASTOpMeshFormat> newOp = UE::Mutable::Private::Clone<ASTOpMeshFormat>(currentFormatOp);
 			newOp->Source = at;
 			newAt = newOp;
 		}

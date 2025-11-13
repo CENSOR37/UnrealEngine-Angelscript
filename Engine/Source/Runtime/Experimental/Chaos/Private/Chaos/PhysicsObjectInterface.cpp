@@ -10,6 +10,8 @@
 #include "Math/Transform.h"
 #include "Chaos/ChaosEngineInterface.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PhysicsObjectInterface)
+
 namespace PhysicsObjectInterfaceCVars
 {
 	static float StrainModifier = 200;
@@ -1027,6 +1029,96 @@ namespace Chaos
 	}
 
 	template<EThreadContext Id>
+	void FWritePhysicsObjectInterface<Id>::SetLinearVelocity(TArrayView<const FPhysicsObjectHandle> InObjects, const FVector& InVelocity, bool bAddToCurrent)
+	{
+		if (InObjects.IsEmpty())
+		{
+			return;
+		}
+
+		for (const FPhysicsObjectHandle Object : InObjects)
+		{
+			if (!Object)
+			{
+				continue;
+			}
+
+			if (TThreadParticle<Id>* Particle = Object->GetParticle<Id>())
+			{
+				if (Chaos::TThreadRigidParticle<Id>* Rigid = Particle->CastToRigidParticle())
+				{
+					FVector Final = InVelocity;
+
+					if (bAddToCurrent)
+					{
+						Final += Rigid->LinearImpulseVelocity();
+					}
+
+					Rigid->SetLinearImpulseVelocity(Final, false);
+				}
+			}
+		}
+
+		if constexpr (Id == EThreadContext::External)
+		{
+			if (Chaos::FPhysicsSolverBase* Solver = GetSolverForObjects(InObjects))
+			{
+				Solver->EnqueueCommandImmediate(
+					[AllObjects = TArray<FPhysicsObjectHandle>{ InObjects }, InVelocity, bAddToCurrent]() {
+						Chaos::FWritePhysicsObjectInterface_Internal Interface = Chaos::FPhysicsObjectInternalInterface::GetWrite();
+						Interface.SetLinearVelocity(AllObjects, InVelocity, bAddToCurrent);
+					}
+				);
+			}
+		}
+	}
+
+	template<EThreadContext Id>
+	void FWritePhysicsObjectInterface<Id>::SetAngularVelocityInRadians(TArrayView<const FPhysicsObjectHandle> InObjects, const FVector& InAngularVelocity, bool bAddToCurrent)
+	{
+		if (InObjects.IsEmpty())
+		{
+			return;
+		}
+
+		for (const FPhysicsObjectHandle Object : InObjects)
+		{
+			if (!Object)
+			{
+				continue;
+			}
+
+			if (TThreadParticle<Id>* Particle = Object->GetParticle<Id>())
+			{
+				if (Chaos::TThreadRigidParticle<Id>* Rigid = Particle->CastToRigidParticle())
+				{
+					FVector Final = InAngularVelocity;
+
+					if (bAddToCurrent)
+					{
+						Final += Rigid->AngularImpulseVelocity();
+					}
+
+					Rigid->SetAngularImpulseVelocity(Final, false);
+				}
+			}
+		}
+
+		if constexpr (Id == EThreadContext::External)
+		{
+			if (Chaos::FPhysicsSolverBase* Solver = GetSolverForObjects(InObjects))
+			{
+				Solver->EnqueueCommandImmediate(
+					[AllObjects = TArray<FPhysicsObjectHandle>{ InObjects }, InAngularVelocity, bAddToCurrent]() {
+						Chaos::FWritePhysicsObjectInterface_Internal Interface = Chaos::FPhysicsObjectInternalInterface::GetWrite();
+						Interface.SetAngularVelocityInRadians(AllObjects, InAngularVelocity, bAddToCurrent);
+					}
+				);
+			}
+		}
+	}
+
+	template<EThreadContext Id>
 	void FWritePhysicsObjectInterface<Id>::SetLinearImpulseVelocity(TArrayView<const FPhysicsObjectHandle> InObjects, const FVector& Impulse, bool bVelChange)
 	{
 		if (InObjects.IsEmpty())
@@ -1240,6 +1332,13 @@ namespace Chaos
 	template<EThreadContext Id>
 	void FWritePhysicsObjectInterface<Id>::UpdateShapeFilterData(TArrayView<const FPhysicsObjectHandle> InObjects, const FCollisionFilterData& QueryData, const FCollisionFilterData& SimData)
 	{
+		Filter::FCombinedShapeFilterData ShapeFilterData = Chaos::Filter::FShapeFilterBuilder::BuildFromLegacyShapeFilter(QueryData, SimData);
+		UpdateCombinedShapeFilterData(InObjects, ShapeFilterData);
+	}
+
+	template<EThreadContext Id>
+	void FWritePhysicsObjectInterface<Id>::UpdateCombinedShapeFilterData(TArrayView<const FPhysicsObjectHandle> InObjects, const Chaos::Filter::FCombinedShapeFilterData& CombinedShapeFilter)
+	{
 		for (const FPhysicsObjectHandle Object : InObjects)
 		{
 			if (!Object)
@@ -1251,8 +1350,7 @@ namespace Chaos
 			{
 				for (const TUniquePtr<Chaos::FPerShapeData>& ShapeData : Particle->ShapesArray())
 				{
-					ShapeData->SetQueryData(QueryData);
-					ShapeData->SetSimData(SimData);
+					ShapeData->SetCombinedShapeFilterData(CombinedShapeFilter);
 				}
 			}
 		}

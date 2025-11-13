@@ -4,6 +4,9 @@
 
 #include "Dataflow/DataflowNodeFactory.h"
 #include "Dataflow/DataflowNodeColorsRegistry.h"
+#include "Dataflow/DataflowAnyTypeRegistry.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DataflowVectorNodes)
 
 namespace UE::Dataflow
 {
@@ -15,6 +18,8 @@ namespace UE::Dataflow
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FDataflowVectorBreakNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FDataflowVectorAddNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FDataflowVectorSubtractNode);
+		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FDataflowVectorMultiplyNode);
+		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FDataflowVectorDivideNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FDataflowVectorDotProductNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FDataflowVectorLengthNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FDataflowVectorSquaredLengthNode);
@@ -22,9 +27,11 @@ namespace UE::Dataflow
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FDataflowVectorCrossProductNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FDataflowVectorScaleNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FDataflowVectorNormalize);
+
+		UE_DATAFLOW_REGISTER_AUTOCONVERT(FDataflowVectorTypes, FDataflowNumericTypes, FDataflowVectorBreakNode);
+		UE_DATAFLOW_REGISTER_AUTOCONVERT(FDataflowNumericTypes, FDataflowVectorTypes, FDataflowVectorMakeVec3Node);
 	}
 }
-
 
 //-----------------------------------------------------------
 
@@ -179,6 +186,59 @@ void FDataflowVectorSubtractNode::Evaluate(UE::Dataflow::FContext& Context, cons
 		const FVector4 InA = GetValue(Context, &A);
 		const FVector4 InB = GetValue(Context, &B);
 		SetValue(Context, (InA - InB), &V);
+	}
+}
+
+//-----------------------------------------------------------
+
+FDataflowVectorMultiplyNode::FDataflowVectorMultiplyNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid)
+	: FDataflowNode(InParam, InGuid)
+{
+	RegisterInputConnection(&A);
+	RegisterInputConnection(&B);
+	RegisterOutputConnection(&V);
+	// set default to 4D vector
+	SetOutputConcreteType<FVector4>(&V);
+
+}
+
+void FDataflowVectorMultiplyNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
+{
+	if (Out->IsA(&V))
+	{
+		const FVector4 InA = GetValue(Context, &A);
+		const FVector4 InB = GetValue(Context, &B);
+		SetValue(Context, (InA * InB), &V);
+	}
+}
+
+//-----------------------------------------------------------
+
+FDataflowVectorDivideNode::FDataflowVectorDivideNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid)
+	: FDataflowNode(InParam, InGuid)
+{
+	RegisterInputConnection(&A);
+	RegisterInputConnection(&B);
+	RegisterInputConnection(&Fallback);
+	RegisterOutputConnection(&V);
+	// set default to 4D vector
+	SetOutputConcreteType<FVector4>(&V);
+
+}
+
+void FDataflowVectorDivideNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
+{
+	if (Out->IsA(&V))
+	{
+		const FVector4 InA = GetValue(Context, &A);
+		const FVector4 InB = GetValue(Context, &B);
+		const FVector4 InFallBack = GetValue(Context, &Fallback);
+		FVector4 OutV(0);
+		OutV.X = (InB.X == 0) ? InFallBack.X : (InA.X / InB.X);
+		OutV.Y = (InB.Y == 0) ? InFallBack.Y : (InA.Y / InB.Y);
+		OutV.Z = (InB.Z == 0) ? InFallBack.Z : (InA.Z / InB.Z);
+		OutV.W = (InB.W == 0) ? InFallBack.W : (InA.W / InB.W);
+		SetValue(Context, OutV, &V);
 	}
 }
 

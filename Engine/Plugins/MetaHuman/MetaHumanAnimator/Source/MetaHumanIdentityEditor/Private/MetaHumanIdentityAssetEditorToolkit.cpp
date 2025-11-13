@@ -24,6 +24,7 @@
 #include "UI/SMetaHumanIdentityPromotedFramesEditor.h"
 #include "UI/SMetaHumanIdentityOutliner.h"
 #include "UI/MetaHumanIdentityViewportClient.h"
+#include "UI/SMetaHumanAuthenticationMenuButton.h"
 
 #include "SMetaHumanEditorViewport.h"
 
@@ -190,7 +191,7 @@ FText FMetaHumanIdentityAssetEditorToolkit::GetToolkitToolTipText() const
 
 FString FMetaHumanIdentityAssetEditorToolkit::GetWorldCentricTabPrefix() const
 {
-	return LOCTEXT("WorldCentricTabPrefix", "MetaHuman ").ToString();
+	return LOCTEXT("WorldCentricTabPrefix", "MetaHuman").ToString();
 }
 
 FLinearColor FMetaHumanIdentityAssetEditorToolkit::GetWorldCentricTabColorScale() const
@@ -289,9 +290,10 @@ void FMetaHumanIdentityAssetEditorToolkit::InitToolMenuContext(struct FToolMenuC
 {
 	FAssetEditorToolkit::InitToolMenuContext(InMenuContext);
 
-	UMetaHumanIdentityAssetEditorContext* Context = NewObject<UMetaHumanIdentityAssetEditorContext>();
+	// Keep the object alive until we can add a GC visible reference to the menu context
+	TStrongObjectPtr<UMetaHumanIdentityAssetEditorContext> Context(NewObject<UMetaHumanIdentityAssetEditorContext>());
 	Context->MetaHumanIdentityAssetEditor = SharedThis(this);
-	InMenuContext.AddObject(Context);
+	InMenuContext.AddObject(Context.Get());
 }
 
 void FMetaHumanIdentityAssetEditorToolkit::SetEditingObject(UObject* InObject)
@@ -810,6 +812,19 @@ void FMetaHumanIdentityAssetEditorToolkit::ExtendToolBar()
 							);
 						}
 
+						FToolMenuSection& AccountSection = InMenu->AddSection(TEXT("Authentication"));
+						{
+							AccountSection.AddEntry
+							(
+								FToolMenuEntry::InitWidget
+								(
+									TEXT("AuthenticationMenuButton"),
+									SNew(SMetaHumanAuthenticationMenuButton),
+									LOCTEXT("AuthenticationMenuButton_Label", "Authentication Menu")
+								)
+							);
+						}
+
 					}
 				})
 			);
@@ -1141,7 +1156,7 @@ void FMetaHumanIdentityAssetEditorToolkit::HandlePromotedFrameAdded(UMetaHumanId
 					FSuppressableWarningDialog::FSetupInfo Info(
 						FText::Format(LOCTEXT("UnsupportedRHIMessage", "Unable to track the promoted frame with the current RHI. To enable tracking make sure the RHI is set to {0}."), FMetaHumanSupportedRHI::GetSupportedRHINames()),
 						LOCTEXT("UnsupportedRHITitle", "Unable to track"),
-						TEXT("SupressUnsupportedRHIMessage"));
+						TEXT("SuppressUnsupportedRHIMessage"));
 
 					Info.ConfirmText = LOCTEXT("OkText", "OK");
 
@@ -1154,7 +1169,7 @@ void FMetaHumanIdentityAssetEditorToolkit::HandlePromotedFrameAdded(UMetaHumanId
 				FSuppressableWarningDialog::FSetupInfo Info(
 					LOCTEXT("MissingAuthoringObjectsMessage", "Unable to track the promoted frame since authoring objects are not present"),
 					LOCTEXT("MissingAuthoringObjectsTitle", "Unable to track"),
-					TEXT("SupressMissingAuthoringObjectsMessage"));
+					TEXT("SuppressMissingAuthoringObjectsMessage"));
 
 				Info.ConfirmText = LOCTEXT("OkText", "OK");
 
@@ -1575,9 +1590,9 @@ void FMetaHumanIdentityAssetEditorToolkit::HandleImportDNA()
 	IDesktopPlatform* DesktopPlatform = FDesktopPlatformModule::Get();
 	TArray<FString> DNAFilenames, BrowsFilenames;
 
-	if (DesktopPlatform->OpenFileDialog(nullptr, "Select DNA file", "", "", "*.dna", 0, DNAFilenames))
+	if (DesktopPlatform->OpenFileDialog(nullptr, "Select DNA file", "", "", "DNA file (*.dna)|*.dna", 0, DNAFilenames))
 	{
-		if (DesktopPlatform->OpenFileDialog(nullptr, "Select Brows file", "", "", "*.json", 0, BrowsFilenames))
+		if (DesktopPlatform->OpenFileDialog(nullptr, "Select Brows file", "", "", "Brows data (*.json)|*.json", 0, BrowsFilenames))
 		{
 			if (DNAFilenames.Num() == 1 && BrowsFilenames.Num() == 1)
 			{
@@ -2966,8 +2981,9 @@ FText FMetaHumanIdentityAssetEditorToolkit::GetPrepareForPerformanceButtonToolti
 	{
 		return PrepareForPerformanceTooltip;
 	}
-	else {
-		return FText::Format(LOCTEXT("PrepareForPerformanceButtonDisabledTooltip", "{0}\nTo enable this option, first send a conformed Template to the Mesh to MetaHuman Service\nusing commands from the drop-down menu in the Mesh to MetaHuman button\non the toolbar"), PrepareForPerformanceTooltip);
+	else 
+	{
+		return FText::Format(LOCTEXT("PrepareForPerformanceButtonDisabledTooltip", "{0}\nTo enable this option run Auto-Rig MetaHuman Identity first"), PrepareForPerformanceTooltip);
 	}
 }
 

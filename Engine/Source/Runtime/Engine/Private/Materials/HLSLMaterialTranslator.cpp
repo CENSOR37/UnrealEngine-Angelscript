@@ -8,6 +8,7 @@
 #include "VT/VirtualTextureScalability.h"
 #include "Engine/Engine.h"
 #include "MaterialDomain.h"
+#include "MaterialSharedPrivate.h"
 #include "Engine/Texture.h"
 #include "Engine/TextureCollection.h"
 #include "Materials/MaterialAttributeDefinitionMap.h"
@@ -68,7 +69,7 @@
 #include "Engine/SubsurfaceProfile.h"
 #include "Materials/MaterialExpressionClearCoatNormalCustomOutput.h"
 #include "Materials/MaterialExpressionTangentOutput.h"
-#include "MaterialCache/MaterialCacheABuffer.h"
+#include "MaterialCache/MaterialCacheAttribute.h"
 
 #if WITH_EDITORONLY_DATA
 #include "Materials/MaterialExpressionSubstrate.h"
@@ -76,6 +77,11 @@
 #endif
 
 #include <functional>
+
+TAutoConsoleVariable<bool> CVarShadersSDCEEnabled(
+	TEXT("r.Shaders.SDCE"),
+	true,
+	TEXT("Strip dead code using symbolic dead code elimination on structured member stores"));
 
 #if ENABLE_COOK_STATS && STATS
 
@@ -85,7 +91,7 @@ static FAutoConsoleVariableRef CVarEnableMaterialTranslationLogFile(
 	GEnableMaterialTranslationLogFile,
 	TEXT("Enables material translation log file generation for tracking materials translation time (written to  \"ShaderDebugInfo/MaterialTranslationLog-X.csv\")."),
 	ECVF_ReadOnly);
-
+	
 /**
  * Utility used to create a MaterialTranslationLog.txt file during cooks that contains the list of all translated materials
  * and other info such as how long the translation took.
@@ -137,13 +143,6 @@ static FCookStatsManager::FAutoRegisterCallback RegisterCookStats([](FCookStatsM
 	});
 
 #endif
-
-static int32 GetLWCTruncateMode()
-{
-	static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.MaterialEditor.LWCTruncateMode"));
-	const int32 LWCTruncateValue = CVar ? CVar->GetValueOnAnyThread() : 0;
-	return LWCTruncateValue;
-}
 
 #if WITH_EDITORONLY_DATA
 
@@ -210,10 +209,6 @@ UE::DerivedData::FValueId MaterialCompilationOutputId = UE::DerivedData::FValueI
 UE::DerivedData::FValueId MaterialResultsOutputId = UE::DerivedData::FValueId::FromName("FHLSLMaterialTranslator_Results");
 UE::DerivedData::FValueId EnvironmentDefinesId = UE::DerivedData::FValueId::FromName("FHLSLMaterialTranslator_EnvironmentDefines");
 
-/** HLSL generating utility functions */
-extern FString GenerateUserSceneTextureRemapHLSLDefines(FMaterialCompilationOutput& CompilationOutput);
-extern FString SceneTextureIdToHLSLString(ESceneTextureId TexId);
-
 /** Data structure used to cache a part of material translation results. It contains all the generated
  *  defines that will be declared during the compilation of the generated material shader.
  *  Note: if you make a change to this structure, remember to bump FDevSystemGuids::MaterialTranslationDDCVersion.
@@ -222,11 +217,12 @@ struct FHLSLMaterialTranslator::FEnvironmentDefines
 {
 	enum EVirtualPageType
 	{
-		TABLE_MESH_PAINT = 1,
-		TABLE_MATERIAL_CACHE = 2,
-		LOCAL_TABLE0 = 4,
-		LOCAL_TABLE1 = 8,
-		LOCAL_ADAPTIVE_INDIRECTION = 16
+		TABLE_MESH_PAINT           = (1 << 0),
+		TABLE_MATERIAL_CACHE       = (1 << 1),
+		TABLE_COLLECTION           = (1 << 2),
+		LOCAL_TABLE0               = (1 << 3),
+		LOCAL_TABLE1               = (1 << 4),
+		LOCAL_ADAPTIVE_INDIRECTION = (1 << 5)
 	};
 
 	bool bNeedsParticlePosition;
@@ -268,6 +264,7 @@ struct FHLSLMaterialTranslator::FEnvironmentDefines
 	bool bUsesEmissiveColor;
 	bool bUsesDistortion;
 	bool bUsesExplicitDerivatives;
+	bool bUsesFirstPersonInterpolation;
 	bool bDistortionAccountForCoverage;
 	bool bMaterialEnableTranslucencyFogging;
 	bool bMaterialEnableTranslucencyCloudFogging;
@@ -275,6 +272,7 @@ struct FHLSLMaterialTranslator::FEnvironmentDefines
 	bool bMaterialComputeFogPerPixel;
 	bool bMaterialFullyRough;
 	bool bMaterialUsesAnisotropy;
+	bool bMaterialUsesSpecularProfile;
 	uint8 MaterialDecalReadMask;
 	int8 PixelDepthOffsetMode;
 	bool bMaterialUsesDecalLookup;
@@ -303,6 +301,7 @@ struct FHLSLMaterialTranslator::FEnvironmentDefines
 	bool bMaterialVolumetricAdvancedAdvancedGroundContribution;
 	bool bMaterialVolumetricCloudEmptySpaceSkippingOutput;
 	bool bMaterialIsSubstrate;
+	bool bMaterialUsesRootNodeToSubstrateHiddenConversion;
 	bool bDualSourceColorBlendingEnabled;
 	bool bSubstratePremultipliedAlphaOpacityOverridden;
 	bool bSubstrateUsesConversionFromLegacy;
@@ -321,6 +320,7 @@ struct FHLSLMaterialTranslator::FEnvironmentDefines
 	uint8 NumCustomizedUVs;
 	bool bTextureSampleDebug;
 	bool bSubstrateRoughnessTracking;
+	ESubstrateBsdfFeature SubstrateMaterialBsdfFeatures;
 	bool bMaterialEnableTranslucentLocalLightShadow;
 	bool bMaterialEnableTranslucentHighQualityLocalLightShadow;
 	bool bMaterialEnableTranslucentHighQualityDirectionalLightShadow;
@@ -373,6 +373,7 @@ struct FHLSLMaterialTranslator::FEnvironmentDefines
 		Ar << bUsesEmissiveColor;
 		Ar << bUsesDistortion;
 		Ar << bUsesExplicitDerivatives;
+		Ar << bUsesFirstPersonInterpolation;
 		Ar << bDistortionAccountForCoverage;
 		Ar << bMaterialEnableTranslucencyFogging;
 		Ar << bMaterialEnableTranslucencyCloudFogging;
@@ -380,6 +381,7 @@ struct FHLSLMaterialTranslator::FEnvironmentDefines
 		Ar << bMaterialComputeFogPerPixel;
 		Ar << bMaterialFullyRough;
 		Ar << bMaterialUsesAnisotropy;
+		Ar << bMaterialUsesSpecularProfile;
 		Ar << MaterialDecalReadMask;
 		Ar << PixelDepthOffsetMode;
 		Ar << bMaterialUsesDecalLookup;
@@ -408,6 +410,7 @@ struct FHLSLMaterialTranslator::FEnvironmentDefines
 		Ar << bMaterialVolumetricAdvancedAdvancedGroundContribution;
 		Ar << bMaterialVolumetricCloudEmptySpaceSkippingOutput;
 		Ar << bMaterialIsSubstrate;
+		Ar << bMaterialUsesRootNodeToSubstrateHiddenConversion;
 		Ar << bDualSourceColorBlendingEnabled;
 		Ar << bSubstratePremultipliedAlphaOpacityOverridden;
 		Ar << bSubstrateUsesConversionFromLegacy;
@@ -426,6 +429,7 @@ struct FHLSLMaterialTranslator::FEnvironmentDefines
 		Ar << bTextureSampleDebug;
 		Ar << SubstrateDefines;
 		Ar << bSubstrateRoughnessTracking;
+		Ar << SubstrateMaterialBsdfFeatures;
 		Ar << bMaterialEnableTranslucentLocalLightShadow;
 		Ar << bMaterialEnableTranslucentHighQualityLocalLightShadow;
 		Ar << bMaterialEnableTranslucentHighQualityDirectionalLightShadow;
@@ -725,11 +729,15 @@ FHLSLMaterialTranslator::FHLSLMaterialTranslator(FMaterial* InMaterial,
 ,	bIsFullyRough(0)
 ,	bAllowCodeChunkGeneration(true)
 ,	bUsesAnisotropy(false)
+,	bSubstrateEnabled(false)
 ,	bMaterialIsSubstrate(false)
+,	bMaterialUsesRootNodeToSubstrateHiddenConversion(false)
+,	bProjectSubstrateHiddenMaterialAssetConversionEnabled(false)
 ,	bUsesCurvature(false)
 ,	bUsesPerInstanceFadeAmount(false)
 ,	bCullIntermediateUniformExpressions(GCullIntermediateUniformExpressions)
 ,	bUsesExplicitDerivatives(false)
+,	bUsesFirstPersonInterpolation(false)
 ,	bUsesVirtualTextureSampleForNormalProperty(false)
 ,	bIsInRuntimeVirtualTextureOutput(false)
 ,	AddingUniformExpression(0)
@@ -1102,7 +1110,10 @@ uint64 FHLSLMaterialTranslator::CompileMaterialAttributesCustomOutputs(uint64 Cu
 			TArray<FShaderCodeChunk> CustomExpressionChunks;
 			AssignTempScope(CustomExpressionChunks);
 			int32 CodeChunk = Material->CompileCustomAttribute(CustomAttribute.AttributeID, this);
-			CustomOutput(CustomAttribute.AttributeName, CustomAttribute.FunctionName, CustomAttribute.OutputIndex, CodeChunk, EMaterialCustomOutputFlags::None);
+			if (CodeChunk != INDEX_NONE)
+			{
+				CustomOutput(CustomAttribute.AttributeName, HLSLTypeString(GetParameterType(CodeChunk)), CustomAttribute.FunctionName, CustomAttribute.OutputIndex, CodeChunk, EMaterialCustomOutputFlags::None);
+			}
 		}
 
 		bCompilingPreviousFrame = bCachedCompilingPreviousFrame; // Restore the cached value of bCompilingPreviousFrame
@@ -1345,6 +1356,7 @@ EHLSLMaterialTranslatorResult FHLSLMaterialTranslator::Translate(bool bForceDisa
 		// Material not in cache. If translation was succesful, finalize the results and push them to the DDC
 		PrepareEnvironmentDefines();
 		PrepareMaterialSourceStringParameters();
+		GenerateMaterialCacheSource();
 
 		if (!bDisableTranslationDDC && DDCQueryCompleted)
 		{
@@ -1426,8 +1438,8 @@ void FHLSLMaterialTranslator::TranslateMaterial()
 	//
 	// Process the Substrate tree representing the material topology.
 	//
-	const bool bSubstrateEnabled = Substrate::IsSubstrateEnabled();
-	const bool bSubstrateHiddenMaterialAssetConversion = Substrate::IsHiddenMaterialAssetConversionEnabled();
+	bSubstrateEnabled = Substrate::IsSubstrateEnabled();
+	bProjectSubstrateHiddenMaterialAssetConversionEnabled = Substrate::IsHiddenMaterialAssetConversionEnabled();
 	UMaterialExpression* FrontMaterialExpr = nullptr;
 	int32 FrontMaterialOutputIndex = INDEX_NONE;
 
@@ -1469,8 +1481,58 @@ void FHLSLMaterialTranslator::TranslateMaterial()
 	FExpressionInput* ClearCoatNormal = &NullInput;
 	FExpressionInput* CustomTangent = &NullInput;
 
-	const bool bUseRootNodeToSubstrateHiddenConversion = bSubstrateEnabled && bSubstrateHiddenMaterialAssetConversion && !FrontMaterialExpr;
-	if (bUseRootNodeToSubstrateHiddenConversion)
+	bMaterialUsesRootNodeToSubstrateHiddenConversion = bSubstrateEnabled && bProjectSubstrateHiddenMaterialAssetConversionEnabled && !FrontMaterialExpr;
+
+	// If bSubstrateMaterialUsesLegacyMaterialCompilation logic is changed, then FMaterialResource::IsSubstrateMaterial must be updated.
+	const bool bSubstrateMaterialUsesLegacyMaterialCompilation = bMaterialUsesRootNodeToSubstrateHiddenConversion && Substrate::IsSubstrateBlendableGBufferEnabled(Platform);
+	if (bSubstrateMaterialUsesLegacyMaterialCompilation)
+	{
+		// In this case we use the legacy material shader: faster to compile and less instructions (no substrate conversion)
+		bSubstrateEnabled = false;
+		bProjectSubstrateHiddenMaterialAssetConversionEnabled = false;
+		bMaterialUsesRootNodeToSubstrateHiddenConversion = false;
+
+		// Still set some Substrate material compilation output that are needed at runtime.
+		FMaterialShadingModelField MaterialShadingModels = GetCompiledShadingModels();
+		MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateClosureCount = 1;
+		MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateUintPerPixel = 0;
+		MaterialCompilationOutput.SubstrateMaterialCompilationOutput.bMaterialUsesLegacyGBufferDataPassThrough = 1;
+		if (MaterialShadingModels.HasOnlyShadingModel(MSM_DefaultLit))
+		{
+			MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialType = SUBSTRATE_MATERIAL_TYPE_SIMPLE;
+		}
+		else
+		{
+			if (MaterialShadingModels.HasShadingModel(MSM_Cloth))
+			{
+				MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialType = SUBSTRATE_MATERIAL_TYPE_SINGLE;
+				MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialBsdfFeatures |= ESubstrateBsdfFeature::Fuzz;
+			}
+			if (MaterialShadingModels.HasShadingModel(MSM_ClearCoat))
+			{
+				MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialType = SUBSTRATE_MATERIAL_TYPE_SINGLE;
+				MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialBsdfFeatures |= ESubstrateBsdfFeature::SecondRoughnessOrSimpleClearCoat;
+			}
+			if (MaterialShadingModels.HasAnyShadingModel({ MSM_Subsurface,MSM_SubsurfaceProfile,MSM_TwoSidedFoliage,MSM_Eye,MSM_PreintegratedSkin }))
+			{
+				MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialType = SUBSTRATE_MATERIAL_TYPE_SINGLE;
+				MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialBsdfFeatures |= ESubstrateBsdfFeature::SSS;
+			}
+			if (MaterialShadingModels.HasShadingModel(MSM_Eye))
+			{
+				MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialType = SUBSTRATE_MATERIAL_TYPE_COMPLEX;
+				MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialBsdfFeatures |= ESubstrateBsdfFeature::Eye;
+			}
+			if (MaterialShadingModels.HasShadingModel(MSM_Hair))
+			{
+				MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialType = SUBSTRATE_MATERIAL_TYPE_COMPLEX;
+				MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialBsdfFeatures |= ESubstrateBsdfFeature::Hair;
+			}
+
+		}
+	}
+
+	if (bMaterialUsesRootNodeToSubstrateHiddenConversion)
 	{
 		UMaterialInterface* MaterialInterface = Material->GetMaterialInterface();
 		UMaterial* BaseMaterial = MaterialInterface ? MaterialInterface->GetMaterial() : nullptr;
@@ -1629,7 +1691,7 @@ void FHLSLMaterialTranslator::TranslateMaterial()
 			FSubstrateCompilationContext& SubstrateCtx = SubstrateCompilationContext[SubstrateCompilationContextIndex];
 			SubstrateCtx = FSubstrateCompilationContext(ESubstrateCompilationContext(SubstrateCompilationContextIndex));
 
-			FExpressionInput* SurfaceThickness = Material->IsThinSurface() && Material->GetMaterialInterface() ? &Material->GetMaterialInterface()->GetMaterial()->GetEditorOnlyData()->SurfaceThickness : nullptr;
+			FScalarMaterialInput* SurfaceThickness = Material->IsThinSurface() && Material->GetMaterialInterface() ? &Material->GetMaterialInterface()->GetMaterial()->GetEditorOnlyData()->SurfaceThickness : nullptr;
 			SubstrateThicknessStackPush(nullptr, SurfaceThickness);
 			FrontMaterialExpr->SubstrateGenerateMaterialTopologyTree(this, nullptr, FrontMaterialOutputIndex);
 			SubstrateThicknessStackPop();
@@ -1756,7 +1818,7 @@ void FHLSLMaterialTranslator::TranslateMaterial()
 		NormalCodeChunkEnd = SharedPropertyCodeChunks[NormalShaderFrequency].Num();
 	}
 
-	if (!bSubstrateEnabled || !bUseRootNodeToSubstrateHiddenConversion)
+	// Output all chunks types for legacy materials (in case shader code wants to work with legacy attributes directly)
 	{
 		// Rest of properties
 		Chunk[MP_EmissiveColor]	= Material->CompilePropertyAndSetMaterialProperty(MP_EmissiveColor,	this);
@@ -1766,13 +1828,16 @@ void FHLSLMaterialTranslator::TranslateMaterial()
 		Chunk[MP_Metallic]		= Material->CompilePropertyAndSetMaterialProperty(MP_Metallic,		this);
 		Chunk[MP_Specular]		= Material->CompilePropertyAndSetMaterialProperty(MP_Specular,		this);
 		Chunk[MP_Roughness]		= Material->CompilePropertyAndSetMaterialProperty(MP_Roughness,		this);
-		Chunk[MP_Anisotropy]	= Material->CompilePropertyAndSetMaterialProperty(MP_Anisotropy,	this);
 		Chunk[MP_Tangent]		= Material->CompilePropertyAndSetMaterialProperty(MP_Tangent,		this);
 
 		// Make sure to compile this property before using ShadingModelsFromCompilation
 		Chunk[MP_ShadingModel]	= Material->CompilePropertyAndSetMaterialProperty(MP_ShadingModel,	this);
 	}
 
+	// This needs to be evaluated here for substrate hidden conversion just to check if we need anisotropy through attribute, code chunk of constant.
+	Chunk[MP_Anisotropy]		= Material->CompilePropertyAndSetMaterialProperty(MP_Anisotropy, this);
+
+	// Other root node inputs always evaluated.
 	Chunk[MP_Opacity]			= Material->CompilePropertyAndSetMaterialProperty(MP_Opacity,		this);
 	Chunk[MP_OpacityMask]		= Material->CompilePropertyAndSetMaterialProperty(MP_OpacityMask,	this);
 	Chunk[MP_WorldPositionOffset]= Material->CompilePropertyAndSetMaterialProperty(MP_WorldPositionOffset, this);
@@ -1784,7 +1849,7 @@ void FHLSLMaterialTranslator::TranslateMaterial()
 	Chunk[MP_SurfaceThickness] = Material->CompilePropertyAndSetMaterialProperty(MP_SurfaceThickness		,this);
 
 	// This is what is run when hidden conversion is not executed
-	if (!bUseRootNodeToSubstrateHiddenConversion)
+	if (!bMaterialUsesRootNodeToSubstrateHiddenConversion)
 	{
 		Chunk[MP_FrontMaterial] = Material->CompilePropertyAndSetMaterialProperty(MP_FrontMaterial, this);
 
@@ -1801,7 +1866,7 @@ void FHLSLMaterialTranslator::TranslateMaterial()
 			FullySimplifiedFrontMaterialCodeChunkEnd = SharedPropertyCodeChunks[FrontMaterialShaderFrequency].Num();
 		}
 	}
-	else // if (bUseRootNodeToSubstrateHiddenConversion)
+	else // if (bMaterialUsesRootNodeToSubstrateHiddenConversion)
 	{
 		auto CompileFrontMaterial = [&]()
 			{
@@ -1811,17 +1876,21 @@ void FHLSLMaterialTranslator::TranslateMaterial()
 
 				if (BaseMaterial && BaseMaterial->bUseMaterialAttributes)
 				{
-					const bool bHasSSS = MaterialInterface && MaterialInterface->SubsurfaceProfile;
-
+					// Need to root subsurface profile for the uniform scalar numeric parameter name to be correct.
+					USubsurfaceProfile* SSSProfile = MaterialInterface ? MaterialInterface->GetSubsurfaceProfileRoot_Internal() : nullptr;
+					const bool bHasSSS = SSSProfile != nullptr;
+					
 					return UMaterialExpressionSubstrateConvertMaterialAttributes::CompileCommon(this, 0,
 						FMaterialAttributeDefinitionMap::GetConnectedMaterialAttributesBitmask(BaseMaterial->GetExpressions()), EditorOnlyData->MaterialAttributes, MaterialInterface->GetShadingModels().GetFirstShadingModel(),
 						*WaterScatteringCoefficients, *WaterAbsorptionCoefficients, *WaterPhaseG, *ColorScaleBehindWater,
-						bHasSSS, bHasSSS ? MaterialInterface->SubsurfaceProfile : nullptr);
+						bHasSSS, SSSProfile,
+						*ClearCoatNormal, *CustomTangent);
 
 				}
 				else if ((Material->GetMaterialDomain() == MD_Surface || Material->GetMaterialDomain() == MD_RuntimeVirtualTexture || Material->GetMaterialDomain() == MD_DeferredDecal) && EditorOnlyData)
 				{
-					const bool bHasSSS = MaterialInterface && MaterialInterface->SubsurfaceProfile;
+					USubsurfaceProfile* SSSProfile = MaterialInterface ? MaterialInterface->GetSubsurfaceProfileRoot_Internal() : nullptr;
+					const bool bHasSSS = SSSProfile != nullptr;
 					const bool bHasAnisotropy = EditorOnlyData->Anisotropy.IsConnected();
 
 					return UMaterialExpressionSubstrateShadingModels::CompileCommon(this,
@@ -1833,7 +1902,7 @@ void FHLSLMaterialTranslator::TranslateMaterial()
 						bHasAnisotropy, EditorOnlyData->Anisotropy,
 						EditorOnlyData->Normal, EditorOnlyData->Tangent,
 						*ClearCoatNormal, *CustomTangent,
-						bHasSSS, MaterialInterface->SubsurfaceProfile,
+						bHasSSS, SSSProfile,
 						EditorOnlyData);
 				}
 				else if (Material->GetMaterialDomain() == MD_Volume && EditorOnlyData)
@@ -1902,7 +1971,6 @@ void FHLSLMaterialTranslator::TranslateMaterial()
 		CHECK_DDC_QUERY_FINISHED_ELSE_RETURN();
 	}
 
-	if (!bSubstrateEnabled || !bUseRootNodeToSubstrateHiddenConversion)
 	{
 		Chunk[MP_CustomData0] = Material->CompilePropertyAndSetMaterialProperty(MP_CustomData0, this);
 		Chunk[MP_CustomData1] = Material->CompilePropertyAndSetMaterialProperty(MP_CustomData1, this);
@@ -1986,17 +2054,30 @@ void FHLSLMaterialTranslator::TranslateMaterial()
 
 	static const FGuid FirstPersonInterpolationAlphaGuid = FMaterialAttributeDefinitionMap::GetCustomAttributeID(TEXT("FirstPersonInterpolationAlpha"));
 	const bool bHasFirstPersonOutput = (CustomOutputsBitmask & FMaterialAttributeDefinitionMap::GetBitmask(FirstPersonInterpolationAlphaGuid)) != 0;
+	bUsesFirstPersonInterpolation = bHasFirstPersonOutput;
 	MaterialCompilationOutput.bModifiesMeshPosition = bUsesPixelDepthOffset || bUsesWorldPositionOffset || bUsesDisplacement || bHasFirstPersonOutput;
 	MaterialCompilationOutput.bUsesWorldPositionOffset = bUsesWorldPositionOffset;
 	MaterialCompilationOutput.bUsesPixelDepthOffset = bUsesPixelDepthOffset;
 	MaterialCompilationOutput.bUsesDisplacement = bUsesDisplacement;
 	MaterialCompilationOutput.bUsesCustomizedUVs = Material->GetNumCustomizedUVs() > 0;
 
+	static const FGuid TemporalResponsivenessGuid = FMaterialAttributeDefinitionMap::GetCustomAttributeID(TEXT("TemporalResponsiveness"));
+	static const FGuid MotionVectorWorldOffsetGuid = FMaterialAttributeDefinitionMap::GetCustomAttributeID(TEXT("MotionVectorWorldOffset"));
+	const bool bUsesTemporalResponsivenessOutput =  (CustomOutputsBitmask & FMaterialAttributeDefinitionMap::GetBitmask(TemporalResponsivenessGuid)) != 0;
+	const bool bUsesMotionVectorWorldOffsetOutput = (CustomOutputsBitmask & FMaterialAttributeDefinitionMap::GetBitmask(MotionVectorWorldOffsetGuid)) != 0;
+	MaterialCompilationOutput.bUsesTemporalResponsiveness = bUsesTemporalResponsivenessOutput;
+	MaterialCompilationOutput.bUsesMotionVectorWorldOffset = bUsesMotionVectorWorldOffsetOutput;
+
 	// Fully rough if we have a roughness code chunk and it's constant and evaluates to 1.
 	bIsFullyRough = Chunk[MP_Roughness] != INDEX_NONE && IsMaterialPropertyUsed(MP_Roughness, Chunk[MP_Roughness], FLinearColor(1, 0, 0, 0), 1) == false;
 
 	bUsesAnisotropy = IsMaterialPropertyUsed(MP_Anisotropy, Chunk[MP_Anisotropy], FLinearColor(0, 0, 0, 0), 1);
 	MaterialCompilationOutput.bUsesAnisotropy = bUsesAnisotropy;
+	if (bSubstrateMaterialUsesLegacyMaterialCompilation && bUsesAnisotropy)
+	{
+		MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialType = SUBSTRATE_MATERIAL_TYPE_COMPLEX;
+		MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialBsdfFeatures |= ESubstrateBsdfFeature::Anisotropy;
+	}
 
 	/**
 	 * A material is not compatible with the atlas if 
@@ -2034,21 +2115,6 @@ void FHLSLMaterialTranslator::TranslateMaterial()
 
 	CHECK_DDC_QUERY_FINISHED_ELSE_RETURN();
 
-	// If Substrate is enabled or if this is a Substrate material cooked/used in non-Substrate mode, 
-	// we disable this warning as Substrate supports 'colored transmittance only' mode (i.e, modulate).
-	if (!bSubstrateEnabled && !FrontMaterialExpr && IsModulateBlendMode(BlendMode) && MaterialShadingModels.IsLit() && !Material->IsDeferredDecal())
-	{
-		Errorf(TEXT("Dynamically lit translucency is not supported for BLEND_Modulate materials."));
-	}
-
-	if (Domain == MD_Surface)
-	{
-		if (IsModulateBlendMode(BlendMode) && Material->IsTranslucencyAfterDOFEnabled() && !(RHISupportsDualSourceBlending(Platform) || IsMobilePlatform(Platform)))
-		{
-			Errorf(TEXT("Translucency after DOF with BLEND_Modulate is only allowed on mobile platforms or desktop platforms that support dual-blending. Consider using BLEND_Translucent with black emissive"));
-		}
-	}
-
 	// Don't allow opaque and masked materials to scene depth as the results are undefined
 	if (bUsesSceneDepth && Domain != MD_PostProcess && !IsTranslucentBlendMode(BlendMode))
 	{
@@ -2061,140 +2127,6 @@ void FHLSLMaterialTranslator::TranslateMaterial()
 	}
 
 	MaterialCompilationOutput.bUsesDistanceCullFade = bUsesDistanceCullFade;
-
-	if (MaterialCompilationOutput.RequiresSceneColorCopy())
-	{
-		if (Domain != MD_Surface)
-		{
-			Errorf(TEXT("Only 'surface' material domain can use the scene color node."));
-		}
-		else if (!IsTranslucentBlendMode(BlendMode))
-		{
-			Errorf(TEXT("Only translucent materials can use the scene color node."));
-		}
-	}
-
-	if (IsAlphaHoldoutBlendMode(BlendMode) && !Material->IsPostProcessMaterial())
-	{
-		if (!MaterialShadingModels.IsUnlit())
-		{
-			Errorf(TEXT("Alpha Holdout blend mode must use unlit shading model."));
-		}
-
-		const int32 FnMainVersion = Material->GetMaterialInterface()->GetLinkerCustomVersion(FFortniteMainBranchObjectVersion::GUID);
-
-		// Note: As a retroactive fix for content failing to cook, we use the closest fn main version change to constrain the error only to recently created materials.
-		if (FnMainVersion > FFortniteMainBranchObjectVersion::LandscapeTargetLayersInLandscapeActor)
-		{
-			if (Material->IsTranslucencyAfterDOFEnabled() || Material->IsTranslucencyAfterMotionBlurEnabled())
-			{
-				// We must write into the alpha channel of the SceneColor now for later translucents rendered after DOF to be able to be affected by the alpha.
-				Errorf(TEXT("Alpha Holdout blend mode must use BeforeDOF under Translucency / Advanced / Translucency Pass."));
-			}
-		}
-	}
-
-	if (Domain == MD_Volume && BlendMode != BLEND_Additive)
-	{
-		Errorf(TEXT("Volume materials must use an Additive blend mode."));
-	}
-	if (Domain == MD_Volume && Material->IsUsedWithSkeletalMesh())
-	{
-		Errorf(TEXT("Volume materials are not compatible with skinned meshes: they are voxelised as boxes anyway. Please disable UsedWithSkeletalMesh on the material."));
-	}
-
-	if (Material->IsLightFunction() && !IsOpaqueBlendMode(BlendMode))
-	{
-		Errorf(TEXT("Light function materials must be opaque."));
-	}
-
-	if (Material->IsLightFunction() && MaterialShadingModels.IsLit())
-	{
-		Errorf(TEXT("Light function materials must use unlit."));
-	}
-
-	if (Domain == MD_PostProcess && MaterialShadingModels.IsLit())
-	{
-		Errorf(TEXT("Post process materials must use unlit."));
-	}
-
-	if (Material->AllowNegativeEmissiveColor() && MaterialShadingModels.IsLit())
-	{
-		Errorf(TEXT("Only unlit materials can output negative emissive color."));
-	}
-
-	if (Material->IsSky() && (!MaterialShadingModels.IsUnlit() || !(IsOpaqueOrMaskedBlendMode(BlendMode))))
-	{
-		Errorf(TEXT("Sky materials must be opaque or masked, and unlit. They are expected to completely replace the background."));
-	}
-
-	if (MaterialShadingModels.HasShadingModel(MSM_SingleLayerWater))
-	{
-		if (!IsOpaqueOrMaskedBlendMode(BlendMode))
-		{
-			Errorf(TEXT("SingleLayerWater materials must be opaque or masked."));
-		}
-		if (!MaterialShadingModels.HasOnlyShadingModel(MSM_SingleLayerWater))
-		{
-			Errorf(TEXT("SingleLayerWater materials cannot be combined with other shading models.")); // Simply untested for now
-		}
-
-		if (Material->GetMaterialInterface() && !Material->GetMaterialInterface()->GetMaterial()->HasAnyExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionSingleLayerWaterMaterialOutput>()
-			&& !bSubstrateEnabled
-			)
-		{
-			Errorf(TEXT("SingleLayerWater materials requires the use of SingleLayerWaterMaterial output node."));
-		}
-	}
-
-	if (MaterialShadingModels.HasShadingModel(MSM_ThinTranslucent))
-	{
-		if (!IsTranslucentOnlyBlendMode(BlendMode))
-		{
-			Errorf(TEXT("ThinTranslucent materials must be translucent."));
-		}
-
-		const ETranslucencyLightingMode TranslucencyLightingMode = Material->GetTranslucencyLightingMode();
-
-		if (TranslucencyLightingMode != ETranslucencyLightingMode::TLM_SurfacePerPixelLighting)
-		{
-			Errorf(TEXT("ThinTranslucent materials must use Surface Per Pixel Lighting (Translucency->LightingMode=Surface ForwardShading).\n"));
-		}
-		if (!MaterialShadingModels.HasOnlyShadingModel(MSM_ThinTranslucent))
-		{
-			Errorf(TEXT("ThinTranslucent materials cannot be combined with other shading models.")); // Simply untested for now
-		}
-		if (Material->GetMaterialInterface() && !Material->GetMaterialInterface()->GetMaterial()->HasAnyExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionThinTranslucentMaterialOutput>())
-		{
-			Errorf(TEXT("ThinTranslucent materials requires the use of ThinTranslucentMaterial output node."));
-		}
-		if (Material->IsTranslucencyAfterMotionBlurEnabled())
-		{
-			// We don't currently have a separate translucency modulation pass for After Motion Blur
-			Errorf(TEXT("ThinTranslucent materials are not currently supported in the \"After Motion Blur\" translucency pass."));
-		}
-	}
-
-	if (Material->GetMaterialInterface() && Material->GetMaterialInterface()->GetMaterial()->HasAnyExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionAbsorptionMediumMaterialOutput>())
-	{
-		// User placed an AbsorptionMedium node, make sure default lit is being used
-		if (!MaterialShadingModels.HasShadingModel(MSM_DefaultLit))
-		{
-			Errorf(TEXT("AbsorptionMedium custom output requires Default Lit shading model."));
-		}
-		if (Material->GetRefractionMode() != RM_IndexOfRefraction)
-		{
-			Errorf(TEXT("AbsorptionMedium custom output requires \"Index of Refraction\" as the \"Refraction Mode\"."));
-		}
-	}
-
-	if (Domain == MD_DeferredDecal && !(IsTranslucentOnlyBlendMode(BlendMode) || BlendMode == BLEND_AlphaComposite || IsModulateBlendMode(BlendMode)))
-	{
-		// We could make the change for the user but it would be confusing when going to DeferredDecal and back
-		// or we would have to pay a performance cost to make the change more transparently.
-		// The change saves performance as with translucency we don't need to test for MeshDecals in all opaque rendering passes
-		Errorf(TEXT("Material using the DeferredDecal domain can only use the BlendModes Translucent, AlphaComposite or Modulate"));
-	}
 
 	if (MaterialCompilationOutput.bNeedsSceneTextures)
 	{
@@ -2212,16 +2144,20 @@ void FHLSLMaterialTranslator::TranslateMaterial()
 		}
 	}
 
-	int32 NumPostProcessInputs = MaterialCompilationOutput.GetNumPostProcessInputsUsed();
-	if (NumPostProcessInputs > kPostProcessMaterialInputCountMax)
-	{
-		Errorf(TEXT("Maximum Scene Texture post process inputs exceeded (%d > %d), between SceneTexture nodes with PostProcessInputs or UserSceneTexture nodes."), NumPostProcessInputs, kPostProcessMaterialInputCountMax);
-	}
+	// Final validation logic shared between old and new translator.
+	TArray<FString> ValidationErrors;
+	UE::MaterialTranslatorUtils::FinalCompileValidation(
+		Material->GetMaterialInterface()->GetMaterial(),
+		MaterialCompilationOutput,
+		MaterialShadingModels,
+		BlendMode,
+		FrontMaterialExpr != nullptr,
+		Platform,
+		ValidationErrors);
 
-	if (IsModulateBlendMode(BlendMode) && Material->IsTranslucencyAfterMotionBlurEnabled())
+	for (const FString& ValidationError : ValidationErrors)
 	{
-		// We don't currently have a separate translucency modulation pass for After Motion Blur
-		Errorf(TEXT("Blend Mode \"Modulate\" materials are not currently supported in the \"After Motion Blur\" translucency pass."));
+		Errorf(*ValidationError);
 	}
 
 	CHECK_DDC_QUERY_FINISHED_ELSE_RETURN();
@@ -2230,7 +2166,8 @@ void FHLSLMaterialTranslator::TranslateMaterial()
 	check(SavedNumUserTexCoords == GetNumUserTexCoords());
 
 	FString InterpolatorsOffsetsDefinitionCode;
-	TBitArray<> FinalAllocatedCoords = GetVertexInterpolatorsOffsets(InterpolatorsOffsetsDefinitionCode);
+	TArray<uint32> Dummmy;
+	TBitArray<> FinalAllocatedCoords = GetVertexInterpolatorsOffsets(InterpolatorsOffsetsDefinitionCode, Dummmy);
 
 	// Finished compilation, verify final interpolator count restrictions
 	if (CurrentCustomVertexInterpolatorOffset > 0)
@@ -2495,7 +2432,7 @@ void FHLSLMaterialTranslator::TranslateMaterial()
 				}
 			}
 
-			if (bUseRootNodeToSubstrateHiddenConversion)
+			if (bMaterialUsesRootNodeToSubstrateHiddenConversion)
 			{
 				// Hardcoded substrate tree node visit when using hidden conversion.
 				bMaterialIsSubstrate = true;
@@ -2777,8 +2714,7 @@ void FHLSLMaterialTranslator::ValidateShadingModelsForFeatureLevel(const FMateri
 				GetFeatureLevelName(FeatureLevel, FeatureLevelName);
 
 				FString ShadingModelName;
-				const UEnum* EnumPtr = FindObject<UEnum>(nullptr, TEXT("/Script/Engine.EMaterialShadingModel"), true);
-				if (EnumPtr)
+				if (const UEnum* EnumPtr = FindObject<UEnum>(nullptr, TEXT("/Script/Engine.EMaterialShadingModel"), EFindObjectFlags::ExactClass))
 				{
 					ShadingModelName = EnumPtr->GetNameStringByValue(InvalidShadingModel);
 				}
@@ -2794,7 +2730,6 @@ void FHLSLMaterialTranslator::GetMaterialEnvironment(EShaderPlatform InPlatform,
 {
 	check(InPlatform == GetShaderPlatform());
 
-	const bool bSubstrateEnabled = Substrate::IsSubstrateEnabled();
 	bool bMaterialRequestsDualSourceBlending = false;
 
 	if (EnvironmentDefines->bNeedsParticlePosition)
@@ -2913,6 +2848,7 @@ void FHLSLMaterialTranslator::GetMaterialEnvironment(EShaderPlatform InPlatform,
 	OutEnvironment.SetDefineAndCompileArgument(TEXT("USES_DISPLACEMENT"), EnvironmentDefines->bUsesDisplacement);
 
 	OutEnvironment.SetDefine(TEXT("USES_EXPLICIT_DERIVATIVES"), EnvironmentDefines->bUsesExplicitDerivatives);
+	OutEnvironment.SetDefineAndCompileArgument(TEXT("USES_FIRST_PERSON_INTERPOLATION"), EnvironmentDefines->bUsesFirstPersonInterpolation);
 
 	OutEnvironment.SetDefine(TEXT("USES_EMISSIVE_COLOR"), EnvironmentDefines->bUsesEmissiveColor);
 	// Distortion uses tangent space transform 
@@ -2926,6 +2862,7 @@ void FHLSLMaterialTranslator::GetMaterialEnvironment(EShaderPlatform InPlatform,
 	OutEnvironment.SetDefine(TEXT("MATERIAL_FULLY_ROUGH"), EnvironmentDefines->bMaterialFullyRough);
 
 	OutEnvironment.SetDefine(TEXT("MATERIAL_USES_ANISOTROPY"), EnvironmentDefines->bMaterialUsesAnisotropy);
+	OutEnvironment.SetDefine(TEXT("MATERIAL_USES_SPECULAR_PROFILE"), EnvironmentDefines->bMaterialUsesSpecularProfile);
 
 	OutEnvironment.SetDefine(TEXT("MATERIAL_DECAL_READ_MASK"), EnvironmentDefines->MaterialDecalReadMask);
 	OutEnvironment.SetDefine(TEXT("MATERIAL_USES_DECAL_LOOKUP"), EnvironmentDefines->bMaterialUsesDecalLookup);
@@ -2954,18 +2891,15 @@ void FHLSLMaterialTranslator::GetMaterialEnvironment(EShaderPlatform InPlatform,
 		}
 		else if (EnvironmentDefines->VirtualPageTypes[i] & FEnvironmentDefines::TABLE_MATERIAL_CACHE)
 		{
-			OutEnvironment.SetDefine(
-				*FString::Printf(TEXT("VIRTUALTEXTURE_PAGETABLE_%d"), i), 
-				TEXT("Scene.MaterialCache.PageTableTexture"));
-
-			OutEnvironment.SetDefine(
-				*FString::Printf(TEXT("VIRTUALTEXTURE_PAGETABLE_UNIFORM_%d"), i), 
-				TEXT("GetMaterialCacheTextureDescriptor(GetPrimitiveData(Parameters))"));
+			// Driven manually
+		}
+		else if (EnvironmentDefines->VirtualPageTypes[i] & FEnvironmentDefines::TABLE_COLLECTION)
+		{
+			/** Page table fetched during sampling */
 		}
 		else
 		{
 			// Setup page table defines to map each VT stack to either 1 or 2 page table textures, depending on how many layers it uses
-			const FMaterialVirtualTextureStack& Stack = MaterialCompilationOutput.UniformExpressionSet.VTStacks[i];
 			FString PageTableValue = FString::Printf(TEXT("Material.VirtualTexturePageTable0_%d"), i);
 			if (EnvironmentDefines->VirtualPageTypes[i] & FEnvironmentDefines::LOCAL_TABLE1)
 			{
@@ -3027,17 +2961,17 @@ void FHLSLMaterialTranslator::GetMaterialEnvironment(EShaderPlatform InPlatform,
 			OutEnvironment.SetDefine(TEXT("MATERIAL_SHADINGMODEL_DEFAULT_LIT"), TEXT("1"));
 		}
 
-		if (EnvironmentDefines->HasShadingModel(MSM_Subsurface))
+		if (EnvironmentDefines->HasShadingModel(MSM_Subsurface) || EnumHasAnyFlags(EnvironmentDefines->SubstrateMaterialBsdfFeatures, ESubstrateBsdfFeature::SSS))
 		{
 			OutEnvironment.SetDefine(TEXT("MATERIAL_SHADINGMODEL_SUBSURFACE"), TEXT("1"));
 		}
 
-		if (EnvironmentDefines->HasShadingModel(MSM_PreintegratedSkin))
+		if (EnvironmentDefines->HasShadingModel(MSM_PreintegratedSkin) || EnumHasAnyFlags(EnvironmentDefines->SubstrateMaterialBsdfFeatures, ESubstrateBsdfFeature::SSS))
 		{
 			OutEnvironment.SetDefine(TEXT("MATERIAL_SHADINGMODEL_PREINTEGRATED_SKIN"), TEXT("1"));
 		}
 
-		if (EnvironmentDefines->HasShadingModel(MSM_SubsurfaceProfile))
+		if (EnvironmentDefines->HasShadingModel(MSM_SubsurfaceProfile) || EnumHasAnyFlags(EnvironmentDefines->SubstrateMaterialBsdfFeatures, ESubstrateBsdfFeature::SSS))
 		{
 			OutEnvironment.SetDefine(TEXT("MATERIAL_SHADINGMODEL_SUBSURFACE_PROFILE"), TEXT("1"));
 		}
@@ -3047,27 +2981,27 @@ void FHLSLMaterialTranslator::GetMaterialEnvironment(EShaderPlatform InPlatform,
 			OutEnvironment.SetDefine(TEXT("MATERIAL_SUBSURFACE_PROFILE_USE_CURVATURE"), TEXT("1"));
 		}
 
-		if (EnvironmentDefines->HasShadingModel(MSM_ClearCoat))
+		if (EnvironmentDefines->HasShadingModel(MSM_ClearCoat) || EnumHasAnyFlags(EnvironmentDefines->SubstrateMaterialBsdfFeatures, ESubstrateBsdfFeature::SecondRoughnessOrSimpleClearCoat))
 		{
 			OutEnvironment.SetDefine(TEXT("MATERIAL_SHADINGMODEL_CLEAR_COAT"), TEXT("1"));
 		}
 
-		if (EnvironmentDefines->HasShadingModel(MSM_TwoSidedFoliage))
+		if (EnvironmentDefines->HasShadingModel(MSM_TwoSidedFoliage) || EnumHasAnyFlags(EnvironmentDefines->SubstrateMaterialBsdfFeatures, ESubstrateBsdfFeature::SSS))
 		{
 			OutEnvironment.SetDefine(TEXT("MATERIAL_SHADINGMODEL_TWOSIDED_FOLIAGE"), TEXT("1"));
 		}
 
-		if (EnvironmentDefines->HasShadingModel(MSM_Hair))
+		if (EnvironmentDefines->HasShadingModel(MSM_Hair) || EnumHasAnyFlags(EnvironmentDefines->SubstrateMaterialBsdfFeatures, ESubstrateBsdfFeature::Hair))
 		{
 			OutEnvironment.SetDefine(TEXT("MATERIAL_SHADINGMODEL_HAIR"), TEXT("1"));
 		}
 
-		if (EnvironmentDefines->HasShadingModel(MSM_Cloth))
+		if (EnvironmentDefines->HasShadingModel(MSM_Cloth) || EnumHasAnyFlags(EnvironmentDefines->SubstrateMaterialBsdfFeatures, ESubstrateBsdfFeature::Fuzz))
 		{
 			OutEnvironment.SetDefine(TEXT("MATERIAL_SHADINGMODEL_CLOTH"), TEXT("1"));
 		}
 
-		if (EnvironmentDefines->HasShadingModel(MSM_Eye))
+		if (EnvironmentDefines->HasShadingModel(MSM_Eye) || EnumHasAnyFlags(EnvironmentDefines->SubstrateMaterialBsdfFeatures, ESubstrateBsdfFeature::Eye))
 		{
 			OutEnvironment.SetDefine(TEXT("MATERIAL_SHADINGMODEL_EYE"), TEXT("1"));
 		}
@@ -3141,6 +3075,7 @@ void FHLSLMaterialTranslator::GetMaterialEnvironment(EShaderPlatform InPlatform,
 	}
 
 	OutEnvironment.SetDefine(TEXT("MATERIAL_IS_SUBSTRATE"), EnvironmentDefines->bMaterialIsSubstrate);
+	OutEnvironment.SetDefine(TEXT("MATERIAL_IS_SUBSTRATEHIDDENCONVERSION"), EnvironmentDefines->bMaterialUsesRootNodeToSubstrateHiddenConversion);
 	OutEnvironment.SetDefine(TEXT("DUAL_SOURCE_COLOR_BLENDING_ENABLED"), EnvironmentDefines->bDualSourceColorBlendingEnabled);
 	OutEnvironment.SetDefine(TEXT("SUBSTRATE_PREMULTIPLIED_ALPHA_OPACITY_OVERRIDEN"), EnvironmentDefines->bSubstratePremultipliedAlphaOpacityOverridden);
 
@@ -3162,6 +3097,26 @@ void FHLSLMaterialTranslator::GetMaterialEnvironment(EShaderPlatform InPlatform,
 		OutEnvironment.SetDefine(TEXT("SUBSTRATE_FASTPATH"), EnvironmentDefines->bSubstrateFastPath);
 		OutEnvironment.SetDefine(TEXT("SUBSTRATE_CLAMPED_CLOSURE_COUNT"), EnvironmentDefines->SubstrateClampedClosureCount);
 		OutEnvironment.SetDefine(TEXT("SUBSTRATE_COMPLEXSPECIALPATH"), EnvironmentDefines->bSubstrateComplexSpecialPath);
+
+		if (CVarShadersSDCEEnabled.GetValueOnAnyThread() && !Substrate::IsSubstrateBlendableGBufferEnabled(InPlatform))
+		{
+			static const TCHAR* SDCESymbols[] = {
+				TEXT("FMaterialPixelParameters"),
+				TEXT("FMaterialLWCData"),
+				TEXT("FPrimitiveSceneData"),
+				TEXT("FPixelMaterialInputs"),
+				TEXT("FCluster"),
+				TEXT("FNaniteView"),
+				TEXT("FInstanceDynamicData"),
+				TEXT("FMaterialVertexParameters"),
+				TEXT("FNanitePixelAttributes"),
+				TEXT("ViewState"),
+				TEXT("FSceneData"),
+				TEXT("FPrimitiveSceneData")
+			};
+		
+			OutEnvironment.SetCompileArgument(TEXT("UESHADERMETADATA_SDCE"), FString::Join(SDCESymbols, TEXT(";")));
+		}
 	}
 
 	for (int i = 0; i < EnvironmentDefines->SubstrateDefines.Num(); ++i)
@@ -3170,17 +3125,26 @@ void FHLSLMaterialTranslator::GetMaterialEnvironment(EShaderPlatform InPlatform,
 	}
 
 	OutEnvironment.SetDefine(TEXT("TEXTURE_SAMPLE_DEBUG"), EnvironmentDefines->bTextureSampleDebug);
+
+	for (const TRefCountPtr<FMaterialUniformExpressionTextureCollection>& TextureCollection : UniformTextureCollectionExpressions)
+	{
+		if (TextureCollection->IsVirtualCollection())
+		{
+			OutEnvironment.SetDefine(TEXT("TEXTURE_COLLECTION_PACKED_UNIFORMS"), 1u);
+			break;
+		}
+	}
 }
 
 // Assign custom interpolators to slots, packing them as much as possible in unused slots.
-TBitArray<> FHLSLMaterialTranslator::GetVertexInterpolatorsOffsets(FString& VertexInterpolatorsOffsetsDefinitionCode) const
+TBitArray<> FHLSLMaterialTranslator::GetVertexInterpolatorsOffsets(FString& VertexInterpolatorsOffsetsDefinitionCode, TArray<uint32>& UsedTextureCoordsIndices) const
 {
 	TBitArray<> AllocatedCoords = AllocatedUserTexCoords; // Don't mess with the already assigned sets of UV coords
 
 	int32 CurrentSlot = INDEX_NONE;
 	int32 EndAllocatedSlot = INDEX_NONE;
 
-	auto GetNextUVSlot = [&CurrentSlot, &EndAllocatedSlot, &AllocatedCoords]() -> int32
+	auto GetNextUVSlot = [&CurrentSlot, &EndAllocatedSlot, &AllocatedCoords, &UsedTextureCoordsIndices]() -> int32
 	{
 		if (CurrentSlot == EndAllocatedSlot)
 		{
@@ -3198,6 +3162,8 @@ TBitArray<> FHLSLMaterialTranslator::GetVertexInterpolatorsOffsets(FString& Vert
 
 		int32 ResultUVSlot = CurrentSlot / 2;
 		CurrentSlot++;
+
+		UsedTextureCoordsIndices.AddUnique(ResultUVSlot);
 
 		return ResultUVSlot;
 	};
@@ -3393,9 +3359,14 @@ EDerivativeStatus FHLSLMaterialTranslator::GetDerivativeStatus(int32 Index) cons
 	return AtParameterCodeChunk(Index).DerivativeStatus;
 }
 
-FDerivInfo FHLSLMaterialTranslator::GetDerivInfo(int32 Index, bool bAllowNonFloat) const
+FDerivInfo FHLSLMaterialTranslator::GetDerivInfo(int32 Index, bool bAllowNonFloat)
 {
 	const FShaderCodeChunk& CodeChunk = AtParameterCodeChunk(Index);
+	if (!bAllowNonFloat && GetDerivType(CodeChunk.Type, true) == EDerivativeType::None)
+	{
+		Errorf(TEXT("Internal error: unexpected non-numeric derivative argument type found (%s)."), DescribeType(CodeChunk.Type));
+		return FDerivInfo { CodeChunk.Type, EDerivativeType::None, EDerivativeStatus::NotValid };
+	}
 	return FDerivInfo { CodeChunk.Type, GetDerivType(CodeChunk.Type, bAllowNonFloat), CodeChunk.DerivativeStatus };
 }
 
@@ -3415,7 +3386,7 @@ FString FHLSLMaterialTranslator::GetParameterCodeDeriv(int32 Index, ECompiledPar
 	}
 	else
 	{
-		if (CodeChunk.UniformExpression)
+		if (CodeChunk.UniformExpression && !CodeChunk.bIntermediate)
 		{
 			// If the code chunk has a uniform expression, create a new code chunk to access it
 			const int32 AccessedIndex = AccessUniformExpression(Index);
@@ -3473,8 +3444,7 @@ FString FHLSLMaterialTranslator::GetParameterCodeRaw(int32 Index, const TCHAR* D
 	}
 	else
 	{
-		// TODO - don't access uniform expressions for intermediate values
-		if (CodeChunk.UniformExpression)
+		if (CodeChunk.UniformExpression && !CodeChunk.bIntermediate)
 		{
 			// If the code chunk has a uniform expression, create a new code chunk to access it
 			const int32 AccessedIndex = AccessUniformExpression(Index);
@@ -3550,7 +3520,7 @@ FString FHLSLMaterialTranslator::GetDefinitions(const TArray<FShaderCodeChunk>& 
 	{
 		const FShaderCodeChunk& CodeChunk = CodeChunks[ChunkIndex];
 		// Uniform expressions (both constant and variable) and inline expressions don't have definitions.
-		if (!CodeChunk.UniformExpression &&
+		if ((!CodeChunk.UniformExpression || CodeChunk.bIntermediate) &&
 			(!CodeChunk.bInline || CodeChunk.Type == MCT_VoidStatement))
 		{
 			Definitions += CodeChunk.AtDefinition(Variation);
@@ -3719,6 +3689,7 @@ const TCHAR* FHLSLMaterialTranslator::DescribeType(EMaterialValueType Type) cons
 	case MCT_TextureCollection:		return TEXT("TextureCollection");
 	case MCT_TextureMeshPaint:		return TEXT("TextureMeshPaint");
 	case MCT_TextureMaterialCache:  return TEXT("TextureMaterialCache");
+	case MCT_MaterialCacheABuffer:	return TEXT("MaterialCacheABufferUntyped");
 	default:						return TEXT("unknown");
 	};
 }
@@ -3759,6 +3730,7 @@ const TCHAR* FHLSLMaterialTranslator::HLSLTypeString(EMaterialValueType Type) co
 	case MCT_TextureCollection:		return TEXT("FResourceCollection");
 	case MCT_TextureMeshPaint:		return TEXT("TextureMeshPaint");
 	case MCT_TextureMaterialCache:	return TEXT("TextureMaterialCache");
+	case MCT_MaterialCacheABuffer:	return TEXT("MaterialCacheABufferUntyped");
 	default:						return TEXT("unknown");
 	};
 }
@@ -3799,6 +3771,7 @@ const TCHAR* FHLSLMaterialTranslator::HLSLTypeStringDeriv(EMaterialValueType Typ
 	case MCT_TextureCollection:		return TEXT("FResourceCollection");
 	case MCT_TextureMeshPaint:		return TEXT("TextureMeshPaint");
 	case MCT_TextureMaterialCache:	return TEXT("TextureMaterialCache");
+	case MCT_MaterialCacheABuffer:	return TEXT("MaterialCacheABufferUntyped");
 	default:						return TEXT("unknown");
 	};
 }
@@ -3904,7 +3877,7 @@ FString FHLSLMaterialTranslator::CreateSymbolName(const TCHAR* SymbolNameHint)
 }
 
 /** Adds an already formatted inline or referenced code chunk */
-int32 FHLSLMaterialTranslator::AddCodeChunkInner(uint64 Hash, const TCHAR* FormattedCode, EMaterialValueType Type, EDerivativeStatus DerivativeStatus, bool bInlined)
+int32 FHLSLMaterialTranslator::AddCodeChunkInner(uint64 Hash, const TCHAR* FormattedType, const TCHAR* FormattedCode, EMaterialValueType Type, EDerivativeStatus DerivativeStatus, bool bInlined)
 {
 	check(bAllowCodeChunkGeneration);
 
@@ -3929,7 +3902,7 @@ int32 FHLSLMaterialTranslator::AddCodeChunkInner(uint64 Hash, const TCHAR* Forma
 		new(*CurrentScopeChunks) FShaderCodeChunk(Hash, FormattedCode, FormattedCode, TEXT(""), Type, DerivativeStatus, true);
 	}
 	// Can only create temporaries for certain types
-	else if ((Type & (MCT_Float | MCT_LWCType | MCT_VTPageTableResult | MCT_UInt)) || Type == MCT_ShadingModel || Type == MCT_MaterialAttributes || Type == MCT_Substrate || Type == MCT_UInt || bFromTextureCollection)
+	else if ((Type & (MCT_Float | MCT_LWCType | MCT_VTPageTableResult | MCT_Unexposed | MCT_UInt)) || Type == MCT_ShadingModel || Type == MCT_MaterialAttributes || Type == MCT_Substrate || Type == MCT_UInt || bFromTextureCollection || Type == MCT_MaterialCacheABuffer)
 	{
 		// Check for existing
 		for (int32 i = 0; i < CurrentScopeChunks->Num(); ++i)
@@ -3943,15 +3916,13 @@ int32 FHLSLMaterialTranslator::AddCodeChunkInner(uint64 Hash, const TCHAR* Forma
 
 		if (CodeIndex == INDEX_NONE)
 		{
-			const EMaterialValueType EffectiveType = EMaterialValueType(Type & ~MCT_TextureCollection);
-
 			CodeIndex = CurrentScopeChunks->Num();
 			// Allocate a local variable name
 			const FString SymbolName = CreateSymbolName(TEXT("Local"));
 			// Construct the definition string which stores the result in a temporary and adds a newline for readability
-			const FString LocalVariableDefinitionFinite = FString("	") + HLSLTypeString(EffectiveType) + TEXT(" ") + SymbolName + TEXT(" = ") + FormattedCode + TEXT(";") + HLSL_LINE_TERMINATOR;
+			const FString LocalVariableDefinitionFinite = FString("	") + FormattedType + TEXT(" ") + SymbolName + TEXT(" = ") + FormattedCode + TEXT(";") + HLSL_LINE_TERMINATOR;
 			// Construct the definition string which stores the result in a temporary and adds a newline for readability
-			const FString LocalVariableDefinitionAnalytic = FString("	") + HLSLTypeString(EffectiveType) + TEXT(" ") + SymbolName + TEXT(" = ") + FormattedCode + TEXT(";") + HLSL_LINE_TERMINATOR;
+			const FString LocalVariableDefinitionAnalytic = FString("	") + FormattedType+ TEXT(" ") + SymbolName + TEXT(" = ") + FormattedCode + TEXT(";") + HLSL_LINE_TERMINATOR;
 			// Adding a code chunk that creates a local variable
 			new(*CurrentScopeChunks) FShaderCodeChunk(Hash, *LocalVariableDefinitionFinite, *LocalVariableDefinitionAnalytic, SymbolName, Type, DerivativeStatus, false);
 		}
@@ -3975,6 +3946,12 @@ int32 FHLSLMaterialTranslator::AddCodeChunkInner(uint64 Hash, const TCHAR* Forma
 	AddCodeChunkToCurrentScope(CodeIndex);
 	return CodeIndex;
 }
+
+int32 FHLSLMaterialTranslator::AddCodeChunkInner(uint64 Hash, const TCHAR* FormattedCode, EMaterialValueType Type, EDerivativeStatus DerivativeStatus, bool bInlined)
+{
+	EMaterialValueType EffectiveType = EMaterialValueType(Type & ~MCT_TextureCollection);
+	return AddCodeChunkInner(Hash, HLSLTypeString(EffectiveType), FormattedCode, Type, DerivativeStatus, bInlined);
+}
 			
 static inline uint32 GetTCharStringBytes(const TCHAR* String)
 {
@@ -3984,6 +3961,40 @@ static inline uint32 GetTCharStringBytes(const TCHAR* String)
 		++Length;
 	}
 	return Length * sizeof(TCHAR);
+}
+
+int32 FHLSLMaterialTranslator::AddInternalCodeChunk(EMaterialValueType Type, const TCHAR* InternalType, const TCHAR* FormattedCode, const TRefCountPtr<FMaterialUniformExpression>& UniformExpression)
+{
+	const uint64 Hash = CityHash64(reinterpret_cast<const char*>(FormattedCode), GetTCharStringBytes(FormattedCode));
+	
+	int32 CodeIndex = INDEX_NONE;
+	for (int32 i = 0; i < CurrentScopeChunks->Num(); ++i)
+	{
+		if ((*CurrentScopeChunks)[i].Hash == Hash)
+		{
+			CodeIndex = i;
+			break;
+		}
+	}
+	
+	if (CodeIndex == INDEX_NONE)
+	{
+		CodeIndex = CurrentScopeChunks->Num();
+		const FString SymbolName = CreateSymbolName(TEXT("Local"));
+		const FString LocalVariableDefinitionFinite = FString("	") + InternalType + TEXT(" ") + SymbolName + TEXT(" = ") + FormattedCode + TEXT(";") + HLSL_LINE_TERMINATOR;
+		const FString LocalVariableDefinitionAnalytic = FString("	") + InternalType + TEXT(" ") + SymbolName + TEXT(" = ") + FormattedCode + TEXT(";") + HLSL_LINE_TERMINATOR;
+
+		FShaderCodeChunk* Chunk = new(*CurrentScopeChunks) FShaderCodeChunk(
+			Hash, *LocalVariableDefinitionFinite, *LocalVariableDefinitionAnalytic,
+			SymbolName, Type, EDerivativeStatus::NotAware, false
+		);
+
+		Chunk->bIntermediate     = true;
+		Chunk->UniformExpression = UniformExpression;
+	}
+	
+	AddCodeChunkToCurrentScope(CodeIndex);
+	return CodeIndex;
 }
 
 /** Adds an already formatted inline or referenced code chunk, and notes the derivative status. */
@@ -4065,7 +4076,7 @@ int32 FHLSLMaterialTranslator::AddCodeChunkInnerDeriv(const TCHAR* FormattedCode
 	* Creating local variables instead of inlining simplifies the generated code and reduces redundant expression chains,
 	* Making compiles faster and enabling the shader optimizer to do a better job.
 	*/
-int32 FHLSLMaterialTranslator::AddCodeChunkInner(EMaterialValueType Type, EDerivativeStatus DerivativeStatus, bool bInlined, const TCHAR* Format, ...)
+int32 FHLSLMaterialTranslator::AddCodeChunkInner(EMaterialValueType Type, const TCHAR* FormattedType, EDerivativeStatus DerivativeStatus, bool bInlined, const TCHAR* Format, ...)
 {
 	TStringBuilder<256> Builder;
 
@@ -4075,7 +4086,22 @@ int32 FHLSLMaterialTranslator::AddCodeChunkInner(EMaterialValueType Type, EDeriv
 	va_end(Args);
 
 	const uint64 Hash = CityHash64((const char*)FormattedCode, Builder.Len() * sizeof(TCHAR));
-	return AddCodeChunkInner(Hash, FormattedCode, Type, DerivativeStatus, bInlined);
+	return AddCodeChunkInner(Hash, FormattedType, FormattedCode, Type, DerivativeStatus, bInlined);
+}
+
+int32 FHLSLMaterialTranslator::AddCodeChunkInner(EMaterialValueType Type, EDerivativeStatus DerivativeStatus, bool bInlined, const TCHAR* Format, ...)
+{
+	TStringBuilder<256> Builder;
+
+	va_list Args;
+	va_start(Args, Format);
+	const TCHAR* FormattedCode = Builder.AppendV(Format, Args).GetData();
+	va_end(Args);
+	
+	EMaterialValueType EffectiveType = EMaterialValueType(Type & ~MCT_TextureCollection);
+
+	const uint64 Hash = CityHash64((const char*)FormattedCode, Builder.Len() * sizeof(TCHAR));
+	return AddCodeChunkInner(Hash, HLSLTypeString(EffectiveType), FormattedCode, Type, DerivativeStatus, bInlined);
 }
 
 int32 FHLSLMaterialTranslator::AddCodeChunkWithHash(uint64 BaseHash, EMaterialValueType Type, const TCHAR* Format, ...)
@@ -4307,18 +4333,13 @@ int32 FHLSLMaterialTranslator::AccessUniformExpression(int32 Index)
 
 			int32 UniformOffset = CurrentBoolUniformOffset * 32u + CurrentNumBoolComponents;
 
-			FUniformExpressionSet& UniformExpressionSet = MaterialCompilationOutput.UniformExpressionSet;
-			FMaterialUniformPreshaderHeader& PreshaderHeader = UniformExpressionSet.UniformPreshaders.AddDefaulted_GetRef();
-			PreshaderHeader.FieldIndex = UniformExpressionSet.UniformPreshaderFields.Num();
-			PreshaderHeader.NumFields = 1;
-			PreshaderHeader.OpcodeOffset = UniformExpressionSet.UniformPreshaderData.Num();
-			CodeChunk.UniformExpression->WriteNumberOpcodes(UniformExpressionSet.UniformPreshaderData);
-			PreshaderHeader.OpcodeSize = UniformExpressionSet.UniformPreshaderData.Num() - PreshaderHeader.OpcodeOffset;
-
-			FMaterialUniformPreshaderField& PreshaderField = MaterialCompilationOutput.UniformExpressionSet.UniformPreshaderFields.AddDefaulted_GetRef();
-			PreshaderField.BufferOffset = UniformOffset;
-			PreshaderField.Type = UE::Shader::MakeValueType(UE::Shader::EValueComponentType::Bool, NumComponents);
-			PreshaderField.ComponentIndex = 0;
+			MaterialCompilationOutput.UniformExpressionSet.WriteUniformPreshaderEntry(
+				UniformOffset, UE::Shader::MakeValueType(UE::Shader::EValueComponentType::Bool, NumComponents),
+				[&CodeChunk](UE::Shader::FPreshaderData& UniformPreshaderData) -> void
+				{
+					CodeChunk.UniformExpression->WriteNumberOpcodes(UniformPreshaderData);
+				}
+			);
 
 			CodeChunk.UniformExpression->UniformOffset = UniformOffset;
 			CurrentNumBoolComponents += NumComponents;
@@ -4335,7 +4356,7 @@ int32 FHLSLMaterialTranslator::AccessUniformExpression(int32 Index)
 			RegisterOffset,
 			NumBoolComponents);
 	}
-	else if (IsFloatNumericType(CodeChunk.Type))
+	else if (IsFloatNumericType(CodeChunk.Type) || IsUIntNumericType(CodeChunk.Type))
 	{
 		check(CodeChunk.DerivativeStatus != EDerivativeStatus::Valid);
 		const uint32 NumComponents = GetNumComponents(CodeChunk.Type);
@@ -4371,17 +4392,13 @@ int32 FHLSLMaterialTranslator::AccessUniformExpression(int32 Index)
 
 			const UE::Shader::EValueComponentType ComponentType = bIsLWC ? UE::Shader::EValueComponentType::Double : UE::Shader::EValueComponentType::Float;
 
-			FMaterialUniformPreshaderHeader& Preshader = MaterialCompilationOutput.UniformExpressionSet.UniformPreshaders.AddDefaulted_GetRef();
-			Preshader.OpcodeOffset = MaterialCompilationOutput.UniformExpressionSet.UniformPreshaderData.Num();
-			CodeChunk.UniformExpression->WriteNumberOpcodes(MaterialCompilationOutput.UniformExpressionSet.UniformPreshaderData);
-			Preshader.OpcodeSize = MaterialCompilationOutput.UniformExpressionSet.UniformPreshaderData.Num() - Preshader.OpcodeOffset;
-			Preshader.FieldIndex = MaterialCompilationOutput.UniformExpressionSet.UniformPreshaderFields.Num();
-			Preshader.NumFields = 1;
-
-			FMaterialUniformPreshaderField& PreshaderField = MaterialCompilationOutput.UniformExpressionSet.UniformPreshaderFields.AddDefaulted_GetRef();
-			PreshaderField.BufferOffset = UniformPreshaderOffset;
-			PreshaderField.Type = UE::Shader::MakeValueType(ComponentType, NumComponents);
-			PreshaderField.ComponentIndex = 0;
+			MaterialCompilationOutput.UniformExpressionSet.WriteUniformPreshaderEntry(
+				UniformPreshaderOffset, UE::Shader::MakeValueType(ComponentType, NumComponents),
+				[&CodeChunk](UE::Shader::FPreshaderData& UniformPreshaderData) -> void
+				{
+					CodeChunk.UniformExpression->WriteNumberOpcodes(UniformPreshaderData);
+				}
+			);
 
 			CodeChunk.UniformExpression->UniformOffset = UniformPreshaderOffset;
 			UniformPreshaderOffset += bIsLWC ? NumComponents * 2u : NumComponents;
@@ -4407,7 +4424,17 @@ int32 FHLSLMaterialTranslator::AccessUniformExpression(int32 Index)
 		}
 		else
 		{
+			if (IsUIntNumericType(CodeChunk.Type))
+			{
+				FormattedCode.Append(TEXT("asuint("));
+			}
+
 			WriteMaterialUniformAccess(UE::Shader::EValueComponentType::Float, NumComponents, UniformOffset, FormattedCode);
+
+			if (IsUIntNumericType(CodeChunk.Type))
+			{
+				FormattedCode.Append(TEXT(")"));
+			}
 		}
 	}
 	else if(CodeChunk.Type & MCT_Texture)
@@ -4459,6 +4486,18 @@ int32 FHLSLMaterialTranslator::AccessUniformExpression(int32 Index)
 	}
 	else if (CodeChunk.Type == MCT_TextureCollection)
 	{
+		// If unallocated, assign a type prefix
+		if (TextureCollectionUniformExpression->GetTextureCollectionTypePrefixIndex() == UINT32_MAX)
+		{
+			uint32 TypePrefix = 0;
+			for (int32 i = 0; i < UniformTextureCollectionExpressions.Num(); i++)
+			{
+				TypePrefix += UniformTextureCollectionExpressions[i]->IsVirtualCollection() == TextureCollectionUniformExpression->IsVirtualCollection();
+			}
+
+			TextureCollectionUniformExpression->SetTextureCollectionTypePrefixIndex(TypePrefix);
+		}
+		
 		int32 TextureCollectionInputIndex = UniformTextureCollectionExpressions.AddUnique(TextureCollectionUniformExpression);
 		FormattedCode.Appendf(TEXT("Material.TextureCollection_%u"), TextureCollectionInputIndex);
 	}
@@ -5064,28 +5103,25 @@ int32 FHLSLMaterialTranslator::ValidCast(int32 Code, EMaterialValueType DestType
 
 	const EMaterialCastFlags Flags = EMaterialCastFlags::ValidCast;
 	const EMaterialValueType SourceType = GetParameterType(Code);
-	int32 CompiledResult = INDEX_NONE;
 
 	if (SourceType & DestType)
 	{
-		CompiledResult = Code;
+		return Code;
 	}
-	else if(GetParameterUniformExpression(Code) && !GetParameterUniformExpression(Code)->IsConstant())
-	{
-		if ((SourceType & MCT_TextureVirtual) && (DestType & MCT_Texture2D))
-		{
-			return Code;
-		}
-		else
-		{
-			return ValidCast(AccessUniformExpression(Code), DestType);
-		}
-	}
-	else if ((SourceType & (MCT_TextureMeshPaint | MCT_TextureMaterialCache)) && (DestType & MCT_Texture2D))
+	else if ((SourceType & (MCT_TextureVirtual | MCT_TextureMeshPaint | MCT_TextureMaterialCache)) && (DestType & MCT_Texture2D))
 	{
 		return Code;
 	}
-	else if(IsFloatNumericType(SourceType) && IsFloatNumericType(DestType))
+	else if (DestType == MCT_MaterialAttributes)
+	{
+		// We can feed any type into a material attributes socket as we're really just passing them through.
+		return Code;
+	}
+	else if (GetParameterUniformExpression(Code) && !GetParameterUniformExpression(Code)->IsConstant())
+	{
+		return ValidCast(AccessUniformExpression(Code), DestType);
+	}
+	else if (IsFloatNumericType(SourceType) && IsFloatNumericType(DestType))
 	{
 		const FDerivInfo CodeDerivInfo = GetDerivInfo(Code);
 
@@ -5110,20 +5146,8 @@ int32 FHLSLMaterialTranslator::ValidCast(int32 Code, EMaterialValueType DestType
 			return AddInlinedCodeChunk(DestType, *FiniteCode);
 		}
 	}
-	else
-	{
-		//We can feed any type into a material attributes socket as we're really just passing them through.
-		if( DestType == MCT_MaterialAttributes )
-		{
-			CompiledResult = Code;
-		}
-		else
-		{
-			CompiledResult = Errorf(TEXT("Cannot cast from %s to %s."), DescribeType(SourceType), DescribeType(DestType));
-		}
-	}
-
-	return CompiledResult;
+	
+	return Errorf(TEXT("Cannot cast from %s to %s."), DescribeType(SourceType), DescribeType(DestType));
 }
 
 EMaterialCastFlags GetForceCastFlags(uint32 ForceCastFlags)
@@ -5219,7 +5243,7 @@ int32 FHLSLMaterialTranslator::CastShadingModelToFloat(int32 Code)
 
 int32 FHLSLMaterialTranslator::TruncateLWC(int32 Code)
 {
-	const int32 LWCTruncateMode = GetLWCTruncateMode();
+	const int32 LWCTruncateMode = UE::MaterialTranslatorUtils::GetLWCTruncateMode();
 	const bool bAllowLWCTruncate = LWCTruncateMode == 1 || LWCTruncateMode == 2;
 
 	if (!bAllowLWCTruncate)
@@ -5525,7 +5549,7 @@ bool FHLSLMaterialTranslator::GetParameterOverrideValueForCurrentFunction(EMater
 	bool bResult = false;
 	for (const FMaterialFunctionCompileState* FunctionState : FunctionStack)
 	{
-		const UMaterialFunctionInterface* CurrentFunction = (FunctionState && FunctionState->FunctionCall) ? FunctionState->FunctionCall->MaterialFunction : nullptr;
+		const UMaterialFunctionInterface* CurrentFunction = (FunctionState && FunctionState->FunctionCall) ? FunctionState->FunctionCall->MaterialFunction.Get() : nullptr;
 		if (CurrentFunction)
 		{
 			if (CurrentFunction->GetParameterOverrideValue(ParameterType, ParameterName, OutResult))
@@ -5609,17 +5633,17 @@ int32 FHLSLMaterialTranslator::ViewProperty(EMaterialExposedViewProperty Propert
 {
 	const FMaterialExposedViewPropertyMeta& PropertyMeta = MaterialExternalCodeRegistry::Get().GetExternalViewPropertyCode(Property);
 
-	FString Code = PropertyMeta.PropertyCode;
+	FString Code = FString{ PropertyMeta.PropertyCode };
 
-	if (InvProperty && PropertyMeta.InvPropertyCode)
+	if (InvProperty && !PropertyMeta.InvPropertyCode.IsEmpty())
 	{
-		Code = PropertyMeta.InvPropertyCode;
+		Code = FString{ PropertyMeta.InvPropertyCode };
 	}
 
 	// Resolved templated code
 	Code.ReplaceInline(TEXT("<PREV>"), bCompilingPreviousFrame ? TEXT("Prev") : TEXT(""));
 		
-	if (InvProperty && !PropertyMeta.InvPropertyCode)
+	if (InvProperty && PropertyMeta.InvPropertyCode.IsEmpty())
 	{
 		// fall back to compute the property's inverse from PropertyCode
 		return Div(Constant(1.f), AddCodeChunkZeroDeriv(PropertyMeta.Type, *Code));
@@ -7090,68 +7114,45 @@ void FHLSLMaterialTranslator::SetPotentiallyManipulateTexCoords()
 	bPotentiallyManipulateTexCoords = true;
 }
 
-static const TCHAR* GetVTAddressMode(TextureAddress Address)
-{
-	switch (Address)
-	{
-	case TA_Wrap: return TEXT("VTADDRESSMODE_WRAP");
-	case TA_Clamp: return TEXT("VTADDRESSMODE_CLAMP");
-	case TA_Mirror: return TEXT("VTADDRESSMODE_MIRROR");
-	default: checkNoEntry(); return nullptr;
-	}
-}
-
 uint32 FHLSLMaterialTranslator::AcquireVTStackIndex(
-	ETextureMipValueMode MipValueMode, 
-	TextureAddress AddressU, TextureAddress AddressV, 
-	float AspectRatio, 
-	int32 CoordinateIndex, 
-	int32 MipValue0Index, int32 MipValue1Index, 
-	int32 PreallocatedStackTextureIndex, 
+	const FMaterialVTSampleInfo& SampleInfo,
 	const FString& UV_Value,
 	const FString& UV_Ddx,
-	const FString& UV_Ddy,
-	bool bAdaptive, bool bGenerateFeedback, bool bMeshPaint, bool bMaterialCache)
+	const FString& UV_Ddy)
 {
-	const uint64 CoordinateHash = GetParameterHash(CoordinateIndex);
-	const uint64 MipValue0Hash = GetParameterHash(MipValue0Index);
-	const uint64 MipValue1Hash = GetParameterHash(MipValue1Index);
+	using namespace UE::MaterialTranslatorUtils;
 
-	uint32 Flags = 0;
-	Flags |= bAdaptive ? (1 << 0) : 0;
-	Flags |= bGenerateFeedback ? (1 << 1) : 0;
-	Flags |= bMeshPaint ? (1 << 2) : 0;
-	Flags |= bMaterialCache ? (1 << 3) : 0;
-
-	uint64 Hash = CityHash128to64({ CurrentScopeID, CoordinateHash });
-	Hash = CityHash128to64({ Hash, MipValue0Hash });
-	Hash = CityHash128to64({ Hash, MipValue1Hash });
-	Hash = CityHash128to64({ Hash, (uint64)MipValueMode });
-	Hash = CityHash128to64({ Hash, (uint64)AddressU });
-	Hash = CityHash128to64({ Hash, (uint64)AddressV });
-	Hash = CityHash128to64({ Hash, (uint64)(AspectRatio * 1000.0f) });
-	Hash = CityHash128to64({ Hash, (uint64)PreallocatedStackTextureIndex });
-	Hash = CityHash128to64({ Hash, (uint64)Flags });
-
+	const uint64 CoordinateHash = GetParameterHash(SampleInfo.CoordinateIndex);
+	const uint64 MipValue0Hash = GetParameterHash(SampleInfo.MipValue0Index);
+	const uint64 MipValue1Hash = GetParameterHash(SampleInfo.MipValue1Index);
+	const uint64 PageTableHash = GetParameterHash(SampleInfo.PageTableIndex);
+	const uint64 PageTableUniformHash = GetParameterHash(SampleInfo.PageTableUniformIndex);
+	
 	// First check to see if we have an existing VTStack that matches this key, that can still fit another layer
-	for (int32 Index = VTStackHash.First(Hash); VTStackHash.IsValid(Index); Index = VTStackHash.Next(Index))
+	for (int32 Index = 0; Index < VTStacks.Num(); ++Index)
 	{
 		const FMaterialVirtualTextureStack& Stack = MaterialCompilationOutput.UniformExpressionSet.VTStacks[Index];
 		const FMaterialVTStackEntry& Entry = VTStacks[Index];
-		if (!Stack.AreLayersFull() &&
+		
+		const bool bStackIsFull = Stack.AreLayersFull() && Stack.FindLayer(SampleInfo.VirtualTextureIndex) == INDEX_NONE;
+		
+		if (!bStackIsFull &&
 			Entry.ScopeID == CurrentScopeID &&
 			Entry.CoordinateHash == CoordinateHash &&
 			Entry.MipValue0Hash == MipValue0Hash &&
 			Entry.MipValue1Hash == MipValue1Hash &&
-			Entry.MipValueMode == MipValueMode &&
-			Entry.AddressU == AddressU &&
-			Entry.AddressV == AddressV &&
-			Entry.AspectRatio == AspectRatio &&
-			Entry.PreallocatedStackTextureIndex == PreallocatedStackTextureIndex &&
-			Entry.bAdaptive == bAdaptive &&
-			Entry.bGenerateFeedback == bGenerateFeedback &&
-			Entry.bMeshPaint == bMeshPaint &&
-			Entry.bMaterialCache == bMaterialCache)
+			Entry.PageTableHash == PageTableHash &&
+			Entry.PageTableUniformHash == PageTableUniformHash &&
+			Entry.SampleInfo.MipValueMode == SampleInfo.MipValueMode &&
+			Entry.SampleInfo.AddressU == SampleInfo.AddressU &&
+			Entry.SampleInfo.AddressV == SampleInfo.AddressV &&
+			Entry.SampleInfo.AspectRatio == SampleInfo.AspectRatio &&
+			Entry.SampleInfo.PreallocatedStackTextureIndex == SampleInfo.PreallocatedStackTextureIndex &&
+			Entry.SampleInfo.bAdaptive == SampleInfo.bAdaptive &&
+			Entry.SampleInfo.bGenerateFeedback == SampleInfo.bGenerateFeedback &&
+			Entry.SampleInfo.bMeshPaint == SampleInfo.bMeshPaint &&
+			Entry.SampleInfo.bMaterialCache == SampleInfo.bMaterialCache &&
+			Entry.SampleInfo.bCollection == SampleInfo.bCollection)
 		{
 			return Index;
 		}
@@ -7159,86 +7160,61 @@ uint32 FHLSLMaterialTranslator::AcquireVTStackIndex(
 
 	// Need to allocate a new VTStack
 	const int32 StackIndex = VTStacks.AddDefaulted();
-	VTStackHash.Add(Hash, StackIndex);
 	FMaterialVTStackEntry& Entry = VTStacks[StackIndex];
+	Entry.SampleInfo = SampleInfo;
 	Entry.ScopeID = CurrentScopeID;
 	Entry.CoordinateHash = CoordinateHash;
 	Entry.MipValue0Hash = MipValue0Hash;
 	Entry.MipValue1Hash = MipValue1Hash;
-	Entry.MipValueMode = MipValueMode;
-	Entry.AddressU = AddressU;
-	Entry.AddressV = AddressV;
-	Entry.AspectRatio = AspectRatio;
-	Entry.DebugCoordinateIndex = CoordinateIndex;
-	Entry.DebugMipValue0Index = MipValue0Index;
-	Entry.DebugMipValue1Index = MipValue1Index;
-	Entry.PreallocatedStackTextureIndex = PreallocatedStackTextureIndex;
-	Entry.bAdaptive = bAdaptive;
-	Entry.bGenerateFeedback = bGenerateFeedback;
-	Entry.bMeshPaint = bMeshPaint;
-	Entry.bMaterialCache = bMaterialCache;
+	Entry.PageTableHash = PageTableHash;
+	Entry.PageTableUniformHash = PageTableUniformHash;
 
-	MaterialCompilationOutput.UniformExpressionSet.VTStacks.Add(FMaterialVirtualTextureStack(PreallocatedStackTextureIndex));
+	MaterialCompilationOutput.UniformExpressionSet.VTStacks.Add(FMaterialVirtualTextureStack(SampleInfo.PreallocatedStackTextureIndex));
 
 	// These two arrays need to stay in sync
 	check(VTStacks.Num() == MaterialCompilationOutput.UniformExpressionSet.VTStacks.Num());
 
 	// Select LoadVirtualPageTable function name for this context
-	FString BaseFunctionName = bAdaptive ? TEXT("TextureLoadVirtualPageTableAdaptive") : TEXT("TextureLoadVirtualPageTable");
-
-	// Count number of existing samples that generate feedback
-	int32 FeedbackRequestIndex = 0;
-	if (bGenerateFeedback)
-	{
-		const int32 NumStacks = VTStacks.Num() - 1; // Exclude current stack
-		for (int32 Index = 0; Index < NumStacks; ++Index)
-		{
-			if (VTStacks[Index].bGenerateFeedback)
-			{
-				++FeedbackRequestIndex;
-			}
-		}
-	}
+	FString BaseFunctionName = SampleInfo.bAdaptive ? TEXT("TextureLoadVirtualPageTableAdaptive") : TEXT("TextureLoadVirtualPageTable");
 
 	// Optionally sample without virtual texture feedback but only for miplevel mode
-	check(bGenerateFeedback || MipValueMode == TMVM_MipLevel)
-	FString FeedbackParameter = bGenerateFeedback ? FString::Printf(TEXT(", %dU + LIGHTMAP_VT_ENABLED, Parameters.VirtualTextureFeedback"), FeedbackRequestIndex) : TEXT("");
+	check(SampleInfo.bGenerateFeedback || SampleInfo.MipValueMode == TMVM_MipLevel)
+	FString FeedbackParameter = SampleInfo.bGenerateFeedback ? FString::Printf(TEXT(", Parameters.VirtualTextureFeedback")) : TEXT("");
 
-	EDerivativeStatus UVDerivativeStatus = GetDerivativeStatus(CoordinateIndex);
+	EDerivativeStatus UVDerivativeStatus = GetDerivativeStatus(SampleInfo.CoordinateIndex);
 	const bool bHasValidDerivative = IsAnalyticDerivEnabled() && IsDerivativeValid(UVDerivativeStatus);
+
+	FString PageTable        = SampleInfo.PageTableIndex        != INDEX_NONE ? GetParameterCode(SampleInfo.PageTableIndex)        : FString::Printf(TEXT("VIRTUALTEXTURE_PAGETABLE_%d"), StackIndex);
+	FString PageTableUniform = SampleInfo.PageTableUniformIndex != INDEX_NONE ? GetParameterCode(SampleInfo.PageTableUniformIndex) : FString::Printf(TEXT("VTPageTableUniform_Unpack(VIRTUALTEXTURE_PAGETABLE_UNIFORM_%d)"), StackIndex);
 
 	// Code to load the VT page table...this will execute the first time a given VT stack is accessed
 	// Additional stack layers will simply reuse these results
-	switch (MipValueMode)
+	switch (SampleInfo.MipValueMode)
 	{
 	case TMVM_None:
 	{
 		FString SampleCodeFinite = FString::Printf(TEXT(
 			"%s("
-			"VIRTUALTEXTURE_PAGETABLE_%d, "
-			"VTPageTableUniform_Unpack(VIRTUALTEXTURE_PAGETABLE_UNIFORM_%d), "
+			"%s, %s, "
 			"%s, %s, %s, "
 			"0, Parameters.SvPosition.xy, "
-			"%dU + LIGHTMAP_VT_ENABLED, Parameters.VirtualTextureFeedback)"),
+			"Parameters.VirtualTextureFeedback)"),
 			*BaseFunctionName,
-			StackIndex, StackIndex,
-			*CoerceParameter(CoordinateIndex, MCT_Float2), GetVTAddressMode(AddressU), GetVTAddressMode(AddressV),
-			StackIndex);
+			*PageTable, *PageTableUniform,
+			*CoerceParameter(SampleInfo.CoordinateIndex, MCT_Float2), GetVTAddressMode(SampleInfo.AddressU), GetVTAddressMode(SampleInfo.AddressV));
 
 		if (bHasValidDerivative)
 		{
 			FString SampleCodeAnalytic = FString::Printf(TEXT(
 				"%sGrad("
-				"VIRTUALTEXTURE_PAGETABLE_%d, "
-				"VTPageTableUniform_Unpack(VIRTUALTEXTURE_PAGETABLE_UNIFORM_%d), "
+				"%s, %s, "
 				"%s, %s, %s, "
 				"%s, %s, Parameters.SvPosition.xy, "
-				"%dU + LIGHTMAP_VT_ENABLED, Parameters.VirtualTextureFeedback)"),
+				"Parameters.VirtualTextureFeedback)"),
 				*BaseFunctionName,
-				StackIndex, StackIndex,
-				*UV_Value, GetVTAddressMode(AddressU), GetVTAddressMode(AddressV), 
-				*UV_Ddx, *UV_Ddy,
-				StackIndex);
+				*PageTable, *PageTableUniform,
+				*UV_Value, GetVTAddressMode(SampleInfo.AddressU), GetVTAddressMode(SampleInfo.AddressV), 
+				*UV_Ddx, *UV_Ddy);
 			Entry.CodeIndex = AddCodeChunkInnerDeriv(*SampleCodeFinite, *SampleCodeAnalytic, MCT_VTPageTableResult, false, EDerivativeStatus::NotValid);
 		}
 		else
@@ -7252,30 +7228,26 @@ uint32 FHLSLMaterialTranslator::AcquireVTStackIndex(
 	{
 		FString SampleCodeFinite = FString::Printf(TEXT(
 			"%s("
-			"VIRTUALTEXTURE_PAGETABLE_%d, "
-			"VTPageTableUniform_Unpack(VIRTUALTEXTURE_PAGETABLE_UNIFORM_%d), "
+			"%s, %s, "
 			"%s, %s, %s, "
 			"%s, Parameters.SvPosition.xy, "
-			"%dU + LIGHTMAP_VT_ENABLED, Parameters.VirtualTextureFeedback)"),
+			"Parameters.VirtualTextureFeedback)"),
 			*BaseFunctionName,
-			StackIndex, StackIndex,
-			*CoerceParameter(CoordinateIndex, MCT_Float2), GetVTAddressMode(AddressU), GetVTAddressMode(AddressV), 
-			*CoerceParameter(MipValue0Index, MCT_Float1),
-			StackIndex);
+			*PageTable, *PageTableUniform,
+			*CoerceParameter(SampleInfo.CoordinateIndex, MCT_Float2), GetVTAddressMode(SampleInfo.AddressU), GetVTAddressMode(SampleInfo.AddressV), 
+			*CoerceParameter(SampleInfo.MipValue0Index, MCT_Float1));
 		if (bHasValidDerivative)
 		{
 			FString SampleCodeAnalytic = FString::Printf(TEXT(
 				"%sGrad("
-				"VIRTUALTEXTURE_PAGETABLE_%d, "
-				"VTPageTableUniform_Unpack(VIRTUALTEXTURE_PAGETABLE_UNIFORM_%d), "
+				"%s, %s, "
 				"%s, %s, %s, "
 				"%s, %s, Parameters.SvPosition.xy, "
-				"%dU + LIGHTMAP_VT_ENABLED, Parameters.VirtualTextureFeedback)"),
+				"Parameters.VirtualTextureFeedback)"),
 				*BaseFunctionName,
-				StackIndex, StackIndex, 
-				*UV_Value, GetVTAddressMode(AddressU), GetVTAddressMode(AddressV),
-				*UV_Ddx, *UV_Ddy,
-				StackIndex);
+				*PageTable, *PageTableUniform,
+				*UV_Value, GetVTAddressMode(SampleInfo.AddressU), GetVTAddressMode(SampleInfo.AddressV),
+				*UV_Ddx, *UV_Ddy);
 			Entry.CodeIndex = AddCodeChunkInnerDeriv(*SampleCodeFinite, *SampleCodeAnalytic, MCT_VTPageTableResult, false, EDerivativeStatus::NotValid);
 		}
 		else
@@ -7287,30 +7259,27 @@ uint32 FHLSLMaterialTranslator::AcquireVTStackIndex(
 	case TMVM_MipLevel:
 		Entry.CodeIndex = AddCodeChunk(MCT_VTPageTableResult, TEXT(
 			"%sLevel("
-			"VIRTUALTEXTURE_PAGETABLE_%d, " 
-			"VTPageTableUniform_Unpack(VIRTUALTEXTURE_PAGETABLE_UNIFORM_%d), "
+			"%s, %s, "
 			"%s, %s, %s, "
 			"%s"
 			"%s)"),
 			*BaseFunctionName,
-			StackIndex, StackIndex, 
-			*CoerceParameter(CoordinateIndex, MCT_Float2), GetVTAddressMode(AddressU), GetVTAddressMode(AddressV), 
-			*CoerceParameter(MipValue0Index, MCT_Float1),
+			*PageTable, *PageTableUniform,
+			*CoerceParameter(SampleInfo.CoordinateIndex, MCT_Float2), GetVTAddressMode(SampleInfo.AddressU), GetVTAddressMode(SampleInfo.AddressV), 
+			*CoerceParameter(SampleInfo.MipValue0Index, MCT_Float1),
 			*FeedbackParameter);
 		break;
 	case TMVM_Derivative:
 		Entry.CodeIndex = AddCodeChunk(MCT_VTPageTableResult, TEXT(
 			"%sGrad("
-			"VIRTUALTEXTURE_PAGETABLE_%d, "
-			"VTPageTableUniform_Unpack(VIRTUALTEXTURE_PAGETABLE_UNIFORM_%d), "
+			"%s, %s, "
 			"%s, %s, %s, "
 			"%s, %s, Parameters.SvPosition.xy, "
-			"%dU + LIGHTMAP_VT_ENABLED, Parameters.VirtualTextureFeedback)"),
+			"Parameters.VirtualTextureFeedback)"),
 			*BaseFunctionName,
-			StackIndex, StackIndex, 
-			*CoerceParameter(CoordinateIndex, MCT_Float2), GetVTAddressMode(AddressU), GetVTAddressMode(AddressV),
-			*CoerceParameter(MipValue0Index, MCT_Float2), *CoerceParameter(MipValue1Index, MCT_Float2),
-			StackIndex);
+			*PageTable, *PageTableUniform,
+			*CoerceParameter(SampleInfo.CoordinateIndex, MCT_Float2), GetVTAddressMode(SampleInfo.AddressU), GetVTAddressMode(SampleInfo.AddressV),
+			*CoerceParameter(SampleInfo.MipValue0Index, MCT_Float2), *CoerceParameter(SampleInfo.MipValue1Index, MCT_Float2));
 		break;
 	default:
 		checkNoEntry();
@@ -7403,6 +7372,8 @@ int32 FHLSLMaterialTranslator::TextureSample(
 	bool EnableFeedback
 )
 {
+	using namespace UE::MaterialTranslatorUtils;
+
 	if (TextureIndex == INDEX_NONE || CoordinateIndex == INDEX_NONE)
 	{
 		return INDEX_NONE;
@@ -7425,24 +7396,11 @@ int32 FHLSLMaterialTranslator::TextureSample(
 		return INDEX_NONE;
 	}
 
+	FMaterialVTSampleInfo SampleInfo;
+	
 	const bool bMeshPaint = TextureType == MCT_TextureMeshPaint;
 	const bool bMaterialCache = TextureType == MCT_TextureMaterialCache;
-	const bool bVirtualTexture = bMeshPaint || bMaterialCache || TextureType == MCT_TextureVirtual;
-	if (bVirtualTexture)
-	{
-		const EMaterialDomain Domain = Material->GetMaterialDomain();
-		switch (Domain)
-		{
-			case MD_Surface:
-			case MD_DeferredDecal:
-			case MD_PostProcess:
-			case MD_UI:
-			case MD_LightFunction:
-				break;
-			default:
-				return Errorf(TEXT("Sampling a virtual texture is not supported for the %s material domain."), *MaterialDomainString(Domain));
-		}
-	}
+	const bool bVirtualTexture = bMeshPaint || bMaterialCache || (TextureType & MCT_TextureVirtual) != 0;
 
 	if (MipValueMode == TMVM_Derivative)
 	{
@@ -7558,11 +7516,54 @@ int32 FHLSLMaterialTranslator::TextureSample(
 			return Errorf(TEXT("Unable to find material cache uniform expression."));
 		}
 
-		TextureName = FString::Printf(
-			TEXT("Scene.MaterialCache.PhysicalTexture%d, View.SharedBilinearClampedSampler"),
-			UniformExpression->GetTextureUniformExpression()->GetTextureLayerIndex()
+		FMaterialUniformExpressionTexture* TextureUniform = UniformExpression->GetTextureUniformExpression();
+
+		// Binding index is tied to discovery order
+		uint32 MaterialCacheTagIndex = TextureUniform->GetMaterialCacheTagIndex();
+
+		SampleInfo.PageTableIndex = AddInternalCodeChunk(
+			MCT_Unexposed, TEXT("Texture2D<uint4>"),
+			*FString::Printf(TEXT("Material.MaterialCacheTagPageTable0_%d"), MaterialCacheTagIndex)
+		);
+		
+		SampleInfo.PageTableUniformIndex = AddCodeChunkInner(
+			MCT_Unexposed, TEXT("VTPageTableUniform"),
+			EDerivativeStatus::NotAware, false,
+			TEXT("VTPageTableUniform_Unpack(%s.PackedUniform)"), *GetParameterCode(TextureUniform->GetTextureIndex())
 		);
 
+		// Physical texture indexing assumes TagIndex * Stride + LayerIndex
+		TextureName = FString::Printf(
+			TEXT("Material.MaterialCacheTagPhysical_%d, View.SharedBilinearClampedSampler"),
+			MaterialCacheTagIndex * MaterialCacheMaxRuntimeLayers + TextureUniform->GetTextureLayerIndex()
+		);
+
+		NumVtSamples++;
+	}
+	else if (bFromCollection && bVirtualTexture)
+	{
+		CoerceParameter(TextureIndex, TextureType);
+		
+		FMaterialUniformExpression* UniformExpression = GetParameterUniformExpression(TextureIndex); 
+		if (!UniformExpression || !UniformExpression->GetTextureCollectionUniformExpression())
+		{
+			return Errorf(TEXT("The provided uniform expression is not from a texture collection"));
+		}
+		
+		FMaterialUniformExpressionTextureCollection* CollectionExpression = UniformExpression->GetTextureCollectionUniformExpression();
+		VirtualTextureIndex = CollectionExpression->GetTextureCollectionTypePrefixIndex();
+
+		if (SamplerSource != SSM_FromTextureAsset)
+		{
+			const bool   bUseAnisoSampler  = VirtualTextureScalability::IsAnisotropicFilteringEnabled() && MipValueMode != TMVM_MipLevel;
+			const TCHAR* SharedSamplerName = bUseAnisoSampler ? TEXT("View.SharedBilinearAnisoClampedSampler") : TEXT("View.SharedBilinearClampedSampler");
+			TextureName += FString::Printf(TEXT("Material.TextureCollectionPhysical_%d, GetMaterialSharedSampler(Material.TextureCollectionSampler_%d, %s)"), VirtualTextureIndex, VirtualTextureIndex, SharedSamplerName);
+		}
+		else
+		{
+			TextureName += FString::Printf(TEXT("Material.TextureCollectionPhysical_%d, Material.TextureCollectionSampler_%d"), VirtualTextureIndex, VirtualTextureIndex);
+		}
+		
 		NumVtSamples++;
 	}
 	else if (bVirtualTexture)
@@ -7628,47 +7629,10 @@ int32 FHLSLMaterialTranslator::TextureSample(
 		}
 	}
 
-	// StaticAddress mode at time of compile
-	// This may not be 100% correct, if SamplerSource is set to 'SSM_FromTextureAsset', as texture parameter may change the address mode in a derived instance
 	TextureAddress StaticAddressX = TA_Wrap;
 	TextureAddress StaticAddressY = TA_Wrap;
 	TextureAddress StaticAddressZ = TA_Wrap;
-	if (Texture && Texture->Source.GetNumBlocks() > 1)
-	{
-		// UDIM (multi-block) texture are forced to use wrap address mode
-		// This is important for supporting VT stacks made from UDIMs with differing number of blocks, as this requires wrapping vAddress for certain layers
-		StaticAddressX = TA_Wrap;
-		StaticAddressY = TA_Wrap;
-		StaticAddressZ = TA_Wrap;
-	}
-	else
-	{
-		switch (SamplerSource)
-		{
-		case SSM_FromTextureAsset:
-			if (Texture)
-			{
-				StaticAddressX = Texture->GetTextureAddressX();
-				StaticAddressY = Texture->GetTextureAddressY();
-				StaticAddressZ = Texture->GetTextureAddressZ();
-			}
-			break;
-		case SSM_Wrap_WorldGroupSettings:
-			StaticAddressX = TA_Wrap;
-			StaticAddressY = TA_Wrap;
-			StaticAddressZ = TA_Wrap;
-			break;
-		case SSM_Clamp_WorldGroupSettings:
-		case SSM_TerrainWeightmapGroupSettings:
-			StaticAddressX = TA_Clamp;
-			StaticAddressY = TA_Clamp;
-			StaticAddressZ = TA_Clamp;
-			break;
-		default:
-			checkNoEntry();
-			break;
-		}
-	}
+	GetTextureAddressForSamplerSource(Texture, SamplerSource, StaticAddressX, StaticAddressY, StaticAddressZ);
 
 	EMaterialValueType UVsType;
 	switch (TextureType)
@@ -7915,7 +7879,7 @@ int32 FHLSLMaterialTranslator::TextureSample(
 		AddCodeChunk(MCT_Float, TEXT("MaterialStoreTexCoordScale(Parameters, %s, %d)"), *CoerceParameter(NonLWCCoordinateIndex, UVsType), (int)TextureReferenceIndex);
 	}
 
-	const FString UV_Value = CoerceParameter(NonLWCCoordinateIndex, UVsType);
+	FString UV_Value = CoerceParameter(NonLWCCoordinateIndex, UVsType);
 	FString UV_Ddx = TEXT("0.0f");
 	FString UV_Ddy = TEXT("0.0f");
 	FString UV_Scale = TEXT("1.0f");
@@ -7936,40 +7900,97 @@ int32 FHLSLMaterialTranslator::TextureSample(
 	int32 SamplingCodeIndex = INDEX_NONE;
 	if (bVirtualTexture)
 	{
-		int32 VTStackIndex = INDEX_NONE;
-		int32 VTLayerIndex = INDEX_NONE;
-		int32 VTPageTableIndex = INDEX_NONE;
+		// Index of the page table to sample.
+		int32 VTStackIndex = INDEX_NONE; 
+		// Index of the channel in the page table to sample.
+		int32 VTPageTableLayerIndex = INDEX_NONE; 
+		// Name for binding of the page table uniform.
 		FString VTPackedUniformName;
 
 		// Only support GPU feedback from pixel shader
 		//todo[vt]: Support feedback from other shader types
 		const bool bGenerateFeedback = EnableFeedback && ShaderFrequency == SF_Pixel;
 
+		SampleInfo.MipValueMode = MipValueMode;
+		SampleInfo.AddressU = StaticAddressX;
+		SampleInfo.AddressV = StaticAddressY;
+		SampleInfo.AspectRatio = 1.0f;
+		SampleInfo.CoordinateIndex = CoordinateIndex;
+		SampleInfo.MipValue0Index = MipValue0Index;
+		SampleInfo.MipValue1Index = MipValue1Index;
+		SampleInfo.bAdaptive = AdaptiveVirtualTexture;
+		SampleInfo.bGenerateFeedback = bGenerateFeedback;
+		SampleInfo.bMeshPaint = bMeshPaint;
+		SampleInfo.bMaterialCache = bMaterialCache;
+		SampleInfo.bCollection = bFromCollection;
+        SampleInfo.VirtualTextureIndex = VirtualTextureIndex;
+
 		if (bMeshPaint)
 		{
-			VTStackIndex = AcquireVTStackIndex(MipValueMode, StaticAddressX, StaticAddressY, 1.0f, CoordinateIndex, MipValue0Index, MipValue1Index, INDEX_NONE, UV_Value, UV_Ddx, UV_Ddy, AdaptiveVirtualTexture, bGenerateFeedback, bMeshPaint, bMaterialCache);
-			VTPageTableIndex = 0;
-			VTPackedUniformName = TEXT("Scene.MeshPaint.PackedUniform");
+			VTStackIndex = AcquireVTStackIndex(SampleInfo, UV_Value, UV_Ddx, UV_Ddy);
+			VTPageTableLayerIndex = 0;
+			VTPackedUniformName = TEXT("VTUniform_Unpack(Scene.MeshPaint.PackedUniform)");
 		}
 		else if (bMaterialCache)
 		{
-			VTStackIndex = AcquireVTStackIndex(MipValueMode, StaticAddressX, StaticAddressY, 1.0f, CoordinateIndex, MipValue0Index, MipValue1Index, INDEX_NONE, UV_Value, UV_Ddx, UV_Ddy, AdaptiveVirtualTexture, bGenerateFeedback, bMeshPaint, bMaterialCache);
-			VTPageTableIndex = 0;
-			VTPackedUniformName = TEXT("Scene.MaterialCache.PackedUniform");
+			VTStackIndex = AcquireVTStackIndex(SampleInfo, UV_Value, UV_Ddx, UV_Ddy);
+			VTPageTableLayerIndex = 0;
+
+			FMaterialUniformExpression* UniformExpression = GetParameterUniformExpression(TextureIndex); 
+			if (!UniformExpression || !UniformExpression->GetTextureUniformExpression())
+			{
+				return Errorf(TEXT("Unable to find material cache uniform expression."));
+			}
+
+			FMaterialUniformExpressionTexture* TextureUniform = UniformExpression->GetTextureUniformExpression();
+			VTPackedUniformName = FString::Printf(TEXT("VTUniform_Unpack(Material.MaterialCacheTagPageTableUniform[%d])"), TextureUniform->GetMaterialCacheTagIndex());
+		}
+		else if (bFromCollection)
+		{
+			FString TextureCode = GetParameterCode(TextureIndex);
+			
+			SampleInfo.PageTableIndex = AddInternalCodeChunk(
+				MCT_Unexposed, TEXT("Texture2D<uint4>"),
+				*FString::Printf(TEXT("Material.TextureCollectionPageTable_%i"), VirtualTextureIndex)
+			);
+
+			FString Uniforms = GetParameterCode(AddInternalCodeChunk(
+				MCT_Unexposed, TEXT("FIndirectVirtualTextureUniform"),
+				*FString::Printf(TEXT("GetIndirectVirtualTextureUniform(%i)"), VirtualTextureIndex)
+			));
+
+			// Manually unpack the page table to redirect the page boundaries
+			SampleInfo.PageTableUniformIndex = AddInternalCodeChunk(
+				MCT_Unexposed, TEXT("VTPageTableUniform"),
+				*FString::Printf(
+					TEXT("UnpackIndirectVirtualTexturePageTableUniform(%s, %s.PackedPageTableUniform[0], %s.PackedPageTableUniform[1])"),
+					*TextureCode, *Uniforms, *Uniforms
+				)
+			);
+
+			VTPackedUniformName = FString::Printf(TEXT("VTUniform_Unpack(%s.PackedUniform)"), *Uniforms);
+			
+			VTStackIndex = AcquireVTStackIndex(SampleInfo, UV_Value, UV_Ddx, UV_Ddy);
+			VTPageTableLayerIndex = 0;
 		}
 		else 
 		{
 			check(VirtualTextureIndex >= 0);
-			VTPackedUniformName = FString::Printf(TEXT("Material.VTPackedUniform[%d]"), VirtualTextureIndex);
+			VTPackedUniformName = FString::Printf(TEXT("VTUniform_Unpack(Material.VTPackedUniform[%d])"), VirtualTextureIndex);
 
-			VTLayerIndex = UniformTextureExpressions[(uint32)EMaterialTextureParameterType::Virtual][VirtualTextureIndex]->GetTextureLayerIndex();
+			SampleInfo.CoordinateIndex = NonLWCCoordinateIndex;
 
-			if (VTLayerIndex != INDEX_NONE)
+			const int32 VTTextureLayerIndex = UniformTextureExpressions[(uint32)EMaterialTextureParameterType::Virtual][VirtualTextureIndex]->GetTextureLayerIndex();
+			if (VTTextureLayerIndex != INDEX_NONE)
 			{
+				SampleInfo.PreallocatedStackTextureIndex = TextureReferenceIndex;
+				
 				// The layer index in the virtual texture stack is already known
 				// Create a page table sample for each new combination of virtual texture and sample parameters
-				VTStackIndex = AcquireVTStackIndex(MipValueMode, StaticAddressX, StaticAddressY, 1.0f, NonLWCCoordinateIndex, MipValue0Index, MipValue1Index, TextureReferenceIndex, UV_Value, UV_Ddx, UV_Ddy, AdaptiveVirtualTexture, bGenerateFeedback, bMeshPaint, bMaterialCache);
-				VTPageTableIndex = UniformTextureExpressions[(uint32)EMaterialTextureParameterType::Virtual][VirtualTextureIndex]->GetPageTableLayerIndex();
+				VTStackIndex = AcquireVTStackIndex(SampleInfo, UV_Value, UV_Ddx, UV_Ddy);
+				VTPageTableLayerIndex = UniformTextureExpressions[(uint32)EMaterialTextureParameterType::Virtual][VirtualTextureIndex]->GetPageTableLayerIndex();
+
+				MaterialCompilationOutput.UniformExpressionSet.VTStacks[VTStackIndex].SetLayer(VTTextureLayerIndex, VirtualTextureIndex);
 			}
 			else
 			{
@@ -7983,14 +8004,19 @@ int32 FHLSLMaterialTranslator::TextureSample(
 				// This is because we only need to overlay VT pages from within a given block
 				const float TextureAspectRatio = (float)Texture->Source.GetSizeX() / (float)Texture->Source.GetSizeY();
 
+				SampleInfo.AspectRatio = TextureAspectRatio;
+				
 				// Create a page table sample for each new set of sample parameters
-				VTStackIndex = AcquireVTStackIndex(MipValueMode, StaticAddressX, StaticAddressY, TextureAspectRatio, NonLWCCoordinateIndex, MipValue0Index, MipValue1Index, INDEX_NONE, UV_Value, UV_Ddx, UV_Ddy, AdaptiveVirtualTexture, bGenerateFeedback, bMeshPaint, bMaterialCache);
-				// Allocate a layer in the virtual texture stack for this physical sample
-				VTLayerIndex = MaterialCompilationOutput.UniformExpressionSet.VTStacks[VTStackIndex].AddLayer();
-				VTPageTableIndex = VTLayerIndex;
+				VTStackIndex = AcquireVTStackIndex(SampleInfo, UV_Value, UV_Ddx, UV_Ddy);
+
+				// Find or allocate the layer in the virtual texture stack for this physical sample
+				VTPageTableLayerIndex = MaterialCompilationOutput.UniformExpressionSet.VTStacks[VTStackIndex].FindLayer(VirtualTextureIndex);
+				if (VTPageTableLayerIndex == INDEX_NONE)
+				{
+					VTPageTableLayerIndex = MaterialCompilationOutput.UniformExpressionSet.VTStacks[VTStackIndex].AddLayer();
+					MaterialCompilationOutput.UniformExpressionSet.VTStacks[VTStackIndex].SetLayer(VTPageTableLayerIndex, VirtualTextureIndex);
+				}
 			}
-		
-			MaterialCompilationOutput.UniformExpressionSet.VTStacks[VTStackIndex].SetLayer(VTLayerIndex, VirtualTextureIndex);
 		}
 
 		// VT MipValueMode logic (most of work for VT case is in page table lookup)
@@ -8003,7 +8029,7 @@ int32 FHLSLMaterialTranslator::TextureSample(
 		const FString VTPageTableResult_Finite = GetParameterCode(VTStackEntry.CodeIndex);
 
 		// 'Texture name/sampler', 'PageTableResult', 'LayerIndex', 'PackedUniform'
-		FString SampleCodeFinite = FString::Printf(TEXT("%s(%s, %s, %d, VTUniform_Unpack(%s))"), *TextureTypeName, *TextureName, *VTPageTableResult_Finite, VTPageTableIndex, *VTPackedUniformName);
+		FString SampleCodeFinite = FString::Printf(TEXT("%s(%s, %s, %d, %s)"), *TextureTypeName, *TextureName, *VTPageTableResult_Finite, VTPageTableLayerIndex, *VTPackedUniformName);
 		SampleCodeFinite = ApplySamplerType(SampleCodeFinite, SamplerType);
 
 		if (IsAnalyticDerivEnabled() && IsDerivativeValid(UvDerivativeStatus))
@@ -8014,11 +8040,11 @@ int32 FHLSLMaterialTranslator::TextureSample(
 
 			if (SamplerDebugSupported(TextureType, bVirtualTexture, bDecal))
 			{
-				SampleCodeAnalytic = FString::Printf(TEXT("Debug%s(%s, %s, %d, VTUniform_Unpack(%s), %s)"), *TextureTypeName, *TextureName, *VTPageTableResult_Analytic, VTPageTableIndex, *VTPackedUniformName, *UV_Scale);
+				SampleCodeAnalytic = FString::Printf(TEXT("Debug%s(%s, %s, %d, %s, %s)"), *TextureTypeName, *TextureName, *VTPageTableResult_Analytic, VTPageTableLayerIndex, *VTPackedUniformName, *UV_Scale);
 			}
 			else
 			{
-				SampleCodeAnalytic = FString::Printf(TEXT("%s(%s, %s, %d, VTUniform_Unpack(%s))"), *TextureTypeName, *TextureName, *VTPageTableResult_Analytic, VTPageTableIndex, *VTPackedUniformName);
+				SampleCodeAnalytic = FString::Printf(TEXT("%s(%s, %s, %d, %s)"), *TextureTypeName, *TextureName, *VTPageTableResult_Analytic, VTPageTableLayerIndex, *VTPackedUniformName);
 			}
 
 			SampleCodeAnalytic = ApplySamplerType(SampleCodeAnalytic, SamplerType);
@@ -8029,7 +8055,7 @@ int32 FHLSLMaterialTranslator::TextureSample(
 		}
 		else
 		{
-			SamplingCodeIndex = AddCodeChunk(MCT_Float4, *SampleCodeFinite, *TextureName, *VTPageTableResult_Finite, VTPageTableIndex, VirtualTextureIndex);
+			SamplingCodeIndex = AddCodeChunk(MCT_Float4, *SampleCodeFinite, *TextureName, *VTPageTableResult_Finite, VTPageTableLayerIndex, VirtualTextureIndex);
 		}
 	}
 	else
@@ -8119,7 +8145,7 @@ int32 FHLSLMaterialTranslator::TextureProperty(int32 TextureIndex, EMaterialExpo
 		return Errorf(TEXT("Expected a texture expression"));
 	}
 
-	const EMaterialValueType ValueType = (TextureType == MCT_VolumeTexture || TextureType == MCT_Texture2DArray || TextureType == MCT_SparseVolumeTexture) ? MCT_Float3 : MCT_Float2;
+	const EMaterialValueType ValueType = UE::MaterialTranslatorUtils::GetTexturePropertyValueType(TextureType);
 	FAddUniformExpressionScope Scope(this);
 	return AddUniformExpression(Scope, new FMaterialUniformExpressionTextureProperty(TextureExpression, Property), ValueType, TEXT(""));
 }
@@ -8171,6 +8197,30 @@ int32 FHLSLMaterialTranslator::TextureFromCollection(int32 TextureCollectionCode
 		return Errorf(TEXT("Expected a texture return type"));
 	}
 
+	if (TextureCollectionExpression->IsVirtualCollection())
+	{
+		if (ResultTextureType != MCT_Texture2D)
+		{
+			return Errorf(TEXT("Texture collection virtual sampling only supports 2d textures"));
+		}
+		
+		FString Uniforms = GetParameterCode(AddInternalCodeChunk(
+			MCT_Unexposed, TEXT("FIndirectVirtualTextureUniform"),
+			*FString::Printf(TEXT("GetIndirectVirtualTextureUniform(%i)"), TextureCollectionExpression->GetTextureCollectionTypePrefixIndex())
+		));
+		
+		return AddInternalCodeChunk(
+			static_cast<EMaterialValueType>(ResultTextureType | MCT_TextureVirtual | MCT_TextureCollection | MCT_Unexposed), TEXT("FIndirectVirtualTextureEntry"),
+			*FString::Printf(
+				TEXT("LoadIndirectVirtualTexture(%s, %s, %s)"),
+				*GetParameterCode(TextureCollectionCodeIndex),
+				*Uniforms,
+				*GetParameterCode(IndexIntoCollectionCodeIndex)
+			),
+			TextureCollectionExpression
+		);
+	}
+	
 	return AddCodeChunk(
 		EMaterialValueType(ResultTextureType | MCT_TextureCollection),
 		TEXT("TextureFromCollection_%s(%s, %s)"),
@@ -8198,16 +8248,128 @@ int32 FHLSLMaterialTranslator::TextureStreamingInfo(int32 TextureReferenceIndex,
 	return AddCodeChunk(MCT_Float, TEXT("MaterialStoreTexCoordScale(Parameters, %s, %d)"), *CoerceParameter(CoordinateIndex, MCT_Float2), TextureReferenceIndex);
 }
 
-int32 FHLSLMaterialTranslator::SampleMaterialCache(int32 TexCoordIndexLiteral)
+int32 FHLSLMaterialTranslator::DefaultMaterialCacheAttribute(const FMaterialCacheTagLayout& Layout)
 {
-	int32 TexCoord = TextureCoordinate(TexCoordIndexLiteral, false, false);
+	FMaterialCacheTag& Tag = FindOrAddMaterialTagStack(Layout);
+	FString TypeName = FString::Printf(TEXT("FMaterialCacheABuffer_%d"), Tag.StackIndex);
+	return AddCodeChunkInner(MCT_MaterialCacheABuffer, *TypeName, EDerivativeStatus::NotAware, false, TEXT("DefaultMaterialCacheABuffer_%d()"), Tag.StackIndex);
+}
 
-	int32 Layers[MaterialCacheMaxABuffers];
-	for (int32 i = 0; i < MaterialCacheMaxABuffers; i++)
+int32 FHLSLMaterialTranslator::SetMaterialCacheAttribute(const FMaterialCacheTagLayout& Layout, int32 AttributeSet, int32 AttributeIndex, int32 Value)
+{
+	// Naming counter
+	uint32 LocalCounter = 0;
+
+	for (int32 i = 0; i < Layout.Layers.Num(); i++)
 	{
-		Layers[i] = TextureSample(
-			MaterialCacheTextureDescriptor(i),
-			TexCoord,
+		const FMaterialCacheLayer& Layer = Layout.Layers[i];
+		
+		for (EMaterialCacheAttribute Attribute : Layer.Attributes)
+		{
+			if (LocalCounter++ == AttributeIndex)
+			{
+				return AddCodeChunk(
+					MCT_VoidStatement,
+					TEXT("\t%s.%s%i = %s;"),
+					*GetParameterCode(AttributeSet),
+					*GetMaterialCacheAttributeDecoration(Attribute),
+					AttributeIndex,
+					*GetParameterCode(Value)
+				);
+			}
+		}
+	}
+
+	checkf(false, TEXT("Invalid index"));
+	return INDEX_NONE;
+}
+
+int32 FHLSLMaterialTranslator::GetMaterialCacheAttribute(const FMaterialCacheTagLayout& Layout, int32 AttributeSet, int32 AttributeIndex)
+{
+	// Naming counter
+	uint32 LocalCounter = 0;
+
+	for (int32 i = 0; i < Layout.Layers.Num(); i++)
+	{
+		const FMaterialCacheLayer& Layer = Layout.Layers[i];
+		
+		for (EMaterialCacheAttribute Attribute : Layer.Attributes)
+		{
+			if (LocalCounter++ == AttributeIndex)
+			{
+				return AddCodeChunk(
+					GetMaterialCacheAttributeValueType(Attribute),
+					TEXT("%s.%s%i"),
+					*GetParameterCode(AttributeSet),
+					*GetMaterialCacheAttributeDecoration(Attribute),
+					AttributeIndex
+				);
+			}
+		}
+	}
+
+	checkf(false, TEXT("Invalid index"));
+	return INDEX_NONE;
+}
+
+int32 FHLSLMaterialTranslator::MaterialCacheOutput(UMaterialExpressionCustomOutput* Output, const FMaterialCacheTagLayout& Layout, int32 AttributeSet)
+{
+	FMaterialCacheTag& Tag = FindOrAddMaterialTagStack(Layout);
+	FString TypeName = FString::Printf(TEXT("FMaterialCacheABuffer_%d"), Tag.StackIndex);
+	return CustomOutput(Output->GetDescription(), TypeName, Output->GetFunctionName(), Tag.StackIndex, AttributeSet, EMaterialCustomOutputFlags::AllowAttributeConnection);
+}
+
+FHLSLMaterialTranslator::FMaterialCacheTag& FHLSLMaterialTranslator::FindOrAddMaterialTagStack(const FMaterialCacheTagLayout& Layout)
+{
+	if (FMaterialCacheTag* Tag = MaterialCacheTags.Find(Layout.Guid))
+	{
+		return *Tag;
+	}
+	
+	// New tag
+	FMaterialCacheTag& Tag = MaterialCacheTags.Add(Layout.Guid);
+	Tag.Layers = Layout.Layers;
+	Tag.StackIndex = MaterialCompilationOutput.UniformExpressionSet.MaterialCacheTagStacks.Num();
+
+	// Add tag stack to expression set
+	FMaterialCacheTagStack& TagStack = MaterialCompilationOutput.UniformExpressionSet.MaterialCacheTagStacks.Emplace_GetRef();
+	TagStack.TagGuid = Layout.Guid;
+
+	return Tag;
+}
+
+int32 FHLSLMaterialTranslator::MaterialCacheTextureDescriptor(const FMaterialCacheTagLayout& Layout, int32 PrimitiveIDIndex, uint32 LayerIndex)
+{
+	FAddUniformExpressionScope Scope(this);
+	FMaterialCacheTag& Tag = FindOrAddMaterialTagStack(Layout);
+
+	// Default to own primitive id if none supplied
+	FString OverloadArgument = PrimitiveIDIndex == INDEX_NONE ? TEXT("Parameters.PrimitiveId") : GetParameterCode(PrimitiveIDIndex);
+
+	// TODO[MP]: If we're reading our own tag offset, no need to index back into the primitive data again
+	// Though, it'll probably combine the reads anyway.
+	int32 CodeIndex = AddInlinedCodeChunkZeroDeriv(
+		MCT_TextureMaterialCache,
+		TEXT("Material.MaterialCacheTagBuffer_%u[GetMaterialCacheTagOffset(GetPrimitiveData(%s))]"),
+		Tag.StackIndex, *OverloadArgument
+	);
+
+	// Assign allocated stack index through texture uniform
+	FMaterialUniformExpressionTexture* Uniform = new FMaterialUniformExpressionTexture(CodeIndex, LayerIndex, 0, SAMPLERTYPE_Color);
+	Uniform->SetMaterialCacheTagIndex(Tag.StackIndex);
+	return AddUniformExpression(Scope, Uniform, MCT_TextureMaterialCache, TEXT(""));
+}
+
+int32 FHLSLMaterialTranslator::SampleMaterialCache(const FMaterialCacheTagLayout& Layout, int32 PrimitiveIDIndex, int32 TexCoordIndex)
+{
+	FString ParameterStack;
+
+	// Sample each layer and append to parameter stack
+	for (int32 i = 0; i < Layout.Layers.Num(); i++)
+	{
+		int32 Layer = TextureSample(
+			MaterialCacheTextureDescriptor(Layout, PrimitiveIDIndex, i),
+			TexCoordIndex,
 			SAMPLERTYPE_LinearColor,
 			INDEX_NONE,
 			INDEX_NONE,
@@ -8219,27 +8381,20 @@ int32 FHLSLMaterialTranslator::SampleMaterialCache(int32 TexCoordIndexLiteral)
 			false,
 			true
 		);
+
+		if (i != 0)
+		{
+			ParameterStack += TEXT(", ");
+		}
+
+		ParameterStack += GetParameterCode(Layer);
 	}
 
-	int32 Attributes = AddCodeChunk(
-		MCT_MaterialAttributes,
-		TEXT("(FMaterialAttributes)0")
-	);
-
-	Attributes = SetMaterialAttribute(Attributes, AddCodeChunk(MCT_Float3, TEXT("GetMaterialCacheBaseColor(%s)"),          *GetParameterCode(Layers[0])), FMaterialAttributeDefinitionMap::GetID(MP_BaseColor));
-	Attributes = SetMaterialAttribute(Attributes, AddCodeChunk(MCT_Float, TEXT("GetMaterialCacheRoughness(%s)"),           *GetParameterCode(Layers[0])), FMaterialAttributeDefinitionMap::GetID(MP_Roughness));
-	Attributes = SetMaterialAttribute(Attributes, AddCodeChunk(MCT_Float3, TEXT("GetMaterialCacheWorldNormal(%s)"),        *GetParameterCode(Layers[1])), FMaterialAttributeDefinitionMap::GetID(MP_Normal));
-	Attributes = SetMaterialAttribute(Attributes, AddCodeChunk(MCT_Float, TEXT("GetMaterialCacheSpecular(%s)"),            *GetParameterCode(Layers[1])), FMaterialAttributeDefinitionMap::GetID(MP_Specular));
-	Attributes = SetMaterialAttribute(Attributes, AddCodeChunk(MCT_Float, TEXT("GetMaterialCacheOpacity(%s)"),             *GetParameterCode(Layers[1])), FMaterialAttributeDefinitionMap::GetID(MP_Opacity));
-	Attributes = SetMaterialAttribute(Attributes, AddCodeChunk(MCT_Float, TEXT("GetMaterialCacheMetallic(%s)"),            *GetParameterCode(Layers[2])), FMaterialAttributeDefinitionMap::GetID(MP_Metallic));
-	//SetMaterialAttribute(Attributes, AddCodeChunk(MCT_Float3, TEXT("GetMaterialCacheWorldPositionOffset(%s)"), *GetParameterCode(Layers[2])), FMaterialAttributeDefinitionMap::GetID(MP_WorldPositionOffset));
-
-	return Attributes;
-}
-
-int32 FHLSLMaterialTranslator::GetMaterialCacheAttribute(int32 MaterialCacheIndex, const FGuid& Attribute)
-{
-	return AccessMaterialAttribute(MaterialCacheIndex, Attribute);
+	FMaterialCacheTag& Tag = FindOrAddMaterialTagStack(Layout);
+	
+	// Supported on all shader stages
+	FString TypeName = FString::Printf(TEXT("FMaterialCacheABuffer_%d"), Tag.StackIndex);
+	return AddCodeChunkInner(MCT_MaterialCacheABuffer,  *TypeName, EDerivativeStatus::NotAware, false, TEXT("UnpackMaterialCacheABuffer_%d(%s)"), Tag.StackIndex, *ParameterStack);
 }
 
 int32 FHLSLMaterialTranslator::TextureDecalMipmapLevel(int32 TextureSizeInput)
@@ -8332,7 +8487,7 @@ int32 FHLSLMaterialTranslator::GetScreenAlignedUV(int32 Offset, int32 ViewportUV
 
 int32 FHLSLMaterialTranslator::SceneDepth(int32 Offset, int32 ViewportUV, bool bUseOffset)
 {
-	if (ShaderFrequency == SF_Vertex && FeatureLevel <= ERHIFeatureLevel::ES3_1)
+	if (ShaderFrequency == SF_Vertex && IsMobilePlatform(Platform) && !MobileSupportsSM5MaterialNodes(Platform))
 	{
 		// mobile currently does not support this, we need to read a separate copy of the depth, we must disable framebuffer fetch and force scene texture reads.
 		return Errorf(TEXT("Cannot read scene depth from the vertex shader with the Mobile feature level"));
@@ -8394,7 +8549,7 @@ int32 FHLSLMaterialTranslator::SceneTextureLookup(int32 ViewportUV, uint32 InSce
 		return Constant4(0.0f, 0.0f, 0.0f, 0.0f);
 	}
 
-	FString SceneTextureIdString = SceneTextureIdToHLSLString(SceneTextureId);
+	FString SceneTextureIdString = UE::MaterialTranslatorUtils::SceneTextureIdToHLSLString(SceneTextureId);
 
 	int32 BufferUV;
 	if (ViewportUV != INDEX_NONE)
@@ -8454,7 +8609,7 @@ int32 FHLSLMaterialTranslator::SceneTextureLookup(int32 ViewportUV, uint32 InSce
 
 int32 FHLSLMaterialTranslator::GetSceneTextureViewSize(int32 SceneTextureId, bool InvProperty)
 {
-	FString SceneTextureIdString = SceneTextureIdToHLSLString((ESceneTextureId)SceneTextureId);
+	FString SceneTextureIdString = UE::MaterialTranslatorUtils::SceneTextureIdToHLSLString((ESceneTextureId)SceneTextureId);
 
 	if (InvProperty)
 	{
@@ -8481,7 +8636,9 @@ void FHLSLMaterialTranslator::UseSceneTextureId(ESceneTextureId SceneTextureId, 
 		const bool bSceneTextureRequiresSM5 = SceneTextureId == PPI_WorldNormal;
 		if (bSceneTextureRequiresSM5)
 		{
-			ErrorUnlessFeatureLevelSupported(ERHIFeatureLevel::SM5);
+			// Minimum requirement for mobile supporting SM5 nodes is ES3_1.
+			ERHIFeatureLevel::Type RequiredFeatureLevel = MobileSupportsSM5MaterialNodes(Platform) ? ERHIFeatureLevel::ES3_1 : ERHIFeatureLevel::SM5;
+			ErrorUnlessFeatureLevelSupported(RequiredFeatureLevel);
 		}
 
 		if (SceneTextureId == PPI_WorldNormal && Material->HasNormalConnected() && !IsUsingDBuffers(Platform))
@@ -8523,13 +8680,16 @@ void FHLSLMaterialTranslator::UseSceneTextureId(ESceneTextureId SceneTextureId, 
 
 	if (bNeedsGBuffer)
 	{
-		if (IsForwardShadingEnabled(Platform) || (IsMobilePlatform(Platform) && !IsMobileDeferredShadingEnabled(Platform)))
+		const bool bMobilePlatform = IsMobilePlatform(Platform);
+		
+		if ((bMobilePlatform && !IsMobileDeferredShadingEnabled(Platform)) || 
+			(!bMobilePlatform && IsForwardShadingEnabled(Platform)))
 		{
 			Errorf(TEXT("GBuffer scene textures not available with forward shading (platform id %d)."), Platform);
 		}
 		
 		// Post-process can't access memoryless GBuffer on mobile
-		if (IsMobilePlatform(Platform))
+		if (bMobilePlatform && (!IsMobileDeferredShadingEnabled(Platform) || MobileAllowFramebufferFetch(Platform)))
 		{
 			if (Material->GetMaterialDomain() == MD_PostProcess)
 			{
@@ -8572,9 +8732,9 @@ int32 FHLSLMaterialTranslator::SceneColor(int32 Offset, int32 ViewportUV, bool b
 		Errorf(TEXT("SceneColor lookups are only available when MaterialDomain = Surface."));
 	}
 
-	if (ErrorUnlessFeatureLevelSupported(ERHIFeatureLevel::SM5) == INDEX_NONE)
+	if (IsMobilePlatform(Platform) && !MobileSupportsSM5MaterialNodes(Platform))
 	{
-		return INDEX_NONE;
+		Errorf(TEXT("Cannot read SceneColor with mobile shading (platform id %d)."), Platform);
 	}
 
 	MaterialCompilationOutput.SetIsSceneTextureUsed(PPI_SceneColor);
@@ -8813,8 +8973,10 @@ int32 FHLSLMaterialTranslator::TextureCollection(UTextureCollection* InTextureCo
 		return INDEX_NONE;
 	}
 
+	const bool bIsVirtualCollection = InTextureCollection->IsVirtualCollection();
+
 	FAddUniformExpressionScope Scope(this);
-	return AddUniformExpression(Scope, new FMaterialUniformExpressionTextureCollection(TextureCollectionReferenceIndex), MCT_TextureCollection, TEXT(""));
+	return AddUniformExpression(Scope, new FMaterialUniformExpressionTextureCollection(TextureCollectionReferenceIndex, UINT32_MAX, bIsVirtualCollection), MCT_TextureCollection, TEXT(""));
 }
 
 int32 FHLSLMaterialTranslator::TextureCollectionParameter(FName ParameterName, UTextureCollection* InDefaultValue, int32& TextureCollectionReferenceIndex)
@@ -8837,11 +8999,13 @@ int32 FHLSLMaterialTranslator::TextureCollectionParameter(FName ParameterName, U
 		return INDEX_NONE;
 	}
 
+	const bool bIsVirtualCollection = InDefaultValue->IsVirtualCollection();
+
 	FMaterialParameterInfo ParameterInfo = GetParameterAssociationInfo();
 	ParameterInfo.Name = ParameterName;
 
 	FAddUniformExpressionScope Scope(this);
-	return AddUniformExpression(Scope, new FMaterialUniformExpressionTextureCollectionParameter(ParameterInfo, TextureCollectionReferenceIndex), MCT_TextureCollection, TEXT(""));
+	return AddUniformExpression(Scope, new FMaterialUniformExpressionTextureCollectionParameter(ParameterInfo, TextureCollectionReferenceIndex, UINT32_MAX, bIsVirtualCollection), MCT_TextureCollection, TEXT(""));
 }
 
 int32 FHLSLMaterialTranslator::TextureCollectionCount(int32 InTextureCollectionCodeIndex)
@@ -8862,7 +9026,19 @@ int32 FHLSLMaterialTranslator::TextureCollectionCount(int32 InTextureCollectionC
 	{
 		return Errorf(TEXT("Expected a texture collection expression"));
 	}
+	
+	if (TextureCollectionExpression->IsVirtualCollection())
+	{
+		// Make sure the uniform is present
+		AccessUniformExpression(InTextureCollectionCodeIndex);
 
+		return AddCodeChunk(
+			EMaterialValueType(MCT_UInt1),
+			TEXT("GetIndirectVirtualTextureCount(GetIndirectVirtualTextureUniform(%u))"),
+			TextureCollectionExpression->GetTextureCollectionTypePrefixIndex()
+		);
+	}
+	
 	return AddCodeChunk(
 		EMaterialValueType(MCT_UInt1),
 		TEXT("GetCountFromResourceCollection(%s)"),
@@ -8987,7 +9163,7 @@ int32 FHLSLMaterialTranslator::VirtualTextureUnpack(int32 CodeIndex0, int32 Code
 	else if (UnpackType == EVirtualTextureUnpackType::NormalBC5BC1)
 	{
 		FString	SampleCode(TEXT("VirtualTextureUnpackNormalBC5BC1(%s, %s)"));
-		return CodeIndex0 == INDEX_NONE || CodeIndex1 == INDEX_NONE ? INDEX_NONE : AddCodeChunk(MCT_Float3, *SampleCode, *GetParameterCode(CodeIndex1), *GetParameterCode(CodeIndex2));
+		return CodeIndex1 == INDEX_NONE || CodeIndex2 == INDEX_NONE ? INDEX_NONE : AddCodeChunk(MCT_Float3, *SampleCode, *GetParameterCode(CodeIndex1), *GetParameterCode(CodeIndex2));
 	}
 	else if (UnpackType == EVirtualTextureUnpackType::HeightR16)
 	{
@@ -9002,7 +9178,7 @@ int32 FHLSLMaterialTranslator::VirtualTextureUnpack(int32 CodeIndex0, int32 Code
 	else if (UnpackType == EVirtualTextureUnpackType::NormalBGR565)
 	{
 		FString	SampleCode(TEXT("VirtualTextureUnpackNormalBGR565(%s)"));
-		return CodeIndex0 == INDEX_NONE || CodeIndex1 == INDEX_NONE ? INDEX_NONE : AddCodeChunk(MCT_Float3, *SampleCode, *GetParameterCode(CodeIndex1));
+		return CodeIndex1 == INDEX_NONE ? INDEX_NONE : AddCodeChunk(MCT_Float3, *SampleCode, *GetParameterCode(CodeIndex1));
 	}
 	if (UnpackType == EVirtualTextureUnpackType::BaseColorSRGB)
 	{
@@ -9225,14 +9401,7 @@ int32 FHLSLMaterialTranslator::StaticTerrainLayerWeight(FName LayerName,int32 De
 	{
 		const FStaticTerrainLayerWeightParameter& Parameter = StaticParameters.EditorOnly.TerrainLayerWeightParameters[ParameterIndex];
 
-		// If there are multiple weight maps with the same name, they should be numbered to allow for unique masks
-		FName LayerNameTest = Parameter.LayerName;
-		if(Parameter.bIsRepeatedLayer)
-		{
-			LayerNameTest.SetNumber(0);
-		}
-
-		if(LayerNameTest != LayerName)
+		if(Parameter.LayerName != LayerName)
 		{
 			continue;
 		}
@@ -9331,14 +9500,6 @@ int32 FHLSLMaterialTranslator::MeshPaintTextureCoordinateIndex()
 int32 FHLSLMaterialTranslator::MeshPaintTextureDescriptor()
 {
 	return AddExternalCodeChunk(TEXT("MeshPaintTextureDescriptor"));
-}
-
-int32 FHLSLMaterialTranslator::MaterialCacheTextureDescriptor(uint32 LayerIndex)
-{
-	int32 CodeIndex = AddInlinedCodeChunkZeroDeriv(MCT_TextureMaterialCache, TEXT("GetMaterialCacheTextureDescriptor(GetPrimitiveData(Parameters))"));
-
-	FAddUniformExpressionScope Scope(this);
-	return AddUniformExpression(Scope, new FMaterialUniformExpressionTexture(CodeIndex, LayerIndex, 0, SAMPLERTYPE_Color), MCT_TextureMaterialCache, TEXT(""));
 }
 
 int32 FHLSLMaterialTranslator::MeshPaintTextureReplace(int32 Invalid, int32 Valid)
@@ -9764,7 +9925,7 @@ int32 FHLSLMaterialTranslator::Sub(int32 A, int32 B)
 		const bool bTruncateToFloat = (AType == BType) && IsLWCType(AType) && IsLWCType(BType);
 		if (bTruncateToFloat)
 		{
-			const bool bAllowLWCTruncate = GetLWCTruncateMode() == 2; // Allow automatic truncate?
+			const bool bAllowLWCTruncate = UE::MaterialTranslatorUtils::GetLWCTruncateMode() == 2; // Allow automatic truncate?
 			if (bAllowLWCTruncate)
 			{
 				return TruncateLWC(ResultCode);
@@ -10606,6 +10767,12 @@ int32 FHLSLMaterialTranslator::Lerp(int32 X,int32 Y,int32 A)
 
 	EMaterialValueType ResultType = GetArithmeticResultType(X,Y);
 	EMaterialValueType AlphaType = (*CurrentScopeChunks)[A].Type;
+	
+	if (!IsPrimitiveType(AlphaType))
+	{
+		Errorf(TEXT("Lerp alpha argument is not primitive (it is '%s' instead)"), DescribeType(AlphaType));
+		return INDEX_NONE;
+	}
 
 	if ((AlphaType & MCT_Float) != 0 && ExpressionA && ExpressionA->IsConstant())
 	{
@@ -11655,12 +11822,14 @@ int32 FHLSLMaterialTranslator::CalculatePeriodicWorldPositionOrigin(int TileScal
 
 int32 FHLSLMaterialTranslator::TransformNormalFromRequestedBasisToWorld(int32 NormalCodeChunk)
 {
+	// When feeding tangent space or world space, we want to have the final normal/tangent normalized when stored in SharedLocalBases.
+	// So that we do not have to normalise it later in any forward processes and avoid overhead in instructions.
 	if (IsTangentSpaceNormal())
 	{
 		// See TransformTangentNormalToWorld definitions in MaterialTemplate.ush
 		return AddCodeChunk(MCT_Float3, TEXT("TransformTangentNormalToWorld(Parameters.TangentToWorld, %s)"), *GetParameterCode(NormalCodeChunk));
 	}
-	return NormalCodeChunk;
+	return Normalize(NormalCodeChunk);
 }
 
 int32 FHLSLMaterialTranslator::DynamicParameter(FLinearColor& DefaultValue, uint32 ParameterIndex)
@@ -12399,6 +12568,18 @@ int32 FHLSLMaterialTranslator::DistanceFieldApproxAO(int32 PositionArg, EPositio
 
 int32 FHLSLMaterialTranslator::SamplePhysicsField(int32 PositionArg, EPositionOrigin PositionOrigin, const int32 OutputType, const int32 TargetIndex)
 {
+	if (FeatureLevel == ERHIFeatureLevel::ES3_1 && MobileSupportsSM5MaterialNodes(Platform))
+	{
+		if (OutputType == EFieldOutputType::Field_Output_Vector)
+		{
+			return Constant3(0.0f, 0.0f, 0.0f);
+		}
+		else if (OutputType == EFieldOutputType::Field_Output_Scalar || OutputType == EFieldOutputType::Field_Output_Integer)
+		{
+			return Constant(0.0f);
+		}
+	}
+
 	if (ErrorUnlessFeatureLevelSupported(ERHIFeatureLevel::SM5) == INDEX_NONE)
 	{
 		return INDEX_NONE;
@@ -12676,7 +12857,29 @@ int32 FHLSLMaterialTranslator::ShadingModel(EMaterialShadingModel InSelectedShad
 
 int32 FHLSLMaterialTranslator::DefaultMaterialAttributes()
 {
-	return AddInlinedCodeChunk(MCT_MaterialAttributes, TEXT("DefaultMaterialAttributes"));
+	// Zero-initialized attribute set
+	int32   Attributes    = AddCodeChunk(MCT_MaterialAttributes, TEXT("(FMaterialAttributes)0"));
+	FString AttributesStr = CoerceParameter(Attributes, MCT_MaterialAttributes);
+
+	// Default initialize attributes
+	for (FGuid AttributeGUID : FMaterialAttributeDefinitionMap::GetOrderedVisibleAttributeList())
+	{
+		if (FMaterialAttributeDefinitionMap::GetValueType(AttributeGUID) == MCT_Substrate)
+		{
+			continue;
+		}
+		
+		if (FMaterialAttributeDefinitionMap::GetShaderFrequency(AttributeGUID) != ShaderFrequency)
+		{
+			continue;
+		}
+
+		const FString PropertyName = FMaterialAttributeDefinitionMap::GetAttributeName(AttributeGUID);
+		const int32 Default = FMaterialAttributeDefinitionMap::CompileDefaultExpression(this, AttributeGUID);
+		Attributes = AddCodeChunk(MCT_MaterialAttributes, TEXT("FMaterialAttributes_Set%s(%s, %s)"), *PropertyName, *GetParameterCode(Attributes), *GetParameterCode(Default));
+	}
+
+	return Attributes;
 }
 
 int32 FHLSLMaterialTranslator::SetMaterialAttribute(int32 MaterialAttributes, int32 Value, const FGuid& AttributeID)
@@ -13031,6 +13234,11 @@ void FHLSLMaterialTranslator::FSubstrateCompilationContext::SubstrateEvaluateSha
 	OutRequestedSharedLocalBasesCount = 0;
 	const FString ParameterSharedLocalBasesName = GetParametersSharedLocalBasesName(CompilationContextIndex);
 
+	if (CompilationContextIndex == SCC_FullySimplified)
+	{
+		SubstratePixelNormalInitializerValues += FString::Printf(TEXT("\t#if SUBSTRATE_USE_FULLYSIMPLIFIED_MATERIAL == 1\n"));
+	}
+
 	for (int32 OpIt = 0; OpIt < SubstrateMaterialExpressionRegisteredOperators.Num(); ++OpIt)
 	{
 		const FSubstrateOperator& BSDFOperator = SubstrateMaterialExpressionRegisteredOperators[OpIt];
@@ -13069,11 +13277,6 @@ void FHLSLMaterialTranslator::FSubstrateCompilationContext::SubstrateEvaluateSha
 
 		const uint8 FinalSharedLocalBasisIndex = FinalUsedSharedLocalBasesCount++;
 		UsedSharedLocalBasesInfo[FinalSharedLocalBasisIndex] = SubstrateSharedLocalBasesInfo.SharedData;
-
-		if (CompilationContextIndex == SCC_FullySimplified)
-		{
-			SubstratePixelNormalInitializerValues += FString::Printf(TEXT("\t#if SUBSTRATE_USE_FULLYSIMPLIFIED_MATERIAL == 1\n"));
-		}
 
 		// Write out normals
 		SubstratePixelNormalInitializerValues += FString::Printf(TEXT("\tParameters.%s.Normals[%u] = %s;\n"), *ParameterSharedLocalBasesName, FinalSharedLocalBasisIndex, *SubstrateSharedLocalBasesInfo.NormalCode);
@@ -13294,7 +13497,7 @@ bool FHLSLMaterialTranslator::FSubstrateCompilationContext::SubstrateGenerateDer
 			{
 				// Disable all optional features for now to fit.
 				// SUBSTRATE_TODO we will need to refine that to account for platforms supporting SSS for instance.
-				It.BSDFFeatures = 0;
+				It.BSDFFeatures = ESubstrateBsdfFeature::None;
 			}
 			SubstrateSimplificationStatus.bSlabSimplificationStepHasBeenRun = true;
 		}
@@ -13664,6 +13867,7 @@ bool FHLSLMaterialTranslator::FSubstrateCompilationContext::SubstrateGenerateDer
 			SubstrateMaterialComplexity.bIsSimple = SubstrateMaterialEffectiveClosureCount == 1;
 			SubstrateMaterialComplexity.bIsSingle = SubstrateMaterialEffectiveClosureCount == 1;
 			SubstrateMaterialComplexity.bIsComplexSpecial = false;
+			ESubstrateBsdfFeature SubstrateMaterialBsdfFeatures = ESubstrateBsdfFeature::None;
 			bool bIsFastWaterPath = false;
 			bool bCustomEncoding = false;
 			bool bMayHaveCoverageLessThan1 = false;
@@ -13689,19 +13893,22 @@ bool FHLSLMaterialTranslator::FSubstrateCompilationContext::SubstrateGenerateDer
 					// From the compiler side, we can only assume the top layer has gray scale luminance weight.
 					const bool bMayHaveColoredWeight = !It.bIsTop;
 
+					// Aggregate all BSDFs features used by the material
+					SubstrateMaterialBsdfFeatures |= ESubstrateBsdfFeature(It.BSDFFeatures);
+
 					switch (It.BSDFType)
 					{
 					case SUBSTRATE_BSDF_TYPE_SLAB:
 					{
 						bool bIsComplexSpecial = false;
-						if (It.Has(ESubstrateBsdfFeature_ComplexSpecialMask))
+						if (It.Has(ESubstrateBsdfFeature::ComplexSpecialMask))
 						{
 							// We need to check each features if really enabled for a platofrms
-							bIsComplexSpecial = It.Has(ESubstrateBsdfFeature_Glint) && Substrate::IsGlintEnabled(ShaderPlatform);
+							bIsComplexSpecial = It.Has(ESubstrateBsdfFeature::Glint) && Substrate::IsGlintEnabled(ShaderPlatform);
 						}
 
-						SubstrateMaterialComplexity.bIsSimple = SubstrateMaterialComplexity.bIsSimple && !bMayHaveColoredWeight && !It.Has(ESubstrateBsdfFeature_ComplexMask) && !bIsComplexSpecial && !It.Has(ESubstrateBsdfFeature_SingleMask);
-						SubstrateMaterialComplexity.bIsSingle = SubstrateMaterialComplexity.bIsSingle && !bMayHaveColoredWeight && !It.Has(ESubstrateBsdfFeature_ComplexMask) && !bIsComplexSpecial;
+						SubstrateMaterialComplexity.bIsSimple = SubstrateMaterialComplexity.bIsSimple && !bMayHaveColoredWeight && !It.Has(ESubstrateBsdfFeature::ComplexMask) && !bIsComplexSpecial && !It.Has(ESubstrateBsdfFeature::SingleMask);
+						SubstrateMaterialComplexity.bIsSingle = SubstrateMaterialComplexity.bIsSingle && !bMayHaveColoredWeight && !It.Has(ESubstrateBsdfFeature::ComplexMask) && !bIsComplexSpecial;
 						SubstrateMaterialComplexity.bIsComplexSpecial |= bIsComplexSpecial;
 						break;
 					}
@@ -13835,13 +14042,20 @@ bool FHLSLMaterialTranslator::FSubstrateCompilationContext::SubstrateGenerateDer
 					case SUBSTRATE_BSDF_TYPE_SLAB:
 					{
 						// Compute values closer to the reality for HasSSS and IsSimpleVolume, now that we know that we know the topology of the material.
-						const bool bIsSimpleVolume = !It.bIsBottom && It.Has(ESubstrateBsdfFeature_MFPPluggedIn);
-						const bool bHasSSS = It.bIsBottom && It.Has(ESubstrateBsdfFeature_SSS);
+						const bool bIsSimpleVolume = !It.bIsBottom && It.Has(ESubstrateBsdfFeature::MFPPluggedIn);
+						const bool bHasSSS = It.bIsBottom && It.Has(ESubstrateBsdfFeature::SSS);
 
 						SubstrateMaterialRequestedSizeByte += UintByteSize;
 						SubstrateMaterialRequestedSizeByte += UintByteSize;
 
-						if (It.Has(ESubstrateBsdfFeature_EdgeColor | ESubstrateBsdfFeature_SecondRoughnessOrSimpleClearCoat))
+						// When using blendable GBuffer, do not account for features's byte requests. as downcasting is done SubstrateExport(). 
+						// Otherwise this would cause material to not compile as we do not demote feature during simplification.
+						if (Substrate::IsSubstrateBlendableGBufferEnabled(ShaderPlatform))
+						{
+							break;
+						}
+
+						if (It.Has(ESubstrateBsdfFeature::EdgeColor | ESubstrateBsdfFeature::SecondRoughnessOrSimpleClearCoat))
 						{
 							SubstrateMaterialRequestedSizeByte += UintByteSize;
 						}
@@ -13849,27 +14063,27 @@ bool FHLSLMaterialTranslator::FSubstrateCompilationContext::SubstrateGenerateDer
 						{
 							SubstrateMaterialRequestedSizeByte += UintByteSize;
 						}
-						if (It.Has(ESubstrateBsdfFeature_Fuzz))
+						if (It.Has(ESubstrateBsdfFeature::Fuzz))
 						{
 							SubstrateMaterialRequestedSizeByte += UintByteSize;
 						}
-						if (It.Has(ESubstrateBsdfFeature_Glint) && Substrate::IsGlintEnabled(ShaderPlatform))
+						if (It.Has(ESubstrateBsdfFeature::Glint) && Substrate::IsGlintEnabled(ShaderPlatform))
 						{
 							SubstrateMaterialRequestedSizeByte += UintByteSize;
 							SubstrateMaterialRequestedSizeByte += UintByteSize;
 							SubstrateMaterialRequestedSizeByte += UintByteSize;
 							SubstrateMaterialRequestedSizeByte += UintByteSize;
 						}
-						if (It.Has(ESubstrateBsdfFeature_SpecularProfile))
+						if (It.Has(ESubstrateBsdfFeature::SpecularProfile))
 						{
 							SubstrateMaterialRequestedSizeByte += UintByteSize;
 						}
-						if (It.Has(ESubstrateBsdfFeature_Eye))
+						if (It.Has(ESubstrateBsdfFeature::Eye))
 						{
 							SubstrateMaterialRequestedSizeByte += UintByteSize;
 							SubstrateMaterialRequestedSizeByte += UintByteSize;
 						}
-						if (It.Has(ESubstrateBsdfFeature_Hair))
+						if (It.Has(ESubstrateBsdfFeature::Hair))
 						{
 							SubstrateMaterialRequestedSizeByte += UintByteSize;
 							SubstrateMaterialRequestedSizeByte += UintByteSize;
@@ -13947,9 +14161,10 @@ bool FHLSLMaterialTranslator::FSubstrateCompilationContext::SubstrateGenerateDer
 			if (CompilationContextIndex == ESubstrateCompilationContext::SCC_Default)
 			{
 				// Only write those data for the default material
-				Compiler->MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialType = SubstrateMaterialComplexity.SubstrateMaterialType();
+				Compiler->MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialType = SubstrateMaterialComplexity.SubstrateMaterialType(); 
 				Compiler->MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateClosureCount = SubstrateMaterialEffectiveClosureCount;
 				Compiler->MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateUintPerPixel = uint8(FMath::Clamp(RequestedSizeInUint, 0u, 0xFF));
+				Compiler->MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialBsdfFeatures = SubstrateMaterialBsdfFeatures;
 
 #if WITH_EDITOR
 				Compiler->MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SharedLocalBasesCount = 0; // FinalUsedSharedLocalBasesCount is not valid yet
@@ -14208,7 +14423,8 @@ int32 FHLSLMaterialTranslator::SubstrateSlabBSDF(
 				/*F90*/                              %s,\n\
 				/*Roughness*/                        %s,\n\
 				/*Anisotropy*/                       %s,\n\
-				/*SSSProfileId*/                     %s,\n\
+				/*SSSProfileId*/                     ExtractSubsurfaceProfileInt(%s),\n\
+				/*bSupportDefaultSSSProfile*/		 false,\n\
 				/*SSSMFP*/                           %s,\n\
 				/*SSSMFPScale*/                      %s,\n\
 				/*SSSPhaseAniso*/                    %s,\n\
@@ -14278,7 +14494,8 @@ int32 FHLSLMaterialTranslator::SubstrateSlabBSDF(
 			/*F90*/                              %s,\n\
 			/*Roughness*/                        %s,\n\
 			/*Anisotropy*/                       %s,\n\
-			/*SSSProfileId*/                     %s,\n\
+			/*SSSProfileId*/                     ExtractSubsurfaceProfileInt(%s),\n\
+			/*bSupportDefaultSSSProfile*/		 false,\n\
 			/*SSSMFP*/                           %s,\n\
 			/*SSSMFPScale*/                      %s,\n\
 			/*SSSPhaseAniso*/                    %s,\n\
@@ -14392,7 +14609,7 @@ int32 FHLSLMaterialTranslator::SubstrateConversionFromLegacy(
 				/*Roughness*/                         %s,\n\
 				/*Anisotropy*/                        %s,\n\
 				/*SubSurfaceColor*/                   %s,\n\
-				/*SubSurfaceProfileId*/               %s,\n\
+				/*SubSurfaceProfileId*/               ExtractSubsurfaceProfileInt(%s),\n\
 				/*ClearCoat*/                         %s,\n\
 				/*ClearCoatRoughness*/                %s,\n\
 				/*EmissiveColor*/                     %s,\n\
@@ -14461,7 +14678,7 @@ int32 FHLSLMaterialTranslator::SubstrateConversionFromLegacy(
 			/*Roughness*/                         %s,\n\
 			/*Anisotropy*/                        %s,\n\
 			/*SubSurfaceColor*/                   %s,\n\
-			/*SubSurfaceProfileId*/               %s,\n\
+			/*SubSurfaceProfileId*/               ExtractSubsurfaceProfileInt(%s),\n\
 			/*ClearCoat*/                         %s,\n\
 			/*ClearCoatRoughness*/                %s,\n\
 			/*EmissiveColor*/                     %s,\n\
@@ -14625,7 +14842,7 @@ int32 FHLSLMaterialTranslator::SubstrateHairBSDF(int32 BaseColor, int32 Scatter,
 int32 FHLSLMaterialTranslator::SubstrateEyeBSDF(int32 DiffuseAlbedo, int32 Roughness, int32 IrisMask, int32 IrisDistance, int32 IrisNormal, int32 IrisPlaneNormal, int32 SSSProfileId, int32 EmissiveColor, int32 CorneaNormal, const FString& SharedLocalBasisIndexMacro, FSubstrateOperator* PromoteToOperator)
 {
 	return AddCodeChunk(
-		MCT_Substrate, TEXT("Parameters.%s.PromoteParameterBlendedBSDFToOperator(GetSubstrateEyeBSDF(%s, %s, %s, %s, %s, %s, %s, %s, %s), %u, %u, %u, %u) /* Cornea:%s Iris:%s */"),
+		MCT_Substrate, TEXT("Parameters.%s.PromoteParameterBlendedBSDFToOperator(GetSubstrateEyeBSDF(%s, %s, %s, %s, %s, %s, ExtractSubsurfaceProfileInt(%s), %s, %s), %u, %u, %u, %u) /* Cornea:%s Iris:%s */"),
 		*GetParametersSubstrateTreeName(CurrentSubstrateCompilationContext),
 		*SubstrateGetCastParameterCode(DiffuseAlbedo, MCT_Float3),
 		*SubstrateGetCastParameterCode(Roughness, MCT_Float),
@@ -15176,9 +15393,19 @@ int32 FHLSLMaterialTranslator::SubstrateThicknessStackGetThicknessCode(int32 Ind
 	{
 		UE_LOG(LogMaterial, Error, TEXT(" SubstrateThichkness: %i could not be found)"), Index);
 	}
-	else if (FExpressionInput* Input = SubstrateCtx.SubstrateThicknessIndexToExpressionInput[Index])
+	else if (FExpressionInput* Input = SubstrateCtx.SubstrateThicknessIndexToExpressionInput[Index].ExpressionInput)
 	{
 		OutCode = Input->GetTracedInput().Expression ? Input->Compile(this) : Constant(SUBSTRATE_LAYER_DEFAULT_THICKNESS_CM);
+		EMaterialValueType Type = GetType(OutCode);
+		if (IsLWCType(Type))
+		{
+			Type = MakeNonLWCType(Type);
+			OutCode = ValidCast(OutCode, Type);
+		}
+	}
+	else if (FScalarMaterialInput* MaterialInput = SubstrateCtx.SubstrateThicknessIndexToExpressionInput[Index].MaterialInput)
+	{
+		OutCode = MaterialInput->UseConstant ? Constant(MaterialInput->Constant) : Constant(SUBSTRATE_LAYER_DEFAULT_THICKNESS_CM);
 		EMaterialValueType Type = GetType(OutCode);
 		if (IsLWCType(Type))
 		{
@@ -15193,11 +15420,28 @@ int32 FHLSLMaterialTranslator::SubstrateThicknessStackGetThicknessCode(int32 Ind
 	return OutCode;
 }
 
+int32 FHLSLMaterialTranslator::SubstrateThicknessStackPush(UMaterialExpression* Expression, FScalarMaterialInput* Input)
+{
+	// If the input is actually not a constant, reroute it to the Expression overload to that the expression can be traced.
+	if (Input && !Input->UseConstant)
+	{
+		return SubstrateThicknessStackPush(Expression, (FExpressionInput*)Input);
+	}
+
+	FSubstrateCompilationContext& SubstrateCtx = SubstrateCompilationContext[CurrentSubstrateCompilationContext];
+	int32 Index = SubstrateCtx.SubstrateThicknessIndexToExpressionInput.Num();
+	FSubstrateCompilationContext::FSubstrateThicknessExpression& Entry = SubstrateCtx.SubstrateThicknessIndexToExpressionInput.AddDefaulted_GetRef();
+	Entry.MaterialInput = Input;
+	SubstrateCtx.SubstrateThicknessStack.Push(Index);
+	return Index;
+}
+
 int32 FHLSLMaterialTranslator::SubstrateThicknessStackPush(UMaterialExpression* Expression, FExpressionInput* Input)
 {
 	FSubstrateCompilationContext& SubstrateCtx = SubstrateCompilationContext[CurrentSubstrateCompilationContext];
 	int32 Index = SubstrateCtx.SubstrateThicknessIndexToExpressionInput.Num();
-	SubstrateCtx.SubstrateThicknessIndexToExpressionInput.Add(Input);
+	FSubstrateCompilationContext::FSubstrateThicknessExpression& Entry = SubstrateCtx.SubstrateThicknessIndexToExpressionInput.AddDefaulted_GetRef();
+	Entry.ExpressionInput = Input;
 	SubstrateCtx.SubstrateThicknessStack.Push(Index);
 	return Index;	
 }
@@ -15234,352 +15478,6 @@ int32 FHLSLMaterialTranslator::AccessMaterialAttribute(int32 CodeIndex, const FG
 		TEXT("%s.%s"),
 		*GetParameterCode(CodeIndex),
 		*AttributeName);
-}
-
-enum class AsciiFlags
-{
-	TerminatorOrSlash = (1 << 0),	// Null terminator OR slash
-	Whitespace = (1 << 1),			// Includes other special characters below 32 (in addition to tab / newline)
-	Other = (1 << 2),				// Anything else not one of the other types
-	SymbolStart = (1 << 3),			// Letters plus underscore (anything that can start a symbol)
-	Digit = (1 << 4),
-	Dot = (1 << 5),
-	Quote = (1 << 6),
-	Hash = (1 << 7),
-};
-
-static uint8 AsciiFlagTable[256] =
-{
-	1,2,2,2,2,2,2,2, 2,2,2,2,2,2,2,2, 2,2,2,2,2,2,2,2, 2,2,2,2,2,2,2,2,		// Treat all special characters as whitespace
-
-	2,4,64,128,4,4,4,4,			// 34 == Quote  35 == Hash
-	4,4,4,4,4,4,32,1,			// 46 == Dot    47 == Slash
-	16,16,16,16,16,16,16,16,	// Digits 0-7
-	16,16,4,4,4,4,4,4,			// Digits 8-9
-
-	4,8,8,8,8,8,8,8, 8,8,8,8,8,8,8,8, 8,8,8,8,8,8,8,8, 8,8,8,4,4,4,4,8,		// Upper case letters,  95 == Underscore
-	4,8,8,8,8,8,8,8, 8,8,8,8,8,8,8,8, 8,8,8,8,8,8,8,8, 8,8,8,4,4,4,4,4,		// Lower case letters
-
-	4,4,4,4,4,4,4,4, 4,4,4,4,4,4,4,4, 4,4,4,4,4,4,4,4, 4,4,4,4,4,4,4,4,		// Treat all non-ASCII characters as Other
-	4,4,4,4,4,4,4,4, 4,4,4,4,4,4,4,4, 4,4,4,4,4,4,4,4, 4,4,4,4,4,4,4,4,
-	4,4,4,4,4,4,4,4, 4,4,4,4,4,4,4,4, 4,4,4,4,4,4,4,4, 4,4,4,4,4,4,4,4,
-	4,4,4,4,4,4,4,4, 4,4,4,4,4,4,4,4, 4,4,4,4,4,4,4,4, 4,4,4,4,4,4,4,4,
-};
-
-// Utility function to search for the given HLSL Identifier in a block of Code.  Takes into account comments and quoted text
-// that should be ignored when searching for identifiers.  Returns the start of the identifier, and the input pointer "Code"
-// will be advanced to the first non-whitespace, non-comment character after the end of the identifier.  Or "null" will be
-// returned if the identifier isn't found.  OutCompoundTokens contain additional tokens if it's part of a compound identifier
-// separated by periods (for "Identifier.x", OutCompoundTokens would include "x").
-static const TCHAR* FindHlslIdentifierInCode(const TCHAR*& Code, const TCHAR* Identifier, TArray<FStringView>& OutCompoundTokens)
-{
-	FStringView RootIdentifier;
-	OutCompoundTokens.Empty();
-
-	#define FETCH_ASCII_FLAG_TABLE(CHARACTER) AsciiFlagTable[(uint8)FMath::Min(CHARACTER, (TCHAR)UINT8_MAX)]
-
-	const TCHAR* SearchChar = Code;
-	uint8 SearchCharFlag = FETCH_ASCII_FLAG_TABLE(*SearchChar);
-	bool bInCompoundIdentifier = false;
-
-	// Scanning loop
-	while (1)
-	{
-		static constexpr uint8 AsciiFlagsSymbol = (uint8)AsciiFlags::SymbolStart | (uint8)AsciiFlags::Digit;
-		static constexpr uint8 AsciiFlagsStartNumberOrDirective = (uint8)AsciiFlags::Digit | (uint8)AsciiFlags::Dot | (uint8)AsciiFlags::Hash;
-		static constexpr uint8 AsciiFlagsEndNumberOrDirective = (uint8)AsciiFlags::Whitespace | (uint8)AsciiFlags::Other | (uint8)AsciiFlags::Quote | (uint8)AsciiFlags::TerminatorOrSlash;
-
-		if (SearchCharFlag & (uint8)AsciiFlags::Whitespace)
-		{
-			// Always skip over whitespace
-			SearchChar++;
-			SearchCharFlag = FETCH_ASCII_FLAG_TABLE(*SearchChar);
-		}
-		else if (SearchChar[0] == '/' && (SearchChar[1] == '/' || SearchChar[1] == '*'))
-		{
-			// Always skip over comments
-			if (SearchChar[1] == '/')
-			{
-				SearchChar += 2;
-				while (*SearchChar && *SearchChar != '\r' && *SearchChar != '\n')
-				{
-					SearchChar++;
-				}
-
-				// Could be end of string, if not, skip over newline
-				if (*SearchChar)
-				{
-					SearchChar++;
-				}
-			}
-			else
-			{
-				SearchChar += 2;
-				while (*SearchChar && (SearchChar[0] != '*' || SearchChar[1] != '/'))
-				{
-					SearchChar++;
-				}
-
-				// Could be end of string, if not, skip over comment terminator
-				if (*SearchChar)
-				{
-					SearchChar += 2;
-				}
-			}
-			SearchCharFlag = FETCH_ASCII_FLAG_TABLE(*SearchChar);
-		}
-		else if (!RootIdentifier.IsEmpty() && (SearchCharFlag & ((uint8)AsciiFlags::Dot)))
-		{
-			// Dot after an identifier starts a compound identifier
-			bInCompoundIdentifier = true;
-			SearchChar++;
-			SearchCharFlag = FETCH_ASCII_FLAG_TABLE(*SearchChar);
-		}
-		else if (!RootIdentifier.IsEmpty() && !bInCompoundIdentifier)
-		{
-			// Any other character besides whitespace, comment, or dot terminates an identifier.  Check if it matches what we are searching for.
-			if (RootIdentifier == Identifier)
-			{
-				Code = SearchChar;
-				return RootIdentifier.GetData();
-			}
-
-			// Clear the state
-			RootIdentifier = FStringView();
-			OutCompoundTokens.Empty();
-
-			// Don't advance character -- restart loop, no longer tracking an identifier
-		}
-		else if (SearchCharFlag & (uint8)AsciiFlags::SymbolStart)
-		{
-			// Start of an identifier, determine the bounds of the identifier
-			const TCHAR* IdentifierStart = SearchChar;
-
-			SearchChar++;
-			while ((SearchCharFlag = FETCH_ASCII_FLAG_TABLE(*SearchChar)) & AsciiFlagsSymbol)
-			{
-				SearchChar++;
-			}
-
-			FStringView IdentifierView(IdentifierStart, SearchChar - IdentifierStart);
-
-			// Add identifier as a compound identifier or the root identifier
-			if (bInCompoundIdentifier)
-			{
-				OutCompoundTokens.Add(IdentifierView);
-				bInCompoundIdentifier = false;
-			}
-			else
-			{
-				check(RootIdentifier.IsEmpty());
-				RootIdentifier = IdentifierView;
-			}
-		}
-		else if (!RootIdentifier.IsEmpty())
-		{
-			// If we reach this point, we are in an invalid syntax compound identifier, where an identifier token and dot are not followed
-			// by another identifier.  Clear the state and restart parsing.
-			bInCompoundIdentifier = false;
-			RootIdentifier = FStringView();
-			OutCompoundTokens.Empty();
-
-			// Don't advance character -- restart loop, no longer tracking an identifier.
-		}
-		else if ((SearchCharFlag & (uint8)AsciiFlags::Other) || (*SearchChar == '/'))
-		{
-			// Not in an identifier or comment -- skip over various characters with no special handling
-			SearchChar++;
-			SearchCharFlag = FETCH_ASCII_FLAG_TABLE(*SearchChar);
-		}
-		else if (SearchCharFlag & AsciiFlagsStartNumberOrDirective)
-		{
-			// Number or directive, skip to Whitespace, Other, or Quote (numbers may contain letters or #, i.e. "1.#INF" for infinity, or "e" for an exponent)
-			SearchChar++;
-			while (!((SearchCharFlag = FETCH_ASCII_FLAG_TABLE(*SearchChar)) & AsciiFlagsEndNumberOrDirective))
-			{
-				SearchChar++;
-			}
-		}
-		else if (SearchCharFlag & (uint8)AsciiFlags::Quote)
-		{
-			// Quote, skip to next Quote (or maybe end of string if text is malformed), ignoring the quote if it's escaped
-			SearchChar++;
-			while (*SearchChar && (*SearchChar != '\"' || *(SearchChar - 1) == '\\'))
-			{
-				SearchChar++;
-			}
-
-			// Could be end of string or the quote -- skip over the quote if not the null terminator
-			if (*SearchChar)
-			{
-				SearchChar++;
-			}
-			SearchCharFlag = FETCH_ASCII_FLAG_TABLE(*SearchChar);
-		}
-		// Must be null terminator -- we've tested all other possibilities
-		else
-		{
-			// End of string
-			Code = SearchChar;
-			OutCompoundTokens.Empty();
-			return nullptr;
-		}
-	}
-
-	#undef FETCH_ASCII_FLAG_TABLE
-}
-
-// Fixup for SceneTexture and UserSceneTexture inputs to custom HLSL.  Returns a new string, rather than modifying a Code FString
-// in place, to allow the code to be shared with the HLSL tree code path (MaterialExpressionHLSL.cpp), which uses TStringBuilder.
-// An empty string is returned if no fixup was required (the common case), avoiding reallocation.  OutSceneTextureInfo tracks
-// which inputs are SceneTexture or UserSceneTexture (left empty if no scene textures).  A -1 indicates a scene texture input not
-// directly used as a symbol in the custom HLSL, allowing the fetch to be dead stripped, while 1 is an actually used input.
-//
-// The goal is to allow the scene texture ID to be automatically generated in the code, without the user needing to manually
-// insert the correct identifier based on settings in the connected node.  Without this fixup, the user needs to change the
-// custom HLSL any time the input node changes, which is tedious and error prone.  For SceneTexture, if they (for example) change
-// SceneColor to Depth, they need to change PPI_SceneColor to PPI_Depth.  For UserSceneTexture, if the name is changed from Input
-// to NewInput, they need to change PPIUser_Input to PPIUser_NewInput.  Similar manual changes are also required if a completely
-// different SceneTexture node is linked.  Besides substituting the ID, minimalist shorthand ".Fetch" function call style syntax
-// is provided for offset fetches (accepts either float2 or two floats).  The original syntax of referencing "Input" without the
-// ".ID" or ".Fetch" suffixes still works for fetching a non-offset sample.
-//
-//		Input.ID -> Replace text with ID enum of connected input (PPI_* or PPIUser_*)
-//			Example usage:	SceneTextureFetch(Input.ID, float2(0,0))
-//							SceneTextureFetch(/*Input.ID=*/ PPI_SceneColor, float2(0,0))
-//
-//		Input.Fetch(*) -> Replace with SceneTextureFetchFunc(Parameters, ID, *)
-//			Example usage:	Input.Fetch(1,-1)
-//							SceneTextureFetchFunc(Parameters, /*Input=*/ PPI_SceneColor, 1,-1)
-//
-// Note that this text replacement happens before preprocessor macro substitution, and so it's not possible to use the shorthand
-// syntax with the user specified "InputName" as a macro argument, but you can pass "InputName.ID", for example:
-//
-//		// Shorthand syntax will not work, because substitution of "InputName" as the "Input" macro argument happens later in preprocess
-//		#define WEIGHTED_FETCH_SCENE_TEXTURE(Input, SampleIndex) \
-//			(Input.Fetch(Offsets[SampleIndex], 0) * Weights[SampleIndex])
-//
-//		Color += WEIGHTED_FETCH_SCENE_TEXTURE(InputName, SampleIndex);
-//
-//		// But the syntax that accepts a scene texture ID works fine
-//		#define WEIGHTED_FETCH_SCENE_TEXTURE(InputID, SampleIndex) \
-//			(SceneTextureFetch(InputID, float2(Offsets[SampleIndex], 0)) * Weights[SampleIndex])
-//
-//		Color += WEIGHTED_FETCH_SCENE_TEXTURE(InputName.ID, SampleIndex);
-//
-//		// This also works fine, because InputName is inside the macro, and not a macro argument
-//		#define WEIGHTED_FETCH_SCENE_TEXTURE(SampleIndex) \
-//			(InputName.Fetch(Offsets[SampleIndex], 0) * Weights[SampleIndex])
-//
-FString CustomExpressionSceneTextureInputFixup(const UMaterialExpressionCustom* Custom, const TCHAR* Code, TArray<int8>& OutSceneTextureInfo)
-{
-	// Allocated when required fixup is first encountered
-	FString ModifiedCode;
-
-	for (int32 InputIndex = 0; InputIndex < Custom->Inputs.Num(); InputIndex++)
-	{
-		const FCustomInput& Input = Custom->Inputs[InputIndex];
-
-		if (Input.InputName.IsNone())
-		{
-			continue;
-		}
-
-		FExpressionInput ExpressionInput = Input.Input.GetTracedInput();
-		const UMaterialExpression* Expression = ExpressionInput.Expression;
-		if (!Expression || ExpressionInput.OutputIndex != 0 || !(Expression->IsA<UMaterialExpressionSceneTexture>() || Expression->IsA<UMaterialExpressionUserSceneTexture>()))
-		{
-			continue;
-		}
-
-		FString InputNameString = Input.InputName.ToString();
-		FString InputIDString;
-
-		if (const UMaterialExpressionSceneTexture* SceneTextureExpression = Cast<UMaterialExpressionSceneTexture>(Expression))
-		{
-			InputIDString = StaticEnum<ESceneTextureId>()->GetNameStringByValue(static_cast<int>(SceneTextureExpression->SceneTextureId));
-		}
-		else
-		{
-			const UMaterialExpressionUserSceneTexture* UserSceneTextureExpression = Cast<UMaterialExpressionUserSceneTexture>(Expression);
-			InputIDString = TEXT("PPIUser_") + UserSceneTextureExpression->UserSceneTexture.ToString();
-		}
-
-		// We've encountered a scene texture, allocate our info array
-		if (!OutSceneTextureInfo.Num())
-		{
-			OutSceneTextureInfo.SetNumZeroed(Custom->Inputs.Num());
-		}
-
-		// Mark with -1 to indicate that it's a scene texture input, but might not be directly used in the source.
-		OutSceneTextureInfo[InputIndex] = -1;
-
-		int32 CodeOffset = 0;
-		while (1)
-		{
-			TArray<FStringView> CompoundTokens;
-			const TCHAR* CodeStart = ModifiedCode.IsEmpty() ? Code : *ModifiedCode;
-			const TCHAR* CodeString = &CodeStart[CodeOffset];
-			const TCHAR* FoundInputName = FindHlslIdentifierInCode(CodeString, *InputNameString, CompoundTokens);
-
-			if (!FoundInputName)
-			{
-				break;
-			}
-
-			CodeOffset = FoundInputName - CodeStart;
-
-			int32 OriginalCodeOffset = CodeOffset;
-			if (CompoundTokens.Num() == 1)
-			{
-				// Check if this is using the "Fetch" function call shorthand syntax.  If so, replace it with the corresponding fetch function.
-				if (CompoundTokens[0] == TEXT("Fetch") && *CodeString == '(')
-				{
-					FString ReplacementText = FString::Printf(TEXT("SceneTextureFetchFunc(Parameters, /*%s=*/ %s, "), *InputNameString, *InputIDString);
-
-					if (ModifiedCode.IsEmpty())
-					{
-						ModifiedCode.Reserve(FCString::Strlen(Code) + ReplacementText.Len());
-						ModifiedCode = Code;
-					}
-
-					// Add one character to amount removed, as we are overwriting the open parentheses as well
-					ModifiedCode.RemoveAt(CodeOffset, CodeString - FoundInputName + 1, EAllowShrinking::No);
-					ModifiedCode.InsertAt(CodeOffset, ReplacementText);
-
-					CodeOffset += ReplacementText.Len();
-				}
-				else if (CompoundTokens[0] == TEXT("ID"))
-				{
-					// Replace "Input.ID" identifier with ID (including comment for readability if there are compile errors)
-					FString ReplacementText = FString::Printf(TEXT("/*%s.ID=*/ %s"), *InputNameString, *InputIDString);
-
-					if (ModifiedCode.IsEmpty())
-					{
-						ModifiedCode.Reserve(FCString::Strlen(Code) + ReplacementText.Len());
-						ModifiedCode = Code;
-					}
-
-					ModifiedCode.RemoveAt(CodeOffset, CompoundTokens[0].GetData() + CompoundTokens[0].Len() - FoundInputName, EAllowShrinking::No);
-					ModifiedCode.InsertAt(CodeOffset, ReplacementText);
-
-					CodeOffset += ReplacementText.Len();
-				}
-			}
-
-			// If we didn't insert and skip over replacement code, skip over the token that was found (CodeString will have
-			// been set past the end of the token by the function "FindHlslIdentifierInCode").
-			if (CodeOffset == OriginalCodeOffset)
-			{
-				CodeOffset = CodeString - CodeStart;
-
-				// Scene Texture input pin symbol was directly used by the custom HLSL, mark it with a 1, as the input pin expression needs to be compiled in
-				OutSceneTextureInfo[InputIndex] = 1;
-			}
-		}
-	}
-
-	return ModifiedCode;
 }
 
 int32 FHLSLMaterialTranslator::CustomExpression( class UMaterialExpressionCustom* Custom, int32 OutputIndex, TArray<int32>& CompiledInputs )
@@ -15788,7 +15686,7 @@ int32 FHLSLMaterialTranslator::CustomExpression( class UMaterialExpressionCustom
 		Code.ReplaceInline(TEXT("\r\n"), TEXT("\n"), ESearchCase::CaseSensitive);
 
 		TArray<int8> SceneTextureInfoIgnored;
-		FString ModifiedCode = CustomExpressionSceneTextureInputFixup(Custom, *Code, SceneTextureInfoIgnored);
+		FString ModifiedCode =  UE::MaterialTranslatorUtils::CustomExpressionSceneTextureInputFixup(Custom, *Code, SceneTextureInfoIgnored);
 		if (!ModifiedCode.IsEmpty())
 		{
 			Code = ModifiedCode;
@@ -15920,7 +15818,7 @@ int32 FHLSLMaterialTranslator::CustomExpression( class UMaterialExpressionCustom
 	return Result;
 }
 
-int32 FHLSLMaterialTranslator::CustomOutput(const FString& CustomOutputName, const FString& FunctionName, int32 OutputIndex, int32 OutputCode, EMaterialCustomOutputFlags Flags)
+int32 FHLSLMaterialTranslator::CustomOutput(const FString& CustomOutputName, const FString& OutputTypeString, const FString& FunctionName, int32 OutputIndex, int32 OutputCode, EMaterialCustomOutputFlags Flags)
 {
 	if (!EnumHasAnyFlags(Flags, EMaterialCustomOutputFlags::AllowAttributeConnection) && MaterialProperty != MP_MAX)
 	{
@@ -15933,15 +15831,21 @@ int32 FHLSLMaterialTranslator::CustomOutput(const FString& CustomOutputName, con
 	}
 
 	EMaterialValueType OutputType = GetParameterType(OutputCode);
-	if (!IsFloatNumericType(OutputType))
+	if (!IsFloatNumericType(OutputType) && OutputType != MCT_MaterialAttributes && OutputType != MCT_MaterialCacheABuffer)
 	{
 		return Errorf(TEXT("Bad type %s for %s"), DescribeType(OutputType), *CustomOutputName);
 	}
 
-	FString OutputTypeString = HLSLTypeString(OutputType);
 	FString Definitions;
 	FString Body;
 
+	// For now, only emit the analytic definition for the material cache
+	const bool bShouldEmitAnalyticDefinition = IsAnalyticDerivEnabled() && Material->HasMaterialCacheOutput();
+
+	// Analytic statements
+	FString DefinitionsAnalytic;
+	FString BodyAnalytic;
+	
 	// For now just grab the finite differences version, and use both for finite and analytic. Should fix later.
 	if ((*CurrentScopeChunks)[OutputCode].UniformExpression && !(*CurrentScopeChunks)[OutputCode].UniformExpression->IsConstant())
 	{
@@ -15950,9 +15854,21 @@ int32 FHLSLMaterialTranslator::CustomOutput(const FString& CustomOutputName, con
 	else
 	{
 		GetFixedParameterCode(OutputCode, *CurrentScopeChunks, Definitions, Body, CompiledPDV_FiniteDifferences);
+		
+		if (bShouldEmitAnalyticDefinition)
+		{
+			GetFixedParameterCode(OutputCode, *CurrentScopeChunks, DefinitionsAnalytic, BodyAnalytic, CompiledPDV_Analytic);
+		}
 	}
 
 	const FString FunctionNameBase = FString::Printf(TEXT("%s%d%s"), *FunctionName, OutputIndex, bCompilingPreviousFrame ? TEXT("Prev") : TEXT(""));
+
+	const TCHAR* NonLWSTypeStr = HLSLTypeString(MakeNonLWCType(OutputType));
+	const TCHAR* LWSTypeStr    = HLSLTypeString(MakeLWCType(OutputType));
+
+	// Don't use 'inout' for Vertex parameters, to work around potential compiler bug with FXC
+	const TCHAR* ParameterQualifierStr = ShaderFrequency == SF_Vertex ? TEXT("const") : TEXT("inout");
+	const TCHAR* ShaderFrequencyStr    = ShaderFrequency == SF_Vertex ? TEXT("Vertex") : TEXT("Pixel");
 
 	// Primary function will have _LWC suffix if it returns an LWC type
 	// We also define a pre-processor symbol to indicate the custom output function is available so that
@@ -15962,8 +15878,8 @@ int32 FHLSLMaterialTranslator::CustomOutput(const FString& CustomOutputName, con
 		*OutputTypeString,
 		*FunctionNameBase,
 		IsLWCType(OutputType) ? TEXT("_LWC") : TEXT(""),
-		ShaderFrequency == SF_Vertex ? TEXT("const") : TEXT("inout"), // don't use 'inout' for Vertex parameters, to work around potential compiler bug with FXC
-		ShaderFrequency == SF_Vertex ? TEXT("Vertex") : TEXT("Pixel"),
+		ParameterQualifierStr,
+		ShaderFrequencyStr,
 		*Definitions,
 		*Body);
 	if (IsLWCType(OutputType))
@@ -15971,10 +15887,10 @@ int32 FHLSLMaterialTranslator::CustomOutput(const FString& CustomOutputName, con
 		// Add a wrapper with no suffix to return a non-LWC type
 		AddLWCFuncUsage(ELWCFunctionKind::Demote);
 		ImplementationCodeFinite += FString::Printf(TEXT("%s %s(%s FMaterial%sParameters Parameters) { return WSDemote(%s_LWC(Parameters)); }\n"),
-			HLSLTypeString(MakeNonLWCType(OutputType)),
+			NonLWSTypeStr,
 			*FunctionNameBase,
-			ShaderFrequency == SF_Vertex ? TEXT("const") : TEXT("inout"),
-			ShaderFrequency == SF_Vertex ? TEXT("Vertex") : TEXT("Pixel"),
+			ParameterQualifierStr,
+			ShaderFrequencyStr,
 			*FunctionNameBase);
 	}
 	else
@@ -15982,18 +15898,58 @@ int32 FHLSLMaterialTranslator::CustomOutput(const FString& CustomOutputName, con
 		// Add a wrapper with LWC suffix to return a LWC type
 		AddLWCFuncUsage(ELWCFunctionKind::Promote);
 		ImplementationCodeFinite += FString::Printf(TEXT("%s %s_LWC(%s FMaterial%sParameters Parameters) { return WSPromote(%s(Parameters)); }\n"),
-			HLSLTypeString(MakeLWCType(OutputType)),
+			LWSTypeStr,
 			*FunctionNameBase,
-			ShaderFrequency == SF_Vertex ? TEXT("const") : TEXT("inout"),
-			ShaderFrequency == SF_Vertex ? TEXT("Vertex") : TEXT("Pixel"),
+			ParameterQualifierStr,
+			ShaderFrequencyStr,
 			*FunctionNameBase);
 	}
 
 	DerivativeVariations[CompiledPDV_FiniteDifferences].CustomOutputImplementations.Add(ImplementationCodeFinite);
 
-	// FIXEM: for now just skipping these, as they create invalid code.
-	//FString ImplementationCodeAnalytic = FString::Printf(TEXT("%s %s%d_Analytic(FMaterial%sParameters Parameters)\n{\n%s return %s;\n}\n"), *OutputTypeString, *Custom->GetFunctionName(), OutputIndex, ShaderFrequency == SF_Vertex ? TEXT("Vertex") : TEXT("Pixel"), *Definitions, *Body);
-	//DerivativeVariations[CompiledPDV_Analytic].CustomOutputImplementations.Add(ImplementationCodeAnalytic);
+	if (bShouldEmitAnalyticDefinition)
+	{
+		// Partial-derivative/dual helpers
+		static const TCHAR* Header = TEXT("#define DERIV_BASE_VALUE(_X) _X.Value\n");
+		static const TCHAR* Footer = TEXT("#undef  DERIV_BASE_VALUE(_X)\n#define DERIV_BASE_VALUE(_X) _X\n");
+		
+		FString ImplementationCodeAnalytic = FString::Printf(
+			TEXT("%s%s %s%d_Analytic(%s FMaterial%sParameters Parameters)\n{\n%s return %s;\n}\n%s"),
+			Header,
+			*OutputTypeString, *FunctionName,
+			OutputIndex,
+			ParameterQualifierStr,
+			ShaderFrequencyStr,
+			*DefinitionsAnalytic, *BodyAnalytic,
+			Footer
+		);
+
+		// LWC handling
+		if (IsLWCType(OutputType))
+		{
+			// Add a wrapper with no suffix to return a non-LWC type
+			AddLWCFuncUsage(ELWCFunctionKind::Demote);
+			ImplementationCodeAnalytic += FString::Printf(TEXT("%s %s_Analytic(%s FMaterial%sParameters Parameters) { return WSDemote(%s_LWC_Analytic(Parameters)); }\n"),
+				NonLWSTypeStr, *FunctionNameBase,
+				ParameterQualifierStr,
+				ShaderFrequencyStr,
+				*FunctionNameBase
+			);
+		}
+		else
+		{
+			// Add a wrapper with LWC suffix to return a LWC type
+			AddLWCFuncUsage(ELWCFunctionKind::Promote);
+			ImplementationCodeAnalytic += FString::Printf(TEXT("%s %s_LWC_Analytic(%s FMaterial%sParameters Parameters) { return WSPromote(%s_Analytic(Parameters)); }\n"),
+				LWSTypeStr, *FunctionNameBase,
+				ParameterQualifierStr,
+				ShaderFrequencyStr,
+				*FunctionNameBase
+			);
+		}
+		
+		DerivativeVariations[CompiledPDV_Analytic].CustomOutputImplementations.Add(ImplementationCodeAnalytic);
+	}
 
 	// return value is not used
 	return INDEX_NONE;
@@ -16001,7 +15957,12 @@ int32 FHLSLMaterialTranslator::CustomOutput(const FString& CustomOutputName, con
 
 int32 FHLSLMaterialTranslator::CustomOutput(class UMaterialExpressionCustomOutput* Custom, int32 OutputIndex, int32 OutputCode, EMaterialCustomOutputFlags Flags)
 {
-	return CustomOutput(Custom->GetDescription(), Custom->GetFunctionName(), OutputIndex, OutputCode, Flags);
+	if (OutputCode == INDEX_NONE)
+	{
+		return INDEX_NONE;
+	}
+	
+	return CustomOutput(Custom->GetDescription(), HLSLTypeString(GetParameterType(OutputCode)), Custom->GetFunctionName(), OutputIndex, OutputCode, Flags);
 }
 
 int32 FHLSLMaterialTranslator::PushRuntimeVirtualTextureOutput()
@@ -16222,26 +16183,7 @@ bool FHLSLMaterialTranslator::IsCurrentlyCompilingForPreviousFrame() const
 
 bool FHLSLMaterialTranslator::IsDevelopmentFeatureEnabled(const FName& FeatureName) const
 {
-	if (FeatureName == NAME_SelectionColor)
-	{
-		// This is an editor-only feature (see FDefaultMaterialInstance::GetVectorValue).
-
-		// Determine if we're sure the editor will never run using the target shader platform.
-		// The list below may not be comprehensive enough, but it definitely includes platforms which won't use selection color for sure.
-		const bool bEditorMayUseTargetShaderPlatform = IsPCPlatform(Platform);
-		static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.CompileShadersForDevelopment"));
-		const bool bCompileShadersForDevelopment = (CVar && CVar->GetValueOnAnyThread() != 0);
-
-		return
-			// Does the material explicitly forbid development features?
-			Material->GetAllowDevelopmentShaderCompile()
-			// Can the editor run using the current shader platform?
-			&& bEditorMayUseTargetShaderPlatform
-			// Are shader development features globally disabled?
-			&& bCompileShadersForDevelopment;
-	}
-
-	return true;
+	return UE::MaterialTranslatorUtils::IsDevelopmentFeatureEnabled(FeatureName, Platform, Material->GetMaterialInterface()->GetMaterial());
 }
 
 void FHLSLMaterialTranslator::PrepareEnvironmentDefines()
@@ -16249,7 +16191,6 @@ void FHLSLMaterialTranslator::PrepareEnvironmentDefines()
 	EShaderPlatform InPlatform = GetShaderPlatform();
 	*EnvironmentDefines = {};
 
-	const bool bSubstrateEnabled = Substrate::IsSubstrateEnabled();
 	bool bMaterialRequestsDualSourceBlending = false;
 
 	EnvironmentDefines->bNeedsParticlePosition = bNeedsParticlePosition || Material->ShouldGenerateSphericalParticleNormals() || bUsesSphericalParticleOpacity;
@@ -16294,13 +16235,15 @@ void FHLSLMaterialTranslator::PrepareEnvironmentDefines()
 	// Distortion uses tangent space transform 
 	EnvironmentDefines->bUsesDistortion = Material->IsDistorted();
 	EnvironmentDefines->bUsesExplicitDerivatives = bUsesExplicitDerivatives;
-	EnvironmentDefines->bDistortionAccountForCoverage = bSubstrateEnabled && Material->GetRefractionCoverageMode() == RCM_CoverageAccountedFor ? 1 : 0;
+	EnvironmentDefines->bUsesFirstPersonInterpolation = bUsesFirstPersonInterpolation;
+	EnvironmentDefines->bDistortionAccountForCoverage = bSubstrateEnabled && !bMaterialUsesRootNodeToSubstrateHiddenConversion && Material->GetRefractionCoverageMode() == RCM_CoverageAccountedFor ? 1 : 0;
 	EnvironmentDefines->bMaterialEnableTranslucencyFogging = Material->ShouldApplyFogging();
 	EnvironmentDefines->bMaterialEnableTranslucencyCloudFogging = Material->ShouldApplyCloudFogging();
 	EnvironmentDefines->bMaterialIsSky = Material->IsSky();
 	EnvironmentDefines->bMaterialComputeFogPerPixel = Material->ComputeFogPerPixel();
 	EnvironmentDefines->bMaterialFullyRough = bIsFullyRough || Material->IsFullyRough();
-	EnvironmentDefines->bMaterialUsesAnisotropy = bUsesAnisotropy && FDataDrivenShaderPlatformInfo::GetSupportsAnisotropicMaterials(InPlatform);
+	EnvironmentDefines->bMaterialUsesAnisotropy = (bUsesAnisotropy || EnumHasAnyFlags(MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialBsdfFeatures, ESubstrateBsdfFeature::Anisotropy)) && FDataDrivenShaderPlatformInfo::GetSupportsAnisotropicMaterials(InPlatform);
+	EnvironmentDefines->bMaterialUsesSpecularProfile = EnumHasAnyFlags(MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialBsdfFeatures, ESubstrateBsdfFeature::SpecularProfile) && Substrate::IsSpecularProfileEnabled(InPlatform);
 	EnvironmentDefines->MaterialDecalReadMask = MaterialCompilationOutput.UsedDBufferTextures;
 	EnvironmentDefines->bMaterialUsesDecalLookup = MaterialCompilationOutput.bUsesDBufferTextureLookup;
 	EnvironmentDefines->MaterialPathTracingBufferRead = MaterialCompilationOutput.UsedPathTracingBufferTextures;
@@ -16318,7 +16261,7 @@ void FHLSLMaterialTranslator::PrepareEnvironmentDefines()
 	uint32 NumVirtualTextureFeedbackRequests = 0;
 	for (int i = 0; i < VTStacks.Num(); ++i)
 	{
-		if (VTStacks[i].bGenerateFeedback)
+		if (VTStacks[i].SampleInfo.bGenerateFeedback)
 		{
 			++NumVirtualTextureFeedbackRequests;
 		}
@@ -16336,17 +16279,21 @@ void FHLSLMaterialTranslator::PrepareEnvironmentDefines()
 		{
 			EnvironmentDefines->VirtualPageTypes[i] |= FEnvironmentDefines::LOCAL_TABLE1;
 		}
-		if (VTStacks[i].bAdaptive)
+		if (VTStacks[i].SampleInfo.bAdaptive)
 		{
 			EnvironmentDefines->VirtualPageTypes[i] |= FEnvironmentDefines::LOCAL_ADAPTIVE_INDIRECTION;
 		}
-		if (VTStacks[i].bMeshPaint)
+		if (VTStacks[i].SampleInfo.bMeshPaint)
 		{
 			EnvironmentDefines->VirtualPageTypes[i] |= FEnvironmentDefines::TABLE_MESH_PAINT;
 		}
-		if (VTStacks[i].bMaterialCache)
+		if (VTStacks[i].SampleInfo.bMaterialCache)
 		{
 			EnvironmentDefines->VirtualPageTypes[i] |= FEnvironmentDefines::TABLE_MATERIAL_CACHE;
+		}
+		if (VTStacks[i].SampleInfo.bCollection)
+		{
+			EnvironmentDefines->VirtualPageTypes[i] |= FEnvironmentDefines::TABLE_COLLECTION;
 		}
 	}
 
@@ -16440,15 +16387,16 @@ void FHLSLMaterialTranslator::PrepareEnvironmentDefines()
 	}
 
 	EnvironmentDefines->bMaterialIsSubstrate = bMaterialIsSubstrate;
+	EnvironmentDefines->bMaterialUsesRootNodeToSubstrateHiddenConversion = bMaterialUsesRootNodeToSubstrateHiddenConversion;
 
 	// Substrate requests dual source blending only for BLEND_TranslucentColoredTransmittance
-	bMaterialRequestsDualSourceBlending |= bMaterialIsSubstrate && Material->GetBlendMode() == EBlendMode::BLEND_TranslucentColoredTransmittance;
+	bMaterialRequestsDualSourceBlending |= EnvironmentDefines->bMaterialIsSubstrate && Material->GetBlendMode() == EBlendMode::BLEND_TranslucentColoredTransmittance;
 
 	// if duals source blending (colored transmittance) is not supported on a platform, it will fall back to standard alpha blending (grey scale transmittance)
-	EnvironmentDefines->bDualSourceColorBlendingEnabled = Material->IsDualBlendingEnabled(Platform);
-	EnvironmentDefines->bSubstratePremultipliedAlphaOpacityOverridden = bMaterialIsSubstrate && bOpacityPropertyIsUsed;
+	EnvironmentDefines->bDualSourceColorBlendingEnabled = Material->IsDualBlendingEnabled();
+	EnvironmentDefines->bSubstratePremultipliedAlphaOpacityOverridden = EnvironmentDefines->bMaterialIsSubstrate && bOpacityPropertyIsUsed;
 
-	if (bMaterialIsSubstrate)
+	if (EnvironmentDefines->bMaterialIsSubstrate)
 	{
 		EnvironmentDefines->bSubstrateUsesConversionFromLegacy = bSubstrateUsesConversionFromLegacy;
 		EnvironmentDefines->bSubstrateMaterialOutputOpaqueRoughRefractions = bSubstrateOutputsOpaqueRoughRefractions;
@@ -16478,6 +16426,8 @@ void FHLSLMaterialTranslator::PrepareEnvironmentDefines()
 		FString SubstrateMaterialDescription;
 		for (uint32 SubstrateCompilationContextIndex = 0; SubstrateCompilationContextIndex < ESubstrateCompilationContext::SCC_MAX; ++SubstrateCompilationContextIndex)
 		{
+			ESubstrateBsdfFeature MaterialBsdfFeatures = ESubstrateBsdfFeature::None;
+
 			FSubstrateCompilationContext& SubstrateCtx = SubstrateCompilationContext[SubstrateCompilationContextIndex];
 			const FSubstrateSimplificationStatus& SubstrateSimplificationStatus = SubstrateCtx.SubstrateSimplificationStatus;
 
@@ -16536,8 +16486,8 @@ void FHLSLMaterialTranslator::PrepareEnvironmentDefines()
 				{
 					FSubstrateOperator& BSDFOperator = SubstrateCtx.SubstrateMaterialExpressionRegisteredOperators[OpIt];
 
-					EyeIrisNormalPluggedIn |= !!(BSDFOperator.BSDFFeatures & ESubstrateBsdfFeature_EyeIrisNormalPluggedIn);
-					EyeIrisTangentPluggedIn |= !!(BSDFOperator.BSDFFeatures & ESubstrateBsdfFeature_EyeIrisTangentPluggedIn);
+					EyeIrisNormalPluggedIn  = EyeIrisNormalPluggedIn  || BSDFOperator.Has(ESubstrateBsdfFeature::EyeIrisNormalPluggedIn);
+					EyeIrisTangentPluggedIn = EyeIrisTangentPluggedIn || BSDFOperator.Has(ESubstrateBsdfFeature::EyeIrisTangentPluggedIn);
 
 					if (BSDFOperator.BSDFIndex == INDEX_NONE || BSDFOperator.IsDiscarded())
 					{
@@ -16567,17 +16517,20 @@ void FHLSLMaterialTranslator::PrepareEnvironmentDefines()
 								SubstrateMaterialContextDescription += FString::Printf(TEXT("\tIdx=%d Op=%s ParentIdx=%d LeftIndex=%d RightIndex=%d BSDFIdx=%d LayerDepth=%d IsTop=%d IsBot=%d BSDFType=%s SSS=%d MFP=%d F90=%d Rough2=%d Fuzz=%d Aniso=%d Glint=%d SpecularProfile=%d Eye=%d Hair=%d\n GUID=%s\n"),
 									It.Index, GetSubstrateOperatorStr(It.OperatorType), It.ParentIndex, It.LeftIndex, It.RightIndex, It.BSDFIndex, It.LayerDepth, It.bIsTop, It.bIsBottom,
 									*GetSubstrateBSDFName(It.BSDFType), 
-									It.Has(ESubstrateBsdfFeature_SSS), 
-									It.Has(ESubstrateBsdfFeature_MFPPluggedIn), 
-									It.Has(ESubstrateBsdfFeature_EdgeColor), 
-									It.Has(ESubstrateBsdfFeature_SecondRoughnessOrSimpleClearCoat), 
-									It.Has(ESubstrateBsdfFeature_Fuzz), 
-									It.Has(ESubstrateBsdfFeature_Anisotropy), 
-									It.Has(ESubstrateBsdfFeature_Glint), 
-									It.Has(ESubstrateBsdfFeature_SpecularProfile), 
-									It.Has(ESubstrateBsdfFeature_Eye), 
-									It.Has(ESubstrateBsdfFeature_Hair),
+									It.Has(ESubstrateBsdfFeature::SSS), 
+									It.Has(ESubstrateBsdfFeature::MFPPluggedIn), 
+									It.Has(ESubstrateBsdfFeature::EdgeColor), 
+									It.Has(ESubstrateBsdfFeature::SecondRoughnessOrSimpleClearCoat), 
+									It.Has(ESubstrateBsdfFeature::Fuzz), 
+									It.Has(ESubstrateBsdfFeature::Anisotropy), 
+									It.Has(ESubstrateBsdfFeature::Glint), 
+									It.Has(ESubstrateBsdfFeature::SpecularProfile), 
+									It.Has(ESubstrateBsdfFeature::Eye), 
+									It.Has(ESubstrateBsdfFeature::Hair),
 									*It.MaterialExpressionGuid.ToString());
+
+								// Aggregate all the features used within the material
+								MaterialBsdfFeatures |= ESubstrateBsdfFeature(It.BSDFFeatures);
 							}
 						}
 					}
@@ -16588,6 +16541,8 @@ void FHLSLMaterialTranslator::PrepareEnvironmentDefines()
 				ResourcesString += TEXT("*/");
 
 				SubstrateMaterialDescription += SubstrateMaterialContextDescription;
+
+				MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialBsdfFeatures = MaterialBsdfFeatures;
 
 				if (SubstrateCompilationContextIndex == ESubstrateCompilationContext::SCC_Default)
 				{
@@ -16600,6 +16555,7 @@ void FHLSLMaterialTranslator::PrepareEnvironmentDefines()
 
 		EnvironmentDefines->bSubstrateLegacyIrisNormal = EyeIrisNormalPluggedIn;
 		EnvironmentDefines->bSubstrateLegacyIrisTangent = EyeIrisTangentPluggedIn;
+		EnvironmentDefines->SubstrateMaterialBsdfFeatures = MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialBsdfFeatures;
 	}
 
 	EnvironmentDefines->bTextureSampleDebug = IsDebugTextureSampleEnabled();
@@ -16707,6 +16663,483 @@ void FHLSLMaterialTranslator::PushResultsToDDC()
 	RequestOwner.KeepAlive();
 }
 
+static FString GetSwizzleFromOffset(const FMaterialCacheLayer& Layer, EMaterialCacheAttribute Attribute, bool bIsStore)
+{
+	uint8 Offset         = GetMaterialCacheLayerAttributeSwizzleOffset(Layer, Attribute, bIsStore);
+	uint8 ComponentCount = GetMaterialCacheAttributeComponentCount(Attribute, bIsStore);
+	
+	FString Swizzle;
+	for (uint8 i = 0; i < ComponentCount; i++)
+	{
+		switch (Offset++)
+		{
+		default:
+			checkf(false, TEXT("Invalid offset"));
+			return Swizzle;
+		case 0:
+			Swizzle += TEXT("x");
+			break;
+		case 1:
+			Swizzle += TEXT("y");
+			break;
+		case 2:
+			Swizzle += TEXT("z");
+			break;
+		case 3:
+			Swizzle += TEXT("w");
+			break;
+		}
+	}
+
+	return Swizzle;
+}
+
+void FHLSLMaterialTranslator::GenerateMaterialCacheSource()
+{
+	// All templated sections
+	FString GeneratedTypes;
+	FString GeneratedCommon;
+	FString GeneratedPass;
+
+	// If there's no material cache, early out
+	if (!Material->SamplesMaterialCache() && !Material->IsDefaultMaterial())
+	{
+		MaterialSourceTemplateParams.Add({ TEXT("material_cache_types"),  GeneratedTypes });
+		MaterialSourceTemplateParams.Add({ TEXT("material_cache_common"), GeneratedCommon });
+		MaterialSourceTemplateParams.Add({ TEXT("material_cache_pass"),   GeneratedPass   });
+		return;
+	}
+
+	// Allow materials to output to the material cache without a node, such as with default materials
+	// So pack the default tag
+	if (MaterialCacheTags.IsEmpty())
+	{
+		FMaterialCacheTag Tag;
+		PackMaterialCacheAttributeLayers(DefaultMaterialCacheAttributes, Tag.Layers);
+		MaterialCacheTags.Add(FGuid(), Tag);
+	}
+
+	// Generate structures and definitions per tag (unique)
+	for (auto&& [Guid, Tag] : MaterialCacheTags)
+	{
+		// Tag_0 Tag_1...
+		FString Postfix = FString::Printf(TEXT("%d"), Tag.StackIndex);
+		
+		// struct FMaterialCacheABuffer { ... }
+		// Stores the unpacked attributes 
+		{
+			GeneratedTypes += FString::Printf(TEXT("struct FMaterialCacheABuffer_%s\n"), *Postfix);
+			GeneratedTypes += TEXT("{\n");
+			
+			GeneratedTypes += TEXT("\tfloat Weight;\n");
+			GeneratedTypes += TEXT("\tbool Clipped;\n");
+
+			// Naming counter
+			uint32 LocalCounter = 0;
+
+			// Store the individual attributes, not the layers
+			for (int32 i = 0; i < Tag.Layers.Num(); i++)
+			{
+				const FMaterialCacheLayer& Layer = Tag.Layers[i];
+				
+				for (EMaterialCacheAttribute Attribute : Layer.Attributes)
+				{
+					GeneratedTypes += FString::Printf(
+						TEXT("\tfloat%u %s;\n"),
+						GetMaterialCacheAttributeComponentCount(Attribute, false),
+						*FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(Attribute), LocalCounter++)
+					);
+				}
+			}
+			
+			GeneratedTypes += TEXT("};\n\n");
+		}
+
+		// FMaterialCacheABuffer_% DefaultMaterialCacheABuffer()
+		// Get the default ABuffer
+		{
+			GeneratedCommon += FString::Printf(TEXT("FMaterialCacheABuffer_%s DefaultMaterialCacheABuffer_%s()\n"), *Postfix, *Postfix);
+			GeneratedCommon += TEXT("{\n");
+			GeneratedCommon += FString::Printf(TEXT("\tFMaterialCacheABuffer_%s ABuffer = (FMaterialCacheABuffer_%s)0;\n"), *Postfix, *Postfix);
+			GeneratedCommon += TEXT("\tABuffer.Weight = 1.0f;\n");
+
+			// Naming counter
+			uint32 LocalCounter = 0;
+
+			for (int32 i = 0; i < Tag.Layers.Num(); i++)
+			{
+				const FMaterialCacheLayer& Layer = Tag.Layers[i];
+				
+				for (EMaterialCacheAttribute Attribute : Layer.Attributes)
+				{
+					FString DefaultValue;
+					
+					if (Attribute == EMaterialCacheAttribute::Normal)
+					{
+						DefaultValue = TEXT("float3(0, 0, 1)");
+					}
+
+					// Just use the defaulted (0)
+					if (DefaultValue.IsEmpty())
+					{
+						LocalCounter++;
+						continue;
+					}
+					
+					GeneratedCommon += FString::Printf(
+						TEXT("\tABuffer.%s = %s;\n"),
+						*FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(Attribute), LocalCounter++),
+						*DefaultValue
+					);
+				}
+			}
+			
+			GeneratedCommon += TEXT("\treturn ABuffer;\n");
+			GeneratedCommon += TEXT("}\n\n");
+		}
+
+		// FMaterialCacheABuffer_% UnpackMaterialCacheABuffer(float4 Layer0, ...)
+		// Unpack an ABuffer from its layers
+		{
+			FString ParameterStack;
+
+			// Setup parameter stack
+			// Note: Initially used arrays float4 Layers[N], however, this doesn't work cleanly with the translator when getting the parameter codes
+			for (int32 i = 0; i < Tag.Layers.Num(); i++)
+			{
+				if (i != 0)
+				{
+					ParameterStack += TEXT(", ");
+				}
+
+				ParameterStack += FString::Printf(TEXT("float4 Layer%i"), i);
+			}
+			
+			GeneratedCommon += FString::Printf(TEXT("FMaterialCacheABuffer_%s UnpackMaterialCacheABuffer_%s(%s)\n"), *Postfix, *Postfix, *ParameterStack);
+			GeneratedCommon += TEXT("{\n");
+			GeneratedCommon += FString::Printf(TEXT("\tFMaterialCacheABuffer_%s ABuffer = (FMaterialCacheABuffer_%s)0;\n"), *Postfix, *Postfix);
+
+			// Naming counter
+			uint32 LocalCounter = 0;
+
+			for (int32 i = 0; i < Tag.Layers.Num(); i++)
+			{
+				const FMaterialCacheLayer& Layer = Tag.Layers[i];
+
+				if (Layer.Identity == EMaterialCacheAttributeIdentity::None)
+				{
+					for (EMaterialCacheAttribute Attribute : Layer.Attributes)
+					{
+						FString Value = FString::Printf(TEXT("Layer%i.%s"), i, *GetSwizzleFromOffset(Layer, Attribute, true));
+						
+						switch (Attribute)
+						{
+							default:
+								break;
+							case EMaterialCacheAttribute::Normal:
+								Value = FString::Printf(TEXT("float3(%s * 2.0f - 1.0f, 1)"), *Value);
+								break;
+						}
+						
+						GeneratedCommon += FString::Printf(
+							TEXT("\tABuffer.%s = %s;\n"),
+							*FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(Attribute), LocalCounter++),
+							*Value
+						);
+					}
+				}
+				else
+				{
+					switch (Layer.Identity)
+					{
+						default:
+						{
+							checkNoEntry();
+							break;
+						}
+						case EMaterialCacheAttributeIdentity::BaseColorRoughness:
+						{
+							GeneratedCommon += FString::Printf(
+								TEXT("\tABuffer.%s = Layer%i.xyz;\n"),
+								*FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(EMaterialCacheAttribute::BaseColor), LocalCounter++),
+								i
+							);
+								
+							GeneratedCommon += FString::Printf(
+								TEXT("\tABuffer.%s = Layer%i.w;\n"),
+								*FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(EMaterialCacheAttribute::Roughness), LocalCounter++),
+								i
+							);
+							break;
+						}
+						case EMaterialCacheAttributeIdentity::NormalSpecularOpacity:
+						{
+							// TODO[MP]: Support world-space with typical Octa encoding, if precision allows
+								
+							GeneratedCommon += FString::Printf(
+								TEXT("\tABuffer.%s = float3(Layer%i.xy * 2.0f - 1.0f, 1);\n"),
+								*FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(EMaterialCacheAttribute::Normal), LocalCounter++),
+								i
+							);
+								
+							GeneratedCommon += FString::Printf(
+								TEXT("\tABuffer.%s = Layer%i.z;\n"),
+								*FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(EMaterialCacheAttribute::Specular), LocalCounter++),
+								i
+							);
+								
+							GeneratedCommon += FString::Printf(
+								TEXT("\tABuffer.%s = Layer%i.w;\n"),
+								*FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(EMaterialCacheAttribute::Opacity), LocalCounter++),
+								i
+							);
+							break;
+						}
+						case EMaterialCacheAttributeIdentity::MetallicWorldPositionOffset:
+						{
+							GeneratedCommon += FString::Printf(
+								TEXT("\tABuffer.%s = Layer%i.x;\n"),
+								*FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(EMaterialCacheAttribute::Metallic), LocalCounter++),
+								i
+							);
+								
+							GeneratedCommon += FString::Printf(
+								TEXT("\tABuffer.%s = Layer%i.yzw;\n"),
+								*FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(EMaterialCacheAttribute::WorldPosition), LocalCounter++),
+								i
+							);
+							break;
+						}
+					}
+				}
+			}
+			
+			GeneratedCommon += TEXT("\treturn ABuffer;\n");
+			GeneratedCommon += TEXT("}\n\n");
+		}
+
+		// FMaterialCacheABuffer_% GetABufferFromMaterialInputs(...)
+		// Constructs an ABuffer from the material inputs, a helper function
+		{
+			GeneratedPass += FString::Printf(TEXT("FMaterialCacheABuffer_%s GetABufferFromMaterialInputs_%s(in FPixelMaterialInputs PixelMaterialInputs)\n"), *Postfix, *Postfix);
+			GeneratedPass += TEXT("{\n");
+			
+			GeneratedPass += FString::Printf(TEXT("\tFMaterialCacheABuffer_%s ABuffer = (FMaterialCacheABuffer_%s)0;\n"), *Postfix, *Postfix);
+			GeneratedPass += TEXT("\tABuffer.Weight = 1.0f;\n");
+
+			// Naming counter
+			uint32 LocalCounter = 0;
+
+			for (int32 i = 0; i < Tag.Layers.Num(); i++)
+			{
+				const FMaterialCacheLayer& Layer = Tag.Layers[i];
+
+				for (EMaterialCacheAttribute Attribute : Layer.Attributes)
+				{
+					FString Value;
+					switch (Attribute)
+					{
+					case EMaterialCacheAttribute::BaseColor:
+						Value = TEXT("saturate(PixelMaterialInputs.BaseColor)");
+						break;
+					case EMaterialCacheAttribute::Normal:
+						Value = TEXT("normalize(PixelMaterialInputs.Normal)");
+						break;
+					case EMaterialCacheAttribute::Roughness:
+						Value = TEXT("saturate(PixelMaterialInputs.Roughness)");
+						break;
+					case EMaterialCacheAttribute::Specular:
+						Value = TEXT("saturate(PixelMaterialInputs.Specular)");
+						break;
+					case EMaterialCacheAttribute::Metallic:
+						Value = TEXT("saturate(PixelMaterialInputs.Metallic)");
+						break;
+					case EMaterialCacheAttribute::Opacity:
+					case EMaterialCacheAttribute::WorldPosition:
+					case EMaterialCacheAttribute::WorldHeight:
+					case EMaterialCacheAttribute::Mask:
+					case EMaterialCacheAttribute::Float:
+						LocalCounter++;
+						continue;
+					}
+					
+					GeneratedPass += FString::Printf(
+						TEXT("\tABuffer.%s = %s;\n"),
+						*FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(Attribute), LocalCounter++),
+						*Value
+					);
+				}
+			}
+			
+			GeneratedPass += TEXT("\treturn ABuffer;\n");
+			GeneratedPass += TEXT("}\n\n");
+		}
+
+		// FMaterialCacheABuffer_% LoadMaterialCacheABufferPixel(...)
+		// Load the material cache ABuffer from a given location
+		// ! This is only used for the actual material cache rendering, hence why the destinatioon ABuffer targets arent differentiated
+		{
+			GeneratedPass += FString::Printf(TEXT("FMaterialCacheABuffer_%s LoadMaterialCacheABufferPixel_%s(uint3 PhysicalLocation, uint2 PagePixel)\n"), *Postfix, *Postfix);
+			GeneratedPass += TEXT("{\n");
+			GeneratedPass += TEXT("\tPhysicalLocation.xy += PagePixel;\n");
+
+			FString ArgumentStack;
+
+			for (int32 i = 0; i < Tag.Layers.Num(); i++)
+			{
+				if (i != 0)
+				{
+					ArgumentStack += TEXT(", ");
+				}
+
+				ArgumentStack += FString::Printf(TEXT("MaterialCachePass.RWABuffer_%i[PhysicalLocation]"), i);
+			}
+			
+			GeneratedPass += FString::Printf(TEXT("\treturn UnpackMaterialCacheABuffer_%s(%s);\n"), *Postfix, *ArgumentStack);
+			GeneratedPass += TEXT("}\n\n");
+		}
+
+		// FMaterialCacheABuffer_% StoreMaterialCacheABufferPixel(...)
+		// Store the material cache ABuffer to a given location
+		// ! This is only used for the actual material cache rendering, hence why the destinatioon ABuffer targets arent differentiated
+		{
+			GeneratedPass += FString::Printf(TEXT("void StoreMaterialCacheABufferPixel_%s(in FMaterialCacheABuffer_%s ABuffer, uint3 PhysicalLocation, uint2 PagePixel)\n"), *Postfix, *Postfix);
+			GeneratedPass += TEXT("{\n");
+			
+			GeneratedPass += TEXT("\tPhysicalLocation.xy += PagePixel;\n");
+
+			// Naming counter
+			uint32 LocalCounter = 0;
+
+			for (int32 i = 0; i < Tag.Layers.Num(); i++)
+			{
+				const FMaterialCacheLayer& Layer = Tag.Layers[i];
+
+				GeneratedPass += FString::Printf(TEXT("\tfloat4 Layer%i = 0;\n"), i);
+
+				if (Layer.Identity == EMaterialCacheAttributeIdentity::None)
+				{
+					for (EMaterialCacheAttribute Attribute : Layer.Attributes)
+					{
+						FString Value = FString::Printf(TEXT("ABuffer.%s%u"), *GetMaterialCacheAttributeDecoration(Attribute), LocalCounter++);
+						
+						switch (Attribute)
+						{
+						default:
+							break;
+						case EMaterialCacheAttribute::Normal:
+							Value = FString::Printf(TEXT("%s.xy * 0.5f + 0.5f"), *Value);
+							break;
+						}
+						
+						GeneratedPass += FString::Printf(
+							TEXT("\tLayer%u.%s = %s;\n"),
+							i,
+							*GetSwizzleFromOffset(Layer, Attribute, true),
+							*Value
+						);
+					}
+				}
+				else
+				{
+					switch (Layer.Identity)
+					{
+						default:
+						{
+							checkNoEntry();
+							break;
+						}
+						case EMaterialCacheAttributeIdentity::BaseColorRoughness:
+						{
+							int32 BaseColorIndex = LocalCounter++;
+							int32 RoughnessIndex = LocalCounter++;
+							
+							GeneratedPass += FString::Printf(
+								TEXT("\tLayer%u = float4(ABuffer.%s, ABuffer.%s);\n"),
+								i,
+								*FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(EMaterialCacheAttribute::BaseColor), BaseColorIndex),
+								*FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(EMaterialCacheAttribute::Roughness), RoughnessIndex)
+							);
+							break;
+						}
+						case EMaterialCacheAttributeIdentity::NormalSpecularOpacity:
+						{
+							int32 NormalIndex = LocalCounter++;
+							int32 SpecularIndex = LocalCounter++;
+							int32 OpacityIndex = LocalCounter++;
+
+							// UnitVectorToOctahedron(normalize(ABuffer.%s)) * 0.5f + 0.5f
+						
+							GeneratedPass += FString::Printf(
+								TEXT("\tLayer%u = float4(ABuffer.%s.xy * 0.5f + 0.5f, ABuffer.%s, ABuffer.%s);\n"),
+								i,
+								*FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(EMaterialCacheAttribute::Normal), NormalIndex),
+								*FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(EMaterialCacheAttribute::Specular), SpecularIndex),
+								*FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(EMaterialCacheAttribute::Opacity), OpacityIndex)
+							);
+							break;
+						}
+						case EMaterialCacheAttributeIdentity::MetallicWorldPositionOffset:
+						{
+							int32 MetallicIndex = LocalCounter++;
+							int32 PositionIndex = LocalCounter++;
+							
+							GeneratedPass += FString::Printf(
+								TEXT("\tLayer%u = float4(ABuffer.%s, ABuffer.%s);\n"),
+								i,
+								*FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(EMaterialCacheAttribute::Metallic), MetallicIndex),
+								*FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(EMaterialCacheAttribute::WorldPosition), PositionIndex)
+							);
+							break;
+						}
+					}
+				}
+
+				GeneratedPass += FString::Printf(
+					TEXT("\tMaterialCachePass.RWABuffer_%i[PhysicalLocation] = Layer%u;\n"),
+					i, i
+				);
+			}
+			
+			GeneratedPass += TEXT("}\n\n");
+		}
+
+		// FMaterialCacheABuffer_% BlendMaterialCacheFixedFunctionLerp(...)
+		// Interpolates all attributes, fixed function style, of an ABuffer
+		{
+			GeneratedPass += FString::Printf(TEXT("FMaterialCacheABuffer_%s BlendMaterialCacheFixedFunctionLerp_%s(in FMaterialCacheABuffer_%s Bottom, in FMaterialCacheABuffer_%s Top, float Weight)\n"), *Postfix, *Postfix, *Postfix, *Postfix);
+			GeneratedPass += TEXT("{\n");
+			GeneratedPass += FString::Printf(TEXT("\tFMaterialCacheABuffer_%s Out = (FMaterialCacheABuffer_%s)0;\n"), *Postfix, *Postfix);
+
+			// Naming counter
+			uint32 LocalCounter = 0;
+
+			for (int32 i = 0; i < Tag.Layers.Num(); i++)
+			{
+				const FMaterialCacheLayer& Layer = Tag.Layers[i];
+
+				for (EMaterialCacheAttribute Attribute : Layer.Attributes)
+				{
+					FString Name = FString::Printf(TEXT("%s%u"), *GetMaterialCacheAttributeDecoration(Attribute), LocalCounter++);
+					
+					GeneratedPass += FString::Printf(
+						TEXT("\tOut.%s = lerp(Bottom.%s, Top.%s, Weight);\n"),
+						*Name, *Name, *Name
+					);
+				}
+			}
+			
+			GeneratedPass += TEXT("\treturn Out;\n");
+			GeneratedPass += TEXT("}\n\n");
+		}	
+	}
+
+	// Replace templated sections
+	MaterialSourceTemplateParams.Add({ TEXT("material_cache_types"),  GeneratedTypes });
+	MaterialSourceTemplateParams.Add({ TEXT("material_cache_common"), GeneratedCommon });
+	MaterialSourceTemplateParams.Add({ TEXT("material_cache_pass"),   GeneratedPass   });
+}
+
 void FHLSLMaterialTranslator::PrepareMaterialSourceStringParameters()
 {
 	MaterialSourceTemplateParams.Empty();
@@ -16714,8 +17147,8 @@ void FHLSLMaterialTranslator::PrepareMaterialSourceStringParameters()
 
 	// Assign slots to vertex interpolators
 	FString VertexInterpolatorsOffsetsDefinition;
-	TBitArray<> FinalAllocatedCoords = GetVertexInterpolatorsOffsets(VertexInterpolatorsOffsetsDefinition);
-
+	TArray<uint32> UsedTexCoordIndices;
+	TBitArray<> FinalAllocatedCoords = GetVertexInterpolatorsOffsets(VertexInterpolatorsOffsetsDefinition, UsedTexCoordIndices);
 	const uint32 NumUserVertexTexCoords = GetNumUserVertexTexCoords();
 	const uint32 NumUserTexCoords = GetNumUserTexCoords();
 	const uint32 NumCustomVectors = FMath::DivideAndRoundUp((uint32)CurrentCustomVertexInterpolatorOffset, 2u);
@@ -16855,6 +17288,11 @@ void FHLSLMaterialTranslator::PrepareMaterialSourceStringParameters()
 	// Print custom vertex shader interpolator assignments
 	FString CustomInterpolatorAssignments;
 
+	for (uint32 InterpolatorIndex : UsedTexCoordIndices)
+	{
+		CustomInterpolatorAssignments.Appendf(TEXT("\tOutTexCoords[%i] = 0.0f.xx;") HLSL_LINE_TERMINATOR, InterpolatorIndex);
+	}
+
 	for (UMaterialExpressionVertexInterpolator* Interpolator : CustomVertexInterpolators)
 	{
 		if (Interpolator->InterpolatorOffset != INDEX_NONE)
@@ -16868,19 +17306,19 @@ void FHLSLMaterialTranslator::PrepareMaterialSourceStringParameters()
 			const int32 Index = Interpolator->InterpolatorIndex;
 
 			// Note: We reference the UV define directly to avoid having to pre-accumulate UV counts before property translation
-			CustomInterpolatorAssignments += FString::Printf(TEXT("\tOutTexCoords[VERTEX_INTERPOLATOR_%i_TEXCOORDS_X].%s = VertexInterpolator%i(Parameters).x;") HLSL_LINE_TERMINATOR, Index, Swizzle[Offset % 2], Index);
+			CustomInterpolatorAssignments.Appendf(TEXT("\tOutTexCoords[VERTEX_INTERPOLATOR_%i_TEXCOORDS_X].%s = VertexInterpolator%i(Parameters).x;") HLSL_LINE_TERMINATOR, Index, Swizzle[Offset % 2], Index);
 
 			if (Type >= MCT_Float2)
 			{
-				CustomInterpolatorAssignments += FString::Printf(TEXT("\tOutTexCoords[VERTEX_INTERPOLATOR_%i_TEXCOORDS_Y].%s = VertexInterpolator%i(Parameters).y;") HLSL_LINE_TERMINATOR, Index, Swizzle[(Offset + 1) % 2], Index);
+				CustomInterpolatorAssignments.Appendf(TEXT("\tOutTexCoords[VERTEX_INTERPOLATOR_%i_TEXCOORDS_Y].%s = VertexInterpolator%i(Parameters).y;") HLSL_LINE_TERMINATOR, Index, Swizzle[(Offset + 1) % 2], Index);
 
 				if (Type >= MCT_Float3)
 				{
-					CustomInterpolatorAssignments += FString::Printf(TEXT("\tOutTexCoords[VERTEX_INTERPOLATOR_%i_TEXCOORDS_Z].%s = VertexInterpolator%i(Parameters).z;") HLSL_LINE_TERMINATOR, Index, Swizzle[(Offset + 2) % 2], Index);
+					CustomInterpolatorAssignments.Appendf(TEXT("\tOutTexCoords[VERTEX_INTERPOLATOR_%i_TEXCOORDS_Z].%s = VertexInterpolator%i(Parameters).z;") HLSL_LINE_TERMINATOR, Index, Swizzle[(Offset + 2) % 2], Index);
 
 					if (Type == MCT_Float4)
 					{
-						CustomInterpolatorAssignments += FString::Printf(TEXT("\tOutTexCoords[VERTEX_INTERPOLATOR_%i_TEXCOORDS_W].%s = VertexInterpolator%i(Parameters).w;") HLSL_LINE_TERMINATOR, Index, Swizzle[(Offset + 3) % 2], Index);
+						CustomInterpolatorAssignments.Appendf(TEXT("\tOutTexCoords[VERTEX_INTERPOLATOR_%i_TEXCOORDS_W].%s = VertexInterpolator%i(Parameters).w;") HLSL_LINE_TERMINATOR, Index, Swizzle[(Offset + 3) % 2], Index);
 					}
 				}
 			}
@@ -16907,7 +17345,7 @@ void FHLSLMaterialTranslator::PrepareMaterialSourceStringParameters()
 		MaterialSourceTemplateParams.Add({ TEXT("calc_pixel_material_inputs_analytic_derivatives_other_inputs"), PixelMembersSetupAndAssignments[CompiledPDV_Analytic] });
 	}
 
-	MaterialSourceTemplateParams.Add({ TEXT("user_scene_texture_remap"), GenerateUserSceneTextureRemapHLSLDefines(MaterialCompilationOutput) });
+	MaterialSourceTemplateParams.Add({ TEXT("user_scene_texture_remap"), UE::MaterialTranslatorUtils::GenerateUserSceneTextureRemapHLSLDefines(MaterialCompilationOutput) });
 }
 
 int32 FHLSLMaterialTranslator::SparseVolumeTexture(USparseVolumeTexture* Texture, int32& TextureReferenceIndex, EMaterialSamplerType SamplerType)

@@ -206,10 +206,10 @@ const FTextureRHIRef& FRenderTarget::GetShaderResourceTexture() const
 void FScreenshotRequest::RequestScreenshot(bool bInShowUI)
 {
 	// empty string means we'll later pick the name
-	RequestScreenshot(TEXT(""), bInShowUI, /*bAddUniqueSuffix*/ true, /*bHdrScreenshot*/ false);
+	RequestScreenshot(TEXT(""), bInShowUI, /*bAddUniqueSuffix*/ true, /*bHdrScreenshot*/ false, FIntRect());
 }
 
-void FScreenshotRequest::RequestScreenshot(const FString& InFilename, bool bInShowUI, bool bAddUniqueSuffix, bool bHdrScreenshot)
+void FScreenshotRequest::RequestScreenshot(const FString& InFilename, bool bInShowUI, bool bAddUniqueSuffix, bool bHdrScreenshot, const FIntRect& InViewRect)
 {
 	FString GeneratedFilename = InFilename;
 	CreateViewportScreenShotFilename(GeneratedFilename);
@@ -243,6 +243,7 @@ void FScreenshotRequest::RequestScreenshot(const FString& InFilename, bool bInSh
 	if (!Filename.IsEmpty())
 	{
 		bShowUI = bInShowUI;
+		ViewRect = InViewRect;
 		bIsScreenshotRequested = true;
 	}
 
@@ -261,6 +262,7 @@ void FScreenshotRequest::Reset()
 	bIsScreenshotRequested = false;
 	Filename.Empty();
 	bShowUI = false;
+	ViewRect = FIntRect();
 }
 
 void FScreenshotRequest::CreateViewportScreenShotFilename(FString& InOutFilename)
@@ -337,6 +339,7 @@ FString FScreenshotRequest::NextScreenshotName;
 bool FScreenshotRequest::bShowUI = false;
 TArray<FColor> FScreenshotRequest::HighresScreenshotMaskColorArray;
 FIntPoint FScreenshotRequest::HighresScreenshotMaskExtents;
+FIntRect FScreenshotRequest::ViewRect = FIntRect();
 
 static TAutoConsoleVariable<int32> CVarFullSizeUnitGraph(
 	TEXT("FullSizeUnitGraph"),
@@ -403,11 +406,17 @@ int32 FStatUnitData::DrawStat(FViewport* InViewport, FCanvas* InCanvas, int32 In
 			RawGPUClockFraction[GPUIndex] = GPUUsageFractions.ClockScaling;
 			GPUClockFraction[GPUIndex] = 0.9 * GPUClockFraction[GPUIndex] + 0.1 * RawGPUClockFraction[GPUIndex];
 
-			RawGPUUsageFraction[GPUIndex] = GPUUsageFractions.CurrentProcess;
+			RawGPUUsageFraction[GPUIndex] = GPUUsageFractions.CurrentProcessMHz;
 			GPUUsageFraction[GPUIndex] = 0.9 * GPUUsageFraction[GPUIndex] + 0.1 * RawGPUUsageFraction[GPUIndex];
 
-			RawGPUExternalUsageFraction[GPUIndex] = GPUUsageFractions.ExternalProcesses;
+			RawGPUMemoryUsage[GPUIndex] = GPUUsageFractions.CurrentProcessMemoryUsage;
+			GPUMemoryUsage[GPUIndex] = 0.9 * GPUMemoryUsage[GPUIndex] + 0.1 * RawGPUMemoryUsage[GPUIndex];
+
+			RawGPUExternalUsageFraction[GPUIndex] = GPUUsageFractions.ExternalProcessesMHz;
 			GPUExternalUsageFraction[GPUIndex] = 0.9 * GPUExternalUsageFraction[GPUIndex] + 0.1 * RawGPUExternalUsageFraction[GPUIndex];
+
+			RawGPUExternalMemoryUsage[GPUIndex] = GPUUsageFractions.ExternalProcessMemoryUsage;
+			GPUExternalMemoryUsage[GPUIndex] = 0.9 * GPUExternalUsageFraction[GPUIndex] + 0.1 * RawGPUExternalMemoryUsage[GPUIndex];
 		}
 	}
 
@@ -672,7 +681,7 @@ int32 FStatUnitData::DrawStat(FViewport* InViewport, FCanvas* InCanvas, int32 In
 		{
 			const int32 ColumnPerGPU = ColumnCount;
 			const bool bDisplayGPUIndexes = GNumExplicitGPUsForRendering > 1 || GVirtualMGPU;
-			const int32 GPURowCount = 1 + (GRHISupportsGPUUsage ? 3 : 0) + (bDisplayGPUIndexes ? 1 : 0);
+			const int32 GPURowCount = 1 + (GRHISupportsGPUUsage ? 5 : 0) + (bDisplayGPUIndexes ? 1 : 0);
 			const int32 GPUColumnCount = ColumnCount * GNumExplicitGPUsForRendering;
 
 			// Draw the different timings:
@@ -684,7 +693,9 @@ int32 FStatUnitData::DrawStat(FViewport* InViewport, FCanvas* InCanvas, int32 In
 				{
 					DrawRowTitle(GPURowId++, GPUColumnCount, TEXT("GPU Clock"), NoUnitGraphColor);
 					DrawRowTitle(GPURowId++, GPUColumnCount, TEXT("GPU Usage"), NoUnitGraphColor);
-					DrawRowTitle(GPURowId++, GPUColumnCount, TEXT("GPU External"), NoUnitGraphColor);
+					DrawRowTitle(GPURowId++, GPUColumnCount, TEXT("GPU Mem"), NoUnitGraphColor);
+					DrawRowTitle(GPURowId++, GPUColumnCount, TEXT("GPUExt Usage"), NoUnitGraphColor);
+					DrawRowTitle(GPURowId++, GPUColumnCount, TEXT("GPUExt Mem"), NoUnitGraphColor);
 				}
 				check(GPURowId == GPURowCount);
 			}
@@ -731,6 +742,7 @@ int32 FStatUnitData::DrawStat(FViewport* InViewport, FCanvas* InCanvas, int32 In
 				}
 				else if (GRHISupportsGPUUsage)
 				{
+					constexpr float GIGABYTE = 1024.0f * 1024.0f * 1024.0f;
 					{
 						const FColor Color = (GPUClockFraction[GPUIndex] < 0.5f) ? StatRed : ((GPUClockFraction[GPUIndex] < 0.75f) ? StatOrange : StatGreen);
 						DrawCell(
@@ -746,10 +758,24 @@ int32 FStatUnitData::DrawStat(FViewport* InViewport, FCanvas* InCanvas, int32 In
 					}
 
 					{
-						const FColor Color = (GPUExternalUsageFraction[GPUIndex] > 0.2f) ? StatRed : ((GPUExternalUsageFraction[GPUIndex] > 0.1f) ? StatOrange : StatGreen);
+						const FColor Color = (GPUMemoryUsage[GPUIndex] > GIGABYTE * 3) ? StatRed : ((GPUMemoryUsage[GPUIndex] > GIGABYTE * 2) ? StatOrange : StatGreen);
+						DrawCell(
+							GPURowId++, GPUIndex* ColumnPerGPU + AvgUnitColumnId, GPUColumnCount,
+							GetMemoryString((double)GPUMemoryUsage[GPUIndex]), Color);
+					}
+
+					{
+						const FColor Color = (GPUExternalUsageFraction[GPUIndex] > 0.5f) ? StatRed : ((GPUExternalUsageFraction[GPUIndex] > 0.25f) ? StatOrange : StatGreen);
 						DrawCell(
 							GPURowId++, GPUIndex* ColumnPerGPU + AvgUnitColumnId, GPUColumnCount,
 							FString::Printf(STATUNIT_FORMAT_PERCEMT, 100.0f * GPUExternalUsageFraction[GPUIndex]), Color);
+					}
+
+					{
+						const FColor Color = (GPUExternalMemoryUsage[GPUIndex] > GIGABYTE * 3) ? StatRed : ((GPUExternalMemoryUsage[GPUIndex] > GIGABYTE * 2) ? StatOrange : StatGreen);
+						DrawCell(
+							GPURowId++, GPUIndex* ColumnPerGPU + AvgUnitColumnId, GPUColumnCount,
+							GetMemoryString((double)GPUExternalMemoryUsage[GPUIndex]), Color);
 					}
 				}
 				check(GPURowId == GPURowCount);
@@ -1624,7 +1650,6 @@ static void ViewportEndDrawing(FRHICommandListImmediate& RHICmdList, FEndDrawing
 void FViewport::BeginRenderFrame(FRHICommandListImmediate& RHICmdList)
 {
 	check( IsInRenderingThread() );
-	RHICmdList.BeginDrawingViewport(GetViewportRHI(), FTextureRHIRef());
 	UpdateRenderTargetSurfaceRHIToCurrentBackBuffer();
 }
 
@@ -1653,49 +1678,6 @@ void FViewport::EndRenderFrame(FRHICommandListImmediate& RHICmdList, bool bPrese
 FRHIGPUMask FViewport::GetGPUMask(FRHICommandListImmediate& RHICmdList) const
 {
 	return FRHIGPUMask::FromIndex(RHIGetViewportNextPresentGPUIndex(GetViewportRHI()));
-}
-
-void APostProcessVolume::PostUnregisterAllComponents()
-{
-	// Route clear to super first.
-	Super::PostUnregisterAllComponents();
-	// World will be NULL during exit purge.
-	if (GetWorld())
-	{
-		GetWorld()->RemovePostProcessVolume(this);
-		GetWorld()->PostProcessVolumes.RemoveSingle(this);
-	}
-}
-
-void APostProcessVolume::PostRegisterAllComponents()
-{
-	// Route update to super first.
-	Super::PostRegisterAllComponents();
-	GetWorld()->InsertPostProcessVolume(this);
-}
-
-void UPostProcessComponent::OnRegister()
-{
-	Super::OnRegister();
-	GetWorld()->InsertPostProcessVolume(this);
-}
-
-void UPostProcessComponent::OnUnregister()
-{
-	Super::OnUnregister();
-	GetWorld()->RemovePostProcessVolume(this);
-}
-
-void UPostProcessComponent::Serialize(FArchive& Ar)
-{
-	Super::Serialize(Ar);
-
-	if(Ar.IsLoading())
-	{
-#if WITH_EDITORONLY_DATA
-		Settings.OnAfterLoad();
-#endif
-	}
 }
 
 /**
@@ -2700,7 +2682,7 @@ FDummyViewport::~FDummyViewport()
 	}
 }
 
-void FDummyViewport::InitRHI(FRHICommandListBase&)
+void FDummyViewport::InitRHI(FRHICommandListBase& RHICmdList)
 {
 	EPixelFormat DummyViewportFormat = bSceneHDREnabled ? GRHIHDRDisplayOutputFormat : PF_A2B10G10R10;
 	const FRHITextureCreateDesc Desc =
@@ -2710,7 +2692,7 @@ void FDummyViewport::InitRHI(FRHICommandListBase&)
 		.SetFlags(ETextureCreateFlags::RenderTargetable | ETextureCreateFlags::ShaderResource)
 		.SetInitialState(ERHIAccess::SRVMask);
 
-	RenderTargetTextureRHI = RHICreateTexture(Desc);
+	RenderTargetTextureRHI = RHICmdList.CreateTexture(Desc);
 }
 
 EDisplayColorGamut FDummyViewport::GetDisplayColorGamut() const

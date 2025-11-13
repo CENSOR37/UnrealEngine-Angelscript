@@ -8,22 +8,21 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RigVMDispatch_MakeStruct)
 #define LOCTEXT_NAMESPACE "RigVMDispatch_MakeStruct"
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_MakeStruct::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_MakeStruct::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if(Infos.IsEmpty())
+	if(CachedArgumentInfos.IsEmpty())
 	{
 		static const TArray<FRigVMTemplateArgument::ETypeCategory> Categories = {
 			FRigVMTemplateArgument::ETypeCategory_SingleScriptStructValue
 		};
 		
-		Infos.Emplace(ElementsName, ERigVMPinDirection::Input, Categories);
-		Infos.Emplace(StructName, ERigVMPinDirection::Output, Categories);
+		CachedArgumentInfos.Emplace(ElementsName, ERigVMPinDirection::Input, Categories);
+		CachedArgumentInfos.Emplace(StructName, ERigVMPinDirection::Output, Categories);
 	}
-	return Infos;
+	return CachedArgumentInfos;
 }
 
-FRigVMTemplateTypeMap FRigVMDispatch_MakeStruct::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex) const
+FRigVMTemplateTypeMap FRigVMDispatch_MakeStruct::OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const
 {
 	return {
 		{ElementsName, InTypeIndex},
@@ -94,27 +93,26 @@ FString FRigVMDispatch_MakeStruct::GetKeywords() const
 
 void FRigVMDispatch_MakeStruct::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray RigVMBranches)
 {
-	const FProperty* SourceProperty = Handles[0].GetProperty();
+	const FProperty* SourceProperty = Handles[0].GetResolvedProperty();
 	const FProperty* TargetProperty = Handles[1].GetProperty();
 	check(SourceProperty->SameType(TargetProperty));
-	const uint8* SourceMemory = Handles[0].GetData();
-	uint8* TargetMemory = Handles[1].GetData();
+	const uint8* SourceMemory = Handles[0].GetInputData();
+	uint8* TargetMemory = Handles[1].GetOutputData();
 	URigVMMemoryStorage::CopyProperty(TargetProperty, TargetMemory, SourceProperty, SourceMemory);
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_BreakStruct::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_BreakStruct::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Infos;
-	if(Infos.IsEmpty())
+	if(CachedArgumentInfos.IsEmpty())
 	{
 		static const TArray<FRigVMTemplateArgument::ETypeCategory> Categories = {
 			FRigVMTemplateArgument::ETypeCategory_SingleScriptStructValue
 		};
 
-		Infos.Emplace(StructName, ERigVMPinDirection::Input, Categories);
-		Infos.Emplace(ElementsName, ERigVMPinDirection::Output, Categories);
+		CachedArgumentInfos.Emplace(StructName, ERigVMPinDirection::Input, Categories);
+		CachedArgumentInfos.Emplace(ElementsName, ERigVMPinDirection::Output, Categories);
 	}
-	return Infos;
+	return CachedArgumentInfos;
 }
 
 #if WITH_EDITOR

@@ -23,6 +23,7 @@
 #include "ReflectionEnvironment.h"
 #include "RenderCore.h"
 #include "LocalFogVolumeRendering.h"
+#include "DistortionRendering.h"
 
 // Changing this causes a full shader recompile
 static TAutoConsoleVariable<int32> CVarMobileDisableVertexFog(
@@ -101,7 +102,7 @@ EMobileTranslucentColorTransmittanceMode MobileDefaultTranslucentColorTransmitta
 	{
 		return EMobileTranslucentColorTransmittanceMode::DUAL_SRC_BLENDING;
 	}
-	if (IsMetalMobilePlatform(Platform) || IsAndroidOpenGLESPlatform(Platform))
+	if ((IsMetalMobilePlatform(Platform) || IsAndroidOpenGLESPlatform(Platform)) && MobileAllowFramebufferFetch(Platform))
 	{
 		return EMobileTranslucentColorTransmittanceMode::PROGRAMMABLE_BLENDING;
 	}
@@ -264,9 +265,10 @@ void SetupMobileBasePassUniformParameters(
 	const FViewInfo& View, 
 	EMobileBasePass BasePass,
 	EMobileSceneTextureSetupMode SetupMode,
-	const FMobileBasePassTextures& MobileBasePassTextures,
 	FMobileBasePassUniformParameters& BasePassParameters,
-	bool bForRealtimeSkyCapture)
+	const FMobileBasePassTextures& MobileBasePassTextures,
+	bool bForRealtimeSkyCapture,
+	bool bIsRenderingDeferredBasepass)
 {
 	const FViewInfo* InstancedView = View.GetInstancedView();
 
@@ -307,35 +309,32 @@ void SetupMobileBasePassUniformParameters(
 	BasePassParameters.PreIntegratedGFSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 	BasePassParameters.EyeAdaptationBuffer = GraphBuilder.CreateSRV(GetEyeAdaptationBuffer(GraphBuilder, View));
 
-	if (SceneTextures && HasBeenProduced(SceneTextures->ScreenSpaceAO))
+	const bool bIsMobileMultiViewEnabled = View.bIsMobileMultiViewEnabled || View.Aspects.IsMobileMultiViewEnabled();
+	BasePassParameters.DBuffer = GetDBufferParameters(GraphBuilder, MobileBasePassTextures.DBufferTextures, View.GetShaderPlatform(), bIsMobileMultiViewEnabled);
+
+	// Don't bind the SSAO texture if we're rendering the deferred basepass. It's not needed and will result in additional barriers
+	if (!bIsRenderingDeferredBasepass && HasBeenProduced(MobileBasePassTextures.AmbientOcclusionTexture))
 	{
-		BasePassParameters.AmbientOcclusionTexture = SceneTextures->ScreenSpaceAO;
+		BasePassParameters.AmbientOcclusionTexture = MobileBasePassTextures.AmbientOcclusionTexture;
 	}
 	else
 	{
 		BasePassParameters.AmbientOcclusionTexture = SystemTextures.White;
 	}
-	BasePassParameters.AmbientOcclusionSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
+	BasePassParameters.AmbientOcclusionSampler = TStaticSamplerState<SF_Point, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 	BasePassParameters.AmbientOcclusionStaticFraction = FMath::Clamp(View.FinalPostProcessSettings.AmbientOcclusionStaticFraction, 0.0f, 1.0f);
 	
-	const bool bIsMobileMultiViewEnabled = View.bIsMobileMultiViewEnabled || View.Aspects.IsMobileMultiViewEnabled();
-	BasePassParameters.DBuffer = GetDBufferParameters(GraphBuilder, MobileBasePassTextures.DBufferTextures, View.GetShaderPlatform(), bIsMobileMultiViewEnabled);
-
-	const bool bMobileUsesShadowMaskTexture = MobileUsesShadowMaskTexture(View.GetShaderPlatform());
-	
-	if (bMobileUsesShadowMaskTexture && GScreenSpaceShadowMaskTextureMobileOutputs.ScreenSpaceShadowMaskTextureMobile.IsValid())
+	if (!bIsRenderingDeferredBasepass && HasBeenProduced(MobileBasePassTextures.ScreenSpaceShadowMaskTexture))
 	{
-		FRDGTextureRef ScreenShadowMaskTexture = GraphBuilder.RegisterExternalTexture(GScreenSpaceShadowMaskTextureMobileOutputs.ScreenSpaceShadowMaskTextureMobile, TEXT("ScreenSpaceShadowMaskTextureMobile"));
-		BasePassParameters.ScreenSpaceShadowMaskTexture = ScreenShadowMaskTexture;
-		BasePassParameters.ScreenSpaceShadowMaskTextureArray = ScreenShadowMaskTexture;
-		BasePassParameters.ScreenSpaceShadowMaskSampler = TStaticSamplerState<SF_Point, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
+		BasePassParameters.ScreenSpaceShadowMaskTexture = MobileBasePassTextures.ScreenSpaceShadowMaskTexture;
+		BasePassParameters.ScreenSpaceShadowMaskTextureArray = MobileBasePassTextures.ScreenSpaceShadowMaskTexture;
 	}
 	else
 	{
-		BasePassParameters.ScreenSpaceShadowMaskTexture = GSystemTextures.GetWhiteDummy(GraphBuilder);
+		BasePassParameters.ScreenSpaceShadowMaskTexture = SystemTextures.White;
 		BasePassParameters.ScreenSpaceShadowMaskTextureArray = GSystemTextures.GetDefaultTexture(GraphBuilder, ETextureDimension::Texture2DArray, PF_DepthStencil, FClearValueBinding::White);
-		BasePassParameters.ScreenSpaceShadowMaskSampler = TStaticSamplerState<SF_Point, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 	}
+	BasePassParameters.ScreenSpaceShadowMaskSampler = TStaticSamplerState<SF_Point, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 
 	FRDGBuffer* OcclusionBuffer = View.ViewState ? View.ViewState->OcclusionFeedback.GetGPUFeedbackBuffer() : nullptr;
 	if (!OcclusionBuffer)
@@ -375,6 +374,34 @@ void SetupMobileBasePassUniformParameters(
 	SetupReflectionUniformParameters(GraphBuilder, View, BasePassParameters.ReflectionsParameters);
 
 	SetupMobileSSRParameters(GraphBuilder, View, BasePassParameters.SSRParams);
+
+	BasePassParameters.SceneColorCopyTexture = SystemTextures.White;
+	BasePassParameters.SceneColorCopySampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
+	BasePassParameters.SceneDepthCopyTexture = SystemTextures.DepthDummy;
+	BasePassParameters.SceneDepthCopySampler = TStaticSamplerState<SF_Point, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
+	SetupDistortionParams(BasePassParameters.DistortionParams, View);
+
+#if WITH_DEBUG_VIEW_MODES
+	if (View.Family->UseDebugViewPS())
+	{
+		SetupDebugViewModePassUniformBufferConstants(View, BasePassParameters.DebugViewMode);
+	}
+#endif
+
+	// QuadOverdraw is a UAV so it needs to be initialized even if not used
+	FRDGTextureRef QuadOverdrawTexture = nullptr;
+
+	EDebugViewShaderMode DebugViewMode = View.Family->GetDebugViewShaderMode();
+	if ((DebugViewMode == EDebugViewShaderMode::DVSM_QuadComplexity || DebugViewMode == DVSM_ShaderComplexityContainedQuadOverhead) && SceneTextures)
+	{
+		QuadOverdrawTexture = SceneTextures->DebugAux;
+	}
+
+	if (!QuadOverdrawTexture)
+	{
+		QuadOverdrawTexture = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(FIntPoint(1, 1), PF_R32_UINT, FClearValueBinding::None, TexCreate_UAV), TEXT("DummyOverdrawUAV"));
+	}
+	BasePassParameters.QuadOverdraw = GraphBuilder.CreateUAV(QuadOverdrawTexture);
 }
 
 TRDGUniformBufferRef<FMobileBasePassUniformParameters> CreateMobileBasePassUniformBuffer(
@@ -383,26 +410,12 @@ TRDGUniformBufferRef<FMobileBasePassUniformParameters> CreateMobileBasePassUnifo
 	EMobileBasePass BasePass,
 	EMobileSceneTextureSetupMode SetupMode,
 	const FMobileBasePassTextures& MobileBasePassTextures,
-	bool bForRealtimeSkyCapture)
+	bool bForRealtimeSkyCapture,
+	bool bIsRenderingDeferredBasepass)
 {
 	FMobileBasePassUniformParameters* BasePassParameters = GraphBuilder.AllocParameters<FMobileBasePassUniformParameters>();
-	SetupMobileBasePassUniformParameters(GraphBuilder, View, BasePass, SetupMode, MobileBasePassTextures, *BasePassParameters, bForRealtimeSkyCapture);
-#if WITH_DEBUG_VIEW_MODES
-	if (View.Family->UseDebugViewPS())
-	{
-		SetupDebugViewModePassUniformBufferConstants(View, BasePassParameters->DebugViewMode);
-	}
-#endif
+	SetupMobileBasePassUniformParameters(GraphBuilder, View, BasePass, SetupMode, *BasePassParameters, MobileBasePassTextures, bForRealtimeSkyCapture, bIsRenderingDeferredBasepass);
 
-	// QuadOverdraw is a UAV so it needs to be initialized even if not used
-	const FSceneTextures* SceneTextures = View.GetSceneTexturesChecked();
-	FRDGTextureRef QuadOverdrawTexture = SceneTextures ? SceneTextures->QuadOverdraw : nullptr;
-	if (!QuadOverdrawTexture)
-	{
-		QuadOverdrawTexture = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(FIntPoint(1, 1), PF_R32_UINT, FClearValueBinding::None, TexCreate_UAV), TEXT("DummyOverdrawUAV"));
-	}
-	BasePassParameters->QuadOverdraw = GraphBuilder.CreateUAV(QuadOverdrawTexture);
-	
 	return GraphBuilder.CreateUniformBuffer(BasePassParameters);
 }
 
@@ -472,6 +485,8 @@ void SetupMobileDirectionalLightUniformParameters(
 				}
 			}
 		}
+
+		Params.ShadowedBits = GetShadowedBits(SceneView, *Light);
 	}
 }
 
@@ -603,7 +618,7 @@ void FMobileSceneRenderer::RenderMobileEditorPrimitives(FRHICommandList& RHICmdL
 		if (UseGPUScene(View.GetShaderPlatform(), FeatureLevel))
 		{
 			FRHIUniformBuffer* InstanceCullingBufferRHI = nullptr;
-			if (PlatformGPUSceneUsesUniformBufferView(View.GetShaderPlatform()))
+			if (PlatformGPUSceneUsesUniformBufferView(View.GetShaderPlatform()) && InstanceCullingDrawParams->BatchedPrimitive.GetUniformBuffer())
 			{
 				InstanceCullingBufferRHI = InstanceCullingDrawParams->BatchedPrimitive.GetUniformBuffer()->GetRHI();
 			}
@@ -628,6 +643,8 @@ void FMobileSceneRenderer::RenderMobileDebugPrimitives(FRHICommandList& RHICmdLi
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_DebugDynamicPrimitiveDrawTime);
 	SCOPED_DRAW_EVENT(RHICmdList, DynamicDebug);
 
+	if (View.DebugSimpleElementCollector.HasAnyPrimitives())
+	{
 	FMeshPassProcessorRenderState DrawRenderState;
 	DrawRenderState.SetDepthStencilAccess(FExclusiveDepthStencil::DepthWrite_StencilWrite);
 	DrawRenderState.SetBlendState(TStaticBlendState<CW_RGBA, BO_Add, BF_One, BF_One, BO_Add, BF_One, BF_One>::GetRHI());
@@ -637,5 +654,6 @@ void FMobileSceneRenderer::RenderMobileDebugPrimitives(FRHICommandList& RHICmdLi
 
 	DrawRenderState.SetDepthStencilState(TStaticDepthStencilState<true, CF_Always>::GetRHI());
 	View.DebugSimpleElementCollector.DrawBatchedElements(RHICmdList, DrawRenderState, View, EBlendModeFilter::OpaqueAndMasked, SDPG_Foreground);
+}
 }
 #endif

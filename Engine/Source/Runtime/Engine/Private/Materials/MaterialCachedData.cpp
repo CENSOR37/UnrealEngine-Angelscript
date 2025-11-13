@@ -16,10 +16,13 @@
 #include "Materials/MaterialExpressionSceneColor.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureOutput.h"
 #include "Materials/MaterialExpressionFirstPersonOutput.h"
+#include "Materials/MaterialExpressionTemporalResponsivenessOutput.h"
+#include "Materials/MaterialExpressionMotionVectorWorldOffsetOutput.h"
 #include "Materials/MaterialExpressionLandscapeGrassOutput.h"
 #include "Materials/MaterialExpressionSetMaterialAttributes.h"
 #include "Materials/MaterialExpressionMakeMaterialAttributes.h"
 #include "Materials/MaterialExpressionMaterialAttributeLayers.h"
+#include "Materials/MaterialExpressionLayerStack.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionStaticSwitchParameter.h"
 #include "Materials/MaterialExpressionStaticSwitch.h"
@@ -64,6 +67,9 @@ FMaterialCachedExpressionData::FMaterialCachedExpressionData()
 	, bHasMaterialLayers(false)
 	, bHasRuntimeVirtualTextureOutput(false)
 	, bHasFirstPersonOutput(false)
+	, bUsesTemporalResponsiveness(false)
+	, bUsesMotionVectorWorldOffset(false)
+	, bSamplesMaterialCache(false)
 	, bHasMaterialCacheOutput(false)
 	, bMaterialCacheHasNonUVDerivedExpression(false)
 	, bHasSceneColor(false)
@@ -85,6 +91,7 @@ void FMaterialCachedExpressionData::AddReferencedObjects(FReferenceCollector& Co
 	Collector.AddStableReferenceArray(&ReferencedTextures);
 	Collector.AddStableReferenceArray(&ReferencedTextureCollections);
 	Collector.AddStableReferenceArray(&GrassTypes);
+	Collector.AddStableReferenceArray(&MaterialCacheTags);
 	Collector.AddStableReferenceArray(&MaterialLayers.Layers);
 	Collector.AddStableReferenceArray(&MaterialLayers.Blends);
 	for (FMaterialFunctionInfo& FunctionInfo : FunctionInfos)
@@ -204,6 +211,8 @@ bool FMaterialCachedExpressionData::AddParameter(const FMaterialParameterInfo& P
 		case EMaterialParameterType::Scalar:
 			ScalarValues.Insert(ParameterMeta.Value.AsScalar(), Index);
 			EditorOnlyData->ScalarMinMaxValues.Insert(FVector2D(ParameterMeta.ScalarMin, ParameterMeta.ScalarMax), Index);
+			EditorOnlyData->ScalarEnumerationValues.Insert(ParameterMeta.ScalarEnumeration, Index);
+			EditorOnlyData->ScalarEnumerationIndexValues.Insert(ParameterMeta.ScalarEnumerationIndex, Index);
 			ScalarPrimitiveDataIndexValues.Insert(ParameterMeta.PrimitiveDataIndex, Index);
 			if (ParameterMeta.bUsedAsAtlasPosition)
 			{
@@ -238,6 +247,10 @@ bool FMaterialCachedExpressionData::AddParameter(const FMaterialParameterInfo& P
 		case EMaterialParameterType::TextureCollection:
 			TextureCollectionValues.Insert(ParameterMeta.Value.TextureCollection, Index);
 			OutReferencedTextureCollection = ParameterMeta.Value.TextureCollection;
+			break;
+
+		case EMaterialParameterType::ParameterCollection:
+			ParameterCollectionValues.Insert(ParameterMeta.Value.ParameterCollection, Index);
 			break;
 
 		case EMaterialParameterType::Font:
@@ -277,8 +290,16 @@ bool FMaterialCachedExpressionData::AddParameter(const FMaterialParameterInfo& P
 	{
 		auto GetEditorInfoAsText = [EditorOnlyData = EditorOnlyData](const FMaterialCachedParameterEditorInfo& InEditorInfo) -> FText
 			{
-				FString AssetPath = EditorOnlyData->AssetPaths[InEditorInfo.AssetIndex];
-				return FText::Format(LOCTEXT("ReportParameterMetaData", "group:'{0}', asset:'{1}'"), FText::FromName(InEditorInfo.Group), FText::FromString(AssetPath));
+				if (EditorOnlyData->AssetPaths.IsValidIndex(InEditorInfo.AssetIndex))
+				{
+					FString AssetPath = EditorOnlyData->AssetPaths[InEditorInfo.AssetIndex];
+					return FText::Format(LOCTEXT("ReportParameterMetaData", "group:'{0}', asset:'{1}'"), FText::FromName(InEditorInfo.Group), FText::FromString(AssetPath));
+				}
+				else
+				{
+					return FText::Format(LOCTEXT("ReportInvalidatedParameterMetaData", "group:'{0}', description:'{1}'"), FText::FromName(InEditorInfo.Group), FText::FromString(InEditorInfo.Description));
+				}
+
 			};
 
 		auto ReportError = [&GetEditorInfoAsText](const FString& InCachedValue, const FString& InValue, const FMaterialCachedParameterEditorInfo& InCachedEditorInfo, const FMaterialCachedParameterEditorInfo& InEditorInfo) -> FText
@@ -327,6 +348,14 @@ bool FMaterialCachedExpressionData::AddParameter(const FMaterialParameterInfo& P
 			if (!bSameValue)
 			{
 				OutErrorMessage = ReportError(TextureCollectionValues[Index].ToString(), TSoftObjectPtr<UTextureCollection>(ParameterMeta.Value.TextureCollection).ToString(), *PreviousEditorInfo, EditorInfo);
+			}
+			break;
+
+		case EMaterialParameterType::ParameterCollection:
+			bSameValue = ParameterCollectionValues[Index] == ParameterMeta.Value.ParameterCollection;
+			if (!bSameValue)
+			{
+				OutErrorMessage = ReportError(ParameterCollectionValues[Index].ToString(), TSoftObjectPtr<UMaterialParameterCollection>(ParameterMeta.Value.ParameterCollection).ToString(), *PreviousEditorInfo, EditorInfo);
 			}
 			break;
 
@@ -450,7 +479,9 @@ void FMaterialCachedExpressionData::UpdateForExpressions(const FMaterialCachedEx
 {
 	check(EditorOnlyData);
 	static const FGuid FirstPersonInterpolationAlphaGuid = FMaterialAttributeDefinitionMap::GetCustomAttributeID(TEXT("FirstPersonInterpolationAlpha"));
-
+	static const FGuid TemporalResponsivenessGuid = FMaterialAttributeDefinitionMap::GetCustomAttributeID(TEXT("TemporalResponsiveness"));
+	static const FGuid MotionVectorWorldOffsetGuid = FMaterialAttributeDefinitionMap::GetCustomAttributeID(TEXT("MotionVectorWorldOffset"));
+	
 	for (UMaterialExpression* Expression : Expressions)
 	{
 		if (!Expression)
@@ -601,9 +632,29 @@ void FMaterialCachedExpressionData::UpdateForExpressions(const FMaterialCachedEx
 		{
 			bHasFirstPersonOutput = true;
 		}
-		else if (Expression->IsA(UMaterialExpressionMaterialCache::StaticClass()))
+		else if (UMaterialExpressionTemporalResponsivenessOutput* TemporalResponsivenessOutputNode = Cast<UMaterialExpressionTemporalResponsivenessOutput>(Expression))
 		{
-			bHasMaterialCacheOutput = true;
+			if (TemporalResponsivenessOutputNode->Input.IsConnected())
+			{
+				bUsesTemporalResponsiveness = true;
+			}
+
+		}else if (UMaterialExpressionMotionVectorWorldOffsetOutput* MotionVectorWorldOffsetOutputNode = Cast<UMaterialExpressionMotionVectorWorldOffsetOutput>(Expression))
+		{
+			if (MotionVectorWorldOffsetOutputNode->Input.IsConnected())
+			{
+				bUsesMotionVectorWorldOffset = true;
+			}
+		}
+		else if (UMaterialExpressionMaterialCache* ExpressionCache = Cast<UMaterialExpressionMaterialCache>(Expression))
+		{
+			MaterialCacheTags.Add(ExpressionCache->Tag);
+
+			// Any cache usage allows for sampling
+			bSamplesMaterialCache = true;
+
+			// Sample expressions do not output cache data
+			bHasMaterialCacheOutput = !ExpressionCache->bIsSample;
 		}
 		else if (Expression->IsA(UMaterialExpressionSceneColor::StaticClass()))
 		{
@@ -645,6 +696,11 @@ void FMaterialCachedExpressionData::UpdateForExpressions(const FMaterialCachedEx
 			{
 				const FMaterialLayersFunctions& Layers = Context.LayerOverrides ? *Context.LayerOverrides : LayersExpression->DefaultLayers;
 				UpdateForLayerFunctions(Context, Layers);
+				if (UMaterialExpressionLayerStack* LayerStackExpression = Cast<UMaterialExpressionLayerStack>(LayersExpression))
+				{
+					LayerStackExpression->ResolveLayerInputs();
+					Layers.LayerStackCache = LayerStackExpression->GetSharedAvailableFunctionsCache();
+				}
 
 				// TODO(?) - Layers for MIs are currently duplicated here and in FStaticParameterSet
 				bHasMaterialLayers = true;
@@ -679,6 +735,14 @@ void FMaterialCachedExpressionData::UpdateForExpressions(const FMaterialCachedEx
 					if (Guid == FirstPersonInterpolationAlphaGuid)
 					{
 						bHasFirstPersonOutput = true;
+					}
+					else if (Guid == TemporalResponsivenessGuid)
+					{
+						bUsesTemporalResponsiveness = true;
+					}
+					else if (Guid == MotionVectorWorldOffsetGuid)
+					{
+						bUsesMotionVectorWorldOffset = true;
 					}
 				}
 			}
@@ -727,7 +791,7 @@ void FMaterialCachedExpressionData::UpdateForExpressions(const FMaterialCachedEx
 	{
 		for (UMaterialExpression* MaterialExpression : Expressions)
 		{
-			if (MaterialExpression && MaterialCacheIsExpressionNonUVDerived(MaterialExpression))
+			if (MaterialExpression && MaterialCacheIsExpressionNonUVDerived(MaterialExpression, MaterialCacheUVCoordinatesUsedMask))
 			{
 				bMaterialCacheHasNonUVDerivedExpression = true;
 				break;
@@ -845,6 +909,8 @@ void FMaterialCachedExpressionData::GetParameterValueByIndex(EMaterialParameterT
 		{
 			OutResult.ScalarMin = EditorOnlyData->ScalarMinMaxValues[ParameterIndex].X;
 			OutResult.ScalarMax = EditorOnlyData->ScalarMinMaxValues[ParameterIndex].Y;
+			OutResult.ScalarEnumeration = EditorOnlyData->ScalarEnumerationValues[ParameterIndex];
+			OutResult.ScalarEnumerationIndex = EditorOnlyData->ScalarEnumerationIndexValues[ParameterIndex];
 			{
 				const TSoftObjectPtr<UCurveLinearColor>& Curve = EditorOnlyData->ScalarCurveValues[ParameterIndex];
 				const TSoftObjectPtr<UCurveLinearColorAtlas>& Atlas = EditorOnlyData->ScalarCurveAtlasValues[ParameterIndex];
@@ -883,6 +949,9 @@ void FMaterialCachedExpressionData::GetParameterValueByIndex(EMaterialParameterT
 		break;
 	case EMaterialParameterType::TextureCollection:
 		OutResult.Value = TextureCollectionValues[ParameterIndex].LoadSynchronous();
+		break;
+	case EMaterialParameterType::ParameterCollection:
+		OutResult.Value = ParameterCollectionValues[ParameterIndex].LoadSynchronous();
 		break;
 	case EMaterialParameterType::RuntimeVirtualTexture:
 		OutResult.Value = RuntimeVirtualTextureValues[ParameterIndex].LoadSynchronous();

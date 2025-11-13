@@ -12,7 +12,10 @@
 #include "StaticMeshAttributes.h"
 #include "WorldPartition/HLOD/HLODBuilder.h"
 #include "WorldPartition/HLOD/HLODDestruction.h"
+#include "WorldPartition/HLOD/HLODInstancedStaticMeshComponent.h"
 #include "WorldPartition/HLOD/DestructibleHLODComponent.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(HLODModifierMeshDestruction)
 
 
 UWorldPartitionHLODModifierMeshDestruction::UWorldPartitionHLODModifierMeshDestruction(const FObjectInitializer& ObjectInitializer)
@@ -33,12 +36,10 @@ bool UWorldPartitionHLODModifierMeshDestruction::CanModifyHLOD(TSubclassOf<UHLOD
 class FDestructionMeshMergeExtension : public IMeshMergeExtension
 {
 public:
-	const FHLODBuildContext& HLODBuildContext;
+	TArray<FName> DestructibleActors;
+	UMaterialInterface* DestructibleMaterial = nullptr;
 
-	TArray<AActor*> DestructibleActors;
-	UMaterialInterface* DestructibleMaterial;
-
-	FDestructionMeshMergeExtension(const FHLODBuildContext& InHLODBuildContext) : HLODBuildContext(InHLODBuildContext)
+	FDestructionMeshMergeExtension()
 	{
 		FModuleManager::LoadModuleChecked<IMeshMergeModule>("MeshMergeUtilities").GetUtilities().RegisterExtension(this);
 	}
@@ -52,26 +53,6 @@ public:
 	{
 		check(DestructibleActors.IsEmpty());
 
-		// Create component to actor map & compute components to wedges offsets.
-		TMap<uint32, uint32> ComponentToActorIndex;
-		TArray<uint32> ComponentToWedgeOffsets;
-		ComponentToWedgeOffsets.SetNumZeroed(MergedComponents.Num());
-
-		for (int32 ComponentIndex = 0; ComponentIndex < MergedComponents.Num(); ++ComponentIndex)
-		{
-			ComponentToWedgeOffsets[ComponentIndex] = DataTracker.GetComponentToWedgeMappng(ComponentIndex, /*LODIndex=*/0);
-
-			UStaticMeshComponent* StaticMeshComponent = MergedComponents[ComponentIndex];
-			if (AActor* Actor = StaticMeshComponent->GetOwner())
-			{
-				if (Actor->Implements<UWorldPartitionDestructibleInHLODInterface>())
-				{
-					uint32 ActorIndex = DestructibleActors.AddUnique(Actor);
-					ComponentToActorIndex.Add(ComponentIndex, ActorIndex);
-				}
-			}
-		}
-
 		// Clear vertex colors
 		FMeshDescription& MergedMesh = MergedMeshLODs[0];
 		TVertexInstanceAttributesRef<FVector4f> VertexInstanceColors = MergedMesh.VertexInstanceAttributes().GetAttributesRef<FVector4f>(MeshAttribute::VertexInstance::Color);
@@ -80,23 +61,44 @@ public:
 			VertexInstanceColors[VertexInstanceID] = FVector4f(0.0f, 0.0f, 0.0f, 0.0f);
 		}
 
-		// Store actor index + 1 in the wedge colors for each part of the merged mesh
+		const uint32 MergedMeshVertexInstancesNum = MergedMesh.VertexInstances().Num();
+
 		for (int32 ComponentIndex = 0; ComponentIndex < MergedComponents.Num(); ++ComponentIndex)
 		{
-			const uint32 ComponentStart = ComponentToWedgeOffsets[ComponentIndex];
-			const uint32 ComponentEnd = ComponentToWedgeOffsets.IsValidIndex(ComponentIndex + 1) ? ComponentToWedgeOffsets[ComponentIndex + 1] : MergedMesh.VertexInstances().Num();
-			FColor ActorColor = FColor::Black;
-
-			const uint32* ActorIndex = ComponentToActorIndex.Find(ComponentIndex);
-			if (ActorIndex)
+			// Start index
+			const uint32 ComponentVertexColorIndexStart = DataTracker.GetComponentToWedgeMappng(ComponentIndex, /*LODIndex=*/0);
+			if (ComponentVertexColorIndexStart == INDEX_NONE)
 			{
-				ActorColor.DWColor() = *ActorIndex + 1;
+				continue;
 			}
 
-			for (uint32 Index = ComponentStart; Index < ComponentEnd; ++Index)
+			// End index
+			uint32 ComponentVertexColorIndexEnd = MergedMeshVertexInstancesNum;
+			for (int32 NextComponentIndex = ComponentIndex + 1; NextComponentIndex < MergedComponents.Num(); ++NextComponentIndex)
 			{
-				FVertexInstanceID VertexInstanceID(Index);
-				VertexInstanceColors[FVertexInstanceID(Index)] = FLinearColor(ActorColor);
+				// Skip invalid entries
+				uint32 NextComponentVertexColorIndexStart = DataTracker.GetComponentToWedgeMappng(NextComponentIndex, /*LODIndex=*/0);
+				if (NextComponentVertexColorIndexStart != INDEX_NONE)
+				{
+					ComponentVertexColorIndexEnd = NextComponentVertexColorIndexStart;
+					break;
+				}
+			}
+
+			FColor ActorColor = FColor::Black;
+			UStaticMeshComponent* StaticMeshComponent = MergedComponents[ComponentIndex];
+			if (AActor* Actor = StaticMeshComponent->GetOwner())
+			{
+				if (Actor->Implements<UWorldPartitionDestructibleInHLODInterface>())
+				{
+					uint32 ActorIndex = DestructibleActors.AddUnique(Actor->GetFName());
+					ActorColor.DWColor() = ActorIndex + 1;
+				}
+			}
+
+			for (uint32 ComponentVertexColorIndex = ComponentVertexColorIndexStart; ComponentVertexColorIndex < ComponentVertexColorIndexEnd; ++ComponentVertexColorIndex)
+			{
+				VertexInstanceColors[FVertexInstanceID(ComponentVertexColorIndex)] = FLinearColor(ActorColor);
 			}
 		}
 	}
@@ -137,38 +139,159 @@ public:
 			DestructibleMaterial = Instance;
 		}
 	}
-
-	UWorldPartitionDestructibleHLODMeshComponent* GetDestructibleHLODComponent()
-	{
-		UWorldPartitionDestructibleHLODMeshComponent* Component = nullptr;
-
-		if (!DestructibleActors.IsEmpty())
-		{
-			Component = NewObject<UWorldPartitionDestructibleHLODMeshComponent>();
-			Component->SetIsReplicated(true);
-			Component->SetWorldLocation(HLODBuildContext.WorldPosition);
-			TArray<FName> DestructibleActorsNames;
-			Algo::Transform(DestructibleActors, DestructibleActorsNames, [](AActor* Actor) { return Actor->GetFName(); });
-			Component->SetDestructibleActors(DestructibleActorsNames);
-			Component->SetDestructibleHLODMaterial(DestructibleMaterial);
-		}
-
-		return Component;
-	}
 };
 
 void UWorldPartitionHLODModifierMeshDestruction::BeginHLODBuild(const FHLODBuildContext& InHLODBuildContext)
 {
-	DestructionMeshMergeExtension = new FDestructionMeshMergeExtension(InHLODBuildContext);
+	CachedWorldPosition = InHLODBuildContext.WorldPosition;
+
+	DestructionMeshMergeExtension = MakeUnique<FDestructionMeshMergeExtension>();
 }
 
 void UWorldPartitionHLODModifierMeshDestruction::EndHLODBuild(TArray<UActorComponent*>& InOutComponents)
 {
-	UWorldPartitionDestructibleHLODMeshComponent* DestructibleHLODComponent = DestructionMeshMergeExtension->GetDestructibleHLODComponent();
-	if (DestructibleHLODComponent)
+	UMaterialInterface* DestructibleMaterial = DestructionMeshMergeExtension->DestructibleMaterial;
+	TArray<FName> DestructibleActors = DestructionMeshMergeExtension->DestructibleActors;
+	FHLODInstancingPackedMappingData PackedISMData;
+
+	TArray<UHLODInstancedStaticMeshComponent*> HLODISMCs;
+	Algo::TransformIf(InOutComponents, HLODISMCs, [](UActorComponent* InComponent) { return InComponent->IsA<UHLODInstancedStaticMeshComponent>(); }, [](UActorComponent* InComponent) { return CastChecked<UHLODInstancedStaticMeshComponent>(InComponent); });
+	
+	if (!HLODISMCs.IsEmpty())
 	{
+		struct FISMActorMapping
+		{
+			uint32	ActorIndex;			// Index of the source actor in the DestructibleActors array
+			uint32	ComponentIndex;		// Index of the HLOD component in the HLODISMCs array
+			uint32	InstancingStart;	// Start of the range of instances associated with ActorIndex in the HLOD component
+			uint32	InstancingCount;	// Number of instances associated with ActorIndex in the HLOD component
+		};
+		TArray<FISMActorMapping> ISMActorMapping;
+
+		TArray<UHLODInstancedStaticMeshComponent*> DestructibleHLODISMCs;
+
+		// Build the full ISM to actor mapping by retrieving the mapping data from the UHLODInstancedStaticMeshComponent components
+		for (UHLODInstancedStaticMeshComponent* Component : HLODISMCs)
+		{
+			for (const FISMComponentBatcher::FComponentToInstancesMapping& ComponentToInstancesMapping : Component->GetSourceComponentsToInstancesMap())
+			{
+				const UActorComponent* SourceComponent = ComponentToInstancesMapping.Component;
+				const AActor* SourceActor = SourceComponent->GetOwner();
+				if (SourceActor->Implements<UWorldPartitionDestructibleInHLODInterface>())
+				{
+					// Add component to the destructible HLOD ISMC array if it wasn't already added
+					if (DestructibleHLODISMCs.IsEmpty() || DestructibleHLODISMCs.Last() != Component)
+					{
+						DestructibleHLODISMCs.Add(Component);
+					}
+
+					uint32 ActorIndex = DestructibleActors.AddUnique(SourceActor->GetFName());
+					ISMActorMapping.Emplace(ActorIndex, DestructibleHLODISMCs.Num() - 1, ComponentToInstancesMapping.InstancesStart, ComponentToInstancesMapping.InstancesCount);
+				}
+			}
+		}
+
+		// Sort entries by ActorIndex -> ComponentIndex -> InstancingStart
+		ISMActorMapping.Sort([](const FISMActorMapping& A, const FISMActorMapping& B)
+		{
+			if (A.ActorIndex != B.ActorIndex)
+			{
+				return A.ActorIndex < B.ActorIndex;
+			}
+
+			if (A.ComponentIndex != B.ComponentIndex)
+			{
+				return A.ComponentIndex < B.ComponentIndex;
+			}
+
+			check(A.InstancingStart != B.InstancingStart);
+			return A.InstancingStart < B.InstancingStart;
+		});
+
+		// Fold entries with the same ActorIndex and ComponentIndex, and adjust the InstancingStart & InstancingCount
+		if (!ISMActorMapping.IsEmpty())
+		{
+			int32 Write = 0; // index of the current output slot
+
+			for (int32 Read = 1; Read < ISMActorMapping.Num(); ++Read)
+			{
+				FISMActorMapping& Current = ISMActorMapping[Write];
+				const FISMActorMapping& Next = ISMActorMapping[Read];
+
+				const bool bSameActorAndComp =
+					(Current.ActorIndex == Next.ActorIndex) &&
+					(Current.ComponentIndex == Next.ComponentIndex);
+
+				// "Consecutive" means Next begins exactly where Cur ends.
+				const bool bConsecutive =
+					bSameActorAndComp &&
+					(Next.InstancingStart == Current.InstancingStart + Current.InstancingCount);
+
+				if (bConsecutive)
+				{
+					// Extend current run
+					Current.InstancingCount += Next.InstancingCount;
+				}
+				else
+				{
+					// Start a new run
+					++Write;
+					if (Write != Read)
+					{
+						ISMActorMapping[Write] = Next;
+					}
+				}
+			}
+
+			// Trim the array to only contain the elements we've written
+			ISMActorMapping.SetNum(Write + 1, EAllowShrinking::No);
+		}
+
+		PackedISMData.ISMCs = DestructibleHLODISMCs;
+
+		// Build the optimal representation of those mapping into our FHLODInstancingPackedMappingData structure
+		int32 CurrentIndex = 0;
+		while (CurrentIndex < ISMActorMapping.Num())
+		{
+			uint32 CurrentActorIndex = ISMActorMapping[CurrentIndex].ActorIndex;
+			uint32 ConsecutiveCount = 1;
+			while (CurrentIndex + ConsecutiveCount < (uint32)ISMActorMapping.Num() && ISMActorMapping[CurrentIndex + ConsecutiveCount].ActorIndex == CurrentActorIndex)
+			{
+				ConsecutiveCount++;
+			}
+
+			// If we have a single component for that actor, we can store the mapping inline in the FActorInstanceMappingsRef structure
+			if (ConsecutiveCount == 1)
+			{
+				const FISMActorMapping& Mapping = ISMActorMapping[CurrentIndex];
+				PackedISMData.PerActorMappingData.Emplace(CurrentActorIndex, FActorInstanceMappingsRef::MakeMappingInline(Mapping.ComponentIndex, Mapping.InstancingStart, Mapping.InstancingCount));
+			}
+			else
+			{
+				// We have multiple entries, data will be stored in multiple FComponentInstanceMapping entries
+				PackedISMData.PerActorMappingData.Emplace(CurrentActorIndex, FActorInstanceMappingsRef::MakeMappingRange(PackedISMData.ComponentsMapping.Num(), ConsecutiveCount));
+
+				for (uint32 ComponentMappingIndex = 0; ComponentMappingIndex < ConsecutiveCount; ComponentMappingIndex++)
+				{
+					const FISMActorMapping& ComponentMapping = ISMActorMapping[CurrentIndex + ComponentMappingIndex];
+					PackedISMData.ComponentsMapping.Emplace(FComponentInstanceMapping::Make(ComponentMapping.ComponentIndex, ComponentMapping.InstancingStart, ComponentMapping.InstancingCount));
+				}
+			}
+
+			CurrentIndex += ConsecutiveCount;
+		}
+	}
+
+	if (!DestructibleActors.IsEmpty())
+	{
+		UWorldPartitionDestructibleHLODComponent* DestructibleHLODComponent = NewObject<UWorldPartitionDestructibleHLODComponent>();
+		DestructibleHLODComponent->SetIsReplicated(true);
+		DestructibleHLODComponent->SetWorldLocation(CachedWorldPosition);
+		DestructibleHLODComponent->SetDestructibleActors(DestructibleActors);
+		DestructibleHLODComponent->SetDestructibleHLODMaterial(DestructibleMaterial);
+		DestructibleHLODComponent->SetHLODInstancingPackedMappingData(MoveTemp(PackedISMData));
 		InOutComponents.Add(DestructibleHLODComponent);
 	}
 
-	delete DestructionMeshMergeExtension;
+	DestructionMeshMergeExtension.Reset();
 }

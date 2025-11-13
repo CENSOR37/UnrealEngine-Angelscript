@@ -8,6 +8,7 @@
 #include "Misc/MessageDialog.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/LinkerLoad.h"
+#include "UObject/FortniteMainBranchObjectVersion.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
 #include "Internationalization/LocKeyFuncs.h"
 #include "UObject/NaniteResearchStreamObjectVersion.h"
@@ -15,6 +16,7 @@
 #include "UObject/UObjectAnnotation.h"
 #include "RenderUtils.h"
 #include "UObject/UObjectIterator.h"
+#include "UObject/Package.h"
 #include "SubstrateDefinitions.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Engine/Engine.h"
@@ -22,15 +24,18 @@
 #include "DataDrivenShaderPlatformInfo.h"
 #include "MaterialDomain.h"
 #include "MaterialShared.h"
+#include "MaterialSharedPrivate.h"
 #include "Materials/HLSLMaterialTranslator.h"
 #include "Materials/MaterialAttributeDefinitionMap.h"
-#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionMaterialAttributeLayers.h"
+#include "Materials/MaterialExpressionLayerStack.h"
+#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialFunctionMaterialLayer.h"
 #include "Materials/MaterialFunctionMaterialLayerBlend.h"
 #include "Materials/MaterialFunctionInstance.h"
 #include "Materials/MaterialInstanceSupport.h"
+#include "Materials/MaterialParameterCollection.h"
 #include "Engine/TextureCube.h"
 #include "Engine/Texture2DArray.h"
 #include "Engine/TextureCubeArray.h"
@@ -42,6 +47,8 @@
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
 #include "ProfilingDebugging/LoadTimeTracker.h"
 #include "ColorManagement/ColorSpace.h"
+#include "Containers/Array.h"
+#include "Logging/StructuredLog.h"
 
 #include "Materials/MaterialExpressionAbs.h"
 #include "Materials/MaterialExpressionAbsorptionMediumMaterialOutput.h"
@@ -60,6 +67,7 @@
 #include "Materials/MaterialExpressionBentNormalCustomOutput.h"
 #include "Materials/MaterialExpressionBindlessSwitch.h"
 #include "Materials/MaterialExpressionBlackBody.h"
+#include "Materials/MaterialExpressionBlend.h"
 #include "Materials/MaterialExpressionBlendMaterialAttributes.h"
 #include "Materials/MaterialExpressionBreakMaterialAttributes.h"
 #include "Materials/MaterialExpressionBumpOffset.h"
@@ -147,7 +155,6 @@
 #include "Materials/MaterialExpressionLogarithm10.h"
 #include "Materials/MaterialExpressionMakeMaterialAttributes.h"
 #include "Materials/MaterialExpressionMax.h"
-#include "Materials/MaterialExpressionMaterialAttributeLayers.h"
 #include "Materials/MaterialExpressionMaterialProxyReplace.h"
 #include "Materials/MaterialExpressionMin.h"
 #include "Materials/MaterialExpressionModulo.h"
@@ -302,12 +309,16 @@
 #include "Materials/MaterialExternalCodeRegistry.h"
 #include "Materials/MaterialExpressionRecordTextureStreamingInfo.h"
 #include "Materials/MaterialExpressionOperator.h"
+#include "Materials/MaterialExpressionAggregate.h"
+#include "Materials/MaterialExpressionTemporalResponsivenessOutput.h"
+#include "Materials/MaterialExpressionMotionVectorWorldOffsetOutput.h"
 #include "EditorSupportDelegates.h"
 #if WITH_EDITOR
 #include "MaterialGraph/MaterialGraphNode_Comment.h"
 #include "MaterialGraph/MaterialGraphNode_Composite.h"
 #include "MaterialEditor/MaterialNodes/SGraphNodeMaterialBase.h"
 #include "MaterialEditor/MaterialNodes/SGraphNodeMaterialConvert.h"
+#include "Editor/MaterialEditor/Public/FindInMaterial.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "MaterialGraph/MaterialGraphSchema.h"
@@ -341,6 +352,54 @@ FUObjectAnnotationSparseBool GMaterialFunctionsThatNeedFeatureLevelSM6Fix;
 
 static const TCHAR* CPD_UI_ErrorMessage = TEXT("Custom Primitive Data can't be used with the UI material domain.");
 #endif // #if WITH_EDITOR
+
+// Helper functions to handle determinism during cooking
+namespace CookDeterminism
+{
+	// Used to ensure that same object can get different values for different fields
+	enum class ESeed : uint32
+	{
+		Expression = 0,
+		Parameter,
+		InterfaceInit,
+		InterfaceDuplicate,
+		InterfacePostLoad,
+		Compile,
+		FunctionInput,
+		FunctionOutput,
+		RerouteVariable,
+		RerouteColor,
+	};
+
+	FLinearColor MakeRandomColor(FStringView Str, ESeed Seed)
+	{
+		if (IsRunningCookCommandlet())
+		{
+			uint32 Hue = 157 * (GetTypeHash(Str) + static_cast<uint32>(Seed));
+			return FLinearColor::MakeFromHSV8((uint8)Hue, 255, 255);
+		}
+
+		return FLinearColor::MakeRandomColor();
+	}
+
+	FGuid NewGuid(FStringView Str, ESeed Seed)
+	{
+		if (IsRunningCookCommandlet())
+		{
+			return FGuid::NewDeterministicGuid(Str, static_cast<uint64>(Seed));
+		}
+
+		return FGuid::NewGuid();
+	}
+
+	void LogWarningIfCooking(FStringView Message)
+	{
+		if (IsRunningCookCommandlet())
+		{
+			UE_LOGFMT(LogMaterial, Warning, "Non-determinism in material cooking: {Str}", Message);
+		}
+	}
+};
 
 /** Returns whether the given expression class is allowed. */
 bool IsAllowedExpressionType(const UClass* Class, const bool bMaterialFunction)
@@ -388,34 +447,44 @@ void ConvertToMultilineToolTip(const FString& InToolTip, const int32 TargetLineL
 	}
 }
 
-void GetMaterialValueTypeDescriptions(const uint32 MaterialValueType, TArray<FText>& OutDescriptions)
+extern ENGINE_API void GetMaterialValueTypeDescriptions(const uint32 MaterialValueType, TArray<FText>& OutDescriptions)
+{
+	return GetMaterialValueTypeDescriptions(static_cast<EMaterialValueType>(MaterialValueType), OutDescriptions);
+}
+
+extern ENGINE_API void GetMaterialValueTypeDescriptions(const EMaterialValueType MaterialValueType, TArray<FText>& OutDescriptions)
 {
 	// Get exact float type if possible
-	uint32 MaskedFloatType = MaterialValueType & MCT_Float;
+	EMaterialValueType MaskedFloatType = static_cast<EMaterialValueType>(MaterialValueType & MCT_Float);
 	if (MaskedFloatType)
 	{
 		switch (MaskedFloatType)
 		{
 			case MCT_Float:
-			case MCT_Float1:
-				OutDescriptions.Add(LOCTEXT("Float", "Float"));
-				break;
-			case MCT_Float2:
-				OutDescriptions.Add(LOCTEXT("Float2", "Float 2"));
-				break;
-			case MCT_Float3:
-				OutDescriptions.Add(LOCTEXT("Float3", "Float 3"));
-				break;
-			case MCT_Float4:
-				OutDescriptions.Add(LOCTEXT("Float4", "Float 4"));
-				break;
-			default:
-				break;
+			case MCT_Float1: OutDescriptions.Add(LOCTEXT("Float", "Float")); break;
+			case MCT_Float2: OutDescriptions.Add(LOCTEXT("Float2", "Float 2")); break;
+			case MCT_Float3: OutDescriptions.Add(LOCTEXT("Float3", "Float 3")); break;
+			case MCT_Float4: OutDescriptions.Add(LOCTEXT("Float4", "Float 4")); break;
+			default: break;
 		}
 	}
 
+	// Get exact int type if possible
+	EMaterialValueType MaskedUIntType = static_cast<EMaterialValueType>(MaterialValueType & MCT_UInt);
+	if (MaskedUIntType)
+	{
+		switch (MaskedUIntType)
+		{
+			case MCT_UInt:
+			case MCT_UInt1: OutDescriptions.Add(LOCTEXT("UInt", "UInt")); break;
+			case MCT_UInt2: OutDescriptions.Add(LOCTEXT("UInt2", "UInt 2")); break;
+			case MCT_UInt3: OutDescriptions.Add(LOCTEXT("UInt3", "UInt 3")); break;
+			case MCT_UInt4: OutDescriptions.Add(LOCTEXT("UInt4", "UInt 4")); break;
+			default: break;
+		}
+	}
 	// Get exact texture type if possible
-	uint32 MaskedTextureType = MaterialValueType & MCT_Texture;
+	EMaterialValueType MaskedTextureType = static_cast<EMaterialValueType>(MaterialValueType & MCT_Texture);
 	if (MaskedTextureType)
 	{
 		switch (MaskedTextureType)
@@ -453,11 +522,18 @@ void GetMaterialValueTypeDescriptions(const uint32 MaterialValueType, TArray<FTe
 		OutDescriptions.Add(LOCTEXT("ShadingModel", "Shading Model"));
 	if (MaterialValueType & MCT_Substrate)
 		OutDescriptions.Add(LOCTEXT("Substrate", "Substrate Material"));
+	if (MaterialValueType & MCT_TextureCollection)
+		OutDescriptions.Add(LOCTEXT("TextureCollection", "Texture Collection"));
 	if (MaterialValueType & MCT_Unknown)
 		OutDescriptions.Add(LOCTEXT("Unknown", "Unknown"));
 }
 
 bool CanConnectMaterialValueTypes(const uint32 InputType, const uint32 OutputType)
+{
+	return CanConnectMaterialValueTypes(static_cast<EMaterialValueType>(InputType), static_cast<EMaterialValueType>(OutputType));
+}
+
+bool CanConnectMaterialValueTypes(const EMaterialValueType InputType, const EMaterialValueType OutputType)
 {
 	if ((InputType & MCT_Execution) || (OutputType & MCT_Execution))
 	{
@@ -679,28 +755,6 @@ int32 CompileSubstrateBlendFunction(FMaterialCompiler* Compiler, const int32 A, 
 	return INDEX_NONE;
 }
 
-extern EWorldPositionIncludedOffsets GetWorldPositionTypeWithOrigin(EPositionOrigin PositionOrigin, bool IncludeOffsets = true)
-{
-	switch (PositionOrigin)
-	{
-	case EPositionOrigin::Absolute: return IncludeOffsets ? WPT_Default : WPT_ExcludeAllShaderOffsets;
-	case EPositionOrigin::CameraRelative: return IncludeOffsets ? WPT_CameraRelative : WPT_CameraRelativeNoOffsets;
-	default: checkNoEntry();
-	}
-	return WPT_Default;
-}
-
-extern FName GetWorldPositionInputName(EPositionOrigin PositionOrigin)
-{
-	switch (PositionOrigin)
-	{
-	case EPositionOrigin::CameraRelative: return TEXT("Translated World Position");
-	case EPositionOrigin::Absolute: return TEXT("World Position");
-	default: checkNoEntry();
-	}
-	return FName();
-}
-
 void FMaterialExpressionCollection::AddExpression(UMaterialExpression* InExpression)
 {
 	Expressions.AddUnique(InExpression);
@@ -736,8 +790,6 @@ UMaterialExpression::UMaterialExpression(const FObjectInitializer& ObjectInitial
 {
 #if WITH_EDITORONLY_DATA
 	Outputs.Add(FExpressionOutput(TEXT("")));
-
-	NumExecutionInputs = 0;
 
 	bShowInputs = true;
 	bShowOutputs = true;
@@ -781,6 +833,16 @@ FString UMaterialExpression::GetAssetPathName() const
 }
 
 #if WITH_EDITOR
+
+int32 UMaterialExpression::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+{
+	if (GetClass()->HasMetaData("NewMaterialTranslator"))
+	{
+		Compiler->Errorf(TEXT("Unsupported expression '%s'."), *GetName());
+	}
+	return INDEX_NONE;
+}
+
 void UMaterialExpression::CopyMaterialExpressions(const TArray<UMaterialExpression*>& SrcExpressions, const TArray<UMaterialExpressionComment*>& SrcExpressionComments, 
 	UMaterial* Material, UMaterialFunction* EditFunction, TArray<UMaterialExpression*>& OutNewExpressions, TArray<UMaterialExpression*>& OutNewComments)
 {
@@ -917,9 +979,12 @@ void UMaterialExpression::PostInitProperties()
 {
 	Super::PostInitProperties();
 
-	UpdateParameterGuid(false, false);
+	if (!IsTemplate())
+	{
+		UpdateParameterGuid(false, false);
 	
-	UpdateMaterialExpressionGuid(false, false);
+		UpdateMaterialExpressionGuid(false, false);
+	}
 }
 
 void UMaterialExpression::PostLoad()
@@ -1684,6 +1749,7 @@ bool UMaterialExpression::CanEditChange(const FProperty* InProperty) const
 			if (!EditConditionPropertyName.IsEmpty())
 			{
 				FBoolProperty* EditConditionProperty = FindFProperty<FBoolProperty>(GetClass(), *EditConditionPropertyName);
+				if (EditConditionProperty)
 				{
 					bIsEditable = *EditConditionProperty->ContainerPtrToValuePtr<bool>(this);
 				}
@@ -1698,7 +1764,6 @@ TArray<FExpressionOutput>& UMaterialExpression::GetOutputs()
 {
 	return Outputs;
 }
-
 
 TArrayView<FExpressionInput*> UMaterialExpression::GetInputsView()
 {
@@ -1981,6 +2046,12 @@ bool UMaterialExpression::MatchesSearchQuery( const TCHAR* SearchQuery )
 	return Desc.Contains(SearchQuery);
 }
 
+bool UMaterialExpression::DeepSearchQuery(const TCHAR* SearchQuery, TSharedPtr<FFindInMaterialResult> SearchResult)
+{
+	//Unlike the matches call above, we always want to check the expression names in a deep search.
+	return GetName().Contains(SearchQuery) || MatchesSearchQuery(SearchQuery);
+}
+
 bool UMaterialExpression::IsExpressionConnected( FExpressionInput* Input, int32 OutputIndex )
 {
 	return Input->OutputIndex == OutputIndex && Input->Expression == this;
@@ -2005,22 +2076,13 @@ void UMaterialExpression::ConnectExpression( FExpressionInput* Input, int32 Outp
 void UMaterialExpression::UpdateMaterialExpressionGuid(bool bForceGeneration, bool bAllowMarkingPackageDirty)
 {
 	// If we are in the editor, and we don't have a valid GUID yet, generate one.
-	if (GIsEditor && !FApp::IsGame())
+	if (GIsEditor && !IsRunningGame() && !GetPackage()->HasAnyPackageFlags(PKG_PlayInEditor))
 	{
 		FGuid& Guid = GetMaterialExpressionId();
 
 		if (bForceGeneration || !Guid.IsValid())
 		{
-			if (IsRunningCookCommandlet())
-			{
-				// Prevent indeterminism in the cook by constructing the guid deterministically
-				constexpr int64 MaterialExpressionGuidDeterminismSeed = 0;
-				Guid = FGuid::NewDeterministicGuid(GetPathName(), MaterialExpressionGuidDeterminismSeed);
-			}
-			else
-			{
-				Guid = FGuid::NewGuid();
-			}
+			Guid = CookDeterminism::NewGuid(GetPathName(), CookDeterminism::ESeed::Expression);
 
 			if (bAllowMarkingPackageDirty)
 			{
@@ -2036,22 +2098,18 @@ void UMaterialExpression::UpdateParameterGuid(bool bForceGeneration, bool bAllow
 	if (bIsParameterExpression)
 	{
 		// If we are in the editor, and we don't have a valid GUID yet, generate one.
-		if(GIsEditor && !FApp::IsGame())
+		if (GIsEditor && !IsRunningGame())
 		{
+			if (GetPackage()->HasAnyPackageFlags(PKG_PlayInEditor))
+			{
+				return;
+			}
+
 			FGuid& Guid = GetParameterExpressionId();
 
 			if (bForceGeneration || !Guid.IsValid())
 			{
-				if (IsRunningCookCommandlet())
-				{
-					// Prevent indeterminism in the cook by constructing the guid deterministically
-					constexpr int64 ParameterGuidDeterminismSeed = 1;
-					Guid = FGuid::NewDeterministicGuid(GetPathName(), ParameterGuidDeterminismSeed);
-				}
-				else
-				{
-					Guid = FGuid::NewGuid();
-				}
+				Guid = CookDeterminism::NewGuid(GetPathName(), CookDeterminism::ESeed::Parameter);
 
 				if (bAllowMarkingPackageDirty)
 				{
@@ -2138,6 +2196,12 @@ void UMaterialExpression::ValidateState()
 }
 
 #if WITH_EDITOR
+
+bool UMaterialExpression::ShouldShowPreview() const
+{
+	return !bHidePreviewWindow && !bCollapsed;
+}
+
 bool UMaterialExpression::GetAllInputExpressions(TArray<UMaterialExpression*>& InputExpressions)
 {
 	// Make sure we don't end up in a loop
@@ -2408,9 +2472,9 @@ FText UMaterialExpressionTextureBase::GetPreviewOverlayText() const
 
 void UMaterialExpressionTextureBase::AutoSetSampleType()
 {
-	if ( Texture )
+	if (Texture)
 	{
-		SamplerType = GetSamplerTypeForTexture( Texture );
+		SamplerType = GetSamplerTypeForTexture(Texture);
 	}
 }
 
@@ -3101,6 +3165,22 @@ bool UMaterialExpressionRuntimeVirtualTextureSample::InitVirtualTextureDependent
 	return bChanged;
 }
 
+ESamplerSourceMode UMaterialExpressionRuntimeVirtualTextureSample::GetSamplerSourceMode() const
+{
+	// Convert texture address mode to matching sampler source mode.
+	// Would be better if ESamplerSourceMode had a Mirror enum that we could also use...
+	switch (TextureAddressMode)
+	{
+	case RVTTA_Clamp:
+		return SSM_Clamp_WorldGroupSettings;
+	case RVTTA_Wrap:
+		return SSM_Wrap_WorldGroupSettings;
+	case RVTTA_MAX:
+		break;
+	}
+	return SSM_Clamp_WorldGroupSettings;
+}
+
 void UMaterialExpressionRuntimeVirtualTextureSample::InitOutputs()
 {
 #if WITH_EDITORONLY_DATA
@@ -3158,7 +3238,7 @@ FName UMaterialExpressionRuntimeVirtualTextureSample::GetInputName(int32 InputIn
 	switch (InputIndex)
 	{
 	case 1:
-		return GetWorldPositionInputName(WorldPositionOriginType);
+		return UE::MaterialTranslatorUtils::GetWorldPositionInputName(WorldPositionOriginType);
 	case 2:
 		if (MipValueMode == RVTMVM_MipLevel)
 		{
@@ -3240,18 +3320,19 @@ void UMaterialExpressionRuntimeVirtualTextureSample::PostEditChangeProperty(FPro
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 }
 
-int32 UMaterialExpressionRuntimeVirtualTextureSample::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+bool UMaterialExpressionRuntimeVirtualTextureSample::IsParameter() const
 {
-	// Is this a valid UMaterialExpressionRuntimeVirtualTextureSampleParameter?
-	const bool bIsParameter = HasAParameterName() && GetParameterName().IsValid() && !GetParameterName().IsNone();
+	return HasAParameterName() && GetParameterName().IsValid() && !GetParameterName().IsNone();
+}
 
-	// Check validity of current virtual texture
-	bool bIsVirtualTextureValid = VirtualTexture != nullptr;
-	if (!bIsVirtualTextureValid)
+bool UMaterialExpressionRuntimeVirtualTextureSample::ValidateVirtualTextureParameters(FString& OutError) const
+{
+	if (!VirtualTexture)
 	{
-		if (bIsParameter)
+		if (IsParameter())
 		{
-			return Compiler->Error(TEXT("Missing input Virtual Texture"));
+			OutError = TEXT("Missing input Virtual Texture");
+			return false;
 		}
 	}
 	else if (VirtualTexture->GetMaterialType() != MaterialType)
@@ -3260,167 +3341,206 @@ int32 UMaterialExpressionRuntimeVirtualTextureSample::Compile(class FMaterialCom
 		FString MaterialTypeDisplayName = Enum->GetDisplayNameTextByValue((int64)MaterialType).ToString();
 		FString TextureTypeDisplayName = Enum->GetDisplayNameTextByValue((int64)VirtualTexture->GetMaterialType()).ToString();
 
-		Compiler->Errorf(TEXT("%Material type is '%s', should be '%s' to match %s"),
+		OutError = FString::Printf(TEXT("Material type is '%s', should be '%s' to match %s"),
 			*MaterialTypeDisplayName,
 			*TextureTypeDisplayName,
 			*VirtualTexture->GetName());
 
-		bIsVirtualTextureValid = false;
+		return false;
 	}
 	else if (VirtualTexture->GetSinglePhysicalSpace() != bSinglePhysicalSpace)
 	{
-		Compiler->Errorf(TEXT("%Page table packing is '%d', should be '%d' to match %s"),
+		OutError = FString::Printf(TEXT("Page table packing is '%d', should be '%d' to match %s"),
 			bSinglePhysicalSpace ? 1 : 0,
 			VirtualTexture->GetSinglePhysicalSpace() ? 1 : 0,
 			*VirtualTexture->GetName());
 
-		bIsVirtualTextureValid = false;
+		return false;
 	}
 	else if ((VirtualTexture->GetAdaptivePageTable()) != bAdaptive)
 	{
-		Compiler->Errorf(TEXT("Adaptive page table is '%d', should be '%d' to match %s"),
+		OutError = FString::Printf(TEXT("Adaptive page table is '%d', should be '%d' to match %s"),
 			bAdaptive ? 1 : 0,
 			VirtualTexture->GetAdaptivePageTable() ? 1 : 0,
 			*VirtualTexture->GetName());
 
-		bIsVirtualTextureValid = false;
+		return false;
 	}
 
-	// Calculate the virtual texture layer and sampling/unpacking functions for this output
-	// Fallback to a sensible default value if the output isn't valid for the bound virtual texture
-	uint32 UnpackTarget = 0;
-	uint32 UnpackMask = 0;
-	EVirtualTextureUnpackType UnpackType = EVirtualTextureUnpackType::None;
+	return true;
+}
 
-	bool bIsBaseColorValid = false;
-	bool bIsSpecularValid = false;
-	bool bIsRoughnessValid = false;
-	bool bIsNormalValid = false;
-	bool bIsWorldHeightValid = false;
-	bool bIsMaskValid = false;
-	bool bIsMask4Valid = false;
-	bool bIsDisplacementValid = false;
+bool UMaterialExpressionRuntimeVirtualTextureSample::GetRVTUnpackProperties(int32 OutputIndex, bool bIsVirtualTextureValid, FRuntimeVirtualTextureUnpackProperties& Output) const
+{
+	Output = FRuntimeVirtualTextureUnpackProperties{};
 
 	switch (MaterialType)
 	{
-	case ERuntimeVirtualTextureMaterialType::BaseColor: bIsBaseColorValid = true; break;
-	case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Roughness: bIsBaseColorValid = bIsNormalValid = bIsRoughnessValid = true; break;
-	case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular: bIsRoughnessValid = bIsBaseColorValid = bIsNormalValid = bIsSpecularValid = true; break;
-	case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_YCoCg: bIsRoughnessValid = bIsBaseColorValid = bIsNormalValid = bIsSpecularValid = true; break;
-	case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_Mask_YCoCg: bIsRoughnessValid = bIsBaseColorValid = bIsNormalValid = bIsSpecularValid = bIsMaskValid = true; break;
-	case ERuntimeVirtualTextureMaterialType::Mask4: bIsMask4Valid = true; break;
-	case ERuntimeVirtualTextureMaterialType::WorldHeight: bIsWorldHeightValid = true; break;
-	case ERuntimeVirtualTextureMaterialType::Displacement: bIsDisplacementValid = true; break;
+	case ERuntimeVirtualTextureMaterialType::BaseColor: Output.bIsBaseColorValid = true; break;
+	case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Roughness: Output.bIsBaseColorValid = Output.bIsNormalValid = Output.bIsRoughnessValid = true; break;
+	case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular: Output.bIsRoughnessValid = Output.bIsBaseColorValid = Output.bIsNormalValid = Output.bIsSpecularValid = true; break;
+	case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_YCoCg: Output.bIsRoughnessValid = Output.bIsBaseColorValid = Output.bIsNormalValid = Output.bIsSpecularValid = true; break;
+	case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_Mask_YCoCg: Output.bIsRoughnessValid = Output.bIsBaseColorValid = Output.bIsNormalValid = Output.bIsSpecularValid = Output.bIsMaskValid = true; break;
+	case ERuntimeVirtualTextureMaterialType::Mask4: Output.bIsMask4Valid = true; break;
+	case ERuntimeVirtualTextureMaterialType::WorldHeight: Output.bIsWorldHeightValid = true; break;
+	case ERuntimeVirtualTextureMaterialType::Displacement: Output.bIsDisplacementValid = true; break;
 	}
 
 	switch (OutputIndex)
 	{
-	case 0: 
-		if (bIsVirtualTextureValid && bIsBaseColorValid)
+	case 0:
+		if (bIsVirtualTextureValid && Output.bIsBaseColorValid)
 		{
 			switch (MaterialType)
 			{
-			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_YCoCg:
-			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_Mask_YCoCg: UnpackType = EVirtualTextureUnpackType::BaseColorYCoCg; break;
-			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Roughness: UnpackType = EVirtualTextureUnpackType::BaseColorSRGB; break;
-			default: UnpackTarget = 0; UnpackMask = 0x7; break;
+			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_YCoCg: [[fallthrough]];
+			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_Mask_YCoCg: Output.UnpackType = EVirtualTextureUnpackType::BaseColorYCoCg; break;
+			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Roughness: Output.UnpackType = EVirtualTextureUnpackType::BaseColorSRGB; break;
+			default: Output.UnpackTarget = 0; Output.UnpackMask = 0x7; break;
 			}
 		}
 		else
 		{
-			return Compiler->Constant3(0.f, 0.f, 0.f);
+			Output.ConstantVector = { 0.f, 0.f, 0.f };
 		}
 		break;
 	case 1:
-		if (bIsVirtualTextureValid && bIsSpecularValid)
+		if (bIsVirtualTextureValid && Output.bIsSpecularValid)
 		{
 			switch (MaterialType)
 			{
-			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular:  UnpackTarget = 1; UnpackMask = 0x1; break;
-			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_YCoCg:
-			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_Mask_YCoCg: UnpackTarget = 2; UnpackMask = 0x1; break;
+			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular: Output.UnpackTarget = 1; Output.UnpackMask = 0x1; break;
+			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_YCoCg: [[fallthrough]];
+			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_Mask_YCoCg: Output.UnpackTarget = 2; Output.UnpackMask = 0x1; break;
 			}
 		}
 		else
 		{
-			return Compiler->Constant(0.5f);
+			Output.ConstantVector = { 0.5f };
 		}
 		break;
 	case 2:
-		if (bIsVirtualTextureValid && bIsRoughnessValid)
+		if (bIsVirtualTextureValid && Output.bIsRoughnessValid)
 		{
 			switch (MaterialType)
 			{
-			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Roughness: UnpackTarget = 1; UnpackMask = 0x2; break;
-			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular: UnpackTarget = 1; UnpackMask = 0x2; break;
-			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_YCoCg:
-			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_Mask_YCoCg: UnpackTarget = 2; UnpackMask = 0x2; break;
+			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Roughness: Output.UnpackTarget = 1; Output.UnpackMask = 0x2; break;
+			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular: Output.UnpackTarget = 1; Output.UnpackMask = 0x2; break;
+			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_YCoCg: [[fallthrough]];
+			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_Mask_YCoCg: Output.UnpackTarget = 2; Output.UnpackMask = 0x2; break;
 			}
 		}
 		else
 		{
-			return Compiler->Constant(0.5f);
+			Output.ConstantVector = { 0.5f };
 		}
 		break;
 	case 3:
-		if (bIsVirtualTextureValid && bIsNormalValid)
+		if (bIsVirtualTextureValid && Output.bIsNormalValid)
 		{
 			switch (MaterialType)
 			{
-			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Roughness: UnpackType = EVirtualTextureUnpackType::NormalBGR565; break;
-			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular: UnpackType = EVirtualTextureUnpackType::NormalBC3BC3; break;
-			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_YCoCg:
-			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_Mask_YCoCg: UnpackType = EVirtualTextureUnpackType::NormalBC5BC1; break;
+			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Roughness: Output.UnpackType = EVirtualTextureUnpackType::NormalBGR565; break;
+			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular: Output.UnpackType = EVirtualTextureUnpackType::NormalBC3BC3; break;
+			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_YCoCg: [[fallthrough]];
+			case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_Mask_YCoCg: Output.UnpackType = EVirtualTextureUnpackType::NormalBC5BC1; break;
 			}
 		}
 		else
 		{
-			return Compiler->Constant3(0.f, 0.f, 1.f);
+			Output.ConstantVector = { 0.f, 0.f, 1.f };
 		}
 		break;
 	case 4:
-		if (bIsVirtualTextureValid && bIsWorldHeightValid)
+		if (bIsVirtualTextureValid && Output.bIsWorldHeightValid)
 		{
-			UnpackType = EVirtualTextureUnpackType::HeightR16;
+			Output.UnpackType = EVirtualTextureUnpackType::HeightR16;
 		}
 		else
 		{
-			return Compiler->Constant(0.f);
+			Output.ConstantVector = { 0.f };
 		}
 		break;
 	case 5:
-		if (bIsVirtualTextureValid && bIsMaskValid)
+		if (bIsVirtualTextureValid && Output.bIsMaskValid)
 		{
-			UnpackTarget = 2; UnpackMask = 0x8;
+			Output.UnpackTarget = 2; Output.UnpackMask = 0x8;
 		}
 		else
 		{
-			return Compiler->Constant(1.f);
+			Output.ConstantVector = { 1.f };
 		}
 		break;
 	case 6:
-		if (bIsVirtualTextureValid && bIsDisplacementValid)
+		if (bIsVirtualTextureValid && Output.bIsDisplacementValid)
 		{
-			UnpackType = EVirtualTextureUnpackType::DisplacementR16;
+			Output.UnpackType = EVirtualTextureUnpackType::DisplacementR16;
 		}
 		else
 		{
-			return Compiler->Constant(0.f);
+			Output.ConstantVector = { 0.f };
 		}
 		break;
 	case 7:
-		if (bIsVirtualTextureValid && bIsMask4Valid)
+		if (bIsVirtualTextureValid && Output.bIsMask4Valid)
 		{
-			UnpackTarget = 0; UnpackMask = 0xf; break;
+			Output.UnpackTarget = 0; Output.UnpackMask = 0xf;
 		}
 		else
 		{
-			return Compiler->Constant4(0.f, 0.f, 0.f, 0.f);
+			Output.ConstantVector = { 0.f, 0.f, 0.f, 0.f };
 		}
+		break;
 	default:
+		return false;
+	}
+	return true;
+}
+
+int32 UMaterialExpressionRuntimeVirtualTextureSample::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+{
+	// Is this a valid UMaterialExpressionRuntimeVirtualTextureSampleParameter?
+	const bool bIsParameter = IsParameter();
+
+	// Check validity of current virtual texture
+	FString TextureValidityError;
+	const bool bIsVirtualTextureValid = ValidateVirtualTextureParameters(TextureValidityError);
+	if (!bIsVirtualTextureValid)
+	{
+		Compiler->Error(*TextureValidityError);
+		if (!VirtualTexture)
+		{
+			return INDEX_NONE;
+		}
+	}
+
+	// Calculate the virtual texture layer and sampling/unpacking functions for this output
+	// Fallback to a sensible default value if the output isn't valid for the bound virtual texture
+	FRuntimeVirtualTextureUnpackProperties UnpackProperties;
+	if (!GetRVTUnpackProperties(OutputIndex, bIsVirtualTextureValid, UnpackProperties))
+	{
 		return INDEX_NONE;
 	}
+
+	if (!UnpackProperties.ConstantVector.IsEmpty())
+	{
+		switch (UnpackProperties.ConstantVector.Num())
+		{
+		case 1:
+			return Compiler->Constant(UnpackProperties.ConstantVector[0]);
+		case 3:
+			return Compiler->Constant3(UnpackProperties.ConstantVector[0], UnpackProperties.ConstantVector[1], UnpackProperties.ConstantVector[2]);
+		case 4:
+			return Compiler->Constant4(UnpackProperties.ConstantVector[0], UnpackProperties.ConstantVector[1], UnpackProperties.ConstantVector[2], UnpackProperties.ConstantVector[3]);
+		default:
+			checkNoEntry();
+		}
+	}
 	
+	const uint32 UnpackTarget = UnpackProperties.UnpackTarget;
+	const uint32 UnpackMask = UnpackProperties.UnpackMask;
+	const EVirtualTextureUnpackType UnpackType = UnpackProperties.UnpackType;
+
 	// Compile the texture object references
 	const int32 TextureLayerCount = URuntimeVirtualTexture::GetLayerCount(MaterialType);
 	check(TextureLayerCount <= RuntimeVirtualTexture::MaxTextureLayers);
@@ -3478,7 +3598,7 @@ int32 UMaterialExpressionRuntimeVirtualTextureSample::Compile(class FMaterialCom
 		}
 		else
 		{
-			WorldPositionIndex = Compiler->WorldPosition(GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
+			WorldPositionIndex = Compiler->WorldPosition(UE::MaterialTranslatorUtils::GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
 			ensure(WorldPositionIndex != INDEX_NONE);
 		}
 		
@@ -3567,23 +3687,11 @@ int32 UMaterialExpressionRuntimeVirtualTextureSample::Compile(class FMaterialCom
 		MipValue1Index = Compiler->AppendVector(UDdy, VDdy);
 	}
 
-	// Convert texture address mode to matching sampler source mode.
-	// Would be better if ESamplerSourceMode had a Mirror enum that we could also use...
-	ESamplerSourceMode SamplerSourceMode = SSM_Clamp_WorldGroupSettings;
-	switch (TextureAddressMode)
-	{
-	case RVTTA_Clamp:
-		SamplerSourceMode = SSM_Clamp_WorldGroupSettings;
-		break;
-	case RVTTA_Wrap:
-		SamplerSourceMode = SSM_Wrap_WorldGroupSettings;
-		break;
-	}
-
 	// We can support disabling feedback for MipLevel mode.
 	const bool bForceEnableFeedback = TextureMipLevelMode != TMVM_MipLevel;
 
 	// Compile the texture sample code
+	const ESamplerSourceMode SamplerSourceMode = GetSamplerSourceMode();
 	const bool bAutomaticMipViewBias = true;
 	int32 SampleCodeIndex[RuntimeVirtualTexture::MaxTextureLayers] = { INDEX_NONE };
 	for (int32 TexureLayerIndex = 0; TexureLayerIndex < TextureLayerCount; TexureLayerIndex++)
@@ -4759,6 +4867,17 @@ UMaterialExpressionColorRamp::UMaterialExpressionColorRamp(const FObjectInitiali
 #endif // WITH_EDITOR
 }
 
+void UMaterialExpressionColorRamp::Serialize(FArchive& Ar)
+{
+	TOptional<TGuardValue<TObjectPtr<UCurveLinearColor>>> ColorCurveGuard;
+	if (Ar.IsSaving() && Ar.IsCooking())
+	{
+		ColorCurveGuard.Emplace(ColorCurve, nullptr);
+	}
+
+	Super::Serialize(Ar);
+}
+
 #if WITH_EDITOR
 void UMaterialExpressionColorRamp::HandleCurvePropertyChanged(UCurveBase* Curve, EPropertyChangeType::Type ChangeType)
 {
@@ -5031,11 +5150,13 @@ UMaterialExpressionConstant4Vector::UMaterialExpressionConstant4Vector(const FOb
 	bCollapsed = false;
 
 	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 1, 1, 1));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 0, 1, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 0, 0, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 0, 0, 0, 1));
+	Outputs.Add(FExpressionOutput(TEXT("RGBA"), 1, 1, 1, 1, 1));
+	Outputs.Add(FExpressionOutput(TEXT("R"), 1, 1, 0, 0, 0));
+	Outputs.Add(FExpressionOutput(TEXT("G"), 1, 0, 1, 0, 0));
+	Outputs.Add(FExpressionOutput(TEXT("B"), 1, 0, 0, 1, 0));
+	Outputs.Add(FExpressionOutput(TEXT("A"), 1, 0, 0, 0, 1));
+	Outputs.Add(FExpressionOutput(TEXT("RGB"), 1, 1, 1, 1, 0));
+	bShowOutputNameOnPin = true;
 #endif
 }
 
@@ -6480,10 +6601,19 @@ uint64 UMaterialExpressionSetMaterialAttributes::GetConnectedInputs() const
 {
 	uint64 Out = 0ull;
 	const int32 NumInputPins = AttributeSetTypes.Num();
-	for (int32 i = 0; i < NumInputPins; ++i)
+	for (int32 PinIndex = 0; PinIndex < NumInputPins; ++PinIndex)
 	{
-		const uint64 Bitmask = FMaterialAttributeDefinitionMap::GetBitmask(AttributeSetTypes[i]);
-		Out |= Bitmask;
+		const uint64 Bitmask = FMaterialAttributeDefinitionMap::GetBitmask(AttributeSetTypes[PinIndex]);
+		const EMaterialProperty Property = FMaterialAttributeDefinitionMap::GetProperty(AttributeSetTypes[PinIndex]);
+		const FExpressionInput& AttributeInput = Inputs[PinIndex + 1];
+
+		// If Anisotropy has been added to the SetMaterialAttributes list of attributes, but not connected, its input will be set to 0. 
+		// This means that the material won't have any anisotropy effect. For this reason we by pass input marking.
+		const bool bMarkInputAsConnected = Property != EMaterialProperty::MP_Anisotropy || (Property == EMaterialProperty::MP_Anisotropy && AttributeInput.GetTracedInput().Expression);
+		if (bMarkInputAsConnected)
+		{
+			Out |= Bitmask;
+		}
 	}
 	return Out;
 }
@@ -6612,9 +6742,8 @@ EMaterialValueType UMaterialExpressionSetMaterialAttributes::GetInputValueType(i
 	{
 		InputType = MCT_MaterialAttributes;
 	}
-	else
+	else if(InputIndex > GET_SET_MA_MATERIALATTRIBUTESINDEX && InputIndex < AttributeSetTypes.Num() + 1)
 	{
-		ensure(InputIndex > GET_SET_MA_MATERIALATTRIBUTESINDEX && InputIndex < AttributeSetTypes.Num() + 1);
 		InputType = FMaterialAttributeDefinitionMap::GetValueType(AttributeSetTypes[InputIndex - 1]);
 		if (InputType == MCT_ShadingModel)
 		{
@@ -6974,192 +7103,11 @@ FSubstrateOperator* UMaterialExpressionBlendMaterialAttributes::SubstrateGenerat
 UMaterialExpressionLegacyBlendMaterialAttributes::UMaterialExpressionLegacyBlendMaterialAttributes(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-	if(!Substrate::IsMaterialLayeringSupportEnabled())
-	{
-		Outputs.Reset();
-		bShowInputs = false;
-		bShowOutputs = false;
-		bCollapsed = true;
-	}
+	Outputs.Reset();
+	bShowInputs = false;
+	bShowOutputs = false;
+	bCollapsed = true;
 }
-
-#if WITH_EDITOR
-void UMaterialExpressionLegacyBlendMaterialAttributes::GetCaption(TArray<FString>& OutCaptions) const
-{
-	if(Substrate::IsMaterialLayeringSupportEnabled())
-	{
-		OutCaptions.Add(TEXT("LegacyBlendMaterialAttributes"));
-	}
-	else
-	{
-		OutCaptions.Add(TEXT("InvalidLegacyBlend_ForSubstrateLayeringOnly"));
-	}
-}
-bool UMaterialExpressionLegacyBlendMaterialAttributes::CanEditChange(const FProperty* InProperty) const
-{
-	bool bIsEditable = Super::CanEditChange(InProperty);
-	if(InProperty != nullptr)
-	{
-		FName PropertyFName = InProperty->GetFName();
-		if (PropertyFName == GET_MEMBER_NAME_CHECKED(UMaterialExpressionBlendMaterialAttributes, VertexAttributeBlendType))
-		{
-			bIsEditable = !(VertexAttribute_UseA.IsConnected() || VertexAttribute_UseB.IsConnected());
-		}
-		else if (PropertyFName == GET_MEMBER_NAME_CHECKED(UMaterialExpressionBlendMaterialAttributes, PixelAttributeBlendType))
-		{
-			bIsEditable = !(PixelAttribute_UseA.IsConnected() || PixelAttribute_UseB.IsConnected());
-		}
-	}
-	return bIsEditable;
-}
-FExpressionInput* UMaterialExpressionLegacyBlendMaterialAttributes::GetInput(int32 InputIndex)
-{
-	switch(InputIndex)
-	{
-		case 3: return &VertexAttribute_UseA;
-		case 4: return &VertexAttribute_UseB;
-		case 5: return &PixelAttribute_UseA;
-		case 6: return &PixelAttribute_UseB;
-		default: return Super::GetInput(InputIndex);
-	}
-}
-FName UMaterialExpressionLegacyBlendMaterialAttributes::GetInputName(int32 InputIndex) const
-{
-	FName Name;
-
-	switch (InputIndex)
-	{
-		case 3: Name = TEXT("Vertex Attributes Use A"); break;
-		case 4: Name = TEXT("Vertex Attributes Use B"); break;
-		case 5: Name = TEXT("Pixel Attributes Use A"); break;
-		case 6: Name = TEXT("Pixel Attributes Use B"); break;
-		default: Name = Super::GetInputName(InputIndex);
-	}
-
-	return Name;
-}
-bool UMaterialExpressionLegacyBlendMaterialAttributes::IsInputConnectionRequired(int32 InputIndex) const
-{
-	switch (InputIndex)
-	{
-		case 3:
-		case 4:
-		case 5:
-		case 6: return false;
-		default: return Super::IsInputConnectionRequired(InputIndex);
-	}
-}
-
-EMaterialValueType UMaterialExpressionLegacyBlendMaterialAttributes::GetInputValueType(int32 InputIndex)
-{
-	switch (InputIndex)
-	{
-		case 3:
-		case 4:
-		case 5:
-		case 6: return MCT_StaticBool;
-		default: return Super::GetInputValueType(InputIndex);
-	}
-}
-
-bool GetStaticBoolExpressionOutput(FMaterialCompiler* Compiler, FExpressionInput& Input)
-{
-	if(Input.GetTracedInput().Expression)
-	{
-		bool bSucceeded = false;
-		bool ResultBool = Compiler->GetStaticBoolValue(Input.Compile(Compiler), bSucceeded);
-		if(bSucceeded)
-		{
-			return ResultBool;
-		}
-	}
-	return false;
-}
-
-int32 UMaterialExpressionLegacyBlendMaterialAttributes::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	if (!Substrate::IsMaterialLayeringSupportEnabled())
-	{
-		return Compiler->Errorf(TEXT("LegacyBlendMaterialAttributes is only usable with Substrate material layering enabled."));
-	}
-
-	VertexAttributeBlendType = EMaterialAttributeBlend::Blend;
-	PixelAttributeBlendType = EMaterialAttributeBlend::Blend;	
-	
-	bool bVertexUseA = GetStaticBoolExpressionOutput(Compiler, VertexAttribute_UseA);
-	bool bVertexUseB = GetStaticBoolExpressionOutput(Compiler, VertexAttribute_UseB);
-	if (bVertexUseA && !bVertexUseB)
-	{
-		VertexAttributeBlendType = EMaterialAttributeBlend::UseA;
-	}
-	if (!bVertexUseA && bVertexUseB)
-	{
-		VertexAttributeBlendType = EMaterialAttributeBlend::UseB;
-	}
-
-	bool bPixelUseA = GetStaticBoolExpressionOutput(Compiler, PixelAttribute_UseA);
-	bool bPixelUseB = GetStaticBoolExpressionOutput(Compiler, PixelAttribute_UseB);
-	if (bPixelUseA && !bPixelUseB)
-	{
-		PixelAttributeBlendType = EMaterialAttributeBlend::UseA;
-	}
-	if (!bPixelUseA && bPixelUseB)
-	{
-		PixelAttributeBlendType = EMaterialAttributeBlend::UseB;
-	}
-
-	const FGuid AttributeID = Compiler->GetMaterialAttribute();
-
-	// Blending is optional, can skip on a per-node basis
-	EMaterialAttributeBlend::Type BlendType;
-	EShaderFrequency AttributeFrequency = FMaterialAttributeDefinitionMap::GetShaderFrequency(AttributeID);
-
-	switch (AttributeFrequency)
-	{
-	case SF_Vertex:	BlendType = VertexAttributeBlendType;	break;
-	case SF_Pixel:	BlendType = PixelAttributeBlendType;	break;
-	default:
-		return Compiler->Errorf(TEXT("Attribute blending for shader frequency %i not implemented."), AttributeFrequency);
-	}
-
-	switch (BlendType)
-	{
-	case EMaterialAttributeBlend::UseA:
-	{
-		Compiler->SubstrateTreeStackPush(this, 0);
-		int32 CodeChunk = A.CompileWithDefault(Compiler, AttributeID);
-		Compiler->SubstrateTreeStackPop();
-		return CodeChunk;
-	}
-	case EMaterialAttributeBlend::UseB:
-	{
-		Compiler->SubstrateTreeStackPush(this, 1);
-		int32 CodeChunk = B.CompileWithDefault(Compiler, AttributeID);
-		Compiler->SubstrateTreeStackPop();
-		return CodeChunk;
-	}
-	default:
-		check(BlendType == EMaterialAttributeBlend::Blend);
-	}
-
-	// Allow custom blends or fallback to standard interpolation
-	Compiler->SubstrateTreeStackPush(this, 0);
-	int32 ResultA = A.CompileWithDefault(Compiler, AttributeID);
-	Compiler->SubstrateTreeStackPop();
-	Compiler->SubstrateTreeStackPush(this, 1);
-	int32 ResultB = B.CompileWithDefault(Compiler, AttributeID);
-	Compiler->SubstrateTreeStackPop();
-	int32 ResultAlpha = Alpha.Compile(Compiler);
-
-	MaterialAttributeBlendFunction BlendFunction = FMaterialAttributeDefinitionMap::GetBlendFunction(AttributeID);
-	if (BlendFunctionType == EMaterialAttributeBlendFunction::Type::Horizontal && BlendFunction)
-	{
-		return BlendFunction(Compiler, ResultA, ResultB, ResultAlpha);
-	}	
-
-	return Compiler->Lerp(ResultA, ResultB, ResultAlpha);
-}
-#endif // WITH_EDITOR
 
 //
 //	UMaterialExpressionMaterialAttributeLayers
@@ -7211,192 +7159,6 @@ void UMaterialExpressionMaterialAttributeLayers::PostEditChangeProperty(FPropert
 #if WITH_EDITOR
 void UMaterialExpressionMaterialAttributeLayers::RebuildLayerGraph(bool bReportErrors)
 {
-	if(Substrate::IsMaterialLayeringSupportEnabled())
-	{
-		const FMaterialLayersFunctions* LayersTree = (ParamLayers ? ParamLayers : &DefaultLayers);
-		const TArray<UMaterialFunctionInterface*>& Layers = GetLayers();
-		const TArray<UMaterialFunctionInterface*>& Blends = GetBlends();
-		const TArray<bool>& LayerStates = GetLayerStates();
-
-		if (!LayersTree->RuntimeGraphCache)
-		{
-			LayersTree->RuntimeGraphCache = MakeShareable(new FMaterialLayersFunctionsRuntimeGraphCache());
-		}
-		TSharedPtr< FMaterialLayersFunctionsRuntimeGraphCache> LayersTreeCache = LayersTree->RuntimeGraphCache;
-
-		// Pre-populate callers, we maintain these transient objects to avoid
-		// heavy UObject recreation as the graphs are frequently rebuilt
-		while (LayersTreeCache->LayerCallers.Num() < Layers.Num())
-		{
-			LayersTreeCache->LayerCallers.Add(NewObject<UMaterialExpressionMaterialFunctionCall>(GetTransientPackage()));
-		}
-		while (LayersTreeCache->BlendCallers.Num() < Blends.Num())
-		{
-			LayersTreeCache->BlendCallers.Add(NewObject<UMaterialExpressionMaterialFunctionCall>(GetTransientPackage()));
-		}
-
-		// Reset graph connectivity
-		bIsLayerGraphBuilt = false;
-		NumActiveLayerCallers = 0;
-		NumActiveBlendCallers = 0;
-
-		if (ValidateLayerConfiguration(nullptr, bReportErrors))
-		{
-			// Initialize layer function callers
-			for (int32 LayerIndex = 0; LayerIndex < Layers.Num(); ++LayerIndex)
-			{
-				if (Layers[LayerIndex] && LayerStates[LayerIndex])
-				{
-					LayersTreeCache->LayerCallers[LayerIndex]->MaterialFunction = Layers[LayerIndex];
-					LayersTreeCache->LayerCallers[LayerIndex]->FunctionParameterInfo.Association = EMaterialParameterAssociation::LayerParameter;
-					LayersTreeCache->LayerCallers[LayerIndex]->FunctionParameterInfo.Index = LayerIndex;
-
-					Layers[LayerIndex]->GetInputsAndOutputs(LayersTreeCache->LayerCallers[LayerIndex]->FunctionInputs, LayersTreeCache->LayerCallers[LayerIndex]->FunctionOutputs);
-				
-					for (FFunctionExpressionOutput& FunctionOutput : LayersTreeCache->LayerCallers[LayerIndex]->FunctionOutputs)
-					{
-						LayersTreeCache->LayerCallers[LayerIndex]->Outputs.Add(FunctionOutput.Output);
-					}
-
-					// Optional: Single material attributes input, the base input to the stack
-					if (LayersTreeCache->LayerCallers[LayerIndex]->FunctionInputs.Num() > 0)
-					{
-						if (Input.GetTracedInput().Expression)
-						{
-							LayersTreeCache->LayerCallers[LayerIndex]->FunctionInputs[0].Input = Input;
-						}
-					}
-
-					// Recursively run through internal functions to allow connection of inputs/outputs
-					LayersTreeCache->LayerCallers[LayerIndex]->UpdateFromFunctionResource();
-
-					++NumActiveLayerCallers;
-				}
-				else
-				{
-					// Empty entries for opaque layers
-					LayersTreeCache->LayerCallers[LayerIndex]->MaterialFunction = nullptr;
-				}
-			}
-
-			for (int32 BlendIndex = 0; BlendIndex < Blends.Num(); ++BlendIndex)
-			{
-				if (Blends[BlendIndex])
-				{
-					LayersTreeCache->BlendCallers[BlendIndex]->MaterialFunction = Blends[BlendIndex];
-					LayersTreeCache->BlendCallers[BlendIndex]->FunctionParameterInfo.Association = EMaterialParameterAssociation::BlendParameter;
-					LayersTreeCache->BlendCallers[BlendIndex]->FunctionParameterInfo.Index = BlendIndex;
-
-					Blends[BlendIndex]->GetInputsAndOutputs(LayersTreeCache->BlendCallers[BlendIndex]->FunctionInputs, LayersTreeCache->BlendCallers[BlendIndex]->FunctionOutputs);
-					for (FFunctionExpressionOutput& FunctionOutput : LayersTreeCache->BlendCallers[BlendIndex]->FunctionOutputs)
-					{
-						LayersTreeCache->BlendCallers[BlendIndex]->Outputs.Add(FunctionOutput.Output);
-					}
-
-					// Recursively run through internal functions to allow connection of inputs/ouputs
-					LayersTreeCache->BlendCallers[BlendIndex]->UpdateFromFunctionResource();
-
-					++NumActiveBlendCallers;
-				}
-				else
-				{
-					// Empty entries for opaque layers
-					LayersTreeCache->BlendCallers[BlendIndex]->MaterialFunction = nullptr;
-				}
-			}
-
-			// Empty out unused callers
-			for (int32 CallerIndex = Layers.Num(); CallerIndex < LayersTreeCache->LayerCallers.Num(); ++CallerIndex)
-			{
-				LayersTreeCache->LayerCallers[CallerIndex]->MaterialFunction = nullptr;
-			}
-
-			for (int32 CallerIndex = Blends.Num(); CallerIndex < LayersTreeCache->BlendCallers.Num(); ++CallerIndex)
-			{
-				LayersTreeCache->BlendCallers[CallerIndex]->MaterialFunction = nullptr;
-			}
-
-
-			LayersTreeCache->NodeMaterialGraphExpressions.Empty(LayersTree->Tree.Nodes.Num());
-			LayersTreeCache->NodeMaterialGraphExpressions.InsertZeroed(0, LayersTree->Tree.Nodes.Num());
-			LayersTreeCache->NodeMaterialGraphExpressionsBlends.Empty(LayersTree->Tree.Nodes.Num());
-			LayersTreeCache->NodeMaterialGraphExpressionsBlends.InsertZeroed(0, LayersTree->Tree.Nodes.Num());
-			LayersTreeCache->NodePreviewMaterials.Empty(LayersTree->Tree.Nodes.Num());
-			LayersTreeCache->NodePreviewMaterials.InsertZeroed(0, LayersTree->Tree.Nodes.Num());
-			struct TreeGraphBuilder
-			{
-				UMaterialExpressionMaterialAttributeLayers* This = nullptr;
-				const FMaterialLayersFunctions* Tree = nullptr;
-				TSharedPtr< FMaterialLayersFunctionsRuntimeGraphCache> TreeCache;
-
-				UMaterialExpressionMaterialFunctionCall* AssembleBranchGraph(int32 InSourceId)
-				{
-					// Fetch the Layer function of this node as the base background layer
-					// Always null for the root node.	
-					UMaterialExpressionMaterialFunctionCall* PreviousLayerInput = nullptr;
-					if (InSourceId != -1)
-					{
-						int32 BackgroundLayerFuncIdx = Tree->GetLayerFuncIndex(InSourceId);
-						PreviousLayerInput = (TreeCache->LayerCallers.IsValidIndex(BackgroundLayerFuncIdx) ? TreeCache->LayerCallers[BackgroundLayerFuncIdx] : nullptr);
-						PreviousLayerInput = (PreviousLayerInput && PreviousLayerInput->MaterialFunction ? PreviousLayerInput : nullptr);
-						if (PreviousLayerInput)
-							TreeCache->ExpressionCollection.AddExpression(PreviousLayerInput);
-					}
-
-					// For child of this node, try to assemble the blend/layer tree 
-					auto NodeChildrenIds = Tree->GetNodeChildren(InSourceId);
-					for (auto NodeId : NodeChildrenIds)
-					{
-						// Assemble the branch of layer / blend under this sub node by calling recursively  into that sub node
-						UMaterialExpressionMaterialFunctionCall* CurrentLayerInput = AssembleBranchGraph(NodeId);
-
-
-						// Fetch the blend function of the node
-						int32 BlendFuncIdx = Tree->GetBlendFuncIndex(NodeId);
-						UMaterialExpressionMaterialFunctionCall* CurrentBlendCaller = (TreeCache->BlendCallers.IsValidIndex(BlendFuncIdx) ? TreeCache->BlendCallers[BlendFuncIdx] : nullptr);
-						CurrentBlendCaller = (CurrentBlendCaller && CurrentBlendCaller->MaterialFunction ? CurrentBlendCaller : nullptr);
-
-						TreeCache->NodeMaterialGraphExpressionsBlends[NodeId] = CurrentBlendCaller;
-					
-						if (CurrentBlendCaller) // Blend is the new current layer if valid and connect the previous layer and current layer is valid
-						{
-							if (PreviousLayerInput)
-								TreeCache->ExpressionCollection.AddExpression(CurrentBlendCaller);
-
-							if (PreviousLayerInput)
-								CurrentBlendCaller->FunctionInputs[0].Input.Connect(0, PreviousLayerInput);
-							if (CurrentLayerInput)
-								CurrentBlendCaller->FunctionInputs[1].Input.Connect(0, CurrentLayerInput);
-
-							PreviousLayerInput = CurrentBlendCaller;
-						}
-						else if (CurrentLayerInput) // No Blend then the new current layer if valid
-						{
-							PreviousLayerInput = ToRawPtr(CurrentLayerInput);
-						}
-						//else this node's layer and and blend functions aren't valid, ignore and move on to the next sub node
-					}
-
-					if (InSourceId != -1)
-					{
-						TreeCache->NodeMaterialGraphExpressions[InSourceId] = (PreviousLayerInput);
-					}
-
-					return PreviousLayerInput;
-				}
-			} BuildTreeGraph = { this, LayersTree, LayersTreeCache };
-
-			OutputCaller = BuildTreeGraph.AssembleBranchGraph(-1);
-
-			if (OutputCaller && (OutputCaller->MaterialFunction == nullptr))
-			{	
-				OutputCaller = nullptr;
-			}
-
-			bIsLayerGraphBuilt = true;
-		}
-	}
-	else
 	{
 		const TArray<UMaterialFunctionInterface*>& Layers = GetLayers();
 		const TArray<UMaterialFunctionInterface*>& Blends = GetBlends();
@@ -7420,8 +7182,6 @@ void UMaterialExpressionMaterialAttributeLayers::RebuildLayerGraph(bool bReportE
 
 		if (ValidateLayerConfiguration(nullptr, bReportErrors))
 		{
-
-
 			// Initialize layer function callers
 			for (int32 LayerIndex = 0; LayerIndex < Layers.Num(); ++LayerIndex)
 			{
@@ -7536,13 +7296,32 @@ void UMaterialExpressionMaterialAttributeLayers::OverrideLayerGraph(const FMater
 	}
 }
 
+
+void UMaterialExpressionMaterialAttributeLayers::LogError(FMaterialCompiler* Compiler, const TCHAR* Format, ...)
+{
+	TStringBuilder<256> Builder;
+	Builder.Append(TEXT("LayerValidation:"));
+	va_list Args;
+	va_start(Args, Format);
+	const TCHAR* ErrorMsg = Builder.AppendV(Format, Args).GetData();
+	va_end(Args);
+
+	if (Compiler)
+	{
+		Compiler->Errorf(ErrorMsg);
+	}
+	else
+	{
+		UE_LOG(LogMaterial, Warning, TEXT("%s"), ErrorMsg);
+	}
+}
+
 bool UMaterialExpressionMaterialAttributeLayers::ValidateLayerConfiguration(FMaterialCompiler* Compiler, bool bReportErrors)
 {
-#define COMPILER_OR_LOG_ERROR(Format, ...)								\
-	if (bReportErrors)													\
-	{																	\
-		if (Compiler) { Compiler->Errorf(Format, ##__VA_ARGS__); }		\
-		else { UE_LOG(LogMaterial, Warning, Format, ##__VA_ARGS__); }	\
+#define COMPILER_OR_LOG_ERROR(Format, ...)				\
+	if (bReportErrors)									\
+	{													\
+		LogError(Compiler, Format, ##__VA_ARGS__);		\
 	}
 
 	const TArray<UMaterialFunctionInterface*>& Layers = GetLayers();
@@ -7575,11 +7354,11 @@ bool UMaterialExpressionMaterialAttributeLayers::ValidateLayerConfiguration(FMat
 					bIsValid = false;
 				}
 			}
-			else if (!Substrate::IsMaterialLayeringSupportEnabled())
+			else
 			{
 				TArray<UMaterialExpressionFunctionInput*> InputExpressions;
 				Layer->GetAllExpressionsOfType<UMaterialExpressionFunctionInput>(InputExpressions, false);
-				if (InputExpressions.Num() > 1)
+				if (InputExpressions.Num() > AcceptableNumLayerMAInputs)
 				{
 					COMPILER_OR_LOG_ERROR(TEXT("Layer %i, %s, must have one MaterialAttributes input only."), LayerIndex, *Layer->GetName());
 					bIsValid = false;
@@ -7617,7 +7396,7 @@ bool UMaterialExpressionMaterialAttributeLayers::ValidateLayerConfiguration(FMat
 				TArray<UMaterialExpressionFunctionInput*> InputExpressions;
 				Blend->GetAllExpressionsOfType<UMaterialExpressionFunctionInput>(InputExpressions, false);
 
-				if (Substrate::IsMaterialLayeringSupportEnabled() ? InputExpressions.Num() < 2 : InputExpressions.Num() != 2)
+				if (InputExpressions.Num() != AcceptableNumBlendMAInputs)
 				{
 					COMPILER_OR_LOG_ERROR(TEXT("Blend %i, %s, must have two MaterialAttributes inputs."), BlendIndex, *Blend->GetName());
 					bIsValid = false;
@@ -7626,24 +7405,16 @@ bool UMaterialExpressionMaterialAttributeLayers::ValidateLayerConfiguration(FMat
 		}
 		
 		// Null blends signify an opaque layer so count as valid for the sake of graph validation
-		if (Substrate::IsMaterialLayeringSupportEnabled() ? Layers[BlendIndex] && LayerStates[BlendIndex] : Layers[BlendIndex+1] && LayerStates[BlendIndex+1])
+		if (Layers[BlendIndex+1] && LayerStates[BlendIndex+1])
 		{
 			++NumActiveBlends;
 		}
 	}
 
-	bool bValidGraphLayout = false;
-	if(Substrate::IsMaterialLayeringSupportEnabled())
-	{
-		bValidGraphLayout = (NumActiveLayers == 0 && NumActiveBlends == 0)		// Pass-through
-			|| (NumActiveLayers == NumActiveBlends);			    // Single layer
-	}
-	else
-	{
-		bValidGraphLayout = (NumActiveLayers == 0 && NumActiveBlends == 0)		// Pass-through
-			|| (NumActiveLayers == 1 && NumActiveBlends == 0)						// Single layer
-			|| (NumActiveLayers >= 2 && NumActiveBlends == NumActiveLayers - 1);	// Blend graph
-	}
+	bool bValidGraphLayout = 
+		(NumActiveLayers == 0 && NumActiveBlends == 0)		// Pass-through
+		|| (NumActiveLayers == 1 && NumActiveBlends == 0)						// Single layer
+		|| (NumActiveLayers >= 2 && NumActiveBlends == NumActiveLayers - 1);	// Blend graph
 
 	if (!bValidGraphLayout)
 	{
@@ -7748,11 +7519,7 @@ int32 UMaterialExpressionMaterialAttributeLayers::Compile(FMaterialCompiler* Com
 
 	if (ValidateLayerConfiguration(Compiler, true) && bIsLayerGraphBuilt)
 	{
-		if (Substrate::IsMaterialLayeringSupportEnabled() && OutputCaller)
-		{
-			Result = OutputCaller->Compile(Compiler, 0);
-		}
-		else if (NumActiveBlendCallers > 0 && BlendCallers[NumActiveBlendCallers-1]->MaterialFunction)
+		if (NumActiveBlendCallers > 0 && BlendCallers[NumActiveBlendCallers-1]->MaterialFunction)
 		{
 			// Multiple blended layers
 			Result = BlendCallers[NumActiveBlendCallers-1]->Compile(Compiler, 0);
@@ -7792,45 +7559,6 @@ int32 UMaterialExpressionMaterialAttributeLayers::Compile(FMaterialCompiler* Com
 	return Result;
 }
 
-bool UMaterialExpressionMaterialAttributeLayers::IsResultSubstrateMaterial(int32 OutputIndex)
-{
-	return Substrate::IsMaterialLayeringSupportEnabled();
-}
-
-FSubstrateOperator* UMaterialExpressionMaterialAttributeLayers::SubstrateGenerateMaterialTopologyTree(FMaterialCompiler* Compiler, UMaterialExpression* Parent, int32 OutputIndex)
-{
-	FSubstrateOperator* OutOperator = nullptr;
-
-	if(Substrate::IsMaterialLayeringSupportEnabled())
-	{
-		const FMaterialLayersFunctions* OverrideLayers = Compiler->GetMaterialLayers();
-		OverrideLayerGraph(OverrideLayers);
-
-		//Behaviour mirrors the behaviour of the existing compile function
-		if (ValidateLayerConfiguration(Compiler, true) && bIsLayerGraphBuilt)
-		{
-			if (OutputCaller)
-			{
-				OutOperator = OutputCaller->SubstrateGenerateMaterialTopologyTree(Compiler, Parent, 0);
-				Compiler->FeedbackMaterialLayersInstancedGraphFromCompilation(OverrideLayers);
-			}
-		
-			if (!OutOperator)
-			{
-				//If this is reached, compile a default operator to avoid a crash
-				FSubstrateOperator& DefaultOperator = Compiler->SubstrateCompilationRegisterOperator(SUBSTRATE_OPERATOR_BSDF, Compiler->SubstrateTreeStackGetPathUniqueId(), this->MaterialExpressionGuid, Parent, Compiler->SubstrateTreeStackGetParentPathUniqueId());
-				DefaultOperator.BSDFType = SUBSTRATE_BSDF_TYPE_SLAB;
-				DefaultOperator.ThicknessIndex = Compiler->SubstrateThicknessStackGetThicknessIndex();
-				OutOperator = &DefaultOperator;
-			}
-		}
-
-		OverrideLayerGraph(nullptr);
-	}
-
-	return OutOperator;
-}
-
 void UMaterialExpressionMaterialAttributeLayers::GetCaption(TArray<FString>& OutCaptions) const
 {
 	OutCaptions.Add(TEXT("Material Attribute Layers"));
@@ -7852,10 +7580,7 @@ EMaterialValueType UMaterialExpressionMaterialAttributeLayers::GetInputValueType
 }
 #endif // WITH_EDITOR
 
-
-// -----
 #if WITH_EDITOR
-
 int32 UMaterialExpressionFloatToUInt::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	if (!Input.GetTracedInput().Expression)
@@ -7913,6 +7638,10 @@ int32 UMaterialExpressionUIntToFloat::Compile(class FMaterialCompiler* Compiler,
 	}
 
 	int32 Value = Input.Compile(Compiler);
+	if (Value == INDEX_NONE)
+	{
+		return INDEX_NONE;
+	}
 	EMaterialValueType Type = Compiler->GetParameterType(Value);
 	int NumComponents = GetNumComponents(Type);
 	if (NumComponents <= 0 || NumComponents > 4)
@@ -8241,12 +7970,15 @@ UMaterialExpressionVectorParameter::UMaterialExpressionVectorParameter(const FOb
 {
 #if WITH_EDITORONLY_DATA
 	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 1, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 0, 1, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 0, 0, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 0, 0, 0, 1));
+	Outputs.Add(FExpressionOutput(TEXT("RGB"), 1, 1, 1, 1, 0));
+	Outputs.Add(FExpressionOutput(TEXT("R"), 1, 1, 0, 0, 0));
+	Outputs.Add(FExpressionOutput(TEXT("G"), 1, 0, 1, 0, 0));
+	Outputs.Add(FExpressionOutput(TEXT("B"), 1, 0, 0, 1, 0));
+	Outputs.Add(FExpressionOutput(TEXT("A"), 1, 0, 0, 0, 1));
+	Outputs.Add(FExpressionOutput(TEXT("RGBA"), 1, 1, 1, 1, 1));
 	ApplyChannelNames();
+
+	bShowOutputNameOnPin = true;
 #endif // WITH_EDITORONLY_DATA
 }
 
@@ -8349,11 +8081,10 @@ void UMaterialExpressionVectorParameter::PostEditChangeProperty(FPropertyChanged
 
 void UMaterialExpressionVectorParameter::ApplyChannelNames()
 {
-	Outputs[1].OutputName = FName(*ChannelNames.R.ToString());
-	Outputs[2].OutputName = FName(*ChannelNames.G.ToString());
-	Outputs[3].OutputName = FName(*ChannelNames.B.ToString());
-	Outputs[4].OutputName = FName(*ChannelNames.A.ToString());
-	bShowOutputNameOnPin = !ChannelNames.R.IsEmpty() || !ChannelNames.G.IsEmpty() || !ChannelNames.B.IsEmpty() || !ChannelNames.A.IsEmpty();
+	Outputs[1].OutputName = !ChannelNames.R.IsEmpty() ? FName(*ChannelNames.R.ToString()) : TEXT("R");
+	Outputs[2].OutputName = !ChannelNames.G.IsEmpty() ? FName(*ChannelNames.G.ToString()) : TEXT("G");
+	Outputs[3].OutputName = !ChannelNames.B.IsEmpty() ? FName(*ChannelNames.B.ToString()) : TEXT("B");
+	Outputs[4].OutputName = !ChannelNames.A.IsEmpty() ? FName(*ChannelNames.A.ToString()) : TEXT("A");
 }
 
 
@@ -8408,11 +8139,11 @@ UMaterialExpressionDoubleVectorParameter::UMaterialExpressionDoubleVectorParamet
 {
 #if WITH_EDITORONLY_DATA
 	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 1, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 0, 1, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 0, 0, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 0, 0, 0, 1));
+	Outputs.Add(FExpressionOutput(TEXT("XYZ"), 1, 1, 1, 1, 0));
+	Outputs.Add(FExpressionOutput(TEXT("X"), 1, 1, 0, 0, 0));
+	Outputs.Add(FExpressionOutput(TEXT("Y"), 1, 0, 1, 0, 0));
+	Outputs.Add(FExpressionOutput(TEXT("Z"), 1, 0, 0, 1, 0));
+	Outputs.Add(FExpressionOutput(TEXT("W"), 1, 0, 0, 0, 1));
 #endif // WITH_EDITORONLY_DATA
 }
 
@@ -8648,6 +8379,56 @@ void UMaterialExpressionScalarParameter::GetCaption(TArray<FString>& OutCaptions
 			DefaultValue )); 
 	}
 	 OutCaptions.Add(FString::Printf(TEXT("'%s'"), *ParameterName.ToString())); 
+}
+
+bool UMaterialExpressionScalarParameter::GetParameterValue(FMaterialParameterMetadata& OutMeta) const
+{
+	OutMeta.Value = DefaultValue;
+	OutMeta.PrimitiveDataIndex = INDEX_NONE;
+	OutMeta.ScalarMin = 0.f;
+	OutMeta.ScalarMin = 0.f;
+	OutMeta.ScalarEnumeration = nullptr;
+	OutMeta.ScalarEnumerationIndex = INDEX_NONE;
+
+	if (bUseCustomPrimitiveData)
+	{
+		OutMeta.PrimitiveDataIndex = PrimitiveDataIndex;
+	}
+	else
+	{
+		if (ControlType == EMaterialScalarParameterControlType::Numeric && SliderMax > SliderMin)
+		{
+			OutMeta.ScalarMin = SliderMin;
+			OutMeta.ScalarMax = SliderMax;
+		}
+		else if (ControlType == EMaterialScalarParameterControlType::Enumeration)
+		{
+			OutMeta.ScalarEnumeration = Enumeration;
+		}
+		else if (ControlType == EMaterialScalarParameterControlType::EnumerationIndex)
+		{
+			OutMeta.ScalarEnumerationIndex = EnumerationIndex;
+		}
+	}
+
+	return Super::GetParameterValue(OutMeta);
+}
+
+bool UMaterialExpressionScalarParameter::SetParameterValue(const FName& Name, const FMaterialParameterMetadata& Meta, EMaterialExpressionSetParameterValueFlags Flags)
+{
+	if (Meta.Value.Type == EMaterialParameterType::Scalar)
+	{
+		if (SetParameterValue(Name, Meta.Value.AsScalar(), Flags))
+		{
+			if (EnumHasAnyFlags(Flags, EMaterialExpressionSetParameterValueFlags::AssignGroupAndSortPriority))
+			{
+				Group = Meta.Group;
+				SortPriority = Meta.SortPriority;
+			}
+			return true;
+		}
+	}
+	return false;
 }
 
 bool UMaterialExpressionScalarParameter::SetParameterValue(FName InParameterName, float InValue, EMaterialExpressionSetParameterValueFlags Flags)
@@ -9147,6 +8928,21 @@ int32 UMaterialExpressionQualitySwitch::Compile(class FMaterialCompiler* Compile
 		return Compiler->Errorf(TEXT("Quality switch missing default input"));
 	}
 
+	// Evaluate all inputs during validation to minimize validation permutations.
+	if (Compiler->IsValidating())
+	{
+		Default.Compile(Compiler);
+		for (uint32 QualityLevelToCompile = 0; QualityLevelToCompile < EMaterialQualityLevel::Num; ++QualityLevelToCompile)
+		{
+			check(QualityLevelToCompile < UE_ARRAY_COUNT(Inputs));
+			FExpressionInput QualityInputTraced = Inputs[QualityLevelToCompile].GetTracedInput();
+			if (QualityInputTraced.Expression && QualityInputTraced.Expression != DefaultTraced.Expression)
+			{
+				Inputs[QualityLevelToCompile].Compile(Compiler);
+			}
+		}
+	}
+
 	FExpressionInput* EffectiveInput = GetEffectiveInput(Compiler);
 	check(EffectiveInput);
 	return EffectiveInput->Compile(Compiler);
@@ -9233,13 +9029,12 @@ FSubstrateOperator* UMaterialExpressionQualitySwitch::SubstrateGenerateMaterialT
 //	UMaterialExpressionFeatureLevelSwitch
 //
 #if WITH_EDITOR
-int32 UMaterialExpressionFeatureLevelSwitch::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+ERHIFeatureLevel::Type UMaterialExpressionFeatureLevelSwitch::GetFeatureLevelToCompile(EShaderPlatform ShaderPlatform, ERHIFeatureLevel::Type FeatureLevel)
 {
-	ERHIFeatureLevel::Type FeatureLevelToCompile = Compiler->GetFeatureLevel();
+	ERHIFeatureLevel::Type FeatureLevelToCompile = FeatureLevel;
 
 	// PreviewPlatform can have a different feature level in order to support previewing the platform
 	// But we still want to respect the material logic of the parent platform
-	const EShaderPlatform ShaderPlatform = Compiler->GetShaderPlatform();
 	if (FDataDrivenShaderPlatformInfo::GetIsPreviewPlatform(ShaderPlatform))
 	{
 		const EShaderPlatform ParentShaderPlatform = FDataDrivenShaderPlatformInfo::GetPreviewShaderPlatformParent(ShaderPlatform);
@@ -9247,6 +9042,12 @@ int32 UMaterialExpressionFeatureLevelSwitch::Compile(class FMaterialCompiler* Co
 	}
 
 	check(FeatureLevelToCompile < UE_ARRAY_COUNT(Inputs));
+	return FeatureLevelToCompile;
+}
+
+int32 UMaterialExpressionFeatureLevelSwitch::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+{
+	ERHIFeatureLevel::Type FeatureLevelToCompile = GetFeatureLevelToCompile(Compiler->GetShaderPlatform(), Compiler->GetFeatureLevel());
 	FExpressionInput& FeatureInput = Inputs[FeatureLevelToCompile];
 
 	if (!Default.GetTracedInput().Expression)
@@ -9287,7 +9088,7 @@ bool UMaterialExpressionFeatureLevelSwitch::IsInputConnectionRequired(int32 Inpu
 
 bool UMaterialExpressionFeatureLevelSwitch::IsResultMaterialAttributes(int32 OutputIndex)
 {
-	check(Substrate::IsMaterialLayeringSupportEnabled() || OutputIndex == 0);
+	check(OutputIndex == 0);
 	for (FExpressionInputIterator It{ this }; It; ++It)
 	{
 		// If there is a loop anywhere in this expression's inputs then we can't risk checking them
@@ -9376,15 +9177,14 @@ void UMaterialExpressionDataDrivenShaderPlatformInfoSwitch::PostLoad()
 }
 
 #if WITH_EDITOR
-
-int32 UMaterialExpressionDataDrivenShaderPlatformInfoSwitch::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+FExpressionInput* UMaterialExpressionDataDrivenShaderPlatformInfoSwitch::GetEffectiveInput(EShaderPlatform ShaderPlatform, FString& OutError)
 {
 	if (bContainsInvalidProperty || DDSPIPropertyNames.IsEmpty())
 	{
-		return CompilerError(Compiler, *FString::Printf(TEXT("%s is using a DataDrivenShaderPlatformInfoSwitch whose condition is invalid. Default material will be used until this is fixed"), Material ? *(Material->GetName()) : TEXT("Unknown")));
+		OutError = FString::Printf(TEXT("%s is using a DataDrivenShaderPlatformInfoSwitch whose condition is invalid. Default material will be used until this is fixed"), Material ? *(Material->GetName()) : TEXT("Unknown"));
+		return nullptr;
 	}
 
-	const EShaderPlatform ShaderPlatform = Compiler->GetShaderPlatform();
 	check(FDataDrivenShaderPlatformInfo::IsValid(ShaderPlatform));
 
 	bool bAllNamesAreNone = true;
@@ -9410,16 +9210,30 @@ int32 UMaterialExpressionDataDrivenShaderPlatformInfoSwitch::Compile(class FMate
 
 	if (bAllNamesAreNone)
 	{
-		return CompilerError(Compiler, *FString::Printf(TEXT("%s is using a DataDrivenShaderPlatformInfoSwitch whose condition is empty. Default material will be used until this is fixed"), Material ? *(Material->GetName()) : TEXT("Unknown")));
+		OutError = FString::Printf(TEXT("%s is using a DataDrivenShaderPlatformInfoSwitch whose condition is empty. Default material will be used until this is fixed"), Material ? *(Material->GetName()) : TEXT("Unknown"));
+		return nullptr;
 	}
 	else if (bCheck)
 	{
-		return InputTrue.Compile(Compiler);
+		return &InputTrue;
 	}
 	else
 	{
-		return InputFalse.Compile(Compiler);
+		return &InputFalse;
 	}
+}
+
+int32 UMaterialExpressionDataDrivenShaderPlatformInfoSwitch::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+{
+	FString Error;
+	FExpressionInput* EffectiveInput = GetEffectiveInput(Compiler->GetShaderPlatform(), Error);
+
+	if (!EffectiveInput)
+	{
+		return Compiler->Error(*Error);
+	}
+
+	return EffectiveInput->Compile(Compiler);
 }
 
 void UMaterialExpressionDataDrivenShaderPlatformInfoSwitch::GetCaption(TArray<FString>& OutCaptions) const
@@ -9510,16 +9324,17 @@ void UMaterialExpressionDataDrivenShaderPlatformInfoSwitch::PostEditChangeProper
 static bool IsBindlessEnabledForCompiler(FMaterialCompiler* Compiler)
 {
 	const EShaderPlatform ShaderPlatform = Compiler->GetShaderPlatform();
-	const ERHIBindlessConfiguration BindlessConfiguration = UE::ShaderCompiler::GetBindlessResourcesConfiguration(LegacyShaderPlatformToShaderFormat(ShaderPlatform));
+	const ERHIBindlessConfiguration BindlessConfiguration = UE::ShaderCompiler::GetBindlessConfiguration(ShaderPlatform);
 
-	if (BindlessConfiguration == ERHIBindlessConfiguration::AllShaders)
+	switch (BindlessConfiguration)
 	{
+	case ERHIBindlessConfiguration::All:
 		return true;
-	}
+	case ERHIBindlessConfiguration::Minimal:
+		return true;
 
-	if (BindlessConfiguration == ERHIBindlessConfiguration::RayTracingShaders && IsRayTracingShaderFrequency(Compiler->GetCurrentShaderFrequency()))
-	{
-		return true;
+	case ERHIBindlessConfiguration::RayTracing:
+		return IsRayTracingShaderFrequency(Compiler->GetCurrentShaderFrequency());
 	}
 
 	return false;
@@ -9839,21 +9654,36 @@ bool UMaterialExpressionRequiredSamplersSwitch::IsResultMaterialAttributes(int32
 //	UMaterialExpressionShadingPathSwitch
 //
 #if WITH_EDITOR
-FExpressionInput* UMaterialExpressionShadingPathSwitch::GetEffectiveInput(class FMaterialCompiler* Compiler)
+ERHIShadingPath::Type UMaterialExpressionShadingPathSwitch::GetShadingPathToCompile(EShaderPlatform ShaderPlatform, ERHIFeatureLevel::Type FeatureLevel)
 {
-	const EShaderPlatform ShaderPlatform = Compiler->GetShaderPlatform();
 	ERHIShadingPath::Type ShadingPathToCompile = ERHIShadingPath::Deferred;
 
-	if (IsForwardShadingEnabled(ShaderPlatform))
+	static_assert(int(ERHIShadingPath::Deferred) == 0);
+
+	int32 ShadingPathNodeOverride = GetMaterialShadingPathNodeOverride(ShaderPlatform);
+	if (ShadingPathNodeOverride != -1)
 	{
-		ShadingPathToCompile = ERHIShadingPath::Forward;
+		ShadingPathToCompile = ERHIShadingPath::Type(ShadingPathNodeOverride);
 	}
-	else if (Compiler->GetFeatureLevel() < ERHIFeatureLevel::SM5)
+	else
 	{
-		ShadingPathToCompile = ERHIShadingPath::Mobile;
+		if (IsForwardShadingEnabled(ShaderPlatform))
+		{
+			ShadingPathToCompile = ERHIShadingPath::Forward;
+		}
+		else if (FeatureLevel < ERHIFeatureLevel::SM5)
+		{
+			ShadingPathToCompile = ERHIShadingPath::Mobile;
+		}
 	}
 
 	check(ShadingPathToCompile < UE_ARRAY_COUNT(Inputs));
+	return ShadingPathToCompile;
+}
+
+FExpressionInput* UMaterialExpressionShadingPathSwitch::GetEffectiveInput(class FMaterialCompiler* Compiler)
+{
+	ERHIShadingPath::Type ShadingPathToCompile = GetShadingPathToCompile(Compiler->GetShaderPlatform(), Compiler->GetFeatureLevel());
 	FExpressionInput ShadingPathInput = Inputs[ShadingPathToCompile].GetTracedInput();
 	if (ShadingPathInput.Expression)
 	{
@@ -11169,37 +10999,11 @@ void UMaterialExpressionAbs::GetCaption(TArray<FString>& OutCaptions) const
 // UMaterialExpressionTransform
 ///////////////////////////////////////////////////////////////////////////////
 
-static EMaterialCommonBasis GetMaterialCommonBasis(EMaterialVectorCoordTransformSource X)
-{
-	static const EMaterialCommonBasis ConversionTable[TRANSFORMSOURCE_MAX] = {
-		MCB_Tangent,					// TRANSFORMSOURCE_Tangent
-		MCB_Local,						// TRANSFORMSOURCE_Local
-		MCB_World,						// TRANSFORMSOURCE_World
-		MCB_View,						// TRANSFORMSOURCE_View
-		MCB_Camera,						// TRANSFORMSOURCE_Camera
-		MCB_MeshParticle,				// TRANSFORMSOURCE_Particle
-		MCB_Instance,					// TRANSFORMSOURCE_Instance
-	};
-	return ConversionTable[X];
-}
-
-static EMaterialCommonBasis GetMaterialCommonBasis(EMaterialVectorCoordTransform X)
-{
-	static const EMaterialCommonBasis ConversionTable[TRANSFORM_MAX] = {
-		MCB_Tangent,					// TRANSFORM_Tangent
-		MCB_Local,						// TRANSFORM_Local
-		MCB_World,						// TRANSFORM_World
-		MCB_View,						// TRANSFORM_View
-		MCB_Camera,						// TRANSFORM_Camera
-		MCB_MeshParticle,				// TRANSFORM_Particle
-		MCB_Instance,					// TRANSFORM_Instance
-	};
-	return ConversionTable[X];
-}
-
 #if WITH_EDITOR
 int32 UMaterialExpressionTransform::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
+	using namespace UE::MaterialTranslatorUtils;
+
 	int32 Result = INDEX_NONE;
 
 	if (!Input.GetTracedInput().Expression)
@@ -11241,25 +11045,12 @@ void UMaterialExpressionTransform::GetCaption(TArray<FString>& OutCaptions) cons
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionTransformPosition
 ///////////////////////////////////////////////////////////////////////////////
-static EMaterialCommonBasis GetMaterialCommonBasis(EMaterialPositionTransformSource X)
-{
-	static const EMaterialCommonBasis ConversionTable[TRANSFORMPOSSOURCE_MAX] = {
-		MCB_Local,						// TRANSFORMPOSSOURCE_Local
-		MCB_World,						// TRANSFORMPOSSOURCE_World
-		MCB_PeriodicWorld,				// TRANSFORMPOSSOURCE_PeriodicWorld
-		MCB_TranslatedWorld,			// TRANSFORMPOSSOURCE_TranslatedWorld
-		MCB_FirstPerson,				// TRANSFORMPOSSOURCE_FirstPersonTranslatedWorld
-		MCB_View,						// TRANSFORMPOSSOURCE_View
-		MCB_Camera,						// TRANSFORMPOSSOURCE_Camera
-		MCB_MeshParticle,				// TRANSFORMPOSSOURCE_Particle
-		MCB_Instance,					// TRANSFORMPOSSOURCE_Instance
-	};
-	return ConversionTable[X];
-}
 
 #if WITH_EDITOR
 int32 UMaterialExpressionTransformPosition::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
+	using namespace UE::MaterialTranslatorUtils;
+
 	if(!Input.GetTracedInput().Expression)
 	{
 		return Compiler->Errorf(TEXT("Missing Transform Position input vector"));
@@ -11653,14 +11444,19 @@ bool UMaterialExpressionComposite::Modify(bool bAlwaysMarkDirty)
 	// Modify pin bases so they can update the compilation graph
 	if (InputExpressions)
 	{
-		InputExpressions->Modify(bAlwaysMarkDirty);
+		InputExpressions->ModifyAsSubObject(bAlwaysMarkDirty);
 	}
 
 	if (OutputExpressions)
 	{
-		OutputExpressions->Modify(bAlwaysMarkDirty);
+		OutputExpressions->ModifyAsSubObject(bAlwaysMarkDirty);
 	}
 
+	return ModifyCompositeOnly(bAlwaysMarkDirty);
+}
+
+bool UMaterialExpressionComposite::ModifyCompositeOnly(bool bAlwaysMarkDirty)
+{
 	return Super::Modify(bAlwaysMarkDirty);
 }
 
@@ -11722,6 +11518,7 @@ void UMaterialExpressionPinBase::PostEditChangeProperty(FPropertyChangedEvent& P
 	{
 		Modify();
 		Material->Modify();
+		Material->GetEditorOnlyData()->Modify();
 
 		if (PropertyChangedEvent.ChangeType == EPropertyChangeType::ArrayAdd || PropertyChangedEvent.ChangeType == EPropertyChangeType::Duplicate)
 		{
@@ -11783,6 +11580,11 @@ void UMaterialExpressionPinBase::PostEditChangeProperty(FPropertyChangedEvent& P
 
 	PreEditRereouteExpresions.Empty();
 	Super::PostEditChangeProperty(PropertyChangedEvent);
+	
+	if (Material && Material->GetExpressionCollection().Expressions.Remove(nullptr))
+	{
+		UE_LOG(LogMaterial, Warning, TEXT("Null expressions detected in material expressions list after execution of UMaterialExpressionPinBase::PostEditChangeProperty."));
+	}
 }
 
 TArray<FExpressionOutput>& UMaterialExpressionPinBase::GetOutputs()
@@ -11883,7 +11685,7 @@ bool UMaterialExpressionPinBase::IsExpressionConnected(FExpressionInput* Input, 
 
 void UMaterialExpressionPinBase::ConnectExpression(FExpressionInput* Input, int32 OutputIndex)
 {
-	if (PinDirection == EGPD_Output)
+	if (PinDirection == EGPD_Output && Input && OutputIndex >= 0 && OutputIndex < ReroutePins.Num())
 	{
 		ReroutePins[OutputIndex].Expression->ConnectExpression(Input, 0);
 	}
@@ -11895,6 +11697,15 @@ void UMaterialExpressionPinBase::GetCaption(TArray<FString>& OutCaptions) const
 }
 
 bool UMaterialExpressionPinBase::Modify(bool bAlwaysMarkDirty)
+{
+	if (UMaterialExpressionComposite* Composite = Cast<UMaterialExpressionComposite>(SubgraphExpression))
+	{
+		Composite->ModifyCompositeOnly(bAlwaysMarkDirty);
+	}
+	return ModifyAsSubObject(bAlwaysMarkDirty);
+}
+
+bool UMaterialExpressionPinBase::ModifyAsSubObject(bool bAlwaysMarkDirty)
 {
 	// Modify reroute pins so they can update the compilation graph
 	for (const FCompositeReroute& ReroutePin : ReroutePins)
@@ -11908,12 +11719,6 @@ bool UMaterialExpressionPinBase::Modify(bool bAlwaysMarkDirty)
 
 	return Super::Modify(bAlwaysMarkDirty);
 }
-
-bool UMaterialExpressionPinBase::CanUserDeleteExpression() const
-{
-	return false;
-}
-
 
 int32 UMaterialExpressionFresnel::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
@@ -11985,28 +11790,10 @@ int32 UMaterialExpressionFontSample::Compile(class FMaterialCompiler* Compiler, 
 	}
 	else
 	{
-		UTexture* Texture = Font->Textures[FontTexturePage];
-		if( !Texture )
+		auto [bSuccess, Texture, ExpectedSamplerType, ErrorOutput] = ValidateAndGetTextureSampler(Compiler->GetShaderPlatform(), Compiler->GetTargetPlatform());
+		if (!bSuccess)
 		{
-			UE_LOG(LogMaterial, Log, TEXT("Invalid font texture. Using default texture"));
-			Texture = GEngine->DefaultTexture;
-		}
-		check(Texture);
-
-		EMaterialSamplerType ExpectedSamplerType;
-		if (Texture->CompressionSettings == TC_DistanceFieldFont)
-		{
-			ExpectedSamplerType = SAMPLERTYPE_DistanceFieldFont;
-		}
-		else
-		{
-			ExpectedSamplerType = Texture->SRGB ? SAMPLERTYPE_Color : SAMPLERTYPE_LinearColor;
-		}
-
-		FString SamplerTypeError;
-		if (!UMaterialExpressionTextureBase::VerifySamplerType(Compiler->GetShaderPlatform(), Compiler->GetTargetPlatform(), Texture, ExpectedSamplerType, SamplerTypeError))
-		{
-			return Compiler->Errorf(TEXT("%s"), *SamplerTypeError);
+			return Compiler->Error(*ErrorOutput);
 		}
 
 		int32 TextureCodeIndex = Compiler->Texture(Texture, ExpectedSamplerType);
@@ -12017,6 +11804,35 @@ int32 UMaterialExpressionFontSample::Compile(class FMaterialCompiler* Compiler, 
 		);
 	}
 	return Result;
+}
+
+TTuple<bool, UTexture*, EMaterialSamplerType, FString> UMaterialExpressionFontSample::ValidateAndGetTextureSampler(EShaderPlatform ShaderPlatform, const ITargetPlatform* TargetPlatform)
+{
+	UTexture* Texture = Font->Textures[FontTexturePage];
+	if (!Texture)
+	{
+		UE_LOG(LogMaterial, Log, TEXT("Invalid font texture. Using default texture"));
+		Texture = GEngine->DefaultTexture;
+	}
+	check(Texture);
+
+	EMaterialSamplerType ExpectedSamplerType;
+	if (Texture->CompressionSettings == TC_DistanceFieldFont)
+	{
+		ExpectedSamplerType = SAMPLERTYPE_DistanceFieldFont;
+	}
+	else
+	{
+		ExpectedSamplerType = Texture->SRGB ? SAMPLERTYPE_Color : SAMPLERTYPE_LinearColor;
+	}
+
+	FString SamplerTypeError;
+	if (!UMaterialExpressionTextureBase::VerifySamplerType(ShaderPlatform, TargetPlatform, Texture, ExpectedSamplerType, SamplerTypeError))
+	{
+		return { false, nullptr, SAMPLERTYPE_MAX, SamplerTypeError };
+	}
+
+	return { true, Texture, ExpectedSamplerType, FString() };
 }
 
 int32 UMaterialExpressionFontSample::GetWidth() const
@@ -12073,31 +11889,13 @@ int32 UMaterialExpressionFontSampleParameter::Compile(class FMaterialCompiler* C
 	}
 	else 
 	{
-		UTexture* Texture = Font->Textures[FontTexturePage];
-		if( !Texture )
+		auto [bSuccess, Texture, ExpectedSamplerType, ErrorOutput] = ValidateAndGetTextureSampler(Compiler->GetShaderPlatform(), Compiler->GetTargetPlatform());
+		if (!bSuccess)
 		{
-			UE_LOG(LogMaterial, Log, TEXT("Invalid font texture. Using default texture"));
-			Texture = GEngine->DefaultTexture;
-		}
-		check(Texture);
-
-		EMaterialSamplerType ExpectedSamplerType;
-		if (Texture->CompressionSettings == TC_DistanceFieldFont)
-		{
-			ExpectedSamplerType = SAMPLERTYPE_DistanceFieldFont;
-		}
-		else
-		{
-			ExpectedSamplerType = Texture->SRGB ? SAMPLERTYPE_Color : SAMPLERTYPE_LinearColor;
+			return Compiler->Error(*ErrorOutput);
 		}
 
-		FString SamplerTypeError;
-		if (!UMaterialExpressionTextureBase::VerifySamplerType(Compiler->GetShaderPlatform(), Compiler->GetTargetPlatform(), Texture, ExpectedSamplerType, SamplerTypeError))
-		{
-			return Compiler->Errorf(TEXT("%s"), *SamplerTypeError);
-		}
-
-		int32 TextureCodeIndex = Compiler->TextureParameter(ParameterName,Texture, ExpectedSamplerType);
+		int32 TextureCodeIndex = Compiler->TextureParameter(ParameterName, Texture, ExpectedSamplerType);
 		Result = Compiler->TextureSample(
 			TextureCodeIndex,
 			Compiler->TextureCoordinate(0, false, false),
@@ -12731,7 +12529,6 @@ UMaterialExpressionCustom::UMaterialExpressionCustom(const FObjectInitializer& O
 }
 
 #if WITH_EDITOR
-extern FString CustomExpressionSceneTextureInputFixup(const UMaterialExpressionCustom* Custom, const TCHAR* Code, TArray<int8>& OutSceneTextureInfo);
 
 int32 UMaterialExpressionCustom::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
@@ -12742,7 +12539,7 @@ int32 UMaterialExpressionCustom::Compile(class FMaterialCompiler* Compiler, int3
 	// in the custom HLSL, rather than using the input pin value.  The fixup function has a parser that is aware of HLSL syntax, and able to tokenize out
 	// identifiers, and handle symbol sequences (such as Input.ID or Input.Fetch) that will be substituted into SceneTextureFetch calls.
 	TArray<int8> SceneTextureInfo;
-	CustomExpressionSceneTextureInputFixup(this, *Code, SceneTextureInfo);
+	UE::MaterialTranslatorUtils::CustomExpressionSceneTextureInputFixup(this, *Code, SceneTextureInfo);
 
 	for( int32 i=0;i<Inputs.Num();i++ )
 	{
@@ -13310,7 +13107,10 @@ void UMaterialFunctionInterface::PostInitProperties()
 	Super::PostInitProperties();
 
 	// Initialize StateId to something unique, in case this is a new function
-	StateId = FGuid::NewGuid();
+	if (!IsTemplate())
+	{
+		StateId = CookDeterminism::NewGuid(GetPathName(), CookDeterminism::ESeed::InterfaceInit);
+	}
 }
 
 void UMaterialFunctionInterface::PostDuplicate(bool bDuplicateForPIE)
@@ -13322,7 +13122,7 @@ void UMaterialFunctionInterface::PostDuplicate(bool bDuplicateForPIE)
 	if (!bKeepStateId)
 	{
 		// Initialize StateId to something unique, in case this is a new function
-		StateId = FGuid::NewGuid();
+		StateId = CookDeterminism::NewGuid(GetPathName(), CookDeterminism::ESeed::InterfaceDuplicate);
 	}
 }
 
@@ -13337,7 +13137,7 @@ void UMaterialFunctionInterface::PostLoad()
 		const FString EditorOnlyDataName = MaterialFunctionInterface::GetEditorOnlyDataName(*GetName());
 		if (EditorOnlyData->GetName() != EditorOnlyDataName)
 		{
-			UMaterialFunctionInterfaceEditorOnlyData* CorrectEditorOnlyDataObj = Cast<UMaterialFunctionInterfaceEditorOnlyData>(StaticFindObject(EditorOnlyData->GetClass(), EditorOnlyData->GetOuter(), *EditorOnlyDataName, true));
+			UMaterialFunctionInterfaceEditorOnlyData* CorrectEditorOnlyDataObj = Cast<UMaterialFunctionInterfaceEditorOnlyData>(StaticFindObject(EditorOnlyData->GetClass(), EditorOnlyData->GetOuter(), *EditorOnlyDataName, EFindObjectFlags::ExactClass));
 			if (CorrectEditorOnlyDataObj)
 			{
 				// Copy data to correct EditorOnlyObject
@@ -13355,7 +13155,7 @@ void UMaterialFunctionInterface::PostLoad()
 	
 	if (!StateId.IsValid())
 	{
-		StateId = FGuid::NewGuid();
+		StateId = CookDeterminism::NewGuid(GetPathName(), CookDeterminism::ESeed::InterfacePostLoad);
 	}
 }
 
@@ -13469,7 +13269,7 @@ void UMaterialFunctionInterface::ForceRecompileForRendering(FMaterialUpdateConte
 	TRACE_CPUPROFILER_EVENT_SCOPE(UMaterialFunctionInterface::ForceRecompileForRendering)
 
 	//@todo - recreate guid only when needed, not when a comment changes
-	StateId = FGuid::NewGuid();
+	StateId = CookDeterminism::NewGuid(GetPathName(), CookDeterminism::ESeed::Compile);
 
 	// Go through all materials in memory and recompile them if they use this function
 	for (TObjectIterator<UMaterialInterface> It(/*AdditionalExclusionFlags = */RF_ClassDefaultObject, /*bIncludeDerivedClasses = */true, /*InInternalExclusionFlags = */EInternalObjectFlags::Garbage); It; ++It)
@@ -13613,6 +13413,17 @@ bool UMaterialFunctionInterface::OverrideNamedStaticSwitchParameter(const FHashe
 	return false;
 }
 
+bool UMaterialFunctionInterface::OverrideNamedParameterCollectionParameter(const FHashedMaterialParameterInfo& ParameterInfo, class UMaterialParameterCollection*& OutValue)
+{
+	FMaterialParameterMetadata Meta;
+	if (GetParameterOverrideValue(EMaterialParameterType::ParameterCollection, ParameterInfo.GetName(), Meta))
+	{
+		OutValue = Meta.Value.ParameterCollection;
+		return true;
+	}
+	return false;
+}
+
 bool UMaterialFunctionInterface::OverrideNamedStaticComponentMaskParameter(const FHashedMaterialParameterInfo& ParameterInfo, bool& OutR, bool& OutG, bool& OutB, bool& OutA, FGuid& OutExpressionGuid)
 {
 	FMaterialParameterMetadata Meta;
@@ -13716,8 +13527,8 @@ UMaterialInterface* UMaterialFunction::GetPreviewMaterial()
 
 void UMaterialFunction::UpdateInputOutputTypes()
 {
-	CombinedInputTypes = 0;
-	CombinedOutputTypes = 0;
+	CombinedInputTypes = {};
+	CombinedOutputTypes = {};
 
 	for (UMaterialExpression* CurrentExpression : GetExpressions())
 	{
@@ -13730,7 +13541,7 @@ void UMaterialFunction::UpdateInputOutputTypes()
 		}
 		else if (OutputExpression)
 		{
-			CombinedOutputTypes |= OutputExpression->GetOutputValueType(0);
+			CombinedInputTypes |= OutputExpression->GetOutputValueType(0);
 		}
 	}
 }
@@ -13800,6 +13611,8 @@ void UMaterialFunction::Serialize(FArchive& Ar)
 {
 	Super::Serialize(Ar);
 
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+
 #if WITH_EDITOR
 	if (Ar.UEVer() < VER_UE4_FLIP_MATERIAL_COORDS)
 	{
@@ -13847,440 +13660,6 @@ void UMaterialFunction::GetAllCustomOutputExpressions(TArray<class UMaterialExpr
 	}
 }
 
-void UMaterialFunction::ConvertExpressionsBetweenLegacyAndSubstrate()
-{
-	if (!Substrate::IsMaterialLayeringSupportEnabled() || GetMaterialFunctionUsage() == EMaterialFunctionUsage::Default)
-	{
-		return;
-	}
-
-	UMaterialFunctionEditorOnlyData* EditorOnly = GetEditorOnlyData();
-	if (!EditorOnly)
-	{
-		UE_LOG(LogMaterial, Warning, TEXT("Material Layer/Blend Function %s editor only data missing."), *GetFullName());
-		return;
-	}
-
-	TArray<TObjectPtr<UMaterialExpression>>& Expressions = EditorOnly->ExpressionCollection.Expressions;
-	if (Expressions.Num() < 1)
-	{
-		UE_LOG(LogMaterial, Warning, TEXT("Material Layer/Blend Function %s contains no expressions."), *GetFullName());
-		return;
-	}
-
-	UMaterialExpressionFunctionOutput* OutputNode = Cast<UMaterialExpressionFunctionOutput>(Expressions[0]);
-	if (!OutputNode || !OutputNode->A.IsConnected() || !OutputNode->A.Expression->IsResultMaterialAttributes(OutputNode->A.OutputIndex))
-	{
-		UE_LOG(LogMaterial, Log, TEXT("Material Layer/Blend Function %s is not valid for Substrate upgrade path."), *GetFullName());
-		return;
-	}
-
-	//Perform a full sweep to check for embedded Substrate expressions, checking if conversion is necessary
-	TArray<UMaterialFunctionInterface*> AllFunctions;
-	GetDependentFunctions(AllFunctions);
-	AllFunctions.Add(this);	
-	for (UMaterialFunctionInterface* Function : AllFunctions)
-	{
-		for (UMaterialExpression* Expression : Function->GetExpressions())
-		{
-			if (!Expression || Expression->IsA<UMaterialExpressionSubstrateBSDF>()
-				|| Expression->IsA<UMaterialExpressionSubstrateUtilityBase>())
-			{
-				//If Substrate nodes are present, do not convert this function, assume previously converted or Substrate MF
-				return;
-			}
-
-			//Check if we have already applied FrontMaterial logic to the Set/GetMaterialAttributes nodes, and if so, skip further processing.
-			if(UMaterialExpressionSetMaterialAttributes* SetAttributes = Cast<UMaterialExpressionSetMaterialAttributes>(Expression))
-			{
-				TArrayView<FExpressionInput*> InputsArray = SetAttributes->GetInputsView();
-				//0 index is always MaterialAttributes so no need to check that entry
-				for(int32 InputIndex = InputsArray.Num() - 1; InputIndex > 0; InputIndex--)
-				{
-					if(SetAttributes->GetInputValueType(InputIndex) == MCT_Substrate)
-					{
-						return;
-					}
-				}
-			}
-
-			if (UMaterialExpressionGetMaterialAttributes* GetAttributes = Cast<UMaterialExpressionGetMaterialAttributes>(Expression))
-			{
-				//0 index is always MaterialAttributes so no need to check that entry
-				for(int32 OutputIndex = GetAttributes->GetOutputs().Num() - 1; OutputIndex > 0; OutputIndex--)
-				{
-					if (GetAttributes->GetOutputValueType(OutputIndex) == MCT_Substrate)
-					{
-						return;
-					}
-				}
-			}
-		}
-	}
-
-	auto MoveNodeInHorizonalAxis = [](UMaterialExpression* NodeToMove, int32 HorizontalOffset = 0)
-	{
-		NodeToMove->MaterialExpressionEditorX += HorizontalOffset;
-	};
-
-	auto PlaceNodeInLocation = [](UMaterialExpression* ExistingNode, UMaterialExpression* NewNode)
-	{
-		NewNode->MaterialExpressionEditorX = ExistingNode->MaterialExpressionEditorX;
-		NewNode->MaterialExpressionEditorY = ExistingNode->MaterialExpressionEditorY;
-	};
-
-	auto PlaceBelowNode= [](UMaterialExpression* ExistingNode, UMaterialExpression* NewNode, int32 DownOffset = 100)
-	{
-		NewNode->MaterialExpressionEditorX = ExistingNode->MaterialExpressionEditorX;
-		NewNode->MaterialExpressionEditorY = ExistingNode->MaterialExpressionEditorY + DownOffset;
-	};
-
-	auto ReplaceNodeAndMoveToTheRight = [](UMaterialExpression* ExistingNode, UMaterialExpression* NewNode, int32 RightOffset = 300)
-	{
-		NewNode->MaterialExpressionEditorX = ExistingNode->MaterialExpressionEditorX;
-		NewNode->MaterialExpressionEditorY = ExistingNode->MaterialExpressionEditorY;
-		ExistingNode->MaterialExpressionEditorX = NewNode->MaterialExpressionEditorX + RightOffset;
-	};
-
-	bool bBlendConverted = false;
-	if (GetMaterialFunctionUsage() == EMaterialFunctionUsage::MaterialLayerBlend)
-	{
-		uint32 InputCount = 0;
-		UMaterialExpressionFunctionInput* BottomInput = nullptr;
-		UMaterialExpressionFunctionInput* TopInput = nullptr;
-		UMaterialExpressionBlendMaterialAttributes* BlendNodeForInputs = nullptr;
-		for (UMaterialExpression* Expression : Expressions)
-		{
-			if (UMaterialExpressionFunctionInput* InputNode = Cast<UMaterialExpressionFunctionInput>(Expression))
-			{
-				if (!BottomInput)
-				{
-					BottomInput = InputNode;
-				}
-				else if (!TopInput)
-				{
-					TopInput = InputNode;
-				}
-				InputCount++;
-			}
-			else if(!BlendNodeForInputs)
-			{
-				BlendNodeForInputs = Cast<UMaterialExpressionBlendMaterialAttributes>(Expression);
-			}
-
-			if(BottomInput && TopInput && BlendNodeForInputs)
-			{
-				break;
-			}
-		}
-
-		//Legacy blend nodes should have exactly 2 inputs, if not, assume invalid for auto-upgrade.
-		if (!TopInput || !BottomInput || InputCount > 2)
-		{
-			UE_LOG(LogMaterial, Warning, TEXT("Material Blend Function %s does not have exactly 2 inputs, so cannot be automatically upgraded to support Substrate."), *GetFullName());
-			return;
-		}
-
-		bool bInputsPresumedCorrect = false;
-		if(BlendNodeForInputs)
-		{
-			auto RecurseBlendInputs= [&](UMaterialExpression* Expression, auto&& RecurseBlendInputs) -> UMaterialExpressionFunctionInput*
-				{
-					//If null or if the expression has already been recursed, skip.
-					if (!Expression)
-					{
-						return nullptr;
-					}
-
-					if(UMaterialExpressionFunctionInput* InputExpression = Cast<UMaterialExpressionFunctionInput>(Expression))
-					{
-						return InputExpression;
-					}
-
-					//If the expression is valid, iterate the connected expressions for upgrade to Substrate, then recurse via each valid expression
-					for (FExpressionInputIterator It{ Expression }; It; ++It)
-					{
-						if(UMaterialExpressionFunctionInput* InputExpression = RecurseBlendInputs(It.Input->Expression, RecurseBlendInputs))
-						{
-							return InputExpression;
-						}
-					}
-
-					return nullptr;
-				};
-
-			UMaterialExpressionFunctionInput* RecursedBottomInput = RecurseBlendInputs(BlendNodeForInputs->A.Expression, RecurseBlendInputs);
-			UMaterialExpressionFunctionInput* RecursedTopInput = RecurseBlendInputs(BlendNodeForInputs->B.Expression, RecurseBlendInputs);
-
-			if(RecursedBottomInput && RecursedTopInput && RecursedBottomInput != RecursedTopInput)
-			{
-				BottomInput = RecursedBottomInput;
-				TopInput = RecursedTopInput;
-				bInputsPresumedCorrect = true;
-			}
-		}
-
-		auto SwapInputs = [&](UMaterialExpressionFunctionInput* BottomInput, UMaterialExpressionFunctionInput*  TopInput) -> void
-			{
-				UMaterialExpressionFunctionInput* SwapInput = BottomInput;
-				TopInput = BottomInput;
-				BottomInput = SwapInput;
-			};
-
-		if(!bInputsPresumedCorrect)
-		{
-			if (BottomInput->InputName == TEXT("Bottom Layer") || BottomInput->InputName == TEXT("Background Layer"))
-			{
-				SwapInputs(BottomInput, TopInput);
-				if(TopInput->InputName == TEXT("Top Layer") || TopInput->InputName == TEXT("Foreground Layer"))
-				{
-					bInputsPresumedCorrect = true;
-				}
-			}
-		}
-
-		if(!bInputsPresumedCorrect)
-		{
-			if(BottomInput->MaterialExpressionEditorY > TopInput->MaterialExpressionEditorY)
-			{
-				SwapInputs(BottomInput, TopInput);
-				bInputsPresumedCorrect = true;
-			}
-		}
-		
-		if(!bInputsPresumedCorrect)
-		{
-			UE_LOG(LogMaterial, Warning, TEXT("Material Blend Function %s inputs could not be used to upgrade for Substrate."), *GetFullName());
-			return;
-		}
-
-		if(BottomInput->InputName != TEXT("Background Layer"))
-		{
-			BottomInput->InputName = TEXT("Background Layer");
-		}
-
-		if(TopInput->InputName == TEXT("Foreground Layer"))
-		{
-			TopInput->InputName = TEXT("Background Layer");
-		}
-
-		if (BottomInput->PreviewValue == FVector4f(FLinearColor::Black) && TopInput->PreviewValue == FVector4f(FLinearColor::Black))
-		{
-			//Only occurs during the update process and if inputs are set to black default so the blend has distinct preview, further user defined colours will not be altered.
-			TopInput->PreviewValue = FLinearColor::White;
-		}
-
-		/**
-		 * Blend node conversion occurs recursively. We can't resolve which nodes could have multiple inputs already connected to a node's output from the expression itself,
-		 * so we have to traverse from the output function to map the existing graph correctly.
-		 */
-		TMap<UMaterialExpression*, UMaterialExpression*> ReplacementNodeMapping;
-		TArray<UMaterialExpression*> RecursedExpressions;
-		auto ConvertBlendExpression = [&](FExpressionInput* Input, UMaterialExpression* InputExpression) -> void
-		{
-			if(!Input || !InputExpression)
-			{
-				return;
-			}
-		
-			if (UMaterialExpressionBlendMaterialAttributes* BlendNode = Cast<UMaterialExpressionBlendMaterialAttributes>(InputExpression))
-			{
-				//Load the existing substrate default blend function which will replace the legacy blend node.
-				static TObjectPtr<UMaterialFunction> DefaultBlendFunction = FindObject<UMaterialFunction>(GetTransientPackage(), DEFAULT_SUBSTRATE_MATERIALLAYERBLEND_PATH);
-				if (!DefaultBlendFunction)
-				{
-					DefaultBlendFunction = LoadObject<UMaterialFunction>(GetTransientPackage(), DEFAULT_SUBSTRATE_MATERIALLAYERBLEND_PATH);
-				}
-
-				if(DefaultBlendFunction)
-				{
-					UMaterialExpressionMaterialFunctionCall* BlendFunctionCall = ReplacementNodeMapping.Contains(BlendNode) ? Cast<UMaterialExpressionMaterialFunctionCall>(*ReplacementNodeMapping.Find(BlendNode)) : nullptr;
-					if (!BlendFunctionCall)
-					{
-						//Store the mapping of a blend node to it's replacement function call, which means we only create a call once per individual blend node.
-						BlendFunctionCall = Cast<UMaterialExpressionMaterialFunctionCall>(ReplacementNodeMapping.Add(BlendNode, NewObject<UMaterialExpressionMaterialFunctionCall>(this, NAME_None, RF_Transactional)));
-						BlendFunctionCall->Function = this;
-						BlendFunctionCall->SetMaterialFunction(DefaultBlendFunction);
-
-						PlaceNodeInLocation(BlendNode, BlendFunctionCall);
-						InputExpression = BlendFunctionCall;
-						Expressions.Add(BlendFunctionCall);
-						RecursedExpressions.Add(BlendFunctionCall);
-
-						if (BlendFunctionCall && BlendFunctionCall->FunctionInputs.Num() >= 8)
-						{
-							//These should match the sort priority of the Default MLB
-							BlendFunctionCall->FunctionInputs[0].Input.Connect(BlendNode->A.OutputIndex, BlendNode->A.Expression); //Background
-							BlendFunctionCall->FunctionInputs[1].Input.Connect(BlendNode->B.OutputIndex, BlendNode->B.Expression); //Foreground
-							BlendFunctionCall->FunctionInputs[2].Input.Connect(BlendNode->Alpha.OutputIndex, BlendNode->Alpha.Expression);
-
-							TArray<bool> StaticBoolValues;
-							int32 StartIndex = StaticBoolValues.Add(true); //UseParameterBlend
-							StaticBoolValues.Add(BlendNode->VertexAttributeBlendType == EMaterialAttributeBlend::Type::UseA); //VertexUseA
-							StaticBoolValues.Add(BlendNode->VertexAttributeBlendType == EMaterialAttributeBlend::Type::UseB); //VertexUseB
-							StaticBoolValues.Add(BlendNode->PixelAttributeBlendType == EMaterialAttributeBlend::Type::UseA); //PixelUseA
-							int32 EndIndex = StaticBoolValues.Add(BlendNode->PixelAttributeBlendType == EMaterialAttributeBlend::Type::UseB); //PixelUseB
-
-							TArray<UMaterialExpressionStaticBool*> StaticBoolArray;
-							StartIndex += 3; 
-							EndIndex += 3;
-							for(int32 FunctionCallIndex = StartIndex; FunctionCallIndex <= EndIndex; FunctionCallIndex++)
-							{
-								int32 ArrayIndex = StaticBoolArray.Add(NewObject<UMaterialExpressionStaticBool>(this, NAME_None, RF_Transactional));
-								UMaterialExpressionStaticBool* ThisBool = StaticBoolArray[ArrayIndex];
-								if(ThisBool)
-								{
-									bool ThisValue = StaticBoolValues[ArrayIndex];
-									ThisBool->Value = ThisValue;
-									BlendFunctionCall->FunctionInputs[FunctionCallIndex].Input.Connect(0, ThisBool);
-									Expressions.Add(ThisBool);
-									RecursedExpressions.Add(ThisBool);
-
-									if(FunctionCallIndex == StartIndex)
-									{
-										PlaceBelowNode(BlendFunctionCall, ThisBool, 300);
-									}
-									else
-									{
-										PlaceBelowNode(StaticBoolArray[ArrayIndex-1], ThisBool, 80);
-									}
-								}
-							}
-						}
-					}
-
-					if (BlendFunctionCall)
-					{
-						Input->Connect(0, BlendFunctionCall);
-						bBlendConverted = true;
-					}
-				}
-			}
-			else if (InputExpression->IsA<UMaterialExpressionSetMaterialAttributes>() || InputExpression->IsA<UMaterialExpressionMakeMaterialAttributes>())
-			{
-				//Same behaviour as above, but for now extends the Make/Set nodes with conversion, so we don't remove the existing node in this case.
-				UMaterialExpressionSetMaterialAttributes* SetAttributesNode = ReplacementNodeMapping.Contains(InputExpression) ? Cast<UMaterialExpressionSetMaterialAttributes>(*ReplacementNodeMapping.Find(InputExpression)) : nullptr;
-				if(!SetAttributesNode)
-				{
-					SetAttributesNode = Cast<UMaterialExpressionSetMaterialAttributes>(ReplacementNodeMapping.Add(InputExpression, NewObject<UMaterialExpressionSetMaterialAttributes>(this, NAME_None, RF_Transactional)));
-					SetAttributesNode->Function = this;
-					SetAttributesNode->ConnectInputAttribute(MP_MaterialAttributes, InputExpression);
-					Expressions.Add(SetAttributesNode);
-					RecursedExpressions.Add(SetAttributesNode);
-
-					UMaterialExpressionSubstrateConvertMaterialAttributes* ConvertNode = NewObject<UMaterialExpressionSubstrateConvertMaterialAttributes>(this, NAME_None, RF_Transactional);
-					ConvertNode->Function = this;
-					ConvertNode->MaterialAttributes.Connect(0, InputExpression);
-					ConvertNode->ShadingModelOverride = MSM_DefaultLit;
-					Expressions.Add(ConvertNode);
-					RecursedExpressions.Add(ConvertNode);
-
-					SetAttributesNode->ConnectInputAttribute(MP_FrontMaterial, ConvertNode);
-
-					PlaceBelowNode(InputExpression, ConvertNode);
-					PlaceBelowNode(ConvertNode, SetAttributesNode, 250);
-				}
-
-				if(SetAttributesNode)
-				{
-					Input->Connect(0, SetAttributesNode);
-					bBlendConverted = true;
-				}
-			}
-		};
-
-		auto RecurseBlendFunction = [&](UMaterialExpression* Expression, auto&& RecurseBlendFunction) -> void
-		{
-			//If null or if the expression has already been recursed, skip.
-			if(!Expression || RecursedExpressions.Contains(Expression))
-			{
-				return;
-			}
-			RecursedExpressions.Add(Expression);
-
-			//If the expression is valid, iterate the connected expressions for upgrade to Substrate, then recurse via each valid expression
-			for (FExpressionInputIterator It{ Expression }; It; ++It)
-			{
-				ConvertBlendExpression(It.Input, It.Input->Expression);
-				RecurseBlendFunction(It.Input->Expression, RecurseBlendFunction);	
-			}
-		};
-		//Begin recursion process from the output node.
-		RecurseBlendFunction(OutputNode, RecurseBlendFunction);
-
-		//Once the nodes have been replaced and all connections remapped, we can remove the replaced nodes from the function.
-		for (auto& Mapping : ReplacementNodeMapping)
-		{
-			if(UMaterialExpressionBlendMaterialAttributes* BlendExpression = Cast<UMaterialExpressionBlendMaterialAttributes>(Mapping.Key))
-			{
-				for (FExpressionInputIterator It{ BlendExpression }; It; ++It)
-				{
-					It.Input->Expression = nullptr;
-				}
-				Expressions.Remove(BlendExpression);
-			}
-		}
-	}
-
-	//If we are converting a standard layer function, or if the blend node has not had blend functionality replaced directly, add basic conversion logic to the node.
-	if (!bBlendConverted || GetMaterialFunctionUsage() == EMaterialFunctionUsage::MaterialLayer)
-	{
-		//Layer assets are simpler than their blend counterparts because we only need to convert the legacy MAs, similar to the behaviour of a material upgrade.
-		UMaterialExpressionSubstrateConvertMaterialAttributes* ConvertAttributesNode = NewObject<UMaterialExpressionSubstrateConvertMaterialAttributes>(this);
-		ConvertAttributesNode->Function = this;
-		ConvertAttributesNode->MaterialAttributes.Connect(0, OutputNode->A.Expression);
-		ConvertAttributesNode->ShadingModelOverride = MSM_DefaultLit;
-		ReplaceNodeAndMoveToTheRight(OutputNode, ConvertAttributesNode);
-		PlaceBelowNode(ConvertAttributesNode, ConvertAttributesNode);
-
-		//Add Custom logic connections
-		TArray<class UMaterialExpressionCustomOutput*> CustomOutputExpressions;
-		GetAllCustomOutputExpressions(CustomOutputExpressions);
-		check(ConvertAttributesNode);
-		for (UMaterialExpressionCustomOutput* Expression : CustomOutputExpressions)
-		{
-			// Gather custom output for single layer water
-			if (UMaterialExpressionSingleLayerWaterMaterialOutput* SingleLayerWaterOutput = Cast<UMaterialExpressionSingleLayerWaterMaterialOutput>(Expression))
-			{	
-				if (SingleLayerWaterOutput->ScatteringCoefficients.Expression)
-				{
-					ConvertAttributesNode->WaterScatteringCoefficients.Connect(SingleLayerWaterOutput->ScatteringCoefficients.OutputIndex, SingleLayerWaterOutput->ScatteringCoefficients.Expression);
-				}
-				if (SingleLayerWaterOutput->AbsorptionCoefficients.Expression)
-				{
-					ConvertAttributesNode->WaterAbsorptionCoefficients.Connect(SingleLayerWaterOutput->AbsorptionCoefficients.OutputIndex, SingleLayerWaterOutput->AbsorptionCoefficients.Expression);
-				}
-				if (SingleLayerWaterOutput->PhaseG.Expression)
-				{
-					ConvertAttributesNode->WaterPhaseG.Connect(SingleLayerWaterOutput->PhaseG.OutputIndex, SingleLayerWaterOutput->PhaseG.Expression);
-				}
-				if (SingleLayerWaterOutput->ColorScaleBehindWater.Expression)
-				{
-					ConvertAttributesNode->ColorScaleBehindWater.Connect(SingleLayerWaterOutput->ColorScaleBehindWater.OutputIndex, SingleLayerWaterOutput->ColorScaleBehindWater.Expression);
-				}
-
-				break;
-			}
-		}
-
-		/**
-		 * Layer MFs differ from materials in that they only have 1 output,
-		 * so we use the Set Substrate Attributes node to collect the Front Material and MAs to pass to the next function in the layer stack.
-		 */
-		UMaterialExpressionSetMaterialAttributes* SetMatAttributesNode = NewObject<UMaterialExpressionSetMaterialAttributes>(this);
-		SetMatAttributesNode->Function = this;
-		SetMatAttributesNode->ConnectInputAttribute(MP_MaterialAttributes, OutputNode->A.Expression);
-		SetMatAttributesNode->ConnectInputAttribute(MP_FrontMaterial, ConvertAttributesNode);
-		ReplaceNodeAndMoveToTheRight(OutputNode, SetMatAttributesNode);
-
-		Expressions.EmplaceAt(1, SetMatAttributesNode);
-		Expressions.EmplaceAt(2, ConvertAttributesNode);
-
-		OutputNode->A.Connect(0, SetMatAttributesNode);
-	}
-	MoveNodeInHorizonalAxis(OutputNode, 50);
-	OutputNode->bCollapsed = true;
-}
 #endif //WITH_EDITORONLY_DATA
 
 void UMaterialFunction::PostLoad()
@@ -14304,8 +13683,6 @@ void UMaterialFunction::PostLoad()
 		EditorOnly->ExpressionCollection.EditorComments = MoveTemp(FunctionEditorComments_DEPRECATED);
 	}
 	
-	ConvertExpressionsBetweenLegacyAndSubstrate();
-
 	if (EditorOnly)
 	{
 		for (UMaterialExpression* Expression : EditorOnly->ExpressionCollection.Expressions)
@@ -14618,168 +13995,11 @@ bool UMaterialFunction::ValidateFunctionUsage(FMaterialCompiler* Compiler, const
 #if WITH_EDITOR
 	if (GetMaterialFunctionUsage() == EMaterialFunctionUsage::MaterialLayer)
 	{
-		if (Substrate::IsMaterialLayeringSupportEnabled())
-		{
-			// Material layers must have a single MA input and output only
-			for (UMaterialExpression* Expression : GetExpressions())
-			{
-				if (UMaterialExpressionFunctionInput* InputExpression = Cast<UMaterialExpressionFunctionInput>(Expression))
-				{
-					if (InputExpression->IsResultMaterialAttributes(0) || InputExpression->IsResultSubstrateMaterial(0))
-					{
-						++NumInputs;
-					}
-
-					if (NumInputs > 1)
-					{
-						Compiler->Errorf(TEXT("Layer graphs only support a single material attributes or Substrate inputs currently."));
-						bHasValidOutput = false;
-					}
-				}
-				else if (UMaterialExpressionFunctionOutput* OutputExpression = Cast<UMaterialExpressionFunctionOutput>(Expression))
-				{
-					if (OutputExpression->IsResultMaterialAttributes(0) || OutputExpression->IsResultSubstrateMaterial(0))
-					{
-						++NumOutputs;
-					}
-
-					if (NumOutputs > 1)
-					{
-						Compiler->Errorf(TEXT("Layer graphs only support a single material attributes or Substrate outputs currently."));
-						bHasValidOutput = false;
-					}
-				}
-				else if (UMaterialExpressionMaterialAttributeLayers* RecursiveLayer = Cast<UMaterialExpressionMaterialAttributeLayers>(Expression))
-				{
-					Compiler->Errorf(TEXT("Layer graphs do not support layers within layers."));
-					bHasValidOutput = false;
-				}
-			}
-
-			if (NumInputs > 1 || NumOutputs < 1)
-			{
-				Compiler->Errorf(TEXT("Layer graphs require a single material attributes or Substrate output and optionally, a single material attributes or Substrate input."));
-				bHasValidOutput = false;
-			}
-		}
-		else
-		{
-			// Material layers must have a single MA input and output only
-			for (UMaterialExpression* Expression : GetExpressions())
-			{
-				if (UMaterialExpressionFunctionInput* InputExpression = Cast<UMaterialExpressionFunctionInput>(Expression))
-				{
-					++NumInputs;
-					if (NumInputs > 1 || !InputExpression->IsResultMaterialAttributes(0))
-					{
-						Compiler->Errorf(TEXT("Layer graphs only support a single material attributes input."));
-						bHasValidOutput = false;
-					}
-				}
-				else if (UMaterialExpressionFunctionOutput* OutputExpression = Cast<UMaterialExpressionFunctionOutput>(Expression))
-				{
-					++NumOutputs;
-					if (NumOutputs > 1 || !OutputExpression->IsResultMaterialAttributes(0))
-					{
-						Compiler->Errorf(TEXT("Layer graphs only support a single material attributes output."));
-						bHasValidOutput = false;
-					}
-				}
-				else if (UMaterialExpressionMaterialAttributeLayers* RecursiveLayer = Cast<UMaterialExpressionMaterialAttributeLayers>(Expression))
-				{
-					Compiler->Errorf(TEXT("Layer graphs do not support layers within layers."));
-						bHasValidOutput = false;
-				}
-			}
-
-			if ( NumInputs > 1 || NumOutputs < 1)
-			{
-				Compiler->Errorf(TEXT("Layer graphs require a single material attributes output and optionally, a single material attributes input."));
-				bHasValidOutput = false;
-			}
-		}
+		bHasValidOutput = UMaterialExpressionLayerStack::ValidateFunctionForLayerUsage(Compiler, this);
 	}
 	else if (GetMaterialFunctionUsage() == EMaterialFunctionUsage::MaterialLayerBlend)
 	{
-		if(Substrate::IsMaterialLayeringSupportEnabled())
-		{
-			// Material layer blends can have up to two MA inputs and single MA output only
-			for (UMaterialExpression* Expression : GetExpressions())
-			{
-				if (UMaterialExpressionFunctionInput* InputExpression = Cast<UMaterialExpressionFunctionInput>(Expression))
-				{
-					if(InputExpression->IsResultMaterialAttributes(0) || InputExpression->IsResultSubstrateMaterial(0))
-					{
-						++NumInputs;
-					}
-
-					if (NumInputs > 2)
-					{
-						Compiler->Errorf(TEXT("Layer blend graphs only support two material attributes or Substrate inputs currently."));
-						bHasValidOutput = false;
-					}
-				}
-				else if (UMaterialExpressionFunctionOutput* OutputExpression = Cast<UMaterialExpressionFunctionOutput>(Expression))
-				{
-					if (OutputExpression->IsResultMaterialAttributes(0) || OutputExpression->IsResultSubstrateMaterial(0))
-					{
-						++NumOutputs;
-					}
-					if (NumOutputs > 1)
-					{
-						Compiler->Errorf(TEXT("Layer blend graphs only support a single MA or Substrate output currently."));
-						bHasValidOutput = false;
-					}
-				}
-				else if (UMaterialExpressionMaterialAttributeLayers* RecursiveLayer = Cast<UMaterialExpressionMaterialAttributeLayers>(Expression))
-				{
-					Compiler->Errorf(TEXT("Layer blend graphs do not support layers within layers."));
-					bHasValidOutput = false;
-				}
-			}
-
-			if (NumOutputs < 1)
-			{
-				Compiler->Errorf(TEXT("Layer blend graphs must have a only a single MA or Substrate output currently."));
-				bHasValidOutput = false;
-			}
-		}
-		else
-		{
-			// Material layer blends can have up to two MA inputs and single MA output only
-			for (UMaterialExpression* Expression : GetExpressions())
-			{
-				if (UMaterialExpressionFunctionInput* InputExpression = Cast<UMaterialExpressionFunctionInput>(Expression))
-				{
-					++NumInputs;
-					if (NumInputs > 2 || !InputExpression->IsResultMaterialAttributes(0))
-					{
-						Compiler->Errorf(TEXT("Layer blend graphs only support two material attributes inputs."));
-						bHasValidOutput = false;
-					}
-				}
-				else if (UMaterialExpressionFunctionOutput* OutputExpression = Cast<UMaterialExpressionFunctionOutput>(Expression))
-				{
-					++NumOutputs;
-					if (NumOutputs > 1 || !OutputExpression->IsResultMaterialAttributes(0))
-					{
-						Compiler->Errorf(TEXT("Layer blend graphs only support a single material attributes output."));
-						bHasValidOutput = false;
-					}
-				}
-				else if (UMaterialExpressionMaterialAttributeLayers* RecursiveLayer = Cast<UMaterialExpressionMaterialAttributeLayers>(Expression))
-				{
-					Compiler->Errorf(TEXT("Layer blend graphs do not support layers within layers."));
-						bHasValidOutput = false;
-				}
-			}
-
-			if (NumOutputs < 1)
-			{
-				Compiler->Errorf(TEXT("Layer blend graphs can have up to two material attributes inputs and a single output."));
-				bHasValidOutput = false;
-			}
-		}
+		bHasValidOutput = UMaterialExpressionLayerStack::ValidateFunctionForBlendUsage(Compiler, this);
 	}
 #endif
 
@@ -15061,6 +14281,63 @@ bool UMaterialFunction::IsUsingNewHLSLGenerator() const
 }
 
 #endif // WITH_EDITOR
+
+///////////////////////////////////////////////////////////////////////////////
+// UMaterialFunctionMaterialLayerBlend
+///////////////////////////////////////////////////////////////////////////////
+void UMaterialFunctionMaterialLayerBlend::PostLoad()
+{
+	Super::PostLoad();
+#if WITH_EDITORONLY_DATA
+	const int32 FortMainVer = GetLinkerCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+	if (FortMainVer < FFortniteMainBranchObjectVersion::MaterialFunctionBlendTopBottomInputEnum)
+	{
+		/**
+		* This code takes the legacy blend nodes which were based on an unreliable method of node generation
+		* and converts it to assign designated blend input enum types which explicitly defines whether the input node
+		* is relevant to the top or the bottom attributes input. No other inputs need updating as legacy blends have
+		* a strict rule of only 2 inputs exactly.
+		*/
+		bool TopAssigned = false;
+		bool BottomAssigned = false;
+
+		TArray<TObjectPtr<UMaterialExpression>>& BlendExpressions = GetExpressionCollection().Expressions;
+		for (UMaterialExpression* Expression : BlendExpressions)
+		{
+			UMaterialExpressionFunctionInput* InputNode = Cast<UMaterialExpressionFunctionInput>(Expression);
+			if (!InputNode)
+			{
+				continue;
+			}
+
+			if (InputNode->InputType == FunctionInput_MaterialAttributes)
+			{
+				if (!TopAssigned && InputNode->InputName == TopMaterialBlendInputName)
+				{
+					InputNode->BlendInputRelevance = EBlendInputRelevance::Top;
+					TopAssigned = true;
+				}
+				if (!BottomAssigned && InputNode->InputName == BottomMaterialBlendInputName)
+				{
+					InputNode->BlendInputRelevance = EBlendInputRelevance::Bottom;
+					BottomAssigned = true;
+				}
+
+				//Historical Blends likely only have 2 inputs anyway so early out.
+				if (TopAssigned && BottomAssigned)
+				{
+					break;
+				}
+			}
+		}
+
+		if (!TopAssigned || !BottomAssigned)
+		{
+			UE_LOG(LogMaterial, Warning, TEXT("Legacy Material Layer Blend Function \"%s\" has renamed Top and Bottom input nodes. Please manually set BlendInputRelevance on these nodes to their relative type."), *GetFullName());
+		}
+	}
+#endif
+}
 
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialFunctionInstance
@@ -15472,6 +14749,7 @@ bool UMaterialFunctionInstance::GetParameterOverrideValue(EMaterialParameterType
 	case EMaterialParameterType::SparseVolumeTexture: bResult = GameThread_GetParameterValue(SparseVolumeTextureParameterValues, ParameterInfo, OutResult); break;
 	case EMaterialParameterType::Font: bResult = GameThread_GetParameterValue(FontParameterValues, ParameterInfo, OutResult); break;
 	case EMaterialParameterType::StaticSwitch: bResult = GameThread_GetParameterValue(StaticSwitchParameterValues, ParameterInfo, OutResult); break;
+	case EMaterialParameterType::ParameterCollection: bResult = GameThread_GetParameterValue(ParameterCollectionParameterValues, ParameterInfo, OutResult); break;
 	case EMaterialParameterType::StaticComponentMask: bResult = GameThread_GetParameterValue(StaticComponentMaskParameterValues, ParameterInfo, OutResult); break;
 	default: checkNoEntry(); break;
 	}
@@ -15545,608 +14823,6 @@ void FMaterialLayersFunctionsID::Append(FShaderKeyGenerator& KeyGen) const
 
 const FGuid FMaterialLayersFunctions::BackgroundGuid(2u, 0u, 0u, 0u);
 
-
-bool FMaterialLayersFunctionsTree::Serialize(FArchive& Ar)
-{
-	Ar << Nodes;
-	Ar << Payloads;
-	Ar << Root;
-	return true;
-}
-
-using FLayerNodeId = FMaterialLayersFunctionsTree::FNodeId;
-using FLayerNode = FMaterialLayersFunctionsTree::FNode;
-using FLayerNodePayload = FMaterialLayersFunctionsTree::FPayload;
-using FLayerNodeIdArray = TArray<FLayerNodeId>;
-
-FLayerNodeId FMaterialLayersFunctionsTree::AllocNode(const FPayload& InPayload)
-{
-	Nodes.AddDefaulted();
-	Payloads.Add(InPayload);
-	return (FNodeId)Nodes.Num() - 1;
-}
-
-
-// Find and return the node at the specified Id or null if invalid 
-FLayerNode* FMaterialLayersFunctionsTree::GetNode(FNodeId InNodeId) const
-{
-	if (IsValidId(InNodeId))
-	{
-		return const_cast<FNode*>(Nodes.GetData() + InNodeId);
-	}
-
-	return nullptr; // invalid index => return null
-}
-
-// Find and return the node payload at the specified Id or null if invalid 
-FLayerNodePayload* FMaterialLayersFunctionsTree::GetPayload(FNodeId InNodeId) const
-{
-	if (IsValidId(InNodeId))
-	{
-		return const_cast<FPayload*>(Payloads.GetData() + InNodeId);
-	}
-
-	return nullptr; // invalid index => return null
-}
-
-// Find and return the parent node at the specified Id or null if invalid 
-FLayerNode* FMaterialLayersFunctionsTree::GetParent(FNodeId InNodeId) const
-{
-	FNode* Node = GetNode(InNodeId);
-	if (Node && IsValidId(Node->Parent))
-	{
-		return GetNode(Node->Parent);
-	}
-
-	return nullptr; // invalid parent => return null
-}
-
-// Return the depth of the node in the tree, the root is depth 0
-// the first valid node in the tree under the root is depth 1
-FLayerNodeIdArray FMaterialLayersFunctionsTree::GetChildrenIds(FNodeId InNodeId) const
-{
-	FLayerNodeIdArray ChildrendIds;
-
-	FNodeId NextChildId = Root;
-	FNode* Node = GetNode(InNodeId);
-	if (Node)
-		NextChildId = Node->ChildrenHead;
-
-	while (IsValidId(NextChildId))
-	{
-		ChildrendIds.Add(NextChildId);
-		Node = GetNode(NextChildId);
-		if (Node)
-			NextChildId = Node->NextSibling;
-		else
-			NextChildId = -1;
-	}
-
-	return ChildrendIds;
-}
-
-FLayerNodeId FMaterialLayersFunctionsTree::GetChildrenTailId(FNodeId InNodeId) const
-{
-	FNodeId NextChildId = Root;
-	FNode* Node = GetNode(InNodeId);
-	if (Node)
-		NextChildId = Node->ChildrenHead;
-
-	while (IsValidId(NextChildId))
-	{
-		Node = GetNode(NextChildId);
-		if (Node && IsValidId(Node->NextSibling))
-			NextChildId = Node->NextSibling;
-		else
-			break;
-	}
-
-	return NextChildId;
-}
-
-int32 FMaterialLayersFunctionsTree::GetDepth(FNodeId InNodeId) const
-{
-	int32 Depth = 0;
-	FNode* Node = GetNode(InNodeId);
-	while (Node)
-	{
-		Node = GetNode(Node->Parent);
-		Depth++;
-	}
-
-	return Depth;
-}
-
-FLayerNodeIdArray FMaterialLayersFunctionsTree::GetParentIds(FNodeId InNodeId) const
-{
-	FLayerNodeIdArray ParentIds;
-
-	FNode* Node = GetNode(InNodeId);
-	while (Node)
-	{
-		ParentIds.Add(Node->Parent);
-		Node = GetNode(Node->Parent);
-	}
-
-	return ParentIds;
-}
-
-// Find the node which is the head of the list of siblings where InNodeID belongs
-FLayerNodeId FMaterialLayersFunctionsTree::GetSiblingHeadId(FNodeId InNodeId) const
-{
-	if (!IsValidId(InNodeId))
-		return InvalidId;
-
-	FNode* TargetNode = const_cast<FNode*>(Nodes.GetData() + InNodeId);
-
-	FNodeId HeadNodeId = Root;
-	if (TargetNode->Parent != InvalidId)
-	{
-		HeadNodeId =Nodes[TargetNode->Parent].ChildrenHead;
-	}
-
-	return HeadNodeId;
-}
-
-FLayerNodeId FMaterialLayersFunctionsTree::GetPreviousSiblingId(FNodeId InNodeId) const
-{
-	// Go to the sibling head
-	// and walk next until next is the specified node
-	FLayerNodeId PrevSibling = GetSiblingHeadId(InNodeId);
-
-	// if the queried node IS the first of the siblings then no more prev siblings
-	if (!IsValidId(PrevSibling) || (PrevSibling == InNodeId))
-		return InvalidId;
-
-	// LEt's look for the Node whose next sibling IS the queried nodeID
-	while (IsValidId(PrevSibling))
-	{
-		FNode* Node = GetNode(PrevSibling); 
-		if (Node->NextSibling == InNodeId)
-		{
-			break;
-		}
-		PrevSibling = Node->NextSibling;
-	}
-
-	return PrevSibling;
-}
-
-FLayerNodeId FMaterialLayersFunctionsTree::AddNode(const FPayload& InPayload, FNodeId InParent, int32 InAtChildIndex)
-{
-	// Check Parent id
-	if (!IsValidId(InParent))
-	{
-		// Bad parent id, allocate at root at the end
-		InParent = -1;
-	}
-
-	// Allocate the new node setting the payload value
-	FNodeId NodeId = AllocNode(InPayload);
-
-	// Let's connect the new node in the hierarchy
-	FNode* NewNode = Nodes.GetData() + NodeId;
-	NewNode->Parent = InParent;
-
-	// First find the parent node and from that the head node for the list in which we will add the new node
-	// Initialize the case if parent is the tree root
-	FNodeId HeadSiblingId = Root;
-	FNodeId* ParentChildrenHeaddPtr = &Root;
-	// Parent is actually a node and not the root:
-	if (InParent >= 0)
-	{
-		FNode* ParentNode = Nodes.GetData() + InParent;
-		HeadSiblingId = ParentNode->ChildrenHead;
-		ParentChildrenHeaddPtr = &ParentNode->ChildrenHead;
-	}
-
-	// When Insert at head or no siblings yet then update parent sub
-	if ((InAtChildIndex == 0) || (HeadSiblingId < 0))
-	{
-		(*ParentChildrenHeaddPtr) = NodeId;
-		NewNode->NextSibling = HeadSiblingId;
-
-		// Done
-		return NodeId;
-	}
-
-	// Second insert the new node among the siblings AFTER head
-	FNode* SiblingNode = Nodes.GetData() + HeadSiblingId;
-
-	int32 SiblingNextIdx = 1;
-	while (SiblingNode->NextSibling >= 0)
-	{
-		// if the next sibling is where we want to insert then insert
-		if (InAtChildIndex == SiblingNextIdx)
-		{
-			NewNode->NextSibling = SiblingNode->NextSibling;
-			SiblingNode->NextSibling = NodeId;
-
-			// Done
-			return NodeId;
-		}
-
-		// next sibling
-		SiblingNode = Nodes.GetData() + SiblingNode->NextSibling;
-		SiblingNextIdx++;
-	}
-
-	// we went through the siblings and now hold the tail node, let's add the new node as the new tail
-	SiblingNode->NextSibling = NodeId;
-
-	// Done
-	return NodeId;
-}	
-
-int FMaterialLayersFunctionsTree::RemoveNodeBranch(FNode* BranchParentNode, TArray<FNodeId>& RemovedIds, TArray<FPayload>& RemovedPayloads)
-{
-	int NumRemoved = 0;
-	if (BranchParentNode)
-	{
-		FNodeId RemovedNodeId = BranchParentNode->ChildrenHead;
-		while (IsValidId(RemovedNodeId))
-		{
-			FNode* RemovedNode = GetNode(RemovedNodeId);
-
-			// Record the removed node and payload
-			RemovedIds.Add(RemovedNodeId);
-			RemovedPayloads.Add(Payloads[RemovedNodeId]);
-			NumRemoved++;
-
-			// Remove the potential branch of nodes UNDER this removed node
-			NumRemoved += RemoveNodeBranch(RemovedNode, RemovedIds, RemovedPayloads);
-			
-			// Clear the deleted node
-			FNodeId NextSyblingId = RemovedNode->NextSibling;
-			Nodes[RemovedNodeId] = FNode();
-			Payloads[RemovedNodeId] = FPayload();
-
-			// Move on to the next sybling
-			RemovedNodeId = NextSyblingId;
-		}
-
-		BranchParentNode->ChildrenHead = InvalidId; // Disconnect the branch removed from the parent
-	}
-
-	return NumRemoved;
-}
-#if WITH_EDITOR
-int32 FMaterialLayersFunctionsRuntimeGraphCache::FindExpressionIndex(FGuid InExpressionGuid, const FMaterialLayersFunctions* Layersfunctions) const
-{
-	TArray<int32> NodeIndicesLayer; 
-	TArray<int32> NodeIndicesBlends;
-
-	GetNodeIndices(InExpressionGuid, NodeMaterialGraphExpressions, NodeIndicesLayer);
-	GetNodeIndices(InExpressionGuid, NodeMaterialGraphExpressionsBlends, NodeIndicesBlends);
-
-	int32 NodeIndex = INDEX_NONE;
-
-	const int32 NumLayers = NodeIndicesLayer.Num();
-	for(int32 LayerIndex = NumLayers - 1; LayerIndex >= 0; LayerIndex--)
-	{
-		int32 CurrentNodeIndex = NodeIndicesLayer[LayerIndex];
-		if (Layersfunctions->GetNodeChildren(CurrentNodeIndex).IsEmpty())
-		{
-			NodeIndex = CurrentNodeIndex;
-			break;
-		}
-	}
-	if (NodeIndex == INDEX_NONE)
-	{
-		const int32 NumBlends = NodeIndicesBlends.Num();
-		for(int32 BlendIndex = NumBlends - 1; BlendIndex >= 0; BlendIndex--)
-		{
-			int32 CurrentNodeIndex = NodeIndicesBlends[BlendIndex];
-			if (Layersfunctions->GetNodeChildren(CurrentNodeIndex).IsEmpty())
-			{
-				NodeIndex = CurrentNodeIndex;
-				break;
-			}
-		}
-	}
-	return NodeIndex;
-}
-
-void FMaterialLayersFunctionsRuntimeGraphCache::GetNodeIndices(FGuid InExpressionGuid,
-	const TArray<TObjectPtr<UMaterialExpressionMaterialFunctionCall>>& ExpressionArrayToUse, TArray<int32>& OutIndices) const
-{
-	const int32 NumGraphExpressions = ExpressionArrayToUse.Num();
-	for(int32 MaterialExpressionIndex = NumGraphExpressions - 1; MaterialExpressionIndex >= 0; MaterialExpressionIndex--)
-	{
-		TObjectPtr<UMaterialExpressionMaterialFunctionCall> FunctionCall = ExpressionArrayToUse[MaterialExpressionIndex];
-		if (FunctionCall)
-		{
-			const uint32 OutputCount = FunctionCall->FunctionOutputs.Num();
-			for (uint32 OutputIndex = 0; OutputIndex < OutputCount; ++OutputIndex)
-			{
-				if (FunctionCall->IsResultSubstrateMaterial(OutputIndex))
-				{
-					FSubstrateMaterialInfo SubstrateMaterialInfo(true/*bGatherGuids*/);
-					FunctionCall->GatherSubstrateMaterialInfo(SubstrateMaterialInfo, OutputIndex);
-					TArray<FGuid> Guids = SubstrateMaterialInfo.GetGuids();
-    
-					if (Guids.Contains(InExpressionGuid))
-						OutIndices.Add(MaterialExpressionIndex);
-				}
-			}
-		}
-	}
-}
-#endif
-	
-std::pair<TArray<FMaterialLayersFunctionsTree::FNodeId>, TArray<FMaterialLayersFunctionsTree::FPayload>> FMaterialLayersFunctionsTree::RemoveNode(FNodeId RemovedNodeId)
-{
-	TArray<FNodeId> RemovedIds;
-	TArray<FPayload> RemovedPayloads;
-
-	FNode* RemovedNode = GetNode(RemovedNodeId);
-	if (!RemovedNode)
-		return { RemovedIds, RemovedPayloads };
-
-	// Record the removed node and payload
-	RemovedIds.Add(RemovedNodeId);
-	RemovedPayloads.Add(Payloads[RemovedNodeId]);
-
-	// remove the branch of nodes starting at the removed node
-	RemoveNodeBranch(RemovedNode, RemovedIds, RemovedPayloads);
-
-	// Then remove the node itself
-
-	FNodeId NextId = RemovedNode->NextSibling;
-
-	FNodeId HeadId = GetSiblingHeadId(RemovedNodeId);
-	FNode* HeadSibling = GetNode(HeadId);
-
-	// walk from head sibling to removed node
-	// then detach from tree
-	FNodeId NextPrevNodeId = HeadId;
-	FNode* PrevNode = HeadSibling; // prev node is the head sibling at first
-	FNode* NextPrevNode = HeadSibling; // next prev node is the head sibling at first
-	while (NextPrevNode)
-	{
-		if (NextPrevNodeId == RemovedNodeId)
-		{
-			break;
-		}
-		PrevNode = NextPrevNode;
-		NextPrevNodeId = PrevNode->NextSibling;
-		NextPrevNode = GetNode(PrevNode->NextSibling);
-	}
-
-	// Removed node is the sibling head
-	// adjust parent link to children
-	if (NextPrevNode == HeadSibling)
-	{
-		FNodeId OldChildHeadId = Root;
-
-		if (RemovedNode->Parent != InvalidId)
-		{
-			FNode* ParentNode = Nodes.GetData() + RemovedNode->Parent;
-			OldChildHeadId = ParentNode->ChildrenHead;
-			ParentNode->ChildrenHead = NextId;
-		}
-		else // Parent is the root so relink root
-		{
-			Root = NextId;
-		}
-	}
-	// Removed node in the middle of the siblings
-	else
-	{
-		PrevNode->NextSibling = NextId;
-	}
-
-	// Clear the node and payload that just have been removed
-	Nodes[RemovedNodeId] = FNode();
-	Payloads[RemovedNodeId] = FPayload();
-
-	return { RemovedIds, RemovedPayloads };
-}
-
-void FMaterialLayersFunctionsTree::MoveNode(FNodeId InNodeId, FNodeId DstParentId, int32 InSiblingIndex)
-{
-	if (InNodeId == InvalidId || InNodeId == DstParentId)
-    {
-        return;
-    }
-
-    FNode* NodeToMove = GetNode(InNodeId);
-    FNodeId OldParentId = NodeToMove->Parent;
-
-    FNode* OldParentNode = GetNode(OldParentId);
-	FNodeId PrevSiblingId = GetSiblingHeadId(InNodeId);
-	
-	// If this node is the head child, update the parent's ChildrenHead
-    if (PrevSiblingId == InNodeId)
-    {
-        // 1. Detach the node from its old parent
-    	if (OldParentNode)
-        {
-            OldParentNode->ChildrenHead = NodeToMove->NextSibling;
-        }
-        else
-        {
-            Root = NodeToMove->NextSibling;
-        }
-    }
-    else
-    // Otherwise, find the previous sibling and update its NextSibling
-	 {
-        while (PrevSiblingId != InvalidId && GetNode(PrevSiblingId)->NextSibling != InNodeId)
-        {
-            PrevSiblingId = GetNode(PrevSiblingId)->NextSibling;
-        }
-
-        if (PrevSiblingId != InvalidId)
-        {
-            // Previous sibling found, update its NextSibling to skip the node being moved
-            GetNode(PrevSiblingId)->NextSibling = NodeToMove->NextSibling;
-        }
-    }
-
-    // 2. Update the node's parent to the new parent
-    NodeToMove->Parent = DstParentId;
-	NodeToMove->NextSibling = InvalidId; // Reset the NextSibling for now
-	
-	FNode* NewParentNode = GetNode(DstParentId);
-	FNodeId SiblingHead = NewParentNode ? NewParentNode->ChildrenHead : Root;
-	
-	// 3. Insert the node at the given sibling index
-	if (InSiblingIndex <= 0 || SiblingHead == InvalidId)
-	{
-		// Insert as the first child if the index is 0 or if there are no children
-		NodeToMove->NextSibling = SiblingHead;
-		if (NewParentNode)
-		{
-			NewParentNode->ChildrenHead = InNodeId;
-		}
-		else
-		{
-			// this is the first depth level with no parent, we set the root in this case
-			Root = InNodeId;
-		}
-	}
-	else
-	{
-		// Insert after the specified sibling index
-		PrevSiblingId = SiblingHead;
-		int32 CurrentIndex = 0;
-
-		// Traverse to find the sibling at InSiblingIndex - 1 (previous sibling)
-		while (PrevSiblingId != InvalidId && CurrentIndex < InSiblingIndex - 1)
-		{
-			PrevSiblingId = GetNode(PrevSiblingId)->NextSibling;
-			++CurrentIndex;
-		}
-
-		// Insert the node after the previous sibling
-		if (PrevSiblingId != InvalidId)
-		{
-			NodeToMove->NextSibling = GetNode(PrevSiblingId)->NextSibling;
-			GetNode(PrevSiblingId)->NextSibling = InNodeId;
-		}
-	}
-}
-
-FString FMaterialLayersFunctionsTree::Log(FString InTab) const
-{
-	FString NewLine = TEXT("\r\n");
-	FString LogMessage;
-
-	auto Visitor = [&](FNodeId InNodeId, int32 InDepth, int32 InSiblingNum, FPayload InPayload)
-		{
-			FString Tab = InTab;
-			for (int d = 0; d < InDepth; d++)
-				Tab += "  ";
-			LogMessage += Tab + FString::Printf(TEXT("%i %i - L%i B%i"), InNodeId, InSiblingNum, InPayload.Layer, InPayload.Blend) + NewLine;
-		};
-
-	Traverse(Visitor);
-
-	return LogMessage;
-}
-
-namespace MLFT {
-
-	FString Print(const FMaterialLayersFunctionsRuntimeData* LFRD, FString InTab)
-	{
-		FString NewLine = TEXT("\r\n");
-		FString LogMessage; // = InTab + TEXT("FMaterialLayersFunctionsRuntimeData") + NewLine;
-
-		InTab += "  ";
-
-		// Layers
-		LogMessage += InTab + TEXT("Layers:") + NewLine;
-		for (int32 i = 0; i < LFRD->Layers.Num(); ++i)
-		{
-			FString LayerHead = InTab + FString::Printf(TEXT("%i - "), i);
-			auto Layer = LFRD->Layers[i];
-			if (Layer)
-			{
-				LayerHead += FString::Printf(TEXT("%s"), *Layer->GetName());
-			}
-			LogMessage += LayerHead + NewLine;
-		}
-		// Blends
-		LogMessage += InTab + TEXT("Blends:") + NewLine;
-		for (int32 i = 0; i < LFRD->Blends.Num(); ++i)
-		{
-			FString BlendHead = InTab + FString::Printf(TEXT("%i - "), i);
-			auto Blend = LFRD->Blends[i];
-			if (Blend)
-			{
-				BlendHead += FString::Printf(TEXT("%s"), *Blend->GetName());
-			}
-			LogMessage += BlendHead + NewLine;
-		}
-		// Tree
-		LogMessage += InTab + TEXT("Tree:") + NewLine;
-		//LogMessage += LFRD->Tree.Log(InTab);
-		struct TraverseNode { int32 NodeID; int32 Depth; FMaterialLayersFunctionsTree::FPayload Payload; };
-		TArray<TraverseNode> TraverseNodes;
-
-		auto Visitor = [&](FMaterialLayersFunctionsTree::FNodeId InNodeId, int32 InDepth, int32 InSiblingNum, FMaterialLayersFunctionsTree::FPayload InPayload)
-			{
-				TraverseNodes.Add({ InNodeId,  InDepth, InPayload });
-			};
-		LFRD->Tree.TraverseBottomUp(Visitor);
-
-		for (auto ItNode = TraverseNodes.begin(); ItNode != TraverseNodes.end(); ++ItNode)
-		{
-			TraverseNode* N = &(*ItNode);
-			FString Tab = InTab;
-			for (int d = 0; d < N->Depth; d++)
-				Tab += "    ";
-
-			FString OffsetTab = "";
-			for (int d = N->Depth; d < 2; d++)
-				OffsetTab += "----";
-
-			FString LayerName = TEXT("               ");
-			bool HasLayerFunc = false;
-			if (N->Payload.Layer != FMaterialLayersFunctionsTree::InvalidId && LFRD->Layers[N->Payload.Layer])
-			{
-				LayerName = FString::Printf(TEXT("L%-2i %-12s"), N->Payload.Layer, *LFRD->Layers[N->Payload.Layer]->GetName());
-				HasLayerFunc = true;
-			}
-			FString BlendName = TEXT("               ");
-			bool HasBlendFunc = false;
-			if (N->Payload.Blend != FMaterialLayersFunctionsTree::InvalidId && LFRD->Blends[N->Payload.Blend])
-			{
-				BlendName = FString::Printf(TEXT("B%-2i %-12s"), N->Payload.Blend, *LFRD->Blends[N->Payload.Blend]->GetName());
-				HasBlendFunc = true;
-			}
-
-			LogMessage += Tab + FString::Printf(TEXT("%i -%s> %s %s"), N->NodeID, *OffsetTab, *BlendName, *LayerName) + NewLine;
-		}
-
-
-		return LogMessage;
-	}
-
-
-	void Log(const FMaterialLayersFunctionsRuntimeData* LFRD, FString CallingSite = FString())
-	{
-		FString NewLine = TEXT("\r\n");
-		FString LogMessage;
-		FString Tab = " ";
-
-		LogMessage += FString::Printf(TEXT("**** FMaterialLayersFunctionsRuntimeData from <%s> ****"), *CallingSite) + NewLine;
-		LogMessage += Print(LFRD, Tab);
-		LogMessage += TEXT("**** *********** ****") + NewLine;
-
-		TArray<FString> Lines;
-		LogMessage.ParseIntoArray(Lines, TEXT("\n"));
-		for (const FString& Line : Lines)
-		{
-			UE_LOG(LogMaterial, Log, TEXT("%s"), *Line);
-		}
-	}
-
-
-}
-
-
 FMaterialLayersFunctionsRuntimeData::~FMaterialLayersFunctionsRuntimeData()
 {
 #if WITH_EDITORONLY_DATA
@@ -16173,47 +14849,6 @@ bool FMaterialLayersFunctionsRuntimeData::SerializeFromMismatchedTag(const FProp
 #endif // WITH_EDITORONLY_DATA
 	return false;
 }
-
-
-void FMaterialLayersFunctionsRuntimeData::PostSerialize(const FArchive& Ar)
-{
-	if (Substrate::IsMaterialLayeringSupportEnabled() && Ar.IsLoading())
-	{
-		// When loading, if a legacy PRE substrate tree layer version:
-		// The tree need to be recreated from the list
-		// of layers and blends assuming this is a flat hierarchy of layers:
-		// For PRE substrate tree layer version:
-		// TODO: We could use:
-		// 	if (Ar.CustomVer(FRenderingObjectVersion::GUID) < FRenderingObjectVersion::AddedMaterialLayersSubstrateSupport)
-		if ((Tree.Nodes.Num() != Layers.Num()) || (Layers.Num() > Blends.Num()))
-		{
-			int NumLegacyLayers = Layers.Num();
-			int NumLegacyBlends = Blends.Num();
-
-			Tree.Empty();
-
-			// First add an extra empty Blend to match the number of layers
-			while (Blends.Num() < Layers.Num())
-			{
-				Blends.AddDefaulted(); // normally we should go through this only once
-			}
-
-			Layers.AddDefaulted();
-			Blends.AddDefaulted();
-
-			// Add a layer node at root 
-			FLayerNodeId LayerNodeId = Tree.AddNode({ NumLegacyLayers,  NumLegacyLayers }, -1);
-
-			// Third rebuiild the tree of nodes referencing the layers and blends
-			for (int32 l = 0; l < NumLegacyLayers; ++l)
-			{
-				// And then ONE MORE node to be the attributes first child
-				Tree.AddNode({ l,  l == 0 ? NumLegacyLayers - 1 : l-1}, LayerNodeId);
-			}
-		}
-	}
-}
-
 
 #if WITH_EDITOR
 const FMaterialLayersFunctionsID FMaterialLayersFunctionsRuntimeData::GetID(const FMaterialLayersFunctionsEditorOnlyData& EditorOnly) const
@@ -16281,11 +14916,6 @@ void FMaterialLayersFunctions::SerializeLegacy(FArchive& Ar)
 
 void FMaterialLayersFunctions::PostSerialize(const FArchive& Ar)
 {
-	if(Substrate::IsMaterialLayeringSupportEnabled())
-	{
-		FMaterialLayersFunctionsRuntimeData::PostSerialize(Ar);
-	}
-
 #if WITH_EDITORONLY_DATA
 	if (Ar.IsLoading())
 	{
@@ -16318,10 +14948,7 @@ void FMaterialLayersFunctions::PostSerialize(const FArchive& Ar)
 			EditorOnly.DeletedParentLayerGuids = MoveTemp(DeletedParentLayerGuids_DEPRECATED);
 		}
 
-		const int32 NumLayers = Substrate::IsMaterialLayeringSupportEnabled() ? EditorOnly.LayerStates.Num() : Layers.Num();
-		// In legacy version we use Layers.Num, but in the newer version above we compare against EdtorOnly.LayerStates.Num because
-		// Layers.Num is modified in the RuntimeData legacy conversion and incorrect for the upcoming test.
-		// then further in the call CheckAndRepairPostSerializeEditorOnlyDataForRuntimeData() the editor only fileds are converted to the new tree of layers datastructure.
+		const int32 NumLayers = Layers.Num();
 		if (EditorOnly.LayerGuids.Num() != NumLayers ||
 			EditorOnly.LayerLinkStates.Num() != NumLayers)
 		{
@@ -16345,8 +14972,6 @@ void FMaterialLayersFunctions::PostSerialize(const FArchive& Ar)
 				}
 			}
 		}
-
-		CheckAndRepairPostSerializeEditorOnlyDataForRuntimeData(GetRuntime(), EditorOnly);
 	} // Ar.IsLoading()
 
 #endif // WITH_EDITORONLY_DATA	
@@ -16355,58 +14980,18 @@ void FMaterialLayersFunctions::PostSerialize(const FArchive& Ar)
 
 #if WITH_EDITOR
 
-void FMaterialLayersFunctions::CheckAndRepairPostSerializeEditorOnlyDataForRuntimeData(FMaterialLayersFunctionsRuntimeData& Runtime, FMaterialLayersFunctionsEditorOnlyData& EditorOnly)
-{
-	if (Substrate::IsMaterialLayeringSupportEnabled())
-	{
-		// This method is called right after unserialization
-		// Use this fact to fix editor only data in case of a legacy version of the LayersFunctions
-
-		// Catch case when a legacy layer has been loaded
-		// EditorOnly data need to be updated
-		if ((Runtime.Layers.Num() == Runtime.Blends.Num()) && ((EditorOnly.LayerNames.Num() + 1) == Runtime.Layers.Num()))
-		{
-			int32 NumLegacyLayers = EditorOnly.LayerNames.Num();
-			// Second add an extra Layer and Blend for each legacy layer.
-			{
-				EditorOnly.LayerStates.Add(true);
-				FText LayerName = FText::FromString(TEXT("Legacy Layers"));
-				EditorOnly.LayerNames.Add(LayerName);
-				EditorOnly.RestrictToLayerRelatives.Add(false);
-				EditorOnly.RestrictToBlendRelatives.Add(false);
-				EditorOnly.LayerGuids.Add(FGuid::NewGuid());
-				EditorOnly.LayerLinkStates.Add(EMaterialLayerLinkState::Uninitialized);
-			}
-		}
-	}
-}
-
 void FMaterialLayersFunctions::AddDefaultBackgroundLayer()
 {
-	if(Substrate::IsMaterialLayeringSupportEnabled())
-	{
-		// This call is only valid for the very first layer created from the constructor.
-		check(Layers.Num() == 0 && Blends.Num() == 0 && Tree.IsEmpty());
-		AppendLayerNode(-1, -1);
-		FText LayerName = FText(LOCTEXT("Background", "Background"));
-		EditorOnly.LayerNames[0] = LayerName;
-		// Use a consistent Guid for the background layer
-		// Default constructor assigning different guids will break FStructUtils::AttemptToFindUninitializedScriptStructMembers
-		EditorOnly.LayerGuids[0] = (BackgroundGuid);
-	}
-	else
-	{
-		// Default to a non-blended "background" layer
-		Layers.AddDefaulted();	
-		EditorOnly.LayerStates.Add(true);
-		FText LayerName = FText(LOCTEXT("Background", "Background"));
-		EditorOnly.LayerNames.Add(LayerName);
-		EditorOnly.RestrictToLayerRelatives.Add(false);
-		// Use a consistent Guid for the background layer
-		// Default constructor assigning different guids will break FStructUtils::AttemptToFindUninitializedScriptStructMembers
-		EditorOnly.LayerGuids.Add(BackgroundGuid);
-		EditorOnly.LayerLinkStates.Add(EMaterialLayerLinkState::NotFromParent);
-	}
+	// Default to a non-blended "background" layer
+	Layers.AddDefaulted();	
+	EditorOnly.LayerStates.Add(true);
+	FText LayerName = FText(LOCTEXT("Background", "Background"));
+	EditorOnly.LayerNames.Add(LayerName);
+	EditorOnly.RestrictToLayerRelatives.Add(false);
+	// Use a consistent Guid for the background layer
+	// Default constructor assigning different guids will break FStructUtils::AttemptToFindUninitializedScriptStructMembers
+	EditorOnly.LayerGuids.Add(BackgroundGuid);
+	EditorOnly.LayerLinkStates.Add(EMaterialLayerLinkState::NotFromParent);
 }
 
 int32 FMaterialLayersFunctions::AppendBlendedLayer()
@@ -16419,6 +15004,7 @@ int32 FMaterialLayersFunctions::AppendBlendedLayer()
 	EditorOnly.LayerNames.Add(LayerName);
 	EditorOnly.RestrictToLayerRelatives.Add(false);
 	EditorOnly.RestrictToBlendRelatives.Add(false);
+	CookDeterminism::LogWarningIfCooking(TEXT("AppendBlendedLayer creating NewGuid"));
 	EditorOnly.LayerGuids.Add(FGuid::NewGuid());
 	EditorOnly.LayerLinkStates.Add(EMaterialLayerLinkState::NotFromParent);
 
@@ -16436,27 +15022,7 @@ int32 FMaterialLayersFunctions::AddLayerCopy(const FMaterialLayersFunctionsRunti
 
 	Layers.Add(Source.Layers[SourceLayerIndex]);
 
-	if(Substrate::IsMaterialLayeringSupportEnabled())
-	{
-		// Legacy parents pre substrate support
-		if (Source.Blends.Num() < Source.Layers.Num())
-		{
-			if (LayerIndex > 0)
-			{
-				Blends.Add(Source.Blends[SourceLayerIndex - 1]);
-			}
-			else
-			{
-				Blends.AddDefaulted();
-			}
-		}
-		// Source is substrate tree, same number of layersand blends
-		else
-		{
-			Blends.Add(Source.Blends[SourceLayerIndex]);
-		}
-	}
-	else if (LayerIndex > 0)
+	if (LayerIndex > 0)
 	{
 		Blends.Add(Source.Blends[SourceLayerIndex - 1]);
 	}
@@ -16465,27 +15031,7 @@ int32 FMaterialLayersFunctions::AddLayerCopy(const FMaterialLayersFunctionsRunti
 	EditorOnly.LayerNames.Add(SourceEditorOnly.LayerNames[SourceLayerIndex]);
 	EditorOnly.RestrictToLayerRelatives.Add(SourceEditorOnly.RestrictToLayerRelatives[SourceLayerIndex]);
 
-	if(Substrate::IsMaterialLayeringSupportEnabled())
-	{
-		// Legacy parents pre substrate support
-		if (SourceEditorOnly.RestrictToBlendRelatives.Num() < SourceEditorOnly.RestrictToLayerRelatives.Num())
-		{
-			if (LayerIndex > 0)
-			{
-				EditorOnly.RestrictToBlendRelatives.Add(SourceEditorOnly.RestrictToBlendRelatives[SourceLayerIndex - 1]);
-	}
-			else
-			{
-				EditorOnly.RestrictToBlendRelatives.AddDefaulted();
-			}
-		}
-		// Source is substrate tree, same number of layersand blends
-		else
-		{
-			EditorOnly.RestrictToBlendRelatives.Add(SourceEditorOnly.RestrictToBlendRelatives[SourceLayerIndex]);
-		}
-	}
-	else if (LayerIndex > 0)
+	if (LayerIndex > 0)
 	{
 		EditorOnly.RestrictToBlendRelatives.Add(SourceEditorOnly.RestrictToBlendRelatives[SourceLayerIndex - 1]);
 	}
@@ -16505,16 +15051,8 @@ void FMaterialLayersFunctions::InsertLayerCopy(const FMaterialLayersFunctionsRun
 	check(LinkState != EMaterialLayerLinkState::Uninitialized);
 	check(LayerIndex > 0);
 	Layers.Insert(Source.Layers[SourceLayerIndex], LayerIndex);
-	if(Substrate::IsMaterialLayeringSupportEnabled())
-	{
-		Blends.Insert(Source.Blends[SourceLayerIndex], LayerIndex);
-		EditorOnly.RestrictToBlendRelatives.Insert(SourceEditorOnly.RestrictToBlendRelatives[SourceLayerIndex], LayerIndex);
-	}
-	else
-	{
-		Blends.Insert(Source.Blends[SourceLayerIndex - 1], LayerIndex - 1);
-		EditorOnly.RestrictToBlendRelatives.Insert(SourceEditorOnly.RestrictToBlendRelatives[SourceLayerIndex - 1], LayerIndex - 1);
-	}
+	Blends.Insert(Source.Blends[SourceLayerIndex - 1], LayerIndex - 1);
+	EditorOnly.RestrictToBlendRelatives.Insert(SourceEditorOnly.RestrictToBlendRelatives[SourceLayerIndex - 1], LayerIndex - 1);
 	EditorOnly.LayerStates.Insert(SourceEditorOnly.LayerStates[SourceLayerIndex], LayerIndex);
 	EditorOnly.LayerNames.Insert(SourceEditorOnly.LayerNames[SourceLayerIndex], LayerIndex);
 	EditorOnly.RestrictToLayerRelatives.Insert(SourceEditorOnly.RestrictToLayerRelatives[SourceLayerIndex], LayerIndex);
@@ -16526,32 +15064,16 @@ void FMaterialLayersFunctions::RemoveBlendedLayerAt(int32 Index)
 {
 	if (Layers.IsValidIndex(Index))
 	{
-		if(Substrate::IsMaterialLayeringSupportEnabled())
-		{
-			check(Layers.IsValidIndex(Index) && Blends.IsValidIndex(Index));
-			Layers.RemoveAt(Index);
-			Blends.RemoveAt(Index);
-
-			check(EditorOnly.LayerStates.IsValidIndex(Index) &&
-				EditorOnly.LayerNames.IsValidIndex(Index) &&
-				EditorOnly.RestrictToLayerRelatives.IsValidIndex(Index) &&
-				EditorOnly.RestrictToBlendRelatives.IsValidIndex(Index));
-
-			EditorOnly.RestrictToBlendRelatives.RemoveAt(Index);
-		}
-		else
-		{
-			check(Layers.IsValidIndex(Index) && Blends.IsValidIndex(Index - 1));
-			Layers.RemoveAt(Index);
-			Blends.RemoveAt(Index - 1);
+		check(Layers.IsValidIndex(Index) && Blends.IsValidIndex(Index - 1));
+		Layers.RemoveAt(Index);
+		Blends.RemoveAt(Index - 1);
 		
-			check(EditorOnly.LayerStates.IsValidIndex(Index) &&
-				EditorOnly.LayerNames.IsValidIndex(Index) &&
-				EditorOnly.RestrictToLayerRelatives.IsValidIndex(Index) &&
-				EditorOnly.RestrictToBlendRelatives.IsValidIndex(Index - 1));
+		check(EditorOnly.LayerStates.IsValidIndex(Index) &&
+			EditorOnly.LayerNames.IsValidIndex(Index) &&
+			EditorOnly.RestrictToLayerRelatives.IsValidIndex(Index) &&
+			EditorOnly.RestrictToBlendRelatives.IsValidIndex(Index - 1));
 
-			EditorOnly.RestrictToBlendRelatives.RemoveAt(Index - 1);
-		}
+		EditorOnly.RestrictToBlendRelatives.RemoveAt(Index - 1);
 
 		if (EditorOnly.LayerLinkStates[Index] != EMaterialLayerLinkState::NotFromParent)
 		{
@@ -16576,16 +15098,8 @@ void FMaterialLayersFunctions::MoveBlendedLayer(int32 SrcLayerIndex, int32 DstLa
 	if (SrcLayerIndex != DstLayerIndex)
 	{
 		Layers.Swap(SrcLayerIndex, DstLayerIndex);
-		if (Substrate::IsMaterialLayeringSupportEnabled())
-		{
-			Blends.Swap(SrcLayerIndex, DstLayerIndex);
-			EditorOnly.RestrictToBlendRelatives.Swap(SrcLayerIndex, DstLayerIndex);
-		}
-		else
-		{
-			Blends.Swap(SrcLayerIndex - 1, DstLayerIndex - 1);
-			EditorOnly.RestrictToBlendRelatives.Swap(SrcLayerIndex - 1, DstLayerIndex - 1);
-		}
+		Blends.Swap(SrcLayerIndex - 1, DstLayerIndex - 1);
+		EditorOnly.RestrictToBlendRelatives.Swap(SrcLayerIndex - 1, DstLayerIndex - 1);
 		EditorOnly.LayerStates.Swap(SrcLayerIndex, DstLayerIndex);
 		EditorOnly.LayerNames.Swap(SrcLayerIndex, DstLayerIndex);
 		EditorOnly.RestrictToLayerRelatives.Swap(SrcLayerIndex, DstLayerIndex);
@@ -16685,7 +15199,7 @@ bool FMaterialLayersFunctions::MatchesParent(const FMaterialLayersFunctionsRunti
 			return false;
 		}
 
-		if (LayerIndex > 0 && (Substrate::IsMaterialLayeringSupportEnabled() ? Runtime.Blends[LayerIndex] == ParentRuntime.Blends[ParentLayerIndex] : Runtime.Blends[LayerIndex - 1] == ParentRuntime.Blends[ParentLayerIndex - 1]))
+		if (LayerIndex > 0 && Runtime.Blends[LayerIndex - 1] == ParentRuntime.Blends[ParentLayerIndex - 1])
 		{
 			return false;
 		}
@@ -16700,10 +15214,6 @@ bool FMaterialLayersFunctions::ResolveParent(const FMaterialLayersFunctionsRunti
 	FMaterialLayersFunctionsEditorOnlyData& EditorOnly,
 	TArray<int32>& OutRemapLayerIndices)
 {
-	// For some legacy materials using FMaterialLayersFunctions, this function is called right after unserialization of FMaterialLayersFunctionsRuntimeData
-	// and the PostLoad of FMaterialLayersFunctions is not called, so we need to make sure this is called and checked once
-	CheckAndRepairPostSerializeEditorOnlyDataForRuntimeData(Runtime, EditorOnly);
-
  	check(EditorOnly.LayerGuids.Num() == Runtime.Layers.Num());
 	check(EditorOnly.LayerLinkStates.Num() == Runtime.Layers.Num());
 
@@ -16711,6 +15221,9 @@ bool FMaterialLayersFunctions::ResolveParent(const FMaterialLayersFunctionsRunti
 	TArray<int32> ParentLayerIndices;
 
 	ResolvedLayers.Empty();
+	
+	//Ensure we retain the layer stack cache before we do anything else (only applies for LayerStack node usage, otherwise null and inconsequential).
+	ResolvedLayers.LayerStackCache = ParentRuntime.LayerStackCache;
 
 	bool bHasUninitializedLinks = false;
 	for (int32 LayerIndex = 0; LayerIndex < Runtime.Layers.Num(); ++LayerIndex)
@@ -16757,7 +15270,7 @@ bool FMaterialLayersFunctions::ResolveParent(const FMaterialLayersFunctionsRunti
 			{
 				// See if we match layer in parent
 				if (Runtime.Layers[LayerIndex] == ParentRuntime.Layers[ParentLayerIndex]
-					&& (LayerIndex == 0 || (Substrate::IsMaterialLayeringSupportEnabled() ? Runtime.Blends[LayerIndex] == ParentRuntime.Blends[ParentLayerIndex] : Runtime.Blends[LayerIndex - 1] == ParentRuntime.Blends[ParentLayerIndex - 1])))
+					&& (LayerIndex == 0 || Runtime.Blends[LayerIndex - 1] == ParentRuntime.Blends[ParentLayerIndex - 1]))
 				{
 					// Parent layer matches, so link to parent
 					ResolvedLayerIndex = ResolvedLayers.AddLayerCopy(ParentRuntime, ParentEditorOnly, ParentLayerIndex, bLayerVisible, EMaterialLayerLinkState::LinkedToParent);
@@ -16877,36 +15390,6 @@ bool FMaterialLayersFunctions::ResolveParent(const FMaterialLayersFunctionsRunti
 		}
 	}
 
-	if(Substrate::IsMaterialLayeringSupportEnabled())
-	{
-		struct Traverser
-		{
-			void Recursive(const FMaterialLayersFunctionsTree& Source, FLayerNodeId InSourceId, FMaterialLayersFunctionsTree& Dest, FLayerNodeId InDestParentId)
-			{
-
-				FLayerNode* SourceNode = Source.GetNode(InSourceId);
-				FLayerNodeId NewNodeId = FMaterialLayersFunctionsTree::InvalidId;
-				FLayerNodePayload Payload;
-				if (SourceNode)
-				{
-					Payload = Source.Payloads[InSourceId];
-					NewNodeId = Dest.AddNode(Payload, InDestParentId);
-				}
-
-				auto ChildrenIds = Source.GetChildrenIds(InSourceId);
-				for (auto SourceSubId : ChildrenIds)
-				{
-					Recursive(Source, SourceSubId, Dest, NewNodeId);
-				}
-
-			}
-		} ReplicateTree;
-	
-		ReplicateTree.Recursive(Runtime.Tree, -1, ResolvedLayers.Tree, -1);
-
-		// NOTE: For debug purpose at the moment, we want to monitor the end result tree data state.
-		MLFT::Log(&Runtime, __FUNCTION__);
-	}
 
 	Runtime = MoveTemp(static_cast<FMaterialLayersFunctionsRuntimeData&>(ResolvedLayers));
 	EditorOnly = MoveTemp(ResolvedLayers.EditorOnly);
@@ -16919,197 +15402,12 @@ void FMaterialLayersFunctions::Validate(const FMaterialLayersFunctionsRuntimeDat
 {
 	if (Runtime.Layers.Num() > 0)
 	{
-		check(Substrate::IsMaterialLayeringSupportEnabled() || Runtime.Blends.Num() == Runtime.Layers.Num() - 1);
+		check(Runtime.Blends.Num() == Runtime.Layers.Num() - 1);
 		check(Runtime.Layers.Num() == EditorOnly.LayerStates.Num());
 		check(Runtime.Layers.Num() == EditorOnly.LayerNames.Num());
 		check(Runtime.Layers.Num() == EditorOnly.LayerGuids.Num());
 		check(Runtime.Layers.Num() == EditorOnly.LayerLinkStates.Num());
 	}
-}
-
-FLayerNodeId FMaterialLayersFunctions::GetNodeParent(FLayerNodeId InNodeId) const
-{
-	FLayerNode* Node = Tree.GetNode(InNodeId);
-	if (Node)
-		return Node->Parent;
-
-	return FMaterialLayersFunctionsTree::InvalidId;
-}
-
-FLayerNodeIdArray FMaterialLayersFunctions::GetNodeParents(FLayerNodeId InNode) const
-{
-	return Tree.GetParentIds(InNode);
-}
-
-FMaterialLayersFunctions::FLayerNodeIdArray FMaterialLayersFunctions::GetNodeChildren(FLayerNodeId InNodeId) const
-{
-	return Tree.GetChildrenIds(InNodeId);
-}
-
-FMaterialLayersFunctions::FLayerNodePayload FMaterialLayersFunctions::GetNodePayload(FLayerNodeId InNodeId) const
-{
-	FLayerNodePayload* Payload = Tree.GetPayload(InNodeId);
-	if (Payload)
-		return *Payload;
-
-	return {};
-}
-
-int32 FMaterialLayersFunctions::GetLayerFuncIndex(FLayerNodeId InNodeId) const
-{
-	return GetNodePayload(InNodeId).Layer;
-}
-
-int32 FMaterialLayersFunctions::GetBlendFuncIndex(FLayerNodeId InNodeId) const
-{
-	return GetNodePayload(InNodeId).Blend;
-}
-
-int32 FMaterialLayersFunctions::GetNodeDepth(FLayerNodeId InNodeId) const
-{
-	return Tree.GetDepth(InNodeId);
-}
-
-bool FMaterialLayersFunctions::CanAppendLayerNode(FLayerNodeId InParent) const
-{
-	// NOTE: Current design only allows for 2 levels depth in the tree
-	return  !(GetNodeDepth(InParent) > 1);
-}
-
-FLayerNodeId FMaterialLayersFunctions::AppendLayerNode(FLayerNodeId InParent, int32 InSiblingIndex)
-{
-	if(Substrate::IsMaterialLayeringSupportEnabled())
-	{
-		if (!CanAppendLayerNode(InParent))
-			return FMaterialLayersFunctionsTree::InvalidId;
-
-		const int32 PayloadIndex = AppendBlendedLayer();
-
-		// InPayload
-		FLayerNodeId NewNodeId = Tree.AddNode({ PayloadIndex, PayloadIndex }, InParent, InSiblingIndex);
-
-		MLFT::Log(this, __FUNCTION__);
-
-		return NewNodeId;
-	}
-	return FMaterialLayersFunctionsTree::InvalidId;
-}
-
-bool FMaterialLayersFunctions::CanRemoveLayerNode(FLayerNodeId InNodeId) const
-{
-	// Only if really valid
-	if (Tree.IsValidId(InNodeId))
-	{
-		// Must keep the very first Slab / node
-		return Tree.Root != InNodeId;
-	}
-	return false;
-}
-
-void FMaterialLayersFunctions::RemoveLayerNodeAt(FLayerNodeId InNodeId)
-{
-	if (!Substrate::IsMaterialLayeringSupportEnabled() || !CanRemoveLayerNode(InNodeId))
-		return;
-
-	if (Tree.IsValidId(InNodeId))
-	{
-		auto [RemovedNodes, RemovedPayloads] = Tree.RemoveNode(InNodeId);
-
-		// The node and its branch have been removed from the tree
-		// Now remove the actual asset from Layers and Blends functions at the corresponding indices (stored in the payload)
-		
-		// Extract the actual asset indices from the returned removed payload 
-		TArray<int32> RemovedAssetIndices;
-		for (auto& Payload : RemovedPayloads)
-		{
-			if (Payload.Layer >= 0 && Payload.Layer < Layers.Num())
-			{
-				RemovedAssetIndices.Add(Payload.Layer);
-			}
-		}
-
-		// THen sort the indices in growing order
-		RemovedAssetIndices.Sort();
-
-		// And now from back to front
-		// REMOVE the actual asset in the Layers/Blends arrays
-		// AND adjust the stored indices in the tree node payload
-		for (int i = 0; i < RemovedAssetIndices.Num(); ++i)
-		{
-			int AssetIndex = RemovedAssetIndices[RemovedAssetIndices.Num() - 1 - i];
-
-			RemoveBlendedLayerAt(AssetIndex);
-
-			for (auto& Payload : Tree.Payloads)
-			{
-				if (Payload.Layer > AssetIndex)
-				{
-					Payload.Layer--;
-				}
-				if (Payload.Blend > AssetIndex)
-				{
-					Payload.Blend--;
-				}
-			}
-		}	
-	}
-
-	MLFT::Log(this, __FUNCTION__);
-}
-	
-
-
-void FMaterialLayersFunctions::MoveLayerNode(FLayerNodeId InNodeId, FLayerNodeId DstParentId, int32 InSiblingIndex, bool bShouldDuplicate)
-{
-	if (bShouldDuplicate)
-	{
-		// create new layer function and blend function copies
-		FLayerNodeId NewNode = AppendLayerNode(DstParentId, InSiblingIndex);
-		FLayerNodePayload SourcePayload = GetNodePayload(InNodeId);
-		FLayerNodePayload DestPayload = GetNodePayload(NewNode);
-		Layers[DestPayload.Layer] = DuplicateObject<UMaterialFunctionInterface>(Layers[SourcePayload.Layer], nullptr);
-		Blends[DestPayload.Blend] = DuplicateObject<UMaterialFunctionInterface>(Blends[SourcePayload.Blend], nullptr);
-		EditorOnly.LayerNames[DestPayload.Layer] = EditorOnly.LayerNames[SourcePayload.Layer];
-	}
-	else
-	{
-		Tree.MoveNode(InNodeId, DstParentId, InSiblingIndex);
-	}
-}
-
-UMaterial* FMaterialLayersFunctions::GetRuntimeNodePreviewMaterial(FLayerNodeId InNodeId) const
-{
-	if (Substrate::IsMaterialLayeringSupportEnabled() && RuntimeGraphCache)
-	{
-		if (Tree.IsValidId(InNodeId))
-		{
-			if (!RuntimeGraphCache->NodePreviewMaterials[InNodeId])
-			{
-				if (RuntimeGraphCache->NodeMaterialGraphExpressions[InNodeId])
-				{
-					UMaterialExpressionMaterialFunctionCall* NodeCall = RuntimeGraphCache->NodeMaterialGraphExpressions[InNodeId];
-
-					UMaterial* PreviewMaterial = NewObject<UMaterial>(NodeCall, NAME_None, RF_Transient | RF_Public);
-					PreviewMaterial->bIsPreviewMaterial = true;
-
-					//Update cached expression data to ensure function calls are populated for resolving the preview
-					PreviewMaterial->AssignExpressionCollection(RuntimeGraphCache->ExpressionCollection);
-					PreviewMaterial->UpdateCachedExpressionData();
-
-					NodeCall->ConnectToPreviewMaterial(PreviewMaterial, 0);
-
-					//Compile the material.
-					PreviewMaterial->PreEditChange(nullptr);
-					PreviewMaterial->PostEditChange();
-
-					RuntimeGraphCache->NodePreviewMaterials[InNodeId] = PreviewMaterial;
-				}
-			}
-
-			return RuntimeGraphCache->NodePreviewMaterials[InNodeId];	
-		}
-	}
-	return nullptr;
 }
 
 #endif // WITH_EDITOR
@@ -17136,10 +15434,7 @@ void UMaterialExpressionMaterialFunctionCall::PostLoad()
 {
 	if (MaterialFunction)
 	{
-		if (MaterialFunction->HasAnyFlags(RF_NeedLoad))
-		{
-			MaterialFunction->GetLinker()->Preload(MaterialFunction);
-		}
+		MaterialFunction->ConditionalPreload();
 		MaterialFunction->ConditionalPostLoad();
 	}
 
@@ -17217,7 +15512,7 @@ void UMaterialExpressionMaterialFunctionCall::PushParameterOwner(FMaterialCompil
 {
 	// Update parameter owner when stepping into layer functions.
 	// This is an optional step when we only want to march the material graph (e.g. to gather Substrate material topology)
-	if (Compiler && MaterialFunction->GetMaterialFunctionUsage() != EMaterialFunctionUsage::Default)
+	if (Compiler && FunctionParameterInfo.Association != EMaterialParameterAssociation::GlobalParameter)
 	{
 		Compiler->PushParameterOwner(FunctionParameterInfo);
 	}
@@ -17225,7 +15520,7 @@ void UMaterialExpressionMaterialFunctionCall::PushParameterOwner(FMaterialCompil
 
 void UMaterialExpressionMaterialFunctionCall::PopParameterOwner(FMaterialCompiler* Compiler)
 {
-	if (Compiler && MaterialFunction->GetMaterialFunctionUsage() != EMaterialFunctionUsage::Default)
+	if (Compiler && FunctionParameterInfo.Association != EMaterialParameterAssociation::GlobalParameter)
 	{
 		const FMaterialParameterInfo PoppedParameterInfo = Compiler->PopParameterOwner();
 		check(PoppedParameterInfo == FunctionParameterInfo);
@@ -17729,6 +16024,28 @@ bool UMaterialExpressionMaterialFunctionCall::MatchesSearchQuery( const TCHAR* S
 	return Super::MatchesSearchQuery(SearchQuery);
 }
 
+bool UMaterialExpressionMaterialFunctionCall::DeepSearchQuery(const TCHAR* SearchQuery, TSharedPtr<FFindInMaterialResult> SearchResult)
+{
+	//First check to see if this expression matches, if not then inspect the subfunction(s)
+	if (Super::DeepSearchQuery(SearchQuery, SearchResult))
+	{
+		return true;
+	}
+	else if (SearchResult.IsValid() && MaterialFunction)
+	{
+		for (UMaterialExpression* Expression : MaterialFunction->GetExpressions())
+		{
+			SearchResult->bEmbeddedViaNode = Expression->DeepSearchQuery(SearchQuery, SearchResult);
+			if (SearchResult->bEmbeddedViaNode)
+			{			
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+
 bool UMaterialExpressionMaterialFunctionCall::IsResultMaterialAttributes(int32 OutputIndex) 
 {
 	if( OutputIndex >= 0 && OutputIndex < FunctionOutputs.Num() && FunctionOutputs[OutputIndex].ExpressionOutput)
@@ -17792,6 +16109,16 @@ EMaterialValueType UMaterialExpressionMaterialFunctionCall::GetInputValueType(in
 	}
 	return MCT_Unknown;
 }
+
+EMaterialValueType UMaterialExpressionMaterialFunctionCall::GetOutputValueType(int32 OutputIndex)
+{
+	if (OutputIndex >= 0 && OutputIndex < FunctionOutputs.Num() && FunctionOutputs[OutputIndex].ExpressionOutput)
+	{
+		return FunctionOutputs[OutputIndex].ExpressionOutput->GetOutputValueType(0);
+	}
+	return Super::GetOutputValueType(OutputIndex);
+}
+
 #endif // WITH_EDITOR
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -17956,7 +16283,7 @@ int32 UMaterialExpressionFunctionInput::CompilePreviewValue(FMaterialCompiler* C
 		}
 		case FunctionInput_Substrate:
 		{
-			return UMaterialExpressionSubstrateSlabBSDF::CompileDefaultSlab(Compiler, FVector3f(PreviewValue.X, PreviewValue.Y, PreviewValue.Z));
+			return UMaterialExpressionSubstrateConvertMaterialAttributes::CompileDefaultSlab(Compiler, FVector3f(PreviewValue.X, PreviewValue.Y, PreviewValue.Z));
 		}
 		case FunctionInput_Texture2D:
 		case FunctionInput_TextureCube:
@@ -18077,7 +16404,87 @@ void UMaterialExpressionFunctionInput::ConditionallyGenerateId(bool bForce)
 {
 	if (bForce || !Id.IsValid())
 	{
-		Id = FGuid::NewGuid();
+		Id = CookDeterminism::NewGuid(GetPathName(), CookDeterminism::ESeed::FunctionInput);
+	}
+}
+
+FString UMaterialExpressionFunctionInput::GetInputTypeDisplayName(EFunctionInputType InputType)
+{
+	static const UEnum* FunctionInputEnum = StaticEnum<EFunctionInputType>();
+	return FunctionInputEnum->GetDisplayNameTextByValue((int64)InputType).ToString();
+}
+
+EMaterialValueType UMaterialExpressionFunctionInput::GetMaterialTypeFromInputType(EFunctionInputType InputType)
+{
+	static_assert(FunctionInput_MAX == EXPECTED_NUM_INPUT_TYPES, "Number of expected Function Input types is incorrect. Need to update");
+	switch (InputType)
+	{
+	case FunctionInput_Scalar:
+		return MCT_Float;
+	case FunctionInput_Vector2:
+		return MCT_Float2;
+	case FunctionInput_Vector3:
+		return MCT_Float3;
+	case FunctionInput_Vector4:
+		return MCT_Float4;
+	case FunctionInput_Texture2D:
+		return MCT_Texture2D;
+	case FunctionInput_TextureCube:
+		return MCT_TextureCube;
+	case FunctionInput_Texture2DArray:
+		return MCT_Texture2DArray;
+	case FunctionInput_TextureExternal:
+		return MCT_TextureExternal;
+	case FunctionInput_VolumeTexture:
+		return MCT_VolumeTexture;
+	case FunctionInput_StaticBool:
+		return MCT_StaticBool;
+	case FunctionInput_Bool:
+		return MCT_Bool;
+	case FunctionInput_MaterialAttributes:
+		return MCT_MaterialAttributes;
+	case FunctionInput_Substrate:
+		return MCT_Substrate;
+	default:
+		return MCT_Unknown;
+	}
+}
+
+EFunctionInputType UMaterialExpressionFunctionInput::GetInputTypeFromMaterialType(EMaterialValueType MaterialType)
+{
+	static_assert(FunctionInput_MAX == EXPECTED_NUM_INPUT_TYPES, "Number of expected Function Input types is incorrect. Need to update");
+	switch (MaterialType)
+	{
+	case MCT_Float:
+	case MCT_Float1:
+		return FunctionInput_Scalar;
+	case MCT_Float2:
+		return FunctionInput_Vector2;
+	case MCT_Float3:
+		return FunctionInput_Vector3;
+	case MCT_Float4:
+		return FunctionInput_Vector4;
+	case MCT_Texture:
+	case MCT_Texture2D:
+		return FunctionInput_Texture2D;
+	case MCT_TextureCube:
+		return FunctionInput_TextureCube;
+	case MCT_Texture2DArray:
+		return FunctionInput_Texture2DArray;
+	case MCT_TextureExternal:
+		return FunctionInput_TextureExternal;
+	case MCT_VolumeTexture:
+		return FunctionInput_VolumeTexture;
+	case MCT_StaticBool:
+		return FunctionInput_StaticBool;
+	case MCT_Bool:
+		return FunctionInput_Bool;
+	case MCT_MaterialAttributes:
+		return FunctionInput_MaterialAttributes;
+	case MCT_Substrate:
+		return FunctionInput_Substrate;
+	default:
+		return FunctionInput_MAX;
 	}
 }
 
@@ -18217,11 +16624,16 @@ FSubstrateOperator* UMaterialExpressionFunctionInput::SubstrateGenerateMaterialT
 	}
 
 	// If we are parsing for a material function input we always needs to return a default valid BSDF operator at least 
-	// If the material requires an input thenthe UI will forcethe user to proviced one.
+	// If the material requires an input then the UI will force the user to proviced one.
 	// If this is not the case however, we need to compile a default material to compile the shader, or to preview the material function.
 	if(!SlabOperator)
 	{
+		int32 NormalCodeChunk = Compiler->VertexNormal();
+		const int32 NullTangentCodeChunk = INDEX_NONE;
+		const FSubstrateRegisteredSharedLocalBasis NewRegisteredSharedLocalBasis = SubstrateCompilationInfoCreateSharedLocalBasis(Compiler, NormalCodeChunk, NullTangentCodeChunk);
+
 		SlabOperator = &Compiler->SubstrateCompilationRegisterOperator(SUBSTRATE_OPERATOR_BSDF, Compiler->SubstrateTreeStackGetPathUniqueId(), this->MaterialExpressionGuid, Parent, Compiler->SubstrateTreeStackGetParentPathUniqueId());
+		SlabOperator->BSDFRegisteredSharedLocalBasis = NewRegisteredSharedLocalBasis;
 		SlabOperator->BSDFType = SUBSTRATE_BSDF_TYPE_SLAB;
 		SlabOperator->ThicknessIndex = Compiler->SubstrateThicknessStackGetThicknessIndex();
 	}
@@ -18230,37 +16642,7 @@ FSubstrateOperator* UMaterialExpressionFunctionInput::SubstrateGenerateMaterialT
 
 EMaterialValueType UMaterialExpressionFunctionInput::GetInputValueType(int32 InputIndex)
 {
-	switch (InputType)
-	{
-	case FunctionInput_Scalar:
-		return MCT_Float;
-	case FunctionInput_Vector2:
-		return MCT_Float2;
-	case FunctionInput_Vector3:
-		return MCT_Float3;
-	case FunctionInput_Vector4:
-		return MCT_Float4;
-	case FunctionInput_Texture2D:
-		return MCT_Texture2D;
-	case FunctionInput_TextureCube:
-		return MCT_TextureCube;
-	case FunctionInput_Texture2DArray:
-		return MCT_Texture2DArray;
-	case FunctionInput_TextureExternal:
-		return MCT_TextureExternal;
-	case FunctionInput_VolumeTexture:
-		return MCT_VolumeTexture;
-	case FunctionInput_StaticBool:
-		return MCT_StaticBool;
-	case FunctionInput_Bool:
-		return MCT_Bool;
-	case FunctionInput_MaterialAttributes:
-		return MCT_MaterialAttributes;
-	case FunctionInput_Substrate:
-		return MCT_Substrate;
-	default:
-		return MCT_Unknown;
-	}
+	return GetMaterialTypeFromInputType(InputType);
 }
 
 EMaterialValueType UMaterialExpressionFunctionInput::GetOutputValueType(int32 OutputIndex)
@@ -18361,6 +16743,24 @@ EMaterialValueType UMaterialExpressionFunctionOutput::GetInputValueType(int32 In
 	return static_cast<EMaterialValueType>(MCT_Float | MCT_MaterialAttributes | MCT_Substrate);
 }
 
+EMaterialValueType UMaterialExpressionFunctionOutput::GetOutputValueType(int32 OutputIndex)
+{
+	const FExpressionInput& ExpressionInputRef = A.GetTracedInput();
+	if (ExpressionInputRef.Expression)
+	{
+		if (ExpressionInputRef.Expression->IsResultMaterialAttributes(ExpressionInputRef.OutputIndex))
+		{
+			return MCT_MaterialAttributes;
+		}
+		if (ExpressionInputRef.Expression->IsResultSubstrateMaterial(ExpressionInputRef.OutputIndex))
+		{
+			return MCT_Substrate;
+		}
+		return ExpressionInputRef.Expression->GetOutputValueType(ExpressionInputRef.OutputIndex);
+	}
+	return Super::GetOutputValueType(OutputIndex);
+}
+
 int32 UMaterialExpressionFunctionOutput::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	if (!A.GetTracedInput().Expression)
@@ -18374,13 +16774,17 @@ int32 UMaterialExpressionFunctionOutput::CompilePreview(class FMaterialCompiler*
 {
 	FExpressionInput ATraced = A.GetTracedInput();
 	UMaterialExpression* AExpression = ATraced.Expression;
-	if (AExpression && AExpression->IsResultSubstrateMaterial(ATraced.OutputIndex))
+
+	if (Substrate::IsSubstrateEnabled() && AExpression)
 	{
 		// Compile the SubstrateData output.
 		int32 SubstrateDataCodeChunk = Compile(Compiler, ATraced.OutputIndex);
+		if (!AExpression->IsResultSubstrateMaterial(ATraced.OutputIndex))
+		{
+			SubstrateDataCodeChunk = UMaterialExpressionSubstrateConvertMaterialAttributes::CompileDefaultSlab(Compiler, SubstrateDataCodeChunk);			
+		}
 		// Convert the SubstrateData to a preview color.
-		int32 PreviewCodeChunk = Compiler->SubstrateCompilePreview(SubstrateDataCodeChunk);
-		return PreviewCodeChunk;
+		return Compiler->SubstrateCompilePreview(SubstrateDataCodeChunk);
 	}
 
 	// Compile the preview value, outputting a float type
@@ -18392,7 +16796,7 @@ void UMaterialExpressionFunctionOutput::ConditionallyGenerateId(bool bForce)
 {
 	if (bForce || !Id.IsValid())
 	{
-		Id = FGuid::NewGuid();
+		Id = CookDeterminism::NewGuid(GetPathName(), CookDeterminism::ESeed::FunctionOutput);
 	}
 }
 
@@ -18593,6 +16997,29 @@ void UMaterialExpressionCollectionParameter::GetCaption(TArray<FString>& OutCapt
 	}
 }
 
+bool UMaterialExpressionCollectionParameter::GetParameterValue(FMaterialParameterMetadata& OutMeta) const
+{
+	OutMeta.Value = FMaterialParameterValue(Collection.Get());
+	OutMeta.Description = Desc;
+	OutMeta.ExpressionGuid = ExpressionGUID;
+	OutMeta.Group = Group;
+	OutMeta.SortPriority = SortPriority;
+	OutMeta.AssetPath = GetAssetPathName();
+	return true;
+}
+
+bool UMaterialExpressionCollectionParameter::SetParameterValue(const FName& Name, const FMaterialParameterMetadata& Meta, EMaterialExpressionSetParameterValueFlags Flags)
+{
+	if (Name == ParameterName && Meta.Value.Type == EMaterialParameterType::ParameterCollection)
+	{
+		if (UMaterialParameterCollection* ParameterCollection = Cast<UMaterialParameterCollection>(Meta.Value.ParameterCollection))
+		{
+			Collection = ParameterCollection;
+			return true;
+		}
+	}
+	return false;
+}
 
 bool UMaterialExpressionCollectionParameter::MatchesSearchQuery(const TCHAR* SearchQuery)
 {
@@ -19508,7 +17935,7 @@ UMaterialExpressionNamedRerouteDeclaration::UMaterialExpressionNamedRerouteDecla
 	: Super(ObjectInitializer)
 {
 #if WITH_EDITORONLY_DATA
-	NodeColor = FLinearColor::MakeRandomColor();
+	NodeColor = CookDeterminism::MakeRandomColor(GetPathName(), CookDeterminism::ESeed::RerouteColor);
 #endif
 	Name = TEXT("Name");
 }
@@ -19660,11 +18087,11 @@ bool UMaterialExpressionNamedRerouteDeclaration::GetRerouteInput(FExpressionInpu
 void UMaterialExpressionNamedRerouteDeclaration::UpdateVariableGuid(bool bForceGeneration, bool bAllowMarkingPackageDirty)
 {
 	// If we are in the editor, and we don't have a valid GUID yet, generate one.
-	if (GIsEditor && !FApp::IsGame())
+	if (GIsEditor && !FApp::IsGame() && !IsTemplate())
 	{
 		if (bForceGeneration || !VariableGuid.IsValid())
 		{
-			VariableGuid = FGuid::NewGuid();
+			VariableGuid = CookDeterminism::NewGuid(GetPathName(), CookDeterminism::ESeed::RerouteVariable);
 
 			if (bAllowMarkingPackageDirty)
 			{
@@ -19713,7 +18140,14 @@ void UMaterialExpressionNamedRerouteDeclaration::MakeNameUnique()
 #endif // WITH_EDITORONLY_DATA
 }
 
+bool UMaterialExpressionNamedRerouteUsage::IsDeclarationValid() const
+{
+	// Deleted expressions are marked as pending kill (see FMaterialEditor::DeleteNodes)
+	return IsValid(Declaration);
+}
+
 #if WITH_EDITOR
+
 int32 UMaterialExpressionNamedRerouteUsage::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	if (!IsDeclarationValid())
@@ -19786,12 +18220,6 @@ void UMaterialExpressionNamedRerouteUsage::PostCopyNode(const TArray<UMaterialEx
 	MarkPackageDirty();
 }
 #endif // WITH_EDITOR
-
-bool UMaterialExpressionNamedRerouteUsage::IsDeclarationValid() const
-{
-	// Deleted expressions are marked as pending kill (see FMaterialEditor::DeleteNodes)
-	return IsValid(Declaration);
-}
 
 bool UMaterialExpressionNamedRerouteUsage::GetRerouteInput(FExpressionInput& OutInput) const
 {
@@ -20002,64 +18430,186 @@ UMaterialExpressionMaterialCache::UMaterialExpressionMaterialCache(const FObject
 #if WITH_EDITOR
 	bShowOutputNameOnPin = true;
 	bShowMaskColorsOnPin = false;
-	
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("BaseColor"), 1, 1, 1, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Roughness"), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Normal"), 1, 1, 1, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Specular"), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Opacity"), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Metallic"), 1, 1, 0, 0, 0));
-	//Outputs.Add(FExpressionOutput(TEXT("WorldPositionOffset"), 1, 1, 1, 1, 0));
+	ConstructFromTag();
 #endif // WITH_EDITOR
 }
 
 #if WITH_EDITOR
 int32 UMaterialExpressionMaterialCache::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	// If we're compiling the custom output, we emit the uv and output
-	// TODO: Remove the UV in/output and add support for attribute inputs
+	if (!Outputs.IsValidIndex(OutputIndex))
+	{
+		return CompilerError(Compiler, TEXT("Invalid Output Index"));
+	}
+
+	// Empty tags are not valid
+	if (TagLayout.Layers.IsEmpty())
+	{
+		return CompilerError(Compiler, TEXT("Invalid Tag Definition"));
+	}
+		
+	// If we're compiling the output's graph, emit the input attributes
 	if (Compiler->GetTopCustomOutput() == this)
 	{
-		int32 ValueIndex;
-		if (Value.GetTracedInput().Expression)
+		// We're sort of mixing concepts here, the "outputs" of this node isn't exactly the same as the number of custom outputs
+		// But the translator doesn't differentiate, so, just ignore all custom outputs beyond 0.
+		if (bIsSample || OutputIndex != 0)
 		{
-			ValueIndex = Value.Compile(Compiler);
-		}
-		else
-		{
-			ValueIndex = Compiler->Constant4(0, 0, 0, 0);
+			return INDEX_NONE;
 		}
 		
-		// Evaluate the UV, default to the base texture coordinate if not supplied
-		int32 MaterialUV;
-		if (UV.GetTracedInput().Expression)
-		{
-			MaterialUV = UV.Compile(Compiler);
-		}
-		else
-		{
-			MaterialUV = Compiler->TextureCoordinate(0, false, false);
-		}
-		
-		(void) Compiler->CustomOutput(this, 1, MaterialUV);
-		return Compiler->CustomOutput(this, 0, ValueIndex, EMaterialCustomOutputFlags::AllowAttributeConnection);
-	}
-	
-	int32 Attributes = Compiler->SampleMaterialCache(0);
+		int32 AttributeSet = Compiler->DefaultMaterialCacheAttribute(TagLayout);
 
-	switch (OutputIndex)
+		for (int32 i = 0; i < Attributes.Num(); i++)
+		{
+			FMaterialExpressionMaterialCacheAttribute& Attribute = Attributes[i];
+
+			// Unbound inputs is supported, albeit a waste
+			if (!Attribute.Input.GetTracedInput().Expression)
+			{
+				UE_LOG(LogMaterial, Warning, TEXT("Material Cache expression with unbound inputs in '%s', consider a minimal tag."), Material ? *(Material->GetName()) : TEXT("Unknown"));
+				continue;
+			}
+			
+			int32 AttributeIndex = Attribute.Input.Compile(Compiler);
+
+			// May fail for unrelated reasons
+			if (AttributeIndex == INDEX_NONE)
+			{
+				return Compiler->Errorf(TEXT("Failed to compile attribute '%s"), *Attribute.Decoration);
+			}
+
+			AttributeIndex = Compiler->ForceCast(AttributeIndex, static_cast<EMaterialValueType>(Attributes[i].ValueType));
+
+			Compiler->SetMaterialCacheAttribute(TagLayout, AttributeSet, i, AttributeIndex);
+		}
+
+		// Emit entire set
+		return Compiler->MaterialCacheOutput(this, TagLayout, AttributeSet);
+	}
+
+	// Primitive is optional
+	int32 PrimitiveIDIndex = Primitive.IsConnected() ? Primitive.Compile(Compiler) : INDEX_NONE;
+
+	// UV is optionally overridden
+	int32 UVIndex = INDEX_NONE;
+	if (UV.IsConnected())
 	{
-		case 0: return Compiler->GetMaterialCacheAttribute(Attributes, FMaterialAttributeDefinitionMap::GetID(MP_BaseColor));
-		case 1: return Compiler->GetMaterialCacheAttribute(Attributes, FMaterialAttributeDefinitionMap::GetID(MP_Roughness));
-		case 2: return Compiler->GetMaterialCacheAttribute(Attributes, FMaterialAttributeDefinitionMap::GetID(MP_Normal));
-		case 3: return Compiler->GetMaterialCacheAttribute(Attributes, FMaterialAttributeDefinitionMap::GetID(MP_Specular));
-		case 4: return Compiler->GetMaterialCacheAttribute(Attributes, FMaterialAttributeDefinitionMap::GetID(MP_Opacity));
-		case 5: return Compiler->GetMaterialCacheAttribute(Attributes, FMaterialAttributeDefinitionMap::GetID(MP_Metallic));
-		//case 6: return Compiler->GetMaterialCacheAttribute(Attributes, FMaterialAttributeDefinitionMap::GetID(MP_WorldPositionOffset));
+		UVIndex = UV.Compile(Compiler);
+	}
+	else
+	{
+		UVIndex = Compiler->TextureCoordinate(0, false, false);
 	}
 
-	return INDEX_NONE;
+	// Sample the cached attributes
+	int32 AttributeIndex = Compiler->SampleMaterialCache(TagLayout, PrimitiveIDIndex, UVIndex);
+	if (AttributeIndex == INDEX_NONE)
+	{
+		return Compiler->Errorf(TEXT("Failed to sample"));
+	}
+
+	// Get the specific attribute
+	return Compiler->GetMaterialCacheAttribute(TagLayout, AttributeIndex, OutputIndex);
+}
+
+void UMaterialExpressionMaterialCache::ConstructFromTag()
+{
+	Attributes.Reset();
+	ConstructLayout();
+
+	// Create output pins
+	for (FMaterialCacheLayer RuntimeLayer : TagLayout.Layers)
+	{
+		for (EMaterialCacheAttribute Attribute : RuntimeLayer.Attributes)
+		{
+			FMaterialExpressionMaterialCacheAttribute ExpressionAttribute;
+			ExpressionAttribute.Decoration = GetMaterialCacheAttributeDecoration(Attribute);
+			ExpressionAttribute.ValueType = static_cast<uint8>(GetMaterialCacheAttributeValueType(Attribute));
+			ExpressionAttribute.Input.InputName = *ExpressionAttribute.Decoration;
+			Attributes.Add(ExpressionAttribute);
+		}
+	}
+}
+
+void UMaterialExpressionMaterialCache::ConstructLayout()
+{
+	// If there's a tag, assume its layers, otherwise default
+	if (Tag)
+	{
+		TagLayout = Tag->GetRuntimeLayout();
+	}
+	else
+	{
+		TagLayout.Guid = FGuid();
+		TagLayout.Layers.Reset();
+		
+		PackMaterialCacheAttributeLayers(DefaultMaterialCacheAttributes, TagLayout.Layers);
+	}
+}
+
+void UMaterialExpressionMaterialCache::ConstructOutputs()
+{
+	Outputs.Reset();
+	
+	for (FMaterialCacheLayer RuntimeLayer : TagLayout.Layers)
+	{
+		for (EMaterialCacheAttribute Attribute : RuntimeLayer.Attributes)
+		{
+			const uint8 ComponentCount = GetMaterialCacheAttributeComponentCount(Attribute, false);
+			
+			Outputs.Add(FExpressionOutput(
+				*GetMaterialCacheAttributeDecoration(Attribute),
+				1,
+				ComponentCount > 0, //-V547
+				ComponentCount > 1, //-V547
+				ComponentCount > 2, //-V547
+				ComponentCount > 3 //-V547
+			));
+		}
+	}
+}
+
+TArray<FExpressionOutput>& UMaterialExpressionMaterialCache::GetOutputs()
+{
+	ConstructOutputs();
+	return Outputs;
+}
+
+bool UMaterialExpressionMaterialCache::AllowMultipleCustomOutputs()
+{
+	return true;
+}
+
+void UMaterialExpressionMaterialCache::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
+{
+	const FName PropertyName = PropertyChangedEvent.GetPropertyName();
+	
+	if (PropertyName == GET_MEMBER_NAME_STRING_CHECKED(ThisClass, Tag))
+	{
+		ConstructFromTag();
+		
+		if (GraphNode)
+		{
+			GraphNode->ReconstructNode();
+		}
+	}
+
+	if (PropertyName == GET_MEMBER_NAME_STRING_CHECKED(ThisClass, bIsSample))
+	{
+		if (GraphNode)
+		{
+			GraphNode->ReconstructNode();
+		}
+	}
+
+	Super::PostEditChangeProperty(PropertyChangedEvent);
+}
+
+void UMaterialExpressionMaterialCache::PostLoad()
+{
+	Super::PostLoad();
+	ConstructLayout();
 }
 
 void UMaterialExpressionMaterialCache::GetCaption(TArray<FString>& OutCaptions) const
@@ -20074,8 +18624,106 @@ void UMaterialExpressionMaterialCache::GetExpressionToolTip(TArray<FString>& Out
 
 EShaderFrequency UMaterialExpressionMaterialCache::GetShaderFrequency(uint32 OutputIndex)
 {
-	// UV is always compiled as vertex, Nanite barycentric reconstruction works with VS attributes
-	return OutputIndex ? SF_Vertex : SF_Pixel;
+	return SF_Pixel;
+}
+
+EMaterialValueType UMaterialExpressionMaterialCache::GetInputValueType(int32 InputIndex)
+{
+	if (bIsSample)
+	{
+		switch (InputIndex)
+		{
+		default:
+			return MCT_Unknown;
+		case 0:
+			return MCT_UInt;
+		case 1:
+			return MCT_Float2;
+		}
+	}
+	
+	if (Attributes.IsValidIndex(InputIndex))
+	{
+		return static_cast<EMaterialValueType>(Attributes[InputIndex].ValueType);
+	}
+
+	return MCT_Unknown;
+}
+
+EMaterialValueType UMaterialExpressionMaterialCache::GetOutputValueType(int32 OutputIndex)
+{
+	if (!Attributes.IsValidIndex(OutputIndex))
+	{
+		return MCT_Unknown;
+	}
+	
+	return static_cast<EMaterialValueType>(Attributes[OutputIndex].ValueType);
+}
+
+FExpressionInput* UMaterialExpressionMaterialCache::GetInput(int32 InputIndex)
+{
+	if (bIsSample)
+	{
+		switch (InputIndex)
+		{
+		default:
+			return nullptr;
+		case 0:
+			return &Primitive;
+		case 1:
+			return &UV;
+		}
+	}
+
+	if (Attributes.IsValidIndex(InputIndex))
+	{
+		return &Attributes[InputIndex].Input;
+	}
+
+	return nullptr;
+}
+
+bool UMaterialExpressionMaterialCache::IsInputConnectionRequired(int32 InputIndex) const
+{
+	return false;
+}
+
+bool UMaterialExpressionMaterialCache::IsResultMaterialAttributes(int32 OutputIndex)
+{
+	return false;
+}
+
+FName UMaterialExpressionMaterialCache::GetInputName(int32 InputIndex) const
+{
+	if (bIsSample)
+	{
+		switch (InputIndex)
+		{
+		default:
+			return NAME_None;
+		case 0:
+			return TEXT("Primitive");
+		case 1:
+			return TEXT("UV");
+		}
+	}
+	
+	if (Attributes.IsValidIndex(InputIndex))
+	{
+		return *Attributes[InputIndex].Decoration;
+	}
+
+	return NAME_None;
+}
+
+int32 UMaterialExpressionMaterialCache::GetMaxOutputs() const
+{
+	return Outputs.Num();
+}
+
+int32 UMaterialExpressionMaterialCache::GetNumOutputs() const
+{
+	return Outputs.Num();
 }
 #endif // WITH_EDITOR
 
@@ -20114,7 +18762,7 @@ FName UMaterialExpressionDistanceToNearestSurface::GetInputName(int32 InputIndex
 {
 	if (GetInput(InputIndex) == &Position)
 	{
-		return GetWorldPositionInputName(WorldPositionOriginType);
+		return UE::MaterialTranslatorUtils::GetWorldPositionInputName(WorldPositionOriginType);
 	}
 
 	return Super::GetInputName(InputIndex);
@@ -20144,7 +18792,7 @@ int32 UMaterialExpressionDistanceToNearestSurface::Compile(class FMaterialCompil
 	}
 	else 
 	{
-		PositionArg = Compiler->WorldPosition(GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
+		PositionArg = Compiler->WorldPosition(UE::MaterialTranslatorUtils::GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
 	}
 
 	return Compiler->DistanceToNearestSurface(PositionArg, WorldPositionOriginType);
@@ -20164,7 +18812,7 @@ FName UMaterialExpressionDistanceFieldGradient::GetInputName(int32 InputIndex) c
 {
 	if (GetInput(InputIndex) == &Position)
 	{
-		return GetWorldPositionInputName(WorldPositionOriginType);
+		return UE::MaterialTranslatorUtils::GetWorldPositionInputName(WorldPositionOriginType);
 	}
 
 	return Super::GetInputName(InputIndex);
@@ -20194,7 +18842,7 @@ int32 UMaterialExpressionDistanceFieldGradient::Compile(class FMaterialCompiler*
 	}
 	else 
 	{
-		PositionArg = Compiler->WorldPosition(GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
+		PositionArg = Compiler->WorldPosition(UE::MaterialTranslatorUtils::GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
 	}
 
 	return Compiler->DistanceFieldGradient(PositionArg, WorldPositionOriginType);
@@ -20213,7 +18861,7 @@ FName UMaterialExpressionDistanceFieldApproxAO::GetInputName(int32 InputIndex) c
 {
 	if (GetInput(InputIndex) == &Position)
 	{
-		return GetWorldPositionInputName(WorldPositionOriginType);
+		return UE::MaterialTranslatorUtils::GetWorldPositionInputName(WorldPositionOriginType);
 	}
 
 	return Super::GetInputName(InputIndex);
@@ -20243,7 +18891,7 @@ int32 UMaterialExpressionDistanceFieldApproxAO::Compile(class FMaterialCompiler*
 	}
 	else
 	{
-		PositionArg = Compiler->WorldPosition(GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
+		PositionArg = Compiler->WorldPosition(UE::MaterialTranslatorUtils::GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
 	}
 
 	int32 NormalArg = INDEX_NONE;
@@ -20277,7 +18925,7 @@ FName UMaterialExpressionSamplePhysicsVectorField::GetInputName(int32 InputIndex
 {
 	if (GetInput(InputIndex) == &WorldPosition)
 	{
-		return GetWorldPositionInputName(WorldPositionOriginType);
+		return UE::MaterialTranslatorUtils::GetWorldPositionInputName(WorldPositionOriginType);
 	}
 
 	return Super::GetInputName(InputIndex);
@@ -20307,7 +18955,7 @@ int32 UMaterialExpressionSamplePhysicsVectorField::Compile(class FMaterialCompil
 	}
 	else
 	{
-		PositionArg = Compiler->WorldPosition(GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
+		PositionArg = Compiler->WorldPosition(UE::MaterialTranslatorUtils::GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
 	}
 
 	return Compiler->SamplePhysicsField(PositionArg, WorldPositionOriginType, EFieldOutputType::Field_Output_Vector, static_cast<uint8>(FieldTarget));
@@ -20326,7 +18974,7 @@ FName UMaterialExpressionSamplePhysicsScalarField::GetInputName(int32 InputIndex
 {
 	if (GetInput(InputIndex) == &WorldPosition)
 	{
-		return GetWorldPositionInputName(WorldPositionOriginType);
+		return UE::MaterialTranslatorUtils::GetWorldPositionInputName(WorldPositionOriginType);
 	}
 
 	return Super::GetInputName(InputIndex);
@@ -20356,7 +19004,7 @@ int32 UMaterialExpressionSamplePhysicsScalarField::Compile(class FMaterialCompil
 	}
 	else
 	{
-		PositionArg = Compiler->WorldPosition(GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
+		PositionArg = Compiler->WorldPosition(UE::MaterialTranslatorUtils::GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
 	}
 
 	return Compiler->SamplePhysicsField(PositionArg, WorldPositionOriginType, EFieldOutputType::Field_Output_Scalar, static_cast<uint8>(FieldTarget));
@@ -20375,7 +19023,7 @@ FName UMaterialExpressionSamplePhysicsIntegerField::GetInputName(int32 InputInde
 {
 	if (GetInput(InputIndex) == &WorldPosition)
 	{
-		return GetWorldPositionInputName(WorldPositionOriginType);
+		return UE::MaterialTranslatorUtils::GetWorldPositionInputName(WorldPositionOriginType);
 	}
 
 	return Super::GetInputName(InputIndex);
@@ -20405,7 +19053,7 @@ int32 UMaterialExpressionSamplePhysicsIntegerField::Compile(class FMaterialCompi
 	}
 	else
 	{
-		PositionArg = Compiler->WorldPosition(GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
+		PositionArg = Compiler->WorldPosition(UE::MaterialTranslatorUtils::GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
 	}
 
 	return Compiler->SamplePhysicsField(PositionArg, WorldPositionOriginType, EFieldOutputType::Field_Output_Integer, static_cast<uint8>(FieldTarget));
@@ -21106,7 +19754,7 @@ FName UMaterialExpressionAtmosphericFogColor::GetInputName(int32 InputIndex) con
 {
 	if (GetInput(InputIndex) == &WorldPosition)
 	{
-		return GetWorldPositionInputName(WorldPositionOriginType);
+		return UE::MaterialTranslatorUtils::GetWorldPositionInputName(WorldPositionOriginType);
 	}
 
 	return Super::GetInputName(InputIndex);
@@ -21523,7 +20171,7 @@ FName UMaterialExpressionSkyAtmosphereLightIlluminance::GetInputName(int32 Input
 {
 	if (GetInput(InputIndex) == &WorldPosition)
 	{
-		return GetWorldPositionInputName(WorldPositionOriginType);
+		return UE::MaterialTranslatorUtils::GetWorldPositionInputName(WorldPositionOriginType);
 	}
 
 	return Super::GetInputName(InputIndex);
@@ -21552,7 +20200,7 @@ int32 UMaterialExpressionSkyAtmosphereLightIlluminance::Compile(class FMaterialC
 	}
 	else
 	{
-		WorldPositionInput = Compiler->WorldPosition(GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
+		WorldPositionInput = Compiler->WorldPosition(UE::MaterialTranslatorUtils::GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
 	}
 	return Compiler->SkyAtmosphereLightIlluminance(WorldPositionInput, WorldPositionOriginType, LightIndex);
 }
@@ -21654,7 +20302,7 @@ FName UMaterialExpressionSkyAtmosphereAerialPerspective::GetInputName(int32 Inpu
 {
 	if (GetInput(InputIndex) == &WorldPosition)
 	{
-		return GetWorldPositionInputName(WorldPositionOriginType);
+		return UE::MaterialTranslatorUtils::GetWorldPositionInputName(WorldPositionOriginType);
 	}
 
 	return Super::GetInputName(InputIndex);
@@ -21683,7 +20331,7 @@ int32 UMaterialExpressionSkyAtmosphereAerialPerspective::Compile(class FMaterial
 	}
 	else
 	{
-		WorldPositionInput = Compiler->WorldPosition(GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
+		WorldPositionInput = Compiler->WorldPosition(UE::MaterialTranslatorUtils::GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
 	}
 	return Compiler->SkyAtmosphereAerialPerspective(WorldPositionInput, WorldPositionOriginType);
 }
@@ -21862,11 +20510,31 @@ int32 UMaterialExpressionCurveAtlasRowParameter::Compile(class FMaterialCompiler
 	int32 AtlasCode = Compiler->Texture(Atlas, AtlasRef, SAMPLERTYPE_LinearColor, SSM_Clamp_WorldGroupSettings, TMVM_None);
 	if (AtlasCode != INDEX_NONE)
 	{
-		int32 AtlasHeight = Compiler->ComponentMask(Compiler->TextureProperty(AtlasCode, TMTM_TextureSize), false, true, false, false);
+		int32 AtlasSize = Compiler->TextureProperty(AtlasCode, TMTM_TextureSize);
+		int32 AtlasWidth  = Compiler->ComponentMask(AtlasSize, true, false, false, false);
+		int32 AtlasHeight = Compiler->ComponentMask(AtlasSize, false, true, false, false);
 
 		// Calculate UVs from height and slot
 		// if the input is hooked up, use it, otherwise use the internal constant
-		int32 Arg1 = InputTime.GetTracedInput().Expression ? InputTime.Compile(Compiler) : Compiler->Constant(0);
+		int32 ArgT;
+		if ( InputTime.GetTracedInput().Expression )
+		{
+			ArgT = InputTime.Compile(Compiler);
+		}
+		else
+		{
+			ArgT = Compiler->Constant(0);
+		}
+
+		// ArgT is [t] the parameter on the curve
+		//	adjust so that [0,1] in t corresponds to the first to last pixel center
+		//		(CurveLinearColorAtlas has no mips, so that's not an issue)
+		//	Arg1 = (t*(width-1) + 0.5)/width
+		int32 Arg1 = Compiler->Div(Compiler->Add( Compiler->Mul(ArgT,Compiler->Sub(AtlasWidth,Compiler->Constant(1.0))) , Compiler->Constant(0.5)),AtlasWidth);
+		
+		// Arg2 is the curve index
+		//	each row of the atlas texture can be a different curve
+		//	Arg2 = (index + 0.5)/height so it is centered vertically on a pixel row
 		int32 Arg2 = Compiler->Div(Compiler->Add(Slot, Compiler->Constant(0.5)), AtlasHeight);
 
 		int32 UV = Compiler->AppendVector(Arg1, Arg2);
@@ -22050,6 +20718,92 @@ int32 UMaterialExpressionHairAttributes::Compile(class FMaterialCompiler* Compil
 void UMaterialExpressionHairAttributes::GetCaption(TArray<FString>& OutCaptions) const
 {
 	OutCaptions.Add(TEXT("Hair Attributes"));
+}
+
+void UMaterialExpressionHairAttributes::GetConnectorToolTip(int32 InputIndex, int32 OutputIndex, TArray<FString>& OutToolTip)
+{
+	if (OutputIndex == 0)
+	{
+		OutToolTip.Add(TEXT("The U coordinates of hair. Coordinate along the hair, with 0 being the root and 1 the tip."));
+		return;
+	}
+	else if (OutputIndex == 1)
+	{
+		OutToolTip.Add(TEXT("The V coordinates of hair. Coordinate across the hair, with 0 being the left and 1 the right."));
+		return;
+	}
+	else if (OutputIndex == 2)
+	{
+		OutToolTip.Add(TEXT("The length of the current curve. Length from the root to the shading point, in cm."));
+		return;
+	}
+	else if (OutputIndex == 3)
+	{
+		OutToolTip.Add(TEXT("Radius of the curve at the current position."));
+		return;
+	}
+	else if (OutputIndex == 4)
+	{
+		OutToolTip.Add(TEXT("Random value in 0 to 1, and uniform along the curve."));
+		return;
+	}
+	else if (OutputIndex == 5)
+	{
+		OutToolTip.Add(TEXT("Tangent vector aligned in the direction of the curve."));
+		return;
+	}
+	else if (OutputIndex == 6)
+	{
+		OutToolTip.Add(TEXT("UV of the underlying mesh at the curve's root position."));
+		return;
+	}
+	else if (OutputIndex == 7)
+	{
+		OutToolTip.Add(TEXT("Per curve's point color."));
+		return;
+	}
+	else if (OutputIndex == 8)
+	{
+		OutToolTip.Add(TEXT("Per curve's point roughness."));
+		return;
+	}
+	else if (OutputIndex == 9)
+	{
+		OutToolTip.Add(TEXT("Depth offset. Only used for cards and mesh geometry."));
+		return;
+	}
+	else if (OutputIndex == 10)
+	{
+		OutToolTip.Add(TEXT("Coverage mask value. Only used for cards and mesh geometry."));
+		return;
+	}
+	else if (OutputIndex == 11)
+	{
+		OutToolTip.Add(TEXT("Auxiliary data that is only used for cards and mesh geometry."));
+		return;
+	}
+	else if (OutputIndex == 12)
+	{
+		OutToolTip.Add(TEXT("Cards UVs that are only used for cards and mesh geometry."));
+		return;
+	}
+	else if (OutputIndex == 13)
+	{
+		OutToolTip.Add(TEXT("The group index of the curve."));
+		return;
+	}
+	else if (OutputIndex == 14)
+	{
+		OutToolTip.Add(TEXT("Per curve's ambient occlusion."));
+		return;
+	}
+	else if (OutputIndex == 15)
+	{
+		OutToolTip.Add(TEXT("The clump ID of the curve."));
+		return;
+	}
+
+	Super::GetConnectorToolTip(InputIndex, INDEX_NONE, OutToolTip);
 }
 #endif // WITH_EDITOR
 
@@ -23735,8 +22489,8 @@ void UMaterialExpressionConvert::RegisterAdditionalMenuActions(FGraphActionMenuB
 	auto CreateMakeNode = [this, &ActionMenuBuilder, &CategoryName](EMaterialExpressionConvertType ConvertType)
 	{
 		const int32 NumComponents = MaterialExpressionConvertType::GetComponentCount(ConvertType);
-		const FText ActionName = FText::Format(LOCTEXT("Convert_MakeNode_Name", "Make Float{0}"), NumComponents);
-		const FText ActionTooltip = FText::Format(LOCTEXT("Convert_MakeNode_Tooltip", "Adds a Make Float{0} Node"), NumComponents);
+		const FText ActionName = FText::Format(LOCTEXT("Convert_MakeNode_Name", "Make Vector{0}"), NumComponents);
+		const FText ActionTooltip = FText::Format(LOCTEXT("Convert_MakeNode_Tooltip", "Adds a Make Vector{0} Node"), NumComponents);
 
 		TSharedPtr<FMaterialGraphSchemaAction_NewNode> Action_MakeNode(new FMaterialGraphSchemaAction_NewNode(
 			CategoryName,
@@ -23911,12 +22665,23 @@ int32 UMaterialExpressionRecordTextureStreamingInfo::Compile(class FMaterialComp
 		return Compiler->Errorf(TEXT("Missing input TextureObject"));
 	}
 	const int32 TextureCodeIndex = TextureObject.Compile(Compiler);
-	
+	if (TextureCodeIndex == INDEX_NONE)
+	{
+		return INDEX_NONE;
+	}
+
 	if (!Coordinates.GetTracedInput().Expression)
 	{
 		return Compiler->Errorf(TEXT("Missing input UV Coordinates"));
 	}
 	const int32 CoordinatesCodeIndex = Coordinates.Compile(Compiler);
+
+	// Streaming stat collection for texture collections and mesh paint textures are not supported.
+	EMaterialValueType TextureType = Compiler->GetParameterType(TextureCodeIndex);
+	if (TextureType & (MCT_TextureCollection | MCT_TextureMeshPaint))
+	{
+		return TextureCodeIndex;
+	}
 
 	int32 TextureReferenceIndex = INDEX_NONE;
 	EMaterialSamplerType EffectiveSamplerType = SAMPLERTYPE_Color;
@@ -23931,12 +22696,86 @@ int32 UMaterialExpressionRecordTextureStreamingInfo::Compile(class FMaterialComp
 	return TextureCodeIndex;
 }
 
+#endif // WITH_EDITOR
+
 ///////////////////////////////////////////////////////////////////////////////
 // MaterialExpressionOperator
 ///////////////////////////////////////////////////////////////////////////////
 
 // defined in MaterialExpressionsIR.cpp
 uint32 GetMaterialExpressionOperatorArity(EMaterialExpressionOperatorKind Operator);
+
+/** Array of Operators that allow adding inputs */
+static const EMaterialExpressionOperatorKind VariableInputsExpressionOperators[] = {
+	EMaterialExpressionOperatorKind::Add,
+	EMaterialExpressionOperatorKind::Multiply
+};
+
+UMaterialExpressionOperator::UMaterialExpressionOperator(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+	// Initialize default inputs
+	for (uint32 i = 0; i < Arity; i++)
+	{
+		DynamicInputs.Add(FMaterialExpressionOperatorInput());
+	}
+}
+
+#if WITH_EDITOR
+
+static bool OperatorSupportsVariablePinCount(EMaterialExpressionOperatorKind InOperator)
+{
+	auto begin = std::begin(VariableInputsExpressionOperators);
+	auto end = std::end(VariableInputsExpressionOperators);
+	return std::find(begin, end, InOperator) != end;
+}
+
+void UMaterialExpressionOperator::AddInputPin()
+{
+	DynamicInputs.Add(FMaterialExpressionOperatorInput());
+	PreEditChange(nullptr);
+	PostEditChange();
+}
+
+bool UMaterialExpressionOperator::CanDeletePin(EEdGraphPinDirection PinDirection, int32 PinIndex) const
+{
+	return (uint32(DynamicInputs.Num()) > Arity);
+}
+
+void UMaterialExpressionOperator::DeletePin(EEdGraphPinDirection PinDirection, int32 PinIndex)
+{
+	if (DynamicInputs.IsValidIndex(PinIndex))
+	{
+		DynamicInputs.RemoveAt(PinIndex);
+	}
+	if (GraphNode)
+	{
+		GraphNode->ReconstructNode();
+		this->RefreshNode();
+	}
+}
+
+int32 UMaterialExpressionOperator::CountInputs() const
+{
+	return DynamicInputs.Num();
+}
+
+FExpressionInput* UMaterialExpressionOperator::GetInput(int32 InputIndex) 
+{
+	return (DynamicInputs.IsValidIndex(InputIndex)) ? &DynamicInputs[InputIndex].ExpressionInput : nullptr;
+}
+
+FName UMaterialExpressionOperator::GetInputName(int32 InputIndex) const
+{
+	// if InputIndex is 0-25, return name: A-Z
+	if (InputIndex < 26)
+	{
+		TCHAR Letter = TCHAR('A' + InputIndex);
+		return FName(*FString::Printf(TEXT("%c"), Letter));
+	}
+	// return name: Input N
+	return FName(*FString::Printf(TEXT("Input %d"), InputIndex + 1));
+}
 
 void UMaterialExpressionOperator::GetCaption(TArray<FString>& OutCaptions) const
 {
@@ -23953,29 +22792,42 @@ FText UMaterialExpressionOperator::GetCreationName() const
 	return FText::FromString(TEXT("Operator"));
 }
 
-FExpressionInput* UMaterialExpressionOperator::GetInput(int32 InputIndex) 
-{
-	switch (InputIndex)
-	{
-		case 0: return &A;
-		case 1: return Arity >= 2 ? &B : nullptr;
-		case 2: return Arity >= 3 ? &C : nullptr;
-		default: return nullptr;
-	}
-}
-
 void UMaterialExpressionOperator::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
+	Super::PostEditChangeProperty(PropertyChangedEvent);
+	UMaterialExpression::PostEditChangeProperty(PropertyChangedEvent);
+
+	bool bNeedsUpdate = false;
+
+	if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(ThisClass, DynamicInputs))
+	{
+		bNeedsUpdate = true;
+	}	
+	
 	if (PropertyChangedEvent.GetPropertyName() == TEXT("Operator"))
 	{
-		uint32 OldArity = Arity;
-		Arity = GetMaterialExpressionOperatorArity(Operator);
-		if (Arity != OldArity)
+		const uint32 ArityNew = GetMaterialExpressionOperatorArity(Operator);
+		const bool bAllowAddPinNew = OperatorSupportsVariablePinCount(Operator);
+
+		// Resize if switching between fixed and flexible operators, OR if the arity change
+		if (Arity != ArityNew || bAllowAddPin != bAllowAddPinNew)
 		{
-			GraphNode->ReconstructNode();
+			// If the operator remains flexible before and after, and DynamicInputs don't need to be updated according to Arity
+			// Otherwise, resize
+			if (!bAllowAddPinNew || !bAllowAddPin)
+			{
+				DynamicInputs.SetNum(ArityNew, EAllowShrinking::Yes);
+			}
+			Arity = ArityNew;
+			bAllowAddPin = bAllowAddPinNew;
+			bNeedsUpdate = true;
 		}
 	}
-	UMaterialExpression::PostEditChangeProperty(PropertyChangedEvent);
+
+	if (bNeedsUpdate)
+	{
+		GraphNode->ReconstructNode();
+	}
 }
 
 void UMaterialExpressionOperator::PostLoad()
@@ -23985,5 +22837,368 @@ void UMaterialExpressionOperator::PostLoad()
 }
 
 #endif // WITH_EDITOR
+
+///////////////////////////////////////////////////////////////////////////////
+// UMaterialExpressionAggregate
+///////////////////////////////////////////////////////////////////////////////
+
+UMaterialExpressionAggregate::UMaterialExpressionAggregate(const FObjectInitializer& ObjectInitializer)
+: Super(ObjectInitializer)
+{
+	Outputs.Empty();
+	Outputs.Emplace();
+}
+
+#if WITH_EDITOR
+
+const UMaterialAggregate* UMaterialExpressionAggregate::GetAggregate() const
+{
+	switch (Kind)
+	{
+		case EMaterialExpressionMakeAggregateKind::MaterialAttributes: return UMaterialAggregate::GetMaterialAttributes();
+		case EMaterialExpressionMakeAggregateKind::UserDefined: return UserAggregate;
+		default: checkNoEntry(); return nullptr;
+	}
+}
+
+const FMaterialAggregateAttribute* UMaterialExpressionAggregate::GetAggregateAttribute(int32 Index) const
+{
+	check(Index >= 0);
+	if (const UMaterialAggregate* Aggregate = GetAggregate())
+	{
+		if (Index < Aggregate->Attributes.Num())
+		{
+			return &Aggregate->Attributes[Index];
+		}
+	}
+	return nullptr;
+}
+
+TArray<FString> UMaterialExpressionAggregate::GetPossibleAttributeNames() const
+{
+	TArray<FString> Values;
+	if (const UMaterialAggregate* Aggregate = GetAggregate())
+	{
+		for (int32 i = 0; i < Aggregate->Attributes.Num(); ++i)
+		{
+			if (!AttributeNames.Contains(Aggregate->Attributes[i].Name))
+			{
+				Values.Add(Aggregate->Attributes[i].Name.ToString());
+			}
+		}
+	}
+	return Values;
+}
+
+void UMaterialExpressionAggregate::GetCaption(TArray<FString>& OutCaptions) const
+{
+	const UMaterialAggregate* Aggregate = GetAggregate();
+	if (Aggregate)
+	{
+		OutCaptions.Add(*Aggregate->GetName());
+	}
+	else
+	{
+		OutCaptions.Add(TEXT("Aggregate")); 
+	}
+}
+
+FExpressionInput* UMaterialExpressionAggregate::GetInput(int32 InputIndex)
+{
+	check(InputIndex >= 0);
+	if (InputIndex == 0)
+	{
+		return &PrototypeInput;
+	}
+
+	InputIndex -= 1;
+	return InputIndex < Entries.Num() ? &Entries[InputIndex].Input : nullptr;
+}
+
+FName UMaterialExpressionAggregate::GetInputName(int32 InputIndex) const
+{
+	check(InputIndex >= 0);
+	if (InputIndex == 0)
+	{
+		if (const UMaterialAggregate* Aggregate = GetAggregate())
+		{
+			return *GetAggregate()->GetName();
+		}
+		return NAME_None;
+	}
+
+	InputIndex -= 1;
+	return InputIndex < AttributeNames.Num() ? AttributeNames[InputIndex] : NAME_None;
+}
+
+static EMaterialValueType GetPinValueType(const UMaterialExpressionAggregate* Expr, int32 PinIndex)
+{
+	check(PinIndex >= 0);
+	if (PinIndex == 0)
+	{
+		return Expr->GetAggregate() == UMaterialAggregate::GetMaterialAttributes() ? MCT_MaterialAttributes : MCT_Unknown;
+	}
+	if (const FMaterialAggregateAttribute* Attribute = Expr->GetAggregateAttribute(PinIndex - 1))
+	{
+		return Attribute->ToMaterialValueType();
+	}
+	return MCT_Unknown;
+}
+
+EMaterialValueType UMaterialExpressionAggregate::GetInputValueType(int32 InputIndex)
+{
+	return GetPinValueType(this, InputIndex);
+}
+
+EMaterialValueType UMaterialExpressionAggregate::GetOutputValueType(int32 OutputIndex)
+{
+	return GetPinValueType(this, OutputIndex);
+}
+
+bool UMaterialExpressionAggregate::IsResultMaterialAttributes(int32 OutputIndex)
+{
+	return GetOutputValueType(OutputIndex) == MCT_MaterialAttributes;
+}
+
+void UMaterialExpressionAggregate::PreEditChange(FProperty* PropertyAboutToChange)
+{
+	PreEditData.Aggregate = GetAggregate();
+	PreEditData.AttributeNames = AttributeNames;
+	PreEditData.Entries = Entries;
+}
+
+static FName PickAvailableAttribute(const UMaterialAggregate* Aggregate, const TArray<FName>& AttributeNames)
+{
+	if (Aggregate)
+	{
+		for (int i = 0; i < Aggregate->Attributes.Num(); ++i)
+		{
+			if (!AttributeNames.Contains(Aggregate->Attributes[i].Name))
+			{
+				return Aggregate->Attributes[i].Name;
+			}
+		}
+	}
+	return {};
+}
+void UMaterialExpressionAggregate::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
+{
+    // Early-out if there’s no graph node or no property change to handle
+    if (!GraphNode || !PropertyChangedEvent.MemberProperty)
+    {
+        Super::PostEditChangeProperty(PropertyChangedEvent);
+        return;
+    }
+
+    const UMaterialAggregate* Aggregate = GetAggregate();
+
+    // If the underlying aggregate asset changed, reset all attribute selections
+    if (PreEditData.Aggregate != Aggregate)
+    {
+        AttributeNames.Empty();
+    }
+    
+    // Handle newly added attributes
+    if (AttributeNames.Num() > PreEditData.AttributeNames.Num())
+    {
+        for (int32 i = 0; i < AttributeNames.Num(); )
+        {
+            if (AttributeNames[i] == NAME_None)
+            {
+                AttributeNames[i] = PickAvailableAttribute(Aggregate, AttributeNames);
+                if (AttributeNames[i] == NAME_None)
+                {
+                    AttributeNames.RemoveAt(i);
+                    continue;
+                }
+                Entries.EmplaceAt(i);
+                Outputs.Emplace();
+            }
+            ++i;
+        }
+    }
+    // Handle removed attributes
+    else if (AttributeNames.Num() < PreEditData.AttributeNames.Num())
+    {
+        int32 CurrIndex = 0, PrevIndex = 0;
+
+        // Remove entries/pins for any attributes dropped from the list
+        for (; CurrIndex < AttributeNames.Num(); ++PrevIndex)
+        {
+            if (PrevIndex >= PreEditData.AttributeNames.Num() ||
+                AttributeNames[CurrIndex] != PreEditData.AttributeNames[PrevIndex])
+            {
+                Entries.RemoveAt(CurrIndex);
+
+                int PinIndex = CurrIndex + 1;
+                Outputs.RemoveAt(PinIndex);
+                GraphNode->RemovePinAt(PinIndex, EGPD_Input);
+                GraphNode->RemovePinAt(PinIndex, EGPD_Output);
+
+                continue;
+            }
+            ++CurrIndex;
+        }
+
+        // Clean up any leftover old entries beyond the new list size
+        for (; PrevIndex < PreEditData.AttributeNames.Num(); ++PrevIndex)
+        {
+            Entries.Pop();
+            Outputs.Pop();
+            GraphNode->RemovePinAt(Outputs.Num(), EGPD_Input);
+            GraphNode->RemovePinAt(Outputs.Num(), EGPD_Output);
+        }
+    }
+
+    // Update each entry’s index to match the aggregate’s attribute ordering
+    for (int i = 0; i < AttributeNames.Num(); ++i)
+    {
+        Entries[i].AttributeIndex = Aggregate->FindAttributeIndexByName(AttributeNames[i]);
+    }
+
+    // Rebuild the node to reflect any pin/entry changes
+    GraphNode->ReconstructNode();
+
+    Super::PostEditChangeProperty(PropertyChangedEvent);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// UMaterialExpressionBlend
+///////////////////////////////////////////////////////////////////////////////
+
+void UMaterialExpressionBlend::GetCaption(TArray<FString>& OutCaptions) const
+{
+	OutCaptions.Add(TEXT("Blend")); 
+}
+
+EMaterialValueType UMaterialExpressionBlend::GetInputValueType(int32 InputIndex)
+{
+	return InputIndex == 2 ? MCT_Float1 : MCT_Unknown;
+}
+
+EMaterialValueType UMaterialExpressionBlend::GetOutputValueType(int32 OutputIndex)
+{
+	return MCT_Unknown;
+}
+
+#endif // WITH_EDITOR
+
+///////////////////////////////////////////////////////////////////////////////
+// UMaterialExpressionTemporalResponsivenessOutput
+///////////////////////////////////////////////////////////////////////////////
+
+UMaterialExpressionTemporalResponsivenessOutput::UMaterialExpressionTemporalResponsivenessOutput(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+#if WITH_EDITOR
+	Outputs.Reset();
+#endif
+}
+
+#if WITH_EDITOR
+
+int32 UMaterialExpressionTemporalResponsivenessOutput::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+{
+	int32 CodeInput = INDEX_NONE;
+
+	if (OutputIndex == 0)
+	{
+		CodeInput = Input.IsConnected() ? Input.Compile(Compiler) : INDEX_NONE;
+	}
+
+	return Compiler->CustomOutput(this, OutputIndex, CodeInput);
+}
+
+void UMaterialExpressionTemporalResponsivenessOutput::GetCaption(TArray<FString>& OutCaptions) const
+{
+	OutCaptions.Add(FString(TEXT("Temporal Responsiveness")));
+}
+
+EMaterialValueType UMaterialExpressionTemporalResponsivenessOutput::GetInputValueType(int32 InputIndex)
+{
+	if (InputIndex == 0)
+	{
+		return MCT_Float1;
+	}
+
+	check(false);
+	return MCT_Float1;
+}
+
+#endif // WITH_EDITOR
+
+int32 UMaterialExpressionTemporalResponsivenessOutput::GetNumOutputs() const
+{
+	return 1;
+}
+
+FString UMaterialExpressionTemporalResponsivenessOutput::GetFunctionName() const
+{
+	return TEXT("GetTemporalResponsivenessOutput");
+}
+
+FString UMaterialExpressionTemporalResponsivenessOutput::GetDisplayName() const
+{
+	return TEXT("TemporalResponsiveness");
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// UMaterialExpressionMotionVectorWorldOffsetOutput
+///////////////////////////////////////////////////////////////////////////////
+
+UMaterialExpressionMotionVectorWorldOffsetOutput::UMaterialExpressionMotionVectorWorldOffsetOutput(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+#if WITH_EDITOR
+	Outputs.Reset();
+#endif
+}
+
+#if WITH_EDITOR
+
+int32 UMaterialExpressionMotionVectorWorldOffsetOutput::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+{
+	int32 CodeInput = INDEX_NONE;
+
+	if (OutputIndex == 0)
+	{
+		CodeInput = Input.IsConnected() ? Input.Compile(Compiler) : INDEX_NONE;
+	}
+
+	return Compiler->CustomOutput(this, OutputIndex, CodeInput);
+}
+
+void UMaterialExpressionMotionVectorWorldOffsetOutput::GetCaption(TArray<FString>& OutCaptions) const
+{
+	OutCaptions.Add(FString(TEXT("Motion Vector World Offset (Per-Pixel)")));
+}
+
+EMaterialValueType UMaterialExpressionMotionVectorWorldOffsetOutput::GetInputValueType(int32 InputIndex)
+{
+	if (InputIndex == 0)
+	{
+		return MCT_Float3;
+	}
+
+	check(false);
+	return MCT_Float1;
+}
+
+#endif // WITH_EDITOR
+
+int32 UMaterialExpressionMotionVectorWorldOffsetOutput::GetNumOutputs() const
+{
+	return 1;
+}
+
+FString UMaterialExpressionMotionVectorWorldOffsetOutput::GetFunctionName() const
+{
+	return TEXT("GetMotionVectorWorldOffsetOutput");
+}
+
+FString UMaterialExpressionMotionVectorWorldOffsetOutput::GetDisplayName() const
+{
+	return TEXT("MotionVectorWorldOffset");
+}
 
 #undef LOCTEXT_NAMESPACE

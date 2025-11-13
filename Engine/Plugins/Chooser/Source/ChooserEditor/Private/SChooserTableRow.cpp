@@ -113,17 +113,40 @@ namespace UE::ChooserEditor
 			}
 			else if (ColumnName == Result) 
 			{
+				FChooserWidgetValueChanged ChooserWidgetValueChanged = FChooserWidgetValueChanged::CreateLambda([this]()
+					{
+						check(Editor);
+						Editor->AutoPopulateRow(RowIndex->RowIndex);
+					});
+
 				UChooserTable* ContextOwner = Chooser->GetRootChooser();
-				TSharedPtr<SWidget> ResultWidget = FObjectChooserWidgetFactories::CreateWidget(false, Chooser, FObjectChooserBase::StaticStruct(), Chooser->ResultsStructs[RowIndex->RowIndex].GetMutableMemory(), Chooser->ResultsStructs[RowIndex->RowIndex].GetScriptStruct(), ContextOwner->OutputObjectType,
-				FOnStructPicked::CreateLambda([this, InRowIndex=RowIndex->RowIndex](const UScriptStruct* ChosenStruct)
+				TSharedPtr<SWidget> ResultWidget = FObjectChooserWidgetFactories::CreateWidget(
+					false, 
+					Chooser,
+					FObjectChooserBase::StaticStruct(),
+					Chooser->ResultsStructs[RowIndex->RowIndex].GetMutableMemory(),
+					Chooser->ResultsStructs[RowIndex->RowIndex].GetScriptStruct(),
+					ContextOwner->OutputObjectType,
+
+					FOnStructPicked::CreateLambda([this, InRowIndex = RowIndex->RowIndex, ChooserWidgetValueChanged](const UScriptStruct* ChosenStruct)
 				{
 					UChooserTable* ContextOwner = Chooser->GetRootChooser();
 					const FScopedTransaction Transaction(LOCTEXT("Change Row Result Type", "Change Row Result Type"));
 					Chooser->Modify(true);
 					Chooser->ResultsStructs[InRowIndex].InitializeAs(ChosenStruct);
-					FObjectChooserWidgetFactories::CreateWidget(false, Chooser, FObjectChooserBase::StaticStruct(), Chooser->ResultsStructs[InRowIndex].GetMutableMemory(), ChosenStruct, ContextOwner->OutputObjectType, FOnStructPicked(), &CacheBorder);
+							FObjectChooserWidgetFactories::CreateWidget(
+								false,
+								Chooser,
+								FObjectChooserBase::StaticStruct(),
+								Chooser->ResultsStructs[InRowIndex].GetMutableMemory(),
+								ChosenStruct,
+								ContextOwner->OutputObjectType,
+								FOnStructPicked(),
+								&CacheBorder,
+								ChooserWidgetValueChanged);
 				}),
-				&CacheBorder
+					&CacheBorder,
+					ChooserWidgetValueChanged
 				);
 
 				return SNew(SOverlay)
@@ -277,19 +300,41 @@ namespace UE::ChooserEditor
 			}
 			else if (ColumnName == Result) 
 			{
+				FChooserWidgetValueChanged ChooserWidgetValueChanged = FChooserWidgetValueChanged::CreateLambda([this]()
+					{
+						check(Editor);
+						Editor->AutoPopulateRow(RowIndex->RowIndex);
+					});
+
 				UChooserTable* ContextOwner = Chooser->GetRootChooser();
-				TSharedPtr<SWidget> ResultWidget = FObjectChooserWidgetFactories::CreateWidget(false, Chooser, FObjectChooserBase::StaticStruct(), Chooser->FallbackResult.GetMutableMemory(), Chooser->FallbackResult.GetScriptStruct(), ContextOwner->OutputObjectType,
-				FOnStructPicked::CreateLambda([this](const UScriptStruct* ChosenStruct)
-				{
-					UChooserTable* ContextOwner = Chooser->GetRootChooser();
-					const FScopedTransaction Transaction(LOCTEXT("Change Row Result Type", "Change Row Result Type"));
-					Chooser->Modify(true);
-					Chooser->FallbackResult.InitializeAs(ChosenStruct);
-					FObjectChooserWidgetFactories::CreateWidget(false, Chooser, FObjectChooserBase::StaticStruct(), Chooser->FallbackResult.GetMutableMemory(), ChosenStruct, ContextOwner->OutputObjectType, FOnStructPicked(), &CacheBorder
-						,FChooserWidgetValueChanged(), LOCTEXT("Fallback Result", "Fallback Result: (None)"));
-				}),
-				&CacheBorder
-				,FChooserWidgetValueChanged(), LOCTEXT("Fallback Result", "Fallback Result: (None)")
+				TSharedPtr<SWidget> ResultWidget = FObjectChooserWidgetFactories::CreateWidget(
+					false,
+					Chooser,
+					FObjectChooserBase::StaticStruct(),
+					Chooser->FallbackResult.GetMutableMemory(),
+					Chooser->FallbackResult.GetScriptStruct(), ContextOwner->OutputObjectType,
+					FOnStructPicked::CreateLambda([this, InRowIndex = RowIndex->RowIndex, ChooserWidgetValueChanged](const UScriptStruct* ChosenStruct)
+						{
+							UChooserTable* ContextOwner = Chooser->GetRootChooser();
+							const FScopedTransaction Transaction(LOCTEXT("Change Row Result Type", "Change Row Result Type"));
+							Chooser->Modify(true);
+							Chooser->FallbackResult.InitializeAs(ChosenStruct);
+							FObjectChooserWidgetFactories::CreateWidget(
+								false,
+								Chooser,
+								FObjectChooserBase::StaticStruct(),
+								Chooser->FallbackResult.GetMutableMemory(),
+								ChosenStruct,
+								ContextOwner->OutputObjectType,
+								FOnStructPicked(),
+								&CacheBorder,
+								ChooserWidgetValueChanged,
+								LOCTEXT("Fallback Result", "Fallback Result: (None)")
+							);
+						}),
+					&CacheBorder,
+					ChooserWidgetValueChanged,
+					LOCTEXT("Fallback Result", "Fallback Result: (None)")
 				);
 				
 				return ResultWidget.ToSharedRef();
@@ -513,14 +558,17 @@ namespace UE::ChooserEditor
 						Column.InsertRows(InsertRowIndex, NewResults.Num());
 					}
 
+					Editor->ClearSelectedRows();
 					Editor->RefreshAll();
 					
-					Editor->ClearSelectedRows();
+					TArray<int32, TInlineAllocator<256>> RowsToSelect;
+					RowsToSelect.Reserve(NewResults.Num());
 					for(int Index = InsertRowIndex; Index < InsertRowIndex + NewResults.Num(); Index++)
 					{
 						Editor->AutoPopulateRow(Index);
-						Editor->SelectRow(Index, false);
+						RowsToSelect.Add(Index);
 					}
+					Editor->SelectRows(RowsToSelect);
 				}
 			}
 		}

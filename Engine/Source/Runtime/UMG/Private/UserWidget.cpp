@@ -8,6 +8,7 @@
 #include "Sound/SlateSound.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Trace/SlateMemoryTags.h"
+#include "UObject/ObjectInstancingGraph.h"
 #include "Widgets/Layout/SSpacer.h"
 #include "Widgets/Layout/SConstraintCanvas.h"
 #include "Components/NamedSlot.h"
@@ -76,6 +77,11 @@ FPaintContext::FPaintContext()
 UUMGSequencePlayer* UUserWidgetFunctionLibrary::Conv_UMGSequencePlayer(const FWidgetAnimationHandle& WidgetAnimationHandle)
 {
 	return WidgetAnimationHandle.GetSequencePlayer();
+}
+
+UUserWidget* UUserWidgetFunctionLibrary::GetOuterUserWidget(const UWidget* Widget)
+{
+	return Widget != nullptr? Widget->GetTypedOuter<UUserWidget>() : nullptr;
 }
 
 /////////////////////////////////////////////////////
@@ -168,7 +174,26 @@ bool UUserWidget::Initialize()
 		{
 			NativeOnInitialized();
 		}
+#if WITH_EDITOR
+		else if (IsDesignTime())
+		{
+			if (UWidgetBlueprintGeneratedClass* BPClass = Cast<UWidgetBlueprintGeneratedClass>(GetClass()))
+			{
+				BPClass->ForEachExtension([this](UWidgetBlueprintGeneratedClassExtension* Extension)
+					{
+						Extension->InitializeInEditor(this);
+					});
+			}
 
+			// Extension can add other extensions. Use index loop to initialize them all.
+			for (int32 Index = 0; Index < Extensions.Num(); ++Index)
+			{
+				UUserWidgetExtension* Extension = Extensions[Index];
+				check(Extension);
+				Extension->InitializeInEditor();
+			}			
+		}
+#endif // WITH_EDITOR
 		bInitialized = true;
 		return true;
 	}
@@ -315,6 +340,14 @@ void UUserWidget::BeginDestroy()
 {
 	Super::BeginDestroy();
 
+	// At this point, the widget is being completely destroyed. We want to ensure that
+	// the input component is no longer being processed so that any input delegate nodes
+	// are no longer going to trigger
+	DestroyInputComponent();
+
+	// Ensure that we have removed all the delegate bindings that we set up
+	StopListeningForPlayerControllerChanges();
+	
 	TearDownAnimations();
 
 	if (AnimationTickManager)
@@ -483,35 +516,33 @@ UWorld* UUserWidget::GetWorld() const
 	return nullptr;
 }
 
-const FWidgetAnimationState* UUserWidget::GetAnimationState(const UWidgetAnimation* InAnimation) const
+TSharedPtr<const FWidgetAnimationState> UUserWidget::GetAnimationState(const UWidgetAnimation* InAnimation) const
 {
-	const FWidgetAnimationState* FoundState = nullptr;
 	for (auto It = ActiveAnimations.CreateConstIterator(); It; ++It)
 	{
-		if (It->GetAnimation() == InAnimation && It->IsValid())
+		TSharedRef<FWidgetAnimationState> State(*It);
+		if (State->GetAnimation() == InAnimation && State->IsValid())
 		{
-			FoundState = &(*It);
-			break;
+			return State;
 		}
 	};
-	return FoundState;
+	return nullptr;
 }
 
-FWidgetAnimationState* UUserWidget::GetAnimationState(const UWidgetAnimation* InAnimation)
+TSharedPtr<FWidgetAnimationState> UUserWidget::GetAnimationState(const UWidgetAnimation* InAnimation)
 {
-	FWidgetAnimationState* FoundState = nullptr;
-	for (auto It = ActiveAnimations.CreateIterator(); It; ++It)
+	for (auto It = ActiveAnimations.CreateConstIterator(); It; ++It)
 	{
-		if (It->GetAnimation() == InAnimation && It->IsValid())
+		TSharedRef<FWidgetAnimationState> State(*It);
+		if (State->GetAnimation() == InAnimation && State->IsValid())
 		{
-			FoundState = &(*It);
-			break;
+			return State;
 		}
 	};
-	return FoundState;
+	return nullptr;
 }
 
-FWidgetAnimationState* UUserWidget::GetOrAddAnimationState(UWidgetAnimation* InAnimation)
+TSharedPtr<FWidgetAnimationState> UUserWidget::GetOrAddAnimationState(UWidgetAnimation* InAnimation)
 {
 	if (InAnimation && !bStoppingAllAnimations)
 	{
@@ -524,15 +555,15 @@ FWidgetAnimationState* UUserWidget::GetOrAddAnimationState(UWidgetAnimation* InA
 		// If this widget is currently offscreen it would very well not be being tracked by the tick manager
 		AnimationTickManager->AddWidget(this);
 
-		FWidgetAnimationState* FoundState = GetAnimationState(InAnimation);
+		TSharedPtr<FWidgetAnimationState> FoundState = GetAnimationState(InAnimation);
 		if (!FoundState || FoundState->IsPendingDelete())
 		{
 			// Create a new state and initialize it.
-			int32 NewStateIndex = ActiveAnimations.Emplace();
-			FWidgetAnimationState& NewState = ActiveAnimations[NewStateIndex];
-			NewState.Initialize(InAnimation, this, NewStateIndex, NextSerialNumber++);
+			TSharedRef<FWidgetAnimationState> NewState = MakeShared<FWidgetAnimationState>();
+			ActiveAnimations.Add(NewState);
+			NewState->Initialize(InAnimation, this);
 
-			return &NewState;
+			return NewState;
 		}
 		else
 		{
@@ -597,26 +628,30 @@ void UUserWidget::ExecuteQueuedAnimationTransitions()
 
 void UUserWidget::ConditionalTearDownAnimations()
 {
+	ensureMsgf(!bIsTickingAnimations, TEXT("When active animations are ticked, animations can only be added, not removed"));
+
 	for (auto It = ActiveAnimations.CreateIterator(); It; ++It)
 	{
-		FWidgetAnimationState& State(*It);
-		if (!State.IsValid())
+		TSharedRef<FWidgetAnimationState> State(*It);
+		if (!State->IsValid())
 		{
 			It.RemoveCurrent();
 		}
-		else if (!State.IsStopping())
+		else if (!State->IsStopping())
 		{
-			State.TearDown();
+			State->TearDown();
 		}
 	}
 }
 
 void UUserWidget::TearDownAnimations()
 {
+	ensureMsgf(!bIsTickingAnimations, TEXT("When active animations are ticked, animations can only be added, not removed"));
+
 	for (auto It = ActiveAnimations.CreateIterator(); It; ++It)
 	{
-		FWidgetAnimationState& State(*It);
-		State.TearDown();
+		TSharedRef<FWidgetAnimationState> State(*It);
+		State->TearDown();
 	}
 
 	ActiveAnimations.Reset();
@@ -626,7 +661,8 @@ void UUserWidget::DisableAnimations()
 {
 	for (auto It = ActiveAnimations.CreateIterator(); It; ++It)
 	{
-		It->RemoveEvaluationData();
+		TSharedRef<FWidgetAnimationState> State(*It);
+		State->RemoveEvaluationData();
 	}
 }
 
@@ -663,6 +699,12 @@ void UUserWidget::QueuePlayAnimation(UWidgetAnimation* InAnimation, float StartA
 	QueuedTransition.PlaybackSpeed = PlaybackSpeed;
 	QueuedTransition.bRestoreState = bRestoreState;
 
+	if (!AnimationTickManager)
+	{
+		AnimationTickManager = UUMGSequenceTickManager::Get(this);
+		AnimationTickManager->AddWidget(this);
+	}
+
 	UpdateCanTick();
 }
 
@@ -685,6 +727,12 @@ void UUserWidget::QueuePlayAnimationTimeRange(UWidgetAnimation* InAnimation, flo
 	QueuedTransition.PlaybackSpeed = PlaybackSpeed;
 	QueuedTransition.bRestoreState = bRestoreState;
 
+	if (!AnimationTickManager)
+	{
+		AnimationTickManager = UUMGSequenceTickManager::Get(this);
+		AnimationTickManager->AddWidget(this);
+	}
+
 	UpdateCanTick();
 }
 
@@ -703,6 +751,12 @@ void UUserWidget::QueuePlayAnimationForward(UWidgetAnimation* InAnimation, float
 	QueuedTransition.PlaybackSpeed = PlaybackSpeed;
 	QueuedTransition.bRestoreState = bRestoreState;
 
+	if (!AnimationTickManager)
+	{
+		AnimationTickManager = UUMGSequenceTickManager::Get(this);
+		AnimationTickManager->AddWidget(this);
+	}
+
 	UpdateCanTick();
 }
 
@@ -720,6 +774,12 @@ void UUserWidget::QueuePlayAnimationReverse(UWidgetAnimation* InAnimation, float
 	QueuedTransition.TransitionMode = EQueuedWidgetAnimationMode::Reverse;
 	QueuedTransition.PlaybackSpeed = PlaybackSpeed;
 	QueuedTransition.bRestoreState = bRestoreState;
+
+	if (!AnimationTickManager)
+	{
+		AnimationTickManager = UUMGSequenceTickManager::Get(this);
+		AnimationTickManager->AddWidget(this);
+	}
 
 	UpdateCanTick();
 }
@@ -747,11 +807,11 @@ void UUserWidget::QueueStopAllAnimations()
 		QueuedWidgetAnimationTransition.TransitionMode = EQueuedWidgetAnimationMode::Stop;
 	}
 
-	for (FWidgetAnimationState& AnimationState : ActiveAnimations)
+	for (TSharedRef<FWidgetAnimationState> State : ActiveAnimations)
 	{
-		if (AnimationState.GetPlaybackStatus() == EMovieScenePlayerStatus::Playing)
+		if (State->GetPlaybackStatus() == EMovieScenePlayerStatus::Playing)
 		{
-			QueueStopAnimation(AnimationState.GetAnimation());
+			QueueStopAnimation(State->GetAnimation());
 		}
 	}
 
@@ -770,7 +830,7 @@ float UUserWidget::QueuePauseAnimation(const UWidgetAnimation* InAnimation)
 
 		UpdateCanTick();
 
-		if (FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+		if (TSharedPtr<FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 		{
 			return (float)FoundState->GetCurrentTime().AsSeconds();
 		}
@@ -783,7 +843,7 @@ FWidgetAnimationHandle UUserWidget::PlayAnimation(UWidgetAnimation* InAnimation,
 {
 	SCOPED_NAMED_EVENT_TEXT("Widget::PlayAnimation", FColor::Emerald);
 
-	if (FWidgetAnimationState* AnimationState = GetOrAddAnimationState(InAnimation))
+	if (TSharedPtr<FWidgetAnimationState> AnimationState = GetOrAddAnimationState(InAnimation))
 	{
 		FWidgetAnimationStatePlayParams PlayParams;
 		PlayParams.StartAtTime = StartAtTime;
@@ -798,7 +858,7 @@ FWidgetAnimationHandle UUserWidget::PlayAnimation(UWidgetAnimation* InAnimation,
 
 		UpdateCanTick();
 
-		return FWidgetAnimationHandle(this, AnimationState->StateIndex, AnimationState->SerialNumber);
+		return FWidgetAnimationHandle(AnimationState);
 	}
 
 	return FWidgetAnimationHandle();
@@ -808,7 +868,7 @@ FWidgetAnimationHandle UUserWidget::PlayAnimationTimeRange(UWidgetAnimation* InA
 {
 	SCOPED_NAMED_EVENT_TEXT("Widget::PlayAnimationTimeRange", FColor::Emerald);
 
-	if (FWidgetAnimationState* AnimationState = GetOrAddAnimationState(InAnimation))
+	if (TSharedPtr<FWidgetAnimationState> AnimationState = GetOrAddAnimationState(InAnimation))
 	{
 		FWidgetAnimationStatePlayParams PlayParams;
 		PlayParams.StartAtTime = StartAtTime;
@@ -824,7 +884,7 @@ FWidgetAnimationHandle UUserWidget::PlayAnimationTimeRange(UWidgetAnimation* InA
 
 		UpdateCanTick();
 
-		return FWidgetAnimationHandle(this, AnimationState->StateIndex, AnimationState->SerialNumber);
+		return FWidgetAnimationHandle(AnimationState);
 	}
 
 	return FWidgetAnimationHandle();
@@ -832,7 +892,7 @@ FWidgetAnimationHandle UUserWidget::PlayAnimationTimeRange(UWidgetAnimation* InA
 
 FWidgetAnimationHandle UUserWidget::PlayAnimationForward(UWidgetAnimation* InAnimation, float PlaybackSpeed, bool bRestoreState)
 {
-	FWidgetAnimationState* AnimationState = GetAnimationState(InAnimation);
+	TSharedPtr<FWidgetAnimationState> AnimationState = GetAnimationState(InAnimation);
 
 	if (AnimationState && AnimationState->GetPlaybackStatus() == EMovieScenePlayerStatus::Playing)
 	{
@@ -841,7 +901,7 @@ FWidgetAnimationHandle UUserWidget::PlayAnimationForward(UWidgetAnimation* InAni
 			AnimationState->Reverse();
 		}
 
-		return FWidgetAnimationHandle(this, AnimationState->StateIndex, AnimationState->SerialNumber);
+		return FWidgetAnimationHandle(AnimationState);
 	}
 
 	return PlayAnimation(InAnimation, 0.0f, 1, EUMGSequencePlayMode::Forward, PlaybackSpeed, bRestoreState);
@@ -849,7 +909,7 @@ FWidgetAnimationHandle UUserWidget::PlayAnimationForward(UWidgetAnimation* InAni
 
 FWidgetAnimationHandle UUserWidget::PlayAnimationReverse(UWidgetAnimation* InAnimation, float PlaybackSpeed, bool bRestoreState)
 {
-	FWidgetAnimationState* AnimationState = GetAnimationState(InAnimation);
+	TSharedPtr<FWidgetAnimationState> AnimationState = GetAnimationState(InAnimation);
 
 	if (AnimationState && AnimationState->GetPlaybackStatus() == EMovieScenePlayerStatus::Playing)
 	{
@@ -858,7 +918,7 @@ FWidgetAnimationHandle UUserWidget::PlayAnimationReverse(UWidgetAnimation* InAni
 			AnimationState->Reverse();
 		}
 
-		return FWidgetAnimationHandle(this, AnimationState->StateIndex, AnimationState->SerialNumber);
+		return FWidgetAnimationHandle(AnimationState);
 	}
 
 	return PlayAnimation(InAnimation, 0.0f, 1, EUMGSequencePlayMode::Reverse, PlaybackSpeed, bRestoreState);
@@ -868,7 +928,7 @@ void UUserWidget::StopAnimation(const UWidgetAnimation* InAnimation)
 {
 	if (InAnimation)
 	{
-		if (FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+		if (TSharedPtr<FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 		{
 			FoundState->Stop();
 
@@ -881,11 +941,11 @@ void UUserWidget::StopAllAnimations()
 {
 	bStoppingAllAnimations = true;
 
-	for (FWidgetAnimationState& AnimationState : ActiveAnimations)
+	for (TSharedRef<FWidgetAnimationState> State : ActiveAnimations)
 	{
-		if (AnimationState.GetPlaybackStatus() == EMovieScenePlayerStatus::Playing)
+		if (State->GetPlaybackStatus() == EMovieScenePlayerStatus::Playing)
 		{
-			AnimationState.Stop();
+			State->Stop();
 		}
 	}
 
@@ -899,7 +959,7 @@ float UUserWidget::PauseAnimation(const UWidgetAnimation* InAnimation)
 	if (InAnimation)
 	{
 		// @todo UMG sequencer - Restart animations which have had Play called on them?
-		if (FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+		if (TSharedPtr<FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 		{
 			FoundState->Pause();
 			return (float)FoundState->GetCurrentTime().AsSeconds();
@@ -913,7 +973,7 @@ float UUserWidget::GetAnimationCurrentTime(const UWidgetAnimation* InAnimation) 
 {
 	if (InAnimation)
 	{
-		if (const FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+		if (TSharedPtr<const FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 		{
 			return (float)FoundState->GetCurrentTime().AsSeconds();
 		}
@@ -926,7 +986,7 @@ void UUserWidget::SetAnimationCurrentTime(const UWidgetAnimation* InAnimation, f
 {
 	if (InAnimation)
 	{
-		if (FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+		if (TSharedPtr<FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 		{
 			FoundState->SetCurrentTime(InTime);
 		}
@@ -937,7 +997,7 @@ bool UUserWidget::IsAnimationPlaying(const UWidgetAnimation* InAnimation) const
 {
 	if (InAnimation)
 	{
-		if (const FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+		if (TSharedPtr<const FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 		{
 			return FoundState->GetPlaybackStatus() == EMovieScenePlayerStatus::Playing;
 		}
@@ -953,7 +1013,7 @@ bool UUserWidget::IsAnyAnimationPlaying() const
 
 void UUserWidget::SetNumLoopsToPlay(const UWidgetAnimation* InAnimation, int32 InNumLoopsToPlay)
 {
-	if (FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+	if (TSharedPtr<FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 	{
 		FoundState->SetNumLoopsToPlay(InNumLoopsToPlay);
 	}
@@ -961,7 +1021,7 @@ void UUserWidget::SetNumLoopsToPlay(const UWidgetAnimation* InAnimation, int32 I
 
 void UUserWidget::SetPlaybackSpeed(const UWidgetAnimation* InAnimation, float PlaybackSpeed)
 {
-	if (FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+	if (TSharedPtr<FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 	{
 		FoundState->SetPlaybackSpeed(PlaybackSpeed);
 	}
@@ -969,7 +1029,7 @@ void UUserWidget::SetPlaybackSpeed(const UWidgetAnimation* InAnimation, float Pl
 
 void UUserWidget::ReverseAnimation(const UWidgetAnimation* InAnimation)
 {
-	if (FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+	if (TSharedPtr<FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 	{
 		FoundState->Reverse();
 	}
@@ -995,7 +1055,7 @@ bool UUserWidget::IsAnimationPlayingForward(const UWidgetAnimation* InAnimation)
 {
 	if (InAnimation)
 	{
-		if (FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+		if (TSharedPtr<FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 		{
 			return FoundState->IsPlayingForward();
 		}
@@ -1354,6 +1414,10 @@ void UUserWidget::SetVisibility(ESlateVisibility InVisibility)
 
 void UUserWidget::SetPlayerContext(const FLocalPlayerContext& InPlayerContext)
 {
+	// Pop the input component off of the current player controller, if we have one...
+	StopProcessingInputScriptDelegates();
+	StopListeningForPlayerControllerChanges();
+	
 	PlayerContext = InPlayerContext;
 	CachedWorld.Reset();
 
@@ -1369,6 +1433,9 @@ void UUserWidget::SetPlayerContext(const FLocalPlayerContext& InPlayerContext)
 			});
 	}
 	
+	// ... and start processing input again and push onto this new player controller's input stack if we can
+	StartListeningForPlayerControllerChanges();
+	StartProcessingInputScriptDelegates();
 }
 
 const FLocalPlayerContext& UUserWidget::GetPlayerContext() const
@@ -1387,10 +1454,22 @@ ULocalPlayer* UUserWidget::GetOwningLocalPlayer() const
 
 void UUserWidget::SetOwningLocalPlayer(ULocalPlayer* LocalPlayer)
 {
-	if ( LocalPlayer )
+	if (LocalPlayer)
 	{
+		// Pop the input component off of the current player controller, if we have one...
+		StopProcessingInputScriptDelegates();
+
+		// Remove bindings from any callbacks for PC changes on the old local player
+		StopListeningForPlayerControllerChanges();
+		
 		PlayerContext = FLocalPlayerContext(LocalPlayer, GetWorld());
 		CachedWorld.Reset();
+
+		// And start listening to the player controller changes again
+		StartListeningForPlayerControllerChanges();
+
+		// ... and start processing input again and push onto this new player controller's input stack if we can
+		StartProcessingInputScriptDelegates();
 	}
 }
 
@@ -1403,8 +1482,14 @@ void UUserWidget::SetOwningPlayer(APlayerController* LocalPlayerController)
 {
 	if (LocalPlayerController && LocalPlayerController->IsLocalController())
 	{
+		// Pop the input component off of the current player controller, if we have one...
+		StopProcessingInputScriptDelegates();
+		
 		PlayerContext = FLocalPlayerContext(LocalPlayerController);
 		CachedWorld.Reset();
+
+		// ... and start processing input again and push onto this new player controller's input stack if we can
+		StartProcessingInputScriptDelegates();
 	}
 }
 
@@ -1738,29 +1823,7 @@ void UUserWidget::BindToAnimationEvent(UWidgetAnimation* InAnimation, FWidgetAni
 
 void UUserWidget::NativeOnInitialized()
 {
-	// The widget tree may be constructed from instanced subobjects so we need to set this value
-	// based on this widgets actual CDO.
-	if (!HasAnyFlags(RF_ClassDefaultObject))
-	{
-		const UUserWidget* DefaultWidget = CastChecked<UUserWidget>(GetClass()->GetDefaultObject());
-		bAutomaticallyRegisterInputOnConstruction = DefaultWidget->bAutomaticallyRegisterInputOnConstruction;
-	}
-
-	// Bind any input delegates that may be on this widget to its owning player controller
-	if (bAutomaticallyRegisterInputOnConstruction)
-	{
-		// Only widgets with a valid player controller can bind to input delegates
-		if (GetOwningPlayer() != nullptr)
-		{
-			InitializeInputComponent();
-			check(InputComponent);
-			UInputDelegateBinding::BindInputDelegates(GetClass(), InputComponent, this);
-		}
-		else if (!IsEditorUtility())
-		{
-			UE_LOG(LogUMG, Error, TEXT("[%hs] Widget '%s' has bAutomaticallyRegisterInputOnConstruction set to true, but has no valid player controller. Input delegates will not work!"), __func__, *GetNameSafe(this));
-		}
-	}
+	CreateInputComponent();
 	
 	if (UWidgetBlueprintGeneratedClass* BPClass = Cast<UWidgetBlueprintGeneratedClass>(GetClass()))
 	{
@@ -1812,6 +1875,10 @@ void UUserWidget::NativeConstruct()
 {
 	LLM_SCOPE_BYTAG(UI_UMG);
 
+	// Upon construction, allow for our input delegates to be called
+	StartProcessingInputScriptDelegates();
+	StartListeningForPlayerControllerChanges();
+	
 	if (UWidgetBlueprintGeneratedClass* BPClass = Cast<UWidgetBlueprintGeneratedClass>(GetClass()))
 	{
 		BPClass->ForEachExtension([this](UWidgetBlueprintGeneratedClassExtension* Extension)
@@ -1840,7 +1907,12 @@ void UUserWidget::NativeConstruct()
 
 void UUserWidget::NativeDestruct()
 {
-	StopListeningForAllInputActions();
+	// On NativeDestruct we want to stop processing any input delegates so that
+	// when this widget isn't visible they don't fire. But, the widget might be pushed
+	// back onto the viewport again, so we don't want to completely unbind all delegates yet. 
+	StopProcessingInputScriptDelegates();
+	StopListeningForPlayerControllerChanges();
+	
 	OnNativeDestruct.Broadcast(this);
 
 	Destruct();
@@ -1868,6 +1940,149 @@ void UUserWidget::NativeDestruct()
 	}
 }
 
+void UUserWidget::CreateInputComponent()
+{
+	// We cannot bind to any input events during design time.
+	if (IsDesignTime())
+	{
+		return;
+	}
+	
+	// The widget tree may be constructed from instanced subobjects so we need to set this value
+	// based on this widget's actual CDO.
+	if (!HasAnyFlags(RF_ClassDefaultObject))
+	{
+		const UUserWidget* DefaultWidget = CastChecked<UUserWidget>(GetClass()->GetDefaultObject());
+		bAutomaticallyRegisterInputOnConstruction = DefaultWidget->bAutomaticallyRegisterInputOnConstruction;
+	}
+
+	// If bAutomaticallyRegisterInputOnConstruction is false, then there are no input delegates in this widget
+	// that need to be processed. There is no need to create an input component
+	if (!bAutomaticallyRegisterInputOnConstruction)
+	{
+		return;
+	}
+	
+	if (const APlayerController* Controller = GetOwningPlayer())
+	{
+		// Use the existing PC's input class, or fallback to the project default. We should use the existing class
+		// instead of just the default one because if you have a plugin that has a PC with a different default input
+		// class then this would fail
+		const UClass* InputClass = Controller->InputComponent ? Controller->InputComponent->GetClass() : UInputSettings::GetDefaultInputComponentClass();
+		InputComponent = NewObject<UInputComponent>( this, InputClass, NAME_None, RF_Transient );
+
+		// TODO: The input consumption and priority behaviors of the component should be driven
+		// not by these properties, but by something like the Z-order of the widget. This way,
+		// you could create some "UI Input Actions" and have them routed in a more deterministic
+		// way. UE-306592
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		InputComponent->bBlockInput = bStopAction;
+		InputComponent->Priority = Priority;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+		UInputDelegateBinding::BindInputDelegates(GetClass(), InputComponent, this);
+	}
+	else
+	{
+		FMessageLog("PIE").Info(FText::Format(LOCTEXT("NoInputListeningWithoutPlayerController", "Unable to listen to input actions without a player controller in {0}."), FText::FromName(GetClass()->GetFName())));
+	}
+}
+
+void UUserWidget::StartProcessingInputScriptDelegates()
+{
+	// The input component should always be valid if bAutomaticallyRegisterInputOnConstruction is true,
+	// because it would have been created in UUserWidget::CreateInputComponent
+	if (!InputComponent)
+	{
+		return;
+	}
+
+	// Again, we should only ever have a valid input component if we have a valid player controller.
+	APlayerController* Controller = GetOwningPlayer();
+	if (!ensure(Controller))
+	{
+		return;
+	}
+
+	// Actually push the input component to the stack. This is what will make the input systems
+	// actually call the delegates bound in this graph if the input is activated
+	Controller->PushInputComponent(InputComponent);
+}
+
+void UUserWidget::StopProcessingInputScriptDelegates()
+{
+	// The input component should always be valid if bAutomaticallyRegisterInputOnConstruction is true,
+	// because it would have been created in UUserWidget::CreateInputComponent
+	if (!InputComponent)
+	{
+		return;
+	}
+
+	// Again, we should only ever have a valid input component if we have a valid player controller.
+	APlayerController* Controller = GetOwningPlayer();
+	if (!Controller)
+	{
+		return;
+	}
+
+	// Pop this component off of the input stack, which will stop the input delegates in the graph
+	// from being called.
+	Controller->PopInputComponent(InputComponent);
+}
+
+void UUserWidget::DestroyInputComponent()
+{	
+	if (!InputComponent)
+	{
+		return;
+	}
+
+	// Ensure that the component is removed from the owning controller
+	if (APlayerController* Controller = GetOwningPlayer())
+	{
+		Controller->PopInputComponent(InputComponent);
+	}
+
+	// Unbind all the action delegates which were bound to this widget
+	for (int32 ExistingIndex = InputComponent->GetNumActionBindings() - 1; ExistingIndex >= 0; --ExistingIndex)
+	{
+		InputComponent->RemoveActionBinding(ExistingIndex);
+	}
+	InputComponent->ClearActionBindings();
+
+	// Destroy the input component
+	InputComponent->MarkAsGarbage();
+	InputComponent = nullptr;
+}
+
+void UUserWidget::StartListeningForPlayerControllerChanges()
+{
+	if (ULocalPlayer* LP = GetOwningLocalPlayer())
+	{
+		LP->OnPlayerControllerChanged().AddUObject(this, &UUserWidget::HandleOwningLocalPlayerControllerChanged);
+	}
+}
+
+void UUserWidget::StopListeningForPlayerControllerChanges()
+{
+	if (ULocalPlayer* LP = GetOwningLocalPlayer())
+	{
+		LP->OnPlayerControllerChanged().RemoveAll(this);
+	}
+}
+
+void UUserWidget::HandleOwningLocalPlayerControllerChanged(APlayerController* NewPlayerController)
+{
+	// If the controller is the same, then we don't need to do anything.
+	if (NewPlayerController == GetOwningPlayer())
+	{
+		return;
+	}
+
+	// SetOwningPlayer will stop listening to input delegates on the old PC, and then start again on the new PC
+	SetOwningPlayer(NewPlayerController);
+}
+
 void UUserWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 { 
 	// If this ensure is hit it is likely UpdateCanTick as not called somewhere
@@ -1889,7 +2104,6 @@ void UUserWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 #endif
 		if (bTickAnimations)
 		{
-			ExecuteQueuedAnimationTransitions();
 
 			if (AnimationTickManager)
 			{
@@ -1919,17 +2133,23 @@ void UUserWidget::TickActionsAndAnimation(float InDeltaTime)
 		return;
 	}
 
+	if (!ensureMsgf(!bIsTickingAnimations, TEXT("Re-entrant animation ticking detected!")))
+	{
+		return;
+	}
+
+	TGuardValue TickingGuard(bIsTickingAnimations, true);
+
+	ExecuteQueuedAnimationTransitions();
+
 	// Update active widget animations. None will be removed here, but new
 	// ones can be added during the tick, if one animation ends and triggers
-	// starting another animation. So iterate with indices always compared 
-	// to the new array size, and not an iterator.
-	for (int32 Index = 0; Index < ActiveAnimations.GetMaxIndex(); ++Index)
+	// starting another animation. So iterate with an index to keep going 
+	// when the array size increases.
+	for (int32 Index = 0; Index < ActiveAnimations.Num(); ++Index)
 	{
-		if (ActiveAnimations.IsAllocated(Index))
-		{
-			FWidgetAnimationState& State = ActiveAnimations[Index];
-			State.Tick(InDeltaTime);
-		}
+		TSharedRef<FWidgetAnimationState> State = ActiveAnimations[Index];
+		State->Tick(InDeltaTime);
 	}
 }
 
@@ -1957,11 +2177,13 @@ void UUserWidget::StopAnimationsAndLatentActions()
 
 void UUserWidget::ListenForInputAction( FName ActionName, TEnumAsByte< EInputEvent > EventType, bool bConsume, FOnInputAction Callback )
 {
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	if ( !InputComponent )
 	{
 		InitializeInputComponent();
 	}
-
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	
 	if ( InputComponent )
 	{
 		FInputActionBinding NewBinding( ActionName, EventType.GetValue() );
@@ -2084,6 +2306,7 @@ void UUserWidget::OnInputAction( FOnInputAction Callback )
 	}
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 void UUserWidget::InitializeInputComponent()
 {
 	if ( APlayerController* Controller = GetOwningPlayer() )
@@ -2093,10 +2316,10 @@ void UUserWidget::InitializeInputComponent()
 		// class then this would fail
 		UClass* InputClass = Controller->InputComponent ? Controller->InputComponent->GetClass() : UInputSettings::GetDefaultInputComponentClass();
 		InputComponent = NewObject< UInputComponent >( this, InputClass, NAME_None, RF_Transient );
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
 		InputComponent->bBlockInput = bStopAction;
 		InputComponent->Priority = Priority;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 		Controller->PushInputComponent( InputComponent );
 	}
 	else
@@ -2104,6 +2327,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		FMessageLog("PIE").Info(FText::Format(LOCTEXT("NoInputListeningWithoutPlayerController", "Unable to listen to input actions without a player controller in {0}."), FText::FromName(GetClass()->GetFName())));
 	}
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 void UUserWidget::UpdateCanTick() 
 {
@@ -2403,7 +2627,7 @@ void UUserWidget::PreSave(FObjectPreSaveContext ObjectSaveContext)
 	}
 
 	// Remove bindings that are no longer contained in the class.
-	if ( UWidgetBlueprintGeneratedClass* BGClass = GetWidgetTreeOwningClass())
+	if ( UWidgetBlueprintGeneratedClass* BGClass = Cast<UWidgetBlueprintGeneratedClass>(GetClass()))
 	{
 		RemoveObsoleteBindings(BGClass->NamedSlots);
 	}
@@ -2575,22 +2799,25 @@ void UUserWidget::AddReferencedObjects(UObject* InThis, FReferenceCollector& Col
 
 	for (auto It = TypedThis->ActiveAnimations.CreateIterator(); It; ++It)
 	{
-		It->AddReferencedObjects(Collector);
+		TSharedRef<FWidgetAnimationState> State(*It);
+		State->AddReferencedObjects(Collector);
 	}
 }
 
 void UUserWidget::ClearStoppedAnimationStates()
 {
+	ensureMsgf(!bIsTickingAnimations, TEXT("When active animations are ticked, animations can only be added, not removed"));
+
 	for (auto It = ActiveAnimations.CreateIterator(); It; ++It)
 	{
-		FWidgetAnimationState& State(*It);
-		if (!State.IsValid())
+		TSharedRef<FWidgetAnimationState> State(*It);
+		if (!State->IsValid())
 		{
 			It.RemoveCurrent();
 		}
-		else if ((State.GetPlaybackStatus() == EMovieScenePlayerStatus::Stopped) && !State.IsStopping())
+		else if ((State->GetPlaybackStatus() == EMovieScenePlayerStatus::Stopped) && !State->IsStopping())
 		{
-			State.TearDown();
+			State->TearDown();
 			It.RemoveCurrent();
 		}
 	}

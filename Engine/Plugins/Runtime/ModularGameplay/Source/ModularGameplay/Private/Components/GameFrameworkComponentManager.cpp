@@ -295,11 +295,9 @@ TSharedPtr<FComponentRequestHandle> UGameFrameworkComponentManager::AddComponent
 		{
 			// Actor class is not in memory, there will be no actor instances
 		}
-
-		return MakeShared<FComponentRequestHandle>(this, ReceiverClass, ComponentClass);
 	}
 
-	return nullptr;
+	return MakeShared<FComponentRequestHandle>(this, ReceiverClass, ComponentClass);
 }
 
 void UGameFrameworkComponentManager::RemoveComponentRequest(const TSoftClassPtr<AActor>& ReceiverClass, TSubclassOf<UActorComponent> ComponentClass)
@@ -405,11 +403,11 @@ void UGameFrameworkComponentManager::RemoveExtensionHandler(const TSoftClassPtr<
 		if (ensure(HandlerDelegate))
 		{
 			TSharedRef<FExtensionHandlerRegisteredDelegate> HandlerRef = *HandlerDelegate;
-			// Call it once on unregister
+			// Call it once on unregister, but skip during engine shutdown
 			if (UClass* ReceiverClassPtr = ReceiverClass.Get())
 			{
 				UGameInstance* LocalGameInstance = GetGameInstance();
-				if (ensure(LocalGameInstance))
+				if (!IsEngineExitRequested() && ensure(LocalGameInstance))
 				{
 					UWorld* LocalWorld = LocalGameInstance->GetWorld();
 					ensure(GIsEditor || (LocalWorld != nullptr));

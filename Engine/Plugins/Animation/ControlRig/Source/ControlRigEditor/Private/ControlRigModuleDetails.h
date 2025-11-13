@@ -7,7 +7,7 @@
 #include "IPropertyTypeCustomization.h"
 #include "ControlRig.h"
 #include "ModularRig.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "ControlRigElementDetails.h"
 #include "Editor/ControlRigWrapperObject.h"
 #include "Styling/SlateTypes.h"
@@ -50,7 +50,10 @@ public:
 
 	void OnConfigValueChanged(const FPropertyChangedEvent& InPropertyChangedEvent);
 	bool OnConnectorTargetChanged(TArray<FRigElementKey> InTargets, FRigModuleConnector InConnector);
-	
+
+	FText GetConstructionStartSpawnIndex() const;
+	FText GetPostConstructionStartSpawnIndex() const;
+
 	struct FPerModuleInfo
 	{
 		FPerModuleInfo()

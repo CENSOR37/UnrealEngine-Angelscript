@@ -8,7 +8,6 @@
 #include "MLDeformerComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
-#include "Animation/AnimInstance.h"
 #include "RenderingThread.h"
 #include "RenderGraphBuilder.h"
 #include "DrawDebugHelpers.h"
@@ -23,7 +22,7 @@ DEFINE_STAT(STAT_MLDeformerInference);
 
 namespace UE::MLDeformer
 {
-	static TAutoConsoleVariable<bool> CVarMLDeformerDebugDrawInputPoses(
+	TAutoConsoleVariable<bool> CVarMLDeformerDebugDrawInputPoses(
 		TEXT("MLDeformer.DebugDrawInputPoses"),
 		false,
 		TEXT("Draw the input pose for each active ML Deformer.")
@@ -282,9 +281,9 @@ FString UMLDeformerModelInstance::CheckCompatibility(USkeletalMeshComponent* InS
 	// If we're not compatible, generate a compatibility string.
 	USkeletalMesh* SkelMesh = InSkelMeshComponent ? InSkelMeshComponent->GetSkeletalMeshAsset() : nullptr;
 	UMLDeformerInputInfo* InputInfo = Model->GetInputInfo();
-	if (SkelMesh && !InputInfo->IsCompatible(SkelMesh) && Model->GetDeformerAsset() && Model->IsTrained())
+	if (SkelMesh && !InputInfo->IsCompatible(InSkelMeshComponent) && Model->GetDeformerAsset() && Model->IsTrained())
 	{
-		ErrorText += InputInfo->GenerateCompatibilityErrorString(SkelMesh);
+		ErrorText += InputInfo->GenerateCompatibilityErrorString(InSkelMeshComponent);
 		if (bLogIssues)
 		{
 			UE_LOG(LogMLDeformer, Error, TEXT("ML Deformer '%s' isn't compatible with Skeletal Mesh '%s'.\nReason(s):\n%s\n"), 
@@ -439,22 +438,12 @@ int64 UMLDeformerModelInstance::SetCurveValues(float* OutputBuffer, int64 Output
 	checkf((Index + AssetNumCurves) <= OutputBufferSize, TEXT("Writing curves past the end of the input buffer"));
 
 	// Write the curve weights to the output buffer.
-	UAnimInstance* AnimInstance = SkeletalMeshComponent->GetAnimInstance();
-	if (AnimInstance)
+	for (int32 CurveIndex = 0; CurveIndex < AssetNumCurves; ++CurveIndex)
 	{
-		for (int32 CurveIndex = 0; CurveIndex < AssetNumCurves; ++CurveIndex)
-		{
-			const FName CurveName = InputInfo->GetCurveName(CurveIndex);
-			const float CurveValue = AnimInstance->GetCurveValue(CurveName);	// Outputs 0.0 when not found.
-			OutputBuffer[Index++] = CurveValue;
-		}
-	}
-	else
-	{
-		for (int32 CurveIndex = 0; CurveIndex < AssetNumCurves; ++CurveIndex)
-		{
-			OutputBuffer[Index++] = 0.0f;
-		}
+		const FName CurveName = InputInfo->GetCurveName(CurveIndex);
+		float CurveValue;
+		SkeletalMeshComponent->GetCurveValue(CurveName, 0.0f, CurveValue);
+		OutputBuffer[Index++] = CurveValue;
 	}
 
 	return Index;

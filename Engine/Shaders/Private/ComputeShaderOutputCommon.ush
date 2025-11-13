@@ -29,7 +29,9 @@ uint GetQuadBinning()		{ return GetRootConstant1(); }
 uint GetHighPrecision()		{ return GetRootConstant2(); }
 uint GetDataByteOffset()	{ return GetRootConstant3(); }
 
-#if SUBSTRATE_OPAQUE_DEFERRED && SUBTRATE_GBUFFER_FORMAT==1
+#define SUBSTRATE_OPAQUE_DEFERRED_ADAPTATIVE_GBUFFER (SUBSTRATE_OPAQUE_DEFERRED && SUBSTRATE_GBUFFER_FORMAT==1)
+
+#if SUBSTRATE_OPAQUE_DEFERRED_ADAPTATIVE_GBUFFER
 	#if SUBSTRATE_BASE_PASS_MRT_OUTPUT_COUNT != 3
 		#error Substrate SUBSTRATE_BASE_PASS_MRT_OUTPUT_COUNT has been updated but not the uint MRTs
 	#endif
@@ -41,7 +43,7 @@ uint GetDataByteOffset()	{ return GetRootConstant3(); }
 	#endif
 #endif
 
-FPixelShaderOut ShadePixel(const float2 SVPositionXY, uint QuadIndex, uint QuadPixelWriteMask)
+FPixelShaderOut ShadePixel(const float2 SVPositionXY, uint QuadIndex, uint QuadPixelWriteMask, uint2 QuadPixelPos)
 {
 	// Note: Driven by bHighPrecisionGBuffers in GBufferInfo.cpp
 	const bool bHighPrecision = GetHighPrecision() != 0u;
@@ -83,10 +85,10 @@ FPixelShaderOut ShadePixel(const float2 SVPositionXY, uint QuadIndex, uint QuadP
 
 #if PIXELSHADEROUTPUT_BASEPASS
 	FBasePassInterpolantsVSToPS BasePassInterpolants = (FBasePassInterpolantsVSToPS)0;
-	FPixelShaderInOut_MainPS(Interpolants, BasePassInterpolants, PixelShaderIn, PixelShaderOut, EyeIndex, QuadPixelWriteMask);
+	FPixelShaderInOut_MainPS(Interpolants, BasePassInterpolants, PixelShaderIn, PixelShaderOut, EyeIndex, QuadPixelWriteMask, QuadPixelPos, true/*QuadShadingEnabled*/);
 #endif
 
-#if !SUBSTRATE_ENABLED
+#if !SUBSTRATE_ENABLED || (SUBSTRATE_ENABLED && SUBSTRATE_GBUFFER_FORMAT == 0)
 	if (!bHighPrecision)
 	{
 		PixelShaderOut.MRT[3] = float4(LinearToSrgb(PixelShaderOut.MRT[3].rgb), PixelShaderOut.MRT[3].a); // BaseColor is sRGB
@@ -96,7 +98,7 @@ FPixelShaderOut ShadePixel(const float2 SVPositionXY, uint QuadIndex, uint QuadP
 	return PixelShaderOut;
 }
 
-#if SUBSTRATE_OPAQUE_DEFERRED
+#if SUBSTRATE_OPAQUE_DEFERRED_ADAPTATIVE_GBUFFER
 
 void SubstrateExport(uint2 PixelPos, FPixelShaderOut ShadedPixel, uint Index)
 {
@@ -136,7 +138,7 @@ void ExportPixel(const uint2 PixelPos, FPixelShaderOut ShadedPixel)
 	ComputeShadingOutputs.OutTarget3[PixelPos] = ShadedPixel.MRT[3];
 #endif
 
-#if SUBSTRATE_OPAQUE_DEFERRED
+#if SUBSTRATE_OPAQUE_DEFERRED_ADAPTATIVE_GBUFFER
 
 	// In this case, here is the gbuffer pattern
 	// MRT0 is pixel color
@@ -154,7 +156,7 @@ void ExportPixel(const uint2 PixelPos, FPixelShaderOut ShadedPixel)
 	}
 	SubstrateExport(PixelPos, ShadedPixel.SubstrateTopLayerData);
 
-#else // SUBSTRATE_OPAQUE_DEFERRED
+#else // SUBSTRATE_OPAQUE_DEFERRED_ADAPTATIVE_GBUFFER
 
 #if PIXELSHADEROUTPUT_MRT4
 	ComputeShadingOutputs.OutTarget4[PixelPos] = ShadedPixel.MRT[4];
@@ -172,7 +174,11 @@ void ExportPixel(const uint2 PixelPos, FPixelShaderOut ShadedPixel)
 	ComputeShadingOutputs.OutTarget7[PixelPos] = ShadedPixel.MRT[7];
 #endif
 
-#endif // SUBSTRATE_OPAQUE_DEFERRED
+#if NANITE_USE_ANALYTIC_SGGX && IS_NANITE_PASS && PIXELSHADEROUTPUT_BASEPASS && MATERIAL_SHADINGMODEL_TWOSIDED_FOLIAGE
+	ComputeShadingOutputs.OutSGGX[PixelPos] = ShadedPixel.SGGX;
+#endif
+
+#endif // SUBSTRATE_OPAQUE_DEFERRED_ADAPTATIVE_GBUFFER
 }
 
 #define VIS_HELPER_LANES 0
@@ -180,7 +186,7 @@ void ExportPixel(const uint2 PixelPos, FPixelShaderOut ShadedPixel)
 void ProcessPixel(uint ShadingBin, const uint2 PixelPos, const float2 SVPositionXY, uint QuadIndex, uint DispatchIndex, uint PixelWriteMask, uint HelperLaneCount)
 {
 	// All lanes shade (regardless of export - so ddx/ddy are valid)
-	FPixelShaderOut ShadedPixel = ShadePixel(SVPositionXY, QuadIndex, PixelWriteMask);
+	FPixelShaderOut ShadedPixel = ShadePixel(SVPositionXY, QuadIndex, PixelWriteMask, PixelPos /*QuadPixelPos*/);
 
 #if VIS_HELPER_LANES
 	ShadedPixel.MRT[3].rgb = ColorMapTurbo(float(HelperLaneCount) / 4.0f);

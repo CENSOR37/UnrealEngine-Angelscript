@@ -9,12 +9,13 @@
 #include "Templates/SharedPointer.h"
 #include "UObject/NameTypes.h"
 #include "Views/AudioAnalyzerRackDashboardViewFactory.h"
-#include "Views/AudioBusesDashboardViewFactory.h"
-#include "Views/AudioMetersDashboardViewFactory.h"
+#include "Views/AudioBusDashboardViewFactory.h"
+#include "Views/AudioEventLogDashboardViewFactory.h"
+#include "Views/AudioMetersPanelDashboardViewFactory.h"
 #include "Views/LogDashboardViewFactory.h"
-#include "Views/MixerSourceDashboardViewFactory.h"
 #include "Views/SoundDashboardViewFactory.h"
-#include "Views/SubmixesDashboardViewFactory.h"
+#include "Views/SoundPlotsDashboardViewFactory.h"
+#include "Views/SubmixDashboardViewFactory.h"
 #include "Views/ViewportDashboardViewFactory.h"
 #include "Views/VirtualLoopDashboardViewFactory.h"
 #include "WorkspaceMenuStructure.h"
@@ -35,16 +36,22 @@ namespace UE::Audio::Insights
 
 			DashboardFactory = MakeShared<FEditorDashboardFactory>();
 			
+			TSharedRef<FSoundDashboardViewFactory> SoundsDashboard = MakeShared<FSoundDashboardViewFactory>();
+			TSharedRef<FSoundPlotsDashboardViewFactory> PlotsDashboard = MakeShared<FSoundPlotsDashboardViewFactory>();
+
 			// @TODO UE-274216: Decide what to do with the Viewport dashboard
 			//DashboardFactory->RegisterViewFactory(MakeShared<FViewportDashboardViewFactory>());
 			DashboardFactory->RegisterViewFactory(MakeShared<FLogDashboardViewFactory>());
-			DashboardFactory->RegisterViewFactory(MakeShared<FSoundDashboardViewFactory>());
-			DashboardFactory->RegisterViewFactory(MakeShared<FMixerSourceDashboardViewFactory>());
+			DashboardFactory->RegisterViewFactory(MakeShared<FAudioEventLogDashboardViewFactory>());
+			DashboardFactory->RegisterViewFactory(SoundsDashboard);
 			DashboardFactory->RegisterViewFactory(MakeShared<FVirtualLoopDashboardViewFactory>());
-			DashboardFactory->RegisterViewFactory(MakeShared<FSubmixesDashboardViewFactory>());
-			DashboardFactory->RegisterViewFactory(MakeShared<FAudioBusesDashboardViewFactory>());
-			DashboardFactory->RegisterViewFactory(MakeShared<FAudioMetersDashboardViewFactory>());
+			DashboardFactory->RegisterViewFactory(MakeShared<FSubmixDashboardViewFactory>());
+			DashboardFactory->RegisterViewFactory(MakeShared<FAudioBusDashboardViewFactory>());
+			DashboardFactory->RegisterViewFactory(MakeShared<FAudioMetersPanelDashboardViewFactory>());
+			DashboardFactory->RegisterViewFactory(PlotsDashboard);
 			DashboardFactory->RegisterViewFactory(MakeShared<FAudioAnalyzerRackDashboardViewFactory>());
+
+			PlotsDashboard->InitPlots(SoundsDashboard);
 		}
 	}
 
@@ -87,14 +94,20 @@ namespace UE::Audio::Insights
 		return InsightsModule.GetTraceModule();
 	}
 
-	TSharedRef<FEditorDashboardFactory> FAudioInsightsEditorModule::GetDashboardFactory()
+	FAudioInsightsCacheManager& FAudioInsightsEditorModule::GetCacheManager()
 	{
-		return DashboardFactory->AsShared();
+		IAudioInsightsModule& InsightsModule = IAudioInsightsModule::GetChecked();
+		return InsightsModule.GetCacheManager();
 	}
 
-	const TSharedRef<FEditorDashboardFactory> FAudioInsightsEditorModule::GetDashboardFactory() const
+	TSharedPtr<FEditorDashboardFactory> FAudioInsightsEditorModule::GetDashboardFactory()
 	{
-		return DashboardFactory->AsShared();
+		return DashboardFactory;
+	}
+
+	const TSharedPtr<FEditorDashboardFactory> FAudioInsightsEditorModule::GetDashboardFactory() const
+	{
+		return DashboardFactory;
 	}
 
 	TSharedRef<SDockTab> FAudioInsightsEditorModule::CreateDashboardTabWidget(const FSpawnTabArgs& Args)

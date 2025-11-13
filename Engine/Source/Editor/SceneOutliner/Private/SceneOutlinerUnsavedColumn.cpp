@@ -36,6 +36,7 @@ private:
 	FString ExternalPackageFilename;
 	TWeakPtr<ISceneOutlinerTreeItem> WeakTreeItem;
 	bool bIsUnsaved;
+	bool bIsSavable;
 
 	FDelegateHandle OnPackagingModeChangedHandle;
 	FDelegateHandle OnUnsavedAssetAddedHandle;
@@ -111,6 +112,7 @@ void SUnsavedActorWidget::UpdateExternalPackageFilename()
 	}
 
 	bIsUnsaved = UnsavedAssetsTrackerModule.IsAssetUnsaved(ExternalPackageFilename);
+	bIsSavable = !ExternalPackageFilename.IsEmpty();
 
 	UpdateImage();
 }
@@ -150,6 +152,10 @@ void SUnsavedActorWidget::UpdateImage()
 	{
 		SetImage(FAppStyle::GetBrush("Icons.DirtyBadge"));
 	}
+	else if (bIsSavable)
+	{
+		SetImage(FAppStyle::GetBrush("Icons.SaveableBadge"));
+	}
 	else
 	{
 		SetImage(nullptr);
@@ -170,7 +176,7 @@ SHeaderRow::FColumn::FArguments FSceneOutlinerActorUnsavedColumn::ConstructHeade
 		.VAlignHeader(VAlign_Center)
 		.HAlignCell(HAlign_Center)
 		.VAlignCell(VAlign_Center)
-		.DefaultTooltip(FText::FromName(GetColumnID()))
+		.DefaultTooltip(GetDisplayName())
 		[
 			SNew(SImage)
 			.Image(FAppStyle::GetBrush("Icons.DirtyBadge"))

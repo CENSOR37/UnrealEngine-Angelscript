@@ -27,6 +27,8 @@
 #include "Widgets/Input/SComboBox.h"
 #include "Widgets/Input/SCheckBox.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraDataChannelWizard)
+
 
 using namespace UE::Niagara::Wizard;
 
@@ -1229,6 +1231,7 @@ TSharedRef<FModuleWizardModel> DataChannel::CreateSpawnNDCModuleWizardModel()
 						if (UNiagaraDataInterfaceDataChannelRead* DataInterface = Cast<UNiagaraDataInterfaceDataChannelRead>(FunctionInput->Data))
 						{
 							DataInterface->Channel = Channel;
+							DataInterface->InitAccessContext();
 							DataInterface->bReadCurrentFrame = AssetPage->Data->bReadCurrentFrame;
 							DataInterface->bUpdateSourceDataEveryTick = AssetPage->Data->bUpdateSourceDataEveryTick;
 						}

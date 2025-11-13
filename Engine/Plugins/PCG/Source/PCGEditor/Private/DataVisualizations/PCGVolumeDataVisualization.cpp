@@ -53,7 +53,7 @@ const UPCGBasePointData* FPCGPrimitiveDataVisualization::CollapseToDebugBasePoin
 	}
 }
 
-FPCGSetupSceneFunc FPCGPrimitiveDataVisualization::GetViewportSetupFunc(const UPCGData* Data) const
+FPCGSetupSceneFunc FPCGPrimitiveDataVisualization::GetViewportSetupFunc(const UPCGSettingsInterface* SettingsInterface, const UPCGData* Data) const
 {
 	return [this, Data](FPCGSceneSetupParams& InOutParams)
 	{
@@ -97,16 +97,7 @@ FPCGSetupSceneFunc FPCGPrimitiveDataVisualization::GetViewportSetupFunc(const UP
 			}
 		}
 
-		if (bHasBounds)
-		{
-			InOutParams.Scene->SetFloorOffset(-Bounds.Origin.Z + Bounds.BoxExtent.Z);
-			InOutParams.EditorViewportClient->SetViewLocation(Bounds.Origin);
-
-			if (Bounds.SphereRadius > 0.0f)
-			{
-				InOutParams.EditorViewportClient->SetViewLocationForOrbiting(Bounds.Origin, Bounds.SphereRadius * 2.0f);
-			}
-		}
+		InOutParams.FocusBounds = Bounds;
 	};
 }
 

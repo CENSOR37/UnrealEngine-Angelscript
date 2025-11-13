@@ -12,10 +12,7 @@
 #include "NaniteDefinitions.h"
 #include "RenderTransform.h"
 #include "SceneDefinitions.h"
-
-#if !UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_3
 #include "PrimitiveUniformShaderParameters.h"
-#endif
 
 struct FPrimitiveUniformShaderParametersBuilder
 {
@@ -30,6 +27,7 @@ public:
 		bEvaluateWorldPositionOffset				= true;
 		bVisibleInGame								= true;
 		bVisibleInEditor							= true;
+		bVisibleInMainPass							= true;
 		bVisibleInReflectionCaptures				= true;
 		bVisibleInRealTimeSkyCaptures				= true;
 		bVisibleInRayTracing						= true;
@@ -39,9 +37,8 @@ public:
 		bReceivesDecals								= false;
 		bUseSingleSampleShadowFromStationaryLights	= false;
 		bUseVolumetricLightmap						= false;
-		bCacheShadowAsStatic						= false;
 		bOutputVelocity								= false;
-		bHasDistanceFieldRepresentation				= false;
+		bHasRayTracingRepresentation				= false;
 		bHasCapsuleRepresentation					= false;
 		bHasPreSkinnedLocalBounds					= false;
 		bHasPreviousLocalToWorld					= false;
@@ -54,7 +51,6 @@ public:
 		bHasInstanceDrawDistanceCull				= false;
 		bHasWPODisableDistance						= false;
 		bHasAlwaysEvaluateWPOMaterials				= false;
-		bWritesCustomDepthStencil					= false;
 		bReverseCulling								= false;
 		bHoldout									= false;
 		bDisableMaterialInvalidations				= false;
@@ -96,7 +92,7 @@ public:
 		Parameters.InstancePayloadExtensionSize		= 0;
 
 		Parameters.MeshPaintTextureDescriptor		= FUintVector2(0, 0);
-		Parameters.MaterialCacheTextureDescriptor		= FUintVector2(0, 0);
+		Parameters.MaterialCacheDescriptor		    = 0;
 
 		LightingChannels = GetDefaultLightingChannelMask();
 
@@ -110,7 +106,7 @@ public:
 	inline FPrimitiveUniformShaderParametersBuilder& VARIABLE_NAME(INPUT_TYPE In##VARIABLE_NAME) { b##VARIABLE_NAME = In##VARIABLE_NAME; return *this; }
 
 	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			ReceivesDecals);
-	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			HasDistanceFieldRepresentation);
+	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			HasRayTracingRepresentation);
 	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			HasCapsuleRepresentation);
 	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			HasInstanceLocalBounds);
 	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			CastContactShadow);
@@ -118,12 +114,12 @@ public:
 	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			CastShadow);
 	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			UseSingleSampleShadowFromStationaryLights);
 	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			UseVolumetricLightmap);
-	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			CacheShadowAsStatic);
 	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			OutputVelocity);
 	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			EvaluateWorldPositionOffset);
 	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			VisibleInGame);
 	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			VisibleInEditor);
 	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			ReverseCulling);
+	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			VisibleInMainPass);
 	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			VisibleInReflectionCaptures);
 	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			VisibleInRealTimeSkyCaptures);
 	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			VisibleInRayTracing);
@@ -153,13 +149,13 @@ public:
 	PRIMITIVE_UNIFORM_BUILDER_METHOD(uint32,			PrimitiveComponentId);
 	PRIMITIVE_UNIFORM_BUILDER_METHOD(uint32,			NaniteResourceID);
 	PRIMITIVE_UNIFORM_BUILDER_METHOD(uint32,			NaniteHierarchyOffset);
-	PRIMITIVE_UNIFORM_BUILDER_METHOD(uint32,			NaniteAssemblyTransformOffset);
 	PRIMITIVE_UNIFORM_BUILDER_METHOD(uint32,			NaniteRayTracingDataOffset);
 	PRIMITIVE_UNIFORM_BUILDER_METHOD(uint32,			LightmapUVIndex);
 	PRIMITIVE_UNIFORM_BUILDER_METHOD(uint32,			LightmapDataIndex);
 	PRIMITIVE_UNIFORM_BUILDER_METHOD(float,				MaterialDisplacementFadeOutSize);
 	PRIMITIVE_UNIFORM_BUILDER_METHOD(FUintVector2,		MeshPaintTextureDescriptor);
-	PRIMITIVE_UNIFORM_BUILDER_METHOD(FUintVector2,		MaterialCacheTextureDescriptor);
+	PRIMITIVE_UNIFORM_BUILDER_METHOD(uint32,	        MaterialCacheDescriptor);
+	PRIMITIVE_UNIFORM_BUILDER_METHOD(float,				AnimationMinScreenSize);
 
 #undef PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD
 #undef PRIMITIVE_UNIFORM_BUILDER_METHOD
@@ -311,7 +307,6 @@ public:
 			break;
 		}
 		Parameters.CustomStencilValueAndMask = (GPUStencilMask << 8u) | StencilValue;
-		bWritesCustomDepthStencil = true;
 
 		return *this;
 	}
@@ -321,6 +316,8 @@ public:
 	ENGINE_API FPrimitiveUniformShaderParametersBuilder& InstanceWorldPositionOffsetDisableDistance(float WPODisableDistance);
 
 	ENGINE_API FPrimitiveUniformShaderParametersBuilder& PixelProgrammableDistance(float PixelProgrammableDistance);
+	
+	ENGINE_API FPrimitiveUniformShaderParametersBuilder& NaniteAssemblyInfo(uint32 TransformOffset, uint32 TransformCount);
 
 	inline const FPrimitiveUniformShaderParameters& Build()
 	{
@@ -411,11 +408,10 @@ public:
 
 		Parameters.Flags = 0;
 		Parameters.Flags |= bReceivesDecals ? PRIMITIVE_SCENE_DATA_FLAG_DECAL_RECEIVER : 0u;
-		Parameters.Flags |= bHasDistanceFieldRepresentation ? PRIMITIVE_SCENE_DATA_FLAG_HAS_DISTANCE_FIELD_REPRESENTATION : 0u;
+		Parameters.Flags |= bHasRayTracingRepresentation ? PRIMITIVE_SCENE_DATA_FLAG_HAS_RAY_TRACING_REPRESENTATION : 0u;
 		Parameters.Flags |= bHasCapsuleRepresentation ? PRIMITIVE_SCENE_DATA_FLAG_HAS_CAPSULE_REPRESENTATION : 0u;
 		Parameters.Flags |= bUseSingleSampleShadowFromStationaryLights ? PRIMITIVE_SCENE_DATA_FLAG_USE_SINGLE_SAMPLE_SHADOW_SL : 0u;
 		Parameters.Flags |= (bUseVolumetricLightmap && bUseSingleSampleShadowFromStationaryLights) ? PRIMITIVE_SCENE_DATA_FLAG_USE_VOLUMETRIC_LM_SHADOW_SL : 0u;
-		Parameters.Flags |= bCacheShadowAsStatic ? PRIMITIVE_SCENE_DATA_FLAG_CACHE_SHADOW_AS_STATIC : 0u;
 		Parameters.Flags |= bOutputVelocity ? PRIMITIVE_SCENE_DATA_FLAG_OUTPUT_VELOCITY : 0u;
 		Parameters.Flags |= bEvaluateWorldPositionOffset ? PRIMITIVE_SCENE_DATA_FLAG_EVALUATE_WORLD_POSITION_OFFSET : 0u;
 		Parameters.Flags |= (Parameters.LocalToRelativeWorld.RotDeterminant() < 0.0f) ? PRIMITIVE_SCENE_DATA_FLAG_DETERMINANT_SIGN : 0u;
@@ -430,7 +426,6 @@ public:
 		Parameters.Flags |= bHasInstanceDrawDistanceCull ? PRIMITIVE_SCENE_DATA_FLAG_INSTANCE_DRAW_DISTANCE_CULL : 0u;
 		Parameters.Flags |= bHasWPODisableDistance ? PRIMITIVE_SCENE_DATA_FLAG_WPO_DISABLE_DISTANCE : 0u;
 		Parameters.Flags |= bHasAlwaysEvaluateWPOMaterials ? PRIMITIVE_SCENE_DATA_FLAG_HAS_ALWAYS_EVALUATE_WPO_MATERIALS : 0u;
-		Parameters.Flags |= bWritesCustomDepthStencil ? PRIMITIVE_SCENE_DATA_FLAG_WRITES_CUSTOM_DEPTH_STENCIL : 0u;
 #if SUPPORT_REVERSE_CULLING_IN_NANITE
 		Parameters.Flags |= bReverseCulling ? PRIMITIVE_SCENE_DATA_FLAG_REVERSE_CULLING : 0u;
 #endif
@@ -451,6 +446,7 @@ public:
 	#if WITH_EDITOR
 		Parameters.VisibilityFlags |= bVisibleInEditor ? PRIMITIVE_VISIBILITY_FLAG_VISIBLE_IN_EDITOR : 0u;
 	#endif
+		Parameters.VisibilityFlags |= bVisibleInMainPass ? PRIMITIVE_VISIBILITY_FLAG_VISIBLE_IN_MAIN_PASS : 0u;
 		Parameters.VisibilityFlags |= bVisibleInReflectionCaptures ? PRIMITIVE_VISIBILITY_FLAG_VISIBLE_IN_REFLECTION_CAPTURES : 0u;
 		Parameters.VisibilityFlags |= bVisibleInRealTimeSkyCaptures ? PRIMITIVE_VISIBILITY_FLAG_VISIBLE_IN_REAL_TIME_SKY_CAPTURES : 0u;
 		Parameters.VisibilityFlags |= bVisibleInRayTracing ? PRIMITIVE_VISIBILITY_FLAG_VISIBLE_IN_RAY_TRACING : 0u;
@@ -476,13 +472,12 @@ private:
 	uint32 bReceivesDecals : 1;
 	uint32 bUseSingleSampleShadowFromStationaryLights : 1;
 	uint32 bUseVolumetricLightmap : 1;
-	uint32 bCacheShadowAsStatic : 1;
 	uint32 bOutputVelocity : 1;
 	uint32 bEvaluateWorldPositionOffset : 1;
 	uint32 bCastShadow : 1;
 	uint32 bCastContactShadow : 1;
 	uint32 bCastHiddenShadow : 1;
-	uint32 bHasDistanceFieldRepresentation : 1;
+	uint32 bHasRayTracingRepresentation : 1;
 	uint32 bHasCapsuleRepresentation : 1;
 	uint32 bHasPreSkinnedLocalBounds : 1;
 	uint32 bHasInstanceLocalBounds : 1;
@@ -490,6 +485,7 @@ private:
 	uint32 bHasPreviousLocalToWorld : 1;
 	uint32 bVisibleInGame : 1;
 	uint32 bVisibleInEditor : 1;
+	uint32 bVisibleInMainPass : 1;
 	uint32 bVisibleInReflectionCaptures : 1;
 	uint32 bVisibleInRealTimeSkyCaptures : 1;
 	uint32 bVisibleInRayTracing : 1;
@@ -501,7 +497,6 @@ private:
 	uint32 bHasInstanceDrawDistanceCull : 1;
 	uint32 bHasWPODisableDistance : 1;
 	uint32 bHasAlwaysEvaluateWPOMaterials : 1;
-	uint32 bWritesCustomDepthStencil : 1;
 	uint32 bReverseCulling: 1;
 	uint32 bHoldout : 1;
 	uint32 bDisableMaterialInvalidations : 1;

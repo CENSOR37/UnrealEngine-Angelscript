@@ -20,6 +20,14 @@ namespace UE::IoStore::HTTP
 {
 
 ////////////////////////////////////////////////////////////////////////////////
+enum class EHttpVersion : uint8
+{
+	Default,
+	One,		// 1.1 in actuality
+	Two,
+};
+
+////////////////////////////////////////////////////////////////////////////////
 enum class EMimeType
 {
 	Unknown = 0,
@@ -47,7 +55,7 @@ enum class EStatusCodeClass
 ////////////////////////////////////////////////////////////////////////////////
 using	FCertRootsRef	= UPTRINT;
 using	FTicket			= uint64;
-struct	FActivity;
+struct	FActivityNode;
 
 ////////////////////////////////////////////////////////////////////////////////
 class FCertRoots
@@ -86,6 +94,8 @@ public:
 		int32				RecvBufSize = -1;
 		uint32				Port = 0;
 		uint16				ConnectionCount = 1;
+		EHttpVersion		HttpVersion = EHttpVersion::One;
+		uint8				MaxInflight = 1;
 		/*
 		enum class ProxyType { Http, Socks4 };
 		Proxy = { ip, port, type }
@@ -127,7 +137,7 @@ public:
 private:
 	friend				class FEventLoop;
 						FRequest() = default;
-	FActivity*			Ptr = nullptr;
+	FActivityNode*		Ptr = nullptr;
 
 private:
 						FRequest(const FRequest&) = delete;
@@ -227,6 +237,7 @@ public:
 		uint16						BufferSize		= 256;
 		bool						bAutoRedirect	= false;
 		bool						bAllowChunked	= true;
+		EHttpVersion				HttpVersion		= EHttpVersion::Default;
 	};
 
 	template <typename... T> [[nodiscard]] FRequest Get(T&&... t)  { return Request("GET",  Forward<T&&>(t)...); }

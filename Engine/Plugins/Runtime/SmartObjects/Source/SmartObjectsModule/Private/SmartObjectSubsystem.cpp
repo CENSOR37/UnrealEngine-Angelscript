@@ -45,8 +45,8 @@
 #define UE_MT_SCOPED_INSTANCE_WRITE_ACCESS_DETECTOR()
 
 #if WITH_SMARTOBJECT_MT_INSTANCE_LOCK
-#define UE_MT_SCOPED_INSTANCE_READ_LOCK()	FScopeLock ScopedLock(&RuntimeInstanceLock)
-#define UE_MT_SCOPED_INSTANCE_WRITE_LOCK()	FScopeLock ScopedLock(&RuntimeInstanceLock)
+#define UE_MT_SCOPED_INSTANCE_READ_LOCK()	UE::TScopeLock ScopedLock(RuntimeInstanceLock)
+#define UE_MT_SCOPED_INSTANCE_WRITE_LOCK()	UE::TScopeLock ScopedLock(RuntimeInstanceLock)
 #else
 #define UE_MT_SCOPED_INSTANCE_READ_LOCK()
 #define UE_MT_SCOPED_INSTANCE_WRITE_LOCK()
@@ -173,15 +173,18 @@ struct FSmartObjectValidationContext
 			}
 		}
 
-		if (!ValidationFilterClass.Get())
+		if (ValidationFilterClass.Get())
 		{
-			UE_VLOG_UELOG(LogOwner, LogSmartObject, Warning,
-				TEXT("%hs: Invalid validation filter for user actor %s."),
-				__FUNCTION__, *GetNameSafe(Request.UserActor));
-			return false;
+			ValidationFilter = ValidationFilterClass.GetDefaultObject();
 		}
-	
-		ValidationFilter = ValidationFilterClass.GetDefaultObject();
+		else
+		{
+			UE_VLOG_UELOG(LogOwner, LogSmartObject, Log,
+				TEXT("%hs: no validation filter provided for user actor %s, using default filter"),
+				__FUNCTION__, *GetNameSafe(Request.UserActor));
+			ValidationFilter = GetDefault<USmartObjectSlotValidationFilter>();
+		}
+
 		check(ValidationFilter);
 		ValidationParams = &ValidationFilter->GetValidationParams(Request.LocationType);
 
@@ -2075,8 +2078,6 @@ void USmartObjectSubsystem::FindSlots(const FSmartObjectHandle Handle, const FSm
 
 void USmartObjectSubsystem::GetAllSlots(const FSmartObjectHandle Handle, TArray<FSmartObjectSlotHandle>& OutSlots) const
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE_STR("SmartObject_FilterSlots");
-
 	ExecuteOnValidatedRuntime(Handle,
 		[&OutSlots, &Handle](const FSmartObjectRuntime& SmartObjectRuntime)
 		{
@@ -2504,7 +2505,7 @@ void USmartObjectSubsystem::QueryValidatedSlotEntranceLocationsInternal(
 
 		Result.Location = Candidate.Location;
 		Result.Rotation = Candidate.Rotation;
-		Result.NodeRef = INVALID_NAVNODEREF;
+		Result.NodeRef = Request.bProjectNavigationLocation ? Candidate.NodeRef : INVALID_NAVNODEREF;
 		if (Candidate.EntranceAnnotation)
 		{
 			Result.Tags = Candidate.EntranceAnnotation->Tags;
@@ -2556,6 +2557,10 @@ void USmartObjectSubsystem::FindSlotsInternal(const FSmartObjectHandle Handle, c
 	// This could be improved to cache results between a single query against multiple instances of the same definition
 	TArray<int32> ValidSlotIndices;
 	FindMatchingSlotDefinitionIndicesInternal(Definition, Filter, ValidSlotIndices);
+	if (ValidSlotIndices.IsEmpty())
+	{
+		return;
+	}
 
 	FWorldConditionContextData ConditionContextData;
 	ConditionContextData.SetSchema(*Definition.GetWorldConditionSchema());

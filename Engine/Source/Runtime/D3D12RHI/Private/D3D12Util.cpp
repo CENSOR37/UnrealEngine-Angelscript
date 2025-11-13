@@ -44,47 +44,60 @@ void FD3D12DynamicRHI::ForEachDevice(ID3D12Device* inDevice, const PerDeviceFunc
 	}
 }
 
-static FString GetUniqueName()
+bool ShouldSetD3D12ResourceName(const FD3D12ResourceLocation& ResourceLocation)
 {
-	static int64 ID = 0;
-	const int64 UniqueID = FPlatformAtomics::InterlockedIncrement(&ID);
-	const FString UniqueName = FString::Printf(TEXT("D3D12RHIObjectUniqueName%lld"), UniqueID);
-	return UniqueName;
+#if RHI_USE_RESOURCE_DEBUG_NAME
+	// only rename the underlying d3d12 resource if it's not sub allocated (requires resource state tracking or stand alone allocated)
+	return ResourceLocation.GetResource() && (ResourceLocation.GetResource()->RequiresResourceStateTracking() || ResourceLocation.GetType() == FD3D12ResourceLocation::ResourceLocationType::eStandAlone);
+#else
+	return false;
+#endif
 }
 
-void SetName(ID3D12Object* const Object, const TCHAR* const Name)
+void SetD3D12ObjectName(ID3D12Object* Object, const TCHAR* Name)
 {
-#if NAME_OBJECTS
+#if RHI_USE_RESOURCE_DEBUG_NAME
 	if (Object && Name)
 	{
 		VERIFYD3D12RESULT(Object->SetName(Name));
 	}
-	else if (Object)
-	{
-		VERIFYD3D12RESULT(Object->SetName(*GetUniqueName()));
-	}
-#else
-	UNREFERENCED_PARAMETER(Object);
-	UNREFERENCED_PARAMETER(Name);
 #endif
 }
 
-void SetName(FD3D12Resource* const Resource, const TCHAR* const Name)
+void SetD3D12ResourceName(FD3D12Resource* Resource, const TCHAR* Name)
 {
-#if NAME_OBJECTS
-	// Special case for FD3D12Resources because we also store the name as a member in FD3D12Resource
-	if (Resource && Name)
+#if RHI_USE_RESOURCE_DEBUG_NAME
+	if (Resource)
 	{
 		Resource->SetName(Name);
 	}
-	else if (Resource)
-	{
-		Resource->SetName(*GetUniqueName());
-	}
-#else
-	UNREFERENCED_PARAMETER(Resource);
-	UNREFERENCED_PARAMETER(Name);
 #endif
+}
+
+void SetD3D12ResourceName(FD3D12ResourceLocation& ResourceLocation, const TCHAR* Name)
+{
+#if RHI_USE_RESOURCE_DEBUG_NAME
+	if (ShouldSetD3D12ResourceName(ResourceLocation))
+	{
+		SetD3D12ResourceName(ResourceLocation.GetResource(), Name);
+	}
+#endif
+}
+
+void SetD3D12ResourceName(FD3D12Buffer* Buffer, const TCHAR* Name)
+{
+	if (Buffer)
+	{
+		SetD3D12ResourceName(Buffer->ResourceLocation, Name);
+	}
+}
+
+void SetD3D12ResourceName(FD3D12Texture* Texture, const TCHAR* Name)
+{
+	if (Texture)
+	{
+		SetD3D12ResourceName(Texture->ResourceLocation, Name);
+	}
 }
 
 FString GetD312ObjectName(ID3D12Object* const Object)
@@ -806,6 +819,55 @@ void FD3D12DynamicRHI::TerminateOnOutOfMemory(ID3D12Device* InDevice, HRESULT D3
 #endif // !PLATFORM_WINDOWS
 }
 
+#if WITH_RHI_BREADCRUMBS
+void FD3D12DynamicRHI::DumpActiveBreadcrumbs(FRHIBreadcrumbState::EVerbosity Verbosity)
+{
+	check(IsInInterruptThread());
+
+	if (UE::RHI::UseGPUCrashBreadcrumbs())
+	{
+		TMap<FRHIBreadcrumbState::FQueueID, TArray<FRHIBreadcrumbRange>> QueueRanges;
+		FRHIBreadcrumbState BreadcrumbState;
+
+		ForEachQueue([&](FD3D12Queue& Queue)
+		{
+			if (!Queue.DiagnosticBuffer)
+				return;
+
+			uint32 const DeviceIndex = Queue.Device->GetGPUIndex();
+
+			ERHIPipeline Pipeline;
+			switch (Queue.QueueType)
+			{
+			default: return; // Skip pipelines that the RHI doesn't handle
+			case ED3D12QueueType::Direct: Pipeline = ERHIPipeline::Graphics; break;
+			case ED3D12QueueType::Async: Pipeline = ERHIPipeline::AsyncCompute; break;
+			}
+
+			TArray<FRHIBreadcrumbRange>& Ranges = QueueRanges.Add({ DeviceIndex, Pipeline });
+
+			// Extract the breadcrumb ranges for the payloads still in the interrupt queue.
+			for (FD3D12Payload* Payload : Queue.PendingInterrupt)
+			{
+				if (Payload->BreadcrumbRange)
+				{
+					Ranges.AddUnique(Payload->BreadcrumbRange);
+				}
+			}
+
+			BreadcrumbState.Devices[DeviceIndex].Pipelines[Pipeline].MarkerOut = Queue.DiagnosticBuffer->ReadMarkerOut();
+			BreadcrumbState.Devices[DeviceIndex].Pipelines[Pipeline].MarkerIn = Queue.DiagnosticBuffer->ReadMarkerIn();
+		});
+
+		// Traverse the breadcrumb tree and log active GPU work
+		if (!QueueRanges.IsEmpty())
+		{
+			BreadcrumbState.DumpActiveBreadcrumbs(QueueRanges, Verbosity);
+		}
+	}
+}
+#endif // WITH_RHI_BREADCRUMBS
+
 void FD3D12DynamicRHI::OutputGPUCrashReport(FTextBuilder& ErrorMessage)
 {
 	// Mark critical and gpu crash
@@ -833,80 +895,33 @@ void FD3D12DynamicRHI::OutputGPUCrashReport(FTextBuilder& ErrorMessage)
 		UE_LOG(LogD3D12RHI, Error, TEXT("GPU crash detected:%s\r\n"), *RemovedReasons);
 	}
 
-	// Log RHI breadcrumb data and shader asserts / prints
+
+	// Log shader asserts / prints
 	{
-#if WITH_RHI_BREADCRUMBS
-		TMap<FRHIBreadcrumbState::FQueueID, TArray<FRHIBreadcrumbRange>> QueueRanges;
-		FRHIBreadcrumbState BreadcrumbState;
-#endif
 		FString ShaderDiagnostics;
-
-		for (uint32 DeviceIndex = 0; DeviceIndex < GNumExplicitGPUsForRendering; ++DeviceIndex)
+		ForEachQueue([&](FD3D12Queue& Queue)
 		{
-			FD3D12Device* Device = GetAdapter().GetDevices()[DeviceIndex];
-			for (int32 QueueIndex = 0; QueueIndex < Device->GetQueues().Num(); ++QueueIndex)
-			{
-				FD3D12Queue& Queue = Device->GetQueues()[QueueIndex];
+			if (!Queue.DiagnosticBuffer)
+				return;
 
-				if (!Queue.DiagnosticBuffer)
-					continue;
-
-				const TCHAR* QueueName = GetD3DCommandQueueTypeName(ED3D12QueueType(QueueIndex));
-
-				ShaderDiagnostics += Queue.DiagnosticBuffer->GetShaderDiagnosticMessages(DeviceIndex, QueueIndex, QueueName);
-
-#if WITH_RHI_BREADCRUMBS
-				// Don't collect breadcrumb ranges if we don't have breadcrumbs enabled. The breadcrumbs
-				// will not have meaningful GPU state information because GPU markers are not written.
-				if (UE::RHI::UseGPUCrashBreadcrumbs())
-				{
-					ERHIPipeline Pipeline;
-					switch (Queue.QueueType)
-					{
-						default: continue; // Skip pipelines that the RHI doesn't handle
-						case ED3D12QueueType::Direct: Pipeline = ERHIPipeline::Graphics; break;
-						case ED3D12QueueType::Async: Pipeline = ERHIPipeline::AsyncCompute; break;
-					}
-
-					TArray<FRHIBreadcrumbRange>& Ranges = QueueRanges.Add({ DeviceIndex, Pipeline });
-
-					// Pull all incomplete payloads from the pending interrupt queue.
-					TArray<FD3D12Payload*> Payloads;
-					{
-						FD3D12Payload* Payload;
-						while (Queue.PendingInterrupt.Dequeue(Payload))
-							Payloads.Add(Payload);
-					}
-
-					// Extract the breadcrumb ranges for these payloads.
-					for (FD3D12Payload* Payload : Payloads)
-					{
-						if (Payload->BreadcrumbRange)
-						{
-							Ranges.AddUnique(Payload->BreadcrumbRange);
-						}
-					}
-
-					BreadcrumbState.Devices[DeviceIndex].Pipelines[Pipeline].MarkerOut = Queue.DiagnosticBuffer->ReadMarkerOut();
-					BreadcrumbState.Devices[DeviceIndex].Pipelines[Pipeline].MarkerIn = Queue.DiagnosticBuffer->ReadMarkerIn();
-				}
-#endif
-			}
-		}
-
-#if WITH_RHI_BREADCRUMBS
-		// Traverse the breadcrumb tree and log active GPU work
-		if (!QueueRanges.IsEmpty())
-		{
-			BreadcrumbState.DumpActiveBreadcrumbs(QueueRanges);
-		}
-#endif // WITH_RHI_BREADCRUMBS
+			ShaderDiagnostics += Queue.DiagnosticBuffer->GetShaderDiagnosticMessages(Queue.Device->GetGPUIndex(), Queue.QueueIndex, GetD3DCommandQueueTypeName(Queue.QueueType));
+		});
 
 		if (!ShaderDiagnostics.IsEmpty())
 		{
 			UE_LOG(LogD3D12RHI, Error, TEXT("Shader diagnostic messages and asserts:%s\r\n"), *ShaderDiagnostics);
 		}
 	}
+
+#if WITH_RHI_BREADCRUMBS
+	//
+	// Log RHI breadcrumb data
+	// 
+	// Don't collect breadcrumb ranges if we don't have breadcrumbs enabled. The breadcrumbs
+	// will not have meaningful GPU state information because GPU markers are not written.
+	//
+	DumpActiveBreadcrumbs(FRHIBreadcrumbState::EVerbosity::Error);
+#endif
 
 #if NV_AFTERMATH
 	TArray<UE::RHICore::Nvidia::Aftermath::FCrashResult> AftermathResults;
@@ -1211,6 +1226,7 @@ static void QuantizeBoundShaderStateCommon(
 	SetBoundShaderStateFlags(OutQBSS, ShaderData);
 }
 
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
 static bool IsCompatibleWithBindlessSamplers(const FD3D12ShaderData* ShaderData)
 {
 	if (ensure(ShaderData))
@@ -1230,6 +1246,9 @@ static bool IsCompatibleWithBindlessResources(const FD3D12ShaderData* ShaderData
 	}
 	return true;
 }
+#endif
+
+#if USE_STATIC_ROOT_SIGNATURE
 
 inline bool BSSUsesRootConstants(const FBoundShaderStateInput& BSS)
 {
@@ -1266,18 +1285,79 @@ inline bool BSSUsesRootConstants(const FBoundShaderStateInput& BSS)
 
 	return bUsesRootConstants;
 }
+
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+inline bool BSSUsesBindless(const FBoundShaderStateInput& BSS)
+{
+	if (!GRHIGlobals.bSupportsBindless)
+	{
+		return false;
+	}
+
+	TArray<const FD3D12ShaderData*, TInlineAllocator<5>> ShaderDatas;
+
+	ShaderDatas.Add(FD3D12DynamicRHI::ResourceCast(BSS.GetVertexShader()));
+#if PLATFORM_SUPPORTS_MESH_SHADERS
+	ShaderDatas.Add(FD3D12DynamicRHI::ResourceCast(BSS.GetMeshShader()));
+	ShaderDatas.Add(FD3D12DynamicRHI::ResourceCast(BSS.GetAmplificationShader()));
+#endif
+	ShaderDatas.Add(FD3D12DynamicRHI::ResourceCast(BSS.GetPixelShader()));
+	ShaderDatas.Add(FD3D12DynamicRHI::ResourceCast(BSS.GetGeometryShader()));
+
+	bool bAnyBindless = false;
+	bool bAnyBindful = false;
+	for (const FD3D12ShaderData* ShaderData : ShaderDatas)
+	{
+		if (ShaderData)
+		{
+			if (ShaderData->UsesBindlessResources())
+			{
+				// These should both be set at the same time for static root signatures
+				checkSlow(ShaderData->UsesBindlessSamplers());
+				bAnyBindless = true;
+			}
+			else
+			{
+				bAnyBindful = true;
+			}
+		}
+	}
+
+	check(bAnyBindful != bAnyBindless);
+
+	return bAnyBindless;
+}
+#endif // PLATFORM_SUPPORTS_BINDLESS_RENDERING
+
+#endif
 	
 const FD3D12RootSignature* FD3D12Adapter::GetRootSignature(const FBoundShaderStateInput& BSS)
 {
 #if USE_STATIC_ROOT_SIGNATURE
 
-	if (BSSUsesRootConstants(BSS))
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+	if (BSSUsesBindless(BSS))
 	{
-		return &StaticGraphicsWithConstantsRootSignature;
+		if (BSSUsesRootConstants(BSS))
+		{
+			return &StaticBindlessGraphicsWithConstantsRootSignature;
+		}
+		else
+		{
+			return &StaticBindlessGraphicsRootSignature;
+		}
 	}
 	else
+#endif
 	{
-		return &StaticGraphicsRootSignature;
+		if (BSSUsesRootConstants(BSS))
+		{
+			return &StaticGraphicsWithConstantsRootSignature;
+		}
+		else
+		{
+			return &StaticGraphicsRootSignature;
+		}
 	}
 
 #else //! USE_STATIC_ROOT_SIGNATURE
@@ -1344,13 +1424,29 @@ const FD3D12RootSignature* FD3D12Adapter::GetRootSignature(const FD3D12ComputeSh
 {
 #if USE_STATIC_ROOT_SIGNATURE
 
-	if (ComputeShader->UsesRootConstants() && GRHISupportsShaderRootConstants)
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+	if (ComputeShader->UsesBindlessResources() && GRHIGlobals.bSupportsBindless)
 	{
-		return &StaticComputeWithConstantsRootSignature;
+		if (ComputeShader->UsesRootConstants() && GRHISupportsShaderRootConstants)
+		{
+			return &StaticBindlessComputeWithConstantsRootSignature;
+		}
+		else
+		{
+			return &StaticBindlessComputeRootSignature;
+		}
 	}
 	else
+#endif
 	{
-		return &StaticComputeRootSignature;
+		if (ComputeShader->UsesRootConstants() && GRHISupportsShaderRootConstants)
+		{
+			return &StaticComputeWithConstantsRootSignature;
+		}
+		else
+		{
+			return &StaticComputeRootSignature;
+		}
 	}
 
 #else //! USE_STATIC_ROOT_SIGNATURE
@@ -1369,6 +1465,38 @@ const FD3D12RootSignature* FD3D12Adapter::GetRootSignature(const FD3D12ComputeSh
 	return RootSignatureManager.GetRootSignature(QBSS);
 
 #endif //! USE_STATIC_ROOT_SIGNATURE
+}
+
+const FD3D12RootSignature* FD3D12Adapter::GetRootSignature(ERHIShaderBundleMode ShaderBundleMode, bool bBindless)
+{
+	// Determine the root signature for the bundle
+#if USE_STATIC_ROOT_SIGNATURE
+	if (ShaderBundleMode == ERHIShaderBundleMode::CS)
+	{
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+		if (bBindless)
+		{
+			return &StaticBindlessComputeWithConstantsRootSignature;
+		}
+#endif
+		return &StaticComputeWithConstantsRootSignature;
+	}
+
+	if (ShaderBundleMode == ERHIShaderBundleMode::MSPS || ShaderBundleMode == ERHIShaderBundleMode::VSPS)
+	{
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+		if (bBindless)
+		{
+			return &StaticBindlessGraphicsWithConstantsRootSignature;
+		}
+#endif
+
+		return &StaticGraphicsWithConstantsRootSignature;
+	}
+#endif // USE_STATIC_ROOT_SIGNATURE
+
+	checkNoEntry();
+	return nullptr;
 }
 
 const FD3D12RootSignature* FD3D12Adapter::GetRootSignature(const FD3D12WorkGraphShader* WorkGraphShader)
@@ -1540,243 +1668,6 @@ void LogExecuteCommandLists(uint32 NumCommandLists, ID3D12CommandList* const* pp
 	}
 }
 
-FString ConvertToResourceStateString(uint32 ResourceState)
-{
-	if (ResourceState == 0)
-	{
-		return TEXT("D3D12_RESOURCE_STATE_COMMON");
-	}
-
-	if (ResourceState == D3D12_RESOURCE_STATE_TBD)
-	{
-		return TEXT("D3D12_RESOURCE_STATE_TBD");
-	}
-
-	const TCHAR* ResourceStateNames[] =
-	{
-		TEXT("D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER"),
-		TEXT("D3D12_RESOURCE_STATE_INDEX_BUFFER"),
-		TEXT("D3D12_RESOURCE_STATE_RENDER_TARGET"),
-		TEXT("D3D12_RESOURCE_STATE_UNORDERED_ACCESS"),
-		TEXT("D3D12_RESOURCE_STATE_DEPTH_WRITE"),
-		TEXT("D3D12_RESOURCE_STATE_DEPTH_READ"),
-		TEXT("D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE"),
-		TEXT("D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE"),
-		TEXT("D3D12_RESOURCE_STATE_STREAM_OUT"),
-		TEXT("D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT"),
-		TEXT("D3D12_RESOURCE_STATE_COPY_DEST"),
-		TEXT("D3D12_RESOURCE_STATE_COPY_SOURCE"),
-		TEXT("D3D12_RESOURCE_STATE_RESOLVE_DEST"),
-		TEXT("D3D12_RESOURCE_STATE_RESOLVE_SOURCE"),
-	};
-
-	FString ResourceStateString;
-	uint16 NumStates = 0;
-	for (uint16 i = 0; ResourceState && i < ARRAYSIZE(ResourceStateNames); i++)
-	{
-		if (ResourceState & 1)
-		{
-			if (NumStates > 0)
-			{
-				ResourceStateString += " | ";
-			}
-
-			ResourceStateString += ResourceStateNames[i];
-			NumStates++;
-		}
-		ResourceState = ResourceState >> 1;
-	}
-	return ResourceStateString;
-}
-
-void LogResourceBarriers(TConstArrayView<D3D12_RESOURCE_BARRIER> Barriers, ID3D12CommandList* const pCommandList, ED3D12QueueType QueueType, const FString& ResourceName)
-{
-	// Configure what resource barriers are logged.
-	const bool bLogAll = true;
-	const bool bLogTransitionDepth = true;
-	const bool bLogTransitionRenderTarget = true;
-	const bool bLogTransitionUAV = true;
-	const bool bCheckResourceName = ResourceName.IsEmpty() ? false : true;
-
-	// Create the state bit mask to indicate what barriers should be logged.
-	uint32 ShouldLogMask = bLogAll ? static_cast<uint32>(-1) : 0;
-	ShouldLogMask |= bLogTransitionDepth ? D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_DEPTH_WRITE : 0;
-	ShouldLogMask |= bLogTransitionRenderTarget ? D3D12_RESOURCE_STATE_RENDER_TARGET : 0;
-	ShouldLogMask |= bLogTransitionUAV ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : 0;
-
-	for (int32 i = 0; i < Barriers.Num(); i++)
-	{
-		const D3D12_RESOURCE_BARRIER& currentBarrier = Barriers[i];
-
-		switch (currentBarrier.Type)
-		{
-		case D3D12_RESOURCE_BARRIER_TYPE_TRANSITION:
-		{
-			const FString StateBefore = ConvertToResourceStateString(static_cast<uint32>(currentBarrier.Transition.StateBefore));
-			const FString StateAfter = ConvertToResourceStateString(static_cast<uint32>(currentBarrier.Transition.StateAfter));
-
-			bool bShouldLog = bLogAll;
-			if (!bShouldLog)
-			{
-				// See if we should log this transition.
-				for (uint32 j = 0; (j < 2) && !bShouldLog; j++)
-				{
-					const D3D12_RESOURCE_STATES& State = (j == 0) ? currentBarrier.Transition.StateBefore : currentBarrier.Transition.StateAfter;
-					bShouldLog = (State & ShouldLogMask) > 0;
-				}
-			}
-
-			if (bShouldLog)
-			{
-				const FString BarrierResourceName = GetD312ObjectName(currentBarrier.Transition.pResource);
-
-				if ((bCheckResourceName == false) || (BarrierResourceName == ResourceName))
-				{
-					UE_LOG(LogD3D12RHI, Log, TEXT("*** BARRIER (CmdList: %016llX, Queue: %s) %u/%u: %s %016llX (Sub: %u), %s -> %s"), pCommandList, GetD3DCommandQueueTypeName(QueueType), i + 1, Barriers.Num(),
-						*BarrierResourceName,
-						currentBarrier.Transition.pResource,
-						currentBarrier.Transition.Subresource,
-						*StateBefore,
-						*StateAfter);
-				}
-			}
-			break;
-		}
-
-		case D3D12_RESOURCE_BARRIER_TYPE_UAV:
-			{
-				const FString BarrierResourceName = GetD312ObjectName(currentBarrier.UAV.pResource);
-				if ((bCheckResourceName == false) || (BarrierResourceName == ResourceName))
-				{
-					UE_LOG(LogD3D12RHI, Log, TEXT("*** BARRIER (CmdList: %016llX, Queue: %s) %u/%u: UAV Barrier %s"), pCommandList, GetD3DCommandQueueTypeName(QueueType), i + 1, Barriers.Num(), *BarrierResourceName);
-				}
-			}
-			break;
-
-		case D3D12_RESOURCE_BARRIER_TYPE_ALIASING:
-			{
-				const FString BarrierResourceNameBefore = GetD312ObjectName(currentBarrier.Aliasing.pResourceBefore);
-				const FString BarrierResourceNameAfter = GetD312ObjectName(currentBarrier.Aliasing.pResourceAfter);
-				
-				if ((bCheckResourceName == false) || (BarrierResourceNameBefore == ResourceName) || (BarrierResourceNameAfter == ResourceName))
-				{
-					UE_LOG(LogD3D12RHI, Log, TEXT("*** BARRIER (CmdList: %016llX, Queue: %s) %u/%u: Aliasing Barrier, %016llX %s -> %016llX %s"), pCommandList, GetD3DCommandQueueTypeName(QueueType), i + 1, Barriers.Num(), currentBarrier.Aliasing.pResourceBefore, *BarrierResourceNameBefore, currentBarrier.Aliasing.pResourceAfter, *BarrierResourceNameAfter);
-				}
-			}
-			break;
-
-		default:
-			check(false);
-			break;
-		}
-	}
-}
-
-
-D3D12_RESOURCE_STATES GetD3D12ResourceState(ERHIAccess InRHIAccess, ED3D12QueueType QueueType, FD3D12Texture* InRHID3D12Texture)
-{
-	// Add switch for common states (should cover all writeable states)
-	switch (InRHIAccess)
-	{
-		// all single write states
-	case ERHIAccess::RTV:					return D3D12_RESOURCE_STATE_RENDER_TARGET;
-	case ERHIAccess::UAVMask:
-	case ERHIAccess::UAVCompute:
-	case ERHIAccess::UAVGraphics:			return D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-	case ERHIAccess::DSVWrite:				return D3D12_RESOURCE_STATE_DEPTH_WRITE;
-	case ERHIAccess::CopyDest:				return D3D12_RESOURCE_STATE_COPY_DEST;
-	case ERHIAccess::ResolveDst:			return D3D12_RESOURCE_STATE_RESOLVE_DEST;
-	case ERHIAccess::Present:				return D3D12_RESOURCE_STATE_PRESENT;
-
-		// Generic read for mask read states
-	case ERHIAccess::ReadOnlyMask:
-	case ERHIAccess::ReadOnlyExclusiveMask:	return D3D12_RESOURCE_STATE_GENERIC_READ;
-	default:
-	{
-		D3D12_RESOURCE_STATES ExtraReadState = D3D12_RESOURCE_STATES(0);
-
-		if (InRHID3D12Texture)
-		{
-// 			if (InRHID3D12Texture->GetResource()->IsDepthStencilResource())
-// 			{
-// 				ExtraReadState |= D3D12_RESOURCE_STATE_DEPTH_READ;
-// 			}
-			 
-			if (InRHID3D12Texture->SkipsFastClearFinalize())
-			{
-				ExtraReadState |= FD3D12CommandContext::SkipFastClearEliminateState;
-			}
-		}
-
-		// Special case for DSV read & write (Depth write allows depth read as well in D3D)
-		if (InRHIAccess == ERHIAccess(ERHIAccess::DSVRead | ERHIAccess::DSVWrite))
-		{
-			return D3D12_RESOURCE_STATE_DEPTH_WRITE;
-		}
-		else
-		{
-			// Should be combination from read only flags (write flags covered above)
-			check(!(EnumHasAnyFlags(InRHIAccess, ERHIAccess::WritableMask)));
-			check(EnumHasAnyFlags(InRHIAccess, ERHIAccess::ReadOnlyMask));
-
-			D3D12_RESOURCE_STATES State = D3D12_RESOURCE_STATE_COMMON;
-
-			// Translate the requested after state to a D3D state
-			if (EnumHasAnyFlags(InRHIAccess, ERHIAccess::SRVGraphics) && QueueType == ED3D12QueueType::Direct)
-			{
-				State |= D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | ExtraReadState;
-			}
-			if (EnumHasAnyFlags(InRHIAccess, ERHIAccess::SRVCompute))
-			{
-				State |= D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | ExtraReadState;
-			}
-			if (EnumHasAnyFlags(InRHIAccess, ERHIAccess::VertexOrIndexBuffer))
-			{
-				State |= D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_INDEX_BUFFER;
-			}
-			if (EnumHasAnyFlags(InRHIAccess, ERHIAccess::CopySrc))
-			{
-				State |= D3D12_RESOURCE_STATE_COPY_SOURCE;
-			}
-			if (EnumHasAnyFlags(InRHIAccess, ERHIAccess::IndirectArgs))
-			{
-				State |= D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
-			}
-			if (EnumHasAnyFlags(InRHIAccess, ERHIAccess::ResolveSrc))
-			{
-				State |= D3D12_RESOURCE_STATE_RESOLVE_SOURCE;
-			}
-			if (EnumHasAnyFlags(InRHIAccess, ERHIAccess::DSVRead))
-			{
-				State |= D3D12_RESOURCE_STATE_DEPTH_READ;
-			}
-			if (EnumHasAnyFlags(InRHIAccess, ERHIAccess::ShadingRateSource))
-			{
-#if !UE_BUILD_SHIPPING
-				if (GRHISupportsAttachmentVariableRateShading == false)
-				{
-					static bool bLogOnce = true;
-					if (bLogOnce)
-					{
-						UE_LOG(LogD3D12RHI, Warning, TEXT("(%s) Resource state is D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE but RHI does not support VRS."), InRHID3D12Texture == nullptr ? TEXT("Unknown") : *InRHID3D12Texture->GetName().GetPlainNameString());
-					}
-					bLogOnce = false;
-				}
-#endif
-
-#if PLATFORM_SUPPORTS_VARIABLE_RATE_SHADING
-				State |= D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE;
-#endif
-			}
-
-			// Should have at least one valid state
-			check(State != D3D12_RESOURCE_STATE_COMMON);
-
-			return State;
-		}
-	}
-	}
-}
 
 #if ASSERT_RESOURCE_STATES
 // Forward declarations are required for the template functions

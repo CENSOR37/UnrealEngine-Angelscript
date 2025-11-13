@@ -10,13 +10,19 @@
 #include "HAL/Runnable.h"
 #include "HAL/RunnableThread.h"
 
+#include "Sockets.h"
+
+#if PLATFORM_LINUX
+#include <sys/socket.h>
+#endif
+
 namespace UE {
 namespace Trace {
 
 //--------------------------------------------------------------------
 // FFileDataStream
 //--------------------------------------------------------------------
-	
+
 FFileDataStream::FFileDataStream()
 	: Handle(nullptr)
 	, Remaining(0)
@@ -74,7 +80,7 @@ void FFileDataStream::Close()
 //--------------------------------------------------------------------
 // FTraceDataStream
 //--------------------------------------------------------------------
-	
+
 FTraceDataStream::FTraceDataStream(asio::ip::tcp::socket& InSocket)
 : Socket(MoveTemp(InSocket))
 {
@@ -137,7 +143,7 @@ int32 FTraceDataStream::Read(void* Dest, uint32 DestSize)
 		return int32(BytesRead);
 	}
 }
-	
+
 //--------------------------------------------------------------------
 // FDirectSocketContext
 //--------------------------------------------------------------------
@@ -152,7 +158,7 @@ struct FDirectSocketContext
 		: Context(1)
 		, Acceptor(Context)
 	{}
-	
+
 	asio::io_context Context;
 	asio::ip::tcp::acceptor Acceptor;
 };
@@ -160,33 +166,56 @@ struct FDirectSocketContext
 //--------------------------------------------------------------------
 // FDirectSocketStream
 //--------------------------------------------------------------------
-	
+
 FDirectSocketStream::FDirectSocketStream()
 	: ConnectionEvent(FPlatformProcess::GetSynchEventFromPool(false))
 {
 	AsioContext = MakeUnique<FDirectSocketContext>();
 }
 
+FDirectSocketStream::FDirectSocketStream(TUniquePtr<FArchiveFileWriterGeneric>&& InFileWriter)
+	: FileWriter(MoveTemp(InFileWriter)),
+	ConnectionEvent(FPlatformProcess::GetSynchEventFromPool(false))
+
+{
+	AsioContext = MakeUnique<FDirectSocketContext>();
+}
 
 FDirectSocketStream::~FDirectSocketStream()
 {
-	FDirectSocketStream::Close();
-	// Make sure structures that rely on the asio context are
-	// destructed before it is removed.
-	ListeningThread.Reset();
-	InternalStream.Reset();
-}
-	
+	if (AsioContext)
+	{
+#if PLATFORM_LINUX
+		// Socket needs to be shutdown before closing the asio acceptor, otherwise ListeningThread would deadlock.
+		shutdown(AsioContext->Acceptor.native_handle(), SHUT_RD);
+#endif
+		AsioContext->Acceptor.close();
+	}
 
-uint16 FDirectSocketStream::StartListening()
+	if (ListeningThread)
+	{
+		ListeningThread->WaitForCompletion();
+		ListeningThread.Reset();
+	}
+
+	InternalStream.Reset();
+	AsioContext.Reset();
+}
+
+uint16 FDirectSocketStream::StartListening(uint16 Port)
 {
-	uint16 Port = DefaultPort;
+	if (Port == 0)
+	{
+		Port = DefaultPort;
+	}
 	// Try to bind the default port. If that is busy move to next candidate
-	while (!CreateSocket(Port) && (Port - DefaultPort) < MaxPortAttempts)
+	int32 Attempts = 0;
+	while (!CreateSocket(Port) && Attempts < MaxPortAttempts)
 	{
 		++Port;
+		++Attempts;
 	}
-	if (Port - DefaultPort >= MaxPortAttempts)
+	if (Attempts >= MaxPortAttempts)
 	{
 		return 0;
 	}
@@ -198,7 +227,6 @@ uint16 FDirectSocketStream::StartListening()
 
 	return Port;
 }
-
 
 bool FDirectSocketStream::CreateSocket(uint16 Port)
 {
@@ -223,7 +251,7 @@ bool FDirectSocketStream::CreateSocket(uint16 Port)
 	// Reuse address to avoid locking up port
 	asio::socket_base::reuse_address reuse_option(true);
 	Acceptor.set_option(reuse_option);
-	
+
 	// Setup endpoint for port on any address
 	tcp::endpoint Endpoint(tcp::v4(), uint16(Port));
 
@@ -252,7 +280,7 @@ void FDirectSocketStream::Accept()
 	{
 		return;
 	}
-	
+
 	tcp::socket Socket(AsioContext->Context);
 	asio::error_code ErrorCode;
 	AsioContext->Acceptor.accept(Socket, ErrorCode);
@@ -266,26 +294,51 @@ void FDirectSocketStream::Accept()
 		UE_LOG(LogCore, Error, TEXT("Failed accept sockets connection, error: %u."), ErrorCode.value());
 		return;
 	}
-	
+
 #if PLATFORM_WINDOWS
 	SetHandleInformation(HANDLE(SOCKET(Socket.native_handle())), HANDLE_FLAG_INHERIT, 0);
 #endif
-	
+
 	{
 		const auto Address = Socket.remote_endpoint().address();
 		TStringBuilder<16> RemoteAddress;
 		RemoteAddress << ANSI_TO_TCHAR(Address.to_string().c_str());
 		UE_LOG(LogCore, Log, TEXT("Accepted direct trace connection from %s"), RemoteAddress.ToString());
 	}
-	
+
 	AsioContext->Acceptor.close();
 	InternalStream = MakeUnique<FTraceDataStream>(Socket);
 	ConnectionEvent->Trigger();
 }
 
+bool FDirectSocketStream::BindToExistingConnection(FSocket&& ExistingConnectedSocket)
+{
+	using asio::ip::tcp;
+
+	// Take over the existing connection by releasing it
+	UPTRINT NativeSocket = ExistingConnectedSocket.ReleaseNativeSocket();
+	tcp::socket AsioSocket(AsioContext->Context);
+
+	// Assign it to our internal asio representation
+	asio::error_code ErrorCode;
+	AsioSocket.assign(tcp::v4(), NativeSocket, ErrorCode);
+
+	if (ErrorCode)
+	{
+		UE_LOG(LogCore, Error, TEXT("%hs: Failed to bind ASIO socket from FSocket connection, error: %u."), __func__, ErrorCode.value());
+		return false;
+	}
+
+	// mimic behavior that we just completed the connection
+	InternalStream = MakeUnique<FTraceDataStream>(AsioSocket);
+	ConnectionEvent->Trigger();
+
+	return true;
+}
+
 uint32 FDirectSocketStream::Run()
 {
-	// Listening thread entry point. We currently only accept the first connection 
+	// Listening thread entry point. We currently only accept the first connection
 	// so the thread will exit immediately after.
 	Accept();
 	return 0;
@@ -313,7 +366,15 @@ int32 FDirectSocketStream::Read(void* Data, uint32 Size)
 		// Treat trying to read the stream before it's ready as an error
 		return -1;
 	}
-	return InternalStream->Read(Data, Size);
+
+	const int32 BytesRead = InternalStream->Read(Data, Size);
+
+	if (BytesRead > 0 && FileWriter.IsValid() && !FileWriter->IsError())
+	{
+		FileWriter->Serialize(Data, BytesRead);
+	}
+
+	return BytesRead;
 }
 
 void FDirectSocketStream::Close()
@@ -322,8 +383,13 @@ void FDirectSocketStream::Close()
 	{
 		InternalStream->Close();
 	}
+
+	if (FileWriter.IsValid())
+	{
+		FileWriter->Close();
+		FileWriter.Reset();
+	}
 }
 
-	
 } // namespace Trace
 } // namespace UE

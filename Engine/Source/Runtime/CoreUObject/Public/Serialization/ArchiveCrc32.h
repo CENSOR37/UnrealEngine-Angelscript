@@ -34,6 +34,7 @@ public:
 	COREUOBJECT_API virtual void Serialize(void* Data, int64 Num) override;
 	COREUOBJECT_API virtual FArchive& operator<<(class FName& Name);
 	COREUOBJECT_API virtual FArchive& operator<<(class UObject*& Object);
+	COREUOBJECT_API virtual void Reset() override;
 	virtual FString GetArchiveName() const { return TEXT("FArchiveCrc32"); }
 	//~ End FArchive Interface
 
@@ -45,7 +46,7 @@ public:
 		* NOTE: This should be deprecated and removed as soon as possible JIRA: UE-203804. It must be kept as a hidden friend operator to avoid conflict with specializations found in StructuredArchiveAdapter.
 		*/
 	template <typename StructType UE_REQUIRES(TModels_V<CStaticStructProvider, StructType>)>
-	FORCEINLINE friend FArchiveCrc32& operator<<(FArchiveCrc32& Ar, const StructType& Value)
+	inline friend FArchiveCrc32& operator<<(FArchiveCrc32& Ar, const StructType& Value)
 	{
 		StructType* MutableValue = const_cast<StructType*>(&Value);
 		StructType::StaticStruct()->SerializeItem(Ar, MutableValue, nullptr);
@@ -54,8 +55,11 @@ public:
 
 	using FArchiveUObject::operator<<; // For visibility of the overloads we don't override
 
+	
+
 private:
 	uint32 CRC;
+	uint32 InitialCRC;
 	UObject* RootObject;
 };
 

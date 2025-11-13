@@ -12,10 +12,14 @@
 #include "SourceControlOperations.h"
 #include "HAL/PlatformApplicationMisc.h"
 #include "Async/Async.h"
+#include "Misc/StringOutputDevice.h"
+#include "Telemetry/TelemetryService.h"
 
+#include "Logic/Validators/CoreRedirectsValidator.h"
 #include "Logic/Validators/PreflightValidator.h"
 #include "Logic/Validators/TagValidator.h"
 #include "Logic/Validators/UBTValidator.h"
+#include "Logic/Validators/EditorCommandletValidator.h"
 #include "Logic/Validators/ValidatorBase.h"
 #include "Logic/Validators/ValidatorRunExecutable.h"
 #include "Logic/Validators/CrossChangelistValidator.h"
@@ -222,6 +226,10 @@ void FModelInterface::ParseValidators() const
 		{
 			Tasks.Add(MakeShared<FUBTValidator>(DefinitionPair.Key, Parameters, ServiceProvider.ToSharedRef(), DefinitionPair.Value));
 		}
+		else if (TaskDefinition.Type.Equals(SubmitToolParseConstants::EditorValidator, ESearchCase::IgnoreCase))
+		{
+			Tasks.Add(MakeShared<FEditorCommandletValidator>(DefinitionPair.Key, Parameters, ServiceProvider.ToSharedRef(), DefinitionPair.Value));
+		}
 		else if (TaskDefinition.Type.Equals(SubmitToolParseConstants::CustomValidator, ESearchCase::IgnoreCase))
 		{
 			Tasks.Add(MakeShared<FValidatorRunExecutable>(DefinitionPair.Key, Parameters, ServiceProvider.ToSharedRef(), DefinitionPair.Value));
@@ -245,6 +253,10 @@ void FModelInterface::ParseValidators() const
 		else if (TaskDefinition.Type.Equals(SubmitToolParseConstants::JsonValidator, ESearchCase::IgnoreCase))
 		{
 			Tasks.Add(MakeShared<FJsonValidator>(DefinitionPair.Key, Parameters, ServiceProvider.ToSharedRef(), DefinitionPair.Value));
+		}
+		else if (TaskDefinition.Type.Equals(SubmitToolParseConstants::CoreRedirectsValidator, ESearchCase::IgnoreCase))
+		{
+			Tasks.Add(MakeShared<FCoreRedirectsValidator>(DefinitionPair.Key, Parameters, ServiceProvider.ToSharedRef(), DefinitionPair.Value));
 		}
 		else
 		{
@@ -334,7 +346,7 @@ bool FModelInterface::CanLaunchPreflight() const
 		if (Validator.IsValid())
 		{
 			const TSharedPtr<const FValidatorBase> Pinned = Validator.Pin();
-			if ((Pinned->Definition->TaskArea & ETaskArea::ShelveAndLocalFiles) != ETaskArea::None)
+			if (Pinned->Definition->bBlocksPreflightStart)
 			{
 				if ((Pinned->Definition->IsRequired && !Pinned->GetHasPassed()) || (!Pinned->Definition->IsRequired && Pinned->GetIsRunningOrQueued()))
 				{
@@ -347,6 +359,67 @@ bool FModelInterface::CanLaunchPreflight() const
 	return true;
 }
 
+void FModelInterface::EvaluateDisabledValidatorsTag()
+{
+	bool bUpdateDescription = false;
+
+	FString DescriptionCopy = ChangelistService->GetCLDescription();
+	const FString DisabledTag = TEXT("#DisabledValidations ");
+
+	int32 Loc = DescriptionCopy.Find(DisabledTag);
+	if (Loc != INDEX_NONE)
+	{
+		size_t EndPos = Loc + DisabledTag.Len();
+		while (EndPos < DescriptionCopy.Len())
+		{
+			if (DescriptionCopy[EndPos] == TCHAR('\n'))
+			{
+				++EndPos;
+				break;
+			}
+			++EndPos;
+		}
+
+		if (Loc != 0 && DescriptionCopy[Loc - 1] == '\n' && (EndPos - DescriptionCopy.Len()) < 2)
+		{
+			Loc--;
+		}
+
+		UE_LOG(LogSubmitToolDebug, Log, TEXT("Removed Disabled Validations tag %s"), *DescriptionCopy.Mid(Loc, EndPos - Loc));
+		DescriptionCopy.RemoveAt(Loc, EndPos - Loc);
+		bUpdateDescription = true;
+	}
+
+
+	TStringBuilder<256> DisabledValidatorsString;
+	for (const TWeakPtr<const FValidatorBase>& Validator : ValidationService->GetTasks())
+	{
+		if (Validator.Pin()->Definition->bIsDisabled)
+		{
+			if (DisabledValidatorsString.Len() != 0)
+			{
+				DisabledValidatorsString << TEXT(", ");
+			}
+
+			DisabledValidatorsString << Validator.Pin()->GetValidatorNameId();
+		}
+	}
+
+	if (DisabledValidatorsString.Len() != 0)
+	{
+		DisabledValidatorsString.InsertAt(0, DisabledTag);
+		const FString FinalString = DisabledValidatorsString.ToString();
+		UE_LOG(LogSubmitToolDebug, Log, TEXT("Added Disabled validators tag %s"), *FinalString);
+		DescriptionCopy.Append(TEXT("\n") + FinalString);
+	}
+
+	if (Loc != INDEX_NONE || DisabledValidatorsString.Len() != 0)
+	{
+		ChangelistService->SetCLDescription(DescriptionCopy, true);
+		TagService->ParseCLDescription();
+	}
+}
+
 void FModelInterface::ReevaluateSubmitToolTag()
 {
 	UpdateSubmitToolTag(ValidationService->GetIsRunSuccessful(!IsIntegrationRequired()));
@@ -355,7 +428,7 @@ void FModelInterface::ReevaluateSubmitToolTag()
 void FModelInterface::UpdateSubmitToolTag(bool InbAdd)
 {
 	// add a special tag to the CL description
-	FString SubmitToolTag = FString::Format(TEXT("#submittool {0}\n"), { FAppVersion::GetVersion() });
+	FString SubmitToolTag = FString::Format(TEXT("#submittool {0}"), { FAppVersion::GetVersion() });
 	FString DescriptionCopy = ChangelistService->GetCLDescription();
 
 	if (InbAdd)
@@ -418,10 +491,11 @@ bool FModelInterface::GetInputEnabled()
 	return SubmitToolState == ESubmitToolAppState::WaitingUserInput || SubmitToolState == ESubmitToolAppState::SubmitLocked;
 }
 
-void FModelInterface::RequestPreflight()
+void FModelInterface::RequestPreflight(bool bForceStart)
 {
-	if (CanLaunchPreflight())
+	if (bForceStart || CanLaunchPreflight())
 	{
+		bPreflightQueued = false;
 		PreflightService->RequestPreflight();
 	}
 	else
@@ -482,13 +556,12 @@ void FModelInterface::StartSubmitProcess(bool bSkipShelfDialog)
 			PrepareSubmitCallBack.Broadcast();
 		}
 
+		EvaluateDisabledValidatorsTag();
 		UpdateSubmitToolTag(true);
 
 		if (Parameters.IncompatibleFilesParams.IncompatibleFileGroups.Num() > 0)
 		{
 			const TArray<FString>& FilesInCL = ChangelistService->GetFilesDepotPaths();
-
-			FConfiguration::AddOrUpdateEntry(TEXT("$(StreamRoot)"), *GetRootStreamName());
 
 			for (const FIncompatibleFilesGroup& FileGroup : Parameters.IncompatibleFilesParams.IncompatibleFileGroups)
 			{
@@ -498,7 +571,8 @@ void FModelInterface::StartSubmitProcess(bool bSkipShelfDialog)
 				{
 					for (size_t i = 0; i < FileGroup.FileGroups.Num(); ++i)
 					{
-						if (File.Contains(FConfiguration::Substitute(FileGroup.FileGroups[i]), ESearchCase::IgnoreCase))
+						const FString ReplacedPath = FileGroup.FileGroups[i].Replace(TEXT("$(StreamRoot)"), *GetCurrentStream());
+						if (File.Contains(ReplacedPath, ESearchCase::IgnoreCase))
 						{
 							if (!Indexes.Contains(i))
 							{
@@ -512,7 +586,7 @@ void FModelInterface::StartSubmitProcess(bool bSkipShelfDialog)
 				if (Indexes.Num() > 1)
 				{
 					const FText TextTitle = FText::FromString(FileGroup.Title);
-					const FText TextDescription = FText::FromString(FileGroup.GetMessage());
+					const FText TextDescription = FText::FromString(FileGroup.GetMessage().Replace(TEXT("$(StreamRoot)"), *GetCurrentStream()));
 
 					if (FileGroup.bIsError)
 					{
@@ -865,6 +939,22 @@ void FModelInterface::OnSubmitOperationComplete(const FSourceControlOperationRef
 {
 	if (Result == ECommandResult::Succeeded)
 	{
+		for (const TWeakPtr<const FValidatorBase>& Task : ValidationService->GetTasks())
+		{
+			if (Task.Pin()->Definition->bIsDisabled)
+			{
+				FTelemetryService::Get()->CustomEvent(TEXT("SubmitTool.StandAlone.Submit.ValidatorDisabled"),
+					MakeAnalyticsEventAttributeArray(
+						TEXT("TaskId"), Task.Pin()->GetValidatorName()
+					)
+				);
+			}
+		}
+	
+		FTelemetryService::Get()->SubmitSucceeded(MakeAnalyticsEventAttributeArray(
+			TEXT("Stream"), SourceControlService->GetCurrentStreamName()
+		));
+
 		// We've submitted, or tried to submit and failed so we only let the user close the app
 		ChangeState(ESubmitToolAppState::Finished);
 		if(FSubmitToolUserPrefs::Get()->bOpenJiraOnSubmit)
@@ -1035,4 +1125,10 @@ void FModelInterface::OnSwarmCreateCompleted(bool InResult, const FString& InErr
 		OnGetUsersFromSwarmCompleted(SwarmService->GetReview(), InErrorMessage);
 		ShowSwarmReview();
 	}
+}
+
+void FModelInterface::ToggleValidator(const FName& ValidatorId)
+{
+	ValidationService->ToggleEnabled(ValidatorId);
+	EvaluateDisabledValidatorsTag();	
 }

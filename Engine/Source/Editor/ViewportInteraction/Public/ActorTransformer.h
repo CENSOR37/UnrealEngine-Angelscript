@@ -5,28 +5,36 @@
 #include "ViewportTransformer.h"
 #include "ActorTransformer.generated.h"
 
+#define UE_API VIEWPORTINTERACTION_API
 
-UCLASS()
-class VIEWPORTINTERACTION_API UActorTransformer : public UViewportTransformer
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+
+UCLASS(MinimalAPI)
+class UE_DEPRECATED(5.7, "The ViewportInteraction module is being deprecated alongside VR Editor mode.") UActorTransformer : public UViewportTransformer
 {
 	GENERATED_BODY()
 
 public:
 
 	// UViewportTransformer overrides
-	virtual void Init( class UViewportWorldInteraction* InitViewportWorldInteraction ) override;
-	virtual void Shutdown() override;
+	UE_API virtual void Init( class UViewportWorldInteraction* InitViewportWorldInteraction ) override;
+	UE_API virtual void Shutdown() override;
 	virtual bool CanAlignToActors() const override
 	{
 		return true;
 	}
-	virtual void OnStartDragging(class UViewportInteractor* Interactor) override;
-	virtual void OnStopDragging(class UViewportInteractor* Interactor) override;
+	UE_API virtual void OnStartDragging(class UViewportInteractor* Interactor) override;
+	UE_API virtual void OnStopDragging(class UViewportInteractor* Interactor) override;
 
 protected:
 
 	/** Called when selection changes in the level */
-	void OnActorSelectionChanged( UObject* ChangedObject );
+	UE_API void OnActorSelectionChanged( UObject* ChangedObject );
 
 };
 
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+#undef UE_API

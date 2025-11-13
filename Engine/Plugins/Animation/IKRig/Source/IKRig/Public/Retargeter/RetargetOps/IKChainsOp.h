@@ -5,6 +5,8 @@
 #include "Retargeter/IKRetargetOps.h"
 #include "IKChainsOp.generated.h"
 
+DECLARE_CYCLE_STAT(TEXT("IK Retarget Goals"), STAT_IKRetargetGoals, STATGROUP_Anim);
+
 #define UE_API IKRIG_API
 
 #define LOCTEXT_NAMESPACE "IKChainOp"
@@ -13,45 +15,6 @@ struct FIKRetargetRunIKRigOp;
 struct FResolvedBoneChain;
 struct FIKRetargetPelvisMotionOp;
 
-struct FSourceChainIK
-{
-	bool Initialize(const FResolvedBoneChain& InSourceBoneChain, FIKRigLogger& InLog);
-
-	const FResolvedBoneChain* SourceBoneChain;
-	int32 StartBoneIndex = INDEX_NONE;
-	int32 EndBoneIndex = INDEX_NONE;
-	
-	FVector InitialEndPosition = FVector::ZeroVector;
-	FQuat InitialEndRotation = FQuat::Identity;
-	double InvInitialLength = 1.0f;
-
-	// results after encoding...
-	FVector PreviousEndPosition = FVector::ZeroVector;
-	FVector CurrentEndPosition = FVector::ZeroVector;
-	FVector CurrentEndDirectionNormalized = FVector::ZeroVector;
-	FQuat CurrentEndRotation = FQuat::Identity;
-	double CurrentHeightFromGroundNormalized = 0.0f;
-};
-
-struct FTargetChainIK
-{
-	bool Initialize(const FResolvedBoneChain& InTargetBoneChain, FIKRigLogger& InLog);
-
-	const FResolvedBoneChain* TargetBoneChain;
-	int32 BoneIndexA = INDEX_NONE;
-	int32 BoneIndexC = INDEX_NONE;
-	
-	double InitialLength = 1.0f;
-	FVector InitialEndPosition = FVector::ZeroVector;
-	FQuat InitialEndRotation = FQuat::Identity;
-	FVector PrevEndPosition = FVector::ZeroVector;
-};
-
-struct FDecodedIKChain
-{
-	FVector EndEffectorPosition = FVector::ZeroVector;
-	FQuat EndEffectorRotation = FQuat::Identity;
-};
 
 struct FIKChainRetargeter
 {
@@ -61,28 +24,41 @@ struct FIKChainRetargeter
 		const FRetargetIKChainSettings& InSettings,
 		FIKRigLogger& InLog);
 
-	void EncodePose(const TArray<FTransform> &SourceInputGlobalPose);
-	
-	void DecodePose(
-		const FIKRetargetPelvisMotionOp* PelvisMotionOp,
-		const TArray<FTransform>& InGlobalPose);
-	
-	const FDecodedIKChain& GetResults() const { return Results; };
+	const FTransform& GenerateGoalTransform(
+		const FIKRetargetPelvisMotionOp* InPelvisMotionOp,
+		const TArray<FTransform>& InSourceGlobalPose,
+		const TArray<FTransform>& InTargetGlobalPose,
+		const FRetargetSkeleton& InSourceSkeleton,
+		const FRetargetSkeleton& InTargetSkeleton);
 
-	const FSourceChainIK& GetSource() const {return Source; };
-
-	const FTargetChainIK& GetTarget() const {return Target; };
+	const FResolvedBoneChain& GetSourceChain() const { return *SourceBoneChain; };
 	
-	const FResolvedBoneChain& GetTargetChain() const { return *Target.TargetBoneChain; };
+	const FResolvedBoneChain& GetTargetChain() const { return *TargetBoneChain; };
 	
 	const FRetargetIKChainSettings* GetSettings() const { return Settings; };
 
+	const FTransform& GetGoalTransform() const {return GoalOutput; }
+
 private:
 
-	FSourceChainIK Source;
-	FTargetChainIK Target;
-	FDecodedIKChain Results;
+	FQuat CalculateGoalRotation(const TArray<FTransform>& InSourceGlobalPose) const;
+
+	FVector CalculateGoalPosition(
+		const FIKRetargetPelvisMotionOp* InPelvisMotionOp,
+		const TArray<FTransform>& InSourceGlobalPose,
+		const TArray<FTransform>& InTargetGlobalPose,
+		const FRetargetSkeleton& InSourceSkeleton,
+		const FRetargetSkeleton& InTargetSkeleton) const;
+
+	// cached data
+	FTransform GoalOutput;
+	const FResolvedBoneChain* SourceBoneChain;
+	const FResolvedBoneChain* TargetBoneChain;
 	const FRetargetIKChainSettings* Settings;
+	double InvInitialLengthSource = 1.0f;
+	double InitialTargetChainLength = 1.0f;
+	
+	FTransform InitialTargetEndRelativeToSourceEnd;
 };
 
 USTRUCT(BlueprintType)
@@ -126,6 +102,12 @@ struct FRetargetIKChainSettings
 	*  At 1 the goal is placed at the location of the source chain's end bone. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Blend to Source", meta = (ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
 	FVector BlendToSourceWeights = FVector::OneVector;
+	
+	/** Default false. When true, the source goal locations are affected by the target pelvis motion.
+	* NOTE: this setting applies all offsets generated in the Pelvis Motion Op. 
+	If no Pelvis Motion Op is present, or if the "Affect IK" weights in the Pelvis Motion Op are zero, then this setting has no effect. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Blend to Source")
+	bool ApplyPelvisOffsetToSourceGoals = false;
 
 	/** Default 0, 0, 0. Apply a static global-space offset to IK goal position. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Static Offset")
@@ -152,6 +134,15 @@ struct FRetargetIKChainSettings
 	double Extension = 1.0f;
 
 	UE_API bool operator==(const FRetargetIKChainSettings& Other) const;
+
+	/** Custom serialization to handle loading old assets */
+	bool Serialize(FArchive& Ar);
+};
+
+template<>
+struct TStructOpsTypeTraits<FRetargetIKChainSettings> : public TStructOpsTypeTraitsBase2<FRetargetIKChainSettings>
+{
+	enum { WithSerializer = true };
 };
 
 USTRUCT(BlueprintType, meta = (DisplayName = "Retarget IK Goals Settings"))
@@ -181,6 +172,15 @@ struct FIKRetargetIKChainsOpSettings : public FIKRetargetOpSettingsBase
 	UE_API virtual const UClass* GetControllerType() const override;
 
 	UE_API virtual void CopySettingsAtRuntime(const FIKRetargetOpSettingsBase* InSettingsToCopyFrom) override;
+
+	virtual void PostLoad(const FIKRigObjectVersion::Type InVersion) override;
+	bool Serialize(FArchive& Ar);
+};
+
+template<>
+struct TStructOpsTypeTraits<FIKRetargetIKChainsOpSettings> : public TStructOpsTypeTraitsBase2<FIKRetargetIKChainsOpSettings>
+{
+	enum { WithSerializer = true };
 };
 
 #if WITH_EDITOR
@@ -214,6 +214,8 @@ struct FIKRetargetIKChainsOp : public FIKRetargetOpBase
 
 	UE_API virtual void OnAddedToStack(const UIKRetargeter* InRetargetAsset, const FIKRetargetOpBase* InParentOp) override;
 
+	UE_API virtual void OnAssignIKRig(const ERetargetSourceOrTarget SourceOrTarget, const UIKRigDefinition* InIKRig, const FIKRetargetOpBase* InParentOp) override;
+
 	UE_API virtual FIKRetargetOpSettingsBase* GetSettings() override;
 	
 	UE_API virtual void SetSettings(const FIKRetargetOpSettingsBase* InSettings) override;
@@ -227,7 +229,7 @@ struct FIKRetargetIKChainsOp : public FIKRetargetOpBase
 	UE_API virtual void OnTargetChainRenamed(const FName InOldChainName, const FName InNewChainName) override;
 
 	UE_API virtual void OnParentReinitPropertyEdited(const FIKRetargetOpBase& InParentOp, const FPropertyChangedEvent* InPropertyChangedEvent) override;
-
+	
 	UPROPERTY()
 	FIKRetargetIKChainsOpSettings Settings;
 
@@ -235,13 +237,18 @@ struct FIKRetargetIKChainsOp : public FIKRetargetOpBase
 public:
 	UE_API virtual void DebugDraw(
 		FPrimitiveDrawInterface* InPDI,
+		const FTransform& InSourceTransform,
 		const FTransform& InComponentTransform,
 		const double InComponentScale,
 		const FIKRetargetDebugDrawState& InEditorState) const override;
+
+	virtual bool HasDebugDrawing() override { return true; };
+	
 	UE_API void SaveDebugData(
 		const FIKRetargetProcessor& InProcessor,
 		const TArray<FTransform>& InSourceGlobalPose,
 		const TArray<FTransform>& OutTargetGlobalPose);
+	
 	TArray<FChainDebugData> AllChainsDebugData;
 	FVector DebugRootModification;
 	static UE_API FCriticalSection DebugDataMutex;

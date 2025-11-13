@@ -18,6 +18,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "Misc/StringOutputDevice.h"
 #include "Templates/UnrealTemplate.h"
 #include "Trace/Detail/Channel.h"
 #include "UObject/NameTypes.h"
@@ -26,6 +27,8 @@
 #include "UObject/PropertyPortFlags.h"
 #include "UObject/UObjectIterator.h"
 #include "UnrealExporter.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DiffAssetsCommandlet)
 
 DEFINE_LOG_CATEGORY_STATIC(LogDiffAssetsCommandlet, Log, All);
 

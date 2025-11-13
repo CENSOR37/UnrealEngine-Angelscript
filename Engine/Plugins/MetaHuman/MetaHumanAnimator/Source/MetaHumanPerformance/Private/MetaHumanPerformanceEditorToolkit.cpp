@@ -50,7 +50,7 @@
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimBlueprintGeneratedClass.h"
 #include "Engine/StaticMeshActor.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "ControlRigObjectBinding.h"
 #include "Dialogs/Dialogs.h"
 #include "Widgets/Docking/SDockTab.h"
@@ -194,7 +194,7 @@ FText FMetaHumanPerformanceEditorToolkit::GetToolkitToolTipText() const
 
 FString FMetaHumanPerformanceEditorToolkit::GetWorldCentricTabPrefix() const
 {
-	return LOCTEXT("WorldCentricTabPrefix", "MetaHuman ").ToString();
+	return LOCTEXT("WorldCentricTabPrefix", "MetaHuman").ToString();
 }
 
 FLinearColor FMetaHumanPerformanceEditorToolkit::GetWorldCentricTabColorScale() const
@@ -578,16 +578,9 @@ void FMetaHumanPerformanceEditorToolkit::PostInitAssetEditor()
 	// Restore the sequencer time
 	TimelineSequencer->SetGlobalTime(Performance->ViewportSettings->CurrentFrameTime);
 
-	if (!IPluginManager::Get().FindEnabledPlugin("MetaHumanDepthProcessing").IsValid())
-	{
-		UEnum* DataInputTypeEnum = StaticEnum<EDataInputType>();
-		int64 DepthFootageIndex = DataInputTypeEnum->GetIndexByValue(static_cast<int64>(EDataInputType::DepthFootage));
-		DataInputTypeEnum->SetMetaData(TEXT("Hidden"), TEXT("true"), DepthFootageIndex);
-			}
-
 	// Mark the toolkit as not being initialized anymore so the viewport settings can start being updated
 	bIsToolkitInitializing = false;
-		}
+}
 
 void FMetaHumanPerformanceEditorToolkit::InitPerformerViewport()
 {
@@ -1436,6 +1429,9 @@ void FMetaHumanPerformanceEditorToolkit::HandleProcessingFinished(TSharedPtr<con
 			}
 		}
 	}
+
+	// Update the HeadMovementReferenceFrameCalculated if relevant option is selected
+	Performance->CalculateReferenceFramePose();
 
 	// rebake to controlrig if needed as we can now calculate the best frame needed to define the head transform
 	if (Performance->HeadMovementMode == EPerformanceHeadMovementMode::ControlRig)

@@ -69,11 +69,13 @@ public:
     const std::vector<int>& GetVertexIDs() const { return m_vertexIDs; }
     const Eigen::VectorXf& GetWeights() const { return m_weights; }
     const Eigen::Vector3f& GetNormal() const { return m_normal; }
-    float GetMaxInputValue() const { return maxInputValue; }
-    float GetMinInputValue() const { return minInputValue; }
+    float GetFixedMaxInput ()  const { return maxInputValue; }
+    float GetFixedMinInput ()  const { return minInputValue; }
+    std::pair<float, float> GetVariableMaxInput() const { return variableMaxInputValues; }
+    std::pair<float, float> GetVariableMinInput() const { return variableMinInputValues; }
     const std::vector<BarycentricCoordinates<float>>& GetBarycentricCoordinates() const { return m_barycentricCoordinates; }
 
-	static constexpr float InvalidValue = std::numeric_limits<float>::min();
+    static constexpr float InvalidValue = std::numeric_limits<float>::min();
 
 private:
     type_t m_type;
@@ -84,8 +86,10 @@ private:
     int m_numVertices{};
     std::vector<BarycentricCoordinates<float>> m_barycentricCoordinates;
     std::vector<Eigen::Vector3f> m_debugPoints;
-	float minInputValue = InvalidValue; 
-	float maxInputValue = InvalidValue; 
+    float minInputValue = InvalidValue; 
+    float maxInputValue = InvalidValue;
+    std::pair<float, float> variableMinInputValues = {InvalidValue, InvalidValue};
+    std::pair<float, float> variableMaxInputValues = {InvalidValue, InvalidValue};
     Eigen::Matrix<float, 3, -1> m_points;
 };
 

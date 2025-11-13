@@ -1,4 +1,4 @@
-
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 export const hexToRgb = (hex: string): string => {
 
@@ -20,5 +20,5 @@ export const isBright = (hex: string): boolean => {
 
     let luminosity: number = ((r * 0.2126) + (g * 0.7152) + (b * 0.0722)) / 255
 
-    return luminosity > 0.6
+    return luminosity > 0.65
 }

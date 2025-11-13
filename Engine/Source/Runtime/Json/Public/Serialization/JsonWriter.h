@@ -94,7 +94,7 @@ public:
 
 	virtual ~TJsonWriter() { }
 
-	FORCEINLINE int32 GetIndentLevel() const { return IndentLevel; }
+	inline int32 GetIndentLevel() const { return IndentLevel; }
 
 	bool CanWriteObjectStart() const
 	{
@@ -111,7 +111,7 @@ public:
 		check(CanWriteObjectWithoutIdentifier());
 		WriteCommaIfNeeded();
 
-		if ( PreviousTokenWritten != EJsonToken::None )
+		if (PreviousTokenWritten != EJsonToken::None )
 		{
 			PrintPolicy::WriteLineTerminator(Stream);
 			PrintPolicy::WriteTabs(Stream, IndentLevel);
@@ -155,7 +155,7 @@ public:
 		check(CanWriteValueWithoutIdentifier());
 		WriteCommaIfNeeded();
 
-		if ( PreviousTokenWritten != EJsonToken::None )
+		if (PreviousTokenWritten != EJsonToken::None )
 		{
 			PrintPolicy::WriteLineTerminator(Stream);
 			PrintPolicy::WriteTabs(Stream, IndentLevel);
@@ -185,30 +185,27 @@ public:
 		check( Stack.Top() == EJson::Array );
 
 		--IndentLevel;
-		if ( PreviousTokenWritten == EJsonToken::SquareClose || PreviousTokenWritten == EJsonToken::CurlyClose || PreviousTokenWritten == EJsonToken::String )
+
+		if (PreviousTokenWritten != EJsonToken::SquareOpen)
 		{
 			PrintPolicy::WriteLineTerminator(Stream);
 			PrintPolicy::WriteTabs(Stream, IndentLevel);
 		}
-		else if ( PreviousTokenWritten != EJsonToken::SquareOpen )
-		{
-			PrintPolicy::WriteSpace( Stream );
-		}
-
+		
 		PrintPolicy::WriteChar(Stream, CharType(']'));
 		Stack.Pop();
 		PreviousTokenWritten = EJsonToken::SquareClose;
 	}
 
-	template <class FValue>
-	void WriteValue(FValue Value)
+	// Special case for bit fields
+	void WriteValue(uint8 Value)
 	{
 		check(CanWriteValueWithoutIdentifier());
 		WriteCommaIfNeeded();
 
-		if (PreviousTokenWritten == EJsonToken::SquareOpen || EJsonToken_IsShortValue(PreviousTokenWritten))
+		if (EJsonToken_IsShortValue(PreviousTokenWritten))
 		{
-			PrintPolicy::WriteSpace( Stream );
+			PrintPolicy::WriteSpace(Stream);
 		}
 		else
 		{
@@ -216,7 +213,26 @@ public:
 			PrintPolicy::WriteTabs(Stream, IndentLevel);
 		}
 
-		PreviousTokenWritten = WriteValueOnly( Value );
+		PreviousTokenWritten = WriteValueOnly(Value);
+	}
+
+	template <class FValue>
+	void WriteValue(FValue&& Value)
+	{
+		check(CanWriteValueWithoutIdentifier());
+		WriteCommaIfNeeded();
+
+		if (EJsonToken_IsShortValue(PreviousTokenWritten))
+		{
+			PrintPolicy::WriteSpace(Stream);
+		}
+		else
+		{
+			PrintPolicy::WriteLineTerminator(Stream);
+			PrintPolicy::WriteTabs(Stream, IndentLevel);
+		}
+
+		PreviousTokenWritten = WriteValueOnly(Forward<FValue>(Value));
 	}
 
 	void WriteValue(FStringView Value)
@@ -239,14 +255,25 @@ public:
 		PreviousTokenWritten = WriteValueOnly(Value);
 	}
 
-	template<class FValue, typename IdentifierType>
-	void WriteValue(IdentifierType&& Identifier, FValue Value)
+	// Special case for bit fields
+	template<typename IdentifierType>
+	void WriteValue(IdentifierType&& Identifier, uint8 Value)
 	{
 		check( Stack.Top() == EJson::Object );
 		WriteIdentifier(Forward<IdentifierType>(Identifier));
 
 		PrintPolicy::WriteSpace(Stream);
-		PreviousTokenWritten = WriteValueOnly(MoveTemp(Value));
+		PreviousTokenWritten = WriteValueOnly(Value);
+	}
+
+	template<class FValue, typename IdentifierType>
+	void WriteValue(IdentifierType&& Identifier, FValue&& Value)
+	{
+		check( Stack.Top() == EJson::Object );
+		WriteIdentifier(Forward<IdentifierType>(Identifier));
+
+		PrintPolicy::WriteSpace(Stream);
+		PreviousTokenWritten = WriteValueOnly(Forward<FValue>(Value));
 	}
 
 	template<class ElementType, typename IdentifierType>
@@ -368,21 +395,23 @@ protected:
 
 protected:
 
-	FORCEINLINE bool CanWriteValueWithoutIdentifier() const
+	inline bool CanWriteValueWithoutIdentifier() const
 	{
 		return Stack.Num() <= 0 || Stack.Top() == EJson::Array || PreviousTokenWritten == EJsonToken::Identifier;
 	}
 
-	FORCEINLINE bool CanWriteObjectWithoutIdentifier() const
+	inline bool CanWriteObjectWithoutIdentifier() const
 	{
 		return Stack.Num() <= 0 || Stack.Top() == EJson::Array || PreviousTokenWritten == EJsonToken::Identifier || PreviousTokenWritten == EJsonToken::Colon;
 	}
 
-	FORCEINLINE void WriteCommaIfNeeded()
+	inline void WriteCommaIfNeeded()
 	{
-		if ( PreviousTokenWritten != EJsonToken::CurlyOpen && PreviousTokenWritten != EJsonToken::SquareOpen && PreviousTokenWritten != EJsonToken::Identifier && PreviousTokenWritten != EJsonToken::None)
+		if ( PreviousTokenWritten != EJsonToken::CurlyOpen && PreviousTokenWritten != EJsonToken::SquareOpen && PreviousTokenWritten != EJsonToken::Identifier && PreviousTokenWritten != EJsonToken::Comma && PreviousTokenWritten != EJsonToken::None)
 		{
 			PrintPolicy::WriteChar(Stream, CharType(','));
+
+			PreviousTokenWritten = EJsonToken::Comma;
 		}
 	}
 
@@ -395,6 +424,8 @@ protected:
 		PrintPolicy::WriteTabs(Stream, IndentLevel);
 		WriteStringValue(TStringView<InCharType>(Identifier));
 		PrintPolicy::WriteChar(Stream, CharType(':'));
+
+		PreviousTokenWritten = EJsonToken::Identifier;
 	}
 	
 	template <typename InCharType>
@@ -406,6 +437,8 @@ protected:
 		PrintPolicy::WriteTabs(Stream, IndentLevel);
 		WriteStringValue(Identifier);
 		PrintPolicy::WriteChar(Stream, CharType(':'));
+
+		PreviousTokenWritten = EJsonToken::Identifier;
 	}
 
 	void WriteIdentifier(const FText& Identifier)
@@ -413,7 +446,7 @@ protected:
 		WriteIdentifier(Identifier.ToString()); // Does not copy
 	}
 
-	FORCEINLINE void WriteIdentifier(const FString& Identifier)
+	inline void WriteIdentifier(const FString& Identifier)
 	{
 		WriteCommaIfNeeded();
 		PrintPolicy::WriteLineTerminator(Stream);
@@ -421,21 +454,23 @@ protected:
 		PrintPolicy::WriteTabs(Stream, IndentLevel);
 		WriteStringValue(FStringView(Identifier));
 		PrintPolicy::WriteChar(Stream, CharType(':'));
+
+		PreviousTokenWritten = EJsonToken::Identifier;
 	}
 
-	FORCEINLINE EJsonToken WriteValueOnly(bool Value)
+	inline EJsonToken WriteValueOnly(bool Value)
 	{
 		PrintPolicy::WriteString(Stream, Value ? TEXTVIEW("true") : TEXTVIEW("false"));
 		return Value ? EJsonToken::True : EJsonToken::False;
 	}
 
-	FORCEINLINE EJsonToken WriteValueOnly(float Value)
+	inline EJsonToken WriteValueOnly(float Value)
 	{
 		PrintPolicy::WriteFloat(Stream, Value);
 		return EJsonToken::Number;
 	}
 
-	FORCEINLINE EJsonToken WriteValueOnly(double Value)
+	inline EJsonToken WriteValueOnly(double Value)
 	{
 		// Specify 17 significant digits, the most that can ever be useful from a double
 		// In particular, this ensures large integers are written correctly
@@ -443,50 +478,110 @@ protected:
 		return EJsonToken::Number;
 	}
 
-	FORCEINLINE EJsonToken WriteValueOnly(int32 Value)
+	inline EJsonToken WriteValueOnly(int32 Value)
 	{
 		return WriteValueOnly((int64)Value);
 	}
 
-	FORCEINLINE EJsonToken WriteValueOnly(int64 Value)
+	inline EJsonToken WriteValueOnly(int64 Value)
 	{
 		PrintPolicy::WriteString(Stream, WriteToString<32>(Value));
 		return EJsonToken::Number;
 	}
 
-	FORCEINLINE EJsonToken WriteValueOnly(uint32 Value)
+	// Special case for bit fields
+	inline EJsonToken WriteValueOnly(uint8 Value)
 	{
 		return WriteValueOnly((uint64)Value);
 	}
 
-	FORCEINLINE EJsonToken WriteValueOnly(uint64 Value)
+	inline EJsonToken WriteValueOnly(uint32 Value)
+	{
+		return WriteValueOnly((uint64)Value);
+	}
+
+	inline EJsonToken WriteValueOnly(uint64 Value)
 	{
 		PrintPolicy::WriteString(Stream, WriteToString<32>(Value));
 		return EJsonToken::Number;
 	}
 
-	FORCEINLINE EJsonToken WriteValueOnly(TYPE_OF_NULLPTR)
+	inline EJsonToken WriteValueOnly(TYPE_OF_NULLPTR)
 	{
 		PrintPolicy::WriteString(Stream, TEXTVIEW("null"));
 		return EJsonToken::Null;
 	}
 
-	FORCEINLINE EJsonToken WriteValueOnly(const TCHAR* Value)
+	inline EJsonToken WriteValueOnly(const TCHAR* Value)
 	{
 		WriteStringValue(FStringView(Value));
 		return EJsonToken::String;
 	}
 
-	FORCEINLINE EJsonToken WriteValueOnly(FStringView Value)
+	inline EJsonToken WriteValueOnly(FStringView Value)
 	{
 		WriteStringValue(Value);
 		return EJsonToken::String;
 	}
 
-	FORCEINLINE EJsonToken WriteValueOnly(FUtf8StringView Value)
+	inline EJsonToken WriteValueOnly(FUtf8StringView Value)
 	{
 		WriteStringValue(Value);
 		return EJsonToken::String;
+	}
+
+	template<typename ValueType>
+	EJsonToken WriteValueOnly(TSharedRef<ValueType> ValueRef)
+	{
+		return WriteValueOnly(*ValueRef);
+	}
+
+	template<typename ValueType>
+	EJsonToken WriteValueOnly(TSharedPtr<ValueType> ValuePtr)
+	{
+		if(ValuePtr.IsValid())
+		{
+			return WriteValueOnly(*ValuePtr);
+		}
+		else
+		{
+			return WriteValueOnly(nullptr);
+		}
+	}
+
+	template<typename... ValueTypes>
+	EJsonToken WriteValueOnly(const TVariant<ValueTypes...>& Variant)
+	{
+		return Visit([this](const auto& Value)
+			{
+				return WriteValueOnly(Value);
+			}, Variant);
+	}
+
+	template<typename MapIdentifierType, typename MapElementType>
+	EJsonToken WriteValueOnly(const TMap<MapIdentifierType, MapElementType>& Map)
+	{
+		WriteObjectStart();
+		for (const TPair<MapIdentifierType, MapElementType>& Element : Map)
+		{
+			WriteValue(Element.Key, Element.Value);
+		}
+		WriteObjectEnd();
+
+		return PreviousTokenWritten;
+	}
+
+	template<typename ArrayElementType>
+	EJsonToken WriteValueOnly(const TArray<ArrayElementType>& Array)
+	{
+		WriteArrayStart();
+		for (int Idx = 0; Idx < Array.Num(); Idx++)
+		{
+			WriteValue(Array[Idx]);
+		}
+		WriteArrayEnd();
+
+		return PreviousTokenWritten;
 	}
 
 	virtual void WriteStringValue(FAnsiStringView String)

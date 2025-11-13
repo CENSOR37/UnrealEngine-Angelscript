@@ -28,8 +28,6 @@
 #include "Sections/MovieSceneAudioSection.h"
 #include "Compilation/MovieSceneCompiledDataManager.h"
 #include "SubtitleManager.h"
-#include "SequencerMeshTrail.h"
-#include "SequencerKeyActor.h"
 #include "EditorWorldExtension.h"
 #include "ViewportWorldInteraction.h"
 #include "SSequencer.h"
@@ -53,11 +51,6 @@
 #include "SequencerSelectabilityTool.h"
 
 const FEditorModeID FSequencerEdMode::EM_SequencerMode(TEXT("EM_SequencerMode"));
-
-static TAutoConsoleVariable<bool> CVarDrawMeshTrails(
-	TEXT("Sequencer.DrawMeshTrails"),
-	true,
-	TEXT("Toggle to show or hide Level Sequence VR Editor trails"));
 
 //DEPRECRATED
 TAutoConsoleVariable<bool> CVarUseOldSequencerMotionTrails(
@@ -199,32 +192,24 @@ FSequencerEdMode::FSequencerEdMode()
 	Tools.Add(SelectabilityTool.Get());
 	SetCurrentTool(DefaultTool.Get());
 
-	bDrawMeshTrails = CVarDrawMeshTrails->GetBool();
-	CVarDrawMeshTrails.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate::CreateLambda([this](IConsoleVariable* Var) 
-	{
-		bDrawMeshTrails = Var->GetBool();
-	}));
-
 	AudioTexture = LoadObject<UTexture2D>(NULL, TEXT("/Engine/EditorResources/AudioIcons/S_AudioComponent.S_AudioComponent"));
 	check(AudioTexture);
 }
 
 FSequencerEdMode::~FSequencerEdMode()
 {
-	CVarDrawMeshTrails.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate());
 }
 
 void FSequencerEdMode::Enter()
 {
-	bIsTracking = false;;
+	bIsTracking = false;
+	NextPlayerStatus = EMovieScenePlayerStatus::Stopped;
 	StartXValue.Reset();
 	FEdMode::Enter();
 }
 
 void FSequencerEdMode::Exit()
 {
-	CleanUpMeshTrails();
-
 	Sequencers.Reset();
 
 	FEdMode::Exit();
@@ -339,6 +324,8 @@ bool FSequencerEdMode::StartTracking(FEditorViewportClient* InViewportClient, FV
 		}
 		if (ActiveSequencer.IsValid())
 		{
+			NextPlayerStatus = (ActiveSequencer->GetPlaybackStatus() == EMovieScenePlayerStatus::Playing) ?EMovieScenePlayerStatus::Playing :
+				EMovieScenePlayerStatus::Stopped;
 			ActiveSequencer->SetPlaybackStatus(EMovieScenePlayerStatus::Scrubbing);
 			ActiveSequencer->OnBeginScrubbingEvent().Broadcast();
 		}
@@ -422,6 +409,7 @@ bool FSequencerEdMode::ProcessCapturedMouseMoves(FEditorViewportClient* InViewpo
 {
 	const TSharedPtr<ISequencer> ActiveSequencer = GetFirstActiveSequencer();
 	const bool bTimeChange = IsPressingMoveTimeSlider(InViewport);
+
 	if (CapturedMouseMoves.Num() > 0)
 	{
 		if (ActiveSequencer.IsValid())
@@ -458,6 +446,8 @@ bool FSequencerEdMode::ProcessCapturedMouseMoves(FEditorViewportClient* InViewpo
 					}
 					if (bIsTracking == false)
 					{
+						NextPlayerStatus = (ActiveSequencer->GetPlaybackStatus() == EMovieScenePlayerStatus::Playing) ?  EMovieScenePlayerStatus::Playing :
+							EMovieScenePlayerStatus::Stopped;
 						ActiveSequencer->SetPlaybackStatus(EMovieScenePlayerStatus::Scrubbing);
 						ActiveSequencer->OnBeginScrubbingEvent().Broadcast();
 						bIsTracking = true;
@@ -467,7 +457,7 @@ bool FSequencerEdMode::ProcessCapturedMouseMoves(FEditorViewportClient* InViewpo
 			else if(bIsTracking)
 			{
 				bIsTracking = false;
-				ActiveSequencer->SetPlaybackStatus(EMovieScenePlayerStatus::Stopped);
+				ActiveSequencer->SetPlaybackStatus(NextPlayerStatus);
 				ActiveSequencer->OnEndScrubbingEvent().Broadcast();
 				StartXValue.Reset();
 			}
@@ -484,7 +474,7 @@ bool FSequencerEdMode::ProcessCapturedMouseMoves(FEditorViewportClient* InViewpo
 		if (ActiveSequencer.IsValid())
 		{
 			bIsTracking = false;
-			ActiveSequencer->SetPlaybackStatus(EMovieScenePlayerStatus::Stopped);
+			ActiveSequencer->SetPlaybackStatus(NextPlayerStatus);
 			ActiveSequencer->OnEndScrubbingEvent().Broadcast();
 			StartXValue.Reset();
 		}
@@ -552,7 +542,12 @@ void FSequencerEdMode::Render(const FSceneView* View, FViewport* Viewport, FPrim
 {
 	FEdMode::Render(View, Viewport, PDI);
 
-	DragToolHandler.Render3DDragTool(View, PDI);
+	const FViewportClient* ViewportClient = Viewport ? Viewport->GetClient() : nullptr;
+	const FViewportClient* FocusedViewportClient = Owner ? Owner->GetFocusedViewportClient() : nullptr;
+	if (ViewportClient && ViewportClient == FocusedViewportClient)
+	{
+		DragToolHandler.Render3DDragTool(View, PDI);
+	}
 
 #if WITH_EDITORONLY_DATA
 	if (PDI)
@@ -565,12 +560,6 @@ void FSequencerEdMode::Render(const FSceneView* View, FViewport* Viewport, FPrim
 	{
 		DrawTracks3D(PDI);
 	}
-	// Draw mesh trails (doesn't use the PDI)
-	else if (bDrawMeshTrails)
-	{
-		PDI = nullptr;
-		DrawTracks3D(PDI);
-	}
 #endif
 }
 
@@ -578,33 +567,31 @@ void FSequencerEdMode::DrawHUD(FEditorViewportClient* ViewportClient, FViewport*
 {
 	FEdMode::DrawHUD(ViewportClient,Viewport,View,Canvas);
 
-	DragToolHandler.RenderDragTool(View, Canvas);
-
-	if( ViewportClient->AllowsCinematicControl() )
+	if (ViewportClient)
 	{
-		// Get the size of the viewport
-		const int32 SizeX = Viewport->GetSizeXY().X;
-		const int32 SizeY = Viewport->GetSizeXY().Y;
+		const FViewportClient* FocusedViewportClient = Owner ? Owner->GetFocusedViewportClient() : nullptr;
+		if (ViewportClient == FocusedViewportClient)
+		{
+			DragToolHandler.RenderDragTool(View, Canvas);
+		}
 
-		// Draw subtitles (toggle is handled internally)
-		FVector2D MinPos(0.f, 0.f);
-		FVector2D MaxPos(1.f, .9f);
-		FIntRect SubtitleRegion(FMath::TruncToInt(SizeX * MinPos.X), FMath::TruncToInt(SizeY * MinPos.Y), FMath::TruncToInt(SizeX * MaxPos.X), FMath::TruncToInt(SizeY * MaxPos.Y));
-		FSubtitleManager::GetSubtitleManager()->DisplaySubtitles( Canvas, SubtitleRegion, ViewportClient->GetWorld()->GetAudioTimeSeconds() );
+		if ( ViewportClient->AllowsCinematicControl() )
+		{
+			// Get the size of the viewport
+			const int32 SizeX = Viewport->GetSizeXY().X;
+			const int32 SizeY = Viewport->GetSizeXY().Y;
+
+			// Draw subtitles (toggle is handled internally)
+			FVector2D MinPos(0.f, 0.f);
+			FVector2D MaxPos(1.f, .9f);
+			FIntRect SubtitleRegion(FMath::TruncToInt(SizeX * MinPos.X), FMath::TruncToInt(SizeY * MinPos.Y), FMath::TruncToInt(SizeX * MaxPos.X), FMath::TruncToInt(SizeY * MaxPos.Y));
+			FSubtitleManager::GetSubtitleManager()->DisplaySubtitles( Canvas, SubtitleRegion, ViewportClient->GetWorld()->GetAudioTimeSeconds() );
+		}
 	}
 
 	if (SelectabilityTool->IsSelectionLimited())
 	{
 		SelectabilityTool->DrawHUD(ViewportClient, Viewport, View, Canvas);
-	}
-}
-
-void FSequencerEdMode::AddReferencedObjects(FReferenceCollector& Collector)
-{
-	for (FMeshTrailData& MeshTrail : MeshTrails)
-	{
-		Collector.AddReferencedObject(MeshTrail.Track);
-		Collector.AddReferencedObject(MeshTrail.Trail);
 	}
 }
 
@@ -666,50 +653,6 @@ void FSequencerEdMode::OnKeySelected(FViewport* Viewport, HMovieSceneKeyProxy* K
 	}
 }
 
-void FSequencerEdMode::DrawMeshTransformTrailFromKey(const class ASequencerKeyActor* KeyActor)
-{
-	ASequencerMeshTrail* Trail = Cast<ASequencerMeshTrail>(KeyActor->GetOwner());
-	if(Trail != nullptr)
-	{
-		FMeshTrailData* TrailPtr = MeshTrails.FindByPredicate([Trail](const FMeshTrailData InTrail)
-		{
-			return Trail == InTrail.Trail;
-		});
-		if(TrailPtr != nullptr)
-		{
-			// From the key, get the mesh trail, and then the track associated with that mesh trail
-			UMovieScene3DTransformTrack* Track = TrailPtr->Track;
-			// Draw a mesh trail for the key's associated actor
-			TArray<TWeakObjectPtr<UObject>> KeyObjects;
-			AActor* TrailActor = KeyActor->GetAssociatedActor();
-			KeyObjects.Add(TrailActor);
-			FPrimitiveDrawInterface* PDI = nullptr;
-
-			for (TWeakPtr<ISequencer> WeakSequencer : Sequencers)
-			{
-				TSharedPtr<ISequencer> Sequencer = WeakSequencer.Pin();
-				if (Sequencer.IsValid())
-				{
-					DrawTransformTrack(Sequencer, PDI, Track, KeyObjects, true);
-				}
-			}
-		}
-	}
-}
-
-void FSequencerEdMode::CleanUpMeshTrails()
-{
-	// Clean up any existing trails
-	for (FMeshTrailData& MeshTrail : MeshTrails)
-	{
-		if (MeshTrail.Trail)
-		{
-			MeshTrail.Trail->Cleanup();
-		}
-	}
-	MeshTrails.Empty();
-}
-
 void FSequencerEdMode::DrawTransformTrack(const TSharedPtr<ISequencer>& Sequencer, FPrimitiveDrawInterface* PDI,
 											UMovieScene3DTransformTrack* TransformTrack, TArrayView<const TWeakObjectPtr<>> BoundObjects, const bool bIsSelected)
 {
@@ -717,20 +660,6 @@ void FSequencerEdMode::DrawTransformTrack(const TSharedPtr<ISequencer>& Sequence
 	using namespace UE::Sequencer;
 
 	const bool bHitTesting = PDI && PDI->IsHitTesting();
-
-	ASequencerMeshTrail* TrailActor = nullptr;
-	// Get the Trail Actor associated with this track if we are drawing mesh trails
-	if (bDrawMeshTrails)
-	{
-		FMeshTrailData* TrailPtr = MeshTrails.FindByPredicate([TransformTrack](const FMeshTrailData InTrail)
-		{
-			return InTrail.Track == TransformTrack;
-		});
-		if (TrailPtr != nullptr)
-		{
-			TrailActor = TrailPtr->Trail;
-		}
-	}
 
 	bool bShowTrajectory = TransformTrack->GetAllSections().ContainsByPredicate(
 		[bIsSelected](UMovieSceneSection* Section)
@@ -817,14 +746,6 @@ void FSequencerEdMode::DrawTransformTrack(const TSharedPtr<ISequencer>& Sequence
 						{
 							PDI->DrawLine(StartPosition, EndTransform.GetTranslation(), TrackColor, SDPG_Foreground);
 						}
-						else if (TrailActor)
-						{
-							FTransform FrameTransform = EndTransform;
-							FrameTransform.SetScale3D(FVector(3.0f));
-
-							FFrameTime FrameTime = TrackTransforms.Times[TransformIndex];
-							TrailActor->AddFrameMeshComponent(FrameTime / TickResolution, FrameTransform);
-						}
 
 						StartPosition = EndTransform.GetTranslation();
 					}
@@ -864,22 +785,6 @@ void FSequencerEdMode::DrawTransformTrack(const TSharedPtr<ISequencer>& Sequence
 					PDI->SetHitProxy(nullptr);
 				}
 			}
-			else if (TrailActor != nullptr)
-			{
-				AllSectionsScratch.Reset();
-				for (const FTrajectoryKey::FData& Value : ThisKey.KeyData)
-				{
-					UMovieScene3DTransformSection* Section = Value.Section.Get();
-					if (Section && !AllSectionsScratch.Contains(Section))
-					{
-						FTransform MeshTransform = ThisTransform;
-						MeshTransform.SetScale3D(FVector(3.0f));
-
-						TrailActor->AddKeyMeshActor(ThisKey.Time / TickResolution, MeshTransform, Section);
-						AllSectionsScratch.Add(Section);
-					}
-				}
-			}
 		}
 	}
 }
@@ -910,6 +815,12 @@ void FSequencerEdMode::DrawTracks3D(FPrimitiveDrawInterface* PDI)
 			continue;
 		}
 
+		const UMovieScene* MovieScene = Sequence->GetMovieScene();
+		if (!MovieScene)
+		{
+			continue;
+		}
+
 		// Gather a map of object bindings to their implict selection state
 		TMap<const FMovieSceneBinding*, bool> ObjectBindingNodesSelectionMap;
 
@@ -918,7 +829,7 @@ void FSequencerEdMode::DrawTracks3D(FPrimitiveDrawInterface* PDI)
 
 		const FSequencerSelection& Selection = *Sequencer->GetViewModel()->GetSelection();
 		const TSharedRef<FSequencerNodeTree>& NodeTree = Sequencer->GetNodeTree();
-		for (const FMovieSceneBinding& Binding : Sequence->GetMovieScene()->GetBindings())
+		for (const FMovieSceneBinding& Binding : MovieScene->GetBindings())
 		{
 			TSharedPtr<FObjectBindingModel> ObjectBindingNode = ObjectStorage->FindModelForObjectBinding(Binding.GetObjectGuid());
 			if (!ObjectBindingNode)
@@ -962,22 +873,6 @@ void FSequencerEdMode::DrawTracks3D(FPrimitiveDrawInterface* PDI)
 				if (!TransformTrack)
 				{
 					continue;
-				}
-
-				// Ensure that we've got a mesh trail for this track
-				if (bDrawMeshTrails)
-				{
-					const bool bHasMeshTrail = Algo::FindBy(MeshTrails, TransformTrack, &FMeshTrailData::Track) != nullptr;
-					if (!bHasMeshTrail)
-					{
-						UViewportWorldInteraction* WorldInteraction = Cast<UViewportWorldInteraction>( GEditor->GetEditorWorldExtensionsManager()->GetEditorWorldExtensions( GetWorld() )->FindExtension( UViewportWorldInteraction::StaticClass() ) );
-						if( WorldInteraction != nullptr )
-						{
-							ASequencerMeshTrail* TrailActor = WorldInteraction->SpawnTransientSceneActor<ASequencerMeshTrail>(TEXT("SequencerMeshTrail"), true);
-							FMeshTrailData MeshTrail = FMeshTrailData(TransformTrack, TrailActor);
-							MeshTrails.Add(MeshTrail);
-						}
-					}
 				}
 
 				const bool bIsSelected = Pair.Value;

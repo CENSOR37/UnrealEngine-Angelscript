@@ -8,16 +8,15 @@
 
 #include "CoreMinimal.h"
 #include "VulkanConfiguration.h"
-#include "VulkanBarriers.h"
+#include "VulkanThirdParty.h"
 
 class FVulkanDevice;
 class FVulkanCommandBufferPool;
 class FVulkanContextCommon;
-class FVulkanRenderTargetLayout;
 class FVulkanQueue;
-class FVulkanDescriptorPoolSetContainer;
 class FVulkanQueryPool;
 struct FVulkanBeginRenderPassInfo;
+struct FGfxPipelineDesc;
 
 namespace VulkanRHI
 {
@@ -28,7 +27,15 @@ namespace VulkanRHI
 enum class EVulkanCommandBufferType : uint8
 {
 	Primary,
+
+	// Secondary command buffer with an inherited render pass that will get executed from a primary cmd buffer
+	// Used for parallel contexts without dynamic rendering
 	Secondary,
+
+	// Primary command buffer that suspend/resume the current renderpass 
+	// Used for parallel contexts with dynamic rendering
+	Parallel,
+
 	Count
 };
 
@@ -81,8 +88,8 @@ public:
 
 	void SetSubmitted();
 
-	void Begin(FVulkanQueryPool* QueryPool, VkRenderPass RenderPassHandle);
-	void End(FVulkanQueryPool* QueryPool);
+	void Begin(FVulkanQueryPool* OptionalQueryPool, VkRenderPass RenderPassHandle);
+	void End(FVulkanQueryPool* OptionalQueryPool);
 
 	enum class EState : uint8
 	{
@@ -99,11 +106,16 @@ public:
 	TArray<VkRect2D, TInlineAllocator<2>> CurrentScissors;
 	uint32 CurrentStencilRef = 0;
 	EState State = EState::NotAllocated;
-	uint8 bNeedsDynamicStateSet			: 1 = 1;
+
+	FGfxPipelineDesc* LastDynamicStateUpdate = nullptr;
+
+	uint8 bNeedsFullDynamicStateUpdate	: 1 = 1;
 	uint8 bHasPipeline					: 1 = 0;
 	uint8 bHasViewport					: 1 = 0;
 	uint8 bHasScissor					: 1 = 0;
 	uint8 bHasStencilRef				: 1 = 0;
+
+	uint8 CurrentMultiViewCount = 0;
 
 	// Every secondary command buffer executed from this one with tied lifetimes
 	TArray<FVulkanCommandBuffer*> ExecutedSecondaryCommandBuffers;
@@ -112,14 +124,16 @@ public:
 	void BeginRenderPass(const FVulkanBeginRenderPassInfo& BeginRenderPassInfo, const VkClearValue* AttachmentClearValues);
 	void EndRenderPass();
 
+	// Begin/End calls for when using VK_KHR_dynamic_rendering
+	void BeginDynamicRendering(const VkRenderingInfo& RenderingInfo);
+	void EndDynamicRendering();
+
+	// Flags used with the last dynamic rendering pass
+	VkRenderingFlags LastDynamicRenderingFlags = 0;
+
 	// Split barriers
 	void BeginSplitBarrier(VkEvent BarrierEvent, const VkDependencyInfo& DependencyInfo);
 	void EndSplitBarrier(VkEvent BarrierEvent, const VkDependencyInfo& DependencyInfo);
-
-	//#todo-rco: Hide this
-	FVulkanDescriptorPoolSetContainer* CurrentDescriptorPoolSetContainer = nullptr;
-
-	bool AcquirePoolSetAndDescriptorsIfNeeded(const class FVulkanDescriptorSetsLayout& Layout, bool bNeedDescriptors, VkDescriptorSet* OutDescriptors);
 
 #if RHI_NEW_GPU_PROFILER
 	template <typename TEventType, typename... TArgs>
@@ -171,8 +185,6 @@ private:
 
 	TArray<VkEvent> EndedBarrierEvents;
 
-	void AcquirePoolSetContainer();
-
 	void AllocMemory();
 	void FreeMemory();
 
@@ -183,10 +195,6 @@ private:
 	uint64 StartTimestamp = 0;
 	uint64 EndTimestamp = 0;
 #endif
-
-public:
-	//#todo-rco: Hide this
-	TMap<uint32, class FVulkanTypedDescriptorPoolSet*> TypedDescriptorPoolSets;
 
 	friend class FVulkanDynamicRHI;
 	friend FVulkanContextCommon;

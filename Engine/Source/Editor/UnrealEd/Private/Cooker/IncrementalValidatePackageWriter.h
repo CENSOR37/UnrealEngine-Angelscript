@@ -4,7 +4,6 @@
 
 #include "DiffPackageWriter.h"
 
-class UCookOnTheFlyServer;
 class FIncrementalValidateMPCollector; 
 namespace UE::Cook { struct FWorkerId; }
 
@@ -45,16 +44,16 @@ public:
 	// ICookedPackageWriter
 	virtual FCookCapabilities GetCookCapabilities() const override;
 	virtual void Initialize(const FCookInfo& CookInfo) override;
-	virtual void UpdatePackageModificationStatus(FName PackageName, bool bIncrementallyUnmodified,
-		bool& bInOutShouldIncrementallySkip) override;
+	virtual void UpdatePackageModifiedStatus(FUpdatePackageModifiedStatusContext& Context) override;
 	virtual void BeginCook(const FCookInfo& Info) override;
 	virtual void EndCook(const FCookInfo& Info) override;
 	virtual void UpdateSaveArguments(FSavePackageArgs& SaveArgs) override;
 	virtual bool IsAnotherSaveNeeded(FSavePackageResultStruct& PreviousResult, FSavePackageArgs& SaveArgs) override;
 
-protected:
-	enum class EPackageStatus : uint8;
+	// FIncrementalValidatePackageWriter-specific public functions
+	bool IsReadOnly() const;
 
+protected:
 	enum class ESaveAction : uint8
 	{
 		CheckForDiffs,
@@ -71,7 +70,8 @@ protected:
 		DeclaredUnmodified_FoundModified_FalsePositive,
 		DeclaredUnmodified_FoundModified_OnIgnoreList,
 		DeclaredUnmodified_NotYetProcessed,
-		DeclaredModified_WillNotVerify,
+		DeclaredModified_WillNotVerify_NotCooked,
+		DeclaredModified_WillNotVerify_Cooked,
 		Count
 	};
 
@@ -125,7 +125,6 @@ protected:
 	TMap<FTopLevelAssetPath, TMap<EPackageStatus, TArray<FName>>> ClassStatusSummary; // Only populated on director
 	TSet<FName> PackageIgnoreList;
 	FString MetadataPath;
-	UCookOnTheFlyServer& COTFS;
 	int32 LoggingSoftMaximum = -1;
 	EPhase Phase = EPhase::AllInOnePhase;
 	ESaveAction SaveAction = ESaveAction::IgnoreResults;

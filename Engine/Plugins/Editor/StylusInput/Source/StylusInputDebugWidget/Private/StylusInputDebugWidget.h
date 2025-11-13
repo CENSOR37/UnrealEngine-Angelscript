@@ -62,6 +62,8 @@ namespace UE::StylusInput::DebugWidget
 
 		void Construct(const FArguments& Args);
 
+		void NotifyWidgetRelocated();
+
 	private:
 		void AcquireStylusInput();
 		void ReleaseStylusInput();
@@ -74,12 +76,17 @@ namespace UE::StylusInput::DebugWidget
 		void OnPacket(const FStylusInputPacket& Packet);
 		void OnDebugEvent(const FString& Message);
 
+		TSharedRef<SWidget> GetInterfaceMenu();
+		void SetInterface(FName InInterface);
+		FName Interface;
+
 		TSharedRef<SWidget> GetEventHandlerThreadMenu();
 		void SetEventHandlerThread(EEventHandlerThread InEventHandlerThread);
 		EEventHandlerThread EventHandlerThread = EEventHandlerThread::OnGameThread;
 
 		IStylusInputInstance* StylusInput = nullptr;
 		TUniquePtr<IStylusInputEventHandler> EventHandler;
+		TWeakPtr<SWindow> StylusInputWindow;
 
 		TSharedPtr<SStylusInputDebugPaintWidget> PaintWidget;
 

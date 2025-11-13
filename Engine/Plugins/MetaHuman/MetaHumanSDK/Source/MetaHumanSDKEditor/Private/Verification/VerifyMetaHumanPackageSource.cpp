@@ -7,11 +7,15 @@
 
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Containers/Queue.h"
+#include "Engine/Texture.h"
 #include "HAL/FileManager.h"
+#include "Materials/Material.h"
 #include "Misc/Paths.h"
 #include "Misc/RuntimeErrors.h"
 #include "UObject/Package.h"
 #include "Verification/MetaHumanCharacterVerification.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(VerifyMetaHumanPackageSource)
 
 #define LOCTEXT_NAMESPACE "VerifyMetaHumanPackageSource"
 
@@ -48,7 +52,10 @@ static EDependencyState IsDependencyAllowed(FString Dependency, TArray<FString> 
 		"/Script/DataflowEngine",
 		"/Script/IKRig",
 		"/Script/IKRigDeveloper",
+		"/Script/InterchangeCore",
 		"/Script/InterchangeEngine",
+		"/Script/InterchangeImport",
+		"/Script/InterchangePipelines",
 		"/Script/LiveLink",
 		"/Script/LiveLinkAnimationCore",
 		"/Script/LiveLinkGraphNode",
@@ -145,7 +152,7 @@ static FString StripPrefix(const FString& BaseName)
 	return BaseName;
 }
 
-void UVerifyMetaHumanPackageSource::Verify_Implementation(const UObject* ToVerify, UMetaHumanAssetReport* Report, const FMetaHumansVerificationOptions& Options) const
+void UVerifyMetaHumanPackageSource::Verify_Implementation(const UObject* ToVerify, UMetaHumanAssetReport* Report, const FMetaHumanVerificationOptions& Options) const
 {
 	if (!ensureAsRuntimeWarning(ToVerify) || !ensureAsRuntimeWarning(Report))
 	{
@@ -164,17 +171,10 @@ void UVerifyMetaHumanPackageSource::Verify_Implementation(const UObject* ToVerif
 
 	if (UMetaHumanAssetManager::IsAssetOfType(ThisPackage, EMetaHumanAssetType::CharacterAssembly))
 	{
-		// check we have e.g. Characters/Ada/Ada
 		FString NewRootPath = FPaths::GetPath(RootPath);
-		if (FPaths::GetBaseFilename(NewRootPath) != FPaths::GetBaseFilename(RootPath))
-		{
-			Args.Add(TEXT("NewRootPath"), FText::FromString(NewRootPath));
-			Args.Add(TEXT("RootPath"), FText::FromString(RootPath));
-			Report->AddError({FText::Format(LOCTEXT("CharacterMainAssetPathIncorrect", "The Asset {AssetName} is in the folder \"{NewRootPath}\\{RootPath}\" when it should either be in \"{RootPath}\\{RootPath}\" or \"{NewRootPath}\\{NewRootPath}\""), Args), ToVerify});
-		}
 		AssetGroupName = StripPrefix(FPaths::GetBaseFilename(RootPackage->GetName()));
 		RootPath = NewRootPath; // Go up one in the hierarchy for MetaHumans
-		ExpectedName = ExpectedName / "BP_" + ExpectedName;
+		ExpectedName = "BP_" + FPaths::GetBaseFilename(RootPath);
 		AllowedDependenciesPaths = {RootPath / AssetGroupName, {RootPath / "Common"}};
 	}
 	else
@@ -208,16 +208,9 @@ void UVerifyMetaHumanPackageSource::Verify_Implementation(const UObject* ToVerif
 		FName WardrobeItemPackage = UMetaHumanAssetManager::GetWardrobeItemPackage(ThisPackage);
 		if (!WardrobeItemPackage.IsNone())
 		{
-			UObject* WardrobeItemObject = GetMainObjectFromPackageName(WardrobeItemPackage);
-			if (WardrobeItemObject && UE::MetaHuman::FMetaHumanCharacterVerification::Get().IsWardrobeItem(WardrobeItemObject))
-			{
-				ToProcess.Enqueue(WardrobeItemPackage);
-				Seen.Add(WardrobeItemPackage);
-			}
-			else
-			{
-				Report->AddError({FText::Format(LOCTEXT("NotAWardrobeItem", "The File {AdditionalFileName} is not a valid wardrobe item."), Args), ToVerify});
-			}
+			// Simply accept the first WI found as part of the potential package. Validity tests are carried out in the package-specific verification so are not required here.
+			ToProcess.Enqueue(WardrobeItemPackage);
+			Seen.Add(WardrobeItemPackage);
 		}
 	}
 
@@ -233,6 +226,7 @@ void UVerifyMetaHumanPackageSource::Verify_Implementation(const UObject* ToVerif
 				// Check that all referenced packages are included in the allowed folders
 				Args.Add(TEXT("SourceName"), FText::FromName(ThisPackage));
 				Args.Add(TEXT("DependencyName"), FText::FromName(Dependency));
+				Args.Add(TEXT("ShortDependencyName"), FText::FromString(FPaths::GetCleanFilename(Dependency.ToString())));
 				EDependencyState AllowState = IsDependencyAllowed(Dependency.ToString(), AllowedDependenciesPaths);
 				if (AllowState == EDependencyState::Forbidden)
 				{
@@ -251,6 +245,42 @@ void UVerifyMetaHumanPackageSource::Verify_Implementation(const UObject* ToVerif
 						{
 							Args.Add(TEXT("DependencyFileName"), FText::FromString(DependencyFilename));
 							Report->AddError({FText::Format(LOCTEXT("DependencyOnMissingAsset", "The Asset {SourceName} is attempting to reference {DependencyName} which does not seem to be a file on disk ({DependencyFileName} is missing)."), Args), ToVerify});
+						}
+
+						// Check for any asset types that need warning about amongst the dependencies
+						TArray<FAssetData> PackagedAssets;
+						AssetRegistry.GetAssetsByPackageName(Dependency, PackagedAssets);
+						for (const FAssetData& AssetData : PackagedAssets)
+						{
+							if (const UClass* AssetClass = AssetData.GetClass())
+							{
+								if (AssetClass->IsChildOf<UTexture>())
+								{
+									if (UTexture* Texture = Cast<UTexture>(AssetData.GetAsset()))
+									{
+										// Ignore the default placeholder textures in Assemblies
+										if (Texture->VirtualTextureStreaming && !AssetData.GetObjectPathString().Contains(TEXT("/Common/Lookdev_UHM/Common/Textures/Placeholders/")))
+										{
+											// Count all textures using VT
+											Report->AddWarning({FText::Format(LOCTEXT("ItemUsesVirtualTexturesWarning", "The Texture {ShortDependencyName} uses Virtual Texture Streaming. This may not work correctly in projects which do not have Virtual Texture support enabled."), Args), Texture});
+										}
+									}
+								}
+								else if (AssetClass->IsChildOf<UMaterial>())
+								{
+									// Only need to check for Materials that are directly defined in the package. MIs that use these don't need additional warnings
+									// and MIs that use Materials from approved packages are not the package author's responsibility.
+									if (UMaterial* Material = Cast<UMaterial>(AssetData.GetAsset()))
+									{
+										const UMaterialEditorOnlyData* EditorOnlyData = Material->GetEditorOnlyData();
+										if (EditorOnlyData && EditorOnlyData->FrontMaterial.IsConnected())
+										{
+											// Count all materials that require substrate enabled
+											Report->AddWarning({FText::Format(LOCTEXT("ItemUsesSubstrateMaterialsWarning", "The Material {ShortDependencyName} uses Substrate. This will not work correctly in projects which do not have Substrate support enabled."), Args), Material});
+										}
+									}
+								}
+							}
 						}
 					}
 

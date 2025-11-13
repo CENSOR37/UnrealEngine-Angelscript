@@ -55,7 +55,7 @@ private:
 	
 	TMap<const UObject*, const UObject*> InstanceDataObjectToOwner;
 
-	FPropertyBagRepository() = default;
+	FPropertyBagRepository();
 
 public:
 	FPropertyBagRepository(const FPropertyBagRepository &) = delete;
@@ -83,7 +83,6 @@ public:
 	 * @return				The InstanceDataObject object, UClass derived from associated unknown property tree.
 	 */
 	UObject* CreateInstanceDataObject(UObject* Owner, FArchive& Archive, int64 StartOffset, int64 EndOffset, bool bIsArchetype = false);
-	UObject* DuplicateInstanceDataObject(UObject* SourceOwner, UObject* DestOwner);
 
 	// called at the end of postload to copy data from Owner to its IDO
 	COREUOBJECT_API void PostLoadInstanceDataObject(const UObject* Owner);
@@ -98,7 +97,7 @@ public:
 	 */
 	COREUOBJECT_API void ReassociateObjects(const TMap<UObject*, UObject*>& ReplacedObjects);
 
-	static void PostEditChangeChainProperty(const UObject* Object, FPropertyChangedChainEvent& PropertyChangedEvent);
+	void PostEditChangeChainProperty(UObject* Object, const FPropertyChangedChainEvent& PropertyChangedEvent);
 
 	/**
 	 * RequiresFixup - test if InstanceDataObject properties perfectly match object instance properties. This is necessary for the object to be published in UEFN.    
@@ -122,6 +121,9 @@ public:
 	#if STATS
 	UE_INTERNAL void GatherStats(FPropertyBagRepositoryStats& Stats);
 	#endif
+
+	UE_INTERNAL void DumpIDOs(FOutputDevice& OutputDevice);
+	UE_INTERNAL void DumpPropertyBagPlaceholderTypes(FOutputDevice& OutputDevice);
 
 	// Placeholder object feature flags; external callers can query a particular subfeature to see if it's enabled.
 	// Note: These have CVar counterparts defined in the .cpp file. Add an entry there to also create a toggle switch.

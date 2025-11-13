@@ -262,9 +262,9 @@ void FMeshUtilities::CalculateTriangleTangent(const FSoftSkinVertex& VertexA, co
 									 , OutTangents, CompareThreshold);
 }
 
-void FMeshUtilities::CalcBoneVertInfos(USkeletalMesh* SkeletalMesh, TArray<FBoneVertInfo>& Infos, bool bOnlyDominant)
+void FMeshUtilities::CalcBoneVertInfos(USkeletalMesh* SkeletalMesh, TArray<FBoneVertInfo>& Infos, bool bOnlyDominant, int32 LodIndex/* = 0*/)
 {
-	FMeshUtilitiesEngine::CalcBoneVertInfos(SkeletalMesh, Infos, bOnlyDominant);
+	FMeshUtilitiesEngine::CalcBoneVertInfos(SkeletalMesh, Infos, bOnlyDominant, LodIndex);
 }
 
 // Helper function for ConvertMeshesToStaticMesh
@@ -713,7 +713,7 @@ UStaticMesh* FMeshUtilities::ConvertMeshesToStaticMesh(const TArray<UMeshCompone
 			}
 			
 			//Set the Imported version before calling the build
-			StaticMesh->ImportVersion = EImportStaticMeshVersion::LastVersion;
+			StaticMesh->SetImportVersion(EImportStaticMeshVersion::LastVersion);
 
 			// Set light map coordinate index to match DstLightmapIndex
 			StaticMesh->SetLightMapCoordinateIndex(LightMapIndex);
@@ -2796,7 +2796,7 @@ public:
 		check(Stage == EStage::Reduce);
 		check(StaticMesh != nullptr);
 
-		int32 ImportVersion = StaticMesh->ImportVersion;
+		int32 ImportVersion = StaticMesh->GetImportVersion();
 
 		// Generate per-LOD rendering data.
 		OutRenderData.AllocateLODResources(NumValidLODs);
@@ -3104,7 +3104,7 @@ void FMeshUtilities::FixupMaterialSlotNames(USkeletalMesh* SkeletalMesh) const
 bool FMeshUtilities::BuildStaticMesh(FStaticMeshRenderData& OutRenderData, UStaticMesh* StaticMesh, const FStaticMeshLODGroup& LODGroup)
 {
 	int32 LightmapUVVersion = StaticMesh->GetLightmapUVVersion();
-	int32 ImportVersion = StaticMesh->ImportVersion;
+	int32 ImportVersion = StaticMesh->GetImportVersion();
 
 	IMeshReductionManagerModule& Module = FModuleManager::Get().LoadModuleChecked<IMeshReductionManagerModule>("MeshReductionInterface");
 	FStaticMeshUtilityBuilder Builder(StaticMesh);
@@ -4018,8 +4018,8 @@ public:
 		BeginSlowTask();
 
 		// Find wedge influences.
-		TArray<int32>	WedgeInfluenceIndices; // GW-TODO: Reserve
-		TMap<uint32, uint32> VertexIndexToInfluenceIndexMap; // GW-TODO: Reserve
+		TArray<int32>	WedgeInfluenceIndices; // TODO: Reserve
+		TMap<uint32, uint32> VertexIndexToInfluenceIndexMap; // TODO: Reserve
 
 		for (uint32 LookIdx = 0; LookIdx < (uint32)BuildData.Influences.Num(); LookIdx++)
 		{

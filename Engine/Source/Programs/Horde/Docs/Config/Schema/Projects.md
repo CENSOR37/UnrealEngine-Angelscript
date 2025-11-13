@@ -64,7 +64,7 @@ Name | Description
 `fleetManagers` | [FleetManagerInfo](#fleetmanagerinfo)`[]`<br>List of fleet managers for this pool. The first strategy with a matching condition will be picked. If empty or no conditions match, a default fleet manager will be used.
 `leaseUtilizationSettings` | [LeaseUtilizationSettings](#leaseutilizationsettings)<br>Settings for lease utilization pool sizing strategy (if used)
 `jobQueueSettings` | [JobQueueSettings](#jobqueuesettings)<br>Settings for job queue pool sizing strategy (if used)
-`computeQueueAwsMetricSettings` | [ComputeQueueAwsMetricSettings](#computequeueawsmetricsettings)<br>Settings for job queue pool sizing strategy (if used)
+`computeQueueAwsMetricSettings` | [ComputeQueueAwsMetricSettings](#computequeueawsmetricsettings)<br>
 
 ## PoolColor (Enum)
 
@@ -203,7 +203,6 @@ Name | Description
 `cluster` | `string`<br>Name of the Perforce server cluster to use
 `serverAndPort` | `string`<br>The Perforce server and port (eg. perforce:1666)
 `userName` | `string`<br>User to log into Perforce with (defaults to buildmachine)
-`password` | `string`<br>Password to use to log into the workspace
 `identifier` | `string`<br>Identifier to distinguish this workspace from other workspaces. Defaults to the workspace type name.
 `stream` | `string`<br>Override for the stream to sync
 `view` | `string[]`<br>Custom view for the workspace

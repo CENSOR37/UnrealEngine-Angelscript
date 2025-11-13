@@ -18,8 +18,9 @@
 #endif
 #include "RigVMEditorModule.h"
 #include "Textures/SlateIcon.h"
-#include "RigVMBlueprint.h"
+#include "RigVMAsset.h"
 #include "PropertyPathHelpers.h"
+#include "RigVMBlueprintLegacy.h"
 #include "RigVMBlueprintUtils.h"
 #include "RigVMStringUtils.h"
 #include "RigVMCore/RigVMExecuteContext.h"
@@ -50,16 +51,15 @@ URigVMEdGraphNode::URigVMEdGraphNode()
 , CachedTitleColor(FLinearColor(0.f, 0.f, 0.f, 0.f))
 , CachedNodeColor(FLinearColor(0.f, 0.f, 0.f, 0.f))
 #if WITH_EDITOR
-, bEnableProfiling(false)
 #endif
 , CachedTemplate(nullptr)
-, MicroSeconds(0)
+, bRenameIsPending(false)
 {
 	bHasCompilerMessage = false;
 	ErrorType = (int32)EMessageSeverity::Info + 1;
 	
 #if WITH_EDITOR
-	UpdateProfilingSettings();
+	UpdateVisualSettings();
 #endif
 }
 
@@ -70,7 +70,21 @@ FText URigVMEdGraphNode::GetNodeTitle(ENodeTitleType::Type TitleType) const
 		FString SubTitle;
 		if(URigVMNode* ModelNode = GetModelNode())
 		{
-			if (const URigVMUnitNode* UnitNode = Cast<URigVMUnitNode>(ModelNode))
+			if (bCanRenameNode)
+			{
+				FString ModelNodeTitle = ModelNode->GetNodeTitleRaw();
+				if (ModelNodeTitle.IsEmpty())
+				{
+					ModelNodeTitle = ModelNode->GetName();
+					ModelNodeTitle.RemoveFromStart(TEXT("DISPATCH_"));
+					ModelNodeTitle.RemoveFromStart(TEXT("RigVMFunction_"));
+					ModelNodeTitle.RemoveFromStart(TEXT("RigVMDispatch_"));
+				}
+				NodeTitle = FText::FromString(ModelNodeTitle);
+				SubTitle = ModelNode->GetNodeSubTitle();
+			}
+
+			else if (const URigVMUnitNode* UnitNode = Cast<URigVMUnitNode>(ModelNode))
 			{
 				const UScriptStruct* ScriptStruct = UnitNode->GetScriptStruct();
 				if (ScriptStruct && ScriptStruct->IsChildOf(FRigVMStruct::StaticStruct()))
@@ -79,7 +93,7 @@ FText URigVMEdGraphNode::GetNodeTitle(ENodeTitleType::Type TitleType) const
 					{
 						const FRigVMStruct* RigVMStruct = (const FRigVMStruct*)StructOnScope->GetStructMemory();
 						NodeTitle = FText::FromString(RigVMStruct->GetUnitLabel());
-						SubTitle = RigVMStruct->GetUnitSubTitle();
+						SubTitle = UnitNode->GetNodeSubTitle();
 					}
 				}
 			}
@@ -89,15 +103,17 @@ FText URigVMEdGraphNode::GetNodeTitle(ENodeTitleType::Type TitleType) const
 				const FRigVMGraphFunctionHeader& ReferencedHeader = FunctionReferenceNode->GetReferencedFunctionHeader();
 				{
 					TSoftObjectPtr<URigVMFunctionReferenceNode> RefNodePtr(FunctionReferenceNode);
-					const FString& PackagePath = ReferencedHeader.LibraryPointer.GetNodeSoftPath().GetLongPackageName();
+
+					const FSoftObjectPath NodeSoftPath = ReferencedHeader.LibraryPointer.GetNodeSoftPath();
+					const FString& PackagePath = NodeSoftPath.GetLongPackageName();
 					if(PackagePath != RefNodePtr.GetLongPackageName())
 					{
-						SubTitle = FString::Printf(TEXT("From %s"), *PackagePath);
+						const FString AssetName = NodeSoftPath.GetAssetName();
+						SubTitle = FText::Format(LOCTEXT("AssetNameSubTitle", "From {0}"), FText::FromString(AssetName)).ToString();
 					}
 					else
 					{
-						static const FString LocalFunctionString = TEXT("Local Function");
-						SubTitle = LocalFunctionString;
+						SubTitle = LOCTEXT("LocalFunctionSubTitle", "Local Function").ToString();
 					}
 				}
 			}
@@ -106,49 +122,33 @@ FText URigVMEdGraphNode::GetNodeTitle(ENodeTitleType::Type TitleType) const
 			{
 				if(!CollapseNode->IsA<URigVMAggregateNode>())
 				{
-					static const FString CollapseNodeString = TEXT("Collapsed Graph");
-					SubTitle = CollapseNodeString;
+					SubTitle = LOCTEXT("CollapsedGraphSubtitle", "Collapsed Graph").ToString();
 				}
 			}
 
 			else if(URigVMVariableNode* VariableNode = Cast<URigVMVariableNode>(ModelNode))
 			{
-				if(VariableNode->IsLocalVariable())
+				SubTitle = VariableNode->GetNodeSubTitle();
+
+				if (SubTitle.Len() == 0)
 				{
-					static const FString LocalVariableString = TEXT("Local Variable");
-					const FString DefaultValue = VariableNode->GetVariableDescription().DefaultValue;
-					if(DefaultValue.IsEmpty())
-					{
-						SubTitle = LocalVariableString;
-					}
-					else
-					{
-						SubTitle = FString::Printf(TEXT("%s\nDefault %s"), *LocalVariableString, *DefaultValue);
-					}
-				}
-				else if (VariableNode->IsInputArgument())
-				{
-					SubTitle = TEXT("Input parameter");
-				}
-				else
-				{
-					if(UBlueprint* Blueprint = GetBlueprint())
+					if(FRigVMAssetInterfacePtr Blueprint = GetAsset())
 					{
 						const FName VariableName = VariableNode->GetVariableName();
-						for(const FBPVariableDescription& NewVariable : Blueprint->NewVariables)
+						for(const FRigVMGraphVariableDescription& NewVariable : Blueprint->GetAssetVariables())
 						{
-							if(NewVariable.VarName == VariableName)
+							if(NewVariable.Name == VariableName)
 							{
 								FString DefaultValue = NewVariable.DefaultValue;
 								if(DefaultValue.IsEmpty())
 								{
-									static const FString VariableString = TEXT("Variable");
-									SubTitle = VariableString;
+									SubTitle = LOCTEXT("VariableSubtitle", "Variable").ToString();;
 								}
 								else
 								{
+									const FEdGraphPinType PinType = NewVariable.ToPinType();
 									// Change the order of values in rotators so that they match the pin order
-									if (!NewVariable.VarType.IsContainer() && NewVariable.VarType.PinSubCategoryObject == TBaseStructure<FRotator>::Get())
+									if (!PinType.IsContainer() && PinType.PinSubCategoryObject == TBaseStructure<FRotator>::Get())
 									{
 										TArray<FString> Values;
 										DefaultValue.ParseIntoArray(Values, TEXT(","));
@@ -159,7 +159,7 @@ FText URigVMEdGraphNode::GetNodeTitle(ENodeTitleType::Type TitleType) const
 										}
 										DefaultValue = FString::Join(Values, TEXT(","));										
 									}
-									SubTitle = FString::Printf(TEXT("Default %s"), *DefaultValue);
+									SubTitle = FText::Format(LOCTEXT("DefaultValueSubTitle", "Default {0}"), FText::FromString(DefaultValue)).ToString();
 								}
 								break;
 							}
@@ -181,12 +181,12 @@ FText URigVMEdGraphNode::GetNodeTitle(ENodeTitleType::Type TitleType) const
 
 		if(IsDeprecated())
 		{
-			NodeTitle = FText::FromString(FString::Printf(TEXT("%s (Deprecated)"), *NodeTitle.ToString()));
+			NodeTitle = FText::Format(LOCTEXT("DeprecatedNodeTitle", "{0} (Deprecated)"), NodeTitle);
 		}
 
 		if(IsOutDated())
 		{
-			NodeTitle = FText::FromString(FString::Printf(TEXT("%s (OutDated)"), *NodeTitle.ToString()));
+			NodeTitle = FText::Format(LOCTEXT("OutDatedNodeTitle", "{0} (OutDated)"), NodeTitle);
 		}
 
 		FullNodeTitle = NodeTitle;
@@ -223,7 +223,7 @@ void URigVMEdGraphNode::ReconstructNode_Internal(bool bForce)
 	}
 
 #if WITH_EDITOR
-	UpdateProfilingSettings();
+	UpdateVisualSettings();
 #endif
 
 	// Clear previously set messages
@@ -248,7 +248,7 @@ void URigVMEdGraphNode::ReconstructNode_Internal(bool bForce)
 	// Maintain watches up to date
 	if (const URigVMNode* Node = GetModelNode())
 	{
-		const UBlueprint* RigVMBlueprint = GetBlueprint();
+		FRigVMAssetInterfacePtr RigVMBlueprint = GetAsset();
 		for (UEdGraphPin* NewPin : Pins)
 		{
 			const FString PinName = NewPin->GetName();
@@ -258,7 +258,7 @@ void URigVMEdGraphNode::ReconstructNode_Internal(bool bForce)
 			{
 				if (ModelPin->RequiresWatch())
 				{
-					FKismetDebugUtilities::AddPinWatch(RigVMBlueprint, FBlueprintWatchedPin(NewPin));
+					RigVMBlueprint->AddPinWatch(NewPin);
 				}
 			}
 		}
@@ -371,11 +371,11 @@ void URigVMEdGraphNode::DestroyPinList(TArray<UEdGraphPin*>& InPins)
 {
 	DECLARE_SCOPE_HIERARCHICAL_COUNTER_FUNC()
 
-	const UBlueprint* Blueprint = GetBlueprint();
+	const FRigVMAssetInterfacePtr Blueprint = GetAsset();
 	bool bNotify = false;
 	if (Blueprint != nullptr)
 	{
-		bNotify = !Blueprint->bIsRegeneratingOnLoad;
+		bNotify = !Blueprint->IsRegeneratingOnLoad();
 	}
 
 	// Throw away the original pins
@@ -402,15 +402,15 @@ void URigVMEdGraphNode::PostReconstructNode()
 
 	bCanRenameNode = false;
 
-	if(IsOutDated())
+	if(URigVMController* Controller = GetController())
 	{
-		static const FLinearColor WarningColor = FAppStyle::GetColor("ErrorReporting.WarningBackgroundColor");
-		SetColorFromModel(WarningColor);
+		if(const URigVMSchema* Schema = Controller->GetSchema())
+		{
+			bCanRenameNode = Schema->CanSetNodeTitle(Controller, GetModelNode());
+		}
 	}
-	else if(URigVMNode* ModelNode = GetModelNode())
-	{
-		SetColorFromModel(ModelNode->GetNodeColor());
-	}
+
+	InvalidateNodeColor();
 }
 
 void URigVMEdGraphNode::SetColorFromModel(const FLinearColor& InColor)
@@ -481,6 +481,15 @@ int32 URigVMEdGraphNode::GetInstructionIndex(bool bAsInput) const
 		return RigGraph->GetInstructionIndex(this, bAsInput);
 	}
 	return INDEX_NONE;
+}
+
+bool URigVMEdGraphNode::IsExcludedFromPreview() const
+{
+	if(const URigVMNode* ModelNode = Cast<URigVMNode>(GetModelNode()))
+	{
+		return ModelNode->IsExcludedByEarlyExit();
+	}
+	return false;
 }
 
 const FRigVMTemplate* URigVMEdGraphNode::GetTemplate() const
@@ -1483,6 +1492,54 @@ void URigVMEdGraphNode::SetModelNode(URigVMNode* InModelNode)
 	//PostReconstructNode();
 }
 
+bool URigVMEdGraphNode::IsFadedOut() const
+{
+	return GetFadedOutState() < 1.f - SMALL_NUMBER;
+}
+
+float URigVMEdGraphNode::GetFadedOutState() const
+{
+#if WITH_EDITOR
+	if (FadedOutOverride.IsSet())
+	{
+		return FadedOutOverride.GetValue();
+	}
+	if(GetInstructionIndex(true) == INDEX_NONE)
+	{
+		if (GetDefault<URigVMEditorSettings>()->bFadeOutUnrelatedNodes)
+    	{
+			return 0.25f;
+		}
+	}
+	if (IsExcludedFromPreview())
+	{
+		bool bWasRunDuringLastEval = false;
+		if (CachedModelNode.IsValid())
+		{
+			if(IRigVMAssetInterface* Blueprint = GetImplementingOuter<IRigVMAssetInterface>())
+			{
+				if(URigVMHost* DebuggedHost = Cast<URigVMHost>(Blueprint->GetObjectBeingDebugged()))
+				{
+					const int32 Count = CachedModelNode->GetInstructionVisitedCount(DebuggedHost->GetRigVMExtendedExecuteContext(), DebuggedHost->GetVM(), FRigVMASTProxy());
+					bWasRunDuringLastEval = Count > 0;
+				}
+			}
+		}
+
+		if (!bWasRunDuringLastEval)
+		{
+			return 0.4f;
+		}
+	}
+#endif
+	return 1.f;
+}
+
+void URigVMEdGraphNode::OverrideFadeOutState(TOptional<float> InFadedOutState)
+{
+	FadedOutOverride = InFadedOutState;
+}
+
 bool URigVMEdGraphNode::ModelPinRemoved_Internal(const URigVMPin* InModelPin)
 {
 	auto RemoveGraphPin = [this](const URigVMPin* InModelPin, bool bAsInput)
@@ -1524,59 +1581,6 @@ bool URigVMEdGraphNode::CategoryPinRemoved_Internal(const FString& InCategory)
 	const bool bResult = PinPathToModelPin.Remove(InCategory) > 0;
 	CachedCategoryPins.Remove(InCategory);
 	return bResult;
-}
-
-FLinearColor URigVMEdGraphNode::GetNodeProfilingColor() const
-{
-#if WITH_EDITOR
-	if(bEnableProfiling)
-	{
-		if(URigVMBlueprint* Blueprint = GetTypedOuter<URigVMBlueprint>())
-		{
-			if(URigVMHost* DebuggedHost = Cast<URigVMHost>(Blueprint->GetObjectBeingDebugged()))
-			{
-				if(const URigVMNode* ModelNode = GetModelNode())
-				{
-					const double CurrentMicroSeconds = ModelNode->GetInstructionMicroSeconds(DebuggedHost->GetRigVMExtendedExecuteContext(), DebuggedHost->GetVM(), FRigVMASTProxy());
-					MicroSeconds = Blueprint->RigGraphDisplaySettings.AggregateAverage(MicroSecondsFrames, MicroSeconds, CurrentMicroSeconds);
-					if(MicroSeconds >= 0.0)
-					{
-						if(Blueprint->RigGraphDisplaySettings.bAutoDetermineRange)
-						{
-							if(CurrentMicroSeconds < Blueprint->RigGraphDisplaySettings.MinMicroSeconds)
-							{
-								Blueprint->RigGraphDisplaySettings.MinMicroSeconds = CurrentMicroSeconds;
-							}
-							if(CurrentMicroSeconds > Blueprint->RigGraphDisplaySettings.MaxMicroSeconds)
-							{
-								Blueprint->RigGraphDisplaySettings.MaxMicroSeconds = CurrentMicroSeconds;
-							}
-						}
-							
-						const double MinMicroSeconds = Blueprint->RigGraphDisplaySettings.LastMinMicroSeconds;
-						const double MaxMicroSeconds = Blueprint->RigGraphDisplaySettings.LastMaxMicroSeconds;
-						if(MaxMicroSeconds <= MinMicroSeconds)
-						{
-							return FLinearColor::Black;
-						}
-			
-						const FLinearColor& MinColor = Blueprint->RigGraphDisplaySettings.MinDurationColor;
-						const FLinearColor& MaxColor = Blueprint->RigGraphDisplaySettings.MaxDurationColor;
-
-						const double T = (MicroSeconds - MinMicroSeconds) / (MaxMicroSeconds - MinMicroSeconds);
-						return FMath::Lerp<FLinearColor>(MinColor, MaxColor, (float)T);
-					}
-				}
-			}
-		}
-	}
-	else
-	{
-		MicroSeconds = 0;
-		MicroSecondsFrames.Reset();
-	}
-#endif
-	return FLinearColor::Black;
 }
 
 void URigVMEdGraphNode::UpdatePinLists()
@@ -1662,63 +1666,35 @@ void URigVMEdGraphNode::AllocateDefaultPins()
 
 UClass* URigVMEdGraphNode::GetRigVMGeneratedClass() const
 {
-	if(const URigVMBlueprint* Blueprint = GetTypedOuter<URigVMBlueprint>())
+	if(const IRigVMAssetInterface* Blueprint = GetImplementingOuter<IRigVMAssetInterface>())
 	{
-		if (Blueprint->GeneratedClass)
+		if (const UClass* GeneratedClass = Blueprint->GetRigVMGeneratedClass())
 		{
-			check(Blueprint->GeneratedClass->IsChildOf(URigVMHost::StaticClass()));
-			return Blueprint->GeneratedClass;
+			check(GeneratedClass->IsChildOf(URigVMHost::StaticClass()));
+			return const_cast<UClass*>(GeneratedClass);
 		}
 	}
 	return nullptr;
-}
-
-UClass* URigVMEdGraphNode::GetRigVMSkeletonGeneratedClass() const
-{
-	if(const URigVMBlueprint* Blueprint = GetTypedOuter<URigVMBlueprint>())
-	{
-		if (Blueprint->SkeletonGeneratedClass)
-		{
-			check(Blueprint->SkeletonGeneratedClass->IsChildOf(URigVMHost::StaticClass()));
-			return Blueprint->SkeletonGeneratedClass;
-		}
-	}
-	return nullptr;
-}
-
-FLinearColor URigVMEdGraphNode::GetNodeOpacityColor() const
-{
-	if (URigVMNode* ModelNode = GetModelNode())
-	{
-		if (Cast<URigVMVariableNode>(ModelNode))
-		{
-			return FLinearColor::White;
-		}
-
-		if(GetInstructionIndex(true) == INDEX_NONE)
-		{
-			return FLinearColor(0.35f, 0.35f, 0.35f, 0.35f);
-		}
-	}
-	return FLinearColor::White;
 }
 
 FLinearColor URigVMEdGraphNode::GetNodeTitleColor() const
 {
-	// return a darkened version of the default node's color
-	return CachedTitleColor * GetNodeOpacityColor();
+	return CachedTitleColor;
 }
 
 FLinearColor URigVMEdGraphNode::GetNodeBodyTintColor() const
 {
 #if WITH_EDITOR
-	if(bEnableProfiling)
+	if(ProfilingColor.IsSet())
 	{
-		return GetNodeProfilingColor();
+		return ProfilingColor.GetValue();
+	}
+	if (HighlightingColor.IsSet())
+	{
+		return HighlightingColor.GetValue();
 	}
 #endif
-	
-	return CachedNodeColor * GetNodeOpacityColor();
+	return CachedNodeColor;
 }
 
 bool URigVMEdGraphNode::ShowPaletteIconOnNode() const
@@ -1847,6 +1823,8 @@ FSlateIcon URigVMEdGraphNode::GetIconAndTint(FLinearColor& OutColor) const
 				}
 			}
 		}
+
+		return ModelNode->GetNodeIcon();
 	}
 
 	return FunctionIcon;
@@ -1856,7 +1834,7 @@ void URigVMEdGraphNode::GetNodeContextMenuActions(class UToolMenu* Menu, class U
 {
 #if WITH_EDITOR
 	const URigVMEdGraphSchema* Schema = Cast<URigVMEdGraphSchema>(GetSchema());
-	if(const URigVMBlueprint* Blueprint = GetBlueprint())
+	if(const FRigVMAssetInterfacePtr Blueprint = GetAsset())
 	{
 		return Blueprint->GetEditorModule()->GetContextMenuActions(Schema, Menu, Context);
 	}
@@ -1880,13 +1858,12 @@ void URigVMEdGraphNode::DestroyNode()
 	if(URigVMEdGraph* Graph = Cast<URigVMEdGraph>(GetOuter()))
 	{
 		BreakAllNodeLinks();
-		
-		URigVMBlueprint* RigVMBlueprint = Cast<URigVMBlueprint>(Graph->GetOuter());
-		if(RigVMBlueprint)
+
+		if(IRigVMAssetInterface* RigVMBlueprint = Graph->GetImplementingOuter<IRigVMAssetInterface>())
 		{
 			if(PropertyName_DEPRECATED.IsValid())
 			{
-				FRigVMBlueprintUtils::RemoveMemberVariableIfNotUsed(RigVMBlueprint, PropertyName_DEPRECATED);
+				FRigVMBlueprintUtils::RemoveMemberVariableIfNotUsed(RigVMBlueprint->GetObject(), PropertyName_DEPRECATED);
 			}
 		}
 	}
@@ -1950,7 +1927,16 @@ URigVMBlueprint* URigVMEdGraphNode::GetBlueprint() const
 {
 	if(const URigVMEdGraph* Graph = Cast<URigVMEdGraph>(GetOuter()))
 	{
-		return Graph->GetBlueprint();
+		return Cast<URigVMBlueprint>(Graph->GetAsset().GetObject());
+	}
+	return nullptr;
+}
+
+FRigVMAssetInterfacePtr URigVMEdGraphNode::GetAsset() const
+{
+	if(const URigVMEdGraph* Graph = Cast<URigVMEdGraph>(GetOuter()))
+	{
+		return Graph->GetAsset();
 	}
 	return nullptr;
 }
@@ -2108,6 +2094,28 @@ void URigVMEdGraphNode::InvalidateNodeTitle() const
 	NodeTitle = FText();
 	FullNodeTitle = FText();
 	NodeTitleDirtied.Broadcast();
+}
+
+void URigVMEdGraphNode::InvalidateNodeColor()
+{
+	if(const URigVMNode* ModelNode = GetModelNode())
+	{
+		if (ModelNode->HasEarlyExitMarker())
+		{
+			static constexpr FLinearColor PreviewColor = FLinearColor(0.f,0.f,1.f,1.f);
+			SetColorFromModel(PreviewColor);
+		}
+		else if (ModelNode->IsOutDated())
+		{
+			static const FLinearColor WarningColor = FAppStyle::GetColor("ErrorReporting.WarningBackgroundColor");
+			SetColorFromModel(WarningColor);
+		}
+		else
+		{
+			SetColorFromModel(ModelNode->GetNodeColor());
+		}
+	}
+
 }
 
 bool URigVMEdGraphNode::CanCreateUnderSpecifiedSchema(const UEdGraphSchema* InSchema) const
@@ -2303,28 +2311,83 @@ TArray<URigVMPin*>& URigVMEdGraphNode::PinListForPin(const URigVMPin* InModelPin
 		{
 			return OutputPins;
 		}
-
-		checkNoEntry();
 	}
 	static TArray<URigVMPin*> EmptyList;
 	return EmptyList;
 }
 
 #if WITH_EDITOR
-void URigVMEdGraphNode::UpdateProfilingSettings()
-{
-	bEnableProfiling = false;
-	MicroSeconds = 0;
-	MicroSecondsFrames.Reset();
 
+void URigVMEdGraphNode::UpdateVisualSettings()
+{
+	bIsHighlighted.Reset();
+	ProfilingColor.Reset();
+	HighlightingColor.Reset();
+	bEnableProfiling.Reset();
+	
 	if(const URigVMEdGraph* RigGraph = Cast<URigVMEdGraph>(GetOuter()))
 	{
-		if(const URigVMBlueprint* RigBlueprint = RigGraph->GetBlueprint())
+		if(const FRigVMAssetInterfacePtr RigBlueprint = RigGraph->GetAsset())
 		{
-			bEnableProfiling = RigBlueprint->VMRuntimeSettings.bEnableProfiling;
+			bEnableProfiling = RigBlueprint->GetVMRuntimeSettings().bEnableProfiling;
+			if (bEnableProfiling.Get(false))
+			{
+				if(IRigVMAssetInterface* Blueprint = GetImplementingOuter<IRigVMAssetInterface>())
+				{
+					if(URigVMHost* DebuggedHost = Cast<URigVMHost>(Blueprint->GetObjectBeingDebugged()))
+					{
+						if(const URigVMNode* ModelNode = GetModelNode())
+						{
+							const double CurrentMicroSeconds = ModelNode->GetInstructionMicroSeconds(DebuggedHost->GetRigVMExtendedExecuteContext(), DebuggedHost->GetVM(), FRigVMASTProxy());
+							MicroSeconds = Blueprint->GetRigGraphDisplaySettings().AggregateAverage(MicroSecondsFrames, MicroSeconds.Get(0), CurrentMicroSeconds);
+							if(MicroSeconds.GetValue() >= 0.0)
+							{
+								if(Blueprint->GetRigGraphDisplaySettings().bAutoDetermineRange)
+								{
+									if(CurrentMicroSeconds < Blueprint->GetRigGraphDisplaySettings().MinMicroSeconds)
+									{
+										Blueprint->GetRigGraphDisplaySettings().MinMicroSeconds = CurrentMicroSeconds;
+									}
+									if(CurrentMicroSeconds > Blueprint->GetRigGraphDisplaySettings().MaxMicroSeconds)
+									{
+										Blueprint->GetRigGraphDisplaySettings().MaxMicroSeconds = CurrentMicroSeconds;
+									}
+								}
+							
+								const double MinMicroSeconds = Blueprint->GetRigGraphDisplaySettings().LastMinMicroSeconds;
+								const double MaxMicroSeconds = Blueprint->GetRigGraphDisplaySettings().LastMaxMicroSeconds;
+								if(MaxMicroSeconds > MinMicroSeconds)
+								{
+									const FLinearColor& MinColor = Blueprint->GetRigGraphDisplaySettings().MinDurationColor;
+									const FLinearColor& MaxColor = Blueprint->GetRigGraphDisplaySettings().MaxDurationColor;
+
+									const double T = (MicroSeconds.GetValue() - MinMicroSeconds) / (MaxMicroSeconds - MinMicroSeconds);
+									ProfilingColor = FMath::Lerp<FLinearColor>(MinColor, MaxColor, (float)T);
+								}
+							}
+						}
+					}
+				}
+			}
 		}
 	}
+
+	if (!bEnableProfiling.Get(false))
+	{
+		MicroSeconds.Reset();
+		MicroSecondsFrames.Reset();
+	}
+
+	if (const URigVMNode* ModelNode = GetModelNode())
+	{
+		bIsHighlighted = ModelNode->IsHighlighted();
+	}
+	if (bIsHighlighted.Get(false))
+	{
+		HighlightingColor = FSlateColor(EStyleColor::Highlight).GetSpecifiedColor();
+	}
 }
+
 #endif
 
 FString URigVMEdGraphNode::GetPinMetaData(FName InPinName, FName InKey)
@@ -2344,6 +2407,103 @@ FString URigVMEdGraphNode::GetPinMetaData(FName InPinName, FName InKey)
 	}
 
 	return Pin->GetMetaData(InKey);
+}
+
+TSharedPtr<INameValidatorInterface> URigVMEdGraphNode::MakeNameValidator() const
+{
+	const URigVMController* Controller = GetController();
+	check(Controller);
+	return MakeShareable(new FRigVMGraphNodeNameValidator(Controller));
+}
+
+void URigVMEdGraphNode::RequestRename(float InDelay)
+{
+	if(GetCanRenameNode())
+	{
+		if(RequestRenameDelegate.IsBound())
+		{
+			if(IsInGameThread())
+			{
+				RequestRenameDelegate.Execute();
+			}
+			else
+			{
+				TWeakObjectPtr<URigVMEdGraphNode> WeakThis = this;
+				auto RequestRenameLambda = [WeakThis]()
+				{
+					if(WeakThis.IsValid())
+					{
+						(void)WeakThis->RequestRenameDelegate.ExecuteIfBound();
+						WeakThis->bRenameIsPending = false;
+					}
+				};
+				
+				if(InDelay < SMALL_NUMBER)
+				{
+					FFunctionGraphTask::CreateAndDispatchWhenReady(RequestRenameLambda, TStatId(), NULL, ENamedThreads::GameThread);
+				}
+				else
+				{
+					FTimerHandle RequestRenameHandle;
+					GEditor->GetTimerManager()->SetTimer(RequestRenameHandle, FTimerDelegate::CreateLambda([RequestRenameLambda]()
+					{
+						RequestRenameLambda();
+					}), 1, false, InDelay);
+				}
+			}
+		}
+		else
+		{
+			bRenameIsPending = true;
+		}
+	}
+}
+
+FRigVMGraphNodeNameValidator::FRigVMGraphNodeNameValidator(const URigVMController* InController)
+: Controller(InController)
+{
+}
+
+EValidatorResult FRigVMGraphNodeNameValidator::IsValid(const FString& Name, bool bOriginal)
+{
+	if(Name.IsEmpty())
+	{
+		return EValidatorResult::EmptyName;
+	}
+	
+	const URigVMGraph* Graph = Controller->GetGraph();
+	check(Graph);
+
+	if(Graph->FindNode(Name))
+	{
+		return EValidatorResult::AlreadyInUse;
+	}
+
+	const URigVMSchema* Schema = Graph->GetSchema();
+	check(Schema);
+
+	const FString SanitizedName = Schema->GetValidNodeName(Controller->GetGraph(), Name);
+
+	if(SanitizedName.Len() < Name.Len())
+	{
+		return EValidatorResult::TooLong;
+	}
+	
+	if(!SanitizedName.Equals(Name, ESearchCase::CaseSensitive))
+	{
+		return EValidatorResult::ContainsInvalidCharacters;
+	}
+
+	return EValidatorResult::Ok;
+}
+
+EValidatorResult FRigVMGraphNodeNameValidator::IsValid(const FName& Name, bool bOriginal)
+{
+	if(Name.IsNone())
+	{
+		return EValidatorResult::EmptyName;
+	}
+	return IsValid(Name.ToString(), bOriginal);
 }
 
 #undef LOCTEXT_NAMESPACE

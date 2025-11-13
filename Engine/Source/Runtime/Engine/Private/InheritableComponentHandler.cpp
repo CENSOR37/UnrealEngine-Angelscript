@@ -226,8 +226,8 @@ void UInheritableComponentHandler::ValidateTemplates()
 	for (int32 Index = 0; Index < Records.Num();)
 	{
 		bool bIsValidAndNecessary = false;
+		FComponentOverrideRecord& Record = Records[Index];
 		{
-			FComponentOverrideRecord& Record = Records[Index];
 			FComponentKey& ComponentKey = Record.ComponentKey;
 			
 			FName VarName = ComponentKey.GetSCSVariableName();
@@ -253,16 +253,6 @@ void UInheritableComponentHandler::ValidateTemplates()
 					if (Record.ComponentTemplate)
 					{
 						Record.ComponentTemplate->SetFlags(RF_Transient);
-#if WITH_EDITOR
-                        // Mark the export as invalid to ensure the loader won't reload the object, 
-                        // should the package owning this object be reloaded.
-                        // Note, Rename will remove the renamed object's linker when moving to a new package so invalidate the export beforehand
-						FLinkerLoad::InvalidateExport(Record.ComponentTemplate);
-						// in editor, move the component template aside so its name is free:
-						Record.ComponentTemplate->Rename(nullptr, GetTransientPackage(), REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
-						Record.ComponentTemplate->ClearFlags(RF_Standalone);
-						Record.ComponentTemplate->RemoveFromRoot();
-#endif // WITH_EDITOR
 						UnnecessaryComponents.AddUnique(Record.ComponentTemplate);
 					}
 
@@ -283,6 +273,19 @@ void UInheritableComponentHandler::ValidateTemplates()
 		}
 		else
 		{
+#if WITH_EDITOR
+			if (Record.ComponentTemplate)
+			{
+				// Mark the export as invalid to ensure the loader won't reload the object, 
+				// should the package owning this object be reloaded.
+				// Note, Rename will remove the renamed object's linker when moving to a new package so invalidate the export beforehand
+				FLinkerLoad::InvalidateExport(Record.ComponentTemplate);
+				// in editor, move the component template aside so its name is free:
+				Record.ComponentTemplate->Rename(nullptr, GetTransientPackage(), REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
+				Record.ComponentTemplate->ClearFlags(RF_Standalone);
+				Record.ComponentTemplate->RemoveFromRoot();
+			}
+#endif // WITH_EDITOR
 			Records.RemoveAtSwap(Index);
 		}
 	}
@@ -476,27 +479,20 @@ FComponentKey UInheritableComponentHandler::FindKey(UActorComponent* ComponentTe
 
 void UInheritableComponentHandler::PreloadAllTemplates()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UInheritableComponentHandler::PreloadAllTemplates);
+
 	for (const FComponentOverrideRecord& Record : Records)
 	{
-		if (Record.ComponentTemplate && Record.ComponentTemplate->HasAllFlags(RF_NeedLoad))
+		if (Record.ComponentTemplate)
 		{
-			if (FLinkerLoad* Linker = Record.ComponentTemplate->GetLinker())
-			{
-				Linker->Preload(Record.ComponentTemplate);
+			Record.ComponentTemplate->ConditionalPreload();
 
-				TArray<UObject*> ComponentTemplateSubobjects;
-				// Can't use ForEachObjectWithOuter here as Preloading may modify UObject hash tables (it will most likely create new objects)
-				GetObjectsWithOuter(Record.ComponentTemplate, ComponentTemplateSubobjects);
-				for (UObject* SubObj : ComponentTemplateSubobjects)
-				{
-					if (SubObj->HasAllFlags(RF_NeedLoad))
-					{
-						if (FLinkerLoad* SubObjLinker = SubObj->GetLinker())
-						{
-							SubObjLinker->Preload(SubObj);
-						}
-					}
-				}
+			TArray<UObject*> ComponentTemplateSubobjects;
+			// Can't use ForEachObjectWithOuter here as Preloading may modify UObject hash tables (it will most likely create new objects)
+			GetObjectsWithOuter(Record.ComponentTemplate, ComponentTemplateSubobjects);
+			for (UObject* SubObj : ComponentTemplateSubobjects)
+			{
+				SubObj->ConditionalPreload();
 			}
 		}
 	}
@@ -504,13 +500,8 @@ void UInheritableComponentHandler::PreloadAllTemplates()
 
 void UInheritableComponentHandler::PreloadAll()
 {
-	if (HasAllFlags(RF_NeedLoad))
-	{
-		if (FLinkerLoad* Linker = GetLinker())
-		{
-			Linker->Preload(this);
-		}
-	}
+	ConditionalPreload();
+	
 	PreloadAllTemplates();
 	// This will get component names up to date - since these component 
 	// templates are used by GetArchetypeFromRequiredInfo we want to have real

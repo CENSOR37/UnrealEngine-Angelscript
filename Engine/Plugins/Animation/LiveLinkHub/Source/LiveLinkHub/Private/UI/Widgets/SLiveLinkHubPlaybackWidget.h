@@ -26,6 +26,8 @@ public:
 	DECLARE_DELEGATE_OneParam(FOnSetDoubleRange, const TRange<double>&)
 	DECLARE_DELEGATE_RetVal(TRange<double>, FOnGetDoubleRange)
 	DECLARE_DELEGATE_RetVal(UE::LiveLinkHub::RangeHelpers::Private::TRangeArray<int32>, FOnGetIntArrayRange)
+	DECLARE_DELEGATE_RetVal(float, FOnGetFloat)
+	DECLARE_DELEGATE_OneParam(FOnSetFloat, float)
 	
 	DECLARE_DELEGATE(FOnButtonPressed);
 	
@@ -42,14 +44,22 @@ public:
 	SLATE_EVENT(FOnButtonPressed, OnPreviousFrame)
 	/** When next frame is pressed. */
 	SLATE_EVENT(FOnButtonPressed, OnNextFrame)
+	/** When next frame is pressed. */
+	SLATE_EVENT(FOnSetFloat, OnSetPlayRate)
 	/** When the eject button is pressed. */
 	SLATE_EVENT(FOnButtonPressed, OnExitPlayback)
+	/** When the select recording button is pressed. */
+	SLATE_EVENT(FOnButtonPressed, OnSelectRecording)
 	/** Is the recording looping? */
 	SLATE_EVENT(FOnGetChecked, IsLooping)
 	/** Set the loop state of the recording. */
 	SLATE_EVENT(FOnSetChecked, OnSetLooping)
 	/** Get if the playback widget should be enabled.*/
 	SLATE_EVENT(FOnGetChecked, IsPlaybackEnabled)
+	/** If the recording is upgrading. */
+	SLATE_EVENT(FOnGetChecked, IsUpgrading)
+	/** Get the upgrade percent. */
+	SLATE_EVENT(FOnGetFloat, OnGetUpgradePercent)
 	/** Is the recording paused? */
 	SLATE_EVENT(FOnGetChecked, IsPaused)
 	/** Is the recording playing in reverse? */
@@ -70,6 +80,11 @@ public:
 	SLATE_EVENT(FOnSetTime, SetSelectionEndTime)
 	/** Retrieve the frame rate for the recording. */
 	SLATE_EVENT(FOnGetFrame, GetFrameRate)
+
+	/** Delegate fired when scrubbing starts. */
+	SLATE_EVENT(FSimpleDelegate, OnScrubbingStart)
+	/** Delegate fired when scrubbing ends. */
+	SLATE_EVENT(FSimpleDelegate, OnScrubbingEnd)
 	
 	/** Get the view range (visible selection range). */
 	SLATE_EVENT(FOnSetDoubleRange, SetViewRange)
@@ -84,6 +99,16 @@ public:
 	 * @param InArgs 
 	 */
 	void Construct(const FArguments& InArgs);
+
+protected:
+	//~ Begin SWidget interface
+	virtual bool SupportsKeyboardFocus() const { return true; }
+	virtual FReply OnFocusReceived(const FGeometry& MyGeometry, const FFocusEvent& InFocusEvent) override;
+	virtual void OnFocusLost(const FFocusEvent& InFocusEvent) override;
+	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime);
+	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
+	virtual FReply OnKeyUp(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
+	//~ End SWidget interface
 
 private:
 	/** When play forward is pressed. */
@@ -100,30 +125,27 @@ private:
 	FReply OnNextFramePressed();
 	/** When loop recording is pressed. */
 	FReply OnLoopPressed();
+	/** When using wishes to select a recording to play. */
+	FReply OnSelectRecordingPressed();
 	/** When recording is exited. */
 	FReply OnExitPlaybackPressed();
 
 	/** Sets the current playhead time. */
 	void SetCurrentTime(double InTime);
 
-	/** When the playhead time is committed by a user change. */
-	void OnCurrentTimeCommitted(double InTime, ETextCommit::Type InTextCommit);
 	/** The current playhead time. */
-	double GetCurrentTime() const;
+	double GetCurrentTimeDouble() const;
+	FQualifiedFrameTime GetCurrentTime() const;
 	/** The total length of the recording. */
 	double GetTotalLength() const;
 
 	/** Retrieve the selection start time. */
 	double GetSelectionStartTime() const;
-	/** When the selection start time is committed by a user change. */
-	void OnSelectionStartTimeCommitted(double InTime, ETextCommit::Type InTextCommit);
 	/** Set the selection start time. */
 	void SetSelectionStartTime(double InTime);
 
 	/** Retrieve the selection end time. */
 	double GetSelectionEndTime() const;
-	/** When the selection end time is committed by a user change. */
-	void OnSelectionEndTimeCommitted(double InTime, ETextCommit::Type InTextCommit);
 	/** Set the selection end time. */
 	void SetSelectionEndTime(double InTime);
 
@@ -155,6 +177,9 @@ private:
 	/** Validates the current display format is set to the given format. */
 	bool CompareDisplayFormat(EFrameNumberDisplayFormats InDisplayFormat) const;
 
+	/** Set the play rate (time dilation multiplier). */
+	void SetPlayRate(float InPlayRate);
+
 	/** Retrieve the text version of the display format. */
 	FText GetDisplayFormatAsText() const;
 	
@@ -176,10 +201,24 @@ private:
 	/** Create the dropdown box for playback settings. */
 	TSharedRef<SWidget> MakePlaybackSettingsDropdown();
 
+	/** Make the menu content that allows picking a play rate. */
+	TSharedRef<SWidget> MakePlayRateMenuContent();
+
+	/** The widget used for displaying upgrade notifications. */
+	TSharedRef<SWidget> MakeUpgradingWidget();
+
+	/** Get the text displayed in the upgrade notification. */
+	FText GetUpgradeText() const;
+
+	/** The percent the upgrade has finished. */
+	float GetUpgradePercent() const;
+
 	/** Returns whether the playback widgets should be enabled or not by calling the IsPlaybackEnabledDelegate delegate. */
 	bool IsPlaybackEnabled() const;
+
+	/** Returns a FReply::Handled() and focuses the time slider. Useful so the user can click the play button but scrub using left and right keys. */
+	FReply HandleAndFocusTimeSlider() const;
 private:
-	TWeakPtr<FLiveLinkHubPlaybackController> PlaybackController;
 	/** Delegate for pressing play forward. */
 	FOnButtonPressed OnPlayForwardDelegate;
 	
@@ -198,12 +237,24 @@ private:
 	/** Delegate for going to the next frame. */
 	FOnButtonPressed OnNextFrameDelegate;
 
+	/** Delegate for setting the play rate. */
+	FOnSetFloat OnSetPlayRateDelegate;
+
 	/** Delegate for exiting the current recording. */
 	FOnButtonPressed OnExitPlaybackDelegate;
+
+	/** Delegate for selecting a recording to play. */
+	FOnButtonPressed OnSelectRecordingDelegate;
 
 	/** Delegate checking if the recording playback is enabled */
 	FOnGetChecked IsPlaybackEnabledDelegate;
 
+	/** Delegate if recording is upgrading. */
+	FOnGetChecked IsUpgradingDelegate;
+
+	/** Delegate for upgrade percent. */
+	FOnGetFloat OnGetUpgradePercentDelegate;
+	
 	/** Delegate for checking if the recording playback is paused. */
 	FOnGetChecked OnGetPausedDelegate;
 	
@@ -249,9 +300,43 @@ private:
 	/** Retrieve the frame rate. */
 	FOnGetFrame OnGetFrameRate;
 
+	/** Delegate triggered when scrubbing starts. */
+	FSimpleDelegate OnScrubbingStartDelegate;
+
+	/** Delegate triggered when scrubbing stops. */
+	FSimpleDelegate OnScrubbingEndDelegate;
+
 	/** The number interface for displaying the correct frame format. */
 	TSharedPtr<FFrameNumberInterface> NumberInterface;
 
 	/** The format to display/edit values in. */
 	EFrameNumberDisplayFormats DisplayFormat = EFrameNumberDisplayFormats::NonDropFrameTimecode;
+
+	/** Holds the LiveLinkHubTimeSlider widget. */
+	TSharedPtr<SWidget> TimeSlider;
+
+	/** Helper enum to track KeyDown state. */
+	enum class EScrubDirection : uint8
+	{
+		Left,
+		Right
+	};
+
+	/** Keeps track of how many frames since the left and right key have been pressed. */
+	uint32 KeyDownCounter[2] = { 0, 0 };
+
+	/** Keeps track of whether the left or right key is being pressed. */
+	bool KeyDown[2] = { 0, 0 };
+
+	/** Counter used to advance the recording while holding down left or right key. */
+	uint8 KeyDownScrubCounter = 0;
+
+	/** Cached value of the recording playback rate. */
+	float CachedPlayRate = 1.0f;
+
+	/** Number of frames to wait between advancing the frame while a key is held down.*/
+	static constexpr uint8 FramesBetweenKeyDownScrub = 3;
+
+	/** Minimum number of frames to consider a frame pressed as being held down for scrubbing (vs. tapping it for a single frame jump). */
+	static constexpr uint8 MinFramesToBeginScrubbing = 30;
 };

@@ -333,6 +333,8 @@ public:
 	 */
 	virtual void UpdateLightColorAndBrightness(ULightComponent* Light) = 0;
 
+	virtual void UpdateLightProxy(ULightComponent* Light, TFunction<void(FLightSceneProxy*)>&& Func) = 0;
+
 	/** Sets the precomputed visibility handler for the scene, or NULL to clear the current one. */
 	virtual void SetPrecomputedVisibility(const class FPrecomputedVisibilityHandler* PrecomputedVisibilityHandler) {}
 
@@ -598,8 +600,40 @@ public:
 	}
 	virtual void UpdateSceneSettings(AWorldSettings* WorldSettings) {}
 
-	virtual void StartUpdatePrimitiveTransform(int32 NumPrimitives) = 0;
-	virtual void FinishUpdatePrimitiveTransform() = 0;
+	class IPrimitiveTransformUpdater
+	{
+	public:
+		virtual ~IPrimitiveTransformUpdater() = default;
+
+		ENGINE_API static IPrimitiveTransformUpdater* SetInstanceTLS(IPrimitiveTransformUpdater* Instance);
+		ENGINE_API static IPrimitiveTransformUpdater* GetInstanceTLS();
+	};
+
+	class FPrimitiveTransformUpdateScope
+	{
+	public:
+		explicit FPrimitiveTransformUpdateScope(IPrimitiveTransformUpdater* Updater)
+		{
+			PreviousUpdater = IPrimitiveTransformUpdater::SetInstanceTLS(Updater);
+		}
+
+		~FPrimitiveTransformUpdateScope()
+		{
+			IPrimitiveTransformUpdater::SetInstanceTLS(PreviousUpdater);
+		}
+
+	private:
+		IPrimitiveTransformUpdater* PreviousUpdater;
+	};
+
+	virtual IPrimitiveTransformUpdater* CreatePrimitiveTransformUpdater(int32 MaxPrimitives) { return nullptr; }
+	virtual void UpdatePrimitiveTransforms(IPrimitiveTransformUpdater* Updater) {}
+
+	UE_DEPRECATED(5.6, "Use IPrimitiveTransformUpdater instead")
+	virtual void StartUpdatePrimitiveTransform(int32 NumPrimitives) {};
+	
+	UE_DEPRECATED(5.6, "Use IPrimitiveTransformUpdater instead")
+	virtual void FinishUpdatePrimitiveTransform() {};
 
 	/**
 	* Gets the GPU Skin Cache system associated with the scene.

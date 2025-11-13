@@ -10,15 +10,16 @@ import { getSiteConfig } from './backend/Config';
 import dashboard from './backend/Dashboard';
 import { ThemeTester } from './base/components/ThemeTester/ThemeTester';
 import { AdminToken } from './components/AdminToken';
-import { AgentView } from './components/AgentView';
+import { AgentView } from './components/agents/AgentView';
 import { AuditLogView } from './components/AuditLog';
 import { AutomationView } from './components/AutomationView';
 import { DashboardView } from './components/DashboardView';
 import { DebugView } from './components/DebugView';
 import { DeviceView } from './components/devices/DeviceView';
-import { ErrorDialog, ErrorHandler } from './components/ErrorHandler';
+import { ErrorDialog } from './components/error/ErrorDialog';
+import { errorDialogStore } from './components/error/ErrorStore';
 import { JobRedirector } from './components/JobRedirector';
-import { LogView } from './components/LogView';
+import { LogView } from './components/logs/LogView';
 import { NoticeView } from './components/NoticeView';
 import { PerforceServerView } from './components/PerforceView';
 import { PoolsView } from './components/PoolsView';
@@ -44,6 +45,7 @@ import hordePlugins from './legacyPlugins';
 import { preloadFonts } from './styles/Styles';
 import { darkTheme } from './styles/darkTheme';
 import { lightTheme } from './styles/lightTheme';
+import { BuildHealthView } from './components/buildhealth/BuildhealthView';
 
 let router: any;
 
@@ -79,12 +81,12 @@ const Main: React.FC = () => {
             return null;
 
          }).catch(reason => {
-            ErrorHandler.set({ title: "Error initializing site, unable to get user", reason: reason }, true);
+            errorDialogStore.set({ title: "Error initializing site, unable to get user", reason: reason }, true);
          })
 
 
       }).catch((reason) => {
-         ErrorHandler.set({ title: "Error initializing site", reason: reason }, true);
+         errorDialogStore.set({ title: "Error initializing site", reason: reason }, true);
       });
 
       return (<ThemeProvider applyTo='element' theme={dashboard.darktheme ? darkTheme : lightTheme}>
@@ -163,6 +165,7 @@ const Main: React.FC = () => {
                { path: "audit/job/:jobId", element: <AuditLogView /> },
                { path: "audit/template/:streamId/:templateId", element: <AuditLogView /> },
                { path: "automation", element: <AutomationView /> },
+               { path: "buildhealth", element: <BuildHealthView/> },
                { path: "tools", element: <ToolView /> },
                { path: "lease/:leaseId", element: <DebugView /> },
                { path: "docs", element: <DocView /> },

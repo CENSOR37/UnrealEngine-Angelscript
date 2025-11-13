@@ -24,8 +24,6 @@
 #include "NiagaraEditorModule.h"
 #include "NiagaraEmitterEditorData.h"
 #include "NiagaraStackEditorData.h"
-#include "Framework/Application/SlateApplication.h"
-#include "Interfaces/ISlateNullRendererModule.h"
 
 #include "UObject/PropertyPortFlags.h"
 
@@ -1434,15 +1432,8 @@ void FNiagaraScriptMergeManager::UpdateModuleVersions(const FVersionedNiagaraEmi
 	if (ChangedVersionOtherModules.Num() > 0)
 	{
 		TSharedPtr<FNiagaraSystemViewModel> SystemViewModel;
-
-		if (!FSlateApplication::IsInitialized())
-		{
-			// it's possible that during the cook process we don't have slate initialized, but we need it set up for the view model
-			FSlateApplication::Create();
-			TSharedRef<FSlateRenderer> SlateRenderer = FModuleManager::Get().LoadModuleChecked<ISlateNullRendererModule>("SlateNullRenderer").CreateSlateNullRenderer();
-			FSlateApplication::Get().InitializeRenderer(SlateRenderer);
-		}
-		System = NewObject<UNiagaraSystem>(GetTransientPackage(), NAME_None, RF_Transient | RF_Standalone);
+		
+		System = NewObject<UNiagaraSystem>(GetTransientPackage(), NAME_None, RF_Transient);
 		UNiagaraSystemFactoryNew::InitializeSystem(System, true);
 		SystemViewModel = MakeShared<FNiagaraSystemViewModel>();
 		FNiagaraSystemViewModelOptions SystemOptions;
@@ -1516,6 +1507,7 @@ void FNiagaraScriptMergeManager::UpdateModuleVersions(const FVersionedNiagaraEmi
 	if (System)
 	{
 		System->ResetToEmptySystem();
+		System->MarkAsGarbage();
 	}
 }
 
@@ -2030,6 +2022,7 @@ FNiagaraScriptMergeManager::FApplyDiffResults FNiagaraScriptMergeManager::ResetM
 		Results.bModifiedGraph = false;
 		Results.ErrorMessages.Add(FText::Format(LOCTEXT("ResetFailedBecauseOfScratchPadScripts", "Failed to reset input back to it's base value.  Its scratch pad scripts were out of sync.  Emitter: {0}  Input:{1}"),
 			EmitterPath, FText::FromString(InputName)));
+		return Results;
 	}
 	
 	// Remove items from the diff which are not relevant to this input.
@@ -2483,9 +2476,9 @@ void FNiagaraScriptMergeManager::DiffEmitterSummary(const UNiagaraEmitterEditorD
 
 	DiffResults.NewShouldShowSummaryViewValue = OtherEditorData->ShouldShowSummaryView();
 	
-	TArray<UHierarchyElement*> AddedItemsInOther;
-	TArray<UHierarchyElement*> RemovedItemsInBase;
-	TArray<UHierarchySection*> AddedSections;
+	TArray<const UHierarchyElement*> AddedItemsInOther;
+	TArray<const UHierarchyElement*> RemovedItemsInBase;
+	TArray<const UHierarchySection*> AddedSections;
 	
 	UHierarchyRoot* BaseRoot = BaseEditorData->GetSummaryRoot();
 	UHierarchyRoot* OtherRoot = OtherEditorData->GetSummaryRoot();	
@@ -2503,13 +2496,13 @@ void FNiagaraScriptMergeManager::DiffEmitterSummary(const UNiagaraEmitterEditorD
 	
 	DiffResults.AddedSummaryEntriesInOther.Append(SummaryItemDiff.AddedOtherValues);
 	
-	TArray<UHierarchySection*> BaseSections = BaseRoot->GetSectionData();
-	TArray<UHierarchySection*> OtherSections = OtherRoot->GetSectionData();
+	TConstArrayView<const TObjectPtr<UHierarchySection>> BaseSections = BaseRoot->GetSectionData();
+	TConstArrayView<const TObjectPtr<UHierarchySection>> OtherSections = OtherRoot->GetSectionData();
 
-	for (UHierarchySection* OtherSection : OtherSections)
+	for (const UHierarchySection* OtherSection : OtherSections)
 	{
 		FHierarchyElementIdentity OtherSectionIdentity = OtherSection->GetPersistentIdentity();
-		if(!BaseSections.ContainsByPredicate([OtherSectionIdentity](UHierarchySection* BaseSection)
+		if(!BaseSections.ContainsByPredicate([OtherSectionIdentity](const UHierarchySection* BaseSection)
 		{
 			return BaseSection->GetPersistentIdentity() == OtherSectionIdentity;
 		}))
@@ -3745,7 +3738,7 @@ FNiagaraScriptMergeManager::FApplyDiffResults FNiagaraScriptMergeManager::ApplyE
 		BaseRoot->DuplicateSectionFromOtherRoot(*AddedOtherSection);
 	}
 
-	for (UHierarchyElement* AddedInput : DiffResults.AddedSummaryEntriesInOther)
+	for (const UHierarchyElement* AddedInput : DiffResults.AddedSummaryEntriesInOther)
 	{
 		if (UHierarchyElement* SummaryItemParent = AddedInput->GetTypedOuter<UHierarchyElement>())
 		{
@@ -3766,10 +3759,21 @@ FNiagaraScriptMergeManager::FApplyDiffResults FNiagaraScriptMergeManager::ApplyE
 					{
 						UHierarchyElement* NewChild = BaseRoot->CopyAndAddItemAsChild(*AddedInput);
 						NewChild->GetChildrenMutable().Empty();
-						// for root level category, we have to fixup the section objects they point to as after duplicating them they will still point to the original section
-						if(UHierarchyCategory* AsCategory = Cast<UHierarchyCategory>(NewChild))
+
+						if(FDataHierarchyElementMetaData_SectionAssociation* SectionAssociation = NewChild->FindOrAddMetaDataOfType<FDataHierarchyElementMetaData_SectionAssociation>())
 						{
-							AsCategory->FixupSectionLinkage();
+							if(SectionAssociation->Section.IsValid())
+							{
+								const TObjectPtr<UHierarchySection>* NewSection = BaseRoot->GetSectionData().FindByPredicate([OriginalSection = SectionAssociation->Section](UHierarchySection* SectionCandidate)
+									{
+										return SectionCandidate->GetSectionName().IsEqual(OriginalSection->GetSectionName());
+									});
+
+								if(NewSection)
+								{
+									SectionAssociation->Section = (*NewSection);
+								}
+							}
 						}
 					}				
 				}

@@ -73,9 +73,10 @@ namespace UE::PixelStreaming2
 		static TSharedPtr<FMockPlayer> Create(FMockPlayerConfig Config = { .AudioDirection = EMediaDirection::RecvOnly, .VideoDirection = EMediaDirection::RecvOnly });
 		virtual ~FMockPlayer();
 
-		void Connect(int StreamerPort);
+		void Connect(int StreamerPort, const FString& StreamerId);
 		void Disconnect(const FString& Reason);
-		bool Subscribe(const FString& StreamerId);
+		bool IsConnected() const;
+		bool IsDisconnected() const;
 
 		template <typename... Args>
 		bool SendMessage(FString MessageType, Args... VarArgs)
@@ -123,16 +124,14 @@ namespace UE::PixelStreaming2
 		// Begin IPixelStreaming2AudioTrackObserver
 		virtual void OnAudioTrackMuted(EpicRtcAudioTrackInterface* AudioTrack, EpicRtcBool bIsMuted) override;
 		virtual void OnAudioTrackFrame(EpicRtcAudioTrackInterface* AudioTrack, const EpicRtcAudioFrame& Frame) override;
-		virtual void OnAudioTrackRemoved(EpicRtcAudioTrackInterface* AudioTrack) override;
 		virtual void OnAudioTrackState(EpicRtcAudioTrackInterface* AudioTrack, const EpicRtcTrackState State) override;
 		// End IPixelStreaming2AudioTrackObserver
 
 		// Begin IPixelStreaming2VideoTrackObserver
 		virtual void		OnVideoTrackMuted(EpicRtcVideoTrackInterface* VideoTrack, EpicRtcBool bIsMuted) override;
 		virtual void		OnVideoTrackFrame(EpicRtcVideoTrackInterface* VideoTrack, const EpicRtcVideoFrame& Frame) override;
-		virtual void		OnVideoTrackRemoved(EpicRtcVideoTrackInterface* VideoTrack) override;
 		virtual void		OnVideoTrackState(EpicRtcVideoTrackInterface* VideoTrack, const EpicRtcTrackState State) override;
-		virtual void		OnVideoTrackEncodedFrame(EpicRtcVideoTrackInterface* VideoTrack, const EpicRtcEncodedVideoFrame& EncodedFrame) override;
+		virtual void		OnVideoTrackEncodedFrame(EpicRtcStringView ParticipantId, EpicRtcVideoTrackInterface* VideoTrack, const EpicRtcEncodedVideoFrame& EncodedFrame) override;
 		virtual EpicRtcBool Enabled() const override;
 		// End IPixelStreaming2VideoTrackObserver
 
@@ -163,7 +162,7 @@ namespace UE::PixelStreaming2
 		TSharedPtr<FMockVideoSink>				   VideoSink;
 		TSharedPtr<FEpicRtcDataTrack>			   DataTrack;
 		TRefCountPtr<EpicRtcPlatformInterface>	   Platform;
-		TUniqueTaskPtr<FEpicRtcTickConferenceTask> TickConferenceTask;
+		TSharedPtr<FEpicRtcTickConferenceTask>     TickConferenceTask;
 		TSharedPtr<IPixelStreaming2DataProtocol>   ToStreamerProtocol;
 
 		TArray<EpicRtcVideoEncoderInitializerInterface*> EpicRtcVideoEncoderInitializers;
@@ -171,7 +170,7 @@ namespace UE::PixelStreaming2
 
 		EpicRtcSessionState SessionState = EpicRtcSessionState::Disconnected;
 
-		FUtf8String		SubscribedStream;
+		FUtf8String		TargetStreamer;
 		FUtf8String		PlayerName;
 		static uint32_t PlayerId;
 

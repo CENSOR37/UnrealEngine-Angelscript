@@ -124,7 +124,7 @@ const uint8* TRigVMLazyValueBase::GetData(const FRigVMExecuteContext& Context) c
 			check(Context.ExtendedExecuteContext != nullptr);
 			MemoryHandle->ComputeLazyValueIfNecessary(*Context.ExtendedExecuteContext, SliceHash);
 		}
-		return MemoryHandle->GetData(bFollowPropertyPath, INDEX_NONE);
+		return MemoryHandle->GetData_Internal(bFollowPropertyPath, INDEX_NONE);
 	}
 	return nullptr;
 }
@@ -154,9 +154,7 @@ FRigVMPropertyDescription::FRigVMPropertyDescription(const FProperty* InProperty
 
 	if(CPPType.IsEmpty() && Property != nullptr)
 	{
-		FString ExtendedType;
-		CPPType = Property->GetCPPType(&ExtendedType);
-		CPPType += ExtendedType;
+		CPPType = RigVMTypeUtils::GetCPPTypeFromProperty(Property);
 
 		if(CPPType == RigVMTypeUtils::UInt8Type)
 		{
@@ -511,7 +509,7 @@ URigVMMemoryStorageGeneratorClass* URigVMMemoryStorageGeneratorClass::CreateStor
 	// does not guarantee that condition. As a result we will do OldClass->ConditionalPostLoad() to ensure the OldClass
 	// is fully loaded, ready to be replaced.
 	
-	UObject* OldClassObject = StaticFindObjectFastInternal( /*Class=*/ NULL, Package, *ClassName, true, RF_NoFlags, EInternalObjectFlags::None);
+	UObject* OldClassObject = StaticFindObjectFastInternal( /*Class=*/ NULL, Package, *ClassName, EFindObjectFlags::ExactClass, RF_NoFlags, EInternalObjectFlags::None);
 	if(OldClassObject)
 	{
 		auto FindUniqueName = [](const TCHAR* TemplateName, int32& TemplateIndex)
@@ -1112,11 +1110,8 @@ bool URigVMMemoryStorage::CopyProperty(
 			// Only log the issue once, rather than spam.
 			static TSet<FString> ReportedErrors;
 			
-			FString TargetType, SourceType, TargetExtendedType, SourceExtendedType;
-			TargetType = InTargetProperty->GetCPPType(&TargetExtendedType);
-			SourceType = InSourceProperty->GetCPPType(&SourceExtendedType);
-			TargetType += TargetExtendedType;
-			SourceType += SourceExtendedType;
+			const FString TargetType = RigVMTypeUtils::GetCPPTypeFromProperty(InTargetProperty);
+			const FString SourceType = RigVMTypeUtils::GetCPPTypeFromProperty(InSourceProperty);
 			
 			UPackage* Package = InTargetProperty->GetOutermost();
 			
@@ -1209,10 +1204,10 @@ bool URigVMMemoryStorage::CopyProperty(
 {
 	return CopyProperty(
 		InTargetHandle.GetProperty(),
-		InTargetHandle.GetData(false),
+		InTargetHandle.GetData_Internal(false, INDEX_NONE),
 		InTargetHandle.GetPropertyPathRef(),
 		InSourceHandle.GetProperty(),
-		InSourceHandle.GetData(false),
+		InSourceHandle.GetData_Internal(false, INDEX_NONE),
 		InSourceHandle.GetPropertyPathRef());
 }
 

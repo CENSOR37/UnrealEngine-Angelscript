@@ -17,6 +17,8 @@
 #include "PhysicsProxy/ClusterUnionPhysicsProxy.h"
 #include "PhysicsProxy/GeometryCollectionPhysicsProxy.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NetworkPhysicsSettingsComponent)
+
 namespace PhysicsReplicationCVars
 {
 	namespace ResimulationCVars
@@ -26,7 +28,8 @@ namespace PhysicsReplicationCVars
 	}
 }
 
-
+/** Static Initialization*/
+const FNetworkPhysicsSettingsData UNetworkPhysicsSettingsComponent::SettingsNetworkPhysicsData_Default = FNetworkPhysicsSettingsData();
 TMap<AActor*, UNetworkPhysicsSettingsComponent*> UNetworkPhysicsSettingsComponent::ObjectToSettings_External = TMap<AActor*, UNetworkPhysicsSettingsComponent*>();
 
 UNetworkPhysicsSettingsComponent::UNetworkPhysicsSettingsComponent()
@@ -65,6 +68,15 @@ void UNetworkPhysicsSettingsComponent::InitializeComponent()
 {
 	Super::InitializeComponent();
 
+	if (!SettingsDataAsset)
+	{
+		UE_LOG(LogChaos, Warning, TEXT("UNetworkPhysicsSettingsComponent doesn't have a DataAsset assigned. Settings directly on the component are deprecated - %s"), *AActor::GetDebugName(GetOwner()));
+		return;
+	}
+
+	// Copy over GT settings into a TSharedPtr to be accessed on the physics thread
+	SettingsDataAsset->InitializeInternalSettings();
+
 	using namespace Chaos;
 	NetworkPhysicsSettings_Internal = nullptr;
 	if (UWorld* World = GetWorld())
@@ -87,7 +99,11 @@ void UNetworkPhysicsSettingsComponent::InitializeComponent()
 								if (FNetworkPhysicsSettingsAsyncInput* AsyncInput = NetworkPhysicsSettings_Internal->GetProducerInputData_External())
 								{
 									AsyncInput->PhysicsObject = PhysicsObject;
-									FNetworkPhysicsSettingsAsync Settings
+									AsyncInput->Settings_Internal = GetSettings_Internal();
+
+#if WITH_EDITORONLY_DATA
+									PRAGMA_DISABLE_DEPRECATION_WARNINGS
+									FNetworkPhysicsSettingsAsync SettingsCopy
 									{
 										.GeneralSettings = GeneralSettings,
 										.DefaultReplicationSettings = DefaultReplicationSettings,
@@ -95,11 +111,13 @@ void UNetworkPhysicsSettingsComponent::InitializeComponent()
 										.ResimulationSettings = ResimulationSettings,
 										.NetworkPhysicsComponentSettings = NetworkPhysicsComponentSettings,
 									};
-									AsyncInput->Settings = Settings;
+									AsyncInput->Settings = SettingsCopy;
+									PRAGMA_ENABLE_DEPRECATION_WARNINGS
+#endif
 								}
 
 								// Apply resimulation error correction settings for render interpolation to the physics proxy
-								ResimulationSettings.ResimulationErrorCorrectionSettings.ApplySettings_External(PhysicsObject);
+								GetSettings().ResimulationSettings.ResimulationErrorCorrectionSettings.ApplySettings_External(PhysicsObject);
 							}
 						}
 					}
@@ -118,14 +136,22 @@ void UNetworkPhysicsSettingsComponent::UninitializeComponent()
 {
 	Super::UninitializeComponent();
 
-	using namespace Chaos;
-	if (UWorld* World = GetWorld())
+	if (SettingsDataAsset)
 	{
-		if (FPhysScene* PhysScene = World->GetPhysicsScene())
+		SettingsDataAsset->MarkUninitialized();
+	}
+
+	using namespace Chaos;
+	if (NetworkPhysicsSettings_Internal)
+	{
+		if (UWorld* World = GetWorld())
 		{
-			if (Chaos::FPhysicsSolver* Solver = PhysScene->GetSolver())
+			if (FPhysScene* PhysScene = World->GetPhysicsScene())
 			{
-				Solver->UnregisterAndFreeSimCallbackObject_External(NetworkPhysicsSettings_Internal);
+				if (Chaos::FPhysicsSolver* Solver = PhysScene->GetSolver())
+				{
+					Solver->UnregisterAndFreeSimCallbackObject_External(NetworkPhysicsSettings_Internal);
+				}
 			}
 		}
 	}
@@ -144,10 +170,10 @@ void UNetworkPhysicsSettingsComponent::BeginPlay()
 	// Apply overrides on actor
 	if (AActor* Owner = GetOwner())
 	{
-		if ((GeneralSettings.bOverrideSimProxyRepMode || PhysicsReplicationCVars::ResimulationCVars::SimProxyRepMode >= 0)
+		if ((GetSettings().GeneralSettings.bOverrideSimProxyRepMode || PhysicsReplicationCVars::ResimulationCVars::SimProxyRepMode >= 0)
 			&& Owner->GetLocalRole() == ENetRole::ROLE_SimulatedProxy)
 		{
-			EPhysicsReplicationMode RepMode = GeneralSettings.bOverrideSimProxyRepMode ? GeneralSettings.SimProxyRepMode : static_cast<EPhysicsReplicationMode>(PhysicsReplicationCVars::ResimulationCVars::SimProxyRepMode);
+			EPhysicsReplicationMode RepMode = GetSettings().GeneralSettings.bOverrideSimProxyRepMode ? GetSettings().GeneralSettings.SimProxyRepMode : static_cast<EPhysicsReplicationMode>(PhysicsReplicationCVars::ResimulationCVars::SimProxyRepMode);
 			Owner->SetPhysicsReplicationMode(RepMode);
 		}
 	}
@@ -169,7 +195,7 @@ void UNetworkPhysicsSettingsComponent::OnComponentPhysicsStateChanged(UPrimitive
 			}
 
 			// Apply resimulation error correction settings for render interpolation to the physics proxy
-			ResimulationSettings.ResimulationErrorCorrectionSettings.ApplySettings_External(PhysicsObject);
+			GetSettings().ResimulationSettings.ResimulationErrorCorrectionSettings.ApplySettings_External(PhysicsObject);
 		}
 
 		RegisterInPhysicsReplicationLOD();
@@ -178,7 +204,7 @@ void UNetworkPhysicsSettingsComponent::OnComponentPhysicsStateChanged(UPrimitive
 
 void UNetworkPhysicsSettingsComponent::RegisterInPhysicsReplicationLOD()
 {
-	if (!GeneralSettings.bFocalParticleInPhysicsReplicationLOD)
+	if (!GetSettings().GeneralSettings.bFocalParticleInPhysicsReplicationLOD)
 	{
 		return;
 	}
@@ -198,7 +224,7 @@ UNetworkPhysicsSettingsComponent* UNetworkPhysicsSettingsComponent::GetSettingsF
 	return Value ? *Value : nullptr;
 }
 
-void FNetworkPhysicsSettingsResimulationErrorCorrection::ApplySettings_External(Chaos::FPhysicsObjectHandle PhysicsObject)
+void FNetworkPhysicsSettingsResimulationErrorCorrection::ApplySettings_External(Chaos::FPhysicsObjectHandle PhysicsObject) const
 {
 	if (!PhysicsObject)
 	{
@@ -227,6 +253,11 @@ void FNetworkPhysicsSettingsResimulationErrorCorrection::ApplySettings_External(
 					Settings.MaximumErrorCorrectionBeforeSnapping = ResimErrorMaximumDistanceBeforeSnapping;
 					Settings.MaximumErrorCorrectionDesyncTimeBeforeSnapping = ResimErrorMaximumDesyncTimeBeforeSnapping;
 					Settings.ErrorDirectionalDecayMultiplier = ResimErrorDirectionalDecayMultiplier;
+					Settings.bApplyExponentialDecay = bRenderInterpApplyExponentialDecay;
+					Settings.ExponentialDecayLinearHalfLife = RenderInterpExponentialDecayLinearHalfLife;
+					Settings.ExponentialDecayAngularHalfLife = RenderInterpExponentialDecayAngularHalfLife;
+					Settings.MinimumLinearThreshold = RenderInterpMinimumLinearThreshold;
+					Settings.MinimumAngularThreshold = RenderInterpMinimumAngularThreshold;
 				}
 			};
 
@@ -286,15 +317,22 @@ void FNetworkPhysicsSettingsComponentAsync::ConsumeAsyncInput()
 	// Receive data on PT from GT
 	if (const FNetworkPhysicsSettingsAsyncInput* AsyncInput = GetConsumerInput_Internal())
 	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		if (AsyncInput->Settings.IsSet())
+		{
+			Settings = *AsyncInput->Settings;
+		}
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+		if (AsyncInput->Settings_Internal.IsSet() && (*AsyncInput->Settings_Internal).IsValid())
+		{
+			Settings_Internal = (*AsyncInput->Settings_Internal).Pin();
+		}
+
 		if (AsyncInput->PhysicsObject.IsSet())
 		{
 			PhysicsObject = *AsyncInput->PhysicsObject;
 			RegisterSettingsInPhysicsReplication();
-		}
-
-		if (AsyncInput->Settings.IsSet())
-		{
-			Settings = *AsyncInput->Settings;
 		}
 	}
 }
@@ -305,7 +343,7 @@ void FNetworkPhysicsSettingsComponentAsync::RegisterSettingsInPhysicsReplication
 	{
 		if (IPhysicsReplicationAsync* PhysRep = RigidsSolver->GetPhysicsReplication_Internal())
 		{
-			PhysRep->RegisterSettings(PhysicsObject, Settings);
+			PhysRep->RegisterSettings(PhysicsObject, Settings_Internal.ToWeakPtr());
 		}
 	}
 }

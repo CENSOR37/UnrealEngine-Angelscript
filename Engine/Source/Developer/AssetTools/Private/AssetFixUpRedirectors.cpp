@@ -225,23 +225,33 @@ public:
 		Sizing = ESizingRule::UserSized;
 		MinDimensions = FVector2D(1000.0f, 600.f);
 
+		const UAssetToolsImpl& AssetTools = UAssetToolsImpl::Get();
+
 		bool bAnyRedirectorsToDelete = false;
 		for (const FRedirectorRefs& Redirector : RedirectorRefsList)
 		{
 			TSharedPtr<FFixupReportItem>& NewItem = TreeItems.Emplace_GetRef(MakeShared<FFixupReportItem>(
 				EFixupReportItemType::Redirector,
-				FText::FromName(Redirector.RedirectorPackageName)));
-			for (FName LockedPackageName : Redirector.LockedReferencerPackageNames)
+				FText::FromString(Redirector.Redirector ? AssetTools.GetUserFacingPathName(*Redirector.Redirector) : AssetTools.GetUserFacingLongPackageName(Redirector.RedirectorPackageName))));
 			{
-				NewItem->Children.Emplace(MakeShared<FFixupReportItem>(
-					EFixupReportItemType::LockedReferencer,
-					FText::FromName(LockedPackageName)));
+				TArray<FString> LockedReferencers = AssetTools.GetUserFacingLongPackageNames(Redirector.LockedReferencerPackageNames);
+				LockedReferencers.Sort();
+				for (FString& LockedReferencer : LockedReferencers)
+				{
+					NewItem->Children.Emplace(MakeShared<FFixupReportItem>(
+						EFixupReportItemType::LockedReferencer,
+						FText::FromString(MoveTemp(LockedReferencer))));
+				}
 			}
-			for (FName FailedPackageName : Redirector.FailedReferencerPackageNames)
 			{
-				NewItem->Children.Emplace(MakeShared<FFixupReportItem>(
-					EFixupReportItemType::FailedReferencer,
-					FText::FromName(FailedPackageName)));
+				TArray<FString> FailedReferencers = AssetTools.GetUserFacingLongPackageNames(Redirector.FailedReferencerPackageNames);
+				FailedReferencers.Sort();
+				for (FString& FailedReferencer : FailedReferencers)
+				{
+					NewItem->Children.Emplace(MakeShared<FFixupReportItem>(
+						EFixupReportItemType::FailedReferencer,
+						FText::FromString(MoveTemp(FailedReferencer))));
+				}
 			}
 			for (FText Issue : Redirector.OtherFailures)
 			{
@@ -271,10 +281,17 @@ public:
 			MinDimensions.Y = 800.0f; // Slightly bigger default size to account for help text
 		}
 
-		Algo::SortBy(
-			TreeItems,
-			[](const TSharedPtr<FFixupReportItem>& Item) -> int32 { return !!Item->Children.Num(); },
-			TGreater<int32>{});
+		TreeItems.Sort([](const TSharedPtr<FFixupReportItem>& A, const TSharedPtr<FFixupReportItem>& B)
+		{
+			// Sort nodes with problems first.
+			const bool bAHasProblems = A->Type != EFixupReportItemType::UnreferencedRedirector;
+			const bool bBHasProblems = B->Type != EFixupReportItemType::UnreferencedRedirector;
+			if (bAHasProblems != bBHasProblems)
+			{
+				return bAHasProblems;
+			}
+			return A->Text.ToString() < B->Text.ToString();
+		});
 
 		TSharedRef<SHeaderRow> HeaderRowWidget =
 			SNew(SHeaderRow)
@@ -474,8 +491,7 @@ private:
 	FText GetDeleteExplanationText() const
 	{
 		return LOCTEXT("RedirectorDeleteExplanation", 
-			"Delete all redirectors which are no longer referenced locally. " LINE_TERMINATOR 
-			LINE_TERMINATOR
+			"Delete all redirectors which are no longer referenced locally.\n\n"
 			"Use with caution as these redirectors may be referenced"
 			" - for example in other source control branches or in other users' workspaces." 
 			);
@@ -484,8 +500,7 @@ private:
 	FText GetKeepExplanationText() const
 	{
 		return LOCTEXT("RedirectorKeepExplanation", 
-			"Keep all redirectors, both referenced and unreferenced." LINE_TERMINATOR
-			LINE_TERMINATOR
+			"Keep all redirectors, both referenced and unreferenced.\n\n"
 			"This prevents issues caused by references to them in other workspaces or source control branches.");
 	}
 
@@ -605,12 +620,14 @@ void FAssetFixUpRedirectors::ExecuteFixUp(TArray<TWeakObjectPtr<UObjectRedirecto
 	{
 		ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
 		// Update the source control server availability to make sure we can do the rename operation
-		SourceControlProvider.Login();
 		if (!SourceControlProvider.IsAvailable())
 		{
-			// We have failed to update source control even though it is enabled. This is critical and we can not continue
-			FMessageDialog::Open( EAppMsgType::Ok, NSLOCTEXT("UnrealEd", "SourceControl_ServerUnresponsive", "Revision Control is unresponsive. Please check your connection and try again.") );
-			return;
+			if (SourceControlProvider.Login() != ECommandResult::Succeeded)
+			{
+				// We have failed to connect to source control even though it is enabled. This is critical and we can not continue
+				FMessageDialog::Open( EAppMsgType::Ok, NSLOCTEXT("UnrealEd", "SourceControl_ServerUnresponsive", "Revision Control is unresponsive. Please check your connection and try again.") );
+				return;
+			}
 		}
 
 		TArray<UPackage*> PackagesToAddToSCCUpdate;
@@ -618,7 +635,13 @@ void FAssetFixUpRedirectors::ExecuteFixUp(TArray<TWeakObjectPtr<UObjectRedirecto
 		{
 			PackagesToAddToSCCUpdate.Add(RedirectorRefs.Redirector->GetOutermost());
 		}
-		SourceControlProvider.Execute(ISourceControlOperation::Create<FUpdateStatus>(), PackagesToAddToSCCUpdate);
+
+		if (SourceControlProvider.Execute(ISourceControlOperation::Create<FUpdateStatus>(), PackagesToAddToSCCUpdate) != ECommandResult::Succeeded)
+		{
+			// We have failed to update source control even though it is enabled. This is critical and we can not continue
+			FMessageDialog::Open( EAppMsgType::Ok, NSLOCTEXT("UnrealEd", "SourceControl_UpdateFailed", "Revision Control update failed. Please check your connection and try again.") );
+			return;
+		}
 	}
 
 	// Load all referencing packages.

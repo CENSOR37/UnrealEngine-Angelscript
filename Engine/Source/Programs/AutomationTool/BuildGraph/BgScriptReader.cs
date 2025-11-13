@@ -428,7 +428,7 @@ namespace AutomationTool
 				if (!validArgumentNames.Contains(argumentName))
 				{
 					hasInvalidArguments = true;
-					logger.LogWarning("Unknown argument '{ArgumentName}' for '{Script}'", argumentName, file);
+					logger.LogWarning(KnownLogEvents.AutomationTool_BuildGraphScript, "Unknown argument '{ArgumentName}' for '{Script}'", argumentName, file);
 				}
 			}
 
@@ -1815,12 +1815,12 @@ namespace AutomationTool
 		void AddCloudArtifactFromTask(BgScriptElement element, Dictionary<string, string> arguments)
 		{
 			arguments.TryGetValue(nameof(CreateCloudArtifactTaskParameters.Name), out string? name);
-			arguments.TryGetValue(nameof(CreateCloudArtifactTaskParameters.HordeArtifactName), out string? hordeArtifactName);
+			arguments.TryGetValue(nameof(CreateCloudArtifactTaskParameters.HordeArtifactID), out string? hordeArtifactID);
 			arguments.TryGetValue(nameof(CreateCloudArtifactTaskParameters.Type), out string? type);
 			arguments.TryGetValue(nameof(CreateCloudArtifactTaskParameters.Description), out string? description);
 			arguments.TryGetValue(nameof(CreateCloudArtifactTaskParameters.Metadata), out string? metadata);
 
-			string? artifactName = String.IsNullOrEmpty(hordeArtifactName) ? name : hordeArtifactName;
+			string? artifactName = String.IsNullOrEmpty(hordeArtifactID) ? name : hordeArtifactID;
 			if (String.IsNullOrEmpty(artifactName))
 			{
 				LogError(element, "Missing artifact name");
@@ -1996,8 +1996,10 @@ namespace AutomationTool
 			if (await EvaluateConditionAsync(element))
 			{
 				string message = ReadAttribute(element, "Message");
+				bool reportOnExecution = ReadBooleanAttribute(element, "ReportOnExecution", false);
+				string[] reportOnNodes = ReadListAttribute(element, "ReportOnNodes");
 
-				BgDiagnosticDef diagnostic = new BgDiagnosticDef(element.Location.File.FullName, element.Location.LineNumber, level, message);
+				BgDiagnosticDef diagnostic = new(element.Location.File.FullName, element.Location.LineNumber, level, message, reportOnExecution, reportOnNodes);
 				if (_enclosingNode != null)
 				{
 					_enclosingNode.Diagnostics.Add(diagnostic);

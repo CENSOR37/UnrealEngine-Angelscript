@@ -72,6 +72,7 @@ def create_start_process_message(
     working_dir: str = "",
     *,
     update_clients_with_stdout: bool = False,
+    combined_stdout_stderr: bool = True,
     priority_modifier: int = 0,
     lock_gpu_clock: bool = False,
     hide: bool = False,
@@ -86,6 +87,7 @@ def create_start_process_message(
         'caller': caller,
         'working_dir': working_dir,
         'bUpdateClientsWithStdout': update_clients_with_stdout,
+        'bCombinedStdoutStderr': combined_stdout_stderr,
         'priority_modifier': priority_modifier,
         'bLockGpuClock': lock_gpu_clock,
         'bHide': hide,
@@ -95,9 +97,11 @@ def create_start_process_message(
     return (cmd_id, message)
 
 
-def create_kill_process_message(program_id):
+def create_kill_process_message(program_id, soft_kill_timeout=None):
     cmd_id = uuid.uuid4()
     kill_cmd = {'command': 'kill', 'id': str(cmd_id), 'uuid': str(program_id)}
+    if soft_kill_timeout is not None:
+        kill_cmd['soft_kill_timeout'] = soft_kill_timeout
     message = json.dumps(kill_cmd).encode() + b'\x00'
     return (cmd_id, message)
 

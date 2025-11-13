@@ -9,6 +9,8 @@
 #include "Misc/AssetRegistryInterface.h"
 #include "PropertyCombinationSet.h"
 
+struct FDependsNodeReservations;
+
 /** Implementation of IDependsNode */
 class FDependsNode
 {
@@ -16,11 +18,12 @@ public:
 	typedef TArray<FDependsNode*> FDependsNodeList;
 	static constexpr uint32 PackageFlagWidth = 3;
 	static constexpr uint32 SearchableNameFlagWidth = 0;
-	static constexpr uint32 ManageFlagWidth = 1;
+	static constexpr uint32 ManageFlagWidth = 2;
 	typedef TPropertyCombinationSet<PackageFlagWidth> FPackageFlagSet;
 	static constexpr uint32 PackageFlagSetWidth = FPackageFlagSet::StorageBitCount;
 	static constexpr uint32 SearchableNameFlagSetWidth = 0;
-	static constexpr uint32 ManageFlagSetWidth = TPropertyCombinationSet<ManageFlagWidth>::StorageBitCount;
+	typedef TPropertyCombinationSet<ManageFlagWidth> FManageFlagSet;
+	static constexpr uint32 ManageFlagSetWidth = FManageFlagSet::StorageBitCount;
 
 public:
 	FDependsNode();
@@ -69,6 +72,8 @@ public:
 		UE::AssetRegistry::EDependencyCategory Category = UE::AssetRegistry::EDependencyCategory::All);
 	/** Remove a referencer from this node */
 	void RemoveReferencer(FDependsNode* InReferencer);
+	/** Remove a set of referencers from this node */
+	void RemoveReferencers(const TSet<FDependsNode*>& InReferencers);
 	/** Removes any referencers that no longer have this node as a dependency */
 	void RefreshReferencers();
 	bool ContainsDependency(const FDependsNode* InDependency,
@@ -130,7 +135,11 @@ public:
 
 	void Reserve(int32 InNumPackageDependencies, int32 InNumNameDependencies,
 		int32 InNumManageDependencies, int32 InNumReferencers);
+	void Reserve(const FDependsNodeReservations& InReservations);
 	void Reserve(const FDependsNode* Other);
+
+	bool GetAllowShrinking() const;
+	void SetAllowShrinking(bool bAllowShrinking);
 
 	static uint8 PackagePropertiesToByte(UE::AssetRegistry::EDependencyProperty Properties);
 	static UE::AssetRegistry::EDependencyProperty ByteToPackageProperties(uint8 Bits);
@@ -157,21 +166,24 @@ public:
 		TArray<FDependsNode*> PointerDependencies;
 		TArray<int32> SortIndexes;
 	};
+	template <bool bLatestVersion>
 	void SerializeLoad(FArchive& Ar,
-		const TUniqueFunction<FDependsNode*(int32)>& GetNodeFromSerializeIndex, FLoadScratch& Scratch);
+		const TUniqueFunction<FDependsNode* (int32)>& GetNodeFromSerializeIndex,
+		FLoadScratch& Scratch, FAssetRegistryVersion::Type Version);
 
-	void SerializeLoad_BeforeFlags(FArchive& Ar, FAssetRegistryVersion::Type Version,
-		FDependsNode* PreallocatedDependsNodeDataBuffer, int32 NumDependsNodes, bool bSerializeDependencies,
-		uint32 HardBits, uint32 SoftBits, uint32 HardManageBits, uint32 SoftManageBits);
-	static void GetPropertySetBits_BeforeFlags(uint32& HardBits, uint32& SoftBits,
-		uint32& HardManageBits, uint32& SoftManageBits);
+	void LegacySerializeLoad_BeforeFlags(FArchive& Ar, FAssetRegistryVersion::Type Version,
+		FDependsNode* PreallocatedDependsNodeDataBuffer, int32 NumDependsNodes, bool bSerializeDependencies);
 
 	bool IsDependencyListSorted(UE::AssetRegistry::EDependencyCategory Category) const;
 	void SetIsDependencyListSorted(UE::AssetRegistry::EDependencyCategory Category, bool bValue);
 	bool IsReferencersSorted() const;
 	void SetIsReferencersSorted(bool bValue);
-	bool IsDependenciesInitialized() const;
-	void SetIsDependenciesInitialized(bool bValue);
+	/** 
+	* Returns true if an IsScriptPath() FDependsNode has been initialized. FDependsNodes 
+	* that are not IsScriptPath() will always return false. 
+	*/
+	bool IsScriptDependenciesInitialized() const;
+	void SetIsScriptDependenciesInitialized(bool bValue);
 
 private:
 
@@ -187,6 +199,23 @@ private:
 	void PrintReferencersRecursive(const FString& Indent, TSet<const FDependsNode*>& VisitedNodes) const;
 
 	void ConstructFlags();
+
+	template <bool bLatestVersion>
+	void SerializeLoad_PackageDependencies(FArchive& Ar,
+		const TUniqueFunction<FDependsNode* (int32)>& GetNodeFromSerializeIndex,
+		FLoadScratch& Scratch, FAssetRegistryVersion::Type Version);
+	template <bool bLatestVersion>
+	void SerializeLoad_NameDependencies(FArchive& Ar,
+		const TUniqueFunction<FDependsNode* (int32)>& GetNodeFromSerializeIndex,
+		FLoadScratch& Scratch, FAssetRegistryVersion::Type Version);
+	template <bool bLatestVersion>
+	void SerializeLoad_ManageDependencies(FArchive& Ar,
+		const TUniqueFunction<FDependsNode* (int32)>& GetNodeFromSerializeIndex,
+		FLoadScratch& Scratch, FAssetRegistryVersion::Type Version);
+	template <bool bLatestVersion>
+	void SerializeLoad_Referencers(FArchive& Ar,
+		const TUniqueFunction<FDependsNode* (int32)>& GetNodeFromSerializeIndex,
+		FLoadScratch& Scratch, FAssetRegistryVersion::Type Version);
 
 	/** The name of the package/object this node represents */
 	FAssetIdentifier Identifier;
@@ -204,8 +233,34 @@ private:
 	uint32 ReferencersIsSorted : 1;
 	uint32 DependenciesInitialized : 1;
 	uint32 bScriptPath : 1;
+	/** Used to control FDependsNodeList shrinking behaviour */
+	uint32 bAllowShrinking : 1;
+
+	friend FDependsNodeReservations;
 };
 
+struct FDependsNodeReservations
+{
+	int32 PackageDependenciesSize = 0;
+	int32 NameDependenciesSize = 0;
+	int32 ManageDependenciesSize = 0;
+	int32 ReferencersSize = 0;
+	
+	FDependsNodeReservations() = default;
+	FDependsNodeReservations(const FDependsNode& Node)
+	{
+		PackageDependenciesSize = Node.PackageDependencies.Num();
+		NameDependenciesSize = Node.NameDependencies.Num();
+		ManageDependenciesSize = Node.ManageDependencies.Num();
+		ReferencersSize = Node.Referencers.Num();
+	}
+
+	friend FArchive& operator<<(FArchive& Ar, FDependsNodeReservations& Reservations)
+	{
+		Ar << Reservations.PackageDependenciesSize << Reservations.NameDependenciesSize << Reservations.ManageDependenciesSize << Reservations.ReferencersSize;
+		return Ar;
+	}
+};
 
 ///////////////////////////////////////////////////////
 // Inline implementations
@@ -264,10 +319,26 @@ inline void FDependsNode::Reserve(int32 InNumPackageDependencies, int32 InNumNam
 	Referencers.Reserve(InNumReferencers);
 }
 
+inline void FDependsNode::Reserve(const FDependsNodeReservations& InReservations)
+{
+	Reserve(InReservations.PackageDependenciesSize, InReservations.NameDependenciesSize,
+		InReservations.ManageDependenciesSize, InReservations.ReferencersSize);
+}
+
 inline void FDependsNode::Reserve(const FDependsNode* Other)
 {
 	Reserve(Other->PackageDependencies.Num(), Other->NameDependencies.Num(),
 		Other->ManageDependencies.Num(), Other->Referencers.Num());
+}
+
+inline bool FDependsNode::GetAllowShrinking() const
+{
+	return bAllowShrinking;
+}
+
+inline void FDependsNode::SetAllowShrinking(bool InAllowShrinking)
+{
+	bAllowShrinking = InAllowShrinking;
 }
 
 inline uint8 FDependsNode::PackagePropertiesToByte(UE::AssetRegistry::EDependencyProperty Properties)
@@ -287,13 +358,15 @@ inline UE::AssetRegistry::EDependencyProperty FDependsNode::ByteToPackagePropert
 }
 inline uint8 FDependsNode::ManagePropertiesToByte(UE::AssetRegistry::EDependencyProperty Properties)
 {
-	return (0x01 * (static_cast<uint8>(Properties & UE::AssetRegistry::EDependencyProperty::Direct) != 0));
+	return (0x01 * (static_cast<uint8>(Properties & UE::AssetRegistry::EDependencyProperty::Direct) != 0))
+		| (0x02 * (static_cast<uint8>(Properties & UE::AssetRegistry::EDependencyProperty::CookRule) != 0));
 }
 
 inline UE::AssetRegistry::EDependencyProperty FDependsNode::ByteToManageProperties(uint8 Bits)
 {
 	return static_cast<UE::AssetRegistry::EDependencyProperty>(
 		(static_cast<uint32>(UE::AssetRegistry::EDependencyProperty::Direct) * ((Bits & 0x01) != 0))
+		| (static_cast<uint32>(UE::AssetRegistry::EDependencyProperty::CookRule) * ((Bits & 0x02) != 0))
 		);
 }
 

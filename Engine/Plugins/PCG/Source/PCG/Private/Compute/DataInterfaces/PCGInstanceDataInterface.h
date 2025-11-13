@@ -10,10 +10,10 @@
 
 class FPCGInstanceDataInterfaceParameters;
 class FPrimitiveSceneProxy;
+class IPCGRuntimePrimitiveFactory;
 class UPCGSettings;
 class UComputeKernel;
-
-using FPCGPrimitiveComponentAndNumInstances = TPair<TWeakObjectPtr<UPrimitiveComponent>, int>;
+struct FPCGContextHandle;
 
 /** Data Interface for writing instance data (transform and custom floats) to an intermediate buffer, which is then injected into the GPU Scene. */
 UCLASS(ClassGroup = (Procedural))
@@ -56,7 +56,7 @@ public:
 	virtual void Reset() override;
 	//~ End UComputeDataProvider Interface
 
-	TArray<FPCGPrimitiveComponentAndNumInstances> Primitives;
+	TSharedPtr<IPCGRuntimePrimitiveFactory> PrimitiveFactory;
 
 	uint32 NumInstancesAllPrimitives = 0;
 
@@ -65,20 +65,29 @@ public:
 	/** Whether instance data has been applied to scene and operation is complete. */
 	bool bWroteInstances = false;
 
-	/** Bumped each time the data provider is initialized or reset, so that async callbacks can detect if they originated from a previous usage of the data provider and no-op. */
-	std::atomic<uint64> GenerationCounter = 0;
+	TWeakPtr<FPCGContextHandle> ContextHandle;
 };
 
 class FPCGInstanceDataProviderProxy : public FComputeDataProviderRenderProxy
 {
 public:
-	FPCGInstanceDataProviderProxy(TArray<FPCGPrimitiveComponentAndNumInstances> InPrimitives, uint32 InNumInstancesAllPrimitives, uint32 InNumCustomFloatsPerInstance, TWeakObjectPtr<UPCGInstanceDataProvider> InDataProvider/*, uint64 InDataProviderGeneration*/);
+	struct FParams
+	{
+		TSharedPtr<IPCGRuntimePrimitiveFactory> PrimitiveFactory;
+		uint32 NumInstancesAllPrimitives = 0;
+		uint32 NumCustomFloatsPerInstance = 0;
+		uint32 Seed = 42;
+		TWeakObjectPtr<UPCGInstanceDataProvider> DataProvider;
+		TWeakPtr<FPCGContextHandle> ContextHandle;
+	};
+
+	FPCGInstanceDataProviderProxy(const FParams& InParams);
 
 	//~ Begin FComputeDataProviderRenderProxy Interface
 	bool IsValid(FValidationData const& InValidationData) const override;
 	void AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData);
 	void GatherDispatchData(FDispatchData const& InDispatchData) override;
-	void PostSubmit(FRDGBuilder& InGraphBuilder) const override;
+	void PostSubmit(FComputeContext& Context) const override;
 	//~ End FComputeDataProviderRenderProxy Interface
 
 protected:
@@ -86,7 +95,7 @@ protected:
 
 	bool bIsValid = false;
 
-	TArray<FPCGPrimitiveComponentAndNumInstances> Primitives;
+	TSharedPtr<IPCGRuntimePrimitiveFactory> PrimitiveFactory;
 
 	/** Instance transforms of all instances across all primitives. Three float4s per instance. */
 	FRDGBufferRef InstanceData = nullptr;
@@ -105,7 +114,10 @@ protected:
 
 	uint32 NumInstancesAllPrimitives = 0;
 	uint32 NumCustomFloatsPerInstance = 0;
+	uint32 Seed = 42;
 
 	TWeakObjectPtr<UPCGInstanceDataProvider> DataProvider;
 	uint64 DataProviderGeneration = 0;
+
+	TWeakPtr<FPCGContextHandle> ContextHandle;
 };

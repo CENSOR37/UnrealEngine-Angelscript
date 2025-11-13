@@ -4,13 +4,15 @@
 
 #include "PCGContext.h"
 #include "Data/PCGDynamicMeshData.h"
-#include "Data/PCGGetDataFunctionRegistry.h"
+#include "Data/Registry/PCGGetDataFunctionRegistry.h"
 #include "Helpers/PCGGeometryHelpers.h"
 #include "Helpers/PCGHelpers.h"
 
 #include "DynamicMeshActor.h"
 #include "ConversionUtils/SceneComponentToDynamicMesh.h"
 #include "Materials/MaterialInterface.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGGetDynamicMeshData)
 
 #define LOCTEXT_NAMESPACE "PCGGetDynamicMeshDataElement"
 

@@ -2,10 +2,13 @@
 
 #pragma once
 
+#if !UE_WITH_CONSTINIT_UOBJECT
+
 #include "CoreMinimal.h"
 #include "UObject/Class.h"
 #include "UObject/UObjectAllocator.h"
 #include "UObject/UObjectGlobals.h"
+#include "UObject/UObjectHash.h"
 #include "Modules/ModuleManager.h"
 
 namespace UECodeGen_Private
@@ -284,7 +287,7 @@ void ConstructUFunctionHelper(UFunction*& InOutFunction, const FunctionParams& P
 	// is created.  Only do this if we reuse the current instance.
 	UField* PrevFunctionNextField = nullptr;
 	UFunction* PrevFunction = nullptr;
-	if (UObject* PrevObject = StaticFindObjectFastInternal( /*Class=*/ nullptr, Outer, FuncName, true))
+	if (UObject* PrevObject = StaticFindObjectFastInternal( /*Class=*/ nullptr, Outer, FuncName, EFindObjectFlags::ExactClass))
 	{
 		PrevFunction = Cast<UFunction>(PrevObject);
 		if (PrevFunction != nullptr)
@@ -319,3 +322,4 @@ void ConstructUFunctionHelper(UFunction*& InOutFunction, const FunctionParams& P
 }
 
 } // namespace UECodeGen_Private
+#endif // !UE_WITH_CONSTINIT_UOBJECT

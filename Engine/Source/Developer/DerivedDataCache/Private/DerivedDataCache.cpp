@@ -201,6 +201,9 @@ namespace UE::DerivedData::CookStats
 				TEXT("ZenRemoteGetHits"), ZenRemoteGetHits,
 				TEXT("ZenRemoteGetTotal"), ZenRemoteGetTotal,
 				TEXT("ZenRemoteGetHitPct"), SafeDivide(ZenRemoteGetHits, ZenRemoteGetTotal),
+				TEXT("ZenRemoteReadSpeed"), ZenRemoteSpeedStats.ReadSpeedMBs,
+				TEXT("ZenRemoteWriteSpeed"), ZenRemoteSpeedStats.WriteSpeedMBs,
+				TEXT("ZenRemoteLatency"), ZenRemoteSpeedStats.LatencyMS,
 				TEXT("CloudGetHits"), CloudGetHits,
 				TEXT("CloudGetTotal"), CloudGetTotal,
 				TEXT("CloudGetHitPct"), SafeDivide(CloudGetHits, CloudGetTotal),
@@ -257,6 +260,13 @@ FCacheGetChunkResponse FCacheGetChunkRequest::MakeResponse(const EStatus Status)
 FCbWriter& operator<<(FCbWriter& Writer, const FCacheGetRequest& Request)
 {
 	Writer.BeginObject();
+	Private::SaveToCompactBinary(Writer, Request);
+	Writer.EndObject();
+	return Writer;
+}
+
+void Private::SaveToCompactBinary(FCbWriter& Writer, const FCacheGetRequest& Request)
+{
 	if (!Request.Name.IsEmpty())
 	{
 		Writer << ANSITEXTVIEW("Name") << Request.Name;
@@ -270,8 +280,6 @@ FCbWriter& operator<<(FCbWriter& Writer, const FCacheGetRequest& Request)
 	{
 		Writer << ANSITEXTVIEW("UserData") << Request.UserData;
 	}
-	Writer.EndObject();
-	return Writer;
 }
 
 bool LoadFromCompactBinary(FCbFieldView Field, FCacheGetRequest& Request)
@@ -287,6 +295,13 @@ bool LoadFromCompactBinary(FCbFieldView Field, FCacheGetRequest& Request)
 FCbWriter& operator<<(FCbWriter& Writer, const FCacheGetValueRequest& Request)
 {
 	Writer.BeginObject();
+	Private::SaveToCompactBinary(Writer, Request);
+	Writer.EndObject();
+	return Writer;
+}
+
+void Private::SaveToCompactBinary(FCbWriter& Writer, const FCacheGetValueRequest& Request)
+{
 	if (!Request.Name.IsEmpty())
 	{
 		Writer << ANSITEXTVIEW("Name") << MakeStringView(Request.Name);
@@ -300,8 +315,6 @@ FCbWriter& operator<<(FCbWriter& Writer, const FCacheGetValueRequest& Request)
 	{
 		Writer << ANSITEXTVIEW("UserData") << Request.UserData;
 	}
-	Writer.EndObject();
-	return Writer;
 }
 
 bool LoadFromCompactBinary(FCbFieldView Field, FCacheGetValueRequest& Request)
@@ -317,6 +330,13 @@ bool LoadFromCompactBinary(FCbFieldView Field, FCacheGetValueRequest& Request)
 FCbWriter& operator<<(FCbWriter& Writer, const FCacheGetChunkRequest& Request)
 {
 	Writer.BeginObject();
+	Private::SaveToCompactBinary(Writer, Request);
+	Writer.EndObject();
+	return Writer;
+}
+
+void Private::SaveToCompactBinary(FCbWriter& Writer, const FCacheGetChunkRequest& Request)
+{
 	if (!Request.Name.IsEmpty())
 	{
 		Writer << ANSITEXTVIEW("Name") << MakeStringView(Request.Name);
@@ -346,8 +366,6 @@ FCbWriter& operator<<(FCbWriter& Writer, const FCacheGetChunkRequest& Request)
 	{
 		Writer << ANSITEXTVIEW("UserData") << Request.UserData;
 	}
-	Writer.EndObject();
-	return Writer;
 }
 
 bool LoadFromCompactBinary(FCbFieldView Field, FCacheGetChunkRequest& OutRequest)

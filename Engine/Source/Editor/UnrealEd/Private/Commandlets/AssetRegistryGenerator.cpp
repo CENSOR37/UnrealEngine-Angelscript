@@ -52,6 +52,7 @@
 #include "String/Find.h"
 #include "String/ParseTokens.h"
 #include "TargetDomain/TargetDomainUtils.h"
+#include "Templates/Greater.h"
 #include "Templates/UniquePtr.h"
 #include "UObject/SoftObjectPath.h"
 #include "Logging/StructuredLog.h"
@@ -264,6 +265,63 @@ bool FAssetRegistryGenerator::ShouldPlatformGenerateStreamingInstallManifest(con
 	return false;
 }
 
+static TMap<int64, int64> GetMaxChunkSizeOverrideFromChunkIndex(const ITargetPlatform* Platform)
+{
+	TMap<int64, int64> MaxChunkSizeOverrideFromChunkIndex;
+	if (Platform)
+	{
+		FConfigFile PlatformIniFile;
+		FConfigCacheIni::LoadLocalIniFile(PlatformIniFile, TEXT("Game"), true, *Platform->IniPlatformName());
+		TArray<FString> ConfigStringArray;
+		if (PlatformIniFile.GetArray(TEXT("/Script/UnrealEd.ProjectPackagingSettings"), TEXT("MaxChunkSizeOverrideFromChunkIndex"), ConfigStringArray))
+		{
+			for (const FString& ConfigString : ConfigStringArray)
+			{
+				FStringView ConfigStringView(ConfigString);
+				ConfigStringView = ConfigStringView.TrimStartAndEnd();
+				if (ConfigStringView.IsEmpty() || ConfigStringView[0] != TEXT('(') || ConfigStringView[ConfigStringView.Len() - 1] != TEXT(')'))
+				{
+					continue;
+				}
+				ConfigStringView.RemovePrefix(1);
+				ConfigStringView.RemoveSuffix(1);
+
+				TArray<FStringView> ConfigStringArrayNameSize;
+				UE::String::ParseTokens(ConfigStringView, TEXTVIEW(","), [&](FStringView Element)
+					{
+						ConfigStringArrayNameSize.Add(Element);
+					});
+
+				if (ConfigStringArrayNameSize.Num() != 2 || ConfigStringArrayNameSize[0].Len() == 0 || ConfigStringArrayNameSize[1].Len() == 0)
+				{
+					continue;
+				}
+
+				const TCHAR* ConfigNameStringViewEnd = ConfigStringArrayNameSize[0].GetData();
+				int64 PakIndex = FCString::Strtoi64(ConfigStringArrayNameSize[0].GetData(), (TCHAR**)&ConfigNameStringViewEnd, 10);
+				if (ConfigNameStringViewEnd == ConfigStringArrayNameSize[0].GetData())
+				{
+					continue;
+				}
+				
+				const TCHAR* ConfigSizeStringViewEnd = ConfigStringArrayNameSize[1].GetData();
+				int64 ConfigSize = FCString::Strtoi64(ConfigStringArrayNameSize[1].GetData(), (TCHAR**)&ConfigSizeStringViewEnd, 10);
+
+				if (ConfigSizeStringViewEnd == ConfigStringArrayNameSize[1].GetData())
+				{
+					continue;
+				}
+
+				MaxChunkSizeOverrideFromChunkIndex.Add(PakIndex, ConfigSize);
+			}
+		}
+	}
+
+	return MaxChunkSizeOverrideFromChunkIndex;
+
+}
+
+
 int64 FAssetRegistryGenerator::GetMaxChunkSizePerPlatform(const ITargetPlatform* Platform) const
 {
 	if (Platform)
@@ -370,6 +428,7 @@ bool FAssetRegistryGenerator::GenerateStreamingInstallManifest(int64 InOverrideC
 		ChunkManifestDir /= InManifestSubDir;
 	}
 	int64 MaxChunkSize = InOverrideChunkSize > 0 ? InOverrideChunkSize : GetMaxChunkSizePerPlatform(TargetPlatform);
+	TMap<int64, int64> MaxChunkSizeOverrideFromIndex = GetMaxChunkSizeOverrideFromChunkIndex(TargetPlatform);
 
 	if (!IFileManager::Get().MakeDirectory(*ChunkManifestDir, true /* Tree */))
 	{
@@ -579,6 +638,13 @@ bool FAssetRegistryGenerator::GenerateStreamingInstallManifest(int64 InOverrideC
 
 	const TMap<int32, FString> PakChunkIdToStringOverride = GetPakChunkIdToStringOverrideMap();
 
+	static bool bIsDLCCook = []()
+		{
+			FString DLCNameReturn;
+			FParse::Value(FCommandLine::Get(), TEXT("DLCNAME="), DLCNameReturn);
+			return !DLCNameReturn.IsEmpty();
+		}();
+
 	// generate per-chunk pak list files
 	FDefaultPakFileRules DefaultPakFileRules;
 	bool bSucceeded = true;
@@ -607,7 +673,10 @@ bool FAssetRegistryGenerator::GenerateStreamingInstallManifest(int64 InOverrideC
 		TArray<FString> ChunkFilenames;
 		Manifest->GenerateValueArray(ChunkFilenames);
 
-		if (MaxChunkSize > 0)
+		int64* MaxChunkSizeForPakIndex = MaxChunkSizeOverrideFromIndex.Find(PakchunkIndex);
+		int64 PakChunkMaxChunkSize = MaxChunkSizeForPakIndex ? *MaxChunkSizeForPakIndex : MaxChunkSize;
+
+		if (PakChunkMaxChunkSize > 0)
 		{
 			PackageFileSizes.Reset();
 			PackageFileSizes.Reserve(Manifest->Num());
@@ -625,6 +694,12 @@ bool FAssetRegistryGenerator::GenerateStreamingInstallManifest(int64 InOverrideC
 		// Do not create any files if the chunk is empty and is not referenced by rules applied during staging
 		if (ChunkFilenames.IsEmpty())
 		{
+			// During a chunk'd DLC cook ignore DefaultPakFile Rules. Those are handled during main cooks.
+			if (bIsDLCCook)
+			{
+				continue;
+			}
+
 			DefaultPakFileRules.InitializeFromConfig(TargetPlatform);
 			if (!DefaultPakFileRules.IsChunkReferenced(PakchunkIndex))
 			{
@@ -785,12 +860,12 @@ bool FAssetRegistryGenerator::GenerateStreamingInstallManifest(int64 InOverrideC
 			{
 				FString Filename = ChunkFilenames[FilenameIndex];
 				FString PakListLine = FPaths::ConvertRelativePathToFull(Filename.Replace(TEXT("[Platform]"), *Platform));
-				if (MaxChunkSize > 0)
+				if (PakChunkMaxChunkSize > 0)
 				{
 					const int64* ExistingPackageFileSize = PackageFileSizes.Find(PakListLine);
 					const int64 PackageFileSize = ExistingPackageFileSize ? *ExistingPackageFileSize : 0;
 					CurrentPakSize += PackageFileSize;
-					if (MaxChunkSize < CurrentPakSize)
+					if (PakChunkMaxChunkSize < CurrentPakSize)
 					{
 						// early out if we are over memory limit
 						bFinishedAllFiles = false;
@@ -813,7 +888,7 @@ bool FAssetRegistryGenerator::GenerateStreamingInstallManifest(int64 InOverrideC
 			{
 				const TCHAR* UnitsText = TEXT("MB");
 				int32 Unit = 1000*1000;
-				if (MaxChunkSize < Unit * 10)
+				if (PakChunkMaxChunkSize < Unit * 10)
 				{
 					Unit = 1;
 					UnitsText = TEXT("bytes");
@@ -821,7 +896,7 @@ bool FAssetRegistryGenerator::GenerateStreamingInstallManifest(int64 InOverrideC
 				UE_LOGFMT(LogAssetRegistryGenerator, Error, "Failed to add file {NextFilename} to paklist '{PakListFilename}'. The maximum size for a Pakfile is {MaxChunkFileSize}{UnitsText}, but the file to add is {ActualChunkFileSize}{UnitsText}.", 
 					("NextFilename", NextFilename),
 					("PakListFilename", PakListFilename),
-					("MaxChunkFileSize", MaxChunkSize / Unit),
+					("MaxChunkFileSize", PakChunkMaxChunkSize / Unit),
 					("UnitsText", UnitsText),
 					("ActualChunkFileSize", (NextFileSize + Unit - 1) / Unit)	// Round the limit down and round the value up, so that the display always shows that the value is greater than the limit
 				);
@@ -861,35 +936,39 @@ void FAssetRegistryGenerator::CalculateChunkIdsAndAssignToManifest(const FName& 
 	}
 	else
 	{
-		FName PackageNameThatDefinesChunks = PackageFName;
-
 		UAssetManager& AssetManager = UAssetManager::Get();
 
-		TArray<int32> PackageChunkIDs;
-		
-		for (int32 ChunkID : AssetManager.GetEncryptedChunkIDsForPackage(PackageFName))
+		// Handle encrypted packages. Encrypted packages specified by GetEncryptedChunkIDsForPackage
+		// use those specific chunks and nothing else.
+		TArray<int32> EncryptedPackageChunkIDs = AssetManager.GetEncryptedChunkIDsForPackage(PackageFName).Array();
+		if (EncryptedPackageChunkIDs.Num() != 0)
 		{
-			PackageChunkIDs.Add(ChunkID);
-		}
-
-		// We only want to override the package name 
-		if (PackageChunkIDs.Num() == 0)
-		{
-			// Generated packages use the chunks defined by their Generator
-			FName GeneratorName = GetGeneratorPackage(PackageFName, this->State);
-			if (!GeneratorName.IsNone())
-			{
-				PackageNameThatDefinesChunks = GeneratorName;
-			}
-
-			PackageChunkIDs = GetExplicitChunkIDs(PackageNameThatDefinesChunks);
-			ExistingChunkIDs = GetExistingPackageChunkAssignments(PackageNameThatDefinesChunks, StartupPackages);
-			PackageChunkIDs.Append(ExistingChunkIDs);
-			AssetManager.GetPackageChunkIds(PackageNameThatDefinesChunks, TargetPlatform, PackageChunkIDs, TargetChunks);
+			TargetChunks.Append(EncryptedPackageChunkIDs);
 		}
 		else
 		{
-			TargetChunks.Append(PackageChunkIDs);
+			// Handle propagation of chunk assignments of Generated packages.
+			// Generated packages by default use the chunks assigned to their Generator (unless encrypted, see above).
+			// But generated packages for which the generator said it does not want chunk assignment from the generator
+			// get their chunk assignment separately from the AssetManager.
+			FName PackageNameThatDefinesChunks = PackageFName;
+			UE::AssetRegistry::EDependencyProperty DependencyPropertyOfGenerator;
+			FName GeneratorName = GetGeneratorPackage(PackageFName, this->State, DependencyPropertyOfGenerator);
+			if (!GeneratorName.IsNone())
+			{
+				// CookGenerationHelper sets the Game flag on the dependency property if and only if it wants
+				// the generated package to receive chunks from the generator,
+				// see FGenerationHelper::FinishGeneratorPlatformSave.
+				if (EnumHasAnyFlags(DependencyPropertyOfGenerator, UE::AssetRegistry::EDependencyProperty::Game))
+				{
+					PackageNameThatDefinesChunks = GeneratorName;
+				}
+			}
+
+			TArray<int32> PackageChunkIDs = GetExplicitChunkIDs(PackageNameThatDefinesChunks);
+			ExistingChunkIDs = GetExistingPackageChunkAssignments(PackageNameThatDefinesChunks, StartupPackages);
+			PackageChunkIDs.Append(ExistingChunkIDs);
+			AssetManager.GetPackageChunkIds(PackageNameThatDefinesChunks, TargetPlatform, PackageChunkIDs, TargetChunks);
 		}
 	}
 
@@ -1115,7 +1194,11 @@ TMap<int32, FString> FAssetRegistryGenerator::GetPakChunkIdToStringOverrideMap()
 		const FString& PakChunkName = PakChunkToName.Value;
 		for (TCHAR Char : PakChunkName.GetCharArray())
 		{
-			if (!ValidCharacters.Contains(Char))
+			if (Char == '\0')
+			{
+				break;
+			}
+			else if (!ValidCharacters.Contains(Char))
 			{
 				UE_LOG(LogCook, Error, TEXT("GetPakChunkIdToStringMapping contains invalid string for chunk mapping. Character '%c' within %s. Only the following character are allowed:\n%s"), Char, *PakChunkName, VALID_SAVEDDIRSUFFIX_CHARACTERS);
 				InvalidOverrides.Add(PakChunkToName.Key);
@@ -1227,7 +1310,7 @@ void FAssetRegistryGenerator::Initialize(bool bInitializeFromExisting)
 
 	FAssetRegistrySerializationOptions SaveOptions;
 
-	AssetRegistry.InitializeSerializationOptions(SaveOptions, TargetPlatform->IniPlatformName());
+	AssetRegistry.InitializeSerializationOptions(SaveOptions, TargetPlatform, UE::AssetRegistry::ESerializationTarget::ForGame);
 
 	if (bInitializeFromExisting)
 	{
@@ -1245,7 +1328,7 @@ void FAssetRegistryGenerator::Initialize(bool bInitializeFromExisting)
 void FAssetRegistryGenerator::CloneGlobalAssetRegistryFilteredByPreviousState(const FAssetRegistryState& PreviousState)
 {
 	FAssetRegistrySerializationOptions SaveOptions;
-	AssetRegistry.InitializeSerializationOptions(SaveOptions, TargetPlatform->IniPlatformName());
+	AssetRegistry.InitializeSerializationOptions(SaveOptions, TargetPlatform, UE::AssetRegistry::ESerializationTarget::ForGame);
 
 	TSet<FName> KeepPackages;
 	const TMap<FName, const FAssetPackageData*> &PreviousPackageDatas = PreviousState.GetAssetPackageDataMap();
@@ -1359,7 +1442,8 @@ void FAssetRegistryGenerator::ComputePackageDifferences(const FComputeDifference
 			// If it's a generated package, exclude it from the results list and do not remove it.
 			// It will be evaluated for identical/modified/removed only if the generator package is cooked,
 			// during the generator's process step.
-			FName GeneratorName = GetGeneratorPackage(PackageName, PreviousState);
+			UE::AssetRegistry::EDependencyProperty UnusedGeneratorProperty;
+			FName GeneratorName = GetGeneratorPackage(PackageName, PreviousState, UnusedGeneratorProperty);
 			if (!GeneratorName.IsNone())
 			{
 				// Keep track of all generators and their list of generated
@@ -1570,8 +1654,10 @@ FAssetPackageData FAssetRegistryGenerator::CopyAssetPackageDataForIncrementalCoo
 	return Result;
 }
 
-FName FAssetRegistryGenerator::GetGeneratorPackage(FName PackageName, const FAssetRegistryState& InState)
+FName FAssetRegistryGenerator::GetGeneratorPackage(FName PackageName, const FAssetRegistryState& InState,
+	UE::AssetRegistry::EDependencyProperty& OutDependencyPropertyOfGenerator)
 {
+	OutDependencyPropertyOfGenerator = UE::AssetRegistry::EDependencyProperty::None;
 	bool bGenerated = false;
 	InState.EnumerateAssetsByPackageName(PackageName, [&bGenerated](const FAssetData* Asset)
 		{
@@ -1583,10 +1669,15 @@ FName FAssetRegistryGenerator::GetGeneratorPackage(FName PackageName, const FAss
 		return NAME_None;
 	}
 
-	TArray<FAssetIdentifier> Referencers;
+	TArray<FAssetDependency> Referencers;
 	InState.GetReferencers(FAssetIdentifier(PackageName), Referencers, UE::AssetRegistry::EDependencyCategory::Package);
-	FName GeneratorName = Referencers.Num() == 1 ? Referencers[0].PackageName : NAME_None;
-	return GeneratorName;
+	if (Referencers.Num() != 1)
+	{
+		return NAME_None;
+	}
+	FAssetDependency& Dependency = Referencers[0];
+	OutDependencyPropertyOfGenerator = Dependency.Properties;
+	return Dependency.AssetId.PackageName;
 }
 
 void FAssetRegistryGenerator::ComputePackageRemovals(const FAssetRegistryState& PreviousState, TArray<FName>& OutRemovedPackages,
@@ -1694,20 +1785,9 @@ void FAssetRegistryGenerator::FinalizeChunkIDs(const TSet<FName>& InCookedPackag
 	// Prune our asset registry to cooked + dev only list
 	{
 		FAssetRegistrySerializationOptions DevelopmentSaveOptions;
-		AssetRegistry.InitializeSerializationOptions(DevelopmentSaveOptions, TargetPlatform->IniPlatformName(), UE::AssetRegistry::ESerializationTarget::ForDevelopment);
+		AssetRegistry.InitializeSerializationOptions(DevelopmentSaveOptions, TargetPlatform, UE::AssetRegistry::ESerializationTarget::ForDevelopment);
 		DevelopmentSaveOptions.bKeepDevelopmentAssetRegistryTags = true;
-
-		// Create a new FAssetRegistryState and call InitializeFromExistingAndPrune, then move the result to State.
-		// This is faster than calling State.PruneAssetData. PruneAssetData removes iteratively all the packages one by one and it is slow.
-		FAssetRegistryState PrunedAssetRegistry;
-		if (!AllPackages.IsEmpty())
-		{
-			// Only call InitializeFromExistingAndPrune if we recorded at least one package.
-			// InitializeFromExistingAndPrune does not handle the empty case because it assumes
-			// that an empty RequiredPackages means no required packages.
-			PrunedAssetRegistry.InitializeFromExistingAndPrune(State, AllPackages, TSet<FName>(), TSet<int32>(), DevelopmentSaveOptions);
-		}
-		State = MoveTemp(PrunedAssetRegistry);
+		State.PruneAssetData(AllPackages, TSet<FName>(), TSet<int32>(), DevelopmentSaveOptions);
 	}
 
 	// Development only packages should have been marked via UpdateAssetRegistryData with a negative size indicating why they were not cooked 
@@ -1855,12 +1935,12 @@ bool FAssetRegistryGenerator::SaveAssetRegistry(const FString& SandboxPath, bool
 	
 	// Write development first, this will always write
 	FAssetRegistrySerializationOptions DevelopmentSaveOptions;
-	AssetRegistry.InitializeSerializationOptions(DevelopmentSaveOptions, TargetPlatform->IniPlatformName(), UE::AssetRegistry::ESerializationTarget::ForDevelopment);
+	AssetRegistry.InitializeSerializationOptions(DevelopmentSaveOptions, TargetPlatform, UE::AssetRegistry::ESerializationTarget::ForDevelopment);
 	DevelopmentSaveOptions.bKeepDevelopmentAssetRegistryTags = true;
 
 	// Write runtime registry, this can be excluded per game/platform
 	FAssetRegistrySerializationOptions SaveOptions;
-	AssetRegistry.InitializeSerializationOptions(SaveOptions, TargetPlatform->IniPlatformName());
+	AssetRegistry.InitializeSerializationOptions(SaveOptions, TargetPlatform, UE::AssetRegistry::ESerializationTarget::ForGame);
 	SaveOptions.bKeepDevelopmentAssetRegistryTags = FParse::Param(FCommandLine::Get(), TEXT("ARKeepDevTags"));
 
 	if (bForceNoFilter)
@@ -1913,7 +1993,7 @@ bool FAssetRegistryGenerator::SaveAssetRegistry(const FString& SandboxPath, bool
 			OutDevelopmentAssetRegistryHash = DevArXxHash;
 		}
 
-		if (bGenerateChunks)
+		if (bGenerateChunks || FParse::Param(FCommandLine::Get(), TEXT("ForceGenerateAllChunksInfo")))
 		{
 			FString ChunkListsPath = PlatformSandboxPath.Replace(*FString::Printf(TEXT("/%s"), DevelopmentAssetRegistryFilename), TEXT(""));
 
@@ -2317,17 +2397,8 @@ bool FAssetRegistryGenerator::GenerateAssetChunkInformationCSV(const FString& Ou
 	FString TmpString, TmpStringChunks;
 	ANSICHAR HeaderText[] = "ChunkID, Package Name, Class Type, Hard or Soft Chunk, File Size, Other Chunks\n";
 
-	TArray<const FAssetData*> AssetDataList;
-	State.EnumerateAllAssets([&AssetDataList](const FAssetData& AssetData)
-	{
-		AssetDataList.Add(&AssetData);
-	});
-
-	// Sort list so it's consistent over time
-	AssetDataList.Sort([](const FAssetData& A, const FAssetData& B)
-	{
-		return A.GetSoftObjectPath().LexicalLess(B.GetSoftObjectPath());
-	});
+	// Get the list of assets sorted by packagename, so the CSV is consistent between cooks.
+	TArray<FAssetData*> AssetDataList = State.GetMutableAssetsSortedByObjectPath();
 
 	// Create file for all chunks
 	TUniquePtr<FArchive> AllChunksFile(IFileManager::Get().CreateFileWriter(*FPaths::Combine(*OutputPath, TEXT("AllChunksInfo.csv"))));
@@ -2537,7 +2608,20 @@ void FAssetRegistryGenerator::AddPackageToChunk(FChunkPackageSet& ThisPackageSet
 
 FString FAssetRegistryGenerator::GetChunkManifestDirectoryForPlatform(const FString& Platform, UE::Cook::FCookSandbox& InSandboxFile) const
 {
-	return InSandboxFile.GetSandboxDirectory(Platform) / FApp::GetProjectName() / TEXT("Metadata") / TEXT("ChunkManifest");
+	static FString DLCName = []()
+		{
+			FString DLCNameReturn;
+			FParse::Value(FCommandLine::Get(), TEXT("DLCNAME="), DLCNameReturn);
+			return DLCNameReturn;
+		}();
+	if (DLCName.IsEmpty())
+	{
+		return InSandboxFile.GetSandboxDirectory(Platform) / FApp::GetProjectName() / TEXT("Metadata") / TEXT("ChunkManifest");
+	}
+	else
+	{
+		return InSandboxFile.GetSandboxDirectory(Platform) / FApp::GetProjectName() / TEXT("Plugins") / DLCName / TEXT("Metadata") / TEXT("ChunkManifest");
+	}
 }
 
 void FAssetRegistryGenerator::FixupPackageDependenciesForChunks(UE::Cook::FCookSandbox& InSandboxFile)

@@ -5,7 +5,6 @@
 #include "BuiltinProviders/VCamPixelStreamingSession.h"
 #include "IDecoupledOutputProviderModule.h"
 #include "Media/PixelStreamingMediaOutput.h"
-#include "Output/VCamOutputComposure.h"
 #include "VCamComponent.h"
 #include "VCamPixelStreamingSubsystem.h"
 
@@ -177,6 +176,7 @@ namespace UE::PixelStreamingVCam
 		if (UPixelStreamingDelegates* Delegates = UPixelStreamingDelegates::GetPixelStreamingDelegates())
 		{
 			Delegates->OnAllConnectionsClosedNative.AddRaw(this, &FVCamPixelStreamingSessionLogic::OnAllConnectionsClosed);
+			Delegates->OnClosedConnectionNative.AddRaw(this, &FVCamPixelStreamingSessionLogic::OnConnectionClosed);
 		}
 
 		FPixelStreamingVCamModule::Get().AddActiveSession(WeakThisUObjectPtr);
@@ -247,6 +247,9 @@ namespace UE::PixelStreamingVCam
 			MediaCapture->StopCapture(false);
 			MediaCapture = nullptr;
 		}
+
+		TransformControlHolder.Reset();
+		TransformControlQueue.Empty();
 	}
 
 	void FVCamPixelStreamingSessionLogic::OnPreStreaming(IPixelStreamingStreamer* PreConnectionStreamer, TWeakObjectPtr<UVCamPixelStreamingSession> WeakThisUObjectPtr)
@@ -331,11 +334,7 @@ namespace UE::PixelStreamingVCam
 		if (Property && PropertyChangedEvent.ChangeType != EPropertyChangeType::Interactive)
 		{
 			const FName PropertyName = Property->GetFName();
-			if (PropertyName == GET_MEMBER_NAME_CHECKED(UVCamPixelStreamingSession, FromComposureOutputProviderIndex))
-			{
-				This->SetActive(false);
-			}
-			else if (PropertyName == GET_MEMBER_NAME_CHECKED(UVCamPixelStreamingSession, bAutoSetLiveLinkSubject))
+			if (PropertyName == GET_MEMBER_NAME_CHECKED(UVCamPixelStreamingSession, bAutoSetLiveLinkSubject))
 			{
 				Private::ConditionallySetLiveLinkSubjectToThis(*This);
 			}
@@ -447,18 +446,10 @@ namespace UE::PixelStreamingVCam
 		Options.OverrunAction = EMediaCaptureOverrunAction::Skip;
 		Options.ResizeMethod = EMediaCaptureResizeMethod::ResizeSource;
 
-		// If we are rendering from a ComposureOutputProvider, get the requested render target and use that instead of the viewport
-		if (UVCamOutputComposure* ComposureProvider = Cast<UVCamOutputComposure>(WeakThisUObjectPtr->GetOtherOutputProviderByIndex(WeakThisUObjectPtr->FromComposureOutputProviderIndex)))
+		if (UTextureRenderTarget2D* FinalOutput = WeakThisUObjectPtr->GetFinalOutputRenderTarget())
 		{
-			if (ComposureProvider->FinalOutputRenderTarget)
-			{
-				MediaCapture->CaptureTextureRenderTarget2D(ComposureProvider->FinalOutputRenderTarget, Options);
-				UE_LOG(LogPixelStreamingVCam, Log, TEXT("PixelStreaming set with ComposureRenderTarget"));
-			}
-			else
-			{
-				UE_LOG(LogPixelStreamingVCam, Warning, TEXT("PixelStreaming Composure usage was requested, but the specified ComposureOutputProvider has no FinalOutputRenderTarget set"));
-			}
+			MediaCapture->CaptureTextureRenderTarget2D(FinalOutput, Options);
+			UE_LOG(LogPixelStreamingVCam, Log, TEXT("PixelStreaming set with CaptureTextureRenderTarget2D"));
 		}
 		else
 		{
@@ -476,34 +467,18 @@ namespace UE::PixelStreamingVCam
 		if (This->GetUMGWidget())
 		{
 			TSharedPtr<SVirtualWindow> InputWindow;
-			// If we are rendering from a ComposureOutputProvider, we need to get the InputWindow from that UMG, not the one in the PixelStreamingOutputProvider
-			if (UVCamOutputComposure* ComposureProvider = Cast<UVCamOutputComposure>(This->GetOtherOutputProviderByIndex(This->FromComposureOutputProviderIndex)))
-			{
-				if (UVPFullScreenUserWidget* ComposureUMGWidget = ComposureProvider->GetUMGWidget())
-				{
-					const EVPWidgetDisplayType WidgetDisplayType = ComposureUMGWidget->GetDisplayType(This->GetWorld());
-					if (ensure(UVPFullScreenUserWidget::DoesDisplayTypeUsePostProcessSettings(WidgetDisplayType)))
-					{
-						InputWindow = ComposureUMGWidget->GetPostProcessDisplayTypeSettingsFor(WidgetDisplayType)->GetSlateWindow();
-						UE_LOG(LogPixelStreamingVCam, Log, TEXT("InputChannel callback - Routing input to active viewport with Composure UMG"));
-					}
-				}
-				else
-				{
-					UE_LOG(LogPixelStreamingVCam, Warning, TEXT("InputChannel callback - Composure usage was requested, but the specified ComposureOutputProvider has no UMG set"));
-				}
-			}
-			else
-			{
-				checkf(UVPFullScreenUserWidget::DoesDisplayTypeUsePostProcessSettings(EVPWidgetDisplayType::PostProcessSceneViewExtension), TEXT("DisplayType not set up correctly in constructor!"));
-				InputWindow = This->GetUMGWidget()->GetPostProcessDisplayTypeSettingsFor(EVPWidgetDisplayType::PostProcessSceneViewExtension)->GetSlateWindow();
-				UE_LOG(LogPixelStreamingVCam, Log, TEXT("InputChannel callback - Routing input to active viewport with UMG"));
-			}
 
-			MediaOutput->GetStreamer()->SetTargetWindow(InputWindow);
-			MediaOutput->GetStreamer()->SetInputHandlerType(EPixelStreamingInputType::RouteToWidget);
+			checkf(UVPFullScreenUserWidget::DoesDisplayTypeUsePostProcessSettings(EVPWidgetDisplayType::PostProcessSceneViewExtension), TEXT("DisplayType not set up correctly in constructor!"));
+			InputWindow = This->GetUMGWidget()->GetPostProcessDisplayTypeSettingsFor(EVPWidgetDisplayType::PostProcessSceneViewExtension)->GetSlateWindow();
+			UE_LOG(LogPixelStreamingVCam, Log, TEXT("InputChannel callback - Routing input to active viewport with UMG"));
+
+			if (ensure(MediaOutput))
+			{
+				MediaOutput->GetStreamer()->SetTargetWindow(InputWindow);
+				MediaOutput->GetStreamer()->SetInputHandlerType(EPixelStreamingInputType::RouteToWidget);
+			}
 		}
-		else
+		else if (ensure(MediaOutput))
 		{
 			MediaOutput->GetStreamer()->SetTargetWindow(This->GetTargetInputWindow());
 			MediaOutput->GetStreamer()->SetInputHandlerType(EPixelStreamingInputType::RouteToWidget);
@@ -533,6 +508,13 @@ namespace UE::PixelStreamingVCam
 			const IPixelStreamingInputHandler::MessageHandlerFn ARKitHandler = [this, WeakThisUObjectPtr](FString PlayerId, FMemoryReader Ar)
 			{
 				NumARKitEvents++;
+
+				// Older app versions won't request transform control, so we try to take control here.
+				// This will only succeed if nobody else holds control, so the first (old) app to send a transform will get control.
+				if (!TryTakeTransformControl(PlayerId))
+				{
+					return;
+				}
 
 				if (!WeakThisUObjectPtr.IsValid() || !WeakThisUObjectPtr->EnableARKitTracking)
 				{
@@ -605,6 +587,34 @@ namespace UE::PixelStreamingVCam
 				}
 			};
 
+			/*
+			 * ====================
+			 * Control request
+			 * ====================
+			 */
+			const IPixelStreamingInputHandler::CommandHandlerFn ControlRequestHandler = [this](FString PlayerId, FString Descriptor, FString ForceString)
+			{
+				if (PlayerId == TransformControlHolder)
+				{
+					// Player is already controlling
+					SendTransformControlStatus(PlayerId, true);
+					return;
+				}
+
+				const bool bForceControl = ForceString == TEXT("true");
+
+				if (bForceControl)
+				{
+					UE_LOG(LogPixelStreamingVCam, Log, TEXT("Player %s forced control change"), *PlayerId);
+				}
+
+				if (!TryTakeTransformControl(PlayerId, bForceControl))
+				{
+					UE_LOG(LogPixelStreamingVCam, Log, TEXT("Player %s requested control, but was denied"), *PlayerId);
+					SendTransformControlStatus(PlayerId, false);
+				}
+			};
+
 			// Register custom message protocols + handlers
 			FPixelStreamingInputProtocol::ToStreamerProtocol.Add("ARKitTransform", ARKitMessage);
 			FPixelStreamingInputProtocol::ToStreamerProtocol.Add("VCamStringPromptResponse", StringPromptMessage);
@@ -613,6 +623,7 @@ namespace UE::PixelStreamingVCam
 			{
 				InputHandler->RegisterMessageHandler("ARKitTransform", ARKitHandler);
 				InputHandler->RegisterMessageHandler("VCamStringPromptResponse", StringPromptHandler);
+				InputHandler->SetCommandHandler("VCamRequestTransformControl.Force", ControlRequestHandler);
 			}
 		}
 		else
@@ -726,11 +737,32 @@ namespace UE::PixelStreamingVCam
 		StringPromptPromises.Empty();
 	}
 
+	void FVCamPixelStreamingSessionLogic::OnConnectionClosed(FString StreamerId, FString PlayerId, bool bWasQualityController)
+	{
+		TransformControlQueue.Remove(PlayerId);
+
+		// If this player held control, release it
+		if (TransformControlHolder.IsSet() && PlayerId.Equals(TransformControlHolder.GetValue()))
+		{
+			if (TransformControlQueue.IsEmpty())
+			{
+				SetTransformControlHolder(TOptional<FString>());
+			}
+			else
+			{
+				// Pass control to the next player that requested it
+				const FString NewHolder = TransformControlQueue[0]; // Copy the ID since it will be removed from the queue
+				SetTransformControlHolder(NewHolder);
+			}
+		}
+	}
+
 	void FVCamPixelStreamingSessionLogic::UnregisterPixelStreamingDelegates()
 	{
 		if (UPixelStreamingDelegates* Delegates = UPixelStreamingDelegates::GetPixelStreamingDelegates())
 		{
 			Delegates->OnAllConnectionsClosedNative.RemoveAll(this);
+			Delegates->OnClosedConnectionNative.RemoveAll(this);
 		}
 	}
 
@@ -758,6 +790,84 @@ namespace UE::PixelStreamingVCam
 
 			MediaOutput = nullptr;
 		}
+	}
+	
+	void FVCamPixelStreamingSessionLogic::SetTransformControlHolder(const TOptional<FString>& NewPlayerId)
+	{
+		const FString EmptyString;
+		if (NewPlayerId.Get(EmptyString).Equals(TransformControlHolder.Get(EmptyString)))
+		{
+			// No change, so bail out early
+			return;
+		}
+
+		// Remove the new transform holder from the queue
+		if (NewPlayerId.IsSet())
+		{
+			TransformControlQueue.RemoveAll([&NewPlayerId](const FString& QueuedPlayerId)
+			{
+				return QueuedPlayerId.Equals(NewPlayerId.GetValue());
+			});
+		}
+
+		// Notify affected players of control changes
+		if (TransformControlHolder.IsSet())
+		{
+			UE_LOG(LogPixelStreamingVCam, Log, TEXT("Player %s has released control"), *TransformControlHolder.GetValue());
+			SendTransformControlStatus(TransformControlHolder.GetValue(), false);
+		}
+
+		if (NewPlayerId.IsSet())
+		{
+			UE_LOG(LogPixelStreamingVCam, Log, TEXT("Player %s has taken control"), *NewPlayerId.GetValue());
+			SendTransformControlStatus(NewPlayerId.GetValue(), true);
+		}
+
+		TransformControlHolder = NewPlayerId;
+	}
+
+	void FVCamPixelStreamingSessionLogic::SendTransformControlStatus(const FString& PlayerId, bool bHasControl)
+	{
+		if (!MediaOutput)
+		{
+			return;
+		}
+
+		if (const TSharedPtr<IPixelStreamingStreamer> Streamer = MediaOutput->GetStreamer())
+		{
+			TSharedPtr<FJsonObject> CommandJson = MakeShareable(new FJsonObject);
+			CommandJson->SetStringField(TEXT("command"), TEXT("VCamGrantTransformControl"));
+			CommandJson->SetBoolField(TEXT("hasControl"), bHasControl);
+
+			FString Descriptor;
+			TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> JsonWriter = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Descriptor);
+			FJsonSerializer::Serialize(CommandJson.ToSharedRef(), JsonWriter);
+
+			Streamer->SendPlayerMessage(
+				PlayerId,
+				FPixelStreamingInputProtocol::FromStreamerProtocol.Find("Command")->GetID(),
+				Descriptor
+			);
+		}
+	}
+
+	bool FVCamPixelStreamingSessionLogic::TryTakeTransformControl(const FString& PlayerId, bool bForce)
+	{
+		if (TransformControlHolder.IsSet() && TransformControlHolder.GetValue().Equals(PlayerId))
+		{
+			return true;
+		}
+
+		if (bForce || !TransformControlHolder.IsSet())
+		{
+			// Player gains control
+			SetTransformControlHolder(PlayerId);
+			return true;
+		}
+
+		// Player does not gain control, but joins the queue
+		TransformControlQueue.AddUnique(PlayerId);
+		return false;
 	}
 }
 

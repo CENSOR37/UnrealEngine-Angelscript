@@ -21,7 +21,7 @@ bool FWaveformEditorWaveWriter::CanCreateSoundWaveAsset() const
 	return SourceSoundWave != nullptr && WaveWriter != nullptr && WaveWriter->IsDone();
 }
 
-void FWaveformEditorWaveWriter::ExportTransformedWaveform()
+void FWaveformEditorWaveWriter::ExportTransformedWaveform(bool bPromptUserToSave)
 {
 	check(SourceSoundWave);
 	check(WaveWriter);
@@ -41,27 +41,37 @@ void FWaveformEditorWaveWriter::ExportTransformedWaveform()
 
 	Audio::TSampleBuffer<> BufferToWrite = GenerateSampleBuffer();
 
-	TFunction<void(const USoundWave*)> OnSoundWaveWritten = [AssetName, AssetPath](const USoundWave* ResultingWave) {
+	TFunction<void(const USoundWave*)> OnSoundWaveWritten = [bPromptUserToSave, AssetName, AssetPath](const USoundWave* ResultingWave) {
 		UE_LOG(LogWaveformEditor, Log, TEXT("Finished Exporting edited soundwave %s/%s"), *AssetPath, *AssetName);
 		TArray<UPackage*> PackagesToSave;
 
-		if(ResultingWave->GetPackage())
+		if (ResultingWave == nullptr)
 		{
-			PackagesToSave.Add(ResultingWave->GetPackage());
-			FEditorFileUtils::EPromptReturnCode Result = FEditorFileUtils::PromptForCheckoutAndSave(PackagesToSave, false /*bCheckDirty*/, true /*bPromptToSave*/);
+			UE_LOG(LogWaveformEditor, Warning, TEXT("Resulting Exported soundwave is invalid: %s/%s"), *AssetPath, *AssetName);
 
-			// If the user cancels the checkout and save, delete the new generated soundwave
-			if (Result == FEditorFileUtils::PR_Cancelled)
+			return;
+		}
+
+		if (UPackage* SoundWavePackage = ResultingWave->GetPackage())
+		{
+			PackagesToSave.Add(SoundWavePackage);
+
+			SoundWavePackage->SetDirtyFlag(true);
+			const FString PackageFileName = FPackageName::LongPackageNameToFilename(SoundWavePackage->GetName(), FPackageName::GetAssetPackageExtension());
+			const bool bSuccess = UEditorLoadingAndSavingUtils::SavePackages(PackagesToSave, false);
+
+			if (bSuccess)
 			{
-				UEditorAssetLibrary::DeleteAsset(ResultingWave->GetPathName());
+				UE_LOG(LogWaveformEditor, Log, TEXT("Exported soundwave saving succeeded: % s / % s"), *AssetPath, *AssetName);
+			}
+			else
+			{
+				UE_LOG(LogWaveformEditor, Warning, TEXT("Exported soundwave saving failed: %s/%s"), *AssetPath, *AssetName);
 			}
 		}
 	};
 	
-	//Duplicate the SourceSoundWave so we do not overwrite the original file with the transformations on export
-	TObjectPtr<USoundWave> ExportSoundWave = DuplicateObject<USoundWave>(SourceSoundWave, SourceSoundWave->GetOuter());
-
-	if (!WaveWriter->BeginWriteToSoundWave(AssetName, BufferToWrite, AssetPath, OnSoundWaveWritten, ExportSoundWave))
+	if (!WaveWriter->BeginWriteToSoundWave(AssetName, BufferToWrite, AssetPath, OnSoundWaveWritten, SourceSoundWave))
 	{
 		UE_LOG(LogWaveformEditor, Log, TEXT("Exporting edited soundwave to %s/%s failed"), *AssetPath, *AssetName);
 	}

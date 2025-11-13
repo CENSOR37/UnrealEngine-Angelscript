@@ -11,46 +11,34 @@ struct FPhysicsControlObjectVersion
 	{
 		// Before any version changes were made
 		BeforeCustomVersionWasAdded,
-
 		ControlRigIncludeDriveInJoint,
-
 		ControlRigRemoveCurrentDataFromPhysicsComponent,
-
 		ControlRigUseAutomaticSolver,
-
 		ControlRigAutomaticallyAddPhysicsComponents,
-
 		ControlRigControlAddChildBodyComponentKey,
-
 		ControlRigControlAddControlMultiplier,
-
 		ControlRigSeparateOutJointFromBody,
-
 		ControlRigSupportFullConstraintData,
-
 		ControlRigSupportFullDriveConstraintData,
-
 		ControlRigSupportNoCollisionBodies,
-
 		ControlRigSupportBodyDamping,
-
 		ControlRigCollisionHasMaterial,
-
 		ControlRigBodyDynamicsHasDensity,
-
 		ControlRigSolverSettingsIncludesCollisionBoundsExpansion,
-
 		ControlRigDetectTeleportFromDistanceChange,
-
 		ControlRigSpeedThresholdForReset,
-
 		ControlRigResetCooldownFrames,
-
 		ControlRigSimSpaceDragMultipliers,
-
 		ControlRigAccelerationThresholdForReset,
-
 		ControlRigRemoveResetCooldownFrames,
+		ControlRigDriveRelativeToAnimation,
+		ControlRigDetectExternalVelocityTurbulence,
+		ControlRigBodyIncludeInChecksForReset,
+		ControlRigWorldCollision,
+		ControlRigCentreOfMassNudge,
+		ControlRigJointEnabled,
+		RemoveSkeletalAnimationVelocityMultiplier,
+		RemoveUseSkeletalAnimation,
 
 		// -----<new versions can be added above this line>-------------------------------------------------
 		VersionPlusOne,

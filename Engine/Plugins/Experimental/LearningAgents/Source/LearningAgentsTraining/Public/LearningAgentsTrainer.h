@@ -6,6 +6,8 @@
 
 #include "LearningAgentsTrainer.generated.h"
 
+#define UE_API LEARNINGAGENTSTRAINING_API
+
 /** Enumeration of the training devices. */
 UENUM(BlueprintType, Category = "LearningAgents")
 enum class ELearningAgentsTrainingDevice : uint8
@@ -19,7 +21,7 @@ enum class ELearningAgentsTrainingDevice : uint8
  * during training, which can enable ticking faster than real-time.
  */
 USTRUCT(BlueprintType, Category = "LearningAgents")
-struct LEARNINGAGENTSTRAINING_API FLearningAgentsTrainingGameSettings
+struct FLearningAgentsTrainingGameSettings
 {
 	GENERATED_BODY()
 
@@ -99,13 +101,13 @@ namespace UE::Learning::Agents
 
 /** The path settings for the trainer. */
 USTRUCT(BlueprintType, Category = "LearningAgents")
-struct LEARNINGAGENTSTRAINING_API FLearningAgentsTrainerProcessSettings
+struct FLearningAgentsTrainerProcessSettings
 {
 	GENERATED_BODY()
 
 public:
 
-	FLearningAgentsTrainerProcessSettings();
+	UE_API FLearningAgentsTrainerProcessSettings();
 
 	/** Training task name. Used to avoid filename collisions with other training processes running on the same machine. */
 	UPROPERTY(EditAnywhere, Category = "LearningAgents")
@@ -154,16 +156,18 @@ public:
 
 	/** Trainer file name. The name of the python file to use for training. Do NOT include the '.py' file extension. */
 	UPROPERTY(EditAnywhere, Category = "LearningAgents")
-	FString TrainerFileName = TEXT("train_ppo");
+	FString TrainerFileName = TEXT("learning_agents.train_ppo");
 
 public:
 
 	/** Gets the Relative Editor Engine Path accounting for if this is an editor build or not  */
-	FString GetEditorEnginePath() const;
+	UE_API FString GetEditorEnginePath() const;
 
 	/** Gets the Relative Intermediate Path  */
-	FString GetIntermediatePath() const;
+	UE_API FString GetIntermediatePath() const;
 
 	/** Gets the Custom Trainer Module Path  */
-	FString GetCustomTrainerModulePath() const;
+	UE_API FString GetCustomTrainerModulePath() const;
 };
+
+#undef UE_API

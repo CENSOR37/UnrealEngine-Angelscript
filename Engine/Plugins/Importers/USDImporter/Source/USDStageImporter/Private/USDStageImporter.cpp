@@ -12,8 +12,10 @@
 #include "USDErrorUtils.h"
 #include "USDGeomMeshConversion.h"
 #include "USDInfoCacheObject.h"
+#include "USDNaniteAssemblyTranslator.h"
 #include "USDObjectUtils.h"
 #include "USDPrimLinkCacheObject.h"
+#include "USDPrimConversion.h"
 #include "USDPrimTwin.h"
 #include "USDSchemasModule.h"
 #include "USDStageImportContext.h"
@@ -56,13 +58,16 @@
 #include "Misc/RedirectCollector.h"
 #include "Misc/ScopedSlowTask.h"
 #include "Modules/ModuleManager.h"
+#include "MovieScene.h"
 #include "PackageTools.h"
 #include "PhysicsEngine/PhysicsAsset.h"
+#include "Sections/MovieSceneSubSection.h"
 #include "Serialization/ArchiveReplaceObjectRef.h"
 #include "Sound/SoundBase.h"
 #include "Sound/SoundWave.h"
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
 #include "Subsystems/AssetEditorSubsystem.h"
+#include "Tracks/MovieSceneSubTrack.h"
 #include "UObject/UObjectIterator.h"
 
 #define LOCTEXT_NAMESPACE "USDStageImporter"
@@ -277,6 +282,31 @@ namespace UE::USDStageImporter::Private
 		TranslationContext.CompleteTasks();
 	}
 
+	void CreateNaniteAssemblyAssets(const TArray<UE::FUsdPrim>& Prims, FUsdSchemaTranslationContext& TranslationContext)
+	{
+#if USE_USD_SDK && WITH_EDITOR
+
+		// If pointinstancer collapsing is enabled there won't be individual static mesh prototype assets
+		// available to use as assembly references.
+		static const IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("USD.CollapseTopLevelPointInstancers"));
+		if (CVar and CVar->GetBool())
+		{
+			USD_LOG_WARNING(
+				TEXT("CVar 'USD.CollapseTopLevelPointInstancers' is enabled, which is currently incompatible with Static Mesh Nantite Assemblies "
+					 "utilizing PointInstancer prims. Please disable this CVar when importing Nanite Assemblies.")
+			);
+		}
+
+		for (const UE::FUsdPrim& Prim : Prims)
+		{
+			FUsdNaniteAssemblyTranslator AssemblyTranslator(TranslationContext.AsShared(), UE::FUsdTyped(Prim));
+			AssemblyTranslator.CreateAssets();
+		}
+
+		TranslationContext.CompleteTasks();
+#endif // USE_USD_SDK && WITH_EDITOR
+	}
+
 	void CacheCollapsingState(FUsdSchemaTranslationContext& TranslationContext)
 	{
 		// It's better to always rebuild the info cache because our import options may have changed
@@ -327,6 +357,9 @@ namespace UE::USDStageImporter::Private
 			PruneCollapsedMeshes
 		);
 		CreateAssetsForPrims(MeshPrims, TranslationContext, LOCTEXT("CreateMeshes", "Creating meshes"));
+
+		CreateNaniteAssemblyAssets(MeshPrims, TranslationContext);
+
 #endif	  // #if USE_USD_SDK
 	}
 
@@ -767,6 +800,106 @@ namespace UE::USDStageImporter::Private
 		}
 	}
 
+	void DiscardEmptyLevelSequences(TArray<UObject*>& InOutLevelSequences)
+	{
+		// Maps from a visited LevelSequence to whether it has useful data or not
+		TMap<UObject*, bool> SequenceHasData;
+		SequenceHasData.Reserve(InOutLevelSequences.Num());
+
+		TFunction<bool(UMovieSceneSequence*)> TraverseSequence = nullptr;
+		TraverseSequence = [&SequenceHasData, &TraverseSequence](UMovieSceneSequence* Sequence) -> bool
+		{
+			if (!Sequence)
+			{
+				return false;
+			}
+
+			if (bool* FoundResult = SequenceHasData.Find(Sequence))
+			{
+				return *FoundResult;
+			}
+
+			bool bHasData = false;
+
+			// Preemptively add an entry to the map in order to prevent ourselves from getting stuck traversing
+			// loops, if those are possible
+			SequenceHasData.Add(Sequence, bHasData);
+
+			if (UMovieScene* MovieScene = Sequence->GetMovieScene())
+			{
+				// When opening the stage we may mark some non-local-layer-stack sequences as read-only.
+				// There's no point to doing this when importing, however. It's easier to strip this here than to 
+				// prevent the LevelSequences from being made read-only when first importing
+				const bool bReadOnly = false;
+				MovieScene->SetReadOnly(bReadOnly);
+
+				bool bHasSubsectionWithData = false;
+				if (UMovieSceneSubTrack* SubTrack = MovieScene->FindTrack<UMovieSceneSubTrack>())
+				{
+					TArray<UMovieSceneSection*> Sections = SubTrack->GetAllSections();
+					for (UMovieSceneSection* Section : Sections)
+					{
+						UMovieSceneSubSection* SubSection = Cast<UMovieSceneSubSection>(Section);
+						if (!SubSection)
+						{
+							// This should never happen, but if it does we have no idea what this is, so lets not remove it
+							bHasSubsectionWithData = true;
+							continue;
+						}
+
+						UMovieSceneSequence* Dependency = SubSection->GetSequence();
+						const bool bDependencyHasData = TraverseSequence(Dependency);
+						if (bDependencyHasData)
+						{
+							bHasSubsectionWithData = true;
+							continue;
+						}
+						else
+						{
+							SubSection->SetSequence(nullptr);
+							SubTrack->RemoveSection(*Section);
+						}
+					}
+
+					if (SubTrack->GetAllSections().Num() == 0)
+					{
+						MovieScene->RemoveTrack(*SubTrack);
+					}
+				}
+
+				// TODO: Remove empty bindings too?
+				bool bHasBindingsWithTracks = false;
+				TArray<FMovieSceneBinding> Bindings = ((const UMovieScene*)MovieScene)->GetBindings();
+				for (FMovieSceneBinding& Binding : Bindings)
+				{
+					if (Binding.GetTracks().Num() != 0)
+					{
+						bHasBindingsWithTracks = true;
+						break;
+					}
+				}
+
+				bHasData = bHasSubsectionWithData || bHasBindingsWithTracks;
+			}
+
+			SequenceHasData.Add(Sequence, bHasData);
+			return bHasData;
+		};
+
+		for (UObject* Object : InOutLevelSequences)
+		{
+			TraverseSequence(Cast<ULevelSequence>(Object));
+		}
+
+		InOutLevelSequences.RemoveAll(
+			[&SequenceHasData](UObject* Sequence)
+			{
+				// FindRef returns default bool (false) if Sequence is not in the map
+				return !SequenceHasData.FindRef(Sequence);
+			}
+		);
+	}
+
 	// Move imported assets from transient folder to their final package, updating AssetCache to point to the moved assets
 	void PublishAssets(
 		FUsdStageImportContext& ImportContext,
@@ -946,6 +1079,8 @@ namespace UE::USDStageImporter::Private
 				}
 			}
 		};
+
+		DiscardEmptyLevelSequences(LevelSequences);
 
 		// We should publish them in the order of dependents before dependencies, because publishing will involve
 		// taking these assets from the asset cache, which can only happen in that order. If we don't follow this order

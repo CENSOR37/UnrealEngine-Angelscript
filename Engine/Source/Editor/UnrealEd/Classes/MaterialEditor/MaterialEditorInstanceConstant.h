@@ -285,17 +285,17 @@ public:
 	/** 
 	 * Regenerates the parameter arrays. 
 	 */
-	virtual	UNREALED_API void RegenerateArrays() {}
+	virtual	void RegenerateArrays() {}
 
 #if WITH_EDITOR
 	/** Sets back to zero the overrides for any parameters copied out of the layer stack */
-	UNREALED_API virtual void CleanParameterStack(int32 Index, EMaterialParameterAssociation MaterialType) { }
+	virtual void CleanParameterStack(int32 Index, EMaterialParameterAssociation MaterialType) { }
 
 	/** Copies the overrides for any parameters copied out of the layer stack from the layer or blend */
-	UNREALED_API virtual void ResetOverrides(int32 Index, EMaterialParameterAssociation MaterialType) {}
+	virtual void ResetOverrides(int32 Index, EMaterialParameterAssociation MaterialType) {}
 	
 	/** Copies the parameter array values back to the source instance. */
-	UNREALED_API virtual void CopyToSourceInstance(const bool bForceStaticPermutationUpdate = false) {}
+	virtual void CopyToSourceInstance(const bool bForceStaticPermutationUpdate = false) {}
 	
 #endif
 };
@@ -372,6 +372,15 @@ private:
 	/** An override material which will be used instead of this one when rendering with nanite. */
 	UPROPERTY(EditAnywhere, Category = MaterialEditorInstanceConstant, meta = (editcondition = "bNaniteOverride"))
 	TObjectPtr<UMaterialInterface> NaniteOverrideMaterial;
+
+	/** Array of enumeration objects for use by scalar parameter enumeration indices. */
+	UPROPERTY(EditAnywhere, Category = MaterialEditorInstanceConstant, meta = (DisplayThumbnail = "false", AllowedClasses = "/Script/CoreUObject.Enum, /Script/Engine.MaterialEnumerationProvider"))
+	TArray<TSoftObjectPtr<UObject>> EnumerationObjects;
+
+#if WITH_EDITOR
+	/** Get enumeration object by index. If nothing is found at the index we also look at parent chain until we find something. Returns a null pointer if nothing is found. */
+	UNREALED_API TSoftObjectPtr<UObject> GetEnumerationObject(int32 Index) const;
+#endif
 
 	/** Overrides specific to Post Process domain materials. */
 	UPROPERTY(EditAnywhere, Category = PostProcessOverrides)

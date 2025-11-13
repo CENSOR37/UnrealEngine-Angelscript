@@ -2,8 +2,6 @@
 
 #include "Net/Iris/ReplicationSystem/NetActorFactory.h"
 
-#if UE_WITH_IRIS
-
 #include "Engine/Level.h"
 #include "Engine/NetDriver.h"
 #include "Engine/World.h"
@@ -20,8 +18,6 @@
 #include "Iris/Serialization/NetBitStreamReader.h"
 #include "Iris/Serialization/NetBitStreamWriter.h"
 #include "Iris/Serialization/ObjectNetSerializer.h"
-#include "Iris/Serialization/PackedVectorNetSerializers.h"
-#include "Iris/Serialization/VectorNetSerializers.h"
 
 #include "Net/DataBunch.h"
 #include "Net/Core/Connection/ConnectionHandle.h"
@@ -31,27 +27,18 @@
 
 #include "UObject/Package.h"
 
-#endif // UE_WITH_IRIS
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NetActorFactory)
 
 namespace UE::Net::Private
 {
-#if UE_WITH_IRIS
 	static int32 SerializeNewActorMaxBunchSize = 1024;
 	static FAutoConsoleVariableRef CVarSerializeNewActorMaxBunchSize(
 	TEXT("net.Iris.SerializeNewActorMaxBunchSize"),
 	SerializeNewActorMaxBunchSize,
 	TEXT("Max allowed bits that can be added to the creation header via OnSerializeNewActor."));
 
-	enum class EActorNetSpawnInfoFlags : uint32
-	{
-		None = 0U,
-		QuantizeScale = 1U,
-		QuantizeLocation = QuantizeScale << 1U,
-		QuantizeVelocity = QuantizeLocation << 1U,
-		BitCount = 3U,
-	};
-	ENUM_CLASS_FLAGS(EActorNetSpawnInfoFlags)
-	
+	static FName NetActorFactoryName(TEXT("NetActorFactory"));
+
 	EActorNetSpawnInfoFlags GetSpawnInfoFlags()
 	{
 		// Disable performance warnings on FindConsoleVariable. We we call it once per NetActorFactory that is created, but in tests this can be thousands of times.
@@ -92,82 +79,17 @@ namespace UE::Net::Private
 		return Flags;
 	}
 
-	// Write vector using default value compression using specified serializer
-	static void WriteConditionallyQuantizedVector(FNetBitStreamWriter* Writer, const FVector& Vector, const FVector& DefaultValue, bool bQuantize)
-	{
-		// We use 0.01f for comparing when using quantization, because we will only send a single point of precision anyway.
-		// We could probably get away with 0.1f, but that may introduce edge cases for rounding.
-		static constexpr float Epsilon_Quantized = 0.01f;
-				
-		// We use KINDA_SMALL_NUMBER for comparing when not using quantization, because that's the default for FVector::Equals.
-		const float Epsilon = bQuantize ? Epsilon_Quantized : UE_KINDA_SMALL_NUMBER;
 	
-		if (Writer->WriteBool(!Vector.Equals(DefaultValue, Epsilon)))
-		{
-			Writer->WriteBool(bQuantize);
-
-			const FNetSerializer& Serializer = bQuantize ? UE_NET_GET_SERIALIZER(FVectorNetQuantize10NetSerializer) : UE_NET_GET_SERIALIZER(FVectorNetSerializer);
-
-			FNetSerializationContext Context(Writer);
-
-			alignas(16) uint8 QuantizedState[32] = {};
-			checkSlow(sizeof(QuantizedState) >= Serializer.QuantizedTypeSize);
-
-			FNetQuantizeArgs QuantizeArgs;
-			QuantizeArgs.Version = Serializer.Version;
-			QuantizeArgs.Source = NetSerializerValuePointer(&Vector);
-			QuantizeArgs.Target = NetSerializerValuePointer(&QuantizedState[0]);
-			QuantizeArgs.NetSerializerConfig = NetSerializerConfigParam(Serializer.DefaultConfig);
-			Serializer.Quantize(Context, QuantizeArgs);
-
-			FNetSerializeArgs SerializeArgs;
-			SerializeArgs.Version = Serializer.Version;
-			SerializeArgs.Source = QuantizeArgs.Target;
-			SerializeArgs.NetSerializerConfig = NetSerializerConfigParam(Serializer.DefaultConfig);
-			Serializer.Serialize(Context, SerializeArgs);
-		}
-	}
-
-	// Read default value compressed vector using specified serializer
-	static void ReadConditionallyQuantizedVector(FNetBitStreamReader* Reader, FVector& OutVector, const FVector& DefaultValue)
-	{
-		if (Reader->ReadBool())
-		{
-			const bool bIsQuantized = Reader->ReadBool();
-
-			const FNetSerializer& Serializer = bIsQuantized ? UE_NET_GET_SERIALIZER(FVectorNetQuantize10NetSerializer) : UE_NET_GET_SERIALIZER(FVectorNetSerializer);
-
-			FNetSerializationContext Context(Reader);
-
-			alignas(16) uint8 QuantizedState[32] = {};
-			checkSlow(sizeof(QuantizedState) >= Serializer.QuantizedTypeSize);
-
-			FNetDeserializeArgs DeserializeArgs;
-			DeserializeArgs.Version = Serializer.Version;
-			DeserializeArgs.Target = NetSerializerValuePointer(&QuantizedState[0]);
-			DeserializeArgs.NetSerializerConfig = NetSerializerConfigParam(Serializer.DefaultConfig);
-			Serializer.Deserialize(Context, DeserializeArgs);
-
-			FNetDequantizeArgs DequantizeArgs;
-			DequantizeArgs.Version = Serializer.Version;
-			DequantizeArgs.Source = DeserializeArgs.Target;
-			DequantizeArgs.Target = NetSerializerValuePointer(&OutVector);
-			DequantizeArgs.NetSerializerConfig = NetSerializerConfigParam(Serializer.DefaultConfig);
-			Serializer.Dequantize(Context, DequantizeArgs);
-		}
-		else
-		{
-			OutVector = DefaultValue;
-		}
-	}
-#endif // UE_WITH_IRIS
 } // end namespace UE::Net::Private
-
-#if UE_WITH_IRIS
 
 //------------------------------------------------------------------------
 // UNetActorFactory
 //------------------------------------------------------------------------
+
+FName UNetActorFactory::GetFactoryName()
+{
+	return UE::Net::Private::NetActorFactoryName;
+}
 
 void UNetActorFactory::OnInit()
 {
@@ -187,16 +109,51 @@ TUniquePtr<UE::Net::FNetObjectCreationHeader> UNetActorFactory::CreateAndFillHea
 		return nullptr;
 	}
 
-	UEngineReplicationBridge* ActorBridge = CastChecked<UEngineReplicationBridge>(Bridge);
+	const FNetObjectReference ActorReference = Bridge->GetOrCreateObjectReference(Actor);
 
 	TUniquePtr<FBaseActorNetCreationHeader> BaseHeader;
 
-	const FNetObjectReference ActorReference = ActorBridge->GetOrCreateObjectReference(Actor);	
-		
-	if (ActorReference.GetRefHandle().IsDynamic())
+	// Allocate the right header type for this actor
+	if (!ActorReference.GetRefHandle().IsDynamic())
 	{
-		FDynamicActorNetCreationHeader* Header = new FDynamicActorNetCreationHeader;
-		BaseHeader.Reset(Header);
+		BaseHeader.Reset(new FStaticActorNetCreationHeader);
+	}
+	else
+	{
+		if (Bridge->IsNetRefHandlePreRegistered(Handle))
+		{
+			BaseHeader.Reset(new FPreRegisteredActorNetCreationHeader);
+		}
+		else
+		{
+			BaseHeader.Reset(new FDynamicActorNetCreationHeader);
+		}
+	}
+
+
+	const bool bSuccess = FillHeader(BaseHeader.Get(), Handle, Actor);
+	
+	return bSuccess ? MoveTemp(BaseHeader) : nullptr;
+}
+
+bool UNetActorFactory::FillHeader(UE::Net::FBaseActorNetCreationHeader* BaseHeader, UE::Net::FNetRefHandle Handle, AActor* Actor)
+{
+	using namespace UE::Net;
+
+	if (!BaseHeader->IsDynamic())
+	{
+		FStaticActorNetCreationHeader* Header = static_cast<FStaticActorNetCreationHeader*>(BaseHeader);
+		
+		// Refer by path for static actors
+		Header->ObjectReference = Bridge->GetOrCreateObjectReference(Actor);;
+	}
+	else if (BaseHeader->IsPreregistered())
+	{
+		// Nothing to fill!
+	}
+	else
+	{
+		FDynamicActorNetCreationHeader* Header = static_cast<FDynamicActorNetCreationHeader*>(BaseHeader);
 
 		// This is more or less a straight copy from ClientPackageMap and needs to be updated accordingly
 		UObject* Archetype = nullptr;
@@ -220,14 +177,15 @@ TUniquePtr<UE::Net::FNetObjectCreationHeader> UNetActorFactory::CreateAndFillHea
 		check(Actor->NeedsLoadForClient());			// We have no business sending this unless the client can load
 		check(Archetype->NeedsLoadForClient());		// We have no business sending this unless the client can load
 
+		UEngineReplicationBridge* EngineBridge = CastChecked<UEngineReplicationBridge>(Bridge);
+
 		// Fill in Header
-		Header->ArchetypeReference = ActorBridge->GetOrCreateObjectReference(Archetype);
-		Header->bUsePersistentLevel = (UE::Net::Private::SerializeNewActorOverrideLevel == 0) || (ActorBridge->GetNetDriver()->GetWorld()->PersistentLevel == ActorLevel);
-		Header->bIsPreRegistered = ActorBridge->IsNetRefHandlePreRegistered(Handle);
+		Header->ArchetypeReference = Bridge->GetOrCreateObjectReference(Archetype);
+		Header->bUsePersistentLevel = (UE::Net::Private::SerializeNewActorOverrideLevel == 0) || (EngineBridge->GetNetDriver()->GetWorld()->PersistentLevel == ActorLevel);
 
 		if (!Header->bUsePersistentLevel)
 		{
-			Header->LevelReference = ActorBridge->GetOrCreateObjectReference(ActorLevel);
+			Header->LevelReference = Bridge->GetOrCreateObjectReference(ActorLevel);
 		}
 
 		if (const USceneComponent* RootComponent = Actor->GetRootComponent())
@@ -255,15 +213,8 @@ TUniquePtr<UE::Net::FNetObjectCreationHeader> UNetActorFactory::CreateAndFillHea
 			check(!Header->SpawnInfo.Location.ContainsNaN());
 		}
 	}
-	else 
-	{
-		FStaticActorNetCreationHeader* Header = new FStaticActorNetCreationHeader;
-		BaseHeader.Reset(Header);
-		// Refer by path for static actors
-		Header->ObjectReference = ActorReference;
-	}
 
-	// Custom actor creation data
+	// Finally fill the custom actor creation data for all.
 	{
 		FOutBunch Bunch(UE::Net::Private::SerializeNewActorMaxBunchSize);
 		Actor->OnSerializeNewActor(Bunch);
@@ -275,7 +226,7 @@ TUniquePtr<UE::Net::FNetObjectCreationHeader> UNetActorFactory::CreateAndFillHea
 		}
 	}
 
-	return BaseHeader;
+	return true;
 }
 
 bool UNetActorFactory::SerializeHeader(const UE::Net::FCreationHeaderContext& Context, const UE::Net::FNetObjectCreationHeader* Header) 
@@ -286,19 +237,16 @@ bool UNetActorFactory::SerializeHeader(const UE::Net::FCreationHeaderContext& Co
 
 	const FBaseActorNetCreationHeader* BaseActorHeader = static_cast<const FBaseActorNetCreationHeader*>(Header);
 
-	Writer->WriteBool(BaseActorHeader->IsDynamic());
+	// Serialize the type of header it is (static -> preregistered -> dynamic)
+	const bool bIsDynamic = Writer->WriteBool(BaseActorHeader->IsDynamic());
 	
-	if (BaseActorHeader->IsDynamic())
+	if (bIsDynamic)
 	{
-		const FDynamicActorNetCreationHeader* DynamicHeader = static_cast<const FDynamicActorNetCreationHeader*>(Header);
-		return DynamicHeader->Serialize(Context, SpawnInfoFlags, DefaultSpawnInfo);
+		const bool bIsPreRegistered = Writer->WriteBool(BaseActorHeader->IsPreregistered());
 	}
-	else
-	{
-		const FStaticActorNetCreationHeader* StaticHeader = static_cast<const FStaticActorNetCreationHeader*>(Header);
-		return StaticHeader->Serialize(Context);
-	}
-	
+
+	// Serialize the content of the header
+	return BaseActorHeader->Serialize(Context);
 	
 }
 
@@ -310,21 +258,28 @@ TUniquePtr<UE::Net::FNetObjectCreationHeader> UNetActorFactory::CreateAndDeseria
 
 	FNetBitStreamReader* Writer = Context.Serialization.GetBitStreamReader();
 
+	// Deserialize the type of header and create it
 	const bool bIsDynamic = Writer->ReadBool();
 	if (bIsDynamic)
 	{
-		FDynamicActorNetCreationHeader* DynamicHeader = new FDynamicActorNetCreationHeader;
-		Header.Reset(DynamicHeader);
+		const bool bIsPreRegistered = Writer->ReadBool();
 
-		DynamicHeader->Deserialize(Context, DefaultSpawnInfo);
+		if (!bIsPreRegistered)
+		{
+			Header.Reset(new FDynamicActorNetCreationHeader);
+		}
+		else
+		{
+			Header.Reset(new FPreRegisteredActorNetCreationHeader);
+		}
 	}
 	else
 	{
-		FStaticActorNetCreationHeader* StaticHeader = new FStaticActorNetCreationHeader;
-		Header.Reset(StaticHeader);
-
-		StaticHeader->Deserialize(Context);
+		Header.Reset(new FStaticActorNetCreationHeader);
 	}
+
+	// Deserialize the content of the header
+	Header->Deserialize(Context);
 	
 	return Header;
 }
@@ -363,31 +318,39 @@ UNetObjectFactory::FInstantiateResult UNetActorFactory::InstantiateReplicatedObj
 			Result.Flags |= EReplicationBridgeCreateNetRefHandleResultFlags::AllowDestroyInstanceFromRemote;
 		}
 
+		// Mark actor as pending its PostNetInit
+		Actor->SetActorIsPendingPostNetInit(true);
+
 		return Result;
 	}
 
-	// For dynamic actors, spawn a new actor using the provided information, or find a pre-registered actor
-	const FDynamicActorNetCreationHeader* DynamicHeader = static_cast<const FDynamicActorNetCreationHeader*>(Header);
-
-	// If pre-registered, look for existing instance.
-	if (DynamicHeader->bIsPreRegistered)
+	// If pre-registered, look for the existing instance.
+	if (BaseHeader->IsPreregistered())
 	{
-		UObject* FoundObject = Bridge->GetPreRegisteredObject(Context.Handle);
-		if (!FoundObject)
+		// Nothing to read in the header for now
+
+		AActor* FoundActor = Cast<AActor>(Bridge->GetPreRegisteredObject(Context.Handle));
+		if (!FoundActor)
 		{
 			UE_LOG(LogIris, Error, TEXT("UNetActorFactory::InstantiateReplicatedObjectFromHeader Unable to find pre-registered actor: %s"), *Context.Handle.ToString());
 			return FInstantiateResult();
 		}
 
-		FInstantiateResult Result{ .Instance = FoundObject };
+		FInstantiateResult Result{ .Instance = FoundActor };
 
-		if (NetDriver->ShouldClientDestroyActor(Cast<AActor>(FoundObject)))
+		if (NetDriver->ShouldClientDestroyActor(FoundActor))
 		{
 			Result.Flags |= EReplicationBridgeCreateNetRefHandleResultFlags::AllowDestroyInstanceFromRemote;
 		}
 
+		// Mark actor as pending its PostNetInit
+		FoundActor->SetActorIsPendingPostNetInit(true);
+
 		return Result;
 	}
+
+	// For dynamic actors, spawn a new actor using the provided information, or find a pre-registered actor
+	const FDynamicActorNetCreationHeader* DynamicHeader = static_cast<const FDynamicActorNetCreationHeader*>(Header);
 
 	// Find archetype
 	AActor* Archetype = Cast<AActor>(Bridge->ResolveObjectReference(DynamicHeader->ArchetypeReference, Context.ResolveContext));
@@ -457,6 +420,9 @@ UNetObjectFactory::FInstantiateResult UNetActorFactory::InstantiateReplicatedObj
 
 	UE_LOG(LogIris, Verbose, TEXT("UNetActorFactory::InstantiateNetObjectFromHeader Spawned Actor: %s using Archetype: %s"), *Actor->GetPathName(), *GetNameSafe(Archetype));
 
+	// Mark actor as pending its PostNetInit
+	Actor->SetActorIsPendingPostNetInit(true);
+
 	return Result;
 }
 
@@ -495,15 +461,21 @@ void UNetActorFactory::PostInstantiation(const FPostInstantiationContext& Contex
 
 void UNetActorFactory::PostInit(const FPostInitContext& Context)
 {
-	// PostNetInit is only called for dynamic actors
-	if (Context.Handle.IsDynamic())
+	AActor* Actor = CastChecked<AActor>(Context.Instance);
+	if (Actor)
 	{
-		AActor* Actor = CastChecked<AActor>(Context.Instance);
-		LLM_SCOPE_BYNAME(TEXT("UObject/NetworkPostInit"));
-		LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH(Actor->GetPackage(), ELLMTagSet::Assets);
-		LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH(Actor->GetClass(), ELLMTagSet::AssetClasses);
-		UE_TRACE_METADATA_SCOPE_ASSET(Actor, Actor->GetClass());
-		Actor->PostNetInit();
+		// We now know that we have applied initial state
+		Actor->SetActorIsPendingPostNetInit(false);
+	
+		// PostNetInit is only called for dynamic actors
+		if (Context.Handle.IsDynamic())
+		{
+			LLM_SCOPE_BYNAME(TEXT("UObject/NetworkPostInit"));
+			LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH(Actor->GetPackage(), ELLMTagSet::Assets);
+			LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH(Actor->GetClass(), ELLMTagSet::AssetClasses);
+			UE_TRACE_METADATA_SCOPE_ASSET(Actor, Actor->GetClass());
+			Actor->PostNetInit();
+		}
 	}
 }
 
@@ -517,10 +489,15 @@ void UNetActorFactory::SubObjectCreatedFromReplication(UE::Net::FNetRefHandle Ro
 	}
 }
 
-void UNetActorFactory::DestroyReplicatedObject(const FDestroyedContext& Context)
+void UNetActorFactory::DetachedFromReplication(const FDestroyedContext& Context)
 {
 	UEngineReplicationBridge* ActorBridge = CastChecked<UEngineReplicationBridge>(Bridge);
 	UNetDriver* NetDriver = ActorBridge->GetNetDriver();
+
+	if (Context.DestroyReason == EReplicationBridgeDestroyInstanceReason::DoNotDestroy)
+	{
+		return;
+	}
 
 	if (AActor* Actor = Cast<AActor>(Context.DestroyedInstance))
 	{
@@ -537,16 +514,24 @@ void UNetActorFactory::DestroyReplicatedObject(const FDestroyedContext& Context)
 	}	
 }
 
-void UNetActorFactory::GetWorldInfo(const FWorldInfoContext& Context, FWorldInfoData& OutData)
+TOptional<UNetActorFactory::FWorldInfoData> UNetActorFactory::GetWorldInfo(const FWorldInfoContext& Context) const
 {
 	using namespace UE::Net;
 
 	const AActor* Actor = Cast<AActor>(Context.Instance);
 	if (!Actor)
 	{
-		ensureMsgf(Actor, TEXT("UNetActorFactory::GetWorldInfo received invalid replicated instance: %s | NetRefHandle: %s"), *GetNameSafe(Context.Instance), *Context.Handle.ToString());
-		return;
+		// This is typical when an actor has been destroyed locally but not replicated to all clients yet.
+		UE_LOG(
+			LogIris,
+			VeryVerbose,
+			TEXT("UNetActorFactory::GetWorldInfo requested for non-existent actor (likely destroyed): %s | NetRefHandle: %s"),
+			*GetNameSafe(Context.Instance),
+			*Context.Handle.ToString());
+		return NullOpt;
 	}
+
+	FWorldInfoData OutData;
 	
 	if (EnumHasAnyFlags(Context.InfoRequested, EWorldInfoRequested::Location))
 	{
@@ -556,10 +541,64 @@ void UNetActorFactory::GetWorldInfo(const FWorldInfoContext& Context, FWorldInfo
 	{
 		OutData.CullDistance = Actor->GetNetCullDistanceSquared() > 0.0f ? FMath::Sqrt(Actor->GetNetCullDistanceSquared()) : 0.0f;
 	}
+
+	return OutData;
+}
+
+float UNetActorFactory::GetPollFrequency(UE::Net::FNetRefHandle RootObjectHandle, UObject* RootObjectInstance)
+{
+	using namespace UE::Net;
+
+	const AActor* Actor = Cast<AActor>(RootObjectInstance);
+	if (!Actor)
+	{
+		// Return the CDO default value
+		return AActor::StaticClass()->GetDefaultObject<AActor>()->GetNetUpdateFrequency();
+	}
+
+	return Actor->GetNetUpdateFrequency();
 }
 
  namespace UE::Net
  {
+
+//------------------------------------------------------------------------
+// FBaseActorNetCreationHeader
+//------------------------------------------------------------------------
+
+EActorNetSpawnInfoFlags FBaseActorNetCreationHeader::GetFactorySpawnFlags(const UNetActorFactory* ActorFactory) const
+{
+	return ActorFactory->SpawnInfoFlags;
+}
+
+bool FBaseActorNetCreationHeader::Serialize(const FCreationHeaderContext& Context) const
+{
+	FNetBitStreamWriter* Writer = Context.Serialization.GetBitStreamWriter();
+
+	const bool bHasCustomCreationData = Writer->WriteBool(CustomCreationDataBitCount > 0);
+	if (bHasCustomCreationData)
+	{
+		Writer->WriteBits(CustomCreationDataBitCount - 1U, 16U);
+		Writer->WriteBitStream(reinterpret_cast<const uint32*>(CustomCreationData.GetData()), 0U, CustomCreationDataBitCount);
+	}
+
+	return Writer->IsOverflown() == false;
+}
+
+bool FBaseActorNetCreationHeader::Deserialize(const FCreationHeaderContext& Context)
+{
+	FNetBitStreamReader* Reader = Context.Serialization.GetBitStreamReader();
+
+	const bool bHasCustomCreationData = Reader->ReadBool();
+	if (bHasCustomCreationData)
+	{
+		CustomCreationDataBitCount = 1U + Reader->ReadBits(16U);
+		CustomCreationData.SetNumZeroed(((CustomCreationDataBitCount + 31U) & ~31U) >> 3U);
+		Reader->ReadBitStream(reinterpret_cast<uint32*>(CustomCreationData.GetData()), CustomCreationDataBitCount);
+	}
+
+	return Reader->IsOverflown() == false;
+}
 
 //------------------------------------------------------------------------
 // FStaticActorNetCreationHeader
@@ -567,43 +606,22 @@ void UNetActorFactory::GetWorldInfo(const FWorldInfoContext& Context, FWorldInfo
 
 bool FStaticActorNetCreationHeader::Serialize(const FCreationHeaderContext& Context) const
 {
-	using namespace UE::Net::Private;
-
-	FNetBitStreamWriter* Writer = Context.Serialization.GetBitStreamWriter();
-
 	WriteFullNetObjectReference(Context.Serialization, ObjectReference);
 
-	if (Writer->WriteBool(CustomCreationDataBitCount > 0))
-	{
-		Writer->WriteBits(CustomCreationDataBitCount - 1U, 16U);
-		Writer->WriteBitStream(reinterpret_cast<const uint32*>(CustomCreationData.GetData()), 0U, CustomCreationDataBitCount);
-	}
-
-	return true;
+	return Super::Serialize(Context);
 }
 
 bool FStaticActorNetCreationHeader::Deserialize(const FCreationHeaderContext& Context)
 {
-	using namespace UE::Net::Private;
-
-	FNetBitStreamReader* Reader = Context.Serialization.GetBitStreamReader();
-
 	ReadFullNetObjectReference(Context.Serialization, ObjectReference);
-
-	if (Reader->ReadBool())
-	{
-		CustomCreationDataBitCount = 1U + Reader->ReadBits(16U);
-		CustomCreationData.SetNumZeroed(((CustomCreationDataBitCount + 31U) & ~31U) >> 3U);
-		Reader->ReadBitStream(reinterpret_cast<uint32*>(CustomCreationData.GetData()), CustomCreationDataBitCount);
-	}
 	
-	return true;
+	return Super::Deserialize(Context);
 }
 
 
 FString FStaticActorNetCreationHeader::ToString() const
 {
-	return FString::Printf(TEXT("FStaticActorNetCreationHeader (ProtocolId:0x%x):\n\t"
+	return FString::Printf(TEXT("\n\tFStaticActorNetCreationHeader (ProtocolId:0x%x):\n\t"
 								"ObjectReference=%s\n\t"
 								"CustomCreationData=%u bits"),
 						   		GetProtocolId(),
@@ -615,9 +633,12 @@ FString FStaticActorNetCreationHeader::ToString() const
 // FDynamicActorNetCreationHeader
 //------------------------------------------------------------------------
 
-bool FDynamicActorNetCreationHeader::Serialize(const FCreationHeaderContext& Context, UE::Net::Private::EActorNetSpawnInfoFlags SpawnFlags, const FActorNetSpawnInfo& DefaultSpawnInfo) const
+bool FDynamicActorNetCreationHeader::Serialize(const FCreationHeaderContext& Context) const
 {
+	using namespace UE::Net;
 	using namespace UE::Net::Private;
+
+	const UNetActorFactory* ActorFactory = CastChecked<UNetActorFactory>(Context.Factory);
 
 	FNetBitStreamWriter* Writer = Context.Serialization.GetBitStreamWriter();
 
@@ -630,33 +651,29 @@ bool FDynamicActorNetCreationHeader::Serialize(const FCreationHeaderContext& Con
 		WriteFullNetObjectReference(Context.Serialization, LevelReference);
 	}
 
-	const bool bQuantizeLocation = (SpawnFlags&EActorNetSpawnInfoFlags::QuantizeLocation)!=EActorNetSpawnInfoFlags::None;
-	const bool bQuantizeScale = (SpawnFlags&EActorNetSpawnInfoFlags::QuantizeScale)!=EActorNetSpawnInfoFlags::None;
-	const bool bQuantizeVelocity = (SpawnFlags&EActorNetSpawnInfoFlags::QuantizeVelocity)!=EActorNetSpawnInfoFlags::None;
+	const EActorNetSpawnInfoFlags SpawnFlags = GetFactorySpawnFlags(ActorFactory);
+	const bool bQuantizeLocation = EnumHasAnyFlags(SpawnFlags, EActorNetSpawnInfoFlags::QuantizeLocation);
+	const bool bQuantizeScale = EnumHasAnyFlags(SpawnFlags, EActorNetSpawnInfoFlags::QuantizeScale);
+	const bool bQuantizeVelocity = EnumHasAnyFlags(SpawnFlags, EActorNetSpawnInfoFlags::QuantizeVelocity);
 
 	// Write actor spawn info
-	WriteConditionallyQuantizedVector(Writer, SpawnInfo.Location, DefaultSpawnInfo.Location, bQuantizeLocation);
-	WriteConditionallyQuantizedVector(Writer, SpawnInfo.Scale, DefaultSpawnInfo.Scale, bQuantizeScale);
-	WriteConditionallyQuantizedVector(Writer, SpawnInfo.Velocity, DefaultSpawnInfo.Velocity, bQuantizeVelocity);
+	WriteConditionallyQuantizedVector(Writer, SpawnInfo.Location, ActorFactory->DefaultSpawnInfo.Location, bQuantizeLocation);
+	WriteConditionallyQuantizedVector(Writer, SpawnInfo.Scale, ActorFactory->DefaultSpawnInfo.Scale, bQuantizeScale);
+	WriteConditionallyQuantizedVector(Writer, SpawnInfo.Velocity, ActorFactory->DefaultSpawnInfo.Velocity, bQuantizeVelocity);
 
 	// For rotation we use 0.001f for Rotation comparison to keep consistency with old behavior.
 	static constexpr float RotationEpsilon = 0.001f;
-	WriteRotator(Writer, SpawnInfo.Rotation, DefaultSpawnInfo.Rotation, RotationEpsilon);
+	WriteRotator(Writer, SpawnInfo.Rotation, ActorFactory->DefaultSpawnInfo.Rotation, RotationEpsilon);
 
-	Writer->WriteBool(bIsPreRegistered);
-
-	if (Writer->WriteBool(CustomCreationDataBitCount > 0))
-	{
-		Writer->WriteBits(CustomCreationDataBitCount - 1U, 16U);
-		Writer->WriteBitStream(reinterpret_cast<const uint32*>(CustomCreationData.GetData()), 0U, CustomCreationDataBitCount);
-	}
-
-	return true;
+	return Super::Serialize(Context);
 }
 
-bool FDynamicActorNetCreationHeader::Deserialize(const FCreationHeaderContext& Context, const FActorNetSpawnInfo& DefaultSpawnInfo)
+bool FDynamicActorNetCreationHeader::Deserialize(const FCreationHeaderContext& Context)
 {
+	using namespace UE::Net;
 	using namespace UE::Net::Private;
+
+	const UNetActorFactory* ActorFactory = CastChecked<UNetActorFactory>(Context.Factory);
 
 	FNetBitStreamReader* Reader = Context.Serialization.GetBitStreamReader();
 
@@ -670,28 +687,19 @@ bool FDynamicActorNetCreationHeader::Deserialize(const FCreationHeaderContext& C
 	}
 
 	// Read actor spawn info
-	ReadConditionallyQuantizedVector(Reader, SpawnInfo.Location, DefaultSpawnInfo.Location);
-	ReadConditionallyQuantizedVector(Reader, SpawnInfo.Scale, DefaultSpawnInfo.Scale);
-	ReadConditionallyQuantizedVector(Reader, SpawnInfo.Velocity, DefaultSpawnInfo.Velocity);
+	ReadConditionallyQuantizedVector(Reader, SpawnInfo.Location, ActorFactory->DefaultSpawnInfo.Location);
+	ReadConditionallyQuantizedVector(Reader, SpawnInfo.Scale, ActorFactory->DefaultSpawnInfo.Scale);
+	ReadConditionallyQuantizedVector(Reader, SpawnInfo.Velocity, ActorFactory->DefaultSpawnInfo.Velocity);
 
-	ReadRotator(Reader, SpawnInfo.Rotation, DefaultSpawnInfo.Rotation);
+	ReadRotator(Reader, SpawnInfo.Rotation, ActorFactory->DefaultSpawnInfo.Rotation);
 	
-	bIsPreRegistered = Reader->ReadBool();
-
-	if (Reader->ReadBool())
-	{
-		CustomCreationDataBitCount = 1U + Reader->ReadBits(16U);
-		CustomCreationData.SetNumZeroed(((CustomCreationDataBitCount + 31U) & ~31U) >> 3U);
-		Reader->ReadBitStream(reinterpret_cast<uint32*>(CustomCreationData.GetData()), CustomCreationDataBitCount);
-	}
-	
-	return true;
+	return Super::Deserialize(Context);
 }
 
 
 FString FDynamicActorNetCreationHeader::ToString() const
 {
-	return FString::Printf(TEXT("FDynamicActorNetCreationHeader (ProtocolId:0x%x):\n\t"
+	return FString::Printf(TEXT("\n\tFDynamicActorNetCreationHeader (ProtocolId:0x%x):\n\t"
 								"ArchetypeReference=%s\n\t"
 								"SpawnInfo.Location=%s\n\t"
 								"SpawnInfo.Rotation=%s\n\t"
@@ -711,8 +719,29 @@ FString FDynamicActorNetCreationHeader::ToString() const
 								CustomCreationDataBitCount);
 }
 
+//------------------------------------------------------------------------
+// FPreRegisteredActorNetCreationHeader
+//------------------------------------------------------------------------
+bool FPreRegisteredActorNetCreationHeader::Serialize(const FCreationHeaderContext& Context) const
+{
+	// Nothing to serialize
+	return Super::Serialize(Context);
+}
+
+bool FPreRegisteredActorNetCreationHeader::Deserialize(const FCreationHeaderContext& Context)
+{
+	// Nothing to deserialize
+	return Super::Deserialize(Context);
+}
+
+FString FPreRegisteredActorNetCreationHeader::ToString() const
+{
+	return FString::Printf(TEXT("\n\tFPreRegisteredActorNetCreationHeader (ProtocolId:0x%x):\n\t"
+								"CustomCreationData=%u bits"),
+						   		GetProtocolId(),
+						   		CustomCreationDataBitCount);
+}
 
 } // end namespace UE::Net
 
-#endif // UE_WITH_IRIS
 

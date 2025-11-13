@@ -266,9 +266,9 @@ static FAutoConsoleVariableRef CVarTrackWaitsRT(TEXT("csv.trackWaitsRT"), GCsvTr
 // Categories
 //
 static const uint32 CSV_MAX_CATEGORY_COUNT = 2048;
-static bool GCsvCategoriesEnabled[CSV_MAX_CATEGORY_COUNT];
+static TSAN_ATOMIC(bool) GCsvCategoriesEnabled[CSV_MAX_CATEGORY_COUNT];
 
-static bool GCsvProfilerIsCapturing = false;
+static TSAN_ATOMIC(bool) GCsvProfilerIsCapturing = false;
 static bool GCsvProfilerIsCapturingRT = false; // Renderthread version of the above
 
 static bool GCsvProfilerIsWritingFile = false;
@@ -325,7 +325,7 @@ struct FCsvPersistentCustomStats
 {
 	void RecordStats()
 	{
-		FScopeLock Lock(&Cs);
+		UE::TScopeLock Lock(Cs);
 		for (FCsvPersistentCustomStatBase* BaseStat : Stats)
 		{
 			switch(BaseStat->GetStatType())
@@ -349,7 +349,7 @@ struct FCsvPersistentCustomStats
 	TCsvPersistentCustomStat<T>* GetOrCreatePersistentCustomStat(FName Name, int32 CategoryIndex, bool bResetEachFrame)
 	{
 		LLM_SCOPE(ELLMTag::CsvProfiler);
-		FScopeLock Lock(&Cs);
+		UE::TScopeLock Lock(Cs);
 		FCsvUniqueStatID Id(Name, CategoryIndex);
 		FCsvPersistentCustomStatBase** FindStat = StatLookup.Find(Id.Hash);
 		if (FindStat)
@@ -444,8 +444,8 @@ void CsvEndNamedEvent()
 }
 #endif //CSV_PROFILER_SUPPORT_NAMED_EVENTS
 
-
 static TMap<uint32, TArray<FString>>* GCsvFrameExecCmds = NULL;
+static TMap<uint32, TArray<FString>>* GCsvFrameModuloExecCmds = NULL;
 
 struct FEventExecCmds
 {
@@ -767,7 +767,7 @@ public:
 
 	FString GetCategoryNameByIndex(int32 Index) const
 	{
-		FScopeLock Lock(&CS);
+		UE::TScopeLock Lock(CS);
 		return CategoryNames[Index];
 	}
 
@@ -778,7 +778,7 @@ public:
 
 	int32 GetCategoryIndex(const FString& CategoryName) const
 	{
-		FScopeLock Lock(&CS);
+		UE::TScopeLock Lock(CS);
 		const int32* CategoryIndex = CategoryNameToIndex.Find(CategoryName.ToLower());
 		if (CategoryIndex)
 		{
@@ -793,21 +793,20 @@ public:
 		{
 			return;
 		}
-		for (FString const& EnabledCategory : CategoriesEnabledInConfig)
-		{
-			if (FWildcardString::IsMatch(*EnabledCategory, *CategoryNames[CategoryIndex]))
-			{
-				UE_LOG(LogCsvProfiler, Log, TEXT("Config enabled category %s"), *CategoryNames[CategoryIndex]);
-				GCsvCategoriesEnabled[CategoryIndex] = true;
-			}
-		}
-
 		for (FString const& DisabledCategory : CategoriesDisabledInConfig)
 		{
 			if (FWildcardString::IsMatch(*DisabledCategory, *CategoryNames[CategoryIndex]))
 			{
 				UE_LOG(LogCsvProfiler, Log, TEXT("Config disabled category %s"), *CategoryNames[CategoryIndex]);
 				GCsvCategoriesEnabled[CategoryIndex] = false;
+			}
+		}
+		for (FString const& EnabledCategory : CategoriesEnabledInConfig)
+		{
+			if (FWildcardString::IsMatch(*EnabledCategory, *CategoryNames[CategoryIndex]))
+			{
+				UE_LOG(LogCsvProfiler, Log, TEXT("Config enabled category %s"), *CategoryNames[CategoryIndex]);
+				GCsvCategoriesEnabled[CategoryIndex] = true;
 			}
 		}
 	}
@@ -846,7 +845,7 @@ public:
 		{
 			bEnableByDefault = false;
 		}
-		FScopeLock Lock(&CS);
+		UE::TScopeLock Lock(CS);
 		{
 			Index = GetCategoryIndex(CategoryName);
 			if (ensureMsgf(Index == -1, TEXT("CSV stat category already declared: %s. Note: Categories are not case sensitive"), *CategoryName))
@@ -907,7 +906,11 @@ void FCsvProfiler::GetFrameExecCommands(TArray<FString>& OutFrameCommands)
 {
 	check(IsInGameThread());
 	OutFrameCommands.Empty();
-	if (GCsvProfilerIsCapturing && GCsvFrameExecCmds)
+	if (!GCsvProfilerIsCapturing)
+	{
+		return;
+	}
+	if (GCsvFrameExecCmds)
 	{
 		TArray<FString>* FrameCommands = GCsvFrameExecCmds->Find(CaptureFrameNumber);
 		if (FrameCommands)
@@ -915,7 +918,18 @@ void FCsvProfiler::GetFrameExecCommands(TArray<FString>& OutFrameCommands)
 			OutFrameCommands = *FrameCommands;
 		}
 	}
-	if (GCsvProfilerIsCapturing && GCsvEventExecCmds)
+	if (GCsvFrameModuloExecCmds)
+	{
+		for (auto It(GCsvFrameModuloExecCmds->CreateConstIterator()); It; ++It)
+		{
+			uint32 FrameModulo = It.Key();
+			if ((CaptureFrameNumber % FrameModulo) == 0)
+			{
+				OutFrameCommands.Append(It.Value());
+			}
+		}
+	}
+	if (GCsvEventExecCmds)
 	{
 		for (FEventExecCmds& EventPair : *GCsvEventExecCmds)
 		{
@@ -2404,7 +2418,7 @@ public:
 	static FORCENOINLINE FCsvProfilerThreadData* CreateTLSData()
 	{
 		QUICK_SCOPE_CYCLE_COUNTER(CSVProfiler_ThreadData_CreateTLSData);
-		FScopeLock Lock(&Singleton.TlsCS);
+		UE::TScopeLock Lock(Singleton.TlsCS);
 
 		FSharedPtr ProfilerThreadPtr = MakeShareable(new FCsvProfilerThreadData());
 		FPlatformTLS::SetTlsValue(Singleton.TlsSlot, ProfilerThreadPtr.Get());
@@ -2438,7 +2452,7 @@ public:
 	static inline void GetTlsInstances(TArray<FSharedPtr>& OutTlsInstances)
 	{
 		QUICK_SCOPE_CYCLE_COUNTER(CSVProfiler_ThreadData_GetTlsInstances);
-		FScopeLock Lock(&Singleton.TlsCS);
+		UE::TScopeLock Lock(Singleton.TlsCS);
 		OutTlsInstances.Empty(Singleton.TlsInstances.Num() + 1);
 
 		for (int32 Index = Singleton.TlsInstances.Num() - 1; Index >= 0; --Index)
@@ -2479,7 +2493,7 @@ public:
 
 		// Clean up dead entries in the thread data array.
 		// This will remove both the current instance, and any others that have expired.
-		FScopeLock Lock(&Singleton.TlsCS);
+		UE::TScopeLock Lock(Singleton.TlsCS);
 		for (auto Iter = Singleton.TlsInstances.CreateIterator(); Iter; ++Iter)
 		{
 			if (!Iter->IsValid())
@@ -3189,7 +3203,7 @@ public:
 			return;
 		}
 		CSV_SCOPED_TIMING_STAT_EXCLUSIVE(CsvProfiler_Stall);
-		FScopeLock Lock(&StallGameThreadCs);
+		UE::TScopeLock Lock(StallGameThreadCs);
 	}
 
 private:
@@ -3460,6 +3474,7 @@ FCsvProfiler::FCsvProfiler()
 	CommandlineStr.ReplaceInline(TEXT("\r"), TEXT(""));
 	FString BuildVersionString = FApp::GetBuildVersion();
 	FString EngineVersionString = FEngineVersion::Current().ToString();
+	FString EngineReleaseVersionString = FEngineVersion::Current().ToString(EVersionComponent::Patch);
 
 	FString OSMajor, OSMinor;
 	FPlatformMisc::GetOSVersions(OSMajor, OSMinor);
@@ -3473,12 +3488,14 @@ FCsvProfiler::FCsvProfiler()
 	SetMetadataInternal(TEXT("Config"), *BuildConfigurationStr);
 	SetMetadataInternal(TEXT("BuildVersion"), *BuildVersionString);
 	SetMetadataInternal(TEXT("EngineVersion"), *EngineVersionString);
+	SetMetadataInternal(TEXT("EngineReleaseVersion"), *EngineReleaseVersionString);
 	SetMetadataInternal(TEXT("OS"), *OSString);
 	SetMetadataInternal(TEXT("CPU"), *FPlatformMisc::GetDeviceMakeAndModel());
 	SetMetadataInternal(TEXT("PGOEnabled"), FPlatformMisc::IsPGOEnabled() ? TEXT("1") : TEXT("0"));
 	SetMetadataInternal(TEXT("PGOProfilingEnabled"), PLATFORM_COMPILER_OPTIMIZATION_PG_PROFILING ? TEXT("1") : TEXT("0"));//True if Profile Guided Optimisation Instrumentation is enabled 
 	SetMetadataInternal(TEXT("LTOEnabled"), PLATFORM_COMPILER_OPTIMIZATION_LTCG ? TEXT("1") : TEXT("0"));//True if Link Time Optimisation is enabled 
 	SetMetadataInternal(TEXT("ASan"), USING_ADDRESS_SANITISER ? TEXT("1") : TEXT("0"));
+	SetMetadataInternal(TEXT("MergedModules"), UE_MERGED_MODULES ? TEXT("1") : TEXT("0"));
 
 	FCoreDelegates::OnSystemResolutionChanged.AddLambda([](uint32 ResX, uint32 ResY)
 		{
@@ -4008,6 +4025,24 @@ void FCsvProfiler::BeginCapture(int InNumFramesToCapture,
 
 TSharedFuture<FString> FCsvProfiler::EndCapture(FGraphEventRef EventToSignal)
 {
+	if (AutoRTFM::IsClosed())
+	{
+		// In a transaction we cannot support signalling an event.
+		ensure(!EventToSignal.IsValid());
+
+		// If we are in a transaction we only want to actually end the capture if we successfully
+		// committed the transaction. It is safe to do this because the capture API doesn't end
+		// the capture immediately, but at the next end-frame tick (in `EndFrame`).
+		AutoRTFM::OnCommit([this]
+		{
+			EndCapture();
+		});
+
+		// TODO: Could we make a special shared future that would explode if used? We cannot support
+		// shared future returns from within a transaction.
+		return {};
+	}
+
 	LLM_SCOPE(ELLMTag::CsvProfiler);
 	check(IsInGameThread());
 
@@ -4047,7 +4082,7 @@ TSharedFuture<FString> FCsvProfiler::EndCapture(FGraphEventRef EventToSignal)
 	// Copy the metadata array for the next FinalizeCsvFile
 	TMap<FString, FString> CopyMetadataMap;
 	{
-		FScopeLock Lock(&MetadataCS);
+		UE::TScopeLock Lock(MetadataCS);
 		CopyMetadataMap = MetadataMap;
 		// Merge the metadata
 		CopyMetadataMap.Append(MoveTemp(NonPersistentMetadataMap));
@@ -4389,7 +4424,7 @@ void FCsvProfiler::SetNonPersistentMetadata(const TCHAR* Key, const TCHAR* Value
 TMap<FString, FString> FCsvProfiler::GetMetadataMapCopy()
 {
 	LLM_SCOPE(ELLMTag::CsvProfiler);
-	FScopeLock Lock(&MetadataCS);
+	UE::TScopeLock Lock(MetadataCS);
 	TMap<FString, FString> MetadataMapCopy = MetadataMap;
 	MetadataMapCopy.Append(NonPersistentMetadataMap);
 	return MetadataMapCopy;
@@ -4405,7 +4440,7 @@ void FCsvProfiler::SetMetadataInternal(const TCHAR* Key, const TCHAR* Value, boo
 	TMap<FString, FString>& CurrentMetadataMap = PersistenceType == EMetadataPersistenceType::Persistent ? MetadataMap : NonPersistentMetadataMap;
 	if (Value == nullptr)
 	{
-		FScopeLock Lock(&MetadataCS);
+		UE::TScopeLock Lock(MetadataCS);
 		if (CurrentMetadataMap.Contains(KeyLower))
 		{
 			UE_LOG(LogCsvProfiler, Display, TEXT("Metadata unset : %s"), *KeyLower);
@@ -4425,7 +4460,7 @@ void FCsvProfiler::SetMetadataInternal(const TCHAR* Key, const TCHAR* Value, boo
 			}
 		}
 		// Only log if the metadata changed, to prevent logspam 
-		FScopeLock Lock(&MetadataCS);
+		UE::TScopeLock Lock(MetadataCS);
 		if (!CurrentMetadataMap.Contains(KeyLower) || CurrentMetadataMap[KeyLower] != ValueStr)
 		{
 			UE_LOG(LogCsvProfiler, Display, TEXT("Metadata set : %s=\"%s\""), *KeyLower, *ValueStr);
@@ -4608,6 +4643,11 @@ void FCsvProfiler::Init()
 		GAllCategoriesStartDisabled = true;
 	}
 
+	if (GAllCategoriesStartDisabled)
+	{
+		FMemory::Memzero(GCsvCategoriesEnabled, sizeof(GCsvCategoriesEnabled));
+	}
+
 	FString CsvCategoriesStr;
 	if (FParse::Value(FCommandLine::Get(), TEXT("csvCategories="), CsvCategoriesStr, /*bShouldStopOnSeparator*/false))
 	{
@@ -4687,6 +4727,7 @@ void FCsvProfiler::Init()
 	if (FParse::Value(FCommandLine::Get(), TEXT("-csvExecCmds="), CsvExecCommandsStr, false))
 	{
 		GCsvFrameExecCmds = new TMap<uint32, TArray<FString>>();
+		GCsvFrameModuloExecCmds = new TMap<uint32, TArray<FString>>();
 
 		TArray<FString> CsvExecCommandsList;
 		if (CsvExecCommandsStr.ParseIntoArray(CsvExecCommandsList, TEXT(","), true) > 0)
@@ -4696,15 +4737,33 @@ void FCsvProfiler::Init()
 				int32 ColonIndex = -1;
 				if (FrameAndCommand.FindChar(TEXT(':'), ColonIndex))
 				{
-					FString FrameStr = FrameAndCommand.Mid(0,ColonIndex);
+					FString FrameStr = FrameAndCommand.Mid(0,ColonIndex).ToLower();
 					FString CommandStr = FrameAndCommand.Mid(ColonIndex+1);
-					uint32 Frame = FCString::Atoi(*FrameStr);
-					if (!GCsvFrameExecCmds->Find(Frame))
+
+					// Modulo frames are prefixed with "r". The command will be executed every n frames
+					bool bModuloCommand = FrameStr.StartsWith(TEXT("r"));
+					if (bModuloCommand)
 					{
-						GCsvFrameExecCmds->Add(Frame, TArray<FString>());
+						FrameStr = FrameAndCommand.Mid(1, ColonIndex);
 					}
-					(*GCsvFrameExecCmds)[Frame].Add(CommandStr);
-					UE_LOG(LogCsvProfiler, Display, TEXT("Added CsvExecCommand - frame %d : %s"), Frame, *CommandStr);
+
+					TMap<uint32, TArray<FString>>* ExecCmdList = bModuloCommand ? GCsvFrameModuloExecCmds : GCsvFrameExecCmds;
+					uint32 Frame = FCString::Atoi(*FrameStr);
+					if (!ExecCmdList->Find(Frame))
+					{
+						ExecCmdList->Add(Frame, TArray<FString>());
+					}
+					(*ExecCmdList)[Frame].Add(CommandStr);
+
+					if ( bModuloCommand )
+					{
+						UE_LOG(LogCsvProfiler, Display, TEXT("Added CsvExecCommand (repeating) - Modulo: %d : %s"), Frame, *CommandStr);
+					}
+					else
+					{
+						UE_LOG(LogCsvProfiler, Display, TEXT("Added CsvExecCommand - frame %d : %s"), Frame, *CommandStr);
+					}
+
 				}
 			}
 		}
@@ -4750,11 +4809,6 @@ void FCsvProfiler::Init()
 	}
 
 #endif // CSV_PROFILER_ALLOW_DEBUG_FEATURES
-
-	if (GAllCategoriesStartDisabled)
-	{
-		FMemory::Memzero(GCsvCategoriesEnabled, sizeof(GCsvCategoriesEnabled));
-	}
 
 	// Always disable the CSV profiling thread if the platform does not support threading.
 	if (!FPlatformProcess::SupportsMultithreading())

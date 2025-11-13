@@ -12,10 +12,14 @@ namespace uba
 	class Config;
 	class ConfigTable;
 	class Process;
+	class ProcessImpl;
 	class RootPaths;
 	class SessionServer;
+	class WorkManagerImpl;
 	struct NextProcessInfo;
 	struct ProcessStartInfoHolder;
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	struct SchedulerCreateInfo
 	{
@@ -32,8 +36,16 @@ namespace uba
 		bool forceRemote = false; // Force all processes that can run remotely to run remotely.
 		bool forceNative = false; // Force all processes to run native (not detoured)
 		bool writeToCache = false; // Set to true in combination with setting cacheClient to populate cache
+		bool useThreadToExitRemoteProcess = false; // Set this to true to move exit process call from job to thread. 
+		bool memWatchdog = false; // Will watch memory and throttle/kill processes if needed
+		u8 memTracingLevel = 0;
+		u8 memStartWaitPercent = 85; // When memory usage goes above this percent, no new processes will be spawned until back below
+		u8 memStartKillPercent = 95; // When memory usage goes above this percent, newest processes will be killed to bring it back below
+		u32 memPagefileActivityThreshold = 0; // When page file activity goes over this number between each watchdog update we start killing processes. 0=disabled
 		ConfigTable* processConfigs = nullptr;
 	};
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	struct EnqueueProcessInfo
 	{
@@ -53,7 +65,12 @@ namespace uba
 		u32 dependencyCount = 0; // Number of elements in dependencies
 
 		u32 cacheBucketId = 0; // Bucket that cache should be fetched from. Zero means that it will not fetch anything
+		u32 memoryGroupId = 0; // Group that calculates average of memory usage.
+
+		u64 predictedMemoryUsage = 0; // If zero, this will not be used for memory predictions
 	};
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	class Scheduler
 	{
@@ -84,36 +101,59 @@ namespace uba
 		float GetProcessWeightThatCanRunRemotelyNow();
 
 	private:
+		struct CacheFetchInfo;
 		struct ExitProcessInfo;
 		struct ProcessStartInfo2;
 
-		enum ProcessStatus : u8
+		enum RunStatus : u8
 		{
-			ProcessStatus_QueuedForCache,
-			ProcessStatus_DownloadingFromCache,
-			ProcessStatus_QueuedForRun,
-			ProcessStatus_Running,
-			ProcessStatus_Success,
-			ProcessStatus_Failed,
-			ProcessStatus_Skipped,
+			RunStatus_QueuedForRun,
+			RunStatus_Running,
+			RunStatus_Success,
+			RunStatus_Failed,
+			RunStatus_Skipped,
+		};
+
+		enum CacheStatus : u8
+		{
+			CacheStatus_QueuedForTest,
+			CacheStatus_Testing,
+			CacheStatus_QueuedForDownload,
+			CacheStatus_Downloading,
+			CacheStatus_Success,
+			CacheStatus_Failed,
 		};
 
 		UBA_NOINLINE void ThreadLoop();
+
 		void SkipAllQueued();
 		void Cleanup();
-		void RemoteProcessReturned(Process& process);
+		bool ProcessReturned(Process& process, bool isLocal);
 		void HandleCacheMissed(u32 processIndex);
 		void RemoteSlotAvailable(bool isCrossArchitecture);
 		void ProcessExited(ExitProcessInfo* info, const ProcessHandle& handle);
-		u32 PopProcess(bool isLocal, ProcessStatus& outPrevStatus);
+		bool CanRun();
+		u32 PopCache();
+		u32 PopProcess(bool isLocal, RunStatus& outPrevStatus);
+		bool RunCacheQuery();
 		bool RunQueuedProcess(bool isLocal);
 		bool HandleReuseMessage(Process& process, NextProcessInfo& outNextProcess, u32 prevExitCode);
 		void ExitProcess(ExitProcessInfo& info, Process& process, u32 exitCode, bool fromCache);
 		void SkipProcess(ProcessStartInfo2& info);
+		void UpdateStatusHitMissCount();
 		void UpdateQueueCounter(int offset);
 		void UpdateActiveProcessCounter(bool isLocal, int offset);
 		void FinishProcess(const ProcessHandle& handle);
-		void FlushFinishedDownloadThreads();
+
+		void KillNewestLocalProcess(StringView reason);
+		void NativeProcessCreated(ProcessImpl& process);
+		void LocalProcessStart(ProcessStartInfo2& info);
+		bool LocalProcessOkToSpawn();
+		void LocalProcessExit(ProcessStartInfo2& info, const ProcessHandle& handle);
+		void LoadMemTrackTable();
+		void SaveMemTrackTable();
+		UBA_NOINLINE void ThreadMemoryCheckLoop();
+
 
 		SessionServer& m_session;
 		u32 m_maxLocalProcessors;
@@ -124,28 +164,35 @@ namespace uba
 			ProcessStartInfo2* info;
 			u32* dependencies;
 			u32 dependencyCount;
-			ProcessStatus status;
+			CacheStatus cacheStatus;
+			RunStatus runStatus;
 			bool canDetour;
 			bool canExecuteRemotely;
 		};
 
 		Futex m_processEntriesLock;
 		Vector<ProcessEntry> m_processEntries;
-		u32 m_processEntriesStart = 0;
 
 		Function<void(const ProcessHandle&)> m_processFinished;
 
-		Event m_updateThreadLoop;
-		Thread m_thread;
+		Event m_updateThreadWakeup;
+		Thread m_updateThread;
+		u32 m_processEntriesRunStart = 0;
+
+		u32 m_processEntriesCacheStart = 0;
+
 		Atomic<bool> m_loop;
 		bool m_enableProcessReuse;
 		bool m_forceRemote;
 		bool m_forceNative;
+		bool m_useThreadToExitRemoteProcess;
 		bool m_allowDisableRemoteExecution = false;
+		bool m_cancelled = false;
 		ConfigTable* m_processConfigs = nullptr;
 
 		float m_activeLocalProcessWeight = 0.0f;
 		u32 m_activeCacheQueries = 0;
+		Atomic<u32> m_activeCacheDownloads;
 
 		Atomic<u32> m_totalProcesses;
 		Atomic<u32> m_queuedProcesses;
@@ -160,11 +207,37 @@ namespace uba
 		Vector<RootPaths*> m_rootPaths;
 		bool m_writeToCache;
 
-		List<Thread> m_cacheDownloadThreads;
+		WorkManagerImpl* m_cacheWorkManager = nullptr;
+		List<Thread> m_finishedRemoteProcessThreads;
+
+		CriticalSection m_wasReturnedLock;
+
+		bool m_memWatchdog = false;
+		Event m_memThreadEvent;
+		Thread m_memThread;
+		bool m_memDelaySpawning = false;
+		Atomic<u64> m_memEstimatedUsage;
+		Atomic<u64> m_memWaitThreshold;
+		u8 m_memStartWaitPercent = 0;
+		u8 m_memStartKillPercent = 0;
+		u8 m_memTracingLevel = 0;
+		u32 m_memPagefileActivityThreshold = 0;
+
+		struct MemGroupStats;
+		struct MemGroupEntry;
+		Futex m_memGroupLookupLock;
+		UnorderedMap<u32, MemGroupStats> m_memGroupLookup;
+		UnorderedMap<u32, MemGroupEntry> m_memGroupDb;
+
+		Futex m_processesLock;
+		struct ProcessRecord { ProcessImpl& process; ExitProcessInfo* ep; };
+		UnorderedMap<StringKey, ProcessRecord> m_processes;
 
 		Scheduler(const Scheduler&) = delete;
 		void operator=(const Scheduler&) = delete;
 	};
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 }
 
 #if 0

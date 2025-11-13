@@ -22,7 +22,11 @@ public:
 
 	virtual ~SMetaHumanVideoBaseLiveLinkSubjectMonitorWidget();
 
-	void Construct(const FArguments& InArgs, UMetaHumanVideoBaseLiveLinkSubjectSettings* InSettings, TSharedPtr<SMetaHumanLocalLiveLinkSubjectMonitorWidget> InLocalLiveLinkSubjectMonitorWidget);
+	void Construct(const FArguments& InArgs, UMetaHumanVideoBaseLiveLinkSubjectSettings* InSettings, bool bInAllowResize);
+
+	//~Begin SWidget interface
+	virtual FVector2D ComputeDesiredSize(float InLayoutScaleMultiplier) const override;
+	//~End SWidget interface
 
 	//~Begin FGCObject interface
 	virtual void AddReferencedObjects(FReferenceCollector& InCollector) override;
@@ -35,15 +39,14 @@ private:
 
 	void OnUpdate(TSharedPtr<UE::MetaHuman::Pipeline::FPipelineData> InPipelineData);
 
-	TSharedPtr<SMetaHumanLocalLiveLinkSubjectMonitorWidget> LocalLiveLinkSubjectMonitorWidget;
-
 	// 2D Image review window
 	TSharedPtr<SMetaHumanImageViewer> ImageViewer;
 	FSlateBrush ImageViewerBrush;
 	TObjectPtr<UTexture2D> ImageTexture;
 
-	bool bIsDropping = false;
-	double DropStart = 0;
+	int32 Dropped = -1;
+	int32 DroppedCount = -1;
+	double DroppedStart = 0;
 
 	void FillTexture(const UE::MetaHuman::Pipeline::FUEImageDataType& InImage);
 	void ClearTexture();

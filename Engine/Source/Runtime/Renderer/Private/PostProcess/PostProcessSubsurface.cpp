@@ -263,6 +263,11 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSubsurfaceParameters, )
 	SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, ViewUniformBuffer)
 END_SHADER_PARAMETER_STRUCT()
 
+uint32 GetSSSMipmapsMinTileCount(const FViewInfo& View)
+{
+	return FMath::Max(0, CVarSSSMipmapsMinTileCount.GetValueOnRenderThread());
+}
+
 FSubsurfaceParameters GetSubsurfaceCommonParameters(FRDGBuilder& GraphBuilder, const FViewInfo& View, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures)
 {
 	const float DistanceToProjectionWindow = View.ViewMatrices.GetProjectionMatrix().M[0][0];
@@ -270,7 +275,7 @@ FSubsurfaceParameters GetSubsurfaceCommonParameters(FRDGBuilder& GraphBuilder, c
 	const float SSSScaleX = SSSScaleZ / SUBSURFACE_KERNEL_SIZE * 0.5f;
 
 	const float SSSOverrideNumSamples = float(CVarSSSBurleyNumSamplesOverride.GetValueOnRenderThread());
-	const float MinGenerateMipsTileCount = FMath::Max(0.0f, CVarSSSMipmapsMinTileCount.GetValueOnRenderThread());
+	const float MinGenerateMipsTileCount = GetSSSMipmapsMinTileCount(View);
 
 	FSubsurfaceParameters Parameters;
 	Parameters.SubsurfaceParams = FVector4f(SSSScaleX, SSSScaleZ, SSSOverrideNumSamples, MinGenerateMipsTileCount);
@@ -1049,7 +1054,7 @@ void AddSubsurfaceViewPass(
 
 	const bool bUseProfileIdCache = IsProfileIdCacheEnabled();
 
-	const int32 MinGenerateMipsTileCount = FMath::Max(0, CVarSSSMipmapsMinTileCount.GetValueOnRenderThread());
+	const uint32 MinGenerateMipsTileCount = GetSSSMipmapsMinTileCount(View);
 
 	/**
 	 * All subsurface passes within the screen-space subsurface effect can operate at half or full resolution,

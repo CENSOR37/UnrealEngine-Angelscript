@@ -42,6 +42,9 @@ public:
 	/** Returns whether a resource can be used - generally true except for resources marked as transient (from loading) */
 	UE_API virtual bool CanBeUsed() const;
 
+	/** Whether resource is transient and should be released on tear down. */
+	virtual bool ReleaseOnTeardown() const { return false; }
+
 	/** Marks the resources as being kept and changed through generation */
 	virtual void MarkAsUsed() { ensure(CanBeUsed()); bIsMarkedUnused = false; }
 	/** Marks the resource as being reused as-is during the generation */
@@ -174,8 +177,8 @@ public:
 	virtual bool SupportsComponentReset() const { return false; }
 
 protected:
-	UE_API virtual TArrayView<TSoftObjectPtr<UActorComponent>> GetComponentsArray() PURE_VIRTUAL(UPCGManagedComponentBase::GetComponentsArray, return TArrayView<TSoftObjectPtr<UActorComponent>>{};);
-	UE_API virtual int32 GetComponentsCount() const PURE_VIRTUAL(UPCGManagedComponentBase::GetComponentsCount, return 0;);
+	virtual TArrayView<TSoftObjectPtr<UActorComponent>> GetComponentsArray() PURE_VIRTUAL(UPCGManagedComponentBase::GetComponentsArray, return TArrayView<TSoftObjectPtr<UActorComponent>>{};);
+	virtual int32 GetComponentsCount() const PURE_VIRTUAL(UPCGManagedComponentBase::GetComponentsCount, return 0;);
 	UE_API void SetupGeneratedComponentFromBP(TSoftObjectPtr<UActorComponent> InGeneratedComponent);
 };
 

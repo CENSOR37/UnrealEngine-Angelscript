@@ -59,11 +59,40 @@ DEFINE_STAT(STAT_AudioMixerSubmixSoundfieldProcessors);
 
 #if UE_AUDIO_PROFILERTRACE_ENABLED
 
-UE_TRACE_EVENT_BEGIN(Audio, SoundSubmixHasActivity)
+UE_TRACE_EVENT_BEGIN(Audio, SubmixLoaded)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint32, SubmixId)
-	UE_TRACE_EVENT_FIELD(double, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, Name)
+	UE_TRACE_EVENT_FIELD(int32, NumChannels)
+	UE_TRACE_EVENT_FIELD(bool, IsMainSubmix)
+UE_TRACE_EVENT_END()
+
+UE_TRACE_EVENT_BEGIN(Audio, SubmixHasActivity)
+	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
+	UE_TRACE_EVENT_FIELD(uint32, SubmixId)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(bool, HasActivity)
+UE_TRACE_EVENT_END()
+
+UE_TRACE_EVENT_BEGIN(Audio, SubmixEnvelopeFollowerEnabled)
+	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
+	UE_TRACE_EVENT_FIELD(uint32, SubmixId)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
+	UE_TRACE_EVENT_FIELD(bool, EnvelopeFollowerEnabled)
+UE_TRACE_EVENT_END()
+
+UE_TRACE_EVENT_BEGIN(Audio, SubmixEnvelopeValues)
+	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
+	UE_TRACE_EVENT_FIELD(uint32, SubmixId)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
+	UE_TRACE_EVENT_FIELD(float[], EnvelopeValues)
+UE_TRACE_EVENT_END()
+
+UE_TRACE_EVENT_BEGIN(Audio, SubmixUnloaded)
+	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
+	UE_TRACE_EVENT_FIELD(uint32, SubmixId)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 UE_TRACE_EVENT_END()
 
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED
@@ -164,6 +193,48 @@ namespace Audio
 		}
 	}
 
+	namespace FMixerSubmixPrivate
+	{
+		bool IsAudioBufferSilent(const FAlignedFloatBuffer& InAudioBuffer)
+		{
+			// Extremely cheap silent buffer detection: as soon as we hit a sample which isn't silent, we flag we're not silent
+			bool bIsSilent = true;
+
+			int32 Index = 0;
+
+#if PLATFORM_ENABLE_VECTORINTRINSICS
+			const int32 SimdNum = InAudioBuffer.Num() & 0xFFFFFFF0;
+			for (; Index < SimdNum; Index += 16)
+			{
+				const VectorRegister4x4Float Samples = VectorLoad16(&InAudioBuffer[Index]);
+
+				if (VectorAnyGreaterThan(VectorAbs(Samples.val[0]), GlobalVectorConstants::SmallNumber) ||
+					VectorAnyGreaterThan(VectorAbs(Samples.val[1]), GlobalVectorConstants::SmallNumber) ||
+					VectorAnyGreaterThan(VectorAbs(Samples.val[2]), GlobalVectorConstants::SmallNumber) ||
+					VectorAnyGreaterThan(VectorAbs(Samples.val[3]), GlobalVectorConstants::SmallNumber))
+				{
+					bIsSilent = false;
+					Index = INT_MAX;
+					break;
+				}
+			}
+#endif
+
+			// Finish to the end of the buffer or check each sample if vector intrinsics are disabled
+			for (; Index < InAudioBuffer.Num(); ++Index)
+			{
+				// As soon as we hit a non-silent sample, we're not silent
+				if (FMath::Abs(InAudioBuffer[Index]) > SMALL_NUMBER)
+				{
+					bIsSilent = false;
+					break;
+				}
+			}
+
+			return bIsSilent;
+		}
+	}
+
 	// Unique IDs for mixer submixes
 	static uint32 GSubmixMixerIDs = 0;
 
@@ -206,6 +277,17 @@ namespace Audio
 				MutableSubmix->StopRecordingOutput(MixerDevice, EAudioRecordingExportType::WavFile, InterruptedFileName, FString());
 			}
 		}
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioChannel);
+		if (bChannelEnabled)
+		{
+			UE_TRACE_LOG(Audio, SubmixUnloaded, AudioChannel)
+				<< SubmixUnloaded.DeviceId(MixerDevice->DeviceID)
+				<< SubmixUnloaded.SubmixId(GetTypeHash(OwningSubmixObject->GetPathName()))
+				<< SubmixUnloaded.Timestamp(FPlatformTime::Cycles64());
+		}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 	}
 
 	void FMixerSubmix::Init(const USoundSubmixBase* InSoundSubmix, bool bAllowReInit)
@@ -214,6 +296,10 @@ namespace Audio
 		if (InSoundSubmix != nullptr)
 		{
 			SubmixName = InSoundSubmix->GetName();
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+			SubmixPathName = InSoundSubmix->GetPathName();
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 			// This is a first init and needs to be synchronous
 			if (!OwningSubmixObject.IsValid())
@@ -239,6 +325,20 @@ namespace Audio
 				SetupSoundfieldStreams(EncodingSettings, Effects, SoundfieldFactory);
 			}
 		}
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioChannel);
+		if (bChannelEnabled)
+		{
+			UE_TRACE_LOG(Audio, SubmixLoaded, AudioChannel)
+				<< SubmixLoaded.DeviceId(MixerDevice->DeviceID)
+				<< SubmixLoaded.SubmixId(GetTypeHash(OwningSubmixObject->GetPathName()))
+				<< SubmixLoaded.Timestamp(FPlatformTime::Cycles64())
+				<< SubmixLoaded.Name(*OwningSubmixObject->GetPathName())
+				<< SubmixLoaded.NumChannels(NumChannels)
+				<< SubmixLoaded.IsMainSubmix(InSoundSubmix == &MixerDevice->GetMainSubmixObject());
+		}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 	}
 
 	void FMixerSubmix::InitInternal()
@@ -396,7 +496,7 @@ namespace Audio
 				{
 					EndpointSettings = SoundfieldFactory->GetDefaultEndpointSettings();
 
-					if (!ensureMsgf(EncodingSettings, TEXT("Soundfield Endpoint %s did not return default encoding settings! Is ISoundfieldEndpointFactory::GetDefaultEndpointSettings() implemented?"), *SoundfieldFactory->GetEndpointTypeName().ToString()))
+					if (!ensureMsgf(EndpointSettings, TEXT("Soundfield Endpoint %s did not return default endpoint settings! Is ISoundfieldEndpointFactory::GetDefaultEndpointSettings() implemented?"), *SoundfieldFactory->GetEndpointTypeName().ToString()))
 					{
 						return;
 					}
@@ -1124,18 +1224,6 @@ namespace Audio
 			}
 		}
 
-		// Query Modulation; if any of the submix's Modulation Destinations are being modulated they need to be processed,
-		// because binaural sources still use these Destinations when the submix is set
-		{
-			if (MixerDevice->IsModulationPluginEnabled() && MixerDevice->ModulationInterface.IsValid())
-			{
-				if (DryLevelMod.IsActive() || VolumeMod.IsActive())
-				{
-					return true;
-				}
-			}
-		}
-
 		// If this submix is not rendering any sources directly and silence has been detected, we need to check it's children submixes
 		if (MixerSourceVoices.Num() == 0 && SilenceTimeStartSeconds >= 0.0)
 		{
@@ -1257,7 +1345,26 @@ namespace Audio
 			{
 				bIsCurrentlyDisabled = true;
 
-				UE_CLOG(LogSubmixEnablementCVar == 1, LogAudioMixer, Display,
+				VolumeMod.ClearModulators();
+				WetLevelMod.ClearModulators();
+				DryLevelMod.ClearModulators();
+				
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+				const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioChannel);
+				if (bChannelEnabled && OwningSubmixObject.IsValid())
+				{
+					TArray<float> SilentEnvelopeValues;
+					SilentEnvelopeValues.Init(0.0f, NumChannels);
+
+					UE_TRACE_LOG(Audio, SubmixEnvelopeValues, AudioChannel)
+						<< SubmixEnvelopeValues.DeviceId(MixerDevice->DeviceID)
+						<< SubmixEnvelopeValues.SubmixId(GetTypeHash(OwningSubmixObject->GetPathName()))
+						<< SubmixEnvelopeValues.Timestamp(FPlatformTime::Cycles64())
+						<< SubmixEnvelopeValues.EnvelopeValues(SilentEnvelopeValues.GetData(), NumChannels);
+				}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
+				UE_CLOG(LogSubmixEnablementCVar == 1, LogAudioMixer, Verbose,
 					TEXT("Submix Disabled. Num Sources: %d, Time Silent: %.2f, Disablement Threshold: %.2f, Submix Name: %s"), 
 					MixerSourceVoices.Num(),
 					(float)(MixerDevice->GetAudioClock() - SilenceTimeStartSeconds),
@@ -1273,8 +1380,16 @@ namespace Audio
 
 		if (bIsCurrentlyDisabled)
 		{
+			if (const USoundSubmix* SoundSubmix = Cast<const USoundSubmix>(OwningSubmixObject))
+			{
+				const TSet<TObjectPtr<USoundModulatorBase>>& VolumeModulator = SoundSubmix->OutputVolumeModulation.Modulators;
+				const TSet<TObjectPtr<USoundModulatorBase>>& WetLevelModulator = SoundSubmix->WetLevelModulation.Modulators;
+				const TSet<TObjectPtr<USoundModulatorBase>>& DryLevelModulator = SoundSubmix->DryLevelModulation.Modulators;
+				UpdateModulationSettings(VolumeModulator, WetLevelModulator, DryLevelModulator);
+			}
+			
 			bIsCurrentlyDisabled = false;
-			UE_CLOG(LogSubmixEnablementCVar == 1, LogAudioMixer, Display, TEXT("Submix Re-Enabled: %s"), *SubmixName);
+			UE_CLOG(LogSubmixEnablementCVar == 1, LogAudioMixer, Verbose, TEXT("Submix Re-Enabled: %s"), *SubmixName);
 		}
 
 		// Mix all submix audio into this submix's input scratch buffer
@@ -1292,13 +1407,10 @@ namespace Audio
 				// forcibly deleted in editor, so submix validity (in addition to pointer validity) is checked before processing
 				if (ChildSubmix.IsValid() && ChildSubmix->IsValid())
 				{
-					if (ChildSubmix->IsRenderingAudio())
-					{
-						ChildSubmix->ProcessAudio(InputBuffer);
+					ChildSubmix->ProcessAudio(InputBuffer);
 
-						// Check the buffer after processing to catch any bad values.
-						AUDIO_CHECK_BUFFER_NAMED_MSG(InputBuffer, TEXT("Submix Chidren"), TEXT("Submix: %s"), *ChildSubmix->GetName());
-					}
+					// Check the buffer after processing to catch any bad values.
+					AUDIO_CHECK_BUFFER_NAMED_MSG(InputBuffer, TEXT("Submix Chidren"), TEXT("Submix: %s"), *ChildSubmix->GetName());
 				}
 				else
 				{
@@ -1523,6 +1635,18 @@ namespace Audio
 
 				FMemory::Memcpy(EnvelopeValues, EnvValues.GetData(), sizeof(float) * NumChannels);
 				Audio::ArrayClampInPlace(MakeArrayView(EnvelopeValues, NumChannels), 0.f, 1.f);
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+				const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioChannel);
+				if (bChannelEnabled)
+				{
+					UE_TRACE_LOG(Audio, SubmixEnvelopeValues, AudioChannel)
+						<< SubmixEnvelopeValues.DeviceId(MixerDevice->DeviceID)
+						<< SubmixEnvelopeValues.SubmixId(GetTypeHash(OwningSubmixObject->GetPathName()))
+						<< SubmixEnvelopeValues.Timestamp(FPlatformTime::Cycles64())
+						<< SubmixEnvelopeValues.EnvelopeValues(EnvelopeValues, NumChannels);
+				}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 			}
 
 			EnvelopeNumChannels = NumChannels;
@@ -1564,38 +1688,15 @@ namespace Audio
 		Audio::ArrayMixIn(InputBuffer, OutAudioBuffer);
 
 		// Once we've finished rendering submix audio, check if the output buffer is silent if we are auto-disabling
+		bool bIsNowSilent = false;
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		const bool bShouldTraceHasActivityMsg = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioChannel) && OwningSubmixObject.IsValid();
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 		if (bAutoDisable)
 		{
-			// Extremely cheap silent buffer detection: as soon as we hit a sample which isn't silent, we flag we're not silent
-			bool bIsNowSilent = true;
-			int i = 0;
-#if PLATFORM_ENABLE_VECTORINTRINSICS
-			int SimdNum = OutAudioBuffer.Num() & 0xFFFFFFF0;
-			for (; i < SimdNum; i += 16)
-			{
-				VectorRegister4x4Float Samples = VectorLoad16(&OutAudioBuffer[i]);
-				if (   VectorAnyGreaterThan(VectorAbs(Samples.val[0]), GlobalVectorConstants::SmallNumber)
-					|| VectorAnyGreaterThan(VectorAbs(Samples.val[1]), GlobalVectorConstants::SmallNumber)
-					|| VectorAnyGreaterThan(VectorAbs(Samples.val[2]), GlobalVectorConstants::SmallNumber)
-					|| VectorAnyGreaterThan(VectorAbs(Samples.val[3]), GlobalVectorConstants::SmallNumber))
-				{
-					bIsNowSilent = false;
-					i = INT_MAX;
-					break;
-				}
-			}
-#endif
-
-			// Finish to the end of the buffer or check each sample if vector intrinsics are disabled
-			for (; i < OutAudioBuffer.Num(); ++i)
-			{
-				// As soon as we hit a non-silent sample, we're not silent
-				if (FMath::Abs(OutAudioBuffer[i]) > SMALL_NUMBER)
-				{
-					bIsNowSilent = false;
-					break;
-				}
-			}
+			bIsNowSilent = FMixerSubmixPrivate::IsAudioBufferSilent(OutAudioBuffer);
 
 			// If this is the first time we're silent track when it happens
 			if (bIsNowSilent && !bIsSilent)
@@ -1608,19 +1709,27 @@ namespace Audio
 				bIsSilent = false;
 				SilenceTimeStartSeconds = -1.0;
 			}
-
+		}
+		else
+		{
 #if UE_AUDIO_PROFILERTRACE_ENABLED
-			if (OwningSubmixObject.IsValid())
+			if (bShouldTraceHasActivityMsg)
 			{
-				UE_TRACE_LOG(Audio, SoundSubmixHasActivity, AudioChannel)
-					<< SoundSubmixHasActivity.DeviceId(MixerDevice->DeviceID)
-					<< SoundSubmixHasActivity.SubmixId(GetTypeHash(OwningSubmixObject->GetPathName()))
-					<< SoundSubmixHasActivity.Timestamp(FPlatformTime::Cycles64())
-					<< SoundSubmixHasActivity.HasActivity(!bIsNowSilent);
+				bIsNowSilent = FMixerSubmixPrivate::IsAudioBufferSilent(OutAudioBuffer);
 			}
-#endif
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 		}
 
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		if (bShouldTraceHasActivityMsg)
+		{
+			UE_TRACE_LOG(Audio, SubmixHasActivity, AudioChannel)
+				<< SubmixHasActivity.DeviceId(MixerDevice->DeviceID)
+				<< SubmixHasActivity.SubmixId(GetTypeHash(OwningSubmixObject->GetPathName()))
+				<< SubmixHasActivity.Timestamp(FPlatformTime::Cycles64())
+				<< SubmixHasActivity.HasActivity(!bIsNowSilent);
+		}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 	}
 
 	void FMixerSubmix::SendAudioToSubmixBufferListeners(FAlignedFloatBuffer& OutAudioBuffer)
@@ -2239,12 +2348,36 @@ namespace Audio
 			}
 
 			bIsEnvelopeFollowing = true;
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+			const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioChannel);
+			if (bChannelEnabled && OwningSubmixObject.IsValid())
+			{
+				UE_TRACE_LOG(Audio, SubmixEnvelopeFollowerEnabled, AudioChannel)
+					<< SubmixEnvelopeFollowerEnabled.DeviceId(MixerDevice->DeviceID)
+					<< SubmixEnvelopeFollowerEnabled.SubmixId(GetTypeHash(OwningSubmixObject->GetPathName()))
+					<< SubmixEnvelopeFollowerEnabled.Timestamp(FPlatformTime::Cycles64())
+					<< SubmixEnvelopeFollowerEnabled.EnvelopeFollowerEnabled(true);
+			}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 		}
 	}
 
 	void FMixerSubmix::StopEnvelopeFollowing()
 	{
 		bIsEnvelopeFollowing = false;
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioChannel);
+		if (bChannelEnabled && OwningSubmixObject.IsValid())
+		{
+			UE_TRACE_LOG(Audio, SubmixEnvelopeFollowerEnabled, AudioChannel)
+				<< SubmixEnvelopeFollowerEnabled.DeviceId(MixerDevice->DeviceID)
+				<< SubmixEnvelopeFollowerEnabled.SubmixId(GetTypeHash(OwningSubmixObject->GetPathName()))
+				<< SubmixEnvelopeFollowerEnabled.Timestamp(FPlatformTime::Cycles64())
+				<< SubmixEnvelopeFollowerEnabled.EnvelopeFollowerEnabled(false);
+		}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 	}
 
 	void FMixerSubmix::AddEnvelopeFollowerDelegate(const FOnSubmixEnvelopeBP& OnSubmixEnvelopeBP)
@@ -2452,7 +2585,7 @@ namespace Audio
 		}
 		else
 		{
-			UE_LOG(LogAudioMixer, Warning, TEXT("Call StartSpectrumAnalysis before calling GetMagnitudeForFrequencies."));
+			UE_LOG(LogAudioMixer, Warning, TEXT("Call StartSpectrumAnalysis before calling GetPhaseForFrequencies."));
 		}
 	}
 

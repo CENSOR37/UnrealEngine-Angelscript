@@ -7,11 +7,7 @@
 enum class EMetaHumanCharacterEnvironment : uint8;
 enum class EMetaHumanQualityLevel : uint8;
 enum class ERequestTextureResolution : int32;
-
-namespace UE::MetaHuman
-{
-	enum class ERigType;
-}
+enum class EMetaHumanRigType : uint8;
 
 class FMetaHumanCharacterEditorToolkit : public FBaseAssetToolkit
 {
@@ -53,17 +49,23 @@ private:
 	/** Returns false if there is a current active tool */
 	bool HasActiveTool() const;
 
-	/** Returns true if the Character can request higher resolution face textures from the service */
-	bool CanRequestHighResolutionTextures() const;
+	/** Returns the label for the Download Texture Sources  */
+	FText GetDownloadTextureSourcesLabel() const;
 
-	/** Start a service request for face textures */
-	void RequestHighResolutionTextures(ERequestTextureResolution InRes);
+	/** Returns the tooltip to display for the Download Texture Sources command */
+	FText GetDownloadTextureSourcesTooltip() const;
 
+	/** Returns true if the Character can request texture sources from the service */
+	bool CanRequestTextureSources() const;
+
+	/** Start a service request to downloaded texture sources */
+	void RequestTextureSources();
+	
 	/** Returns true if it's safe to call AutoRigFace */
 	bool CanAutoRigFace() const;
 
 	/** Function which triggers the call to AutoRigService */
-	void AutoRigFace(const UE::MetaHuman::ERigType InRigType);
+	void AutoRigFace(EMetaHumanRigType InRigType);
 
 	/** Returns true if the is a rig to remove */
 	bool CanRemoveFaceRig() const;
@@ -85,18 +87,23 @@ private:
 
 	/**This function is called on PostInitEditor when we need to load all of the PostProcess scenarios that we use in viewport*/
 	void LoadPostProcessScenariosInWorld(const FSoftObjectPath& BaseLevelPath, const FSoftObjectPath& TonemapperLevelPath);
-	
+
 	/**Changes lighting environment by streaming lighting scenario in the world*/
+	UE_DEPRECATED(5.7, "Deprecated! Please use OnEnvironmentChanged.")
 	void OnLightingStudioEnvironmentChanged(const EMetaHumanCharacterEnvironment NewStudioEnvironment);
+
+	UE_DEPRECATED(5.7, "Deprecated! Please use OnEnvironmentChanged.")
+	/** Called when PostProcess volume option changes*/
+	void OnTonemapperEnvironmentChanged(const bool InTonemapperEnabled);
+
+	/**Changes lighting environment by streaming lighting scenario in the world*/
+	void OnEnvironmentChanged();
 
 	/** Called when the light rotation changes so the world can be updated */
 	void OnLightRotationChanged(float InRotation);
 
 	/** Called when the background color changes */
 	void OnBackgroundColorChanged(const FLinearColor& InBackgroundColor);
-
-	/** Called when PostProcess volume option changes*/
-	void OnTonemapperEnvironmentChanged(const bool InTonemapperEnabled);
 
 	/** Re-runs the preview build pipeline to regenerate the content used by the preview actor */
 	void RefreshPreview();
@@ -146,6 +153,9 @@ private:
 	// This is set in ModeUILayer to be the menu category where new tabs are registered to be enabled by the user
 	TSharedPtr<FWorkspaceItem> MetaHumanCharacterEditorMenuCategory;
 
+	/** Description where all of the preview scene details specific to the MetaHuman Character are stored */
+	TStrongObjectPtr<class UMetaHumanCharacterEditorPreviewSceneDescription> PreviewSceneDescription;
+
 	/** Base and Tonemapper post process levels*/
 	TArray<class ULevelStreaming*> PostProcessLevels;
 
@@ -157,4 +167,6 @@ private:
 	TSharedRef<SDockTab> SpawnTab_PreviewSceneDetails(const FSpawnTabArgs& Args);
 
 	void InitPreviewSceneDetails();
+	
+	class UMetaHumanCharacterEditorPreviewSceneDescription* GetPreviewSceneDescription();
 };

@@ -472,25 +472,31 @@ void FGameplayDebuggerCategory_Mass::CollectData(APlayerController* OwnerPC, AAc
 					};
 
 					TArray<FName> ItemNames;
-					Composition.Tags.DebugGetIndividualNames(ItemNames);
+					Composition.GetTags().DebugGetIndividualNames(ItemNames);
 					AddTextLine(FString::Printf(TEXT("{Green}Tags:{White}%s"), *DescriptionBuilder(ItemNames)));
 					
 					ItemNames.Reset();
-					Composition.Fragments.DebugGetIndividualNames(ItemNames);
+					Composition.GetFragments().DebugGetIndividualNames(ItemNames);
 					AddTextLine(FString::Printf(TEXT("{Green}Fragments:{White}%s"), *DescriptionBuilder(ItemNames)));
 					
 					ItemNames.Reset();
-					Composition.ChunkFragments.DebugGetIndividualNames(ItemNames);
+					Composition.GetChunkFragments().DebugGetIndividualNames(ItemNames);
 					AddTextLine(FString::Printf(TEXT("{Green}Chunk Fragments:{White}%s"), *DescriptionBuilder(ItemNames)));
 
 					ItemNames.Reset();
-					Composition.SharedFragments.DebugGetIndividualNames(ItemNames);
+					Composition.GetSharedFragments().DebugGetIndividualNames(ItemNames);
 					AddTextLine(FString::Printf(TEXT("{Green}Shared Fragments:{White}%s"), *DescriptionBuilder(ItemNames)));
+
+					ItemNames.Reset();
+					Composition.GetConstSharedFragments().DebugGetIndividualNames(ItemNames);
+					AddTextLine(FString::Printf(TEXT("{Green}Const Shared Fragments:{White}%s"), *DescriptionBuilder(ItemNames)));
 				}
 
-				check(TransformFragment);
-				constexpr float CapsuleRadius = 50.f;
-				AddShape(FGameplayDebuggerShape::MakeCapsule(TransformFragment->GetTransform().GetLocation() + 2.f * CapsuleRadius * FVector::UpVector, CapsuleRadius, CapsuleRadius * 2.f, FColor::Orange));
+				if (TransformFragment)
+				{
+					constexpr float CapsuleRadius = 50.f;
+					AddShape(FGameplayDebuggerShape::MakeCapsule(TransformFragment->GetTransform().GetLocation() + 2.f * CapsuleRadius * FVector::UpVector, CapsuleRadius, CapsuleRadius * 2.f, FColor::Orange));
+				}
 			}
 			else
 			{
@@ -515,6 +521,7 @@ void FGameplayDebuggerCategory_Mass::CollectData(APlayerController* OwnerPC, AAc
 		EntityQuery.AddRequirement<FMassStandingSteeringFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 		EntityQuery.AddRequirement<FMassGhostLocationFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 		EntityQuery.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+		EntityQuery.AddRequirement<FMassDesiredMovementFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 		EntityQuery.AddRequirement<FMassForceFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 		EntityQuery.AddRequirement<FMassMoveTargetFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 		EntityQuery.AddRequirement<FMassLookAtFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
@@ -522,7 +529,9 @@ void FGameplayDebuggerCategory_Mass::CollectData(APlayerController* OwnerPC, AAc
 		EntityQuery.AddRequirement<FMassSimulationLODFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 		EntityQuery.AddRequirement<FMassZoneGraphShortPathFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 		EntityQuery.AddRequirement<FMassNavMeshShortPathFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+		EntityQuery.AddRequirement<FMassNavMeshCachedPathFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 		EntityQuery.AddRequirement<FMassSmartObjectUserFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+		EntityQuery.AddTagRequirement<FMassOffLODTag>(EMassFragmentPresence::Optional);
 
 		const double CurrentTime = World->GetTimeSeconds();
 		
@@ -545,6 +554,7 @@ void FGameplayDebuggerCategory_Mass::CollectData(APlayerController* OwnerPC, AAc
 				const TConstArrayView<FMassStandingSteeringFragment> StandingSteeringList = Context.GetFragmentView<FMassStandingSteeringFragment>();
 				const TConstArrayView<FMassGhostLocationFragment> GhostList = Context.GetFragmentView<FMassGhostLocationFragment>();
 				const TConstArrayView<FMassVelocityFragment> VelocityList = Context.GetFragmentView<FMassVelocityFragment>();
+				const TConstArrayView<FMassDesiredMovementFragment> DesiredMovementList = Context.GetFragmentView<FMassDesiredMovementFragment>();
 				const TConstArrayView<FMassForceFragment> ForceList = Context.GetFragmentView<FMassForceFragment>();
 				const TConstArrayView<FMassMoveTargetFragment> MoveTargetList = Context.GetFragmentView<FMassMoveTargetFragment>();
 				const TConstArrayView<FMassLookAtFragment> LookAtList = Context.GetFragmentView<FMassLookAtFragment>();
@@ -552,6 +562,7 @@ void FGameplayDebuggerCategory_Mass::CollectData(APlayerController* OwnerPC, AAc
 				const TConstArrayView<FMassSimulationLODFragment> SimLODList = Context.GetFragmentView<FMassSimulationLODFragment>();
 				const TConstArrayView<FMassZoneGraphShortPathFragment> ZoneGraphShortPathList = Context.GetFragmentView<FMassZoneGraphShortPathFragment>();
 				const TConstArrayView<FMassNavMeshShortPathFragment> NavMeshShortPathList = Context.GetFragmentView<FMassNavMeshShortPathFragment>();
+				const TConstArrayView<FMassNavMeshCachedPathFragment> NavMeshPathList = Context.GetFragmentView<FMassNavMeshCachedPathFragment>();
 				const TConstArrayView<FMassSmartObjectUserFragment> SOUserList = Context.GetFragmentView<FMassSmartObjectUserFragment>();
 
 				const bool bHasForce = (ForceList.Num() > 0);
@@ -565,7 +576,9 @@ void FGameplayDebuggerCategory_Mass::CollectData(APlayerController* OwnerPC, AAc
 				const bool bHasStateTree = (StateTreeInstanceList.Num() > 0);
 				const bool bHasSteering = (SteeringList.Num() > 0);
 				const bool bHasVelocity = (VelocityList.Num() > 0);
+				const bool bHasDesiredMovement = (DesiredMovementList.Num() > 0);
 				const bool bHasNavMeshShortPaths = (NavMeshShortPathList.Num() > 0);
+				const bool bHasNavMeshPaths = (NavMeshPathList.Num() > 0);
 
 				const UGameplayDebuggerUserSettings* Settings = GetDefault<UGameplayDebuggerUserSettings>();
 				const FVector::FReal MaxViewDistance = Settings->MaxViewDistance;
@@ -631,17 +644,17 @@ void FGameplayDebuggerCategory_Mass::CollectData(APlayerController* OwnerPC, AAc
 						constexpr float LookArrowHeadSize = 20.f;
 						constexpr float LookArrowThickness = 2.f;
 
-						BasePos = EntityLocation;
+						FVector LookAtBasePos = EntityLocation;
 
 						// Apply the offset for the entity looking at something
 						if (LookAtTargetList.Num())
 						{
-							BasePos += LookAtTargetList[EntityIndex].Offset;
+							LookAtBasePos += LookAtTargetList[EntityIndex].Offset;
 						}
 						else
 						{
 							const FVector TargetOffset = GetDefault<UMassLookAtSettings>()->GetDefaultTargetLocationOffset();
-							BasePos += TargetOffset.IsZero() ? FVector(0, 0, 160) : TargetOffset;
+							LookAtBasePos += TargetOffset.IsZero() ? FVector(0, 0, 160) : TargetOffset;
 						}
 
 						const FMassLookAtFragment& LookAt = LookAtList[EntityIndex];
@@ -652,10 +665,10 @@ void FGameplayDebuggerCategory_Mass::CollectData(APlayerController* OwnerPC, AAc
 							// Target location is expected to include its own offset
 							FVector TargetPosition = LookAt.MainTargetLocation;
 							AddShape(FGameplayDebuggerShape::MakeCircle(TargetPosition, FVector::UpVector, bHasRadius ? RadiusList[EntityIndex].Radius : DebugShapeRadius, FColor::Red));
-							AddShape(FGameplayDebuggerShape::MakeArrow(BasePos, TargetPosition, TargetArrowHeadSize, TargetArrowThickness, FColor::Red));
+							AddShape(FGameplayDebuggerShape::MakeArrow(LookAtBasePos, TargetPosition, TargetArrowHeadSize, TargetArrowThickness, FColor::Red));
 
-							const FVector::FReal TargetDistance = FMath::Max(LookArrowLength, FVector::DotProduct(WorldLookDirection, TargetPosition - BasePos));
-							AddShape(FGameplayDebuggerShape::MakeArrow(BasePos, BasePos + WorldLookDirection * TargetDistance, LookArrowHeadSize, LookArrowThickness, FColorList::LightGrey));
+							const FVector::FReal TargetDistance = FMath::Max(LookArrowLength, FVector::DotProduct(WorldLookDirection, TargetPosition - LookAtBasePos));
+							AddShape(FGameplayDebuggerShape::MakeArrow(LookAtBasePos, LookAtBasePos + WorldLookDirection * TargetDistance, LookArrowHeadSize, LookArrowThickness, FColorList::LightGrey));
 							bLookArrowDrawn = true;
 						}
 
@@ -664,12 +677,12 @@ void FGameplayDebuggerCategory_Mass::CollectData(APlayerController* OwnerPC, AAc
 							// Target location is expected to include its own offset
 							FVector TargetPosition = LookAt.GazeTargetLocation;
 							AddShape(FGameplayDebuggerShape::MakeCircle(TargetPosition, FVector::UpVector, bHasRadius ? RadiusList[EntityIndex].Radius : DebugShapeRadius, FColorList::Goldenrod));
-							AddShape(FGameplayDebuggerShape::MakeArrow(BasePos, TargetPosition, TargetArrowHeadSize, TargetArrowThickness, FColorList::Goldenrod));
+							AddShape(FGameplayDebuggerShape::MakeArrow(LookAtBasePos, TargetPosition, TargetArrowHeadSize, TargetArrowThickness, FColorList::Goldenrod));
 						}
 
 						if (!bLookArrowDrawn)
 						{
-							AddShape(FGameplayDebuggerShape::MakeArrow(BasePos, BasePos + WorldLookDirection * LookArrowLength, LookArrowHeadSize, LookArrowThickness, FColor::Turquoise));
+							AddShape(FGameplayDebuggerShape::MakeArrow(LookAtBasePos, LookAtBasePos + WorldLookDirection * LookArrowLength, LookArrowHeadSize, LookArrowThickness, FColor::Turquoise));
 						}
 					}
 
@@ -685,6 +698,22 @@ void FGameplayDebuggerCategory_Mass::CollectData(APlayerController* OwnerPC, AAc
 						}
 					}
 
+					// Desired velocity
+					if (bHasDesiredMovement)
+					{
+						BasePos += ZDeltaOffset;
+						const FVector& DesiredVelocity = DesiredMovementList[EntityIndex].DesiredVelocity;
+						AddShape(FGameplayDebuggerShape::MakeArrow(BasePos, BasePos + DesiredVelocity, 10.0f, 2.0f, FColor::Blue));
+					}
+					
+					const bool bIsLODOff = Context.DoesArchetypeHaveTag<FMassOffLODTag>();
+					if (bIsLODOff)
+					{
+						// Draw a slightly bigger circle than the entity radius.
+						AddShape(FGameplayDebuggerShape::MakeCircle(BasePos+FVector(0,0,1), FVector::UpVector,
+							bHasRadius ? RadiusList[EntityIndex].Radius + 5 : DebugShapeRadius + 5, FColor::Purple)); 
+					}					
+					
 					// Path
 					if (bShowNearEntityPath && bHasMoveTarget && bHasRadius)
 					{
@@ -715,15 +744,24 @@ void FGameplayDebuggerCategory_Mass::CollectData(APlayerController* OwnerPC, AAc
 							}
 						}
 
-						if (bHasNavMeshShortPaths)
+						if (bHasNavMeshShortPaths && Entity == CachedEntity)
 						{
 							const FMassNavMeshShortPathFragment& ShortPath = NavMeshShortPathList[EntityIndex];
+
+							FColor CorridorColor = FColorList::Yellow;
+							if (bHasNavMeshPaths)
+							{
+								const FMassNavMeshCachedPathFragment& Path = NavMeshPathList[EntityIndex];
+								CorridorColor = Path.PathSource == EMassNavigationPathSource::NavMesh ? FColorList::Cyan : (Path.PathSource == EMassNavigationPathSource::Spline) ? FColorList::Blue : FColorList::Black;
+							}
 
 							for (uint8 PointIndex = 0; PointIndex < ShortPath.NumPoints - 1; PointIndex++)
 							{
 								const FMassNavMeshPathPoint& CurrPoint = ShortPath.Points[PointIndex];
 								const FMassNavMeshPathPoint& NextPoint = ShortPath.Points[PointIndex + 1];
 								AddShape(FGameplayDebuggerShape::MakeSegment(CurrPoint.Position + ZBaseOffset, NextPoint.Position + ZBaseOffset, /*Thickness*/3.f, FColorList::GreenYellow));
+								AddShape(FGameplayDebuggerShape::MakeSegment(CurrPoint.Left + ZBaseOffset, NextPoint.Left + ZBaseOffset, /*Thickness*/2.f, CorridorColor));
+								AddShape(FGameplayDebuggerShape::MakeSegment(CurrPoint.Right + ZBaseOffset, NextPoint.Right + ZBaseOffset, /*Thickness*/2.f, CorridorColor));
 							}
 					
 							for (uint8 PointIndex = 0; PointIndex < ShortPath.NumPoints; PointIndex++)

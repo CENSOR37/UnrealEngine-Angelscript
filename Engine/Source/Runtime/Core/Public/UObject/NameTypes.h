@@ -16,6 +16,7 @@
 #include "Serialization/MemoryLayout.h"
 #include "Misc/IntrusiveUnsetOptionalState.h"
 #include "Misc/StringBuilder.h"
+#include "Misc/UEOps.h"
 #include "Trace/Trace.h"
 
 /*----------------------------------------------------------------------------
@@ -38,6 +39,18 @@
 	#define UE_FNAME_OUTLINE_NUMBER 0
 #endif // UE_FNAME_OUTLINE_NUMBER
 
+// Allows overriding the alignment of FNameEntry. This decreases the granularity of memory allocation for FNames and 
+// therefore allows more data to be stored as FNames with the potential of increased waste.
+// See the details of FNameEntryId encoding.
+// Setting this to a nonzero value less than the natural alignment of FNameEntry will cause a compiler error.
+#ifndef UE_FNAME_ENTRY_ALIGNMENT
+	#if WITH_EDITOR
+		#define UE_FNAME_ENTRY_ALIGNMENT 8
+	#else
+		#define UE_FNAME_ENTRY_ALIGNMENT 0
+	#endif
+#endif // UE_FNAME_ENTRY_ALIGNMENT
+
 class FText;
 
 /** Maximum size of name, including the null terminator. */
@@ -58,11 +71,11 @@ struct FNameEntryId
 	using IntrusiveUnsetOptionalStateType = FNameEntryId;
 	
 	// Default initialize to be equal to NAME_None
-	FNameEntryId() : Value(0) {}
-	FNameEntryId(ENoInit) {}
-	explicit FNameEntryId(FIntrusiveUnsetOptionalState) : Value(~0u) {}
+	constexpr FNameEntryId() : Value(0) {}
+	constexpr FNameEntryId(ENoInit) {}
+	constexpr explicit FNameEntryId(FIntrusiveUnsetOptionalState) : Value(~0u) {}
 
-	bool IsNone() const
+	constexpr bool IsNone() const
 	{
 		return Value == 0;
 	}
@@ -80,24 +93,22 @@ struct FNameEntryId
 	bool FastLess(FNameEntryId Rhs) const { return CompareFast(Rhs) < 0; }
 
 	/** Fast non-alphabetical order that is only stable during this process' lifetime */
-	bool operator<(FNameEntryId Rhs) const { return Value < Rhs.Value; }
+	bool UEOpLessThan(FNameEntryId Rhs) const { return Value < Rhs.Value; }
 
 	/** Fast non-alphabetical order that is only stable during this process' lifetime */
-	bool operator>(FNameEntryId Rhs) const { return Rhs.Value < Value; }
-	bool operator==(FNameEntryId Rhs) const { return Value == Rhs.Value; }
-	bool operator!=(FNameEntryId Rhs) const { return Value != Rhs.Value; }
+	bool UEOpEquals(FNameEntryId Rhs) const { return Value == Rhs.Value; }
 	
 	/** Comparison against special type for checking TOptional<FName>:IsSet */
-	bool operator==(FIntrusiveUnsetOptionalState) const
+	bool UEOpEquals(FIntrusiveUnsetOptionalState) const
 	{
 		return Value == ~0u;
 	}
 
 	// Returns true if this FNameEntryId is not equivalent to NAME_None
-	explicit operator bool() const { return Value != 0; }
+	constexpr explicit operator bool() const { return Value != 0; }
 
 	/** Get process specific integer */
-	uint32 ToUnstableInt() const { return Value; }
+	constexpr uint32 ToUnstableInt() const { return Value; }
 
 	/** Create from unstable int produced by this process */
 	static FNameEntryId FromUnstableInt(uint32 UnstableInt)
@@ -112,9 +123,9 @@ struct FNameEntryId
 		return Ename == NAME_None ? FNameEntryId() : FromValidEName(Ename);
 	}
 
-	friend inline bool operator==(FNameEntryId Id, EName Ename)
+	inline bool UEOpEquals(EName Ename) const
 	{
-		return Ename == NAME_None ? !Id : Id == FromValidENamePostInit(Ename);
+		return Ename == NAME_None ? Value == 0 : Value == FromValidENamePostInit(Ename).Value;
 	}
 
 private:
@@ -124,9 +135,6 @@ private:
 	CORE_API static FNameEntryId FromValidENamePostInit(EName Ename);
 
 public:
-	friend inline bool operator==(EName Ename, FNameEntryId Id) { return Id == Ename; }
-	friend inline bool operator!=(EName Ename, FNameEntryId Id) { return !(Id == Ename); }
-	friend inline bool operator!=(FNameEntryId Id, EName Ename) { return !(Id == Ename); }
 	friend CORE_API uint32 GetTypeHash(FNameEntryId Id);
 
 	/** Serialize as process specific unstable int */
@@ -204,6 +212,49 @@ enum EFindName
 	FNAME_Add
 };
 
+namespace UE::Core::Private
+{
+
+/**
+ * Parse the number from the end of a string like Prefix_1.
+ *
+ * Number must be non-negative, less than MAX_int32, and not have a leading 0 unless the number is 0.
+ * Returns the internal representation of the external number in the string. Example: Prefix_0 returns 1.
+ *
+ * @param Name   Name to parse the trailing number from.
+ * @param InOutLen   Length of the input name, updated to exclude the _<N> suffix if a number is parsed.
+ * @return Internal value of the number that was parsed, or NAME_NO_NUMBER_INTERNAL if no number was parsed.
+ */
+template <typename CharType>
+static constexpr uint32 ParseNumberFromName(const CharType* Name, int32& InOutLen)
+{
+	int32 Digits = 0;
+	for (const CharType* It = Name + InOutLen - 1; It >= Name && *It >= '0' && *It <= '9'; --It)
+	{
+		++Digits;
+	}
+
+	const CharType* FirstDigit = Name + InOutLen - Digits;
+	constexpr int32 MaxDigitsInt32 = 10;
+	if (Digits && Digits < InOutLen && FirstDigit[-1] == '_' && Digits <= MaxDigitsInt32 && (Digits == 1 || *FirstDigit != '0'))
+	{
+		int64 Number = 0;
+		for (int32 Index = 0; Index < Digits; ++Index)
+		{
+			Number = 10 * Number + (FirstDigit[Index] - '0');
+		}
+		if (Number < MAX_int32)
+		{
+			InOutLen -= 1 + Digits;
+			return static_cast<uint32>(NAME_EXTERNAL_TO_INTERNAL(Number));
+		}
+	}
+
+	return NAME_NO_NUMBER_INTERNAL;
+}
+
+} // UE::Core::Private
+
 /*----------------------------------------------------------------------------
 	FNameEntry.
 ----------------------------------------------------------------------------*/
@@ -224,7 +275,7 @@ struct FNameEntryHeader
 /**
  * A global deduplicated name stored in the global name table.
  */
-struct FNameEntry
+struct alignas(UE_FNAME_ENTRY_ALIGNMENT) FNameEntry
 {
 private:
 #if WITH_CASE_PRESERVING_NAME
@@ -397,7 +448,7 @@ struct FMinimalName
 
 	FORCEINLINE explicit FMinimalName(const FName& Name);
 	FORCEINLINE bool IsNone() const;
-	FORCEINLINE bool operator<(FMinimalName Rhs) const;
+	FORCEINLINE bool UEOpLessThan(FMinimalName Rhs) const;
 	
 private:
 	/** Index into the Names array (used to find String portion of the string/number pair) */
@@ -407,29 +458,26 @@ private:
 	int32			Number = NAME_NO_NUMBER_INTERNAL;
 #endif // UE_FNAME_OUTLINE_NUMBE
 
+public:
 #if UE_FNAME_OUTLINE_NUMBER
-	friend FORCEINLINE bool operator==(FMinimalName Lhs, FMinimalName Rhs)
+	FORCEINLINE bool UEOpEquals(FMinimalName Rhs) const
 	{
-		return Lhs.Index == Rhs.Index;
+		return Index == Rhs.Index;
 	}
 	friend FORCEINLINE uint32 GetTypeHash(FMinimalName Name)
 	{
 		return GetTypeHash(Name.Index);
 	}
 #else
-	friend FORCEINLINE bool operator==(FMinimalName Lhs, FMinimalName Rhs)
+	FORCEINLINE bool UEOpEquals(FMinimalName Rhs) const
 	{
-		return Lhs.Index == Rhs.Index && Lhs.Number == Rhs.Number;
+		return Index == Rhs.Index && Number == Rhs.Number;
 	}
 	friend FORCEINLINE uint32 GetTypeHash(FMinimalName Name)
 	{
 		return GetTypeHash(Name.Index) + Name.Number;
 	}
 #endif
-	friend FORCEINLINE bool operator!=(FMinimalName Lhs, FMinimalName Rhs)
-	{
-		return !operator==(Lhs, Rhs);
-	}
 };
 
 /**
@@ -453,7 +501,7 @@ struct FScriptName
 
 	FORCEINLINE explicit FScriptName(const FName& Name);
 	FORCEINLINE bool IsNone() const;
-	inline bool operator==(EName Name) { return *this == FScriptName(Name); }
+	inline bool UEOpEquals(EName Name) const { return UEOpEquals(FScriptName(Name)); }
 
 	CORE_API FString ToString() const;
 	CORE_API FUtf8String ToUtf8String() const;
@@ -471,30 +519,26 @@ private:
 	uint32			Number = NAME_NO_NUMBER_INTERNAL;
 #endif // UE_FNAME_OUTLINE_NUMBER
 
-
+public:
 #if UE_FNAME_OUTLINE_NUMBER
-	friend FORCEINLINE bool operator==(FScriptName Lhs, FScriptName Rhs)
+	FORCEINLINE bool UEOpEquals(FScriptName Rhs) const
 	{
-		return Lhs.ComparisonIndex == Rhs.ComparisonIndex;
+		return ComparisonIndex == Rhs.ComparisonIndex;
 	}
 	friend FORCEINLINE uint32 GetTypeHash(FScriptName Name)
 	{
 		return GetTypeHash(Name.ComparisonIndex);
 	}
 #else
-	friend FORCEINLINE bool operator==(FScriptName Lhs, FScriptName Rhs)
+	FORCEINLINE bool UEOpEquals(FScriptName Rhs) const
 	{
-		return Lhs.ComparisonIndex == Rhs.ComparisonIndex && Lhs.Number == Rhs.Number;
+		return ComparisonIndex == Rhs.ComparisonIndex && Number == Rhs.Number;
 	}
 	friend FORCEINLINE uint32 GetTypeHash(FScriptName Name)
 	{
 		return GetTypeHash(Name.ComparisonIndex) + Name.Number;
 	}
 #endif
-	friend FORCEINLINE bool operator!=(FScriptName Lhs, FScriptName Rhs)
-	{
-		return !(Lhs == Rhs);
-	}
 };
 
 struct FMemoryImageName;
@@ -522,7 +566,7 @@ struct FMemoryImageName
 	FMemoryImageName(EName Name);
 	FORCEINLINE FMemoryImageName(const FName& Name);
 
-	inline bool operator==(EName Name) const { return *this == FMemoryImageName(Name); }
+	inline bool UEOpEquals(EName Name) const { return UEOpEquals(FMemoryImageName(Name)); }
 
 	FORCEINLINE bool IsNone() const;
 	CORE_API FString ToString() const;
@@ -542,29 +586,26 @@ private:
 	FNameEntryId	DisplayIndex;
 #endif
 
+public:
 #if UE_FNAME_OUTLINE_NUMBER
-	friend FORCEINLINE bool operator==(FMemoryImageName Lhs, FMemoryImageName Rhs)
+	FORCEINLINE bool UEOpEquals(FMemoryImageName Rhs) const
 	{
-		return Lhs.ComparisonIndex == Rhs.ComparisonIndex;
+		return ComparisonIndex == Rhs.ComparisonIndex;
 	}
 	friend FORCEINLINE uint32 GetTypeHash(FMemoryImageName Name)
 	{
 		return GetTypeHash(Name.ComparisonIndex);
 	}
 #else
-	friend FORCEINLINE bool operator==(FMemoryImageName Lhs, FMemoryImageName Rhs)
+	FORCEINLINE bool UEOpEquals(FMemoryImageName Rhs) const
 	{
-		return Lhs.ComparisonIndex == Rhs.ComparisonIndex && Lhs.Number == Rhs.Number;
+		return ComparisonIndex == Rhs.ComparisonIndex && Number == Rhs.Number;
 	}
 	friend FORCEINLINE uint32 GetTypeHash(FMemoryImageName Name)
 	{
 		return GetTypeHash(Name.ComparisonIndex) + Name.Number;
 	}
 #endif
-	friend FORCEINLINE bool operator!=(FMemoryImageName Lhs, FMemoryImageName Rhs)
-	{
-		return !(Lhs == Rhs);
-	}
 };
 
 /**
@@ -759,18 +800,13 @@ public:
 	 */
 	[[nodiscard]] FORCEINLINE bool IsEqual(const FName& Other, const ENameCase CompareMethod = ENameCase::IgnoreCase, const bool bCompareNumber = true) const;
 
-	[[nodiscard]] FORCEINLINE bool operator==(FName Other) const
+	[[nodiscard]] FORCEINLINE bool UEOpEquals(FName Other) const
 	{
 		return ToUnstableInt() == Other.ToUnstableInt();
 	}
 
-	[[nodiscard]] FORCEINLINE bool operator!=(FName Other) const
-	{
-		return !(*this == Other);
-	}
-
 	/** Special comparison operator for TOptional<FName>::IsSet */
-	[[nodiscard]] inline bool operator==(FIntrusiveUnsetOptionalState I) const
+	[[nodiscard]] inline bool UEOpEquals(FIntrusiveUnsetOptionalState I) const
 	{
 		return ComparisonIndex == I;
 	}
@@ -973,7 +1009,7 @@ public:
 	/**
 	 * Default constructor, initialized to None
 	 */
-	FORCEINLINE FName()
+	FORCEINLINE constexpr FName()
 #if !UE_FNAME_OUTLINE_NUMBER
 		: Number(NAME_NO_NUMBER_INTERNAL)
 #endif //!UE_FNAME_OUTLINE_NUMBER
@@ -983,7 +1019,7 @@ public:
 	/**
 	 * Scary no init constructor, used for something obscure in UObjectBase
 	 */
-	explicit FName(ENoInit)
+	explicit constexpr FName(ENoInit)
 		: ComparisonIndex(NoInit)
 #if WITH_CASE_PRESERVING_NAME
 		, DisplayIndex(NoInit)
@@ -1014,11 +1050,15 @@ public:
 	 * When UE_FNAME_OUTLINE_NUMBER is 1, we check for whole name including the number.
 	 *
 	 * @param Name			Value for the string portion of the name
-	 * @param FindType		Action to take (see EFindName)
+	 * @param FindType		Action to take (see EFindName, default is FNAME_Add)
 	 */
-	CORE_API FName(const WIDECHAR* Name, EFindName FindType=FNAME_Add);
-	CORE_API FName(const ANSICHAR* Name, EFindName FindType=FNAME_Add);
-	CORE_API FName(const UTF8CHAR* Name, EFindName FindType=FNAME_Add);
+	CORE_API FName(const WIDECHAR* Name);
+	CORE_API FName(const ANSICHAR* Name);
+	CORE_API FName(const UTF8CHAR* Name);
+
+	CORE_API FName(const WIDECHAR* Name, EFindName FindType);
+	CORE_API FName(const ANSICHAR* Name, EFindName FindType);
+	CORE_API FName(const UTF8CHAR* Name, EFindName FindType);
 
 	/** Create FName from non-null string with known length  */
 	CORE_API FName(int32 Len, const WIDECHAR* Name, EFindName FindType=FNAME_Add);
@@ -1098,17 +1138,17 @@ public:
 	/**
 	 * @return Size of all name entries.
 	 */
-	[[nodiscard]] CORE_API static int32 GetNameEntryMemorySize();
+	[[nodiscard]] CORE_API static int64 GetNameEntryMemorySize();
 
 	/**
 	 * @return Estimated remaining size the name entry table is willing to allocate.
 	 */
-	[[nodiscard]] CORE_API static int32 GetNameEntryMemoryEstimatedAvailable();
+	[[nodiscard]] CORE_API static int64 GetNameEntryMemoryEstimatedAvailable();
 
 	/**
 	* @return Size of Name Table object as a whole
 	*/
-	[[nodiscard]] CORE_API static int32 GetNameTableMemorySize();
+	[[nodiscard]] CORE_API static int64 GetNameTableMemorySize();
 
 	/**
 	 * @return number of ansi names in name table
@@ -1330,31 +1370,12 @@ private:
 	}
 #endif
 
-    template <typename T>
-    [[nodiscard]] friend FORCEINLINE auto operator==(FName N, T O) -> decltype(FName::Equals(N, O))
-    {
-    	return FName::Equals(N, O);
-    }
-
-    template <typename T>
-    [[nodiscard]] friend FORCEINLINE auto operator==(T O, FName N) -> decltype(FName::Equals(N, O))
-    {
-    	return FName::Equals(N, O);
-    }
-
-#if !PLATFORM_COMPILER_HAS_GENERATED_COMPARISON_OPERATORS
-    template <typename T>
-    [[nodiscard]] friend FORCEINLINE auto operator!=(FName N, T O) -> decltype(FName::Equals(N, O))
-    {
-    	return !FName::Equals(N, O);
-    }
-
-    template <typename T>
-    [[nodiscard]] friend FORCEINLINE auto operator!=(T O, FName N) -> decltype(FName::Equals(N, O))
-    {
-    	return !FName::Equals(N, O);
-    }
-#endif
+public:
+	template <typename T>
+	[[nodiscard]] FORCEINLINE auto UEOpEquals(T Rhs) const -> decltype(FName::Equals(*this, Rhs))
+	{
+		return FName::Equals(*this, Rhs);
+	}
 };
 
 template<> struct TIsZeroConstructType<class FName> { enum { Value = true }; };
@@ -1465,7 +1486,7 @@ FORCEINLINE bool FMinimalName::IsNone() const
 	return Index.IsNone();
 }
 
-FORCEINLINE bool FMinimalName::operator<(FMinimalName Rhs) const
+FORCEINLINE bool FMinimalName::UEOpLessThan(FMinimalName Rhs) const
 {
 	return Index < Rhs.Index;
 }
@@ -1545,7 +1566,7 @@ FORCEINLINE bool FMinimalName::IsNone() const
 	return Index.IsNone() && Number == NAME_NO_NUMBER_INTERNAL;
 }
 
-FORCEINLINE bool FMinimalName::operator<(FMinimalName Rhs) const
+FORCEINLINE bool FMinimalName::UEOpLessThan(FMinimalName Rhs) const
 {
 	return Index == Rhs.Index ? Number < Rhs.Number : Index < Rhs.Index;
 }
@@ -1657,33 +1678,53 @@ private:
 /** Lazily constructed FName that helps avoid allocating FNames during static initialization */
 class FLazyName
 {
+	// NOTE: Numeric values are used for comparison in UEOpEquals.
+	enum class ELiteralType : uint8
+	{
+		None = 0,
+		AnsiLiteral = 1,
+		Utf8Literal = 2,
+		WideLiteral = 3,
+	};
+
 public:
-	FLazyName()
-		: Either(FNameEntryId(), FNameEntryId())
-	{}
+	constexpr FLazyName() = default;
 
 	/** @param Literal must be a string literal */
-	template<int N>
-	FLazyName(const WIDECHAR(&Literal)[N])
-		: Either(Literal)
+	template <int N>
+	constexpr FLazyName(const ANSICHAR (&Literal)[N])
+		: Either{.AnsiLiteral = Literal}
 		, Number(ParseNumber(Literal, N - 1))
-		, bLiteralIsWide(true)
-	{}
+		, LiteralType(ELiteralType::AnsiLiteral)
+	{
+	}
 
 	/** @param Literal must be a string literal */
-	template<int N>
-	FLazyName(const ANSICHAR(&Literal)[N])
-		: Either(Literal)
+	template <int N>
+	constexpr FLazyName(const UTF8CHAR (&Literal)[N])
+		: Either{.Utf8Literal = Literal}
 		, Number(ParseNumber(Literal, N - 1))
-		, bLiteralIsWide(false)
-	{}
+		, LiteralType(ELiteralType::Utf8Literal)
+	{
+	}
+
+	/** @param Literal must be a string literal */
+	template <int N>
+	constexpr FLazyName(const WIDECHAR (&Literal)[N])
+		: Either{.WideLiteral = Literal}
+		, Number(ParseNumber(Literal, N - 1))
+		, LiteralType(ELiteralType::WideLiteral)
+	{
+	}
 
 	explicit FLazyName(FName Name)
-		: Either(Name.GetComparisonIndex(), Name.GetDisplayIndex())
+		: Either{.PackedName = FLiteralOrName::PackName(Name.GetComparisonIndex(), Name.GetDisplayIndex())}
 		, Number(Name.GetNumber())
-	{}
+		, LiteralType(ELiteralType::None)
+	{
+	}
 	
-	operator FName() const
+	UE_REWRITE operator FName() const
 	{
 		return Resolve();
 	}
@@ -1694,102 +1735,114 @@ public:
 	CORE_API FUtf8String ToUtf8String() const;
 
 private:
-	struct FLiteralOrName
+	union FLiteralOrName
 	{
-		// NOTE: uses high bit of pointer for flag; this may be an issue in future when high byte of address may be used for features like hardware ASAN
-		static constexpr uint64 LiteralFlag = uint64(1) << (sizeof(uint64) * 8 - 1);
-		static constexpr uint32 DisplayNameShift = 32;
+		// NOTE: This uses the high bit for the flag. This may be an issue in the future if the high byte
+		// of an address starts being used for features like hardware ASan.
+		static constexpr uint64 IsNameFlag = uint64(1) << (sizeof(uint64) * 8 - 1);
+		static constexpr uint32 DisplayIdShift = 32;
 
-		explicit FLiteralOrName(const ANSICHAR* Literal)
-			: Int(reinterpret_cast<uint64>(Literal) | LiteralFlag)
-		{}
-		
-		explicit FLiteralOrName(const WIDECHAR* Literal)
-			: Int(reinterpret_cast<uint64>(Literal) | LiteralFlag)
-		{}
+		const ANSICHAR* AnsiLiteral;
+		const UTF8CHAR* Utf8Literal;
+		const WIDECHAR* WideLiteral;
+		mutable uint64 PackedName = 0;
 
-		explicit FLiteralOrName(FNameEntryId ComparisionId, FNameEntryId DisplayId)
-			: Int(ComparisionId.ToUnstableInt() |
-				(WITH_CASE_PRESERVING_NAME ? ((static_cast<uint64>(DisplayId.ToUnstableInt()) << DisplayNameShift)) : 0))
+		static constexpr uint64 PackName(FNameEntryId ComparisonId, FNameEntryId DisplayId)
 		{
-			// FName indices fit within 31 bits -> (DisplayId & LiteralFlag) == 0 -> IsName() == true.
-			checkName(IsName());
+			// FNameEntryId fits in 31 bits -> (DisplayId & IsNameFlag) != 0 -> IsName() == true.
+			return IsNameFlag | ComparisonId.ToUnstableInt() |
+				(WITH_CASE_PRESERVING_NAME ? (uint64(DisplayId.ToUnstableInt()) << DisplayIdShift) : 0);
 		}
 
-		bool IsName() const
+		constexpr bool IsName() const
 		{
-			return (LiteralFlag & Int) == 0;
+			return !!(PackedName & IsNameFlag);
 		}
 
-		bool IsLiteral() const
+		inline FNameEntryId GetComparisonId() const
 		{
-			return (LiteralFlag & Int) != 0;
+			return FNameEntryId::FromUnstableInt(static_cast<uint32>(PackedName));
 		}
 
-		FNameEntryId GetComparisionId() const
-		{
-			return FNameEntryId::FromUnstableInt(static_cast<uint32>(Int));
-		}
-
-		FNameEntryId GetDisplayId() const
+		inline FNameEntryId GetDisplayId() const
 		{
 #if WITH_CASE_PRESERVING_NAME
-			return FNameEntryId::FromUnstableInt(static_cast<uint32>(Int >> DisplayNameShift)); // Can assume LiteralFlag == 0 
+			return FNameEntryId::FromUnstableInt(static_cast<uint32>((PackedName & ~IsNameFlag) >> DisplayIdShift));
 #else
-			return GetComparisionId();
+			return GetComparisonId();
 #endif
 		}
-		
-		const ANSICHAR* AsAnsiLiteral() const
-		{
-			return reinterpret_cast<const ANSICHAR*>(Int & ~LiteralFlag);
-		}
-
-		const WIDECHAR* AsWideLiteral() const
-		{
-			return reinterpret_cast<const WIDECHAR*>(Int & ~LiteralFlag);
-		}
-
-		uint64 Int;
 	};
 
-	mutable FLiteralOrName Either;
-	mutable uint32 Number = 0;
+	FLiteralOrName Either;
+	uint32 Number = NAME_NO_NUMBER_INTERNAL;
+	ELiteralType LiteralType = ELiteralType::None;
 
-	// Distinguishes WIDECHAR* and ANSICHAR* literals, doesn't indicate if literal contains any wide characters 
-	bool bLiteralIsWide = false;
-	
-	CORE_API static uint32 ParseNumber(const WIDECHAR* Literal, int32 Len);
-	CORE_API static uint32 ParseNumber(const ANSICHAR* Literal, int32 Len);
-
-public:
-
-	friend bool operator==(FName Name, const FLazyName& Lazy)
+	// Parse the number at compile time when possible to avoid runtime initialization overhead.
+	// Number must be stored upon construction to allow Resolve() to convert a literal
+	// to a name without synchronization. If Number had to be written at the same time
+	// it would require synchronization.
+	template <typename CharType>
+	UE_REWRITE static constexpr uint32 ParseNumber(const CharType* Literal, int32 Len)
 	{
-		// If !Name.IsNone(), we have started creating FNames
-		// and might as well resolve and cache Lazy
-		if (Lazy.Either.IsName() || !Name.IsNone())
+		UE_IF_CONSTEVAL
 		{
-			return Name == Lazy.Resolve();
-		}
-		else if (!Lazy.bLiteralIsWide)
-		{
-			return Name == Lazy.Either.AsAnsiLiteral();
+			return UE::Core::Private::ParseNumberFromName(Literal, Len);
 		}
 		else
 		{
-			return Name == Lazy.Either.AsWideLiteral();
+			return CallParseNumber(Literal, Len);
 		}
 	}
 
-	friend bool operator==(const FLazyName& Lazy, FName Name)
+	template <typename CharType>
+	CORE_API static uint32 CallParseNumber(const CharType* Literal, int32 Len);
+
+public:
+	bool UEOpEquals(FName Rhs) const
 	{
-		return Name == Lazy;
+		// If !Rhs.IsNone(), we have started creating FNames
+		// and might as well resolve and cache Lhs
+		if (Either.IsName() || !Rhs.IsNone())
+		{
+			return Rhs == Resolve();
+		}
+		else if (LiteralType == ELiteralType::AnsiLiteral)
+		{
+			return Rhs == Either.AnsiLiteral;
+		}
+		else if (LiteralType == ELiteralType::Utf8Literal)
+		{
+			return Rhs == Either.Utf8Literal;
+		}
+		else
+		{
+			return Rhs == Either.WideLiteral;
+		}
 	}
 
-	CORE_API friend bool operator==(const FLazyName& A, const FLazyName& B);
+	CORE_API bool UEOpEquals(const FLazyName& Rhs) const;
 
+	friend FORCEINLINE uint32 GetTypeHash(FLazyName Name)
+	{
+		return GetTypeHash(Name.Resolve());
+	}
 };
+
+// Ordering operators for FName are deliberately disabled as there is no correct default.
+// Users should use the following to select the desired behavior:
+//
+// Lexicographical comparison:
+// - Expression: NameA.LexicalLess(NameB)
+// - Predicate: FNameLexicalLess
+//
+// Fast comparison:
+// - Expression: NameA.FastLess(NameB)
+// - Predicate: FNameFastLess
+bool operator<(FName, FName) = delete;
+bool operator>(FName, FName) = delete;
+bool operator<=(FName, FName) = delete;
+bool operator>=(FName, FName) = delete;
 
 /**
  * Serialization util that optimizes WITH_CASE_PRESERVING_NAME-loading by reducing comparison id lookups
@@ -1816,17 +1869,18 @@ private:
 	FORCEINLINE bool SameIds() const { return (Value & DifferentIdsFlag) == 0; }
 	FORCEINLINE FNameEntryId GetDisplayId() const { return FNameEntryId::FromUnstableInt(Value & DisplayIdMask); }
 	FORCEINLINE FNameEntryId GetComparisonId() const { return SameIds() ? GetDisplayId() : FName::GetComparisonIdFromDisplayId(GetDisplayId()); }
-	friend bool operator==(FDisplayNameEntryId A, FDisplayNameEntryId B) { return A.Value == B.Value; }
+public:
+	bool UEOpEquals(FDisplayNameEntryId Rhs) const { return Value == Rhs.Value; }
 #else
 	FNameEntryId Id;
 
 	FDisplayNameEntryId(FNameEntryId InId, FNameEntryId) : Id(InId) {}
 	FORCEINLINE FNameEntryId GetDisplayId() const { return Id; }
 	FORCEINLINE FNameEntryId GetComparisonId() const { return Id; }
-	friend bool operator==(FDisplayNameEntryId A, FDisplayNameEntryId B) { return A.Id == B.Id; }
+public:
+	bool UEOpEquals(FDisplayNameEntryId Rhs) const { return Id == Rhs.Id; }
 #endif
-	friend bool operator==(FNameEntryId A, FDisplayNameEntryId B) { return A == B.GetDisplayId(); }
-	friend bool operator==(FDisplayNameEntryId A, FNameEntryId B) { return A.GetDisplayId() == B; }
+	bool UEOpEquals(FNameEntryId Rhs) const { return GetDisplayId() == Rhs; }
 	[[nodiscard]] friend uint32 GetTypeHash(FDisplayNameEntryId InId) { return GetTypeHash(InId.GetDisplayId()); }
 
 public: // Internal functions for batch serialization code - intentionally lacking CORE_API

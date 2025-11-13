@@ -55,9 +55,12 @@ protected:
 	MASSENTITY_API void BuildPhases();
 	MASSENTITY_API void BuildProcessorList();
 
+private:
+	void OnModulePackagesUnloaded(TConstArrayView<UPackage*> Packages);
+
 public:
 	UPROPERTY(EditDefaultsOnly, Category = Mass, config, AdvancedDisplay)
-	int32 ChunkMemorySize = 128 * 1024;
+	uint32 ChunkMemorySize = 128 * 1024;
 
 	/**
 	 * The name of the file to dump the processor dependency graph. T

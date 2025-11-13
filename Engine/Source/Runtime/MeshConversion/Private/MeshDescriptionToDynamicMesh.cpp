@@ -171,6 +171,12 @@ struct FSkinWeightsAttribCopyInfo
 	FDynamicMeshVertexSkinWeightsAttribute* DynaMeshAttribRef = nullptr;
 };
 
+struct FMorphTargetAttribCopyInfo
+{
+	TVertexAttributesConstRef<FVector3f> MeshDescAttribRef;
+	FDynamicMeshMorphTargetAttribute* DynaMeshAttribRef = nullptr;
+};
+
 
 void FMeshDescriptionToDynamicMesh::Convert(const FMeshDescription* MeshIn, FDynamicMesh3& MeshOut, bool bCopyTangents )
 {
@@ -217,6 +223,24 @@ void FMeshDescriptionToDynamicMesh::Convert(const FMeshDescription* MeshIn, FDyn
 		MeshOut.EnableTriangleGroups(0);
 	}
 
+	// If needed, compute mapping to 'compacted' versions of the Polygon Group IDs
+	TArray<int32> CompactedPolygonGroupMap;
+	if (bUseCompactedPolygonGroupIDValues && MeshIn->PolygonGroups().Num() != MeshIn->PolygonGroups().GetArraySize())
+	{
+		const FPolygonGroupArray& PolygonGroups = MeshIn->PolygonGroups();
+		CompactedPolygonGroupMap.Init(INDEX_NONE, PolygonGroups.GetArraySize());
+		int32 SectionIndex = 0;
+		for (FPolygonGroupID GroupID : PolygonGroups.GetElementIDs())
+		{
+			CompactedPolygonGroupMap[GroupID.GetValue()] = SectionIndex;
+			++SectionIndex;
+		}
+	}
+	auto MapPolygonGroupID = [&CompactedPolygonGroupMap](FPolygonGroupID GroupID) -> int32
+	{
+		return CompactedPolygonGroupMap.IsEmpty() ? GroupID.GetValue() : CompactedPolygonGroupMap[GroupID.GetValue()];
+	};
+
 	bCopyTangents = bCopyTangents && InstanceTangents.IsValid() && InstanceBiTangentSign.IsValid();
 	
 	// base triangle groups will track polygons
@@ -255,7 +279,7 @@ void FMeshDescriptionToDynamicMesh::Convert(const FMeshDescription* MeshIn, FDyn
 		// Get the PolygonID, PolygonGroupID and general GroupID
 		//---
 		FPolygonID PolygonID = MeshIn->GetTrianglePolygon(TriangleID);
-		FPolygonGroupID PolygonGroupID = MeshIn->GetTrianglePolygonGroup(TriangleID);
+		int32 MappedPolygonGroupID = MapPolygonGroupID(MeshIn->GetTrianglePolygonGroup(TriangleID));
 
 		int GroupID = 0;
 		switch (GroupMode)
@@ -270,7 +294,7 @@ void FMeshDescriptionToDynamicMesh::Convert(const FMeshDescription* MeshIn, FDyn
 				GroupID = PolygonID.GetValue() + 1; // Shift IDs up by 1 to leave ID 0 as a default/unassigned group
 				break;
 			case EPrimaryGroupMode::SetToPolygonGroupID:
-				GroupID = PolygonGroupID.GetValue() + 1; // Shift IDs up by 1 to leave ID 0 as a default/unassigned group
+				GroupID = MappedPolygonGroupID + 1; // Shift IDs up by 1 to leave ID 0 as a default/unassigned group
 				break;
 			case EPrimaryGroupMode::SetToZero:
 				break; // keep at 0
@@ -278,7 +302,7 @@ void FMeshDescriptionToDynamicMesh::Convert(const FMeshDescription* MeshIn, FDyn
 		
 		FTriData TriData;
 		TriData.PolygonID = PolygonID;
-		TriData.PolygonGroupID = PolygonGroupID;
+		TriData.PolygonGroupID = MappedPolygonGroupID;
 		
 
 		// stash the vertex instance IDs for this triangle.  potentially needed for per-instance attribute welding
@@ -407,6 +431,7 @@ void FMeshDescriptionToDynamicMesh::Convert(const FMeshDescription* MeshIn, FDyn
 	FDynamicMeshBoneColorAttribute* BoneColorAttrib = nullptr;
 
 	TArray<FSkinWeightsAttribCopyInfo> SkinWeightAttribs;
+	TArray<FMorphTargetAttribCopyInfo> MorphTargetAttribs;
 	if (!bDisableAttributes)
 	{
 		MeshOut.EnableAttributes(); // by default 1-UV layer and 1-normal layer
@@ -467,6 +492,23 @@ void FMeshDescriptionToDynamicMesh::Convert(const FMeshDescription* MeshIn, FDyn
 			}
 		});
 
+		// Copy all morph targets
+		MeshIn->VertexAttributes().ForEach([&](const FName InAttributeName, auto InAttributesRef)
+		{
+			if (FSkeletalMeshAttributes::IsMorphTargetAttribute(InAttributeName))
+			{
+				const FName MorphTargetName = FSkeletalMeshAttributes::GetMorphTargetNameFromAttribute(InAttributeName);
+				
+				FDynamicMeshMorphTargetAttribute *MorphTargetAttribute = new FDynamicMeshMorphTargetAttribute(&MeshOut);
+				MorphTargetAttribs.Add({
+					Attributes.GetVertexMorphPositionDelta(MorphTargetName),
+					MorphTargetAttribute                    
+				});
+				
+				MeshOut.Attributes()->AttachMorphTargetAttribute(MorphTargetName, MorphTargetAttribute);
+			}
+		});
+		
 		if (Attributes.HasBones())
 		{	
 			MeshOut.Attributes()->EnableBones(Attributes.GetNumBones());
@@ -843,6 +885,19 @@ void FMeshDescriptionToDynamicMesh::Convert(const FMeshDescription* MeshIn, FDyn
 				
             });
 			Pending.Add(MoveTemp(SkinWeightsTask));
+		}
+
+		for (const FMorphTargetAttribCopyInfo& MorphTargetAttribInfo : MorphTargetAttribs)
+		{
+			auto MorphTargetTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [&, MorphTargetAttribInfo]() -> void
+			{
+				for (int32 VertexID: MeshOut.VertexIndicesItr())
+				{
+					const FVector3f& V = MorphTargetAttribInfo.MeshDescAttribRef.Get(VertIDMap[VertexID]);
+					MorphTargetAttribInfo.DynaMeshAttribRef->SetValue(VertexID, V);
+				}
+			});
+			Pending.Add(MoveTemp(MorphTargetTask));
 		}
 
 		if (BoneNameAttrib != nullptr)

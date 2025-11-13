@@ -57,8 +57,8 @@ void FStateTreeEditorModeToolkit::RequestModeUITabs()
 		{
 			TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin();
 			TSharedPtr<FWorkspaceItem> MenuGroup = ModeUILayerPtr->GetModeMenuCategory();
-			if(!MenuGroup)
-			{ 
+			if (!MenuGroup)
+			{
 				return;
 			}
 
@@ -218,7 +218,7 @@ FSlateIcon FStateTreeEditorModeToolkit::GetCompileStatusImage() const
 			return FSlateIcon(FAppStyle::GetAppStyleSetName(), CompileStatusBackground, NAME_None, CompileStatusGood);
 		}
 	}
-	
+
 	return FSlateIcon(FAppStyle::GetAppStyleSetName(), CompileStatusBackground, NAME_None, CompileStatusUnknown);
 }
 
@@ -276,7 +276,7 @@ void FStateTreeEditorModeToolkit::ExtendSecondaryModeToolbar(UToolMenu* ToolBar)
 
 		return nullptr;
 	};
-	
+
 	CompileSection.AddDynamicEntry("CompileCommands", FNewToolMenuSectionDelegate::CreateLambda([GetToolkitFromAssetEditorContext](FToolMenuSection& InSection)
 	{
 		if (UAssetEditorToolkitMenuContext* ToolkitContextObject = InSection.FindContext<UAssetEditorToolkitMenuContext>())
@@ -292,10 +292,11 @@ void FStateTreeEditorModeToolkit::ExtendSecondaryModeToolbar(UToolMenu* ToolBar)
 					{
 						return SharedToolkit->GetCompileStatusImage();
 					}
-				
+
 					return FSlateIcon();
 				}))
 			);
+			CompileButton.Name = "StateTreeCompile";
 			CompileButton.StyleNameOverride = "CalloutToolbar";
 
 			FToolMenuEntry& CompileOptions = InSection.AddEntry(FToolMenuEntry::InitComboButton(
@@ -334,7 +335,7 @@ void FStateTreeEditorModeToolkit::ExtendSecondaryModeToolbar(UToolMenu* ToolBar)
 								 }
 							 }
 						}
-					 	
+
 						return false;
 					})),
 				 FOnGetContent::CreateLambda([ToolkitContextObject, GetToolkitFromAssetEditorContext]() -> TSharedRef<SWidget>
@@ -350,7 +351,7 @@ void FStateTreeEditorModeToolkit::ExtendSecondaryModeToolbar(UToolMenu* ToolBar)
 				 LOCTEXT("CreateNewTask_ToolbarTooltip", "Create a new Blueprint State Tree Task"),
 				 GetNewTaskButtonImage()
 			 ));
-				
+
 			InSection.AddEntry(FToolMenuEntry::InitComboButton(
 				 "CreateNewConditionComboButton",
 				 FUIAction(FExecuteAction(), FCanExecuteAction(), FIsActionChecked(),
@@ -369,7 +370,7 @@ void FStateTreeEditorModeToolkit::ExtendSecondaryModeToolbar(UToolMenu* ToolBar)
 								}
 							}
 						}
-				 		
+
 						return false;
 					})),
 				FOnGetContent::CreateLambda([ToolkitContextObject, GetToolkitFromAssetEditorContext]() -> TSharedRef<SWidget>
@@ -385,7 +386,7 @@ void FStateTreeEditorModeToolkit::ExtendSecondaryModeToolbar(UToolMenu* ToolBar)
 				 LOCTEXT("CreateNewCondition_ToolbarTooltip", "Create a new Blueprint State Tree Condition"),
 				 GetNewConditionButtonImage()
 			 ));
-				
+
 			 InSection.AddEntry(FToolMenuEntry::InitComboButton(
 				 "CreateNewConsiderationComboButton",
 				 FUIAction(FExecuteAction(), FCanExecuteAction(), FIsActionChecked(),
@@ -404,7 +405,7 @@ void FStateTreeEditorModeToolkit::ExtendSecondaryModeToolbar(UToolMenu* ToolBar)
 								 }
 							 }
 						}
-					 	
+
 						return false;
 					})),
 				 FOnGetContent::CreateLambda([ToolkitContextObject, GetToolkitFromAssetEditorContext]() -> TSharedRef<SWidget>
@@ -426,7 +427,7 @@ void FStateTreeEditorModeToolkit::ExtendSecondaryModeToolbar(UToolMenu* ToolBar)
 	const FName StateTreeEditModeProfile = TEXT("StateTreeEditModeDisabledProfile");
 	FToolMenuProfile* ToolbarProfile = UToolMenus::Get()->AddRuntimeMenuProfile(ToolBar->GetMenuName(), StateTreeEditModeProfile);
 	{
-		ToolbarProfile->MenuPermissions.AddDenyListItem("CompileCommands", Commands.Compile->GetCommandName());
+		ToolbarProfile->MenuPermissions.AddDenyListItem("CompileCommands", "StateTreeCompile");
 		ToolbarProfile->MenuPermissions.AddDenyListItem("CreateNewNodes", "CreateNewTaskComboButton");
 		ToolbarProfile->MenuPermissions.AddDenyListItem("CreateNewNodes", "CreateNewConditionComboButton");
 		ToolbarProfile->MenuPermissions.AddDenyListItem("CreateNewNodes", "CreateNewConsiderationComboButton");
@@ -437,9 +438,9 @@ void FStateTreeEditorModeToolkit::OnStateTreeChanged()
 {
 	// Update underlying state tree state
 	UpdateStateTreeOutliner();
-	
+
 #if WITH_STATETREE_TRACE_DEBUGGER
-	UpdateDebuggerView();	
+	UpdateDebuggerView();
 #endif // WITH_STATETREE_TRACE_DEBUGGER
 }
 
@@ -627,10 +628,10 @@ void FStateTreeEditorModeToolkit::UpdateStateTreeOutliner()
 			if (UStateTreeEditingSubsystem* Subsystem = GEditor->GetEditorSubsystem<UStateTreeEditingSubsystem>())
 			{
 				StateTreeOutliner = SNew(SStateTreeOutliner, Subsystem->FindOrAddViewModel(EditorMode->GetStateTree()), GetToolkitCommands());
-			}		
+			}
 		}
 	}
-	
+
 	if(TSharedPtr<SDockTab> SharedOutlinerTab = WeakOutlinerTab.Pin())
 	{
 		SharedOutlinerTab->SetContent(StateTreeOutliner.ToSharedRef());
@@ -657,7 +658,7 @@ void FStateTreeEditorModeToolkit::UpdateDebuggerView()
 		{
 			if (UStateTreeEditingSubsystem* Subsystem = GEditor->GetEditorSubsystem<UStateTreeEditingSubsystem>())
 			{
-				DebuggerView = SNew(SStateTreeDebuggerView, *StateTree, Subsystem->FindOrAddViewModel(StateTree), GetToolkitCommands());
+				DebuggerView = SNew(SStateTreeDebuggerView, StateTree, Subsystem->FindOrAddViewModel(StateTree), GetToolkitCommands());
 			}
 		}
 	}

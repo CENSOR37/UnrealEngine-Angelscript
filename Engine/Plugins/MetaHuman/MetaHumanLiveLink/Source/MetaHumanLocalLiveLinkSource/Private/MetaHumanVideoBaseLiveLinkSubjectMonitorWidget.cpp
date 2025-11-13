@@ -3,10 +3,14 @@
 #include "MetaHumanVideoBaseLiveLinkSubjectMonitorWidget.h"
 #include "MetaHumanVideoBaseLiveLinkSubjectSettings.h"
 #include "MetaHumanVideoBaseLiveLinkSubject.h"
+#include "MetaHumanVideoLiveLinkSettings.h"
+#include "MetaHumanLiveLinkSourceStyle.h"
 
 #include "Nodes/HyprsenseRealtimeNode.h"
 
 #include "Widgets/SBoxPanel.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Layout/SSpacer.h"
 #include "Engine/Texture2D.h"
 #include "TextureResource.h"
 
@@ -31,10 +35,9 @@ SMetaHumanVideoBaseLiveLinkSubjectMonitorWidget::~SMetaHumanVideoBaseLiveLinkSub
 	}
 }
 
-void SMetaHumanVideoBaseLiveLinkSubjectMonitorWidget::Construct(const FArguments& InArgs, UMetaHumanVideoBaseLiveLinkSubjectSettings* InSettings, TSharedPtr<SMetaHumanLocalLiveLinkSubjectMonitorWidget> InLocalLiveLinkSubjectMonitorWidget)
+void SMetaHumanVideoBaseLiveLinkSubjectMonitorWidget::Construct(const FArguments& InArgs, UMetaHumanVideoBaseLiveLinkSubjectSettings* InSettings, bool bInAllowResize)
 {
 	Settings = InSettings;
-	LocalLiveLinkSubjectMonitorWidget = InLocalLiveLinkSubjectMonitorWidget;
 
 	ImageViewer = SNew(SMetaHumanImageViewer);
 	ImageViewer->SetImage(&ImageViewerBrush);
@@ -47,6 +50,118 @@ void SMetaHumanVideoBaseLiveLinkSubjectMonitorWidget::Construct(const FArguments
 
 	ClearTexture();
 
+	TSharedPtr<SHorizontalBox> Box = SNew(SHorizontalBox);
+
+	Box->AddSlot()
+		.FillWidth(1.0f)
+		[
+			ImageViewer.ToSharedRef()
+		];
+
+	if (bInAllowResize)
+	{
+		const FMargin ContentPadding = FMargin(0.0, 2.0);
+		const UMetaHumanVideoLiveLinkSettings* DefaultSettings = GetDefault<UMetaHumanVideoLiveLinkSettings>();
+		const FSlateColor ImageColour = FLinearColor(0.5, 0.5, 0.5);
+
+		Box->AddSlot()
+			.AutoWidth()
+			.Padding(5, 0, 5, 0)
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					SNew(SButton)
+					.ContentPadding(ContentPadding)
+					.ToolTipText(LOCTEXT("IncreaseHeightTooltip", "Increase height of video monitor widget"))
+					.OnClicked_Lambda([this]()
+					{
+						Settings->MonitorImageSize.Y += 50;
+
+						return FReply::Handled();
+					})
+					.Content()
+					[
+						SNew(SImage)
+						.ColorAndOpacity(ImageColour)
+						.Image(FMetaHumanLiveLinkSourceStyle::Get().GetBrush("IncreaseSize"))
+					]
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(0, 5, 0, 0)
+				[
+					SNew(SButton)
+					.ContentPadding(ContentPadding)
+					.ToolTipText(LOCTEXT("ResetHeightTooltip", "Reset height of video monitor widget"))
+					.OnClicked_Lambda([this, DefaultSettings]()
+					{
+						Settings->MonitorImageSize.Y = DefaultSettings->MonitorImageHeight;
+
+						return FReply::Handled();
+					})
+					.IsEnabled_Lambda([this, DefaultSettings]()
+					{
+						return Settings->MonitorImageSize.Y != DefaultSettings->MonitorImageHeight;
+					})
+					.Content()
+					[
+						SNew(SImage)
+						.ColorAndOpacity(ImageColour)
+						.Image(FMetaHumanLiveLinkSourceStyle::Get().GetBrush("RestoreSize"))
+					]
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(0, 5, 0, 0)
+				[
+					SNew(SButton)
+					.ContentPadding(ContentPadding)
+					.ToolTipText(LOCTEXT("DecreaseHeightTooltip", "Decrease height of video monitor widget"))
+					.OnClicked_Lambda([this]()
+					{
+						if (Settings->MonitorImageSize.Y >= 200)
+						{
+							Settings->MonitorImageSize.Y -= 50;
+						}
+
+						return FReply::Handled();
+					})
+					.Content()
+					[
+						SNew(SImage)
+						.ColorAndOpacity(ImageColour)
+						.Image(FMetaHumanLiveLinkSourceStyle::Get().GetBrush("DecreaseSize"))
+					]
+
+				]
+				+ SVerticalBox::Slot()
+				.FillHeight(1)
+				[
+					SNew(SSpacer)
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					SNew(SButton)
+					.ContentPadding(ContentPadding)
+					.ToolTipText(LOCTEXT("ResetViewTooltip", "Reset video monitor view"))
+					.OnClicked_Lambda([this]()
+					{
+						ImageViewer->ResetView();
+						return FReply::Handled();
+					})
+					.Content()
+					[
+						SNew(SImage)
+						.ColorAndOpacity(ImageColour)
+						.Image(FMetaHumanLiveLinkSourceStyle::Get().GetBrush("RestoreView"))
+					]
+				]
+			];
+		}
+
 	ChildSlot
 	[
 		SNew(SVerticalBox)
@@ -54,12 +169,17 @@ void SMetaHumanVideoBaseLiveLinkSubjectMonitorWidget::Construct(const FArguments
 		.Padding(0, 10, 0, 10)
 		.FillHeight(1.0f)
 		[
-			ImageViewer.ToSharedRef()
+			Box.ToSharedRef()
 		]
 	];
 
 	Settings->UpdateDelegate.AddSP(this, &SMetaHumanVideoBaseLiveLinkSubjectMonitorWidget::OnUpdate);
 	Settings->Subject->SendLatestUpdate();
+}
+
+FVector2D SMetaHumanVideoBaseLiveLinkSubjectMonitorWidget::ComputeDesiredSize(float InLayoutScaleMultiplier) const
+{
+	return Settings->MonitorImageSize;
 }
 
 void SMetaHumanVideoBaseLiveLinkSubjectMonitorWidget::AddReferencedObjects(FReferenceCollector& InCollector)
@@ -86,7 +206,7 @@ void SMetaHumanVideoBaseLiveLinkSubjectMonitorWidget::OnUpdate(TSharedPtr<UE::Me
 		const FString ImagePin = TEXT("RealtimeMonoSolver.Debug UE Image Out"); // Not great these being hardwired
 		const FString ConfidencePin = TEXT("RealtimeMonoSolver.Confidence Out");
 		const FString StatePin = TEXT("RealtimeMonoSolver.State Out");
-		const FString DroppedFramePin = TEXT("MediaPlayer.Dropped Frame Out");
+		const FString DroppedFramePin = TEXT("MediaPlayer.Dropped Frame Count Out");
 		const FString ResPin = TEXT("Rotate.UE Image Out");
 		const FString ImageSampleTimePin = TEXT("MediaPlayer.UE Image Sample Time Out");
 
@@ -131,24 +251,32 @@ void SMetaHumanVideoBaseLiveLinkSubjectMonitorWidget::OnUpdate(TSharedPtr<UE::Me
 
 		double Now = FPlatformTime::Seconds();
 
-		if (bIsDropping)
+		if (DroppedCount == -1)
 		{
-			if (Now - DropStart > 2)
-			{
-				bIsDropping = false;
-			}
+			DroppedStart = Now;
+			DroppedCount = 0;
 		}
 
-		if (!bIsDropping)
+		DroppedCount += InPipelineData->GetData<int32>(DroppedFramePin);
+
+		if (Now - DroppedStart > 2)
 		{
-			if (InPipelineData->GetData<bool>(DroppedFramePin))
-			{
-				bIsDropping = true;
-				DropStart = Now;
-			}
+			Dropped = DroppedCount;
+			DroppedCount = -1;
 		}
 
-		Settings->Dropping = FString::Printf(TEXT("%s"), bIsDropping ? TEXT("Yes") : TEXT("No"));
+		if (Dropped == -1)
+		{
+			Settings->Dropping = TEXT("Calculating...");
+		}
+		else if (Dropped == 0)
+		{
+			Settings->Dropping = TEXT("No");
+		}
+		else
+		{ 
+			Settings->Dropping = FString::Printf(TEXT("Yes (%i frame%s)"), Dropped, Dropped == 1 ? TEXT("") : TEXT("s"));
+		}
 
 		FTimecode Timecode = InPipelineData->GetData<FQualifiedFrameTime>(ImageSampleTimePin).ToTimecode();
 		Timecode.Subframe = 0; // For the purpose of display, ignore subframe - just looks wrong

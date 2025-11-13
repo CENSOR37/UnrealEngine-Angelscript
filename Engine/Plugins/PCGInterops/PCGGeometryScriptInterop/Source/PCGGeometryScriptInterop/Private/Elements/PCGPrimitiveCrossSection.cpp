@@ -5,6 +5,7 @@
 
 #include "PCGComponent.h"
 #include "PCGContext.h"
+#include "Data/PCGDynamicMeshData.h"
 #include "Data/PCGPrimitiveData.h"
 #include "Data/PCGSplineData.h"
 #include "Helpers/PCGGeometryHelpers.h"
@@ -22,13 +23,14 @@
 #include "GeometryScript/MeshSimplifyFunctions.h"
 #include "GeometryScript/SceneUtilityFunctions.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGPrimitiveCrossSection)
+
 #define LOCTEXT_NAMESPACE "PCGPrimitiveCrossSectionElement"
 
 namespace PCGPrimitiveCrossSection::Constants
 {
 	const FName DefaultExtrusionVectorAttributeName(TEXT("ExtrusionVector"));
 	static constexpr FGeometryScriptMeshPlaneCutOptions CutPlaneOptions{.bFillHoles = false, .bFillSpans = false, .bFlipCutSide = true};
-	static constexpr FGeometryScriptCopyMeshFromComponentOptions CopyMeshFromComponentOptions{.bWantNormals = false, .bWantTangents = false};
 }
 
 struct FCrossSection
@@ -46,7 +48,7 @@ UPCGPrimitiveCrossSectionSettings::UPCGPrimitiveCrossSectionSettings()
 TArray<FPCGPinProperties> UPCGPrimitiveCrossSectionSettings::InputPinProperties() const
 {
 	TArray<FPCGPinProperties> PinProperties;
-	PinProperties.Emplace(PCGPinConstants::DefaultInputLabel, EPCGDataType::Primitive);
+	PinProperties.Emplace(PCGPinConstants::DefaultInputLabel, EPCGDataType::Volume | EPCGDataType::Primitive | EPCGDataType::DynamicMesh);
 	return PinProperties;
 }
 
@@ -74,24 +76,7 @@ bool FPCGPrimitiveCrossSectionElement::ExecuteInternal(FPCGContext* Context) con
 		return true;
 	}
 
-	// TODO: Could also take in PCGVolume
-	TArray<const UPCGPrimitiveData*> PrimitiveDataCollection;
-	PrimitiveDataCollection.Reserve(PrimitiveInputs.Num());
-
-	for (const FPCGTaggedData& TaggedData : PrimitiveInputs)
-	{
-		if (const UPCGPrimitiveData* PrimitiveData = Cast<UPCGPrimitiveData>(TaggedData.Data))
-		{
-			PrimitiveDataCollection.Add(PrimitiveData);
-		}
-	}
-
-	if (PrimitiveDataCollection.IsEmpty())
-	{
-		return true;
-	}
-
-	TArray<UDynamicMesh*, TInlineAllocator<16>> DynamicMeshes;
+	TArray<UDynamicMesh*> DynamicMeshes;
 #if WITH_EDITOR
 	UGeometryScriptDebug* DynamicMeshDebug = FPCGContext::NewObject_AnyThread<UGeometryScriptDebug>(Context);
 #else
@@ -99,29 +84,14 @@ bool FPCGPrimitiveCrossSectionElement::ExecuteInternal(FPCGContext* Context) con
 #endif // WITH_EDITOR
 
 	// Collect all the primitives and append them to the dynamic mesh
-	for (const UPCGPrimitiveData* PrimitiveData : PrimitiveDataCollection)
+	for (const FPCGTaggedData& TaggedData : PrimitiveInputs)
 	{
-		TWeakObjectPtr<UPrimitiveComponent> PrimitivePtr = PrimitiveData->GetComponent();
-		if (!PrimitivePtr.IsValid())
-		{
-			continue;
-		}
+		PCGGeometryHelpers::ConvertDataToDynMeshes(TaggedData.Data, Context, DynamicMeshes, /*bMergeMeshes=*/false, DynamicMeshDebug);
+	}
 
-		// Convert from scene component to mesh and begin boolean operation
-		if (USceneComponent* SceneComponent = Cast<USceneComponent>(PrimitivePtr.Pin().Get()))
-		{
-			EGeometryScriptOutcomePins Outcome;
-			FTransform PrimitiveTransform;
-			// TODO: If we have repeats, ie. components that match content/transform, we could skip them.
-			UGeometryScriptLibrary_SceneUtilityFunctions::CopyMeshFromComponent(
-				SceneComponent,
-				DynamicMeshes.Emplace_GetRef(FPCGContext::NewObject_AnyThread<UDynamicMesh>(Context)),
-				PCGPrimitiveCrossSection::Constants::CopyMeshFromComponentOptions,
-				/*bTransformToWorld=*/true,
-				PrimitiveTransform,
-				Outcome,
-				DynamicMeshDebug);
-		}
+	if (DynamicMeshes.IsEmpty())
+	{
+		return true;
 	}
 
 	// Dissolve the meshes down until there are none intersecting.
@@ -188,56 +158,58 @@ bool FPCGPrimitiveCrossSectionElement::ExecuteInternal(FPCGContext* Context) con
 		}
 
 		FVector SliceOrigin = FVector::ZeroVector;
-		double MinProjectionScalar = std::numeric_limits<double>::max();
+		TArray<TPair<double, double>> TierHeights;
 
-		// Project vertices along the slice direction and find the minimum height
-		TArray<double> ProjectionScalars;
-		ProjectionScalars.Reserve(VertexList.List->Num());
-		for (const FVector& Vertex : *VertexList.List)
+		// Build tiers based on projection of vertices against the slicing axis
 		{
-			// Implementation note: since the direction vector is guaranteed to be normalized, we can use the projection scalar as distance
-			double ProjectionScalar = FVector::DotProduct(Vertex, SliceDirection);
-			ProjectionScalars.Emplace(ProjectionScalar);
+			double MinProjectionScalar = std::numeric_limits<double>::max();
 
-			// Find the min and max projected "height" to define the slicing extents
-			if (MinProjectionScalar > ProjectionScalar)
+			// Project vertices along the slice direction and find the minimum height
+			TArray<double> ProjectionScalars;
+			ProjectionScalars.Reserve(VertexList.List->Num());
+			for (const FVector& Vertex : *VertexList.List)
 			{
-				MinProjectionScalar = ProjectionScalar;
-				// Find the vertex for which we'll start slicing
-				SliceOrigin = Vertex;
-			}
-		}
+				// Implementation note: since the direction vector is guaranteed to be normalized, we can use the projection scalar as distance
+				double ProjectionScalar = FVector::DotProduct(Vertex, SliceDirection);
+				ProjectionScalars.Emplace(ProjectionScalar);
 
-
-		TArray<double> TierHeights;
-		// Merge at the user's threshold, or at a minimum threshold to account for numerical or mesh imprecision.
-		const double MergingThreshold = Settings->bEnableTierMerging ? Settings->TierMergingThreshold : PCGPrimitiveCrossSection::Constants::MinTierMergingThreshold;
-		TierHeights.Reserve(ProjectionScalars.Num() + 1);
-
-		// Once sorted, all similar tier ranges will be consecutive.
-		ProjectionScalars.Sort();
-
-		int32 LastGroupIndex = 0;
-		int32 CurrentIndex = 1;
-		while (CurrentIndex < ProjectionScalars.Num() - 1)
-		{
-			// Consecutive value falls within the threshold. Merge them.
-			if (ProjectionScalars[CurrentIndex] - ProjectionScalars[LastGroupIndex] >= MergingThreshold)
-			{
-				TierHeights.Emplace(ProjectionScalars[LastGroupIndex]);
-				LastGroupIndex = CurrentIndex;
+				// Find the min and max projected "height" to define the slicing extents
+				if (MinProjectionScalar > ProjectionScalar)
+				{
+					MinProjectionScalar = ProjectionScalar;
+					// Find the vertex for which we'll start slicing
+					SliceOrigin = Vertex;
+				}
 			}
 
-			++CurrentIndex;
-		}
+			// Merge at the user's threshold, or at a minimum threshold to account for numerical or mesh imprecision.
+			const double MergingThreshold = Settings->bEnableTierMerging ? Settings->TierMergingThreshold : PCGPrimitiveCrossSection::Constants::MinTierMergingThreshold;
+			TierHeights.Reserve(ProjectionScalars.Num() + 1);
 
-		// Add the final range.
-		TierHeights.Emplace(ProjectionScalars[LastGroupIndex]);
+			// Once sorted, all similar tier ranges will be consecutive.
+			ProjectionScalars.Sort();
 
-		// Convert projection values to height values.
-		for (double& Height : TierHeights)
-		{
-			Height -= MinProjectionScalar;
+			for (const double& Projection : ProjectionScalars)
+			{
+				double AdjustedProjection = Projection - MinProjectionScalar;
+				bool bNeedsNewTier = false;
+
+				// Update previous tier if there is one
+				if (!TierHeights.IsEmpty())
+				{
+					bNeedsNewTier = (AdjustedProjection - TierHeights.Last().Value) >= MergingThreshold;
+					TierHeights.Last().Value = AdjustedProjection;
+				}
+				else
+				{
+					bNeedsNewTier = true;
+				}
+
+				if (bNeedsNewTier)
+				{
+					TierHeights.Emplace(AdjustedProjection, AdjustedProjection);
+				}
+			}
 		}
 
 		// Set up the slice plane for GeometryScript, represented by an FTransform
@@ -247,18 +219,17 @@ bool FPCGPrimitiveCrossSectionElement::ExecuteInternal(FPCGContext* Context) con
 		SlicePlaneTransform.SetRotation(AdjustedRotation);
 
 		TArray<FCrossSection> CrossSections;
-		for (int TierIndex = 0; TierIndex < TierHeights.Num() - 1; ++TierIndex)
+		for (int TierIndex = 0; TierIndex < TierHeights.Num(); ++TierIndex)
 		{
-			FVector SliceLocation = SliceOrigin + SliceDirection * TierHeights[TierIndex];
+			FVector SliceLocation = SliceOrigin + SliceDirection * TierHeights[TierIndex].Key;
 			SlicePlaneTransform.SetLocation(SliceLocation);
 
 			// Cuts the mesh at the specified plane, leaving a hole
 			UGeometryScriptLibrary_MeshBooleanFunctions::ApplyMeshPlaneCut(DynamicMesh, SlicePlaneTransform, PCGPrimitiveCrossSection::Constants::CutPlaneOptions, DynamicMeshDebug);
 
 			// Break now as there is no point in continuing along this invalid mesh
-			if (!ensure(DynamicMesh->GetTriangleCount() >= 1))
+			if (DynamicMesh->GetTriangleCount() == 0)
 			{
-				PCGLog::LogWarningOnGraph(FText::Format(LOCTEXT("DynamicMeshInvalid", "Dynamic Mesh Invalid at tier: {0}"), FText::AsNumber(TierIndex)), Context);
 				break;
 			}
 
@@ -362,9 +333,16 @@ bool FPCGPrimitiveCrossSectionElement::ExecuteInternal(FPCGContext* Context) con
 					continue;
 				}
 
+				const double Height = (TierHeights[TierIndex].Value - TierHeights[TierIndex].Key);
+
+				if (Settings->bEnableMinHeightCulling && Height <= Settings->MinHeightCullingThreshold)
+				{
+					continue;
+				}
+
 				FCrossSection& CurrentTier = CrossSections.Emplace_GetRef();
 				CurrentTier.Tier = TierIndex;
-				const double Height = TierHeights[TierIndex + 1] - TierHeights[TierIndex];
+				
 				const double RoundedHeight = FMath::RoundToDouble(Height);
 				// To account for rounding errors and mesh operations.
 				CurrentTier.Height = FMath::IsNearlyEqual(Height, RoundedHeight) ? RoundedHeight : Height;
@@ -443,6 +421,9 @@ bool FPCGPrimitiveCrossSectionElement::ExecuteInternal(FPCGContext* Context) con
 			}
 		}
 
+		bool bMetadataDomainWarned = false;
+		bool bAttributeFailedWarned = false;
+
 		TArray<FSplinePoint> SplinePoints;
 		// Create the splines from the tiers
 		for (const FCrossSection& CrossSection : CrossSections)
@@ -465,8 +446,29 @@ bool FPCGPrimitiveCrossSectionElement::ExecuteInternal(FPCGContext* Context) con
 			OutSplineData->Initialize(SplinePoints, true, FTransform::Identity);
 			OutputData.Data = OutSplineData;
 
-			check(OutSplineData->Metadata);
-			OutSplineData->Metadata->CreateAttribute(Settings->ExtrusionVectorAttribute.GetName(), SliceDirection * CrossSection.Height, /*bAllowsInterpolation=*/false, /*bOverridesParent=*/true);
+			UPCGMetadata* Metadata = OutSplineData->MutableMetadata();
+			check(Metadata);
+
+			const FPCGMetadataDomainID MetadataDomainID = OutSplineData->GetMetadataDomainIDFromSelector(Settings->ExtrusionVectorAttribute);
+			FPCGMetadataDomain* MetadataDomain = Metadata->GetMetadataDomain(MetadataDomainID);
+
+			const FName AttributeName = Settings->ExtrusionVectorAttribute.GetName();
+
+			if (MetadataDomain)
+			{
+				const FPCGMetadataAttributeBase* Attribute = MetadataDomain->CreateAttribute<FVector>(AttributeName, SliceDirection * CrossSection.Height, /*bAllowsInterpolation=*/false, /*bOverridesParent=*/true);
+				
+				if (Attribute == nullptr && !bAttributeFailedWarned)
+				{
+					bAttributeFailedWarned = true;
+					PCGLog::Metadata::LogFailToCreateAttributeError<FVector>(AttributeName, Context);
+				}
+			}
+			else if (!bMetadataDomainWarned)
+			{
+				bMetadataDomainWarned = true;
+				PCGLog::Metadata::LogInvalidMetadataDomain(Settings->ExtrusionVectorAttribute, Context);
+			}
 		}
 	}
 

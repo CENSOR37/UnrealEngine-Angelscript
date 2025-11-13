@@ -14,6 +14,9 @@
 #if HAIR_VOXEL_TRACES
 	#include "../HairStrands/HairStrandsRaytracing.ush"
 #endif
+#if NANITE_COMPOSITE
+#include "../Nanite/NaniteDataDecode.ush"
+#endif
 
 Buffer<uint> CompactedTraceTexelAllocator;
 
@@ -48,7 +51,7 @@ uint DebugMode;
 float MaxHierarchicalScreenTraceIterations;
 float MaxTraceDistance;
 float RelativeDepthThickness;
-float HistoryDepthTestRelativeThickness;
+float RelativeDepthThicknessNoFallback;
 uint MinimumTracingThreadOccupancy;
 
 Texture2D<uint> LightSamples;
@@ -61,6 +64,7 @@ RWBuffer<uint> RWCompactedTraceTexelAllocator;
 #ifdef CompactLightSampleTracesCS
 
 uint CompactForScreenSpaceTraces;
+uint UseHairScreenTraces;
 
 groupshared uint SharedGlobalTraceTexelStartOffset;
 
@@ -105,8 +109,16 @@ void CompactLightSampleTracesCS(
 		// #ml_todo: try to preserve z-order here for improved tracing coherency
 		FLightSampleRay LightSampleRay = UnpackLightSampleRay(LightSampleRays[SampleCoord]);
 
-		if (!LightSampleRay.bCompleted 
-			&& (CompactForScreenSpaceTraces == 0 || LightSampleRay.bSupportScreenTrace))
+		bool bAcceptTrace = !LightSampleRay.bCompleted;
+		if (CompactForScreenSpaceTraces != 0)
+		{
+			if (UseHairScreenTraces == 0 && LightSampleRay.bHair)
+			{
+				bAcceptTrace = false;
+			}
+		}
+
+		if (bAcceptTrace)
 		{
 			#if WAVE_OPS
 			{
@@ -182,6 +194,34 @@ Texture2D<UNORM float3> DownsampledSceneWorldNormal;
 
 #ifdef ScreenSpaceRayTraceLightSamplesCS
 
+float HairScreenTraceBias;
+
+#ifndef STENCIL_RAY_TRACING_REPRESENTATION_BIT_ID
+#error "STENCIL_RAY_TRACING_REPRESENTATION_BIT_ID must be defined"
+#endif
+
+#if NANITE_COMPOSITE
+Texture2D<uint> NaniteShadingMask;
+#endif // NANITE_COMPOSITE
+
+bool HasRaytracingRepresentation(uint2 PixelCoord)
+{
+#if NANITE_COMPOSITE
+	FShadingMask UnpackedMask = UnpackShadingMask(NaniteShadingMask.Load(uint3(PixelCoord, 0)));
+	BRANCH
+	if (UnpackedMask.bIsNanitePixel)
+	{
+		return UnpackedMask.bHasRayTracingRepresentation;
+	}
+	else
+#endif // NANITE_COMPOSITE
+	{
+		const uint Stencil = SceneStencilTexture.Load(uint3(PixelCoord, 0)) STENCIL_COMPONENT_SWIZZLE;
+
+		return ((Stencil >> STENCIL_RAY_TRACING_REPRESENTATION_BIT_ID) & 0x1) != 0;
+	}
+}
+
 [numthreads(THREADGROUP_SIZE, 1, 1)]
 void ScreenSpaceRayTraceLightSamplesCS(
 	uint3 GroupId : SV_GroupID,
@@ -209,8 +249,16 @@ void ScreenSpaceRayTraceLightSamplesCS(
 		// Don't trace screen space ray if we want to find how much light enters from the other side of the surface
 		const bool bValidRay = !(LightSampleRay.bBackfaceDiffuse && dot(LightSampleTrace.Direction, SceneWorldNormal) < 0.0f);
 
+		if (LightSampleRay.bHair)
+		{
+			TranslatedWorldPosition += HairScreenTraceBias * LightSampleTrace.Direction;
+		}
+
 		if (bValidRay)
 		{
+			const FForwardLightData ForwardLightData = GetForwardLightData(LightSample.LocalLightIndex, 0);
+			const float TraceDistance = clamp(LightSampleTrace.Distance - UnpackLightRayEndBias(ForwardLightData), 0.0f, MaxTraceDistance);
+
 			bool bHit;
 			bool bUncertain;
 			float3 HitUVz;
@@ -220,7 +268,7 @@ void ScreenSpaceRayTraceLightSamplesCS(
 			TraceScreen(
 				TranslatedWorldPosition,
 				LightSampleTrace.Direction,
-				min(LightSampleTrace.Distance, MaxTraceDistance),
+				TraceDistance,
 				HZBUvFactorAndInvFactor,
 				MaxHierarchicalScreenTraceIterations, 
 				RelativeDepthThickness,
@@ -234,10 +282,20 @@ void ScreenSpaceRayTraceLightSamplesCS(
 
 			bHit = bHit && !bUncertain;
 
+			const float2 HitScreenCoord = HitUVz.xy * View.BufferSizeAndInvSize.xy;
+
+#if USE_RAY_TRACING_REPRESENTATION_BIT
+			if (HitUVz.z < HitTileZ && !HasRaytracingRepresentation(HitScreenCoord))
+			{
+				const float HitSceneDepth = ConvertFromDeviceZ(HitTileZ);
+				const float RaySceneDepth = ConvertFromDeviceZ(HitUVz.z);
+
+				bHit = HitSceneDepth < RaySceneDepth && (RaySceneDepth - HitSceneDepth) < RelativeDepthThicknessNoFallback * max(HitSceneDepth, .00001f);
+			}
+#endif // USE_RAY_TRACING_REPRESENTATION_BIT
+
 #if MEGA_LIGHTS_LIGHTING_CHANNELS
-			const FForwardLightData ForwardLightData = GetForwardLightData(LightSample.LocalLightIndex, 0);
-			uint LightingChannelMask = UnpackLightingChannelMask(ForwardLightData);
-			float2 HitScreenCoord = HitUVz.xy * View.BufferSizeAndInvSize.xy;
+			const uint LightingChannelMask = UnpackLightingChannelMask(ForwardLightData);
 			const uint PrimLightingChannelMask = GetSceneLightingChannel(HitScreenCoord);
 			if((PrimLightingChannelMask & LightingChannelMask) == 0)
 			{
@@ -266,7 +324,6 @@ void ScreenSpaceRayTraceLightSamplesCS(
 
 			if (DebugContext.bIsActive && DebugMode == DEBUG_MODE_VISUALIZE_TRACING)
 			{
-				const FForwardLightData ForwardLightData = GetForwardLightData(LightSample.LocalLightIndex, 0);
 				const FDeferredLightData LightData = ConvertToDeferredLight(ForwardLightData);
 
 				float3 RayStart = TranslatedWorldPosition;
@@ -313,8 +370,13 @@ void SoftwareRayTraceLightSamplesCS(
 		FLightSample LightSample = UnpackLightSample(RWLightSamples[SampleCoord]);
 		FLightSampleRay LightSampleRay = UnpackLightSampleRay(LightSampleRays[SampleCoord]);
 		FLightSampleTrace LightSampleTrace = GetLightSampleTrace(TranslatedWorldPosition, LightSample.LocalLightIndex, LightSampleRay.UV);
+		
+		const FForwardLightData ForwardLightData = GetForwardLightData(LightSample.LocalLightIndex, 0);
 
-		FGlobalSDFTraceInput TraceInput = SetupGlobalSDFTraceInput(TranslatedWorldPosition, LightSampleTrace.Direction, LightSampleRay.RayDistance, LightSampleTrace.Distance, 1.0f, 1.0f);
+		const float RayTMin = LightSampleRay.RayDistance;
+		const float RayTMax = max(RayTMin, LightSampleTrace.Distance - UnpackLightRayEndBias(ForwardLightData));
+
+		FGlobalSDFTraceInput TraceInput = SetupGlobalSDFTraceInput(TranslatedWorldPosition, LightSampleTrace.Direction, RayTMin, RayTMax, 1.0f, 1.0f);
 
 		// #ml_todo: setup bias
 		TraceInput.VoxelSizeRelativeBias = 0.5f;
@@ -326,8 +388,8 @@ void SoftwareRayTraceLightSamplesCS(
 		#if HAIR_VOXEL_TRACES
 		{
 			// #ml_todo: replace with spatiotemporal blue noise
-			RandomSequence RandSequence;
-			RandomSequence_Initialize(RandSequence, SampleCoord, 0, MegaLightsStateFrameIndex, 1);
+			// #ml_todo: also check if DownsampledScreenCoord should be used instead to benefit from error-diffusion 
+			FRandomSequence RandSequence = RandomSequenceCreate(uint3(SampleCoord, MegaLightsStateFrameIndex), 0, 1);
 			SDFResult.HitTime = TraverseHair(ScreenCoord, RandSequence, TraceInput.TranslatedWorldRayStart, TraceInput.WorldRayDirection, SDFResult.HitTime, VirtualVoxel.Raytracing_ShadowOcclusionThreshold);
 		}
 		#endif
@@ -341,7 +403,6 @@ void SoftwareRayTraceLightSamplesCS(
 
 		if (DebugContext.bIsActive && DebugMode == DEBUG_MODE_VISUALIZE_TRACING)
 		{
-			const FForwardLightData ForwardLightData = GetForwardLightData(LightSample.LocalLightIndex, 0);
 			const FDeferredLightData LightData = ConvertToDeferredLight(ForwardLightData);
 
 			float3 RayStart = TraceInput.TranslatedWorldRayStart + TraceInput.WorldRayDirection * TraceInput.MinTraceDistance;
@@ -378,36 +439,37 @@ void PrintTraceStatsCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 	{
 		FShaderPrintContext Context = InitShaderPrintContext(true, float2(0.8, 0.3));
 
-		Print(Context, TEXT("Trace Stats: "), FontTitle);
+		Print(Context, TEXT("Trace Stats "), FontTitle);
 		Newline(Context);
 
-		Print(Context, TEXT("VSM: "));
+		Print(Context, TEXT("VSM               : "));
 		Print(Context, VSMIndirectArgs[DISPATCH_INDIRECT_UINT_COUNT * 2 + 0]);
 		Newline(Context);
 
-		Print(Context, TEXT("Screen: "));
+		Print(Context, TEXT("Screen            : "));
 		Print(Context, ScreenIndirectArgs[DISPATCH_INDIRECT_UINT_COUNT * 2 + 0]);
 		Newline(Context);
 
-		Print(Context, TEXT("World: "));
+		Print(Context, TEXT("World             : "));
 		Print(Context, WorldIndirectArgs[DISPATCH_INDIRECT_UINT_COUNT * 2 + 0]);
 		Newline(Context);
 
-		Print(Context, TEXT("World (material retrace): "));
+		Print(Context, TEXT("World Mtrl Retrace: "));
 		Print(Context, WorldMaterialRetraceIndirectArgs[DISPATCH_INDIRECT_UINT_COUNT * 2 + 0]);
 		Newline(Context);
 
-		Print(Context, TEXT("Volume: "));
+		Print(Context, TEXT("Volume            : "));
 		Print(Context, VolumeIndirectArgs[DISPATCH_INDIRECT_UINT_COUNT * 2 + 0]);
 		Newline(Context);
 
-		Print(Context, TEXT("Translucency Volume Cascade 0: "));
+		Print(Context, TEXT("TLV Cascade 0     : "));
 		Print(Context, TranslucencyVolume0IndirectArgs[DISPATCH_INDIRECT_UINT_COUNT * 2 + 0]);
 		Newline(Context);
 
-		Print(Context, TEXT("Translucency Volume Cascade 1: "));
+		Print(Context, TEXT("TLV Cascade 1     : "));
 		Print(Context, TranslucencyVolume1IndirectArgs[DISPATCH_INDIRECT_UINT_COUNT * 2 + 0]);
-		Newline(Context);
+		
+		AddTextBackground(Context, FontBackground);
 	}
 }
 

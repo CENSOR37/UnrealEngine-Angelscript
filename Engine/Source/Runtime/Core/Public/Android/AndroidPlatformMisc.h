@@ -48,7 +48,7 @@ struct FAndroidMisc : public FGenericPlatformMisc
 	static CORE_API void SetCellularPreference(int32 Value);
 	static CORE_API int32 GetCellularPreference();
     
-	FORCEINLINE static int32 GetMaxPathLength()
+	UE_FORCEINLINE_HINT static int32 GetMaxPathLength()
 	{
 		return ANDROID_MAX_PATH;
 	}
@@ -106,7 +106,7 @@ public:
 	static CORE_API void GetValidTargetPlatforms(class TArray<class FString>& TargetPlatformNames);
 	static CORE_API bool GetUseVirtualJoysticks();
 	static CORE_API bool SupportsTouchInput();
-	static const TCHAR* GetDefaultDeviceProfileName() { return TEXT("Android_Default"); }
+	static const TCHAR* GetDefaultDeviceProfileName();
 	static CORE_API bool GetVolumeButtonsHandledBySystem();
 	static CORE_API void SetVolumeButtonsHandledBySystem(bool enabled);
 	// Returns current volume, 0-15
@@ -211,13 +211,16 @@ public:
 	 */
 	static CORE_API bool IsVulkanAvailable();
 	static CORE_API bool IsDesktopVulkanAvailable();
-
+	
 	/* ShouldUseVulkan
 	 * @return true if Vulkan is available, and not disabled by device profile cvar
 	 */
 	static CORE_API bool ShouldUseVulkan();
 	static CORE_API bool ShouldUseDesktopVulkan();
 	static CORE_API FString GetVulkanVersion();
+	static CORE_API FString GetVKQualityRecommendation();
+	static CORE_API FString GetVulkanDeviceNameString();
+
 	static CORE_API bool IsExternalMemoryAndroidHardwareBufferExtensionLoaded();
 	typedef TFunction<void(void* NewNativeHandle)> ReInitWindowCallbackType;
 	static CORE_API ReInitWindowCallbackType GetOnReInitWindowCallback();
@@ -243,7 +246,7 @@ public:
 	static CORE_API bool IsDebuggerPresent();
 #endif
 
-	FORCEINLINE static void MemoryBarrier()
+	UE_FORCEINLINE_HINT static void MemoryBarrier()
 	{
 		__sync_synchronize();
 	}

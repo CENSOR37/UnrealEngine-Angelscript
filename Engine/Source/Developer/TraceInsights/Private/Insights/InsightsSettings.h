@@ -3,7 +3,225 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "Containers/Map.h"
 #include "Containers/UnrealString.h"
+#include "UObject/NameTypes.h"
+
+namespace UE::Insights
+{
+
+class FTimingViewSettings
+{
+public:
+	struct FToggleOption
+	{
+		const TCHAR* Name = nullptr;
+		bool bDefaultValue = false;
+		mutable bool bValue = false;
+	};
+
+	typedef TMap<const TCHAR*, FToggleOption, FDefaultSetAllocator, TStringPointerMapKeyFuncs_DEPRECATED<const TCHAR*, FToggleOption>> FToggleOptionsMap;
+
+	FTimingViewSettings()
+	{
+		RegisterDefaultToggleOptions();
+	}
+
+	FTimingViewSettings(const FName& InName)
+		: TimingViewName(InName)
+	{
+		RegisterDefaultToggleOptions();
+	}
+
+	~FTimingViewSettings()
+	{
+	}
+
+	void Reset()
+	{
+		ResetToggleOptions();
+		ResetCpuThreadGroups();
+	}
+
+	const FName& GetName() const
+	{
+		return TimingViewName;
+	}
+
+	//////////////////////////////////////////////////
+	// Toggle Options
+
+	const FToggleOptionsMap& GetToggleOptions() const
+	{
+		return ToggleOptions;
+	}
+	FToggleOptionsMap& GetToggleOptions()
+	{
+		return ToggleOptions;
+	}
+
+	void EnumerateToggleOptions(TFunctionRef<void(const FToggleOption& Option)> Callback) const
+	{
+		for (const auto& KV : ToggleOptions)
+		{
+			Callback(KV.Value);
+		}
+	}
+	void EnumerateToggleOptions(TFunctionRef<void(FToggleOption& Option)> Callback)
+	{
+		for (auto& KV : ToggleOptions)
+		{
+			Callback(KV.Value);
+		}
+	}
+
+	bool IsToggleOptionRegistered(const TCHAR* Key) const
+	{
+		return ToggleOptions.Contains(Key);
+	}
+	void RegisterToggleOptions(const TCHAR* Name, bool bDefaultValue = false)
+	{
+		ToggleOptions.Add(Name, FToggleOption{ Name, bDefaultValue, bDefaultValue });
+	}
+
+	bool GetDefaultToggleOptionValue(const TCHAR* Key) const
+	{
+		const FToggleOption* Found = ToggleOptions.Find(Key);
+		return Found && Found->bDefaultValue;
+	}
+	bool IsToggleOptionEnabled(const TCHAR* Key) const
+	{
+		const FToggleOption* Found = ToggleOptions.Find(Key);
+		return Found && Found->bValue;
+	}
+	void SetToggleOption(const TCHAR* Key, bool bValue)
+	{
+		const FToggleOption* Found = ToggleOptions.Find(Key);
+		if (Found)
+		{
+			Found->bValue = bValue;
+		}
+	}
+	void ResetToggleOptions()
+	{
+		for (auto& KV : ToggleOptions)
+		{
+			KV.Value.bValue = KV.Value.bDefaultValue;
+		}
+	}
+
+	//////////////////////////////////////////////////
+	// CPU Thread Groups
+
+	void EnumerateCpuThreadGroups(TFunctionRef<void(const FString& Name, bool bIsVisible)> Callback) const
+	{
+		for (const auto& KV : CpuThreadGroups)
+		{
+			Callback(KV.Key, KV.Value);
+		}
+	}
+
+	bool IsCpuThreadGroupVisible(const TCHAR* GroupName) const
+	{
+		const bool* Found = CpuThreadGroups.Find(FString(GroupName));
+		return Found && *Found;
+	}
+	bool HasCpuThreadGroup(const TCHAR* GroupName) const
+	{
+		return CpuThreadGroups.Contains(FString(GroupName));
+	}
+	void AddCpuThreadGroup(const TCHAR* GroupName, bool bIsVisible)
+	{
+		CpuThreadGroups.Add(FString(GroupName), bIsVisible);
+	}
+	void RemoveCpuThreadGroup(const TCHAR* GroupName)
+	{
+		CpuThreadGroups.Remove(FString(GroupName));
+	}
+	void ResetCpuThreadGroups()
+	{
+		CpuThreadGroups.Reset();
+	}
+
+	//////////////////////////////////////////////////
+
+private:
+	void RegisterDefaultToggleOptions()
+	{
+		RegisterToggleOptions(Option_ShowAllGpuTracks, true);
+		RegisterToggleOptions(Option_ShowGpuWorkTracks, true);
+		RegisterToggleOptions(Option_ShowGpuWorkOverlays, true);
+		RegisterToggleOptions(Option_ShowGpuWorkExtendedLines, true);
+		RegisterToggleOptions(Option_ShowGpuFencesRelations, true);
+		RegisterToggleOptions(Option_ShowGpuFencesTracks, true);
+		RegisterToggleOptions(Option_ShowGpuFencesExtendedLines, true);
+
+		RegisterToggleOptions(Option_ShowAllVerseTracks, true);
+
+		RegisterToggleOptions(Option_ShowAllCpuTracks, true);
+
+		RegisterToggleOptions(Option_ShowAllCpuSamplingTracks, true);
+
+		RegisterToggleOptions(Option_ShowCpuCoreTracks, true);
+		RegisterToggleOptions(Option_ShowContextSwitches, true);
+		RegisterToggleOptions(Option_ShowContextSwitchOverlays, true);
+		RegisterToggleOptions(Option_ShowContextSwitchExtendedLines, true);
+		RegisterToggleOptions(Option_ShowNonTargetProcessEvents, true);
+	}
+
+public:
+	/** Toggle all or no GPU-related Tracks in the Timing View. */
+	static constexpr const TCHAR* Option_ShowAllGpuTracks = TEXT("ShowAllGpuTracks");
+	/** Visibility of the GPU Work header tracks. */
+	static constexpr const TCHAR* Option_ShowGpuWorkTracks = TEXT("ShowGpuWorkTracks");
+	/** Extends the visualization of GPU work events over the GPU timing tracks. */
+	static constexpr const TCHAR* Option_ShowGpuWorkOverlays = TEXT("ShowGpuWorkOverlays");
+	/** Extended vertical lines at the edges of each GPU work event. */
+	static constexpr const TCHAR* Option_ShowGpuWorkExtendedLines = TEXT("ShowGpuWorkExtendedLines");
+	/** Relations between Signal and Wait fences will be displayed when selecting a Timing Event in a GPU Queue Track. */
+	static constexpr const TCHAR* Option_ShowGpuFencesRelations = TEXT("ShowGpuFencesRelations");
+	/** Visibility of the GPU Fences child tracks. */
+	static constexpr const TCHAR* Option_ShowGpuFencesTracks = TEXT("ShowGpuFencesTracks");
+	/** Extended vertical lines at the location of GPU fences. */
+	static constexpr const TCHAR* Option_ShowGpuFencesExtendedLines = TEXT("ShowGpuFencesExtendedLines");
+
+	/** Toggle all or no Verse Tracks in the Timing View. */
+	static constexpr const TCHAR* Option_ShowAllVerseTracks = TEXT("ShowAllVerseTracks");
+
+	/** Toggle all or no CPU Tracks in the Timing View. */
+	static constexpr const TCHAR* Option_ShowAllCpuTracks = TEXT("ShowAllCpuTracks");
+
+	/** Toggle all or no CPU Sampling Tracks in the Timing View. */
+	static constexpr const TCHAR* Option_ShowAllCpuSamplingTracks = TEXT("ShowAllCpuSamplingTracks");
+
+	/** Toggle all or no CPU Core Tracks in the Timing View. */
+	static constexpr const TCHAR* Option_ShowCpuCoreTracks = TEXT("ShowCpuCoreTracks");
+	/** Visibility of the Context Switch tracks. */
+	static constexpr const TCHAR* Option_ShowContextSwitches = TEXT("ShowContextSwitches");
+	/** Extends the visualization of context work events over the CPU timing tracks. */
+	static constexpr const TCHAR* Option_ShowContextSwitchOverlays = TEXT("ShowContextSwitchOverlays");
+	/** Extended vertical lines at the edges of each context work event. */
+	static constexpr const TCHAR* Option_ShowContextSwitchExtendedLines = TEXT("ShowContextSwitchExtendedLines");
+	/** Visibility of the Non-Target events. */
+	static constexpr const TCHAR* Option_ShowNonTargetProcessEvents = TEXT("ShowNonTargetProcessEvents");
+
+private:
+	// The unique name of the Timing View settings.
+	// When settings are saved it will use a section named [Insights.(TimingViewName).TimingView].
+	FName TimingViewName;
+
+	/** Enabled state for the toggle options. */
+	/** Key - The Option_ for true/false toggle commands. */
+	/** Value - The enabled state. */
+	FToggleOptionsMap ToggleOptions;
+
+	/** Visibility state for the CPU Thread Groups. */
+	/** GroupName - The name of the CPU Thread Group. */
+	/** bIsVisible - The visibility state. */
+	TMap<FString, bool> CpuThreadGroups;
+};
+
+} // namespace UE::Insights
 
 /** Contains all settings for the Unreal Insights, accessible through the main manager. */
 class FInsightsSettings
@@ -42,6 +260,76 @@ public:
 	#define SET_AND_SAVE(Option, Value) { if (Option != Value) { Option = Value; SaveToConfig(); } }
 
 	//////////////////////////////////////////////////
+	// [Insights.(TimingViewName).TimingView]
+
+	UE::Insights::FTimingViewSettings& GetOrCreateTimingViewSettings(const FName& TimingViewName)
+	{
+		UE::Insights::FTimingViewSettings** Found = AllTimingViewSettings.Find(TimingViewName);
+		if (Found)
+		{
+			return **Found;
+		}
+		UE::Insights::FTimingViewSettings* NewTimingViewSettings = new UE::Insights::FTimingViewSettings(TimingViewName);
+		AllTimingViewSettings.Add(TimingViewName, NewTimingViewSettings);
+		return *NewTimingViewSettings;
+	}
+
+	UE::Insights::FTimingViewSettings& GetTimingViewSettings(const FName& TimingViewName)
+	{
+		UE::Insights::FTimingViewSettings** Found = AllTimingViewSettings.Find(TimingViewName);
+		if (Found)
+		{
+			return **Found;
+		}
+		return DefaultTimingViewSettings;
+	}
+	const UE::Insights::FTimingViewSettings& GetTimingViewSettings(const FName& TimingViewName) const
+	{
+		UE::Insights::FTimingViewSettings*const* Found = AllTimingViewSettings.Find(TimingViewName);
+		if (Found)
+		{
+			return **Found;
+		}
+		return DefaultTimingViewSettings;
+	}
+
+	void ResetTimingViewSettings(const FName& TimingViewName)
+	{
+		GetTimingViewSettings(TimingViewName).Reset();
+		SaveToConfig();
+	}
+
+	void SetAndSaveTimingViewToggleOption(const FName& TimingViewName, const TCHAR* Key, bool bNewValue)
+	{
+		UE::Insights::FTimingViewSettings& TimingViewSettings = GetTimingViewSettings(TimingViewName);
+		bool bOldValue = TimingViewSettings.IsToggleOptionEnabled(Key);
+		if (bNewValue != bOldValue)
+		{
+			TimingViewSettings.SetToggleOption(Key, bNewValue);
+			SaveToConfig();
+		}
+	}
+
+	void AddAndSaveTimingViewCpuThreadGroup(const FName& TimingViewName, const TCHAR* GroupName, bool bIsVisible)
+	{
+		UE::Insights::FTimingViewSettings& TimingViewSettings = GetTimingViewSettings(TimingViewName);
+		TimingViewSettings.AddCpuThreadGroup(GroupName, bIsVisible);
+		SaveToConfig();
+	}
+	void RemoveAndSaveTimingViewCpuThreadGroup(const FName& TimingViewName, const TCHAR* GroupName)
+	{
+		UE::Insights::FTimingViewSettings& TimingViewSettings = GetTimingViewSettings(TimingViewName);
+		TimingViewSettings.RemoveCpuThreadGroup(GroupName);
+		SaveToConfig();
+	}
+	void ResetAndSaveTimingViewCpuThreadGroups(const FName& TimingViewName)
+	{
+		UE::Insights::FTimingViewSettings& TimingViewSettings = GetTimingViewSettings(TimingViewName);
+		TimingViewSettings.ResetCpuThreadGroups();
+		SaveToConfig();
+	}
+
+	//////////////////////////////////////////////////
 	// [Insights.TimingProfiler]
 
 	double GetDefaultZoomLevel() const { return DefaultZoomLevel; }
@@ -72,32 +360,9 @@ public:
 	void SetAutoScrollMinDelay(double Delay) { AutoScrollMinDelay = Delay; }
 	void SetAndSaveAutoScrollMinDelay(double Delay) { SET_AND_SAVE(AutoScrollMinDelay, Delay); }
 
-	//////////////////////////////////////////////////
-	// [Insights.TimingProfiler.TimingView]
-
-	bool GetTimingViewShowGpuWorkTracks() const { return bTimingViewShowGpuWorkTracks; }
-	void SetTimingViewShowGpuWorkTracks(bool InValue) { bTimingViewShowGpuWorkTracks = InValue; }
-	void SetAndSaveTimingViewShowGpuWorkTracks(bool InValue) { SET_AND_SAVE(bTimingViewShowGpuWorkTracks, InValue); }
-
-	bool GetTimingViewShowGpuWorkOverlays() const { return bTimingViewShowGpuWorkOverlays; }
-	void SetTimingViewShowGpuWorkOverlays(bool InValue) { bTimingViewShowGpuWorkOverlays = InValue; }
-	void SetAndSaveTimingViewShowGpuWorkOverlays(bool InValue) { SET_AND_SAVE(bTimingViewShowGpuWorkOverlays, InValue); }
-
-	bool GetTimingViewShowGpuWorkExtendedLines() const { return bTimingViewShowGpuWorkExtendedLines; }
-	void SetTimingViewShowGpuWorkExtendedLines(bool InValue) { bTimingViewShowGpuWorkExtendedLines = InValue; }
-	void SetAndSaveTimingViewShowGpuWorkExtendedLines(bool InValue) { SET_AND_SAVE(bTimingViewShowGpuWorkExtendedLines, InValue); }
-
-	bool GetTimingViewShowGpuFencesTracks() const { return bTimingViewShowGpuFencesTracks; }
-	void SetTimingViewShowGpuFencesTracks(bool InValue) { bTimingViewShowGpuFencesTracks = InValue; }
-	void SetAndSaveTimingViewShowGpuFencesTracks(bool InValue) { SET_AND_SAVE(bTimingViewShowGpuFencesTracks, InValue); }
-
-	bool GetTimingViewShowGpuFencesExtendedLines() const { return bTimingViewShowGpuFencesExtendedLines; }
-	void SetTimingViewShowGpuFencesExtendedLines(bool InValue) { bTimingViewShowGpuFencesExtendedLines = InValue; }
-	void SetAndSaveTimingViewShowGpuFencesExtendedLines(bool InValue) { SET_AND_SAVE(bTimingViewShowGpuFencesExtendedLines, InValue); }
-
-	bool GetTimingViewShowGpuFencesRelations() const { return bTimingViewShowGpuFencesRelations; }
-	void SetTimingViewShowGpuFencesRelations(bool InValue) { bTimingViewShowGpuFencesRelations = InValue; }
-	void SetAndSaveTimingViewShowGpuFencesRelations(bool InValue) { SET_AND_SAVE(bTimingViewShowGpuFencesRelations, InValue); }
+	double GetThreadRatio() const { return ThreadsToUseRatio; }
+	void SetThreadRatio(double Ratio) { ThreadsToUseRatio = Ratio; }
+	void SetAndSaveThreadRatio(double Ratio) { SET_AND_SAVE(ThreadsToUseRatio, Ratio); }
 
 	//////////////////////////////////////////////////
 	// [Insights.TimingProfiler.FramesView]
@@ -217,24 +482,32 @@ public:
 	void SetTimersViewGroupingMode(int32 InValue) { TimersViewGroupingMode = InValue; }
 	void SetAndSaveTimersViewGroupingMode(int32 InValue) { SET_AND_SAVE(TimersViewGroupingMode, InValue); }
 
-	bool GetTimersViewShowGpuEvents() const { return bTimersViewShowGpuTimers; }
-	void SetTimersViewShowGpuEvents(bool InValue) { bTimersViewShowGpuTimers = InValue; }
-	void SetAndSaveTimersViewShowGpuEvents(bool InValue) { SET_AND_SAVE(bTimersViewShowGpuTimers, InValue); }
+	bool GetTimersViewShowGpuTimers() const { return bTimersViewShowGpuTimers; }
+	void SetTimersViewShowGpuTimers(bool InValue) { bTimersViewShowGpuTimers = InValue; }
+	void SetAndSaveTimersViewShowGpuTimers(bool InValue) { SET_AND_SAVE(bTimersViewShowGpuTimers, InValue); }
 
-	bool GetTimersViewShowVerseEvents() const { return bTimersViewShowVerseTimers; }
-	void SetTimersViewShowVerseEvents(bool InValue) { bTimersViewShowVerseTimers = InValue; }
-	void SetAndSaveTimersViewShowVerseEvents(bool InValue) { SET_AND_SAVE(bTimersViewShowVerseTimers, InValue); }
+	bool GetTimersViewShowVerseSamplingTimers() const { return bTimersViewShowVerseSamplingTimers; }
+	void SetTimersViewShowVerseSamplingTimers(bool InValue) { bTimersViewShowVerseSamplingTimers = InValue; }
+	void SetAndSaveTimersViewShowVerseSamplingTimers(bool InValue) { SET_AND_SAVE(bTimersViewShowVerseSamplingTimers, InValue); }
 
-	bool GetTimersViewShowCpuEvents() const { return bTimersViewShowCpuTimers; }
-	void SetTimersViewShowCpuEvents(bool InValue) { bTimersViewShowCpuTimers = InValue; }
-	void SetAndSaveTimersViewShowCpuEvents(bool InValue) { SET_AND_SAVE(bTimersViewShowCpuTimers, InValue); }
+	bool GetTimersViewShowCpuTimers() const { return bTimersViewShowCpuTimers; }
+	void SetTimersViewShowCpuTimers(bool InValue) { bTimersViewShowCpuTimers = InValue; }
+	void SetAndSaveTimersViewShowCpuTimers(bool InValue) { SET_AND_SAVE(bTimersViewShowCpuTimers, InValue); }
+
+	bool GetTimersViewShowCpuSamplingTimers() const { return bTimersViewShowCpuSamplingTimers; }
+	void SetTimersViewShowCpuSamplingTimers(bool InValue) { bTimersViewShowCpuSamplingTimers = InValue; }
+	void SetAndSaveTimersViewShowCpuSamplingTimers(bool InValue) { SET_AND_SAVE(bTimersViewShowCpuSamplingTimers, InValue); }
 
 	bool GetTimersViewShowZeroCountTimers() const { return bTimersViewShowZeroCountTimers; }
 	void SetTimersViewShowZeroCountTimers(bool InValue) { bTimersViewShowZeroCountTimers = InValue; }
 	void SetAndSaveTimersViewShowZeroCountTimers(bool InValue) { SET_AND_SAVE(bTimersViewShowZeroCountTimers, InValue); }
 
 	//////////////////////////////////////////////////
-	// [Insights.MemoryProfiler]
+	// [Insights]
+
+	const FString& GetSourceFilesSearchPath() const { return SourceFilesSearchPath; }
+	void SetSourceFilesSearchPath(const FString& SearchPath) { SourceFilesSearchPath = SearchPath; }
+	void SetAndSaveSourceFilesSearchPath(const FString& SearchPath) { SET_AND_SAVE(SourceFilesSearchPath, SearchPath); }
 
 	const TArray<FString>& GetSymbolSearchPaths() const { return SymbolSearchPaths; }
 	void SetSymbolSearchPaths(const TArray<FString>& SearchPaths) { SymbolSearchPaths = SearchPaths; }
@@ -256,6 +529,15 @@ private:
 
 	/** Settings filename ini. */
 	FString SettingsIni;
+
+	//////////////////////////////////////////////////
+	// [Insights.(TimingViewName).TimingView]
+
+	/** Settings for each registered Timing View instance. */
+	TMap<FName, UE::Insights::FTimingViewSettings*> AllTimingViewSettings;
+
+	/** The default settings for a Timing View. */
+	inline static UE::Insights::FTimingViewSettings DefaultTimingViewSettings = { };
 
 	//////////////////////////////////////////////////
 	// [Insights.TimingProfiler]
@@ -285,26 +567,8 @@ private:
 	/** Minimum time between two auto-scroll updates, in [seconds]. */
 	double AutoScrollMinDelay = 0.3; // [seconds]
 
-	//////////////////////////////////////////////////
-	// [Insights.TimingProfiler.TimingView]
-
-	/** Toggles visibility for GPU work header tracks. */
-	bool bTimingViewShowGpuWorkTracks = true;
-
-	/** Extends the visualization of GPU work events over the GPU timing tracks. */
-	bool bTimingViewShowGpuWorkOverlays = true;
-
-	/** Shows/hides the extended vertical lines at the edges of each GPU work event. */
-	bool bTimingViewShowGpuWorkExtendedLines = true;
-
-	/** Shows/hides the gpu fences child track. */
-	bool bTimingViewShowGpuFencesTracks = true;
-
-	/** Shows/hides the extended vertical lines at the location of gpu fences. */
-	bool bTimingViewShowGpuFencesExtendedLines = true;
-
-	/** If enabled, relations between Signal and Wait fences will be displayed when selecting a Timing Event in a Gpu Queue Track. */
-	bool bTimingViewShowGpuFencesRelations = true;
+	/** The ratio of available threads to use when performing per-frame aggregations. */
+	double ThreadsToUseRatio = 0.75;
 
 	//////////////////////////////////////////////////
 	// [Insights.TimingProfiler.FramesView]
@@ -380,20 +644,26 @@ private:
 	/** The grouping mode for the timers panel. */
 	int32 TimersViewGroupingMode = 3; // ByType
 
-	/** If enabled, GPU timers will be displayed in the Timing View. */
+	/** If enabled, GPU Scope timers will be displayed in the Timing View. */
 	bool bTimersViewShowGpuTimers = true;
 
-	/** If enabled, Verse timers will be displayed in the Timing View. */
-	bool bTimersViewShowVerseTimers = true;
+	/** If enabled, Verse Sampling timers will be displayed in the Timing View. */
+	bool bTimersViewShowVerseSamplingTimers = true;
 
-	/** If enabled, CPU timers will be displayed in the Timing View. */
+	/** If enabled, CPU Scope timers will be displayed in the Timing View. */
 	bool bTimersViewShowCpuTimers = true;
+
+	/** If enabled, CPU Sampling timers will be displayed in the Timing View. */
+	bool bTimersViewShowCpuSamplingTimers = true;
 
 	/** If enabled, timers with no instances in the selected interval will still be displayed in the Timers View. */
 	bool bTimersViewShowZeroCountTimers = true;
 
 	//////////////////////////////////////////////////
-	// [Insights.MemoryProfiler]
+	// [Insights]
+
+	/** Search path for the open source files feature. */
+	FString SourceFilesSearchPath;
 
 	/** List of search paths to look for symbol files */
 	TArray<FString> SymbolSearchPaths;

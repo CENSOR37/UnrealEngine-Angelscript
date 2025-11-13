@@ -54,6 +54,7 @@ static void LogIOSBackgroundDownloadMessage(NSString* Message)
 @property (nonatomic, retain) NSMutableArray<__kindof NSURL*>* URLs;
 @property (nonatomic, retain) NSMutableArray<__kindof NSNumber*>* RetryCountPerURL;
 @property (nonatomic) uint64 ExpectedResultSize;
+@property (nonatomic) uint64 ExpectedResultSizeFromHeadRequest;
 
 // assumes all URL's have same content path but different domain
 + (FBackgroundNSURLSessionDownloadTaskData* _Nonnull)TaskDataWithURLs:(NSArray<__kindof NSURL*>*)URLs WithRetryCount:(NSInteger)RetryCount WithExpectedResultSize:(uint64)ExpectedResultSize;
@@ -77,6 +78,7 @@ NSString* const SerializationKeyCDNs = @"c";
 NSString* const SerializationKeyPath = @"p";
 NSString* const SerializationKeyRetryCountPerURL = @"r";
 NSString* const SerializationKeyExpectedResultSize = @"s";
+NSString* const SerializationKeyExpectedResultSizeFromHeaderRequest = @"h";
 
 + (FBackgroundNSURLSessionDownloadTaskData* _Nonnull)TaskDataWithURLs:(NSArray<__kindof NSURL*>*)URLs WithRetryCount:(NSInteger)RetryCount WithExpectedResultSize:(uint64)ExpectedResultSize
 {
@@ -119,10 +121,11 @@ NSString* const SerializationKeyExpectedResultSize = @"s";
 	NSString* Path = [Dict valueForKey:SerializationKeyPath];
 	NSArray<__kindof NSNumber*>* RetryCountPerURL = [Dict valueForKey:SerializationKeyRetryCountPerURL];
 	NSNumber* ExpectedResultSize = [Dict valueForKey:SerializationKeyExpectedResultSize]; // can be nil
+	NSNumber* ExpectedResultSizeFromHeadRequest = [Dict valueForKey:SerializationKeyExpectedResultSizeFromHeaderRequest];
 
 	if (Error != nil || Version == nil || Version.intValue != 1 || CDNs == nil || Path == nil || RetryCountPerURL == nil)
 	{
-		UE_DNLD_LOG(@"Failed to deserialize task state '%@' due to '%@', %u, %u, %u, %u, %u, %u",
+		UE_DNLD_LOG(@"Failed to deserialize task state '%@' due to '%@', %u, %u, %u, %u, %u, %u, %u",
 			SerializedData,
 			Error != nil ? Error.localizedDescription : @"",
 			Version == nil ? 1 : 0,
@@ -130,7 +133,8 @@ NSString* const SerializationKeyExpectedResultSize = @"s";
 			CDNs == nil ? 1 : 0,
 			Path == nil ? 1 : 0,
 			RetryCountPerURL == nil ? 1 : 0,
-			ExpectedResultSize == nil ? 1 : 0
+			ExpectedResultSize == nil ? 1 : 0,
+			ExpectedResultSizeFromHeadRequest == nil ? 1 : 0
 		);
 		[Data release];
 		return nil;
@@ -145,6 +149,7 @@ NSString* const SerializationKeyExpectedResultSize = @"s";
 	NSAssert(Data.URLs.count > 0, @"URLs should be non empty");
 	NSAssert(Data.URLs.count == Data.RetryCountPerURL.count, @"URLs and RetryCountPerURL arrays should have same size");
 	Data.ExpectedResultSize = ExpectedResultSize != nil ? ExpectedResultSize.unsignedLongLongValue : 0;
+	Data.ExpectedResultSizeFromHeadRequest = ExpectedResultSizeFromHeadRequest != nil ? ExpectedResultSizeFromHeadRequest.unsignedLongLongValue : 0;
 
 	return [Data autorelease];
 }
@@ -161,16 +166,20 @@ NSString* const SerializationKeyExpectedResultSize = @"s";
 	NSMutableDictionary* Dict = [NSMutableDictionary dictionaryWithCapacity:4];
 
 	NSString* Path = [[self.URLs firstObject] path];
+	NSString* Query = [[self.URLs firstObject] query];
+	if (Query && Query.length > 0)
+	{
+		Path = [[Path stringByAppendingString:@"?"] stringByAppendingString:Query];
+	}
 
+	// Decompose URL's that we assume to always have the same path+query into just a path(with query attached if present),
+	// and all the different CDN's. This reduces the total data stored in the session.
 	NSMutableArray<__kindof NSString*>* CDNs = [NSMutableArray arrayWithCapacity:self.URLs.count];
 	for (NSURL* URL in self.URLs)
 	{
 		NSString* URLString = URL.absoluteString;
-		if (![URLString hasSuffix:Path])
-		{
-			UE_DNLD_LOG(@"Expected all URLs have same path but got '%@' when expected path '%@'", URLString, Path);
-			continue;
-		}
+		checkf([URLString hasSuffix:Path], TEXT("Expected all URLs have same path(+query), but have %s vs %s"), UTF8_TO_TCHAR([Path UTF8String]), UTF8_TO_TCHAR([URLString UTF8String]));
+
 		NSString* Domain = [[URLString componentsSeparatedByString:URL.path] firstObject];
 		[CDNs addObject:Domain];
 	}
@@ -182,6 +191,10 @@ NSString* const SerializationKeyExpectedResultSize = @"s";
 	if (self.ExpectedResultSize != 0)
 	{
 		[Dict setValue:[NSNumber numberWithUnsignedLongLong:self.ExpectedResultSize] forKey:SerializationKeyExpectedResultSize];
+	}
+	if (self.ExpectedResultSizeFromHeadRequest != 0)
+	{
+		[Dict setValue:[NSNumber numberWithUnsignedLongLong:self.ExpectedResultSizeFromHeadRequest] forKey:SerializationKeyExpectedResultSizeFromHeaderRequest];
 	}
 
 	NSError* Error = nil;
@@ -373,6 +386,7 @@ enum class EBackgroundNSURLCDNInfoResponse : uint32 // Beware these constants de
 @implementation FBackgroundNSURLSession
 {
 	NSURLSession* _Session;
+	NSURLSession* _HeadRequestSession;		// Used by CDN reordering and HEAD request for expected size
 	NSMutableDictionary<__kindof NSNumber*, __kindof NSURLSessionDownloadTask*>* _AllDownloads;
 	NSUInteger _NextDownloadId;
 	std::promise<void> _AllDownloadsPromise;
@@ -382,7 +396,7 @@ enum class EBackgroundNSURLCDNInfoResponse : uint32 // Beware these constants de
 	BackgroundHttpFileHashHelperPtr _HelperPtr;
 	int32 _MaximumConnectionsPerHost;
 	int32 _RetryResumeDataLimit;
-	int32 _CDNReorderingTimeout;
+	int32 _HeadRequestTimeout;
 	bool _bCDNReorderByPingTime;
 	double _CheckForForegroundStaleDownloadsWithInterval;
 	double _ForegroundStaleDownloadTimeout;
@@ -401,6 +415,7 @@ NSProgressUserInfoKey const NSProgressDownloadResultTempFilePath = @"com.epicgam
 static constexpr NSInteger HTTPStatusCodeSuccessCreated = 201;
 static constexpr NSInteger HTTPStatusCodeErrorBadRequest = 400;
 static constexpr NSInteger HTTPStatusCodeErrorServer = 500;
+static constexpr NSInteger TypicalSizeForDownloadResponseHeader = 400; // bytes
 
 + (FBackgroundNSURLSession*)Shared
 {
@@ -434,13 +449,13 @@ static constexpr NSInteger HTTPStatusCodeErrorServer = 500;
 - (void)Initialize
 {
 	bool bUseForegroundSession = false;
-	bool bDiscretionary = false;
+	bool bDiscretionary = true;	// Let iOS schedule background downloads, now that we have the expected sizes filled in
 	bool bShouldSendLaunchEvents = true;
 	_MaximumConnectionsPerHost = 6;
 	double TimeoutIntervalForRequest = 120.0; // Note, ignored in background sessions (if bUseForegroundSession is false).
 	double TimeoutIntervalForResource = 60.0 * 60.0;
 	_RetryResumeDataLimit = 3;
-	_CDNReorderingTimeout = 400;
+	_HeadRequestTimeout = 400;
 	_bCDNReorderByPingTime = false;
 	_CheckForForegroundStaleDownloadsWithInterval = 1.0; // how often to check for stale downloads, <=0.0 to disable
 	_ForegroundStaleDownloadTimeout = 30.0; // If download hasn't received any bytes for this duration, cancel and retry if possible
@@ -453,7 +468,7 @@ static constexpr NSInteger HTTPStatusCodeErrorServer = 500;
 	GConfig->GetDouble(TEXT("BackgroundHttp.iOSSettings"), TEXT("BackgroundReceiveTimeout"), TimeoutIntervalForRequest, GEngineIni);
 	GConfig->GetDouble(TEXT("BackgroundHttp.iOSSettings"), TEXT("BackgroundHttpResourceTimeout"), TimeoutIntervalForResource, GEngineIni);
 	GConfig->GetInt(TEXT("BackgroundHttp.iOSSettings"), TEXT("RetryResumeDataLimit"), _RetryResumeDataLimit, GEngineIni);
-	GConfig->GetInt(TEXT("BackgroundHttp.iOSSettings"), TEXT("CDNReorderingTimeout"), _CDNReorderingTimeout, GEngineIni);
+	GConfig->GetInt(TEXT("BackgroundHttp.iOSSettings"), TEXT("CDNReorderingTimeout"), _HeadRequestTimeout, GEngineIni);
 	GConfig->GetBool(TEXT("BackgroundHttp.iOSSettings"), TEXT("bCDNReorderByPingTime"), _bCDNReorderByPingTime, GEngineIni);
 	GConfig->GetDouble(TEXT("BackgroundHttp.iOSSettings"), TEXT("CheckForForegroundStaleDownloadsWithInterval"), _CheckForForegroundStaleDownloadsWithInterval, GEngineIni);
 	GConfig->GetDouble(TEXT("BackgroundHttp.iOSSettings"), TEXT("ForegroundStaleDownloadTimeout"), _ForegroundStaleDownloadTimeout, GEngineIni);
@@ -466,7 +481,7 @@ static constexpr NSInteger HTTPStatusCodeErrorServer = 500;
 	UE_DNLD_LOG(@"TimeoutIntervalForRequest=%f", TimeoutIntervalForRequest);
 	UE_DNLD_LOG(@"TimeoutIntervalForResource=%f", TimeoutIntervalForResource);
 	UE_DNLD_LOG(@"RetryResumeDataLimit=%i", _RetryResumeDataLimit);
-	UE_DNLD_LOG(@"CDNReorderingTimeout=%i", _CDNReorderingTimeout);
+	UE_DNLD_LOG(@"HeadRequestTimeout=%i", _HeadRequestTimeout);
 	UE_DNLD_LOG(@"CDNReorderByPingTime=%u", _bCDNReorderByPingTime ? 1 : 0);
 	UE_DNLD_LOG(@"CheckForForegroundStaleDownloadsWithInterval=%f", _CheckForForegroundStaleDownloadsWithInterval);
 	UE_DNLD_LOG(@"ForegroundStaleDownloadTimeout=%f", _ForegroundStaleDownloadTimeout);
@@ -496,11 +511,16 @@ static constexpr NSInteger HTTPStatusCodeErrorServer = 500;
 
 	// Set session to allow cellular and instead control this on NSMutableURLRequest level because this value cannot be changed after session is created.
 	Configuration.allowsCellularAccess = YES;
+	Configuration.allowsExpensiveNetworkAccess = YES;
+	Configuration.allowsConstrainedNetworkAccess = YES;
 
 	Configuration.networkServiceType = bUseForegroundSession ? NSURLNetworkServiceTypeDefault : NSURLNetworkServiceTypeBackground;
 
-	// TODO Is this any use for us? Needs entitlement.
-	//Configuration.multipathServiceType = NSURLSessionMultipathServiceTypeAggregate;
+	// this api is not available on any other Apple platform other than iOS
+	// as this file is compiled for tvOS as well, we need the #if !PLATFORM_TVOS
+#if !PLATFORM_TVOS
+	Configuration.multipathServiceType = NSURLSessionMultipathServiceTypeAggregate;
+#endif // !PLATFORM_TVOS
 
 	Configuration.HTTPMaximumConnectionsPerHost = _MaximumConnectionsPerHost;
 
@@ -543,6 +563,17 @@ static constexpr NSInteger HTTPStatusCodeErrorServer = 500;
 
 		_AllDownloadsPromise.set_value();
 	}];
+	
+	Configuration = [NSURLSessionConfiguration ephemeralSessionConfiguration];	// doesn’t store caches, credential stores, or any session-related data to disk
+	Configuration.discretionary = NO;
+	// Don't go over cellular here, during first download attempt we would try to over non-cellular connections first.
+	// Hence it makes more sense to prioritize CDN's that are reachable via non-cellular connections.
+	Configuration.allowsCellularAccess = NO;
+	Configuration.networkServiceType = NSURLNetworkServiceTypeResponsiveData;
+	Configuration.timeoutIntervalForRequest = (double)_HeadRequestTimeout / 1000 ;
+	Configuration.timeoutIntervalForResource = (double)_HeadRequestTimeout / 1000;
+	Configuration.HTTPMaximumConnectionsPerHost = _MaximumConnectionsPerHost;
+	_HeadRequestSession = [[NSURLSession sessionWithConfiguration:Configuration] retain];
 
 	const FString& DirectoryPath = FBackgroundHttpFileHashHelper::GetTemporaryRootPath();
 	if (ensureAlwaysMsgf(!DirectoryPath.IsEmpty(), TEXT("Invalid FBackgroundHttpFileHashHelper::GetTemporaryRootPath()")))
@@ -567,6 +598,9 @@ static constexpr NSInteger HTTPStatusCodeErrorServer = 500;
 {
 	[_Session release];
 	_Session = nil;
+	
+	[_HeadRequestSession release];
+	_HeadRequestSession = nil;
 
 	[_AllDownloads release];
 	_AllDownloads = nil;
@@ -630,7 +664,7 @@ static constexpr NSInteger HTTPStatusCodeErrorServer = 500;
 
 - (NSMutableArray<__kindof NSURL*>*)ReorderCDNsByReachability:(NSMutableArray<__kindof NSURL*>*)URLs
 {
-	if (_CDNReorderingTimeout == 0 || [URLs count] == 0)
+	if (_HeadRequestTimeout == 0 || [URLs count] == 0)
 	{
 		return URLs;
 	}
@@ -640,22 +674,7 @@ static constexpr NSInteger HTTPStatusCodeErrorServer = 500;
 		if ([_CDNInfo count] == 0)
 		{
 			UE_DNLD_LOG(@"Starting to check for CDN reachability");
-
-			const double CDNReorderingTimeoutInSeconds = (double)_CDNReorderingTimeout / 1000;
-
-			// Creating a temporary foreground NSURLSession for pinging CDN's
-			NSURLSessionConfiguration* Configuration = [NSURLSessionConfiguration defaultSessionConfiguration];
-			Configuration.discretionary = NO;
-			// Don't go over cellular here, during first download attempt we would try to over non-cellular connections first.
-			// Hence it makes more sense to prioritize CDN's that are reachable via non-cellular connections.
-			Configuration.allowsCellularAccess = NO;
-			Configuration.networkServiceType = NSURLNetworkServiceTypeResponsiveData;
-			Configuration.timeoutIntervalForRequest = CDNReorderingTimeoutInSeconds;
-			Configuration.timeoutIntervalForResource = CDNReorderingTimeoutInSeconds;
-			Configuration.HTTPMaximumConnectionsPerHost = _MaximumConnectionsPerHost;
-
-			NSURLSession* Session = [NSURLSession sessionWithConfiguration:Configuration];
-
+			
 			std::shared_ptr<std::atomic<int32>> PendingTasks = std::make_shared<std::atomic<int32>>();
 			std::shared_ptr<std::promise<void>> PendingTasksFinished = std::make_shared<std::promise<void>>();
 			std::shared_ptr<std::atomic<bool>> WaitingForTasksCompletionHandlers = std::make_shared<std::atomic<bool>>(true);
@@ -673,7 +692,7 @@ static constexpr NSInteger HTTPStatusCodeErrorServer = 500;
 				UE_DNLD_LOG(@"Create data task for '%@'", Request.URL.absoluteString);
 
 				// Note, completion handler might be invoked after end of this method.
-				NSURLSessionDataTask* Task = [Session dataTaskWithRequest:Request completionHandler:^(NSData* _Nullable Data, NSURLResponse* _Nullable Response, NSError* _Nullable Error)
+				NSURLSessionDataTask* Task = [_HeadRequestSession dataTaskWithRequest:Request completionHandler:^(NSData* _Nullable Data, NSURLResponse* _Nullable Response, NSError* _Nullable Error)
 				{
 					// The delegate can be invoked from other thread way past invalidateAndCancel,
 					// we cannot modify _CDNInfo without synchronization.
@@ -730,11 +749,11 @@ static constexpr NSInteger HTTPStatusCodeErrorServer = 500;
 				[Task resume];
 			}
 
-			PendingTasksFinished->get_future().wait_for(std::chrono::milliseconds(_CDNReorderingTimeout));
+			PendingTasksFinished->get_future().wait_for(std::chrono::milliseconds(_HeadRequestTimeout));
 			UE_DNLD_LOG(@"Finished waiting for CDN reachability");
 
 			WaitingForTasksCompletionHandlers->store(false);
-			[Session invalidateAndCancel];
+			[_HeadRequestSession resetWithCompletionHandler:^{}];
 
 			for (NSUInteger URLIndex = 0; URLIndex < [URLs count]; URLIndex++)
 			{
@@ -829,10 +848,24 @@ static constexpr NSInteger HTTPStatusCodeErrorServer = 500;
 {
 	NSMutableURLRequest* URLRequest = [NSMutableURLRequest requestWithURL:URL];
 	URLRequest.allowsCellularAccess = self.AllowCellular;
+	URLRequest.allowsConstrainedNetworkAccess = self.AllowCellular;
+	URLRequest.allowsExpensiveNetworkAccess = self.AllowCellular;
 
 	NSURLSessionDownloadTask* Task = [_Session downloadTaskWithRequest:URLRequest];
 	[Task setPriority:Priority];
 	[Task setTaskDescription:[TaskData ToSerializedString]];
+	if (TaskData.ExpectedResultSizeFromHeadRequest > 0)
+	{
+		if (TaskData.ExpectedResultSizeFromHeadRequest != TaskData.ExpectedResultSize)
+		{
+			UE_DNLD_LOG(@"Mismatch expectedSize from '%@' between HEAD request %llu and config %llu", URL.absoluteString, TaskData.ExpectedResultSizeFromHeadRequest, TaskData.ExpectedResultSize);
+		}
+		[Task setCountOfBytesClientExpectsToReceive:TaskData.ExpectedResultSizeFromHeadRequest + TypicalSizeForDownloadResponseHeader];
+	}
+	else
+	{
+		[Task setCountOfBytesClientExpectsToReceive:TaskData.ExpectedResultSize + TypicalSizeForDownloadResponseHeader];
+	}
 
 	UE_DNLD_LOG(@"CreateDownloadForURL '%@' with taskIdentifier %lu", Task.taskDescription, Task.taskIdentifier);
 	return Task;
@@ -868,10 +901,11 @@ static constexpr NSInteger HTTPStatusCodeErrorServer = 500;
 		if (AssetPath == nil)
 		{
 			AssetPath = URLValue.path;
-		}
-		if (![URLValue.absoluteString hasSuffix:AssetPath])
-		{
-			UE_DNLD_LOG(@"Expected all URLs have same path but got '%@' when expected path '%@'", URLString, AssetPath);
+			NSString* Query = URLValue.query;
+			if (Query != nil)
+			{
+				AssetPath = [[AssetPath stringByAppendingString:@"?"] stringByAppendingString:Query];
+			}
 		}
 		[URLs addObject:URLValue];
 	}
@@ -916,9 +950,49 @@ static constexpr NSInteger HTTPStatusCodeErrorServer = 500;
 	}
 
 	NSURL* URL = [TaskData GetFirstURL];
-	NSURLSessionDownloadTask* Task = [self CreateDownloadForURL:URL WithPriority:Priority WithTaskData:TaskData];
-	const NSUInteger DownloadId = [self EnsureTaskIsTracked:Task];
-	[Task resume];
+	
+	NSURLSessionDownloadTask* DownloadTask = [self CreateDownloadForURL:URL WithPriority:Priority WithTaskData:TaskData];
+	const NSUInteger DownloadId = [self EnsureTaskIsTracked:DownloadTask];
+	
+	// Do not start the Download yet, use HEAD request to get more accurate expected size first, also may trigger CDN cache fetching
+	NSMutableURLRequest* Request = [NSMutableURLRequest requestWithURL:URL];
+	[Request setHTTPMethod:@"HEAD"];
+
+	UE_DNLD_LOG(@"Create HEAD request for '%@'", Request.URL.absoluteString);
+
+	NSURLSessionDataTask* HeadRequestTask = [_HeadRequestSession dataTaskWithRequest:Request completionHandler:^(NSData* _Nullable Data, NSURLResponse* _Nullable Response, NSError* _Nullable Error)
+	{
+		if (Response != nil && [Response isKindOfClass:[NSHTTPURLResponse class]])
+		{
+			NSHTTPURLResponse* HTTPResponse = (NSHTTPURLResponse*)Response;
+			[TaskData setExpectedResultSizeFromHeadRequest: (NSUInteger)[[HTTPResponse valueForHTTPHeaderField:@"Content-Length"] integerValue]];
+			UE_DNLD_LOG(@"Finished HEAD request for '%@' (host '%@') with status code %li and Content-Length %llu", Request.URL.absoluteString, Request.URL.host, HTTPResponse.statusCode, TaskData.ExpectedResultSizeFromHeadRequest);
+		}
+		else
+		{
+			UE_DNLD_LOG(@"Finished HEAD request for '%@' with error '%@' %i", Request.URL.absoluteString, (Error != nil ? Error.localizedDescription : @"nil"), (Error != nil ? (int32)Error.code : 0));
+		}
+		[DownloadTask setTaskDescription:[TaskData ToSerializedString]];
+		
+		if (TaskData.ExpectedResultSizeFromHeadRequest > 0)
+		{
+			if (TaskData.ExpectedResultSizeFromHeadRequest != TaskData.ExpectedResultSize)
+			{
+				UE_DNLD_LOG(@"Mismatch expectedSize from '%@' between HEAD request %llu and config %llu", URL.absoluteString, TaskData.ExpectedResultSizeFromHeadRequest, TaskData.ExpectedResultSize);
+			}
+			[DownloadTask setCountOfBytesClientExpectsToReceive:TaskData.ExpectedResultSizeFromHeadRequest + TypicalSizeForDownloadResponseHeader];
+		}
+		else
+		{
+			UE_DNLD_LOG(@"ExpectedSize from HEAD request is missing for '%@', using size from DownloadConfig %llu", URL.absoluteString, TaskData.ExpectedResultSize);
+			[DownloadTask setCountOfBytesClientExpectsToReceive:TaskData.ExpectedResultSize + TypicalSizeForDownloadResponseHeader];
+		}
+		
+		[DownloadTask resume];
+	}];
+	
+	[HeadRequestTask setPriority:NSURLSessionTaskPriorityHigh];
+	[HeadRequestTask resume];
 
 	return DownloadId;
 }
@@ -1026,24 +1100,33 @@ static constexpr NSInteger HTTPStatusCodeErrorServer = 500;
 #if !UE_BUILD_SHIPPING
             UE_DNLD_LOG(@"Response Duration: %f seconds", responseDuration);
 #endif
-
 			// Calculate and log download speed
-            if (responseDuration > 0 && metric.countOfResponseBodyBytesReceived > 0) {
-				
-				FBackgroundURLSessionHandler::OnDownloadMetrics.Broadcast((uint64)task.taskIdentifier, (int32)metric.countOfResponseBodyBytesReceived, (float)responseDuration);
+            if (responseDuration > 0 && metric.countOfResponseBodyBytesReceived > 0) 
+			{
+				FBackgroundHttpRequestMetricsExtended MetricsExtended;
+
+				MetricsExtended.TotalBytesDownloaded = (int32)metric.countOfResponseBodyBytesReceived;
+				MetricsExtended.DownloadDuration = (float)responseDuration;
+				MetricsExtended.FetchStartTimeUTC = FDateTime::FromUnixTimestampDecimal([metric.requestStartDate timeIntervalSince1970]);
+				MetricsExtended.FetchEndTimeUTC = FDateTime::FromUnixTimestampDecimal([metric.responseEndDate timeIntervalSince1970]);
+
+				FBackgroundURLSessionHandler::OnDownloadMetricsExtended.Broadcast((uint64)task.taskIdentifier, MetricsExtended);
 				
 #if !UE_BUILD_SHIPPING
 				// bytes per second
 				double downloadSpeed = (double)metric.countOfResponseBodyBytesReceived / responseDuration;
 				NSString *formattedSpeed = [self formattedSpeed:downloadSpeed];
 				UE_DNLD_LOG(@"Download Speed: %@", formattedSpeed);
-            } else {
+            } 
+			else 
+			{
                 UE_DNLD_LOG(@"Download Speed: Not Available");
 #endif
             }
         }
 #if !UE_BUILD_SHIPPING
-		else {
+		else 
+		{
             UE_DNLD_LOG(@"Response Duration: Not Available");
         }
 #endif
@@ -1427,14 +1510,15 @@ static constexpr NSInteger HTTPStatusCodeErrorServer = 500;
 {
 	UE_DNLD_LOG(@"URLSessionDidFinishEventsForBackgroundURLSession");
 
-	IOSAppDelegate* AppDelegate = [IOSAppDelegate GetDelegate];
-	if (AppDelegate == nullptr || AppDelegate.BackgroundSessionEventCompleteDelegate == nil)
+	NSString* Id = Session.configuration.identifier;
+
+	if ([FBackgroundURLSessionHandler::BackgroundSessionEventCompleteDelegateMap objectForKey:Id] == nil)
 	{
 		return;
 	}
 	
-	void(^CompletionHandler)() = [AppDelegate.BackgroundSessionEventCompleteDelegate retain];
-	AppDelegate.BackgroundSessionEventCompleteDelegate = nil;
+	void(^CompletionHandler)() = [[FBackgroundURLSessionHandler::BackgroundSessionEventCompleteDelegateMap objectForKey:Id] retain];
+	[FBackgroundURLSessionHandler::BackgroundSessionEventCompleteDelegateMap removeObjectForKey:Id];
 
 	// Completion handler has to be invoked on the main thread.
 	[[NSOperationQueue mainQueue] addOperationWithBlock:^
@@ -1643,9 +1727,11 @@ static constexpr NSInteger HTTPStatusCodeErrorServer = 500;
 const uint64 FBackgroundURLSessionHandler::InvalidDownloadId = [FBackgroundNSURLSession GetInvalidDownloadId];
 
 FBackgroundURLSessionHandler::FOnDownloadCompleted FBackgroundURLSessionHandler::OnDownloadCompleted;
-FBackgroundURLSessionHandler::FOnDownloadMetrics FBackgroundURLSessionHandler::OnDownloadMetrics;
+FBackgroundURLSessionHandler::FOnDownloadMetricsExtended FBackgroundURLSessionHandler::OnDownloadMetricsExtended;
 
 FBackgroundURLSessionHandler::FOnDownloadsCompletedWhileAppWasNotRunning FBackgroundURLSessionHandler::OnDownloadsCompletedWhileAppWasNotRunning;
+
+NSMutableDictionary<NSString*,void(^)()>* FBackgroundURLSessionHandler::BackgroundSessionEventCompleteDelegateMap = [[NSMutableDictionary alloc] init];
 
 void FBackgroundURLSessionHandler::AllowCellular(bool bAllow)
 {
@@ -1786,9 +1872,9 @@ void FBackgroundURLSessionHandler::SaveBackgroundHttpFileHashHelperState()
 	}
 }
 
-TArray<FString> FBackgroundURLSessionHandler::GetCDNOrderArray()
+TArray<TTuple<FString, uint32, FString>> FBackgroundURLSessionHandler::GetCDNAnalyticsData()
 {
-	TArray<FString> Result;
+	TArray<TTuple<FString, uint32, FString>> Result;
 
 	@autoreleasepool
 	{
@@ -1796,7 +1882,20 @@ TArray<FString> FBackgroundURLSessionHandler::GetCDNOrderArray()
 
 		for (FBackgroundNSURLCDNInfo* Info in CDNInfo)
 		{
-			Result.Add(FString(Info.CDNAbsoluteURL));
+			FString StatusString;
+			switch (Info.Response) {
+				case EBackgroundNSURLCDNInfoResponse::Ok:
+					StatusString = TEXT("OK");
+					break;
+				case EBackgroundNSURLCDNInfoResponse::Timeout:
+					StatusString = TEXT("Timeout");
+					break;
+				case EBackgroundNSURLCDNInfoResponse::Error:
+				default:
+					StatusString = TEXT("Error");
+					break;
+			}
+			Result.Emplace(TTuple<FString, uint32, FString>(Info.CDNAbsoluteURL, (uint32)(Info.ResponseTime * MSEC_PER_SEC), StatusString));
 		}
 	}
 

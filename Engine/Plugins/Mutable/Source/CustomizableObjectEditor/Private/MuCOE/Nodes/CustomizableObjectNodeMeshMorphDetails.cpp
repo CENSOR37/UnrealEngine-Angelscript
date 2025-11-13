@@ -54,13 +54,17 @@ void FCustomizableObjectNodeMeshMorphDetails::CustomizeDetails( IDetailLayoutBui
 		if ( BaseSourcePin )
 		{
 			USkeletalMesh* SkeletalMesh = nullptr;
-			if ( const UCustomizableObjectNodeSkeletalMesh* TypedNodeSkeletalMesh = Cast<UCustomizableObjectNodeSkeletalMesh>(BaseSourcePin->GetOwningNode()) )
+			if (const ICustomizableObjectNodeMeshInterface* TypedNodeSkeletalMesh = Cast<ICustomizableObjectNodeMeshInterface>(BaseSourcePin->GetOwningNode()) )
 			{
-				SkeletalMesh = MutablePrivate::LoadObject(TypedNodeSkeletalMesh->SkeletalMesh);
+				SkeletalMesh = Cast<USkeletalMesh>(UE::Mutable::Private::LoadObject(TypedNodeSkeletalMesh->GetMesh()));
 			}
 			else if (const UCustomizableObjectNodeTable* TypedNodeTable = Cast<UCustomizableObjectNodeTable>(BaseSourcePin->GetOwningNode()))
 			{
 				SkeletalMesh = TypedNodeTable->GetColumnDefaultAssetByType<USkeletalMesh>(BaseSourcePin);
+			}
+			else
+			{
+				unimplemented();
 			}
 
 			if (SkeletalMesh)
@@ -140,7 +144,7 @@ void FCustomizableObjectNodeMeshMorphDetails::OnMorphTargetComboBoxSelectionChan
 
 bool FCustomizableObjectNodeMeshMorphDetails::IsMorphNameSelectorWidgetEnabled() const
 {
-	// Disabled if there is a string node linked to the "Required Tags" pin.
+	// Disabled if there is a string node linked to the "Target Tags" pin.
 	return !(Node->MorphTargetNamePin() && FollowInputPin(*Node->MorphTargetNamePin()));
 }
 

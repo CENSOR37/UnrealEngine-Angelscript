@@ -74,6 +74,20 @@ private:
 	FPCGContext* Context = nullptr;
 };
 
+/**
+ * Blueprint specific FPCGContext handle.
+ *
+ * This handle is safe to copy and pass around in BP.
+ * Prior API was using FPCGContext struct references. BP struct by reference can do actual copies causing issues specifically with multi-threaded access of FPCGContext.
+ */
+USTRUCT(BlueprintType)
+struct FPCGBlueprintContextHandle
+{
+	GENERATED_BODY()
+
+	TWeakPtr<FPCGContextHandle> Handle;
+};
+
 USTRUCT(BlueprintType)
 struct FPCGContext
 {
@@ -142,7 +156,8 @@ UE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	UE_API void OverrideSettings();
 
 	// Returns true if the given property has been overriden
-	UE_API bool IsValueOverriden(const FName PropertyName);
+	UE_API bool IsValueOverriden(const FName PropertyName) const;
+	UE_API bool IsValueOverriden(const TArrayView<const FName>& PropertyNameChain) const;
 
 	// Return the seed, possibly overriden by params, and combined with the source component (if any).
 	UE_API int GetSeed() const;
@@ -195,6 +210,9 @@ UE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** True if any issues were logged during last execution. */
 	UE_API bool HasVisualLogs() const;
+
+	/** Whether the graph for the current frame in the execution stack is selected for debugging in the graph editor. */
+	UE_API bool IsExecutingGraphInspected() const;
 #endif // WITH_EDITOR
 
 	/** Gathers references to objects to prevent them from being garbage collected. Extend resources to be collected with AddExtractStructReferencedObjects. */

@@ -12,6 +12,7 @@
 #include "Misc/Paths.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/ConfigContext.h"
+#include "Misc/ConfigUtilities.h"
 #include "Misc/ScopedSlowTask.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/App.h"
@@ -61,7 +62,7 @@ void CheckForDeprecatedPlugin(FPlugin& Plugin)
 		UE_LOG(LogPluginManager, Display, TEXT("The Plugin %s has been marked deprecated for %s and will be removed soon. Please update your dependencies."), *Plugin.GetName(), *DeprecatedEngineVersion);
 	}
 }
-	
+
 TArray<FString> GetPluginPathsByEnv( const TCHAR* EnvVariable )
 {
 	TArray<FString> AdditionalPaths;
@@ -147,20 +148,20 @@ namespace PluginSystemDefs
 	}
 }
 
-/** 
- * Set of simple (ideally inlinable) helper methods intended to obscure how 
+/**
+ * Set of simple (ideally inlinable) helper methods intended to obscure how
  * `FDiscoveredPluginMap` is implemented (so that we can more easily change out it's type as needed).
- * 
- * Also dictates how we separate the one "offered"  plugin out from other versions of the same plugin 
+ *
+ * Also dictates how we separate the one "offered"  plugin out from other versions of the same plugin
  * (see DiscoveredPluginMapUtils::EInsertionType).
  */
 namespace DiscoveredPluginMapUtils
 {
 	using FDiscoveredPluginMap = TMap<FString, TArray<TSharedRef<FPlugin>>>; // intended to match FPluginManager::FDiscoveredPluginMap
 
-	/** 
+	/**
 	 * Given how UE is currently structured, we can only load/enable/display one plugin for any given name.
-	 * This enum is used to distinctualize how a plugin is handled -- should it be promoted as the one "offered" plugin, or supressed?
+	 * This enum is used to distinctualize how a plugin is handled -- should it be promoted as the one "offered" plugin, or suppressed?
 	 */
 	enum class EInsertionType
 	{
@@ -290,7 +291,7 @@ namespace DiscoveredPluginMapUtils
 		MapEntry.Insert(NewPlugin, FMath::Max(MapEntry.Num() - 1, 0));
 	}
 
-	/* 
+	/*
 	 * Adds the specified plugin to the map, blindly assuming that the specified plugin is not a duplicate already in the map.
 	 * NOTE: When specifying `EInsertionType::AsOfferedPlugin`, you're overridding the previous "offered" plugin of this name.
 	 */
@@ -326,10 +327,10 @@ namespace DiscoveredPluginMapUtils
 	/**
 	 * Given how UE is currently structured, we can only load/enable/display one plugin for a given name -- this is the "offered" plugin.
 	 * This method let's us swap out the current "offered" plugin with the one we specify.
-	 * 
+	 *
 	 * NOTE: This method assumes that the specified plugin pointer is already in the map under the specified name.
 	 * NOTE: After this method is ran the supplied TSharedRef<> is subject to change (use the returned value instead).
-	 * 
+	 *
 	 * @return Null if the promotion failed, otherwise returns a new TSharedRef<> referencing the plugin that `PluginPtr` was initially.
 	 */
 	static TSharedRef<FPlugin>* PromotePluginToOfferedVersion(FDiscoveredPluginMap& Map, TSharedRef<FPlugin>* PluginPtr)
@@ -569,7 +570,7 @@ void FPluginManager::RefreshPluginsList()
 		}
 	}
 
-	// With the map only containing what was already enabled, fill in the rest 
+	// With the map only containing what was already enabled, fill in the rest
 	// of the map (duplicate plugins are skipped using a check to the plugin's `FileName` -- see `CreatePluginObject()`)
 	ReadAllPlugins(AllPlugins, PluginDiscoveryPaths);
 
@@ -660,7 +661,7 @@ bool FPluginManager::AddToPluginsList(const FString& PluginFilename, FText* OutF
 		CreatePluginObject(PluginFilename, Descriptor, PluginType, NewPlugins, ChildPlugins);
 		ensureMsgf(ChildPlugins.Num() == 0, TEXT("AddToPluginsList does not allow plugins with bIsPluginExtension set to true. Plugin: %s"), *PluginFilename);
 		ensure(NewPlugins.Num() == 1);
-		
+
 		// Add the loaded plugin
 		TSharedRef<FPlugin>* NewPlugin = DiscoveredPluginMapUtils::FindPluginInMap(NewPlugins, PluginName);
 		if (ensure(NewPlugin))
@@ -803,7 +804,7 @@ void FPluginManager::ReadAllPlugins(FDiscoveredPluginMap& Plugins, const TSet<FS
 		}
 		{
 			FScopedSlowTask SlowTask_ReadEngine((float)EnginePluginDirs.Num());
-			
+
 			for (const FString& EnginePluginDir : EnginePluginDirs)
 			{
 				SlowTask_ReadEngine.EnterProgressFrame();
@@ -974,9 +975,34 @@ void FPluginManager::ReadAllPlugins(FDiscoveredPluginMap& Plugins, const TSet<FS
 
 						// if we want to deny a platform, add it even if the parent didn't have a deny list. this won't cause problems with other platforms
 						ParentModule.PlatformDenyList.Append(ChildModule.PlatformDenyList);
+
+						// merge platform architecture allow/deny lists
+						auto MergePlatformArchitectureLists = []( TMap<FString,TArray<FString>>& Parent, const TMap<FString,TArray<FString>>& Child )
+						{
+							for (TPair<FString,TArray<FString>> Pair : Child)
+							{
+								TArray<FString>* ArchList = Parent.Find(Pair.Key);
+								if (ArchList == nullptr)
+								{
+									Parent.Add(Pair.Key, Pair.Value);
+								}
+								else
+								{
+									for (const FString& Arch : Pair.Value)
+									{
+										if (!ArchList->Contains(Arch))
+										{
+											ArchList->Add(Arch);
+										}
+									}
+								}
+							}
+						};
+						MergePlatformArchitectureLists( ParentModule.PlatformArchitectureAllowList, ChildModule.PlatformArchitectureAllowList);
+						MergePlatformArchitectureLists( ParentModule.PlatformArchitectureDenyList, ChildModule.PlatformArchitectureDenyList);
 					}
 				}
-				
+
 				if (!bFound)
 				{
 					Parent->Descriptor.Modules.Add(ChildModule);
@@ -1092,14 +1118,14 @@ void FPluginManager::FindPluginsInDirectory(const FString& PluginsDirectory, TAr
 {
 	//
 	// Use our own custom file discovery method (over something like `IPlatformFile::IterateDirectoryRecursively()`)
-	// to find all the .uplugin files. We utilize optimizations that `IterateDirectoryRecursively()` cannot, because 
+	// to find all the .uplugin files. We utilize optimizations that `IterateDirectoryRecursively()` cannot, because
 	// we know once we find one .uplugin file that there shouldn't be anymore in the same folder hierarchy.
 	//
 
 	// Directory visitor which aborts iteration once it finds a single .uplugin file
 	class FFindPluginsInDirectory_Visitor : public IPlatformFile::FDirectoryVisitor
 	{
-	public:	
+	public:
 		FFindPluginsInDirectory_Visitor(TArray<FString>& OutSubDirectories)
 			: IPlatformFile::FDirectoryVisitor(EDirectoryVisitorFlags::ThreadSafe)
 			, SubDirectories(OutSubDirectories)
@@ -1108,16 +1134,28 @@ void FPluginManager::FindPluginsInDirectory(const FString& PluginsDirectory, TAr
 
 		virtual bool Visit(const TCHAR* FilenameOrDirectory, bool bIsDirectory) override
 		{
+			int32 FileNameLen = FCString::Strlen(FilenameOrDirectory);
+
 			if (bIsDirectory)
 			{
-				SubDirectories.Emplace(FilenameOrDirectory);
+				constexpr const TCHAR ContentStr[] = TEXT("/Content");
+				constexpr const int32 ContentStrLen = UE_ARRAY_COUNT(ContentStr)-1; // -1 for the string's terminating zero (which would be counted by `UE_ARRAY_COUNT()`)
+
+				if (FileNameLen >= ContentStrLen && FCString::Stricmp(&FilenameOrDirectory[FileNameLen - ContentStrLen], ContentStr) == 0)
+				{
+					// excluded
+				}
+				else
+				{
+					SubDirectories.Emplace(FilenameOrDirectory);
+				}
 			}
 			else
 			{
+				// ideally we'd like to find this .uplugin file first before visiting anything else
 				constexpr const TCHAR PluginExt[] = TEXT(".uplugin");
 				constexpr const int32 PluginExtLen = UE_ARRAY_COUNT(PluginExt)-1; // -1 for the string's terminating zero (which would be counted by `UE_ARRAY_COUNT()`)
 
-				int32 FileNameLen = FCString::Strlen(FilenameOrDirectory);
 				if (FileNameLen >= PluginExtLen && FCString::Strcmp(&FilenameOrDirectory[FileNameLen - PluginExtLen], PluginExt) == 0)
 				{
 					FoundPluginFile = FilenameOrDirectory;
@@ -1162,7 +1200,7 @@ void FPluginManager::FindPluginsInDirectory(const FString& PluginsDirectory, TAr
 				PlatformFile.IterateDirectory(*DirectoriesToVisit[Index], Visitor);
 				if (!Visitor.FoundPluginFile.IsEmpty())
 				{
-					// Since we found a .uplugin, ignore sub-directories (stop from iterating deeper) -- 
+					// Since we found a .uplugin, ignore sub-directories (stop from iterating deeper) --
 					// there shouldn't be any other .uplugin files deeper.
 					// Also, disallow shrinking -- because we're trying to be fast and would rather skip mem reallocs.
 					OutDirectoriesToVisitNext.RemoveAt(StartingDirIndex, OutDirectoriesToVisitNext.Num() - StartingDirIndex, EAllowShrinking::No);
@@ -1173,7 +1211,7 @@ void FPluginManager::FindPluginsInDirectory(const FString& PluginsDirectory, TAr
 				}
 			},
 			EParallelForFlags::Unbalanced);
-		
+
 		// Adjust the scope of work done this frame, since we discovered more work
 		const int32 NewKnownUnitsOfWork = UnitsOfWorkTodoThisLoop + DirectoriesToVisitNext.Num();
 		SlowTask.CurrentFrameScope = (float)UnitsOfWorkTodoThisLoop * (TotalWorkRemaining / (float)NewKnownUnitsOfWork);
@@ -1184,7 +1222,7 @@ void FPluginManager::FindPluginsInDirectory(const FString& PluginsDirectory, TAr
 		for (TArray<FString>& Directories : DirectoriesToVisitNext)
 		{
 			DirectoriesToVisit.Append(MoveTemp(Directories));
-		}		
+		}
 	}
 }
 
@@ -1325,135 +1363,115 @@ bool FPluginManager::GetPreloadBinaries()
 	return bPreloadedBinaries;
 }
 
-bool FPluginManager::ConfigureEnabledPlugins()
-{
-#if (WITH_ENGINE && !IS_PROGRAM) || WITH_PLUGIN_SUPPORT
-	if(PluginsToConfigure.Num() > 0)
-	{
-		SCOPED_BOOT_TIMING("FPluginManager::ConfigureEnabledPlugins");
-
-		bHaveAllRequiredPlugins = false;
-
-		// Set of all the plugins which have been enabled
-		TMap<FString, FPlugin*> EnabledPlugins;
-
-		// Keep a set of all the plugin names that have been configured. We read configuration data from different places, but only configure a plugin from the first place that it's referenced.
-		TSet<FString> ConfiguredPluginNames;
-
-		// Keep the list of newly available localization targets
-		TArray<FString> AdditionalLocResPaths;
-
 #if READ_TARGET_ENABLED_PLUGINS_FROM_RECEIPT
-		FString DefaultEditorTarget;
-		GConfig->GetString(TEXT("/Script/BuildSettings.BuildSettings"), TEXT("DefaultEditorTarget"), DefaultEditorTarget, GEngineIni);
+static TUniquePtr<FTargetReceipt> FindMatchingTargetFile (const FString& ReceiptWildcard)
+{
+	FString DefaultEditorTarget;
+	GConfig->GetString(TEXT("/Script/BuildSettings.BuildSettings"), TEXT("DefaultEditorTarget"), DefaultEditorTarget, GEngineIni);
 
-		auto FindMatchingTargetFile = [&DefaultEditorTarget](const FString& ReceiptWildcard) -> TUniquePtr<FTargetReceipt>
+	TArray<FString> AllTargetFilesWithoutPath;
+	const FString ReceiptPath = FPaths::GetPath(ReceiptWildcard);
+	IFileManager::Get().FindFiles(AllTargetFilesWithoutPath, *ReceiptWildcard, true, false);
+
+	// Used as a fallback in lieu of an exact match (only for EBuildTargetType::Editor).
+	TPair<FString, TUniquePtr<FTargetReceipt>> BestMatch;
+
+	for (const FString& TargetFileWithoutPath : AllTargetFilesWithoutPath)
+	{
+		FString TargetFile = FPaths::Combine(ReceiptPath, TargetFileWithoutPath);
+		TUniquePtr<FTargetReceipt> Receipt = MakeUnique<FTargetReceipt>();
+		if (Receipt->Read(TargetFile))
 		{
-			TArray<FString> AllTargetFilesWithoutPath;
-			const FString ReceiptPath = FPaths::GetPath(ReceiptWildcard);
-			IFileManager::Get().FindFiles(AllTargetFilesWithoutPath, *ReceiptWildcard, true, false);
-
-			// Used as a fallback in lieu of an exact match (only for EBuildTargetType::Editor).
-			TPair<FString, TUniquePtr<FTargetReceipt>> BestMatch;
-
-			for (const FString& TargetFileWithoutPath : AllTargetFilesWithoutPath)
+			if (Receipt->TargetType == FApp::GetBuildTargetType() && Receipt->Configuration == FApp::GetBuildConfiguration())
 			{
-				FString TargetFile = FPaths::Combine(ReceiptPath, TargetFileWithoutPath);
-				TUniquePtr<FTargetReceipt> Receipt = MakeUnique<FTargetReceipt>();
-				if (Receipt->Read(TargetFile))
+				// Priority:
+				// - If we are non-editor, first non-editor receipt
+				// - Otherwise, first that matches the running executable
+				// - Otherwise, first corresponding to DefaultEditorTarget (if specified)
+				// - Otherwise, first editor receipt
+				if (Receipt->TargetType != EBuildTargetType::Editor || Receipt->LaunchesCurrentExecutable())
 				{
-					if (Receipt->TargetType == FApp::GetBuildTargetType() && Receipt->Configuration == FApp::GetBuildConfiguration())
-					{
-						// Priority:
-						// - If we are non-editor, first non-editor receipt
-						// - Otherwise, first that matches the running executable
-						// - Otherwise, first corresponding to DefaultEditorTarget (if specified)
-						// - Otherwise, first editor receipt
-						if (Receipt->TargetType != EBuildTargetType::Editor || Receipt->LaunchesCurrentExecutable())
-						{
-							UE_LOG(LogPluginManager, Log, TEXT("Found matching target receipt: %s"), *TargetFile);
-							return Receipt;
-						}
+					UE_LOG(LogPluginManager, Log, TEXT("Found matching target receipt: %s"), *TargetFile);
+					return Receipt;
+				}
 
-						const bool bIsDefaultTarget = (DefaultEditorTarget.Len() != 0) && (DefaultEditorTarget == Receipt->TargetName);
-						if (bIsDefaultTarget || !BestMatch.Value)
-						{
-							BestMatch = { MoveTemp(TargetFile), MoveTemp(Receipt) };
-							// `TargetFile` and `Receipt` are now invalidated by virtue of being moved-from.
-						}
-					}
+				const bool bIsDefaultTarget = (DefaultEditorTarget.Len() != 0) && (DefaultEditorTarget == Receipt->TargetName);
+				if (bIsDefaultTarget || !BestMatch.Value)
+				{
+					BestMatch = { MoveTemp(TargetFile), MoveTemp(Receipt) };
+					// `TargetFile` and `Receipt` are now invalidated by virtue of being moved-from.
 				}
 			}
+		}
+	}
 
-			if (BestMatch.Value)
-			{
-				UE_LOG(LogPluginManager, Log, TEXT("Found target receipt: %s"), *BestMatch.Key);
-			}
-			else
-			{
-				UE_LOG(LogPluginManager, Log, TEXT("Unable to find target receipt in path: %s"), *ReceiptWildcard);
-			}
+	if (BestMatch.Value)
+	{
+		UE_LOG(LogPluginManager, Log, TEXT("Found target receipt: %s"), *BestMatch.Key);
+	}
+	else
+	{
+		UE_LOG(LogPluginManager, Log, TEXT("Unable to find target receipt in path: %s"), *ReceiptWildcard);
+	}
 
-			// Might be null.
-			return MoveTemp(BestMatch.Value);
-		};
+	// Might be null.
+	return MoveTemp(BestMatch.Value);
+}
 #endif // READ_TARGET_ENABLED_PLUGINS_FROM_RECEIPT
 
-#if UE_BUILD_SHIPPING
-		// const to ensure it to stays empty
-		const TSet<FString> AllowedOptionalDependencies;
-#else
-		// Set of all the plugin names that are allowed to be enabled for a plugin with optional dependencies. Only read in Editor
-		TSet<FString> AllowedOptionalDependencies;
-
+void FPluginManager::FindCompileTimePlugins(FPluginDiscoveryContext& Context)
+{
+#if !UE_BUILD_SHIPPING
 #if READ_TARGET_ENABLED_PLUGINS_FROM_RECEIPT
-		{
-			SCOPED_BOOT_TIMING("ReadTargetBuildPluginsFromReceipt");
+	{
+		SCOPED_BOOT_TIMING("ReadTargetBuildPluginsFromReceipt");
 
-			// Read the build plugins from the target file using the target receipt file. This controls which optional plugin references can be enabled.
-			auto ReadBuildPluginsFromFirstMatchingTargetFile = [&FindMatchingTargetFile, &AllowedOptionalDependencies](const TCHAR* BaseDir) -> bool
+		// Read the build plugins from the target file using the target receipt file. This controls which optional plugin references can be enabled.
+		auto ReadBuildPluginsFromFirstMatchingTargetFile = [&Context](const TCHAR* BaseDir) -> bool
 			{
 				const FString ReceiptWildcard = FTargetReceipt::GetDefaultPath(BaseDir, TEXT("*"), FPlatformProcess::GetBinariesSubdirectory(), FApp::GetBuildConfiguration(), nullptr);
 
 				TUniquePtr<FTargetReceipt> Receipt = FindMatchingTargetFile(ReceiptWildcard);
 				if (Receipt.IsValid())
 				{
-					AllowedOptionalDependencies.Append(Receipt->BuildPlugins);
+					Context.AllowedOptionalDependencies.Append(Receipt->BuildPlugins);
 					return true;
 				}
 				return false;
 			};
 
-			UE_LOG(LogPluginManager, Log, TEXT("Looking for build plugins target receipt"));
-			if (!ReadBuildPluginsFromFirstMatchingTargetFile(FPlatformMisc::ProjectDir()))
-			{
-				ReadBuildPluginsFromFirstMatchingTargetFile(FPlatformMisc::EngineDir());
-			}
+		UE_LOG(LogPluginManager, Log, TEXT("Looking for build plugins target receipt"));
+		if (!ReadBuildPluginsFromFirstMatchingTargetFile(FPlatformMisc::ProjectDir()))
+		{
+			ReadBuildPluginsFromFirstMatchingTargetFile(FPlatformMisc::EngineDir());
 		}
+	}
 #else
-		{
-			// Configure the plugins that were enabled from the target file using defines
-			SCOPED_BOOT_TIMING("ReadTargetBuildPlugins");
-			AllowedOptionalDependencies.Append({ UBT_TARGET_BUILD_PLUGINS });
-		}
+	{
+		// Configure the plugins that were enabled from the target file using defines
+		SCOPED_BOOT_TIMING("ReadTargetBuildPlugins");
+		Context.AllowedOptionalDependencies.Append({ UBT_TARGET_BUILD_PLUGINS });
+	}
 #endif // READ_TARGET_ENABLED_PLUGINS_FROM_RECEIPT
-#endif // UE_BUILD_SHIPPING
+#endif
+}
 
-		// Check which plugins have been enabled or excluded via the command line
+// Check which plugins have been enabled or excluded via the command line
+bool FPluginManager::FindCommandLinePlugins(FPluginDiscoveryContext& Context)
+{
+	SCOPED_BOOT_TIMING("ParseCmdLineForPlugins");
+
+	auto ParsePluginsList = [this](const TCHAR* InListKey) -> TArray<FString>
 		{
-			SCOPED_BOOT_TIMING("ParseCmdLineForPlugins");
-
-			auto ParsePluginsList = [this](const TCHAR* InListKey) -> TArray<FString>
+			TArray<FString> PluginsList;
 			{
-				TArray<FString> PluginsList;
-				{
-					FString PluginsListStr;
-					FParse::Value(FCommandLine::Get(), InListKey, PluginsListStr, false);
-					PluginsListStr.ParseIntoArray(PluginsList, TEXT(","));
-				}
+				FString PluginsListStr;
+				FParse::Value(FCommandLine::Get(), InListKey, PluginsListStr, false);
+				PluginsListStr.ParseIntoArray(PluginsList, TEXT(","));
+			}
 
-				TArray<FString> PluginListFilenames;
-				PluginsList.RemoveAll([&PluginListFilenames](const FString& ExceptPluginName)
+			TArray<FString> PluginListFilenames;
+			PluginsList.RemoveAll([&PluginListFilenames](const FString& ExceptPluginName)
 				{
 					if (ExceptPluginName.EndsWith(TEXT(".txt")))
 					{
@@ -1463,16 +1481,16 @@ bool FPluginManager::ConfigureEnabledPlugins()
 					return false;
 				});
 
-				for (const FString& PluginListFilename : PluginListFilenames) //-V1078
-				{
-					FFileHelper::LoadFileToStringWithLineVisitor(*PluginListFilename, [&PluginsList](FStringView Line)
+			for (const FString& PluginListFilename : PluginListFilenames) //-V1078
+			{
+				FFileHelper::LoadFileToStringWithLineVisitor(*PluginListFilename, [&PluginsList](FStringView Line)
 					{
 						PluginsList.Add(FString(Line));
 					});
-				}
+			}
 
-				TArray<FString> WildcardPluginsList;
-				PluginsList.RemoveAll([&WildcardPluginsList](const FString& ExceptPluginName)
+			TArray<FString> WildcardPluginsList;
+			PluginsList.RemoveAll([&WildcardPluginsList](const FString& ExceptPluginName)
 				{
 					constexpr FAsciiSet Wildcards("*?");
 					if (FAsciiSet::HasAny(ExceptPluginName, Wildcards))
@@ -1483,107 +1501,111 @@ bool FPluginManager::ConfigureEnabledPlugins()
 					return false;
 				});
 
-				if (WildcardPluginsList.Num() > 0)
+			if (WildcardPluginsList.Num() > 0)
+			{
+				for (const FString& PotentialPluginName : PluginsToConfigure)
 				{
-					for (const FString& PotentialPluginName : PluginsToConfigure)
+					bool bMatchesAnyWildcard = false;
+					for (const FString& WildcardPluginName : WildcardPluginsList) //-V1078
 					{
-						bool bMatchesAnyWildcard = false;
-						for (const FString& WildcardPluginName : WildcardPluginsList) //-V1078
+						if (PotentialPluginName.MatchesWildcard(WildcardPluginName))
 						{
-							if (PotentialPluginName.MatchesWildcard(WildcardPluginName))
-							{
-								bMatchesAnyWildcard = true;
-								break;
-							}
-						}
-
-						if (bMatchesAnyWildcard)
-						{
-							PluginsList.Add(PotentialPluginName);
+							bMatchesAnyWildcard = true;
+							break;
 						}
 					}
+
+					if (bMatchesAnyWildcard)
+					{
+						PluginsList.Add(PotentialPluginName);
+					}
 				}
-
-				return PluginsList;
-			};
-
-			// Which extra plugins should be enabled?
-			bAllPluginsEnabledViaCommandLine = FParse::Param(FCommandLine::Get(), TEXT("EnableAllPlugins"));
-			TArray<FString> ExtraPluginsToEnable;
-			if (bAllPluginsEnabledViaCommandLine)
-			{
-				ExtraPluginsToEnable = PluginsToConfigure.Array();
 			}
-			else
-			{
-				ExtraPluginsToEnable = ParsePluginsList(TEXT("EnablePlugins="));
-			}
-			if (ExtraPluginsToEnable.Num() > 0)
-			{
+
+			return PluginsList;
+		};
+
+	// Which extra plugins should be enabled?
+	bAllPluginsEnabledViaCommandLine = FParse::Param(FCommandLine::Get(), TEXT("EnableAllPlugins"));
+	TArray<FString> ExtraPluginsToEnable;
+	if (bAllPluginsEnabledViaCommandLine)
+	{
+		ExtraPluginsToEnable = PluginsToConfigure.Array();
+	}
+	else
+	{
+		ExtraPluginsToEnable = ParsePluginsList(TEXT("EnablePlugins="));
+	}
+	if (ExtraPluginsToEnable.Num() > 0)
+	{
 #if !UE_BUILD_SHIPPING
-				AllowedOptionalDependencies.Append(ExtraPluginsToEnable);
+		Context.AllowedOptionalDependencies.Append(ExtraPluginsToEnable);
 #endif
 
-				auto IsRestrictedPlugin = [this](const FString& PluginName)
-				{
-					if (TSharedPtr<IPlugin> PluginPtr = FindPlugin(PluginName))
-					{
-						const FString& PluginBaseDir = PluginPtr->GetBaseDir();
-						return PluginBaseDir.Contains(TEXT("/Restricted/"));
-					}
-					return true;
-				};
-
-				const TArray<FString> ExceptPlugins = ParsePluginsList(TEXT("ExceptPlugins="));
-				const bool bExceptRestrictedPlugins = FParse::Param(FCommandLine::Get(), TEXT("ExceptRestrictedPlugins"));
-				for (const FString& EnablePluginName : ExtraPluginsToEnable)
-				{
-					if (!ConfiguredPluginNames.Contains(EnablePluginName) && !ExceptPlugins.Contains(EnablePluginName) && (!bExceptRestrictedPlugins || !IsRestrictedPlugin(EnablePluginName)))
-					{
-						if (!ConfigureEnabledPluginForCurrentTarget(FPluginReferenceDescriptor(EnablePluginName, true), EnabledPlugins,
-							bAllPluginsEnabledViaCommandLine ? TEXTVIEW("Commandline EnableAllPlugins") : TEXTVIEW("CommandLine EnablePlugins="), AllowedOptionalDependencies))
-						{
-							if (bAllPluginsEnabledViaCommandLine)
-							{
-								// Plugins may legitimately fail to enable when running with -EnableAllPlugins, but this shouldn't be considered a fatal error
-								continue;
-							}
-							return false;
-						}
-						ConfiguredPluginNames.Add(EnablePluginName);
-					}
-				}
-			}
-
-			// Which extra plugins should be disabled?
-			TArray<FString> ExtraPluginsToDisable;
-			ExtraPluginsToDisable = ParsePluginsList(TEXT("DisablePlugins="));
-			for (const FString& DisablePluginName : ExtraPluginsToDisable)
+		auto IsRestrictedPlugin = [this](const FString& PluginName)
 			{
-				if (!ConfiguredPluginNames.Contains(DisablePluginName))
+				if (TSharedPtr<IPlugin> PluginPtr = FindPlugin(PluginName))
 				{
-					if (!ConfigureEnabledPluginForCurrentTarget(FPluginReferenceDescriptor(DisablePluginName, false), EnabledPlugins,
-						TEXTVIEW("CommandLine DisablePlugins="), AllowedOptionalDependencies))
-					{
-						return false;
-					}
-					ConfiguredPluginNames.Add(DisablePluginName);
+					const FString& PluginBaseDir = PluginPtr->GetBaseDir();
+					return PluginBaseDir.Contains(TEXT("/Restricted/"));
 				}
+				return true;
+			};
+
+		const TArray<FString> ExceptPlugins = ParsePluginsList(TEXT("ExceptPlugins="));
+		const bool bExceptRestrictedPlugins = FParse::Param(FCommandLine::Get(), TEXT("ExceptRestrictedPlugins"));
+		for (const FString& EnablePluginName : ExtraPluginsToEnable)
+		{
+			if (!Context.ConfiguredPluginNames.Contains(EnablePluginName) && !ExceptPlugins.Contains(EnablePluginName) && (!bExceptRestrictedPlugins || !IsRestrictedPlugin(EnablePluginName)))
+			{
+				if (!ConfigureEnabledPluginForCurrentTarget(FPluginReferenceDescriptor(EnablePluginName, true), Context.EnabledPlugins,
+					bAllPluginsEnabledViaCommandLine ? TEXTVIEW("Commandline EnableAllPlugins") : TEXTVIEW("CommandLine EnablePlugins="), Context.AllowedOptionalDependencies))
+				{
+					if (bAllPluginsEnabledViaCommandLine)
+					{
+						// Plugins may legitimately fail to enable when running with -EnableAllPlugins, but this shouldn't be considered a fatal error
+						continue;
+					}
+					return false;
+				}
+				Context.ConfiguredPluginNames.Add(EnablePluginName);
 			}
 		}
+	}
 
-		if (!FParse::Param(FCommandLine::Get(), TEXT("NoEnginePlugins")))
+	// Which extra plugins should be disabled?
+	TArray<FString> ExtraPluginsToDisable;
+	ExtraPluginsToDisable = ParsePluginsList(TEXT("DisablePlugins="));
+	for (const FString& DisablePluginName : ExtraPluginsToDisable)
+	{
+		if (!Context.ConfiguredPluginNames.Contains(DisablePluginName))
 		{
-			SCOPED_BOOT_TIMING("EnginePlugins");
+			if (!ConfigureEnabledPluginForCurrentTarget(FPluginReferenceDescriptor(DisablePluginName, false), Context.EnabledPlugins,
+				TEXTVIEW("CommandLine DisablePlugins="), Context.AllowedOptionalDependencies))
+			{
+				return false;
+			}
+			Context.ConfiguredPluginNames.Add(DisablePluginName);
+		}
+	}
 
-			// May be overridden later by receipt or project descriptor.
-			bool bAllowEnginePluginsEnabledByDefault = true;
+	return true;
+}
+
+bool FPluginManager::FindTargetPlugins(FPluginDiscoveryContext& Context)
+{
+	// this is a poorly named param, and probably could be just removed (this code enables engine and project plugins)
+	if (!FParse::Param(FCommandLine::Get(), TEXT("NoEnginePlugins")))
+	{
+		SCOPED_BOOT_TIMING("EnginePlugins");
+
+		// May be overridden later by receipt or project descriptor.
+		bool bAllowEnginePluginsEnabledByDefault = true;
 
 #if READ_TARGET_ENABLED_PLUGINS_FROM_RECEIPT
-			// Configure the plugins that were enabled or disabled from the target file using the target receipt file
-			auto ConfigurePluginsFromFirstMatchingTargetFile = [this, &FindMatchingTargetFile, &ConfiguredPluginNames,
-				&EnabledPlugins, &AllowedOptionalDependencies, &bAllowEnginePluginsEnabledByDefault]
-				(const TCHAR* BaseDir, bool& bOutError) -> bool
+		// Configure the plugins that were enabled or disabled from the target file using the target receipt file
+		auto ConfigurePluginsFromFirstMatchingTargetFile = [this, &Context, &bAllowEnginePluginsEnabledByDefault]
+			(const TCHAR* BaseDir, bool& bOutError) -> bool
 			{
 				const FString ReceiptWildcard = FTargetReceipt::GetDefaultPath(BaseDir, TEXT("*"), FPlatformProcess::GetBinariesSubdirectory(), FApp::GetBuildConfiguration(), nullptr);
 				FString SourceDescription = FString::Printf(TEXT("Receipt files %s"), *ReceiptWildcard);
@@ -1602,15 +1624,15 @@ bool FPluginManager::ConfigureEnabledPlugins()
 					{
 						const FString& PluginName = Pair.Key;
 						const bool bEnabled = Pair.Value;
-						if (!ConfiguredPluginNames.Contains(PluginName))
+						if (!Context.ConfiguredPluginNames.Contains(PluginName))
 						{
-							if (!ConfigureEnabledPluginForCurrentTarget(FPluginReferenceDescriptor(PluginName, bEnabled), EnabledPlugins,
-								SourceDescription, AllowedOptionalDependencies))
+							if (!ConfigureEnabledPluginForCurrentTarget(FPluginReferenceDescriptor(PluginName, bEnabled), Context.EnabledPlugins,
+								SourceDescription, Context.AllowedOptionalDependencies))
 							{
 								bOutError = true;
 								break;
 							}
-							ConfiguredPluginNames.Add(PluginName);
+							Context.ConfiguredPluginNames.Add(PluginName);
 						}
 					}
 
@@ -1620,118 +1642,124 @@ bool FPluginManager::ConfigureEnabledPlugins()
 				return false;
 			};
 
+		{
+			SCOPED_BOOT_TIMING("ConfigureTargetEnabledPluginsFromReceipt");
+			UE_LOG(LogPluginManager, Log, TEXT("Looking for enabled plugins target receipt"));
+			bool bErrorConfiguring = false;
+			if (!ConfigurePluginsFromFirstMatchingTargetFile(FPlatformMisc::ProjectDir(), bErrorConfiguring))
 			{
-				SCOPED_BOOT_TIMING("ConfigureTargetEnabledPluginsFromReceipt");
-				UE_LOG(LogPluginManager, Log, TEXT("Looking for enabled plugins target receipt"));
-				bool bErrorConfiguring = false;
-				if (!ConfigurePluginsFromFirstMatchingTargetFile(FPlatformMisc::ProjectDir(), bErrorConfiguring))
-				{
-					ConfigurePluginsFromFirstMatchingTargetFile(FPlatformMisc::EngineDir(), bErrorConfiguring);
-				}
-				if (bErrorConfiguring)
-				{
-					return false;
-				}
+				ConfigurePluginsFromFirstMatchingTargetFile(FPlatformMisc::EngineDir(), bErrorConfiguring);
 			}
+			if (bErrorConfiguring)
+			{
+				return false;
+			}
+		}
 #else
-			{
-				// Configure the plugins that were enabled from the target file using defines
-				SCOPED_BOOT_TIMING("ConfigureTargetEnabledPlugins");
+		{
+			// Configure the plugins that were enabled from the target file using defines
+			SCOPED_BOOT_TIMING("ConfigureTargetEnabledPlugins");
 
-				TArray<FString> TargetEnabledPlugins = { UBT_TARGET_ENABLED_PLUGINS };
-				for (const FString& TargetEnabledPlugin : TargetEnabledPlugins) //-V1078
+			for (const FStringView& TargetEnabledPlugin : std::initializer_list<FStringView>{UBT_TARGET_ENABLED_PLUGINS}) //-V1078
+			{
+				if (!Context.ConfiguredPluginNames.ContainsByHash(GetTypeHash(TargetEnabledPlugin), TargetEnabledPlugin))
 				{
-					if (!ConfiguredPluginNames.Contains(TargetEnabledPlugin))
+					if (!ConfigureEnabledPluginForCurrentTarget(FPluginReferenceDescriptor(FString{TargetEnabledPlugin}, true), Context.EnabledPlugins,
+						TEXTVIEW("UBT_TARGET_ENABLED_PLUGINS"), Context.AllowedOptionalDependencies))
 					{
-						if (!ConfigureEnabledPluginForCurrentTarget(FPluginReferenceDescriptor(TargetEnabledPlugin, true), EnabledPlugins,
-							TEXTVIEW("UBT_TARGET_ENABLED_PLUGINS"), AllowedOptionalDependencies))
-						{
-							return false;
-						}
-						ConfiguredPluginNames.Add(TargetEnabledPlugin);
+						return false;
 					}
+					Context.ConfiguredPluginNames.Add(FString{TargetEnabledPlugin});
 				}
 			}
-			{
-				// Configure the plugins that were disabled from the target file using defines
-				SCOPED_BOOT_TIMING("ConfigureTargetDisabledPlugins");
+		}
+		{
+			// Configure the plugins that were disabled from the target file using defines
+			SCOPED_BOOT_TIMING("ConfigureTargetDisabledPlugins");
 
-				TArray<FString> TargetDisabledPlugins = { UBT_TARGET_DISABLED_PLUGINS };
-				for (const FString& TargetDisabledPlugin : TargetDisabledPlugins) //-V1078
+			for (const FStringView& TargetDisabledPlugin : std::initializer_list<FStringView>{UBT_TARGET_DISABLED_PLUGINS}) //-V1078
+			{
+				if (!Context.ConfiguredPluginNames.ContainsByHash(GetTypeHash(TargetDisabledPlugin), TargetDisabledPlugin))
 				{
-					if (!ConfiguredPluginNames.Contains(TargetDisabledPlugin))
+					if (!ConfigureEnabledPluginForCurrentTarget(FPluginReferenceDescriptor(FString{TargetDisabledPlugin}, false), Context.EnabledPlugins,
+						TEXTVIEW("UBT_TARGET_ENABLED_PLUGINS"), Context.AllowedOptionalDependencies))
 					{
-						if (!ConfigureEnabledPluginForCurrentTarget(FPluginReferenceDescriptor(TargetDisabledPlugin, false), EnabledPlugins,
-							TEXTVIEW("UBT_TARGET_ENABLED_PLUGINS"), AllowedOptionalDependencies))
-						{
-							return false;
-						}
-						ConfiguredPluginNames.Add(TargetDisabledPlugin);
+						return false;
 					}
+					Context.ConfiguredPluginNames.Add(FString{TargetDisabledPlugin});
 				}
 			}
+		}
 #endif // READ_TARGET_ENABLED_PLUGINS_FROM_RECEIPT
 
-			auto ProcessPluginConfigurations =
-				[&ConfiguredPluginNames, &EnabledPlugins, &AllowedOptionalDependencies, this]
-				(const TArray<FPluginReferenceDescriptor>& PluginReferences, FStringView SourceDescription)->bool
+		auto ProcessPluginConfigurations = [&Context, this]
+			(const TArray<FPluginReferenceDescriptor>& PluginReferences, FStringView SourceDescription)->bool
 			{
 				for (const FPluginReferenceDescriptor& PluginReference : PluginReferences)
 				{
-					if (!ConfiguredPluginNames.Contains(PluginReference.Name))
+					if (!Context.ConfiguredPluginNames.Contains(PluginReference.Name))
 					{
-						if (!ConfigureEnabledPluginForCurrentTarget(PluginReference, EnabledPlugins, SourceDescription, AllowedOptionalDependencies))
+						if (!ConfigureEnabledPluginForCurrentTarget(PluginReference, Context.EnabledPlugins, SourceDescription, Context.AllowedOptionalDependencies))
 						{
 							return false;
 						}
-						ConfiguredPluginNames.Add(PluginReference.Name);
+						Context.ConfiguredPluginNames.Add(PluginReference.Name);
 					}
 				}
 				return true;
 			};
 
-			// Find all the plugin references in the project file
-			const FProjectDescriptor* ProjectDescriptor = IProjectManager::Get().GetCurrentProject();
+		// Find all the plugin references in the project file
+		const FProjectDescriptor* ProjectDescriptor = IProjectManager::Get().GetCurrentProject();
+		{
+			SCOPED_BOOT_TIMING("AddPluginReferences");
+
+			if (ProjectDescriptor != nullptr)
 			{
-				SCOPED_BOOT_TIMING("AddPluginReferences");
+				bAllowEnginePluginsEnabledByDefault = !ProjectDescriptor->bDisableEnginePluginsByDefault;
 
-				if (ProjectDescriptor != nullptr)
+				// Copy the plugin references, since we may modify the project if any plugins are missing
+				TArray<FPluginReferenceDescriptor> PluginReferences(ProjectDescriptor->Plugins);
+				if (!ProcessPluginConfigurations(PluginReferences,
+					FString::Printf(TEXT("Enabled plugins in .uproject for %s"), *ProjectDescriptor->Description)))
 				{
-					bAllowEnginePluginsEnabledByDefault = !ProjectDescriptor->bDisableEnginePluginsByDefault;
-
-					// Copy the plugin references, since we may modify the project if any plugins are missing
-					TArray<FPluginReferenceDescriptor> PluginReferences(ProjectDescriptor->Plugins);
-					if (!ProcessPluginConfigurations(PluginReferences,
-						FString::Printf(TEXT("Enabled plugins in .uproject for %s"), *ProjectDescriptor->Description)))
-					{
-						return false;
-					}
-				}
-			}
-
-			{
-				// Add the plugins which are enabled by default
-				SCOPED_BOOT_TIMING("AddPluginsEnabledByDefault");
-
-				FString SourceDescription = FString::Printf(TEXT(".uplugin files that are enabled by default"));
-				for (const FString& PluginName : PluginsToConfigure)
-				{
-					const TSharedRef<FPlugin>& Plugin = DiscoveredPluginMapUtils::FindPluginInMap_Checked(AllPlugins, PluginName);
-					if (Plugin->IsEnabledByDefault(bAllowEnginePluginsEnabledByDefault) && !ConfiguredPluginNames.Contains(PluginName))
-					{
-						if (!ConfigureEnabledPluginForCurrentTarget(FPluginReferenceDescriptor(PluginName, true),
-							EnabledPlugins, SourceDescription, AllowedOptionalDependencies))
-						{
-							return false;
-						}
-						ConfiguredPluginNames.Add(PluginName);
-					}
+					return false;
 				}
 			}
 		}
 
+		{
+			// Add the plugins which are enabled by default
+			SCOPED_BOOT_TIMING("AddPluginsEnabledByDefault");
+
+			FString SourceDescription = FString::Printf(TEXT(".uplugin files that are enabled by default"));
+			for (const FString& PluginName : PluginsToConfigure)
+			{
+				const TSharedRef<FPlugin>& Plugin = DiscoveredPluginMapUtils::FindPluginInMap_Checked(AllPlugins, PluginName);
+				if (Plugin->IsEnabledByDefault(bAllowEnginePluginsEnabledByDefault) && !Context.ConfiguredPluginNames.Contains(PluginName))
+				{
+					if (!ConfigureEnabledPluginForCurrentTarget(FPluginReferenceDescriptor(PluginName, true),
+						Context.EnabledPlugins, SourceDescription, Context.AllowedOptionalDependencies))
+					{
+						return false;
+					}
+					Context.ConfiguredPluginNames.Add(PluginName);
+				}
+			}
+		}
+	}
+
+	return true;
+}
+
+
+bool FPluginManager::FindProgramPlugins(FPluginDiscoveryContext& Context)
+{
 #if IS_PROGRAM
-		auto EnableProgramPlugin = [this, &ConfiguredPluginNames, &EnabledPlugins, &AllowedOptionalDependencies](const TCHAR* ConfigEntry, bool bOptionalPlugin) mutable
+	// Programs can also define the list of enabled plugins in ini
+	SCOPED_BOOT_TIMING("AddProgramEnabledPlugins");
+
+	auto EnableProgramPlugin = [this, &Context](const TCHAR* ConfigEntry, bool bOptionalPlugin) mutable
 		{
 			TArray<FString> ProgramPluginNames;
 			GConfig->GetArray(TEXT("Plugins"), ConfigEntry, ProgramPluginNames, GEngineIni);
@@ -1739,305 +1767,303 @@ bool FPluginManager::ConfigureEnabledPlugins()
 
 			for (const FString& PluginName : ProgramPluginNames)
 			{
-				if (!ConfiguredPluginNames.Contains(PluginName))
+				if (!Context.ConfiguredPluginNames.Contains(PluginName))
 				{
 					FPluginReferenceDescriptor PluginReference(PluginName, true);
 					PluginReference.bOptional = bOptionalPlugin;
 					if (!ConfigureEnabledPluginForCurrentTarget(PluginReference,
-						EnabledPlugins, SourceDescription, AllowedOptionalDependencies))
+						Context.EnabledPlugins, SourceDescription, Context.AllowedOptionalDependencies))
 					{
 						return false;
 					}
-					ConfiguredPluginNames.Add(PluginName);
+					Context.ConfiguredPluginNames.Add(PluginName);
 				}
 			}
 
 			return true;
 		};
 
-		{
-			// Programs can also define the list of enabled plugins in ini
-			SCOPED_BOOT_TIMING("AddProgramEnabledPlugins");
-
-			if (!EnableProgramPlugin(TEXT("ProgramEnabledPlugins"), false) || !EnableProgramPlugin(TEXT("ProgramOptionalPlugins"), true))
-			{
-				return false;
-			}
-		}
+	if (!EnableProgramPlugin(TEXT("ProgramEnabledPlugins"), false) || !EnableProgramPlugin(TEXT("ProgramOptionalPlugins"), true))
+	{
+		return false;
+	}
 #endif
+	return true;
+}
 
-		{
-			// Mark all the plugins as enabled
-			SCOPED_BOOT_TIMING("MarkEnabledPlugins");
+void FPluginManager::MarkEnabledPlugins(FPluginDiscoveryContext& Context)
+{
+	// Mark all the plugins as enabled
+	SCOPED_BOOT_TIMING("MarkEnabledPlugins");
 
-			// Merged modular builds act as if they were monolithic as far as plugin discovery is concerned.
+	// Merged modular builds act as if they were monolithic as far as plugin discovery is concerned.
 #if !IS_MONOLITHIC && !UE_MERGED_MODULES
-			TMap<FString, FString> PluginToPhysicalFile;
+	TMap<FString, FString> PluginToPhysicalFile;
 
-			// If EngineBinariesRootDir is set it means that we are loading binaries from somewhere else than our basedir.
-			// We need to search for all the plugins under binaries root dir in order to find dlls etc.
-			// TODO: Maybe plugin desc inside pak files should store original relative path?
-			if (!EngineBinariesRootDir.IsEmpty())
-			{
-				TArray<FString> PhysicalFileNames;
+	// If EngineBinariesRootDir is set it means that we are loading binaries from somewhere else than our basedir.
+	// We need to search for all the plugins under binaries root dir in order to find dlls etc.
+	// TODO: Maybe plugin desc inside pak files should store original relative path?
+	if (!EngineBinariesRootDir.IsEmpty())
+	{
+		TArray<FString> PhysicalFileNames;
 
-				for (const FString& EnginePluginDir : FPaths::GetExtensionDirs(EngineBinariesRootDir, TEXT("Plugins"), !GIsEditor))
-				{
-					FindPluginsInDirectory(EnginePluginDir, PhysicalFileNames, IPlatformFile::GetPlatformPhysical());
-				}
+		for (const FString& EnginePluginDir : FPaths::GetExtensionDirs(EngineBinariesRootDir, TEXT("Plugins"), !GIsEditor))
+		{
+			FindPluginsInDirectory(EnginePluginDir, PhysicalFileNames, IPlatformFile::GetPlatformPhysical());
+		}
 
-				for (const FString& ProjectPluginDir : FPaths::GetExtensionDirs(ProjectBinariesRootDir, TEXT("Plugins"), !GIsEditor))
-				{
-					FindPluginsInDirectory(ProjectPluginDir, PhysicalFileNames, IPlatformFile::GetPlatformPhysical());
-				}
+		for (const FString& ProjectPluginDir : FPaths::GetExtensionDirs(ProjectBinariesRootDir, TEXT("Plugins"), !GIsEditor))
+		{
+			FindPluginsInDirectory(ProjectPluginDir, PhysicalFileNames, IPlatformFile::GetPlatformPhysical());
+		}
 
-				for (const FString& FileName : PhysicalFileNames)
-				{
-					FString PluginName = FPaths::GetBaseFilename(FileName);
-					PluginToPhysicalFile.Add(PluginName, FileName);
-				}
-			}
+		for (const FString& FileName : PhysicalFileNames)
+		{
+			FString PluginName = FPaths::GetBaseFilename(FileName);
+			PluginToPhysicalFile.Add(PluginName, FileName);
+		}
+	}
 #endif // !IS_MONOLITHIC && !UE_MERGED_MODULES
 
-			for (TPair<FString, FPlugin*>& Pair : EnabledPlugins)
-			{
-				FPlugin& Plugin = *Pair.Value;
+	for (TPair<FString, FPlugin*>& Pair : Context.EnabledPlugins)
+	{
+		FPlugin& Plugin = *Pair.Value;
 
 #if !IS_MONOLITHIC && !UE_MERGED_MODULES
-				// Mount the binaries directory, and check the modules are valid.
-				// We do not run this process while using merged modular build, we'll keep acting as if the build was monolithic.
-				if (Plugin.Descriptor.Modules.Num() > 0)
-				{
-					const TCHAR* PluginFile = *Plugin.FileName;
+		// Mount the binaries directory, and check the modules are valid.
+		// We do not run this process while using merged modular build, we'll keep acting as if the build was monolithic.
+		if (Plugin.Descriptor.Modules.Num() > 0)
+		{
+			const TCHAR* PluginFile = *Plugin.FileName;
 
-					// If we have a overridden binary path, use that instead
-					if (FString* PhysicalFile = PluginToPhysicalFile.Find(Plugin.Name))
+			// If we have a overridden binary path, use that instead
+			if (FString* PhysicalFile = PluginToPhysicalFile.Find(Plugin.Name))
+			{
+				PluginFile = **PhysicalFile;
+			}
+
+			// Mount the binaries directory
+			const FString PluginBinariesPath = FPaths::Combine(FPaths::GetPath(PluginFile), TEXT("Binaries"), FPlatformProcess::GetBinariesSubdirectory());
+			FModuleManager::Get().AddBinariesDirectory(*PluginBinariesPath, Plugin.GetLoadedFrom() == EPluginLoadedFrom::Project);
+		}
+
+		// Check the declared engine version. This is a soft requirement, so allow the user to skip over it.
+		if (!IsPluginCompatible(Plugin) && !PromptToLoadIncompatiblePlugin(Plugin))
+		{
+			UE_LOG(LogPluginManager, Display, TEXT("Skipping load of '%s'."), *Plugin.Name);
+			continue;
+		}
+#endif // !IS_MONOLITHIC && !UE_MERGED_MODULES
+		if (!Plugin.GetDescriptor().bExplicitlyLoaded && Plugin.GetDescriptor().LocalizationTargets.Num() > 0)
+		{
+			PluginLocalizationUtils::GetLocalizationPathsForPlugin(Plugin, Context.AdditionalLocResPaths);
+		}
+
+		Plugin.bEnabled = true;
+	}
+}
+
+void FPluginManager::ProcessEnabledPlugins(FPluginDiscoveryContext& Context)
+{
+	SCOPED_BOOT_TIMING("ProcessEnabledPlugins");
+
+	PluginsEnabledForTarget.Reserve(Context.EnabledPlugins.Num());
+	for (const TPair<FString, FPlugin*>& Pair : Context.EnabledPlugins)
+	{
+		if (Pair.Value->bEnabled)
+		{
+			PluginsEnabledForTarget.Add(Pair.Key);
+		}
+	}
+	// Initially this will be correct. PluginsEnabledForTarget will be updated with new mounts and this will stop including compiled plugins.
+	PluginsEnabledAtStartup.Append(PluginsEnabledForTarget);
+
+
+	// generate optimal list of plugins to process
+	TArray<TSharedRef<FPlugin>> PluginsArray;
+	for (const FString& PluginName : PluginsToConfigure)
+	{
+		TSharedRef<FPlugin> Plugin = DiscoveredPluginMapUtils::FindPluginInMap_Checked(AllPlugins, PluginName);
+
+		// only process enabled plugins
+		if (Plugin->bEnabled && !Plugin->Descriptor.bExplicitlyLoaded)
+		{
+			PluginsArray.Add(Plugin);
+		}
+	}
+
+	TArray<FString> ConfigFilesPluginsCannotOverride;
+	GConfig->GetArray(TEXT("Plugins"), TEXT("ConfigFilesPluginsCannotOverride"), ConfigFilesPluginsCannotOverride, GEngineIni);
+
+	FCriticalSection ConfigCS;
+	FCriticalSection PluginPakCS;
+
+	// Mount all the enabled plugins
+	FConfigModificationTracker ChangeTracker;
+	ChangeTracker.bTrackLoadedFiles = true;
+
+	TArray<FName> PluginNames;
+	PluginNames.Reserve(PluginsArray.Num());
+
+	// walk over each plugin, and add the config files that are named for the plugin
+	// this is a separate loop so that a plugin can modify another plugin's configs in the second loop below
+	for (TSharedRef<FPlugin> PluginPtr : PluginsArray)
+	{
+		FPlugin& Plugin = *PluginPtr;
+		FName PluginName(*Plugin.Name);
+		PluginNames.Add(PluginName);
+
+		UE_LOG(LogPluginManager, Log, TEXT("Mounting %s plugin %s"), *EnumToString(Plugin.Type), *Plugin.GetName());
+		UE_LOG(LogPluginManager, Verbose, TEXT("Plugin path: %s"), *Plugin.FileName);
+
+		UE::PluginManager::Private::CheckForDeprecatedPlugin(Plugin);
+
+		// register this plugin, so it can be found right now, but also when loading other platforms, or when modifying it by other plugins
+		const bool bIncludePluginNameInBranchName = false;
+		FConfigCacheIni::RegisterPlugin(PluginName, Plugin.GetBaseDir(), Plugin.GetExtensionBaseDirs(), DynamicLayerPriority::Plugin, bIncludePluginNameInBranchName);
+
+		FConfigContext ConfigContext = FConfigContext::ReadIntoGConfig();
+		ConfigContext.ChangeTracker = &ChangeTracker;
+		ConfigContext.ConfigFileTag = *Plugin.Name;
+		ConfigContext.Load(*Plugin.Name);
+	}
+
+	// apply plugin modifications from this plugin to the everything
+	FConfigCacheIni::AddMultiplePluginsToAllBranches(PluginNames);
+
+	// walk over each plugin, modify existing ini's, mount the content, etc
+	ParallelFor(PluginsArray.Num(), [&PluginsArray, &ConfigCS, &PluginPakCS, &ConfigFilesPluginsCannotOverride, &ChangeTracker, this](int32 Index)
+		{
+			FPlugin& Plugin = *PluginsArray[Index];
+			FName PluginName(*Plugin.Name);
+
+			// Build the list of content folders
+			if (Plugin.Descriptor.bCanContainContent)
+			{
+				{
+					FScopeLock Locker(&ConfigCS);
+
+					// we need to look up the section each time because other loops could add entries
+					if (FConfigFile* EngineConfigFile = GConfig->FindConfigFile(GEngineIni))
 					{
-						PluginFile = **PhysicalFile;
+						EngineConfigFile->AddUniqueToSection(TEXT("Core.System"), "Paths", Plugin.GetContentDir());
 					}
-
-					// Mount the binaries directory
-					const FString PluginBinariesPath = FPaths::Combine(FPaths::GetPath(PluginFile), TEXT("Binaries"), FPlatformProcess::GetBinariesSubdirectory());
-					FModuleManager::Get().AddBinariesDirectory(*PluginBinariesPath, Plugin.GetLoadedFrom() == EPluginLoadedFrom::Project);
 				}
 
-				// Check the declared engine version. This is a soft requirement, so allow the user to skip over it.
-				if (!IsPluginCompatible(Plugin) && !PromptToLoadIncompatiblePlugin(Plugin))
+				TArray<FString>	FoundPaks;
+				FPakFileSearchVisitor PakVisitor(FoundPaks);
+				IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
+
+				// Pak files are loaded from <PluginName>/Content/Paks/<PlatformName>
+				if (FPlatformProperties::RequiresCookedData())
 				{
-					UE_LOG(LogPluginManager, Display, TEXT("Skipping load of '%s'."), *Plugin.Name);
-					continue;
+					PlatformFile.IterateDirectoryRecursively(*(Plugin.GetContentDir() / TEXT("Paks") / FPlatformProperties::PlatformName()), PakVisitor);
+
+					for (const FString& PakPath : FoundPaks)
+					{
+						FScopeLock Locker(&PluginPakCS);
+						if (FCoreDelegates::MountPak.IsBound())
+						{
+							FCoreDelegates::MountPak.Execute(PakPath, 0);
+							PluginsWithPakFile.AddUnique(PluginsArray[Index]);
+						}
+						else
+						{
+							UE_LOG(LogPluginManager, Warning, TEXT("PAK file (%s) could not be mounted because MountPak is not bound"), *PakPath);
+						}
+					}
 				}
-#endif // !IS_MONOLITHIC && !UE_MERGED_MODULES
-				if (!Plugin.GetDescriptor().bExplicitlyLoaded && Plugin.GetDescriptor().LocalizationTargets.Num() > 0)
-				{
-					PluginLocalizationUtils::GetLocalizationPathsForPlugin(Plugin, AdditionalLocResPaths);
-				}
-				
-				Plugin.bEnabled = true;
 			}
-		}
+		}, true); // @todo disable parallelism for now as it's causing hard to track problems
+}
 
-		PluginsEnabledForTarget.Reserve(EnabledPlugins.Num());
-		for (const TPair<FString, FPlugin*>& Pair : EnabledPlugins)
+void FPluginManager::MountContentPlugins(FPluginDiscoveryContext& Context)
+{
+	// Mount enabled plugins with content
+	for (const FDiscoveredPluginMap::ElementType& PluginPair : AllPlugins)
+	{
+		const TSharedRef<FPlugin>& PluginRef = DiscoveredPluginMapUtils::ResolvePluginFromMapVal(PluginPair.Value);
+		FPlugin& Plugin = *PluginRef;
+
+		if (Plugin.IsEnabled())
 		{
-			if (Pair.Value->bEnabled)
+			if (Plugin.GetDescriptor().bExplicitlyLoaded)
 			{
-				PluginsEnabledForTarget.Add(Pair.Key);
+				continue;
+			}
+
+			Plugin.SetIsMounted(true);
+
+			if ((Plugin.CanContainContent() || Plugin.CanContainVerse()))
+			{
+				if (NewPluginMountedEvent.IsBound())
+				{
+					NewPluginMountedEvent.Broadcast(Plugin);
+				}
+
+				if (ensure(RegisterMountPointDelegate.IsBound()))
+				{
+					FString ContentDir = Plugin.GetContentDir();
+					RegisterMountPointDelegate.Execute(Plugin.GetMountedAssetPath(), ContentDir);
+				}
+
+				if (NewPluginContentMountedEvent.IsBound())
+				{
+					NewPluginContentMountedEvent.Broadcast(Plugin);
+				}
 			}
 		}
-		// Initially this will be correct. PluginsEnabledForTarget will be updated with new mounts and this will stop including compiled plugins.
-		PluginsEnabledAtStartup.Append(PluginsEnabledForTarget);
+	}
+}
+
+bool FPluginManager::ConfigureEnabledPlugins()
+{
+#if (WITH_ENGINE && !IS_PROGRAM) || WITH_PLUGIN_SUPPORT
+	if(PluginsToConfigure.Num() > 0)
+	{
+		SCOPED_BOOT_TIMING("FPluginManager::ConfigureEnabledPlugins");
+
+		bHaveAllRequiredPlugins = false;
+
+
+		FPluginDiscoveryContext Context;
+
+		// look for compiletime and commandline plugins
+		FindCompileTimePlugins(Context);
+		if (!FindCommandLinePlugins(Context))
+		{
+			return false;
+		}
+
+		// look for the engine enabled plugins
+		if (!FindTargetPlugins(Context))
+		{
+			return false;
+		}
+
+		// look for program-specific plugins
+		if (!FindProgramPlugins(Context))
+		{
+			return false;
+		}
+
+		MarkEnabledPlugins(Context);
 
 		// If we made it here, we have all the required plugins
 		bHaveAllRequiredPlugins = true;
 
-		// check if the config already contains the plugin inis - if so, we don't need to scan anything, just use the ini to find paks to mount
-		TArray<FString> BinaryConfigPlugins;
-		if (GConfig->GetArray(TEXT("BinaryConfig"), TEXT("BinaryConfigPlugins"), BinaryConfigPlugins, GEngineIni) && BinaryConfigPlugins.Num() > 0)
+		ProcessEnabledPlugins(Context);
+
+		MountContentPlugins(Context);
+
+		if (Context.AdditionalLocResPaths.Num() > 0)
 		{
-			SCOPED_BOOT_TIMING("QuickMountingPaks");
-
-			TArray<FString> PluginPaks;
-			GConfig->GetArray(TEXT("Core.System"), TEXT("PluginPaks"), PluginPaks, GEngineIni);
-			if (FCoreDelegates::MountPak.IsBound())
-			{
-				for (FString& PakPathEntry : PluginPaks)
-				{
-					int32 PipeLocation;
-					if (PakPathEntry.FindChar(TEXT('|'), PipeLocation))
-					{
-						// split the string in twain
-						FString PluginName = PakPathEntry.Left(PipeLocation);
-						FString PakPath = PakPathEntry.Mid(PipeLocation + 1);
-
-						// look for the existing plugin
-						FPlugin* FoundPlugin = EnabledPlugins.FindRef(PluginName);
-						if (FoundPlugin != nullptr)
-						{
-							PluginsWithPakFile.AddUnique(TSharedRef<IPlugin>(FoundPlugin));
-							// and finally mount the plugin's pak
-							FCoreDelegates::MountPak.Execute(PakPath, 0);
-						}
-						
-					}
-				}
-			}
-			else
-			{
-				UE_LOG(LogPluginManager, Warning, TEXT("Plugin Pak files could not be mounted because MountPak is not bound"));
-			}
-		}
-
-
-		// even if we had plugins in the Config already, we need to process Mod plugins
-		{
-			SCOPED_BOOT_TIMING("ParallelPluginEnabling");
-
-			// generate optimal list of plugins to process
-			TArray<TSharedRef<FPlugin>> PluginsArray;
-			for (const FString& PluginName : PluginsToConfigure)
-			{
-				TSharedRef<FPlugin> Plugin = DiscoveredPluginMapUtils::FindPluginInMap_Checked(AllPlugins, PluginName);
-				// check all plugins that were not in a BinaryConfig
-				if (!BinaryConfigPlugins.Contains(PluginName))
-				{
-					// only process enabled plugins
-					if (Plugin->bEnabled && !Plugin->Descriptor.bExplicitlyLoaded)
-					{
-						PluginsArray.Add(Plugin);
-					}
-				}
-			}
-
-			TArray<FString> ConfigFilesPluginsCannotOverride;
-			GConfig->GetArray(TEXT("Plugins"), TEXT("ConfigFilesPluginsCannotOverride"), ConfigFilesPluginsCannotOverride, GEngineIni);
-			
-			FCriticalSection ConfigCS;
-			FCriticalSection PluginPakCS;
-			
-			// Mount all the enabled plugins
-			FConfigModificationTracker ChangeTracker;
-			ChangeTracker.bTrackLoadedFiles = true;
-
-			TArray<FName> PluginNames;
-			PluginNames.Reserve(PluginsArray.Num());
-			
-			// walk over each plugin, and add the config files that are named for the plugin
-			// this is a separate loop so that a plugin can modify another plugin's configs in the second loop below
-			for (TSharedRef<FPlugin> PluginPtr : PluginsArray)
-			{
-				FPlugin& Plugin = *PluginPtr;
-				FName PluginName(*Plugin.Name);
-				PluginNames.Add(PluginName);
-				
-				UE_LOG(LogPluginManager, Log, TEXT("Mounting %s plugin %s"), *EnumToString(Plugin.Type), *Plugin.GetName());
-				UE_LOG(LogPluginManager, Verbose, TEXT("Plugin path: %s"), *Plugin.FileName);
-
-				UE::PluginManager::Private::CheckForDeprecatedPlugin(Plugin);
-
-				// register this plugin, so it can be found right now, but also when loading other platforms, or when modifying it by other plugins
-				const bool bIncludePluginNameInBranchName = false;
-				FConfigCacheIni::RegisterPlugin(PluginName, Plugin.GetBaseDir(), Plugin.GetExtensionBaseDirs(), DynamicLayerPriority::Plugin, bIncludePluginNameInBranchName);
-				
-				FConfigContext Context = FConfigContext::ReadIntoGConfig();
-				Context.ChangeTracker = &ChangeTracker;
-				Context.ConfigFileTag = *Plugin.Name;
-				Context.Load(*Plugin.Name);
-			}
-			
-			// gang up dynamic layer adds as much as possible to reduce the amount of "CalcDiff" calls etc 
-			FConfigCacheIni::AddMultiplePluginsToAllBranches(PluginNames);
-
-			// walk over each plugin, modify existing ini's, mount the content, etc
-			ParallelFor(PluginsArray.Num(), [&PluginsArray, &ConfigCS, &PluginPakCS, &ConfigFilesPluginsCannotOverride, &ChangeTracker, this](int32 Index)
-			{
-				FPlugin& Plugin = *PluginsArray[Index];
-				FName PluginName(*Plugin.Name);
-
-				// Build the list of content folders
-				if (Plugin.Descriptor.bCanContainContent)
-				{
-					{
-						FScopeLock Locker(&ConfigCS);
-
-						// we need to look up the section each time because other loops could add entries
-						if (FConfigFile* EngineConfigFile = GConfig->FindConfigFile(GEngineIni))
-						{
-							EngineConfigFile->AddUniqueToSection(TEXT("Core.System"), "Paths", Plugin.GetContentDir());
-						}
-					}
-
-					TArray<FString>	FoundPaks;
-					FPakFileSearchVisitor PakVisitor(FoundPaks);
-					IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
-
-					// Pak files are loaded from <PluginName>/Content/Paks/<PlatformName>
-					if (FPlatformProperties::RequiresCookedData())
-					{
-						PlatformFile.IterateDirectoryRecursively(*(Plugin.GetContentDir() / TEXT("Paks") / FPlatformProperties::PlatformName()), PakVisitor);
-
-						for (const FString& PakPath : FoundPaks)
-						{
-							FScopeLock Locker(&PluginPakCS);
-							if (FCoreDelegates::MountPak.IsBound())
-							{
-								FCoreDelegates::MountPak.Execute(PakPath, 0);
-								PluginsWithPakFile.AddUnique(PluginsArray[Index]);
-							}
-							else
-							{
-								UE_LOG(LogPluginManager, Warning, TEXT("PAK file (%s) could not be mounted because MountPak is not bound"), *PakPath);
-							}
-						}
-					}
-				}
-			}, true); // @todo disable parallelism for now as it's causing hard to track problems
-		}
-
-		// Mount enabled plugins with content
-		for (const FDiscoveredPluginMap::ElementType& PluginPair : AllPlugins)
-		{
-			const TSharedRef<FPlugin>& PluginRef = DiscoveredPluginMapUtils::ResolvePluginFromMapVal(PluginPair.Value);
-			FPlugin& Plugin = *PluginRef;
-
-			if (Plugin.IsEnabled())
-			{
-				if (Plugin.GetDescriptor().bExplicitlyLoaded)
-				{
-					continue;
-				}
-
-				Plugin.SetIsMounted(true);
-
-				if ((Plugin.CanContainContent() || Plugin.CanContainVerse()))
-				{
-					if (NewPluginMountedEvent.IsBound())
-					{
-						NewPluginMountedEvent.Broadcast(Plugin);
-					}
-
-					if (ensure(RegisterMountPointDelegate.IsBound()))
-					{
-						FString ContentDir = Plugin.GetContentDir();
-						RegisterMountPointDelegate.Execute(Plugin.GetMountedAssetPath(), ContentDir);
-					}
-
-					if (NewPluginContentMountedEvent.IsBound())
-					{
-						NewPluginContentMountedEvent.Broadcast(Plugin);
-					}
-				}
-			}
-		}
-
-		if (AdditionalLocResPaths.Num() > 0)
-		{
-			FTextLocalizationManager::Get().HandleLocalizationTargetsMounted(AdditionalLocResPaths);
+			FTextLocalizationManager::Get().HandleLocalizationTargetsMounted(Context.AdditionalLocResPaths);
 		}
 
 		PluginsToConfigure.Empty();
 	}
-	else 
+	else
 	{
 		bHaveAllRequiredPlugins = true;
 	}
@@ -2140,7 +2166,7 @@ bool FPluginManager::GetCodePluginsForProject(const FProjectDescriptor* ProjectD
 		}
 	}
 
-	// Figure out which plugins have code 
+	// Figure out which plugins have code
 	bool bBuildDeveloperTools = (TargetType == EBuildTargetType::Editor || TargetType == EBuildTargetType::Program || (Configuration != EBuildConfiguration::Test && Configuration != EBuildConfiguration::Shipping));
 	bool bRequiresCookedData = (TargetType != EBuildTargetType::Editor);
 	for (const TPair<FString, FPlugin*>& Pair : EnabledPlugins)
@@ -2361,7 +2387,7 @@ bool FPluginManager::ConfigureEnabledPluginForTarget(const FPluginReferenceDescr
 			{
 				const FPluginReferenceDescriptor** Next = SeenPlugins.Find(Reference->Name);
 				// SeenPlugins[FIrstReference] == FirstReference, so stop when we reach that cycle. No other cycles are possible.
-				if (!Next || Reference == *Next) 
+				if (!Next || Reference == *Next)
 				{
 					break;
 				}
@@ -2719,7 +2745,7 @@ bool FPluginManager::TryLoadModulesForPlugin( const FPlugin& Plugin, const ELoad
 			{
 				FailureMessage = FText::Format( LOCTEXT("PluginModuleFailedToInitialize", "Plugin '{0}' failed to load because module '{1}' could not be initialized successfully after it was loaded."), PluginNameText, TextModuleName );
 			}
-			else 
+			else
 			{
 				ensure(0);	// If this goes off, the error handling code should be updated for the new enum values!
 				FailureMessage = FText::Format( LOCTEXT("PluginGenericLoadFailure", "Plugin '{0}' failed to load because module '{1}' could not be loaded for an unspecified reason.  This plugin's functionality will not be available.  Please report this error."), PluginNameText, TextModuleName );
@@ -2869,6 +2895,24 @@ bool FPluginManager::LoadModulesForEnabledPlugins( const ELoadingPhase::Type Loa
 		LogPluginManager, Error, TEXT("LoadModulesForEnabledPlugins called on phase %d after already being called on later phase %d."),
 		static_cast<int32>(LoadingPhase), static_cast<int32>(LastCompletedLoadingPhase));
 
+#if WITH_ENGINE
+	// Engine Startup needs to process all phases, even phases not relevant to the current engine configuration,
+	// (e.g. PostSplashScreen on Server) because some plugins might load themselves on that phase to ensure
+	// they occur before/after related code is intialized on the platforms that have code related to the phase
+	// but they still need to be loaded at SOME point on the platforms that do not have any related code. Rather
+	// than writing code to find those plugins and have them register on the next phase that occurs, just make
+	// sure that every platform processes every phase.
+	// Since the constraint enforced above means we can never go backwards in phases, this constraint means that
+	// every new phase must be the exact successor of the last completed phase (or a repeat of the last phase).
+	UE_CLOG((LastCompletedLoadingPhase == ELoadingPhase::None && LoadingPhase != ELoadingPhase::EarliestPossible)
+		|| (LastCompletedLoadingPhase != ELoadingPhase::None
+			&& static_cast<int32>(LoadingPhase) > static_cast<int32>(LastCompletedLoadingPhase) + 1),
+		LogPluginManager, Error,
+		TEXT("LoadModulesForEnabledPlugins called on phase %d after last being called on phase %d, which skipped phase %d."),
+		static_cast<int32>(LoadingPhase), static_cast<int32>(LastCompletedLoadingPhase),
+		static_cast<int32>(LastCompletedLoadingPhase) + 1);
+#endif
+
 	// We send the broadcast event each time, even if this function is called multiple times with the same phase
 	LastCompletedLoadingPhase = LoadingPhase;
 	LoadingPhaseCompleteEvent.Broadcast(LoadingPhase, bSuccess);
@@ -2898,7 +2942,7 @@ void FPluginManager::GetLocalizationPathsForEnabledPlugins( TArray<FString>& Out
 		{
 			continue;
 		}
-		
+
 		PluginLocalizationUtils::GetLocalizationPathsForPlugin(*Plugin, OutLocResPaths);
 	}
 }
@@ -3245,14 +3289,14 @@ void FPluginManager::MountNewlyCreatedPlugin(const FString& PluginName)
 	}
 }
 
-bool FPluginManager::MountExplicitlyLoadedPlugin(const FString& PluginName)
+bool FPluginManager::MountExplicitlyLoadedPlugin(const FString& PluginName, ELoadingPhase::Type MaxLoadingPhase)
 {
 	bool bSuccess = false;
 
 	TSharedPtr<FPlugin> Plugin = FindPluginInstance(PluginName);
 	if (Plugin.IsValid() && Plugin->Descriptor.bExplicitlyLoaded)
 	{
-		MountPluginFromExternalSource(Plugin.ToSharedRef());
+		MountPluginFromExternalSource(Plugin.ToSharedRef(), MaxLoadingPhase);
 		bSuccess = true;
 	}
 
@@ -3451,7 +3495,7 @@ bool FPluginManager::TryMountExplicitlyLoadedPluginVersion(TSharedRef<FPlugin>* 
 			AddToModuleNameToPluginMap(*AllPlugins_PluginPtr);
 #endif //if WITH_EDITOR
 
-			// NOTE: This mutates what the passed `DescribedPlugin` pointer is referencing, which is why 
+			// NOTE: This mutates what the passed `DescribedPlugin` pointer is referencing, which is why
 			//       we re-assign it to the return value (to keep it referencing the same plugin)
 			AllPlugins_PluginPtr = DiscoveredPluginMapUtils::PromotePluginToOfferedVersion(AllPlugins, AllPlugins_PluginPtr);
 			if (ensure(AllPlugins_PluginPtr))
@@ -3466,7 +3510,7 @@ bool FPluginManager::TryMountExplicitlyLoadedPluginVersion(TSharedRef<FPlugin>* 
 	return bSuccess;
 }
 
-void FPluginManager::MountPluginFromExternalSource(const TSharedRef<FPlugin>& Plugin)
+void FPluginManager::MountPluginFromExternalSource(const TSharedRef<FPlugin>& Plugin, ELoadingPhase::Type MaxLoadingPhase)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(MountPluginFromExternalSource);
 	if (GWarn)
@@ -3479,7 +3523,7 @@ void FPluginManager::MountPluginFromExternalSource(const TSharedRef<FPlugin>& Pl
 	PluginsEnabledForTarget.Add(Plugin->GetName());
 
 	UE::PluginManager::Private::CheckForDeprecatedPlugin(*Plugin);
-	
+
 	// Mount the plugin content directory
 	const bool bHasContentOrVerse = (Plugin->CanContainContent() || Plugin->CanContainVerse()) && ensure(RegisterMountPointDelegate.IsBound());
 	if (bHasContentOrVerse)
@@ -3518,7 +3562,7 @@ void FPluginManager::MountPluginFromExternalSource(const TSharedRef<FPlugin>& Pl
 		FModuleManager::Get().AddBinariesDirectory(*PluginBinariesPath, Plugin->GetLoadedFrom() == EPluginLoadedFrom::Project);
 
 		// Load all the plugin modules
-		for (ELoadingPhase::Type LoadingPhase = (ELoadingPhase::Type)0; LoadingPhase < ELoadingPhase::Max; LoadingPhase = (ELoadingPhase::Type)(LoadingPhase + 1))
+		for (ELoadingPhase::Type LoadingPhase = (ELoadingPhase::Type)0; LoadingPhase < MaxLoadingPhase; LoadingPhase = (ELoadingPhase::Type)(LoadingPhase + 1))
 		{
 			if (LoadingPhase != ELoadingPhase::None)
 			{
@@ -3649,8 +3693,8 @@ bool FPluginManager::UnmountExplicitlyLoadedPlugin(const FString& PluginName, FT
 	}
 
 	// Actually unload all the plugin modules now that content unmount is finished
-	for (ELoadingPhase::Type LoadingPhase = (ELoadingPhase::Type)(ELoadingPhase::Max - 1); 
-		 LoadingPhase >= (ELoadingPhase::Type)0; 
+	for (ELoadingPhase::Type LoadingPhase = (ELoadingPhase::Type)(ELoadingPhase::Max - 1);
+		 LoadingPhase >= (ELoadingPhase::Type)0;
 		 LoadingPhase = (ELoadingPhase::Type)(LoadingPhase - 1))
 	{
 		if (LoadingPhase != ELoadingPhase::None)

@@ -33,7 +33,7 @@ enum class EBlackmagicMediaAudioChannel : uint8
 /**
  * Media source description for Blackmagic.
  */
-UCLASS(BlueprintType, hideCategories=(Platforms,Object), meta=(MediaIOCustomLayout="Blackmagic"))
+UCLASS(BlueprintType, hideCategories=(Platforms,Object), PrioritizeCategories=(Blackmagic, Video, Audio, Ancillary, Synchronization, Debug), meta=(MediaIOCustomLayout="Blackmagic"))
 class BLACKMAGICMEDIA_API UBlackmagicMediaSource : public UCaptureCardMediaSource
 {
 	GENERATED_BODY()
@@ -124,6 +124,14 @@ public:
 	virtual FString GetUrl() const override;
 	virtual bool Validate() const override;
 
+#if WITH_EDITOR
+	virtual FString GetDescriptionString() const override;
+	virtual void GetDetailsPanelInfoElements(TArray<FInfoElement>& OutInfoElements) const override;
+#endif //WITH_EDITOR
+	
+	/** Assigns a default configuration (The first one in the list of configurations). */
+	void AssignDefaultConfiguration();
+
 public:
 	//~ UObject interface
 #if WITH_EDITOR
@@ -132,8 +140,4 @@ public:
 #endif //WITH_EDITOR
 	virtual void PostLoad() override;
 	//~ End UObject interface
-
-private:
-	/** Assigns a default configuration if the current configuration is invalid. */
-	void AssignDefaultConfiguration();
 };

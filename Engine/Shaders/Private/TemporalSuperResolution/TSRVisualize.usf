@@ -43,6 +43,7 @@ uint bReprojectionField;
 float MaxHistorySampleCount;
 float OutputToHistoryResolutionFractionSquare;
 float FlickeringFramePeriod;
+float ExposureOffsetFactor;
 
 Texture2D<float2>    PrevDistortingDisplacementTexture;
 Texture2D<float2>    ResurrectedDistortingDisplacementTexture;
@@ -157,6 +158,7 @@ struct FDecimateMaskSample
 	bool bIsParallaxDisocclusion;
 	bool bIsDisoccluded;
 	bool bHasPixelAnimation;
+	bool bDisableAnimationAA;
 	bool bReprojectionHollFill;
 };
 
@@ -167,11 +169,12 @@ FDecimateMaskSample SampleDecimateMask(FContext Ctx)
 	tsr_half2 DecimateMask = DecimateMaskTexture[Ctx.InputPixelPos];
 	
 	tsr_ushort BitMask = tsr_ushort(DecimateMask.r * tsr_half(255.0));
-	Decimate.bIsOffScreen            = (BitMask & tsr_ushort(0x1)) != tsr_ushort(0);
-	Decimate.bIsParallaxDisocclusion = (BitMask & tsr_ushort(0x2)) != tsr_ushort(0);
-	Decimate.bIsDisoccluded          = (BitMask & tsr_ushort(0x3)) != tsr_ushort(0);
-	Decimate.bHasPixelAnimation      = (BitMask & tsr_ushort(0x4)) != tsr_ushort(0);
-	Decimate.bReprojectionHollFill   = (BitMask & tsr_ushort(0x8)) != tsr_ushort(0);
+	Decimate.bIsOffScreen            = (BitMask & tsr_ushort(0x01)) != tsr_ushort(0);
+	Decimate.bIsParallaxDisocclusion = (BitMask & tsr_ushort(0x02)) != tsr_ushort(0);
+	Decimate.bIsDisoccluded          = (BitMask & tsr_ushort(0x03)) != tsr_ushort(0);
+	Decimate.bHasPixelAnimation      = (BitMask & tsr_ushort(0x04)) != tsr_ushort(0);
+	Decimate.bReprojectionHollFill   = (BitMask & tsr_ushort(0x08)) != tsr_ushort(0);
+	Decimate.bDisableAnimationAA	 = (BitMask & tsr_ushort(0x20)) != tsr_ushort(0);
 	return Decimate;
 }
 
@@ -347,8 +350,8 @@ tsr_half3 DisplayAntiFlickering(FContext Ctx)
 		
 		tsr_half3 OriginalInput = OriginalOpaqueInput * OriginalTranslucencyInput.a + OriginalTranslucencyInput.rgb;
 		
-		OriginalInput = LinearToSMCS(OriginalInput);
-		OriginalOpaqueInput = LinearToSMCS(OriginalOpaqueInput);
+		OriginalInput = LinearToSMCS(OriginalInput * tsr_half(ExposureOffsetFactor));
+		OriginalOpaqueInput = LinearToSMCS(OriginalOpaqueInput * tsr_half(ExposureOffsetFactor));
 
 		tsr_half SceneColorLuma = dot(OriginalOpaqueInput.rgb, kMoireSMCSWeights);
 		tsr_half TranslucencyChange = dot(abs(OriginalOpaqueInput.rgb - OriginalInput.rgb), kMoireSMCSWeights);

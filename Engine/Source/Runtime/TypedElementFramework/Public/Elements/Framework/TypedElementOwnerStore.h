@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Misc/ScopeLock.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #include "Elements/Framework/TypedElementHandle.h"
 
 /**
@@ -15,7 +16,7 @@ template <typename ElementOwnerType>
 struct TTypedElementOwnerScopedAccessImpl
 {
 public:
-	explicit TTypedElementOwnerScopedAccessImpl(FCriticalSection* InSynchObject)
+	explicit TTypedElementOwnerScopedAccessImpl(FTransactionallySafeCriticalSection* InSynchObject)
 		: SynchObject(InSynchObject)
 	{
 		check(SynchObject);
@@ -43,23 +44,23 @@ public:
 
 	TTypedElementOwnerScopedAccessImpl& operator=(TTypedElementOwnerScopedAccessImpl&&) = delete;
 
-	FORCEINLINE explicit operator bool() const
+	inline explicit operator bool() const
 	{
 		return IsSet();
 	}
 
-	FORCEINLINE bool IsSet() const
+	inline bool IsSet() const
 	{
 		return ElementOwner != nullptr;
 	}
 
-	FORCEINLINE ElementOwnerType& operator*() const
+	inline ElementOwnerType& operator*() const
 	{
 		check(ElementOwner);
 		return *ElementOwner;
 	}
 
-	FORCEINLINE ElementOwnerType* operator->() const
+	inline ElementOwnerType* operator->() const
 	{
 		check(ElementOwner);
 		return ElementOwner;
@@ -81,7 +82,7 @@ public:
 	}
 
 private:
-	FCriticalSection* SynchObject = nullptr;
+	FTransactionallySafeCriticalSection* SynchObject = nullptr;
 	ElementOwnerType* ElementOwner = nullptr;
 };
 
@@ -141,7 +142,7 @@ public:
 	{
 		TTypedElementOwner<ElementDataType> ElementOwner;
 		{
-			FScopeLock Lock(&ElementOwnerMapCS);
+			UE::TScopeLock Lock(ElementOwnerMapCS);
 			ElementOwnerMap.RemoveAndCopyValue(InKey, ElementOwner);
 		}
 		return ElementOwner;
@@ -152,7 +153,7 @@ public:
 	 */
 	void UnregisterElementOwners(TFunctionRef<bool(const TTypedElementOwner<ElementDataType>&)> InShouldUnregisterElement, TFunctionRef<void(TTypedElementOwner<ElementDataType>&&)> InOnUnregisterElement)
 	{
-		FScopeLock Lock(&ElementOwnerMapCS);
+		UE::TScopeLock Lock(ElementOwnerMapCS);
 		for (auto It = ElementOwnerMap.CreateIterator(); It; ++It)
 		{
 			if (InShouldUnregisterElement(It->Value))
@@ -208,11 +209,11 @@ public:
 	 */
 	bool ContainsElementOwner(const KeyDataType& InKey) const
 	{
-		FScopeLock Lock(&ElementOwnerMapCS);
+		UE::TScopeLock Lock(ElementOwnerMapCS);
 		return ElementOwnerMap.Contains(InKey);
 	}
 
 private:
 	TMap<KeyDataType, TTypedElementOwner<ElementDataType>> ElementOwnerMap;
-	mutable FCriticalSection ElementOwnerMapCS;
+	mutable FTransactionallySafeCriticalSection ElementOwnerMapCS;
 };

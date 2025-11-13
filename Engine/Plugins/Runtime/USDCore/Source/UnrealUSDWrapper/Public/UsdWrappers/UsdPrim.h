@@ -22,13 +22,15 @@ PXR_NAMESPACE_CLOSE_SCOPE
 
 namespace UE
 {
+	class FPcpPrimIndex;
 	class FSdfPath;
+	class FSdfPrimSpec;
 	class FUsdAttribute;
 	class FUsdPayloads;
 	class FUsdReferences;
+	class FUsdRelationship;
 	class FUsdVariantSet;
 	class FUsdVariantSets;
-	class FUsdRelationship;
 	class FVtValue;
 
 	namespace Internal
@@ -83,6 +85,13 @@ namespace UE
 		bool HasMetadata(const TCHAR* Key) const;
 		bool SetMetadata(const TCHAR* Key, const UE::FVtValue& Value) const;
 		bool ClearMetadata(const TCHAR* Key) const;
+		TMap<FString, UE::FVtValue> GetAllMetadata() const;
+		TMap<FString, UE::FVtValue> GetAllAuthoredMetadata() const;
+
+		FString GetDisplayName() const;
+		bool SetDisplayName(const FString& Name) const;
+		bool ClearDisplayName() const;
+		bool HasAuthoredDisplayName() const;
 
 		// Wrapped pxr::UsdPrim functions, refer to the USD SDK documentation
 	public:
@@ -147,6 +156,11 @@ namespace UE
 
 		FUsdReferences GetReferences() const;
 		bool HasAuthoredReferences() const;
+
+		TArray<FSdfPrimSpec> GetPrimStack() const;
+
+		FPcpPrimIndex GetPrimIndex() const;
+		FPcpPrimIndex ComputeExpandedPrimIndex() const;
 
 		bool RemoveProperty(FName PropName) const;
 

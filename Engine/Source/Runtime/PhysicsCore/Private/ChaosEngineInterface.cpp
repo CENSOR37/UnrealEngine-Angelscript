@@ -15,6 +15,8 @@
 #include "Containers/AnsiString.h"
 #include "Chaos/PhysicsObject.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ChaosEngineInterface)
+
 FPhysicsDelegatesCore::FOnUpdatePhysXMaterial FPhysicsDelegatesCore::OnUpdatePhysXMaterial;
 
 #include "ChaosInterfaceWrapperCore.h"
@@ -553,17 +555,22 @@ void FChaosEngineInterface::SetMACDEnabled_AssumesLocked(const FPhysicsActorHand
 	InActorReference->GetGameThreadAPI().SetMACDEnabled(bIsMACDEnabled);
 }
 
-void FChaosEngineInterface::SetPositionSolverIterationCount_AssumesLocked(const FPhysicsActorHandle& InActorReference, uint8 PositionSolverIterationCount)
+void FChaosEngineInterface::SetPartialIslandSleepAllowed_AssumesLocked(const FPhysicsActorHandle& InActorReference, bool bIsPartialIslandSleepAllowed)
+{
+	InActorReference->GetGameThreadAPI().SetPartialIslandSleepAllowed(bIsPartialIslandSleepAllowed);
+}
+
+void FChaosEngineInterface::SetPositionSolverIterationCount_AssumesLocked(const FPhysicsActorHandle& InActorReference, int32 PositionSolverIterationCount)
 {
 	InActorReference->GetGameThreadAPI().SetPositionSolverIterationCount(PositionSolverIterationCount);
 }
 
-void FChaosEngineInterface::SetVelocitySolverIterationCount_AssumesLocked(const FPhysicsActorHandle& InActorReference, uint8 VelocitySolverIterationCount)
+void FChaosEngineInterface::SetVelocitySolverIterationCount_AssumesLocked(const FPhysicsActorHandle& InActorReference, int32 VelocitySolverIterationCount)
 {
 	InActorReference->GetGameThreadAPI().SetVelocitySolverIterationCount(VelocitySolverIterationCount);
 }
 
-void FChaosEngineInterface::SetProjectionSolverIterationCount_AssumesLocked(const FPhysicsActorHandle& InActorReference, uint8 ProjectionSolverIterationCount)
+void FChaosEngineInterface::SetProjectionSolverIterationCount_AssumesLocked(const FPhysicsActorHandle& InActorReference, int32 ProjectionSolverIterationCount)
 {
 	InActorReference->GetGameThreadAPI().SetProjectionSolverIterationCount(ProjectionSolverIterationCount);
 }
@@ -754,9 +761,30 @@ FTransform FChaosEngineInterface::GetComTransformLocal_AssumesLocked(const FPhys
 	return FTransform();
 }
 
+void FChaosEngineInterface::SetComTransformLocal_AssumesLocked(const FPhysicsActorHandle& InActorReference, const FTransform& InTransform)
+{
+	if(ensure(FChaosEngineInterface::IsValid(InActorReference)))
+	{
+		InActorReference->GetGameThreadAPI().SetRotationOfMass(InTransform.GetRotation());
+		InActorReference->GetGameThreadAPI().SetCenterOfMass(InTransform.GetTranslation());
+	}
+}
+
 FVector FChaosEngineInterface::GetLocalInertiaTensor_AssumesLocked(const FPhysicsActorHandle& InActorReference)
 {
-	return FVector(InActorReference->GetGameThreadAPI().I());
+	if(ensure(FChaosEngineInterface::IsValid(InActorReference)))
+	{
+		return FVector(InActorReference->GetGameThreadAPI().I());
+	}
+	return FVector::ZeroVector;
+}
+
+void FChaosEngineInterface::SetLocalInertiaTensor_AssumesLocked(const FPhysicsActorHandle& InActorReference, const FVector& InInertiaTensor)
+{
+	if(ensure(FChaosEngineInterface::IsValid(InActorReference)))
+	{
+		InActorReference->GetGameThreadAPI().SetI(InInertiaTensor);
+	}
 }
 
 FBox FChaosEngineInterface::GetBounds_AssumesLocked(const FPhysicsActorHandle& InActorReference)
@@ -903,12 +931,11 @@ struct FChaosStateOps
 	}
 
 	static void AddForce(BodyHandleType& BodyHandle, const FVector& Force, bool bAllowSubstepping, bool bAccelChange)
-	{
-		Chaos::EObjectStateType ObjectState = BodyHandle.ObjectState();
-		
+	{		
 		if (!Force.IsZero())
 		{
-			BodyHandle.SetObjectState(Chaos::EObjectStateType::Dynamic, true);
+			constexpr bool bAllowEvents = true;
+			BodyHandle.SetObjectState(Chaos::EObjectStateType::Dynamic, bAllowEvents);
 		}
 
 		if (bAccelChange)
@@ -925,11 +952,10 @@ struct FChaosStateOps
 
 	static void AddForceAtPosition(BodyHandleType& BodyHandle, const FVector& Force, const FVector& Position, bool bAllowSubstepping, bool bIsLocalForce /*= false*/)
 	{
-		
-		Chaos::EObjectStateType ObjectState = BodyHandle.ObjectState();
 		const Chaos::FVec3 WorldCOM = Chaos::FParticleUtilitiesGT::GetCoMWorldPosition(&BodyHandle);
 
-		BodyHandle.SetObjectState(Chaos::EObjectStateType::Dynamic);
+		constexpr bool bAllowEvents = true;
+		BodyHandle.SetObjectState(Chaos::EObjectStateType::Dynamic, bAllowEvents);
 
 		if (bIsLocalForce)
 		{
@@ -962,7 +988,8 @@ struct FChaosStateOps
 				return;
 			}
 
-			BodyHandle.SetObjectState(Chaos::EObjectStateType::Dynamic);
+			constexpr bool bAllowEvents = true;
+			BodyHandle.SetObjectState(Chaos::EObjectStateType::Dynamic, bAllowEvents);
 
 			if (Distance < 1e-4)
 			{
@@ -1300,19 +1327,19 @@ void FChaosEngineInterface::SetStabilizationEnergyThreshold_AssumesLocked(const 
 	// #todo : Implement
 }
 
-void FChaosEngineInterface::SetSolverPositionIterationCount_AssumesLocked(const FPhysicsActorHandle& InHandle,uint32 InSolverIterationCount)
+void FChaosEngineInterface::SetSolverPositionIterationCount_AssumesLocked(const FPhysicsActorHandle& InHandle, int32 InSolverIterationCount)
 {
 	Chaos::FRigidBodyHandle_External& Body_External = InHandle->GetGameThreadAPI();
 	Body_External.SetPositionSolverIterationCount(InSolverIterationCount);
 }
 
-void FChaosEngineInterface::SetSolverVelocityIterationCount_AssumesLocked(const FPhysicsActorHandle& InHandle, uint32 InSolverIterationCount)
+void FChaosEngineInterface::SetSolverVelocityIterationCount_AssumesLocked(const FPhysicsActorHandle& InHandle, int32 InSolverIterationCount)
 {
 	Chaos::FRigidBodyHandle_External& Body_External = InHandle->GetGameThreadAPI();
 	Body_External.SetVelocitySolverIterationCount(InSolverIterationCount);
 }
 
-void FChaosEngineInterface::SetSolverProjectionIterationCount_AssumesLocked(const FPhysicsActorHandle& InHandle, uint32 InSolverIterationCount)
+void FChaosEngineInterface::SetSolverProjectionIterationCount_AssumesLocked(const FPhysicsActorHandle& InHandle, int32 InSolverIterationCount)
 {
 	Chaos::FRigidBodyHandle_External& Body_External = InHandle->GetGameThreadAPI();
 	Body_External.SetProjectionSolverIterationCount(InSolverIterationCount);
@@ -1980,30 +2007,16 @@ FPhysicsGeometryCollection_Chaos FChaosEngineInterface::GetGeometryCollection(co
 
 void FChaosEngineInterface::SetMaskFilter(const FPhysicsShapeHandle& InShape, FMaskFilter InFilter)
 {
-	FCollisionFilterData SimFilter = GetSimulationFilter(InShape);
-	FCollisionFilterData QueryFilter = GetQueryFilter(InShape);
-
-	auto ApplyMask = [](uint32& Word3, FMaskFilter Mask)
-	{
-		// #CHAOSTODO - definitions for filter behavior are in the Engine module.
-		// Move all to PhysicsCore so we handle things in a safe way here.
-		static constexpr int32 LocalNumExtraBits = 6;
-		static_assert(LocalNumExtraBits <= 8, "Only up to 8 extra filter bits are supported.");
-		Word3 &= (0xFFFFFFFFu >> LocalNumExtraBits);	//we drop the top NumExtraFilterBits bits because that's where the new mask filter is going
-		Word3 |= uint32(Mask) << (32 - LocalNumExtraBits);
-	};
-	ApplyMask(SimFilter.Word3, InFilter);
-	ApplyMask(QueryFilter.Word3, InFilter);
-
-	SetSimulationFilter(InShape, SimFilter);
-	SetQueryFilter(InShape, QueryFilter);
+	Chaos::Filter::FShapeFilterData FilterData = GetShapeFilterData(InShape);
+	FilterData.SetMaskFilter(InFilter);
+	SetShapeFilterData(InShape, FilterData);
 }
 
 FCollisionFilterData FChaosEngineInterface::GetSimulationFilter(const FPhysicsShapeReference_Chaos& InShape)
 {
 	if(ensure(InShape.Shape))
 	{
-		return InShape.Shape->GetSimData();
+		return Chaos::Filter::FShapeFilterBuilder::GetLegacyShapeSimFilter(InShape.Shape->GetCombinedShapeFilterData());
 	} else
 	{
 		return FCollisionFilterData();
@@ -2014,21 +2027,76 @@ FCollisionFilterData FChaosEngineInterface::GetQueryFilter(const FPhysicsShapeRe
 {
 	if(ensure(InShape.Shape))
 	{
-		return InShape.Shape->GetQueryData();
+		return Chaos::Filter::FShapeFilterBuilder::GetLegacyShapeQueryFilter(InShape.Shape->GetCombinedShapeFilterData());
 	} else
 	{
 		return FCollisionFilterData();
 	}
 }
 
+Chaos::Filter::FShapeFilterData FChaosEngineInterface::GetShapeFilterData(const FPhysicsShapeHandle& InShape)
+{
+	if (ensure(InShape.Shape))
+	{
+		return InShape.Shape->GetShapeFilterData();
+	}
+	else
+	{
+		return Chaos::Filter::FShapeFilterData();
+	}
+}
+
+Chaos::Filter::FInstanceData FChaosEngineInterface::GetFilterInstanceData(const FPhysicsShapeHandle& InShape)
+{
+	if (ensure(InShape.Shape))
+	{
+		return InShape.Shape->GetFilterInstanceData();
+	}
+	else
+	{
+		return Chaos::Filter::FInstanceData();
+	}
+}
+
+Chaos::Filter::FCombinedShapeFilterData FChaosEngineInterface::GetCombinedShapeFilterData(const FPhysicsShapeHandle& InShape)
+{
+	if (ensure(InShape.Shape))
+	{
+		return InShape.Shape->GetCombinedShapeFilterData();
+	}
+	else
+	{
+		return Chaos::Filter::FCombinedShapeFilterData();
+	}
+}
+
 void FChaosEngineInterface::SetQueryFilter(const FPhysicsShapeReference_Chaos& InShapeRef,const FCollisionFilterData& InFilter)
 {
-	InShapeRef.Shape->SetQueryData(InFilter);
+	Chaos::Filter::FCombinedShapeFilterData CombinedShapeFilter = GetCombinedShapeFilterData(InShapeRef);
+	Chaos::Filter::FShapeFilterBuilder::SetLegacyShapeQueryFilter(CombinedShapeFilter, InFilter);
+	SetCombinedShapeFilterData(InShapeRef, CombinedShapeFilter);
 }
 
 void FChaosEngineInterface::SetSimulationFilter(const FPhysicsShapeReference_Chaos& InShapeRef,const FCollisionFilterData& InFilter)
 {
-	InShapeRef.Shape->SetSimData(InFilter);
+	Chaos::Filter::FCombinedShapeFilterData CombinedShapeFilter = GetCombinedShapeFilterData(InShapeRef);
+	Chaos::Filter::FShapeFilterBuilder::SetLegacyShapeSimFilter(CombinedShapeFilter, InFilter);
+	SetCombinedShapeFilterData(InShapeRef, CombinedShapeFilter);
+}
+
+void FChaosEngineInterface::SetShapeFilterData(const FPhysicsShapeHandle& InShapeRef, const Chaos::Filter::FShapeFilterData& InFilter)
+{
+	InShapeRef.Shape->SetShapeFilterData(InFilter);
+}
+
+void FChaosEngineInterface::SetFilterInstanceData(const FPhysicsShapeHandle& InShapeRef, const Chaos::Filter::FInstanceData& InFilter)
+{
+	InShapeRef.Shape->SetFilterInstanceData(InFilter);
+}
+
+void FChaosEngineInterface::SetCombinedShapeFilterData(const FPhysicsShapeReference_Chaos& InShapeRef, const Chaos::Filter::FCombinedShapeFilterData& InFilter)
+{
+	InShapeRef.Shape->SetCombinedShapeFilterData(InFilter);
 }
 
 bool FChaosEngineInterface::IsSimulationShape(const FPhysicsShapeHandle& InShape)

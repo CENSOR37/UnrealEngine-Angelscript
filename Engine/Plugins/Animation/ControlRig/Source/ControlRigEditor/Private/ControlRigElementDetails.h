@@ -8,7 +8,7 @@
 #include "Rigs/RigHierarchyDefines.h"
 #include "Rigs/RigHierarchy.h"
 #include "ControlRig.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "Editor/ControlRigWrapperObject.h"
 #include "Widgets/SRigVMGraphPinNameListValueWidget.h"
 #include "Editor/SControlRigGizmoNameList.h"
@@ -26,6 +26,8 @@
 #include "ScopedTransaction.h"
 #include "Styling/AppStyle.h"
 #include "Algo/Transform.h"
+#include "Editor/ControlRigEditor.h"
+#include "ControlRigAsset.h"
 #include "Editor/SRigHierarchyTreeView.h"
 
 #include "ControlRigElementDetails.generated.h"
@@ -56,7 +58,8 @@ public:
 	SLATE_BEGIN_ARGS(SRigElementKeyWidget)
 	{
 	}
-	SLATE_ARGUMENT(UControlRigBlueprint*, Blueprint)
+	SLATE_ARGUMENT_DEPRECATED(UControlRigBlueprint*, Blueprint, 5.7, "Please use Asset instead")
+	SLATE_ARGUMENT(FControlRigAssetInterfacePtr, Asset)
 	SLATE_ARGUMENT(FSlateColor, ActiveBackgroundColor)
 	SLATE_ARGUMENT(FSlateColor, InactiveBackgroundColor)
 	SLATE_ARGUMENT(FSlateColor, ActiveForegroundColor)
@@ -88,7 +91,7 @@ private:
 	FOnElementTypeChanged OnElementTypeChanged;
 	SSearchableComboBox::FOnSelectionChanged OnElementNameChanged;
 
-	UControlRigBlueprint* BlueprintBeingCustomized;
+	FControlRigAssetInterfacePtr BlueprintBeingCustomized;
 	TArray<TSharedPtr<FString>> ElementNameList;
 	TSharedPtr<SSearchableComboBox> SearchableComboBox;
 };
@@ -130,7 +133,7 @@ protected:
 	
 	TSharedPtr<IPropertyHandle> TypeHandle;
 	TSharedPtr<IPropertyHandle> NameHandle;
-	UControlRigBlueprint* BlueprintBeingCustomized;
+	FControlRigAssetInterfacePtr BlueprintBeingCustomized;
 	TSharedPtr<SRigElementKeyWidget> RigElementKeyWidget;
 };
 
@@ -158,7 +161,7 @@ protected:
 	
 	TSharedPtr<IPropertyHandle> ElementKeyHandle;
 	TSharedPtr<IPropertyHandle> NameHandle;
-	UControlRigBlueprint* BlueprintBeingCustomized;
+	FControlRigAssetInterfacePtr BlueprintBeingCustomized;
 	
 	TArray<TSharedPtr<FString>> ComponentNameList;
 	TSharedPtr<SSearchableComboBox> SearchableComboBox;
@@ -196,7 +199,7 @@ protected:
 
 	TSharedPtr<IPropertyHandle> TransformHandle;
 	FEditPropertyChain PropertyChain;
-	UControlRigBlueprint* BlueprintBeingCustomized;
+	FControlRigAssetInterfacePtr BlueprintBeingCustomized;
 
 	void OnTransformChanged(FEditPropertyChain* InPropertyChain);
 };
@@ -239,6 +242,7 @@ public:
 	FText GetName() const;
 	void SetName(const FText& InNewText, ETextCommit::Type InCommitType);
 	bool OnVerifyNameChanged(const FText& InText, FText& OutErrorMessage);
+	FText GetSpawnIndex() const;
 
 	void OnStructContentsChanged(FProperty* InProperty, const TSharedRef<IPropertyUtilities> PropertyUtilities);
 	bool IsConstructionModeEnabled() const;
@@ -285,13 +289,19 @@ public:
 			return GetHierarchy();
 		}
 
+		UE_DEPRECATED(5.7, "Use GetAsset instead")
 		UControlRigBlueprint* GetBlueprint() const
+		{
+			return nullptr;
+		}
+
+		FControlRigAssetInterfacePtr GetAsset() const
 		{
 			if(const UControlRig* ControlRig = GetHierarchy()->GetTypedOuter<UControlRig>())
 			{
-				return Cast<UControlRigBlueprint>(ControlRig->GetClass()->ClassGeneratedBy);
+				return FControlRigAssetInterfacePtr(ControlRig->GetClass()->ClassGeneratedBy);
 			}
-			return GetDefaultHierarchy()->GetTypedOuter<UControlRigBlueprint>();
+			return IControlRigAssetInterface::GetInterfaceOuter(GetDefaultHierarchy());
 		}
 
 		template<typename T = FRigBaseElement>
@@ -344,7 +354,7 @@ protected:
 
 	TArray<FPerElementInfo> PerElementInfos;
 	FDelegateHandle MetadataHandle;
-	TArray<FControlRigInteractionScope*> InteractionScopes;
+	TArray<TUniquePtr<FControlRigInteractionScope>> InteractionScopes;
 
 	struct FSharedComponent
 	{
@@ -548,6 +558,19 @@ private:
 			HierarchyToChange = Hierarchy;
 		}
 
+		FControlRigEditorEditMode* EditMode = nullptr;
+		if (FControlRigAssetInterfacePtr Blueprint = PerElementInfos[0].GetAsset())
+		{
+			UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+			if (IAssetEditorInstance* EditorInstance = AssetEditorSubsystem->FindEditorForAsset(Blueprint.GetObject(), false))
+			{
+				if (IControlRigBaseEditor* Editor = FControlRigBaseEditor::GetFromAssetEditorInstance(EditorInstance))
+				{
+					EditMode = Editor->GetEditMode();
+				}
+			}
+		}
+
 		TSharedPtr<SNumericEntryBox<T>> NumericEntryBox;
 		
 		FDetailWidgetRow& WidgetRow = CategoryBuilder.AddCustomRow(Label);
@@ -615,7 +638,7 @@ private:
 				});
 		}
 
-		auto OnValueChanged = [ValueType, Keys, HierarchyToChange, this]
+		auto OnValueChanged = [ValueType, Keys, HierarchyToChange, EditMode, this]
 			(TOptional<T> InValue, ETextCommit::Type InCommitType, bool bSetupUndo)
 			{
 				if(!InValue.IsSet())
@@ -636,6 +659,10 @@ private:
 							HierarchyToChange->Modify();
 						}
 						HierarchyToChange->SetControlValue(Key, FRigControlValue::Make<T>(Value), ValueType, bSetupUndo, bSetupUndo);
+						if (EditMode)
+						{
+							EditMode->ModifiedRigElements.AddUnique(Key);
+						}
 					}
 				}
 
@@ -879,6 +906,7 @@ private:
 
 	TSharedPtr<IPropertyHandle> ConnectorTypeHandle;
 	TSharedPtr<IPropertyHandle> IsArrayHandle;
+	TSharedPtr<IPropertyHandle> IsPostConstructionHandle;
 };
 
 class FRigSocketElementDetails : public FRigNullElementDetails
@@ -927,7 +955,7 @@ protected:
 	
 	FRigConnectionRuleStash RuleStash;
 	TSharedPtr<FStructOnScope> Storage;
-	UControlRigBlueprint* BlueprintBeingCustomized;
+	FControlRigAssetInterfacePtr BlueprintBeingCustomized;
 	TSharedPtr<IPropertyHandle> StructPropertyHandle;
 	TSharedPtr<IPropertyUtilities> PropertyUtilities;
 	TAttribute<bool> EnabledAttribute;

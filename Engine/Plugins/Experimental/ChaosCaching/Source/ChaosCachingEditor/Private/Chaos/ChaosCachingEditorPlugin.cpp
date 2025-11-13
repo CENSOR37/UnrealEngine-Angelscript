@@ -292,6 +292,8 @@ void IChaosCachingEditorPlugin::RegisterCachingSubMenu(FMenuBuilder& InMenuBuild
 
 void IChaosCachingEditorPlugin::OnCreateCacheManager()
 {
+	FScopedTransaction Transaction(LOCTEXT("ChaosCachingEditorPlugin_CreateCacheManager_Transaction", "Create a Chaos Cache Manager From Selection"));
+
 	auto SpawnManager = [](UWorld* InWorld) -> AChaosCacheManager* {
 		FActorSpawnParameters Params;
 		return InWorld->SpawnActor<AChaosCacheManager>();
@@ -339,6 +341,12 @@ void IChaosCachingEditorPlugin::OnCreateCacheManager()
 				}
 
 				check(Manager);
+
+				// we do not want to record transient component as they may not exists when we start recording 
+				if (PrimitiveComp->HasAnyFlags(RF_Transient))
+				{
+					continue;
+				}
 
 				const FObservedComponent* Existing = Manager->FindObservedComponent(PrimitiveComp);
 

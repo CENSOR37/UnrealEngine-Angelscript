@@ -200,10 +200,15 @@ namespace UE::Dataflow::Private
 			}
 		}
 
-		virtual void OnDoubleClicked(FEdGraphSchemaAction&, FDataflowEditorToolkit&) const override
+		virtual void OnDoubleClicked(FEdGraphSchemaAction& InAction, FDataflowEditorToolkit& InToolkit) const override
 		{
-			// todo : Jump to the node 
+			if (FEdGraphSchemaAction_DataflowVariable* TypedAction = AsTypedAction(InAction))
+			{
+				LastFoundVariableNodeGuid = InToolkit.FocusOnNextVariableNode(TypedAction->GetFullVariableName(), LastFoundVariableNodeGuid);
+			}
 		}
+
+		mutable FGuid LastFoundVariableNodeGuid;
 	};
 }
 
@@ -610,10 +615,13 @@ void SDataflowMembersWidget::OnObjectPropertyChanged(UObject* InObject, FPropert
 
 void SDataflowMembersWidget::OnSubGraphsChanged(const UDataflow* InDataflowAsset, const FGuid& InSubGraphGuid, UE::Dataflow::ESubGraphChangedReason InReason)
 {
-	if (InDataflowAsset == DataflowAssetWeakPtr)
+	// we only need to do something for our own asset
+	if (InDataflowAsset != DataflowAssetWeakPtr)
 	{
-		Refresh();
+		return;
 	}
+
+	Refresh();
 	
 	// handle SubGraphs tabs
 	if (TSharedPtr<FDataflowEditorToolkit> Toolkit = EditorToolkitWeakPtr.Pin())

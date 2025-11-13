@@ -10,6 +10,8 @@
 #include "VisualLogger/VisualLogger.h"
 #include "Animation/TrajectoryTypes.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PoseSearchTrajectoryTypes)
+
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 
 FPoseSearchQueryTrajectorySample::FPoseSearchQueryTrajectorySample(const FQuat& InFacing, const FVector& InPosition, float InAccumulatedSeconds)
@@ -218,7 +220,11 @@ FArchive& operator<<(FArchive& Ar, FPoseSearchQueryTrajectorySample& TrajectoryS
 
 FPoseSearchQueryTrajectory::FPoseSearchQueryTrajectory(const FTransformTrajectory& InTrajectory)
 {
-	Samples.Reset(InTrajectory.Samples.Num());
+#if WITH_EDITOR
+	UE_LOG(LogPoseSearch, Warning, TEXT("Converting FTransformTrajectory to FPoseSearchQueryTrajectory (deprecated type) implicitly. Consider updating code to avoid this conversion."))
+#endif
+	
+	Samples.SetNum(InTrajectory.Samples.Num(), EAllowShrinking::No);
 		
 	for (int i = 0; i < InTrajectory.Samples.Num(); ++i)
 	{

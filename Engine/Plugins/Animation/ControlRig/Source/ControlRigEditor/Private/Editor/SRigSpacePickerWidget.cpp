@@ -6,21 +6,23 @@
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Layout/SUniformGridPanel.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SComboButton.h"
 #include "Widgets/Input/SSearchBox.h"
 #include "Editor/SRigHierarchyTreeView.h"
 #include "ControlRigEditorStyle.h"
 #include "PropertyCustomizationHelpers.h"
 #include "ISequencer.h"
-#include "Widgets/Input/NumericTypeInterface.h"
-#include "FrameNumberDetailsCustomization.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Application/SlateUser.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Modules/ModuleManager.h"
 #include "ControlRig.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "RigVMBlueprintGeneratedClass.h"
+#include "SActionButton.h"
+#include "SPositiveActionButton.h"
+#include "SControlRigDismissDependencyDialog.h"
 
 #define LOCTEXT_NAMESPACE "SRigSpacePickerWidget"
 
@@ -45,7 +47,6 @@ void SRigSpacePickerWidget::Construct(const FArguments& InArgs)
 	GetControlCustomizationDelegate = InArgs._GetControlCustomization;
 	GetAdditionalSpacesDelegate = InArgs._GetAdditionalSpaces;
 	bRepopulateRequired = false;
-	bLaunchingContextMenu = false;
 
 	if(!GetActiveSpaceDelegate.IsBound())
 	{
@@ -151,20 +152,7 @@ void SRigSpacePickerWidget::Construct(const FArguments& InArgs)
 			.HAlign(HAlign_Left)
 			.Padding(0.f)
 			[
-				SNew(SButton)
-				.ContentPadding(0.0f)
-				.ButtonStyle(FAppStyle::Get(), "NoBorder")
-				.OnClicked(this, &SRigSpacePickerWidget::HandleAddElementClicked)
-				.Cursor(EMouseCursor::Default)
-				.ToolTipText(LOCTEXT("AddSpace", "Add Space"))
-				[
-					SNew(SImage)
-					.Image(FAppStyle::GetBrush(TEXT("Icons.PlusCircle")))
-				]
-				.Visibility_Lambda([this]()
-				{
-					return IsRestricted() ? EVisibility::Collapsed : EVisibility::Visible;
-				})
+				CreateAddButton()
 			];
 		}
 
@@ -180,49 +168,36 @@ void SRigSpacePickerWidget::Construct(const FArguments& InArgs)
 			BottomButtonsListBox->AddSlot()
 			.AutoWidth()
 			.VAlign(VAlign_Center)
-			.HAlign(HAlign_Left)
-			.Padding(0.f)
+			.Padding(4.f, 0.f)
 			[
-				SNew(SButton)
-				.ButtonStyle(FAppStyle::Get(), "FlatButton.Default")
+				SNew(SActionButton)
 				.Text(LOCTEXT("CompensateKeyButton", "Comp Key"))
 				.OnClicked(InArgs._OnCompensateKeyButtonClicked)
-				.IsEnabled_Lambda([this]()
-				{
-					return (ControlKeys.Num() > 0);
-				})
+				.IsEnabled_Lambda([this]() { return ControlKeys.Num() > 0; })
 				.ToolTipText(LOCTEXT("CompensateKeyTooltip", "Compensate key at the current time."))
 			];
+			
 			BottomButtonsListBox->AddSlot()
 			.AutoWidth()
 			.VAlign(VAlign_Center)
-			.HAlign(HAlign_Left)
-			.Padding(0.f)
+			.Padding(4.f, 0.f)
 			[
-				SNew(SButton)
-				.ButtonStyle(FAppStyle::Get(), "FlatButton.Default")
+				SNew(SActionButton)
 				.Text(LOCTEXT("CompensateAllButton", "Comp All"))
 				.OnClicked(InArgs._OnCompensateAllButtonClicked)
-				.IsEnabled_Lambda([this]()
-				{
-					return (ControlKeys.Num() > 0);
-				})
+				.IsEnabled_Lambda([this](){ return ControlKeys.Num() > 0; })
 				.ToolTipText(LOCTEXT("CompensateAllTooltip", "Compensate all space switch keys."))
 			];
+			
 			BottomButtonsListBox->AddSlot()
 			.AutoWidth()
 			.VAlign(VAlign_Center)
-			.HAlign(HAlign_Right)
-			.Padding(0.f)
+			.Padding(4.f, 0.f)
 			[
-				SNew(SButton)
-				.ButtonStyle(FAppStyle::Get(), "FlatButton.Default")
+				SNew(SActionButton)
 				.Text(LOCTEXT("BakeButton", "Bake..."))
 				.OnClicked(InArgs._OnBakeButtonClicked)
-				.IsEnabled_Lambda([this]()
-				{
-					return (ControlKeys.Num() > 0);
-				})
+				.IsEnabled_Lambda([this]() { return ControlKeys.Num() > 0; })
 				.ToolTipText(LOCTEXT("BakeButtonToolTip", "Allows to bake the animation of one or more controls to a single space."))
 			];
 		}
@@ -255,10 +230,12 @@ void SRigSpacePickerWidget::SetControls(URigHierarchy* InHierarchy, const TArray
 	PendingSelectionHandle = RegisterActiveTimer(0.f,
 		FWidgetActiveTimerDelegate::CreateLambda([this, WeakHierarchy = TWeakObjectPtr<URigHierarchy>(InHierarchy), InControls](double, float)
 		{
-			if(URigHierarchy* HierarchyToUpdate = WeakHierarchy.Get())
-			{
-				UpdateSelection(HierarchyToUpdate, InControls);
-			}
+			// No null check here:
+			// InHiearchy is nullptr when you deselect, e.g. when you click the floor. Passing nullptr to UpdateSelection deselects.
+			// In the unlikely case that InHiearchy was valid but TWeakObjectPtr becomes stale, there's nothing to display... so also deselect.
+			URigHierarchy* HierarchyToUpdate = WeakHierarchy.Get();
+				
+			UpdateSelection(HierarchyToUpdate, InControls);
 			return EActiveTimerReturnType::Stop;
 		})
 	);
@@ -331,7 +308,7 @@ class SRigSpaceDialogWindow : public SWindow
 {
 }; 
 
-FReply SRigSpacePickerWidget::OpenDialog(bool bModal)
+TSharedPtr<SWindow> SRigSpacePickerWidget::OpenDialog(bool bModal)
 {
 	check(!DialogWindow.IsValid());
 		
@@ -351,17 +328,15 @@ FReply SRigSpacePickerWidget::OpenDialog(bool bModal)
 	];
 	
 	Window->SetWidgetToFocusOnActivate(AsShared());
-	if (!Window->GetOnWindowDeactivatedEvent().IsBoundToObject(this))
+	Window->GetOnWindowDeactivatedEvent().AddLambda([this]()
 	{
-		Window->GetOnWindowDeactivatedEvent().AddLambda([this]()
+		// Do not reset if we lost focus because of opening the context menu
+		if (!bIsAddMenuOpen)
 		{
-			// Do not reset if we lost focus because of opening the context menu
-			if (!ContextMenu.IsValid())
-			{
-				SetControls(nullptr, {});
-			}
-		});
-	}
+			CloseDialog();
+			SetControls(nullptr, {});
+		}
+	});
 	
 	DialogWindow = Window;
 
@@ -376,26 +351,16 @@ FReply SRigSpacePickerWidget::OpenDialog(bool bModal)
 		FSlateApplication::Get().AddWindow( Window );
 	}
 
-	return FReply::Handled();
+	return Window;
 }
 
 void SRigSpacePickerWidget::CloseDialog()
 {
-	if(bLaunchingContextMenu)
+	if (TSharedPtr<SWindow> DialogWindowShared = DialogWindow.Pin())
 	{
-		return;
-	}
-	
-	if(ContextMenu.IsValid())
-	{
-		return;
-	}
-	
-	if ( DialogWindow.IsValid() )
-	{
-		DialogWindow.Pin()->GetOnWindowDeactivatedEvent().RemoveAll(this);
-		DialogWindow.Pin()->RequestDestroyWindow();
-		DialogWindow.Reset();
+		DialogWindow.Reset(); // we have to reset before calling request destroy window, or an infinite recursion will happen on Mac
+		DialogWindowShared->GetOnWindowDeactivatedEvent().RemoveAll(this);
+		DialogWindowShared->RequestDestroyWindow();
 	}
 }
 
@@ -731,7 +696,51 @@ void SRigSpacePickerWidget::HandleSpaceDelete(FRigElementKey InKey)
 	}
 }
 
-FReply SRigSpacePickerWidget::HandleAddElementClicked()
+TSharedRef<SWidget> SRigSpacePickerWidget::CreateAddButton()
+{
+	return SAssignNew(AddComboButton, SPositiveActionButton)
+		.OnGetMenuContent(this, &SRigSpacePickerWidget::OnGetAddButtonContent)
+		.IsEnabled(this, &SRigSpacePickerWidget::IsAddButtonEnabled)
+		.OnMenuOpenChanged(this, &SRigSpacePickerWidget::OnMenuOpenChanged)
+		.Cursor(EMouseCursor::Default)
+		.ToolTipText(this, &SRigSpacePickerWidget::GetAddButtonTooltipText)
+		.Text(LOCTEXT("AddSpace.Label", "Add"))
+		.Visibility_Lambda([this]()
+		{
+			return IsRestricted() ? EVisibility::Collapsed : EVisibility::Visible;
+		});
+}
+
+namespace UE::ControlRigEditor::RigSpacePickerDetail
+{
+static bool CompareKeys(const FRigHierarchyKey& A, const FRigHierarchyKey& B)
+{
+	if(A.IsElement() && B.IsComponent())
+	{
+		return true;
+	}
+	if(B.IsElement() && A.IsComponent())
+	{
+		return false;
+	}
+
+	// controls should always show up first - so we'll sort them to the start of the list
+	if(A.IsElement() && B.IsElement())
+	{
+		if(A.GetElement().Type == ERigElementType::Control && B.GetElement().Type != ERigElementType::Control)
+		{
+			return true;
+		}
+		if(B.GetElement().Type == ERigElementType::Control && A.GetElement().Type != ERigElementType::Control)
+		{
+			return false;
+		}
+	}
+	return A < B;
+}
+}
+
+TSharedRef<SWidget> SRigSpacePickerWidget::OnGetAddButtonContent()
 {
 	HierarchyDisplaySettings.bShowConnectors = false;
 	HierarchyDisplaySettings.bShowSockets = false;
@@ -740,139 +749,106 @@ FReply SRigSpacePickerWidget::HandleAddElementClicked()
 	FRigTreeDelegates TreeDelegates;
 	TreeDelegates.OnGetDisplaySettings = FOnGetRigTreeDisplaySettings::CreateSP(this, &SRigSpacePickerWidget::GetHierarchyDisplaySettings); 
 	TreeDelegates.OnGetHierarchy = FOnGetRigTreeHierarchy::CreateSP(this, &SRigSpacePickerWidget::GetHierarchyConst);
-	TreeDelegates.OnMouseButtonClick = FOnRigTreeMouseButtonClick::CreateLambda([this](TSharedPtr<FRigTreeElement> InItem)
+	TreeDelegates.OnMouseButtonClick = FOnRigTreeMouseButtonClick::CreateSP(this, &SRigSpacePickerWidget::HandleClickTreeItemInAddMenu);
+	TreeDelegates.OnCompareKeys = FOnRigTreeCompareKeys::CreateStatic(&UE::ControlRigEditor::RigSpacePickerDetail::CompareKeys);
+
+	const TSharedRef<SSearchableRigHierarchyTreeView> SearchableTreeView = SNew(SSearchableRigHierarchyTreeView).RigTreeDelegates(TreeDelegates);
+	SearchableTreeView->GetTreeView()->RefreshTreeView(true);
+	AddComboButton->SetMenuContentWidgetToFocus(SearchableTreeView->GetSearchBox());
+	
+	return SearchableTreeView;
+}
+
+void SRigSpacePickerWidget::OnMenuOpenChanged(bool bIsOpen)
+{
+	bIsAddMenuOpen = bIsOpen;
+	
+	if (!bIsOpen && DialogWindow.IsValid())
 	{
-		if(InItem.IsValid())
+		DialogWindow.Pin()->BringToFront(true);
+
+		TSharedRef<SWidget> ThisRef = AsShared();
+		FSlateApplication::Get().ForEachUser([&ThisRef](FSlateUser& User) {
+			User.SetFocus(ThisRef, EFocusCause::SetDirectly);
+		});
+	}
+}
+
+void SRigSpacePickerWidget::HandleClickTreeItemInAddMenu(TSharedPtr<FRigTreeElement> InItem)
+{
+	if (InItem.IsValid())
+	{
+		const FRigElementKey Key = InItem->Key.GetElement();
+		if (!IsDefaultSpace(Key) && IsValidKey(Key))
 		{
-			const FRigElementKey Key = InItem->Key.GetElement();
-			if(!IsDefaultSpace(Key) && IsValidKey(Key))
+			if (Hierarchy.IsValid())
 			{
-				if (Hierarchy.IsValid())
+				URigHierarchy* StrongHierarchy = Hierarchy.Get();
+				for(const FRigElementKey& ControlKey : ControlKeys)
 				{
-					URigHierarchy* StrongHierarchy = Hierarchy.Get();
-					for(const FRigElementKey& ControlKey : ControlKeys)
-					{
-						FRigVMDependenciesProvider DependencyProvider;
-						FString FailureReason;
-
-						if(UControlRig* ControlRig = StrongHierarchy->GetTypedOuter<UControlRig>())
-						{
-							DependencyProvider = FRigVMDependenciesProvider(StrongHierarchy, ControlRig->GetVM()); 
-						}
-						else if(UControlRigBlueprint* RigBlueprint = StrongHierarchy->GetTypedOuter<UControlRigBlueprint>())
-						{
-							if(UControlRig* CDO = Cast<UControlRig>(RigBlueprint->GetRigVMBlueprintGeneratedClass()->GetDefaultObject()))
-							{
-								DependencyProvider = FRigVMDependenciesProvider(StrongHierarchy, CDO->GetVM()); 
-							}
-						}
-						
-						if(!StrongHierarchy->CanSwitchToParent(ControlKey, Key, DependencyProvider, &FailureReason))
-						{
-							// notification
-							FNotificationInfo Info(FText::FromString(FailureReason));
-							Info.bFireAndForget = true;
-							Info.FadeOutDuration = 2.0f;
-							Info.ExpireDuration = 8.0f;
-
-							const TSharedPtr<SNotificationItem> NotificationPtr = FSlateNotificationManager::Get().AddNotification(Info);
-							NotificationPtr->SetCompletionState(SNotificationItem::CS_Fail);
-							return;
-						}
-					}
+					FString FailureReason;
+					FRigDependenciesProviderForControlRig DependencyProvider(Cast<UControlRig>(StrongHierarchy->GetOuter()));
+					DependencyProvider.SetInteractiveDialogEnabled(true);
+					FControlRigDismissDependencyDialogGuard DependencyDialogGuard(StrongHierarchy);
 					
-					TArray<FRigElementKeyWithLabel> ChangedSpaceKeys = CurrentSpaceKeys;
-					if(ChangedSpaceKeys.FindByKey(Key) == nullptr)
+					if (!StrongHierarchy->CanSwitchToParent(ControlKey, Key, DependencyProvider, &FailureReason))
 					{
-						if(ControlKeys.IsEmpty())
-						{
-							ChangedSpaceKeys.Emplace(Key);
-						}
-						else
-						{
-							ChangedSpaceKeys.Emplace(Key, StrongHierarchy->GetDisplayLabelForParent(ControlKeys[0], Key));
-						}
-					}
+						// notification
+						FNotificationInfo Info(FText::FromString(FailureReason));
+						Info.bFireAndForget = true;
+						Info.FadeOutDuration = 2.0f;
+						Info.ExpireDuration = 8.0f;
 
-					for(const FRigElementKey& ControlKey : ControlKeys)
-					{
-						SpaceListChangedEvent.Broadcast(StrongHierarchy, ControlKey, ChangedSpaceKeys);
+						const TSharedPtr<SNotificationItem> NotificationPtr = FSlateNotificationManager::Get().AddNotification(Info);
+						NotificationPtr->SetCompletionState(SNotificationItem::CS_Fail);
+						return;
 					}
+				}
+				
+				TArray<FRigElementKeyWithLabel> ChangedSpaceKeys = CurrentSpaceKeys;
+				if(ChangedSpaceKeys.FindByKey(Key) == nullptr)
+				{
+					if(ControlKeys.IsEmpty())
+					{
+						ChangedSpaceKeys.Emplace(Key);
+					}
+					else
+					{
+						ChangedSpaceKeys.Emplace(Key, StrongHierarchy->GetDisplayLabelForParent(ControlKeys[0], Key));
+					}
+				}
+
+				for(const FRigElementKey& ControlKey : ControlKeys)
+				{
+					SpaceListChangedEvent.Broadcast(StrongHierarchy, ControlKey, ChangedSpaceKeys);
 				}
 			}
 		}
-
-		if(ContextMenu.IsValid())
-		{
-			ContextMenu.Pin()->Dismiss();
-			ContextMenu.Reset();
-		}
-	});
-
-	TreeDelegates.OnCompareKeys = FOnRigTreeCompareKeys::CreateLambda([](const FRigHierarchyKey& A, const FRigHierarchyKey& B) -> bool
-	{
-		if(A.IsElement() && B.IsComponent())
-		{
-			return true;
-		}
-		if(B.IsElement() && A.IsComponent())
-		{
-			return false;
-		}
-
-		// controls should always show up first - so we'll sort them to the start of the list
-		if(A.IsElement() && B.IsElement())
-		{
-			if(A.GetElement().Type == ERigElementType::Control && B.GetElement().Type != ERigElementType::Control)
-			{
-				return true;
-			}
-			if(B.GetElement().Type == ERigElementType::Control && A.GetElement().Type != ERigElementType::Control)
-			{
-				return false;
-			}
-		}
-		return A < B;
-	});
-
-	TSharedPtr<SSearchableRigHierarchyTreeView> SearchableTreeView = SNew(SSearchableRigHierarchyTreeView)
-	.RigTreeDelegates(TreeDelegates);
-	SearchableTreeView->GetTreeView()->RefreshTreeView(true);
-
-	const bool bFocusImmediately = false;
-	// Create as context menu
-	TGuardValue<bool> AboutToShowMenu(bLaunchingContextMenu, true);
-	ContextMenu = FSlateApplication::Get().PushMenu(
-		AsShared(),
-		FWidgetPath(),
-		SearchableTreeView.ToSharedRef(),
-		FSlateApplication::Get().GetCursorPos(),
-		FPopupTransitionEffect(FPopupTransitionEffect::ContextMenu),
-		bFocusImmediately
-	);
-
-	if(!ContextMenu.IsValid())
-	{
-		return FReply::Unhandled();
 	}
-	
-	ContextMenu.Pin()->GetOnMenuDismissed().AddLambda([this](TSharedRef<IMenu> InMenu)
-	{
-		ContextMenu.Reset();
 
-		if(DialogWindow.IsValid())
-		{
-			DialogWindow.Pin()->BringToFront(true);
-
-			TSharedRef<SWidget> ThisRef = AsShared();
-			FSlateApplication::Get().ForEachUser([&ThisRef](FSlateUser& User) {
-				User.SetFocus(ThisRef, EFocusCause::SetDirectly);
-			});
-		}
-	});
-
-	return FReply::Handled().SetUserFocus(SearchableTreeView->GetSearchBox(), EFocusCause::SetDirectly);
+	AddComboButton->SetIsMenuOpen(false, false);
 }
+
+FText SRigSpacePickerWidget::GetAddButtonTooltipText() const
+{
+	FText Reason;
+	const bool bIsEnabled = IsAddButtonEnabledWithReason(&Reason);
+	return bIsEnabled
+		 ? LOCTEXT("AddSpace.ToolTip", "Add Space")
+		 : Reason;
+}
+
+#define SET_REASON(OutReason, Text) if (OutReason) { *OutReason = Text; }
+bool SRigSpacePickerWidget::IsAddButtonEnabledWithReason(FText* OutReason) const
+{
+	if (GetHierarchyConst() == nullptr)
+	{
+		SET_REASON(OutReason, LOCTEXT("Add.ToolTip.NoSelection", "Select a control to add space."));
+		return false;
+	}
+	return true;
+}
+#undef SET_REASON
 
 bool SRigSpacePickerWidget::IsRestricted() const
 {
@@ -1016,11 +992,14 @@ TArray<FRigElementKeyWithLabel> SRigSpacePickerWidget::GetCurrentParents_Private
 
 void SRigSpacePickerWidget::RepopulateItemSpaces()
 {
-	if(!ItemSpacesListBox.IsValid())
+	if (!ItemSpacesListBox.IsValid())
 	{
 		return;
 	}
-	if(!Hierarchy.IsValid())
+	
+	// If nothing was selected, Hierarchy will be nullptr. So it's important to clear all rows before returning.
+	ClearListBox(ItemSpacesListBox);
+	if (!Hierarchy.IsValid())
 	{
 		return;
 	}
@@ -1100,34 +1079,6 @@ void SRigSpacePickerWidget::RepopulateItemSpaces()
 		}
 	}
 
-	/*
-	struct FKeySortPredicate
-	{
-		bool operator()(const FRigElementKey& A, const FRigElementKey& B) const
-		{
-			static TMap<ERigElementType, int32> TypeOrder;
-			if(TypeOrder.IsEmpty())
-			{
-				TypeOrder.Add(ERigElementType::Control, 0);
-				TypeOrder.Add(ERigElementType::Reference, 1);
-				TypeOrder.Add(ERigElementType::Null, 2);
-				TypeOrder.Add(ERigElementType::Bone, 3);
-				TypeOrder.Add(ERigElementType::RigidBody, 4);
-			}
-
-			const int32 TypeIndexA = TypeOrder.FindChecked(A.Type);
-			const int32 TypeIndexB = TypeOrder.FindChecked(B.Type);
-			if(TypeIndexA != TypeIndexB)
-			{
-				return TypeIndexA < TypeIndexB;
-			}
-
-			return A.Name.Compare(B.Name) < 0; 
-		}
-	};
-	SpacesFromDelegate.Sort(FKeySortPredicate());
-	*/
-
 	TArray<FRigElementKeyWithLabel> CombinedSpaces = FavoriteKeys;
 	for(const FRigElementKeyWithLabel& Space : SpacesFromDelegate)
 	{
@@ -1141,10 +1092,8 @@ void SRigSpacePickerWidget::RepopulateItemSpaces()
 	{
 		return;
 	}
-
-	ClearListBox(ItemSpacesListBox);
-
-	for(const FRigElementKeyWithLabel& Space : CombinedSpaces)
+	
+	for (const FRigElementKeyWithLabel& Space : CombinedSpaces)
 	{
 		TPair<const FSlateBrush*, FSlateColor> IconAndColor = SRigHierarchyItem::GetBrushForElementType(StrongHierarchy, Space.Key);
 		
@@ -1165,6 +1114,7 @@ void SRigSpacePickerWidget::RepopulateItemSpaces()
 void SRigSpacePickerWidget::ClearListBox(TSharedPtr<SVerticalBox> InListBox)
 {
 	InListBox->ClearChildren();
+	CurrentSpaceKeys.Empty();
 }
 
 void SRigSpacePickerWidget::UpdateActiveSpaces()
@@ -1235,7 +1185,6 @@ void SRigSpacePickerBakeWidget::Construct(const FArguments& InArgs)
 	*Settings = InArgs._Settings;
 	//always setting space to be parent as default, since stored space may not be available.
 	Settings->Get()->TargetSpace = URigHierarchy::GetDefaultParentKey();
-	Sequencer = InArgs._Sequencer;
 
 	FStructureDetailsViewArgs StructureViewArgs;
 	StructureViewArgs.bShowObjects = true;
@@ -1253,7 +1202,7 @@ void SRigSpacePickerBakeWidget::Construct(const FArguments& InArgs)
 	DetailsView = PropertyEditor.CreateStructureDetailView(ViewArgs, StructureViewArgs, TSharedPtr<FStructOnScope>());
 
 	DetailsView->GetDetailsView()->RegisterInstancedCustomPropertyTypeLayout("FrameNumber",
-		FOnGetPropertyTypeCustomizationInstance::CreateSP(Sequencer, &ISequencer::MakeFrameNumberDetailsCustomization));
+		FOnGetPropertyTypeCustomizationInstance::CreateSP(InArgs._Sequencer, &ISequencer::MakeFrameNumberDetailsCustomization));
 	DetailsView->SetStructureData(Settings);
 
 	ChildSlot

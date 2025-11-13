@@ -130,14 +130,14 @@ public:
 	{
 		if (CVarLandscapeSplineFalloffModulation.GetValueOnAnyThread() == 0 
 			|| (InLayerInfo == nullptr) 
-			|| (InLayerInfo->SplineFalloffModulationTexture == nullptr))
+			|| (InLayerInfo->GetSplineFalloffModulationTexture() == nullptr))
 		{
 			return nullptr;
 		}
 
-		if (!InLayerInfo->SplineFalloffModulationTexture->Source.IsValid())
+		if (!InLayerInfo->GetSplineFalloffModulationTexture()->Source.IsValid())
 		{
-			UE_LOG(LogLandscape, Error, TEXT("Invalid source data for spline falloff modulation texture (%s). Alpha modulation will be disabled."), *InLayerInfo->SplineFalloffModulationTexture->GetPathName());
+			UE_LOG(LogLandscape, Error, TEXT("Invalid source data for spline falloff modulation texture (%s). Alpha modulation will be disabled."), *InLayerInfo->GetSplineFalloffModulationTexture()->GetPathName());
 			return nullptr;
 		}
 
@@ -172,20 +172,20 @@ public:
 private:
 	FModulateAlpha(ULandscapeLayerInfoObject* InLayerInfo, int32 InLandscapeMinX, int32 InLandscapeMinY)
 	{
-		check(InLayerInfo && InLayerInfo->SplineFalloffModulationTexture);
+		check(InLayerInfo && InLayerInfo->GetSplineFalloffModulationTexture());
 
-		verify(InLayerInfo->SplineFalloffModulationTexture->Source.GetMipData(MipData, 0));
-		TextureWidth = InLayerInfo->SplineFalloffModulationTexture->Source.GetSizeX();
-		TextureHeight = InLayerInfo->SplineFalloffModulationTexture->Source.GetSizeY();
+		verify(InLayerInfo->GetSplineFalloffModulationTexture()->Source.GetMipData(MipData, 0));
+		TextureWidth = InLayerInfo->GetSplineFalloffModulationTexture()->Source.GetSizeX();
+		TextureHeight = InLayerInfo->GetSplineFalloffModulationTexture()->Source.GetSizeY();
 
-		Tiling = 1.0f / InLayerInfo->SplineFalloffModulationTiling;
-		Bias = InLayerInfo->SplineFalloffModulationBias;
-		Scale = InLayerInfo->SplineFalloffModulationScale;
+		Tiling = 1.0f / InLayerInfo->GetSplineFalloffModulationTiling();
+		Bias = InLayerInfo->GetSplineFalloffModulationBias();
+		Scale = InLayerInfo->GetSplineFalloffModulationScale();
 
 		LandscapeMinX = InLandscapeMinX;
 		LandscapeMinY = InLandscapeMinY;
 
-		ChannelOffset = ChannelOffsets[(int32)InLayerInfo->SplineFalloffModulationColorMask];
+		ChannelOffset = ChannelOffsets[(int32)InLayerInfo->GetSplineFalloffModulationColorMask()];
 	}
 
 private:
@@ -292,7 +292,7 @@ void RasterizeHeight(int32& MinX, int32& MinY, int32& MaxX, int32& MaxY, FLandsc
 	check(Landscape != nullptr);
 
 	bool bIsEditingLayerReservedForSplines = false;
-	if (Landscape->CanHaveLayersContent())
+	if (!Landscape->IsTemplate())
 	{
 		const ULandscapeEditLayerBase* EditingLayer = Landscape->GetEditLayerConst(Landscape->GetEditingLayer());
 		check(EditingLayer != nullptr);
@@ -448,7 +448,7 @@ void RasterizeControlPointAlpha(int32& MinX, int32& MinY, int32& MaxX, int32& Ma
 		Rasterizer.DrawTriangle(FalloffRight0, Left1, FalloffLeft1, FalloffRight0Pos, Left1Pos, FalloffLeft1Pos, false);
 	}
 
-	LandscapeEdit.SetAlphaData(LayerInfo, MinX, MinY, MaxX, MaxY, Data.GetData(), 0, ELandscapeLayerPaintingRestriction::None, !LayerInfo->bNoWeightBlend, false);
+	LandscapeEdit.SetAlphaData(LayerInfo, MinX, MinY, MaxX, MaxY, Data.GetData(), /*Stride = */0, ELandscapeLayerPaintingRestriction::None);
 
 	LandscapeEdit.GetComponentsInRegion(MinX, MinY, MaxX, MaxY, &ModifiedComponents);
 }
@@ -571,12 +571,18 @@ void RasterizeSegmentAlpha(int32& MinX, int32& MinY, int32& MaxX, int32& MaxY, F
 		Rasterizer.DrawTriangle(FalloffRight0, Right1, FalloffRight1, FalloffRight0Pos, Right1Pos, FalloffRight1Pos, false);
 	}
 
-	LandscapeEdit.SetAlphaData(LayerInfo, MinX, MinY, MaxX, MaxY, Data.GetData(), 0, ELandscapeLayerPaintingRestriction::None, !LayerInfo->bNoWeightBlend, false);
+	LandscapeEdit.SetAlphaData(LayerInfo, MinX, MinY, MaxX, MaxY, Data.GetData(), /*Stride = */0, ELandscapeLayerPaintingRestriction::None);
 
 	LandscapeEdit.GetComponentsInRegion(MinX, MinY, MaxX, MaxY, &ModifiedComponents);
 }
 
+// Deprecated
 bool ULandscapeInfo::ApplySplines(bool bOnlySelected, TSet<TObjectPtr<ULandscapeComponent>>* OutModifiedComponents, bool bMarkPackageDirty)
+{
+	return ApplySplines(OutModifiedComponents, bMarkPackageDirty);
+}
+
+bool ULandscapeInfo::ApplySplines(TSet<TObjectPtr<ULandscapeComponent>>* OutModifiedComponents, bool bMarkPackageDirty)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeInfo_ApplySplines);
 
@@ -610,13 +616,13 @@ bool ULandscapeInfo::ApplySplines(bool bOnlySelected, TSet<TObjectPtr<ULandscape
 
 	ForAllSplineActors([&](TScriptInterface<ILandscapeSplineInterface> SplineOwner)
 	{
-		bResult |= ApplySplinesInternal(bOnlySelected, SplineOwner, OutModifiedComponents, bMarkPackageDirty, LandscapeMinX, LandscapeMinY, LandscapeMaxX, LandscapeMaxY, GetOrCreateModulate);
+		bResult |= ApplySplinesInternal(SplineOwner, OutModifiedComponents, bMarkPackageDirty, LandscapeMinX, LandscapeMinY, LandscapeMaxX, LandscapeMaxY, GetOrCreateModulate);
 	});
 
 	return bResult;
 }
 
-bool ULandscapeInfo::ApplySplinesInternal(bool bOnlySelected, TScriptInterface<ILandscapeSplineInterface> SplineOwner, TSet<TObjectPtr<ULandscapeComponent>>* OutModifiedComponents, bool bMarkPackageDirty, int32 LandscapeMinX, int32 LandscapeMinY, int32 LandscapeMaxX, int32 LandscapeMaxY, TFunctionRef<TSharedPtr<FModulateAlpha>(ULandscapeLayerInfoObject*)> GetOrCreateModulate)
+bool ULandscapeInfo::ApplySplinesInternal(TScriptInterface<ILandscapeSplineInterface> SplineOwner, TSet<TObjectPtr<ULandscapeComponent>>* OutModifiedComponents, bool bMarkPackageDirty, int32 LandscapeMinX, int32 LandscapeMinY, int32 LandscapeMaxX, int32 LandscapeMaxY, TFunctionRef<TSharedPtr<FModulateAlpha>(ULandscapeLayerInfoObject*)> GetOrCreateModulate)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeInfo_ApplySplinesInternal);
 
@@ -642,11 +648,6 @@ bool ULandscapeInfo::ApplySplinesInternal(bool bOnlySelected, TScriptInterface<I
 
 	for (const ULandscapeSplineControlPoint* ControlPoint : SplineComponent->ControlPoints)
 	{
-		if (bOnlySelected && !ControlPoint->IsSplineSelected())
-		{
-			continue;
-		}
-
 		if (ControlPoint->GetPoints().Num() < 2)
 		{
 			continue;
@@ -718,11 +719,6 @@ bool ULandscapeInfo::ApplySplinesInternal(bool bOnlySelected, TScriptInterface<I
 
 	for (const ULandscapeSplineSegment* Segment : SplineComponent->Segments)
 	{
-		if (bOnlySelected && !Segment->IsSplineSelected())
-		{
-			continue;
-		}
-
 		FBox SegmentBounds = Segment->GetBounds();
 		SegmentBounds = SegmentBounds.TransformBy(SplineToLandscape.ToMatrixWithScale());
 
@@ -791,32 +787,14 @@ bool ULandscapeInfo::ApplySplinesInternal(bool bOnlySelected, TScriptInterface<I
 	}
 
 	LandscapeEdit.Flush();
-		
-	if (!CanHaveLayersContent())
-	{
-		ALandscapeProxy::InvalidateGeneratedComponentData(ModifiedComponents);
-	}
 
 	for (ULandscapeComponent* Component : ModifiedComponents)
 	{	
-		if (Component->GetLandscapeProxy()->HasLayersContent())
+		Component->RequestHeightmapUpdate();
+		Component->RequestWeightmapUpdate();
+		if (OutModifiedComponents)
 		{
-			Component->RequestHeightmapUpdate();
-			Component->RequestWeightmapUpdate();
-			if (OutModifiedComponents)
-			{
-				OutModifiedComponents->Add(Component);
-			}
-		}
-		else
-		{
-			// Recreate collision for modified components and update the navmesh
-			ULandscapeHeightfieldCollisionComponent* CollisionComponent = Component->GetCollisionComponent();
-			if (CollisionComponent)
-			{
-				CollisionComponent->RecreateCollision();
-				FNavigationSystem::UpdateComponentData(*CollisionComponent);
-			}
+			OutModifiedComponents->Add(Component);
 		}
 	}
 	
@@ -910,20 +888,6 @@ namespace LandscapeSplineRaster
 		}
 
 		LandscapeEdit.Flush();
-
-		if (!LandscapeProxy->HasLayersContent())
-		{
-			for (ULandscapeComponent* Component : ModifiedComponents)
-			{
-				// Recreate collision for modified components and update the navmesh
-				ULandscapeHeightfieldCollisionComponent* CollisionComponent = Component->GetCollisionComponent();
-				if (CollisionComponent)
-				{
-					CollisionComponent->RecreateCollision();
-					FNavigationSystem::UpdateComponentData(*CollisionComponent);
-				}
-			}
-		}
 	}
 
 	static bool LineIntersect(const FVector2D& L1Start, const FVector2D& L1End, const FVector2D& L2Start, const FVector2D& L2End, FVector2D& Intersect, float Tolerance = KINDA_SMALL_NUMBER)

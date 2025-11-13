@@ -19,8 +19,11 @@
 #include "Graph/MovieGraphUtils.h"
 #include "MovieGraphUtils.h"
 #include "MoviePipelineQueue.h"
+#include "MoviePipelineUtils.h"
 #include "MovieRenderPipelineCoreModule.h"
 #include "UObject/Package.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MovieGraphConfig)
 
 #define LOCTEXT_NAMESPACE "MovieGraphConfig"
 
@@ -416,6 +419,49 @@ void UMovieGraphOutput::PostEditChangeProperty(FPropertyChangedEvent& PropertyCh
 	OnMovieGraphOutputChangedDelegate.Broadcast(this);
 }
 #endif // WITH_EDITOR
+
+bool UMovieGraphEvaluatedConfig::GetVariableValueByName(const FString& InVariableName, UMovieGraphValueContainer*& OutVariableValue) const
+{
+	if (const TArray<UMovieGraphValueContainer*>* Variables = VariablesByName.Find(InVariableName))
+	{
+		if (Variables->Num() > 1)
+		{
+			MRG_LOG_ONCE_PER_RENDER(DuplicateVariableNameWarning, LogMovieRenderPipeline, Warning,
+				TEXT("GetVariableValueByName(): Found a duplicate variable name [%s] within the graphs being used to render (including subgraphs). "
+					 "It's suggested that variable names are unique so their values can be fetched reliably from within blueprints."), *InVariableName);
+		}
+
+		UMovieGraphValueContainer* FirstVariableWithName = (*Variables)[0];
+		check(FirstVariableWithName);
+
+		OutVariableValue = FirstVariableWithName;
+		return true;
+	}
+
+	// It's not ideal to allocate a new "default" value container in the case of an invalid variable name. However, doing this dramatically simplifies
+	// blueprints (eg, you don't have to do complicated control flow branching based on the true/false return value of this function to avoid
+	// evaluating a null OutVariableValue) and the allocation is arguably worth the convenience.
+	OutVariableValue = NewObject<UMovieGraphValueContainer>(GetTransientPackage());
+	return false;
+}
+
+bool UMovieGraphEvaluatedConfig::GetVariableStringValueByName(const FString& InVariableName, const FString& InDefaultValue, FString& OutVariableValue) const
+{
+	UMovieGraphValueContainer* ValueContainer;
+	if (GetVariableValueByName(InVariableName, ValueContainer))
+	{
+		OutVariableValue = ValueContainer->GetValueSerializedString();
+		return true;
+	}
+
+	OutVariableValue = InDefaultValue;
+	return false;
+}
+
+const TArray<UMovieGraphConfig*>& UMovieGraphEvaluatedConfig::GetEvaluatedGraphs() const
+{
+	return EvaluatedGraphs;
+}
 
 UMovieGraphConfig::UMovieGraphConfig()
 {
@@ -1816,10 +1862,13 @@ bool UMovieGraphConfig::CreateFlattenedGraph_Recursive(UMovieGraphEvaluatedConfi
 
 	// Add this node to the set of visited nodes so it can be checked for cycles later. Get the graph from GetTypedOuter() rather than "this" because
 	// this method will be called recursively, potentially on pins within subgraphs.
-	const UMovieGraphConfig* OwningGraph = InPinToFollow->GetTypedOuter<UMovieGraphConfig>();
+	UMovieGraphConfig* OwningGraph = InPinToFollow->GetTypedOuter<UMovieGraphConfig>();
 	ensure(OwningGraph);
 	TSet<TObjectPtr<UMovieGraphNode>>& VisitedNodeSet = InEvaluationContext.VisitedNodesByOwningGraph.FindOrAdd(OwningGraph).VisitedNodes;
 	VisitedNodeSet.Add(Node);
+
+	// The evaluated config also keeps track of all the graphs that were visited.
+	InOwningConfig->EvaluatedGraphs.AddUnique(OwningGraph);
 	
 	const bool bShouldIncludeNode =
 		Node->IsA<UMovieGraphSettingNode>() &&
@@ -2151,7 +2200,46 @@ UMovieGraphEvaluatedConfig* UMovieGraphConfig::CreateFlattenedGraph(const FMovie
 		}		
 	}
 
-	// Now that we have traversed the graph and flattened it, we need to give nodes a chance to perform a Post-Load type upgrade to the flattened graph.
+	// Give the IMovieGraphEvaluationNodeInjector interface a chance to inject nodes now that the evaluation has finished.
+	for (TPair<FName, FMovieGraphEvaluatedBranchConfig>& Pair : NewContext->BranchConfigMapping)
+	{
+		const FName& BranchName = Pair.Key;
+		FMovieGraphEvaluatedBranchConfig& BranchConfig = Pair.Value;
+
+		TArray<UMovieGraphSettingNode*> InjectedNodes;
+		
+		for (const TObjectPtr<UMovieGraphNode>& Node : BranchConfig.GetNodes())
+		{
+			if (IMovieGraphEvaluationNodeInjector* NodeInjector = Cast<IMovieGraphEvaluationNodeInjector>(Node))
+			{
+				NodeInjector->InjectNodesPostEvaluation(BranchName, NewContext, InjectedNodes);
+			}
+		}
+
+		// Add the injected nodes, but make sure that there isn't a node of the same instance name + type already in the branch.
+		for (UMovieGraphSettingNode* InjectedNode : InjectedNodes)
+		{
+			TArray<TObjectPtr<UMovieGraphNode>>& NodesWithInstanceName = BranchConfig.NamedNodes.FindOrAdd(InjectedNode->GetNodeInstanceName()).NodeInstances;
+
+			for (const TObjectPtr<UMovieGraphNode>& ExistingNode : NodesWithInstanceName)
+			{
+				if (ExistingNode && (ExistingNode->GetClass() == InjectedNode->GetClass()))
+				{
+					const FText InvalidNodeTypesError = FText::Format(LOCTEXT("TraversalError_SameTypeSameBranchConflict", "Found multiple nodes with type [{0}] and the same instance name [{1}] on the same branch [{2}]. Some may have been injected by other nodes. Aborting graph evaluation."),
+						{ FText::FromString(InjectedNode->GetClass()->GetName()), FText::FromString(InjectedNode->GetNodeInstanceName()), FText::FromName(BranchName) });
+					UE_LOG(LogMovieRenderPipeline, Error, TEXT("%s"), *InvalidNodeTypesError.ToString());
+					OutError = InvalidNodeTypesError.ToString();
+					return nullptr;
+				}
+			}
+			
+			NodesWithInstanceName.Add(InjectedNode);
+		}
+
+		InjectedNodes.Reset();
+	}
+
+	// We need to give nodes a chance to perform a Post-Load type upgrade to the flattened graph.
 	// This is because their scripting pipeline may have modified the source graph this flattened graph was created from to set legacy properties,
 	// so we need to give the flattened graphs a chance to migrate that data and warn the user of the need to update their scripts.
 	for (const TPair<FName, FMovieGraphEvaluatedBranchConfig>& Pair : NewContext->BranchConfigMapping)
@@ -2161,6 +2249,94 @@ UMovieGraphEvaluatedConfig* UMovieGraphConfig::CreateFlattenedGraph(const FMovie
 			if (UMovieGraphSettingNode* Setting = Cast<UMovieGraphSettingNode>(Node))
 			{
 				Setting->PostFlatten();	
+			}
+		}
+	}
+
+	// For properties that contain {tokens}, resolve their values.
+	{
+		// The identifier needs to be updated for each branch that the tokens are resolved on. Some properties in the identifier cannot be resolved
+		// here (like {camera_name}) because there's not enough context at this point.
+		FMovieGraphRenderDataIdentifier Identifier = InContext.RenderDataIdentifier;
+
+		// This lambda, in combination with the resolve params, are used to resolve the format strings. The resolve args aren't used here, but are
+		// required (they're reset because ResolveFormatArguments() appends to them, and there's no reason to continuously allocate a larger and
+		// larger array).
+		FMovieGraphFilenameResolveParams ResolveParams =
+			FMovieGraphFilenameResolveParams::MakeResolveParams(Identifier, nullptr, InContext.Time.EvaluatedConfig, InContext, {});
+		FMovieGraphResolveArgs ResolveArgs;
+		TFunction<void(FString&)> ResolveToken = [&ResolveParams, &ResolveArgs, &Identifier](FString& InValue) -> void
+		{
+			ResolveArgs.FileMetadata.Reset();
+			ResolveArgs.FilenameArguments.Reset();
+
+			// The identifier is updated for each branch/layer
+			ResolveParams.RenderDataIdentifier = Identifier;
+
+			// Assign the resolved value back to the property that's being resolved
+			InValue = UMovieGraphBlueprintLibrary::ResolveFormatArguments(InValue, ResolveParams, ResolveArgs);
+		};
+
+		// Give each setting node a chance to resolve its properties
+		FMovieGraphTokenResolveContext AdditionalContext;
+		for (const TPair<FName, FMovieGraphEvaluatedBranchConfig>& Pair : NewContext->BranchConfigMapping)
+		{
+			for (TObjectPtr<UMovieGraphNode>& Node : Pair.Value.GetNodes())
+			{
+				if (UMovieGraphSettingNode* Setting = Cast<UMovieGraphSettingNode>(Node))
+				{
+					UMovieGraphRenderLayerNode* RenderLayerNode =
+						Cast<UMovieGraphRenderLayerNode>(Pair.Value.GetNodeByClassExactMatch(UMovieGraphRenderLayerNode::StaticClass(), FString()));
+
+					// Provide additional context for the resolve; some of the identifier's properties can't be populated here, though. These updates
+					// will be picked up by the ResolveToken() lambda above.
+					Identifier.RootBranchName = Pair.Key;
+					Identifier.LayerName = RenderLayerNode ? RenderLayerNode->LayerName : TEXT("Unknown");
+
+					AdditionalContext.RenderDataIdentifier = &Identifier;
+					AdditionalContext.TraversalContext = &InContext;
+					Setting->ResolveTokenContainingProperties(ResolveToken, AdditionalContext);
+				}
+			}
+		}
+	}
+
+	// Check all nodes for validation errors. If any, these will be logged, and the render will be halted.
+	TArray<FText> ValidationErrors;
+	for (const TPair<FName, FMovieGraphEvaluatedBranchConfig>& Pair : NewContext->BranchConfigMapping)
+	{
+		for (UMovieGraphNode* Node : Pair.Value.GetNodes())
+		{
+			if (UMovieGraphSettingNode* Setting = Cast<UMovieGraphSettingNode>(Node))
+			{
+				Setting->GetNodeValidationErrors(Pair.Key, NewContext, ValidationErrors);
+			}
+		}
+	}
+
+	if (!ValidationErrors.IsEmpty())
+	{
+		const FText AllValidationErrors = FText::Join(INVTEXT("\n"), ValidationErrors);
+		const FText ValidationErrorMsg = FText::Format(LOCTEXT("TraversalError_NodeValidationErrors", "Found node validation errors while evaluating the graph.\n{0}"), AllValidationErrors);
+		
+		OutError = ValidationErrorMsg.ToString();
+		
+		return nullptr;
+	}
+
+	// Update the evaluated config with all of the evaluated variable values. These values are typically only used by scripting or blueprints.
+	for (const UMovieGraphConfig* EvaluatedGraph : NewContext->EvaluatedGraphs)
+	{
+		for (UMovieGraphVariable* GraphVariable : EvaluatedGraph->GetVariables())
+		{
+			TArray<UMovieGraphValueContainer*>& VariablesWithName = NewContext->VariablesByName.FindOrAdd(GraphVariable->GetMemberName());
+
+			TObjectPtr<UMovieGraphValueContainer> VariableValue;
+			if (UMovieGraphVariableNode::GetResolvedVariableValue(GraphVariable, &InContext, VariableValue))
+			{
+				// *All* variables with the given name are added. This is done so that we can warn that multiple variables were found with a specific
+				// name. May also have future uses if we need to get a resolved variable value from a specific graph.
+				VariablesWithName.Add(VariableValue);
 			}
 		}
 	}

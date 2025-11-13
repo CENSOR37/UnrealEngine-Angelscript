@@ -189,6 +189,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	ArShouldSkipCompilingAssets			= false;
 	ArMaxSerializeSize					= 0;
 	ArIsFilterEditorOnly				= false;
+	ArIsSavingOptionalObject			= false;
 	ArIsSaveGame						= false;
 	ArIsNetArchive						= false;
 	ArCustomPropertyList				= nullptr;
@@ -255,6 +256,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	ArShouldSkipCompilingAssets          = ArchiveToCopy.ArShouldSkipCompilingAssets;
 	ArMaxSerializeSize                   = ArchiveToCopy.ArMaxSerializeSize;
 	ArIsFilterEditorOnly                 = ArchiveToCopy.ArIsFilterEditorOnly;
+	ArIsSavingOptionalObject             = ArchiveToCopy.ArIsSavingOptionalObject;
 	ArIsSaveGame                         = ArchiveToCopy.ArIsSaveGame;
 	ArIsNetArchive                       = ArchiveToCopy.ArIsNetArchive;
 	ArCustomPropertyList                 = ArchiveToCopy.ArCustomPropertyList;
@@ -1327,22 +1329,35 @@ void FArchive::SerializeIntPacked(uint32& Value)
 {
 	if (IsLoading())
 	{
-		Value = 0;
+		// Set the byte cap to 10 in order to handle serialized 64-bit integers whose type changed to 32-bit.
+		constexpr size_t MaxBytes = 10;
+
+		uint32 TempValue = 0;
 		uint8 cnt = 0;
 		uint8 more = 1;
 		while(more)
 		{
+			if (!ensureMsgf(cnt < MaxBytes, TEXT("SerializeIntPacked tried to load more than %zu packed bytes for a 32-bit value"), MaxBytes))
+			{
+				SetError();
+				return;
+			}
+
 			uint8 NextByte;
 			Serialize(&NextByte, 1);			// Read next byte
 
 			more = NextByte & 1;				// Check 1 bit to see if theres more after this
 			NextByte = NextByte >> 1;			// Shift to get actual 7 bit value
-			Value += NextByte << (7 * cnt++);	// Add to total value
+			TempValue += (uint32)NextByte << (7 * cnt++);	// Add to total value
 		}
+
+		Value = TempValue;
 	}
 	else
 	{
-		uint8 PackedBytes[5];
+		constexpr size_t MaxBytes = 5;
+
+		uint8 PackedBytes[MaxBytes];
 		int32 PackedByteCount = 0;
 		uint32 Remaining = Value;
 		while(true)
@@ -1367,24 +1382,34 @@ void FArchive::SerializeIntPacked(uint32& Value)
 
 void FArchive::SerializeIntPacked64(uint64& Value)
 {
+	constexpr size_t MaxBytes = 10;
+
 	if (IsLoading())
 	{
-		Value = 0;
+		uint64 TempValue = 0;
 		uint8 cnt = 0;
 		uint8 more = 1;
 		while (more)
 		{
+			if (!ensureMsgf(cnt < MaxBytes, TEXT("SerializeIntPacked64 tried to load more than %zu packed bytes for a 64-bit value"), MaxBytes))
+			{
+				SetError();
+				return;
+			}
+
 			uint8 NextByte;
 			Serialize(&NextByte, 1);			// Read next byte
 
 			more = NextByte & 1;				// Check 1 bit to see if theres more after this
 			NextByte = NextByte >> 1;			// Shift to get actual 7 bit value
-			Value += (uint64)NextByte << (7 * cnt++);	// Add to total value
+			TempValue += (uint64)NextByte << (7 * cnt++);	// Add to total value
 		}
+
+		Value = TempValue;
 	}
 	else
 	{
-		uint8 PackedBytes[10];
+		uint8 PackedBytes[MaxBytes];
 		int32 PackedByteCount = 0;
 		uint64 Remaining = Value;
 		while (true)
@@ -1465,7 +1490,8 @@ void FArchiveState::SetEngineVer(const FEngineVersionBase& InVer)
 
 void FArchiveState::SetEngineNetVer(const uint32 InEngineNetVer)
 {
-	SetCustomVersion(FEngineNetworkCustomVersion::Guid, InEngineNetVer, TEXT("EngineNetworkVersion"));
+	static const FName EngineNetworkVersionName("EngineNetworkVersion");
+	SetCustomVersion(FEngineNetworkCustomVersion::Guid, InEngineNetVer, EngineNetworkVersionName);
 }
 
 uint32 FArchiveState::EngineNetVer() const
@@ -1475,7 +1501,8 @@ uint32 FArchiveState::EngineNetVer() const
 
 void FArchiveState::SetGameNetVer(const uint32 InGameNetVer)
 {
-	SetCustomVersion(FGameNetworkCustomVersion::Guid, InGameNetVer, TEXT("GameNetworkVersion"));
+	static const FName GameNetworkVersionName("GameNetworkVersion");
+	SetCustomVersion(FGameNetworkCustomVersion::Guid, InGameNetVer, GameNetworkVersionName);
 }
 
 uint32 FArchiveState::GameNetVer() const

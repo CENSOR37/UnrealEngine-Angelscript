@@ -6,19 +6,19 @@
 #include "AdvancedPreviewSceneModule.h"
 #include "AssetEditorModeManager.h"
 #include "AssetViewerSettings.h"
+#include "DataflowEditorStyle.h"
 #include "DetailCategoryBuilder.h"
-#include "Animation/Skeleton.h"
+#include "Dataflow/AssetDefinition_DataflowAsset.h"
 #include "Dataflow/DataflowAdvancedPreviewDetailsTab.h"
 #include "Dataflow/DataflowAssetViewerSettingsCustomization.h"
 #include "Dataflow/DataflowDebugDrawComponent.h"
 #include "Dataflow/DataflowDebugDraw.h"
-#include "Dataflow/DataflowCore.h"
 #include "Dataflow/DataflowEditor.h"
 #include "Dataflow/DataflowContent.h"
+#include "Dataflow/DataflowCollectionSpreadSheet.h"
 #include "Dataflow/DataflowCollectionSpreadSheetWidget.h"
 #include "Dataflow/DataflowConstructionScene.h"
 #include "Dataflow/DataflowConstructionViewportClient.h"
-#include "Dataflow/DataflowEditorCollectionComponent.h"
 #include "Dataflow/DataflowEditorCommands.h"
 #include "Dataflow/DataflowEditorMode.h"
 #include "Dataflow/DataflowEditorModeToolkit.h"
@@ -30,54 +30,49 @@
 #include "Dataflow/DataflowEditorOptions.h"
 #include "Dataflow/DataflowEdNode.h"
 #include "Dataflow/DataflowGraphEditor.h"
-#include "Dataflow/DataflowNodeFactory.h"
 #include "Dataflow/DataflowNodeDetailExtension.h"
-#include "Dataflow/DataflowObject.h"
 #include "Dataflow/DataflowInstance.h"
-#include "Dataflow/DataflowObjectInterface.h"
-#include "Dataflow/DataflowEditorPreviewSceneBase.h"
-#include "Dataflow/DataflowRenderingFactory.h"
+#include "Dataflow/DataflowRenderingViewMode.h"
 #include "Dataflow/DataflowSceneProfileIndexStorage.h"
 #include "Dataflow/DataflowSimulationScene.h"
 #include "Dataflow/DataflowSimulationVisualization.h"
 #include "Dataflow/DataflowSchema.h"
 #include "Dataflow/DataflowSkeletonView.h"
 #include "Dataflow/DataflowOutlinerView.h"
+#include "Dataflow/DataflowSimulationViewport.h"
 #include "Dataflow/DataflowSimulationViewportClient.h"
 #include "Dataflow/DataflowSubGraphNodes.h"
+#include "Dataflow/DataflowVariableNodes.h"
 #include "Dataflow/DataflowMembersWidget.h"
-#include "DynamicMeshBuilder.h"
+#include "Dataflow/DataflowSelectionView.h"
+#include "Dataflow/DataflowOutputLog.h"
+#include "Dataflow/DataflowPath.h"
+#include "Dataflow/DataflowSimulationManager.h"
+#include "Dataflow/DataflowSimulationNodes.h"
+#include "Chaos/CacheCollection.h"
 #include "EditorModeManager.h"
-#include "EditorStyleSet.h"
 #include "EditorViewportTabContent.h"
-#include "EditorViewportLayout.h"
-#include "EditorViewportCommands.h"
 #include "Tools/EdModeInteractiveToolsContext.h"
-#include "Engine/SkeletalMesh.h"
-#include "Framework/Commands/GenericCommands.h"
+#include "FileHelpers.h"
 #include "GameFramework/Actor.h"
-#include "GraphEditorActions.h"
-#include "IDetailCustomization.h"
+#include "Interfaces/Interface_AssetUserData.h"
 #include "ISkeletonTree.h"
 #include "ISceneOutliner.h"
 #include "IStructureDetailsView.h"
-#include "Kismet/GameplayStatics.h"
-#include "Misc/MessageDialog.h"
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
 #include "Selection.h"
-#include "Styling/SlateStyleRegistry.h"
-#include "Widgets/Docking/SDockTab.h"
 #include "GeometryCache.h"
 #include "ToolMenus.h"
 #include "WorkflowOrientedApp/WorkflowTabManager.h"
-#include "Dataflow/DataflowNodeParameters.h"
 #include "Framework/Notifications/NotificationManager.h"
-#include "Widgets/Notifications/SNotificationList.h"
-#include "Dataflow/DataflowOutputLog.h"
-#include "Dataflow/DataflowPath.h"
-#include "Dataflow/DataflowSimulationNodes.h"
 #include "Toolkits/AssetEditorToolkitMenuContext.h"
+#include "UObject/PackageReload.h"
+#include "Widgets/Notifications/SNotificationList.h"
+#include "Widgets/Docking/SDockTab.h"
+#include "Widgets/Layout/SSpacer.h"
+#include "Widgets/SDataflowSimulationTimeline.h"
+#include "Widgets/DataflowSimulationBinding.h"
 
 #define LOCTEXT_NAMESPACE "DataflowEditorToolkit"
 
@@ -86,6 +81,10 @@
 bool bDataflowEnableSkeletonView = false;
 FAutoConsoleVariableRef CVARDataflowEnableSkeletonView(TEXT("p.Dataflow.Editor.EnableSkeletonView"), bDataflowEnableSkeletonView,
 	TEXT("Deprecated Tool! Allows the Dataflow editor to create a skeleton view that reflects the hierarchy and selection state of the construction viewport.[def:false]"));
+
+bool bDataflowLogNodeEvaluation = false;
+FAutoConsoleVariableRef CVARDataflowLogNodeEvaluation(TEXT("p.Dataflow.Editor.LogNodeEvaluation"), bDataflowLogNodeEvaluation,
+	TEXT("When enabled, logs the begin and end evaluation of Dataflow nodes - if the graph is large this may cause evry large amounty of log messages to be displayed in the output window.[def:false]"));
 
 const FName FDataflowEditorToolkit::GraphCanvasTabId(TEXT("DataflowEditor_GraphCanvas"));
 const FName FDataflowEditorToolkit::SubGraphCanvasTabId(TEXT("DataflowEditor_SubGraphTab"));
@@ -104,6 +103,7 @@ const FName FDataflowEditorToolkit::CollectionSpreadSheetTabId_3(TEXT("DataflowE
 const FName FDataflowEditorToolkit::CollectionSpreadSheetTabId_4(TEXT("DataflowEditor_CollectionSpreadSheet_4"));
 const FName FDataflowEditorToolkit::SimulationViewportTabId(TEXT("DataflowEditor_SimulationViewport"));
 const FName FDataflowEditorToolkit::SimulationVisualizationTabId(TEXT("DataflowEditor_SimulationVisualizationTab"));
+const FName FDataflowEditorToolkit::SimulationTimelineTabId(TEXT("DataflowEditor_SimulationTimelineTab"));
 const FName FDataflowEditorToolkit::MembersWidgetTabId(TEXT("DataflowEditor_MembersWidgetTab"));
 const FName FDataflowEditorToolkit::OutputLogTabId(TEXT("DataflowEditor_OutputLog"));
 
@@ -113,7 +113,7 @@ namespace UE::Dataflow::Private
 
 	/** Create a debug draw component to visualize per node informations */
 	TUniquePtr<IDataflowDebugDrawInterface> CreateDebugDrawComponent(
-		FDataflowPreviewSceneBase* DataflowScene,
+		TSharedPtr<FDataflowPreviewSceneBase>& DataflowScene,
 		TObjectPtr<class UDataflowDebugDrawComponent>& DebugDrawComponent)
 	{
 		if (DataflowScene && !DebugDrawComponent)
@@ -143,7 +143,7 @@ namespace UE::Dataflow::Private
 	/** Update the debug draw component from the selected/pinned nodes matching the NodeType */
 	template<typename NodeType>
 	void UpdateDebugDrawComponent(const TObjectPtr<UDataflowBaseContent>& EditorContent,
-		const FString& RootName, FDataflowPreviewSceneBase* DataflowScene, const bool bIsConstruction, FString& DebugDrawOverlay,
+		const FString& RootName, TSharedPtr<FDataflowPreviewSceneBase> DataflowScene, const bool bIsConstruction, FString& DebugDrawOverlay,
 		const TSharedPtr<FEditorModeTools> EditorModeManager)
 	{
 		if(!DataflowScene || !EditorContent)
@@ -191,21 +191,24 @@ namespace UE::Dataflow::Private
 				}
 			}
 
-			for (const UDataflowEdNode* const PinnedNode : EditorContent->GetDataflowAsset()->GetWireframeRenderTargets())
+			if (EditorContent->GetDataflowAsset())
 			{
-				if (const TSharedPtr<const FDataflowNode> PinnedDataflowNode = PinnedNode->GetDataflowNode())
+				for (const UDataflowEdNode* const PinnedNode : EditorContent->GetDataflowAsset()->GetWireframeRenderTargets())
 				{
-					if(PinnedDataflowNode->IsA(NodeType::StaticType()))
+					if (const TSharedPtr<const FDataflowNode> PinnedDataflowNode = PinnedNode->GetDataflowNode())
 					{
-						if (PinnedDataflowNode->CanDebugDrawViewMode(CurrentViewMode))
+						if (PinnedDataflowNode->IsA(NodeType::StaticType()))
 						{
-							DebugDrawObject->ResetAllState();
+							if (PinnedDataflowNode->CanDebugDrawViewMode(CurrentViewMode))
+							{
+								DebugDrawObject->ResetAllState();
 
-							FDataflowNode::FDebugDrawParameters DebugDrawParameters;
-							DebugDrawParameters.bNodeIsSelected = false;
-							DebugDrawParameters.bNodeIsPinned = true;
-							DebugDrawParameters.CurrentViewMode = CurrentViewMode;
-							PinnedDataflowNode->DebugDraw(*DataflowContext, *DebugDrawObject, DebugDrawParameters);
+								FDataflowNode::FDebugDrawParameters DebugDrawParameters;
+								DebugDrawParameters.bNodeIsSelected = false;
+								DebugDrawParameters.bNodeIsPinned = true;
+								DebugDrawParameters.CurrentViewMode = CurrentViewMode;
+								PinnedDataflowNode->DebugDraw(*DataflowContext, *DebugDrawObject, DebugDrawParameters);
+							}
 						}
 					}
 				}
@@ -246,184 +249,198 @@ FDataflowEditorToolkit::FDataflowEditorToolkit(UAssetEditor* InOwningAssetEditor
 	// When saving, only prompt to checkout and save assets that are actually modified
 	bCheckDirtyOnAssetSave = true;
 
+	bAllowEvaluationInPIE = false;
+	if (const UDataflowEvaluationSettings* EvaluationSettings = DataflowEditor->FindEditorSettings<UDataflowEvaluationSettings>())
+	{
+		bAllowEvaluationInPIE = EvaluationSettings->bAllowEvaluationInPIE;
+	}
+
 	check(DataflowEditor);
 
-	ConstructionDefaultLayout = FTabManager::NewLayout(FName("DataflowConstructionLayout03"))
+	ConstructionDefaultLayout = FTabManager::NewLayout(FName("DataflowConstructionLayout12"))
 		->AddArea
 		(
-			FTabManager::NewPrimaryArea()->SetOrientation(Orient_Horizontal)
+			FTabManager::NewPrimaryArea()->SetOrientation(Orient_Vertical)
 			->Split
 			(
-				FTabManager::NewSplitter()->SetOrientation(Orient_Vertical)
-				->SetSizeCoefficient(0.8f)	// Relative width of (Tools Panel, Construction Viewport, Preview Viewport, Dataflow Graph Editor, Outliner) vs (Asset Details, Preview Scene Details, Dataflow Node Details)
+				FTabManager::NewSplitter()->SetOrientation(Orient_Horizontal)
+				->SetSizeCoefficient(0.50f)	// Relative height of (Tools Panel, Construction Viewport, Preview Viewport) vs (Dataflow Graph Editor, Outliner)
 				->Split
 				(
-					FTabManager::NewSplitter()->SetOrientation(Orient_Horizontal)
-					->SetSizeCoefficient(0.50f)	// Relative height of (Tools Panel, Construction Viewport, Preview Viewport) vs (Dataflow Graph Editor, Outliner)
-					->Split
-					(
-						FTabManager::NewStack()
-						->SetSizeCoefficient(0.1f)		// Relative width of (Tools Panel) vs (Construction Viewport, Preview Viewport)
+				FTabManager::NewStack()
+						->SetSizeCoefficient(0.15f)		// Relative width of (Tools Panel) vs (Construction Viewport, Preview Viewport)
 						->SetExtensionId(UDataflowEditorUISubsystem::EditorSidePanelAreaName)
-						->SetHideTabWell(true)
+						->SetHideTabWell(false)
+				)
+				->Split
+				(
+				FTabManager::NewSplitter()->SetOrientation(Orient_Vertical)
+						->SetSizeCoefficient(0.7f)
+						->Split
+					(
+					FTabManager::NewStack()
+							->SetSizeCoefficient(0.9f)		// Relative width of (Construction Viewport) vs (Tools Panel, Preview Viewport)
+							->AddTab(ViewportTabID, ETabState::OpenedTab)
+							->AddTab(SimulationViewportTabId, ETabState::OpenedTab)
+							->SetExtensionId("ViewportArea")
+							->SetHideTabWell(true)
+							->SetForegroundTab(ViewportTabID)
 					)
 					->Split
 					(
-						FTabManager::NewStack()
-						->SetSizeCoefficient(0.45f)		// Relative width of (Construction Viewport) vs (Tools Panel, Preview Viewport)
-						->AddTab(ViewportTabID, ETabState::OpenedTab)
-						->SetExtensionId("ViewportArea")
-						->SetHideTabWell(true)
-					)
-					->Split
-					(
-						FTabManager::NewStack()
-						->SetSizeCoefficient(0.45f)		// Relative width of (Construction Viewport) vs (Tools Panel, Preview Viewport)
-						->AddTab(SimulationViewportTabId, ETabState::OpenedTab)
-						->SetExtensionId("ViewportArea")
-						->SetHideTabWell(true)
+					FTabManager::NewStack()
+							->SetSizeCoefficient(0.1f)		// Relative width of (simulation timeline) vs (Preview Viewport, Construction Viewport)
+							->AddTab(SimulationTimelineTabId, ETabState::OpenedTab)
+							->SetExtensionId("TimelineArea")
+							->SetHideTabWell(true)
 					)
 				)
 				->Split
 				(
-					FTabManager::NewSplitter()->SetOrientation(Orient_Horizontal)
-					->SetSizeCoefficient(0.50f)	// Relative height of (Dataflow Node Details) vs (Asset Details, Preview Scene Details)
-					->Split
+				FTabManager::NewSplitter()->SetOrientation(Orient_Vertical)
+						->SetSizeCoefficient(0.15f)
+						->Split
 					(
 						FTabManager::NewStack()
-						->SetSizeCoefficient(0.2f)
-						->AddTab(MembersWidgetTabId, ETabState::OpenedTab)
-						->SetExtensionId("MembersWidgetArea")
-						->SetHideTabWell(false)
-						->SetForegroundTab(MembersWidgetTabId)
+							->SetSizeCoefficient(0.7f)		// Relative width of (Tools Panel) vs (Construction Viewport, Preview Viewport)
+							->AddTab(OutlinerViewTabId, ETabState::OpenedTab)
+							->SetExtensionId("OutlinerArea")
+							->SetHideTabWell(false)
 					)
 					->Split
 					(
-						FTabManager::NewSplitter()->SetOrientation(Orient_Vertical)
-						->SetSizeCoefficient(0.8f)	// Relative width of (Tools Panel, Construction Viewport, Preview Viewport, Dataflow Graph Editor, Outliner) vs (Asset Details, Preview Scene Details, Dataflow Node Details)
-						->Split
-						(
-							FTabManager::NewStack()
-							->SetSizeCoefficient(0.8f)	// Relative height of (Dataflow Graph Editor) vs (Dataflow Output log)
-							->AddTab(GraphCanvasTabId, ETabState::OpenedTab)
-							->AddTab(SubGraphCanvasTabId, ETabState::ClosedTab)
-							->SetExtensionId("GraphEditorArea")
+						FTabManager::NewStack()
+							->SetSizeCoefficient(0.3f)
+							->AddTab(DetailsTabID, ETabState::OpenedTab)
+							->AddTab(PreviewSceneTabId, ETabState::OpenedTab)
+							->SetExtensionId("DetailsArea")
 							->SetHideTabWell(false)
-							->SetForegroundTab(GraphCanvasTabId)
-						)
-						->Split
-						(
-							FTabManager::NewStack()
-							->SetSizeCoefficient(0.2f)	// Relative height of (Dataflow Graph Editor) vs (Dataflow Output log)
-							->AddTab(OutputLogTabId, ETabState::OpenedTab)
-							->AddTab(CollectionSpreadSheetTabId_1, ETabState::OpenedTab)
-							->SetExtensionId("OutputLogArea")
-							->SetHideTabWell(false)
-							->SetForegroundTab(OutputLogTabId)
-						)
+							->SetForegroundTab(DetailsTabID)
 					)
 				)
 			)
 			->Split
 			(
-				FTabManager::NewSplitter()->SetOrientation(Orient_Vertical)
-				->SetSizeCoefficient(0.2f)	// Relative width of (Asset Details, Preview Scene Details, Dataflow Node Details) vs (Tools Panel, Construction Viewport, Preview Viewport, Dataflow Graph Editor, Outliner)
+				FTabManager::NewSplitter()->SetOrientation(Orient_Horizontal)
+				->SetSizeCoefficient(0.50f)	// Relative height of (Dataflow Node Details) vs (Asset Details, Preview Scene Details)
 				->Split
 				(
 					FTabManager::NewStack()
-					->SetSizeCoefficient(0.65f)	// Relative height of (Asset Details, Preview Scene Details) vs (Dataflow Node Details)
-					->AddTab(DetailsTabID, ETabState::OpenedTab)
-					->AddTab(PreviewSceneTabId, ETabState::OpenedTab)
-					->AddTab(SimulationVisualizationTabId, ETabState::OpenedTab)
-					->SetExtensionId("DetailsArea")
-					->SetHideTabWell(true)
-					->SetForegroundTab(DetailsTabID)
+					->SetSizeCoefficient(0.15f)
+					->AddTab(MembersWidgetTabId, ETabState::OpenedTab)
+					->SetExtensionId("MembersArea")
+					->SetHideTabWell(false)
+					->SetForegroundTab(MembersWidgetTabId)
 				)
 				->Split
 				(
 					FTabManager::NewStack()
-					->SetSizeCoefficient(0.2f)	// Relative height of (Dataflow Node Details) vs (Asset Details, Preview Scene Details)
+						->SetSizeCoefficient(0.7f)	// Relative height of (Tools Panel, Construction Viewport, Preview Viewport, Dataflow Graph Editor, Outliner) vs (Asset Details, Preview Scene Details, Dataflow Node Details)
+						->AddTab(GraphCanvasTabId, ETabState::OpenedTab)
+						->AddTab(SubGraphCanvasTabId, ETabState::ClosedTab)
+						->AddTab(CollectionSpreadSheetTabId_1, ETabState::OpenedTab)
+						->AddTab(OutputLogTabId, ETabState::OpenedTab)
+						->SetExtensionId("GraphArea")
+						->SetHideTabWell(false)
+						->SetForegroundTab(GraphCanvasTabId)
+				)
+				->Split
+				(
+					FTabManager::NewStack()
+					->SetSizeCoefficient(0.15f)	// Relative height of (Dataflow Node Details) vs (Asset Details, Preview Scene Details)
 					->AddTab(NodeDetailsTabId, ETabState::OpenedTab)
-					->SetExtensionId("NodeDetailsArea")
+					->SetExtensionId("NodeArea")
 					->SetHideTabWell(false)
 				)
 			)
 		);
 
-	SimulationDefaultLayout = FTabManager::NewLayout(FName("DataflowSimulationLayout02"))
+	SimulationDefaultLayout = FTabManager::NewLayout(FName("DataflowSimulationLayout4"))
 		->AddArea
 		(
-			FTabManager::NewPrimaryArea()->SetOrientation(Orient_Horizontal)
+			FTabManager::NewPrimaryArea()->SetOrientation(Orient_Vertical)
 			->Split
 			(
-				FTabManager::NewSplitter()->SetOrientation(Orient_Vertical)
-				->SetSizeCoefficient(0.8f)	// Relative width of (Tools Panel, Construction Viewport, Preview Viewport, Dataflow Graph Editor, Outliner) vs (Asset Details, Preview Scene Details, Dataflow Node Details)
+				FTabManager::NewSplitter()->SetOrientation(Orient_Horizontal)
+				->SetSizeCoefficient(0.50f)	// Relative height of (Tools Panel, Construction Viewport, Preview Viewport) vs (Dataflow Graph Editor, Outliner)
 				->Split
 				(
-					FTabManager::NewSplitter()->SetOrientation(Orient_Horizontal)
-					->SetSizeCoefficient(0.60f)	// Relative height of (Tools Panel, Construction Viewport, Preview Viewport) vs (Dataflow Graph Editor, Outliner)
-					->Split
+				FTabManager::NewSplitter()->SetOrientation(Orient_Vertical)
+						->SetSizeCoefficient(0.85f)
+						->Split
 					(
-						FTabManager::NewStack()
-						->SetSizeCoefficient(0.1f)		// Relative width of (Tools Panel) vs (Construction Viewport, Preview Viewport)
-						->SetExtensionId(UDataflowEditorUISubsystem::EditorSidePanelAreaName)
-						->SetHideTabWell(true)
+					FTabManager::NewStack()
+							->SetSizeCoefficient(0.9f)		// Relative width of (Construction Viewport) vs (Tools Panel, Preview Viewport)
+							->AddTab(SimulationViewportTabId, ETabState::OpenedTab)
+							->SetExtensionId("ViewportArea")
+							->SetHideTabWell(true)
+							->SetForegroundTab(ViewportTabID)
 					)
 					->Split
 					(
-						FTabManager::NewStack()
-						->SetSizeCoefficient(0.9f)		// Relative width of (Construction Viewport) vs (Tools Panel, Preview Viewport)
-						->AddTab(ViewportTabID, ETabState::ClosedTab)
-						->AddTab(SimulationViewportTabId, ETabState::OpenedTab)
-						->SetExtensionId("ViewportArea")
-						->SetHideTabWell(false)
+					FTabManager::NewStack()
+							->SetSizeCoefficient(0.1f)		// Relative width of (simulation timeline) vs (Preview Viewport, Construction Viewport)
+							->AddTab(SimulationTimelineTabId, ETabState::OpenedTab)
+							->SetExtensionId("TimelineArea")
+							->SetHideTabWell(true)
 					)
 				)
 				->Split
 				(
-					FTabManager::NewSplitter()->SetOrientation(Orient_Horizontal)
-					->SetSizeCoefficient(0.40f)	// Relative height of (Dataflow Node Details) vs (Asset Details, Preview Scene Details)
-					->Split
+				FTabManager::NewSplitter()->SetOrientation(Orient_Vertical)
+						->SetSizeCoefficient(0.15f)
+						->Split
 					(
 						FTabManager::NewStack()
-						->SetSizeCoefficient(0.2f)
-						->AddTab(CollectionSpreadSheetTabId_1, ETabState::ClosedTab)
-						->SetExtensionId("CollectionSpreadSheetArea")
-						->SetHideTabWell(false)
+							->SetSizeCoefficient(0.7f)		// Relative width of (Tools Panel) vs (Construction Viewport, Preview Viewport)
+							->AddTab(OutlinerViewTabId, ETabState::OpenedTab)
+							->SetExtensionId("OutlinerArea")
+							->SetHideTabWell(false)
 					)
 					->Split
 					(
 						FTabManager::NewStack()
-						->SetSizeCoefficient(0.8f)	// Relative height of (Dataflow Graph Editor, Outliner) vs (Tools Panel, Construction Viewport, Preview Viewport)
-						->AddTab(GraphCanvasTabId, ETabState::OpenedTab)
-						->AddTab(SubGraphCanvasTabId, ETabState::OpenedTab)
-						->SetExtensionId("GraphEditorArea")
-						->SetHideTabWell(false)
-						->SetForegroundTab(GraphCanvasTabId)
+							->SetSizeCoefficient(0.3f)
+							->AddTab(DetailsTabID, ETabState::OpenedTab)
+							->AddTab(PreviewSceneTabId, ETabState::OpenedTab)
+							->SetExtensionId("DetailsArea")
+							->SetHideTabWell(false)
+							->SetForegroundTab(DetailsTabID)
 					)
 				)
 			)
 			->Split
 			(
-				FTabManager::NewSplitter()->SetOrientation(Orient_Vertical)
-				->SetSizeCoefficient(0.2f)	// Relative width of (Asset Details, Preview Scene Details, Dataflow Node Details) vs (Tools Panel, Construction Viewport, Preview Viewport, Dataflow Graph Editor, Outliner)
+				FTabManager::NewSplitter()->SetOrientation(Orient_Horizontal)
+				->SetSizeCoefficient(0.50f)	// Relative height of (Dataflow Node Details) vs (Asset Details, Preview Scene Details)
 				->Split
 				(
 					FTabManager::NewStack()
-					->SetSizeCoefficient(0.65f)	// Relative height of (Asset Details, Preview Scene Details) vs (Dataflow Node Details)
-					->AddTab(DetailsTabID, ETabState::OpenedTab)
-					->AddTab(PreviewSceneTabId, ETabState::OpenedTab)
-					->SetExtensionId("DetailsArea")
-					->SetHideTabWell(true)
-					->SetForegroundTab(DetailsTabID)
+					->SetSizeCoefficient(0.15f)
+					->AddTab(MembersWidgetTabId, ETabState::OpenedTab)
+					->SetExtensionId("MembersArea")
+					->SetHideTabWell(false)
+					->SetForegroundTab(MembersWidgetTabId)
 				)
 				->Split
 				(
 					FTabManager::NewStack()
-					->SetSizeCoefficient(0.2f)	// Relative height of (Dataflow Node Details) vs (Asset Details, Preview Scene Details)
+						->SetSizeCoefficient(0.7f)	// Relative height of (Tools Panel, Construction Viewport, Preview Viewport, Dataflow Graph Editor, Outliner) vs (Asset Details, Preview Scene Details, Dataflow Node Details)
+						->AddTab(GraphCanvasTabId, ETabState::OpenedTab)
+						->AddTab(SubGraphCanvasTabId, ETabState::ClosedTab)
+						->AddTab(CollectionSpreadSheetTabId_1, ETabState::OpenedTab)
+						->AddTab(OutputLogTabId, ETabState::OpenedTab)
+						->SetExtensionId("GraphArea")
+						->SetHideTabWell(false)
+						->SetForegroundTab(GraphCanvasTabId)
+				)
+				->Split
+				(
+					FTabManager::NewStack()
+					->SetSizeCoefficient(0.15f)	// Relative height of (Dataflow Node Details) vs (Asset Details, Preview Scene Details)
 					->AddTab(NodeDetailsTabId, ETabState::OpenedTab)
-					->SetExtensionId("NodeDetailsArea")
-					->SetHideTabWell(true)
+					->SetExtensionId("NodeArea")
+					->SetHideTabWell(false)
 				)
 			)
 		);
@@ -454,13 +471,12 @@ FDataflowEditorToolkit::FDataflowEditorToolkit(UAssetEditor* InOwningAssetEditor
 	PreviewSceneArgs.bShouldSimulatePhysics = 1;
 	PreviewSceneArgs.bCreatePhysicsScene = 1;
 	
-	TUniquePtr<FDataflowConstructionScene> NewConstructionScene = MakeUnique<FDataflowConstructionScene>(PreviewSceneArgs, DataflowEditor);
-	ConstructionScene = NewConstructionScene.Get();
-	ObjectScene = MoveTemp(NewConstructionScene);
+	ConstructionScene = MakeShared<FDataflowConstructionScene>(PreviewSceneArgs, DataflowEditor);
+	ObjectScene = ConstructionScene;
 
 	SimulationScene = MakeShared<FDataflowSimulationScene>(PreviewSceneArgs, DataflowEditor);
 
-	SimulationSceneProfileIndexStorage = MakeShared<FDataflowSimulationSceneProfileIndexStorage>(SimulationScene.Get());
+	SimulationSceneProfileIndexStorage = MakeShared<FDataflowSimulationSceneProfileIndexStorage>(SimulationScene);
 
 	IConsoleVariable* const ConsoleVar = IConsoleManager::Get().FindConsoleVariable(TEXT("p.Dataflow.EnableGraphEval"));
 	bDataflowEnableGraphEval = ConsoleVar ? ConsoleVar->GetBool() : true;
@@ -690,14 +706,20 @@ bool FDataflowEditorToolkit::OnRequestClose(EAssetEditorCloseReason InCloseReaso
 		// simply return true because there's nothing left to do.
 		return true;
 	}
+	
+	return FAssetEditorToolkit::OnRequestClose(InCloseReason);
+}
 
+/** Called when this toolkit is being closed */
+void FDataflowEditorToolkit::OnClose()
+{
 	// Give any active modes a chance to shutdown while the toolkit host is still alive
 	// This is super important to do, otherwise currently opened tabs won't be marked as "closed".
 	// This results in tabs not being properly recycled upon reopening the editor and tab
 	// duplication for each opening event.
 	GetEditorModeManager().ActivateDefaultMode();
 
-	return FAssetEditorToolkit::OnRequestClose(InCloseReason);
+	FAssetEditorToolkit::OnClose();
 }
 
 void FDataflowEditorToolkit::PostInitAssetEditor()
@@ -758,16 +780,7 @@ void FDataflowEditorToolkit::PostInitAssetEditor()
 	FToolMenuSection& Section = AssetToolbar->FindOrAddSection("DataflowTools");
 
 	AddEvaluationWidget(Section);
-
-	for (const TPair<FName, TSharedPtr<const FUICommandInfo>>& NodeAndAddCommand : DataflowMode->NodeTypeToAddNodeCommandMap)
-	{
-		ToolkitCommands->MapAction(NodeAndAddCommand.Value,
-			FExecuteAction::CreateUObject(DataflowMode, &UDataflowEditorMode::AddNode, NodeAndAddCommand.Key),
-			FCanExecuteAction::CreateUObject(DataflowMode, &UDataflowEditorMode::CanAddNode, NodeAndAddCommand.Key));
-
-		Section.AddEntry(FToolMenuEntry::InitToolBarButton(NodeAndAddCommand.Value));
-	}
-
+	
 	// Force scenes to update loaded asset viewer settings
 	UAssetViewerSettings::Get()->OnAssetViewerSettingsChanged().Broadcast(NAME_None);
 }
@@ -846,6 +859,7 @@ void FDataflowEditorToolkit::ClearGraphCache()
 		if (TSharedPtr<UE::Dataflow::FEngineContext> DataflowContext = EditorContent->GetDataflowContext())
 		{
 			DataflowContext->ClearAllData();
+			DataflowContext->ClearAllPerfData();
 		}
 	}
 }
@@ -882,7 +896,7 @@ FSlateIcon FDataflowEditorToolkit::GetEvaluationStatusImage() const
 	}
 
 	FName OverlayIcon;
-	if (EvaluationMode == EDataflowEditorEvaluationMode::Manual && IsGraphDirty())
+	if (IsGraphDirty())
 	{
 		OverlayIcon = CompileStatusUnknown;
 	}
@@ -934,6 +948,31 @@ void FDataflowEditorToolkit::AddEvaluationWidget(FToolMenuSection& InSection)
 		FCanExecuteAction(),
 		FIsActionChecked::CreateSP(this, &FDataflowEditorToolkit::IsAsyncEvaluationEnabled)
 	);
+	ToolkitCommands->MapAction(FDataflowEditorCommands::Get().ToggleSimulation,
+		FExecuteAction::CreateSP(this, &FDataflowEditorToolkit::ToggleDataflowSimulation),
+		FCanExecuteAction::CreateSP(this, &FDataflowEditorToolkit::HasSimulationManager),
+		FIsActionChecked::CreateSP(this, &FDataflowEditorToolkit::IsSimulationEnabled)
+	);
+	ToolkitCommands->MapAction(FDataflowEditorCommands::Get().ResetSimulation,
+		FExecuteAction::CreateSP(this, &FDataflowEditorToolkit::ResetDataflowSimulation),
+		FCanExecuteAction::CreateSP(this, &FDataflowEditorToolkit::HasSimulationManager),
+		FIsActionChecked()
+	);
+	ToolkitCommands->MapAction(FDataflowEditorCommands::Get().StartSimulation,
+		FExecuteAction::CreateSP(this, &FDataflowEditorToolkit::StartDataflowSimulation),
+		FCanExecuteAction::CreateSP(this, &FDataflowEditorToolkit::IsSimulationDisabled),
+		FIsActionChecked()
+	);
+	ToolkitCommands->MapAction(FDataflowEditorCommands::Get().StopSimulation,
+		FExecuteAction::CreateSP(this, &FDataflowEditorToolkit::StopDataflowSimulation),
+		FCanExecuteAction::CreateSP(this, &FDataflowEditorToolkit::IsSimulationEnabled),
+		FIsActionChecked()
+	);
+	ToolkitCommands->MapAction(FDataflowEditorCommands::Get().StepSimulation,
+		FExecuteAction::CreateSP(this, &FDataflowEditorToolkit::StepDataflowSimulation),
+		FCanExecuteAction::CreateSP(this, &FDataflowEditorToolkit::IsSimulationDisabled),
+		FIsActionChecked()
+	);
 	
 	InSection.AddDynamicEntry("DataflowEvaluateGraphDynamic", FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& DynamicSection)
 		{
@@ -968,6 +1007,46 @@ void FDataflowEditorToolkit::AddEvaluationWidget(FToolMenuSection& InSection)
 			}
 		}));
 
+	FToolMenuEntry PlayEntry = FToolMenuEntry::InitToolBarButton(
+					FDataflowEditorCommands::Get().StartSimulation,
+					TAttribute<FText>(),
+					TAttribute<FText>(),
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "PlayWorld.PlayInViewport"));
+
+	PlayEntry.StyleNameOverride = FName("Toolbar.BackplateLeftPlay");
+
+	InSection.AddEntry(PlayEntry);
+
+	FToolMenuEntry StepEntry = FToolMenuEntry::InitToolBarButton(
+	FDataflowEditorCommands::Get().StepSimulation,
+					TAttribute<FText>(),
+					TAttribute<FText>(),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "PlayWorld.SingleFrameAdvance.Small"));
+
+	StepEntry.StyleNameOverride = FName("Toolbar.BackplateCenter");
+				
+	InSection.AddEntry(StepEntry);
+
+	FToolMenuEntry StopEntry = FToolMenuEntry::InitToolBarButton(
+	FDataflowEditorCommands::Get().StopSimulation,
+					TAttribute<FText>(),
+					TAttribute<FText>(),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "PlayWorld.StopPlaySession.Small"));
+
+	StopEntry.StyleNameOverride = FName("Toolbar.BackplateCenterStop");
+
+	InSection.AddEntry(StopEntry);
+
+	FToolMenuEntry ResetEntry = FToolMenuEntry::InitToolBarButton(
+	FDataflowEditorCommands::Get().ResetSimulation,
+				TAttribute<FText>(),
+				TAttribute<FText>(),
+	FSlateIcon(FDataflowEditorStyle::Get().GetStyleSetName(),"Dataflow.ResetSimulation"));
+
+	ResetEntry.StyleNameOverride = FName("Toolbar.BackplateRight");
+
+	InSection.AddEntry(ResetEntry);
+
 	// load options
 	if (UDataflowEditorOptions* const Options = UDataflowEditorOptions::StaticClass()->GetDefaultObject<UDataflowEditorOptions>())
 	{
@@ -992,8 +1071,8 @@ TSharedRef<SWidget> FDataflowEditorToolkit::GenerateEvaluationOptionsMenu()
 
 bool FDataflowEditorToolkit::IsEvaluateButtonEnabled() const
 {
-	// we disable the button in automatic mode as this should not be needed
-	return (EvaluationMode == EDataflowEditorEvaluationMode::Manual);
+	// Button is always enabled in manual mode or in automatic mode if the graph is dirty
+	return (EvaluationMode == EDataflowEditorEvaluationMode::Manual || IsGraphDirty());
 }
 
 void FDataflowEditorToolkit::InitializeEdMode(UBaseCharacterFXEditorMode* EdMode)
@@ -1007,7 +1086,7 @@ void FDataflowEditorToolkit::InitializeEdMode(UBaseCharacterFXEditorMode* EdMode
 	DataflowMode->SetDataflowConstructionScene(ConstructionScene);
 
 	checkf(SimulationScene, TEXT("Expected SimulationScene to have been created in FDataflowEditorToolkit constructor"));
-	DataflowMode->SetDataflowSimlationScene(SimulationScene.Get());
+	DataflowMode->SetDataflowSimlationScene(SimulationScene);
 
 	// Set of the graph editor to be able to add nodes
 	DataflowMode->SetDataflowGraphEditor(GraphEditor);
@@ -1041,20 +1120,108 @@ void FDataflowEditorToolkit::GetSaveableObjects(TArray<UObject*>& OutObjects) co
 		{
 			check(DataflowAsset->IsAsset());
 			OutObjects.AddUnique(DataflowAsset);
-		}
-
-		if(SimulationScene && SimulationScene->GetPreviewSceneDescription())
-		{
-			if(TObjectPtr<UChaosCacheCollection> CacheCollection = SimulationScene->GetPreviewSceneDescription()->CacheAsset)
+			if (DataflowAsset->PreviewCacheAsset.IsValid())
 			{
-				OutObjects.AddUnique(CacheCollection);
+				OutObjects.AddUnique(DataflowAsset->PreviewCacheAsset.Get());
 			}
-			if(TObjectPtr<UGeometryCache> GeometryCache = SimulationScene->GetPreviewSceneDescription()->GeometryCacheAsset)
+			if (DataflowAsset->PreviewGeometryCacheAsset.IsValid())
 			{
-				OutObjects.AddUnique(GeometryCache);
+				OutObjects.AddUnique(DataflowAsset->PreviewGeometryCacheAsset.Get());
 			}
 		}
 	}
+}
+
+void FDataflowEditorToolkit::OnAssetsSavedAs(const TArray<UObject*>& SavedObjects)
+{
+	// Find new assets 
+	UDataflow* NewDataflowAsset = nullptr;
+	UObject* NewAssetWithInterface = nullptr;
+	IDataflowInstanceInterface* NewDataflowInterface = nullptr;
+	UChaosCacheCollection* NewChaosCache = nullptr;
+	UGeometryCache* NewGeomCache = nullptr;
+	for (UObject* const SavedObj : SavedObjects)
+	{
+		if (SavedObj->IsA<UDataflow>())
+		{
+			NewDataflowAsset = Cast<UDataflow>(SavedObj);
+		}
+		else if (Cast<IDataflowInstanceInterface>(SavedObj))
+		{
+			NewAssetWithInterface = SavedObj;
+			NewDataflowInterface = Cast<IDataflowInstanceInterface>(SavedObj);
+		}
+		else if (SavedObj->IsA<UChaosCacheCollection>())
+		{
+			NewChaosCache = Cast<UChaosCacheCollection>(SavedObj);
+		}
+		else if (SavedObj->IsA<UGeometryCache>())
+		{
+			NewGeomCache = Cast<UGeometryCache>(SavedObj);
+		}
+		else if (IInterface_AssetUserData* AssetUserDataProvider = Cast<IInterface_AssetUserData>(SavedObj))
+		{
+			if (const TArray<UAssetUserData*>* AssetUserDataArray = AssetUserDataProvider->GetAssetUserDataArray())
+			{
+				for (UAssetUserData* UserData : *AssetUserDataArray)
+				{
+					if (IDataflowInstanceInterface* DataflowInterface = Cast<IDataflowInstanceInterface>(UserData))
+					{
+						NewDataflowInterface = DataflowInterface;
+						NewAssetWithInterface = SavedObj;
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	TArray<UPackage*> PackagesToSave;
+	if (NewDataflowAsset && (NewChaosCache || NewGeomCache))
+	{
+		NewDataflowAsset->PreviewCacheAsset = NewChaosCache;
+		NewDataflowAsset->PreviewGeometryCacheAsset = NewGeomCache;
+
+		// Now save the new Dataflow asset again since we've updated its Property
+		NewDataflowAsset->MarkPackageDirty();
+		PackagesToSave.AddUnique(NewDataflowAsset->GetOutermost());
+	}
+	if (NewDataflowAsset && NewDataflowInterface && NewAssetWithInterface)
+	{
+		NewDataflowInterface->GetDataflowInstance().SetDataflowAsset(NewDataflowAsset);
+
+		// Now save the new IDataflowInstanceInterface asset again since we've updated its Property
+		NewAssetWithInterface->MarkPackageDirty();
+		PackagesToSave.Add(NewAssetWithInterface->GetOutermost());
+	}
+
+	if (!PackagesToSave.IsEmpty())
+	{
+		constexpr bool bPromptToSave = false;
+		FEditorFileUtils::PromptForCheckoutAndSave(PackagesToSave, bCheckDirtyOnAssetSave, bPromptToSave);
+
+		// Reload the package so the editor can update anything that references the Dataflow asset
+		// (Sadly this function is only called after the editor re-launches as part of the Save As process, so the editor is already open at this point.)
+		UPackageTools::ReloadPackages(PackagesToSave);
+	}
+}
+
+bool FDataflowEditorToolkit::ShouldReopenEditorForSavedAsset(const UObject* Asset) const
+{
+	// Do not re-open known dependent assets.
+	if (Asset->IsA<UDataflow>())
+	{
+		return UE::DataflowAssetDefinitionHelpers::CanOpenDataflowAssetInEditor(Asset);
+	}
+	if (Asset->IsA<UChaosCacheCollection>())
+	{
+		return false;
+	}
+	if (Asset->IsA<UGeometryCache>())
+	{
+		return false;
+	}
+	return true;
 }
 
 //~ End FBaseCharacterFXEditorToolkit overrides
@@ -1195,7 +1362,7 @@ TSharedPtr<FEditorViewportClient> FDataflowEditorToolkit::CreateEditorViewportCl
 	// Instead, we do viewport client adjustment in PostInitAssetEditor().
 	check(EditorModeManager.IsValid());
 	TSharedPtr<FDataflowConstructionViewportClient> LocalConstructionClient = MakeShared<FDataflowConstructionViewportClient>(
-	EditorModeManager.Get(), ObjectScene.Get(), true);
+		EditorModeManager.Get(), ConstructionScene, true);
 	LocalConstructionClient->SetDataflowEditorToolkit(StaticCastSharedRef<FDataflowEditorToolkit>(
 		const_cast<FDataflowEditorToolkit*>(this)->AsShared()));
 
@@ -1206,7 +1373,7 @@ void FDataflowEditorToolkit::CreateSimulationViewportClient()
 {
 	SimulationTabContent = MakeShareable(new FEditorViewportTabContent());
 	SimulationViewportClient = MakeShared<FDataflowSimulationViewportClient>(SimulationModeManager.Get(),
-		SimulationScene.Get(), false);
+		SimulationScene, false);
 	
 	SimulationViewportClient->SetDataflowEditorToolkit(StaticCastSharedRef<FDataflowEditorToolkit>(this->AsShared()));
 
@@ -1246,7 +1413,7 @@ void FDataflowEditorToolkit::UpdateDebugDraw()
 		{
 			static const FString RootElementsName = "Simulation Elements";
 			UE::Dataflow::Private::UpdateDebugDrawComponent<FDataflowSimulationNode>(
-				EditorContent, RootElementsName, SimulationScene.Get(), false, DebugDrawOverlayString, SimulationModeManager);
+				EditorContent, RootElementsName, SimulationScene, false, DebugDrawOverlayString, SimulationModeManager);
 		}
 	}
 }
@@ -1287,10 +1454,14 @@ void FDataflowEditorToolkit::OnPropertyValueChanged(const FPropertyChangedEvent&
 
 			// Refresh graph display to display nodes with warning/error
 			GraphEditor->NotifyGraphChanged();
-
-			UpdateDebugDraw();
 		}
 	}
+}
+
+void FDataflowEditorToolkit::OnDataflowAssetChanged()
+{
+	const FPropertyChangedEvent PropertyChangedEvent(FDataflowInstance::StaticStruct()->FindPropertyByName(FDataflowInstance::GetDataflowAssetPropertyName()));
+	OnAssetPropertyValueChanged(PropertyChangedEvent);
 }
 
 void FDataflowEditorToolkit::OnAssetPropertyValueChanged(const FPropertyChangedEvent& PropertyChangedEvent)
@@ -1379,298 +1550,102 @@ void FDataflowEditorToolkit::OnNodeDoubleClicked(UEdGraphNode* ClickedNode)
 	}
 }
 
+TSet<TObjectPtr<UDataflowEdNode>> FDataflowEditorToolkit::FilterDataflowEdNodesFromSet(const TSet<UObject*>& Set)
+{
+	TSet<TObjectPtr<UDataflowEdNode>> DataflowEdNodes;
+	for (UObject* ObjectPtr : Set)
+	{
+		if (UDataflowEdNode* DataflowEdNode = Cast<UDataflowEdNode>(ObjectPtr))
+		{
+			DataflowEdNodes.Add(DataflowEdNode);
+		}
+	}
+	return DataflowEdNodes;
+}
+
+const TObjectPtr<UDataflowEdNode> FDataflowEditorToolkit::GetOnlyFromSet(const TSet<TObjectPtr<UDataflowEdNode>>& Set)
+{
+	if (Set.Num() == 1)
+	{
+		return *Set.CreateConstIterator();
+	}
+	return nullptr;
+}
+
 void FDataflowEditorToolkit::OnNodeSelectionChanged(const TSet<UObject*>& InNewSelection)
 {
-	//
-	// Local helper lambdas
-	//
+	// update the current selection set and keep the previous one
+	TSet<TObjectPtr<UDataflowEdNode>> PreviouslySelectedNodes = SelectedDataflowNodes;
+	SelectedDataflowNodes = FilterDataflowEdNodesFromSet(InNewSelection);
 
-	auto FindDataflowNodesInSet = [](const TSet<TObjectPtr<UObject>>& InSet) {
-		TSet<TObjectPtr<UObject>> Results;
-		for (UObject* Item : InSet)
+	// compute the various delta sets
+	TSet<TObjectPtr<UDataflowEdNode>> DeselectedNodes = PreviouslySelectedNodes.Difference(SelectedDataflowNodes);
+	TSet<TObjectPtr<UDataflowEdNode>> StillSelectedNodes = PreviouslySelectedNodes.Intersect(SelectedDataflowNodes);
+	TSet<TObjectPtr<UDataflowEdNode>> NewlySelectedNodes = SelectedDataflowNodes.Difference(PreviouslySelectedNodes);
+
+	// update the render flag 
+	auto SetShouldRenderNodeFlag = [](const TSet<TObjectPtr<UDataflowEdNode>>& Nodes, bool bValue)
 		{
-			if (Cast<UDataflowEdNode>(Item))
+			for (UDataflowEdNode* const Node : Nodes)
 			{
-				Results.Add(Item);
-			}
-		}
-		return Results;
-	};
-
-	auto ResetListeners = [&ViewListeners = ViewListeners](UDataflowEdNode* Node = nullptr)
-	{
-		for (IDataflowViewListener* Listener : ViewListeners)
-		{
-			Listener->OnSelectedNodeChanged(nullptr);
-		}
-		if (Node)
-		{
-			for (IDataflowViewListener* Listener : ViewListeners)
-			{
-				Listener->OnSelectedNodeChanged(Node);
-			}
-		}
-	};
-
-	auto IsControlDown = [&DataflowEditor = GraphEditor]()
-	{
-		if (DataflowEditor)
-		{
-			return DataflowEditor->IsControlDown();
-		}
-		return false;
-	};
-
-	auto SelectComponentsInView = [&](TObjectPtr<UDataflowEdNode> Node)
-	{
-		TArray<AActor*> FoundActors;
-		if (USelection* SelectedComponents = ConstructionScene->GetDataflowModeManager()->GetSelectedComponents())
-		{
-			SelectedComponents->Modify();
-			SelectedComponents->BeginBatchSelectOperation();
-
-			TArray<TWeakObjectPtr<UObject>> SelectedObjects;
-			const int32 NumSelected = SelectedComponents->GetSelectedObjects(SelectedObjects);
-			for (TWeakObjectPtr<UObject> WeakObject : SelectedObjects)
-			{
-				if (WeakObject.IsValid())
+				if (Node)
 				{
-					if (UDataflowEditorCollectionComponent* ActorComponent = Cast< UDataflowEditorCollectionComponent>(WeakObject.Get()))
-					{
-						SelectedComponents->Deselect(ActorComponent);
-						ActorComponent->PushSelectionToProxy();
-					}
+					Node->SetShouldRenderNode(bValue);
 				}
 			}
+		};
 
-			if (TObjectPtr<AActor> RootActor = ConstructionScene->GetRootActor())
-			{
-				for (UActorComponent* ActorComponent : RootActor->GetComponents())
-				{
-					if (UDataflowEditorCollectionComponent* Component = Cast<UDataflowEditorCollectionComponent>(ActorComponent))
-					{
-						if (Component->Node == Node)
-						{
-							SelectedComponents->Select(Component);
-							Component->PushSelectionToProxy();
-						}
-					}
-				}
-			}
-			SelectedComponents->EndBatchSelectOperation();
-		}
-	};
+	const TObjectPtr<UDataflowEdNode> PrevSelectedNode = GetOnlyFromSet(PreviouslySelectedNodes);
+	const TObjectPtr<UDataflowEdNode> NewSelectedNode = GetOnlyFromSet(SelectedDataflowNodes);
+	const bool bSingleSelectionChanged = (PrevSelectedNode != NewSelectedNode);
 
-	//
-	// Actual function
-	// 
-	
-	// Despite this function's name, we might not have actually changed which node is selected
-	bool bPrimarySelectionChanged = false;
+	SetShouldRenderNodeFlag(DeselectedNodes, false);
+	SetShouldRenderNodeFlag({ NewSelectedNode }, true);
+
+	// todo : move the tool logic somewhere else: we should not be activelly looking for a collection here, we should have some sort of interface to talk to the tools
+	UDataflowEditorMode* const DataflowMode = Cast<UDataflowEditorMode>(EditorModeManager->GetActiveScriptableMode(UDataflowEditorMode::EM_DataflowEditorModeId));
+
+	// First close any running tool by accepting the changes.
+	// New tool will start at the end of this method if a single node was selected
+	if (DataflowMode && bSingleSelectionChanged)
+	{
+		DataflowMode->ShutdownActiveToolIfNeeded(EToolShutdownType::Accept);
+	}
 
 	if (const TObjectPtr<UDataflowBaseContent>& EditorContent = GetEditorContent(); EditorContent->GetDataflowAsset())
 	{
-		auto AsObjectPointers = [](const TSet<UObject*>& Set) {
-			TSet<TObjectPtr<UObject> > Objs; for (UObject* Elem : Set) Objs.Add(Elem);
-			return Objs;
-		};
+		EditorContent->SetSelectedNode(NewSelectedNode);
+		EditorContent->SetSelectedCollection(nullptr, /*bCollectionIsInput=*/ false);
 
-		const TSet<TObjectPtr<UObject>> PreviouslySelectedNodes = SelectedDataflowNodes;
-		for (UObject* const PreviouslySelectedNode : SelectedDataflowNodes)
+		if (bSingleSelectionChanged)
 		{
-			if (UDataflowEdNode* const PreviouslySelectedEdNode = Cast<UDataflowEdNode>(PreviouslySelectedNode))
-			{
-				PreviouslySelectedEdNode->SetShouldRenderNode(false);
-			}
-		}
-
-		// Only keep UDataflowEdNode from NewSelection
-		TSet< TObjectPtr<UObject> > NodeSelection = FindDataflowNodesInSet(AsObjectPointers(InNewSelection));
-
-		if (!NodeSelection.Num())
-		{
-			// The selection is empty. 
-			ResetListeners();
-			SelectedDataflowNodes = TSet<TObjectPtr<UObject>>();
-			if (PrimarySelection) bPrimarySelectionChanged = true;
-			PrimarySelection = nullptr;
-		}
-		else
-		{
-			TSet<TObjectPtr<UObject>> DeselectedNodes = SelectedDataflowNodes.Difference(NodeSelection);
-			TSet<TObjectPtr<UObject>> StillSelectedNodes = SelectedDataflowNodes.Intersect(NodeSelection);
-			TSet<TObjectPtr<UObject>> NewlySelectedNodes = NodeSelection.Difference(SelectedDataflowNodes);
-
-			// Something has been removed
-			if (DeselectedNodes.Num())
-			{
-				if (DeselectedNodes.Contains(PrimarySelection))
-				{
-					ResetListeners();
-
-					if (PrimarySelection) bPrimarySelectionChanged = true;
-					PrimarySelection = nullptr;
-
-					// pick a new primary if nothing new was selected
-					if (!NewlySelectedNodes.Num() && StillSelectedNodes.Num())
-					{
-						PrimarySelection = Cast< UDataflowEdNode>(StillSelectedNodes.Array()[0]);
-						ResetListeners(PrimarySelection);
-						bPrimarySelectionChanged = true;
-					}
-				}
-			}
-
-			// Something new has been selected.
-			if (NewlySelectedNodes.Num() >= 1)
-			{
-				PrimarySelection = Cast< UDataflowEdNode>(NewlySelectedNodes.Array()[0]);
-				ResetListeners(PrimarySelection);
-				bPrimarySelectionChanged = true;
-			}
-
-			SelectedDataflowNodes = NodeSelection;
-		}
-
-		for (UObject* const SelectedNode : NodeSelection)
-		{
-			if (UDataflowEdNode* SelectedEdNode = Cast<UDataflowEdNode>(SelectedNode))
-			{
-				SelectedEdNode->SetShouldRenderNode(true);
-			}
-		}
-
-		if (bPrimarySelectionChanged)
-		{
-			for (UObject* const PreviouslySelectedNode : PreviouslySelectedNodes)
-			{
-				if (UDataflowEdNode* PreviouslySelectedEdNode = Cast<UDataflowEdNode>(PreviouslySelectedNode))
-				{
-					PreviouslySelectedEdNode->SetShouldRenderNode(false);
-				}
-			}
-
-			for (UObject* const SelectedNode : NodeSelection)
-			{
-				if (UDataflowEdNode* SelectedEdNode = Cast<UDataflowEdNode>(SelectedNode))
-				{
-					SelectedEdNode->SetShouldRenderNode(true);
-				}
-			}
-
-			EditorContent->SetSelectedNode(nullptr);
-
-			EditorContent->SetSelectedCollection(nullptr, /*bCollectionIsInput=*/ false);
-
-			if( UDataflowEditorMode* const DataflowMode = Cast<UDataflowEditorMode>(EditorModeManager->GetActiveScriptableMode(UDataflowEditorMode::EM_DataflowEditorModeId)) )
-			{
-				// Close any running tool. OnNodeSingleClicked() will start a new tool if a new node was clicked.
-
-				UEditorInteractiveToolsContext* const ToolsContext = DataflowMode->GetInteractiveToolsContext();
-				checkf(ToolsContext, TEXT("No valid ToolsContext found for FDataflowEditorToolkit"));
-
-				UInteractiveToolManager* const ToolManager = ToolsContext->ToolManager;
-				checkf(ToolManager, TEXT("ToolsContext doesn't have a valid ToolManager"));
-
-				if (UInteractiveTool* const ActiveTool = ToolManager->GetActiveTool(EToolSide::Left))
-				{
-					ToolManager->PostActiveToolShutdownRequest(ActiveTool, EToolShutdownType::Accept);
-				}
-
-				EditorContent->SetSelectedNode(PrimarySelection);
-
-				// Call the node's OnSelected function. Some nodes use this to cache information from the inputs (e.g. FDataflowCollectionAddScalarVertexPropertyNode::CachedCollectionGroupNames)
-				TSharedPtr<UE::Dataflow::FEngineContext> DataflowContext = EditorContent->GetDataflowContext();
-				if (PrimarySelection && DataflowContext.IsValid())
-				{
-					if (const TSharedPtr<FDataflowNode> DataflowNode = PrimarySelection->GetDataflowNode())
-					{
-						// Update selected Collection in the ContextObject
-						for (const FDataflowOutput* const Output : DataflowNode->GetOutputs())
-						{
-							if (Output->GetType() == FName(TEXT("FManagedArrayCollection")))
-							{
-								const FManagedArrayCollection DefaultValue;
-								TSharedRef<FManagedArrayCollection> Collection = MakeShared<FManagedArrayCollection>(Output->GetValue<FManagedArrayCollection>(*DataflowContext, DefaultValue));
-								constexpr bool bCollectionIsInput = false;
-								EditorContent->SetSelectedCollection(Collection, bCollectionIsInput);
-							}
-						}
-					}
-				}
-			}
-
+			// if alt is pressed, select make sure the first component is selected 
 			if (GetDataflowGraphEditor()->IsAltDown())
 			{
-				SelectComponentsInView(PrimarySelection);
+				if (ConstructionScene)
+				{
+					ConstructionScene->SelectNodeComponents(NewSelectedNode);
+				}
 			}
-
-			UpdateDebugDraw();
 		}
-
-		EditorContent->SetConstructionDirty(true);
 	}
 
-	//
+	// refresh the views
+	UpdateViewsFromNode(NewSelectedNode);
+
+
 	// Check if the current view mode can render the selected node. If not, try to find a view mode that can. 
-	//
-
-	if (UDataflowEditorMode* const DataflowMode = Cast<UDataflowEditorMode>(EditorModeManager->GetActiveScriptableMode(UDataflowEditorMode::EM_DataflowEditorModeId)))
+	if (DataflowMode)
 	{
-		if (PrimarySelection && GetEditorContent())
-		{
-			// Check the most recently used view mode for this "kind" of node -- where "kind" means nodes that have the same set of valid view modes
-			auto FindRecentViewMode = [&](FName& OutViewModeName) -> bool
-			{
-				TArray<FName> ViewModesForNode;
-				UE::Dataflow::GetViewModesForNode(*PrimarySelection, *GetEditorContent(), ViewModesForNode);
-
-				if (const FName* const FoundViewMode = DataflowMode->FindRecentlyUsedViewMode(ViewModesForNode))
-				{
-					OutViewModeName = *FoundViewMode;
-					return true;
-				}
-				return false;
-			};
-
-			// Get the first view mode that this node can use
-			auto FindAnyValidViewMode = [&](FName& OutViewModeName) -> bool
-			{
-				for (const TPair<FName, TUniquePtr<UE::Dataflow::IDataflowConstructionViewMode>>& ViewMode : UE::Dataflow::FRenderingViewModeFactory::GetInstance().GetViewModes())
-				{
-					check(ViewMode.Value.IsValid());
-					const bool bCanRender = UE::Dataflow::CanRenderNodeOutput(*PrimarySelection, *GetEditorContent(), *ViewMode.Value);
-					if (bCanRender)
-					{
-						OutViewModeName = ViewMode.Key;
-						return true;
-					}
-				}
-			
-				return false;
-			};
-
-			FName NewViewMode;
-			if (FindRecentViewMode(NewViewMode))               // Is there a recently used view mode we can switch to?
-			{
-				DataflowMode->SetConstructionViewMode(NewViewMode);
-			}
-			else if (UE::Dataflow::CanRenderNodeOutput(*PrimarySelection, *GetEditorContent(), *DataflowMode->GetConstructionViewMode()))        // Can we use the current view mode?
-			{
-				// no need to switch
-			}		
-			else if (FindAnyValidViewMode(NewViewMode))             // Is there *any* view mode that works?
-			{
-				DataflowMode->SetConstructionViewMode(NewViewMode);
-			}
-			else                                                    // No valid view mode found
-			{
-				// TODO: We should clear and disable View Mode Button. For now set default mode to the built-in 3D view mode.
-				DataflowMode->SetConstructionViewMode(UE::Dataflow::FDataflowConstruction3DViewMode::Name);
-			}
-		}
-
+		DataflowMode->SetConstructionViewModeForNode(NewSelectedNode);
 		DataflowMode->SetPendingNodeSelectionChanged(false);
+
+		// if we have one single element selected, start the associated tool 
+		if (bSingleSelectionChanged && SelectedDataflowNodes.Num() == 1)
+		{
+			// Start the corresponding tool
+			DataflowMode->StartToolForSelectedNode(NewSelectedNode);
+		}
 	}
 }
 
@@ -1706,6 +1681,88 @@ bool FDataflowEditorToolkit::IsGraphDirty() const
 		}
 	}
 	return false;
+}
+
+void FDataflowEditorToolkit::ResetDataflowSimulation() const
+{
+	if(SimulationScene)
+	{
+		const bool bSimulationWasEnabled = SimulationScene->IsSimulationEnabled();
+		SimulationScene->RebuildSimulationScene();
+		SimulationScene->SetSimulationEnabled(bSimulationWasEnabled);
+	}
+}
+
+void FDataflowEditorToolkit::ToggleDataflowSimulation() const
+{
+	if(HasSimulationManager())
+	{
+		UDataflowSimulationManager* SimulationManager = SimulationScene->GetWorld()->GetSubsystem<UDataflowSimulationManager>();
+		
+		const bool SimulationFlag = SimulationManager->GetSimulationEnabled();
+		SimulationManager->SetSimulationEnabled(!SimulationFlag);
+	}
+}
+
+void FDataflowEditorToolkit::StartDataflowSimulation() const
+{
+	if(HasSimulationManager())
+	{
+		UDataflowSimulationManager* SimulationManager = SimulationScene->GetWorld()->GetSubsystem<UDataflowSimulationManager>();
+		
+		SimulationManager->SetSimulationEnabled(true);
+	}
+}
+
+void FDataflowEditorToolkit::StepDataflowSimulation() const
+{
+	if(HasSimulationManager())
+	{
+		UDataflowSimulationManager* SimulationManager = SimulationScene->GetWorld()->GetSubsystem<UDataflowSimulationManager>();
+
+		SimulationManager->SetSimulationEnabled(true);
+		SimulationManager->SetSimulationStepping(true);
+	}
+}
+
+void FDataflowEditorToolkit::PauseDataflowSimulation() const
+{
+	if(HasSimulationManager())
+	{
+		UDataflowSimulationManager* SimulationManager = SimulationScene->GetWorld()->GetSubsystem<UDataflowSimulationManager>();
+		
+		SimulationManager->SetSimulationEnabled(false);
+	}
+}
+
+void FDataflowEditorToolkit::StopDataflowSimulation() const
+{
+	if(HasSimulationManager())
+	{
+		UDataflowSimulationManager* SimulationManager = SimulationScene->GetWorld()->GetSubsystem<UDataflowSimulationManager>();
+		
+		SimulationManager->SetSimulationEnabled(false);
+	}
+}
+
+bool FDataflowEditorToolkit::IsSimulationEnabled() const
+{
+	if(HasSimulationManager())
+	{
+		UDataflowSimulationManager* SimulationManager = SimulationScene->GetWorld()->GetSubsystem<UDataflowSimulationManager>();
+		return SimulationManager->GetSimulationEnabled();
+	}
+	return false;
+}
+
+bool FDataflowEditorToolkit::IsSimulationDisabled() const
+{
+	return !IsSimulationEnabled();
+}
+
+bool FDataflowEditorToolkit::HasSimulationManager() const
+{
+	return SimulationScene && SimulationScene->GetWorld() && SimulationScene->GetWorld()->GetSubsystem<UDataflowSimulationManager>();
 }
 
 void FDataflowEditorToolkit::EvaluateGraph()
@@ -1746,23 +1803,10 @@ void FDataflowEditorToolkit::OnNodeInvalidated(UDataflow& DataflowAsset, FDatafl
 	}
 }
 
-void FDataflowEditorToolkit::OnNodeSingleClicked(UObject* ClickedNode) const
-{
-	UDataflowEditorMode* DataflowMode = Cast<UDataflowEditorMode>(EditorModeManager->GetActiveScriptableMode(UDataflowEditorMode::EM_DataflowEditorModeId));
-	if (DataflowMode)
-	{
-		if (GraphEditor && GraphEditor->GetSingleSelectedNode() == ClickedNode)
-		{
-			// Start the corresponding tool
-			DataflowMode->StartToolForSelectedNode(ClickedNode);
-		}
-	}
-}
-
-
 void FDataflowEditorToolkit::OnNodeDeleted(const TSet<UObject*>& NewSelection)
 {
-	for (UObject* Node : NewSelection)
+	const TSet<TObjectPtr<UDataflowEdNode>> DeletedNodes = FilterDataflowEdNodesFromSet(NewSelection);
+	for (const UDataflowEdNode* Node : DeletedNodes)
 	{
 		if (SelectedDataflowNodes.Contains(Node))
 		{
@@ -1789,24 +1833,30 @@ void FDataflowEditorToolkit::OnSimulationViewSelectionChanged(const TArray<UPrim
 
 void FDataflowEditorToolkit::OnNodeBeginEvaluate(const FDataflowNode* Node, const FDataflowOutput* Output)
 {
-	if (const TObjectPtr<UDataflowBaseContent>& EditorContent = GetEditorContent())
+	if (bDataflowLogNodeEvaluation)
 	{
-		ensure(EditorContent);
-		if (TSharedPtr<UE::Dataflow::FEngineContext> DataflowContext = EditorContent->GetDataflowContext())
+		if (const TObjectPtr<UDataflowBaseContent>& EditorContent = GetEditorContent())
 		{
-			DataflowContext->Info(TEXT("Begin Evaluate"), Node, Output);
+			ensure(EditorContent);
+			if (TSharedPtr<UE::Dataflow::FEngineContext> DataflowContext = EditorContent->GetDataflowContext())
+			{
+				DataflowContext->Info(TEXT("Begin Evaluate"), Node, Output);
+			}
 		}
 	}
 }
 
 void FDataflowEditorToolkit::OnNodeFinishEvaluate(const FDataflowNode* Node, const FDataflowOutput* Output)
 {
-	if (const TObjectPtr<UDataflowBaseContent>& EditorContent = GetEditorContent())
+	if (bDataflowLogNodeEvaluation)
 	{
-		ensure(EditorContent);
-		if (TSharedPtr<UE::Dataflow::FEngineContext> DataflowContext = EditorContent->GetDataflowContext())
+		if (const TObjectPtr<UDataflowBaseContent>& EditorContent = GetEditorContent())
 		{
-			DataflowContext->Info(TEXT("End Evaluate"), Node, Output);
+			ensure(EditorContent);
+			if (TSharedPtr<UE::Dataflow::FEngineContext> DataflowContext = EditorContent->GetDataflowContext())
+			{
+				DataflowContext->Info(TEXT("End Evaluate"), Node, Output);
+			}
 		}
 	}
 }
@@ -1858,6 +1908,10 @@ void FDataflowEditorToolkit::OnContextHasWarning(const FDataflowNode* Node, cons
 void FDataflowEditorToolkit::OnContextHasError(const FDataflowNode* Node, const FDataflowOutput* Output, const FString& Error)
 {
 	LogMessage(EMessageSeverity::Error, Node, Output, Error);
+	if (TSharedPtr<SDockTab> OutputLogDockTab = WeakOutputLogDockTab.Pin())
+	{
+		OutputLogDockTab->DrawAttention();
+	}
 }
 
 void FDataflowEditorToolkit::OnBeginEvaluate()
@@ -1952,14 +2006,10 @@ void FDataflowEditorToolkit::OnOutputLogMessageTokenClicked(const FString TokenS
 		}
 		else
 		{
-			// TODO : try to find a way to focus back on the main graph
-			//			current issue seem to be related to the tabspawner beeing unknown when calling thos method
-			//			maybe a better way would be to leverage the subgraph spawner and show the main graph in the subgraph list 
-			//			so that all graphs are spawned and treated the same way ( but this may be an issue to keep the pointer of the main graph )
-			//if (TSharedPtr<SDockTab> MainGraphTab = FGlobalTabmanager::Get()->TryInvokeTab(GraphCanvasTabId))
-			//{
-			//	MainGraphTab->ActivateInParent(SetDirectly);
-			//}
+			if (GraphEditorTab)
+			{
+				GraphEditorTab->DrawAttention();
+			}
 		}
 
 		// Clear node selection
@@ -2058,7 +2108,8 @@ void FDataflowEditorToolkit::EvaluateNode(const FDataflowNode* Node, const FData
 	if (bDataflowEnableGraphEval)
 	{
 		const bool bIsInPIEOrSimulate = GEditor->PlayWorld || GEditor->bIsSimulatingInEditor;
-		if (!bIsInPIEOrSimulate)  // TODO: make this test optional for some toolkit
+		const bool bCanEvaluate = bAllowEvaluationInPIE || !bIsInPIEOrSimulate;
+		if (bCanEvaluate)
 		{
 			if (const TObjectPtr<UDataflowBaseContent>& EditorContent = GetEditorContent())
 			{
@@ -2098,6 +2149,8 @@ void FDataflowEditorToolkit::RefreshViewsIfNeeded(bool bForce)
 			Listener->RefreshView();
 		}
 
+		UpdateDebugDraw();
+
 		bViewsNeedRefresh = false;
 	}
 
@@ -2109,6 +2162,21 @@ void FDataflowEditorToolkit::RefreshViewsIfNeeded(bool bForce)
 	}
 
 }
+
+void FDataflowEditorToolkit::UpdateViewsFromNode(UDataflowEdNode* Node)
+{
+	for (IDataflowViewListener* Listener : ViewListeners)
+	{
+		Listener->OnSelectedNodeChanged(Node);
+	}
+
+	if (const TObjectPtr<UDataflowBaseContent>& EditorContent = GetEditorContent())
+	{
+		EditorContent->SetConstructionDirty(true);
+	}
+
+	UpdateDebugDraw();
+};
 
 TSharedRef<SDataflowGraphEditor> FDataflowEditorToolkit::CreateGraphEditorWidget(UEdGraph* GraphToEdit, TSharedPtr<IStructureDetailsView> InNodeDetailsEditor)
 {
@@ -2142,7 +2210,6 @@ TSharedRef<SDataflowGraphEditor> FDataflowEditorToolkit::CreateGraphEditorWidget
 	SGraphEditor::FGraphEditorEvents InEvents;
 	InEvents.OnVerifyTextCommit = FOnNodeVerifyTextCommit::CreateSP(this, &FDataflowEditorToolkit::OnNodeVerifyTitleCommit);
 	InEvents.OnTextCommitted = FOnNodeTextCommitted::CreateSP(this, &FDataflowEditorToolkit::OnNodeTitleCommitted);
-	InEvents.OnNodeSingleClicked = SGraphEditor::FOnNodeSingleClicked::CreateSP(this, &FDataflowEditorToolkit::OnNodeSingleClicked);
 	InEvents.OnNodeDoubleClicked = FSingleNodeEvent::CreateSP(this, &FDataflowEditorToolkit::OnNodeDoubleClicked);
 
 
@@ -2346,7 +2413,7 @@ TSharedRef<SDockTab> FDataflowEditorToolkit::SpawnTab_OutlinerView(const FSpawnT
 	check(DataflowEditor);
 	check(DataflowEditor->GetEditorContent());
 
-	DataflowOutlinerView = MakeShared<FDataflowOutlinerView>(ConstructionScene, SimulationScene.Get(), DataflowEditor->GetEditorContent());
+	DataflowOutlinerView = MakeShared<FDataflowOutlinerView>(ConstructionScene, SimulationScene, DataflowEditor->GetEditorContent());
 	ViewListeners.Add(DataflowOutlinerView.Get());
 
 	TSharedPtr<ISceneOutliner> DataflowOutliner = DataflowOutlinerView->CreateWidget();
@@ -2517,6 +2584,18 @@ TSharedPtr<SWidget> FDataflowEditorToolkit::CreateSimulationVisualizationWidget(
 	return MenuBuilder.MakeWidget();
 }
 
+TSharedRef<SDockTab> FDataflowEditorToolkit::SpawnTab_SimulationTimeline(const FSpawnTabArgs& Args)
+{
+	TSharedRef<SDockTab> SimulationTimelineTab = SNew(SDockTab)
+		.Label(LOCTEXT("DataflowEditor_SimulationTimeline_TabTitle", "Simulation Timeline"));
+
+	SimulationBinding = MakeShared<FDataflowSimulationBinding>(SimulationScene);
+	SimulationTimelineWidget = SNew(SDataflowSimulationTimeline, SimulationBinding.ToSharedRef());
+	SimulationTimelineTab->SetContent(SimulationTimelineWidget.ToSharedRef());
+	
+	return SimulationTimelineTab;
+}
+
 TSharedRef<SDockTab> FDataflowEditorToolkit::SpawnTab_SimulationVisualization(const FSpawnTabArgs& Args)
 {
 	TSharedRef<SDockTab> SimulationVisualizationTab = SNew(SDockTab)
@@ -2570,6 +2649,8 @@ TSharedRef<SDockTab> FDataflowEditorToolkit::SpawnTab_OutputLog(const FSpawnTabA
 	}
 
 	DockableTab->SetOnTabClosed(SDockTab::FOnTabClosedCallback::CreateRaw(this, &FDataflowEditorToolkit::OnTabClosed));
+
+	WeakOutputLogDockTab = DockableTab;
 
 	return DockableTab;
 }
@@ -2670,9 +2751,9 @@ void FDataflowEditorToolkit::RegisterTabSpawners(const TSharedRef<FTabManager>& 
 		.SetDisplayName(LOCTEXT("CollectionSpreadSheetTab4", "Collection SpreadSheet 4"))
 		.SetGroup(CollectionSpreadSheetWorkspaceMenuCategoryRef)
 		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Outliner"));
-
-	InTabManager->RegisterTabSpawner(SimulationVisualizationTabId, FOnSpawnTab::CreateSP(this, &FDataflowEditorToolkit::SpawnTab_SimulationVisualization))
-		.SetDisplayName(LOCTEXT("SimulationVisualizationTab", "Simulation Visualization"))
+		
+	InTabManager->RegisterTabSpawner(SimulationTimelineTabId, FOnSpawnTab::CreateSP(this, &FDataflowEditorToolkit::SpawnTab_SimulationTimeline))
+		.SetDisplayName(LOCTEXT("SimulationTimelineTab", "Simulation Timeline"))
 		.SetGroup(AssetEditorTabsCategory.ToSharedRef())
 		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Outliner"));
 	
@@ -2720,7 +2801,7 @@ void FDataflowEditorToolkit::UnregisterTabSpawners(const TSharedRef<class FTabMa
 	InTabManager->UnregisterTabSpawner(CollectionSpreadSheetTabId_2);
 	InTabManager->UnregisterTabSpawner(CollectionSpreadSheetTabId_3);
 	InTabManager->UnregisterTabSpawner(CollectionSpreadSheetTabId_4);
-	InTabManager->UnregisterTabSpawner(SimulationVisualizationTabId);
+	InTabManager->UnregisterTabSpawner(SimulationTimelineTabId);
 	InTabManager->UnregisterTabSpawner(MembersWidgetTabId);
 	InTabManager->UnregisterTabSpawner(OutputLogTabId);
 }
@@ -2845,6 +2926,85 @@ TSharedRef<SGraphEditor> FDataflowEditorToolkit::CreateSubGraphEditorWidget(TSha
 	return SNew(SGraphEditor);
 }
 
+void FDataflowEditorToolkit::FindAllVariableNodeInGraph(UEdGraph* EdGraph, FName VariableName, TArray<UDataflowEdNode*>& OutEdNodes)
+{
+	for (UEdGraphNode* EdNode : EdGraph->Nodes)
+	{
+		if (UDataflowEdNode* DataflowEdNode = Cast<UDataflowEdNode>(EdNode))
+		{
+			if (TSharedPtr<FDataflowNode> DataflowNode = DataflowEdNode->GetDataflowNode())
+			{
+				if (FGetDataflowVariableNode* VariableNode = DataflowNode->AsType<FGetDataflowVariableNode>())
+				{
+					if (VariableNode->GetVariableName() == VariableName)
+					{
+						OutEdNodes.Add(DataflowEdNode);
+					}
+				}
+			}
+		}
+	}
+}
+
+FGuid FDataflowEditorToolkit::FocusOnNextVariableNode(FName VariableName, const FGuid& LastTimeNodeGuid)
+{
+	if (const TObjectPtr<UDataflowBaseContent>& EditorContent = GetEditorContent())
+	{
+		if (UDataflow* DataflowAsset = EditorContent->GetDataflowAsset())
+		{
+			// first collect all the nodes that match the specific variable 
+			TArray<UDataflowEdNode*> EdNodes;
+			FindAllVariableNodeInGraph(DataflowAsset, VariableName, EdNodes);
+			for (TObjectPtr<UDataflowSubGraph> SubGraphs : DataflowAsset->GetSubGraphs())
+			{
+				FindAllVariableNodeInGraph(SubGraphs, VariableName, EdNodes);
+			}
+
+			const int32 LastTimeIndex = EdNodes.IndexOfByPredicate(
+				[&LastTimeNodeGuid](const UDataflowEdNode* EdNode)
+				{
+					return (EdNode && EdNode->GetDataflowNodeGuid() == LastTimeNodeGuid);
+				});
+
+			int32 IndexToUse = 0;
+			if (LastTimeIndex != INDEX_NONE && EdNodes.Num() > 0)
+			{
+				IndexToUse = (LastTimeIndex + 1) % EdNodes.Num();
+			}
+
+			if (EdNodes.IsValidIndex(IndexToUse))
+			{
+				if (UDataflowEdNode* NextVariableNode = EdNodes[IndexToUse])
+				{
+					TSharedPtr<SDataflowGraphEditor> ActiveEditor = GraphEditor;
+					if (UDataflowSubGraph* SubGraph = Cast<UDataflowSubGraph>(NextVariableNode->GetGraph()))
+					{
+						OpenSubGraphTab(SubGraph);
+						ActiveEditor = ActiveSubGraphEditorWeakPtr.Pin();
+					}
+					else
+					{
+						if (GraphEditorTab)
+						{
+							GraphEditorTab->DrawAttention();
+						}
+					}
+					if (ActiveEditor)
+					{
+						// Clear node selection in the newly active graph
+						ActiveEditor->ClearSelectionSet();
+
+						// now jump to the relevant node 
+						ActiveEditor->JumpToNode(NextVariableNode);
+					}
+					return NextVariableNode->GetDataflowNodeGuid();
+				}
+			}
+		}
+	}
+	return FGuid();
+}
+
 FName FDataflowEditorToolkit::GetToolkitFName() const
 {
 	return FName("DataflowEditor");
@@ -2886,15 +3046,10 @@ FLinearColor FDataflowEditorToolkit::GetWorldCentricTabColorScale() const
 	return FLinearColor(0.3f, 0.2f, 0.5f, 0.5f);
 }
 
-FDataflowConstructionScene* FDataflowEditorToolkit::GetConstructionScene() const
-{ 
-	return ConstructionScene;
-}
-
 void FDataflowEditorToolkit::AddReferencedObjects(FReferenceCollector& Collector)
 {
 	Collector.AddReferencedObjects(SelectedDataflowNodes);
-	Collector.AddReferencedObject(PrimarySelection);
+	//Collector.AddReferencedObject(PrimarySelection);
 	if(ConstructionScene)
 	{
 		Collector.AddReferencedObject(ConstructionScene->ModifyDebugDrawComponent());

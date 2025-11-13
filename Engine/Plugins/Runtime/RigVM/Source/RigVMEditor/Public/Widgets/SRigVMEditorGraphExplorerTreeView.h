@@ -9,11 +9,13 @@
 
 class FRigVMEditorBase;
 class SSearchBox;
+class SRigVMEditorGraphExplorer;
 class SRigVMEditorGraphExplorerTreeView;
 class SRigVMEditorGraphExplorerItem;
 class FRigVMEditorGraphExplorerTreeElement;
 class URigVMGraph;
 class IPinTypeSelectorFilter;
+namespace UE::RigVMEditor { class FRigVMEdGraphNodeRegistry; }
 
 namespace ERigVMExplorerElementType
 {
@@ -30,6 +32,16 @@ namespace ERigVMExplorerElementType
 		LocalVariable
 	};
 }
+
+/** The type of section in the graph explorer */
+enum class ERigVMGraphExplorerSectionType : uint8
+{
+	None,
+	Graphs,
+	Functions,
+	Variables, 
+	LocalVariables
+};
 
 struct FRigVMExplorerElementKey
 {
@@ -83,6 +95,8 @@ DECLARE_DELEGATE_RetVal_ThreeParams(bool, FRigVMGraphExplorer_OnCanRenameFunctio
 DECLARE_DELEGATE_RetVal_ThreeParams(bool, FRigVMGraphExplorer_OnCanRenameVariable, const FRigVMExplorerElementKey&, const FString&, FText&);
 DECLARE_DELEGATE_RetVal_TwoParams(bool, FRigVMGraphExplorer_OnSetFunctionCategory, const FString&, const FString&);
 DECLARE_DELEGATE_RetVal_OneParam(FString, FRigVMGraphExplorer_OnGetFunctionCategory, const FString&);
+DECLARE_DELEGATE_RetVal_OneParam(FText, FRigVMGraphExplorer_OnGetFunctionTooltip, const FString&);
+DECLARE_DELEGATE_RetVal_OneParam(FText, FRigVMGraphExplorer_OnGetVariableTooltip, const FString&);
 DECLARE_DELEGATE_RetVal_TwoParams(bool, FRigVMGraphExplorer_OnSetVariableCategory, const FString&, const FString&);
 DECLARE_DELEGATE_RetVal_OneParam(FString, FRigVMGraphExplorer_OnGetVariableCategory, const FString&);
 DECLARE_DELEGATE_RetVal(TSharedPtr<SWidget>, FRigVMGraphExplorer_OnRequestContextMenu);
@@ -127,6 +141,8 @@ public:
 	FRigVMGraphExplorer_OnCanRenameVariable OnCanRenameVariable;
 	FRigVMGraphExplorer_OnSetFunctionCategory OnSetFunctionCategory;
 	FRigVMGraphExplorer_OnGetFunctionCategory OnGetFunctionCategory;
+	FRigVMGraphExplorer_OnGetFunctionTooltip OnGetFunctionTooltip;
+	FRigVMGraphExplorer_OnGetVariableTooltip OnGetVariableTooltip;
 	FRigVMGraphExplorer_OnSetVariableCategory OnSetVariableCategory;
 	FRigVMGraphExplorer_OnGetVariableCategory OnGetVariableCategory;
 	FRigVMGraphExplorer_OnGetVariablePinType OnGetVariablePinType;
@@ -398,6 +414,24 @@ public:
 		return FString(); 
 	}
 
+	FText GetFunctionTooltip(const FString& InPath) const
+	{
+		if (OnGetFunctionTooltip.IsBound())
+		{
+			return OnGetFunctionTooltip.Execute(InPath);
+		}
+		return FText();
+	}
+
+	FText GetVariableTooltip(const FString& InPath) const
+	{
+		if (OnGetVariableTooltip.IsBound())
+		{
+			return OnGetVariableTooltip.Execute(InPath);
+		}
+		return FText();
+	}
+
 	void SetVariableCategory(const FString& InPath, const FString& InCategory) const
 	{
 		if (OnSetVariableCategory.IsBound())
@@ -490,6 +524,8 @@ class SRigVMEditorGraphExplorerItem  : public STableRow<TSharedPtr<FRigVMEditorG
 {
 	DECLARE_DELEGATE_RetVal_OneParam(FReply, FOnAddClickedOnSection, const FRigVMExplorerElementKey&);
 	
+	using FRigVMEdGraphNodeRegistry = UE::RigVMEditor::FRigVMEdGraphNodeRegistry;
+
 public:
 	SLATE_BEGIN_ARGS(SRigVMEditorGraphExplorerItem)
 	{}
@@ -509,11 +545,20 @@ public:
 	void OnNameCommitted(const FText& InText, ETextCommit::Type InCommitType) const;
 	FReply OnAddButtonClickedOnSection(TSharedRef<FRigVMEditorGraphExplorerTreeElement> InElement);
 	
-	private:
-	
+private:
+	/** Updates OptionalIsUsedInGraph */
+	void UpdateIsUsedInGraph();
+
+	/** Returns a registry for ed graph nodes this item uses, or nullptr if no registry exists */
+	TSharedPtr<FRigVMEdGraphNodeRegistry> GetEdGraphNodeRegistry() const;
+
 	TWeakPtr<FRigVMEditorGraphExplorerTreeElement> WeakExplorerElement;
+	TWeakPtr<SRigVMEditorGraphExplorerTreeView> WeakTreeView;
 	TSharedPtr<SInlineEditableTextBlock> InlineRenameWidget;
 	FRigVMEditorGraphExplorerTreeDelegates Delegates;
+
+	/** If set and true, there are occurences in the graph. Only set for supported types (functions and variables as of 5.7) */
+	TOptional<bool> OptionalIsUsedInGraph;
 
 	FOnAddClickedOnSection OnAddClickedOnSection;
 };
@@ -541,6 +586,8 @@ public:
 
 class SRigVMEditorGraphExplorerTreeView : public STreeView<TSharedPtr<FRigVMEditorGraphExplorerTreeElement>>
 {
+	using FRigVMEdGraphNodeRegistry = UE::RigVMEditor::FRigVMEdGraphNodeRegistry;
+
 public:
 
 	SLATE_BEGIN_ARGS(SRigVMEditorGraphExplorerTreeView)
@@ -548,7 +595,7 @@ public:
 		SLATE_ARGUMENT(FRigVMEditorGraphExplorerTreeDelegates, RigTreeDelegates)
 	SLATE_END_ARGS()
 
-	void Construct(const FArguments& InArgs);
+	void Construct(const FArguments& InArgs, const TSharedRef<SRigVMEditorGraphExplorer>& InGraphExplorer);
 	virtual ~SRigVMEditorGraphExplorerTreeView() {}
 
 	/** Save a snapshot of the internal map that tracks item expansion before tree reconstruction */
@@ -581,6 +628,7 @@ public:
 	TSharedPtr< SWidget > CreateContextMenu();
 	void SetExpansionRecursive(TSharedPtr<FRigVMEditorGraphExplorerTreeElement> InElement, bool bTowardsParent, bool bShouldBeExpanded);
 	void HandleGetChildrenForTree(TSharedPtr<FRigVMEditorGraphExplorerTreeElement> InItem, TArray<TSharedPtr<FRigVMEditorGraphExplorerTreeElement>>& OutChildren);
+	TArray<FRigVMExplorerElementKey> GetKeys() const;
 	TArray<FRigVMExplorerElementKey> GetSelectedKeys() const;
 	void SetSelection(TArray<FRigVMExplorerElementKey>& InSelectedKeys);
 	TSharedPtr<FRigVMEditorGraphExplorerTreeElement> FindElement(const FRigVMExplorerElementKey& Key);
@@ -591,7 +639,16 @@ public:
 	void OnItemDoubleClicked(TSharedPtr<FRigVMEditorGraphExplorerTreeElement> InElement);
 	FReply OnAddButtonClickedOnSection(const FRigVMExplorerElementKey& InSectionKey);
 
+	/** Returns the type of section the key references, or ERigVMGraphExplorerSectionType::None if the key doesn't reference a section.  */
+	ERigVMGraphExplorerSectionType GetSectionType(const FRigVMExplorerElementKey& Key) const;
+
+	/** Returns the outer graph explorer or nullptr if there is no valid outer graph explorer */
+	TSharedPtr<SRigVMEditorGraphExplorer> GetGraphExplorer() const;
+
 private:
+
+	/** Returns true if the eleemnt refers to a variable used in the graph. The element's key type has to correspond to a variable (ensured) */
+	bool IsVariableElementUsedInGraph(const TSharedRef<FRigVMEditorGraphExplorerTreeElement>& Element) const;
 
 	/** A temporary snapshot of the SparseItemInfos in STreeView, used during RefreshTreeView() */
 	TSparseItemMap OldSparseItemInfos;
@@ -608,6 +665,9 @@ private:
 	FRigVMEditorGraphExplorerTreeDelegates Delegates;
 
 	FText FilterText;
+
+	/** The outer graph explorer widget */
+	TWeakPtr<SRigVMEditorGraphExplorer> WeakGraphExplorer;
 
 	friend class SRigVMEditorGraphExplorer;
 	friend class SRigVMEditorGraphExplorerItem;

@@ -1,5 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using EpicGames.Core;
+using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -8,8 +10,6 @@ using System.IO;
 using System.Linq;
 using System.Runtime.Versioning;
 using System.Text;
-using EpicGames.Core;
-using Microsoft.Extensions.Logging;
 using UnrealBuildBase;
 
 namespace UnrealBuildTool
@@ -146,6 +146,11 @@ namespace UnrealBuildTool
 		/// Visual Studio 2022 (Visual C++ 17.0)
 		/// </summary>
 		VisualStudio2022,
+
+		/// <summary>
+		/// Visual Studio 2026 (Visual C++ 19.0)
+		/// </summary>
+		VisualStudio2026,
 
 		/// <summary>
 		/// Unsupported Visual Studio
@@ -287,6 +292,7 @@ namespace UnrealBuildTool
 		[ConfigFile(ConfigHierarchyType.Engine, "/Script/WindowsTargetPlatform.WindowsTargetSettings", "Compiler")]
 		[XmlConfigFile(Category = "WindowsPlatform")]
 		[CommandLine("-2022", Value = nameof(WindowsCompiler.VisualStudio2022))]
+		[CommandLine("-2026", Value = nameof(WindowsCompiler.VisualStudio2026))]
 		[CommandLine("-Compiler=")]
 		public WindowsCompiler Compiler { get; set; } = WindowsCompiler.Default;
 
@@ -374,13 +380,14 @@ namespace UnrealBuildTool
 		public bool bVCExtendedWarningInfo = true;
 
 		/// <summary>
-		/// True if optimizations to reduce the size of debug information should be disabled
+		/// True if optimizations to reduce the size of debug information should be disabled. Disabling this option can decrease pdb size but may degrade the debugging experience.
 		/// See https://clang.llvm.org/docs/UsersManual.html#cmdoption-fstandalone-debug for more information
 		/// </summary>
 		[ConfigFile(ConfigHierarchyType.Engine, "/Script/WindowsTargetPlatform.WindowsTargetSettings", "bClangStandaloneDebug")]
 		[XmlConfigFile(Category = "WindowsPlatform")]
 		[CommandLine("-ClangStandaloneDebug")]
-		public bool bClangStandaloneDebug = false;
+		[CommandLine("-NoClangStandaloneDebug", Value = "false")]
+		public bool bClangStandaloneDebug = true;
 
 		/// <summary>
 		/// True if we should use the Clang linker (LLD) when we are compiling with Clang or Intel oneAPI, otherwise we use the MSVC linker.
@@ -441,7 +448,12 @@ namespace UnrealBuildTool
 		/// </summary>
 		[RequiresUniqueBuildEnvironment]
 		[ConfigFile(ConfigHierarchyType.Engine, "/Script/WindowsTargetPlatform.WindowsTargetSettings", "TargetWindowsMinorVersion")]
-		public int? TargetWindowsMinorVersion = null;
+		public int TargetWindowsMinorVersion
+		{
+			get => TargetWindowsMinorVersionPrivate ?? (TargetWindowsVersion << 16);
+			set => TargetWindowsMinorVersionPrivate = value;
+		}
+		private int? TargetWindowsMinorVersionPrivate = null;
 
 		/// <summary>
 		/// Enable PIX debugging (automatically disabled in Shipping and Test configs)
@@ -571,41 +583,42 @@ namespace UnrealBuildTool
 		[RequiresUniqueBuildEnvironment]
 		[XmlConfigFile(Category = "WindowsPlatform")]
 		[CommandLine("-UpdatedCPPMacro")]
-		public bool bUpdatedCPPMacro = true;
+		public bool bUpdatedCPPMacro { get; set; } = true;
 
 		/// <summary>
 		/// Enables inline conformance (Remove unreferenced COMDAT) (/Zc:inline).
 		/// </summary>
 		[RequiresUniqueBuildEnvironment]
 		[XmlConfigFile(Category = "WindowsPlatform")]
-		[CommandLine("-StrictInline")]
-		public bool bStrictInlineConformance = false;
+		[CommandLine("-NoStrictInline", Value = "false")]
+		public bool bStrictInlineConformance { get; set; } = true;
 
 		/// <summary>
-		/// Enables new preprocessor conformance (/Zc:preprocessor). This is always enabled for C++20 modules.
+		/// Enables preprocessor conformance (/Zc:preprocessor).
 		/// </summary>
+		[RequiresUniqueBuildEnvironment]
 		[XmlConfigFile(Category = "WindowsPlatform")]
-		[CommandLine("-StrictPreprocessor")]
-		public bool bStrictPreprocessorConformance = false;
+		[CommandLine("-NoStrictPreprocessor", Value = "false")]
+		public bool bStrictPreprocessorConformance { get; set; } = true;
 
 		/// <summary>
-		/// Enables enum types conformance (/Zc:enumTypes) in VS2022 17.4 Preview 4.0+.
+		/// Enables enum types conformance (/Zc:enumTypes).
 		/// </summary>
 		[RequiresUniqueBuildEnvironment]
 		[XmlConfigFile(Category = "WindowsPlatform")]
 		[CommandLine("-StrictEnumTypes")]
-		public bool bStrictEnumTypesConformance = false;
+		public bool bStrictEnumTypesConformance { get; set; } = false;
 
 		/// <summary>
-		/// Enables enforcing standard C++ ODR violations (/Zc:checkGwOdr) in VS2022 17.5 Preview 2.0+
+		/// Enables enforcing standard C++ ODR violations (/Zc:checkGwOdr).
 		/// </summary>
 		[RequiresUniqueBuildEnvironment]
 		[XmlConfigFile(Category = "WindowsPlatform")]
 		[CommandLine("-StrictODR")]
-		public bool bStrictODRViolationConformance = false;
+		public bool bStrictODRViolationConformance { get; set; } = false;
 
 		/// <summary>
-		/// Volatile Metadata is enabled by default and improves x64 emulation on arm64, but may come at a small perfomance cost (/volatileMetadata-).
+		/// Volatile Metadata is enabled by default and improves x64 emulation on arm64, but may come at a small performance cost (/volatileMetadata-).
 		/// </summary>
 		[RequiresUniqueBuildEnvironment]
 		[XmlConfigFile(Category = "WindowsPlatform")]
@@ -860,7 +873,8 @@ namespace UnrealBuildTool
 				case WindowsCompiler.ClangCustom:
 				case WindowsCompiler.Intel:
 				case WindowsCompiler.VisualStudio2022:
-					return "2015"; // VS2022 is backwards compatible with VS2015 compiler
+				case WindowsCompiler.VisualStudio2026:
+					return "2015"; // VS2022+ is backwards compatible with VS2015 compiler
 
 				default:
 					throw new BuildException("Unexpected WindowsCompiler version for GetVisualStudioCompilerVersionName().  Either not using a Visual Studio compiler or switch block needs to be updated");
@@ -954,7 +968,7 @@ namespace UnrealBuildTool
 
 		public int TargetWindowsVersion => Inner.TargetWindowsVersion;
 
-		public int? TargetWindowsMinorVersion => Inner.TargetWindowsMinorVersion;
+		public int TargetWindowsMinorVersion => Inner.TargetWindowsMinorVersion;
 
 		public bool bPixProfilingEnabled => Inner.bPixProfilingEnabled;
 
@@ -1155,7 +1169,8 @@ namespace UnrealBuildTool
 
 		public override bool RequiresArchitectureFilenames(UnrealArchitectures Architectures)
 		{
-			return Architectures.SingleArchitecture != UnrealArch.X64;
+			// for now x64 only uses architecture-less filenames.
+			return Architectures.bIsMultiArch || !Architectures.Contains(UnrealArch.X64);
 		}
 
 		public override UnrealArch GetHostArchitecture()
@@ -1226,53 +1241,11 @@ namespace UnrealBuildTool
 
 			if (Platform == UnrealTargetPlatform.Win64)
 			{
-				Target.WindowsPlatform.Architecture = Target.Architecture;// == UnrealArch.Default ? UnrealArch.X64 : Target.Architecture;
+				Target.WindowsPlatform.Architecture = Target.Architecture;
 
-				// Add names of plugins here that are incompatible with arm64ec or arm64
 				bool bCompilingForArm = !Target.Architecture.bIsX64;
 				if (bCompilingForArm && Target.Name != "UnrealHeaderTool")
 				{
-					// TODO: Force unique build environment due to disabled plugins
-					Target.BuildEnvironment = TargetBuildEnvironment.Unique;
-					if (Target.WindowsPlatform.Architecture == UnrealArch.Arm64ec)
-					{
-						Target.DisablePlugins.AddRange(new string[]
-						{
-							"Reflex", // nvapi
-							"ACLPlugin", // __vectorcall calling convention is not currently supported
-						});
-						Target.GlobalDefinitions.Add("UE_EXTERNAL_PROFILING_ENABLED=0");
-					}
-
-					// disabling some plugins until we get arm64 libs
-					if (Target.WindowsPlatform.Architecture == UnrealArch.Arm64)
-					{
-						Target.DisablePlugins.AddRange(new string[]
-						{
-							// steamapi
-							"OnlineSubsystemSteam",
-							"SteamSockets",
-							"SteamShared",
-							"SteamController",
-							"SocketSubsystemSteamIP",
-
-							// nvapi
-							"Reflex",
-
-							// DVP
-							"MediaIOFramework",
-							"Composure",
-
-							// sce lib
-							"WinDualShock",
-						});
-					}
-
-					Target.DisablePlugins.AddRange(new string[]
-					{
-						"OpenImageDenoise",
-					});
-
 					// VTune does not support ARM
 					Target.GlobalDefinitions.Add("UE_EXTERNAL_PROFILING_ENABLED=0");
 				}
@@ -1282,6 +1255,12 @@ namespace UnrealBuildTool
 			if (Target.GlobalDefinitions.Contains("USE_NULL_RHI=1"))
 			{
 				Target.bCompileCEF3 = false;
+			}
+
+			// Intel compiler only supports x64
+			if (Target.WindowsPlatform.Compiler.IsIntel() && !Target.Architecture.bIsX64)
+			{
+				Target.WindowsPlatform.Compiler = WindowsCompiler.Default;
 			}
 
 			if (Target.WindowsPlatform.bEnableInstrumentation) 
@@ -1394,10 +1373,10 @@ namespace UnrealBuildTool
 				throw new BuildException("bAdaptiveUnityEnablesEditAndContinue requires bAdaptiveUnityDisablesPCH or bAdaptiveUnityCreatesDedicatedPCH");
 			}
 
-			// for monolithic editor builds, add the PDBPAGESIZE option, (VS 16.11, VC toolchain 14.29.30133), but the pdb will be too large without this
+			// for monolithic or merged module editor builds, add the PDBPAGESIZE option, (VS 16.11, VC toolchain 14.29.30133), but the pdb will be too large without this
 			// some monolithic game builds could be too large as well, but they can be added in a .Target.cs with:
 			// TargetRules.WindowsPlatform.PdbPageSize = 8192;
-			if (!Target.WindowsPlatform.PdbPageSize.HasValue && Target.LinkType == TargetLinkType.Monolithic && Target.Type == TargetType.Editor)
+			if (!Target.WindowsPlatform.PdbPageSize.HasValue && (Target.LinkType == TargetLinkType.Monolithic || Target.bMergeModules) && Target.Type == TargetType.Editor)
 			{
 				Target.WindowsPlatform.PdbPageSize = 16384;
 			}
@@ -1410,8 +1389,8 @@ namespace UnrealBuildTool
 
 			if (Target.WindowsPlatform.bDynamicDebugging)
 			{
-				// Monolithic targets always require increasing the pdb page size with Dynamic Debugging or linking may fail
-				if (Target.LinkType == TargetLinkType.Monolithic && (Target.WindowsPlatform.PdbPageSize ?? 0) < 16384)
+				// Monolithic or merged module targets always require increasing the pdb page size with Dynamic Debugging or linking may fail
+				if ((Target.LinkType == TargetLinkType.Monolithic || Target.bMergeModules) && (Target.WindowsPlatform.PdbPageSize ?? 0) < 16384)
 				{
 					Target.WindowsPlatform.PdbPageSize = 16384;
 				}
@@ -1419,10 +1398,7 @@ namespace UnrealBuildTool
 				// '/DYNAMICDEOPT' combined with '/OPT:ICF' has a degraded debugging experience;
 				if (Target.WindowsPlatform.bMergeIdenticalCOMDATs)
 				{
-					if (Target.WindowsPlatform.bMergeIdenticalCOMDATs)
-					{
-						Target.WindowsPlatform.bMergeIdenticalCOMDATs = false;
-					}
+					Target.WindowsPlatform.bMergeIdenticalCOMDATs = false;
 				}
 			}
 
@@ -1533,15 +1509,15 @@ namespace UnrealBuildTool
 				{
 					if (Compiler != PreferredCompilers.First())
 					{
-						Logger.Log(bSkipWarning || MicrosoftPlatformSDK.IgnoreToolchainErrors ? LogLevel.Debug : LogLevel.Warning, "{Target} preferred compiler {Preferred} not available, compiler set to {Compiler}", TargetRules?.Name ?? "Default", PreferredCompilers.First(), Compiler);
+						Logger.Log(bSkipWarning || MicrosoftPlatformSDK.IgnoreToolchainErrors ? LogLevel.Debug : LogLevel.Warning, "{Target} {Platform} {Architecture} preferred compiler {Preferred} not available, compiler set to {Compiler}", TargetRules?.Name ?? "Default", TargetRules?.Platform ?? UnrealTargetPlatform.Win64, Architecture, PreferredCompilers.First(), Compiler);
 					}
 					else
 					{
-						Logger.LogDebug("{Target} Compiler set to preferred compiler {Compiler}", TargetRules?.Name ?? "Default", Compiler);
+						Logger.LogDebug("{Target} {Platform} {Architecture} Compiler set to preferred compiler {Compiler}", TargetRules?.Name ?? "Default", TargetRules?.Platform ?? UnrealTargetPlatform.Win64, Architecture, Compiler);
 					}
 					return (WindowsCompiler)Compiler;
 				}
-				Logger.Log(bSkipWarning || MicrosoftPlatformSDK.IgnoreToolchainErrors ? LogLevel.Debug : LogLevel.Warning, "{Target} No preferred compilers available [{Preferred}]", TargetRules?.Name ?? "Default", String.Join(',', PreferredCompilers));
+				Logger.Log(bSkipWarning || MicrosoftPlatformSDK.IgnoreToolchainErrors ? LogLevel.Debug : LogLevel.Warning, "{Target} {Platform} {Architecture} No preferred compilers available [{Preferred}]", TargetRules?.Name ?? "Default", TargetRules?.Platform ?? UnrealTargetPlatform.Win64, Architecture, String.Join(',', PreferredCompilers));
 			}
 
 			return GetDefaultToolchain(TargetRules, Architecture, Logger, bSkipWarning);
@@ -1568,6 +1544,10 @@ namespace UnrealBuildTool
 					{
 						return WindowsCompiler.VisualStudio2022;
 					}
+					else if (Format == ProjectFileFormat.VisualStudio2026)
+					{
+						return WindowsCompiler.VisualStudio2026;
+					}
 				}
 			}
 
@@ -1580,6 +1560,10 @@ namespace UnrealBuildTool
 				{
 					return WindowsCompiler.VisualStudio2022;
 				}
+				else if (ProjectFormat == VCProjectFileFormat.VisualStudio2026)
+				{
+					return WindowsCompiler.VisualStudio2026;
+				}
 			}
 
 			// Check the editor settings too
@@ -1590,12 +1574,20 @@ namespace UnrealBuildTool
 				{
 					return WindowsCompiler.VisualStudio2022;
 				}
+				else if (PreferredAccessor == ProjectFileFormat.VisualStudio2026)
+				{
+					return WindowsCompiler.VisualStudio2026;
+				}
 			}
 
 			// Second, default based on what's installed, test for 2022 first
 			if (MicrosoftPlatformSDK.HasValidCompiler(WindowsCompiler.VisualStudio2022, Architecture, Logger))
 			{
 				return WindowsCompiler.VisualStudio2022;
+			}
+			else if (MicrosoftPlatformSDK.HasValidCompiler(WindowsCompiler.VisualStudio2026, Architecture, Logger))
+			{
+				return WindowsCompiler.VisualStudio2026;
 			}
 
 			if (!bSkipWarning && !MicrosoftPlatformSDK.IgnoreToolchainErrors)
@@ -1617,6 +1609,14 @@ namespace UnrealBuildTool
 				if (TryGetVSInstallDirs(WindowsCompiler.VisualStudio2022, Logger) != null)
 				{
 					Logger.LogWarning("Visual Studio 2022 is installed, but is out of date or missing a valid C++ toolchain (minimum version {MinVersion}, preferred version {PreferredVersion}). Please update Visual Studio 2022 to {MinimumVsVersionStr} or later and verify that the \"{Component}\" component is selected in the Visual Studio 2022 installation options.",
+						MinimumMsvcVersionStr,
+						PreferredMsvcVersionStr,
+						MinimumVsVersionStr,
+						PreferredComponentStr);
+				}
+				else if (TryGetVSInstallDirs(WindowsCompiler.VisualStudio2026, Logger) != null)
+				{
+					Logger.LogWarning("Visual Studio 2026 is installed, but is out of date or missing a valid C++ toolchain (minimum version {MinVersion}, preferred version {PreferredVersion}). Please update Visual Studio 2026 to {MinimumVsVersionStr} or later and verify that the \"{Component}\" component is selected in the Visual Studio 2026 installation options.",
 						MinimumMsvcVersionStr,
 						PreferredMsvcVersionStr,
 						MinimumVsVersionStr,
@@ -1910,6 +1910,11 @@ namespace UnrealBuildTool
 		/// <param name="LinkEnvironment">The link environment for this target</param>
 		public override void SetUpEnvironment(ReadOnlyTargetRules Target, CppCompileEnvironment CompileEnvironment, LinkEnvironment LinkEnvironment)
 		{
+			if (Target.WindowsPlatform.bEnableInstrumentation) 
+			{
+				CompileEnvironment.Definitions.Add("USING_INSTRUMENTATION=1");
+			}
+
 			// @todo Remove this hack to work around broken includes
 			CompileEnvironment.Definitions.Add("NDIS_MINIPORT_MAJOR_VERSION=0");
 
@@ -1917,11 +1922,7 @@ namespace UnrealBuildTool
 
 			CompileEnvironment.Definitions.Add(String.Format("_WIN32_WINNT=0x{0:X4}", Target.WindowsPlatform.TargetWindowsVersion));
 			CompileEnvironment.Definitions.Add(String.Format("WINVER=0x{0:X4}", Target.WindowsPlatform.TargetWindowsVersion));
-
-			if (Target.WindowsPlatform.TargetWindowsMinorVersion != null)
-			{
-				CompileEnvironment.Definitions.Add(String.Format("NTDDI_VERSION=0x{0:X8}", Target.WindowsPlatform.TargetWindowsMinorVersion));
-			}
+			CompileEnvironment.Definitions.Add(String.Format("NTDDI_VERSION=0x{0:X8}", Target.WindowsPlatform.TargetWindowsMinorVersion));
 
 			CompileEnvironment.Definitions.Add("PLATFORM_WINDOWS=1");
 			CompileEnvironment.Definitions.Add("PLATFORM_MICROSOFT=1");
@@ -2125,6 +2126,11 @@ namespace UnrealBuildTool
 			{
 				return new PVSToolChain(Target, toolchain, Logger);
 			}
+			else if (Target.bIWYU)
+			{
+				return new IWYUToolChain(Target, toolchain, Logger);
+			}
+				
 			return toolchain;
 		}
 

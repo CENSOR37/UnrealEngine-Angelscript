@@ -5,7 +5,9 @@
 #ifdef WITH_NNE_RUNTIME_IREE
 
 #include "NNERuntimeCPU.h"
+#ifdef WITH_NNE_RUNTIME_IREE_RDG
 #include "NNERuntimeRDG.h"
+#endif // WITH_NNE_RUNTIME_IREE_RDG
 #include "NNERuntimeIREEMetaData.h"
 
 LLM_DECLARE_TAG(NNERuntimeIREE_Cpu);
@@ -14,6 +16,7 @@ namespace UE::NNERuntimeIREE
 {
 	namespace Private
 	{
+		class FEnvironment;
 		class FModule;
 	} // Private
 
@@ -56,7 +59,7 @@ namespace UE::NNERuntimeIREE
 			FModel(TSharedRef<UE::NNERuntimeIREE::CPU::Private::FDevice> InDevice, TSharedRef<UE::NNERuntimeIREE::Private::FModule> InModule);
 
 		public:
-			static TSharedPtr<FModel> Make(const FString& InDirPath, const FString& InSharedLibraryFileName, const FString& InVmfbFileName, const FString& InLibraryQueryFunctionName, const UNNERuntimeIREEModuleMetaData& InModuleMetaData);
+			static TSharedPtr<FModel> Make(UE::NNERuntimeIREE::Private::FEnvironment& InEnvironment, const FString& InDirPath, const FString& InSharedLibraryFileName, const FString& InVmfbFileName, const FString& InLibraryQueryFunctionName, const UNNERuntimeIREEModuleMetaData& InModuleMetaData);
 
 		public:
 			//~ Begin IModelCPU Interface
@@ -69,6 +72,7 @@ namespace UE::NNERuntimeIREE
 		};
 	} // CPU
 
+#ifdef WITH_NNE_RUNTIME_IREE_RDG
 	namespace RDG
 	{
 		namespace Private 
@@ -108,7 +112,7 @@ namespace UE::NNERuntimeIREE
 			FModel(TSharedRef<UE::NNERuntimeIREE::RDG::Private::FDevice> InDevice, TSharedRef<UE::NNERuntimeIREE::Private::FModule> InModule);
 
 		public:
-			static TSharedPtr<FModel> Make(const FString& InDirPath, const FString& InVmfbFileName, const UNNERuntimeIREEModuleMetaData& InModuleMetaData);
+			static TSharedPtr<FModel> Make(const FString& InDirPath, TConstArrayView64<uint8> VmfbData, const UNNERuntimeIREEModuleMetaData& InModuleMetaData, const TMap<FString, TConstArrayView<uint8>>& Executables);
 
 		public:
 			//~ Begin IModelRDG Interface
@@ -120,7 +124,7 @@ namespace UE::NNERuntimeIREE
 			TSharedRef<UE::NNERuntimeIREE::Private::FModule> Module;
 		};
 	} // namespace RDG
-
+#endif // WITH_NNE_RUNTIME_IREE_RDG
 } // UE::NNERuntimeIREE
 
 #endif // WITH_NNE_RUNTIME_IREE

@@ -10,91 +10,26 @@
 #include "WorldPartition/WorldPartition.h"
 #include "WorldPartition/WorldPartitionLog.h"
 #include "WorldPartition/WorldPartitionRuntimeCell.h"
-#include "Editor.h"
+#include "WorldPartition/WorldPartitionSettings.h"
 
-// Register FWorldPartitionCookPackageSplitter for UWorld class
-REGISTER_COOKPACKAGE_SPLITTER(FWorldPartitionCookPackageSplitter, UWorld);
-
-bool FWorldPartitionCookPackageSplitter::ShouldSplit(UObject* SplitData)
+TArray<ICookPackageSplitter::FGeneratedPackage> FWorldPartitionCookPackageSplitter::GetGenerateList(const UPackage* OwnerPackage)
 {
-	UWorld* World = Cast<UWorld>(SplitData);
-	return World && World->IsPartitionedWorld();
-}
+	World = UWorld::FindWorldInPackage(const_cast<UPackage*>(OwnerPackage));
+	check(World);
 
-FWorldPartitionCookPackageSplitter::FWorldPartitionCookPackageSplitter()
-{
-}
-
-FWorldPartitionCookPackageSplitter::~FWorldPartitionCookPackageSplitter()
-{
-	check(!ReferencedWorld);
-}
-
-void FWorldPartitionCookPackageSplitter::Teardown(ETeardown Status)
-{
-	UE_LOG(LogWorldPartition, Display, TEXT("[Cook] Debug(TearDown): OwnerObject=%s bForceInitializedWorld=%d bInitializedPhysicsSceneForSave=%d"), *GetFullNameSafe(ReferencedWorld),  bForceInitializedWorld ? 1 : 0, bInitializedPhysicsSceneForSave ? 1 : 0);
-
-	FWorldDelegates::OnWorldCleanup.RemoveAll(this);
-
-	if (ReferencedWorld != nullptr)
-	{
-		// We were destructed without GetGenerateList being called; nothing to teardown
-		// Assume that the world is partitioned as per FWorldPartitionCookPackageSplitter::ShouldSplit
-		UWorldPartition* WorldPartition = ReferencedWorld->PersistentLevel->GetWorldPartition();
-		check(WorldPartition);
-
-		WorldPartition->EndCook(CookContext);
-		WorldPartition->Uninitialize();
-
-		if (bInitializedPhysicsSceneForSave)
-		{
-			GEditor->CleanupPhysicsSceneThatWasInitializedForSave(ReferencedWorld, bForceInitializedWorld);
-			bInitializedPhysicsSceneForSave = false;
-			bForceInitializedWorld = false;
-		}
-
-		ReferencedWorld = nullptr;
-	}
-}
-
-void FWorldPartitionCookPackageSplitter::OnWorldCleanup(UWorld* InWorld, bool bSessionEnded, bool bCleanupResources)
-{
-	checkf(InWorld != ReferencedWorld, TEXT("[Cook] %s is being cleaned up while still referenced by a package splitter."), *GetFullNameSafe(InWorld));
-}
-
-void FWorldPartitionCookPackageSplitter::AddReferencedObjects(FReferenceCollector& Collector)
-{
-	Collector.AddReferencedObject(ReferencedWorld);
-}
-
-FString FWorldPartitionCookPackageSplitter::GetReferencerName() const
-{
-	return TEXT("FWorldPartitionCookPackageSplitter");
-}
-
-TArray<ICookPackageSplitter::FGeneratedPackage> FWorldPartitionCookPackageSplitter::GetGenerateList(const UPackage* OwnerPackage, const UObject* OwnerObject)
-{
-	UE_LOG(LogWorldPartition, Display, TEXT("[Cook] Gathering packages to cook from generators for owner object %s."), *GetFullNameSafe(OwnerObject));
-
-	// Store the World pointer to declare it to GarbageCollection; we do not want to allow the World to be Garbage Collected
-	// until we have finished all of our PreSaveGeneratedPackage calls, because we store information on the World 
-	// that is necessary for populate 
-	ReferencedWorld = const_cast<UWorld*>(CastChecked<const UWorld>(OwnerObject));
-
-	check(!bInitializedPhysicsSceneForSave && !bForceInitializedWorld);
-	bInitializedPhysicsSceneForSave = GEditor->InitializePhysicsSceneForSaveIfNecessary(ReferencedWorld, bForceInitializedWorld);
+	UE_LOG(LogWorldPartition, Display, TEXT("[Cook] Gathering packages to cook from generators for owner object %s."), *GetFullNameSafe(World));
 
 	// Assume that the world is partitioned as per FWorldPartitionCookPackageSplitter::ShouldSplit
-	UWorldPartition* WorldPartition = ReferencedWorld->PersistentLevel->GetWorldPartition();
+	UWorldPartition* WorldPartition = World->PersistentLevel->GetWorldPartition();
 	check(WorldPartition);
 
 	// We expect the WorldPartition has not yet been initialized
 	ensure(!WorldPartition->IsInitialized());
-	WorldPartition->Initialize(ReferencedWorld, FTransform::Identity);
+	WorldPartition->Initialize(World, FTransform::Identity);
 	WorldPartition->BeginCook(CookContext);
 
 	bool bIsSuccess = CookContext.GatherPackagesToCook();
-	UE_CLOG(!bIsSuccess, LogWorldPartition, Warning, TEXT("[Cook] Errors while gathering packages to took from generators for owner object %s."), *GetFullNameSafe(OwnerObject));
+	UE_CLOG(!bIsSuccess, LogWorldPartition, Warning, TEXT("[Cook] Errors while gathering packages to took from generators for owner object %s."), *GetFullNameSafe(World));
 
 	UE_LOG(LogWorldPartition, Display, TEXT("[Cook] Gathered %u packages to generate from %u Generators."), CookContext.NumPackageToGenerate(), CookContext.NumGenerators());
 
@@ -102,17 +37,15 @@ TArray<ICookPackageSplitter::FGeneratedPackage> FWorldPartitionCookPackageSplitt
 	BuildPackagesToGenerateList(PackagesToGenerate);
 
 	UE_LOG(LogWorldPartition, Display, TEXT("[Cook] Sending %u packages to be generated."), PackagesToGenerate.Num());
-	UE_LOG(LogWorldPartition, Display, TEXT("[Cook] Debug(GetGenerateList) : OwnerObject=%s bForceInitializedWorld=%d bInitializedPhysicsSceneForSave=%d"), *GetFullNameSafe(OwnerObject), bForceInitializedWorld ? 1 : 0, bInitializedPhysicsSceneForSave ? 1 : 0);
-
-	FWorldDelegates::OnWorldCleanup.AddRaw(this, &FWorldPartitionCookPackageSplitter::OnWorldCleanup);
+	UE_LOG(LogWorldPartition, Display, TEXT("[Cook] Debug(GetGenerateList) : OwnerWorld=%s"), *GetFullNameSafe(World));
 
 	return PackagesToGenerate;
 }
 
-bool FWorldPartitionCookPackageSplitter::PopulateGeneratedPackage(FPopulateContext& PopulateContext)
+bool FWorldPartitionCookPackageSplitter::PopulateGeneratedPackage(ICookPackageSplitter::FPopulateContext& PopulateContext)
 {
-	const FGeneratedPackageForPopulate& GeneratedPackage = *PopulateContext.GetTargetGeneratedPackage();
-	TGuardValue<FPopulateContext*> Guard(CookContext.PopulateContext, &PopulateContext);
+	const ICookPackageSplitter::FGeneratedPackageForPopulate& GeneratedPackage = *PopulateContext.GetTargetGeneratedPackage();
+	TGuardValue<ICookPackageSplitter::FPopulateContext*> Guard(CookContext.PopulateContext, &PopulateContext);
 
 	UE_LOG(LogWorldPartition, Verbose, TEXT("[Cook][PopulateGeneratedPackage] Processing %s"), *FWorldPartitionCookPackage::MakeGeneratedFullPath(GeneratedPackage.GeneratedRootPath, GeneratedPackage.RelativePath));
 
@@ -137,19 +70,14 @@ bool FWorldPartitionCookPackageSplitter::PopulateGeneratedPackage(FPopulateConte
 	return bIsSuccess;
 }
 
-bool FWorldPartitionCookPackageSplitter::PopulateGeneratorPackage(FPopulateContext& PopulateContext)
+bool FWorldPartitionCookPackageSplitter::PopulateGeneratorPackage(ICookPackageSplitter::FPopulateContext& PopulateContext)
 {
 	TConstArrayView<ICookPackageSplitter::FGeneratedPackageForPopulate> GeneratedPackages = PopulateContext.GetGeneratedPackages();
-	TGuardValue<FPopulateContext*> Guard(CookContext.PopulateContext, &PopulateContext);
+	TGuardValue<ICookPackageSplitter::FPopulateContext*> Guard(CookContext.PopulateContext, &PopulateContext);
 
 	UE_LOG(LogWorldPartition, Display, TEXT("[Cook][PopulateGeneratorPackage] Processing %u packages"), GeneratedPackages.Num());
 
 	bool bIsSuccess = true;
-	if (GeneratedPackages.Num() != CookContext.NumPackageToGenerate())
-	{
-		UE_LOG(LogWorldPartition, Error, TEXT("[Cook][PopulateGeneratorPackage] Receieved %u generated packages. Was expecting %u"), GeneratedPackages.Num(), CookContext.NumPackageToGenerate());
-		bIsSuccess = false;
-	}
 
 	TArray<UPackage*> ModifiedPackages;
 	for (IWorldPartitionCookPackageGenerator* CookPackageGenerator : CookContext.GetCookPackageGenerators())
@@ -167,14 +95,23 @@ bool FWorldPartitionCookPackageSplitter::PopulateGeneratorPackage(FPopulateConte
 	return bIsSuccess;
 }
 
-void FWorldPartitionCookPackageSplitter::OnOwnerReloaded(UPackage* OwnerPackage, UObject* OwnerObject)
+void FWorldPartitionCookPackageSplitter::Teardown(ICookPackageSplitter::ETeardown Status)
 {
-	// It should not be possible for the owner to reload due to garbage collection while we are active and keeping it referenced
-	check(!ReferencedWorld);
+	UE_LOG(LogWorldPartition, Display, TEXT("[Cook] Debug(TearDown): OwnerWorld=%s"), *GetFullNameSafe(World));
+
+	// We were destructed without GetGenerateList being called; nothing to teardown
+	// Assume that the world is partitioned as per FWorldPartitionCookPackageSplitter::ShouldSplit
+	UWorldPartition* WorldPartition = World->PersistentLevel->GetWorldPartition();
+	check(WorldPartition);
+
+	WorldPartition->EndCook(CookContext);
+	WorldPartition->Uninitialize();
 }
 
 void FWorldPartitionCookPackageSplitter::BuildPackagesToGenerateList(TArray<ICookPackageSplitter::FGeneratedPackage>& PackagesToGenerate) const
 {
+	const bool bEDLCopyChunkAssignmentFromGenerator = UWorldPartitionSettings::Get()->ShouldEDLPackagesInheritWorldChunkAssignmentsDuringCook();
+
 	for (const IWorldPartitionCookPackageGenerator* CookPackageGenerator : CookContext.GetCookPackageGenerators())
 	{
 		if (const TArray<FWorldPartitionCookPackage*>* CookPackages = CookContext.GetCookPackages(CookPackageGenerator))
@@ -190,18 +127,31 @@ void FWorldPartitionCookPackageSplitter::BuildPackagesToGenerateList(TArray<ICoo
 
 				UE_LOG(LogWorldPartition, Log, TEXT("Adding Cell %s with GenerationHash: %s to packages to generate"), *CookPackage->GetFullGeneratedPath(), *LexToString(CookPackage->GenerationHash))
 
-				CookPackage->Type == FWorldPartitionCookPackage::EType::Level ? GeneratedPackage.SetCreateAsMap(true) : GeneratedPackage.SetCreateAsMap(false);
+				GeneratedPackage.SetCreateAsMap(CookPackage->Type == FWorldPartitionCookPackage::EType::Level);
 
 				// Fill generated package dependencies for iterative cooking
 				if (UWorldPartitionRuntimeCell* Cell = CookPackageGenerator->GetCellForPackage(*CookPackage))
 				{
+					check(CookPackage->Type == FWorldPartitionCookPackage::EType::Level);
+
+					// If this package belongs to an External Data Layer, do NOT inherit the generator's chunk assignment if this option is enabled for the project
+					GeneratedPackage.bCopyChunkAssignmentFromGenerator = bEDLCopyChunkAssignmentFromGenerator || Cell->GetExternalDataLayer().IsNone();
+
 					TSet<FName> ActorPackageNames = Cell->GetActorPackageNames();
 					GeneratedPackage.PackageDependencies.Reset(ActorPackageNames.Num());
 					for (FName ActorPackageName : ActorPackageNames)
 					{
+						//The logic here for the dependency property is:
+						// EditorOnly (no Game flag) : so the dependency is not added as a runtime dependency.
+						// Build : so the runtime dependencies of ActorPackageName are added as runtime dependencies.
 						GeneratedPackage.PackageDependencies.Add(FAssetDependency::PackageDependency(ActorPackageName,
-							UE::AssetRegistry::EDependencyProperty::Hard | UE::AssetRegistry::EDependencyProperty::Game));
+							UE::AssetRegistry::EDependencyProperty::Hard | UE::AssetRegistry::EDependencyProperty::Build));
 					}
+				}
+				else
+				{
+					// Copy chunk assignment only for level packages.
+					GeneratedPackage.bCopyChunkAssignmentFromGenerator = bEDLCopyChunkAssignmentFromGenerator || CookPackage->Type == FWorldPartitionCookPackage::EType::Level;
 				}
 			}
 		}

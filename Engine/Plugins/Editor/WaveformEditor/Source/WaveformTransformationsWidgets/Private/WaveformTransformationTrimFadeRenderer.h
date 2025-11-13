@@ -3,6 +3,7 @@
 #pragma once
 
 #include "WaveformTransformationRendererBase.h"
+#include "WaveformTransformationTrimFade.h"
 
 class FWaveformTransformationTrimFadeRenderer : public FWaveformTransformationRendererBase
 {
@@ -18,13 +19,13 @@ public:
 	virtual FReply OnMouseWheel(SWidget& OwnerWidget, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FCursorReply OnCursorQuery(const FGeometry& MyGeometry, const FPointerEvent& CursorEvent) const override;
 
-	virtual void SetPropertyHandles(const TArray<TSharedRef<IPropertyHandle>>& InPropertyHandles) override;
+	virtual void SetWaveformTransformation(TObjectPtr<UWaveformTransformationBase> InTransformation) override;
 
 private:
 	int32 DrawTrimHandles(const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 LayerId) const;
 	int32 DrawFadeCurves(const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 LayerId) const;
 	void GenerateFadeCurves(const FGeometry& AllottedGeometry);
-	void UpdateInteractionRange();
+	void UpdateInteractionRange(const FGeometry& AllottedGeometry);
 
 	bool IsCursorInFadeInInteractionRange(const FVector2D& InLocalCursorPosition, const FGeometry& WidgetGeometry) const;
 	bool IsCursorInFadeOutInteractionRange(const FVector2D& InLocalCursorPosition, const FGeometry& WidgetGeometry) const;
@@ -43,11 +44,15 @@ private:
 	TArray<FVector2D> FadeOutCurvePoints;
 
 	TRange<float> StartTimeInteractionXRange = TRange<float>::Inclusive(0.f, 0.f);
+	TRange<float> StartTimeInteractionYRange = TRange<float>::Inclusive(0.f, 0.f);
 	TRange<float> EndTimeInteractionXRange = TRange<float>::Inclusive(0.f, 0.f);
+	TRange<float> EndTimeInteractionYRange = TRange<float>::Inclusive(0.f, 0.f);
 	TRange<float> FadeInInteractionXRange = TRange<float>::Inclusive(0.f, 0.f);
 	TRange<float> FadeOutInteractionXRange = TRange<float>::Inclusive(0.f, 0.f);
 
 	double PixelsPerFrame = 0.0;
+	const float InteractionHandleSize = 30.0f;
+	FVector2D MousePosition;
 
 	enum class ETrimFadeInteractionType : uint8
 	{
@@ -61,19 +66,13 @@ private:
 	} TrimFadeInteractionType = ETrimFadeInteractionType::None;
 
 	ETrimFadeInteractionType GetInteractionTypeFromCursorPosition(const FVector2D& InLocalCursorPosition, const FKey MouseButton, const FGeometry& WidgetGeometry) const;
-	void SetPropertyValueDependingOnInteractionType(const FPointerEvent& MouseEvent, const FGeometry& WidgetGeometry, const EPropertyValueSetFlags::Type Flags = EPropertyValueSetFlags::DefaultFlags);
-	void ShowSelectFadeModeMenuAtCursor(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent, TSharedPtr<IPropertyHandle> PropertyHandle);
+	void SetPropertyValueDependingOnInteractionType(const FPointerEvent& MouseEvent, const FGeometry& WidgetGeometry);
+	void ShowSelectFadeModeMenuAtCursor(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent);
+	const FSlateIcon GetFadeModeIcon(const EWaveEditorFadeMode& FadeMode);
 
-	TWeakPtr<SWindow> FadeModeMenuWindow;
+	TWeakPtr<SWindow> FadeModeMenuWindow = nullptr;
 
-	TSharedPtr<IPropertyHandle> StartTimeHandle;
-	TSharedPtr<IPropertyHandle> EndTimeHandle;
-	TSharedPtr<IPropertyHandle> StartFadeTimeHandle;
-	TSharedPtr<IPropertyHandle> StartFadeCurveHandle;
-	TSharedPtr<IPropertyHandle> StartSCurveSharpnessHandle;
-	TSharedPtr<IPropertyHandle> EndFadeTimeHandle;
-	TSharedPtr<IPropertyHandle> EndFadeCurveHandle;
-	TSharedPtr<IPropertyHandle> EndSCurveSharpnessHandle;
+	TStrongObjectPtr<UWaveformTransformationTrimFade> StrongTrimFade = nullptr;
 
 	FDelegateHandle PopupHandle;
 	FDelegateHandle ApplicationActivationStateHandle;

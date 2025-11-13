@@ -6,13 +6,16 @@
 #include "CQTestGameMode.h"
 #include "CQTestUnitTestHelper.h"
 #include "TestReplicatedActor.h"
+#include "Tests/AutomationCommon.h"
 
-#include "Kismet/GameplayStatics.h"
-#include "GameFramework/GameModeBase.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 
 #if ENABLE_PIE_NETWORK_TEST
+
+/**
+ * The tests below showcase how the `FBasePIENetworkComponent` can be used to setup and simulate a client/server network using the default replication system.
+ * Please enable the CQTestExperimental Engine plugin to see and run tests against the experimental Iris replication system (https://dev.epicgames.com/documentation/en-us/unreal-engine/iris-replication-system-in-unreal-engine).
+*/
 
 NETWORK_TEST_CLASS(StateTest, "TestFramework.CQTest.Network")
 {
@@ -23,6 +26,13 @@ NETWORK_TEST_CLASS(StateTest, "TestFramework.CQTest.Network")
 
 	int32 SharedNumber = 0;
 	FPIENetworkComponent<DerivedState> Network{ TestRunner, TestCommandBuilder, bInitializing };
+	
+	inline static TSharedPtr<FScopedTestEnvironment> TestEnvironment{ nullptr };
+	BEFORE_ALL()
+	{
+		TestEnvironment = FScopedTestEnvironment::Get();
+		TestEnvironment->SetConsoleVariableValue(TEXT("net.Iris.UseIrisReplication"), TEXT("0"));
+	}
 
 	BEFORE_EACH()
 	{
@@ -31,6 +41,11 @@ NETWORK_TEST_CLASS(StateTest, "TestFramework.CQTest.Network")
 			.WithGameInstanceClass(UGameInstance::StaticClass())
 			.WithGameMode(AGameModeBase::StaticClass())
 			.Build(Network);
+	}
+	
+	AFTER_ALL()
+	{
+		TestEnvironment = nullptr;
 	}
 
 	TEST_METHOD(Network_WithMultipleSteps_TriggersStepsInOrder)
@@ -83,6 +98,19 @@ NETWORK_TEST_CLASS(StateTest, "TestFramework.CQTest.Network")
 			.UntilClients([this](DerivedState& State) { SharedNumber++;  return ++State.IndependentNumber > 4; })
 			.Then([this]() { ASSERT_THAT(AreEqual(15, SharedNumber)); });
 	}
+
+	TEST_METHOD(Network_WithClients_ClientConnectionsAreFilledIn)
+	{
+		Network
+			.ThenServer([this](DerivedState& State) {
+				ASSERT_THAT(AreEqual(State.ClientCount, 3));
+				ASSERT_THAT(AreEqual(State.ClientConnections.Num(), 3));
+				for (int32 ClientIndex = 0; ClientIndex < State.ClientConnections.Num(); ++ ClientIndex)
+				{
+					ASSERT_THAT(IsNotNull(State.ClientConnections[ClientIndex]));
+				}
+			});
+	}
 };
 
 NETWORK_TEST_CLASS(ReplicationTest, "TestFramework.CQTest.Network")
@@ -93,14 +121,26 @@ NETWORK_TEST_CLASS(ReplicationTest, "TestFramework.CQTest.Network")
 	};
 
 	const int32 ExpectedReplicatedValue = 42;
-
 	FPIENetworkComponent<DerivedState> Network{ TestRunner, TestCommandBuilder, bInitializing };
+	
+	inline static TSharedPtr<FScopedTestEnvironment> TestEnvironment{ nullptr };
+	BEFORE_ALL()
+	{
+		TestEnvironment = FScopedTestEnvironment::Get();
+		TestEnvironment->SetConsoleVariableValue(TEXT("net.Iris.UseIrisReplication"), TEXT("0"));
+	}
+
 	BEFORE_EACH() 
 	{
 		FNetworkComponentBuilder<DerivedState>()
 			.WithGameInstanceClass(UGameInstance::StaticClass())
 			.WithGameMode(AGameModeBase::StaticClass())
 			.Build(Network);
+	}
+
+	AFTER_ALL()
+	{
+		TestEnvironment = nullptr;
 	}
 
 	TEST_METHOD(SpawnAndReplicateActor_WithReplicatedActor_ProvidesActorToClients)
@@ -174,11 +214,24 @@ NETWORK_TEST_CLASS(MultipleActorStateReplication, "TestFramework.CQTest.Network"
 	const int32 Actor2ExpectedReplicatedValue = 24;
 
 	FPIENetworkComponent<DerivedState> Network{ TestRunner, TestCommandBuilder, bInitializing };
+
+	inline static TSharedPtr<FScopedTestEnvironment> TestEnvironment{ nullptr };
+	BEFORE_ALL()
+	{
+		TestEnvironment = FScopedTestEnvironment::Get();
+		TestEnvironment->SetConsoleVariableValue(TEXT("net.Iris.UseIrisReplication"), TEXT("0"));
+	}
+
 	BEFORE_EACH()
 	{
 		FNetworkComponentBuilder<DerivedState>()
 			.WithClients(1)
 			.Build(Network);
+	}
+
+	AFTER_ALL()
+	{
+		TestEnvironment = nullptr;
 	}
 
 	auto MakeSetInt(int32 Value) 
@@ -226,6 +279,14 @@ NETWORK_TEST_CLASS(LateJoinTest, "TestFramework.CQTest.Network")
 	};
 
 	FPIENetworkComponent<DerivedState> Network{ TestRunner, TestCommandBuilder, bInitializing };
+
+	inline static TSharedPtr<FScopedTestEnvironment> TestEnvironment{ nullptr };
+	BEFORE_ALL()
+	{
+		TestEnvironment = FScopedTestEnvironment::Get();
+		TestEnvironment->SetConsoleVariableValue(TEXT("net.Iris.UseIrisReplication"), TEXT("0"));
+	}
+
 	BEFORE_EACH()
 	{
 		FNetworkComponentBuilder<DerivedState>()
@@ -233,6 +294,11 @@ NETWORK_TEST_CLASS(LateJoinTest, "TestFramework.CQTest.Network")
 			.WithGameMode(AGameModeBase::StaticClass())
 			.WithClients(1)
 			.Build(Network);
+	}
+
+	AFTER_ALL()
+	{
+		TestEnvironment = nullptr;
 	}
 
 	TEST_METHOD(ThenClientJoins_AfterStart_AddsClient) 
@@ -244,6 +310,19 @@ NETWORK_TEST_CLASS(LateJoinTest, "TestFramework.CQTest.Network")
 		.ThenServer([this](DerivedState& ServerState) {
 			ASSERT_THAT(AreEqual(ServerState.ClientCount, 2));
 			ASSERT_THAT(AreEqual(ServerState.ClientConnections.Num(), 2));
+			for (int32 ClientIndex = 0; ClientIndex < ServerState.ClientConnections.Num(); ++ClientIndex)
+			{
+				ASSERT_THAT(IsNotNull(ServerState.ClientConnections[ClientIndex]));
+			}
+		})
+		.ThenClientJoins()
+		.ThenServer([this](DerivedState& ServerState) {
+			ASSERT_THAT(AreEqual(ServerState.ClientCount, 3));
+			ASSERT_THAT(AreEqual(ServerState.ClientConnections.Num(), 3));
+			for (int32 ClientIndex = 0; ClientIndex < ServerState.ClientConnections.Num(); ++ClientIndex)
+			{
+				ASSERT_THAT(IsNotNull(ServerState.ClientConnections[ClientIndex]));
+			}
 		});
 	}
 
@@ -269,12 +348,24 @@ NETWORK_TEST_CLASS(GameInstanceTest, "TestFramework.CQTest.Network")
 
 	FPIENetworkComponent<FBasePIENetworkComponentState> Network{ TestRunner, TestCommandBuilder, bInitializing };
 
+	inline static TSharedPtr<FScopedTestEnvironment> TestEnvironment{ nullptr };
+	BEFORE_ALL()
+	{
+		TestEnvironment = FScopedTestEnvironment::Get();
+		TestEnvironment->SetConsoleVariableValue(TEXT("net.Iris.UseIrisReplication"), TEXT("0"));
+	}
+
 	BEFORE_EACH()
 	{
 		FNetworkComponentBuilder()
 			.WithGameInstanceClass(FSoftClassPath(UCQGameInstanceClass::StaticClass()))
 			.WithGameMode(AGameModeBase::StaticClass())
 			.Build(Network);
+	}
+
+	AFTER_ALL()
+	{
+		TestEnvironment = nullptr;
 	}
 
 	TEST_METHOD(NetworkComponent_WithGameInstanceClass_BuildsNetworkWithProvidedGameInstance)
@@ -293,12 +384,24 @@ NETWORK_TEST_CLASS(GameModeTest, "TestFramework.CQTest.Network")
 
 	FPIENetworkComponent<> Network{ TestRunner, TestCommandBuilder, bInitializing };
 
+	inline static TSharedPtr<FScopedTestEnvironment> TestEnvironment{ nullptr };
+	BEFORE_ALL()
+	{
+		TestEnvironment = FScopedTestEnvironment::Get();
+		TestEnvironment->SetConsoleVariableValue(TEXT("net.Iris.UseIrisReplication"), TEXT("0"));
+	}
+
 	BEFORE_EACH()
 	{
 		FNetworkComponentBuilder()
 			.WithGameInstanceClass(UGameInstance::StaticClass())
 			.WithGameMode(ACQTestGameMode::StaticClass())
 			.Build(Network);
+	}
+
+	AFTER_ALL()
+	{
+		TestEnvironment = nullptr;
 	}
 
 	TEST_METHOD(NetworkComponent_WithGameMode_BuildsNetworkWithProvidedGameMode)
@@ -315,9 +418,21 @@ NETWORK_TEST_CLASS(SetupErrorTest, "TestFramework.CQTest.Network")
 {
 	FPIENetworkComponent<> Network{ TestRunner, TestCommandBuilder, bInitializing };
 
+	inline static TSharedPtr<FScopedTestEnvironment> TestEnvironment{ nullptr };
+	BEFORE_ALL()
+	{
+		TestEnvironment = FScopedTestEnvironment::Get();
+		TestEnvironment->SetConsoleVariableValue(TEXT("net.Iris.UseIrisReplication"), TEXT("0"));
+	}
+
 	AFTER_EACH() 
 	{
 		ClearExpectedError(*TestRunner, TEXT("Failed to initialize Network Component"));
+	}
+
+	AFTER_ALL()
+	{
+		TestEnvironment = nullptr;
 	}
 
 	TEST_METHOD(NetworkComponent_WithoutUsingBuilder_AddsErrorAndDoesNotCrash)

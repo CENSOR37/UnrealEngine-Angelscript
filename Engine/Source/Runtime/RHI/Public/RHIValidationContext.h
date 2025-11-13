@@ -386,6 +386,11 @@ public:
 	}
 #endif // WITH_MGPU
 
+	virtual void RHIExecuteMultiIndirectClusterOperation(const FRayTracingClusterOperationParams& Params) override final
+	{
+		RHIContext->RHIExecuteMultiIndirectClusterOperation(Params);
+	}
+
 	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingGeometryBuildParams> Params, const FRHIBufferRange& ScratchBufferRange) override final
 	{
 		// #hwrt_todo: explicit transitions and state validation for BLAS
@@ -745,22 +750,12 @@ public:
 		RHIContext->RHIEndRenderQuery(RenderQuery);
 	}
 
+#if (RHI_NEW_GPU_PROFILER == 0)
 	virtual void RHICalibrateTimers(FRHITimestampCalibrationQuery* CalibrationQuery) override final
 	{
 		RHIContext->RHICalibrateTimers(CalibrationQuery);
 	}
-
-	// Not all RHIs need this (Mobile specific)
-	virtual void RHIDiscardRenderTargets(bool bDepth, bool bStencil, uint32 ColorBitMask) override final
-	{
-		RHIContext->RHIDiscardRenderTargets(bDepth, bStencil, ColorBitMask);
-	}
-
-	// This method is queued with an RHIThread, otherwise it will flush after it is queued; without an RHI thread there is no benefit to queuing this frame advance commands
-	virtual void RHIBeginDrawingViewport(FRHIViewport* Viewport, FRHITexture* RenderTargetRHI) override final
-	{
-		RHIContext->RHIBeginDrawingViewport(Viewport, RenderTargetRHI);
-	}
+#endif
 
 	// This method is queued with an RHIThread, otherwise it will flush after it is queued; without an RHI thread there is no benefit to queuing this frame advance commands
 	virtual void RHIEndDrawingViewport(FRHIViewport* Viewport, bool bPresent, bool bLockToVsync) override final
@@ -1228,16 +1223,6 @@ public:
 		RHIContext->RHICopyBufferRegion(DestBuffer, DstOffset, SourceBuffer, SrcOffset, NumBytes);
 	}
 
-	void RHIClearRayTracingBindings(FRHIRayTracingScene* Scene)
-	{
-		RHIContext->RHIClearRayTracingBindings(Scene);
-	}
-	
-	void RHICommitRayTracingBindings(FRHIRayTracingScene* Scene)
-	{
-		RHIContext->RHICommitRayTracingBindings(Scene);
-	}
-
 	void RHIClearShaderBindingTable(FRHIShaderBindingTable* SBT)
 	{
 		SBT->Clear();
@@ -1252,6 +1237,11 @@ public:
 			Tracker->Assert(InlineBindingDataBuffer->GetWholeResourceIdentity(), ERHIAccess::CopyDest);
 		}
 		RHIContext->RHICommitShaderBindingTable(SBT, InlineBindingDataBuffer);
+	}
+
+	virtual void RHIExecuteMultiIndirectClusterOperation(const FRayTracingClusterOperationParams& Params) override final
+	{
+		RHIContext->RHIExecuteMultiIndirectClusterOperation(Params);
 	}
 
 	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingGeometryBuildParams> Params, const FRHIBufferRange& ScratchBufferRange) override final

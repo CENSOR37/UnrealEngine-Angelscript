@@ -11,6 +11,8 @@
 #include "MuCO/LoadUtils.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AssetDefinition_CustomizableObjectInstance)
+
 #define LOCTEXT_NAMESPACE "CustomizableObjectInstance"
 
 EAssetCommandResult UAssetDefinition_CustomizableObjectInstance::OpenAssets(const FAssetOpenArgs& OpenArgs) const
@@ -45,7 +47,7 @@ EAssetCommandResult UAssetDefinition_CustomizableObjectInstance::ActivateAssets(
 		if (ActivateArgs.Assets.Num() == 1)
 		{
 			const FAssetData* FirstAsset = ActivateArgs.Assets.GetData();
-			GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(MutablePrivate::LoadObject(*FirstAsset));
+			GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(UE::Mutable::Private::LoadObject(*FirstAsset));
 		}
 		else if (ActivateArgs.Assets.Num() > 1)
 		{
@@ -53,7 +55,7 @@ EAssetCommandResult UAssetDefinition_CustomizableObjectInstance::ActivateAssets(
 			ObjectsToOpen.Reserve(ActivateArgs.Assets.Num());
 			for (const FAssetData& ToOpen : ActivateArgs.Assets)
 			{
-				ObjectsToOpen.Add(MutablePrivate::LoadObject(ToOpen));
+				ObjectsToOpen.Add(UE::Mutable::Private::LoadObject(ToOpen));
 			}
 			ObjectsToOpen.Shrink();
 			

@@ -18,6 +18,7 @@ class _CookPrettyPrinter(uelogprinter.Printer):
         if m:
             percent = (int(m.group(1)) * 100) // max(int(m.group(2)), 1)
             line += f" [{percent}%]"
+            self.set_progress(percent)
         super()._print(line)
 
 
@@ -31,8 +32,10 @@ class _Cook(unrealcmd.MultiPlatformCmd):
     noxge        = unrealcmd.Opt(False, "Disable XGE-based shader compilation")
     unpretty     = unrealcmd.Opt(False, "Turns off colourful pretty-printing")
     attach       = unrealcmd.Opt(False, "Attach a debugger to the cook")
+    build        = unrealcmd.Opt(False, "Build editor binaries prior to cooking")
     debug        = unrealcmd.Opt(False, "Use debug executables")
     nounattended = unrealcmd.Opt(False, "Skip implicitly specified '-unattended'")
+    versioned    = unrealcmd.Opt(False, "Skip implicitly specified '-unversioned'")
 
     @unrealcmd.Cmd.summarise
     def _cook(self, cook_form, exec_context=None):
@@ -44,18 +47,29 @@ class _Cook(unrealcmd.MultiPlatformCmd):
             self.print_error("An active project is required to cook")
             return False
 
+        # Build binaries
+        if self.args.build:
+            import subprocess as sp
+            variant = "debug" if self.args.debug else "development"
+            proc = sp.run(("_build", "editor", variant, "--nosummary"))
+            if proc.returncode:
+                return proc.returncode
+
         # Prepare arguments
         cultures = self.args.cultures.replace(",", "+")
+
+        forcerecook_alreadypresent = any(True for x in self.args.cookargs \
+            if x == "-forcerecook" or x.startswith("-forcerecook="))
 
         commandlet_args = (
             ("-targetplatform=" + cook_form) if cook_form else None,
             ("-cookcultures=" + cultures) if cultures else None,
             "-unattended" if not self.args.nounattended else None,
-            "-unversioned",
+            "-unversioned" if not self.args.versioned else None,
             "-stdout",
             "-cookonthefly" if self.args.onthefly else None,
-            "-iterate" if self.args.iterate else None,
             "-noxgeshadercompile" if self.args.noxge else None,
+            "-forcerecook=false" if self.args.iterate and not forcerecook_alreadypresent else None,
             *unreal.cmdline.read_ueified(*self.args.cookargs),
         )
 

@@ -329,6 +329,7 @@ namespace UnrealBuildTool
 				GlobalDefinitions.AddRange(TestedTarget.GlobalDefinitions);
 			}
 
+			GlobalDefinitions.Add("AUTOSDKS_ENABLED=0");
 			GlobalDefinitions.Add("STATS=0");
 			GlobalDefinitions.Add("TEST_FOR_VALID_FILE_SYSTEM_MEMORY=0");
 
@@ -350,6 +351,7 @@ namespace UnrealBuildTool
 				string IntermediatePath = Path.Combine(Unreal.EngineDirectory.FullName, "Intermediate", "Android");
 				FileReference versionScriptFile = new FileReference(Path.Combine(IntermediatePath, $"LLTWorkaroundScript-{Name}.ldscript"));
 				string SymbolsLinkScriptContent = @"{
+					global: _Znwm*; _Znam*; _ZdlPv*; _ZdaPv*;
 					global: LowLevelTestsMain;
 					global: JNI_OnLoad;
 					global: Java_com_epicgames_unreal_tests_TestActivity_runTests;

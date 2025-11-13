@@ -11,6 +11,8 @@ FDiscoveryCommunication::FDiscoveryCommunication()
 {
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
 TProtocolResult<void> FDiscoveryCommunication::Start()
 {
     CPS_CHECK_VOID_RESULT(Client.Init({ MulticastPort, MulticastAddress }, FOnSocketDataReceived::CreateRaw(this, &FDiscoveryCommunication::OnPacketArrived)));
@@ -66,3 +68,5 @@ void FDiscoveryCommunication::OnProcessReceivedPacket(FDiscoveryPacket InPacket)
 {
     OnPacketReceived.ExecuteIfBound(MoveTemp(InPacket));
 }
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

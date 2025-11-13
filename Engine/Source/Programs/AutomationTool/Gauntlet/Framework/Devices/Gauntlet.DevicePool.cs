@@ -14,6 +14,7 @@ using EpicGames.Core;
 using System.Data;
 using Gauntlet.Utils;
 using System.Reflection;
+using static AutomationTool.DeviceReservation.Reservation;
 
 namespace Gauntlet
 {
@@ -54,6 +55,8 @@ namespace Gauntlet
 
 		public bool RemoveOnShutdown { get; set; }
 
+		public List<string> Tags { get; set; } = new List<string>();
+
 		public override string ToString()
 		{
 			return string.Format("{0} @ {1}. Platform={2} Model={3}", Name, Address, Platform, string.IsNullOrEmpty(Model) ? "Unspecified" : Model);
@@ -69,13 +72,15 @@ namespace Gauntlet
 		public readonly EPerfSpec PerfSpec;
 		public readonly string Model;
 		public readonly string DeviceName;
+		public readonly Tags Tags;
 
-		public UnrealDeviceTargetConstraint(UnrealTargetPlatform? Platform, EPerfSpec PerfSpec = EPerfSpec.Unspecified, string Model = null, string DeviceName = null)
+		public UnrealDeviceTargetConstraint(UnrealTargetPlatform? Platform, EPerfSpec PerfSpec = EPerfSpec.Unspecified, string Model = null, string DeviceName = null, Tags Tags = null)
 		{
 			this.Platform = Platform;
 			this.PerfSpec = PerfSpec;
 			this.Model = Model == null ? string.Empty : Model;
 			this.DeviceName = DeviceName == null ? string.Empty : DeviceName;
+			this.Tags = Tags;
 		}
 
 		/// <summary>
@@ -83,7 +88,10 @@ namespace Gauntlet
 		/// </summary>
 		public bool IsIdentity()
 		{
-			return (PerfSpec == EPerfSpec.Unspecified) && (Model == string.Empty) && (DeviceName == string.Empty);
+			return (PerfSpec == EPerfSpec.Unspecified)
+				&& (Model == string.Empty)
+				&& (DeviceName == string.Empty)
+				&& (Tags == null || !Tags.Any());
 		}
 
 
@@ -109,8 +117,22 @@ namespace Gauntlet
 
 			bool ModelMatch = Model == string.Empty ? true : Model.Equals(DeviceDef.Model, StringComparison.InvariantCultureIgnoreCase);
 			bool PerfMatch = (PerfSpec == EPerfSpec.Unspecified) ? true : PerfSpec == DeviceDef.PerfSpec;
-			bool NameMatch = DeviceName == string.Empty? true : DeviceName.Equals(DeviceDef.Name, StringComparison.InvariantCultureIgnoreCase);
-			return ModelMatch && PerfMatch && NameMatch;
+			bool NameMatch = DeviceName == string.Empty ? true : DeviceName.Equals(DeviceDef.Name, StringComparison.InvariantCultureIgnoreCase);
+
+			// Tag matches if null or has no required/blocked tags
+			bool TagMatch = Tags == null
+				|| ((Tags.RequiredTags == null || Tags.RequiredTags.Count == 0)
+				&& (Tags.BlockedTags == null || Tags.BlockedTags.Count == 0));
+
+			if (!TagMatch)
+			{
+				// If there are tags, make sure it has the required tags but none of the blocked tags
+				bool bHasRequiredTags = Tags.RequiredTags == null || Tags.RequiredTags.All(Tag => DeviceDef.Tags.Contains(Tag, StringComparer.OrdinalIgnoreCase));
+				bool bHasNoBlockedTags = Tags.BlockedTags == null || !DeviceDef.Tags.Any(Tag => Tags.BlockedTags.Contains(Tag, StringComparer.OrdinalIgnoreCase));
+				TagMatch = bHasRequiredTags && bHasNoBlockedTags;
+			}
+
+			return ModelMatch && PerfMatch && NameMatch && TagMatch;
 		}
 
 		public bool Equals(UnrealDeviceTargetConstraint Other)
@@ -125,10 +147,15 @@ namespace Gauntlet
 				return true;
 			}
 
+			bool bNullTags = Other.Tags == null && Tags == null;
+			bool bMatchingTags = Other.Tags != null && Other.Tags.Equals(Tags);
+			bool bNullEmptyTags = (Other.Tags == null && Tags != null && !Tags.Any()) || (Other.Tags != null && !Other.Tags.Any() && Tags == null);
+
 			return Other.Platform == Platform
 				&& Other.Model.Equals(Model, StringComparison.InvariantCultureIgnoreCase)
 				&& Other.DeviceName.Equals(DeviceName, StringComparison.InvariantCultureIgnoreCase)
-				&& Other.PerfSpec == PerfSpec;
+				&& Other.PerfSpec == PerfSpec
+				&& (bNullTags || bMatchingTags || bNullEmptyTags);
 		}
 
 		public override bool Equals(object Obj)
@@ -181,6 +208,10 @@ namespace Gauntlet
 			{
 				Value = string.Format("{0}:{1}", Value, DeviceName);
 			}
+			if (Tags != null && Tags.Any())
+			{
+				Value = string.Format("{0}:{1}", Value, Tags.ToString());
+			}
 			return Value;
 		}
 
@@ -219,7 +250,7 @@ namespace Gauntlet
 	/// EnumerateDevices to build a list of desired devices, which must then be reserved by calling ReserveDevices.
 	/// Once done ReleaseDevices should be called.
 	///
-	/// These reservations exist at the process level and we rely on the device implementation to provide arbitrage 
+	/// These reservations exist at the process level and we rely on the device implementation to provide arbitrage
 	/// between difference processes and machines
 	///
 	/// </summary>
@@ -250,13 +281,38 @@ namespace Gauntlet
 			}
 		}
 
+		/// <summary>
+		/// Whether or not installations should be skipped
+		/// This is primarily used within the context of UnrealSession
+		/// </summary>
 		public static bool SkipInstall;
 
+		/// <summary>
+		/// Whether or not devices should be fully cleaned
+		/// This is primarily used within the context of UnrealSession
+		/// </summary>
 		public static bool FullClean;
 
+		/// <summary>
+		/// Whether or a device reservation block is active
+		/// This is primarily used within the context of UnrealSession
+		/// when a step is executed by Horde that contains a DeviceReserve=Begin annotation
+		/// or is a step that proceeds one
+		/// </summary>
 		public static bool DeviceReservationBlock;
 
+		/// <summary>
+		/// Whether or not this particular step is an installations tep in a device reservation block
+		/// This is primarily used within the context of UnrealSession
+		/// when a job is executed by Horde that contains a DeviceReserve=Begin/Install annotation
 		public static bool? IsInstallStep;
+
+		/// <summary>
+		/// Optional index to name local devices
+		/// Occasionally useful for retaining device caches from previous tests
+		/// </summary>
+		[AutoParam(0)]
+		public int LocalDeviceIndex { get; set; }
 
 		/// <summary>
 		/// Active pool instance
@@ -321,6 +377,8 @@ namespace Gauntlet
 		/// </summary>
 		protected DevicePool()
 		{
+			AutoParam.ApplyParamsAndDefaults(this, Globals.Params.AllArguments);
+
 			lock (LockObject)
 			{
 				// Create two local devices by default for ease of running a client and server
@@ -328,9 +386,8 @@ namespace Gauntlet
 				InitializeReservationServices();
 			}
 
-			SkipInstall = Globals.Params.ParseParams("SkipInstall", "SkipCopy", "SkipDeploy");
-			FullClean = Globals.Params.ParseParam("FullClean");
-			DeviceReservationBlock = false;
+			SkipInstall |= Globals.Params.ParseParams("SkipInstall", "SkipCopy", "SkipDeploy");
+			FullClean |= Globals.Params.ParseParam("FullClean");
 		}
 
 		#region IDisposable Support
@@ -451,7 +508,7 @@ namespace Gauntlet
 			for (int i = NumDevices; i < MaxCount; i++)
 			{
 				DeviceDefinition Def = new DeviceDefinition();
-				Def.Name = string.Format("LocalDevice{0}", i);
+				Def.Name = string.Format("LocalDevice{0}", i + LocalDeviceIndex);
 				Def.Platform = LocalPlatform;
 				UnprovisionedDevices.Add(Def);
 			}
@@ -542,7 +599,7 @@ namespace Gauntlet
 										To = To.AddDays(1);
 									}
 
-									// if From is in the future (e.g. it's 01:00 and range is 22:00-08:00) we may be in the previous days window, 
+									// if From is in the future (e.g. it's 01:00 and range is 22:00-08:00) we may be in the previous days window,
 									// so move them both back a day
 									if (From > DateTime.Now)
 									{
@@ -595,7 +652,7 @@ namespace Gauntlet
 							// When using device services, skip adding non-desktop local devices to pool if any of the services can support that platform
 							bool IsDesktop = DevicePlatform.IsInGroup(UnrealPlatformGroup.Desktop);
 							bool ReservationsEnabled = ReservationServices.Count > 0;
-							bool ServicesCanSupportThisPlatform = ReservationsEnabled 
+							bool ServicesCanSupportThisPlatform = ReservationsEnabled
 								&& ReservationServices.Where(Service => Service.CanSupportDeviceConstraint(new UnrealDeviceTargetConstraint(DevicePlatform))).Any();
 							bool DeviceServiceEnabled = ServicesCanSupportThisPlatform;
 
@@ -902,7 +959,7 @@ namespace Gauntlet
 			Dictionary<UnrealDeviceTargetConstraint, int> AvailableDeviceTypes = new Dictionary<UnrealDeviceTargetConstraint, int>();
 			Dictionary<UnrealDeviceTargetConstraint, int> TotalDeviceTypes = new Dictionary<UnrealDeviceTargetConstraint, int>();
 
-			// Do these "how many available" checks every time because the DevicePool provisions on demand so while it may think it has N machines, 
+			// Do these "how many available" checks every time because the DevicePool provisions on demand so while it may think it has N machines,
 			// some of them may fail to be provisioned and we could end up with none!
 
 			// See how many of these types are in device pool (mostly to supply informative info if we can't meet these)
@@ -987,7 +1044,7 @@ namespace Gauntlet
 		/// </summary>
 		/// <param name="Def"></param>
 		/// <returns></returns>
-		public ITargetDevice CreateAndRegisterDeviceFromDefinition(DeviceDefinition Def, UnrealDeviceTargetConstraint Constraint, 
+		public ITargetDevice CreateAndRegisterDeviceFromDefinition(DeviceDefinition Def, UnrealDeviceTargetConstraint Constraint,
 			IDeviceReservationService Service = null, IDeviceFactory Factory = null)
 		{
 			ITargetDevice NewDevice = null;
@@ -1193,7 +1250,7 @@ namespace Gauntlet
 			}
 		}
 
-		private bool TryGetDevicesReservationService(ITargetDevice Device, out IDeviceReservationService OutService)
+		public bool TryGetDevicesReservationService(ITargetDevice Device, out IDeviceReservationService OutService)
 		{
 			OutService = null;
 
@@ -1214,10 +1271,11 @@ namespace Gauntlet
 		/// </summary>
 		private string GetCleanCachePath(DeviceDefinition InDeviceDefiniton)
 		{
+			string SanitizedDeviceName = FileUtils.SanitizeFilename(InDeviceDefiniton.Name);
 			// Give the desktop platform a temp folder with its name under the device cache
 			string DeviceCache = Path.Combine(LocalTempDir, "DeviceCache");
 			string PlatformCache = Path.Combine(DeviceCache, InDeviceDefiniton.Platform.ToString());
-			string ClientCache = Path.Combine(PlatformCache, InDeviceDefiniton.Name);
+			string ClientCache = Path.Combine(PlatformCache, SanitizedDeviceName);
 
 			// On Desktops, builds are installed in the device cache.
 			// When using device reservation blocks, we don't want to fully clean the cache and lose previously installed builds.
@@ -1272,7 +1330,7 @@ namespace Gauntlet
 							string Warning = "Failed to clean client device cache {Folder}. A newly indexed directory will be created instead. {Message}";
 							Log.Warning(KnownLogEvents.Gauntlet_DeviceEvent, Warning, ClientCache, Ex.Message);
 
-							ClientCache = Path.Combine(PlatformCache, $"{InDeviceDefiniton.Name}_{++CleanAttempts}");
+							ClientCache = Path.Combine(PlatformCache, $"{SanitizedDeviceName}_{++CleanAttempts}");
 						}
 					}
 				}
@@ -1286,7 +1344,7 @@ namespace Gauntlet
 		}
 
 		#region Legacy Implementation
-	
+
 		[Obsolete("Will be removed in a future release")]
 		public string DeviceURL
 		{

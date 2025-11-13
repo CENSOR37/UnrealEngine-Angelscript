@@ -36,6 +36,15 @@ struct FMassSmartObjectUserFragment : public FMassFragment
 	double InteractionCooldownEndTime = 0.;
 };
 
+template<>
+struct TMassFragmentTraits<FMassSmartObjectUserFragment> final
+{
+	enum
+	{
+		AuthorAcceptsItsNotTriviallyCopyable = true
+	};
+};
+
 /** Fragment used to process time based smartobject interactions */
 USTRUCT()
 struct FMassSmartObjectTimedBehaviorFragment : public FMassFragment
@@ -45,3 +54,18 @@ struct FMassSmartObjectTimedBehaviorFragment : public FMassFragment
 	UPROPERTY(Transient)
 	float UseTime = 0.f;
 };
+
+namespace UE::Mass::SmartObject
+{
+
+/** Fragment used to track most recently used slots for a given smart object user */
+USTRUCT()
+struct FMRUSlotsFragment : public FMassFragment
+{
+	GENERATED_BODY()
+
+	UPROPERTY(Transient)
+	FMRUSlots Slots;
+};
+
+} //  UE::Mass::SmartObject

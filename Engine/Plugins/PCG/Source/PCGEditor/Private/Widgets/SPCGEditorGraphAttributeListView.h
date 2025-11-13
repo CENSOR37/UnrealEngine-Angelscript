@@ -11,35 +11,36 @@
 #include "Misc/TextFilterExpressionEvaluator.h"
 #include "Tasks/Task.h"
 #include "UObject/ObjectKey.h"
+#include "UObject/WeakInterfacePtr.h"
 #include "Widgets/Views/SListView.h"
 #include "Widgets/Views/STableRow.h"
 
-class STableViewBase;
-class STextBlock;
-template <typename OptionType> class SComboBox;
-
+enum class EPCGMetadataTypes : uint8;
+enum class EPCGEditorPanel;
+struct FPCGDataCollection;
 class FPCGEditor;
+struct FPCGEditorInspectionDataEntry;
+class FPCGEditorInspectionDataManager;
 class FPCGMetadataAttributeBase;
+struct FPCGPoint;
+struct FPCGTableVisualizerColumnInfo;
 class FUICommandList;
 class SPCGEditorGraphAttributeListView;
 class SPCGEditorViewport;
-class UPCGComponent;
 class UPCGData;
 class UPCGEditorGraphNodeBase;
 class UPCGMetadata;
 class UPCGParamData;
 class UPCGPointData;
-struct FPCGTableVisualizerColumnInfo;
-struct FPCGDataCollection;
-struct FPCGPoint;
-enum class EPCGMetadataTypes : uint8;
-enum class EPCGEditorPanel;
 
+template <typename OptionType> class SComboBox;
+struct FSlateBrush;
+struct FStreamableHandle;
 class SComboButton;
 class SHeaderRow;
 class SSearchBox;
-struct FSlateBrush;
-struct FStreamableHandle;
+class STableViewBase;
+class STextBlock;
 
 namespace PCGEditorGraphAttributeListView
 {
@@ -143,6 +144,7 @@ class SPCGEditorGraphAttributeListView : public SCompoundWidget
 
 public:
 	SLATE_BEGIN_ARGS(SPCGEditorGraphAttributeListView) {}
+		SLATE_ARGUMENT(int32, WidgetEntryNumber)
 	SLATE_END_ARGS()
 
 	virtual ~SPCGEditorGraphAttributeListView();
@@ -169,11 +171,10 @@ public:
 	/** Add UObject references for GC */
 	void AddReferencedObjects(FReferenceCollector& Collector);
 private:
+	void OnTick();
 	TSharedRef<SHeaderRow> CreateHeaderRowWidget() const;
 
 	void OnInspectedStackChanged(const FPCGStack& InPCGStack);
-
-	void OnGenerateUpdated(UPCGComponent* InPCGComponent);
 
 	void ResizeColumnToMaxWidth(FName InColumnId);
 	void ResetColumnsWidthToDefault();
@@ -205,7 +206,6 @@ private:
 
 	const FPCGDataCollection* GetInspectionData(const TSharedPtr<FPinComboBoxItem>& EditorPin) const;
 	const FPCGDataCollection* GetInspectionData() const;
-	const UPCGData* GetInspectedData(bool& bOutNeedsRefresh) const;
 
 	FText OnGenerateSelectedPinText() const;
 	void OnSelectionChangedPin(TSharedPtr<FPinComboBoxItem> InItem, ESelectInfo::Type InSelectInfo);
@@ -246,9 +246,7 @@ private:
 
 	FReply OnListViewKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent) const;
 
-	void AddColumn(const UPCGData* InPCGData, const FPCGTableVisualizerColumnInfo& InColumnInfo);
-	void AddPointDataColumns(const UPCGPointData* InPCGPointData);
-	void AddMetadataColumn(const UPCGData* InPCGData, const FName& InColumnId, EPCGMetadataTypes InMetadataType, const TCHAR* PostFix = nullptr);
+	void AddColumn(const FPCGTableVisualizerColumnInfo& InColumnInfo);
 
 	void CopySelectionToClipboard() const;
 	bool CanCopySelectionToClipboard() const;
@@ -266,9 +264,13 @@ private:
 	bool CanFocusOnSelection() const;
 
 	bool IsViewportOpen() const;
+	bool IsOpen() const;
 
 	/** Returns the current PCG component */
-	TWeakObjectPtr<UPCGComponent> GetPCGComponent() const;
+	TWeakInterfacePtr<IPCGGraphExecutionSource> GetExecutionSource() const;
+
+	/** Index of the entry of this widget, to know which entry to query. */
+	int32 WidgetEntryNumber = 0;
 
 	/** Pointer back to the PCG editor that owns us */
 	TWeakPtr<FPCGEditor> PCGEditorPtr;
@@ -340,9 +342,8 @@ private:
 	TSharedPtr<FPCGListViewUpdater> CurrentUpdateTask = nullptr;
 
 	/** In some cases, like when inspecting temporary collapsed point data, there is no owner of the data.
-	* As a temporary solution, since the ALV needs the data for visualization and double-click functionality,
-	* it can store a strong reference to the data to keep it alive during inspection. 
-	* @todo_pcg: Replace this with AddReferencedObjects
+	* Since the ALV needs the data for visualization and double-click functionality,
+	* it stores a reference to the data to keep it alive during inspection.
 	*/
 	TObjectPtr<const UPCGData> DataPtr = nullptr;
 

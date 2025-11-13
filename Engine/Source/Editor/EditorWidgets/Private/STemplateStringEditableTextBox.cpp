@@ -83,6 +83,7 @@ void STemplateStringEditableTextBox::Construct(const FArguments& InArgs)
 					.TextStyle(&TextBoxStyle->TextStyle)
 					.Marshaller(FTemplateStringSyntaxHighlighterMarshaller::Create(FTemplateStringSyntaxHighlighterMarshaller::FSyntaxTextStyle()))
 					.AllowMultiLine(InArgs._AllowMultiLine)
+					.IsReadOnly(InArgs._IsReadOnly)
 					.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
 					.Margin(0.0f)
 					.OnTextChanged(this, &STemplateStringEditableTextBox::OnEditableTextChanged)
@@ -150,7 +151,11 @@ const FSlateBrush* STemplateStringEditableTextBox::GetBorderImage() const
 	check(TextBoxStyle);
 	check(EditableText.IsValid());
 
-	if (EditableText->HasKeyboardFocus())
+	if (EditableText->IsTextReadOnly())
+	{
+		return &TextBoxStyle->BackgroundImageReadOnly;
+	}
+	else if (EditableText->HasKeyboardFocus())
 	{
 		return &TextBoxStyle->BackgroundImageFocused;
 	}
@@ -249,7 +254,7 @@ bool STemplateStringEditableTextBox::ValidateTokenizedText(const FText& InTokeni
 		ErrorMessage = ErrorMessageBuilder.ToText();
 	}
 
-	if (!ErrorMessage.IsEmpty()	&& OnValidateTokenizedText.IsBound())
+	if (ErrorMessage.IsEmpty()	&& OnValidateTokenizedText.IsBound())
 	{
 		OnValidateTokenizedText.Execute(InTokenizedText, ErrorMessage);
 	}
@@ -365,7 +370,10 @@ void STemplateStringEditableTextBox::OnEditableTextChanged(const FText& InTokeni
 
 void STemplateStringEditableTextBox::OnEditableTextCommitted(const FText& InTokenizedText, ETextCommit::Type InCommitType)
 {
-	ValidateTokenizedText(InTokenizedText);
+	if (!ValidateTokenizedText(InTokenizedText))
+	{
+		return;
+	}
 
 	if (!TokenizedText.IsBound())
 	{

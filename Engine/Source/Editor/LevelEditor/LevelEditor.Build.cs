@@ -22,6 +22,7 @@ public class LevelEditor : ModuleRules
 				"WorldBrowser",
 				"NewLevelDialog",
 				"LocalizationDashboard",
+				"TurnkeySupport",
 			}
 		);
 
@@ -91,7 +92,8 @@ public class LevelEditor : ModuleRules
 				"DeveloperSettings",
 				"ActionableMessage",
 				"Json",
-				"JsonUtilities"
+				"JsonUtilities", 
+				"EditorInteractiveToolsFramework",
 			}
 		);
 

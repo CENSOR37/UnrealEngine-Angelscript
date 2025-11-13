@@ -180,7 +180,7 @@ FUnsavedAssetsTracker::FUnsavedAssetsTracker()
 
 FUnsavedAssetsTracker::~FUnsavedAssetsTracker()
 {
-	FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
+	FTSTicker::RemoveTicker(TickerHandle);
 
 	UPackage::PackageDirtyStateChangedEvent.RemoveAll(this);
 	UPackage::PackageMarkedDirtyEvent.RemoveAll(this);
@@ -307,7 +307,7 @@ void FUnsavedAssetsTracker::OnPackageDirtyStateUpdated(UPackage* Package)
 
 void FUnsavedAssetsTracker::OnPackageSaved(const FString& PackagePathname, UPackage* Package, FObjectPostSaveContext ObjectSaveContext)
 {
-	if (ObjectSaveContext.IsProceduralSave() || (ObjectSaveContext.GetSaveFlags() & SAVE_FromAutosave) != 0)
+	if (ObjectSaveContext.IsProceduralSave() || ObjectSaveContext.IsFromAutoSave())
 	{
 		return; // Don't track procedural save (during cooking) nor package auto-saved as backup in case of crash
 	}

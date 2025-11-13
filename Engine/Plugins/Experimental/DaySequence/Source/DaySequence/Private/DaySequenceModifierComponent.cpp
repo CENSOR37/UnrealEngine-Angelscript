@@ -26,6 +26,8 @@
 #include "Variants/MovieSceneTimeWarpVariant.h"
 #include "Variants/MovieSceneTimeWarpVariantPayloads.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DaySequenceModifierComponent)
+
 #define LOCTEXT_NAMESPACE "DaySequenceModifierComponent"
 
 namespace UE::DaySequence
@@ -258,6 +260,13 @@ void UDaySequenceModifierComponent::OnRegister()
 	Super::OnRegister();
 
 	bCachedExternalShapesInvalid = true;
+
+#if WITH_EDITOR
+	if (GIsEditor)
+	{
+		SetTickableTickType(GetTickableTickType());
+	}
+#endif
 }
 
 void UDaySequenceModifierComponent::OnUnregister()
@@ -268,6 +277,13 @@ void UDaySequenceModifierComponent::OnUnregister()
 	
 	DisableModifier();
 	RemoveSubSequenceTrack();
+
+#if WITH_EDITOR
+	if (GIsEditor)
+	{
+		SetTickableTickType(ETickableTickType::Never);
+	}
+#endif
 }
 
 void UDaySequenceModifierComponent::DaySequenceUpdate()
@@ -478,8 +494,6 @@ void UDaySequenceModifierComponent::RemoveSubSequenceTrack()
 
 bool UDaySequenceModifierComponent::CanBeEnabled() const
 {
-	AActor* Actor = TargetActor ? TargetActor : GetOwner();
-
 	if (!bIsComponentEnabled)
 	{
 		return false;
@@ -487,6 +501,7 @@ bool UDaySequenceModifierComponent::CanBeEnabled() const
 	
 	if (Mode == EDaySequenceModifierMode::Volume)
 	{
+		AActor* Actor = TargetActor ? TargetActor.Get() : GetOwner();
 		ENetMode NetMode = Actor->GetNetMode();
 		return NetMode != NM_DedicatedServer;
 	}
@@ -616,15 +631,17 @@ void UDaySequenceModifierComponent::SetInitialTimeOfDay()
 			}
 			break;
 
+		case EDayNightCycleMode::LocalFixedTime:
+			break;
+
 		case EDayNightCycleMode::StartAtSpecifiedTime:
 		case EDayNightCycleMode::RandomStartTime:
-
-		if (!bHasAuthority && Mode != EDaySequenceModifierMode::Volume)
-		{
-			// Never set initial time of day from non-volume based modifiers if they don't have authority and aren't setting static time.
-			// We'll just get the initial time of day from the server replication.
-			return;
-		}
+			if (!bHasAuthority && Mode != EDaySequenceModifierMode::Volume)
+			{
+				// Never set initial time of day from non-volume based modifiers if they don't have authority and aren't setting static time.
+				// We'll just get the initial time of day from the server replication.
+				return;
+			}
 			
 			TargetActor->SetTimeOfDay(Time);
 #if WITH_EDITOR
@@ -635,6 +652,7 @@ void UDaySequenceModifierComponent::SetInitialTimeOfDay()
 #if WITH_EDITOR
 		default:
 			TargetActor->SetTimeOfDayPreview(TargetActor->GetTimeOfDayPreview());
+			break;
 #endif
 		}
 	}
@@ -788,7 +806,7 @@ UMovieSceneSubSection* UDaySequenceModifierComponent::InitializeDaySequence(cons
 		SubSection->SetRange(PlaybackRange);
 		SubSection->SetIsActive(bActivate);
 
-		if (TargetActor->GetStaticTimeMode() == EDaySequenceStaticTimeMode::LocalTimeWarp)
+		if (DayNightCycle == EDayNightCycleMode::LocalFixedTime)
 		{
 			if (FMovieSceneTimeWarpVariant* Variant = SubSection->GetTimeWarp())
 			{

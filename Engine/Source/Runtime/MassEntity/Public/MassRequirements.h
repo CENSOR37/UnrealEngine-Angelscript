@@ -68,10 +68,8 @@ struct FMassFragmentRequirementDescription
 /**
  *  FMassSubsystemRequirements is a structure that declares runtime subsystem access type given calculations require.
  */
-USTRUCT()
 struct FMassSubsystemRequirements
 {
-	GENERATED_BODY()
 
 	friend FMassDebugger;
 	friend FMassRequirementAccessDetector;
@@ -158,20 +156,25 @@ private:
 /** 
  *  FMassFragmentRequirements is a structure that describes properties required of an archetype that's a subject of calculations.
  */
-USTRUCT()
 struct FMassFragmentRequirements
 {
-	GENERATED_BODY()
-
 	friend FMassDebugger;
 	friend FMassRequirementAccessDetector;
 
-public:
 	FMassFragmentRequirements() = default;
 	MASSENTITY_API explicit FMassFragmentRequirements(const TSharedPtr<FMassEntityManager>& EntityManager);
 	MASSENTITY_API explicit FMassFragmentRequirements(const TSharedRef<FMassEntityManager>& EntityManager);
 
 	MASSENTITY_API void Initialize(const TSharedRef<FMassEntityManager>& EntityManager);
+
+	FMassFragmentRequirements& AddElementRequirement(TNotNull<const UScriptStruct*> ElementType, const EMassFragmentAccess AccessMode, const EMassFragmentPresence Presence = EMassFragmentPresence::All)
+	{
+		if (UE::Mass::IsA<FMassFragment>(ElementType))
+		{
+			return AddRequirement(ElementType, AccessMode, Presence);
+		}
+		return AddTagRequirement(ElementType, Presence);
+	}
 
 	FMassFragmentRequirements& AddRequirement(const UScriptStruct* FragmentType, const EMassFragmentAccess AccessMode, const EMassFragmentPresence Presence = EMassFragmentPresence::All)
 	{
@@ -212,7 +215,7 @@ public:
 		checkf(FragmentRequirements.FindByPredicate([](const FMassFragmentRequirementDescription& Item) { return Item.StructType == T::StaticStruct(); }) == nullptr
 			, TEXT("Duplicated requirements are not supported. %s already present"), *T::StaticStruct()->GetName());
 
-		static_assert(UE::Mass::CFragment<T>, "Given struct doesn't represent a valid fragment type. Make sure to inherit from FMassFragment or one of its child-types.");
+		static_assert(UE::Mass::CFragment<T>, MASS_INVALID_FRAGMENT_MSG);
 		
 		if (Presence != EMassFragmentPresence::None)
 		{
@@ -239,26 +242,32 @@ public:
 		return *this;
 	}
 
-	void AddTagRequirement(const UScriptStruct& TagType, const EMassFragmentPresence Presence)
+	FMassFragmentRequirements& AddTagRequirement(TNotNull<const UScriptStruct*> TagType, const EMassFragmentPresence Presence)
 	{
 		checkf(bInitialized, TEXT("Modifying requirements before initialization is not supported."));
 		checkf(int(Presence) != int(EMassFragmentPresence::MAX), TEXT("MAX presence is not a valid value for AddTagRequirement"));
 		switch (Presence)
 		{
 		case EMassFragmentPresence::All:
-			RequiredAllTags.Add(TagType);
+			RequiredAllTags.Add(*TagType);
 			break;
 		case EMassFragmentPresence::Any:
-			RequiredAnyTags.Add(TagType);
+			RequiredAnyTags.Add(*TagType);
 			break;
 		case EMassFragmentPresence::None:
-			RequiredNoneTags.Add(TagType);
+			RequiredNoneTags.Add(*TagType);
 			break;
 		case EMassFragmentPresence::Optional:
-			RequiredOptionalTags.Add(TagType);
+			RequiredOptionalTags.Add(*TagType);
 			break;
 		}
 		IncrementChangeCounter();
+		return *this;
+	}
+
+	void AddTagRequirement(const UScriptStruct& TagType, const EMassFragmentPresence Presence)
+	{
+		AddTagRequirement(&TagType, Presence);
 	}
 
 	template<typename T>
@@ -650,7 +659,7 @@ inline uint32 GetTypeHash(const FMassSubsystemRequirements& Instance)
 }
 
 template<>
-FORCEINLINE FMassFragmentRequirements& FMassFragmentRequirements::AddTagRequirements<EMassFragmentPresence::All>(const FMassTagBitSet& TagBitSet)
+inline FMassFragmentRequirements& FMassFragmentRequirements::AddTagRequirements<EMassFragmentPresence::All>(const FMassTagBitSet& TagBitSet)
 {
 	RequiredAllTags += TagBitSet;
 	// force re-caching the next time this query is used or the following CacheArchetypes call.
@@ -659,7 +668,7 @@ FORCEINLINE FMassFragmentRequirements& FMassFragmentRequirements::AddTagRequirem
 }
 
 template<>
-FORCEINLINE FMassFragmentRequirements& FMassFragmentRequirements::AddTagRequirements<EMassFragmentPresence::Any>(const FMassTagBitSet& TagBitSet)
+inline FMassFragmentRequirements& FMassFragmentRequirements::AddTagRequirements<EMassFragmentPresence::Any>(const FMassTagBitSet& TagBitSet)
 {
 	RequiredAnyTags += TagBitSet;
 	// force re-caching the next time this query is used or the following CacheArchetypes call.
@@ -668,7 +677,7 @@ FORCEINLINE FMassFragmentRequirements& FMassFragmentRequirements::AddTagRequirem
 }
 
 template<>
-FORCEINLINE FMassFragmentRequirements& FMassFragmentRequirements::AddTagRequirements<EMassFragmentPresence::None>(const FMassTagBitSet& TagBitSet)
+inline FMassFragmentRequirements& FMassFragmentRequirements::AddTagRequirements<EMassFragmentPresence::None>(const FMassTagBitSet& TagBitSet)
 {
 	RequiredNoneTags += TagBitSet;
 	// force re-caching the next time this query is used or the following CacheArchetypes call.
@@ -677,7 +686,7 @@ FORCEINLINE FMassFragmentRequirements& FMassFragmentRequirements::AddTagRequirem
 }
 
 template<>
-FORCEINLINE FMassFragmentRequirements& FMassFragmentRequirements::AddTagRequirements<EMassFragmentPresence::Optional>(const FMassTagBitSet& TagBitSet)
+inline FMassFragmentRequirements& FMassFragmentRequirements::AddTagRequirements<EMassFragmentPresence::Optional>(const FMassTagBitSet& TagBitSet)
 {
 	RequiredOptionalTags += TagBitSet;
 	// force re-caching the next time this query is used or the following CacheArchetypes call.
@@ -815,7 +824,7 @@ inline bool FMassFragmentRequirements::DoesRequireGameThreadExecution() const
 	return bRequiresGameThreadExecution;
 }
 
-FORCEINLINE void FMassFragmentRequirements::IncrementChangeCounter()
+inline void FMassFragmentRequirements::IncrementChangeCounter()
 { 
 	++IncrementalChangesCount; 
 	bPropertiesCached = false;

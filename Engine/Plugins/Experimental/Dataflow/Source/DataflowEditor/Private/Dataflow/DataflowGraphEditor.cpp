@@ -7,6 +7,7 @@
 #include "Dataflow/DataflowEditor.h"
 #include "Dataflow/DataflowEditorToolkit.h"
 #include "Dataflow/DataflowEngine.h"
+#include "Dataflow/DataflowEngineUtil.h"
 #include "Dataflow/DataflowSEditorInterface.h"
 #include "Dataflow/DataflowSNodeFactories.h"
 #include "Dataflow/DataflowSCommentNode.h"
@@ -16,6 +17,7 @@
 #include "Dataflow/DataflowSubGraphNodes.h"
 #include "Dataflow/DataflowSchema.h"
 #include "Dataflow/DataflowSubGraph.h"
+#include "Dataflow/DataflowVariableNodes.h"
 #include "HAL/PlatformApplicationMisc.h"
 #include "ScopedTransaction.h"
 #include "IStructureDetailsView.h"
@@ -277,6 +279,11 @@ void SDataflowGraphEditor::Construct(const FArguments& InArgs, UObject* InAssetO
 				FCanExecuteAction::CreateSP(this, &SDataflowGraphEditor::CanStopWatchingPin)
 			);
 
+			GraphEditorCommands->MapAction(FGraphEditorCommands::Get().PromoteToVariable,
+				FExecuteAction::CreateSP(this, &SDataflowGraphEditor::OnPromoteToVariable),
+				FCanExecuteAction::CreateSP(this, &SDataflowGraphEditor::CanPromoteToVariable)
+			);
+
 		}
 	}
 
@@ -420,8 +427,27 @@ UDataflow* SDataflowGraphEditor::GetDataflowAsset() const
 	return nullptr;
 }
 
-void SDataflowGraphEditor::OnRenderToggleChanged() const
+void SDataflowGraphEditor::OnRenderToggleChanged(UDataflowEdNode* UpdatedEdNode) const
 {
+	// deselect all the existing pinned nodes unless CTRL is pressed
+	if (UpdatedEdNode->ShouldWireframeRenderNode() && !IsControlDown())
+	{
+		if (UEdGraph* EdGraph = GetCurrentGraph())
+		{
+			for (UEdGraphNode* EdNode : EdGraph->Nodes)
+			{
+				if (UDataflowEdNode* DataflowEdNode = Cast<UDataflowEdNode>(EdNode))
+				{
+					if (UpdatedEdNode != DataflowEdNode)
+					{
+						DataflowEdNode->SetShouldWireframeRenderNode(false);
+					}
+				}
+			}
+		}
+	}
+	// todo : if nothing is selected should we render the terminal node ?
+
 	// need to refresh the UI by refreshing the selection
 	FGraphPanelSelectionSet SelectionSet = GetSelectedNodes();
 	GetGraphPanel()->SelectionManager.SetSelectionSet(SelectionSet);
@@ -1034,6 +1060,69 @@ bool SDataflowGraphEditor::CanStopWatchingPin() const
 		{
 			return EdNode->IsPinWatched(Pin);
 		}
+	}
+	return false;
+}
+
+void SDataflowGraphEditor::OnPromoteToVariable()
+{
+	if (UEdGraphPin* Pin = GetGraphPinForMenu())
+	{
+		if (UDataflowEdNode* EdNode = Cast<UDataflowEdNode>(Pin->GetOwningNode()))
+		{
+			if (UDataflow* DataflowAsset = GetDataflowAsset())
+			{
+				FDataflowInput* DataflowInput = nullptr;
+				if (TSharedPtr<FDataflowNode> DataflowNode = EdNode->GetDataflowNode())
+				{
+					DataflowInput = DataflowNode->FindInput(Pin->PinName);
+				}
+				if (DataflowInput)
+				{
+					// create the variable from the input type
+					using namespace UE::Dataflow::Type;
+					const FPropertyBagPropertyDesc TemplateDesc = GetPropertyBagPropertyDescFromDataflowConnection(*DataflowInput);
+					const FName NewVariableName = UE::Dataflow::FEditAssetUtils::AddNewVariable(DataflowAsset, Pin->PinName, TemplateDesc);
+
+					// add the variable node
+					if (UEdGraph* ParentGraph = EdNode->GetGraph())
+					{
+						if (TSharedPtr<FAssetSchemaAction_Dataflow_CreateNode_DataflowEdNode>  VariableNodeAction = FAssetSchemaAction_Dataflow_CreateNode_DataflowEdNode::CreateAction(ParentGraph, "FGetDataflowVariableNode", NewVariableName))
+						{
+							const FVector2f Location = EdNode->GetPosition() - FVector2f(200, 0);
+							UDataflowEdNode* VariableEdNode = Cast<UDataflowEdNode>(VariableNodeAction->PerformAction(ParentGraph, nullptr, Location, false));
+							if (VariableEdNode)
+							{
+								if (TSharedPtr<FGetDataflowVariableNode> VariableNode = StaticCastSharedPtr<FGetDataflowVariableNode>(VariableEdNode->GetDataflowNode()))
+								{
+									VariableNode->SetVariable(DataflowAsset, NewVariableName);
+									VariableEdNode->UpdatePinsFromDataflowNode();
+									ParentGraph->NotifyNodeChanged(VariableEdNode);
+								}
+
+								// now connect the nodes 
+								// there's only pin on a variable node
+								if (UEdGraphPin* VariableNodePin = VariableEdNode->GetPinAt(0))
+								{
+									ParentGraph->GetSchema()->TryCreateConnection(VariableNodePin, Pin);
+								}
+
+								ParentGraph->NotifyGraphChanged();
+							}
+
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+bool SDataflowGraphEditor::CanPromoteToVariable() const
+{
+	if (UEdGraphPin* Pin = const_cast<SDataflowGraphEditor*>(this)->GetGraphPinForMenu())
+	{
+		return !(Pin->HasAnyConnections());
 	}
 	return false;
 }

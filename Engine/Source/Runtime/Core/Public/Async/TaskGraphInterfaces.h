@@ -120,22 +120,22 @@ namespace ENamedThreads
 		friend void SetRenderThread_Local(Type Thread);
 	};
 
-	FORCEINLINE Type GetRenderThread()
+	UE_FORCEINLINE_HINT Type GetRenderThread()
 	{
 		return FRenderThreadStatics::RenderThread.Load(EMemoryOrder::Relaxed);
 	}
 
-	FORCEINLINE Type GetRenderThread_Local()
+	UE_FORCEINLINE_HINT Type GetRenderThread_Local()
 	{
 		return FRenderThreadStatics::RenderThread_Local.Load(EMemoryOrder::Relaxed);
 	}
 
-	FORCEINLINE void SetRenderThread(Type Thread)
+	UE_FORCEINLINE_HINT void SetRenderThread(Type Thread)
 	{
 		FRenderThreadStatics::RenderThread.Store(Thread, EMemoryOrder::Relaxed);
 	}
 
-	FORCEINLINE void SetRenderThread_Local(Type Thread)
+	UE_FORCEINLINE_HINT void SetRenderThread_Local(Type Thread)
 	{
 		FRenderThreadStatics::RenderThread_Local.Store(Thread, EMemoryOrder::Relaxed);
 	}
@@ -145,29 +145,29 @@ namespace ENamedThreads
 	extern CORE_API int32 bHasBackgroundThreads; 
 	extern CORE_API int32 bHasHighPriorityThreads;
 
-	FORCEINLINE Type GetThreadIndex(Type ThreadAndIndex)
+	UE_FORCEINLINE_HINT Type GetThreadIndex(Type ThreadAndIndex)
 	{
 		return ((ThreadAndIndex & ThreadIndexMask) == AnyThread) ? AnyThread : Type(ThreadAndIndex & ThreadIndexMask);
 	}
 
-	FORCEINLINE int32 GetQueueIndex(Type ThreadAndIndex)
+	UE_FORCEINLINE_HINT int32 GetQueueIndex(Type ThreadAndIndex)
 	{
 		return (ThreadAndIndex & QueueIndexMask) >> QueueIndexShift;
 	}
 
-	FORCEINLINE int32 GetTaskPriority(Type ThreadAndIndex)
+	UE_FORCEINLINE_HINT int32 GetTaskPriority(Type ThreadAndIndex)
 	{
 		return (ThreadAndIndex & TaskPriorityMask) >> TaskPriorityShift;
 	}
 
-	FORCEINLINE int32 GetThreadPriorityIndex(Type ThreadAndIndex)
+	inline int32 GetThreadPriorityIndex(Type ThreadAndIndex)
 	{
 		int32 Result = (ThreadAndIndex & ThreadPriorityMask) >> ThreadPriorityShift;
 		check(Result >= 0 && Result < NumThreadPriorities);
 		return Result;
 	}
 
-	FORCEINLINE Type SetPriorities(Type ThreadAndIndex, Type ThreadPriority, Type TaskPriority)
+	inline Type SetPriorities(Type ThreadAndIndex, Type ThreadPriority, Type TaskPriority)
 	{
 		check(
 			!(ThreadAndIndex & ~ThreadIndexMask) &&  // not a thread index
@@ -178,7 +178,7 @@ namespace ENamedThreads
 		return Type(ThreadAndIndex | ThreadPriority | TaskPriority);
 	}
 
-	FORCEINLINE Type SetPriorities(Type ThreadAndIndex, int32 PriorityIndex, bool bHiPri)
+	inline Type SetPriorities(Type ThreadAndIndex, int32 PriorityIndex, bool bHiPri)
 	{
 		check(
 			!(ThreadAndIndex & ~ThreadIndexMask) && // not a thread index
@@ -187,7 +187,7 @@ namespace ENamedThreads
 		return Type(ThreadAndIndex | (PriorityIndex << ThreadPriorityShift) | (bHiPri ? HighTaskPriority : NormalTaskPriority));
 	}
 
-	FORCEINLINE Type SetThreadPriority(Type ThreadAndIndex, Type ThreadPriority)
+	inline Type SetThreadPriority(Type ThreadAndIndex, Type ThreadPriority)
 	{
 		check(
 			!(ThreadAndIndex & ~ThreadIndexMask) &&  // not a thread index
@@ -197,7 +197,7 @@ namespace ENamedThreads
 		return Type(ThreadAndIndex | ThreadPriority);
 	}
 
-	FORCEINLINE Type SetTaskPriority(Type ThreadAndIndex, Type TaskPriority)
+	inline Type SetTaskPriority(Type ThreadAndIndex, Type TaskPriority)
 	{
 		check(
 			!(ThreadAndIndex & ~ThreadIndexMask) &&  // not a thread index
@@ -218,24 +218,14 @@ class FAutoConsoleTaskPriority
 	ENamedThreads::Type TaskPriority;
 	ENamedThreads::Type TaskPriorityIfForcedToNormalThreadPriority;
 
-	static CORE_API FString CreateFullHelpText(const TCHAR* Name, const TCHAR* OriginalHelp);
-	static CORE_API FString ConfigStringFromPriorities(ENamedThreads::Type InThreadPriority, ENamedThreads::Type InTaskPriority, ENamedThreads::Type InTaskPriorityBackup);
-	CORE_API void OnSettingChanged(IConsoleVariable* Variable);
+	static FString CreateFullHelpText(const TCHAR* Name, const TCHAR* OriginalHelp);
+	static FString ConfigStringFromPriorities(ENamedThreads::Type InThreadPriority, ENamedThreads::Type InTaskPriority, ENamedThreads::Type InTaskPriorityBackup);
+	void OnSettingChanged(IConsoleVariable* Variable);
 
 public:
-	FAutoConsoleTaskPriority(const TCHAR* Name, const TCHAR* Help, ENamedThreads::Type DefaultThreadPriority, ENamedThreads::Type DefaultTaskPriority, ENamedThreads::Type DefaultTaskPriorityIfForcedToNormalThreadPriority = ENamedThreads::UnusedAnchor)
-		: RawSetting(ConfigStringFromPriorities(DefaultThreadPriority, DefaultTaskPriority, DefaultTaskPriorityIfForcedToNormalThreadPriority))
-		, FullHelpText(CreateFullHelpText(Name, Help))
-		, Variable(Name, RawSetting, *FullHelpText, FConsoleVariableDelegate::CreateRaw(this, &FAutoConsoleTaskPriority::OnSettingChanged), ECVF_Default)
-		, ThreadPriority(DefaultThreadPriority)
-		, TaskPriority(DefaultTaskPriority)
-		, TaskPriorityIfForcedToNormalThreadPriority(DefaultTaskPriorityIfForcedToNormalThreadPriority)
-	{
-		// if you are asking for a hi or background thread priority, you must provide a separate task priority to use if those threads are not available.
-		check(TaskPriorityIfForcedToNormalThreadPriority != ENamedThreads::UnusedAnchor || ThreadPriority == ENamedThreads::NormalThreadPriority);
-	}
+	CORE_API FAutoConsoleTaskPriority(const TCHAR* Name, const TCHAR* Help, ENamedThreads::Type DefaultThreadPriority, ENamedThreads::Type DefaultTaskPriority, ENamedThreads::Type DefaultTaskPriorityIfForcedToNormalThreadPriority = ENamedThreads::UnusedAnchor);
 
-	FORCEINLINE ENamedThreads::Type Get(ENamedThreads::Type Thread = ENamedThreads::AnyThread)
+	inline ENamedThreads::Type Get(ENamedThreads::Type Thread = ENamedThreads::AnyThread)
 	{
 		// if we don't have the high priority thread that was asked for, or we are downgrading thread priority due to power saving
 		// then use a normal thread priority with the backup task priority
@@ -497,7 +487,7 @@ public:
 		FTaskBase::Init(InDebugName, InPriority, InExtendedPriority, InTaskFlags);
 	}
 
-	FORCEINLINE void Execute(TArray<FBaseGraphTask*>& NewTasks, ENamedThreads::Type CurrentThread, bool bDeleteOnCompletion)
+	inline void Execute(TArray<FBaseGraphTask*>& NewTasks, ENamedThreads::Type CurrentThread, bool bDeleteOnCompletion)
 	{	// only called for named thread tasks, normal tasks are executed using `FTaskBase` API directly (see `TGraphTask`)
 		checkSlow(NewTasks.Num() == 0);
 		checkSlow(bDeleteOnCompletion);
@@ -621,7 +611,7 @@ public:
 		 * Note! Generally speaking references will not pass through; use pointers
 		 */
 		template<typename...T>
-		FORCEINLINE_DEBUGGABLE FGraphEventRef ConstructAndDispatchWhenReady(T&&... Args)
+		inline FGraphEventRef ConstructAndDispatchWhenReady(T&&... Args)
 		{
 			FGraphEventRef Ref{ ConstructAndHoldImpl(Forward<T>(Args)...) };
 			Ref->TryLaunch(sizeof(TGraphTask));
@@ -633,7 +623,7 @@ public:
 		 * Note! Generally speaking references will not pass through; use pointers
 		 */
 		template<typename...T>
-		FORCEINLINE_DEBUGGABLE TGraphTask* ConstructAndHold(T&&... Args)
+		inline TGraphTask* ConstructAndHold(T&&... Args)
 		{
 			TGraphTask* Task = ConstructAndHoldImpl(Forward<T>(Args)...);
 			TaskTrace::Created(Task->GetTraceId(), sizeof(*Task));
@@ -647,7 +637,7 @@ public:
 
 	private:
 		template<typename...T>
-		FORCEINLINE_DEBUGGABLE TGraphTask* ConstructAndHoldImpl(T&&... Args)
+		inline TGraphTask* ConstructAndHoldImpl(T&&... Args)
 		{
 			TGraphTask* Task = new TGraphTask(Prerequisites);
 			TTask* TaskObject = new(&Task->TaskStorage) TTask(Forward<T>(Args)...);
@@ -781,7 +771,7 @@ public:
 		checkThreadGraph(ThreadToReturnFrom != ENamedThreads::AnyThread); // doesn't make any sense to return from any thread
 	}
 
-	FORCEINLINE TStatId GetStatId() const
+	UE_FORCEINLINE_HINT TStatId GetStatId() const
 	{
 		return GET_STATID(STAT_FReturnGraphTask);
 	}
@@ -838,7 +828,7 @@ public:
 	 *
 	 * @return Stat id.
 	 */
-	FORCEINLINE TStatId GetStatId() const
+	inline TStatId GetStatId() const
 	{
 #if STATS|| ENABLE_STATNAMEDEVENTS
 		return StatID;
@@ -914,7 +904,7 @@ public:
 		check(Event);
 	}
 
-	FORCEINLINE TStatId GetStatId() const
+	UE_FORCEINLINE_HINT TStatId GetStatId() const
 	{
 		return GET_STATID(STAT_FTriggerEventGraphTask);
 	}
@@ -1099,25 +1089,25 @@ public:
 		return SubsequentsMode;
 	}
 
-	FORCEINLINE void DoTask(ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
+	UE_FORCEINLINE_HINT void DoTask(ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
 	{
 		DoTaskImpl(Function, CurrentThread, MyCompletionGraphEvent);
 	}
 
 private:
-	FORCEINLINE static void DoTaskImpl(TUniqueFunction<void()>& Function, ENamedThreads::Type CurrentThread,
+	UE_FORCEINLINE_HINT static void DoTaskImpl(TUniqueFunction<void()>& Function, ENamedThreads::Type CurrentThread,
 		const FGraphEventRef& MyCompletionGraphEvent)
 	{
 		Function();
 	}
 
-	FORCEINLINE static void DoTaskImpl(TUniqueFunction<void(const FGraphEventRef&)>& Function,
+	UE_FORCEINLINE_HINT static void DoTaskImpl(TUniqueFunction<void(const FGraphEventRef&)>& Function,
 		ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
 	{
 		Function(MyCompletionGraphEvent);
 	}
 
-	FORCEINLINE static void DoTaskImpl(TUniqueFunction<void(ENamedThreads::Type, const FGraphEventRef&)>& Function,
+	UE_FORCEINLINE_HINT static void DoTaskImpl(TUniqueFunction<void(ENamedThreads::Type, const FGraphEventRef&)>& Function,
 		ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
 	{
 		Function(CurrentThread, MyCompletionGraphEvent);

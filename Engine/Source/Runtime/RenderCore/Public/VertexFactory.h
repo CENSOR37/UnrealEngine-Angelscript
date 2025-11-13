@@ -72,7 +72,7 @@ struct FVertexInputStream
 		VertexBuffer(nullptr)
 	{}
 	
-	FVertexInputStream(uint32 InStreamIndex, uint32 InOffset, nullptr_t)
+	FVertexInputStream(uint32 InStreamIndex, uint32 InOffset, TYPE_OF_NULLPTR)
 		: StreamIndex(InStreamIndex), Offset(InOffset), bStreamSourceSlot(0), VertexBuffer(nullptr)
 	{
 		// Verify no overflow
@@ -500,8 +500,8 @@ public:
 private:
 	static RENDERCORE_API uint32 NumVertexFactories;
 
-	/** Tracks whether serialization history for all shader types has been initialized. */
-	static bool bInitializedSerializationHistory;
+	/** Tracks whether engine vertex factory initialization has occurred */
+	static bool bVertexFactoriesInitialized;
 
 	const TCHAR* Name;
 	const TCHAR* ShaderFilename;
@@ -642,7 +642,7 @@ private:
 class FCompareVertexFactoryTypes											
 {																				
 public:		
-	FORCEINLINE bool operator()(const FVertexFactoryType& A, const FVertexFactoryType& B ) const
+	inline bool operator()(const FVertexFactoryType& A, const FVertexFactoryType& B ) const
 	{
 		int32 AL = FCString::Strlen(A.GetName());
 		int32 BL = FCString::Strlen(B.GetName());

@@ -4,7 +4,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Runtime.InteropServices.Marshalling;
 using System.Threading;
 using EpicGames.Core;
 using Microsoft.Extensions.Logging;
@@ -162,9 +161,9 @@ namespace UnrealBuildTool
 		bool bCanExecuteInUBACrossArchitecture { get; }
 
 		/// <summary>
-		/// True if this action is using the GCC compiler.  Some build systems may be able to optimize for this case.
+		/// True if this action is using the Clang compiler.  Some build systems may be able to optimize for this case.
 		/// </summary>
-		bool bIsGCCCompiler { get; }
+		bool bIsClangCompiler { get; }
 
 		/// <summary>
 		/// True if the action executor should delete output files on an error.
@@ -242,21 +241,21 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Every file this action depends on.  These files need to exist and be up to date in order for this action to even be considered
 		/// </summary>
-		public SortedSet<FileItem> PrerequisiteItems { get; set; } = new();
+		public SortedSet<FileItem> PrerequisiteItems { get; set; } = [];
 
 		/// <summary>
 		/// The files that this action produces after completing
 		/// </summary>
-		public SortedSet<FileItem> ProducedItems { get; set; } = new();
+		public SortedSet<FileItem> ProducedItems { get; set; } = [];
 
 		/// <summary>
 		/// Items that should be deleted before running this action
 		/// </summary>
-		public SortedSet<FileItem> DeleteItems { get; set; } = new();
+		public SortedSet<FileItem> DeleteItems { get; set; } = [];
 
 		/// <summary>
 		/// Root paths for this action (generally engine root project root, toolchain root, sdk root)
-        /// Order needs to be mainted, so a list is used
+        /// Order needs to be maintained, so a list is used
 		/// </summary>
 		public CppRootPaths RootPaths { get; set; } = new();
 
@@ -311,7 +310,7 @@ namespace UnrealBuildTool
 		public bool bCanExecuteRemotelyWithXGE { get; set; } = true;
 
 		/// <summary>
-		/// True if this action can be executed in box
+		/// True if this action can be executed in uba
 		/// </summary>
 		public bool bCanExecuteInUBA { get; set; } = true;
 
@@ -321,9 +320,9 @@ namespace UnrealBuildTool
 		public bool bCanExecuteInUBACrossArchitecture { get; set; } = true;
 
 		/// <summary>
-		/// True if this action is using the GCC compiler.  Some build systems may be able to optimize for this case.
+		/// True if this action is using the Clang compiler.  Some build systems may be able to optimize for this case.
 		/// </summary>
-		public bool bIsGCCCompiler { get; set; } = false;
+		public bool bIsClangCompiler { get; set; } = false;
 
 		/// <summary>
 		/// True if the action executor should delete output files on an error.
@@ -382,9 +381,9 @@ namespace UnrealBuildTool
 		{
 			ActionType = InOther.ActionType;
 			ArtifactMode = InOther.ArtifactMode;
-			PrerequisiteItems = new(InOther.PrerequisiteItems);
-			ProducedItems = new(InOther.ProducedItems);
-			DeleteItems = new(InOther.DeleteItems);
+			PrerequisiteItems = [.. InOther.PrerequisiteItems];
+			ProducedItems = [.. InOther.ProducedItems];
+			DeleteItems = [.. InOther.DeleteItems];
 			RootPaths = new(InOther.RootPaths);
 			DependencyListFile = InOther.DependencyListFile;
 			WorkingDirectory = InOther.WorkingDirectory;
@@ -398,7 +397,7 @@ namespace UnrealBuildTool
 			bCanExecuteRemotelyWithXGE = InOther.bCanExecuteRemotelyWithXGE;
 			bCanExecuteInUBA = InOther.bCanExecuteInUBA;
 			bCanExecuteInUBACrossArchitecture = InOther.bCanExecuteInUBACrossArchitecture;
-			bIsGCCCompiler = InOther.bIsGCCCompiler;
+			bIsClangCompiler = InOther.bIsClangCompiler;
 			bDeleteProducedItemsOnError = InOther.bDeleteProducedItemsOnError;
 			bForceWarningsAsError = InOther.bForceWarningsAsError;
 			bShouldOutputStatusDescription = InOther.bShouldOutputStatusDescription;
@@ -425,7 +424,7 @@ namespace UnrealBuildTool
 			bCanExecuteRemotelyWithXGE = Reader.ReadBool();
 			bCanExecuteInUBA = Reader.ReadBool();
 			bCanExecuteInUBACrossArchitecture = Reader.ReadBool();
-			bIsGCCCompiler = Reader.ReadBool();
+			bIsClangCompiler = Reader.ReadBool();
 			bDeleteProducedItemsOnError = Reader.ReadBool();
 			bForceWarningsAsError = Reader.ReadBool();
 			bShouldOutputStatusDescription = Reader.ReadBool();
@@ -460,7 +459,7 @@ namespace UnrealBuildTool
 			Writer.WriteBool(bCanExecuteRemotelyWithXGE);
 			Writer.WriteBool(bCanExecuteInUBA);
 			Writer.WriteBool(bCanExecuteInUBACrossArchitecture);
-			Writer.WriteBool(bIsGCCCompiler);
+			Writer.WriteBool(bIsClangCompiler);
 			Writer.WriteBool(bDeleteProducedItemsOnError);
 			Writer.WriteBool(bForceWarningsAsError);
 			Writer.WriteBool(bShouldOutputStatusDescription);
@@ -483,7 +482,7 @@ namespace UnrealBuildTool
 		/// <param name="Object">The object to parse</param>
 		public static Action ImportJson(JsonObject Object)
 		{
-			Action Action = new Action(Object.GetEnumField<ActionType>("Type"));
+			Action Action = new(Object.GetEnumField<ActionType>("Type"));
 
 			if (Object.TryGetEnumField("ArtifactMode", out ArtifactMode ArtifactMode))
 			{
@@ -545,9 +544,9 @@ namespace UnrealBuildTool
 				Action.bCanExecuteInUBACrossArchitecture = bCanExecuteInUBACrossArchitecture;
 			}
 
-			if (Object.TryGetBoolField("bIsGCCCompiler", out bool bIsGCCCompiler))
+			if (Object.TryGetBoolField("bIsClangCompiler", out bool bIsClangCompiler))
 			{
-				Action.bIsGCCCompiler = bIsGCCCompiler;
+				Action.bIsClangCompiler = bIsClangCompiler;
 			}
 
 			if (Object.TryGetBoolField("bDeleteProducedItemsOnError", out bool bDeleteProducedItemsOnError))
@@ -672,7 +671,7 @@ namespace UnrealBuildTool
 			Writer.WriteValue("bCanExecuteRemotelyWithXGE", Action.bCanExecuteRemotelyWithXGE);
 			Writer.WriteValue("bCanExecuteInUBA", Action.bCanExecuteInUBA);
 			Writer.WriteValue("bCanExecuteInUBACrossArchitecture", Action.bCanExecuteInUBACrossArchitecture);
-			Writer.WriteValue("bIsGCCCompiler", Action.bIsGCCCompiler);
+			Writer.WriteValue("bIsClangCompiler", Action.bIsClangCompiler);
 			Writer.WriteValue("bDeleteProducedItemsOnError", Action.bDeleteProducedItemsOnError);
 			Writer.WriteValue("bForceWarningsAsError", Action.bForceWarningsAsError);			
 			Writer.WriteValue("bShouldOutputStatusDescription", Action.bShouldOutputStatusDescription);
@@ -713,15 +712,13 @@ namespace UnrealBuildTool
 		}
 
 		/// <summary>
-		/// Determine if this Action ignores output conficts.
+		/// Determine if this Action ignores output conflicts.
 		/// </summary>
 		/// <param name="Action"> The Action to check</param>
 		/// <returns>True if conflicts are ignored, else false.</returns>
-		public static bool IgnoreConflicts(this IExternalAction Action)
-		{
-			return Action.ActionType == ActionType.WriteMetadata ||
-				Action.ActionType == ActionType.CreateAppBundle;
-		}
+		public static bool IgnoreConflicts(this IExternalAction Action) =>
+			Action.ActionType == ActionType.WriteMetadata ||
+			Action.ActionType == ActionType.CreateAppBundle;
 	}
 
 	/// <summary>
@@ -730,16 +727,10 @@ namespace UnrealBuildTool
 	class DefaultActionSerializer : ActionSerializerBase<Action>
 	{
 		/// <inheritdoc/>
-		public override Action Read(BinaryArchiveReader Reader)
-		{
-			return new Action(Reader);
-		}
+		public override Action Read(BinaryArchiveReader Reader) => new Action(Reader);
 
 		/// <inheritdoc/>
-		public override void Write(BinaryArchiveWriter Writer, Action Action)
-		{
-			Action.Write(Writer);
-		}
+		public override void Write(BinaryArchiveWriter Writer, Action Action) => Action.Write(Writer);
 	}
 
 	/// <summary>
@@ -782,7 +773,7 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// If set, will be output whenever the group differs to the last executed action. Set when executing multiple targets at once.
 		/// </summary>
-		public SortedSet<string> GroupNames = new SortedSet<string>();
+		public SortedSet<string> GroupNames = [];
 
 		#region Wrapper implementation of IAction
 
@@ -804,7 +795,7 @@ namespace UnrealBuildTool
 		public bool bCanExecuteRemotelyWithXGE => Inner.bCanExecuteRemotelyWithXGE;
 		public bool bCanExecuteInUBA => Inner.bCanExecuteInUBA;
 		public bool bCanExecuteInUBACrossArchitecture => Inner.bCanExecuteInUBACrossArchitecture;
-		public bool bIsGCCCompiler => Inner.bIsGCCCompiler;
+		public bool bIsClangCompiler => Inner.bIsClangCompiler;
 		public bool bDeleteProducedItemsOnError => Inner.bDeleteProducedItemsOnError;
 		public bool bForceWarningsAsError => Inner.bForceWarningsAsError;
 		public bool bShouldOutputStatusDescription => Inner.bShouldOutputStatusDescription;

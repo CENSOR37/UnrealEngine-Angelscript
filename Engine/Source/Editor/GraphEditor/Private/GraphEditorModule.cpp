@@ -72,7 +72,9 @@ TSharedRef<SGraphEditor> FGraphEditorModule::PRIVATE_MakeGraphEditor(
 	TAttribute<int32> FocusedDiffResult,
 	FSimpleDelegate InOnNavigateHistoryBack,
 	FSimpleDelegate InOnNavigateHistoryForward,
-	TAttribute<bool> ShowGraphStateOverlay)
+	TAttribute<bool> ShowGraphStateOverlay,
+	TAttribute<bool> AllowConnectionSlicing,
+	FOnGraphEditorTickDelegate InOnTickDelegate)
 {
 	return
 		SNew(SGraphEditorImpl)
@@ -88,7 +90,9 @@ TSharedRef<SGraphEditor> FGraphEditorModule::PRIVATE_MakeGraphEditor(
 		.FocusedDiffResult(FocusedDiffResult)
 		.OnNavigateHistoryBack(InOnNavigateHistoryBack)
 		.OnNavigateHistoryForward(InOnNavigateHistoryForward)
-		.ShowGraphStateOverlay(ShowGraphStateOverlay);
+		.OnTick(InOnTickDelegate)
+		.ShowGraphStateOverlay(ShowGraphStateOverlay)
+		.AllowConnectionSlicing(AllowConnectionSlicing);
 }
 
 /////////////////////////////////////////////////////

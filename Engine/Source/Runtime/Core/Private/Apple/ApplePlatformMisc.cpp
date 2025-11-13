@@ -99,6 +99,11 @@ const TCHAR* FApplePlatformMisc::GetSystemErrorMessage(TCHAR* OutBuffer, int32 B
 	return OutBuffer;
 }
 
+uint32 FApplePlatformMisc::GetLastError()
+{
+	return (uint32)errno;
+}
+
 FString FApplePlatformMisc::GetDefaultLocale()
 {
 	CFLocaleRef Locale = CFLocaleCopyCurrent();
@@ -354,6 +359,20 @@ bool FApplePlatformMisc::IsOSAtLeastVersion(const uint32 MacOSVersion[3], const 
 		}
 	}
 	return true;
+}
+
+void FApplePlatformMisc::SetEnvironmentVar(const TCHAR* InVariableName, const TCHAR* Value)
+{
+	FString VariableName = InVariableName;
+	VariableName.ReplaceInline(TEXT("-"), TEXT("_"));
+	if (Value == NULL || Value[0] == TEXT('\0'))
+	{
+		unsetenv(TCHAR_TO_ANSI(*VariableName));
+	}
+	else
+	{
+		setenv(TCHAR_TO_ANSI(*VariableName), TCHAR_TO_ANSI(Value), 1);
+	}
 }
 
 #if APPLE_PROFILING_ENABLED

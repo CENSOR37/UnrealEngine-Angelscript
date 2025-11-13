@@ -10,7 +10,7 @@
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SButton.h"
 #include "ModularRigController.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "ControlRigEditorStyle.h"
 #include "ControlRigElementDetails.h"
 #include "Graph/ControlRigGraph.h"
@@ -164,6 +164,8 @@ void FRigModuleInstanceDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBui
 		return;
 	}
 
+	TWeakPtr<FRigModuleInstanceDetails> WeakThisPtr = SharedThis(this);
+
 	TArray<FName> OriginalCategoryNames;
 	DetailBuilder.GetCategoryNames(OriginalCategoryNames);
 
@@ -206,7 +208,35 @@ void FRigModuleInstanceDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBui
 			.Text(this, &FRigModuleInstanceDetails::GetRigClassPath)
 		];
 
-		TWeakPtr<FRigModuleInstanceDetails> WeakThisPtr = SharedThis(this);
+		GeneralCategory.AddCustomRow(FText::FromString(TEXT("Construction Start Spawn Index")), true /* advanced */)
+		.NameContent()
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(TEXT("Construction Start Index")))
+			.Font(IDetailLayoutBuilder::GetDetailFont())
+			.ToolTipText(LOCTEXT("ConstructionStartSpawnIndexToolTip", "The construction spawn index up to which the module can read from,\nconnectors can connect to. This represents any elements that spawned\nduring construction prior to this module."))
+		]
+		.ValueContent()
+		[
+			SNew(STextBlock)
+			.Text(this, &FRigModuleInstanceDetails::GetConstructionStartSpawnIndex)
+			.Font(IDetailLayoutBuilder::GetDetailFont())
+		];
+
+		GeneralCategory.AddCustomRow(FText::FromString(TEXT("Post-Construction Start Spawn Index")), true /* advanced */)
+		.NameContent()
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(TEXT("Post-Construction Start Index")))
+			.Font(IDetailLayoutBuilder::GetDetailFont())
+			.ToolTipText(LOCTEXT("PostConstructionStartSpawnIndexToolTip", "The post construction spawn index up to which the module can read from,\nconnectors can connect to. This represents any elements that spawned\nduring construction of any module - as well as during\npost-construction prior to this module."))
+		]
+		.ValueContent()
+		[
+			SNew(STextBlock)
+			.Text(this, &FRigModuleInstanceDetails::GetPostConstructionStartSpawnIndex)
+			.Font(IDetailLayoutBuilder::GetDetailFont())
+		];
 
 		GeneralCategory.AddCustomRow(FText::FromString(TEXT("Variant Tags")))
 		.NameContent()
@@ -346,9 +376,19 @@ void FRigModuleInstanceDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBui
 				bool bIsArrayConnector = IsArrayConnector[ConnectorIndex].Get(false);
 
 				FRigTreeDelegates RigTreeDelegates;
-				RigTreeDelegates.OnGetHierarchy = FOnGetRigTreeHierarchy::CreateLambda([this]()
+				RigTreeDelegates.OnGetHierarchy = FOnGetRigTreeHierarchy::CreateLambda([WeakThisPtr]() -> const URigHierarchy*
 				{
-					return PerModuleInfos[0].GetModularRig()->GetHierarchy();
+					if (TSharedPtr<FRigModuleInstanceDetails> StrongThis = WeakThisPtr.Pin())
+					{
+						if (!StrongThis->PerModuleInfos.IsEmpty())
+						{
+							if (UModularRig* ModularRig = StrongThis->PerModuleInfos[0].GetModularRig())
+							{
+								return ModularRig->GetHierarchy();
+							}
+						}
+					}
+					return nullptr;
 				});
 
 				static const FSlateBrush* PrimaryBrush = FControlRigEditorStyle::Get().GetBrush("ControlRig.ConnectorPrimary");
@@ -918,9 +958,22 @@ void FRigModuleInstanceDetails::OnConfigValueChanged(const FPropertyChangedEvent
 		return;
 	}
 
-	FString PropertyPathString;
+	FStringBuilderBase PathBuilder;
+
+	auto AppendProperty = [&PathBuilder](const FProperty* Property, int32 InArrayIndex)
 	{
-		TSharedRef< FPropertyPath > PropertyPath = FPropertyPath::CreateEmpty();
+		if (PathBuilder.Len() > 0)
+		{
+			PathBuilder.Append(TEXT("->"));
+		}
+		PathBuilder.Append(Property->GetFName().ToString());
+		if (InArrayIndex >= 0)
+		{
+			PathBuilder.Appendf(TEXT("[%d]"), InArrayIndex);
+		}
+	};
+
+	{
 		FProperty* Property = InPropertyChangedEvent.Property;
 		if(!ensure(Property))
 		{
@@ -938,7 +991,7 @@ void FRigModuleInstanceDetails::OnConfigValueChanged(const FPropertyChangedEvent
 			// the property names in the array are provided in reverse order
 			for(int32 Index = PropertyNames.Num() - 1; Index >= 0; Index--)
 			{
-				if(!PropertyPath->IsValid())
+				if(PathBuilder.Len() == 0)
 				{
 					ensure(InPropertyChangedEvent.GetNumObjectsBeingEdited() > 0);
 					Property = FControlRigOverrideValue::FindProperty(InPropertyChangedEvent.GetObjectBeingEdited(0)->GetClass(), PropertyNames[Index]);
@@ -966,27 +1019,17 @@ void FRigModuleInstanceDetails::OnConfigValueChanged(const FPropertyChangedEvent
 						return;
 					}
 				}
-				
-				PropertyPath->AddProperty(
-					{
-						TWeakFieldPtr<FProperty>(Property),
-						InPropertyChangedEvent.GetArrayIndex(PropertyNames[Index])
-					}
-				);
+
+				AppendProperty(Property, PropertyNameStack.FindChecked(PropertyNames[Index]));
 			}
 		}
 		else
 		{
-			PropertyPath->AddProperty(
-				{
-					TWeakFieldPtr<FProperty>(InPropertyChangedEvent.MemberProperty),
-					InPropertyChangedEvent.GetArrayIndex(InPropertyChangedEvent.GetMemberPropertyName().ToString())
-				}
-			);
+			AppendProperty(InPropertyChangedEvent.MemberProperty, InPropertyChangedEvent.GetArrayIndex(InPropertyChangedEvent.GetMemberPropertyName().ToString()));
 		}
-
-		PropertyPathString = PropertyPath->ToString();
 	}
+
+	FString PropertyPathString = PathBuilder.ToString();
 	
 	// we need to shorten the path if we already have data on something above this.
 	bool bFoundValueWithShorterPath = true;
@@ -1069,6 +1112,34 @@ bool FRigModuleInstanceDetails::OnConnectorTargetChanged(TArray<FRigElementKey> 
 		}
 	}
 	return bResult;
+}
+
+FText FRigModuleInstanceDetails::GetConstructionStartSpawnIndex() const
+{
+	if(PerModuleInfos.Num() > 1)
+	{
+		return ControlRigModuleDetailsMultipleValues;
+	}
+	if(PerModuleInfos[0].GetModule()->ConstructionSpawnStartIndex == INDEX_NONE)
+	{
+		static const FText ConstructionWasNeverRun = LOCTEXT("ConstructionNeverRun", "Construction was never run.");
+		return ConstructionWasNeverRun;
+	}
+	return FText::FromString(FString::FromInt(PerModuleInfos[0].GetModule()->ConstructionSpawnStartIndex));
+}
+
+FText FRigModuleInstanceDetails::GetPostConstructionStartSpawnIndex() const
+{
+	if(PerModuleInfos.Num() > 1)
+	{
+		return ControlRigModuleDetailsMultipleValues;
+	}
+	if(PerModuleInfos[0].GetModule()->PostConstructionSpawnStartIndex == INDEX_NONE)
+	{
+		static const FText PostConstructionWasNeverRun = LOCTEXT("PostConstructionNeverRun", "Post-Construction was never run.");
+		return PostConstructionWasNeverRun;
+	}
+	return FText::FromString(FString::FromInt(PerModuleInfos[0].GetModule()->PostConstructionSpawnStartIndex));
 }
 
 const FRigModuleInstanceDetails::FPerModuleInfo& FRigModuleInstanceDetails::FindModule(const FName& InModuleName) const

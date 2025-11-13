@@ -9,12 +9,15 @@
 #include "Toolkits/AssetEditorToolkit.h"
 #include "NiagaraTypes.h"
 #include "INiagaraCompiler.h"
+#include "MediaPlayer.h"
+#include "MediaTexture.h"
 #include "NiagaraCompilationTypes.h"
 #include "NiagaraPerfBaseline.h"
 #include "NiagaraDebuggerCommon.h"
 #include "NiagaraRendererProperties.h"
 #include "Customizations/NiagaraDataInterfaceSimCacheVisualizer.h"
 #include "Customizations/NiagaraStackObjectPropertyCustomization.h"
+#include "Brushes/SlateImageBrush.h"
 #include "NiagaraEditorModule.generated.h"
 
 class UNiagaraStackObject;
@@ -24,6 +27,10 @@ namespace UE::Niagara::Wizard
 	class FModuleWizardGenerator;
 }
 
+class FCurveEditor;
+struct FCurveEditorTreeItemID;
+class SCurveEditorTree;
+struct FRichCurve;
 class FNiagaraRecentAndFavoritesManager;
 class IAssetTools;
 class IAssetTypeActions;
@@ -74,7 +81,6 @@ extern NIAGARAEDITOR_API int32 GbShowNiagaraDeveloperWindows;
 extern NIAGARAEDITOR_API int32 GbPreloadSelectablePluginAssetsOnDemand;
 extern NIAGARAEDITOR_API int32 GbEnableExperimentalInlineDynamicInputs;
 extern NIAGARAEDITOR_API int32 GbEnableCustomInlineDynamicInputFormats;
-extern NIAGARAEDITOR_API int32 GbEnableTraversalCache;
 
 /* Defines methods for allowing external modules to supply widgets to the core editor module. */
 class INiagaraEditorWidgetProvider
@@ -86,6 +92,9 @@ public:
 
 	virtual TSharedRef<SWidget> CreateScriptScratchPadManager(UNiagaraScratchPadViewModel& ScriptScratchPadViewModel) const = 0;
 	virtual TSharedRef<SWidget> CreateCurveOverview(TSharedRef<FNiagaraSystemViewModel> SystemViewModel) const = 0;
+	virtual TSharedRef<SWidget> CreateCurveKeySelector(TSharedPtr<FCurveEditor> InCurveEditor, const TArray<FCurveEditorTreeItemID>& InCurveTreeItemIds, TSharedPtr<SCurveEditorTree> InCurveEditorTree) const = 0;
+	virtual TSharedRef<SWidget> CreateCurveThumbnail(const FRichCurve& Curve) const = 0;
+
 	virtual FLinearColor GetColorForExecutionCategory(FName ExecutionCategory) const = 0;
 };
 
@@ -157,7 +166,7 @@ private:
 	TMap<UClass*, TSharedPtr<FNiagaraStackObjectPropertyCustomization>> Customizations;
 };
 
-FORCEINLINE uint32 GetTypeHash(const FReservedParameter& ReservedParameter) { return GetTypeHash(ReservedParameter.GetParameter().GetName()); };
+inline uint32 GetTypeHash(const FReservedParameter& ReservedParameter) { return GetTypeHash(ReservedParameter.GetParameter().GetName()); };
 
 /** Niagara Editor module */
 class FNiagaraEditorModule : public IModuleInterface,
@@ -214,6 +223,8 @@ public:
 	/** Register/unregister niagara editor settings. */
 	void RegisterSettings();
 	void UnregisterSettings();
+
+	void InitializeTaggedAssetBrowserDetails();
 	
 	/** Gets Niagara editor type utilities for a specific type if there are any registered. */
 	TSharedPtr<INiagaraEditorTypeUtilities, ESPMode::ThreadSafe> NIAGARAEDITOR_API GetTypeUtilities(const FNiagaraTypeDefinition& Type);
@@ -277,7 +288,7 @@ public:
 		EnqueueObjectForDeferredDestructionInternal(ObjectInContainer);
 	}
 
-	FORCEINLINE INiagaraStackObjectIssueGenerator* FindStackObjectIssueGenerator(FName StructName)
+	inline INiagaraStackObjectIssueGenerator* FindStackObjectIssueGenerator(FName StructName)
 	{
 		if (INiagaraStackObjectIssueGenerator** FoundGenerator = StackIssueGenerators.Find(StructName))
 		{
@@ -313,7 +324,17 @@ public:
 
 	UE::Niagara::TraversalCache::FTraversalCache& GetParameterTraversalCache() { return *TraversalCache.Get(); }
 
+	struct FMoviePreviewObjects
+	{
+		TStrongObjectPtr<UMediaPlayer> MediaPlayer;
+		TStrongObjectPtr<UMediaTexture> MediaTexture;
+		FSlateImageBrush* ImageBrush = nullptr;
+	};
+	
+	const FMoviePreviewObjects& FindOrAddMoviePreviewObjects(const FAssetData& AssetData);
 private:
+	TMap<FAssetData, FMoviePreviewObjects> MoviePreviewObjects;
+	
 	class FDeferredDestructionContainerBase
 	{
 	public:
@@ -347,7 +368,12 @@ private:
 		{
 			const FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
 			TArray<FAssetData> AssetData;
-			AssetRegistryModule.GetRegistry().GetAssetsByClass(AssetType::StaticClass()->GetClassPathName(), AssetData);
+
+			FARFilter Filter;
+			Filter.ClassPaths.Add(AssetType::StaticClass()->GetClassPathName());
+			Filter.bRecursiveClasses = false;
+			Filter.bIncludeOnlyOnDiskAssets = IsRunningCookCommandlet();	// Enumerate disk-only assets during cook to ensure deterministic results
+			AssetRegistryModule.GetRegistry().GetAssets(Filter, AssetData);
 
 			FAssetToolsModule& AssetToolsModule = FModuleManager::Get().LoadModuleChecked<FAssetToolsModule>("AssetTools");
 			CachedAssets.Reset(AssetData.Num());
@@ -433,6 +459,14 @@ private:
 	
 	void OnAssetsPreDelete(const TArray<UObject*>& Objects);
 
+	void OnModulesChanged(FName Module, EModuleChangeReason Reason);
+
+	void RegisterDynamicCustomizations();
+	
+	void RegisterMenuExtensions();
+	
+	void RegisterMenuExtension_MigrateToUserAssetTags();
+
 private:
 	TSharedPtr<FExtensibilityManager> MenuExtensibilityManager;
 	TSharedPtr<FExtensibilityManager> ToolBarExtensibilityManager;
@@ -476,6 +510,8 @@ private:
 	FDelegateHandle OnAssetsPreDeleteHandle;
 
 	FDelegateHandle DefaultTrackHandle;
+
+	FDelegateHandle OnModulesChangedHandle;
 	
 	TObjectPtr<USequencerSettings> SequencerSettings;
 
@@ -560,4 +596,7 @@ private:
 	UPackage* TempPackage = nullptr;
 
 	TSharedPtr<UE::Niagara::TraversalCache::FTraversalCache> TraversalCache;
+
+	//Set of dynamic structs we have done registrations for 
+	TSet<FName> RegisteredDynamicStructs;
 };

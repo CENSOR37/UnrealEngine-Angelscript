@@ -40,7 +40,22 @@ namespace UE::GameInput
 
 		return RacingWheelButtonMap;
 	}
-};
+}; // namespace UE::GameInput
+
+namespace GameInputDevicePreProcessorCVars
+{
+	bool bEnableTouchPressureCorrection = false;
+	FAutoConsoleVariableRef CVarEnableTouchPressureCorrection(
+		TEXT("GameInputDeviceProcessor.EnableTouchPressureCorrection"),
+		bEnableTouchPressureCorrection,
+		TEXT("This enables overriding touch input pressure in case the readings received by the touch input device preprocessor is considered too small."));
+
+	float TouchPressureCorrectionValue = 1.f;
+	FAutoConsoleVariableRef CVarTouchPressureCorrectionValue(
+		TEXT("GameInputDeviceProcessor.TouchPressureCorrectionValue"),
+		TouchPressureCorrectionValue,
+		TEXT("Touch pressure value to be used in case the touch input device preprocessor receives a reading that is considered to be too small"));
+}; // namespace GameInputDevicePreProcessorCVars
 
 ////////////////////////////////////////////////////////
 // IGameInputDeviceProcessor
@@ -56,11 +71,7 @@ IGameInputDeviceProcessor::IGameInputDeviceProcessor()
 
 const GameInputDeviceInfo* IGameInputDeviceProcessor::FGameInputEventParams::GetDeviceInfo() const
 {
-	if (Device)
-	{
-		return Device->GetDeviceInfo();
-	}
-	return nullptr;
+	return UE::GameInput::GetDeviceInfo(Device);
 }
 
 bool IGameInputDeviceProcessor::PostProcessInput(const FGameInputEventParams& Params)
@@ -1307,6 +1318,8 @@ GameInputKind FGameInputMouseDeviceProcessor::GetSupportedReadingKind() const
 ////////////////////////////////////////////////////////
 // FGameInputTouchDeviceProcessor
 
+#if UE_GAMEINPUT_SUPPORTS_TOUCH
+
 bool FGameInputTouchDeviceProcessor::ProcessInput(const FGameInputEventParams& Params)
 {
 	// read the new touch events
@@ -1367,9 +1380,13 @@ bool FGameInputTouchDeviceProcessor::ProcessInput(const FGameInputEventParams& P
 		// need to scale by resolution
 		FVector2D NewPosition = FVector2D(InputTouch.positionX * (float)MaxTouchX, InputTouch.positionY * (float)MaxTouchY).RoundToVector();
 
+		// reading may fail to have a proper nonzero touch pressure, so we correct it
+		const bool bShouldCorrectTouchPressure = GameInputDevicePreProcessorCVars::bEnableTouchPressureCorrection && FMath::Abs(InputTouch.pressure) < GameInputDevicePreProcessorCVars::TouchPressureCorrectionValue;
+		const float NewTouchPressure = bShouldCorrectTouchPressure ? GameInputDevicePreProcessorCVars::TouchPressureCorrectionValue : InputTouch.pressure;
+
 		if (TouchState.TouchId == INDEX_NONE)
 		{
-			Params.MessageHandler->OnTouchStarted(nullptr, NewPosition, InputTouch.pressure, Index, Params.PlatformUserId, Params.InputDeviceId);
+			Params.MessageHandler->OnTouchStarted(nullptr, NewPosition, NewTouchPressure, Index, Params.PlatformUserId, Params.InputDeviceId);
 			TouchState.TouchId = InputTouch.touchId;
 			ActiveTouchPoints++;
 		}
@@ -1377,21 +1394,21 @@ bool FGameInputTouchDeviceProcessor::ProcessInput(const FGameInputEventParams& P
 		{
 			if (!TouchState.bHasMoved)
 			{
-				Params.MessageHandler->OnTouchFirstMove(NewPosition, InputTouch.pressure, Index, Params.PlatformUserId, Params.InputDeviceId);
+				Params.MessageHandler->OnTouchFirstMove(NewPosition, NewTouchPressure, Index, Params.PlatformUserId, Params.InputDeviceId);
 				TouchState.bHasMoved = true;
 			}
 			else
 			{
-				Params.MessageHandler->OnTouchMoved(NewPosition, InputTouch.pressure, Index, Params.PlatformUserId, Params.InputDeviceId);
+				Params.MessageHandler->OnTouchMoved(NewPosition, NewTouchPressure, Index, Params.PlatformUserId, Params.InputDeviceId);
 			}
 		}
 
-		if (TouchState.Pressure != InputTouch.pressure)
+		if (TouchState.Pressure != NewTouchPressure)
 		{
-			Params.MessageHandler->OnTouchForceChanged(NewPosition, InputTouch.pressure, Index, Params.PlatformUserId, Params.InputDeviceId);
+			Params.MessageHandler->OnTouchForceChanged(NewPosition, NewTouchPressure, Index, Params.PlatformUserId, Params.InputDeviceId);
 		}
 
-		TouchState.Pressure = InputTouch.pressure;
+		TouchState.Pressure = NewTouchPressure;
 		TouchState.Position = NewPosition;
 		TouchState.bIsActive = true;
 	}
@@ -1422,6 +1439,10 @@ GameInputKind FGameInputTouchDeviceProcessor::GetSupportedReadingKind() const
 {
 	return GameInputKindTouch;
 }
+
+#endif	// #if UE_GAMEINPUT_SUPPORTS_TOUCH
+
+#if UE_GAMEINPUT_SUPPORTS_RAW
 
 constexpr float FGameInputRawDeviceProcessor::RawValueToFloatTrigger(const uint8 RawValue) const
 {
@@ -1816,6 +1837,8 @@ GameInputKind FGameInputRawDeviceProcessor::GetSupportedReadingKind() const
 {
 	return GameInputKindRawDeviceReport;
 }
+
+#endif	// UE_GAMEINPUT_SUPPORTS_RAW
 
 ///////////////////////////////////////////////////////////////////////////////////////
 // FGameInputRacingWheelProcessor

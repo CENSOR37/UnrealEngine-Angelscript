@@ -54,7 +54,7 @@ public:
 
 protected:
 
-	virtual TSharedPtr<FPixelCaptureCapturer> CreateCapturer(int32 FinalFormat, float FinalScale) override;
+	virtual TSharedPtr<FPixelCaptureCapturer> CreateCapturer(int32 FinalFormat, FIntPoint Resolution) override;
 	void StartActiveViewportCapture();
 	void LateStartActiveViewportCapture();
 
@@ -63,7 +63,6 @@ private:
 	void OnCaptureActiveViewportStateChanged();
 
 private:
-	UPROPERTY(Transient)
 	TObjectPtr<UPixelStreamingMediaIOCapture> MediaCapture = nullptr;
 
 	TOptional<FDelegateHandle> OnFrameEndDelegateHandle;

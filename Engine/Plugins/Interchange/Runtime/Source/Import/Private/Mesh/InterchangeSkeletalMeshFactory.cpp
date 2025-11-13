@@ -9,6 +9,7 @@
 #include "ClothingAsset.h"
 #include "Components.h"
 #include "CoreGlobals.h"
+#include "Engine/NaniteAssemblyData.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkeletalMeshSocket.h"
 #include "Engine/SkinnedAssetAsyncCompileUtils.h"
@@ -24,6 +25,7 @@
 #include "InterchangeMeshDefinitions.h"
 #include "InterchangeMeshNode.h"
 #include "InterchangeMeshUtilities.h"
+#include "InterchangeSceneComponentNodes.h"
 #include "InterchangeSceneNode.h"
 #include "InterchangeSkeletalMeshLodDataNode.h"
 #include "InterchangeSkeletalMeshFactoryNode.h"
@@ -64,7 +66,10 @@
 #endif //WITH_EDITORONLY_DATA
 
 FScopedSkeletalMeshReimportUtility::FScopedSkeletalMeshReimportUtility(USkeletalMesh* InSkeletalMesh)
+	: FSkinnedMeshComponentRecreateRenderStateContext(InSkeletalMesh)
 {
+	InSkeletalMesh->ReleaseResources();
+
 #if WITH_EDITOR
 	// Scope PostEditChange before locking the skeletal mesh's properties
 	ScopedPostEditChange = MakeUnique<FScopedSkeletalMeshPostEditChange>(InSkeletalMesh);
@@ -72,7 +77,6 @@ FScopedSkeletalMeshReimportUtility::FScopedSkeletalMeshReimportUtility(USkeletal
 	LockPropertiesEvent = InSkeletalMesh->LockPropertiesUntil();
 #endif
 }
-
 FScopedSkeletalMeshReimportUtility::~FScopedSkeletalMeshReimportUtility()
 {
 #if WITH_EDITOR
@@ -81,6 +85,7 @@ FScopedSkeletalMeshReimportUtility::~FScopedSkeletalMeshReimportUtility()
 	{
 		LockPropertiesEvent->Trigger();
 	}
+	LockPropertiesEvent = nullptr;
 	// Now apply PostEditChange to update skeletal mesh's resources
 	ScopedPostEditChange.Reset();
 #endif
@@ -247,6 +252,11 @@ namespace UE
 				FSkeletalMeshAttributes Attributes(MeshDescription);
 				TVertexAttributesRef<FVector3f> VertexPositions = Attributes.GetVertexPositions();
 				FSkinWeightsVertexAttributesRef VertexSkinWeights = Attributes.GetVertexSkinWeights();
+				TVertexInstanceAttributesRef<FVector3f> VertexInstanceNormals = Attributes.GetVertexInstanceNormals();
+				TVertexInstanceAttributesRef<FVector3f> VertexInstanceTangents = Attributes.GetVertexInstanceTangents();
+				TVertexInstanceAttributesRef<float> VertexInstanceBinormalSigns = Attributes.GetVertexInstanceBinormalSigns();
+				TVertexInstanceAttributesConstRef<FVertexID> VertexInstanceVertexIndices = Attributes.GetVertexInstanceVertexIndices();
+				
 
 				for (FVertexID VertexID : MeshDescription.Vertices().GetElementIDs())
 				{
@@ -310,14 +320,17 @@ namespace UE
 							JointBindPoseMatrix = JointBindPose.ToMatrixWithScale();
 						}
 					
-						FTransform JointT0;
-						if (!JointNode->GetCustomTimeZeroGlobalTransform(NodeContainer, FTransform::Identity, JointT0))
+						if (!JointNode->GetCustomGlobalMatrixForT0Rebinding(JointT0Matrix))
 						{
-							//If there is no time zero global transform we cannot set the bind pose to time zero.
-							//We must skip this joint.
-							continue;
+							FTransform JointT0;
+							if (!JointNode->GetCustomTimeZeroGlobalTransform(NodeContainer, FTransform::Identity, JointT0))
+							{
+								//If there is no time zero global transform we cannot set the bind pose to time zero.
+								//We must skip this joint.
+								continue;
+							}
+							JointT0Matrix = JointT0.ToMatrixWithScale();
 						}
-						JointT0Matrix = JointT0.ToMatrixWithScale();
 
 						if (!JointNode->GetGlobalBindPoseReferenceForMeshUID(MeshNode->GetUniqueID(), JointReferenceMatrix))
 						{
@@ -328,7 +341,6 @@ namespace UE
 						//We must add the geometric node transform
 						JointReferenceMatrix = GeometricMatrix * JointReferenceMatrix;
 					}
-					
 					FMatrix ReferenceMatrixRelativeToBindPose = JointReferenceMatrix * JointBindPoseMatrix.Inverse();
 					FMatrix jointTimeZeroRelativeToMeshNodeMatrix = JointT0Matrix * SceneNodeMatrixInverse;
 					//Compute the transform to apply to vertex to change the bind pose from the existing one to use time zero pose instead
@@ -364,22 +376,103 @@ namespace UE
 					}
 				}
 
-				for (FVertexID VertexID : MeshDescription.Vertices().GetElementIDs())
+				if (VertexInstanceNormals.IsValid())
 				{
-					const int32 VertexIndex = VertexID.GetValue();
-					const FVector lSrcVertex = FVector(DestinationVertexPositions[VertexIndex]);
-					FVector3f& lDstVertex = DestinationVertexPositions[VertexIndex];
-					double Weight = SkinWeights[VertexIndex];
-
-					// Deform the vertex if there was at least a link with an influence on the vertex,
-					if (!FMath::IsNearlyZero(Weight))
+					for (FVertexID VertexID : MeshDescription.Vertices().GetElementIDs())
 					{
-						//Apply skinning of all joints
-						lDstVertex = FVector4f(SkinDeformations[VertexIndex].TransformPosition(lSrcVertex));
-						//Normalized, in case the weight is different then 1
-						lDstVertex /= Weight;
-						//Set the new vertex position in the mesh description
-						VertexPositions[VertexID] = FVector3f(FVector4f(SceneNodeTransform.TransformFVector4(FVector(lDstVertex))));
+						const int32 VertexIndex = VertexID.GetValue();
+						const FVector lSrcVertex = FVector(DestinationVertexPositions[VertexIndex]);
+						FVector3f& lDstVertex = DestinationVertexPositions[VertexIndex];
+						double Weight = SkinWeights[VertexIndex];
+
+						// Deform the vertex if there was at least a link with an influence on the vertex,
+						if (!FMath::IsNearlyZero(Weight))
+						{
+							//Apply skinning of all joints
+							lDstVertex = FVector4f(SkinDeformations[VertexIndex].TransformPosition(lSrcVertex));
+							//Normalized, in case the weight is different then 1
+							lDstVertex /= Weight;
+							//Set the new vertex position in the mesh description
+							VertexPositions[VertexID] = FVector3f(FVector4f(SceneNodeTransform.TransformFVector4(FVector(lDstVertex))));
+
+							//Vertex Instance Normals:
+							TArrayView<const FVertexInstanceID> VertexInstanceIDs = MeshDescription.GetVertexVertexInstanceIDs(VertexID);
+							for (const FVertexInstanceID VertexInstanceID : VertexInstanceIDs)
+							{
+								FVector3f& Normal = VertexInstanceNormals[VertexInstanceID];
+								FVector3f OriginalNormal = Normal;
+
+								if (Normal.IsZero())
+								{
+									continue;
+								}
+
+								FVector NormalTransformed = SkinDeformations[VertexIndex].TransformVector(FVector(Normal));
+								NormalTransformed /= Weight;
+								Normal = FVector4f(SceneNodeTransform.TransformFVector4(NormalTransformed)).GetSafeNormal();
+
+								if (!VertexInstanceTangents.IsValid())
+								{
+									continue;
+								}
+
+								FVector3f& Tangent = VertexInstanceTangents[VertexInstanceID];
+								
+								if (Tangent.IsZero())
+								{
+									continue;
+								}
+
+								//Calculate transformed Tangent:
+								FVector3f OriginalTangent = Tangent;
+								FVector TangentTransformed = SkinDeformations[VertexIndex].TransformVector(FVector(Tangent));
+								TangentTransformed /= Weight;
+								Tangent = FVector4f(SceneNodeTransform.TransformFVector4(TangentTransformed)).GetSafeNormal();
+
+								if (!VertexInstanceBinormalSigns.IsValid())
+								{
+									continue;
+								}
+
+								float& BinormalSign = VertexInstanceBinormalSigns[VertexInstanceID];
+
+								//Calculate original binormal vector to correct handidness after transform applications:
+								FVector3f OriginalBinormal = FVector3f::CrossProduct(OriginalNormal, OriginalTangent) * BinormalSign;
+
+								//Calclate transformed binormal vector:
+								FVector BinormalTransformed = SkinDeformations[VertexIndex].TransformVector(FVector(OriginalBinormal));
+								BinormalTransformed /= Weight;
+								BinormalTransformed = SceneNodeTransform.TransformFVector4(BinormalTransformed).GetSafeNormal();
+
+								//Get Candidate Binormal from transformed Tangent and Normal:
+								FVector3f CandidateBinormal = FVector3f::CrossProduct(Normal, Tangent).GetSafeNormal();
+
+								//Get the handidness corrected:
+								// As in: Check if BinormalTransformed and the CandidateBinormal = (NormalTransformed x TangentTransformed) are aligned, if yes +1, if no -1.
+								BinormalSign = (FVector3f::DotProduct(CandidateBinormal, FVector3f(BinormalTransformed)) >= 0.0f) ? +1.0f : -1.0f;
+							}
+						}
+					}
+				}
+				else
+				{
+					for (FVertexID VertexID : MeshDescription.Vertices().GetElementIDs())
+					{
+						const int32 VertexIndex = VertexID.GetValue();
+						const FVector lSrcVertex = FVector(DestinationVertexPositions[VertexIndex]);
+						FVector3f& lDstVertex = DestinationVertexPositions[VertexIndex];
+						double Weight = SkinWeights[VertexIndex];
+
+						// Deform the vertex if there was at least a link with an influence on the vertex,
+						if (!FMath::IsNearlyZero(Weight))
+						{
+							//Apply skinning of all joints
+							lDstVertex = FVector4f(SkinDeformations[VertexIndex].TransformPosition(lSrcVertex));
+							//Normalized, in case the weight is different then 1
+							lDstVertex /= Weight;
+							//Set the new vertex position in the mesh description
+							VertexPositions[VertexID] = FVector3f(FVector4f(SceneNodeTransform.TransformFVector4(FVector(lDstVertex))));
+						}
 					}
 				}
 			}
@@ -412,6 +505,7 @@ namespace UE
 				{
 					AppendSettings.bMergeUVChannels[ChannelIdx] = true;
 				}
+				AppendSettings.bMergeObjectName = true;
 				
 				bool bKeepSectionsSeparate = false;
 				SkeletalMeshFactoryNode->GetCustomKeepSectionsSeparate(bKeepSectionsSeparate);
@@ -553,31 +647,70 @@ namespace UE
 						}
 					}
 					
-					//The Mesh node parent bake transform can be pass to the payload request or not, it depend on the count of instance and the scale of the transform.
-					const FInternalInstanceData & InstanceData = MeshInstancesDatas.FindChecked(MeshNodeContext.TranslatorPayloadKey.UniqueId);
-					AppendSettings.MeshTransform = InstanceData.ShouldFetchWithTransform() ? FTransform::Identity : MeshNodeContext.SceneGlobalTransform.Get(FTransform::Identity);
-					if (bKeepSectionsSeparate)
+					if (MeshNodeContext.ISMComponentNode != nullptr)
 					{
-						AppendSettings.PolygonGroupsDelegate = FAppendPolygonGroupsDelegate::CreateLambda([](const FMeshDescription& SourceMesh, FMeshDescription& TargetMesh, PolygonGroupMap& RemapPolygonGroup)
+						TArray<FTransform> InstanceTransforms;
+						MeshNodeContext.ISMComponentNode->GetInstanceTransforms(InstanceTransforms);
+
+						for (const FTransform& InstanceTransform : InstanceTransforms)
+						{
+							//The Mesh node parent bake transform can be pass to the payload request or not, it depend on the count of instance and the scale of the transform.
+							const FInternalInstanceData& InstanceData = MeshInstancesDatas.FindChecked(MeshNodeContext.TranslatorPayloadKey.UniqueId);
+							AppendSettings.MeshTransform = InstanceData.ShouldFetchWithTransform() ? InstanceTransform : InstanceTransform * MeshNodeContext.SceneGlobalTransform.Get(FTransform::Identity);
+							if (bKeepSectionsSeparate)
 							{
-								UE::Interchange::Private::MeshHelper::RemapPolygonGroups(SourceMesh, TargetMesh, RemapPolygonGroup);
-							});
+								AppendSettings.PolygonGroupsDelegate = FAppendPolygonGroupsDelegate::CreateLambda([](const FMeshDescription& SourceMesh, FMeshDescription& TargetMesh, PolygonGroupMap& RemapPolygonGroup)
+									{
+										UE::Interchange::Private::MeshHelper::RemapPolygonGroups(SourceMesh, TargetMesh, RemapPolygonGroup);
+									});
+							}
+
+							FStaticMeshOperations::AppendMeshDescription(LodMeshPayload->MeshDescription, DestinationMeshDescription, AppendSettings);
+							if (MeshNodeContext.MeshNode->IsSkinnedMesh() || bIsRigidMesh)
+							{
+								FSkeletalMeshOperations::AppendSkinWeight(LodMeshPayload->MeshDescription, DestinationMeshDescription, SkeletalMeshAppendSettings);
+							}
+							if (bImportMorphTarget)
+							{
+								FillMorphTargetMeshDescriptionsPerMorphTargetName(MeshNodeContext
+									, MorphTargetMeshDescriptionsPerMorphTargetName
+									, LodPayloads
+									, VertexOffset
+									, Arguments.NodeContainer
+									, Arguments.AssetName);
+							}
+						}
+					}
+					else
+					{
+						//The Mesh node parent bake transform can be pass to the payload request or not, it depend on the count of instance and the scale of the transform.
+						const FInternalInstanceData& InstanceData = MeshInstancesDatas.FindChecked(MeshNodeContext.TranslatorPayloadKey.UniqueId);
+						AppendSettings.MeshTransform = InstanceData.ShouldFetchWithTransform() ? FTransform::Identity : MeshNodeContext.SceneGlobalTransform.Get(FTransform::Identity);
+						if (bKeepSectionsSeparate)
+						{
+							AppendSettings.PolygonGroupsDelegate = FAppendPolygonGroupsDelegate::CreateLambda([](const FMeshDescription& SourceMesh, FMeshDescription& TargetMesh, PolygonGroupMap& RemapPolygonGroup)
+								{
+									UE::Interchange::Private::MeshHelper::RemapPolygonGroups(SourceMesh, TargetMesh, RemapPolygonGroup);
+								});
+						}
+
+						FStaticMeshOperations::AppendMeshDescription(LodMeshPayload->MeshDescription, DestinationMeshDescription, AppendSettings);
+						if (MeshNodeContext.MeshNode->IsSkinnedMesh() || bIsRigidMesh)
+						{
+							FSkeletalMeshOperations::AppendSkinWeight(LodMeshPayload->MeshDescription, DestinationMeshDescription, SkeletalMeshAppendSettings);
+						}
+						if (bImportMorphTarget)
+						{
+							FillMorphTargetMeshDescriptionsPerMorphTargetName(MeshNodeContext
+								, MorphTargetMeshDescriptionsPerMorphTargetName
+								, LodPayloads
+								, VertexOffset
+								, Arguments.NodeContainer
+								, Arguments.AssetName);
+						}
 					}
 
-					FStaticMeshOperations::AppendMeshDescription(LodMeshPayload->MeshDescription, DestinationMeshDescription, AppendSettings);
-					if (MeshNodeContext.MeshNode->IsSkinnedMesh() || bIsRigidMesh)
-					{
-						FSkeletalMeshOperations::AppendSkinWeight(LodMeshPayload->MeshDescription, DestinationMeshDescription, SkeletalMeshAppendSettings);
-					}
-					if (bImportMorphTarget)
-					{
-						FillMorphTargetMeshDescriptionsPerMorphTargetName(MeshNodeContext
-																		, MorphTargetMeshDescriptionsPerMorphTargetName
-																		, LodPayloads
-																		, VertexOffset
-																		, Arguments.NodeContainer
-																		, Arguments.AssetName);
-					}
+					
 				}
 
 				//The color data is linearized twice by the translator, we need to convert to sRGB to have proper linear
@@ -650,8 +783,9 @@ namespace UE
 				{
 					return false;
 				}
-				const UInterchangeSceneNode* RootJointNode = Cast<UInterchangeSceneNode>(Arguments.NodeContainer->GetNode(RootJointNodeId));
-				if (!RootJointNode)
+
+				const UInterchangeBaseNode* BaseNode = Arguments.NodeContainer->GetNode(RootJointNodeId);
+				if (!BaseNode)
 				{
 					return false;
 				}
@@ -677,22 +811,32 @@ namespace UE
 				ImportAssetObjectLODDataRef.bDiffPose = false;
 				TArray <Private::FJointInfo> JointInfos;
 				TArray<FString> BoneNotBindNames;
+				TSet<FName> UsedBoneNames;
 				Private::FSkeletonHelper::RecursiveAddBones(Arguments.NodeContainer
 					, RootJointNodeId
 					, JointInfos
 					, INDEX_NONE
 					, ImportAssetObjectLODDataRef.RefBonesBinary
+					, UsedBoneNames
 					, ImportAssetObjectLODDataRef.bUseTimeZeroAsBindPose
 					, ImportAssetObjectLODDataRef.bDiffPose
 					, BoneNotBindNames
 					, bImportSockets);
 
-				FTransform RootJointNodeGlobalTransform;
-				ensure(RootJointNode->GetCustomGlobalTransform(Arguments.NodeContainer, GlobalOffsetTransform, RootJointNodeGlobalTransform));
-				FTransform RootJointNodeLocalTransform;
-				ensure(RootJointNode->GetCustomLocalTransform(RootJointNodeLocalTransform));
-				FTransform BakeToRootJointTransfromModifier = RootJointNodeGlobalTransform.Inverse() * RootJointNodeLocalTransform; //It is used for !bBakeMeshes, and so the GlobalTransform will be inversed out when multiplied into the CustomBindPoseGlobalTransform
-				FTransform BakeFromRootJointTransfromModifier = RootJointNodeLocalTransform.Inverse() * RootJointNodeGlobalTransform * GlobalOffsetTransform.Inverse(); //GlobalOffseTransform will be added by the BindPoseGlobalTransform when bBakeMeshes && !bRootAncestorOfMeshDependency is used
+				
+				FTransform BakeToRootJointTransfromModifier;
+				FTransform BakeFromRootJointTransfromModifier;
+
+				if (const UInterchangeSceneNode* RootJointNode = Cast<UInterchangeSceneNode>(BaseNode))
+				{
+					FTransform RootJointNodeGlobalTransform;
+					FTransform RootJointNodeLocalTransform;
+					RootJointNode->GetCustomLocalTransform(RootJointNodeLocalTransform);
+					RootJointNode->GetCustomGlobalTransform(Arguments.NodeContainer, GlobalOffsetTransform, RootJointNodeGlobalTransform);
+
+					BakeToRootJointTransfromModifier = RootJointNodeGlobalTransform.Inverse() * RootJointNodeLocalTransform; //It is used for !bBakeMeshes, and so the GlobalTransform will be inversed out when multiplied into the CustomBindPoseGlobalTransform
+					BakeFromRootJointTransfromModifier = RootJointNodeLocalTransform.Inverse() * RootJointNodeGlobalTransform * GlobalOffsetTransform.Inverse(); //GlobalOffseTransform will be added by the BindPoseGlobalTransform when bBakeMeshes && !bRootAncestorOfMeshDependency is used
+				}
 
 				{
 					// fbx legacy has a special way to bake the skeletal mesh that do not fit the interchange standard.
@@ -716,19 +860,40 @@ namespace UE
 					for (const FString& MeshUid : MeshUids)
 					{
 						FMeshNodeContext MeshReference;
-						MeshReference.MeshNode = Cast<UInterchangeMeshNode>(Arguments.NodeContainer->GetNode(MeshUid));
+						const UInterchangeBaseNode* MeshBaseNode = Arguments.NodeContainer->GetNode(MeshUid);
+						MeshReference.MeshNode = Cast<UInterchangeMeshNode>(MeshBaseNode);
 						if (!MeshReference.MeshNode)
 						{
 							//The reference is a scene node and we need to bake the geometry
-							MeshReference.SceneNode = Cast<UInterchangeSceneNode>(Arguments.NodeContainer->GetNode(MeshUid));
+							MeshReference.SceneNode = Cast<UInterchangeSceneNode>(MeshBaseNode);
+
+							FTransform SceneNodeComponentTransform;
+							if (MeshReference.SceneNode == nullptr)
+							{
+								MeshReference.ISMComponentNode = Cast<UInterchangeInstancedStaticMeshComponentNode>(MeshBaseNode);
+								if (MeshReference.ISMComponentNode != nullptr)
+								{
+									MeshReference.SceneNode = MeshReference.ISMComponentNode->GetParentSceneNodeAndTransform(Arguments.NodeContainer, SceneNodeComponentTransform);
+									
+									FString AssetInstanceUid;
+									MeshReference.ISMComponentNode->GetCustomInstancedAssetUid(AssetInstanceUid);
+									MeshReference.MeshNode = Cast<UInterchangeMeshNode>(Arguments.NodeContainer->GetNode(AssetInstanceUid));
+								}
+							}
+
 							if (!ensure(MeshReference.SceneNode != nullptr))
 							{
 								continue;
 							}
-							FString MeshDependencyUid;
-							MeshReference.SceneNode->GetCustomAssetInstanceUid(MeshDependencyUid);
-							MeshReference.MeshNode = Cast<UInterchangeMeshNode>(Arguments.NodeContainer->GetNode(MeshDependencyUid));
-							bool bRootAncestorOfSceneNode = Arguments.NodeContainer->GetIsAncestor(MeshReference.SceneNode->GetUniqueID(), RootJointNode->GetParentUid());
+
+							if (MeshReference.ISMComponentNode == nullptr)
+							{
+								FString MeshDependencyUid;
+								MeshReference.SceneNode->GetCustomAssetInstanceUid(MeshDependencyUid);
+								MeshReference.MeshNode = Cast<UInterchangeMeshNode>(Arguments.NodeContainer->GetNode(MeshDependencyUid));
+							}
+
+							bool bRootAncestorOfSceneNode = Arguments.NodeContainer->GetIsAncestor(MeshReference.SceneNode->GetUniqueID(), BaseNode->GetParentUid());
 							//Cache the scene node global matrix, we will use this matrix to bake the vertices, add the node geometric mesh offset to this matrix to bake it properly
 							FTransform SceneNodeTransform;
 							if (!ImportAssetObjectLODDataRef.bUseTimeZeroAsBindPose || !MeshReference.SceneNode->GetCustomTimeZeroGlobalTransform(Arguments.NodeContainer, GlobalOffsetTransform, SceneNodeTransform))
@@ -759,6 +924,12 @@ namespace UE
 							{
 								SceneNodeTransform = SceneNodeGeometricTransform * SceneNodeTransform;
 							}
+
+							if (MeshReference.ISMComponentNode != nullptr)
+							{
+								SceneNodeTransform = SceneNodeComponentTransform * SceneNodeTransform;
+							}
+
 							MeshReference.SceneGlobalTransform = SceneNodeTransform;
 						}
 						else
@@ -785,6 +956,59 @@ namespace UE
 				}
 				return true;
 			}
+
+			TMap<FString, int32> GetSkeletonBoneIndexByBoneNameTable(const USkeleton& Skeleton)
+			{
+				TMap<FString, int32> BoneIndexByBoneNameTable;
+
+				const FReferenceSkeleton& ReferenceSkeleton = Skeleton.GetReferenceSkeleton();
+				const int32 NumBones = ReferenceSkeleton.GetNum();
+				for (int32 BoneIndex = 0; BoneIndex < NumBones; ++BoneIndex)
+				{
+					// Get bone name by index
+					const FName BoneName = ReferenceSkeleton.GetBoneName(BoneIndex);
+					BoneIndexByBoneNameTable.Add(BoneName.ToString(), BoneIndex);
+				}
+
+				return BoneIndexByBoneNameTable;
+			}
+
+			bool RemapNaniteAssemblyBoneIndices(
+				UE::Interchange::FNaniteAssemblyDescription& InOutDescription
+				, const TArray<FString>& JointNames
+				, const TMap<FString, int32>& NewBoneIndexByBoneNameMap
+			    , const FString& AssetName)
+			{
+				// Remap the bone influence bone indices to our actual skeleton.  Note that Nanite assembly 
+				// bone indices are uint32, while the indices held in the table are int32.
+
+				int32 bNumRemapped = 0;
+				for (FNaniteAssemblyDescription::FBoneInfluence& BoneInfluence : InOutDescription.BoneInfluences)
+				{
+					const uint32 OldBoneIndex = BoneInfluence.BoneIndex;
+					if (IntFitsIn<uint32, int32>(OldBoneIndex) && JointNames.IsValidIndex(static_cast<int32>(OldBoneIndex)))
+					{
+						const FString& OriginalName = JointNames[OldBoneIndex];
+						if (const int32* RemappedIndexPtr = NewBoneIndexByBoneNameMap.Find(OriginalName))
+						{
+							BoneInfluence.BoneIndex = static_cast<uint32>(*RemappedIndexPtr);
+							bNumRemapped++;
+						}
+					}
+				}
+
+				if (bNumRemapped != InOutDescription.BoneInfluences.Num())
+				{
+					UE_LOG(LogInterchangeImport, Warning
+						, TEXT("Failed to remap one or more Nanite Assembly Bone Influence's while processing skeletal mesh '%s'")
+						, *AssetName
+					);
+					return false;
+				}
+
+				return true;
+			}
+
 		} //Namespace Private
 	} //namespace Interchange
 } //namespace UE
@@ -870,10 +1094,11 @@ void UInterchangeSkeletalMeshFactory::CreatePayloadTasks(const FImportAssetObjec
 			continue;
 		}
 
-		const UInterchangeSceneNode* RootJointNode = Cast<UInterchangeSceneNode>(Arguments.NodeContainer->GetNode(RootJointNodeId));
-		if (!RootJointNode)
+		FTransform RootJointGlobalTransform;
+		const UInterchangeBaseNode* RootJointNode = Arguments.NodeContainer->GetNode(RootJointNodeId);
+		if (const UInterchangeSceneNode* RootJointSceneNode = Cast<const UInterchangeSceneNode>(RootJointNode))
 		{
-			continue;
+			RootJointSceneNode->GetCustomGlobalTransform(Arguments.NodeContainer, GlobalOffsetTransform, RootJointGlobalTransform);
 		}
 
 		FLodPayloads& LodPayloads = PayloadsPerLodIndex.FindOrAdd(LodIndex);
@@ -882,9 +1107,6 @@ void UInterchangeSkeletalMeshFactory::CreatePayloadTasks(const FImportAssetObjec
 		ImportAssetObjectLODData.LodIndex = CurrentLodIndex;
 
 		SkeletonNode->GetCustomUseTimeZeroForBindPose(ImportAssetObjectLODData.bUseTimeZeroAsBindPose);
-
-		FTransform RootJointGlobalTransform;
-		RootJointNode->GetCustomGlobalTransform(Arguments.NodeContainer, GlobalOffsetTransform, RootJointGlobalTransform);
 
 		Private::BuildMeshReferences(
 			Arguments
@@ -931,6 +1153,7 @@ void UInterchangeSkeletalMeshFactory::CreatePayloadTasks(const FImportAssetObjec
 
 		PayloadAttributes.RegisterAttribute(UE::Interchange::FAttributeKey{ UE::Interchange::MeshPayload::Attributes::BakeMeshes }, bBakeMeshes);
 		PayloadAttributes.RegisterAttribute(UE::Interchange::FAttributeKey{ UE::Interchange::MeshPayload::Attributes::RootJointGlobalTransform }, RootJointGlobalTransform);
+		PayloadAttributes.RegisterAttribute(UE::Interchange::FAttributeKey{ UE::Interchange::MeshPayload::Attributes::GlobalOffsetTransform }, GlobalOffsetTransform);
 
 		for (const FMeshNodeContext& MeshNodeContext : ImportAssetObjectLODData.MeshNodeContexts)
 		{
@@ -1174,7 +1397,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeSkeletalMeshFactory::Beg
 			continue;
 		}
 
-		const UInterchangeSceneNode* RootJointNode = Cast<UInterchangeSceneNode>(Arguments.NodeContainer->GetNode(RootJointNodeId));
+		const UInterchangeBaseNode* RootJointNode = Arguments.NodeContainer->GetNode(RootJointNodeId);
 		if (!RootJointNode)
 		{
 			UInterchangeResultWarning_Generic* Message = AddMessage<UInterchangeResultWarning_Generic>();
@@ -1379,7 +1602,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeSkeletalMeshFactory::Imp
 			continue;
 		}
 		
-		const UInterchangeSceneNode* RootJointNode = Cast<UInterchangeSceneNode>(Arguments.NodeContainer->GetNode(RootJointNodeId));
+		const UInterchangeBaseNode* RootJointNode = Arguments.NodeContainer->GetNode(RootJointNodeId);
 		if (!RootJointNode)
 		{
 			UInterchangeResultWarning_Generic* Message = AddMessage<UInterchangeResultWarning_Generic>();
@@ -1530,7 +1753,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeSkeletalMeshFactory::Imp
 			MeshDescription = *OriginalMeshDescription;
 		}
 
-		//Store the existing material import data before updating it so we can remap properly the material  and section data
+		//Store the existing material import data before updating it so we can remap properly the material and section data
 		TArray<FName> ExistingOriginalPerSectionMaterialImportName;
 		if (ImportAssetObjectData.bIsReImport)
 		{
@@ -1604,8 +1827,23 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeSkeletalMeshFactory::Imp
 				ImportAssetObjectLODData.ImportedMaterials.Add(Material);
 			}
 		}
-		
-		
+
+		// Make sure to retain Nanite assembly descriptions (needed in SetupObject_GameThread).
+		if (FLodPayloads* Payloads = PayloadsPerLodIndex.Find(LodIndex))
+		{
+			for (TTuple<FInterchangeMeshPayLoadKey, TOptional<UE::Interchange::FMeshPayloadData>>& PayloadPair : Payloads->MeshPayloadPerKey)
+			{
+				TOptional<UE::Interchange::FMeshPayloadData>& PayloadData = PayloadPair.Value;
+				if (PayloadData.IsSet() && PayloadData->NaniteAssemblyDescription.IsSet())
+				{
+					UE::Interchange::FNaniteAssemblyDescription& Description = PayloadData->NaniteAssemblyDescription.GetValue();
+					NaniteAssemblyData.Emplace(MoveTemp(Description), MoveTemp(PayloadData->JointNames));
+				}
+			}
+		}
+
+		PayloadsPerLodIndex.Remove(LodIndex);
+
 		CurrentLodIndex++;
 	}
 
@@ -1954,9 +2192,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeSkeletalMeshFactory::End
 		{
 			PreviousNode = InterchangeAssetImportData->GetStoredFactoryNode(InterchangeAssetImportData->NodeUniqueID);
 		}
-		UInterchangeFactoryBaseNode* CurrentNode = NewObject<UInterchangeSkeletalMeshFactoryNode>(GetTransientPackage());
-		UInterchangeBaseNode::CopyStorage(SkeletalMeshFactoryNode, CurrentNode);
-		CurrentNode->FillAllCustomAttributeFromObject(SkeletalMesh);
+		UInterchangeFactoryBaseNode* CurrentNode = UInterchangeFactoryBaseNode::DuplicateWithObject(SkeletalMeshFactoryNode, SkeletalMesh);
 		UE::Interchange::FFactoryCommon::ApplyReimportStrategyToAsset(SkeletalMesh, PreviousNode, CurrentNode, SkeletalMeshFactoryNode);
 	}
 
@@ -1966,11 +2202,12 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeSkeletalMeshFactory::End
 
 	ImportAssetResult.ImportedObject = SkeletalMesh;
 
+#endif
+
 	if (ScopedReimportUtility.IsValid())
 	{
 		ScopedReimportUtility.Reset();
 	}
-#endif
 
 	return ImportAssetResult;
 }
@@ -1992,287 +2229,340 @@ void UInterchangeSkeletalMeshFactory::SetupObject_GameThread(const FSetupObjectP
 
 	const UInterchangeSkeletalMeshFactoryNode* SkeletalMeshFactoryNode = Cast<const UInterchangeSkeletalMeshFactoryNode>(Arguments.NodeContainer->GetFactoryNode(Arguments.NodeUniqueID));
 
-	//TODO make sure this work at runtime
-#if WITH_EDITORONLY_DATA
-	if (ensure(Arguments.ImportedObject && Arguments.SourceData))
+	USkeletalMesh* SkeletalMesh = CastChecked<USkeletalMesh>(Arguments.ImportedObject);
+	if(ensure(SkeletalMesh))
 	{
-		//We must call the Update of the asset source file in the main thread because UAssetImportData::Update execute some delegate we do not control
-		USkeletalMesh* SkeletalMesh = CastChecked<USkeletalMesh>(Arguments.ImportedObject);
+		//TODO make sure this work at runtime
+#if WITH_EDITORONLY_DATA
+		if (ensure(Arguments.SourceData))
+		{
+			//We must call the Update of the asset source file in the main thread because UAssetImportData::Update execute some delegate we do not control
 
-		UAssetImportData* ImportDataPtr = SkeletalMesh->GetAssetImportData();
-		UE::Interchange::FFactoryCommon::FUpdateImportAssetDataParameters UpdateImportAssetDataParameters(SkeletalMesh
-																										  , ImportDataPtr
-																										  , Arguments.SourceData
-																										  , Arguments.NodeUniqueID
-																										  , Arguments.NodeContainer
-																										  , Arguments.OriginalPipelines
-																										  , Arguments.Translator);
+			UAssetImportData* ImportDataPtr = SkeletalMesh->GetAssetImportData();
+			UE::Interchange::FFactoryCommon::FUpdateImportAssetDataParameters UpdateImportAssetDataParameters(SkeletalMesh
+				, ImportDataPtr
+				, Arguments.SourceData
+				, Arguments.NodeUniqueID
+				, Arguments.NodeContainer
+				, Arguments.OriginalPipelines
+				, Arguments.Translator);
 
-		ImportDataPtr = UE::Interchange::FFactoryCommon::UpdateImportAssetData(UpdateImportAssetDataParameters, [&Arguments, SkeletalMeshFactoryNode, SkeletalMesh](UInterchangeAssetImportData* AssetImportData)
-			{
-				auto GetSourceIndexFromContentType = [](const EInterchangeSkeletalMeshContentType& ImportContentType)->int32
+			ImportDataPtr = UE::Interchange::FFactoryCommon::UpdateImportAssetData(UpdateImportAssetDataParameters, [&Arguments, SkeletalMeshFactoryNode, SkeletalMesh](UInterchangeAssetImportData* AssetImportData)
 				{
-					return (ImportContentType == EInterchangeSkeletalMeshContentType::Geometry)
-						? 1
-						: (ImportContentType == EInterchangeSkeletalMeshContentType::SkinningWeights)
-						? 2
-						: 0;
-				};
-
-				auto GetSourceLabelFromSourceIndex = [](const int32 SourceIndex)->FString
-				{
-					return (SourceIndex == 1)
-						? NSSkeletalMeshSourceFileLabels::GeometryText().ToString()
-						: (SourceIndex == 2)
-						? NSSkeletalMeshSourceFileLabels::SkinningText().ToString()
-						: NSSkeletalMeshSourceFileLabels::GeoAndSkinningText().ToString();
-				};
-
-				if (SkeletalMeshFactoryNode)
-				{
-					EInterchangeSkeletalMeshContentType ImportContentType = EInterchangeSkeletalMeshContentType::All;
-					SkeletalMeshFactoryNode->GetCustomImportContentType(ImportContentType);
-					FMD5Hash SourceFileHash = Arguments.SourceData->GetFileContentHash().Get(FMD5Hash());
-					const FString& NewSourceFilename = Arguments.SourceData->GetFilename();
-					const int32 NewSourceIndex = GetSourceIndexFromContentType(ImportContentType);
-					//NewSourceIndex should be 0, 1 or 2 (All, Geo, Skinning)
-					check(NewSourceIndex >= 0 && NewSourceIndex < 3);
-					const TArray<FString> OldFilenames = AssetImportData->ScriptExtractFilenames();
-					const FString DefaultFilename = OldFilenames.Num() > 0 ? OldFilenames[GetSourceIndexFromContentType(EInterchangeSkeletalMeshContentType::All)] : NewSourceFilename;
-					for (int32 SourceIndex = 0; SourceIndex < 3; ++SourceIndex)
-					{
-						FString SourceLabel = GetSourceLabelFromSourceIndex(SourceIndex);
-						if (SourceIndex == NewSourceIndex)
+					auto GetSourceIndexFromContentType = [](const EInterchangeSkeletalMeshContentType& ImportContentType)->int32
 						{
-							if (SourceIndex == GetSourceIndexFromContentType(EInterchangeSkeletalMeshContentType::All))
+							return (ImportContentType == EInterchangeSkeletalMeshContentType::Geometry)
+								? 1
+								: (ImportContentType == EInterchangeSkeletalMeshContentType::SkinningWeights)
+								? 2
+								: 0;
+						};
+
+					auto GetSourceLabelFromSourceIndex = [](const int32 SourceIndex)->FString
+						{
+							return (SourceIndex == 1)
+								? NSSkeletalMeshSourceFileLabels::GeometryText().ToString()
+								: (SourceIndex == 2)
+								? NSSkeletalMeshSourceFileLabels::SkinningText().ToString()
+								: NSSkeletalMeshSourceFileLabels::GeoAndSkinningText().ToString();
+						};
+
+					if (SkeletalMeshFactoryNode)
+					{
+						EInterchangeSkeletalMeshContentType ImportContentType = EInterchangeSkeletalMeshContentType::All;
+						SkeletalMeshFactoryNode->GetCustomImportContentType(ImportContentType);
+						FMD5Hash SourceFileHash = Arguments.SourceData->GetFileContentHash().Get(FMD5Hash());
+						const FString& NewSourceFilename = Arguments.SourceData->GetFilename();
+						const int32 NewSourceIndex = GetSourceIndexFromContentType(ImportContentType);
+						//NewSourceIndex should be 0, 1 or 2 (All, Geo, Skinning)
+						check(NewSourceIndex >= 0 && NewSourceIndex < 3);
+						const TArray<FString> OldFilenames = AssetImportData->ScriptExtractFilenames();
+						const FString DefaultFilename = OldFilenames.Num() > 0 ? OldFilenames[GetSourceIndexFromContentType(EInterchangeSkeletalMeshContentType::All)] : NewSourceFilename;
+						for (int32 SourceIndex = 0; SourceIndex < 3; ++SourceIndex)
+						{
+							FString SourceLabel = GetSourceLabelFromSourceIndex(SourceIndex);
+							if (SourceIndex == NewSourceIndex)
 							{
-								AssetImportData->Update(NewSourceFilename, SourceFileHash);
-								break;
+								if (SourceIndex == GetSourceIndexFromContentType(EInterchangeSkeletalMeshContentType::All))
+								{
+									AssetImportData->Update(NewSourceFilename, SourceFileHash);
+									break;
+								}
+								else
+								{
+									AssetImportData->ScriptedAddFilename(NewSourceFilename, SourceIndex, SourceLabel);
+								}
 							}
 							else
 							{
-								AssetImportData->ScriptedAddFilename(NewSourceFilename, SourceIndex, SourceLabel);
+								//Extract filename create a default path if the FSourceFile::RelativeFilename is empty
+								//We want to fill the entry with the base source file (SourceIndex 0, All) in this case.
+								const bool bValidOldFilename = AssetImportData->SourceData.SourceFiles.IsValidIndex(SourceIndex)
+									&& !AssetImportData->SourceData.SourceFiles[SourceIndex].RelativeFilename.IsEmpty()
+									&& OldFilenames.IsValidIndex(SourceIndex);
+								const FString& OldFilename = bValidOldFilename ? OldFilenames[SourceIndex] : DefaultFilename;
+								AssetImportData->ScriptedAddFilename(OldFilename, SourceIndex, SourceLabel);
+							}
+						}
+					}
+				});
+
+
+			SkeletalMesh->SetAssetImportData(ImportDataPtr);
+
+			//Ensure we have curve meta data for every morph target
+			if (SkeletalMeshFactoryNode)
+			{
+				USkeleton* SkeletonReference = ImportAssetObjectData.SkeletonReference;
+				bool bAddMorphTargetToSkeletonCurveMetadata = false;
+				if (SkeletonReference)
+				{
+					bAddMorphTargetToSkeletonCurveMetadata = true;
+					SkeletalMeshFactoryNode->GetCustomAddCurveMetadataToSkeleton(bAddMorphTargetToSkeletonCurveMetadata);
+				}
+				constexpr bool bInTransactFalse = false;
+				for (int32 LodIndex = 0; LodIndex < ImportAssetObjectData.LodDatas.Num(); ++LodIndex)
+				{
+					// Ensure that we have curve metadata for morph target (either skeleton or mesh)
+					for (const FString& MorphTargetName : ImportAssetObjectData.LodDatas[LodIndex].SkeletonMorphCurveMetadataNames)
+					{
+						FName CurveName = *MorphTargetName;
+						if (bAddMorphTargetToSkeletonCurveMetadata)
+						{
+							//bAddMorphTargetToSkeletonCurveMetadata is true only if the skeleton is not null and the node setting is undefined or true
+							if (ensure(SkeletonReference))
+							{
+								SkeletonReference->AddCurveMetaData(CurveName, bInTransactFalse);
+								// Ensure we have a morph flag set
+								FCurveMetaData* CurveMetaData = SkeletonReference->GetCurveMetaData(CurveName);
+								check(CurveMetaData);
+								CurveMetaData->Type.bMorphtarget = true;
 							}
 						}
 						else
 						{
-							//Extract filename create a default path if the FSourceFile::RelativeFilename is empty
-							//We want to fill the entry with the base source file (SourceIndex 0, All) in this case.
-							const bool bValidOldFilename = AssetImportData->SourceData.SourceFiles.IsValidIndex(SourceIndex)
-								&& !AssetImportData->SourceData.SourceFiles[SourceIndex].RelativeFilename.IsEmpty()
-								&& OldFilenames.IsValidIndex(SourceIndex);
-							const FString& OldFilename = bValidOldFilename ? OldFilenames[SourceIndex] : DefaultFilename;
-							AssetImportData->ScriptedAddFilename(OldFilename, SourceIndex, SourceLabel);
-						}
-					}
-				}
-			});
-
-		
-		SkeletalMesh->SetAssetImportData(ImportDataPtr);
-
-		//Ensure we have curve meta data for every morph target
-		if (SkeletalMeshFactoryNode)
-		{
-			USkeleton* SkeletonReference = ImportAssetObjectData.SkeletonReference;
-			bool bAddMorphTargetToSkeletonCurveMetadata = false;
-			if (SkeletonReference)
-			{
-				bAddMorphTargetToSkeletonCurveMetadata = true;
-				SkeletalMeshFactoryNode->GetCustomAddCurveMetadataToSkeleton(bAddMorphTargetToSkeletonCurveMetadata);
-			}
-			constexpr bool bInTransactFalse = false;
-			for (int32 LodIndex = 0; LodIndex < ImportAssetObjectData.LodDatas.Num(); ++LodIndex)
-			{
-				// Ensure that we have curve metadata for morph target (either skeleton or mesh)
-				for (const FString& MorphTargetName : ImportAssetObjectData.LodDatas[LodIndex].SkeletonMorphCurveMetadataNames)
-				{
-					FName CurveName = *MorphTargetName;
-					if (bAddMorphTargetToSkeletonCurveMetadata)
-					{
-						//bAddMorphTargetToSkeletonCurveMetadata is true only if the skeleton is not null and the node setting is undefined or true
-						if (ensure(SkeletonReference))
-						{
-							SkeletonReference->AddCurveMetaData(CurveName, bInTransactFalse);
+							UAnimCurveMetaData* AnimCurveMetaData = SkeletalMesh->GetAssetUserData<UAnimCurveMetaData>();
+							if (AnimCurveMetaData == nullptr)
+							{
+								AnimCurveMetaData = NewObject<UAnimCurveMetaData>(SkeletalMesh, NAME_None, RF_Transactional);
+								SkeletalMesh->AddAssetUserData(AnimCurveMetaData);
+							}
+							AnimCurveMetaData->AddCurveMetaData(CurveName, bInTransactFalse);
 							// Ensure we have a morph flag set
-							FCurveMetaData* CurveMetaData = SkeletonReference->GetCurveMetaData(CurveName);
+							FCurveMetaData* CurveMetaData = AnimCurveMetaData->GetCurveMetaData(CurveName);
 							check(CurveMetaData);
 							CurveMetaData->Type.bMorphtarget = true;
 						}
 					}
-					else
-					{
-						UAnimCurveMetaData* AnimCurveMetaData = SkeletalMesh->GetAssetUserData<UAnimCurveMetaData>();
-						if (AnimCurveMetaData == nullptr)
-						{
-							AnimCurveMetaData = NewObject<UAnimCurveMetaData>(SkeletalMesh, NAME_None, RF_Transactional);
-							SkeletalMesh->AddAssetUserData(AnimCurveMetaData);
-						}
-						AnimCurveMetaData->AddCurveMetaData(CurveName, bInTransactFalse);
-						// Ensure we have a morph flag set
-						FCurveMetaData* CurveMetaData = AnimCurveMetaData->GetCurveMetaData(CurveName);
-						check(CurveMetaData);
-						CurveMetaData->Type.bMorphtarget = true;
-					}
 				}
 			}
-		}
 
 #if WITH_EDITOR
-		//Re-apply the alternate skinning data
-		if (ImportAssetObjectData.ExistingSkinWeightProfileInfos.Num() > 0)
-		{
-			//Reimport alternate skin of the reimport lod only by looking at the factory node lod data count.
-			int32 LodCount = SkeletalMesh->GetLODNum();
-			if (SkeletalMeshFactoryNode)
+			// Build Nanite Assembly data, if available
+			if (NaniteAssemblyData.Num() > 0)
 			{
-				int32 ImportedLodCount = SkeletalMeshFactoryNode->GetLodDataCount();
-				if (ImportedLodCount >  0 && ImportedLodCount <= SkeletalMesh->GetLODNum())
+				if (USkeleton* SkeletonReference = ImportAssetObjectData.SkeletonReference)
 				{
-					LodCount = ImportedLodCount;
-				}
-			}
+					using namespace UE::Interchange::Private::MeshHelper;
 
-			TSharedPtr<FInterchangeSkeletalMeshAlternateSkinWeightPostImportTask> SkeletalMeshPostImportTask = nullptr;
-			TArray<FSkinWeightProfileInfo>& SkinProfiles = SkeletalMesh->GetSkinWeightProfiles();
-			SkinProfiles = ImportAssetObjectData.ExistingSkinWeightProfileInfos;
-			//Since SkeletalMesh->SaveLODImportedData can remove invalid profile we can't use an iterator or a for loop
-			//We store all the name in a TArray and we will search for them
-			TArray<FName> ProfileList;
-			for (const FSkinWeightProfileInfo& ProfileInfo : SkinProfiles)
-			{
-				ProfileList.AddUnique(ProfileInfo.Name);
-			}
-			FSkinWeightProfileInfo EmptyProfile = FSkinWeightProfileInfo();
-			EmptyProfile.Name = NAME_None;
-			//Return a profile reference, if it doesn't found any profile, it will return the empty profile
-			auto GetProfileFromName = [&SkinProfiles, &EmptyProfile](const FName ProfileNameToSearch)
-				{
-					for (const FSkinWeightProfileInfo& ProfileInfo : SkinProfiles)
-					{
-						if (ProfileInfo.Name == ProfileNameToSearch)
-						{
-							return ProfileInfo;
-						}
-					}
-					return EmptyProfile;
-				};
+					const TMap<FString, int32> NewBoneIndexByBoneNameTable = UE::Interchange::Private::GetSkeletonBoneIndexByBoneNameTable(*SkeletonReference);
+					FInterchangeNaniteAssemblyBuilder Builder = FInterchangeNaniteAssemblyBuilder::Create(SkeletalMesh, SkeletalMeshFactoryNode, Arguments.NodeContainer);
 			
-			TMap<int32, FMeshDescription> MeshDescriptionDestPerLod;
-			TBitArray SaveLodIndexes;
-			SaveLodIndexes.Init(false, LodCount);
-
-			for(const FName& ProfileName : ProfileList)
-			{
-				const FSkinWeightProfileInfo& ProfileInfo = GetProfileFromName(ProfileName);
-				if (ProfileInfo.Name == NAME_None)
-				{
-					continue;
-				}
-				for (int32 LodIndex = 0; LodIndex < LodCount; ++LodIndex)
-				{
-					if (!SkeletalMesh->IsValidLODIndex(LodIndex)
-						|| !ImportAssetObjectData.ExistingAlternateMeshDescriptionPerLOD.IsValidIndex(LodIndex)
-						|| !SkeletalMesh->HasMeshDescription(LodIndex))
+					for (FNaniteAssemblyData& Data : NaniteAssemblyData)
 					{
-						continue;
-					}
-					const FSkeletalMeshLODInfo* LodInfo = SkeletalMesh->GetLODInfo(LodIndex);
-					if (!LodInfo)
-					{
-						continue;
-					}
-
-					const FMeshDescription& ExistingMeshDescriptionSrc = ImportAssetObjectData.ExistingAlternateMeshDescriptionPerLOD[LodIndex];
-
-					if(!MeshDescriptionDestPerLod.Contains(LodIndex))
-					{
-						MeshDescriptionDestPerLod.Add(LodIndex, *SkeletalMesh->GetMeshDescription(LodIndex));
-					}
-					FMeshDescription& MeshDescriptionDest = MeshDescriptionDestPerLod.FindChecked(LodIndex);
-
-					int32 PointNumberDest = MeshDescriptionDest.Vertices().Num();
-					int32 VertexNumberDest = PointNumberDest;
-
-					const bool bIsGeneratedByEngine = !ProfileInfo.PerLODSourceFiles.Contains(LodIndex);
-
-					if (ExistingMeshDescriptionSrc.Vertices().Num() == PointNumberDest)
-					{
-						FSkeletalMeshAttributes AttributesDest(MeshDescriptionDest);
-						if (AttributesDest.GetSkinWeightProfileNames().Find(ProfileName))
+						if (UE::Interchange::Private::RemapNaniteAssemblyBoneIndices(Data.Description, Data.JointNames, NewBoneIndexByBoneNameTable, Arguments.NodeUniqueID))
 						{
-							AttributesDest.UnregisterSkinWeightAttribute(ProfileName);
+							Builder.AddDescription(Data.Description);
 						}
+					}
+				}
 
-						FSkeletalMeshConstAttributes AttributesExistingSrc(ExistingMeshDescriptionSrc);
-						if (AttributesExistingSrc.GetSkinWeightProfileNames().Find(ProfileName))
+				NaniteAssemblyData.Empty();
+			}
+
+			//Re-apply the alternate skinning data
+			if (ImportAssetObjectData.ExistingSkinWeightProfileInfos.Num() > 0)
+			{
+				//Reimport alternate skin of the reimport lod only by looking at the factory node lod data count.
+				int32 LodCount = SkeletalMesh->GetLODNum();
+				if (SkeletalMeshFactoryNode)
+				{
+					int32 ImportedLodCount = SkeletalMeshFactoryNode->GetLodDataCount();
+					if (ImportedLodCount > 0 && ImportedLodCount <= SkeletalMesh->GetLODNum())
+					{
+						LodCount = ImportedLodCount;
+					}
+				}
+
+				TSharedPtr<FInterchangeSkeletalMeshAlternateSkinWeightPostImportTask> SkeletalMeshPostImportTask = nullptr;
+				TArray<FSkinWeightProfileInfo>& SkinProfiles = SkeletalMesh->GetSkinWeightProfiles();
+				SkinProfiles = ImportAssetObjectData.ExistingSkinWeightProfileInfos;
+				//Since SkeletalMesh->SaveLODImportedData can remove invalid profile we can't use an iterator or a for loop
+				//We store all the name in a TArray and we will search for them
+				TArray<FName> ProfileList;
+				for (const FSkinWeightProfileInfo& ProfileInfo : SkinProfiles)
+				{
+					ProfileList.AddUnique(ProfileInfo.Name);
+				}
+				FSkinWeightProfileInfo EmptyProfile = FSkinWeightProfileInfo();
+				EmptyProfile.Name = NAME_None;
+				//Return a profile reference, if it doesn't found any profile, it will return the empty profile
+				auto GetProfileFromName = [&SkinProfiles, &EmptyProfile](const FName ProfileNameToSearch)
+					{
+						for (const FSkinWeightProfileInfo& ProfileInfo : SkinProfiles)
 						{
-							AttributesDest.RegisterSkinWeightAttribute(ProfileName);
-							//Fill the SkinWeightsAttribute
-							FSkinWeightsVertexAttributesRef SkinWeightDest = AttributesDest.GetVertexSkinWeights(ProfileName);
-							FSkinWeightsVertexAttributesConstRef SkinWeightsExistingSrc = AttributesExistingSrc.GetVertexSkinWeights(ProfileName);
-							
-							for (FVertexID VertexID : ExistingMeshDescriptionSrc.Vertices().GetElementIDs())
+							if (ProfileInfo.Name == ProfileNameToSearch)
 							{
-								FVertexBoneWeightsConst VertexBoneWeightsExistingSrc = SkinWeightsExistingSrc.Get(VertexID);
-
-								TArray<UE::AnimationCore::FBoneWeight> BoneWeights;
-								for (const UE::AnimationCore::FBoneWeight BoneWeight : VertexBoneWeightsExistingSrc)
-								{
-									BoneWeights.Add(BoneWeight);
-								}
-								SkinWeightDest.Set(VertexID, BoneWeights);
+								return ProfileInfo;
 							}
 						}
+						return EmptyProfile;
+					};
 
-						SaveLodIndexes[LodIndex] = true;
-					}
-					else if (bIsGeneratedByEngine)
-					{
-						UInterchangeResultError_Generic* Message = AddMessage<UInterchangeResultError_Generic>();
-						Message->Text = FText::Format(NSLOCTEXT("InterchangeSkeletalMeshFactory", "SetupObject_GameThread_AlternateProfileLodCannotImport", "While re-importing skeletal mesh, the alternate skin weight profile '{0}' cannot be re-import for LOD {1}, because mesh topology differ.")
-							, FText::FromString(ProfileName.ToString())
-							, FText::AsNumber(LodIndex));
-						Message->AssetFriendlyName = SkeletalMesh->GetName();
-						Message->AssetType = USkeletalMesh::StaticClass();
-						Message->SourceAssetName = Arguments.SourceData->GetFilename();
-					}
-					
-					//We must enqueue a post import task that will re-import all skin weight profile that has some source file. Generated alternate skin cannot be re-imported
-					if(!bIsGeneratedByEngine)
-					{
-						if (!SkeletalMeshPostImportTask.IsValid())
-						{
-							SkeletalMeshPostImportTask = MakeShared<FInterchangeSkeletalMeshAlternateSkinWeightPostImportTask>(SkeletalMesh);
-							SkeletalMeshPostImportTask->ReimportAlternateSkinWeightDelegate.BindLambda([](USkeletalMesh* SkeletalMesh, int32 LodIndex)
-								{
-									return FSkinWeightsUtilities::ReimportAlternateSkinWeight(SkeletalMesh, LodIndex);
-								});
-						}
-						SkeletalMeshPostImportTask->AddLodToReimportAlternate(LodIndex);
-					}
-				}
-			}
+				TMap<int32, FMeshDescription> MeshDescriptionDestPerLod;
+				TBitArray SaveLodIndexes;
+				SaveLodIndexes.Init(false, LodCount);
 
-			//Save every modified lod source data
-			for (int32 LodIndex = 0; LodIndex < LodCount; ++LodIndex)
-			{
-				if(SaveLodIndexes[LodIndex] && MeshDescriptionDestPerLod.Contains(LodIndex))
+				for (const FName& ProfileName : ProfileList)
 				{
-					SkeletalMesh->CreateMeshDescription(LodIndex, MoveTemp(MeshDescriptionDestPerLod[LodIndex]));
-					SkeletalMesh->CommitMeshDescription(LodIndex);
+					const FSkinWeightProfileInfo& ProfileInfo = GetProfileFromName(ProfileName);
+					if (ProfileInfo.Name == NAME_None)
+					{
+						continue;
+					}
+					for (int32 LodIndex = 0; LodIndex < LodCount; ++LodIndex)
+					{
+						if (!SkeletalMesh->IsValidLODIndex(LodIndex)
+							|| !ImportAssetObjectData.ExistingAlternateMeshDescriptionPerLOD.IsValidIndex(LodIndex)
+							|| !SkeletalMesh->HasMeshDescription(LodIndex))
+						{
+							continue;
+						}
+						const FSkeletalMeshLODInfo* LodInfo = SkeletalMesh->GetLODInfo(LodIndex);
+						if (!LodInfo)
+						{
+							continue;
+						}
+
+						const FMeshDescription& ExistingMeshDescriptionSrc = ImportAssetObjectData.ExistingAlternateMeshDescriptionPerLOD[LodIndex];
+
+						if (!MeshDescriptionDestPerLod.Contains(LodIndex))
+						{
+							MeshDescriptionDestPerLod.Add(LodIndex, *SkeletalMesh->GetMeshDescription(LodIndex));
+						}
+						FMeshDescription& MeshDescriptionDest = MeshDescriptionDestPerLod.FindChecked(LodIndex);
+
+						int32 PointNumberDest = MeshDescriptionDest.Vertices().Num();
+						int32 VertexNumberDest = PointNumberDest;
+
+						const bool bIsGeneratedByEngine = !ProfileInfo.PerLODSourceFiles.Contains(LodIndex);
+
+						if (ExistingMeshDescriptionSrc.Vertices().Num() == PointNumberDest)
+						{
+							FSkeletalMeshAttributes AttributesDest(MeshDescriptionDest);
+							if (AttributesDest.GetSkinWeightProfileNames().Contains(ProfileName))
+							{
+								AttributesDest.UnregisterSkinWeightAttribute(ProfileName);
+							}
+
+							int32 DestinationNumOfBones = AttributesDest.GetNumBones();
+							bool bSkippedBoneWeight = false;
+
+							FSkeletalMeshConstAttributes AttributesExistingSrc(ExistingMeshDescriptionSrc);
+							if (AttributesExistingSrc.GetSkinWeightProfileNames().Contains(ProfileName))
+							{
+								AttributesDest.RegisterSkinWeightAttribute(ProfileName);
+								//Fill the SkinWeightsAttribute
+								FSkinWeightsVertexAttributesRef SkinWeightDest = AttributesDest.GetVertexSkinWeights(ProfileName);
+								FSkinWeightsVertexAttributesConstRef SkinWeightsExistingSrc = AttributesExistingSrc.GetVertexSkinWeights(ProfileName);
+
+								for (FVertexID VertexID : ExistingMeshDescriptionSrc.Vertices().GetElementIDs())
+								{
+									FVertexBoneWeightsConst VertexBoneWeightsExistingSrc = SkinWeightsExistingSrc.Get(VertexID);
+
+									TArray<UE::AnimationCore::FBoneWeight> BoneWeights;
+									for (const UE::AnimationCore::FBoneWeight BoneWeight : VertexBoneWeightsExistingSrc)
+									{
+										if (BoneWeight.GetBoneIndex() < DestinationNumOfBones)
+										{
+											BoneWeights.Add(BoneWeight);
+										}
+										else
+										{
+											bSkippedBoneWeight = true;
+										}
+									}
+									SkinWeightDest.Set(VertexID, BoneWeights);
+								}
+							}
+
+							if (bSkippedBoneWeight)
+							{
+								UInterchangeResultWarning_Generic* Message = AddMessage<UInterchangeResultWarning_Generic>();
+								Message->Text = FText::Format(NSLOCTEXT("InterchangeSkeletalMeshFactory", "SetupObject_GameThread_AlternateProfileReinstateIssue", "At least 1 Bone Weight was skipped in [{0}] Alternate Skin Weight Profile on LOD [{1}] upon re-instate due to Bone Number missmatch.")
+									, FText::FromName(ProfileName)
+									, FText::AsNumber(LodIndex));
+								Message->AssetFriendlyName = SkeletalMesh->GetName();
+							}
+
+							SaveLodIndexes[LodIndex] = true;
+						}
+						else if (bIsGeneratedByEngine)
+						{
+							UInterchangeResultError_Generic* Message = AddMessage<UInterchangeResultError_Generic>();
+							Message->Text = FText::Format(NSLOCTEXT("InterchangeSkeletalMeshFactory", "SetupObject_GameThread_AlternateProfileLodCannotImport", "While re-importing skeletal mesh, the alternate skin weight profile '{0}' cannot be re-import for LOD {1}, because mesh topology differ.")
+								, FText::FromString(ProfileName.ToString())
+								, FText::AsNumber(LodIndex));
+							Message->AssetFriendlyName = SkeletalMesh->GetName();
+							Message->AssetType = USkeletalMesh::StaticClass();
+							Message->SourceAssetName = Arguments.SourceData->GetFilename();
+						}
+
+						//We must enqueue a post import task that will re-import all skin weight profile that has some source file. Generated alternate skin cannot be re-imported
+						if (!bIsGeneratedByEngine)
+						{
+							if (!SkeletalMeshPostImportTask.IsValid())
+							{
+								SkeletalMeshPostImportTask = MakeShared<FInterchangeSkeletalMeshAlternateSkinWeightPostImportTask>(SkeletalMesh);
+								SkeletalMeshPostImportTask->ReimportAlternateSkinWeightDelegate.BindLambda([](USkeletalMesh* SkeletalMesh, int32 LodIndex)
+									{
+										return FSkinWeightsUtilities::ReimportAlternateSkinWeight(SkeletalMesh, LodIndex);
+									});
+							}
+							SkeletalMeshPostImportTask->AddLodToReimportAlternate(LodIndex);
+						}
+					}
+				}
+
+				//Save every modified lod source data
+				for (int32 LodIndex = 0; LodIndex < LodCount; ++LodIndex)
+				{
+					if (SaveLodIndexes[LodIndex] && MeshDescriptionDestPerLod.Contains(LodIndex))
+					{
+						SkeletalMesh->CreateMeshDescription(LodIndex, MoveTemp(MeshDescriptionDestPerLod[LodIndex]));
+						SkeletalMesh->CommitMeshDescription(LodIndex);
+					}
+				}
+
+				//Enqueue the task if needed
+				if (SkeletalMeshPostImportTask.IsValid())
+				{
+					UInterchangeManager::GetInterchangeManager().EnqueuePostImportTask(SkeletalMeshPostImportTask);
 				}
 			}
-			
-			//Enqueue the task if needed
-			if (SkeletalMeshPostImportTask.IsValid())
+#endif //WITH_EDITOR
+		}
+#endif //WITH_EDITORONLY_DATA
+
+		if (const UInterchangeSourceNode* SourceNode = UInterchangeSourceNode::GetUniqueInstance(Arguments.NodeContainer))
+		{
+			uint8 SkeletalMeshFronAxis;
+			if (SourceNode->GetCustomSkeletalMeshFrontAxis(SkeletalMeshFronAxis))
 			{
-				UInterchangeManager::GetInterchangeManager().EnqueuePostImportTask(SkeletalMeshPostImportTask);
+				SkeletalMesh->SetForwardAxis((EAxis::Type)SkeletalMeshFronAxis);
 			}
 		}
-#endif //WITH_EDITOR
 	}
-#endif //WITH_EDITORONLY_DATA
 }
 
 void UInterchangeSkeletalMeshFactory::BuildObject_GameThread(const FSetupObjectParams& Arguments, bool& OutPostEditchangeCalled)
@@ -2319,9 +2609,9 @@ void UInterchangeSkeletalMeshFactory::FinalizeObject_GameThread(const FSetupObje
 		FSkinnedAssetAsyncBuildScope AsyncBuildScope(SkeletalMesh);
 		for (ClothingAssetUtils::FClothingAssetMeshBinding& ExistingClothMeshBinding : ImportAssetObjectData.ExistingClothingBindings)
 		{
-			if (UClothingAssetCommon* ClothAssetCommon = ExistingClothMeshBinding.Asset)
+			if (ExistingClothMeshBinding.Asset)
 			{
-				ClothAssetCommon->RefreshBoneMapping(SkeletalMesh);
+				ExistingClothMeshBinding.Asset->RefreshBoneMapping(SkeletalMesh);
 			}
 		}
 		FSkeletalMeshModel* ImportedResource = SkeletalMesh->GetImportedModel();
@@ -2333,6 +2623,11 @@ void UInterchangeSkeletalMeshFactory::FinalizeObject_GameThread(const FSetupObje
 		//Release the skeletal mesh async properties
 		LockEvent->Trigger();
 	}
+#if WITH_EDITORONLY_DATA
+	//Clear the skeletal mesh descriptions to free memory.
+	//Note that we cannot do this earlier due to the MeshDescriptions being used when building the skeletal mesh.
+	SkeletalMesh->ClearAllMeshDescriptions();
+#endif
 #endif //WITH_EDITOR
 }
 

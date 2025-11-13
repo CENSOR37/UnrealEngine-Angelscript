@@ -20,6 +20,9 @@
 #include "Algo/Count.h"
 #include "HAL/LowLevelMemTracker.h"
 #include "Misc/Compression.h"
+#include "UObject/ICookInfo.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(RigHierarchy)
 
 LLM_DEFINE_TAG(Animation_ControlRig);
 
@@ -55,6 +58,8 @@ static TAutoConsoleVariable<int32> CVarControlRigHierarchyTracePrecision(TEXT("C
 static TAutoConsoleVariable<int32> CVarControlRigHierarchyTraceOnSpawn(TEXT("ControlRig.Hierarchy.TraceOnSpawn"), 0, TEXT("sets the number of frames to trace when a new hierarchy is spawned"));
 TAutoConsoleVariable<bool> CVarControlRigHierarchyEnableRotationOrder(TEXT("ControlRig.Hierarchy.EnableRotationOrder"), true, TEXT("enables the rotation order for controls"));
 TAutoConsoleVariable<bool> CVarControlRigHierarchyEnableModules(TEXT("ControlRig.Hierarchy.Modules"), true, TEXT("enables the modular rigging functionality"));
+static TAutoConsoleVariable<bool> CVarControlRigHierarchyTreatAvailableSpaceSafe(TEXT("ControlRig.Hierarchy.TreatAvailableSpacesAsSafeForSpaceSwitching"), true, TEXT("Controls will be able to space switch to the list of available spaces, even if the space switch would cause a cycle."));
+static TAutoConsoleVariable<bool> CVarControlRigHierarchyAllowToIgnoreCycles(TEXT("ControlRig.Hierarchy.AllowToIgnoreCycles"), true, TEXT("With this option turned on users can ignore cycles by clicking ignore in a modal dialog during the user interaction."));
 static int32 sRigHierarchyLastTrace = INDEX_NONE;
 
 // A console command to trace a single frame / single execution for a control rig anim node / control rig component
@@ -107,6 +112,7 @@ const FLazyName URigHierarchy::WorldSpaceKeyLabel = TEXT("World");
 
 URigHierarchy::URigHierarchy()
 : TopologyVersion(0)
+, ParentWeightVersion(0)
 , MetadataVersion(0)
 , MetadataTagVersion(0)
 , bEnableDirtyPropagation(true)
@@ -115,10 +121,12 @@ URigHierarchy::URigHierarchy()
 , ElementIndexLookup()
 , TransformStackIndex(0)
 , bTransactingForTransformChange(false)
+, MaxNameLength(GetDefaultMaxNameLength())
 , bIsInteracting(false)
 , LastInteractedKey()
 , bSuspendNotifications(false)
 , bSuspendMetadataNotifications(false)
+, bSuspendNameSpaceKeyWarnings(false)
 , HierarchyController(nullptr)
 , bIsControllerAvailable(true)
 , ResetPoseHash(INDEX_NONE)
@@ -135,7 +143,7 @@ URigHierarchy::URigHierarchy()
 , bAllowNameSpaceWhenSanitizingName(false)
 , ExecuteContext(nullptr)
 #if WITH_EDITOR
-, bRecordTransformsAtRuntime(true)
+, bRecordInstructionsAtRuntime(true)
 #endif
 , ElementKeyRedirector(nullptr)
 , ElementBeingDestroyed(nullptr)
@@ -271,7 +279,7 @@ void URigHierarchy::Save(FArchive& Ar)
 	}
 
 	*ArchiveForElements << PreviousHierarchyNameMap;
-	*ArchiveForElements << PreviousHierarchyNameMap;
+	*ArchiveForElements << PreviousHierarchyParentMap;
 
 	{
 		TMap<FRigElementKey, FMetadataStorage> ElementMetadataToSave;
@@ -679,7 +687,6 @@ void URigHierarchy::Load(FArchive& Ar)
 	{
 		ElementComponents.Reset();
 		ComponentIndexLookup.Reset();
-		TopLevelComponentIndices.Reset();
 
 		int32 NumComponents = 0;
 		*ArchiveForElements << NumComponents;
@@ -734,26 +741,34 @@ void URigHierarchy::Load(FArchive& Ar)
 
 				Component->IndexInHierarchy = ComponentIndex;
 
-				if(Component->GetElementKey() == GetTopLevelComponentElementKey())
+				FRigBaseElement* Element = Find(Component->GetElementKey());
+				if (ensure(Element))
 				{
-					Component->Element = nullptr;
-					Component->IndexInElement = TopLevelComponentIndices.Add(Component->IndexInHierarchy);
+					Component->Element = Element;
+					Component->IndexInElement = Element->ComponentIndices.Add(Component->IndexInHierarchy);
+
+					ComponentIndexLookup.Add(Component->GetKey(), ComponentIndex);
 				}
 				else
 				{
-					FRigBaseElement* Element = Find(Component->GetElementKey());
-					check(Element);
-					
-					Component->Element = Element;
-					Component->IndexInElement = Element->ComponentIndices.Add(Component->IndexInHierarchy);
+					UE_LOG(
+						LogControlRig,
+						Warning,
+						TEXT("%s: Can't find an owning element for component '%s.%s' - this component will not be loaded."),
+						*GetPathName(),
+						*Component->GetElementKey().Name.ToString(),
+						*Component->GetKey().Name.ToString()
+					);
 				}
-				ComponentIndexLookup.Add(Component->GetKey(), ComponentIndex);
 			}
 		}
 
 		IncrementTopologyVersion();
 	}
 
+	// set the max name length but respect the length of elements + components
+	SetMaxNameLength(GetDefaultMaxNameLength());
+	
 	(void)SortElementStorage();
 }
 
@@ -786,6 +801,7 @@ void URigHierarchy::Reset()
 void URigHierarchy::Reset_Impl(bool bResetElements)
 {
 	TopologyVersion = 0;
+	ParentWeightVersion = 0;
 	MetadataVersion = 0;
 	bEnableDirtyPropagation = true;
 	NonUniqueShortNamesCache.Reset();
@@ -814,7 +830,6 @@ void URigHierarchy::Reset_Impl(bool bResetElements)
 		// clearing the components first will avoid cost of looping over
 		// each component per elements and destroying them one by onw
 		ElementComponents.Reset();
-		TopLevelComponentIndices.Reset();
 
 		// walk in reverse since certain elements might not have been allocated themselves
 		for(int32 ElementIndex = Elements.Num() - 1; ElementIndex >= 0; ElementIndex--)
@@ -828,13 +843,13 @@ void URigHierarchy::Reset_Impl(bool bResetElements)
 		Elements.Reset();
 		ElementsPerType.Reset();
 		const UEnum* ElementTypeEnum = StaticEnum<ERigElementType>();
-		for(int32 TypeIndex=0; ;TypeIndex++)
+		for (int32 EnumTypeBit = (int32)ERigElementType::First; EnumTypeBit <= (int32)ERigElementType::Last; EnumTypeBit <<= 1)
 		{
-			if (static_cast<ERigElementType>(ElementTypeEnum->GetValueByIndex(TypeIndex)) == ERigElementType::All)
+			const int32 ElementTypeIndex = RigElementTypeToFlatIndex(static_cast<ERigElementType>(EnumTypeBit));
+			if (ElementTypeIndex != INDEX_NONE) // Skip deprecated types
 			{
-				break;
+				ElementsPerType.Add(TArray<FRigBaseElement*>());
 			}
-			ElementsPerType.Add(TArray<FRigBaseElement*>());
 		}
 		ElementIndexLookup.Reset();
 		ComponentIndexLookup.Reset();
@@ -863,6 +878,8 @@ void URigHierarchy::Reset_Impl(bool bResetElements)
 	{
 		HierarchyForCacheValidation->Reset();
 	}
+
+	SetMaxNameLength(GetDefaultMaxNameLength());
 }
 
 #if WITH_EDITOR
@@ -919,18 +936,18 @@ void URigHierarchy::CopyHierarchy(URigHierarchy* InHierarchy)
 	if(!bReallocateElements)
 	{
 		const UEnum* ElementTypeEnum = StaticEnum<ERigElementType>();
-		for(int32 ElementTypeIndex = 0; ; ElementTypeIndex++)
+		for (int32 EnumTypeBit = (int32)ERigElementType::First; EnumTypeBit <= (int32)ERigElementType::Last; EnumTypeBit <<= 1)
 		{
-			if (static_cast<ERigElementType>(ElementTypeEnum->GetValueByIndex(ElementTypeIndex)) == ERigElementType::All)
+			const int32 ElementTypeIndex = RigElementTypeToFlatIndex(static_cast<ERigElementType>(EnumTypeBit));
+			if (ElementTypeIndex != INDEX_NONE) // Skip deprecated types
 			{
-				break;
-			}
-			check(ElementsPerType.IsValidIndex(ElementTypeIndex));
-			check(InHierarchy->ElementsPerType.IsValidIndex(ElementTypeIndex));
-			if(ElementsPerType[ElementTypeIndex].Num() != InHierarchy->ElementsPerType[ElementTypeIndex].Num())
-			{
-				bReallocateElements = true;
-				break;
+				check(ElementsPerType.IsValidIndex(ElementTypeIndex));
+				check(InHierarchy->ElementsPerType.IsValidIndex(ElementTypeIndex));
+				if(ElementsPerType[ElementTypeIndex].Num() != InHierarchy->ElementsPerType[ElementTypeIndex].Num())
+				{
+					bReallocateElements = true;
+					break;
+				}
 			}
 		}
 
@@ -1036,13 +1053,13 @@ void URigHierarchy::CopyHierarchy(URigHierarchy* InHierarchy)
 			// shrink the containers accordingly
 			Elements.SetNum(InHierarchy->Elements.Num());
 			const UEnum* ElementTypeEnum = StaticEnum<ERigElementType>();
-			for(int32 ElementTypeIndex = 0; ; ElementTypeIndex++)
+			for (int32 EnumTypeBit = (int32)ERigElementType::First; EnumTypeBit <= (int32)ERigElementType::Last; EnumTypeBit <<= 1)
 			{
-				if ((ERigElementType)ElementTypeEnum->GetValueByIndex(ElementTypeIndex) == ERigElementType::All)
+				const int32 ElementTypeIndex = RigElementTypeToFlatIndex(static_cast<ERigElementType>(EnumTypeBit));
+				if (ElementTypeIndex != INDEX_NONE) // Skip deprecated types
 				{
-					break;
+					ElementsPerType[ElementTypeIndex].SetNum(InHierarchy->ElementsPerType[ElementTypeIndex].Num());
 				}
-				ElementsPerType[ElementTypeIndex].SetNum(InHierarchy->ElementsPerType[ElementTypeIndex].Num());
 			}
 
 			for(int32 Index = 0; Index < InHierarchy->Num(); Index++)
@@ -1140,8 +1157,6 @@ void URigHierarchy::CopyHierarchy(URigHierarchy* InHierarchy)
 		ElementComponents.Reserve(InHierarchy->ElementComponents.Num());
 		ComponentIndexLookup.Reset();
 		ComponentIndexLookup.Reserve(InHierarchy->ElementComponents.Num());
-		TopLevelComponentIndices.Reset();
-		TopLevelComponentIndices.Reserve(InHierarchy->TopLevelComponentIndices.Num());
 
 		for(int32 SourceComponentIndex = 0; SourceComponentIndex < InHierarchy->ElementComponents.Num(); SourceComponentIndex++)
 		{
@@ -1153,17 +1168,24 @@ void URigHierarchy::CopyHierarchy(URigHierarchy* InHierarchy)
 			FRigBaseComponent* TargetComponent = ElementComponents[TargetComponentIndex].GetMutablePtr<FRigBaseComponent>();
 			TargetComponent->IndexInHierarchy = TargetComponentIndex;
 
-			if(TargetComponent->IsTopLevel())
+			TargetComponent->Element = Find(TargetComponent->GetElementKey());
+			if (ensure(TargetComponent->Element))
 			{
-				TargetComponent->Element = nullptr;
-				TargetComponent->IndexInElement = TopLevelComponentIndices.Add(TargetComponentIndex);
+				TargetComponent->IndexInElement = TargetComponent->Element->ComponentIndices.Add(TargetComponent->IndexInHierarchy);
+				ComponentIndexLookup.Add(TargetComponent->GetKey(), TargetComponentIndex);
 			}
 			else
 			{
-				TargetComponent->Element = Find(TargetComponent->GetElementKey());
-				TargetComponent->IndexInElement = TargetComponent->Element->ComponentIndices.Add(TargetComponent->IndexInHierarchy);
+				TargetComponent->IndexInElement = -1;
+				UE_LOG(
+					LogControlRig,
+					Warning,
+					TEXT("%s: Can't find an owning element for component '%s.%s'."),
+					*GetPathName(),
+					*TargetComponent->GetElementKey().Name.ToString(),
+					*TargetComponent->GetKey().Name.ToString()
+				);
 			}
-			ComponentIndexLookup.Add(TargetComponent->GetKey(), TargetComponentIndex);
 		}
 
 		// copy the topology version from the hierarchy.
@@ -1173,6 +1195,8 @@ void URigHierarchy::CopyHierarchy(URigHierarchy* InHierarchy)
 
 		// Increment the topology version to invalidate our cached children.
 		IncrementTopologyVersion();
+
+		ParentWeightVersion += InHierarchy->GetParentWeightVersion();
 
 		// Keep incrementing the metadata version so that the UI can refresh.
 		MetadataVersion += InHierarchy->GetMetadataVersion();
@@ -1767,9 +1791,9 @@ bool URigHierarchy::IsProcedural(const FRigHierarchyKey& InKey) const
 	return false;
 }
 
-int32 URigHierarchy::GetIndex(const FRigElementKey& InKey) const
+int32 URigHierarchy::GetIndex(const FRigElementKey& InKey, bool bFollowRedirector) const
 {
-	if(ElementKeyRedirector)
+	if(ElementKeyRedirector && bFollowRedirector)
 	{
 		if(FRigElementKeyRedirector::FCachedKeyArray* CachedRigElements = ElementKeyRedirector->Find(InKey))
 		{
@@ -1793,7 +1817,7 @@ int32 URigHierarchy::GetIndex(const FRigElementKey& InKey) const
 	if(PatchedKey != InKey)
 	{
 #if WITH_EDITOR
-		if(!IsLoading())
+		if(!IsLoading() && !bSuspendNameSpaceKeyWarnings)
 		{
 			const int32 NumReceivedNameSpaceBasedKeys = ReceivedNameSpaceBasedKeys.Num(); 
 			if(ReceivedNameSpaceBasedKeys.AddUnique(InKey) == NumReceivedNameSpaceBasedKeys)
@@ -1813,6 +1837,22 @@ int32 URigHierarchy::GetIndex(const FRigElementKey& InKey) const
 		}
 #endif
 		return GetIndex(PatchedKey);
+	}
+	return INDEX_NONE;
+}
+
+int32 URigHierarchy::GetSpawnIndex(const FRigHierarchyKey& InKey) const
+{
+	if(InKey.IsComponent())
+	{
+		if(const FRigBaseComponent* Component = FindComponent(InKey.GetComponent()))
+		{
+			return Component->GetSpawnIndex();
+		}
+	}
+	else if(const FRigBaseElement* Element = Find(InKey.GetElement()))
+	{
+		return Element->GetSpawnIndex();
 	}
 	return INDEX_NONE;
 }
@@ -1853,34 +1893,6 @@ TArray<const FRigBaseComponent*> URigHierarchy::GetComponents(const UScriptStruc
 	return Result;
 }
 
-const FRigBaseComponent* URigHierarchy::FindTopLevelComponent(const FName& InName) const
-{
-	return FindComponent(FRigComponentKey(GetTopLevelComponentElementKey(), InName));
-}
-
-FRigBaseComponent* URigHierarchy::FindTopLevelComponent(const FName& InName)
-{
-	return FindComponent(FRigComponentKey(GetTopLevelComponentElementKey(), InName));
-}
-
-const FRigBaseComponent* URigHierarchy::GetTopLevelComponent(int32 InTopLevelComponentIndex) const
-{
-	if(TopLevelComponentIndices.IsValidIndex(InTopLevelComponentIndex))
-	{
-		return GetComponent(TopLevelComponentIndices[InTopLevelComponentIndex]);
-	}
-	return nullptr;
-}
-
-FRigBaseComponent* URigHierarchy::GetTopLevelComponent(int32 InTopLevelComponentIndex)
-{
-	if(TopLevelComponentIndices.IsValidIndex(InTopLevelComponentIndex))
-	{
-		return GetComponent(TopLevelComponentIndices[InTopLevelComponentIndex]);
-	}
-	return nullptr;
-}
-
 int32 URigHierarchy::GetComponentIndex(const FRigComponentKey& InComponentKey, bool bFollowRedirector) const
 {
 	if(bFollowRedirector)
@@ -1899,7 +1911,7 @@ int32 URigHierarchy::GetComponentIndex(const FRigComponentKey& InComponentKey, b
 		}
 	}
 	
-	if(bFollowRedirector && !InComponentKey.IsTopLevel())
+	if(bFollowRedirector)
 	{
 		const int32 ElementIndex = GetIndex(InComponentKey.ElementKey);
 		if(ElementIndex != INDEX_NONE)
@@ -1967,10 +1979,6 @@ int32 URigHierarchy::NumComponents(const UScriptStruct* InComponentStruct) const
 
 int32 URigHierarchy::NumComponents(FRigElementKey InElement) const
 {
-	if(InElement == GetTopLevelComponentElementKey())
-	{
-		return NumTopLevelComponents();
-	}
 	if(const FRigBaseElement* Element = Find(InElement))
 	{
 		return Element->NumComponents();
@@ -1987,10 +1995,6 @@ TArray<FRigComponentKey> URigHierarchy::GetAllComponentKeys() const
 
 TArray<FRigComponentKey> URigHierarchy::GetComponentKeys(FRigElementKey InElement) const
 {
-	if(InElement == GetTopLevelComponentElementKey())
-	{
-		return GetTopLevelComponentKeys();
-	}
 	if(const FRigBaseElement* Element = Find(InElement))
 	{
 		return Element->GetComponentKeys();
@@ -2000,13 +2004,6 @@ TArray<FRigComponentKey> URigHierarchy::GetComponentKeys(FRigElementKey InElemen
 
 FRigComponentKey URigHierarchy::GetComponentKey(FRigElementKey InElement, int32 InComponentIndex) const
 {
-	if(InElement == GetTopLevelComponentElementKey())
-	{
-		if(const FRigBaseComponent* Component = GetTopLevelComponent(InComponentIndex))
-		{
-			return Component->GetKey();
-		}
-	}
 	if(const FRigBaseElement* Element = Find(InElement))
 	{
 		if(const FRigBaseComponent* Component = Element->GetComponent(InComponentIndex))
@@ -2019,13 +2016,6 @@ FRigComponentKey URigHierarchy::GetComponentKey(FRigElementKey InElement, int32 
 
 FName URigHierarchy::GetComponentName(FRigElementKey InElement, int32 InComponentIndex) const
 {
-	if(InElement == GetTopLevelComponentElementKey())
-	{
-		if(const FRigBaseComponent* Component = GetTopLevelComponent(InComponentIndex))
-		{
-			return Component->GetFName();
-		}
-	}
 	if(const FRigBaseElement* Element = Find(InElement))
 	{
 		if(const FRigBaseComponent* Component = Element->GetComponent(InComponentIndex))
@@ -2038,13 +2028,6 @@ FName URigHierarchy::GetComponentName(FRigElementKey InElement, int32 InComponen
 
 UScriptStruct* URigHierarchy::GetComponentType(FRigElementKey InElement, int32 InComponentIndex) const
 {
-	if(InElement == GetTopLevelComponentElementKey())
-	{
-		if(const FRigBaseComponent* Component = GetTopLevelComponent(InComponentIndex))
-		{
-			return Component->GetScriptStruct();
-		}
-	}
 	if(const FRigBaseElement* Element = Find(InElement))
 	{
 		if(const FRigBaseComponent* Component = Element->GetComponent(InComponentIndex))
@@ -2057,13 +2040,6 @@ UScriptStruct* URigHierarchy::GetComponentType(FRigElementKey InElement, int32 I
 
 FString URigHierarchy::GetComponentContent(FRigElementKey InElement, int32 InComponentIndex) const
 {
-	if(InElement == GetTopLevelComponentElementKey())
-	{
-		if(const FRigBaseComponent* Component = GetTopLevelComponent(InComponentIndex))
-		{
-			return Component->GetContentAsText();
-		}
-	}
 	if(const FRigBaseElement* Element = Find(InElement))
 	{
 		if(const FRigBaseComponent* Component = Element->GetComponent(InComponentIndex))
@@ -2074,47 +2050,11 @@ FString URigHierarchy::GetComponentContent(FRigElementKey InElement, int32 InCom
 	return FString();
 }
 
-int32 URigHierarchy::NumTopLevelComponents() const
-{
-	return TopLevelComponentIndices.Num();
-}
-
-TArray<FRigComponentKey> URigHierarchy::GetTopLevelComponentKeys() const
-{
-	TArray<FRigComponentKey> Keys;
-	Keys.Reserve(NumTopLevelComponents());
-	for(int32 Index = 0; Index < NumTopLevelComponents(); Index++)
-	{
-		Keys.Add(GetTopLevelComponentKey(Index));
-	}
-	return Keys;
-}
-
-FRigComponentKey URigHierarchy::GetTopLevelComponentKey(int32 InTopLevelComponentIndex) const
-{
-	return GetComponentKey(GetTopLevelComponentElementKey(), InTopLevelComponentIndex);
-}
-
-FName URigHierarchy::GetTopLevelComponentName(int32 InTopLevelComponentIndex) const
-{
-	return GetComponentName(GetTopLevelComponentElementKey(), InTopLevelComponentIndex);
-}
-
-UScriptStruct* URigHierarchy::GetTopLevelComponentType(int32 InTopLevelComponentIndex) const
-{
-	return GetComponentType(GetTopLevelComponentElementKey(), InTopLevelComponentIndex);
-}
-
-FString URigHierarchy::GetTopLevelComponentContent(int32 InTopLevelComponentIndex) const
-{
-	return GetComponentContent(GetTopLevelComponentElementKey(), InTopLevelComponentIndex);
-}
-
 bool URigHierarchy::CanAddComponent(FRigElementKey InElementKey, const UScriptStruct* InComponentStruct, FString* OutFailureReason) const
 {
 	check(InComponentStruct);
 
-	if(InElementKey != GetTopLevelComponentElementKey() && !InElementKey.IsValid())
+	if(!InElementKey.IsValid())
 	{
 		if(OutFailureReason)
 		{
@@ -2133,7 +2073,7 @@ bool URigHierarchy::CanAddComponent(FRigElementKey InElementKey, const UScriptSt
 	}
 
 	const FRigBaseElement* Element = Find(InElementKey);
-	if(Element == nullptr && InElementKey != GetTopLevelComponentElementKey())
+	if(Element == nullptr)
 	{
 		if(OutFailureReason)
 		{
@@ -2158,23 +2098,6 @@ bool URigHierarchy::CanAddComponent(FRigElementKey InElementKey, const UScriptSt
 							if(OutFailureReason)
 							{
 								*OutFailureReason = FString::Printf(TEXT("A component of type '%s' already exists on element '%s'."), *InComponentStruct->GetName(), *InElementKey.ToString());
-							}
-							return false;
-						}
-					}
-				}
-			}
-			else
-			{
-				for(int32 Index = 0; Index < NumTopLevelComponents(); Index++)
-				{
-					if(const FRigBaseComponent* ExistingComponent = GetTopLevelComponent(Index))
-					{
-						if(ExistingComponent->GetScriptStruct() == InComponentStruct)
-						{
-							if(OutFailureReason)
-							{
-								*OutFailureReason = FString::Printf(TEXT("A component of type '%s' already exists at the top level."), *InComponentStruct->GetName());
 							}
 							return false;
 						}
@@ -2207,10 +2130,9 @@ bool URigHierarchy::CanAddComponent(FRigElementKey InElementKey, const FRigBaseC
 	return true;
 }
 
-const FRigElementKey& URigHierarchy::GetTopLevelComponentElementKey()
+int32 URigHierarchy::GetNextSpawnIndex() const
 {
-	static const FRigElementKey TopLevelComponentElementKey = FRigElementKey(TEXT("TopLevel"), ERigElementType::None);
-	return TopLevelComponentElementKey;
+	return Num() + NumComponents();
 }
 
 TArray<FRigSocketState> URigHierarchy::GetSocketStates() const
@@ -2592,7 +2514,32 @@ bool URigHierarchy::SplitNameSpace_Deprecated(const FRigName& InNameSpacedPath, 
 	return false;
 }
 
-void URigHierarchy::SanitizeName(FRigName& InOutName, bool bAllowNameSpaces)
+int32 URigHierarchy::SetMaxNameLength(int32 InMaxNameLength)
+{
+	MaxNameLength = InMaxNameLength + UE_RIGHIERARCHY_NUMERIC_SUFFIX_LEN;
+
+	// ensure the new setting suffices current element names
+	for(const FRigBaseElement* Element : Elements)
+	{
+		MaxNameLength = FMath::Max<int32>(MaxNameLength, Element->GetName().Len());
+	}
+	
+	// ensure the new setting suffices current component names
+	for(FInstancedStruct& InstancedStruct : ElementComponents)
+	{
+		if(!InstancedStruct.IsValid())
+		{
+			continue;
+		}
+
+		FRigBaseComponent* Component = InstancedStruct.GetMutablePtr<FRigBaseComponent>();
+		MaxNameLength = FMath::Max<int32>(MaxNameLength, Component->GetName().Len());
+	}
+
+	return MaxNameLength;
+}
+
+void URigHierarchy::SanitizeName(FRigName& InOutName, bool bAllowNameSpaces, int32 InMaxNameLength)
 {
 	// Sanitize the name
 	FString SanitizedNameString = InOutName.GetName();
@@ -2618,9 +2565,9 @@ void URigHierarchy::SanitizeName(FRigName& InOutName, bool bAllowNameSpaces)
 		}
 	}
 
-	if (SanitizedNameString.Len() > GetMaxNameLength())
+	if (SanitizedNameString.Len() > InMaxNameLength)
 	{
-		SanitizedNameString.LeftChopInline(SanitizedNameString.Len() - GetMaxNameLength());
+		SanitizedNameString.LeftChopInline(SanitizedNameString.Len() - InMaxNameLength);
 		bChangedSomething = true;
 	}
 
@@ -2630,10 +2577,10 @@ void URigHierarchy::SanitizeName(FRigName& InOutName, bool bAllowNameSpaces)
 	}
 }
 
-FRigName URigHierarchy::GetSanitizedName(const FRigName& InName, bool bAllowNameSpaces)
+FRigName URigHierarchy::GetSanitizedName(const FRigName& InName, bool bAllowNameSpaces, int32 InMaxNameLength)
 {
 	FRigName Name = InName;
-	SanitizeName(Name, bAllowNameSpaces);
+	SanitizeName(Name, bAllowNameSpaces, InMaxNameLength);
 	return Name;
 }
 
@@ -2704,7 +2651,7 @@ bool URigHierarchy::IsNameAvailable(const FRigName& InPotentialNewName, ERigElem
 	}
 
 	FRigName SanitizedName = UnsanitizedName;
-	SanitizeName(SanitizedName, bAllowNameSpaces);
+	SanitizeName(SanitizedName, bAllowNameSpaces, GetMaxNameLength());
 
 	if (SanitizedName != UnsanitizedName)
 	{
@@ -2764,7 +2711,7 @@ bool URigHierarchy::IsDisplayNameAvailable(const FRigElementKey& InParentElement
 	}
 
 	FRigName SanitizedName = UnsanitizedName;
-	SanitizeName(SanitizedName, true);
+	SanitizeName(SanitizedName, true, GetMaxNameLength());
 
 	if (SanitizedName != UnsanitizedName)
 	{
@@ -2794,7 +2741,7 @@ bool URigHierarchy::IsComponentNameAvailable(const FRigElementKey& InElementKey,
 FRigName URigHierarchy::GetSafeNewName(const FRigName& InPotentialNewName, ERigElementType InType, bool bAllowNameSpace) const
 {
 	FRigName SanitizedName = InPotentialNewName;
-	SanitizeName(SanitizedName, bAllowNameSpace);
+	SanitizeName(SanitizedName, bAllowNameSpace, GetMaxNameLength());
 
 	bAllowNameSpaceWhenSanitizingName = bAllowNameSpace;
 	if(ExecuteContext)
@@ -2813,9 +2760,9 @@ FRigName URigHierarchy::GetSafeNewName(const FRigName& InPotentialNewName, ERigE
 		}
 	}
 
-	if (SanitizedName.Len() > GetMaxNameLength() - 4)
+	if (SanitizedName.Len() > GetMaxNameLength() - UE_RIGHIERARCHY_NUMERIC_SUFFIX_LEN)
 	{
-		SanitizedName.SetName(SanitizedName.GetName().LeftChop(SanitizedName.Len() - (GetMaxNameLength() - 4)));
+		SanitizedName.SetName(SanitizedName.GetName().LeftChop(SanitizedName.Len() - (GetMaxNameLength() - UE_RIGHIERARCHY_NUMERIC_SUFFIX_LEN)));
 	}
 
 	const FName UniqueName = FRigName(GetUniqueName(*SanitizedName.GetName(), [this, InType](const FName& InName) -> bool
@@ -2837,7 +2784,7 @@ FRigName URigHierarchy::GetSafeNewDisplayName(const FRigElementKey& InParentElem
 	static const int32 ControlElementIndex = RigElementTypeToFlatIndex(ERigElementType::Control); 
 
 	FRigName SanitizedName = InPotentialNewDisplayName;
-	SanitizeName(SanitizedName);
+	SanitizeName(SanitizedName, true, GetMaxNameLength());
 
 	// this can be nullptr - and that's ok.
 	const FRigBaseElement* ParentElement = Find(InParentElement);
@@ -2928,7 +2875,7 @@ FRigName URigHierarchy::GetSafeNewComponentName(const FRigElementKey& InElementK
 	}
 
 	FRigName SanitizedName = InPotentialNewName;
-	SanitizeName(SanitizedName);
+	SanitizeName(SanitizedName, true, GetMaxNameLength());
 
 	if (SanitizedName.Len() > GetMaxNameLength() - 4)
 	{
@@ -3701,6 +3648,18 @@ bool URigHierarchy::SetParentWeight(FRigBaseElement* InChild, int32 InParentInde
 			{
 				return false;
 			}
+
+			// if we are setting a weight affecting the hierarchy
+			// we need to guard against cycles
+			if (!bInitial && !InWeight.IsAlmostZero())
+			{
+				if (!CanSwitchToParent(
+					InChild->GetKey(),
+					MultiParentElement->ParentConstraints[InParentIndex].ParentElement->GetKey()))
+				{
+					return false;
+				}
+			}
 			
 			const ERigTransformType::Type LocalType = bInitial ? InitialLocal : CurrentLocal;
 			const ERigTransformType::Type GlobalType = SwapLocalAndGlobal(LocalType);
@@ -3735,6 +3694,7 @@ bool URigHierarchy::SetParentWeight(FRigBaseElement* InChild, int32 InParentInde
 
 			PropagateDirtyFlags(MultiParentElement, ERigTransformType::IsInitial(LocalType), bAffectChildren);
 			EnsureCacheValidity();
+			IncrementParentWeightVersion();
 			
 #if WITH_EDITOR
 			if (!bPropagatingChange)
@@ -3848,8 +3808,46 @@ bool URigHierarchy::SetParentWeightArray(FRigBaseElement* InChild,  const TArray
 				MultiParentElement->GetDirtyState().MarkDirty(LocalType);
 			}
 
+			// Propagate before switching parent to make sure all children have a clean state
+			PropagateDirtyFlags(MultiParentElement, bInitial, bAffectChildren, true, false);
+
+			// first set all the zero weights
 			for(int32 WeightIndex=0; WeightIndex < InWeights.Num(); WeightIndex++)
 			{
+				if (!InWeights[WeightIndex].IsAlmostZero())
+				{
+					continue;
+				}
+				if(bInitial)
+				{
+					MultiParentElement->ParentConstraints[WeightIndex].InitialWeight = InputWeights[WeightIndex];
+				}
+				else
+				{
+					MultiParentElement->ParentConstraints[WeightIndex].Weight = InputWeights[WeightIndex];
+				}
+			}
+
+			IncrementParentWeightVersion();
+
+			// now set all the non-zero weights
+			for(int32 WeightIndex=0; WeightIndex < InWeights.Num(); WeightIndex++)
+			{
+				if (InWeights[WeightIndex].IsAlmostZero())
+				{
+					continue;
+				}
+
+				if (!bInitial)
+				{
+					if (!CanSwitchToParent(
+						InChild->GetKey(),
+						MultiParentElement->ParentConstraints[WeightIndex].ParentElement->GetKey()))
+					{
+						return false;
+					}
+				}
+
 				if(bInitial)
 				{
 					MultiParentElement->ParentConstraints[WeightIndex].InitialWeight = InputWeights[WeightIndex];
@@ -3868,6 +3866,7 @@ bool URigHierarchy::SetParentWeightArray(FRigBaseElement* InChild,  const TArray
 
 			PropagateDirtyFlags(MultiParentElement, ERigTransformType::IsInitial(LocalType), bAffectChildren);
 			EnsureCacheValidity();
+			IncrementParentWeightVersion();
 			
 #if WITH_EDITOR
 			if (!bPropagatingChange)
@@ -3900,11 +3899,12 @@ bool URigHierarchy::SetParentWeightArray(FRigBaseElement* InChild,  const TArray
 	return false;
 }
 
-bool URigHierarchy::CanSwitchToParent(FRigElementKey InChild, FRigElementKey InParent, const IDependenciesProvider& InDependencyProvider, FString* OutFailureReason)
+bool URigHierarchy::CanCauseCycle(FRigElementKey InChild, FRigElementKey InParent, const IRigDependenciesProvider& InDependencyProvider,
+	FString* OutFailureReason) const
 {
 	InParent = PreprocessParentElementKeyForSpaceSwitching(InChild, InParent);
 
-	FRigBaseElement* Child = Find(InChild);
+	const FRigBaseElement* Child = Find(InChild);
 	if(Child == nullptr)
 	{
 		if(OutFailureReason)
@@ -3914,11 +3914,136 @@ bool URigHierarchy::CanSwitchToParent(FRigElementKey InChild, FRigElementKey InP
 		return false;
 	}
 
-	FRigBaseElement* Parent = Find(InParent);
+	const FRigBaseElement* Parent = Find(InParent);
 	if(Parent == nullptr)
 	{
 		// if we don't specify anything and the element is parented directly to the world,
-		// perfomring this switch means unparenting it from world (since there is no default parent)
+		// performing this switch means unparenting it from world (since there is no default parent)
+		if(!InParent.IsValid() && GetFirstParent(InChild) == GetWorldSpaceReferenceKey())
+		{
+			return false;
+		}
+		
+		if(OutFailureReason)
+		{
+			OutFailureReason->Appendf(TEXT("Parent Element %s cannot be found."), *InParent.ToString());
+		}
+		return false;
+	}
+
+	const FRigTransformElement* TransformChild = Cast<FRigTransformElement>(Child);
+	if(TransformChild == nullptr)
+	{
+		if(OutFailureReason)
+		{
+			OutFailureReason->Appendf(TEXT("Child Element %s is not a transform element."), *InChild.ToString());
+		}
+		return false;
+	}
+
+	const FRigTransformElement* TransformParent = Cast<FRigTransformElement>(Parent);
+	if(TransformParent == nullptr)
+	{
+		if(OutFailureReason)
+		{
+			OutFailureReason->Appendf(TEXT("Parent Element %s is not a transform element"), *InParent.ToString());
+		}
+		return false;
+	}
+
+	return CanCauseCycle(TransformChild, TransformParent, InDependencyProvider, OutFailureReason);
+}
+
+bool URigHierarchy::CanCauseCycle(const FRigTransformElement* InChild, const FRigTransformElement* InParent,
+	const IRigDependenciesProvider& InDependencyProvider, FString* OutFailureReason) const
+{
+	if (!InChild || !InParent)
+	{
+		return false;
+	}
+	
+	// see if this is already parented to the target parent
+	if(GetParents(InChild).Contains(InParent))
+	{
+		return false;
+	}
+
+	FRigHierarchyDependencyChain DependencyChain;
+	if(IsParentedTo(const_cast<FRigTransformElement*>(InParent), const_cast<FRigTransformElement*>(InChild), InDependencyProvider, &DependencyChain))
+	{
+#if WITH_EDITOR
+		if (!DependencyChain.IsEmpty() && InDependencyProvider.IsInteractiveDialogEnabled() && DismissDependencyDelegate.IsBound())
+		{
+			// for dependencies which are not just pure elements - we should ask the user to potentially dismiss it 
+			if (DependencyChain.ContainsByPredicate([](const TPair<FRigHierarchyRecord,FRigHierarchyRecord>& Dependency) -> bool
+			{
+				return !Dependency.Key.IsElement(); 
+			}))
+			{
+				if (CVarControlRigHierarchyTreatAvailableSpaceSafe.GetValueOnAnyThread())
+				{
+					// if this is a defined space for something - allow it even if there's a cycle.
+					// we assume that spaces defined by riggers are safe to use.
+					if (const FRigControlElement* Control = Cast<FRigControlElement>(InChild))
+					{
+						if (Control->Settings.Customization.AvailableSpaces.ContainsByPredicate([InParent](const FRigElementKeyWithLabel& Space) -> bool
+						{
+							return Space.Key == InParent->GetKey();
+						}))
+						{
+							return false;
+						}
+					}
+				}			
+				if (CVarControlRigHierarchyAllowToIgnoreCycles.GetValueOnAnyThread() && IsInGameThread())
+				{
+					// if the user decides to dismiss this dependency - we'll ignore the cycle and will still allow the action.
+					if (DismissDependencyDelegate.Execute(this, InChild->GetKey(), InParent->GetKey(), DependencyChain))
+					{
+						return false;
+					}
+				}
+			}
+		}
+
+		if(OutFailureReason)
+		{
+			if (DependencyChain.IsEmpty())
+			{
+				OutFailureReason->Appendf(TEXT("Relating '%s' to '%s' would cause a cycle."), *InChild->GetKey().ToString(), *InParent->GetKey().ToString());
+			}
+			else
+			{
+				const FString Message = GetMessageFromDependencyChain(DependencyChain);
+				OutFailureReason->Appendf(TEXT("Relating '%s' to '%s' would cause a cycle.\n\n%s"), *InChild->GetKey().ToString(), *InParent->GetKey().ToString(), *Message);
+			}
+		}
+#endif
+		return true;
+	}
+
+	return false;
+}
+
+bool URigHierarchy::CanSwitchToParent(FRigElementKey InChild, FRigElementKey InParent, const IRigDependenciesProvider& InDependencyProvider, FString* OutFailureReason) const
+{
+	InParent = PreprocessParentElementKeyForSpaceSwitching(InChild, InParent);
+	
+	const FRigBaseElement* Child = Find(InChild);
+	if(Child == nullptr)
+	{
+		if(OutFailureReason)
+		{
+			OutFailureReason->Appendf(TEXT("Child Element %s cannot be found."), *InChild.ToString());
+		}
+		return false;
+	}
+
+	const FRigBaseElement* Parent = Find(InParent);
+	if(Parent == nullptr)
+	{
+		// if we don't specify anything and the element is parented directly to the world,
+		// performing this switch means unparenting it from world (since there is no default parent)
 		if(!InParent.IsValid() && GetFirstParent(InChild) == GetWorldSpaceReferenceKey())
 		{
 			return true;
@@ -3931,12 +4056,6 @@ bool URigHierarchy::CanSwitchToParent(FRigElementKey InChild, FRigElementKey InP
 		return false;
 	}
 
-	// see if this is already parented to the target parent
-	if(GetFirstParent(Child) == Parent)
-	{
-		return true;
-	}
-
 	const FRigMultiParentElement* MultiParentChild = Cast<FRigMultiParentElement>(Child);
 	if(MultiParentChild == nullptr)
 	{
@@ -3946,7 +4065,7 @@ bool URigHierarchy::CanSwitchToParent(FRigElementKey InChild, FRigElementKey InP
 		}
 	}
 
-	const FRigTransformElement* TransformParent = Cast<FRigMultiParentElement>(Parent);
+	const FRigTransformElement* TransformParent = Cast<FRigTransformElement>(Parent);
 	if(TransformParent == nullptr)
 	{
 		if(OutFailureReason)
@@ -3955,26 +4074,17 @@ bool URigHierarchy::CanSwitchToParent(FRigElementKey InChild, FRigElementKey InP
 		}
 	}
 
-	if(IsParentedTo(Parent, Child, InDependencyProvider))
-	{
-		if(OutFailureReason)
-		{
-			OutFailureReason->Appendf(TEXT("Cannot switch '%s' to '%s' - would cause a cycle."), *InChild.ToString(), *InParent.ToString());
-		}
-		return false;
-	}
-
-	return true;
+	return !CanCauseCycle(MultiParentChild, TransformParent, InDependencyProvider, OutFailureReason);
 }
 
-bool URigHierarchy::SwitchToParent(FRigElementKey InChild, FRigElementKey InParent, bool bInitial, bool bAffectChildren, const IDependenciesProvider& InDependencyProvider, FString* OutFailureReason)
+bool URigHierarchy::SwitchToParent(FRigElementKey InChild, FRigElementKey InParent, bool bInitial, bool bAffectChildren, const IRigDependenciesProvider& InDependencyProvider, FString* OutFailureReason)
 {
 	InParent = PreprocessParentElementKeyForSpaceSwitching(InChild, InParent);
 	return SwitchToParent(Find(InChild), Find(InParent), bInitial, bAffectChildren, InDependencyProvider, OutFailureReason);
 }
 
 bool URigHierarchy::SwitchToParent(FRigBaseElement* InChild, FRigBaseElement* InParent, bool bInitial,
-	bool bAffectChildren, const IDependenciesProvider& InDependencyProvider, FString* OutFailureReason)
+	bool bAffectChildren, const IRigDependenciesProvider& InDependencyProvider, FString* OutFailureReason)
 {
 	FRigHierarchyEnableControllerBracket EnableController(this, true);
 
@@ -3991,28 +4101,9 @@ bool URigHierarchy::SwitchToParent(FRigBaseElement* InChild, FRigBaseElement* In
 		}
 	}
 
-	// rely on the VM's dependency map if there's currently an available context.
-	const IDependenciesProvider* DependencyProviderPtr = &InDependencyProvider;
-
-#if WITH_EDITOR
-	// Keep this in function scope, since we might be taking a pointer to it.
-	FRigVMDependenciesProvider DependencyProviderFromVM;
-	{
-		UE::TScopeLock Lock(ExecuteContextLock);
-		if(ExecuteContext != nullptr && DependencyProviderPtr->GetDependencies().IsEmpty())
-		{
-			if(ExecuteContext->VM)
-			{
-				DependencyProviderFromVM = FRigVMDependenciesProvider(this, ExecuteContext->VM);
-				DependencyProviderPtr = &DependencyProviderFromVM;
-			}
-		}
-	}
-#endif
-	
 	if(InChild && InParent)
 	{
-		if(!CanSwitchToParent(InChild->GetKey(), InParent->GetKey(), *DependencyProviderPtr, OutFailureReason))
+		if(!CanSwitchToParent(InChild->GetKey(), InParent->GetKey(), InDependencyProvider, OutFailureReason))
 		{
 			return false;
 		}
@@ -4530,6 +4621,11 @@ void URigHierarchy::IncrementTopologyVersion()
 	KeyCollectionCache.Reset();
 }
 
+void URigHierarchy::IncrementParentWeightVersion()
+{
+	ParentWeightVersion++;
+}
+
 FRigPose URigHierarchy::GetPose(
 	bool bInitial,
 	ERigElementType InElementType,
@@ -5016,22 +5112,25 @@ FTransform URigHierarchy::GetTransform(FRigTransformElement* InTransformElement,
 
 #if WITH_EDITOR
 	{
-		if(bRecordTransformsAtRuntime)
+		if(bRecordInstructionsAtRuntime)
 		{
 			UE::TScopeLock Lock(ExecuteContextLock);
 			if (ExecuteContext != nullptr)
 			{
-				ReadTransformsAtRuntime.Emplace(
-					ExecuteContext->GetPublicData<>().GetInstructionIndex(),
+				const FControlRigExecuteContext& PublicData = ExecuteContext->GetPublicData<FControlRigExecuteContext>();
+				const FName VMName = PublicData.GetRigModuleInstance() ? PublicData.GetRigModuleInstance()->Name : NAME_None;
+
+				const FInstructionRecord Record(PublicData.GetInstructionIndex(),
 					ExecuteContext->GetSlice().GetIndex(),
 					InTransformElement->GetIndex(),
-					InTransformType
-				);
+					VMName);
+
+				PublicData.AddReadInstructionRecord(Record);
 			}			
 		}
 	}
 	
-	TGuardValue<bool> RecordTransformsPerInstructionGuard(bRecordTransformsAtRuntime, false);
+	TGuardValue<bool> RecordTransformsPerInstructionGuard(bRecordInstructionsAtRuntime, false);
 	
 #endif
 	
@@ -5176,19 +5275,16 @@ void URigHierarchy::SetTransform(FRigTransformElement* InTransformElement, const
 
 	// lock execute context scope
 	{
-		if(bRecordTransformsAtRuntime)
+		if(bRecordInstructionsAtRuntime)
 		{
 			UE::TScopeLock Lock(ExecuteContextLock);
 			if (ExecuteContext)
 			{
-				const FRigVMExecuteContext& PublicData = ExecuteContext->GetPublicData<>();
+				const FControlRigExecuteContext& PublicData = ExecuteContext->GetPublicData<FControlRigExecuteContext>();
 				const FRigVMSlice& Slice = ExecuteContext->GetSlice();
-				WrittenTransformsAtRuntime.Emplace(
-					PublicData.GetInstructionIndex(),
-					Slice.GetIndex(),
-					InTransformElement->GetIndex(),
-					InTransformType
-				);
+				const FName VMName = PublicData.GetRigModuleInstance() ? PublicData.GetRigModuleInstance()->Name : NAME_None;
+				const FInstructionRecord Record(PublicData.GetInstructionIndex(), Slice.GetIndex(), InTransformElement->GetIndex(), VMName);
+				PublicData.AddWrittenInstructionRecord(Record);
 
 				// if we are setting a control / null parent after a child here - let's let the user know
 				if(InTransformElement->IsA<FRigControlElement>() || InTransformElement->IsA<FRigNullElement>())
@@ -5200,9 +5296,9 @@ void URigHierarchy::SetTransform(FRigTransformElement* InTransformElement, const
 						{
 							for (FRigBaseElement* Child : GetChildren(InTransformElement))
 							{
-								const bool bChildFound = WrittenTransformsAtRuntime.ContainsByPredicate([Child](const TInstructionSliceElement& Entry) -> bool
+								const bool bChildFound = PublicData.GetInstructionRecords().WrittenRecords.ContainsByPredicate([Child](const FInstructionRecord& Record) -> bool
 								{
-									return Entry.Get<2>() == Child->GetIndex();
+									return Record.ElementIndex == Child->GetIndex();
 								});
 
 								if(bChildFound)
@@ -5230,7 +5326,7 @@ void URigHierarchy::SetTransform(FRigTransformElement* InTransformElement, const
 		}
 	}
 	
-	TGuardValue<bool> RecordTransformsPerInstructionGuard(bRecordTransformsAtRuntime, false);
+	TGuardValue<bool> RecordTransformsPerInstructionGuard(bRecordInstructionsAtRuntime, false);
 	
 #endif
 
@@ -5294,7 +5390,7 @@ void URigHierarchy::SetTransform(FRigTransformElement* InTransformElement, const
 			{			
 				if(FRigTransformElement* ListeningElement = Cast<FRigTransformElement>(ListeningHierarchy->Find(InTransformElement->GetKey())))
 				{
-					// bSetupUndo = false such that all listening hierarchies performs undo at the same time the root hierachy undos
+					// bSetupUndo = false such that all listening hierarchies performs undo at the same time the root hierarchy undos
 					ListeningHierarchy->SetTransform(ListeningElement, InTransform, InTransformType, bAffectChildren, false, bForce);
 				}
 			}
@@ -5359,22 +5455,25 @@ FTransform URigHierarchy::GetControlOffsetTransform(FRigControlElement* InContro
 
 	// lock execute context scope
 	{
-		if(bRecordTransformsAtRuntime) 
+		if(bRecordInstructionsAtRuntime) 
 		{
 			UE::TScopeLock Lock(ExecuteContextLock);
 			if (ExecuteContext)
 			{
-				ReadTransformsAtRuntime.Emplace(
-					ExecuteContext->GetPublicData<>().GetInstructionIndex(),
+				const FControlRigExecuteContext& PublicData = ExecuteContext->GetPublicData<FControlRigExecuteContext>();
+				const FName VMName = PublicData.GetRigModuleInstance() ? PublicData.GetRigModuleInstance()->Name : NAME_None;
+
+				const FInstructionRecord Record(PublicData.GetInstructionIndex(),
 					ExecuteContext->GetSlice().GetIndex(),
 					InControlElement->GetIndex(),
-					InTransformType
-				);
+					VMName);
+
+				PublicData.AddReadInstructionRecord(Record);
 			}
 		}
 	}
 	
-	TGuardValue<bool> RecordTransformsPerInstructionGuard(bRecordTransformsAtRuntime, false);
+	TGuardValue<bool> RecordTransformsPerInstructionGuard(bRecordInstructionsAtRuntime, false);
 	
 #endif
 
@@ -5452,22 +5551,20 @@ void URigHierarchy::SetControlOffsetTransform(FRigControlElement* InControlEleme
 
 	// lock execute context scope
 	{
-		if(bRecordTransformsAtRuntime)
+		if(bRecordInstructionsAtRuntime)
 		{
 			UE::TScopeLock Lock(ExecuteContextLock);
 			if (ExecuteContext)
 			{
-				WrittenTransformsAtRuntime.Emplace(
-					ExecuteContext->GetPublicData<>().GetInstructionIndex(),
-					ExecuteContext->GetSlice().GetIndex(),
-					InControlElement->GetIndex(),
-					InTransformType
-				);
+				const FControlRigExecuteContext& PublicData = ExecuteContext->GetPublicData<FControlRigExecuteContext>();
+				const FName VMName = PublicData.GetRigModuleInstance() ? PublicData.GetRigModuleInstance()->Name : NAME_None;
+				const FInstructionRecord Record(PublicData.GetInstructionIndex(), ExecuteContext->GetSlice().GetIndex(), InControlElement->GetIndex(), VMName);
+				PublicData.AddWrittenInstructionRecord(Record);
 			}
 		}
 	}
 	
-	TGuardValue<bool> RecordTransformsPerInstructionGuard(bRecordTransformsAtRuntime, false);
+	TGuardValue<bool> RecordTransformsPerInstructionGuard(bRecordInstructionsAtRuntime, false);
 	
 #endif
 
@@ -5526,7 +5623,7 @@ void URigHierarchy::SetControlOffsetTransform(FRigControlElement* InControlEleme
 			{	
 				if(FRigControlElement* ListeningElement = Cast<FRigControlElement>(ListeningHierarchy->Find(InControlElement->GetKey())))
 				{
-					// bSetupUndo = false such that all listening hierarchies performs undo at the same time the root hierachy undos
+					// bSetupUndo = false such that all listening hierarchies performs undo at the same time the root hierarchy undos
 					ListeningHierarchy->SetControlOffsetTransform(ListeningElement, InTransform, InTransformType, bAffectChildren, false, bForce);
 				}
 			}
@@ -5660,7 +5757,7 @@ void URigHierarchy::SetControlShapeTransform(FRigControlElement* InControlElemen
 			{	
 				if(FRigControlElement* ListeningElement = Cast<FRigControlElement>(ListeningHierarchy->Find(InControlElement->GetKey())))
 				{
-					// bSetupUndo = false such that all listening hierarchies performs undo at the same time the root hierachy undos
+					// bSetupUndo = false such that all listening hierarchies performs undo at the same time the root hierarchy undos
 					ListeningHierarchy->SetControlShapeTransform(ListeningElement, InTransform, InTransformType, false, bForce);
 				}
 			}
@@ -5727,7 +5824,7 @@ void URigHierarchy::SetControlSettings(FRigControlElement* InControlElement, FRi
 			{	
 				if(FRigControlElement* ListeningElement = Cast<FRigControlElement>(ListeningHierarchy->Find(InControlElement->GetKey())))
 				{
-					// bSetupUndo = false such that all listening hierarchies performs undo at the same time the root hierachy undos
+					// bSetupUndo = false such that all listening hierarchies performs undo at the same time the root hierarchy undos
 					ListeningHierarchy->SetControlSettings(ListeningElement, InSettings, false, bForce);
 				}
 			}
@@ -5809,6 +5906,7 @@ FRigControlValue URigHierarchy::GetControlValue(FRigControlElement* InControlEle
 			}
 			
 			const bool bInitial = InValueType == ERigControlValueType::Initial;
+			const ERigTransformType::Type TransformType = bInitial ? InitialLocal : CurrentLocal;
 			switch(InControlElement->Settings.ControlType)
 			{
 				case ERigControlType::Rotator:
@@ -5818,7 +5916,7 @@ FRigControlValue URigHierarchy::GetControlValue(FRigControlElement* InControlEle
 				}
 				case ERigControlType::EulerTransform:
 				{
-					FEulerTransform EulerTransform(GetTransform(InControlElement, CurrentLocal));
+					FEulerTransform EulerTransform(GetTransform(InControlElement, TransformType));
 					EulerTransform.Rotation = InControlElement->PreferredEulerAngles.GetRotator(bInitial);
 					Value = MakeControlValueFromEulerTransform(EulerTransform); 
 					return true;
@@ -6151,7 +6249,7 @@ void URigHierarchy::SetConnectorSettings(FRigConnectorElement* InConnectorElemen
 			{	
 				if(FRigConnectorElement* ListeningElement = Cast<FRigConnectorElement>(ListeningHierarchy->Find(InConnectorElement->GetKey())))
 				{
-					// bSetupUndo = false such that all listening hierarchies performs undo at the same time the root hierachy undos
+					// bSetupUndo = false such that all listening hierarchies performs undo at the same time the root hierarchy undos
 					ListeningHierarchy->SetConnectorSettings(ListeningElement, InSettings, false, bForce);
 				}
 			}
@@ -6343,17 +6441,40 @@ FRigHierarchyKey URigHierarchy::GetPreviousHierarchyParent(const FRigHierarchyKe
 	return FRigHierarchyKey();
 }
 
-bool URigHierarchy::IsParentedTo(FRigBaseElement* InChild, FRigBaseElement* InParent, const IDependenciesProvider& InDependencyProvider) const
+bool URigHierarchy::IsParentedTo(FRigBaseElement* InChild, FRigBaseElement* InParent, const IRigDependenciesProvider& InDependencyProvider, FRigHierarchyDependencyChain* OutDependencyChain) const
 {
-	ElementDependencyVisited.Reset();
-	if(!InDependencyProvider.GetDependencies().IsEmpty())
+	FRigHierarchyDependencyChain DependencyChain;
+
+	THierarchyCache<TMap<TTuple<int32, int32>, bool>> TempDependencyCache;
+	THierarchyCache<TMap<TTuple<int32, int32>, bool>>* DependencyCachePtr = &TempDependencyCache;
+	
+	if (OutDependencyChain == nullptr)
 	{
-		ElementDependencyVisited.SetNumZeroed(Elements.Num());
+		DependencyChain.Reserve(64);
+		OutDependencyChain = &DependencyChain;
+		DependencyCachePtr = &ElementDependencyCache;
 	}
-	return IsDependentOn(InChild, InParent, InDependencyProvider, true);
+
+	check(OutDependencyChain != nullptr);
+	const FRigHierarchyRecord DependencyRecord(FRigHierarchyRecord::EType_RigElement, InParent->GetIndex(), NAME_None);
+
+	{
+		UE::TScopeLock Lock(IsDependentOnLock);
+		if (!IsDependentOn(InChild, InParent, InDependencyProvider, DependencyCachePtr, *OutDependencyChain))
+		{
+			return false;
+		}
+	}
+
+	return true;
 }
 
-bool URigHierarchy::IsDependentOn(FRigBaseElement* InDependent, FRigBaseElement* InDependency, const IDependenciesProvider& InDependencyProvider, bool bIsOnActualTopology) const
+bool URigHierarchy::IsDependentOn(
+	FRigBaseElement* InDependent,
+	FRigBaseElement* InDependency,
+	const IRigDependenciesProvider& InDependencyProvider,
+	THierarchyCache<TMap<TTuple<int32, int32>, bool>>* InElementDependencyCache,
+	FRigHierarchyDependencyChain& OutDependencyChain) const
 {
 	if((InDependent == nullptr) || (InDependency == nullptr))
 	{
@@ -6369,98 +6490,167 @@ bool URigHierarchy::IsDependentOn(FRigBaseElement* InDependent, FRigBaseElement*
 	const int32 DependencyElementIndex = InDependency->GetIndex();
 	const TTuple<int32,int32> CacheKey(DependentElementIndex, DependencyElementIndex);
 
-	if(!ElementDependencyCache.IsValid(GetTopologyVersion()))
-	{
-		ElementDependencyCache.Set(TMap<TTuple<int32, int32>, bool>(), GetTopologyVersion());
-	}
+	const FRigHierarchyRecord DependentRecord(FRigHierarchyRecord::EType_RigElement, DependentElementIndex, NAME_None);
 
-	// we'll only update the caches if we are following edges on the actual topology
-	if(const bool* bCachedResult = ElementDependencyCache.Get().Find(CacheKey))
+	if (OutDependencyChain.ContainsByPredicate([DependentRecord](const TPair<FRigHierarchyRecord, FRigHierarchyRecord>& InPair) -> bool 
 	{
-		return *bCachedResult;
+		return InPair.Value == DependentRecord;
+	}))
+	{
+		return false;
 	}
-
-	// check if the reverse dependency check has been stored before - if the dependency is dependent
-	// then we don't need to recurse any further.
-	const TTuple<int32,int32> ReverseCacheKey(DependencyElementIndex, DependentElementIndex);
-	if(const bool* bReverseCachedResult = ElementDependencyCache.Get().Find(ReverseCacheKey))
+	
+	if (InElementDependencyCache)
 	{
-		if(*bReverseCachedResult)
+		const uint32 ElementDependencyVersion = HashCombine(GetTopologyVersion(), GetParentWeightVersion()); 
+		if(!InElementDependencyCache->IsValid(ElementDependencyVersion))
 		{
-			return false;
+			InElementDependencyCache->Set(TMap<TTuple<int32, int32>, bool>(), ElementDependencyVersion);
+		}
+
+		// we'll only update the caches if we are following edges on the actual topology
+		if(const bool* bCachedResult = InElementDependencyCache->Get().Find(CacheKey))
+		{
+			return *bCachedResult;
+		}
+
+		// check if the reverse dependency check has been stored before - if the dependency is dependent
+		// then we don't need to recurse any further.
+		const TTuple<int32,int32> ReverseCacheKey(DependencyElementIndex, DependentElementIndex);
+		if(const bool* bReverseCachedResult = InElementDependencyCache->Get().Find(ReverseCacheKey))
+		{
+			if(*bReverseCachedResult)
+			{
+				return false;
+			}
 		}
 	}
-
-	if(!ElementDependencyVisited.IsEmpty())
-	{
-		// when running this with a provided dependency map
-		// we may run into a cycle / infinite recursion. this array
-		// keeps track of all elements being visited before.
-		if(!ElementDependencyVisited.IsValidIndex(DependentElementIndex))
-		{
-			return false;
-		}
-		if (ElementDependencyVisited[DependentElementIndex])
-		{
-			return false;
-		}
-		ElementDependencyVisited[DependentElementIndex] = true;
-	}
-
+	
 	// collect all possible parents of the dependent
 	if(const FRigSingleParentElement* SingleParentElement = Cast<FRigSingleParentElement>(InDependent))
 	{
-		if(IsDependentOn(SingleParentElement->ParentElement, InDependency, InDependencyProvider, true))
+		if (SingleParentElement->ParentElement)
 		{
-			// we'll only update the caches if we are following edges on the actual topology
-			if(bIsOnActualTopology)
+			const FRigHierarchyRecord DependencyRecord(FRigHierarchyRecord::EType_RigElement, SingleParentElement->ParentElement->GetIndex(), NAME_None);
+			OutDependencyChain.Emplace(DependencyRecord, DependentRecord);
+		
+			if(IsDependentOn(SingleParentElement->ParentElement, InDependency, InDependencyProvider, InElementDependencyCache, OutDependencyChain))
 			{
-				ElementDependencyCache.Get().FindOrAdd(CacheKey, true);
+				// we'll only update the caches if we are following edges on the actual topology
+				if(InElementDependencyCache)
+				{
+					InElementDependencyCache->Get().FindOrAdd(CacheKey, true);
+				}
+				return true;
 			}
-			return true;
+
+			OutDependencyChain.Pop();
 		}
 	}
 	else if(const FRigMultiParentElement* MultiParentElement = Cast<FRigMultiParentElement>(InDependent))
 	{
 		for(const FRigElementParentConstraint& ParentConstraint : MultiParentElement->ParentConstraints)
 		{
-			if(IsDependentOn(ParentConstraint.ParentElement, InDependency, InDependencyProvider, true))
+			if (!ParentConstraint.ParentElement || ParentConstraint.Weight.IsAlmostZero())
+			{
+				continue;
+			}
+
+			const FRigHierarchyRecord DependencyRecord(FRigHierarchyRecord::EType_RigElement, ParentConstraint.ParentElement->GetIndex(), NAME_None);
+			OutDependencyChain.Emplace(DependencyRecord, DependentRecord);
+
+			if(IsDependentOn(ParentConstraint.ParentElement, InDependency, InDependencyProvider, InElementDependencyCache, OutDependencyChain))
 			{
 				// we'll only update the caches if we are following edges on the actual topology
-				if(bIsOnActualTopology)
+				if(InElementDependencyCache)
 				{
-					ElementDependencyCache.Get().FindOrAdd(CacheKey, true);
+					InElementDependencyCache->Get().FindOrAdd(CacheKey, true);
 				}
 				return true;
 			}
+
+			OutDependencyChain.Pop();
 		}
 	}
 
-	// check the optional dependency map
-	const TElementDependencyMap& DependencyMap = InDependencyProvider.GetDependencies();
-	if(const TArray<int32>* DependentIndicesPtr = DependencyMap.Find(InDependent->GetIndex()))
+	struct Local
 	{
-		const TArray<int32>& DependentIndices = *DependentIndicesPtr;
-		for(const int32 DependentIndex : DependentIndices)
+		static bool FoundDependencyInProvider(
+			const URigHierarchy* InHierarchy,
+			FRigBaseElement* InDependency,
+			const IRigDependenciesProvider& InDependencyProvider,
+			THierarchyCache<TMap<TTuple<int32, int32>, bool>>* InElementDependencyCache,
+			const TTuple<int32,int32>& CacheKey,
+			const FRigHierarchyRecord& InDependentRecord,
+			FRigHierarchyDependencyChain& OutDependencyChain)
 		{
-			ensure(Elements.IsValidIndex(DependentIndex));
-			if(IsDependentOn(Elements[DependentIndex], InDependency, InDependencyProvider, false))
+			const TRigHierarchyDependencyMap& DependencyMap = InDependencyProvider.GetRigHierarchyDependencies();
+			
+			if(const TSet<FRigHierarchyRecord>* DependencyRecordsPtr = DependencyMap.Find(InDependentRecord))
 			{
-				// we'll only update the caches if we are following edges on the actual topology
-				if(bIsOnActualTopology)
+				const TSet<FRigHierarchyRecord>& DependencyRecords = *DependencyRecordsPtr;
+				for(const FRigHierarchyRecord& DependencyRecord : DependencyRecords)
 				{
-					ElementDependencyCache.Get().FindOrAdd(CacheKey, true);
+					if (DependencyRecord.IsElement())
+					{
+						ensure(InHierarchy->Elements.IsValidIndex(DependencyRecord.Index));
+
+						OutDependencyChain.Emplace(DependencyRecord, InDependentRecord);
+
+						if(InHierarchy->IsDependentOn(InHierarchy->Elements[DependencyRecord.Index], InDependency, InDependencyProvider, InElementDependencyCache, OutDependencyChain))
+						{
+							// we'll only update the caches if we are following edges on the actual topology
+							if(InElementDependencyCache)
+							{
+								InElementDependencyCache->Get().FindOrAdd(CacheKey, true);
+							}
+							return true;
+						}
+
+						OutDependencyChain.Pop();
+					}
+					else if (DependencyRecord.IsInstruction() || DependencyRecord.IsVariable())
+					{
+						if (OutDependencyChain.ContainsByPredicate([DependencyRecord](const TPair<FRigHierarchyRecord,FRigHierarchyRecord>& InPair) -> bool
+						{
+							return InPair.Key == DependencyRecord;
+						}))
+						{
+							return false;
+						}
+
+						OutDependencyChain.Emplace(DependencyRecord, InDependentRecord);
+
+						if (FoundDependencyInProvider(InHierarchy, InDependency, InDependencyProvider, InElementDependencyCache, CacheKey, DependencyRecord, OutDependencyChain))
+						{
+							return true;
+						}
+
+						OutDependencyChain.Pop();
+					}
 				}
-				return true;
 			}
+			return false;
 		}
+	};
+
+	// check the optional dependency map
+	if (Local::FoundDependencyInProvider(this, InDependency, InDependencyProvider, InElementDependencyCache, CacheKey, DependentRecord, OutDependencyChain))
+	{
+		// we'll only update the caches if we are following edges on the actual topology
+		if(InElementDependencyCache)
+		{
+			InElementDependencyCache->Get().FindOrAdd(CacheKey, true);
+		}
+		return true;		
 	}
 
 	// we'll only update the caches if we are following edges on the actual topology
-	if(bIsOnActualTopology)
+	if(InElementDependencyCache)
 	{
-		ElementDependencyCache.Get().FindOrAdd(CacheKey, false);
+		InElementDependencyCache->Get().FindOrAdd(CacheKey, false);
 	}
+
 	return false;
 }
 
@@ -6761,13 +6951,13 @@ void URigHierarchy::UpdateCachedChildren()
 }
 
 	
-FRigElementKey URigHierarchy::PreprocessParentElementKeyForSpaceSwitching(const FRigElementKey& InChildKey, const FRigElementKey& InParentKey)
+FRigElementKey URigHierarchy::PreprocessParentElementKeyForSpaceSwitching(const FRigElementKey& InChildKey, const FRigElementKey& InParentKey) const
 {
 	LLM_SCOPE_BYNAME(TEXT("Animation/ControlRig"));
 	
 	if(InParentKey == GetWorldSpaceReferenceKey())
 	{
-		return GetOrAddWorldSpaceReference();
+		return const_cast<URigHierarchy*>(this)->GetOrAddWorldSpaceReference();
 	}
 	else if(InParentKey == GetDefaultParentKey())
 	{
@@ -6986,12 +7176,11 @@ FRigBaseComponent* URigHierarchy::MakeComponent(const UScriptStruct* InComponent
 {
 	check(InComponentStruct);
 	check(InComponentStruct->IsChildOf(FRigBaseComponent::StaticStruct()));
-	if(InElement)
-	{
-		check(InElement->GetOwner() == this);
-	}
+	check(InElement != nullptr);
+	check(InElement->GetOwner() == this);
 	
 	int32 ComponentIndex = INDEX_NONE;
+	const int32 SpawnIndex = GetNextSpawnIndex();
 	for(int32 ExistingIndex = 0; ExistingIndex < ElementComponents.Num(); ExistingIndex++)
 	{
 		if(!ElementComponents[ExistingIndex].IsValid())
@@ -7007,22 +7196,15 @@ FRigBaseComponent* URigHierarchy::MakeComponent(const UScriptStruct* InComponent
 		ComponentIndex = ElementComponents.Emplace(InComponentStruct);
 	}
 
-	const FRigName UniqueName = GetSafeNewComponentName(InElement ? InElement->GetKey() : GetTopLevelComponentElementKey(), InName);
+	const FRigName UniqueName = GetSafeNewComponentName(InElement->GetKey(), InName);
 	
 	FRigBaseComponent* Component = ElementComponents[ComponentIndex].GetMutablePtr<FRigBaseComponent>();
 	Component->IndexInHierarchy = ComponentIndex;
-	if(InElement)
-	{
-		Component->Key = FRigComponentKey(InElement->GetKey(), UniqueName.GetFName());
-		Component->Element = InElement;
-		Component->IndexInElement = InElement->ComponentIndices.Add(Component->IndexInHierarchy);
-	}
-	else
-	{
-		Component->Key = FRigComponentKey(GetTopLevelComponentElementKey(), UniqueName.GetFName());
-		Component->Element = nullptr;
-		Component->IndexInElement = TopLevelComponentIndices.Add(Component->IndexInHierarchy);
-	}
+
+	Component->Key = FRigComponentKey(InElement->GetKey(), UniqueName.GetFName());
+	Component->Element = InElement;
+	Component->IndexInElement = InElement->ComponentIndices.Add(Component->IndexInHierarchy);
+	Component->SpawnIndex = SpawnIndex;
 
 	ComponentIndexLookup.Add(Component->GetKey(), Component->GetIndexInHierarchy());
 	
@@ -7037,19 +7219,7 @@ void URigHierarchy::DestroyComponent(FRigBaseComponent*& InComponent)
 		const FRigBaseComponent* Component = InstancedStruct.GetMutablePtr<FRigBaseComponent>();
 		if(Component == InComponent)
 		{
-			if(Component->GetElementKey() == GetTopLevelComponentElementKey())
-			{
-				TopLevelComponentIndices.Remove(ComponentIndex);
-				
-				for(int32 TopLevelComponentIndex = 0; TopLevelComponentIndex < NumTopLevelComponents(); TopLevelComponentIndex++)
-				{
-					if(FRigBaseComponent* RemainingComponent = GetTopLevelComponent(TopLevelComponentIndex))
-					{
-						RemainingComponent->IndexInElement = TopLevelComponentIndex;
-					}
-				}
-			}
-			else if(FRigBaseElement* Element = Find(Component->GetElementKey()))
+			if(FRigBaseElement* Element = Find(Component->GetElementKey()))
 			{
 				Element->ComponentIndices.Remove(ComponentIndex);
 				
@@ -7098,8 +7268,6 @@ void URigHierarchy::ShrinkComponentStorage()
 		Element->ComponentIndices.Reset();
 	}
 
-	TopLevelComponentIndices.Reset();
-
 	ElementComponents.RemoveAll([](const FInstancedStruct& InstancedStruct) -> bool
 	{
 		return !InstancedStruct.IsValid();
@@ -7117,137 +7285,51 @@ void URigHierarchy::ShrinkComponentStorage()
 			Component->Element = Find(Component->GetElementKey());
 			Component->Element->ComponentIndices.Add(ComponentIndex);
 		}
-		else if(Component->GetElementKey() == GetTopLevelComponentElementKey())
-		{
-			TopLevelComponentIndices.Add(ComponentIndex);
-		}
 		ComponentIndexLookup.Add(Component->GetKey(), ComponentIndex);
 	}
 }
 
 void URigHierarchy::PropagateDirtyFlags(FRigTransformElement* InTransformElement, bool bInitial, bool bAffectChildren, bool bComputeOpposed, bool bMarkDirty) const
 {
-	if(!bEnableDirtyPropagation)
+	if (!bEnableDirtyPropagation)
 	{
 		return;
 	}
-	
+
 	check(InTransformElement);
 
 	const ERigTransformType::Type LocalType = bInitial ? ERigTransformType::InitialLocal : ERigTransformType::CurrentLocal;
 	const ERigTransformType::Type GlobalType = bInitial ? ERigTransformType::InitialGlobal : ERigTransformType::CurrentGlobal;
 
-	if(bComputeOpposed)
-	{
-		for(const FRigTransformElement::FElementToDirty& ElementToDirty : InTransformElement->ElementsToDirty)
-		{
-			ERigTransformType::Type TypeToCompute = bAffectChildren ? LocalType : GlobalType;
-			ERigTransformType::Type TypeToDirty = SwapLocalAndGlobal(TypeToCompute);
-			
-			if(FRigControlElement* ControlElement = Cast<FRigControlElement>(ElementToDirty.Element))
-			{
-				// animation channels never dirty their local value
-				if(ControlElement->IsAnimationChannel())
-				{
-					if(ERigTransformType::IsLocal(TypeToDirty))
-					{
-						Swap(TypeToDirty, TypeToCompute);
-					}
-				}
-				
-				if(ERigTransformType::IsGlobal(TypeToDirty))
-				{
-					if(ControlElement->GetOffsetDirtyState().IsDirty(TypeToDirty) &&
-						ControlElement->GetDirtyState().IsDirty(TypeToDirty) &&
-						ControlElement->GetShapeDirtyState().IsDirty(TypeToDirty))
-					{
-						continue;
-					}
-				}
-			}
-			else if(FRigMultiParentElement* MultiParentElement = Cast<FRigMultiParentElement>(ElementToDirty.Element))
-			{
-				if(ERigTransformType::IsGlobal(TypeToDirty))
-				{
-					if(MultiParentElement->GetDirtyState().IsDirty(TypeToDirty))
-					{
-						continue;
-					}
-				}
-			}
-			else
-			{
-				if(ElementToDirty.Element->GetDirtyState().IsDirty(TypeToDirty))
-				{
-					continue;
-				}
-			}
+	const ERigTransformType::Type TypeToCompute = bAffectChildren ? LocalType : GlobalType;
+	const ERigTransformType::Type TypeToDirty = SwapLocalAndGlobal(TypeToCompute);
 
-			if(FRigControlElement* ControlElement = Cast<FRigControlElement>(ElementToDirty.Element))
+	for (const FRigTransformElement::FElementToDirty& ElementToDirty : InTransformElement->ElementsToDirty)
+	{
+		if (ElementToDirty.Element->IsElementDirty(TypeToDirty))
+		{
+			continue;
+		}
+
+		if (bComputeOpposed)
+		{
+			if (FRigControlElement* ControlElement = Cast<FRigControlElement>(ElementToDirty.Element))
 			{
 				GetControlOffsetTransform(ControlElement, LocalType);
 			}
 			GetTransform(ElementToDirty.Element, TypeToCompute); // make sure the local / global transform is up 2 date
 
-			PropagateDirtyFlags(ElementToDirty.Element, bInitial, bAffectChildren, true, false);
+			if (bAffectChildren)
+			{
+				PropagateDirtyFlags(ElementToDirty.Element, bInitial, bAffectChildren, true, false);
+			}
 		}
-	}
 
-	if(bMarkDirty)
-	{
-		for(const FRigTransformElement::FElementToDirty& ElementToDirty : InTransformElement->ElementsToDirty)
+		if (bMarkDirty)
 		{
-			ERigTransformType::Type TypeToCompute = bAffectChildren ? LocalType : GlobalType;
-			ERigTransformType::Type TypeToDirty = SwapLocalAndGlobal(TypeToCompute);
+			ElementToDirty.Element->MarkElementDirty(TypeToDirty);
 
-			if(FRigControlElement* ControlElement = Cast<FRigControlElement>(ElementToDirty.Element))
-			{
-				// animation channels never dirty their local value
-				if(ControlElement->IsAnimationChannel())
-				{
-					if(ERigTransformType::IsLocal(TypeToDirty))
-					{
-						Swap(TypeToDirty, TypeToCompute);
-					}
-				}
-
-				if(ERigTransformType::IsGlobal(TypeToDirty))
-				{
-					if(ControlElement->GetOffsetDirtyState().IsDirty(TypeToDirty) &&
-						ControlElement->GetDirtyState().IsDirty(TypeToDirty) &&
-					    ControlElement->GetShapeDirtyState().IsDirty(TypeToDirty))
-					{
-						continue;
-					}
-				}
-			}
-			else if(FRigMultiParentElement* MultiParentElement = Cast<FRigMultiParentElement>(ElementToDirty.Element))
-			{
-				if(ERigTransformType::IsGlobal(TypeToDirty))
-				{
-					if(MultiParentElement->GetDirtyState().IsDirty(TypeToDirty))
-					{
-						continue;
-					}
-				}
-			}
-			else
-			{
-				if(ElementToDirty.Element->GetDirtyState().IsDirty(TypeToDirty))
-				{
-					continue;
-				}
-			}
-						
-			ElementToDirty.Element->GetDirtyState().MarkDirty(TypeToDirty);
-		
-			if(FRigControlElement* ControlElement = Cast<FRigControlElement>(ElementToDirty.Element))
-			{
-				ControlElement->GetOffsetDirtyState().MarkDirty(GlobalType);
-				ControlElement->GetShapeDirtyState().MarkDirty(GlobalType);
-			}
-
-			if(bAffectChildren)
+			if (bAffectChildren)
 			{
 				PropagateDirtyFlags(ElementToDirty.Element, bInitial, bAffectChildren, false, true);
 			}
@@ -7597,22 +7679,27 @@ bool URigHierarchy::SortElementStorage()
 	int32 NumElementTypes = 0;
 	int32 TotalNumberOfTransformsPerTransformType = 0;
 
-	for(int32 ElementType = 0; ElementType <= LastElementType; ElementType++)
+	for (int32 ElementTypeFlatIndex = 0; ElementTypeFlatIndex <= LastElementType; ElementTypeFlatIndex++)
 	{
-		NumElementsPerType.Add(ElementsPerType[ElementType].Num());
-		PerElementStride.Add(ElementType == ControlElementType ? static_cast<int32>(ERigTransformStorageType::NumStorageTypes) : 1);
+		const ERigElementType ElementTypeFlag = FlatIndexToRigElementType(ElementTypeFlatIndex);
+		const bool bReserveSpace = (((int32)ElementTypeFlag & (int32)ERigElementType::TransformTypes) != 0); // avoid reserving space for non transform types
 
-		if(ElementType > 0)
+		NumElementsPerType.Add(bReserveSpace ? ElementsPerType[ElementTypeFlatIndex].Num() : 0);
+		PerElementStride.Add(ElementTypeFlatIndex == ControlElementType ? static_cast<int32>(ERigTransformStorageType::NumStorageTypes) : 1);
+
+		if (ElementTypeFlatIndex > 0)
 		{
-			OffsetPerElementType[ElementType] = OffsetPerElementType[ElementType-1] + NumElementsPerType[ElementType-1] * PerElementStride[ElementType-1]; 
+			OffsetPerElementType[ElementTypeFlatIndex] = OffsetPerElementType[ElementTypeFlatIndex - 1] + NumElementsPerType[ElementTypeFlatIndex - 1] * PerElementStride[ElementTypeFlatIndex - 1];
 		}
-		
-		NumElementTypes += ElementsPerType[ElementType].IsEmpty() ? 0 : 1;
+
+		NumElementTypes += (bReserveSpace && ElementsPerType[ElementTypeFlatIndex].Num() > 0) ? 1 : 0;
 		TotalNumberOfTransformsPerTransformType += NumElementsPerType.Last() * PerElementStride.Last();
 	}
 
 	const int32 TotalNumberOfTransforms = TotalNumberOfTransformsPerTransformType * NumTransformTypes;
-	TArray<int32> TransformIndexToAllocatedIndex;
+
+	FMemMark Mark(FMemStack::Get()); // Guard to clean up the stack allocator
+	TArray<int32, FAnimStackAllocator> TransformIndexToAllocatedIndex;
 	TransformIndexToAllocatedIndex.AddUninitialized(TotalNumberOfTransforms);
 
 	// we sort elements by laying them out first by transform type, then element type, then storage type.
@@ -8403,173 +8490,6 @@ FName URigHierarchy::GetUniqueName(const FName& InName, TFunction<bool(const FNa
 	return Name;
 }
 
-#if WITH_EDITOR
-
-URigHierarchy::TElementDependencyMap URigHierarchy::GetDependenciesForVM(const URigVM* InVM, FName InEventName) const
-{
-	LLM_SCOPE_BYNAME(TEXT("Animation/ControlRig"));
-	check(InVM);
-
-	if(InEventName.IsNone())
-	{
-		InEventName = FRigUnit_BeginExecution().GetEventName();
-	}
-
-	URigHierarchy::TElementDependencyMap Dependencies;
-	const FRigVMInstructionArray Instructions = InVM->GetByteCode().GetInstructions();
-
-	// if the VM doesn't implement the given event
-	if(!InVM->ContainsEntry(InEventName))
-	{
-		return Dependencies;
-	}
-
-	// only represent instruction for a given event
-	const int32 EntryIndex = InVM->GetByteCode().FindEntryIndex(InEventName);
-	const int32 EntryInstructionIndex = InVM->GetByteCode().GetEntry(EntryIndex).InstructionIndex;
-
-	TMap<FRigVMOperand, TArray<int32>> OperandToInstructions;
-
-	for(int32 InstructionIndex = EntryInstructionIndex; InstructionIndex < Instructions.Num(); InstructionIndex++)
-	{
-		// early exit since following instructions belong to another event
-		if(Instructions[InstructionIndex].OpCode == ERigVMOpCode::Exit)
-		{
-			break;
-		}
-
-		const FRigVMOperandArray InputOperands = InVM->GetByteCode().GetInputOperands(InstructionIndex);
-		for(const FRigVMOperand InputOperand : InputOperands)
-		{
-			const FRigVMOperand InputOperandNoRegisterOffset(InputOperand.GetMemoryType(), InputOperand.GetRegisterIndex());
-			OperandToInstructions.FindOrAdd(InputOperandNoRegisterOffset).Add(InstructionIndex);
-		}
-	}
-
-	typedef TTuple<int32, int32> TInt32Tuple;
-	TArray<TArray<TInt32Tuple>> ReadTransformPerInstruction, WrittenTransformsPerInstruction;
-	
-	// Find the max instruction index
-	{
-		/** TODO: UE-207320
-		 * This function needs to be rewritten to account for modular rigs. Rig Hierarchies will have reads/writes coming from
-		 * different VMs, so we cannot depend on the algorithm used in this function to find dependencies. */
-		
-		int32 MaxInstructionIndex = Instructions.Num();
-		for(int32 RecordType = 0; RecordType < 2; RecordType++)
-		{
-			const TArray<TInstructionSliceElement>& Records = RecordType == 0 ? ReadTransformsAtRuntime : WrittenTransformsAtRuntime; 
-			for(int32 RecordIndex = 0; RecordIndex < Records.Num(); RecordIndex++)
-			{
-				const TInstructionSliceElement& Record = Records[RecordIndex];
-				const int32& InstructionIndex = Record.Get<0>();
-				MaxInstructionIndex = FMath::Max(MaxInstructionIndex, InstructionIndex);
-			}
-		}
-		ReadTransformPerInstruction.AddZeroed(MaxInstructionIndex+1);
-		WrittenTransformsPerInstruction.AddZeroed(MaxInstructionIndex+1);
-	}
-
-	// fill lookup tables per instruction / element
-	for(int32 RecordType = 0; RecordType < 2; RecordType++)
-	{
-		const TArray<TInstructionSliceElement>& Records = RecordType == 0 ? ReadTransformsAtRuntime : WrittenTransformsAtRuntime; 
-		TArray<TArray<TInt32Tuple>>& PerInstruction = RecordType == 0 ? ReadTransformPerInstruction : WrittenTransformsPerInstruction;
-
-		for(int32 RecordIndex = 0; RecordIndex < Records.Num(); RecordIndex++)
-		{
-			const TInstructionSliceElement& Record = Records[RecordIndex];
-			const int32& InstructionIndex = Record.Get<0>();
-			const int32& SliceIndex = Record.Get<1>();
-			const int32& TransformIndex = Record.Get<2>();
-			PerInstruction[InstructionIndex].Emplace(SliceIndex, TransformIndex);
-		}
-	}
-
-	// for each read transform on an instruction
-	// follow the operands to the next instruction affected by it
-	TArray<TInt32Tuple> FilteredTransforms;
-	TArray<int32> InstructionsToVisit;
-
-	for(int32 InstructionIndex = EntryInstructionIndex; InstructionIndex < Instructions.Num(); InstructionIndex++)
-	{
-		// early exit since following instructions belong to another event
-		if(Instructions[InstructionIndex].OpCode == ERigVMOpCode::Exit)
-		{
-			break;
-		}
-
-		const TArray<TInt32Tuple>& ReadTransforms = ReadTransformPerInstruction[InstructionIndex];
-		if(ReadTransforms.IsEmpty())
-		{
-			continue;
-		}
-
-		FilteredTransforms.Reset();
-
-		for(int32 ReadTransformIndex = 0; ReadTransformIndex < ReadTransforms.Num(); ReadTransformIndex++)
-		{
-			const TInt32Tuple& ReadTransform = ReadTransforms[ReadTransformIndex];
-			
-			InstructionsToVisit.Reset();
-			InstructionsToVisit.Add(InstructionIndex);
-
-			for(int32 InstructionToVisitIndex = 0; InstructionToVisitIndex < InstructionsToVisit.Num(); InstructionToVisitIndex++)
-			{
-				const int32 InstructionToVisit = InstructionsToVisit[InstructionToVisitIndex];
-
-				const TArray<TInt32Tuple>& WrittenTransforms = WrittenTransformsPerInstruction[InstructionToVisit];
-				for(int32 WrittenTransformIndex = 0; WrittenTransformIndex < WrittenTransforms.Num(); WrittenTransformIndex++)
-				{
-					const TInt32Tuple& WrittenTransform = WrittenTransforms[WrittenTransformIndex];
-
-					// for the first instruction in this pass let's only care about
-					// written transforms which have not been read before
-					if(InstructionToVisitIndex == 0)
-					{
-						if(ReadTransforms.Contains(WrittenTransform))
-						{
-							continue;
-						}
-					}
-					
-					FilteredTransforms.AddUnique(WrittenTransform);
-				}
-
-				FRigVMOperandArray OutputOperands = InVM->GetByteCode().GetOutputOperands(InstructionToVisit);
-				for(const FRigVMOperand OutputOperand : OutputOperands)
-				{
-					const FRigVMOperand OutputOperandNoRegisterOffset(OutputOperand.GetMemoryType(), OutputOperand.GetRegisterIndex());
-
-					if(const TArray<int32>* InstructionsWithInputOperand = OperandToInstructions.Find(OutputOperandNoRegisterOffset))
-					{
-						for(int32 InstructionWithInputOperand : *InstructionsWithInputOperand)
-						{
-							InstructionsToVisit.AddUnique(InstructionWithInputOperand);
-						}
-					}
-				}
-			}
-		}
-		
-		for(const TInt32Tuple& ReadTransform : ReadTransforms)
-		{
-			for(const TInt32Tuple& FilteredTransform : FilteredTransforms)
-			{
-				// only create dependencies for reads and writes that are on the same slice
-				if(ReadTransform != FilteredTransform && ReadTransform.Get<0>() == FilteredTransform.Get<0>())
-				{
-					Dependencies.FindOrAdd(FilteredTransform.Get<1>()).AddUnique(ReadTransform.Get<1>());
-				}
-			}
-		}
-	}
-
-	return Dependencies;
-}
-
-#endif
-
 void URigHierarchy::UpdateVisibilityOnProxyControls()
 {
 	URigHierarchy* HierarchyForSelection = HierarchyForSelectionPtr.Get();
@@ -8915,6 +8835,120 @@ void URigHierarchy::NotifyPostUndoSelectionChanges()
 	}
 
 	SelectedKeysBeforeUndo.Reset();
+}
+
+FString URigHierarchy::GetMessageFromDependencyChain(const FRigHierarchyDependencyChain& InDependencyChain) const
+{
+	TArray<FString> Messages;
+
+	for (const TPair<FRigHierarchyRecord,FRigHierarchyRecord>& DependencyPair : InDependencyChain)
+	{
+		auto GetLabelForRecord = [this](const FRigHierarchyRecord& InRecord) -> FString
+		{
+			FString Label;
+				
+			switch (InRecord.Type)
+			{
+				case FRigHierarchyRecord::EType_RigElement:
+				case FRigHierarchyRecord::EType_Metadata:
+				{
+					Label = GetKey(InRecord.Index).ToString();
+					if (InRecord.IsMetadata())
+					{
+						Label += FString::Printf(TEXT(" Metadata(%s)"), *InRecord.Name.ToString());
+					}
+					return Label;
+				}
+				case FRigHierarchyRecord::EType_Variable:
+				case FRigHierarchyRecord::EType_Instruction:
+				{
+					if (InRecord.IsVariable())
+					{
+						Label = TEXT("Variable");
+					}
+					else
+					{
+						Label = TEXT("Node");
+					}
+
+					UControlRig* ControlRig = Cast<UControlRig>(GetOuter());
+					if (!ControlRig)
+					{
+						break;
+					}
+
+					UModularRig* ModularRig = Cast<UModularRig>(ControlRig);
+
+					const URigVM* VM = nullptr;
+					if (InRecord.Name.IsNone() || !ModularRig)
+					{
+						VM = ControlRig->GetVM();
+					}
+					else
+					{
+						const FRigModuleInstance* RigModule = ModularRig->FindModule(InRecord.Name);
+						if (!RigModule)
+						{
+							break;
+						}
+						UControlRig* ModuleRig = RigModule->GetRig();
+						if (!ModuleRig)
+						{
+							break;
+						}
+						VM = ModuleRig->GetVM();
+					}
+
+					check(VM);
+
+					if (InRecord.IsVariable())
+					{
+						const TArray<FRigVMExternalVariableDef>& ExternalVariableDefs = VM->GetExternalVariableDefs();
+						if (ExternalVariableDefs.IsValidIndex(InRecord.Index))
+						{
+							Label += FString::Printf(TEXT("(%s)"), *ExternalVariableDefs[InRecord.Index].Name.ToString());
+						}
+					}
+					else
+					{
+						if (!VM->GetByteCode().GetInstructions().IsValidIndex(InRecord.Index))
+						{
+							break;
+						}
+
+						const FRigVMInstruction Instruction = VM->GetByteCode().GetInstructions()[InRecord.Index];
+						if (Instruction.OpCode != ERigVMOpCode::Execute)
+						{
+							break;
+						}
+
+						URigVMNode* Node = Cast<URigVMNode>(VM->GetByteCode().GetSubjectForInstruction(InRecord.Index));
+						if (Node == nullptr)
+						{
+							break;
+						}
+
+						Label += FString::Printf(TEXT("(Instruction %03d, %s)"), InRecord.Index, *Node->GetNodeTitle());
+					}
+
+					break;
+				}
+				default:
+				{
+					Label = TEXT("Unknown");
+					break;
+				}
+			}
+
+			return Label;
+		};
+
+		const FString TargetLabel = GetLabelForRecord(DependencyPair.Value);
+		const FString SourceLabel = GetLabelForRecord(DependencyPair.Key);
+		Messages.Add(FString::Printf(TEXT("'%s' depends on '%s'."), *TargetLabel, *SourceLabel));
+	}
+
+	return FString::Join(Messages, TEXT("\n"));
 }
 #endif
 

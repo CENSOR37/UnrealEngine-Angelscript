@@ -28,16 +28,14 @@ struct FDisplayClusterViewport_CustomFrustumRuntimeSettings
 	
 	/** Update projection angles by custom frustum
 	*
-	* @param InOverscanRuntimeSettings - the CustomFrustum runtime settings.
-	* @param InRenderTargetSize        - RTT size that used for custom frustum
+	* @param InCustomFrustumSettings   - the CustomFrustum runtime settings.
 	* @param InOutLeft                 - the value of the left projection plane that you want to change
 	* @param InOutRight                - the value of the right projection plane that you want to change
 	* @param InOutTop                  - the value of the top projection plane that you want to change
-	* @parma InOutBottom               - the value of the bottom projection plane that you want to change
+	* @param InOutBottom               - the value of the bottom projection plane that you want to change
 	*/
 	static bool UpdateProjectionAngles(
-		const FDisplayClusterViewport_CustomFrustumRuntimeSettings& InRuntimeSettings,
-		const FIntPoint& InRenderTargetSize,
+		const FDisplayClusterViewport_CustomFrustumRuntimeSettings& InCustomFrustumSettings,
 		double& InOutLeft,
 		double& InOutRight,
 		double& InOutTop,
@@ -53,6 +51,7 @@ struct FDisplayClusterViewport_CustomFrustumRuntimeSettings
 	*   FrustumAngles.Bottom -= FrustumAngles.Height * Bottom.
 	*/
 	struct FCustomFrustumPercent
+		: public FMarginSet
 	{
 		/** Returns the aspect ratio multiplier. */
 		inline double GetAspectRatioMult() const
@@ -69,17 +68,13 @@ struct FDisplayClusterViewport_CustomFrustumRuntimeSettings
 
 			return WidthMult / HeightMult;
 		}
-
-		double Left = 0;
-		double Right = 0;
-		double Top = 0;
-		double Bottom = 0;
 	};
 
 	/**
 	* Values in pixels
 	*/
 	struct FCustomFrustumPixels
+		: public FIntMarginSet
 	{
 		inline FIntRect GetInnerRect(const FIntRect& InRect) const
 		{
@@ -93,11 +88,6 @@ struct FDisplayClusterViewport_CustomFrustumRuntimeSettings
 		{
 			return FIntPoint(Left + Right, Top + Bottom);
 		}
-
-		int32 Left = 0;
-		int32 Right = 0;
-		int32 Top = 0;
-		int32 Bottom = 0;
 	};
 
 	// Enable custom frustum

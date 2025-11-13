@@ -46,6 +46,7 @@ void FNiagaraDataChannelManager::RefreshDataChannels()
 
 void FNiagaraDataChannelManager::Init()
 {
+	bIsInitialized = true;
 	bIsCleanedUp = false;
 
 	//Initialize any existing data channels, more may be initialized later as they are loaded.
@@ -63,6 +64,7 @@ void FNiagaraDataChannelManager::Cleanup()
 	}
 	Channels.Empty();
 	bIsCleanedUp = true;
+	bIsInitialized = false;
 }
 
 void FNiagaraDataChannelManager::BeginFrame(float DeltaSeconds)
@@ -73,12 +75,17 @@ void FNiagaraDataChannelManager::BeginFrame(float DeltaSeconds)
 		SCOPE_CYCLE_COUNTER(STAT_DataChannelManager_BeginFrame);
 		CSV_SCOPED_TIMING_STAT(Particles, CoreSystems_NiagaraDataChannelManager);
 
+		if(NeedsInit())
+		{
+			Init();
+		}
+
 		//Tick all DataChannel channel handlers.
 		for (auto It = Channels.CreateIterator(); It; ++It)
 		{
 			if(const UNiagaraDataChannel* Channel = It.Key().Get())
 			{
-				It.Value()->BeginFrame(DeltaSeconds, WorldMan);
+				It.Value()->BeginFrame(DeltaSeconds);
 			}
 			else
 			{
@@ -98,9 +105,17 @@ void FNiagaraDataChannelManager::EndFrame(float DeltaSeconds)
 		CSV_SCOPED_TIMING_STAT(Particles, CoreSystems_NiagaraDataChannelManager);
 
 		//Tick all DataChannel channel handlers.
-		for (auto& ChannelPair : Channels)
+		for (auto It = Channels.CreateIterator(); It; ++It)
 		{
-			ChannelPair.Value->EndFrame(DeltaSeconds, WorldMan);
+			if (const UNiagaraDataChannel* Channel = It.Key().Get())
+			{
+				It.Value()->EndFrame(DeltaSeconds);
+			}
+			else
+			{
+				It.Value()->Cleanup();
+				It.RemoveCurrent();
+			}
 		}
 	}
 }
@@ -116,7 +131,7 @@ void FNiagaraDataChannelManager::Tick(float DeltaSeconds, ETickingGroup TickGrou
 		//Tick all DataChannel channel handlers.
 		for (auto& ChannelPair : Channels)
 		{
-			ChannelPair.Value->Tick(DeltaSeconds, TickGroup, WorldMan);
+			ChannelPair.Value->Tick(DeltaSeconds, TickGroup);
 		}
 	}
 	else
@@ -159,6 +174,11 @@ UNiagaraDataChannelHandler* FNiagaraDataChannelManager::InitDataChannel(const UN
 	UWorld* World = GetWorld();
 	if(INiagaraModule::DataChannelsEnabled() && World && !World->IsNetMode(NM_DedicatedServer) && InChannel->IsValid())
 	{
+		if(NeedsInit())
+		{
+			Init();
+		}
+
 		TObjectPtr<UNiagaraDataChannelHandler>& Handler = Channels.FindOrAdd(InChannel);
 
 		if (bForce || Handler == nullptr)
@@ -168,6 +188,7 @@ UNiagaraDataChannelHandler* FNiagaraDataChannelManager::InitDataChannel(const UN
 				Handler->Cleanup();
 			}
 			Handler = InChannel->CreateHandler(WorldMan->GetWorld());
+			Handler->SetOwningWorld(WorldMan);
 		}
 		return Handler;
 	}

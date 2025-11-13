@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
@@ -178,32 +179,33 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Array of 
 		/// </summary>
-		ConfigFile[] Files;
+		readonly ConfigFile[] Files;
+
+		/// <summary>
+		/// Set of file references
+		/// </summary>
+		public IEnumerable<FileReference> FileReferences { get; }
 
 		/// <summary>
 		/// Cache of requested config sections
 		/// </summary>
-		Dictionary<string, ConfigHierarchySection> NameToSection = new Dictionary<string, ConfigHierarchySection>(StringComparer.InvariantCultureIgnoreCase);
-
-		/// <summary>
-		/// Lock for NameToSection
-		/// </summary>
-		System.Threading.ReaderWriterLockSlim NameToSectionLock = new System.Threading.ReaderWriterLockSlim();
+		readonly ConcurrentDictionary<string, Lazy<ConfigHierarchySection>> NameToSection = new(StringComparer.InvariantCultureIgnoreCase);
 
 		/// <summary>
 		/// Construct a config hierarchy from the given files
 		/// </summary>
 		/// <param name="Files">Set of files to include (in order)</param>
-		public ConfigHierarchy(IEnumerable<ConfigFile> Files)
+		/// <param name="FileReferences">Set of file paths, for tracking</param>
+		public ConfigHierarchy(IEnumerable<ConfigFile> Files, IEnumerable<FileReference>? FileReferences = null)
 		{
-			this.Files = Files.ToArray();
+			this.Files = [.. Files];
+			this.FileReferences = FileReferences ?? [];
 		}
 
 		#region IDisposible
 		/// <inheritdoc/>
 		public void Dispose()
 		{
-			NameToSectionLock.Dispose();
 		}
 		#endregion
 
@@ -211,24 +213,7 @@ namespace UnrealBuildTool
 		/// Names of all sections in all config files
 		/// </summary>
 		/// <returns></returns>
-		public HashSet<string> SectionNames
-		{
-			get
-			{
-				HashSet<string> Result = new HashSet<string>();
-				foreach (ConfigFile File in Files)
-				{
-					foreach (string SectionName in File.SectionNames)
-					{
-						if (!Result.Contains(SectionName))
-						{
-							Result.Add(SectionName);
-						}
-					}
-				}
-				return Result;
-			}
-		}
+		public HashSet<string> SectionNames => [.. Files.SelectMany(x => x.SectionNames)];
 
 		/// <summary>
 		/// Finds a config section with the given name
@@ -237,46 +222,22 @@ namespace UnrealBuildTool
 		/// <returns>The merged config section</returns>
 		public ConfigHierarchySection FindSection(string SectionName)
 		{
-			ConfigHierarchySection? Section;
-			try
+			return NameToSection.GetOrAdd(SectionName, new Lazy<ConfigHierarchySection>(() =>
 			{
-				// Acquire a read lock and do a quick check for the config section
-				NameToSectionLock.EnterUpgradeableReadLock();
-				if (!NameToSection.TryGetValue(SectionName, out Section))
+				// Find all the raw sections from the file hierarchy
+				List<ConfigFileSection> RawSections = new List<ConfigFileSection>();
+				foreach (ConfigFile File in Files)
 				{
-					try
+					ConfigFileSection? RawSection;
+					if (File.TryGetSection(SectionName, out RawSection))
 					{
-						// Acquire a write lock and add the config section if another thread didn't just complete it
-						NameToSectionLock.EnterWriteLock();
-						if (!NameToSection.TryGetValue(SectionName, out Section))
-						{
-							// Find all the raw sections from the file hierarchy
-							List<ConfigFileSection> RawSections = new List<ConfigFileSection>();
-							foreach (ConfigFile File in Files)
-							{
-								ConfigFileSection? RawSection;
-								if (File.TryGetSection(SectionName, out RawSection))
-								{
-									RawSections.Add(RawSection);
-								}
-							}
-
-							// Merge them together and add it to the cache
-							Section = new ConfigHierarchySection(RawSections);
-							NameToSection.Add(SectionName, Section);
-						}
-					}
-					finally
-					{
-						NameToSectionLock.ExitWriteLock();
+						RawSections.Add(RawSection);
 					}
 				}
-			}
-			finally
-			{
-				NameToSectionLock.ExitUpgradeableReadLock();
-			}
-			return Section;
+
+				// Merge them together and add it to the cache
+				return new ConfigHierarchySection(RawSections);
+			})).Value;
 		}
 
 		/// <summary>
@@ -1015,10 +976,13 @@ namespace UnrealBuildTool
 			"{PROJECT}/Config/{PLATFORM}/Custom/{CUSTOMCONFIG}/{PLATFORM}{TYPE}.ini",
 			// AppSettings/.../System*.ini
 			"{APPSETTINGS}/Unreal Engine/Engine/Config/System{TYPE}.ini",
+			"{APPSETTINGS}/UnrealEngine/Engine/Config/System{TYPE}.ini",
 			// UserSettings/.../User*.ini
 			"{USERSETTINGS}/Unreal Engine/Engine/Config/User{TYPE}.ini",
+			"{USERSETTINGS}/UnrealEngine/Engine/Config/User{TYPE}.ini",
 			// UserDir/.../User*.ini
 			"{USER}/Unreal Engine/Engine/Config/User{TYPE}.ini",
+			"{USER}/UnrealEngine/Engine/Config/User{TYPE}.ini",
 			// Project/User*.ini
 			"{PROJECT}/Config/User{TYPE}.ini",
 		};

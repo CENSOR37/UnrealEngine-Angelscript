@@ -370,19 +370,6 @@ FLinearColor FColor::FromRGBE() const
 }
 
 /**
- * Old version of MakeFromHSV8, formula is not correct
- */
-FLinearColor FLinearColor::FGetHSV( uint8 H, uint8 S, uint8 V )
-{
-	float Brightness = V * 1.4f / 255.f;
-	Brightness *= 0.7f/(0.01f + FMath::Sqrt(Brightness));
-	Brightness  = FMath::Clamp(Brightness,0.f,1.f);
-	const FVector3f Hue = (H<86) ? FVector3f((85-H)/85.f,(H-0)/85.f,0) : (H<171) ? FVector3f(0,(170-H)/85.f,(H-85)/85.f) : FVector3f((H-170)/85.f,0,(255-H)/84.f);
-	const FVector3f ColorVector = (Hue + S/255.f * (FVector3f(1,1,1) - Hue)) * Brightness;
-	return FLinearColor(ColorVector.X, ColorVector.Y, ColorVector.Z,1);
-}
-
-/**
  * Converts byte hue-saturation-brightness to floating point red-green-blue.
  */
 FLinearColor FLinearColor::MakeFromHSV8(uint8 H, uint8 S, uint8 V)
@@ -398,6 +385,12 @@ FLinearColor FLinearColor::LinearRGBToHSV() const
 	const float RGBMin = FMath::Min3(R, G, B);
 	const float RGBMax = FMath::Max3(R, G, B);
 	const float RGBRange = RGBMax - RGBMin;
+
+	if ( RGBMax <= 0.f )
+	{
+		return FLinearColor(0.f,0.f,0.f,A);
+	}
+	// RGBMin can be negative ; while that doesn't work great, it also doesn't break the math below
 
 	const float Hue = (RGBMax == RGBMin ? 0.0f :
 					   RGBMax == R    ? FMath::Fmod((((G - B) / RGBRange) * 60.0f) + 360.0f, 360.0f) :
@@ -417,14 +410,15 @@ FLinearColor FLinearColor::LinearRGBToHSV() const
 /** Converts an HSV color to a linear space RGB color */
 FLinearColor FLinearColor::HSVToLinearRGB() const
 {
-	// In this color, R = H, G = S, B = V
-	const float Hue = R;
-	const float Saturation = G;
-	const float Value = B;
+	// In this color, R = H, G = S, B = V  ; H in [0,360] , S&V in [0,1]
+	float Hue = fmodf(R,360.f);
+	if ( Hue < 0.f ) Hue += 360.f;
+	const float Saturation = FMath::Clamp(G,0.f,1.f);
+	const float Value = B; // Value can be out of [0,1]
 
 	const float HDiv60 = Hue / 60.0f;
-	const float HDiv60_Floor = floorf(HDiv60);
-	const float HDiv60_Fraction = HDiv60 - HDiv60_Floor;
+	const uint32 HDiv60_Floor = (uint32)(HDiv60);
+	const float HDiv60_Fraction = HDiv60 - (float)HDiv60_Floor;
 
 	const float RGBValues[4] = {
 		Value,
@@ -440,7 +434,7 @@ FLinearColor FLinearColor::HSVToLinearRGB() const
 		{3, 1, 0},
 		{0, 1, 2},
 	};
-	const uint32 SwizzleIndex = ((uint32)HDiv60_Floor) % 6;
+	const uint32 SwizzleIndex = HDiv60_Floor % 6;
 
 	return FLinearColor(RGBValues[RGBSwizzle[SwizzleIndex][0]],
 						RGBValues[RGBSwizzle[SwizzleIndex][1]],

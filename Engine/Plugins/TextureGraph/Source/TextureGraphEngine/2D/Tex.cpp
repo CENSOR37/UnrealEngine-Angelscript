@@ -62,7 +62,7 @@ TexDescriptor::TexDescriptor(uint32 InWidth, uint32 InHeight, EPixelFormat InFor
 	: Name(Util::RandomID())
 	, Width(InWidth)
 	, Height(InHeight)
-	, Format(Format)
+	, Format(InFormat)
 	, NumChannels(TextureHelper::GetChannelsFromPixelFormat(InFormat))
 {
 }
@@ -1014,8 +1014,8 @@ AsyncTiledBlobRef Tex::ToSingleBlob(CHashPtr Hash, bool TransferToRT /* = false 
 		TransferToRT = true;	//Force transfer if desc has mips generation on and we are not RT.
 #endif 
 #if WITH_EDITOR
-	// No need to run during command-let execution
-	if (!GEditor || !FSlateApplication::IsInitialized() || !FApp::CanEverRender())
+	// Early out if commandlet execution is not allowed
+	if (TextureGraphEngine::BlockCommandlets())
 		return static_cast<AsyncTiledBlobRef>(cti::make_ready_continuable<TiledBlobRef>(TiledBlobRef()));
 
 	if ((TransferToRT && !IsValid(RT)) || !IsValid(Texture) || IsValidVirtualTexture())		// For cases where we want to transfer UTexture2D to UTextureRenderTarget2D

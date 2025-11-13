@@ -4,11 +4,11 @@
 #include "Android/AndroidWindowUtils.h"
 #include "Android/AndroidEventManager.h"
 #include "Android/AndroidDynamicRHI.h"
+#include "Android/AndroidJniGameActivity.h"
 
 #if USE_ANDROID_JNI
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
-#include <jni.h>
 #endif
 #include "HAL/OutputDevices.h"
 #include "HAL/IConsoleManager.h"
@@ -162,10 +162,9 @@ void FAndroidWindow::SetOSWindowHandle(void* InWindow)
 static bool GAndroidIsPortrait = false;
 static EDeviceScreenOrientation GDeviceScreenOrientation = EDeviceScreenOrientation::Unknown;
 static int GAndroidDepthBufferPreference = 0;
-static FVector4 GAndroidPortraitSafezone = FVector4(-1.0f, -1.0f, -1.0f, -1.0f);
-static FVector4 GAndroidLandscapeSafezone = FVector4(-1.0f, -1.0f, -1.0f, -1.0f);
+static FVector4 GAndroidPortraitSafezone(-1.0f, -1.0f, -1.0f, -1.0f), GAndroidLandscapeSafezone(-1.0f, -1.0f, -1.0f, -1.0f), *GAndroidLastSafezone = nullptr;
 #if USE_ANDROID_JNI
-JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeSetWindowInfo(JNIEnv* jenv, jobject thiz, jboolean bIsPortrait, jint DepthBufferPreference, jint PropagateAlpha)
+void JNICALL UE::Jni::FGameActivity::nativeSetWindowInfo(JNIEnv* jenv, jobject thiz, jboolean bIsPortrait, jint DepthBufferPreference, jint PropagateAlpha)
 {
 	ClearCachedWindowRects();
 	GAndroidIsPortrait = bIsPortrait == JNI_TRUE;
@@ -175,7 +174,7 @@ JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeSetWindowInfo(JNIEn
 	FPlatformMisc::LowLevelOutputDebugStringf(TEXT("AndroidPropagateAlpha =  %d\n"), GAndroidPropagateAlpha);
 }
 
-JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeSetSurfaceViewInfo(JNIEnv* jenv, jobject thiz, jint width, jint height)
+void JNICALL UE::Jni::FGameActivity::nativeSetSurfaceViewInfo(JNIEnv* jenv, jobject thiz, jint width, jint height)
 {
 	STANDALONE_DEBUG_LOG( TEXT("nativeSetSurfaceViewInfo prev[width=%d, height=%d] new[width=%d, height=%d]"), GSurfaceViewWidth, GSurfaceViewHeight, width, height);
 
@@ -188,24 +187,19 @@ JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeSetSurfaceViewInfo(
 	}
 }
 
-JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeSetSafezoneInfo(JNIEnv* jenv, jobject thiz, jboolean bIsPortrait, jfloat left, jfloat top, jfloat right, jfloat bottom)
+void JNICALL UE::Jni::FGameActivity::nativeSetSafezoneInfo(JNIEnv* jenv, jobject thiz, jboolean bIsPortrait, jfloat left, jfloat top, jfloat right, jfloat bottom)
 {
-	if (bIsPortrait)
-	{
-		GAndroidPortraitSafezone.X = left;
-		GAndroidPortraitSafezone.Y = top;
-		GAndroidPortraitSafezone.Z = right;
-		GAndroidPortraitSafezone.W = bottom;
-	}
-	else
-	{
-		GAndroidLandscapeSafezone.X = left;
-		GAndroidLandscapeSafezone.Y = top;
-		GAndroidLandscapeSafezone.Z = right;
-		GAndroidLandscapeSafezone.W = bottom;
-	}
+	FVector4 NewSafezone(left, top, right, bottom);
+	FVector4& TargetSafezone = bIsPortrait ? GAndroidPortraitSafezone : GAndroidLandscapeSafezone;
+	bool SafezoneUpdated = TargetSafezone != NewSafezone || GAndroidLastSafezone != &TargetSafezone;
+	GAndroidLastSafezone = &TargetSafezone;
+	TargetSafezone = NewSafezone;
+	
 #if USE_ANDROID_EVENTS
-	FAppEventManager::GetInstance()->EnqueueAppEvent(APP_EVENT_STATE_SAFE_ZONE_UPDATED);
+	if( SafezoneUpdated )
+	{
+		FAppEventManager::GetInstance()->EnqueueAppEvent(APP_EVENT_STATE_SAFE_ZONE_UPDATED);
+	}
 #endif
 	UE_LOG(LogAndroid, Log, TEXT("nativeSetSafezoneInfo bIsPortrait=%d, left=%f, top=%f, right=%f, bottom=%f"), bIsPortrait ? 1 : 0, left, top, right, bottom);
 }
@@ -366,7 +360,7 @@ void FAndroidWindow::SetWindowDimensions_EventThread(ANativeWindow* DimensionWin
 #if USE_ANDROID_JNI
 		CachedNativeWindowWidth = ANativeWindow_getWidth(DimensionWindow);
 		CachedNativeWindowHeight = ANativeWindow_getHeight(DimensionWindow);
-#else // Lumin case.
+#else
 		int32 ResWidth, ResHeight;
 		if (FPlatformMisc::GetOverrideResolution(ResWidth, ResHeight))
 		{

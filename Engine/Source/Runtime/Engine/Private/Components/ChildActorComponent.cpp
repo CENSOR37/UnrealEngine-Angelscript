@@ -15,9 +15,7 @@
 #include "WorldPartition/HLOD/HLODBuilder.h"
 #include "Misc/DataValidation.h"
 #endif
-#if UE_WITH_IRIS
 #include "Iris/ReplicationSystem/PropertyReplicationFragment.h"
-#endif // UE_WITH_IRIS
 
 DEFINE_LOG_CATEGORY_STATIC(LogChildActorComponent, Log, All);
 
@@ -573,6 +571,13 @@ void UChildActorComponent::SetChildActorClass(TSubclassOf<AActor> Class, AActor*
 				// Now set the actual name and outer to the BPGC.
 				const FString TemplateName = FString::Printf(TEXT("%s_%s_CAT"), *GetName(), *ChildActorClass->GetName());
 
+				// If the CAC's package is ever reloaded, there's a chance that any serialized template with the same class might've also been reloaded.
+				// In order to avoid any collisions, we'll move the reloaded one to the transient package.
+				if (AActor* ExistingChildActorTemplate = FindObject<AActor>(this, *TemplateName, EFindObjectFlags::None))
+				{
+					ExistingChildActorTemplate->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors);
+				}
+
 				ChildActorTemplate->Rename(*TemplateName, this, REN_DoNotDirty | REN_DontCreateRedirectors);
 			}
 		}
@@ -985,7 +990,6 @@ bool UChildActorComponent::IsHLODRelevant() const
 	return bIsHLODRelevant;
 }
 
-#if UE_WITH_IRIS
 void UChildActorComponent::RegisterReplicationFragments(UE::Net::FFragmentRegistrationContext& Context, UE::Net::EFragmentRegistrationFlags RegistrationFlags)
 {
 	using namespace UE::Net;
@@ -993,7 +997,6 @@ void UChildActorComponent::RegisterReplicationFragments(UE::Net::FFragmentRegist
 	// Fallback on default since archetype used on client and server differs giving different default values
 	Super::RegisterReplicationFragments(Context, RegistrationFlags | UE::Net::EFragmentRegistrationFlags::InitializeDefaultStateFromClassDefaults);
 }
-#endif // UE_WITH_IRIS
 
 
 #if WITH_EDITOR

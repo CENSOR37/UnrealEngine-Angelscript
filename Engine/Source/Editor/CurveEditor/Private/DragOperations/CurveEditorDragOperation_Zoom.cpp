@@ -13,12 +13,12 @@
 
 TAutoConsoleVariable<bool> CVarLogVerticalZoomMultipliers(
 	TEXT("CurveEditor.LogVerticalZoomMultipliers"),
-	true,
+	false,
 	TEXT("Logs the zoom multipliers to make it easier for you to tweak FCurveEditorZoomScaleConfig::VerticalZoomScale")
 	);
 TAutoConsoleVariable<bool> CVarLogHorizontalZoomMultipliers(
 	TEXT("CurveEditor.LogHorizontalZoomMultipliers"),
-	true,
+	false,
 	TEXT("Logs the zoom multipliers to make it easier for you to tweak FCurveEditorZoomScaleConfig::HorizontalZoomScale")
 	);
 
@@ -48,7 +48,9 @@ void FCurveEditorDragOperation_Zoom::OnBeginDrag(FVector2D InitialPosition, FVec
 void FCurveEditorDragOperation_Zoom::OnDrag(FVector2D InitialPosition, FVector2D CurrentPosition, const FPointerEvent& MouseEvent)
 {
 	constexpr double ClampRange = 1e9f;
+
 	const FVector2D PixelDelta = CurrentPosition - InitialPosition;
+
 	const FCurveEditorZoomScaleConfig& ZoomConfig = CurveEditor->GetZoomScaleConfig();
 
 	// Zoom input range

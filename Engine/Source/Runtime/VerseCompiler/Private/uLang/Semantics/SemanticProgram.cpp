@@ -137,6 +137,8 @@ void CIntrinsicSymbols::Initialize(CSymbolTable& Symbols)
 
     // @available
     _MinUploadedAtFNVersion = Symbols.AddChecked("MinUploadedAtFNVersion");
+
+    _VersePath = Symbols.AddChecked("VersePath");
 }
 
 CSymbol CIntrinsicSymbols::GetArithmeticOpName(CExprBinaryArithmetic::EOp Op) const
@@ -273,10 +275,10 @@ const CTypeBase* CSemanticProgram::InstantiateTaskType(const CTypeBase* TypeArgu
     {
         return nullptr;
     }
-    const CFunctionType* InstTaskType = SemanticTypeUtils::Instantiate(TaskFunction->_Signature.GetFunctionType());
+    const CFunctionType* InstTaskType = SemanticTypeUtils::Instantiate(TaskFunction->_Signature.GetFunctionType(), TaskFunction->GetPackage()->_UploadedAtFNVersion);
     // `task` does not make use of the negative part of the type argument.  Any
     // type at or above `TypeArgument` will do.
-    bool bConstrained = SemanticTypeUtils::Constrain(&GetOrCreateTypeType(&_anyType, TypeArgument, ERequiresCastable::No), &InstTaskType->GetParamsType());
+    bool bConstrained = SemanticTypeUtils::Constrain(&GetOrCreateTypeType(&_anyType, TypeArgument), &InstTaskType->GetParamsType(), TaskFunction->GetPackage()->_UploadedAtFNVersion);
     ULANG_ASSERTF(bConstrained, "Expected %s <= t for task(t)", TypeArgument->AsCode(ETypeSyntaxPrecedence::Comparison).AsCString());
     const CTypeType& ParamTypeType = InstTaskType->GetParamsType().GetNormalType().AsChecked<CTypeType>();
     const CFlowType* ParamNegativeFlowType = ParamTypeType.NegativeType()->AsFlowType();
@@ -286,6 +288,15 @@ const CTypeBase* CSemanticProgram::InstantiateTaskType(const CTypeBase* TypeArgu
     ParamNegativeFlowType->EmptyFlowEdges();
     const CTypeType& ReturnTypeType = InstTaskType->GetReturnType().GetNormalType().AsChecked<CTypeType>();
     return ReturnTypeType.PositiveType();
+}
+
+const CClassDefinition* CSemanticProgram::GetLeaderboardClassDefinition() const
+{
+    if (!_leaderboardClassDefinition)
+    {
+        _leaderboardClassDefinition = FindDefinitionByVersePath<CClassDefinition>("/Verse.org/Leaderboards/player_leaderboard");
+    }
+    return _leaderboardClassDefinition;
 }
 
 CSnippet& CSemanticProgram::GetOrCreateSnippet(const CSymbol& Path, CScope* ParentScope)
@@ -408,15 +419,15 @@ COptionType& CSemanticProgram::GetOrCreateOptionType(const CTypeBase* ValueType)
     return *OptionType;
 }
 
-CTypeType& CSemanticProgram::GetOrCreateTypeType(const CTypeBase* NegativeType, const CTypeBase* PositiveType, const ERequiresCastable RequiresCastable)
+CTypeType& CSemanticProgram::GetOrCreateTypeType(const CTypeBase* NegativeType, const CTypeBase* PositiveType)
 {
     ULANG_ASSERTF(NegativeType, "Unexpected null value type for negative type");
-    ULANG_ASSERTF(PositiveType, "Unexpected null value type for negative type");
+    ULANG_ASSERTF(PositiveType, "Unexpected null value type for positive type");
 
-    CTypeType* TypeType = _TypeTypes.Find({NegativeType, PositiveType, RequiresCastable });
+    CTypeType* TypeType = _TypeTypes.Find({NegativeType, PositiveType});
     if (!TypeType)
     {
-        TURef<CTypeType> NewTypeType = TURef<CTypeType>::New(*this, NegativeType, PositiveType, RequiresCastable);
+        TURef<CTypeType> NewTypeType = TURef<CTypeType>::New(*this, NegativeType, PositiveType);
         TypeType = NewTypeType;
         _TypeTypes.Add(Move(NewTypeType));
     }
@@ -428,9 +439,32 @@ CTypeType& CSemanticProgram::GetOrCreateSubtypeType(const CTypeBase* NegativeTyp
     return GetOrCreateTypeType(&_falseType, NegativeType);
 }
 
-CTypeType& CSemanticProgram::GetOrCreateCastableSubtypeType(const CTypeBase* NegativeType)
+CCastableType& CSemanticProgram::GetOrCreateCastableType(const CTypeBase& SuperType)
 {
-    return GetOrCreateTypeType(&_falseType, NegativeType, ERequiresCastable::Yes);
+    ULANG_ASSERT(!SuperType.AsFlowType());
+    ULANG_ASSERT(!SuperType.GetNormalType().IsA<CCastableType>());
+    CCastableType* CastableType = _CastableTypes.Find({&SuperType});
+    if (!CastableType)
+    {
+        TURef<CCastableType> NewCastableType = TURef<CCastableType>::New(*this, SuperType);
+        CastableType = NewCastableType;
+        _CastableTypes.Add(Move(NewCastableType));
+    }
+    return *CastableType;
+}
+
+CConcreteType& CSemanticProgram::GetOrCreateConcreteType(const CTypeBase& SuperType)
+{
+    ULANG_ASSERT(!SuperType.AsFlowType());
+    ULANG_ASSERT(!SuperType.GetNormalType().IsA<CConcreteType>());
+    CConcreteType* ConcreteType = _ConcreteTypes.Find({ &SuperType });
+    if (!ConcreteType)
+    {
+        TURef<CConcreteType> NewConcreteType = TURef<CConcreteType>::New(*this, SuperType);
+        ConcreteType = NewConcreteType;
+        _ConcreteTypes.Add(Move(NewConcreteType));
+    }
+    return *ConcreteType;
 }
 
 CTupleType& CSemanticProgram::GetOrCreateTupleType(CTupleType::ElementArray&& Elements)
@@ -579,14 +613,14 @@ CSemanticProgram::SExplicitTypeParam CSemanticProgram::CreateExplicitTypeParam(
     // parameters.
     TSRef<CTypeVariable> TypeVariable = Function->CreateTypeVariable(
         TypeName,
+        Type,
         Type);
-    TypeVariable->_NegativeType = Type;
 
     CTypeType& NegativeTypeVariableType = GetOrCreateTypeType(&_falseType, TypeVariable.Get());
     TSRef<CTypeVariable> NegativeTypeVariable = Function->CreateTypeVariable(
         NegativeTypeName,
+        &NegativeTypeVariableType,
         &NegativeTypeVariableType);
-    NegativeTypeVariable->_NegativeType = &NegativeTypeVariableType;
 
     CTypeType& DataDefinitionType = GetOrCreateTypeType(
         NegativeTypeVariable.Get(),
@@ -683,7 +717,7 @@ void CSemanticProgram::PopulateCoreAPI()
     _PersistenceCompatConstraintRoot->AddUsingScope(_VerseModule);
     _PersistenceSoftCompatConstraintRoot->AddUsingScope(_VerseModule);
 
-    _typeType = &GetOrCreateTypeType(&_falseType, &_anyType, ERequiresCastable::No);
+    _typeType = &GetOrCreateTypeType(&_falseType, &_anyType);
 
     _intType = &GetOrCreateConstrainedIntType(FIntOrNegativeInfinity::Infinity(), FIntOrPositiveInfinity::Infinity());
     _floatType = &GetOrCreateConstrainedFloatType(-INFINITY, NAN);
@@ -953,7 +987,7 @@ void CSemanticProgram::PopulateCoreAPI()
         // TODO: Modules are unique in that multiple modules with the same name are coalesced (CModulePart),
         // TODO: but the attributes are not combined in a meaningful way. We can't support that until the 
         // TODO: module-parts can retain their own @available versioning.
-        //_availableClass->_Definition->AddAttributeClass(_attributeScopeModule);
+        _availableClass->_Definition->AddAttributeClass(_attributeScopeModule);
 
         TSPtr<CDataDefinition> availableMinUploadedAtFNVersion = _availableClass->_Definition->CreateDataDefinition(_IntrinsicSymbols._MinUploadedAtFNVersion, _intType);
         availableMinUploadedAtFNVersion->_NegativeType = _intType;
@@ -1018,6 +1052,11 @@ void CSemanticProgram::PopulateCoreAPI()
     _rtfmAlwaysOpen = CreateAttributeClass(VerseModuleBuiltInPart, "rtfm_always_open", _attributeClass, SAccessLevel::EKind::EpicInternal);
     {
         _rtfmAlwaysOpen->_Definition->AddAttributeClass(_attributeScopeFunction);
+    }
+
+    _vmNoEffectToken = CreateAttributeClass(VerseModuleBuiltInPart, "vm_no_effect_token", _attributeClass, SAccessLevel::EKind::EpicInternal);
+    {
+        _vmNoEffectToken->_Definition->AddAttributeClass(_attributeScopeFunction);
     }
 
     _getterClass = CreateAttributeClass(VerseModuleBuiltInPart, "getter_attribute", _attributeClass, SAccessLevel::EKind::EpicInternal);
@@ -1104,10 +1143,13 @@ void CSemanticProgram::PopulateCoreAPI()
     // Create all the effects sets we use in intrinsics here and assert if any of them are technically illegal (ie. couldn't be created from Verse code)
     SEffectSet ConvergesEffectSet             = ConvertEffectClassesToEffectSet({ _convergesClass },                             EffectSets::FunctionDefault).GetValue();
     SEffectSet ConvergesDecidesEffectSet      = ConvertEffectClassesToEffectSet({ _convergesClass, _decidesClass },              EffectSets::FunctionDefault).GetValue();
+    SEffectSet ConvergesReadsDecidesPredictsEffectSet = ConvertEffectClassesToEffectSet({ _convergesClass, _readsClass, _decidesClass, _predictsClass }, EffectSets::FunctionDefault).GetValue();
     SEffectSet ConvergesReadsDecidesEffectSet = ConvertEffectClassesToEffectSet({ _convergesClass, _readsClass, _decidesClass }, EffectSets::FunctionDefault).GetValue();
     SEffectSet ComputesEffectSet              = ConvertEffectClassesToEffectSet({ _computesClass },                              EffectSets::FunctionDefault).GetValue();
     SEffectSet TransactsEffectSet             = ConvertEffectClassesToEffectSet({ _transactsClass },                             EffectSets::FunctionDefault).GetValue();
+    SEffectSet TransactsPredictsEffectSet     = ConvertEffectClassesToEffectSet({ _transactsClass, _predictsClass },             EffectSets::FunctionDefault).GetValue();
     SEffectSet TransactsDecidesEffectSet      = ConvertEffectClassesToEffectSet({ _transactsClass, _decidesClass },              EffectSets::FunctionDefault).GetValue();
+    SEffectSet TransactsDecidesPredictsEffectSet      = ConvertEffectClassesToEffectSet({ _transactsClass, _decidesClass, _predictsClass },              EffectSets::FunctionDefault).GetValue();
 
     // `FunctionName`(`LhsName`:t, `RhsName`:comparable where t:subtype(comparable)):t
     auto ComparableOp = [this, LhsName, RhsName, ConvergesDecidesEffectSet, &VerseModuleBuiltInPart](CSymbol FunctionName)
@@ -1115,8 +1157,8 @@ void CSemanticProgram::PopulateCoreAPI()
         TSRef<CFunction> NewFunction = VerseModuleBuiltInPart.CreateFunction(FunctionName);
         TSRef<CTypeVariable> Type = NewFunction->CreateTypeVariable(
             _Symbols->AddChecked("t"),
-            &GetOrCreateTypeType(&_falseType, &_comparableType, ERequiresCastable::No));
-        Type->_NegativeType = &GetOrCreateTypeType(&_falseType, &_comparableType, ERequiresCastable::No);
+            &GetOrCreateTypeType(&_falseType, &_comparableType),
+            &GetOrCreateTypeType(&_falseType, &_comparableType));
         const CFunctionType& FunctionType = GetOrCreateFunctionType(
             GetOrCreateTupleType({Type.Get(), &_comparableType}),
             *Type,
@@ -1159,14 +1201,14 @@ void CSemanticProgram::PopulateCoreAPI()
             bFallible ? ConvergesDecidesEffectSet : ConvergesEffectSet);
     };
 
-    auto AddAssignOp = [this, LhsName, RhsName, CreateIntrinsicFunction, TransactsDecidesEffectSet, TransactsEffectSet](const CTypeBase* OpType, const CSymbol& FunctionName, bool bFallible = false) -> CFunction*
+    auto AddAssignOp = [this, LhsName, RhsName, CreateIntrinsicFunction, TransactsDecidesPredictsEffectSet, TransactsPredictsEffectSet](const CTypeBase* OpType, const CSymbol& FunctionName, bool bFallible = false) -> CFunction*
     {
         const CTypeBase* ReferenceType = &GetOrCreateReferenceType(OpType, OpType);
         return CreateIntrinsicFunction(
             FunctionName,
             /*Params =*/{{LhsName, ReferenceType}, {RhsName, OpType}},
             /*ReturnType =*/*OpType,
-            bFallible ? TransactsDecidesEffectSet : TransactsEffectSet);
+            bFallible ? TransactsDecidesPredictsEffectSet : TransactsPredictsEffectSet);
     };
 
     auto AddIntDivide = [this, LhsName, RhsName, CreateIntrinsicFunction, ConvergesDecidesEffectSet]() -> CFunction*
@@ -1243,8 +1285,8 @@ void CSemanticProgram::PopulateCoreAPI()
         _ArrayAddOp = VerseModuleBuiltInPart.CreateFunction(_IntrinsicSymbols._OpNameAdd);
         TSRef<CTypeVariable> ElementType = _ArrayAddOp->CreateTypeVariable(
             _Symbols->AddChecked("t"),
+            _typeType,
             _typeType);
-        ElementType->_NegativeType = _typeType;
         CArrayType& ArrayType = GetOrCreateArrayType(ElementType.Get());
         const CFunctionType& FunctionType = GetOrCreateFunctionType(
             GetOrCreateTupleType({&ArrayType, &ArrayType}),
@@ -1264,14 +1306,14 @@ void CSemanticProgram::PopulateCoreAPI()
         _ArrayAddAssignOp = VerseModuleBuiltInPart.CreateFunction(_IntrinsicSymbols._OpNameAddRMW);
         TSRef<CTypeVariable> ElementType = _ArrayAddAssignOp->CreateTypeVariable(
             _Symbols->AddChecked("t"),
+            _typeType,
             _typeType);
-        ElementType->_NegativeType = _typeType;
         CArrayType& ArrayType = GetOrCreateArrayType(ElementType.Get());
         CReferenceType& ArrayReferenceType = GetOrCreateReferenceType(&ArrayType, &ArrayType);
         const CFunctionType& FunctionType = GetOrCreateFunctionType(
             GetOrCreateTupleType({&ArrayReferenceType, &ArrayType}),
             ArrayType,
-            TransactsEffectSet,
+            TransactsPredictsEffectSet,
             {ElementType.Get()},
             true);
         _ArrayAddAssignOp->_NegativeType = &FunctionType;
@@ -1295,8 +1337,8 @@ void CSemanticProgram::PopulateCoreAPI()
         _ArrayCallOp = VerseModuleBuiltInPart.CreateFunction(_IntrinsicSymbols._OpNameCall);
         TSRef<CTypeVariable> ElementType = _ArrayCallOp->CreateTypeVariable(
             _Symbols->AddChecked("t"),
+            _typeType,
             _typeType);
-        ElementType->_NegativeType = _typeType;
         CArrayType& ArrayType = GetOrCreateArrayType(ElementType.Get());
         const CFunctionType& FunctionType = GetOrCreateFunctionType(
             GetOrCreateTupleType({&ArrayType, _intType}),
@@ -1313,49 +1355,87 @@ void CSemanticProgram::PopulateCoreAPI()
     }
 
     {
-        _ArrayRefCallOp = VerseModuleBuiltInPart.CreateFunction(_IntrinsicSymbols._OpNameCall);
-        TSRef<CTypeVariable> ElementType = _ArrayRefCallOp->CreateTypeVariable(
+        // tuple(ref([]t, []u), int) -> ref(t, u)
+        _ArrayRefCallOp0 = VerseModuleBuiltInPart.CreateFunction(_IntrinsicSymbols._OpNameCall);
+        TSRef<CTypeVariable> ElementNegativeType = _ArrayRefCallOp0->CreateTypeVariable(
             _Symbols->AddChecked("t"),
+            _typeType,
             _typeType);
-        ElementType->_NegativeType = _typeType;
-        CArrayType& ArrayType = GetOrCreateArrayType(ElementType.Get());
-        CReferenceType& ArrayReferenceType = GetOrCreateReferenceType(&ArrayType, &ArrayType);
+        TSRef<CTypeVariable> ElementPositiveType = _ArrayRefCallOp0->CreateTypeVariable(
+            _Symbols->AddChecked("u"),
+            _typeType,
+            _typeType);
+        CArrayType& ArrayNegativeType = GetOrCreateArrayType(ElementNegativeType.Get());
+        CArrayType& ArrayPositiveType = GetOrCreateArrayType(ElementPositiveType.Get());
+        CReferenceType& ArrayReferenceType = GetOrCreateReferenceType(&ArrayNegativeType, &ArrayPositiveType);
         const CFunctionType& FunctionType = GetOrCreateFunctionType(
             GetOrCreateTupleType({&ArrayReferenceType, _intType}),
-            GetOrCreateReferenceType(ElementType.Get(), ElementType.Get()),
-            TransactsDecidesEffectSet,
-            {ElementType.Get()},
+            GetOrCreateReferenceType(ElementNegativeType.Get(), ElementPositiveType.Get()),
+            ConvergesReadsDecidesPredictsEffectSet,
+            {ElementNegativeType.Get(), ElementPositiveType.Get()},
             true);
-        _ArrayRefCallOp->_NegativeType = &FunctionType;
-        _ArrayRefCallOp->_Signature = SSignature(FunctionType, {
-            _ArrayRefCallOp->CreateDataDefinition(_Symbols->AddChecked("Array"), &ArrayReferenceType),
-            _ArrayRefCallOp->CreateDataDefinition(_Symbols->AddChecked("Index"), _intType)});
-        _ArrayRefCallOp->SetAccessLevel({SAccessLevel::EKind::Public});
-        _ArrayRefCallOp->AddAttributeClass(_intrinsicClass);
+        _ArrayRefCallOp0->_NegativeType = &FunctionType;
+        _ArrayRefCallOp0->_Signature = SSignature(FunctionType, {
+            _ArrayRefCallOp0->CreateDataDefinition(_Symbols->AddChecked("Array"), &ArrayReferenceType),
+            _ArrayRefCallOp0->CreateDataDefinition(_Symbols->AddChecked("Index"), _intType)});
+        _ArrayRefCallOp0->SetAccessLevel({SAccessLevel::EKind::Public});
+        _ArrayRefCallOp0->AddAttributeClass(_intrinsicClass);
     }
 
-    CTypeType& ComparableSubtypeType = GetOrCreateTypeType(&_falseType, &_comparableType, ERequiresCastable::No);
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+    {
+        // tuple(ref(false, []u), int) -> ref(false, u)
+        _ArrayRefCallOp1 = VerseModuleBuiltInPart.CreateFunction(_IntrinsicSymbols._OpNameCall);
+        TSRef<CTypeVariable> ElementPositiveType = _ArrayRefCallOp1->CreateTypeVariable(
+            _Symbols->AddChecked("u"),
+            _typeType,
+            _typeType);
+        CArrayType& ArrayPositiveType = GetOrCreateArrayType(ElementPositiveType.Get());
+        CReferenceType& ArrayReferenceType = GetOrCreateReferenceType(&_falseType, &ArrayPositiveType);
+        const CFunctionType& FunctionType = GetOrCreateFunctionType(
+            GetOrCreateTupleType({&ArrayReferenceType, _intType}),
+            GetOrCreateReferenceType(&_falseType, ElementPositiveType.Get()),
+            ConvergesReadsDecidesPredictsEffectSet,
+            {ElementPositiveType.Get()},
+            true);
+        _ArrayRefCallOp1->_NegativeType = &FunctionType;
+        _ArrayRefCallOp1->_Signature = SSignature(FunctionType, {
+            _ArrayRefCallOp1->CreateDataDefinition(_Symbols->AddChecked("Array"), &ArrayReferenceType),
+            _ArrayRefCallOp1->CreateDataDefinition(_Symbols->AddChecked("Index"), _intType)});
+        _ArrayRefCallOp1->SetAccessLevel({SAccessLevel::EKind::Public});
+        _ArrayRefCallOp1->AddAttributeClass(_intrinsicClass);
+        _ArrayRefCallOp1->_LowerIdenticalFunctions.Emplace(_ArrayRefCallOp0);
+    }
+#endif
+
+    CTypeType& ComparableSubtypeType = GetOrCreateTypeType(&_falseType, &_comparableType);
 
     //
     // Map generics
     //
     {
+        // tuple(ref([t]u, [comparable]v), t) -> ref(u, v)
         _MapRefCallOp = VerseModuleBuiltInPart.CreateFunction(_IntrinsicSymbols._OpNameCall);
         TSRef<CTypeVariable> KeyType = _MapRefCallOp->CreateTypeVariable(
             _Symbols->AddChecked("t"),
+            &ComparableSubtypeType,
             &ComparableSubtypeType);
-        KeyType->_NegativeType = &ComparableSubtypeType;
-        TSRef<CTypeVariable> ValueType = _MapRefCallOp->CreateTypeVariable(
+        TSRef<CTypeVariable> ValueNegativeType = _MapRefCallOp->CreateTypeVariable(
             _Symbols->AddChecked("u"),
+            _typeType,
             _typeType);
-        ValueType->_NegativeType = _typeType;
-        CMapType& MapType = GetOrCreateMapType(KeyType.Get(), ValueType.Get());
-        CReferenceType& MapReferenceType = GetOrCreateReferenceType(&MapType, &MapType);
+        TSRef<CTypeVariable> ValuePositiveType = _MapRefCallOp->CreateTypeVariable(
+            _Symbols->AddChecked("v"),
+            _typeType,
+            _typeType);
+        CMapType& MapNegativeType = GetOrCreateMapType(KeyType.Get(), ValueNegativeType.Get());
+        CMapType& MapPositiveType = GetOrCreateMapType(&_comparableType, ValuePositiveType.Get());
+        CReferenceType& MapReferenceType = GetOrCreateReferenceType(&MapNegativeType, &MapPositiveType);
         const CFunctionType& FunctionType = GetOrCreateFunctionType(
             GetOrCreateTupleType({&MapReferenceType, KeyType.Get()}),
-            GetOrCreateReferenceType(ValueType.Get(), ValueType.Get()),
-            TransactsDecidesEffectSet,
-            {KeyType.Get(), ValueType.Get()},
+            GetOrCreateReferenceType(ValueNegativeType.Get(), ValuePositiveType.Get()),
+            ConvergesReadsDecidesPredictsEffectSet,
+            {KeyType.Get(), ValueNegativeType.Get(), ValuePositiveType.Get()},
             true);
         _MapRefCallOp->_NegativeType = &FunctionType;
         _MapRefCallOp->_Signature = SSignature(FunctionType, {
@@ -1379,12 +1459,12 @@ void CSemanticProgram::PopulateCoreAPI()
         _MapConcatenateMaps = VerseModuleBuiltInPart.CreateFunction(_Symbols->AddChecked("ConcatenateMaps"));
         TSRef<CTypeVariable> KeyType = _MapConcatenateMaps->CreateTypeVariable(
             _Symbols->AddChecked("t"),
+            &ComparableSubtypeType,
             &ComparableSubtypeType);
-        KeyType->_NegativeType = &ComparableSubtypeType;
         TSRef<CTypeVariable> ValueType = _MapConcatenateMaps->CreateTypeVariable(
             _Symbols->AddChecked("u"),
+            _typeType,
             _typeType);
-        ValueType->_NegativeType = _typeType;
         CMapType& MapType = GetOrCreateMapType(KeyType.Get(), ValueType.Get());
         const CFunctionType& FunctionType = GetOrCreateFunctionType(
             GetOrCreateTupleType({&MapType, &MapType}),
@@ -1404,15 +1484,22 @@ void CSemanticProgram::PopulateCoreAPI()
     // Weak map generics
     //
     {
+        // TODO
+        // Ideally
+        // tuple([comparable]u, comparable) -> u
+        // except the intrinsic doesn't unbox the comparable key, and the
+        // actual type of
+        // tuple(t[u], t) -> u
+        // often avoids boxing.  This doesn't matter for the new VM.
         _WeakMapCallOp = VerseModuleBuiltInPart.CreateFunction(_IntrinsicSymbols._OpNameCall);
         TSRef<CTypeVariable> KeyType = _WeakMapCallOp->CreateTypeVariable(
             _Symbols->AddChecked("t"),
+            &ComparableSubtypeType,
             &ComparableSubtypeType);
-        KeyType->_NegativeType = &ComparableSubtypeType;
         TSRef<CTypeVariable> ValueType = _WeakMapCallOp->CreateTypeVariable(
             _Symbols->AddChecked("u"),
+            _typeType,
             _typeType);
-        ValueType->_NegativeType = _typeType;
         CMapType& MapType = GetOrCreateWeakMapType(*KeyType, *ValueType);
         const CFunctionType& FunctionType = GetOrCreateFunctionType(
             GetOrCreateTupleType({&MapType, KeyType.Get()}),
@@ -1429,37 +1516,72 @@ void CSemanticProgram::PopulateCoreAPI()
     }
 
     {
-        _WeakMapRefCallOp = VerseModuleBuiltInPart.CreateFunction(_IntrinsicSymbols._OpNameCall);
-        TSRef<CTypeVariable> KeyType = _WeakMapRefCallOp->CreateTypeVariable(
+        // tuple(ref(weak_map(t, u), weak_map(comparable, v)), t) -> ref(u, v)
+        _WeakMapRefCallOp0 = VerseModuleBuiltInPart.CreateFunction(_IntrinsicSymbols._OpNameCall);
+        TSRef<CTypeVariable> KeyType = _WeakMapRefCallOp0->CreateTypeVariable(
             _Symbols->AddChecked("t"),
+            &ComparableSubtypeType,
             &ComparableSubtypeType);
-        KeyType->_NegativeType = &ComparableSubtypeType;
-        TSRef<CTypeVariable> ValueType = _WeakMapRefCallOp->CreateTypeVariable(
+        TSRef<CTypeVariable> ValueNegativeType = _WeakMapRefCallOp0->CreateTypeVariable(
             _Symbols->AddChecked("u"),
+            _typeType,
             _typeType);
-        ValueType->_NegativeType = _typeType;
-        CMapType& MapType = GetOrCreateWeakMapType(*KeyType, *ValueType);
-        CReferenceType& MapReferenceType = GetOrCreateReferenceType(&MapType, &MapType);
+        TSRef<CTypeVariable> ValuePositiveType = _WeakMapRefCallOp0->CreateTypeVariable(
+            _Symbols->AddChecked("v"),
+            _typeType,
+            _typeType);
+        CMapType& WeakMapNegativeType = GetOrCreateWeakMapType(*KeyType, *ValueNegativeType);
+        CMapType& WeakMapPositiveType = GetOrCreateWeakMapType(_comparableType, *ValuePositiveType);
+        CReferenceType& WeakMapReferenceType = GetOrCreateReferenceType(&WeakMapNegativeType, &WeakMapPositiveType);
         const CFunctionType& FunctionType = GetOrCreateFunctionType(
-            GetOrCreateTupleType({&MapReferenceType, KeyType.Get()}),
-            GetOrCreateReferenceType(ValueType.Get(), ValueType.Get()),
-            TransactsDecidesEffectSet,
-            {KeyType.Get(), ValueType.Get()},
+            GetOrCreateTupleType({&WeakMapReferenceType, KeyType.Get()}),
+            GetOrCreateReferenceType(ValueNegativeType.Get(), ValuePositiveType.Get()),
+            ConvergesReadsDecidesPredictsEffectSet,
+            {KeyType.Get(), ValueNegativeType.Get(), ValuePositiveType.Get()},
             true);
-        _WeakMapRefCallOp->_NegativeType = &FunctionType;
-        _WeakMapRefCallOp->_Signature = SSignature(FunctionType, {
-            _WeakMapRefCallOp->CreateDataDefinition(_Symbols->AddChecked("Map"), &MapReferenceType),
-            _WeakMapRefCallOp->CreateDataDefinition(_Symbols->AddChecked("Key"), KeyType.Get())});
-        _WeakMapRefCallOp->SetAccessLevel({SAccessLevel::EKind::Public});
-        _WeakMapRefCallOp->AddAttributeClass(_intrinsicClass);
+        _WeakMapRefCallOp0->_NegativeType = &FunctionType;
+        _WeakMapRefCallOp0->_Signature = SSignature(FunctionType, {
+            _WeakMapRefCallOp0->CreateDataDefinition(_Symbols->AddChecked("Map"), &WeakMapReferenceType),
+            _WeakMapRefCallOp0->CreateDataDefinition(_Symbols->AddChecked("Key"), KeyType.Get())
+        });
+        _WeakMapRefCallOp0->SetAccessLevel({ SAccessLevel::EKind::Public });
+        _WeakMapRefCallOp0->AddAttributeClass(_intrinsicClass);
     }
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+    {
+        // tuple(ref(false, weak_map(comparable, v)), comparable) -> ref(false, v)
+        _WeakMapRefCallOp1 = VerseModuleBuiltInPart.CreateFunction(_IntrinsicSymbols._OpNameCall);
+        TSRef<CTypeVariable> ValuePositiveType = _WeakMapRefCallOp1->CreateTypeVariable(
+            _Symbols->AddChecked("v"),
+            _typeType,
+            _typeType);
+        CMapType& WeakMapPositiveType = GetOrCreateWeakMapType(_comparableType, *ValuePositiveType);
+        CReferenceType& WeakMapReferenceType = GetOrCreateReferenceType(&_falseType, &WeakMapPositiveType);
+        const CFunctionType& FunctionType = GetOrCreateFunctionType(
+            GetOrCreateTupleType({&WeakMapReferenceType, &_comparableType}),
+            GetOrCreateReferenceType(&_falseType, ValuePositiveType.Get()),
+            ConvergesReadsDecidesPredictsEffectSet,
+            {ValuePositiveType.Get()},
+            true);
+        _WeakMapRefCallOp1->_NegativeType = &FunctionType;
+        _WeakMapRefCallOp1->_Signature = SSignature(FunctionType, {
+            _WeakMapRefCallOp1->CreateDataDefinition(_Symbols->AddChecked("Map"), &WeakMapReferenceType),
+            _WeakMapRefCallOp1->CreateDataDefinition(_Symbols->AddChecked("Key"), &_comparableType)
+        });
+        _WeakMapRefCallOp1->SetAccessLevel({ SAccessLevel::EKind::Public });
+        _WeakMapRefCallOp1->AddAttributeClass(_intrinsicClass);
+        _WeakMapRefCallOp1->_LowerIdenticalFunctions.Emplace(_MapRefCallOp);
+        _WeakMapRefCallOp1->_LowerIdenticalFunctions.Emplace(_WeakMapRefCallOp0);
+    }
+#endif
 
     {
         // @code
         // weak_map(t:subtype(comparable), u:type) := intrinsic{}
         // @endcode
         _WeakMapOp = VerseModuleBuiltInPart.CreateFunction(_IntrinsicSymbols._FuncNameWeakMap);
-        
+
         auto [ExplicitKeyType, KeyType, NegativeKeyType] = CreateExplicitTypeParam(
             _WeakMapOp,
             _Symbols->AddChecked("KeyType"),
@@ -1480,7 +1602,7 @@ void CSemanticProgram::PopulateCoreAPI()
 
         const CFunctionType& FunctionType = GetOrCreateFunctionType(
             GetOrCreateTupleType({ExplicitKeyType->GetType(), ExplicitValueType->GetType()}),
-            GetOrCreateTypeType(&MapType, &NegativeMapType, ERequiresCastable::No),
+            GetOrCreateTypeType(&MapType, &NegativeMapType),
             ConvergesEffectSet,
             {KeyType, NegativeKeyType, ValueType, NegativeValueType},
             true);
@@ -1501,8 +1623,8 @@ void CSemanticProgram::PopulateCoreAPI()
         _OptionQueryOp = VerseModuleBuiltInPart.CreateFunction(_IntrinsicSymbols._OpNameQuery);
         TSRef<CTypeVariable> ValueType = _OptionQueryOp->CreateTypeVariable(
             _Symbols->AddChecked("t"),
+            _typeType,
             _typeType);
-        ValueType->_NegativeType = _typeType;
         COptionType& OptionType = GetOrCreateOptionType(ValueType.Get());
         const CFunctionType& FunctionType = GetOrCreateFunctionType(
             OptionType,
@@ -1522,12 +1644,12 @@ void CSemanticProgram::PopulateCoreAPI()
     // `FitsInPlayer`
     //
     {
-        const CTypeType& PersistableSubtypeType = GetOrCreateTypeType(&_falseType, &_persistableType, ERequiresCastable::No);
+        const CTypeType& PersistableSubtypeType = GetOrCreateTypeType(&_falseType, &_persistableType);
         _FitsInPlayerMap = VerseModuleBuiltInPart.CreateFunction(_IntrinsicSymbols._FuncNameFitsInPlayerMap);
         TSRef<CTypeVariable> ValType = _FitsInPlayerMap->CreateTypeVariable(
             _Symbols->AddChecked("t"),
+            &PersistableSubtypeType,
             &PersistableSubtypeType);
-        ValType->_NegativeType = &PersistableSubtypeType;
         const CFunctionType& FunctionType = GetOrCreateFunctionType(
             *ValType,
             *ValType,
@@ -1684,7 +1806,7 @@ void CSemanticProgram::PopulateEffectDescriptorTable()
     // Create any legacy effects tables that might come up
     {
         // Duplicate the latest table and augment the meaning of decides to imply diverges as this aligns with the legacy effects (pre-CL33775275)
-        for (const auto& DescPair : _EffectDescriptorTable)
+        for (const TKeyValuePair<const CClass*, SEffectDescriptor>& DescPair : _EffectDescriptorTable)
         {
             _EffectDescriptorTable_Pre3100.Insert(DescPair._Key, DescPair._Value);
         }
@@ -1692,12 +1814,12 @@ void CSemanticProgram::PopulateEffectDescriptorTable()
         _EffectDescriptorTable_Pre3100[_decidesClass]._EffectSet |= EffectSets::Computes;
     }
 
-    for (const auto& DescPair : _EffectDescriptorTable)
+    for (const TKeyValuePair<const CClass*, SEffectDescriptor>& DescPair : _EffectDescriptorTable)
     {
         _AllEffectClasses.Add(DescPair._Key);
     }
 
-    for (const auto& DescPair : _EffectDescriptorTable)
+    for (const TKeyValuePair<const CClass*, SEffectDescriptor>& DescPair : _EffectDescriptorTable)
     {
         if (DescPair._Value._AllowInDecomposition)
         {
@@ -1911,6 +2033,11 @@ TOptional<TArray<const CClass*>> CSemanticProgram::ConvertEffectSetToEffectClass
     }
 
     return Result;
+}
+
+const SSymbolDefinitionArray* CSemanticProgram::GetDefinitionsBySymbol(CSymbol Symbol) const
+{
+    return _SymbolMap.Find(Symbol);
 }
 
 CDefinition* CSemanticProgram::FindDefinitionByVersePathInternal(CUTF8StringView VersePath) const

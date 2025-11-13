@@ -20,8 +20,6 @@ public class BinkMediaPlayerSDK : ModuleRules
     {
 		Type = ModuleType.External;
 
-		bAllowConfidentialPlatformDefines = true;
-
         PublicDependencyModuleNames.Add("Core");
         PublicDependencyModuleNames.Add("CoreUObject");
         PublicDependencyModuleNames.Add("Engine");
@@ -59,7 +57,14 @@ public class BinkMediaPlayerSDK : ModuleRules
 		{
 			if (Target.IsInPlatformGroup(UnrealPlatformGroup.Microsoft))
 			{
-				Lib = "BinkUnreal" + Platform + ".lib";
+				if (Target.Architecture == UnrealArch.Arm64)
+				{
+					Lib = "BinkUnrealWinArm64.lib";
+				}
+				else
+				{
+					Lib = "BinkUnreal" + Platform + ".lib";
+				}
 			}
 			else if (Target.Platform == UnrealTargetPlatform.Mac)
 			{

@@ -12,6 +12,7 @@
 #include "Materials/MaterialExpressionTextureSampleParameter.h"
 #include "Materials/MaterialInstance.h"
 #include "MeshPaintingToolsetTypes.h"
+#include "ObjectCacheContext.h"
 #include "TexturePaintToolset.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealType.h"
@@ -19,27 +20,6 @@
 
 //////////////////////////////////////////////////////////////////////////
 // IMeshPaintGeometryAdapter
-
-void IMeshPaintComponentAdapter::DefaultApplyOrRemoveTextureOverride(UMeshComponent* InMeshComponent, UTexture* SourceTexture, UTexture* OverrideTexture)
-{
-	// Legacy implementation for the deprecation duration. For a valid implementation look at deprecation comment
-
-	const ERHIFeatureLevel::Type FeatureLevel = InMeshComponent->GetWorld()->GetFeatureLevel();
-
-	// Check all the materials on the mesh to see if the user texture is there
-	int32 MaterialIndex = 0;
-	UMaterialInterface* MaterialToCheck = InMeshComponent->GetMaterial(MaterialIndex);
-	while (MaterialToCheck != nullptr)
-	{
-		if (!OverrideTexture || DoesMaterialUseTexture(MaterialToCheck, SourceTexture))
-		{
-			MaterialToCheck->OverrideTexture(SourceTexture, OverrideTexture, FeatureLevel);
-		}
-
-		++MaterialIndex;
-		MaterialToCheck = InMeshComponent->GetMaterial(MaterialIndex);
-	}
-}
 
 static bool IsTextureSuitableForTexturePainting(const TWeakObjectPtr<UTexture> TexturePtr)
 {
@@ -166,6 +146,12 @@ void IMeshPaintComponentAdapter::DefaultQueryPaintableTextures(int32 MaterialInd
 	}
 }
 
+void IMeshPaintComponentAdapter::ApplyOrRemoveTextureOverride(UTexture* SourceTexture, UTexture* OverrideTexture) const
+{
+	FMaterialUpdateContext MaterialUpdateContext;
+	ApplyOrRemoveTextureOverride(SourceTexture, OverrideTexture, MaterialUpdateContext);
+}
+
 namespace UE::MeshPaintingToolset
 {
 	namespace Private
@@ -205,7 +191,7 @@ namespace UE::MeshPaintingToolset
 				}
 			}
 
-			static void RegisterMaterialOverride(const FDefaultTextureOverride* Requester, UMaterialInterface* Material, const UTexture* SourceTexture, UTexture* OverrrideTexture, const ERHIFeatureLevel::Type FeatureLevel)
+			static void RegisterMaterialOverride(const FDefaultTextureOverride* Requester, UMaterialInterface* Material, const UTexture* SourceTexture, UTexture* OverrrideTexture, const ERHIFeatureLevel::Type FeatureLevel, bool& bOutUpdated)
 			{
 				TSet<FOverrideKey, DefaultKeyFuncs<FOverrideKey>, TInlineSetAllocator<2>>& Overrides = DefaultTextureOverrideToOverrides.FindOrAdd(Requester);
 				
@@ -227,6 +213,7 @@ namespace UE::MeshPaintingToolset
 					for (const ERHIFeatureLevel::Type LevelToUpdate : OverrideData.OverridenFeatureLevels)
 					{
 						Material->OverrideTexture(SourceTexture, OverrrideTexture, LevelToUpdate);
+						bOutUpdated = true;
 					}
 
 					AddMaterialTracking(Pair);
@@ -240,7 +227,7 @@ namespace UE::MeshPaintingToolset
 				OverrideData.Count += 1;
 			}
 
-			static void RemoveMaterialOverride(const FDefaultTextureOverride* Requester, UMaterialInterface* Material, const UTexture* SourceTexture)
+			static void RemoveMaterialOverride(const FDefaultTextureOverride* Requester, UMaterialInterface* Material, const UTexture* SourceTexture, bool& bOutUpdated)
 			{
 				if (TSet<FOverrideKey, DefaultKeyFuncs<FOverrideKey>, TInlineSetAllocator<2>>* Override = DefaultTextureOverrideToOverrides.Find(Requester))
 				{
@@ -257,6 +244,7 @@ namespace UE::MeshPaintingToolset
 								for (const ERHIFeatureLevel::Type FeatureLevel : OverrideData->OverridenFeatureLevels)
 								{
 									Material->OverrideTexture(SourceTexture, nullptr, FeatureLevel);
+									bOutUpdated = true;
 								}
 
 								OverridesData.RemoveByHash(PairHash, Pair);
@@ -425,30 +413,33 @@ namespace UE::MeshPaintingToolset
 		return *this;
 	}
 
-	void FDefaultTextureOverride::ApplyOrRemoveTextureOverride(UMeshComponent* InMeshComponent, const UTexture* SourceTexture, UTexture* OverrideTexture) const
+	void FDefaultTextureOverride::ApplyOrRemoveTextureOverride(UMeshComponent* InMeshComponent, UTexture* SourceTexture, UTexture* OverrideTexture, FMaterialUpdateContext& MaterialUpdateContext) const
 	{
 		check(IsInGameThread());
 
 		const ERHIFeatureLevel::Type FeatureLevel = InMeshComponent->GetWorld()->GetFeatureLevel();
 
-		// Check all the materials on the mesh to see if the user texture is there
-		int32 MaterialIndex = 0;
-		UMaterialInterface* MaterialToCheck = InMeshComponent->GetMaterial(MaterialIndex);
-		while (MaterialToCheck != nullptr)
+		// Applying the texture override to all materials shows live update throughout the scene not just on painted component.
+		FObjectCacheContextScope ObjectCacheScope;
+		for (UMaterialInterface* Material : ObjectCacheScope.GetContext().GetMaterialsAffectedByTexture(SourceTexture))
 		{
+			bool bMaterialUpdated = false;
+			
 			if (!OverrideTexture)
 			{
-				// Unregister for all materials. This will no affect the material that weren't overridden by this instance
-				Private::FGlobalTextureOverrideState::RemoveMaterialOverride(this, MaterialToCheck, SourceTexture);
+				// Unregister for all materials. This will not affect the materials that weren't overridden by this instance
+				Private::FGlobalTextureOverrideState::RemoveMaterialOverride(this, Material, SourceTexture, bMaterialUpdated);
 			}
 			else
 			{
-				// Keep track of the material overridden
-				Private::FGlobalTextureOverrideState::RegisterMaterialOverride(this, MaterialToCheck, SourceTexture, OverrideTexture, FeatureLevel);
+				// Override and register to track modified materials.
+				Private::FGlobalTextureOverrideState::RegisterMaterialOverride(this, Material, SourceTexture, OverrideTexture, FeatureLevel, bMaterialUpdated);
 			}
 
-			++MaterialIndex;
-			MaterialToCheck = InMeshComponent->GetMaterial(MaterialIndex);
+			if (bMaterialUpdated)
+			{
+				MaterialUpdateContext.AddMaterialInterface(Material);
+			}
 		}
 
 		// Check to see if the source texture is the special mesh paint texture on the component.
@@ -459,11 +450,17 @@ namespace UE::MeshPaintingToolset
 		}
 	}
 
+	void FDefaultTextureOverride::ApplyOrRemoveTextureOverride(UMeshComponent* InMeshComponent, UTexture* SourceTexture, UTexture* OverrideTexture) const
+	{
+		FMaterialUpdateContext MaterialUpdateContext;
+		ApplyOrRemoveTextureOverride(InMeshComponent, SourceTexture, OverrideTexture, MaterialUpdateContext);
+	}
+
+
 	FDefaultTextureOverride::~FDefaultTextureOverride()
 	{
 		check(IsInGameThread());
 
 		Private::FGlobalTextureOverrideState::FreeOverrideOwnership(this);
 	}
-
 }

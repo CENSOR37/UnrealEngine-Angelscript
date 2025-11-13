@@ -6,11 +6,26 @@
 
 namespace Electra
 {
+	//! (FString) An ID uniquely identifying the content. Must not exceed 64 characters.
+	const FName OptionKeyContentID(TEXT("content_id"));
+
+	//! (FString) A session ID, in UUID format. Limited to 64 characters if not UUID format.
+	const FName OptionKeySessionID(TEXT("session_id"));
+
+	//! (int64) ID of the platform specific output texture pool registered with the decoder platform resources.
+	const FName OptionKeyOutputTexturePoolID(TEXT("output_texturepool_id"));
+
 	//! (FString) Use of worker threads. ("shared", "worker" or "worker_and_events")
 	const FName OptionKeyWorkerThreads(TEXT("worker_threads"));
 
 	//! (FString) mime type of URL to load
 	const FName OptionKeyMimeType(TEXT("mime_type"));
+
+	//! (int64) value indicating the maximum vertical resolution to be used for any video stream.
+	const FName OptionKeyMaxVerticalResolution(TEXT("max_resoY"));
+
+	//! (int64) value indicating the maximum vertical resolution to be used for video streams of more than 30fps.
+	const FName OptionKeyMaxVerticalResolutionAbove30fps(TEXT("max_resoY_above_30fps"));
 
 	//! (int64) value indicating the bitrate to start playback with (initial start).
 	const FName OptionKeyInitialBitrate(TEXT("initial_bitrate"));
@@ -33,14 +48,8 @@ namespace Electra
 	//! (bool) true to perform frame accurate seeks (slow as decoding and discarding data from a preceeding keyframe is required)
 	const FName OptionKeyFrameAccurateSeek(TEXT("frame_accurate_seeking"));
 
-	//! (bool) false (default) to emit the first decoded video frame while prerolling so it can be displayed while scrubbing, true to not display it right away.
-	const FName OptionKeyHoldBackFirstVideoFrame(TEXT("hold_back_first_frame"));
-
 	//! (bool) true to not truncate the media segment access units at the end of the presentation. Must only be used without a set playback range end!
 	const FName OptionKeyDoNotTruncateAtPresentationEnd(TEXT("do_not_truncate_at_presentation_end"));
-
-	//! (bool) true to have every request to read data break out to an external data reader.
-	const FName OptionKeyUseExternalDataReader(TEXT("use_external_data_reader"));
 
 	const FName OptionKeyCurrentAvgStartingVideoBitrate(TEXT("current:avg_video_bitrate"));
 
@@ -58,6 +67,17 @@ namespace Electra
 	const FName OptionKeyParseTimecodeInfo(TEXT("parse_timecode_info"));
 
 	const FName OptionKeyPlaylistProperties(TEXT("playlist_properties"));
+
+	const FName OptionKeyCMCDConfiguration(TEXT("cmcd_configuration"));
+
+
+	namespace CustomOptions
+	{
+		const TCHAR* const Custom_EpicStaticStart = TEXT("EpicStaticStart");
+		const TCHAR* const Custom_EpicDynamicStart = TEXT("EpicDynamicStart");
+		const TCHAR* const Custom_EpicUTCUrl = TEXT("EpicUTCUrl");
+		const TCHAR* const Custom_EpicUTCNow = TEXT("EpicUTCNow");
+	}
 } // namespace Electra
 
 

@@ -8,6 +8,22 @@
 #include "VerseVM/VVMRestValue.h"
 #include "VerseVM/VVMValue.h"
 #include "VerseVM/VVMWriteBarrier.h"
+#elif WITH_VERSE_BPVM 
+// When using the BPVM, we use a different property type for FVerseValue structs with UPROPERTY markup 
+class FVerseDynamicProperty;
+using FVerseValueProperty = FVerseDynamicProperty;
+#endif 
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+
+namespace Verse
+{
+struct VType;
+}
+
+class FVRestValueProperty;
+// Note that the property type for FVerseValue is FVRestValueProperty and not FVValueProperty 
+using FVerseValueProperty = FVRestValueProperty;
 
 template <>
 inline const TCHAR* TPropertyTypeFundamentals<Verse::TWriteBarrier<Verse::VCell>>::GetTypeName()
@@ -21,12 +37,6 @@ inline const TCHAR* TPropertyTypeFundamentals<Verse::TWriteBarrier<Verse::VValue
 	return TEXT("Verse::TWriteBarrier<Verse::VValue>");
 }
 
-template <typename T>
-struct TIsZeroConstructType<Verse::TWriteBarrier<T>>
-{
-	enum { Value = true };
-};
-
 template <>
 inline const TCHAR* TPropertyTypeFundamentals<Verse::VRestValue>::GetTypeName()
 {
@@ -36,20 +46,18 @@ inline const TCHAR* TPropertyTypeFundamentals<Verse::VRestValue>::GetTypeName()
 template <>
 inline Verse::VRestValue TPropertyTypeFundamentals<Verse::VRestValue>::GetDefaultPropertyValue()
 {
-	return Verse::VRestValue(Verse::EDefaultConstructVRestValue::UnsafeDoNotUse);
+	Verse::VRestValue Value(0);
+	Value.SetNonCellNorPlaceholder(Verse::VValue());
+	return Value;
 }
 
 template <>
 inline Verse::VRestValue* TPropertyTypeFundamentals<Verse::VRestValue>::InitializePropertyValue(void* A)
 {
-	return new (A) Verse::VRestValue(Verse::EDefaultConstructVRestValue::UnsafeDoNotUse);
+	Verse::VRestValue* Value = new (A) Verse::VRestValue(0);
+	Value->SetNonCellNorPlaceholder(Verse::VValue());
+	return Value;
 }
-
-template <>
-struct TIsZeroConstructType<Verse::VRestValue>
-{
-	enum { Value = true };
-};
 
 // Template base class for the verse property types
 template <typename InTCppType>
@@ -73,6 +81,18 @@ public:
 		: Super(InOwner, reinterpret_cast<const UECodeGen_Private::FPropertyParamsBaseWithOffset&>(Prop))
 	{
 	}
+
+	TFVersePropertyBase(FFieldVariant InOwner, const UECodeGen_Private::FClassPropertyParams& Prop)
+		: Super(InOwner, reinterpret_cast<const UECodeGen_Private::FPropertyParamsBaseWithOffset&>(Prop))
+	{
+	}
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval TFVersePropertyBase(UE::CodeGen::ConstInit::FPropertyParams InBaseParams)
+		: Super(InBaseParams)
+	{
+	}
+#endif
 
 #if WITH_EDITORONLY_DATA
 	explicit TFVersePropertyBase(UField* InField)
@@ -113,6 +133,13 @@ public:
 	 * @param Prop Pointer to the compiled in structure describing the property
 	 **/
 	COREUOBJECT_API FVCellProperty(FFieldVariant InOwner, const UECodeGen_Private::FVerseValuePropertyParams& Prop);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FVCellProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams)
+		: Super(InBaseParams)
+	{
+	}
+#endif
 };
 
 //
@@ -131,6 +158,13 @@ public:
 	 * @param Prop Pointer to the compiled in structure describing the property
 	 **/
 	COREUOBJECT_API FVValueProperty(FFieldVariant InOwner, const UECodeGen_Private::FVerseValuePropertyParams& Prop);
+	
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FVValueProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams)
+		: Super(InBaseParams)
+	{
+	}
+#endif
 };
 
 //
@@ -141,6 +175,14 @@ class FVRestValueProperty : public TFVersePropertyBase<Verse::VRestValue>
 	DECLARE_FIELD_API(FVRestValueProperty, TFVersePropertyBase<Verse::VRestValue>, CASTCLASS_FVRestValueProperty, COREUOBJECT_API)
 
 public:
+
+	Verse::TWriteBarrier<Verse::VValue> Type;
+	FProperty* LegacyProperty = nullptr;
+#if WITH_EDITORONLY_DATA
+	// See CDataDefinition::IsNativeRepresentation for the meaning of this flag.
+	bool bNativeRepresentation = true;
+#endif
+
 	COREUOBJECT_API FVRestValueProperty(FFieldVariant InOwner, const FName& InName, EObjectFlags InObjectFlags);
 
 	/**
@@ -149,13 +191,37 @@ public:
 	 * @param Prop Pointer to the compiled in structure describing the property
 	 **/
 	COREUOBJECT_API FVRestValueProperty(FFieldVariant InOwner, const UECodeGen_Private::FVerseValuePropertyParams& Prop);
+	COREUOBJECT_API FVRestValueProperty(FFieldVariant InOwner, const UECodeGen_Private::FVerseClassPropertyParams& Prop);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FVRestValueProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams)
+		: Super(InBaseParams)
+	{
+	}
+#endif
+
+	COREUOBJECT_API virtual ~FVRestValueProperty();
+	COREUOBJECT_API virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
+	COREUOBJECT_API FProperty* GetOrCreateLegacyProperty(Verse::FAllocationContext Context);
+
+	COREUOBJECT_API virtual void PostDuplicate(const FField& InField) override;
+
+#if WITH_EDITORONLY_DATA
+	// For conversion from uncooked BPVM data during deserialization.
+	COREUOBJECT_API static Verse::VValue ConvertToVValueLegacy(Verse::FAllocationContext Context, const void* Container, FProperty* Property);
+	COREUOBJECT_API static bool ConvertFromVValueLegacy(Verse::FAllocationContext Context, void* Container, FProperty* Property, Verse::VValue Value);
+	COREUOBJECT_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults) override;
+#endif
+
+	COREUOBJECT_API virtual void CopyValuesInternal(void* Dest, const void* Src, int32 Count) const override;
+	COREUOBJECT_API virtual void InstanceSubobjects(void* Data, const void* DefaultData, TNotNull<UObject*> Owner, FObjectInstancingGraph* InstanceGraph) override;
 };
 
-COREUOBJECT_API inline bool IsVerseProperty(const FProperty* Property)
+inline bool IsVerseProperty(const FProperty* Property)
 {
 	return Property->IsA<FVRestValueProperty>() || Property->IsA<FVValueProperty>() || Property->IsA<FVCellProperty>();
 }
 
-COREUOBJECT_API void VersePropertyToJSON(FUtf8StringBuilderBase& OutJSON, const FProperty* Property, const void* InValue, const uint32 RecursionDepth = 0);
+COREUOBJECT_API TSharedPtr<FJsonValue> VersePropertyToJSON(Verse::FRunningContext Context, const FProperty* Property, const void* InValue, TMap<const void*, Verse::EVisitState>& VisitedObjects, const Verse::VerseVMToJsonCallback& Callback, const uint32 RecursionDepth = 0);
 
 #endif // WITH_VERSE_VM

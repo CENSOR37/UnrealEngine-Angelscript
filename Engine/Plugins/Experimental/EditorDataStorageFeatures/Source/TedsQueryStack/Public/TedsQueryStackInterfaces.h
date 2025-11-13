@@ -2,8 +2,8 @@
 
 #pragma once
 
+#include "DataStorage/Handles.h"
 #include "Containers/ContainersFwd.h"
-#include "Elements/Common/TypedElementHandles.h"
 #include "Elements/Framework/TypedElementRowHandleArray.h"
 #include "Elements/Framework/TypedElementRowHandleArrayView.h"
 
@@ -38,6 +38,6 @@ namespace UE::Editor::DataStorage::QueryStack
 		/** Retrieve access to the rows used by this node. */
 		virtual FRowHandleArrayView GetRows() const = 0;
 		/** Retrieve write access to the rows used by this node. Is allowed to return null if write access can't be granted. */
-		virtual FRowHandleArray* GetMutableRows() = 0;
+		virtual FRowHandleArray& GetMutableRows() = 0;
 	};
 } // UE::Editor::DataStorage::QueryStack

@@ -14,13 +14,12 @@
 UCurveLinearColorAtlas::UCurveLinearColorAtlas(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
+	// a better default value for TextureSize is 32 or 64
+	//	but that's not simple to change because of the way UProps serialize deltas
+	//	instead we change the value in UCurveLinearColorAtlasFactory
 	TextureSize = 256;
-	bSquareResolution = true;
-	TextureHeight = 256;
+
 #if WITH_EDITORONLY_DATA
-	bHasAnyDirtyTextures = false;
-	bShowDebugColorsForNullGradients = false;
-	SizeXY = { (float)TextureSize,  1.0f };
 	MipGenSettings = TMGS_NoMipmaps;
 #endif
 	Filter = TextureFilter::TF_Bilinear;
@@ -71,47 +70,31 @@ void UCurveLinearColorAtlas::PostEditChangeProperty(struct FPropertyChangedEvent
 	{
 		const FName PropertyName(PropertyChangedEvent.Property->GetFName());
 		// if Resizing
-		if (PropertyName == GET_MEMBER_NAME_CHECKED(UCurveLinearColorAtlas, TextureSize) || 
-			PropertyName == GET_MEMBER_NAME_CHECKED(UCurveLinearColorAtlas, bSquareResolution) ||
-			PropertyName == GET_MEMBER_NAME_CHECKED(UCurveLinearColorAtlas, TextureHeight))
+		if ( PropertyName == GET_MEMBER_NAME_CHECKED(UCurveLinearColorAtlas, TextureSize) )
 		{
-			if (bSquareResolution)
-			{
-				TextureHeight = TextureSize;
-			}
+			TextureSize = FMath::Max<uint32>(TextureSize,2);
 
-			if ((uint32)GradientCurves.Num() > TextureHeight)
-			{
-				int32 OldCurveCount = GradientCurves.Num();
-				GradientCurves.RemoveAt(TextureHeight, OldCurveCount - TextureHeight);
-			}
-
-			Source.Init(TextureSize, TextureHeight, 1, 1, TSF_RGBA16F);
-
-			SizeXY = { (float)TextureSize, 1.0f };
 			UpdateTextures();
 			bRequiresNotifyMaterials = true;
 		}
 		else if (PropertyName == GET_MEMBER_NAME_CHECKED(UCurveLinearColorAtlas, GradientCurves))
 		{
-			if ((uint32)GradientCurves.Num() > TextureHeight)
+			// note: any old curves that were removed do not get their OnUpdateCurve delegate removed! (it still will notify me)
+			//	but when we get a notification from them, we will then remove their OnUpdateCurve delegate
+
+			for (int32 i = 0; i < GradientCurves.Num(); ++i)
 			{
-				int32 OldCurveCount = GradientCurves.Num();
-				GradientCurves.RemoveAt(TextureHeight, OldCurveCount - TextureHeight);
-			}
-			else
-			{
-				for (int32 i = 0; i < GradientCurves.Num(); ++i)
+				if (GradientCurves[i] != nullptr)
 				{
-					if (GradientCurves[i] != nullptr)
-					{
-						GradientCurves[i]->OnUpdateCurve.AddUObject(this, &UCurveLinearColorAtlas::OnCurveUpdated);
-					}
+					// AddDelegateInstance will just keep adding more copies of the same delegate to the callback list
+					//	first remove all notifications to me, then add :
+					GradientCurves[i]->OnUpdateCurve.RemoveAll(this);
+					GradientCurves[i]->OnUpdateCurve.AddUObject(this, &UCurveLinearColorAtlas::OnCurveUpdated);
 				}
-				UpdateTextures();
-				bRequiresNotifyMaterials = true;
 			}
-		}	
+			UpdateTextures();
+			bRequiresNotifyMaterials = true;
+		}
 		else if (PropertyName == GET_MEMBER_NAME_CHECKED(UCurveLinearColorAtlas, bDisableAllAdjustments))
 		{
 			if (bDisableAllAdjustments)
@@ -227,11 +210,6 @@ void UCurveLinearColorAtlas::RestoreCachedColorAdjustments()
 void UCurveLinearColorAtlas::PostLoad()
 {
 #if WITH_EDITOR
-	if (FApp::CanEverRender())
-	{
-		FinishCachePlatformData();
-	}
-
 	for (int32 i = 0; i < GradientCurves.Num(); ++i)
 	{
 		if (GradientCurves[i] != nullptr)
@@ -240,120 +218,138 @@ void UCurveLinearColorAtlas::PostLoad()
 		}
 	}
 	
-	if (bSquareResolution)
+	// re-draw into the Texture Source on load
+	//	when the code is stable this should be an unnecessary nop
+	//	but it lets us refresh the data when the code changes
+	if ( 1 )
 	{
-		TextureHeight = TextureSize;
+		UpdateTextures();
 	}
-	Source.Init(TextureSize, TextureHeight, 1, 1, TSF_RGBA16F);
-	SizeXY = { (float)TextureSize, 1.0f };
-	UpdateTextures();
-#endif
+#endif // #if WITH_EDITOR
+
+	// Super is UTexture2D
+	//	will do CachePlatformData for us
 
 	Super::PostLoad();
 }
 
 #if WITH_EDITOR
-static void RenderGradient(TArray<FFloat16Color>& InSrcData, UObject* Gradient, int32 StartXY, FVector2D SizeXY, bool bUseUnadjustedColor)
+static void RenderGradient(TArrayView<FFloat16Color>& InSrcData, UObject* Gradient, int32 Start, int32 Width, bool bUseUnadjustedColor)
 {
-	if (Gradient == nullptr)
-	{
-		int32 Start = StartXY;
-		for (uint32 y = 0; y < SizeXY.Y; y++)
-		{
-			// Create base mip for the texture we created.
-			for (uint32 x = 0; x < SizeXY.X; x++)
-			{
-				InSrcData[Start + x + y * SizeXY.X] = FLinearColor::White;
-			}
-		}
-	}
-	else if (Gradient->IsA(UCurveLinearColor::StaticClass()))
+	UCurveLinearColor* GradientCurve = Cast<UCurveLinearColor>(Gradient);
+	if ( GradientCurve )
 	{
 		// Render a gradient
-		UCurveLinearColor* GradientCurve = CastChecked<UCurveLinearColor>(Gradient);
 		if (bUseUnadjustedColor)
 		{
-			GradientCurve->PushUnadjustedToSourceData(InSrcData, StartXY, SizeXY);
+			GradientCurve->PushUnadjustedToSourceData(InSrcData, Start, Width);
 		}
 		else
 		{
-			GradientCurve->PushToSourceData(InSrcData, StartXY, SizeXY);
+			GradientCurve->PushToSourceData(InSrcData, Start, Width);
 		}
 	}
-}
+	else
+	{
+		FFloat16Color White16 = FLinearColor::White;
 
-static void UpdateTexture(UCurveLinearColorAtlas& Atlas)
-{
-	const int32 TextureDataSize = Atlas.Source.CalcMipSize(0);
-
-	FGuid MD5Guid;
-	FMD5 MD5;
-	MD5.Update(reinterpret_cast<const uint8*>(Atlas.SrcData.GetData()), TextureDataSize);
-	MD5.Final(reinterpret_cast<uint8*>(&MD5Guid));
-
-	uint32* TextureData = reinterpret_cast<uint32*>(Atlas.Source.LockMip(0));
-	FMemory::Memcpy(TextureData, Atlas.SrcData.GetData(), TextureDataSize);
-	Atlas.Source.UnlockMip(0);
-
-	Atlas.Source.SetId(MD5Guid, /*bInGuidIsHash*/ true);
-	Atlas.UpdateResource();
+		for (int32 x = 0; x < Width; x++)
+		{
+			InSrcData[Start + x] = White16;
+		}
+	}
 }
 
 // Immediately render a new material to the specified slot index (SlotIndex must be within this section's range)
 void UCurveLinearColorAtlas::OnCurveUpdated(UCurveBase* Curve, EPropertyChangeType::Type ChangeType)
 {
-	if (ChangeType != EPropertyChangeType::Interactive)
+	// @@ todo : this ("Interactive" branch) is broken (for dragging the handles at the top, it works for dragging points in the curve graph)
+	//	in theory we should see "Interactive" ChangeType during curve drags
+	//	but in fact UCurveBase::OnCurveChanged just always passes "ValueSet" even during mouse drags
+	//	so we never see Interactive, and are always re-rendering the Atlas
+	if (ChangeType == EPropertyChangeType::Interactive)
 	{
-		UCurveLinearColor* Gradient = CastChecked<UCurveLinearColor>(Curve);
+		return;
+	}
 
-		int32 SlotIndex = GradientCurves.Find(Gradient);
+	/*
+	UE_LOG(LogCore,Display, TEXT("UCurveLinearColorAtlas::OnCurveUpdated : [%s] from [%s]"), 
+					*GetName(),*Curve->GetName()
+					);	
+	*/
 
-		if (SlotIndex != INDEX_NONE && (uint32)SlotIndex < MaxSlotsPerTexture())
-		{
-			// Determine the position of the gradient
-			int32 StartXY = SlotIndex * TextureSize;
+	UCurveLinearColor* Gradient = CastChecked<UCurveLinearColor>(Curve);
 
-			// Render the single gradient to the render target
-			RenderGradient(SrcData, Gradient, StartXY, SizeXY, bDisableAllAdjustments);
+	int32 SlotIndex = GradientCurves.Find(Gradient);
 
-			UpdateTexture(*this);
-		}
-	}	
+	if ( SlotIndex == INDEX_NONE )
+	{
+		// this Curve is no longer in my list
+		//	eg. it was removed from my array
+		//	do not notify me any more:
+		Gradient->OnUpdateCurve.RemoveAll(this);
+		return;
+	}
+
+	// @todo : for efficiency, could update just the one gradient instead of all?
+
+	UpdateTextures();
 }
 
 // Render any textures
 void UCurveLinearColorAtlas::UpdateTextures()
 {
 	LLM_SCOPE(ELLMTag::Textures);
+	
+	TextureSize = FMath::Max<uint32>(TextureSize,2);
+	check( TextureSize > 1 );
+	
+	// TextureHeight set automatically from NumCurves
+	uint32 NumCurves = GradientCurves.Num();
+	uint32 TextureHeight = FMath::Max<uint32>(NumCurves,1);
 
-	// Save off the data needed to render each gradient.
-	// Callback into the section owner to get the Gradients array
-	const int32 TextureDataSize = Source.CalcMipSize(0);
-	SrcData.Empty();
-	SrcData.AddUninitialized(TextureDataSize);
+	PreEditChange(nullptr);
 
-	int32 NumSlotsToRender = FMath::Min(GradientCurves.Num(), (int32)MaxSlotsPerTexture());
-	for (int32 i = 0; i < NumSlotsToRender; ++i)
+	if (Source.GetSizeX() != TextureSize ||
+		Source.GetSizeY() != TextureHeight ||
+		Source.GetFormat() != TSF_RGBA16F )
 	{
-		int32 StartXY = i * TextureSize;
-		RenderGradient(SrcData, GradientCurves[i], StartXY, SizeXY, bDisableAllAdjustments);
+		Source.Init(TextureSize, TextureHeight, 1, 1, TSF_RGBA16F);
 	}
 
-	for (uint32 y = GradientCurves.Num(); y < TextureHeight; y++)
+	const int32 TextureNumPixels = TextureSize * TextureHeight;
+	FFloat16Color * SrcData = (FFloat16Color *) Source.LockMip(0);
+
+	TArrayView<FFloat16Color> SrcDataArrayView(SrcData,TextureNumPixels);
+	check( Source.CalcMipSize(0) == SrcDataArrayView.NumBytes() );
+
+	for (uint32 i = 0; i < NumCurves; ++i)
 	{
-		// Create base mip for the texture we created.
+		RenderGradient(SrcDataArrayView, GradientCurves[i], i*TextureSize, TextureSize, bDisableAllAdjustments);
+	}
+
+	FFloat16Color White16 = FLinearColor::White;
+
+	for (uint32 y = NumCurves; y < TextureHeight; y++)
+	{
+		// this is only used when NumCurves == 1 , then TextureHeight == 1
 		for (uint32 x = 0; x < TextureSize; x++)
 		{
-			SrcData[y*TextureSize + x] = FLinearColor::White;
+			SrcData[y*TextureSize + x] = White16;
 		}
 	}
 
-	UpdateTexture(*this);
-
-	bIsDirty = false;
+	Source.UnlockMip(0);
+	PostEditChange();
 }
+#endif // WITH_EDITOR
 
-#endif
+#if WITH_EDITORONLY_DATA
+FGuid UCurveLinearColorAtlas::BuildLightingGuid()
+{
+	return BuildLightingGuidFromHash();
+}
+#endif // WITH_EDITORONLY_DATA
 
 bool UCurveLinearColorAtlas::GetCurveIndex(UCurveLinearColor* InCurve, int32& Index)
 {

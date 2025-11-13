@@ -121,7 +121,7 @@ namespace NamedNodes
 
 	FCreateGraphResult CreateGraph(UBlueprint* Blueprint, FName GraphName, const UFunction* FunctionEntryDefinition, FCreateGraphParams InParams)
 	{
-		if (UObject* ExistingObject = StaticFindObject(nullptr, Blueprint, *GraphName.ToString(), true))
+		if (UObject* ExistingObject = StaticFindObject(nullptr, Blueprint, *GraphName.ToString(), EFindObjectFlags::ExactClass))
 		{
 			FunctionGraphHelper::RenameObjectToTransientPackage(ExistingObject);
 		}
@@ -354,7 +354,7 @@ namespace NamedNodes
 						const FString& MetaData = ArgumentStructProperty->Struct->GetMetaData(FBlueprintMetadata::MD_NativeBreakFunction);
 						if (MetaData.Len() > 0)
 						{
-							if (const UFunction* NativeBreakFunction = FindObject<UFunction>(nullptr, *MetaData, true))
+							if (const UFunction* NativeBreakFunction = FindObject<UFunction>(nullptr, *MetaData, EFindObjectFlags::ExactClass))
 							{
 								AddBreakNode(ArgumentStructProperty->Struct, NodePair.Get<UEdGraphPin*>()->GetFName());
 								bAddPropertyPath = false;
@@ -453,6 +453,7 @@ namespace NamedNodes
 					UMVVMBlueprintView* View = Private::GetView(Blueprint);
 					const FMVVMBlueprintViewModelContext* Context = View ? View->FindViewModel(PropertyPath.GetViewModelId()) : nullptr;
 					RootProperty = Context ? Blueprint->SkeletonGeneratedClass->FindPropertyByName(Context->GetViewModelName()) : nullptr;
+					ensureAlwaysMsgf(RootProperty, TEXT("Could not find root property %s in blueprint %s"), *Context->GetViewModelName().ToString(), *GetNameSafe(Blueprint));
 					break;
 				}
 				case EMVVMBlueprintFieldPathSource::Widget:
@@ -467,6 +468,7 @@ namespace NamedNodes
 					}
 
 					RootProperty = Blueprint->SkeletonGeneratedClass->FindPropertyByName(PropertyPath.GetWidgetName());
+					ensureAlwaysMsgf(RootProperty, TEXT("Could not find root property %s in blueprint %s"), *PropertyPath.GetWidgetName().ToString(), *GetNameSafe(Blueprint));
 					break;
 				default:
 					check(false);
@@ -533,7 +535,7 @@ namespace NamedNodes
 					const FString& MetaData = PreviousStructProperty->Struct->GetMetaData(FBlueprintMetadata::MD_NativeBreakFunction);
 					if (MetaData.Len() > 0)
 					{
-						if (const UFunction* Function = FindObject<UFunction>(nullptr, *MetaData, true))
+						if (const UFunction* Function = FindObject<UFunction>(nullptr, *MetaData, EFindObjectFlags::ExactClass))
 						{
 							FGraphNodeCreator<UK2Node_CallFunction> MakeStructCreator(*FunctionGraph);
 							UK2Node_CallFunction* FunctionNode = MakeStructCreator.CreateNode(false);
@@ -1519,10 +1521,15 @@ void SetPropertyPathForPin(const UBlueprint* Blueprint, const FMVVMBlueprintProp
 		}
 	}
 
-	UK2Node_FunctionEntry* ConversionFunctionEntry = ConversionNode ? Private::FindFunctionEntry(FunctionGraph) : nullptr;
-	UK2Node_FunctionResult* ConversionFunctionResult = ConversionNode ? Private::FindFunctionResult(FunctionGraph) : nullptr;
+	if (!FunctionGraph || !ConversionNode)
+	{
+		return;
+	}
 
-	if (!FunctionGraph || !ConversionNode || !ConversionFunctionEntry || !ConversionFunctionResult)
+	UK2Node_FunctionEntry* ConversionFunctionEntry = Private::FindFunctionEntry(FunctionGraph);
+	UK2Node_FunctionResult* ConversionFunctionResult = Private::FindFunctionResult(FunctionGraph);
+
+	if (!ConversionFunctionEntry || !ConversionFunctionResult)
 	{
 		return;
 	}

@@ -56,6 +56,7 @@ UCineCameraComponent::UCineCameraComponent()
 	CurrentAperture = CineCameraSettings->DefaultLensFStop;
 	CurrentFocalLength = CineCameraSettings->DefaultLensFocalLength;
 
+	ExposureMethod = ECameraExposureMethod::Enabled;
 
 	RecalcDerivedData();
 
@@ -532,11 +533,7 @@ void UCineCameraComponent::RecalcDerivedData()
 
 	FieldOfView = GetHorizontalFieldOfViewInternal(/*bIncludeOverscan =*/ false);
 	Filmback.RecalcSensorAspectRatio();
-	AspectRatio = Filmback.SensorAspectRatio * LensSettings.SqueezeFactor;
-	if (CropSettings.AspectRatio > 0.0f)
-	{
-		AspectRatio = CropSettings.AspectRatio;
-	}
+	AspectRatio = (CropSettings.AspectRatio > 0.0f ? CropSettings.AspectRatio : Filmback.SensorAspectRatio * LensSettings.SqueezeFactor);
 
 #if WITH_EDITORONLY_DATA
 	CurrentHorizontalFOV = FieldOfView;			// informational variable only, for editor users
@@ -699,9 +696,18 @@ void UCineCameraComponent::UpdateDebugFocusPlane()
 
 void UCineCameraComponent::UpdateCameraLens(float DeltaTime, FMinimalViewInfo& DesiredView)
 {
-	// UE-192569: Given that aperture impacts exposure, we always override it.
-	DesiredView.PostProcessSettings.bOverride_DepthOfFieldFstop = true;
-	DesiredView.PostProcessSettings.DepthOfFieldFstop = CurrentAperture;
+	if (ExposureMethod == ECameraExposureMethod::DoNotOverride &&
+			FocusSettings.FocusMethod == ECameraFocusMethod::DoNotOverride)
+	{
+		// We want neither dynamic exposure nor focus effects.
+		DesiredView.PostProcessSettings.bOverride_DepthOfFieldFstop = false;
+	}
+	else
+	{
+		// We want dynamic exposure or focus effects, maybe both.
+		DesiredView.PostProcessSettings.bOverride_DepthOfFieldFstop = true;
+		DesiredView.PostProcessSettings.DepthOfFieldFstop = CurrentAperture;
+	}
 
 	if (FocusSettings.FocusMethod == ECameraFocusMethod::DoNotOverride)
 	{

@@ -37,7 +37,7 @@ namespace UE::RHICore::Nvidia::Aftermath::D3D12
 	template<typename T>
 	void RegisterShader(T* Value)
 	{
-		RegisterShaderBinary(Value->Code.GetData(), Value->Code.Num());
+		RegisterShaderBinary(Value->Code.GetData(), Value->Code.Num(), Value->HasShaderName() ? Value->GetShaderName() : nullptr);
 	}
 	
 	template<typename T>
@@ -179,7 +179,7 @@ namespace UE::RHICore::Nvidia::Aftermath::D3D12
 			{
 				UE_CALL_ONCE([Elapsed]
 				{
-					UE_LOG(LogD3D12RHI, Warning, TEXT("Late shader associations timed out at %f.5ms"), Elapsed);
+					UE_LOG(LogD3D12RHI, Warning, TEXT("Late shader associations timed out at %.0fs"), Elapsed);
 				});
 				return;
 			}
@@ -226,7 +226,7 @@ namespace UE::RHICore::Nvidia::Aftermath::D3D12
 		});
 		
 		double TimeMS = FPlatformTime::ToMilliseconds64(FPlatformTime::Cycles64() - CycleStart);
-		UE_LOG(LogD3D12RHI, Log, TEXT("Created late shader associations, took %f.5ms"), TimeMS);
+		UE_LOG(LogD3D12RHI, Log, TEXT("Created late shader associations, took %.0fms"), TimeMS);
 	}
 
 	FCommandList RegisterCommandList(ID3D12CommandList* D3DCommandList)

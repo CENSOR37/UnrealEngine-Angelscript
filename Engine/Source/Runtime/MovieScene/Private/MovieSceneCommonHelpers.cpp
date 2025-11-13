@@ -1,5 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #include "MovieSceneCommonHelpers.h"
+#include "Channels/MovieSceneChannelEditorData.h"
+#include "Channels/MovieSceneChannel.h"
+#include "EntitySystem/MovieSceneIntermediatePropertyValue.h"
 #include "Components/SceneComponent.h"
 #include "GameFramework/Actor.h"
 #include "Camera/CameraComponent.h"
@@ -23,7 +26,68 @@
 #include "EntitySystem/MovieSceneSequenceInstance.h"
 #include "EntitySystem/MovieSceneEntitySystemLinker.h"
 #include "Conditions/MovieSceneGroupCondition.h"
-#include "StructUtils/InstancedStruct.h"
+#include "String/ParseTokens.h"
+
+FText MovieSceneHelpers::GetDisplayPathName(const UMovieSceneTrack* Track)
+{
+	FText DisplayPathName;
+
+	FGuid ObjectGuid = Track->FindObjectBindingGuid();
+	if (ObjectGuid.IsValid())
+	{
+		if (UMovieScene* MovieScene = Cast<UMovieScene>(Track->GetOuter()))
+		{
+			DisplayPathName = MovieScene->GetObjectDisplayName(ObjectGuid);
+		}
+	}
+
+#if WITH_EDITOR
+	DisplayPathName = DisplayPathName.IsEmpty() ? Track->GetDisplayName() : FText::Join(FText::FromString("."), DisplayPathName, Track->GetDisplayName());
+#endif
+
+	return DisplayPathName;
+}
+
+FText MovieSceneHelpers::GetDisplayPathName(const UMovieSceneSection* Section)
+{
+	FText DisplayPathName;
+
+	UMovieSceneTrack* Track = Cast<UMovieSceneTrack>(Section->GetOuter());
+	if (Track)
+	{
+		DisplayPathName = GetDisplayPathName(Track);
+	}
+
+	FString SectionName;
+	if (const UObject* SourceObject = Section->GetSourceObject())
+	{
+		SectionName = SourceObject->GetName();
+	}
+	else
+	{
+		Section->GetName(SectionName);
+	}
+	
+	DisplayPathName = DisplayPathName.IsEmpty() ? FText::FromString(SectionName) : FText::Join(FText::FromString("."), DisplayPathName, FText::FromString(SectionName));
+	
+	return DisplayPathName;
+}
+
+FText MovieSceneHelpers::GetDisplayPathName(const UMovieSceneSection* Section, const FMovieSceneChannel* Channel, const FMovieSceneChannelMetaData& ChannelMetaData)
+{
+	FText DisplayPathName;
+
+	DisplayPathName = GetDisplayPathName(Section);
+
+#if WITH_EDITOR
+	if (Channel)
+	{
+		DisplayPathName = DisplayPathName.IsEmpty() ? FText::Join(FText::FromString("."), ChannelMetaData.Group, ChannelMetaData.DisplayText) : FText::Join(FText::FromString("."), DisplayPathName, ChannelMetaData.Group, ChannelMetaData.DisplayText);
+	}
+#endif
+
+	return DisplayPathName;
+}
 
 bool MovieSceneHelpers::IsSectionKeyable(const UMovieSceneSection* Section)
 {
@@ -835,54 +899,76 @@ FGuid MovieSceneHelpers::TryCreateCustomSpawnableBinding(UMovieSceneSequence* Se
 	return NewID;
 }
 
-
 UObject* MovieSceneHelpers::GetSingleBoundObject(UMovieSceneSequence* Sequence, const FGuid& ObjectId, TSharedRef<const UE::MovieScene::FSharedPlaybackState> SharedPlaybackState, int32 BindingIndex)
 {
-	if (Sequence)
+	if (FMovieSceneEvaluationState* EvaluationState = SharedPlaybackState->FindCapability<FMovieSceneEvaluationState>())
 	{
-		if (UMovieScene* MovieScene = Sequence->GetMovieScene())
+		FMovieSceneSequenceIDRef SequenceID = EvaluationState->FindSequenceId(Sequence);
+		for (UObject* BoundObject : GetBoundObjects(SequenceID, ObjectId, SharedPlaybackState, BindingIndex))
 		{
-			if (FMovieSceneEvaluationState* EvaluationState = SharedPlaybackState->FindCapability<FMovieSceneEvaluationState>())
+			if (BoundObject)
 			{
-				FMovieSceneSequenceIDRef SequenceID = EvaluationState->FindSequenceId(Sequence);
+				return BoundObject;
+			}
+		}
+	}
+	return nullptr;
+}
 
-				if (MovieScene->FindSpawnable(ObjectId))
+TArray<UObject*> MovieSceneHelpers::GetBoundObjects(const FMovieSceneSequenceID& SequenceID, const FGuid& ObjectId, TSharedRef<const UE::MovieScene::FSharedPlaybackState> SharedPlaybackState, int32 BindingIndex)
+{
+	TArray<UObject*> BoundObjects;
+	if (FMovieSceneEvaluationState* EvaluationState = SharedPlaybackState->FindCapability<FMovieSceneEvaluationState>())
+	{
+		UMovieSceneSequence* Sequence = EvaluationState->FindSequence(SequenceID);
+		UMovieScene* MovieScene = Sequence ? Sequence->GetMovieScene() : nullptr;
+
+		if (MovieScene)
+		{
+			if (MovieScene->FindSpawnable(ObjectId))
+			{
+				for (TWeakObjectPtr<> BoundObject : EvaluationState->FindBoundObjects(FMovieSceneEvaluationOperand(SequenceID, ObjectId), SharedPlaybackState))
 				{
-					TArrayView<TWeakObjectPtr<>> BoundObjects = EvaluationState->FindBoundObjects(FMovieSceneEvaluationOperand(SequenceID, ObjectId), SharedPlaybackState);
-					if (BoundObjects.Num() > 0)
+					if (BoundObject.Get())
 					{
-						return BoundObjects[0].Get();
+						BoundObjects.Add(BoundObject.Get());
 					}
 				}
-				else if (const FMovieScenePossessable* Possessable = MovieScene->FindPossessable(ObjectId))
+			}
+			else if (const FMovieScenePossessable* Possessable = MovieScene->FindPossessable(ObjectId))
+			{
+				const FMovieSceneBindingReferences* Refs = Sequence->GetBindingReferences();
+				if (Refs)
 				{
-					const FMovieSceneBindingReferences* Refs = Sequence->GetBindingReferences();
-					if (Refs)
-					{
-						UObject* ResolutionContext = MovieSceneHelpers::GetResolutionContext(Sequence, ObjectId, SequenceID, SharedPlaybackState);
+					UObject* ResolutionContext = MovieSceneHelpers::GetResolutionContext(Sequence, ObjectId, SequenceID, SharedPlaybackState);
 
-						if (Possessable->GetParent().IsValid() && Sequence->AreParentContextsSignificant())
+					if (Possessable->GetParent().IsValid() && Sequence->AreParentContextsSignificant())
+					{
+						TArrayView<TWeakObjectPtr<>> ParentBoundObjects = EvaluationState->FindBoundObjects(FMovieSceneEvaluationOperand(SequenceID, Possessable->GetParent()), SharedPlaybackState);
+						for (TWeakObjectPtr<> Parent : ParentBoundObjects)
 						{
-							TArrayView<TWeakObjectPtr<>> ParentBoundObjects = EvaluationState->FindBoundObjects(FMovieSceneEvaluationOperand(SequenceID, Possessable->GetParent()), SharedPlaybackState);
-							for (TWeakObjectPtr<> Parent : ParentBoundObjects)
+							ResolutionContext = Parent.Get();
+							if (!ResolutionContext)
 							{
-								ResolutionContext = Parent.Get();
-								if (!ResolutionContext)
-								{
-									continue;
-								}
+								continue;
 							}
 						}
+					}
 
-						UE::UniversalObjectLocator::FResolveParams LocatorResolveParams(ResolutionContext);
-						FMovieSceneBindingResolveParams BindingResolveParams{ Sequence, ObjectId, SequenceID, ResolutionContext };
-						return Refs->ResolveSingleBinding(BindingResolveParams, BindingIndex, LocatorResolveParams, SharedPlaybackState);
+					TArray<UObject*, TInlineAllocator<1>> SingleBoundObjects;
+					UE::UniversalObjectLocator::FResolveParams LocatorResolveParams(ResolutionContext);
+					FMovieSceneBindingResolveParams BindingResolveParams{ Sequence, ObjectId, SequenceID, ResolutionContext };
+					Refs->ResolveSingleBinding(BindingResolveParams, BindingIndex, LocatorResolveParams, SharedPlaybackState, SingleBoundObjects);
+
+					for (UObject* BoundObject : SingleBoundObjects)
+					{
+						BoundObjects.Add(BoundObject);
 					}
 				}
 			}
 		}
 	}
-	return nullptr;
+	return BoundObjects;
 }
 
 UObject* MovieSceneHelpers::GetObjectTemplate(UMovieSceneSequence* Sequence, const FGuid& ObjectId, TSharedRef<const UE::MovieScene::FSharedPlaybackState> SharedPlaybackState, int32 BindingIndex)
@@ -1193,428 +1279,6 @@ MovieSceneHelpers::FMovieSceneScopedPackageDirtyGuard::~FMovieSceneScopedPackage
 	if (Component && Component->GetPackage())
 	{
 		Component->GetPackage()->SetDirtyFlag(bPackageWasDirty);
-	}
-}
-
-FTrackInstancePropertyBindings::FTrackInstancePropertyBindings(FName InPropertyName, const FString& InPropertyPath)
-	: PropertyPath(InPropertyPath)
-	, PropertyName(InPropertyName)
-{
-	static const FString Set(TEXT("Set"));
-	const FString FunctionString = Set + PropertyName.ToString();
-
-	FunctionName = FName(*FunctionString);
-}
-
-void FTrackInstancePropertyBindings::FindProperty(FTrackInstancePropertyBindings& Bindings, void* BasePointer, UStruct* InStruct, const FString& InPropertyName, FResolvedProperty& OutResolvedProperty)
-{
-	// Find a property via UObject reflection first.
-	FProperty* FoundProperty = FindFProperty<FProperty>(InStruct, *InPropertyName);
-
-	if (FoundProperty)
-	{
-		OutResolvedProperty.Property = FoundProperty;
-	}
-}
-
-FTrackInstancePropertyBindings::FResolvedProperty FTrackInstancePropertyBindings::FindPropertyAndArrayIndex(FTrackInstancePropertyBindings& Bindings, void* BasePointer, UStruct* InStruct, const FString& PropertyName)
-{
-	FResolvedProperty PropertyAndIndex;
-
-	// Calculate the array index if possible.
-	int32 ArrayIndex = -1;
-	if (PropertyName.Len() > 0 && PropertyName.GetCharArray()[PropertyName.Len() - 1] == ']')
-	{
-		int32 OpenIndex = 0;
-		if (PropertyName.FindLastChar('[', OpenIndex))
-		{
-			// We have a property name of the form "Foo[123]". Resolve the property itself ("Foo") and then
-			// parse the array element index (123).
-			FString TruncatedPropertyName = FString::ConstructFromPtrSize(*PropertyName, OpenIndex);
-			FindProperty(Bindings, BasePointer, InStruct, *TruncatedPropertyName, PropertyAndIndex);
-
-			const int32 NumberLength = PropertyName.Len() - OpenIndex - 2;
-			if (NumberLength > 0 && NumberLength <= 10)
-			{
-				TCHAR NumberBuffer[11];
-				FMemory::Memcpy(NumberBuffer, &PropertyName[OpenIndex + 1], sizeof(TCHAR) * NumberLength);
-				LexFromString(PropertyAndIndex.ArrayIndex, NumberBuffer);
-			}
-
-			return PropertyAndIndex;
-		}
-	}
-
-	// Not index found in this property name, just find the property normally.
-	FindProperty(Bindings, BasePointer, InStruct, *PropertyName, PropertyAndIndex);
-
-	return PropertyAndIndex;
-}
-
-FTrackInstancePropertyBindings::FResolvedProperty FTrackInstancePropertyBindings::ResolvePropertyRecursive(FTrackInstancePropertyBindings& Bindings, void* BasePointer, UStruct* InStruct, TArray<FString>& InPropertyNames, uint32 Index)
-{
-	FResolvedProperty ResolvedProperty = FindPropertyAndArrayIndex(Bindings, BasePointer, InStruct, *InPropertyNames[Index]);
-	
-	FResolvedProperty NewProperty;
-
-	FProperty* ResolvedPropertyProperty = ResolvedProperty.Property.Get();
-
-	if (ResolvedProperty.ArrayIndex != INDEX_NONE)
-	{
-		// We found that this segment of the property path reaches an element inside an array.
-		if (ResolvedPropertyProperty)
-		{
-			if (FArrayProperty* ArrayProp = CastField<FArrayProperty>(ResolvedPropertyProperty))
-			{
-				FScriptArrayHelper ArrayHelper(ArrayProp, ArrayProp->ContainerPtrToValuePtr<void>(BasePointer));
-				if (ArrayHelper.IsValidIndex(ResolvedProperty.ArrayIndex))
-				{
-					FStructProperty* InnerStructProp = CastField<FStructProperty>(ArrayProp->Inner);
-					if (InnerStructProp && InPropertyNames.IsValidIndex(Index + 1))
-					{
-						// Move the BasePointer to the array element and keep resolving the property path on it.
-						void* ArrayElement = ArrayHelper.GetRawPtr(ResolvedProperty.ArrayIndex);
-						return ResolvePropertyRecursive(Bindings, ArrayElement, InnerStructProp->Struct, InPropertyNames, Index + 1);
-					}
-					else
-					{
-						// The property path ends here (e.g. "Foo.Bar[1]").
-						NewProperty.Property = ArrayProp;
-						NewProperty.ContainerAddress = BasePointer;
-						NewProperty.ArrayIndex = ResolvedProperty.ArrayIndex;
-					}
-				}
-			}
-			else
-			{
-				UE_LOG(LogMovieScene, Error, TEXT("Mismatch in property evaluation. %s is not of type: %s"), *ResolvedPropertyProperty->GetName(), *FArrayProperty::StaticClass()->GetName());
-			}
-		}
-	}
-	else if (FStructProperty* StructProp = CastField<FStructProperty>(ResolvedPropertyProperty))
-	{
-		// This segment of the property path reaches a struct FProperty.
-		NewProperty.Property = StructProp;
-		NewProperty.ContainerAddress = BasePointer;
-
-		if (InPropertyNames.IsValidIndex(Index + 1))
-		{
-			// Instanced structs are technically just a memory buffer with no real sub-properties, but
-			// they do have sub-properties if we ask them about their "logical" struct type. Let's do that,
-			// which makes it possible to animate the properties inside.
-			if (StructProp->Struct == FInstancedStruct::StaticStruct())
-			{
-				FInstancedStruct* InstancedStruct = StructProp->ContainerPtrToValuePtr<FInstancedStruct>(BasePointer);
-				const UScriptStruct* InstancedStructType = InstancedStruct->GetScriptStruct();
-				uint8* InstancedStructMemory = InstancedStruct->GetMutableMemory();
-				return ResolvePropertyRecursive(Bindings, InstancedStructMemory, const_cast<UScriptStruct*>(InstancedStructType), InPropertyNames, Index + 1);
-			}
-			else
-			{
-				void* StructContainer = StructProp->ContainerPtrToValuePtr<void>(BasePointer);
-				return ResolvePropertyRecursive(Bindings, StructContainer, StructProp->Struct, InPropertyNames, Index + 1);
-			}
-		}
-		else
-		{
-			check(StructProp->GetName() == InPropertyNames[Index]);
-		}
-	}
-	else if (ResolvedPropertyProperty)
-	{
-		NewProperty.Property = ResolvedProperty.Property;
-		NewProperty.ContainerAddress = BasePointer;
-	}
-
-	return NewProperty;
-}
-
-FTrackInstancePropertyBindings::FResolvedProperty FTrackInstancePropertyBindings::ResolveProperty(FTrackInstancePropertyBindings& Bindings, const UObject& InObject)
-{
-	TArray<FString> PropertyNames;
-
-	const FString& PropertyPath = Bindings.PropertyPath;
-	PropertyPath.ParseIntoArray(PropertyNames, TEXT("."), true);
-
-	if (IsValid(&InObject) && PropertyNames.Num() > 0)
-	{
-		return ResolvePropertyRecursive(Bindings, (void*)&InObject, InObject.GetClass(), PropertyNames, 0);
-	}
-	else
-	{
-		return FTrackInstancePropertyBindings::FResolvedProperty();
-	}
-}
-
-FProperty* FTrackInstancePropertyBindings::FindProperty(const UObject* Object, const FString& InPropertyPath)
-{
-	FTrackInstancePropertyBindings Temp(NAME_None, InPropertyPath);
-	FResolvedProperty ResolvedProperty = ResolveProperty(Temp, *Object);
-	return ResolvedProperty.Property.Get();
-}
-
-FTrackInstancePropertyBindings::FResolvedPropertyAndFunction FTrackInstancePropertyBindings::FindOrAdd(const UObject& InObject)
-{
-	FObjectKey ObjectKey(&InObject);
-
-	const FResolvedPropertyAndFunction* PropAndFunction = RuntimeObjectToFunctionMap.Find(ObjectKey);
-	if (PropAndFunction && (
-				PropAndFunction->SetterFunction.IsValid() ||
-				PropAndFunction->ResolvedProperty.GetValidProperty()))
-	{
-		return *PropAndFunction;
-	}
-
-	CacheBinding(InObject);
-	return RuntimeObjectToFunctionMap.FindRef(ObjectKey);
-}
-
-void FTrackInstancePropertyBindings::CallFunctionForEnum(UObject& InRuntimeObject, int64 PropertyValue)
-{
-	FResolvedPropertyAndFunction PropAndFunction = FindOrAdd(InRuntimeObject);
-
-	FProperty* Property = PropAndFunction.ResolvedProperty.GetValidProperty();
-	if (Property && Property->HasSetter())
-	{
-		Property->CallSetter(&InRuntimeObject, &PropertyValue);
-	}
-	else if (UFunction* SetterFunction = PropAndFunction.SetterFunction.Get())
-	{
-		InvokeSetterFunction(&InRuntimeObject, SetterFunction, PropertyValue);
-	}
-	else if (Property)
-	{
-		if (FEnumProperty* EnumProperty = CastField<FEnumProperty>(Property))
-		{
-			FNumericProperty* UnderlyingProperty = EnumProperty->GetUnderlyingProperty();
-			void* ValueAddr = EnumProperty->ContainerPtrToValuePtr<void>(PropAndFunction.ResolvedProperty.ContainerAddress);
-			UnderlyingProperty->SetIntPropertyValue(ValueAddr, PropertyValue);
-		}
-		else
-		{
-			UE_LOG(LogMovieScene, Error, TEXT("Mismatch in property evaluation. %s is not of type: %s"), *Property->GetName(), *FEnumProperty::StaticClass()->GetName());
-		}
-	}
-
-	if (UFunction* NotifyFunction = PropAndFunction.NotifyFunction.Get())
-	{
-		InRuntimeObject.ProcessEvent(NotifyFunction, nullptr);
-	}
-}
-
-void FTrackInstancePropertyBindings::CacheBinding(const UObject& Object)
-{
-	FResolvedPropertyAndFunction PropAndFunction;
-	{
-		PropAndFunction.ResolvedProperty = ResolveProperty(*this, Object);
-
-		UFunction* SetterFunction = Object.FindFunction(FunctionName);
-		if (SetterFunction && SetterFunction->NumParms >= 1)
-		{
-			PropAndFunction.SetterFunction = SetterFunction;
-		}
-
-		UFunction* NotifyFunction = NotifyFunctionName != NAME_None ? Object.FindFunction(NotifyFunctionName) : nullptr;
-		if (NotifyFunction && NotifyFunction->NumParms == 0 && NotifyFunction->ReturnValueOffset == MAX_uint16)
-		{
-			PropAndFunction.NotifyFunction = NotifyFunction;
-		}
-	}
-
-	RuntimeObjectToFunctionMap.Add(FObjectKey(&Object), PropAndFunction);
-}
-
-FProperty* FTrackInstancePropertyBindings::GetProperty(const UObject& Object)
-{
-	FResolvedPropertyAndFunction PropAndFunction = FindOrAdd(Object);
-	return PropAndFunction.ResolvedProperty.GetValidProperty();
-}
-
-bool FTrackInstancePropertyBindings::HasValidBinding(const UObject& Object)
-{
-	FResolvedPropertyAndFunction PropAndFunction = FindOrAdd(Object);
-	return PropAndFunction.ResolvedProperty.GetValidProperty() != nullptr;
-}
-
-const UStruct* FTrackInstancePropertyBindings::GetPropertyStruct(const UObject& Object)
-{
-	FResolvedPropertyAndFunction PropAndFunction = FindOrAdd(Object);
-
-	if (FProperty* Property = PropAndFunction.ResolvedProperty.GetValidProperty())
-	{
-		if (FStructProperty* StructProperty = CastField<FStructProperty>(Property))
-		{
-			return StructProperty->Struct;
-		}
-		return nullptr;
-	}
-
-	return nullptr;
-}
-
-int64 FTrackInstancePropertyBindings::GetCurrentValueForEnum(const UObject& Object)
-{
-	FResolvedPropertyAndFunction PropAndFunction = FindOrAdd(Object);
-
-	FProperty* Property = PropAndFunction.ResolvedProperty.GetValidProperty();
-
-	if (Property)
-	{
-		if (FEnumProperty* EnumProperty = CastField<FEnumProperty>(Property))
-		{
-			FNumericProperty* UnderlyingProperty = EnumProperty->GetUnderlyingProperty();
-			void* ValueAddr = EnumProperty->ContainerPtrToValuePtr<void>(PropAndFunction.ResolvedProperty.ContainerAddress);
-			int64 Result = UnderlyingProperty->GetSignedIntPropertyValue(ValueAddr);
-			return Result;
-		}
-		else
-		{
-			UE_LOG(LogMovieScene, Error, TEXT("Mismatch in property evaluation. %s is not of type: %s"), *Property->GetName(), *FEnumProperty::StaticClass()->GetName());
-		}
-	}
-
-	return 0;
-}
-
-template<> void FTrackInstancePropertyBindings::CallFunction<bool>(UObject& InRuntimeObject, TCallTraits<bool>::ParamType PropertyValue)
-{
-	FResolvedPropertyAndFunction PropAndFunction = FindOrAdd(InRuntimeObject);
-
-	FProperty* Property = PropAndFunction.ResolvedProperty.GetValidProperty();
-
-	if (Property && Property->HasSetter())
-	{
-		Property->CallSetter(&InRuntimeObject, &PropertyValue);
-	}
-	else if (UFunction* SetterFunction = PropAndFunction.SetterFunction.Get())
-	{
-		InvokeSetterFunction(&InRuntimeObject, SetterFunction, PropertyValue);
-	}
-	else if (Property)
-	{
-		if (FBoolProperty* BoolProperty = CastField<FBoolProperty>(Property))
-		{
-			uint8* ValuePtr = BoolProperty->ContainerPtrToValuePtr<uint8>(PropAndFunction.ResolvedProperty.ContainerAddress);
-			BoolProperty->SetPropertyValue(ValuePtr, PropertyValue);
-		}
-		else
-		{
-			UE_LOG(LogMovieScene, Error, TEXT("Mismatch in property evaluation. %s is not of type: %s"), *Property->GetName(), *FBoolProperty::StaticClass()->GetName());
-		}
-	}
-
-	if (UFunction* NotifyFunction = PropAndFunction.NotifyFunction.Get())
-	{
-		InRuntimeObject.ProcessEvent(NotifyFunction, nullptr);
-	}
-}
-
-template<> bool FTrackInstancePropertyBindings::TryGetPropertyValue<bool>(const FResolvedProperty& ResolvedProperty, bool& OutValue)
-{
-	if (FProperty* Property = ResolvedProperty.GetValidProperty())
-	{
-		if (FBoolProperty* BoolProperty = CastField<FBoolProperty>(Property))
-		{
-			const uint8* ValuePtr = BoolProperty->ContainerPtrToValuePtr<uint8>(ResolvedProperty.ContainerAddress);
-			OutValue = BoolProperty->GetPropertyValue(ValuePtr);
-			return true;
-		}
-		else
-		{
-			UE_LOG(LogMovieScene, Error, TEXT("Mismatch in property evaluation. %s is not of type: %s"), *Property->GetName(), *FBoolProperty::StaticClass()->GetName());
-		}
-	}
-
-	return false;
-}
-
-template<> void FTrackInstancePropertyBindings::SetCurrentValue<bool>(UObject& Object, TCallTraits<bool>::ParamType InValue)
-{
-	FResolvedPropertyAndFunction PropAndFunction = FindOrAdd(Object);
-
-	if (FProperty* Property = PropAndFunction.ResolvedProperty.GetValidProperty())
-	{
-		if (FBoolProperty* BoolProperty = CastField<FBoolProperty>(Property))
-		{
-			uint8* ValuePtr = BoolProperty->ContainerPtrToValuePtr<uint8>(PropAndFunction.ResolvedProperty.ContainerAddress);
-			BoolProperty->SetPropertyValue(ValuePtr, InValue);
-		}
-	}
-
-	if (UFunction* NotifyFunction = PropAndFunction.NotifyFunction.Get())
-	{
-		Object.ProcessEvent(NotifyFunction, nullptr);
-	}
-}
-
-template<> void FTrackInstancePropertyBindings::CallFunction<UObject*>(UObject& InRuntimeObject, UObject* PropertyValue)
-{
-	FResolvedPropertyAndFunction PropAndFunction = FindOrAdd(InRuntimeObject);
-
-	FProperty* Property = PropAndFunction.ResolvedProperty.GetValidProperty();
-
-	if (Property && Property->HasSetter())
-	{
-		Property->CallSetter(&InRuntimeObject, &PropertyValue);
-	}
-	else if (UFunction* SetterFunction = PropAndFunction.SetterFunction.Get())
-	{
-		InvokeSetterFunction(&InRuntimeObject, SetterFunction, PropertyValue);
-	}
-	else if (Property)
-	{
-		if (FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property))
-		{
-			uint8* ValuePtr = ObjectProperty->ContainerPtrToValuePtr<uint8>(PropAndFunction.ResolvedProperty.ContainerAddress);
-			ObjectProperty->SetObjectPropertyValue(ValuePtr, PropertyValue);
-		}
-		else
-		{
-			UE_LOG(LogMovieScene, Error, TEXT("Mismatch in property evaluation. %s is not of type: %s"), *Property->GetName(), *FObjectPropertyBase::StaticClass()->GetName());
-		}
-	}
-
-	if (UFunction* NotifyFunction = PropAndFunction.NotifyFunction.Get())
-	{
-		InRuntimeObject.ProcessEvent(NotifyFunction, nullptr);
-	}
-}
-
-template<> bool FTrackInstancePropertyBindings::TryGetPropertyValue<UObject*>(const FResolvedProperty& ResolvedProperty, UObject*& OutValue)
-{
-	if (FProperty* Property = ResolvedProperty.GetValidProperty())
-	{
-		if (FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(ResolvedProperty.GetValidProperty()))
-		{
-			const uint8* ValuePtr = ObjectProperty->ContainerPtrToValuePtr<uint8>(ResolvedProperty.ContainerAddress);
-			OutValue = ObjectProperty->GetObjectPropertyValue(ValuePtr);
-			return true;
-		}
-		else
-		{
-			UE_LOG(LogMovieScene, Error, TEXT("Mismatch in property evaluation. %s is not of type: %s"), *Property->GetName(), *FObjectPropertyBase::StaticClass()->GetName());
-		}
-	}
-
-	return false;
-}
-
-template<> void FTrackInstancePropertyBindings::SetCurrentValue<UObject*>(UObject& Object, UObject* InValue)
-{
-	FResolvedPropertyAndFunction PropAndFunction = FindOrAdd(Object);
-
-	if (FProperty* Property = PropAndFunction.ResolvedProperty.GetValidProperty())
-	{
-		if (FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property))
-		{
-			uint8* ValuePtr = ObjectProperty->ContainerPtrToValuePtr<uint8>(PropAndFunction.ResolvedProperty.ContainerAddress);
-			ObjectProperty->SetObjectPropertyValue(ValuePtr, InValue);
-		}
-	}
-
-	if (UFunction* NotifyFunction = PropAndFunction.NotifyFunction.Get())
-	{
-		Object.ProcessEvent(NotifyFunction, nullptr);
 	}
 }
 
